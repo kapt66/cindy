@@ -21172,6 +21172,12 @@
     "deleteFailed": "스킬 게시를 삭제할 수 없습니다"
   },
   "meka": {
+    "pluginUpdatePrompt": {
+      "title": "Meka 플러그인 업데이트가 있습니다",
+      "description": "{{names}}의 새 버전이 있습니다. 먼저 플러그인을 업데이트할까요?",
+      "update": "플러그인 업데이트",
+      "continue": "계속"
+    },
     "title": "Meka 프로젝트",
     "subtitle": "프로젝트 역할 및 공식 워크플로",
     "manage": "Meka",

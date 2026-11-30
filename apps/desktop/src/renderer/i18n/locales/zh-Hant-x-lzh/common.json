@@ -21772,6 +21772,12 @@
     "deleteFailed": "無法刪除技能釋出"
   },
   "meka": {
+    "pluginUpdatePrompt": {
+      "title": "Meka 法器可更新",
+      "description": "下開 Meka 法器有新本：{{names}}。是否先更新法器？",
+      "update": "往更新",
+      "continue": "續行"
+    },
     "title": "Meka 專案",
     "subtitle": "管理專案角色與正式流程",
     "manage": "Meka",

@@ -203,6 +203,7 @@ import { PinnedSection, type PinnedSidebarEntry } from './sidebar/sections/Pinne
 import { ProjectNode as ProjectNodeView } from './sidebar/sections/ProjectNode';
 import { compareDialogueSessions, type DialogueSortBy } from './sidebar/sections/DialogueSection';
 import { MekaAssistantSection } from './sidebar/sections/MekaAssistantSection';
+import { useMekaPluginUpdatePrompt } from './hooks/useMekaPluginUpdatePrompt';
 import { MekaFormalIssueModal, type PreparedMekaFormalDraft } from './MekaFormalIssueModal';
 import { NEW_MAKER_DRAFT_KEY } from './newMakerDraftKeys';
 import type { MekaProject } from '../../../shared/meka-projects';
@@ -965,6 +966,7 @@ function ExpandedView({
   persistentLocalProjects,
 }: ExpandedProps) {
   const { t, i18n } = useTranslation();
+  const { confirmBeforeNewMekaSession } = useMekaPluginUpdatePrompt();
   const location = useLocation();
   const localPlatform = window.electronAPI.platform;
   const sessions = useMemo(
@@ -2940,22 +2942,32 @@ function ExpandedView({
 
   const handleCreateRegularMeka = useCallback(
     (projectId: string) => {
-      handleClearSelection();
-      patchNewMakerDraft({ workingDir: null, remoteHostId: null, extraDirs: [] });
-      navigate('/cc-agent/new', {
-        state: {
-          ...makeNewMakerRouteState('meka'),
-          mekaProjectId: projectId,
-        },
-      });
+      void (async () => {
+        // 新建前先问一句：有更新且用户选择「去更新」时停在这里，不再建草稿。
+        if (!(await confirmBeforeNewMekaSession())) return;
+        handleClearSelection();
+        patchNewMakerDraft({ workingDir: null, remoteHostId: null, extraDirs: [] });
+        navigate('/cc-agent/new', {
+          state: {
+            ...makeNewMakerRouteState('meka'),
+            mekaProjectId: projectId,
+          },
+        });
+      })();
     },
-    [handleClearSelection, navigate],
+    [confirmBeforeNewMekaSession, handleClearSelection, navigate],
   );
 
-  const handleCreateFormalMeka = useCallback((project: MekaProject) => {
-    if (project.workflowType !== 'jira' && project.workflowType !== 'gitlab') return;
-    setFormalMekaProject(project);
-  }, []);
+  const handleCreateFormalMeka = useCallback(
+    (project: MekaProject) => {
+      if (project.workflowType !== 'jira' && project.workflowType !== 'gitlab') return;
+      void (async () => {
+        if (!(await confirmBeforeNewMekaSession())) return;
+        setFormalMekaProject(project);
+      })();
+    },
+    [confirmBeforeNewMekaSession],
+  );
 
   /**
    * 远程工作区弹窗**选定工作区** → 进草稿页。

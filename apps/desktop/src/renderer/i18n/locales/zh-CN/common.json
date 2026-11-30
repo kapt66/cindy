@@ -21172,6 +21172,12 @@
     "deleteFailed": "无法删除技能发布"
   },
   "meka": {
+    "pluginUpdatePrompt": {
+      "title": "Meka 插件有可用更新",
+      "description": "以下 Meka 插件有新版本：{{names}}。是否先更新插件？",
+      "update": "去更新",
+      "continue": "继续"
+    },
     "title": "Meka 项目",
     "subtitle": "管理项目角色与正式流程",
     "manage": "Meka",

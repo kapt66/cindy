@@ -1881,6 +1881,7 @@ interface ElectronAPI {
   mekaPluginMarket: {
     snapshot: () => Promise<import('../shared/pluginMarket').PluginMarketSnapshot>;
     installedGhostIds: () => Promise<string[]>;
+    pendingUpdates: () => Promise<import('../shared/pluginMarket').PluginPendingUpdate[]>;
     detail: (pluginId: string) => Promise<import('../shared/pluginMarket').PluginMarketDetail>;
     install: (
       pluginId: string,

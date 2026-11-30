@@ -8779,3 +8779,32 @@ src/renderer/features/remote-workspace/admin/__tests__/RemoteWorkspaceAdminPanel
   pi 子进程 cwd，发布后 PSB 才可去掉 `cd` 前缀缓解。
 - **门禁口径**：`meka/main` 是直推分支，推送前仍必须一次性跑完 `pnpm test:unit:related` 与相关
   package `typecheck`；本条只登记文档落点与语义验收范围。
+
+### 11.47 2026-11-30 新建本机 Meka 助理会话前提示 Meka 插件更新
+
+- **背景**：Meka 渠道**不启用自动更新**（`applyAutomaticUpgrades: false`）；用户若长期不打开
+  Meka 插件页，已装插件会一直停留在旧版本。需求是在**准备新建**一条本机 Meka 助理会话时，
+  若有可用更新，先问一句「是否先更新插件」：`去更新` 跳到 Meka 插件页并停止本次新建，
+  `继续` 按原流程继续新建。
+- **实现要点**：
+  - 触发：只认新建入口——侧栏 Meka 项目行的普通 / 正式流程「新建对话」
+    （`handleCreateRegularMeka` / `handleCreateFormalMeka`），以及草稿页工作区选择器选中
+    Meka 项目（`source === 'meka-project'`）。**切换、返回或重新打开已有会话不触发**。
+  - 数据：新增 IPC `meka-plugin-market:pending-updates` →
+    `PluginMarketService.pendingInstalledUpdates()`。Meka 账本里已装的 pluginId 走批量
+    `resolve`，只返回 `{ pluginId, name, version }`；**不读全量目录、不跑默认安装／自动更新
+    对账**。Renderer 按 owner 缓存 60 秒并合并并发调用，订阅 `ghosts:changed` 在已装插件
+    变化时立即作废缓存与在途结果；检查失败或 2 秒内无结论时 fail-open。
+  - UI：复用共享 `useConfirmDialog`（`去更新` / `继续`），不新增安装或更新动作；继续走
+    Meka 插件页现有包校验、权限确认与安装事务。
+- **明确边界**：不提供「以后不再提示」，不持久化「忽略本轮」；已有会话被打开 / 返回时
+  不提示；检查失败不阻断新建。
+- **文档落点**：[`meka-assistant-session.md`](../product-rules/meka-assistant-session.md) §4、
+  [`plugin-security-and-authoring.md`](../dev-rules/plugin-security-and-authoring.md) §5.4、
+  [`meka-whitelist-verification.md`](../dev-rules/meka-whitelist-verification.md) WL-31。
+- **验证与未验证**：新增渲染层 hook 用例、主进程 pending updates 用例与 i18n 全量文案；
+  **未实机验证**（新建前弹窗、跳转、继续新建、断网不阻断均待实机确认），提交前门禁按本轮
+  交付统一执行。
+- **2026-11-30 实机反馈修正**：首版按「切换到已有会话」触发，用户实测后明确要求改为
+  「准备新建会话」时触发；同时修正点「去更新」并在插件页更新后返回原会话仍弹窗的问题
+  （已装插件变化与选择「去更新」时立即作废 Renderer 缓存与在途结果）。

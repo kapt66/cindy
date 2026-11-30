@@ -230,6 +230,7 @@ import { getCollaborationStartErrorMessage } from './collaborationErrors';
 import { canShowMekaCollabToggleForDraft } from './lib/collaborationEligibility';
 import { resolveCollabEntryPolicy } from './collabEntryPolicy';
 import { useCollabProjectPolicy } from './hooks/useCollabProjectPolicy';
+import { useMekaPluginUpdatePrompt } from './hooks/useMekaPluginUpdatePrompt';
 import {
   createDeferredUiAssignment,
   dispatchDeferredUiAssignment,
@@ -991,6 +992,7 @@ interface DraftTargetRequest {
 export function NewMakerDraftRoute() {
   const { t, i18n } = useTranslation();
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
+  const { confirmBeforeNewMekaSession } = useMekaPluginUpdatePrompt();
   const draft = useNewMakerDraft();
   const location = useLocation();
   const navigate = useNavigate();
@@ -4637,6 +4639,8 @@ export function NewMakerDraftRoute() {
       setRemoteSessionDisplayLabel(null);
       setMcprChannelSelected(false);
       if (source === 'meka-project') {
+        // 新建 Meka 助理会话前的插件更新确认；用户选择「去更新」时不再切到该草稿。
+        if (!(await confirmBeforeNewMekaSession())) return;
         const project = mekaSelection.projects.find((candidate) => candidate.id === path);
         const roles = project?.roles ?? [];
         const defaultRole = pickDefaultMekaRole(roles);
@@ -4701,6 +4705,7 @@ export function NewMakerDraftRoute() {
       });
     },
     [
+      confirmBeforeNewMekaSession,
       effectiveDeviceLinkDeviceId,
       handleWorkingDirChange,
       markSendInFlight,

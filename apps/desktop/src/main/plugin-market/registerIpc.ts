@@ -508,6 +508,12 @@ export function registerPluginMarketIpc(): void {
       ];
     });
   });
+  // 轻量只读：新建 Meka 助理会话前问一句「要不要先更新插件」。只 resolve 已装插件，
+  // 不读全量目录，也不触发默认安装／自动更新对账（见 service.pendingInstalledUpdates）。
+  ipcMain.handle('meka-plugin-market:pending-updates', (event) => {
+    assertTrustedAppRendererEvent(event);
+    return invokePluginMarket(() => mekaService().pendingInstalledUpdates());
+  });
   ipcMain.handle('meka-plugin-market:detail', (event, pluginId: unknown) => {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() =>

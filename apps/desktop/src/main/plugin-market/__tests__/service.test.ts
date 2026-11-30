@@ -860,6 +860,34 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(mekaLedger.installationForGhost(mekaItem.ghostId)?.installed).toBe(false);
   });
 
+  describe('pending installed Plugin updates', () => {
+    it('resolves only installed plugin IDs and returns a lean update projection', async () => {
+      const h = sameReleaseRecoveryHarness('market', 'namespaced');
+      h.item.currentRelease = {
+        ...h.item.currentRelease,
+        id: 'release-2',
+        version: '2.0.0',
+        sha256: 'b'.repeat(64),
+      };
+
+      await expect(h.service.pendingInstalledUpdates()).resolves.toEqual([
+        { pluginId: h.item.id, name: h.item.name, version: '2.0.0' },
+      ]);
+      // 小问题不能靠全量目录回答：提示只 resolve 已装插件，不读目录、不跑对账。
+      expect(h.api.resolve).toHaveBeenCalled();
+      expect(h.api.defaults).not.toHaveBeenCalled();
+      expect(h.api.catalog).not.toHaveBeenCalled();
+      expect(h.api.listAll).not.toHaveBeenCalled();
+    });
+
+    it('does not call the market when nothing is installed', async () => {
+      const h = harness([summary()]);
+
+      await expect(h.service.pendingInstalledUpdates()).resolves.toEqual([]);
+      expect(h.api.resolve).not.toHaveBeenCalled();
+    });
+  });
+
   // Unit: the three new read paths must not invoke the synchronous disk scanner.
   // A held worker snapshot also proves simultaneous readers share one pending scan.
   it('shares background installation reads across catalog, lookup and recommendations without synchronous scans', async () => {

@@ -1783,6 +1783,13 @@ Host receipt 的 `simulatorPreviousRelId` 只允许这对 ID 和 root 路径，�
   [远程输入框的轻量插件授权查询](protocol-compatibility/remote-composer-plugin-grant-query.md)。
   插件变化通知（`collectionId: "plugins"`）也包括角标变化，收到通知不代表批准状态变了；
   监听插件变化的组件按 `engineering-conventions.md` §8.6 过滤、合并刷新。
+- 新建本机 Meka 助理会话前的「先更新插件」提示走 `meka-plugin-market:pending-updates` →
+  `PluginMarketService.pendingInstalledUpdates()`：**只**对账本里已装的 pluginId 批量
+  `resolve`，返回 `PluginPendingUpdate` 三字段；不得为此改读全量 `snapshot()`，也不得顺手
+  跑默认安装／自动更新对账。Renderer 按 owner 缓存 60 秒并合并并发调用，订阅
+  `ghosts:changed` 在已装插件变化时立即作废缓存与在途结果；检查失败或 2 秒内无结论必须
+  fail-open（不弹、不阻断新建）。规则与验证项见
+  [`meka-whitelist-verification.md`](meka-whitelist-verification.md) WL-31。
 - 精确实例键走 `findInstalledInstance`。它返回 undefined 也可能只是注册表缓存还答不上来：
   这时最多回退一次 `list()`，再按同一实例键精确匹配，回退后仍找不到才判不存在；不得改按
   名字搜索 `availableGhosts()`，也不得转到同名的其他副本（页面工具调用见 #9936）。

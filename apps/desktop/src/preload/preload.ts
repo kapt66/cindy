@@ -2042,6 +2042,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('meka-plugin-market:snapshot'),
     installedGhostIds: (): Promise<string[]> =>
       ipcRenderer.invoke('meka-plugin-market:installed-ghost-ids'),
+    pendingUpdates: (): Promise<import('../shared/pluginMarket').PluginPendingUpdate[]> =>
+      ipcRenderer.invoke('meka-plugin-market:pending-updates'),
     detail: (pluginId: string): Promise<import('../shared/pluginMarket').PluginMarketDetail> =>
       ipcRenderer.invoke('meka-plugin-market:detail', pluginId),
     install: (

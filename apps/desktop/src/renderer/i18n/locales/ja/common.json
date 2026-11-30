@@ -21172,6 +21172,12 @@
     "deleteFailed": "スキルの公開を削除できませんでした"
   },
   "meka": {
+    "pluginUpdatePrompt": {
+      "title": "Meka プラグインの更新があります",
+      "description": "{{names}} に新しいバージョンがあります。先にプラグインを更新しますか？",
+      "update": "プラグインを更新",
+      "continue": "続行"
+    },
     "title": "Meka プロジェクト",
     "subtitle": "プロジェクトのロールと正式フロー",
     "manage": "Meka",

@@ -66,6 +66,29 @@ export interface PluginMarketSnapshot {
   organizationAccessError?: string | null;
 }
 
+/**
+ * 一个「已装且有更新」的插件的最轻量投影。
+ *
+ * 只服务「新建某类任务前先问一句要不要更新插件」这类提示：Main 只对已装插件
+ * 做批量 resolve，不读全量目录，也不把图标／统计等大字段送进 Renderer。
+ */
+export interface PluginPendingUpdate {
+  pluginId: string;
+  name: string;
+  version: string;
+}
+
+export function isPluginPendingUpdate(value: unknown): value is PluginPendingUpdate {
+  if (typeof value !== 'object' || value === null) return false;
+  const item = value as Partial<PluginPendingUpdate>;
+  return (
+    typeof item.pluginId === 'string' &&
+    item.pluginId.length > 0 &&
+    typeof item.name === 'string' &&
+    typeof item.version === 'string'
+  );
+}
+
 export interface PluginMarketQuery {
   query?: string;
   scope?: 'all' | PluginMarketScope | 'custom';

@@ -50,6 +50,7 @@ import type {
   PluginMarketQuery,
   PluginMarketPage,
   PluginMarketCounts,
+  PluginPendingUpdate,
   PluginRemovalUserNotice,
 } from '../../shared/pluginMarket.js';
 import {
@@ -1605,6 +1606,44 @@ export class PluginMarketService {
     check();
     items.push(...this.projectCustomItems(custom.entries, local).filter(item => ghostIds.includes(item.ghostId)));
     return { items, unavailableReason, organizationAccessError, customSourceNames, unavailableCustomSourceNames: custom.unavailableSourceNames };
+  }
+
+  /**
+   * 已装插件的可用更新（只返回提示所需的三个字段）。
+   *
+   * 只对账本里 `installed` 的 pluginId 走批量 `resolve`，不读全量目录、不跑默认安装／
+   * 自动更新对账，因此可以在新建会话前安全调用。安装快照复用
+   * `readLocalInstallSnapshot`（同一 owner 合并读取），不额外扫盘。
+   */
+  async pendingInstalledUpdates(): Promise<PluginPendingUpdate[]> {
+    if (!(await this.isConfigured())) return [];
+    const owner = captureMarketOwner();
+    const local = await this.readLocalInstallSnapshot(owner);
+    requireSameMarketOwner(owner);
+    const targets = [...new Map(
+      Object.values(local.installations)
+        .filter((record) => record.installed && isValidPluginResourceId(record.pluginId))
+        .map((record) => [record.pluginId, { key: record.pluginId, pluginId: record.pluginId }]),
+    ).values()];
+    if (targets.length === 0) return [];
+    const updates = new Map<string, PluginPendingUpdate>();
+    for (let offset = 0; offset < targets.length; offset += 100) {
+      const batch = targets.slice(offset, offset + 100);
+      const response = await this.api.resolve(batch);
+      requireSameMarketOwner(owner);
+      for (const row of response.results) {
+        if (row.status !== 'available') continue;
+        requirePluginVisibleForOwner(owner, row.plugin);
+        const item = this.toItem(row.plugin, local);
+        if (item.installState !== 'update-available') continue;
+        updates.set(item.pluginId, {
+          pluginId: item.pluginId,
+          name: item.name,
+          version: item.version,
+        });
+      }
+    }
+    return [...updates.values()];
   }
 
   /** Focus checks remote changes without scanning installations when unchanged.

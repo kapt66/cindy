@@ -21253,6 +21253,12 @@
     "deleteFailed": "Could not delete the Skill publication"
   },
   "meka": {
+    "pluginUpdatePrompt": {
+      "title": "Meka plugin updates available",
+      "description": "New versions are available for: {{names}}. Update the plugins first?",
+      "update": "Update plugins",
+      "continue": "Continue"
+    },
     "title": "Meka projects",
     "subtitle": "Project roles and formal workflows",
     "manage": "Meka",

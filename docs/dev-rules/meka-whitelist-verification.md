@@ -2896,6 +2896,51 @@ order-65 段的「用途」列进入模型上下文，属于**随包注入内容
 **边界**：只对「无 active team」这一前置生效；已有团队时语义与上游一致。**不得**把它扩成绕过授权 guard
 的通道（`assertPluginWorkerAutoAuthorized` 等把关必须仍在位）。
 
+### WL-31 新建本机 Meka 助理会话前提示 Meka 插件更新（2026-11-30 登记）
+
+**保护的不变量**：准备**新建**一条本机 Meka 助理会话时，在打开草稿之前，若已装的 Meka 插件
+有可用更新，必须弹共享确认框询问是否先更新：`去更新` 跳到 `/cc-agent/meka/plugins` 并**停止
+本次新建**，`继续` 只关弹窗、按原流程继续新建。触发只认新建入口：侧栏 Meka 项目行的普通 /
+正式流程「新建对话」，以及草稿页工作区选择器选中 Meka 项目（`source === 'meka-project'`）。
+**切换、返回或重新打开已有会话不得触发**。检查必须**只读**且轻量：只对账本里已装的插件做批量
+`resolve`，不读全量目录、不触发默认安装或自动更新对账；市场不可达、检查失败或 2 秒内无结论时
+**fail-open**（不弹、也不阻断新建）。
+
+**为什么需要它**：这是 Meka 私有产品线在「新建会话」入口上的额外行为，且依赖 Meka 独立市场
+账本与 `source === 'meka-project'` 的显式选择；上游同步若覆盖侧栏新建入口或插件市场读取路径，
+可能让提示静默消失、误读 Cindy 渠道的插件列表，或退化成每次打开会话都打扰用户。
+
+**代码锚点**：渲染层
+`apps/desktop/src/renderer/features/cc-agent/hooks/useMekaPluginUpdatePrompt.ts`
+（`confirmBeforeNewMekaSession`，2 秒 fail-open、确认与跳转）、
+`CCAgentSidebarUpper.tsx` 的 `handleCreateRegularMeka` / `handleCreateFormalMeka`、
+`NewMakerDraftRoute.tsx` 的 `handleModePickerSelect`（`source === 'meka-project'` 分支）；
+`apps/desktop/src/renderer/features/plugin/lib/mekaPluginUpdateCheck.ts`（60 秒按 owner 缓存、
+并发合并、`ghosts:changed` 立即作废、失败 fail-open）；主进程
+`apps/desktop/src/main/plugin-market/service.ts` 的 `pendingInstalledUpdates`；IPC
+`meka-plugin-market:pending-updates`（`registerIpc.ts` / `preload.ts`，只返回
+`PluginPendingUpdate` 三字段）。
+
+**自动化门禁**：
+- `pnpm --filter desktop exec vitest run src/renderer/features/cc-agent/__tests__/mekaPluginUpdatePrompt.test.tsx`
+  —— 有更新时「去更新」停止新建并跳插件页、「继续」继续新建、无更新静默、市场不可读仍新建、
+  `ghosts:changed` 后立即重读；
+- `pnpm --filter desktop exec vitest run src/renderer/features/cc-agent/__tests__/mekaSessionPresentation.test.ts`
+  —— 侧栏两个 Meka 新建入口都接确认、已有会话点击路径不接、草稿页 `meka-project` 选择已接；
+- `pnpm --filter desktop exec vitest run src/main/plugin-market/__tests__/service.test.ts -t "pending installed Plugin updates"`
+  —— 只 resolve 已装插件、不调用 `defaults` / `catalog` / `listAll`；无安装时不打市场；
+- `pnpm --filter desktop exec vitest run src/main/plugin-market/__tests__/ipcErrorBoundary.test.ts`
+  —— 新通道仍走 `invokePluginMarket` 边界。
+
+**实机验证**：**未实机验证**。待跑：装一个 Meka 市场插件并让市场存在更高版本 → 从侧栏 Meka
+项目行点「新建对话」→ 弹窗出现；点「去更新」落在 Meka 插件页且没有创建草稿；点「继续」
+正常打开草稿；切换 / 返回已有会话不弹窗；在草稿页选中 Meka 项目同样弹窗；断网或 MCPRouter
+不可达时新建不受阻。
+
+**边界**：只负责提示与跳转，**不代用户安装或更新**；真正的更新仍走插件页现有包校验、权限确认
+与安装事务。提示不提供「以后不再提示」。已装插件集合变化会让 Renderer 缓存立即作废，避免刚
+更新完又拿旧答案询问。
+
 ## 4. 最小自动化集合
 
 每次同步后的阶段 B 必须全绿。命令与覆盖项：
