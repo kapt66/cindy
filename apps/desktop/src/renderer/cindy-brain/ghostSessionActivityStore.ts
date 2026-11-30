@@ -1,8 +1,8 @@
 /**
  * ghostSessionActivityStore.ts — 意识后台活动(card-action 干活)的会话忙闲源。
  * ---------------------------------------------------------------------------
- * 主机在 card-action 派发时点亮、card-update state:'done' / TTL 超时熄灭,
- * 0↔1 转变经 'ghosts:session-activity' 推送到达。本 store 只存 busy 会话
+ * 主机在 card-action 派发时点亮、card-update state:'done' / 点击后无后续(120s) /
+ * TTL 超时熄灭,0↔1 转变经 'ghosts:session-activity' 推送到达。本 store 只存 busy 会话
  * id 集合,供侧栏 SessionStatusIcon 把"意识在干活"OR 进呼吸判断——
  * card-action 链路不经 LLM turn,makerChatStore 的 isRunning 天然不亮。
  *

@@ -196,6 +196,7 @@ const LEGACY_GHOST_SLOTS = [
   'ios-simulator',
   'mcpr',
   'live-screen',
+  'executor',
 ] as const;
 type LegacyGhostSlot = string;
 
@@ -234,6 +235,25 @@ export interface GhostMcprNeeds {
  * - 每插件同时最多 1 单在途,任务表在内存(重启即丢,查询按"查无此单、
  *   可重新提交"处理)。
  */
+/**
+ * 执行器调用（插件 → 插件）。
+ *
+ * 确认之后由宿主代调**另一个已装插件**的某个工具（典型：提交流程插件调用 `meka-p4`
+ * 的 `p4_submit`）。与 `agent` 的区别：那一档是让 Agent 起新回合，本档是直接调用目标插件
+ * 的工具，因此必须逐个目标登记（ghostId + 工具名）。
+ *
+ * 安全边界（全部由宿主强制，不依赖插件自觉）：
+ * - 只有**声明过的** (ghostId, tool) 才可调用，未声明的请求一律拒绝；
+ * - 派发沿用模型 `ghost_call` 的完整授权链（插件可见性、目标工具可见性、setup 就绪、
+ *   `session_context` 注入、目标工具审批、卡片登记），不走裸派发器；
+ * - 只在**发起调用的这次工具调用**生命周期内可用，不跨调用、不跨会话、不跨 owner；
+ * - 深度 1、禁止自调用/回环；目标插件停用、更新、换 owner 后立即拒绝。
+ */
+export interface GhostExecutorNeeds {
+  /** 目标插件与允许调用的工具；同一 ghostId 重复出现会被合并。 */
+  targets: Array<{ ghostId: string; tools: string[] }>;
+}
+
 export interface GhostAgentNeeds {
   /** 安装或更新批准后，可调用当前 manifest 声明的 Host 工具组。 */
   hostTools?: string[];
@@ -1818,6 +1838,8 @@ export interface GhostManifest {
   launch?: GhostLaunchMode;
   /** Agent 新回合能力；空对象表示只允许真实用户点击触发。 */
   agent?: GhostAgentNeeds;
+  /** 执行器调用（插件→插件）；声明即获得「代调这些工具」的能力，逐目标授权。 */
+  executor?: GhostExecutorNeeds;
   /** 随包本地 Node 工作进程声明。 */
   node?: GhostNodeNeeds;
   /** MCPRouter 逻辑 route 白名单详单；声明即获得 mcpr 能力。 */
@@ -2232,8 +2254,9 @@ export interface GhostPermissionItem {
     | 'skill'
     | 'reveal'
     | 'workspace'
-    | 'mcpr'
-    | 'live-screen';
+    | 'mcpr'
+    | 'live-screen'
+    | 'executor';
   /** i18n key 后缀,消费方拼 `settings.ghosts.perm.<labelKey>`。 */
   labelKey: string;
   /** i18n 插值参数(工具名、指令名、面板标题等)。 */
@@ -2446,6 +2469,20 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
   }
   if (manifest.reveal === true) {
     items.push({ key: 'reveal', kind: 'reveal', labelKey: 'reveal', detailKey: 'revealDetail' });
+  }
+  // executor 档:插件→插件代调,逐目标逐工具登记,装入确认里看得见、可拒绝。
+  if (manifest.executor) {
+    for (const target of manifest.executor.targets ?? []) {
+      for (const tool of target.tools ?? []) {
+        items.push({
+          key: `executor:${target.ghostId}:${tool}`,
+          kind: 'executor',
+          labelKey: 'executorTool',
+          labelArgs: { ghost: target.ghostId, tool },
+          detailKey: 'executorToolDetail',
+        });
+      }
+    }
   }
   // agent 槽:真人点击触发是基础档；后台自动触发另列一项高风险权限。
   if (manifest.agent) {
@@ -5272,6 +5309,49 @@ function validateGhostManifestInput(
     }
   }
 
+  // executor 档详单:逐目标逐工具声明,宿主只代调这些（不给泛化的插件图）。
+  let executor: GhostExecutorNeeds | undefined;
+  if (raw.executor !== undefined) {
+    if (!isPlainObject(raw.executor)) {
+      return {
+        ok: false,
+        reason:
+          'executor 必须是对象(如 { "targets": [{ "ghostId": "meka-p4", "tools": ["p4_submit"] }] })',
+      };
+    }
+    const targetsRaw = (raw.executor as Record<string, unknown>).targets;
+    if (!Array.isArray(targetsRaw) || targetsRaw.length === 0 || targetsRaw.length > 8) {
+      return { ok: false, reason: 'executor.targets 必须是 1–8 条的数组' };
+    }
+    const mergedTargets: Array<{ ghostId: string; tools: string[] }> = [];
+    for (const entry of targetsRaw) {
+      if (!isPlainObject(entry)) return { ok: false, reason: 'executor.targets 每项必须是对象' };
+      const ghostId = (entry as Record<string, unknown>).ghostId;
+      if (typeof ghostId !== 'string' || !isValidGhostId(ghostId)) {
+        return { ok: false, reason: 'executor.targets[].ghostId 必须是合法插件 id' };
+      }
+      if (ghostId === raw.id) {
+        return { ok: false, reason: 'executor 不允许指向自己(自调用)' };
+      }
+      const tools = (entry as Record<string, unknown>).tools;
+      if (
+        !Array.isArray(tools) ||
+        tools.length === 0 ||
+        tools.length > 16 ||
+        tools.some((tool) => typeof tool !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(tool))
+      ) {
+        return { ok: false, reason: 'executor.targets[].tools 必须是 1–16 个合法工具名' };
+      }
+      const existing = mergedTargets.find((item) => item.ghostId === ghostId);
+      if (existing) {
+        for (const tool of tools as string[]) if (!existing.tools.includes(tool)) existing.tools.push(tool);
+      } else {
+        mergedTargets.push({ ghostId, tools: [...new Set(tools as string[])] });
+      }
+    }
+    executor = { targets: mergedTargets };
+  }
+
   // agent 槽详单:有槽无详单 = 仅允许真实用户点击触发；background 是
   // 独立高风险加档。写了详单却没申请槽属于清单自相矛盾。
   let agent: GhostAgentNeeds | undefined;
@@ -5324,7 +5404,12 @@ function validateGhostManifestInput(
       return { ok: false, reason: 'agent.observe must be boolean' };
     }
     if (!preserveHistoricalTasks && agentRaw.companions !== undefined && typeof agentRaw.companions !== 'boolean') return { ok: false, reason: 'agent.companions must be boolean' };
-    if (agentRaw.background !== true && agentRaw.errand !== true && agentRaw.schedule !== true && agentRaw.tasks !== true && agentRaw.observe !== true && agentRaw.companions !== true && Object.keys(unknownDeclarationFields(agentRaw, preserveHistoricalTasks ? ['background', 'errand', 'schedule'] : ['background', 'errand', 'schedule', 'tasks', 'hiddenTasks', 'targets', 'delegation', 'observe', 'companions'])).length === 0) {
+    // 作者清单：只要用户点击触发就应省略 agent 字段，写空对象按自相矛盾拒。
+    // **已装/写入路径**(preserveHistoricalTasks)不能套这条：宿主自己会把 v2 的
+    // `slots: [... "agent"]` 归一化成 `agent: {}`，再用作者口径校验就等于拒绝自己
+    // 刚写下的东西（2026-11-30 真机：同步时报 `refusing to write invalid ghost
+    // receipt: agent 能力详单只有 ...`）。
+    if (!preserveHistoricalTasks && agentRaw.background !== true && agentRaw.errand !== true && agentRaw.schedule !== true && agentRaw.tasks !== true && agentRaw.observe !== true && agentRaw.companions !== true && Object.keys(unknownDeclarationFields(agentRaw, ['background', 'errand', 'schedule', 'tasks', 'hiddenTasks', 'targets', 'delegation', 'observe', 'companions'])).length === 0) {
       return {
         ok: false,
         reason:
@@ -7081,6 +7166,7 @@ function validateGhostManifestInput(
       ...(mcpr !== undefined ? { mcpr } : {}),
       ...(slots.includes('reveal') ? { reveal: true as const } : {}),
       ...(cindy !== undefined ? { cindy } : {}),
+      ...(executor !== undefined ? { executor } : {}),
       ...(agent !== undefined || prepared.v3BaseAgent || slots.includes('agent')
         ? { agent: agent ?? {} }
         : {}),

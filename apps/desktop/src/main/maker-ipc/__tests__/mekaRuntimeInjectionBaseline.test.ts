@@ -24,8 +24,9 @@ import type { MakerSessionCreateOpts } from '../sessionRequest.js';
  * 55 `meka.submit-intent` / 60 `meka.role-context` / 65 `meka.project-references` /
  * 70 `meka.role-prompt`。原先的 10 档里有 7 档是战斗段，已随战斗业务与 workflow 机制整体退役
  * （2026-09-29）；2026-11-19 又在空档 55 新增了提交意图段（原有 60 / 65 / 70 的数值与文本
- * 未改）。本文件因此**删除**了逐条战斗注入基线（含战斗 resume 与战斗 vendorOptions 键序），
- * 只保留机制面（解析 / 落地 / resume 短路 / 原子写入 / order 表 / 各注入段）的基线。
+ * 未改）；2026-11-30 该段正文按 `meka-submit` 的单入口 `submit` 重写（order 55、marker 与既有
+ * 60/65/70 均未变）。本文件因此**删除**了逐条战斗注入基线（含战斗 resume 与战斗 vendorOptions
+ * 键序），只保留机制面（解析 / 落地 / resume 短路 / 原子写入 / order 表 / 各注入段）的基线。
  *
  * 约定：
  * - 只用显式字面量断言，不使用 snapshot（inline 或外部文件都不行），这样任何一处注入
@@ -203,7 +204,7 @@ describe('meka runtime injection baseline', () => {
 
     expect(opts.userPrompt).toBe(
       expectedPrompt([
-        // order 55：提交意图 → 工具发现优先（2026-11-19 新增空档段，见 §3.3）。
+        // order 55：提交意图 → 先取改动清单、再走 meka-submit 单入口 submit（2026-11-19 新增空档段，见 §3.3）。
         mekaSubmitIntentPrompt(),
         roleContextSection('general-development', '通用开发'),
         NON_COMBAT_ROLE_PROMPT,
@@ -651,7 +652,7 @@ describe('meka project references segment (order 65)', () => {
     // 其余段落不受影响（与既有基线一致）。
     expect(opts.userPrompt).toBe(
       expectedPrompt([
-        // order 55：提交意图 → 工具发现优先（2026-11-19 新增空档段，见 §3.3）。
+        // order 55：提交意图 → 先取改动清单、再走 meka-submit 单入口 submit（2026-11-19 新增空档段，见 §3.3）。
         mekaSubmitIntentPrompt(),
         roleContextSection('general-development', '通用开发'),
         NON_COMBAT_ROLE_PROMPT,
@@ -783,25 +784,26 @@ describe('meka project references segment (order 65)', () => {
 });
 
 // ————————————————————————————————————————————————————————————————
-// 第 17 组（order 55）：提交意图段 `meka.submit-intent`（2026-11-19）。
+// 第 17 组（order 55）：提交意图段 `meka.submit-intent`（2026-11-19 新增，2026-11-30 正文重写）。
 //
 // 测试价值
 // - 生产入口与可观察结果：`applyMekaRuntimeConfig` 落在 Meka 新会话的 system 前缀里时，
-//   出现固定的「提交意图 ⇒ 工具发现优先」规则段；非 Meka 会话不出现（见上方
-//   `writes nothing for a non-Meka session` 的负向断言）。
+//   出现固定的「提交意图 ⇒ 先取改动清单、再走插件单入口 `submit`」规则段；非 Meka 会话不出现
+//   （见上方 `writes nothing for a non-Meka session` 的负向断言）。
 // - Bug／规则依据：真实会话 4f09d41f-a5f7-4572-8fbd-a88cd81a4d76（Pi harness，用户只说
 //   「帮我提交模块表定义」）先跑了 13 次 `bash`、2 次 `read`、1 次 `grep`（全盘 find / p4 CLI
-//   探测 / 全仓 grep），**0 次**插件发现调用，直到 turn 被 abort 都没发出提交。规则与边界
-//   登记在 `docs/dev-rules/meka-injection-layer.md` §3.3。
+//   探测 / 全仓 grep），**0 次**插件调用，直到 turn 被 abort 都没发出提交。2026-11-30 起
+//   `meka-submit` 收敛为单入口 `submit`（13 步 prompt 驱动流程已不存在），段正文随之改写；
+//   规则与边界登记在 `docs/dev-rules/meka-injection-layer.md` §3.3。
 // - 现有覆盖缺口：本文件其它组只钉 60 / 65 / 70 的文本与 order，没有任何用例保护
-//   「提交意图先走插件流程」这条顺序（插件花名册已在系统提示里，缺的就是顺序）。
+//   「提交意图先取清单、再把清单交给插件、之后只按插件返回值行动」这条顺序。
 // - 最小失败输入：一次 Meka bootstrap（`baseOpts` 默认输入）——旧实现产出的前缀里没有
 //   `[MEKA_SUBMIT_INTENT]`。
 // - tier：unit（注入层落地，纯内存 fake，无 I/O）。
 // ————————————————————————————————————————————————————————————————
 
 describe('meka submit-intent segment (order 55)', () => {
-  it('injects the tool-discovery-first rule for Meka sessions and pins its prose', async () => {
+  it('injects the change-list-first → submit rule for Meka sessions and pins its prose', async () => {
     const opts = baseOpts({ userPrompt: USER_PROMPT });
 
     await applyMekaRuntimeConfig(opts, {
@@ -816,23 +818,48 @@ describe('meka submit-intent segment (order 55)', () => {
     // 散文契约（字面量，不从构建器推导）：改字必须同时改这里与 §3.3，否则就是契约变更。
     expect(section.split('\n')).toEqual([
       '[MEKA_SUBMIT_INTENT]',
-      '用户说「提交 / 提交代码 / 提交改动 / 提交服务器 / 推送建 MR」时，第一步固定是工具发现，不是探测：',
-      '工具发现先确认本机插件清单（Pi 经 cindy_mcp_list_tools 网关；Claude/Codex 直连本机插件的 MCP 工具），再 ghost_info(meka-submit) → ghost_call 调 meka-submit 的 list_tools，拿到该插件流程后再动手。若当前会话没有 meka-submit 插件（它是市场安装插件、不随包），如实告知用户，并按用户确认改用本机 CLI 或既有流程，不得假装插件可用。',
-      '拿到插件流程前，禁止用 p4 / git 等 CLI 探测或执行提交，禁止用全仓 find / grep 猜要提交什么。',
-      '提交对象只可能是「已存在的改动」：先确定改动来源再谈范围——P4 项目用 meka-p4 的 p4_status（pending changelists / 未 open 改动）；远程 Git 项目用 MCPRouter 的 mcpr-project-manager 的 git_status（工作树未提交改动）。',
-      '文件名词（例如「模块表定义」）先在改动清单里模糊匹配；匹配不到就问用户，不得改用全仓 grep 去找。',
+      '提交意图（提交 / 提交代码 / 推送 / 建 MR）：先用一次只读调用取改动清单——本机 P4 项目用 meka-p4 的 p4_status，远程 Git 项目用 mcpr-project-manager 的 git_status；取清单前不得用 p4 / git 等 CLI 探测，也不得全仓 find / grep。',
+      '取到清单后调用 meka-submit 的 submit：changes 传清单原文，hint 传用户原话。',
+      'submit 之后由插件用卡片问用户 Jira 单、新提交还是追加评审、1–3 位评审人：你不要自己问，不要为它们调用 ask_user_question，也不得改用其它工具或旧流程提交。',
+      '按 submit 的返回继续：need_facts 就取它点名的改动清单再调 submit；awaiting_user 就等用户在卡片上作答；need_execution 就只调用结果点名的那一个执行调用，并把原样结果作为 execution 传回。',
+      '当前会话没有 meka-submit 插件时（市场安装、不随包），如实告知用户并按用户确认改用本机 CLI 或既有流程，不得假装插件可用。',
       '[/MEKA_SUBMIT_INTENT]',
     ]);
-    // 顺序即语义：先列工具清单 → 再看单个插件 → 再拿插件流程；真实缺陷正是跳过前两步直接探测。
-    const listToolsIndex = section.indexOf('cindy_mcp_list_tools');
-    const ghostInfoIndex = section.indexOf('ghost_info');
-    const submitPluginIndex = section.indexOf('meka-submit');
-    expect(listToolsIndex).toBeGreaterThan(-1);
-    expect(listToolsIndex).toBeLessThan(ghostInfoIndex);
-    expect(ghostInfoIndex).toBeLessThan(submitPluginIndex);
-    // 提交对象是「已存在的改动」：P4 与远程 Git 两条来源都要从改动清单出发，而不是猜。
-    expect(section).toContain('p4_status');
-    expect(section).toContain('git_status');
+    // 顺序即语义：先用一次只读调用取改动清单（P4 / 远程 Git 两条来源），再把清单原文交给插件
+    // 单入口 `submit`；真实缺陷正是跳过取清单直接探测，或自己跑旧的多步流程。
+    const p4StatusIndex = section.indexOf('p4_status');
+    const gitStatusIndex = section.indexOf('git_status');
+    const submitEntryIndex = section.indexOf('meka-submit 的 submit');
+    expect(p4StatusIndex).toBeGreaterThan(-1);
+    expect(gitStatusIndex).toBeGreaterThan(p4StatusIndex);
+    expect(submitEntryIndex).toBeGreaterThan(gitStatusIndex);
+    // `submit` 的两个入参顺序：`changes` 传清单原文，`hint` 传用户原话。
+    const changesIndex = section.indexOf('changes');
+    const hintIndex = section.indexOf('hint');
+    expect(changesIndex).toBeGreaterThan(submitEntryIndex);
+    expect(hintIndex).toBeGreaterThan(changesIndex);
+    // 之后只按插件返回值行动：need_facts → awaiting_user → need_execution 的先后即语义。
+    const needFactsIndex = section.indexOf('need_facts');
+    const awaitingUserIndex = section.indexOf('awaiting_user');
+    const needExecutionIndex = section.indexOf('need_execution');
+    expect(needFactsIndex).toBeGreaterThan(submitEntryIndex);
+    expect(awaitingUserIndex).toBeGreaterThan(needFactsIndex);
+    expect(needExecutionIndex).toBeGreaterThan(awaitingUserIndex);
+    // Jira 单 / 新提交或追加评审 / 评审人这些卡片由插件拥有：模型不得自己问，也不得用
+    // `ask_user_question` 替代；`need_execution` 指的执行调用只允许结果里点名的那一个。
+    expect(section).toContain('ask_user_question');
+    expect(section).toContain('execution');
+    // 旧 13 步 prompt 驱动流程已随插件重设计删除：段里不得再出现旧入口名，否则等于把流程重新
+    // 交回模型自己跑（`list_tools` / `call_tool` 只为兼容存在，不得用于提交）。
+    for (const legacyEntry of [
+      'list_tools',
+      'call_tool',
+      'submit_start',
+      'submit_check',
+      'submit_confirm',
+    ]) {
+      expect(section).not.toContain(legacyEntry);
+    }
     // 插件缺失兜底：meka-submit 是市场安装插件、不随包，缺插件时不得把「提交」挡成死路，
     // 也不得假装插件可用；必须如实告知并让用户确认改走本机 CLI/既有流程。
     expect(section).toContain('没有 meka-submit 插件');

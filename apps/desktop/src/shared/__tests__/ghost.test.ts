@@ -5383,4 +5383,33 @@ describe('ghost · readme 详细介绍声明', () => {
     expect(validateProtocolManifest(raw).ok).toBe(ok);
     if (desktop.ok) expect(desktop.manifest.readme).toEqual(readme);
   });
+
+});
+
+// 第24项：executor 声明逐目标逐工具进入权限清单；自调用、非法工具名、空目标一律拒。
+// 依据：插件→插件代调是新增的基座能力，授权面必须窄到「声明过的 (ghostId, tool)」。
+it('declares executor targets as per-tool permissions and rejects self / invalid targets', () => {
+  const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'flow-plugin', name: 'Flow', version: '1.0.0', kind: 'chip', entry: 'main.js' };
+  const validated = validateGhostManifest({
+    ...base,
+    executor: { targets: [{ ghostId: 'meka-p4', tools: ['p4_submit', 'p4_status'] }] },
+  });
+  if (!validated.ok) throw new Error('invalid fixture: ' + validated.reason);
+  expect(
+    ghostPermissionItems(validated.manifest).filter(item => item.key.startsWith('executor:')).map(item => item.key),
+  ).toEqual(['executor:meka-p4:p4_submit', 'executor:meka-p4:p4_status']);
+  expect(validateGhostManifest({ ...base, executor: { targets: [{ ghostId: 'flow-plugin', tools: ['x'] }] } }).ok).toBe(false);
+  expect(validateGhostManifest({ ...base, executor: { targets: [{ ghostId: 'meka-p4', tools: ['P4 Submit'] }] } }).ok).toBe(false);
+  expect(validateGhostManifest({ ...base, executor: { targets: [] } }).ok).toBe(false);
+});
+
+// 第25项：作者清单里空的 agent 详单要拒（要求省略字段），但宿主自己归一化出来的
+// `agent: {}` 必须能被已装/写入路径接受——否则同步时会拒绝自己刚写下的清单。
+// 依据：2026-11-30 真机 `refusing to write invalid ghost receipt: agent 能力详单只有…`。
+it('rejects an empty agent declaration from authors but accepts the host-normalized one', () => {
+  const base = { schemaVersion: 2, minCindyVersion: '0.1.0', id: 'click-only', name: 'Click only', version: '1.0.0', kind: 'chip', entry: 'main.js', slots: ['tool', 'agent'] as string[], agent: {} };
+  // 作者清单（v2 + agent 槽）写空详单仍按自相矛盾拒：只要点击触发就该省略 agent 字段。
+  expect(validateGhostManifest(base).ok).toBe(false);
+  // 但写入/已装路径必须接受：宿主自己会把 `slots: ["agent"]` 归一化成 `agent: {}`。
+  expect(validateInstalledGhostManifest(base).ok).toBe(true);
 });

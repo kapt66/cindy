@@ -254,6 +254,10 @@ const desktopGuardInclude = [
   // register.ts would load Electron, so the test reads source text instead; that extraction stays in
   // the guard tier, as remoteViews above.
   'src/main/maker-ipc/__tests__/orcaModelSelectionIntent.test.ts',
+  // WL-31：新建本机 Meka 助理会话前的插件更新提示是**调用点接线**（侧栏两个新建入口 +
+  // 草稿页 meka-project 分支，「已有会话点击不触发」没有单模块运行时能断言）。静态断言
+  // 放 guard tier，行为级覆盖留在 unit tier 的 mekaPluginUpdatePrompt.test.tsx。
+  'src/renderer/features/cc-agent/__tests__/mekaPluginUpdatePromptWiring.guard.test.ts',
   'src/renderer/features/cc-agent/sidebar/__tests__/sessionCardReviewRegressions.test.ts',
   'src/renderer/__tests__/orcaModelWindowSelection.test.ts',
   'src/renderer/__tests__/markdownRendererXdtAudio.test.ts',

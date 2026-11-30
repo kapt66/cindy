@@ -1179,6 +1179,9 @@ Desktop 的产品共用正文在 `apps/desktop/src/main/maker-host/host-system-p
 
 ### 4.3 本轮登记：Meka 提交意图段（order 55，2026-11-19）
 
+> **2026-11-30 注**：该段正文已按 `meka-submit` 的单入口 `submit` 重写，**当前正文与验证以 §4.4
+> 为准**；本节记录的是 2026-11-19 当日的正文与依据，保留为历史。
+
 - **改了什么（有效 prompt 增量）**：Meka 注入层在空档 **55** 新增一段
   `meka.submit-intent`（`[MEKA_SUBMIT_INTENT]`，文本唯一来源
   `apps/desktop/src/main/meka-injection/mekaPrompts.ts` 的 `mekaSubmitIntentPrompt`），
@@ -1212,6 +1215,46 @@ Desktop 的产品共用正文在 `apps/desktop/src/main/maker-host/host-system-p
   内容），本节据此登记为**「按维护者直接指示实现」**，**不伪造书面签名**，也没有独立的书面确认
   文件；**缓存率影响未实测**这一条不因指示而消失。
 
+### 4.4 本轮登记：Meka 提交意图段正文重写（order 55，2026-11-30）
+
+- **改了什么（有效 prompt 增量）**：`meka-submit` 插件重设计为单入口 `submit`（原 13 步 prompt
+  驱动流程 `list_tools` → `submit_start` → `submit_check` → `submit_confirm` → … 已不存在），
+  §4.3 记录的 order 55 段正文随之重写。段仍是**固定常量**、**7 行**（marker + 5 条正文 + 闭合
+  marker），文本唯一来源 `apps/desktop/src/main/meka-injection/mekaPrompts.ts` 的
+  `mekaSubmitIntentPrompt`。新正文四条：① 提交意图 ⇒ 先用**一次只读调用**取改动清单（本机 P4
+  用 `meka-p4` 的 `p4_status`、远程 Git 用 `mcpr-project-manager` 的 `git_status`），取清单前
+  禁止 p4/git CLI 探测与全仓 find/grep；② 把清单原文作为 `changes`、用户原话作为 `hint` 交给
+  `meka-submit` 的 `submit`；③ 此后选 Jira 单、选新提交/追加评审、选 1–3 位评审人由插件的聊天
+  卡片问用户，模型不得自己问、不得用 `ask_user_question` 替代、不得改用其它工具或旧流程提交，
+  只按 `need_facts` / `awaiting_user` / `need_execution` 继续（`need_execution` 只调用结果点名
+  的那一个执行调用，并把原样结果作为 `execution` 传回）；④ 没有 `meka-submit` 插件时如实告知
+  用户、不得假装插件可用（沿用 2026-11-19 终审补的兜底）。
+- **没有变的**：段 id `meka.submit-intent`、order（55）、marker（`[MEKA_SUBMIT_INTENT]`）、推入点
+  （`mekaResolvePlan.ts` 的 `resolveBootstrapInjection`）与注入条件（仅 Meka 助理会话 bootstrap；
+  `resolveFrozenInjection` 仍不注入，I4；非 Meka 零影响，I6）。**60 / 65 / 70 三段的数值与文本
+  一个字符未改**（I1）；段行数仍为 7，前缀稳定性契约不变。
+- **改的依据**：`meka-submit` 的插件契约变更（单入口 `submit` + 聊天卡片 + 一次原生确认），
+  `list_tools` / `call_tool` 仅为兼容保留、不得再用于提交。旧正文会把模型引向已不存在的多步
+  流程，必须同步改写。规则与验证登记在
+  [`meka-injection-layer.md`](meka-injection-layer.md) §3.3。
+- **前缀变化范围**：只落在 **Meka 会话**且**只在 bootstrap（新建）路径**，Claude / Codex / Pi
+  共用同一份 `userPrompt` 组装 ⇒ 三者的 Meka **新会话**前缀同步变化；**旧 Meka 会话前缀不变**，
+  存量会话要等下一次新建任务才拿到新正文；非 Meka 会话零影响。
+- **缓存率影响（按 §3.1 口径）：未实测。** 新正文仍是会话装配时求值一次、会话内恒定，无时间戳 /
+  随机数 / 递增计数；代价与任何 system 文本改动相同——已存在的 Meka 会话与新前缀不再命中同一
+  缓存条目。**本次没有跑前后缓存率对比**，按 §3.4 登记为**未实测**。
+- **验证（定向实跑，2026-11-30）**：`mekaRuntimeInjectionBaseline.test.ts` 第 17 组的散文期望
+  逐行替换为上述新正文（用例组数不变、断言强度未降：仍逐行字面量钉散文、仍钉段内先后、仍钉
+  插件缺失兜底、段只出现一次且在 `[MEKA_ROLE_CONTEXT]` 之前，并**新增**「旧 13 步入口名不在
+  段内」的负向断言）；`pnpm --filter desktop exec vitest run
+  src/main/maker-ipc/__tests__/mekaRuntimeInjectionBaseline.test.ts
+  src/main/maker-ipc/__tests__/mekaRuntimeInjection.test.ts` → **2 文件 / 44 例通过**
+  （baseline 19 + injection 25）。**未跑**：全量 `test:unit:related` / `pnpm test:unit`、desktop
+  `typecheck`（按任务要求跳过长门禁）、`desktop:session-smoke`、真机行为观察。
+- **owner 确认（诚实来源）**：维护者以直接任务描述要求改写这段 system prompt（含插件新形态与
+  要求写入的四条），本节据此登记为**「按维护者直接指示实现」**，**无书面签名**；缓存率影响
+  未实测这一条不因指示而消失。
+
 ## Review 清单
 
 1. Agent 逻辑是否留在了 maker-core，而不是散进 Main／Renderer 重造 Agent Loop？
@@ -1226,7 +1269,9 @@ Desktop 的产品共用正文在 `apps/desktop/src/main/maker-host/host-system-p
    （授权本次交付提交/推送）」、**没有书面签名**；而**缓存率影响仍未实测**，这一条不因指示而消失。
    **2026-09-29 的随包提示词正文删除 + 注入段 10 → 3 见 §4.2** —— 同一种登记口径
    （「按维护者直接指示」、无书面签名、**缓存率影响未实测**）；§4.1 里「已删除 SAGA2 整段」这句话
-   以 §4.2 为准：那段是 **2026-09-29** 才真正删除的。）
+   以 §4.2 为准：那段是 **2026-09-29** 才真正删除的。
+   **2026-11-30 的 Meka 提交意图段正文重写见 §4.4** —— 同为「按维护者直接指示」、无书面签名、
+   缓存率影响未实测；该段 2026-11-19 的原正文见 §4.3（历史）。）
 
 命中 system prompt 未确认、或核心指标路径改动缺实测的 PR 必须阻断。验证命令按
 [`desktop-development.md`](desktop-development.md) 选择；指标类回退无法靠静态检查发现，

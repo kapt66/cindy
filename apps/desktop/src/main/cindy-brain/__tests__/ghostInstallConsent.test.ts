@@ -670,3 +670,50 @@ describe('gh-cli 声明在更新确认里的新增权限判定', () => {
   });
 });
 
+
+/**
+ * 开发目录级预授权（2026-11-30，用户裁决：Dev 模式应始终跑最新，权限变化不再逐个打断）。
+ *
+ * 它不是「静默扩权」：授权来自用户对这个开发目录的一次显式选择，结论仍是
+ * `confirmed` 并绑定本次事实与包摘要/受体身份；落位前的 `assertGhostInstallConsent`
+ * 与用户点过确认的路径同一把锁，事实变了就作废。
+ */
+describe('pre-authorized（开发目录级预授权）', () => {
+  const policy = { mode: 'pre-authorized' as const, reason: 'dev-directory-opt-in' as const };
+
+  it('新增权限时不弹窗，但仍产出与真实确认等价的绑定结论', async () => {
+    const base = manifest(['api.weather.test']);
+    const next = manifest(['api.weather.test', 'other.test']);
+    const old = installed(base);
+    const decision = await obtainGhostInstallConsent(policy, old, next, reviewedDigest);
+    expect(decision).toMatchObject({ mode: 'confirmed', preAuthorized: true });
+    assertGhostInstallConsent(decision, old, next, reviewedDigest);
+    // 包字节或受体变了，预授权同样失效（不是 blanket exempt）。
+    expect(() => assertGhostInstallConsent(decision, old, next, replacedDigest)).toThrow();
+    expect(() =>
+      assertGhostInstallConsent(
+        decision,
+        installed(next, { state: 'approved', revision: '00000000-0000-4000-8000-000000000002' }),
+        next,
+        reviewedDigest,
+      ),
+    ).toThrow();
+    // 受体完全不同（例如从未安装过）时事实种类都变了，同样不能沿用。
+    expect(() => assertGhostInstallConsent(decision, null, next, reviewedDigest)).toThrow();
+  });
+
+  it('授权派生与用户点过确认的路径一致（控制点 / 任务能力照常生效）', async () => {
+    const base = manifest(['api.weather.test']);
+    const next: GhostManifest = { ...base, agent: { tasks: true } };
+    const old = installed(base);
+    const decision = await obtainGhostInstallConsent(policy, old, next, reviewedDigest);
+    expect(confirmedTaskCapability(decision, old, next)).toBe(true);
+  });
+
+  it('没有新增权限时就是 unprompted，不写出一条假确认', async () => {
+    const same = manifest(['api.weather.test']);
+    await expect(
+      obtainGhostInstallConsent(policy, installed(same), same, reviewedDigest),
+    ).resolves.toEqual({ mode: 'unprompted' });
+  });
+});

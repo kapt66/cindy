@@ -25,15 +25,17 @@ Meka Skill 分为两层：
 `roleDefaults`、角色 Skill/MCP 选择或旧任务中的角色配置来决定是否启用。项目和角色不能排除
 这组平台基线。专用 MCPR 远端 Worker 继续使用窄能力包，不继承普通 Meka 平台 Skill/provider。
 
-**「短的自动路由契约」的现状要说准（2026-09-29 订正；2026-11-19 补段）**：本节此前承诺平台基线里带一段
+**「短的自动路由契约」的现状要说准（2026-09-29 订正；2026-11-19 补段；2026-11-30 段正文重写）**：本节此前承诺平台基线里带一段
 「短的自动路由契约」。**代码里从来没有这样一个注入段**——注入层的 prompt 段现为四段
 （`meka.submit-intent` 55 / `meka.role-context` 60 / `meka.project-references` 65 /
 `meka.role-prompt` 70，见
 [`../dev-rules/meka-injection-layer.md`](../dev-rules/meka-injection-layer.md) §3），
-平台基线**不产生任何 prompt 段**。其中 2026-11-19 新增的 order 55 段是**提交意图的顺序规则**
-（用户要「提交 / 推送建 MR」时先 `cindy_mcp_list_tools` → `ghost_info(meka-submit)` → 插件
-`list_tools`，拿到流程前禁止 CLI 探测与全仓 find/grep；提交对象只可能是已存在的改动，P4 用
-`p4_status`、远程 Git 用 `git_status`），**不是**本节的自动路由契约，也不选能力。原承诺实际由
+平台基线**不产生任何 prompt 段**。其中 2026-11-19 新增、2026-11-30 重写的 order 55 段是
+**提交意图的顺序规则**（用户要「提交 / 推送建 MR」时先用一次只读调用取改动清单——P4 用
+`p4_status`、远程 Git 用 `git_status`，取清单前禁止 CLI 探测与全仓 find/grep；清单取到后调用
+`meka-submit` 的 `submit`（`changes` = 清单原文、`hint` = 用户原话），此后选 Jira 单／新提交或
+追加评审／评审人由插件自己的聊天卡片向用户提问，模型只按 `need_facts` / `awaiting_user` /
+`need_execution` 继续），**不是**本节的自动路由契约，也不选能力。原承诺实际由
 **两个非 prompt 载体**满足：
 
 1. **`platform-capabilities` Skill 正文**（36 行）—— 能力阶梯、配置层级、恢复与降级、

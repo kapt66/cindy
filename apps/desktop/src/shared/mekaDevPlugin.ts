@@ -2,6 +2,9 @@ import type { GhostManifest, GhostTrustInfo, InstalledGhost } from './ghost';
 
 export type MekaDevPluginStatus = 'watching' | 'syncing' | 'error';
 
+/** 见 `MekaDevPluginItem.errorCode`。当前只有「等用户确认新增权限」一种。 */
+export type MekaDevPluginErrorCode = 'CONSENT_REQUIRED';
+
 export interface MekaDevPluginItem {
   /** 开发副本在 Ghost runtime 内的独立身份。 */
   runtimeId: string;
@@ -10,6 +13,14 @@ export interface MekaDevPluginItem {
   sourceDir: string;
   status: MekaDevPluginStatus;
   error?: string;
+  /**
+   * `error` 的机器可读分类。
+   *
+   * - `CONSENT_REQUIRED`：后台同步被「更新新增权限、需要用户确认」挡住。
+   *   这不是内容错误，watcher 永远不会自行成功；插件页据此换成「待确认新增权限」
+   *   并给一个走 `prompt` 授权的一次性同步入口。
+   */
+  errorCode?: MekaDevPluginErrorCode;
   updatedAt?: number;
   /**
    * 源码 `ghost.json` 声明的版本,即下一次打包/同步会产出的版本。
@@ -21,6 +32,14 @@ export interface MekaDevPluginItem {
    * 与 `sourceVersion` 同时存在且不同 = 源码改过但还没同步。
    */
   installedVersion?: string;
+  /**
+   * 用户是否授权「这个开发目录后续的权限变化自动接受」。
+   *
+   * 默认关闭。开启后，后台 watcher 同步遇到新增权限不再停下等确认，而是按目录级
+   * 预授权落位（仍绑定包摘要与权限面，见 `ghostInstallConsent.ts` 的
+   * `pre-authorized`）。只作用于这一个目录，不跨插件、不跨目录。
+   */
+  autoAcceptPermissionChanges?: boolean;
 }
 
 export interface MekaDevPluginInspection {

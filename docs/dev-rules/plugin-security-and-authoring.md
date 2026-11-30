@@ -132,6 +132,29 @@ currentOrganization 核对同组织、同 membership 与 owner 后补齐，不�
 新 root 技能快照的断链回收识别 `_ns/_root/<id>`，仍须核对受管根、root 身份和插件 ID，
 不得覆盖真实目录或删除外来链接。
 历史交互卡及手机插件资源只按持久化的物理实例键定位，实例消失后不得回退到同名逻辑身份。
+交互卡按钮点击起的后台活动（会话侧栏「进行中」呼吸，`cindy-brain/ghostSessionActivity.ts`）
+必须由宿主给出结论，三条终点取先到者：**点击后没有后续**（`GHOST_SESSION_CARD_ACTION_FOLLOW_UP_MS`，
+120s，可经 `GhostSessionActivityDeps.followUpMs` 配置；窗口按 120s 而非更短，避免正常但慢的动作
+被提前熄忙态）——用户点完按钮后插件既没有续期也没有 `done`，宿主判定这次点击已经结束
+（`card action no follow-up` + 一次 `busy:false`）；卡位无供片按静默 TTL
+（`GHOST_SESSION_ACTIVITY_TTL_MS`，180s）；声明 `state:'working'` 的持续续期按**手势绝对
+上限**（`GHOST_SESSION_ACTION_MAX_MS`，600s，自点击起算、续期不得后移）。三条到点都由宿主记一条
+warn 并广播一次 `busy:false`。**同一张卡（被点的根卡）或同一会话同一意识的供片都算这次点击的后续**
+——插件多数原地更新被点的那张卡，不供衍生卡位。
+**宿主自持的等待不占这个窗口**：插件经 `confirm-request` 弹宿主原生确认框时，宿主在
+`ghost-pipe:send` 的 confirm 分支用 `holdForGhost(ghostId, 'confirm')` / `releaseForGhost(ghostId)`
+挂起 followUp 兜底与静默 TTL（只保留手势绝对上限），框关闭（作答／取消／超时）后从释放时刻重新起算；
+用户在确认单上停留几十秒是正常操作，不得因此收掉忙态或让后续供片闪断。
+done 按 callId 精确收口失败时（插件把结果画在自己的 run 内 cardId 上、与点击卡位对不上），宿主按
+「同一会话 + 同一意识」收口**最早一次还没供过片的点击**（`done closed session activity`），并保持
+「一次答复只回应一次点击」与「已供过片的点击等自己的 done」两条既有语义；不会误伤同会话里其它插件的活动。
+宿主经管子**已经看到**这次点击的代调失败时（`executor-request` 返回结构化失败）立即按
+`noteCardActionFailed` 收口并记 `card action failed`，不等 TTL；插件若继续干活，后续
+`state:'working'` 供片会重新点亮。
+插件动作 handler 抛错、逻辑页卡死、把 `done` 画在别的卡位或一直声明 working，都不得让会话无限期
+显示进行中（2026-11-30 真机两例：`meka-submit`「确认并提交」的 `executor-request` 失败后卡在进行中；
+「先不提交」插件已回 `state:'done'` 的「已取消」卡但 done 的 callId 与点击卡位不同，会话仍亮）。
+正常 `card-update state:'done'` 的收口语义不变。
 手机 relay 和资源 fetch 复用该实例实际运行的批准版本分区，不能仅按 manifest id 构造分区。
 手机资源 ref 使用物理实例键；PluginPageDocument.pluginId 仍是协议 host（manifest id），
 不能拿资源 ref 拼协议 URL。资源 id 独立允许至 256 字符，覆盖最长 namespace 实例键，
@@ -173,7 +196,27 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   `minCindyVersion`。Manifest schema 不设置统一的 Cindy 版本下限；具体版本只属于插件包元数据。
   v3 **没有** `slots`；
   `tools`、`card`、`panel`、`mainView`、`taskView`、`subscribe`、`skill`、`cindy`、`agent`、`node`、`network`、
-  `preview`、`mcpApps`、`browserExtension` 等顶层字段本身就是插件贡献项或自主 Host 能力的直接声明。
+  `preview`、`mcpApps`、`browserExtension`、`executor` 等顶层字段本身就是插件贡献项或自主 Host 能力的直接声明。
+- **卡片动作必须有结论（2026-11-30）**：卡片点击是 fire-and-forget，但宿主会把它算作"会话在忙"。
+  因此 `ghostSessionActivity` 规定：手势起的忙态先有**点击后续窗口**（`GHOST_SESSION_CARD_ACTION_FOLLOW_UP_MS`，
+  120s；插件既没有 working 续期也没有 done 就收口，同款一次 `busy:false` + `card action no follow-up`；
+  宿主自持的确认框期间由 `holdForGhost`/`releaseForGhost` 挂起，不占这个窗口），
+  再有**绝对上限**（`GHOST_SESSION_ACTION_MAX_MS`，10 分钟；续期不得后移终点，到点 warn 并广播一次
+  `busy:false`）；done 的 callId 与点击卡位对不上时按「会话 + 意识」兜底收口（见上文）。
+  插件动作被宿主确证失败时（如 `executor-request` 返回 `ok:false` 且带 `callId`）立刻
+  `noteCardActionFailed` 收口这次点击，留下 `card action failed` 日志——失败不许表现为"一直进行中"。
+  插件继续干活会被后续 `working` 供片重新点亮，失败不误伤后续动作。
+- `executor`（2026-11-30）是「插件 → 插件代调」的唯一声明方式：`executor.targets` 逐条列出
+  `{ ghostId, tools[] }`，宿主在装入/更新确认里**逐工具**展示一条权限项
+  `executor:<ghostId>:<tool>`，默认拒绝、可逐条拒绝，拒绝后旧版本继续运行。申请后插件可以在
+  自己的工具调用里用 `executor-request` 代调目标工具（典型：提交流程确认后直接调
+  `meka-p4` 的 `p4_submit`，不再让模型转一手）。宿主侧不另建链路：派发复用模型
+  `ghost_call` 的完整授权链（可见性 → 工具可见性 → setup → `session_context` → 目标工具审批 →
+  卡片登记），只额外收窄授权面——只认声明过的 `(ghostId, tool)`、禁自调用、深度 1
+  （正在被当执行器跑的插件不能再发起执行器调用），失败一律结构化 `errorCode` 返回。
+  未声明的目标、未 opt-in 的实例、被 workdir 停用或换 owner 的目标都直接拒绝。
+  manifest 校验同时要求工具名合法（`^[a-z][a-z0-9_]{0,63}$`）、`ghostId` 合法且不能是自己、
+  单个 `executor.targets` 最多 8 组 × 每组 16 个工具，重复 `ghostId` 自动合并。
 - `browserExtension` 是宿主承接随包浏览器扩展连接的直接字段（2026-10-27 由 Cindy Chrome
   插件自带接线进程迁入宿主）：`protocol` 必须是当前宿主实现的 `cindy-browser-extension/3`，
   `extensionIds` 是允许连接的扩展 id（装入时逐条展示并钉死），可选 `nativeHost{name,binary}`
@@ -591,8 +634,8 @@ Renderer 的来源分类是封闭取值（`public / organization / local / custo
     用户确认过的更新不能因为受体已被换成权限已覆盖候选包的版本而静默落位。自定义市场在
     来源 cache-path 租约内只打包，释放租约后再求确认；提交时仍复核来源。Forge 在 packing
     租约内捕获 owner 并传入装入入口，等锁结束后若账号已切换则拒绝取租约。每条装入路径都
-    必须显式交出确认策略（`prompt`／`automatic`／`exempt`）或锁外求得的结论，签名上必填，
-    新增路径无法漏掉。
+    必须显式交出确认策略（`prompt`／`automatic`／`exempt`，以及只在 Meka 开发目录使用的
+    `pre-authorized`，见 §4.1）或锁外求得的结论，签名上必填，新增路径无法漏掉。
   - 「迁移助理」仍走 `prompt` 策略与上面的两段式：迁移窗口展示 Main 按这台电脑市场
     release 的 manifest 算出的确认事实（`evaluateGhostInstallConsent`），用户一次确认整批；
     安装时 prompt 只在真实包算出的事实与用户确认的事实一致时回答「已确认」，否则回落到发起窗口
@@ -1410,12 +1453,39 @@ Renderer 的来源分类是封闭取值（`public / organization / local / custo
 - **开发副本的版本漂移只作提示，同步失败必须给出原因**：Host 在开发条目上填 `sourceVersion`
   （源码 `ghost.json` 的 version）与 `installedVersion`（已装开发副本 manifest 的 version），
   读不到时**省略字段而不是编造**。两者都存在且不同 ⇒ 卡片显示“源码 X，运行中 Y，尚未同步”
-  这条**纯信息**，**不提供手动同步按钮**、**不新增同步 IPC**：本地（dev）插件与线上插件本来
+  这条**纯信息**，**不提供手动同步按钮**、**不新增通用同步 IPC**：本地（dev）插件与线上插件本来
   就是两套身份，源码变更由 watcher 自动打包并安装新版本，成功后由
   `meka-dev-plugins:changed` 广播刷新、提示自动消失，**不新增轮询**（2026-11-18 用户裁决；
   上一版加的“同步”按钮与 `meka-dev-plugins:resync` 已删除）。同步失败时状态行标
   “开发模式 · 同步失败”，并把 `MekaDevPluginItem.error` 以两行小字原样渲染、`title` 保留全文
   ——失败原因必须用户自己能看见，不能只有红字状态。
+- **权限扩张不再把开发副本留在死路上（2026-11-30 用户裁决，收窄上一轮的“不给同步入口”）**：
+  Dev 模式的目的就是“始终跑最新版”，而按 §3.1 的确认门，watcher 的 `automatic` 同步遇到
+  新增权限**必须** fail closed——它没有弹窗语境，不能替用户点头。上一轮的裁决让这种状态只剩
+  一行错误、没有任何出口，`watcher` 也永远不可能自行成功。现在补两个出口，**只作用于
+  “同步被权限确认挡住”这一种状态**，普通版本漂移仍然只是纯信息：
+  1. **一次性同步**：卡片出现“同步”按钮（仅 `MekaDevPluginItem.errorCode === 'CONSENT_REQUIRED'`
+     时），走 `meka-dev-plugins:sync` → `MekaDevPluginManager.syncNow` → `install()` 的同一通道，
+     授权策略为 `prompt`（弹窗只投给发起点击的窗口，新增权限逐项列出）；用户取消返回
+     `MUTATION_CANCELLED`，旧版本继续运行。
+  2. **目录级预授权**：`meka-dev-plugins:set-auto-accept` 给单条开发登记写
+     `autoAcceptPermissionChanges`（默认关闭，可随时关闭）。开启后 watcher 同步遇到权限扩张
+     不再 fail closed，而是改用授权策略 `pre-authorized`（`reason: 'dev-directory-opt-in'`）重试：
+     **不弹窗，但仍先算出确认事实**，结论照常经 `ghostInstallConsentKey` 绑定包摘要与受体身份，
+     落位前由 `assertGhostInstallConsent` 用同一份事实复核；期间权限面、已装版本或包字节变化
+     照样拒绝。它因此不是“静默扩权”，而是用户在**这一个目录**上的一次显式授权。
+  - 授权只随 `/kv` 里的那条开发登记存在（`sourceDir` 固定）；删除登记即失效，重新登记默认关闭。
+  - 授权**开启的那一刻**会立刻补一轮**后台**同步（`setAutoAcceptPermissionChanges` 内
+    `scheduleSync`）：watcher 只在内容变化时同步，不补这一轮会一直停在「待确认」。补的是后台
+    路径（`automatic` → 预授权），所以不会再开第二个确认框，也不会和用户手动点的「同步」抢
+    同一次落位。
+  - `meka-dev-plugins:sync` **不持** owner 租约与安装锁（与 `install` 同口径）：确认框可能等
+    几分钟，持锁会把账号切换等无关操作一起卡住；漂移由打包前捕获的 owner 在落位取租约时判定。
+  - `syncNow()` 先核对源码 `ghost.json` 的 `id` 仍等于登记的 `pluginId`。不核对的后果不是报错，
+    而是 `install()` 找不到这条登记、把改名后的源码**当成新插件再装一份**（两个 `meka-dev-*`
+    并存，用户看到两个同名卡）。
+  - 这条不放宽任何其它装入路径：市场、`.cindy` 导入、Forge、Agent 安装仍是 `prompt`／
+    `automatic`／`exempt` 三选一，没有目录级预授权。
 
 
 ### 4.2 Meka 独立市场的大包下载边界

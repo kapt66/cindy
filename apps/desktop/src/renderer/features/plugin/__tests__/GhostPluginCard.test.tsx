@@ -340,8 +340,9 @@ describe('GhostPluginCard', () => {
    *   只显示「尚未同步」这条事实,**不出现任何手动同步按钮**;一致或事实缺失时不显示。
    *   这条事实 2026-11-18 起并入元信息行(行内小字),不再单独占一行把卡片撑高。
    * - Bug／规则依据:2026-11-18 用户裁决——本地(dev)插件与线上插件本来就分开,
-   *   同步由 watcher 自动完成,卡片不需要(也不应该有)同步按钮;
+   *   同步由 watcher 自动完成,卡片不需要(也不应该有)通用同步按钮;
    *   上一批 `d732f1d6e6` 加的按钮与 `meka-dev-plugins:resync` 已按此裁决删除。
+   *   （2026-11-30 只对「被权限确认挡住」这一种状态放宽,见下一条用例。）
    * - 现有覆盖缺口:既有卡片用例只覆盖打包动作冒泡,没有版本漂移事实。
    * - 最小失败输入:sourceVersion=1.1.0 / installedVersion=1.0.0 的卡片。
    * - tier:unit(jsdom 组件渲染)。
@@ -422,6 +423,86 @@ describe('GhostPluginCard', () => {
       />,
     );
     expect(container.querySelector('[data-testid="meka-dev-version-drift"]')).toBeNull();
+  });
+
+  /*
+   * 测试价值
+   * - 生产入口与可观察结果:开发目录后台同步被「更新新增权限」挡住时,卡片标出
+   *   「待确认新增权限」(与普通「同步失败」区分),并给两个出口:一次性的「同步」
+   *   (走 prompt 授权)与「以后自动」。不开预授权时这两个出口都不出现。
+   * - Bug／规则依据:2026-11-30 用户裁决——Dev 模式应当始终跑最新版;自动同步若不能
+   *   替用户点头(权限扩张必须真人确认),至少要给一个按钮。它只对这一种状态放宽
+   *   2026-11-18「不提供手动同步按钮」的裁决,普通版本漂移仍是纯信息。
+   * - 现有覆盖缺口:既有用例只覆盖「同步失败」与版本漂移,没有「等权限确认」。
+   * - 最小失败输入:errorCode=CONSENT_REQUIRED 的开发卡。
+   * - tier:unit(jsdom 组件渲染)。
+   */
+  it('offers a one-shot sync and an auto-accept opt-in only when permissions block the sync', () => {
+    const onSync = vi.fn();
+    const onAuto = vi.fn();
+    const { container, rerender } = render(
+      <GhostPluginCard
+        item={{ ...commandPlugin, id: 'meka-dev-demo-plugin' }}
+        development
+        developmentSyncFailed
+        mekaDevConsentRequired
+        mekaDevError="Plugin update adds permissions and requires user confirmation"
+        onDevelopmentSync={onSync}
+        onDevelopmentAutoAccept={onAuto}
+        onPrimary={vi.fn()}
+        onManage={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('[data-testid="meka-dev-consent-required"]')).toBeTruthy();
+    // 与普通失败分开：同一时刻只出现「待确认新增权限」这一条。
+    expect(container.querySelector('[data-testid="meka-dev-sync-failed"]')).toBeNull();
+    expect(container.querySelector('[data-testid="meka-dev-consent-required"]')?.textContent).toBe(
+      'settings.ghosts.meka.dev.consentRequired',
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.ghosts.meka.dev.consentSyncAria' }),
+    );
+    expect(onSync).toHaveBeenCalledOnce();
+    fireEvent.click(container.querySelector('[data-testid="meka-dev-consent-auto-accept"]')!);
+    expect(onAuto).toHaveBeenCalledWith(true);
+
+    // 预授权已开：换成可点关闭的「权限变化自动同步」，不再显示「以后自动」。
+    rerender(
+      <GhostPluginCard
+        item={{ ...commandPlugin, id: 'meka-dev-demo-plugin' }}
+        development
+        mekaDevAutoAccept
+        onDevelopmentAutoAccept={onAuto}
+        onDevelopmentSync={onSync}
+        onPrimary={vi.fn()}
+        onManage={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-testid="meka-dev-consent-auto-accept"]')).toBeNull();
+    fireEvent.click(container.querySelector('[data-testid="meka-dev-auto-accept"]')!);
+    expect(onAuto).toHaveBeenLastCalledWith(false);
+
+    // 普通失败（清单不合格、打包失败…）同样给重试出口：失败可自愈，版本漂移才是纯信息。
+    rerender(
+      <GhostPluginCard
+        item={{ ...commandPlugin, id: 'meka-dev-demo-plugin' }}
+        development
+        developmentSyncFailed
+        mekaDevError="生成开发插件包失败"
+        onDevelopmentSync={onSync}
+        onDevelopmentAutoAccept={onAuto}
+        onPrimary={vi.fn()}
+        onManage={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-testid="meka-dev-consent-required"]')).toBeNull();
+    expect(container.querySelector('[data-testid="meka-dev-sync-failed"]')).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.ghosts.meka.dev.consentSyncAria' }),
+    );
+    expect(onSync).toHaveBeenCalledTimes(2);
   });
 
   it('projects Meka update progress into the card action', () => {

@@ -1214,6 +1214,13 @@ Host 接线锚点由 `mcp-providers.ts:418` 漂移到 `:47`（导入）+ `:513`�
    本来就分开）；同步只由 watcher 自动完成，成功后由 `meka-dev-plugins:changed` 刷新，不加轮询。
    同步失败时状态行标“同步失败”，并把 `MekaDevPluginItem.error` 原样显示（两行小字 + `title`
    全文），失败原因必须可见。
+   **唯一例外：同步被“更新新增权限”挡住（2026-11-30 用户裁决）**。这种状态下 watcher 永远
+   不可能自行成功，所以卡片把它与普通失败分开（`errorCode === 'CONSENT_REQUIRED'` →
+   “待确认新增权限”，不再显示“同步失败”），并给两个出口：一次性的「同步」
+   （`meka-dev-plugins:sync` → `syncNow`，授权 `prompt`，确认框逐项列出新增权限；取消返回
+   `MUTATION_CANCELLED`、旧版本继续跑）与「以后自动」（`meka-dev-plugins:set-auto-accept`
+   给单条登记写 `autoAcceptPermissionChanges`，之后 watcher 用 `pre-authorized` 授权落位，
+   仍绑定事实与包摘要）。普通版本漂移仍然只是信息，不得借这条给回通用手动同步入口。
 6. Meka 渠道必须上报**真实客户端版本**（`x-cindy-version`）；恒发 `0.0.0` 时协议的
    versionless 判据会让它在 Meka 版本空间里的兼容门**整体失效**（正式 `0.0.x` 包也会被
    当成 dev 占位）。版本兼容下限只在 Meka 自己的版本空间里表达，不借用上游渠道的读取器。
@@ -1237,9 +1244,12 @@ Host 接线锚点由 `mcp-providers.ts:418` 漂移到 `:47`（导入）+ `:513`�
 
 **代码锚点**
 - `apps/desktop/src/main/cindy-brain/mekaDevPlugins.ts`（派生包、注册表、watcher、打包、
-  `sourceVersion` / `installedVersion`）
-- `apps/desktop/src/main/cindy-brain/index.ts` 的 `meka-dev-plugins:*` IPC（**不含**同步类
-  channel；行号随重构漂移，以符号名为准）
+  `sourceVersion` / `installedVersion`、`syncNow`、`autoAcceptPermissionChanges`）
+- `apps/desktop/src/main/cindy-brain/index.ts` 的 `meka-dev-plugins:*` IPC（含
+  `sync` / `set-auto-accept` 两个**只为权限确认挡住的状态**存在的 channel；
+  行号随重构漂移，以符号名为准）
+- `apps/desktop/src/main/cindy-brain/ghostInstallConsent.ts` 的 `pre-authorized` 策略
+  （目录级预授权；仍走 `ghostInstallConsentKey` 绑定与落位前复核）
 - `apps/desktop/src/main/meka-settings/mekaRouterFailure.ts`（MCPRouter 失败分类 +
   可公开补充信息；错误码集中在 `apps/desktop/src/shared/ipc-errors.ts` 的
   `MEKA_ROUTER_ERROR_CODES`）
@@ -1444,7 +1454,7 @@ Meka 渠道请求头 `x-cindy-version` 是当前客户端真实版本（抓包�
   技能快照物化（约 `:351`）+ `nativeSkillMount`（`:156-162`）+ `meka-injection/mekaApplyPlan.ts` 的
   `writeNativeSkill`（`:92-96`，写 `nativeSkillPluginPath` / `nativeSkillRevision`）、四段注入
   （角色 prompt 约 `:353-356`、order 65 约 `:357-362`、`roleContextPrompt` 约 `:363`、
-  order 55 提交意图段约 `:364-366`）+
+  order 55 提交意图段 `:370`）+
   `meka-injection/mekaPrompts.ts` 的 `roleContextPrompt`（`:23-32`，`[MEKA_ROLE_CONTEXT]` 区块）+
   `meka-injection/mekaApplyPlan.ts` 的 `renderMekaPromptSegments`（`:51-75`，按 order 渲染上提）、
   `vendorOptions` patch（`mekaResolvePlan.ts` 约 `:368-383`：`source` / `mekaRuntimeResolved` /
@@ -1459,9 +1469,20 @@ Meka 渠道请求头 `x-cindy-version` 是当前客户端真实版本（抓包�
   > `meka.role-prompt`，见 `mekaInjectionTypes.ts` 的 `MEKA_PROMPT_SEGMENT_ORDER`，`:71-76`），
   > `MekaRuntimeConfig` 上**没有** `workflow` 字段。**2026-11-19 新增 order 55**（提交意图 ⇒
   > 工具发现优先，规则见注入层文档 §3.3）：自动化门禁为 `mekaRuntimeInjectionBaseline.test.ts`
-  > 第 17 组（1 例）与非 Meka 零写入用例的负向断言；**实机验证未做**——smoke 脚本没有为它加
+  > 第 17 组（1 例）与非 Meka 零写入用例的负向断言。**2026-11-30 段正文重写**：`meka-submit`
+  > 重设计为单入口 `submit`（原 13 步 `list_tools` / `submit_start` / `submit_check` /
+  > `submit_confirm` 流程已不存在），段改为「先用一次只读调用取改动清单（`p4_status` /
+  > `git_status`）→ `submit`（`changes` = 清单原文、`hint` = 用户原话）→ 只按 `need_facts` /
+  > `awaiting_user` / `need_execution` 继续」，Jira 单／新提交或追加评审／评审人由插件聊天卡片
+  > 提问；段 id / order / marker / 注入路径与条件**均未变**，门禁仍是第 17 组（断言随正文更新，
+  > 并新增「旧入口名不在段内」的负向断言）。**实机验证未做**——smoke 脚本没有为它加
   > 回显探针，本批也没有跑 `desktop:session-smoke`，因此「模型是否真的按该顺序行动」无任何
   > 实跑证据（prompt 规则的实际效果只能在真机行为上观察）。
+  > **2026-11-30 流程形态变更（插件侧，不改本段正文）**：`meka-submit` 的 `submit` 不再阻塞等人
+  > （画完卡即返回 `awaiting_user`），卡片点击后由插件用新增的 `agent` 槽
+  > （`cindy.agent.run`，一次性 `userActionToken`）起一轮新回合，模型据此再调 `submit` 续跑。
+  > 因此「`awaiting_user` 时停下等用户点卡片」仍是模型侧的正确行为；区别是用户点完会有一次
+  > 由插件发起的继续输入，本段散文与门禁断言（第 17 组）不受影响。
   > **`codexNativeSubagentsDisabled` 也不再由本层产出**
   > （原判据 `runtime.workflow === 'saga2-combat-development-v1' || isCombatServerWorker` 两个判据都已删除；
   > 键位与理由写在 `mekaResolvePlan.ts` 约 `:376-382` 的注释里，生产者交还宿主策略）。
@@ -2925,8 +2946,12 @@ order-65 段的「用途」列进入模型上下文，属于**随包注入内容
 - `pnpm --filter desktop exec vitest run src/renderer/features/cc-agent/__tests__/mekaPluginUpdatePrompt.test.tsx`
   —— 有更新时「去更新」停止新建并跳插件页、「继续」继续新建、无更新静默、市场不可读仍新建、
   `ghosts:changed` 后立即重读；
-- `pnpm --filter desktop exec vitest run src/renderer/features/cc-agent/__tests__/mekaSessionPresentation.test.ts`
-  —— 侧栏两个 Meka 新建入口都接确认、已有会话点击路径不接、草稿页 `meka-project` 选择已接；
+- `pnpm --filter desktop exec vitest run src/renderer/features/cc-agent/__tests__/mekaPluginUpdatePromptWiring.guard.test.ts`
+  —— 接线契约（guard tier）：侧栏 `handleCreateRegularMeka` / `handleCreateFormalMeka` 两个新建入口都先过
+  `confirmBeforeNewMekaSession`、侧栏里不再有第三个调用点（已有会话点击路径不接）、草稿页
+  `source === 'meka-project'` 分支先过确认再读项目；2026-11-30 由 `mekaSessionPresentation.test.ts`
+  的同名断言迁入——这类「哪个调用点接确认」的源级断言是跨文件接线，不是单模块运行期行为，
+  `check:test-hygiene` 的 source-read 规则只允许它出现在 guard tier（`desktopGuardInclude`）；
 - `pnpm --filter desktop exec vitest run src/main/plugin-market/__tests__/service.test.ts -t "pending installed Plugin updates"`
   —— 只 resolve 已装插件、不调用 `defaults` / `catalog` / `listAll`；无安装时不打市场；
 - `pnpm --filter desktop exec vitest run src/main/plugin-market/__tests__/ipcErrorBoundary.test.ts`

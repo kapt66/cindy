@@ -773,6 +773,16 @@ describe('Meka 开发目录装入确认(派生包 inspection)', () => {
   let sourceDir: string;
   let currentManifest: GhostManifest;
   let onEvents: WatcherHostEventsHandler | null;
+  /**
+   * 本组用例建过的 manager：`afterEach` 要先 `suspend()` 把后台同步链排空再删 workDir。
+   * 预授权开启会立刻补一轮后台同步；它还在写 `workDir/temp` 时删目录会随机 ENOTEMPTY。
+   */
+  const managers: MekaDevPluginManager[] = [];
+  const createManager = (deps: MekaDevPluginManagerDeps): MekaDevPluginManager => {
+    const manager = new MekaDevPluginManager(deps);
+    managers.push(manager);
+    return manager;
+  };
 
   const APPROVAL: GhostInstallApproval = {
     state: 'approved',
@@ -953,12 +963,17 @@ describe('Meka 开发目录装入确认(派生包 inspection)', () => {
   });
 
   afterEach(async () => {
+    // 先排空后台同步链：setAutoAcceptPermissionChanges 会立刻补一轮后台同步，
+    // 还在写 workDir/temp 时删目录会随机 ENOTEMPTY（2026-11-30 实测的 flake）。
+    for (const manager of managers.splice(0)) {
+      await manager.suspend().catch(() => undefined);
+    }
     await fs.promises.rm(workDir, { recursive: true, force: true });
   });
 
   it('用户确认后首装成功,且确认审阅的就是即将落位那份派生包', async () => {
     const h = harness();
-    const manager = new MekaDevPluginManager(h.deps);
+    const manager = createManager(h.deps);
     const runtimeId = mekaDevRuntimeId('demo-plugin');
     const inspection = await manager.inspect(sourceDir);
     h.sequence.length = 0;
@@ -981,7 +996,7 @@ describe('Meka 开发目录装入确认(派生包 inspection)', () => {
 
   it('用户在确认框取消时不落位', async () => {
     const h = harness();
-    const manager = new MekaDevPluginManager(h.deps);
+    const manager = createManager(h.deps);
     const inspection = await manager.inspect(sourceDir);
 
     await expect(
@@ -994,7 +1009,7 @@ describe('Meka 开发目录装入确认(派生包 inspection)', () => {
 
   it('权限变多的更新先确认再落位', async () => {
     const h = harness();
-    const manager = new MekaDevPluginManager(h.deps);
+    const manager = createManager(h.deps);
     const runtimeId = mekaDevRuntimeId('demo-plugin');
     await manager.install(
       sourceDir,
@@ -1019,7 +1034,7 @@ describe('Meka 开发目录装入确认(派生包 inspection)', () => {
 
   it('权限没变多的更新不弹确认、直接原位更新(存量兼容)', async () => {
     const h = harness();
-    const manager = new MekaDevPluginManager(h.deps);
+    const manager = createManager(h.deps);
     const runtimeId = mekaDevRuntimeId('demo-plugin');
     await manager.install(
       sourceDir,
@@ -1044,7 +1059,7 @@ describe('Meka 开发目录装入确认(派生包 inspection)', () => {
 
   it('后台 sync 需要确认时 fail-closed:抛 GhostInstallConsentRequiredError,不弹窗不落位', async () => {
     const h = harness();
-    const manager = new MekaDevPluginManager(h.deps);
+    const manager = createManager(h.deps);
     const runtimeId = mekaDevRuntimeId('demo-plugin');
     await manager.install(
       sourceDir,
@@ -1059,7 +1074,13 @@ describe('Meka 开发目录装入确认(派生包 inspection)', () => {
     await vi.waitFor(
       async () =>
         expect(await manager.list()).toMatchObject([
-          { runtimeId, status: 'error', error: expect.stringContaining('requires user confirmation') },
+          {
+            runtimeId,
+            status: 'error',
+            error: expect.stringContaining('requires user confirmation'),
+            // 机器可读分类：插件页据此换成「待确认新增权限」并给一次性同步入口。
+            errorCode: 'CONSENT_REQUIRED',
+          },
         ]),
       { timeout: 2_000 },
     );
@@ -1072,7 +1093,7 @@ describe('Meka 开发目录装入确认(派生包 inspection)', () => {
 
   it('漏传策略(缺省)按后台口径 fail-closed,不可能静默落位', async () => {
     const h = harness();
-    const manager = new MekaDevPluginManager(h.deps);
+    const manager = createManager(h.deps);
     const inspection = await manager.inspect(sourceDir);
 
     await expect(manager.install(sourceDir, inspection.packageSha256)).rejects.toBeInstanceOf(
@@ -1081,5 +1102,108 @@ describe('Meka 开发目录装入确认(派生包 inspection)', () => {
 
     expect(h.placements).toEqual([]);
     expect(h.leaseAcquires).toBe(0);
+  });
+
+  it('目录级预授权开启后，后台同步遇到权限扩张自动落位（不再停在待确认）', async () => {
+    const h = harness();
+    const manager = createManager(h.deps);
+    const runtimeId = mekaDevRuntimeId('demo-plugin');
+    await manager.install(
+      sourceDir,
+      (await manager.inspect(sourceDir)).packageSha256,
+      userPolicy(true),
+    );
+    expect(await manager.setAutoAcceptPermissionChanges(runtimeId, true)).toMatchObject({
+      runtimeId,
+      autoAcceptPermissionChanges: true,
+    });
+    h.prompts.length = 0;
+
+    currentManifest = { ...manifest('1.1.0'), slots: ['tool', 'notify'] };
+    // `list()` 的版本漂移事实从源码目录现读，所以也把源码清单落盘。
+    await fs.promises.writeFile(
+      path.join(sourceDir, 'ghost.json'),
+      JSON.stringify(currentManifest),
+    );
+    onEvents?.([{ type: 'update', path: path.join(sourceDir, 'main.js') }]);
+
+    await vi.waitFor(
+      async () =>
+        expect(await manager.list()).toMatchObject([
+          { runtimeId, status: 'watching', sourceVersion: '1.1.0', installedVersion: '1.1.0' },
+        ]),
+      { timeout: 2_000 },
+    );
+    // 预授权不弹窗；第一次 `automatic` 尝试仍按 fail-closed 抛出（记在 errors 里），
+    // 随后由目录级预授权重试并落位。
+    expect(h.prompts).toEqual([]);
+    expect(h.errors).toHaveLength(1);
+    expect(h.errors[0]).toBeInstanceOf(GhostInstallConsentRequiredError);
+    expect(h.placements).toEqual([runtimeId, runtimeId]);
+  });
+
+  it('用户发起的 sync 走 prompt：取消不落位，确认后原位更新', async () => {
+    const h = harness();
+    const manager = createManager(h.deps);
+    const runtimeId = mekaDevRuntimeId('demo-plugin');
+    await manager.install(
+      sourceDir,
+      (await manager.inspect(sourceDir)).packageSha256,
+      userPolicy(true),
+    );
+    currentManifest = { ...manifest('1.1.0'), slots: ['tool', 'notify'] };
+
+    await expect(manager.syncNow(runtimeId, userPolicy(false))).rejects.toMatchObject({
+      code: 'MUTATION_CANCELLED',
+    });
+    expect(h.placements).toEqual([runtimeId]);
+
+    const result = await manager.syncNow(runtimeId, userPolicy(true));
+    expect(result.item).toMatchObject({ runtimeId, status: 'watching', installedVersion: '1.1.0' });
+    expect(h.placements).toEqual([runtimeId, runtimeId]);
+    expect(h.prompts.at(-1)).toMatchObject({ facts: 'update', ghostId: runtimeId });
+    // 预授权字段不会因为一次 install/sync 重建登记而丢失。
+    expect(result.item.autoAcceptPermissionChanges).toBeUndefined();
+  });
+
+  it('目录级预授权写进登记，跨实例读回；关闭后消失', async () => {
+    const h = harness();
+    const runtimeId = mekaDevRuntimeId('demo-plugin');
+    const manager = createManager(h.deps);
+    await manager.install(
+      sourceDir,
+      (await manager.inspect(sourceDir)).packageSha256,
+      userPolicy(true),
+    );
+    await manager.setAutoAcceptPermissionChanges(runtimeId, true);
+
+    const reloaded = createManager(h.deps);
+    expect(await reloaded.list()).toMatchObject([
+      { runtimeId, autoAcceptPermissionChanges: true },
+    ]);
+
+    await reloaded.setAutoAcceptPermissionChanges(runtimeId, false);
+    const again = createManager(h.deps);
+    expect((await again.list())[0]?.autoAcceptPermissionChanges).toBeUndefined();
+  });
+  it('手动同步时源码把插件 ID 改掉：拒绝，不会再装出第二份开发副本', async () => {
+    const h = harness();
+    const manager = createManager(h.deps);
+    const runtimeId = mekaDevRuntimeId('demo-plugin');
+    await manager.install(
+      sourceDir,
+      (await manager.inspect(sourceDir)).packageSha256,
+      userPolicy(true),
+    );
+
+    // 源码把 id 改成另一个插件：`install()` 找不到这条登记，会当成新插件再装一份，
+    // 所以 syncNow 必须先按登记的 pluginId 拦下来。
+    currentManifest = { ...manifest('1.1.0'), id: 'other-plugin' };
+    await expect(manager.syncNow(runtimeId, userPolicy(true))).rejects.toMatchObject({
+      code: 'source-changed',
+    });
+
+    expect(h.placements).toEqual([runtimeId]);
+    expect(await manager.list()).toHaveLength(1);
   });
 });

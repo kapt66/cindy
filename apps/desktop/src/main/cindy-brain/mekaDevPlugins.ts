@@ -13,7 +13,7 @@ import path from 'node:path';
 
 import JSZip from 'jszip';
 
-import type { MekaDevPluginInspection, MekaDevPluginItem } from '../../shared/mekaDevPlugin.js';
+import type { MekaDevPluginErrorCode, MekaDevPluginInspection, MekaDevPluginItem } from '../../shared/mekaDevPlugin.js';
 import { parsePluginStoragePart } from '../../shared/pluginIdentity.js';
 import {
   GHOST_MANIFEST_FILE,
@@ -24,6 +24,7 @@ import {
 } from '../../shared/ghost.js';
 import { packGhostDir, type ForgePackResult } from './forge.js';
 import type { GhostInstallConsentPrompt } from './ghostInstallConsent.js';
+import { isGhostInstallConsentRequiredError } from './ghostInstallConsent.js';
 import { GHOST_SIGNATURE_FILE } from './ghostSignature.js';
 import {
   MEKA_PSB_HOST,
@@ -61,6 +62,13 @@ interface StoredDevPlugin {
    * 缺省(旧 v1/v2 记录)表示还没有可信的同步事实,下一次同步照旧更新一次并写回。
    */
   syncedPackageSha256?: string;
+  /**
+   * 用户是否授权这个开发目录「以后自动接受权限变化」（默认关闭）。
+   *
+   * 打开后 watcher 同步遇到新增权限不再停下等确认，改用 `pre-authorized` 授权落位；
+   * 授权只作用于 `/kv` 记录里的这一个 sourceDir，删除登记或改目录即失效。
+   */
+  autoAcceptPermissionChanges?: boolean;
   /** v1 开发副本曾直接占用原始 ID；迁移成功后清除此字段。 */
   legacyRuntimeId?: string;
 }
@@ -78,6 +86,7 @@ interface StoredRegistry {
 interface LiveDevPlugin extends StoredDevPlugin {
   status: MekaDevPluginItem['status'];
   error?: string;
+  errorCode?: MekaDevPluginErrorCode;
   updatedAt?: number;
   sourceVersion?: string;
   installedVersion?: string;
@@ -135,7 +144,15 @@ export type MekaDevPluginInstallAuthorization =
       initiator: 'user';
       origin: 'local-file';
     }
-  | { mode: 'automatic' };
+  | { mode: 'automatic' }
+  /**
+   * 目录级预授权：只在用户对这个开发目录显式开启「以后自动接受权限变化」后使用。
+   *
+   * 它让 watcher 的自动同步在遇到新增权限时不再 fail closed，而是按该目录的授权落位；
+   * 仍然绑定本次的事实与包摘要（落位前由 `assertGhostInstallConsent` 复核）。
+   * 见 `docs/dev-rules/plugin-security-and-authoring.md` §3.1。
+   */
+  | { mode: 'pre-authorized'; reason: 'dev-directory-opt-in' };
 
 /**
  * 打包**之前**捕获、落位**之前**使用的 owner 租约句柄。
@@ -403,6 +420,10 @@ export class MekaDevPluginManager {
         ...(existingRecord?.legacyRuntimeId
           ? { legacyRuntimeId: existingRecord.legacyRuntimeId }
           : {}),
+        // 重新登记/手动同步不能把用户对这个目录的授权丢掉。
+        ...(existingRecord?.autoAcceptPermissionChanges
+          ? { autoAcceptPermissionChanges: true }
+          : {}),
       };
       this.records.set(runtimeId, record);
       await this.persistRegistry();
@@ -565,6 +586,9 @@ export class MekaDevPluginManager {
         ...(typeof candidate.legacyRuntimeId === 'string'
           ? { legacyRuntimeId: candidate.legacyRuntimeId }
           : {}),
+        ...(candidate.autoAcceptPermissionChanges === true
+          ? { autoAcceptPermissionChanges: true }
+          : {}),
         status: 'watching',
       });
     }
@@ -576,12 +600,13 @@ export class MekaDevPluginManager {
     const registry: StoredRegistry = {
       version: REGISTRY_VERSION,
       plugins: [...this.records.values()]
-        .map(({ runtimeId, pluginId, sourceDir, syncedPackageSha256, legacyRuntimeId }) => ({
+        .map(({ runtimeId, pluginId, sourceDir, syncedPackageSha256, legacyRuntimeId, autoAcceptPermissionChanges }) => ({
           runtimeId,
           pluginId,
           sourceDir,
           ...(syncedPackageSha256 ? { syncedPackageSha256 } : {}),
           ...(legacyRuntimeId ? { legacyRuntimeId } : {}),
+          ...(autoAcceptPermissionChanges ? { autoAcceptPermissionChanges: true } : {}),
         }))
         .sort((a, b) => a.runtimeId.localeCompare(b.runtimeId)),
     };
@@ -876,18 +901,28 @@ export class MekaDevPluginManager {
         return;
       }
       // 同步成功后源码版本与运行版本一致,漂移提示据此消失(不额外轮询)。
-      const installed = this.deps.isInstalled(runtimeId)
-        ? await this.deps.updatePackage(
-            developmentPackage.cindyPath,
-            runtimeId,
-            { mode: 'automatic' },
-            ownerLease,
-          )
-        : await this.deps.installPackage(
-            developmentPackage.cindyPath,
-            { mode: 'automatic' },
-            ownerLease,
-          );
+      const applyPackage = (policy: MekaDevPluginInstallAuthorization) => (
+        this.deps.isInstalled(runtimeId)
+          ? this.deps.updatePackage(developmentPackage.cindyPath, runtimeId, policy, ownerLease)
+          : this.deps.installPackage(developmentPackage.cindyPath, policy, ownerLease)
+      );
+      let installed: InstalledGhost;
+      try {
+        installed = await applyPackage({ mode: 'automatic' });
+      } catch (error) {
+        // 后台同步遇到「更新新增权限」：默认 fail closed（旧版本继续跑），
+        // 只有用户显式授权过这个开发目录自动接受权限变化时，才按目录级预授权落位。
+        if (!isGhostInstallConsentRequiredError(error) || record.autoAcceptPermissionChanges !== true) {
+          throw error;
+        }
+        this.deps.log?.info('Meka development Plugin auto-accepts permission expansion', {
+          runtimeId,
+          pluginId: record.pluginId,
+          sourceDir: record.sourceDir,
+          addedPermissions: error.facts.kind === 'update' ? error.facts.added.map((item) => item.key) : ['install'],
+        });
+        installed = await applyPackage({ mode: 'pre-authorized', reason: 'dev-directory-opt-in' });
+      }
       installedContentChanged = true;
       record.installedVersion = installed.manifest.version;
       if (record.legacyRuntimeId) {
@@ -901,6 +936,7 @@ export class MekaDevPluginManager {
     record.status = 'watching';
     record.updatedAt = Date.now();
     delete record.error;
+    delete record.errorCode;
     if (installedContentChanged) this.deps.onContentReloaded(runtimeId);
     this.emitChanged();
   }
@@ -910,6 +946,10 @@ export class MekaDevPluginManager {
     if (!record) return;
     record.status = 'error';
     record.error = error instanceof Error ? error.message : String(error);
+    // 后台同步被权限确认挡住不是内容错误：watcher 永远不会自行成功，插件页要据此
+    // 换成「待确认新增权限」并给一次性同步入口，而不是只显示一行「同步失败」。
+    if (isGhostInstallConsentRequiredError(error)) record.errorCode = 'CONSENT_REQUIRED';
+    else delete record.errorCode;
     this.emitChanged();
     this.deps.log?.warn('Meka development Plugin sync failed', {
       runtimeId: id,
@@ -955,10 +995,73 @@ export class MekaDevPluginManager {
       sourceDir: record.sourceDir,
       status: record.status,
       ...(record.error ? { error: record.error } : {}),
+      ...(record.errorCode ? { errorCode: record.errorCode } : {}),
       ...(record.updatedAt ? { updatedAt: record.updatedAt } : {}),
       ...(record.sourceVersion ? { sourceVersion: record.sourceVersion } : {}),
       ...(record.installedVersion ? { installedVersion: record.installedVersion } : {}),
+      ...(record.autoAcceptPermissionChanges ? { autoAcceptPermissionChanges: true } : {}),
     };
+  }
+
+  /**
+   * 用户手动触发一次同步（插件页「确认新增权限并同步」）。
+   *
+   * 与 watcher 的自动同步只有授权策略不同：这里走 `prompt`，用户在弹出的确认框里
+   * 看到新增了哪些权限，点过才落位。复用 `install()` 的完整通道（它会按 pluginId
+   * 找回同一条登记并就地 update），源码指纹在这里现算；打包期间源码又变了会被
+   * `install()` 以 `source-changed` 拒绝，而不是把旧确认用在新内容上。
+   */
+  async syncNow(
+    runtimeId: string,
+    authorization: MekaDevPluginInstallAuthorization,
+  ): Promise<{ ghost: InstalledGhost; item: MekaDevPluginItem }> {
+    await this.ensureNamespace();
+    const record = this.records.get(mekaDevRegistryKey(runtimeId));
+    if (!record) {
+      throw new MekaDevPluginError('not-found', `开发插件 ${runtimeId} 未登记`);
+    }
+    const inspected = await this.inspect(record.sourceDir);
+    // 与后台同步同口径：源码把插件 ID 改掉时必须失败，否则 `install()` 找不到这条登记
+    // 就会当成新插件**再装一份**开发副本（两个 meka-dev-* 并存，用户看到两个同名卡）。
+    if (inspected.manifest.id !== record.pluginId) {
+      throw new MekaDevPluginError(
+        'source-changed',
+        `开发目录的插件 ID 已从 ${record.pluginId} 改为 ${inspected.manifest.id}：改回原 ID，或先移除登记再重新加载`,
+      );
+    }
+    return this.install(record.sourceDir, inspected.packageSha256, authorization);
+  }
+
+  /**
+   * 设置「这个开发目录的权限变化是否自动接受」。
+   *
+   * 开启时立刻补一轮**后台**同步（与 watcher 同一条路径：automatic，遇到新增权限时按
+   * 预授权落位）。原因：watcher 只在内容变化时同步，用户刚授权那一刻没有新内容，
+   * 不补这一轮就会一直停在「待确认」。补的是后台路径而不是 `syncNow()`，所以不会
+   * 再开一个确认框，也不会和用户手动点的「同步」抢同一次落位。
+   *
+   * 授权只作用于这一条登记（sourceDir 固定），删除登记即失效。
+   */
+  async setAutoAcceptPermissionChanges(
+    runtimeId: string,
+    enabled: boolean,
+  ): Promise<MekaDevPluginItem> {
+    await this.ensureNamespace();
+    const record = this.records.get(mekaDevRegistryKey(runtimeId));
+    if (!record) {
+      throw new MekaDevPluginError('not-found', `开发插件 ${runtimeId} 未登记`);
+    }
+    if (enabled) record.autoAcceptPermissionChanges = true;
+    else delete record.autoAcceptPermissionChanges;
+    await this.persistRegistry();
+    this.emitChanged();
+    if (enabled) this.scheduleSync(record.runtimeId, 0);
+    this.deps.log?.info('Meka development Plugin auto-accept permission changes updated', {
+      runtimeId: record.runtimeId,
+      pluginId: record.pluginId,
+      enabled,
+    });
+    return this.toItem(record);
   }
 
   private emitChanged(): void {

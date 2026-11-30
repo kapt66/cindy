@@ -121,6 +121,9 @@
   maker-core 由 Host 按 transport 显式取得 `gateway-key` 鉴权模式。本机 Codex OAuth 即使因
   `token_revoked` 进入恢复态，也不会再阻断 Gateway key 有效的远端 lazy-create；SSH Codex
   保持隔离 `CODEX_HOME` 的既有 fallback 语义。
+  **2026-11-30 更新**：该「固定 gateway key」限制已退场——route 由 Host 解析，gateway route
+  仍是默认，组织 BYOK / 用户 API key 在可表达时经 route 物化；订阅 / OAuth / `openai-chat`
+  桥 / loopback 仍排除。见 §11.46 与 [`remote-model-route.md`](../dev-rules/remote-model-route.md)。
 - MCPRouter 模板级本地服务器能力已接入 Cindy Main 生命周期管理：本机配置表目录由宿主
   选择并私有持久化，远端构建产物显式下载后才能启动；已下载产物保留编译时间、HEAD SHA
   和提交标题并可跨应用重启恢复，重启时只保留文件并强制终止残留进程。该机制只解释模板
@@ -1325,7 +1328,9 @@ Codex 目录」在新建任务草稿里把任意 `remoteHostId`（含 `mcpr:<ins
 Codex 登录」同样改用品牌 host（MCPR 会话不再把 `mcpr:` 送进 `checkCodexAuth`/`syncCodexAuth`，
 保留普通 Retry）。另加 guard tier 接线契约与白名单 WL-29 作为合并验收项。MCPRouter 的模型面继续是本机 AI Gateway 目录，不改任何远端协议或
 服务端行为；订阅直连与仅本机可桥接的 codex 来源在该路由上本就不可用（gateway-key only），
-保持既有排除口径。
+保持既有排除口径。**2026-11-30 更新**：「gateway-key only」只适用于订阅 / `openai-chat` 桥 /
+loopback 这些远端不可表达的来源；组织 BYOK / 用户 API key 已可由 Host route materialization
+下发（见 §11.46 与 [`remote-model-route.md`](../dev-rules/remote-model-route.md)）。
 
 ### 4.8 Orca Worker 微调
 
@@ -1865,6 +1870,10 @@ thread-context gated 的本地动态代理投影这条唯一入口，Claude 继�
 - 远程 Codex Worker 已恢复，但当前只支持 MCPRouter + AI Gateway key；OAuth、
   provider OAuth、自定义 provider 与 SSH Codex 不在本次扩展范围。能力交付只冻结
   Cindy 直接项目/角色运行时的 Skill，不等同于恢复 S1 通用 capability snapshot。
+  **2026-11-30 更新**：P1 起普通任务支持 route materialization——组织 BYOK / 用户 API key
+  可用于 `psb:` / `mcpr:` Codex；订阅 / OAuth / `openai-chat` 桥 / loopback 仍排除，
+  Orca 远端 Worker 在 P1 仍 gateway-only。P2 待办：服务端 scoped credential、渲染层矩阵、
+  route refresh。详见 §11.46。
 - 内联 MCP 中带 `{{secret:name}}` 的环境变量目前会因没有对应的 Meka secret 解析器而
   阻断会话启动，避免把占位符或明文当凭证下发。内置角色使用 Host provider 引用；
   `mcp-router` 读取 Router 加密凭证，`meka-design` 读取独立加密 endpoint，均不经过
@@ -8247,6 +8256,9 @@ dev 目录通道受影响。
 
 ### 6.80 2026-11-19 Meka 会话缺少「提交意图 ⇒ 插件优先」的硬顺序：新增注入段 `meka.submit-intent`（order 55）（已实现）
 
+> **2026-11-30 注**：`meka-submit` 已重设计为单入口 `submit`，本节记录的是 2026-11-19 的段正文
+> （「工具发现优先」）与当日依据，保留为历史；**当前正文与验证见 §11.44**。
+
 **问题（真实会话，不是推测）**：会话 `4f09d41f-a5f7-4572-8fbd-a88cd81a4d76`（Pi harness，
 Meka 项目 saga2，用户输入「帮我提交模块表定义」）里，系统提示**已经**带着插件花名册
 （addendum 含 `meka-submit` 的 recall），但模型先跑了 **13 次 `bash`**（全盘 find 找 memory、
@@ -8779,6 +8791,173 @@ src/renderer/features/remote-workspace/admin/__tests__/RemoteWorkspaceAdminPanel
   pi 子进程 cwd，发布后 PSB 才可去掉 `cd` 前缀缓解。
 - **门禁口径**：`meka/main` 是直推分支，推送前仍必须一次性跑完 `pnpm test:unit:related` 与相关
   package `typecheck`；本条只登记文档落点与语义验收范围。
+
+### 11.44 2026-11-30 `meka-submit` 重设计为单入口 `submit`：Meka 提交意图段（order 55）正文随之重写
+
+> 本条是**新条目**，不改写任何带日期的历史原句；§6.80 记录的是 2026-11-19 的段正文与依据，
+> 保留为历史，**当前正文以本条为准**。
+
+- **背景**：`meka-submit` 插件重设计，取消原 13 步 prompt 驱动流程（`list_tools` →
+  `submit_start` → `submit_check` → `submit_confirm` → …），改为单一确定性入口工具 `submit`；
+  选 Jira 单、选新提交/追加评审、选 1–3 位评审人由插件自己的聊天卡片完成（外加一次原生确认）。
+  模型侧只需先取改动清单、再调 `submit`、之后跟随插件返回值行动。
+- **改动（客户端注入层，Meka-only）**：`meka-injection/mekaPrompts.ts` 的
+  `mekaSubmitIntentPrompt()` 正文重写。段 id `meka.submit-intent`、order **55**、marker
+  `[MEKA_SUBMIT_INTENT]`、推入点（`mekaResolvePlan.ts` 的 `resolveBootstrapInjection`）与注入
+  条件（只 Meka 助理会话 bootstrap；`resolveFrozenInjection` 不注入；非 Meka 零影响）**均未变**。
+  段仍是固定常量（不读 deps、无 I/O、无时间/随机值）、**7 行**（marker + 5 条正文 + 闭合
+  marker）。新正文四条：① 提交意图（提交 / 提交代码 / 推送 / 建 MR）⇒ 先用**一次只读调用**取
+  改动清单——本机 P4 项目用 `meka-p4` 的 `p4_status`、远程 Git 项目用 `mcpr-project-manager` 的
+  `git_status`，取清单前不得用 p4 / git 等 CLI 探测、不得全仓 find / grep；② 把清单原文作为
+  `changes`、用户原话作为 `hint` 交给 `meka-submit` 的 `submit`；③ 之后卡片提问与提交通道归
+  插件：模型不得自己问、不得用 `ask_user_question` 替代、不得改用其它工具或旧流程提交，只按
+  `need_facts` / `awaiting_user` / `need_execution` 继续（`need_execution` 只调用结果点名的那
+  一个执行调用，并把原样结果作为 `execution` 传回）；④ 没有 `meka-submit` 插件时（市场安装、
+  不随包）如实告知用户并按用户确认改用本机 CLI 或既有流程、不得假装插件可用（沿用 2026-11-19
+  终审补的兜底）。`list_tools` / `call_tool` 仍存在只为兼容，不得用于提交。
+- **测试**：`mekaRuntimeInjectionBaseline.test.ts` 第 17 组的逐步散文期望替换为新正文（组数与
+  用例条数不变、断言强度未降）：仍逐行字面量钉散文、仍钉段内先后（改为 `p4_status` <
+  `git_status` < `meka-submit` 的 `submit`、`changes` < `hint`、`need_facts` <
+  `awaiting_user` < `need_execution`）、仍钉插件缺失兜底、段只出现一次且在
+  `[MEKA_ROLE_CONTEXT]` 之前；并**新增**「旧 13 步入口名（`list_tools` / `call_tool` /
+  `submit_start` / `submit_check` / `submit_confirm`）不在段内」的负向断言。order 表用例、非
+  Meka 零写入负向断言与 60 / 65 / 70 的逐字节期望均未改。
+- **定向实跑（2026-11-30）**：`pnpm --filter desktop exec vitest run
+  src/main/maker-ipc/__tests__/mekaRuntimeInjectionBaseline.test.ts
+  src/main/maker-ipc/__tests__/mekaRuntimeInjection.test.ts` → **2 文件 / 44 例通过**
+  （baseline 19 + injection 25）。
+- **未做/未验证**：① 全量 `pnpm test:unit:related` / `pnpm test:unit`、desktop `typecheck`、
+  `check:test-hygiene` 未跑（按本轮任务要求只跑定向单测）；② 真机行为未验证——prompt 规则的
+  实际效果只能在真机会话观察，`desktop:session-smoke` 未跑且没有为该段加回显探针；③ 缓存率未
+  实测（前缀稳定、既有会话与新前缀不再命中同一缓存条目，属任何 system 文本改动的固有代价）。
+- **文档**：`meka-injection-layer.md` §1 / §3 / §3.3 / §6，`maker-core-and-agent-behavior.md`
+  §4.3（历史指针）/ §4.4，`meka-capability-layers.md` §1，`meka-whitelist-verification.md`
+  WL-11 代码锚点已同步。
+
+### 11.45 2026-11-30 开发副本权限扩张不再停在死路：一次性「同步」+ 目录级预授权（收窄 2026-11-18「不给同步入口」裁决）
+
+> 本条是**新条目**，不改写带日期的历史原句；11.44 与 §6.80 保留为历史。**当前口径以本条与
+> `plugin-security-and-authoring.md` §3.1 / §4.1 为准。**
+
+- **背景**：本轮 `meka-submit@0.14.0` 新增 `card` + `session-context` 两个 slot，watcher 的
+  `automatic` 同步按 §3.1 的确认门 **fail closed**（`GhostInstallConsentRequiredError`），
+  `markError` 把条目记成 `status: 'error'`，卡片只显示「同步失败 + 一行英文原因」。
+  2026-11-18 的裁决（版本漂移只是信息、不给手动同步按钮、不加同步 IPC）让这种状态**没有出口**：
+  watcher 永远不会自行成功，用户只能靠“重新走一遍安装开发目录”绕过去。用户 2026-11-30 明确：
+  “Dev 模式的目的就是始终用最新版；自动同步不合适时也应该给一个按钮”。
+- **改动（插件基座，Meka-only）**：
+  1. `MekaDevPluginItem` 新增 `errorCode?: 'CONSENT_REQUIRED'` 与
+     `autoAcceptPermissionChanges?: boolean`；`markError` 用 `isGhostInstallConsentRequiredError`
+     标出分类，成功路径清掉。
+  2. 新增 IPC `meka-dev-plugins:sync`（用户发起的一次性同步：`prompt` 授权、只投给发起窗口、
+     取消返回 `MUTATION_CANCELLED`）与 `meka-dev-plugins:set-auto-accept`（给单条开发登记写
+     目录级授权）。`MekaDevPluginManager` 相应新增 `syncNow()` 与
+     `setAutoAcceptPermissionChanges()`；`install()` 重建登记时保留该授权。
+  3. `ghostInstallConsent.ts` 新增授权策略 `pre-authorized`（`reason: 'dev-directory-opt-in'`）
+     与 `GhostInstallConsentDecision.preAuthorized`：**不弹窗，但仍算确认事实**，结论照常经
+     `ghostInstallConsentKey` 绑定包摘要/受体，落位前 `assertGhostInstallConsent` 同一把锁复核；
+     权限面、已装版本或包字节变化照样拒绝。下游授权派生（控制点 / 免确认工具 / 页面能力 /
+     任务能力）与真实确认等价。
+  4. Renderer：`GhostPluginCard` 在 `CONSENT_REQUIRED` 时显示「待确认新增权限」（与普通
+     「同步失败」分开）+「同步」按钮 +「以后自动」；开启后元信息行显示可点关闭的
+     「权限变化自动同步」。普通版本漂移仍然没有任何按钮。
+  5. 12 个 locale 各加 7 个 key（`consentRequired` / `consentSync` / `consentSyncAria` /
+     `consentAutoAccept` / `autoAcceptOn` / `autoAcceptOffHint` / `syncFailedToast`）。
+  6. 三处**稳定性**收口（都是先在真机/定向用例里看到过失败才加的）：
+     - `syncNow()` 先核对源码 `id` 仍等于登记的 `pluginId`；否则 `install()` 会当成新插件
+       **再装一份**开发副本（两个 `meka-dev-*` 并存）。用例见 `mekaDevPlugins.test.ts`
+       「手动同步时源码把插件 ID 改掉」。
+     - `meka-dev-plugins:sync` 不持 owner 租约与安装锁（与 `install` 同口径），确认框等几分钟
+       时不会把账号切换等无关操作一起卡住。
+     - 开启目录级授权时由 Main 立刻补一轮**后台**同步（`scheduleSync`），renderer 不再自己
+       追一次用户态同步；否则「以后自动」点完不会发生任何事（watcher 只在内容变化时同步），
+       或者和后台那一轮抢同一次落位。用例的 `afterEach` 也因此要先 `suspend()` 排空同步链，
+       否则删临时目录会随机 `ENOTEMPTY`。
+- **红线的处理**：这不是「静默扩权」。默认仍 fail closed；自动落位只在用户对**这一个目录**显式
+  授权后发生，且绑定事实与包摘要；授权随登记存在、删除即失效、重新登记默认关闭。设置页与其它
+  装入路径（市场 / `.cindy` / Forge / Agent 安装）不受影响。
+- **测试**：`ghostInstallConsent.test.ts` 新增 pre-authorized 3 例（新增权限不弹窗但绑定生效；
+  授权派生与真实确认一致；无新增权限时为 `unprompted`）；`mekaDevPlugins.test.ts` 新增 3 例
+  （预授权开启后 watcher 自动落位、用户 sync 取消/确认、授权跨实例读写），并把后台 fail-closed
+  用例补上 `errorCode: 'CONSENT_REQUIRED'`；`GhostPluginCard.test.tsx` 新增 1 例（两个出口的
+  出现/不出现与回调）。定向单测已跑：`ghostInstallConsent` 47、`mekaDevPlugins` 28、
+  `GhostPluginCard` 63、`marketGhostSessionBoundary` + `i18nCompleteness` 通过。
+- **未验证 / 遗留**：① 真机没有实测（Dev 实例里需要重新装载开发目录才会走新代码）；
+  ② `pnpm --filter desktop typecheck`、`pnpm test:guard`、`check:i18n` 等长门禁按本轮要求未跑；
+  ③ `typographyDiscipline` 在本次改动**之前**就已对 `features/skillhub/*` 报既有违规（本次未触碰
+  这些文件，也未新增 `leading-*`），属存量问题，未修。
+- **文档**：`plugin-security-and-authoring.md` §3.1（策略枚举）与 §4.1（开发副本一节）、
+  `meka-whitelist-verification.md` WL-9（第 5 条例外 + 代码锚点）已同步。
+- **2026-11-30 追加（提交流程 v3，插件侧 0.15.0）**：`meka-submit` 的 `submit` 改为**非阻塞**（画完卡立即返回
+  `awaiting_user`，卡片点击走账本路径推进；同 run+step 的卡 10 分钟内复用、重复 `submit` 不重画；推进中
+  到达的点击进收件箱；run 被清掉时回「本次提交流程已结束」）；`/kv` 写入改为**锁内读-合并-写**；
+  `awaiting_user` 带 `question` / `options` 供无卡片端使用；新增 `agent` 槽（权限项 `agent:user-action`）：
+  真实卡片点击带一次性票，插件点击后用 `cindy.agent.run({mode:'continue',trigger:'user-action'})` 起一轮
+  新回合，模型直接调 `submit` 从账本继续（拿不到票回退成「回一句继续提交」；同一张卡上的多次勾选不唤醒）。
+  插件 `meka-submit` 171→172 例、全仓 442 例全绿；dev 首次同步会因新增 `agent` 槽停在
+  `CONSENT_REQUIRED`，需在插件页点「同步」确认一次（旧版 0.14.0 继续运行）。
+- **2026-11-30 再追加（0.16.0 + 宿主 executor 槽）**：插件在原生确认通过后直接发 `executor-request`
+  调执行器（`meka-p4/p4_submit`、`mcpr-project-manager/git_submit`），成功即当场登记出回执，
+  **执行不再经过模型**；旧宿主/被拒时退回 `need_execution` 兼容。宿主侧新增可选 manifest 字段
+  `executor: { targets: [{ ghostId, tools[] }] }`（逐工具一条权限项 `executor:<ghost>:<tool>`，
+  12 份 locale 已补 `settings.ghosts.perm.executorTool{,Detail}`），派发复用模型 `ghost_call` 的
+  完整授权链（`getCindyGhostsMcpDeps(...).callGhostTool`），新模块 `ghostExecutorSlot` 只做授权面收窄  （只认声明过的目标工具、禁自调用、深度 1）。同轮修正：宿主归一化出的 `agent: {}` 不再被写入路径拒绝  （原会报 `refusing to write invalid ghost receipt`）；开发副本同步失败时卡片也给出「同步」重试入口。
+
+### 11.46 2026-11-30 远程 Codex 支持组织 BYOK / 用户 API key 的 route materialization（P1）
+
+> 本条是**新条目**，不改写带日期的历史原句；§3.1 与 §4.7.2 的旧「固定 gateway key」表述
+> 保留为历史，当前口径以本条与 [`remote-model-route.md`](../dev-rules/remote-model-route.md) 为准。
+
+- **背景**：远程工作区（`psb:`）/ MCPRouter（`mcpr:`）的 Codex 会话此前把远端 app-server
+  固定钉在 Cindy AI 网关，`buildTunnelRemoteCodexBridgeHeader` 无条件读本机 `xd` gateway key。
+  用户在远程工作区选择组织 BYOK 模型（`byok-openai-codex/...`）时，网关收到「平台 key + 另一个
+  usage source 的模型」返回
+  `403 platform key cannot call a model from another usage source`。2026-11-26 第五轮 PSB
+  复验曾把该 403 归因为「选错模型行」，该归因已由本条更正（见 PSB 传输契约 §10.7）。
+- **P1 范围与实现要点**（以契约为准）：
+  - 新增 Host-owned route handle（`RemoteCodexRouteHandle` / `RemoteCodexRouteInput`，
+    `packages/maker-core/src/interfaces/remote-codex-route.ts`）：**不含密钥**，只带
+    `routeKey` 与 `credentialMode`；endpoint / key / headers 由 Host 内存 material 持有。
+  - `maker-core` 在 `startSessionInternal` 最早阶段解析并冻结 route，`getHost` 通过
+    `keyOverride` 把 `routeKey` 放进远端 host 身份；同一 `remoteHostId` 不同 routeKey 不共享
+    host。`getRemoteCodexTransport` 只收 handle，Host 按 routeKey 取 material 构造 bridge header。
+  - `xd` / 未指定 Provider：gateway route 保持现有字节行为，endpoint 用
+    `buildCodexGatewayBaseUrl()`（不能用 `routing.upstream`），`credentialMode='gateway-key'`。
+  - 组织 BYOK（`organization` + managed）与用户 API key：`api-key-header` +
+    `openai-responses`、无 `requestPath` / `modelIdRewrite` 时允许，`credentialMode='provider-oauth'`；
+    key 只进 bridge `env`（`env_http_headers` 引用），非密钥 header 可进 `http_headers`（P1 仅
+    `originator` 走字面头，其余头保守走 env），不声明 summary / codex / openai 网关块，provider
+    块 `name` 不能是 `"OpenAI"`。
+  - 订阅 OAuth、`oauth-*`、`openai-chat` 本地桥、loopback、自定义 `requestPath` /
+    `modelIdRewrite`：**启动前**类型化拒绝，复用既有 `REMOTE_NATIVE_OAUTH_UNAVAILABLE` /
+    `REMOTE_LOCAL_ONLY_PROVIDER` / `REMOTE_PROVIDER_UNSUPPORTED` / `REMOTE_PROVIDER_UPDATING`；
+    跨 routeKey 切模型复用既有 `[REMOTE_MODEL_SWITCH_ROUTE_CHANGE]`，不新增 `REMOTE_MODEL_*` 码。
+- **明确边界（P1 不做）**：
+  - Orca 远端 Worker 仍 gateway-only（`orcaWorkerCreationService` 现有 `xd` 强制），非网关来源
+    给既有 `PROVIDER_ROUTE_UNAVAILABLE`；P2 与普通任务统一。
+  - 渲染层置灰矩阵 / 原因文案不做，主进程准入是最终裁决方；P2 与 Claude / Pi 共用 placement 矩阵。
+  - Provider 分享不进入该矩阵（Agent 仍在分享者电脑运行）；服务端 scoped credential 与
+    route refresh 留 P2/P3。
+  - 不新增「允许被远程调用」开关：组织 BYOK / 用户 API key 是 Provider 级长期 key，用户在远程
+    工作区显式选择即视为同意；轮换 / 撤销在 P1 需重建任务。
+- **文档落点**：[`remote-model-route.md`](../dev-rules/remote-model-route.md)（新契约）、
+  [`psb-remote-session-transport.md`](../dev-rules/psb-remote-session-transport.md) §2 / §10.7、
+  [`mcpr-remote-session-routing.md`](../dev-rules/mcpr-remote-session-routing.md) 合并防回归
+  第 7 条 / 远端运行时版本门禁的 Codex 来源条、
+  [`psb-remote-workspace-sessions.md`](../product-rules/psb-remote-workspace-sessions.md)
+  §2.3 / §7、[`model-selector-unified.md`](../product-rules/model-selector-unified.md) §4、
+  [`credentials-and-local-storage.md`](../dev-rules/credentials-and-local-storage.md)（远程工作区
+  模型凭据委托）、
+  [`psb-remote-workspace-contract.md`](../collaboration/psb-remote-workspace-contract.md) §1.2、
+  [`meka-whitelist-verification.md`](../dev-rules/meka-whitelist-verification.md) WL-4.1.15 /
+  WL-4.2.2。
+- **验证与未验证**：
+  - 自动化：route 解析 / bridge header 形状 / 准入 / 切模型 / 无密钥泄漏的定向单测按契约 §7；
+    交付门禁 `pnpm test:unit:related`、涉及 package `typecheck`、`pnpm check:dev-docs`、
+    `pnpm check:test-hygiene`。**本条登记时未跑**（文档子代理只做文档同步）。
+  - 真机：**未验证**。需要在真实 PSB / MCPRouter 上用组织 BYOK 模型发一轮并确认上游 2xx（不能
+    只验「不出现 403」）；另需核实部署侧 codex 二进制对 `http_headers` / `env_http_headers` 的
+    支持，以及 `originator: cindy` 与 Codex 自带 originator 的叠加行为。
 
 ### 11.47 2026-11-30 新建本机 Meka 助理会话前提示 Meka 插件更新
 

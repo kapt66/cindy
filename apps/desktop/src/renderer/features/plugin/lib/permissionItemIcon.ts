@@ -31,6 +31,7 @@ import type { GhostPermissionItem } from '../../../../shared/ghost';
 const PERMISSION_ICON: Record<GhostPermissionItem['kind'], LucideIcon> = {
   cindy: Sparkles,
   agent: Bot,
+  executor: Wrench,
   node: Cpu,
   tool: Wrench,
   command: Terminal,

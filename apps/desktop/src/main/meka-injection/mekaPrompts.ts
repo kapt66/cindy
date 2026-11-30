@@ -2,7 +2,7 @@
  * Meka 注入段的**文本唯一来源**：平台四段里的三段由本文件承载。
  *
  * 平台注入面（order 见 `mekaInjectionTypes.ts` 的 `MEKA_PROMPT_SEGMENT_ORDER`）：
- * - 55 `meka.submit-intent` —— `mekaSubmitIntentPrompt`（本文件；提交意图 → 工具发现优先的硬顺序规则）
+ * - 55 `meka.submit-intent` —— `mekaSubmitIntentPrompt`（本文件；提交意图 → 先取改动清单再走 meka-submit 单入口 `submit` 的顺序规则）
  * - 60 `meka.role-context` —— `roleContextPrompt`（本文件）
  * - 65 `meka.project-references` —— `mekaProjectReferencesPrompt`（本文件）
  * - 70 `meka.role-prompt` —— 角色 `promptText`，由 `meka-projects/runtimeConfig.ts` 产出，
@@ -39,27 +39,27 @@ export const MEKA_SUBMIT_INTENT_MARKER = '[MEKA_SUBMIT_INTENT]';
  *
  * 修的是真实会话里的一条失败链（Pi harness，用户只说「帮我提交模块表定义」）：模型先跑了
  * 13 次 `bash`、2 次 `read`、1 次 `grep`（全盘找 memory、探测 p4 CLI、全仓 grep「模块定义」），
- * **0 次**插件发现调用（`cindy_mcp_list_tools` / `ghost_info` / `ghost_call`），直到 turn 被
- * abort 都没发出真实提交调用；thinking 里已经知道「应该走 meka-submit 插件」，说明缺的不是
- * 插件可见性，而是「提交意图 ⇒ 先走插件流程」的硬顺序。同一 harness 里用户明确点名插件时
- * 第一反应就是 `cindy_mcp_list_tools`，因此这条规则只补顺序，不补能力。
+ * **0 次**插件调用，直到 turn 被 abort 都没发出真实提交；thinking 里已经知道该走 meka-submit ⇒
+ * 缺的是「提交意图 ⇒ 先取改动清单、再走插件」的顺序，不是插件可见性。
+ * 2026-11-30 插件重设计为单入口 `submit`（原 13 步 `list_tools` → `submit_start` → `submit_check` →
+ * `submit_confirm` … 流程已不存在）：模型只做一次只读的改动清单读取并把原文交 `submit`；选 Jira 单、
+ * 新提交/追加评审、1–3 位评审人由插件自己的卡片问用户；`list_tools` / `call_tool` 不得用于提交。
  *
  * 三条契约：
- * - **文本是固定常量**：不读 deps、不做 I/O、不含时间/随机值 ⇒ 会话前缀逐字节稳定（§3.1）。
+ * - **文本是固定常量**：不读 deps、不做 I/O、不含时间/随机值 ⇒ 前缀逐字节稳定（§3.1）；
  *   行数固定 7，测试逐行断言，改字必须同时改用例与 `docs/dev-rules/meka-injection-layer.md` §3.3。
- * - **工具名先后即语义**：`cindy_mcp_list_tools → ghost_info → meka-submit` 的先后不得改序；
- *   「拿到插件流程前禁止 p4 / git CLI 与全仓 find / grep」是这条段的风险边界。
- * - **只在 Meka 会话的 bootstrap 路径注入**（与 60 / 65 / 70 同进同出，I4 / I6），文本本身
- *   与项目/角色无关，因此不参与 `runtimeConfig` 的解析。
+ * - **先后即语义**：清单在 `submit` 之前，`submit` 在 `need_facts` / `awaiting_user` /
+ *   `need_execution` 之前；拿到清单前禁止 p4/git CLI 探测与全仓 find / grep。
+ * - **只在 Meka 会话 bootstrap 路径注入**（与 60/65/70 同进同出，I4/I6），文本与项目/角色无关。
  */
 export function mekaSubmitIntentPrompt(): string {
   return [
     MEKA_SUBMIT_INTENT_MARKER,
-    '用户说「提交 / 提交代码 / 提交改动 / 提交服务器 / 推送建 MR」时，第一步固定是工具发现，不是探测：',
-    '工具发现先确认本机插件清单（Pi 经 cindy_mcp_list_tools 网关；Claude/Codex 直连本机插件的 MCP 工具），再 ghost_info(meka-submit) → ghost_call 调 meka-submit 的 list_tools，拿到该插件流程后再动手。若当前会话没有 meka-submit 插件（它是市场安装插件、不随包），如实告知用户，并按用户确认改用本机 CLI 或既有流程，不得假装插件可用。',
-    '拿到插件流程前，禁止用 p4 / git 等 CLI 探测或执行提交，禁止用全仓 find / grep 猜要提交什么。',
-    '提交对象只可能是「已存在的改动」：先确定改动来源再谈范围——P4 项目用 meka-p4 的 p4_status（pending changelists / 未 open 改动）；远程 Git 项目用 MCPRouter 的 mcpr-project-manager 的 git_status（工作树未提交改动）。',
-    '文件名词（例如「模块表定义」）先在改动清单里模糊匹配；匹配不到就问用户，不得改用全仓 grep 去找。',
+    '提交意图（提交 / 提交代码 / 推送 / 建 MR）：先用一次只读调用取改动清单——本机 P4 项目用 meka-p4 的 p4_status，远程 Git 项目用 mcpr-project-manager 的 git_status；取清单前不得用 p4 / git 等 CLI 探测，也不得全仓 find / grep。',
+    '取到清单后调用 meka-submit 的 submit：changes 传清单原文，hint 传用户原话。',
+    'submit 之后由插件用卡片问用户 Jira 单、新提交还是追加评审、1–3 位评审人：你不要自己问，不要为它们调用 ask_user_question，也不得改用其它工具或旧流程提交。',
+    '按 submit 的返回继续：need_facts 就取它点名的改动清单再调 submit；awaiting_user 就等用户在卡片上作答；need_execution 就只调用结果点名的那一个执行调用，并把原样结果作为 execution 传回。',
+    '当前会话没有 meka-submit 插件时（市场安装、不随包），如实告知用户并按用户确认改用本机 CLI 或既有流程，不得假装插件可用。',
     '[/MEKA_SUBMIT_INTENT]',
   ].join('\n');
 }

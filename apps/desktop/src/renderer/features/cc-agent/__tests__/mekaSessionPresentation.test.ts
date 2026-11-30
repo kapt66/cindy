@@ -22,11 +22,6 @@ const sidebarUpperSource = readFileSync(
   'utf8',
 );
 
-const newMakerDraftSource = readFileSync(
-  resolve(__dirname, '..', 'NewMakerDraftRoute.tsx'),
-  'utf8',
-);
-
 const project: MekaProject = {
   id: 'project-a',
   name: 'project-a',
@@ -79,18 +74,6 @@ function session(id: string, patch: Partial<Session> = {}): Session {
 }
 
 describe('Meka session presentation', () => {
-  it('asks about Meka plugin updates before creating a new session, not when opening one', () => {
-    // 侧栏两个新建入口（普通 / 正式流程）都必须先过确认；已有会话的点击路径不接。
-    expect(sidebarUpperSource).toContain('useMekaPluginUpdatePrompt()');
-    expect(
-      sidebarUpperSource.match(/await confirmBeforeNewMekaSession\(\)/g) ?? [],
-    ).toHaveLength(2);
-
-    // 草稿页选中 Meka 项目同样算「准备新建」。
-    expect(newMakerDraftSource).toContain('confirmBeforeNewMekaSession');
-    expect(newMakerDraftSource).toContain("source === 'meka-project'");
-  });
-
   it('applies the shared sidebar list style without changing Meka grouping', () => {
     expect(mekaAssistantSectionSource).toContain(
       "import { useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';",

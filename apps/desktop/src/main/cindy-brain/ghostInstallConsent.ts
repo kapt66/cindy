@@ -54,12 +54,32 @@ export type GhostInstallConsentPolicy =
     }
   /** 后台自动更新：不能弹窗，需要确认时抛 `GhostInstallConsentRequiredError`。 */
   | { mode: 'automatic' }
+  /**
+   * 目录级预授权：只给 Meka 开发目录里用户显式勾选过「以后自动接受权限变化」的那一个目录用。
+   *
+   * 与 `automatic` 的区别：需要确认时**不抛错**，而是按用户此前对**这个目录**的授权落位；
+   * 与 `prompt` 的区别：不弹窗。它仍然先算出确认事实，并把结论经
+   * `ghostInstallConsentKey` 绑定到包摘要与受体身份——落位前的
+   * `assertGhostInstallConsent` 会用同一份事实复核，期间权限面、已装版本或包字节变化
+   * 就拒绝。它不是「静默扩权」：授权来自用户对该开发目录的一次显式选择，且只作用于这个目录。
+   */
+  | { mode: 'pre-authorized'; reason: 'dev-directory-opt-in' }
   /** 服务端默认安装的插件：首装与后续更新都由下发方决定，不向用户确认。 */
   | { mode: 'exempt'; reason: 'server-default-install' };
 
 /** 求得的确认结论；随安装请求一路交到安装锁内复核。 */
 export type GhostInstallConsentDecision =
-  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true }
+  | {
+      mode: 'confirmed';
+      key: string;
+      forced?: true;
+      uiCapabilityUnsupported?: true;
+      /**
+       * 这次「确认」没有弹窗，来自开发目录的目录级预授权（`pre-authorized` 策略）。
+       * 下游授权派生（控制点 / 免确认工具 / 页面能力）与它照常等价；区别只在审计口径。
+       */
+      preAuthorized?: true;
+    }
   /** 求确认时判定无需确认；落位前必须仍然无需确认。 */
   | { mode: 'unprompted' }
   | { mode: 'exempt'; reason: 'server-default-install' };
@@ -171,6 +191,21 @@ export async function obtainGhostInstallConsent(
   packageSha256: string,
 ): Promise<GhostInstallConsentDecision> {
   if (policy.mode === 'exempt') return { mode: 'exempt', reason: policy.reason };
+  if (policy.mode === 'pre-authorized') {
+    // 目录级预授权：需要确认时不弹窗也不失败，但结论仍绑定这次的真实事实与包摘要，
+    // 由落位前的 assertGhostInstallConsent 复核（与用户点过确认的那条路径同一把锁）。
+    const preAuthorizedFacts = evaluateGhostInstallConsent(installed, manifest, false);
+    if (!preAuthorizedFacts) return { mode: 'unprompted' };
+    return {
+      mode: 'confirmed',
+      preAuthorized: true,
+      key: ghostInstallConsentKey(
+        preAuthorizedFacts,
+        packageSha256,
+        ghostInstallConsentReceiverIdentity(installed),
+      ),
+    };
+  }
   const forced = policy.mode === 'prompt' && policy.force === true;
   const facts = evaluateGhostInstallConsent(installed, manifest, forced);
   if (!facts) return { mode: 'unprompted' };

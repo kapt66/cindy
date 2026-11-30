@@ -1868,6 +1868,13 @@ interface ElectronAPI {
     install: (
       request: import('../shared/mekaDevPlugin').MekaDevPluginInstallRequest,
     ) => Promise<import('../shared/mekaDevPlugin').MekaDevPluginInstallResult>;
+    /** 用户发起的同步：权限有新增时弹一次确认，确认后落位。 */
+    sync: (id: string) => Promise<import('../shared/mekaDevPlugin').MekaDevPluginInstallResult>;
+    /** 目录级授权开关：这个开发目录以后新增权限也自动同步。 */
+    setAutoAccept: (request: {
+      id: string;
+      enabled: boolean;
+    }) => Promise<{ item: import('../shared/mekaDevPlugin').MekaDevPluginItem }>;
     package: (id: string) => Promise<import('../shared/mekaDevPlugin').MekaDevPluginPackageResult>;
     uploadInfo: (id: string) => Promise<import('../shared/mekaDevPlugin').MekaDevPluginUploadInfo>;
     upload: (

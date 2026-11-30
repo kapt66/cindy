@@ -53,6 +53,7 @@ import type { GhostPermissionItem, GhostTrustInfo } from '../../../shared/ghost'
 const KIND_ICON: Record<GhostPermissionItem['kind'], LucideIcon> = {
   cindy: Sparkles,
   agent: Bot,
+  executor: Wrench,
   node: Cpu,
   tool: Wrench,
   command: Terminal,

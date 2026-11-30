@@ -2025,6 +2025,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
       request: import('../shared/mekaDevPlugin').MekaDevPluginInstallRequest,
     ): Promise<import('../shared/mekaDevPlugin').MekaDevPluginInstallResult> =>
       ipcRenderer.invoke('meka-dev-plugins:install', request),
+    /** 用户发起的同步：权限有新增时弹一次确认，确认后落位（后台同步不会替用户点头）。 */
+    sync: (id: string): Promise<import('../shared/mekaDevPlugin').MekaDevPluginInstallResult> =>
+      ipcRenderer.invoke('meka-dev-plugins:sync', id),
+    /** 目录级授权开关：这个开发目录以后新增权限也自动同步。 */
+    setAutoAccept: (request: {
+      id: string;
+      enabled: boolean;
+    }): Promise<{ item: import('../shared/mekaDevPlugin').MekaDevPluginItem }> =>
+      ipcRenderer.invoke('meka-dev-plugins:set-auto-accept', request),
     package: (id: string): Promise<import('../shared/mekaDevPlugin').MekaDevPluginPackageResult> =>
       ipcRenderer.invoke('meka-dev-plugins:package', id),
     uploadInfo: (id: string): Promise<import('../shared/mekaDevPlugin').MekaDevPluginUploadInfo> =>

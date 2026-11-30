@@ -59,9 +59,10 @@ export interface CardActionDispatchDeps {
    * 后台活动起点(会话呼吸链路,可选):点击成功投递给意识后上报——
    * 从用户点下按钮那刻起会话侧栏就该亮呼吸,不等意识的第一版过程卡。
    * key = 新结果的画布卡位(衍生卡位,极端回退原 callId)。sessionId 查无
-   * (老卡无会话归属)时不上报。
+   * (老卡无会话归属)时不上报。ghostId 只用于收口时按"会话 + 意识"归属兜底,
+   * 避免误伤同会话里其它插件的活动。
    */
-  onActivityStart?(key: string, sessionId: string): void;
+  onActivityStart?(key: string, sessionId: string, ghostId?: string): void;
   ownerScope?: GhostOwnerScope;
   now?(): number;
   /** 卡内模型下拉框选中的模型当前是否可用(本机按 cindy.pickModel 同一判据,远程按那里的目录)。 */
@@ -284,8 +285,8 @@ export class GhostCardActionDispatcher {
     }
 
     // 呼吸起点:投递成功即亮(意识后台干活从这一刻开始;结束/兜底由
-    // 活动跟踪器按 card-update state / TTL 收口)。
-    if (sessionId && !change) this.deps.onActivityStart?.(fields ? callId : spawnCallId, sessionId);
+    // 活动跟踪器按 card-update state / 点击后续超时 / TTL 收口)。
+    if (sessionId && !change) this.deps.onActivityStart?.(fields ? callId : spawnCallId, sessionId, ghostId);
 
     if (!change) this.deps.log?.info('card-action delivered', { ghostId, callId, actionId, spawnCallId });
     return { ok: true };

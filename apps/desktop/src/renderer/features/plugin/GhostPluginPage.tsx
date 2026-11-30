@@ -658,6 +658,8 @@ function LocalGhostPluginPage({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [devPackageDialogGhostId, setDevPackageDialogGhostId] = useState<string | null>(null);
   const [devPackageDialogOpen, setDevPackageDialogOpen] = useState(false);
+  /** 用户发起的那一次开发目录同步正在进行（确认框可能还开着）。 */
+  const [devSyncBusyId, setDevSyncBusyId] = useState<string | null>(null);
   const [installedExpanded, setInstalledExpanded] = useState(false);
   const [mekaInstalledGhostIds, setMekaInstalledGhostIds] = useState<string[]>([]);
   const [mekaDevPluginItems, setMekaDevPluginItems] = useState<MekaDevPluginItem[]>([]);
@@ -1585,6 +1587,44 @@ function LocalGhostPluginPage({
       toast.error(extractIpcError(error)?.message ?? t('settings.ghosts.meka.dev.installFailed'));
     }
   }, [confirm, refreshMarket, t]);
+
+  /**
+   * 用户发起的一次开发目录同步。
+   *
+   * 只在「后台同步被新增权限挡住」时由卡片给出入口：它把那一轮 `automatic` 改成
+   * `prompt` 授权，新增权限在宿主确认框里如实展示。用户取消（`MUTATION_CANCELLED`）
+   * 不算失败，旧版本继续运行，也不再弹第二个错误提示。
+   */
+  const handleDevelopmentSync = useCallback(async (runtimeId: string) => {
+    setDevSyncBusyId(runtimeId);
+    try {
+      await window.electronAPI.mekaDevPlugins.sync(runtimeId);
+      await refreshMarket();
+    } catch (error) {
+      const ipcError = extractIpcError(error);
+      if (ipcError?.code !== 'MUTATION_CANCELLED') {
+        toast.error(ipcError?.message ?? t('settings.ghosts.meka.dev.syncFailedToast'));
+      }
+    } finally {
+      setDevSyncBusyId(null);
+    }
+  }, [refreshMarket, t]);
+
+  /**
+   * 目录级授权：「这个开发目录以后权限变化也自动同步」。
+   *
+   * 开启后由 Main 立刻补一轮**后台**同步（不再弹确认框）；这里只负责写授权并刷新，
+   * 不自己再发一次用户态同步——那会和后台那一轮抢同一次落位，还可能同时弹两个确认框。
+   * 关闭只写登记，下一次权限扩张会重新回到「待确认」。
+   */
+  const handleDevelopmentAutoAccept = useCallback(async (runtimeId: string, enabled: boolean) => {
+    try {
+      await window.electronAPI.mekaDevPlugins.setAutoAccept({ id: runtimeId, enabled });
+      await refreshMarket();
+    } catch (error) {
+      toast.error(extractIpcError(error)?.message ?? t('settings.ghosts.meka.dev.syncFailedToast'));
+    }
+  }, [refreshMarket, t]);
 
   const handleRetryLegacyRecovery = useCallback(async () => {
     legacyRecoveryStatusRequestRef.current += 1;
@@ -2593,6 +2633,27 @@ function LocalGhostPluginPage({
                             ? mekaDevPluginById.get(catalogItem.item.ghostId)?.status === 'error'
                             : undefined
                         }
+                        mekaDevConsentRequired={
+                          catalogItem.item.development
+                            ? mekaDevPluginById.get(catalogItem.item.ghostId)?.errorCode === 'CONSENT_REQUIRED'
+                            : undefined
+                        }
+                        mekaDevAutoAccept={
+                          catalogItem.item.development
+                            ? mekaDevPluginById.get(catalogItem.item.ghostId)?.autoAcceptPermissionChanges === true
+                            : undefined
+                        }
+                        developmentSyncPending={devSyncBusyId === catalogItem.item.ghostId}
+                        onDevelopmentSync={
+                          catalogItem.item.development
+                            ? () => void handleDevelopmentSync(catalogItem.item.ghostId)
+                            : undefined
+                        }
+                        onDevelopmentAutoAccept={
+                          catalogItem.item.development
+                            ? (enabled: boolean) => void handleDevelopmentAutoAccept(catalogItem.item.ghostId, enabled)
+                            : undefined
+                        }
                         displayId={catalogItem.item.sourcePluginId}
                         // 来源只标「开发模式」这一条上游没有的事实;安装来源仍由元信息行的
                         // `installationLabelKey` 给出,同一串来源不在两张行里各写一次。
@@ -3265,6 +3326,11 @@ export function GhostPluginCard({
   mekaDevInstalledVersion,
   mekaDevError,
   developmentSyncFailed = false,
+  mekaDevConsentRequired = false,
+  mekaDevAutoAccept = false,
+  developmentSyncPending = false,
+  onDevelopmentSync,
+  onDevelopmentAutoAccept,
   updateProgress,
   effectiveEnabled,
   onPrimary,
@@ -3318,6 +3384,21 @@ export function GhostPluginCard({
    * 原因是失败的内容,状态是失败这件事;两者都可能单独存在,所以分开传。
    */
   developmentSyncFailed?: boolean;
+  /**
+   * 这一次失败是「更新新增了权限、等用户确认」(Main 的 `errorCode === 'CONSENT_REQUIRED'`)。
+   *
+   * 它不是内容错误：watcher 永远不会自行成功。所以只有这一种状态在卡片上给一次性
+   * 同步入口（普通版本漂移仍然只是纯信息，沿用 2026-11-18 的裁决）。
+   */
+  mekaDevConsentRequired?: boolean;
+  /** 这个开发目录已被用户授权「权限变化自动同步」。 */
+  mekaDevAutoAccept?: boolean;
+  /** 用户发起的同步正在进行（确认框可能开着）。 */
+  developmentSyncPending?: boolean;
+  /** 用户点「同步」：走 prompt 授权，确认框里列出新增权限。 */
+  onDevelopmentSync?: () => void;
+  /** 开启/关闭这个开发目录的「权限变化自动同步」。 */
+  onDevelopmentAutoAccept?: (enabled: boolean) => void;
   updateProgress?: PluginMarketInstallProgress | null;
   effectiveEnabled?: boolean;
   onPrimary: () => void;
@@ -3498,18 +3579,55 @@ export function GhostPluginCard({
               {' · '}
               <span
                 className="inline-flex min-w-0 items-center gap-1 text-[var(--warning-fg)]"
-                data-testid="meka-dev-sync-failed"
+                data-testid={mekaDevConsentRequired ? 'meka-dev-consent-required' : 'meka-dev-sync-failed'}
               >
                 <AlertTriangle size={11} className="inline" aria-hidden="true" />
-                <span>{t('settings.ghosts.meka.dev.syncError')}</span>
+                <span>
+                  {t(
+                    mekaDevConsentRequired
+                      ? 'settings.ghosts.meka.dev.consentRequired'
+                      : 'settings.ghosts.meka.dev.syncError',
+                  )}
+                </span>
               </span>
+            </>
+          ) : null}
+          {/* 只对「被权限确认挡住」这一种失败给出口：点一次确认，或以后不再问。
+              普通版本漂移仍是纯信息（2026-11-18 裁决只在这一种状态下让步）。 */}
+          {mekaDevConsentRequired && !mekaDevAutoAccept && onDevelopmentAutoAccept ? (
+            <>
+              {' · '}
+              <button
+                type="button"
+                data-testid="meka-dev-consent-auto-accept"
+                onClick={stopAnd(() => onDevelopmentAutoAccept(true))}
+                className="inline-flex min-w-0 items-center gap-1 text-[var(--text-secondary)] underline decoration-dotted underline-offset-2 hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              >
+                {t('settings.ghosts.meka.dev.consentAutoAccept')}
+              </button>
+            </>
+          ) : null}
+          {/* 目录级预授权开着时如实标出来：用户随时可以点回关闭。 */}
+          {mekaDevAutoAccept && onDevelopmentAutoAccept ? (
+            <>
+              {' · '}
+              <button
+                type="button"
+                data-testid="meka-dev-auto-accept"
+                onClick={stopAnd(() => onDevelopmentAutoAccept(false))}
+                title={t('settings.ghosts.meka.dev.autoAcceptOffHint')}
+                className="inline-flex min-w-0 items-center gap-1 text-[var(--text-secondary)] underline decoration-dotted underline-offset-2 hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              >
+                {t('settings.ghosts.meka.dev.autoAcceptOn')}
+              </button>
             </>
           ) : null}
           {mekaDevVersionDrift ? (
             <>
               {' · '}
               {/* 开发目录专属事实:源码版本与运行版本不一致时明确说出「还没同步」(纯信息)。
-                  同步只由 watcher 自动完成,因此这里不给手动同步按钮。 */}
+                  同步只由 watcher 自动完成,因此这里不给通用手动同步入口;唯一例外是
+                  「被权限确认挡住」那种状态,出口在右列的「同步」按钮上。 */}
               <span
                 className="inline-flex min-w-0 items-center gap-1 text-[var(--warning-fg)]"
                 data-testid="meka-dev-version-drift"
@@ -3590,6 +3708,24 @@ export function GhostPluginCard({
                   {t('settings.ghosts.page.updateTo', { version: updateVersion })}
                 </>
               )}
+            </Button>
+          ) : null}
+          {/* 「同步」在两种状态下出现：被权限确认挡住（把那一轮后台同步改成一次用户发起的
+              同步），以及**任何同步失败**（清单不合格、打包失败、指令集构建失败……）。
+              后者是 2026-11-30 的修正：失败是可达但不可自愈的状态，不给重试入口用户只能改文件
+              或重启应用；普通版本漂移仍然只是信息，不出现按钮。 */}
+          {(mekaDevConsentRequired || developmentSyncFailed) && onDevelopmentSync ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              compact
+              type="button"
+              loading={developmentSyncPending}
+              onClick={stopAnd(onDevelopmentSync)}
+              aria-label={t('settings.ghosts.meka.dev.consentSyncAria', { name: item.name })}
+              className="relative z-[1] min-w-[56px] shrink-0"
+            >
+              {t('settings.ghosts.meka.dev.consentSync')}
             </Button>
           ) : null}
           {/* 「打包」与「管理」同排的小图标按钮:开发副本的开发动作不能单独占一行大按钮,

@@ -544,6 +544,7 @@ import {
   type CindyVideoCapabilities,
 } from './cindySlot.js';
 import { GhostAgentSlot, type GhostAgentTurnRunner } from './agentSlot.js';
+import { createGhostExecutorSlot, type GhostExecutorSlot } from './ghostExecutorSlot.js';
 import { GhostErrandSlot, type GhostErrandRunner } from './errandSlot.js';
 import { readPluginTaskConfig, writePluginTaskConfig, validatePluginTaskConfig, relocateGhostErrandPrefs } from './pluginTaskPrefsStore.js';
 import {
@@ -2672,6 +2673,44 @@ export function getGhostAgentSlot(): GhostAgentSlot {
   return agentSlotSingleton;
 }
 
+
+let executorSlotSingleton: GhostExecutorSlot | null = null;
+
+/**
+ * 执行器调用槽单例：插件 → 插件的一次性执行器调用。
+ *
+ * 派发走模型 `ghost_call` 的同一条完整授权链（`getCindyGhostsMcpDeps(...).callGhostTool`：
+ * 可见性 → 工具可见性 → setup → `session_context` → 审批 → 卡片登记）。本层只负责收窄
+ * 授权面（只认 manifest 里声明过的目标工具、禁自调用、深度 1），不复制也不绕过那条链。
+ */
+export function getGhostExecutorSlot(): GhostExecutorSlot {
+  if (!executorSlotSingleton) {
+    executorSlotSingleton = createGhostExecutorSlot({
+      declared: (caller) => findGhostForInstanceId(caller)?.manifest.executor?.targets ?? [],
+      available: () => true,
+              // 不做可及性预判：这里没有工具调用的 ALS 会话语境，visible/enabled 判不准，
+              // 真机上出现过「meka-p4 刚被正常调用过却被判 TARGET_UNAVAILABLE」。
+              // 目标是否可见/可用/需要审批一律由下游 callGhostTool 那条完整链裁决，
+              // 它拒绝时回结构化 errorCode，比这里猜更准。
+      run: async (_caller, request, context) => {
+        // 动态取用：cindy-brain 启动早期装配，静态依赖 mcp-integrations 会成环。
+        const { getCindyGhostsMcpDeps } = await import('../mcp-integrations/ghost.desktop.js');
+        const deps = getCindyGhostsMcpDeps(
+          context.sessionId
+            ? ({ sessionId: context.sessionId } as unknown as Parameters<typeof getCindyGhostsMcpDeps>[0])
+            : undefined,
+        );
+        return (await deps.callGhostTool({
+          ghostId: request.ghostId,
+          tool: request.tool,
+          args: request.args,
+        })) as unknown as Record<string, unknown>;
+      },
+    });
+  }
+  return executorSlotSingleton;
+}
+
 /** maker-ipc 完成初始化后注入真实会话 runner；保持 cindy-brain 不反向依赖它。 */
 export function setGhostAgentTurnRunner(runner: GhostAgentTurnRunner | null): void {
   getGhostAgentSlot().setRunner(runner);
@@ -3016,9 +3055,10 @@ export function getGhostCardService(): GhostCardService {
         broadcastGhostWindowPush(GHOST_CARD_UPDATED_CHANNEL, payload);
       },
       // 重开态(card-action 后台干活)的供片驱动会话呼吸:working/未声明续期,
-      // done 熄灭(TTL 兜底在跟踪器内)。
-      onActivity: ({ callId, sessionId, state }) =>
-        getGhostSessionActivityTracker().noteCardUpdate(callId, sessionId, state),
+      // done 熄灭(TTL / 点击后无后续 / 手势上限兜底在跟踪器内)。ghostId 用于
+      // done 的 callId 与点击卡位对不上时按"会话 + 意识"归属兜底收口。
+      onActivity: ({ callId, sessionId, state, ghostId }) =>
+        getGhostSessionActivityTracker().noteCardUpdate(callId, sessionId, state, ghostId),
       log,
     });
   }
@@ -3072,8 +3112,10 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
       prepareMailUpload: prepareMailAttachmentUpload,
       isModelRouteAvailable: isPluginModelRouteAvailableNow,
       // 呼吸起点:点击成功投递即把该会话标为"意识活动中"(结束由 card-update
-      // state / TTL 收口)。
-      onActivityStart: (key, sessionId) => getGhostSessionActivityTracker().begin(key, sessionId),
+      // state / 点击后无后续超时 / TTL 收口)。gesture 武装 120s 点击后续看门狗
+      // (宿主自持的确认框期间由 holdForGhost 挂起)。
+      onActivityStart: (key, sessionId, ghostId) =>
+        getGhostSessionActivityTracker().begin(key, sessionId, { gesture: true, ...(ghostId ? { ghostId } : {}) }),
       now: () => Date.now(),
       ownerScope: ghostOwnerScope,
       log,
@@ -10347,6 +10389,53 @@ export function registerGhostIpc(): void {
       releaseMutation();
     }
   });
+  /**
+   * 插件页「确认新增权限并同步」：把被后台同步 fail closed 的那一轮，改成一次
+   * 用户发起的同步。授权走 `prompt`（只投给发起这次点击的窗口），新增权限在确认框里
+   * 如实展示；用户取消返回 `MUTATION_CANCELLED`，旧版本继续运行。
+   *
+   * 与 `meka-dev-plugins:install` 同口径：确认框可能等几分钟，所以**不持** owner 租约与
+   * 安装锁——持着会把账号切换等无关操作一起卡住；账号是否漂移由打包前捕获的 owner 在
+   * 落位取租约时判定（fail closed）。
+   */
+  ipcMain.handle('meka-dev-plugins:sync', async (event, id: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const runtimeId = requireString(id, 'id');
+    const expectedOwner = captureGhostMutationOwner();
+    if (!expectedOwner.dataOwnerId) {
+      throwIpcError('PRECONDITION_FAILED', 'A stable data owner is required.');
+    }
+    const authorization = mekaDevInstallAuthorization(event.sender);
+    try {
+      return await mekaDevPlugins.syncNow(runtimeId, authorization);
+    } catch (error) {
+      throwMekaDevPluginError(error);
+    }
+  });
+  /**
+   * 目录级授权：「这个开发目录以后新增权限也自动同步」。
+   *
+   * 只写登记里的一个布尔，不触发安装；默认关闭，用户可以从插件页随时收回。
+   * 收回后下一次权限扩张会重新回到「待确认」。
+   */
+  ipcMain.handle('meka-dev-plugins:set-auto-accept', async (event, rawRequest: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const payload = requireObject(rawRequest);
+    const runtimeId = requireString(payload.id, 'id');
+    if (typeof payload.enabled !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+    }
+    const expectedOwner = captureGhostMutationOwner();
+    const releaseMutation = beginGhostMutation(expectedOwner);
+    try {
+      const item = await mekaDevPlugins.setAutoAcceptPermissionChanges(runtimeId, payload.enabled);
+      return { item };
+    } catch (error) {
+      throwMekaDevPluginError(error);
+    } finally {
+      releaseMutation();
+    }
+  });
   const taskSettings = new MobileTaskSettings({
       read: readPluginTaskConfig, write: writePluginTaskConfig, validate: validatePluginTaskConfig,
       providers: () => getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true }),
@@ -11122,6 +11211,21 @@ export function registerGhostIpc(): void {
     if (type === 'agent-request') {
       return getGhostAgentSlot().handleRequest(id, payload);
     }
+    // executor-request = 插件 → 插件的一次性执行器调用（确认之后由本插件直接调执行器，
+    // 不再让模型转一手）。授权面在 ghostExecutorSlot：只认 manifest 里声明过的目标工具、
+    // 禁自调用、深度 1；派发走模型 ghost_call 的同一条完整链。
+    // 失败一律是结构化 errorCode，不抛：同时**收口这次卡片动作的呼吸**——插件在卡片
+    // 动作里代调失败后常见的行为是就此放弃（不再供卡），宿主若不给结论，会话会一直
+    // 显示"进行中"直到静默 TTL。插件若继续干活，后续 working 供片会重新点亮。
+    if (type === 'executor-request') {
+      const callId = (payload as { callId?: unknown } | null)?.callId;
+      const sessionId = getPluginTaskSourceSessionId(id, typeof callId === 'string' ? callId : undefined);
+      const result = await getGhostExecutorSlot().handle(id, payload, sessionId ? { sessionId } : {});
+      if (typeof callId === 'string' && (result as { ok?: boolean }).ok === false) {
+        getGhostSessionActivityTracker().noteCardActionFailed(callId);
+      }
+      return result;
+    }
     // agent-errand-request = 派活取件(agent 槽 errand 加档):任务进插件
     // 专属 errand 会话跑一轮,最终回复文字取回给插件;任务文本同样只进
     // 普通 user 消息。资格审/频控/任务表在 errandSlot,会话与收口在注入
@@ -11374,8 +11478,19 @@ export function registerGhostIpc(): void {
     // confirm-request = 确认弹窗(confirm 槽):资格审/净化/限速/单飞在
     // confirmSlot,往返与超时兜底在 ghostConfirmDialogBridge。invoke 返回值即
     // 结构化结果:ok:true 只代表问到了,答案看 confirmed。
+    //
+    // 这是**宿主自持的等待**:用户在原生确认框上停留多久都是正常操作,不能算成
+    // "插件点完没后续"——期间挂起这次点击的 followUp 兜底与静默 TTL(只留手势绝对
+    // 上限),框关掉(作答/取消/超时)后按新时刻恢复计时。否则「确认并提交」这类
+    // 先弹框、用户看几十秒再确认的动作会被宿主自己提前收掉忙态(2026-11-30 回归)。
     if (type === 'confirm-request') {
-      return getGhostConfirmSlot().handleRequest(id, payload);
+      const activity = getGhostSessionActivityTracker();
+      activity.holdForGhost(id, 'confirm');
+      try {
+        return await getGhostConfirmSlot().handleRequest(id, payload);
+      } finally {
+        activity.releaseForGhost(id);
+      }
     }
     if (type === 'model-picker-request') {
       const target = ghostInstallMutationTargetFor(id);
