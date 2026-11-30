@@ -3937,6 +3937,47 @@ export function ghostAppContextLanguages(locale: SupportedLocale) {
   return { locale: ghostAppContextLocale(locale), uiLocale: modernLocaleOf(locale) };
 }
 
+/** app-context 里透出的当前登录用户：只读展示信息（显示名 + 可选邮箱），不含 token / 账号 id。 */
+export interface GhostAppContextUser {
+  name: string;
+  email?: string;
+}
+
+/**
+ * 当前登录用户 → app-context 的 `user` 块。
+ *
+ * 插件提交信息尾行「提交人：」只要一个显示名：没有显示名（未登录 / 空值）时整块省略，
+ * 不拿邮箱或 "Cindy" 之类兜底猜名字；邮箱只作为可选展示信息附带。
+ */
+export function ghostAppContextUser(
+  displayName: string | undefined | null,
+  email: string | undefined | null,
+): GhostAppContextUser | undefined {
+  const name = typeof displayName === 'string' ? displayName.trim() : '';
+  if (!name) return undefined;
+  const address = typeof email === 'string' ? email.trim() : '';
+  return address ? { name, email: address } : { name };
+}
+
+/**
+ * `/app-context` 与 `host-request` 共用的只读上下文（region / 插件协议语言 / 可选当前用户）。
+ *
+ * 身份只透出显示名与邮箱，未登录时省略 `user`——旧宿主/旧插件的字段形状不变，
+ * 新插件用它填提交信息的「提交人」。区域与语言的口径与 `ghostAppContextLanguages` 同源。
+ */
+export function buildGhostAppContext(input: {
+  region: GhostAppRegion;
+  locale: SupportedLocale;
+  user?: { displayName?: string | null; email?: string | null };
+}): GhostAppContextResult['context'] {
+  const user = ghostAppContextUser(input.user?.displayName, input.user?.email);
+  return {
+    region: input.region,
+    ...ghostAppContextLanguages(input.locale),
+    ...(user ? { user } : {}),
+  };
+}
+
 /** 把当前宿主语言附到运行时清单视图；不支持的输入固定归一到英文。 */
 export function withGhostResolvedLocale(
   manifest: GhostManifest,
@@ -8120,6 +8161,11 @@ export interface GhostAppContextResult {
     locale: ReturnType<typeof ghostAppContextLocale>;
     /** Modern UI language for authored plugin resources; optional for older hosts. */
     uiLocale?: SupportedLocale;
+    /**
+     * 当前登录用户（只读展示信息）；未登录时省略。
+     * 插件用它填提交信息的「提交人」，不是凭证，也不含 token / 账号 id。
+     */
+    user?: GhostAppContextUser;
   };
 }
 

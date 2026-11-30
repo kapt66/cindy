@@ -271,7 +271,7 @@ import {
   ghostToolParametersWithinCap,
   ghostUnknownV3FieldsWithinCap,
   isGhostInstallApprovalToken,
-  ghostAppContextLanguages,
+  buildGhostAppContext,
   unreviewedGhostPermissionItems,
   ghostWebviewEntryPaths,
   ghostRequiresCindyAccount,
@@ -372,7 +372,7 @@ import {
   type ProvisionIdentity,
 } from './builtinGhostProvisioner.js';
 import { builtinSeedStoreInstall, isRetainedSeedMarketTarget } from './builtinSeedStoreInstall.js';
-import { getAccessToken, getAuthState, onAuthStateChange } from '../authManager.js';
+import { getAccessToken, getAuthState, getCurrentMembershipDisplayName, onAuthStateChange } from '../authManager.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { resolveBundledSystemSkillsRoot } from '../maker-host/built-in-skills.js';
@@ -1008,12 +1008,26 @@ function sendGhostTrustedWindowPush(
  * dev 区域(第三系统身份,2026-07-20)对意识映射为 'cn':意识契约
  * GhostAppRegion 维持 cn|global 两值(FORGE_GUIDE §4.1 不变),dev 的行为
  * 语义本就归 cn 系,意识按区域选公开配置时应与 cn 同待遇。
+ *
+ * 2026-11-30:同一份只读上下文里补 `user`(当前登录用户显示名 + 邮箱),供插件填提交信息的
+ * 「提交人」。这是唯一可靠的登录用户来源——session_context 只有 session_id / workdir。
+ * 未登录时 `buildGhostAppContext` 省略 user;身份只透出显示名与邮箱,不含 token / 账号 id。
  */
 function currentGhostAppContext() {
   const region: GhostAppRegion = CURRENT_CINDY_REGION === 'global' ? 'global' : 'cn';
+  const authState = getAuthState();
   return {
     ok: true as const,
-    context: { region, ...ghostAppContextLanguages(getResolvedMainLocale()) },
+    context: buildGhostAppContext({
+      region,
+      locale: getResolvedMainLocale(),
+      user: {
+        // 显示名优先用 auth membership 的原始 displayName(与公开问题归属同口径),
+        // 老账号没有 membership 字段时退回 AuthState 投影出来的 name。
+        displayName: getCurrentMembershipDisplayName() ?? authState.user?.name,
+        email: authState.user?.email,
+      },
+    }),
   };
 }
 

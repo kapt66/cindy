@@ -45,6 +45,7 @@ import {
   GHOST_MANIFEST_SUMMARY_MAX_CHARS,
   GHOST_MAIN_VIEW_ICONS,
   changedBuiltinOauthClientSecretKeys,
+  buildGhostAppContext,
   deriveGhostSessionContext,
   diffGhostPermissionItems,
   ghostAppContextLocale,
@@ -760,6 +761,33 @@ describe('ghost · 清单校验', () => {
     expect(ghostAppContextLocale('ja')).toBe('ja');
     expect(ghostAppContextLocale('ko')).toBe('ko');
     expect(ghostAppContextLocale('fr-FR')).toBe('en');
+  });
+
+  // 2026-11-30 真机：插件确认单「提交人：未知」。宿主 currentGhostAppContext() 原来只返回
+  // region/locale，链上最可靠的一环缺用户字段；这里锁住 /app-context 与 host-request 共用的
+  // payload 形状：登录后透出 user.name(+email)，未登录时整块省略、不拿邮箱猜名字。
+  it('app-context 透出当前登录用户显示名与邮箱；未登录时省略 user', () => {
+    const signedIn = buildGhostAppContext({
+      region: 'cn',
+      locale: 'zh-CN',
+      user: { displayName: 'zhouwenkang', email: 'zhouwenkang@xd.com' },
+    });
+    expect(signedIn.user).toEqual({ name: 'zhouwenkang', email: 'zhouwenkang@xd.com' });
+    expect(signedIn).toMatchObject({ region: 'cn', locale: 'zh-CN', uiLocale: 'zh-CN' });
+
+    // 没有邮箱只带显示名；首尾空白裁掉。
+    expect(buildGhostAppContext({ region: 'global', locale: 'en', user: { displayName: ' zhouwenkang ' } }).user)
+      .toEqual({ name: 'zhouwenkang' });
+
+    // 未登录 / 没有显示名：整块省略，旧字段形状不变，也不拿邮箱当名字。
+    const signedOut = buildGhostAppContext({
+      region: 'global',
+      locale: 'en',
+      user: { displayName: '  ', email: 'someone@xd.com' },
+    });
+    expect(signedOut.user).toBeUndefined();
+    expect(Object.keys(signedOut).sort()).toEqual(['locale', 'region', 'uiLocale']);
+    expect(buildGhostAppContext({ region: 'cn', locale: 'zh-CN' })).not.toHaveProperty('user');
   });
 
   it('locale 资源按稳定 tool name 合并;翻译可部分提供、缺译回退原文,错位仍拒', () => {
