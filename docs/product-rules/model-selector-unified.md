@@ -346,7 +346,7 @@ Desktop 的 `ModelRouteSelector` 提供完整控件，`ModelRouteSelectorContent
   后收尾」路径(跨引擎事务、恢复推荐、收藏编辑 / 删除、清锚点)没写成时都必须 resolve false。
   已知边界(刻意不处理):上一笔深度在途时再调档并立即发送,这一轮用的是在途那一档,排队的新档
   在落定后才提交、从下一轮起生效。
-- SSH:`excludeSubscriptionDirect`/`excludeChatBridgedCodex` 只在 remoteHostId 非空时开;device-link 下 CreateWorkerPopover 外置 Fast 开关不能删。
+- SSH:`excludeSubscriptionDirect`/`excludeChatBridgedCodex` 只在 remoteHostId 非空时开;device-link 下 CreateWorkerPopover 外置 Fast 开关不能删。这两个排除只排订阅直连与 `openai-chat` 本地桥;**P1 远程 Codex 的组织 BYOK / 用户 API key 路由已由主进程准入修复**(契约见 [远程 Codex 模型路由](../dev-rules/remote-model-route.md)),渲染层统一矩阵/置灰原因在 P2——**当前不要据此新增第二套过滤**。
 - 老被控端 capabilities-only flat fallback(`resolveRemoteModelListStatus`)保留。
 
 **交互/组件**

@@ -19,6 +19,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 function remoteRouteErrorCode(err: unknown): IpcErrorCode | null {
   const msg = err instanceof Error ? err.message : String(err);
   if (msg.includes('[REMOTE_PROVIDER_UPDATING]')) return 'REMOTE_PROVIDER_UPDATING';
+  if (msg.includes('[REMOTE_CODEX_ROUTE_NOT_MATERIALIZED]')) return 'REMOTE_PROVIDER_UPDATING';
   if (msg.includes('[REMOTE_PROVIDER_UNSUPPORTED]')) return 'REMOTE_PROVIDER_UNSUPPORTED';
   if (msg.includes('[REMOTE_NATIVE_OAUTH_UNAVAILABLE]')) return 'REMOTE_NATIVE_OAUTH_UNAVAILABLE';
   // maker-core workspace-settings-guard:工作区设置会改写 Claude 订阅会话的上游 / 鉴权。

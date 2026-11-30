@@ -85,7 +85,8 @@ describe('remoteSessionHostOwnsCwd', () => {
 
 describe('resolveRemoteCodexCredentialMode', () => {
   it.each([
-    // 两条隧道 transport 都只带本机 AI Gateway key:远端没有可复制的 Desktop OAuth。
+    // 两条隧道 transport 的 **fallback** 都是本机 AI Gateway key（route 未物化时；
+    // 解析到 route 后由 route.credentialMode 覆盖）。远端没有可复制的 Desktop OAuth。
     ['mcpr:', 'gateway-key'],
     ['mcpr:instance-1', 'gateway-key'],
     ['psb:', 'gateway-key'],
@@ -103,6 +104,8 @@ describe('resolveRemoteCodexCredentialMode', () => {
  */
 describe('resolveRemoteTransportCapabilities', () => {
   it('describes each transport once (tag / cwd / fileOps / credential / tunnel modes)', () => {
+    // `codexCredentialMode` 是**无 route 时的 fallback**；route 由 Host 物化后覆盖
+    // （见 `remote-codex-route.ts`），所以这张表不随 route 变化。
     const expected = {
       local: { tag: 'LOCAL', ownsCwd: false, fileOpsMode: 'local', codexCredentialMode: undefined },
       ssh: { tag: 'SSH', ownsCwd: false, fileOpsMode: 'ssh', codexCredentialMode: undefined },

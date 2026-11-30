@@ -71,6 +71,7 @@ import { skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunch
 import { snapshotManagedSkillGrants } from '../shared/managed-skill-policy.js';
 import type { AgentCredentialMode } from '../../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
+import type { RemoteCodexRouteHandle } from '../../interfaces/remote-codex-route.js';
 import type {
   Capabilities,
   ManualCompactResult,
@@ -2027,6 +2028,9 @@ export class CodexAgent extends BaseAgent {
   ): Promise<{ skills: SkillMetadata[]; errors: Array<{ path?: string; message: string }> }> {
     const discoverySignal = this.routeResolutionAbort.signal;
     try {
+      // Meka: this bare remote path deliberately keeps the route-less host identity. A
+      // BYOK-only remote user (no tunnel route material) may need this to reuse the
+      // session host in a later phase; P1 does not widen the route scope here.
       return await this.withHostOperation(async () => remoteHostId
         ? { key: hostKey(remoteHostId), host: await this.getHost(remoteHostId) }
         : this.getUtilityHost(),
@@ -2575,6 +2579,8 @@ export class CodexAgent extends BaseAgent {
       reuseExistingUtilityHost?: boolean;
       localAuthPolicy?: 'isolated' | 'legacy-shared';
       keyOverride?: string;
+      /** Frozen Host-owned route for a tunnel Codex app-server spawn (opaque, no secrets). */
+      remoteCodexRoute?: RemoteCodexRouteHandle;
       hostPurpose?: 'control-plane' | 'review' | 'custom-context';
       /** Archive-only control host: native storage RPCs, no turns, no MCP bridge. */
       nativeStorageOnly?: boolean;
@@ -2830,6 +2836,7 @@ assertRouteCurrent();
         opts.localToolCatalog,
         opts.customContextProviderId,
         opts.nativeSubscriptionAccount,
+        opts.remoteCodexRoute,
       ).finally(() => {
         // 成功: this.hosts 已赋值, 后续走快路径; 失败: 清掉 promise 让下次调用能重试
         const current = this.hostPromises.get(key);
@@ -3098,6 +3105,7 @@ assertRouteCurrent();
     localToolCatalog?: string,
     customContextProviderId?: string | null,
     nativeSubscriptionAccount?: NativeSubscriptionAccount,
+    remoteCodexRoute?: RemoteCodexRouteHandle,
   ): Promise<AppServerHost> {
     const seq = (this.createHostSeqByKey.get(key) ?? 0) + 1;
     this.createHostSeqByKey.set(key, seq);
@@ -3418,7 +3426,12 @@ assertRouteCurrent();
         );
       }
       const provider = this.deps.getRemoteCodexTransport;
-      createTransport = () => provider(remoteHostId);
+      // Keep the legacy single-argument call when no route was materialized so old hosts
+      // and SSH/local paths stay byte-identical. The handle is opaque; credentials live in
+      // the host's in-memory material keyed by routeKey.
+      createTransport = () => remoteCodexRoute
+        ? provider(remoteHostId, remoteCodexRoute)
+        : provider(remoteHostId);
     } else {
       const binaryPath = this.deps.binaryPath;
       createTransport = (modelProvider) => createStdioTransport({
@@ -5249,14 +5262,29 @@ assertRouteCurrent();
     const accountSessionHost = !opts.remoteHostId && (nativeSubscriptionAccount !== undefined || accountProviderId !== undefined || this.deps.isolateCodexAccountSessions === true);
     if (opts.remoteHostId && accountProviderId) throw new Error('This Codex account belongs to the local device');
     const startupRouteSignal = this.routeResolutionAbort.signal;
+    // Meka: remote Codex route materialization. The Host owns the endpoint/auth material
+    // (tunnel providers); maker-core only freezes an opaque handle for this session. Must
+    // happen before the credential mode / host identity are computed so a BYOK route can
+    // spawn with `provider-oauth` (no gateway key) and so different routes never share an
+    // app-server. A resolver error fails startup instead of silently falling back.
+    // Capture the resolver before the handle literal: its methods have no agent `this`.
+    const resolveRemoteCodexRoute = this.deps.resolveRemoteCodexRoute;
+    const remoteCodexRoute = opts.remoteHostId && resolveRemoteCodexRoute
+      ? await resolveRemoteCodexRoute({
+          remoteHostId: opts.remoteHostId, sessionId: sid,
+          providerId: opts.providerId, model: opts.model,
+        })
+      : undefined;
     let routeSelection = opts.remoteHostId
       ? { policy: 'legacy-shared' as const, isCurrent: () => true }
       : await this.resolveLocalAuthSelection(opts.providerId, opts.model);
     // Meka: a remote host's credential mode is host-owned (MCPRouter gateway key), so the
     // requested spawn mode must come from the host resolver instead of being pinned to
     // undefined here; the local branches keep upstream's route-driven resolution verbatim.
+    // The frozen route wins: an api-key route must spawn `provider-oauth` even when the
+    // host would otherwise report the gateway mode for this transport.
     const requestedCredentialMode = opts.remoteHostId
-      ? this.deps.resolveRemoteCodexCredentialMode?.(opts.remoteHostId)
+      ? remoteCodexRoute?.credentialMode ?? this.deps.resolveRemoteCodexCredentialMode?.(opts.remoteHostId)
       : accountProviderId ? 'oauth-bearer' : resolveAgentCredentialMode({
           agentKind: 'codex',
           providerId: opts.providerId,
@@ -5383,6 +5411,16 @@ assertRouteCurrent();
       release?.();
     };
     const getSessionHost = async (): Promise<AppServerHost> => {
+      // Route material is frozen per session. Fold the routeKey into the host identity so
+      // two routes never share an app-server (the process-level spawn config is one route),
+      // while two sessions on the same route keep sharing it.
+      if (opts.remoteHostId && remoteCodexRoute) {
+        return await this.getHost(opts.remoteHostId, credentialMode, {
+          keyOverride: `${hostKey(opts.remoteHostId)}:route:${remoteCodexRoute.routeKey}`,
+          remoteCodexRoute,
+        });
+      }
+      // No route (old host / SSH / local): keep the legacy call shape unchanged.
       if (opts.remoteHostId) return await this.getHost(opts.remoteHostId, credentialMode);
       // 本地会话先等已有 credential switch 完成，再占用 startup reservation。否则
       // session 已拿到旧 host、但尚未 thread/start 订阅时，credential 切换看不到它。
@@ -14977,6 +15015,20 @@ assertRouteCurrent();
       ) {
         if (manualCompact) throw new Error('Cannot switch models while Codex is compacting');
         if (reviewMode) return;
+        // Meka: a remote app-server bakes the Host-owned route (endpoint/auth) at spawn.
+        // Re-resolve the next route and refuse a switch that would change the material:
+        // reusing the old endpoint/key for a new model silently 401/403s at the upstream.
+        // Same-route model changes are allowed; a changed route needs a fresh remote task.
+        if (opts.remoteHostId && resolveRemoteCodexRoute) {
+          const nextProvider = setOpts && Object.hasOwn(setOpts, 'providerId') ? setOpts.providerId : mutableProviderId;
+          const next = await resolveRemoteCodexRoute({
+            remoteHostId: opts.remoteHostId, sessionId: sid,
+            providerId: nextProvider, model: newModel,
+          });
+          if ((next?.routeKey ?? null) !== (remoteCodexRoute?.routeKey ?? null)) {
+            throw new Error('[REMOTE_MODEL_SWITCH_ROUTE_CHANGE] remote Codex model switch requires a new route; recreate the remote task');
+          }
+        }
         if (setOpts?.contextWindowBudget !== undefined) {
           mutableContextWindowBudget = setOpts.contextWindowBudget;
         }
@@ -16170,11 +16222,19 @@ assertRouteCurrent();
 
   /** Release a stale SSH connection after its daemon was explicitly restarted. */
   async disposeRemoteHostAfterRestart(remoteHostId: string): Promise<void> {
-    await this.retireHostKey(hostKey(remoteHostId), 'SSH Codex daemon restarted', {
-      failIfActive: true,
-      logPrefix: 'codex remote restart',
-      throwOnShutdownFailure: true,
-    });
+    // Route-scoped hosts are spawned per materialized route; a remote daemon restart
+    // invalidates every one of them, not just the route-less legacy key.
+    const routePrefix = `${hostKey(remoteHostId)}:route:`;
+    const keys = new Set<string>([hostKey(remoteHostId)]);
+    for (const key of [...this.hosts.keys(), ...this.hostPromises.keys()]) {
+      if (key.startsWith(routePrefix)) keys.add(key);
+    }
+    await Promise.all([...keys].map((key) =>
+      this.retireHostKey(key, 'SSH Codex daemon restarted', {
+        failIfActive: true,
+        logPrefix: 'codex remote restart',
+        throwOnShutdownFailure: true,
+      })));
   }
 
   private async disposeLocalHostForCredentialChangeUnlocked(key: string, reason: string): Promise<void> {

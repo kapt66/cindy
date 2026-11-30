@@ -33,7 +33,12 @@ import {
   buildCodexProxySpawnArgs,
   CODEX_GATEWAY_ENV_KEY,
 } from './codex-gateway-config.desktop.js';
+import {
+  buildCodexRouteSpawnArgs,
+  CODEX_ROUTE_API_KEY_ENV,
+} from './codex-route-spawn-args.js';
 import { openMcprTunnel } from './mcpr-tunnel.js';
+import type { RemoteCodexRouteMaterial } from './remote-codex-route.js';
 import { classifyRemoteSessionTransport } from './remote-session-routing.js';
 
 const log = createLogger('mcpr-codex-capability');
@@ -372,22 +377,49 @@ export interface TunnelCodexBridgeHeaderInput {
    * 工作区(`codex-bridge` 的 header `cwd?` 是可选字段)。
    */
   cwd?: string;
+  /**
+   * Host 已解析的 route 素材(见 `remote-codex-route.ts`)。缺省 = 保持历史网关装配
+   * (`xd` gateway key + `buildCodexGatewayBaseUrl()`);显式 Provider route 走唯一的
+   * `cindy_gateway` provider 块 + bridge `env` 注入。
+   */
+  route?: RemoteCodexRouteMaterial;
   openControlStream: () => Promise<ExecStreamHandle>;
+}
+
+/** capability MCP server 的 `-c` 参数;gateway 与显式 Provider route 共用。 */
+function buildCapabilityMcpArgs(hello: HelloResult): string[] {
+  return [
+    '-c',
+    `mcp_servers.${CAPABILITY_SERVER_NAME}.url=${codexTomlString(hello.capabilityMcpUrl!)}`,
+    '-c',
+    `mcp_servers.${CAPABILITY_SERVER_NAME}.bearer_token_env_var=${codexTomlString(CODEX_MCP_TOKEN_ENV)}`,
+    '-c',
+    `mcp_servers.${CAPABILITY_SERVER_NAME}.startup_timeout_sec=${CODEX_MCP_TIMEOUT_SEC}`,
+    '-c',
+    `mcp_servers.${CAPABILITY_SERVER_NAME}.tool_timeout_sec=${CODEX_MCP_TIMEOUT_SEC}`,
+  ];
 }
 
 /**
  * 在任意 agent-tunnel 上构建 Codex bridge spawn header(与 MCPRouter 同一套步骤)。
  *
- * 步骤:取控制通道(`mode=cc-mgr`)→ hello 自报的 capability MCP → 把「本机 AI Gateway key +
- * capability token + 网关 provider 参数」装进首行 header。远端只拿 key,不拿 OAuth——这是
- * `resolveRemoteCodexCredentialMode` 判 `'gateway-key'` 的同一份口径
- * (`docs/dev-rules/mcpr-remote-session-routing.md` §4)。
+ * 步骤:取控制通道(`mode=cc-mgr`)→ hello 自报的 capability MCP → 把「route 的 endpoint /
+ * key / header + capability token」装进首行 header。远端只拿 key,不拿 OAuth。
+ *
+ * route 来源(`docs/dev-rules/remote-model-route.md` §4):
+ *   - 缺省 / `authKind='gateway-key'`:既有网关装配,key 走 `XDT_CODEX_API_KEY`;
+ *   - `authKind='api-key'`:只声明 `cindy_gateway` 一个 provider 块,key 走
+ *     `XDT_CODEX_ROUTE_API_KEY`,额外 header 走 `http_headers` / `env_http_headers`。
+ *
+ * **任何 key 都只进 `env`,不进 `extraArgs`**(bridge 会打印完整 args,远端 `ps` 可见)。
  */
 export async function buildTunnelRemoteCodexBridgeHeader(
   input: TunnelCodexBridgeHeaderInput,
 ): Promise<CodexBridgeSpawnHeader> {
-  const gatewayKey = readClaudeApiKey();
-  if (!gatewayKey) {
+  const route = input.route;
+  // 无 route 的历史路径:先校验网关 key,缺失时不打开控制通道(避免无谓隧道)。
+  const gatewayKey = route ? null : readClaudeApiKey();
+  if (!route && !gatewayKey) {
     throw new Error(
       '[REMOTE_CODEX_GATEWAY_KEY_REQUIRED] Remote Codex Worker requires an AI Gateway API key',
     );
@@ -397,33 +429,54 @@ export async function buildTunnelRemoteCodexBridgeHeader(
     remoteHostId: input.remoteHostId,
     openControlStream: input.openControlStream,
   });
-  return {
-    version: 1,
+  const capabilityToken = hello.capabilityMcpToken!;
+  const common = {
+    version: 1 as const,
     ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+  };
+
+  if (!route || route.authKind === 'gateway-key') {
+    return {
+      ...common,
+      env: {
+        [CODEX_GATEWAY_ENV_KEY]: route ? route.apiKey : gatewayKey!,
+        [CODEX_MCP_TOKEN_ENV]: capabilityToken,
+      },
+      extraArgs: [
+        // gateway route 的 endpoint 由 Host 解析(等于 buildCodexGatewayBaseUrl())。
+        ...buildCodexProxySpawnArgs(
+          route ? route.endpoint : buildCodexGatewayBaseUrl(),
+          'env-key',
+        ),
+        ...buildCapabilityMcpArgs(hello),
+      ],
+    };
+  }
+
+  return {
+    ...common,
     env: {
-      [CODEX_GATEWAY_ENV_KEY]: gatewayKey,
-      [CODEX_MCP_TOKEN_ENV]: hello.capabilityMcpToken!,
+      [CODEX_ROUTE_API_KEY_ENV]: route.apiKey,
+      // envHeaders 指向的环境变量名 → header 值;值只在 bridge env,不进 args。
+      ...(route.envValues ?? {}),
+      [CODEX_MCP_TOKEN_ENV]: capabilityToken,
     },
     extraArgs: [
-      ...buildCodexProxySpawnArgs(buildCodexGatewayBaseUrl(), 'env-key'),
-      '-c',
-      `mcp_servers.${CAPABILITY_SERVER_NAME}.url=${codexTomlString(hello.capabilityMcpUrl!)}`,
-      '-c',
-      `mcp_servers.${CAPABILITY_SERVER_NAME}.bearer_token_env_var=${codexTomlString(CODEX_MCP_TOKEN_ENV)}`,
-      '-c',
-      `mcp_servers.${CAPABILITY_SERVER_NAME}.startup_timeout_sec=${CODEX_MCP_TIMEOUT_SEC}`,
-      '-c',
-      `mcp_servers.${CAPABILITY_SERVER_NAME}.tool_timeout_sec=${CODEX_MCP_TIMEOUT_SEC}`,
+      ...buildCodexRouteSpawnArgs(route),
+      ...buildCapabilityMcpArgs(hello),
     ],
   };
 }
 
 /**
- * Remote Codex is deliberately gateway-key only. Desktop OAuth state and its
- * loopback proxy are never copied to another machine.
+ * Remote Codex is deliberately gateway-key only when the Host did not resolve a route.
+ * Desktop OAuth state and its loopback proxy are never copied to another machine; an
+ * explicit Provider route (organization BYOK / user API key) is materialized by the Host
+ * and passed through {@link buildTunnelRemoteCodexBridgeHeader}.
  */
 export async function buildRemoteCodexBridgeHeader(
   instanceId: string,
+  route?: RemoteCodexRouteMaterial,
 ): Promise<CodexBridgeSpawnHeader> {
   const target = (await getMekaRouterService().listInstances()).find(
     // `instanceId` here is parsed from `mcpr:<remoteHostId>`. The host ID is
@@ -440,6 +493,7 @@ export async function buildRemoteCodexBridgeHeader(
   return buildTunnelRemoteCodexBridgeHeader({
     remoteHostId: control.remoteHostId,
     cwd: target.workingDir,
+    route,
     openControlStream: control.openControlStream,
   });
 }

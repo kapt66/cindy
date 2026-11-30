@@ -47,6 +47,9 @@
   `workspacePath`（避免第二种事实源）。
 - **凭据零接触**：模型凭据只走隧道内既有 Harness 的应用层 RPC（cc `query/start.env`、pi
   `ensure.env`、codex bridge 首行 `env`），PSB 不落库、不写日志 / 缓存，也不新增凭据 DTO。
+  2026-11-30 起 codex bridge 首行 `env` 还可携带**本次 route** 的 provider key / headers——
+  仍是隧道内 Harness 应用层 RPC，PSB 依旧零接触、不落库、不写日志；不新增凭据字段或 DTO，
+  也不把密钥放进 URL、argv 或隧道元数据。
 
 ### 1.3 工作区、占用与会话
 
@@ -186,6 +189,15 @@
 > 工作区快照」标注来源、靠人工逐条比对防漂移。拿到快照后：Cindy 把
 > `apps/desktop/src/shared/psb-remote-workspace.ts` §5b 的表与归一化改为「对照 pinned 快照的差异
 > 测试」；若后续允许跨仓依赖，则改为 import PSB 共享包。本项不阻塞当前口径（映射已逐条对齐）。
+
+> **2026-11-30 remote Codex BYOK 回执（PSB 侧只读核实）**：PSB 实装
+> `cc-mgr 0.0.12 / protocol 5`、`codex-package 0.166.0`，与 Cindy pin 一致；codex 0.166 已实测
+> 支持 `base_url` / `wire_api` / `env_key` / `supports_websockets` / `http_headers` /
+> `env_http_headers`，Cindy BYOK route 的完整 `-c` 形状通过 `--print-startup-config`。PSB
+> **不需要改代码或部署**：`$codexBridge` v1、`mode=codex-appserver`、帧契约与 `bundleVersion`
+> 协商均未变；模型请求由远程客户端的 `codex app-server` 发起。已观测网关
+> `https://llm-api.cindy.com.cn/v1` 从 test/prod 客户端可达；BYOK provider 的具体
+> `inferenceBase/v1` 与改后一轮 **2xx** 仍需 Cindy/持有组织 BYOK 的账号发起后验证。
 
 ## 3. Cindy 侧适配状态
 

@@ -61,10 +61,13 @@ export type RemoteFileOpsMode =
   | 'tunnel-exec';
 
 /**
- * 远端 Codex 的凭证形态。
+ * 远端 Codex 的凭证形态 **fallback**（没有 Host route 时）。
  *
  * `gateway-key`：只把 Cindy AI Gateway key 交给远端 bridge（Desktop OAuth 绝不复制到
- * 另一台机器）。SSH 不用这个字段：它那份隔离的 CODEX_HOME 里自己持有该机器的登录态
+ * 另一台机器）。这是 route 未物化时的回退口径：`psb:` / `mcpr:` 的真实来源由
+ * `maker-host/remote-codex-route.ts` 解析成 route handle（组织 BYOK / 用户 API key 走
+ * `provider-oauth`），maker-core 解析到 route 后以 route 的 `credentialMode` 覆盖本表。
+ * SSH 不用这个字段：它那份隔离的 CODEX_HOME 里自己持有该机器的登录态
  * （`undefined` = 沿用既有 SSH 行为）。
  */
 export type RemoteCodexCredentialMode = 'gateway-key';
@@ -89,7 +92,10 @@ export interface RemoteTransportCapabilities {
    */
   readonly tunnelModeByAgent: Readonly<Record<RemoteAgentKind, RemoteTunnelMode>> | null;
   readonly fileOpsMode: RemoteFileOpsMode;
-  /** 隧道 transport 上 Codex bridge 的凭证来源；`undefined` = 沿用该 transport 既有语义。 */
+  /**
+   * 隧道 transport 上 Codex bridge 的凭证来源 **fallback**（无 route 时）；route 由
+   * Host 物化后覆盖它。`undefined` = 沿用该 transport 既有语义。
+   */
   readonly codexCredentialMode: RemoteCodexCredentialMode | undefined;
 }
 
@@ -132,6 +138,7 @@ const MCPR_CAPABILITIES: RemoteTransportCapabilities = Object.freeze({
   ownsCwd: false,
   tunnelModeByAgent: TUNNEL_MODES_BY_AGENT,
   fileOpsMode: 'tunnel-exec',
+  // 无 route 时的 fallback：route 由 Host 物化后覆盖（见 remote-codex-route.ts）。
   codexCredentialMode: 'gateway-key',
 });
 
@@ -142,6 +149,7 @@ const PSB_CAPABILITIES: RemoteTransportCapabilities = Object.freeze({
   ownsCwd: true,
   tunnelModeByAgent: TUNNEL_MODES_BY_AGENT,
   fileOpsMode: 'tunnel-exec',
+  // 无 route 时的 fallback：route 由 Host 物化后覆盖（见 remote-codex-route.ts）。
   codexCredentialMode: 'gateway-key',
 });
 
@@ -208,12 +216,14 @@ export function isTunnelRemoteSessionTransport(
 }
 
 /**
- * Resolve the credential source owned by a remote Codex transport.
+ * Resolve the **fallback** credential source owned by a remote Codex transport.
  *
- * Both tunnel transports (`mcpr:` and `psb:`) hand the remote Codex bridge only the
- * Cindy AI Gateway key; Desktop OAuth is deliberately never copied to another machine.
- * SSH keeps its established fallback behavior because its isolated CODEX_HOME owns
- * that host's auth.
+ * Both tunnel transports (`mcpr:` and `psb:`) fall back to the Cindy AI Gateway key when no
+ * Host-owned route was materialized. The real source is decided in
+ * `maker-host/remote-codex-route.ts`: a route that resolves to organization BYOK or a user
+ * API-key connection reports `provider-oauth` and overrides this table in maker-core. Desktop
+ * OAuth is deliberately never copied to another machine. SSH keeps its established fallback
+ * behavior because its isolated CODEX_HOME owns that host's auth.
  */
 export function resolveRemoteCodexCredentialMode(
   remoteHostId: string,

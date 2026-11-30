@@ -118,10 +118,17 @@ Harness，那些实现只依赖「一条字节流 + mode 选择」。因此 PSB 
   不得拍平成 `LAZY_CREATE_FAILED`）。PSB 的客户端 runtime 是否也按 `bundleVersion` 从 CDN 物化
   bundle、以及 Codex 最低版本，属于跨仓未定项，见[跨仓契约摘要](../collaboration/psb-remote-workspace-contract.md) §2（CINDY-RW-12/13）。
 - **Codex 控制面与 MCPR 同源**：Codex 会话除了数据面隧道还要一条 capability 控制通道；
-  PSB 分支复用同一份构造（`buildTunnelRemoteCodexBridgeHeader`），凭据模式恒为 **gateway-key**
-  （远端只吃 Cindy AI Gateway key，**不**复制本机 OAuth），cc-mgr hello 里声明的 capability MCP
-  地址/令牌与 MCPR 同形。PSB 侧若不提供（或 hello 未声明），失败归因为
-  `[PSB_CAPABILITY_UNAVAILABLE]` **fail-closed**，不降级成「能对话但没有工具」的静默会话。
+  PSB 分支复用同一份构造（`buildTunnelRemoteCodexBridgeHeader`）。**凭据模式不再恒为
+  gateway-key**，由 Host 的 route 解析决定（契约见
+  [远程 Codex 模型路由](remote-model-route.md)）：`xd` 网关 route 保持现有 gateway-key 字节
+  行为，只是改由 route 生成；组织 BYOK / 用户 API key 由 Host 物化成 bridge provider 块
+  （endpoint、key、非密钥 header 随 route 下发），远端只应用 Host 给出的 spawn 配置。
+  **Desktop OAuth 绝不复制**；凭据只走 bridge `env` / `env_http_headers` 与隧道内的 Harness
+  应用层 RPC，PSB 零接触。订阅 OAuth、`openai-chat` 本地桥、loopback、自带 `requestPath` /
+  `modelIdRewrite` 等远端不可表达的来源**启动前**类型化拒绝，不拿平台 key 去撞上游 403。
+  cc-mgr hello 里声明的 capability MCP 地址/令牌与 MCPR 同形。PSB 侧若不提供（或 hello 未声明），
+  失败归因为 `[PSB_CAPABILITY_UNAVAILABLE]` **fail-closed**，不降级成「能对话但没有工具」的
+  静默会话。
   PSB 分支**不下发 `cwd`**：会话的工作目录由 PSB 按工作区决定，Cindy 只给虚拟 `workingDir`
   （见 §1 第 3 条），不能把虚拟路径写进远端进程参数。
 - **cc-mgr 的 `cwd` 同理由宿主拥有**：`query/start` 的 `cwd` 在 wire 上是**必填字段**（daemon 侧
@@ -937,6 +944,9 @@ cc-mgr（本机目录无 Claude 模型）、串流首帧（需 PSB 侧起 runnin
 
 - codex：本地会话 `c0d26655-…` / `psb:4bf4498d-…` / `agentKind=codex` / `model=openai/gpt-6-luna`（模型用「Cindy AI」行的
   GPT-6 Luna，不是 `byok-openai-codex/…`），回复 OK 落库。上一轮的 403 是选错模型行，不是隧道/凭据口径问题。
+  **2026-11-30 更正**：该 403 后来按[远程 Codex 模型路由](remote-model-route.md)契约修复；根因是远端
+  固定用 gateway key 调 BYOK 模型（平台 key 不能调用另一 usage source 的模型），**不是选错模型行**。
+  「换回 Cindy AI 行就不复现」只是绕开了触发条件，不是根因。
 - pi：本地会话 `38d3053e-…` / `psb:713d127d-…` / `agentKind=pi`，回复 OK 落库。
 - cc-mgr 当时未验证：该账号模型目录搜不到 Claude 模型（`Claude`/`Sonnet`/`Opus` 均 0 条）。后续换到
   可用模型后已跑通（见 §10.9 与产品 §8.2，2/2）。
@@ -2356,6 +2366,11 @@ resolveRemoteTransportCapabilities(remoteHostId): {
   codexCredentialMode: 'gateway-key' | undefined;
 }
 ```
+
+> **route 口径（2026-11-30）**：`codexCredentialMode` 是**无 route 时的 fallback**；`psb:` /
+> `mcpr:` 的真实来源由 Host 的 `remote-codex-route.ts` 解析成 route handle，maker-core 以
+> route 的 `credentialMode`（`gateway-key` / `provider-oauth`）覆盖本表。见
+> [远程 Codex 模型路由](remote-model-route.md) §3.1。
 
 - `remoteSessionHostOwnsCwd()` / `isTunnelRemoteSessionTransport()` /
   `resolveRemoteCodexCredentialMode()` 全部改为读这张表（不再各自判断前缀）；

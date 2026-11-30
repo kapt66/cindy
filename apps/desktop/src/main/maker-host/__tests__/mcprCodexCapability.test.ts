@@ -89,6 +89,9 @@ vi.mock('../mcpr-tunnel.js', () => ({
 
 import { CC_MGR_BUNDLE_VERSION } from '@cindy/maker-cc-manager';
 
+import type { RemoteCodexRouteMaterial } from '../remote-codex-route.js';
+import { buildCodexGatewayBaseUrl } from '../codex-gateway-config.desktop.js';
+
 import {
   bindSessionRemoteCodex,
   buildRemoteCodexBridgeHeader,
@@ -406,5 +409,124 @@ describe('PSB Codex capability control', () => {
     ).rejects.toThrow(/stream closed before hello/);
 
     expect(kill).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * 显式 Provider route(组织 BYOK / 用户 API key)：同一个 `cindy_gateway` id,但 endpoint /
+ * 鉴权 / header 全部来自 Host material。密钥只走 bridge `env`;`extraArgs` 里只有环境变量名。
+ */
+describe('explicit Provider route bridge header', () => {
+  const routeStream = {
+    write: () => true,
+    end: () => undefined,
+    kill: () => undefined,
+    onStdoutBytes: () => () => undefined,
+    onStdout: () => () => undefined,
+    onStderr: () => () => undefined,
+    onDrain: () => () => undefined,
+    onClose: () => () => undefined,
+    onError: () => () => undefined,
+  };
+  const openControlStream = vi.fn(async () => routeStream);
+  const ROUTE_API_KEY = 'byok-fixture-key';
+  const ROUTE_HEADER_VALUE = 'tenant-fixture-value';
+
+  function byokRoute(
+    overrides: Partial<RemoteCodexRouteMaterial> = {},
+  ): RemoteCodexRouteMaterial {
+    return {
+      routeKey: 'route-byok',
+      credentialMode: 'provider-oauth',
+      authKind: 'api-key',
+      endpoint: 'https://byok.example.test/v1',
+      apiKey: ROUTE_API_KEY,
+      httpHeaders: { originator: 'cindy' },
+      envHeaders: { 'x-tenant-secret': 'XDT_CODEX_HDR_0' },
+      envValues: { XDT_CODEX_HDR_0: ROUTE_HEADER_VALUE },
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    openControlStream.mockClear();
+  });
+
+  it('declares only the cindy_gateway provider, keeps the key in env and originator in http_headers', async () => {
+    const header = await buildTunnelRemoteCodexBridgeHeader({
+      remoteHostId: 'psb:byok-session',
+      route: byokRoute(),
+      openControlStream,
+    });
+
+    expect(header.env).toEqual({
+      XDT_CODEX_ROUTE_API_KEY: ROUTE_API_KEY,
+      XDT_CODEX_HDR_0: ROUTE_HEADER_VALUE,
+      LIZI_MCP_TOKEN: 'daemon-token',
+    });
+    // 旧网关 key 变量不再出现:否则 codex 仍会拿它打 BYOK endpoint。
+    expect(header.env).not.toHaveProperty('XDT_CODEX_API_KEY');
+
+    const args = header.extraArgs!;
+    expect(args).toContain('features.code_mode_only=true');
+    expect(args).toContain('features.enable_request_compression=false');
+    expect(args).toContain('model_provider="cindy_gateway"');
+    expect(args).toContain('model_providers.cindy_gateway.name="Cindy Provider"');
+    expect(args).toContain('model_providers.cindy_gateway.base_url="https://byok.example.test/v1"');
+    expect(args).toContain('model_providers.cindy_gateway.wire_api="responses"');
+    expect(args).toContain('model_providers.cindy_gateway.env_key="XDT_CODEX_ROUTE_API_KEY"');
+    expect(args).toContain('model_providers.cindy_gateway.supports_websockets=false');
+    expect(args).toContain('model_providers.cindy_gateway.http_headers."originator"="cindy"');
+    expect(args).toContain(
+      'model_providers.cindy_gateway.env_http_headers."x-tenant-secret"="XDT_CODEX_HDR_0"',
+    );
+    // 只声明一个 provider 块;不能出现网关 / 订阅身份(尤其 name="OpenAI" 会触发远端压缩)。
+    expect(args.join(' ')).not.toContain('model_providers.cindy_summary');
+    expect(args.join(' ')).not.toContain('model_providers.cindy_codex');
+    expect(args.join(' ')).not.toContain('model_providers.cindy_openai');
+    expect(args.join(' ')).not.toContain('name="OpenAI"');
+    // 任何密钥 / header 值都不得进入 args(bridge 会打印完整 args,远端 ps 可见)。
+    expect(args.join(' ')).not.toContain(ROUTE_API_KEY);
+    expect(args.join(' ')).not.toContain(ROUTE_HEADER_VALUE);
+    // capability MCP 照旧。
+    expect(args).toContain(
+      'mcp_servers.lizi_capabilities.bearer_token_env_var="LIZI_MCP_TOKEN"',
+    );
+  });
+
+  it('passes the route through buildRemoteCodexBridgeHeader for MCPRouter instances', async () => {
+    const header = await buildRemoteCodexBridgeHeader('instance-1', byokRoute());
+    expect(header.cwd).toBe('/workspace/project');
+    expect(header.env?.XDT_CODEX_ROUTE_API_KEY).toBe(ROUTE_API_KEY);
+    expect(header.env).not.toHaveProperty('XDT_CODEX_API_KEY');
+    expect(header.extraArgs!.join(' ')).not.toContain(ROUTE_API_KEY);
+  });
+
+  it('gateway route keeps the legacy spawn args byte-for-byte and uses the route key', async () => {
+    const legacy = await buildRemoteCodexBridgeHeader('instance-1');
+    const gatewayRoute: RemoteCodexRouteMaterial = {
+      routeKey: 'route-gateway',
+      credentialMode: 'gateway-key',
+      authKind: 'gateway-key',
+      endpoint: buildCodexGatewayBaseUrl(),
+      apiKey: 'gateway-route-fixture-key',
+    };
+
+    // 没有本机网关 key 也能用 route(route 已由 Host 解析并持有 key)。
+    readKey.mockReturnValue(null);
+    readKey.mockClear();
+    const routed = await buildTunnelRemoteCodexBridgeHeader({
+      remoteHostId: 'psb:gateway-route',
+      route: gatewayRoute,
+      openControlStream,
+    });
+
+    expect(routed.extraArgs).toEqual(legacy.extraArgs);
+    expect(routed.env).toEqual({
+      XDT_CODEX_API_KEY: 'gateway-route-fixture-key',
+      LIZI_MCP_TOKEN: 'daemon-token',
+    });
+    expect(routed.env).not.toHaveProperty('XDT_CODEX_ROUTE_API_KEY');
+    expect(readKey).not.toHaveBeenCalled();
   });
 });

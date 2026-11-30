@@ -32,6 +32,7 @@ import {
   type TurnPermissionPolicy,
 } from '../base-agent.js';
 import type { AuthAdapter } from '../../interfaces/auth-adapter.js';
+import type { RemoteCodexRouteHandle, RemoteCodexRouteInput } from '../../interfaces/remote-codex-route.js';
 import { ACCOUNT_PROVIDER_ID, CODEX_AUTH_ADAPTER_ENTRY_INPUTS, CODEX_AUTH_ADAPTER_INPUTS_BY_PATH } from './__tests__/authAdapterEntryInputs.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
 import type { AgentEvent as CoreAgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
@@ -37410,5 +37411,176 @@ describe('Codex idle reclamation probe', () => {
     const { handle } = await setup(() => { throw new Error('method not found'); });
     await expect(handle.hasLiveBackgroundWork!()).rejects.toThrow('method not found');
     await handle.close();
+  });
+});
+
+describe('Codex remote model route', () => {
+  const GATEWAY_ROUTE: RemoteCodexRouteHandle = {
+    routeKey: 'gateway-route',
+    credentialMode: 'gateway-key',
+  };
+  const BYOK_ROUTE: RemoteCodexRouteHandle = {
+    routeKey: 'byok-route',
+    credentialMode: 'provider-oauth',
+  };
+
+  /** setModel pushes thread/settings/update; the fake host only needs to answer that. */
+  function installRouteHost(agent: CodexAgent) {
+    return installFakeHost(agent, (method) =>
+      method === Method.ThreadSettingsUpdate ? {} : undefined);
+  }
+
+  function remoteTransport() {
+    return vi.fn(() => {
+      const transport = new MockCodexTransport();
+      createdTransports.push(transport);
+      return transport;
+    });
+  }
+
+  it('passes the opaque route handle to the remote transport', async () => {
+    const getRemoteCodexTransport = remoteTransport();
+    const resolveRemoteCodexRoute = vi.fn(
+      async (_input: RemoteCodexRouteInput): Promise<RemoteCodexRouteHandle | null> => BYOK_ROUTE,
+    );
+    const agent = new CodexAgent(createDeps({}, { getRemoteCodexTransport, resolveRemoteCodexRoute }));
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'session-remote-route', model: 'gpt-5.4', providerId: 'byok-provider',
+        workingDir: '/repo', remoteHostId: 'psb:route-host',
+      });
+      expect(resolveRemoteCodexRoute).toHaveBeenCalledWith({
+        remoteHostId: 'psb:route-host', sessionId: 'session-remote-route',
+        providerId: 'byok-provider', model: 'gpt-5.4',
+      });
+      expect(getRemoteCodexTransport).toHaveBeenCalledWith('psb:route-host', BYOK_ROUTE);
+      await handle.close();
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('keeps the same remote host on separate app-servers per route', async () => {
+    const getRemoteCodexTransport = remoteTransport();
+    const resolveRemoteCodexRoute = vi.fn(
+      async (input: RemoteCodexRouteInput): Promise<RemoteCodexRouteHandle | null> =>
+        input.providerId === 'byok-provider' ? BYOK_ROUTE : GATEWAY_ROUTE,
+    );
+    const agent = new CodexAgent(createDeps({}, { getRemoteCodexTransport, resolveRemoteCodexRoute }));
+    try {
+      const first = await agent.startSession({
+        sessionId: 'session-route-gateway', model: 'gpt-5.4', providerId: 'gateway-provider',
+        workingDir: '/repo', remoteHostId: 'psb:shared-host',
+      });
+      const second = await agent.startSession({
+        sessionId: 'session-route-byok', model: 'gpt-5.4', providerId: 'byok-provider',
+        workingDir: '/repo', remoteHostId: 'psb:shared-host',
+      });
+      // A route-less shared key would have reused the first app-server and called the
+      // transport once; distinct routeKeys must spawn a second process.
+      expect(getRemoteCodexTransport.mock.calls).toEqual([
+        ['psb:shared-host', GATEWAY_ROUTE],
+        ['psb:shared-host', BYOK_ROUTE],
+      ]);
+      await first.close();
+      await second.close();
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('rejects a model switch across remote routes and allows the same route', async () => {
+    const resolveRemoteCodexRoute = vi.fn(
+      async (input: RemoteCodexRouteInput): Promise<RemoteCodexRouteHandle | null> =>
+        input.model === 'gpt-5.6-sol' ? BYOK_ROUTE : GATEWAY_ROUTE,
+    );
+    const agent = new CodexAgent(createDeps({}, { resolveRemoteCodexRoute }));
+    installRouteHost(agent);
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'session-route-switch', model: 'gpt-5.4', providerId: 'gateway-provider',
+        workingDir: '/repo', remoteHostId: 'psb:switch-host',
+      });
+      if (!handle.setModel) throw new Error('expected setModel support');
+      await expect(handle.setModel('gpt-5.6-sol'))
+        .rejects.toThrow('[REMOTE_MODEL_SWITCH_ROUTE_CHANGE]');
+      // The guard runs before any mutable model/provider update.
+      expect(handle.model).toBe('gpt-5.4');
+      await handle.setModel('gpt-5.5');
+      expect(handle.model).toBe('gpt-5.5');
+      await handle.close();
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('spawns a BYOK route as provider-oauth without requiring a gateway key', async () => {
+    const getState = vi.fn(async (options?: { credentialMode?: string }) =>
+      options?.credentialMode === 'provider-oauth'
+        ? { authenticated: true, authSource: 'api-key' as const }
+        : { authenticated: false, errorReason: 'gateway_key_missing' });
+    const getAuthEnv = vi.fn(
+      async (options?: { credentialMode?: string }): Promise<Record<string, string>> =>
+        options?.credentialMode === 'provider-oauth'
+          ? { XDT_CODEX_ROUTE_API_KEY: 'route-key' }
+          : {},
+    );
+    const getRemoteCodexTransport = remoteTransport();
+    const resolveRemoteCodexRoute = vi.fn(
+      async (_input: RemoteCodexRouteInput): Promise<RemoteCodexRouteHandle | null> => BYOK_ROUTE,
+    );
+    const agent = new CodexAgent(createDeps({}, {
+      auth: {
+        getState,
+        async triggerLogin() {
+          return { authenticated: true };
+        },
+        async logout() {},
+        getAuthEnv,
+      },
+      getRemoteCodexTransport,
+      resolveRemoteCodexRoute,
+    }));
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'session-route-byok-auth', model: 'gpt-5.4', providerId: 'byok-provider',
+        workingDir: '/repo', remoteHostId: 'psb:byok-host',
+      });
+      expect(getState).toHaveBeenCalledWith(expect.objectContaining({
+        credentialMode: 'provider-oauth',
+      }));
+      expect(getState).not.toHaveBeenCalledWith(expect.objectContaining({
+        credentialMode: 'gateway-key',
+      }));
+      expect(getAuthEnv).toHaveBeenCalledWith(expect.objectContaining({
+        credentialMode: 'provider-oauth',
+      }));
+      expect(getRemoteCodexTransport).toHaveBeenCalledWith('psb:byok-host', BYOK_ROUTE);
+      await handle.close();
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('retires route-scoped remote app-servers after a daemon restart', async () => {
+    const getRemoteCodexTransport = remoteTransport();
+    const resolveRemoteCodexRoute = vi.fn(
+      async (_input: RemoteCodexRouteInput): Promise<RemoteCodexRouteHandle | null> => BYOK_ROUTE,
+    );
+    const agent = new CodexAgent(createDeps({}, { getRemoteCodexTransport, resolveRemoteCodexRoute }));
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'session-route-restart', model: 'gpt-5.4', providerId: 'byok-provider',
+        workingDir: '/repo', remoteHostId: 'psb:restart-host',
+      });
+      await handle.close();
+      const hostKey = 'remote:psb:restart-host:route:byok-route';
+      expect((agent as any).hosts.has(hostKey)).toBe(true);
+      await agent.disposeRemoteHostAfterRestart('psb:restart-host');
+      expect(createdTransports[0]!.closed).toBe(true);
+      expect((agent as any).hosts.has(hostKey)).toBe(false);
+    } finally {
+      await agent.dispose();
+    }
   });
 });

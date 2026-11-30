@@ -213,6 +213,11 @@ import {
   routeCodexThreadUnregister,
 } from './mcpr-codex-capability.js';
 import {
+  readRemoteCodexRouteMaterial,
+  // 与 AgentDeps 的同名 dep 区分:dep 是 maker-core 的入口,这里只是 Host 侧解析器。
+  resolveRemoteCodexRoute as resolveDesktopRemoteCodexRoute,
+} from './remote-codex-route.js';
+import {
   getRemoteSshPool,
   broadcastSilentInstallStatus,
   ensureRemoteAgentInstalledOrInstall,
@@ -2155,7 +2160,13 @@ export function getMaker(): Maker {
         if (!remoteHost) throw new Error(`remote SSH host "${remoteHostId}" is not connected`);
         return createRemotePiFileOps(remoteHost);
       },
-      getRemoteCodexTransport: (remoteHostId) => {
+      getRemoteCodexTransport: (remoteHostId, route) => {
+        // maker-core 解析到 route 时只把 handle（routeKey + credentialMode，无密钥）传进来；
+        // Host 按 routeKey 取回本进程内存里的 endpoint / key / header, 构造 bridge 首行。
+        // route 缺失 = 旧调用点（旧测试 / 未接线路径）: 两条隧道 transport 仍按网关 key 装配,
+        // SSH / 本地本来就忽略 route（它们用自己的 CODEX_HOME / 本机登录态）。
+        // 契约见 docs/dev-rules/remote-model-route.md §3。
+        const routeMaterial = route ? readRemoteCodexRouteMaterial(route) : undefined;
         const transport = classifyRemoteSessionTransport(remoteHostId);
         if (transport === 'mcpr') {
           const mcprInstanceId = parseMcprRemoteHostId(remoteHostId);
@@ -2166,7 +2177,7 @@ export function getMaker(): Maker {
           }
           return createMcprCodexTransport({
             instanceId: mcprInstanceId,
-            buildHeader: () => buildRemoteCodexBridgeHeader(mcprInstanceId),
+            buildHeader: () => buildRemoteCodexBridgeHeader(mcprInstanceId, routeMaterial),
             logger: desktopMakerLogger,
           });
         }
@@ -2186,6 +2197,7 @@ export function getMaker(): Maker {
             transportLabel: 'PSB',
             buildHeader: () => buildTunnelRemoteCodexBridgeHeader({
               remoteHostId,
+              route: routeMaterial,
               openControlStream: () => openRemoteTunnel(remoteHostId, 'cc-mgr'),
             }),
             openStream: () => openRemoteTunnel(remoteHostId, 'codex-appserver'),
@@ -2247,6 +2259,10 @@ export function getMaker(): Maker {
         });
       },
       resolveRemoteCodexCredentialMode,
+      // route 优先: maker-core 解析到 route 时以 route.credentialMode 覆盖上面的 fallback
+      // 表（见 `remote-session-routing.ts` 的同名字段注释）。本 dep 让 Host 在启动前把模型
+      // 来源物化成 handle; 密钥只留在本进程内存, handle 里只有 routeKey + credentialMode。
+      resolveRemoteCodexRoute: (input) => resolveDesktopRemoteCodexRoute(input),
     });
 
     // 模块级回填 codexAgent 引用 —— restartCodexAfterAuthModeChange() 需要它在

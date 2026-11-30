@@ -314,6 +314,10 @@ Cindy 面向大众用户，让人以简单高效的方式用 AI 完成工作。�
   IPC 面或串流观看端，或改动 `remoteHostId` 的 transport 分类前，必须先读
   `docs/dev-rules/psb-remote-session-transport.md`；`psb:` 与 `mcpr:`、SSH 是三种并列的
   transport，`psb:` 不得进入 SSH pool 或任何 SSH-only 探针。
+- 新增或修改远程 Codex 的模型来源、凭据下发、codex-bridge provider 配置、远端 host 身份或
+  远程 Codex 准入前，必须先读 `docs/dev-rules/remote-model-route.md`：route 由 Host 解析，
+  远端只应用 spawn 配置；密钥只走 bridge `env` / `env_http_headers`，不得进 `extraArgs`、
+  日志、IPC 或 PSB 存储；不可表达来源必须在启动前类型化拒绝。
 - 在 Cindy 内嵌 worktree 会话里工作、准备提交或直推、或做 code review 前，必须先读
   `docs/dev-rules/development-workflow.md`。
 - 把上游 `origin/main` 同步进 `meka/main` 前，必须先读

@@ -210,6 +210,21 @@ Claude.ai 登录，也不得收集、存储或中转订阅凭证。Cindy 因此�
   （含 `fetchImpl` 生产路径用例）、
   [MekaRemoteSessionPicker.test.tsx](../../apps/desktop/src/renderer/components/new-chat/__tests__/MekaRemoteSessionPicker.test.tsx)。
 
+## 远程工作区模型凭据委托
+
+- 组织 BYOK（`source: organization`，`auth.method: managed`）与用户自定义 API key 都是
+  **Provider 级长期 key**：该 Provider 下所有模型共用，直到轮换，不是「本次模型一次性凭证」。
+- P1 只在用户于远程工作区（`psb:` / `mcpr:` Codex）**显式选择该来源**时，由 Host 把 key
+  下发到远端 codex 进程的 bridge `env`；**选择即同意**，不新增「允许被远程调用」开关——那个
+  开关的语义是「别人 / 我的其他电脑调用这台电脑上的 Provider」，与本场景方向相反。
+- 不落 PSB、不进日志 / IPC / session 行，也不写入仓库或本地明文文件；错误只含 provider id、
+  model、endpoint host 与 auth kind。
+- key 生命周期 = 远端进程生命周期。轮换或撤销没有远端刷新通道，P1 需**重建任务**才生效；
+  P2 由服务端签发可过期、可按 provider / model 限定并可撤销的 scoped credential。
+- 订阅 OAuth / refresh token 永不下发；Provider 分享不在本委托内（Agent 仍在分享者电脑运行）。
+- 工程契约见 [`remote-model-route.md`](remote-model-route.md)；产品口径见
+  [`psb-remote-workspace-sessions.md`](../product-rules/psb-remote-workspace-sessions.md)。
+
 ## Linux 凭证后端
 
 - Desktop 在 Electron `ready` 之前为 Hyprland、labwc，以及没有桌面身份的会话默认选择

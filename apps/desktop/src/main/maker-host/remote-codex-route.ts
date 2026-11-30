@@ -1,0 +1,397 @@
+/**
+ * remote-codex-route —— 远端 Codex(`psb:` / `mcpr:`)的 Host 侧路由 materialization。
+ *
+ * 远端 app-server 只接受**进程级** `model_provider` 配置,没有本地 loopback proxy 那种
+ * 「按请求换 upstream / 换鉴权」的能力。因此远端会话要用哪个 endpoint、哪份 key、哪些
+ * header,必须在 spawn 前由 Host 解析好,只把不透明 handle(`routeKey` + `credentialMode`)
+ * 交给 maker-core;真正的 endpoint / key / header 留在本进程内存里,由
+ * {@link readRemoteCodexRouteMaterial} 在构造 bridge 首行时取回。
+ *
+ * 解析规则见 `docs/dev-rules/remote-model-route.md` §3.2:
+ *   - `xd` / 未显式选来源 → 本机 AI Gateway key + `buildCodexGatewayBaseUrl()`;缺 key 直接
+ *     类型化报错,不把未鉴权请求打到网关;
+ *   - 显式 Provider → 只接受可被远端 Codex Responses 直接表达的来源(组织 BYOK / 用户
+ *     API key);订阅 OAuth、`openai-chat` 本地桥、requestPath / modelIdRewrite、loopback
+ *     与用户自定义 header 一律在启动前拒绝;
+ *   - `routeKey` 只含不可逆摘要,不含明文 key、也不含 model。
+ *
+ * 该模块只处理隧道 transport(`psb:` / `mcpr:`);SSH 与本地返回 `null`,沿用它们自己的
+ * `CODEX_HOME` / 本机登录态。
+ */
+
+import { createHash } from 'node:crypto';
+
+import type { RemoteCodexRouteHandle, RemoteCodexRouteInput } from '@cindy/maker-core';
+import { isLoopbackProviderUrl } from '@cindy/model-providers';
+
+import { remoteCodexProviderAvailability } from '../../shared/remoteCodexAvailability.js';
+import type { RemoteCodexProviderUnavailableReason } from '../../shared/remoteCodexAvailability.js';
+import { getActiveCatalog } from './active-catalog.js';
+import { readClaudeApiKey } from './auth-adapters.js';
+import { buildCodexGatewayBaseUrl } from './codex-gateway-config.desktop.js';
+import {
+  getProviderRouteCredentialRevision,
+  hasCustomProviderKey,
+  inferProviderIdForModel,
+  isProviderRouteMutationInProgress,
+  resolveProviderRouteDecision,
+} from './provider-route.js';
+import { classifyRemoteSessionTransport } from './remote-session-routing.js';
+
+const CODEX_AGENT = 'codex' as const;
+
+/** 上限只为约束常驻内存;命中 256 条时按插入顺序淘汰最旧一条(简单 LRU)。 */
+const MAX_ROUTE_MATERIALS = 256;
+
+/** Host 侧真正下发给 codex bridge 的 route 素材;只在主进程内存,绝不进 handle / 日志。 */
+export interface RemoteCodexRouteMaterial {
+  /** 与 `RemoteCodexRouteHandle.routeKey` 相同的不可逆指纹。 */
+  routeKey: string;
+  credentialMode: 'gateway-key' | 'provider-oauth';
+  authKind: 'gateway-key' | 'api-key';
+  endpoint: string;
+  apiKey: string;
+  /**
+   * 非密钥 header(字面值)。值可以进 codex `-c` 参数,但仍不得出现在 bridge 日志里。
+   * header 名保持 Host 解析出的原始大小写。
+   */
+  httpHeaders?: Record<string, string>;
+  /**
+   * 密钥类 header 的「header 名 → 环境变量名」映射;它只声明引用关系,值在
+   * {@link envValues}。远端 codex 从 env 读该 header,值不进 argv(`ps` 可见)。
+   */
+  envHeaders?: Record<string, string>;
+  /** `envHeaders` 指向的环境变量名 → header 值。只在 bridge 首行 `env` 内下发。 */
+  envValues?: Record<string, string>;
+}
+
+/** routeKey → material。只用 map 的插入顺序做最简 LRU,进程重启后重新解析。 */
+const routeMaterials = new Map<string, RemoteCodexRouteMaterial>();
+
+/** 测试隔离:清空 material 缓存(仅测试使用)。 */
+export function resetRemoteCodexRouteCacheForTests(): void {
+  routeMaterials.clear();
+}
+
+/**
+ * 解析本次远端 Codex 会话的 route。
+ *
+ * 返回 `null` 表示这个远端身份不归本模块处理(SSH / local),由既有路径继续。
+ * 抛错表示来源在远端不可表达:调用方应在启动 / 切模型前把类型化错误直接交给用户。
+ */
+export async function resolveRemoteCodexRoute(
+  input: RemoteCodexRouteInput,
+): Promise<RemoteCodexRouteHandle | null> {
+  const transport = classifyRemoteSessionTransport(input.remoteHostId);
+  if (transport !== 'psb' && transport !== 'mcpr') return null;
+
+  // 未显式指定来源时按模型的唯一归属推断；推断不出仍回落网关（gateway route 是
+  // 历史默认）。显式来源一律以用户选择为准，不在这里改写。
+  const providerId = input.providerId?.trim() || inferProviderIdForModel(input.model, CODEX_AGENT);
+  const material =
+    providerId === null || providerId === 'xd'
+      ? materializeGatewayRoute()
+      : await materializeProviderRoute(input, providerId);
+
+  rememberRouteMaterial(material);
+  return { routeKey: material.routeKey, credentialMode: material.credentialMode };
+}
+
+/**
+ * 取回 Host 内存里的 route 素材。正常生命周期里 handle 与 material 同生共死;缺失时给出
+ * 明确、可行动且不含密钥的错误(进程重启 / 缓存被淘汰后旧 handle 不再可用)。
+ */
+export function readRemoteCodexRouteMaterial(
+  handle: RemoteCodexRouteHandle,
+): RemoteCodexRouteMaterial {
+  const material = routeMaterials.get(handle.routeKey);
+  if (!material) {
+    throw new Error(
+      `[REMOTE_CODEX_ROUTE_NOT_MATERIALIZED] remote Codex route material "${handle.routeKey}" is not available in this host process; start the remote task again`,
+    );
+  }
+  if (material.credentialMode !== handle.credentialMode) {
+    throw new Error(
+      `[REMOTE_CODEX_ROUTE_NOT_MATERIALIZED] remote Codex route material "${handle.routeKey}" has a different credential mode; start the remote task again`,
+    );
+  }
+  // 命中即刷新 LRU 顺序(仍不改变内容)。
+  routeMaterials.delete(material.routeKey);
+  routeMaterials.set(material.routeKey, material);
+  return material;
+}
+
+/** `xd` / 未显式选来源:保持既有网关装配,只改由 route 生成。 */
+function materializeGatewayRoute(): RemoteCodexRouteMaterial {
+  const apiKey = readClaudeApiKey();
+  if (!apiKey) {
+    throw new Error(
+      '[REMOTE_CODEX_GATEWAY_KEY_REQUIRED] Remote Codex sessions need this desktop\'s AI Gateway key; sign in or pick an API-key Provider for the remote session',
+    );
+  }
+  const endpoint = buildCodexGatewayBaseUrl();
+  return {
+    routeKey: buildRouteKey({
+      providerId: 'xd',
+      endpoint,
+      authKind: 'gateway-key',
+      apiKey,
+      credentialRevision: 0,
+    }),
+    credentialMode: 'gateway-key',
+    authKind: 'gateway-key',
+    endpoint,
+    apiKey,
+  };
+}
+
+/** 显式 Provider:只把远端 Codex Responses 能直接表达的来源翻成 route。 */
+async function materializeProviderRoute(
+  input: RemoteCodexRouteInput,
+  providerId: string,
+): Promise<RemoteCodexRouteMaterial> {
+  // mutation 窗口先于「无路由」判:解析器在窗口内也返回 null,但真实状态是「凭证正在
+  // 更新,稍后重试」,报不支持会误导(与远端 Claude 同口径)。
+  if (isProviderRouteMutationInProgress(providerId)) throw providerUpdating(providerId);
+
+  const provider = getActiveCatalog().providers.find((candidate) => candidate.id === providerId);
+  if (!provider) {
+    throw providerUnsupported(providerId, 'is not available in this desktop catalog');
+  }
+  const routing = provider.routing[CODEX_AGENT];
+  if (!routing) {
+    throw providerUnsupported(providerId, 'has no Codex route on this desktop');
+  }
+  // 订阅登录态只在本机 agent 进程里,永不下发;先判它才能给出准确的「仅本机」原因。
+  if (provider.auth?.method === 'oauth') throw providerNativeOauth(providerId);
+  if (routing.disabled) {
+    throw providerUnsupported(providerId, 'route is disabled; update or re-enable it first');
+  }
+  const hasApiKey = hasCustomProviderKey(providerId, CODEX_AGENT);
+  // 缺 key 时 `buildRouteDecision` 会给出哑 Bearer(让上游 401),那在本地是安全兜底,
+  // 在远端却等于把「未配置凭证」伪装成可启动。启动前 fail closed,报可行动的 unsupported。
+  if (!hasApiKey) {
+    // 凭证轮换窗口内 hasCustomProviderKey 也会返回 false;报 UPDATING 更准确。
+    if (isProviderRouteMutationInProgress(providerId)) throw providerUpdating(providerId);
+    throw providerUnsupported(
+      providerId,
+      'has no API key stored on this desktop; connect or repair the Provider first',
+    );
+  }
+  // Single expressibility predicate also used by the model picker projection (P2).
+  // Host remains the final authority: a false result rejects startup instead of falling
+  // back to the gateway identity and emitting a cross-source 403.
+  const availability = remoteCodexProviderAvailability({
+    providerId,
+    provider,
+    model: input.model,
+    endpoint: routing.upstream,
+    hasApiKey: true,
+  });
+  if (!availability.ok) {
+    throw providerAvailabilityError(providerId, availability.reason);
+  }
+
+  const resolved = await resolveProviderRouteDecision(
+    providerId,
+    CODEX_AGENT,
+    readClaudeApiKey(),
+    input.model,
+    input.sessionId,
+  );
+  if (!resolved) {
+    // TOCTOU:resolver 自身也会在 mutation 窗口内返回 null;窗口刚开启时报 UPDATING 更准确。
+    if (isProviderRouteMutationInProgress(providerId)) throw providerUpdating(providerId);
+    throw providerUnsupported(providerId, 'has no Codex route for the selected model');
+  }
+  if (resolved.routing.disabled) {
+    throw providerUnsupported(providerId, 'route is disabled; update or re-enable it first');
+  }
+
+  const decision = resolved.decision;
+  if (!decision || decision.localHandler) {
+    if (isProviderRouteMutationInProgress(providerId)) throw providerUpdating(providerId);
+    throw providerUnsupported(providerId, 'route did not resolve to remote-usable credentials');
+  }
+  const endpoint = decision.upstreamOverride?.trim();
+  if (!endpoint) {
+    throw providerUnsupported(providerId, 'route did not resolve an upstream endpoint');
+  }
+  // Re-run the matrix with the final model-level route and resolved endpoint; requestPath /
+  // model-interface can be model-scoped and differ from the provider-level descriptor.
+  const resolvedAvailability = remoteCodexProviderAvailability({
+    providerId,
+    provider,
+    model: input.model,
+    endpoint,
+    hasApiKey: true,
+  });
+  if (!resolvedAvailability.ok) {
+    throw providerAvailabilityError(providerId, resolvedAvailability.reason);
+  }
+  if (isLoopbackProviderUrl(endpoint)) {
+    throw providerLocalOnly(
+      providerId,
+      'points at this host\'s loopback, which the remote machine cannot reach',
+    );
+  }
+
+  const headers = { ...(decision.headerOverride ?? {}) };
+  const authorizationName = Object.keys(headers).find(
+    (name) => name.toLowerCase() === 'authorization',
+  );
+  const authorization = authorizationName ? headers[authorizationName] : undefined;
+  const bearer = authorization ? /^\s*Bearer\s+(.+)$/i.exec(authorization) : null;
+  const apiKey = bearer?.[1]?.trim();
+  if (!authorizationName || !apiKey) {
+    throw providerUnsupported(
+      providerId,
+      'route did not resolve a Bearer API key; remote Codex cannot authenticate this source',
+    );
+  }
+  delete headers[authorizationName];
+
+  // Enterprise BYOK 要求固定 `originator: cindy`(由路由描述符声明),它是非密钥头,
+  // 可以走字面 `http_headers`。其余未知头一律走 env,避免值进入 argv。
+  // 头名/值里的 CR/LF 会截断或注入额外头/TOML 结构,入 material 前统一压成单行。
+  const httpHeaders: Record<string, string> = {};
+  const envHeaders: Record<string, string> = {};
+  const envValues: Record<string, string> = {};
+  for (const name of Object.keys(headers).sort()) {
+    const value = headers[name];
+    if (value === undefined) continue;
+    const safeName = sanitizeHeaderText(name);
+    const safeValue = sanitizeHeaderText(value);
+    if (!safeName || !safeValue) continue;
+    if (
+      routing.forceCindyCodexOriginator === true
+      && safeName.toLowerCase() === 'originator'
+    ) {
+      httpHeaders[safeName] = safeValue;
+      continue;
+    }
+    const envName = `XDT_CODEX_HDR_${Object.keys(envHeaders).length}`;
+    envHeaders[safeName] = envName;
+    envValues[envName] = safeValue;
+  }
+
+  const credentialRevision = getProviderRouteCredentialRevision(providerId);
+  return {
+    routeKey: buildRouteKey({
+      providerId,
+      endpoint,
+      authKind: 'api-key',
+      apiKey,
+      httpHeaders,
+      envHeaders,
+      envValues,
+      credentialRevision,
+    }),
+    credentialMode: 'provider-oauth',
+    authKind: 'api-key',
+    endpoint,
+    apiKey,
+    ...(Object.keys(httpHeaders).length > 0 ? { httpHeaders } : {}),
+    ...(Object.keys(envHeaders).length > 0 ? { envHeaders, envValues } : {}),
+  };
+}
+
+function providerAvailabilityError(
+  providerId: string,
+  reason: RemoteCodexProviderUnavailableReason,
+): Error {
+  if (reason === 'subscription-oauth') return providerNativeOauth(providerId);
+  if (reason === 'no-auth') {
+    return providerLocalOnly(
+      providerId,
+      'has no authentication; a remote session cannot reach this host',
+    );
+  }
+  if (reason === 'loopback') {
+    return providerLocalOnly(
+      providerId,
+      'points at this host\'s loopback, which the remote machine cannot reach',
+    );
+  }
+  return providerUnsupported(
+    providerId,
+    `is not expressible for remote Codex (${reason}); pick a gateway or API-key model`,
+  );
+}
+
+interface RouteKeyInput {
+  providerId: string;
+  endpoint: string;
+  authKind: 'gateway-key' | 'api-key';
+  apiKey: string;
+  httpHeaders?: Record<string, string>;
+  envHeaders?: Record<string, string>;
+  envValues?: Record<string, string>;
+  credentialRevision: number;
+}
+
+/**
+ * `routeKey = SHA-256(providerId | endpoint | authKind | key 摘要 | header 摘要 | credentialRevision)`。
+ *
+ * 不含 model(同一 endpoint/key 下的模型切换可复用远端 host),也不含明文 key/header 值;
+ * 所有密钥参与项先单独摘要,最终只暴露 64 位十六进制指纹。
+ */
+function buildRouteKey(input: RouteKeyInput): string {
+  const httpHeaders = Object.keys(input.httpHeaders ?? {})
+    .sort()
+    .map((name) => [name, digest(input.httpHeaders![name]!)]);
+  const envHeaders = Object.keys(input.envHeaders ?? {})
+    .sort()
+    .map((name) => {
+      const envName = input.envHeaders![name]!;
+      return [name, envName, digest(input.envValues?.[envName] ?? '')];
+    });
+  return digest(JSON.stringify({
+    providerId: input.providerId,
+    endpoint: input.endpoint,
+    authKind: input.authKind,
+    key: digest(input.apiKey),
+    httpHeaders,
+    envHeaders,
+    credentialRevision: input.credentialRevision,
+  }));
+}
+
+function digest(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+/** 头名/值一律单行化:CR/LF 会在远端 TOML / HTTP header 里截断或注入额外结构。 */
+function sanitizeHeaderText(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim();
+}
+
+function rememberRouteMaterial(material: RemoteCodexRouteMaterial): void {
+  routeMaterials.delete(material.routeKey);
+  routeMaterials.set(material.routeKey, material);
+  if (routeMaterials.size <= MAX_ROUTE_MATERIALS) return;
+  const oldest = routeMaterials.keys().next();
+  if (!oldest.done) routeMaterials.delete(oldest.value);
+}
+
+function providerUpdating(providerId: string): Error {
+  return new Error(
+    `[REMOTE_PROVIDER_UPDATING] provider "${providerId}" credentials are being updated on this desktop; retry in a moment`,
+  );
+}
+
+function providerNativeOauth(providerId: string): Error {
+  return new Error(
+    `[REMOTE_NATIVE_OAUTH_UNAVAILABLE] provider "${providerId}" uses a subscription login that stays on this desktop; pick a gateway or API-key model for the remote session`,
+  );
+}
+
+function providerLocalOnly(providerId: string, reason: string): Error {
+  return new Error(
+    `[REMOTE_LOCAL_ONLY_PROVIDER] provider "${providerId}" ${reason}`,
+  );
+}
+
+function providerUnsupported(providerId: string, reason: string): Error {
+  return new Error(`[REMOTE_PROVIDER_UNSUPPORTED] provider "${providerId}" ${reason}`);
+}

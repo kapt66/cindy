@@ -546,13 +546,13 @@ P4 项目根等 Meka 专属配置；这些配置落盘在 `userData/meka-assista
 
 ##### WL-4.1.5 Codex MCPRouter 分支必须**成组**保留
 
-- **不变量**：transport + remote credential mode（固定 `gateway-key`）+ capability thread register/unregister 三项**缺一即在启动鉴权或远端 Skill 路由阶段失败**；不得在 maker-core 解析 `mcpr:` 前缀
+- **不变量**：transport + remote credential mode + capability thread register/unregister 三项**缺一即在启动鉴权或远端 Skill 路由阶段失败**。credential mode 不再固定为 `gateway-key`：无 route 时（`xd` / 未指定来源）fallback 为 `gateway-key`，组织 BYOK / 用户 API key 由 Host route 物化为 `provider-oauth`（契约见 [远程 Codex 模型路由](remote-model-route.md)）；**Desktop OAuth 仍绝不复制到远端**。不得在 maker-core 解析 `mcpr:` 前缀
 - **代码锚点**（**2026-09-29 逐条打开文件复核**；**以符号名为准**）：`apps/desktop/src/main/maker-host/index.ts` 的 `getRemoteCodexTransport`（`:2146`）：mcpr 分支里 `parseMcprRemoteHostId` 失败即抛 `[MCPR_INSTANCE_NOT_READY] Invalid MCPRouter Worker target`（`:2147-2152`，抛点在 `:2151`）、`createMcprCodexTransport({ instanceId, buildHeader, logger })`（`:2154-2158`）、SSH 分支的 `getRemoteSshPool().get` + `createSshDaemonTransport`（`:2171` 起）、`resolveRemoteCodexCredentialMode`（注入同一 deps 对象，`:2194`）；capability thread register/unregister 走 `routeCodexThreadRegister`（`:2022`）/ `routeCodexThreadUnregister`（`:2041`）；`maker-host/remote-session-routing.ts:25`（`resolveRemoteCodexCredentialMode`，同文件的 `classifyRemoteSessionTransport` 在 `:9`）；`maker-host/mcpr-codex-capability.ts:198-217`（`bindSessionRemoteCodex` / `unbindSessionRemoteCodex`）、`:226-262`；`maker-ipc/register.ts:7145-7205`（ensure → bind → 成功 release 旧 handle / 失败 unbind + 恢复）
   > **锚点更正（2026-09-29）**：原文的 `:2122` / `:2124-2129` / `:2127` / `:2130-2134` / `:2136-2168` /
   > `:2170` / `:1998` / `:2016-2019` 与 `register.ts:7102-7152` 均已过期。`mcpr-codex-capability.ts` 与
   > `remote-session-routing.ts` **本批未被改动**，其锚点未变。
 - **自动化门禁**：`pnpm --filter desktop exec vitest run src/main/maker-host/__tests__/mcprCodexCapability.test.ts src/main/maker-host/__tests__/mcprCodexTransport.test.ts`
-- **实机验证**：MCPRouter Codex 实例任务需 `lizi_capabilities` 可用 + Gateway key 有效。**关键负向**：本机 Codex OAuth 处于 `token_revoked` 恢复态时，`mcpr:` Codex 任务**仍应正常启动**（证明未回落本机 OAuth）
+- **实机验证**：MCPRouter Codex 实例任务需 `lizi_capabilities` 可用 + 所选 route 的凭据有效（Gateway key，或可表达的组织 BYOK / 用户 API key）。**关键负向**：本机 Codex OAuth 处于 `token_revoked` 恢复态时，gateway route 的 `mcpr:` Codex 任务**仍应正常启动**（证明未回落本机 OAuth）
 - **历史回归**：2026-08-25 的 `/v1/responses stream disconnected before completion` 是上游瞬时失败，**不得**归因为 transport 回归或据此回退 capability routing
 
 ##### WL-4.1.6 远端运行时版本门禁（pin + protocol 协商 + fail closed）
@@ -690,9 +690,9 @@ P4 项目根等 Meka 专属配置；这些配置落盘在 `userData/meka-assista
   任意 `remoteHostId` 当成「SSH Codex 主机」，于是 MCPRouter 的 Codex 会话会 ①打出
   `SSH_EXEC_FAILED: Unable to read remote Codex models`、②经 `remoteModelListBlocked` **连发送都被拦下**、
   ③用空清单当远端模型面（模型选择器少掉一大批模型，本机普通会话正常）。**MCPRouter 侧的正确模型面是本机
-  目录**：远端 Codex bridge 只带本机 AI Gateway key（`mcpr-codex-capability.ts` 的
-  `buildRemoteCodexBridgeHeader` + `resolveRemoteCodexCredentialMode` 的 `'gateway-key'`），与 SSH
-  主机自有登录 / `CODEX_HOME` 是两回事。
+  目录**：远端 Codex 的模型来源由 Host route 解析——`xd` 默认仍是 gateway-key，组织 BYOK / 用户
+  API key 可经 route 物化（见 [远程 Codex 模型路由](remote-model-route.md)）——与 SSH 主机自有登录 /
+  `CODEX_HOME` 是两回事；**Desktop OAuth 不复制**不变。
 - **代码锚点**：`apps/desktop/src/renderer/lib/remoteCodexModelHost.ts`（唯一判定点：
   `resolveRemoteCodexModelHostId`，判据与主进程 `classifyRemoteSessionTransport` **逐字一致**，
   含「畸形 `mcpr:` 留在 MCPRouter 一侧」）、`apps/desktop/src/renderer/components/new-chat/ChatInput.tsx`
@@ -700,12 +700,16 @@ P4 项目根等 Meka 专属配置；这些配置落盘在 `userData/meka-assista
   的 `loadSshSessionModelSelection`（非 SSH 直接回落本机目录）；**第二道保险**：
   `apps/desktop/src/main/remote-ssh/index.ts` 的 `LIST_CODEX_MODELS` handler 先分类，
   非 SSH 抛 `INVALID_PARAMS`（不再把「不是 SSH 主机」折叠成「重连后重试」）
-- **与「模型缺失」的边界（有意口径，不是同一个 bug）**：MCPRouter 的 Codex 是
-  **gateway-key only**（`mcpr-codex-capability.ts` 明写「Desktop OAuth state and its loopback
-  proxy are never copied to another machine」），所以 `ChatInput` 的
+- **与「模型缺失」的边界（有意口径，不是同一个 bug）**：`ChatInput` 的
   `excludeSubscriptionDirect` / `excludeChatBridgedCodex` / `filterChatBridgedCodexProviders(..., !!remoteHostId)`
-  对 MCPR 保持 true 是**正确**的：订阅直连与仅本地可桥接的来源在那条路由上本来就不可用。
-  本条修的是「探针把 payload 打成空清单导致模型几乎全缺 + 禁止发送」，别把上面三处一并改掉。
+  对 MCPR 保持 true 仍是**正确**的：它们排的是订阅直连与 `openai-chat` 本地桥这类远端不可表达的
+  来源（`mcpr-codex-capability.ts` 明写「Desktop OAuth state and its loopback proxy are never
+  copied to another machine」，该不变式不变）；loopback / 自定义 `requestPath` 等由主进程准入拒绝，
+  不靠这两个过滤。**2026-11-30 起组织 BYOK 与用户 API key
+  不再属于这条边界**：它们由 Host route materialization 下发（契约见
+  [远程 Codex 模型路由](remote-model-route.md)），P1 由主进程在启动 / 切模型时准入，渲染层统一
+  矩阵与置灰原因在 P2。本条修的是「探针把 payload 打成空清单导致模型几乎全缺 + 禁止发送」，
+  别把上面三处一并改掉，也不要据此在 P1 新增第二套过滤。
 - **自动化门禁**：`pnpm --filter desktop exec vitest run src/renderer/lib/__tests__/remoteCodexModelHost.test.ts src/renderer/__tests__/sshCodexModels.test.tsx src/renderer/components/new-chat/__tests__/chatInputModelLoading.test.tsx src/main/remote-ssh/__tests__/remoteHostMutationContract.test.ts`
   （其中 `remoteCodexModelHost.test.ts` 用输入矩阵断言渲染层判定与主进程分类器**永远一致**，
   防止这条规则在两处漂移 —— 这正是本轮故障的形状）
@@ -799,6 +803,58 @@ P4 项目根等 Meka 专属配置；这些配置落盘在 `userData/meka-assista
   主机（`SSH_EXEC_FAILED: Unable to read remote Codex models`），并连带**禁止发送**、模型面
   退化成空清单
 
+##### WL-4.1.15 远端 Codex route 语义验收（gateway / BYOK / 拒绝 / 密钥边界，2026-11-30）
+
+- **保护的不变量**（契约正本：[远程 Codex 模型路由](remote-model-route.md)）：
+  1. **gateway route 字节不变**：`xd` / 未指定 Provider 时，bridge header 的 gateway 参数
+     （base URL、provider 块、capability MCP `-c`、request compression / code-mode 特性）与
+     改造前**逐字节一致**；不得借 route 改造顺手改 gateway 形状。
+  2. **组织 BYOK / 用户 API key 的 route 可表达**：`api-key-header` + `openai-responses`、
+     无 `requestPath` / `modelIdRewrite` 时可下发。BYOK route 只声明**一个** provider 块
+     （`name` 不能是 `"OpenAI"`，否则 Codex 会尝试远端压缩），`base_url` 取 route endpoint，
+     key 只出现在 bridge 首行 `env` 或 `env_http_headers` 指向的环境变量里；非密钥 header
+     可进 `http_headers`（P1 仅 `originator` 走字面头，其余头保守走 `env_http_headers`）。
+  3. **不可表达来源启动前拒绝**：订阅 OAuth、`oauth-*`、`openai-chat` 本地桥、loopback、
+     自带 `requestPath` / `modelIdRewrite` 在创建任务 / 切模型时给既有类型化错误
+     （`REMOTE_NATIVE_OAUTH_UNAVAILABLE` / `REMOTE_LOCAL_ONLY_PROVIDER` /
+     `REMOTE_PROVIDER_UNSUPPORTED` / `REMOTE_PROVIDER_UPDATING`），**不得**把请求打到上游
+     换 401/403；**Desktop OAuth / refresh token 永不复制**。
+  4. **密钥不进 `extraArgs` / 日志 / IPC / session 行 / PSB 存储**：bridge 会打印完整 args，
+     远端 `ps` 也可见，因此 key 只能走 `env`；日志与错误只含 provider id、model、endpoint
+     host、auth kind。
+  5. **跨 `routeKey` 切模型拒绝**：`routeKey` 不含 model，但含 endpoint / auth / key 指纹；
+     `setModel` 重新解析后 `routeKey` 不同 → `[REMOTE_MODEL_SWITCH_ROUTE_CHANGE]`（提示重建
+     任务），同一 route 只换模型放行。
+  6. **Orca 边界**：远端 Worker P1 仍 gateway-only，非网关来源落到既有
+     `PROVIDER_ROUTE_UNAVAILABLE`（见 WL-4.2.2）；不得据此认为普通任务也受限。
+- **代码锚点（P1 实现落点，以符号名为准；实施后回填行号）**：
+  `apps/desktop/src/shared/remoteCodexAvailability.ts`（来源可表达性唯一纯函数）、
+  `packages/maker-core/src/interfaces/remote-codex-route.ts`（opaque handle，不含 key）、
+  `apps/desktop/src/main/maker-host/remote-codex-route.ts`（解析 + 内存 material）、
+  `apps/desktop/src/main/maker-host/mcpr-codex-capability.ts` 的
+  `buildTunnelRemoteCodexBridgeHeader`、`apps/desktop/src/main/maker-host/index.ts` 的
+  `getRemoteCodexTransport`。
+- **自动化门禁（2026-11-30 实跑记录）**：`remoteCodexRoute` 22 例、
+  `remoteCodexAvailability` 9 例、`mcprCodexCapability`
+  18 例、`remoteCcQueryFactory` 17 例、`remote-session-routing` 40 例、
+  `sessionCreateHandler` 21 例、maker-core `codex/index.test.ts` 1250 例均通过；
+  `pnpm --filter desktop run typecheck`、`pnpm --filter @cindy/maker-core exec tsc --noEmit`、
+  `pnpm check:dev-docs`、`pnpm check:test-hygiene` 通过。
+  `pnpm test:unit:related` **未全绿**：桌面全量 6 个文件 / 8 例失败，均为本次未触及的
+  存量或并发抖动（`sessionStartingStore` 源文本断言、`mekaDevPlugins` 临时目录、`ImageLightbox`、
+  `FolderPicker` 的 `ConfirmDialogProvider`、`TodaySpendChip` 焦点、`sharedMenuCallers` 参数）；
+  maker-core 的 `pi-startsession-cleanup` 1 例在并发下失败、单文件重跑 188 例通过。上述失败
+  不在本次 diff 的模型路由路径上，未就地修复；交付说明中如实登记。
+- **实机验证（2026-11-30 PSB 只读回执）**：PSB test/prod 实装 `cc-mgr 0.0.12` +
+  `codex-package 0.166.0`，与 Cindy pin 一致；codex 0.166 已实测识别
+  `base_url` / `wire_api` / `env_key` / `supports_websockets` / `http_headers` /
+  `env_http_headers`，且 Cindy BYOK route 的完整 `-c` 形状通过
+  `--print-startup-config`。PSB 不需要改代码或部署；模型请求由远程客户端
+  `codex app-server` 发起。**仍未验证**：具体 BYOK `inferenceBase/v1` 的可达性
+  （回执只验证了网关 host）、改后一轮 **2xx**（需持有组织 BYOK 的账号在 test 客户端发起）、
+  `originator: cindy` 与 Codex 自带 originator 的叠加。**不得**只凭「换回 gateway 模型
+  不报错」判通过。
+
 #### WL-4.2 ORCA worker 支持远程 MCPR 实例会话
 
 ##### WL-4.2.1 Host 解析远程 worker 目标（模型不得自拼 `mcpr:`）
@@ -810,11 +866,11 @@ P4 项目根等 Meka 专属配置；这些配置落盘在 `userData/meka-assista
 
 ##### WL-4.2.2 worker bootstrap 的 remote ensure 与 gateway 路由
 
-- **不变量**：`mcpr:` worker 不做完整 SSH preflight（但 remoteHostId 写入、makerMemory 回填、agentKind 解析仍要执行）；MCPRouter Codex 的 provider 强制 `'xd'`（Gateway key），session state 与 UI 都必须显示 gateway 路由
+- **不变量**：`mcpr:` worker 不做完整 SSH preflight（但 remoteHostId 写入、makerMemory 回填、agentKind 解析仍要执行）。**普通 MCPRouter Codex 任务支持 Host route**：gateway 仍是默认，组织 BYOK / 用户 API key 可表达时经 route 下发（见 [远程 Codex 模型路由](remote-model-route.md)）；**Orca 远端 Worker 在 P1 仍强制 `'xd'`（Gateway key）**，session state 与 UI 都必须显示 gateway 路由。这是**已登记的明确边界**（不是普通任务的能力上限），P2 再与普通任务统一
 - **代码锚点**（**2026-09-29 逐条打开文件复核**；`orcaWorkerCreationService.ts` 与
   `mcpr-codex-capability.ts` **本批未被改动**，行号不变）：`maker-ipc/orcaWorkerCreationService.ts:1106-1110`（remoteHostId 存在才 ensure）、`:848-877`（无 key 失败；必须 provider `xd`；强制 `providerId = 'xd'`）、`:1084`、`:1175`；`maker-ipc/register.ts` 的 worker 创建接线 —— `resolveMekaWorkerTarget` 构造点 `:11603`、`resolveWorkerTarget` dep `:11647`、remoteHostId/SSH 分类判据 `:11672`、`persistMekaWorkerBinding` `:11686`（原文的 `:7264-7290` 已过期：那里现在是 worktree 快照回填，与 worker 无关）；`maker-host/mcpr-codex-capability.ts:275-316`（`:289-294` 抛 `[REMOTE_CODEX_GATEWAY_KEY_REQUIRED]`）
 - **自动化门禁**：`orcaWorkerCreationService.test.ts` 的四条（gateway 路由 / 缺 key 拒绝 / 远端 lead 才 ensure / remoteHostId 继承）
-- **实机验证**：Gateway key 有效时 worker 启动、远端 Skill 与协同工具面可用；清空 key 时必须明确报错，**不得静默回落本机 OAuth**
+- **实机验证**：Gateway key 有效时 worker 启动、远端 Skill 与协同工具面可用；清空 key 时必须明确报错，**不得静默回落本机 OAuth**。组织 BYOK / 用户 API key 的远端 Worker 在 P1 不验收（明确边界），P2 统一后再补
 
 ##### WL-4.2.3（已退役：2026-09-29 Meka 最小随包交付）
 
@@ -3931,8 +3987,10 @@ bundled 路径安装、服务端默认集不生效、资源 id 退订不装回�
 1. `remoteHostId` 的 transport 分类在渲染层只有一个判据：`mcpr:<instanceId>`（含畸形 `mcpr:`、
    带空格的实例值）永远不是 SSH 执行主机；本地目标与 device-link 目标同样不是。
 2. SSH-only 探针 `maker:remote-ssh:list-codex-models` 只接受真 SSH 主机。MCPRouter 的 Codex
-   模型面就是本机 AI Gateway 目录（远端 bridge 只带本机 key，`resolveRemoteCodexCredentialMode`
-   判 `gateway-key`），不得向远端读清单，也不得把本机目录当「读失败」。
+   模型面就是本机目录（`xd` 默认仍走 gateway-key；组织 BYOK / 用户 API key 由 Host route
+   materialization 下发，见 [远程 Codex 模型路由](remote-model-route.md)；
+   `resolveRemoteCodexCredentialMode` 的 `gateway-key` 是无 route 时的 fallback），不得向远端
+   读清单，也不得把本机目录当「读失败」。
 3. 非 SSH 目标不得因为这条探针进入失败态：模型选择器不出现「无法读取远程设备上的模型」，
    草稿不剥掉本机目录里的 codex 型号、也不把首选项钉成 `providerId:'openai'`。
    **会话与草稿都一样**：目标没有远端 Codex 清单时（本地 / device-link / `mcpr:`），

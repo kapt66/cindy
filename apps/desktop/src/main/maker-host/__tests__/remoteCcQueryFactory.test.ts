@@ -61,12 +61,17 @@ describe('remote transport wiring (MCPRouter + PSB tunnels)', () => {
   });
 
   it('routes Codex through the per-transport tunnel branches before any SSH pool lookup', () => {
-    const factoryStart = source.indexOf('getRemoteCodexTransport: (remoteHostId) => {');
+    const factoryStart = source.indexOf('getRemoteCodexTransport: (remoteHostId, route) => {');
     const factoryEnd = source.indexOf(
       '\n      },\n      resolveRemoteCodexCredentialMode,',
       factoryStart,
     );
     const factory = source.slice(factoryStart, factoryEnd);
+    // route handle 由 maker-core 解析、Host 物化:material 必须在分类/分支之前取到, 否则
+    // mcpr / psb 的 buildHeader 又退回「无条件读本机网关 key」的旧行为。
+    const routeMaterial = factory.indexOf(
+      'const routeMaterial = route ? readRemoteCodexRouteMaterial(route) : undefined;',
+    );
     const transportClass = factory.indexOf('classifyRemoteSessionTransport(remoteHostId)');
     const mcprGuard = factory.indexOf("transport === 'mcpr'", transportClass);
     const mcprTransport = factory.indexOf('createMcprCodexTransport({', mcprGuard);
@@ -77,15 +82,29 @@ describe('remote transport wiring (MCPRouter + PSB tunnels)', () => {
 
     expect(factoryStart).toBeGreaterThan(-1);
     expect(factoryEnd).toBeGreaterThan(factoryStart);
-    expect(transportClass).toBeGreaterThan(-1);
+    expect(routeMaterial).toBeGreaterThan(-1);
+    expect(transportClass).toBeGreaterThan(routeMaterial);
     expect(mcprGuard).toBeGreaterThan(-1);
     expect(mcprTransport).toBeGreaterThan(mcprGuard);
+    // 两条隧道都必须把 material 交给各自的 header builder (mcpr 走闭包第二参数,
+    // psb 走 `route` 字段); SSH / 本地忽略 route —— 它们用自己的 CODEX_HOME / 本机登录态。
+    const mcprHeader = factory.indexOf(
+      'buildRemoteCodexBridgeHeader(mcprInstanceId, routeMaterial)',
+    );
+    const psbHeader = factory.indexOf('route: routeMaterial,');
+    expect(mcprHeader).toBeGreaterThan(mcprTransport);
+    expect(psbHeader).toBeGreaterThan(psbTransport);
     // `psb:` 必须是独立的隧道分支,不得落进 SSH 默认分支(同一份 Codex transport,只换
     // openStream/buildHeader —— 不另造协议)。
     expect(psbGuard).toBeGreaterThan(mcprTransport);
     expect(psbTransport).toBeGreaterThan(psbGuard);
     expect(psbTunnelOpen).toBeGreaterThan(psbGuard);
     expect(sshLookup).toBeGreaterThan(psbTransport);
+    // Host 必须把解析器接进 AgentDeps, 否则 maker-core 永远拿不到 route (静默退回旧
+    // gateway 行为)。导入侧用别名, 避免与 dep 同名。
+    expect(source).toContain(
+      'resolveRemoteCodexRoute: (input) => resolveDesktopRemoteCodexRoute(input),',
+    );
   });
 
   it('keeps byte-stream MCP projection and v4 model access on the shared cc-manager client', () => {

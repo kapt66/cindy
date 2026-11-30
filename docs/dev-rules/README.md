@@ -36,6 +36,7 @@
 | package 依赖、Main 模块加载、共用主体与桌面／Host 装配、布局树 | [架构原则与不变量](architecture-invariants.md) |
 | Settings、配置文件、偏好、运行时 profile 与能力开关 | [配置与 override](configuration-and-overrides.md) |
 | workdir、Agent 进程、任务数据、IPC／推送与断链恢复 | [远程与手机适配](remote-and-mobile-adaptation.md) |
+| 远程 Codex 的模型路由、凭据委托、host key 与 bridge 配置 | [远程 Codex 模型路由](remote-model-route.md) |
 | 托管 worktree、**门禁时机（迭代期不跑、交付时一次跑完）**、提交、PR、直推、review、上游同步静默丢失门禁、项目知识归属与文档整理原则 | [开发工作流](development-workflow.md) |
 
 ## Meka 私有产品线

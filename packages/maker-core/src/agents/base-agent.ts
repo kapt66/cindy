@@ -52,6 +52,10 @@ import { NotSupportedError } from '../types/capabilities.js';
 import type { AgentCredentialMode, AuthLoginOptions } from '../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 import type {
+  RemoteCodexRouteHandle,
+  RemoteCodexRouteInput,
+} from '../interfaces/remote-codex-route.js';
+import type {
   MemoryStatus,
   MemorySetResult,
   MemoryResetResult,
@@ -1253,14 +1257,35 @@ export interface AgentDeps {
    * 不感知背后是 SSH + WebSocket 桥接。
    *
    * 缺省 / undefined → 不支持远端, 任何带 remoteHostId 的 session 会被拒。
+   *
+   * 第二个参数是 Host 冻结的 opaque route handle（不含密钥）。Host 按 routeKey 查
+   * 内存中的 endpoint/auth material 构造 codex-bridge spawn header；旧 Host 忽略它
+   * 并按原路径工作。
    */
   getRemoteCodexTransport?: (
     remoteHostId: string,
+    route?: RemoteCodexRouteHandle,
   ) => import("./codex/app-server/transport.js").Transport;
+
+  /**
+   * Host-owned route resolver for a remote Codex transport (`psb:` / `mcpr:`).
+   *
+   * The returned handle is opaque and contains no credential material. `null` means the
+   * host deliberately has no route for this target (SSH / local keep their own auth), so
+   * maker-core preserves the legacy remote path. A thrown error rejects startup: an
+   * explicitly selected model/source that cannot be expressed remotely must not silently
+   * fall back to another route.
+   *
+   * Missing dep (old host) → no route, legacy remote behavior.
+   */
+  resolveRemoteCodexRoute?: (
+    input: RemoteCodexRouteInput,
+  ) => Promise<RemoteCodexRouteHandle | null>;
 
   /**
    * Host-owned credential source for a remote Codex transport. MCPRouter uses
    * the Cindy AI Gateway key and must not inherit unrelated Desktop OAuth state.
+   * `resolveRemoteCodexRoute` takes precedence when it returns a handle.
    * Undefined preserves the remote host's existing fallback semantics.
    */
   resolveRemoteCodexCredentialMode?: (

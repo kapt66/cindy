@@ -125,10 +125,11 @@ PSB 分支因此在 data-plane transport 终态时调 `releaseTunnelCodexControl
    - 判定收在渲染层的唯一纯函数 `apps/desktop/src/renderer/lib/remoteCodexModelHost.ts`
      （`resolveRemoteCodexModelHostId`），消费方是 `ChatInput` 的 `sshCodexHostId` 与
      `sshSessionModelSelection.ts` 的 `loadSshSessionModelSelection`；
-   - **MCPRouter 的 Codex 模型面是本机目录**，不是远端探测：远端 bridge 只带本机 AI Gateway
-     key（`mcpr-codex-capability.ts` 的 `buildRemoteCodexBridgeHeader`，
-     `resolveRemoteCodexCredentialMode` 判 `'gateway-key'`），而 SSH 那台主机有自己的登录与
-     `CODEX_HOME` —— 两者不可互推；
+   - **MCPRouter 的 Codex 模型面是本机目录**，不是远端探测：`xd` / 未指定来源时远端 bridge
+     仍只带本机 AI Gateway key（`mcpr-codex-capability.ts` 的 `buildRemoteCodexBridgeHeader`，
+     `resolveRemoteCodexCredentialMode` 的 `'gateway-key'` 是**无 route 时的 fallback**；
+     route 物化后由 `credentialMode` 覆盖，见[远程 Codex 模型路由](remote-model-route.md)），
+     而 SSH 那台主机有自己的登录与 `CODEX_HOME` —— 两者不可互推；
    - 渲染层 import 不到主进程分类器，所以 `remoteCodexModelHost.test.ts` 用**输入矩阵**断言两侧
      判定永远一致（含畸形 `mcpr:` 留在 MCPRouter 一侧）；这是这条规则不再两处漂移的机制，
      而不是靠注释约定；
@@ -165,10 +166,14 @@ PSB 分支因此在 data-plane transport 终态时调 `releaseTunnelCodexControl
    直接使用本机目录。行为级回归在 `chatInputModelLoading.test.tsx` 的 mcpr 用例（断言选择器
    拿不到 `sshCodex` 目录）与 `remoteTransportProbeWiring.guard.test.ts`（禁止退回裸
    `sshHostId` 判断）。
-   **仍有意保留的边界**：MCPRouter 是 gateway-key only，`excludeSubscriptionDirect` /
-   `excludeChatBridgedCodex` / `filterChatBridgedCodexProviders(..., !!remoteHostId)` 对 mcpr
-   保持 true —— 订阅直连（`chatgpt/` 等）与仅本机可桥接的来源在那条路由上本就发不出去，
-   它们不显示不是上面的 bug，而是这条路由能力边界。
+   **仍有意保留的边界（2026-11-30 按 route 契约更新）**：远端 Codex 的来源不再只有
+   gateway key —— 组织 BYOK / 用户 API key 经 Host route materialization 可以下发（见
+   [远程 Codex 模型路由](remote-model-route.md)），因此**不再属于**这条能力边界。
+   `excludeSubscriptionDirect` / `excludeChatBridgedCodex` /
+   `filterChatBridgedCodexProviders(..., !!remoteHostId)` 对 mcpr 仍保持 true，因为它们排的是
+   订阅直连（`chatgpt/` 等）与 `openai-chat` 本地桥这类远端不可表达的来源；这些来源不可用不是
+   上面的 bug，而是这条路由的能力边界。loopback / 自定义 `requestPath` 等则由主进程准入拒绝。
+   渲染层统一矩阵 / 置灰原因属 P2，P1 由主进程在启动 / 切模型时给既有错误码。
    **同日补记（渲染层第四处：错误横幅的「同步 Codex 登录」）**：`ErrorBanner` 同样用裸
    `remoteHostId` 判断「远端 Codex 缺登录态」，于是 MCPR 会话的 Codex 401 会显示「同步登录态」
    按钮；点下去把 `mcpr:` 传进 `remoteSsh.checkCodexAuth` / `syncCodexAuth`，主进程
@@ -290,13 +295,21 @@ transport 身份，`agentType` 为 `claude` 或 `codex` 时才进入支持判断
   `codex-appserver` tunnel 使用 MCPRouter 打包的 Codex 可执行文件；当远端版本低于
   `0.145.0` 时必须 fail closed 并提示升级 MCPRouter runtime，不得为了让会话启动而关闭
   capability routing。
-- MCPRouter Codex 的凭证来源固定为 Cindy AI Gateway key。Desktop 只在 bridge spawn
-  header 中注入该 key，绝不把本机 Codex OAuth 复制到远端；因此 maker-core 启动前的鉴权
-  也必须由 Host 按 transport 显式解析为 `gateway-key`，不能使用本机 fallback OAuth 状态。
-  即使本机 OAuth 因 `token_revoked` 进入恢复态，只要 Gateway key 有效，`mcpr:` Codex 仍应
-  正常启动。SSH Codex 继续使用其隔离 `CODEX_HOME` 的既有 fallback 语义。凭证模式解析与
-  transport 分类必须共同复用 `remote-session-routing.ts`，不得在 maker-core 解析 `mcpr:`
-  前缀。
+- MCPRouter Codex 的模型来源由 Host route 解析（契约见
+  [远程 Codex 模型路由](remote-model-route.md)）。**gateway route 仍是默认**：`xd` 或未显式
+  指定 Provider 时继续使用 Cindy AI Gateway key，Desktop 只把该 key 放进 bridge spawn
+  header，**绝不**把本机 Codex OAuth 复制到远端。组织 BYOK（`source: organization` +
+  `auth.method: managed`）与用户 API key 在可表达时（`api-key-header` + `openai-responses`、
+  无 `requestPath` / `modelIdRewrite`）由 Host 物化 route，key / header 只走 bridge `env` /
+  `env_http_headers`。订阅 OAuth、`openai-chat` 本地桥、loopback 等不可表达来源在**启动前**
+  类型化拒绝，复用 `REMOTE_NATIVE_OAUTH_UNAVAILABLE` / `REMOTE_LOCAL_ONLY_PROVIDER` /
+  `REMOTE_PROVIDER_UNSUPPORTED` 等既有错误码，不把请求打到上游换 401/403。maker-core 启动前
+  的鉴权模式由 route 的 `credentialMode` 决定（gateway route = `gateway-key`，BYOK / 用户 key
+  = `provider-oauth`），不能使用本机 fallback OAuth 状态。即使本机 OAuth 因 `token_revoked`
+  进入恢复态，只要 gateway route 的 key 有效，`mcpr:` Codex 仍应正常启动。SSH Codex 继续使用
+  其隔离 `CODEX_HOME` 的既有 fallback 语义。凭证模式解析与 transport 分类必须共同复用
+  `remote-session-routing.ts`（无 route 时该表给 `gateway-key` fallback，route 解析后覆盖），
+  不得在 maker-core 解析 `mcpr:` 前缀。
 
 这条版本契约源自 2026-08-05 的两次现场错误：Claude 握手漏传 bundleVersion，以及
 MCPRouter Worker 使用 `cindy/0.144.1` Codex runtime。
@@ -368,7 +381,9 @@ daemon 的原文是
   `{ transport, tag, ownsCwd, tunnelModeByAgent, fileOpsMode, codexCredentialMode }`；
   `remoteSessionHostOwnsCwd` / `isTunnelRemoteSessionTransport` /
   `resolveRemoteCodexCredentialMode` 都只是它的投影。MCPR 条目：`tag='MCPR'`、
-  `ownsCwd=false`、`fileOpsMode='tunnel-exec'`、`codexCredentialMode='gateway-key'`、
+  `ownsCwd=false`、`fileOpsMode='tunnel-exec'`、`codexCredentialMode='gateway-key'`（**无 route
+  时的 fallback**；2026-11-30 起 Host route 会以 `provider-oauth` 覆盖，见
+  [远程 Codex 模型路由](remote-model-route.md)）、
   `tunnelModeByAgent` = 共享 `psbTunnelModeForAgent` 映射（cc-mgr / codex-appserver / pi）。
 - **mode 只有一份**：`McprTunnelMode` 改为共享 `PsbTunnelMode` 的类型别名（原先第二份字面量
   联合）；agent → mode 映射只有能力表里的那一份，`psbTunnelModeForAgent` 不再是零调用函数。
