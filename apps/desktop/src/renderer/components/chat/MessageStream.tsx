@@ -370,9 +370,15 @@ import {
   retainRemoteCardSession,
   ensureSessionCards,
   getGhostCardSnapshot,
+  projectMekaSubmitCards,
+  projectMekaSubmitFlows,
   subscribeGhostCards,
+  type GhostCardReadyEntry,
   type GhostCardSnapshot,
 } from '@/cindy-brain/ghostCardStore';
+import { readMekaSubmitCard } from '../../../shared/mekaSubmitCard';
+import { readMekaFlowMeta, type MekaFlowView } from '../../../shared/mekaSubmitFlow';
+import { MekaSubmitFlowCard } from './meka-submit/MekaSubmitFlowCard';
 import {
   collectGhostCardGalleryImages,
   createGhostCardSpawnIndex,
@@ -457,6 +463,7 @@ interface MessageStreamProps {
   header?: ReactNode;
   /** Host forms share the measured scroll area, outside message virtualization. */
   footer?: ReactNode;
+  mekaSubmitDock?: boolean;
   historyVisibleAfter?: number;
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   /** Active session id — used to reset scroll state on session switch. */
@@ -3094,6 +3101,7 @@ export function MessageStream({
   agentKind,
   remoteHostId,
   ownerDeviceId,
+  mekaSubmitDock = false,
   sessionSource,
   canConfigureAutoReview,
   onDiagnoseError,
@@ -3498,10 +3506,37 @@ export function MessageStream({
     () => (simplifiedBotConversation ? tailReplyClientIds(displayMessages) : undefined),
     [displayMessages, simplifiedBotConversation],
   );
+  // 旧 HTML 卡回执与新流程卡回执分属两条路径；两者都合并进时间线，但渲染组件不同。
+  const mekaSubmitLegacyReceipts = useMemo(
+    () => mekaSubmitDock ? projectMekaSubmitCards(ghostCardSnapshot, sessionId).receipts : [],
+    [ghostCardSnapshot, mekaSubmitDock, sessionId],
+  );
+  const mekaSubmitFlowReceipts = useMemo(
+    () => mekaSubmitDock ? projectMekaSubmitFlows(ghostCardSnapshot, sessionId).receipts : [],
+    [ghostCardSnapshot, mekaSubmitDock, sessionId],
+  );
+  const mekaSubmitFlowReceiptByCallId = useMemo(
+    () => new Map(mekaSubmitFlowReceipts.map(card => [card.callId, card])),
+    [mekaSubmitFlowReceipts],
+  );
+  const mekaSubmitReceiptIds = useMemo(() => new Set([
+    ...mekaSubmitLegacyReceipts.map(card => card.callId),
+    ...mekaSubmitFlowReceipts.map(card => card.callId),
+  ]), [mekaSubmitFlowReceipts, mekaSubmitLegacyReceipts]);
   const allRenderItems = useMemo(() => {
+    const receiptIds = mekaSubmitReceiptIds;
+    const timelineItems = !mekaSubmitDock ? ungroupedRenderItems : ungroupedRenderItems.filter(item => {
+      if (item.type !== 'ghost_card') return true;
+      const entry = ghostCardSnapshot.byCallId.get(item.callId);
+      if (entry?.status !== 'ready' || entry.remote || entry.sessionId !== sessionId) return true;
+      const isMekaSubmit = !!readMekaSubmitCard(entry.html) || !!entry.mekaFlow || !!readMekaFlowMeta(entry.html);
+      if (!isMekaSubmit) return true;
+      // 进行中的流程卡只出现在输入框上方卡位，不在时间线重复；回执留在这里。
+      return receiptIds.has(item.callId);
+    });
     const grouped = insertForkOriginItem(
       workGroupProjection(
-        ungroupedRenderItems,
+        timelineItems,
         isSessionStreaming,
         Boolean(historySnapshot?.ready),
       ),
@@ -3525,7 +3560,36 @@ export function MessageStream({
     pendingMessages,
     messages,
     botTailReplyIds,
+    ghostCardSnapshot,
+    mekaSubmitDock,
+    mekaSubmitReceiptIds,
+    sessionId,
   ]);
+  const detachedMekaSubmitReceipts = useMemo(() => {
+    if (!mekaSubmitLegacyReceipts.length && !mekaSubmitFlowReceipts.length) return [];
+    const rendered = new Set(allRenderItems.flatMap(item => item.type === 'ghost_card' ? [item.callId] : []));
+    // 同一 callId 若同时被两条投影命中，以新流程卡为准（旧 marker 只是宿主兼容追加）。
+    const merged = new Map<string, {
+      callId: string;
+      entry: GhostCardReadyEntry;
+      presentation: { startedAt: number };
+      flow?: MekaFlowView;
+    }>();
+    for (const card of mekaSubmitLegacyReceipts) merged.set(card.callId, card);
+    for (const card of mekaSubmitFlowReceipts) {
+      const legacy = merged.get(card.callId);
+      merged.set(card.callId, {
+        callId: card.callId,
+        entry: card.entry,
+        presentation: legacy?.presentation ?? { startedAt: card.view.cardSeq },
+        flow: card.view,
+      });
+    }
+    return [...merged.values()]
+      .filter(card => !rendered.has(card.callId))
+      .sort((left, right) => left.presentation.startedAt - right.presentation.startedAt ||
+        (left.callId < right.callId ? -1 : left.callId > right.callId ? 1 : 0));
+  }, [allRenderItems, mekaSubmitFlowReceipts, mekaSubmitLegacyReceipts]);
   const renderMetadataItems = renderMetadataProjection(allRenderItems);
   const botContinuationKeys = useMemo(
     () => simplifiedBotConversation ? botTurnContinuations(allRenderItems) : new Set<string>(),
@@ -6873,6 +6937,24 @@ export function MessageStream({
                       const entry = ghostCardSnapshot.byCallId.get(item.callId);
                       if (!entry || entry.status !== 'ready') return null;
                       if (readGhostCardSupersededBy(entry.html)) return null;
+                      const flowReceipt = mekaSubmitFlowReceiptByCallId.get(item.callId);
+                      if (flowReceipt && sessionId) {
+                        return (
+                          <div key={item.key} data-render-item-key={item.key}>
+                            <MekaSubmitFlowCard view={flowReceipt.view} html={flowReceipt.entry.html}
+                              callId={flowReceipt.callId} sessionId={sessionId} presentation="receipt" />
+                          </div>
+                        );
+                      }
+                      const mekaSubmit = mekaSubmitDock && !entry.remote && entry.sessionId === sessionId && readMekaSubmitCard(entry.html);
+                      if (mekaSubmit && sessionId) {
+                        return (
+                          <div key={item.key} data-render-item-key={item.key}>
+                            <GhostToolCard mekaSubmitPresentation="receipt" callId={item.callId} ghostId={entry.ghostId} html={entry.html}
+                              height={entry.height} sessionId={sessionId} />
+                          </div>
+                        );
+                      }
                       // 常态包一层 div(结构稳定,回锚媒体到达时卡片 iframe 不重挂);
                       // 回锚媒体(如 mivo 视频)挂卡正下方,与 tool_media 同款间距。
                       const card = (
@@ -7052,6 +7134,14 @@ export function MessageStream({
                       ))}
                 </div>
                   )}</MessageViewport>
+                {sessionId && detachedMekaSubmitReceipts.map(({ callId, entry, flow }) => (
+                  <div key={callId} className="mt-3.5">
+                    {flow
+                      ? <MekaSubmitFlowCard view={flow} html={entry.html} callId={callId} sessionId={sessionId} presentation="receipt" />
+                      : <GhostToolCard mekaSubmitPresentation="receipt" callId={callId} ghostId={entry.ghostId} html={entry.html}
+                          height={entry.height} sessionId={sessionId} />}
+                  </div>
+                ))}
                 {footer ? (
                   <div className="mt-3.5" data-message-stream-footer>{footer}</div>
                 ) : null}

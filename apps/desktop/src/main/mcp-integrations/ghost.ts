@@ -3014,6 +3014,11 @@ function getCindyGhostsMcpDeps(
         ghostId: instanceId,
         logicalGhostId: pluginStoragePart(installedGhostLogicalIdentity(target)),
         tool,
+        mekaSubmitModelCall: !pageCall && !callSessionContext?.hostCaller && tool === 'submit',
+        ...(target.manifest.id === 'meka-submit' && tool === 'submit' && mergedArgs.resume === true &&
+          typeof mergedArgs.runId === 'string' && /^run-[a-z0-9]+-[0-9a-f]{8}$/.test(mergedArgs.runId) &&
+          typeof mergedArgs.checkpoint === 'string' && /^[0-9a-f]{16}$/.test(mergedArgs.checkpoint)
+          ? { mekaSubmitResume: { runId: mergedArgs.runId, checkpoint: mergedArgs.checkpoint } } : {}),
         toolUseId: agentToolUseId ?? null,
         // ALS 优先(codex 每单恢复)、闭包兜底(claude 建线期按 session 绑定)
         // ——此前 claude 路径这里恒为 null,卡片只能靠 toolUseId 启发式锚定。
@@ -3107,6 +3112,9 @@ function getCindyGhostsMcpDeps(
         // Still held: a source change must not move the copies before they are dropped.
         if (!result.ok) await discardHandoff();
       } catch (error) {
+        // 调用异常/被 Stop abort 也要收口卡片：否则新流程卡会停留在“可操作”
+        // 而工具调用已经结束（会话停止但按钮还能点）。
+        cardService.finalizeCall(callId);
         await discardHandoff();
         throw error;
       } finally {

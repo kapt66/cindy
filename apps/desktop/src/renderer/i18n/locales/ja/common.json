@@ -1,4 +1,52 @@
 {
+  "mekaSubmitScope": {
+    "title": "ファイルを選択",
+    "folders": "フォルダー",
+    "flat": "フラット表示",
+    "scrollHint": "スクロールして続きを表示",
+    "toggleFolder": "フォルダー {{path}} を開閉",
+    "toggleFolderFiles": "{{path}} 内のファイルを選択：{{countLabel}}",
+    "toggleMatchingFiles": "{{path}} 内の一致ファイルを選択：{{countLabel}}",
+    "folderMatchingCount": "一致する {{total}} 件中 {{selected}} 件を選択",
+    "count": "{{total}} 件中 {{selected}} 件を選択",
+    "search": "リポジトリ内のパスを検索",
+    "repoPath": "リポジトリ内のパス：{{path}}",
+    "all": "すべてのファイル",
+    "selected": "選択済みのみ",
+    "suggested": "候補",
+    "selectShown": "表示中の {{count}} 件をすべて選択",
+    "clear": "選択を解除",
+    "useSuggested": "候補を選択",
+    "empty": "一致するファイルはありません。",
+    "cancel": "提出を取り消す",
+    "skip": "このリポジトリをスキップ",
+    "back": "戻る",
+    "save": "選択を保存",
+    "continue": "続行",
+    "useCard": "カードの操作に切り替え",
+    "useChooser": "ファイル選択画面に切り替え",
+    "waiting": "カードの更新を待機中…",
+    "failed": "操作を送信できませんでした。もう一度試すか、カードから操作してください。"
+  },
+  "mekaSubmitFlow": {
+    "step": "ステップ {{index}}/{{total}}",
+    "waiting": "操作を待っています",
+    "working": "Agent が処理中…",
+    "paused": "このフローは一時停止しています",
+    "receiptTitle": "提出の控え",
+    "moreActions": "その他の操作",
+    "bodyLabel": "フローの内容",
+    "cardLabel": "提出フロー",
+    "actionsLabel": "フローの操作",
+    "dispatching": "送信中…",
+    "failed": "操作を送信できませんでした。もう一度お試しください。",
+    "loading": "読み込み中…",
+    "scopeUnavailable": "ファイル一覧を読み込めませんでした。",
+    "choicesLabel": "選択肢",
+    "choicesEmpty": "選択肢がありません。",
+    "selectedCount": "{{count}} 件選択中",
+    "confirmSelection": "選択を確定"
+  },
   "runtimePlugins": {
     "save": "保存",
     "promptUnsupported": "この Pi の実行場所ではシステム指示の追加に対応していません。",
@@ -3512,6 +3560,11 @@
       }
     },
     "providers": {
+      "mekaManaged": {
+        "statusUnknown": "接続状況を確認できません",
+        "needSignIn": "自動接続するには Cindy にログインしてください",
+        "needOrganization": "自動接続するには組織アカウントを使用してください"
+      },
       "llamacpp": {
         "ownedElsewhere": "モデルサービスは別の Cindy インスタンスで実行中です。モデルのダウンロードやコンテキストの変更はそちらで行うか、先にそのサービスを停止してください。",
         "primaryPick": "第一候補 · まず試す",

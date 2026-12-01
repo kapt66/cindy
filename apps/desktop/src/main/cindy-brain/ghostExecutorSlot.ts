@@ -15,6 +15,8 @@
  *   本槽不碰派发器、不复制可见性/审批/会话上下文。
  */
 
+import type { MekaExecutorBinding } from './mekaSubmitApproval.js';
+
 const MAX_ARGS_BYTES = 256 * 1024;
 const GHOST_ID = /^[a-z][a-z0-9-]{0,31}$/;
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
@@ -31,6 +33,12 @@ export interface GhostExecutorCallRequest {
 }
 
 export interface GhostExecutorSlotPorts {
+  mekaBatch?: {
+    execute(
+      caller: string, payload: Record<string, unknown>, request: GhostExecutorCallRequest,
+      run: (binding: MekaExecutorBinding) => Promise<Record<string, unknown>>,
+    ): Promise<Record<string, unknown>>;
+  };
   /** 调用方 manifest 声明的执行器目标（空数组 = 没申请这项能力）。 */
   declared(callerGhostId: string): GhostExecutorDeclaration[];
   /** 目标在当前会话是否可用（已装 + 启用 + 可见）。 */
@@ -39,7 +47,7 @@ export interface GhostExecutorSlotPorts {
   run(
     callerGhostId: string,
     request: GhostExecutorCallRequest,
-    context: { sessionId?: string },
+    context: { sessionId?: string; mekaBinding?: MekaExecutorBinding },
   ): Promise<Record<string, unknown>>;
 }
 
@@ -101,16 +109,29 @@ export function createGhostExecutorSlot(ports: GhostExecutorSlotPorts): GhostExe
       if (!ports.available(target)) {
         return deny('TARGET_UNAVAILABLE', '目标插件当前不可用（未安装、已停用或不可见）');
       }
-      executingTargets.add(target);
+      const request = { ghostId: target, tool, args };
+      const run = async (mekaBinding?: MekaExecutorBinding) => {
+        if (executingTargets.has(target)) return deny('DEPTH_EXCEEDED', '执行器正在执行另一次调用');
+        executingTargets.add(target);
+        try {
+          return await ports.run(callerGhostId, request, mekaBinding
+            ? { sessionId: mekaBinding.sessionId, mekaBinding }
+            : context);
+        } finally {
+          executingTargets.delete(target);
+        }
+      };
       try {
-        return await ports.run(callerGhostId, { ghostId: target, tool, args }, context);
+        if (payload.approvalId !== undefined || payload.targetId !== undefined) {
+          return ports.mekaBatch ? await ports.mekaBatch.execute(callerGhostId, payload, request, run)
+            : deny('PERMISSION_DENIED', '当前宿主不支持 Meka 提交批次');
+        }
+        return await run();
       } catch (error) {
         return deny(
           'EXECUTOR_FAILED',
           '执行器调用失败：' + (error instanceof Error ? error.message : String(error)),
         );
-      } finally {
-        executingTargets.delete(target);
       }
     },
   };

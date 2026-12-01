@@ -21,6 +21,9 @@ import { parseRemoteResourceChangedPayload, REMOTE_RESOURCE_CHANGED_CHANNEL } fr
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost';
+import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
+import { readMekaSubmitCard, type MekaSubmitCardPresentation } from '../../shared/mekaSubmitCard';
+import { readMekaFlowMeta, type MekaFlowMeta, type MekaFlowView } from '../../shared/mekaSubmitFlow';
 
 export type GhostCardEntry =
   | {
@@ -38,6 +41,8 @@ export type GhostCardEntry =
       state?: 'working' | 'done' | null;
       /** A card of a task on another computer: actions go to that computer, never to this one. */
       remote?: GhostRemoteCardSource;
+      /** 新版 Meka 提交流程卡的运行期视图（仅推送携带；历史回放由持久化标记重建墓碑）。 */
+      mekaFlow?: MekaFlowView;
     }
   | { status: 'loading' }
   | { status: 'missing' };
@@ -66,6 +71,131 @@ export interface GhostCardSnapshot {
   byCallId: ReadonlyMap<string, GhostCardEntry>;
   /** 到达序的活卡(TTL 清扫;settled 配对不从这里删,消费方按需忽略)。 */
   liveCards: readonly GhostLiveCard[];
+}
+
+type MekaSubmitCardEntry = {
+  callId: string;
+  entry: Extract<GhostCardEntry, { status: 'ready' }>;
+  presentation: MekaSubmitCardPresentation;
+};
+
+interface MekaSubmitProjection {
+  active?: MekaSubmitCardEntry;
+  receipts: MekaSubmitCardEntry[];
+}
+
+const mekaSubmitProjections = new WeakMap<GhostCardSnapshot, Map<string, MekaSubmitProjection>>();
+
+export function projectMekaSubmitCards(cards: GhostCardSnapshot, sessionId: string | undefined): MekaSubmitProjection {
+  if (!sessionId) return { active: undefined, receipts: [] };
+  const projections = mekaSubmitProjections.get(cards) ?? new Map<string, MekaSubmitProjection>();
+  const cached = projections.get(sessionId);
+  if (cached) return cached;
+  let latest: MekaSubmitCardEntry | undefined;
+  const receipts = new Map<string, MekaSubmitCardEntry>();
+  if (sessionId) {
+    for (const [callId, entry] of cards.byCallId) {
+      if (entry.status !== 'ready' || entry.remote || entry.sessionId !== sessionId || readGhostCardSupersededBy(entry.html)) continue;
+      const presentation = readMekaSubmitCard(entry.html);
+      if (!presentation) continue;
+      const card = { callId, entry, presentation };
+      if (!latest || presentation.startedAt > latest.presentation.startedAt ||
+          (presentation.startedAt === latest.presentation.startedAt && callId > latest.callId)) latest = card;
+      if (presentation.phase === 'receipt') {
+        const previous = receipts.get(presentation.runId);
+        if (!previous || presentation.startedAt > previous.presentation.startedAt ||
+            (presentation.startedAt === previous.presentation.startedAt && callId > previous.callId)) receipts.set(presentation.runId, card);
+      }
+    }
+  }
+  const projection = {
+    active: latest?.presentation.phase === 'active' ? latest : undefined,
+    receipts: [...receipts.values()].sort((left, right) => left.presentation.startedAt - right.presentation.startedAt),
+  };
+  projections.set(sessionId, projection);
+  mekaSubmitProjections.set(cards, projections);
+  return projection;
+}
+
+/* ── 新版 Meka 提交流程卡的会话投影 ───────────────────────────────────
+ * 一张流程卡贯穿整个提交：`user`（可操作）/`agent`（处理中）/`receipt`（历史回执）。
+ * 卡位只显示当前 run 的 active；回执每 runId 一张、按 startedAt 进时间线。
+ * 重启/历史回放没有推送里的 `mekaFlow`，只从持久化元数据重建「墓碑」：
+ * 不恢复动作，active 一律 suspended（宿主重启后不恢复可操作性）。
+ */
+export type GhostCardReadyEntry = Extract<GhostCardEntry, { status: 'ready' }>;
+
+export type MekaSubmitFlowCardEntry = {
+  callId: string;
+  entry: GhostCardReadyEntry;
+  view: MekaFlowView;
+  /** 由持久化标记重建：墓碑/回执，不是实时推送。 */
+  restored: boolean;
+};
+
+export interface MekaSubmitFlowProjection {
+  active?: MekaSubmitFlowCardEntry;
+  receipts: MekaSubmitFlowCardEntry[];
+}
+
+const mekaFlowProjections = new WeakMap<GhostCardSnapshot, Map<string, MekaSubmitFlowProjection>>();
+
+function mekaFlowViewFromMeta(meta: MekaFlowMeta): MekaFlowView {
+  const base = {
+    runId: meta.runId,
+    cardSeq: meta.seq,
+    revision: `r${meta.seq}`,
+    ...(meta.stage ? { stage: meta.stage } : {}),
+    bodyKind: meta.bodyKind,
+  };
+  if (meta.phase === 'receipt') {
+    return { ...base, phase: 'receipt', actions: [], ...(meta.status ? { status: meta.status } : {}) };
+  }
+  // 重新打开任务只能看到「流程已暂停」：不恢复动作，也不复用可能过期的状态。
+  return { ...base, phase: 'agent', actions: [], suspended: true };
+}
+
+function mekaFlowStartedAt(entry: GhostCardReadyEntry, view: MekaFlowView): number {
+  return readMekaSubmitCard(entry.html)?.startedAt ?? view.cardSeq;
+}
+
+function compareMekaFlowCards(left: MekaSubmitFlowCardEntry, right: MekaSubmitFlowCardEntry): number {
+  const byStartedAt = mekaFlowStartedAt(left.entry, left.view) - mekaFlowStartedAt(right.entry, right.view);
+  if (byStartedAt) return byStartedAt;
+  if (left.restored !== right.restored) return left.restored ? -1 : 1;
+  if (left.view.cardSeq !== right.view.cardSeq) return left.view.cardSeq - right.view.cardSeq;
+  return left.callId < right.callId ? -1 : left.callId > right.callId ? 1 : 0;
+}
+
+export function projectMekaSubmitFlows(cards: GhostCardSnapshot, sessionId: string | undefined): MekaSubmitFlowProjection {
+  if (!sessionId) return { active: undefined, receipts: [] };
+  const projections = mekaFlowProjections.get(cards) ?? new Map<string, MekaSubmitFlowProjection>();
+  const cached = projections.get(sessionId);
+  if (cached) return cached;
+  let active: MekaSubmitFlowCardEntry | undefined;
+  const receipts = new Map<string, MekaSubmitFlowCardEntry>();
+  for (const [callId, entry] of cards.byCallId) {
+    if (entry.status !== 'ready' || entry.remote || entry.sessionId !== sessionId ||
+        readGhostCardSupersededBy(entry.html)) continue;
+    const live = entry.mekaFlow;
+    const meta = live ? undefined : readMekaFlowMeta(entry.html);
+    if (!live && !meta) continue;
+    const view = live ?? mekaFlowViewFromMeta(meta!);
+    const card: MekaSubmitFlowCardEntry = { callId, entry, view, restored: !live };
+    if (view.phase === 'receipt') {
+      const previous = receipts.get(view.runId);
+      if (!previous || compareMekaFlowCards(card, previous) > 0) receipts.set(view.runId, card);
+    } else if (!active || compareMekaFlowCards(card, active) > 0) {
+      active = card;
+    }
+  }
+  const projection: MekaSubmitFlowProjection = {
+    active,
+    receipts: [...receipts.values()].sort(compareMekaFlowCards),
+  };
+  projections.set(sessionId, projection);
+  mekaFlowProjections.set(cards, projections);
+  return projection;
 }
 
 /** 活卡条目的存活窗口(超过视为陈旧:turn 早已结束或 renderer 曾离线)。 */
@@ -107,6 +237,8 @@ export function ingestCardPush(payload: {
    *  卡库不进 liveCards——它由 AssistantMessage 按消息 clientId 直取,进锚定池
    *  会被同意识进行中 ghost_call 的启发式锚定抢走(review P1)。 */
   turnCard?: boolean;
+  /** 新版 Meka 提交流程卡的运行期视图(旧插件/旧宿主没有该字段)。 */
+  mekaFlow?: MekaFlowView;
 }): void {
   const now = Date.now();
   sweepLive(now);
@@ -119,6 +251,7 @@ export function ingestCardPush(payload: {
     ...(payload.animatedHtml ? { animatedHtml: payload.animatedHtml } : {}),
     height: payload.height,
     ...(payload.state ? { state: payload.state } : {}),
+    ...(payload.mekaFlow ? { mekaFlow: payload.mekaFlow } : {}),
   });
   if (payload.turnCard) {
     bump();
@@ -173,9 +306,11 @@ export function ensureSessionCards(sessionId: string): void {
     };
   }).electronAPI;
   if (!api?.ghosts?.listCardsBySession) return;
+  const owner = getDataOwnerGeneration();
   void api.ghosts
     .listCardsBySession(sessionId)
     .then(({ cards }) => {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       let changed = false;
       for (const c of cards) {
         const cur = byCallId.get(c.callId);
@@ -190,7 +325,7 @@ export function ensureSessionCards(sessionId: string): void {
     })
     .catch(() => {
       // 取件失败:退回逐条 ensureCard 的懒路径(下次允许重试)。
-      loadedSessions.delete(sessionId);
+      if (isDataOwnerGenerationCurrent(owner)) loadedSessions.delete(sessionId);
     });
 }
 

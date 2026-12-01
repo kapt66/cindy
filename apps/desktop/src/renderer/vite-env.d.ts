@@ -1596,6 +1596,8 @@ interface ElectronAPI {
         /** 意识声明的后台活动状态(card-action 干活):'working' 过程态 /
          *  'done' 终版 / null 未声明。不落库,历史回放恒无。 */
         state?: 'working' | 'done' | null;
+        /** 新版 Meka 提交流程卡的运行期视图（声明式卡面；旧插件/旧宿主没有）。 */
+        mekaFlow?: import('../shared/mekaSubmitFlow').MekaFlowView;
       }) => void,
     ) => () => void;
     /** 意识后台活动(card-action 干活)会话忙闲推送:0↔1 转变才推,
@@ -1603,6 +1605,7 @@ interface ElectronAPI {
     onSessionActivity: (
       callback: (payload: { sessionId: string; busy: boolean }) => void,
     ) => () => void;
+    getMekaSubmitScope: (sessionId: string, callId: string) => Promise<import('../shared/mekaSubmitScope').MekaSubmitScope | null>;
     /** 意识聊天卡片取件(历史回放):无卡返回 { card: null },renderer 降级
      *  为通用媒体渲染(远程会话 / 被 GC 的历史卡都走这条)。 */
     getCard: (callId: string) => Promise<{

@@ -1,4 +1,52 @@
 {
+  "mekaSubmitScope": {
+    "title": "Dateien auswählen",
+    "folders": "Ordner",
+    "flat": "Flache Liste",
+    "scrollHint": "Für mehr scrollen",
+    "toggleFolder": "Ordner {{path}} ein- oder ausklappen",
+    "toggleFolderFiles": "Dateien in {{path}} auswählen: {{countLabel}}",
+    "toggleMatchingFiles": "Passende Dateien in {{path}} auswählen: {{countLabel}}",
+    "folderMatchingCount": "{{selected}} / {{total}} passende Dateien ausgewählt",
+    "count": "{{selected}} von {{total}} ausgewählt",
+    "search": "Pfade im Repository durchsuchen",
+    "repoPath": "Pfad im Repository: {{path}}",
+    "all": "Alle Dateien",
+    "selected": "Nur ausgewählte",
+    "suggested": "Vorgeschlagen",
+    "selectShown": "Angezeigte auswählen ({{count}})",
+    "clear": "Auswahl aufheben",
+    "useSuggested": "Vorschläge auswählen",
+    "empty": "Keine passenden Dateien.",
+    "cancel": "Einreichung abbrechen",
+    "skip": "Dieses Repository überspringen",
+    "back": "Zurück",
+    "save": "Auswahl speichern",
+    "continue": "Weiter",
+    "useCard": "Zur Kartenansicht wechseln",
+    "useChooser": "Zur Dateiauswahl wechseln",
+    "waiting": "Warte auf Aktualisierung der Karte…",
+    "failed": "Die Aktion wurde nicht übermittelt. Versuche es erneut oder nutze die Kartenansicht."
+  },
+  "mekaSubmitFlow": {
+    "step": "Schritt {{index}} von {{total}}",
+    "waiting": "Warte auf deine Eingabe",
+    "working": "Agent arbeitet…",
+    "paused": "Dieser Ablauf ist pausiert",
+    "receiptTitle": "Einreichungsbeleg",
+    "moreActions": "Weitere Aktionen",
+    "bodyLabel": "Ablaufinhalt",
+    "cardLabel": "Einreichungsablauf",
+    "actionsLabel": "Ablaufaktionen",
+    "dispatching": "Wird gesendet…",
+    "failed": "Die Aktion wurde nicht übermittelt. Versuche es erneut.",
+    "loading": "Wird geladen…",
+    "scopeUnavailable": "Die Dateiliste konnte nicht geladen werden.",
+    "choicesLabel": "Auswahlmöglichkeiten",
+    "choicesEmpty": "Keine Auswahlmöglichkeiten.",
+    "selectedCount": "{{count}} ausgewählt",
+    "confirmSelection": "Auswahl bestätigen"
+  },
   "runtimePlugins": {
     "save": "Speichern",
     "promptUnsupported": "Dieser Pi-Ausführungsort unterstützt keine Systemanweisungsfragmente.",
@@ -3553,6 +3601,11 @@
       }
     },
     "providers": {
+      "mekaManaged": {
+        "statusUnknown": "Verbindungsstatus nicht verfügbar",
+        "needSignIn": "Melde dich bei Cindy an, um dich automatisch zu verbinden",
+        "needOrganization": "Verwende ein Organisationskonto, um dich automatisch zu verbinden"
+      },
       "llamacpp": {
         "ownedElsewhere": "Der Modelldienst läuft in einer anderen Cindy-Instanz. Lade dort Modelle herunter oder ändere den Kontext, oder beende zuerst den dortigen Dienst.",
         "primaryPick": "Erste Wahl · zuerst ausprobieren",

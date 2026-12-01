@@ -1,4 +1,52 @@
 {
+  "mekaSubmitScope": {
+    "title": "擇檔案",
+    "folders": "目錄",
+    "flat": "平列",
+    "scrollHint": "捲動以覽餘項",
+    "toggleFolder": "展疊目錄 {{path}}",
+    "toggleFolderFiles": "勾選 {{path}} 之檔案：{{countLabel}}",
+    "toggleMatchingFiles": "勾選 {{path}} 之相合檔案：{{countLabel}}",
+    "folderMatchingCount": "已擇 {{selected}} / {{total}} 個相合檔案",
+    "count": "已擇 {{selected}} / {{total}} 項",
+    "search": "檢索倉內路徑",
+    "repoPath": "倉內路徑：{{path}}",
+    "all": "諸檔案",
+    "selected": "僅覽已擇",
+    "suggested": "所薦",
+    "selectShown": "盡擇當前 {{count}} 項",
+    "clear": "清所擇",
+    "useSuggested": "從所薦",
+    "empty": "無相合之檔案。",
+    "cancel": "罷此提交",
+    "skip": "略此儲存庫",
+    "back": "返",
+    "save": "存所擇",
+    "continue": "續",
+    "useCard": "用原卡",
+    "useChooser": "用檔案選擇器",
+    "waiting": "俟卡更新…",
+    "failed": "此舉未達。請再試，或用原卡。"
+  },
+  "mekaSubmitFlow": {
+    "step": "第 {{index}}/{{total}} 步",
+    "waiting": "候君操作",
+    "working": "Agent 方理…",
+    "paused": "此流程已暫停",
+    "receiptTitle": "提交回執",
+    "moreActions": "餘者操作",
+    "bodyLabel": "流程內容",
+    "cardLabel": "提交流程",
+    "actionsLabel": "流程操作",
+    "dispatching": "方遣…",
+    "failed": "此舉未達，請再試。",
+    "loading": "方載…",
+    "scopeUnavailable": "未能讀取檔案清單。",
+    "choicesLabel": "所擇之項",
+    "choicesEmpty": "無可擇之項。",
+    "selectedCount": "已擇 {{count}} 項",
+    "confirmSelection": "定所擇"
+  },
   "runtimePlugins": {
     "save": "存之",
     "promptUnsupported": "此 Pi 所在之處不支援系統提示詞片段。",
@@ -3512,6 +3560,11 @@
       }
     },
     "providers": {
+      "mekaManaged": {
+        "statusUnknown": "暫未得連線之狀",
+        "needSignIn": "登入 Cindy 則自動連線",
+        "needOrganization": "以組織帳號登入則自動連線"
+      },
       "llamacpp": {
         "ownedElsewhere": "模型服務方行於他一 Cindy 執行個體中。請於彼處取下模型或改上下文，或先止該執行個體之服務。",
         "primaryPick": "首薦 · 先試此",

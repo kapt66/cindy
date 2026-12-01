@@ -1,4 +1,52 @@
 {
+  "mekaSubmitScope": {
+    "title": "파일 선택",
+    "folders": "폴더",
+    "flat": "목록",
+    "scrollHint": "스크롤하여 더 보기",
+    "toggleFolder": "{{path}} 폴더 펼치기 또는 접기",
+    "toggleFolderFiles": "{{path}}의 파일 선택: {{countLabel}}",
+    "toggleMatchingFiles": "{{path}}에서 일치하는 파일 선택: {{countLabel}}",
+    "folderMatchingCount": "일치하는 파일 {{total}}개 중 {{selected}}개 선택",
+    "count": "{{total}}개 중 {{selected}}개 선택됨",
+    "search": "저장소 내 경로 검색",
+    "repoPath": "저장소 내 경로: {{path}}",
+    "all": "모든 파일",
+    "selected": "선택한 파일만",
+    "suggested": "추천",
+    "selectShown": "표시된 {{count}}개 선택",
+    "clear": "선택 해제",
+    "useSuggested": "추천 파일 선택",
+    "empty": "일치하는 파일이 없습니다.",
+    "cancel": "제출 취소",
+    "skip": "이 저장소 건너뛰기",
+    "back": "뒤로",
+    "save": "선택 저장",
+    "continue": "계속",
+    "useCard": "카드에서 조작",
+    "useChooser": "파일 선택기 사용",
+    "waiting": "카드 업데이트를 기다리는 중…",
+    "failed": "작업을 전달하지 못했습니다. 다시 시도하거나 카드에서 조작하세요."
+  },
+  "mekaSubmitFlow": {
+    "step": "{{total}}단계 중 {{index}}단계",
+    "waiting": "작업을 기다리는 중",
+    "working": "Agent 처리 중…",
+    "paused": "이 흐름이 일시중지되었습니다",
+    "receiptTitle": "제출 확인서",
+    "moreActions": "추가 작업",
+    "bodyLabel": "흐름 내용",
+    "cardLabel": "제출 흐름",
+    "actionsLabel": "흐름 작업",
+    "dispatching": "전송 중…",
+    "failed": "작업을 전달하지 못했습니다. 다시 시도하세요.",
+    "loading": "불러오는 중…",
+    "scopeUnavailable": "파일 목록을 불러오지 못했습니다.",
+    "choicesLabel": "선택 항목",
+    "choicesEmpty": "선택할 항목이 없습니다.",
+    "selectedCount": "{{count}}개 선택됨",
+    "confirmSelection": "선택 확인"
+  },
   "runtimePlugins": {
     "save": "저장",
     "promptUnsupported": "이 Pi 실행 위치는 시스템 지시 추가를 지원하지 않습니다.",
@@ -3512,6 +3560,11 @@
       }
     },
     "providers": {
+      "mekaManaged": {
+        "statusUnknown": "연결 상태를 확인할 수 없음",
+        "needSignIn": "자동으로 연결하려면 Cindy에 로그인하세요",
+        "needOrganization": "자동으로 연결하려면 조직 계정을 사용하세요"
+      },
       "llamacpp": {
         "ownedElsewhere": "다른 Cindy 인스턴스에서 모델 서비스가 실행 중입니다. 해당 인스턴스에서 모델을 다운로드하거나 컨텍스트를 변경하거나, 먼저 서비스를 중지하세요.",
         "primaryPick": "우선 선택 · 먼저 사용",

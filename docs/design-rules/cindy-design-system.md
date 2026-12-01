@@ -25,6 +25,7 @@ DS-11 按2026-09-15用户复核意见修订，Cindy亮暗逐项对照与未验�
 | [`wallpaper.md`](./wallpaper.md) | 应用壁纸（§2） | `DESIGN.md` 专题，规范效力相同 |
 | [`macos-menu-bar-quota.md`](./macos-menu-bar-quota.md) | macOS 菜单栏额度面板（§4） | `DESIGN.md` 专题，规范效力相同 |
 | [`attachment-preview.md`](./attachment-preview.md) | 附件预览的结构与交互 | 专题补充 |
+| [`meka-submit-composer-card.md`](./meka-submit-composer-card.md) | Meka 提交卡位：当前两态流程卡的入口与卡位判据，以及旧 HTML 卡（旧插件/旧宿主/升级前落库卡）的布局、等待、文件选择器与验证现状 | 专题补充（宿主卡面；新流程字段/状态机契约在 [`meka-submit-flow-card.md`](../dev-rules/meka-submit-flow-card.md)） |
 | [`usage-history-charts.md`](./usage-history-charts.md) | 用量历史图表与日期选择 | 专题补充 |
 | [`design-governance.md`](./design-governance.md) | 设计系统治理合同：管道与记账（§1.1）、四种真相边界、Token 层级与现行 §10 三档的映射、兼容红线、工具单选、两级证据合同、PR 风险分类、治理接线纪律、待裁决登记、存量门禁处置表、实施路线图、已知边界（§13） | **治理正本**（管流程；视觉规则仍以 `DESIGN.md` 为准） |
 | [`design-inventory.md`](./design-inventory.md) | Cindy Desktop / Mobile 生产可达 UI 台账：GENERATED 登记事实（稳定 ID / 平台 / 标题 / 入口 / 路由覆盖）+ 人工迁移状态；组件、样式来源与 Token / 裸值统计不入库 | **台账正本**（schema 见 [`design-governance.md`](./design-governance.md) §2.1；生成 `pnpm design:inventory`，校验 `pnpm check:design-inventory`，统计报告 `pnpm design:inventory:report`） |
@@ -61,6 +62,8 @@ DS-11 按2026-09-15用户复核意见修订，Cindy亮暗逐项对照与未验�
 以上仓内入口即可开始贡献；无需访问个人桌面记录。此阅读路径检查不代替 G2 的独立贡献者试用。
 
 ## 版本记录
+
+- **2026-12-01（Meka 提交流程卡两态化；迭代二补第一屏 choices 与固定输入槽；迭代三补 footer 固定位与 scope 相对路径；迭代五补 footer 直出 6 与真机 E2E）**：本机 Meka 提交卡改为宿主权威两态流程卡（`user` 展开 / `agent` 44px / `receipt` 历史回执），插件改为声明式卡面；文件清单进入流程卡 body，旧 HTML 卡路径保留为兼容段。迭代二把第一屏候选迁到原生 `choices` 正文（single 点行派发、multi 本地勾选 + footer 确认），`prompt` 输入改为按钮行上方的固定输入槽（不再替换 footer）。迭代三把 footer 收成固定位（最左红色「暂不提交」，右侧 secondary → advice → back → primary）、single choices 改为本地单选 + footer 确定、scope 扁平行显示工作区相对路径且建议文件默认勾选；迭代五把右侧直出上限 4→6、允许功能按钮多个直出、文案统一（primary「确定」），并记录一次真机 P4 写入（发生在 P0 修复前）与修复后多步流程到确认卡的验证；交付审查补 P0（新世代不继承 lastAction）、P1（批准展示=执行参数、评审人 >3 拒绝、footer 7 按钮契约）。插件 `/kv` 账本压缩与 dev 来源门禁属工程行为，不改变卡面布局。设计专题 [`meka-submit-composer-card.md`](./meka-submit-composer-card.md) 收口为「卡位 + 旧卡兼容」，新流程契约见 [`meka-submit-flow-card.md`](../dev-rules/meka-submit-flow-card.md)，证据与未验证项见 [2026-12-01 设计证据](../design-evidence/2026-12-01-meka-submit-flow-card.md)。未改 Token、主题与标准组件；真实会话/插件实机与人工目检未验证（除文末记录的这一次 E2E）。
 
 - **2026-11-04（规范矛盾第二轮清理，纯文档）**：统一 CINDY 色值的决策记录与数值源指向；§9 示例改用 Token；红色白名单收敛到 §15.10；登录禁用态按两端分写；焦点写法明确为 box-shadow；语言范围改为全部支持语言；退役已不存在的群聊进度胶囊登记。不改任何界面数值，详见 `design-decision-log.md` 11-04。
 

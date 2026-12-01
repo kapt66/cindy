@@ -1,4 +1,52 @@
 {
+  "mekaSubmitScope": {
+    "title": "Selecionar arquivos",
+    "folders": "Pastas",
+    "flat": "Lista plana",
+    "scrollHint": "Role para ver mais",
+    "toggleFolder": "Expandir ou recolher a pasta {{path}}",
+    "toggleFolderFiles": "Selecionar arquivos em {{path}}: {{countLabel}}",
+    "toggleMatchingFiles": "Selecionar correspondências em {{path}}: {{countLabel}}",
+    "folderMatchingCount": "{{selected}} / {{total}} arquivos correspondentes selecionados",
+    "count": "{{selected}} de {{total}} selecionados",
+    "search": "Buscar caminhos neste repositório",
+    "repoPath": "Caminho no repositório: {{path}}",
+    "all": "Todos os arquivos",
+    "selected": "Apenas selecionados",
+    "suggested": "Sugeridos",
+    "selectShown": "Selecionar os exibidos ({{count}})",
+    "clear": "Limpar seleção",
+    "useSuggested": "Selecionar os sugeridos",
+    "empty": "Nenhum arquivo corresponde à busca.",
+    "cancel": "Cancelar envio",
+    "skip": "Pular este repositório",
+    "back": "Voltar",
+    "save": "Salvar seleção",
+    "continue": "Continuar",
+    "useCard": "Usar os controles do cartão",
+    "useChooser": "Usar o seletor de arquivos",
+    "waiting": "Aguardando a atualização do cartão…",
+    "failed": "A ação não foi enviada. Tente novamente ou use os controles do cartão."
+  },
+  "mekaSubmitFlow": {
+    "step": "Etapa {{index}} de {{total}}",
+    "waiting": "Aguardando sua resposta",
+    "working": "O Agent está trabalhando…",
+    "paused": "Este fluxo está pausado",
+    "receiptTitle": "Comprovante de envio",
+    "moreActions": "Mais ações",
+    "bodyLabel": "Conteúdo do fluxo",
+    "cardLabel": "Fluxo de envio",
+    "actionsLabel": "Ações do fluxo",
+    "dispatching": "Enviando…",
+    "failed": "A ação não foi enviada. Tente novamente.",
+    "loading": "Carregando…",
+    "scopeUnavailable": "Não foi possível carregar a lista de arquivos.",
+    "choicesLabel": "Opções",
+    "choicesEmpty": "Nenhuma opção disponível.",
+    "selectedCount": "{{count}} selecionados",
+    "confirmSelection": "Confirmar seleção"
+  },
   "runtimePlugins": {
     "save": "Salvar",
     "promptUnsupported": "Este local de execução do Pi não oferece suporte a trechos de instruções de sistema.",
@@ -3602,6 +3650,11 @@
       }
     },
     "providers": {
+      "mekaManaged": {
+        "statusUnknown": "Status da conexão indisponível",
+        "needSignIn": "Entre no Cindy para se conectar automaticamente",
+        "needOrganization": "Use uma conta de organização para se conectar automaticamente"
+      },
       "llamacpp": {
         "ownedElsewhere": "O serviço de modelos está em execução em outra instância do Cindy. Baixe modelos ou altere o contexto nela, ou pare o serviço dela primeiro.",
         "primaryPick": "Opção principal · tente esta primeiro",

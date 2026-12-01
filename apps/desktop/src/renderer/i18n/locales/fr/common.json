@@ -1,4 +1,52 @@
 {
+  "mekaSubmitScope": {
+    "title": "Choisir les fichiers",
+    "folders": "Dossiers",
+    "flat": "Liste à plat",
+    "scrollHint": "Faites défiler pour en voir plus",
+    "toggleFolder": "Déplier ou replier le dossier {{path}}",
+    "toggleFolderFiles": "Sélectionner les fichiers de {{path}} : {{countLabel}}",
+    "toggleMatchingFiles": "Sélectionner les correspondances dans {{path}} : {{countLabel}}",
+    "folderMatchingCount": "{{selected}} / {{total}} fichiers correspondants sélectionnés",
+    "count": "{{selected}} sur {{total}} sélectionnés",
+    "search": "Rechercher des chemins dans ce dépôt",
+    "repoPath": "Chemin dans le dépôt : {{path}}",
+    "all": "Tous les fichiers",
+    "selected": "Sélectionnés uniquement",
+    "suggested": "Suggérés",
+    "selectShown": "Sélectionner les fichiers affichés ({{count}})",
+    "clear": "Effacer la sélection",
+    "useSuggested": "Sélectionner les suggestions",
+    "empty": "Aucun fichier correspondant.",
+    "cancel": "Annuler la soumission",
+    "skip": "Ignorer ce dépôt",
+    "back": "Retour",
+    "save": "Enregistrer la sélection",
+    "continue": "Continuer",
+    "useCard": "Utiliser les commandes de la carte",
+    "useChooser": "Utiliser le sélecteur de fichiers",
+    "waiting": "En attente de la mise à jour de la carte…",
+    "failed": "L’action n’a pas été transmise. Réessayez ou utilisez les commandes de la carte."
+  },
+  "mekaSubmitFlow": {
+    "step": "Étape {{index}} sur {{total}}",
+    "waiting": "En attente de votre saisie",
+    "working": "L’Agent travaille…",
+    "paused": "Ce flux est en pause",
+    "receiptTitle": "Reçu de soumission",
+    "moreActions": "Plus d’actions",
+    "bodyLabel": "Contenu du flux",
+    "cardLabel": "Flux de soumission",
+    "actionsLabel": "Actions du flux",
+    "dispatching": "Envoi…",
+    "failed": "L’action n’a pas été transmise. Réessayez.",
+    "loading": "Chargement…",
+    "scopeUnavailable": "Impossible de charger la liste des fichiers.",
+    "choicesLabel": "Options",
+    "choicesEmpty": "Aucune option disponible.",
+    "selectedCount": "{{count}} sélectionnés",
+    "confirmSelection": "Confirmer la sélection"
+  },
   "runtimePlugins": {
     "save": "Enregistrer",
     "promptUnsupported": "Cet emplacement d’exécution de Pi ne prend pas en charge les fragments d’instructions système.",
@@ -3602,6 +3650,11 @@
       }
     },
     "providers": {
+      "mekaManaged": {
+        "statusUnknown": "État de la connexion indisponible",
+        "needSignIn": "Connectez-vous à Cindy pour établir la connexion automatiquement",
+        "needOrganization": "Utilisez un compte d’organisation pour établir la connexion automatiquement"
+      },
       "llamacpp": {
         "ownedElsewhere": "Le service de modèles s'exécute dans une autre instance de Cindy. Téléchargez les modèles ou modifiez le contexte depuis celle-ci, ou arrêtez d'abord son service.",
         "primaryPick": "Choix principal · à essayer en premier",

@@ -14,6 +14,7 @@
 | 登录域现行规则与色值；Token／尺寸决策记录 | [登录链路](login-flow.md)、[Token 决策表](token-decision-table.md) |
 | 聊天正文的链接与可点性 | [可点性信号](message-link-clickability.md) |
 | 输入框工具栏的容器形变 | [容器形变](container-transform.md) |
+| Meka 提交卡（两态流程卡卡位 / 旧 HTML 卡兼容） | [Meka 提交卡位](meka-submit-composer-card.md)、[流程卡契约](../dev-rules/meka-submit-flow-card.md) |
 | 应用壁纸 | [壁纸](wallpaper.md) |
 | macOS 菜单栏额度面板 | [菜单栏额度面板](macos-menu-bar-quota.md) |
 | 设计文档导航、迁移与历史裁决 | [设计系统索引](cindy-design-system.md) |

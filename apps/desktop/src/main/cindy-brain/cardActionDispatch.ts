@@ -50,6 +50,14 @@ export interface CardActionDispatchDeps {
   wake(ghost: InstalledGhost): Promise<void>;
   /** 管子下行投递(electronSandboxAdapter.sendToGhostLogic)。 */
   sendToGhost(ghostId: string, payload: GhostPipeEventPush): void;
+  prepareMekaSubmitAction?(
+    ghost: InstalledGhost, callId: string, sessionId: string, actionId: string,
+  ): Promise<{ isCurrent(): boolean; record(): void } | null | undefined>;
+  prepareMekaPsbCardAction?(
+    ghost: InstalledGhost, callId: string, spawnCallId: string, sessionId: string, actionId: string,
+  ): Promise<(() => void) | undefined>;
+  /** 新声明式流程卡的点击：不铸衍生卡位（动作只经原 callId 回到插件）。 */
+  isMekaFlowCall?(callId: string): boolean;
   /**
    * 为本次受信点击签发 Agent 一次性票据。插件没申请 agent 槽或卡片没有
    * session 归属时返回 null，card-action 仍照常投递。
@@ -218,9 +226,10 @@ export class GhostCardActionDispatcher {
     // 长度可控;极端超限(不该发生)回退原 callId,意识退化为原地换卡。
     this.deps.reopenForAction(callId, { ghostId, sessionId });
     const root = ghostCardRootCallId(callId);
-    let spawnCallId = `${root}${GHOST_CARD_SPAWN_SEP}${this.now().toString(36)}`;
+    const flowCall = !change && !mailAction && this.deps.isMekaFlowCall?.(callId) === true;
+    let spawnCallId = flowCall ? callId : `${root}${GHOST_CARD_SPAWN_SEP}${this.now().toString(36)}`;
     if (spawnCallId.length > MAX_CALL_ID_LEN) spawnCallId = callId;
-    if (change || mailAction) spawnCallId = callId;
+    if (change || mailAction || flowCall) spawnCallId = callId;
     if (spawnCallId !== callId) {
       this.deps.reopenForAction(spawnCallId, { ghostId, sessionId });
     }
@@ -254,9 +263,18 @@ export class GhostCardActionDispatcher {
         }
         deliveryFields = rebased;
       }
-      // 卡片路径只发这一张一次性票；不另记面板手势，避免一次点击两份凭据。
-      const userActionToken = change ? null : this.deps.issueUserActionToken?.(ghostId, sessionId) ?? null;
+      const recordMekaPsbAction = !change && sessionId && /^m[0-9a-f]{8}:/.test(actionId)
+        ? await this.deps.prepareMekaPsbCardAction?.(ghost, callId, spawnCallId, sessionId, actionId)
+        : undefined;
+      const mekaAction = !change && !mobilePageId && sessionId && /^m[0-9a-f]{8}:/.test(actionId)
+        ? await this.deps.prepareMekaSubmitAction?.(ghost, callId, sessionId, actionId)
+        : undefined;
       if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
+      if (mekaAction === null || (mekaAction && !mekaAction.isCurrent())) {
+        await staged?.discard();
+        return { ok: false, reason: 'meka-submit-confirmation-stale' };
+      }
+      const userActionToken = change ? null : this.deps.issueUserActionToken?.(ghostId, sessionId) ?? null;
       this.deps.sendToGhost(ghostId, {
         type: 'event',
         name: 'card-action',
@@ -273,6 +291,8 @@ export class GhostCardActionDispatcher {
         spawnCallId,
         ts: this.now(),
       });
+      mekaAction?.record();
+      recordMekaPsbAction?.();
       try { staged?.accepted(); } catch { /* Delivered files must stay available to the adapter. */ }
     } catch (err) {
       await staged?.discard();

@@ -45,6 +45,11 @@ Meka Skill 分为两层：
    路由指令（`mcp-integrations/meka-runtime-mcp.ts` 的 `list_remote_directory` / `read_remote_file` /
    `search_remote_files` 注册处）。
 
+> **等待口径补充（2026-12-01）**：0.20 新宿主上等待改为「每次独立、工具调用保持挂起」，
+> `submit` 在用户点卡片期间不返回中间 `awaiting_user`；模型只在交棒 `paused_for_agent` 或
+> 终态/失败时拿到工具结果。上面的返回分支仍适用于旧宿主。两态流程卡与等待契约见
+> [`../dev-rules/meka-submit-flow-card.md`](../dev-rules/meka-submit-flow-card.md) §5。
+
 > **与 [`meka-skills.md`](meka-skills.md) §5 的口径对齐**：该文件写的是「Desktop Host 在每个普通
 > Meka 任务启动时动态加入 `mcp-router` 能力引用与 `platform-capabilities` Skill，但只有明确的
 > 服务器任务才注入主动读取/登录契约」——**这是代码支持的那一份**（平台基线给 Skill + provider，

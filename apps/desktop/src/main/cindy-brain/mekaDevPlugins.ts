@@ -283,6 +283,17 @@ export class MekaDevPluginManager {
     return this.records.get(mekaDevRegistryKey(runtimeId))?.pluginId ?? null;
   }
 
+  /**
+   * 开发副本的已落位包指纹。只给「非打包开发宿主」的 Meka 批次批准做来源绑定：
+   * 审批时把本次安装的 runtime 与登记指纹绑定，写入后每次执行都会复核同一实例
+   * 仍是这份包；正式打包版不会调用（`app.isPackaged` 为 false 是前提）。
+   */
+  developmentPackageIdentity(runtimeId: string): { pluginId: string; packageSha256: string } | null {
+    const record = this.records.get(mekaDevRegistryKey(runtimeId));
+    if (!record || !record.syncedPackageSha256) return null;
+    return { pluginId: record.pluginId, packageSha256: record.syncedPackageSha256 };
+  }
+
   async list(): Promise<MekaDevPluginItem[]> {
     await this.ensureNamespace();
     // 版本漂移提示要的是「源码现在是什么」与「运行的是什么」两份事实;两者都读不到时

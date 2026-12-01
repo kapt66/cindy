@@ -1,4 +1,52 @@
 {
+  "mekaSubmitScope": {
+    "title": "Choose files",
+    "folders": "Folders",
+    "flat": "Flat list",
+    "scrollHint": "Scroll to see more",
+    "toggleFolder": "Toggle folder {{path}}",
+    "toggleFolderFiles": "Select files in {{path}}: {{countLabel}}",
+    "toggleMatchingFiles": "Select matching files in {{path}}: {{countLabel}}",
+    "folderMatchingCount": "{{selected}} / {{total}} matching files selected",
+    "count": "{{selected}} of {{total}} selected",
+    "search": "Search paths in this repository",
+    "repoPath": "Path in repository: {{path}}",
+    "all": "All files",
+    "selected": "Selected only",
+    "suggested": "Suggested",
+    "selectShown": "Select shown ({{count}})",
+    "clear": "Clear selection",
+    "useSuggested": "Use suggested",
+    "empty": "No files match.",
+    "cancel": "Cancel submission",
+    "skip": "Skip this repository",
+    "back": "Back",
+    "save": "Save selection",
+    "continue": "Continue",
+    "useCard": "Use card controls",
+    "useChooser": "Use file chooser",
+    "waiting": "Waiting for the card to update…",
+    "failed": "That action did not go through. Try again or use the card controls."
+  },
+  "mekaSubmitFlow": {
+    "step": "Step {{index}} of {{total}}",
+    "waiting": "Waiting for your input",
+    "working": "Agent is working…",
+    "paused": "This flow is paused",
+    "receiptTitle": "Submission receipt",
+    "moreActions": "More actions",
+    "bodyLabel": "Flow content",
+    "cardLabel": "Submission flow",
+    "actionsLabel": "Flow actions",
+    "dispatching": "Sending…",
+    "failed": "That action did not go through. Try again.",
+    "loading": "Loading…",
+    "scopeUnavailable": "Could not load the file list.",
+    "choicesLabel": "Choices",
+    "choicesEmpty": "No choices available.",
+    "selectedCount": "{{count}} selected",
+    "confirmSelection": "Confirm selection"
+  },
   "runtimePlugins": {
     "save": "Save",
     "promptUnsupported": "This Pi execution location does not support system prompt fragments.",
@@ -3553,6 +3601,11 @@
       }
     },
     "providers": {
+      "mekaManaged": {
+        "statusUnknown": "Connection status unavailable",
+        "needSignIn": "Sign in to Cindy to connect automatically",
+        "needOrganization": "Use an organization account to connect automatically"
+      },
       "llamacpp": {
         "ownedElsewhere": "The model service is running in another Cindy instance. Download models or change context there, or stop its service first.",
         "primaryPick": "Primary pick · try this first",

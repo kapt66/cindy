@@ -34,6 +34,7 @@ import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
 import { normalizeGhostModelImages } from './ghostModelImages.js';
 import type { PluginUsageOutcome } from '../../shared/pluginUsage.js';
+import { bindMekaExecutorDispatch, isMekaExecutorDispatch } from './mekaSubmitApproval.js';
 
 /** Internal observation only; no parameters or result bodies leave the dispatcher. */
 export interface GhostCallUsageObserver {
@@ -104,6 +105,7 @@ interface PendingCall {
   ghostId: string;
   tool: string;
   ownerScopeSnapshot: unknown;
+  mekaPsbModelCall?: boolean;
   /** 宿主能力按用途绑定，允许同请求一次受控重试，禁止换参或无限消费。 */
   claimedBindings: Map<string, PendingBindingClaim>;
   resolve: (result: GhostToolCallResult) => void;
@@ -267,6 +269,7 @@ export class GhostPipeDispatcher {
     signal?: AbortSignal;
     /** Trusted Host session attribution, never accepted from plugin input. */
     sessionId?: string;
+    mekaPsbModelCall?: boolean;
     /** Host debug actions are explicitly excluded. Never exposed in plugin payloads. */
     recordUsage?: false;
     onProgress?: (progress: GhostToolProgress) => void;
@@ -344,6 +347,10 @@ export class GhostPipeDispatcher {
     if (this.deps.runtimeStateOf(storagePart) !== 'running') {
       return { ok: false, errorCode: 'GHOST_CRASHED', message: '插件就绪前已停止' };
     }
+    if (!bindMekaExecutorDispatch(callId, storagePart, request.sessionId, tool, args,
+      () => this.getPendingCallSignal(storagePart, callId) !== null, request.signal)) {
+      return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Meka 提交批次授权已失效或目标已改变' };
+    }
 
     // ── 派发 + 配对等待 ────────────────────────────────────────────────
     let toolArgs = args;
@@ -365,6 +372,7 @@ export class GhostPipeDispatcher {
         ghostId: storagePart,
         tool,
         ownerScopeSnapshot,
+        mekaPsbModelCall: request.mekaPsbModelCall,
         claimedBindings: new Map(),
         resolve,
         timer: undefined,
@@ -412,6 +420,10 @@ export class GhostPipeDispatcher {
         }
         if (accepted) {
           acceptDelivery();
+          return;
+        }
+        if (isMekaExecutorDispatch(callId)) {
+          settleOffline();
           return;
         }
         // 投递失败 = 逻辑页离线。先做**一次**受控重启,恢复后把同一份卷子重投一次
@@ -590,6 +602,12 @@ export class GhostPipeDispatcher {
     if (!entry?.cancellationBound || entry.ghostId !== ghostId || entry.lifetime.signal.aborted ||
       entry.sourceSignal?.aborted || !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)) return null;
     return entry.sessionId ?? null;
+  }
+
+  getMekaPsbModelCallSignal(ghostId: string, callId: string): AbortSignal | null {
+    const entry = this.pending.get(callId);
+    if (!entry?.mekaPsbModelCall || !entry.sessionId) return null;
+    return this.getPendingCallSignal(ghostId, callId);
   }
 
 

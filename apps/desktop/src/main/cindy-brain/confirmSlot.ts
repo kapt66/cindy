@@ -39,6 +39,7 @@ import {
   type InstalledGhost,
 } from '../../shared/ghost.js';
 import { sanitizeGhostNoticeText } from './notifySlot.js';
+import { takeMekaExecutorConfirmation } from './mekaSubmitApproval.js';
 
 /** 交给桥去弹的一单(身份三件套由主机按已装清单填,不信插件自报)。 */
 export interface GhostConfirmShowParams {
@@ -101,7 +102,15 @@ export class GhostConfirmSlot {
 
   constructor(private readonly deps: ConfirmSlotDeps) {}
 
-  async handleRequest(ghostId: string, payload: unknown): Promise<GhostPipeConfirmResult> {
+  handleRequest(ghostId: string, payload: unknown): Promise<GhostPipeConfirmResult> {
+    return this.handleConfirm(ghostId, payload, GHOST_CONFIRM_BODY_MAX_CHARS, false);
+  }
+
+  handleMekaBatchRequest(ghostId: string, body: string): Promise<GhostPipeConfirmResult> {
+    return this.handleConfirm(ghostId, { body, danger: true }, 16_000, true);
+  }
+
+  private async handleConfirm(ghostId: string, payload: unknown, maxChars: number, mekaBatch: boolean): Promise<GhostPipeConfirmResult> {
     const ghost = this.deps.getGhost(ghostId);
     if (!ghost?.enabled || ghost.manifest.confirm !== true) {
       return fail('PERMISSION_DENIED', '插件未申请确认弹窗权限(confirm),或当前未启用');
@@ -122,8 +131,8 @@ export class GhostConfirmSlot {
     if (!body) {
       return fail('INVALID_REQUEST', 'body 不能为空——没写要问什么,弹出来用户也不知道在同意啥');
     }
-    if (body.length > GHOST_CONFIRM_BODY_MAX_CHARS) {
-      return fail('INVALID_REQUEST', `body 过长(上限 ${GHOST_CONFIRM_BODY_MAX_CHARS} 字符)`);
+    if (body.length > maxChars) {
+      return fail('INVALID_REQUEST', `body 过长(上限 ${maxChars} 字符)`);
     }
     if (request.danger !== undefined && typeof request.danger !== 'boolean') {
       return fail('INVALID_REQUEST', 'danger 必须是布尔值');
@@ -144,6 +153,10 @@ export class GhostConfirmSlot {
     }
 
     // 骚扰钳制:限速按尝试记账(spam 顺延窗口),再看全局在场标记。
+    if (!mekaBatch && request.mobilePageId === undefined) {
+      const adopted = takeMekaExecutorConfirmation(ghostId, request.callId);
+      if (adopted !== undefined) return { ok: true, confirmed: adopted };
+    }
     const now = this.deps.now?.() ?? Date.now();
     const last = this.lastAttemptAt.get(ghostId);
     this.lastAttemptAt.set(ghostId, now);
