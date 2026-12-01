@@ -10,6 +10,7 @@
  */
 
 import { mekaDefaultRoleId, type MekaRoleMcpEntry } from '../../shared/meka-projects.js';
+import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import type { MakerSessionCreateOpts } from '../maker-ipc/sessionRequest.js';
 import {
   resolveMekaPlatformRuntimeSkills,
@@ -25,7 +26,14 @@ import {
 import { prepareMekaRuntimeMcp } from '../mcp-integrations/meka-runtime-mcp.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { emptyMekaRuntimeResult } from './mekaApplyPlan.js';
-import { mekaProjectReferencesPrompt, mekaSubmitIntentPrompt, roleContextPrompt } from './mekaPrompts.js';
+import {
+  MEKA_SESSION_PROMPT_MARKER,
+  mekaProjectReferencesPrompt,
+  mekaSessionPrompt,
+  mekaSubmitIntentPrompt,
+  roleContextPrompt,
+} from './mekaPrompts.js';
+import { getMekaSessionPromptSource } from './mekaSessionPromptSource.js';
 import {
   createMekaPromptSegment,
   type AppliedMekaRuntimeConfig,
@@ -37,6 +45,8 @@ import {
   type MekaPromptSegment,
   type MekaPromptSegmentId,
   type MekaSessionBindingPatch,
+  type MekaSessionWorkspaceType,
+  type PersistedMekaSessionBinding,
 } from './mekaInjectionTypes.js';
 
 /**
@@ -232,8 +242,86 @@ async function resolveFrozenInjection(input: {
 }
 
 /**
+ * 「首次启动」判据：只在**这一次启动**是全新原生会话、且不是派生 worker / fork 时为真。
+ *
+ * 语义按产品口径取**简单版**：不做持久标记。判据是「没有 resume + 行里没有原生会话 id」，
+ * 因此 `/clear`、切引擎、远程工作区会话重建之后再次启动会被重新判为首次、再取一次
+ * （这是有意接受的语义：用户口径是「启动会话时传一次」）。
+ *
+ * 排除项：
+ * - Orca worker（opts 上最可靠，首次 bootstrap 时行里 `orca_role` 还没写）；
+ * - fork / side-chat 派生的子会话（`parentSessionId`，opts 不一定带，所以同时看持久行）。
+ */
+function isFirstTopLevelLaunch(
+  opts: MakerSessionCreateOpts,
+  persisted: PersistedMekaSessionBinding | null,
+): boolean {
+  // Orca 的运行时权威是 `vendorOptions.orcaRole`（调用方可能晚于 create opts 写 opts.orcaRole），
+  // 两处都看；行上的 `orca_role` 覆盖冷恢复 / 唤醒路径。
+  const orcaRole = opts.orcaRole ?? opts.vendorOptions?.orcaRole;
+  if (orcaRole === 'worker') return false;
+  if (persisted?.orcaRole === 'worker') return false;
+  if (opts.resumeSessionId) return false;
+  if (opts.parentSessionId || persisted?.parentSessionId) return false;
+  const sdkSessionId = persisted?.sdkSessionId;
+  if (
+    typeof sdkSessionId === 'string' &&
+    sdkSessionId.length > 0 &&
+    sdkSessionId !== '<pending>' &&
+    sdkSessionId !== '<failed>'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 取会话提示词时的工作区类型参数（三态）：
+ * - `psb:` 会话 ⇒ `remote`；
+ * - 本地会话（无 `remoteHostId`）⇒ `local`；
+ * - 其它远端 transport（`mcpr:` / SSH）⇒ `undefined`，即**不传该参数**（PSB 按「不区分」处理）。
+ *   当前本段只适用于本地 Meka 与 `psb:` 会话，这一支是将来接入其它远端时的安全默认。
+ */
+function resolveSessionPromptWorkspaceType(
+  opts: MakerSessionCreateOpts,
+): MekaSessionWorkspaceType | undefined {
+  if (parsePsbRemoteHostId(opts.remoteHostId)) return 'remote';
+  if (opts.remoteHostId) return undefined;
+  return 'local';
+}
+
+/**
+ * 取本次启动要追加的 PSB 会话提示词文本；任何一环不成立都返回 `null`（零写入）。
+ *
+ * 数据源优先级：调用方 deps（测试 / 特殊入口）→ 进程级注册的生产实现。两者都没有时
+ * 不请求任何网络，也不写 prompt。
+ */
+async function resolveSessionPromptText(input: {
+  opts: MakerSessionCreateOpts;
+  deps: ApplyMekaRuntimeConfigDeps;
+  persisted: PersistedMekaSessionBinding | null;
+  builder: MekaPlanBuilder;
+}): Promise<string | null> {
+  const { opts, deps, persisted, builder } = input;
+  if (!isFirstTopLevelLaunch(opts, persisted)) return null;
+  // 同一份 opts 被二次 bootstrap 时不重复追加（PSB 段没有 frozen 标志可用）。
+  if (builder.hasMarker(MEKA_SESSION_PROMPT_MARKER)) return null;
+  const read = deps.readSessionPrompts ?? getMekaSessionPromptSource();
+  if (!read) return null;
+  try {
+    const entries = await read({ workspaceType: resolveSessionPromptWorkspaceType(opts) });
+    if (!entries || entries.length === 0) return null;
+    return mekaSessionPrompt(entries);
+  } catch {
+    // fail-soft：PSB 不可达 / 畸形返回都不能影响会话启动。
+    return null;
+  }
+}
+
+/**
  * 常规会话创建分支：hydrate 持久绑定 → 解析项目/角色运行期 → 平台技能 → MCP → 技能快照
- * → 四个平台注入段（55 提交意图 / 60 角色上下文 / 65 项目参考 / 70 角色 prompt）。
+ * → 四个平台注入段（55 提交意图 / 60 角色上下文 / 65 项目参考 / 70 角色 prompt）
+ * → 首次启动时追加 PSB 会话提示词段（75）。
  *
  * 返回 null = 现状的「非 Meka 会话」提前返回且无需回填（I6：调用方零写入）。
  */
@@ -250,28 +338,57 @@ async function resolveBootstrapInjection(input: {
   let projectId = opts.mekaProjectId ?? null;
   let roleId = opts.mekaRoleId ?? null;
   let hydratedPersistedSession = false;
+  let persisted: PersistedMekaSessionBinding | null = null;
   // 2026-11-20：新 Meka 会话的 workspace_kind 已归一成 project / dialogue，身份由
   // `(mekaProjectId, mekaRoleId)` 绑定承担。桌面/IM/hook 冷启动的 create opts 不一定带
   // 绑定（新会话由创建缝写入 DB），所以有会话 id 时读回持久行；只有行本身是 Meka
   // （绑定成对或旧 kind='meka'）才回填，普通会话保持零写入（I6）。
   if (sessionId.length > 0 && deps.readPersistedSession) {
-    const persisted = await deps.readPersistedSession(sessionId);
-    if (
-      persisted &&
-      (persisted.workspaceKind === 'meka' ||
-        (persisted.mekaProjectId && persisted.mekaRoleId))
-    ) {
-      hydratedPersistedSession = true;
-      workspaceKind = persisted.workspaceKind;
-      projectId = persisted.mekaProjectId;
-      roleId = persisted.mekaRoleId;
-      builder.sessionBindingPatch = {
-        workspaceKind: persisted.workspaceKind,
-        mekaProjectId: persisted.mekaProjectId,
-        mekaRoleId: persisted.mekaRoleId,
-        mekaRole: persisted.mekaRole,
-      };
-    }
+    persisted = await deps.readPersistedSession(sessionId);
+  }
+  // PSB 远程工作区是 **transport 级**判定：opts 漏带 remoteHostId 时用行上的兜底；无论
+  // 行/opts 是否意外带成对绑定或旧 kind，都只走「仅追加会话提示词段」的窄分支（与
+  // `isMekaAssistantSession` 对 psb 的排除口径一致）。
+  const psbSessionId =
+    parsePsbRemoteHostId(opts.remoteHostId) ?? parsePsbRemoteHostId(persisted?.remoteHostId);
+  if (
+    persisted &&
+    !psbSessionId &&
+    (persisted.workspaceKind === 'meka' ||
+      (persisted.mekaProjectId && persisted.mekaRoleId))
+  ) {
+    hydratedPersistedSession = true;
+    workspaceKind = persisted.workspaceKind;
+    projectId = persisted.mekaProjectId;
+    roleId = persisted.mekaRoleId;
+    builder.sessionBindingPatch = {
+      workspaceKind: persisted.workspaceKind,
+      mekaProjectId: persisted.mekaProjectId,
+      mekaRoleId: persisted.mekaRoleId,
+      mekaRole: persisted.mekaRole,
+    };
+  }
+  if (psbSessionId) {
+    // PSB 远程工作区会话：概念上是 Meka 助理会话，但本地**不做**身份绑定 / 技能 / MCP 的
+    // 任何额外处理，只在该会话首次启动时追加 PSB 会话提示词段。其余写入面保持为零
+    // （不写 vendorOptions、不写 sessionBindingPatch、不挂快照）——即使行里意外带绑定。
+    // 与 Meka 分支同一口径校验调用方 prompt 类型：畸形输入显式拒绝，而不是被静默当成空串。
+    assertMekaUserPromptType(opts.userPrompt);
+    const sessionPromptText = await resolveSessionPromptText({ opts, deps, persisted, builder });
+    if (!sessionPromptText) return null;
+    builder.sessionBindingPatch = null;
+    builder.pushSegment('meka.session-prompt', sessionPromptText);
+    return buildPlan({
+      frozen: false,
+      builder,
+      materialized: false,
+      skillSnapshot: null,
+      nativeSkill: null,
+      mcp: { providerIds: [], inlineConfigs: [] },
+      platformSkillsCount: 0,
+      rewriteVendorOptions: false,
+      result: emptyMekaRuntimeResult(),
+    });
   }
   const hasMekaBinding = Boolean(projectId && roleId);
   if (!hasMekaBinding && workspaceKind !== 'meka') {
@@ -368,6 +485,10 @@ async function resolveBootstrapInjection(input: {
   // 提交意图段（段 id `meka.submit-intent`，order 55 ⇒ 最终排在角色段之前）。文本与项目/角色
   // 无关，是固定常量；与 60 / 65 / 70 同进同出（frozen 短路不注入，见 §3.3 的边界说明）。
   builder.pushSegment('meka.submit-intent', mekaSubmitIntentPrompt());
+  // PSB 会话提示词（段 id `meka.session-prompt`，order 75）：只在该 Meka 会话**首次启动**时
+  // 追加一次；数据源缺省 / 失败 / 数据为空 ⇒ 整段不渲染，不影响其余段与 `result`。
+  const sessionPromptText = await resolveSessionPromptText({ opts, deps, persisted, builder });
+  if (sessionPromptText) builder.pushSegment('meka.session-prompt', sessionPromptText);
 
   builder.patches.push({
     source: 'meka',

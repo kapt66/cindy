@@ -1452,7 +1452,7 @@ Meka 渠道请求头 `x-cindy-version` 是当前客户端真实版本（抓包�
   `resolveFrozenInjection`（约 `:195-232`，resume 短路；分派在约 `:421-428`）、
   `mergePlatformSkills`（`:170-177`）与 `mergePlatformMcp`（`:179-184`，调用点约 `:333-334`）、
   技能快照物化（约 `:351`）+ `nativeSkillMount`（`:156-162`）+ `meka-injection/mekaApplyPlan.ts` 的
-  `writeNativeSkill`（`:92-96`，写 `nativeSkillPluginPath` / `nativeSkillRevision`）、四段注入
+  `writeNativeSkill`（`:92-96`，写 `nativeSkillPluginPath` / `nativeSkillRevision`）、五段注入
   （角色 prompt 约 `:353-356`、order 65 约 `:357-362`、`roleContextPrompt` 约 `:363`、
   order 55 提交意图段 `:370`）+
   `meka-injection/mekaPrompts.ts` 的 `roleContextPrompt`（`:23-32`，`[MEKA_ROLE_CONTEXT]` 区块）+
@@ -1464,7 +1464,7 @@ Meka 渠道请求头 `x-cindy-version` 是当前客户端真实版本（抓包�
   > `mekaCombatPrompts.ts:309-318` / `:152-161` 与「`mekaWorkflow` 进 `vendorOptions` patch」都已随
   > **workflow 机制**与**内置提示词正文**的删除而消失；`mekaCombatPrompts.ts` 已**改名为
   > `mekaPrompts.ts`**（现为 `roleContextPrompt` / `mekaSubmitIntentPrompt` /
-  > `mekaProjectReferencesPrompt` 三个纯函数，全文件 106 行）。段集合现为 **4 段**（55
+  > `mekaProjectReferencesPrompt` 三个纯函数，全文件 106 行）。段集合现为 **5 段**（55
   > `meka.submit-intent` / 60 `meka.role-context` / 65 `meka.project-references` / 70
   > `meka.role-prompt`，见 `mekaInjectionTypes.ts` 的 `MEKA_PROMPT_SEGMENT_ORDER`，`:71-76`），
   > `MekaRuntimeConfig` 上**没有** `workflow` 字段。**2026-11-19 新增 order 55**（提交意图 ⇒
@@ -2481,11 +2481,14 @@ hook-control 相关丢失）—— 证明门禁不是空转。
 > 实现是 3 个形态 + 1 组共享解析入口」这句随之为**2 个形态 + 1 组共享解析入口**（形态 A 的
 > `resolveMekaInjection` + `applyMekaInjection` 两个子步骤）。
 
-`MEKA_PROMPT_SEGMENT_ORDER` 是**契约不是实现细节**——新增段落只能插空档（如 15/25/45/55/75），
-**不得重排既有段落**；段集合**现为 3 段**：`meka.role-context: 60` / `meka.project-references: 65`
-（只在 bootstrap 注入、空集合不渲染，**WL-11.17**）/ `meka.role-prompt: 70`；
+`MEKA_PROMPT_SEGMENT_ORDER` 是**契约不是实现细节**——新增段落只能插空档（如 15/25/45/50/80），
+**不得重排既有段落**；段集合**现为 5 段**：`meka.submit-intent: 55`（2026-11-19，bootstrap-only）
+/ `meka.role-context: 60` / `meka.project-references: 65`
+（只在 bootstrap 注入、空集合不渲染，**WL-11.17**）/ `meka.role-prompt: 70` /
+`meka.session-prompt: 75`（2026-12-01，PSB 会话提示词：只在**首次启动**注入一次、
+数据源缺失或失败整段不渲染，见 [`meka-injection-layer.md`](meka-injection-layer.md) §3.4）；
 **批注（2026-09-29）**：原文的「2026-09-23 起段集合多了一段」是在当时 **10 段**的集合里插入 65，
-本次交付把另外 7 个战斗段与 order 行一并删除 ⇒ 引用段数/段序时必须按**当前的 3 段**写，
+本次交付把另外 7 个战斗段与 order 行一并删除 ⇒ 引用段数/段序时必须按**当前段集合**写，
 改段集合或 order 必须同一次交付里更新本条与
 [`meka-injection-layer.md`](meka-injection-layer.md) §3 的段序表；`MEKA_AGENT_CAPABILITIES`
 必须**覆盖全量 `AgentKind`**，且声明必须与
@@ -2520,7 +2523,7 @@ workflow 成员一并删除 —— 后者见 `mekaInjectionTypes.ts:130-133` 的
   > `maker-host/index.ts:2303` / `:2308` / `register.ts:583-584` 均已过期，上列是复核后的当前值。
 
 **自动化门禁**
-- `pnpm --filter desktop exec vitest run src/main/meka-injection src/main/maker-ipc/__tests__/mekaRuntimeInjectionBaseline.test.ts src/main/maker-ipc/__tests__/mekaRuntimeInjection.test.ts`
+- `pnpm --filter desktop exec vitest run src/main/meka-injection src/main/meka-psb/__tests__/mekaPsbSessionPrompts.test.ts src/main/maker-ipc/__tests__/mekaRuntimeInjectionBaseline.test.ts src/main/maker-ipc/__tests__/mekaRuntimeInjection.test.ts`
   —— 矩阵穷尽性、Pi 两列 `true` 与三层冻结（`agentMatrix.test.ts` 4 用例）、注册漏传/矛盾硬失败与 maker-host 接线形状（`mcpRegistration.test.ts` 12 用例）、注入文本逐字节基线（`mekaRuntimeInjectionBaseline.test.ts` **共 28 条**（W25 批次终核；本轮之前的记录写 27 条）：原有 10 条快照用例钉住 `opts.userPrompt` 全文、`vendorOptions` 全量键值及键顺序、`nativeSkillPluginPath`/`nativeSkillRevision`；另加 4 组重构后追加用例各 1–3 条 —— 第 11 组（2 例）钉住非字符串 `userPrompt` 在 Meka 路径显式报错（D2.1），第 12 组钉住非 Meka 路径零影响（I6），第 13 组钉住 resume 短路下 `Object.keys(opts)` 新增键顺序（D2.2，不可观测、仅锁现状），第 14 组补 frozen + target 补丁的 `vendorOptions` 键序，第 15 组（3 例）钉住解析／物化抛错时 opts 零写入（D2.3）；**第 16 组 10 条**（8 个逐个 `it` + 1 组 `it.each`（2 条））钉住 order 65 段，见注入层文档 §6）
   > **⚠️ 2026-09-29（Meka 最小随包交付）**：这套命令**当前会红**，原因是**测试侧尚未清理**（属他人
   > 工作项，本清单未代改任何测试）：`mekaRuntimeInjection.test.ts` / `mekaRuntimeInjectionBaseline.test.ts`
@@ -3999,6 +4002,22 @@ issue 诊断会连带失效 —— 那是本条的边界。
   单测（来源过滤只在 resolver 单测里以合成记录覆盖）；⑤ 真实 dev 实例上的开发安装 JWT
   注入实机步骤（上面「实机验证」第 8/9 条）与第 8/9 条的反向边界都尚未实跑，只有单测证据；
   ⑥ 全量 `pnpm test:unit`（由维护者统一跑）。
+
+### WL-27.1 Meka 提交的 PSB 宿主只读入口（2026-12-01 登记）
+
+**保护的不变量**：只开放能力自报与单工单详情（含历史评审人）。必须是批准的物理实例、
+当前拥有者且有在途模型调用或经用户点击验证的卡片；未知派发结果绝不直连补发。其余 PSB
+能力和所有写入保留原插件授权。模型领钥不是插件能力；旧网络槽也不能请求它。
+
+**代码锚点**：`apps/desktop/src/main/meka-psb/mekaPsbPluginAccess.ts` 与
+[独立宿主接入契约](meka-psb-host-access.md)。
+
+**自动化门禁**：Desktop `mekaPsbPluginAccess.test.ts` 与 `networkSlot.test.ts` 的领钥阻断；
+插件仓 `meka-submit.host.test.ts`
+的宿主能力协商及 reviewer history 用例，均不出网。
+
+**实机验证**：未执行；后续在联调部署用同组织 Meka 安装分别查能力和已登记工单，
+并验证旧宿主兼容、拒绝不补发；不以模型供给或远程工作区验证代替本项。
 
 ### WL-28 Meka 随包默认插件清单（2026-11-20 登记）
 

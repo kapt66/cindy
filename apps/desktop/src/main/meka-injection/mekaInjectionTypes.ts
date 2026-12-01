@@ -17,7 +17,50 @@ export interface PersistedMekaSessionBinding {
   mekaProjectId: string | null;
   mekaRoleId: string | null;
   mekaRole: Exclude<MakerSessionCreateOpts['mekaRole'], undefined>;
+  /**
+   * 「首次启动」判据用的行快照（可选：只有生产数据源会带，测试 / 只读调用方可以不给）。
+   * 这些字段**不参与**身份判定，只用于决定是否在本次启动注入 PSB 会话提示词。
+   */
+  sdkSessionId?: string | null;
+  orcaRole?: 'lead' | 'worker' | null;
+  parentSessionId?: string | null;
+  /**
+   * 行上的远端 transport 身份（`psb:` / `mcpr:` / SSH）。只用于在调用方 create opts
+   * 漏带 `remoteHostId` 时兜底判定 PSB 会话；不是身份绑定，也不回填到 opts。
+   */
+  remoteHostId?: string | null;
 }
+
+/** PSB 会话提示词的一条（正文由 PSB 配置页维护，客户端只投递）。 */
+export interface MekaSessionPromptEntry {
+  readonly id: number;
+  readonly title: string;
+  readonly content: string;
+}
+
+/**
+ * 取会话提示词时的工作区类型：
+ * - `local` / `remote`：明确是本地 Meka 会话 / PSB 远程工作区会话；
+ * - `undefined`：无法判定（例如将来的其它远端 transport）⇒ **不传该参数**，由 PSB 按「不区分」处理。
+ */
+export type MekaSessionWorkspaceType = 'local' | 'remote';
+
+export interface MekaSessionPromptInput {
+  readonly workspaceType?: MekaSessionWorkspaceType;
+}
+
+/**
+ * 数据源：读当前会话适用的 PSB 会话提示词。
+ *
+ * 返回 `null` / 空数组 = 本会话没有会话语义提示词（零写入）；任何异常由实现自行吞掉
+ * （本层只按「拿不到 = 不注入」处理，**绝不**因为 PSB 不可达而阻断会话启动）。
+ *
+ * 实现约束：本层不做超时兜底，因此数据源**必须自带总等待上限**（生产实现 2s，含取令牌），
+ * 且不得抛出；违反约束会直接拖住/打断会话创建。
+ */
+export type MekaSessionPromptReader = (
+  input: MekaSessionPromptInput,
+) => Promise<readonly MekaSessionPromptEntry[] | null>;
 
 export interface ApplyMekaRuntimeConfigDeps {
   resolveRuntimeConfig?: (projectId: string, roleId: string) => Promise<MekaRuntimeConfig>;
@@ -31,6 +74,12 @@ export interface ApplyMekaRuntimeConfigDeps {
     skills: readonly MekaRuntimeConfig['skills'][number][],
   ) => Promise<MekaSkillSnapshot | null>;
   readPersistedSession?: (sessionId: string) => Promise<PersistedMekaSessionBinding | null>;
+  /**
+   * 可选：本次启动要追加的 PSB 会话提示词（首次启动才调用）。
+   *
+   * 缺省时用进程级注册的 `getMekaSessionPromptSource()`；两者都没有 ⇒ 零影响。
+   */
+  readSessionPrompts?: MekaSessionPromptReader;
 }
 
 export interface AppliedMekaRuntimeConfig {
@@ -58,7 +107,8 @@ export type MekaPromptSegmentId =
   | 'meka.submit-intent'
   | 'meka.role-context'
   | 'meka.project-references'
-  | 'meka.role-prompt';
+  | 'meka.role-prompt'
+  | 'meka.session-prompt';
 
 /**
  * order 表：升序 = 自上而下（最终 prompt 里的先后）。
@@ -73,6 +123,9 @@ export const MEKA_PROMPT_SEGMENT_ORDER: Readonly<Record<MekaPromptSegmentId, num
   'meka.role-context': 60,
   'meka.project-references': 65,
   'meka.role-prompt': 70,
+  // 2026-12-01 新增：PSB 会话提示词（`meka.session-prompt`）。排在角色段之后（追加语义），
+  // 占 70 之后第一个空档 75，**未重排**任何既有段。只在该会话**首次启动**时注入一次。
+  'meka.session-prompt': 75,
 };
 
 /** 一个注入段落：`order` 决定最终位置，`text` 由 `mekaPrompts.ts` / 角色 prompt 提供。 */

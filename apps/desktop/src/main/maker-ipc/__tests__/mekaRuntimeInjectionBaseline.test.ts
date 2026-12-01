@@ -5,6 +5,7 @@ import type { MekaRuntimeConfig } from '../../meka-projects/runtimeConfig.js';
 import { applyMekaRuntimeConfig as applyMekaRuntimeConfigImpl } from '../../meka-injection/index.js';
 import {
   MEKA_PROJECT_REFERENCES_MARKER,
+  MEKA_SESSION_PROMPT_MARKER,
   MEKA_SUBMIT_INTENT_MARKER,
   mekaProjectReferencesPrompt,
   mekaSubmitIntentPrompt,
@@ -302,6 +303,7 @@ describe('meka runtime injection baseline', () => {
     expect(opts.userPrompt).toBe(USER_PROMPT);
     // I6 的边界证据：Meka-only 的提交意图段也不得出现在非 Meka 会话里。
     expect(opts.userPrompt).not.toContain(MEKA_SUBMIT_INTENT_MARKER);
+    expect(opts.userPrompt).not.toContain(MEKA_SESSION_PROMPT_MARKER);
     expect(opts.vendorOptions).toBeUndefined();
     expect(opts.nativeSkillPluginPath).toBeUndefined();
     expect(opts.nativeSkillRevision).toBeUndefined();
@@ -742,12 +744,14 @@ describe('meka project references segment (order 65)', () => {
 
   it('pins the order table and keeps the frozen 60/65/70 slots in place', () => {
     // 战斗段的 7 档（10/20/30/35/40/50/80）已随 workflow 机制删除。存活档的**数值原地冻结**：
-    // 删除相邻档不得触发重排，新增段只能插空档 ⇒ 2026-11-19 的提交意图段插在空档 55。
+    // 删除相邻档不得触发重排，新增段只能插空档 ⇒ 2026-11-19 的提交意图段插在空档 55，
+    // 2026-12-01 的 PSB 会话提示词段插在 70 之后的第一个空档 75（追加语义）。
     expect(MEKA_PROMPT_SEGMENT_ORDER).toEqual({
       'meka.submit-intent': 55,
       'meka.role-context': 60,
       'meka.project-references': 65,
       'meka.role-prompt': 70,
+      'meka.session-prompt': 75,
     });
     const orders = Object.values(MEKA_PROMPT_SEGMENT_ORDER);
     expect(orders).toEqual([...orders].sort((left, right) => left - right));
@@ -757,6 +761,8 @@ describe('meka project references segment (order 65)', () => {
     expect(orders.indexOf(65)).toBe(orders.indexOf(70) - 1);
     // 新增段在角色段之前，且没有挤进 60 与 70 之间。
     expect(orders.indexOf(55)).toBe(orders.indexOf(60) - 1);
+    // 会话提示词段是**追加**段：紧跟角色 prompt，仍在调用方原始 prompt 之前。
+    expect(orders.indexOf(75)).toBe(orders.indexOf(70) + 1);
   });
 
   it('never injects the reference segment on the frozen/resume short-circuit', async () => {

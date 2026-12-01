@@ -8987,3 +8987,50 @@ src/renderer/features/remote-workspace/admin/__tests__/RemoteWorkspaceAdminPanel
 - **2026-11-30 实机反馈修正**：首版按「切换到已有会话」触发，用户实测后明确要求改为
   「准备新建会话」时触发；同时修正点「去更新」并在插件页更新后返回原会话仍弹窗的问题
   （已装插件变化与选择「去更新」时立即作废 Renderer 缓存与在途结果）。
+
+### 11.51 2026-12-01 Meka 会话提示词注入（order 75，PSB「会话管理」读取口）
+
+- **背景**：PSB 侧新增「提示词注入」配置（0.1.149 前页面名为「CindyMeka · 会话管理」；
+  0.1.148 起收敛为**部署级单条 + 适用工作区类型**、项目维度退休），并提供只读接口
+  `GET /api/meka/session-prompts`（Cindy Bearer 白名单只放行 GET；写口只给网页管理员）。
+  产品要求：**启动 Meka 助理会话时取一次、有内容就追加到 system prompt，取不到就忽略**。
+- **本仓改动（Cindy 端）**：
+  - 注入层新增第 5 段 `meka.session-prompt`（`MEKA_PROMPT_SEGMENT_ORDER` 的 order **75**，
+    角色段之后；未重排任何既有段）。文本唯一来源 `meka-injection/mekaPrompts.ts` 的
+    `mekaSessionPrompt`（marker `[MEKA_SESSION_PROMPT]`、段首安全边界声明、整段 20,000
+    UTF-16 上限、多条按返回顺序全部保留）。
+  - 判据 `mekaResolvePlan.ts` 的 `isFirstTopLevelLaunch`：没有 `resumeSessionId`、持久行
+    `sdkSessionId` 为空（含 `'<pending>'` / `'<failed>'` 占位）、非 worker（opts / vendorOptions
+    / 行三处）、非 `parentSessionId` 派生的 fork / side-chat。**不做持久标记**（产品口径
+    「启动会话时传一次」；`/clear`、切引擎、PSB 会话透明重建后再次启动会重新判为首次）。
+    同一份 opts 二次 bootstrap 用 marker 去重（psb 分支是真正走到该保护的路径）。
+  - 适用范围：带 Meka 成对绑定的会话（Meka 分支，四段之后追加）+ PSB 远程工作区会话
+    （`opts.remoteHostId` 为 `psb:` 的 **transport 级窄分支**：即使意外带绑定也只追加本段，
+    **不写**绑定 / vendorOptions / 技能快照 / MCP；`didApply` 仍为 false）。其它会话零请求零写入。
+  - 数据源：`meka-psb/mekaPsbSessionPrompts.ts`（只带 `workspaceType` 三态参数 `local` /
+    `remote` / 不传 = 不区分、Connection JWT、**2s 是含取令牌的总等待上限**、512 KiB、
+    条目 ≤200、只读 `id/title/content`、忽略 0.1.147 起可空的 `workspace` / `workspaceType`
+    与时间戳；401 只失效精确 audience 缓存、不重放；响应结构错误整包丢弃、空白正文单条跳过，
+    拒绝控制字符 / C1 / 双向控制符 / 行分隔符 / 换行标题 / 反射 Bearer token）+
+    `maker-host/meka-session-prompts.desktop.ts` 启动期注册进
+    `meka-injection/mekaSessionPromptSource.ts`。未注册（mock / 被动实例 / 测试）⇒ 零影响。
+  - fail-soft：400（现网 0.1.146 仍要求 `workspace`/`workspaceType` 必填）/ 401 / 403 / 404 /
+    5xx / 超时 / 畸形 / 空 → 整段不渲染，会话照常启动；日志只记阶段 / 状态码 / 条数 / 字符数 /
+    工作区类型，不记正文与标题。
+- **契约与跨仓**：PSB 侧目标形状是「只带可选 `workspaceType`、不传项目、默认拉取」；客户端已
+  按此实现并忽略范围字段（无参请求同样兼容「不区分」）。跨仓条目登记为
+  `docs/collaboration/psb-remote-workspace-contract.md` 的 **CINDY-RW-18**；接口工程口径见
+  `docs/dev-rules/meka-psb-host-access.md`。system prompt 改动登记（含「机制确认 ≠ 内容确认」的
+  治理前提）见 `docs/dev-rules/maker-core-and-agent-behavior.md` §4.5；注入层契约见
+  `docs/dev-rules/meka-injection-layer.md` §3.4；产品口径见
+  `docs/product-rules/psb-remote-workspace-sessions.md` §2.4。
+- **兼容边界**：不改身份层（`psb:` 仍不是 Meka 绑定会话、`isMekaAssistantSession` 仍返回 false）、
+  不改 DB schema、不加 vendorOptions 键、不挂技能 / MCP、不新增 audience / 端点开关；旧 PSB
+  （0.1.146）请求 400 ⇒ 功能自然不生效，不报错、不影响会话。
+- **已知边界**：同一 bootstrap 内 resume→fresh 回退（供应商组换机重试等）不会重新判首启 ⇒
+  新原生会话没有本段；Review 会话的 `userPrompt` 被 harness 丢弃，本段不达模型。
+- **验证**：定向实跑 `meka-psb/__tests__/mekaPsbSessionPrompts.test.ts`（13 例）+
+  `mekaRuntimeInjection.test.ts`（含本段 13 例，共 38 例）+ `mekaRuntimeInjectionBaseline.test.ts`
+  （19 例）= **3 文件 / 70 例通过**；主进程 `tsc --noEmit -p tsconfig.main.json` exit 0；
+  `pnpm check:dev-docs` 通过。**未验证**：PSB 侧可选参数查询上线后的真实 200、真实 Cindy JWT、
+  真实 Electron 会话里模型对这段配置的行为影响、跨电脑（`agentDeviceId`）会话。

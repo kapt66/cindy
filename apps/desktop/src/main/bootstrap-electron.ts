@@ -770,6 +770,7 @@ import { registerLocalThemesIpc } from './local-themes/register';
 import { registerMekaSettingsIpc } from './meka-settings/ipc';
 // PSB 远程工作区（`psb:` transport）的 IPC 面；服务是懒单例，注册期不取 token、不发请求。
 import { registerPsbRemoteIpc } from './remote-workspace/ipc';
+import { startMekaSessionPromptSource } from './maker-host/meka-session-prompts.desktop.js';
 import { disposePsbRemoteService } from './remote-workspace/index';
 import { registerCindyFileIpc } from './cindy-files/register';
 import {
@@ -7197,6 +7198,12 @@ const registerIpcHandlers = () => {
     // 否则首个进程会用内置兜底目录派生模型清单。ensureActiveCatalogLoaded 幂等且永不抛
     // (失败回落 bundled),拉取走 splash 期、被进度条盖住。
     await ensureActiveCatalogLoaded();
+    // PSB 会话提示词数据源：只在 Meka 助理 / 远程工作区会话首次启动时被调用一次，
+    // 未注册（mock / 被动实例）时注入层零请求、零写入。独立于模型供应生命周期——
+    // supply 启动失败不应连带关掉本数据源（两者没有代码依赖）。
+    if (!authManager.isPassiveSharedUserDataInstance() && process.env.XDT_UI_MOCK !== '1') {
+      startMekaSessionPromptSource();
+    }
     // Anthropic-compat 本地代理在 splash 期恒启动 —— 退役兼容模式开关后 proxy 恒在链路里
     // (per-model / per-session 供应商路由都活在 proxy 的 routingTransform 里, 绕过即失效)。
     // 启动失败会 fail-open 回落真上游 + 打 ERROR 日志, 不阻塞 app。

@@ -39,6 +39,10 @@ export async function readPersistedMekaSessionBinding(
       mekaProjectId: sessions.mekaProjectId,
       mekaRoleId: sessions.mekaRoleId,
       mekaRole: sessions.mekaRole,
+      sdkSessionId: sessions.sdkSessionId,
+      orcaRole: sessions.orcaRole,
+      parentSessionId: sessions.parentSessionId,
+      remoteHostId: sessions.remoteHostId,
     })
     .from(sessions)
     .where(eq(sessions.id, sessionId))
@@ -70,17 +74,30 @@ export async function ensurePersistedMekaSessionBinding(
       mekaProjectId: sessions.mekaProjectId,
       mekaRoleId: sessions.mekaRoleId,
       mekaRole: sessions.mekaRole,
+      sdkSessionId: sessions.sdkSessionId,
+      orcaRole: sessions.orcaRole,
+      parentSessionId: sessions.parentSessionId,
     })
     .from(sessions)
     .where(eq(sessions.id, sessionId))
     .limit(1);
   if (!row) return null;
+  // 「首次启动」判据 + transport 身份随绑定一起带出（见 `mekaResolvePlan.ts` 的
+  // `isFirstTopLevelLaunch`）：这些字段**不参与**身份判定，只回答「这次启动是不是该会话的
+  // 第一次原生会话启动」以及「调用方漏带 remoteHostId 时它是不是 PSB 会话」。
+  const launchState = {
+    sdkSessionId: row.sdkSessionId,
+    orcaRole: row.orcaRole,
+    parentSessionId: row.parentSessionId,
+    remoteHostId: row.remoteHostId,
+  };
   if (row.mekaProjectId && row.mekaRoleId) {
     return {
       workspaceKind: row.workspaceKind,
       mekaProjectId: row.mekaProjectId,
       mekaRoleId: row.mekaRoleId,
       mekaRole: row.mekaRole,
+      ...launchState,
     };
   }
   // 半绑定/远端会话不在这里补：半绑定交给写入侧或迁移显式修，远端路径属于另一台电脑。
@@ -90,6 +107,7 @@ export async function ensurePersistedMekaSessionBinding(
       mekaProjectId: row.mekaProjectId,
       mekaRoleId: row.mekaRoleId,
       mekaRole: row.mekaRole,
+      ...launchState,
     };
   }
   const resolution = await resolveSessionWorkspaceBinding({
@@ -104,6 +122,7 @@ export async function ensurePersistedMekaSessionBinding(
       mekaProjectId: null,
       mekaRoleId: null,
       mekaRole: row.mekaRole,
+      ...launchState,
     };
   }
   // 解析期间换了账号：不能把旧账号的项目/角色写进新账号的库。
@@ -131,6 +150,8 @@ export async function ensurePersistedMekaSessionBinding(
       mekaProjectId: updated[0].mekaProjectId,
       mekaRoleId: updated[0].mekaRoleId,
       mekaRole: row.mekaRole,
+      // 升级只改身份列，不改启动状态：这条行仍然是「未启动」。
+      ...launchState,
     };
   }
   // 条件 UPDATE 没写中：并发下另一路刚写了身份。以库里实际值为准，绝不返回和行不一致的绑定。

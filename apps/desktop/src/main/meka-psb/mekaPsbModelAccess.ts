@@ -1,0 +1,157 @@
+import type { AuthState } from '../authManager.js';
+import { MEKA_PSB_SUPPLY_KEY_PATH } from './mekaPsbSupplyRoute.js';
+import {
+  buildPsbConnectionAudience, getPsbConnectionToken, resolvePsbConnectionIdentity,
+  type PsbConnectionTokenPort,
+} from '../remote-workspace/psbAuth.js';
+
+export type MekaBearerHttpFailure = 'redirect' | 'unauthorized' | 'forbidden' | 'rate-limited' | 'unavailable';
+
+type MekaPsbScopeFailure = {
+  readonly state: 'unavailable';
+  readonly stage: 'identity' | 'psb';
+  readonly reason: 'scope-changed' | 'signed-out' | 'organization-required' | 'invalid-url';
+};
+
+function mekaPsbScopeFailure(stage: MekaPsbScopeFailure['stage'], reason: MekaPsbScopeFailure['reason']): MekaPsbScopeFailure {
+  return { state: 'unavailable', stage, reason };
+}
+
+export interface MekaPsbModelAccessDeps {
+  getAuthState(): AuthState;
+  getPsbOrigin(): string;
+  isOwnerTransitioning(): boolean;
+  tokens: PsbConnectionTokenPort;
+  fetch: typeof fetch;
+}
+
+export interface MekaPsbModelScope {
+  key: string;
+  auth: AuthState;
+  origin: string;
+  membershipId: string;
+  orgSlug: string;
+}
+
+export function parseMekaHttpsUrl(value: unknown): URL | null {
+  if (typeof value !== 'string' || !/^https:\/\/[^/]/i.test(value) ||
+    value.length > 2_048 || /[\s\u0000-\u001f\u007f\\?#]/u.test(value) ||
+    /^https:\/\/[^/]*@/i.test(value)) return null;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password ? parsed : null;
+  } catch { return null; }
+}
+
+export function mekaToken(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 8_192 && /^[!-~]+$/.test(value);
+}
+
+export function mekaObject(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+export function mekaCancelResponse(response: Response): void {
+  try {
+    void response.body?.cancel().catch(() => {});
+  } catch {
+    // cancel() 在流被锁定时会同步抛错；取消是尽力而为，不能反过来打断调用方。
+  }
+}
+
+export function mekaBearerHttpFailure(response: Response, requested: URL): MekaBearerHttpFailure | null {
+  if (response.redirected || response.type === 'opaqueredirect' ||
+    (response.status >= 300 && response.status < 400) || (response.url && response.url !== requested.href)) {
+    return 'redirect';
+  }
+  if (response.ok) return null;
+  const reason = response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'
+    : response.status === 429 ? 'rate-limited' : 'unavailable';
+  return reason;
+}
+
+export async function mekaReadJson(response: Response, budget: number): Promise<unknown> {
+  if (!response.body || Number(response.headers.get('content-length')) > budget) {
+    mekaCancelResponse(response);
+    throw new Error('Invalid response size');
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let total = 0;
+  let text = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > budget) throw new Error('Invalid response size');
+      text += decoder.decode(value, { stream: true });
+    }
+    return JSON.parse(text + decoder.decode()) as unknown;
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // 流已关闭 / 已被取消时忽略。
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // pending read 尚未结算时 releaseLock 会抛；保持原始错误路径。
+      }
+    }
+  }
+}
+
+export function readMekaPsbModelScope(deps: MekaPsbModelAccessDeps): MekaPsbModelScope | MekaPsbScopeFailure {
+  const auth = deps.getAuthState();
+  if (auth.ownerBoundaryPending || deps.isOwnerTransitioning()) return mekaPsbScopeFailure('identity', 'scope-changed');
+  const identity = resolvePsbConnectionIdentity(auth);
+  if (identity.kind !== 'ready' || !auth.dataOwnerId) {
+    return mekaPsbScopeFailure('identity', identity.kind === 'signed-out' || !auth.dataOwnerId
+      ? 'signed-out' : 'organization-required');
+  }
+  const configured = deps.getPsbOrigin();
+  const endpoint = parseMekaHttpsUrl(configured);
+  if (!endpoint || endpoint.origin !== configured) return mekaPsbScopeFailure('psb', 'invalid-url');
+  const { membershipId, orgSlug } = identity.identity;
+  const key = JSON.stringify([auth.dataOwnerId, auth.ownerGeneration, membershipId, orgSlug, endpoint.origin]);
+  return { key, auth, origin: endpoint.origin, membershipId, orgSlug };
+}
+
+export function requestMekaBearerJson(
+  fetcher: typeof fetch, url: URL, method: 'GET' | 'POST', key: string, signal: AbortSignal,
+): Promise<Response> {
+  return fetcher(url, {
+    method, signal, credentials: 'omit', redirect: 'manual', cache: 'no-store',
+    headers: { Accept: 'application/json', Authorization: 'Bearer ' + key },
+  });
+}
+
+export type MekaPsbModelFilterCategory = 'cindy-ai' | 'openai-codex';
+
+type MekaPsbModelOperation = { kind: 'credential' } |
+  { kind: 'selected-models'; category: MekaPsbModelFilterCategory };
+
+export function readMekaPsbModelToken(deps: MekaPsbModelAccessDeps, scope: MekaPsbModelScope) {
+  return getPsbConnectionToken({ getAuthState: () => scope.auth, tokens: deps.tokens });
+}
+
+export function invalidateMekaPsbModelToken(deps: MekaPsbModelAccessDeps, scope: MekaPsbModelScope): void {
+  deps.tokens.invalidate({ membershipId: scope.membershipId, audience: buildPsbConnectionAudience(scope.orgSlug) });
+}
+
+export function requestMekaPsbModelOperation(
+  deps: MekaPsbModelAccessDeps, scope: MekaPsbModelScope, operation: MekaPsbModelOperation,
+  token: string, signal: AbortSignal,
+) {
+  const path =
+    operation.kind === 'credential'
+      ? MEKA_PSB_SUPPLY_KEY_PATH
+      : '/api/meka/model-filters/' + operation.category + '?selected=1';
+  const url = new URL(path, scope.origin);
+  if (url.origin !== scope.origin || url.pathname !== path.split('?')[0]) {
+    throw new Error('Invalid PSB URL');
+  }
+  return { url, response: requestMekaBearerJson(deps.fetch, url, operation.kind === 'credential' ? 'POST' : 'GET', token, signal) };
+}
