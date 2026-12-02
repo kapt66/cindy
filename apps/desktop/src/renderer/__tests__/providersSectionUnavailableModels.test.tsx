@@ -16,7 +16,7 @@ import { remoteProviderDisableKey } from '@cindy/model-providers';
 import type { CustomProviderConfig, ModelRegistry, ProviderView } from '@cindy/model-providers';
 import { createIpcError } from '../../shared/ipc-errors';
 import { toast } from '@/lib/toast';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { evictDeviceProviders, prefetchDeviceProviders } from '@/hooks/useDeviceProviders';
 
 const {
@@ -34,7 +34,12 @@ const {
   setProviderOrderSpy: vi.fn(async () => ({ ok: true as const })),
   refetchProvidersSpy: vi.fn(),
   confirmSpy: vi.fn(async () => false),
-  authState: { dataOwnerId: 'owner-1' as string | null },
+  authState: {
+    dataOwnerId: 'owner-1' as string | null,
+    mode: 'cloud' as 'cloud' | 'local' | 'signed-out',
+    membershipKind: 'org' as 'org' | 'personal',
+    ownerBoundaryPending: false,
+  },
   providerSnapshotState: {
     dataOwnerId: 'owner-1' as string | null,
     ownerGeneration: 1,
@@ -163,7 +168,13 @@ vi.mock('@/hooks/useProviders', () => ({
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalDataOwnerGeneration: () => 0,
   useAuth: () => ({
-    mode: 'cloud',
+    mode: authState.mode,
+    user: authState.mode === 'cloud'
+      ? { membershipKind: authState.membershipKind, id: 'membership-1', orgSlug: 'example-org' }
+      : null,
+    isAuthenticated: authState.mode === 'cloud',
+    ownerBoundaryPending: authState.ownerBoundaryPending,
+    dataOwnerGeneration: getDataOwnerGeneration().generation,
     dataOwnerId: authState.dataOwnerId,
     exitLocalMode: vi.fn(async () => undefined),
   }),
@@ -243,6 +254,9 @@ beforeEach(() => {
   localStorage.clear();
   setDataOwnerGeneration('owner-1');
   authState.dataOwnerId = 'owner-1';
+  authState.mode = 'cloud';
+  authState.membershipKind = 'org';
+  authState.ownerBoundaryPending = false;
   providerSnapshotState.dataOwnerId = 'owner-1';
   providerSnapshotState.ownerGeneration = 1;
   providerSnapshotState.customConnected = true;
@@ -282,6 +296,85 @@ afterEach(() => {
 });
 
 describe('ProvidersSection — 双栏管理', () => {
+  it('renders Cindy Meka connection updates and identity guidance without a manual key or refresh action', async () => {
+    const mekaProvider: ProviderView = {
+      id: 'meka', name: 'Cindy Meka', source: 'builtin', agents: ['codex'],
+      auth: { method: 'managed' }, routing: {}, connected: false, models: { codex: [] },
+    };
+    providerSnapshotState.customOverride = mekaProvider;
+    const mekaActivate = vi.fn(async () => 'ready');
+    Object.assign(window.electronAPI, { mekaModelSupply: { activate: mekaActivate } });
+    const mekaSection = () => <MemoryRouter initialEntries={['/?connect=meka']}><ProvidersSection /></MemoryRouter>;
+    const view = render(mekaSection());
+    expect((await screen.findByRole('status')).textContent).toBe('settings.providers.mekaManaged.statusUnknown');
+    // 负向判据必须是真实可观察的控件：设置页不提供连接/重新领钥/刷新，供钥由主进程
+    // 自动完成。详情头动作区是唯一的鉴权操作位（连接、断开、重新授权都只能从这里
+    // 出现），它没有任何按钮；模型区也没有内置供应商的刷新入口。
+    const detailActions = screen.getByTestId('provider-detail-actions');
+    expect(within(detailActions).queryAllByRole('button')).toHaveLength(0);
+    expect(
+      screen.queryByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' }),
+    ).toBeNull();
+    authState.ownerBoundaryPending = true;
+    view.rerender(mekaSection());
+    expect(screen.getByRole('status').textContent).toBe('settings.providers.mekaManaged.statusUnknown');
+    authState.ownerBoundaryPending = false;
+    providerSnapshotState.customOverride = { ...mekaProvider, connected: true };
+    view.rerender(mekaSection());
+    expect(screen.getByText('settings.providers.pill.connected')).toBeTruthy();
+    authState.membershipKind = 'personal';
+    view.rerender(mekaSection());
+    expect(screen.getByRole('status').textContent).toBe('settings.providers.mekaManaged.needOrganization');
+    expect(screen.queryByText('settings.providers.pill.connected')).toBeNull();
+    authState.mode = 'signed-out';
+    view.rerender(mekaSection());
+    expect(screen.getByRole('status').textContent).toBe('settings.providers.mekaManaged.needSignIn');
+    expect(mekaActivate).not.toHaveBeenCalled();
+    expect(refreshBuiltinModelsSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps Cindy Meka renaming unavailable from the menu and rail while preserving disable and enable', async () => {
+    providerSnapshotState.customOverride = {
+      id: 'meka', name: 'Cindy Meka', source: 'builtin', agents: ['codex'],
+      auth: { method: 'managed' }, routing: {}, connected: true, models: { codex: [] },
+    };
+    const mekaDisable = vi.fn<typeof window.electronAPI.maker.setModelDisable>(async input => {
+      if (input.kind === 'provider' && input.providerId === 'meka' && providerSnapshotState.customOverride) {
+        providerSnapshotState.customOverride = { ...providerSnapshotState.customOverride, suspended: input.disabled };
+      }
+      return { ok: true as const };
+    });
+    window.electronAPI.maker.setModelDisable = mekaDisable;
+    const mekaSection = () => <MemoryRouter initialEntries={['/?connect=meka']}><ProvidersSection /></MemoryRouter>;
+    const view = render(mekaSection());
+    const mekaRow = await screen.findByRole('button', { name: /Cindy Meka/ });
+    await act(async () => { fireEvent.doubleClick(mekaRow); });
+    expect(confirmSpy).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'settings.providers.detail.moreActionsAria' }), { key: 'ArrowDown' });
+    const mekaDisableItem = await screen.findByRole('menuitem', { name: 'settings.providers.menu.disableProvider' });
+    expect(screen.queryByRole('menuitem', { name: 'settings.providers.pill.rename' })).toBeNull();
+    await act(async () => { fireEvent.click(mekaDisableItem); });
+    expect(mekaDisable).toHaveBeenLastCalledWith({ kind: 'provider', providerId: 'meka', disabled: true });
+    view.rerender(mekaSection());
+    expect(await screen.findByText('settings.providers.detail.suspendedBanner')).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.button.enableProvider' }));
+    });
+    expect(mekaDisable).toHaveBeenLastCalledWith({ kind: 'provider', providerId: 'meka', disabled: false });
+    view.rerender(mekaSection());
+    expect(screen.queryByText('settings.providers.detail.suspendedBanner')).toBeNull();
+  });
+
+  it('still opens the rename dialog for a custom provider from its menu', async () => {
+    render(<MemoryRouter initialEntries={['/?connect=custom']}><ProvidersSection /></MemoryRouter>);
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'settings.providers.detail.moreActionsAria' }), { key: 'ArrowDown' });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.providers.pill.rename' }));
+    });
+    expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ title: 'settings.providers.pill.rename' }));
+  });
+
   // Reuse receiver-side disable, retaining the settings row for re-enabling.
   it('disables an extra remote provider and re-enables it from the same action menu after reopening', async () => {
     ownDevicesState.devices = [{ deviceId: 'peer', name: 'Other computer', platform: 'darwin' }];

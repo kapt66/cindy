@@ -6,22 +6,40 @@
  */
 
 import {
-  hasProviderLogo,
   isProviderLogoKind,
   PROVIDER_LOGO_PATHS,
   resolveProviderLogoKind,
   type ProviderLogoKind,
-  type ProviderLogoRouting,
+  type ProviderLogoRouting as CatalogProviderLogoRouting,
 } from '@cindy/model-providers/branding';
+import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../../shared/meka-model-supply-action';
 
 import { AnthropicMark } from './AnthropicMark';
 import { OpenAISpectrumMark } from './OpenAISpectrumMark';
 import { OpenAIMark } from './OpenAIMark';
 import { XDIncMark } from './XDIncMark';
 import { CindyMark } from './CindyMark';
+import { MekaProviderMark } from './MekaProviderMark';
 
-export { hasProviderLogo, resolveProviderLogoKind };
-export type { ProviderLogoRouting };
+export { resolveProviderLogoKind };
+
+export type ProviderLogoRouting = CatalogProviderLogoRouting & {
+  readonly codex?: {
+    readonly upstream: string;
+    readonly authStrategy?: string;
+    readonly wireProtocol?: string;
+  };
+};
+
+function isMekaProviderLogo(providerId: string, routing?: ProviderLogoRouting): boolean {
+  const codex = routing?.codex;
+  return providerId === MEKA_MANAGED_MODEL_PROVIDER_ID && codex?.upstream === '' &&
+    codex.authStrategy === 'api-key-header' && codex.wireProtocol === 'openai-responses';
+}
+
+export function hasProviderLogo(providerId: string, routing?: ProviderLogoRouting): boolean {
+  return isMekaProviderLogo(providerId, routing) || resolveProviderLogoKind(providerId, routing) !== null;
+}
 
 interface ProviderLogoMarkProps {
   providerId: string;
@@ -40,6 +58,7 @@ export function ProviderLogoMark({
   size = 14,
   className,
 }: ProviderLogoMarkProps) {
+  if (isMekaProviderLogo(providerId, routing)) return <MekaProviderMark size={size} className={className} />;
   const kind = isProviderLogoKind(logoKind)
     ? logoKind
     : resolveProviderLogoKind(providerId, routing);

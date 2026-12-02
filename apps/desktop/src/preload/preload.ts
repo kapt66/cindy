@@ -1,5 +1,7 @@
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+import { MEKA_MODEL_FILTER_READ_IPC, type MekaModelFilterSelection } from '../shared/meka-model-filter.js';
+import { MEKA_MODEL_SUPPLY_ACTIVATE_IPC, type MekaModelSupplyActivation } from '../shared/meka-model-supply-action.js';
 import { APP_PREFERENCE_REQUEST, APP_PREFERENCE_REPLY, APP_SETTINGS_CHANGED, type AppPreferenceControlBridge } from '../shared/appPreferenceControl.js';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
 import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANCE_TRACE_STATE_CHANNEL, type PerformanceTraceAPI, type PerformanceTraceState } from '../shared/performanceTrace';
@@ -4479,6 +4481,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // PSB 远程工作区（会话跑在 PSB 远端机器的工作区里）。方法集合由渲染层窄入口
   // `PsbRemoteBridge` 决定，组件经 `renderer/features/remote-workspace/bridge.ts` 使用。
   psbRemote: createPsbRemoteBridge(),
+  mekaModelFilters: {
+    readForSession: (): Promise<MekaModelFilterSelection | null> => ipcRenderer.invoke(MEKA_MODEL_FILTER_READ_IPC),
+  },
+  mekaModelSupply: {
+    activate: (): Promise<MekaModelSupplyActivation> => ipcRenderer.invoke(MEKA_MODEL_SUPPLY_ACTIVATE_IPC),
+  },
 
   // Open URL in system default browser
   openExternal: (url: string): Promise<{ success: boolean }> =>

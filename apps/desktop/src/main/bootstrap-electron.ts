@@ -770,6 +770,8 @@ import { registerLocalThemesIpc } from './local-themes/register';
 import { registerMekaSettingsIpc } from './meka-settings/ipc';
 // PSB 远程工作区（`psb:` transport）的 IPC 面；服务是懒单例，注册期不取 token、不发请求。
 import { registerPsbRemoteIpc } from './remote-workspace/ipc';
+import { registerMekaModelSupplyIpc } from './maker-host/meka-model-supply-ipc.js';
+import { reconcileMekaSupplyAfterResume, startMekaSupplyLifecycle, stopMekaSupplyLifecycle } from './maker-host/meka-model-supply.desktop.js';
 import { startMekaSessionPromptSource } from './maker-host/meka-session-prompts.desktop.js';
 import { disposePsbRemoteService } from './remote-workspace/index';
 import { registerCindyFileIpc } from './cindy-files/register';
@@ -7198,6 +7200,9 @@ const registerIpcHandlers = () => {
     // 否则首个进程会用内置兜底目录派生模型清单。ensureActiveCatalogLoaded 幂等且永不抛
     // (失败回落 bundled),拉取走 splash 期、被进度条盖住。
     await ensureActiveCatalogLoaded();
+    if (!authManager.isPassiveSharedUserDataInstance() && process.env.XDT_UI_MOCK !== '1') {
+      startMekaSupplyLifecycle();
+    }
     // PSB 会话提示词数据源：只在 Meka 助理 / 远程工作区会话首次启动时被调用一次，
     // 未注册（mock / 被动实例）时注入层零请求、零写入。独立于模型供应生命周期——
     // supply 启动失败不应连带关掉本数据源（两者没有代码依赖）。
@@ -10729,6 +10734,7 @@ app.on('ready', async () => {
   // 「Meka 助理 › 远程工作区」：PSB HTTP / 串流观看端 / 推送。不依赖 Maker 与 agent 二进制，
   // 与 mekaSettings 同一批注册（renderer 首次挂载即可 invoke）。
   registerPsbRemoteIpc();
+  registerMekaModelSupplyIpc();
   registerCindyFileIpc();
   registerVoiceInputIpc();
   registerGlobalVoiceInputIpc({
@@ -10913,6 +10919,7 @@ app.on('ready', async () => {
   powerMonitor.on('resume', () => {
     authCredentialRecovery.request();
     authManager.handleResume();
+    reconcileMekaSupplyAfterResume();
     handleProviderModelSystemResume();
     syncPluginMarketForActiveOwner(30_000, 'resume');
     // device-link:睡醒立即重连 relay,不干等退避计时器 + 心跳判死(最坏合计 ~75s)。
@@ -11039,6 +11046,7 @@ onQuit(
   },
   'sync',
 );
+onQuit('meka-model-supply', stopMekaSupplyLifecycle, 'sync');
 onQuit(
   'provider-access-auth-listener',
   () => {

@@ -1,4 +1,5 @@
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
+import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../../shared/meka-model-supply-action';
 import { Select } from '@/components/ui/select';
 import { sameRunLocationProvider, duplicateSubscriptionProviders, subscriptionModelsCoveredBy } from '@cindy/model-providers';
 import { isProviderLogoKind } from '@cindy/model-providers/branding';
@@ -378,6 +379,11 @@ function ReconnectRequiredPill() {
   );
 }
 
+function isMekaManagedSettingsProvider(provider: ProviderView | null): boolean {
+  return provider?.id === MEKA_MANAGED_MODEL_PROVIDER_ID &&
+    provider.source === 'builtin' && provider.auth.method === 'managed';
+}
+
 function PillButton({
   label,
   onClick,
@@ -518,7 +524,7 @@ function useProviderManagement(provider?: ProviderView) {
   const { refetch } = useProviders();
   const [busy, setBusy] = useState(false);
   const rename = async () => {
-    if (!provider || busy) return;
+    if (!provider || busy || isMekaManagedSettingsProvider(provider)) return;
     try {
       const scope = await window.electronAPI.maker.listProviders();
       let name = provider.name;
@@ -714,7 +720,8 @@ function DetailHeader({
   const management = useProviderManagement(provider);
   // Model execution can be remote while account management still belongs to this computer.
   const borrowing = useProviderBorrow(provider).borrowed !== null;
-  const canRename = !!provider && provider.id !== 'xd' && !isOrganizationManagedProvider(provider);
+  const canRename = !!provider && provider.id !== 'xd' &&
+    !isOrganizationManagedProvider(provider) && !isMekaManagedSettingsProvider(provider);
   const resolvedDelete =
     deleteAction ??
     (provider && supportsBuiltinConnectionManagement(provider)
@@ -2499,7 +2506,8 @@ function ListRow({
         <button data-settings-search-action="Select the provider whose details are displayed"
           type="button"
           onClick={onSelect}
-          onDoubleClick={provider.id === 'xd' ? undefined : () => void management.rename()}
+          onDoubleClick={provider.id === 'xd' || isMekaManagedSettingsProvider(provider)
+            ? undefined : () => void management.rename()}
           aria-current={selected}
           className="flex min-w-0 flex-1 items-center gap-2.5 py-2 pl-3 pr-2.5 text-left"
         >
@@ -2626,7 +2634,7 @@ export function ProvidersSection() {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
   const signInToCindy = useSignInToCindy();
-  const { dataOwnerId } = useAuth();
+  const { dataOwnerId, mode, user, isInitializing, ownerBoundaryPending } = useAuth();
   const { confirm } = useConfirmDialog();
   const confirmProviderChange = useProviderChangeConfirmation();
   const { providers, providerOrder, ownerGeneration, loading, error: catalogError, refetch } = useProviders();
@@ -2803,6 +2811,7 @@ export function ProvidersSection() {
         const openaiHasImageCap = p.id === 'openai' && (p.imageModels?.length ?? 0) > 0;
         if (
           p.id === 'xd' ||
+          isMekaManagedSettingsProvider(p) ||
           p.connected ||
           // A provider created for subscription accounts stays listed while signed out, so its
           // accounts can be signed in again or the provider deleted (2026-11-13).
@@ -3105,6 +3114,18 @@ export function ProvidersSection() {
         }
       : selected;
   }, [selectedId, listProviders, codexAuth.state, openaiPoolState, dataOwnerId]);
+  const mekaManagedSelected = isMekaManagedSettingsProvider(effectiveSelected);
+  const mekaSupplyStatusKey = !mekaManagedSelected || effectiveSelected?.suspended
+    ? null
+    : isInitializing || ownerBoundaryPending
+      ? 'settings.providers.mekaManaged.statusUnknown'
+      : mode === 'signed-out' || mode === 'local'
+        ? 'settings.providers.mekaManaged.needSignIn'
+        : user?.membershipKind === 'personal'
+          ? 'settings.providers.mekaManaged.needOrganization'
+          : effectiveSelected?.connected
+            ? null
+            : 'settings.providers.mekaManaged.statusUnknown';
   const selectedAccountRoot = effectiveSelected ? localDuplicates.get(effectiveSelected.id) ?? effectiveSelected.id : null;
   const selectedAccountConnections = listProviders.filter(provider => provider.id === selectedAccountRoot || localDuplicates.get(provider.id) === selectedAccountRoot);
   const selectedBorrow = useProviderBorrow(effectiveSelected);
@@ -3288,6 +3309,18 @@ export function ProvidersSection() {
 
   // 详情头部按供应商类型分派(鉴权逻辑与重构前一致)。
   const renderDetailHeader = (p: ProviderView, children: ReactNode): ReactNode => {
+    if (isMekaManagedSettingsProvider(p)) {
+      return (
+        <DetailHeader
+          children={children}
+          icon={providerIcon(p, 18)}
+          title={p.name}
+          subtitle={providerSubtitleForDisplay(p, '')}
+          provider={p}
+          status={!p.suspended && !mekaSupplyStatusKey && p.connected ? { kind: 'connected' } : undefined}
+        />
+      );
+    }
     if (isOrganizationManagedProvider(p)) return <ManagedProviderHeader key={p.id} provider={p} children={children} />;
     if (p.id === 'xd')
       return <XdGatewayHeader children={children} provider={p} onChanged={refetch} />;
@@ -3600,6 +3633,11 @@ export function ProvidersSection() {
               renderDetailHeader(
                 effectiveSelected,
                 <>
+                  {mekaSupplyStatusKey && (
+                    <p role="status" className="px-5 py-3 text-13 text-[var(--text-secondary)]">
+                      {t(mekaSupplyStatusKey)}
+                    </p>
+                  )}
                   {selectedAccountConnections.length > 1 && (
                     <div className="flex shrink-0 flex-wrap items-center gap-3 border-t px-5 py-3 text-13" style={{ borderColor: 'var(--settings-theme-card-border)' }}>
                       <div className="min-w-0 flex-1">
@@ -3641,6 +3679,7 @@ export function ProvidersSection() {
                     (DESIGN.md「Errors = what happened + what to do」)。有清单时以条带形式
                     置于列表上方,无清单时走下面的空态居中版。 */}
                   {!effectiveSelected.suspended &&
+                    !mekaManagedSelected &&
                     !selectedBorrowedModels &&
                     effectiveSelected.modelDiscoveryFailure &&
                     providerHasModels(effectiveSelected) && (
@@ -3738,7 +3777,7 @@ export function ProvidersSection() {
                           }
                           compactWhenEmpty={isManagedLocalProvider(effectiveSelected.id)}
                           compact={isManagedLocalProvider(effectiveSelected.id)}
-                          {...(isBuiltinRefreshableProviderId(effectiveSelected.id)
+                          {...(!mekaManagedSelected && isBuiltinRefreshableProviderId(effectiveSelected.id)
                             ? {
                                 onRefresh: () => void handleRefreshBuiltinModels(effectiveSelected),
                                 refreshing: refreshingProviderId === effectiveSelected.id,
@@ -3760,6 +3799,7 @@ export function ProvidersSection() {
                     !providerHasModels(effectiveSelected) &&
                     !isCustomRoutedProvider(effectiveSelected) &&
                     !isManagedLocalProvider(effectiveSelected.id) &&
+                    !mekaManagedSelected &&
                     (Boolean(effectiveSelected.modelDiscoveryFailure) ||
                       !isBuiltinRefreshableProviderId(effectiveSelected.id)) && (
                       <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center text-13">

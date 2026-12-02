@@ -1,4 +1,5 @@
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
+import { buildMekaLocalCodexDecision, getMekaManagedSupply, isMekaManagedProvider } from './meka-model-provider.js';
 
 import { captureUsagePricing, createUsagePricingObserver } from './model-usage-pricing.js';
 import { rewriteFastModel } from './model-fast-mode.js';
@@ -3163,6 +3164,17 @@ function resolveCodexCustomProviderRoutingDecision(
       ? resolvePendingSessionRouteDecision(sessionId, model || undefined)
       : null;
     if (pendingRoute) return pendingRoute;
+    if (explicitProviderId && isMekaManagedProvider(getActiveCatalog().providers.find(p => p.id === explicitProviderId))) {
+      const supply = getMekaManagedSupply();
+      return supply
+        ? buildMekaLocalCodexDecision(supply, model, () => Boolean(sessionId && !subagentRoute && !guestSessionId &&
+            sourceHostAlive() &&
+            !hasHostedSessionModelAccess(sessionId) &&
+            getSessionProvider(sessionId) === explicitProviderId &&
+            isMekaManagedProvider(getActiveCatalog().providers.find(p => p.id === explicitProviderId))),
+            undefined, createCodexTransform(), () => getActiveCatalog().modelRegistry)
+        : codexCustomProviderRouteFailure(503, 'meka_model_connection_unavailable');
+    }
     // Route and authorize the actual model first. A child or Guardian can be
     // sent with its parent's model and rewritten before leaving the proxy.
     if (model === DEEPSEEK_V41_GATEWAY_MODEL && isPlainObject(body)
@@ -3785,6 +3797,9 @@ async function createCodexProxyHandle(
      * thread 不预扫描、不降级，继续保留原生 WS 容量体验。
      */
     resolveWebSocketUpstream: ({ headers }) => {
+      const mekaSessionId = sessionIdFromHeaders(headers);
+      const mekaProviderId = mekaSessionId && getSessionProvider(mekaSessionId);
+      if (mekaProviderId && isMekaManagedProvider(getActiveCatalog().providers.find(p => p.id === mekaProviderId))) return null;
       // Member budgets and grants are evaluated for every request on the isolated guest proxy.
       if (guestProviderId) return null;
       if ((frozenAuthInjection ?? getCodexProxyAuthInjection()) !== 'oauth-bearer') return null;

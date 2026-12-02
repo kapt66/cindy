@@ -1971,6 +1971,12 @@ interface ElectronAPI {
    * `tryGetPsbRemoteBridge()`（只读渲染）或 `getPsbRemoteBridge()`（用户显式动作）取用。
    */
   psbRemote: import('./features/remote-workspace/bridge').PsbRemoteBridge;
+  mekaModelFilters?: {
+    readForSession(): Promise<import('../shared/meka-model-filter').MekaModelFilterSelection | null>;
+  };
+  mekaModelSupply?: {
+    activate(): Promise<import('../shared/meka-model-supply-action').MekaModelSupplyActivation>;
+  };
 
   pluginContributions: import('../shared/pluginContributions').PluginContributionsApi;
   pluginPublisher: {

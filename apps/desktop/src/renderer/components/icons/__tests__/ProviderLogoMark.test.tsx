@@ -67,6 +67,29 @@ describe('ProviderLogoMark', () => {
     ).toBe(false);
   });
 
+  it('shows the Meka mark only for the exact managed provider route', () => {
+    const mekaRouting = {
+      codex: { upstream: '', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' },
+    };
+    const mekaProvider = render(<ProviderLogoMark providerId="meka" routing={mekaRouting} size={12.3} />);
+    expect(hasProviderLogo('meka', mekaRouting)).toBe(true);
+    const mekaArtwork = mekaProvider.container.querySelector('img');
+    expect(mekaArtwork?.getAttribute('src')).toBeTruthy();
+    expect(mekaArtwork?.getAttribute('width')).toBe('12.3');
+    expect(mekaArtwork?.getAttribute('height')).toBe('12.3');
+    expect(mekaProvider.queryByRole('img')).toBeNull();
+
+    for (const [id, routing] of [
+      ['meka', undefined],
+      ['meka', { codex: { ...mekaRouting.codex, upstream: 'https://custom.example/v1' } }],
+      ['meka', { codex: { upstream: '' } }],
+      ['custom-meka', mekaRouting],
+    ] as const) {
+      expect(hasProviderLogo(id, routing), id).toBe(false);
+      expect(render(<ProviderLogoMark providerId={id} routing={routing} />).container.firstChild).toBeNull();
+    }
+  });
+
   it('returns no mark for an unknown future provider id', () => {
     expect(hasProviderLogo('future-provider')).toBe(false);
     expect(

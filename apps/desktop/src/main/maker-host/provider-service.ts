@@ -13,6 +13,7 @@
  */
 
 import { createLogger } from '../logger.js';
+import { isMekaManagedProvider, isMekaManagedProviderConnected } from './meka-model-provider.js';
 import { mediaErrorForLog } from '../cindy-media/mediaRequestLog.js';
 
 import {
@@ -174,7 +175,9 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
     for (const p of catalog.providers) {
       // 无鉴权供应商无需任何登录或密钥：只要目录声明有效，就可立即参与模型选择。
       // 该规则与 source 无关，覆盖远端目录下发的 built-in/self-hosted 条目。
-      if (p.auth.method === 'none') {
+      if (isMekaManagedProvider(p)) {
+        connected[p.id] = isMekaManagedProviderConnected(p);
+      } else if (p.auth.method === 'none') {
         connected[p.id] = p.agents.some((agent) => {
           const routing = p.routing[agent];
           return routing !== undefined && routing.disabled !== true;

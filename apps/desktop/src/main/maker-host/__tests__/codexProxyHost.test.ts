@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { once } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createServer, request as httpRequest, type ServerResponse } from 'node:http';
-import { Transform } from 'node:stream';
+import { Transform, Writable } from 'node:stream';
 import { gzipSync, brotliCompressSync } from 'node:zlib';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -309,6 +309,95 @@ describe('standalone Codex web search routing', () => {
       host.clearCodexProxyAuthInjection();
       setCustomProviders([]);
       setCustomProviderKeyReader(() => null);
+    }
+  });
+});
+
+describe('Meka managed Responses route', () => {
+  it('sends the selected effort on the exact local model and excludes unsupported or unknown efforts', async () => {
+    const host = await freshCodexProxyHost();
+    const { clearSessionProvider, setSessionProvider } = await import('../session-provider-store.js');
+    const { notifyMekaManagedProviderChanged } = await import('../active-catalog.js');
+    const { setMekaManagedSupplyReader } = await import('../meka-model-provider.js');
+    const mekaSessionId = 'meka-effort-route';
+    const mekaLease = new AbortController().signal;
+    const mekaFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ id: 'fixture' }));
+    setMekaManagedSupplyReader(() => ({
+      readSnapshot: () => ({ source: 'meka', state: 'ready', models: [
+        { id: 'gpt-6-sol', name: 'Fixture' },
+        { id: 'openai/gpt-6-sol', name: 'Fixture declared', discoveredMetadata: { efforts: ['low'] } },
+        { id: 'unknown/gpt-6-sol', name: 'Fixture unknown' },
+      ] }),
+      readCredentials: () => ({ source: 'meka', baseUrl: 'https://response.fixture.invalid/v1', apiKey: 'test-only' }),
+      readCredentialSignal: () => mekaLease,
+      rejectMekaCredential: () => {},
+    }));
+    notifyMekaManagedProviderChanged();
+    try {
+      host.registerComposed(mekaSessionId, mekaSessionId, '');
+      setSessionProvider(mekaSessionId, 'meka');
+      const route = host.createModelRoutingTransform('env-key');
+      const ctx = { reqId: 1, method: 'POST', url: '/responses', headers: { 'thread-id': mekaSessionId } };
+      for (const [model, requested, sent] of [
+        ['gpt-6-sol', 'high', 'high'],
+        ['gpt-6-sol', 'ultra', undefined],
+        ['openai/gpt-6-sol', 'high', undefined],
+        ['unknown/gpt-6-sol', 'high', undefined],
+        ['gpt-6-sol', undefined, undefined],
+      ] as const) {
+        const body = { model, reasoning: { summary: 'auto', ...(requested === undefined ? {} : { effort: requested }) } };
+        const decision = await route(body, ctx);
+        expect(decision?.upstreamOverride).toBeUndefined();
+        const response = new Writable({ write(_chunk, _encoding, done) { done(); } });
+        const res = Object.assign(response, { writeHead: vi.fn(), headersSent: false });
+        await decision!.localHandler!({ parsedBody: body, rawBody: Buffer.alloc(0),
+          ctx, res: res as unknown as ServerResponse });
+        expect(res.writeHead).toHaveBeenCalledWith(200, expect.anything());
+        const [url, options] = mekaFetch.mock.calls.at(-1)!;
+        expect(String(url)).toBe('https://response.fixture.invalid/v1/responses');
+        expect(JSON.parse(String(options?.body))).toEqual({
+          model, reasoning: { summary: 'auto', ...(sent === undefined ? {} : { effort: sent }) },
+        });
+      }
+      expect(mekaFetch).toHaveBeenCalledTimes(5);
+    } finally {
+      mekaFetch.mockRestore();
+      clearSessionProvider(mekaSessionId);
+      host.unregister(mekaSessionId);
+      setMekaManagedSupplyReader(undefined);
+      notifyMekaManagedProviderChanged();
+    }
+  });
+
+  it('does not fall back to the default upstream when the explicitly selected connection has expired', async () => {
+    const host = await freshCodexProxyHost();
+    const { clearSessionProvider, setSessionProvider } = await import('../session-provider-store.js');
+    const { notifyMekaManagedProviderChanged } = await import('../active-catalog.js');
+    const { setMekaManagedSupplyReader } = await import('../meka-model-provider.js');
+    const mekaSessionId = 'meka-closed-supply';
+    setMekaManagedSupplyReader(() => ({
+      readSnapshot: () => ({ source: 'meka', state: 'idle' }),
+      readCredentials: () => null,
+      readCredentialSignal: () => null,
+      rejectMekaCredential: () => {},
+    }));
+    notifyMekaManagedProviderChanged();
+    try {
+      host.registerComposed(mekaSessionId, mekaSessionId, '');
+      setSessionProvider(mekaSessionId, 'meka');
+      const ctx = { reqId: 1, method: 'POST', url: '/responses', headers: { 'thread-id': mekaSessionId } };
+      const decision = await host.createModelRoutingTransform('env-key')({ model: 'meka-example' }, ctx);
+      expect(decision?.upstreamOverride).toBeUndefined();
+      expect(decision?.localHandler).toBeDefined();
+      const res = { writeHead: vi.fn(), end: vi.fn() };
+      await decision?.localHandler?.({ parsedBody: { model: 'meka-example' }, rawBody: Buffer.alloc(0),
+        ctx, res: res as unknown as ServerResponse });
+      expect(res.writeHead).toHaveBeenCalledWith(503, expect.anything());
+    } finally {
+      clearSessionProvider(mekaSessionId);
+      host.unregister(mekaSessionId);
+      setMekaManagedSupplyReader(undefined);
+      notifyMekaManagedProviderChanged();
     }
   });
 });

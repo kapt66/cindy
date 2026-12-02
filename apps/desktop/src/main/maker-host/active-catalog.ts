@@ -1,6 +1,8 @@
 import type { ModelImageInputCatalogModel } from '../../shared/modelImageInputOverride.js';
 import { effectiveGatewayModelCost } from '../../shared/modelPriceQuote.js';
 import { projectCurrentModelSources } from './model-source-snapshots.js';
+import { buildMekaManagedProvider, getMekaManagedSupply } from './meka-model-provider.js';
+import { MEKA_MODEL_SUPPLY_SOURCE_ID } from './meka-model-supply.js';
 import type { ModelDisplayPricing } from '@cindy/model-providers';
 import {
   projectProviderMediaModels, projectSelectionAliases,
@@ -571,12 +573,38 @@ let revision = 0;
 
 /** Electron 相关副作用由 desktop host 注入，本模块继续保持纯状态容器。 */
 let changedListener: ((nextRevision: number) => void) | null = null;
+let mekaCustomCatalogOwner: string | undefined;
+let mekaProviderGateListener: (() => void) | undefined;
+let mekaProviderGateCollision = false;
+let mekaPublishedCatalogOwner: string | undefined;
+
+export function readMekaProviderGate(ownerId: string): 'unavailable' | 'provider-conflict' | undefined {
+  if (mekaProviderGateCollision) return 'provider-conflict';
+  if (mekaCustomCatalogOwner !== ownerId) return 'unavailable';
+  return undefined;
+}
+
+export function setMekaProviderGateListener(listener: (() => void) | undefined): void {
+  mekaProviderGateListener = listener;
+}
 
 function markChanged(): void {
   merged = null;
   effectiveRegistryMetaIndex = null;
   revision += 1;
+  const mekaCollision = (base ?? BUNDLED_CATALOG).providers.some(provider => provider.id === MEKA_MODEL_SUPPLY_SOURCE_ID) ||
+    custom.some(provider => provider.id === MEKA_MODEL_SUPPLY_SOURCE_ID) ||
+    managed.some(provider => provider.id === MEKA_MODEL_SUPPLY_SOURCE_ID) ||
+    subscriptionPoolProviders.some(provider => provider.id === MEKA_MODEL_SUPPLY_SOURCE_ID);
+  const mekaGateChanged = mekaProviderGateCollision !== mekaCollision || mekaPublishedCatalogOwner !== mekaCustomCatalogOwner;
+  mekaProviderGateCollision = mekaCollision;
+  mekaPublishedCatalogOwner = mekaCustomCatalogOwner;
   changedListener?.(revision);
+  if (mekaGateChanged) mekaProviderGateListener?.();
+}
+
+export function notifyMekaManagedProviderChanged(): void {
+  markChanged();
 }
 
 /** additions-only:静态同 id first-wins；Codex 投影可显式要求按 sortOrder 稳定重排。 */
@@ -2013,6 +2041,10 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
       imageModels: undefined, imageDefaults: undefined, videoModels: undefined, videoDefaults: undefined,
     }];
   }
+  const mekaSupply = getMekaManagedSupply();
+  if (mekaSupply && !providers.some(provider => provider.id === MEKA_MODEL_SUPPLY_SOURCE_ID)) {
+    providers = [...providers, buildMekaManagedProvider(mekaSupply, modelRegistry)];
+  }
   return { ...b, modelRegistry, providers };
 }
 
@@ -2259,6 +2291,7 @@ export function setManagedProviders(providers: Provider[]): void {
  * 传入的是已 `buildUserProvider` 展开的标准 `Provider[]`(**不含 API key**)。
  */
 export function setCustomProviders(providers: Provider[]): void {
+  mekaCustomCatalogOwner = undefined;
   customConfigs = null;
   custom = [...providers];
   // The empty snapshot is also the owner-boundary/reset entry. Account-derived
@@ -2282,7 +2315,9 @@ export function setSubscriptionPoolProviders(entries: readonly SubscriptionPoolP
  * 保存当前 owner 的原始配置并按生效 Registry 展开。配置本身不改写、不持久化；目录刷新时
  * 可在同一个 revision 内重算 effort 投影。
  */
-export function setCustomProviderConfigs(configs: CustomProviderConfig[]): void {
+export function setCustomProviderConfigs(
+  configs: CustomProviderConfig[], mekaOwnerId: string | null = mekaCustomCatalogOwner ?? null,
+): void {
   customConfigs = [...configs];
   custom = customConfigs.map((config) =>
     buildUserProvider(config, {
@@ -2291,6 +2326,7 @@ export function setCustomProviderConfigs(configs: CustomProviderConfig[]): void 
       getDiscoveredModelMetadata,
     }),
   );
+  mekaCustomCatalogOwner = mekaOwnerId ?? undefined;
   markChanged();
 }
 

@@ -3330,6 +3330,68 @@ describe('networkSlot · Meka PSB 测试主机覆盖', () => {
     );
   });
 
+  it.each([undefined, PSB_TEST_HOST])('拒绝插件直接领取宿主管理的模型密钥（PSB 覆盖 %s）', async (mekaPsbHostOverride) => {
+    const readSecret = vi.fn(() => 'fixture-psb-secret');
+    const { slot, fetchImpl } = makeSlot({ getGhost: marketGhost, mekaPsbHostOverride, readSecret });
+    const result = await slot.handleFetchRequest('meka-submit', {
+      url: `https://${PSB_HOST}/api/meka/sub2api/key`,
+      method: 'POST',
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'MEKA_MODEL_SUPPLY_HOST_ONLY' });
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['路径大小写', `https://${PSB_HOST}/API/MEKA/SUB2API/KEY`],
+    ['主机尾点', `https://${PSB_HOST}./api/meka/sub2api/key`],
+    ['重复斜杠', `https://${PSB_HOST}/api//meka///sub2api/key`],
+    ['%2F 编码', `https://${PSB_HOST}/api%2Fmeka%2Fsub2api%2Fkey`],
+  ])('拒绝绕过写法领取宿主管理的模型密钥（%s）', async (_variant, url) => {
+    const readSecret = vi.fn(() => 'fixture-psb-secret');
+    const { slot, fetchImpl } = makeSlot({ getGhost: marketGhost, readSecret });
+    const result = await slot.handleFetchRequest('meka-submit', { url, method: 'POST' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'MEKA_MODEL_SUPPLY_HOST_ONLY' });
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('无法解码的畸形百分号编码按「可能是领钥端点」fail-closed 拦截', async () => {
+    const readSecret = vi.fn(() => 'fixture-psb-secret');
+    const { slot, fetchImpl } = makeSlot({ getGhost: marketGhost, readSecret });
+    // 尾随 `%` 让 decodeURIComponent 抛错；过去这里 fail-open 把请求送到 PSB，
+    // 等于畸形编码可绕过领钥端点隔离。
+    const result = await slot.handleFetchRequest('meka-submit', {
+      url: `https://${PSB_HOST}/api/submissions/%E0%A4%`,
+      method: 'POST',
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'MEKA_MODEL_SUPPLY_HOST_ONLY' });
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['相对路径', '/api/meka/sub2api/key'],
+    ['路径大小写', '/API/MEKA/SUB2API/KEY'],
+    ['重复斜杠', '/api//meka///sub2api/key'],
+    ['%2F 编码', '/api%2Fmeka%2Fsub2api%2Fkey'],
+  ])('工单请求重定向到模型领钥端点时，不派发下一跳（%s）', async (_variant, location) => {
+    const { slot, fetchImpl } = makeSlot({
+      getGhost: marketGhost,
+      readSecret: () => 'fixture-psb-secret',
+    });
+    fetchImpl.mockResolvedValueOnce(fakeResponse({
+      status: 307,
+      headers: { location },
+    }));
+    const result = await slot.handleFetchRequest('meka-submit', {
+      url: `https://${PSB_HOST}/api/submissions/ensure`,
+      method: 'POST',
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'MEKA_MODEL_SUPPLY_HOST_ONLY' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it('开关开启 + manifest 声明正式主机（市场安装）：请求改道且凭证按覆盖 host 注入', async () => {
     const log = { info: vi.fn(), warn: vi.fn() };
     const { slot, fetchImpl } = makeSlot({

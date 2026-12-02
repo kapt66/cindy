@@ -1,4 +1,6 @@
 import { listEvaluationModels } from '../cindy-evaluate/models.js';
+import { getMekaModelSupplyService } from './meka-model-supply.desktop.js';
+import { setMekaManagedSupplyReader } from './meka-model-provider.js';
 import { createXaiProviderTokenReader } from './xaiProviderToken.js';
 import { createCatalogCache } from './catalogCache.js';
 import { isModelContextLimitCustomized, readModelContextLimits } from './model-context-limit-store.js';
@@ -161,6 +163,7 @@ import { organizationProviderLogoKind } from '../organizationProviderLogo.js';
 import { getAuthState } from '../authManager.js';
 import { getCindyAiProviderName, getCindyAiProviderLogoKind } from '../cindyAiProviderName.js';
 import { getActiveAppSession, activeOwnerScopeKey } from '../appSessionState.js';
+import { getCurrentDbClientUserId } from '../localDb/client/current.js';
 import { filterProviderCatalogForAccount } from './provider-access-policy.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import {
@@ -327,6 +330,7 @@ function handleProviderSecretsCleared(): void {
  * 调用点：bootstrap-electron 的 registerMakerIpcsAfterSplash，第一次 getMaker() 构造之前。
  */
 export function ensureActiveCatalogLoaded(): Promise<Catalog> {
+  setMekaManagedSupplyReader(getMekaModelSupplyService);
   // 接通自定义供应商密钥读取器（idempotent）：provider-route 用 setter 注入避免触电，
   // 这里在路由发生前（splash 早于任何 turn）把真实 safeStorage 读取接进去。
   setCustomProviderKeyReader(readCustomProviderKey);
@@ -673,6 +677,9 @@ export async function refreshCustomProvidersIntoCatalog(
   }
   const generation = ++customProviderCatalogRefreshGeneration;
   const owner = activeOwnerScopeKey();
+  const mekaCatalogDbOwner = getCurrentDbClientUserId();
+  const mekaCatalogOwner = () => mekaCatalogDbOwner === getCurrentDbClientUserId() &&
+    mekaCatalogDbOwner === getActiveAppSession().dataOwnerId ? mekaCatalogDbOwner : null;
   const isCurrent = (): boolean =>
     generation === customProviderCatalogRefreshGeneration && owner === activeOwnerScopeKey() && shouldApply();
   try {
@@ -714,12 +721,12 @@ export async function refreshCustomProvidersIntoCatalog(
         log.info('discarded stale custom provider catalog refresh after cas miss');
         return;
       }
-      setCustomProviderConfigs(fresh);
+      setCustomProviderConfigs(fresh, mekaCatalogOwner());
       requestCodexApiModelProbe();
       log.info('custom providers merged into active catalog after cas miss', { count: fresh.length });
       return;
     }
-    setCustomProviderConfigs(next);
+    setCustomProviderConfigs(next, mekaCatalogOwner());
     // Publish old routes first. Accounts are never merged automatically any more (2026-11-13,
     // subscription-account-pools.md 合并与拿出由用户决定); connections the 11-11 upgrade folded into
     // OpenAI belong to their own connection again, keeping their account, login and task bindings.

@@ -1,0 +1,461 @@
+import { createHash } from 'node:crypto';
+import { parseModelsListResponse, providerWireProtocolForApi, type DiscoveredModel } from '@cindy/model-providers';
+import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../shared/meka-model-supply-action.js';
+import {
+  invalidateMekaPsbModelToken, mekaBearerHttpFailure, mekaCancelResponse, mekaObject, mekaReadJson, mekaToken,
+  parseMekaHttpsUrl, readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson, requestMekaPsbModelOperation,
+  type MekaPsbModelAccessDeps, type MekaPsbModelScope,
+} from '../meka-psb/mekaPsbModelAccess.js';
+import { PSB_FORMAL_HOST, PSB_TEST_HOST } from '../remote-workspace/psbEndpoint.js';
+
+export const MEKA_MODEL_SUPPLY_SOURCE_ID = MEKA_MANAGED_MODEL_PROVIDER_ID;
+export const MEKA_MODEL_SUPPLY_WIRE_PROTOCOL = 'openai-responses';
+
+const MEKA_SUPPLY_TIMEOUT_MS = 20_000;
+const MEKA_SUPPLY_CREDENTIAL_BYTES = 32 * 1024;
+const MEKA_SUPPLY_MODELS_BYTES = 2 * 1024 * 1024;
+const MEKA_SUPPLY_MINUTE = 60_000;
+const MEKA_SUPPLY_COLD_JITTER_MS = 30_000;
+const MEKA_SUPPLY_BACKOFF_MINUTES = [1, 5, 15] as const;
+const MEKA_SUPPLY_MAX_REJECTED_KEYS = 32;
+
+type MekaSupplyStage = 'identity' | 'token' | 'psb' | 'models';
+type MekaSupplyFailureReason = 'signed-out' | 'organization-required' | 'scope-changed' |
+  'invalid-url' | 'unauthorized' | 'forbidden' | 'redirect' | 'unavailable' |
+  'rate-limited' | 'timeout' | 'malformed' | 'duplicate-model-id' | 'provider-conflict' | 'expired' |
+  'owner-catalog-not-ready' | 'invalid-connection-token' | 'invalid-credential' | 'invalid-expiry';
+
+type MekaSupplyDiagnostic =
+  | { phase: MekaSupplyStage; event: 'blocked' | 'failed'; reason: MekaSupplyFailureReason }
+  | { phase: 'token' | 'psb' | 'models'; event: 'started' }
+  | { phase: 'models'; event: 'discovered'; total: number; responses: number };
+
+type MekaSupplyFailure = {
+  readonly state: 'unavailable';
+  readonly stage: MekaSupplyStage;
+  readonly reason: MekaSupplyFailureReason;
+};
+
+type MekaSupplyOutcome = MekaSupplyFailure | { readonly state: 'empty' } |
+  { readonly state: 'ready'; readonly models: readonly DiscoveredModel[] };
+type MekaSupplySource = { readonly source: typeof MEKA_MODEL_SUPPLY_SOURCE_ID };
+export type MekaSupplySnapshot = MekaSupplySource & (MekaSupplyOutcome | { readonly state: 'idle' | 'loading' });
+export type MekaSupplyRefreshResult = MekaSupplySource & MekaSupplyOutcome;
+
+export interface MekaSupplyCredentials {
+  readonly source: typeof MEKA_MODEL_SUPPLY_SOURCE_ID;
+  readonly baseUrl: string;
+  readonly apiKey: string;
+}
+
+export interface MekaModelSupplyService {
+  readSnapshot(): MekaSupplySnapshot;
+  connect(): Promise<MekaSupplyRefreshResult>;
+  refresh(): Promise<MekaSupplyRefreshResult>;
+  readCredentials(): MekaSupplyCredentials | null;
+  readCredentialSignal(): AbortSignal | null;
+  rejectMekaCredential(lease: AbortSignal): void;
+  setMekaBackgroundEnabled(enabled: boolean): void;
+  syncScope(): boolean;
+  clear(): void;
+}
+
+interface MekaSupplyDeps extends MekaPsbModelAccessDeps {
+  deriveModelsUrl(baseUrl: string): string;
+  readMekaProviderGate?(ownerId: string): 'unavailable' | 'provider-conflict' | undefined;
+  onMekaChanged?(): void;
+  onMekaDiagnostic?(diagnostic: MekaSupplyDiagnostic): void;
+  mekaRandom?(): number;
+}
+
+function mekaFailure(stage: MekaSupplyStage, reason: MekaSupplyFailureReason): MekaSupplyFailure {
+  return { state: 'unavailable', stage, reason };
+}
+
+/**
+ * 归一化主机名：WHATWG URL 保留尾点（`https://psb.example.test./` 的 hostname 仍是
+ * `psb.example.test.`，`%2E` 也会被归一成尾点，`..` 会原样保留成 `..`），而尾点只是
+ * 同一个部署的等价写法；去掉**全部**尾点并小写后再比较（`...` 逐个去掉不能只去一个）。
+ */
+function mekaHostKey(url: URL): string {
+  return url.hostname.replace(/\.+$/, '').toLowerCase();
+}
+
+/** 归一化来源比较键：scheme + 归一化主机名 + 非默认端口（URL 默认端口序列化为空）。 */
+function mekaOriginKey(value: URL | string): string | null {
+  let url: URL;
+  try { url = typeof value === 'string' ? new URL(value) : value; } catch { return null; }
+  return `${url.protocol}//${mekaHostKey(url)}${url.port ? ':' + url.port : ''}`;
+}
+
+function mekaSourced<Result extends object>(result: Result): MekaSupplySource & Result {
+  return Object.freeze({ ...structuredClone(result), source: MEKA_MODEL_SUPPLY_SOURCE_ID });
+}
+
+function isMekaResponsesModel(model: DiscoveredModel, raw: unknown): boolean {
+  const row = mekaObject(raw);
+  const mekaModes = [row?.mode, mekaObject(row?.model_info)?.mode, model.discoveredMetadata?.mode];
+  return mekaModes.every(mode => mode === undefined || mode === 'chat') &&
+    ['nativeApi', 'native_api', 'api', 'wireProtocol', 'wire_protocol'].every(field => {
+      const api = row?.[field];
+      return api === undefined || (typeof api === 'string' &&
+        providerWireProtocolForApi(api) === MEKA_MODEL_SUPPLY_WIRE_PROTOCOL);
+    });
+}
+
+function mekaCredentialFingerprint(key: string): string {
+  return createHash('sha256').update(key).digest('hex');
+}
+
+function mekaRetryAfterMs(response: Response): number {
+  const value = response.headers.get('Retry-After');
+  if (!value) return 0;
+  const duration = /^\d+$/.test(value) ? Number(value) * 1_000 : Date.parse(value) - Date.now();
+  return Number.isFinite(duration) ? Math.max(0, Math.min(duration, Number.MAX_SAFE_INTEGER - Date.now())) : 0;
+}
+
+function mekaParseModels(raw: unknown, modelsUrl: URL, secrets: readonly string[]): MekaSupplyFailure |
+  { readonly state: 'parsed'; total: number; models: DiscoveredModel[] } {
+  const object = mekaObject(raw);
+  if (object?.error != null || (object?.error_code !== undefined && object.error_code !== 0)) {
+    return mekaFailure('models', 'malformed');
+  }
+  const rows = Array.isArray(raw) ? raw : Array.isArray(object?.data) ? object.data : object?.models;
+  if (!Array.isArray(rows)) return mekaFailure('models', 'malformed');
+  const parsed = parseModelsListResponse(raw, modelsUrl.href);
+  if (!parsed) return mekaFailure('models', 'malformed');
+  if (parsed.length !== rows.length) {
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const id = parseModelsListResponse([row])?.[0]?.id;
+      if (!id) return mekaFailure('models', 'malformed');
+      if (seen.has(id)) return mekaFailure('models', 'duplicate-model-id');
+      seen.add(id);
+    }
+    return mekaFailure('models', 'malformed');
+  }
+  if (parsed.some(({ id }) => id !== id.trim() || /[\u0000-\u001f\u007f]/u.test(id))) {
+    return mekaFailure('models', 'malformed');
+  }
+  const models = parsed.map(({ discoveredSource: _suppliedSource, ...model }) => model);
+  const serialized = JSON.stringify(models);
+  if (secrets.some(secret => serialized.includes(JSON.stringify(secret)) || (secret.length >= 8 && serialized.includes(secret)))) {
+    return mekaFailure('models', 'malformed');
+  }
+  return {
+    state: 'parsed', total: models.length, models: models.filter((model, index) => isMekaResponsesModel(model, rows[index])),
+  };
+}
+
+export function createMekaModelSupplyService(deps: MekaSupplyDeps): MekaModelSupplyService {
+  let scopeKey: string | undefined;
+  let last: MekaSupplyOutcome | undefined;
+  let credentials: MekaSupplyCredentials | null = null;
+  let credentialLease: AbortController | null = null;
+  let inflight: { controller: AbortController; promise: Promise<MekaSupplyRefreshResult> } | null = null;
+  let mekaBackground = false;
+  let mekaBackgroundTimer: NodeJS.Timeout | undefined;
+  let mekaDueAt: number | null = null;
+  let mekaExpiresAt: number | null = null;
+  let mekaManualAt = 0;
+  let mekaFailureCount = 0;
+  let mekaGateDiagnostic: MekaSupplyFailureReason | undefined;
+  const mekaRejectedKeys = new Set<string>();
+  const mekaJitter = (ms: number) => Math.floor((deps.mekaRandom ?? Math.random)() * ms);
+
+  function cancelMekaTimer(): void {
+    clearTimeout(mekaBackgroundTimer);
+    mekaBackgroundTimer = undefined;
+  }
+
+  function revokeMekaLease(): void {
+    const previousLease = credentialLease;
+    credentials = null;
+    credentialLease = null;
+    previousLease?.abort();
+  }
+
+  function clear(): void {
+    const previous = inflight;
+    inflight = null;
+    last = undefined;
+    revokeMekaLease();
+    scopeKey = undefined;
+    cancelMekaTimer();
+    mekaDueAt = null;
+    mekaExpiresAt = null;
+    mekaManualAt = 0;
+    mekaFailureCount = 0;
+    mekaRejectedKeys.clear();
+    previous?.controller.abort();
+  }
+
+  function expireMekaLease(): void {
+    if (mekaExpiresAt === null || Date.now() < mekaExpiresAt) return;
+    mekaExpiresAt = null;
+    if (credentials) mekaRejectedKeys.add(mekaCredentialFingerprint(credentials.apiKey));
+    revokeMekaLease();
+    last = mekaFailure('models', 'expired');
+    mekaFailureCount = 0;
+    mekaDueAt = Date.now();
+    queueMicrotask(() => deps.onMekaChanged?.());
+  }
+
+  function readScope(): MekaPsbModelScope | MekaSupplyFailure {
+    const scope = readMekaPsbModelScope(deps);
+    if ('state' in scope) {
+      clear();
+      return scope;
+    }
+    const mekaGate = deps.readMekaProviderGate?.(scope.auth.dataOwnerId!);
+    if (mekaGate) {
+      clear();
+      return mekaFailure('identity', mekaGate === 'unavailable' ? 'owner-catalog-not-ready' : mekaGate);
+    }
+    if (scopeKey !== scope.key) {
+      clear();
+      scopeKey = scope.key;
+      mekaDueAt = Date.now() + mekaJitter(MEKA_SUPPLY_COLD_JITTER_MS);
+    }
+    expireMekaLease();
+    return scope;
+  }
+
+  function scheduleMekaBackground(): void {
+    if (!mekaBackground || scopeKey === undefined || mekaBackgroundTimer !== undefined) return;
+    const attemptAt = !inflight && mekaRejectedKeys.size < MEKA_SUPPLY_MAX_REJECTED_KEYS ? mekaDueAt : null;
+    const dueAt = Math.min(
+      mekaExpiresAt ?? Infinity,
+      attemptAt !== null ? Math.max(attemptAt, mekaManualAt) : Infinity,
+    );
+    if (!Number.isFinite(dueAt)) return;
+    mekaBackgroundTimer = setTimeout(() => {
+      mekaBackgroundTimer = undefined;
+      const changed = syncMekaScope(false);
+      if (!changed && scopeKey !== undefined && mekaBackground && !inflight && mekaDueAt !== null &&
+        Date.now() >= Math.max(mekaDueAt, mekaManualAt) && mekaRejectedKeys.size < MEKA_SUPPLY_MAX_REJECTED_KEYS) {
+        void start(true);
+      } else {
+        scheduleMekaBackground();
+      }
+    }, Math.min(Math.max(0, dueAt - Date.now()), 2_147_483_647));
+    mekaBackgroundTimer.unref();
+  }
+
+  function syncMekaScope(schedule = true): boolean {
+    const prior = scopeKey;
+    const scope = readScope();
+    const blocked = 'state' in scope ? scope.reason : undefined;
+    if ('state' in scope && blocked !== mekaGateDiagnostic && blocked !== 'signed-out') {
+      deps.onMekaDiagnostic?.({ phase: scope.stage, event: 'blocked', reason: scope.reason });
+    }
+    mekaGateDiagnostic = blocked;
+    if (prior !== scopeKey) deps.onMekaChanged?.();
+    if (schedule) {
+      cancelMekaTimer();
+      scheduleMekaBackground();
+    }
+    return prior !== scopeKey;
+  }
+
+  function rejectMekaCredential(lease: AbortSignal): void {
+    if ('state' in readScope() || credentialLease?.signal !== lease || !credentials) return;
+    mekaRejectedKeys.add(mekaCredentialFingerprint(credentials.apiKey));
+    revokeMekaLease();
+    last = mekaFailure('models', 'unauthorized');
+    deps.onMekaChanged?.();
+  }
+
+  function start(explicitRefresh: boolean): Promise<MekaSupplyRefreshResult> {
+    const scope = readScope();
+    if ('state' in scope) {
+      deps.onMekaDiagnostic?.({ phase: scope.stage, event: 'blocked', reason: scope.reason });
+      return Promise.resolve(mekaSourced(scope));
+    }
+    if (inflight) return inflight.promise;
+    if (!explicitRefresh && last) return Promise.resolve(mekaSourced(last));
+    if (Date.now() < mekaManualAt || mekaRejectedKeys.size >= MEKA_SUPPLY_MAX_REJECTED_KEYS) {
+      return Promise.resolve(mekaSourced(last ?? mekaFailure('psb', 'unavailable')));
+    }
+    cancelMekaTimer();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const isCurrent = () => {
+      const current = readScope();
+      return !signal.aborted && !('state' in current) && current.key === scope.key &&
+        inflight?.controller === controller;
+    };
+    let stage: MekaSupplyStage = 'token';
+    const changed = () => mekaFailure('identity', 'scope-changed');
+    let candidateCredentials: (MekaSupplyCredentials & { expiresAt: number | null }) | null = null;
+    let mekaListedCount = 0;
+    let mekaRetryAfter = 0;
+
+    const run = async (): Promise<MekaSupplyOutcome> => {
+      if (!isCurrent()) return changed();
+      deps.onMekaDiagnostic?.({ phase: 'token', event: 'started' });
+      const auth = await readMekaPsbModelToken(deps, scope);
+      if (!isCurrent()) return changed();
+      if (!auth.ok) return mekaFailure('token', 'unavailable');
+      if (!mekaToken(auth.token)) return mekaFailure('token', 'invalid-connection-token');
+      stage = 'psb';
+      deps.onMekaDiagnostic?.({ phase: 'psb', event: 'started' });
+      const claim = requestMekaPsbModelOperation(deps, scope, { kind: 'credential' }, auth.token, signal);
+      const psbResponse = await claim.response;
+      if (!isCurrent()) { mekaCancelResponse(psbResponse); return changed(); }
+      const supplyFailure = mekaBearerHttpFailure(psbResponse, claim.url);
+      if (supplyFailure) {
+        if (supplyFailure === 'rate-limited' || supplyFailure === 'unavailable') mekaRetryAfter = mekaRetryAfterMs(psbResponse);
+        mekaCancelResponse(psbResponse);
+        if (supplyFailure === 'unauthorized') {
+          invalidateMekaPsbModelToken(deps, scope);
+        }
+        return mekaFailure('psb', supplyFailure);
+      }
+      let supply: Record<string, unknown> | null;
+      try { supply = mekaObject(mekaObject(await mekaReadJson(psbResponse, MEKA_SUPPLY_CREDENTIAL_BYTES))?.data); }
+      catch { return mekaFailure('psb', 'malformed'); }
+      if (!isCurrent()) return changed();
+      if (!supply || !mekaToken(supply.apiKey) || supply.apiKey === auth.token) return mekaFailure('psb', 'invalid-credential');
+      const expiresAt = mekaObject(supply.config)?.expiresAt;
+      if (expiresAt !== null && (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) ||
+        expiresAt <= 0 || expiresAt > 8_640_000_000_000_000)) return mekaFailure('psb', 'invalid-expiry');
+      const baseUrl = parseMekaHttpsUrl(supply.baseUrl);
+      if (!baseUrl || mekaOriginKey(baseUrl) === mekaOriginKey(scope.origin) ||
+        [PSB_FORMAL_HOST, PSB_TEST_HOST].some(host => mekaHostKey(baseUrl) === host)) {
+        return mekaFailure('psb', 'invalid-url');
+      }
+      stage = 'models';
+      const fingerprint = mekaCredentialFingerprint(supply.apiKey);
+      if (mekaRejectedKeys.has(fingerprint)) return mekaFailure('models', 'unauthorized');
+      if (expiresAt !== null) {
+        if (credentials?.apiKey === supply.apiKey && credentials.baseUrl === baseUrl.href &&
+          (mekaExpiresAt === null || expiresAt < mekaExpiresAt)) {
+          mekaExpiresAt = expiresAt;
+          expireMekaLease();
+          cancelMekaTimer();
+          scheduleMekaBackground();
+        }
+        if (Date.now() >= expiresAt) {
+          mekaRejectedKeys.add(fingerprint);
+          return mekaFailure('models', 'expired');
+        }
+      }
+      let modelsUrl: URL | null;
+      try { modelsUrl = parseMekaHttpsUrl(deps.deriveModelsUrl(baseUrl.href)); } catch { modelsUrl = null; }
+      if (!modelsUrl || mekaOriginKey(modelsUrl) !== mekaOriginKey(baseUrl)) return mekaFailure('models', 'invalid-url');
+      deps.onMekaDiagnostic?.({ phase: 'models', event: 'started' });
+      const modelsResponse = await requestMekaBearerJson(deps.fetch, modelsUrl, 'GET', supply.apiKey, signal);
+      if (!isCurrent()) { mekaCancelResponse(modelsResponse); return changed(); }
+      const modelsFailure = mekaBearerHttpFailure(modelsResponse, modelsUrl);
+      if (modelsFailure) {
+        if (modelsFailure === 'rate-limited' || modelsFailure === 'unavailable') mekaRetryAfter = mekaRetryAfterMs(modelsResponse);
+        mekaCancelResponse(modelsResponse);
+        if (modelsFailure === 'unauthorized') {
+          if (credentials?.apiKey === supply.apiKey && credentials.baseUrl === baseUrl.href && credentialLease) {
+            rejectMekaCredential(credentialLease.signal);
+          } else {
+            mekaRejectedKeys.add(fingerprint);
+          }
+        }
+        return mekaFailure('models', modelsFailure);
+      }
+      let models: ReturnType<typeof mekaParseModels>;
+      try { models = mekaParseModels(await mekaReadJson(modelsResponse, MEKA_SUPPLY_MODELS_BYTES), modelsUrl, [auth.token, supply.apiKey]); }
+      catch { return mekaFailure('models', 'malformed'); }
+      if (models.state === 'unavailable') return models;
+      candidateCredentials = mekaSourced({ baseUrl: baseUrl.href, apiKey: supply.apiKey, expiresAt });
+      mekaListedCount = models.total;
+      return models.models.length ? { state: 'ready', models: models.models } : { state: 'empty' };
+    };
+
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, MEKA_SUPPLY_TIMEOUT_MS);
+    timer.unref();
+    const aborted = new Promise<MekaSupplyOutcome>(resolve => {
+      signal.addEventListener('abort', () => resolve(timedOut ? mekaFailure(stage, 'timeout') : changed()), { once: true });
+    });
+    const promise = Promise.race([aborted, Promise.resolve().then(run).catch(() => mekaFailure(stage, 'unavailable'))])
+      .then(result => {
+        const current = readScope();
+        if ('state' in current || current.key !== scope.key || inflight?.controller !== controller) {
+          deps.onMekaDiagnostic?.({ phase: 'identity', event: 'failed', reason: 'scope-changed' });
+          return mekaSourced(changed());
+        }
+        const previous = last;
+        let outcome = result;
+        const candidate = candidateCredentials;
+        if (candidate) {
+          const fingerprint = mekaCredentialFingerprint(candidate.apiKey);
+          if (candidate.expiresAt !== null && Date.now() >= candidate.expiresAt) {
+            if (credentials?.apiKey === candidate.apiKey) {
+              mekaExpiresAt = candidate.expiresAt;
+              expireMekaLease();
+            } else {
+              mekaRejectedKeys.add(fingerprint);
+            }
+            outcome = mekaFailure('models', 'expired');
+          } else if (mekaRejectedKeys.has(fingerprint)) {
+            outcome = mekaFailure('models', 'unauthorized');
+          } else if (outcome.state !== 'unavailable') {
+            deps.onMekaDiagnostic?.({
+              phase: 'models', event: 'discovered', total: mekaListedCount,
+              responses: outcome.state === 'ready' ? outcome.models.length : 0,
+            });
+          }
+        }
+        const sameMekaCredential = candidate && credentials?.baseUrl === candidate.baseUrl && credentials.apiKey === candidate.apiKey;
+        if (candidate && (outcome.state === 'ready' ||
+          (outcome.state === 'empty' && (sameMekaCredential || last?.state !== 'ready')))) {
+          const previousLease = credentialLease;
+          credentials = mekaSourced({ baseUrl: candidate.baseUrl, apiKey: candidate.apiKey });
+          mekaExpiresAt = candidate.expiresAt;
+          if (!sameMekaCredential) credentialLease = new AbortController();
+          last = outcome;
+          if (!sameMekaCredential) previousLease?.abort();
+        } else if (!credentials) {
+          last = outcome;
+        }
+        if (outcome.state === 'unavailable') {
+          deps.onMekaDiagnostic?.({ phase: outcome.stage, event: 'failed', reason: outcome.reason });
+        }
+        inflight = null;
+        const now = Date.now();
+        const retryingAutomatically = mekaDueAt !== null && !credentials && outcome.state === 'unavailable';
+        mekaFailureCount = retryingAutomatically ? Math.min(mekaFailureCount + 1, 4) : 0;
+        const retryMinutes = MEKA_SUPPLY_BACKOFF_MINUTES[mekaFailureCount - 1];
+        const retryDelay = retryMinutes === undefined
+          ? 0
+          : retryMinutes * MEKA_SUPPLY_MINUTE + mekaJitter(MEKA_SUPPLY_COLD_JITTER_MS);
+        mekaManualAt = now + Math.max(MEKA_SUPPLY_MINUTE, retryDelay, mekaRetryAfter);
+        mekaDueAt = retryDelay ? mekaManualAt : null;
+        cancelMekaTimer();
+        scheduleMekaBackground();
+        if (JSON.stringify(previous) !== JSON.stringify(last) || !credentials) deps.onMekaChanged?.();
+        return mekaSourced(last ?? mekaFailure('psb', 'unavailable'));
+      }).finally(() => clearTimeout(timer));
+    inflight = { controller, promise };
+    scheduleMekaBackground();
+    if (!credentials) deps.onMekaChanged?.();
+    return promise;
+  }
+
+  return {
+    readSnapshot: () => {
+      const scope = readScope();
+      return mekaSourced('state' in scope ? scope : inflight && !credentials ? { state: 'loading' } : last ?? { state: 'idle' });
+    },
+    connect: () => start(false),
+    refresh: () => start(true),
+    readCredentials: () => 'state' in readScope() || last?.state !== 'ready' || !credentials ? null : mekaSourced(credentials),
+    readCredentialSignal: () => 'state' in readScope() ? null : credentialLease?.signal ?? null,
+    rejectMekaCredential,
+    setMekaBackgroundEnabled: enabled => {
+      mekaBackground = enabled;
+      if (enabled) syncMekaScope();
+      else clear();
+    },
+    syncScope: syncMekaScope,
+    clear,
+  };
+}

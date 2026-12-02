@@ -34,6 +34,7 @@ import {
 } from './mekaPsbHostOverride.js';
 import { HostNetworkConnections } from './networkConnections.js';
 import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../shared/pluginAccountReuse.js';
+import { isMekaPsbSupplyKeyUrl } from '../meka-psb/mekaPsbSupplyRoute.js';
 
 import { sniffMediaMime, additionalMp3BytesNeeded } from '../cindy-media/sniffMediaMime.js';
 import { classifyFetchNetworkFailure, fetchTimeoutFailure } from './fetchFailure.js';
@@ -82,6 +83,10 @@ import {
   type GhostSecretDecl,
   type InstalledGhost,
 } from '../../shared/ghost.js';
+
+function mekaSupplyHostOnlyFetchResult(): GhostPipeFetchResult {
+  return { ok: false, errorCode: 'MEKA_MODEL_SUPPLY_HOST_ONLY', message: '模型供应凭证只能由 Cindy 宿主领取' };
+}
 
 export interface NetworkSlotDeps {
   getGhost(id: string): InstalledGhost | null;
@@ -1281,6 +1286,7 @@ export class GhostNetworkSlot {
       return rewritten;
     };
     url = applyMekaPsbHostOverride(url);
+    if (isMekaPsbSupplyKeyUrl(url)) return mekaSupplyHostOnlyFetchResult();
     const ghCliSecrets = declaredSecrets.filter((secret) => secret.source === 'gh-cli');
     if (ghCliSecrets.length > 0 && !canUseGithubHostCredentials(ghost)) {
       return { ok: false, message: '本插件尚未批准或安装身份待确认，已阻断 gh-cli 凭证请求' };
@@ -1561,6 +1567,10 @@ export class GhostNetworkSlot {
           }
           // 重定向回到正式 PSB 主机时同样按覆盖规则改写（同一开关、同一逐字匹配）。
           currentUrl = applyMekaPsbHostOverride(nextUrl);
+          if (isMekaPsbSupplyKeyUrl(currentUrl)) {
+            void response.body?.cancel().catch(() => {});
+            return mekaSupplyHostOnlyFetchResult();
+          }
         }
         if (!response) break;
         if (

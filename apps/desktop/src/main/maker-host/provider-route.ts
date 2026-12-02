@@ -42,6 +42,7 @@ import {
 import type { RoutingDecision } from '@cindy/anthropic-compat-proxy';
 
 import { getActiveCatalog, isXdCodexAnthropicBridgeModel } from './active-catalog.js';
+import { isMekaManagedProvider } from './meka-model-provider.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { sessionModelInterface, assertModelInterfaceAvailable } from './session-model-interface.js';
 import { routeLookupModelId } from './claude-model-id.js';
@@ -906,6 +907,7 @@ export async function resolveProviderRouteDecision(
   if (isProviderRouteMutationInProgress(id)) return null;
   if (id === 'xd' && !getAppCapabilities().canUseCindyGateway) return null;
   const provider = getActiveCatalog().providers.find((p) => p.id === id);
+  if (isMekaManagedProvider(provider)) return null;
   const routing = provider ? (sessionId ? sessionProviderRoutingForModel(sessionId, provider, agent, wireModel) : providerRoutingForModel(provider, agent, wireModel)) : null;
   if (!provider || !routing || !routingServesWireModel(routing, wireModel)) return null;
   const revision = getProviderRouteCredentialRevision(id);
@@ -1002,6 +1004,7 @@ export function resolveSessionRouteDecision(
   }
   if (providerId === 'xd' && !getAppCapabilities().canUseCindyGateway) return null;
   const provider = getActiveCatalog().providers.find((p) => p.id === providerId);
+  if (isMekaManagedProvider(provider)) return disabledProviderRouteDecision(providerId);
   const routing = provider ? sessionProviderRoutingForModel(sessionId, provider, agent, wireModel) : null;
   if (!routing) return null;
   if (routing.disabled) return disabledProviderRouteDecision(providerId);
@@ -1039,6 +1042,7 @@ function providersForModel(modelId: string, agent: AgentKind) {
   return getActiveCatalog().providers.filter(
     (provider) =>
       !isProviderRouteMutationInProgress(provider.id) &&
+      !isMekaManagedProvider(provider) &&
       (provider.id !== 'xd' || getAppCapabilities().canUseCindyGateway) &&
       provider.agents.includes(agent) &&
       Boolean(provider.routing[agent] && !provider.routing[agent]?.disabled) &&
