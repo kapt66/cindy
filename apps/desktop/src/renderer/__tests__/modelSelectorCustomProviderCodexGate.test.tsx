@@ -168,6 +168,7 @@ vi.mock('@/state/deviceLinkModelMirror', () => ({
 
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { addModelFavorite, removeModelFavorite } from '@/state/modelFavorites';
 
 const requestProviderModelsAutoRefresh = vi.fn(async () => ({ ok: true as const }));
 
@@ -226,6 +227,84 @@ describe('ModelSelector codex/ key gate scope (#1568)', () => {
     expect(gatewayRow).toBeTruthy();
     expect(gatewayRow?.getAttribute('aria-disabled')).toBe('true');
   });
+});
+
+it.each([false, true])('offers a connected bare-catalog Meka Codex model independently of the XD key and PSB filter (%s)', async (mekaScoped) => {
+  const mekaModelId = 'codex/meka-fixture';
+  providersRef.providers = [...providersRef.DEFAULT_PROVIDERS, {
+    ...(providersRef.DEFAULT_PROVIDERS[0] as Record<string, unknown>),
+    models: { codex: [{ id: 'xd-allowed', name: 'XD allowed', mode: 'chat',
+      contextWindow: 128_000, efforts: [], defaultEffort: null }] },
+  }, {
+    id: 'meka', name: 'Cindy Meka', source: 'builtin', agents: ['codex'], auth: { method: 'managed' },
+    routing: { codex: { upstream: '', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' } },
+    connected: true,
+    models: { codex: [{ id: mekaModelId, name: 'Meka fixture', mode: 'chat',
+      opaqueModelId: true, contextWindow: 128_000, efforts: [], effortsUnknown: true, defaultEffort: null }] },
+  }];
+  const mekaSelected = vi.fn();
+  const mekaFavorite = addModelFavorite({ providerId: 'meka', modelId: mekaModelId, agent: 'codex' });
+  try {
+    renderSelector({
+      unifiedPanel: true, unifiedAgents: ['codex'], onUnifiedSelect: mekaSelected,
+      mekaModelAllowlist: mekaScoped ? { xd: ['xd-allowed'], 'openai-codex': ['other'] } : null,
+    });
+    await openDropdown();
+    const picker = within(screen.getByTestId('model-options-popover'));
+    const search = picker.getByRole('textbox', { name: 'newChat.modelSelector.search.placeholderAll' });
+    fireEvent.change(search, { target: { value: 'Meka fixture' } });
+    const mekaRows = picker.getAllByRole('option', { name: /Meka fixture/ });
+    expect(mekaRows).toHaveLength(2);
+    expect(mekaRows.every(row => row.getAttribute('aria-disabled') !== 'true')).toBe(true);
+    fireEvent.click(mekaRows[0]!);
+    expect(mekaSelected).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'meka', modelId: mekaModelId, engine: 'codex', favoriteUid: mekaFavorite,
+    }));
+  } finally {
+    cleanup();
+    removeModelFavorite(mekaFavorite);
+  }
+});
+
+it('refreshes the Meka PSB allowlist every time the picker opens', async () => {
+  const refresh = vi.fn();
+  renderSelector({ mekaModelAllowlistRefresh: refresh });
+  await openDropdown();
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: /Select model/ }));
+  });
+  await openDropdown();
+  expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+it('hides a filtered draft default from the model menu and search, but keeps the original choices on zero intersection', async () => {
+  const template = {
+    contextWindow: 200000,
+    efforts: ['high'],
+    defaultEffort: 'high',
+  };
+  providersRef.providers = [{
+    ...(providersRef.DEFAULT_PROVIDERS[0] as Record<string, unknown>),
+    models: { codex: [
+      { ...template, id: 'default-blocked', name: 'Hidden Draft Default' },
+      { ...template, id: 'allowed', name: 'Allowed Candidate' },
+      { ...template, id: 'paid', name: 'Paid Candidate', availability: 'requires_payment' },
+    ] },
+  }];
+  renderSelector({ modelId: 'default-blocked', mekaModelAllowlist: { xd: ['allowed'], 'openai-codex': ['other'] } });
+  await openDropdown();
+  const filtered = within(screen.getByTestId('model-options-popover'));
+  expect(filtered.getByRole('option', { name: /Allowed Candidate/ })).toBeTruthy();
+  expect(filtered.queryByRole('option', { name: /Hidden Draft Default/ })).toBeNull();
+  fireEvent.change(filtered.getByRole('textbox'), { target: { value: 'Hidden Draft' } });
+  expect(filtered.queryByRole('option', { name: /Hidden Draft Default/ })).toBeNull();
+  cleanup();
+  renderSelector({ modelId: 'default-blocked', mekaModelAllowlist: { xd: ['paid'], 'openai-codex': ['other'] } });
+  await openDropdown();
+  const fallback = within(screen.getByTestId('model-options-popover'));
+  expect(fallback.getByRole('option', { name: /Hidden Draft Default/ })).toBeTruthy();
+  expect(fallback.getByRole('option', { name: /Paid Candidate/ })).toBeTruthy();
 });
 
 // Production entry/result: a real ModelSelector and ConfirmDialogProvider route

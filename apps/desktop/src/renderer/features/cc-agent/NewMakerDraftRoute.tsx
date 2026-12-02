@@ -266,6 +266,7 @@ import {
 } from '../../../shared/meka-projects';
 import type { FormalSessionData } from '../../../shared/meka-formal';
 import { listMekaProjects } from '@/ipc/mekaProjects';
+import { useMekaModelAllowlist } from '@/lib/useMekaModelAllowlist';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { HomeSuggestionList } from './HomeSuggestionList';
 import { type HomeSuggestionId, homeSuggestionPromptKey } from './homeSuggestions';
@@ -999,6 +1000,13 @@ export function NewMakerDraftRoute() {
   const workspacePrompt = useMemo(() => readWorkspacePrompt(location.state), [location.state]);
   const routeMekaDraft = useMemo(() => readMekaDraftRoute(location.state), [location.state]);
   const isMekaDraft = workspacePrompt === 'meka';
+  // 账号隔离只由 `dataOwnerId` 覆盖：`generation` 会在同账号 owner re-commit（Ghost 重投影 /
+  // 无账号修复）时前进、但账号与命名空间都没变；若它参与绑定键，绑定会短暂失效 → scope 变
+  // null → 菜单短暂放开全部模型，违反「同一账号换范围先沿用上次成功名单」。项目/角色列表
+  // 只在 owner 或项目/角色变化时重载；同账号 bump 不改变这些数据，不需要重载。
+  const mekaDraftBindingKey = JSON.stringify([
+    dataOwnerId, routeMekaDraft.mekaProjectId, routeMekaDraft.mekaRoleId,
+  ]);
   const [formalDismissed, setFormalDismissed] = useState(false);
   const formalDraft = isMekaDraft && !formalDismissed ? (routeMekaDraft.formal ?? null) : null;
   const formalFirstMessage =
@@ -1015,6 +1023,7 @@ export function NewMakerDraftRoute() {
     projectId: string;
     roles: readonly MekaRole[];
     roleId: string;
+    mekaDraftBindingKey?: string;
   }>(() => {
     const project =
       BUILTIN_MEKA_PROJECTS.find((candidate) => candidate.id === routeMekaDraft.mekaProjectId) ??
@@ -1052,6 +1061,7 @@ export function NewMakerDraftRoute() {
           projectId: project?.id ?? routeMekaDraft.mekaProjectId ?? '',
           roles,
           roleId: role?.id ?? routeMekaDraft.mekaRoleId ?? '',
+          mekaDraftBindingKey,
         });
       })
       .catch(() => {
@@ -1060,7 +1070,7 @@ export function NewMakerDraftRoute() {
     return () => {
       cancelled = true;
     };
-  }, [routeMekaDraft.mekaProjectId, routeMekaDraft.mekaRoleId]);
+  }, [routeMekaDraft.mekaProjectId, routeMekaDraft.mekaRoleId, mekaDraftBindingKey]);
   // 一次性导航意图：**唯一读口**（dialogue / folderPicker / psbTarget 三类都在这个 union 里）。
   // 每个消费点都用同一个 `consumeNewMakerNavigationIntent` 在应用后删除自己那一条。
   const navigationIntent = useMemo(
@@ -1442,6 +1452,29 @@ export function NewMakerDraftRoute() {
       ? (draft.agentDeviceId ?? undefined)
       : undefined;
   const isAgentDeviceDraft = effectiveAgentDeviceId != null;
+  // 本机 Meka / PSB 渠道 / MCPR 目标从首帧就算 Meka 范围，即使项目/role/工作区
+  // 尚未就绪（scope 还是 null）；官方推荐种子收藏不要在 Meka 范围投放。
+  // Agent 在另一台电脑运行时模型菜单来自远端目录（deviceId / agentDeviceId），本功能不读
+  // 也不过滤：`scope` 必须与 `expected` 同源，否则「不该读的范围」也会每次开菜单多发一次
+  // IPC，且 allowlist 与菜单实际目录不同源。
+  // `draft.agentDeviceId` 是草稿里的选择（切 PSB 渠道等路径不会清），`effectiveAgentDeviceId`
+  // 是本帧真正生效的落点；任一非空都不算本机范围。
+  const mekaModelFilterExpected = !draft.deviceLinkDeviceId && !draft.agentDeviceId &&
+    !effectiveAgentDeviceId &&
+    (isMekaDraft || isPsbChannelSelected || (draftTargetKind === 'mcpr' && isRemoteProjectDraft));
+  const mekaLocalDraftBound = isMekaDraft && !effectiveRemoteHostId &&
+    mekaSelection.mekaDraftBindingKey === mekaDraftBindingKey && mekaSelection.projectId && mekaSelection.roleId;
+  const mekaModelFilterScope = mekaModelFilterExpected
+    ? isPsbChannelSelected
+      ? 'draft:psb'
+      : draftTargetKind === 'mcpr' && isRemoteProjectDraft
+        ? JSON.stringify(['draft', 'mcpr', effectiveRemoteHostId, effectiveWorkingDir])
+        : mekaLocalDraftBound
+          ? JSON.stringify(['draft', 'meka', mekaSelection.projectId, mekaSelection.roleId])
+          : null
+    : null;
+  const { selection: mekaModelAllowlist, refresh: refreshMekaModelAllowlist } =
+    useMekaModelAllowlist(mekaModelFilterScope);
   /**
    * 远程 Agent 的可选落点:在线的同账号电脑,在模型选择器左侧栏里按供应商列出(选中那里的
    * 模型 = Agent 在那台运行)。只有已允许远程调用的供应商会投影出来;没有可用供应商的
@@ -7806,6 +7839,9 @@ export function NewMakerDraftRoute() {
                     </div>
                   )}
                   <ChatInput
+                    mekaModelAllowlist={mekaModelAllowlist}
+                    mekaModelAllowlistRefresh={refreshMekaModelAllowlist}
+                    mekaModelFilterExpected={mekaModelFilterExpected}
                     onSend={handleSend}
                     onComposerTyping={openProvisionalDraftTask}
                     onComposerVoiceBusyChange={onProvisionalVoiceBusyChange}

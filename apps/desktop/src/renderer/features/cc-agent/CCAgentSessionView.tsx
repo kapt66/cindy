@@ -380,6 +380,7 @@ import {
 import { getCollaborationStartErrorMessage, workerAgentDeviceErrorMessage } from './collaborationErrors';
 import { canShowCollabToggleForSession } from './lib/collaborationEligibility';
 import { isMekaAssistantSession } from '../../../shared/mekaAssistantSession';
+import { useMekaModelAllowlist } from '@/lib/useMekaModelAllowlist';
 import { usePsbRemoteSessionStatus } from '@/features/remote-workspace/stream/usePsbRemoteSessionStatus';
 import { usePsbSessionRebind } from '@/features/remote-workspace/stream/psbSessionRebind';
 import { RemoteSessionRebindNotice } from '@/features/remote-workspace/stream/RemoteSessionRebindNotice';
@@ -2266,6 +2267,20 @@ function CCAgentSessionContent({
   // device-link 远程会话用被控端经隧道带来的 providers(per-provider,fast 判定与本地同口径)。
   const { providers: localProviders } = useProviders();
   const { mode: authMode, user: authUser, dataOwnerId, deviceId: selfDeviceId } = useAuth();
+  // 文档口径是「视图可见、可编辑且记录已加载」才读：PSB 不可编辑（占用在别人 / 离线 /
+  // 未就绪）与只读同口径，判据直接用 composerSettingsAreLocked 那一份 `psbInputBlocked`。
+  const mekaModelFilterExpected = Boolean(
+    viewVisible && !readOnly && !psbInputBlocked && !remoteDeviceId && !session?.deviceLinkDeviceId &&
+      !session?.agentDeviceId && sessionId &&
+      (psbSessionId !== null || isMekaAssistantSession(session) ||
+        (session?.workingDir && resolveDraftTargetKind(session) === 'mcpr')),
+  );
+  const { selection: mekaModelAllowlist, refresh: refreshMekaModelAllowlist } =
+    useMekaModelAllowlist(
+      mekaModelFilterExpected && (!session || resolveDraftTargetKind(session) !== 'ssh')
+        ? JSON.stringify(['session', sessionId])
+        : null,
+    );
   const {
     begin: beginHistoryRecovery,
     invalidate: invalidateHistoryRecoveryNavigation,
@@ -6359,6 +6374,9 @@ function CCAgentSessionContent({
                   aria-hidden={voiceModeOpen && voiceSurfaceAvailable ? true : undefined}
                 >
                 <ChatInput
+                  mekaModelAllowlist={mekaModelAllowlist}
+                  mekaModelAllowlistRefresh={refreshMekaModelAllowlist}
+                  mekaModelFilterExpected={mekaModelFilterExpected}
                   sessionModelPickRef={sessionModelPickRef}
                   {...(taskModelGroups ? { modelGroups: taskModelGroups } : {})}
                   modelPickerRequest={sharedTaskRecovery.modelPickerRequest}

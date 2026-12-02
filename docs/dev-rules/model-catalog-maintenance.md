@@ -42,6 +42,10 @@ Server 随包 / 远程目录 → /api/model-catalog/catalog
 聊天调用目标为「连接 ID + 上游模型 ID + 引擎」。同品牌多账号共用资料，凭证、发现、用量和覆盖按连接隔离。
 Mobile / device-link 使用执行端目录；本地安装状态来自执行机器。目录声明不等于账号准入或协议已实现。
 
+Meka 私有版的 PSB 供应与会话菜单过滤是独立的客户端边界，不改服务器的上游目录；
+供应、领钥与租约见 [Meka 模型供应](meka-model-supply.md)，过滤的消费与失败回退见
+[Meka 会话模型过滤](meka-model-filter.md)。
+
 ### 配置包含什么
 
 Server 正本现为 `model-access-server/catalog/source/` 分片，由

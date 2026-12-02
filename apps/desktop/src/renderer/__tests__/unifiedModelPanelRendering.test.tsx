@@ -358,6 +358,91 @@ async function openFlyoutForRow(row: HTMLElement): Promise<HTMLElement> {
   return screen.findByTestId('unified-model-config-flyout');
 }
 
+it('uses the exact Meka Codex row’s supplied effort capability rather than the same ID on OpenAI', async () => {
+  const host = window.electronAPI;
+  vi.stubGlobal('electronAPI', {
+    ...host, maker: { getModelContextLimit: async () => ({ limit: null }) },
+  });
+  const modelId = 'gpt-6-sol';
+  const mekaModel = sshModel(modelId, {
+    name: 'GPT-6 Sol', opaqueModelId: true, mode: 'chat',
+    efforts: [], effortsUnknown: true, defaultEffort: null,
+  });
+  const mekaProvider: ProviderView = {
+    id: 'meka', name: 'Cindy Meka', source: 'builtin', agents: ['codex'], connected: true,
+    auth: { method: 'managed' },
+    routing: { codex: { upstream: '', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' } },
+    models: { codex: [mekaModel, ...[
+      'gpt-5.1', 'gpt-5.1-codex', 'gpt-5.2', 'gpt-5.2-codex', 'gpt-5.3-codex',
+      'gpt-5.4', 'gpt-6-astra',
+    ].map(id => ({ ...mekaModel, id, name: id }))] },
+  };
+  const openaiProvider = sshNativeCodexProvider([sshModel(modelId, {
+    name: 'GPT-6 Sol', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high',
+  })]);
+  const mekaWithEfforts: ProviderView = {
+    ...mekaProvider,
+    models: { codex: mekaProvider.models.codex!.map(model => model.id === modelId
+      ? { ...model, efforts: ['low', 'medium', 'high', 'xhigh'], effortsUnknown: false, defaultEffort: 'medium' }
+      : model) },
+  };
+  const mekaSelection = vi.fn();
+  const mekaSetEffort = vi.fn();
+  const mekaRemembered = new Map<string, string>();
+  const getMekaRow = (providerId: string) =>
+    screen.getByRole('listbox').querySelector<HTMLElement>(`[data-unified-anchor="model::${providerId}::${modelId}"]`)!;
+  const mountMekaDraft = (provider: ProviderView) => renderPanel({
+    vendorKey: 'pi', modelId: 'deepseek-v4-flash', currentProviderId: 'deepseek',
+    unifiedPanel: true, unifiedAgents: ['pi', 'codex'],
+    providersOverride: [provider, openaiProvider],
+    onUnifiedSelect: mekaSelection,
+    modelMemory: {
+      getFast: () => undefined,
+      setFast: vi.fn(),
+      getEffort: (agent, source, model) => mekaRemembered.get(`${agent}|${source}|${model}`),
+      setEffort: (agent, source, model, effort) => {
+        mekaSetEffort(agent, source, model, effort);
+        mekaRemembered.set(`${agent}|${source}|${model}`, effort);
+      },
+    },
+  });
+  const openMekaRail = async () => {
+    const rail = document.querySelector('[data-rail-item="provider:meka"]')!;
+    await act(async () => { fireEvent.click(rail); });
+    expect(rail.getAttribute('aria-pressed')).toBe('true');
+    expect(within(screen.getByRole('listbox')).getAllByRole('option')).toHaveLength(8);
+  };
+
+  const bare = mountMekaDraft(mekaProvider);
+  const openaiFlyout = await openFlyoutForRow(getMekaRow('openai'));
+  expect(within(openaiFlyout).getByRole('slider').getAttribute('aria-valuenow')).toBe('2');
+  await openMekaRail();
+  const mekaBareFlyout = await openFlyoutForRow(getMekaRow('meka'));
+  expect(within(mekaBareFlyout).queryByRole('slider')).toBeNull();
+  expect(mekaSetEffort).not.toHaveBeenCalled();
+  bare.unmount();
+
+  const supported = mountMekaDraft(mekaWithEfforts);
+  await openMekaRail();
+  const mekaFlyout = await openFlyoutForRow(getMekaRow('meka'));
+  const slider = within(mekaFlyout).getByRole('slider');
+  expect(slider.getAttribute('aria-valuemax')).toBe('3');
+  expect(slider.getAttribute('aria-valuenow')).toBe('1');
+  await act(async () => { fireEvent.keyDown(slider, { key: 'End' }); });
+  expect(mekaSetEffort).toHaveBeenCalledExactlyOnceWith('codex', 'meka', modelId, 'xhigh');
+  expect(mekaSelection).not.toHaveBeenCalled();
+  supported.unmount();
+
+  mountMekaDraft(mekaWithEfforts);
+  await openMekaRail();
+  const mekaReopened = await openFlyoutForRow(getMekaRow('meka'));
+  expect((await within(mekaReopened).findByRole('slider')).getAttribute('aria-valuenow')).toBe('3');
+  await act(async () => { fireEvent.click(getMekaRow('meka')); });
+  expect(mekaSelection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    engine: 'codex', providerId: 'meka', modelId, effort: 'xhigh',
+  }));
+});
+
 beforeEach(() => {
   vi.stubGlobal('electronAPI', {
     subscriptionAccounts: {

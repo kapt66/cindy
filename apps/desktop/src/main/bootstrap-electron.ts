@@ -770,6 +770,8 @@ import { registerLocalThemesIpc } from './local-themes/register';
 import { registerMekaSettingsIpc } from './meka-settings/ipc';
 // PSB 远程工作区（`psb:` transport）的 IPC 面；服务是懒单例，注册期不取 token、不发请求。
 import { registerPsbRemoteIpc } from './remote-workspace/ipc';
+import { registerMekaModelFilterIpc } from './maker-host/meka-model-filter-ipc.js';
+import { stopMekaModelFilters } from './maker-host/meka-model-filter.desktop.js';
 import { registerMekaModelSupplyIpc } from './maker-host/meka-model-supply-ipc.js';
 import { reconcileMekaSupplyAfterResume, startMekaSupplyLifecycle, stopMekaSupplyLifecycle } from './maker-host/meka-model-supply.desktop.js';
 import { startMekaSessionPromptSource } from './maker-host/meka-session-prompts.desktop.js';
@@ -10734,6 +10736,7 @@ app.on('ready', async () => {
   // 「Meka 助理 › 远程工作区」：PSB HTTP / 串流观看端 / 推送。不依赖 Maker 与 agent 二进制，
   // 与 mekaSettings 同一批注册（renderer 首次挂载即可 invoke）。
   registerPsbRemoteIpc();
+  registerMekaModelFilterIpc();
   registerMekaModelSupplyIpc();
   registerCindyFileIpc();
   registerVoiceInputIpc();
@@ -11046,6 +11049,7 @@ onQuit(
   },
   'sync',
 );
+onQuit('meka-model-filter', stopMekaModelFilters, 'sync');
 onQuit('meka-model-supply', stopMekaSupplyLifecycle, 'sync');
 onQuit(
   'provider-access-auth-listener',

@@ -19,6 +19,7 @@ import { toast } from '@/lib/toast';
 import { matchesModelName } from '@/lib/modelDisplayNames';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { favoritesSyncFailureI18nKey } from './favoritesSyncFailure';
+import { mekaFavoriteHasCandidate, type MekaPickerContains } from '@/lib/mekaModelAllowlist';
 import { Check, Loader2, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -146,6 +147,7 @@ export interface UnifiedModelPanelProps {
   scope: 'draft' | 'session';
   /** 可见性谓词(本机 modelVisibilityPrefs / device-link 被控端快照,由调用方注入)。 */
   isVisible: (providerId: string, model: CatalogModel, agent: AgentKind) => boolean;
+  mekaPickerContains?: MekaPickerContains | null;
   /** 整供应商排除(SSH 远程排除 chat-bridged Codex 源等)。 */
   excludeProvider?: (provider: ProviderView, agent: AgentKind) => boolean;
   /** 从来源栏与模型分组里收起、收藏与最近照常解析的供应商(见 buildUnifiedListSections)。 */
@@ -405,6 +407,7 @@ export function UnifiedModelPanel({
   agents,
   scope,
   isVisible,
+  mekaPickerContains,
   excludeProvider,
   listHiddenProviderIds,
   excludeModel,
@@ -891,7 +894,9 @@ export function UnifiedModelPanel({
     () =>
       buildUnifiedListSections({
         entries,
-        favorites,
+        favorites: mekaPickerContains && scope === 'draft' ? favorites.filter(item =>
+          mekaFavoriteHasCandidate(entries, providers, mekaPickerContains, item.providerId, item.modelId, item.agent === 'cc' ? 'claude-code' : item.agent),
+        ) : favorites,
         recentModels,
         ...(resolveDeviceFavorite ? { resolveForeignFavorite: resolveDeviceFavorite } : {}),
         query,
@@ -906,7 +911,7 @@ export function UnifiedModelPanel({
           ? { recommendation: { agent: liveEngineAgent, ...selected } }
           : {}),
       }),
-    [entries, favorites, recentModels, resolveDeviceFavorite, query, effectiveRail, effectiveEngineOf, providerOrder, t, scope, liveEngineAgent, selected.modelId, selected.providerId, listHiddenProviderIds],
+    [entries, favorites, recentModels, resolveDeviceFavorite, query, effectiveRail, effectiveEngineOf, providerOrder, t, scope, liveEngineAgent, selected.modelId, selected.providerId, listHiddenProviderIds, mekaPickerContains, providers],
   );
 
   // 打开或切视图时，把模型本体的当前行对齐到可视高度 35% 处；收藏可以滚出顶部。

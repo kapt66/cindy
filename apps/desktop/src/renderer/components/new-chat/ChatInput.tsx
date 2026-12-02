@@ -378,6 +378,7 @@ import { useSshCodexProviders } from '@/hooks/useSshCodexProviders';
 import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { chatEligibleSourcesForModel, effectiveSourceIdForModel } from '@cindy/model-providers';
+import type { MekaModelFilterSelection } from '../../../shared/meka-model-filter';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { resolveTaskModelSwitchDraftWrite } from '@/lib/taskModelSwitchDraft';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
@@ -649,6 +650,11 @@ interface ChatInputProps {
    * CCAgentSessionView(会话)用 deviceLinkModelMirror.makeMirrorAccessors 构建并传入。
    */
   modelMemoryOverride?: ModelMemoryAccessors;
+  mekaModelAllowlist?: MekaModelFilterSelection | null;
+  /** 打开模型菜单时重新读取 Meka 的 PSB 名单。 */
+  mekaModelAllowlistRefresh?: () => void;
+  /** 当前入口预期为 Meka 范围（即使 scope 尚未就绪）；不走种子收藏。 */
+  mekaModelFilterExpected?: boolean;
   /** Initial model from session data. When provided, overrides activeModel. */
   initialModel?: string;
   /** Initial effort from session data. null explicitly means the model has no effort selector. */
@@ -1356,6 +1362,9 @@ export function ChatInput({
   remoteAgentDevices,
   catalogHostDeviceId,
   modelMemoryOverride,
+  mekaModelAllowlist,
+  mekaModelAllowlistRefresh,
+  mekaModelFilterExpected,
   initialModel,
   initialEffort,
   baselineEffort,
@@ -10252,6 +10261,9 @@ export function ChatInput({
                   )}
                 >
                   {!sessionModelLoading && <ModelSelector
+                    mekaModelAllowlist={mekaModelAllowlist}
+                    mekaModelAllowlistRefresh={mekaModelAllowlistRefresh}
+                    mekaModelFilterExpected={mekaModelFilterExpected}
                     openRequest={modelPickerRequest}
                     onOpenRequestConsumed={onModelPickerRequestConsumed}
                     sshCodex={sshCodexCatalog}

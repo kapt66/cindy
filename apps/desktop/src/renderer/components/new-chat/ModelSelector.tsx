@@ -1,5 +1,7 @@
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { sameRunLocationProvider, duplicateSubscriptionProviders, subscriptionModelsCoveredBy } from '@cindy/model-providers';
+import { resolveMekaPickerAllowlist } from '@/lib/mekaModelAllowlist';
+import type { MekaModelFilterSelection } from '../../../shared/meka-model-filter';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { ProviderShareQuotaViewingContext, useProviderShareQuotaViewing } from '@/features/provider-share/useProviderShareWeeklyQuota';
 import { SpeedIcon } from './SpeedIcon';
@@ -160,6 +162,7 @@ import {
   unifiedModelEntries,
   visibleModelUnion,
   withEffectiveModelContextWindows,
+  type CatalogModel,
   type ProviderView,
 } from '@cindy/model-providers';
 import { isProviderLogoKind } from '@cindy/model-providers/branding';
@@ -750,6 +753,11 @@ export type ModelSelectorSource =
 export type ModelSelectorProps = ModelSelectorBaseProps & ModelSelectorSource;
 
 export interface ModelSelectorBaseProps {
+  mekaModelAllowlist?: MekaModelFilterSelection | null;
+  /** 打开菜单时刷新 Meka 的 PSB 名单（Meka 草稿/会话入口传入）。 */
+  mekaModelAllowlistRefresh?: () => void;
+  /** 当前入口预期为 Meka 范围（即使 scope 尚未就绪）；不走种子收藏。 */
+  mekaModelFilterExpected?: boolean;
   /** Nonzero request from a terminal-error recovery action; selection still uses the normal transaction. */
   openRequest?: number;
   onOpenRequestConsumed?: (nonce: number) => void;
@@ -987,6 +995,8 @@ export interface ModelSelectorBaseProps {
 export type ModelSelectorContentProps = ModelSelectorContentBaseProps & ModelSelectorSource;
 
 export interface ModelSelectorContentBaseProps {
+  mekaModelAllowlist?: MekaModelFilterSelection | null;
+  mekaModelFilterExpected?: boolean;
   /** 新任务的「让插件选」；只有草稿传(已有任务、伙伴对话不传)。 */
   pluginModels?: PluginModelsPickerProps;
   /** 新任务的模型组(用户建的模式与路线)；只有草稿传。 */
@@ -1268,6 +1278,8 @@ export function ModelSelectorContent(props: ModelSelectorContentProps) {
 const NO_MODEL_SELECTION = { providerId: null, modelId: '' } as const;
 
 function ModelSelectorContentView({
+  mekaModelAllowlist,
+  mekaModelFilterExpected,
   pluginModels,
   modelGroups,
   providersOverride,
@@ -2040,9 +2052,11 @@ function ModelSelectorContentView({
   // 小节):服务端目录用 `newSessionDefault` 标记推荐模型(gateway 下发),首个命中
   // 项以收藏形态投放。只投一次、取消不复种、已有收藏的用户不打扰 —— 这三条都由
   // seedDefaultFavorite 内部保证,这里重复跑只是 no-op。device-link 远程视图不投:
-  // 标记来自被控端目录,控制端的本机收藏不该被它污染。
+  // 标记来自被控端目录,控制端的本机收藏不该被它污染。Meka 范围不投：名单可能
+  // 在首帧后才到达/刷新，投出去会变成菜单里看不见、却已消耗一次性标记的收藏。
   useEffect(() => {
     if (!unifiedPanel || deviceId || mixedCatalog || unifiedSelectionPolicy === 'official') return;
+    if (mekaModelFilterExpected) return;
     const entries = unifiedModelEntries({
       providers,
       ...(unifiedAgents ? { agents: unifiedAgents } : {}),
@@ -2086,6 +2100,7 @@ function ModelSelectorContentView({
     unifiedScope,
     unifiedAgentsKey,
     unifiedSelectionPolicy,
+    mekaModelFilterExpected,
   ]);
 
   // 模型清单来源:本机会话从 live providers 派生(builtin + 自定义合集);device-link 远程会话
@@ -2305,6 +2320,32 @@ function ModelSelectorContentView({
         getModel(provider, id, rowAgentKind)?.disabled !== true,
     );
   };
+  const mekaRouteDisabled = (provider: ProviderView, id: string, agent: AgentKind) =>
+    providersOverride || (sshCodexActive && agent === 'codex') ? false : modelDisabledOf(provider, id, agent);
+  const mekaRouteDisabledRef = useRef(mekaRouteDisabled);
+  mekaRouteDisabledRef.current = mekaRouteDisabled;
+  const mekaPickerContains = useMemo(() => {
+    if (!mekaModelAllowlist || remoteBrowse || deviceId) return null;
+    return resolveMekaPickerAllowlist(mekaModelAllowlist, {
+      providers,
+      agents: unifiedPanel ? unifiedAgents : currentAgentKind ? [currentAgentKind] : undefined,
+      scope: unifiedScope,
+      isVisible: unifiedIsVisible,
+      excludeProvider: unifiedExcludeProvider,
+      excludeModel: unifiedExcludeModel,
+      isDisabled: (provider, id, agent) =>
+        (!unifiedPanel && !sourcesEnabled && !visibleModels.some(model => model.id === id)) ||
+        mekaRouteDisabledRef.current(provider, id, agent),
+      isHiddenProvider: providerId => hasRemoteAgent && runLocationFold.hiddenLocal.has(providerId),
+    });
+  }, [mekaModelAllowlist, remoteBrowse, deviceId, providers, unifiedPanel, unifiedAgents, currentAgentKind,
+    unifiedScope, unifiedIsVisible, unifiedExcludeProvider, unifiedExcludeModel, hasRemoteAgent, runLocationFold,
+    hasSavedKey, canReadKey, providersOverride, sshCodexActive, sourcesEnabled, visibleModels]);
+  const mekaPickerVisibility = useCallback(
+    (providerId: string, model: CatalogModel, agent: AgentKind) => unifiedIsVisible(providerId, model, agent) &&
+      (mekaPickerContains?.(providerId, model, agent) ?? true),
+    [unifiedIsVisible, mekaPickerContains],
+  );
 
   // ── 供应商分段 / flat 列表 ────────────────────────────────────────────────
   // sections 非空 = 按供应商分段(每行 = (供应商, 模型));null = flat(无供应商概念)。
@@ -2341,10 +2382,16 @@ function ModelSelectorContentView({
     // 被停用的当前来源只保留选中行(keepSelected 豁免语义)。
     const restrictSuspended = (pid: string, mid: string): boolean =>
       !(suspendedActiveSourceId && pid === suspendedActiveSourceId && mid !== modelId);
+    const mekaDraftProvider = !actualRoute && mekaPickerContains
+      ? sectionProviders.find(provider => provider.id === activeSourceId)
+      : undefined;
+    const mekaDraftModel = mekaDraftProvider && getModel(mekaDraftProvider, modelId, currentAgentKind);
+    const mekaDraftModelHidden = mekaDraftProvider && mekaDraftModel &&
+      !mekaPickerContains?.(mekaDraftProvider.id, mekaDraftModel, currentAgentKind);
     return buildProviderSections({
       providers: orderedSectionProviders,
       agent: currentAgentKind,
-      selectedModelId: modelId,
+      selectedModelId: mekaDraftModelHidden ? '' : modelId,
       selectedProviderId: activeSourceId,
       // device-link 远程会话使用被控端随 provider:list 返回的 override 快照，绝不套
       // 控制端本机 modelVisibilityPrefs。旧被控端不回传快照时 fail-open，保持兼容。
@@ -2364,7 +2411,7 @@ function ModelSelectorContentView({
             if (!restrictSuspended(pid, mid)) return false;
             const p = sectionProviders.find((x) => x.id === pid);
             const cat = p ? getModel(p, mid, currentAgentKind) : undefined;
-            return isModelEnabled(currentAgentKind, pid, {
+            return (!cat || (mekaPickerContains?.(pid, cat, currentAgentKind) ?? true)) && isModelEnabled(currentAgentKind, pid, {
               id: mid,
               defaultEnabled: cat?.defaultEnabled,
             });
@@ -2388,6 +2435,8 @@ function ModelSelectorContentView({
     visibilityVersion,
     deviceId,
     remoteProviders.modelVisibilityOverrides,
+    mekaPickerContains,
+    actualRoute,
   ]);
 
   const flatModels = useMemo(() => {
@@ -2433,8 +2482,22 @@ function ModelSelectorContentView({
           (model) => selectableIds.has(model.id) || (isCurrentModelHidden && model.id === modelId),
         )
       : base;
-    if (!q) return selectable;
-    return selectable.filter(
+    const mekaSelectable = !mekaPickerContains ? selectable : selectable.filter(model => {
+      if (actualRoute && model.id === modelId) return true;
+      const rowAgent = currentAgentKind ?? resolveVisibleModelAgentKind({
+        modelId: model.id, agentKind, providers,
+        ccModels: cc.capabilities?.availableModels ?? [],
+        codexModels: codex.capabilities?.availableModels ?? [],
+        piModels: pi.capabilities?.availableModels ?? [],
+      });
+      if (!rowAgent) return true;
+      const providerId = resolveCurrentSourceId(providers, activeSourceId, model.id, rowAgent);
+      const provider = providers.find(item => item.id === providerId);
+      const candidate = provider ? getModel(provider, model.id, rowAgent) : undefined;
+      return !providerId || !candidate || mekaPickerContains(providerId, candidate, rowAgent);
+    });
+    if (!q) return mekaSelectable;
+    return mekaSelectable.filter(
       (m) => matchesModelName(m, q, t),
     );
   }, [
@@ -2450,6 +2513,14 @@ function ModelSelectorContentView({
     modelId,
     visibilityVersion,
     remoteProviders.modelVisibilityOverrides,
+    mekaPickerContains,
+    actualRoute,
+    currentAgentKind,
+    activeSourceId,
+    cc.capabilities,
+    codex.capabilities,
+    pi.capabilities,
+    resolveCurrentSourceId,
   ]);
 
   // 选中判定:flat 模式只比模型 id;分段模式还要比供应商(同模型多供应商下只高亮当前来源那行)。
@@ -3795,7 +3866,8 @@ function ModelSelectorContentView({
             providerOrder={deviceId ? undefined : localProviders.providerOrder}
             {...(unifiedAgents ? { agents: unifiedAgents } : {})}
             scope={unifiedScope}
-            isVisible={unifiedIsVisible}
+            isVisible={mekaPickerVisibility}
+            mekaPickerContains={mekaPickerContains}
             {...(unifiedExcludeProvider ? { excludeProvider: unifiedExcludeProvider } : {})}
             {...(unifiedExcludeModel ? { excludeModel: unifiedExcludeModel } : {})}
             sourceVersion={[
@@ -4304,6 +4376,9 @@ function useTailCollapse(
 }
 
 export function ModelSelector({
+  mekaModelAllowlist,
+  mekaModelAllowlistRefresh,
+  mekaModelFilterExpected,
   openRequest = 0,
   onOpenRequestConsumed,
   pluginModels,
@@ -4423,6 +4498,7 @@ export function ModelSelector({
       const nextOpen = disabled ? false : next;
       const wasOpen = openRef.current;
       openRef.current = nextOpen;
+      if (nextOpen && !wasOpen) mekaModelAllowlistRefresh?.();
       if (nextOpen && !wasOpen && providersOverrideState) {
         providersOverrideState.refresh();
       } else if (nextOpen && !wasOpen && !deviceId && !providersOverride) {
@@ -4438,7 +4514,8 @@ export function ModelSelector({
       }
       setOpen(nextOpen);
     },
-    [deviceId, disabled, discovery, resetDiscoveryPresentation, providersOverride, providersOverrideState, sshCodexRefresh],
+    [deviceId, disabled, discovery, mekaModelAllowlistRefresh, resetDiscoveryPresentation, providersOverride,
+      providersOverrideState, sshCodexRefresh],
   );
 
   const consumedOpenRequest = useRef(0);
@@ -5246,6 +5323,8 @@ export function ModelSelector({
         </div>
       )}
     <ModelSelectorContentView
+      mekaModelAllowlist={mekaModelAllowlist}
+      mekaModelFilterExpected={mekaModelFilterExpected}
       modelId={modelId}
       effort={effort}
       onModelChange={onModelChange}

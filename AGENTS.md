@@ -205,6 +205,11 @@ Cindy 面向大众用户，让人以简单高效的方式用 AI 完成工作。�
   技能快照挂载、`vendorOptions` 的 Meka 键，或进程级 Meka 运行时 MCP 注册
   `registerMekaCapabilities` / `declareMekaRuntimeMcpAgents`）前，必须先读
   `docs/dev-rules/meka-injection-layer.md`。
+- 修改 Meka 会话模型过滤（PSB 两读口、菜单供应商／前缀映射、单路与零命中回退、
+  打开菜单刷新）、本机与 PSB 远程 Meka 会话的过滤范围判定前，必须先读
+  `docs/dev-rules/meka-model-filter.md`。
+- 修改 `meka` 托管来源、Sub2API 领钥/发现、租约与到期、本机 Meka Responses 代理，
+  或 PSB 远程 Meka 准入前，必须先读 `docs/dev-rules/meka-model-supply.md`。
 - 修改 Meka 助理会话的身份判定（`workspaceKind` 与 `(mekaProjectId, mekaRoleId)` 绑定）、
   会话创建时按工作区路径隐式绑定项目／角色、IM／伙伴对这类会话的可见性与项目投影，或改动
   「Meka 项目目录里的任务」行为前，必须先读
