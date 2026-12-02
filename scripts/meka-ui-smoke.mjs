@@ -11,7 +11,20 @@
  *
  * 前置：
  *   1. 应用已通过 `pnpm restart:desktop:remote` 起来（dev 模式默认开 remote debugging）；
- *   2. 端口来自该实例 userData 下的 `DevToolsActivePort`（或用 `--port` 显式指定）。
+ *   2. 端口来自该实例 userData 下的 `DevToolsActivePort`（或用 `--port` 显式指定）
+ *      —— 端口解析会优先认本 checkout 活动实例注册表里的 userData，多 profile 并存时不会串台。
+ *
+ * ⚠️ **2026-12-02（第九轮上游同步阶段 C 验收脚本修复）**：每次重启 dev（尤其异常退出后）应用会弹
+ * 「继续上次中断的任务」`alertdialog`，全屏遮罩**吞掉所有 CDP 真实鼠标点击**（DOM 读取不受影响），
+ * 阶段 C 现场因此出现 WL-2.1 超时 / WL-2.3 hash 未变 / WL-2.5 未翻转 / WL-13 语言菜单 0 项这类
+ * 假红。脚本启动后与每个检查前都会做一次确定性处置（点「暂不继续」；先真实鼠标、必要时页面内
+ * click 兜底），处置证据进 stderr 与 `--json`；未能关闭则按前置不满足退出码 2，不让它伪装成检查
+ * FAIL。实现与契约见 `scripts/shared/meka-smoke-dialogs.mjs`。
+ *
+ * **2026-12-02 第二轮加固（复跑反馈）**：复跑中本脚本有一次在候选列表仍异步加载时连续 7 次点击
+ * 未关掉弹窗 → 误报前置失败。现在改为「只读候选预判 + 120s 时间盒 + 递增轮询 + 每次尝试证据」：
+ * `interruptedResumeCandidates()` 为 0 立即返回（正常场景零等待），> 0 才等出现/关闭，最长各
+ * 120s；每次尝试（cdp-mouse / js-click 与耗时）都记进证据，关不掉仍 exit 2。
  *
  * 用法：
  *   pnpm desktop:ui-smoke                      # 自动解析端口
@@ -31,10 +44,30 @@ import { fileURLToPath } from 'node:url';
 
 import WebSocket from 'ws';
 
+import {
+  describeResumeDialogResult,
+  dismissStartupResumeDialog,
+  mergeResumeDialogEvidence,
+} from './shared/meka-smoke-dialogs.mjs';
+import { candidateUserDataDirs } from './shared/meka-smoke-support.mjs';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_PORT = 9222;
 const READY_TIMEOUT_MS = 30_000;
 const STEP_TIMEOUT_MS = 10_000;
+/**
+ * 启动期恢复弹窗的时间盒（2026-12-02 复跑后加固）：候选预判为 0 时立即返回；候选 > 0 时
+ * 最长等 120s 让它出现（复跑中遇到过候选列表仍在异步加载、连续 7 次点击未关掉），出现后
+ * 再最长试 120s 关闭。等待/每次尝试都记进证据（stderr 与 `--json`）。
+ */
+const STARTUP_DIALOG_APPEAR_WAIT_MS = 120_000;
+/**
+ * 每个检查前的快速复检：正常情况下本 window 已处置过（helper 在成功关闭后打标记）⇒ 立即返回；
+ * 只有渲染器重挂清掉标记后才需要等弹窗重新出现，给 15s（候选为 0 时仍然立即返回）。
+ */
+const CHECK_DIALOG_APPEAR_WAIT_MS = 15_000;
+/** 每个检查前复检的关闭时间盒（可见才尝试关闭）。 */
+const CHECK_DIALOG_CLOSE_TIMEOUT_MS = 20_000;
 
 function parseArgs(argv) {
   const options = { port: null, userDataDir: null, json: false, filter: null };
@@ -67,11 +100,14 @@ function portFromUserData(userDataDir) {
 
 function resolvePort(options) {
   if (options.port) return options.port;
-  const candidates = [
-    options.userDataDir,
-    process.env.XDT_USER_DATA_DIR,
-    process.env.APPDATA ? path.join(process.env.APPDATA, 'CindyMeka-dev2-dev') : null,
-  ].filter(Boolean);
+  // 候选顺序与 meka-session-smoke 共用同一实现：`--user-data-dir` > `XDT_USER_DATA_DIR` >
+  // 本 checkout 活动实例注册表里的 userDataDir > dev 默认隔离沙箱 > 正式版 profile。
+  const candidates = candidateUserDataDirs({
+    rootDir: ROOT,
+    explicitUserDataDir: options.userDataDir,
+    envUserDataDir: process.env.XDT_USER_DATA_DIR ?? null,
+    appDataRoot: process.env.APPDATA ?? null,
+  });
   for (const dir of candidates) {
     const port = portFromUserData(dir);
     if (port) return port;
@@ -707,6 +743,7 @@ async function main() {
   const session = await CdpSession.connect(target.webSocketDebuggerUrl);
   const results = [];
   let summaryLanguageRestored = null;
+  let resumeDialog = null;
   const ctx = {
     session,
     hash: () => session.evaluate('location.hash'),
@@ -725,6 +762,24 @@ async function main() {
       timeoutMs: READY_TIMEOUT_MS,
       label: 'renderer ready',
     });
+
+    // 启动期「继续上次中断的任务」恢复弹窗：全屏遮罩会吞掉所有 CDP 真实鼠标事件，阶段 C 现场因此
+    // 出现过 WL-2.x / WL-13 假红（see header 2026-12-02）。关不掉就按前置不满足退出，不让环境问题
+    // 伪装成检查 FAIL。处置契约见 `scripts/shared/meka-smoke-dialogs.mjs`。
+    resumeDialog = mergeResumeDialogEvidence(
+      resumeDialog,
+      await dismissStartupResumeDialog(session, {
+        appearWaitMs: STARTUP_DIALOG_APPEAR_WAIT_MS,
+        closeTimeoutMs: STARTUP_DIALOG_APPEAR_WAIT_MS,
+      }),
+    );
+    console.error(`desktop:ui-smoke: ${describeResumeDialogResult(resumeDialog)}`);
+    if (resumeDialog.detected && !resumeDialog.dismissed) {
+      console.error(
+        'desktop:ui-smoke: 恢复弹窗未能关闭（遮罩会吞掉真实鼠标事件）；先人工点「暂不继续」再重跑。',
+      );
+      return 2;
+    }
 
     // 多数断言依赖中文文案（侧栏「Meka」「插件」、面板卡片名等），而语言选择器的
     // aria-label 会被本地化、没有稳定 testid。因此先把语言归一到简体中文，跑完再还原：
@@ -750,6 +805,22 @@ async function main() {
     try {
       for (const check of CHECKS) {
         if (options.filter && !check.id.includes(options.filter) && !check.name.includes(options.filter)) continue;
+        // 渲染器重载/设置页 long-task 期间恢复弹窗可能重新出现；每个检查前快速复检
+        // （已处置过或候选为 0 时立即返回；只有标记被重挂清掉时才等 15s 让它重新出现）。
+        const dialogBeforeCheck = await dismissStartupResumeDialog(session, {
+          appearWaitMs: CHECK_DIALOG_APPEAR_WAIT_MS,
+          closeTimeoutMs: CHECK_DIALOG_CLOSE_TIMEOUT_MS,
+        }).catch(() => null);
+        if (dialogBeforeCheck?.detected) {
+          resumeDialog = mergeResumeDialogEvidence(resumeDialog, dialogBeforeCheck);
+          console.error(
+            `desktop:ui-smoke: [${check.id}] 检查前复检：${describeResumeDialogResult(dialogBeforeCheck)}`,
+          );
+          if (!dialogBeforeCheck.dismissed) {
+            console.error('desktop:ui-smoke: 恢复弹窗在检查期间出现且未能关闭，中止（避免把它当成检查 FAIL）。');
+            return 2;
+          }
+        }
         let outcome;
         try {
           outcome = await check.run(ctx);
@@ -775,6 +846,7 @@ async function main() {
   const summary = {
     port,
     target: target.url,
+    resumeDialog,
     checked: results.length,
     pass: results.filter((r) => r.status === 'pass').length,
     fail: failed.length,

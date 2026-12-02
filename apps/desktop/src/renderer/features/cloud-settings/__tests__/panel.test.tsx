@@ -232,14 +232,16 @@ describe('shared native cloud settings', () => {
       vi.mocked(toast.error).mockClear();
       vi.mocked(toast.success).mockClear();
     });
-    const prompt = async () => {
+    // 变量名避开裸 `prompt`:unsupportedBrowserPrompt 守卫用 AST 判定「直接调用 prompt(...)」,
+    // 无法区分同名局部 mock,会把本文件当成浏览器 prompt 调用。
+    const openPromptEditor = async () => {
       const input = await screen.findByRole('textbox', { name: 'settings.personalization.ariaLabel' });
       await ready(input);
       return input as HTMLTextAreaElement;
     };
     it('says nothing when the save did arrive', async () => {
       const { save, original } = setup();
-      const input = await prompt();
+      const input = await openPromptEditor();
       save.mockImplementationOnce(async (...args) => {
         await original(...args);
         throw Error('CLOUD_SETTINGS_SAVE_UNCONFIRMED');
@@ -255,7 +257,7 @@ describe('shared native cloud settings', () => {
     });
     it('reports a save that did not arrive, keeps the text and does not send it again', async () => {
       const { save } = setup();
-      const input = await prompt();
+      const input = await openPromptEditor();
       save.mockRejectedValueOnce(Error('CLOUD_SETTINGS_SAVE_UNCONFIRMED'));
       fireEvent.change(input, { target: { value: 'lost' } });
       fireEvent.click(screen.getByRole('button', { name: 'settings.personalization.save' }));
@@ -267,7 +269,7 @@ describe('shared native cloud settings', () => {
     });
     it('shows the read failure notice when the check cannot read', async () => {
       const { client, save } = setup(undefined, undefined, false);
-      const input = await prompt();
+      const input = await openPromptEditor();
       save.mockRejectedValueOnce(Error('CLOUD_SETTINGS_SAVE_UNCONFIRMED'));
       // Reading stays broken: the notice stays until it works again.
       vi.spyOn(client, 'read').mockRejectedValue(Error('CLOUD_SETTINGS_UNAVAILABLE'));

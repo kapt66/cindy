@@ -13,6 +13,7 @@ import {
   filterFolderPickerOptions,
   type FolderPickerOption,
 } from '../FolderPickerPopover';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 
 const project = (name: string, dir = 'makecindy'): FolderPickerOption => ({
   path: `/Users/me/Projects/${dir}/${name}`,
@@ -411,18 +412,21 @@ describe('FolderPickerPopover wheel routing', () => {
   // 远程工作区渠道（PSB）：项目胶囊变成工作区下拉，不再列本机项目 / 对话 / 浏览入口。
   it('scopes the popover to the PSB workspace picker in the remote-workspace channel', () => {
     render(
-      <FolderPickerPopover
-        open
-        onOpenChange={vi.fn()}
-        onSelect={vi.fn()}
-        projectOptions={manyProjects}
-        psbRemoteOnly
-        psbSelectedWorkspaceId={null}
-        onSelectPsbWorkspace={vi.fn()}
-        onCreatePsbWorkspace={vi.fn()}
-      >
-        <button type="button">trigger</button>
-      </FolderPickerPopover>,
+      // PsbWorkspacePicker 的占用确认走全局 useConfirmDialog（WL-30），测试补 Provider。
+      <ConfirmDialogProvider>
+        <FolderPickerPopover
+          open
+          onOpenChange={vi.fn()}
+          onSelect={vi.fn()}
+          projectOptions={manyProjects}
+          psbRemoteOnly
+          psbSelectedWorkspaceId={null}
+          onSelectPsbWorkspace={vi.fn()}
+          onCreatePsbWorkspace={vi.fn()}
+        >
+          <button type="button">trigger</button>
+        </FolderPickerPopover>
+      </ConfirmDialogProvider>,
     );
     // 工作区下拉本体出现（真实组件；无 PSB 桥时会显示可重试的读取失败，而不是空白）。
     expect(screen.getByTestId('psb-workspace-picker')).toBeTruthy();

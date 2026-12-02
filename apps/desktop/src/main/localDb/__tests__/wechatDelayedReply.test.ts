@@ -39,7 +39,9 @@ it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'm
     CREATE TABLE media_blobs(hash TEXT PRIMARY KEY, ext TEXT, mime_type TEXT, bytes INTEGER, is_cache INTEGER, created_at INTEGER, last_access_at INTEGER);
     CREATE TABLE media_refs(id TEXT PRIMARY KEY, hash TEXT, ref_kind TEXT, ref_id TEXT, origin_session_id TEXT, origin_kind TEXT, origin_id TEXT, label TEXT, created_at INTEGER);
     INSERT INTO sessions(id) VALUES('old-session'),('fresh-session');`);
-  sql.exec(readFileSync(path.resolve(process.cwd(), 'drizzle/0082_daffy_calypso.sql'), 'utf8').replaceAll('--> statement-breakpoint', ''));
+  // Meka 谱系：wechat_* 表由 `0089_upstream_wechat_and_group_messages` 创建
+  // （该 migration 承载上游 0082_daffy_calypso 的等价 DDL；Meka 0082 是 meka_product_schema 占位）。
+  sql.exec(readFileSync(path.resolve(process.cwd(), 'drizzle/0089_upstream_wechat_and_group_messages.sql'), 'utf8').replaceAll('--> statement-breakpoint', ''));
   const files = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const isMedia = mode.startsWith('media');

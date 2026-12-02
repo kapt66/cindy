@@ -270,7 +270,7 @@ identity.displayTemplate 时,`/oauth` 回查与连接结果里 account.label 给
   redirectPort 同时声明(302 目标端口/路径在 broker 服务端写死,三者一套约定)。
 
 **设备码登录(可选,`deviceAuthorizationUrl`)**:服务商支持 RFC 8628 设备码登录时可免 loopback 回调与
-重定向 URL 登记,声明方式、本机 / 远程行为与限制见 §4.7.3。
+重定向 URL 登记,声明方式、本机 / 远程行为与限制见 §4.7.4。
 
 连接时还可以降面授权:`POST /oauth/<key>/connect` 支持可选 body
 `{"scopes":[...]}`——本次授权只申请清单 scopes 的**非空子集**(如"只读连接"
@@ -543,7 +543,7 @@ Node Worker 应调用 `cindy.fetch`；将这类引用用于 `node.secretBindings
 Host 写入，插件 PUT/POST 标记返回 400，既有密钥的状态读取保持。引用不能作为另一个引用的来源。旧插件、普通密钥和原有 OAuth 账号
 无需迁移或重配；手机端建立引用尚不支持，仍在执行电脑的 Cindy 详情页操作。
 
-## 4.7.3 OAuth 设备码登录
+## 4.7.4 OAuth 设备码登录
 
 可选字段 `deviceAuthorizationUrl`(声明在 `network.secrets[].oauth` 里,字段见 §2):服务商支持 RFC 8628 Device Authorization
 Grant(飞书、GitHub、微软等,常见于「扫码 / 命令行登录」)时,在 oauth 详单里声明设备码端点即可,

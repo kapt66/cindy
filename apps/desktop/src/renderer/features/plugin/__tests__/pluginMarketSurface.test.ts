@@ -51,6 +51,17 @@ const ALLOWED_DIRECT_CHANNEL_CALLS: Record<string, readonly string[]> = {
   'lib/updateAllController.ts': ['pluginMarket.detail', 'pluginMarket.install'],
   // Meka 渠道没有本地图标批量读取端点，图标批量读取只服务 Cindy 面。
   'lib/usePluginMarketIcon.ts': ['pluginMarket.localIcons'],
+  // 下面几个 lib helper 只在 Cindy 面被调用（聊天插件提示、设置页官方模型插件步骤、
+  // cc-agent 的插件装配）；Meka 前台页面的安装/更新/卸载走自己的 installFromActiveMarket
+  // 与 handleUninstall，不会经过这些函数。保留直连是为了让它们继续复用上游
+  // pluginMarket 通道的错误/确认语义；若将来从 Meka 面调用，必须改成注入 surface API。
+  'lib/installReviewedMarketRelease.ts': ['pluginMarket.install'],
+  'lib/pluginInPlace.ts': ['pluginMarket.lookup', 'pluginMarket.detail', 'pluginMarket.install'],
+  // 上游本机进度订阅（plugin-market:install-progress）；Meka 渠道进度由页面单独订阅
+  // mekaPluginMarket.onInstallProgress，不共用这条通道。
+  'lib/pluginInstallProgress.ts': ['pluginMarket.onInstallProgress'],
+  // Cindy 默认卸载适配器；Meka 页传自己的渠道感知 handleUninstall，不调用它。
+  'lib/useUninstallPlugin.ts': ['pluginMarket.uninstall'],
 };
 
 const directChannelCalls = pageAndLibSources.flatMap(({ file, source }) =>

@@ -26,11 +26,13 @@ vi.mock('@/lib/toast', () => ({ toast: toasts }));
 const DEVICE = 'cloud-device-1';
 type Handler = (args: unknown[]) => unknown;
 let im: Record<string, Handler>;
-let prompt: (request: Record<string, unknown>) => unknown;
+// 变量名避开裸 `prompt`:unsupportedBrowserPrompt 守卫用 AST 判定「直接调用 prompt(...)」,
+// 无法区分同名局部 mock,会把本文件当成浏览器 prompt 调用(测试里的 API 仍是 mock)。
+let promptHandler: (request: Record<string, unknown>) => unknown;
 const invoke = vi.fn(async (device: string, channel: string, args: unknown[]) => {
   expect(device).toBe(DEVICE);
   if (channel === CLOUD_PERSONALIZATION_CHANNEL)
-    return prompt(args[0] as Record<string, unknown>);
+    return promptHandler(args[0] as Record<string, unknown>);
   expect(channel).toBe(CLOUD_IM_SETTINGS_CHANNEL);
   const request = args[0] as { call: string; args: unknown[] };
   const handler = im[request.call];
@@ -142,7 +144,7 @@ describe('cloud IM native sections', () => {
 
   it('shows and saves the instance prompt with its revision', async () => {
     let state = { status: 'ready', ownerGeneration: 2, revision: 'r1', userPrompt: 'hello', customized: true };
-    prompt = (request) => {
+    promptHandler = (request) => {
       if (request.op === 'save') {
         expect(request).toEqual({ op: 'save', ownerGeneration: 2, revision: 'r1', userPrompt: 'hello!' });
         state = { ...state, revision: 'r2', userPrompt: 'hello!' };
@@ -166,7 +168,7 @@ describe('cloud IM native sections', () => {
   });
 
   it('keeps only the page title on a runtime without the prompt channel', async () => {
-    prompt = () => {
+    promptHandler = () => {
       throw Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] not supported');
     };
     render(

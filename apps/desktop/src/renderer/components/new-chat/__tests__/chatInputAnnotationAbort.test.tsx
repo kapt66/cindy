@@ -9,6 +9,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import * as cindyImport from '@/cindy-brain/importCindyFile';
+import { AuthProvider } from '@/contexts/AuthContext';
 import { toast } from '@/lib/toast';
 import type { ComponentProps, ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
@@ -394,7 +395,8 @@ it('keeps package, file, mention and task-link drops separate from card resource
   supplyRangeGeometry();
   const open = vi.spyOn(cindyImport, 'importCindyFile').mockResolvedValue(undefined);
   redeemDrag.mockReset().mockResolvedValue(undefined);
-  render(<GlobalDropImportListener onOpenShareImport={vi.fn()} />);
+  // GlobalDropImportListener 用 useAuth 取 dataOwnerId(装入归因),真实壳层由 AuthProvider 提供。
+  render(<AuthProvider><GlobalDropImportListener onOpenShareImport={vi.fn()} /></AuthProvider>);
   const view = renderComposer({ sessionId: 'composer-regression' });
   await waitFor(() => expect(h.editor).not.toBeNull());
   const target = h.editor!.view.dom.closest('[data-split-group-composer-drop-target]')!;
@@ -475,7 +477,10 @@ it.each([
   await act(async () => fireEvent.click(send));
   await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
   expect(onSend.mock.calls[0]?.[6]?.agentReferences).toEqual(expect.arrayContaining([
-    expect.objectContaining({ kind: 'bot', botId: 'rosa', href: 'cindy://bot/rosa' }),
+    // Bot chip 的 href 是 buildBotReferenceHref 生成的深链：Meka 主 scheme 为
+    // cindy-meka://（解析侧仍兼容上游 cindy://，见 sessionDeepLink 契约与
+    // composerStructuredLists.test.ts 的 bot chip 用例），故此处按主 scheme 断言。
+    expect.objectContaining({ kind: 'bot', botId: 'rosa', href: 'cindy-meka://bot/rosa' }),
   ]));
 });
 

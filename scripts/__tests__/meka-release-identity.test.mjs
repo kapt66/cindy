@@ -254,14 +254,19 @@ test('packaged version assertion matrix', () => {
 });
 
 test('packaging asserts the artifact version after make and before collecting artifacts', () => {
-  const packager = read('apps/desktop/scripts/package-desktop.mjs');
-  const makeAt = packager.indexOf('runForgeMake({ platform, arch, region, version, versionless, noSign });');
+  const packager = read('apps/desktop/scripts/package-desktop.mjs').replace(/\r\n/g, '\n');
+  // 上游把调用改成多行对象字面量（并新增 webAuthnAppleTeamId / deferMacSigning 参数）：
+  // 按「行首 runForgeMake({ ... });」定位调用，而不是写死单行参数表；同时仍要求
+  // make 收到 version，保持旧锚点的强度。
+  const makeMatch = /\n[ \t]*runForgeMake\(\{\n([\s\S]*?)\n[ \t]*\}\);/.exec(packager);
+  assert.ok(makeMatch, 'runForgeMake 调用点必须存在');
+  assert.match(makeMatch[1], /^[ \t]*version,$/m, 'runForgeMake 必须收到 version');
+  const makeAt = makeMatch.index;
   const assertAt = packager.indexOf(
     'verifyPackagedAppVersion({ appName, platform, arch, version, versionless });',
   );
   const collectAt = packager.indexOf('await finishers[platform]({');
 
-  assert.ok(makeAt > 0, 'runForgeMake 调用点必须存在');
   assert.ok(assertAt > makeAt, '产物级版本断言必须在 runForgeMake 之后');
   assert.ok(collectAt > assertAt, '产物级版本断言必须在产物归集之前');
   assert.match(packager, /APP_VERSION: version/);

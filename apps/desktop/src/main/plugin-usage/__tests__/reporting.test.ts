@@ -107,7 +107,9 @@ it('rejects a queued personal target before contacting the market API', async ()
 it('keeps all sources in the local ledger and posts only verified public and organization calls', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
   const db = new Database(':memory:');
-  for (const migration of ['0128_demonic_odin', '0132_abnormal_dazzler']) {
+  // Meka 谱系按自己的编号建同一批表：0131 建 plugin_usage_subjects/events（等价上游 0128），
+  // 0135 的 entry_kind ALTER 等价上游 0132。夹具按「表由谁创建」取 Meka 的编号。
+  for (const migration of ['0131_demonic_odin', '0135_abnormal_dazzler']) {
     db.exec(readFileSync(new URL(`../../../../drizzle/${migration}.sql`, import.meta.url), 'utf8'));
   }
   const client = { tx: async (_name: string, args: unknown) => runPluginUsageTransaction(db, args) } as DbClient;

@@ -355,7 +355,7 @@
     "mentionUnavailable": "Anggota yang disebut sudah tidak tersedia. Pilih ulang sebelum mengirim.",
     "mentionAmbiguous": "Ada beberapa anggota bernama “{{name}}”. Pilih yang dimaksud dari daftar @.",
     "notFound": "Obrolan grup ini sudah tidak ada",
-    "hostNotReady": "Cindy masih bersiap. Coba lagi nanti.",
+    "hostNotReady": "{{appName}} masih bersiap. Coba lagi nanti.",
     "planOpen": "Pembagian kerja sedang berjalan. Selesaikan atau hentikan dulu sebelum memulai yang baru.",
     "planClosed": "Rencana ini sudah berakhir atau diperbarui.",
     "invalidAttachment": "Lampiran ini tidak bisa dibaca. Pilih ulang lalu kirim.",

@@ -25,6 +25,9 @@ vi.mock('../../appSessionState.js', async () => {
     activeOwnerScopeKey: (): string => 'test-owner',
     getActiveAppSession: () => ({ dataOwnerId: 'test-owner', generation: 1 }),
     dataOwnerStorageKey: (ownerId: string): string => ownerId,
+    // 桌面 provider service 会加载 Meka 供应模块，它在模块作用域读取这两个 owner 边界端口。
+    isAppSessionBoundaryPending: (): boolean => false,
+    onAppSessionInvalidated: (): (() => void) => () => {},
   };
 });
 

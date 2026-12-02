@@ -2510,6 +2510,17 @@ export class AgentInputCoordinator {
         this.deps.onOwnerMessage?.(sessionId, item);
       }
     }
+    if (!preservesAutoResume) {
+      // 有用户动作入队(用户自己接手,或自愈的续跑指令本身)→ 撤掉「重新连接中」提示。
+      // Scheduler 只是同一串行队列里的自动输入，不代表用户接手，不能取消正在退避的
+      // 自动续跑；它会保持 FIFO，等当前恢复生命周期收口后再派发。
+      // 不清会在两个方向出错：host 侧 `isAutoResumePending` 继续为真会把用户新 turn
+      // 的失败一起压掉；退避定时器到点也仍会代发一条隐藏续跑指令，插在用户消息前面。
+      // 还没做出接管决策的候选(延后结算窗口)同样要作废，否则结算时会再接管一次。
+      state.autoResumePending = null;
+      state.autoResumeAttemptToken = null;
+      markPendingTerminalSupersededByUser(state.activeTurn);
+    }
     // 崩溃恢复暂停队列的死锁解除(2026-07-14):恢复暂停只防"重启后自动替用户
     // 发送",用户显式输入(composer 发送 / 中断横幅「继续任务」,均经 INPUT_ENQUEUE
     // 携带本 flag)即视为放行——否则「继续任务」只是往暂停队列再塞一条,永远

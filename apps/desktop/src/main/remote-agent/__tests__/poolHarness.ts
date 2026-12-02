@@ -87,7 +87,9 @@ function compileRegisterPart(startAt: string, endAt: string, wrap: (source: stri
     compilerOptions: { target: ScriptTarget.ES2022 },
   }).outputText;
 }
-const compiledBootstrap = compileRegisterPart('  async function bootstrapSession(', '  installLocalAgentVisibleSessionHost(', source =>
+const compiledBootstrap = compileRegisterPart(
+  '  const inFlightSessionBootstraps = new Map<string, Promise<BootstrapSessionResult>>();',
+  '  installLocalAgentVisibleSessionHost(', source =>
   `${source}
 return (opts, assertCurrent, reconnect) => bootstrapSession(opts, assertCurrent, false, reconnect);`);
 const compiledCapture = compileRegisterPart('    captureSharedReconnectRecovery: (session)', '    markOrcaRoleIfNeeded,', source =>
@@ -181,6 +183,26 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
   const same = (field: keyof Row, value: unknown) => (row: Row) => row[field] === value;
   const bindings = {
     getInstanceConfig: () => null,
+    // 合并后 bootstrap 外层是 in-flight 去重包装：它无条件问 live Maker 要 session，
+    // 恢复分支还会经 Maker 关闭旧句柄。走这些分支的用例自己传 `maker`（`...ports`
+    // 覆盖本默认值）；其余用例给一个最小视图，保持包装与 funnel 都是真实实现。
+    maker: { getSession: () => undefined, closeSession: async () => {}, closeSessionIfCurrent: async () => 'closed' },
+    // 合并后 funnel 在启动前新增了 Meka 身份收口（ensure 持久绑定 → 按路径解析 →
+    // 注入运行时）。这些账号恢复用例全是普通会话：三个分叉都走「无绑定」分支，远端
+    // bundle/隧道也保持关闭；真实绑定语义由 Meka 自己的用例覆盖。`ports` 里的同名
+    // 端口仍可覆盖本组默认值。
+    ensurePersistedMekaSessionBinding: async () => null,
+    resolveSessionIdentityForCreate: async () => ({}),
+    applyMekaRuntimeConfig: async () => ({ didApply: false }),
+    parseMcprRemoteHostId: () => null,
+    hasMekaSkillSnapshotEntries: () => false,
+    buildMekaRemoteCodexBundle: () => null,
+    ensureRemoteCodexCapability: async () => null,
+    bindSessionRemoteCodex: () => undefined,
+    unbindSessionRemoteCodex: noop,
+    releaseRemoteCodexCapability: noop,
+    insertProvisionedSessionRow: async () => false,
+    getProviderGroupGuestSwitch: () => ({ takeForOpen: () => undefined, release: noop, takeNewRound: noop }),
     currentSessionCreationSignal: noop,
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,

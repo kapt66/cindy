@@ -119,7 +119,9 @@ describe('right sidebar · add tab', () => {
       'rightSidebar.tabs.kinds.fileBrowser',
     );
     await chooseByKeyboard(1);
-    expect(onAdd).toHaveBeenCalledWith('review');
+    // 上游 TabCreationMenu.select 契约已变为 (kind, options?)：AddTabDropdown 会把
+    // 当前分组与「已打开」通知回调一起传下来（AddTabDropdown.tsx / useTabCreationMenu.ts）。
+    expect(onAdd).toHaveBeenCalledWith('review', { groupId: 'right', onGlobalTabSelected: undefined });
     expect(screen.queryByRole('menu')).toBeNull();
     // Esc / select returns focus to the "+" button.
     await waitFor(() => expect(document.activeElement).toBe(add));

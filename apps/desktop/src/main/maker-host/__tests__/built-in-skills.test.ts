@@ -225,11 +225,11 @@ describe('built-in Skills', () => {
     for (const example of ['static/ghost.json', 'static/main.js', 'static/ui/page.html', 'loader/main.js', 'loader/ui/page.html', 'files/main.js', 'REFERENCE.md', 'README.md']) {
       expect(fs.statSync(path.join(references, 'examples/interactive-pages', example)).isFile()).toBe(true);
     }
-    // Meka Host 在共享 Skill 正文后追加 4.25/4.26 章节（见 forgeGuide.ts），
+    // Meka Host 在共享 Skill 正文后追加 4.27/4.28 章节（见 forgeGuide.ts），
     // 它们不属于上游 references 文件；这里只对 Meka 追加段豁免，防止上游
     // 正文漏拆时被误放行。
     remainingGuide = remainingGuide.replace(
-      /## 4\.2[56] [\s\S]*?(?=\n## |$)/g,
+      /## 4\.2[78] [\s\S]*?(?=\n## |$)/g,
       '',
     );
     expect(remainingGuide.trim()).toBe('');

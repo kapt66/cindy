@@ -27,13 +27,6 @@
     }
   },
   "localLogs": {
-    "upload": "Unggah log",
-    "uploadResult": {
-      "unavailable": "Unggah log belum dikonfigurasi di versi ini.",
-      "consentRequired": "Setujui Kebijakan Privasi sebelum mengunggah log.",
-      "empty": "Belum ada log terbaru. Aktifkan perekaman dan reproduksi masalahnya dulu.",
-      "failed": "Unggahan gagal; log tetap tersimpan di ponsel ini."
-    },
     "title": "Log Debug",
     "record": "Rekam log",
     "export": "Ekspor log",
@@ -42,9 +35,9 @@
     "failed": "Tidak bisa menyimpan atau membagikan log. Coba lagi.",
     "clearHint": "Hapus log diagnostik yang tersimpan?",
     "cancel": "Batal",
-    "uploadCopied": "Log terunggah. Kode {{code}} disalin",
-    "uploadSucceeded": "Log terunggah. Kode {{code}}",
-    "footer": "Log disimpan di ponsel ini paling lama 7 hari atau 8 MB dan tidak pernah diunggah otomatis. Log lengkap yang diekspor tidak memuat isi obrolan dan kredensial; unggahan hanya mengirim catatan operasi yang sudah difilter dan info versi."
+    "footer": "Log disimpan di ponsel ini paling lama 7 hari atau 8 MB dan tidak pernah diunggah. Log lengkap yang diekspor tidak memuat isi obrolan dan kredensial.",
+    "exportHint": "Share detailed local logs for troubleshooting. No conversation content or credentials.",
+    "options": "Log options"
   },
   "title": "Pengaturan",
   "promptRecommendation": {

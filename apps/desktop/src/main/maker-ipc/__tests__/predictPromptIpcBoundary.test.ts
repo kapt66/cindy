@@ -250,7 +250,14 @@ vi.mock('electron', () => ({
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }),
 }));
-vi.mock('../../appSessionState.js', () => ({ getDataOwnerLifetime: () => 0, activeOwnerScopeKey: () => h.ownerScope }));
+vi.mock('../../appSessionState.js', () => ({
+  getDataOwnerLifetime: () => 0,
+  activeOwnerScopeKey: () => h.ownerScope,
+  // The desktop provider service also loads the Meka model supply module, which reads these
+  // owner-boundary ports at module scope.
+  isAppSessionBoundaryPending: () => false,
+  onAppSessionInvalidated: () => () => {},
+}));
 vi.mock('../../localDb/client/current.js', () => ({
   getDbClient: () => ({
     drizzle: {

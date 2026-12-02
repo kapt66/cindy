@@ -370,6 +370,11 @@ describe('CreateWorkerPopover', () => {
       // 缺了它那些赋值会抛 `Cannot assign to read only property 'electronAPI'`。
       writable: true,
       value: {
+        // 上游本轮把 Worker 角色/权限偏好改为 owner-scoped：`workerCreationPrefs`
+        // 依赖这个 key 读写同一份 localStorage。Meka 的 mekaSettings mock 是**追加**
+        // 到默认桩上的，不能把上方 beforeEach 设置的 workerPrefsOwnerScopeKey 盖掉，
+        // 否则角色预设 / 默认权限 / 插件引擎选择等持久化断言全部失联。
+        workerPrefsOwnerScopeKey,
         mekaSettings: {
           getP4: vi.fn(async () => ({
             p4RootPath: 'C:\\P4',

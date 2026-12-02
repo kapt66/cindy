@@ -32,6 +32,11 @@ vi.mock('../schemaStartupPolicy', () => ({ runSchemaStartupPolicy: vi.fn(async (
 vi.mock('../dbSlimmingWorkerClient', () => ({ deferReleaseUntilDbSlimmingWorkerTermination: () => false }));
 vi.mock('../modelDefaultsProfile', () => ({ ownerDatabasePath: (root: string, user: string) => path.join(root, `${user}.db`), prepareModelDefaultsProfile: vi.fn() }));
 vi.mock('../../devStartupStatus', () => ({ recordDesktopDevLocalDbStartupResult: vi.fn() }));
+// Meka 独有启动钩子：`index.ensureReady` 在 schema startup 之后调用 seedBuiltinMekaProjects。
+// 本文件的目标是「native connection / optimize / quarantine」隔离语义（runMigrations 已被
+// mock 成 no-op，库是空 mkdtemp 文件），must not 被 Meka 谱系建表牵连；与其他启动端口一样
+// mock 成 no-op，不弱化本文件任何断言。
+vi.mock('../../../shared/meka-projects', () => ({ seedBuiltinMekaProjects: vi.fn() }));
 import { backupDb } from '../backup';
 import { detectSchemaDrift } from '../schemaDriftDetector';
 import { reconcileKnownEquivalentMigrationHashes } from '../schemaDriftCompatibility';

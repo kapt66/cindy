@@ -2552,6 +2552,10 @@ export function getMaker(): Maker {
       // 这里包一层 RemoteHost + SshPiTransport (execStream 直桥远端 pi --mode rpc)。
       // 远端机器没在 pool / 未连接 → 抛错, PiAgent 把它当 startSession 失败传上去。
       probeRemotePiProviderEndpoint: async (remoteHostId, baseUrl) => {
+        // WL-29/30：SSH pool 查询必须先分类。`mcpr:` / `psb:` 隧道身份在这里直接
+        // 判「远端 provider 端点不可探测」，绝不喂进 SSH pool（2026-09-29 的
+        // LAZY_CREATE_FAILED / “not found in pool” 就是隧道身份误入 SSH pool 造成的）。
+        if (classifyRemoteSessionTransport(remoteHostId) !== 'ssh') return false;
         const host = getRemoteSshPool().get(remoteHostId);
         if (!host || host.getStatus() !== 'ready') return false;
         return probePiRemoteProviderEndpoint(host, baseUrl);

@@ -20,6 +20,7 @@ import {
   isPluginInstanceKey,
   resolvePluginInstanceQuery,
 } from '../../../shared/pluginIdentity.js';
+import type { PluginMarketAuthorizationLookup } from '../../plugin-market/ledger.js';
 import {
   availableGhostsIn,
   findGhostForInstanceIdIn,
@@ -59,6 +60,14 @@ const productionIdentityDeps = {
   getPluginSessionCleanupKey: (): string | undefined => undefined,
   getPluginSessionInstallationKey: (): string | undefined => undefined,
   pluginPageActivityCleaner: null as ((pluginId: string, sourceKey: string) => Promise<void>) | null,
+  // Meka 渠道账本只读入口：测试 harness 的进程内替身按「无记录」处理。真实账本读取在
+  // 生产模块里，harness 不承载文件 IO；没有这两个绑定，生产源码切片会 ReferenceError，
+  // 被 prepareListingSources 的 catch 吞成「账本不可读」→ 来源 unavailable。
+  createMekaLedgerListingLookup: (): { lookup(facts: { ghostId: string; namespace: string | null }): PluginMarketAuthorizationLookup; isCurrent(): boolean } => ({
+    lookup: () => ({ kind: 'absent' }),
+    isCurrent: () => true,
+  }),
+  readMekaMarketInstallation: (): PluginMarketAuthorizationLookup => ({ kind: 'absent' }),
 };
 
 /**

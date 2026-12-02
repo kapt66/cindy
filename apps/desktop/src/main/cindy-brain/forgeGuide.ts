@@ -62,10 +62,11 @@ import pageGeneration from '../../../resources/system-skills/cindy-plugin-creato
  * （`mcpr` / `reveal`）在上游手册里没有对应章节——上游没有这两项能力。为避免
  * 「能力还在、作者文档静默消失」，这里由 Host 追加 Meka 专属章节：共享底层仍是
  * 上游 Skill 正文，差异只在这个范围收敛的适配层表达。章号取新手册未使用的
- * 4.25 / 4.26，保持 `ghost_forge_guide` 按章号取章的唯一性契约。
+ * 4.27 / 4.28，保持 `ghost_forge_guide` 按章号取章的唯一性契约
+ * （上游新手册已占用 4.25 fileOpener，撞号时按章号取章会拿错章）。
  */
 const MEKA_FORGE_GUIDE = `
-## 4.25 MCPRouter 能力（mcpr，Cindy Meka 专属）
+## 4.27 MCPRouter 能力（mcpr，Cindy Meka 专属）
 
 这不是 Cindy 上游能力，只在 Cindy Meka 上可用。插件需要访问 MCPRouter 时，在
 \`ghost.json\` 顶层直接声明 \`mcpr\`（v3 没有 \`slots\`），并给出精确的 route 白名单：
@@ -98,7 +99,7 @@ const MEKA_FORGE_GUIDE = `
 - Cindy Main 负责本地产物、构建身份与进程生命周期，插件不会接触绝对路径、PID、
   命令或凭证。
 
-## 4.26 在系统文件管理器中定位本机文件（reveal，Cindy Meka 专属）
+## 4.28 在系统文件管理器中定位本机文件（reveal，Cindy Meka 专属）
 
 同样不是 Cindy 上游能力。声明 \`"reveal": true\` 后，插件可以请 Host 在系统文件管理器
 中**定位**一个已存在的本机普通文件或目录：

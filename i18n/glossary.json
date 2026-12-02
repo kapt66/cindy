@@ -4026,7 +4026,11 @@
         "pt-PT": "Espaço de trabalho remoto",
         "pt-BR": "Espaço de trabalho remoto",
         "zh-Hant-x-lzh": "遠端工作區",
-        "zh-Hans-x-lzh": "远程工作区"
+        "zh-Hans-x-lzh": "远程工作区",
+        "id": "Ruang kerja jarak jauh"
+      },
+      "minorityByDesign": {
+        "id": "id 是 2026-12-02 同步新增语；Meka 独有的「远程工作区」相关 22 条 key 在 id 尚未翻译（英文兜底），声明译法当前语料 0 命中。译法按上游 id 既有约定推得：workspace=Ruang kerja（见 chat-workspace「Ruang kerja obrolan」）、remote=jarak jauh（见 remote-computer「Komputer jarak jauh」），待 id 翻译落地后自然覆盖。"
       },
       "forbidden": {
         "zh-CN": [

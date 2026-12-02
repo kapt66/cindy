@@ -42,13 +42,27 @@ function taskLinkDevice(opts?: MobileSessionDeepLinkOptions): string | null | un
   return isSharedTaskPeer(route) ? route : opts?.session?.canonicalDeviceId ?? route;
 }
 
+/**
+ * 与桌面端 `buildTaskDeepLink` 同源的标识符编码：`encodeURIComponent` 会放行
+ * `.` `!` `'` `(` `)` `*`，而 session 深链的文本识别白名单
+ * (`SESSION_DEEP_LINK_RE_SOURCE`) 不把 `.` 和括号算进 id / 查询字符集——原样输出会让
+ * 含这些字符的 sessionId / 共享句柄在粘贴、引用提取时被截断（guest 的 `?device=`
+ * 丢失后被误判为同账号链接）。转成 %XX 后两端解析零改动。
+ */
+function encodeSessionLinkPart(value: string): string {
+  return encodeURIComponent(value).replace(
+    /[.!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
 export function buildMobileSessionDeepLink(
   sessionId: string,
   opts?: MobileSessionDeepLinkOptions,
 ): string {
   const deviceId = taskLinkDevice(opts);
-  const device = deviceId ? `?device=${encodeURIComponent(deviceId)}` : '';
-  return `${SESSION_LINK_PREFIX}${encodeURIComponent(sessionId)}${device}`;
+  const device = deviceId ? `?device=${encodeSessionLinkPart(deviceId)}` : '';
+  return `${SESSION_LINK_PREFIX}${encodeSessionLinkPart(sessionId)}${device}`;
 }
 
 /** 带消息锚点的会话深链(clientId 语义,与桌面端 builder 等价镜像)。 */
@@ -59,8 +73,8 @@ export function buildMobileSessionMessageDeepLink(
 ): string {
   if (!messageClientId) return buildMobileSessionDeepLink(sessionId, opts);
   const deviceId = taskLinkDevice(opts);
-  const device = deviceId && !isSharedTaskPeer(deviceId) ? `&device=${encodeURIComponent(deviceId)}` : '';
-  return `${SESSION_LINK_PREFIX}${encodeURIComponent(sessionId)}?message=${encodeURIComponent(messageClientId)}${device}`;
+  const device = deviceId && !isSharedTaskPeer(deviceId) ? `&device=${encodeSessionLinkPart(deviceId)}` : '';
+  return `${SESSION_LINK_PREFIX}${encodeSessionLinkPart(sessionId)}?message=${encodeURIComponent(messageClientId)}${device}`;
 }
 
 export interface SessionDeepLinkTarget {

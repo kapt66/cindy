@@ -26,7 +26,7 @@ import { isWechatSdkCallback } from '@/auth/wechatCallback';
 import { isChatInviteLinkPath, receiveChatInviteLink } from '@/chat/chatInviteIntent';
 import { isGiftCardLinkPath, receiveGiftCardLink } from '@/gift-card/giftCardIntent';
 import { parseSharedTaskPeer } from '@cindy/device-link';
-import { allDeepLinkSchemes } from '@cindy/maker-shared/brand-identity';
+import { allDeepLinkSchemes, CINDY_INTEROP_DEEP_LINK_SCHEMES } from '@cindy/maker-shared/brand-identity';
 import { cancelColdStartRestore } from '@/session/mobileSessionResume';
 
 export function redirectSystemPath({ path, initial }: { path: string; initial: boolean }): string | null {
@@ -59,6 +59,9 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
     const schemeMatch = /^([a-zA-Z][\w+.-]*):\/\//.exec(path);
     const supportedScheme = !schemeMatch || new Set([
       ...allDeepLinkSchemes(),
+      // 跨设备任务链接走上游互操作 wire scheme（cindy://，只解析不注册）：手机必须
+      // 接受它，否则桌面/分享端生成的 `?device=` 链接会原样落到 404（WL-6.2）。
+      ...CINDY_INTEROP_DEEP_LINK_SCHEMES,
       'cindycn',
       'cindydev',
     ]).has(schemeMatch[1]);

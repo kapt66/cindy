@@ -146,9 +146,14 @@ describe('SecondaryWindowBootGate', () => {
         replace: true,
         state: {
           workspacePrompt: 'generic',
-          dialogueTargetRequest: expect.objectContaining({
+          // Meka 现行草稿意图口径：目标在 `newMakerIntent`；旧字段只作兼容衬底，
+          // 上游生产方在此只写 `preserveWorkspaceIfSameDevice`（读取端会合并两者）。
+          newMakerIntent: expect.objectContaining({
+            kind: 'dialogue',
             deviceId: null,
             deviceName: null,
+          }),
+          dialogueTargetRequest: expect.objectContaining({
             preserveWorkspaceIfSameDevice: true,
           }),
         },
@@ -164,9 +169,12 @@ describe('SecondaryWindowBootGate', () => {
         replace: true,
         state: {
           workspacePrompt: 'generic',
-          dialogueTargetRequest: expect.objectContaining({
+          newMakerIntent: expect.objectContaining({
+            kind: 'dialogue',
             deviceId: 'device-remote',
             deviceName: 'Remote Mac',
+          }),
+          dialogueTargetRequest: expect.objectContaining({
             preserveWorkspaceIfSameDevice: true,
           }),
         },
@@ -187,9 +195,12 @@ describe('SecondaryWindowBootGate', () => {
         replace: true,
         state: {
           workspacePrompt: 'generic',
-          dialogueTargetRequest: expect.objectContaining({
+          newMakerIntent: expect.objectContaining({
+            kind: 'dialogue',
             deviceId: 'device-unlisted',
             deviceName: 'Studio Box',
+          }),
+          dialogueTargetRequest: expect.objectContaining({
             preserveWorkspaceIfSameDevice: true,
             workingDir: '/remote/repo',
           }),
@@ -207,9 +218,12 @@ describe('SecondaryWindowBootGate', () => {
         replace: true,
         state: {
           workspacePrompt: 'generic',
-          dialogueTargetRequest: expect.objectContaining({
+          newMakerIntent: expect.objectContaining({
+            kind: 'dialogue',
             deviceId: 'device-remote',
             deviceName: 'Remote Mac',
+          }),
+          dialogueTargetRequest: expect.objectContaining({
             preserveWorkspaceIfSameDevice: true,
             explicitNoProject: true,
           }),

@@ -41,7 +41,12 @@ vi.mock('../connectionLifecycle', () => ({
 vi.mock('../accountBoundary', () => ({ captureImAccountGeneration: vi.fn() }));
 vi.mock('../accountScopeBridge', () => ({ configureImAccountScope: vi.fn() }));
 vi.mock('../binding', () => ({}));
-vi.mock('../../authManager', () => ({}));
+vi.mock('../../authManager', () => ({
+  // The desktop provider service also loads the Meka model supply module, which reads the
+  // auth state and subscribes to auth changes at module scope.
+  getAuthState: () => ({ authenticated: false }),
+  onAuthStateChange: () => () => {},
+}));
 vi.mock('../../updateService', () => ({
   isUpdateRelaunchImminent: () => h.relaunching,
   getUpdateStatus: () => 'ready',

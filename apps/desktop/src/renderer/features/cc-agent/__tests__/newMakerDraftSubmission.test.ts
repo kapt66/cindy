@@ -1462,6 +1462,9 @@ describe('homepage submission to Main admission and first-message handoff', () =
           effectiveRemoteHostId: 'fixture-host', catalogDeviceId: undefined, localAlternate: null,
           localModelIssue: null, setAlternateModel: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
           setRemoteDraftPluginEngine: vi.fn(), setDraftFavoriteAnchor: vi.fn(),
+          // 生产模块组件作用域的派生值（NewMakerDraftRoute.tsx: asSshRemoteHostId(effectiveRemoteHostId)），
+          // 手工选择路径会读它；vm 上下文需显式绑定，否则 ReferenceError。
+          sshRemoteHostId: target === 'SSH' ? 'fixture-host' : null,
         })({ vendor: 'pi', modelId, providerId, effort: 'medium', fast: false, favoriteUid: null });
       } else {
         draftStore.applySuggestedDefaultTuple({ vendor: 'pi', model: modelId, providerId });

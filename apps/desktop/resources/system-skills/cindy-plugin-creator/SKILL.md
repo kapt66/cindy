@@ -23,7 +23,7 @@ Cindy supplies the Forge tools. If they are unavailable in the current environme
 **Cindy Meka only.** This build also exposes two Meka-private declarations that the shared
 references intentionally do not cover: `mcpr` (MCPRouter route allowlist) and `"reveal": true`
 (locate a local file/folder in the OS file manager). Read them on demand with
-`ghost_forge_guide({ section: "4.25" })` and `ghost_forge_guide({ section: "4.26" })`; they are
+`ghost_forge_guide({ section: "4.27" })` and `ghost_forge_guide({ section: "4.28" })`; they are
 host-appended chapters, not part of the upstream Cindy contract, so do not invent their
 semantics and do not assume another Cindy build accepts them.
 

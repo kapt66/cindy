@@ -105,14 +105,54 @@
  * （声明源 = 用户目录 `meka-roles/<roleId>.json`）。随包已不附带任何角色清单文件，所以
  * `--role 战斗开发` 这类落在**内置孤儿行**上的角色只会登记 UNVERIFIED（理由见上）。
  *
+ * ⚠️ **2026-12-02（第九轮上游同步阶段 C 验收脚本修复，不涉及产品代码）**——现场证据
+ * （`_analysis/verify-stage-c.md` §1.4 / §5）暴露了三处**脚本自身**的证据链缺陷，本脚本据此
+ * 做了最小修复，断言只增不减：
+ *
+ *   1. **owner 库选择**：同一 dev 沙箱里会残留多个历史 owner 的 `cindy-meka-<ownerId>.db`
+ *      （实测两个：旧库 4 sessions/1 role、运行中实例实际用 226 sessions/2 roles）。
+ *      旧实现 `readdir().sort().pop()` 取**字典序**最后一个 ⇒ 取到旧库：WL-11.2 选项数与库对
+ *      不上、WL-11.3 轮询错库超时。现在按
+ *      `--db` > main 日志最近一次 `localDb.ensureReady.open` 的 dbPath > `max(db,db-wal) mtime`
+ *      > 字典序兜底（带告警）解析（实现见 `scripts/shared/meka-smoke-support.mjs`），并打印
+ *      DB/来源/全部候选；`--print-db` 可只做定位诊断。
+ *   2. **WL-11.3 期望口径**：2026-11-20 起「身份 = 成对持久化绑定」——新会话写普通
+ *      `workspace_kind='project'|'dialogue'` + 成对 `meka_project_id`/`meka_role_id`
+ *      （`docs/dev-rules/meka-assistant-session-binding.md`、白名单 WL-3.6/WL-3.9）。旧断言
+ *      要求 `workspace_kind='meka'` 会把正确行为判红。现在硬断言**成对绑定**（project/role
+ *      均非空且等于期望身份）+ 新会话 kind ∈ `{project, dialogue}` + `project_dir` 已落库且与
+ *      `working_dir` 一致；旧值 `'meka'` 只作历史行兼容说明，新写入出现即 FAIL（WL-3.6 明文
+ *      禁止再产生第三态）。
+ *   3. **启动恢复弹窗**：每次重启（尤其异常退出后）应用会弹「继续上次中断的任务」`alertdialog`，
+ *      全屏遮罩吞掉 CDP 真实鼠标点击（DOM 读取不受影响）⇒ WL-2.x/WL-11.x 大量假红。现在启动
+ *      后与每个检查前都做一次确定性处置：识别恢复弹窗并点「暂不继续」（先真实鼠标、必要时
+ *      页面内 click 兜底），把证据打进 stderr 与 `--json`；未能关闭则按**前置不满足**退出码 2
+ *      失败，不让它伪装成检查 FAIL（实现见 `scripts/shared/meka-smoke-dialogs.mjs`）。
+ *   另修一处**假通过**：陈旧实例硬前置的版本行正则原写死 `meka/main@`，在 `sync/*` 分支上
+ *   永远匹配不到 ⇒ 整条陈旧性核对被静默跳过；现改为通用 `…@<commit>` 形态。
+ *
+ * ⚠️ **2026-12-02 第二轮加固（阶段 C 复跑反馈）**：
+ *   4. **不再按 `agent_kind` 过滤回复查询**：复跑实例默认引擎是 claude-code（`agent_kind='cc'`），
+ *      旧查询写死 `agent_kind='pi'` ⇒ WL-11.4/11.5/11.17 查不到已落库的回复（假红）。现在按
+ *      `role='assistant'` 判定，实际 `agent_kind` 只作证据输出（失败时附消息分布）。
+ *   5. **弹窗处置改为「候选预判 + 120s 时间盒 + 递增轮询 + 每次尝试证据」**：复跑中 ui-smoke 在
+ *      候选列表仍异步加载时 7 次点击未关掉 → 误判前置失败；现在候选为 0 立即返回、候选 > 0
+ *      最长等 120s 出现并最长试 120s 关闭，每次尝试（方式/耗时）都进证据。
+ *   6. **侧栏断言改为有界等待**：复跑里 WL-11.7 报 `no-project-row`、WL-11.8 报「未找到项目行上
+ *      的新建入口」，但同一实例 WL-3.2 刚通过 —— 是渲染器瞬时重挂让固定 `sleep` 后的 DOM 查询
+ *      落空，不是锚点失效。侧栏/入口/编辑器/发送按钮都改成有界轮询，失败附侧栏快照；语义不变。
+ *
  * 前置：
  *   1. 应用已通过 `pnpm restart:desktop:remote` 起来（dev 模式默认开 remote debugging）；
- *   2. 端口来自该实例 userData 下的 `DevToolsActivePort`（或用 `--port` 显式指定）。
+ *   2. 端口来自该实例 userData 下的 `DevToolsActivePort`（或用 `--port` 显式指定）；
+ *   3. 端口对应的实例就是本 checkout 的 HEAD（脚本会读侧栏版本行核对）。
  *
  * 用法：
  *   pnpm desktop:session-smoke                     # 自动解析端口，用第一个多角色 Meka 项目
  *   pnpm desktop:session-smoke -- --dry-run        # 只读：一切真实 UI 交互与建会话都跳过
  *   pnpm desktop:session-smoke -- --user-data-dir "<userData>" --json
+ *   pnpm desktop:session-smoke -- --db "<owner db>"   # 显式指定 owner 库（诊断/多库沙箱）
+ *   pnpm desktop:session-smoke -- --print-db          # 只打印库定位结果（来源+全部候选），不连 CDP
  *   pnpm desktop:session-smoke -- --project-id saga2 --role 默认角色
  *
  * `--role`（**新语义，2026-09-23 起**）：不传时默认路径就用**该项目的共享默认角色**
@@ -141,12 +181,50 @@ import { fileURLToPath } from 'node:url';
 
 import WebSocket from 'ws';
 
+import {
+  candidateUserDataDirs as sharedCandidateUserDataDirs,
+  collectMekaSmokeDatabase,
+  formatDatabaseDiagnostics,
+  normalizePathKey,
+} from './shared/meka-smoke-support.mjs';
+import {
+  describeResumeDialogResult,
+  dismissStartupResumeDialog,
+  mergeResumeDialogEvidence,
+} from './shared/meka-smoke-dialogs.mjs';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // `better-sqlite3` 是 desktop 的依赖（根只是靠 hoisting 恰好可见），因此优先从 desktop
 // 解析，避免换 node-linker / 关掉 hoisting 后本工具在干净安装上直接崩。
 const require = createRequire(path.join(ROOT, 'apps', 'desktop', 'package.json'));
 const DEFAULT_PORT = 9222;
 const READY_TIMEOUT_MS = 30_000;
+/**
+ * 启动期恢复弹窗的等待窗口（2026-12-02 复跑后加固）：先用 renderer 只读 API
+ * `interruptedResumeCandidates()` 预判「本次会不会弹」——候选为 0 时立即返回，不为正常场景付
+ * 等待代价；候选 > 0 时最长等 120s 让它出现（复跑中 ui-smoke 遇到过候选列表仍在异步加载、
+ * 连续 7 次点击未关掉的情况）。等待/关闭的过程与每次尝试都记进证据（`--json` + stderr）。
+ */
+const STARTUP_DIALOG_APPEAR_WAIT_MS = 120_000;
+/**
+ * 每个检查前的快速复检：正常情况下本 window 已处置过（helper 在成功关闭后打标记）⇒ 立即返回；
+ * 只有渲染器重挂清掉标记后才需要等弹窗重新出现，给 15s（候选为 0 时仍然立即返回）。
+ */
+const CHECK_DIALOG_APPEAR_WAIT_MS = 15_000;
+/** 每个检查前复检的关闭时间盒（可见才尝试关闭）。 */
+const CHECK_DIALOG_CLOSE_TIMEOUT_MS = 20_000;
+/**
+ * 侧栏 Meka 段/项目行/新建入口的就绪等待上限（2026-12-02 复跑后加固）。
+ *
+ * 复跑里 WL-11.7 报「侧栏归属判定失败：no-project-row」、WL-11.8 报「未找到项目行上的新建入口」，
+ * 但 WL-3.2/11.1 刚在同一实例上通过 —— 说明不是锚点失效，而是**渲染器短暂重挂**（阶段 C 观察到
+ * `localDb.ensureReady` 每 ~3.7s 重复、整棵侧栏瞬时卸载）让固定 `sleep(1800)` 后的 DOM 查询落空。
+ * 因此侧栏相关断言改成有界轮询等待元素就绪，失败时打印侧栏快照（hash/Meka 段/展开行/弹窗数），
+ * 断言语义不变：元素真不在或始终不可见，仍然 FAIL。
+ */
+const SIDEBAR_READY_TIMEOUT_MS = 20_000;
+/** hover 出项目级/子组级「新建」入口的等待上限（入口在 hover 容器里，hover 后还需一帧渲染）。 */
+const ENTRY_READY_TIMEOUT_MS = 10_000;
 const STEP_TIMEOUT_MS = 10_000;
 const SESSION_TIMEOUT_MS = 60_000;
 const REPLY_TIMEOUT_MS = 180_000;
@@ -197,6 +275,11 @@ function parseArgs(argv) {
   const options = {
     port: null,
     userDataDir: null,
+    // 显式指定 owner 库（多 owner 历史库的沙箱里诊断/固定证据用）。默认走自动解析链，
+    // 见 `scripts/shared/meka-smoke-support.mjs` 的文件头。
+    db: null,
+    // 只打印库定位结果（来源 + 全部候选），不连 CDP、不建会话。
+    printDb: false,
     projectId: null,
     role: null,
     dryRun: false,
@@ -213,6 +296,8 @@ function parseArgs(argv) {
     };
     if (arg === '--port') options.port = Number(next());
     else if (arg === '--user-data-dir') options.userDataDir = next();
+    else if (arg === '--db') options.db = next();
+    else if (arg === '--print-db') options.printDb = true;
     else if (arg === '--project-id') options.projectId = next();
     // `--role` 接受**角色 id 或显示名**（见 main() 里的解析与「新语义」说明）；不解析身份，
     // 只把原样值交给 roleFromOption()。
@@ -229,13 +314,19 @@ function parseArgs(argv) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function candidateUserDataDirs(options) {
-  return [
-    options.userDataDir,
-    process.env.XDT_USER_DATA_DIR,
-    process.env.APPDATA ? path.join(process.env.APPDATA, 'CindyMeka-dev2-dev') : null,
-    process.env.APPDATA ? path.join(process.env.APPDATA, 'CindyMeka') : null,
-  ].filter(Boolean);
+/**
+ * userData 候选目录（有序）：`--user-data-dir` > `XDT_USER_DATA_DIR` > 本 checkout 活动实例的
+ * userDataDir > dev 默认隔离沙箱 > 正式版 profile。实现与理由见
+ * `scripts/shared/meka-smoke-support.mjs`；`skillDirsForSession()` / `declaredRoleSkills()` 也
+ * 通过它跨目录找快照与角色清单，因此保持「传入 userDataDir 时优先」的旧语义。
+ */
+function candidateUserDataDirs(options = {}) {
+  return sharedCandidateUserDataDirs({
+    rootDir: ROOT,
+    explicitUserDataDir: options.userDataDir ?? null,
+    envUserDataDir: process.env.XDT_USER_DATA_DIR ?? null,
+    appDataRoot: process.env.APPDATA ?? null,
+  });
 }
 
 function portFromUserData(userDataDir) {
@@ -254,18 +345,24 @@ function resolvePort(options) {
   return DEFAULT_PORT;
 }
 
-/** 该实例的本地库文件（`cindy-meka-<ownerId>.db`，排除备份与 WAL/SHM）。 */
+/**
+ * 本次实跑应读的 owner 本地库（`cindy-meka-<ownerId>.db`）。
+ *
+ * ⚠️ 2026-12-02 修复：旧实现是 `readdir().filter(...).sort().pop()`——同一沙箱里存在多个历史
+ * owner 库时取**字典序**最后一个，阶段 C 现场因此读到旧库（4 sessions / 1 role），运行中实例
+ * 实际用的是另一个库（226 sessions / 2 roles）。现在返回带来源与全部候选的诊断对象，解析链
+ * 见 `scripts/shared/meka-smoke-support.mjs`。永远不要退回「第一个/最后一个文件」这种无证据
+ * 选择：选错库的 WL-11.2/WL-11.3 结论是**假红**，比没有结论更误导。
+ */
 function resolveDbPath(options) {
-  for (const dir of candidateUserDataDirs(options)) {
-    if (!fs.existsSync(dir)) continue;
-    const hit = fs
-      .readdirSync(dir)
-      .filter((name) => /^cindy-meka-.*\.db$/.test(name))
-      .sort()
-      .pop();
-    if (hit) return path.join(dir, hit);
-  }
-  return null;
+  return collectMekaSmokeDatabase({
+    rootDir: ROOT,
+    logDir: resolveLogDir(),
+    explicitDb: options.db,
+    explicitUserDataDir: options.userDataDir,
+    envUserDataDir: process.env.XDT_USER_DATA_DIR ?? null,
+    appDataRoot: process.env.APPDATA ?? null,
+  });
 }
 
 /** dev 实例的 main 日志目录：`<启动 checkout>/apps/desktop/logs/`（见
@@ -281,9 +378,20 @@ function gitShortHead() {
 }
 
 /**
+ * 侧栏版本行：`Global · 0.0.0 · <分支>@<commit>`。
+ *
+ * ⚠️ 2026-12-02 修复（原实现是假通过）：旧正则把分支名写死成 `meka/main@`，而第九轮同步的
+ * 验收实例跑在 `sync/origin-main-20261202` 分支上 ⇒ 永远匹配不到版本行，`assertInstanceMatchesHead()`
+ * 直接「跳过陈旧性核对」返回 ok —— 这是硬前置被静默绕过，不是环境限制。分支名不该是判据
+ * （换分支/临时分支都会漂移），这里只锚定「edition · … · @commit」形态，**commit 比对**才是门槛。
+ */
+const VERSION_LINE_PATTERN = /(Global|CN|Dev) · [^\n]*@[0-9a-f]{7,}/;
+const VERSION_LINE_COMMIT_PATTERN = /@([0-9a-f]{7,})/;
+
+/**
  * 陈旧实例是同步验收最容易犯的错：跑着的实例若还是旧 commit，本脚本会拿**旧代码**去建会话
  * 并把结论记成「通过」。所以把它做成硬前置（退出码 2），而不是一条可被忽略的检查项。
- * 版本行渲染在侧栏底部，形如 `Global · 0.0.0 · meka/main@51fe4c4`。
+ * 版本行渲染在侧栏底部，形如 `Global · 0.0.0 · meka/main@51fe4c4`（分支部分见上）。
  */
 async function assertInstanceMatchesHead(session) {
   // 版本行渲染在主界面（侧栏底部），先落到一个稳定路由再读。
@@ -291,13 +399,13 @@ async function assertInstanceMatchesHead(session) {
   await sleep(1500);
   const line = await session
     .waitFor(
-      `(() => { const m = (document.body.innerText || '').match(/(Global|CN|Dev) · [^\\n]*meka\\/main@[0-9a-f]{7,}/); return m ? m[0] : null; })()`,
+      `(() => { const m = (document.body.innerText || '').match(new RegExp(${JSON.stringify(VERSION_LINE_PATTERN.source)})); return m ? m[0] : null; })()`,
       { timeoutMs: READY_TIMEOUT_MS, label: '版本行（edition · 版本 · 分支@commit）' },
     )
     .catch(() => null);
   if (!line) return { ok: true, line: null, head: null, reason: '未找到版本行，跳过陈旧性核对' };
   const head = gitShortHead();
-  const commitInUi = /@([0-9a-f]{7,})/.exec(line)?.[1] ?? '';
+  const commitInUi = VERSION_LINE_COMMIT_PATTERN.exec(line)?.[1] ?? '';
   if (head && !commitInUi.startsWith(head) && !head.startsWith(commitInUi)) {
     return { ok: false, line, head, reason: `实例版本行 commit=${commitInUi} 与 HEAD=${head} 不一致` };
   }
@@ -595,6 +703,15 @@ const PLATFORM_SKILL_IDS = ['platform-capabilities'];
  * 义务**（同 `MEKA_PROJECT_REFERENCES_*` 的写法）——源侧改了它，本脚本必须一起改。
  */
 const DEFAULT_ROLE_MCP_PROVIDER_IDS = ['meka-design'];
+/**
+ * 2026-11-20 起「Meka 助理会话身份 = 成对持久化绑定」，`workspace_kind` 只是展示归类：
+ * **新会话**只允许普通 `'project'` / `'dialogue'`（落在 Meka 项目目录 = `project`，兜底目录 =
+ * `dialogue`），旧值 `'meka'` 仅作历史行的读取兼容（白名单 WL-3.6 / WL-3.9，
+ * `docs/dev-rules/meka-assistant-session-binding.md` §1/§2）。
+ */
+const NEW_SESSION_WORKSPACE_KINDS = ['project', 'dialogue'];
+/** 旧第三态（历史行兼容）。新写入出现它就是 WL-3.6 的回归，不是兼容问题。 */
+const LEGACY_MEKA_WORKSPACE_KIND = 'meka';
 
 function readMekaCatalog(dbPath, options) {
   const db = openDb(dbPath);
@@ -857,31 +974,96 @@ function projectContributionsOf(ctx) {
   return ctx.projectContributions;
 }
 
-/** 展开侧栏 Meka 段与项目行（两套布局共用），返回项目行在侧栏里的真实可见标签。 */
-async function ensureMekaTreeVisible(session, projectName) {
-  await session.evaluate(`location.hash = '#/cc-agent/new'`);
-  await sleep(1800);
+/**
+ * 侧栏 DOM 快照（失败诊断用）：把「此刻侧栏到底渲染了什么」原样带进 FAIL 证据，避免
+ * `no-project-row` 这类结论无法区分「锚点过期」与「渲染器重挂/加载中」。
+ */
+async function sidebarDiagnostics(session) {
+  try {
+    return await session.evaluate(`(() => {
+      const aside = document.querySelector('aside');
+      const expandedRows = [...document.querySelectorAll('[role=button]')]
+        .filter((el) => el.getAttribute('aria-expanded') !== null)
+        .map((el) => ({
+          text: (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 60),
+          expanded: el.getAttribute('aria-expanded'),
+        }))
+        .slice(0, 20);
+      return {
+        hash: location.hash,
+        asidePresent: !!aside,
+        asideText: aside ? (aside.innerText || '').replace(/\\n+/g, ' | ').slice(0, 400) : null,
+        expandedRows,
+        alertDialogs: document.querySelectorAll('[role=alertdialog]').length,
+        rootChildren: document.body ? document.body.children.length : 0,
+      };
+    })()`);
+  } catch (error) {
+    return { error: `侧栏快照求值失败：${error instanceof Error ? error.message : String(error)}` };
+  }
+}
 
-  const toggle = await session.evaluate(
-    `${MEKA_SECTION_TOGGLE}?.getAttribute('aria-label') ?? null`,
-  );
-  if (toggle && toggle.includes('展开')) {
-    await session.clickAt(await session.boxOf(MEKA_SECTION_TOGGLE));
-    await sleep(900);
+/** 有界轮询求一个元素的中点（`expr` 是元素表达式）；超时返回 null。 */
+async function waitForBox(session, expr, { timeoutMs = ENTRY_READY_TIMEOUT_MS, pollMs = 300 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const box = await session.boxOf(expr).catch(() => null);
+    if (box) return box;
+    if (Date.now() >= deadline) return null;
+    await sleep(pollMs);
   }
-  // 项目行的可见标签就是 app 用于 aria-label 的 displayName（可能来自项目配置文件，
-  // 与库里的 `name` 不一定同形，例如 name=saga2 / displayName=SAGA2）。因此不能自己
-  // 拼标签，必须从 DOM 读回真实标签。内部空白先折叠成单空格：入口 aria-label 用的是
-  // `{{project}}` 插值后的**原值**，行内若混入换行/缩进会导致严格相等比对失败。
+}
+
+/**
+ * 展开侧栏 Meka 段与项目行（两套布局共用），返回项目行在侧栏里的真实可见标签；超时返回 null。
+ *
+ * 2026-12-02 复跑后加固：不再依赖单次 `sleep(1800)`。渲染器重挂会让整棵侧栏瞬时卸载，固定等待
+ * 之后查询会拿到 null（WL-11.7/11.8 的 no-project-row）。现在改为「导航一次 + 有界轮询」：
+ * 段折叠就点开、项目行折叠就点开、项目行出现即返回；超过 `SIDEBAR_READY_TIMEOUT_MS` 才返回 null，
+ * 由调用方把侧栏快照带进失败证据。语义不变：真找不到仍是失败。
+ */
+async function ensureMekaTreeVisible(session, projectName) {
+  await session.evaluate(`location.hash = '#/cc-agent/new'`).catch(() => {});
+  const deadline = Date.now() + SIDEBAR_READY_TIMEOUT_MS;
   const rowExpr = projectRow(projectName);
-  if ((await session.evaluate(`${rowExpr}?.getAttribute('aria-expanded') ?? null`)) === 'false') {
-    await session.clickAt(await session.boxOf(rowExpr));
-    await sleep(900);
+  for (;;) {
+    // ① 整段 Meka 折叠时先展开（`MEKA_SECTION_TOGGLE` 的 aria-label 在展开/收起间切换）。
+    const toggle = await session
+      .evaluate(`${MEKA_SECTION_TOGGLE}?.getAttribute('aria-label') ?? null`)
+      .catch(() => null);
+    if (typeof toggle === 'string' && toggle.includes('展开')) {
+      const box = await session.boxOf(MEKA_SECTION_TOGGLE).catch(() => null);
+      if (box) {
+        await session.clickAt(box);
+        await sleep(400);
+        continue;
+      }
+    }
+    // ② 项目行折叠时点开；③ 展开态直接返回从 DOM 读回的真实标签。
+    const expanded = await session
+      .evaluate(`${rowExpr}?.getAttribute('aria-expanded') ?? null`)
+      .catch(() => null);
+    if (expanded === 'false') {
+      const box = await session.boxOf(rowExpr).catch(() => null);
+      if (box) {
+        await session.clickAt(box);
+        await sleep(400);
+        continue;
+      }
+    }
+    if (expanded !== null) {
+      // 项目行的可见标签就是 app 用于 aria-label 的 displayName（可能来自项目配置文件，
+      // 与库里的 `name` 不一定同形，例如 name=saga2 / displayName=SAGA2）。因此不能自己
+      // 拼标签，必须从 DOM 读回真实标签。内部空白先折叠成单空格：入口 aria-label 用的是
+      // `{{project}}` 插值后的**原值**，行内若混入换行/缩进会导致严格相等比对失败。
+      const label = await session
+        .evaluate(`${rowExpr}?.textContent?.replace(/\\s+/g, ' ').trim() ?? null`)
+        .catch(() => null);
+      if (label) return label;
+    }
+    if (Date.now() >= deadline) return null;
+    await sleep(300);
   }
-  const label = await session.evaluate(
-    `${rowExpr}?.textContent?.replace(/\\s+/g, ' ').trim() ?? null`,
-  );
-  return label;
 }
 
 /**
@@ -900,7 +1082,13 @@ async function ensureMekaTreeVisible(session, projectName) {
  */
 async function resolveMekaProjectLayout(session, projectName) {
   const projectLabel = await ensureMekaTreeVisible(session, projectName);
-  if (!projectLabel) return { ok: false, reason: `侧栏 Meka 分区里找不到项目「${projectName}」` };
+  if (!projectLabel) {
+    return {
+      ok: false,
+      reason: `侧栏 Meka 分区里找不到项目「${projectName}」（等待 ${SIDEBAR_READY_TIMEOUT_MS / 1000}s 后仍不可见）`,
+      diagnostics: await sidebarDiagnostics(session),
+    };
+  }
   const probe = `(() => {
     const row = ${projectRow(projectName)};
     if (!row) return { error: 'no-project-row' };
@@ -947,7 +1135,11 @@ async function resolveMekaProjectLayout(session, projectName) {
   })()`;
   const signals = await session.evaluate(probe);
   if (!signals || signals.error) {
-    return { ok: false, reason: `侧栏项目组的 DOM 探测失败：${signals?.error ?? '探测返回空结果'}` };
+    return {
+      ok: false,
+      reason: `侧栏项目组的 DOM 探测失败：${signals?.error ?? '探测返回空结果'}`,
+      diagnostics: await sidebarDiagnostics(session),
+    };
   }
   const hasEveryHeader = MEKA_SUBGROUP_LABELS.every((text) => signals.headerLabels.includes(text));
   const hasNoHeader = MEKA_SUBGROUP_LABELS.every((text) => !signals.headerLabels.includes(text));
@@ -973,6 +1165,7 @@ async function resolveMekaProjectLayout(session, projectName) {
         regularEntryOnHeader: signals.regularEntryOnHeader,
         formalEntryOnHeader: signals.formalEntryOnHeader,
       }),
+    diagnostics: await sidebarDiagnostics(session),
   };
 }
 
@@ -990,67 +1183,85 @@ async function createMekaDraft(session, projectName, { formal = false, fresh = f
   // 其 `useState` 里已选的项目/角色会保留（见 WL-11.8）。要验证「新建草稿的默认角色」
   // 就必须先离开该路由，逼出一次真正的挂载。
   if (fresh) {
-    await session.evaluate(`location.hash = '#/cc-agent/meka'`);
+    await session.evaluate(`location.hash = '#/cc-agent/meka'`).catch(() => {});
     await sleep(1400);
   }
-  const detected = await resolveMekaProjectLayout(session, projectName);
-  if (!detected.ok) return detected;
-  const { layout, projectLabel } = detected;
-  if (layout === 'flat' && formal) {
-    return {
-      ok: false,
-      reason: `项目 ${projectLabel} 是扁平布局（未启用正式工作流），不存在`
-        + `「${mekaEntryLabel('formal', projectLabel)}」入口`,
-      projectLabel,
-      layout,
-    };
+  // 2026-12-02 复跑后加固：渲染器瞬时重挂会让「刚探测到」的项目行/入口在下一步查询时消失
+  // （WL-11.8「未找到项目行上的新建入口」）。整段（布局探测 + hover 宿主 + 入口可见）重试两次，
+  // 每次都是真实的 DOM 轮询；仍失败则 FAIL，并把侧栏快照带进证据，语义不变。
+  const attempts = [];
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const detected = await resolveMekaProjectLayout(session, projectName);
+    if (!detected.ok) {
+      attempts.push(`#${attempt} 布局解析失败：${detected.reason}`
+        + `${detected.diagnostics ? `；侧栏=${JSON.stringify(detected.diagnostics)}` : ''}`);
+      if (attempt < 2) await sleep(800);
+      continue;
+    }
+    const { layout, projectLabel } = detected;
+    if (layout === 'flat' && formal) {
+      return {
+        ok: false,
+        reason: `项目 ${projectLabel} 是扁平布局（未启用正式工作流），不存在`
+          + `「${mekaEntryLabel('formal', projectLabel)}」入口`,
+        projectLabel,
+        layout,
+      };
+    }
+    const entryKind = layout === 'flat' ? 'flat' : formal ? 'formal' : 'regular';
+    const hostLabel = layout === 'flat' ? null : MEKA_SUBGROUP_LABELS[formal ? 0 : 1];
+    const hostExpr = layout === 'flat' ? projectRow(projectName) : subgroupHeader(hostLabel);
+    const host = await waitForBox(session, hostExpr);
+    if (!host) {
+      attempts.push(`#${attempt} 未找到 hover 宿主`
+        + `${layout === 'flat' ? `（项目行「${projectLabel}」）` : `（子组头「${hostLabel}」）`}`
+        + `，等待 ${ENTRY_READY_TIMEOUT_MS / 1000}s 后仍不可见`);
+      if (attempt < 2) await sleep(800);
+      continue;
+    }
+    // 创建按钮在 hover 显现的容器里，必须先 hover 宿主再用真实鼠标点。
+    await session.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: host.x,
+      y: host.y,
+      buttons: 0,
+    });
+    const label = mekaEntryLabel(entryKind, projectLabel);
+    const box = await waitForBox(session, BY_LABEL(label), { timeoutMs: ENTRY_READY_TIMEOUT_MS });
+    if (!box) {
+      attempts.push(`#${attempt} 未找到${layout === 'flat' ? '挂在项目行上的项目级' : '子组头作用域'}`
+        + `创建入口「${label}」（项目组容器内与「新建」有关的 aria-label=`
+        + `${JSON.stringify(detected.signals.entryLabels)}）`);
+      if (attempt < 2) await sleep(800);
+      continue;
+    }
+    await session.clickAt(box);
+    await sleep(2400);
+    return { ok: true, projectLabel, layout, entryLabel: label, signals: detected.signals };
   }
-  const entryKind = layout === 'flat' ? 'flat' : formal ? 'formal' : 'regular';
-  const hostLabel = layout === 'flat' ? null : MEKA_SUBGROUP_LABELS[formal ? 0 : 1];
-  const hostExpr = layout === 'flat' ? projectRow(projectName) : subgroupHeader(hostLabel);
-  const host = await session.boxOf(hostExpr);
-  if (!host) {
-    return {
-      ok: false,
-      reason: layout === 'flat'
-        ? `未找到项目行「${projectLabel}」（无法 hover 出项目级新建入口）`
-        : `未找到子组头「${hostLabel}」`,
-      projectLabel,
-      layout,
-    };
-  }
-  // 创建按钮在 hover 显现的容器里，必须先 hover 宿主再用真实鼠标点。
-  await session.send('Input.dispatchMouseEvent', {
-    type: 'mouseMoved',
-    x: host.x,
-    y: host.y,
-    buttons: 0,
-  });
-  await sleep(700);
-  const label = mekaEntryLabel(entryKind, projectLabel);
-  const box = await session.boxOf(BY_LABEL(label));
-  if (!box) {
-    return {
-      ok: false,
-      reason: `未找到${layout === 'flat' ? '挂在项目行上的项目级' : '子组头作用域'}创建入口「${label}」`
-        + `（项目组容器内与「新建」有关的 aria-label=${JSON.stringify(detected.signals.entryLabels)}）`,
-      projectLabel,
-      layout,
-    };
-  }
-  await session.clickAt(box);
-  await sleep(2400);
-  return { ok: true, projectLabel, layout, entryLabel: label, signals: detected.signals };
+  return {
+    ok: false,
+    reason: `未能建出 Meka 草稿（已重试 ${attempts.length} 次）：${attempts.join('；')}`
+      + `；当前侧栏=${JSON.stringify(await sidebarDiagnostics(session))}`,
+  };
 }
 
+/**
+ * 发送一条消息：编辑器和发送按钮都可能**延迟渲染**（会话视图切换、渲染器短暂重挂）。
+ * 2026-12-02 复跑里 WL-11.5/11.17 的「未能发送…探针」就是单次 `boxOf` 落空；这里改成有界轮询，
+ * 语义不变：只有编辑器与发送按钮都真实点击成功才返回 true。
+ */
 async function sendMessage(session, text) {
-  const editor = await session.boxOf(`document.querySelector('[contenteditable="true"]')`);
+  const editor = await waitForBox(session, `document.querySelector('[contenteditable="true"]')`, {
+    timeoutMs: ENTRY_READY_TIMEOUT_MS * 2,
+  });
   if (!editor) return false;
   await session.clickAt(editor);
   await sleep(400);
   await session.send('Input.insertText', { text });
   await sleep(600);
-  const box = await session.boxOf(`[...document.querySelectorAll('button')].find((b) => /发送/.test(b.getAttribute('aria-label') || ''))`);
+  const sendExpr = `[...document.querySelectorAll('button')].find((b) => /发送/.test(b.getAttribute('aria-label') || ''))`;
+  const box = await waitForBox(session, sendExpr);
   if (!box) return false;
   await session.clickAt(box);
   return true;
@@ -1081,7 +1292,11 @@ function buildChecks(ctx) {
         // 然后断言**该布局**的完整契约——两条分支的断言同等硬，扁平分支**不**是「只要建得出草稿
         // 就算过」：它必须显式证明子组头**不**在场，并且新建入口确实挂在**项目行**上。
         const detected = await resolveMekaProjectLayout(ctx.session, project.name);
-        if (!detected.ok) return ctx.fail(detected.reason);
+        if (!detected.ok) {
+          return ctx.fail(
+            `${detected.reason}${detected.diagnostics ? `；侧栏=${JSON.stringify(detected.diagnostics)}` : ''}`,
+          );
+        }
         const { signals } = detected;
         const label = signals.projectLabel;
         const problems = [];
@@ -1380,20 +1595,53 @@ function buildChecks(ctx) {
         if (!row) return ctx.fail('超时未见新会话落库');
         ctx.row = row;
         const problems = [];
-        if (row.workspace_kind !== 'meka') problems.push(`workspace_kind=${row.workspace_kind}`);
+        // ⚠️ 2026-12-02 口径修复（原断言 `workspace_kind !== 'meka'` 会误红）：2026-11-20 起
+        // 身份 = **成对持久化绑定**，`workspace_kind` 只是展示归类；新会话写普通 kind
+        // （命中 Meka 项目目录 = 'project'，兜底目录 = 'dialogue'）。见白名单 WL-3.6 / WL-3.9
+        // 与 `docs/dev-rules/meka-assistant-session-binding.md` §1/§2。阶段 C 实测新会话是
+        // `workspace_kind='project'` + 成对绑定 ⇒ 旧断言把正确行为判红。
+        // 这里**加强**而不是放宽：硬断言成对绑定（旧断言只看 kind，反而不检查「是否成对」）。
+        if (!row.meka_project_id || !row.meka_role_id) {
+          problems.push(
+            `未成对绑定（meka_project_id=${row.meka_project_id}, meka_role_id=${row.meka_role_id}）`
+              + '：2026-11-20 起 project/role 必须同时非空，半绑定应被写入侧拒绝',
+          );
+        }
         if (row.meka_project_id !== project.id) problems.push(`meka_project_id=${row.meka_project_id}`);
         // 角色身份来自 `ctx.sessionRole`（WL-11.2 结束时选择器上真实选中的那个角色），
         // 不再用「列表第二项」这类位置假设。
         const expectedRole = ctx.sessionRole.id;
         if (row.meka_role_id !== expectedRole) problems.push(`meka_role_id=${row.meka_role_id}≠${expectedRole}`);
+        if (row.workspace_kind === LEGACY_MEKA_WORKSPACE_KIND) {
+          // 旧行仍可读（isMekaAssistantSession 的 legacy 分支），但本检查断言的是**本次新建行**：
+          // WL-3.6 明文「新写入只允许 project/dialogue + 成对绑定，不得再产生 workspace_kind='meka'」。
+          problems.push(
+            'workspace_kind=meka（旧第三态）：旧行兼容读取保留，但新会话按 WL-3.6 只能写 '
+              + `${JSON.stringify(NEW_SESSION_WORKSPACE_KINDS)} + 成对绑定`,
+          );
+        } else if (!NEW_SESSION_WORKSPACE_KINDS.includes(row.workspace_kind)) {
+          problems.push(
+            `workspace_kind=${row.workspace_kind}（不在 ${JSON.stringify(NEW_SESSION_WORKSPACE_KINDS)} 内）`,
+          );
+        }
         if (row.is_formal !== 0) problems.push(`is_formal=${row.is_formal}`);
         // 工作目录必须解析成真实存在的绝对路径（只断言非空会漏掉「路径没解析出来」）。
         if (!row.working_dir || !path.isAbsolute(row.working_dir) || !fs.existsSync(row.working_dir)) {
           problems.push(`working_dir=${row.working_dir}`);
         }
+        // 绑定会话必须把 `project_dir` 落成项目根：WL-3.9 §2 要求「把 projectDir 写成该项目路径、
+        // workspace_kind 写成 'project'」。kind='project' 而 project_dir 为空 / 与 working_dir
+        // 不一致，说明归属列被吞掉，侧栏按 project_dir 归组时会落到错误位置。
+        if (row.workspace_kind === 'project') {
+          if (!row.project_dir || !path.isAbsolute(row.project_dir) || !fs.existsSync(row.project_dir)) {
+            problems.push(`project_dir=${row.project_dir}`);
+          } else if (normalizePathKey(row.project_dir) !== normalizePathKey(row.working_dir ?? '')) {
+            problems.push(`project_dir=${row.project_dir}≠working_dir=${row.working_dir}`);
+          }
+        }
         if (problems.length) return ctx.fail(`会话绑定异常：${problems.join('；')}`);
         return ctx.pass(
-          `session=${row.id} workspace_kind=${row.workspace_kind} project=${row.meka_project_id} role=${row.meka_role_id} is_formal=${row.is_formal} workdir=${row.working_dir}`,
+          `session=${row.id} workspace_kind=${row.workspace_kind} project=${row.meka_project_id} role=${row.meka_role_id} is_formal=${row.is_formal} project_dir=${row.project_dir} workdir=${row.working_dir}`,
         );
       },
     },
@@ -1405,15 +1653,27 @@ function buildChecks(ctx) {
         if (!ctx.row) return ctx.fail('前置失败：没有新会话');
         const before = ctx.assistantCount(ctx.row.id);
         let reply = null;
+        let replyRow = null;
         for (let i = 0; i < REPLY_TIMEOUT_MS / 3000; i += 1) {
           await sleep(3000);
           if (ctx.assistantCount(ctx.row.id) <= before) continue;
-          reply = ctx.lastAssistant(ctx.row.id);
-          if (reply) break;
+          replyRow = ctx.lastAssistantRow(ctx.row.id);
+          if (replyRow?.content) {
+            reply = replyRow.content;
+            break;
+          }
         }
-        if (!reply) return ctx.fail('超时未见 Agent 回复');
+        if (!reply) {
+          // 失败时把消息分布（role/agent_kind）打出来：能直接区分「模型没回」与「查询过滤错引擎」。
+          return ctx.fail(
+            `超时未见 Agent 回复（会话 ${ctx.row.id} 消息分布=${ctx.messageKindSummary(ctx.row.id)}）`,
+          );
+        }
         ctx.reply = reply;
-        return ctx.pass(`回复=${JSON.stringify(String(reply).slice(0, 60))}`);
+        return ctx.pass(
+          `回复=${JSON.stringify(String(reply).slice(0, 60))}；agent_kind=${replyRow?.agent_kind ?? '(null)'}`
+            + '（查询按 role=assistant 判定，不按 agent_kind 过滤）',
+        );
       },
     },
     {
@@ -1431,13 +1691,21 @@ function buildChecks(ctx) {
         await sleep(2500);
         if (!(await sendMessage(ctx.session, ROLE_CONTEXT_MESSAGE))) return ctx.fail('未能发送角色上下文探针');
         let reply = null;
+        let replyRow = null;
         for (let i = 0; i < REPLY_TIMEOUT_MS / 3000; i += 1) {
           await sleep(3000);
           if (ctx.assistantCount(ctx.row.id) <= before) continue;
-          reply = ctx.lastAssistant(ctx.row.id);
-          if (reply) break;
+          replyRow = ctx.lastAssistantRow(ctx.row.id);
+          if (replyRow?.content) {
+            reply = replyRow.content;
+            break;
+          }
         }
-        if (!reply) return ctx.fail('超时未见角色上下文回显');
+        if (!reply) {
+          return ctx.fail(
+            `超时未见角色上下文回显（会话 ${ctx.row.id} 消息分布=${ctx.messageKindSummary(ctx.row.id)}）`,
+          );
+        }
         const text = String(reply);
         // 硬断言只放**不可翻译的标识符**：`roleId` 是 Meka 内部 id，工作目录与任何项目文件里
         // 都没有它，只能来自注入的角色上下文。`displayName` 不能当硬断言——实测模型会按输出
@@ -1457,7 +1725,8 @@ function buildChecks(ctx) {
         return ctx.pass(
           `回显含 projectId=${project.id} roleId=${role.id} displayName=${JSON.stringify(displayNameActual)}`
             + `${verbatim ? '（与清单一致）' : `（清单为「${role.displayName}」，模型按输出语言改写了该值——不影响身份判定）`}`
-            + `${marker ? '；含字面标记行' : '；模型省略了字面标记行'}`,
+            + `${marker ? '；含字面标记行' : '；模型省略了字面标记行'}`
+            + `；agent_kind=${replyRow?.agent_kind ?? '(null)'}`,
         );
       },
     },
@@ -1691,14 +1960,27 @@ function buildChecks(ctx) {
           return { inProject, inMainDialogueGroup, hasMainHeader: !!mainHeader };
         })()`;
         let verdict = null;
-        for (let i = 0; i < 12 && !verdict; i += 1) {
-          verdict = await ctx.session.evaluate(readVerdict);
-          if (!verdict) await sleep(1500);
+        // 2026-12-02 复跑后加固：`no-project-row` 是**渲染器瞬时重挂/侧栏尚未渲染**的形态
+        // （同一实例上 WL-3.2 刚通过），旧实现首次读到就该错误立即 FAIL。现在把它当作可重试状态，
+        // 有界轮询到侧栏恢复后再判定；超时才 FAIL 并附侧栏快照。语义不变：项目行真不在 = 失败。
+        const verdictDeadline = Date.now() + SIDEBAR_READY_TIMEOUT_MS;
+        while (Date.now() < verdictDeadline) {
+          verdict = await ctx.session.evaluate(readVerdict).catch(() => null);
+          if (verdict && !verdict.error) break;
+          await sleep(750);
         }
         if (!verdict) {
-          return ctx.fail(`等待 18s 后侧栏仍未出现会话「${title}」`);
+          return ctx.fail(
+            `等待 ${SIDEBAR_READY_TIMEOUT_MS / 1000}s 后侧栏仍未出现会话「${title}」`
+              + `；侧栏=${JSON.stringify(await sidebarDiagnostics(ctx.session))}`,
+          );
         }
-        if (verdict.error) return ctx.fail(`侧栏归属判定失败：${verdict.error}`);
+        if (verdict.error) {
+          return ctx.fail(
+            `侧栏归属判定失败：${verdict.error}（等待 ${SIDEBAR_READY_TIMEOUT_MS / 1000}s；`
+              + `侧栏=${JSON.stringify(await sidebarDiagnostics(ctx.session))}）`,
+          );
+        }
         if (!verdict.inProject) return ctx.fail(`会话「${title}」不在项目「${project.name}」容器内`);
         if (verdict.inMainDialogueGroup) {
           return ctx.fail(`会话「${title}」同时出现在普通「对话」分组内`);
@@ -1774,13 +2056,21 @@ function buildChecks(ctx) {
           return ctx.fail('未能发送项目参考清单回显探针');
         }
         let reply = null;
+        let replyRow = null;
         for (let i = 0; i < REPLY_TIMEOUT_MS / 3000; i += 1) {
           await sleep(3000);
           if (ctx.assistantCount(ctx.row.id) <= before) continue;
-          reply = ctx.lastAssistant(ctx.row.id);
-          if (reply) break;
+          replyRow = ctx.lastAssistantRow(ctx.row.id);
+          if (replyRow?.content) {
+            reply = replyRow.content;
+            break;
+          }
         }
-        if (!reply) return ctx.fail('超时未见项目参考清单回显');
+        if (!reply) {
+          return ctx.fail(
+            `超时未见项目参考清单回显（会话 ${ctx.row.id} 消息分布=${ctx.messageKindSummary(ctx.row.id)}）`,
+          );
+        }
         const text = String(reply);
         // 项目配置的贡献快照在这里只取一次（结果缓存在 ctx 上）。
         const contributions = projectContributionsOf(ctx);
@@ -1988,7 +2278,14 @@ async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
     console.log(
-      'usage: pnpm desktop:session-smoke -- [--port N] [--user-data-dir DIR] [--project-id ID] [--role ROLE_ID_OR_DISPLAY_NAME] [--dry-run] [--filter WL-11] [--json]',
+      'usage: pnpm desktop:session-smoke -- [--port N] [--user-data-dir DIR] [--db DB_PATH] [--print-db] [--project-id ID] [--role ROLE_ID_OR_DISPLAY_NAME] [--dry-run] [--filter WL-11] [--json]',
+    );
+    console.log(
+      '  --db 显式指定 owner 本地库（cindy-meka-<ownerId>.db）；不传则按 '
+        + 'main 日志 localDb.ensureReady.open > 最新写入 mtime > 字典序兜底 自动解析，并打印来源与全部候选。',
+    );
+    console.log(
+      '  --print-db 只打印库定位结果（来源 + 活动实例 + 全部候选），不连 CDP、不建会话；诊断多 owner 库沙箱用。',
     );
     console.log(
       `  --role 不传 = 用该项目的共享默认角色（<projectId>-default-role；随包项目 `
@@ -2000,12 +2297,48 @@ async function main() {
     return 0;
   }
 
+  // 诊断出口：只做库定位，不连 CDP、不建会话（多 owner 历史库沙箱里先跑这条。
+  // 阶段 C 的假红就是选错库造成的，先固定「这次读哪个库、为什么」再跑真实验收）。
+  if (options.printDb) {
+    const database = resolveDbPath(options);
+    console.log(JSON.stringify({
+      ok: database.ok,
+      dbPath: database.dbPath,
+      source: database.source,
+      sourceDetail: database.sourceDetail,
+      instances: database.instances,
+      userDataDirs: database.userDataDirs,
+      candidates: database.candidates.map((candidate) => ({
+        file: candidate.file,
+        path: candidate.path,
+        chosen: candidate.chosen === true,
+        size: candidate.size,
+        dbModifiedAt: Number.isFinite(candidate.dbModifiedMs) && candidate.dbModifiedMs > 0
+          ? new Date(candidate.dbModifiedMs).toISOString()
+          : null,
+        walModifiedAt: Number.isFinite(candidate.walModifiedMs) && candidate.walModifiedMs > 0
+          ? new Date(candidate.walModifiedMs).toISOString()
+          : null,
+      })),
+      notes: database.notes,
+    }, null, 2));
+    if (!database.ok) console.error(formatDatabaseDiagnostics(database));
+    return database.ok ? 0 : 2;
+  }
+
   const port = resolvePort(options);
-  const dbPath = resolveDbPath(options);
-  if (!dbPath) {
-    console.error('desktop:session-smoke: 找不到实例本地库（用 --user-data-dir 指定 userData）');
+  const database = resolveDbPath(options);
+  for (const line of formatDatabaseDiagnostics(database).split('\n')) {
+    console.error(`desktop:session-smoke: ${line}`);
+  }
+  if (!database.ok || !database.dbPath) {
+    console.error(
+      'desktop:session-smoke: 找不到实例本地库（先用 --print-db 诊断；也可用 --user-data-dir 指定 '
+        + 'userData，或用 --db 显式指定 owner 库）',
+    );
     return 2;
   }
+  const dbPath = database.dbPath;
 
   let catalog;
   try {
@@ -2091,26 +2424,62 @@ async function main() {
     dbIds: () => dbRead('SELECT id FROM sessions').map((r) => r.id),
     sessionRow: (predicate) =>
       dbRead(
-        'SELECT id, title, workspace_kind, meka_project_id, meka_role_id, is_formal, working_dir, status FROM sessions',
+        'SELECT id, title, workspace_kind, meka_project_id, meka_role_id, is_formal, project_dir, working_dir, status FROM sessions',
       ).find(predicate) ?? null,
+    // 2026-12-02 复跑修复：**不要**按 `agent_kind` 过滤。本机默认引擎是 claude-code
+    // （`agent_kind='cc'`），旧查询写死 `agent_kind='pi'` ⇒ WL-11.4/11.5/11.17 查不到已经落库的
+    // 回复（假红；复跑证据见 verify-stage-c §10.5）。同一 session 内 `role='assistant'` 已足够
+    // 区分回复行；实际 `agent_kind` 只作诊断输出，不参与判定。
     assistantCount: (sessionId) =>
       dbGet(
-        "SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND role = 'assistant' AND agent_kind = 'pi'",
+        "SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND role = 'assistant'",
         sessionId,
       ).n,
+    lastAssistantRow: (sessionId) =>
+      dbGet(
+        "SELECT content, agent_kind, created_at FROM messages WHERE session_id = ? AND role = 'assistant' ORDER BY created_at DESC LIMIT 1",
+        sessionId,
+      ) ?? null,
     lastAssistant: (sessionId) =>
       dbGet(
-        "SELECT content FROM messages WHERE session_id = ? AND role = 'assistant' AND agent_kind = 'pi' ORDER BY created_at DESC LIMIT 1",
+        "SELECT content FROM messages WHERE session_id = ? AND role = 'assistant' ORDER BY created_at DESC LIMIT 1",
         sessionId,
       )?.content ?? null,
+    /** 该会话消息分布（role/agent_kind×count），用于失败时证明「查询没按错引擎过滤」。 */
+    messageKindSummary: (sessionId) => {
+      const rows = dbRead(
+        "SELECT role, COALESCE(agent_kind, '(null)') AS agent_kind, COUNT(*) AS n FROM messages WHERE session_id = ? GROUP BY role, agent_kind ORDER BY role, agent_kind",
+        sessionId,
+      );
+      return rows.length ? rows.map((row) => `${row.role}/${row.agent_kind}×${row.n}`).join(',') : '(无消息)';
+    },
   };
 
   const checks = buildChecks(ctx);
+  let resumeDialog = null;
   try {
     await session.waitFor(`!!document.querySelector('#root, #app') || document.body.children.length > 0`, {
       timeoutMs: READY_TIMEOUT_MS,
       label: 'renderer ready',
     });
+    // 启动期「继续上次中断的任务」恢复弹窗：全屏遮罩会吞掉所有 CDP 真实鼠标事件（DOM 读取不受
+    // 影响），阶段 C 现场因此出现过 WL-3.2/11.x 假红。处置契约（候选预判 + 120s 时间盒 + 递增
+    // 轮询 + 每次尝试证据）见文件头 2026-12-02 修复说明第 3 条与
+    // `scripts/shared/meka-smoke-dialogs.mjs`；关不掉就按前置不满足退出，不让环境问题伪装成检查 FAIL。
+    resumeDialog = mergeResumeDialogEvidence(
+      resumeDialog,
+      await dismissStartupResumeDialog(session, {
+        appearWaitMs: STARTUP_DIALOG_APPEAR_WAIT_MS,
+        closeTimeoutMs: STARTUP_DIALOG_APPEAR_WAIT_MS,
+      }),
+    );
+    console.error(`desktop:session-smoke: ${describeResumeDialogResult(resumeDialog)}`);
+    if (resumeDialog.detected && !resumeDialog.dismissed) {
+      console.error(
+        'desktop:session-smoke: 恢复弹窗未能关闭（遮罩会吞掉真实鼠标事件）；先人工点「暂不继续」再重跑。',
+      );
+      return 2;
+    }
     // 先确认实例就是 HEAD，否则下面的结论描述的是旧代码。
     const freshness = await assertInstanceMatchesHead(session);
     if (!freshness.ok) {
@@ -2125,6 +2494,22 @@ async function main() {
     for (const check of checks) {
       if (options.filter && !check.id.includes(options.filter) && !check.name.includes(options.filter)) {
         continue;
+      }
+      // 渲染器重载会让恢复弹窗重新出现（`_handledOwnerIds` 是内存态）：每个检查前快速复检一次；
+      // 已处置过或候选为 0 时立即返回，只有标记被重挂清掉时才等 15s 让它重新出现。
+      const dialogBeforeCheck = await dismissStartupResumeDialog(session, {
+        appearWaitMs: CHECK_DIALOG_APPEAR_WAIT_MS,
+        closeTimeoutMs: CHECK_DIALOG_CLOSE_TIMEOUT_MS,
+      }).catch(() => null);
+      if (dialogBeforeCheck?.detected) {
+        resumeDialog = mergeResumeDialogEvidence(resumeDialog, dialogBeforeCheck);
+        console.error(
+          `desktop:session-smoke: [${check.id}] 检查前复检：${describeResumeDialogResult(dialogBeforeCheck)}`,
+        );
+        if (!dialogBeforeCheck.dismissed) {
+          console.error('desktop:session-smoke: 恢复弹窗在检查期间出现且未能关闭，中止（避免把它当成检查 FAIL）。');
+          return 2;
+        }
       }
       let outcome;
       try {
@@ -2149,6 +2534,17 @@ async function main() {
     port,
     target: target.url,
     dbPath,
+    dbPathSource: database.source,
+    dbPathSourceDetail: database.sourceDetail,
+    dbCandidates: database.candidates.map((candidate) => ({
+      file: candidate.file,
+      chosen: candidate.chosen === true,
+    })),
+    activeInstances: database.instances.map((instance) => ({
+      pid: instance.pid,
+      commit: instance.commit,
+    })),
+    resumeDialog,
     project: catalog.project.id,
     roles: catalog.roles.map((r) => r.id),
     sessionRole: sessionRole.id,
@@ -2174,6 +2570,7 @@ async function main() {
     console.log(
       `port=${port} project=${summary.project} roles=${summary.roles.join(',')} sessionRole=${summary.sessionRole}${options.dryRun ? ' (dry-run)' : ''}`,
     );
+    console.log(`db=${dbPath}（来源=${database.source ?? '?'}：${database.sourceDetail ?? ''}）`);
   }
   return failed.length ? 1 : 0;
 }

@@ -1368,7 +1368,7 @@ function LocalPluginCatalogSource({
     const fields = historyPluginId ? { includeUpdates: true, includeReadme: false } : undefined;
     const load = (mode: 'open' | 'background') => detailCache.load(notesPluginId, () => {
       requested = true;
-      return window.electronAPI.pluginMarket.detail(notesPluginId, fields);
+      return marketApiRef.current.detail(notesPluginId, fields);
     }, mode, () => current, fields).catch(() => undefined);
     void (async () => {
       let result = await load(cached && cached.releaseId !== notesReleaseId ? 'background' : 'open');
@@ -1467,14 +1467,13 @@ function LocalPluginCatalogSource({
       options: PluginMarketInstallOptions;
       isStillActive: () => boolean;
     }): Promise<InstalledGhost | null> => {
-      const result = isMekaSurface
-        ? await installFromActiveMarket(input.pluginId, input.options)
-        : await window.electronAPI.pluginMarket.install(input.pluginId, input.options);
+      // 统一走 surface 适配器：Meka 面走 mekaPluginMarket.install，Cindy 面走 pluginMarket.install。
+      const result = await installFromActiveMarket(input.pluginId, input.options);
       if (!input.isStillActive()) return null;
       setConsumedToday(current => new Set([...current, input.pluginId]));
       return result.ghost;
     },
-    [installFromActiveMarket, isMekaSurface],
+    [installFromActiveMarket],
   );
 
   // 目录详情用于发现与能力展示；点击更新后由 Main 下载并校验真实包后直接落位。
