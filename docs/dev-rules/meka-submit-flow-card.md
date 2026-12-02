@@ -401,9 +401,12 @@ IPC 层（`ghosts:meka-submit:scope`）还要求受信主窗、当前焦点会�
   动作在**当前允许列表**（`ui.actions` + `choices.single` 行的 `actionId`）→ 动作修订
   `r<cardSeq>` 等于当前接受版本 → 无并发动作冲突。任一条不满足都返回失败
   （`meka-submit-confirmation-stale` 或 `unknown-card` 等），不给原因探测面。
-- 通过后投递 `card-action`（含可选 `prompt`、`spawnCallId`），成功才调用
-  `record()`：记录 `lastAction {actionId, cardSeq}` 并广播乐观收起。派发失败不收起、
-  不写 `lastAction`；renderer 显示 `mekaSubmitFlow.failed` 并恢复可点。
+- 通过后投递 `card-action`（含可选 `prompt`、`spawnCallId`）。声明式流程卡的**批准来源在投递前
+  预登记**（`prepareMekaSubmitAction` 内的 `noteMekaAction`，TTL 120s），保证插件收到点击后立即
+  回调 `approve` 时来源已可校验；投递成功后 `record()` 才消费这次点击（写入
+  `lastAction {actionId, cardSeq}` / `pendingAction`、广播乐观收起并推进卡面世代）。派发失败
+  不收起、不写 `lastAction`；renderer 显示 `mekaSubmitFlow.failed` 并恢复可点。旧 HTML 卡保持
+  原行为：投递成功后才在 `record()` 内登记 `lastAction` 与批准来源。
 - `choices.multi` 的确认动作带 `selection:true`：renderer 在派发前把当前勾选打包成
   `{selected:[optionId...]}` JSON 放进 `prompt`，宿主按普通动作校验并投递；因为仍是同一
   动作 id，乐观收起、失败回滚与换版失效规则不变。

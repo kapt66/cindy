@@ -803,7 +803,7 @@ P4 项目根等 Meka 专属配置；这些配置落盘在 `userData/meka-assista
   主机（`SSH_EXEC_FAILED: Unable to read remote Codex models`），并连带**禁止发送**、模型面
   退化成空清单
 
-##### WL-4.1.15 远端 Codex route 语义验收（gateway / BYOK / 拒绝 / 密钥边界，2026-11-30）
+##### WL-4.1.15 远端 Codex route 语义验收（gateway / BYOK / 拒绝 / 密钥边界，2026-11-30；2026-12-02 补 Meka 准入分档与 routeKey 口径）
 
 - **保护的不变量**（契约正本：[远程 Codex 模型路由](remote-model-route.md)）：
   1. **gateway route 字节不变**：`xd` / 未指定 Provider 时，bridge header 的 gateway 参数
@@ -822,11 +822,22 @@ P4 项目根等 Meka 专属配置；这些配置落盘在 `userData/meka-assista
   4. **密钥不进 `extraArgs` / 日志 / IPC / session 行 / PSB 存储**：bridge 会打印完整 args，
      远端 `ps` 也可见，因此 key 只能走 `env`；日志与错误只含 provider id、model、endpoint
      host、auth kind。
-  5. **跨 `routeKey` 切模型拒绝**：`routeKey` 不含 model，但含 endpoint / auth / key 指纹；
-     `setModel` 重新解析后 `routeKey` 不同 → `[REMOTE_MODEL_SWITCH_ROUTE_CHANGE]`（提示重建
-     任务），同一 route 只换模型放行。
+  5. **跨 `routeKey` 切模型拒绝**：**普通 route** 的 `routeKey` 不含 model，但含 endpoint /
+     auth / key 指纹；**内置 Cindy Meka 的 `routeKey` 固定含 session / remoteHost / model /
+     lease revision**（不含 key）。`setModel` 重新解析后 `routeKey` 不同 →
+     `[REMOTE_MODEL_SWITCH_ROUTE_CHANGE]`（提示重建任务），同一 route 只换模型放行。
   6. **Orca 边界**：远端 Worker P1 仍 gateway-only，非网关来源落到既有
      `PROVIDER_ROUTE_UNAVAILABLE`（见 WL-4.2.2）；不得据此认为普通任务也受限。
+  7. **内置 Cindy Meka 的 PSB 准入分档**（2026-12-02 补，细则见
+     [远程 Codex 模型路由](remote-model-route.md) §3.3）：只复用既有错误码，不新增 Meka
+     专用码。瞬时／可重试（`REMOTE_PROVIDER_UPDATING`）：没有供给服务或当前有效租约、
+     租约已 abort（重领中）、供给快照非 `ready`、PSB 会话状态读取失败／超时／store 未装配、
+     准入或写前校验期间目录里的 Meka 来源消失。永久（`REMOTE_PROVIDER_UNSUPPORTED`）：
+     非 `psb:` transport（含 `mcpr:` / SSH，不回落网关）、device-link invoke 来源、PSB 会话
+     非本人创建或非本人当前占用、工作区不可写、型号或档位不在当前供给目录、PSB 会话需重绑
+     的终态、endpoint 为 loopback／localhost／非 HTTPS。`providerId` 先 `trim` 归一化；
+     `session.status === null` 按未知放行，只拒 `psbSessionNeedsRebind` 为真的终态，真失效
+     由建隧道时的 `[PSB_SESSION_STOPPED]` fail closed。
 - **代码锚点（P1 实现落点，以符号名为准；实施后回填行号）**：
   `apps/desktop/src/shared/remoteCodexAvailability.ts`（来源可表达性唯一纯函数）、
   `packages/maker-core/src/interfaces/remote-codex-route.ts`（opaque handle，不含 key）、
@@ -834,8 +845,11 @@ P4 项目根等 Meka 专属配置；这些配置落盘在 `userData/meka-assista
   `apps/desktop/src/main/maker-host/mcpr-codex-capability.ts` 的
   `buildTunnelRemoteCodexBridgeHeader`、`apps/desktop/src/main/maker-host/index.ts` 的
   `getRemoteCodexTransport`。
-- **自动化门禁（2026-11-30 实跑记录）**：`remoteCodexRoute` 22 例、
-  `remoteCodexAvailability` 9 例、`mcprCodexCapability`
+- **自动化门禁（2026-11-30 基线；2026-12-02 本批更新）**：`remoteCodexRoute` 36 例
+  （原 22 例 + 本批 Meka 准入 13 例 + 本批加固新增 loopback 双尾点拒绝 1 例；新增覆盖成功路径
+  的 material／handle 字段边界、`readRemoteCodexRouteMaterial` 校验、`assertWrite` 跨型号与
+  租约 abort、瞬时／永久准入分档；档位拒绝暂无直接用例，见
+  [§7.2](remote-model-route.md)）、`remoteCodexAvailability` 9 例、`mcprCodexCapability`
   18 例、`remoteCcQueryFactory` 17 例、`remote-session-routing` 40 例、
   `sessionCreateHandler` 21 例、maker-core `codex/index.test.ts` 1250 例均通过；
   `pnpm --filter desktop run typecheck`、`pnpm --filter @cindy/maker-core run build`、
@@ -845,6 +859,10 @@ P4 项目根等 Meka 专属配置；这些配置落盘在 `userData/meka-assista
   `FolderPicker` 的 `ConfirmDialogProvider`、`TodaySpendChip` 焦点、`sharedMenuCallers` 参数）；
   maker-core 的 `pi-startsession-cleanup` 1 例在并发下失败、单文件重跑 188 例通过。上述失败
   不在本次 diff 的模型路由路径上，未就地修复；交付说明中如实登记。
+- **本批 Meka 准入验证（2026-12-02）**：`remoteCodexRoute` 36 例与 `codexProxyHost` 388 例
+  通过；`pnpm --filter desktop run typecheck`、`pnpm check:test-hygiene`、`pnpm check:dev-docs`
+  通过。真实 PSB + 真实 Connection JWT 的 Meka 准入与首轮 2xx 推理**未实机验证**
+  （见 [§7.2](remote-model-route.md) 与 WL-34）。
 - **实机验证（2026-11-30 PSB 只读回执）**：PSB test/prod 实装 `cc-mgr 0.0.12` +
   `codex-package 0.166.0`，与 Cindy pin 一致；codex 0.166 已实测识别
   `base_url` / `wire_api` / `env_key` / `supports_websockets` / `http_headers` /
@@ -1418,7 +1436,7 @@ Meka 渠道请求头 `x-cindy-version` 是当前客户端真实版本（抓包�
 **历史回归**：本轮同步 P0，存量用户选择器整张清空（§4.6 同上）。规则见
 [`configuration-and-overrides.md`](configuration-and-overrides.md) §2「Meka 谱系条款」。
 
-### WL-10.1 独立 Cindy Meka 模型供应（2026-12-01 登记）
+### WL-10.1 独立 Cindy Meka 模型供应（2026-12-01 登记；2026-12-02 补端点归一化／预算退避／指纹黑名单）
 
 **保护的不变量**：既有模型来源、同 ID 路线及默认值不变。Desktop 由当前合格账号的生命周期
 自动首次领取。只在手动重领或 PSB 声明的期限到达时更新；不周期轮换，打开设置和选择器
@@ -1427,17 +1445,39 @@ Meka 渠道请求头 `x-cindy-version` 是当前客户端真实版本（抓包�
 逐模型 API 缺省继承连接协议，显式冲突不改写，线上不探测或自动切换协议；
 离开身份范围必须中止旧请求，不能改走默认供应商。
 
+**本批补强的边界（2026-12-02）**：
+- **端点**：领取、发现与本机 Responses 代理只允许 HTTPS，不接受重定向、内嵌凭证、查询串或
+  片段；PSB 正式／联调主机**不得作为 Sub2API 目标**。该判断在 URL 解析后按归一化主机名比较
+  （去掉**全部**尾点、统一小写）：`<PSB_HOST>.`、`<PSB_HOST>..`、`%2E` 等写法都返回
+  `psb/invalid-url`，不把 Key 发往该地址；允许经受信 TLS 验证的内网 HTTPS，无 HTTP 开发例外。
+- **预算与重试**：单次领取加发现的总预算 20 秒；不在一次操作内重放有副作用的 POST。只有首次
+  接通与到期恢复失败会安排最多三次后台重试，间隔 1／5／15 分钟加 0–30 秒抖动、服务端要求更久
+  时延后，耗尽即停止。
+- **到期与指纹黑名单**：仅在显式重领或 PSB 给出的 `data.config.expiresAt`（Unix 毫秒，`null`
+  表示无到期）到达时重领；到期停止使用旧租约，候选验证通过后才启用新租约。租约到期、目录
+  发现或本机推理收到明确 401 后，该密钥指纹进入本进程黑名单（上限 32 把）；复领返回同一把
+  Key 会被拒绝，账号／成员／部署作用域变化或进程重启时清空。服务端是否保证每次领回新 Key
+  待合同确认。
+- **展示与入口**：设置页只显示连接状态与登录／组织提示，不提供连接、重领、刷新或重命名
+  （停用／恢复保留）；`meka` 供应商标记只在精确的托管 Codex Responses 路由上启用，同名或
+  同 ID 的非托管项沿用原商标或首字母。
+
 **代码锚点**：`apps/desktop/src/main/maker-host/meka-model-supply.desktop.ts`、
-`apps/desktop/src/main/maker-host/meka-model-provider.ts` 及
+`apps/desktop/src/main/maker-host/meka-model-provider.ts`；设置页状态与品牌标记见
+`apps/desktop/src/renderer/components/settings/ProvidersSection.tsx`、
+`apps/desktop/src/renderer/components/icons/ProviderLogoMark.tsx`；契约见
 [供应契约](meka-model-supply.md)。
 
 **自动化门禁**：`pnpm --filter desktop exec vitest run src/main/maker-host/__tests__/meka-model-supply.test.ts src/main/maker-host/__tests__/codexProxyHost.test.ts`。
+2026-12-02 实跑：`meka-model-supply.test.ts` **43 例**、`codexProxyHost.test.ts` **388 例**
+通过；`pnpm --filter desktop run typecheck`、`pnpm check:test-hygiene` 通过。
 
-**实机验证**：待在联调部署验证登录后无需点击、自动跟随换钥、同一裸目录可选后的本机
-Codex Responses 回合及退出后断开；合成用例已验证不把冲突协议写成 Responses。
-生产推理与远端执行未验证。
+**实机验证**：**未执行**。待在联调部署验证登录后无需点击、自动跟随换钥、同一裸目录可选后
+的本机 Codex Responses 回合及退出后断开；真实 PSB + 真实 Connection JWT 的领钥、目录发现与
+真实推理回合均未验证，生产推理与远端执行未验证。设置页与任务选择器的 Meka 状态／品牌标记
+**未做 Light／Dark 实机目检**。合成用例已验证不把冲突协议写成 Responses。
 
-### WL-32 PSB 模型过滤（会话菜单只读附加过滤，2026-12-01 登记）
+### WL-32 PSB 模型过滤（会话菜单只读附加过滤，2026-12-01 登记；2026-12-02 补跨路由沿用与不读范围）
 
 **保护的不变量**：进入本机 Meka、PSB 远程工作区、MCPRouter 远程项目的会话/草稿时，模型
 菜单只读消费 PSB `GET /api/meka/model-filters/:category?selected=1` 的选中集；只约束来源
@@ -1450,6 +1490,10 @@ openai-codex 名单。进入/切换范围读一次，每次打开模型菜单再
 在途读取；401 失效 token 缓存。Meka 范围不投放官方推荐种子收藏，避免写入过滤后不可见的
 收藏。不新增 Device Link 资源，不读取远端凭证，不触发领钥。
 
+**本批补充（2026-12-02）**：名单是账号／组织级数据，同一账号换 session／项目／角色时
+**先沿用上次成功名单**（模块级保存并按账号隔离），账号切换才清空；**Agent 在另一台电脑运行
+（`agentDeviceId`）与 PSB 不可编辑（只读／共享访客）视图不读取**，也不改变普通菜单。
+
 **代码锚点**：`apps/desktop/src/main/maker-host/meka-model-filter-reader.ts`、
 `apps/desktop/src/main/maker-host/meka-model-filter.desktop.ts`、
 `apps/desktop/src/main/maker-host/meka-model-filter-ipc.ts`、
@@ -1460,9 +1504,13 @@ openai-codex 名单。进入/切换范围读一次，每次打开模型菜单再
 [Meka 会话模型过滤](meka-model-filter.md)。
 
 **自动化门禁**：`pnpm --filter desktop exec vitest run src/main/maker-host/__tests__/meka-model-filter.test.ts src/renderer/lib/__tests__/mekaModelAllowlist.test.tsx src/renderer/__tests__/modelSelectorCustomProviderCodexGate.test.tsx`。
+2026-12-02 实跑：`meka-model-filter.test.ts` **20 例**通过；`mekaModelAllowlist.test.tsx`、
+`modelSelectorCustomProviderCodexGate.test.tsx` 通过；`pnpm --filter desktop run typecheck`、
+`pnpm check:test-hygiene` 通过。
 
-**实机验证**：待联调部署用真实 Connection JWT 覆盖三条入口的选中集、未选中时的全量回退
-与身份切换；当前只有合成用例，未用真实账号或网络。
+**实机验证**：**未执行**。待联调部署用真实 Connection JWT 覆盖三条入口的选中集、未选中时
+的全量回退、身份切换，以及 Agent 在另一台电脑运行／PSB 不可编辑视图不读取；当前只有合成
+用例，未用真实账号或网络。
 
 ### WL-33 Meka 提交卡：宿主权威两态卡与声明式卡面（2026-12-01 登记；迭代二补 choices / 输入槽 / `/kv`；迭代三补 footer role / scope 相对路径 / 建议预选；第五轮补 v2 active 草稿自动收口；第六轮补 P0/P1 交付审查修复 / dev 来源门禁 / footer 直出 6）
 
@@ -4168,18 +4216,32 @@ issue 诊断会连带失效 —— 那是本条的边界。
   注入实机步骤（上面「实机验证」第 8/9 条）与第 8/9 条的反向边界都尚未实跑，只有单测证据；
   ⑥ 全量 `pnpm test:unit`（由维护者统一跑）。
 
-### WL-27.1 Meka 提交的 PSB 宿主只读入口（2026-12-01 登记）
+### WL-27.1 Meka 提交的 PSB 宿主只读入口（2026-12-01 登记；2026-12-02 补 dev 身份、固定路径与领钥端点隔离）
 
 **保护的不变量**：只开放能力自报与单工单详情（含历史评审人）。必须是批准的物理实例、
 当前拥有者且有在途模型调用或经用户点击验证的卡片；未知派发结果绝不直连补发。其余 PSB
 能力和所有写入保留原插件授权。模型领钥不是插件能力；旧网络槽也不能请求它。
 
-**代码锚点**：`apps/desktop/src/main/meka-psb/mekaPsbPluginAccess.ts` 与
+**本批补充（2026-12-02）**：逻辑身份以 Connection audience（`<orgSlug>:meka-submit`）为准，
+Meka 开发渠道安装的物理 `pluginSlug`（`meka-dev-<pluginId>-<8hex>`）不得据以判否；宿主对实际
+派发路径做固定 method／origin／pathname 断言。新宿主在插件逻辑页 `app-context` 信封声明
+`mekaPsbPluginReads: 1`，插件仅在确认该字段不存在时直连，未知上下文／失败／超时一律不直连
+重发。旧通用网络槽即使命中正式或联调 PSB 的主机批准，也在首跳及每一跳重定向拒绝模型领钥
+端点 `/api/meka/sub2api/key`，阻断后不注入该跳凭证、不派发。
+
+**代码锚点**：`apps/desktop/src/main/meka-psb/mekaPsbPluginAccess.ts`、
+`apps/desktop/src/main/meka-psb/mekaPsbSupplyRoute.ts`（领钥端点判定）与
+`apps/desktop/src/main/cindy-brain/networkSlot.ts`（首跳／重定向逐跳阻断）；契约见
 [独立宿主接入契约](meka-psb-host-access.md)。
 
-**自动化门禁**：Desktop `mekaPsbPluginAccess.test.ts` 与 `networkSlot.test.ts` 的领钥阻断；
-插件仓 `meka-submit.host.test.ts`
-的宿主能力协商及 reviewer history 用例，均不出网。
+**自动化门禁**：Desktop `mekaPsbPluginAccess.test.ts`、`networkSlot.test.ts` 的领钥阻断与
+`pipeDispatcher.test.ts` 的模型调用授权来源；插件仓 `meka-submit.host.test.ts` 的宿主能力
+协商及 reviewer history 用例，均不出网。2026-12-02 实跑：`mekaPsbPluginAccess.test.ts`
+**14 例**、`networkSlot.test.ts` **219 例**、`pipeDispatcher.test.ts` **86 例**通过；
+`pnpm --filter desktop run typecheck`、`pnpm check:test-hygiene` 通过。领钥阻断用例覆盖首跳
+与 307 重定向、主机尾点、路径大小写、`//` 与 `%2F` 变体、无法解码的畸形百分号编码（按
+「无法判定即可能是领钥端点」fail-closed 拦截），全部 `MEKA_MODEL_SUPPLY_HOST_ONLY` 且不派发
+第二跳。
 
 **实机验证**：未执行；后续在联调部署用同组织 Meka 安装分别查能力和已登记工单，
 并验证旧宿主兼容、拒绝不补发；不以模型供给或远程工作区验证代替本项。
@@ -4426,3 +4488,72 @@ IPC 面、串流观看端与工作区页都在本仓；上游同步时按本项�
     原因：本轮开发实例被其它联调占用、未重启应用。影响：不得把「修复后的 codex 远端回合」写成
     已验证；下一次测试部署重启后优先复测（`thread/start` / `turn/start` 下行参数、首帧时间、
     停止后控制隧道消失）。
+
+### WL-34 PSB 远程 Meka Codex 准入（瞬时／永久分档，2026-12-02 登记）
+
+**保护的不变量**：内置 Cindy Meka 托管来源在 PSB 远程工作区（`psb:` transport）里的 Codex
+会话，由 Host 在启动任务、切模型与运行期应用选择时统一准入并最终裁决，渲染层没有第二套
+矩阵。只复用既有 IPC 码，不新增 Meka 专用码：`REMOTE_PROVIDER_UPDATING` 表示**瞬时／可重试**
+（无供给服务或当前有效租约、租约已 abort／重领中、供给快照非 `ready`、PSB 会话状态读取失败／
+超时／store 未装配、准入或写前校验期间目录里的 Meka 来源消失）；`REMOTE_PROVIDER_UNSUPPORTED`
+表示**永久**（非 `psb:` transport、device-link invoke 来源、非本人创建或非本人当前占用、
+工作区不可写、型号或档位不在当前供给目录、PSB 会话需重绑的终态、loopback／localhost／
+非 HTTPS）。`providerId` 先 `trim` 归一化；`session.status === null` 按未知放行，只拒
+`psbSessionNeedsRebind` 为真的终态，真失效由建隧道时 `[PSB_SESSION_STOPPED]` fail closed。
+Key 与 endpoint 只留在 Host 主进程内存的 route material（用于构造 bridge 的 header／env），
+不进 handle、routeKey、错误信息、IPC、目录或 `vendorOptions`：handle 只含 `routeKey`、
+`credentialMode` 与 `mekaExactModel`；Meka `routeKey` 固定含 session／remoteHost／model／
+lease revision（不含 Key），换模型必须重建远端任务（`[REMOTE_MODEL_SWITCH_ROUTE_CHANGE]`）。
+写前 `assertWrite` 校验型号与档位：非法档位**拒绝该回合**（fail-closed），租约 abort 后拒绝
+继续写；Key 只走 bridge 的受保护环境变量，不进 `extraArgs`、日志、IPC 或 PSB 存储。不新增
+PSB 接口、代理或隧道帧。
+
+**代码锚点**：`apps/desktop/src/main/maker-host/remote-codex-route.ts`（Meka 准入与
+`assertWrite`）、`apps/desktop/src/shared/remoteCodexAvailability.ts`（来源可表达性唯一纯
+函数）、`packages/maker-core/src/interfaces/remote-codex-route.ts`（opaque handle，不含 Key）、
+`apps/desktop/src/main/maker-host/mcpr-codex-capability.ts`（`buildTunnelRemoteCodexBridgeHeader`）。
+分档细则见 [远程 Codex 模型路由](remote-model-route.md) §3.3 / §7.2。
+
+**自动化门禁**：`pnpm --filter desktop exec vitest run src/main/maker-host/__tests__/remoteCodexRoute.test.ts src/main/maker-host/__tests__/codexProxyHost.test.ts`。
+2026-12-02 实跑：`remoteCodexRoute.test.ts` **36 例**（含本批加固新增的 loopback 双尾点拒绝
+1 例；成功路径 handle 只含 `routeKey`／`credentialMode`／`mekaExactModel` 且秘密只在 Host
+material、`readRemoteCodexRouteMaterial` 校验远端身份与 credential mode、`assertWrite` 跨型号
+拒绝与租约 abort、瞬时与永久各一组准入分档用例；档位拒绝暂无直接用例，见 §7.2）、
+`codexProxyHost.test.ts` **388 例**通过；
+`pnpm --filter desktop run typecheck`、`pnpm check:test-hygiene` 通过。
+
+**实机验证**：**未执行**。需在更新后的 Desktop 上由持有效 PSB 身份的账号走完「本人占用的
+PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Connection JWT 下隧道建立且首轮
+推理 2xx。在此之前只登记合成用例与类型检查结论；不得用本机 Meka Responses 代理或 MCPRouter
+路由的验证替代本项。
+
+**与上游的关系**：刻意新增（Meka 私有）。上游没有 PSB transport 与 Meka 托管来源；上游同步
+时按本项验收，不得退回「任意 `remoteHostId` 都走网关／SSH 探针」，也不得让非本人占用放行。
+
+### WL-35 PSB 远程 Meka 会话只接受本机主人输入（2026-12-02 登记）
+
+**保护的不变量**：内置 Cindy Meka 托管来源 + PSB 远程工作区（`psb:`）+ codex 的会话，只接受
+**本机主人在这台 Desktop 上发起的输入**。直接发送、队列投递（drain）与插话（steer）走**同一
+主进程判据**：命中共享任务来源（`sharedTaskAuthor`，含持久化消息上的来源）、device-link 客户端
+或 device-link 调用上下文时返回 `PERMISSION_DENIED`，不投递、不产生副作用；不存在「发送被拦、
+换成排队／插话即可绕过」的旁路。队列 drain 转发来源标识后经发送入口，插话在
+`assertInputAllowed` 调用同一个判据函数。判定在主进程受理输入时完成，不依赖界面置灰；会话
+meta 读取失败按「无法确认」放行（send 仍可用本批已持有的 createOpts 兜底命中），不让一次 DB
+抖动把普通 device-link／共享 send 变成硬失败。**不改变其它路径**：其它 PSB 会话（非 Meka 托管
+来源）、普通本地任务与其它远端任务的既有输入路径不变。
+
+**代码锚点**：`apps/desktop/src/main/maker-ipc/register.ts` 的
+`assertMekaManagedPsbOwnerInput`（`maker:send` 包装与 steer 的 `assertInputAllowed` 共用），
+队列来源透传在 `apps/desktop/src/main/maker-ipc/agent-input-coordinator.ts`。产品口径见
+[远程工作区](../product-rules/psb-remote-workspace-sessions.md) §3.1。
+
+**自动化门禁**：`pnpm --filter desktop exec vitest run src/main/maker-ipc/__tests__/agent-input-coordinator.test.ts`。
+2026-12-02 实跑：**762 例**通过（含 send 对 device-link／共享来源拒绝、steer 对 device-link
+拒绝、本机主人与普通非 Meka 任务放行、DB 读失败不升级为硬失败）；`pnpm --filter desktop run typecheck` 通过。
+
+**实机验证**：**未执行**。需真实 PSB 会话 + device-link 控制端（手机／另一台电脑）与共享任务
+访客：向该会话发送均被拒且会话无新输入、本机主人输入正常；同时在非 Meka 的 PSB 会话上回归
+device-link／共享输入仍可用。合成用例不能替代该实机步骤。
+
+**与上游的关系**：刻意新增（Meka 私有安全边界）。上游没有 PSB transport 与 Meka 托管来源；
+上游同步时按本项验收，不得让远端／共享输入重新可达，也不得把该守卫扩大到其它 PSB 会话。

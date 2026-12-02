@@ -171,7 +171,7 @@ MCP／技能落地、技能快照挂载、`vendorOptions` 的 Meka 键，或进�
 
 | order | segment id | 对应注入段 | 现状序号 | 出处 |
 | --- | --- | --- | --- | --- |
-| 55 | `meka.submit-intent` | `[MEKA_SUBMIT_INTENT]`（提交意图 ⇒ **先取改动清单、再走插件单入口**：用**一次只读调用**取改动清单（本机 P4 用 `meka-p4` 的 `p4_status`、远程 Git 用 `mcpr-project-manager` 的 `git_status`），取清单前禁止 p4/git CLI 探测与全仓 find/grep；清单取到后调用 `meka-submit` 的 `submit`（`changes` = 清单原文、`hint` = 用户原话）；此后选 Jira 单、新提交/追加评审、1–3 位评审人由插件自己的聊天卡片向用户提问，模型不得自己问、不得用 `ask_user_question` 替代、不得改用其它工具或旧流程提交，只按返回的 `need_facts` / `awaiting_user` / `need_execution` 继续（`need_execution` 只调结果点名的那一个执行调用并回传 `execution`）；`list_tools` / `call_tool` 仅为兼容保留、不得用于提交；**插件缺失兜底**：meka-submit 是市场安装插件、不随包，缺插件时如实告知用户并按用户确认改用本机 CLI/既有流程，不得假装插件可用。2026-11-19 新增、2026-11-30 按单入口 `submit` 重写，见 §3.3） | 1 | `mekaPrompts.ts:55-65`（`mekaSubmitIntentPrompt`，marker `:35`）；推入 `mekaResolvePlan.ts:370` |
+| 55 | `meka.submit-intent` | `[MEKA_SUBMIT_INTENT]`（提交意图 ⇒ **先取改动清单、再走插件单入口**：按范围**逐仓只读**取改动清单（本机 P4 用 `meka-p4` 的 `p4_status`、远程 Git 用 `mcpr-project-manager` 的 `git_status`；Git 主仓与登记子仓分开取），取清单前禁止 p4/git CLI 探测与全仓 find/grep；清单取到后调用 `meka-submit` 的 `submit`（`changes` = 清单原文、`hint` = 用户原话）；此后选 Jira 单、新提交/追加评审、1–3 位评审人由插件自己的聊天卡片向用户提问，模型不得自己问、不得用 `ask_user_question` 替代、不得改用其它工具或旧流程提交，只按返回的 `need_facts` / `awaiting_user` / `need_execution` 继续（`need_execution` 只调结果点名的那一个执行调用并回传 `execution`）；`list_tools` / `call_tool` 仅为兼容保留、不得用于提交；**插件缺失兜底**：meka-submit 是市场安装插件、不随包，缺插件时如实告知用户并按用户确认改用本机 CLI/既有流程，不得假装插件可用。2026-11-19 新增、2026-11-30 按单入口 `submit` 重写，见 §3.3） | 1 | `mekaPrompts.ts:55-65`（`mekaSubmitIntentPrompt`，marker `:35`）；推入 `mekaResolvePlan.ts:370` |
 | 60 | `meka.role-context` | `[MEKA_ROLE_CONTEXT]`（`projectId` / `roleId` / 展示名 + 「不得替换当前角色」） | 2 | `mekaPrompts.ts:23-32`（`roleContextPrompt`）；推入 `mekaResolvePlan.ts:363` |
 | 65 | `meka.project-references` | `[MEKA_PROJECT_REFERENCES]`（角色的 `agents-md`／`rule` 的「**作用范围 \| 绝对路径 \| 描述**」清单；**正文一律不内联**，集合为空 ⇒ **整段不渲染**） | 3 | `mekaPrompts.ts:88-106`（`mekaProjectReferencesPrompt`，marker `:68`、根作用范围显示常量 `:71`）；推入 `mekaResolvePlan.ts:357-362` |
 | 70 | `meka.role-prompt` | 角色 `promptText`（`runtimeConfig.ts` 产出的 `promptText`，当前在 `runtimeConfig.ts:1033`：角色 `prompt` + `rules[].text` + `promptFragments` 逐条并入；fragment 读盘遇 ENOENT 会跳过并告警，见 §8 的 T4） | 4 | `mekaResolvePlan.ts:353-356` |
@@ -505,6 +505,27 @@ thinking 原话已经知道「应该走 meka-submit 插件」。同一 harness �
    项目里不能变成死路：确认清单时发现没有该插件，必须**如实告知用户**，并按**用户确认**改用本机
    CLI 或既有流程，**不得假装插件可用**、也不得因此跳过上面的顺序直接静默提交。该兜底落在段第
    6 行，**段总行数仍为 7**，prompt 前缀稳定性契约不变。
+
+**2026-12-01 多仓与等待口径（覆盖上方旧单仓描述）**：每个本地 P4／远端 Git 目标各读取一份只读清单，Git 主仓与登记子仓分开取。
+只有插件支持 `changes` 数组时才组成多仓输入，每项保留执行器原结果和定位参数；单仓原始对象仍兼容。
+模型只交事实、摘要和建议，不接管卡片，不重传材料以刷新卡片。收到 `awaiting_user` 停止调用，卡片仍可继续；
+`need_execution` 仅用于旧单目标兼容，不用于批次或绕过授权。注入层测试以更新后的七行前缀为准，保持顺序与生效边界。
+
+**2026-12-01 流程卡等待口径（提示词未改）**：新宿主（`meka-submit-wait-request` 回
+`flowCard:1`）上，`submit` 工具调用在整个流程期间保持**在途**：用户点卡片等待时，模型侧看不到
+`awaiting_user` 返回，也无法在同一轮插入额外调用；普通步骤点击继续等待、不返回模型；只有
+显式交棒返回 `paused_for_agent`、终态返回 `completed` / `cancelled` / `partial` / 失败时，
+模型才拿到工具结果。段 55 现有正文仍成立：旧宿主会立即返回 `awaiting_user`，模型按「卡片继续
+有效、停下」处理；新宿主没有这个中间返回，模型在交棒/终态后按普通工具结果继续。`flowCard`
+是插件与宿主之间的能力协商，**不需要**模型知道或声明。
+
+因此本轮**不修改** `mekaSubmitIntentPrompt`：文本、行数（7）、order 55、marker
+`[MEKA_SUBMIT_INTENT]` 与推入点都不变；理由是新流程没有引入需要模型选择的新分支——
+「卡片接管选择、不替用户作答、不重调 submit、不代发消息或刷新卡片」的约束已在段内，
+`paused_for_agent` 只是工具结果，不涉及卡片操作或授权。验证：段 55 的逐行字面量断言已随正文
+同步更新（用例条数与结构未变），本次实跑 `mekaRuntimeInjectionBaseline.test.ts` 19 例 +
+`mekaRuntimeInjection.test.ts` 38 例 = **2 文件 / 57 例通过**。真实会话里模型是否按该顺序
+行动仍**未验证**，属 prompt 行为观察项。
 
 **order 55 的理由**：它必须排在角色段（60）之前——先给「提交意图怎么开始」的顺序，再给角色级
 指令；且 55 是 60 之前的空档，**不重排任何既有段**（60 / 65 / 70 的数值与文本一个字符未改，
@@ -921,6 +942,15 @@ Session。用模块级 `getMakerIfReady()?.getSession(...)` 而不是 `maker`：
 > （命令见下方「定向门禁」）：`mekaRuntimeInjectionBaseline.test.ts` + `mekaRuntimeInjection.test.ts`
 > = **2 文件 / 44 例通过**（baseline 19 + injection 25）。**未跑**：`desktop:session-smoke`、
 > 全量 `test:unit:related`、真机行为观察（prompt 规则的实际效果只能在实机确认）。
+
+> **2026-12-02 本批验证现状（order 55 字面量同步、`ghost_call` 信封透传、等待/取消语义）**：
+> 本批新增 / 更新的用例已实跑通过：`mekaRuntimeInjectionBaseline.test.ts`（19 例；段 55 的七行
+> 字面量已随 `mekaPrompts.ts` 正文同步，用例条数与结构未变）、`ghostWorkdirGate.test.ts` 的
+> 「`changes` 信封经 `ghost_call` 透传」用例、`pipeDispatcher.test.ts` 的等待 / 取消语义用例；
+> 3 个文件合计 **403 例通过、1 skipped**（共 404 例：baseline 19 + ghostWorkdirGate 299（含 1
+> skipped）+ pipeDispatcher 86，本机实跑）。**未覆盖**：真实会话中模型是否按段 55 的顺序行动、
+> 真实 P4 / Git 写入与提交结果、`desktop:session-smoke` 均未验证；本轮只重跑这三个文件，未跑
+> 全量 `pnpm test:unit:related`。
 
 > **2026-11-23 口径（优先于下面所有历史计数）**：本批**没有改注入层的段落 / 文本 / 能力
 > 矩阵 / 落地顺序**，改的是「谁在什么时机、按哪一行注入」：`deps.readPersistedSession`

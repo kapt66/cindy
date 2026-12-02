@@ -3188,6 +3188,70 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
           throw new Error('ghost pipe send failed');
         }
       },
+      prepareMekaSubmitAction: async (ghost, callId, sessionId, actionId) => {
+        if (ghost.manifest.id !== 'meka-submit') return;
+        const mekaInstance = installedGhostStoragePart(ghost);
+        const devSource = mekaDevPluginsSingleton?.logicalPluginIdForRuntime(mekaInstance) === 'meka-submit';
+        const identity = mekaBatchMarketIdentity(ghost);
+        if (!identity && !devSource) return;
+        const owner = getActiveDataOwnerPushStamp();
+        const mekaOwnerCurrent = () => isGhostOwnerStampCurrent(owner) && !isAppSessionBoundaryPending() &&
+          (identity ? mekaBatchMarketIdentity(findGhostForPhysicalStoragePart(mekaInstance))?.receipt === identity.receipt
+            : mekaDevPluginsSingleton?.logicalPluginIdForRuntime(mekaInstance) === 'meka-submit');
+        const cards = getGhostCardService();
+        // 新声明式流程：卡面、动作世代与可操作性全部来自宿主内存状态，不回读 DB、
+        // 不拿旧 HTML 当证据。record() 在投递成功后消费这次点击；旧卡动作 fail-closed。
+        const flowAction = cards.prepareMekaFlowAction(mekaInstance, callId, sessionId, actionId);
+        if (flowAction) {
+          const runId = cards.mekaFlowRunId(callId);
+          const isCurrent = () => mekaOwnerCurrent() && flowAction.isCurrent();
+          // 批准来源必须在投递前登记：插件收到点击后会立刻回调 approve，等 record()
+          // 之后才登记会与投递形成竞态（真机表现为 MEKA_BATCH_SOURCE_UNTRUSTED）。
+          if (runId && MEKA_SUBMIT_CONFIRM_ACTION_RE.test(actionId)) {
+            mekaSubmitApproval.noteMekaAction({
+              callId, sessionId, actionId, runId, ghostId: mekaInstance, isCurrent,
+            });
+          }
+          return {
+            isCurrent,
+            record: () => { flowAction.record(); },
+          };
+        }
+        // 旧 HTML 卡路径：保持既有行为（旧插件、旧宿主历史卡）。
+        const card = await getGhostCard(callId).catch(() => null);
+        const cardInfo = card && readMekaSubmitCard(card.html);
+        const mekaIsConfirmation = MEKA_SUBMIT_CONFIRM_ACTION_RE.test(actionId);
+        const mekaIsHandoff = /^m[0-9a-f]{8}:ag:/.test(actionId);
+        if (!card || card.ghostId !== mekaInstance || card.sessionId !== sessionId || !mekaOwnerCurrent()) return null;
+        if (!cards.mekaSubmitCardActionCurrent(card, actionId)) return null;
+        if (mekaIsHandoff && cardInfo?.phase === 'active') {
+          const handoff = cards.prepareMekaSubmitHandoff(card, actionId);
+          return handoff && { isCurrent: () => mekaOwnerCurrent() && handoff.isCurrent(), record: handoff.record };
+        }
+        if (!mekaIsConfirmation || !identity) {
+          return { isCurrent: () => mekaOwnerCurrent() && cards.mekaSubmitCardActionCurrent(card, actionId), record: () => {} };
+        }
+        if (cardInfo?.phase !== 'active') return null;
+        const mekaCardCurrent = cards.reserveMekaSubmitConfirmation(card, actionId);
+        if (!mekaCardCurrent) return null;
+        const isCurrent = () => mekaOwnerCurrent() && mekaCardCurrent();
+        return { isCurrent, record: () => mekaSubmitApproval.noteMekaAction({
+          callId, sessionId, actionId, runId: cardInfo.runId, ghostId: identity.instanceId, isCurrent,
+        }) };
+      },
+      prepareMekaPsbCardAction: async (ghost, callId, spawnCallId, sessionId, actionId) => {
+        const id = installedGhostStoragePart(ghost);
+        if (ghost.manifest.id !== 'meka-submit' &&
+            mekaDevPluginsSingleton?.logicalPluginIdForRuntime(id) !== 'meka-submit') return;
+        const assertCurrent = captureMekaPsbPluginInstallation(id);
+        if (!assertCurrent) return;
+        const card = await getGhostCard(callId).catch(() => null);
+        if (card?.ghostId !== id || card.sessionId !== sessionId || !card.html ||
+            !card.html.includes(' data-ghost-action="' + actionId + '"') ||
+            readMekaSubmitCard(card.html)?.phase === 'receipt') return;
+        return () => mekaPsbPluginAccess.noteAuthenticatedMekaCardAction(id, [callId, spawnCallId], assertCurrent);
+      },
+      isMekaFlowCall: (callId) => !!getGhostCardService().mekaFlowRunId(callId),
       issueUserActionToken: (ghostId, sessionId) =>
         getGhostAgentSlot().issueUserActionToken(ghostId, sessionId),
       pickMailAttachment: async (inline, sessionId) => {

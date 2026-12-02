@@ -13,6 +13,7 @@ import {
 } from '../pipeDispatcher';
 import type { GhostPipeToolCall, InstalledGhost } from '../../../shared/ghost';
 import { GhostRuntime, type GhostRuntimeState } from '../runtime/GhostRuntime';
+import { GhostCardService } from '../cardService';
 
 function fakeGhost(overrides: Partial<InstalledGhost> = {}): InstalledGhost {
   return {
@@ -251,6 +252,43 @@ describe('images shown to the model', () => {
 });
 
 describe('caller cancellation', () => {
+  it('cancels only the stopped Meka wait and rejects its late result and renewed wait after a new submit', async () => {
+    const mekaGhost = fakeGhost();
+    mekaGhost.manifest = { ...mekaGhost.manifest, id: 'meka-submit', tools: [{ name: 'submit', description: 'Submit' }] };
+    const { dispatcher } = makeHarness({ ghost: mekaGhost });
+    const mekaCards = new GhostCardService({
+      hasCardSlot: () => true, sanitize: html => ({ ok: true, html }), persist: async () => {}, broadcast: () => {},
+    });
+    const mekaGhostId = 'meka-submit';
+    const mekaStart = (callId: string, sessionId: string) => {
+      mekaCards.registerCall(callId, {
+        ghostId: mekaGhostId, tool: 'submit', toolUseId: null, mekaSubmitModelCall: true,
+        sessionId, sessionInstanceId: sessionId + '-instance', remoteHostId: null,
+      });
+      return dispatcher.callGhostTool({ ghostId: mekaGhostId, tool: 'submit', args: {}, callId, sessionId });
+    };
+    const mekaWait = (callId: string, runId: string) => mekaCards.registerMekaSubmitWait(mekaGhostId, { callId, runId },
+      (source, task) => !!dispatcher.getPendingCallSignal(mekaGhostId, source) &&
+        dispatcher.getPendingCallSessionId(mekaGhostId, source) === task);
+    const mekaStopped = mekaStart('old-call', 'task');
+    const mekaOther = mekaStart('other-call', 'other-task');
+    expect(mekaWait('old-call', 'old-run').ok).toBe(true);
+    expect(mekaWait('other-call', 'other-run').ok).toBe(true);
+    dispatcher.cancelSessionCalls('task');
+    await expect(mekaStopped).resolves.toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    const mekaNext = mekaStart('new-call', 'task');
+    expect(mekaWait('old-call', 'old-run').ok).toBe(false);
+    expect(mekaWait('old-call', 'new-run').ok).toBe(false);
+    expect(mekaWait('new-call', 'new-run').ok).toBe(true);
+    expect(dispatcher.handleToolResult(mekaGhostId, { callId: 'old-call', ok: true, result: 'stopped' }).accepted).toBe(false);
+    expect(dispatcher.getPendingCallSignal(mekaGhostId, 'other-call')?.aborted).toBe(false);
+    dispatcher.handleToolResult(mekaGhostId, { callId: 'new-call', ok: true, result: 'new' });
+    dispatcher.handleToolResult(mekaGhostId, { callId: 'other-call', ok: true, result: 'other' });
+    await expect(Promise.all([mekaNext, mekaOther])).resolves.toEqual([
+      { ok: true, result: 'new' }, { ok: true, result: 'other' },
+    ]);
+  });
+
   it('Host Stop affects only opted-in calls in that session, preserving legacy calls', async () => {
     const h = makeHarness();
     const stopped = h.dispatcher.callGhostTool({ ...CALL, callId: 'stopped', sessionId: 'session-a' });

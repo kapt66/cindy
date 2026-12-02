@@ -824,10 +824,10 @@ describe('meka submit-intent segment (order 55)', () => {
     // 散文契约（字面量，不从构建器推导）：改字必须同时改这里与 §3.3，否则就是契约变更。
     expect(section.split('\n')).toEqual([
       '[MEKA_SUBMIT_INTENT]',
-      '提交意图（提交 / 提交代码 / 推送 / 建 MR）：先用一次只读调用取改动清单——本机 P4 项目用 meka-p4 的 p4_status，远程 Git 项目用 mcpr-project-manager 的 git_status；取清单前不得用 p4 / git 等 CLI 探测，也不得全仓 find / grep。',
-      '取到清单后调用 meka-submit 的 submit：changes 传清单原文，hint 传用户原话。',
-      'submit 之后由插件用卡片问用户 Jira 单、新提交还是追加评审、1–3 位评审人：你不要自己问，不要为它们调用 ask_user_question，也不得改用其它工具或旧流程提交。',
-      '按 submit 的返回继续：need_facts 就取它点名的改动清单再调 submit；awaiting_user 就等用户在卡片上作答；need_execution 就只调用结果点名的那一个执行调用，并把原样结果作为 execution 传回。',
+      '提交意图（提交 / 提交代码 / 推送 / 建 MR）：先只读取改动清单——本机 P4 用 meka-p4 的 p4_status，远程 Git 用 mcpr-project-manager 的 git_status。跨仓提交按范围收集各仓清单，Git 主仓与登记的子仓分开取；取清单前不得用 p4 / git 等 CLI 探测，也不得全仓 find / grep。',
+      '取到清单后调用 meka-submit 的 submit：changes 传清单原文，hint 传用户原话。仅当工具参数支持数组时，跨仓用 {ghostId,tool,args,result} 按项封装原始返回，保留 Git 子仓的 submodulePath；不要合并清单或自行拆成多次提交。',
+      '选文件、Jira 单、评审方式和评审人由插件卡片完成；你只提供只读事实、摘要和建议，不替用户选择，不调用 ask_user_question，不代发消息或刷新卡片，不另走其它提交路径。',
+      '按 submit 的返回继续：need_facts 就取它点名的只读清单再调 submit；awaiting_user 表示卡片继续有效，停下，不替用户作答或重调；need_execution 只按旧单目标兼容结果里点名的执行调用，并把原样结果作为 execution 传回，不用于批次提交或绕开授权拒绝。',
       '当前会话没有 meka-submit 插件时（市场安装、不随包），如实告知用户并按用户确认改用本机 CLI 或既有流程，不得假装插件可用。',
       '[/MEKA_SUBMIT_INTENT]',
     ]);

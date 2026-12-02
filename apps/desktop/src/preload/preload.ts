@@ -1801,6 +1801,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onLibraryReplaced: fanOutGhostLibraryReplaced,
     onPreviewMedia: fanOutGhostPreviewMedia,
     onCardUpdated: fanOutGhostCardUpdated,
+    getMekaSubmitScope: (sessionId: string, callId: string): Promise<import('../shared/mekaSubmitScope').MekaSubmitScope | null> =>
+      ipcRenderer.invoke('ghosts:meka-submit:scope', sessionId, callId),
     onSessionActivity: fanOutGhostSessionActivity,
     onUserMessageBlocked: fanOutGhostMessageBlocked,
     onUserMessageRewritten: fanOutGhostMessageRewritten,
