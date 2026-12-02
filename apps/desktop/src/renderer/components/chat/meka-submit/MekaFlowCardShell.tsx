@@ -18,14 +18,13 @@ import type { MekaFlowAction, MekaFlowActionRole } from '../../../../shared/meka
  * 卡片只有一个权威结构——`header → body（唯一滚动区）→ footer`。流程卡与历史回执
  * 都经由这里排版，插件只提供 header 文案与正文，不再自己画卡头/卡脚。
  *
- * 高度是宿主契约（docs/dev-rules/meka-submit-flow-card.md §1）：
- * - `user`：`min(48dvh, 440px)`；矮窗（<400px 高）改用 `calc(100dvh - 96px)`，
- *   因为 48dvh 在 360 高窗口里只剩 ~173px，连一个候选行都放不下。
+ * 高度契约（2026-12-02 调整为内容自适应；超出上限才由 body 滚动）：
+ * - `user`：至少 160px、最多 `min(48dvh,440px)`；矮窗下也由 max-height 约束。
  * - `agent`：固定 44px 单行，不可操作（本组件不渲染 body/footer）。
- * - `receipt`：历史回执，`clamp(200px, 45dvh, 420px)`。
+ * - `receipt`：内容自适应，最多 `clamp(200px,45dvh,420px)`。
  *
- * footer 动作最多 4 个直出；主操作（primary）优先留在直出位，其余进「更多操作」
- * 菜单。全部颜色走语义 token，亮/暗一致。
+ * footer 动作：取消固定最左；右侧最多 6 个直出（role 排序），其余进「更多操作」；
+ * 全部颜色走语义 token，亮/暗一致。
  */
 export type MekaFlowCardShellState = 'user' | 'agent' | 'receipt';
 
@@ -40,9 +39,11 @@ const MEKA_FLOW_ROLE_ORDER: Record<MekaFlowActionRole, number> = {
 };
 /** 溢出时优先保留的固定位（越靠前越重要）。 */
 const MEKA_FLOW_CARD_HEIGHT = {
-  user: 'h-[min(48dvh,440px)] [@media(max-height:399.98px)]:h-[calc(100dvh-96px)]',
+  // 内容自适应：选项/确认/回执不再被固定高度撑出大块空白；超过高度上限时仍由
+  // body 成为唯一滚动区，footer 固定。
+  user: 'h-auto min-h-[160px] max-h-[min(48dvh,440px)]',
   agent: 'h-11',
-  receipt: 'h-[clamp(200px,45dvh,420px)]',
+  receipt: 'h-auto min-h-[112px] max-h-[clamp(200px,45dvh,420px)]',
 } as const;
 
 export interface MekaFlowCardShellProps {
@@ -212,7 +213,7 @@ export function MekaFlowCardShell({
           className={cn(
             'min-h-0 flex-1',
             bodyScroll
-              ? 'min-w-0 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--focus-ring)]'
+              ? 'min-w-0 overflow-y-auto overscroll-contain px-3 py-2 [scrollbar-gutter:stable] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--focus-ring)]'
               : 'flex min-w-0 flex-col overflow-hidden',
           )}
         >

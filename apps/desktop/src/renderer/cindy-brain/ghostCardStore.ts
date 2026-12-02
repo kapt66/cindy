@@ -119,7 +119,11 @@ export function projectMekaSubmitCards(cards: GhostCardSnapshot, sessionId: stri
 
 /* ── 新版 Meka 提交流程卡的会话投影 ───────────────────────────────────
  * 一张流程卡贯穿整个提交：`user`（可操作）/`agent`（处理中）/`receipt`（历史回执）。
- * 卡位只显示当前 run 的 active；回执每 runId 一张、按 startedAt 进时间线。
+ * 卡位只显示会话里**最新的一张**流程卡；最新一张是 `receipt` 时卡位收起（回执
+ * 每 runId 一张、按 startedAt 进时间线）。交棒（`paused_for_agent`）会把 agent 卡
+ * 留在旧 callId，resume 的 submit 换新 callId 并在那里发回执，所以「只在非回执卡里
+ * 挑最新」会让旧 callId 的 agent 卡在新回执之后重新顶成当前活动卡、永远钉在输入框
+ * 上方（2026-12-02 真机「第 2/4 步 · 已交给 Agent」残留）。
  * 重启/历史回放没有推送里的 `mekaFlow`，只从持久化元数据重建「墓碑」：
  * 不恢复动作，active 一律 suspended（宿主重启后不恢复可操作性）。
  */
@@ -172,7 +176,7 @@ export function projectMekaSubmitFlows(cards: GhostCardSnapshot, sessionId: stri
   const projections = mekaFlowProjections.get(cards) ?? new Map<string, MekaSubmitFlowProjection>();
   const cached = projections.get(sessionId);
   if (cached) return cached;
-  let active: MekaSubmitFlowCardEntry | undefined;
+  let latest: MekaSubmitFlowCardEntry | undefined;
   const receipts = new Map<string, MekaSubmitFlowCardEntry>();
   for (const [callId, entry] of cards.byCallId) {
     if (entry.status !== 'ready' || entry.remote || entry.sessionId !== sessionId ||
@@ -182,15 +186,18 @@ export function projectMekaSubmitFlows(cards: GhostCardSnapshot, sessionId: stri
     if (!live && !meta) continue;
     const view = live ?? mekaFlowViewFromMeta(meta!);
     const card: MekaSubmitFlowCardEntry = { callId, entry, view, restored: !live };
+    // 卡位按「会话里最新的一张卡」裁决，而不是「最新一张非回执卡」：交棒/续提换
+    // callId 后，旧 callId 的 agent 卡时间上早于新 callId 的回执，必须被回执盖住。
+    if (!latest || compareMekaFlowCards(card, latest) > 0) latest = card;
     if (view.phase === 'receipt') {
       const previous = receipts.get(view.runId);
       if (!previous || compareMekaFlowCards(card, previous) > 0) receipts.set(view.runId, card);
-    } else if (!active || compareMekaFlowCards(card, active) > 0) {
-      active = card;
     }
   }
   const projection: MekaSubmitFlowProjection = {
-    active,
+    // 最新卡是回执 = 会话里最后一个流程已收口，输入框上方卡位收起；
+    // 其它（user/agent/墓碑）照旧作为当前活动卡。
+    active: latest && latest.view.phase !== 'receipt' ? latest : undefined,
     receipts: [...receipts.values()].sort(compareMekaFlowCards),
   };
   projections.set(sessionId, projection);

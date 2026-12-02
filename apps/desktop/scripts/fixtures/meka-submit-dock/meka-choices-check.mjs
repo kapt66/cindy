@@ -78,8 +78,8 @@ function mekaFixtureActionCount(page) {
 async function mekaCheckCommon(page, ui, viewport) {
   await mekaWaitFlowCard(page);
   const layout = await mekaChoicesLayout(page);
-  assert.ok(Math.abs(layout.card.height - mekaExpectedUserHeight(viewport)) <= 1.5,
-    `choices card height ${layout.card.height} must stay on the fixed user-state height`);
+  assert.ok(layout.card.height <= mekaExpectedUserHeight(viewport) + 1.5 && layout.card.height >= 160,
+    `choices card height ${layout.card.height} must fit within the content-adaptive user height`);
   assert.ok(mekaFits(viewport, layout.card), 'choices card must stay inside the viewport');
   return layout;
 }

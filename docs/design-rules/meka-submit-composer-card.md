@@ -34,11 +34,21 @@
 - 原生文件清单的扁平行显示**工作区相对路径**（目录段 muted + 文件名，行 title 是无障碍
   完整路径），文件夹树保留层级；搜索仍按完整路径。初始勾选为 `selected || suggested`：
   建议文件默认选中，「继续」随本地选择启用；用户手动取消保持取消，不会因换版重新勾上。
+  页头按**实际仓库**计数（同根多 CL 算一个仓库；Git 按实例 + 子仓），仅多仓库时显示
+  `仓库 N/M`；单仓库不显示「跳过此仓库」，多仓库按仓库组跳过（迭代七）。
+- 确认/回执卡用富文本结构（迭代七）：确认卡 =「提交确认」hero（Jira 单 + 仓库/文件/评审
+  人 chips）→ 每个仓库一张 repo 卡（目标、去向、状态、已选文件预览）→「提交信息」→
+  「评审与追踪」→「Agent 解读」；回执/失败/取消 = 结果 hero（success/warning/danger tone）→
+  仓库结果卡或结果定义列表 → 失败原因 / 处理建议 / 下一步。旧的整串表格式行不再用于
+  声明式卡；旧 HTML 卡路径保留旧表格。
 - 声明了 `prompt` 的动作在 footer 按钮行**上方**出现固定输入槽（输入框 + 发送 / 取消），
   Enter 发送、Esc 取消；按钮行仍保留，输入槽打开期间其余动作禁用。输入槽不再替换整个
   footer，卡片高度也不因它变化（body 相应缩小）。
-- 进行中的卡高度 `min(48dvh, 440px)`；窗口高度 `< 400px` 时改用 `calc(100dvh - 96px)`
-  （否则 48dvh 在矮窗中放不下一个候选行）。footer 最多直出 6 个动作，其余进「更多操作」。
+- 高度改为**内容自适应**（迭代七）：`user: h-auto min-h-[160px] max-h-[min(48dvh,440px)]`、
+  `receipt: h-auto min-h-[112px] max-h-[clamp(200px,45dvh,420px)]`、`agent` 仍 44px；body
+  `px-3 py-2`、仍是唯一滚动区，footer 固定。内容少时不再撑出大块空白，超过上限时 body 内
+  滚动；窗口 `< 400px` 的矮窗约束仍保留在 `max-h` 口径内。footer 最多直出 6 个动作，其余进
+  「更多操作」。
 - scope 的「继续」不可点问题（迭代三）：插件声明式路径不再按旧持久化 `selected` 给
   `fl:done` 带 `disabled`，改由宿主按本地勾选裁决；旧 HTML 卡路径保持原语义。
 - 原生文件清单（`body.kind:'scope'`）在流程卡 body 内渲染，**没有**自绘页头、页脚或
@@ -169,10 +179,11 @@
   `flow-*` 单页用例在 360×360 / 390×480 / 900×720、Light / Dark、zh-CN 下通过；
   迭代三全矩阵 **48/48** 通过（8 case × 3 视口 × 亮/暗），覆盖 footer 固定位顺序与
   cancel 最左、scope 相对路径、建议默认勾选与手动取消后的「继续」禁用/恢复、single 本地
-  单选与 footer 确定、prompt 输入槽；迭代五在 900×720 重跑
+  单选与 footer 确定、prompt 输入槽；迭代七在 900×720 重跑
   `flow-user-html,flow-user-scope,ticket-choices` **6/6** 通过
-  （`artifacts/ui-check/meka-submit-dock-B8NmzV`），确认 footer 6 个直出、多个 secondary
-  同时直出、primary「确定」最右且零选中禁用。插件载荷与 scope/action 桥是夹具模拟，
+  （`artifacts/ui-check/meka-submit-dock-pZrd8C`，commit `dadda08dae` dirty），高度断言改为
+  「内容自适应：≥160 且 ≤48dvh/440 上限」，footer 6 个直出/取消最左仍成立；富文本确认/回执
+  卡预览见 `artifacts/ui-check/meka-rich-preview.png`。插件载荷与 scope/action 桥是夹具模拟，
   不覆盖 main 校验、审批与持久化。
 - **真实链路**：2026-12-01 dev Desktop 真实会话（`ef977d8e`）验证过 ticket→scope→reviewers
   →confirm→原生确认→执行器，P4 新建 CL 6531353 / Code Review #6531354 成功（**该次写入在

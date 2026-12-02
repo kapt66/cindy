@@ -9192,8 +9192,8 @@ Meka 模型供应文档。
   zh-CN）；插件 `meka-submit@0.20.0` **311 测试**通过、`main.js` **861,358 字节**、
   SHA-256 `2EF8D9B050D03FCB0AE6F0143B146CEEC30BE6813604136733AC9D7366D447DA`（迭代三时点；
   第五轮已升到 **313 测试 / 864,025 字节 / 5B2CDDD0…054A90**；第六轮 `main.js` 变为
-  **863,927 字节 / 1D4864B5…604E0FDA2**；交付审查后当前为 **864,217 字节 /
-  7130522A…12F094E**，见下两节）。
+  **863,927 字节 / 1D4864B5…604E0FDA2**；交付审查后曾为 **864,217 字节 / 7130522A…12F094E**；
+  迭代七当前为 **877,635 字节 / 4D7BB066…A887FBD**，见下多节）。
   **未验证**：footer/相对路径/建议预选与 Agent hints 的真实会话效果、真实插件/批准/执行器、
   `/kv` 修复后的真实 Host 复验、重启与历史回放、11 语言目检、macOS/Linux、手机/IM/远端；
   PSB 结算后点击不覆盖声明式卡、index flow-scope owner 仅单测；取消/终态回执仍留历史
@@ -9221,8 +9221,8 @@ Meka 模型供应文档。
   重新发起创建新草稿）。不能把它理解成「所有打开中的会话都不会被自动收口」。
 - **验证现状（第五轮）**：插件 **313 测试**通过；`main.js` **864,025 字节** / SHA-256
   `5B2CDDD0D0D7C00270E90CC2B638D8B7EAFB3A46134BCFCDF7A1779839054A90`（第五轮时点；第六轮
-  曾变为 **863,927 / 1D4864B5…604E0FDA2**，交付审查后当前为 **864,217 / 7130522A…12F094E**，
-  见下节）；Host/Renderer/ui:check 本轮无变化
+  曾变为 **863,927 / 1D4864B5…604E0FDA2**，交付审查后曾为 **864,217 / 7130522A…12F094E**；
+  迭代七当前为 **877,635 / 4D7BB066…A887FBD**，见下节）；Host/Renderer/ui:check 本轮无变化
   （沿用迭代三：Host 82 例、Renderer 51/66 含旧路径 18、ui:check 48/48）。
   **未验证**：修复后的真机备份/真实 Host `/kv` 未复测；多会话并发自动取消的实际体验、
   facts 路径体积未处理；取消/终态回执仍留历史（未改）。
@@ -9258,6 +9258,8 @@ Meka 模型供应文档。
   `index.ts:mekaDevBatchIdentity` / `mekaBatchExecutorIdentity` 重映射到开发实例并返回
   `{instanceId, receipt:'dev'}`。**正式包完全保留市场身份/来源校验**
   （`mekaBatchMarketIdentity`），行为不变；不能据此放宽正式包或让调试副本继承市场资格。
+  *（第五轮时点；迭代七已按用户裁决整体移除安装来源校验、正式包也接受本机已启用副本，
+  见下节。）*
 - **footer 固定位修正**：`DIRECT_ACTION_LIMIT` 4→**6**；取消单独占最左（整行最多 7 个按钮）；
   右侧按 role 排序后不再每个 role 只留一个，功能按钮可多个直出；右侧
   `secondary → advice → back → primary`；主操作始终直出。声明式文案统一
@@ -9267,13 +9269,48 @@ Meka 模型供应文档。
   出现；卡片等待期间重启 Desktop 后重新发起流程正常；插件 KV 清理后 12 个旧 active 清到
   2 个，新提交可写（不再 64KB 拒绝）。
 - **验证现状（第六轮/迭代五 + 交付审查）**：插件 **313 测试**；`main.js` **864,217 字节** /
-  SHA-256 `7130522A4DA15DC1B7C0EF85EA5BEFAB2C321EAABED8FA766CEF0A03312F094E`；Host
+  SHA-256 `7130522A4DA15DC1B7C0EF85EA5BEFAB2C321EAABED8FA766CEF0A03312F094E`（迭代七当前
+  877,635 / 4D7BB066…A887FBD，见下节）；Host
   flow-card **17 例** + ghostExecutorSlot **15 例**；Renderer flow-card **18 例**（本轮新增
   1 条）；ui:check `flow-user-html,flow-user-scope,ticket-choices` 900×720 × Light/Dark
   **6/6**（`artifacts/ui-check/meka-submit-dock-B8NmzV`）。
   **未验证**：P0 修复后的完整 submit-through-native（避免重复 P4 写入）、多仓库/Git 批次、
   失败回滚；正式打包安装来源路径；真实 hints 预选效果；完整 360×360/390×480 矩阵（沿用
   迭代三 48/48）；11 语言目检、macOS/Linux、手机/IM/远端；取消/终态回执仍留历史（未改）。
+
+#### 2026-12-02 迭代七：批次批准来源门禁移除、仓库单位/跳过、富文本确认/回执
+
+- **批次批准不再校验安装来源（用户明确裁决）**：`MekaSubmitApproval.approve` 无卡片
+  `noteMekaAction` 时，只要 `mekaSourceEligible` 为本机已启用、逻辑身份为 `meka-submit`
+  的实例（含 packaged 里的 dev / 手动副本），就用 `runId+revision` 合成 action 继续走原生
+  确认；`MEKA_BATCH_SOURCE_UNTRUSTED` 分支删除，不再作为用户可见失败。`index.ts` 的
+  `mekaIsDevPluginInstance/mekaLooksLikeDevInstance` 不再只看 `app.isPackaged` 或
+  `ghost.manifest.id==='meka-submit'`（dev 运行时 manifest 常是 `meka-dev-*`）；
+  `mekaBatchExecutorIdentity` 不再要求市场身份，只要求本机启用 + 版本，dev 运行时优先映射；
+  正式包也接受本机已启用副本。**保护点**改为原生确认框 + 精确执行计划 + P4/Git args
+  allowlist。**风险**：失去安装来源证明，本机任何已启用且自称 `meka-submit` 的副本都能发起
+  批准请求，安全依赖真人点击原生确认；不得据此弱化确认框/计划/allowlist，也不得给其它插件
+  补批次能力。
+- **仓库单位与跳过**：插件 `flowRepoKey` 按 P4 工作区根 / Git instance+submodulePath 去重；
+  `flowCanSkipTarget = flowRepoCount>1`——单仓库不显示「跳过此仓库」，多仓库按仓库组跳过；
+  scope 页 `仓库 N/M` 按实际仓库计数（P4 同根多 CL 算一个仓库）。
+- **确认/回执卡样式重做**：新增 `flowRichHero/flowRichSection/flowRichRepoCard/
+  flowRichDefinition/flowRichMessage`；确认卡改为 hero + 仓库卡片 + 提交信息 + 评审/追踪 +
+  Agent 解读，回执/失败/取消改为结果 hero + 仓库结果/原因 + 下一步，去掉旧表格式整串行。
+  Host `MekaFlowCardShell` 高度改内容自适应（user `min-h-160px/max-h-48dvh/440`、
+  receipt `max-h-clamp(200,45dvh,420)`），body `px-3 py-2`，footer 固定；ui fixture 高度
+  断言改为「内容适配且不超上限」。
+- **验证（迭代七）**：插件 **313 测试**；`main.js` **877,635 字节** / SHA-256
+  `4D7BB06635CCF593020F677D608948F48EDB59B14863B0B1CDFF51CADA887FBD`（历史旧值
+  864,217 / 7130522A… 仅作记录）；Host ghostExecutorSlot **15**、flow-card **17**、
+  ghostCardStore **24**、Renderer flow-card **18** 通过；ui:check
+  `flow-user-html,flow-user-scope,ticket-choices` 900×720 × Light/Dark **6/6**
+  （`artifacts/ui-check/meka-submit-dock-pZrd8C`，commit `dadda08dae` dirty）；富文本预览
+  `artifacts/ui-check/meka-rich-preview.png`；stale-card 实机证据见其任务报告
+  （`artifacts/meka-stale-card/`）。
+  **未验证**：**没有**在新代码上重跑完整 submit-through-native（用户截图 #6533100 是用户
+  环境事件，不当作本仓实机步骤）；正式打包安装来源路径/打包版真实 E2E、Git 批次、多仓库/
+  多评审人、同根多 CL、按仓库组跳过、失败回滚、11 语言/窄窗目检等仍未覆盖。
 
 ### 11.51 2026-12-01 Meka 会话提示词注入（order 75，PSB「会话管理」读取口）
 

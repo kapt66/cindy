@@ -217,29 +217,27 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   未声明的目标、未 opt-in 的实例、被 workdir 停用或换 owner 的目标都直接拒绝。
   manifest 校验同时要求工具名合法（`^[a-z][a-z0-9_]{0,63}$`）、`ghostId` 合法且不能是自己、
   单个 `executor.targets` 最多 8 组 × 每组 16 个工具，重复 `ghostId` 自动合并。
-- Meka 提交批次是 Desktop Host 专用路径，不是通用免确认能力。**正式包**里只有独立 Meka
-  市场账本、当前根实例、批准包 SHA 和已装 manifest 摘要同时匹配的 `meka-submit` 能申请；
-  桌面点击须命中本任务这次运行的确认卡按钮。无卡、工具自行发送、个人导入、开发副本、移动
-  页面和其他插件不能取得批次批准。旧版本的普通工具调用不因此失效。
-  卡片操作可响应不代表来源已取得批次资格。当前沙箱发起批准但没有已登记的点击时，
-  未通过原有 Meka 市场安装校验的来源返回 `MEKA_BATCH_SOURCE_UNTRUSTED`；该错误不打开原生确认，
-  不执行目标，也不是旧宿主「不支持」，不能降级到旧确认链。提示只给出来源类别和未执行的结论，
-  不暴露实例、账本、包摘要或参数。应切换到已批准且来源校验匹配的市场版，重新发起提交；
-  调试副本不继承市场版的资格。
-- **dev 宿主来源门禁（2026-12-01 迭代五，用户明确要求；仅 `app.isPackaged === false`）**：
-  非打包 dev 宿主不校验 Meka 提交批次的安装来源——本地 dev 插件本身就是合法来源，批次执行
-  只绑定当前实例。dev 插件通过 `cindy.send` **直接**发来 `meka-submit-batch-approve`
-  （没有经过卡片点击的 `noteMekaAction`）时，Host 用 `runId + revision` 合成动作 id
-  （`mekaSubmitApproval.ts` 的 `mekaDevSyntheticConfirmActionId`）登记来源，再走同一套
-  revision / sender 校验；批次里的执行器逻辑 id（`meka-p4` / `mcpr-project-manager`）在
-  dev 运行时按开发注册表重映射到物理实例（`index.ts` 的 `mekaDevBatchIdentity` /
-  `mekaBatchExecutorIdentity`），返回 `{instanceId, receipt:'dev'}`。
-  **正式包完全保留市场身份与安装来源校验**（`mekaBatchMarketIdentity`：manifest id、根
-  命名空间、安装证据 package sha256、market 台账与已装 manifest 指纹），行为不变。这条豁免
-  只服务开发联调，**不能**被理解为「正式包也放宽来源」，也不能据此给正式包补 dev 后门或让
-  调试副本继承市场版资格。
-- `meka-submit-batch-approve` 接收 `callId/runId/revision/summary/entries`。Host 从精确参数
-  生成实际顺序、仓库、文件、去向，与流程摘要一起显示在一个原生确认框中，拒绝超长而非截断。
+- Meka 提交批次是 Desktop Host 专用路径，不是通用免确认能力。**2026-12-02 用户明确裁决：
+  批次批准不再校验安装来源**——只要来源是本机已启用、逻辑身份为 `meka-submit` 的实例
+  （含 packaged 版本里的 dev / 手动安装副本）即可；`MEKA_BATCH_SOURCE_UNTRUSTED` 不再作为
+  用户可见失败分支存在。`index.ts:mekaSourceEligible` 只要求本机启用 + 身份匹配；
+  `mekaBatchExecutorIdentity` 只要求「本机启用 + 版本满足」，开发运行时优先按逻辑 id 映射，
+  不再要求市场账本身份；插件直接 `cindy.send` 的 `meka-submit-batch-approve`（没有经过卡片
+  点击的 `noteMekaAction`）由 Host 用 `runId + revision` 合成动作 id
+  （`mekaSubmitApproval.ts:mekaDevSyntheticConfirmActionId`）继续走同一套 revision/sender
+  校验，再弹原生确认。
+  **保护点改为**：① 宿主原生确认框（模型无法伪造点击）；② 弹窗展示精确执行计划
+  （顺序/仓库/文件/去向/提交信息）；③ P4/Git args allowlist（未知键 fail-closed）。三者都
+  不得因来源校验移除而弱化或跳过。
+  **风险边界（如实登记）**：失去安装来源证明后，本机任何已启用且自称 `meka-submit` 的副本
+  （包括手动/开发副本）都能发起批次批准请求；安全依赖原生确认框的真人点击，不是市场签名。
+  不能用这条裁决放宽正式包的其他来源校验，也不能据此给其它插件补批次能力。旧版本的普通
+  工具调用不因此失效；`mekaBatchMarketIdentity` 仍服务流程卡点击的 owner/安装证据校验等
+  其它既有链路，只是不再决定批次批准资格。
+- `meka-submit-batch-approve` 接收 `callId/runId/revision/summary/entries`。无卡片 `note`
+  时按本机已启用来源合成动作（同一张卡已进入原生确认/批次执行时拒绝第二次批准）；随后
+  Host 从精确参数生成实际顺序、仓库、文件、去向，与流程摘要一起显示在一个原生确认框中，
+  拒绝超长而非截断。
   **展示 = 执行参数（2026-12-01 P1-1）**：每一项都由同一份参数生成；P4 `p4_submit` / Git
   `git_submit` 的 args 走 allowlist（`mekaOnlyKeys`），未知键直接拒绝整批批准；提交信息
   `message` 也必须在确认框中展示（截断 240 字、换行压空格），不允许「弹窗没显示但执行时

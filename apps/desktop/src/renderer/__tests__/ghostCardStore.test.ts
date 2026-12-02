@@ -299,6 +299,38 @@ describe('Meka flow card projection', () => {
     expect(projection.receipts.map(card => card.callId)).toEqual(['flow-new']);
   });
 
+  it('empties the dock after a handed-off run resumes on a new callId and receipts', () => {
+    // 真机复现（2026-12-02，session 2009a733…）：第 2/4 步交棒后，paused 的 agent 卡
+    // 留在旧 callId（持久化标记仍是 active）；resume 的 submit 换新 callId 并只在新
+    // callId 上发回执。旧 callId 的卡时间上早于回执，不能在新回执之后重新顶成输入框
+    // 上方的当前活动卡。
+    ingestCardPush(mekaFlowPush('paused-call', mekaFlowView({
+      runId: 'run-resumed',
+      cardSeq: 4,
+      revision: 'r4',
+      phase: 'agent',
+      actions: [],
+      status: { text: '已交给 Agent，等待处理' },
+    }), 100));
+    expect(projectMekaSubmitFlows(getGhostCardSnapshot(), 'owner').active?.callId).toBe('paused-call');
+
+    ingestCardPush(mekaFlowPush('resume-receipt', mekaFlowView({
+      runId: 'run-resumed',
+      cardSeq: 16,
+      revision: 'r16',
+      phase: 'receipt',
+      actions: [],
+      status: { text: 'P4 Code Review #6533100' },
+    }), 200));
+    const projection = projectMekaSubmitFlows(getGhostCardSnapshot(), 'owner');
+    expect(projection.active).toBeUndefined();
+    expect(projection.receipts.map(card => card.callId)).toEqual(['resume-receipt']);
+    // 旧 callId 的卡仍在卡库（历史/时间线可读），只是不再被投影成活动卡；
+    // 卡位的旧 HTML 兜底投影也不能把它接回来。
+    expect(getGhostCardEntry('paused-call')).toMatchObject({ status: 'ready' });
+    expect(projectMekaSubmitCards(getGhostCardSnapshot(), 'owner').active).toBeUndefined();
+  });
+
   it('rebuilds a suspended tombstone for a replayed active card without restoring actions', async () => {
     mockApi(undefined, async () => ({ cards: [{
       callId: 'restored-flow',

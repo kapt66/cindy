@@ -1,6 +1,7 @@
 # Meka 提交流程卡两态化：2026-12-01 设计证据
 
-日期：2026-12-01。平台：Desktop / Windows（`ui:check` 单页夹具，Electron 引擎）。
+日期：2026-12-01 起（含 2026-12-02 迭代七补充）。平台：Desktop / Windows（`ui:check` 单页
+夹具，Electron 引擎）。
 采集基线：`704b511e2c`（工作区 dirty，包含本批未提交改动）。证据只覆盖 renderer 与净化后
 HTML 画布；main 校验、审批、持久化与真实插件不在本页证据内（**例外**：文末「迭代五补充」
 记录了一次真实 dev 会话 E2E 与真实批次批准/执行器结果，其边界在该节单列）。
@@ -191,8 +192,9 @@ main 校验/审批、真实插件、真实会话与人工目检仍未覆盖。�
   next to cancel」锁定。
 - **P1-3**：评审人 >3 位时插件在卡面 note 提示「最多 3 位…请取消多余勾选」并停在评审人
   步骤，不再静默截断（Host 不新增 max 契约）。
-- 数字：插件 **313 测试**、`main.js` **864,217B / SHA-256 `7130522A…12F094E`**；Host
-  flow-card **17 例** + ghostExecutorSlot **15 例**；Renderer flow-card **18 例**。
+- 数字（迭代五/六时点）：插件 **313 测试**、`main.js` **864,217B / SHA-256 `7130522A…12F094E`**；
+  Host flow-card **17 例** + ghostExecutorSlot **15 例**；Renderer flow-card **18 例**。
+  迭代七的最新产物见下一节。
 
 ### 中断与恢复实测
 
@@ -226,3 +228,32 @@ node apps/desktop/scripts/ui-page/cli.mjs --page meka-submit-dock `
 未验证（补充）：本轮只是 900×720 的 3 个 case 复跑，360×360/390×480 的完整矩阵仍是迭代三
 `BfzyxT` 的 48/48；真实会话里的 footer 溢出、Agent 建议预选、正式包来源校验与人工目检
 仍未覆盖。本补充不构成设计师/用户目检批准。
+
+## 迭代七补充：富文本确认/回执卡、仓库单位/跳过、内容自适应高度（2026-12-02）
+
+- **视觉重做**：确认卡改为「提交确认 hero（Jira 单 + 仓库/文件/评审 chips）→ 每个仓库一张
+  repo 卡片（目标/去向/状态/已选文件预览）→ 提交信息 → 评审与追踪 → Agent 解读」；回执/
+  失败/取消改为结果 hero（success/warning/danger）+ 仓库结果卡或结果定义列表 + 原因/
+  处理建议/下一步；不再使用旧版整串表格式行。新增的只是正文片段
+  （`flowRichHero/flowRichSection/flowRichRepoCard/flowRichDefinition/flowRichMessage`），
+  不新增可点动作，旧 HTML 卡保持旧表格。
+- **高度**：`MekaFlowCardShell` 改为内容自适应——`user: min-h-[160px] /
+  max-h-[min(48dvh,440px)]`、`receipt: min-h-[112px] / max-h-[clamp(200px,45dvh,420px)]`、
+  `agent` 44px；body `px-3 py-2` 且仍唯一滚动，footer 固定。单页夹具断言改为
+  「≥160 且 ≤上限」，不再要求精确固定高度。
+- **仓库单位/跳过**：页头按实际仓库数显示 `仓库 N/M`（同根多 CL 算一个仓库，Git 按实例 +
+  子仓）；单仓库不显示「跳过此仓库」，多仓库按仓库组跳过。
+- **批次批准来源门禁移除（用户裁决）**：不再校验 market 安装来源；保护改为原生确认框 +
+  精确执行计划 + args allowlist。风险：失去来源证明，本机已启用且自称 `meka-submit` 的副本
+  可发起批准，安全依赖真人确认。详见流程卡 §6。
+- **单页证据**：900×720、Light/Dark、zh-CN 重跑 `flow-user-html,flow-user-scope,
+  ticket-choices` → **6/6 passed**，产物 `artifacts/ui-check/meka-submit-dock-pZrd8C/`
+  （commit `dadda08dae` dirty、Electron）；富文本确认/回执预览截图
+  `artifacts/ui-check/meka-rich-preview.png`（68,227 B）。
+- **残留卡修复证据**（ghostCardStore **24 例**，见流程卡 §9）：真机 session `2009a733…`
+  修复前 DOM 固定显示旧步骤，修复后只剩两张 `receipt` 流程卡；证据 `artifacts/meka-stale-card/`
+  （先热更新验证，再在重启后的 dev 实例按持久化卡重建复核）。该任务报告为准，本页不重复。
+- **未验证**：**没有**在迭代七新代码上重跑完整 submit-through-native；用户截图里的
+  **#6533100 是用户环境事件，不属于本仓实机步骤**；多仓库/同根多 CL 的真实 P4/Git 批次、
+  按仓库组跳过、失败/取消回执的真实高度与双模式目检未覆盖。本补充不构成设计师/用户目检
+  批准。

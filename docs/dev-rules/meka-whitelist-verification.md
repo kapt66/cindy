@@ -1512,7 +1512,7 @@ openai-codex 名单。进入/切换范围读一次，每次打开模型菜单再
 的全量回退、身份切换，以及 Agent 在另一台电脑运行／PSB 不可编辑视图不读取；当前只有合成
 用例，未用真实账号或网络。
 
-### WL-33 Meka 提交卡：宿主权威两态卡与声明式卡面（2026-12-01 登记；迭代二补 choices / 输入槽 / `/kv`；迭代三补 footer role / scope 相对路径 / 建议预选；第五轮补 v2 active 草稿自动收口；第六轮补 P0/P1 交付审查修复 / dev 来源门禁 / footer 直出 6）
+### WL-33 Meka 提交卡：宿主权威两态卡与声明式卡面（2026-12-01 登记；迭代二补 choices / 输入槽 / `/kv`；迭代三补 footer role / scope 相对路径 / 建议预选；第五轮补 v2 active 草稿自动收口；第六轮补 P0/P1 交付审查修复 / footer 直出 6；迭代七补批次批准来源门禁移除 / 仓库单位 / 富文本确认回执）
 
 **保护的不变量**：一次提交流程只出现一张卡——`user` 展开可操作、`agent` 44px 不可操作、
 `receipt` 历史回执；插件只声明阶段 / 状态 / 正文 / 动作，可操作性与动作世代由宿主裁决。
@@ -1545,16 +1545,24 @@ scope 扁平列表显示工作区相对路径、文件夹树保留层级、搜�
 Agent 建议预选只在交棒 resume 后由插件应用一次（文件/评审人 ≤3/ticket，各自
 `advice*Applied` 标记，不覆盖用户改选），匹配是启发式 token 子串，中文短 token 可能多命中
 （ticket 取第一个、评审人取满 3 位）。
-**迭代五（第六轮）新增不变量**：**仅非打包 dev 宿主**（`app.isPackaged === false`）不校验
-Meka 提交批次安装来源——dev 插件直接 `cindy.send` 的 `meka-submit-batch-approve` 用
-`runId+revision` 合成动作 id 登记来源，执行器逻辑 id（`meka-p4` / `mcpr-project-manager`）
-重映射到 dev 实例并返回 `{instanceId, receipt:'dev'}`；**正式包完全保留市场身份/来源校验**
-（`mekaBatchMarketIdentity`），行为不变，不能据此放宽正式包或让调试副本继承市场资格。
+**迭代五（第六轮）历史不变量**：仅非打包 dev 宿主不校验 Meka 提交批次安装来源；dev 插件
+直接 `cindy.send` 的 `meka-submit-batch-approve` 用 `runId+revision` 合成动作 id 登记来源，
+执行器逻辑 id 重映射到 dev 实例并返回 `{instanceId, receipt:'dev'}`。*（第五轮时点；迭代七
+已按用户裁决整体移除来源校验，见下。）*
 **交付审查（第六轮）新增不变量**：① 新 `cardSeq` 不继承上一世代 `lastAction`，否则下一步
 `prepare` 会被误判 stale、多步流程会死；② 原生批次批准**展示 = 执行参数**——P4/Git args
 走 allowlist（`mekaOnlyKeys`），未知键 fail-closed，提交信息 `message` 必须在确认框中展示；
 ③ footer「取消单独最左 + 右侧 role 排序直出最多 6（整行最多 7 个按钮）」，`DIRECT_RIGHT_LIMIT`
 死常量已删；④ 评审人 >3 位由插件在卡面 note 提示并停在原步骤，Host 不新增 max 契约。
+**迭代七新增不变量**：① **批次批准不再校验安装来源（用户明确裁决）**——无卡片 `note` 时，
+只要来源是本机已启用、逻辑身份为 `meka-submit` 的实例（含 packaged 里的 dev/手动副本）就用
+`runId+revision` 合成动作继续走原生确认；`MEKA_BATCH_SOURCE_UNTRUSTED` 分支删除；**保护点
+是原生确认框 + 精确执行计划 + args allowlist**，不得弱化。**风险**：失去安装来源证明，
+本机任何已启用且自称 `meka-submit` 的副本都能发起批准，安全依赖真人确认。② 仓库单位按
+P4 工作区根 / Git instance+submodulePath 去重，`仓库 N/M` 按实际仓库数；单仓库不显示
+「跳过此仓库」，多仓库按仓库组跳过。③ 确认/回执卡用富文本 hero + 仓库卡片 + 信息区（不再
+整串表格式行），Host 高度内容自适应（user `min-h-160px`、上限 48dvh/440；receipt
+`max-h-clamp(200,45dvh,420)`），body `px-3 py-2`、唯一滚动、footer 固定。
 旧插件 / 旧宿主 / 升级前已落库的旧 HTML 卡继续走原卡位、180 秒累计等待与旧确认链；
 不新增 manifest 权限槽、不改跨端协议、不要求重装或重新授权。**已知限制（不得写成已支持）**：
 取消/终态回执仍在 `MessageStream` 历史里随历史滚动（输入框上方只固定活动卡，未改）；声明式
@@ -1562,21 +1570,26 @@ Meka 提交批次安装来源——dev 插件直接 `cindy.send` 的 `meka-submi
 调用内的 PSB 读取仍可用）；迭代五真机 E2E 已覆盖**同会话** scope 清单读取，但窗口/会话切换
 后 owner 失效的 fail-closed 仍未实机验证；Agent 建议预选的匹配启发式未用真实 Agent 输出
 验证；`facts.files[].path` 绝对路径体积评估**未实施**，多会话同时开时最新 active 只按
-`updatedAt` 保护一条，较旧会话 30 分钟无 KV 写可能被自动取消（重新发起建新草稿）。
+`updatedAt` 保护一条，较旧会话 30 分钟无 KV 写可能被自动取消（重新发起建新草稿）；
+**迭代七批次批准失去安装来源证明**，本机任何已启用且自称 `meka-submit` 的副本可发起批准，
+安全只靠原生确认框 + 精确计划 + allowlist；仓库单位/跳过、富文本确认/回执卡只在插件单测与
+单页夹具覆盖，多仓库/同根多 CL/按仓库组跳过的真实批次未验证。
 
 **代码锚点**：`apps/desktop/src/shared/mekaSubmitFlow.ts`（`choices` / `selection` /
 `choice` / `role` / `MekaSubmitChoices`）、`apps/desktop/src/main/cindy-brain/mekaSubmitFlow.ts`
 （choices 校验与 `allowedActionIds`）、`cardService.ts`（choices 行动作派发）、
-`cardActionDispatch.ts`、`index.ts`（`mekaBatchMarketIdentity` / `mekaDevBatchIdentity` /
-`mekaBatchExecutorIdentity`、`meka-submit-batch-approve` handler 与 dev 合成动作登记）、
-`mekaSubmitApproval.ts`（dev `mekaDevSyntheticConfirmActionId`、P1-1 `mekaOnlyKeys` 参数
-allowlist 与 `message` 展示）；renderer
+`cardActionDispatch.ts`、`index.ts`（`mekaSourceEligible` / `mekaIsDevPluginInstance` /
+`mekaLooksLikeDevInstance` / `mekaBatchExecutorIdentity`、`meka-submit-batch-approve` handler
+与无 note 合成动作）、`mekaSubmitApproval.ts`（`mekaDevSyntheticConfirmActionId`、无来源门禁的
+approve、P1-1 `mekaOnlyKeys` 参数 allowlist 与 `message` 展示）；renderer
 `components/chat/meka-submit/{MekaFlowCardShell,MekaSubmitFlowCard,MekaSubmitChoicesBody,MekaSubmitScopeBody}.tsx`
-（`role` 固定位排序与 6 个直出、single 本地单选 + `choice` 确认、scope 相对路径/初始勾选、
-`fl:done` 本地裁决）、`components/chat/MekaSubmitComposerCard.tsx`、
+（`role` 固定位排序与 6 个直出、内容自适应高度、single 本地单选 + `choice` 确认、scope
+相对路径/初始勾选、`fl:done` 本地裁决）、`components/chat/MekaSubmitComposerCard.tsx`、
 `cindy-brain/ghostCardStore.ts`、`components/chat/MessageStream.tsx`、
 `components/chat/GhostToolCard.tsx`（`MekaFlowHtmlBody`）；插件侧 `flow/flow-card.js`
-（choices/role/choice 载荷）、`flow/advice.js`（Agent 建议预选）、`flow/scope.js`
+（choices/role/choice 载荷）、`flow/cards.js`（`flowRichHero/Section/RepoCard/Definition/
+Message`）、`flow/stage.js`（确认/回执富文本）、`flow/targets.js`（`flowRepoKey` /
+`flowRepoCount` / `flowCanSkipTarget`）、`flow/advice.js`（Agent 建议预选）、`flow/scope.js`
 （fl:done 不再带 disabled）、`host/kv-compact.js`（`FLOW_ACTIVE_STALE_MS` /
 `compactStaleActiveFlowRuns` 超时 active 收口、终态摘要、/kv 整包压缩）、
 `host/state-compact.js`（v1 压缩）、`host/ledger.js`（`kvPutInner` 每次写先清理）。契约与验证
@@ -1589,30 +1602,32 @@ Renderer — `pnpm --filter desktop exec vitest run src/renderer/components/chat
 单页
 `pnpm ui:check --page meka-submit-dock --case 'ticket-choices,reviewers-choices,prompt-input,flow-user-html,flow-user-scope,flow-agent,flow-suspended,flow-receipt' --theme all --viewport '360x360,390x480,900x720' --engine electron`；
 插件仓 `meka-submit` 全量测试与 `node scripts/build.mjs` 产物核对。
-2026-12-01 迭代五（第六轮 + 交付审查）实跑：Host flow-card **17 例**、ghostExecutorSlot
-**15 例**（含 P1-1 两条批准展示用例）；Renderer flow-card **18 例**（本轮新增 1 条）；
-ui:check `flow-user-html,flow-user-scope,ticket-choices` 900×720 × Light/Dark **6/6**
-（`artifacts/ui-check/meka-submit-dock-B8NmzV`，zh-CN、Electron、commit `704b511e2c` dirty）；
+2026-12-02 迭代七实跑：Host ghostExecutorSlot **15**、flow-card **17**、ghostCardStore **24**、
+Renderer flow-card **18** 通过；ui:check `flow-user-html,flow-user-scope,ticket-choices`
+900×720 × Light/Dark **6/6**（`artifacts/ui-check/meka-submit-dock-pZrd8C`，commit
+`dadda08dae` dirty、Electron），富文本预览 `artifacts/ui-check/meka-rich-preview.png`；
 完整 8 case × 3 视口矩阵沿用迭代三 **48/48**（`BfzyxT`）。插件 **313 测试**通过、
-`main.js` **864,217B** / SHA-256
-`7130522A4DA15DC1B7C0EF85EA5BEFAB2C321EAABED8FA766CEF0A03312F094E`。
+`main.js` **877,635B** / SHA-256
+`4D7BB06635CCF593020F677D608948F48EDB59B14863B0B1CDFF51CADA887FBD`（历史旧值
+864,217 / 7130522A… 仅作记录）。
 证据索引见 [2026-12-01 设计证据](../design-evidence/2026-12-01-meka-submit-flow-card.md)。
 
-**实机验证**（2026-12-01，已执行；口径按交付审查修正）：dev Desktop 真实会话（session
-`ef977d8e`）**曾在 P0 修复前**走完 ticket → scope → reviewers → confirm → **原生确认** →
-executor；P4 新建 CL **6531353**（仅 `Assets/Editor/SkillEditor/Skill/Editor/Audio/AudioGroupItem.cs`，
+**实机验证**（2026-12-02，口径按交付审查修正）：dev Desktop 真实会话（session `ef977d8e`）
+**曾在 P0 修复前**走完 ticket → scope → reviewers → confirm → **原生确认** → executor；P4
+新建 CL **6531353**（仅 `Assets/Editor/SkillEditor/Skill/Editor/Audio/AudioGroupItem.cs`，
 default 10→9，其余 9 个未动）、P4 Code Review **#6531354**（评审人周文康）、工单追踪已登记。
 **P0 修复后**在 dev 实例重跑 ticket → scope(仓1) → scope(仓2) → reviewers → confirm，确认卡
 正常出现（截图 `artifacts/meka-submit-e2e/p0-confirm-card.png`），未点最终提交、随后
-「暂不提交」。中断/恢复实测：Agent 回复期间点停止 → 输入队列暂停 → 点「继续发送」后新卡
-正常出现；卡片等待期间重启 Desktop 后重新发起正常；KV 清理后 12 个旧 active 降到 2 个、
-新提交可写。
-**仍未覆盖**：**P0 修复后的完整 submit-through-native 未重跑**（避免重复 P4 写入；不能写成
-完整 E2E 已重跑）；Git 批次、多仓库/多评审人、失败回滚；**正式包**的市场安装来源路径
-（dev 豁免不适用）；重启与历史回放的墓碑/回执；真实 hints 预选效果；完整 360×360/390×480
-矩阵（沿用 BfzyxT）；11 语言/窄窗目检；macOS / Linux、手机/IM/远端观看端；取消/终态回执
-仍留历史（未改）；`facts` 绝对路径体积未处理。单页夹具 mock 了 scope 与 action 桥，不能
-替代上述实机验收。
+「暂不提交」。残留卡修复另在 session `2009a733…` 实机验证（先热更新、再重启后按持久化卡
+重建复核，证据 `artifacts/meka-stale-card/`）。中断/恢复实测：Agent 回复期间点停止 → 输入
+队列暂停 → 点「继续发送」后新卡正常出现；卡片等待期间重启 Desktop 后重新发起正常；KV 清理
+后 12 个旧 active 降到 2 个、新提交可写。
+**仍未覆盖**：**没有在新代码上重跑完整 submit-through-native**（用户截图 #6533100 是用户
+环境事件，不属于本仓实机步骤）；**打包版真实 E2E / 正式包安装来源路径**（迭代七已移除来源
+校验，风险见上）；Git 批次、多仓库/多评审人、同根多 CL、按仓库组跳过、失败回滚；重启与
+历史回放的墓碑/回执；真实 hints 预选效果；完整 360×360/390×480 矩阵（沿用 BfzyxT）；
+11 语言/窄窗目检；macOS / Linux、手机/IM/远端观看端；取消/终态回执仍留历史（未改）；
+`facts` 绝对路径体积未处理。单页夹具 mock 了 scope 与 action 桥，不能替代上述实机验收。
 
 ### WL-11 Meka 项目、角色与正式事项
 

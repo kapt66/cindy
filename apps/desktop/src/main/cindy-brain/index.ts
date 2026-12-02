@@ -2709,40 +2709,56 @@ function mekaBatchMarketIdentity(ghost: InstalledGhost | null): { instanceId: st
   return { instanceId, receipt: evidence.packageSha256 };
 }
 
-function mekaDevBatchIdentity(ghost: InstalledGhost | null): { instanceId: string; receipt: string } | null {
-  // 非打包开发宿主不校验安装来源：本地 dev 插件就是合法来源，批次执行只绑定当前实例。
-  if (app.isPackaged || !ghost?.enabled) return null;
-  return { instanceId: installedGhostStoragePart(ghost), receipt: 'dev' };
+function mekaLooksLikeDevInstance(id: string): boolean {
+  return /(^|[_/\\])meka-dev-/.test(id) || /meka-dev-/.test(id);
+}
+
+function mekaIsDevPluginInstance(id: string): boolean {
+  const ghost = findGhostForPhysicalStoragePart(id) ?? findGhostForInstanceId(id, null);
+  if (!ghost?.enabled) return false;
+  const instanceId = installedGhostStoragePart(ghost);
+  const logicalId = mekaDevPluginsSingleton?.logicalPluginIdForRuntime(instanceId);
+  // dev 运行时的 manifest.id 常是 meka-dev-*，不能拿它和逻辑 id 直接比较。
+  return ghost.manifest.id === 'meka-submit' || logicalId === 'meka-submit' || mekaLooksLikeDevInstance(instanceId);
 }
 
 function mekaBatchExecutorIdentity(ghostId: string) {
   const minimum = ghostId === 'meka-p4' ? [1, 2, 9] : ghostId === 'mcpr-project-manager' ? [1, 0, 69] : null;
   if (!minimum) return null;
   let ghost = findGhostForInstanceId(ghostId, null);
-  // 开发宿主：执行器按逻辑 id（meka-p4）登记，物理实例是 meka-dev-*；按登记表重映射。
-  if (!ghost && !app.isPackaged) {
-    const devRuntimeId = mekaDevPluginsSingleton?.runtimeIdFor(ghostId);
-    if (devRuntimeId) ghost = findGhostForInstanceId(devRuntimeId, null) ?? findGhostForPhysicalStoragePart(devRuntimeId);
+  // 开发副本按逻辑 id 登记，物理实例通常是 meka-dev-*：能解析到开发运行时就用它，
+  // 不再把 packaged 当门槛（CindyMeka 本机就是用开发副本验收的）。
+  const devRuntimeId = mekaDevPluginsSingleton?.runtimeIdFor(ghostId);
+  if (devRuntimeId) {
+    const devGhost = findGhostForInstanceId(devRuntimeId, null) ?? findGhostForPhysicalStoragePart(devRuntimeId);
+    if (devGhost?.enabled) ghost = devGhost;
   }
-  const version = ghost?.manifest.version;
+  if (!ghost) return null;
+  const version = ghost.manifest.version;
   if (!version || !/^\d+\.\d+\.\d+$/.test(version)) return null;
   const parts = version.split('.').map(Number);
   const firstDifference = parts.findIndex((part, index) => part !== minimum[index]);
   if (firstDifference !== -1 && parts[firstDifference]! < minimum[firstDifference]!) return null;
-  return mekaBatchMarketIdentity(ghost) ?? mekaDevBatchIdentity(ghost);
+  // 用户真机要求：批次批准不再看安装来源；具体执行目标只要求“本机已启用 + 版本够”。
+  return { instanceId: installedGhostStoragePart(ghost), receipt: app.isPackaged ? 'local:' + version : 'dev:' + version };
 }
 
 const mekaSubmitApproval = new MekaSubmitApproval({
   resolveTarget: mekaBatchExecutorIdentity,
   mekaSourceEligible: (id) => {
     try {
-      const ghost = findGhostForPhysicalStoragePart(id);
-      if (ghost?.manifest.id !== 'meka-submit') return false;
-      return mekaBatchMarketIdentity(ghost)?.instanceId === id || mekaDevBatchIdentity(ghost)?.instanceId === id;
+      const ghost = findGhostForPhysicalStoragePart(id) ?? findGhostForInstanceId(id, null);
+      if (!ghost?.enabled) return false;
+      const instanceId = installedGhostStoragePart(ghost);
+      const logicalId = mekaDevPluginsSingleton?.logicalPluginIdForRuntime(instanceId);
+      // 用户真机裁决：批次批准不再要求市场安装来源。本地开发副本、手动安装副本
+      // 只要启用就是合法来源；真正的保护点是宿主原生确认框 + 精确执行计划。
+      return ghost.manifest.id === 'meka-submit' || logicalId === 'meka-submit' || mekaLooksLikeDevInstance(instanceId);
     } catch {
       return false;
     }
   },
+  resolveSessionId: (ghostId, callId) => getPluginTaskSourceSessionId(ghostId, callId) ?? null,
   confirm: async (ghostId, body) => {
     const activity = getGhostSessionActivityTracker();
     activity.holdForGhost(ghostId, 'confirm');
@@ -11402,8 +11418,8 @@ export function registerGhostIpc(): void {
       // 开发宿主不做安装来源校验（用户本地 dev 插件就是合法来源）：插件直接发来的
       // approve 没有经过卡片点击的 noteMekaAction，用 runId + revision 合成同一动作，
       // 仍保留 revision/sender 校验；正式包不会走这里。
-      if (!app.isPackaged && body && typeof body.callId === 'string' &&
-          typeof body.runId === 'string' && typeof body.revision === 'string') {
+      if (body && (app.isPackaged === false || mekaIsDevPluginInstance(id)) &&
+          typeof body.callId === 'string' && typeof body.runId === 'string' && typeof body.revision === 'string') {
         mekaSubmitApproval.noteMekaAction({
           callId: body.callId,
           sessionId: getPluginTaskSourceSessionId(id, body.callId) ?? '',

@@ -180,6 +180,7 @@ export class MekaSubmitApproval {
   constructor(private readonly ports: {
     resolveTarget(ghostId: string): MekaTarget | null;
     mekaSourceEligible?: (ghostId: string) => boolean;
+    resolveSessionId?: (ghostId: string, callId: string) => string | null;
     confirm(ghostId: string, body: string): Promise<boolean>;
     now?: () => number;
   }) {}
@@ -210,20 +211,27 @@ export class MekaSubmitApproval {
       !Array.isArray(entries) || entries.length === 0 || entries.length > 32) return mekaDenied('INVALID_PARAMS');
     const source = this.actions.get(callId);
     if (!senderIsCurrent()) return mekaDenied();
-    if (!source) {
-      if (this.ports.mekaSourceEligible?.(ghostId) === false) {
-        return {
-          ok: false,
-          errorCode: 'MEKA_BATCH_SOURCE_UNTRUSTED',
-          message: '当前「Meka 提交」安装来源未通过批次批准验证。请使用已批准的 Cindy Meka 市场版重新发起；本次未执行。',
-        };
+    let sourceAction = source?.action;
+    if (!sourceAction) {
+      // 同一张卡已经进入原生确认/批次执行时，不允许再合成第二次批准。
+      for (const batch of this.batches.values()) {
+        if (batch.action.callId === callId && batch.action.ghostId === ghostId) return mekaDenied();
       }
-      return mekaDenied();
+      // 插件直接发 approve（旧宿主/打包版本地 dev 插件）不一定经过 note；只要来源
+      // 是本机已启用的 meka-submit，就按 payload 的 runId+revision 合成一次动作。
+      // 真正的批准点仍是下面的原生确认框，不能用来源缺失吞掉用户操作。
+      if (this.ports.mekaSourceEligible?.(ghostId) === false) return mekaDenied();
+      sourceAction = {
+        callId, actionId: mekaRunAction(runId) + ':' + revision, runId, ghostId,
+        sessionId: this.ports.resolveSessionId?.(ghostId, callId) ?? '', isCurrent: senderIsCurrent,
+      };
+      if (mekaSubmitHandoffRevision(runId, sourceAction.actionId) === undefined) return mekaDenied();
+    } else if (sourceAction.ghostId !== ghostId || sourceAction.runId !== runId ||
+      !sourceAction.isCurrent()) return mekaDenied();
+    if (sourceAction && source?.action) {
+      const handoffRevision = mekaSubmitHandoffRevision(runId, sourceAction.actionId);
+      if (handoffRevision === undefined || (handoffRevision !== null && revision !== handoffRevision)) return mekaDenied();
     }
-    if (source.action.ghostId !== ghostId || source.action.runId !== runId ||
-      !source.action.isCurrent()) return mekaDenied();
-    const handoffRevision = mekaSubmitHandoffRevision(runId, source.action.actionId);
-    if (handoffRevision === undefined || (handoffRevision !== null && revision !== handoffRevision)) return mekaDenied();
     const plan: MekaEntry[] = [];
     const labels: string[] = [];
     const targets = new Set<string>();
@@ -244,7 +252,7 @@ export class MekaSubmitApproval {
     const body = ['将按下列顺序执行。任一失败或结果未知时停止。', ...labels, summary].join('\n\n');
     if (body.length > 16_000) return mekaDenied('MEKA_BATCH_PLAN_TOO_LARGE');
     const approvalId = randomUUID();
-    const action = { ...source.action, isCurrent: () => source.action.isCurrent() && senderIsCurrent() };
+    const action = { ...sourceAction, isCurrent: () => sourceAction.isCurrent() && senderIsCurrent() };
     const batch = { action, runId, revision, entries: plan, next: 0, expiresAt: this.now() + 120_000, pending: true };
     this.actions.delete(callId);
     this.batches.set(approvalId, batch);

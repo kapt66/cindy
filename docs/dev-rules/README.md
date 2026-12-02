@@ -48,7 +48,7 @@
 | 主题 | 正文 |
 | --- | --- |
 | Meka 会话注入层（prompt 段、能力矩阵、角色级 MCP／技能、运行时 MCP 注册） | [Meka 会话注入层](meka-injection-layer.md) |
-| Meka 提交流程卡（宿主权威两态卡、声明式卡面与 choices/footer 固定位/固定输入槽、按次等待、Agent 建议预选、/kv 账本、批次批准修订与旧卡兼容） | [Meka 提交流程卡](meka-submit-flow-card.md) |
+| Meka 提交流程卡（宿主权威两态卡、声明式卡面与 choices/footer 固定位/固定输入槽、仓库单位与跳过、富文本确认/回执、按次等待、Agent 建议预选、/kv 账本、批次批准修订与旧卡兼容） | [Meka 提交流程卡](meka-submit-flow-card.md) |
 | Meka 会话模型过滤（PSB 两读口、供应商/前缀映射、单路与零命中回退、打开菜单刷新） | [Meka 会话模型过滤](meka-model-filter.md) |
 | Meka 模型供应（`meka` 托管来源、Sub2API 领钥/发现、租约与到期、本机 Responses、PSB Codex 路线、会话菜单过滤联动） | [Meka 模型供应](meka-model-supply.md) |
 | Meka 助理会话的身份（`(mekaProjectId, mekaRoleId)` 成对绑定）、创建 / 启动统一身份收口（row-first、启动时按行升级）、工作区路径隐式绑定、旧行兼容与外部可见性 | [Meka 助理会话身份绑定](meka-assistant-session-binding.md) |

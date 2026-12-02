@@ -118,8 +118,8 @@ async function mekaCheckUserHtml(page, ui, editor) {
   const card = mekaFlowCard(page, 'user');
   const layout = await mekaCardLayout(page, card);
   const expectedHeight = mekaExpectedUserHeight(viewport);
-  assert.ok(Math.abs(layout.card.height - expectedHeight) <= 1.5,
-    `user card height ${layout.card.height} must be ${expectedHeight} at ${viewport.width}x${viewport.height}`);
+  assert.ok(layout.card.height <= expectedHeight + 1.5 && layout.card.height >= 160,
+    `user card height ${layout.card.height} must fit within ${expectedHeight} at ${viewport.width}x${viewport.height}`);
   assert.ok(mekaFits(viewport, layout.card), `user card must stay inside the viewport: ${JSON.stringify(layout.card)}`);
   assert.ok(layout.card.width > viewport.width * 0.6, 'the flow card is the composer-width card, not a narrow chip');
   assert.ok(layout.text.includes(await ui.t('mekaSubmitFlow.step', { index: 2, total: 4 })),
@@ -144,8 +144,8 @@ async function mekaCheckUserScope(page, ui, editor) {
   const search = card.locator('input[type="search"]');
   await search.waitFor({ timeout: 5000 });
   const layout = await mekaCardLayout(page, card);
-  assert.ok(Math.abs(layout.card.height - mekaExpectedUserHeight(viewport)) <= 1.5,
-    `scope flow card height ${layout.card.height} must be ${mekaExpectedUserHeight(viewport)} at ${viewport.width}x${viewport.height}`);
+  assert.ok(layout.card.height <= mekaExpectedUserHeight(viewport) + 1.5 && layout.card.height >= 160,
+    `scope flow card height ${layout.card.height} must fit within ${mekaExpectedUserHeight(viewport)} at ${viewport.width}x${viewport.height}`);
   assert.ok(mekaFits(viewport, layout.card), `scope flow card must stay inside the viewport: ${JSON.stringify(layout.card)}`);
   assert.equal(await page.getByRole('heading', { name: await ui.t('mekaSubmitScope.title'), exact: true }).count(), 0,
     'the new card must not reuse the legacy chooser card header');
@@ -223,8 +223,8 @@ async function mekaCheckReceipt(page, ui, editor) {
   await mekaWaitForFlowCard(page, 'receipt');
   const card = mekaFlowCard(page, 'receipt');
   const layout = await mekaCardLayout(page, card);
-  assert.ok(Math.abs(layout.card.height - mekaExpectedReceiptHeight(viewport)) <= 1.5,
-    `receipt height ${layout.card.height} must match the history clamp at ${viewport.width}x${viewport.height}`);
+  assert.ok(layout.card.height <= mekaExpectedReceiptHeight(viewport) + 1.5 && layout.card.height > 0,
+    `receipt height ${layout.card.height} must fit within the history clamp at ${viewport.width}x${viewport.height}`);
   assert.ok(mekaFits(viewport, layout.card), 'receipt card must stay inside the viewport');
   assert.ok(layout.text.includes(await ui.t('mekaSubmitFlow.receiptTitle')), 'receipt header must show the host receipt title');
   assert.equal(layout.hasFooter, false, 'receipt must not render footer actions');

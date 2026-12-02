@@ -162,29 +162,32 @@ describe('Meka submit batch (unit): an approved card grants exactly the planned 
     expect(meka.noConfirm).not.toHaveBeenCalled();
   });
 
-  it('requires an actual card and confirmation, while a direct call still asks normally', async () => {
+  it('allows a direct approve through native confirmation, without a recorded card click', async () => {
     const meka = mekaFixture();
-    expect((await meka.approve()).ok).toBe(false);
-    meka.action();
-    meka.confirm.mockResolvedValueOnce(false);
-    expect(await meka.approve()).toMatchObject({ ok: false, errorCode: 'MEKA_BATCH_NOT_CONFIRMED' });
-    expect((await meka.execute('forged', 0)).ok).toBe(false);
-    expect(await meka.execute(undefined, 0, { targetId: undefined, confirmed: true }))
-      .toMatchObject({ ok: false, errorCode: 'DECLINED' });
-    expect(meka.noConfirm).toHaveBeenCalledOnce();
+    expect((await meka.approve()).ok).toBe(true);
+    expect(meka.confirm).toHaveBeenCalledOnce();
     expect(meka.result).not.toHaveBeenCalled();
+
+    const meka2 = mekaFixture();
+    meka2.confirm.mockResolvedValueOnce(false);
+    expect(await meka2.approve()).toMatchObject({ ok: false, errorCode: 'MEKA_BATCH_NOT_CONFIRMED' });
+    expect((await meka2.execute('forged', 0)).ok).toBe(false);
+    expect(await meka2.execute(undefined, 0, { targetId: undefined, confirmed: true }))
+      .toMatchObject({ ok: false, errorCode: 'DECLINED' });
+    expect(meka2.noConfirm).toHaveBeenCalledOnce();
+    expect(meka2.result).not.toHaveBeenCalled();
   });
 
-  it('distinguishes a manual development source from a market source with no recorded click, before confirmation', async () => {
+  it('distinguishes an explicitly ineligible source from an enabled local source', async () => {
     const mekaDevInstance = '_root__meka-dev-meka-submit-fixture';
     const meka = mekaFixture((instanceId) => instanceId === mekaCaller);
     const mekaPayload = {
       callId: 'card-1', runId: mekaRunId, revision: 'exact-plan', summary: 'Selected repositories', entries: mekaPlan,
     };
     expect(await meka.service.approve(mekaDevInstance, mekaPayload, () => true))
-      .toMatchObject({ ok: false, errorCode: 'MEKA_BATCH_SOURCE_UNTRUSTED' });
-    expect(await meka.approve()).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
-    expect(meka.confirm).not.toHaveBeenCalled();
+      .toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(await meka.approve()).toMatchObject({ ok: true });
+    expect(meka.confirm).toHaveBeenCalledOnce();
     expect(meka.result).not.toHaveBeenCalled();
   });
 
