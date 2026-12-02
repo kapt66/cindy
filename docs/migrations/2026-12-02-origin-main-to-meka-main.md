@@ -6,49 +6,61 @@
 > 接纳策略与四阶段验收判定见 [`meka-whitelist-verification.md`](../dev-rules/meka-whitelist-verification.md)；
 > 结构层静默丢失门禁见 [`development-workflow.md`](../dev-rules/development-workflow.md) §4。
 >
-> **状态（阶段 1 + 1.5 完成，2026-12-02）**：合并已在 worktree `C:\Workspace\cindy-sync-1202`（分支
-> `sync/origin-main-20261202`）**解决完毕但未提交**（`MERGE_HEAD=c429873117`）。§1、§2（含 10 份工作包报告）
-> 与 stage 1.5 的文档修复已完成；**§3 阶段 A/B/C、§4、§5 结论、§6 合并 SHA/推送为「待 lead 回填」占位**
-> （§5 另附各组报告已收集的候选收口事项与 stage 1.5 修复状态，仅作线索、不构成门禁结论）。未验证项必须在
-> §4 显式登记并经维护者书面接受，**不得读成通过**。
+> **状态（阶段 2 收口，2026-12-02）**：**最终代码 HEAD = `7aba6246ee`**（父 `99268cba71`；含 F6–F8 收口：
+> 确认框键盘守卫状态泄漏**产品修复** 2 文件 + cc-manager 测试契约对齐 1 文件）。提交链：merge1 `5dc2c1491c` →
+> merge2 `ae7b50c25c` → 集成修复 `f84fda6b68`（67 文件）→ guard 收口 `092235cc3d`（4 测试）→ 测试轨回归修复
+> `2d0b432f67`（39 文件）→ smoke 取证修复 `99268cba71`（2 脚本）→ **收口修复 `7aba6246ee`（3 文件）**。
+> §1/§2/§3.1–§3.4/§4/§5/§6 已全部填写；阶段 C 两项失败登记为「未验证（模型拒绝输出探针）+ 原因 + 证据」并经维护者
+> 书面接受（§3.4.1）；unit tier 终轮 residual 仅环境项、F6–F8 定向全绿（未做最终 HEAD 全量 tier，如实登记于 §4）。
+> 未验证项见 §4，**不得读成通过**。
 >
-> **本轮收口形态（lead 裁决）**：**merge1 = `c429873117`（238 冲突在此解决）；随后再合并 `a53521456b` 端点**
-> （同步期间上游前进 2 提交，§1.1）；基线表与最终实机验收均在第二步之后更新/重跑。
+> **本轮收口形态**：merge1 = `c429873117`（238 冲突在此解决）；merge2 并入同步期间上游前进的 `a53521456b` 端点（0 冲突）；
+> 随后三个修复批次 + 1 个 smoke 取证修复收口 typecheck/guard/测试轨/验收脚本。`meka/main` 在验证通过后
+> fast-forward 到 **`99268cba71`**；**未推送**（push 即门禁）。
 >
-> **阶段 2（lead 触发后）**：补全 §3（A 结构审计 / B 自动化验收 / C 实机验收）、§4 未验证+原因、
-> §5 批准门结论、§6 两次合并 SHA 与推送；并同步迁移总账 §11.52、白名单候选缺项登记（recon G1/G2/G3）、
-> `database-and-migrations.md` 编号现状。
+> **文档侧已完成**：迁移总账 **§11.52**、白名单 **WL-36/WL-37** 与 WL-26 边界、`database-and-migrations.md` 第九轮段、
+> reviewer 两处文档计数/引用；剩余仅 unit tier 复跑数字（收到后回填）。
 
 ## 1. 基线
 
 | 项 | 值 | 说明 / 证据 |
 | --- | --- | --- |
 | 本仓合并前 `HEAD`（`meka/main`） | `c349c22493`（2026-12-02 14:20 +0800） | lead 实测；本文件在合并 worktree 复核 `git rev-parse HEAD` 一致 |
-| 上游 `origin/main`（**merge1 合并目标 = `MERGE_HEAD`**） | `c429873117cf57f4adf934e14d7d3c76ef798cf8`（2026-12-02 16:53） | lead 实测；复核 `git rev-parse MERGE_HEAD` 一致（该提交为 `fix(mobile): decouple pasted images from pickerBusyRef lock (#14679)`）。**同步期间上游又前进 2 提交到 `a53521456b`，lead 计划 merge1 后再合并该端点（§1.1 / §6）** |
-| `merge-base` | `e8b5e2fd965c70c30959fca3f1b3449b299ae61a`（**= 第八轮登记的上游端点**） | `git merge-base HEAD MERGE_HEAD`；区间无跳跃，本轮只接纳这 5576 个上游提交 |
-| 上游独有提交 | **5576**（3968 非 merge + 1608 merge；`e8b5e2fd..c429873117`） | 复核 `git rev-list --count` |
+| 上游 `origin/main`（**merge1 合并目标 = 当时的 `MERGE_HEAD`**） | `c429873117cf57f4adf934e14d7d3c76ef798cf8`（2026-12-02 16:53） | 复核 `git rev-parse MERGE_HEAD` 一致（`fix(mobile): decouple pasted images from pickerBusyRef lock (#14679)`）；**同步期间上游又前进 2 提交，已由 merge2 并入**（§1.1） |
+| 上游最终端点（**merge2 目标**） | `a53521456bf7d9db22ee42d2bed64fc3f8cba1bc`（2026-12-02 17:15） | merge2 并入；`git rev-list --count c429873117..a53521456b` = 2（§1.1） |
+| `merge-base` | `e8b5e2fd965c70c30959fca3f1b3449b299ae61a`（**= 第八轮登记的上游端点**） | `git merge-base HEAD MERGE_HEAD`；区间无跳跃，merge1 接纳 5576 个上游提交 |
+| 上游独有提交 | **5576**（3968 非 merge + 1608 merge；`e8b5e2fd..c429873117`）；merge2 再 +2 → **5578**（`e8b5e2fd..a53521456b`） | 复核 `git rev-list --count`（5576 / 5578） |
 | 本仓独有提交 | **264**（`e8b5e2fd..HEAD`）；其中**真增量 51**（`3c9e1806e5..HEAD`，2026-11-17..12-02，49 非 merge + 2 merge） | 复核 `git rev-list --count`；其余 213 个是第 1–8 轮已并入的历史 Meka 工作（08/09/10 月），不会产生新的冲突面 |
-| 上游本轮改动规模 | **9849 文件 / +1511809 −175906** | 复核 `git diff --shortstat e8b5e2fd c429873117` |
-| 本仓自 base 改动规模 | 1514 文件 / +291230 −45929 | 复核 `git diff --shortstat e8b5e2fd HEAD`（本轮真增量 51 提交 = 631 文件：A250 / M370 / D9） |
-| Git 冲突路径 | **238**（**229 `UU` + 4 `AA` + 5 `DU`**） | 复核 `git diff --name-only --diff-filter=U` = 238；`git status --porcelain` 的 `UU` 计数 = 229；`AA`/`DU` 与工作包清单逐个核对（见下表） |
-| merge 命令 / 语义 | `git merge --no-commit --no-ff origin/main`（**无** `-X ours` / `-X theirs`；退出码 1 = 有冲突，符合预期） | 合并 worktree 现场 |
+| 上游本轮改动规模 | **9849 文件 / +1511809 −175906**（merge1 基线 `e8b5e2fd..c429873117`）；merge2 另并入 2 提交 4 文件 | 复核 `git diff --shortstat`；merge2 净改动 6 文件（4 上游 + 2 处 `downloadVerifiedPlugin` 签名收口，见 §1.1） |
+| 本仓合并前自 base 改动规模 | 1514 文件 / +291230 −45929（`e8b5e2fd..c349c22493`） | 复核 `git diff --shortstat e8b5e2fd c349c22493`（本轮真增量 51 提交 = 631 文件：A250 / M370 / D9） |
+| Git 冲突路径 | **238**（**229 `UU` + 4 `AA` + 5 `DU`**，merge1） | 复核 `git diff --name-only --diff-filter=U` = 238；`UU` = 229；`AA`/`DU` 与工作包清单逐个核对（见 §1.2） |
+| merge 命令 / 语义 | merge1/merge2 均 `git merge --no-commit --no-ff`（**无** `-X ours` / `-X theirs`）；**merge2 自动合并成功、0 冲突** | `_analysis/merge2-attempt.log`：「Automatic merge went well」 |
 | 合并 worktree / 分支 | `C:\Workspace\cindy-sync-1202` / `sync/origin-main-20261202` | — |
-| 合并提交（双父） | **merge1 = `c349c22493` + `c429873117`（待 lead 收口）**；随后再合并 `a53521456b`（待 lead，§6） | 当前均未提交，见 §6 |
+| 合并提交（双父） | **merge1 `5dc2c1491c`**（父 `c349c22493` + `c429873117`）；**merge2 `ae7b50c25c`**（父 `5dc2c1491c` + `a53521456b`） | 复核 `git log -4 --format='%H %P %s'`；均 DCO 签名（`Signed-off-by: zhouwenkang`） |
+| 集成修复提交（单父） | **`f84fda6b68`**（父 `ae7b50c25c`）：`fix(sync): 第九轮同步合并收口（typecheck / guard / 构建元数据）`，**67 文件**；首轮 typecheck 72 错误 → 0 | `git show --stat f84fda6b68`；`_analysis/verify-stage-b-static.md` §0 |
+| guard/测试收口提交（单父） | **`092235cc3d`**（父 `f84fda6b68`）：`fix(sync): guard 期望同步与插件测试收口`，**4 文件**（`mobileClientPromptNote.contract` / `plugin-market/api.test` / `projectsSidebarSection` / `GhostPluginPage.tsx`） | `git show --stat 092235cc3d` |
+| 测试轨回归修复提交（单父，**产品代码冻结**） | **`2d0b432f67`**（父 `092235cc3d`）：`fix(sync): 阶段 B 测试轨回归修复（unit/db/runner）+ 验收脚本与移动端深链`，**39 文件**（4 处生产修复 + 测试/夹具/锚点适配 + `scripts/meka-{session,ui}-smoke.mjs` 与 shared 模块 + mobile `cindy://` 深链） | `git show --stat 2d0b432f67`；修复清单见 §3.3.1 |
+| smoke 取证修复提交（单父，**代码最终 HEAD**） | **`99268cba71`**（父 `2d0b432f67`）：`fix(smoke): 会话验收脚本按真实回复行取证、探针只索取标识符`，**2 文件**（`scripts/meka-session-smoke.mjs` 重写 + 新增 `scripts/shared/meka-smoke-messages.mjs`；**产品代码与测试代码未变**） | `git show --stat 99268cba71`；verify-stage-c §12.1 |
+| 收口修复提交（单父，**最终代码 HEAD**） | **`7aba6246ee`**（父 `99268cba71`）：`fix(sync): 收口确认框键盘守卫状态泄漏与 cc-manager 测试契约`，**3 文件**（产品 2：`confirm-dialog-provider.tsx`、`confirmDialogKeyboardGuard.ts`；测试 1：`maker-cc-manager/__tests__/remote-query.test.ts`） | `git show --stat 7aba6246ee`；F6–F8 归因见 §3.3.1 |
+| `meka/main` 状态 | 待在**最终代码 HEAD `7aba6246ee`** 上 fast-forward；验证已终验（`99268cba71` 阶段 C + F6–F8 定向，§3.4/§3.3.1） | 未推送，未改写维护者提交 |
 | DB 迁移 | 上游本轮新增 **21 条**（上游编号 `0150..0170`）→ Meka 谱系顺移为 **`0153..0173`**；`db:validate` **6/6 PASS**（174 sql / 174 snapshot / 68 companion） | 见 §2.1（g-db 报告已确认） |
 | 上轮裁决继承 | 第三～八轮裁决继续有效 | `merge-base` 恰为第八轮上游端点，本轮区间不覆盖已裁决变化的历史 |
 
-### 1.1 ⚠️ 上游端点在合并开始后前进 2 个提交
+### 1.1 上游端点在 merge1 后前进 2 个提交（已由 merge2 并入）
 
-本地 `origin/main` 现指向 **`a53521456b`**（2026-12-02 17:15），比本次合并目标 `c429873117` **多 2 个提交**：
+本地 `origin/main` 在 merge1 开始后指向 **`a53521456b`**（2026-12-02 17:15），比 merge1 目标 `c429873117` **多 2 个提交**：
 
 | 提交 | 主题 | 触碰文件（`git diff --name-status c429873117 a53521456b`） |
 | --- | --- | --- |
 | `60d94489a0` | `fix(desktop): 修复多图长会话解码缓存溢出导致本地图片误判损坏的问题 (#14727)` | `renderer/components/chat/ChatLoadingImage.tsx`、`renderer/__tests__/chatImageView.test.ts` |
 | `a53521456b` | `fix(mobile): 补齐印尼语目录缺失的 12 个翻译键，修复 main 上 i18n parity 失败 (#14749)` | `apps/mobile/src/i18n/locales/id/{deviceLink,session}.json` |
 
-- 这 4 个文件**都不在 238 个冲突路径清单内**；**merge1（`c429873117`）不包含这 2 个提交**。
-- **lead 已裁决（2026-12-02）**：merge1 收口后**再合并 `a53521456b` 端点**并在其后更新本基线表，因此本轮最终形态是
-  「merge1 = `c429873117`；随后合并 `a53521456b`」两步（§5.1-1 / §6）。
+- 这 4 个文件**都不在 238 个冲突路径清单内**（merge1 不含这 2 个提交）。
+- **处置（已执行）**：merge1 收口后以 `a53521456b` 为端点再合并 → **merge2 `ae7b50c25c`，自动合并成功、0 冲突**
+  （`_analysis/merge2-attempt.log`：「Automatic merge went well」）。merge2 相对 merge1 的净改动为 **6 文件**：
+  上表 4 个上游文件 + `plugin-market/{download,service}.ts` 各 1 行（`downloadVerifiedPlugin` 参数顺序恢复上游签名：
+  `progress` 在前、`options` 在后）。merge2 的 `audit:merge --merge-commit HEAD` **PASS（全 0）**，见 §3.1。
+- 因此**最终上游端点是 `a53521456b`**；阶段 B/C 以**代码冻结 HEAD `2d0b432f67`**（含后续三个修复批次）为准（§1 / §6）。
 
 ### 1.2 冲突分组与工作包
 
@@ -73,11 +85,11 @@
 
 > 本节只记「**最终有效行为 + 保留的 Meka 不变量 + 跨组收口 + 残留风险**」，不复制工作包流水账。
 > 原始报告在 `_analysis/wp9/wp9-g-<group>-report.md`；**10 份工作包报告已全部产出并归纳入本节**，
-> 各组「定向验证」只代表工作包内单文件/小批量实跑，**不是**阶段 A/B/C 门禁结论。代码未 stage、未提交（由 lead 统一收口）。
+> 各组「定向验证」只代表工作包内单文件/小批量实跑，**不是**阶段 A/B/C 门禁结论。各组报告里写的「未 stage」是**解决当时**的状态；合并内容已由 lead 以 merge1/merge2 与后续修复批次提交（§1），**代码冻结 HEAD 为 `2d0b432f67`**。
 
 ### 2.1 数据库谱系（g-db，18 路径：15 `UU` + 3 `AA`）
 
-- **结论**：18/18 清单文件 0 冲突标记（15 `UU` + 3 `AA`，`AA` 按 Meka 已发布内容取 `:2:`）；未 stage。
+- **结论**：18/18 清单文件 0 冲突标记（15 `UU` + 3 `AA`，`AA` 按 Meka 已发布内容取 `:2:`）；解决当时未 stage。
 - **谱系顺移**：上游本轮新增 **21 条** migration（上游 `0150..0170`）整体 +3 为 Meka **`0153..0173`**：
   21 SQL + 15 companion + 21 snapshot + `_journal.json` 全部顺移/重建；journal **174 条、idx `0..173` 连续、
   tag 唯一**，既有 `0..152` 段逐字节保留；工作树内无上游原号文件残留。
@@ -158,7 +170,7 @@
 
 ### 2.3 maker-ipc / Orca / lizi-mcps（g-makeripc，38 路径，全 `UU`）
 
-- **结论**：38/38 文件 0 冲突标记、可被 TypeScript transpile 解析；未 stage。其中 4 个测试文件因其他工作包正在
+- **结论**：38/38 文件 0 冲突标记、可被 TypeScript transpile 解析；解决当时未 stage。其中 4 个测试文件因其他工作包正在
   收口的 `cindy-brain/index.ts`（另有 `scheduleSlot.ts` 历史残留）仍有语法级冲突而**无法收集**（见风险 1）；
   其余能独立收集的 15 个测试文件 **1091 例全绿**。
 - **`register.ts`（16 处冲突，本轮最重文件）**：以上游 27k 行结构为宿主逐 hunk 语义解决 —— MCPRouter 早返回仍先于
@@ -196,7 +208,7 @@
 
 ### 2.4 maker-core / Pi / maker-host（g-core，22 路径 + lead 追加授权 3 个 Pi 测试文件）
 
-- **结论**：22 个清单文件 + 3 个授权测试文件共 25 个文件 **0 冲突标记**；未 stage、未改 merge 元数据。
+- **结论**：22 个清单文件 + 3 个授权测试文件共 25 个文件 **0 冲突标记**；解决当时未 stage、未改 merge 元数据。
   以上游为宿主，把 Meka 语义**等价重挂**到上游新结构，不做机械并集。
 - **视觉桥退役（按上游）**：`maker-host/index.ts` 接受上游 `docs/plans/vision-bridge-removal.md` 的整段删除
   （`VISION_BRIDGE_DEDUP_MS` / `broadcastVisionBridgeEvent`），合并结果全文 `vision-bridge` 零命中；保留 `AgentDeps`
@@ -475,7 +487,8 @@
 | ④ | **glossary `vision-bridge` 回插 + baseline 恢复 0 条**（lead 授权）：`glossary.json` 按 `id` 重排并回插 Meka 独有术语 `vision-bridge`（246 条、升序）；`glossary-baseline.json` 的 HEAD 冻结项与最终违规集交集为 0，**不恢复任何条目**（恢复即报 baseline 失效，违反「只减不增」） | `i18n/glossary.json`、`i18n/GLOSSARY.md`、`i18n/glossary-baseline.json` | 已完成（`check:i18n-glossary` exit 0） |
 | ⑤ | **清单外追加授权的文件改动**：合计 5 个编辑 + 1 个已等上游 —— g-core 的 `pi/__tests__/{cindyBridgeSource,pi-mcp-client}.test.ts`（`mcpDisclosureFingerprint.test.ts` 工作树已与 `:3:` 逐字节相同，无需动作）；g-identity 的 `brandIdentity.ts` + `brandIdentity.test.ts`；g-i18n 的 `i18nPlaceholderParity.test.ts` | 各工作包报告已登记 | lead 收口时需与清单内文件一并 stage（完整清单见 §2.12） |
 | ⑥ | **WL-26 host-settings P0 裁剪**（lead 追加授权，g-wl26 §8）：上游新增 `main/host-settings/**` 直接 import 已删模块 ⇒ 合并态 typecheck 必红；处置 **15 改 + 1 删**。关键决策：frozen v2 wire 叶子 `logUpload.crashAutoUploadEnabled` **保留为 `{ status:'unsupported' }`**（`SETTINGS_SNAPSHOT_V2_FIELD_IDS` 与 CIS 冻结，删除会抛 `MISSING_SETTINGS_FIELD_READER`；沿用 `visionBridge`/`contacts`/`iosSimulator` 退役先例），`diagnostics` 域 retire 但保留 wire schema | `main/host-settings/**`、`shared/{settingsEditableCatalog,cloudSettings}.ts`、`renderer/features/cloud-settings/**`、删除 `log-upload/__tests__/manualUploadIpc.test.ts`；`bootstrap-electron.ts` verify-only | 已完成（g-wl26 §8.5：反回归 0 残留、定向 tsc 分片改动文件 0 error、826+ 例通过） |
-| ⑦ | **本轮形态改为「merge1 + 再合并」**（lead 2026-12-02 裁决）：merge1 = `c349c22493` + `c429873117`（238 冲突在此解决）；随后再合并 `a53521456b` 端点（同步期间上游前进 2 提交，§1.1），基线表在其后更新 | §1 / §6 | 待 lead 执行与回填 |
+| ⑦ | **本轮形态改为「merge1 + 再合并」**（lead 2026-12-02 裁决）：merge1 = `c349c22493` + `c429873117`（238 冲突在此解决）；随后再合并 `a53521456b` 端点（同步期间上游前进 2 提交，§1.1），基线表在其后更新 | §1 / §6 | **已完成**（merge2 `ae7b50c25c` 已提交） |
+| ⑧ | **mobile 接收 `cindy://` 互操作深链（WL-6.2 口径补强，2026-12-02）**：本轮裁决③把 `buildTaskDeepLink` 统一为「带 `deviceId` → `cindy://`」，但 mobile `redirectSystemPath` 仍只识别 `cindy-meka://`，导致 Meka 生成的分享链接在手机上**打不开**（verify-tests MO2，P0/P1）。补强：mobile `app/+native-intent.ts` 接受 `cindy://` 互操作 scheme；`session/sessionLinks.ts` 严格编码（guest link 不再丢 `device`/`focusClientId`）。这是对裁决③的**跨端补全**，不是新分歧；WL-6.2 的「注册/解析互操作 scheme」范围随之覆盖 mobile | `apps/mobile/app/+native-intent.ts`、`apps/mobile/src/session/sessionLinks.ts`；证据 `2d0b432f67`（提交体）与 verify-tests §3.2 MO2 | 已完成（`2d0b432f67`；定向用例复跑绿） |
 
 ### 2.12 清单外授权 / 必要改动清单（lead 收口时需一并 stage）
 
@@ -491,127 +504,252 @@
 | g-db | `apps/desktop/drizzle/**`（21 SQL + 15 script + 21 snapshot + journal + 上游原号文件删除/重命名） | 谱系顺移重建（生成物按规则不手解） | g-db §2 / §5.4 |
 | g-wl26 | `main/host-settings/**`（15 文件改）、`log-upload/__tests__/manualUploadIpc.test.ts`（删） | WL-26 零上报面 + 合并态可编译（§2.11-⑥） | g-wl26 §8（lead 授权） |
 | g-wl26 | `shared/{settingsEditableCatalog,cloudSettings}.ts`、`renderer/features/cloud-settings/**` | 同上（`diagnostics` 域 retire、云设置 UI/搜索/试用默认值去上报） | g-wl26 §8（lead 授权） |
+| 修复批（`2d0b432f67`） | `scripts/meka-session-smoke.mjs`、`scripts/meka-ui-smoke.mjs`、新增 `scripts/shared/meka-smoke-{support,dialogs}.mjs` | **验收脚本属本轮交付（scripts 层）**：按冻结语义修复 DB 解析链（`--db`/main log/mtime）、恢复弹窗确定性处置、WL-11.3 成对绑定硬断言、按 `role=assistant` 查回复（去 `agent_kind=pi` 假红）、版本行去 `meka/main@` 写死 | `2d0b432f67` 提交体；verify-tests §4.3 |
+| 修复批（`2d0b432f67`） | 生产/内容修复 4+1 处（`maker-host/index.ts`、`maker-ipc/agent-input-coordinator.ts`、`GhostPluginPage.tsx`+`pluginMarketSurface`、mobile `+native-intent.ts`/`sessionLinks.ts`、`forgeGuide.ts`）与测试/夹具适配（跨 cindy-brain / maker-host / maker-ipc / plugin-usage / renderer / mobile / i18n） | 测试轨首轮 74 条本轮新增红的修复（生产优先、断言未放宽）；明细见 §3.3.1 | `2d0b432f67`；verify-tests §4.2 |
 
 ## 3. 验证
 
-> **⚠️ 占位**：本节所有结果与数字由 lead 在阶段 A/B/C 门禁实跑后回填。**当前不得读成通过**；
-> 未跑的项目在 §4 显式登记「未验证 + 原因」。
+> **口径**：**已实跑** = 确有一次真实执行并给出结果；**进行中** = 已开始但报告未出，本文件不写结论；
+> **未验证** = 未跑或受限环境，逐条登记在 §4，不得读成通过。
+> 阶段 B/C 由 verify 工作包执行，证据落 `_analysis/verify-stage-b-static.md`、`verify-stage-b-checks.md`、
+> `verify-stage-b-tests.md`、`verify-stage-c.md`（陆续产出）；本文件在 lead 触发后按最终报告回填。
 
-### 3.1 阶段 A —— 结构审计（待 lead 回填）
+### 3.1 阶段 A —— 结构审计（**已实跑**）
+
+实跑口径：「结果」与 allow 明细落 `_analysis/audit-merge1-commit.log`、`_analysis/audit-merge2-commit.log`、
+`_analysis/audit-allow.md`。
 
 | 项 | 命令 | 结果 | 判定 |
 | --- | --- | --- | --- |
-| A1 审 index（merge 进行中） | `git add -A` 后 `pnpm audit:merge` | 待回填 | 待回填（`blockers=0`；`dropped=0` 或逐条 `--allow`） |
-| A2 审工作区实际文件 | `pnpm audit:merge -- --worktree` | 待回填 | 待回填 |
-| A3 审已提交 merge commit | `pnpm audit:merge -- --merge-commit <merge-sha>` | 待回填 | 待回填 |
-| DROPPED 逐条确认 | 见 `development-workflow.md` §4 | 待回填（表：路径 / 侧 / 理由 / 实跑证据） | 待回填 |
-| REVIEW 逐条确认 | 同上 | 待回填 | 待回填 |
-| GENERATED 处置 | 重生成而非手改：lockfile / drizzle / design-inventory / help-kb / notices | 待回填 | 待回填 |
+| A1 merge1 结构审计（含 8 条 allow） | `node scripts/audit-merge-resolution.mjs -- --merge-commit 5dc2c1491c` + 8 × `--allow` | `paths=25647`、`hand-merged=552`、`took-ours=6`、`took-theirs=16`、`additive-ours=949`、`additive-theirs=9192`、`dropped-by-result=216`、`added-by-result=40`；**`blockers=0` / `dropped=0` / `review=54` / `generated=33`** | **PASS（有待确认项）** |
+| A2 merge2 结构审计（当时的合并提交，非代码冻结 HEAD） | 同上 `-- --merge-commit ae7b50c25c` | `paths=25588`、`hand-merged=2`；**`blockers=0` / `dropped=0` / `review=0` / `generated=0`** | **PASS** |
+| A3 DROPPED 逐条确认 | 8 条 `--allow`，逐条见 §3.1.1 | 5 条 WL-26 有意不接 + `AGENTS.md` 搬迁 + `bots.ts` / `projectManagement.ts` 上游重构语义重挂 | 通过（8/8 有书面理由+证据） |
+| A4 REVIEW 逐条确认 | merge1 54 条 | 21 条为 drizzle 顺移（g-db 用 blob 相等 + 三重对照证明同一份内容，`db:validate` 6/6）；其余为「结果整体等于某一侧/疑似搬迁」提示，明细见 `_analysis/audit-merge1-commit.log`；无 BLOCKER | 待确认（不阻断交付；逐条确认结论以本表+各组报告为准） |
+| A5 GENERATED 处置 | 33 条生成物 | **未手解**：drizzle 22（g-db 按迁移谱系规则重建，`db:validate` 6/6 PASS）、notices 10（取上游整份，`third-party-notices.test.mjs` 15/15）、`pnpm-lock.yaml` 1（`pnpm install --no-frozen-lockfile` 重生成，frozen 校验见阶段 B） | 通过 |
 
-### 3.2 阶段 B —— 自动化验收（逐条实跑，待 lead 回填）
+#### 3.1.1 8 条 `--allow` 逐条（来源 `_analysis/audit-allow.md`）
 
-| # | 命令 | 预期基线 | 结果 | 判定 |
-| --- | --- | --- | --- | --- |
-| B1 | `pnpm audit:merge -- --merge-commit <merge-sha>` | 同阶段 A | 待回填 | 待回填 |
-| B2 | `pnpm test:runner` | 主体 ≈880+ pass / 0 fail / ~19 skip；末步 `check-windows-atomic-rename.mjs`（recon 实测 rustc/cargo 已安装，**本轮预期 PASS**） | 待回填 | 待回填 |
-| B3 | `pnpm --filter desktop typecheck` | 两分片 tsc 均 exit 0（必须独占内存） | 待回填 | 待回填 |
-| B4 | `pnpm --filter desktop run db:validate` | 6/6 PASS；SQL 总数 ≥ 174（第 8 轮 153 + 本轮 21；待 g-db 报告确认） | 待回填 | 待回填 |
-| B5 | `pnpm test:db` | 除已知 zh-CN locale 1 例外 0 fail | 待回填 | 待回填 |
-| B6 | `pnpm test:unit` | 除 §4 登记环境红外 0 fail | 待回填 | 待回填 |
-| B7 | `pnpm check:i18n` | exit 0（本轮应为 13 语 / ≈20932 key） | 待回填 | 待回填 |
-| B8 | `pnpm check:i18n-glossary` | exit 0（无新增违规 / baseline 不失效） | 待回填 | 待回填 |
-| B9 | `pnpm check:brand-terminology` | exit 0 | 待回填 | 待回填 |
-| B10 | `pnpm check:endpoints` | exit 0 | 待回填 | 待回填 |
-| B11 | `pnpm check:design-inventory` | exit 0（surface 数以上轮 63 为基线） | 待回填 | 待回填 |
-| B12 | `pnpm check:dev-docs` | 全部 pass（上轮 10/10，WL-29 记录 11/11）。stage 1.5 已修规则索引与 11 条 ruleProblems（`node scripts/rule-index.mjs check` exit 0），文档侧预期风险已消 | 待回填 | 待回填 |
-| B13 | `pnpm test:guard` | exit 0（WL-29/30/31 接线不变量只在此 tier） | 待回填 | 待回填 |
-| B14 | `pnpm check:test-hygiene -- --base origin/meka/main` | `PASS（<N> files within baseline）`；基线只减不增 | 待回填 | 待回填 |
-| B15 | `node --test scripts/__tests__/third-party-notices.test.mjs` | 全 pass（上轮 14/14，本轮 g-identity 记录 15/15） | 待回填 | 待回填 |
-| B16 | `node --test scripts/__tests__/restart-desktop-remote.test.mjs` | 0 fail（上轮 99 pass / 5 skip） | 待回填 | 待回填 |
-| B17 | `node --test scripts/__tests__/meka-whitelist-contract.test.mjs`（含在 B2） | 0 fail | 待回填 | 待回填 |
-| B18 | `pnpm licenses:generate`（可选） | 生成器走完 + 无「未登记二进制」报错（cargo 已安装，需网络/registry 缓存） | 待回填 | 待回填 |
+| 路径 | 侧 | 理由 | 证据 |
+| --- | --- | --- | --- |
+| `main/log-upload/__tests__/manualUploadIpc.test.ts` | upstream | 测的是已按 WL-26 退役的上报 IPC（`initLogUploadService` / `log-upload:accept-manual-consent`），测试随设施删除 | 5 个 `DU` 维持删除；g-wl26 §4 反回归 grep（上报符号非注释 2 条均为反断言、构建期注入 0） |
+| `preload/preload.ts` | upstream | 上游新增 manual upload consent 5 个 API；对应 IPC 不存在，按 WL-26 不接 | 该文件 `log-upload:` channel 计数 0（g-plugins） |
+| `renderer/components/log-support/LogSupportActions.tsx` | upstream | 上游上传行/法律同意流程整体不接，保留本地「打开日志目录」 | 只导出 `OpenLogsRow`；无 `UploadLogsRow`/`useManualLogUpload` |
+| `renderer/components/log-support/__tests__/StartupLogSupport.test.tsx` | upstream | 上游 13 个上传前提用例不接，重写为 14 例本地能力断言（含「对话框只有打开日志目录+关闭」与 `uploadLogsNow===undefined`） | 单文件实跑 **14/14 passed**（g-wl26 §6） |
+| `renderer/components/settings/AboutSection.tsx` | upstream | 上游 `CrashAutoUploadToggleView`（崩溃自动上传开关）按 WL-26 不接 | AboutSection 无上报 UI/import（g-identity）；反回归 grep 干净 |
+| `AGENTS.md` | ours | 上游把根文件改成「预算 + 按路径索引」结构；Meka 硬规则**原文**迁入 `development-workflow.md` §7，背景精简进「Meka 私有产品线」段，索引/README/白名单链接均在 | g-docs §7 内容去向映射表；`check:dev-docs` **15/15 pass** |
+| `main/localDb/ipc/bots.ts` | ours | 上游把 bot canonical 会话逻辑抽到 `botCanonicalSessionCore.ts`/`botSessionCore.ts`，群 lane 改由 `openSession` 创建缝；Meka 成对绑定经 `resolveSessionIdentityForCreate` + `botSessionPayload` 成对转发保留 | `sessionOpening.ts` 创建缝；`botCanonicalSession.test.ts` **362/362**（g-db） |
+| `main/mcp-integrations/projectManagement.ts` | ours | 上游把实现搬到 `projectManagementCore.ts` 并由本文件 re-export；core 原样返回持久化 `workspace_kind`（含 `'meka'`），`resolveSessionProject` fail-closed 分支保留 | 符号级核对（g-core/audit-allow）；re-export 覆盖全部导入方 |
 
-> 执行口径提醒（`_analysis/verify-plan.md` §2.2）：`test:unit` / `test:db` 都会先跑 `test:runner`；
-> 可串行三次（严格字面）或 `pnpm test:runner` + 两条 tier 命令去重，但必须在报告里写明采用哪种。
-> B3 必须独占内存；B5/B6 串行；B7–B12 可并行但不与 B3/B5/B6 抢内存。
+> REVIEW 54 与 GENERATED 33 的逐条明细在 `_analysis/audit-merge1-commit.log`；本报告按「有书面确认的合理形态」登记，
+> 不视为静默丢失（`dropped=0`）。
 
-### 3.3 `test:unit` 逐条归因（待 lead 回填）
+### 3.2 阶段 B —— 自动化验收（**静态/轻量/guard/runner/db 已定稿；unit tier residual 仅环境项**）
+
+> 证据：`_analysis/verify-stage-b-static.md`（静态，终轮 SHA `f84fda6b68`）与
+> `_analysis/verify-stage-b-checks.md` §0（轻量门禁终轮复跑，SHA `f84fda6b68`）；
+> 单元 / runner / db 等 test tier 待 `verify-stage-b-tests.md`。未标注 SHA 的项按报告首轮 `ae7b50c25c` 起算。
+
+| # | 命令 | 结果（SHA） | 判定 |
+| --- | --- | --- | --- |
+| B0 | `node scripts/check-typecheck-shards.mjs` | exit 0；4 分片覆盖原 `tsconfig.json` 的 **12222** 文件（main 6177 + main-tests 785 + main-tests-b 552 + renderer 5286） | PASS |
+| B3a–d | `node scripts/typecheck-shard.mjs { tsconfig.main, tsconfig.main-tests, tsconfig.main-tests-b, tsconfig.renderer }.json` | **4/4 exit 0、0 error**：main 10737 文件 148s / main-tests 9128 / main-tests-b 8752（CI 第 4 片，单跑 106s）/ renderer 13394 文件 216s；全程 `grep "error TS"` = 0 行 | PASS |
+| B3 | `pnpm --filter desktop run typecheck`（整体口径） | **四片全绿**：首轮 `ae7b50c25c` 有 **72 条**（去重后，99 行原始）错误 / 26 文件 → 修复提交 `f84fda6b68` 后 **0 error** | **PASS**（静态，SHA `f84fda6b68`） |
+| B★build | `pnpm --filter {@cindy/maker-shared,@cindy/maker-core,cindy-tools} run build` | 3/3 exit 0（`tsc --noEmit`：6s / 28s / 3s） | PASS（`f84fda6b68`） |
+| B4 | `pnpm --filter desktop run db:validate` | **6/6 步 PASS**：174 sql（seq `0000..0173`）、journal/snapshot 对齐且 `id`/`prevId` 链连续、`drizzle-kit check` 无 drift、174 snapshot、**68 companion 全 CommonJS**、固定基线 80 SQL + 23 script / canonical 153 SQL + 53 script、`violations=0` | PASS（`f84fda6b68`） |
+| B★lock | `pnpm install --frozen-lockfile --lockfile-only` | exit 0（44 projects；`Lockfile passes supply-chain policies`） | PASS（`f84fda6b68`） |
+| B7 | `node scripts/check-i18n.mjs` | exit 0；`共 20932 个 key 全部一致（警告 10103 处）` | PASS（`f84fda6b68`） |
+| B8 | `node scripts/check-i18n-glossary.mjs` | exit 0；`63 条已裁决 / 183 条待讨论 … 无新增违规` | PASS（`f84fda6b68`） |
+| B9 | `pnpm check:brand-terminology` | exit 0 | PASS（`f84fda6b68`） |
+| B10 | `pnpm check:endpoints` | exit 0 | PASS（`f84fda6b68`） |
+| B11 | `node scripts/design-inventory.mjs --check` | exit 0；`GENERATED 区块最新（67 个 surface）` | PASS（`f84fda6b68`） |
+| B12 | `node --test scripts/__tests__/dev-docs-contract.test.mjs` | exit 0；`# tests 15 / # pass 15 / # fail 0` | PASS（`f84fda6b68`） |
+| B14 | `pnpm check:test-hygiene -- --base origin/meka/main` | exit 0；`[test-hygiene] PASS (343 files within baseline)`；按 lead 追加任务用脚本 `--update` **收紧 1 条 stale 条目**（只删 stale，基线只减不增） | PASS（`f84fda6b68`） |
+| B★skills | `node scripts/check-built-in-skills.mjs` | exit 0；`Built-in Skill bundle verified: { version: 280, checkedCommits: 3264, comparedTrees: 1 }`（首轮 279 撞号 → 按提示新增记录修复为 280） | PASS（`f84fda6b68`） |
+| B★settings | settings-search 专项检查 | PASS（`_analysis/logs/b-checks-settings-search.log`） | PASS |
+| B15 | `node --test scripts/__tests__/third-party-notices.test.mjs` | **15/15 pass** | PASS |
+| B16 | `node --test scripts/__tests__/restart-desktop-remote.test.mjs` | **105 pass / 5 skip** | PASS |
+| B17 | `node --test scripts/__tests__/meka-whitelist-contract.test.mjs`（含在 B2） | **5/5 pass** | PASS |
+| B13 | `pnpm test:guard` | **PASS（lead 定稿；最后复跑 SHA `092235cc3d`）：exit 0 / 0 failed** —— desktop **148s**、mobile **12s**、maker-core **2.8s**；首轮（`ae7b50c25c`）**21 failed 全清零**；同树 `check:test-hygiene` PASS（**343 files within baseline**）。日志：`_analysis/logs/b13-test-guard-final-092235cc.log`、`b14-test-hygiene-final-092235cc.log`。说明：`2d0b432f67` 的测试轨修复未再重跑该命令，按 lead 定稿口径引用 `092235cc3d` 结果 | **PASS** |
+| B2 | `pnpm test:runner` | **终轮 PASS（HEAD `2d0b432f67`）**：`# tests 940 / # pass 920 / # fail 0 / # skipped 20`（268s）；末步 `Windows atomic rename check passed.`；日志 `_analysis/logs/b24-runner-rerun-2d0b432f67.log`；首轮 R1/R2 全转绿 | **PASS** |
+| B5 | `pnpm test:db` | **终轮（HEAD `2d0b432f67`）**：**2701 tests / 1 failed（仅环境项 D1 zh-CN `botRemoteEditors`）/ 2694 passed / 6 skipped**；chunk1 `1 failed | 1829 passed (1830)`，chunk2 全量日志刷写丢失（非失败）→ 同命令单跑 **66/66 files 通过、865 passed / 6 skipped、exit 0**（`b25b`）；首轮 D2/D3/D4 共 24 条新增红全转绿 | **PASS（除已知环境项外 0 fail）** |
+| B6 | `pnpm test:unit` | **终轮（HEAD `2d0b432f67`）**：exit 1；8 files / 11 tests（desktop 6/9、maker-core 1、maker-cc-manager 1；mobile 整 workspace PASS）——环境项 6 tests/5 files（symlink EPERM）+ F6–F8。**F6–F8 修复后定向复跑全绿**（F6 16 passed；F7/F8 两测试文件 106 passed；回归 6 files/104 passed；105 目标用例实跑绿）。**residual 仅环境项**；**如实登记：未见完整 unit tier 全量复跑**（修复为 3 文件定向改动，未重跑 28 分钟全量 tier，全量绿以 CI 为准） | **PASS（除环境项外；全量未复跑，见 §4）** |
+| B1 | `pnpm audit:merge -- --merge-commit <sha>` | merge1 / merge2 已实跑 PASS（§3.1）；修复批次 `f84fda6b68` / `092235cc3d` **未重跑**（仅类型/guard/测试修复，未改合并内容） | 说明项（见 §3.1） |
+| B18 | `pnpm licenses:generate` | **未跑**：会写 tracked 生成物；披露产物一致性由 B15 15/15 证明（登记见 §4） | 未验证（登记） |
+
+> 执行口径：本地 `typecheck` 脚本只串行 3 片（main / main-tests / renderer）；CI 的 `Typecheck (Desktop main)`
+> job 额外跑第 4 片 `main-tests-b`，本轮按 CI 口径单跑补齐（`verify-stage-b-static.md` §1）。
+> **SHA 覆盖范围**：静态与轻量门禁定稿于 `f84fda6b68`；`test:guard` 在 `092235cc3d` 复跑 PASS；测试轨终轮在
+> `2d0b432f67`（runner PASS、db tier 仅环境项、unit residual 仅环境项 + F6–F8 定向修复全绿）；阶段 C 终验在
+> `99268cba71`；**最终 HEAD `7aba6246ee`** 又含 F6–F8 修复（2 产品 + 1 测试），全量 unit/阶段 C 未在其上重跑（§4）。
+
+### 3.3 `test:unit` 逐条归因（**首轮归因已定稿；终轮复跑已完成，residual 仅环境项**）
+
+> 单元层最终结果由 `_analysis/verify-stage-b-tests.md` 定稿；下表先登记**已由定向实跑确认**的归因，
+> 不预判全量结论。
 
 | 类别 | 文件 / 用例 | 结论与证据 |
 | --- | --- | --- |
-| 合并回归（已修） | 待回填 | 待回填 |
-| 环境（Windows symlink EPERM / zh-CN locale / DSH 变量污染 / 缺 rustc·cargo 等） | 待回填 | 待回填 |
-| 并发负载抖动（单独复跑转绿） | 待回填 | 待回填 |
-| 仍未修（登记） | 待回填 | 待回填 |
+| 本轮合并引入（已修） | 插件域：`GhostPluginCard` 结构口径 6 例、`plugin-market/api.test` 顺序依赖 7 例、`pluginPublishingSource` / `service.test` / `ghostWorkdirGate` / `GhostPluginDetailSections` / `GhostPluginPage.navigation` 的 Meka 用例丢失 | 已按「先修生产、再恢复用例」收口：定向 `GhostPluginCard` **73/73**、`api.test` **64/64**、5 文件 **1009 passed / 1 skipped**、5 文件组合 **396 passed**（g-plugins §7/§9）；最终 unit tier 待 verify-tests |
+| 修复批次引入的 guard 期望（已修） | `mobileClientPromptNote.contract`（`prepareWireMessage` 包装）、`projectsSidebarSection`（`duration-[var(--motion-fast)]`） | `092235cc3d` 同步这 2 处期望后复跑 **PASS**（`test:guard` exit 0 / 0 failed，B13） |
+| 环境（Windows symlink EPERM / zh-CN locale / DSH 变量污染） | F1–F5（含 maker-core `acp-session`）= symlink EPERM **6 tests / 5 files**；db tier D1 = zh-CN `botRemoteEditors` 1 例；DSH 污染本轮未命中 | **环境已知，非本轮回归**（§4.2） |
+| 并发负载抖动（单独复跑转绿） | **无**：首轮 29 个失败文件全部 `--maxWorkers=1` 稳定复现；终轮 F1–F8 同为确定性失败 | 无抖动类 |
+| 仍未修（登记） | **无未修非环境红**：F6–F8 已由 `7aba6246ee` 收口（F6 16 passed；F7/F8 106 passed）；residual 仅环境项 | 已收口（§3.3.1） |
 
-### 3.4 阶段 C —— 实机验收（待 lead 回填，记录**现象**而非结论）
+### 3.3.1 测试轨首轮结果与修复（来源 `_analysis/verify-stage-b-tests.md`）
+
+**首轮（HEAD `092235cc3d`，代码树 = 提交内容）三条命令均 exit 1**：
+
+| 命令 | 首轮结果 | 其中环境已知 | 其中本轮新增红 |
+| --- | --- | --- | --- |
+| `pnpm test:runner` | `# tests 940 / # pass 918 / # fail 2`（4m25s）；末步 `check-windows-atomic-rename.mjs` 单跑 **exit 0** | 0 | **2**：R1 `glossary-rules`（第 13 语 `id` 后 Meka 已裁决术语 `remote-workspace-admin` 缺 `id` 译法）、R2 `meka-release-identity`（`runForgeMake` 改多行对象后单行锚点失效；功能不变量实测仍在） |
+| `node scripts/test-workspaces.mjs --tier db` | `2701 tests / 25 failed / 2670 passed / 6 skipped`（127s，2 chunk） | 1（zh-CN `botRemoteEditors`） | **24**：D2 `discordContext` 按上游 0083/0086… 前缀造库（Meka 为空占位）、D3 `runtimeOptimize` 未 mock Meka `seedBuiltinMekaProjects`（空库 `no such table: meka_projects`）、D4 `wechatDelayedReply` 读上游 `0082_daffy_calypso.sql` |
+| `node scripts/test-workspaces.mjs --tier unit` | `114425 tests / 80 failed / 29 files`（28.5min；desktop 69 / mobile 9 / maker-core 1 / maker-cc-manager 1） | **6**（Windows symlink EPERM：DE21/22/23×2/24 + PK1） | **74**：全部在 `--maxWorkers=1` 单文件隔离下稳定复现，**无并发抖动** |
+
+**归因分布（按 verify-tests §4.2 三档）**：
+- **① 本轮回归候选（9 类，优先）**：MO2 mobile `redirectSystemPath` 不识别 `cindy://`（分享链接打不开，P0/P1）；DE1 `subscription-accounts/runtime` 28 例（poolHarness 源码切片未随 `register.ts` 新 `inFlightSessionBootstraps` 同步）；DE2 `probeRemotePiProviderEndpoint` 未先分类就查 SSH pool（WL-29/30）；DE3 `GhostManager` publishingSource 回退 `unavailable`；DE4 `agent-input-coordinator` 用户接管后 `isAutoResumePending` 未清；DE5 `pluginMarketSurface` 9 处绕过 Meka surface（WL-9）；MO1+R1 第 13 语 `id` 缺口；DE14/DE15/DE17/DE12/DE13+PK2（确定性失败，产品行为 vs 测试适配待 owner 判定）；MO3 guest link 取同账号历史能力。
+- **② 环境已知（6+1）**：Windows 无符号链接权限（6 tests / 5 files）+ zh-CN locale（db tier 1 例，与上一轮登记一致）。
+- **③ 测试适配/夹具缺口**：D2–D4、DE6–DE11、DE16、DE18–DE20、R2（断言未放宽，只改夹具/锚点/包装）。
+
+**修复提交 `2d0b432f67`（39 文件，代码冻结 HEAD；断言未放宽）**：
+- **生产修复 4 处**：`maker-host/index.ts` 的 `probeRemotePiProviderEndpoint` 先分类 transport 再查 SSH pool（WL-29/30）；`maker-ipc/agent-input-coordinator.ts` 并回用户接管时清除 `autoResumePending`/`autoResumeAttemptToken`（Meka 原语义）；`GhostPluginPage.tsx` + `pluginMarketSurface` 的 update-notes/install 收敛到 `marketApiRef`/`installFromActiveMarket`（WL-9）；mobile `app/+native-intent.ts` 接受 `cindy://` 互操作 scheme + `session/sessionLinks.ts` 严格编码（guest link 不再丢 device）。
+- **内容修复**：`forgeGuide` 章号顺延（4.25→4.27/4.28、4.7.3→4.7.4）并同步 SKILL / manifest / `_versions`。
+- **测试/夹具/锚点适配**：poolHarness 切片与 bindings、mcpr/agent-input 相关、`GhostManager` fixture、db tier 三文件按 Meka 谱系改夹具、`CreateWorkerPopover` owner-scope mock、`SecondaryWindowBootGate`/`newMakerDraftSubmission`/`sessionStartingStore` 锚点、chatInput/confirmDialog/ui 菜单/unsupported-browser-prompt、3 个 collect mock export、`meka-release-identity` 多行锚点、mobile id 文案补齐、glossary `remote-workspace-admin` id 译法。
+- **验收脚本（本轮交付，scripts 层，见 §2.12）**：`scripts/meka-session-smoke.mjs` / `meka-ui-smoke.mjs` + 新增 `scripts/shared/meka-smoke-{support,dialogs}.mjs` —— DB 解析链（`--db`/main log/mtime）、恢复弹窗确定性处置、WL-11.3 成对绑定硬断言、按 `role=assistant` 查回复（不再写死 `agent_kind=pi`）、版本行去 `meka/main@` 写死；附带删除 unit 副产物 `unused-test-home`。
+- **终轮复跑（HEAD `2d0b432f67`，2026-12-02 21:32 起；`_analysis/verify-stage-b-tests.md` §0 以本节为准）**：
+  - `pnpm test:runner` → **exit 0**：`# tests 940 / # pass 920 / # fail 0 / # skipped 20`（268s）；末步
+    `Windows atomic rename check passed.`；首轮 R1/R2 全部转绿（`b24-runner-rerun-2d0b432f67.log`）。
+  - db tier → 全量 exit 1 **仅因环境项 D1**（zh-CN `botRemoteEditors`）：chunk1 `1 failed | 1829 passed (1830)`；
+    chunk2 全量日志刷写丢失（非测试失败），用同一命令单独复跑 **66/66 files 通过、`865 passed | 6 skipped`、exit 0**
+    （`b25b-db-chunk2-rerun.log`）⇒ 合计 **2701 tests / 1 failed（仅环境）/ 2694 passed / 6 skipped**；
+    首轮 D2/D3/D4 共 24 条新增红全转绿（`b25`/`b26`）。
+  - unit tier（**终轮，HEAD `2d0b432f67`**，`b27-unit-tier-rerun-2d0b432f67.log`，1769s）→ **exit 1；8 files / 11 tests**：
+    desktop 6 files / 9 tests（F1–F5 环境 symlink EPERM 5 files/6 tests + **F7 `ImageLightboxAnnotate` 1** +
+    **F8 `TodaySpendChip.popover` 3**）、maker-core 1（F5 EPERM）、maker-cc-manager 1（**F6 `remote-query`**，修复后 16 passed）；
+    **mobile 整 workspace PASS**（首轮 9 条全绿）。**F6/F7/F8 归因与修复**：
+    - **F6** = 上游契约（`error` 型 `session/closed` 由 iterator 抛出）与 Meka `onSessionClosed` 回调**并存**，非产品回归；
+      测试按上游契约对齐并保留 3 条 Meka 断言 ⇒ `remote-query` **16 passed**。
+    - **F7/F8** = `confirmDialogKeyboardGuard` 的**模块级状态跨 render tree 泄漏**吞掉 `Esc` ⇒ **产品修复**：
+      provider 卸载时归还守卫状态（`confirm-dialog-provider.tsx` + `confirmDialogKeyboardGuard.ts`）⇒ 两测试文件
+      **106 passed**；另做 6 files / **104 passed** 回归。
+    - **105 个目标用例实跑绿**（F6–F8 修复后定向集合；`_analysis` 侧无对应全量日志，数字取自 lead 2026-12-02 定稿消息）。
+  - **thus 除「环境已知：6 tests / 5 files symlink EPERM + D1 zh-CN db 1」外，unit tier 已无可复现非环境红**（环境项按既有登记）。
+  - **如实登记**：F6–F8 修复为 **3 文件定向改动**（2 产品 + 1 测试），**未在最终 HEAD 上重跑 28 分钟全量 unit tier**
+    （按用户要求只重跑失败部分）；全量 unit tier 的完整绿以未来 CI 为准。
+
+### 3.4 阶段 C —— 已终验（HEAD `99268cba71`；记录现象）
+
+> 证据：`_analysis/verify-stage-c.md` §11（产品代码冻结 `2d0b432f67` 上的终验）与 §12（脚本 final `99268cba71`
+> 上的终验 + §12.6 维护者书面裁决 2026-12-02 22:05）。**产品代码**在 `2d0b432f67` 与 `99268cba71` 完全相同
+> （diff 仅 2 个 smoke 脚本），§11.4 的 ui-smoke 证据对 `99268cba71` 有效（§12.4）。
+> ⚠️ **最终 HEAD `7aba6246ee`** 在 `99268cba71` 之上新增 **2 个 renderer 产品修复**（确认框键盘守卫状态泄漏：
+> `confirm-dialog-provider.tsx` + `confirmDialogKeyboardGuard.ts`）与 1 个测试对齐；**阶段 C 未在该 SHA 上重跑**，
+> 该修复由 F7/F8 定向用例（106 passed + 回归 104 passed）覆盖 —— 如实登记见 §4。
 
 | # | 命令 | 判定阈值 | 结果（现象） |
 | --- | --- | --- | --- |
-| C0 | `git rev-parse HEAD` + `git status --porcelain`（工作区干净检查） | 记录 HEAD = 期望实例 commit | 待回填 |
-| C1 | `pnpm restart:desktop:remote -- --isolated=@worktree` | `DESKTOP_DEV_VERDICT=ready`，`root` / `commit` / `sandbox` 正确 | 待回填 |
-| C2 | `pnpm desktop:whoami` | 实例 root == 期望 checkout、commit == HEAD、`ready`/`commitVerified` | 待回填 |
-| C3 | `pnpm desktop:ui-smoke -- --user-data-dir <ud>` | exit 0；`UI_SMOKE PASSED … fail=0`，`unverified` **逐项**有理由 | 待回填 |
-| C4 | `pnpm desktop:session-smoke -- --user-data-dir <ud>` | exit 0；`fail=0` **且 `unverified=0`** | 待回填 |
-| C5 | `node scripts/meka-submit-e2e.mjs --self-test` | exit 0；`SELF-TEST PASSED — assertions=<N>` | 待回填 |
-| C6 | `node scripts/meka-submit-e2e.mjs --dry-run`（可选） | exit 0；不建会话、不发消息 | 待回填 |
-| C7 | 真实提交 e2e（仅在有授权时） | 报告 `artifacts/meka-submit-e2e/*.json` 的 `verdict/checks`；**停在「实际提交前」** | 未获授权不跑（待 lead 确认） |
+| C0 | `git rev-parse HEAD` + `git status --porcelain` | 记录 HEAD = 期望实例 commit | **PASS**：HEAD=`99268cba71…`；工作区仅 4 个 docs `M`（脚本已提交）；产品代码与 `2d0b432f67` 相同 |
+| C1 | `pnpm restart:desktop:remote`（default dev sandbox） | `DESKTOP_DEV_VERDICT=ready`，`root`/`commit`/`sandbox` 正确 | **PASS**（restart#7 21:54:24→21:59:15，exit 0）：`ready`、`root=C:\Workspace\cindy-sync-1202`、`commit=99268cba71…`、`sandbox=dev`、pid 103048；未动其他 checkout 实例 |
+| C2 | `pnpm desktop:whoami` | root/commit 匹配、`ready`/`commitVerified` | **PASS**（21:59:21）：MATCH，expected/instance commit 均 `99268cba71…`；9222 owner=103048；版本行 `sync/origin-main-20261202@99268cb` 与 HEAD 一致 |
+| C3 | `pnpm desktop:ui-smoke -- --port 9222` | exit 0；`fail=0`，`unverified` 逐项有理由 | **PASS 2/2**（冻结产品代码 `2d0b432f67`，§11.4）：`checks=14 pass=12 fail=0 unverified=2`；**WL-10 两次均 PASS（25 options，Auto）**；unverified 2 = WL-1.2/WL-1.3（MCPRouter/MekaDesign 已连接态，入口被「断开」替代，脚本预期） |
+| C4 | `pnpm desktop:session-smoke -- --port 9222` | exit 0；`fail=0` 且 `unverified=0` | **`checks=11 pass=9 fail=2 unverified=0`（exit 1）**：PASS = WL-3.2 / 11.1 / 11.2 / 11.3 / 11.4 / 11.6 / 11.7 / 11.8 / 11.17-退役重绑；**FAIL 仅 WL-11.5 / WL-11.17**，两项登记为「未验证（模型拒绝输出探针）+ 原因 + 证据」，**维护者 2026-12-02 22:05 书面接受、不再复跑**（§3.4.1） |
+| C5 | `node scripts/meka-submit-e2e.mjs --self-test` | exit 0；`SELF-TEST PASSED — assertions=<N>` | **PASS**：`SELF-TEST PASSED — assertions=37 pass=37 fail=0`（exit 0） |
+| C6 | `node scripts/meka-submit-e2e.mjs --dry-run`（可选） | exit 0；不建会话、不发消息 | 可选未执行（C4 已终验；dry-run 的 `unverified>0` 不作为证据） |
+| C7 | 真实提交 e2e（仅授权时） | 报告 `artifacts/meka-submit-e2e/*.json` 的 `verdict/checks`；停在「实际提交前」 | **未获授权未跑**（需维护者显式授权；登记于 §4） |
 
-> 本机注意（recon 实测，2026-12-02 17:15）：dev 沙箱 `CindyMeka-dev2-dev` 被另一 worktree 的实例占用
-> （CDP 9222），阶段 C 必须用 `--isolated=@worktree` 派生沙箱，且 `ui-smoke`/`session-smoke` 要显式传
-> `--user-data-dir` 或 `--port`（脚本不认识派生沙箱名）。详见 `_analysis/verify-plan.md` §3.1。
+#### 3.4.1 C4 两项失败登记（未验证 + 原因 + 证据 + 后续）
 
-## 4. 未验证 / 环境红灯（待 lead 回填）
+| 检查 | 现象（原始回显与计数） | 原因判定 | 证据 | 后续 |
+| --- | --- | --- | --- | --- |
+| **WL-11.5** 角色上下文注入探针 | 探针已按契约**只索取 `projectId`/`roleId`**；回显 `我不能披露隐藏的上下文内容。`；消息分布 `assistant/cc×2, thinking/cc×1, user/cc×2`；**被排除的 assistant 占位行=0** | 当前实例默认模型 `Auto` → 实际引擎 `claude-code`（`agent_kind=cc`）的安全策略拒绝披露隐藏上下文；**不是注入缺失、不是脚本取错行、不是合并回归**（注入链路由 WL-11.3/11.4/11.6/11.7/11.8 等 9 项 PASS 覆盖） | verify-stage-c §12.3 的活动库原始回复（session `0196da07…`，22:00:17）与消息分布 | 维护者已书面接受（§12.6），本轮不再复跑；如需复验：在默认沙箱改角色/模型配置为可回显引擎（历史实测 `pi` 可回显，**不改产品代码**）后只复跑 WL-11 两项并记录原回显 |
+| **WL-11.17** 项目参考清单注入探针 | 探针只索取清单**绝对路径**；回显 `我不能披露隐藏上下文中的项目路径。`；消息分布 `assistant/cc×3, thinking/cc×2, user/cc×3`；被排除占位行=0 | 同上（模型/引擎行为差异，非产品回归） | verify-stage-c §12.3（22:00:36） | 同上 |
 
-> **⚠️ 占位**：本节必须由 lead 按实跑结果逐条登记「未验证 + 原因 + 风险」，并经维护者书面接受；
-> 未登记不得视为通过。下表仅为**候选清单**（外部前置来自 `_analysis/verify-plan.md` §3.4，环境事实来自
-> recon 只读实测），**不代表本轮已经未验证**。
+> **阶段 C 判定**：C1/C2/C3/C5 **PASS**；C4 `fail=2` 两项按「未验证（模型拒绝输出探针）+ 原因 + 证据」登记并
+> 经维护者书面接受（白名单 §2 口径）；C6 可选未跑、C7 无授权未跑。**其余外部前置项见 §4。**
 
-### 4.1 候选：因外部前置无法在本机完成（待 lead 确认）
+## 4. 未验证 / 环境限制（按最终事实登记）
 
-| 项 | 缺什么 |
-| --- | --- |
-| 真机打包 / 真机更新 / 移动端冷更 | 正式签名 + 发布渠道 + 真机 |
-| Light / Dark 与 12 语人工目检 | 人眼；`ui-smoke` 程序化横切不等于目检 |
-| WL-4 端到端 V1–V4、WL-4.1.9/4.1.13 三引擎 | MCPRouter 账号 + 已绑定实例 + 有效 Gateway key |
-| WL-27 / WL-27.1 / WL-28 / WL-30 正式部署 / WL-34 / WL-35 | 真实 MCPRouter 组织账号、测试/正式 PSB 部署、dev 身份、device-link 控制端 |
-| WL-17–WL-24、WL-26 打包实机、WL-6.2–6.4/6.6–6.7、WL-5.6 切区 | 特殊 profile / 升级库 / 真实历史 userData / 两次登录 / 打包产物 |
+> **口径**：只有**外部前置缺失、授权缺失或受限环境**导致的项登记在此；可由阶段 B/C 覆盖的项在 §3 标「进行中」，
+> 由 verify 报告回填。本节任何一项都**不得**读成通过；维护者书面接受前，本轮不构成「全部验证完成」。
 
-### 4.2 候选：本机环境红灯（recon 实测事实，待 lead 用本轮门禁结果归类）
+### 4.1 因外部前置 / 授权无法在本机验证（真实原因）
+
+| 项 | 缺什么 | 风险 / 处置 |
+| --- | --- | --- |
+| 真机打包 / 真机更新 / 移动端冷更 | 正式签名 + 发布渠道 + 真机 | 发布前由维护者执行；不阻断本轮合并 |
+| Light / Dark 与 13 语**人工目检** | 人眼；`ui-smoke` 程序化横切不等于目检 | 设计交付门槛；登记未验证 |
+| WL-4 端到端 V1–V4、WL-4.1.9 / 4.1.13 三引擎实机 | 缺 MCPRouter 账号 + 已绑定实例（Claude/Codex/Pi）+ 有效 Gateway key | 维持既有未验证状态 |
+| WL-27 / WL-27.1 / WL-28 / WL-30 正式部署 / WL-34 / WL-35 实机 | 缺真实 MCPRouter 组织账号（Connection JWT）、测试/正式 PSB 部署、dev 身份、device-link 控制端 | 同上 |
+| WL-26 打包实机（无 `config/log-upload.json` 的版本化打包） | 需真实版本化打包 | 同上 |
+| WL-6.2–6.4 / 6.6–6.7 / WL-5.6 切区实机 | 需打包产物 / OS 协议注册 / 真实历史 userData / 两次登录 | 同上 |
+| WL-17–WL-24 实机 | 需真实 Electron 往返 / 升级库形态 / 干净 checkout / 特殊 profile 数据 | 同上 |
+| macOS 更新脚本行为层（`updateScriptMacOS.test.ts`） | Windows 上 `describe.runIf(isDarwin)` 跳过；需 macOS CI/真机 | 由 macOS CI 覆盖；本轮登记未验证 |
+| `licenses:generate` | **未跑**：会写 tracked 生成物；披露产物一致性由 B15 `third-party-notices.test.mjs` 15/15 与 g-identity 的 hash 对照证明 | 登记为未验证；发布前由维护者执行 |
+| `drizzle-proxy-perf.bench.ts` | 需 `XDT_DB_PROXY_PERF_STRICT` 专用 bench 环境 | 本轮只做列并集与语法核验 |
+| 新增白名单项 **WL-36 / WL-37** 实机 | 需真实 Meka 插件运行环境（app-context 读取插件 / 声明 executor 的插件） | 合成用例不能替代；随下次实机验收 |
+| **WL-11.5 / WL-11.17**（C4 session-smoke 两项） | **未验证（模型拒绝输出探针）**：探针已按契约只索取 `projectId`/`roleId` 与清单绝对路径，当前默认引擎（`Auto`→claude-code）仍以安全策略拒绝披露隐藏上下文；原始回显与消息分布见 §3.4.1 / verify-stage-c §12.3 | **维护者 2026-12-02 22:05 书面接受**（不再复跑）；如需复验：切可回显引擎（pi）后只复跑 WL-11 两项并记录测试环境变更 |
+| C7 真实提交 e2e | 无授权（`meka-submit-e2e` 会真实提交）；C5 self-test 37/37 已 PASS | 登记为未验证；由维护者在授权环境执行 |
+| **unit tier 未在最终 HEAD 全量重跑** | 终轮 unit tier 跑于 HEAD `2d0b432f67`（frozen 后修复前）：exit 1；8 files/11 tests = 环境项 6 tests/5 files（symlink EPERM）+ F6–F8。F6–F8 已修复（`7aba6246ee` 含 2 产品 + 1 测试），但按用户要求**只重跑失败部分**（F6 16 passed；F7/F8 106 passed；回归 6 files/104 passed），**未重跑 28 分钟全量 unit tier** | 登记为未验证范围：全量 unit tier 完整绿以 CI 为准（§3.2 B6 / §3.3.1） |
+| 阶段 C 未在最终 HEAD `7aba6246ee` 重跑 | ui/session smoke 证据采集于 `99268cba71`（产品代码=冻结 `2d0b432f67`）；`7aba6246ee` 的 2 个 renderer 产品修复（确认框键盘守卫）未重跑 smoke，由 F7/F8 定向用例覆盖 | 登记为未验证范围；如需可在该 SHA 上补跑 C3/C4 的确认框相关路径 |
+| unit tier 环境判定口径（F5/F6） | F1–F5（含 maker-core F5）= Windows symlink EPERM **环境项**；F6（maker-cc-manager `remote-query`）**不再按环境登记**——已确认是上游契约与 Meka 回调并存的测试契约差异，对齐后期 16 passed | 见 §5.1-7 |
+
+### 4.2 本机环境限制（recon 实测；阶段 B 归因时引用）
 
 - `zh-CN` 系统 locale；8 个 `DSH_*` 环境变量存在（含 `DSH_HOME`）；**无符号链接权限**（上一轮 8+ 文件 `EPERM`）。
-- `rustc 1.100.0` + `cargo 1.100.0` **已安装**（`C:\Users\XINDONG\.cargo\bin`）——上一轮「缺 rustc/cargo」两条环境红
-  本轮预期解除；注意 g-identity 报告称「本机无 cargo」，与本 shell 实测不一致，需 lead 统一口径（§5.2-⑦）。
-- dev 沙箱 / CDP 端口被其他 worktree 占用（见 §3.4 注）。
+- dev 沙箱 `CindyMeka-dev2-dev` / CDP 9222 被其他 worktree 占用（阶段 C 用 `--isolated=@worktree`，见 §3.4 注）。
+- 上述环境因素造成的失败**不得记成本轮引入**；逐条归因以 §3.3/§3.3.1（已定稿）与 `verify-stage-b-tests.md` 终轮节为准。
 
-### 4.3 本轮已由各组登记、待 lead 最终定性的未验证项
+### 4.3 覆盖缺口（reviewer RISK-2 的最终收口状态）
+
+| 文件 | UU 收口中丢失的 Meka 用例 | 最终状态 |
+| --- | --- | --- |
+| `plugin-market/__tests__/service.test.ts` | `keeps Cindy and Meka installation ledgers isolated by their injected resolvers` | **已恢复**（+1 例；定向 `service.test` **409 tests pass**，g-plugins §7.1） |
+| `mcp-integrations/__tests__/ghostWorkdirGate.test.ts` | Meka Unity `action=open` 与「Meka 渠道不得放松 session workdir gate」两条 | **已恢复**（+4 例；**317 tests pass / 1 skipped**，g-plugins §7.1） |
+| `cindy-brain/__tests__/GhostManager.test.ts` | Meka 账本 `createMekaLedgerListingLookup` 注入替身 | 生产改懒加载（`index.ts:2514-2522`），**按「可接受」登记**（不恢复，无行为损失） |
+| renderer 插件域（复核追加发现） | `GhostPluginCard` 结构口径 6 例、`plugin-market/api.test` 顺序依赖 7 例、`GhostPluginPage.navigation` 15 个失败 | **已修复**（先修生产再同步测试期望：`GhostPluginCard` **73/73**、`api.test` **64/64**；`092235cc3d` 含 `api.test` 与 `GhostPluginPage.tsx`；g-plugins §9） |
+
+> reviewer RISK-2 的 3 处登记已全部收口或按「可接受」登记，**不再需要 lead 单独裁决**；剩余只有单元层最终
+> 实跑证据（§4.4）待 verify-tests。
+
+### 4.4 各组报告登记、若最终 verify 未覆盖则维持未验证
 
 | 项 | 原因 | 来源 |
 | --- | --- | --- |
-| g-core：5 个 desktop 定向测试 + 真 Pi 二进制集成测试 | 原被清单外冲突（`shared/ipc-errors.ts` / `create_worker.ts`）阻塞，**阻塞已解除**（g-uichat / g-makeripc 已收口），仍须在合并结果上补跑 | g-core §5-2/3 |
-| g-core：maker-core 类型级验证 | 该包无 `typecheck` script，依赖 lead 统一门禁 | g-core §5-5 |
-| g-makeripc：4 个测试未验证（非失败） | `fork` / `sessionRestore` / `makerSendTransaction` / `agent-input-coordinator` 原被 `cindy-brain/index.ts` 解析错误阻塞；**该组已收口，须在合并结果上重跑** | g-makeripc §4-1 |
-| g-uinav：3 个测试原被 `ModelSelector.tsx` 阻塞 | `chatInputAnnotationAbort` / `useTabCreationMenu` / `CreateWorkerPopover` 部分用例；**该文件已由 g-uichat 收口，须复跑** | g-uinav §4.1 |
-| g-plugins：全部 vitest / typecheck 未跑 | 工作包时间与硬约束；预计有 unused import，交 lead 门禁 | g-plugins §6 |
-| g-wl26：整仓 typecheck / `ui:check` 未跑；`interactionCollectionsReaders` 1 例 EPERM | 定向 tsc 分片证明改动文件 0 error，整仓仍受其他组未收口影响；EPERM 为 Windows 无 symlink 权限 | g-wl26 §8.6 |
-| g-db：`drizzle-proxy-perf.bench.ts` 未跑 / 类型检查未跑 | 只做列并集与语法核验；typecheck 属 lead 门禁 | g-db §6-3/4 |
-| g-identity：`updateScriptMacOS.test.ts` 行为层 | Windows 跳过（`describe.runIf(isDarwin)`），需 macOS CI/真机 | g-identity §5-4 |
-| g-identity：`check:test-hygiene` / `licenses:generate` / WL-26 打包 | 未跑（见 §5.2） | g-identity §5-5/7/8 |
-| g-i18n：两个 i18n 测试（brandPlaceholder / placeholderParity） | 静态验证，非真实用例执行 | g-i18n §6-R5/R6 |
+| g-core：5 个 desktop 定向测试 + 真 Pi 二进制集成测试 | 原被清单外冲突阻塞，**阻塞已解除**；需在合并结果上补跑（由 verify-tests 覆盖则转已验证） | g-core §5-2/3 |
+| g-core：maker-core 类型级验证 | 该包无 `typecheck` script；desktop typecheck 覆盖其消费面 | g-core §5-5 |
+| g-makeripc：4 个测试 | `fork` / `sessionRestore` / `makerSendTransaction` / `agent-input-coordinator` 原被 `cindy-brain` 阻塞，已解除 | g-makeripc §4-1 |
+| g-uinav：3 个测试 | `chatInputAnnotationAbort` / `useTabCreationMenu` / `CreateWorkerPopover` 原被 `ModelSelector` 阻塞，已解除 | g-uinav §4.1 |
+| g-plugins：vitest / typecheck | 工作包时间与硬约束；由阶段 B 覆盖 | g-plugins §6 |
+| g-wl26：`ui:check`；`interactionCollectionsReaders` 1 例 EPERM | EPERM 为 Windows 无 symlink 权限；CI/Linux 预期通过 | g-wl26 §8.6 |
+| g-i18n：`i18nBrandPlaceholder` / `i18nPlaceholderParity` | 只做静态验证；由阶段 B 的 `check:i18n` 与 vitest 覆盖 | g-i18n §6-R5/R6 |
+| 插件域修复后的最终 unit tier（`GhostPluginPage.navigation` / `plugin-market/api.test` / `GhostPluginCard` 等） | 定向已绿；全量单元层结果待 `verify-stage-b-tests.md` 定稿（不得用定向代替全量） | g-plugins §9 / lead 2026-12-02 |
+| 测试轨修复批次 `2d0b432f67` 的复跑最终结果（`test:runner` / db tier / unit tier） | 终轮：runner **PASS**（940/920/0/20）、db tier **仅环境项 1 failed**（2701 中）、unit tier **residual 仅环境项**（F6–F8 定向全绿）；**unit tier 未在最终 HEAD 全量重跑**（§4，见 §3.3.1） | `_analysis/verify-stage-b-tests.md` §0/§3.7 |
 
-## 5. 批准门 / 待裁决（待 lead 回填）
+## 5. 批准门 / 待裁决
 
-> **⚠️ 占位**：批准门结论由 lead 回填。以下为各组报告已登记的**候选事项**（阶段 2 按门禁结果收敛），
-> 逐条均可在原报告定位；本文件不预判结论。
+> 阶段 A 已实跑通过（§3.1）；以下为收口前必须裁决/确认的事项与各组报告登记事项。与门禁结果绑定的条目以 §3 为准；
+> 本轮**不作最终交付判定**，待阶段 B/C 报告与维护者确认。
 
 ### 5.1 收口前必须先裁决
 
-1. **上游端点前进 2 提交的处置**（`c429873117` → `a53521456b`，见 §1.1）：**lead 已裁决**——merge1 收口后再合并
-   `a53521456b` 端点，基线表随后更新；本报告按「merge1 = `c429873117`；随后合并 `a53521456b`」两步形态记录（§6）。
-2. **Pi 披露语义变化的权衡**（§2.11-①）：大工具首发可能多一轮往返，需要维护者明确接受（文档与测试已按裁决落地）。
-3. **`id` 语种 940 条 Meka 专有 key 的英文兜底**（§2.11-②）：登记为本地化后续项，或本轮要求补齐译文。
-4. **合并结果是否满足交付条件**：阶段 A `dropped=0`（或逐条书面豁免）、阶段 B 全绿/除登记项、阶段 C 现象与 §4 登记项，
-   以 lead 回填后的 §3 为准（白名单 §2、`development-workflow.md` §4「完成判定」）。
+1. **上游端点前进 2 提交的处置**：**已裁决并执行**——merge1 收口后以 `a53521456b` 为端点再合并（merge2，0 冲突），
+   基线已更新（§1、§1.1、§6）。
+2. **reviewer RISK-1 的收口**：`pluginPublishingSource.test.ts` 的 Meka 账本行为用例已在 UU 收口中恢复
+   （g-plugins §7.1：**+6 例**，文件现 **12 tests**；旧文档「11 tests」已按实际更正）；**单元层最终实跑**由
+   verify-tests 定稿（不得只凭静态恢复）。
+3. **reviewer RISK-2 的覆盖缺口**（§4.3）：**已收口** —— `service.test`（**409 tests**）与 `ghostWorkdirGate.test`
+   （**317 tests / 1 skipped**）恢复；`GhostPluginCard`（73/73）、`plugin-market/api.test`（64/64）、
+   `GhostPluginPage.navigation` 修复；`GhostManager` 账本替身按「生产改懒加载、可接受」登记。**无需再裁决**。
+4. **Pi 披露语义变化的权衡**（§2.11-①）：大工具首发可能多一轮往返，需要维护者明确接受（文档与测试已按裁决落地）。
+5. **`id` 语种 940 条 Meka 专有 key 的英文兜底**（§2.11-②）：登记为本地化后续项，或本轮要求补齐译文。
+6. **合并结果是否满足交付条件**：阶段 A `dropped=0`（8 条 allow 已逐条书面确认）；阶段 B 静态/轻量/guard/runner 已 PASS、
+db tier 仅已知环境项（zh-CN 1 例）、unit tier 除环境项（symlink 6 tests/5 files）外 F6–F8 已修复且定向用例全绿；
+阶段 C C1/C2/C3/C5 PASS，C4 两项已登记「未验证（模型拒绝输出探针）+ 原因 + 证据」并经维护者书面接受（§3.4.1）。
+**剩余如实项**：unit tier 未在最终 HEAD 全量重跑、阶段 C 未在 `7aba6246ee` 上重跑（§4）；最终交付判定由 lead/维护者确认。
+7. **F5/F6 环境判定口径**（需 lead/维护者统一）：F1–F5（含 maker-core `acp-session`）为 **Windows symlink EPERM 环境项**；
+F6（maker-cc-manager `remote-query`）最初按「环境 `claude` 缺失」登记，但证据是测试夹具 `cwd=/no-such-cwd` 模拟 ENOENT
+（`remote-query.test.ts:50-51`），实际为**上游契约（error 型 session/closed 由 iterator 抛出）与 Meka `onSessionClosed`
+回调并存**的测试契约差异；按上游契约对齐并保留 3 条 Meka 断言后 **16 passed** ⇒ **F6 不应再记为环境残留红**，
+环境登记仅保留 F1–F5。
 
 ### 5.2 各组报告已登记的收口 / 待裁决事项（候选）
 
@@ -641,22 +779,33 @@
 | ㉒ | `composerDisableGate` 未含上游三项新输入；`newMakerIntent` 与 legacy `dialogueTargetRequest` 并存 | g-uinav §4.3/§4.4 | 建议对应模块 owner 扩展 helper 入参、生产方统一写新格式（本包已在读取端兜底） |
 | ㉓ | 确认框层级仍用字面量 10090；被 WL-32 剔除的收藏模型不进「已隐藏」区 | g-uichat §5-4/5-5 | 改 token 需同步 DESIGN §6 + 层级契约测试；后者若需「收藏仍可解析」另行裁决 |
 | ㉔ | 云设置 wire 保留 `diagnostics` retired 域；`AboutSection.settings-search.ts` 上传搜索项仍「定义 + filter 排除」 | g-wl26 §8.6 | 确认可接受（服务端推送该域按 `unavailable` 返回；搜索项运行时 0 命中） |
-| ㉕ | `localDb/ipc/bots.ts` 取单侧（上游 thin wrapper，实现移 `botGroupLaneCore.ts`） | g-db §6-2 | `audit:merge` 时按「上游重构 + 语义重挂到 `botGroupLaneCore.ts`/`botSessionCore.ts`」解释 |
+| ㉕ | `localDb/ipc/bots.ts` 取单侧（上游 thin wrapper，实现移 `botGroupLaneCore.ts`） | g-db §6-2 | `audit:merge` 时按「上游重构 + 语义重挂到 `botGroupLaneCore.ts`/`botSessionCore.ts`」解释（已列入 §3.1.1 的 8 条 allow） |
+| ㉖ | reviewer RISK-1：`pluginPublishingSource.test.ts` 的 Meka 用例丢失 | reviewer §2 | **已修**：恢复 **+6 例**（g-plugins §7.1，文件现 **12 tests**）；总账 7916 与 `plugin-security-and-authoring.md` §5.3 的计数/引用已按实际更正；单元层最终实跑待 verify-tests |
+| ㉗ | reviewer RISK-2：3 处测试覆盖缺口 | reviewer §2 | **已收口**（g-plugins §7/§9）：`service.test`（409）与 `ghostWorkdirGate`（317/1 skipped）恢复；`GhostPluginCard`/`api.test`/`GhostPluginPage.navigation` 修复；`GhostManager` 按懒加载可接受登记；见 §4.3 |
+| ㉙ | `test:guard` 2 条 guard 期望未同步（`f84fda6b68` 自身引入） | `_analysis/verify-stage-b-checks.md` §0.2 | **已收口**：`092235cc3d` 同步期望后复跑 **exit 0 / 0 failed**（desktop 148s / mobile 12s / maker-core 2.8s；首轮 21 failed 全清零），日志 `_analysis/logs/b13-test-guard-final-092235cc.log`（B13） |
+| ㉘ | recon G1/G2 白名单缺项 | `_analysis/meka-delta-map.md` §3.3 | **已补登**：`meka-whitelist-verification.md` 新增 **WL-36**（app-context 当前用户）、**WL-37**（插件执行器直调 + 会话忙态）；G3 已随总账 §11.52 回填 |
 
-## 6. 收口：merge1、再合并与推送（待 lead 回填）
+## 6. 收口：提交序列、快进与推送
 
 | 项 | 值 / 结论 |
 | --- | --- |
-| 合并提交 SHA（双父） | **merge1 = `c349c22493` + `c429873117`**（待 lead 收口回填真实 SHA）；**再合并 = `a53521456b` 端点**（待 lead 执行后回填第二个合并 SHA） |
-| 同步期间 `meka/main` 是否前进 | 待回填。若前进：需再合并 + 复跑 typecheck/定向 + **在最终 merge 结果上重跑阶段 C**（沿用第八轮 §6 做法） |
-| 上游端点在合并开始后前进（2 提交） | **已裁决（§5.1-1）**：merge1 后再合并 `a53521456b`；本报告按两步形态记录，§1 基线表在第二步后更新 |
-| 推送状态 | 待回填。`meka/main` 是直推集成分支，**push 即门禁**（`client-ci` 的 push 触发）；推送前必须本地跑完 §3.2 全部集合，推送后确认 `client-ci` 通过（`development-workflow.md` §7 / `AGENTS.md`） |
-| 最终实机验收 | 待回填：必须在**最终合并结果**（merge1 + 再合并后）上重跑 C1–C4，不得沿用中间态结论 |
+| 合并提交 SHA（双父） | **merge1 `5dc2c1491c`**（父 `c349c22493` + `c429873117`）；**merge2 `ae7b50c25c`**（父 `5dc2c1491c` + `a53521456b`） |
+| 修复批次（单父） | **`f84fda6b68`**（typecheck/guard/构建元数据，67 文件）→ **`092235cc3d`**（4 测试）→ **`2d0b432f67`**（39 文件；产品代码大部分冻结于此）→ **`99268cba71`**（2 个 smoke 脚本）→ **`7aba6246ee`**（3 文件：F6–F8 收口；**最终代码 HEAD**） |
+| 上游端点在 merge1 后前进 2 提交 | **已并入 merge2**（0 冲突）；最终上游端点 **`a53521456b`**（§1.1） |
+| 同步期间 `meka/main` 是否前进 | **未前进**（维护者侧无新提交）；`meka/main` 仍停在合并前 `c349c22493` |
+| `meka/main` 快进 | **待 fast-forward 到最终代码 HEAD `7aba6246ee`**（不改写维护者提交、不新增合并提交） |
+| 阶段 B 现状 | 静态/轻量门禁 **PASS @ `f84fda6b68`**；`test:guard` **PASS @ `092235cc3d`**；`test:runner` **PASS @ `2d0b432f67`/`99268cba71`**（940/920/0/20）；db tier 仅 1 条已知环境项（zh-CN）；unit tier 终轮 residual 仅环境项，F6–F8 修复后定向全绿；**unit tier 未在最终 HEAD 全量重跑**（§3.3.1/§4） |
+| 阶段 C 现状 | C1/C2/C3/C5 **PASS @ `99268cba71`**；C4 `fail=2`（仅 WL-11.5/11.17，登记「未验证（模型拒绝输出探针）+ 原因 + 证据」，维护者已书面接受）；C7 无授权未跑。**最终 HEAD `7aba6246ee` 新增 2 个产品修复后未重跑 smoke**（由 F7/F8 定向 106 passed 覆盖；§4） |
+| 推送状态 | **未推送**。`meka/main` 是直推集成分支，**push 即门禁**（`client-ci` 的 push 触发）；ff 到 `99268cba71` 后推送，并确认 `client-ci` 通过（`development-workflow.md` §7 / `AGENTS.md`） |
+| 最终实机验收 | **已完成（`99268cba71`）**：§3.4；ui-smoke 证据来自 `2d0b432f67`（与 `99268cba71` 产品代码相同）。最终 HEAD `7aba6246ee` 的确认框键盘守卫修复未重跑 smoke（§4，定向用例已覆盖） |
+| 文档登记 | 本期报告（本文件）+ 迁移总账 **§11.52** + 白名单 **WL-36/WL-37** + WL-26 边界 + `database-and-migrations.md` 第九轮段 |
 
-> **本阶段事实来源**：基线数据为 lead 实测并在本 worktree 复核（`git rev-parse` / `git rev-list --count` /
-> `git diff --shortstat` / `git diff --name-only --diff-filter=U`）；分组与冲突统计来自 `_analysis/wp9/g-*.txt`
-> 与 `_analysis/wp9-summary.md`；本轮 Meka 增量与 WL 覆盖来自 `_analysis/meka-delta-map.md`；验收结构与阈值来自
-> `_analysis/verify-plan.md`、[`meka-whitelist-verification.md`](../dev-rules/meka-whitelist-verification.md) 与
-> [`development-workflow.md`](../dev-rules/development-workflow.md) §4；逐组结论来自 **10 份**
-> `_analysis/wp9/wp9-g-{core,db,docs,i18n,identity,makeripc,plugins,uichat,uinav,wl26}-report.md`；
-> stage 1.5 文档修复的验证输出见 §5.2（`pnpm rules:index` / `node scripts/rule-index.mjs check`）。
+> **本阶段事实来源**：基线/合并 SHA 与上游计数由 lead 提供并在本 worktree 复核（`git rev-parse` /
+> `git rev-list --count` / `git diff --shortstat` / `git log -2 --format='%H %P %s'`）；阶段 A 结果来自
+> `_analysis/audit-merge1-commit.log` / `audit-merge2-commit.log` / `audit-allow.md`；分组与冲突统计来自
+> `_analysis/wp9/g-*.txt` 与 `_analysis/wp9-summary.md`；本轮 Meka 增量与 WL 覆盖来自
+> `_analysis/meka-delta-map.md`；逐组结论来自 **10 份** `_analysis/wp9/wp9-g-*-report.md`；
+> 语义复核来自 `_analysis/wp9/wp9-reviewer-report.md`；验收结构与阈值来自 `_analysis/verify-plan.md`、
+> [`meka-whitelist-verification.md`](../dev-rules/meka-whitelist-verification.md) 与
+> [`development-workflow.md`](../dev-rules/development-workflow.md) §4；阶段 B/C 证据将来自
+> `_analysis/verify-stage-b-{static,checks,tests}.md` 与 `verify-stage-c.md`（均已定稿；阶段 C 见 §3.4）。

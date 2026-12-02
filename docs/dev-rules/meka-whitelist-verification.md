@@ -3205,6 +3205,59 @@ order-65 段的「用途」列进入模型上下文，属于**随包注入内容
 与安装事务。提示不提供「以后不再提示」。已装插件集合变化会让 Renderer 缓存立即作废，避免刚
 更新完又拿旧答案询问。
 
+### WL-36 `app-context` 当前用户（插件可见的提交人显示名，2026-12-02 登记）
+
+**保护的不变量**：插件 app-context 信封的 `context.user` 是**只读**的当前用户身份（显示名 + 邮箱，仅在有名字时
+出现），供插件在自己的界面/工具里展示「当前是谁在操作」。它必须由宿主在注入时统一派生
+（`buildGhostAppContext` 的 `GhostAppContextUser`）：未登录/无用户时**字段不存在**（不是空对象）；显示名做 trim；
+只透出显示名与邮箱，**不含 token / 账号 id**；插件忽略未知/未来字段而不是失败。这是 Meka 在
+`apps/desktop/src/shared/ghost.ts` 上**加字段**的差异（上游没有该字段）：上游同步整份取上游新版会静默丢掉它，
+`audit:merge` 结构审计抓不到，必须按本项语义验收。
+
+**代码锚点**：`apps/desktop/src/shared/ghost.ts:4207`（`GhostAppContextUser` 接口）、`:4218`（`ghostAppContextUser`
+派生/trim）、`:4234`（`buildGhostAppContext` 构造 `user`）、`:8598`（`GhostAppContextResult.context.user` 只读投影）；
+注入点 `apps/desktop/src/main/cindy-brain/index.ts:307`（import）、`:1093`（注释：未登录时省略 user、不含 token/账号 id）、
+`:1100`（app-context 构造调用）。
+
+**自动化门禁**：`pnpm --filter desktop exec vitest run src/shared/__tests__/ghost.test.ts`（含
+`buildGhostAppContext` 断言：登录态 `user` 原样、显示名 trim、登出 `user` 为 `undefined`、未提供时**不含**该属性）。
+
+**实机验证**：**未执行**。在会读 app-context 的插件页（如 `meka-unity`）打开面板，确认能看到当前登录用户的显示名；
+登出后再打开，字段消失且插件不报错。合成用例不能替代该实机步骤。
+
+**与上游的关系**：刻意新增（Meka 私有加字段）。上游同步时不得整份覆盖 `shared/ghost.ts` 丢掉该字段；本项与
+WL-9 的 `channel:'meka'` 同属「在上游高频共享文件里加字段」的形态。
+
+### WL-37 插件执行器直调与会话忙态（2026-12-02 登记）
+
+**保护的不变量**：插件通过 `executor-request` 能力 slot 直调宿主执行器时，宿主必须按 manifest 声明的
+`executor.targets`（最多 **8 组 × 每组 16 个工具**，重复 `ghostId` 自动合并）与当前安装记录/代次核对后才派发；
+权限键固定为 **`executor:<ghostId>:<tool>`**，默认拒绝、可逐条拒绝，不得放宽成按插件整体授权。插件向会话投递的
+「跟进动作」（卡动作/确认后继续）必须让会话进入忙态并持有到有后续结果：`GhostSessionActivityTracker` 的
+TTL `GHOST_SESSION_ACTIVITY_TTL_MS = 180_000`、单动作上限 `GHOST_SESSION_ACTION_MAX_MS = 600_000`、
+「点击后必须有后续」窗口 `GHOST_SESSION_CARD_ACTION_FOLLOW_UP_MS = 120_000` 是产品可见的行为边界；超时/取消要
+释放而不是永久占忙；`executor-request` 返回结构化失败（`ok:false` + `callId`）时插件必须能收口而不是卡在进行中。
+上游同步时不得把执行器 slot、`executor-request` 分支或忙态收口回退成「无校验直调」/「卡动作不占忙」。
+
+**代码锚点**：`apps/desktop/src/shared/ghost.ts:262`（`GhostExecutorNeeds`）、`:1930`（manifest `executor?`）、
+`:2636-2639`（`executor:<ghostId>:<tool>` 权限键派生）、`:5633-5663`（manifest 校验：targets 1–8、tools 1–16）；
+`apps/desktop/src/main/cindy-brain/ghostExecutorSlot.ts:70`（`createGhostExecutorSlot`）与 `:76-96`
+（`executor-request` 载荷校验：ghostId/tool/args 形态、args 可序列化与大小上限）；
+`apps/desktop/src/main/cindy-brain/ghostSessionActivity.ts:62/77/93`（TTL/上限/跟进窗口）与 `:125`
+（`GhostSessionActivityTracker`）。工程契约正本见
+[`plugin-security-and-authoring.md`](plugin-security-and-authoring.md) 的「插件 → 插件代调 / `executor`」段。
+
+**自动化门禁**：`pnpm --filter desktop exec vitest run src/main/cindy-brain/__tests__/ghostExecutorSlot.test.ts src/main/cindy-brain/__tests__/ghostSessionActivity.test.ts`；
+manifest 校验另有 `pnpm --filter desktop exec vitest run src/shared/__tests__/ghost.test.ts`。
+
+**实机验证**：**未执行**。装一个声明 `executor.targets` 的插件并点其执行器入口：宿主按声明目标执行且先弹确认；
+把 manifest 声明改成越界（>8 组 / 每组 >16 工具）时安装/启用被拒；插件卡动作后会话出现忙态，直到后续结果到达或
+跟进窗口超时释放；`executor-request` 失败时插件显示失败而不是卡在「进行中」。合成用例不能替代该实机步骤。
+
+**与上游的关系**：刻意新增（Meka 私有能力 slot + 权限项扩展，2026-11-30 起）。上游同步时按本项验收，不得把
+`executor` 段、`executor-request` 分支、权限键或忙态收口丢掉；它们属插件基座红线，改动需按
+[`plugin-security-and-authoring.md`](plugin-security-and-authoring.md) 的确认门处理。
+
 ## 4. 最小自动化集合
 
 每次同步后的阶段 B 必须全绿。命令与覆盖项：
@@ -3990,6 +4043,17 @@ issue 诊断会连带失效 —— 那是本条的边界。
    本仓的本地性能报告编号仍是**无前缀**的 `generateTraceReportId()`（形状 `XXXX-XXXX`），
    `performance-trace/{index,retention}.ts` 是这条改造的**诱饵入口**，**不要**按
    `isFormattedUploadCode` 把前缀语义接回本地 ID，也不要让 `retention.ts` 去识别前缀目录。
+
+**第九轮（2026-12-02）补全：host-settings 上报域裁剪（frozen v2 wire 叶子保留 `unsupported`）**：
+上游本轮新增 `main/host-settings/**` 设置快照架构，其中 `diagnostics` 域与
+`logUpload.crashAutoUploadEnabled` 叶子直接 import 已按 WL-26 删除的 `log-upload/logUploadSettingsStore`
+（不处理则合并态 typecheck 必红）。处置：**零上报面** —— 删 `logUpload` store/reader 与
+`diagnostics`→upload store 映射、`appSettingsSections` 的 diagnostics 段、云设置 UI/搜索/trial 默认值；
+但 `SETTINGS_SNAPSHOT_V2_FIELD_IDS` 是**与 CIS 冻结的 v2 wire**，`logUpload.crashAutoUploadEnabled`
+字段 id **必须留在 wire，值恒为 `{ status:'unsupported' }`**（删 id 会让 snapshot projection 抛
+`MISSING_SETTINGS_FIELD_READER`；沿用 `visionBridge` / `contacts` / `iosSimulator` 退役先例）；
+`diagnostics` 域同样 retire（恒 `unavailable`、拒写，保留 wire 域表）。上游新增的
+`log-upload/__tests__/manualUploadIpc.test.ts` 随设施删除（`--allow` 已逐条登记）。
 
 **代码锚点**（符号名为准）：
 - 移除面（不得恢复）：`main/log-upload/index.ts` / `uploadRunner.ts` / `logSink.ts` 与

@@ -7913,7 +7913,11 @@ Codex/Claude/Pi 原生读 `AGENTS.md`/`CLAUDE.md`/`SKILL.md`，不看我们的 m
 5. **文档**：`docs/dev-rules/plugin-security-and-authoring.md` §5.3 补充两渠道来源事实合并规则。
 
 **验证**（定向，未跑提交前门禁）：
-`vitest run src/main/cindy-brain/__tests__/pluginPublishingSource.test.ts` → 1 file / 11 tests passed
+`vitest run src/main/cindy-brain/__tests__/pluginPublishingSource.test.ts` → 1 file / **12 tests**
+（计数为第九轮同步收口后按文件实计：10 个 `it` 声明 + 1 个 `it.each` 展开 2 例；2026-11-18 首次记录为
+11 tests。第九轮 UU 收口曾丢失 Meka 账本行为用例，随后按 `HEAD` 恢复 —— 现该 describe 共 5 例，含 reviewer
+点名的 4 个 Meka 用例：账本记录匹配 → 市场安装 / invalid 与读取抛错 fail-closed / 记录不匹配不退回 `local` /
+Cindy 有记录时不读 Meka；另补入上游新增的 display-source 用例）
 （Meka 匹配 → 市场安装；`invalid`／抛错 → `unavailable`；两边无记录 → `local`；记录不匹配不退回
 `local`；Cindy 有记录时不读 Meka；以及两处生产接线的源码级 guard）。
 **未验证**：`pnpm --filter desktop run typecheck`；`GhostPluginPage` / `GhostPluginDetailView` 等 renderer
@@ -9368,3 +9372,70 @@ Meka 模型供应文档。
   （19 例）= **3 文件 / 70 例通过**；主进程 `tsc --noEmit -p tsconfig.main.json` exit 0；
   `pnpm check:dev-docs` 通过。**未验证**：PSB 侧可选参数查询上线后的真实 200、真实 Cindy JWT、
   真实 Electron 会话里模型对这段配置的行为影响、跨电脑（`agentDeviceId`）会话。
+
+### 11.52 2026-12-02 第九轮上游同步（`origin/main` → `meka/main`）
+
+> 本条是**新条目**，不改写任何带日期的历史原句。逐组解决结论、阶段 A/B/C 实跑与「未验证 + 原因」登记写在
+> [`2026-12-02-origin-main-to-meka-main.md`](./2026-12-02-origin-main-to-meka-main.md)。
+
+- **基线**：上游最终端点 `a53521456b`（merge1 目标 `c429873117`；同步期间上游又前进 2 提交
+  `60d94489a0`/`a53521456b`，由 merge2 并入）；`merge-base` = `e8b5e2fd965c70c30959fca3f1b3449b299ae61a`
+  （= **第八轮登记的上游端点**，第三～八轮裁决继续有效）。上游独有 **5576** 提交（merge1；+2 = merge2）/
+  **9849** 文件 / `+1511809 −175906`；本仓合并前 `c349c22493`（Meka-only 共 264 提交，其中**本轮真实增量 51**
+  提交 / 631 文件：A250 M370 D9，覆盖 12 个能力域）。Git 冲突 **238**（**229 `UU` + 4 `AA` + 5 `DU`**），按
+  10 个并行能力组解决（g-core/g-db/g-docs/g-i18n/g-identity/g-makeripc/g-plugins/g-uichat/g-uinav/g-wl26）；
+  合并提交：**merge1 `5dc2c1491c`**（父 `c349c22493` + `c429873117`）、**merge2 `ae7b50c25c`**
+  （父 `5dc2c1491c` + `a53521456b`）；随后修复批次：**集成修复 `f84fda6b68`**（父 `ae7b50c25c`，
+  typecheck / guard / 构建元数据，**67 文件**）；**guard 收口 `092235cc3d`**（父 `f84fda6b68`，4 测试）；
+  **测试轨回归修复 `2d0b432f67`**（父 `092235cc3d`，**39 文件**：4 处生产修复 + 测试/夹具适配 +
+  `scripts/meka-*-smoke.mjs` 与 shared 模块 + mobile `cindy://` 深链；**产品代码冻结**）；
+  **smoke 取证修复 `99268cba71`**（父 `2d0b432f67`，**2 个 smoke 脚本**，产品/测试代码未变）；
+  **收口修复 `7aba6246ee`**（父 `99268cba71`，**3 文件**：确认框键盘守卫状态泄漏**产品修复** 2 文件 +
+  maker-cc-manager `remote-query` 测试契约对齐 1 文件；**最终代码 HEAD**）。
+- **DB 顺移追加**：上游新增 **21 条**（`0150`–`0170`）→ Meka **`0153`–`0173`**（21 SQL + 15 companion +
+  21 snapshot + `_journal.json` 174 条 idx `0..173`；已发布 `0000`–`0152` 零改动）；偏移用 blob 相等 +
+  三重对照证明。**实跑**：`db:validate` **6/6 PASS**（174 sql / seq `0000..0173` / 174 snapshot /
+  68 companion 全 CommonJS / `drizzle-kit check` 无 drift / canonical 冻结 153 SQL + 53 script / `violations=0`）。
+- **跨组裁决（必须知悉）**：① Pi 披露回执改为上游新语义（≤2048 内联 / 大工具定向查阅 `cindy_mcp_list_tools`；
+  披露门判定、记账、指纹与拒绝时机不变；「大工具首发可能多一轮」已登记权衡）；② 收下上游新增第 13 语 `id`
+  （Meka 专有 key 英文兜底 940 条，登记为本地化后续项）；③ `buildTaskDeepLink` 的 Meka interop 修正
+  （带 `deviceId` → 上游 wire `cindy://`，3 个消费点统一 + 2 条断言）；④ `glossary.json` 按 id 重排并回插
+  Meka 独有 `vision-bridge`（246 条升序），`glossary-baseline` 交集为 0 故恢复 0 条；⑤ WL-26 的 host-settings
+  上报域裁剪（frozen v2 wire 叶子 `logUpload.crashAutoUploadEnabled` 保留为 `{status:'unsupported'}`）；
+  ⑥ 结构审计 8 条 `--allow`（5 条 WL-26 有意不接 + `AGENTS.md` 搬迁 + `bots.ts` / `projectManagement.ts`
+  上游重构后语义重挂）。
+- **验证状态**：阶段 A **实跑 PASS**（merge1：`blockers=0` / `dropped=0`（8 条逐条 `--allow`）/ `review=54` /
+  `generated=33`；merge2：`blockers=0` / `dropped=0` / `review=0` / `generated=0`）。阶段 B **静态/轻量门禁已定稿**
+  （终轮 SHA `f84fda6b68`）：desktop typecheck 四片 **exit 0 / 0 error**（首轮 72 错误 → 0）、3 个 package build 3/3、
+  `db:validate` 6/6（174 sql / 174 snapshot / 68 companion / 无 drift）、lockfile frozen PASS、i18n exit 0（20932 key × 13 语）、
+  glossary exit 0、brand/endpoints/design-inventory exit 0（67 surface）、dev-docs 15/15、notices 15/15、
+  restart-remote 105 pass/5 skip、whitelist-contract 5/5、test-hygiene 343 files、built-in-skills version 280；
+  `test:guard` 首轮 21 failed → `092235cc3d` 复跑 **PASS**（exit 0 / 0 failed）。
+  **测试轨终轮（HEAD `2d0b432f67`）**：`test:runner` **PASS**（940 tests / 920 pass / 0 fail / 20 skip；atomic rename PASS）；
+  db tier **仅 1 条已知环境项**（zh-CN `botRemoteEditors`；合计 2701 tests / 1 failed / 2694 passed / 6 skipped，
+  chunk2 单跑 865 passed / 6 skipped / exit 0）；unit tier 终轮（HEAD `2d0b432f67`，1769s）exit 1、**8 files / 11 tests**
+  （环境 symlink EPERM 6 tests/5 files + F7/F8 4 tests + F6 1；mobile 整 workspace PASS）；F6（上游契约与 Meka
+  `onSessionClosed` 回调并存 → 测试对齐后 16 passed）与 F7/F8（`confirmDialogKeyboardGuard` 模块级状态跨 render tree
+  泄漏吞 `Esc` → **产品修复**后 106 passed、回归 6 files/104 passed）已由 `7aba6246ee` 收口 ⇒ **除环境项外 unit tier 已无
+  可复现非环境红**；**如实登记：unit tier 未在最终 HEAD 全量重跑**（只重跑失败部分，全量绿以 CI 为准；报告 §3.3.1/§4）。
+  **阶段 C（HEAD `99268cba71`；产品代码=冻结 `2d0b432f67`）**：C1 restart/verdict **PASS**、C2 whoami **PASS**、
+  C3 ui-smoke **PASS 2/2**（`checks=14 pass=12 fail=0 unverified=2`；WL-10 两次 25 options）、C5 self-test **PASS 37/37**；
+  C4 session-smoke `checks=11 pass=9 fail=2 unverified=0`，fail 仅 **WL-11.5/WL-11.17**，登记为
+  「未验证（模型拒绝输出探针；探针只索取 projectId/roleId 与清单绝对路径，默认 claude-code 引擎拒答）+ 原因 + 证据」，
+  **维护者 2026-12-02 22:05 书面接受**；C7 无授权未跑（本期报告 §3.4/§3.4.1）。
+  **阶段 C/SHA 说明**：smoke 与阶段 C 证据采集于 `99268cba71`（产品代码=冻结 `2d0b432f67`）；最终 HEAD
+  `7aba6246ee` 新增的 2 个 renderer 产品修复未重跑 smoke（由 F7/F8 定向 106 passed 覆盖，登记见报告 §4）。
+  reviewer 独立语义复核 **0 BLOCKER**；RISK-1（`pluginPublishingSource` 的 Meka 用例在 UU 收口被误丢）已恢复
+  （现 **12 tests**，旧文档「11 tests」已更正）；RISK-2 的覆盖缺口已收口 —— `service.test`（409 tests）与
+  `ghostWorkdirGate.test`（317）恢复，`GhostPluginCard`/`api.test`/`GhostPluginPage.navigation` 修复，
+  `GhostManager` 账本替身按「懒加载可接受」登记。
+- **未验证 / 风险（不得读成通过）**：真机打包 / 真机更新 / 移动端冷更**实机**；Light/Dark 与 13 语**人工目检**；
+  WL-4 端到端 V1–V4 与三引擎实机（缺 MCPRouter 账号/实例/Gateway key）；WL-27/27.1/28/30 正式部署与
+  PSB/device-link 实机；macOS 更新脚本行为层（需 macOS CI/真机）；`licenses:generate` **未跑**（会写 tracked
+  生成物，一致性由 notices 15/15 证明）；新增白名单项 WL-36/WL-37 的实机步骤；**WL-11.5 / WL-11.17**
+  （C4 session-smoke 两项：未验证＝模型拒绝输出探针，探针已按契约只索取 `projectId`/`roleId` 与清单绝对路径，
+  维护者 2026-12-02 22:05 书面接受，不再复跑）；**unit tier 未在最终 HEAD 全量重跑**（按用户要求只重跑失败部分；
+  全量绿以 CI 为准）；**阶段 C 未在最终 HEAD `7aba6246ee` 上重跑**（证据采集于 `99268cba71`，最终 HEAD 的确认框
+  键盘守卫产品修复由 F7/F8 定向 106 passed 覆盖）—— 逐项见本期报告 §4。
+- **文档收口**：`database-and-migrations.md` 已补第九轮编号现状；白名单新增 **WL-36**（app-context 当前用户）、
+  **WL-37**（插件执行器直调 + 会话忙态），并补 WL-26 的 host-settings 边界；本条目与当期报告互相链接。

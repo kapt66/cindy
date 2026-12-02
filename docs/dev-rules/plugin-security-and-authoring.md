@@ -2132,7 +2132,10 @@ Host receipt 的 `simulatorPreviousRelId` 只允许这对 ID 和 root 路径，�
   两边都无记录时既有语义不变（`manual` / `agent-forge` 仍为 `local`，`legacy` 仍为 `unavailable`），
   显式 Forge 自测安装与 `namespace:'local'` 的本地开发副本不被 Meka 账本覆盖。实现见
   `cindy-brain/pluginPublishingSource.ts` 与 `index.ts` 的 `sourcesForInstance` /
-  `prepareListingSources`，回归见 `cindy-brain/__tests__/pluginPublishingSource.test.ts`。
+  `prepareListingSources`，回归见 `cindy-brain/__tests__/pluginPublishingSource.test.ts`（Meka 渠道账本判定
+  5 例：账本记录匹配 → `public-market` + `channel:'meka'`、账本 `invalid`／读取抛错 → `unavailable`、
+  记录不匹配不退回 `local`、Cindy 有记录时不读 Meka、两边无记录仍是 `local`；另有
+  `sourcesForInstance` / `prepareListingSources` 两处生产接线的源码级 guard）。
 - `pending-but-not-listed` 是注册表中的旧实例脱离普查清单，不能只记日志后永远跳过。
   修复不得扩大冻结的普查名单，也不能用 receipt 的 namespace 字段直接确认身份。必须核对
   唯一的已安装市场记录、包指纹、namespace 和当前组织；实例已有 pluginId 时，市场记录必须
