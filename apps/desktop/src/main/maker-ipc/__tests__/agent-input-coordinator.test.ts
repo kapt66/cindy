@@ -88,6 +88,13 @@ import {
   TRUSTED_DESKTOP_QUEUE_ORIGIN,
 } from '../makerSendTransaction.js';
 
+// 源码切片契约共用一份文本：test-hygiene 对同一测试文件的源码读取有预算，
+// 新增门禁用例必须复用这份常量而不是再读一次 register.ts。
+const REGISTER_SOURCE_TEXT = readFileSync(
+  new URL('../register.ts', import.meta.url),
+  'utf8',
+).replace(/\r\n/g, '\n');
+
 const mocks = vi.hoisted(() => {
   const logger = {
     debug: vi.fn(),
@@ -7783,7 +7790,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     const beforeMutation = vi.fn(async () => { if (revoked) throw failure; });
     h.setScreenUserMessage(async () => { if (boundary === 'screening') revoked = true; return { action: 'allow' }; });
     h.resolveSessionReferences.mockImplementationOnce(async () => { if (boundary === 'references') revoked = true; return []; });
-    const source = readFileSync(resolve(__dirname, '../register.ts'), 'utf8');
+    const source = REGISTER_SOURCE_TEXT;
     const start = source.indexOf('    steerQueuedMessage: async (sessionId, item, expectedTurn) =>');
     const end = source.indexOf('    getQueueSnapshot:', start);
     expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
@@ -17868,7 +17875,7 @@ describe('provider group computer switch hold', () => {
 
 
 describe('Goal input boundary', () => {
-  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const source = REGISTER_SOURCE_TEXT;
   const boundary = source.slice(source.indexOf('export function isGoalInputBlocked'), source.indexOf('export function isSessionInTurn'));
   const compiled = transpileModule(boundary.replace(/export /g, '') + '\nreturn { isGoalInputBlocked, ensureGoalInputReady };', {
     compilerOptions: { target: ScriptTarget.ES2022 },
@@ -18021,7 +18028,7 @@ describe('PSB Meka owner input guard', () => {
     remoteHostId: 'psb:remote-session-1',
     providerId: MEKA_PROVIDER,
   };
-  const registerSource = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const registerSource = REGISTER_SOURCE_TEXT;
 
   function extract(startMarker: string, endMarker: string): string {
     const start = registerSource.indexOf(startMarker);
