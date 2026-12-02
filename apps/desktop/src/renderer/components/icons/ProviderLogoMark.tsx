@@ -6,6 +6,8 @@
  */
 
 import {
+  hasProviderLogo as hasCatalogProviderLogo,
+  CONNECTION_BRANDS, isConnectionBrand,
   isProviderLogoKind,
   PROVIDER_LOGO_PATHS,
   resolveProviderLogoKind,
@@ -38,7 +40,7 @@ function isMekaProviderLogo(providerId: string, routing?: ProviderLogoRouting): 
 }
 
 export function hasProviderLogo(providerId: string, routing?: ProviderLogoRouting): boolean {
-  return isMekaProviderLogo(providerId, routing) || resolveProviderLogoKind(providerId, routing) !== null;
+  return isMekaProviderLogo(providerId, routing) || hasCatalogProviderLogo(providerId, routing);
 }
 
 interface ProviderLogoMarkProps {
@@ -59,9 +61,10 @@ export function ProviderLogoMark({
   className,
 }: ProviderLogoMarkProps) {
   if (isMekaProviderLogo(providerId, routing)) return <MekaProviderMark size={size} className={className} />;
-  const kind = isProviderLogoKind(logoKind)
+  const selected = isProviderLogoKind(logoKind)
     ? logoKind
     : resolveProviderLogoKind(providerId, routing);
+  const kind = isConnectionBrand(selected) ? CONNECTION_BRANDS[selected] : selected;
   if (!kind) return null;
   if (kind === 'anthropic') return <AnthropicMark size={size} className={className} />;
   if (kind === 'openai-spectrum') return <OpenAISpectrumMark size={size} className={className} />;

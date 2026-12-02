@@ -1,6 +1,10 @@
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, FolderCode, Plus, Sparkles, Store, Upload } from 'lucide-react';
+import { ChevronDown, FolderCode, Github, Plus, Sparkles, Store, Upload } from 'lucide-react';
+import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { Button } from '@/components/ui/button';
+import { Tip } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
+import { useCompactPluginControl } from './lib/useCompactPluginControl';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,8 +21,50 @@ import {
  * 「装入开发目录」一项；两者都缺省关闭，上游面（含远端目录）行为不变。这样 Meka 与上游
  * 共用同一个菜单实现，不再各维护一份。
  */
+export function PluginCatalogPublishButton({
+  onClick,
+  unreadTone,
+  disabled,
+}: {
+  onClick: () => void;
+  unreadTone?: 'error' | 'done';
+  disabled?: boolean;
+}) {
+  const { t } = useTranslation();
+  const label = t('settings.ghosts.contribution.myPlugins');
+  const [trigger, iconOnly] = useCompactPluginControl(420, '.plugin-management-layout-root');
+  return (
+    <Tip
+      ref={trigger}
+      text={label}
+      controlledOpen={iconOnly ? undefined : false}
+      resetHoverOnControlChange
+    >
+      <Button
+        variant="secondary"
+        tone="quiet"
+        size="md"
+        compact
+        disabled={disabled}
+        className={cn('plugin-publish-trigger whitespace-nowrap', iconOnly && 'w-8 px-0')}
+        aria-label={unreadTone ? `${label} · ${t('settings.ghosts.contribution.unreadReview')}` : label}
+        onClick={onClick}
+      >
+        <Upload size={15} strokeWidth={1.75} className="plugin-publish-icon" aria-hidden="true" />
+        {!iconOnly && <span>{label}</span>}
+        {unreadTone ? (
+          <span className="inline-flex" aria-hidden="true">
+            <AttentionDot tone={unreadTone} />
+          </span>
+        ) : null}
+      </Button>
+    </Tip>
+  );
+}
+
 export function GhostPluginActions({
   onInstall,
+  onInstallGithubRelease,
   onCreateWithCindy,
   onAddMarketplace,
   disabled = false,
@@ -27,6 +73,7 @@ export function GhostPluginActions({
   onInstallDevelopment,
 }: {
   onInstall: () => void;
+  onInstallGithubRelease?: () => void;
   onCreateWithCindy?: () => void;
   onAddMarketplace?: () => void;
   disabled?: boolean;
@@ -37,29 +84,41 @@ export function GhostPluginActions({
   onInstallDevelopment?: () => void;
 }) {
   const { t } = useTranslation();
+  const label = t('settings.ghosts.page.addPlugin');
+  const [trigger, iconOnly] = useCompactPluginControl(720, '.plugin-management-layout-root');
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button
-          variant="primary"
-          size="lg"
-          type="button"
-          disabled={disabled}
-          aria-label={t('settings.ghosts.page.addPluginAria')}
-          className="plugin-management-action-trigger group shrink-0 data-[state=open]:[--button-face-bg:var(--surface-chip)]"
+        <Tip
+          ref={trigger}
+          text={label}
+          controlledOpen={iconOnly ? undefined : false}
+          resetHoverOnControlChange
         >
-          <Plus size={14} strokeWidth={1.8} aria-hidden="true" />
-          <span className="plugin-management-action-label">
-            {t('settings.ghosts.page.addPlugin')}
-          </span>
-          <ChevronDown
-            size={13}
-            strokeWidth={1.75}
-            className="plugin-management-action-chevron transition-transform duration-150 group-data-[state=open]:rotate-180 motion-reduce:transition-none"
-            aria-hidden="true"
-          />
-        </Button>
+          <Button
+            variant="primary"
+            size="md"
+            compact
+            type="button"
+            disabled={disabled}
+            aria-label={t('settings.ghosts.page.addPluginAria')}
+            className={cn('group whitespace-nowrap', iconOnly && 'w-8 px-0')}
+          >
+            <Plus size={14} strokeWidth={1.75} aria-hidden="true" />
+            {!iconOnly && (
+              <span className="inline-flex items-center gap-1">
+                {label}
+                <ChevronDown
+                  size={13}
+                  strokeWidth={1.75}
+                  className="shrink-0 text-[var(--text-tertiary)] transition-transform duration-[var(--motion-fast)] group-data-[state=open]:rotate-180 motion-reduce:transition-none"
+                  aria-hidden="true"
+                />
+              </span>
+            )}
+          </Button>
+        </Tip>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
@@ -104,6 +163,12 @@ export function GhostPluginActions({
             {t('settings.ghosts.meka.dev.loadDirectory')}
           </DropdownMenuItem>
         ) : null}
+        {onInstallGithubRelease && (
+          <DropdownMenuItem onSelect={onInstallGithubRelease} className="gap-3 whitespace-nowrap">
+            <Github size={16} strokeWidth={1.7} className="text-[var(--text-secondary)]" aria-hidden="true" />
+            {t('settings.ghosts.page.githubInstall.label')}
+          </DropdownMenuItem>
+        )}
         {onAddMarketplace ? (
           <>
             <DropdownMenuSeparator />

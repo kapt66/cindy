@@ -9,8 +9,10 @@
 import { useState, type ReactNode } from 'react';
 import type { LucideIcon } from 'lucide-react';
 
+import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { MachineSwitcherMenu } from './MachineSwitcherMenu';
-import { SidebarFilterPopover } from './SidebarFilterPopover';
+import { sidebarContentFilterCount } from '../hooks/helpers/sidebarFilterCore';
+import { SidebarFilterPopover, type SidebarPluginHarness } from './SidebarFilterPopover';
 import { HEADER_HOVER_ACTION_CLASS, SidebarFoldAllButton } from './SidebarHeaderActions';
 import type { ProjectNode as ProjectNodeData } from '../lib/projectGrouping';
 import type { UseSidebarFilterReturn } from '../hooks/useSidebarFilter';
@@ -22,12 +24,14 @@ export function MainListScopeHeader({
   filter,
   allKnownProjects,
   dialogueCount = 0,
+  pluginHarnesses,
   hasRemoteDevices,
   fold = null,
 }: {
   filter: UseSidebarFilterReturn;
   allKnownProjects: ProjectNodeData[];
   dialogueCount?: number;
+  pluginHarnesses?: readonly SidebarPluginHarness[];
   hasRemoteDevices: boolean;
   fold?: {
     label: string;
@@ -36,11 +40,14 @@ export function MainListScopeHeader({
     disabled: boolean;
   } | null;
 }): ReactNode {
+  const { mode } = useTaskListMode();
+  // 收件箱里有筛选或隐藏生效时按钮常驻，方便恢复列表；显示设置不再带提醒点。
+  const showReminder = mode === 'inbox' && sidebarContentFilterCount(filter) > 0;
   const [displaySettingsOpen, setDisplaySettingsOpen] = useState(false);
   return (
     <div className="group/sidebar-header flex h-6 items-center justify-between pr-0 pl-6">
       <div className="flex min-w-0 items-center gap-1">
-        <MachineSwitcherMenu onOpenDisplaySettings={() => setDisplaySettingsOpen(true)} />
+        <MachineSwitcherMenu />
       </div>
       <div className="flex items-center gap-0.5 -mt-px">
         <div className="flex items-center gap-0.5 -mt-px">
@@ -57,12 +64,13 @@ export function MainListScopeHeader({
               />
             </div>
           ) : null}
-          {/* 在看已归档任务时设置按钮常驻(带点),否则跟随段头 hover 出现。 */}
-          <div className={filter.status === 'archived' ? undefined : HEADER_HOVER_ACTION_CLASS}>
+          {/* 收件箱有筛选生效时设置按钮常驻，否则跟随段头 hover 出现。 */}
+          <div className={showReminder ? undefined : HEADER_HOVER_ACTION_CLASS}>
             <SidebarFilterPopover
               filter={filter}
               allKnownProjects={allKnownProjects}
               dialogueCount={dialogueCount}
+              pluginHarnesses={pluginHarnesses}
               hasRemoteDevices={hasRemoteDevices}
               open={displaySettingsOpen}
               onOpenChange={setDisplaySettingsOpen}

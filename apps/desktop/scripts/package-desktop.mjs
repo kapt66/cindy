@@ -384,20 +384,16 @@ function cleanOutDir() {
   }
 }
 
-/**
- * macOS Touch ID WebAuthn 的 Apple Team ID(上游语义)：只有最终会做 Developer ID 签名、
- * 且发布机提供了 provisioning profile 的 darwin bundle 才烘焙；ad-hoc / 版本无关 /
- * --no-sign 与其它平台一律空串，禁止继承 shell 里的陈旧值后误启 Touch ID。
- * profile 文件本身的校验与告警在 main() 里(先于本函数执行)。
- */
-function resolveWebAuthnAppleTeamId({ platform, versionless, noSign }) {
-  if (platform !== 'darwin' || versionless || noSign) return '';
-  if (!process.env.APPLE_APP_PASSWORD) return '';
-  if (!process.env.CINDY_MAC_WEBAUTHN_PROVISIONING_PROFILE?.trim()) return '';
-  return resolveAppleIdentity().teamId;
-}
-
-function runForgeMake({ platform, arch, region, version, versionless, noSign }) {
+function runForgeMake({
+  platform,
+  arch,
+  region,
+  version,
+  versionless,
+  noSign,
+  webAuthnAppleTeamId,
+  deferMacSigning,
+}) {
   console.log('==> Building remote bundles...');
   execSync('node scripts/build-remote-bundles.mjs', { cwd: DESKTOP_ROOT, stdio: 'inherit' });
 
@@ -431,9 +427,10 @@ function runForgeMake({ platform, arch, region, version, versionless, noSign }) 
     CINDY_AUTH_REGION: region,
     // forge.config.ts 注入 packagerConfig.appVersion;版本无关时为占位 0.0.0。
     APP_VERSION: version,
-    // 只给最终会做 Developer ID 签名的 macOS bundle 烘焙 Team ID。ad-hoc、dev 与
-    // 其它平台显式置空，避免继承 shell 里的陈旧值后误启 Touch ID。
-    CINDY_WEBAUTHN_APPLE_TEAM_ID: resolveWebAuthnAppleTeamId({ platform, versionless, noSign }),
+    // 只给最终会做 Developer ID 签名的 macOS bundle 烘焙 Team ID。ad-hoc、
+    // dev 与其它平台显式置空，避免继承 shell 里的陈旧值后误启 Touch ID。
+    CINDY_WEBAUTHN_APPLE_TEAM_ID: webAuthnAppleTeamId ?? '',
+    CINDY_FORGE_DEFER_MAC_SIGNING: deferMacSigning ? '1' : '',
   };
   // Git Bash(agent 常用 shell)会导出 NoDefaultCurrentDirectoryInExePath=1,
   // 使 cmd.exe 不再搜索当前目录——node-pty rebuild 时 winpty.gyp 的
@@ -897,7 +894,17 @@ async function main() {
     fs.rmSync(artifactDir, { recursive: true, force: true });
 
     cleanOutDir();
-    runForgeMake({ platform, arch, region, version, versionless, noSign });
+    runForgeMake({
+      platform,
+      arch,
+      region,
+      version,
+      versionless,
+      noSign,
+      webAuthnAppleTeamId: webAuthnProvisioningProfile ? macSigningIdentity?.teamId : undefined,
+      // A pre-signing smoke test still needs a launchable Forge bundle.
+      deferMacSigning: skipSmoke && Boolean(macSigningIdentity),
+    });
 
     verifyPackagedSourceMetadata({
       appName,

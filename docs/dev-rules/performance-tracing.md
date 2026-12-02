@@ -2,6 +2,9 @@
 
 > **读取时机**：新增或修改性能跟踪的录制、报告投影、本地保存、保留期、菜单入口、命令面，
 > 或需要判断「性能报告会不会外发 / 能不能加一个上传入口」时。
+> **适用路径**：`apps/desktop/src/main/performance-trace/**`、
+> `apps/desktop/src/renderer/components/performance-trace/**`、
+> `apps/desktop/src/renderer/lib/performanceTraceProbe.ts`
 
 **结论先行（WL-26）**：Cindy Meka 的性能跟踪是**纯本地能力** —— 录制 → 本地保存 → 打开本地目录 →
 7 天保留期；**没有上传面**（无上传命令、无上传按钮、无上传依赖与 Worker、无还原工具、无上传文案）。

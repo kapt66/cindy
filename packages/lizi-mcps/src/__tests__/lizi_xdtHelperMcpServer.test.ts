@@ -3,9 +3,145 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { createXdtHelperMcpServer } from "../lizi_xdtHelperMcpServer.js";
+import { appProviderChange } from "../xdt-helper/app_models.js";
 import type { LiziMcpSessionContext } from '../types.js';
 
 const TARGET_SESSION_ID = "11111111-1111-4111-8111-111111111111";
+
+// #10568 / unit: ordinary tasks must discover the local migration primitive through
+// the production index; caller identity is host supplied, and SSH/plugin callers
+// cannot redirect a local buddy by supplying it in tool arguments.
+it('discovers local workspace relocation and validates its caller and action arguments', async () => {
+  const run = vi.fn(async () => ({ phase: 'pending', scope: 'local' }));
+  const context: LiziMcpSessionContext = { agentKind: 'codex', workingDir: '/project', sessionId: 'task', sessionInstanceId: 'instance' };
+  const server = createXdtHelperMcpServer({ workspaceMigration: { run }, resolveSurface: async () => 'default' },
+    { agentKind: 'codex', workingDir: '/project', getSessionContext: () => context });
+  const client = new Client({ name: 'workspace-migration', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  try {
+    const discovery = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '工作区迁移' } }));
+    expect(discovery).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ key: 'teammates.management' })]) });
+    expect(parsePayload(await server.hostTools.call('teammate_workspace_migration', { action: 'request', teammate_id: 'buddy', target_directory: '/data/buddy' })))
+      .toMatchObject({ ok: true, phase: 'pending' });
+    expect(run).toHaveBeenLastCalledWith({ action: 'request', teammateId: 'buddy', target: '/data/buddy', callerSessionId: 'task', callerSessionInstanceId: 'instance' }, undefined);
+    expect(parsePayload(await server.hostTools.call('teammate_workspace_migration', { action: 'status', teammate_id: 'buddy', target_directory: '/unexpected' })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    context.remoteHostId = 'ssh';
+    expect(parsePayload(await server.hostTools.call('teammate_workspace_migration', { action: 'status', teammate_id: 'buddy' }))).toMatchObject({ ok: false });
+    expect(run).toHaveBeenCalledOnce();
+  } finally { await client.close(); await server.close(); }
+});
+
+// Unit: native catalog discovery/mutation through the real host-tool registry.
+// Existing runtime controls lack native method argument and stdio boundaries.
+it('exposes native catalogs on demand and rejects process MCP configuration', async () => {
+  const call = vi.fn(async () => ({ ok: true as const, engine: 'pi', result: ['read'] }));
+  const server = createXdtHelperMcpServer({ sessionToolCatalog: { call } }, {
+    agentKind: 'pi', workingDir: '', hostCaller: { kind: 'plugin', pluginId: 'catalog', dataOwnerId: 'owner', ownerGeneration: 1 },
+  });
+  try {
+    expect(call).not.toHaveBeenCalled();
+    expect(server.hostTools.describe('get_session_tool_catalog')).toMatchObject({ category: 'control' });
+    expect(parsePayload(await server.hostTools.call('get_session_tool_catalog', { method: 'getActiveTools' })))
+      .toMatchObject({ ok: false, errorCode: 'NO_SESSION_CONTEXT' });
+    for (const config of [{ url: 'http://localhost/mcp', command: 'node' }, { url: 'file:///fixture/server' }]) {
+      expect(parsePayload(await server.hostTools.call('set_session_tool_catalog', {
+        session_id: 'target', method: 'registerMcpServer', args: ['external', config],
+      }))).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    }
+    expect(call).not.toHaveBeenCalled();
+    expect(parsePayload(await server.hostTools.call('set_session_tool_catalog', {
+      session_id: 'target', method: 'setActiveTools', args: [['read']],
+    }))).toMatchObject({ ok: true, engine: 'pi', result: ['read'] });
+    expect(call).toHaveBeenCalledWith(expect.objectContaining({ hostCaller: expect.objectContaining({ pluginId: 'catalog' }) }),
+      { sessionId: 'target', method: 'setActiveTools', args: [['read']] });
+  } finally { await server.close(); }
+});
+
+// Unit / #10794 permission boundary: the real registry must not expose the raw
+// account view or provider directory to a plugin without a task. The original
+// plugin read case allowed both. Minimal input is subscriptionAccounts/read.
+it('keeps raw account reads and provider management unavailable to plugins without a Session', async () => {
+  const models = vi.fn(async () => ({ providers: [] }));
+  const server = createXdtHelperMcpServer({ modelSettings: { call: models } }, {
+    agentKind: 'codex', workingDir: '', hostCaller: { kind: 'plugin', pluginId: 'dashboard', dataOwnerId: 'owner', ownerGeneration: 1 },
+  });
+  try {
+    expect(parsePayload(await server.hostTools.call('list_model_providers', {})))
+      .toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+    expect(parsePayload(await server.hostTools.call('configure_model_provider', {
+      change: { action: 'subscriptionAccounts', providerId: 'anthropic', command: { action: 'read' } },
+    }))).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+    for (const action of ['login', 'configure', 'remove']) {
+      expect(parsePayload(await server.hostTools.call('configure_model_provider', {
+        change: { action: 'subscriptionAccounts', providerId: 'anthropic', command: { action, accountId: 'a' } },
+      }))).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+    }
+    expect(parsePayload(await server.hostTools.call('configure_model_provider', {
+      change: { action: 'rename', providerId: 'anthropic', name: 'renamed' },
+    }))).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+    expect(models).not.toHaveBeenCalled();
+  } finally { await server.close(); }
+});
+
+// Unit, through the registry Agents and plugins share. 2026-11-28: list_model_providers returned
+// the settings page's whole catalog (320 KB) to an Agent. The Agent now reads a compact catalog
+// by provider and page; plugin code keeps the shape it was installed against (plugin
+// compatibility red line). Gap: no test covered what the tool asks the host for. Minimal input:
+// one filtered read by an Agent and one plain read by a plugin in the same task.
+it('reads the provider catalog compactly for an Agent and unchanged for plugin code', async () => {
+  const models = vi.fn(async (_input: Record<string, unknown>) => ({ scope: 'local', providers: [] }));
+  const task = { agentKind: 'codex' as const, workingDir: '/fixture', sessionId: 'task' };
+  const agent = createXdtHelperMcpServer({ modelSettings: { call: models } }, task);
+  const plugin = createXdtHelperMcpServer({ modelSettings: { call: models } },
+    { ...task, hostCaller: { kind: 'plugin', pluginId: 'dashboard', dataOwnerId: 'owner', ownerGeneration: 1 } });
+  try {
+    await agent.hostTools.call('list_model_providers', { providerId: 'relay', agent: 'pi', query: 'gpt', offset: 60, limit: 20 });
+    expect(models).toHaveBeenLastCalledWith(
+      { operation: 'list', providerId: 'relay', agent: 'pi', query: 'gpt', offset: 60, limit: 20, callerSessionId: 'task' });
+    await plugin.hostTools.call('list_model_providers', { providerId: 'relay' });
+    expect(models).toHaveBeenLastCalledWith({ operation: 'list', providerId: 'relay', callerSessionId: 'task', catalog: 'full' });
+    await plugin.hostTools.call('configure_model_provider', { change: { action: 'rename', providerId: 'relay', name: 'Relay' } });
+    expect(models).toHaveBeenLastCalledWith(expect.objectContaining({ operation: 'provider', catalog: 'full' }));
+    await agent.hostTools.call('configure_model_provider', { change: { action: 'rename', providerId: 'relay', name: 'Relay' } });
+    expect(models.mock.lastCall![0]).not.toHaveProperty('catalog');
+  } finally { await agent.close(); await plugin.close(); }
+});
+
+// Unit / existing provider-group management query: keep original payloads and
+// truncation instead of calculating a plugin-only aggregate. Minimal one-row
+// response exercises new discovery and no-session plugin routing.
+it('exposes original usage history and provider group views through the shared registry', async () => {
+  const history = { providerId: 'anthropic', todayKey: '2026-11-16', coverageStart: '2026-11-15',
+    self: { lastUsedAt: null, days: [] }, relays: [], members: [{ shareId: 's', memberId: 'm', lastUsedAt: 1, days: [
+      { day: '2026-11-16', model: 'model-a', inputTokens: 3, outputTokens: 2, cacheCreateTokens: 4, cacheReadTokens: 5 },
+    ] }] };
+  const group = { providerId: 'anthropic', config: null, members: [] };
+  const call = vi.fn(async (input: { action: string }) => input.action === 'usage-history' ? history : group);
+  const server = createXdtHelperMcpServer({ providerReads: { call } }, {
+    agentKind: 'codex', workingDir: '', hostCaller: { kind: 'plugin', pluginId: 'dashboard', dataOwnerId: 'owner', ownerGeneration: 1 },
+  });
+  const client = new Client({ name: 'provider-read-discovery', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  try {
+    const overview = parsePayload(await client.callTool({ name: 'list_tools', arguments: {} }));
+    expect(overview).toMatchObject({ categories: expect.arrayContaining([
+      expect.objectContaining({ name: 'usage', description: expect.stringContaining('device') }),
+    ]) });
+    const detail = parsePayload(await client.callTool({ name: 'list_tools', arguments: { key: 'models.provider-state' } }));
+    expect(detail).toMatchObject({ control: expect.objectContaining({ summary: expect.stringContaining('device') }) });
+    expect(server.hostTools.describe('get_provider_usage_history')).toMatchObject({ category: 'usage' });
+    expect(parsePayload(await server.hostTools.call('get_provider_usage_history', { providerId: 'anthropic', device: 'computer' })))
+      .toEqual({ ok: true, ...history });
+    expect(call).toHaveBeenLastCalledWith({ action: 'usage-history', providerId: 'anthropic', device: 'computer', callerSessionId: undefined });
+    expect(parsePayload(await server.hostTools.call('get_provider_group', { providerId: 'anthropic' }))).toEqual({ ok: true, ...group });
+    expect(parsePayload(await server.hostTools.call('get_provider_usage_history', { providerId: 'anthropic', groupBy: 'day' })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(call).toHaveBeenCalledTimes(2);
+  } finally { await client.close(); await server.close(); }
+});
 
 // Unit, provider-sharing.md §7 / agent-user-parity.md: the real registry must
 // expose owner management to an installed plugin without borrowing a task.
@@ -112,14 +248,37 @@ it('exposes read-only subscription usage to the common validated tool registry',
     expect(parsePayload(await server.hostTools.call('get_subscription_usage', { providerId: 'anthropic' })))
       .toMatchObject({ ok: true, accounts: [{ accountId: 'second' }] });
     expect(read.mock.calls[0]).toEqual([expect.objectContaining({ hostCaller }), 'anthropic']);
+    expect(parsePayload(await server.hostTools.call('get_subscription_usage', { providerId: 'anthropic', device: 'studio-1' })))
+      .toMatchObject({ ok: true, accounts: [{ accountId: 'second' }] });
+    expect(read.mock.calls[1]).toEqual([expect.objectContaining({ hostCaller }), 'anthropic', 'studio-1']);
     for (const key of ['ownerId', 'accountPath', 'refresh', 'deviceId', 'sessionId']) {
       expect(parsePayload(await server.hostTools.call('get_subscription_usage', { [key]: 'other' }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
     }
-    expect(read).toHaveBeenCalledOnce();
+    expect(parsePayload(await server.hostTools.call('get_subscription_usage', { device: 'bad/device' }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockRejectedValueOnce(new Error('[REMOTE_UNSUPPORTED] old computer'));
+    expect(parsePayload(await server.hostTools.call('get_subscription_usage', { device: 'old-mac' })))
+      .toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
     read.mockRejectedValueOnce(new Error('secret host path'));
     const failed = await server.hostTools.call('get_subscription_usage', {});
     expect(parsePayload(failed)).toMatchObject({ errorCode: 'SUBSCRIPTION_USAGE_UNAVAILABLE' });
     expect(JSON.stringify(failed)).not.toContain('secret host path');
+  } finally { await server.close(); }
+});
+
+// #11274: only the target task ID is accepted and the existing usage group admits the read.
+it('exposes session quota without accepting caller-supplied routing', async () => {
+  const readSession = vi.fn(async () => ({ status: 'unavailable' }));
+  const hostCaller = { kind: 'plugin' as const, pluginId: 'dashboard', dataOwnerId: 'owner', ownerGeneration: 1 };
+  const server = createXdtHelperMcpServer({ subscriptionUsage: { read: vi.fn(), readSession } },
+    { agentKind: 'codex', workingDir: '', hostCaller });
+  try {
+    expect(server.hostTools.describe('get_session_quota')).toMatchObject({ category: 'usage' });
+    expect(parsePayload(await server.hostTools.call('get_session_quota', { sessionId: 'target' })))
+      .toMatchObject({ ok: true, status: 'unavailable' });
+    expect(parsePayload(await server.hostTools.call('get_session_quota', { sessionId: 'target', deviceId: 'other' })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(readSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ hostCaller }), 'target');
   } finally { await server.close(); }
 });
 
@@ -297,6 +456,25 @@ it.each(['fork_session', 'rewind_session'] as const)('routes %s to the existing 
 });
 
 // Unit, real shared handler: ordinary tasks and plugins need the account directory,
+// Fork parity regression: the real tool registry must carry the same request and
+// explicit target to creation/status; missing IDs cannot silently use legacy fork.
+it('carries fork recovery identity and target through the public tool', async () => {
+  const sessionHistory = vi.fn(async () => ({ ok: true as const, sessionId: 'child', forkOutcome: 'history-handoff' as const }));
+  const server = createXdtHelperMcpServer({ sessionHistory }, { agentKind: 'codex', workingDir: '', sessionId: 'caller' });
+  const request = { session_id: 'computer::source', message_client_id: 'anchor', request_id: '1262e2db-f2b9-408d-9523-ee4e4d781409',
+    target: { agentKind: 'pi', model: 'chosen', providerId: 'provider', agentDeviceId: null } };
+  expect(parsePayload(await server.hostTools.call('fork_session', request))).toMatchObject({ ok: true,
+    session_id: 'child', fork_outcome: 'history-handoff', request_id: request.request_id });
+  await server.hostTools.call('fork_session', { ...request, check_result: true });
+  expect(sessionHistory).toHaveBeenLastCalledWith({ kind: 'fork', callerSessionId: 'caller', sessionId: request.session_id,
+    messageClientId: 'anchor', requestId: request.request_id, target: request.target, checkResult: true });
+  expect(parsePayload(await server.hostTools.call('fork_session', { ...request, request_id: undefined })))
+    .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  expect(sessionHistory).toHaveBeenCalledTimes(2);
+  await server.close();
+});
+
+// Unit, real shared handler: ordinary tasks and plugins need the account directory,
 // including paused/hidden companions and stored relationships, without a bot identity.
 it('discovers the complete teammate directory through history for task and plugin callers', async () => {
   const listTeammates = vi.fn(async () => ({ ok: true as const, page: { items: [{ id: 'paused', status: 'paused', hiddenAt: 1 }],
@@ -349,7 +527,7 @@ it('exposes GitHub to all harnesses without implicit association', async () => {
       const overview = parsePayload(await client.callTool({ name: 'list_tools', arguments: {} }));
       expect(overview.categories).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'github' })]));
       const tools = parsePayload(await client.callTool({ name: 'list_tools', arguments: { category: 'github' } }));
-      expect(tools.tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'get_pr_status' }), expect.objectContaining({ name: 'manage_session_prs' })]));
+      expect(tools.tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'get_pr_status' }), expect.objectContaining({ name: 'manage_session_prs' }), expect.objectContaining({ name: 'find_pr_sessions' })]));
       const result = parsePayload(await client.callTool({ name: 'call_tool', arguments: { name: 'get_pr_status', args: { pr: { repo: 'o/r', number: 1 } } } }));
       expect(result).toMatchObject({ ok: true, head_sha: 'abc' });
       expect(call).toHaveBeenCalledExactlyOnceWith('current', 'get_pr_status', { pr: { repo: 'o/r', number: 1 } });
@@ -358,6 +536,35 @@ it('exposes GitHub to all harnesses without implicit association', async () => {
       expect(call).toHaveBeenCalledTimes(1);
     } finally { await client.close(); await server.close(); }
   }
+});
+
+// Unit: the real helper registry must serve GitHub reads without a task and
+// require an explicit target for plugin association management. The harness
+// test above always binds a task. One approved plugin context is enough.
+it('lets a plugin read GitHub data and requires an explicit task for association management', async () => {
+  const call = vi.fn(async (_caller: string | undefined, method: string) => ({ ok: true, method }));
+  const server = createXdtHelperMcpServer({ github: { call } }, {
+    agentKind: 'claude-code', workingDir: '',
+    hostCaller: { kind: 'plugin', pluginId: 'dashboard', dataOwnerId: 'owner', ownerGeneration: 1 },
+  });
+  const pr = { repo: 'o/r', number: 1 };
+  try {
+    for (const [tool, args] of [
+      ['get_pr_changes', { pr }],
+      ['get_pr_details', { pr, kind: 'checks' }],
+      ['find_pr_sessions', { pr }],
+    ] as const) {
+      expect(parsePayload(await server.hostTools.call(tool, args))).toMatchObject({ ok: true, method: tool });
+    }
+    call.mockClear();
+    expect(parsePayload(await server.hostTools.call('manage_session_prs', { action: 'list' })))
+      .toMatchObject({ ok: false, errorCode: 'SESSION_REQUIRED' });
+    expect(call).not.toHaveBeenCalled();
+    const args = { action: 'list', session_id: 'target' };
+    expect(parsePayload(await server.hostTools.call('manage_session_prs', args)))
+      .toMatchObject({ ok: true, method: 'manage_session_prs' });
+    expect(call).toHaveBeenLastCalledWith(undefined, 'manage_session_prs', args);
+  } finally { await server.close(); }
 });
 
 function parsePayload(result: unknown): Record<string, unknown> {
@@ -372,6 +579,33 @@ function parsePayload(result: unknown): Record<string, unknown> {
 }
 
 describe("cindy_helper MCP server", () => {
+  // Unit through MCP discovery and call_tool. A shared-task link must reach the guest reader
+  // for an owner task, and stay outside a bot's local-only history even if the session IDs match.
+  it('discovers shared progress and checks the live history scope before reading the link', async () => {
+    const context = { agentKind: 'codex' as const, workingDir: '', sessionId: 'mine', sessionInstanceId: 'instance' };
+    const link = 'cindy://session/session?device=fixture';
+    const progress = { ok: true as const, title: 'Build', inTurn: true, observedAt: '2026-11-19T00:00:00Z', events: [], nextBefore: null };
+    const readSharedTaskProgress = vi.fn(async () => progress);
+    let allowedSessionIds: string[] | null = null;
+    const server = createXdtHelperMcpServer({ history: {
+      listWorkdirs: vi.fn(), listSessions: vi.fn(), getMessages: vi.fn(), searchChatHistory: vi.fn(), readSharedTaskProgress,
+      resolveSessionScope: async () => ({ ok: true, sessionIds: allowedSessionIds }),
+    } }, context);
+    const client = new Client({ name: 'shared-task-progress', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const found = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '监控共享任务进度' } }));
+      expect(found.items).toContainEqual(expect.objectContaining({ key: 'tasks.shared-progress', availability: 'available' }));
+      const read = async () => parsePayload(await client.callTool({ name: 'call_tool', arguments: { name: 'get_shared_task_progress', args: { task_link: link } } }));
+      expect(await read()).toEqual(progress);
+      expect(readSharedTaskProgress).toHaveBeenCalledWith({ task_link: link }, expect.objectContaining(context));
+      allowedSessionIds = ['session'];
+      expect(await read()).toMatchObject({ ok: false, errorCode: 'HISTORY_SCOPE_DENIED' });
+      expect(readSharedTaskProgress).toHaveBeenCalledTimes(1);
+    } finally { await client.close(); await server.close(); }
+  });
+
   // Unit through real MCP wire. Shared-task mode requires an authoritative current
   // task, never a selected window or caller-supplied target. Existing control tests
   // did not cover invitation discovery, live context loss or transferable receipts.
@@ -445,6 +679,13 @@ describe("cindy_helper MCP server", () => {
     try {
       const owner = (await client.listTools()).tools.find((tool) => tool.name === 'request_input_handoff')!;
       expect(owner.description).toContain('password');
+      // #11508: tools/list must disclose the host restriction before any call.
+      // Existing discovery coverage only checked purpose/schema. Minimal input:
+      // a fresh client's tools/list (unit, in-memory transport; all three harnesses).
+      expect(owner.description).toContain('only on a macOS host');
+      expect(owner.description).toContain('Windows and Linux hosts are unsupported');
+      expect(owner.description).toContain('both window targets and screenshot QR codes');
+      expect(owner.description).toContain('phone or another computer');
       expect(owner.inputSchema).toMatchObject({
         required: ['purpose'],
         properties: {
@@ -461,6 +702,12 @@ describe("cindy_helper MCP server", () => {
       expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'current-task' }), {
         purpose: 'Sign in to continue', target: { app: 'Google Chrome' },
       });
+      // The public tool must preserve a logical field plan through every harness.
+      const fields = [{ label: 'Code', contentType: 'one-time-code', targets: [{ label: 'Code 0', length: 1 }, { label: 'Code 1', length: 1 }] }];
+      expect(parsePayload(await client.callTool({ name: 'request_input_handoff', arguments: {
+        purpose: 'Enter code', target: {}, fields,
+      } }))).toMatchObject({ ok: true, status: 'pending' });
+      expect(start).toHaveBeenLastCalledWith(expect.anything(), { purpose: 'Enter code', target: {}, fields });
       expect(parsePayload(await client.callTool({ name: 'request_input_handoff', arguments: {
         purpose: 'Scan the simulator sign-in code', image: 'shots/qr.png',
       } }))).toMatchObject({ ok: true, request_id: 'handoff-image', status: 'pending' });
@@ -492,7 +739,7 @@ describe("cindy_helper MCP server", () => {
       } }))).toMatchObject({ errorCode: 'TARGET_IS_CINDY' });
       expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'next-task', sessionInstanceId: 'instance-2' }),
         { purpose: 'Sign in', target: { app: 'Cindy' } });
-      expect(start).toHaveBeenCalledTimes(2);
+      expect(start).toHaveBeenCalledTimes(3);
       expect(startImage).toHaveBeenCalledTimes(1);
     } finally { await client.close(); await server.close(); }
   });
@@ -745,17 +992,59 @@ describe("cindy_helper MCP server", () => {
     }
   });
 
-  it("dispatches a discovered send_to_session call without dropping nested arguments", async () => {
+  // Unit through MCP tools/list and tools/call: on 11/19 the user's wording only
+  // found runtime settings despite handoff being registered. Follow the result
+  // to the existing task, and keep title-only requests on the rename path.
+  // Unit MCP integration: the runtime index/schema previously offered only local
+  // and same-account IDs, so a copied guest link could not reach its Host.
+  // shared-task-mode.md; minimal input is one shared target. No network beyond MCP in-memory transport.
+  it('discovers received shared-task delivery and exposes the same schema over the real MCP entry', async () => {
+    const sendToSession = vi.fn();
+    const sendToSharedTask = vi.fn(async () => ({ ok: true as const,
+      target_session_id: 'cindy://session/task?device=shared', task_link: 'cindy://session/task?device=shared',
+      delivery_id: 'delivery', delivery_state: 'pending' as const, wake_kind: 'queued' as const }));
+    const server = createXdtHelperMcpServer({ sendToSession, sendToSharedTask }, {
+      agentKind: 'codex', workingDir: '/fixture', sessionId: 'mine',
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'shared-handoff', version: '1' });
+    await Promise.all([server.connect(b), client.connect(a)]);
+    try {
+      expect((await client.listTools()).tools.find(tool => tool.name === 'list_tools')?.description).toContain('共享任务');
+      const list = async (args: Record<string, string>) => parsePayload(await client.callTool({ name: 'list_tools', arguments: args }));
+      const tool = (await list({ name: 'send_to_session' })).tool as { description: string; inputSchema: { properties: Record<string, { description: string }> } };
+      expect(tool.description).toContain('delivery_id');
+      expect(tool.inputSchema.properties.target_session_id.description).toContain('复制任务链接');
+      expect(tool.inputSchema.properties.delivery_id.description).toContain('绝不再次发送');
+      expect((await list({ query: '给共享任务发消息' })).items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: 'native.send_to_session', availability: 'available' }),
+      ]));
+      expect(parsePayload(await client.callTool({ name: 'call_tool', arguments: {
+        name: 'send_to_session', args: { target_session_id: 'cindy://session/task?device=shared', message: 'Chosen result', delivery_id: 'delivery' },
+      } }))).toMatchObject({ ok: true, wake_kind: 'queued', delivery_id: 'delivery' });
+      expect(sendToSharedTask).toHaveBeenCalledWith(expect.objectContaining({
+        target: 'cindy://session/task?device=shared', message: 'Chosen result', deliveryId: 'delivery', context: expect.objectContaining({ sessionId: 'mine' }),
+      }));
+      expect(sendToSession).not.toHaveBeenCalled();
+    } finally { await client.close(); await server.close(); }
+  });
+
+  it("discovers sending to an existing task without exposing it in rename discovery", async () => {
     const sendToSession = vi.fn(async () => ({
       ok: true as const,
       targetSessionId: TARGET_SESSION_ID,
       agentKind: "codex" as const,
-      wakeKind: "resumed" as const,
+      wakeKind: "queued" as const,
       targetTitle: "Issue follow-up",
       targetLastUserSendAt: null,
     }));
+    const rename = vi.fn(async (args: { sessionId: string; title: string }) => ({
+      ok: true as const,
+      ...args,
+    }));
+    let restricted = false;
     const server = createXdtHelperMcpServer(
-      { sendToSession },
+      { sendToSession, setCurrentSessionTitle: rename, resolveSurface: async () => restricted ? "restricted" : "default" },
       {
         agentKind: "codex",
         workingDir: "/repo",
@@ -779,26 +1068,96 @@ describe("cindy_helper MCP server", () => {
         "call_tool",
         "list_tools",
       ]);
-
-      const discovered = parsePayload(
-        await client.callTool({
-          name: "list_tools",
-          arguments: { category: "handoff" },
-        }),
+      const matchingEntries = topLevelTools.tools.filter((tool) => tool.description?.includes("send_to_session"));
+      expect(matchingEntries.map((tool) => tool.name)).toEqual(["list_tools"]);
+      expect(matchingEntries[0].description).toContain("仅本机");
+      const list = async (args: Record<string, string>) => parsePayload(
+        await client.callTool({ name: "list_tools", arguments: args }),
       );
-      expect(discovered).toMatchObject({
+
+      expect(await list({ category: "handoff" })).toMatchObject({
         ok: true,
         category: "handoff",
+        tools: [expect.objectContaining({
+          name: "send_to_session",
+          description: expect.not.stringContaining("目标在另一台电脑:target_session_id"),
+        })],
       });
-      const discoveredTools = discovered.tools as Array<{ name: string }>;
-      expect(discoveredTools.map((tool) => tool.name)).toContain(
-        "send_to_session",
-      );
+      expect(await list({})).toMatchObject({ categories: expect.arrayContaining([
+        expect.objectContaining({ name: "handoff", description: expect.stringContaining("仅本机") }),
+      ]) });
+      expect(await list({ name: "send_to_session" })).toMatchObject({
+        ok: true,
+        tool: {
+          name: "send_to_session",
+          inputSchema: {
+            properties: {
+              target_session_id: { type: "string", description: expect.not.stringContaining("deviceId::sessionId") },
+              message: { type: "string" },
+            },
+            required: ["message"],
+          },
+        },
+      });
+      const search = await list({ query: "发消息给另一个任务会话" });
+      const [firstMatch] = search.items as Array<{ next: { tool: string; args: Record<string, string> } }>;
+      expect(firstMatch).toMatchObject({
+        key: "native.send_to_session",
+        availability: "available",
+        summary: expect.stringContaining("仅本机"),
+      });
+      // PR #11583: the exact action should still match with polite prefixes or sentence punctuation.
+      for (const query of [
+        "向另一个任务发送消息",
+        "send a message to another task",
+        "给伙伴发消息",
+        "请发消息给另一个任务会话",
+        "发消息给另一个任务会话。",
+        "请帮我发消息给另一个任务会话！",
+        "Please, send a message to another task.",
+      ]) {
+        const result = await list({ query });
+        expect((result.items as unknown[])[0], query).toMatchObject({ key: "native.send_to_session", availability: "available" });
+      }
+      const genericSearch = await list({ query: "任务" });
+      expect((genericSearch.items as unknown[])[0]).not.toMatchObject({ key: "native.send_to_session" });
+      const wrappedGenericSearch = await list({ query: "请任务。" });
+      expect((wrappedGenericSearch.items as Array<{ key: string }>).map(item => item.key)).not.toContain("native.send_to_session");
+      const detail = parsePayload(await client.callTool({
+        name: firstMatch.next.tool,
+        arguments: firstMatch.next.args,
+      }));
+      const { operations: [{ call }] } = detail.control as {
+        operations: Array<{ call: { tool: string; args: { name: string } } }>;
+      };
+      expect(detail).toMatchObject({ control: { domain: "tasks" } });
+
+      const control = await list({ category: "control" });
+      const controlNames = (control.tools as Array<{ name: string }>).map((tool) => tool.name);
+      expect(controlNames).toContain("set_current_session_title");
+      expect(controlNames).not.toContain("send_to_session");
+      for (const query of [
+        "把这个会话改名",
+        "不要给伙伴发消息，只把这个会话改名",
+        "请不要给伙伴发消息，只把这个会话改名。",
+      ]) {
+        const renameSearch = await list({ query });
+        expect(renameSearch).toMatchObject({ ok: true });
+        expect((renameSearch.items as Array<{ key: string }>).map((item) => item.key)).not.toContain("native.send_to_session");
+      }
+      expect(rename).not.toHaveBeenCalled();
+      expect(sendToSession).not.toHaveBeenCalled();
+      expect(parsePayload(await client.callTool({
+        name: "call_tool",
+        arguments: { name: "set_current_session_title", args: { title: "New title" } },
+      }))).toMatchObject({ ok: true, title: "New title" });
+      expect(rename).toHaveBeenCalledExactlyOnceWith({ sessionId: "dispatcher-session", title: "New title" });
+      expect(sendToSession).not.toHaveBeenCalled();
 
       const result = await client.callTool({
-        name: "call_tool",
+        name: call.tool,
         arguments: {
-          name: "send_to_session",
+          ...call.args,
           args: {
             target_session_id: TARGET_SESSION_ID,
             message: "Continue the existing task",
@@ -810,7 +1169,7 @@ describe("cindy_helper MCP server", () => {
       expect(parsePayload(result)).toMatchObject({
         ok: true,
         target_session_id: TARGET_SESSION_ID,
-        wake_kind: "resumed",
+        wake_kind: "queued",
       });
       expect(sendToSession).toHaveBeenCalledOnce();
       expect(sendToSession).toHaveBeenCalledWith({
@@ -821,6 +1180,9 @@ describe("cindy_helper MCP server", () => {
         useWorktree: undefined,
         workingDir: undefined,
       });
+      restricted = true;
+      const restrictedEntries = await client.listTools();
+      expect(restrictedEntries.tools.find(tool => tool.name === "list_tools")?.description).not.toContain("send_to_session");
     } finally {
       await client.close();
       await server.close();
@@ -829,7 +1191,8 @@ describe("cindy_helper MCP server", () => {
 
   // Unit/runtime surface: ordinary tasks need the model catalog even when Orca is disabled.
   it.each(['codex', 'pi', 'claude-code'] as const)('exposes the shared model catalog to ordinary %s tasks without worker tools', async agentKind => {
-    const listAvailableModels = vi.fn(async () => ({ ok: true as const, codex: [{ id: 'gpt-model', label: 'Test' }] }));
+    const listAvailableModels = vi.fn(async () => ({ ok: true as const, codex: [{ id: 'gpt-model', label: 'Test' }],
+      ...(agentKind === 'codex' ? { pluginEngineCatalogUnavailable: true as const } : {}) }));
     const server = createXdtHelperMcpServer({ listAvailableModels, resolveSurface: async () => 'default' },
       { agentKind, workingDir: '/repo', sessionId: 'ordinary' });
     const [a, b] = InMemoryTransport.createLinkedPair();
@@ -840,7 +1203,9 @@ describe("cindy_helper MCP server", () => {
       expect(catalog.tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'list_available_models' })]));
       expect(catalog.tools).not.toEqual(expect.arrayContaining([expect.objectContaining({ name: 'create_worker' })]));
       expect(parsePayload(await client.callTool({ name: 'call_tool', arguments: { name: 'list_available_models',
-        args: { device: 'destination', provider_device_id: 'local' } } }))).toMatchObject({ ok: true, device: 'destination' });
+        args: { device: 'destination', provider_device_id: 'local' } } }))).toMatchObject({ ok: true, device: 'destination',
+        codex: [expect.objectContaining({ id: 'gpt-model' })],
+        ...(agentKind === 'codex' ? { plugin_engine_catalog_unavailable: true } : {}) });
       expect(listAvailableModels).toHaveBeenCalledWith({ agent: undefined, callerSessionId: 'ordinary', executionDeviceId: 'destination', agentDeviceId: null });
     } finally { await client.close(); await server.close(); }
   });
@@ -1151,7 +1516,8 @@ describe("cindy_helper MCP server", () => {
         (overview.categories as Array<{ name: string; description: string }>).map((c) => [c.name, c.description]),
       );
       for (const description of Object.values(described)) expect(description).toMatch(/\S/);
-      for (const name of ['history', 'handoff', 'bots']) expect(described[name]).toContain('可跨电脑');
+      for (const name of ['history', 'bots']) expect(described[name]).toContain('可跨电脑');
+      expect(described.handoff).toContain('宿主支持跨电脑新建时');
       expect(described.handoff).toContain('agent_device_id');
       expect(described.handoff).not.toContain('新建只在本机');
       expect(described.control).toMatch(/本机。$/);
@@ -1323,6 +1689,12 @@ describe("cindy_helper MCP server", () => {
   });
 
   it("fails closed when the host cannot classify the Session surface", async () => {
+    let canClassify = true;
+    const sendToRemoteSession = vi.fn();
+    const resolveSurface = vi.fn(async () => {
+      if (!canClassify) throw new Error("db unavailable");
+      return "default" as const;
+    });
     const sendToSession = vi.fn(async () => ({
       ok: true as const,
       targetSessionId: TARGET_SESSION_ID,
@@ -1333,8 +1705,9 @@ describe("cindy_helper MCP server", () => {
     }));
     const server = createXdtHelperMcpServer(
       {
-        resolveSurface: async () => { throw new Error("db unavailable"); },
+        resolveSurface,
         sendToSession,
+        sendToRemoteSession,
       },
       { agentKind: "pi", workingDir: "/repo", sessionId: "unknown-session" },
     );
@@ -1342,10 +1715,23 @@ describe("cindy_helper MCP server", () => {
     const client = new Client({ name: "cindy-helper-restricted-test", version: "0.0.0" });
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
     try {
+      const listDescription = async () => (await client.listTools()).tools.find((tool) => tool.name === "list_tools")?.description;
+      const description = await listDescription();
+      expect(description).not.toContain("send_to_session");
+      expect(resolveSurface).not.toHaveBeenCalled();
+      const available = parsePayload(await client.callTool({ name: "list_tools", arguments: { query: "发消息给另一个任务会话" } }));
+      expect((available.items as unknown[])[0]).toMatchObject({ summary: expect.stringContaining("本机或已授权电脑") });
+      canClassify = false;
+      // Pi fingerprints descriptions, so the lookup instruction stays stable.
+      expect(await listDescription()).toBe(description);
       const overview = parsePayload(
         await client.callTool({ name: "list_tools", arguments: {} }),
       );
       expect(overview.categories).toEqual([]);
+      for (const args of [{ name: "send_to_session" }, { query: "请发消息给另一个任务会话。" }]) {
+        expect(parsePayload(await client.callTool({ name: "list_tools", arguments: args })))
+          .toMatchObject({ ok: false, errorCode: "CAPABILITY_NOT_AVAILABLE" });
+      }
       const forbiddenCall = parsePayload(
         await client.callTool({
           name: "call_tool",
@@ -1360,6 +1746,7 @@ describe("cindy_helper MCP server", () => {
         errorCode: "CAPABILITY_NOT_AVAILABLE",
       });
       expect(sendToSession).not.toHaveBeenCalled();
+      expect(sendToRemoteSession).not.toHaveBeenCalled();
     } finally {
       await client.close();
       await server.close();
@@ -1776,6 +2163,10 @@ it('keeps the control directory compact and reports gaps and invalid continuatio
     expect(await read({ key: 'mobile.preferences' })).toMatchObject({ control: { availability: 'not_exposed', operations: [] } });
     expect(await read({ key: 'teammates.profile' })).toMatchObject({ control: { availability: 'unavailable_in_context', operations: [] } });
     expect(await read({ key: 'native.set_current_session_title' })).toMatchObject({ control: { operations: [expect.objectContaining({ name: 'set_current_session_title' })] } });
+    const entries = await client.listTools();
+    expect(entries.tools.find(tool => tool.name === 'list_tools')?.description).not.toContain('send_to_session');
+    expect(parsePayload(await client.callTool({ name: 'list_tools', arguments: { name: 'send_to_session' } })))
+      .toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
     expect(rename).not.toHaveBeenCalled();
     expect(await read({ key: 'missing' })).toMatchObject({ ok: false, errorCode: 'UNKNOWN_CONTROL' });
     // 2026-11-08: a teammate told to use list_agents searched that exact name and found nothing.
@@ -1786,6 +2177,42 @@ it('keeps the control directory compact and reports gaps and invalid continuatio
     expect((next.items as any[]).every(item => !(page.items as any[]).some(first => first.key === item.key))).toBe(true);
     expect(await read({ toolQuery: '壁纸', cursor: page.nextCursor })).toMatchObject({ ok: false, errorCode: 'INVALID_CURSOR' });
     expect(await read({ key: 'appearance.wallpaper', operation: 'schedule_run_now' })).toMatchObject({ ok: false, errorCode: 'UNKNOWN_OPERATION' });
+  } finally { await client.close(); await server.close(); }
+});
+
+// Unit, through list_tools (the agent's only search entry). Rule: agent-user-parity.md
+// 「第一时间能发现」. 2026-11-28: “archive session task” and “归档任务 archive session” returned
+// only tasks.runtime, and the agent told the user there was no archive tool. Gap: every earlier
+// search case was one alias or one exact tool name; none had several words or a tool outside
+// the hand-written catalog. Minimal failing input: the first query below.
+it('finds tools by the words of a request, whatever their order or language', async () => {
+  const write = vi.fn(async () => ({ ok: true as const, changed: [] }));
+  const server = createXdtHelperMcpServer({ setSessionsStatus: write, setSessionsPinned: write, setSessionsSnooze: write,
+    setCurrentSessionTitle: write } as unknown as Parameters<typeof createXdtHelperMcpServer>[0],
+    { agentKind: 'codex', workingDir: '/fixture', sessionId: 'owner' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'control-word-search-test', version: '1' });
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  const search = async (query: string) =>
+    (parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })).items as Array<{ key: string; availability: string }>);
+  try {
+    for (const query of ['archive session task', '归档任务 archive session', '归档任务', '把这些任务归档', '取消归档',
+      '置顶任务', '稍后处理', 'unpin tasks', 'snooze a session']) {
+      expect((await search(query))[0], query).toMatchObject({ key: 'tasks.organization', availability: 'available' });
+    }
+    // A registered tool nobody wrote a catalog entry for is found by the words of its name.
+    expect((await search('current session title'))[0]).toMatchObject({ key: 'native.set_current_session_title' });
+    // Words every task tool shares do not bury the one that names the setting.
+    expect((await search('自动归档任务'))[0]).toMatchObject({ key: 'tasks.auto-archive' });
+    expect((await search('任务权限'))[0]).toMatchObject({ key: 'tasks.runtime' });
+    // An exact tool name still answers with its own entry alone.
+    expect((await search('archive_sessions')).map(item => item.key)).toEqual(['tasks.organization']);
+    const detail = parsePayload(await client.callTool({ name: 'list_tools', arguments: { key: 'tasks.organization' } })).control as
+      { operations: Array<{ name: string }>; missingOperations: string[] };
+    expect(detail.operations.map(operation => operation.name))
+      .toEqual(['archive_sessions', 'unarchive_sessions', 'pin_sessions', 'unpin_sessions', 'snooze_sessions']);
+    expect(detail.missingOperations).toEqual([]);
+    expect(write).not.toHaveBeenCalled();
   } finally { await client.close(); await server.close(); }
 });
 
@@ -1835,4 +2262,98 @@ it('discovers and generates settings links on the task computer', async () => {
     expect(parsePayload(await server.hostTools.call('get_settings_link', { page: 'slack' })))
       .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   } finally { await server.close(); }
+});
+
+// Unit, agent-user-parity.md「第一时间能发现」(PR #12041 review): the first
+// list_tools overview must name snooze and its cross-computer scope, not only
+// the expanded control list.
+it('names snooze_sessions and its cross-computer scope in the control overview', async () => {
+  const setSessionsSnooze = vi.fn(async () => ({ ok: true as const, changed: [] }));
+  const server = createXdtHelperMcpServer({ setSessionsSnooze }, { agentKind: 'codex', workingDir: '/tmp', sessionId: 's' });
+  const client = new Client({ name: 'snooze-discovery', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  try {
+    const overview = parsePayload(await client.callTool({ name: 'list_tools', arguments: {} })) as { categories: Array<{ name: string; description: string }> };
+    const control = overview.categories.find((c) => c.name === 'control');
+    expect(control?.description).toMatch(/snooze_sessions[^；]*支持本机与跨电脑（deviceId::sessionId）/);
+    expect(server.hostTools.describe('snooze_sessions')).toMatchObject({ category: 'control' });
+  } finally { await client.close(); await server.close(); }
+});
+
+// Unit / plugin engine accounts (subscription-account-pools.md 插件引擎的账号, 2026-11-23): the
+// configure_model_provider input contract the model sees. Plugin engine providers (and providers
+// taken out of them) are accepted with a sign-in methodId; a key can never be passed by an Agent.
+// Minimal inputs: a plugin engine add with methodId; the same with a secret; a malformed plugin id.
+it('accepts plugin engine providers for account management but never a secret', () => {
+  const change = (command: Record<string, unknown>, providerId = 'acp-plugin:zcode-plugin:zcode') =>
+    appProviderChange.safeParse({ action: 'subscriptionAccounts', providerId, command });
+  expect(change({ action: 'add', loginKey: 'k1', methodId: 'zai' }).success).toBe(true);
+  expect(change({ action: 'place', accountId: 'a', target: 'acp-plugin:zcode-plugin:zcode~ab12cd34' }).success).toBe(true);
+  expect(change({ action: 'read' }, 'acp-plugin:zcode-plugin:zcode~ab12cd34').success).toBe(true);
+  expect(change({ action: 'add', loginKey: 'k1', methodId: 'api-key', secret: 'sk-1' }).success).toBe(false);
+  expect(change({ action: 'read' }, 'acp-plugin:zcode-plugin:ZCode').success).toBe(false);
+});
+
+// Unit, agent-user-parity.md: createXdtHelperMcpServer must forward either top-level
+// sessionUrl or history.sessionUrl into send_to_session so Desktop and standalone hosts
+// return clickable links without a follow-up get_task_digest call.
+it('wires sessionUrl from top-level or history deps into send_to_session', async () => {
+  const buildUrl = (key: string) =>
+    key.includes('::')
+      ? `cindy://session/${key.split('::')[1]}?device=${key.split('::')[0]}`
+      : `cindy://session/${key}?device=local-dev`;
+  const sendToSession = vi.fn(async () => ({
+    ok: true as const,
+    targetSessionId: 'created-1',
+    agentKind: 'codex' as const,
+    wakeKind: 'created' as const,
+    targetTitle: 'Created task',
+    targetLastUserSendAt: null,
+  }));
+  const sendToRemoteSession = vi.fn(async () => ({
+    ok: true as const,
+    agentKind: 'codex' as const,
+    wakeKind: 'queued' as const,
+    targetTitle: 'Remote task',
+    targetLastUserSendAt: null,
+  }));
+  const baseCtx = { agentKind: 'codex' as const, workingDir: '/repo', sessionId: 'caller-1' };
+
+  const viaHistory = createXdtHelperMcpServer(
+    {
+      sendToSession,
+      sendToRemoteSession,
+      history: {
+        sessionUrl: buildUrl,
+        listWorkdirs: vi.fn(),
+        listSessions: vi.fn(),
+        getMessages: vi.fn(),
+        searchChatHistory: vi.fn(),
+      },
+    },
+    baseCtx,
+  );
+  const viaTopLevel = createXdtHelperMcpServer(
+    { sendToSession, sendToRemoteSession, sessionUrl: buildUrl },
+    baseCtx,
+  );
+  try {
+    expect(parsePayload(await viaHistory.hostTools.call('send_to_session', { message: 'start' }))).toMatchObject({
+      ok: true,
+      target_session_id: 'created-1',
+      sessionUrl: 'cindy://session/created-1?device=local-dev',
+    });
+    expect(
+      parsePayload(await viaTopLevel.hostTools.call('send_to_session', { target_session_id: 'mac::r1', message: 'ping' })),
+    ).toMatchObject({
+      ok: true,
+      target_session_id: 'mac::r1',
+      target_device_id: 'mac',
+      sessionUrl: 'cindy://session/r1?device=mac',
+    });
+  } finally {
+    await viaHistory.close();
+    await viaTopLevel.close();
+  }
 });

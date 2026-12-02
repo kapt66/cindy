@@ -4,7 +4,10 @@
 > **读取时机**：新增或修改 Desktop 日志、IPC 错误处理、main 侧业务逻辑与测试、
 > 客户端本地或远程数据读取／扫描、变化通知后的刷新、界面频繁触发的持久化写入、缓存与
 > 轮询性能、跨平台（macOS／Windows）相关行为、任何 UI 文案的 i18n 落地，新增／修改动画与界面加载时序等渲染性能
-> 相关行为，或新增一处每个功能都要来登记的列表、台账、注册表、版本号之前
+> 相关行为，或新增一处每个功能都要来登记的列表、台账、注册表、版本号之前（§9）；
+> 新增或改写任一测试之前（§3.2「新增测试的价值门槛」与「性能预算」）；新增或修改任何 UI
+> 文案里的产品术语之前（先查 `i18n/GLOSSARY.md`，规则见 §5、§5.1）
+> **适用路径**：按主题
 
 本文收拢一组适用于整个客户端的通用工程约束。IPC 的安全与授权边界另见
 [`electron-security-and-process-boundaries.md`](electron-security-and-process-boundaries.md)，
@@ -402,6 +405,14 @@ Electron、不打包、不联网）对齐 `forge.config.ts` 的 `extraResourcesF
     `apps/desktop/src/main/__tests__/oauthResultPageGlossary.test.ts`。它的文案分散在
     若干函数里且要传 provider / brand 实参，测试用固定占位实参求值后再扫；占位值不含
     CJK 与标点，免得实参本身影响判定。
+  - desktop：`src/main/localDb/ipc/botRemoteEditors.ts`（远程伙伴编辑器的手写 12 语 catalog）→
+    `apps/desktop/src/main/__tests__/buddyTermShadowCopy.test.ts`；直接展开 catalog 的
+    `fallback` 与 `translations`（含 `text()` 的位置参数语言），按 glossary 的 `forbidden` 判定；
+    新增同类 catalog 时把展开函数接进这个测试。
+
+  术语从 `proposed` 改 `decided` 时，如果在评审期间已有新增 key 的 PR 合入 main，
+  新键会立刻被判红（2026-11-22 的 Buddy / Teammate 就是这么分叉的）。这类红一律当天收敛到新术语，
+  不写进 baseline、不降级条款；只有确实需要保留旧叫法的同形异义才走 `exempt` 并在 `note` 写明理由。
 
   新增同类手写 catalog 时记得加进对应测试的 `collectEntries()`。**catalog 要单独成模块**：
   原先这两份分别嵌在 `bootstrap-electron.ts` 与 `fullAccessConfirmation.ts` 里，测试一 import

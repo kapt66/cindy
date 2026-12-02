@@ -59,7 +59,7 @@ test('DS-8: every desktop globals.css surface includes its generated token style
   const { surfaces } = buildGeneratedSurfaces(ROOT);
   const consumers = surfaces.filter(surface => surface.platform === 'desktop'
     && surface.styleSources.includes('apps/desktop/src/renderer/styles/globals.css'));
-  assert.equal(consumers.length, 9);
+  assert.equal(consumers.length, 10);
   for (const surface of consumers) {
     assert.ok(surface.styleSources.includes('apps/desktop/src/renderer/styles/generated/tokens.css'), surface.id);
   }
@@ -135,6 +135,7 @@ test('extractRouterFacts: 真实 router.tsx 的三类去向逐条钉死', () => 
     '/cc-agent/new NewMakerDraftRoute',
     '/cc-agent/orca/:sessionId OrcaWorkflowRoute',
     '/cc-agent/scheduled SchedulerPage',
+    '/cloud-settings CloudSettingsRoute',
     '/issues IssueTrackerFeatureLayout',
     '/login LoginPage',
     '/maker-experimental MakerExperimentalView',
@@ -163,11 +164,11 @@ test('extractRouterFacts: 真实 router.tsx 的三类去向逐条钉死', () => 
   ]);
 
   assert.deepEqual(layouts.map((row) => `${row.path} ${row.component}`), [
+    '/ CCAgentFeatureLayout',
     '/ LocalDbGate',
     '/ MainLayout',
     '/ ProtectedRoute',
     '/bots BotsFeatureLayout',
-    '/cc-agent CCAgentFeatureLayout',
     '/login GuestRoute',
     '/skillhub SkillhubFeatureLayout',
   ]);
@@ -328,7 +329,7 @@ test('router.tsx 每条生产路由都能映射到 surface,布局壳在排除清
   const layoutPaths = new Set(listLayoutExclusions(routerSource).map((row) => row.path));
   assert.ok(layoutPaths.has('/'));
   assert.ok(layoutPaths.has('/login'));
-  assert.ok(layoutPaths.has('/cc-agent'));
+  assert.ok(layoutPaths.has('/bots'));
   assert.ok(layoutPaths.has('/skillhub'));
 
   const redirects = listRedirectExclusions(routerSource);
@@ -839,7 +840,7 @@ test('plugins.installed 纳入直接渲染子组件与 plugin-motion.css', () =>
     'PluginManagementLayout',
     'MarketPluginDetailView',
     'PluginProjectMenu',
-    'MyPublishesSection',
+    'MyPluginsPage',
     'AddMarketplaceDialog',
     'UpdateAllDialog',
   ]) {
@@ -854,7 +855,7 @@ test('plugins.installed 纳入直接渲染子组件与 plugin-motion.css', () =>
   const { surfaces } = buildGeneratedSurfaces(ROOT, {});
   const generated = surfaces.find((surface) => surface.id === 'desktop.plugins.installed');
   assert.ok(generated.styleSources.some((file) => file.endsWith('plugin-motion.css')));
-  assert.ok(generated.styleSources.some((file) => file.endsWith('MyPublishesSection.tsx')));
+  assert.ok(generated.styleSources.some((file) => file.endsWith('MyPluginsPage.tsx')));
 });
 
 test('主窗口壳纳入全局基础样式 globals.css', () => {
@@ -1021,6 +1022,7 @@ test('renderer 模块图入口双向核对: index.tsx 的参数→入口模块�
   const actualEntries = extractRendererEntries(fs.readFileSync(RENDERER_INDEX_PATH, 'utf8'));
   // 治理合同 §2.1：独立编辑／回放窗口也必须登记，避免入口扫描错位或遗漏样式。
   assert.deepEqual(Object.fromEntries(actualEntries), {
+    cloudLoginWindow: './cloud-login-entry',
     recordingPreview: './recording-preview-entry',
     remoteDesktopViewer: './remote-desktop-viewer-entry',
     resourceUsageWindow: './resource-usage-entry',
@@ -1028,6 +1030,7 @@ test('renderer 模块图入口双向核对: index.tsx 的参数→入口模块�
     regionScreenshot: './region-screenshot-entry',
     regionScreenshotEditor: './region-screenshot-entry',
     regionScreenshotPin: './region-screenshot-pin-entry',
+    quotaTray: './quota-tray-entry',
   });
   const covered = new Map(
     catalogSurfaces().flatMap((surface) =>
@@ -1113,7 +1116,7 @@ test('defaultHumanSeed: 全量 legacy + unassigned,protected 与迁移状态正�
   assert.equal(seed.includes('cindy-updater/ui'), true);
   assert.equal(seed.includes('DESIGN.md §16 登录链路'), true);
   assert.equal(seed.includes('DESIGN.md §15 CINDY 皮肤族'), true);
-  assert.equal(seed.includes('DESIGN.md §10 语义豁免色族消费者'), true);
+  assert.equal(seed.includes('exceptions/color.md 语义豁免色族消费者'), true);
   assert.equal(seed.includes('登记成员 workflow-status-cell'), true);
   assert.equal(seed.includes('登记成员 usage-heatmap-day / usage-token-bar'), true);
   assert.equal(seed.includes('system-category-square'), true);

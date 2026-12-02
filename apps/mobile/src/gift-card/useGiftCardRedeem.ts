@@ -20,7 +20,8 @@ export type GiftCardStep =
  * INVALID 是没认出兑换码（没有问过服务端）；FAILED 是网络或服务故障；
  * 其余是服务端给出的卡片状态。
  */
-export type GiftCardProblem = { reason: GiftCardFailure | 'INVALID' | 'FAILED'; code: string | null };
+/** purchased：已知这是用户买的卡——它作废可能只是退款或拒付还在处理，之后还会恢复，所以只说目前不能领取。 */
+export type GiftCardProblem = { reason: GiftCardFailure | 'INVALID' | 'FAILED'; code: string | null; purchased?: boolean };
 
 type State = { owner: string; step: GiftCardStep; problem: GiftCardProblem | null };
 
@@ -43,6 +44,8 @@ export interface GiftCardRedeemOptions {
 /** 兑换流程：输入 → 查询 → 确认 → 领取。与桌面端弹窗同一套步骤与失败处理。 */
 export function useGiftCardRedeem({ visible, code, invalidLink, onBusyChange }: GiftCardRedeemOptions) {
   const api = useGiftCardClient();
+  // 组织身份不能领取：打开面板或提交时直接说明，不发请求。
+  const personal = api.personal !== false;
   const [input, setInput] = useState('');
   const [state, setState] = useState<State>({ owner: api.owner, step: { kind: 'input' }, problem: null });
   const epoch = useRef(0);
@@ -64,9 +67,15 @@ export function useGiftCardRedeem({ visible, code, invalidLink, onBusyChange }: 
       setState({ owner: api.owner, step: { kind: 'input' }, problem: { reason: 'INVALID', code: null } });
       return;
     }
+    if (!personal) {
+      cancel();
+      setState({ owner: api.owner, step: { kind: 'input' }, problem: { reason: 'PERSONAL_REQUIRED', code: parsed } });
+      return;
+    }
     const { signal, current } = begin();
     setState({ owner: api.owner, step: { kind: 'reading' }, problem: null });
-    const fail = (reason: GiftCardProblem['reason']) => setState({ owner: api.owner, step: { kind: 'input' }, problem: { reason, code: parsed } });
+    const fail = (reason: GiftCardProblem['reason'], purchased?: boolean) =>
+      setState({ owner: api.owner, step: { kind: 'input' }, problem: { reason, code: parsed, purchased } });
     try {
       const result = await api.preview(parsed, signal);
       if (!current()) return;
@@ -76,7 +85,7 @@ export function useGiftCardRedeem({ visible, code, invalidLink, onBusyChange }: 
         return;
       }
       const reason = unavailable(result.card);
-      if (reason) fail(reason);
+      if (reason) fail(reason, result.card.destination === 'PURCHASED');
       else setState({ owner: api.owner, step: { kind: 'confirm', code: parsed, card: result.card }, problem: null });
     } catch {
       if (current()) fail('FAILED');
@@ -93,8 +102,10 @@ export function useGiftCardRedeem({ visible, code, invalidLink, onBusyChange }: 
       const result = await api.redeem(step.code, signal);
       if (!current()) return;
       // 确认期间卡片状态变了（被别人领走、作废或过期）：回到输入并说明原因。
-      if (!result.ok) setState({ owner: api.owner, step: { kind: 'input' }, problem: { reason: result.reason, code: step.code } });
-      else setState({ owner: api.owner, step: { kind: 'done', card: result.card, credit: result.credit }, problem: null });
+      if (!result.ok) {
+        const purchased = step.card.destination === 'PURCHASED';
+        setState({ owner: api.owner, step: { kind: 'input' }, problem: { reason: result.reason, code: step.code, purchased } });
+      } else setState({ owner: api.owner, step: { kind: 'done', card: result.card, credit: result.credit }, problem: null });
     } catch {
       // 结果未知：留在确认步骤。领取是幂等的，再点一次不会重复入账。
       if (current()) setState({ owner: api.owner, step: { kind: 'confirm', code: step.code, card: step.card }, problem: { reason: 'FAILED', code: step.code } });
@@ -110,11 +121,16 @@ export function useGiftCardRedeem({ visible, code, invalidLink, onBusyChange }: 
     if (!visible) return;
     setInput(code ? formatGiftCardCode(code) : '');
     if (code) void preview(code);
-    else setState({ owner: api.owner, step: { kind: 'input' }, problem: invalidLink ? { reason: 'INVALID', code: null } : null });
+    else {
+      // 组织身份：一打开就提示「仅限个人用户领取」，不等用户输完兑换码才知道领不了。
+      const problem: GiftCardProblem | null = !personal ? { reason: 'PERSONAL_REQUIRED', code: null }
+        : invalidLink ? { reason: 'INVALID', code: null } : null;
+      setState({ owner: api.owner, step: { kind: 'input' }, problem });
+    }
     return cancel;
     // 接口对象按账号与区域稳定；回调变化不应重启在途的查询。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api.owner, visible, code, invalidLink]);
+  }, [api.owner, visible, code, invalidLink, personal]);
 
   const shown = state.owner === api.owner ? state : { owner: api.owner, step: { kind: 'reading' } as GiftCardStep, problem: null };
   return {

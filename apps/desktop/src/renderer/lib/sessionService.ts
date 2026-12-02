@@ -14,6 +14,7 @@ import type {
   WorkspaceKind,
 } from '@/lib/ccAgent.types';
 import { ApiError } from '@/lib/httpClient';
+import { recoverForkRequest, type ForkRequest, type ForkReceipt, type ForkClientReceipt } from '@cindy/maker-shared/fork-request';
 import { extractIpcError } from '@/utils/ipcError';
 // device-link 透明对等:fork / rewind 按 sessionId 来源路由(本机 → 本地 maker,
 // 远程 device-link 会话 → 隧道)。makerApiFor 是 channel 映射的唯一来源(手机版同此契约)。
@@ -23,6 +24,8 @@ import { makerApiFor } from '@/lib/makerTransport';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import type { SessionReference } from '../../shared/sessionReference';
 import type { FormalSessionData } from '../../shared/meka-formal';
+import { patchSessionWithDeleteTarget, type SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
+import type { PLUGIN_ENGINE_AGENT_KIND } from '../../shared/pluginEngines';
 
 /**
  * status 过滤器：对应 Sidebar Filter 的 Active/Archived/All 三选。
@@ -102,13 +105,19 @@ export async function create(body?: {
   title?: string;
   workingDir?: string;
   workspaceKind?: WorkspaceKind;
+  /** Ordinary local plugin-engine task: provision the requested worktree before creating the task. */
+  localPluginWorktree?: { name: string; sourceBranch: string };
   model?: string;
   effort?: string;
   permissionMode?: string;
   fastMode?: boolean | 'ultrafast';
   /** 计划模式一级开关(与 permissionMode 正交); 草稿开着计划模式时随建会话落库。 */
   planModeEnabled?: boolean;
-  agentKind?: 'cc' | 'codex' | 'pi';
+  /**
+   * 'acp' = 插件引擎任务(docs/plans/acp-plugin-bridge.md)：main 只在 providerId 为
+   * `acp-plugin:<插件>:<引擎>`、且不带 remoteHostId / agentDeviceId 时接受。
+   */
+  agentKind?: 'cc' | 'codex' | 'pi' | typeof PLUGIN_ENGINE_AGENT_KIND;
   orcaRole?: OrcaRole | null;
   /** 附加只读引用目录列表 (绝对路径); main 端 mapper 会 JSON.stringify 后写库。 */
   extraDirs?: string[];
@@ -213,6 +222,8 @@ export async function update(
     clearedAt?: string | null;
     pinnedAt?: string | null;
     status?: SessionStatus;
+    deleteTarget?: SessionDeleteTarget;
+    discardWorktreeChanges?: true;
     orcaRole?: OrcaRole | null;
     /** 附加只读引用目录覆盖列表 (绝对路径); main 端会在 mapper 里 JSON.stringify 后写库。 */
     extraDirs?: string[];
@@ -224,6 +235,7 @@ export async function update(
      */
     providerId?: string | null;
     notificationsMuted?: boolean;
+    snoozedUntil?: string | null;
   },
 ): Promise<Session> {
   return wrap(window.electronAPI.localDb.sessions.update(id, patch));
@@ -244,7 +256,9 @@ export async function patchMeta(
     title?: string;
     pinnedAt?: string | null;
     notificationsMuted?: boolean;
+    snoozedUntil?: string | null;
   },
+  target?: SessionStatusWriteTarget,
 ): Promise<Session> {
   // 「消息免打扰」是**本机**属性（提醒由任务所在的那台设备发出，菜单也对 device-link
   // 任务隐藏），不随 sticky origin 隧道：被控端 patch-meta 的 allowlist 不收这个字段，
@@ -255,7 +269,7 @@ export async function patchMeta(
   // Metadata writes must stay pinned to the last known device while the
   // relay's session mirror is being rebuilt. Otherwise an archived remote
   // task's auto-unarchive can fall through to the controller's local DB.
-  const deviceId = getStickySessionDeviceId(sessionId);
+  const deviceId = target ? (target.kind === 'device-link' ? target.deviceId : undefined) : getStickySessionDeviceId(sessionId);
   if (deviceId) {
     return wrap(
       window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:patch-meta', [
@@ -304,17 +318,20 @@ export async function setStatus(
   sessionId: string,
   status: SessionStatus,
   target?: SessionStatusWriteTarget,
+  discardWorktreeChanges?: true,
+  deleteTarget?: SessionDeleteTarget,
 ): Promise<Session> {
-  const patch = status === 'archived' ? { status, pinnedAt: null } : { status };
+  const patch = status === 'archived' ? { status, pinnedAt: null, ...(discardWorktreeChanges && { discardWorktreeChanges }) }
+    : { status };
   const resolvedTarget = target ?? (await resolveStatusWriteTarget(sessionId));
-  if (resolvedTarget.kind === 'local') return update(sessionId, patch);
-  return wrap(
+  if (resolvedTarget.kind === 'local') return update(sessionId, deleteTarget ? { ...patch, deleteTarget } : patch);
+  return wrap(patchSessionWithDeleteTarget(patch, deleteTarget, body =>
     window.electronAPI.deviceLink.invoke(
       resolvedTarget.deviceId,
       'local-db:sessions:patch-meta',
-      [sessionId, patch],
+      [sessionId, body],
     ) as Promise<Session>,
-  );
+  ));
 }
 
 /**
@@ -346,6 +363,26 @@ export async function forkAtMessage(
   return wrap(
     makerApiFor(sourceSessionId).fork(sourceSessionId, messageClientId) as Promise<Session>,
   );
+}
+
+export async function getForkCapabilities(sourceSessionId: string): Promise<{ forkRequestVersion?: number; historyHandoff?: boolean }> {
+  try {
+    return await wrap(makerApiFor(sourceSessionId).fork({ action: 'capabilities' })) as { forkRequestVersion?: number; historyHandoff?: boolean };
+  } catch (error) {
+    const code = error instanceof ApiError ? error.code : undefined;
+    if (code === 'INVALID_PARAMS' || code === 'CHANNEL_NOT_ALLOWED' || code === 'UNSUPPORTED_CAPABILITY') return {};
+    throw error;
+  }
+}
+
+export async function requestFork(request: ForkRequest): Promise<ForkClientReceipt<Session>> {
+  return recoverForkRequest(request, async value => {
+    const result = await wrap(makerApiFor(value.sourceSessionId).fork(value)) as ForkReceipt<Session>;
+    if (!result || !['not-sent', 'pending', 'unknown', 'failed', 'complete'].includes(result.state)) {
+      throw new ApiError('UNSUPPORTED_CAPABILITY', 0, 'Update Cindy on the task computer to recover this fork');
+    }
+    return result;
+  });
 }
 
 export async function forkStripEncrypted(sourceSessionId: string): Promise<Session> {

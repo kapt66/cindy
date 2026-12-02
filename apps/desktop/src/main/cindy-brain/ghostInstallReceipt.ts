@@ -9,9 +9,11 @@ import {
   createPluginLogicalIdentity,
   hasDeliveryNamespace,
   isValidPluginInstallRelId,
+  isValidPluginStoragePart,
   parsePluginInstallRelId,
   parsePluginStoragePart,
   PLUGIN_NS_INSTALL_ROOT,
+  pluginInstanceInstallRelId,
   pluginInstallRelId,
   pluginInstallStoragePart,
   pluginStoragePart,
@@ -21,6 +23,7 @@ import {
   GHOST_SKILL_MD_MAX_BYTES,
   declaredAutoApproveTools,
   declaredGhostCindyModelActions,
+  declaredGhostHarnesses,
   type GhostCindyModelsAction,
   isGhostRuntimeControlPoint,
   ghostManifestToAuthorFormat,
@@ -149,6 +152,14 @@ export interface GhostInstallReceipt {
   observeCapabilityApproved?: true;
   companionsCapabilityApproved?: true;
   approvedCindyModelActions?: GhostCindyModelsAction[];
+  /**
+   * 用户在安装/更新确认里看到并接受过的任务执行引擎(`harnesses[].id`)。缺项 = 一个都没
+   * 批准:Host 认识该字段之前就声明了引擎的旧安装,升级后不会静默生效。可选字段,旧客户端
+   * 读到时按未知字段忽略,不判损坏。
+   */
+  approvedHarnesses?: string[];
+  approvedFileOpenerExtensions?: string[];
+  checksCapabilityApproved?: true;
   schemaVersion: typeof RECEIPT_SCHEMA_VERSION;
   id: string;
   /** Missing is a pre-namespace receipt. null is root; a string is an organization. */
@@ -270,9 +281,18 @@ export type GhostPendingMutation =
       sourceStateArchiveId?: string;
       simulatorPreviousRelId?: string;
     }
-  // uninstall 不带 packageSha256:它的提交信号不是"receipt 写到某版本",而是"receipt +
-  // 内容目录都已移除"。恢复见到它就把两者删干净(顺序无关,幂等)。
-  | { kind: 'uninstall'; builtinTombstone?: boolean };
+  // Uninstall revokes the receipt and removes the package. Only a recorded
+  // explicit request also discards instance-private state. Older journals and
+  // automatic seed reconciliation preserve it.
+  | { kind: 'uninstall'; builtinTombstone?: boolean; privateStateStoragePart?: string };
+
+function validUninstallStoragePart(id: string, value: unknown): value is string {
+  const target = parsePluginInstallRelId(id);
+  return target !== null && isValidPluginStoragePart(value) && (
+    value === pluginInstallStoragePart(id) ||
+    validSimulatorMigration(pluginInstanceInstallRelId(value), target.ghostId, target.namespace)
+  );
+}
 
 export type GhostPendingMutationReadResult =
   | { state: 'valid'; mutation: GhostPendingMutation }
@@ -433,9 +453,9 @@ export class GhostInstallReceiptStore {
    * 写入批准事实。`skillSourceDir` 是快照缺失时的取字节来源:装入/更新传新
    * 内容目录，纯状态改写(启停)传当前安装目录即可自愈。
    *
-   * `requireSkillSnapshot: false` 用于**必须成功的收敛方向**(停用):快照
-   * 已被外部删掉时不该把插件卡在"既不能用也不能关"的状态，此时按无 skill
-   * 落链继续写批准事实，由对账撤掉链接。
+   * `requireSkillSnapshot: false` 用于**必须成功的收敛方向**(停用)。停用时保留
+   * 现有快照，不启动快照子进程验证或重建；由对账撤掉链接，下次启用仍须验证／重建。
+   * 启用状态的恢复写入仍尝试重建，只在显式允许时容忍快照不可用。
    */
   async write(
     receipt: GhostInstallReceipt,
@@ -453,10 +473,12 @@ export class GhostInstallReceiptStore {
     const receiptFile = this.receiptPath(relId);
     fs.mkdirSync(root, { recursive: true });
     this.assertPathParentSync(receiptFile, true);
-    try {
-      await this.ensureSkillSnapshot(receipt, relId, options.skillSourceDir);
-    } catch (error) {
-      if (options.requireSkillSnapshot !== false) throw error;
+    if (validated.receipt.enabled || options.requireSkillSnapshot !== false) {
+      try {
+        await this.ensureSkillSnapshot(receipt, relId, options.skillSourceDir);
+      } catch (error) {
+        if (options.requireSkillSnapshot !== false) throw error;
+      }
     }
     // 此处**绝不**自动写 migration ledger —— 自动写 completed 的旧逻辑会在迁移
     // 扫描因瞬时故障失败、且 builtin/市场写入首份 receipt 后永久关闭迁移门，使所有
@@ -864,6 +886,10 @@ export class GhostInstallReceiptStore {
 
   /** 事务开始:装入/更新 rename 动盘**之前**落标记(原子 temp+rename;re-begin 覆盖)。 */
   async writePendingMutation(id: string, entry: GhostPendingMutation): Promise<void> {
+    if (entry.kind === 'uninstall' && entry.privateStateStoragePart !== undefined &&
+        !validUninstallStoragePart(id, entry.privateStateStoragePart)) {
+      throw new Error('journal uninstall storage identity is invalid');
+    }
     if (entry.kind === 'update' && entry.sourceStateArchiveId !== undefined &&
         (!isValidGhostSourceStateArchiveId(entry.sourceStateArchiveId) ||
           entry.receiptRevision === undefined)) {
@@ -949,11 +975,16 @@ export class GhostInstallReceiptStore {
       if (raw.builtinTombstone !== undefined && typeof raw.builtinTombstone !== 'boolean') {
         return { state: 'invalid', reason: 'journal builtinTombstone is invalid' };
       }
+      const part = raw.privateStateStoragePart;
+      if (part !== undefined && !validUninstallStoragePart(id, part)) {
+        return { state: 'invalid', reason: 'journal uninstall storage identity is invalid' };
+      }
       return {
         state: 'valid',
         mutation: {
           kind: 'uninstall',
           ...(raw.builtinTombstone === true ? { builtinTombstone: true } : {}),
+          ...(part !== undefined ? { privateStateStoragePart: part } : {}),
         },
       };
     }
@@ -1311,7 +1342,27 @@ export function approvedCindyModelActionsField(raw: unknown, manifest: GhostMani
   return approved.length ? { approvedCindyModelActions: approved } : {};
 }
 
+/**
+ * 只保留本次批准 manifest 仍声明、且本 Host 能运行(协议已知)的引擎 id;空列表省略字段。
+ * 批准只来自安装/更新确认里显示过的 `harnesses` 权限行,清单本身不能补写批准。
+ */
+export function approvedHarnessesField(raw: unknown, manifest: GhostManifest): { approvedHarnesses?: string[] } {
+  if (!Array.isArray(raw)) return {};
+  const approved = declaredGhostHarnesses(manifest).map((harness) => harness.id).filter((id) => raw.includes(id));
+  return approved.length > 0 ? { approvedHarnesses: approved } : {};
+}
+
+export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostManifest): {
+  approvedFileOpenerExtensions?: string[];
+} {
+  if (!Array.isArray(raw)) return {};
+  const approved = manifest.fileOpener?.extensions.filter(extension => raw.includes(extension));
+  return approved?.length ? { approvedFileOpenerExtensions: approved } : {};
+}
+
 export function createGhostInstallReceipt(input: {
+  approvedHarnesses?: readonly string[];
+  approvedFileOpenerExtensions?: readonly string[];
   approvedCindyModelActions?: readonly string[];
   simulatorPreviousRelId?: string;
   simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
@@ -1325,6 +1376,7 @@ export function createGhostInstallReceipt(input: {
   approvedAutoTools?: readonly string[];
   observeCapabilityApproved?: true;
   companionsCapabilityApproved?: true;
+  checksCapabilityApproved?: true;
   manifest: GhostManifest;
   localeResources: Record<string, GhostManifestLocaleResource>;
   enabled: boolean;
@@ -1365,6 +1417,9 @@ export function createGhostInstallReceipt(input: {
     ...(input.observeCapabilityApproved === true ? { observeCapabilityApproved: true as const } : {}),
     ...(input.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
     ...approvedCindyModelActionsField(input.approvedCindyModelActions, input.manifest),
+    ...approvedHarnessesField(input.approvedHarnesses, input.manifest),
+    ...approvedFileOpenerExtensionsField(input.approvedFileOpenerExtensions, input.manifest),
+    ...(input.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
     ...(input.packageSha256 ? { packageSha256: input.packageSha256 } : {}),
     ...(input.iconDataUrl ? { iconDataUrl: input.iconDataUrl } : {}),
     ...(input.installOrigin !== undefined ? { installOrigin: input.installOrigin } : {}),
@@ -1586,6 +1641,9 @@ function validateReceipt(
       ...(value.observeCapabilityApproved === true ? { observeCapabilityApproved: true as const } : {}),
       ...(value.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
       ...approvedCindyModelActionsField(value.approvedCindyModelActions, manifestResult.manifest),
+      ...approvedHarnessesField(value.approvedHarnesses, manifestResult.manifest),
+      ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
+      ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
       ...(typeof value.packageSha256 === 'string' ? { packageSha256: value.packageSha256 } : {}),
       ...(typeof value.iconDataUrl === 'string' ? { iconDataUrl: value.iconDataUrl } : {}),
       ...(installOrigin !== undefined ? { installOrigin } : {}),

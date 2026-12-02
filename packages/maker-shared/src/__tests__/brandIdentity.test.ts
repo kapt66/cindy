@@ -16,6 +16,7 @@ import {
   brandExecutableName,
   brandFileAssociationProgId,
   brandUserDataDirName,
+  buildTaskDeepLink,
   legacyDialogueUserDataDirNames,
   resolveCindyRegion,
 } from '../brandIdentity.js';
@@ -208,6 +209,14 @@ describe('派生 helper', () => {
     expect(CINDY_INTEROP_PRIMARY_SCHEME).toBe('cindy');
     expect(CINDY_INTEROP_DEEP_LINK_SCHEMES).toEqual(['cindy', 'xdt-maker']);
     expect(Object.isFrozen(CINDY_INTEROP_DEEP_LINK_SCHEMES)).toBe(true);
+  });
+
+  it('buildTaskDeepLink 本机链接用主 scheme cindy-meka://', () => {
+    expect(buildTaskDeepLink('abc')).toBe('cindy-meka://session/abc');
+  });
+
+  it('buildTaskDeepLink 带 deviceId 的跨设备链接用上游互操作 cindy://（WL-6.2）', () => {
+    expect(buildTaskDeepLink('abc', 'dev-1')).toBe('cindy://session/abc?device=dev-1');
   });
 
   it('allUserDataDirNames 正式目录名恒为首位 + 全部历史值', () => {

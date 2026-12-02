@@ -2,7 +2,7 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import type { ControlSteerOutcome } from './agent-input-coordinator.desktop.js';
 
 export type SessionQueueControlFailureCode =
-  'QUEUED_MESSAGE_NOT_FOUND' | 'MESSAGE_CONSUMING' | 'NOT_AUTHORIZED' | 'INVALID_ARGS';
+  'QUEUED_MESSAGE_NOT_FOUND' | 'MESSAGE_CONSUMING' | 'NOT_AUTHORIZED' | 'INVALID_ARGS' | 'UNSUPPORTED_CAPABILITY';
 
 export type SessionQueueControlResult =
   | { ok: true; queuedMessageId: string }
@@ -16,6 +16,8 @@ export interface SessionQueueControlSnapshot {
   pendingQueue: AgentInputQueuedMessage[];
   consumingClientIds: string[];
 }
+
+export type UnsupportedQueueSnapshot = { ok: false; errorCode: 'UNSUPPORTED_CAPABILITY'; message: string };
 
 /** 排队消息转插话没插成时的原因；消息仍留在队列里。 */
 export type QueuedSteerFallbackReason =
@@ -37,7 +39,7 @@ export type SessionQueueMoveResult =
   | Exclude<SessionQueueControlResult, { ok: true }>;
 
 export interface SessionQueueControlDeps {
-  getSnapshot(sessionId: string): Promise<SessionQueueControlSnapshot>;
+  getSnapshot(sessionId: string): Promise<SessionQueueControlSnapshot | UnsupportedQueueSnapshot>;
   replaceQueuedMessage(sessionId: string, clientId: string, next: AgentInputQueuedMessage, expected?: AgentInputQueuedMessage): boolean;
   removeQueuedMessage(sessionId: string, clientId: string, expected?: AgentInputQueuedMessage): boolean;
   steerQueuedMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
@@ -50,7 +52,7 @@ export interface SessionQueueControlDeps {
 
 export type SessionQueueAuthorization = (
   item: AgentInputQueuedMessage,
-) => { ok: true } | { ok: false; message: string };
+) => { ok: true } | { ok: false; message: string; errorCode?: 'UNSUPPORTED_CAPABILITY' };
 
 type BaseControlParams = {
   sessionId: string;
@@ -70,6 +72,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
     { ok: true; item: AgentInputQueuedMessage } | Exclude<SessionQueueControlResult, { ok: true }>
   > {
     const snapshot = await deps.getSnapshot(params.sessionId);
+    if ('errorCode' in snapshot) return snapshot;
     if (snapshot.consumingClientIds.includes(params.queuedMessageId)) {
       return consumingFailure(params.queuedMessageId);
     }
@@ -81,7 +84,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
     if (!authorization.ok) {
       return {
         ok: false,
-        errorCode: 'NOT_AUTHORIZED',
+        errorCode: authorization.errorCode ?? 'NOT_AUTHORIZED',
         message: authorization.message,
       };
     }
@@ -93,6 +96,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
     queuedMessageId: string,
   ): Promise<Exclude<SessionQueueControlResult, { ok: true }>> {
     const latest = await deps.getSnapshot(sessionId);
+    if ('errorCode' in latest) return latest;
     return latest.consumingClientIds.includes(queuedMessageId)
       ? consumingFailure(queuedMessageId)
       : missingFailure(queuedMessageId);
@@ -100,10 +104,10 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
 
   return {
     async update(
-      params: BaseControlParams & {
-        message: string;
-        rebuild: (item: AgentInputQueuedMessage, message: string) => AgentInputQueuedMessage;
-      },
+      params: BaseControlParams & { message: string } & (
+        | { rebuild: (item: AgentInputQueuedMessage, message: string) => AgentInputQueuedMessage }
+        | { updateText: (expected: AgentInputQueuedMessage) => boolean }
+      ),
     ): Promise<SessionQueueControlResult> {
       if (params.message.trim().length === 0) {
         return { ok: false, errorCode: 'INVALID_ARGS', message: 'message must not be empty' };
@@ -111,6 +115,11 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
       const resolved = await resolve(params);
       if (!resolved.ok) return resolved;
       await params.beforeMutation?.();
+      if ('updateText' in params) {
+        return params.updateText(resolved.item)
+          ? { ok: true, queuedMessageId: params.queuedMessageId }
+          : classifyLostRace(params.sessionId, params.queuedMessageId);
+      }
       const next = params.rebuild(resolved.item, params.message);
       if (
         next.clientId !== params.queuedMessageId ||

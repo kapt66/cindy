@@ -3,6 +3,10 @@
 > **状态**：权威开发规则（authoritative）
 > **读取时机**：修改 Desktop 远程任务启动、恢复、SSH preflight、MCPRouter tunnel 或
 > `remoteHostId` 处理时。
+> **适用路径**：`apps/desktop/src/main/maker-host/remote-session-routing.ts`、
+> `apps/desktop/src/main/maker-host/remote-tunnel-dispatch.ts`、
+> `apps/desktop/src/main/maker-host/mcpr-tunnel.ts`、`apps/desktop/src/main/maker-host/pi-mcpr-remote.ts`、
+> `apps/desktop/src/shared/meka-router.ts`
 
 ## 1. 三种远程身份
 

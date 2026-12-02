@@ -1,5 +1,17 @@
 # Browser Use：三种浏览器后端的共同规则
 
+> **读取时机**：新增或修改 Browser Use（专用浏览器、侧边栏、「我的浏览器」）的工具层、配方目录、
+> 外链处理或任一浏览器后端之前
+> **适用路径**：`packages/lizi-mcps/src/browser/**`、`packages/browser-control-runtime/**`、
+> `packages/opencli-vendor/**`、`apps/desktop/src/main/browser-recipes/**`、
+> `apps/desktop/src/main/mcp-integrations/**/browser*`、
+> `apps/desktop/src/main/mcp-integrations/browser-*/**`、
+> `apps/desktop/src/main/{rsb-browser-bridge,browser-extension}/**`、
+> `apps/desktop/src/main/browser-backend-settings-store*`、
+> `apps/desktop/src/main/cindy-brain/browserExtensionSlot.ts`、
+> `apps/desktop/src/shared/{browserBackend,rsbBrowserBridge}.ts`、
+> `apps/desktop/src/renderer/features/right-sidebar/plugins/web-browser/**`
+
 Browser Use 有三种执行端，由用户在 Browser Use 设置里选：专用浏览器（独立实例，`external`）、
 侧边栏（`rsb-webview`）和「我的浏览器」（经官方 Cindy Chrome 扩展控制用户自己的 Chrome，
 `user-browser`，契约见[插件安全与编写](plugin-security-and-authoring.md)）。本文只放三端共同
@@ -42,6 +54,11 @@ A 读取基线 Git 版本，B 使用当前工具发现和配方但保留基线�
 URL 路径匹配程度、只读用途排序；`recommendationPaths` 是字面路径段加 `:参数` 的前缀模板，
 不执行正则或脚本。推荐不会自动执行配方，也不代表授权。推荐去重包含候选集合，避免访问
 首页后吞掉后续帖子页的不同候选，同时不为每条帖子重复推送同一组。
+
+推荐与执行共用同一道能力门控（`recipeUnsupportedByBackend`）：当前后端跑不了的配方（例如「我的浏览器」
+没有调试接口时的 opencli 适配器）不进入导航推荐和带 `intent` 的站点指南查询，也不占推荐名额；
+完整站点指南仍列出它们，但标 `runnable:false`，并在结果里附一次 `runnableHint`。2026-11-25 实测：
+「我的浏览器」打开携程页面时每页都推荐适配器，调用后全部被拒。
 
 X 公开单帖的 `x-tweet` 可返回原图 URL；有图片时输出 `imageReading.status=not_viewed`
 和下一步说明，无图片时不附加。任务依赖图片内容时继续下载并用原生图片工具查看，或在
@@ -318,9 +335,9 @@ node --import tsx scripts/eval-browser-tasks.mjs --live --baseline-ref origin/ma
 完全访问）与自动审核。保留的底线只有：任务文件夹边界（也是共享／远程任务的边界）、不打扰
 用户、防冒充，以及[代输入规则](../product-rules/input-handoff.md)（主人
 填写的密码、验证码等值只交给宿主，不进模型；权限档位与自动审核不能代替它）。
-Agent 自行把后端切到「我的浏览器」的调用
+Agent 自行调用 `setBackend` 切换任意浏览器后端的动作一律
 走任务的权限审批（询问档确认、自动审核档复审、完全访问档放行，见
-`maker-host/mcp-tool-approval-policy.ts`）；用户在设置里选了「我的浏览器」不经过工具调用，也就
+`maker-host/mcp-tool-approval-policy.ts`）；用户在设置里选择浏览器后端不经过工具调用，也就
 不需要审批。Cindy 打开的标签页不设固定数量上限，闲置 10 分钟自动关闭。
 
 ## 「我的浏览器」不占用用户的页签（2026-11-06）

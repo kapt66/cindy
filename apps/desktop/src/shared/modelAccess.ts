@@ -59,18 +59,20 @@ export interface ModelAccessCreditPoolUsage {
 
 export type ModelAccessPromotionalGrantState = 'active' | 'depleted' | 'expired' | 'voided';
 
-/** 这笔赠送的来源。目前只有礼品卡会标注；其余赠送没有此字段。 */
-export type ModelAccessPromotionalGrantSource = {
-  type: 'gift_card';
-  /** 礼品卡的赠送方，由发卡时填写。 */
-  senderName: string;
-};
+/** 赠送的结构化来源，只用于明细展示。 */
+export type ModelAccessPromotionalGrantSource =
+  | {
+      type: 'gift_card';
+      /** 礼品卡的赠送方，由发卡时填写。 */
+      senderName: string;
+    }
+  | { type: 'subscription_rollover' };
 
 export interface ModelAccessPromotionalGrantUsage {
   grantId: string;
   displayName: string | null;
-  /** 仅礼品卡到账的赠送带有；旧版服务端不返回。 */
-  source?: ModelAccessPromotionalGrantSource;
+  /** 滚存或礼品卡来源；旧版服务端可缺省。 */
+  source?: ModelAccessPromotionalGrantSource | null;
   originalAmount: string;
   usedAmount: string;
   remainingAmount: string;
@@ -187,6 +189,7 @@ export interface ModelAccessGatewayModel extends ModelGroupPricing {
   id: string;
   /** v5 entitlement projection; missing only on persisted/legacy snapshots. */
   availability?: 'available' | 'requires_payment';
+  silentSwitch?: boolean;
   /**
    * Gateway 原生 mode(issue #882:权威分类字段,字段值不改名)。原样透传,可能
    * 缺省(旧缓存 / 服务端尚未覆盖到的模型)——**不代表**本条目已被服务端判定

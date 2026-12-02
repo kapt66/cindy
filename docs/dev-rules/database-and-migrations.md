@@ -2,7 +2,11 @@
 
 > **状态**：权威开发规则（authoritative）
 > **读取时机**：修改 `apps/desktop/src/main/localDb/`、数据库 schema、Drizzle migration、
-> migration companion script 或运行期数据库访问之前
+> migration companion script 或运行期数据库访问之前（新增表／列／migration 前先核对「Schema 变更克制原则」）
+> **适用路径**：`apps/desktop/src/main/localDb/**`、`apps/desktop/drizzle/**`、
+> `apps/desktop/drizzle.config.ts`、`apps/desktop/scripts/validate-migrations.mjs`、
+> `apps/desktop/scripts/lib/migration-freeze.mjs`、`scripts/ci-database-tests.mjs`、
+> `scripts/dev-migration-policy.mjs`
 
 本文只治理 Desktop 的 Drizzle／SQLite。本仓不包含服务端数据库；服务端 migration 以
 对应服务端仓规则为准。
@@ -34,6 +38,26 @@
 实现见 `apps/desktop/forge-prune-runtime.ts`，回归见
 `apps/desktop/scripts/runtime-deps-packaging.test.mjs`。
 
+## Schema 变更克制原则（避免数据库膨胀）
+
+本地 SQLite migration 进入 `main` 即永久冻结、不可回退。每新增一张表、一列或一条
+migration，都会永久沉淀在所有用户的数据库、`drizzle/meta/*_snapshot.json`、迁移回放
+链路、存量升级兼容面，以及配套的状态同步、IPC、跨版本能力探测与测试里。
+
+新增或修改持久 schema 前，必须同时满足以下四项判据；任一项不成立，就不要改数据库：
+
+1. **有明确且持续使用的真实读写闭环**：必须同时存在已落地的生产写入方与消费方（用户可见
+   入口或稳定自动流程）。不为“顺手预留”“以防万一”或“仅靠人工排障时可选传参”提前加表
+   或加列。
+2. **无法用现有结构或运行期机制合理替代**：先评估能否通过修根因消除该状态、复用已有字段、
+   保持在内存／派生状态（例如只做表单来源标注而不落库的临时意图），或放入已有配置文件／
+   JSON 存储。仅当数据必须跨重启持久化，且确需 SQL 查询、索引或事务一致性时才进 SQLite
+   schema。
+3. **收益大于全链路维护成本**：评估的不只是“加一两列 DDL”，要一并计入因此引入的平行
+   状态机、周期扫库、并发 CAS／竞态防护、跨端版本兼容位以及迁移序号冲突成本。
+4. **先说明理由与替代方案再动手**：若任务本身未明确要求改动数据库，在生成 migration 之前
+   必须先向用户或需求方说明为何无法不改表及取舍依据，取得确认后再实施。
+
 ## Append-only 不变量
 
 - 已进入 canonical 产品分支的 `NNNN_*.sql` 及其同名
@@ -55,7 +79,7 @@
     纯粹的编号占位，用来保持与已发布 Meka 链的序号一致。
   它们必须原样保留：序号连续是对已升级用户的 `migration_history` 承诺，删掉或换号会让存量
   Meka 安装的迁移历史对不上。
-  **编号现状（2026-11-17 第八轮上游同步后；本轮前已发布 `0000`–`0131`）**：历史上看，第三轮同步**之前**的
+  **编号现状（2026-12-02 第九轮上游同步后；本轮前已发布 `0000`–`0152`）**：历史上看，第三轮同步**之前**的
   Meka 已发布谱系是 `0000`–`0112`（其中 `0110`–`0112` 是 Meka 自有增量），第三轮同步把上游 `0110`–`0114` 顺移追加为 Meka 的 **`0113`–`0117`**
   （`0113_abandoned_scarlet_witch`、`0114_messy_newton_destine`、`0115_backfill_task_tag_order`、
   `0116_grey_cannonball`、`0117_shared_task_events`），第四轮把上游新增的
@@ -119,20 +143,38 @@
   在 Meka 已发布 schema 与全部历史 SQL/companion 中**零命中**，两条新 migration 全文**无 `DROP`**
   ⇒ 不需要像第七轮 `0139` 那样为 Meka companion 创建的对象打补丁。
   逐条证据见 `docs/migrations/2026-11-17-origin-main-to-meka-main.md` §2.1。
-  **因此「已发布（值得冻结）的 Meka 编号」在第七轮后是 `0000`–`0131`（132 条），
-  第七轮新增到 `0150`，第八轮新增到 `0152`。**
+  **第九轮（2026-12-02）**：上游本轮新增 **21 条**（上游 `0150`–`0170`），顺移追加为 Meka 的
+  **`0153`–`0173`**（+3，与第三～八轮同一偏移；后缀不变）。偏移用 **blob 相等**证明
+  （上游 `0147`/`0148`/`0149` ≡ Meka `0150`/`0151`/`0152`，旁证 `0144`≡`0147`）。SQL 与 companion
+  **逐字节取自上游**：**21 SQL + 15 companion**（上游 `0150`/`0151`/`0154`/`0155`/`0169`/`0170` 无 companion，
+  未凭空补造）。Meka 已占用的 `0150`–`0152` 与上游原号撞号，3 份 `meta/0NNN_snapshot.json` 产生 `AA`，
+  按 Meka 已发布内容取 `:2:`（实测与合并前 `HEAD` 逐字节相同），上游内容改写进新号 `0153`–`0173`。
+  新 snapshot = 上游同内容 + **Meka delta（每份恰 15 项，与第七/八轮同一组表/列/索引/外键）**，
+  变换用三重对照验证（上游 `0147`→Meka `0150`、`0148`→`0151`、`0149`→`0152` 全部逐字节相同），
+  `0152.id` → `0153.prevId` 链自然接上；合并态的 `meta/_journal.json` 重建为
+  **174 条、idx `0..173` 连续无重复、tag 唯一**，既有 `0..152` 段逐字节取自 `HEAD`。
+  **对象碰撞核对：无** —— 新 21 条全文**无 `DROP`、无 `meka_`**，新增列与 Meka 15 项 delta 名称零交集
+  ⇒ 不需要为 Meka companion 创建的对象打补丁。`db:validate` 实跑 **6/6 PASS**（真实输出）：
+  `174 sql / seq 0000..0173`、journal/snapshot 对齐且 `id`/`prevId` 链连续、`drizzle-kit check` 无 drift、
+  `174 snapshot`、**68 个 companion 全 CommonJS**、固定 SHA256 基线冻结 80 SQL + 23 script、
+  canonical 基线冻结 153 SQL + 53 script、`violations=0`。
+  逐条证据见 `docs/migrations/2026-12-02-origin-main-to-meka-main.md` §2.1。
+  **因此「已发布（值得冻结）的 Meka 编号」：第七轮后为 `0000`–`0131`（132 条），第七轮新增到 `0150`，
+  第八轮新增到 `0152`，第九轮新增到 `0173`。** 第九轮结束时 canonical 基线（`meka/main@c349c22493`）
+  冻结的是 `0000`–`0152` 共 153 条 SQL + 53 条 runtime script；本轮新增 `0153`–`0173` 不在冻结集合内，
+  下一轮才冻结。
   更早几轮同步落的是 `0096`–`0107`；处理方式同源，见
   `docs/migrations/2026-10-08-origin-main-to-meka-main.md`、
   `docs/migrations/2026-09-25-origin-main-to-meka-main.md` §4 与
   `docs/migrations/2026-09-origin-main-to-meka-main.md` 的 D4。
   这段编号不在 `migration-baseline.json` 的 SHA256 清单里（该清单只覆盖迁仓前的
   `0000`–`0079`，实测 80 条 SQL + 23 条脚本），由上面第 3 段的 **Git 基线冻结** 保护。
-  `db:validate` 第 6 步报出的 canonical 基线条数是**动态值**，随每次追加而变化：第八轮实测为
-  **固定 SHA256 基线 80 条 SQL + 23 条 runtime script、canonical 基线冻结 151 条 SQL + 52 条 runtime script**
-  （`151` = 第七轮结束时的 `0000`–`0150`，本轮新增的 `0151`–`0152` 不在冻结集合内；
-  第七轮该值是 `132` SQL + `47` script，第六轮 `127` SQL + `45` script）。
-  同一次 `db:validate` 的 6 步实测（第八轮）：`153 sql / seq 0000..0152`、`153 snapshot 与 journal 对齐且
-  `id`/`prevId` 链连续`、`drizzle-kit check` 无 drift、**53 个 companion 全 CommonJS**。
+  `db:validate` 第 6 步报出的 canonical 基线条数是**动态值**，随每次追加而变化：第九轮实测为
+  **固定 SHA256 基线 80 条 SQL + 23 条 runtime script、canonical 基线冻结 153 条 SQL + 53 条 runtime script**
+  （`153` = 本轮结束时的 `0000`–`0152`，本轮新增的 `0153`–`0173` 不在冻结集合内；
+  第八轮该值是 `151` SQL + `52` script，第七轮 `132` SQL + `47` script，第六轮 `127` SQL + `45` script）。
+  同一次 `db:validate` 的 6 步实测（第九轮）：`174 sql / seq 0000..0173`、`174 snapshot 与 journal 对齐且
+  `id`/`prevId` 链连续`、`drizzle-kit check` 无 drift、**68 个 companion 全 CommonJS**。
   该数字随每轮同步变化，改动 migration 时**以命令实际输出为准，不要把这里的数字当断言**。
 - 生成 migration 前先基于最新 canonical 产品分支：Cindy Meka 使用 `meka/main`，上游
   checkout 使用 `origin/main`。同步上游时还要显式检查 `origin/main` 的新编号是否与
@@ -202,6 +244,12 @@ tier 中的相关测试；删除源码、fixture 变化或无法确定事件基�
 - companion 接收同步 `better-sqlite3` 实例，在受控 migration 事务内使用 `.get()`、
   `.all()`、`.run()` 是契约的一部分；不要把这种同步写法复制到运行期业务代码。
 
+### 历史用量估值的原币修复
+
+0159 纠正旧客户端按固定 6.7 折算的订阅估值。能从旧版内置美元报价或明确换汇标记判断来源的记录在升级时自动恢复。后期的人民币参考估值也可能来自用户自填单价。对这类记录，先核实当时的供应商、模型及原始报价，再由账号所有者确认具体记录。
+
+支持人员可在升级前将确认清单保存为该账号 SQLite 文件旁的 `<数据库文件名>.native-usd-estimates.json`，限制为本人可读写。清单为版本 1 的 JSON 对象，`records` 中每项包含 `id`、毫秒时间戳 `createdAt`、折算后的人民币 `amount`、当轮 `provider` 和按原顺序排列的 `models`。升级逐条复核快照和估值类型。模型日汇总仅在原金额可与已恢复的明细完整对账时迁移；token 计数随原行保留。真实费用和无法核实的币种保留原值。确认清单仅限本机，不进入 Git、日志或支持工单。
+
 ## 未合入 Migration 与本地数据
 
 - 未进入 `main` 的 migration 禁止连接共享 Cindy userData 运行；否则分支换号或回退后会让
@@ -219,6 +267,10 @@ tier 中的相关测试；删除源码、fixture 变化或无法确定事件基�
   指纹，并以窗口及认证／数据库共同就绪作为启动成功，失败不恢复旧数据库覆盖用户记录。
 
 ## 运行期数据库访问
+
+### 删除任务与归档
+
+桌面删除任务时保留任务 ID 和删除状态，供同步与定时任务识别。正文、标题、列表预览、摘要、全文搜索记录和向量任务关联随删除事务一起清除。归档保留这些数据，可以恢复。0163 对历史上已标为删除的任务执行同样清理。若写入连接未加载 sqlite-vec，仅暂存待清理的向量行号，下次加载扩展时清除对应的索引行。此操作只涉及 Cindy 本机聊天数据库。
 
 ### Schema 租约的发布与故障恢复（#7135）
 
@@ -356,7 +408,8 @@ UDF 是连接级的、不进 schema。持久触发器体内引用 UDF 时，任�
 
 ## Review 清单
 
-1. 这次是否真的需要 schema 变化，还是只需运行时代码调整？
+1. 是否通过「Schema 变更克制原则」四项判据（真实读写闭环、无法用现有结构或运行期机制合理替代、
+   全链路收益大于成本、未明确要求改库时已先确认），而不是把可由运行时逻辑解决的状态塞进永久 schema？
 2. migration 是否基于最新主干生成，且只追加未合入的新序号？
 3. SQL、snapshot、journal、schema 与可选 companion 是否表达同一最终结构？
    新增 migration 文件本体是否零注释？

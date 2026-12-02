@@ -6,6 +6,10 @@ export interface NewMakerDialogueTargetRequest {
   deviceName: string | null;
   /** 通用新建只继承电脑；同机时保留草稿项目及用户选择。 */
   preserveWorkspaceIfSameDevice?: boolean;
+  /** 跨窗口打开通用新建时透传源窗口远程草稿目录（新窗口 sanitize 会清空它）。 */
+  workingDir?: string | null;
+  /** 跨窗口打开通用新建时透传源窗口远程草稿的显式「仅对话」选择。 */
+  explicitNoProject?: boolean;
 }
 
 export interface NewMakerFolderPickerRequest {
@@ -50,6 +54,8 @@ export interface NewMakerRouteState {
   newMakerIntent?: NewMakerNavigationIntent;
   /** @deprecated 由 `newMakerIntent` 取代；仅为旧路由记录兼容。 */
   dialogueTargetRequest?: NewMakerDialogueTargetRequest;
+  /** 上游：新建任务时恢复上次创建的工作区（页面形态提示，不是一次性意图，跨 history 保留）。 */
+  restoreLastCreatedWorkspace?: true;
   /** @deprecated 由 `newMakerIntent` 取代；仅为旧路由记录兼容。 */
   folderPickerRequest?: NewMakerFolderPickerRequest;
   /** @deprecated 由 `newMakerIntent` 取代；仅为旧路由记录兼容。 */
@@ -97,12 +103,13 @@ let dialogueTargetRequestSequence = 0;
 let folderPickerRequestSequence = 0;
 let psbTargetRequestSequence = 0;
 
-/** These requests select local/device-link execution, never an SSH workspace. */
+/** Compare both transport identities: equal paths may belong to different hosts. */
 export function isSameNewMakerDevice(
   deviceId: string | null,
   draft: { deviceLinkDeviceId?: string | null; remoteHostId?: string | null },
+  remoteHostId: string | null = null,
 ): boolean {
-  return !draft.remoteHostId && deviceId === (draft.deviceLinkDeviceId ?? null);
+  return (draft.remoteHostId ?? null) === remoteHostId && deviceId === (draft.deviceLinkDeviceId ?? null);
 }
 
 function readRequestId(value: unknown): string | null {
@@ -137,6 +144,20 @@ function parseDialogueIntent(value: unknown): NewMakerNavigationIntent | null {
   if (deviceId !== null && (typeof deviceId !== 'string' || deviceId.length === 0)) return null;
   if (deviceName !== null && typeof deviceName !== 'string') return null;
   if (deviceId === null && deviceName !== null) return null;
+  // 上游新增的跨窗口透传字段（远程草稿目录 / 显式「仅对话」）：只在设备目标存在时才有意义。
+  const rawWorkingDir = record.workingDir;
+  if (rawWorkingDir !== undefined && rawWorkingDir !== null) {
+    if (deviceId === null || typeof rawWorkingDir !== 'string' || rawWorkingDir.trim().length === 0) {
+      return null;
+    }
+  }
+  const workingDir = typeof rawWorkingDir === 'string' ? rawWorkingDir : null;
+  if (record.explicitNoProject !== undefined && typeof record.explicitNoProject !== 'boolean') {
+    return null;
+  }
+  if (record.explicitNoProject === true && (deviceId === null || workingDir !== null)) {
+    return null;
+  }
   return {
     kind: 'dialogue',
     requestId,
@@ -145,6 +166,8 @@ function parseDialogueIntent(value: unknown): NewMakerNavigationIntent | null {
     ...(record.preserveWorkspaceIfSameDevice === true
       ? { preserveWorkspaceIfSameDevice: true }
       : {}),
+    ...(workingDir ? { workingDir } : {}),
+    ...(record.explicitNoProject === true ? { explicitNoProject: true } : {}),
   };
 }
 
@@ -180,7 +203,29 @@ export function readNewMakerNavigationIntent(state: unknown): NewMakerNavigation
   if (!state || typeof state !== 'object' || Array.isArray(state)) return null;
   const record = state as Record<string, unknown>;
   const written = parseIntent(record.newMakerIntent);
-  if (written) return written;
+  if (written) {
+    // 上游本轮有入口同时写 `newMakerIntent` 与**部分字段**的旧 `dialogueTargetRequest`
+    // （旧对象没有 requestId，不能单独通过校验；它是同一导航的补充字段载体）。以新格式为主，
+    // 只把旧对象里携带的加性字段补进来，避免 `preserveWorkspaceIfSameDevice` / `workingDir` /
+    // `explicitNoProject` 在读取端被静默丢弃。
+    if (written.kind === 'dialogue' && record.dialogueTargetRequest
+      && typeof record.dialogueTargetRequest === 'object' && !Array.isArray(record.dialogueTargetRequest)) {
+      const legacy = record.dialogueTargetRequest as Record<string, unknown>;
+      return {
+        ...written,
+        ...(!written.preserveWorkspaceIfSameDevice && legacy.preserveWorkspaceIfSameDevice === true
+          ? { preserveWorkspaceIfSameDevice: true }
+          : {}),
+        ...(!written.workingDir && typeof legacy.workingDir === 'string' && legacy.workingDir.trim().length > 0
+          ? { workingDir: legacy.workingDir }
+          : {}),
+        ...(!written.explicitNoProject && legacy.explicitNoProject === true
+          ? { explicitNoProject: true }
+          : {}),
+      };
+    }
+    return written;
+  }
   const dialogue = parseDialogueIntent(record.dialogueTargetRequest);
   if (dialogue) return dialogue;
   const folderRequestId = readRequestId(record.folderPickerRequest);
@@ -311,6 +356,8 @@ export function readNewMakerDialogueTargetRequest(
     deviceId: intent.deviceId,
     deviceName: intent.deviceName,
     ...(intent.preserveWorkspaceIfSameDevice ? { preserveWorkspaceIfSameDevice: true } : {}),
+    ...(intent.workingDir ? { workingDir: intent.workingDir } : {}),
+    ...(intent.explicitNoProject ? { explicitNoProject: true } : {}),
   };
 }
 

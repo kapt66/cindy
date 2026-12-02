@@ -60,9 +60,11 @@ import { resolveSafe as resolveCindyMediaUrl, getBlobsRoot as cindyMediaBlobsRoo
 import { app } from 'electron';
 
 import {
+  XDTSHARE_ACP_MIN_READER_VERSION,
   XDTSHARE_FORMAT_VERSION,
   XDTSHARE_MIN_READER_VERSION,
   XDTSHARE_ORCA_MIN_READER_VERSION,
+  type XdtshareAgentKind,
   type XdtshareFidelity,
   type XdtshareManifest,
   type XdtshareManifestEntry,
@@ -169,6 +171,7 @@ interface SessionRow {
   model: string;
   effort: string;
   permissionMode: string;
+  providerId: string | null;
   status: string;
   sdkSessionId: string | null;
   totalTokenUsage: number;
@@ -364,9 +367,10 @@ async function collectSessionPhaseA(
   const refs: XdtshareTranscriptRef[] = [];
   let codexState: CodexThreadStateDump | null = null;
 
-  // 任务与消息属于本机，但原生转录属于运行 Agent 的电脑。本机可能残留切换
-  // 供应商之前的同名转录，不能将它当作当前历史；按既有 db-only 格式导出。
-  if (session.agentDeviceId) {
+  // 远程供应商任务的原生转录在运行 Agent 的电脑上；插件引擎(acp)的原生会话格式
+  // 随外部 CLI/适配器而异、不可跨机搬运。两者均按 db-only 导出，不附原生转录，
+  // 由导入端通过 Cindy 消息历史重建上下文。
+  if (session.agentDeviceId || session.agentKind === 'acp') {
     return {
       session, messages, zipPrefix, sdkSessionIds, activeSdkSessionId, candidates, refs, codexState,
     };
@@ -543,13 +547,14 @@ async function readSessionPhaseB(
       }
     }
   }
-  if (session.agentKind === 'pi' || session.agentDeviceId) {
-    activeSdkSessionId = session.sdkSessionId
-      ? (piPortableIds.get(session.sdkSessionId) ?? null)
-      : null;
+  if (session.agentKind === 'pi' || session.agentKind === 'acp' || session.agentDeviceId) {
+    activeSdkSessionId =
+      session.agentKind === 'pi' && session.sdkSessionId
+        ? (piPortableIds.get(session.sdkSessionId) ?? null)
+        : null;
     bundleMessages = a.messages.map((message) => ({
       ...message,
-      content: session.agentDeviceId && message.role === 'agent_switch'
+      content: (session.agentDeviceId || session.agentKind === 'acp') && message.role === 'agent_switch'
         ? detachAgentSwitchSessionForExport(message.content)
         : message.content,
       agentMeta: rewriteAgentMetaForExport(message.agentMeta, piPortableIds),
@@ -600,7 +605,8 @@ async function collectOrcaWorkerSources(
     if (
       workerSession.agentKind !== 'cc' &&
       workerSession.agentKind !== 'codex' &&
-      workerSession.agentKind !== 'pi'
+      workerSession.agentKind !== 'pi' &&
+      workerSession.agentKind !== 'acp'
     ) {
       throw codedError(
         'SHARE_EXPORT_FAILED',
@@ -643,7 +649,12 @@ export async function exportSessionShare(
       'orca worker sessions cannot be exported directly; export the lead session',
     );
   }
-  if (session.agentKind !== 'cc' && session.agentKind !== 'codex' && session.agentKind !== 'pi') {
+  if (
+    session.agentKind !== 'cc' &&
+    session.agentKind !== 'codex' &&
+    session.agentKind !== 'pi' &&
+    session.agentKind !== 'acp'
+  ) {
     throw codedError('PRECONDITION_FAILED', `unsupported agentKind: ${session.agentKind}`);
   }
 
@@ -821,8 +832,9 @@ export async function exportSessionShare(
   const allRefs = allB.flatMap((b) => b.refs);
   const foundCount = allRefs.filter((t) => t.path !== null).length;
   let fidelity: XdtshareFidelity;
+  const hasDbOnlyMember = allA.some((a) => a.session.agentDeviceId || a.session.agentKind === 'acp');
   if (allRefs.length === 0 || foundCount === 0) fidelity = 'db-only';
-  else if (foundCount === allRefs.length && !allA.some((a) => a.session.agentDeviceId)) fidelity = 'full';
+  else if (foundCount === allRefs.length && !hasDbOnlyMember) fidelity = 'full';
   else fidelity = 'partial';
 
   // ── 打 zip ──
@@ -890,7 +902,8 @@ export async function exportSessionShare(
         teamStatus: orcaSources.teamStatus,
         workers: workerSources.map((w, i): XdtshareOrcaWorkerManifest => ({
           index: i,
-          agentKind: w.session.agentKind as 'cc' | 'codex' | 'pi',
+          agentKind: w.session.agentKind as XdtshareAgentKind,
+          ...(w.session.agentKind === 'acp' ? { providerId: w.session.providerId ?? null } : {}),
           title: w.session.title,
           role: w.record.role,
           label: w.record.label,
@@ -908,20 +921,31 @@ export async function exportSessionShare(
   // 单值：新会话 kind 是普通值，只看 kind 会漏掉绑定。
   const mekaSection: XdtshareMekaManifest | undefined =
     isMekaAssistantSession(session) ? buildMekaSection(session) : undefined;
+  const hasAcpMember =
+    session.agentKind === 'acp' || workerSources.some((w) => w.session.agentKind === 'acp');
+  const bundleVersion = hasAcpMember
+    ? XDTSHARE_ACP_MIN_READER_VERSION
+    : orcaSection
+      ? XDTSHARE_ORCA_MIN_READER_VERSION
+      : XDTSHARE_MIN_READER_VERSION;
 
   const manifest: XdtshareManifest = {
-    // formatVersion 描述"这份包用到了哪一代格式能力":orca 段与 meka 段都是 v2 时代
-    // 的 additive 能力,普通包仍是 1。
-    formatVersion:
-      orcaSection || mekaSection ? XDTSHARE_FORMAT_VERSION : XDTSHARE_MIN_READER_VERSION,
-    // minReaderVersion 只对"旧读端读不懂就会静默丢内容"的段抬门槛:协同包必须让不认识
-    // orca 段的旧读端拒读(否则静默丢全部 Worker)。meka 段只带绑定身份、不带配置内容,
-    // 旧读端跳过它读成普通任务不会引入错路径/凭证,故不抬门槛(保持 1)。
-    minReaderVersion: orcaSection ? XDTSHARE_ORCA_MIN_READER_VERSION : XDTSHARE_MIN_READER_VERSION,
+    // formatVersion 描述"这份包用到了哪一代格式能力":acp 是 v3；orca 段与 meka 段是 v2 时代
+    // 的 additive 能力；普通包仍是 1。
+    formatVersion: hasAcpMember
+      ? XDTSHARE_FORMAT_VERSION
+      : orcaSection || mekaSection
+        ? XDTSHARE_ORCA_MIN_READER_VERSION
+        : XDTSHARE_MIN_READER_VERSION,
+    // minReaderVersion 只对"旧读端读不懂就会静默丢内容"的段抬门槛:含 acp 成员必须 v3,
+    // 协同包必须 v2(否则静默丢全部 Worker)。meka 段只带绑定身份、不带配置内容,旧读端跳过
+    // 它读成普通任务不会引入错路径/凭证,故不抬门槛(保持 1)。
+    minReaderVersion: bundleVersion,
     appVersion: safeAppVersion(),
     platform: process.platform,
     exportedAt: new Date().toISOString(),
-    agentKind: session.agentKind as 'cc' | 'codex' | 'pi',
+    agentKind: session.agentKind as XdtshareAgentKind,
+    ...(session.agentKind === 'acp' ? { providerId: session.providerId ?? null } : {}),
     title: session.title,
     workspaceKind: coarseWorkspaceKind(session.workspaceKind),
     originalWorkingDir: session.workingDir,
@@ -1016,9 +1040,9 @@ function buildSessionSnapshot(
     model: session.model,
     effort: session.effort,
     permissionMode: session.permissionMode,
-    // Pi 只写便携 id；远程供应商没有随包原生历史，不回退到不可恢复的 DB id。
+    // Pi 只写便携 id；远程供应商与插件引擎(acp)没有随包原生历史，不回退到不可恢复的 DB id。
     sdkSessionId:
-      session.agentKind === 'pi' || session.agentDeviceId
+      session.agentKind === 'pi' || session.agentKind === 'acp' || session.agentDeviceId
         ? activeSdkSessionId
         : (activeSdkSessionId ?? session.sdkSessionId),
     totalTokenUsage: session.totalTokenUsage,
@@ -1028,6 +1052,7 @@ function buildSessionSnapshot(
     fastMode: (session.fastMode ?? false),
     planModeEnabled: !!session.planModeEnabled,
     agentKind: session.agentKind,
+    ...(session.agentKind === 'acp' ? { providerId: session.providerId ?? null } : {}),
     codexHistoryHasProductPrompt:
       session.codexHistoryHasProductPrompt == null ? null : !!session.codexHistoryHasProductPrompt,
     clearedAt: session.clearedAt,
@@ -1179,6 +1204,7 @@ async function readSessionRow(sessionId: string): Promise<SessionRow | null> {
         workspace_kind AS workspaceKind,
         model, effort,
         permission_mode AS permissionMode,
+        provider_id AS providerId,
         status,
         sdk_session_id AS sdkSessionId,
         total_token_usage AS totalTokenUsage,

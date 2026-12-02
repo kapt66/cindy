@@ -1,11 +1,12 @@
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { emptyPluginBrowserCache, mergePluginItems, samePluginValue, PLUGIN_CATALOG_REFRESH_MS } from './pluginBrowserCache';
+import { emptyPluginBrowserCache, mergePluginItems, readReusedMarketIcon, reuseMarketIcon, samePluginValue, PLUGIN_CATALOG_REFRESH_MS, type MarketIconCache } from './pluginBrowserCache';
 import { ghostWebviewOwnerKey } from './ghostPluginViewModel';
 import { pluginMarketApiForSurface, type PluginMarketSurface } from './pluginMarketSurface';
 import { resolveSystemLocale } from '../../../../shared/locale';
 import type { PluginGridCache } from '../PluginVirtualGrid';
 import type { PluginMarketItem, PluginMarketSnapshot } from '../../../../shared/pluginMarket';
 import type { PluginManagementSnapshot } from '../../../../shared/pluginManagement';
+import type { PluginCatalogFilter } from './pluginMarketPresentation';
 
 /**
  * 目录缓存按 surface 分槽：Cindy 与 Meka 页各有一份目录与在途请求。
@@ -18,11 +19,15 @@ function emptyCatalogMemory(surface: PluginMarketSurface) {
     // 来源筛选档位是渲染层分类的回显槽：除协议 scope（`personal` 等）外也承接
     // `PluginPresentationOrigin` 的渠道专用分类（`personal-meka`，见 §6.75）。
     originFilter: 'all' as 'all' | 'public' | 'organization' | 'personal' | 'custom' | 'local' | 'personal-meka',
+    searchScope: 'all' as PluginCatalogFilter,
     installedLimit: 10, marketTotal: null as number | null,
     browser: { current: emptyPluginBrowserCache() },
+    marketIcons: new Map() as MarketIconCache,
     installedGrid: { columns: 2, measurements: [] } as PluginGridCache, installedQuery: '',
     scroll: { offset: 0, anchor: null as { id: string; top: number } | null },
     todayPool: [] as PluginMarketItem[], consumedToday: new Set<string>(), todayLoaded: false,
+    recommendationOrder: { ids: [] as string[] },
+    recommendationBatch: [] as string[],
     snapshot: null as PluginMarketSnapshot | null,
     remoteSnapshot: null as PluginManagementSnapshot | null,
     catalogPaging: false,
@@ -44,7 +49,11 @@ export function pluginCatalogPartitionKey(ownerKey: string, locale: string, gene
 }
 
 /** View state only, for this renderer lifetime. Never restores actions or authority. */
-export function pluginCatalogMemory(ownerKey: string, target: string, surface: PluginMarketSurface): CatalogMemory {
+export function pluginCatalogMemory(
+  ownerKey: string,
+  target: string,
+  surface: PluginMarketSurface = 'plugins',
+): CatalogMemory {
   // 同一 target（本机或某台远端电脑）下，两个 surface 的目录缓存必须是两份：
   // 否则先打开的页面会把 snapshot、在途 flight 与刷新时间留给另一个页面。
   const slot = JSON.stringify([target, surface]);
@@ -55,7 +64,34 @@ export function pluginCatalogMemory(ownerKey: string, target: string, surface: P
   return memory;
 }
 
-export function usePluginCatalogState<K extends 'query' | 'catalogTab' | 'originFilter' | 'installedLimit' | 'marketTotal' | 'todayPool' | 'consumedToday' | 'todayLoaded' | 'snapshot' | 'remoteSnapshot' | 'catalogPaging' | 'catalogRevision'>(
+/** A new page visit starts at Installed; data stays warm across route changes. */
+export function usePluginCatalogMemory(
+  ownerKey: string,
+  target: string,
+  surface: PluginMarketSurface = 'plugins',
+): CatalogMemory {
+  const memory = pluginCatalogMemory(ownerKey, target, surface);
+  const visit = useRef<CatalogMemory | null>(null);
+  if (visit.current !== memory) {
+    visit.current = memory;
+    memory.query = '';
+    memory.catalogTab = 'installed';
+    memory.originFilter = 'all';
+    memory.searchScope = 'all';
+    memory.installedLimit = 10;
+    memory.scroll = { offset: 0, anchor: null };
+    // Keep page contents and measurements, but never scroll a fresh visit to
+    // an anchor belonging to the page that was closed.
+    for (const grid of [memory.installedGrid, memory.browser.current.grid,
+      ...[...(memory.browser.current.variants?.values() ?? [])].map(cache => cache.grid)]) {
+      delete grid.offset;
+      delete grid.restore;
+    }
+  }
+  return memory;
+}
+
+export function usePluginCatalogState<K extends 'query' | 'catalogTab' | 'originFilter' | 'searchScope' | 'installedLimit' | 'marketTotal' | 'todayPool' | 'consumedToday' | 'todayLoaded' | 'recommendationBatch' | 'snapshot' | 'remoteSnapshot' | 'catalogPaging' | 'catalogRevision'>(
   memory: CatalogMemory, key: K,
 ): [CatalogMemory[K], Dispatch<SetStateAction<CatalogMemory[K]>>] {
   const [state, setState] = useState({ memory, value: memory[key] });
@@ -106,13 +142,32 @@ export function readLocalPluginSnapshot(memory: CatalogMemory, force = false, re
   return flight;
 }
 
-export function readPluginRecommendations(memory: CatalogMemory): Promise<PluginMarketItem[]> {
+async function renewRecommendationIcons(memory: CatalogMemory, visible: readonly PluginMarketItem[]): Promise<PluginMarketItem[]> {
+  const renewed = new Map(visible.filter(item => item.icon).map(item =>
+    [item, readReusedMarketIcon(memory.marketIcons, item, true)] as const));
+  const missing = [...renewed].filter(([item, cached]) => item === cached).map(([item]) => item);
+  if (missing.length) {
+    const result = await window.electronAPI.pluginMarket.recommendations(missing.map(item => item.pluginId));
+    const iconsById = new Map(result.map(({ pluginId, releaseId, icon }) => [pluginId, { releaseId, icon }]));
+    for (const item of missing) {
+      const current = iconsById.get(item.pluginId);
+      // The recommendation snapshot owns the card. Use a renewed URL only for its release.
+      const icon = current?.releaseId === item.releaseId ? current.icon : null;
+      renewed.set(item, reuseMarketIcon(memory.marketIcons, readReusedMarketIcon(memory.marketIcons, { ...item, icon }, true)));
+    }
+  }
+  return memory.todayPool.map(item => renewed.get(item) ?? item);
+}
+
+export function readPluginRecommendations(memory: CatalogMemory, renewItems?: readonly PluginMarketItem[]): Promise<PluginMarketItem[]> {
+  // Renew the visible identities without drawing a new recommendation pool.
+  if (renewItems) return renewRecommendationIcons(memory, renewItems);
   if (memory.recommendationsFlight) return memory.recommendationsFlight;
   if (memory.todayLoaded && Date.now() - memory.recommendationsAt < PLUGIN_CATALOG_REFRESH_MS) return Promise.resolve(memory.todayPool);
   // Meka 渠道没有 recommendations 端点，推荐位只在 plugins 面渲染；这里固定读 Cindy 渠道。
   const flight = window.electronAPI.pluginMarket.recommendations().then(next => {
     memory.recommendationsAt = Date.now();
-    return mergePluginItems(memory.todayPool, next);
+    return mergePluginItems(memory.todayPool, next, false, memory.marketIcons);
   }).finally(() => { if (memory.recommendationsFlight === flight) memory.recommendationsFlight = null; });
   memory.recommendationsFlight = flight;
   return flight;

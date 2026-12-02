@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import nativeFallbackPrompt from '../codex-native-fallback-prompt.md?raw';
 
 import {
@@ -10,12 +10,14 @@ import {
   prepareCodexCustomContextCatalog,
   prepareCodexGuestModelCatalog,
   patchCodexModelMaxContextWindow,
+  readNativeCodexCatalog,
   nativeCodexFallbackModel,
 } from '../codex-custom-context-catalog.js';
 
 const tempRoots: string[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(tempRoots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
 
@@ -230,27 +232,82 @@ describe('Codex custom context model catalog', () => {
     else expect(catalog.models).toContainEqual(native);
   });
 
-  it.each(['\n', '\r\n'] as const)('preserves verified native unknown-model behavior with %j line endings', async (lineEnding) => {
+  // #14458 unit: real custom/guest catalog preparation must preserve exact native
+  // metadata with a prompt crossing the scan boundary, without reading the whole
+  // executable into memory. Previous tiny fixtures never exercised that budget.
+  it.each(['\n', '\r\n'] as const)('bounds binary reads and preserves unknown-model behavior with %j line endings', async (lineEnding) => {
     const { root, binaryPath } = await createFixtureBinary({ models: [{ slug: 'gpt-5.4' }] }, lineEnding);
     const instructions = nativeFallbackPrompt.replace(/\r?\n/g, lineEnding);
+    await fs.writeFile(path.join(root, 'models_cache.json'), '{"models":[{"slug":"gpt-5.4"}]}');
+    await fs.truncate(binaryPath, 1024 * 1024 - Math.floor(Buffer.byteLength(instructions) / 2));
     await fs.appendFile(binaryPath, instructions);
-    const result = await prepareCodexCustomContextCatalog({ binaryPath, codexHome: root,
-      modelId: 'glm-5.3', contextWindow: 500_000, scanChunkBytes: 64 });
-    const catalog = JSON.parse(await fs.readFile(result.catalogPath, 'utf8'));
+    const readFile = fs.readFile.bind(fs);
+    vi.spyOn(fs, 'readFile').mockImplementation((...args) => {
+      if (args[0] === binaryPath) throw new Error('whole-executable allocation exceeds the scan budget');
+      return readFile(...args);
+    });
+    const [custom, guest] = await Promise.all([
+      prepareCodexCustomContextCatalog({ binaryPath, codexHome: root,
+        modelId: 'glm-5.3', contextWindow: 500_000 }),
+      prepareCodexGuestModelCatalog({ binaryPath, codexHome: root, modelIds: ['glm-5.3'] }),
+    ]);
+    const catalog = JSON.parse(await fs.readFile(custom.catalogPath, 'utf8'));
     expect(catalog.models[1]).toEqual({ ...nativeCodexFallbackModel('glm-5.3', instructions),
       context_window: 500_000, max_context_window: 500_000, auto_compact_token_limit: 450_000 });
+    expect(JSON.parse(await fs.readFile(guest.catalogPath, 'utf8')).models)
+      .toEqual([nativeCodexFallbackModel('glm-5.3', instructions)]);
   });
 
-  it('keeps user-owned catalog instructions untouched', async () => {
+  // #14458 unit: the old whole-file search preferred LF even when CRLF appeared
+  // first. Streaming must preserve that observable catalog content across chunks.
+  it('prefers the exact LF fallback after an earlier CRLF match', async () => {
+    const { root, binaryPath } = await createFixtureBinary({ models: [{ slug: 'gpt-5.4' }] });
+    const instructions = nativeFallbackPrompt.replace(/\r\n/g, '\n');
+    await fs.appendFile(binaryPath, instructions.replace(/\n/g, '\r\n'));
+    await fs.truncate(binaryPath, 1024 * 1024 - 1);
+    await fs.appendFile(binaryPath, instructions);
+    const result = await prepareCodexGuestModelCatalog({ binaryPath, codexHome: root, modelIds: ['glm-5.3'] });
+    expect(JSON.parse(await fs.readFile(result.catalogPath, 'utf8')).models)
+      .toEqual([nativeCodexFallbackModel('glm-5.3', instructions)]);
+  });
+
+  // #11025 unit: configured catalog selection must survive a BOM in either TOML
+  // layer without rewriting config or stripping a valid BOM inside a string.
+  // Previous catalog tests only supplied BOM-less files.
+  it.each(['config', 'profile'])('keeps user-owned catalog instructions with a BOM in %s', async layer => {
     const { root, binaryPath } = await createFixtureBinary({ models: [{ slug: 'gpt-5.4' }] });
     const native = { slug: 'glm', base_instructions: '## Planning\nYou have access to an `update_plan` tool\nUser-owned text.\n' };
-    await fs.writeFile(path.join(root, 'custom.json'), JSON.stringify({ models: [native] }));
-    await fs.writeFile(path.join(root, 'config.toml'), 'model_catalog_json = "custom.json"');
+    const catalogName = 'custom\uFEFF.json';
+    await fs.writeFile(path.join(root, catalogName), JSON.stringify({ models: [native] }));
+    const selection = `model_catalog_json = "${catalogName}"`;
+    const config = layer === 'config' ? `\uFEFF${selection}` : '\uFEFFprofile = "selected"';
+    await fs.writeFile(path.join(root, 'config.toml'), config);
+    if (layer === 'profile') await fs.writeFile(path.join(root, 'selected.config.toml'), `\uFEFF${selection}`);
     const result = await prepareCodexCustomContextCatalog({ binaryPath, codexHome: root,
       modelId: 'glm', contextWindow: 500_000, scanChunkBytes: 64 });
     const catalog = JSON.parse(await fs.readFile(result.catalogPath, 'utf8'));
     expect(catalog.models[0]).toEqual({ ...native, context_window: 500_000,
       max_context_window: 500_000, auto_compact_token_limit: 450_000 });
+    await expect(fs.readFile(path.join(root, 'config.toml'), 'utf8')).resolves.toBe(config);
+    if (layer === 'profile') {
+      await expect(fs.readFile(path.join(root, 'selected.config.toml'), 'utf8')).resolves.toBe(`\uFEFF${selection}`);
+    }
+  });
+
+  // #11025 unit: only one BOM at offset zero is tolerated. A malformed explicit
+  // catalog config must still fail, never fall back to cached/bundled models.
+  it.each([
+    '\uFEFFmodel_catalog_json = [',
+    '\uFEFF\uFEFFmodel_catalog_json = "custom.json"',
+    ' \uFEFFmodel_catalog_json = "custom.json"',
+  ])('rejects malformed config without hiding it behind native discovery: %j', async config => {
+    const { root, binaryPath } = await createFixtureBinary({ models: [{ slug: 'gpt-5.4' }] });
+    await fs.writeFile(path.join(root, 'models_cache.json'), '{"models":[{"slug":"cached"}]}');
+    await fs.writeFile(path.join(root, 'config.toml'), config);
+    await expect(readNativeCodexCatalog(binaryPath, root)).rejects.toThrow('Invalid TOML document');
+    await fs.writeFile(path.join(root, 'config.toml'), '\uFEFFprofile = "selected"');
+    await fs.writeFile(path.join(root, 'selected.config.toml'), config);
+    await expect(readNativeCodexCatalog(binaryPath, root)).rejects.toThrow('Invalid TOML document');
   });
 
   it('keeps wire aliases independent and preserves native instructions and tools', () => {

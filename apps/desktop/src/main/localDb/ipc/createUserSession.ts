@@ -1,6 +1,7 @@
 /** Ordinary task creation, shared by local IPC and authenticated Host clients.
  * Entry adapters validate caller identity; this service owns identical task data,
  * draft lifecycle, directory grants and model admission on every launcher. */
+import { isAbsolute } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot, getDbClient } from '../client/current.js';
 import { sessions } from '../schema.js';
@@ -9,26 +10,50 @@ import { getMekaProjectById } from './mekaProjects.js';
 import { getFormalProvider } from '../../meka-formal/registry.js';
 import { registerBuiltInFormalProviders } from '../../meka-formal/providers.js';
 import { getMekaP4SettingsService } from '../../meka-settings/ipc.js';
+import { projectForNewTask } from '../../mcp-integrations/projectManagementCore.js';
 import { openSession } from '../sessionOpening.js';
 import { sessionCreateToRow, sessionToCamel, normalizeRemoteHostId } from '../mapper.js';
 import { ensureDialogueWorkspaceDir } from '../dialogueWorkspace.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { isRetainableProjectSession } from '../../../shared/sessionSource.js';
-import { throwIpcError } from '../../utils/ipcValidate.js';
+import { requireObject, requireString, throwIpcError } from '../../utils/ipcValidate.js';
+import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
+import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines.js';
 import { assertRendererSessionSourceAllowed } from './sessionSourceGuard.js';
 import { consumeWritableDirectoryPickerGrants, WritableDirectoryPickerGrantError } from '../../maker-ipc/writableDirectoryPickerGrant.js';
 import { forgetProvisionalSession, isProvisionalSession, markProvisionalSession } from '../provisionalSessions.js';
-import { upsertRecentWorkdir } from './recentWorkdirsCore.js';
+import { touchRecentWorkdir } from './recentWorkdirsCore.js';
 import { managedWorktreeRoot } from '../../worktree/managedResourcePath.js';
 import { withWorktreeResourceLocks } from '../../worktree/resourceLock.js';
 import { createLogger } from '../../logger.js';
+import { withSessionRouteLock } from '../sessionRouteLock.js';
+import type { CreateWorktreeReq, CreateWorktreeResp } from '../../worktree/types.js';
 
 const log = createLogger('local-db-sessions');
+// Tracks in-flight localPluginWorktree creations per DB owner snapshot so duplicate
+// concurrent creates for the same session id are rejected immediately without holding
+// the short-lived per-session send/route lock across a multi-minute Git/Multibox checkout.
+const inflightLocalPluginWorktreeCreates = new WeakMap<object, Set<string>>();
+
+function getInflightLocalPluginWorktreeCreates(owner: object): Set<string> {
+  let set = inflightLocalPluginWorktreeCreates.get(owner);
+  if (!set) {
+    set = new Set<string>();
+    inflightLocalPluginWorktreeCreates.set(owner, set);
+  }
+  return set;
+}
+
 export interface UserSessionCreatePorts {
   senderId: number;
   userDataDir: string;
   notifyPluginSessionCreated(input: { sessionId: string; workdir?: string }): void;
+  localPluginWorktrees?: {
+    create(request: CreateWorktreeReq, assertCurrent: () => void): Promise<CreateWorktreeResp>;
+    discard(sessionId: string, path: string, canRemove: () => Promise<boolean>): Promise<unknown>;
+  };
 }
 
 export async function withWorktreeMutation<T>(resources: string[], task: () => Promise<T>): Promise<T> {
@@ -57,7 +82,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     const id = resolveBusinessSessionId(bodyObj.id);
     // 未发送任务（新建页开始输入时先建出来，见 provisionalSessions.ts）：只给本机普通任务，
     // 延后的创建副作用在第一次发送转正时补做。
-    const { provisional: provisionalFlag, ...bodyWithoutProvisional } = bodyObj;
+    const { provisional: provisionalFlag, localPluginWorktree, ...sessionBody } = bodyObj;
     const provisional = provisionalFlag === true;
     if (provisional && (
       bodyObj.remoteHostId || bodyObj.agentDeviceId || bodyObj.orcaRole || bodyObj.source !== undefined
@@ -65,11 +90,29 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     )) {
       throwIpcError('INVALID_PARAMS', 'only ordinary local tasks can be opened before the first send');
     }
-    const createBody = bodyWithoutProvisional as Parameters<typeof sessionCreateToRow>[1];
+    const createBody = sessionBody as Parameters<typeof sessionCreateToRow>[1];
     // M16: agentKind 白名单校验（防止 renderer 传非法值）
-    const ALLOWED_AGENT_KINDS = new Set<string>(['cc', 'codex', 'pi']);
+    const ALLOWED_AGENT_KINDS = new Set<string>(['cc', 'codex', 'pi', 'acp']);
     if (bodyObj.agentKind !== undefined && !ALLOWED_AGENT_KINDS.has(bodyObj.agentKind as string)) {
       throwIpcError('INVALID_PARAMS', `invalid agentKind: ${String(bodyObj.agentKind)}`);
+    }
+    if (bodyObj.agentKind === 'acp') {
+      // Plugin engine tasks (docs/plans/acp-plugin-bridge.md): chosen at the computer the task is
+      // on, through the plugin harness id. The engine is this computer's, or one that another
+      // computer of the same account opened for remote use; never an SSH host or a shared provider.
+      if (isDeviceLinkInvoke()) throwIpcError('INVALID_PARAMS', 'plugin engine tasks can only be created on this computer');
+      if (!pluginEngineKeyFromProviderId(typeof bodyObj.providerId === 'string' ? bodyObj.providerId : null)) {
+        throwIpcError('INVALID_PARAMS', 'a plugin engine task needs providerId acp-plugin:<plugin>:<harness>');
+      }
+      if (bodyObj.remoteHostId) {
+        throwIpcError('INVALID_PARAMS', 'plugin engine tasks do not run in SSH workspaces');
+      }
+      if (bodyObj.agentDeviceId !== undefined && bodyObj.agentDeviceId !== null
+        && (typeof bodyObj.agentDeviceId !== 'string'
+          || isSharedTaskPeer(bodyObj.agentDeviceId)
+          || Boolean(parseProviderSharePeer(bodyObj.agentDeviceId)))) {
+        throwIpcError('INVALID_PARAMS', 'invalid agentDeviceId for plugin engine task');
+      }
     }
     if (
       bodyObj.title !== undefined &&
@@ -100,7 +143,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     ) {
       throwIpcError('INVALID_PARAMS', 'agentDeviceId must be a device id');
     }
-    const requestedWorkspaceKind =
+    const requestedKind =
       (createBody?.workspaceKind as 'project' | 'dialogue' | 'meka' | undefined) ?? 'project';
     let validatedCreateBody = createBody;
     const mekaProjectId =
@@ -114,7 +157,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     // 显式创建（桌面 Meka 入口）与隐式路径绑定共用同一套绑定校验；行的 workspace_kind
     // 由绑定推导（有项目目录 → project，兜底目录 → dialogue），不再写第三态。
     const requestsMekaBinding =
-      requestedWorkspaceKind === 'meka' || hasMekaProjectRole;
+      requestedKind === 'meka' || hasMekaProjectRole;
     let mekaProjectWorkingDir: string | null = null;
     if (requestsMekaBinding && !hasMekaProjectRole) {
       throwIpcError('INVALID_PARAMS', 'Meka session requires a project and role');
@@ -184,23 +227,45 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       normalizeWorkingDirForStorage(
         typeof validatedCreateBody?.workingDir === 'string' ? validatedCreateBody.workingDir : null,
       ) ?? undefined;
+    const worktrees = ports.localPluginWorktrees;
+    let worktreeRequest: CreateWorktreeReq | undefined;
+    if (localPluginWorktree !== undefined) {
+      if (!worktrees || bodyObj.agentKind !== 'acp' || requestedKind !== 'project' ||
+        provisional || bodyObj.source !== undefined || bodyObj.orcaRole ||
+        !explicitWorkingDir || !isAbsolute(explicitWorkingDir) || explicitWorkingDir.includes('\0') ||
+        explicitWorkingDir.length > 4096) {
+        throwIpcError('INVALID_PARAMS', 'Worktree creation requires an ordinary local plugin engine project task');
+      }
+      const request = requireObject(localPluginWorktree, 'localPluginWorktree');
+      const name = requireString(request.name, 'worktree.name');
+      const sourceBranch = requireString(request.sourceBranch, 'worktree.sourceBranch');
+      if (name.length > 20 || sourceBranch.length > 1024 || sourceBranch.startsWith('-') || sourceBranch.includes('\0')) {
+        throwIpcError('INVALID_PARAMS', 'Invalid worktree name or source branch');
+      }
+      worktreeRequest = { sessionId: id, baseRepo: explicitWorkingDir, name, sourceBranch };
+    }
     assertRendererSessionSourceAllowed({
       source: bodyObj.source,
       workingDir: explicitWorkingDir,
       remoteHostId: createBody?.remoteHostId,
       userData: ports.userDataDir,
     });
-    const resolvedWorkspaceKind: 'project' | 'dialogue' = requestsMekaBinding
+    // 显式 Meka 绑定（桌面入口/成对参数）不走上游的「按目录加入普通项目」推断：
+    // 它的目录与 kind 由 Meka 项目注册表推导（WL-3.9 §2 显式优先）。
+    const membership = requestsMekaBinding ? undefined
+      : requestedKind === 'project' && !createBody?.remoteHostId
+        ? await projectForNewTask(explicitWorkingDir, createBody?.projectDir)
+        : requestedKind === 'dialogue' ? { projectDir: null, workspaceKind: 'dialogue' as const } : undefined;
+    assertOwner();
+    const workspaceKind: 'project' | 'dialogue' = requestsMekaBinding
       ? (mekaProjectWorkingDir ? 'project' : 'dialogue')
-      : requestedWorkspaceKind === 'dialogue'
-        ? 'dialogue'
-        : 'project';
+      : (membership?.workspaceKind ?? (requestedKind as 'project' | 'dialogue'));
     const workingDir = requestsMekaBinding
       ? (mekaProjectWorkingDir ?? ensureMekaWorkspaceDir(id, now))
-      : resolvedWorkspaceKind === 'dialogue' && !explicitWorkingDir
+      : workspaceKind === 'dialogue' && !explicitWorkingDir
         ? ensureDialogueWorkspaceDir(id, now)
-        : explicitWorkingDir;
-    if (!requestsMekaBinding && resolvedWorkspaceKind === 'dialogue' && !explicitWorkingDir) {
+        : explicitWorkingDir ?? membership?.projectDir ?? undefined;
+    if (!requestsMekaBinding && workspaceKind === 'dialogue' && !explicitWorkingDir) {
       log.info('[localDb] allocated dialogue workspace', { sessionId: id, workingDir });
     }
     const requestedWritableDirs = createBody?.writableDirs ?? [];
@@ -237,16 +302,74 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     const markedProvisional = provisional && !isProvisionalSession(id);
     if (markedProvisional) {
       // Only a dialogue folder allocated here is ours to tidy up if the task is discarded.
-      const managedDir = resolvedWorkspaceKind === 'dialogue' && !explicitWorkingDir ? workingDir : undefined;
+      const managedDir = workspaceKind === 'dialogue' && !explicitWorkingDir ? workingDir : undefined;
       markProvisionalSession(id, now, managedDir);
     }
     let insertRow: Awaited<ReturnType<typeof openSession>>['row'];
     let row: typeof sessions.$inferSelect | undefined;
     try {
       ({ row: insertRow } = await openSession({ id, now, assertCurrent: assertOwner,
-        body: { ...validatedCreateBody, workspaceKind: resolvedWorkspaceKind, workingDir },
-        ...(provisional ? { deferGitInit: true } : {}),
+        body: { ...validatedCreateBody, ...membership, workspaceKind, workingDir },
+        ...(provisional || worktreeRequest ? { deferGitInit: true } : {}),
       }, async (prepared, assertCurrent) => {
+        if (worktreeRequest && worktrees) {
+          // Do not publish a base-repo task while checkout is still in flight, and
+          // do not hold the per-session send/route lock across a potentially
+          // multi-minute Git/Multibox checkout (sendToSessionLock warns at 30s and
+          // bails out at 5 min, which would drop protection before the DB insert).
+          const request = worktreeRequest;
+          const ownerInflight = getInflightLocalPluginWorktreeCreates(owner!);
+          const isUnclaimed = async () => {
+            assertCurrent();
+            const [existing] = await db.select({ id: sessions.id }).from(sessions)
+              .where(eq(sessions.id, id)).limit(1);
+            assertCurrent();
+            return !existing;
+          };
+          await withSessionRouteLock(id, async () => {
+            assertCurrent();
+            if (ownerInflight.has(id) || !(await isUnclaimed())) {
+              throwIpcError('PRECONDITION_FAILED', 'The task already exists');
+            }
+            ownerInflight.add(id);
+          }, undefined, () => 'createUserSession:reserve');
+          try {
+            const result = await worktrees.create(request, assertCurrent);
+            if (!result.ok) throwIpcError('PRECONDITION_FAILED', 'Could not create the task worktree');
+            const worktreePath = normalizeWorkingDirForStorage(result.meta.path)!;
+            const isWorktreeUnclaimed = async () => {
+              assertCurrent();
+              const [existing] = await db.select({
+                id: sessions.id,
+                workingDir: sessions.workingDir,
+                worktreePath: sessions.worktreePath,
+              }).from(sessions).where(eq(sessions.id, id)).limit(1);
+              assertCurrent();
+              if (!existing) return true;
+              return existing.workingDir !== worktreePath && existing.worktreePath !== worktreePath;
+            };
+            try {
+              await withSessionRouteLock(id, async () => {
+                await withWorktreeMutation([worktreePath], async () => {
+                  assertCurrent();
+                  if (!(await isUnclaimed())) {
+                    throwIpcError('PRECONDITION_FAILED', 'The task already exists');
+                  }
+                  await db.insert(sessions).values({ ...prepared, workingDir: worktreePath, worktreePath });
+                });
+              }, undefined, () => 'createUserSession:commit');
+            } catch (error) {
+              // A committed row using this worktree or an unavailable owner/DB is never safe to discard.
+              await worktrees.discard(id, result.meta.path, isWorktreeUnclaimed).catch(() => {
+                log.warn('Could not discard an unclaimed plugin task worktree', { sessionId: id });
+              });
+              throw error;
+            }
+          } finally {
+            ownerInflight.delete(id);
+          }
+          return;
+        }
         const resource = !prepared.remoteHostId && prepared.workingDir
           ? managedWorktreeRoot(prepared.workingDir) : null;
         const insert = async () => { assertCurrent(); await db.insert(sessions).values(prepared); };
@@ -273,12 +396,12 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     // 错误的本地会话(指向本机不存在的同名目录)。在 host-aware 最近项目(给该表加
     // remote_host_id 列 + picker 区分 local/remote)落地前,remote 项目一律不进最近列表。
     if (
-      (insertRow.workspaceKind === 'project' || insertRow.workspaceKind === 'meka') &&
+      insertRow.workspaceKind === 'project' &&
       insertRow.workingDir &&
       !insertRow.remoteHostId &&
       isRetainableProjectSession(insertRow)
     ) {
-      void upsertRecentWorkdir(insertRow.projectDir ?? insertRow.workingDir, now);
+      void touchRecentWorkdir(insertRow.projectDir ?? insertRow.workingDir, now);
     }
     // 订阅槽①旁路通知(fire-and-forget,动态 import 防环):意识旁听会话创建。
     // 资格过滤(用户主会话)与订阅者快路径都在 cindy-brain 内部,这里零判断。

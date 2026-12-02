@@ -16,6 +16,19 @@ const headers: ClaudeSubscriptionUsageSnapshot = {
   sevenDay: { utilization: 77, resetsAt: reset }, rateLimitStatus: 'allowed_warning',
 };
 
+// Unit: endpoint/header quota reads have no plan name. Preserve the official
+// status label on those updates, but never carry it across an account switch.
+it('retains same-account display metadata while replacing quota windows', () => {
+  const previous = { ...endpoint, subscriptionType: 'pro', planTier: 'pro', planDisplayName: 'Ultra' };
+  const updated = merge(merge(previous, headers), { ...endpoint, updatedAt: now + 2000 });
+  expect(updated).toMatchObject({ subscriptionType: 'pro', planTier: 'pro', planDisplayName: 'Ultra' });
+  for (const source of ['oauth-endpoint', 'unified-headers']) expect(merge(updated, {
+    source, updatedAt: now + 3000, planDisplayName: null,
+  }).planDisplayName).toBeNull();
+  expect(merge(updated, { ...endpoint, updatedAt: now + 3000, accountFingerprint: 'account-b' }))
+    .not.toHaveProperty('planDisplayName');
+});
+
 describe('Claude quota updates preserve valid window severity', () => {
   it('keeps endpoint-only severity through partial headers, then accepts full recovery', () => {
     const updated = merge(endpoint, headers);
@@ -62,6 +75,24 @@ describe('Claude quota percentage authority', () => {
     view = merge(view, { ...endpoint, updatedAt: now + 2000, sevenDay: { utilization: 74, resetsAt: reset } });
     expect(view.sevenDay?.utilization).toBe(74);
     expect(merge(view, { ...headers, updatedAt: now + 3000 }).sevenDay?.utilization).toBe(74);
+  });
+
+  // Unit, 2026-11-24: CLI 2.1.321 moved the percentages out of the event's top level into
+  // `unifiedWindows` (measured), so an account whose endpoint can no longer be read (a long-lived
+  // token after its ordinary sign-in ended) showed no usage at all. The older single-window shape
+  // above stays covered; minimal failing input: an event with only `unifiedWindows`.
+  it('reads both windows of an event that reports them under unifiedWindows', () => {
+    expect(parseClaudeSdkRateLimitInfo({
+      status: 'allowed', rateLimitType: 'five_hour', resetsAt: reset,
+      unifiedWindows: {
+        five_hour: { utilization: 0.27, resetsAt: reset, status: 'allowed' },
+        seven_day: { utilization: 0.24, resetsAt: reset + 86_400, status: 'allowed' },
+      },
+    }, now)).toMatchObject({
+      fiveHour: { utilization: 27, resetsAt: reset },
+      sevenDay: { utilization: 24, resetsAt: reset + 86_400 },
+      rateLimitStatus: 'allowed', source: 'unified-headers',
+    });
   });
 
   it('tracks authority separately when only one window resets', () => {

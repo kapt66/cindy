@@ -7,17 +7,11 @@
  * 它只从伙伴进入, 不作为普通项目出现在选择里。
  */
 
-import path from 'node:path';
-
-import { desc } from 'drizzle-orm';
 import { BrowserWindow } from 'electron';
-import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { tryGetDbClient } from '../localDb/client/current.js';
-import { listProjectAliases } from '../localDb/ipc/projectAliases.js';
 import { upsertRecentWorkdir } from '../localDb/ipc/recentWorkdirs.js';
-import { recentWorkdirs } from '../localDb/schema.js';
 import {
   validateExistingLocalProjectDirectory,
   validateLocalProjectDirectory,
@@ -26,69 +20,45 @@ import { loadSidebarSettingsSnapshot, restoreLocalProjectVisibility } from '../s
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { listMekaProjectWorkspaceEntries } from '../meka-projects/workspaceCatalog.js';
 import { projectKeyComparisonKey } from '../../shared/projectKeys.js';
+import { readImProjectCatalog } from './projectCatalogCore.js';
 import type { ProjectCatalogSnapshot } from './projectWorkspaceSync.js';
 
 const identity = (directory: string): string | null =>
   projectKeyComparisonKey(`local:${directory}`, process.platform);
 
-/** 读当前账号的侧栏本机项目(最近使用在前); 存储没就绪或账号正在切换时返回 null。 */
+/**
+ * 读当前账号的侧栏本机项目(最近使用在前); 存储没就绪或账号正在切换时返回 null。
+ *
+ * 上游把本机项目读取抽到 `projectCatalogCore.ts`（官方 Telegram 机器人共用）。Meka 项目
+ * 目录也是普通项目目录：外部（官方 IM 机器人）选得到才能切进去，切进去后由创建/更新侧
+ * 的隐式绑定把它变成 Meka 助理会话（WL-3.9）。因此在上游结果上追加 Meka 目录：去重
+ * （已在最近项目里的目录不重复出现）、沿用 hidden 过滤，名称用项目名；没有任务使用记录，
+ * 排在同 lastUsedAt 的项目之后。
+ */
 export async function loadImProjectCatalog(): Promise<ProjectCatalogSnapshot | null> {
-  const client = tryGetDbClient();
-  if (!client || isAppSessionBoundaryPending()) return null;
-  const owner = getActiveDataOwnerPushStamp();
-  const isCurrent = (): boolean => {
-    const current = getActiveDataOwnerPushStamp();
-    return (
-      !isAppSessionBoundaryPending() &&
-      tryGetDbClient() === client &&
-      current.dataOwnerId === owner.dataOwnerId &&
-      current.ownerGeneration === owner.ownerGeneration
-    );
-  };
-  const [rows, aliases, mekaEntries] = await Promise.all([
-    client.drizzle
-      .select({ path: recentWorkdirs.path, lastUsedAt: recentWorkdirs.lastUsedAt })
-      .from(recentWorkdirs)
-      .orderBy(desc(recentWorkdirs.lastUsedAt)),
-    listProjectAliases(client),
-    // Meka 项目目录也是普通项目目录：外部（官方 IM 机器人）选得到才能切进去，
-    // 切进去后由创建/更新侧的隐式绑定把它变成 Meka 助理会话（规则 §4）。
-    listMekaProjectWorkspaceEntries(),
-  ]);
-  if (!isCurrent()) return null;
+  const snapshot = await readImProjectCatalog(
+    () => loadSidebarSettingsSnapshot().hiddenProjectKeys,
+  );
+  if (!snapshot) return null;
   const hidden = new Set(
     loadSidebarSettingsSnapshot().hiddenProjectKeys.map((key) =>
       projectKeyComparisonKey(key, process.platform),
     ),
   );
-  const names = new Map<string | null, string>();
-  // 名字按新到旧返回; 同一项目留最新的一个(与 list_projects 相同)。
-  for (const row of aliases) {
-    const key = projectKeyComparisonKey(row.projectKey, process.platform);
-    if (!names.has(key)) names.set(key, row.alias);
-  }
   const seen = new Set<string>();
-  const projects = rows
-    .filter((row) => !hidden.has(identity(row.path)) && !isTeammateProjectPath(row.path))
-    .map((row) => {
-      const key = identity(row.path);
-      if (key) seen.add(key);
-      return {
-        path: row.path,
-        name: names.get(key) ?? (path.basename(row.path) || row.path),
-        lastUsedAtMs: row.lastUsedAt,
-      };
-    });
-  // 追加 Meka 项目目录：去重（已在最近项目里的目录不重复出现）、沿用 hidden / 伙伴项目
-  // 过滤，名称用项目名；没有任务使用记录，统一排在同 lastUsedAt 的项目之后。
-  for (const entry of mekaEntries) {
+  for (const project of snapshot.projects) {
+    const key = identity(project.path);
+    if (key) seen.add(key);
+  }
+  const projects = [...snapshot.projects];
+  for (const entry of await listMekaProjectWorkspaceEntries()) {
     const key = identity(entry.path);
     if (!key || seen.has(key)) continue;
-    if (hidden.has(key) || isTeammateProjectPath(entry.path)) continue;
+    if (hidden.has(key)) continue;
     seen.add(key);
     projects.push({ path: entry.path, name: entry.name, lastUsedAtMs: 0 });
   }
-  return { projects, isCurrent, isRemoved: (directory) => hidden.has(identity(directory)) };
+  return { projects, isCurrent: snapshot.isCurrent, isRemoved: snapshot.isRemoved };
 }
 
 export type RegisterImProjectResult =
@@ -97,7 +67,7 @@ export type RegisterImProjectResult =
 
 /**
  * 把一个本机目录登记成项目(侧栏与 IM 机器人共用的那一份); 之前移除过的恢复显示。
- * 不能是对话的托管目录、任务 worktree 或伙伴的项目。默认要求目录存在; 升级迁移传
+ * 不能是对话的托管目录、任务 worktree。默认要求目录存在; 升级迁移传
  * `requireExisting: false`, 暂时不在的目录(外接盘没插)也登记。
  */
 export async function registerImProjectDirectory(
@@ -106,9 +76,6 @@ export async function registerImProjectDirectory(
 ): Promise<RegisterImProjectResult> {
   const lexical = validateLocalProjectDirectory(directory);
   if (!lexical.ok) return lexical;
-  if (isTeammateProjectPath(lexical.workingDir)) {
-    return { ok: false, errorCode: 'INVALID_ARGS', message: 'Teammate projects are opened from the teammate.' };
-  }
   const client = tryGetDbClient();
   if (!client || isAppSessionBoundaryPending()) {
     return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Cindy project storage is not ready.' };

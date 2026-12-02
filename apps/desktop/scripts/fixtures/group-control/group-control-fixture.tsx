@@ -3,7 +3,8 @@ import answerVideo from '../../../src/renderer/assets/wallpapers/cindy-window.mp
 import answerAudio from '../../../native/agent-island/sounds/startup-chime.mp3?url';
 import { makerChatStore } from '../../../src/renderer/lib/makerChatStore';
 import { useEffect, useRef } from 'react';
-import { Route, Routes, useSearchParams } from 'react-router-dom';
+import { Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { AppFrame, ctx, forbid, mountPage, subscription } from '../../ui-page/harness';
 import type { BotGroupSummary } from '../../../src/shared/botGroupChat';
 import { BotGroupSidebarRow } from '../../../src/renderer/features/bots/BotGroupSidebarRow';
@@ -24,6 +25,8 @@ if (!crypto.randomUUID) {
 }
 
 interface GroupData {
+  topicPreview?: boolean;
+  noAssistantComputers?: boolean;
   /** #9398: message-only push, then an explicitly released full plan read. */
   planRead?: 'talk' | 'work' | 'missing';
   processRecord?: boolean;
@@ -53,6 +56,8 @@ interface GroupData {
   /** A server group with teammates' bubbles: quote, reactions, thread entry and a task card. */
   bubbles?: boolean;
   wrappedReactions?: boolean;
+  reactionMotion?: boolean;
+  reactionRecents?: boolean;
   replyComposer?: boolean;
   /** A single-speaker server group: nobody was named, so everyone answers in turn (bot-group-chat.md §4.0/§7.0). */
   arrangement?: Queue;
@@ -206,7 +211,6 @@ function bubbleMessages(wrappedReactions = false) {
         { id: 'r3', authorKind: 'bot', authorBotId: 'b', authorName: 'Nova', text: '已经记下了', attachments: [], createdAt: T0 + 10 * MINUTE },
       ] },
     }),
-    // Short messages with more reactions than the text is wide: the bubble widens to carry them.
     message({
       id: 'a2', sequence: 6, authorKind: 'bot', authorBotId: 'a', authorName: 'Aster', createdAt: T0 + 10 * MINUTE, content: '好',
       reactions: wrappedReactions ? manyReactions : ['👍', '🎉', '👀', '🙏'].map((emoji, i) => ({ emoji, count: i + 1, me: i === 0 })),
@@ -340,7 +344,10 @@ function groupFrom(data: GroupData) {
     ...(data.settings ? { revision: 1 } : {}),
     organizerBotId: data.members[0]?.botId ?? null,
     projectDir: null,
-    lastMessage: null,
+    lastMessage: data.topicPreview ? { messageId: '40000000-0000-4000-8000-000000000002',
+      // Hosts quote only main-chat messages (bot-group-chat.md「群里显示什么」); a task card reads as its title.
+      threadRootId: null, authorKind: 'bot', authorName: 'Cindy', task: true,
+      preview: '核对登录页跳转并补充测试结果，详细说明放在任务话题里', createdAt: Date.now() } : null,
     speakingBotIds: data.workState ? data.workParallel ? ['a', 'b'] : ['a'] : [],
     planningBotId: data.planningForeign ? 'a' : null,
     openPlan: data.workQueuedStep ? { id: 'queued-plan', kind: 'work', status: 'running', currentStep: 0, stepCount: 2, currentBotName: 'Aster', currentStepStatus: 'running' } : null,
@@ -355,6 +362,11 @@ function groupFrom(data: GroupData) {
       : data.arrangement === 'running' ? { id: 'p1', status: 'running', currentStep: 1, stepCount: 2, currentBotName: 'Nova', currentStepStatus: 'running', kind: planKind } : null,
       singleSpeaker: true } : {}),
     ...(data.bubbles || data.arrangement || data.division || data.readReceipts || data.planningForeign ? { serverBacked: true } : {}),
+    // The requester's own group-Cindy requests held until they choose a computer (bot-group-chat.md 第 9 节).
+    ...(data.assistantDeviceWaits ? { serverBacked: true, assistantDeviceId: null,
+      assistantComputers: data.noAssistantComputers ? [] : [{ id: 'mac', name: 'MacBook Pro' }, { id: 'studio', name: 'Studio · A very long computer name for layout verification' }],
+      assistantDeviceWaits: Array.from({ length: data.assistantDeviceWaits }, (_, i) => ({ executionId: `wait-${i}`, sourceMessageId: `m${i}`,
+        requestText: '@Cindy 帮我把这周的周报整理一下，按项目分组，再列出下周的风险' })) } : {}),
     ...(data.readReceipts ? { supportsMessageReaders: true } : {}),
     ...(data.settings ? { autoContinue: false } : {}),
     ...(data.threadUnread ? { threads: threadSummaries() } : {}),
@@ -391,6 +403,7 @@ void mountPage({
   route: '/bots/groups/fixture-group' + (ctx.data.direct ? '?conversationKind=direct' : ''),
   host: (ctx) => {
     const data = ctx.data as unknown as GroupData;
+    if (data.reactionRecents) setDataOwnerGeneration('fixture-account');
     let group = { ...groupFrom(data), ...(data.planRead ? { serverBacked: true, historyRevision: 'fixture-live', organizerBotId: 'b' } : {}) };
     if (data.threadWork) {
       group.round = { status: 'running', canContinue: false, speakers: [
@@ -434,6 +447,8 @@ void mountPage({
       return { ok: true, following };
     };
     const thread = async (input: { rootId: string }) => {
+      if (data.topicPreview) return { ok: true, root: message({ id: input.rootId, content: '请核对这次问题的描述。' }),
+        replies: [message({ id: group.lastMessage!.messageId, threadRootId: input.rootId, authorName: 'Cindy', content: group.lastMessage!.preview })], hasMore: false, following: false };
       const root = group.messages.find(m => m.id === input.rootId);
       const replies = ((root?.threadPreview as { replies?: Array<Record<string, unknown>> } | undefined)?.replies ?? []).map((reply, index) => message({
         id: reply.id, sequence: 100 + index, threadRootId: input.rootId, authorKind: reply.authorKind, authorBotId: reply.authorBotId,
@@ -504,10 +519,11 @@ void mountPage({
               : input.messageId.endsWith('short-sent') ? [] : [{ actorId: 'g', name: 'Ada', readAt: T0 + 5 * MINUTE, formerMember: false }];
             return { ok: true, readers: { messageId: input.messageId, eligibleCount: 6, readCount: readers.length, listed: true, readers } };
           },
-          react: forbid('maker.chatServer.react'),
+          react: data.reactionRecents ? async () => ({ ok: true })
+            : data.reactionMotion ? async () => ({ ok: false, errorCode: 'SERVICE_ERROR' }) : forbid('maker.chatServer.react'),
           ownedBots: async () => ({ ok: true, bots: [] }),
           manage: forbid('maker.chatServer.manage'),
-          ...(data.threadPanel || data.readReceipts ? { thread, followThread } : {}),
+          ...(data.threadPanel || data.readReceipts || data.topicPreview ? { thread, followThread } : {}),
           ...(data.sharePending ? { shareToMain: () => new Promise(() => {}) } : {}),
         },
         updateBotGroup: forbid('maker.updateBotGroup'),
@@ -543,7 +559,7 @@ void mountPage({
   },
   render: (ctx) => {
     const data = ctx.data as unknown as GroupData;
-    const sidebar = data.sidebar ? <div className="p-5">{data.workState ? <BotGroupSidebarRow
+    const sidebar = data.topicPreview ? <TopicPreviewSidebar data={data} /> : data.sidebar ? <div className="p-5">{data.workState ? <BotGroupSidebarRow
       group={groupFrom(data) as BotGroupSummary} bots={[]} islandActivity={new Map()}
       now={Date.now()} selected={true} onOpenGroup={() => undefined}
     /> : null}</div> : undefined;
@@ -595,4 +611,12 @@ function SeedProcessNotes() {
     return () => makerChatStore.purgeSession('fixture-work');
   }, []);
   return null;
+}
+
+
+function TopicPreviewSidebar({ data }: { data: GroupData }) {
+  const navigate = useNavigate();
+  return <div className="p-2"><BotGroupSidebarRow group={groupFrom(data) as BotGroupSummary}
+    bots={[]} islandActivity={new Map()} now={Date.now()} selected={true}
+    onOpenGroup={(id) => navigate(`/bots/groups/${id}`)} /></div>;
 }

@@ -47,26 +47,25 @@ export function resolveLocalCollabPolicyWorkingDir(
  * 这是主进程的最终授权边界；Renderer 的入口状态只是用户体验层，
  * 不能替代这里的校验。
  */
-export function assertCollabProjectEnabled(
+export function collabProjectUnavailableReason(
   context: CollabProjectPolicyContext,
   isPluginEnabled: (pluginId: 'collab', workingDir?: string) => boolean,
   isManagedDialogueWorkspace: (workingDir: string) => boolean,
-): void {
+): string | null {
   const workingDir = typeof context.workingDir === 'string' ? context.workingDir : null;
+  // Meka 项目会话（含旧 workspace_kind='meka' 行）同样是协同 Lead：WL-3.9 的绑定会话是
+  // 普通 kind + 成对绑定，历史行 kind 仍是 'meka'，两者都不能被这里拒绝。
   if (
     context.workspaceKind !== 'project' &&
     context.workspaceKind !== 'dialogue' &&
     context.workspaceKind !== 'meka'
   ) {
-    throwIpcError(
-      'PRECONDITION_FAILED',
-      'collaboration requires a supported lead session',
-    );
+    return 'collaboration requires a supported lead session';
   }
   // 正常 dialogue 在 createSession 时已经拿到 app 托管的运行目录。这里仍要求非空,
   // 防止损坏/legacy 行把空 cwd 带进 Worker bootstrap;区别只在它不参与项目级策略查询。
   if (workingDir === null || workingDir.trim() === '') {
-    throwIpcError('PRECONDITION_FAILED', 'collaboration requires a session working directory');
+    return 'collaboration requires a session working directory';
   }
 
   // 远端会话的 workingDir 是远端机器上的路径, 在本机 fs 上查项目级插件配置
@@ -78,10 +77,7 @@ export function assertCollabProjectEnabled(
   // TODO(follow-up): 远端项目级 collab 开关 (远端 fs 的 .cindy/plugins.json
   // 或 per-host 设置) 有需求时再做。
   if (context.remoteHostId) {
-    if (!isPluginEnabled('collab')) {
-      throwIpcError('PRECONDITION_FAILED', 'collaboration is disabled for this session');
-    }
-    return;
+    return isPluginEnabled('collab') ? null : 'collaboration is disabled for this session';
   }
 
   // Main 按 dialogue kind + 路径归属解析策略作用域,不信任 workspaceKind 单独裁决。这个判据也被
@@ -91,7 +87,32 @@ export function assertCollabProjectEnabled(
     context.workspaceKind,
     isManagedDialogueWorkspace,
   );
-  if (!isPluginEnabled('collab', policyWorkingDir)) {
-    throwIpcError('PRECONDITION_FAILED', 'collaboration is disabled for this session');
-  }
+  return isPluginEnabled('collab', policyWorkingDir) ? null : 'collaboration is disabled for this session';
+}
+
+export function assertCollabProjectEnabled(
+  context: CollabProjectPolicyContext,
+  isPluginEnabled: (pluginId: 'collab', workingDir?: string) => boolean,
+  isManagedDialogueWorkspace: (workingDir: string) => boolean,
+): void {
+  const reason = collabProjectUnavailableReason(context, isPluginEnabled, isManagedDialogueWorkspace);
+  if (reason) throwIpcError('PRECONDITION_FAILED', reason);
+}
+
+/** Shared query behind the collaboration toggle on desktop and remote clients. */
+export async function readCollabEnableState<T extends object>(
+  id: string,
+  workingDir: unknown,
+  workspaceKind: unknown,
+  getEnableState: (id: string, dir?: string) => Promise<T>,
+  isManagedDialogue: (dir: string) => boolean,
+) {
+  const dir = typeof workingDir === 'string' ? workingDir : undefined;
+  const kind = workspaceKind === 'project' || workspaceKind === 'dialogue' ? workspaceKind : null;
+  const policyDir = id === 'collab' && dir !== undefined
+    ? resolveLocalCollabPolicyWorkingDir(dir, kind, isManagedDialogue)
+    : dir;
+  const state = await getEnableState(id, policyDir);
+  // Echo the supported workspace kind for controllers talking to mixed versions.
+  return id === 'collab' && kind ? { ...state, collabWorkspaceKind: kind } : state;
 }

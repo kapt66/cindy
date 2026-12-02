@@ -2,21 +2,29 @@
 
 > **状态**：权威开发规则（authoritative）
 > **读取时机**：在 Cindy 内嵌的 worktree 会话里工作、准备提交或直推、做 code review，
-> 或决定开发中得到的知识该写到哪里、整理与迁移规则文档之前
+> 或决定开发中得到的知识该写到哪里、新增规则文档、整理与迁移规则文档之前
+> **适用路径**：`AGENTS.md`、`{apps,packages}/**/AGENTS.md`、`REVIEW.md`、`CONTRIBUTING*.md`、
+> `docs/dev-rules/**`、`docs/product-rules/**`、`docs/design-rules/**`、`scripts/rule-index.mjs`、
+> `scripts/check-dco.mjs`、`scripts/repo-worktrees.mjs`、`.githooks/**`、`.github/PULL_REQUEST_TEMPLATE.md`
 
-本文是仓库交付约定的正本，维护 worktree 会话契约、DCO、提交组织、**提交前测试门禁与门禁
-时机**、直推 `main` 的额外门禁、review 严重度口径、项目知识归属与文档整理原则；根
-[AGENTS.md](../../AGENTS.md) 保留关键约束与阅读入口。提交、push 和 PR 的时机由用户或宿主
-工作流决定，本文不额外授权外部写操作。自动审阅是建议性检查，口径与修改入口见
-[REVIEW.md](../../REVIEW.md)，不替代人工 review 或 CI 门禁。
+本文是仓库交付约定的正本，维护 worktree 会话契约、DCO、提交验证、直推 `main` 的
+额外门禁、合并方式、review 严重度口径、项目知识归属与文档整理原则；根 [AGENTS.md](../../AGENTS.md)
+保留关键约束与阅读入口。提交、push 和 PR 的时机由用户或宿主工作流决定，本文不额外授权外部写操作。
+自动审阅是建议性检查，口径与修改入口见 [REVIEW.md](../../REVIEW.md)，不替代人工 review
+或 CI 门禁。
 
-> **保留 Meka 口径（2026-09-25 第四轮上游同步裁决，第六、七轮维持）**：上游把「提交前
+> **保留 Meka 口径（2026-09-25 第四轮上游同步裁决，第六、七、八轮维持）**：上游把「提交前
 > 测试门禁」放宽为「提交前验证」（已按影响面完成等效定向验证即不要求重跑整仓）。本仓
 > **不采纳**该放宽——`meka/main` 是直推集成分支，唯一自动化门禁是 `client-ci` 的 push 触发，
 > 推送前的本地门禁是唯一闸门。详见第 2 节「提交前测试门禁」，记录见
 > [`../migrations/2026-09-25-origin-main-to-meka-main.md`](../migrations/2026-09-25-origin-main-to-meka-main.md)。
 
 ## 1. Dogfooding：在本仓 worktree 会话里工作
+
+托管 worktree 从刚拉取的远端默认分支切出；拉取失败时 `create_task_worktree` 返回
+`base_fetched: false`，说明起点可能不是最新，要告诉用户。要从别的分支切出时传 `base_ref`
+（`create_task_worktree` 与 `send_to_session` 新建任务同名同义）：`origin/<分支>` 会先拉取这一条
+远端分支，本地分支和提交按本机现状使用；解析不了直接失败，不回退默认分支。
 
 Cindy 创建或重建托管 worktree 时，会尽力向 Git 本地 `info/exclude` 追加所用托管目录的
 根级排除规则，避免基础仓库的未跟踪扫描进入这些目录。保留已有规则，不修改项目
@@ -30,13 +38,17 @@ Cindy 创建或重建托管 worktree 时，会尽力向 Git 本地 `info/exclude
 匹配的文件只补缺、不覆盖 Multibox 已克隆的副本；删除带 `--wait`，不带 `-f` 时同样拒绝删除
 有改动的工作区。两个条件缺一就走原生 `git worktree`，普通仓库不额外启动探测进程。按是否
 启用选择，不按失败回退：Multibox 报错原样显示给用户，不改用 `git worktree add` 重试。
-同一次创建中途失败的回滚不再逐字节比较 ignored 文件：此时它们全是本次刚从 base 克隆的
-引擎缓存（常见十万级文件、数十 GB），比较只会长时间占住该仓库的创建队列。
+同一次创建中途失败的回滚，以及预创建放弃与创建失败补偿（`preserveDirty` 路径）均不再逐字节比较
+ignored 文件：Multibox 仓库中这些文件是刚从 base 克隆的引擎缓存（常见十万级文件、数十 GB），
+比较只会长时间占住队列或因主仓库缓存变化而误判保留。
 Multibox 建完才返回（2026-11-16 实测 Unity 项目 67–88 秒），所以远程创建（另一台电脑或
 手机发起）的等待上限是 5 分钟（`packages/device-link/src/allowlist.ts` 的 `worktree:create`），
-期间控制端一直显示创建中，建好后才建任务，Agent 不会进入半成品目录；未更新的控制端仍按
-60 秒超时。Desktop 的创建中卡片（`WorktreeCreatingOverlay`）超过 3 秒后显示已等待时长：本机
-新建在任务页替代输入框；远程创建时显示在新建页输入框下方，Goal 创建时显示在目标弹窗内。
+被控端建好目录才建任务，Agent 不会进入半成品目录；未更新的控制端仍按
+60 秒超时。Desktop 普通新建任务先进入任务页显示首条消息。工作区准备期间可以切走或继续写草稿，
+目录就绪并交接首条消息后才能发送补充内容。本机插件引擎的任务预览只存在于界面，完成分段检出
+（含规则与 Skill 文件）后即创建真实任务，全量检出在后台并行执行——本机 ACP 在首轮 prompt 前、
+远程／共享 ACP 在首次访问工作树工具前等待就绪；准备失败可从预览回到编辑，恢复原文、附件及补写内容。
+Goal 仍在目标弹窗内显示创建进度，超过 3 秒显示已等待时长。
 手机新建页暂无同款卡片与计时。
 
 正常回收后的完整 Git 快照恢复也使用 Multibox：直接在最终目录检出快照 commit 并携带缓存，
@@ -48,12 +60,9 @@ Multibox 建完才返回（2026-11-16 实测 Unity 项目 67–88 秒），所�
 现状缺口：
 - `git multibox add` 报告的环境变量（如 `UNITY_PROJECT_PATH`）不会注入任务的 Agent 进程
   （Codex 多个任务共用一个后台进程），需要的工具在工作区内运行 `eval "$(git multibox env)"`。
-- 预创建放弃与创建失败补偿（`preserveDirty` 路径）仍逐字节比较 ignored 文件；在 Multibox
-  的 Unity 仓库上会很慢，且主仓库编辑器改动缓存后通常判为保留，未回收的远程预创建账本会
-  阻止该设备再次远程创建 worktree。
 
-实现见 `apps/desktop/src/main/worktree/multibox.ts`、`restoreRecovery.ts`，回归见
-`apps/desktop/src/main/__tests__/worktreeManagerCreate.test.ts`、`worktreeRestore.test.ts` 与
+实现见 `apps/desktop/src/main/worktree/multibox.ts`、`WorktreeManager.ts`、`restoreRecovery.ts`，回归见
+`apps/desktop/src/main/__tests__/worktreeManagerCreate.test.ts`、`worktreeManagerRemove.test.ts`、`worktreeRestore.test.ts` 与
 `worktreeRecovery.git-integration.test.ts` 的 Multibox 用例。
 
 如果你是 Cindy 内嵌的 agent，且 cwd 位于 `<baseRepo>/.cindy-worktrees/<name>`（或迁移前的
@@ -74,6 +83,7 @@ Multibox 建完才返回（2026-11-16 实测 Unity 项目 67–88 秒），所�
   `apps/desktop/logs/`，读日志时拼 baseRepo 的绝对路径。
 - **会话结束与工作区保留**：是否 commit 由用户或宿主工作流决定，不能仅因会话结束
   强制提交。会话被删除或归档时脏 worktree 会先把改动和新文件存进 Git 快照再删目录；
+  手动归档单条任务时可明确选择丢弃，回收完成后会释放匹配的恢复快照。
   被 `.gitignore` 忽略的文件（依赖、构建产物）和 worktree 内克隆／初始化的嵌套仓库不保留。**PR
   merged／closed 不等于 Cindy 会话已结束**：只要 owning session 仍 active，任何外部 Git
   cleanup 都必须跳过该 `.cindy-worktrees` / `.xdt-worktrees` 目录与本地 `cindy/*` / `xdt/*` 分支，交给
@@ -101,9 +111,15 @@ owner 的目录；旧 owner 的缺失路径沿用目录不可用结果，不自�
 worktree 建成空目录或自动切到项目根继续修改代码。
 
 恢复说明随本轮消息传给 Agent，明确原路径、文件未恢复和当前运行位置；消息被接受
-之后才消费说明。SSH 不使用本机备用目录；设备互联和手机沿用被控 Desktop 的发送链。
-实现见 `apps/desktop/src/main/maker-ipc/workingDirectoryRecovery.ts` 与 `register.ts`，
-回归见 `workingDirectoryRecovery.test.ts` 和 `makerSendTransaction.test.ts`。
+之后才消费说明。绑定到该任务的定时触发（含前置检查脚本 cwd 与会话启动）共用同一套
+恢复登记与回落边界：`gone` 时在备用目录继续运行并遵循同一运行期不自动切回，`retry`
+仍保持阻断；仅脚本自动化自身 `workingDir` 落在缺失 worktree 内时保持失败，不在空
+备用目录里跑仓库脚本。SSH 不使用本机备用目录；设备互联和手机沿用被控 Desktop 的发送链。
+实现见 `apps/desktop/src/main/maker-ipc/workingDirectoryRecovery.ts`、
+`workingDirectoryRecovery.desktop.ts`、`register.ts` 与
+`apps/desktop/src/main/scheduler-host/{restore-target,runner,script-runner}.ts`，
+回归见 `workingDirectoryRecovery.test.ts`、`makerSendTransaction.test.ts`、
+`runnerPreRunHookCwd.test.ts` 和 `scriptRunner.test.ts`。
 
 ### 门禁时机：迭代期不跑门禁，交付时一次跑完
 
@@ -172,9 +188,13 @@ worktree 建成空目录或自动切到项目根继续修改代码。
     改这个脚本时不要放宽 name／邮箱比对，否则会出现「本地绿、PR 红」。
   - 自动 review 沙箱中的平台合成 HEAD 不属于真实 PR 提交；对它运行本地 DCO 检查的失败
     不构成缺签证据。以 PR 的 DCO App check 与真实提交范围（`origin/main..PR head`）为准。
-  - 漏签不要重新造一份提交：用 `git commit --amend -s --no-edit` 或
-    `git rebase --signoff <base>` 补签后 `git push --force-with-lease`。
-- **提交前测试门禁（硬性要求）**：无论是提 PR 还是直接 commit，提交前都必须在本地跑完
+  - 漏签时优先追加 remediation commit 补签（格式见 `CONTRIBUTING.md`），不改写历史，PR 上
+    已有的 review 讨论保持有效；这时本地 `pnpm check:dco` 仍会报缺签，以 PR 的 DCO App
+    check 为准。不要为补签重新造一份同内容的提交。只有没有其他人基于它工作、尚未进入
+    review 的分支，才用 `git commit --amend -s --no-edit` 或 `git rebase --signoff <base>`
+    改写后 `git push --force-with-lease`；强推仍需用户对该分支的明确授权。
+- **提交前测试门禁（硬性要求；Meka 不采纳上游「提交前验证」放宽，理由见本文开头的「保留
+  Meka 口径」）**：无论是提 PR 还是直接 commit，提交前都必须在本地跑完
   仓库根 `pnpm test:unit:related`（只跑这次改动能影响到的单测），并对本次改动涉及的每个
   package 跑 `pnpm --filter <包名> run --if-present typecheck`（`<包名>` 用该 package 在
   `package.json` 里的 `name`，如 `desktop`、`@cindy/maker-core`；没有 `typecheck`
@@ -182,7 +202,7 @@ worktree 建成空目录或自动切到项目根继续修改代码。
   必须先修复。worktree 会话内的 commit 同样适用。唯一例外是**防丢数据的兜底保存**：
   宿主删除／归档会话时自动存的内容快照（见第 1 节），以及会话必须收尾、测试却来不及
   修好时的收尾 commit——后者 commit message 必须标注 `WIP`，且在门禁通过前不得
-  push、不得提 PR。
+  push、不得提 PR。文档改动运行 `pnpm check:dev-docs` 等适用检查即可，不要求无关业务单测。
   - **相关单测怎么选**：`test:unit:related` 看相对**产品集成分支**的已提交、已暂存、未暂存
     和未跟踪文件。本仓优先 `origin/meka/main`，其次 `meka/main`；没有 Meka 产品分支的上游
     Cindy checkout 才落到 `origin/main` / `main`。不要拿上游 `origin/main` 当 Meka 日常开发
@@ -196,35 +216,34 @@ worktree 建成空目录或自动切到项目根继续修改代码。
     算不出 git 基准时，打印原因并退回全量 `pnpm test:unit`。上游同步进 `meka/main` 必然会改
     lockfile / `package.json`，因此同步交付仍然按全量安排时间。批量改产品术语仍须全量，
     因为有测试直接锁中文文案。GitHub CI 不受此影响，仍跑完整 `pnpm test:unit`。
+  - **验证目标与本机执行方式分开**：用户或宿主决定本机资源预算、并发、执行时机和是否
+    跨任务排队。仓库默认值不能覆盖这些选择，也不授权启动额外测试进程、终止其它任务或
+    把一次机器过载经验升级为所有贡献者的固定限制。
   - **完整单测的外层超时**：默认相关门禁通常比全仓短，但一旦退回全量，`pnpm test:unit`
     正常执行仍可能超过数分钟。调用全量门禁的 agent／自动化工具不得使用 120 秒或更短的
     绝对超时；未知当前耗时时，外层兜底超时至少设为 15 分钟。工具支持后台运行或 yielded
     process handle 时优先使用该模式并短轮询进度，不要因为调用端停止等待就误判失败、杀掉
     仍在正常运行的测试或重复启动一轮。Vitest 的单测试例超时仍由各 package 配置控制，不受
     这条外层约束影响。
-  - **workspace 有界并行**：`test-workspaces.mjs` 默认最多并行
-    `min(4, os.availableParallelism())` 个普通 workspace；每个普通 Vitest workspace 只使用
-    1 个 worker。Mobile 使用完整的 4-worker 配额；Desktop 使用基准验证过的单池最多
-    8-worker 配额，低于 8 CPU 时按 `os.availableParallelism()` 自动下调。重型 workspace
-    必须独占执行，避免外层并发与内部 worker 池相乘。
-    排查并发相关问题时可用
-    `pnpm test:unit -- --workspace-concurrency=1` 临时退回 workspace 串行；该参数只改变
-    workspace 调度，不减少测试覆盖。
-  - **跨 worktree 排队默认关闭（2026-09-25 第四轮上游同步，采纳上游；代码证据
-    `scripts/test-gate-lock.mjs` 的 `shouldUseTestGateLock` 现要求显式 `lock`）**：
-    只有主动传 `--lock` 的本地重型测试命令才参与同仓共享 loopback TCP 锁；
-    `--no-lock` 保留兼容，不能与 `--lock` 同时使用。锁按 Git common-dir 区分 clone，
-    只监听 `127.0.0.1`，退出后自动释放，不同 clone 互不影响。直接运行 Desktop Vitest
-    也不再隐式加第二层锁。选择排队后，等待超过 15 分钟以退出码 `75` 结束，表示测试
-    尚未运行，不得当作测试失败排查；排队是正常状态，不要 kill 后重跑。
-    `guard` tier 和 CI／GitHub Actions 不参与。锁只协调同样选择排队的进程，不能限制
-    未选择排队的入口；有意统一预算时由使用者或宿主协调各入口。
-  - **如实记录结果（2026-09-25 第四轮上游同步，采纳上游非削弱表述）**：本次改动导致的
-    失败须修复；既有或环境故障要说明证据、影响和未完成项，不伪造通过、不删除或放宽
-    有效断言；**未执行的检查项和原因必须如实记录**（本仓由本节与当期同步报告的
-    「未验证 + 原因」登记承担）。完整测试与远端必需检查仍由 CI 和合并规则保障，本地
-    定向验证不能冒充完整 CI 通过。需要保存未完成工作时可作 `WIP` commit（口径见本条
-    正文：门禁通过前不得 push、不得提 PR）。
+  - **单次运行的并发默认值**：workspace runner 默认最多并行
+    `min(4, os.availableParallelism())` 个普通 workspace，每个普通 Vitest workspace
+    使用 1 个 worker；Mobile 使用完整的 4-worker 配额，Desktop 使用基准验证过的单池最多
+    8-worker 配额、低于 8 CPU 时按 `os.availableParallelism()` 自动下调。重型 workspace
+    在本次 runner 内独占，避免外层并发与内部 worker 池相乘；这些边界不限制其它 session。
+    可用 `--workspace-concurrency=1` 调低同一次运行的 workspace 并发（只改变调度，不减少
+    测试覆盖）；需要不同 worker 配额时，可直接调用目标包 Vitest 的 `--maxWorkers` 参数。
+  - **跨 worktree 排队默认关闭**：只有主动传 `--lock` 的本地重型测试命令才参与同仓共享
+    loopback TCP 锁。`--no-lock` 保留兼容，不能与 `--lock` 同时使用。锁按 Git common-dir
+    区分 clone，只监听 `127.0.0.1`，退出后自动释放，不同 clone 互不影响。直接运行 Desktop
+    Vitest 也不再隐式加第二层锁。选择排队后，等待超过 15 分钟以退出码 `75` 结束，表示
+    测试尚未执行，不得当作测试失败排查；排队是正常状态，不要 kill 后重跑。`guard` tier 和
+    CI／GitHub Actions 不参与。锁只协调同样选择排队的进程，不能限制未选择排队的入口；
+    有意统一预算时由使用者或宿主协调各入口。
+  - **如实记录结果**：本次改动导致的失败须修复；既有或环境故障要说明证据、影响和未完成项，
+    不伪造通过、不删除或放宽有效断言；**未执行的检查项和原因必须如实记录**（本仓由本节与
+    当期同步报告的「未验证 + 原因」登记承担）。完整测试与远端必需检查仍由 CI 和合并规则
+    保障，本地定向验证不能冒充完整 CI 通过。需要保存未完成工作时可作 `WIP` commit
+    （口径见本条正文：门禁通过前不得 push、不得提 PR）。
   - **Agent 环境变量**：workspace runner 启动测试前清掉 Agent 终端可能带着、会改变测试结果
     但不属于被测代码的变量（`NODE_ENV`、`NODE_DEBUG`、`CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL`、
     `CINDY_INPUT_HANDOFF_ROUTE`），并在输出里列出清掉了哪些。新发现同类变量时加进
@@ -238,6 +257,31 @@ worktree 建成空目录或自动切到项目根继续修改代码。
 - **直推 `main` 的额外门禁**：push 前由独立 reviewer 对最终 diff 做一次对抗性 review，对照
   `docs/` 下规则找实际问题；发现 P0／P1 必须先修复并重新 review，直到没有 P0／P1。commit
   可以先创建，但 push 的必须是 review 通过的最终 commit。
+
+### 合并方式
+
+- **普通 PR 以 squash 合入 `main`**：主线一条记录对应一个 PR。仓库设置让这条记录的标题
+  固定取 PR 标题（带 `(#N)`），正文保留各提交信息与 `Signed-off-by`；分支内的过程提交和
+  同步 `main` 的 merge 留在 PR 页面。PR 标题会原样成为主线记录，按 PR 模板写清楚。
+- **例外只有两种**：维护者给 PR 加 `merge:keep-commits` 标签时用 merge commit，保留分支内
+  逐条提交，用于长期分支合回、上游同步或刻意分步的大改动；维护者在主干侧代为解决冲突时也用
+  merge commit，因为只有 PR head 进入主线历史，GitHub 才会自动把 PR 标记为已合并。不使用
+  rebase merge。
+- **由合并流程执行，不由单次调用选择**：维护者的自动审查合并流程（review-pr）按同一策略
+  决定合并方式；调用方传入与策略不一致的方式会被拒绝，标签不是维护者添加的会停止合并。
+- **旧历史不改写**：2026-11-26 之前主线以 merge commit 为主（近 7 天 664 个合入 PR 中 615 个），
+  原因是没有写明策略、由每次合并自行选择，不是有意的约定。
+
+squash 后分支里的提交不会出现在 `main` 的历史中，对日常开发有这些影响：
+
+- 判断分支是否已合入看 PR 状态，不看 Git 祖先关系：`git branch --merged`、
+  `git merge-base --is-ancestor` 对 squash 合入的分支都显示未合入，`git branch -d` 会拒绝删除；
+  确认 PR 已合入后用 `git branch -D`。`pnpm repo:worktrees` 已按 PR 识别，base 列显示
+  `pr-merged`（实现与回归见 `scripts/repo-worktrees.mjs`、`scripts/__tests__/repo-worktrees.test.mjs`）。
+- 合入后的新工作从最新 `main` 新开分支，不在已合入的分支上接着提交：新 PR 会重复显示已合入
+  的改动，还可能与 `main` 冲突。
+- 以另一个 PR 分支为 base 的叠放 PR：下层合入后，上层先 rebase 到最新 `main`
+  （`git rebase --onto origin/main <下层分支合入前的 head>`）再继续，否则会带着下层的旧提交。
 
 ## 3. Review 严重度口径
 
@@ -318,9 +362,9 @@ DROPPED／REVIEW 的逐条确认结论与豁免理由，以及白名单清单每
 | 信息 | 维护位置 |
 | --- | --- |
 | 实现约束、固定输入、自动判定 | 代码、配置与测试；能机判的同时落到 lint、测试或契约脚本 |
-| 工程规则、环境与工具链的坑、排错结论 | `docs/dev-rules/` 对应专题；单模块的放嵌套 `AGENTS.md`；根 `AGENTS.md` 只留触发条件 |
+| 工程规则、环境与工具链的坑、排错结论 | `docs/dev-rules/` 对应专题；单模块的放嵌套 `AGENTS.md`；何时要读写在专题自己的开头（见下），不往根 `AGENTS.md` 登记 |
 | 产品行为裁决与理由 | `docs/product-rules/` 对应专题；跨专题的放 `core-product-principles.md` |
-| 视觉、交互裁决与理由 | `docs/design-rules/`；带日期的取舍记进 `design-decision-log.md` |
+| 视觉、交互裁决与理由 | `docs/design-rules/`：全局规则写 `DESIGN.md`，单个功能的界面规格写对应专题文件，`DESIGN.md` 只留一行入口；新例外写进 `docs/design-rules/exceptions/` 下对应领域的登记文件；新标题和新规则不写日期与来源括号，带日期的取舍记进 `design-decision-log.md`（细则见 [设计专题](../design-rules/README.md)「往哪里写」） |
 | 已发生的回归、复现与验证证据 | 对应测试；任务体验类归 `docs/dev-rules/session-regressions.md`；大图和录屏挂到 issue 或 PR |
 | 未完成的改进 | issue 或计划文档，写明缺口与验收条件，不只记在个人待办 |
 | 个人目录、设备标识、账号偏好、凭据、私聊原文 | 本地；仓库只放脱敏后的结论 |
@@ -332,19 +376,78 @@ DROPPED／REVIEW 的逐条确认结论与豁免理由，以及白名单清单每
 本节回答「写到哪里」，不新增「每个 PR 都要写文档」的义务：是否需要回写仍按第 3 节「核对受影响
 的文档」「经验回写到已有依据」判断。
 
+### 规则文档声明何时要读
+
+一份规则在什么情况下必须先读，写在它自己开头的引用块里，不登记到别处：
+
+```markdown
+> **读取时机**：修改客户端自动更新链路之前
+> **适用路径**：`apps/desktop/src/main/updateService.ts`、`apps/desktop/cindy-updater/**`
+```
+
+- 「适用路径」写仓库相对路径通配（`**` 跨目录，`*` 不跨目录，`{a,b}` 多选一，目录要写
+  `/**`），覆盖这项功能在 Desktop、Mobile、共享 package 与 Host 的实际位置。只写「改到这里
+  多半需要这份规则」的路径；通配过宽会让每个改动都被提示，提示就没人看了。
+- 没有任何路径能判定的规则（原则、命名、流程）写 `> **适用路径**：按主题`。
+- 根条目里原有而正文没有的硬约束，写成 `> **要点**：…` 留在同一个引用块里。
+
+[规则索引](rule-index.md) 由 `pnpm rules:index` 从这些声明生成，不手改。动手前按要改的路径
+查索引或运行 `pnpm rules:for <路径…>`，提交前运行 `pnpm rules:changed`；自动审阅同样据此
+确定对照哪些规则（[REVIEW.md](../../REVIEW.md)）。`pnpm check:dev-docs` 核对：有读取时机的
+文档都声明了适用路径、每条路径仍匹配现存文件、索引是最新的。实现见
+[`scripts/rule-index.mjs`](../../scripts/rule-index.mjs)。
+
+起因（2026-11-17）：触发条件原先都登记在根 `AGENTS.md`，每个任务都要读完 58 条，条目多了
+反而被忽略——更新器那条一直在上下文里，#10938 仍未经确认就改了更新链路，靠独立审查才发现；
+按改动路径提示则不依赖记住全部条目。
+
 ## 6. 文档的信息与组织
 
-文档只保留 Cindy 特有、无法从通用知识得知的信息：选择及其原因、实现约定、具体行为与参数、
-边界、例外、历史裁决和现状差距。精确契约必须写出，不能只写成哲学。
+**代码为主，文档为辅**。文档聚焦代码与测试无法充分说明的 Cindy 特有信息，包括产品要求、方向
+裁决及理由、硬边界和现状差距。实现细节和参数以代码与测试为准。
 
-整理只改排列、索引和位置，不丢失、不弱化信息：原则解释取舍，专题保存细则，索引写清场景；
-每项信息一个正本，动手前必须知道的约束在入口提醒。迁移时核对去向，保留条件、例外、强度
-和读取时机，并更新引用。代码和测试验证契约，不替代说明。
+整理只改排列、索引和位置，不丢失、不弱化 Cindy 特有的信息。原则解释取舍，专题保留适用条件、
+例外和无法从代码与测试直接看出的细则，索引写清场景。每项信息一个正本，动手前必须知道的约束
+在入口提醒。迁移时核对去向，保留规则强度和读取时机，并更新引用。
 
 常识可以省略，重复可以合并。排障得出的产品特有知识要保留，不因只发生过一次就删，也不
 自动扩大为通用规则。信息过时或矛盾时，核实并注明被哪项决定取代；目标与现状的差距明确
 标注，不为迁就现状改写承诺。
 
 根 `AGENTS.md` 每个任务都会完整加载。一句话放进去要同时满足：影响大多数任务；在知道该读
-哪份专题之前就需要；链接不能替代。其余放对应正文，根文件只留触发条件与硬约束。
+哪份专题之前就需要；链接不能替代。其余放对应正文，根文件只留满足这三条的条目与硬约束。
+`pnpm check:dev-docs` 限制它的条目数和字节数：超出时把内容移进专题，不调高上限。
+（2026-11-17：它曾有 58 条「改 X 前先读 Y」、24 KB，多数只关系到很少的任务；Codex 只读入
+说明文件的前 32 KiB，继续增长会让排在后面的规则读不到。）
 
+## 7. Meka 私有产品线的交付约定
+
+本节是 `meka/main` 相对上游 Cindy 仍然保留的交付约定。上游在同一轮把其中几条放宽或从根
+`AGENTS.md` 移出（根文件改用按路径提示与条目／字节上限，见第 5 节「规则文档声明何时要读」），
+本仓**不采纳放宽**：`meka/main` 是直推集成分支，没有 PR 阶段的 CI 兜底，下面几条按原强度保留。
+
+- **文档同步（硬性要求）**：除纯文档修改外，任何代码、测试、配置、资源、UI 文案或产品行为
+  改动，都必须在同一次交付中同步更新对应事实文档；没有文档落点的改动视为未完成。文档必须
+  记录最终有效行为、配置层级与 override、兼容边界、风险及验证方式，不能只写「已修改」或复制
+  实现细节。仅补充测试而不改变行为时，也必须在相关文档的验证现状中登记。工程契约写入
+  `docs/dev-rules/`，产品行为写入 `docs/product-rules/`，设计约束写入 `docs/design-rules/`；
+  Meka 迁移、兼容或产品行为调整还必须同步更新
+  [`../migrations/xdmaker-meka-to-cindy.md`](../migrations/xdmaker-meka-to-cindy.md)。没有合适
+  文档时，先在对应 `docs/` 分类下建立事实文档并在所属索引登记。完成任务前必须核对代码、测试
+  与文档三者一致，并在交付说明中列出本次更新的文档。（上游第 3 节「核对受影响的文档」只要求
+  改到已有结论时修正；本仓按本条更严的口径执行。）
+- **审查与问题范围（硬性要求）**：准备提交或做 code review 时，必须先判断检测到的问题是否由
+  本次未提交 diff 引入。本次修改引入的问题必须在本次交付中修复，并按「文档同步」同步测试和
+  事实文档。非本次修改引入的存量问题，不得擅自修复、重构或扩大当前提交范围；必须先向用户
+  报告证据、影响和建议，并明确询问是否纳入本次处理。用户未确认时保持现状；只有该问题确实
+  阻断本次修改的安全交付时，才停止提交并说明阻断原因。
+- **直推与唯一自动化门禁**：`meka/main` 不开 PR，`.github/workflows/ci.yml` 的
+  `push.branches` 含 `meka/main`，`client-ci` 的 push 触发是它**唯一**的自动化门禁；Meka 的
+  发布流水线（独立控制仓）不自带验证，所以**推送即门禁**。推送前必须在本地跑完第 2 节「提交前
+  测试门禁」，推送后确认 `client-ci` 通过，不要靠发布流水线兜底。
+- **Meka 专属文档入口**：Meka 工程专题清单见[工程专题](README.md#meka-私有产品线)；迁移范围、
+  决策与状态总账见迁移总账；合并后的语义验收清单见
+  [`meka-whitelist-verification.md`](meka-whitelist-verification.md)（判定见第 4 节）；
+  `meka/main` 上的新增命名规则见[工程约定 §10](engineering-conventions.md)；
+  Meka 独立插件渠道的版本语义见[插件分发与版本兼容](plugin-distribution-and-version-compat.md)，
+  `cindy-meka` 更新渠道身份见 [`cindy-updater.md`](cindy-updater.md) 与 WL-6.5。

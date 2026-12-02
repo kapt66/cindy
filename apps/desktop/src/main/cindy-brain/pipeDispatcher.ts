@@ -75,6 +75,8 @@ export interface PipeDispatcherDeps {
    * 换到恢复后的新 volume 上。实现必须按 callId 幂等:同一次调用只记一条账。
    */
   prepareUsage?(ghost: InstalledGhost, callId: string, toolName: string, sessionId?: string): GhostCallUsageObserver | null;
+  /** Optional host activity timestamp hook for idle-time update cooldowns. */
+  onActivity?(ghostId: string): void;
   /** 单次调用超时(默认 330s,见 DEFAULT_TIMEOUT_MS 注释)。 */
   timeoutMs?: number;
   setTimeoutFn?: typeof setTimeout;
@@ -225,6 +227,49 @@ export class GhostPipeDispatcher {
   }
 
   /**
+   * Host-verified session ID for a specific live in-flight tool call into `ghostId`.
+   * Unlike `getPendingCallSessionId`, does not require Node `cancellationBound` so
+   * logic-page tools (e.g. `follow_card` / `pr_card`) can bind scheduler stop/pause
+   * self-exemption to their exact originating call.
+   */
+  pendingCallSessionIdFor(ghostId: string, callId: string): string | null {
+    const entry = this.pending.get(callId);
+    if (
+      !entry ||
+      entry.ghostId !== ghostId ||
+      !entry.sessionId ||
+      entry.lifetime.signal.aborted ||
+      entry.sourceSignal?.aborted ||
+      !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
+    ) {
+      return null;
+    }
+    return entry.sessionId;
+  }
+
+  /**
+   * Host-verified session IDs currently awaiting an in-flight tool call into `ghostId`.
+   * Used only by scheduler stop/pause self-exemption so a plugin closing its own
+   * schedule inside a scheduled run does not abort the awaiting turn.
+   */
+  pendingCallSessionIdsFor(ghostId: string): string[] {
+    const sessionIds = new Set<string>();
+    for (const entry of this.pending.values()) {
+      if (
+        entry.ghostId !== ghostId ||
+        !entry.sessionId ||
+        entry.lifetime.signal.aborted ||
+        entry.sourceSignal?.aborted ||
+        !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
+      ) {
+        continue;
+      }
+      sessionIds.add(entry.sessionId);
+    }
+    return [...sessionIds];
+  }
+
+  /**
    * 派活主入口(ghost 总机的 callGhostTool 回调)。
    * 永不 reject——一切失败都折叠成结构化 GhostToolCallResult。
    */
@@ -270,6 +315,8 @@ export class GhostPipeDispatcher {
     /** Trusted Host session attribution, never accepted from plugin input. */
     sessionId?: string;
     mekaPsbModelCall?: boolean;
+    /** Optional live authority captured by the host for a pinned startup tool. */
+    isCurrent?: () => boolean;
     /** Host debug actions are explicitly excluded. Never exposed in plugin payloads. */
     recordUsage?: false;
     onProgress?: (progress: GhostToolProgress) => void;
@@ -344,6 +391,9 @@ export class GhostPipeDispatcher {
     if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) {
       return this.ownerBoundaryResult();
     }
+    if (request.isCurrent && !request.isCurrent()) {
+      return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'The plugin tool authorization changed before dispatch.' };
+    }
     if (this.deps.runtimeStateOf(storagePart) !== 'running') {
       return { ok: false, errorCode: 'GHOST_CRASHED', message: '插件就绪前已停止' };
     }
@@ -389,6 +439,7 @@ export class GhostPipeDispatcher {
         this.observeUsage(() => { entry.usage = this.deps.prepareUsage?.(ghost, callId, tool, request.sessionId); });
       }
       this.pending.set(callId, entry);
+      this.deps.onActivity?.(storagePart);
       this.armTimer(callId, entry);
 
       if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) {
@@ -692,6 +743,7 @@ export class GhostPipeDispatcher {
     const setT = this.deps.setTimeoutFn ?? setTimeout;
     entry.timer = setT(() => {
       if (this.pending.delete(callId)) {
+        this.deps.onActivity?.(entry.ghostId);
         this.noteUsageOutcome(entry, 'timed-out');
         entry.detachAbort?.();
         entry.lifetime.abort();
@@ -902,6 +954,7 @@ export class GhostPipeDispatcher {
     const entry = this.pending.get(callId);
     if (!entry) return;
     this.pending.delete(callId);
+    this.deps.onActivity?.(entry.ghostId);
     this.noteUsageOutcome(entry, outcome);
     (this.deps.clearTimeoutFn ?? clearTimeout)(entry.timer);
     entry.detachAbort?.();

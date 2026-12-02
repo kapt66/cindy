@@ -147,6 +147,15 @@ function createOrcaDeps(overrides: Partial<OrcaMcpDeps> = {}): OrcaMcpDeps {
       role: "reviewer",
       label: "reviewer-2",
     })),
+    setWorkerRuntime: vi.fn(async () => {
+      const profile = { agentKind: 'claude-code' as const, model: 'claude-opus-5-5', providerId: 'gateway', effort: 'high' as const, fastMode: false };
+      return {
+        ok: true as const, workerId: 'worker-1', sessionId: 'worker-session-1', status: 'deferred' as const,
+        effectiveBoundary: 'next_send' as const, generation: 4,
+        effectiveProfile: { ...profile, providerId: 'subscription-account' },
+        pendingMutation: { generation: 4, source: 'agent', profile },
+      };
+    }),
     listAvailableModels: vi.fn(async () => ({ ok: true as const })),
     getWorkspaceInfo: vi.fn(async () => ({
       ok: true as const,
@@ -197,7 +206,7 @@ function createOrcaDeps(overrides: Partial<OrcaMcpDeps> = {}): OrcaMcpDeps {
 }
 
 describe('dynamic lizi MCP session context', () => {
-  it('keeps the 21-tool Orca manifest order stable across server construction', () => {
+  it('keeps the 22-tool Orca manifest order stable across server construction', () => {
     const context = {
       agentKind: "codex" as const,
       workingDir: "C:\\repo",
@@ -211,8 +220,9 @@ describe('dynamic lizi MCP session context', () => {
       tools(createOrcaMcpServer(createOrcaDeps(), context)),
     );
 
-    // 18 个 team 工具 + 3 个只读诊断工具 + wait_for_worker（turn 内拉取报告）。
-    expect(first).toHaveLength(22);
+    // 18 个内置 team 工具 + 上游 set_worker_runtime + 3 个只读诊断工具 + wait_for_worker
+    // （turn 内拉取报告）：Meka 的 wait_for_worker 与上游的 set_worker_runtime 并存，共 23 个。
+    expect(first).toHaveLength(23);
     expect(first).toContain("wait_for_worker");
     expect(first).toEqual(second);
     expect(first).toContain('create_worker');
@@ -223,6 +233,7 @@ describe('dynamic lizi MCP session context', () => {
     expect(first).toContain('steer_queued_message');
     expect(first).toContain('move_queued_message');
     expect(first).toContain('update_worker');
+    expect(first).toContain('set_worker_runtime');
     expect(first).not.toContain('list_worker_queue');
   });
 
@@ -270,6 +281,93 @@ describe('dynamic lizi MCP session context', () => {
     const empty = await tools(server).update_worker.handler({ worker_id: 'worker-1' });
     expect(parse(empty as never)).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
     expect(deps.updateWorker).toHaveBeenCalledTimes(1);
+  });
+
+  // 2026-11-17: a Lead could not move Workers off an exhausted subscription without the
+  // cindy_helper session tools. The Orca tool is the Lead's own entry: it must stay scoped to
+  // the caller Lead, map its fields to the shared runtime patch, and report the send boundary.
+  it('routes set_worker_runtime through the caller lead and reports when the route lands', async () => {
+    const deps = createOrcaDeps();
+    const server = createOrcaMcpServer(deps, {
+      agentKind: 'claude-code', workingDir: '/repo', sessionId: 'lead-1', vendorOptions: { orcaRole: 'lead' },
+    });
+
+    const result = parse(await tools(server).set_worker_runtime.handler({
+      worker_id: 'worker-1', agent: 'claude-code', model: 'claude-opus-5-5', provider_id: 'gateway',
+    }) as never);
+    expect(result).toMatchObject({
+      ok: true, worker_id: 'worker-1', session_id: 'worker-session-1', effective_boundary: 'next_send',
+      pending: { profile: { agent: 'claude-code', model: 'claude-opus-5-5', provider_id: 'gateway' } },
+    });
+    expect(String(result.instruction)).toContain('send_to_worker');
+    expect(deps.setWorkerRuntime).toHaveBeenCalledWith({
+      callerLeadSessionId: 'lead-1', workerId: 'worker-1',
+      patch: { harness: 'claude-code', model: 'claude-opus-5-5', providerId: 'gateway' },
+    });
+
+    for (const args of [
+      { worker_id: 'worker-1', agent: 'codex' },
+      { worker_id: 'worker-1' },
+      { worker_id: 'worker-1', provider_device_id: 'mac-a', agent_device_id: 'mac-b' },
+    ]) {
+      expect(parse(await tools(server).set_worker_runtime.handler(args) as never))
+        .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    }
+    expect(deps.setWorkerRuntime).toHaveBeenCalledTimes(1);
+
+    // Value: Lead can move a Worker to another provider computer (or back to local) without abandoning warm context.
+    // Gap: set_worker_runtime previously lacked provider_device_id / agent_device_id parameters.
+    // Minimal input: location-only patch with remote device ID and compat alias returning to local; tier: unit.
+    const moved = parse(await tools(server).set_worker_runtime.handler({
+      worker_id: 'worker-1', provider_device_id: 'mac-studio',
+    }) as never);
+    expect(moved).toMatchObject({
+      ok: true,
+      effective: { provider_device_id: 'local' },
+    });
+    expect(deps.setWorkerRuntime).toHaveBeenLastCalledWith({
+      callerLeadSessionId: 'lead-1', workerId: 'worker-1',
+      patch: { agentDeviceId: 'mac-studio' },
+    });
+
+    await tools(server).set_worker_runtime.handler({
+      worker_id: 'worker-1', agent_device_id: 'local',
+    });
+    expect(deps.setWorkerRuntime).toHaveBeenLastCalledWith({
+      callerLeadSessionId: 'lead-1', workerId: 'worker-1',
+      patch: { agentDeviceId: null },
+    });
+
+    // 2026-12-01: set_worker_runtime accepts model_group (with optional effort/fast) and rejects conflicting route overrides.
+    (deps.setWorkerRuntime as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      workerId: 'worker-1',
+      sessionId: 'worker-session-1',
+      modelGroup: 'frontline',
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      generation: 2,
+      effectiveProfile: { agentKind: 'codex', model: 'gpt-6', providerId: 'openai', effort: 'high', fastMode: false },
+      pendingMutation: null,
+    });
+    const grouped = parse(await tools(server).set_worker_runtime.handler({
+      worker_id: 'worker-1', model_group: 'frontline', effort: 'high',
+    }) as never);
+    expect(grouped).toMatchObject({ ok: true, model_group: 'frontline' });
+    expect(deps.setWorkerRuntime).toHaveBeenLastCalledWith({
+      callerLeadSessionId: 'lead-1',
+      workerId: 'worker-1',
+      patch: { modelGroup: 'frontline', effort: 'high' },
+    });
+
+    for (const conflict of [
+      { worker_id: 'worker-1', model_group: 'frontline', model: 'gpt-6' },
+      { worker_id: 'worker-1', model_group: 'frontline', agent: 'codex', model: 'gpt-6' },
+      { worker_id: 'worker-1', model_group: 'frontline', provider_device_id: 'mac-studio' },
+    ]) {
+      expect(parse(await tools(server).set_worker_runtime.handler(conflict) as never))
+        .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    }
   });
 
   it('forwards explicit send_to_worker delivery and reports steered or fallback receipts', async () => {
@@ -701,6 +799,25 @@ describe('dynamic lizi MCP session context', () => {
     );
     expect(workspace).toMatchObject({ workers: [{ queued_count: 1, owns_worktree: true, worktree: { path: '/repo', branch: 'worker/dev' } }] });
     expect(queue).toMatchObject({ queued_count: 1, queue: [{ consuming: true }] });
+  });
+
+  // #14549, unit: distinguish an unreadable queue from a confirmed empty queue at the Lead tools.
+  it('returns the remote queue limitation to the Lead for inspection and cancellation', async () => {
+    const unsupported = { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Open the original task on the execution device.' } as const;
+    const server = createOrcaMcpServer(createOrcaDeps({
+      listWorkerQueuedMessages: async () => unsupported,
+      cancelWorkerQueuedMessage: async () => unsupported,
+    }), { agentKind: 'codex', workingDir: '/repo', sessionId: 'lead-1', vendorOptions: { orcaRole: 'lead' } });
+    const lead = tools(server);
+    const target = { worker_id: 'worker-1' };
+    for (const result of [
+      await lead.get_worker_queue_status.handler(target),
+      await lead.cancel_queued_message.handler({ ...target, queued_message_id: 'queued-1' }),
+    ]) {
+      expect(parse(result as never)).toEqual({
+        ok: false, errorCode: unsupported.errorCode, data: { hint: unsupported.message },
+      });
+    }
   });
 
   it('returns QUEUE_CHANGED with the latest queue from atomic merge', async () => {

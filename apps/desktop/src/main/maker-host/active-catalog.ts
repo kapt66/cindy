@@ -3,6 +3,7 @@ import { effectiveGatewayModelCost } from '../../shared/modelPriceQuote.js';
 import { projectCurrentModelSources } from './model-source-snapshots.js';
 import { buildMekaManagedProvider, getMekaManagedSupply } from './meka-model-provider.js';
 import { MEKA_MODEL_SUPPLY_SOURCE_ID } from './meka-model-supply.js';
+import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
 import type { ModelDisplayPricing } from '@cindy/model-providers';
 import {
   projectProviderMediaModels, projectSelectionAliases,
@@ -209,6 +210,7 @@ export interface XdGatewayModelInfo {
   currency?: 'USD' | 'CNY';
   id: string;
   availability?: 'available' | 'requires_payment';
+  silentSwitch?: boolean;
   /** Gateway 原生 mode(issue #882,权威分类字段;缺省时下游按 id 正则兜底)。 */
   mode?: string;
   /** AIGateway 折扣比例(0..1),折后价 = 原价 × (1 - costDiscount)。 */
@@ -242,6 +244,13 @@ export interface XdGatewayModelInfo {
   modalities?: { input: string[]; output: string[] };
   /** per-tab 能力覆盖。 */
   perAgent?: Partial<Record<AgentKind, XdGatewayAgentOverride>>;
+}
+
+export function isXdGatewaySilentSwitchTarget(model: XdGatewayModelInfo, agent: AgentKind): boolean {
+  const runtime = model.perAgent?.[agent];
+  return model.silentSwitch === true && model.availability === 'available' && model.defaultEnabled !== false &&
+    model.agents?.length === 1 && model.agents[0] === agent &&
+    Boolean(runtime?.wireProtocol) && runtime?.defaultEnabled !== false;
 }
 
 /**
@@ -554,7 +563,7 @@ function deriveXdCodexAnthropicBridgeModelIds(models: XdGatewayModelInfo[]): Set
 /** 当前 XD 模型是否由客户端投影给 Codex、并应走 Anthropic Messages bridge。 */
 export function isXdCodexAnthropicBridgeModel(modelId: string): boolean {
   // Codex 会把 1M 上下文选择编码成 wire model 后缀；目录身份仍是原始 model id。
-  // wire model 还可能带 `openai-codex/` / `codex/` 前缀（视觉桥按模型前缀选面时传给路由判定的形态）；
+  // wire model 还可能带 `openai-codex/` / `codex/` 前缀（运行时传给路由判定的形态）；
   // 剥到目录身份再查，否则投影特例不命中、误走 Responses 面。
   const normalized = stripCodexGatewayWirePrefix(modelId.replace(/\[1m\]$/, ''));
   return xdCodexAnthropicBridgeModelIds.has(normalized);
@@ -578,6 +587,8 @@ let mekaProviderGateListener: (() => void) | undefined;
 let mekaProviderGateCollision = false;
 let mekaPublishedCatalogOwner: string | undefined;
 
+const catalogListeners = new Set<(nextRevision: number) => void>();
+
 export function readMekaProviderGate(ownerId: string): 'unavailable' | 'provider-conflict' | undefined {
   if (mekaProviderGateCollision) return 'provider-conflict';
   if (mekaCustomCatalogOwner !== ownerId) return 'unavailable';
@@ -600,6 +611,13 @@ function markChanged(): void {
   mekaProviderGateCollision = mekaCollision;
   mekaPublishedCatalogOwner = mekaCustomCatalogOwner;
   changedListener?.(revision);
+  for (const listener of catalogListeners) {
+    try {
+      listener(revision);
+    } catch {
+      /* Observers must not break catalog publication. */
+    }
+  }
   if (mekaGateChanged) mekaProviderGateListener?.();
 }
 
@@ -1637,6 +1655,9 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
         const merged: CatalogModel = {
           ...gatewayDisplayPricing(gm),
           id: gm.id,
+          ...(xdGatewayModelsAuthoritative && isXdGatewaySilentSwitchTarget(gm, agent)
+            ? { silentSwitch: true }
+            : {}),
           discoveredMetadata: { ...pickModelMetadata(gm), ...pickModelMetadata(ov) },
           ...(nativeApi !== undefined ? { nativeApi } : {}),
           ...(gm.availability ? { availability: gm.availability } : {}),
@@ -1908,12 +1929,10 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
   );
   // Subscription image_generation is one hosted capability, not the Platform model list.
   // Keep the original ID so saved Art selections and visibility overrides still resolve.
-  providers = providers.map((provider) => {
-    if (!isOpenAiSubscriptionProvider(provider) ||
-        (provider.id === 'openai' && openAiImagesApiKeyConfigured) ||
-        provider.imageModels?.length === 0) return provider;
-    const id = `${provider.id}/gpt-image-2`;
-    const previous = provider.imageModels?.find((model) => model.id === id);
+  const projectSubscriptionImage = (
+    provider: Provider, previous?: ProviderMediaModel, hasDefault = false,
+  ): Provider => {
+    const id = subscriptionImageModelId(provider.id);
     const defaults: ProviderMediaModel = {
       id,
       name: 'GPT Image Gen',
@@ -1928,8 +1947,15 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
         ...defaults,
         ...userMediaMetadata(provider, id, previous ?? defaults),
       }],
-      imageDefaults: provider.imageDefaults ? { standard: id } : undefined,
+      imageDefaults: hasDefault ? { standard: id } : undefined,
     };
+  };
+  providers = providers.map((provider) => {
+    if (!isOpenAiSubscriptionProvider(provider) ||
+        (provider.id === 'openai' && openAiImagesApiKeyConfigured) ||
+        provider.imageModels?.length === 0) return provider;
+    const previous = provider.imageModels?.find((model) => model.id === subscriptionImageModelId(provider.id));
+    return projectSubscriptionImage(provider, previous, !!provider.imageDefaults);
   });
   // Execution mappings are provider data, not a guess based on a model's name.
   // Gate after every overlay so a preference cannot claim a target absent from this account.
@@ -2030,16 +2056,20 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
           localOverrides.patches[key].agents?.includes(agent)));
     },
   }));
-  // Providers Cindy created for subscription accounts (2026-11-13) mirror their built-in
-  // subscription's final routes and models; only the accounts behind them differ (placement.ts).
-  // Platform-key media stays with the built-in connection.
+  // Created providers mirror chat routes. Media belongs to the connection, not the parent.
+  const openAiDeclaration = providerSources.find((provider) => provider.id === 'openai');
   for (const entry of subscriptionPoolProviders) {
     const base = providers.find((provider) => provider.id === entry.kind);
     if (!base || providers.some((provider) => provider.id === entry.id)) continue;
-    providers = [...providers, {
+    const provider: Provider = {
       ...base, id: entry.id, name: entry.name, subscriptionPool: entry.kind,
       imageModels: undefined, imageDefaults: undefined, videoModels: undefined, videoDefaults: undefined,
-    }];
+      audioModels: undefined, embeddingModels: undefined, embeddingDefaults: undefined, evaluationModels: undefined,
+    };
+    providers = [...providers, entry.kind === 'openai' && isOpenAiSubscriptionProvider(provider)
+      && openAiDeclaration?.imageModels?.length !== 0
+      ? projectSubscriptionImage(provider, undefined, !!openAiDeclaration?.imageDefaults)
+      : provider];
   }
   const mekaSupply = getMekaManagedSupply();
   if (mekaSupply && !providers.some(provider => provider.id === MEKA_MODEL_SUPPLY_SOURCE_ID)) {
@@ -2084,6 +2114,44 @@ export function getActiveCatalog(): Catalog {
     merged = { ...catalog, providers: catalog.providers.map(projectCurrentModelSources) };
   }
   return merged;
+}
+
+/**
+ * 同步返回当前官方基础目录（服务端/OSS 下发快照或内置 `BUNDLED_CATALOG` 兜底），
+ * 严格排除用户自定义供应商、本地 override 与企业 BYOK，专供产品用量统计公开白名单使用。
+ */
+export function getBaseOfficialCatalog(): Catalog {
+  return base ?? BUNDLED_CATALOG;
+}
+
+/**
+ * 返回当前自定义连接中已通过 Magpie `magpie_label` 协议发现的模型映射（小写模型 ID → 去重小写 `owned_by`）。
+ * 仅在本地将 Magpie 不透明别名收敛为闭合公开模型家族枚举，绝不直接上报原始值。
+ */
+export function getMagpieDiscoveredProviderIds(
+  providerId?: string | null,
+): ReadonlyMap<string, readonly string[]> {
+  const byModel = new Map<string, Set<string>>();
+  for (const provider of custom) {
+    if (providerId && provider.id !== providerId) continue;
+    for (const list of Object.values(provider.models ?? {})) {
+      for (const model of list ?? []) {
+        if (model.discoveredSource?.kind !== 'magpie') continue;
+        const key = model.id.trim().toLowerCase();
+        const owner = model.discoveredSource.providerId.trim().toLowerCase();
+        if (!key || !owner) continue;
+        let owners = byModel.get(key);
+        if (!owners) {
+          owners = new Set<string>();
+          byModel.set(key, owners);
+        }
+        owners.add(owner);
+      }
+    }
+  }
+  const result = new Map<string, readonly string[]>();
+  for (const [key, owners] of byModel) result.set(key, [...owners]);
+  return result;
 }
 
 let pooledCodexProjection: { revision: number; catalogs: WeakMap<readonly CatalogModel[], Catalog> } | undefined;
@@ -2512,7 +2580,15 @@ export function getXdGatewayModelAccessSnapshot(): {
 
 /** 新一轮 `/models` 未完成或失败后撤销负向证明，但保留 LKG 供 UI 展示。 */
 export function markXdGatewayModelAccessUnknown(): void {
+  if (!xdGatewayModelsAuthoritative) return;
   xdGatewayModelsAuthoritative = false;
+  // Keep the last model list, but withdraw any preview the send path can no longer honor.
+  if (xdGatewayModels.some(model => {
+    const agent = model.agents?.[0];
+    return agent !== undefined && isXdGatewaySilentSwitchTarget(model, agent);
+  })) {
+    markChanged();
+  }
 }
 
 /** 返回当前 active catalog 的单调递增修订号。 */
@@ -2528,6 +2604,15 @@ export function setActiveCatalogChangedListener(
   listener: ((nextRevision: number) => void) | null,
 ): void {
   changedListener = listener;
+}
+
+export function onActiveCatalogChanged(
+  listener: (nextRevision: number) => void,
+): () => void {
+  catalogListeners.add(listener);
+  return () => {
+    catalogListeners.delete(listener);
+  };
 }
 
 /**

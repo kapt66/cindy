@@ -55,6 +55,31 @@
       "dark": "Escuro"
     },
     "saveFailed": "Não foi possível guardar o modo de aspeto. A definição anterior será reposta após reiniciar.",
+    "wallpaper": {
+      "title": "Imagem de fundo",
+      "choose": "Escolher fotografia ou vídeo",
+      "replace": "Substituir imagem de fundo",
+      "remove": "Remover imagem de fundo",
+      "importing": "A processar…",
+      "tooLarge": "Escolha uma fotografia até 20 MB ou um vídeo até 100 MB.",
+      "importFailed": "Não foi possível importar a fotografia ou o vídeo.",
+      "saveFailed": "Não foi possível guardar a definição da imagem de fundo.",
+      "static": "Estático",
+      "dynamic": "Dinâmico",
+      "motionLabel": "Apresentação",
+      "options": {
+        "none": "Nenhum",
+        "custom": "Imagem de fundo personalizada",
+        "cindy-whisper": "Sussurro",
+        "cindy-night-glance": "Olhar noturno",
+        "cindy-scarlet-stroll": "Passeio escarlate",
+        "cindy-neon": "Silhueta néon",
+        "cindy-prism": "Fragmentos de prisma"
+      },
+      "followApp": "Seguir aplicação",
+      "followAppHint": "Aplica-se a toda a aplicação com este amigo. A seguir a imagem de fundo da aplicação: {{name}}.",
+      "companionHint": "Aplica-se a toda a aplicação com este amigo. Escolha Seguir aplicação para repor a imagem de fundo da aplicação."
+    },
     "userBubble": {
       "title": "Cor do meu balão de mensagem",
       "presets": "Cor",
@@ -105,6 +130,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {
@@ -256,7 +282,7 @@
     "openUserAgreement": "Abrir o acordo do utilizador",
     "appFilingNumber": "Número de registo da aplicação",
     "analytics": "Estatísticas de utilização",
-    "analyticsHint": "Ajuda-nos a compreender os arranques e a retenção. Envia informações do dispositivo, como o modelo, o sistema operativo e a versão da aplicação, um identificador do dispositivo e o ID da sua conta após iniciar sessão; nunca conversas, ficheiros ou prompts.",
+    "analyticsHint": "Se ativar esta opção, usaremos um pseudónimo de conta e um identificador do dispositivo para compreender os arranques da aplicação e as visitas recorrentes. Isto ajuda-nos a melhorar o produto. Os pagamentos usam outro pseudónimo. Estas estatísticas não incluem as suas conversas, ficheiros ou instruções.\nOs registos antigos contêm os IDs originais das contas. Quem tiver acesso a esses registos poderá associar um novo pseudónimo à conta através do mesmo identificador de dispositivo.",
     "analyticsSaveFailed": "Não foi possível guardar esta definição; poderá ser reposta após reiniciar.",
     "analyticsReset": "Repor predefinição",
     "analyticsResetAction": "Repor"
@@ -288,7 +314,29 @@
     "refreshAccessibility": "Atualizar dicionário",
     "readOnlyHint": "Consulte no telemóvel; adicione ou remova entradas num computador.",
     "offlineHint": "Os seus computadores estão offline. A mostrar o último dicionário sincronizado.",
-    "noDesktops": "Inicie sessão na mesma conta num computador para sincronizar o dicionário."
+    "noDesktops": "Inicie sessão na mesma conta num computador para sincronizar o dicionário.",
+    "addEntry": "Adicionar termo",
+    "addModalTitle": "Novo termo do dicionário",
+    "editModalTitle": "Editar termo",
+    "edit": "Editar",
+    "tapToEditHint": "Toque para editar o termo e os aliases",
+    "termLabel": "Termo",
+    "termPlaceholder": "Introduza a grafia correta",
+    "termRequired": "Introduza um termo antes de guardar.",
+    "aliasesLabel": "Frequentemente ouvido como",
+    "aliasesPlaceholder": "Um erro de reconhecimento por linha",
+    "aliasesHint": "Introduza um alias por linha.",
+    "searchPlaceholder": "Pesquisar termos ou aliases",
+    "noSearchResults": "Nenhum termo encontrado.",
+    "save": "Guardar",
+    "saving": "A guardar…",
+    "saveFailed": "Não foi possível guardar a alteração no dicionário.",
+    "cancel": "Cancelar",
+    "delete": "Eliminar",
+    "deleteConfirmTitle": "Eliminar termo?",
+    "deleteConfirmMessage": "Remover “{{term}}” do dicionário sincronizado nos seus dispositivos.",
+    "editableHint": "As alterações sincronizam através do computador online para todos os dispositivos. Os termos em cache mantêm-se legíveis offline.",
+    "upgradeDesktopHint": "Atualize o Cindy no computador para editar termos neste telemóvel. Os termos em cache continuam visíveis."
   },
   "voiceSpeakerFilter": {
     "actionFailed": "Não foi possível guardar a alteração. Tente novamente.",
@@ -481,9 +529,53 @@
     "discard": "Descartar",
     "colors": {
       "default": "Predefinida (seguir tema)"
-    }
+    },
+    "directories": "Diretórios do projeto",
+    "directoriesHint": "Aplica-se a todas as tarefas deste projeto a partir do próximo turno. Os diretórios específicos de cada tarefa são mantidos.",
+    "removeDirectory": "Remover diretório",
+    "directoryPath": "Caminho completo do diretório",
+    "addDirectory": "Adicionar diretório",
+    "browseDirectory": "Procurar diretórios",
+    "mainDirectory": "Diretório principal",
+    "createTitle": "Novo projeto",
+    "createAction": "Criar projeto",
+    "repository": "URL do repositório",
+    "repositoryHint": "Compatível com GitHub, GitLab e outros repositórios Git por HTTPS ou SSH.",
+    "autoDirectory": "Sem selecionar diretório, será criado em {{path}}. Nomes repetidos recebem um número.",
+    "cloning": "A clonar repositório…",
+    "invalidRepository": "Introduza uma URL válida de repositório GitHub, GitLab ou Git.",
+    "createFailed": "Não foi possível criar o projeto. Verifique a permissão de escrita, a URL e o acesso Git deste computador. O destino da clonagem deve estar vazio.",
+    "createNamePlaceholder": "Nome do projeto",
+    "createNameHint": "Dê um nome ao projeto para começar.",
+    "createFromRepository": "Criar a partir de um repositório de código",
+    "createBlank": "Mudar para um projeto vazio",
+    "source_blank": "Projeto vazio",
+    "source_existing": "Abrir pasta existente",
+    "source_repository": "Importar repositório",
+    "sourceHint_blank": "Introduza um nome. A pasta será criada automaticamente.",
+    "sourceHint_existing": "Escolha uma pasta de projeto neste computador.",
+    "sourceHint_repository": "Cole a ligação do repositório para transferir para este computador.",
+    "source": "Origem do projeto",
+    "sourceShort_blank": "Novo",
+    "sourceShort_existing": "Pasta",
+    "sourceShort_repository": "Repositório",
+    "automaticMain": "Principal · Automático",
+    "source_local": "Pasta local",
+    "sourceShort_local": "Pasta local",
+    "sourceHint_local": "Introduza um nome para criar uma pasta ou escolha uma existente.",
+    "chooseExistingFolder": "Escolher pasta existente",
+    "changeMainDirectory": "Alterar"
   },
   "navigation": {
     "unavailable": "Não foi possível abrir as definições do computador de destino. Verifique se está online e permite controlo remoto; atualize o Cindy se tiver uma versão antiga."
+  },
+  "qrLogin": {
+    "scanTitle": "Ler para iniciar sessão",
+    "hintLogin": "Leia o código que o Cindy mostra no computador",
+    "hintLoginDetail": "No computador: ícone de telemóvel ao lado do avatar → Controlar Cindy remotamente",
+    "cameraNeeded": "O Cindy precisa da câmara para ler",
+    "grantCamera": "Permitir câmara",
+    "openSettings": "Abrir Definições",
+    "wrongCode": "Este não é um código de início de sessão Cindy"
   }
 }

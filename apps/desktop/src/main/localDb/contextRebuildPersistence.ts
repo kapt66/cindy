@@ -1,3 +1,4 @@
+import type { HandoffCoverage } from '../maker-ipc/agentHandoff.js';
 import type {
   ContextRebuildArgs,
   SessionRemoteRebindArgs,
@@ -50,7 +51,9 @@ export function buildContextRebuildMarker(
   meta: {
     reason: ContextRebuildReason;
     sourceUserClientId: string | null;
-    sourceAgentKind?: 'cc' | 'codex' | 'pi';
+    handoffCoverage?: HandoffCoverage;
+    /** 'acp' = plugin engine task; readers that only know the built-in engines ignore it. */
+    sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
     sourceModel?: string | null;
     sourceProviderId?: string | null;
     expectedSdkSessionId?: string;
@@ -63,6 +66,7 @@ export function buildContextRebuildMarker(
     createdAt: ports.now(),
     content: JSON.stringify({
       handoff,
+      handoffCoverage: meta.handoffCoverage,
       consumed: false,
       reason: meta.reason,
       sourceUserClientId: meta.sourceUserClientId,

@@ -4,6 +4,7 @@
 > **读取时机**：修改协议包、修改插件分发来源边界、修改 device-link
 > 协议／relay／隧道 payload／IPC allowlist，或任何改动客户端与服务端之间 wire protocol
 > 的地方之前
+> **适用路径**：按主题
 
 协议包是客户端与服务端共享的 wire protocol 权威来源。**2026-09-10 起本仓不再使用
 `cindy-protocol` submodule**：协议包改为上游的仓内 workspace（见

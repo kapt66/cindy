@@ -4,11 +4,13 @@ import type { ImMessageSource } from '../../shared/imMessageSource';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import type { SessionSource } from '../../shared/sessionSource';
 import type { FormalSessionData } from '../../shared/meka-formal';
+import type { ModelGroupSessionBindingView } from '../../shared/modelGroups';
 import type { TurnUsageDetails } from '../../shared/turnUsageDetails';
 import type { RegionalMoney } from '../../shared/regionalMoney';
 import type { AutoResumeInfo, RecoveryCheckpoint } from '../../shared/agentInputQueue';
 import type { ReviewRunMeta } from '../../shared/reviewRun';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker';
+import type { SessionCreatedBy } from '../../shared/sessionOrigin';
 import type { AgentTaskTerminalStatus } from '@cindy/maker-shared/agent-task';
 import type {
   MessageSourceDevice,
@@ -128,6 +130,8 @@ export interface PluginModelRouteNote {
  * 只接受 SDK 自己分配的 uuid，所以这是 fork 的唯一主键。
  */
 export interface CcMeta {
+  /** This input yielded to already queued messages after a context overflow. */
+  inputNotice?: 'oversized-input-skipped';
   /** 新任务「让插件选」的结果(宿主写入，非模型回复)。 */
   pluginModelRoute?: PluginModelRouteNote;
   /** Model boundary recorded by the host when the next input is dispatched. */
@@ -137,6 +141,8 @@ export interface CcMeta {
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
   /** Provider text phase, retained to exclude commentary from notification previews. */
   assistantPhase?: string;
+  /** Set only on finished user-visible progress for a foreground plugin task input. */
+  pluginProgressInputId?: string;
   /** Native text item identity, used to reconcile streamed and imported history. */
   agentMessageId?: string;
   /** Codex item text is durable but its sampling request has not yet been accepted. */
@@ -233,6 +239,7 @@ export interface CcMeta {
    * readMessageSourceDevice（宽容解析）。
    */
   sourceDevice?: MessageSourceDevice;
+  dispatchRoute?: import('@cindy/maker-shared/message-source').MessageDispatchRoute;
   /** 插件任务派发的消息（readMessageSourcePlugin 读取）。 */
   sourcePlugin?: MessageSourcePlugin;
   /** Group source of an explicitly sent private assistant message. */
@@ -256,12 +263,12 @@ export interface CcMeta {
   turnUsageDetails?: TurnUsageDetails;
 
   /**
-   * Host-side 模型降级标记:turn 结束时 main 检测到「所选模型家族在本轮实际
-   * modelUsage 里整轮缺席」(上游静默降级,如 fable-5 高负载被路由到 opus-4-8)
+   * Host-side 模型改派标记:turn 结束时 main 检测到「所选模型家族在本轮实际
+   * modelUsage 里整轮缺席」(如模型供应商触发安全回退、高负载临时切流等)
    * → patch 到该轮收尾 assistant 的 agent_meta(modelMismatchBroadcaster)。
-   * AssistantMessage 据此渲染降级提示行。判定纯函数见 shared/modelMismatch.ts。
+   * AssistantMessage 据此渲染提示行。判定纯函数见 shared/modelMismatch.ts。
    */
-  modelMismatch?: { selected: string; actual: string };
+  modelMismatch?: { selected: string; actual: string; providerName?: string };
 
   /**
    * device-link host-side marker:被控端为满足单帧上限返回了压缩历史内容。
@@ -294,6 +301,9 @@ export interface CcMeta {
    * 不进 prompt。
    */
   goalNotice?: 'usage-resumed' | 'capacity-resumed';
+
+  /** Context rebuilt in-place. Older hosts may omit the coverage marker. */
+  contextRebuild?: ContextRebuildMeta;
 
   /**
    * Host-side marker:个人版制作任务里 Agent 调用 cindy_make.report_complete 后落的
@@ -371,6 +381,9 @@ export interface CcMeta {
 export type AgentMeta = CcMeta;
 
 export interface Session {
+  pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
+  pluginPageHoverText?: string | null;
+  pluginPageActivityPhase?: import('@cindy/plugin-protocol').PluginPageActivityPhase;
   tags?: import('@cindy/maker-shared').TaskTag[];
   id: string;
   userId: string;
@@ -400,6 +413,7 @@ export interface Session {
   sdkSessionId: string | null;
   totalTokenUsage: number;
   totalCostUsd: number;
+  totalCostUsdIsApproximate?: boolean;
   /** 新版区域累计金额；旧会话仍只带 totalCostUsd。 */
   totalMoney?: RegionalMoney;
   contextTokens: number;
@@ -410,10 +424,20 @@ export interface Session {
   runtimeBaseline?: SessionRuntimeProfileProjection;
   runtimeEffective?: SessionRuntimeProfileProjection;
   runtimePending?: SessionRuntimePendingProjection | null;
+  /** Host projection of the most recent committed route change; absent on older hosts or unchanged tasks. */
+  runtimeLastRouteChange?: {
+    at: string;
+    by: 'user' | 'agent' | 'fallback' | 'model-group' | 'provider-group' | 'config-sync' | 'scheduler' | 'unknown';
+    reason: string | null;
+    from: { agentKind: string; model: string | null; providerId: string | null; agentDeviceId: string | null };
+    to: { agentKind: string; model: string | null; providerId: string | null; agentDeviceId: string | null };
+  } | null;
   /** Allows a companion input to reach host baseline recovery; does not assert model availability. */
   runtimeBaselineRecoveryPending?: boolean;
   /** Host projection of existing task plugin choices, including uninstalled providers. */
   runtimePluginsSelected?: boolean;
+  /** Host projection of the active smart-routing binding for this task; absent on older hosts or unbound tasks. */
+  modelGroupBinding?: ModelGroupSessionBindingView | null;
   /**
    * 计划模式一级开关(与 permissionMode 正交):开启时 agent 先产出计划、经审批后再执行。
    * 计划批准后 agent 自动退出并经 plan_mode_changed → sessions:patched 回流为 false。
@@ -433,6 +457,13 @@ export interface Session {
    * 任务内的未读与角标照常。老 payload 缺失按未静音处理。
    */
   notificationsMuted?: boolean;
+  /** Inbox deferral, saved by the task host. Missing on older hosts. */
+  snoozedUntil?: string | null;
+  /** Host-authoritative IM attachment flag returned by `local-db:sessions:get`. */
+  imAttached?: boolean;
+  snoozedAt?: string | null;
+  /** Host time when the task was explicitly archived (ISO 8601). Missing on older hosts and legacy/idle-archived rows. */
+  archivedAt?: string | null;
   /**
    * 用户最近一次"按下发送"的时刻（ISO 8601，null = 从未发过）。
    * Sidebar 排序唯一时间轴：null ⟺ 草稿（归未分类），非 null 即按倒序上浮。
@@ -445,9 +476,15 @@ export interface Session {
   agentKind: AgentKind;
   /** 会话来源。scheduler 表示由自动化任务创建；缺失时按 desktop 兼容旧 payload。 */
   source?: SessionSource;
+  /** This follow-up is also visible as an independent task. */
+  sideChatPromoted?: true;
   /** Host-owned teammate link, also used by the existing history API. Display only. */
   companion?: { id: string; role: string; taskProjectDir?: string; channel?: string; routineId?: string } | null;
   /** Orca split-session role marker. null/undefined means a regular Maker session. */
+  /** Owning Lead on this device, when the active team is known. */
+  orcaLeadSessionId?: string;
+  /** Live Worker question state, independent of Agent Island visibility. */
+  orcaHasPendingQuestion?: boolean;
   orcaRole?: OrcaRole | null;
   /** fork-session：派生来源会话 id（self-FK，源被删 → SET NULL）。null = 顶层会话。 */
   parentSessionId?: string | null;
@@ -499,6 +536,11 @@ export interface Session {
    * null/undefined = 普通任务；旧版本 payload 没有该字段。
    */
   orcaRemoteLead?: OrcaRemoteLead | null;
+  /**
+   * 由另一个任务通过 send_to_session（create 模式）新建时的来源任务元数据。
+   * 独立于 parentSessionId（仅用于 fork / 侧边追问）。null/undefined = 非任务新建或旧版 payload。
+   */
+  createdBySession?: SessionCreatedBy | null;
   /**
    * device-link 跨设备远程控制:本 session 实际归属的**被控设备 deviceId**。
    * 仅存在于控制端**内存**里(由 remoteProjectsStore 注入),**永不落本地 DB**——
@@ -571,12 +613,16 @@ export type MessageRole =
 
 /**
  * role='agent_switch' 行的 content 结构(JSON 存于 messages.content)。
- * handoff 是发给新引擎的交接摘要全文——只用于 UI 展开查看与 debug,
+ * handoff 是发给新引擎的交接内容——只用于 UI 展开查看与 debug,
  * 不作为对话正文渲染,也绝不回发给 agent(注入走 main 的 wire 前缀通道)。
  */
 export interface AgentSwitchContent {
-  fromAgentKind: 'cc' | 'codex' | 'pi';
-  toAgentKind: 'cc' | 'codex' | 'pi';
+  /** 'acp' = 插件引擎；名称见 fromEngineName / toEngineName。 */
+  fromAgentKind: 'cc' | 'codex' | 'pi' | 'acp';
+  toAgentKind: 'cc' | 'codex' | 'pi' | 'acp';
+  /** 插件引擎那一侧在切换时的名称快照。 */
+  fromEngineName?: string;
+  toEngineName?: string;
   fromModel: string | null;
   toModel: string | null;
   /** Agent 切换时的来源快照；缺失表示旧版边界数据。 */
@@ -587,9 +633,18 @@ export interface AgentSwitchContent {
   resumed?: boolean;
   /** Same-Harness cross-computer restoration result; omitted for legacy switches. */
   nativeHistory?: 'restored' | 'fallback';
+  handoffCoverage?: HandoffCoverage;
   toAgentDeviceId?: string | null;
   toAgentDeviceName?: string | null;
   switchReason?: 'quota-rebalance';
+}
+
+export type HandoffCoverage = 'complete' | 'condensed';
+
+export interface ContextRebuildMeta {
+  reason: string;
+  handoff?: string;
+  handoffCoverage?: HandoffCoverage;
 }
 
 export interface Message {

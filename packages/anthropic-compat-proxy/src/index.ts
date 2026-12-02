@@ -18,6 +18,7 @@
 // 客户端"或"用 listen(0) 起本地服务再 fetch 它"的地方都必须用同一份，不得另立第二份
 // （desktop 的 codexHttpBridge 与各单测直接 import 它）。
 export { createAnthropicCompatProxy } from './server.js';
+export { createMissingReasoningItemRecoveryRule } from './missing-reasoning-recovery.js';
 export {
   FETCH_SAFE_BIND_MAX_ATTEMPTS,
   FetchSafePortBindError,
@@ -74,6 +75,7 @@ export {
 export {
   createActiveStripTransform,
   createToolReferenceRecoveryRule,
+  createNativeMcpHistoryRecoveryRule,
   lowerToolReferencesFromBody,
   createDuplicateToolUseIdRecoveryRule,
   createEmptyAssistantMessageRecoveryRule,
@@ -82,6 +84,8 @@ export {
   createAnthropicContextManagementRecoveryRule,
   createEncryptedContentRecoveryRule,
   createResponsesReasoningContentRecoveryRule,
+  createResponsesToolAudioRecoveryRule,
+  stripResponsesToolAudioFromBody,
   createImageGenerationIdRecoveryRule,
   createResponsesItemIdPrefixRecoveryRule,
   createResponsesItemIdLengthRecoveryRule,
@@ -118,7 +122,6 @@ export {
 } from './xai-model-input.js';
 export { createVllmResponsesCompatibilityRule } from './vllm-responses-compatibility.js';
 export { createAnthropicEffortCompatibilityRule } from './anthropic-effort-compatibility.js';
-export { createVisionBridgeTransform } from './vision-bridge-transform.js';
 export { createThreadStripController } from './thread-strip-controller.js';
 export type { ThreadStripController } from './thread-strip-controller.js';
 export {

@@ -12,9 +12,9 @@ import { publishImage } from '../cindy-media/publishImage.js';
 import { getSessionFsSnapshot } from '../localDb/ipc/sessions.js';
 // [MEKA] 末尾四个端口是 Meka 开发目录（逻辑 id ↔ 运行时 id）与 meka-unity 宿主确认；
 // 共享网关（apps/host）不装配它们，缺省按恒等映射／空操作／fail closed 降级。
-import { getGhostCardService, getGhostManager, listInstalledGhostsAsync, getGhostPipeDispatcher, getGhostSetupAssessment, ghostForgeForbiddenRootDirs, captureGhostMutationOwnerForMcp, acquireGhostMutationLeaseForMcp, installOrUpdateLocalGhostPackageFromForge, isGhostAvailableForActiveSession, getGhostHandoffStore, resolveGhostRuntimeId, resolveGhostLogicalId, ensureMekaDevPluginsReady, requestGhostHostConfirmation } from '../cindy-brain/index.js';
+import { getGhostCardService, connectGhostGithubAccount, getGhostManager, listInstalledGhostsAsync, getGhostPipeDispatcher, getGhostSetupAssessment, ghostForgeForbiddenRootDirs, captureGhostMutationOwnerForMcp, acquireGhostMutationLeaseForMcp, installOrUpdateLocalGhostPackageFromForge, isGhostAvailableForActiveSession, getGhostHandoffStore, resolveGhostRuntimeId, resolveGhostLogicalId, ensureMekaDevPluginsReady, requestGhostHostConfirmation } from '../cindy-brain/index.js';
 import { writeForgeScaffoldWithStableParent } from '../cindy-brain/forgeScaffoldCapability.js';
-import { currentPublisherIdentity, getPluginPublisherOrchestrator, startPluginPublish } from '../plugin-publisher/host.js';
+import { currentPublisherIdentity, currentPublishTargets, getPluginPublisherOrchestrator, startPluginPublish } from '../plugin-publisher/host.js';
 import * as blobStore from '../cindy-media/blobStore.desktop.js';
 import { commitMessageMediaRefs } from '../cindy-media/chatAttachments.js';
 import { callCindyMedia } from '../cindy-media/invocationService.js';
@@ -22,8 +22,11 @@ import { resolveGhostAttachmentUrl } from './ghostAttachmentResolve.js';
 import { forkForgeIconConversionHost } from './forgeIconConversionHost.js';
 import { t } from '../i18n.desktop.js';
 import { openGithubSignIn, readGithubConnection } from '../git-context/githubSetupIpc.js';
+import { getInstanceConfig } from '../instance-runtime/config.js';
 import { createGhostGateway } from './ghost.js';
-export type { GhostGrantLiveSessionState, ToolResultImageDescription, CindyGhostsHostDeps } from './ghost.js';
+import { executeAgentPluginOperation, observeLoadedPluginVersion } from '../cindy-brain/index.js';
+import { createRemotePluginAgent } from './remotePluginAgent.js';
+export type { GhostGrantLiveSessionState, CindyGhostsHostDeps } from './ghost.js';
 
 const gateway = createGhostGateway({
   callEvaluate: (...args) => callEvaluate(...args),
@@ -42,7 +45,12 @@ const gateway = createGhostGateway({
   publishImage: (...args) => publishImage(...args),
   getSessionFsSnapshot: (...args) => getSessionFsSnapshot(...args),
   getGhostCardService: (...args) => getGhostCardService(...args),
+  // Only the managed cloud image ships the GitHub device login helper.
+  connectGhostGithubAccount: (...args) => getInstanceConfig() ? connectGhostGithubAccount(...args) : Promise.resolve(null),
   getGhostManager: (...args) => getGhostManager(...args),
+  observeLoadedPluginVersion: (...args) => observeLoadedPluginVersion(...args),
+  executeAgentPluginOperation: (...args) => executeAgentPluginOperation(...args),
+  createRemotePluginAgent,
   listInstalledGhostsAsync: (...args) => listInstalledGhostsAsync(...args),
   getGhostPipeDispatcher: (...args) => getGhostPipeDispatcher(...args),
   getGhostSetupAssessment: (...args) => getGhostSetupAssessment(...args),
@@ -54,6 +62,7 @@ const gateway = createGhostGateway({
   getGhostHandoffStore: (...args) => getGhostHandoffStore(...args),
   writeForgeScaffoldWithStableParent: (...args) => writeForgeScaffoldWithStableParent(...args),
   currentPublisherIdentity: (...args) => currentPublisherIdentity(...args),
+  currentPublishTargets: (...args) => currentPublishTargets(...args),
   getPluginPublisherOrchestrator: (...args) => getPluginPublisherOrchestrator(...args),
   startPluginPublish: (...args) => startPluginPublish(...args),
   blobStore,
@@ -70,4 +79,4 @@ const gateway = createGhostGateway({
   ensureMekaDevPluginsReady: (...args) => ensureMekaDevPluginsReady(...args),
   requestGhostHostConfirmation: (...args) => requestGhostHostConfirmation(...args),
 });
-export const { authorizeDesktopSessionPath, buildToolResultImageDescriptions, collectCindyMediaUrls, setPageControlGhostProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps } = gateway;
+export const { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool } = gateway;

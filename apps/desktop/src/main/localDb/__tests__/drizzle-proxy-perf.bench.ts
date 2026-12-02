@@ -85,6 +85,7 @@ const CREATE_TABLES = [
       agent_device_id TEXT,
       orca_remote_lead TEXT,
       capability_snapshot_json TEXT,
+      created_by_session TEXT,
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,

@@ -1,5 +1,5 @@
 import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
-import { download, DownloadError } from '../downloader/index.js';
+import { download, DownloadError, type DownloadOptions } from '../downloader/index.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { pluginObjectUrlAllowed, pluginObjectUrlOptions } from './objectUrlPolicy.js';
 
@@ -31,6 +31,8 @@ export async function downloadVerifiedPlugin(
   expected: { sizeBytes: number; sha256: string },
   targetPath: string,
   options: PluginDownloadOptions = {},
+  /** Display-only progress callbacks; they never change how the package is fetched or checked. */
+  progress?: Pick<DownloadOptions, 'onProgress' | 'onRetry' | 'onVerifying'>,
 ): Promise<void> {
   const channelMaxBytes = options.maxBytes ?? PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES;
   if (!Number.isSafeInteger(channelMaxBytes) || channelMaxBytes <= 0) {
@@ -65,9 +67,12 @@ export async function downloadVerifiedPlugin(
       // Up to 3 tries within the same total budget (user decision 2026-11-17).
       retry: { maxAttempts: 3 },
       timeout: { connectMs: 60_000, idleMs: 60_000, totalMs: 120_000 },
+      // 上游渠道的展示型进度回调与 Meka 渠道的安装进度合并：两者都只呈现，不改变下载/校验。
+      ...progress,
       ...(options.onProgress
         ? {
             onProgress: (event) => {
+              progress?.onProgress?.(event);
               const downloadedBytes = Math.min(event.loaded, expected.sizeBytes);
               const nextPercent = Math.floor((downloadedBytes / expected.sizeBytes) * 100);
               if (nextPercent === reportedPercent) return;

@@ -1,7 +1,7 @@
 import { resolveWorkerCreationDefaults, type OrcaWorkerCreateRequest, type WorkerDefaultsResolution } from './orcaWorkerDefaults';
 import type { WorkerCreationSelection } from '../../shared/workerCreationSelection';
 import type { WorkerWorktreeRequest, WorkerOwnedWorktree, WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project';
-import type { AgentKind } from '@cindy/maker-core';
+import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import { isCodexGatewayWireModel, type AuthStrategy, type CatalogModel, type ProviderAccess } from '@cindy/model-providers';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole, orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
 import path from 'node:path';
@@ -13,8 +13,11 @@ import {
   isMekaAssistantSession,
 } from '../../shared/mekaAssistantSession.js';
 import { isSubscriptionDirectModel } from '../../shared/subscriptionModels.js';
+import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission.js';
 import type { DispatchWorkerTaskResult, OrcaWorkerEffort, OrcaWorkerStatus } from './orcaTeamService.js';
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
+import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
+import { markModelGroupSessionTaskEffort } from '../model-groups/sessionBindings.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from '../localDb/client/tx/types.js';
 import {
   REMOTE_WORKER_PERMISSION_UPGRADE_REASON,
@@ -32,7 +35,8 @@ export interface OrcaTeamSnapshot {
 /** 解析 worker 默认 model/effort/fastMode 所需的 lead session 字段。 */
 export interface OrcaLeadSessionSnapshot {
   id: string;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
+  // 'meka' 是旧行的历史取值（只作展示分类）；新会话 kind 是普通值，身份由 meka 绑定承载。
   workspaceKind: 'project' | 'dialogue' | 'meka';
   workingDir: string | null;
   mekaProjectId: string | null;
@@ -60,6 +64,55 @@ export interface OrcaLeadSessionSnapshot {
    * 而不是 Lead 这次落到的那台。缺省 = Lead 不归组。
    */
   providerGroupEntry?: { agentDeviceId: string | null; providerId: string } | null;
+}
+
+export interface OrcaLeadSessionRowInput {
+  id: string;
+  agentKind: EngineKind;
+  workspaceKind: 'project' | 'dialogue' | 'meka';
+  workingDir: string | null;
+  model: string;
+  effort: string | null;
+  permissionMode: string;
+  fastMode?: boolean | 'ultrafast' | null;
+  providerId?: string | null;
+  remoteHostId?: string | null;
+  agentDeviceId?: string | null;
+  /** Meka 成对绑定：与 Lead 行一致地进快照，Worker 创建按绑定继承身份（WL-3.9）。 */
+  mekaProjectId?: string | null;
+  mekaRoleId?: string | null;
+}
+
+/**
+ * 将持久化的 Lead session 行转换为 `createWorker` 使用的快照。
+ *
+ * 插件引擎 (`acp`) Lead 必须保留 `model` 与 `providerId`，这样它省略 `provider_id` 或 `model`
+ * 创建 `acp` Worker 时才能正确继承所属引擎与模型；内置 Worker 路径各自按 `lead.agentKind !== 'acp'`
+ * 隔离，不会误继承插件引擎的 `model`/`providerId`/`effort`/`fastMode`。`effort` 与 `fastMode`
+ * 对 `acp` Lead 清空（插件引擎档位按模型独立声明，且无 Fast 模式）。
+ */
+export function buildOrcaLeadSessionSnapshot(
+  leadRow: OrcaLeadSessionRowInput,
+  providerGroupEntry?: Pick<OrcaLeadSessionSnapshot, 'providerGroupEntry'>,
+): OrcaLeadSessionSnapshot {
+  const isAcpLead = leadRow.agentKind === 'acp';
+  return {
+    ...(isAcpLead ? {} : providerGroupEntry),
+    id: leadRow.id,
+    agentKind: leadRow.agentKind,
+    workspaceKind: leadRow.workspaceKind,
+    workingDir: leadRow.workingDir,
+    model: leadRow.model,
+    effort: isAcpLead ? '' : leadRow.effort,
+    permissionMode: leadRow.permissionMode,
+    fastMode: isAcpLead ? false : (leadRow.fastMode ?? false),
+    providerId: leadRow.providerId ?? null,
+    remoteHostId: leadRow.remoteHostId ?? null,
+    ...(leadRow.agentDeviceId && !leadRow.remoteHostId ? { agentDeviceId: leadRow.agentDeviceId } : {}),
+    // Meka 身份原样带进快照（旧 kind='meka' 只作展示；身份判定见 hasMekaAssistantBinding）。
+    mekaProjectId: leadRow.mekaProjectId ?? null,
+    mekaRoleId: leadRow.mekaRoleId ?? null,
+  };
 }
 
 /** worker limit 与 duplicate label 校验只需要 worker 的身份、label 与占槽状态。 */
@@ -174,6 +227,21 @@ export interface OrcaWorkerLimitSnapshot {
   remainingSlots: number;
 }
 
+/**
+ * 团队容量投影：只把上限与占用数换算成剩余，不做任何判定。
+ * 判定只发生在创建闸（`createWorkerInTeam`），发送／派发／唤醒路径读不到上限。
+ */
+export function workerCapacitySnapshot(
+  settings: { workerHardLimit: number },
+  occupiedSlots: number,
+): { hardLimit: number; occupiedSlots: number; remainingSlots: number } {
+  return {
+    hardLimit: settings.workerHardLimit,
+    occupiedSlots,
+    remainingSlots: Math.max(0, settings.workerHardLimit - occupiedSlots),
+  };
+}
+
 /** create_worker 的稳定业务错误码，IPC 与 MCP adapter 各自翻译。 */
 export type OrcaWorkerCreationErrorCode =
   | 'INVALID_PARAMS'
@@ -198,6 +266,7 @@ export type OrcaWorkerCreationErrorCode =
   | 'REMOTE_WORKDIR_NOT_DIRECTORY'
   | 'REMOTE_WORKDIR_INVALID'
   | 'REMOTE_WORKDIR_UNAVAILABLE'
+  | 'DELIVERY_UNKNOWN'
   | 'INTERNAL';
 
 /** worker 创建结果保留首条派活 outcome，让调用方区分 created-but-not-dispatched。 */
@@ -229,11 +298,13 @@ export type OrcaWorkerCreationResult =
       permissionModeUpgraded?: true;
       permissionModeReason?: typeof REMOTE_WORKER_PERMISSION_UPGRADE_REASON;
       resolved: {
-        agent: AgentKind;
+        /** 'acp' = 插件引擎 Worker(providerId 指出是哪一个)。 */
+        agent: EngineKind;
         model: string;
         effort: string | null;
         fastMode: boolean | 'ultrafast';
         providerId: string | null;
+        modelGroup?: string;
         role: string;
         label: string;
         /** Worker 的 Agent 所在电脑；null = Worker 的任务所在电脑。 */
@@ -259,7 +330,11 @@ export type OrcaWorkerCreationResult =
 export interface OrcaWorkerCreateParams {
   leadSessionId: string;
   role: string;
-  agent: AgentKind;
+  /**
+   * 'acp' = 本机插件提供的执行引擎(docs/plans/acp-plugin-bridge.md)：providerId 必为 acp-plugin:<插件>:<引擎>，
+   * 只在本机运行，不走内置模型目录与来源路由；可用 worktree。
+   */
+  agent: EngineKind;
   label: string;
   model?: string;
   effort?: OrcaWorkerEffort;
@@ -281,6 +356,8 @@ export interface OrcaWorkerCreateParams {
    */
   providerId?: string | null;
   initialTask?: string;
+  /** Model group on the task host. The concrete model is retained as a fallback. */
+  modelGroup?: string;
   /** 可选, 随 initial_task 发给 worker 的本机图片绝对路径; 仅本机 worker。 */
   initialTaskImages?: string[];
   /** Local creation only; tools may omit the source revision to use the target HEAD. */
@@ -308,7 +385,7 @@ export type OrcaRemoteWorkerOpenResult =
       proxySessionId: string;
       proxySession: OrcaRemoteWorkerProxySessionSeed;
       remoteSessionId: string;
-      agent: AgentKind;
+      agent: EngineKind;
       model: string;
       workingDir: string;
       agentDeviceId?: string | null;
@@ -317,7 +394,7 @@ export type OrcaRemoteWorkerOpenResult =
   | {
       ok: false;
       errorCode: Extract<OrcaWorkerCreationErrorCode,
-        `REMOTE_AGENT_${string}` | 'UNSUPPORTED_CAPABILITY' | 'INVALID_PARAMS' | 'INTERNAL' |
+        `REMOTE_AGENT_${string}` | 'UNSUPPORTED_CAPABILITY' | 'INVALID_PARAMS' | 'DELIVERY_UNKNOWN' | 'INTERNAL' |
         'REMOTE_WORKDIR_NOT_FOUND' | 'REMOTE_WORKDIR_NOT_DIRECTORY' | 'REMOTE_WORKDIR_INVALID' | 'REMOTE_WORKDIR_UNAVAILABLE'>;
       message: string;
     };
@@ -346,6 +423,7 @@ export interface OrcaWorkerCreationDeps {
     | { ok: false; errorCode: 'INVALID_PARAMS' | 'NOT_FOUND'; message: string }
   >;
   getWorkerDefaults(agent: AgentKind): OrcaWorkerDefaultsSnapshot;
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare'>;
   getCreationSelection?(): WorkerCreationSelection | null;
   getWorkerPermissionMode(): OrcaWorkerPermissionMode;
   /** Validate existence and target project policy before reserving or bootstrapping. */
@@ -397,10 +475,23 @@ export interface OrcaWorkerCreationDeps {
     createOpts: MakerSessionCreateOpts;
   }) => Promise<void>;
   bootstrapSession(opts: MakerSessionCreateOpts): Promise<{
-    session: { id: string; agentKind: AgentKind };
+    session: { id: string; agentKind: EngineKind };
     didInjectOrcaInstructions: boolean;
     didInjectProjectContext: boolean;
   }>;
+  /**
+   * 插件引擎 Worker 的准入，规则与在它上面新建任务相同：引擎此刻由本机或目标电脑/分享提供且可用，返回该引擎下实际使用的
+   * 模型、思考深度('' = 引擎自己决定)与权限模式；不可用时抛错。缺省 = 不支持插件引擎 Worker。
+   */
+  admitPluginEngineWorker?(target: {
+    providerId: string | null;
+    model: string;
+    effort?: unknown;
+    permissionMode?: string | null;
+    agentDeviceId?: string | null;
+  }):
+    | { model: string; effort: string; permissionMode: string }
+    | Promise<{ model: string; effort: string; permissionMode: string }>;
   addOrUpdateWorker(worker: OrcaWorkerRecordInput): Promise<void>;
   markOrcaRoleIfNeeded(sessionId: string, role: 'worker'): Promise<void>;
   closeWorkerSession(sessionId: string): Promise<void>;
@@ -429,8 +520,9 @@ export interface OrcaWorkerCreationDeps {
     leadSessionId: string;
     label: string;
     role: string;
-    agent: AgentKind;
+    agent: EngineKind;
     model?: string;
+    modelGroup?: string;
     providerId?: string;
     agentDeviceId?: string | null;
     effort?: string;
@@ -681,6 +773,7 @@ function resolveWorkerConfig(params: {
   availableModels: OrcaWorkerModelCapabilities[];
   model: string;
   providerId: string | null;
+  useModelDefaultEffort?: boolean;
 }): ResolveWorkerConfigResult {
   const { input, lead, defaults, availableModels, model, providerId } = params;
   const modelCapabilities = availableModels.find((candidate) => candidate.id === model);
@@ -690,9 +783,11 @@ function resolveWorkerConfig(params: {
       message: `model "${model}" not available for ${input.agent}. valid: ${availableModels.map((candidate) => candidate.id).join(', ')}`,
     };
   }
+  const leadFallbackEffort = lead.agentKind === 'acp' ? undefined : lead.effort;
+  const leadFallbackFast = lead.agentKind === 'acp' ? false : (lead.fastMode ?? false);
   const normalizedEffort = normalizeResolvedEffort({
     model: modelCapabilities,
-    effort: input.effort ?? defaults.effort ?? lead.effort,
+    effort: input.effort ?? (params.useModelDefaultEffort ? undefined : defaults.effort ?? leadFallbackEffort),
     explicit: input.effort !== undefined,
   });
   return {
@@ -707,7 +802,7 @@ function resolveWorkerConfig(params: {
       ? false
       : ((agentConsumesExplicitFast(input.agent) && input.fast !== undefined)
           ? input.fast
-          : (defaults.fastMode ?? (lead.fastMode ?? false))),
+          : (defaults.fastMode ?? leadFallbackFast)),
   };
 }
 
@@ -729,7 +824,7 @@ function agentDisplayName(agent: AgentKind): string {
  * claude-code 的 fast 在 agent 层是 no-op,故不接线。实际是否生效仍由该 (来源, 模型)
  * 的 `supportsFastMode` 收口 —— 与 Pi 自动任务路径同口径(runner 按模型能力裁决)。
  */
-function agentConsumesExplicitFast(agent: AgentKind): boolean {
+function agentConsumesExplicitFast(agent: EngineKind): boolean {
   return agent === 'codex' || agent === 'pi';
 }
 
@@ -1010,6 +1105,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           label,
           role,
           agent: params.agent,
+          ...(params.modelGroup ? { modelGroup: params.modelGroup } : {}),
           ...(params.model !== undefined ? { model: params.model } : {}),
           ...(explicitSourceId ? { providerId: explicitSourceId } : {}),
           ...(params.agentDeviceId !== undefined ? { agentDeviceId: params.agentDeviceId } : {}),
@@ -1135,8 +1231,16 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
 
   async function createWorkerInTeam(request: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & OrcaWorkerCreateRequest,
     assertCurrent?: () => Promise<void>, onCreated?: (guard: () => Promise<void>) => void): Promise<OrcaWorkerCreationResult> {
-    if (!request.useCreationPrefs && request.agent) {
+    // 插件引擎是显式选择：不读也不写创建偏好(偏好会同步到其他设备，插件引擎只在本机)。
+    if ((!request.useCreationPrefs || request.agent === 'acp') && request.agent) {
       return createResolvedWorkerInTeam({ ...request, agent: request.agent }, assertCurrent, onCreated);
+    }
+    // 显式按模型组创建(未传 concrete agent): 不读手工创建偏好，交由模型组解析；不可用时 fail-closed。
+    if (request.modelGroup && !request.agent) {
+      if (request.executionDeviceId !== undefined) {
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'model_group cannot be combined with execution_device_id' };
+      }
+      return createResolvedWorkerInTeam(request, assertCurrent, onCreated, undefined, false);
     }
     const role = normalizeOrcaWorkerRole(request.role);
     if (!role.ok) return { ok: false, errorCode: 'INVALID_PARAMS', message: role.message };
@@ -1158,29 +1262,74 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       : selection.defaults.fallbackReason ? { ...result, message: `${selection.defaults.fallbackReason} ${result.message}` } : result;
   }
 
-  async function createResolvedWorkerInTeam(params: OrcaWorkerCreateInTeamParams, assertCurrent?: () => Promise<void>,
+  async function createResolvedWorkerInTeam(
+    rawParams: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & { agent?: EngineKind },
+    assertCurrent?: () => Promise<void>,
     onCreated?: (assertCreatedCurrent: () => Promise<void>) => void,
-    rememberedRouting?: OrcaWorkerProviderRoutingContext): Promise<OrcaWorkerCreationResult> {
-    const role = normalizeOrcaWorkerRole(params.role);
+    rememberedRouting?: OrcaWorkerProviderRoutingContext,
+    hasExplicitFallbackAgent = true,
+  ): Promise<OrcaWorkerCreationResult> {
+    const role = normalizeOrcaWorkerRole(rawParams.role);
     if (!role.ok) return { ok: false, errorCode: 'INVALID_PARAMS', message: role.message };
-    const label = normalizeOrcaWorkerLabel(params.label);
+    const label = normalizeOrcaWorkerLabel(rawParams.label);
     if (!label.ok) return { ok: false, errorCode: 'INVALID_PARAMS', message: label.message };
-    params = { ...params, label: label.value };
+    let workingParams = { ...rawParams, label: label.value };
+    // finishWorkerCreation(下方)是闭包，拿不到上面的收窄，先取出值。
+    const roleValue = role.value;
+    const labelValue = label.value;
 
-    const admission = await checkWorkerCreationAdmission(params.leadSessionId, label.value, assertCurrent);
+    const admission = await checkWorkerCreationAdmission(workingParams.leadSessionId, label.value, assertCurrent);
     if (!admission.ok) return admission;
     const { settings } = admission;
-    const lead = await deps.getLeadSessionRow(params.leadSessionId);
+    const lead = await deps.getLeadSessionRow(workingParams.leadSessionId);
     if (!lead) {
-      return { ok: false, errorCode: 'NOT_FOUND', message: `lead session ${params.leadSessionId} not found` };
+      return { ok: false, errorCode: 'NOT_FOUND', message: `lead session ${workingParams.leadSessionId} not found` };
     }
-    if (params.worktree !== undefined && (!params.worktree || typeof params.worktree !== 'object'
-      || Array.isArray(params.worktree) || lead.remoteHostId || params.executionDeviceId !== undefined
-      || (lead.workspaceKind === 'dialogue' && params.workingDir === undefined)
+    // 同上：给 finishWorkerCreation 用的已确认 Lead。
+    const workerLead: OrcaLeadSessionSnapshot = lead;
+    if (workingParams.worktree !== undefined && (!workingParams.worktree || typeof workingParams.worktree !== 'object'
+      || Array.isArray(workingParams.worktree) || lead.remoteHostId || workingParams.executionDeviceId !== undefined
+      || (lead.workspaceKind === 'dialogue' && workingParams.workingDir === undefined)
       || !deps.resolveWorkerWorktreeSource || !deps.getWorkerWorktree
       || !deps.createWorkerWorktree || !deps.discardWorkerWorktree)) {
       return {ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker worktree requires a local project'};
     }
+    if (workingParams.modelGroup && !deps.modelGroupStart) {
+      return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Model groups are unavailable for this Worker location' };
+    }
+    const modelGroup = workingParams.modelGroup && workingParams.executionDeviceId === undefined ? await deps.modelGroupStart!.prepare(workingParams.modelGroup, {
+      keptModelName: workingParams.model || (lead.agentKind === 'acp' ? '' : lead.model),
+      ...(lead.remoteHostId ? { sshHostId: lead.remoteHostId } : {}),
+    }) : null;
+    const groupRoute = modelGroup?.route;
+    if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !groupRoute && !hasExplicitFallbackAgent) {
+      return {
+        ok: false,
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+        message: `Model group "${workingParams.modelGroup}" has no available route right now.`,
+      };
+    }
+    const callerExplicitModelGroupEffort = !hasExplicitFallbackAgent && workingParams.effort !== undefined;
+    if (groupRoute) {
+      workingParams = {
+        ...workingParams,
+        agent: groupRoute.agentKind === 'cc' ? 'claude-code' : groupRoute.agentKind,
+        providerId: groupRoute.providerId,
+        model: groupRoute.model,
+        effort: callerExplicitModelGroupEffort
+          ? workingParams.effort
+          : (groupRoute.effort as OrcaWorkerEffort | undefined),
+        fast: !hasExplicitFallbackAgent && workingParams.fast !== undefined
+          ? workingParams.fast
+          : (groupRoute.fastMode ?? false),
+        agentDeviceId: groupRoute.agentDeviceId,
+      };
+      rememberedRouting = undefined;
+    }
+    if (!workingParams.agent) {
+      return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker agent is required' };
+    }
+    const params: OrcaWorkerCreateInTeamParams = { ...workingParams, agent: workingParams.agent };
     const workerLocation = resolveWorkerAgentDeviceId(params, lead, deps.isSelfDeviceId);
     if (!workerLocation.ok) {
       return { ok: false, errorCode: 'INVALID_PARAMS', message: workerLocation.message };
@@ -1196,6 +1345,87 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         onCreated,
       });
     }
+    if (params.agent === 'acp') {
+      // 插件引擎 Worker(docs/plans/acp-plugin-bridge.md)：支持本机、另一台同账号电脑与分享来的插件引擎；
+      // SSH 远端主机不支持插件引擎。
+      if (lead.remoteHostId) {
+        return { ok: false, errorCode: 'INVALID_PARAMS',
+          message: 'plugin engines are not supported for SSH Lead Workers' };
+      }
+      if (isDisallowedPluginEngineDeviceId(workerLocation.agentDeviceId)) {
+        return { ok: false, errorCode: 'INVALID_PARAMS',
+          message: 'this plugin engine location cannot be used for Workers' };
+      }
+      if (!deps.admitPluginEngineWorker) {
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'plugin engine Workers are not available here' };
+      }
+      const pluginProviderId =
+        (typeof params.providerId === 'string' && params.providerId.trim())
+        || (lead.agentKind === 'acp' && typeof lead.providerId === 'string' && lead.providerId.trim()
+          ? lead.providerId.trim()
+          : null);
+      const pluginModel =
+        params.model?.trim()
+        || (lead.agentKind === 'acp'
+          && pluginProviderId
+          && pluginProviderId === lead.providerId?.trim()
+          && lead.model?.trim()
+          ? lead.model.trim()
+          : 'default');
+      let admitted: Awaited<ReturnType<NonNullable<typeof deps.admitPluginEngineWorker>>>;
+      try {
+        admitted = await deps.admitPluginEngineWorker({
+          providerId: pluginProviderId,
+          model: pluginModel,
+          effort: params.effort,
+          permissionMode: resolveOrcaWorkerPermissionMode(params.workerPermissionMode),
+          ...(workerLocation.agentDeviceId ? { agentDeviceId: workerLocation.agentDeviceId } : {}),
+        });
+      } catch (err) {
+        return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message: err instanceof Error ? err.message : String(err) };
+      }
+      let pluginWorkingDir = lead.workingDir ?? '';
+      if (params.workingDir !== undefined) {
+        const requested = typeof params.workingDir === 'string' ? params.workingDir : '';
+        if (!requested || requested.length > 4096 || requested.includes('\0') || !path.isAbsolute(requested)) {
+          return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir must be an existing absolute directory on the Worker host' };
+        }
+        try {
+          pluginWorkingDir = await deps.resolveWorkerWorkingDir(requested, lead);
+        } catch {
+          return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started' };
+        }
+      }
+      // worktree 与内置 Worker 同一套(Lead 在本机项目里时由 finishWorkerCreation 检出)。
+      let pluginWorktreeSource: string | undefined;
+      let pluginWorktreeSelection: WorkerWorktreeSourceSelection | undefined;
+      if (params.worktree) {
+        try {
+          const source = await deps.resolveWorkerWorktreeSource!(pluginWorkingDir, params.worktree.sourceBranch, lead.workingDir);
+          pluginWorktreeSelection = typeof source === 'string'
+            ? { sourceBranch: source, source: params.worktree.sourceBranch ? 'explicit' : 'current' } : source;
+          pluginWorktreeSource = pluginWorktreeSelection.sourceBranch;
+        } catch (error) {
+          return { ok: false, errorCode: 'INVALID_PARAMS', message: error instanceof Error ? error.message : 'Worker worktree target is unavailable' };
+        }
+      }
+      return finishWorkerCreation({
+        workingDir: pluginWorkingDir,
+        ...(pluginWorktreeSource ? { worktreeSource: pluginWorktreeSource, worktreeSourceSelection: pluginWorktreeSelection } : {}),
+        workerAgentDeviceId: workerLocation.agentDeviceId,
+        // Meka Lead 的 Worker（含插件引擎）同样继承成对绑定：身份由绑定承载，与引擎无关。
+        ...(hasMekaAssistantBinding(lead) && lead.mekaProjectId && lead.mekaRoleId
+          ? { mekaBinding: { projectId: lead.mekaProjectId, roleId: lead.mekaRoleId } }
+          : {}),
+        resolved: {
+          model: admitted.model,
+          providerId: pluginProviderId,
+          effort: admitted.effort || null,
+          fastMode: false,
+        },
+        permissionMode: admitted.permissionMode as OrcaWorkerPermissionMode,
+      });
+    }
     // 标准面板显式选定的来源(非空 string)直接生效,由下方精确 preflight 把关「已连接且
     // 提供该模型」;空串/null/undefined 一律按未显式处理(与 IPC 边界同口径,service 作为
     // 共用内核自防调用方漏归一)。
@@ -1205,7 +1435,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         : null;
     // Lead 归在供应商组里：跟 Lead 的 Worker 跟那个组(组按策略给它选电脑、出问题时换电脑，与普通任务选组那一项
     // 一样)。组那一项不提供这个模型或读不到时照旧跟 Lead 所在那台。
-    let groupFollow = rememberedRouting ? null : leadProviderGroupFollowCandidate(params, lead, workerLocation.agentDeviceId, requestedSourceId);
+    let groupFollow = rememberedRouting || groupRoute ? null : leadProviderGroupFollowCandidate(params, lead, workerLocation.agentDeviceId, requestedSourceId);
     let groupFollowRouting: OrcaWorkerProviderRoutingContext | undefined;
     if (groupFollow) {
       try {
@@ -1436,6 +1666,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       availableModels,
       model: modelResolution.model,
       providerId: inheritedProviderId,
+      useModelDefaultEffort: !!groupRoute,
     });
     if (!resolvedConfig.ok) {
       return { ok: false, errorCode: 'INVALID_PARAMS', message: resolvedConfig.message };
@@ -1516,9 +1747,10 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     // 只有该来源确实带了 Fast 元数据才覆盖;无元数据(旧组装方)保留拍平解析。
     if (routeProvider?.fastModels) {
       const providerSupportsFast = routeProvider.fastModels.includes(resolved.model);
+      const leadFallbackFast = lead.agentKind === 'acp' ? false : (lead.fastMode ?? false);
       const requestedFast = agentConsumesExplicitFast(params.agent) && params.fast !== undefined
         ? params.fast
-        : (defaults.fastMode ?? (lead.fastMode ?? false));
+        : (defaults.fastMode ?? leadFallbackFast);
       resolved.fastMode = providerSupportsFast && requestedFast;
     }
     if ((resolved.fastMode === 'ultrafast' || params.fast === 'ultrafast') &&
@@ -1539,6 +1771,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     // 按拍平结果落地 —— 含暂存的拒绝。
     const routeEffortMeta = routeProvider?.effortMetaByModel?.[resolved.model];
     if (routeEffortMeta) {
+      const leadFallbackEffort = lead.agentKind === 'acp' ? undefined : lead.effort;
       const renormalized = normalizeResolvedEffort({
         model: {
           id: resolved.model,
@@ -1546,7 +1779,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           defaultEffort: routeEffortMeta.defaultEffort,
           effortsUnknown: routeEffortMeta.effortsUnknown,
         },
-        effort: params.effort ?? defaults.effort ?? lead.effort,
+        effort: params.effort ?? (groupRoute ? undefined : defaults.effort ?? leadFallbackEffort),
         explicit: params.effort !== undefined,
       });
       if (!renormalized.ok) {
@@ -1665,242 +1898,290 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         ),
       };
     }
-    const workerId = deps.createId();
-    let reservation:
-      | { ok: true; occupiedSlotsBefore: number }
-      | { ok: false; errorCode: 'DUPLICATE_LABEL' | 'WORKER_CREATION_IN_PROGRESS' | 'WORKER_LIMIT_HARD_EXCEEDED' };
-    try {
-      const admit = async () => {
-        // Preparation may await providers or remote state; recheck the task
-        // operation before the final reservation.
-        await assertCurrent?.();
-        settings.workerHardLimit = deps.readCollaborationSettings().workerHardLimit;
-        return deps.reserveWorkerCreation({
-          reservationId: workerId,
-          teamId: params.teamId,
-          label: label.value,
-          hardLimit: settings.workerHardLimit,
-          leaseMs: ORCA_WORKER_CREATION_RESERVATION_LEASE_MS,
-        });
+    // ── Meka Worker 目标 / 绑定 / 远程权限（WL-3.9、WL-4.2.1）─────────────────
+    // Host 目标解析（`resolveWorkerTarget`）对 Meka Lead 与显式远端目标拥有裁决权：
+    // workingDir 与 remoteHostId 只取解析结果，不采信 prompt 字段。普通 project / dialogue
+    // Lead 仍走上游的本地目录继承（显式目录 → project）。
+    const usesHostResolvedTarget = hasMekaAssistantBinding(lead) || params.remoteHostId !== undefined;
+    // 是否远程只用 Host 解析后的 transport 身份判定：MCPRouter / SSH Lead 继承 / 显式远端。
+    const workerRemoteHostId = usesHostResolvedTarget
+      ? target.remoteHostId
+      : workerLead.remoteHostId ?? undefined;
+    // 远程 Worker 由 Lead 派单、没有用户直接参与，Auto 没有 userIntent/delegatedTask 只放行
+    // 只读，创建即强制 Full access；本机 Worker 保持原有 auto / bypassPermissions 语义。
+    const workerPermission = resolveOrcaWorkerPermissionForTarget({
+      requested: params.workerPermissionMode,
+      remote: Boolean(workerRemoteHostId),
+    });
+    const mekaBinding =
+      hasMekaAssistantBinding(lead) && lead.mekaProjectId && lead.mekaRoleId
+        ? { projectId: lead.mekaProjectId, roleId: lead.mekaRoleId }
+        : undefined;
+    return finishWorkerCreation({
+      workingDir,
+      worktreeSource,
+      worktreeSourceSelection,
+      workerAgentDeviceId,
+      resolved,
+      workerPermission,
+      ...(workerRemoteHostId ? { remoteHostId: workerRemoteHostId } : {}),
+      ...(usesHostResolvedTarget
+        ? {
+            hostResolvedTarget: {
+              workingDir: target.workingDir,
+              ...(target.remoteHostId ? { remoteHostId: target.remoteHostId } : {}),
+            },
+          }
+        : {}),
+      ...(mekaBinding ? { mekaBinding } : {}),
+    });
+
+
+    /** Reserve, start and persist the Worker once its route is settled (built-in and plugin-engine paths). */
+    async function finishWorkerCreation(route: {
+      workingDir: string;
+      worktreeSource?: string;
+      worktreeSourceSelection?: WorkerWorktreeSourceSelection;
+      workerAgentDeviceId: string | null | undefined;
+      resolved: { model: string; providerId: string | null; effort: string | null; fastMode: boolean | 'ultrafast' };
+      /** Plugin engines narrow the mode to what they offer; built-in Workers use the creation preference. */
+      permissionMode?: OrcaWorkerPermissionMode;
+      /**
+       * Host 解析出的 Worker 目标（Meka 成对绑定 / 显式 MCPRouter 目标）。给了它时启动目录与
+       * transport 身份一律取解析结果，不再走上游的 Lead 目录继承（WL-3.9、WL-4.2.1）。
+       */
+      hostResolvedTarget?: { workingDir: string; remoteHostId?: string };
+      /** Worker 实际绑定的 transport 身份；缺省 = 本机。 */
+      remoteHostId?: string;
+      /** Meka Lead 的成对绑定：与 Worker 行同一次 INSERT 继承（判据不看 kind）。 */
+      mekaBinding?: { projectId: string; roleId: string };
+      /** 本机/远程 Worker 的实际启动权限：远程 auto 已在创建处升级为 Full access。 */
+      workerPermission?: {
+        permissionMode: OrcaWorkerPermissionMode;
+        permissionModeUpgraded?: true;
+        permissionModeReason?: typeof REMOTE_WORKER_PERMISSION_UPGRADE_REASON;
       };
-      reservation = deps.withLeadSendLock
-        ? await deps.withLeadSendLock(params.leadSessionId, admit)
-        : await admit();
-    } catch (err) {
-      return toInternalFailure(err);
-    }
-    if (!reservation.ok) {
-      if (reservation.errorCode === 'DUPLICATE_LABEL') {
-        return { ok: false, errorCode: 'DUPLICATE_LABEL', message: `label "${label.value}" already used in this team` };
-      }
-      if (reservation.errorCode === 'WORKER_CREATION_IN_PROGRESS') {
-        return { ok: false, errorCode: 'WORKER_CREATION_IN_PROGRESS', message: `label "${label.value}" is currently being created` };
-      }
-      return {
-        ok: false,
-        errorCode: 'WORKER_LIMIT_HARD_EXCEEDED',
-        message: `hard limit ${settings.workerHardLimit} reached`,
-        limit: limitSnapshot(settings.workerHardLimit, settings.workerHardLimit),
-      };
-    }
-    const softLimitExceeded = reservation.occupiedSlotsBefore >= settings.workerSoftLimit;
-    let reservationValid = true;
-    const renewalTimer = setInterval(() => {
-      void deps.renewWorkerCreationReservation(workerId, ORCA_WORKER_CREATION_RESERVATION_LEASE_MS)
-        .then((renewed) => { if (!renewed) reservationValid = false; })
-        .catch(() => { reservationValid = false; });
-    }, Math.floor(ORCA_WORKER_CREATION_RESERVATION_LEASE_MS / 3));
-    renewalTimer.unref?.();
-
-    let createdWorktreeSessionId: string | undefined;
-    let ownedWorktree: WorkerOwnedWorktree | undefined;
-    let creationSucceeded = false;
-    try {
-      await assertCurrent?.();
-      const workerSessionId = deps.createSessionId();
-      if (params.worktree) {
-        createdWorktreeSessionId = workerSessionId;
-        workingDir = await deps.createWorkerWorktree!(workerSessionId, workingDir, worktreeSource!);
-        // Checkout may fall back from a missing subproject to its root. Authorize
-        // the final directory before any runtime starts, for both UI and tool calls.
-        try {
-          workingDir = await deps.resolveWorkerWorkingDir(workingDir, lead);
-        } catch {
-          return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started' };
-        }
-        ownedWorktree = deps.getWorkerWorktree!(workerSessionId);
-        if (!ownedWorktree) throw new Error('Worker worktree ownership metadata is unavailable');
-        await assertCurrent?.();
-      }
-      const workerVendorOptions = {
-        orcaRole: 'worker' as const,
-        orcaWorkflowId: params.teamId,
-        orcaLeadSessionId: params.leadSessionId,
-        orcaWorkerId: workerId,
-        orcaWorkerSessionId: workerSessionId,
-      };
-
-      // Meka: the Host resolver (`resolveWorkerTarget`) owns Worker target selection for
-      // Meka Lead sessions (成对绑定判定，不看 workspaceKind：新会话 kind 是普通值) and for
-      // explicitly requested remote (MCPRouter) targets. Its registry values — not the
-      // model-supplied working_dir / remote_host_id — are what the Worker binds; kind 按
-      // Lead 原值继承只作展示分类，身份由绑定承载。
-      // 上游的本地目录继承路径（显式目录 → project）仍适用于普通 project / dialogue Lead。
-      const usesHostResolvedTarget =
-        hasMekaAssistantBinding(lead) || params.remoteHostId !== undefined;
-      const workerRemoteHostId = usesHostResolvedTarget
-        ? target.remoteHostId
-        : lead.remoteHostId ?? undefined;
-      // 是否远程只用 Host 解析后的 transport 身份判定（不采信 prompt 字段）：remoteHostId
-      // 存在（Meka mcpr / 显式远端 / SSH Lead 继承）时，Auto 没有用户原话会拦写，
-      // 创建即强制 Full access；本机 Worker 保持原有 auto / bypassPermissions 语义。
-      const workerPermission = resolveOrcaWorkerPermissionForTarget({
-        requested: params.workerPermissionMode,
-        remote: Boolean(workerRemoteHostId),
-      });
-
-      const workerOpts = deps.buildCreateOptsWithStderr({
-        id: workerSessionId,
-        agentKind: params.agent,
-        // 未指定目录时保留 Lead 的 workspace 语义（包括 dialogue 托管目录）。
-        // 显式选择目录才使用 project，并在 bootstrap 前完成校验。
-        workspaceKind: usesHostResolvedTarget
-          // 新 Worker 是普通 kind + 绑定；旧 Lead 的 meka 只作历史展示，不再复制给新行。
-          ? (hasMekaAssistantBinding(lead) ? 'project' : lead.workspaceKind)
-          : params.workingDir === undefined
-            ? lead.workspaceKind
-            : 'project',
-        workingDir: usesHostResolvedTarget ? target.workingDir : workingDir,
-        // remote lead 的 worker 继承 remoteHostId:在同一台远端主机上 spawn,
-        // workingDir 在该远端校验；本地 lead 不带此字段（本地 worker）。
-        ...(workerRemoteHostId ? { remoteHostId: workerRemoteHostId } : {}),
-        // 成对绑定才继承（判据不看 kind：新会话普通 kind + 绑定同样要带身份）。
-        ...(hasMekaAssistantBinding(lead)
-          ? {
-              mekaProjectId: lead.mekaProjectId,
-              mekaRoleId: lead.mekaRoleId,
-            }
-          : {}),
-        // Worker 的 Agent 在另一台电脑(或分享)运行：任务与文件仍在本机。缺省跟 Lead。
-        ...(workerAgentDeviceId ? { agentDeviceId: workerAgentDeviceId } : {}),
-        model: resolved.model,
-        providerId: resolved.providerId,
-        effort: resolved.effort as MakerSessionCreateOpts['effort'],
-        fastMode: resolved.fastMode,
-        // 所有创建入口先解析 Worker 创建偏好，再统一透传到这里；不继承 Lead 权限。
-        // 远程 Worker 的 Auto 已被升级为 Full access（见 workerPermission）。
-        permissionMode: workerPermission.permissionMode,
-        title: orcaWorkerTitle(role.value, label.value),
-        orcaRole: 'worker',
-        vendorOptions: workerVendorOptions,
-      });
-
-      let workerSession: { id: string; agentKind: AgentKind };
+    }): Promise<OrcaWorkerCreationResult> {
+      let workingDir = route.hostResolvedTarget?.workingDir ?? route.workingDir;
+      const { worktreeSource, worktreeSourceSelection, workerAgentDeviceId, resolved } = route;
+      const workerRemoteHostId = route.remoteHostId;
+      const workerPermission = route.workerPermission;
+      const workerId = deps.createId();
+      let reservation:
+        | { ok: true; occupiedSlotsBefore: number }
+        | { ok: false; errorCode: 'DUPLICATE_LABEL' | 'WORKER_CREATION_IN_PROGRESS' | 'WORKER_LIMIT_HARD_EXCEEDED' };
       try {
-        // 远端 worker:创建前确保 SSH / agent / codex daemon MCP 注入就绪
-        // (本地 lead 时 remoteHostId 为空, ensure 内部直接返回)。
-        if (target.remoteHostId && deps.ensureRemoteReadyForSessionStart) {
-          await deps.ensureRemoteReadyForSessionStart({ createOpts: workerOpts });
-        }
-        await assertCurrent?.();
-        const bootstrapped = await deps.bootstrapSession(workerOpts);
-        workerSession = bootstrapped.session;
+        const admit = async () => {
+          // Preparation may await providers or remote state; recheck the task
+          // operation before the final reservation.
+          await assertCurrent?.();
+          settings.workerHardLimit = deps.readCollaborationSettings().workerHardLimit;
+          return deps.reserveWorkerCreation({
+            reservationId: workerId,
+            teamId: params.teamId,
+            label: labelValue,
+            hardLimit: settings.workerHardLimit,
+            leaseMs: ORCA_WORKER_CREATION_RESERVATION_LEASE_MS,
+          });
+        };
+        reservation = deps.withLeadSendLock
+          ? await deps.withLeadSendLock(params.leadSessionId, admit)
+          : await admit();
       } catch (err) {
-        if (createdWorktreeSessionId) await cleanupBootstrappedWorkerSession(createdWorktreeSessionId);
         return toInternalFailure(err);
       }
-
-      // 身份在 bootstrap 前随 sessions 行原子写入（register 的创建收口），这里不再有
-      // 事后补绑定步骤；worker 行必须已是成对绑定，否则说明创建协议被绕过。
-      const renewed = reservationValid
-        ? await deps.renewWorkerCreationReservation(workerId, ORCA_WORKER_CREATION_RESERVATION_LEASE_MS).catch(() => false)
-        : false;
-      if (!renewed) {
-        await cleanupBootstrappedWorkerSession(workerSession.id);
-        return { ok: false, errorCode: 'INTERNAL', message: 'worker creation reservation expired before persistence' };
-      }
-
-      try {
-        // Bootstrap and lease renewal both await external work.
-        await assertCurrent?.();
-        await deps.addOrUpdateWorker({
-          id: workerId,
-          teamId: params.teamId,
-          sessionId: workerSession.id,
-          status: 'idle',
-          label: label.value,
-          role: role.value,
-          focused: false,
-        });
-      } catch (err) {
-        await cleanupBootstrappedWorkerSession(workerSession.id);
-        if (isWorkerLabelConstraintError(err)) {
-          return { ok: false, errorCode: 'DUPLICATE_LABEL', message: `label "${label.value}" already used in this team` };
+      if (!reservation.ok) {
+        if (reservation.errorCode === 'DUPLICATE_LABEL') {
+          return { ok: false, errorCode: 'DUPLICATE_LABEL', message: `label "${labelValue}" already used in this team` };
         }
-        return toInternalFailure(err);
+        if (reservation.errorCode === 'WORKER_CREATION_IN_PROGRESS') {
+          return { ok: false, errorCode: 'WORKER_CREATION_IN_PROGRESS', message: `label "${labelValue}" is currently being created` };
+        }
+        return {
+          ok: false,
+          errorCode: 'WORKER_LIMIT_HARD_EXCEEDED',
+          message: `hard limit ${settings.workerHardLimit} reached`,
+          limit: limitSnapshot(settings.workerHardLimit, settings.workerHardLimit),
+        };
       }
+      const softLimitExceeded = reservation.occupiedSlotsBefore >= settings.workerSoftLimit;
+      let reservationValid = true;
+      const renewalTimer = setInterval(() => {
+        void deps.renewWorkerCreationReservation(workerId, ORCA_WORKER_CREATION_RESERVATION_LEASE_MS)
+          .then((renewed) => { if (!renewed) reservationValid = false; })
+          .catch(() => { reservationValid = false; });
+      }, Math.floor(ORCA_WORKER_CREATION_RESERVATION_LEASE_MS / 3));
+      renewalTimer.unref?.();
 
+      let createdWorktreeSessionId: string | undefined;
+      let ownedWorktree: WorkerOwnedWorktree | undefined;
+      let creationSucceeded = false;
       try {
-        await deps.markOrcaRoleIfNeeded(workerSession.id, 'worker');
         await assertCurrent?.();
-      } catch (err) {
-        await cleanupBootstrappedWorkerSession(workerSession.id);
-        await deps.removeWorker(workerId).catch(() => undefined);
-        return toInternalFailure(err);
-      }
+        const workerSessionId = deps.createSessionId();
+        if (params.worktree) {
+          createdWorktreeSessionId = workerSessionId;
+          workingDir = await deps.createWorkerWorktree!(workerSessionId, workingDir, worktreeSource!);
+          // Checkout may fall back from a missing subproject to its root. Authorize
+          // the final directory before any runtime starts, for both UI and tool calls.
+          try {
+            workingDir = await deps.resolveWorkerWorkingDir(workingDir, workerLead);
+          } catch {
+            return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started' };
+          }
+          ownedWorktree = deps.getWorkerWorktree!(workerSessionId);
+          if (!ownedWorktree) throw new Error('Worker worktree ownership metadata is unavailable');
+          await assertCurrent?.();
+        }
+        const workerVendorOptions = {
+          orcaRole: 'worker' as const,
+          orcaWorkflowId: params.teamId,
+          orcaLeadSessionId: params.leadSessionId,
+          orcaWorkerId: workerId,
+          orcaWorkerSessionId: workerSessionId,
+        };
+        // Host 解析出目标时目录固定为 target（P4 / MCPRouter 工作区），不再被 worktree 改写。
+        const spawnWorkingDir = route.hostResolvedTarget?.workingDir ?? workingDir;
 
-      // Carry the resolved spawn facts through lifecycle/accepted callbacks only;
-      // neither the function nor its closure is part of the public result.
-      onCreated?.(async () => { await assertCurrent?.(); });
-      creationSucceeded = true;
-      // 实际启动目录/远端目标必须与 bootstrap 用的一致：Host 解析出目标时取 target，
-      // 否则沿用上游的本地目录继承结果。顶层 workingDir 与 resolved 用同一个值，
-      // 避免 `execution_target` 的 local 分支与 bootstrapSession 的目录分叉。
-      const resolvedWorkingDir = usesHostResolvedTarget ? target.workingDir : workingDir;
-      return {
-        ok: true,
-        teamId: params.teamId,
-        workerId,
-        workerSessionId: workerSession.id,
-        workingDir: resolvedWorkingDir,
-        ...(ownedWorktree ? { worktree: ownedWorktree, worktreeSource: worktreeSourceSelection } : {}),
-        softLimitExceeded,
-        limit: limitSnapshot(settings.workerHardLimit, reservation.occupiedSlotsBefore + 1),
-        permissionMode: workerPermission.permissionMode,
-        ...(workerPermission.permissionModeUpgraded
-          ? {
-              permissionModeUpgraded: true as const,
-              permissionModeReason: workerPermission.permissionModeReason,
-            }
-          : {}),
-        resolved: {
-          agent: params.agent,
-          model: resolved.model,
-          effort: resolved.effort,
-          fastMode: resolved.fastMode,
-          providerId: resolved.providerId,
-          workingDir: resolvedWorkingDir,
-          // Meka 远程 Worker 的 transport 身份只能来自 Host 解析结果（workerRemoteHostId）；
-          // 这里曾写成 lead.remoteHostId，会把 mcpr: 目标降级成 null，
-          // 让 create_worker 的 execution_target 误报 type=local。
+        const workerOpts = deps.buildCreateOptsWithStderr({
+          id: workerSessionId,
+          ...(modelGroup ? { modelGroupStart: modelGroup.token } : {}),
+          agentKind: params.agent,
+          // 未指定目录时保留 Lead 的 workspace 语义（包括 dialogue 托管目录）。
+          // 显式选择目录才使用 project，并在 bootstrap 前完成校验。
+          // Meka 绑定的 Worker 一律是普通 kind + 成对绑定；旧 Lead 的 'meka' 只作历史展示。
+          workspaceKind: route.mekaBinding
+            ? 'project'
+            : params.workingDir === undefined ? workerLead.workspaceKind : 'project',
+          workingDir: spawnWorkingDir,
+          // remote workerLead 的 worker 继承 remoteHostId:在同一台远端主机上 spawn,
+          // workingDir 在该远端校验；本地 workerLead 不带此字段（本地 worker）。
           ...(workerRemoteHostId ? { remoteHostId: workerRemoteHostId } : {}),
-          role: role.value,
-          label: label.value,
-          agentDeviceId: workerAgentDeviceId,
-        },
-      };
-    } catch (err) {
-      if (!params.worktree) throw err;
-      return toInternalFailure(err);
-    } finally {
-      // Keep the reservation alive until checkout and safe compensation have settled.
-      try {
-        if (createdWorktreeSessionId && !creationSucceeded) {
-          await deps.discardWorkerWorktree!(createdWorktreeSessionId);
+          // 成对绑定才继承（判据不看 kind：新会话普通 kind + 绑定同样要带身份）。
+          ...(route.mekaBinding
+            ? { mekaProjectId: route.mekaBinding.projectId, mekaRoleId: route.mekaBinding.roleId }
+            : {}),
+          // Worker 的 Agent 在另一台电脑(或分享)运行：任务与文件仍在本机。缺省跟 Lead。
+          ...(workerAgentDeviceId ? { agentDeviceId: workerAgentDeviceId } : {}),
+          model: resolved.model,
+          providerId: resolved.providerId,
+          effort: resolved.effort as MakerSessionCreateOpts['effort'],
+          fastMode: resolved.fastMode,
+          // 所有创建入口先解析 Worker 创建偏好，再统一透传到这里；不继承 Lead 权限。
+          // 远程 Worker 的 Auto 已升级为 Full access（见 workerPermission）。
+          permissionMode: route.permissionMode ?? workerPermission?.permissionMode
+            ?? resolveOrcaWorkerPermissionMode(params.workerPermissionMode),
+          title: orcaWorkerTitle(roleValue, labelValue),
+          orcaRole: 'worker',
+          vendorOptions: workerVendorOptions,
+        });
+
+        let workerSession: { id: string; agentKind: EngineKind };
+        try {
+          // 远端 worker:创建前确保 SSH / agent / codex daemon MCP 注入就绪
+          // (本地 workerLead 时 remoteHostId 为空, ensure 内部直接返回)。
+          if (workerRemoteHostId && deps.ensureRemoteReadyForSessionStart) {
+            await deps.ensureRemoteReadyForSessionStart({ createOpts: workerOpts });
+          }
+          await assertCurrent?.();
+          const bootstrapped = await deps.bootstrapSession(workerOpts);
+          workerSession = bootstrapped.session;
+          if (callerExplicitModelGroupEffort && groupRoute) {
+            markModelGroupSessionTaskEffort(workerSession.id, workingParams.effort);
+          }
+        } catch (err) {
+          if (createdWorktreeSessionId) await cleanupBootstrappedWorkerSession(createdWorktreeSessionId);
+          return toInternalFailure(err);
         }
+
+        const renewed = reservationValid
+          ? await deps.renewWorkerCreationReservation(workerId, ORCA_WORKER_CREATION_RESERVATION_LEASE_MS).catch(() => false)
+          : false;
+        if (!renewed) {
+          await cleanupBootstrappedWorkerSession(workerSession.id);
+          return { ok: false, errorCode: 'INTERNAL', message: 'worker creation reservation expired before persistence' };
+        }
+
+        try {
+          // Bootstrap and lease renewal both await external work.
+          await assertCurrent?.();
+          await deps.addOrUpdateWorker({
+            id: workerId,
+            teamId: params.teamId,
+            sessionId: workerSession.id,
+            status: 'idle',
+            label: labelValue,
+            role: roleValue,
+            focused: false,
+          });
+        } catch (err) {
+          await cleanupBootstrappedWorkerSession(workerSession.id);
+          if (isWorkerLabelConstraintError(err)) {
+            return { ok: false, errorCode: 'DUPLICATE_LABEL', message: `label "${labelValue}" already used in this team` };
+          }
+          return toInternalFailure(err);
+        }
+
+        try {
+          await deps.markOrcaRoleIfNeeded(workerSession.id, 'worker');
+          await assertCurrent?.();
+        } catch (err) {
+          await cleanupBootstrappedWorkerSession(workerSession.id);
+          await deps.removeWorker(workerId).catch(() => undefined);
+          return toInternalFailure(err);
+        }
+
+        // Carry the resolved spawn facts through lifecycle/accepted callbacks only;
+        // neither the function nor its closure is part of the public result.
+        onCreated?.(async () => { await assertCurrent?.(); });
+        creationSucceeded = true;
+        return {
+          ok: true,
+          teamId: params.teamId,
+          workerId,
+          workerSessionId: workerSession.id,
+          workingDir: spawnWorkingDir,
+          ...(ownedWorktree ? { worktree: ownedWorktree, worktreeSource: worktreeSourceSelection } : {}),
+          softLimitExceeded,
+          limit: limitSnapshot(settings.workerHardLimit, reservation.occupiedSlotsBefore + 1),
+          // 远程 Worker 的 Auto → Full access 升级如实回传；本机 Worker 是原样偏好。
+          permissionMode: workerPermission?.permissionMode ?? route.permissionMode
+            ?? resolveOrcaWorkerPermissionMode(params.workerPermissionMode),
+          ...(workerPermission?.permissionModeUpgraded
+            ? {
+                permissionModeUpgraded: true as const,
+                permissionModeReason: workerPermission.permissionModeReason,
+              }
+            : {}),
+          resolved: {
+            agent: params.agent,
+            model: resolved.model,
+            effort: resolved.effort,
+            fastMode: resolved.fastMode,
+            providerId: resolved.providerId,
+            ...(params.modelGroup && groupRoute ? { modelGroup: params.modelGroup } : {}),
+            workingDir: spawnWorkingDir,
+            // Meka 远程 Worker 的 transport 身份只能来自 Host 解析结果；
+            // 回退成 Lead 的字段会把 mcpr: 目标降级成 null。
+            ...(workerRemoteHostId ? { remoteHostId: workerRemoteHostId } : {}),
+            role: roleValue,
+            label: labelValue,
+            agentDeviceId: workerAgentDeviceId,
+          },
+        };
+      } catch (err) {
+        if (!params.worktree) throw err;
+        return toInternalFailure(err);
       } finally {
-        clearInterval(renewalTimer);
-        await deps.releaseWorkerCreationReservation(workerId).catch(() => undefined);
+        // Keep the reservation alive until checkout and safe compensation have settled.
+        try {
+          if (createdWorktreeSessionId && !creationSucceeded) {
+            await deps.discardWorkerWorktree!(createdWorktreeSessionId);
+          }
+        } finally {
+          clearInterval(renewalTimer);
+          await deps.releaseWorkerCreationReservation(workerId).catch(() => undefined);
+        }
       }
     }
   }

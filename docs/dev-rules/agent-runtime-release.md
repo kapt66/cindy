@@ -3,6 +3,9 @@
 > **状态**：权威工程规则
 > **读取时机**：修改 Claude/Codex runtime pin、Cindy Meka RustFS 发布或 MCPRouter
 > Linux agent runtime 交付前
+> **适用路径**：`tools/claude/latest.json`、`tools/codex/latest.json`、
+> `apps/desktop/scripts/ci/runtime-release.mjs`、`apps/desktop/scripts/publish-agent-runtimes.mjs`、
+> `packages/maker-cc-manager/src/protocol.ts`
 
 ## 事实边界
 

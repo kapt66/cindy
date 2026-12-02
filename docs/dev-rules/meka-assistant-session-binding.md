@@ -6,6 +6,12 @@
 > 读成「已验证」；凡「本轮新增」的行为一律按「待 lead 最终门禁」读。
 > **读取时机**：修改 Meka 会话身份判定、会话创建 / 移动 / 启动注入、IM / 伙伴的会话与项目
 > 投影，或修改「Meka 助理项目目录里的任务」行为之前。
+> **适用路径**：`apps/desktop/src/shared/mekaAssistantSession.ts`、
+> `apps/desktop/src/main/localDb/{sessionIdentity,sessionProvisioning,mapper,sessionOpening,sessionStorageAdapter,workspaceBindingResolver}.ts`、
+> `apps/desktop/src/main/localDb/ipc/{sessions,createUserSession,bots}.ts`、
+> `apps/desktop/src/main/localDb/client/tx/types.ts`、`apps/desktop/src/main/localDb/worker/opHandlers/tx.ts`、
+> `apps/desktop/src/main/meka-injection/{persistedBinding,mekaResolvePlan}.ts`、
+> `apps/desktop/src/main/im/shared/{sessionRepo,turnRunner}.ts`、`apps/desktop/src/main/hook-control/session-runner.ts`
 
 ## 1. 结论（本规则的唯一真源）
 

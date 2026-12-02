@@ -3,7 +3,8 @@ import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 
 import type { SessionSource } from './sessionSource';
 
-export type ConversationSearchAgentKind = 'cc' | 'codex' | 'pi';
+export type ConversationSearchAgentKind = 'cc' | 'codex' | 'pi' | 'acp';
+// [MEKA] 'meka' 是旧数据持久化值（WL-3.6）：新会话写普通 kind，旧行仍要可读。
 export type ConversationSearchWorkspaceKind = 'project' | 'dialogue' | 'meka';
 export type ConversationSearchSessionStatus = 'active' | 'archived' | 'deleted';
 export type ConversationSearchOrcaRole = 'lead' | 'worker';
@@ -36,6 +37,11 @@ export type ConversationSearchAgentFilter = 'all' | ConversationSearchAgentKind;
 export type ConversationSearchLastActivityFilter = 'all' | '1d' | '3d' | '7d' | '30d';
 
 export interface ConversationSearchFilters {
+  /** Local search only. An empty list still includes individually pinned tasks. */
+  pinnedProjectKeys?: string[];
+  /** Restrict directory searches to project members before ranking on the host. */
+  projectTasksOnly?: boolean;
+  pluginSource?: import('@cindy/maker-shared/conversation-search').ConversationSearchPluginSource;
   status?: ConversationSearchStatusFilter;
   agentKind?: ConversationSearchAgentFilter;
   lastActivity?: ConversationSearchLastActivityFilter;
@@ -54,6 +60,7 @@ export interface ConversationSearchFilters {
 export type ConversationSearchMatchKind = 'title' | 'content' | 'both';
 
 export interface ConversationSearchSessionSummary {
+  pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
   /** Optional for search responses from older hosts. */
   tags?: TaskTag[];
   id: string;
@@ -123,6 +130,7 @@ export function conversationSearchTitle(title: string, unnamedLabel?: string | n
 }
 
 export interface ConversationSearchResponse {
+  querySyntaxVersion?: 1;
   query: string;
   results: ConversationSearchResultItem[];
   vectorUsed: boolean;

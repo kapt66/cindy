@@ -8,6 +8,8 @@
 > §8 的索引／登记动作尚未执行。
 > **读取时机**：改动插件分发来源边界、插件版本兼容判定、插件 manifest 版本字段、
 > 客户端版本上报（`x-cindy-version`）、或 Cindy／Meka 两条插件市场渠道的接线之前。
+> **适用路径**：`apps/desktop/src/main/plugin-market/**`、`packages/plugin-protocol/**`、
+> `apps/desktop/src/main/cindy-brain/mekaDevPlugins.ts`
 > **事实基线**：`meka/main` @ `1b4f6a7c91`（2026-09-23）。本文所有 `文件:行` 均按该
 > 基线核对；工作区另有未提交的在途改动，见 §5.4。
 > **定位**：本文件回答「**插件该从哪个源分发、兼容性下限在谁的空间里比较**」。插件

@@ -74,6 +74,7 @@ import {
 } from "../ci-database-tests.mjs";
 
 import { detectHostChanges, needsHostTests } from "../ci-host-tests.mjs";
+import { classifyCiChanges, detectCiChanges } from "../ci-changes.mjs";
 
 // Runner tier: the experimental Host must not allocate three OS jobs for a
 // mobile/docs-only change, or silently skip shared inputs/deletions/unknown
@@ -90,6 +91,75 @@ test("Host CI selects shared runtime and infrastructure but skips unrelated chan
 	]) assert.equal(needsHostTests([file]), true, file);
 	assert.equal(needsHostTests(["README.md", "docs/host/basic-web.md", "apps/mobile/app/index.tsx", ".github/ISSUE_TEMPLATE/bug.yml"]), false);
 	assert.equal(needsHostTests([]), false);
+});
+
+// Runner tier: Mobile OAuth and Desktop projection sources are consumed by the
+// other app's unit suites. Both directions must select the shared client group.
+test("CI selects both clients for cross-app changes and skips runtime work for docs", () => {
+	for (const file of [
+		"CONTRIBUTING.md", "CONTRIBUTING.en.md", "docs/dev-rules/repo-map.md",
+		".github/workflows/dependency-download-check.yml",
+	]) assert.deepEqual(classifyCiChanges([file]), { client: false, host: false }, file);
+
+	assert.deepEqual(
+		classifyCiChanges(["apps/mobile/src/plugins/pluginOauthCrypto.ts"]),
+		{ client: true, host: false },
+	);
+	assert.deepEqual(
+		classifyCiChanges(["apps/desktop/src/main/device-link/mobileToolProjection.ts"]),
+		{ client: true, host: true },
+	);
+	for (const file of [
+		"apps/desktop/src/renderer/lib/userPreferences.types.ts",
+		".github/workflows/ci.yml", "pnpm-lock.yaml", "unknown-top-level-dir/file.ts",
+	]) assert.deepEqual(classifyCiChanges([file]), { client: true, host: true }, file);
+});
+
+test("CI compares the event's checked-out candidate, including rename sources, and falls back to full CI", async () => {
+	const base = "a".repeat(40), head = "b".repeat(40);
+	const pr = {
+		eventName: "pull_request",
+		event: { pull_request: { number: 13710, base: { sha: base } } },
+		head,
+		repository: "makecindy/cindy",
+		token: "tok",
+	};
+	const renamed = await detectCiChanges({
+		...pr,
+		fetchImpl: async (url) => {
+			assert.equal(url, `https://api.github.com/repos/makecindy/cindy/compare/${base}...${head}`);
+			return {
+				ok: true,
+				json: async () => ({
+					status: "ahead",
+					files: [{ status: "renamed", filename: "docs/moved.md", previous_filename: "apps/mobile/src/old.ts" }],
+				}),
+			};
+		},
+	});
+	assert.deepEqual(renamed.changes, { client: true, host: false });
+
+	for (const data of [
+		{ status: "ahead", files: Array.from({ length: 300 }, (_, i) => ({ filename: `docs/${i}.md` })) },
+		{ status: "diverged", files: [{ filename: "CONTRIBUTING.md" }] },
+		{ status: "ahead", files: [{ status: "renamed", filename: "docs/moved.md" }] },
+	]) {
+		const compared = await detectCiChanges({ ...pr, fetchImpl: async () => ({ ok: true, json: async () => data }) });
+		assert.deepEqual(compared.changes, { client: true, host: true });
+	}
+	const unavailable = await detectCiChanges({ ...pr, fetchImpl: async () => ({ ok: false, status: 500 }) });
+	assert.deepEqual(unavailable.changes, { client: true, host: true });
+
+	for (const eventName of ["push", "workflow_dispatch"]) {
+		let fetched = false;
+		const full = await detectCiChanges({
+			...pr,
+			eventName,
+			fetchImpl: async () => { fetched = true; },
+		});
+		assert.deepEqual(full.changes, { client: true, host: true });
+		assert.equal(fetched, false);
+	}
 });
 
 test("Host CI compares PR, merge queue and push ranges without losing deleted paths", () => {
@@ -157,6 +227,17 @@ test("database CI gates sources outside localDb that DB-tier tests import direct
 	const runs = databaseTestRuns(ROOT, files, os.tmpdir(), [changed]);
 	assert.deepEqual(runs.map(run => run.tier), ["migration", "db", "db-related"]);
 	assert.ok(runs[2].pnpmArgs.includes("src/main/git-context/prRefsStore.ts"));
+	// Discord cursor persistence executes real SQL; keep it out of unit and in the same CI DB graph.
+	const desktop = manifest.workspaces.find(workspace => workspace.cwd === "apps/desktop");
+	const discordTest = "apps/desktop/src/main/localDb/__tests__/discordContext.test.ts";
+	const discordSource = "apps/desktop/src/main/im/discord/context.ts";
+	assert.equal(selectFilesForTier(desktop, desktop.tiers.unit, files).includes(discordTest), false);
+	assert.equal(selectFilesForTier(desktop, desktop.tiers.db, files).includes(discordTest), true);
+	assert.equal(needsDatabaseTests([discordTest], entrypoints), true);
+	assert.equal(needsDatabaseTests([discordSource], entrypoints), true);
+	const discordRuns = databaseTestRuns(ROOT, files, os.tmpdir(), [discordSource]);
+	assert.ok(discordRuns[2].selected.includes(discordTest));
+	assert.ok(discordRuns[2].pnpmArgs.includes("src/main/im/discord/context.ts"));
 });
 
 test("database CI compares each event base to the checked-out head and preserves removed paths", () => {
@@ -347,7 +428,7 @@ test("root db and guard delegate to the workspace runner", () => {
 	}
 	assert.equal(
 		scripts["test:git-integration"],
-		"pnpm test:runner && node scripts/test-workspaces.mjs --tier git-integration",
+		"pnpm test:runner && node scripts/test-workspaces.mjs --tier git-integration && node --test scripts/__tests__/dev-migration-policy.git-integration.test.ts",
 	);
 	assert.equal(
 		scripts["test:db"],
@@ -363,9 +444,16 @@ test("client CI owns the complete Desktop Git integration tier", () => {
 	).replace(/\r\n/g, "\n");
 	const job = workflow.match(/\n  git-integration:\n([\s\S]*)$/);
 	assert.ok(job, "client CI must define an independent git-integration job");
+	assert.match(job[1], /^    needs: changes$/m);
+	assert.match(job[1], /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(job[1], /node scripts\/test-workspaces\.mjs --tier git-integration/);
+	assert.match(job[1], /node --test scripts\/__tests__\/dev-migration-policy\.git-integration\.test\.ts/);
+	assert.doesNotMatch(job[1], /pnpm test:(?:git-integration|runner)/);
+	const windowsChecks = workflow.match(/\n  windows-runner-checks:\n([\s\S]*?)(?=\n  [\w-]+:)/);
+	assert.ok(windowsChecks);
 	assert.match(
-		job[1],
-		/^\s{6}- name: Run Desktop Git integration tests\n\s{8}run: pnpm test:git-integration$/m,
+		windowsChecks[1],
+		/^\s{6}- name: Run Desktop to Host Git snapshot chain\n\s{8}run: pnpm --dir apps\/desktop exec vitest run --project git-integration src\/main\/maker-host\/__tests__\/hostGitSnapshotChain\.git-integration\.test\.ts --maxWorkers=1$/m,
 	);
 });
 
@@ -499,6 +587,7 @@ test("real agent integration tests are explicit tiers outside unit", () => {
 	assert.deepEqual(desktop.tiers.e2e.include, [
 		"src/main/maker-host/__tests__/*.e2e.test.ts",
 		"src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts",
+		"src/main/remote-agent/__tests__/execServerProjection.e2e.test.ts",
 		"src/main/remote-agent/__tests__/groupRelayClaudeFork.e2e.test.ts",
 		"src/main/remote-agent/__tests__/startupProbe.e2e.test.ts",
 	]);
@@ -814,6 +903,15 @@ test("desktop real-Git coverage is an explicit coordinated tier outside default 
 		"apps/desktop/src/main/git-review/__tests__/gitReviewSmoke.test.ts",
 	]);
 	assert.deepEqual(selectFilesForTier(desktop, tier, files), files.slice(0, 2));
+	// #13540: the real Desktop/Host chain must leave the unit pool without
+	// disappearing from CI. Discover its actual filename so a rename back fails.
+	const chainDir = "apps/desktop/src/main/maker-host/__tests__";
+	const chainFiles = fs.readdirSync(path.join(ROOT, chainDir))
+		.filter((file) => file.startsWith("hostGitSnapshotChain.") && file.endsWith(".test.ts"))
+		.map((file) => `${chainDir}/${file}`);
+	assert.equal(chainFiles.length, 1);
+	assert.deepEqual(selectFilesForTier(desktop, desktop.tiers.unit, chainFiles), []);
+	assert.deepEqual(selectFilesForTier(desktop, tier, chainFiles), chainFiles);
 });
 
 test("maker-core real-Git worktree matrix is an explicit tier outside default unit", () => {

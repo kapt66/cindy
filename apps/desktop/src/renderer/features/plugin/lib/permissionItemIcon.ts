@@ -1,30 +1,4 @@
-import {
-  AppWindow,
-  Bot,
-  Cpu,
-  FileCode2,
-  FilePen,
-  FolderOpen,
-  FolderPlus,
-  Globe,
-  GraduationCap,
-  KeyRound,
-  LayoutTemplate,
-  Library,
-  MapPin,
-  Megaphone,
-  MessageCircleQuestion,
-  Network,
-  PanelLeft,
-  PanelRight,
-  Puzzle,
-  Radio,
-  Smartphone,
-  Sparkles,
-  Terminal,
-  Wrench,
-  type LucideIcon,
-} from 'lucide-react';
+import { AppWindow, Bot, Cpu, FileCode2, FileInput, FilePen, FolderOpen, FolderPlus, Globe, GraduationCap, KeyRound, LayoutTemplate, Library, MapPin, Megaphone, MessageCircleQuestion, Network, PanelLeft, PanelRight, Puzzle, Radio, Smartphone, Sparkles, Terminal, Wrench, type LucideIcon } from 'lucide-react';
 
 import type { GhostPermissionItem } from '../../../../shared/ghost';
 
@@ -61,6 +35,7 @@ const PERMISSION_ICON: Record<GhostPermissionItem['kind'], LucideIcon> = {
   // mcpr→Network),两处不得分叉。
   mcpr: Network,
   'live-screen': Smartphone,
+  'file-opener': FileInput,
 };
 
 /**

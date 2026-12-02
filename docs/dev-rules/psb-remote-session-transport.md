@@ -3,6 +3,9 @@
 > **状态**：权威开发规则（authoritative）。
 > **读取时机**：修改 `remoteHostId` 的 transport 分类、PSB 的 HTTP / 隧道 / 串流客户端、这一组
 > IPC、远端 preflight，或把上游同步进 `meka/main` 时。
+> **适用路径**：`apps/desktop/src/shared/psb-*.ts`、`apps/desktop/src/main/remote-workspace/**`、
+> `apps/desktop/src/main/maker-host/{psb-agent-tunnel,psb-session-status,psb-workspace-session-release,remote-tunnel-dispatch}.ts`、
+> `apps/desktop/src/renderer/features/remote-workspace/**`
 >
 > 产品行为见 [远程工作区：PSB 远程 Agent 会话](../product-rules/psb-remote-workspace-sessions.md)；
 > 跨仓已确认的契约事实、`CINDY-RW-*` 稳定编号与 Cindy 适配状态见

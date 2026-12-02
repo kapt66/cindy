@@ -25,12 +25,13 @@ describe('database cleanup and upgrade startup order', () => {
       'const schemaStartup = await runSchemaStartupPolicy',
       open,
     );
-    // 上游把迁移执行改成 startup policy 的回调（`runMigrations: () => runMigrations(db, filePath)`），
+    // 上游把迁移执行改成 startup policy 的回调，并包在 `whileAvailable` 重试里
+    // （`runMigrations: () => whileAvailable(() => runMigrations(db, filePath, …))`），
     // 不再在 policy 之后内联 await。顺序不变量改为「符号优先」表达：先把源码去掉全部空白，
     // 再比较符号位置——既能容忍上游微调缩进/换行/箭头两侧空格，也不必再依赖一整行字面量。
     const compact = source.replace(/\s+/g, '');
-    const callbackBody = 'runMigrations:()=>runMigrations(db,filePath)';
-    const migrationCall = 'runMigrations(db,filePath)';
+    const callbackBody = 'runMigrations:()=>whileAvailable(()=>runMigrations(db,filePath';
+    const migrationCall = 'runMigrations(db,filePath';
     const policyAt = compact.indexOf('constschemaStartup=awaitrunSchemaStartupPolicy');
     const callbackAt = compact.indexOf(callbackBody);
     const firstMigrationCallAt = compact.indexOf(migrationCall);

@@ -44,6 +44,7 @@ const remoteCollabHandoffSource = readSource('features', 'cc-agent', 'remoteColl
 const deviceSwitcherPillSource = readSource('components', 'new-chat', 'DeviceSwitcherPill.tsx');
 
 const controllableDevicesHookSource = readSource('hooks', 'useControllableDevices.ts');
+const deviceListSource = readSource('features', 'device-link', 'useDeviceLinkDeviceList.ts');
 
 const deviceLinkRemoteProjectsSource = readSource(
   'features',
@@ -275,13 +276,14 @@ describe('Shared create project picker', () => {
     );
   });
 
-  it('keeps the worktree checkbox owned by direct checkbox interaction alone', () => {
+  it('keeps the worktree checkbox owned by explicit user interaction alone', () => {
     // 勾选状态只属于用户——
     //  1) 组件内不存在任何 useEffect 自动改写 enabled 的路径(资格变化不改状态;
     //     OFF 时禁止开启，旧 ON 仍保留显式关闭入口;旧 handleAutoDisable 不得复活);
-    //  2) 用户点击 checkbox → 写穿工作端记忆(本地专用单字段 setter /
+    //  2) 用户切换开关、点「用 worktree 开始」或在主目录受阻时直接点选其它分支 →
+    //     均经同一 onEnabledChange 写穿工作端记忆(本地专用单字段 setter /
     //     device-link 远程 apply-new-maker-worktree-pref);
-    //  3) 分支选择只修改源分支,永远不调用 onEnabledChange;
+    //  3) 主目录可切时分支选择只切换主目录，不调用 onEnabledChange;
     //  4) checkbox 原样直出记忆(播种无 baseRepo 点亮门槛),资格未就绪时
     //     发送侧保留输入并阻塞创建,绝不静默降级到普通 session。
     expect(worktreeChipsSource).not.toContain('handleAutoDisable');
@@ -464,19 +466,16 @@ describe('Shared create project picker', () => {
     expect(pendingGoal).toBeGreaterThan(remoteClaim);
   });
 
-  it('merges branch and worktree into a single joined pill (Claude Code style)', () => {
-    // 2026-07-29 用户裁决:[⎇ 分支 │ ☑ worktree] 是一个 pill、两个点击区;
-    // 分支选择与 checkbox 独立;未勾时操作实际分支,悬停任一半区时分隔线隐去。
+  it('merges branch and worktree into a single calm capsule with progressive popover disclosure', () => {
+    // 2026-11-28 用户裁决:单胶囊 [⎇ 分支 · worktree ⌄],worktree Switch/同步状态/图解/AI整理收进弹层。
     expect(worktreeChipsSource).toContain('function BranchWorktreeChip');
     expect(worktreeChipsSource).toContain('data-testid="create-agent-branch-worktree"');
     expect(worktreeChipsSource).toContain(
       '!(disabled || branchDisabled || environmentDisabled || checkout.busy) &&',
     );
-    expect(worktreeChipsSource).toContain('aria-disabled={!branchInteractive}');
-    expect(worktreeChipsSource).toContain('tabIndex={branchInteractive ? 0 : -1}');
+    expect(worktreeChipsSource).toContain('aria-disabled={!canOpenPopover}');
+    expect(worktreeChipsSource).toContain('tabIndex={canOpenPopover ? 0 : -1}');
     expect(worktreeChipsSource).not.toMatch(/\n\s+disabled=\{!branchInteractive\}/);
-    // OFF actual branch vs ON source selection is exercised through the real
-    // component in BranchWorktreeChip.test.tsx, including stale-label refresh.
     expect(worktreeChipsSource).toContain(
       'effectiveWorktreeEnabled || branchListWanted ? baseRepo : null',
     );
@@ -484,7 +483,6 @@ describe('Shared create project picker', () => {
       'useBranches(effectiveWorktreeEnabled ? baseRepo : null',
     );
     expect(worktreeChipsSource).toContain('checked || branchSourceSelected');
-    expect(worktreeChipsSource).toContain('group-hover:opacity-0');
     expect(worktreeChipsSource).not.toContain('function BranchChip');
     expect(worktreeChipsSource).not.toContain('function WorktreeChip(');
   });
@@ -594,7 +592,7 @@ describe('Shared create project picker', () => {
     // fail-open:注册结果没回来之前不隐藏任何引擎;当前引擎恒在列。
     expect(chatInputSource).toContain('if (!runtimeAgentsLoaded) return undefined;');
     expect(chatInputSource).toContain(
-      'kind === agentKind || runtimeAvailableVendors.has(agentKindToVendor(kind)),',
+      '(!preserveDraftModel && kind === agentKind) || runtimeAvailableVendors.has(agentKindToVendor(kind)),',
     );
   });
 
@@ -611,7 +609,7 @@ describe('Shared create project picker', () => {
 
     // 草稿侧：hidden 集合与 coerce 都用同一份「运行时已注册」集合。
     expect(newMakerDraftRouteSource).toContain('!availableVendors.has(vendor)');
-    expect(newMakerDraftRouteSource).toContain('fallbackUnavailableVendor(availableVendors);');
+    expect(newMakerDraftRouteSource).toContain('fallbackUnavailableVendor(availableVendors, {');
     // 统一模型列表侧：同口径（引擎跟着模型走）。
     expect(chatInputSource).toContain('runtimeAvailableVendors.has(agentKindToVendor(kind))');
     // 位置判定本身仍在（MCPRouter 位置还有别处的用途：实例选择 / 远端路由），
@@ -640,12 +638,10 @@ describe('Shared create project picker', () => {
     expect(deviceSwitcherPillSource).toContain('mcprRemoteLabel');
     // 离线设备列出但禁用 —— 掉线时从列表消失会让用户以为配对丢了。
     expect(deviceSwitcherPillSource).toContain('disabled={!device.online}');
-    // 换设备后停在这台设备的「对话」:上一台的项目路径在新机器上基本不存在,
-    // 留着会让用户以为项目跟过来了、发送时才在被控端 path guard 上失败。
+    // 换设备后按目标设备恢复上次选择的项目或对话,未记录过的设备回落默认目录或「对话」。
     expect(newMakerDraftRouteSource).toContain('const handleDeviceChange = useCallback(');
-    expect(newMakerDraftRouteSource).toContain(
-      'applyDraftTarget({ deviceId, deviceName, workingDir: null, explicitNoProject: true });',
-    );
+    expect(newMakerDraftRouteSource).toContain('resolveDeviceSwitchWorkspace(');
+    expect(newMakerDraftRouteSource).toContain('rememberDeviceTaskWorkspace(');
   });
 
   // #807:跨设备纯对话。放宽后「选了设备」单独成立即可整套走对端(能力/provider/创建同口径),
@@ -749,10 +745,10 @@ describe('Shared create project picker', () => {
   // 列表会合法变空,若按「非空」gate,回落永远不触发,草稿会永久指着一台已消失的设备。
   it('distinguishes a loaded-empty device snapshot from a not-yet-loaded one', () => {
     expect(controllableDevicesHookSource).toContain(
-      'export function useSelectableDevices(): { devices: SelectableDevice[]; loaded: boolean }',
+      'export function useSelectableDevices(): SelectableDevicesSnapshot',
     );
     // 拉取失败(device-link 不可用)的空不作数,不得据此清掉用户选定的设备。
-    expect(controllableDevicesHookSource).toContain('setLoaded(false);');
+    expect(controllableDevicesHookSource).toContain("const loaded = status === 'ready' ||");
     expect(newMakerDraftRouteSource).toContain('if (!selectableDevicesLoaded) return;');
     expect(newMakerDraftRouteSource).not.toContain('if (selectableDevices.length === 0) return;');
   });
@@ -762,7 +758,7 @@ describe('Shared create project picker', () => {
     expect(newMakerDraftRouteSource).toContain(
       'const composerDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);',
     );
-    expect(newMakerDraftRouteSource).toContain('text: stripLocalMentionChips(composerDraft.text),');
+    expect(newMakerDraftRouteSource).toContain('text: stripLocalMentionChips(composerDraft.text, deviceChanged),');
   });
 
   // #807 review 第三轮:点已选中的那一行只是确认当前选择,不能有副作用 —— 否则用户点一下
@@ -811,9 +807,9 @@ describe('Shared create project picker', () => {
   // 的行 —— 从 updater 副作用取值可能读到 undefined(Copilot review),`if (!restored) return`
   // 于是把恢复整个跳过,幻影删除又回来了。改由同步镜像 rowsRef 供数,写入统一走 commitRows。
   it('captures the removed row from a synchronous mirror, not a setState updater side effect', () => {
-    expect(deviceLinkProjectsHookSource).toContain('const loadedRef = useRef<{');
+    expect(deviceLinkProjectsHookSource).toContain('const loadedRef = useRef<typeof loaded>');
     expect(deviceLinkProjectsHookSource).toContain(
-      'loadedRef.current = { deviceId: ownerDeviceId, rows: next };',
+      'loadedRef.current = { deviceId: ownerDeviceId, rows: next, scope };',
     );
     // 读镜像时同时校验归属:归属不符说明当前显示的已是别的设备的行,乐观移除会改错列表。
     expect(deviceLinkProjectsHookSource).toContain(
@@ -926,7 +922,7 @@ describe('Shared create project picker', () => {
       'const handleWtSourceBranchChange = useCallback(',
     ]) {
       const worktreeHandler = newMakerDraftRouteSource.slice(
-        newMakerDraftRouteSource.indexOf(marker),
+        newMakerDraftRouteSource.lastIndexOf(marker),
       );
       expect(worktreeHandler.slice(0, worktreeHandler.indexOf('\n  const ', 1))).toContain(
         'if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) return;',
@@ -954,7 +950,7 @@ describe('Shared create project picker', () => {
       newMakerDraftRouteSource.indexOf('const applyDraftTarget = useCallback('),
     );
     expect(action).toContain(
-      'if (deviceChanged || workingDirChanged) stripProjectRelativeMentions();',
+      'if (deviceChanged || workingDirChanged) stripProjectRelativeMentions(deviceChanged);',
     );
     // 附件由出站上传层搬运，无需随引用一起删除。
     expect(action).not.toContain('dropPathBackedAttachments');
@@ -1026,19 +1022,18 @@ describe('Shared create project picker', () => {
     );
   });
 
-  // #807 review 第九轮:设备列表刷新要按请求序号丢弃过期响应。首次加载与两个监听会并发调
-  // refresh,REST 响应可能乱序 —— 更早的 listDevices 晚到会把新的权威快照覆盖掉,把刚被解除配对
-  // 的设备连同 loaded=true 一起写回来,于是回落认为目标仍有效、picker 也允许再次选中它。
+  // 创建页复用共享目录的请求代次，不得另造一份缺少重连/失败恢复的设备缓存。
+  // 乱序成功/失败与登出期间晚到响应的行为回归见 selectableDeviceRecovery.test.tsx。
   it('discards superseded device-list refreshes', () => {
     const hook = controllableDevicesHookSource.slice(
       controllableDevicesHookSource.indexOf('export function useSelectableDevices()'),
     );
     const body = hook.slice(0, hook.indexOf('export function useControllableDevices()'));
-    expect(body).toContain('const requestId = requestIdRef.current + 1;');
-    // 成功与失败两条路径都要 gate,否则过期的失败会误把 loaded 打回 false。
-    expect(
-      (body.match(/requestIdRef\.current !== requestId/g) ?? []).length,
-    ).toBeGreaterThanOrEqual(2);
+    expect(body).toContain('useDeviceLinkDeviceList()');
+    expect(body).toContain('useDeviceLinkDeviceListRequestState()');
+    expect(body).not.toContain('.listDevices(');
+    expect((deviceListSource.match(/gen !== loadGeneration/g) ?? []).length)
+      .toBeGreaterThanOrEqual(2);
   });
 
   // #807 review 第八轮:两处对称性缺口,都是前几轮修复的直接后果。
@@ -1133,19 +1128,25 @@ describe('Shared create project picker', () => {
       newMakerDraftRouteSource.indexOf('const applyDraftTarget = useCallback('),
     );
     expect(action).toContain(
-      'if (deviceChanged || workingDirChanged) stripProjectRelativeMentions();',
+      'if (deviceChanged || workingDirChanged) stripProjectRelativeMentions(deviceChanged);',
     );
   });
 
   it('keeps the last known device rows when listDevices fails', () => {
     // 清空会造成死角:选了远程设备后一次瞬时失败就让 pill 返回 null,而回落 effect 又(正确地)
     // 因为空不权威而不动草稿 —— 草稿仍指着那台设备,UI 上却没有控件能切回本机。
-    const catchBlock = controllableDevicesHookSource.slice(
-      controllableDevicesHookSource.indexOf('**保留上次已知的设备行**'),
+    // 目录过期 / 读取失败、暂时没有列表时保留上次的行(标为离线),行为见 selectableDeviceRecovery.test.tsx。
+    expect(controllableDevicesHookSource).toContain(
+      'previous.devices.map((d) => (d.online ? { ...d, online: false } : d))',
     );
-    const untilEnd = catchBlock.slice(0, catchBlock.indexOf('};'));
-    expect(untilEnd).toContain('setLoaded(false);');
-    expect(untilEnd).not.toContain('setDevices(');
+    expect(controllableDevicesHookSource).toContain("const loaded = status === 'ready' ||");
+    const failure = deviceListSource.slice(
+      deviceListSource.indexOf('markRequestFailed(error);'),
+      deviceListSource.indexOf('finishRefresh(gen, background);',
+        deviceListSource.indexOf('markRequestFailed(error);')),
+    );
+    expect(failure).toContain('scheduleRetry();');
+    expect(failure).not.toMatch(/setDevices\(|clearDevices\(/);
   });
 
   it('gates the post-delete authoritative reload on device identity, not the shared request id', () => {
@@ -1236,15 +1237,14 @@ describe('Shared create project picker', () => {
     expect(newMakerDraftRouteSource).not.toContain('await commitRemoteSessionHandoff(');
     // 而首条交接必须在各自的 handoff 之后仍然发生(交接本体没被搬走):发送路径先把普通首条
     // 直接交给 store 发件队列再导航;协同 / 斜杠命令 / 未受理时退回 setPending 再导航。
-    const sendPart = newMakerDraftRouteSource.slice(
-      newMakerDraftRouteSource.indexOf("logTag: 'draft send'"),
-    );
-    const directNavigate = sendPart.indexOf('navigate(');
-    expect(sendPart.slice(0, directNavigate)).toContain('makerChatStore.sendMessage(');
-    const fallbackNavigate = sendPart.indexOf('navigate(', directNavigate + 1);
-    expect(sendPart.slice(directNavigate, fallbackNavigate)).toContain(
-      'setPending(remoteSessionId',
-    );
+    const previewNavigation = newMakerDraftRouteSource.indexOf('navigate(`/cc-agent/${presetSessionId}`');
+    const sendCommit = newMakerDraftRouteSource.indexOf('commitRemoteSessionHandoff({', previewNavigation);
+    const firstDelivery = newMakerDraftRouteSource.indexOf('makerChatStore.sendMessage(', sendCommit);
+    const pendingFallback = newMakerDraftRouteSource.indexOf('setPending(remoteSessionId', sendCommit);
+    expect(previewNavigation).toBeGreaterThan(-1);
+    expect(sendCommit).toBeGreaterThan(previewNavigation);
+    expect(firstDelivery).toBeGreaterThan(sendCommit);
+    expect(pendingFallback).toBeGreaterThan(firstDelivery);
     const goalPart = newMakerDraftRouteSource.slice(
       newMakerDraftRouteSource.indexOf("logTag: 'draft goal'"),
     );
@@ -1259,23 +1259,27 @@ describe('Shared create project picker', () => {
   it('routes every remote create path through the shared handoff', () => {
     const handoffCalls =
       newMakerDraftRouteSource.match(/\n\s+commitRemoteSessionHandoff\(\{/g) ?? [];
-    expect(handoffCalls.length).toBe(2);
+    expect(handoffCalls.length).toBe(3);
     // 组件不得自己碰这三步中的任何一步 —— 那就等于又开了一条绕过不变量的路。
     expect(newMakerDraftRouteSource).not.toContain('pinSessionOrigin(');
     expect(newMakerDraftRouteSource).not.toContain('mergeDeviceSessions(');
     expect(newMakerDraftRouteSource).not.toContain('buildProvisionalRemoteSession(');
-    // 两处都得把实际提交的 args 交给 handoff:临时行按它组装,不各自再推一遍
-    // model / permission / workspaceKind。
-    for (const marker of ["logTag: 'draft send'", "logTag: 'draft goal'"]) {
+    // 三处远程创建(插件引擎发送、普通发送、新建目标)都得把实际提交的 args 交给 handoff:
+    // 临时行按它组装,不各自再推一遍 model / permission / workspaceKind。
+    for (const marker of [
+      "logTag: 'draft send plugin engine'",
+      "logTag: 'draft send'",
+      "logTag: 'draft goal'",
+    ]) {
       const callStart = newMakerDraftRouteSource.lastIndexOf(
         'commitRemoteSessionHandoff({',
-        newMakerDraftRouteSource.indexOf(marker),
+        newMakerDraftRouteSource.lastIndexOf(marker),
       );
       const callEnd = newMakerDraftRouteSource.indexOf('});', callStart);
       expect(newMakerDraftRouteSource.slice(callStart, callEnd)).toContain('createArgs,');
     }
     // workDir 取 create 响应(纯对话的运行目录由对端分配,控制端猜不到)。
-    expect((newMakerDraftRouteSource.match(/workDir: created\?\.workDir,/g) ?? []).length).toBe(2);
+    expect((newMakerDraftRouteSource.match(/workDir: created\??\.workDir,/g) ?? []).length).toBe(3);
   });
 
   // #807 review 第十七轮:handleSend 的第一个 await 是协同策略重取,它在上锁之前 —— 期间两个
@@ -1309,7 +1313,7 @@ describe('Shared create project picker', () => {
     );
     expect(action).not.toContain('attachmentState.removeFile');
     expect(newMakerDraftRouteSource).not.toContain('dropPathBackedAttachments');
-    expect(action).toContain('stripProjectRelativeMentions();');
+    expect(action).toContain('stripProjectRelativeMentions(deviceChanged);');
   });
 
   /**
@@ -1340,6 +1344,7 @@ describe('Shared create project picker', () => {
     //   9. mcpr-instance          从 MCPRouter 实例列表选远程项目
     //  10. psb-workspace          PSB 远程工作区目标（第三种 transport，2026-11-25 新增）
     //  11. psb-channel-select     位置渠道选「远程工作区」（选中渠道、还没选工作区 = 无 psb 目标）
+    //  12. restore-last-created-workspace  上游「新建任务恢复上次创建的工作区」
     const targetTransitionKinds = [
       'device-pill',
       'dialogue-target',
@@ -1352,6 +1357,7 @@ describe('Shared create project picker', () => {
       'mcpr-instance',
       'psb-workspace',
       'psb-channel-select',
+      'restore-last-created-workspace',
     ] as const;
     const calls = newMakerDraftRouteSource.match(/applyDraftTarget\(\{/g) ?? [];
     expect(calls.length).toBe(targetTransitionKinds.length);
@@ -1421,14 +1427,14 @@ describe('Shared create project picker', () => {
     expect(body).toContain('const workingDirChanged = req.workingDir !== draft.workingDir;');
     // mention chip 存**项目相对**路径 → 设备或项目任一变化都要剥(第 29 轮 P1)。
     expect(body).toContain(
-      'if (deviceChanged || workingDirChanged) stripProjectRelativeMentions();',
+      'if (deviceChanged || workingDirChanged) stripProjectRelativeMentions(deviceChanged);',
     );
     // 附件始终属于控制端，换目标设备不丢弃；发送时由上传层转成远端引用。
     expect(body).not.toContain('dropPathBackedAttachments');
     // 三个无 TTL 快照:绑「指向一台**新**设备」或「用户主动重新验证了这台设备」,
     // **不是**「指向设备就作废」—— 详见下面 does not evict… 那条用例的机制说明。
     expect(body).toContain('if (req.deviceId && (deviceChanged || req.remoteSnapshot)) {');
-    expect(body).toContain('evictDeviceCapabilities(req.deviceId);');
+    expect(body).toContain('evictDeviceCapabilities(req.deviceId, { directOnly: true });');
     // worktree 三态绑 (设备, 项目) 二元组 = 绑 repo。
     expect(body).toContain('if (deviceChanged || workingDirChanged) {');
     // 判据读 draft.workingDir,必须在依赖数组里,否则闭包比的是上一次渲染的值。
@@ -1450,10 +1456,10 @@ describe('Shared create project picker', () => {
       action.indexOf('if (req.deviceId && (deviceChanged || req.remoteSnapshot)) {'),
     );
     expect(evictBlock.slice(0, evictBlock.indexOf('      }'))).toContain(
-      'evictDeviceCapabilities(req.deviceId);',
+      'evictDeviceCapabilities(req.deviceId, { directOnly: true });',
     );
     expect(evictBlock.slice(0, evictBlock.indexOf('      }'))).toContain(
-      'evictDeviceProviders(req.deviceId);',
+      'evictDeviceProviders(req.deviceId, { directOnly: true });',
     );
     expect(evictBlock.slice(0, evictBlock.indexOf('      }'))).toContain(
       'evictDeviceGitSafetySettings(req.deviceId);',
@@ -1467,10 +1473,9 @@ describe('Shared create project picker', () => {
     const prefetchAt = handler.indexOf('prefetchDeviceCapabilities(target.deviceId)');
     expect(applyAt).toBeGreaterThan(-1);
     expect(prefetchAt).toBeGreaterThan(applyAt);
-    // 侧边栏点远程项目进草稿是**另一个组件**的路径,不经本路由的转移动作,自己 evict + prefetch。
-    // ⚠️ 这里原来只断言那三行 evict 存在 —— 于是它**保护住了**第 32 轮那个 P1(见下一条用例)。
-    expect(sidebarUpperSource).toContain('evictDeviceCapabilities(targetDeviceId);');
-    expect(sidebarUpperSource).toContain('evictDeviceProviders(targetDeviceId);');
+    // 侧边栏新建只预取模型目录，保留同一连接上仍有效的快照。
+    expect(sidebarUpperSource).not.toContain('evictDeviceCapabilities(targetDeviceId);');
+    expect(sidebarUpperSource).not.toContain('evictDeviceProviders(targetDeviceId);');
     expect(sidebarUpperSource).toContain('evictDeviceGitSafetySettings(targetDeviceId);');
   });
 
@@ -1502,8 +1507,8 @@ describe('Shared create project picker', () => {
       expect(body).toContain(call);
     }
     // prefetch 必须在 evict 之后,否则刚取回的又被作废。
-    expect(body.indexOf('prefetchDeviceCapabilities')).toBeGreaterThan(
-      body.indexOf('evictDeviceCapabilities'),
+    expect(body.indexOf('prefetchDeviceGitSafetySettings')).toBeGreaterThan(
+      body.indexOf('evictDeviceGitSafetySettings'),
     );
     // ② 设备域浏览器:同样可能是同一台设备,三个都要 prefetch(gitSafety 少了会让 Rewind 入口隐藏)。
     const added = newMakerDraftRouteSource.slice(
@@ -1598,7 +1603,7 @@ describe('Shared create project picker', () => {
     // The single add entry grants write access only through the local Main picker;
     // legacy read-only directories retain their independent removal callback.
     expect(chatInputSource).toMatch(
-      /if \(onWritableDirsChange && writableGrantScope && !remoteHostId && deviceLinkDeviceId === null\)/,
+      /onWritableDirsChange\s*&&\s*writableGrantScope\s*&&\s*!remoteHostId\s*&&\s*deviceLinkDeviceId === null/,
     );
     const directoryAction = chatInputSource.slice(
       chatInputSource.indexOf("id: 'add-extra-dir'"),
@@ -1663,7 +1668,7 @@ describe('Shared create project picker', () => {
   // Device-link uploads controller-owned files before dispatch; see outboundMedia.test.ts.
   it('preserves in-flight attachment ingestion for the remote upload pipeline', () => {
     expect(newMakerDraftRouteSource).not.toContain('attachmentState.removeFile(f.id)');
-    expect(newMakerDraftRouteSource).toContain('rehomeDraftAttachments(files, remoteSessionId)');
+    expect(newMakerDraftRouteSource).toContain('rehomeDraftAttachments(files, presetSessionId');
   });
 
   // #807 review 第二十四轮:handleCreateGoal 必须整段持在途锁。上一轮我以为「模态遮罩挡住 pill」就
@@ -1677,8 +1682,9 @@ describe('Shared create project picker', () => {
     expect(head).toContain('try {');
     // finally 释放,覆盖所有 throw / 早退。
     expect(handler.slice(0, handler.indexOf('\n    },'))).toContain('markSendInFlight(false);');
-    // 弹窗侧:saving 期间不许 Esc 关掉(别让 UI 假装取消了)。
-    expect(newGoalDialogSource).toContain('if (saving) event.preventDefault();');
+    // 弹窗侧:saving / 停止听写 / 听写中都不许 Esc 关掉(别让 UI 假装取消了)。
+    expect(newGoalDialogSource).toContain('const busy = saving || stoppingVoice;');
+    expect(newGoalDialogSource).toContain('if (busy || voice.isBusy) event.preventDefault();');
   });
 
   /**
@@ -1695,7 +1701,7 @@ describe('Shared create project picker', () => {
       newGoalDialogSource.indexOf('const save = async () => {'),
     );
     const saveBody = save.slice(0, save.indexOf('\n  };'));
-    expect(saveBody).toContain('await onCreate(trimmed, limits);');
+    expect(saveBody).toContain('await onCreate(finalTrimmed, limits);');
     expect(saveBody).toContain('onCreated?.();');
     expect(saveBody).toContain('onOpenChange(false);');
     expect(saveBody).toContain('} catch (err) {');
@@ -1921,9 +1927,9 @@ describe('New Maker 草稿的 wire model id 口径', () => {
       newMakerDraftRouteSource.indexOf('// ─── 用户改 workingDir', handlerStart),
     );
     // 本地草稿落 lastByVendor(→ createSession)、device-link 草稿落 dlSel、远程 Agent 换落点
-    // 时播种那台电脑的 dlSel，以及 SSH 临时草稿 —— 四条都用 selection.modelId(wire id),
+    // 时播种那台电脑的 dlSel，以及 SSH 临时草稿 —— 上述路径和本次替代模型都用 selection.modelId(wire id),
     // 一处都不能换成行 id，否则目标引擎无法解析首条请求。
-    expect((handler.match(/model: selection\.modelId,/g) ?? []).length).toBe(4);
+    expect((handler.match(/model: selection\.modelId,/g) ?? []).length).toBe(6);
     // 归一化行 id 不进草稿层,连字段都不该出现在写入实参里。
     expect(handler).not.toContain('rowModelId');
   });

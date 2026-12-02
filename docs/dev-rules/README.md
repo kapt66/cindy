@@ -10,6 +10,7 @@
 | 主题 | 正文 |
 | --- | --- |
 | Desktop、Mobile、maker-core 模块内的触发条件 | [Desktop](../../apps/desktop/AGENTS.md)、[Mobile](../../apps/mobile/AGENTS.md)、[maker-core](../../packages/maker-core/AGENTS.md) 的嵌套 AGENTS.md；专题正文不在模块内重复 |
+| 改哪些文件要读哪些规则（由各规则文档开头的声明生成） | [规则索引](rule-index.md) |
 | 目录职责、按用户行为定位公共入口与测试、开发环境 | [仓库地图](repo-map.md)、[环境准备](environment-setup.md) |
 | 已发生过的任务体验回归、测试入口与运行命令 | [任务回归台账](session-regressions.md) |
 | Desktop 启动、重启与验证 | [桌面开发](desktop-development.md) |
@@ -23,6 +24,7 @@
 | 模型配置架构、下发、覆盖、价格与默认值 | [模型配置入口](model-catalog-maintenance.md)、[运行细则](model-catalog-runtime.md) |
 | Agent 编排、prompt、tool / MCP、事件、model 映射与 usage | [maker-core 与 system prompt 确认](maker-core-and-agent-behavior.md) |
 | Pi 集成、权限、配置、桥接与原生能力非退化 | [Pi harness](pi-harness.md) |
+| ACP 插件执行引擎与插件模型的类型、准入、进程、协议扩展与回归 | [ACP 插件执行引擎](acp-plugin-harness.md) |
 | Orca 多 Agent 协同 | [Orca 架构](orca-team-architecture.md) |
 | 个人 IM 与官方 hook 的入站、排队、插话、交互与收尾 | [IM 轮次](im-turn-flow.md) |
 | 插件基座、沙箱、权限、slot、打包、manifest、安装、读取／扫描预算与作者契约 | [插件安全、兼容与合并确认](plugin-security-and-authoring.md) |

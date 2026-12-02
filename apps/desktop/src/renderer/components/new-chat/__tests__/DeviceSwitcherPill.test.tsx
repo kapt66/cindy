@@ -3,7 +3,8 @@
 /**
  * 测试价值
  * - 生产入口与可观察结果：真实渲染 `DeviceSwitcherPill`（创建页位置渠道菜单），断言「远程工作区」
- *   作为与「本机 / MCPR远程 / 设备…」并列的渠道出现、可被选中，且选中态反映在 pill 文案上。
+ *   作为与「本机 / MCPR远程 / 设备…」并列的渠道出现、可被选中，且选中态反映在 pill 文案上；
+ *   同时锁住上游的设备排序（在线优先 + 最近使用倒序）。
  * - Bug／规则依据：产品口径 2026-11-25（远程工作区是位置渠道，不再自绘目标头）。
  * - 现有覆盖缺口：草稿页路由不可挂载；设备 pill 的渠道行是用户进入远程工作区（并看到工作区
  *   下拉）的唯一入口，缺这一行整个功能在界面上不可达。
@@ -15,15 +16,22 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { DeviceSwitcherPill } from '../DeviceSwitcherPill';
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
+import { DeviceSwitcherPill } from '../DeviceSwitcherPill';
+import type { SelectableDevice } from '@/hooks/useControllableDevices';
 
 afterEach(() => {
   cleanup();
 });
+
+// Meka 在位置菜单里新增了两条并列渠道行（MCPR 远程 / 远程工作区），所以所有设备行都排在
+// 这两行之后；预期文本按 DeviceRow 的 textContent（name + hint）拼接。
+const CHANNEL_ROWS = [
+  'ccAgent.sidebar.machineSwitcher.localMachinenewChat.deviceSwitcher.localHint',
+  'newChat.deviceSwitcher.mcprRemoteLabelnewChat.deviceSwitcher.mcprRemoteDisconnectedHint',
+  'remoteWorkspace.sidebar.titleremoteWorkspace.picker.channelHint',
+];
 
 function renderPill(overrides: Partial<Parameters<typeof DeviceSwitcherPill>[0]> = {}) {
   const onChange = vi.fn();
@@ -95,3 +103,90 @@ describe('DeviceSwitcherPill remote-workspace channel', () => {
   });
 });
 
+const PEERS: SelectableDevice[] = [
+  { deviceId: 'dev-1', name: 'cindy-dash-us-desktop-99be44', platform: 'linux', online: false },
+  { deviceId: 'dev-2', name: 'dashflow', platform: 'darwin', online: false },
+  { deviceId: 'dev-3', name: 'Dash Macbook Pro', platform: 'darwin', online: false },
+  { deviceId: 'dev-4', name: 'Mac mini', platform: 'darwin', online: true },
+  { deviceId: 'dev-5', name: 'Studio', platform: 'darwin', online: true },
+];
+
+describe('DeviceSwitcherPill', () => {
+  it('renders local machine first, then online peers by recency/name, then offline peers disabled', () => {
+    render(
+      <DeviceSwitcherPill
+        devices={PEERS}
+        lastUsedAtByDeviceId={{
+          'dev-3': 9000, // offline but recently used → top of offline group, never above online
+          'dev-5': 5000, // online & most recently used → first peer
+          'dev-4': 2000, // online & older → second peer
+        }}
+        value={null}
+        onChange={vi.fn()}
+        open
+        onOpenChange={vi.fn()}
+      />,
+    );
+
+    const options = screen.getAllByTestId('create-agent-device-option');
+    expect(options.map((el) => el.textContent)).toEqual([
+      ...CHANNEL_ROWS,
+      'StudionewChat.deviceSwitcher.onlineHint',
+      'Mac mininewChat.deviceSwitcher.onlineHint',
+      'Dash Macbook PronewChat.deviceSwitcher.offlineHint',
+      'cindy-dash-us-desktop-99be44newChat.deviceSwitcher.offlineHint',
+      'dashflownewChat.deviceSwitcher.offlineHint',
+    ]);
+    // 三个渠道行 + 两台在线设备可点；三台离线设备禁用。
+    expect((options[0] as HTMLButtonElement).disabled).toBe(false);
+    expect((options[1] as HTMLButtonElement).disabled).toBe(false);
+    expect((options[2] as HTMLButtonElement).disabled).toBe(false);
+    expect((options[3] as HTMLButtonElement).disabled).toBe(false);
+    expect((options[4] as HTMLButtonElement).disabled).toBe(false);
+    expect((options[5] as HTMLButtonElement).disabled).toBe(true);
+    expect((options[6] as HTMLButtonElement).disabled).toBe(true);
+    expect((options[7] as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('places newly online device ahead of offline peers without explicit recency data', () => {
+    render(
+      <DeviceSwitcherPill
+        devices={PEERS}
+        value={null}
+        onChange={vi.fn()}
+        open
+        onOpenChange={vi.fn()}
+      />,
+    );
+
+    const options = screen.getAllByTestId('create-agent-device-option');
+    expect(options.map((el) => el.textContent)).toEqual([
+      ...CHANNEL_ROWS,
+      'Mac mininewChat.deviceSwitcher.onlineHint',
+      'StudionewChat.deviceSwitcher.onlineHint',
+      'cindy-dash-us-desktop-99be44newChat.deviceSwitcher.offlineHint',
+      'Dash Macbook PronewChat.deviceSwitcher.offlineHint',
+      'dashflownewChat.deviceSwitcher.offlineHint',
+    ]);
+  });
+
+  it('selects an online peer and closes the popover on click', () => {
+    const onChange = vi.fn();
+    const onOpenChange = vi.fn();
+    render(
+      <DeviceSwitcherPill
+        devices={PEERS}
+        lastUsedAtByDeviceId={{ 'dev-4': 5000 }}
+        value={null}
+        onChange={onChange}
+        open
+        onOpenChange={onOpenChange}
+      />,
+    );
+
+    const options = screen.getAllByTestId('create-agent-device-option');
+    fireEvent.click(options[3]);
+    expect(onChange).toHaveBeenCalledWith('dev-4', 'Mac mini');
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+});

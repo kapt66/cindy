@@ -1,4 +1,6 @@
+import { CLOUD_CLIENT_ERRORS } from './cloudSettingsErrors';
 import { CONTRIBUTION_ERROR_CODES } from './pluginContributionContract';
+import { PLUGIN_AUTHOR_IPC_ERROR_CODES } from './pluginAuthor';
 import { WRITABLE_DIRECTORY_GRANT_ERROR_CODES } from './writableDirectoryGrantError';
 import { BROWSER_OPEN_FOR_LOGIN_ERROR_CODES } from './browserBackend';
 
@@ -143,11 +145,23 @@ function ipcCodeEntries<const T extends readonly string[]>(
 const IPC_ERROR_CODES = {
   SUBSCRIPTION_LOGIN_CANCELLED: true,
   SUBSCRIPTION_ACCOUNT_FAILED: true,
+  /** The official CLI could not reach its account service, so the sign-in could not be confirmed. */
+  SUBSCRIPTION_ACCOUNT_UNREACHABLE: true,
   SUBSCRIPTION_CODEX_PROVIDER_AUTH: true,
   SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH: true,
   SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN: true,
+  /** 2026-11-29 plugin engines: the CLI is still signed in as another account, so a sign-in cannot switch it. */
+  SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE: true,
+  /** 2026-11-24 long-lived Claude token: the account needs its ordinary sign-in first. */
+  SUBSCRIPTION_CLAUDE_TOKEN_NEEDS_LOGIN: true,
+  /** An organization policy forbids subscription tokens. */
+  SUBSCRIPTION_CLAUDE_TOKEN_NOT_PERMITTED: true,
+  /** This account or computer cannot be moved onto a long-lived token. */
+  SUBSCRIPTION_CLAUDE_TOKEN_UNSUPPORTED: true,
   ...ipcCodeEntries(WRITABLE_DIRECTORY_GRANT_ERROR_CODES),
+  ...ipcCodeEntries(CLOUD_CLIENT_ERRORS),
   ...ipcCodeEntries(CONTRIBUTION_ERROR_CODES),
+  ...ipcCodeEntries(PLUGIN_AUTHOR_IPC_ERROR_CODES),
   ...ipcCodeEntries(COMPANION_IMPORT_ERROR_CODES),
   // 通用错误
   INVALID_PARAMS: true,
@@ -187,8 +201,10 @@ const IPC_ERROR_CODES = {
   PERMISSION_DENIED: true,
   ...ipcCodeEntries(MEKA_ROUTER_ERROR_CODES),
   UNSUPPORTED_CAPABILITY: true,
+  HOOK_ENDPOINT_UNAVAILABLE: true,
   SSH_HARNESS_SWITCH_UNSUPPORTED: true,
   MODEL_SELECTION_UNAVAILABLE: true,
+  MODEL_CATALOG_UNCONFIRMED: true,
   HARNESS_SWITCH_NOT_READY: true,
   SHARED_TASK_HOST_LIMIT: true,
   SHARED_TASK_JOIN_LIMIT: true,
@@ -219,6 +235,7 @@ const IPC_ERROR_CODES = {
   // 供应商凭证 mutation 窗口(稍后重试)/ 远端不可表达(换来源)/ 订阅未连接(连接 Claude.ai)。
   REMOTE_PROVIDER_UPDATING: true,
   REMOTE_PROVIDER_UNSUPPORTED: true,
+  REMOTE_CODEX_SOURCE_UNSUPPORTED: true,
   REMOTE_NATIVE_OAUTH_UNAVAILABLE: true,
   // 工作区 .claude 设置会改写 Claude 订阅会话的上游 / 鉴权 / TLS 信任(workspace-settings-guard),
   // 拒绝启动订阅会话。
@@ -295,6 +312,7 @@ const IPC_ERROR_CODES = {
   LEARN_BUSY: true, // 已有 learn run 在进行(全局并发 1)
   LEARN_INVALID_STATE: true, // run 状态不允许该操作(如对非 awaiting-review 调 apply)
   // remote-ssh：连接阶段
+  SSH_HOST_UNVERIFIED: true,
   SSH_HOST_KEY_MISMATCH: true,
   SSH_CONNECT_FAILED: true,
   SSH_AUTH_FAILED: true,
@@ -317,6 +335,8 @@ const IPC_ERROR_CODES = {
   SSH_AGENT_NOT_INSTALLED: true,
   // remote-ssh：项目选择器远端目录列表
   SSH_REMOTE_LS_FAILED: true,
+  // SSH 访问（这台电脑）：手动添加的公钥已达上限，添加公钥弹窗据此说明上限而不是「稍后重试」
+  SSH_ACCESS_KEY_LIMIT: true,
   // remote-ssh:file-service(SSH 远程会话的文件浏览 daemon)不可用——
   // 连接失败 / 安装失败 / daemon 版本无法对齐 / RPC 通道断开
   REMOTE_FS_UNAVAILABLE: true,
@@ -332,6 +352,7 @@ const IPC_ERROR_CODES = {
   FS_BROWSE_FAILED: true,
   // device-link(跨设备远程控制)
   DEVICE_LINK_UNAVAILABLE: true, // relay 不可达 / server 未启用该功能
+  REMOTE_RESULT_UNKNOWN: true,
   DEVICE_LINK_NOT_CONNECTED: true, // 本机尚未连上 relay(未登录 / 断线中)
   DEVICE_LINK_BUSY: true, // 请求队列繁忙，连接仍可能正常
   DEVICE_LINK_STANDBY: true, // 本实例处于单持有者仲裁的被动态(同机另一实例持有 relay 连接)
@@ -366,9 +387,12 @@ const IPC_ERROR_CODES = {
   TERMINAL_ALREADY_DISPOSED: true, // 在已 dispose 的 session 上调 restart 等操作
   // 意识(.cindy 装入)
   GHOST_FILE_INVALID: true, // 不是合法 zip / 缺 ghost.json / 清单不合格 / 超限
+  GHOST_DOWNLOAD_AUTHORIZATION_EXPIRED: true, // 下载授权无效或已到期，未开始下载
   GHOST_DOWNLOAD_TIMEOUT: true, // 市场包下载总时限或无进展超时
   GHOST_DOWNLOAD_FAILED: true, // 市场包下载网络失败
   GHOST_HOST_UNSUPPORTED: true, // 插件包使用了当前 Cindy 不认识的未来 schema
+  GHOST_REINSTALL_CLEANUP_PENDING: true, // 插件上次卸载未完成，可再次尝试安装
+  GHOST_REINSTALL_STARTUP_CLEANUP_PENDING: true, // 等待下次启动续跑插件卸载
   GHOST_COMMAND_CONFLICT: true, // 显式指令与已装意识撞名(装入拒绝)
   GHOST_ID_RESERVED: true, // id 属 shared/ghost.ts 登记的官方保留前缀,用户通道拒装(防抢注蹭凭证别名)
   GHOST_BROKER_MANUAL_INSTALL_NOT_AUTHORIZED: true, // 本地 .cindy 来源无权使用授权 broker
@@ -392,6 +416,8 @@ const IPC_ERROR_CODES = {
   PLAN_CHANGE_RENEWAL_PREPAID: true, // 下一期已付未生效，等待本期结束后升级
   PLAN_CHANGE_NOT_AVAILABLE: true, // 当前订阅不能切换到目标套餐，可返回候选列表重选
   RESUME_NOT_AVAILABLE: true, // 当前订阅已到期、渠道协议失效或状态不可恢复
+  GIFT_CARD_PURCHASE_LIMIT_REACHED: true, // 礼品卡购买已达上限（滚动 24 小时）
+  GIFT_CARD_ORDER_AMOUNT_TOO_LARGE: true, // 礼品卡订单总额超过单笔上限（如支付宝）
   // 钉钉机器人连接
   DINGTALK_AUTH_FAILED: true, // Client ID / Client Secret 被钉钉拒绝
   DINGTALK_NETWORK_FAILED: true, // 钉钉凭证校验接口不可达
@@ -399,8 +425,10 @@ const IPC_ERROR_CODES = {
   // 个人资料自助修改(settings → 用户卡片;服务端直写)
   PROFILE_AVATAR_UPLOAD_FAILED: true, // 头像经 oss-server 预签名直传失败(presign 或 PUT 阶段)
   PROFILE_UPDATE_FAILED: true, // PATCH /api/me/profile 失败(网络 / 服务端拒绝)
+  REAL_PROFILE_READ_DENIED: true,
   // 打开 Agent 专用浏览器：只跨 IPC 暴露受控原因，不暴露路径或底层异常。
   ...ipcCodeEntries(BROWSER_OPEN_FOR_LOGIN_ERROR_CODES),
+  FOREIGN_AGENT_BROWSER: true,
   // 本机 HTML 页面打开到系统浏览器
   BROWSER_FILE_INVALID_TARGET: true,
   BROWSER_FILE_PATH_NOT_ALLOWED: true,
@@ -506,6 +534,26 @@ export function createIpcError(
   return err;
 }
 
+/** In-process reason for a strict canonical creation failure. Keep the public IPC code and message. */
+export function missingBotModelError() {
+  return Object.assign(createIpcError('PRECONDITION_FAILED', '请先连接模型供应商或选择伙伴模型'), {
+    reason: 'BOT_MODEL_REQUIRED' as const,
+  });
+}
+
+export function isMissingBotModelError(err: unknown): boolean {
+  return isIpcError(err) && err.code === 'PRECONDITION_FAILED' && 'reason' in err && err.reason === 'BOT_MODEL_REQUIRED';
+}
+
 export function isIpcError(err: unknown): err is Error & { code: IpcErrorCode } {
   return err instanceof Error && isIpcErrorCode((err as { code?: unknown }).code);
+}
+
+/** The profile has not finished recovering after desktop use (queue or plugins). Optional on structured precondition refusals. Electron invoke carries only the message. */
+export function isProfileReleaseFailure(value: unknown): value is {
+  code: 'PRECONDITION_FAILED'; reason: 'HOST_PROFILE_RELEASE_FAILED';
+} {
+  return typeof value === 'object' && value !== null
+    && 'code' in value && value.code === 'PRECONDITION_FAILED'
+    && 'reason' in value && value.reason === 'HOST_PROFILE_RELEASE_FAILED';
 }

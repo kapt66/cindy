@@ -5,8 +5,10 @@
 > 验证**：`pnpm test:unit:related`、desktop typecheck 与实机验收由 lead 在交付时统一执行，
 > 写作时尚未跑。
 > **读取时机**：修改 Meka 助理会话的创建、身份、启动、外部可见性（IM / 伙伴）或「Meka
-> 项目目录里的任务」行为前。工程契约见
-> [`docs/dev-rules/meka-assistant-session-binding.md`](../dev-rules/meka-assistant-session-binding.md)，
+> 项目目录里的任务」行为前。
+> **适用路径**：按主题
+>
+> 工程契约见 [`docs/dev-rules/meka-assistant-session-binding.md`](../dev-rules/meka-assistant-session-binding.md)，
 > 注入契约见 [`docs/dev-rules/meka-injection-layer.md`](../dev-rules/meka-injection-layer.md)。
 
 ## 1. 什么是 Meka 助理会话

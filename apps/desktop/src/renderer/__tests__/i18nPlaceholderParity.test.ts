@@ -23,7 +23,7 @@
  * 调用点按 key 传（`localizeAgentStatus.ts` 同时传 `name` 与 `status`）。
  * 严格相等会产生上百条存量噪音。因此这里钉三条**可判定且当前零误报**的不变量：
  *
- * 1. 占位符名不得以大写字母开头 —— 本仓 12 语全部 382 个占位符名均为小写开头；
+ * 1. 占位符名不得以大写字母开头 —— 本仓 13 语（含上游新增 id）全部占位符名均为小写开头；
  * 2. 占位符名不得与 en 同名占位符**仅差大小写**（`{{appname}}` vs `{{appName}}`）；
  * 3. en 用 `{{appName}}` 的 key，各语种也必须出现 `{{appName}}`（品牌名走插值），
  *    存量遗漏冻结在 `KNOWN_APPNAME_MISSING`，只减不增。
@@ -85,9 +85,9 @@ const EN = CATALOGS.get('en')!;
 const NON_EN_LOCALES = SUPPORTED_LOCALES.filter((locale) => locale !== 'en');
 
 describe('desktop i18n 占位符名 parity', () => {
-  it('12 语与 SUPPORTED_LOCALES 对齐(新增语言必须一并纳入本门)', () => {
+  it('13 语与 SUPPORTED_LOCALES 对齐(新增语言必须一并纳入本门)', () => {
     expect([...CATALOGS.keys()].sort()).toEqual([...SUPPORTED_LOCALES].sort());
-    expect(CATALOGS.size).toBe(12);
+    expect(CATALOGS.size).toBe(13);
   });
 
   it('占位符名不得以大写字母开头(大小写归一不得作用到 {{...}})', () => {

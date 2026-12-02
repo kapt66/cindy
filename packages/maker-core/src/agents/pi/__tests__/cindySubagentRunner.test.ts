@@ -247,6 +247,8 @@ async function makeFixture(options: {
   ignoreStopControl?: boolean;
   /** Inject OS signal failures into the real runner, without faking its receipt. */
   failChildTermination?: boolean;
+  /** Inject N transient EBUSY read errors on control mailbox files inside the real runner. */
+  transientControlReadFailures?: number;
   /** Runner config of a shared-user (guest) hosted session. */
   guestIsolation?: boolean;
   /**
@@ -283,7 +285,7 @@ async function makeFixture(options: {
   // the control mailbox. Written *into the run dir* so its argv path carries the
   // run UUID, exactly as the production runner does — that path is the identity
   // the host verifies before signalling.
-  const runnerFile = options.ignoreStopControl || options.failChildTermination
+  const runnerFile = options.ignoreStopControl || options.failChildTermination || options.transientControlReadFailures
     ? path.join(runDir, 'runner.cjs')
     : await sharedRunnerFile();
   const fakePiFile = path.join(root, 'fake-pi.cjs');
@@ -310,6 +312,23 @@ const originalKill = process.kill.bind(process);
 process.kill = function (pid, signal) {
   if (pid < 0) throw Object.assign(new Error('injected EPERM'), { code: 'EPERM' });
   return originalKill(pid, signal);
+};
+` + CINDY_SUBAGENT_RUNNER_SOURCE, { mode: 0o700 });
+  }
+  if (options.transientControlReadFailures) {
+    await writeFile(runnerFile, `
+const injectedFs = require('node:fs');
+const injectedPath = require('node:path');
+const originalReadFileSync = injectedFs.readFileSync.bind(injectedFs);
+let remainingControlReadFailures = ${options.transientControlReadFailures};
+injectedFs.readFileSync = function (file, ...rest) {
+  if (remainingControlReadFailures > 0
+      && typeof file === 'string'
+      && injectedPath.basename(injectedPath.dirname(file)) === 'controls') {
+    remainingControlReadFailures -= 1;
+    throw Object.assign(new Error('EBUSY: simulated prolonged control lock'), { code: 'EBUSY' });
+  }
+  return originalReadFileSync(file, ...rest);
 };
 ` + CINDY_SUBAGENT_RUNNER_SOURCE, { mode: 0o700 });
   }
@@ -973,12 +992,15 @@ describe('Cindy durable PI Subagent runner', () => {
     it('freezes cache route rules into a resumed generation and rejects oversized artifacts', async () => {
       const { fixture, first } = await resumableFixture();
       const sourceFile = path.join(fixture.root, first.runId, 'pi-home', 'pi-cache-compatibility.json');
+      const shellSettings = { shellPath: '/fixture/legacy shell', shellCommandPrefix: ' export PREFIX=legacy\n' };
+      await writeFile(path.join(fixture.root, first.runId, 'pi-home', 'settings.json'), JSON.stringify({ ...shellSettings, extensions: ['must-not-load'] }));
       const rules = JSON.stringify([{ provider: 'fixture', id: 'wire', routeKey: 'a'.repeat(64) }]);
       await writeFile(sourceFile, rules);
       const launchRunner = vi.fn(async () => {});
       const id = await resumePiSubagentRun(fixture.root, first.runId, 'continue', { ...resumeLaunch(fixture), runtimeSnapshot: undefined, launchRunner });
       if (!id) throw new Error('Expected a resumed generation');
       expect(await readFile(path.join(fixture.root, id, 'pi-home', 'pi-cache-compatibility.json'), 'utf8')).toBe(rules);
+      expect(JSON.parse(await readFile(path.join(fixture.root, id, 'pi-home', 'settings.json'), 'utf8'))).toEqual(shellSettings);
       expect(launchRunner).toHaveBeenCalledOnce();
       // This unlaunched queued generation would otherwise block the second attempt.
       await rm(path.join(fixture.root, id), { recursive: true, force: true });
@@ -998,15 +1020,44 @@ describe('Cindy durable PI Subagent runner', () => {
       const currentRules = Buffer.from(rules('https://current.invalid/v1', 'b'));
       const launch = resumeLaunch(fixture);
       const currentModels = Buffer.from('{"providers":{"fixture":{"baseUrl":"https://current.invalid/v1"}}}');
-      const runtimeSnapshot = { ...launch.runtimeSnapshot, modelsJson: currentModels, cacheRulesJson: hasRules ? currentRules : undefined };
+      // Current settings supersede the old generation, including an explicit clear.
+      await writeFile(path.join(fixture.root, first.runId, 'pi-home', 'settings.json'), JSON.stringify({ shellCommandPrefix: 'old-prefix' }));
+      const shellSettings = hasRules ? { shellPath: '/fixture/current shell', shellCommandPrefix: ' export PREFIX=current\n' } : {};
+      const runtimeSnapshot = { ...launch.runtimeSnapshot, modelsJson: currentModels, cacheRulesJson: hasRules ? currentRules : undefined,
+        settingsJson: Buffer.from(JSON.stringify({ ...shellSettings, ...(hasRules ? {} : { shellPath: 7, shellCommandPrefix: '  ' }), extensions: ['must-not-load'], apiKey: 'not-a-real-secret' })) };
+
       const id = await resumePiSubagentRun(fixture.root, first.runId, 'continue', {
         ...launch, runtimeSnapshot, launchRunner: vi.fn(async () => {}),
       });
       if (!id) throw new Error('Expected a resumed generation');
       await expect(readFile(path.join(fixture.root, id, 'pi-home', 'models.json'))).resolves.toEqual(currentModels);
+      expect(JSON.parse(await readFile(path.join(fixture.root, id, 'pi-home', 'settings.json'), 'utf8'))).toEqual(shellSettings);
       const savedRules = readFile(path.join(fixture.root, id, 'pi-home', 'pi-cache-compatibility.json'));
       if (hasRules) await expect(savedRules).resolves.toEqual(currentRules);
       else await expect(savedRules).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    // #9705, integration: real resume staging rejects redirected/oversized shell files.
+    it.for(['linked', 'oversized'] as const)('rejects %s shell settings before launching a resumed child', async (kind, context) => {
+      const { fixture, first } = await resumableFixture();
+      const sourceFile = path.join(fixture.root, first.runId, 'pi-home', 'settings.json');
+      if (kind === 'linked') {
+        const outside = path.join(fixture.root, 'outside-settings.json');
+        await writeFile(outside, '{}');
+        try {
+          await symlink(outside, sourceFile, 'file');
+        } catch (error) {
+          // Probe the actual capability; Windows with symlink permission runs it too.
+          if (['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) return context.skip();
+          throw error;
+        }
+      } else {
+        await writeFile(sourceFile, 'x'.repeat(2 * 1024 * 1024 + 1));
+      }
+      const launchRunner = vi.fn(async () => {});
+      const launch = { ...resumeLaunch(fixture), runtimeSnapshot: undefined, launchRunner };
+      await expect(resumePiSubagentRun(fixture.root, first.runId, 'continue', launch)).rejects.toThrow('settings escaped');
+      expect(launchRunner).not.toHaveBeenCalled();
     });
 
     it('refuses when a live instance already holds the claim', async () => {
@@ -1231,7 +1282,13 @@ describe('Cindy durable PI Subagent runner', () => {
         expect(refusedTheResume, `resume outcomes: ${describeOutcomes()}`).toHaveLength(1);
         // Whoever got through, there is never a second live generation over the
         // same PI child session — that is what a lost claim has to prevent.
-        const runs = await listPiSubagentRuns(fixture.root);
+        // The bounded scanner can omit a snapshot replaced between lstat and
+        // open (queued -> running grows it). Await publication, not a sleep;
+        // exclusion above and the exact generation count below stay strict.
+        const runs = await waitFor(async () => {
+          const current = await listPiSubagentRuns(fixture.root);
+          return startedRunIds.every(id => current.some(run => run.runId === id)) ? current : null;
+        }, undefined, 'the winning resumed generation to become observable');
         const resumedRuns = runs.filter((run) => run.taskId === first.taskId && run.runId !== first.runId);
         expect(resumedRuns).toHaveLength(started.length);
 
@@ -1311,6 +1368,7 @@ describe('Cindy durable PI Subagent runner', () => {
     expect(resumed.runtimeOwnerId).toBe('resume-owner');
     await expect(readFile(path.join(fixture.root, resumedRunId!, 'permission.json'), 'utf8'))
       .resolves.toContain('/current-parent');
+    await expect(readFile(path.join(fixture.root, resumedRunId!, 'pi-home', 'settings.json'), 'utf8')).resolves.toBe('{}\n');
     await expect(readFile(path.join(fixture.root, resumedRunId!, 'pi-home', 'models.json')))
       .resolves.toEqual(currentModelsJson);
     await expect(readFile(path.join(fixture.root, resumedRunId!, 'cindy-bridge.ts')))
@@ -2314,6 +2372,25 @@ describe('Cindy durable PI Subagent runner', () => {
 
   it('stops through the control protocol and records stopped instead of failed', async () => {
     const fixture = await makeFixture({ hang: true });
+    await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(fixture.root);
+      return run?.state === 'running' ? run : null;
+    });
+    await expect(controlPiSubagentRuns(fixture.root, 'tool-fixture', 'stop')).resolves.toBe(1);
+    const stopped = await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(fixture.root);
+      return run?.state === 'stopped' ? run : null;
+    });
+    expect(stopped.stopRequested).toBe(true);
+    expect(stopped.tasks[0]?.status).toBe('stopped');
+    await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it('retains a control file for the next poll instead of deleting it when sharing locks outlast one retry burst', async () => {
+    // 6 EBUSY failures exceed one readJsonWithRetry() 5-attempt burst, so the
+    // first pollControl() pass must leave the stop control on disk for the next
+    // poll rather than treating it as corrupt and unlinking it.
+    const fixture = await makeFixture({ hang: true, transientControlReadFailures: 6 });
     await waitFor(async () => {
       const [run] = await listPiSubagentRuns(fixture.root);
       return run?.state === 'running' ? run : null;

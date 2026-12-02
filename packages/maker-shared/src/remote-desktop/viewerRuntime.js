@@ -102,7 +102,35 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         pair.currentRoundTripTime >= 0
           ? pair.currentRoundTripTime * 1000
           : null;
-      return { transport: route, bytesPerSecond, latencyMs, sample };
+      const pick = (value, allowed) =>
+        typeof value === "string" && allowed.includes(value) ? value : null;
+      const candidateTypes = ["host", "srflx", "prflx", "relay"];
+      const networkTypes = [
+        "ethernet",
+        "wifi",
+        "cellular",
+        "vpn",
+        "bluetooth",
+        "unknown",
+      ];
+      const protocols = ["udp", "tcp", "tls"];
+      const path =
+        local || remote
+          ? {
+              localType: pick(local?.candidateType, candidateTypes),
+              remoteType: pick(remote?.candidateType, candidateTypes),
+              localNetwork: pick(local?.networkType, networkTypes),
+              protocol: pick(local?.protocol, protocols),
+              relayProtocol: pick(local?.relayProtocol, protocols),
+            }
+          : null;
+      return {
+        transport: route,
+        bytesPerSecond,
+        latencyMs,
+        sample,
+        route: path,
+      };
     };
 
   /* END NETWORK_STATS */ const stage = find("stage"),
@@ -209,8 +237,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!keyboardEnabled || !control || composing) return;
     const text = keyboardInput.value.replace(keyboardSentinel, "");
     if (text) {
-      for (let i = 0; i < text.length; i += 4096)
-        queue({ kind: "text", text: text.slice(i, i + 4096) });
+      // Text packets have a UTF-16 budget; never split a surrogate pair.
+      let chunk = "";
+      for (const character of text) {
+        if (chunk.length + character.length > 4096) {
+          queue({ kind: "text", text: chunk });
+          chunk = "";
+        }
+        chunk += character;
+      }
+      if (chunk) queue({ kind: "text", text: chunk });
       flush();
     }
     resetKeyboard();
@@ -303,6 +339,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           ) / 2,
           Math.max(0, (viewportHeight() - height) / 2),
         ));
+  const touchAtFit = () => !config.desktop && mode === "touch" && zoom <= 1;
   const layout = () => {
     const r =
       config.desktop && desktopScale !== null
@@ -325,10 +362,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             config.desktop ? fillHeight && !viewerSized : false,
             config.desktop ? 1 : 0.1,
           );
+    const centered = touchAtFit();
     return {
       ...r,
-      x: viewportLeft() + viewportWidth() / 2 - fx * r.width,
-      y: viewportHeight() / 2 + verticalOffset(r.height) - fy * r.height,
+      x: viewportLeft() + viewportWidth() / 2 - (centered ? 0.5 : fx) * r.width,
+      y: viewportHeight() / 2 + verticalOffset(r.height) - (centered ? 0.5 : fy) * r.height,
     };
   };
   // 0 at fit, 1 at the pinch limit for the current viewport and display.
@@ -974,6 +1012,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       post({ type: "inputOverflow" });
     }
   }
+  let tapRelease = null;
   function flush() {
     if (!pending.length) return;
     // A paste shortcut waits for the controller to push the local clipboard
@@ -1000,6 +1039,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (pc?.connectionState === "connected" && dc?.readyState === "open" && dc.bufferedAmount >= 16384) return;
     const events = pending.splice(0, 64),
       sequence = ++seq;
+    const fieldTap = tapRelease !== null && events.at(-1) === tapRelease;
+    if (fieldTap) tapRelease = null;
     if (
       pc?.connectionState === "connected" &&
       dc &&
@@ -1008,6 +1049,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     ) {
       try {
         dc.send(JSON.stringify({ sequence, events }));
+        if (fieldTap) post({ type: "fieldTap", sequence });
       } catch {
         pending = [];
         control = false;
@@ -1016,7 +1058,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       }
     } else {
       sending = true;
-      post({ type: "input", sequence, events });
+      post({ type: "input", sequence, events, ...(fieldTap ? { fieldTap: true } : {}) });
     }
   }
   const inputTimer = setInterval(() => {
@@ -1074,12 +1116,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     ["right", 2],
   ]) {
     const el = find("mouse-" + name);
+    let pressPoint = null;
     listenMouse(el, "pointerdown", (e) => {
       e.preventDefault();
       if (!control || !showMouseButtons || heldMouse.has(button)) return;
       clearTimeout(hold);
       if (!e.nativeInput) el.setPointerCapture(e.pointerId);
       heldMouse.set(button, e.pointerId);
+      pressPoint = { x: cx, y: cy };
       queue({ kind: "button", button, down: true, x: cx, y: cy });
       flush();
       updateMouseButtons();
@@ -1088,7 +1132,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       e.preventDefault();
       if (heldMouse.get(button) !== e.pointerId) return;
       heldMouse.delete(button);
-      queue({ kind: "button", button, down: false, x: cx, y: cy });
+      const up = { kind: "button", button, down: false, x: cx, y: cy };
+      if (!config.desktop && button === 0 && e.type === "pointerup" &&
+          pressPoint?.x === cx && pressPoint?.y === cy) tapRelease = up;
+      pressPoint = null;
+      queue(up);
       flush();
       updateMouseButtons();
     };
@@ -1325,9 +1373,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       }, 450);
     }
     queue({ kind: "button", button, down: true, x: cx, y: cy });
-    queue({ kind: "button", button, down: false, x: cx, y: cy });
+    const up = { kind: "button", button, down: false, x: cx, y: cy };
+    if (!config.desktop && control && button === 0) tapRelease = up;
+    queue(up);
   }
   function pan(dx, dy) {
+    if (touchAtFit()) return;
     manualViewMoved = true;
     cursorNeedsEntry = true;
     stopPanAnimation();
@@ -1399,6 +1450,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           (Math.min(maxZoom, multi.zoom) * next.d) / Math.max(1, multi.d),
         ),
       );
+      if (touchAtFit() && requestedZoom > 1) {
+        // The centered picture has moved under the fingers since the pinch
+        // started. Anchor further enlargement to the picture at fit.
+        zoom = 1;
+        multi.anchor = point(next, false);
+      }
       zoom = requestedZoom;
       const r = layout();
       fx =
@@ -1407,6 +1464,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       fy =
         multi.anchor.y +
         (viewportHeight() / 2 + verticalOffset(r.height) - next.y) / r.height;
+      if (!config.desktop && mode === "touch" && zoom > 1) {
+        // Bring any pan back continuously over the same near-fit range used
+        // on release. A pinch starting inside that range starts at full weight.
+        const range = multi.zoom > 1 ? Math.min(0.2, multi.zoom - 1) : 0.2;
+        const weight = Math.min(1, (zoom - 1) / range);
+        fx = 0.5 + (fx - 0.5) * weight;
+        fy = 0.5 + (fy - 0.5) * weight;
+      }
       const moved = layout(),
         b = panBounds(moved);
       place(
@@ -2105,19 +2170,42 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     deadlineTimer = null;
     await startRtc(generation, message.iceServers);
   }
+  function isLinkLocalHostCandidate(line) {
+    const parts = String(line || "")
+      .trim()
+      .split(/\s+/);
+    if (
+      parts.length < 8 ||
+      !parts[0].startsWith("candidate:") ||
+      parts[6] !== "typ" ||
+      parts[7] !== "host"
+    )
+      return false;
+    const address = parts[4].split("%")[0].toLowerCase();
+    const ipv4 = address.startsWith("::ffff:") ? address.slice(7) : address;
+    const octets = /^169\.254\.(\d{1,3})\.(\d{1,3})$/.exec(ipv4);
+    if (octets) return Number(octets[1]) <= 255 && Number(octets[2]) <= 255;
+    return /^fe[89ab][0-9a-f]:/.test(address);
+  }
   async function startRtc(g, servers) {
     try {
-      const rtc = new RTCPeerConnection({ iceServers: servers });
+      const rtc = new RTCPeerConnection({
+        iceServers: servers,
+        bundlePolicy: "max-bundle",
+      });
       pc = rtc;
       dc = rtc.createDataChannel("input-v1");
       rtc.addTransceiver("video", { direction: "recvonly" });
       rtc.addTransceiver("audio", { direction: "recvonly" });
       rtc.onicecandidate = ({ candidate }) => {
-        if (g !== generation || !candidate?.candidate || !trickleIce) return;
-        if (localCandidates.length >= net.maxCandidates) {
-          failRtc("candidate-limit", false);
+        if (
+          g !== generation ||
+          !candidate?.candidate ||
+          !trickleIce ||
+          isLinkLocalHostCandidate(candidate.candidate) ||
+          localCandidates.length >= net.maxCandidates
+        )
           return;
-        }
         localCandidates.push({
           candidate: candidate.candidate,
           sdpMid: candidate.sdpMid,
@@ -2171,6 +2259,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             transport: result.transport,
             bytesPerSecond: result.bytesPerSecond,
             latencyMs: result.latencyMs,
+            ...(result.route ? { route: result.route } : {}),
           });
         } catch {
         } finally {
@@ -2459,6 +2548,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         mouseControlHandlers.get(
           "mouse-" + message.control + ":" + message.event,
         )?.({
+          type: message.event,
           pointerId: message.id,
           clientY: message.y,
           detail: 0,

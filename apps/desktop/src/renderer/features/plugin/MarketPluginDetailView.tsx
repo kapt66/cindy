@@ -1,12 +1,15 @@
+import { pluginDetailTools } from './lib/ghostPluginViewModel';
 import { PluginShareButton } from './PluginShareButton';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
-import { PluginVersionUpdates } from './PluginVersionUpdates';
-import { ToolsSection } from './GhostPluginDetailView';
-import { PluginReadmeSection } from './PluginReadmeSection';
-import { memo, useEffect, useId, useRef, useState } from 'react';
-import { Download, ShieldCheck } from 'lucide-react';
+import { PluginRecentUpdates } from './PluginRecentUpdates';
+import { PluginMoreDetails, type PluginRelatedCatalog } from './PluginMoreDetails';
+import { PluginDetailFactsSection, PluginDetailHeader, pluginPackageSizeFacts, PluginPermissionCount, ToolsSection } from './GhostPluginDetailView';
+import { PluginDetailArticle, PluginDetailPermissionRow, PluginDetailRecord, usePluginDetailLayout } from './PluginDetailRecord';
+import { PluginPermissionList, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { ghostPermissionItems } from '../../../shared/ghost';
@@ -15,14 +18,16 @@ import type {
   PluginMarketInstallProgress,
   PluginMarketItem,
 } from '../../../shared/pluginMarket';
-import { PluginSharedUsage } from './PluginSharedUsage';
-import { PluginPublisherBadge, PluginPublisherDescription } from './PluginPublisherBadge';
-import { GhostPluginIcon } from './GhostPluginIcon';
+import { cn } from '@/lib/utils';
+import { PluginPublisherDescription } from './PluginPublisherBadge';
 import { PluginMarketProgressContent } from './PluginMarketProgressContent';
 import { usePluginMarketIcon } from './lib/usePluginMarketIcon';
-import { pluginPresentationAuthor, pluginPresentationOrigin } from './lib/pluginMarketPresentation';
+import { pluginPresentationAuthor, pluginPresentationOrigin, publicPublisherFilter } from './lib/pluginMarketPresentation';
 import type { PluginMarketSurface } from './lib/pluginMarketSurface';
 import { PluginDetailTopBar, usePluginDetailScrolled } from './PluginDetailTopBar';
+import { PLUGIN_MANAGEMENT_FRAME_CLASS } from './PluginManagementLayout';
+import { PluginInstallRing } from './PluginInstallRing';
+import { usePluginInstallProgress } from './lib/pluginInstallProgress';
 
 interface MarketPluginDetailViewProps {
   detail: PluginMarketItem | PluginMarketDetail;
@@ -33,7 +38,15 @@ interface MarketPluginDetailViewProps {
   onRetry?: () => void;
   busy: boolean;
   progress?: PluginMarketInstallProgress | null;
+  /**
+   * Show this window's install of the plugin as a ring in place of the button. Only the local
+   * Plugin page turns it on; a remote computer's market view is not about installs here.
+   */
+  showInstallProgress?: boolean;
   onBack: () => void;
+  backLabel?: string;
+  relatedCatalog?: PluginRelatedCatalog;
+  onOpenRelated?: (item: PluginMarketItem) => void;
   onInstall?: () => void;
   onIconLoadError: () => void;
 }
@@ -46,13 +59,32 @@ export function MarketPluginDetailView({
   onRetry,
   busy,
   progress = null,
+  showInstallProgress = false,
   onBack,
+  backLabel,
+  relatedCatalog,
+  onOpenRelated,
   onInstall,
   onIconLoadError,
 }: MarketPluginDetailViewProps) {
   const { t } = useTranslation();
   const root = useRef<HTMLElement>(null);
   const manifest = 'manifest' in detail ? detail.manifest : undefined;
+  const readme = 'readme' in detail ? detail.readme : undefined;
+  const updates = 'updates' in detail ? detail.updates : undefined;
+  const permissionItems = useMemo(() => manifest ? ghostPermissionItems(manifest) : [], [manifest]);
+  const permissions = usePluginDetailPermissionFacts(permissionItems, manifest);
+  const layout = usePluginDetailLayout({
+    id: `market:${detail.pluginId}`,
+    ready: Boolean(manifest),
+    navigationScope: relatedCatalog?.local ? relatedCatalog.cache : undefined,
+    hasParent: Boolean(backLabel),
+    blocks: {
+      description: Boolean(detail.description || detail.ghostId),
+      updates: Boolean(updates?.length || manifest?.releaseNotes?.trim()),
+      readme: Boolean(readme?.markdown.trim()), permissions: permissions.length > 0, facts: true,
+    },
+  });
   const loading = !manifest && !error;
   const [showLoading, setShowLoading] = useState(false);
   const showActionLoading = showLoading || (refreshing && Boolean(manifest));
@@ -65,6 +97,10 @@ export function MarketPluginDetailView({
   const { scrolled, onScroll } = usePluginDetailScrolled();
   const marketIcon = usePluginMarketIcon(detail, { deferUntilVisible: false });
   const presentationOrigin = pluginPresentationOrigin(detail, surface);
+  const installProgress = usePluginInstallProgress(showInstallProgress ? detail.pluginId : null);
+  const installFailed = installProgress?.download.phase === 'failed';
+  // 进行中与完成时圆环替换按钮;失败时圆环停在原处,按钮回来供重试。
+  const installRing = installProgress && (!installFailed || onInstall) ? installProgress : null;
   const actionKey =
     detail.installState === 'update-available'
       ? 'settings.ghosts.market.update'
@@ -78,6 +114,12 @@ export function MarketPluginDetailView({
   const replacementDescriptionId = useId();
   const replacementDescription =
     detail.installState === 'conflict' ? t('settings.ghosts.market.replaceDescription') : undefined;
+  const communityDisclaimerId = useId();
+  const isCommunityPlugin = presentationOrigin === 'public' && detail.publisherKind === 'personal';
+  const actionDescription = [
+    replacementDescription && replacementDescriptionId,
+    isCommunityPlugin && communityDisclaimerId,
+  ].filter(Boolean).join(' ') || undefined;
 
   return (
     <main
@@ -88,8 +130,8 @@ export function MarketPluginDetailView({
       onScroll={onScroll}
     >
       <PluginDetailTopBar
-        label={t('settings.ghosts.detail.backToList')}
-        onBack={onBack}
+        label={backLabel ?? t('settings.ghosts.detail.backToList')}
+        onBack={() => { layout.rememberBack(); onBack(); }}
         scrolled={scrolled}
         actions={
           detail.sourceType === 'server' && detail.scope === 'public' ? (
@@ -97,192 +139,163 @@ export function MarketPluginDetailView({
           ) : undefined
         }
       />
-      <article className="plugin-detail-frame mx-auto w-full max-w-[824px] px-8 pb-16 pt-5 max-[760px]:px-6">
-        <header>
-          <div className="plugin-detail-hero grid grid-cols-[64px_minmax(0,1fr)_auto] items-center gap-3">
-            <GhostPluginIcon
-              iconContainerRef={marketIcon.containerRef}
-              iconDataUrl={marketIcon.iconDataUrl}
-              iconId={detail.ghostId}
-              iconName={detail.name}
-              onIconLoad={marketIcon.onIconLoad}
-              onIconLoadError={() => marketIcon.onIconLoadError(onIconLoadError)}
-              size="detail"
-            />
-            <div className="plugin-detail-heading min-w-0">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <h1 className="truncate text-28 font-medium leading-[1.214] text-[var(--text-primary)]">{detail.name}</h1>
-                <PluginPublisherBadge origin={presentationOrigin} kind={detail.publisherKind} />
-              </div>
-              <div className="plugin-detail-metadata mt-1.5 flex min-w-0 flex-wrap items-center gap-2 text-12 text-[var(--text-tertiary)]">
-                <span>{t(`settings.ghosts.market.scope.${presentationOrigin}`)}</span>
-                <span aria-hidden="true">·</span>
-                <span>v{detail.version}</span>
-                <PluginSharedUsage detail={detail} />
-                {pluginPresentationAuthor(detail) ? (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{pluginPresentationAuthor(detail)}</span>
-                  </>
-                ) : null}
-              </div>
-            </div>
-            {onInstall ? (
-              <Button
-                variant="cta"
-                size="lg"
-                compact
-                // 上游用 loading 表达「安装/更新中」;Meka 渠道在下载/安装阶段会给出
-                // progress,那时进度文案与进度条必须继续可见,不能被 loading 遮罩吃掉。
-                // 没有 progress 数据时与上游完全同形(共享 Button 自带的 Spinner)。
-                loading={busy && !progress}
-                type="button"
-                onClick={onInstall}
-                disabled={actionDisabled}
-                aria-label={busy && progress ? undefined : t(showActionLoading ? 'settings.ghosts.remote.detailLoading' : actionKey)}
-                aria-busy={busy || refreshing || loading || undefined}
-                aria-describedby={replacementDescription ? replacementDescriptionId : undefined}
-                className="plugin-detail-actions plugin-detail-primary-action min-w-[104px] whitespace-nowrap"
-              >
-                {/* 上游本轮用 `opacity-0` 遮罩保住按钮的可访问名称（loading 由共享 Button 表达），
-                    子节点必须常驻。Meka 渠道给出 `progress` 时改渲染真实阶段（进度文案 + 进度条），
-                    此时 `loading` 为 false，进度内容不被遮罩。两者不共用分支，互不削弱。 */}
-                {busy && progress ? (
-                  <PluginMarketProgressContent
-                    progress={progress}
-                    update={detail.installState === 'update-available'}
-                    fallback={t(actionKey)}
+      <PluginDetailArticle layout={layout} className={cn(PLUGIN_MANAGEMENT_FRAME_CLASS, 'plugin-detail-frame pb-16 pt-5')}>
+        <PluginDetailHeader
+          key={detail.pluginId}
+          id={detail.ghostId}
+          name={detail.name}
+          description={detail.description || detail.ghostId}
+          readme={readme}
+          fallbackFacts={manifest ? {
+            permissionCount: permissions.length,
+            toolCount: manifest.tools?.length,
+            source: t(`settings.ghosts.page.origin.${presentationOrigin}`),
+          } : undefined}
+          author={pluginPresentationAuthor(detail)}
+          version={detail.version}
+          marketItem={detail}
+          origin={presentationOrigin}
+          publisherKind={detail.publisherKind}
+          iconContainerRef={marketIcon.containerRef}
+          iconDataUrl={marketIcon.iconDataUrl}
+          officialCatalog={publicPublisherFilter(detail) === 'official'}
+          onIconLoad={marketIcon.onIconLoad}
+          onIconLoadError={() => marketIcon.onIconLoadError(onIconLoadError)}
+          sourceNotice={isCommunityPlugin ? (
+            <p id={communityDisclaimerId} className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
+              {t('settings.ghosts.market.communityDisclaimer')}
+            </p>
+          ) : detail.sourceType !== 'server' ? (
+            <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
+              {t('settings.ghosts.installConsent.customMarketSourceNotice')}
+            </p>
+          ) : null}
+          actions={onInstall || installRing ? (
+              <>
+                {installRing ? (
+                  <PluginInstallRing
+                    label={detail.name}
+                    progress={installRing}
+                    size={24}
+                    explainRetry
+                    className="max-w-[260px] px-1 text-13 font-medium"
                   />
-                ) : (
-                  // 无 progress 时与上游同形：只留一份文案节点，由共享 Button 的
-                  // `opacity-0` 遮罩在 loading 时把它收起来（宽度由 `min-w-[104px]` 兜底）。
-                  // 不要在遮罩里再塞一份 aria-hidden 的“量宽文案”：那会让遮罩的
-                  // textContent 变成两段文案拼接，破坏「可见文案被 spinner 取代、
-                  // 可访问名称不丢」的断言形态。
-                  <span className="inline-flex items-center justify-center gap-2">
-                    {showActionLoading ? <Spinner size={15} aria-hidden="true" /> : <Download size={15} aria-hidden="true" />}
-                    {t(showActionLoading ? 'settings.ghosts.remote.detailLoading' : actionKey)}
-                  </span>
-                )}
-              </Button>
-            ) : null}
-          </div>
-          <PluginPublisherDescription origin={presentationOrigin} kind={detail.publisherKind} />
-          <p className="mt-5 text-14 leading-[1.571] text-[var(--text-secondary)]">
-            {detail.description || detail.ghostId}
-          </p>
+                ) : null}
+                {onInstall && (!installProgress || installFailed) ? (
+                  <Button
+                    variant="cta"
+                    size="lg"
+                    compact
+                    // 上游用 loading 表达「安装/更新中」;Meka 渠道在下载/安装阶段会给出
+                    // progress,那时进度文案与进度条必须继续可见,不能被 loading 遮罩吃掉。
+                    // 没有 progress 数据时与上游完全同形(共享 Button 自带的 Spinner)。
+                    loading={busy && !progress}
+                    type="button"
+                    onClick={onInstall}
+                    disabled={actionDisabled}
+                    aria-label={busy && progress ? undefined : t(showActionLoading ? 'settings.ghosts.remote.detailLoading' : installFailed ? 'commonUi.retry' : actionKey)}
+                    aria-busy={busy || refreshing || loading || undefined}
+                    aria-describedby={actionDescription}
+                    className="plugin-detail-primary-action min-w-[104px] whitespace-nowrap"
+                  >
+                    {busy && progress ? (
+                      <PluginMarketProgressContent
+                        progress={progress}
+                        update={detail.installState === 'update-available'}
+                        fallback={t(actionKey)}
+                      />
+                    ) : (
+                      <>
+                        {showActionLoading ? <Spinner size={15} aria-hidden="true" /> : null}
+                        {t(showActionLoading ? 'settings.ghosts.remote.detailLoading' : installFailed ? 'commonUi.retry' : actionKey)}
+                      </>
+                    )}
+                  </Button>
+                ) : null}
+              </>
+          ) : null}
+        >
           {replacementDescription ? (
             <p id={replacementDescriptionId} className="mt-3 text-13 leading-5 text-[var(--text-secondary)]">
               {replacementDescription}
             </p>
           ) : null}
-        </header>
+        </PluginDetailHeader>
 
         {error ? (
           <ErrorNotice className="mt-10" role="alert" message={error} actions={
             <Button size="sm" onClick={onRetry}>{t('settings.ghosts.remote.retry')}</Button>
           } />
         ) : null}
-        <MarketPluginDetailBody detail={detail} error={manifest ? null : error} showLoading={showLoading} />
-      </article>
+        <MarketPluginDetailBody detail={detail} error={manifest ? null : error} showLoading={showLoading} permissions={permissions} />
+        {manifest && detail.sourceType === 'server' && detail.installState === 'not-installed' ? (
+          <PluginMoreDetails detailId={detail.pluginId} catalog={relatedCatalog}
+            onSelect={onOpenRelated && (item => { layout.rememberForward(item.pluginId); onOpenRelated(item); })} />
+        ) : null}
+      </PluginDetailArticle>
     </main>
   );
 }
 
 /** Body content stays mounted when only the install freshness indicator changes. */
-const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, error, showLoading }: {
+const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, error, showLoading, permissions }: {
   detail: PluginMarketItem | PluginMarketDetail;
   error?: string | null;
   showLoading: boolean;
+  permissions: readonly PluginPermissionFact[];
 }) {
   const { t } = useTranslation();
   const manifest = !error && 'manifest' in detail ? detail.manifest : undefined;
-  const permissions = manifest ? ghostPermissionItems(manifest) : [];
   const isCustomSource = detail.sourceType !== 'server';
-  return <>
-        {!error ? <div className="flow-root">
-          {manifest ? <>
-            <PluginReadmeSection readme={'readme' in detail ? detail.readme ?? null : null} />
-            {manifest.tools?.length ? <ToolsSection tools={manifest.tools} /> : null}
-          </> : !error ? (
-            <section className={`pt-10 ${showLoading ? '' : 'invisible'}`} aria-label={t('settings.ghosts.detail.readmeTitle')}>
-              <h2 className="text-18 font-medium leading-[1.444] text-[var(--text-primary)]">{t('settings.ghosts.detail.readmeTitle')}</h2>
-              <div aria-hidden="true" className="mt-5 space-y-3">
-                <div className="h-4 w-full rounded-full bg-[var(--surface-hover-soft)]" />
-                <div className="h-4 w-5/6 rounded-full bg-[var(--surface-hover-soft)]" />
-                <div className="h-4 w-4/5 rounded-full bg-[var(--surface-hover-soft)]" />
-              </div>
-            </section>
-          ) : null}
-        </div> : null}
-        {!error ? <section className="mt-10" aria-labelledby="market-security-title">
-          <h2
-            id="market-security-title"
-            className="text-18 font-medium leading-[1.444] text-[var(--text-primary)]"
-          >
-            {t('settings.ghosts.market.securityTitle')}
-          </h2>
-          <div className="mt-5 flex max-w-[760px] items-start gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-5 py-4">
-            <ShieldCheck
-              size={18}
-              className="mt-0.5 shrink-0 text-[var(--text-secondary)]"
-              aria-hidden="true"
-            />
-            <p className="text-13 leading-5 text-[var(--text-secondary)]">
-              {t(
-                isCustomSource
-                  ? 'settings.ghosts.market.customSecurityDescription'
-                  : 'settings.ghosts.market.securityDescription',
-              )}
+  const author = pluginPresentationAuthor(detail);
+  const origin = pluginPresentationOrigin(detail);
+  const source = origin === 'public'
+    ? t('settings.ghosts.detail.publicInstall')
+    : t(`settings.ghosts.market.scope.${origin}`);
+  if (error) return null;
+  const releaseNotes = manifest?.releaseNotes?.trim();
+  return (
+    <>
+    <PluginRecentUpdates key={detail.pluginId} updates={'updates' in detail ? detail.updates : undefined}
+      fallback={releaseNotes ? {
+        version: detail.version, releaseNotes, publishedAt: isCustomSource ? undefined : detail.publishedAt,
+      } : undefined} />
+    <PluginDetailRecord>
+      <PluginDetailPermissionRow key={detail.pluginId} summary={manifest ? <PluginPermissionCount items={permissions} /> : undefined}>
+        {limit => <>
+        <p className="mb-4 text-13 font-medium text-[var(--text-primary)]">{t('settings.ghosts.perm.grantsTitle')}</p>
+        {!manifest ? (
+          <div aria-hidden="true" className={`space-y-4 py-4 ${showLoading ? '' : 'invisible'}`}>
+            <div className="h-4 w-4/5 rounded-full bg-[var(--surface-hover-soft)]" />
+            <div className="h-4 w-2/3 rounded-full bg-[var(--surface-hover-soft)]" />
+          </div>
+        ) : permissions.length ? <PluginPermissionList items={permissions} limit={limit} choiceKey="permissionList" /> : (
+          <p className="text-13 text-[var(--text-tertiary)]">{t('settings.ghosts.market.noPermissions')}</p>
+        )}
+        <div className="mt-5 flex items-start gap-3 border-t border-[var(--border-default)] pt-4">
+          <ShieldCheck size={16} className="mt-0.5 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
+          <div className="min-w-0">
+            <h3 className="text-12 font-medium text-[var(--text-primary)]">{t('settings.ghosts.market.securityTitle')}</h3>
+            <p className="mt-1 text-pretty text-12 leading-normal text-[var(--text-secondary)]">
+              {t(isCustomSource ? 'settings.ghosts.market.customSecurityDescription' : 'settings.ghosts.market.securityDescription')}
             </p>
           </div>
-        </section> : null}
-
-        {!error ? <section className="mt-10" aria-labelledby="market-permissions-title">
-          <div className="flex items-baseline gap-2">
-            <h2
-              id="market-permissions-title"
-              className="text-18 font-medium leading-[1.444] text-[var(--text-primary)]"
-            >
-              {t('settings.ghosts.perm.grantsTitle')}
-            </h2>
-            {manifest ? <span className="text-12 text-[var(--text-tertiary)]">
-              {t('settings.ghosts.perm.itemCount', { count: permissions.length })}
-            </span> : null}
-          </div>
-          <div className="mt-5 max-w-[760px] divide-y divide-[var(--border-default)] rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-5">
-            {!manifest ? (
-              <div aria-hidden="true" className={`space-y-4 py-4 ${showLoading ? '' : 'invisible'}`}>
-                <div className="h-4 w-4/5 rounded-full bg-[var(--surface-hover-soft)]" />
-                <div className="h-4 w-2/3 rounded-full bg-[var(--surface-hover-soft)]" />
-              </div>
-            ) : permissions.length > 0 ? (
-              permissions.map((permission, index) => (
-                <div
-                  key={`${permission.kind}-${permission.labelKey}-${index}`}
-                  className="py-3.5 text-13 leading-5 text-[var(--text-secondary)]"
-                >
-                  {t(`settings.ghosts.perm.${permission.labelKey}`, permission.labelArgs)}
-                </div>
-              ))
-            ) : (
-              <div className="py-4 text-13 text-[var(--text-tertiary)]">
-                {t('settings.ghosts.market.noPermissions')}
-              </div>
-            )}
-          </div>
-        </section> : null}
-        {manifest?.releaseNotes?.trim() ? (
-          <PluginVersionUpdates key={detail.pluginId}>
-            <section className="space-y-3" aria-label={t('settings.ghosts.contribution.releaseNotes')}>
-              <h2 className="text-18 font-medium leading-[1.444] text-[var(--text-primary)]">
-                {t('settings.ghosts.contribution.releaseNotes')} · {detail.version}
-              </h2>
-              <p className="whitespace-pre-wrap break-words text-14 leading-6 text-[var(--text-secondary)]">
-                {manifest.releaseNotes}
-              </p>
-            </section>
-          </PluginVersionUpdates>
-        ) : null}
-  </>;
+        </div>
+        </>}
+      </PluginDetailPermissionRow>
+      <PluginDetailFactsSection facts={[
+        { key: 'version', label: t('settings.ghosts.detail.infoVersion'), value: `v${detail.version}` },
+        ...pluginPackageSizeFacts(t, detail),
+        ...(author ? [{ key: 'author', label: t('settings.ghosts.detail.infoAuthor'), value: author }] : []),
+        { key: 'source', label: t('mcpApps.sourceLabel'), value: source },
+        { key: 'identifier', label: t('settings.ghosts.detail.infoId'), value: detail.ghostId, monospace: true },
+      ]}>
+        {origin === 'public' && detail.publisherKind === 'personal' ? null : (
+          <PluginPublisherDescription origin={origin} kind={detail.publisherKind} />
+        )}
+        {manifest?.tools ? <ToolsSection tools={pluginDetailTools(manifest)} /> : null}
+      </PluginDetailFactsSection>
+    </PluginDetailRecord>
+    </>
+  );
 });

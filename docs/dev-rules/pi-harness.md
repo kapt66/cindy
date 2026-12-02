@@ -4,6 +4,20 @@
 > `apps/desktop/src/main/mcp-integrations/piEnvironment.ts`,或任何 PI 会话行为、权限、
 > 配置、system prompt 之前必读本文件。PI(github.com/earendil-works/pi)被定位为 Cindy
 > 未来的基座 harness,集成原则与其余 harness 有别 —— 详见「设计原则」。
+>
+> **读取时机**：修改 PI harness 集成、PI 会话权限／配置／system prompt／桥接，或做 PI 相关的上线判断之前
+> **适用路径**：`packages/maker-core/src/agents/pi/**`、`packages/maker-core/src/types/pi-*`、
+> `packages/maker-pi-manager/**`、`apps/desktop/src/main/maker-host/**/pi*`、
+> `apps/desktop/src/main/mcp-integrations/**/pi*`、
+> `apps/desktop/src/main/maker-ipc/**/pi{-kernel,IdleReleaseWatcher,PackageMutationIpc,UsageReceipts}*`、
+> `apps/desktop/src/main/agent-binaries/**/pi-*`、`apps/host/src/agent/pi-*`、
+> `apps/desktop/src/shared/pi{Packages,Kernel,RuntimeInitialization}.ts`、
+> `apps/desktop/src/renderer/components/settings/**/Pi*`、
+> `packages/lizi-mcps/src/xdt-helper/pi_runtime.ts`、`tools/pi/**`
+> **要点**：**Pi 原生能力非退化是红线**（§3.1）：Pi 原生允许的安装、更新、扩展加载与 Agent 自助修复，
+> Cindy 不得以静态分析、TUI／RPC 兼容提示、内容指纹、宿主审批或新增的“安全增强”为由拒绝、停用或变成
+> 不可逆流程；显式用户命令即授权。Cindy 只能增加可跳过的提示和更顺畅的 GUI，不能让 Cindy Pi 比同版本
+> 原生 Pi 更难用。
 
 ## 1. 架构总览
 
@@ -67,13 +81,10 @@ Cindy 以 `pi --mode rpc` spawn pi 二进制(JSONL/stdio),`translator.ts` 把 pi
   再按具体 server + tool 取完整说明及单个 schema，
   未检查 schema 的调用在 bridge 内 fail closed，不会触达 MCP 或弹权限框。门按会话与
   当前工具 schema 指纹记账：Pi 升级不再作废未变 schema 的披露，schema 真变动时门重新武装。
-  首次未披露的调用在**发起权限询问之前**被拦下——不弹权限框、不触达 MCP，回执指名该查的
-  server／tool 并说明重发即可放行（模型补完 `cindy_mcp_list_tools` 后重发即通过，重发那次
-  正常过一次权限）。**拦下时即记账**（`markSchemaDisclosed`），回执**复用 `schemaHint` 附上
-  目标工具的 input schema**（超 16,000 字符按 `schemaHint` 的既有策略截断），所以模型可以
-  **直接带正确参数重发**，不必再多花一轮；**错误文案也不得再要求先调 `cindy_mcp_list_tools`**
-  ——`disclosureSignpost` 现写的是「calling cindy_mcp_list_tools for it again is not needed」，
-  2026-10-30 实测若让模型照做，每个工具的首发都会多一轮。上下文压缩成功后，bridge 会在下一次运行开始前注入一条一次性的已披露
+  首次未披露的调用在**发起权限询问之前**被拦下。工具说明和输入 schema 序列化后合计不超过
+  2048 个 UTF-16 代码单元时，回执给出完整定义，模型可以直接修正参数后重发；较大的定义仍按
+  server／tool 定向查询。发出该回执时没有执行工具，重发时正常审批。上下文压缩成功后，
+  bridge 会在下一次运行开始前注入一条一次性的已披露
   工具清单提醒（display:false 常驻上下文，只列仍存在且指纹仍匹配的工具），避免模型因压缩
   失忆而重跑 `cindy_mcp_list_tools`；这是提示卫生，不改变门的任何判定。Host 审批、策略与变更捕获仍使用真实
   `mcp__<server>__<tool>` identity 和真实参数，不能退化成对网关包装器授权。Claude Code 与
@@ -93,6 +104,17 @@ Cindy 以 `pi --mode rpc` spawn pi 二进制(JSONL/stdio),`translator.ts` 把 pi
     `isSchemaDisclosed` / `markSchemaDisclosed` / `disclosedKeysForPrompt` 与
     `unavailableServers` / `availableServers()` 注释；回归见
     `mcpDisclosureFingerprint.test.ts`、`pi-mcp-client.test.ts`、`pi-mcp-bridge.integration.test.ts`。
+  - **披露回执（`disclosureSignpost`）的最终口径（第九轮同步，2026-12-02 采纳上游
+    `c429873117`）**：小工具（工具说明与 input schema 序列化后合计 ≤2048 个 UTF-16 代码
+    单元）的回执内联完整定义并写「retry directly」，模型可直接修正参数重发；大工具改回
+    「先 `cindy_mcp_list_tools` 定向查询该 `{server, tool}`，再原样重发」，该阈值用于限制
+    未经请求的工具结果体积。**权衡如实登记**：大工具的首发可能多一轮——2026-10-30 Meka
+    实测「要求先查」会给每个工具首发多一轮，当时以「回执复用 `schemaHint`（16k 截断）」改掉了
+    它；本轮以上游为宿主，接受「结果体积有界」换这一轮，Meka 的 16k 内联文案不再保留。
+    仍成立的不变量：拦截发生在**权限询问之前**（不弹权限框、不触达 MCP）、**拦下即记账**
+    （`markSchemaDisclosed`）、记账键为 `(server, tool)` + schema 指纹、schema 真变更时门
+    重新武装。改这段文案或阈值时按「模型能否一次重发就带对参数」复核，并跑
+    `pi-mcp-bridge.integration` 与 `mcpDisclosureFingerprint` 定向用例。
   展示层通过共享 `parseMessageToolUse` 将网关调用还原为既有 MCP 工具名与参数；实时事件、
   Pi 分支历史和旧持久化消息共用此解析，保留 toolUseId，不改变 Pi 原生 transcript 或授权路径。
   MCP 请求接入 Pi 的取消信号；Bun fetch 的独立空闲计时关闭，由既有请求期限统一约束响应头与
@@ -116,6 +138,24 @@ Cindy 以 `pi --mode rpc` spawn pi 二进制(JSONL/stdio),`translator.ts` 把 pi
   读回后沿用原生档位并按正常接受边界消耗一次性计划意图，不默认关闭计划模式。
 
 > Cindy 自有子代理的委派、控制、结果收口与测试边界见 [Pi 子代理设计](../research/pi-subagent-delegation.md)。与 Orca 协作模式分别维护。
+
+### Chat 网关工具 ID 与子代理兼容配置
+
+Chat Completions 网关在 Gemini 工具 ID 中携带签名时，切到受限后端可能超过
+下游的 64 字符限制。仅在目标模型配置显式声明 `compat.maxToolCallIdLength: 64` 时，
+bridge 才在 `openai-completions` 请求投影中缩短超长 ID，调用与结果使用同一映射，
+并避开已有短 ID；不写回会话历史。这是 Cindy bridge 消费的兼容选项，经过原生
+`models.json` 的模型 `compat` 传递，不作为 HTTP 请求字段发送；生产投影为官方
+OpenAI Chat 端点默认声明此约束。自定义网关通过持久 `perAgent.pi.maxToolCallIdLength`
+覆盖声明（见 [配置规则](configuration-and-overrides.md#pi-chat-工具-id-上限)），不编辑临时
+`models.json`。只给已确认允许重写
+ID 且要求 64 字符上限的目标线路配置，不给依赖签名 ID 的 Gemini 线路配置。
+未声明该选项的线路保留原 ID，包括 `production-flash`、`gemini` 等部署别名；
+不依据用户可自定义的模型名推断能力。自定义 GPT 网关也须显式声明，不能自动猜测。
+Responses 沿用 Pi 原生归一化。子代理自带 bridge，
+并在启动与恢复时继承父模型配置中的 `compat`（含 `supportsStore: false`），无需
+为此转发用户扩展或放开 `--no-extensions`。真实 Pi 回归见
+`pi-agent.integration.test.ts` 的 Gemini 切模与 Chat 子代理恢复用例。
 
 ### 原生请求 Fast 偏好
 
@@ -263,6 +303,11 @@ Claude Code、Codex 共用同一模型比例，各自适配原生参数。env:`C
 `CINDY_PI_SESSION_ID`、`PI_CODING_AGENT_DIR`、`CINDY_PI_PERMISSION_FILE`、`CINDY_PI_MCP_BRIDGE`、
 外部 MCP 专用动态 env、`PI_OFFLINE=1`(关启动期联网)、`NO_PROXY` 兜底 loopback(防全局代理
 打穿本地 proxy 与 MCP bridge)。
+
+桌面本机启动的 Pi（含在该电脑上托管的分享任务）保留显式代理环境。未设置代理变量时，
+其 HTTPS 连接使用桌面回环 CONNECT 桥，按每个目标主机和端口查询执行电脑的系统代理或 PAC。
+切换模型或系统代理后，新连接沿用桌面解析器的短时缓存；已建立的连接继续使用原路径。
+本机地址沿用 Pi 的 `NO_PROXY`，SSH 会话独立使用已配置的远端转发。
 
 用户重试已被 Pi 接受但零产出的失败输入时，用持久化的原生 user entry id 精确定位当前
 分支；确认后续只有空的错误响应及模型／推理档位变更记录，再通过原生树导航回到输入之前重发。
@@ -415,8 +460,9 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
    本地非 Review、非隔离 Bot（V2 伙伴项目里的主人私聊按普通任务）、非 SSH 的 root 任务用重复 `--skill` / `--prompt-template` /
    `--extension` 把仓库原路径交给 Pi：`.pi/skills` 与 cwd→git root 内 `.agents/skills`
    的目录型 Skill、`.pi/prompts/*.md`、`.pi/extensions/*.ts` 与 `*/index.ts`。越界 symlink
-   不传入。root 仍回装 Cindy 自有 bridge/subagent 与 pinned plan-mode。Review、Bot、子代理、
-   离线 `forkSdkSession` 克隆进程与远端会话不带这些项目资源。随后以 `resumeSessionId`
+   不传入。root 仍回装 Cindy 自有 bridge/subagent 与 pinned plan-mode；按普通任务装配的伙伴会话另挂伙伴自有技能（`ownSkills`）。Review、Bot、子代理、
+   离线 `forkSdkSession` 克隆进程与远端会话不带这些项目资源。离线 fork 只读写会话历史，
+   另传 `--no-skills`、`--no-prompt-templates` 关闭隐式发现（#14457）。随后以 `resumeSessionId`
    恢复的本地根任务（含 fork 之后的恢复）与普通本地任务相同，加载项目资源。
    不得读取/复制项目 `.pi/settings.json`，不得传 `--approve`，
    不得依赖 `PI_OFFLINE=1` 代替该 settings 硬门。root 不传 `--no-skills`，以保留现有
@@ -425,7 +471,8 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
    （经 Maker `closeSessionIfCurrent(session, 'runtime-refresh')`，让 session:closed
    带上 IM runner 认识的刷新原因；直接 Session.close 会被按 unexpected 丢弃排队回合。
    空闲口径与 closeIfIdle 一致：turn 运行中、结束未收口的 turn、换代续接、手动压缩 /
-   rewind 等宿主排他操作进行中绝不回收），由既有 lazy bootstrap
+   rewind 等宿主排他操作、已跟踪后台任务及待续报 continuation 存续时绝不回收；
+   后台状态读取失败也保留运行时），由既有 lazy bootstrap
    以相同的显式装配语义重扫重建 —— 资源集合是 spawn argv 的输入，只能进程重建时重算；
    远端/Bot/受邀者会话无启动快照，不参与漂移检测。
    **宿主冻结的技能快照（2026-09-22 起）**：本地 root 任务还会额外收到宿主为**该会话**冻结的技能
@@ -631,6 +678,16 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
   `pi-translator.test.ts` 与 `pi-auto-review-dispatch.test.ts`。
 - SDK 成功与正文入库／交付分开取证。只见 JSONL 成功但 SQLite 缺正文时，不能自动重跑
   已成功的工作；应沿 RPC → translator → Session → persistence 查丢失边界。
+- 工具结果改写按**协议能力**判定，不按引擎名字：只有能把宿主下发的内容交回模型的引擎才
+  允许替换（Pi 的 `pi.on('tool_result')` 返回值、Claude Code 的 `updatedToolOutput`）；
+  Codex app-server 只有 `accept|decline` 与观察通道，裁决必须显式拒绝而不是半合并或静默
+  丢弃（`packages/maker-core/src/agents/shared/tool-lifecycle.ts` 的
+  `TOOL_RESULT_REPLACEMENT_ENGINES`）。Claude Code 的替换值必须是该工具的原生输出对象
+  （Bash 为 `{stdout,stderr,interrupted,isImage}`），字符串会被原生静默忽略，校验层因此
+  显式拒绝非对象形状。
+- 超过钩子帧预算的工具结果不随帧传输：Pi 侧把原文写到 agent home 的
+  `tool-retention/<token>.txt`（UTF-16LE），宿主只持有句柄并按页读取；页边界不得切开
+  UTF-16 代理对，最多 256 条、超出先淘汰最旧并删除文件，会话结束随目录回收。
 
 - 代输入 askpass(2026-10-13):Pi 本机任务的 Agent 进程 env 合入 `runtimeConfig.taskShellEnv`,
   只在 `!remote && !hosted && !reviewMode` 时合入,且按 sessionId 确定(respawn 字节一致)。这只是给
@@ -826,17 +883,18 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
 - [x] **prompt cache**:Pi 子进程默认注入 `PI_CACHE_RETENTION=long`；明确拒收该可选字段的
       provider 由 compat 自愈学习并关掉该字段(见下条)。已用 ChatGPT 订阅实例确认 `cacheRead`
       命中会端到端落库与展示。
-- [x] **provider compat 自愈**：Chat Completions / Responses 的最终请求实际含
+- [x] **provider compat 自愈**：缓存字段恢复中，Chat Completions / Responses 的最终请求实际含
       `prompt_cache_key` 或 `prompt_cache_retention`，且收到可靠的 HTTP 400 时，原生请求
       wrapper 可只移除这两个字段对照一次。明确拒收缓存字段与未知原因的可靠 400 均可进入；
       明确的鉴权、限流、上下文、模型、缺必填、类型或其他字段错误不试，不追逐厂商名单。
       对照前再次核对最终请求体与认证/路由身份，除两个缓存字段外必须相同；输入尚无
       文字/思考/工具调用或执行，未取消、未切路由且仍属于原输入，才允许对照。
-      同一输入最多一次；第二次仍失败就返回错误，不重复用户输入或工具副作用。
+      缓存恢复与下述 strict 恢复共用同一输入的一次对照预算；第二次仍失败就返回错误，
+      不重复用户输入或工具副作用，也不串联两种试探。
       **成功完成生成后才学习**，仅 HTTP 200、断流或取消均不学习；明确拒收记为
       `explicit`、有效期 **7 天**，未知原因记为 `opaque`、有效期 **24 小时**。
       成功对照不是因果证明，未知原因记录只是精确线路的短期性能提示，不是永久能力判定。
-      学习记录位于执行端的 `pi-native-compat-overrides.json`，键为 JSON 数组
+      缓存学习记录位于执行端的 `pi-native-compat-overrides.json`，键为 JSON 数组
       `[连接 ID, wire 模型 ID, SHA256(协议 + 真实端点)]`，端点包含路径、端口、查询参数；
       不保存原始 URL、凭证或错误正文，身份不完整不学习，连接/端点/协议变化不复用。
       旧无期限记录按原文件 mtime 固定给予 7 天期限，写其他线路不续期；无端点旧记录不套用。
@@ -861,6 +919,24 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
       不将子错误归给父任务学习/重放。子代理恢复和模型刷新时，模型与线路规则保持同代；
       旧快照缺规则不借历史规则，刷新失败回滚模型/设置和规则文件。设备互联/手机控制
       同一执行端路径，不重启应用、连接或其他任务。
+      **strict 工具混用恢复**仅适用于 `api === 'openai-completions'`、
+      `compat.supportsStrictMode === true`，且最终函数工具实际同时含 `strict: true` 与
+      非 strict 声明的请求。尚无同身份提示时，首个请求保留原声明；只有生成开始前收到可靠 HTTP 400，且 JSON
+      错误的 `message` 精确为 `Cannot use strict tool with non-strict tool in the same request`，
+      `param` 未指定、为空或为 `tools`，才允许使用上述共享预算移除函数工具的 `strict` 标志
+      对照一次。对照前请求体及认证/路由身份须保持不变；任何已开始的响应事件、输出、
+      工具动作、取消、插话或输入/线路切换均不开放重放。工具、schema、动态参数及其它请求
+      字段保留，缓存字段仅沿用该输入已经生效的缓存规则；其它 strict 能力及模型默认值不变。
+      strict 对照成功完成生成（`stop` 或 `toolUse`）后才记忆，失败、断流或取消不学习。
+      对照若遇到可重试的 502 等错误，同一输入内保留已确认的 strict-free 投影供 Pi 原生
+      重试使用，仍核对完整请求体与身份、输入有效且尚无响应进度；不增加或重置重试预算。
+      该输入临时标记不跨输入复用；只有后续原生尝试成功完成生成后，才升级为进程内提示。
+      提示只存在于当前包装器进程内，最多 **128** 条，满时淘汰最早加入项；不写入上述缓存
+      记录、不设缓存 TTL、不跨进程复用。键包含精确缓存线路键及请求身份摘要，隔离连接、
+      wire 模型、完整端点、协议、provider、认证和模型/请求 headers；凭证仅参与内存摘要。
+      后续只有相同身份、仍明确启用 strict 且工具实际混用时才应用提示。行为回归见
+      [`cache-recovery.test.ts`](../../packages/maker-core/src/agents/pi/__tests__/cache-recovery.test.ts)
+      及下列真实 Pi 集成测试；合成端点覆盖不代表报告者原网关与完整工具集合已验收。
       实现见 [`cache-recovery-source.ts`](../../packages/maker-core/src/agents/pi/cache-recovery-source.ts)、
       [`native-provider-adapter-source.ts`](../../packages/maker-core/src/agents/pi/native-provider-adapter-source.ts)；
       真实 Pi 回归见 [`cache-compatibility.integration.test.ts`](../../packages/maker-core/src/agents/pi/__tests__/cache-compatibility.integration.test.ts)，

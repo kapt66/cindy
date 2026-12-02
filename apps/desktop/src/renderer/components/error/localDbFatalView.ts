@@ -26,7 +26,8 @@ export type LocalDbFatalView =
   | 'no-update'
   | 'retry-local-db'
   | 'init-failed'
-  | 'corrupt';
+  | 'corrupt'
+  | 'runtime-corrupt';
 
 export type UpdateStatusValue = UpdateStatusPayload['status'];
 
@@ -41,6 +42,7 @@ export function resolveLocalDbFatalView(
   code?: string,
   updateErrorCode?: string,
 ): LocalDbFatalView {
+  if (code === 'DB_RUNTIME_CORRUPT') return 'runtime-corrupt';
   if (status === 'error' && updateErrorCode === UPDATE_APPLY_EXHAUSTED_ERROR_CODE) {
     return 'apply-exhausted';
   }

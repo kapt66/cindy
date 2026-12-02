@@ -288,6 +288,20 @@ export function allDeepLinkSchemes(identity: BrandIdentity = BRAND_IDENTITY): re
 }
 
 /**
+ * Keep both identifiers intact when a copied task link is pasted into prose or Markdown.
+ *
+ * Meka 口径（WL-6.2）：带 `deviceId` 的跨设备链接必须走上游互操作 wire scheme
+ * `cindy://`——手机端 / device-link 只认上游 scheme，且它只解析不注册；无 `deviceId`
+ * 的本机链接才用本产品主 scheme `cindy-meka://`。编码与 `?device=` 形态不变。
+ */
+export function buildTaskDeepLink(sessionId: string, deviceId?: string | null): string {
+  const part = (value: string) => encodeURIComponent(value).replace(/[.!'()*]/g,
+    char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  const scheme = deviceId ? CINDY_INTEROP_PRIMARY_SCHEME : BRAND_IDENTITY.primaryScheme;
+  return `${scheme}://session/${part(sessionId)}${deviceId ? `?device=${part(deviceId)}` : ''}`;
+}
+
+/**
  * 深链解析器接受的全部 scheme：系统注册集合 + 只解析的上游互操作集合。
  * 顺序稳定且去重，生成侧仍只使用 primaryScheme。
  */
