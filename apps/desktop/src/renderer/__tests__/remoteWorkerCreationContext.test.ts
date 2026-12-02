@@ -9,7 +9,9 @@ const read = (relativePath: string): string =>
 describe('remote Orca Worker creation context', () => {
   it('uses SSH-filtered candidates for remote-project models and provider selection', () => {
     const draft = read('features/cc-agent/NewMakerDraftRoute.tsx');
-    const start = draft.indexOf('const selection = await loadSshSessionModelSelection(');
+    // 合并后先过 branded SSH 主机（`asSshRemoteHostId(target.hostId)`），再把同一主机交给
+    // 模型选择；截取必须从主机解析开始，`target.hostId` 断言才仍然有效。
+    const start = draft.indexOf('const sshHostId = asSshRemoteHostId(target.hostId);');
     const end = draft.indexOf('const newSession = await createSession(', start);
     expect(start).toBeGreaterThan(-1);
     const selection = draft.slice(start, end);
@@ -18,6 +20,7 @@ describe('remote Orca Worker creation context', () => {
     expect(selection).toContain('if (!selection.ok)');
     // Behavioral filtering and source pinning are covered in sshSessionModelSelection.test.ts.
     expect(selection).toContain('target.hostId');
+    expect(selection).toContain('loadSshSessionModelSelection(sshHostId');
     expect(read('components/settings/RemoteHostDetail.tsx')).toContain('loadSshSessionModelSelection(hostId)');
   });
 

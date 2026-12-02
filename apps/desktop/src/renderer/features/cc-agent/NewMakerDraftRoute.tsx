@@ -323,7 +323,6 @@ import {
 import type { FormalSessionData } from '../../../shared/meka-formal';
 import { listMekaProjects } from '@/ipc/mekaProjects';
 import { useMekaModelAllowlist } from '@/lib/useMekaModelAllowlist';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { HomeSuggestionList } from './HomeSuggestionList';
 import { type HomeSuggestionId, homeSuggestionPromptKey } from './homeSuggestions';
 import {
@@ -620,7 +619,7 @@ function draftEnableOrcaOptions(
   // 没有已连接供应商、而另一个有,就改用另一个;两个都没有则原样透传,由 main 的精确
   // preflight 报可操作错误(不在这里编一个同样跑不起来的值)。
   // 仅在目录就绪时收窄,理由同下方 providerId:未就绪的空快照会误判成"都没有"。
-  const workerAgent: 'claude-code' | 'codex' | 'pi' = (() => {
+  const workerAgent: 'claude-code' | 'codex' | 'pi' | 'acp' = (() => {
     if (!providersReady) return preferredAgent;
     if (connectedProvidersForAgent(providers, preferredAgent).length > 0) return preferredAgent;
     const fallback = (['claude-code', 'codex', 'pi'] as const).find(
@@ -731,8 +730,10 @@ function draftEnableOrcaOptions(
     model: cfg.model,
     effort: cfg.effort as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined,
     fast: cfg.fast,
+    // 上游本轮从 `EnableOrcaOptions` 移除了 remoteHostId（Worker 位置改由
+    // executionDeviceId / agentDeviceId 表达）；Meka 的 `key.remoteHostId` 只作草稿展示与
+    // 本地目标提示，不再透传给 enableOrca。workingDir 仍是允许的目标目录提示。
     workingDir: cfg.workingDir,
-    remoteHostId: cfg.remoteHostId,
     providerId,
     delegateTask: cfg.initialTask,
     ...(deferDelegateTask ? { deferDelegateTask: true } : {}),

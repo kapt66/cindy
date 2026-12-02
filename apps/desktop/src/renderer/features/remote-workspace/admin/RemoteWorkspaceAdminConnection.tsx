@@ -445,7 +445,7 @@ export function RemoteWorkspaceAdminConnection({
         <PopoverContent align="start" side="bottom" className="w-80">
           <dl
             data-testid="remote-workspace-admin-stream-details"
-            className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-11 leading-4"
+            className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-11 leading-[1.455]"
           >
             <dt className="text-[var(--text-secondary)]">
               {t('remoteWorkspace.session.detailResolution')}
@@ -586,7 +586,7 @@ export function RemoteWorkspaceAdminConnection({
             data-testid="remote-workspace-admin-stream-info"
             role="group"
             aria-label={t('remoteWorkspace.admin.streamInfo')}
-            className="pointer-events-auto absolute right-2 top-2 z-20 w-[252px] cursor-default rounded-xl border border-[var(--lightbox-toolbar-border)] bg-[var(--lightbox-toolbar-bg)] p-2.5 text-11 leading-4 text-[var(--lightbox-toolbar-fg)] shadow-[shadow:var(--shadow-menu)] backdrop-blur-sm"
+            className="pointer-events-auto absolute right-2 top-2 z-20 w-[252px] cursor-default rounded-xl border border-[var(--lightbox-toolbar-border)] bg-[var(--lightbox-toolbar-bg)] p-2.5 text-11 leading-[1.455] text-[var(--lightbox-toolbar-fg)] shadow-[shadow:var(--shadow-menu)] backdrop-blur-sm"
           >
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <span className="font-medium text-[var(--lightbox-toolbar-fg-hover)]">
@@ -662,9 +662,9 @@ export function RemoteWorkspaceAdminConnection({
             className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 rounded-sm px-4 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
           >
             <Cast size={22} className="text-[var(--text-tertiary)]" aria-hidden />
-            <p className="text-12 leading-5 text-[var(--text-secondary)]">{overlayText}</p>
+            <p className="text-12 leading-[1.667] text-[var(--text-secondary)]">{overlayText}</p>
             {overlayHint ? (
-              <p className="max-w-[360px] text-11 leading-4 text-[var(--text-tertiary)]">
+              <p className="max-w-[360px] text-11 leading-[1.455] text-[var(--text-tertiary)]">
                 {overlayHint}
               </p>
             ) : null}

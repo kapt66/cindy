@@ -80,6 +80,7 @@ const KIND_ICON: Record<GhostPermissionItem['kind'], LucideIcon> = {
   'live-screen': Smartphone,
   deviceSync: Radio,
   'browser-extension': Puzzle,
+  'file-opener': FolderOpen,
 };
 
 function itemIcon(item: GhostPermissionItem): LucideIcon {
@@ -201,7 +202,7 @@ function DevTrustSummary({ trust }: { trust: GhostTrustInfo }) {
     <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--border-default)] p-3">
       <Icon size={16} className="mt-0.5 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
       <div className="min-w-0">
-        <p className="break-words text-13 font-medium leading-5 text-[var(--confirm-desc)]">
+        <p className="break-words text-13 font-medium leading-[1.538] text-[var(--confirm-desc)]">
           {t(`settings.ghosts.trust.${labelKey}`, {
             publisher: trust.publisherName ?? t('settings.ghosts.trust.unknownPublisher'),
           })}

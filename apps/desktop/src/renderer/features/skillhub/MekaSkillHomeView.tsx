@@ -272,7 +272,7 @@ export function MekaSkillHomeView() {
               <h1 className="text-28 font-medium leading-tight text-[var(--text-primary)]">
                 {t('skillhub.home.title')}
               </h1>
-              <p className="mt-2 max-w-2xl text-14 leading-6 text-[var(--text-secondary)]">
+              <p className="mt-2 max-w-2xl text-14 leading-[1.714] text-[var(--text-secondary)]">
                 {t('mekaSkills.description')}
               </p>
             </div>
@@ -289,14 +289,14 @@ export function MekaSkillHomeView() {
               className={cn(
                 'plugin-motion-page-section',
                 'group flex items-center gap-4 rounded-[12px] border-[0.5px] border-[var(--border-default)]',
-                'bg-[var(--surface-elevated)] px-5 py-4 text-left shadow-[var(--plugin-card-shadow)]',
-                'transition-[background-color,border-color,transform] duration-150 ease-out',
+                'bg-[var(--surface-elevated)] px-5 py-4 text-left',
+                'transition-[background-color,border-color,transform] duration-[var(--motion-fast)] ease-out',
                 'hover:-translate-y-0.5 hover:border-[var(--text-tertiary)]',
                 'active:translate-y-0 active:scale-[0.992]',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
               )}
             >
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-[22%] border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--plugin-card-shadow)]">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-[22%] border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)]">
                 <Store size={20} className="text-[var(--msg-assistant-text)]" />
               </span>
               <span className="min-w-0 flex-1">
@@ -337,7 +337,7 @@ export function MekaSkillHomeView() {
                   {Array.from({ length: RECOMMENDED_LIMIT }).map((_, index) => (
                     <div
                       key={index}
-                      className="flex h-[100px] flex-col gap-2 rounded-[12px] border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] p-3 shadow-[var(--plugin-card-shadow)]"
+                      className="flex h-[100px] flex-col gap-2 rounded-[12px] border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] p-3"
                     >
                       <div className="h-3.5 w-2/3 animate-pulse rounded bg-[var(--cmd-palette-item-hover)] opacity-60" />
                       <div className="h-3 w-full animate-pulse rounded bg-[var(--cmd-palette-item-hover)] opacity-40" />
@@ -417,7 +417,7 @@ export function MekaSkillHomeView() {
           ) : null}
 
           {normalizedQuery && !loading && !hasSearchResults ? (
-            <div className="plugin-motion-page-section rounded-[12px] border-[0.5px] border-[var(--border-default)] px-4 py-8 text-center text-13 leading-5 text-[var(--text-secondary)]">
+            <div className="plugin-motion-page-section rounded-[12px] border-[0.5px] border-[var(--border-default)] px-4 py-8 text-center text-13 leading-[1.538] text-[var(--text-secondary)]">
               {t('skillhub.home.noSearchResults')}
             </div>
           ) : null}
@@ -492,8 +492,8 @@ function MekaSkillActions({
           type="button"
           className={cn(
             'plugin-management-action-trigger group inline-flex h-9 shrink-0 items-center gap-2 rounded-full border border-[var(--border-default)]',
-            'bg-[var(--surface-elevated)] px-3.5 text-12 font-medium text-[var(--text-primary)] shadow-[var(--plugin-card-shadow)]',
-            'transition-[background-color,border-color,transform] duration-150 ease-out',
+            'bg-[var(--surface-elevated)] px-3.5 text-12 font-medium text-[var(--text-primary)]',
+            'transition-[background-color,border-color,transform] duration-[var(--motion-fast)] ease-out',
             'hover:border-[var(--text-tertiary)] hover:bg-[var(--surface-hover-soft)] active:scale-[0.98]',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
             'data-[state=open]:border-[var(--text-tertiary)] data-[state=open]:bg-[var(--surface-chip)]',
@@ -505,7 +505,7 @@ function MekaSkillActions({
           <ChevronDown
             size={13}
             strokeWidth={1.75}
-            className="plugin-management-action-chevron transition-transform duration-150 group-data-[state=open]:rotate-180 motion-reduce:transition-none"
+            className="plugin-management-action-chevron transition-transform duration-[var(--motion-fast)] group-data-[state=open]:rotate-180 motion-reduce:transition-none"
             aria-hidden="true"
           />
         </button>
@@ -513,7 +513,7 @@ function MekaSkillActions({
       <DropdownMenuContent
         align="end"
         sideOffset={8}
-        className="w-56 rounded-[12px] border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] p-1.5 text-[var(--text-primary)] shadow-[var(--shadow-menu)]"
+        className="w-56 rounded-[12px] border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] p-1.5 text-[var(--text-primary)] shadow-[shadow:var(--shadow-menu)]"
       >
         <DropdownMenuItem
           onSelect={onCreate}
@@ -547,7 +547,7 @@ function MekaSkillActions({
 
 function CatalogState({ title, description }: { title: string; description?: string }) {
   return (
-    <div className="rounded-[12px] border-[0.5px] border-[var(--border-default)] px-4 py-5 text-13 leading-5 text-[var(--text-secondary)]">
+    <div className="rounded-[12px] border-[0.5px] border-[var(--border-default)] px-4 py-5 text-13 leading-[1.538] text-[var(--text-secondary)]">
       <p>{title}</p>
       {description ? (
         <p className="mt-1 text-12 text-[var(--text-tertiary)]">{description}</p>

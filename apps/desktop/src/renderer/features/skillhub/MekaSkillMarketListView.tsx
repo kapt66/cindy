@@ -182,8 +182,7 @@ export function MekaSkillMarketListView() {
             placeholder={t('skillhub.market.searchPlaceholder')}
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value)}
-            className="min-w-0 flex-1 border-0 bg-transparent text-[var(--settings-input-text)] outline-none placeholder:text-[var(--settings-input-placeholder)]"
-            style={{ fontSize: '13px' }}
+            className="min-w-0 flex-1 border-0 bg-transparent text-13 text-[var(--settings-input-text)] outline-none placeholder:text-[var(--settings-input-placeholder)]"
           />
         </div>
 
@@ -195,7 +194,7 @@ export function MekaSkillMarketListView() {
                 className="flex items-center rounded-full border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)]"
                 style={{ height: '32px', padding: '0 12px', gap: '6px' }}
               >
-                <span className="text-[var(--msg-assistant-text)]" style={{ fontSize: '12px' }}>
+                <span className="text-12 text-[var(--msg-assistant-text)]">
                   {sortLabel}
                 </span>
                 <ChevronDown size={12} className="text-[var(--settings-theme-icon)]" />
@@ -204,7 +203,7 @@ export function MekaSkillMarketListView() {
             <DropdownMenuContent
               align="start"
               sideOffset={4}
-              className="w-32 overflow-hidden rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1 shadow-[var(--shadow-menu)]"
+              className="w-32 overflow-hidden rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1 shadow-[shadow:var(--shadow-menu)]"
             >
               {SKILLHUB_MARKET_SORT_OPTIONS.map((option) => (
                 <DropdownMenuItem

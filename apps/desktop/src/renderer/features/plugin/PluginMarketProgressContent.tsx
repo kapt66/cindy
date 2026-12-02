@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import type { PluginMarketInstallProgress } from '../../../shared/pluginMarket';
+import type { MekaPluginMarketInstallProgress } from '../../../shared/pluginMarket';
 
 export function PluginMarketProgressContent({
   progress,
@@ -9,7 +9,7 @@ export function PluginMarketProgressContent({
   fallback,
   showBar = true,
 }: {
-  progress: PluginMarketInstallProgress | null | undefined;
+  progress: MekaPluginMarketInstallProgress | null | undefined;
   update: boolean;
   fallback: ReactNode;
   showBar?: boolean;

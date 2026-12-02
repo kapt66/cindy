@@ -7,6 +7,11 @@ import { runProjectArchive } from '../projectArchive.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict, type SessionRowSnapshot } from '../sessionDispatchSnapshot.js';
 import { commitProvisionalSession as commitSessionDraft, discardProvisionalSessionRow as discardSessionDraft } from '../sessionDraftLifecycle.js';
 import { createUserSession, withWorktreeMutation, type UserSessionCreatePorts } from './createUserSession.js';
+import { getMekaProjectById } from './mekaProjects.js';
+import { ensureMekaWorkspaceDir, resolveMekaProjectWorkspacePath } from '../mekaWorkspace.js';
+import { getMekaP4SettingsService } from '../../meka-settings/ipc.js';
+import { getFormalProvider } from '../../meka-formal/registry.js';
+import { registerBuiltInFormalProviders } from '../../meka-formal/providers.js';
 import {
   assertReviewSessionPatchAllowed,
   assertSessionWorkspaceKindPatch,
@@ -1468,6 +1473,22 @@ export function registerSessionIpc(
       senderId: event.sender.id,
       userDataDir: app.getPath('userData'),
       localPluginWorktrees: opts.localPluginWorktrees,
+      // Desktop-only Meka services: the shared create service takes them as a port so the
+      // Node Host's import graph never loads the meka-projects / mekaWorkspace / meka-settings /
+      // meka-formal chain (hostDesktopSourceContracts.guard.test.ts).
+      meka: {
+        getProjectById: (projectId) => getMekaProjectById(projectId),
+        resolveProjectWorkspacePath: (projectPath) =>
+          resolveMekaProjectWorkspacePath(projectPath, {
+            readP4RootPath: async () => (await getMekaP4SettingsService().get()).p4RootPath,
+          }),
+        ensureWorkspaceDir: (sessionId, nowMs) => ensureMekaWorkspaceDir(sessionId, nowMs),
+        getFormalProvider: (type) => {
+          // Idempotent fallback: registerMekaFormalIpc already registers at startup.
+          registerBuiltInFormalProviders();
+          return getFormalProvider(type);
+        },
+      },
       notifyPluginSessionCreated: (input) => {
         void import('../../cindy-brain/index.js').then(m => m.notifyGhostSessionEvent('created', input)).catch(() => {});
       },

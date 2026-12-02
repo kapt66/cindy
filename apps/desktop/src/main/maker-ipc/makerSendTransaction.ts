@@ -1250,12 +1250,27 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     }
   }
 
+  /**
+   * Upstream's private-chat context only needs a normalized wire message for its
+   * synthetic image probes; Meka's prepared-user-message hooks belong to the real
+   * user message and must not be attached to those probes. Unwrap the envelope so
+   * the two contracts stay separate.
+   */
+  const prepareWireMessage = async (
+    targetSessionId: string,
+    wireMessage: HandoffWireMessage,
+  ): Promise<HandoffWireMessage> => {
+    const prepared = await deps.prepareSendUserMessage(targetSessionId, wireMessage);
+    return (isPreparedSendUserMessage(prepared) ? prepared.message : prepared) as HandoffWireMessage;
+  };
+
   async function rebuildClosingOrErrorSession(
     sessionId: string,
     createOpts: unknown,
     signal: AbortSignal | undefined,
     contextSuffix: string,
     beforeStart?: () => Promise<void>,
+    options?: { requireCodexErrorRecovery?: boolean },
   ): Promise<ResolveSessionResult> {
     return deps.withRehydrateCloseSuppressed(sessionId, async () => {
       await beforeStart?.();
@@ -1272,7 +1287,19 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         };
       }
       const co = deps.buildCreateOptsWithStderr({ ...(createOpts as CreateOpts), id: sessionId });
-      await deps.reconcileCreateOptsWithDb?.(sessionId, co);
+      // Carrier of Meka's Codex error-recovery intent (WL-4/§): recovery must use the
+      // authoritative persisted row (fail closed) and, for Codex, require native resume.
+      co.requireResumeSessionId = undefined;
+      await deps.reconcileCreateOptsWithDb?.(
+        sessionId,
+        co,
+        options?.requireCodexErrorRecovery
+          ? { requirePersistedSession: true, failClosedOnReadError: true }
+          : undefined,
+      );
+      if (options?.requireCodexErrorRecovery && co.agentKind === 'codex') {
+        co.requireResumeSessionId = true;
+      }
       return lazyCreateSession(sessionId, co);
     });
   }
@@ -1468,6 +1495,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createOpts,
           requestedSendOpts.signal,
           'before-closing-rebuild',
+          undefined,
+          { requireCodexErrorRecovery },
         );
         if (rebuilt.kind === 'failure') return rebuilt.result;
         return dispatch(
@@ -1643,16 +1672,16 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         if (!createOpts)
           throwIpcError('NOT_FOUND', `Session ${sessionId} not found and no createOpts provided`);
         const co = deps.buildCreateOptsWithStderr({ ...(createOpts as CreateOpts), id: sessionId });
-        // Internal recovery intent is decided from the live Session above. IPC and
-        // queued snapshots must not be able to arm it themselves.
+        // IPC / queued snapshots must not arm the internal recovery intent themselves.
+        // Error/closing recovery runs through `rebuildClosingOrErrorSession` (which carries
+        // Meka's Codex error-recovery intent and the stricter persisted-row contract); this
+        // lazy path is a plain cold create, but still keeps the fail-closed reconciliation
+        // contract (unreadable authoritative row must not fall back to stale queued opts).
         co.requireResumeSessionId = undefined;
         await deps.reconcileCreateOptsWithDb?.(sessionId, co, {
-          requirePersistedSession: requireCodexErrorRecovery,
+          requirePersistedSession: false,
           failClosedOnReadError: true,
         });
-        if (requireCodexErrorRecovery && co.agentKind === 'codex') {
-          co.requireResumeSessionId = true;
-        }
         const lazy = await lazyCreateSession(sessionId, co, recovery?.assertCurrent, recovery);
         if (lazy.kind === 'failure') {
           if (recovery) throw recovery.error;
@@ -1879,7 +1908,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ? ((await deps.readReplyQuoteNote?.(sessionId, typeof reconcilePersistContent === 'string' ? reconcilePersistContent : undefined).catch(() => null)) ?? null)
         : null;
       const withReplyQuoteNote = replyQuoteNote
-        ? await prependPrivateChatContext(withGoalInactiveNote as HandoffWireMessage, replyQuoteNote, sessionId, deps.prepareSendUserMessage)
+        ? await prependPrivateChatContext(withGoalInactiveNote as HandoffWireMessage, replyQuoteNote, sessionId, prepareWireMessage)
         : withGoalInactiveNote;
       const withSourceNote = messageSourceNote
         ? prependNoteToWireUserMessage(withReplyQuoteNote as HandoffWireMessage, messageSourceNote)
@@ -1946,7 +1975,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, plannedNotes['side-chat']);
       }
       if (plannedNotes['bot-thread'] && botThreadNote) {
-        outgoing = await prependPrivateChatContext(outgoing as HandoffWireMessage, botThreadNote, sessionId, deps.prepareSendUserMessage);
+        outgoing = await prependPrivateChatContext(outgoing as HandoffWireMessage, botThreadNote, sessionId, prepareWireMessage);
       }
       // The note belongs to the message that closed the card. A native command (a slash input) keeps its
       // first characters, so it carries no note and the note is dropped rather than left for the next message.

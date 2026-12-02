@@ -42,7 +42,7 @@ export function RemoteSessionRebindNotice({
         className="shrink-0 text-[var(--text-secondary)]"
         aria-hidden
       />
-      <span className="min-w-0 flex-1 break-words text-12 leading-5 text-[var(--text-secondary)]">
+      <span className="min-w-0 flex-1 break-words text-12 leading-[1.667] text-[var(--text-secondary)]">
         {t('remoteWorkspace.session.reboundNotice')}
       </span>
       <button

@@ -96,7 +96,7 @@ export interface RemoteWorkspaceSectionProps {
   scheduleSessionIndex: ReadonlyMap<string, AutomationScheduleSessionInfo>;
   selectedSessionIds?: ReadonlySet<string>;
   onSessionClick: SessionClickHandler;
-  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'unarchive') => void;
+  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive') => void;
   onRename: (id: string, title: string) => void;
   onTogglePin: (id: string, currentlyPinned: boolean) => void;
   onScheduleAction: (group: AutomationSessionGroup, action: AutomationScheduleAction) => void;
@@ -254,7 +254,6 @@ export function RemoteWorkspaceSection({
                 collapsible
                 collapseLimit={getDialogueCollapseLimit()}
                 sectionCollapsed={collapsed}
-                indented
                 sessionVariant={sessionVariant}
               />
             </div>

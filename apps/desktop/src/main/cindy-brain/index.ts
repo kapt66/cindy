@@ -652,6 +652,7 @@ import {
 } from './forgeOidcInstallConfirmBridge.js';
 import {
   abortAllGhostInstallConsentPrompts,
+  assertGhostInstallConsent,
   obtainGhostInstallConsent,
   verifyGhostPackageApproval,
   type GhostInstallConsentDecision,
@@ -11719,7 +11720,7 @@ export function registerGhostIpc(): void {
     listGhosts: availableGhosts,
     isAvailable: isGhostAvailableForActiveSession,
     readAvailability: (ghostId) => publishedHarnessesStore().read(ghostId),
-    uiLocale: () => currentGhostAppContext().context.uiLocale,
+    uiLocale: () => currentGhostAppContext().context.uiLocale ?? 'en',
     ownerScopeKey: () => JSON.stringify(captureDataOwnerBroadcastScope()),
     spawn: (ghostId, harnessId, options) => getGhostNodeRuntimeBroker().spawnHarness(ghostId, harnessId, options),
     requestRefresh: (ghostId) => sendToGhostLogic(ghostId, { type: 'harnesses-refresh-requested' }),

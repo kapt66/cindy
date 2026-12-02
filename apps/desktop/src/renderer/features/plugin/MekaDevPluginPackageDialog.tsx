@@ -357,7 +357,7 @@ export function MekaDevPluginPackageDialog({
                 <Dialog.Title className="truncate text-16 font-medium text-[var(--confirm-title)]">
                   {t('settings.ghosts.meka.dev.packageTitle', { name: pluginName })}
                 </Dialog.Title>
-                <Dialog.Description className="mt-2 text-13 leading-5 text-[var(--confirm-description)]">
+                <Dialog.Description className="mt-2 text-13 leading-[1.538] text-[var(--confirm-description)]">
                   {t(
                     checkingRouter
                       ? 'settings.ghosts.meka.dev.packageChecking'
@@ -399,7 +399,7 @@ export function MekaDevPluginPackageDialog({
                     {uploadVersion ? `v${uploadVersion}` : '—'}
                   </p>
                   {versionChanged ? (
-                    <p className="mt-0.5 max-w-[160px] text-11 leading-4 text-[var(--text-tertiary)]">
+                    <p className="mt-0.5 max-w-[160px] text-11 leading-[1.455] text-[var(--text-tertiary)]">
                       {t('settings.ghosts.meka.dev.versionChanged', {
                         runningVersion,
                         uploadVersion,
@@ -458,7 +458,7 @@ export function MekaDevPluginPackageDialog({
                     {t(uploadInfoFailureCopyKey(uploadInfoFailure.code))}
                   </p>
                   {uploadInfoFailure.detail ? (
-                    <p className="mt-0.5 break-words font-mono text-11 leading-4 text-[var(--text-tertiary)]">
+                    <p className="mt-0.5 break-words font-mono text-11 leading-[1.455] text-[var(--text-tertiary)]">
                       {uploadInfoFailure.detail}
                     </p>
                   ) : null}
@@ -487,7 +487,7 @@ export function MekaDevPluginPackageDialog({
                 <p
                   className={
                     versionTooOld
-                      ? 'mt-2 text-11 leading-4 text-[var(--error-fg)]'
+                      ? 'mt-2 text-11 leading-[1.455] text-[var(--error-fg)]'
                       : 'mt-2 text-11 text-[var(--text-tertiary)]'
                   }
                   data-testid={versionTooOld ? 'meka-dev-plugin-version-too-old' : undefined}

@@ -97,7 +97,7 @@ export function MekaProjectCreateDialog({
           <div className="flex items-start justify-between gap-4 border-b border-[var(--border-default)] px-5 py-4">
             <div className="min-w-0">
               <Dialog.Title className="text-16 font-medium">{t('meka.newProject')}</Dialog.Title>
-              <Dialog.Description className="mt-1 text-13 leading-5 text-[var(--text-secondary)]">
+              <Dialog.Description className="mt-1 text-13 leading-[1.538] text-[var(--text-secondary)]">
                 {t('meka.createDialogDescription')}
               </Dialog.Description>
             </div>
@@ -182,7 +182,7 @@ export function MekaProjectCreateDialog({
             </div>
 
             {projectFileDetected ? (
-              <p className="mt-3 text-12 leading-5 text-[var(--text-secondary)]">
+              <p className="mt-3 text-12 leading-[1.667] text-[var(--text-secondary)]">
                 {t('meka.existingProjectConfigDetected')}
               </p>
             ) : null}

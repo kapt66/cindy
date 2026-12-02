@@ -21,9 +21,14 @@ const text = (path: string) => readFileSync(src(path), 'utf8');
 function expectIds(expected: string[]) { for (const id of expected) expect(ids.has(id), id).toBe(true); }
 
 describe('settings read catalog independent coverage anchors', () => {
-  it('classifies the actual 20 tabs and every SettingsView child instead of comparing the catalog to itself', () => {
+  // [MEKA] WL-1.1：Meka 在「供应商 → 计费」之间新增了 `meka-assistant` 页签，
+  // 实际设置页签集合因此是 21 个；顺序以 `@cindy/maker-shared/settings-tabs` 的
+  // `TAB_IDS`（SettingsView 左侧导航的同一张表）为准，catalog 必须与它逐项一致。
+  it('classifies the actual 21 tabs and every SettingsView child instead of comparing the catalog to itself', () => {
     expect(SETTINGS_READ_TABS).toEqual(TAB_IDS);
-    expect(TAB_IDS).toHaveLength(20);
+    expect(TAB_IDS).toHaveLength(21);
+    expect(TAB_IDS.indexOf('meka-assistant')).toBe(TAB_IDS.indexOf('providers') + 1);
+    expect(TAB_IDS.indexOf('billing')).toBe(TAB_IDS.indexOf('meka-assistant') + 1);
     const represented = new Set([...Object.values(SETTINGS_READ_CATALOG).map(field => field.tab), ...SETTINGS_READ_EXTERNAL_CATALOG.map(item => item.tab)]);
     expect([...represented].sort()).toEqual([...TAB_IDS].sort());
     const actualSections = [...text('renderer/components/settings/SettingsView.tsx').matchAll(/<([A-Z][A-Za-z]*(?:Section|Cell|Card|Panel))\b/g)].map(match => match[1]);

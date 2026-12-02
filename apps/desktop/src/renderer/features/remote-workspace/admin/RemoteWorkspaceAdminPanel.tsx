@@ -127,7 +127,7 @@ function AdminEmptyState({
       />
       <p className="text-13 font-medium text-[var(--text-primary)]">{title}</p>
       {hint ? (
-        <p className="max-w-[360px] text-12 leading-5 text-[var(--text-secondary)]">{hint}</p>
+        <p className="max-w-[360px] text-12 leading-[1.667] text-[var(--text-secondary)]">{hint}</p>
       ) : null}
       {action}
     </div>
@@ -252,7 +252,7 @@ function WorkspaceStaleNotice({
         className="mt-0.5 shrink-0 text-[var(--warning-fg)]"
         aria-hidden
       />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-11 leading-4">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-11 leading-[1.455]">
         <p className="font-medium text-[var(--text-primary)]">{t(copy.title)}</p>
         <p className="text-[var(--text-secondary)]">{t(copy.hint)}</p>
         {diagnostic ? (
@@ -341,7 +341,7 @@ export function RemoteWorkspaceAdminPanel({
       return (
         <div className="flex h-full min-h-0 flex-col items-center justify-center gap-2 text-[var(--text-secondary)]">
           <Spinner size={16} />
-          <p className="text-12 leading-5">{t('remoteWorkspace.admin.loading')}</p>
+          <p className="text-12 leading-[1.667]">{t('remoteWorkspace.admin.loading')}</p>
         </div>
       );
     }

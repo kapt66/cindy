@@ -425,10 +425,10 @@ const IPC_ERROR_CODES = {
   // 个人资料自助修改(settings → 用户卡片;服务端直写)
   PROFILE_AVATAR_UPLOAD_FAILED: true, // 头像经 oss-server 预签名直传失败(presign 或 PUT 阶段)
   PROFILE_UPDATE_FAILED: true, // PATCH /api/me/profile 失败(网络 / 服务端拒绝)
-  REAL_PROFILE_READ_DENIED: true,
   // 打开 Agent 专用浏览器：只跨 IPC 暴露受控原因，不暴露路径或底层异常。
+  // REAL_PROFILE_READ_DENIED / FOREIGN_AGENT_BROWSER 随
+  // BROWSER_OPEN_FOR_LOGIN_ERROR_CODES 一起折叠（上游 2026-12 起归入该数组），这里不重复声明。
   ...ipcCodeEntries(BROWSER_OPEN_FOR_LOGIN_ERROR_CODES),
-  FOREIGN_AGENT_BROWSER: true,
   // 本机 HTML 页面打开到系统浏览器
   BROWSER_FILE_INVALID_TARGET: true,
   BROWSER_FILE_PATH_NOT_ALLOWED: true,

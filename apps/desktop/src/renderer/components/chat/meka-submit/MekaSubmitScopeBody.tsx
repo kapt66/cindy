@@ -57,7 +57,7 @@ export interface MekaSubmitScopeBodyProps {
 type MekaScopeFilter = 'all' | 'selected' | 'suggested';
 
 const mekaScopeToolbarRow = 'flex flex-wrap items-center gap-1 [@media(max-height:400px)]:grid [@media(max-height:400px)]:auto-cols-fr [@media(max-height:400px)]:grid-flow-col [@media(max-height:400px)]:items-stretch';
-const mekaScopeToolbarButton = '[@media(max-height:400px)]:h-auto [@media(max-height:400px)]:min-h-6 [@media(max-height:400px)]:min-w-0 [@media(max-height:400px)]:whitespace-normal [@media(max-height:400px)]:px-1 [@media(max-height:400px)]:py-0.5 [@media(max-height:400px)]:text-center [@media(max-height:400px)]:text-12 [@media(max-height:400px)]:leading-3 [@media(max-height:400px)]:[overflow-wrap:anywhere]';
+const mekaScopeToolbarButton = '[@media(max-height:400px)]:h-auto [@media(max-height:400px)]:min-h-6 [@media(max-height:400px)]:min-w-0 [@media(max-height:400px)]:whitespace-normal [@media(max-height:400px)]:px-1 [@media(max-height:400px)]:py-0.5 [@media(max-height:400px)]:text-center [@media(max-height:400px)]:text-12 [@media(max-height:400px)]:leading-[1] [@media(max-height:400px)]:[overflow-wrap:anywhere]';
 
 function mekaScopeRowClass(checked: boolean) {
   return cn(
@@ -312,7 +312,7 @@ export const MekaSubmitScopeBody = forwardRef<MekaSubmitScopeBodyHandle, MekaSub
           </Button>
         </div>
         <div ref={mekaScrollRef} tabIndex={0} role="region" aria-label={t('mekaSubmitScope.title')}
-          className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain border-y border-border [scrollbar-gutter:stable] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--focus-ring)]">
+          className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain border-y border-border [scrollbar-gutter:stable] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]">
           <ul ref={mekaRowsRef} className="w-full px-1 py-1">
             {!visible.length && <li className="p-2 text-12 text-muted-foreground">{t('mekaSubmitScope.empty')}</li>}
             {layout === 'folders' ? renderMekaTree(visibleTree) : visible.map(file =>

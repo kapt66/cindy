@@ -64,8 +64,13 @@ describe('agent-device model selection wiring', () => {
     // Meka 把上游的 `bootstrapSession` 函数体改名为 `bootstrapSessionOnce`，并在外层加了一层
     // in-flight 去重包装（`bootstrapSession`）；「以任务记录为准恢复设备」的不变量仍在原函数体里，
     // 因此这里锚 `bootstrapSessionOnce`（见 `register.ts` 里该函数头部的注释）。
+    // 合并后函数体前缀多了上游 reconnect / Meka row-first 身份收口，用**下一个稳定段落**
+    // （Meka 注入入口之前）收口，避免固定字符窗口把设备恢复段截掉。
     const start = source.indexOf('async function bootstrapSessionOnce(');
-    const body = source.slice(start, start + 4000);
+    const end = source.indexOf('const didInjectOrcaInstructions =', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const body = source.slice(start, end);
     expect(body).toContain('const agentDeviceId = await readSessionAgentDeviceId(o.id);');
     expect(body).toContain('if (agentDeviceId) o.agentDeviceId = agentDeviceId;');
     expect(body).toContain('const agentOnOtherDevice = Boolean(o.agentDeviceId) && !o.remoteHostId;');

@@ -101,7 +101,7 @@ function derivedKeySet(keys: readonly string[] | undefined): ReadonlySet<string>
 const inputClass =
   'h-10 w-full rounded-full border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-4 text-13 text-[var(--settings-input-text)] outline-none transition-colors placeholder:text-[var(--settings-input-placeholder)] focus:border-[var(--settings-input-border-focus)] disabled:cursor-default disabled:opacity-55';
 const textAreaClass =
-  'min-h-24 w-full resize-y rounded-lg border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-13 leading-5 text-[var(--settings-input-text)] outline-none transition-colors placeholder:text-[var(--settings-input-placeholder)] focus:border-[var(--settings-input-border-focus)] disabled:cursor-default disabled:opacity-55';
+  'min-h-24 w-full resize-y rounded-lg border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-13 leading-[1.538] text-[var(--settings-input-text)] outline-none transition-colors placeholder:text-[var(--settings-input-placeholder)] focus:border-[var(--settings-input-border-focus)] disabled:cursor-default disabled:opacity-55';
 const buttonClass =
   'inline-flex h-9 select-none items-center justify-center gap-2 rounded-full border border-[var(--button-secondary-border)] bg-[var(--button-secondary-bg)] px-4 text-13 font-medium text-[var(--button-secondary-fg)] transition-colors hover:bg-[var(--button-secondary-hover-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-40';
 const detailSectionClass = 'mt-9 first:mt-0';
@@ -133,9 +133,9 @@ function DetailSectionHeader({
       <div className="flex min-w-0 items-start gap-3">
         <span className="mt-0.5 text-[var(--text-tertiary)]">{icon}</span>
         <div className="min-w-0">
-          <h2 className="text-16 font-medium leading-6 text-[var(--text-primary)]">{title}</h2>
+          <h2 className="text-16 font-medium leading-[1.5] text-[var(--text-primary)]">{title}</h2>
           {description ? (
-            <p className="mt-1 text-13 leading-5 text-[var(--text-secondary)]">{description}</p>
+            <p className="mt-1 text-13 leading-[1.538] text-[var(--text-secondary)]">{description}</p>
           ) : null}
         </div>
       </div>
@@ -1816,7 +1816,7 @@ export function MekaProjectRoleEditorRoute() {
                   <h1 className="text-28 font-medium leading-tight text-[var(--text-primary)]">
                     {t('meka.title')}
                   </h1>
-                  <p className="mt-2 max-w-2xl text-14 leading-6 text-[var(--text-secondary)]">
+                  <p className="mt-2 max-w-2xl text-14 leading-[1.714] text-[var(--text-secondary)]">
                     {t('meka.subtitle')}
                   </p>
                 </div>
@@ -1847,15 +1847,15 @@ export function MekaProjectRoleEditorRoute() {
                         }}
                         className={cn(
                           'group flex w-full items-start gap-3 rounded-[12px] border-[0.5px] border-[var(--border-default)] px-3 py-2.5 text-left',
-                          'bg-[var(--surface-elevated)] shadow-[var(--plugin-card-shadow)]',
-                          'transition-[background-color,border-color,transform] duration-150 ease-out',
+                          'bg-[var(--surface-elevated)]',
+                          'transition-[background-color,border-color,transform] duration-[var(--motion-fast)] ease-out',
                           'hover:-translate-y-0.5 hover:border-[var(--text-tertiary)]',
                           'active:translate-y-0 active:scale-[0.992]',
                           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                         )}
                         aria-label={item.displayName}
                       >
-                        <span className="flex size-9 shrink-0 items-center justify-center rounded-[22%] border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-[var(--plugin-card-shadow)]">
+                        <span className="flex size-9 shrink-0 items-center justify-center rounded-[22%] border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] text-[var(--text-primary)]">
                           <BriefcaseBusiness size={17} strokeWidth={1.75} aria-hidden="true" />
                         </span>
                         <span className="flex min-w-0 flex-1 flex-col gap-1 pt-0.5">
@@ -1878,7 +1878,7 @@ export function MekaProjectRoleEditorRoute() {
                             ) : null}
                           </span>
                           {projectCardSubtitle(item) ? (
-                            <span className="line-clamp-1 text-12 leading-4 text-[var(--text-secondary)]">
+                            <span className="line-clamp-1 text-12 leading-[1.333] text-[var(--text-secondary)]">
                               {projectCardSubtitle(item)}
                             </span>
                           ) : null}
@@ -1897,7 +1897,7 @@ export function MekaProjectRoleEditorRoute() {
                     className="text-[var(--text-tertiary)]"
                     aria-hidden="true"
                   />
-                  <p className="mt-4 max-w-sm text-14 leading-6 text-[var(--text-secondary)]">
+                  <p className="mt-4 max-w-sm text-14 leading-[1.714] text-[var(--text-secondary)]">
                     {t('meka.empty')}
                   </p>
                   <button
@@ -1949,7 +1949,7 @@ export function MekaProjectRoleEditorRoute() {
               <h2 className="text-15 font-medium text-[var(--text-primary)]">
                 {t('meka.configUnavailableTitle')}
               </h2>
-              <p className="mt-2 text-13 leading-5 text-[var(--text-secondary)]">
+              <p className="mt-2 text-13 leading-[1.538] text-[var(--text-secondary)]">
                 {t('meka.configUnavailableDescription', {
                   path: selectedProject.path ?? selectedProject.name,
                 })}
@@ -2462,7 +2462,7 @@ export function MekaProjectRoleEditorRoute() {
                           <div className="text-13 text-[var(--text-secondary)]">
                             {t('meka.additionalPaths')}
                           </div>
-                          <p className="mt-1 text-12 leading-5 text-[var(--text-tertiary)]">
+                          <p className="mt-1 text-12 leading-[1.667] text-[var(--text-tertiary)]">
                             {t('meka.additionalPathsDescription')}
                           </p>
                         </div>
@@ -2609,7 +2609,7 @@ export function MekaProjectRoleEditorRoute() {
                       <div className="mb-2 text-13 font-medium text-[var(--text-secondary)]">
                         {t('meka.disciplines')}
                       </div>
-                      <p className="mb-3 text-12 leading-5 text-[var(--text-secondary)]">
+                      <p className="mb-3 text-12 leading-[1.667] text-[var(--text-secondary)]">
                         {t('meka.disciplinesDescription')}
                       </p>
                       <VocabEditor
@@ -2624,7 +2624,7 @@ export function MekaProjectRoleEditorRoute() {
                       <div className="mb-2 text-13 font-medium text-[var(--text-secondary)]">
                         {t('meka.domains')}
                       </div>
-                      <p className="mb-3 text-12 leading-5 text-[var(--text-secondary)]">
+                      <p className="mb-3 text-12 leading-[1.667] text-[var(--text-secondary)]">
                         {t('meka.domainsDescription')}
                       </p>
                       <VocabEditor

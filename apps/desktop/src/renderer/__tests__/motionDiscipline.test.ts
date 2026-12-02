@@ -85,7 +85,6 @@ const MOTION_LITERAL_DEBT: Record<string, number> = {
   'features/bots/BotGlancePopover.tsx': 1,
   'features/bots/TeammatesSection.tsx': 1,
   'features/cc-agent/CCAgentSidebarUpper.tsx': 2,
-  'features/cc-agent/sidebar/MainListScopeHeader.tsx': 1,
   'features/cc-agent/sidebar/RailNav.tsx': 2,
   'features/cc-agent/sidebar/SessionCard.tsx': 1,
   'features/cc-agent/sidebar/SessionItem.tsx': 1,

@@ -29,6 +29,40 @@ export type PluginPresentationOrigin =
   | 'personal-meka';
 export type PublicPublisherFilter = 'official' | 'community';
 export type PluginCatalogFilter = 'all' | PublicPublisherFilter | 'organization' | 'custom';
+/** 目录来源筛选的全集：上游过滤档 + Meka 渠道额外档（local / personal / personal-meka）。 */
+export type PluginCatalogOriginFilter = PluginCatalogFilter | 'local' | 'personal' | 'public' | 'personal-meka';
+
+/** Meka/上游混合筛选值 → 上游目录过滤档；上游目录不区分 local 与 Meka personal，归入 all。 */
+export function pluginCatalogFilterForOrigin(filter: PluginCatalogOriginFilter): PluginCatalogFilter {
+  switch (filter) {
+    case 'local':
+    case 'personal':
+    case 'public':
+    case 'personal-meka':
+      return 'all';
+    default:
+      return filter;
+  }
+}
+
+/** 来源分类（presentation origin）是否命中目录筛选档。 */
+export function pluginPresentationOriginMatchesFilter(
+  filter: PluginCatalogOriginFilter,
+  origin: PluginPresentationOrigin,
+): boolean {
+  switch (filter) {
+    case 'all':
+      return true;
+    case 'official':
+    case 'community':
+    case 'public':
+      return origin === 'public';
+    case 'personal':
+      return origin === 'personal-meka';
+    default:
+      return origin === filter;
+  }
+}
 
 export function publicPublisherFilter(item: Pick<PluginMarketItem, 'scope' | 'sourceType' | 'publisherKind'>): PublicPublisherFilter | null {
   return item.sourceType === 'server' ? pluginCatalogPublisherGroup(item.scope, item.publisherKind) : null;

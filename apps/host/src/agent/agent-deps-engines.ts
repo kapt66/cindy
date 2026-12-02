@@ -50,6 +50,8 @@ export const PORTS_ONLY_CODEX_READS = {
   resolveCodexSubagentRoutingSignature: undefined,
   resolveCodexThreadContextWindow: undefined,
   resolveCodexThreadStorage: undefined,
+  resolveRemoteCodexCredentialMode: undefined,
+  resolveRemoteCodexRoute: undefined,
   unregisterCodexMcpThreadContext: undefined,
   withCodexMcpDiscoveryContext: undefined,
 } as const satisfies UnreadPorts;

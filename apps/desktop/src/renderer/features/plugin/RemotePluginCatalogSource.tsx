@@ -56,6 +56,7 @@ import {
   marketItemMatchesInstalledGhost,
   publicPublisherFilter,
 } from './lib/pluginMarketPresentation';
+import { pluginCatalogFilterForOrigin } from './lib/pluginMarketPresentation';
 import {
   hasPluginManagement,
   invokePluginManagement,
@@ -1113,8 +1114,8 @@ export function RemotePluginCatalogSource({
             query.trim() ? snapshot?.market.items.map(item => [item.pluginId, item.installState]) : null]),
           installedItems: snapshot?.market.items,
           installedGhosts: snapshot?.ghosts,
-          scope: originFilter,
-          onScope: setOriginFilter,
+          scope: pluginCatalogFilterForOrigin(originFilter),
+          onScope: scope => setOriginFilter(scope),
           showOrganization: true,
           visible: active && (!!query.trim() || catalogTab === 'market'),
           loadPage: readMarketPage,

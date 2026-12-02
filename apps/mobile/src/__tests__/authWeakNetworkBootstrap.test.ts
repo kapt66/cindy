@@ -13,7 +13,7 @@ describe('auth weak-network bootstrap', () => {
   const authSource = readFileSync(
     resolve(process.cwd(), 'src/auth/AuthContext.tsx'),
     'utf8',
-  );
+  ).replace(/\r\n/g, '\n');
 
   it('bootstrap 只在会话 realm 端点激活后用本地痕迹恢复登录视图', () => {
     // 快照恢复必须三条件:refresh token、缓存资料、vault 当前 owner 一致。

@@ -26,18 +26,42 @@ function reportProgress(
 }
 
 /** Plugin policy only; transport, timeouts, byte limits and hashing are shared. */
+
+export type PluginDownloadProgressCallbacks = Pick<DownloadOptions, 'onProgress' | 'onRetry' | 'onVerifying'>;
+
+/** 旧调用（Meka 渠道、`download.test`）把 `PluginDownloadOptions` 直接放在第 4 参。 */
+function isLegacyDownloadOptions(
+  value: PluginDownloadProgressCallbacks | PluginDownloadOptions | undefined,
+): value is PluginDownloadOptions {
+  return value !== undefined && !('onRetry' in value) && !('onVerifying' in value);
+}
+
+/** 兼容旧调用：第 4 参是 `PluginDownloadOptions`。 */
+export function downloadVerifiedPlugin(
+  url: string,
+  expected: { sizeBytes: number; sha256: string },
+  targetPath: string,
+  options?: PluginDownloadOptions,
+): Promise<void>;
+/** 上游约定：第 4 参是显示用进度回调（只影响展示），第 5 参带渠道上限。 */
+export function downloadVerifiedPlugin(
+  url: string,
+  expected: { sizeBytes: number; sha256: string },
+  targetPath: string,
+  progress?: PluginDownloadProgressCallbacks,
+  options?: PluginDownloadOptions,
+): Promise<void>;
 export async function downloadVerifiedPlugin(
   url: string,
   expected: { sizeBytes: number; sha256: string },
   targetPath: string,
-  /** Display-only progress callbacks; they never change how the package is fetched or checked. */
-  progress?: Pick<DownloadOptions, 'onProgress' | 'onRetry' | 'onVerifying'>,
-  options: PluginDownloadOptions = {},
+  progressOrOptions?: PluginDownloadProgressCallbacks | PluginDownloadOptions,
+  optionsArg: PluginDownloadOptions = {},
 ): Promise<void> {
+  const legacyOptions = isLegacyDownloadOptions(progressOrOptions);
+  const progress = legacyOptions ? undefined : progressOrOptions;
+  const options = legacyOptions ? progressOrOptions : optionsArg;
   const channelMaxBytes = options.maxBytes ?? PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES;
-  if (!Number.isSafeInteger(channelMaxBytes) || channelMaxBytes <= 0) {
-    throw new Error(`Plugin 下载上限无效: ${channelMaxBytes}`);
-  }
   if (
     !Number.isSafeInteger(expected.sizeBytes) ||
     expected.sizeBytes <= 0 ||

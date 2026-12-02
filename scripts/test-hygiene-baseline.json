@@ -49,9 +49,6 @@
     "apps/desktop/src/main/__tests__/dialogueWorkspace.test.ts": {
       "resetModules": 3
     },
-    "apps/desktop/src/main/__tests__/disableOrcaStrandedLead.test.ts": {
-      "sourceReads": 1
-    },
     "apps/desktop/src/main/__tests__/forgeMekaResources.test.ts": {
       "sourceReads": 1
     },

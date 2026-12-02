@@ -2047,6 +2047,13 @@ describe('local-application visible task host', () => {
       agentHandoffPending: { consume: vi.fn() },
       // Real resolver and host capability: an ordinary claude-code task would get the cindy_helper route.
       resolveAgentSendToSessionHint, options: { supportsRemoteSessionHandoff: true },
+      // Meka 身份收口（register 的 installLocalAgentVisibleSessionHost 在 createSession 前
+      // 先 ensure 持久绑定、再按路径解析，命中才注入）：本用例是普通本地任务，三个分叉都走
+      // 「无绑定」分支；补齐符号只为让抽取出的真实工厂代码可执行，不放宽任何断言。
+      ensurePersistedMekaSessionBinding: vi.fn(async () => null),
+      resolveSessionIdentityForCreate: vi.fn(async () => ({})),
+      hasMekaAssistantBinding: vi.fn(() => false),
+      applyMekaRuntimeConfig: vi.fn(async () => ({ didApply: false })),
     };
     new Function(...Object.keys(bindings), code)(...Object.values(bindings));
     const session: Record<string, unknown> = { id: 'local', close: vi.fn() };

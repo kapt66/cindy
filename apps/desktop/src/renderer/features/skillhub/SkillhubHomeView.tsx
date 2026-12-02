@@ -577,8 +577,8 @@ export function RecommendedSkillCard({
       onClick={() => onOpen(skill)}
       className={cn(
         'group flex min-h-[100px] flex-col gap-1.5 rounded-[12px] border-[0.5px] border-[var(--border-default)]',
-        'bg-[var(--surface-elevated)] p-3 text-left shadow-[var(--plugin-card-shadow)]',
-        'transition-[background-color,border-color,transform] duration-150 ease-out',
+        'bg-[var(--surface-elevated)] p-3 text-left',
+        'transition-[background-color,border-color,transform] duration-[var(--motion-fast)] ease-out',
         'hover:-translate-y-0.5 hover:border-[var(--text-tertiary)]',
         'active:translate-y-0 active:scale-[0.992]',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',

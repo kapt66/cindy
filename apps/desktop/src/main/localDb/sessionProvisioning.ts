@@ -1,6 +1,6 @@
-import type { AgentKind, WorkspaceKind } from '@cindy/maker-core';
+import type { EngineKind, WorkspaceKind } from '@cindy/maker-core';
 
-import { makerToDbAgentKind } from '../../shared/agentKindConversion.js';
+import { makerToDbEngineKind } from '../../shared/agentKindConversion.js';
 import { getDbClient } from './client/current.js';
 import { sessionCreateToRow } from './mapper.js';
 import { sessions } from './schema.js';
@@ -19,7 +19,11 @@ import { sessions } from './schema.js';
  */
 export interface ProvisionedSessionInsert {
   id: string;
-  agentKind: AgentKind;
+  /**
+   * 引擎形态（含插件引擎 `acp`）：启动前建行必须与后续 `maker.createSession` 用同一种引擎，
+   * 否则插件引擎任务会被落成 Claude 行（上游把 EngineKind 四值化后此处不能再收窄成 AgentKind）。
+   */
+  agentKind: EngineKind;
   workspaceKind: WorkspaceKind;
   workingDir?: string | null;
   projectDir?: string | null;
@@ -62,7 +66,7 @@ export async function insertProvisionedSessionRow(
       permissionMode: input.permissionMode ?? undefined,
       fastMode: input.fastMode ?? undefined,
       planModeEnabled: input.planModeEnabled ?? false,
-      agentKind: makerToDbAgentKind(input.agentKind),
+      agentKind: makerToDbEngineKind(input.agentKind),
       parentSessionId: input.parentSessionId ?? null,
       remoteHostId: input.remoteHostId ?? null,
       agentDeviceId: input.agentDeviceId ?? null,

@@ -3046,7 +3046,13 @@ type SendToSessionInternalResult =
       projectDir?: string | null;
       /** The project was chosen because the requested execution directory is inside it. */
       projectFromWorkingDir?: true;
-      workspaceKind?: 'project' | 'dialogue';
+      /**
+       * 目标行的 kind。上游把 MCP 回执面收窄成 `'project' | 'dialogue'`，但本进程内部的
+       * create/jump 结果必须原样带出 DB 值：旧行可能是 `'meka'`（WL-3.6 旧数据兼容，只作
+       * 展示分类），按 `'project'` 强行投影会让 `send_to_session` 回执与实际行不一致。
+       * 新会话的普通路径只写 `'project' / 'dialogue'`（见 SendToSessionCreateDefaults）。
+       */
+      workspaceKind?: 'project' | 'dialogue' | 'meka';
       workingDir?: string;
       model?: string;
       effort?: SendToSessionCreateDefaults['effort'] | null;
@@ -3885,13 +3891,10 @@ export async function authorizeMekaHighRiskCallViaDesktop(input: {
       resolve: (decision) =>
         resolve(decision.kind === 'permission' && decision.behavior === 'allow'),
     };
-    entry.timeoutId = setTimeout(() => {
-      const pending = clearPendingInteraction(request.requestId);
-      if (!pending) return;
-      pending.resolve({ kind: 'permission', behavior: 'deny', reason: 'timeout' });
-      dismissRendererInteraction(pending, request.requestId, 'timeout', 'deny');
-    }, PERMISSION_INTERACTION_TIMEOUT_MS);
     pendingInteractionResolvers.set(request.requestId, entry);
+    // 上游把权限交互超时统一收进 `schedulePendingPermissionTimeout`（Host 暂停时不计时、
+    // 阻塞式问答不超时）。Meka 的 Host 高风险确认复用同一口径，不再自带一份常量/计时器。
+    schedulePendingPermissionTimeout(request.requestId, entry);
     broadcastToAllWindows(MAKER_PUSH.INTERACTION_REQUEST, {
       sessionId,
       request,
@@ -21542,12 +21545,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sourceAgentKind = kind;
         await drainPersistQueue();
         const history = await listMessagesForAgentHandoff(input.sessionId, 400);
-        handoff = buildHandoffText(history, {
+        // 上游把 `buildHandoffText` 收敛成 `buildHandoff(...).handoff`（前者只是同一实现的
+        // 字符串薄包装，语义完全一致；本文件只保留上游的规范入口）。
+        handoff = buildHandoff(history, {
           fromLabel: kind,
           toLabel: kind,
           sessionId: input.sessionId,
           reason: 'remote-session-rebind',
-        });
+        }).handoff;
       }
       const persisted = await commitRemoteSessionRebindWithPorts(
         {

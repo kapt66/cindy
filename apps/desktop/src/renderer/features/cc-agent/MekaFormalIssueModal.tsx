@@ -164,7 +164,7 @@ export function MekaFormalIssueModal({
           <div className="mt-4 flex flex-col gap-4">
             {loadState === 'needs-connect' ? (
               <div className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-chip)] p-4">
-                <p className="text-13 leading-5 text-[var(--text-secondary)]">
+                <p className="text-13 leading-[1.538] text-[var(--text-secondary)]">
                   {t('meka.formalPicker.connectRequired', { provider: providerLabel })}
                 </p>
               </div>

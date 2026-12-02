@@ -2003,7 +2003,7 @@ interface ElectronAPI {
       },
     ) => Promise<import('../shared/pluginMarket').PluginMarketInstallResult>;
     onInstallProgress: (
-      callback: (payload: import('../shared/pluginMarket').PluginMarketInstallProgress) => void,
+      callback: (payload: import('../shared/pluginMarket').MekaPluginMarketInstallProgress) => void,
     ) => () => void;
     uninstall: (pluginId: string) => Promise<{ ok: true }>;
     markLocalInstall: (ghostId: string, expectedOwnerId: string) => Promise<{ ok: true }>;

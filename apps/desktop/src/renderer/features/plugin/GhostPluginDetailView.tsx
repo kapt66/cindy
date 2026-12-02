@@ -80,7 +80,7 @@ import {
   type GhostToolDecl,
   type InstalledGhost,
 } from '../../../shared/ghost';
-import type { PluginMarketInstallProgress } from '../../../shared/pluginMarket';
+import type { MekaPluginMarketInstallProgress } from '../../../shared/pluginMarket';
 import { type GhostPluginDetail } from './lib/ghostPluginViewModel';
 import { GhostPluginIcon } from './GhostPluginIcon';
 import {
@@ -104,6 +104,7 @@ import {
 import { PluginMoreDetails, type PluginRelatedCatalog } from './PluginMoreDetails';
 import { PluginInstalledDetailFrame } from './PluginDetailTopBar';
 import { PluginInstallRing } from './PluginInstallRing';
+import { mekaInstallProgressState } from './lib/mekaInstallProgressState';
 import { usePluginInstallProgress } from './lib/pluginInstallProgress';
 import './plugin-motion.css';
 import './plugin-detail-layout.css';
@@ -167,7 +168,7 @@ interface GhostPluginDetailViewProps {
   updateNotes?: string;
   releaseUpdates?: readonly PluginMarketUpdate[];
   updateBusy?: boolean;
-  updateProgress?: PluginMarketInstallProgress | null;
+  updateProgress?: MekaPluginMarketInstallProgress | null;
   onUninstall: () => void;
   /** 导出 .cindy;当前详情非已装插件(纯市场视图)时缺省,菜单项不渲染。 */
   onExport?: () => void;
@@ -235,9 +236,11 @@ export function GhostPluginDetailView({
   const installationLabel = detail.installationLabelKey
     ? t(`settings.ghosts.detail.${detail.installationLabelKey}`, { name: detail.installationNamespace })
     : undefined;
-  // 只有本窗口发起的更新才有进度;Meka 渠道的进度由 main 推送（prop），优先于本机 hook。
+  // 只有本窗口发起的更新才有进度;Meka 渠道的进度由 main 推送，投影成上游同一套进度状态。
   const hookUpdateProgress = usePluginInstallProgress(remote ? null : marketItem?.pluginId);
-  const updateProgress = mekaUpdateProgress ?? hookUpdateProgress;
+  const updateProgress = mekaUpdateProgress
+    ? mekaInstallProgressState(mekaUpdateProgress, updateVersion ? 'update' : 'install')
+    : hookUpdateProgress;
   const updateFailed = updateProgress?.download.phase === 'failed';
   const updateLabel =
     !updateVersion || updateVersion === detail.version

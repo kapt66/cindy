@@ -23,6 +23,7 @@ import {
   REMOTE_WORKER_PERMISSION_UPGRADE_REASON,
   resolveOrcaWorkerPermissionForTarget,
   resolveOrcaWorkerPermissionMode,
+  type OrcaWorkerPermissionForTarget,
   type OrcaWorkerPermissionMode,
 } from '../../shared/orca-worker-permission-mode.js';
 
@@ -1956,11 +1957,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       /** Meka Lead 的成对绑定：与 Worker 行同一次 INSERT 继承（判据不看 kind）。 */
       mekaBinding?: { projectId: string; roleId: string };
       /** 本机/远程 Worker 的实际启动权限：远程 auto 已在创建处升级为 Full access。 */
-      workerPermission?: {
-        permissionMode: OrcaWorkerPermissionMode;
-        permissionModeUpgraded?: true;
-        permissionModeReason?: typeof REMOTE_WORKER_PERMISSION_UPGRADE_REASON;
-      };
+      workerPermission?: OrcaWorkerPermissionForTarget;
     }): Promise<OrcaWorkerCreationResult> {
       let workingDir = route.hostResolvedTarget?.workingDir ?? route.workingDir;
       const { worktreeSource, worktreeSourceSelection, workerAgentDeviceId, resolved } = route;

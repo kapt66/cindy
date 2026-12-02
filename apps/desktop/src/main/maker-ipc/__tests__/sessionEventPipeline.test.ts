@@ -35,7 +35,6 @@ import { SessionListActivityTracker, SessionTurnActivityTracker } from '../sessi
 import { ProductTurnWallClockTracker, ProductTurnUsageTargetTracker } from '../turnWallClock.js';
 import { ClaudeOutputLagTimingGuard } from '../../usage/modelUsageDelta.js';
 import { createWorkerTurnStartSequencer } from '../workerTurnStartSequencer.js';
-import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
 import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/shared/usage-tracker.js';
 import {
   newRuntimeState,

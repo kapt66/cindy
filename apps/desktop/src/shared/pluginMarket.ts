@@ -253,7 +253,7 @@ export function isPluginMarketInstallOperationId(value: unknown): value is strin
 }
 
 /** Renderer-safe progress for one explicit Meka market installation. */
-export interface PluginMarketInstallProgress {
+export interface MekaPluginMarketInstallProgress {
   operationId: string;
   pluginId: string;
   phase: PluginMarketInstallPhase;
@@ -261,11 +261,11 @@ export interface PluginMarketInstallProgress {
   totalBytes: number;
 }
 
-export function isPluginMarketInstallProgress(
+export function isMekaPluginMarketInstallProgress(
   value: unknown,
-): value is PluginMarketInstallProgress {
+): value is MekaPluginMarketInstallProgress {
   if (typeof value !== 'object' || value === null) return false;
-  const progress = value as Partial<PluginMarketInstallProgress>;
+  const progress = value as Partial<MekaPluginMarketInstallProgress>;
   return (
     isPluginMarketInstallOperationId(progress.operationId) &&
     typeof progress.pluginId === 'string' &&

@@ -7362,7 +7362,7 @@ function CCAgentSessionContent({
               {psbInputBlocked && psbInputBlockedReason ? (
                 <div
                   role="status"
-                  className="flex w-full items-start gap-1.5 rounded-lg bg-[var(--warning-bg-soft)] px-2.5 py-1.5 text-12 leading-5 text-[var(--text-primary)]"
+                  className="flex w-full items-start gap-1.5 rounded-lg bg-[var(--warning-bg-soft)] px-2.5 py-1.5 text-12 leading-[1.667] text-[var(--text-primary)]"
                 >
                   <TriangleAlert
                     size={14}

@@ -7,7 +7,7 @@ import type { MekaSubmitScope, MekaSubmitScopeIntent } from '../../../shared/mek
 import { MekaSubmitScopeBody, type MekaSubmitScopeBodyHandle } from './meka-submit/MekaSubmitScopeBody';
 
 const mekaScopeActionRow = 'flex flex-wrap items-center gap-1 [@media(max-height:400px)]:grid [@media(max-height:400px)]:auto-cols-fr [@media(max-height:400px)]:grid-flow-col [@media(max-height:400px)]:items-stretch';
-const mekaScopeToolbarButton = '[@media(max-height:400px)]:h-auto [@media(max-height:400px)]:min-h-6 [@media(max-height:400px)]:min-w-0 [@media(max-height:400px)]:whitespace-normal [@media(max-height:400px)]:px-1 [@media(max-height:400px)]:py-0.5 [@media(max-height:400px)]:text-center [@media(max-height:400px)]:text-12 [@media(max-height:400px)]:leading-3 [@media(max-height:400px)]:[overflow-wrap:anywhere]';
+const mekaScopeToolbarButton = '[@media(max-height:400px)]:h-auto [@media(max-height:400px)]:min-h-6 [@media(max-height:400px)]:min-w-0 [@media(max-height:400px)]:whitespace-normal [@media(max-height:400px)]:px-1 [@media(max-height:400px)]:py-0.5 [@media(max-height:400px)]:text-center [@media(max-height:400px)]:text-12 [@media(max-height:400px)]:leading-[1] [@media(max-height:400px)]:[overflow-wrap:anywhere]';
 
 /**
  * 旧 HTML 卡路径的原生文件选择器（兼容保持：卡头/卡脚/「使用原卡片」都在这里）。

@@ -158,7 +158,11 @@ describe('auth login-flow reset', () => {
 
     const cancelStart = source.indexOf("if (action.type === 'cancel-sso-realm') {");
     const cancel = source.slice(cancelStart, source.indexOf('if (!providerConfig)', cancelStart));
-    expect(cancel).toContain('pendingAuthRealm = null;');
+    // 取消跨区切换必须回到原 realm（不能留下 target realm）：上游把旧的
+    // `pendingAuthRealm = null` 改成显式恢复来源 realm——个人登录回 personal.realm，
+    // 普通取消回 providers.region，二者都不再指向待确认的 target。
+    expect(cancel).toContain('pendingAuthRealm = confirmation.providers.region;');
+    expect(cancel).toContain('pendingAuthRealm = personal.realm;');
     expect(cancel).toContain('discoveredMethods = [];');
     expect(cancel).toContain("type: 'providers-loaded'");
     expect(cancel).toContain('providers: confirmation.providers');
@@ -184,7 +188,7 @@ describe('auth login-flow reset', () => {
     const wrapperStart = source.indexOf('async function discoverOrganizationRealm(');
     const wrapper = source.slice(wrapperStart, lookupStart);
     expect(wrapper).toContain('options: { allowPartialSuccess?: boolean } = {}');
-    expect(wrapper).toContain('lookupOrganizationRealm(org, expectedLoginFlowEpoch, options)');
+    expect(wrapper).toContain('lookupOrganizationRealm(org, expectedLoginFlowEpoch, selectedRealm, options)');
     expect(source).toContain('discoverOrganizationRealm(domain, actionLoginFlowEpoch)');
     expect(source).toContain('lookupOrganizationRealm(domain, expectedLoginFlowEpoch)');
   });
@@ -220,6 +224,15 @@ describe('auth login-flow reset', () => {
     const discoveryBody = source.slice(discoveryStart, source.indexOf('\n}', discoveryStart));
     expect(discoveryBody).toContain('pendingAuthRealm = null;');
     expect(discoveryBody).toContain(
+      'const selectedRealm = authRealmForEdition(activeProductEdition);',
+    );
+    // 运行期 edition 仍是 lookup 的默认 realm（WL-5.6）；包装层显式传值不改变该默认。
+    const lookupStart = source.indexOf('async function lookupOrganizationRealm(');
+    const lookup = source.slice(
+      lookupStart,
+      source.indexOf('export async function getLoginState(', lookupStart),
+    );
+    expect(lookup).toContain(
       'selectedRealm: AuthRegion = authRealmForEdition(activeProductEdition),',
     );
 

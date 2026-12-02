@@ -5,11 +5,8 @@ import { isAbsolute } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot, getDbClient } from '../client/current.js';
 import { sessions } from '../schema.js';
-import { ensureMekaWorkspaceDir, resolveMekaProjectWorkspacePath } from '../mekaWorkspace.js';
-import { getMekaProjectById } from './mekaProjects.js';
-import { getFormalProvider } from '../../meka-formal/registry.js';
-import { registerBuiltInFormalProviders } from '../../meka-formal/providers.js';
-import { getMekaP4SettingsService } from '../../meka-settings/ipc.js';
+import type { MekaProject } from '../../../shared/meka-projects.js';
+import type { MekaFormalWorkflowProvider } from '../../meka-formal/provider.js';
 import { projectForNewTask } from '../../mcp-integrations/projectManagementCore.js';
 import { openSession } from '../sessionOpening.js';
 import { sessionCreateToRow, sessionToCamel, normalizeRemoteHostId } from '../mapper.js';
@@ -53,6 +50,18 @@ export interface UserSessionCreatePorts {
   localPluginWorktrees?: {
     create(request: CreateWorktreeReq, assertCurrent: () => void): Promise<CreateWorktreeResp>;
     discard(sessionId: string, path: string, canRemove: () => Promise<boolean>): Promise<unknown>;
+  };
+  /**
+   * Desktop-only Meka session services. The authenticated Host leaves this unset: it has no
+   * Meka project registry, and this shared service must not import the desktop-only
+   * meka-projects / mekaWorkspace / meka-settings / meka-formal chain into the Host graph.
+   * A Meka-bound create without this port is refused instead of writing a half-bound row.
+   */
+  meka?: {
+    getProjectById(projectId: string): Promise<MekaProject | null>;
+    resolveProjectWorkspacePath(projectPath: string): Promise<string | null>;
+    ensureWorkspaceDir(sessionId: string, nowMs: number): string;
+    getFormalProvider(type: string | null | undefined): MekaFormalWorkflowProvider | null;
   };
 }
 
@@ -159,11 +168,15 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     const requestsMekaBinding =
       requestedKind === 'meka' || hasMekaProjectRole;
     let mekaProjectWorkingDir: string | null = null;
+    const mekaPorts = ports.meka;
     if (requestsMekaBinding && !hasMekaProjectRole) {
       throwIpcError('INVALID_PARAMS', 'Meka session requires a project and role');
     }
     if (requestsMekaBinding) {
-      const project = await getMekaProjectById(mekaProjectId);
+      if (!mekaPorts) {
+        throwIpcError('INVALID_PARAMS', 'Meka session creation is not available here');
+      }
+      const project = await mekaPorts.getProjectById(mekaProjectId);
       if (!project) {
         throwIpcError('MEKA_PROJECT_NOT_FOUND', `Meka project ${mekaProjectId} not found`);
       }
@@ -174,10 +187,14 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       if (!role || role.project_id !== project.id) {
         throwIpcError('INVALID_PARAMS', 'Meka role does not belong to the selected project');
       }
+      // A Meka session is bound to the project workspace: a project row without a path can
+      // never resolve one, so refuse instead of falling back to a wrong/unbound directory.
+      const projectPath = project.path;
+      if (!projectPath) {
+        throwIpcError('INVALID_PARAMS', 'Meka project has no workspace path');
+      }
       try {
-        mekaProjectWorkingDir = await resolveMekaProjectWorkspacePath(project.path, {
-          readP4RootPath: async () => (await getMekaP4SettingsService().get()).p4RootPath,
-        });
+        mekaProjectWorkingDir = await mekaPorts.resolveProjectWorkspacePath(projectPath);
       } catch (error) {
         throwIpcError(
           'PRECONDITION_FAILED',
@@ -195,9 +212,11 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
         extraDirs: [...new Set([...(project.additionalPaths ?? []), ...requestedExtraDirs])],
       };
       if (createBody?.isFormal === true) {
-        registerBuiltInFormalProviders();
+        // Built-in providers are registered by the desktop's meka-formal IPC at startup and
+        // re-registered idempotently by the desktop port, so the shared create service never
+        // pulls the desktop-only formal-provider chain into the Host import graph.
         const formal = createBody?.formal;
-        const provider = getFormalProvider(formal?.type);
+        const provider = mekaPorts.getFormalProvider(formal?.type);
         if (
           !provider ||
           project.formalWorkflowEnabled !== true ||
@@ -261,7 +280,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       ? (mekaProjectWorkingDir ? 'project' : 'dialogue')
       : (membership?.workspaceKind ?? (requestedKind as 'project' | 'dialogue'));
     const workingDir = requestsMekaBinding
-      ? (mekaProjectWorkingDir ?? ensureMekaWorkspaceDir(id, now))
+      ? (mekaProjectWorkingDir ?? mekaPorts!.ensureWorkspaceDir(id, now))
       : workspaceKind === 'dialogue' && !explicitWorkingDir
         ? ensureDialogueWorkspaceDir(id, now)
         : explicitWorkingDir ?? membership?.projectDir ?? undefined;

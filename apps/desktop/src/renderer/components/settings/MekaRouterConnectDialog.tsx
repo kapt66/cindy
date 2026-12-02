@@ -153,7 +153,7 @@ export function MekaRouterConnectDialog({
               </button>
             </Dialog.Close>
           </div>
-          <Dialog.Description className="text-13 leading-5 text-[var(--text-secondary)]">
+          <Dialog.Description className="text-13 leading-[1.538] text-[var(--text-secondary)]">
             {t(
               mode === 'register'
                 ? 'settings.meka.router.registerDescription'

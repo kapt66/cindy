@@ -15,7 +15,7 @@ import { useTranslation } from 'react-i18next';
 import { ghostPermissionItems } from '../../../shared/ghost';
 import type {
   PluginMarketDetail,
-  PluginMarketInstallProgress,
+  MekaPluginMarketInstallProgress,
   PluginMarketItem,
 } from '../../../shared/pluginMarket';
 import { cn } from '@/lib/utils';
@@ -37,7 +37,7 @@ interface MarketPluginDetailViewProps {
   refreshing?: boolean;
   onRetry?: () => void;
   busy: boolean;
-  progress?: PluginMarketInstallProgress | null;
+  progress?: MekaPluginMarketInstallProgress | null;
   /**
    * Show this window's install of the plugin as a ring in place of the button. Only the local
    * Plugin page turns it on; a remote computer's market view is not about installs here.

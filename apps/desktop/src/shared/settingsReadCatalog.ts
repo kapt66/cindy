@@ -3,7 +3,7 @@ import { BROWSER_BACKEND_KINDS } from './browserBackend.js';
 
 /** 只读公开目录，不是 mutation 协议；元数据只供 Host 投影与 CIS 排版，不随报告上传。 */
 export const SETTINGS_READ_TABS = [
-  'general', 'appearance', 'personalization', 'providers', 'billing', 'usage', 'model-groups', 'voice-input', 'im-bot',
+  'general', 'appearance', 'personalization', 'providers', 'meka-assistant', 'billing', 'usage', 'model-groups', 'voice-input', 'im-bot',
   'shortcuts', 'agent-island', 'import', 'remote-control', 'shared-tasks', 'ghosts', 'builtin-tools',
   'computer-use', 'storage', 'help', 'about',
 ] as const;
@@ -350,6 +350,11 @@ export const SETTINGS_READ_EXTERNAL_CATALOG = [
   { id: 'modelGroups.groups', tab: 'model-groups', control: 'ModelGroupsSection', kind: 'resource', entry: 'providers' },
   { id: 'personalization.memoryContent', tab: 'personalization', control: 'MemorySection', kind: 'resource', entry: 'memory' },
   { id: 'providers.connections', tab: 'providers', control: 'ProvidersSection', kind: 'authorization', entry: 'providers' },
+  // [MEKA] WL-1：「Meka 助理」分区承载设备级本地配置（userData/meka-assistant-settings.json），
+  // 不是 v2 快照字段，按 authorization / external 资源登记，保持 tab 集与 SettingsView 一致。
+  { id: 'meka.router', tab: 'meka-assistant', control: 'MekaAssistantSettingsSection', kind: 'authorization', entry: 'meka' },
+  { id: 'meka.design', tab: 'meka-assistant', control: 'MekaAssistantSettingsSection', kind: 'external', entry: 'meka' },
+  { id: 'meka.p4Root', tab: 'meka-assistant', control: 'MekaAssistantSettingsSection', kind: 'external', entry: 'meka' },
   { id: 'voice.dictionary', tab: 'voice-input', control: 'VoiceInputSection', kind: 'resource', entry: 'voice' },
   // Local microphone filtering is not part of the deployed v2 snapshot contract.
   { id: 'voice.speakerFilter', tab: 'voice-input', control: 'VoiceInputSection', kind: 'external', entry: 'voice' },

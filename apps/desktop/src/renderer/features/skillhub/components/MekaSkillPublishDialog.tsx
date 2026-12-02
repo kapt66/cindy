@@ -119,7 +119,7 @@ export function MekaSkillPublishDialog({
               <Dialog.Title className="text-18 font-medium text-[var(--confirm-title)]">
                 {t('mekaSkills.publishTitle')}
               </Dialog.Title>
-              <Dialog.Description className="mt-1 text-13 leading-5 text-[var(--confirm-description)]">
+              <Dialog.Description className="mt-1 text-13 leading-[1.538] text-[var(--confirm-description)]">
                 {t('mekaSkills.publishDescription')}
               </Dialog.Description>
             </div>
@@ -167,7 +167,7 @@ export function MekaSkillPublishDialog({
                     <p className="mt-3 text-14 font-medium text-[var(--text-primary)]">
                       {info.source.name}
                     </p>
-                    <p className="mt-1 text-12 leading-5 text-[var(--text-secondary)]">
+                    <p className="mt-1 text-12 leading-[1.667] text-[var(--text-secondary)]">
                       {info.source.description}
                     </p>
                     <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-11 text-[var(--text-tertiary)]">
@@ -189,7 +189,7 @@ export function MekaSkillPublishDialog({
                     </div>
                   </>
                 ) : (
-                  <p className="text-12 leading-5 text-[var(--text-tertiary)]">
+                  <p className="text-12 leading-[1.667] text-[var(--text-tertiary)]">
                     {t('mekaSkills.directoryEmpty')}
                   </p>
                 )}
@@ -208,7 +208,7 @@ export function MekaSkillPublishDialog({
                 aria-invalid={!!version && !versionValid}
                 className="mt-2 h-10 w-full rounded-lg border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-3 font-mono text-13 text-[var(--settings-input-text)] outline-none placeholder:text-[var(--settings-input-placeholder)] focus:border-[var(--focus-ring)] focus:ring-2 focus:ring-[var(--focus-ring-soft)] disabled:opacity-50"
               />
-              <span className="mt-1.5 block text-11 leading-4 text-[var(--text-tertiary)]">
+              <span className="mt-1.5 block text-11 leading-[1.455] text-[var(--text-tertiary)]">
                 {t(
                   info?.existing
                     ? 'mekaSkills.versionIncrementHint'

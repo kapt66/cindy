@@ -169,7 +169,7 @@ export function MekaSkillManagementDialog({
                 <Dialog.Title className="truncate text-18 font-medium text-[var(--confirm-title)]">
                   {t('mekaSkills.manageTitle', { name: skill?.name ?? '' })}
                 </Dialog.Title>
-                <Dialog.Description className="mt-1 text-13 leading-5 text-[var(--confirm-description)]">
+                <Dialog.Description className="mt-1 text-13 leading-[1.538] text-[var(--confirm-description)]">
                   {t('mekaSkills.manageDescription')}
                 </Dialog.Description>
               </div>
@@ -211,7 +211,7 @@ export function MekaSkillManagementDialog({
                       <h3 className="text-13 font-medium text-[var(--text-primary)]">
                         {t('mekaSkills.publishUpdate')}
                       </h3>
-                      <p className="mt-1 text-12 leading-5 text-[var(--text-secondary)]">
+                      <p className="mt-1 text-12 leading-[1.667] text-[var(--text-secondary)]">
                         {t('mekaSkills.publishUpdateDescription', { version: info.currentVersion })}
                       </p>
                     </div>
@@ -234,7 +234,7 @@ export function MekaSkillManagementDialog({
                     <h3 className="text-13 font-medium text-[var(--text-primary)]">
                       {t('mekaSkills.visibility')}
                     </h3>
-                    <p className="mt-1 text-12 leading-5 text-[var(--text-secondary)]">
+                    <p className="mt-1 text-12 leading-[1.667] text-[var(--text-secondary)]">
                       {t('mekaSkills.accessDescription')}
                     </p>
                     <select
@@ -285,7 +285,7 @@ export function MekaSkillManagementDialog({
                   <section className="border-t border-[var(--border-default)] py-5">
                     {confirmingDelete ? (
                       <div className="flex flex-col gap-3">
-                        <p className="text-12 leading-5 text-[var(--error-fg)]">
+                        <p className="text-12 leading-[1.667] text-[var(--error-fg)]">
                           {t('mekaSkills.deleteWarning', { name: info.name })}
                         </p>
                         <div className="flex flex-wrap justify-end gap-2">

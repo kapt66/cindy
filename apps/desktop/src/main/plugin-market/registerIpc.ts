@@ -16,7 +16,7 @@ import {
   isPluginMarketInstallOperationId,
   isPluginMarketCustomIconKey,
   MEKA_PLUGIN_MARKET_INSTALL_PROGRESS_CHANNEL,
-  type PluginMarketInstallProgress,
+  type MekaPluginMarketInstallProgress,
   type PluginMarketSnapshot,
 } from '../../shared/pluginMarket.js';
 import {
@@ -628,7 +628,7 @@ export function registerPluginMarketIpc(): void {
               : {}),
             onProgress: (progress) => {
               if (sender.isDestroyed()) return;
-              const payload: PluginMarketInstallProgress = {
+              const payload: MekaPluginMarketInstallProgress = {
                 operationId,
                 pluginId: normalizedPluginId,
                 ...progress,

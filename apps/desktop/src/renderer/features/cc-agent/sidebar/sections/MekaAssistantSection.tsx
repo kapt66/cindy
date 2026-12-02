@@ -108,7 +108,7 @@ function MekaSessionSubgroup({
             size={13}
             strokeWidth={2}
             aria-hidden="true"
-            className="shrink-0 text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100"
+            className="shrink-0 text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity duration-[var(--motion-fast)] group-hover:opacity-100"
           />
         </div>
         <div className="pointer-events-none flex shrink-0 items-center opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
@@ -209,7 +209,7 @@ interface MekaAssistantSectionProps {
   scheduleSessionIndex: ReadonlyMap<string, AutomationScheduleSessionInfo>;
   selectedSessionIds?: ReadonlySet<string>;
   onSessionClick: SessionClickHandler;
-  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'unarchive') => void;
+  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive') => void;
   onRename: (id: string, title: string) => void;
   onTogglePin: (id: string, currentlyPinned: boolean) => void;
   onScheduleAction: (group: AutomationSessionGroup, action: AutomationScheduleAction) => void;
@@ -359,7 +359,6 @@ export function MekaAssistantSection({
         collapsible
         collapseLimit={getDialogueCollapseLimit()}
         sectionCollapsed={sectionCollapsed}
-        indented
         sessionVariant={mainSessionVariant}
       />
     </div>
@@ -514,7 +513,7 @@ export function MekaAssistantSection({
                       size={13}
                       strokeWidth={2}
                       aria-hidden="true"
-                      className="shrink-0 text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100"
+                      className="shrink-0 text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity duration-[var(--motion-fast)] group-hover:opacity-100"
                     />
                   </div>
                   {projectId && !group.formalWorkflowActive ? (

@@ -12,6 +12,16 @@ export interface NewMakerDialogueTargetRequest {
   explicitNoProject?: boolean;
 }
 
+/**
+ * 旧路由记录兼容衬底（`dialogueTargetRequest` 字段的**不完整**形态）。
+ *
+ * 上游本轮有入口与 `newMakerIntent` **同时**写入该字段，但只写补充字段（不带
+ * `requestId` 等一次性指令必填项）——它只作同一导航的字段载体，不单独构成指令。
+ * 读取一律经 {@link readNewMakerNavigationIntent} 校验/补齐，直接消费本字段的代码不得
+ * 假定字段齐备。
+ */
+export type NewMakerLegacyDialogueTargetRequest = Partial<NewMakerDialogueTargetRequest>;
+
 export interface NewMakerFolderPickerRequest {
   requestId: string;
 }
@@ -52,8 +62,8 @@ export type NewMakerNavigationIntent =
 export interface NewMakerRouteState {
   workspacePrompt?: 'generic' | 'dialogue' | 'meka';
   newMakerIntent?: NewMakerNavigationIntent;
-  /** @deprecated 由 `newMakerIntent` 取代；仅为旧路由记录兼容。 */
-  dialogueTargetRequest?: NewMakerDialogueTargetRequest;
+  /** @deprecated 由 `newMakerIntent` 取代；仅为旧路由记录兼容（上游部分入口只写补充字段，见类型注释）。 */
+  dialogueTargetRequest?: NewMakerLegacyDialogueTargetRequest;
   /** 上游：新建任务时恢复上次创建的工作区（页面形态提示，不是一次性意图，跨 history 保留）。 */
   restoreLastCreatedWorkspace?: true;
   /** @deprecated 由 `newMakerIntent` 取代；仅为旧路由记录兼容。 */

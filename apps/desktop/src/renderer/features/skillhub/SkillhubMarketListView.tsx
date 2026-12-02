@@ -47,7 +47,7 @@ export const SKILLHUB_MARKET_SORT_OPTIONS: Array<{ value: SortBy; labelKey: stri
 // Meka Skill Hub 复用同一套 filter chip;上游的 SkillHub 市场列表改用共享
 // SegmentedControl(见下方 visibility 过滤器),这里只保留被 Meka 列表消费的导出
 // (`MekaSkillMarketListView` 从本文件 import)。W28 复核:上游仍不提供该 chip。
-const FILTER_CHIP_STYLE = { height: '32px', padding: '0 12px', fontSize: '12px' };
+const FILTER_CHIP_STYLE = { height: '32px', padding: '0 12px', fontSize: 'var(--text-12)' };
 
 /** 圆角 pill 过滤 chip；样式跟 toolbar 上的 visibility chip 完全一致。 */
 export function SkillhubMarketFilterChip({

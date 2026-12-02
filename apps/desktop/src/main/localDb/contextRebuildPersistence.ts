@@ -87,7 +87,8 @@ export async function commitContextRebuildWithPorts(
   meta: {
     reason: ContextRebuildReason;
     sourceUserClientId: string | null;
-    sourceAgentKind?: 'cc' | 'codex' | 'pi';
+    /** 'acp' = plugin engine task; readers that only know the built-in engines ignore it. */
+    sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
     sourceModel?: string | null;
     sourceProviderId?: string | null;
     expectedClearedAt?: number | null;
@@ -141,7 +142,8 @@ export async function commitRemoteSessionRebindWithPorts(
      * `maker-ipc/agentHandoff.ts`）。`null` = 不写交接（调用方明确要求保留原生会话）。
      */
     readonly handoff: string | null;
-    readonly sourceAgentKind?: 'cc' | 'codex' | 'pi';
+    /** 'acp' = plugin engine task；与 `buildContextRebuildMarker` 的上游类型一致。 */
+    readonly sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
   },
 ): Promise<SessionRemoteRebindResult> {
   const marker = input.handoff === null

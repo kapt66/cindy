@@ -41,14 +41,14 @@ describe('Plugin Market IPC error boundary', () => {
     expect(body).toContain("throwIpcError('INTERNAL', 'Plugin market operation failed');");
     // The merged client registers the Meka market channel on top of upstream's
     // operations. Every registration must stay behind the same structured error
-    // boundary; the union currently has twenty-four call sites
-    // (upstream seventeen — fourteen operations + three catalog/query/recommendation
-    // entry points — plus Meka seven).
-    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(24);
+    // boundary; the union currently has twenty-five call sites: upstream eighteen
+    // (fourteen market operations + three catalog/query/recommendation entry points
+    // + the local-icon request) and Meka seven (snapshot / installed-ghost-ids /
+    // pending-updates / detail / install / uninstall / mark-local-install).
+    // 计数依据：`registerIpc.ts` 中 `return invokePluginMarket(` 的真实出现次数
+    // （-8e6 之前为 24；恢复本地图标入口后为 25）。
+    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(25);
 
-    // The three new catalog/query/recommendation entry points must use the same
-    // sanitized boundary as the existing fourteen market operations.
-    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(18);
   });
 
   it('validates local icon keys with the same reserved-prefix contract as the service', () => {

@@ -20,7 +20,7 @@ import { cn } from '@/lib/utils';
 import { Tip } from '@/components/ui/tooltip';
 
 export const HEADER_HOVER_ACTION_CLASS = cn(
-  'pointer-events-none opacity-0 transition-opacity duration-150',
+  'pointer-events-none opacity-0 transition-opacity duration-[var(--motion-fast)]',
   'group-hover/sidebar-header:pointer-events-auto group-hover/sidebar-header:opacity-100',
   // Pointer click focus must not pin these hover-only actions after the mouse leaves.
   // Keyboard focus-visible still reveals them for tab navigation.

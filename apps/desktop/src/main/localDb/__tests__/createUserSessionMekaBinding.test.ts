@@ -23,6 +23,9 @@ const h = vi.hoisted(() => ({
   resolveProjectWorkspacePath: vi.fn(),
   ensureMekaWorkspaceDir: vi.fn((id: string) => `/meka-assistants/${id}`),
   notifyPluginSessionCreated: vi.fn(),
+  // Upstream renamed the create-time recent-workdir write from upsertRecentWorkdir to
+  // touchRecentWorkdir; createUserSession imports the latter (2026-12 sync).
+  touchRecentWorkdir: vi.fn(async () => true),
   upsertRecentWorkdir: vi.fn(async () => true),
 }));
 
@@ -59,7 +62,10 @@ vi.mock('../../meka-formal/providers.js', () => ({
 vi.mock('../../meka-settings/ipc.js', () => ({
   getMekaP4SettingsService: () => ({ get: async () => ({ p4RootPath: null }) }),
 }));
-vi.mock('../ipc/recentWorkdirsCore.js', () => ({ upsertRecentWorkdir: h.upsertRecentWorkdir }));
+vi.mock('../ipc/recentWorkdirsCore.js', () => ({
+  touchRecentWorkdir: h.touchRecentWorkdir,
+  upsertRecentWorkdir: h.upsertRecentWorkdir,
+}));
 vi.mock('../../worktree/resourceLock.js', () => ({
   withWorktreeResourceLocks: async <T,>(_values: readonly string[], task: () => Promise<T>) => task(),
 }));
@@ -85,6 +91,14 @@ const ports = () => ({
   senderId: 7,
   userDataDir: '/user-data',
   notifyPluginSessionCreated: h.notifyPluginSessionCreated,
+  // Desktop supplies the Meka services as a port; the shared create service no longer imports
+  // the desktop-only meka-projects / mekaWorkspace / meka-settings / meka-formal chain.
+  meka: {
+    getProjectById: h.getProjectById,
+    resolveProjectWorkspacePath: h.resolveProjectWorkspacePath,
+    ensureWorkspaceDir: h.ensureMekaWorkspaceDir,
+    getFormalProvider: () => null,
+  },
 });
 
 function installCreateSeams() {
@@ -170,8 +184,7 @@ describe('createUserSession explicit Meka binding (2026-11-20)', () => {
     });
   });
 
-  it('falls back to the dialogue kind when the project has no resolvable workspace path', async () => {
-    h.getProjectById.mockResolvedValue(project({ path: null }));
+  it('falls back to the dialogue kind when the project workspace path cannot be resolved', async () => {
     h.resolveProjectWorkspacePath.mockResolvedValue(null);
 
     const session = await createUserSession(
@@ -192,6 +205,24 @@ describe('createUserSession explicit Meka binding (2026-11-20)', () => {
       mekaProjectId: 'project-a',
       mekaRoleId: 'project-a-default-role',
     });
+  });
+
+  it('rejects a Meka project row without a workspace path instead of binding a wrong directory', async () => {
+    h.getProjectById.mockResolvedValue(project({ path: null }));
+
+    await expect(
+      createUserSession(
+        {
+          id: 'meka-no-path',
+          workspaceKind: 'meka',
+          mekaProjectId: 'project-a',
+          mekaRoleId: 'project-a-default-role',
+        },
+        ports(),
+      ),
+    ).rejects.toThrow('Meka project has no workspace path');
+    expect(h.resolveProjectWorkspacePath).not.toHaveBeenCalled();
+    expect(h.inserted).toHaveLength(0);
   });
 
   it('rejects half bindings and roles from another project before writing any row', async () => {

@@ -18,7 +18,7 @@ function emptyCatalogMemory(surface: PluginMarketSurface) {
     query: '', catalogTab: 'installed' as 'installed' | 'market',
     // 来源筛选档位是渲染层分类的回显槽：除协议 scope（`personal` 等）外也承接
     // `PluginPresentationOrigin` 的渠道专用分类（`personal-meka`，见 §6.75）。
-    originFilter: 'all' as 'all' | 'public' | 'organization' | 'personal' | 'custom' | 'local' | 'personal-meka',
+    originFilter: 'all' as 'all' | 'official' | 'community' | 'organization' | 'personal' | 'public' | 'custom' | 'local' | 'personal-meka',
     searchScope: 'all' as PluginCatalogFilter,
     installedLimit: 10, marketTotal: null as number | null,
     browser: { current: emptyPluginBrowserCache() },

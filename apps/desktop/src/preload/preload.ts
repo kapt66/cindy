@@ -295,7 +295,7 @@ import type {
 } from '../shared/voiceInputRefinerProfiles';
 import { isIpcErrorCode, type IpcErrorCode } from '../shared/ipc-errors';
 import {
-  isPluginMarketInstallProgress,
+  isMekaPluginMarketInstallProgress,
   MEKA_PLUGIN_MARKET_INSTALL_PROGRESS_CHANNEL,
 } from '../shared/pluginMarket';
 import {
@@ -2236,10 +2236,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): Promise<import('../shared/pluginMarket').PluginMarketInstallResult> =>
       ipcRenderer.invoke('meka-plugin-market:install', pluginId, options),
     onInstallProgress: (
-      callback: (payload: import('../shared/pluginMarket').PluginMarketInstallProgress) => void,
+      callback: (payload: import('../shared/pluginMarket').MekaPluginMarketInstallProgress) => void,
     ): (() => void) =>
       fanOutMekaPluginMarketInstallProgress((payload) => {
-        if (isPluginMarketInstallProgress(payload)) callback(payload);
+        if (isMekaPluginMarketInstallProgress(payload)) callback(payload);
       }),
     uninstall: (pluginId: string): Promise<{ ok: true }> =>
       ipcRenderer.invoke('meka-plugin-market:uninstall', pluginId),

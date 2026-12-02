@@ -44,6 +44,7 @@ import { UNSAFE_DataRouterContext, useBlocker, useLocation, useNavigate, useSear
 import {
   Activity,
   ArrowDownToLine,
+  ArrowUp,
   AlertTriangle,
   Bot,
   ChevronDown,
@@ -115,7 +116,7 @@ import {
 } from '../../../shared/pluginIdentity';
 import type {
   PluginMarketDetail,
-  PluginMarketInstallProgress,
+  MekaPluginMarketInstallProgress,
   PluginMarketInstallOptions,
   PluginMarketItem,
 } from '../../../shared/pluginMarket';
@@ -163,6 +164,8 @@ import {
   PLUGIN_MANAGEMENT_CARD_GRID_CLASS,
   PLUGIN_INSTALLED_CARD_GRID_CLASS,
   CatalogManagementNotice,
+  PluginManagementLayout,
+  PluginManagementPage,
 } from './PluginManagementLayout';
 import { usePluginListScrollRestoration } from './lib/usePluginListScrollRestoration';
 import { GhostPagePanelHost } from './GhostPagePanelHost';
@@ -177,6 +180,7 @@ import {
 } from '@/cindy-brain/mainViewVisibilityStore';
 import { UpdateAllDialog } from './UpdateAllDialog';
 import { PluginInstallRing } from './PluginInstallRing';
+import { mekaInstallProgressState } from './lib/mekaInstallProgressState';
 import {
   beginPluginInstallProgress,
   clearFailedPluginInstallProgress,
@@ -198,6 +202,8 @@ import {
   marketItemForInstalledGhost,
   marketItemMatchesInstalledGhost,
   publicPublisherFilter,
+  pluginCatalogFilterForOrigin,
+  pluginPresentationOriginMatchesFilter,
   marketReviewTargetsInstalledGhost,
   orderPluginCatalogItems,
   pluginPresentationAuthor,
@@ -744,7 +750,7 @@ function LocalPluginCatalogSource({
   const marketBusyId = marketBusy?.pluginId ?? null;
   const marketInstallBusyId = marketBusy?.intent === 'install' ? marketBusy.pluginId : null;
   const [mekaInstallProgress, setMekaInstallProgress] =
-    useState<PluginMarketInstallProgress | null>(null);
+    useState<MekaPluginMarketInstallProgress | null>(null);
   const activeMekaInstallRef = useRef<{ operationId: string; pluginId: string } | null>(null);
   // 市场操作的同步互斥锁。React state 在提交前有窗口期,快速连点会让多个回调
   // 都读到 null;ref 先到先得,state 只驱动按钮禁用等 UI 展示。每次占锁都返回
@@ -1232,7 +1238,7 @@ function LocalPluginCatalogSource({
       effectiveOriginFilter === 'all'
         ? searchedAvailableMarketItems
         : searchedAvailableMarketItems.filter(
-            (item) => pluginPresentationOrigin(item, surface) === effectiveOriginFilter,
+            (item) => pluginPresentationOriginMatchesFilter(effectiveOriginFilter, pluginPresentationOrigin(item, surface)),
           ),
     [effectiveOriginFilter, searchedAvailableMarketItems, surface],
   );
@@ -2586,18 +2592,10 @@ function LocalPluginCatalogSource({
     installedPluginCount={allInstalledItems.length}
     onPrepare={preparePublication}
     installedRevision={publishingInstalledRevision}
-    renderVersionFacts={(plugin) => <PluginVersionFacts plugin={plugin} />}
     onReadPublished={(pluginId) => marketApi.detail(pluginId)}
     submitBusy={contributionBusy}
     submissionRevision={submissionRevision}
     onSubmitUpdate={contribute}
-    onInstallPublished={async (pluginId) => {
-      const owner = contributionOwner;
-      const detail = await marketApi.detail(pluginId);
-      if (contributionOwnerRef.current !== owner) return;
-      if (detail.scope !== 'public' || detail.sourceType !== 'server') return;
-      await runMarketInstallFlow(detail);
-    }}
     onViewLocal={() => {
       const next = new URLSearchParams(searchParams); next.delete('myPlugins'); next.delete('contribution'); next.delete('contributionChild'); next.delete('contributionTransfer');
       requestPluginCatalogScrollRestore();
@@ -2738,7 +2736,7 @@ function LocalPluginCatalogSource({
               <h1 className="text-28 font-medium leading-tight text-[var(--text-primary)]">
                 {t('settings.ghosts.meka.title')}
               </h1>
-              <p className="mt-2 max-w-2xl text-14 leading-6 text-[var(--text-secondary)]">
+              <p className="mt-2 max-w-2xl text-14 leading-[1.714] text-[var(--text-secondary)]">
                 {t('settings.ghosts.meka.description')}
               </p>
             </header>
@@ -2795,7 +2793,7 @@ function LocalPluginCatalogSource({
                 <button
                   type="button"
                   onClick={handleIgnoreRound}
-                  className="shrink-0 rounded-full px-3 py-1.5 text-12 text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  className="shrink-0 rounded-full px-3 py-1.5 text-12 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 >
                   {t('settings.ghosts.page.ignoreRound')}
                 </button>
@@ -2803,7 +2801,7 @@ function LocalPluginCatalogSource({
                   type="button"
                   onClick={handleUpdateAll}
                   disabled={marketBusyId !== null}
-                  className="inline-flex h-9 shrink-0 items-center rounded-full bg-[var(--accent-cta-bg)] px-4 text-12 font-medium text-[var(--accent-pure-cta-fg)] transition-transform duration-150 hover:bg-[var(--accent-hover)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  className="inline-flex h-9 shrink-0 items-center rounded-full bg-[var(--accent-cta-bg)] px-4 text-12 font-medium text-[var(--accent-pure-cta-fg)] transition-transform duration-[var(--motion-fast)] hover:bg-[var(--accent-hover)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 >
                   {t('settings.ghosts.page.updateAll')}
                 </button>
@@ -2827,7 +2825,7 @@ function LocalPluginCatalogSource({
                       aria-pressed={effectiveOriginFilter === filter}
                       onClick={() => setOriginFilter(filter)}
                       className={cn(
-                        'shrink-0 select-none rounded-full px-3.5 py-2 text-12 transition-colors duration-150',
+                        'shrink-0 select-none rounded-full px-3.5 py-2 text-12 transition-colors duration-[var(--motion-fast)]',
                         effectiveOriginFilter === filter
                           ? 'bg-[var(--surface-chip)] text-[var(--text-primary)]'
                           : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover-soft)]',
@@ -3197,8 +3195,8 @@ function LocalPluginCatalogSource({
           revision: catalogDataRevision,
           installedItems: marketSnapshot?.items,
           installedGhosts: ghosts,
-          scope: catalogTab === 'installed' && !query.trim() ? 'official' : effectiveOriginFilter,
-          onScope: setOriginFilter,
+          scope: catalogTab === 'installed' && !query.trim() ? 'official' : pluginCatalogFilterForOrigin(effectiveOriginFilter),
+          onScope: scope => setOriginFilter(scope),
           showOrganization: showEnterprise,
           visible: active && (!!query.trim() || catalogTab === 'market'),
           loadPage: window.electronAPI.pluginMarket.query,
@@ -3728,7 +3726,7 @@ export function GhostPluginCard({
   onDevelopmentSync?: () => void;
   /** 开启/关闭这个开发目录的「权限变化自动同步」。 */
   onDevelopmentAutoAccept?: (enabled: boolean) => void;
-  updateProgress?: PluginMarketInstallProgress | null;
+  updateProgress?: MekaPluginMarketInstallProgress | null;
   /** 本机列表提供恢复入口，远程列表沿用原有状态和操作。 */
   onReapprove?: () => void;
   effectiveEnabled?: boolean;
@@ -3777,8 +3775,10 @@ export function GhostPluginCard({
   const hookUpdateProgress = usePluginInstallProgress(
     readOnly || needsReapproval ? null : updateProgressKey ?? marketItem?.pluginId,
   );
-  // Meka 渠道的安装进度由 main 通过 prop 推送，优先于本机 hook 的进度。
-  const updateProgress = mekaUpdateProgress ?? hookUpdateProgress;
+  // Meka 渠道的安装进度由 main 通过 prop 推送，投影成上游同一套进度状态后优先展示。
+  const updateProgress = mekaUpdateProgress
+    ? mekaInstallProgressState(mekaUpdateProgress, updateVersion ? 'update' : 'install')
+    : hookUpdateProgress;
   const onUpdate = needsReapproval ? undefined : onPluginUpdate;
   const updateFailed = updateProgress?.download.phase === 'failed';
   const updateOffered = Boolean(updateVersion && onUpdate);
@@ -4098,7 +4098,7 @@ export function GhostPluginCard({
               onClick={stopAnd(onDevelopmentPackage)}
               aria-label={t('settings.ghosts.meka.dev.packageAction')}
               title={t('settings.ghosts.meka.dev.packageAction')}
-              className="grid size-7 place-items-center rounded-full text-[var(--text-tertiary)] transition-colors duration-150 hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              className="grid size-7 place-items-center rounded-full text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
             >
               <Package size={14} aria-hidden="true" />
             </button>
@@ -4111,12 +4111,22 @@ export function GhostPluginCard({
           {/* 更新进行中圆环与隐形的按钮叠在同一格,右列宽度不变,简介不会跟着换行;失败时两者并排。 */}
           {showUpdate ? <span className={cn('min-h-7 items-center justify-items-end gap-1.5', updateFailed ? 'flex' : 'grid')}>
             {updateRing ? (
-              <PluginInstallRing
-                label={updateLabel}
-                progress={updateRing}
-                size={16}
-                className={cn('col-start-1 row-start-1 gap-1', updateOffered && !updateFailed && 'w-full [contain:inline-size]')}
-              />
+              mekaUpdateProgress ? (
+                // Meka 渠道：进度由 main 推送，文案沿用 Meka 渠道口径（准备/下载/安装）。
+                <PluginMarketProgressContent
+                  progress={mekaUpdateProgress}
+                  update={Boolean(updateVersion)}
+                  fallback={t('settings.ghosts.market.updating')}
+                  showBar={false}
+                />
+              ) : (
+                <PluginInstallRing
+                  label={updateLabel}
+                  progress={updateRing}
+                  size={16}
+                  className={cn('col-start-1 row-start-1 gap-1', updateOffered && !updateFailed && 'w-full [contain:inline-size]')}
+                />
+              )
             ) : null}
             {updateVersion && onUpdate && updateFailed ? (
               <CardRetryButton size="sm" label={updateLabel} disabled={updateBusy} onClick={stopAnd(onUpdate)} />

@@ -107,10 +107,10 @@ export function MekaProjectRemoteInstances({ projectId }: { projectId: string })
     <section className="mt-10">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-16 font-medium leading-6 text-[var(--text-primary)]">
+          <h2 className="text-16 font-medium leading-[1.5] text-[var(--text-primary)]">
             {t('meka.remote.title')}
           </h2>
-          <p className="mt-1 text-13 leading-5 text-[var(--text-secondary)]">
+          <p className="mt-1 text-13 leading-[1.538] text-[var(--text-secondary)]">
             {t('meka.remote.description')}
           </p>
         </div>
