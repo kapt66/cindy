@@ -616,6 +616,10 @@ export interface McprCodexTransportOptions {
   logger: Logger;
   openStream?: (instanceId: string) => Promise<ExecStreamHandle>;
   handshakeTimeoutMs?: number;
+  mekaScope?: {
+    signal: AbortSignal;
+    assertWrite(line?: string): void;
+  };
   /**
    * 关闭/日志归因用的 transport 标签（默认 `'MCPRouter'`）。
    *
@@ -672,6 +676,7 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
   const fireClose = (reason: string): void => {
     if (state === 'closed') return;
     state = 'closed';
+    opts.mekaScope?.signal.removeEventListener('abort', closeMekaScope);
     if (handshakeTimer) {
       clearTimeout(handshakeTimer);
       handshakeTimer = null;
@@ -698,6 +703,7 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
       // Terminal-state cleanup must never mask the close reason.
     }
   };
+  const closeMekaScope = () => fireClose('Meka model connection changed');
 
   const fireLine = (line: string): void => {
     if (!lineHandlerArmed) {
@@ -712,6 +718,7 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
       return Promise.reject(new Error(`${transportLabel} Codex transport writeLine: state=${state}`));
     }
     try {
+      opts.mekaScope?.assertWrite(data);
       stream.write(data);
       return Promise.resolve();
     } catch (error) {
@@ -720,7 +727,9 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
   };
 
   const bootstrap = async (): Promise<void> => {
+    opts.mekaScope?.assertWrite();
     const header = await opts.buildHeader();
+    opts.mekaScope?.assertWrite();
     const handle = await openStream(opts.instanceId);
     if (state === 'closed') {
       try {
@@ -731,6 +740,7 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
       return;
     }
     stream = handle;
+    opts.mekaScope?.assertWrite();
 
     handle.onStdoutBytes((chunk) => {
       if (state !== 'open') return;
@@ -770,6 +780,7 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
     }
   }, handshakeTimeoutMs);
   handshakeTimer.unref?.();
+  opts.mekaScope?.signal.addEventListener('abort', closeMekaScope, { once: true });
 
   void bootstrap().catch((error) => {
     logger.error('bootstrap failed', { message: (error as Error).message });

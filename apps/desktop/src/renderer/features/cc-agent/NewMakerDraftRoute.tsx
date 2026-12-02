@@ -383,7 +383,7 @@ import {
 } from './deviceLinkDraftDefaults';
 import { recallAgentDeviceSelection, rememberAgentDeviceSelection } from './agentDeviceDraftMemory';
 import { makeMirrorAccessors, replaceScope, clearScope } from '@/state/deviceLinkModelMirror';
-import type { ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
+import { isMekaManagedPickerProvider, type ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
 import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelection';
 import { resolveNewMakerDraftRightSidebar } from './newMakerDraftRightSidebar';
 import { resolveNewMakerDraftEffort } from './newMakerDraftModelPrefs';
@@ -1993,7 +1993,11 @@ export function NewMakerDraftRoute() {
   );
   const draftLocalProvidersLoading =
     localProvidersLoading || (!!sshCodexDraftHostId && sshCodexDraft.status === 'loading');
-  const draftPreferredProviderId = chatPrefs.providerId;
+  const excludeMekaFromPsbDefault = isPsbChannelSelected && draft.modelChosenByVendor[draft.vendor] !== true;
+  const draftPreferredProviderId = excludeMekaFromPsbDefault &&
+    isMekaManagedPickerProvider(draftLocalProviders.find(provider => provider.id === chatPrefs.providerId))
+    ? null
+    : chatPrefs.providerId;
   const providers = catalogDeviceId ? deviceProviders : draftLocalProviders;
   /**
    * 远程 Agent 只能用运行 Agent 那台电脑开放了「允许被远程调用」的供应商(那台是最终裁决方,
@@ -2110,10 +2114,13 @@ export function NewMakerDraftRoute() {
   const draftModelChosenByUser =
     !!sshCodexDraftHostId || draft.modelChosenByVendor[draft.vendor] === true;
   const autoCalibrationProviders = useMemo(() => {
-    if (draftModelChosenByUser || draftPreferredProviderId) return calibrationProviders;
-    const healthy = calibrationProviders.filter((p) => !p.modelDiscoveryFailure);
-    return healthy.length > 0 ? healthy : calibrationProviders;
-  }, [calibrationProviders, draftModelChosenByUser, draftPreferredProviderId]);
+    const candidates = excludeMekaFromPsbDefault
+      ? calibrationProviders.filter(provider => !isMekaManagedPickerProvider(provider))
+      : calibrationProviders;
+    if (draftModelChosenByUser || draftPreferredProviderId) return candidates;
+    const healthy = candidates.filter((p) => !p.modelDiscoveryFailure);
+    return healthy.length > 0 ? healthy : candidates;
+  }, [calibrationProviders, draftModelChosenByUser, draftPreferredProviderId, excludeMekaFromPsbDefault]);
   /**
    * 目录在运行 Agent 的那台(同账号另一台电脑 / 分享来的供应商)时,草稿的模型必须存在于
    * **那份目录**里。
@@ -7864,6 +7871,8 @@ export function NewMakerDraftRoute() {
                     sessionId={undefined}
                     initialWorkingDir={effectiveWorkingDir}
                     remoteHostId={draft.remoteHostId ?? null}
+                    mekaPsbDraft={isPsbChannelSelected}
+                    mekaPsbSelectionAllowed={isPsbChannelSelected && isPsbDraft}
                     sshCodexCatalogOverride={sshDraftCatalog}
                     deviceLinkDeviceId={effectiveDeviceLinkDeviceId ?? null}
                     agentDeviceId={effectiveAgentDeviceId ?? null}

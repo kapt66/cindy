@@ -8,6 +8,7 @@ import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop
 import { mcpAppModelContext } from '../../mcp-apps/runtime.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../../shared/forwardedRequest.js';
 import { BOT_GROUP_CLIENT_ID } from '../../../shared/botGroupChat.js';
+import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace.js';
 import { authorizeGroupTool, registerGroupToolAuthority } from '../botGroupToolAuthorization.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -17995,5 +17996,270 @@ describe('teammate relay review intent', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent.mock.calls[0][3][AUTO_REVIEW_SOURCE_CONTENT]).toBe(expected);
+  });
+});
+
+// PSB 远程工作区里的 Meka 托管 Codex 任务只接受「本机主人」输入：device-link 控制端与共享任务
+// 访客分别从 send / steer 两条入口到达同一个门禁。register.ts 是 Electron 入口，单测无法
+// import（会拉起 electron / IPC 注册），这里按本文件 `Goal input boundary` 的既有做法，从生产
+// 源码切出门禁函数、send wrapper 的守卫段与 steer 的 assertInputAllowed，用注入端口执行。
+//
+// 测试价值
+// - 生产入口与可观察结果：`maker:send` wrapper、steer 事务的 assertInputAllowed 命中时抛
+//   PERMISSION_DENIED；本机主人输入、普通任务的远控输入照旧放行。
+// - Bug／规则依据：2026-12 审查——`maker:steer` / `maker:input:steer` 在 device-link allowlist
+//   里，此前只有 send 有「PSB Meka 只收本机主人输入」闸门，远控端可向运行中的回合插话。
+// - 现有覆盖缺口：send / steer 的既有用例都在 send 事务 / coordinator 层，没有执行 register 里
+//   这条权限判据；删掉任一入口的调用都不会有测试变红。
+// - 最小失败输入：device-link 输入到 codex + `psb:` + Meka 托管来源的任务；修复前 wrapper 直接
+//   放行、assertInputAllowed 不抛错。
+// - tier：unit（文件内源码切片执行 + 注入端口是既有做法，本文件已在 test-hygiene 基线登记）。
+describe('PSB Meka owner input guard', () => {
+  const MEKA_PROVIDER = 'meka-managed-test';
+  const PSB_MEKA_ROUTE = {
+    agentKind: 'codex' as const,
+    remoteHostId: 'psb:remote-session-1',
+    providerId: MEKA_PROVIDER,
+  };
+  const registerSource = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+
+  function extract(startMarker: string, endMarker: string): string {
+    const start = registerSource.indexOf(startMarker);
+    const end = start < 0 ? -1 : registerSource.indexOf(endMarker, start + startMarker.length);
+    if (start < 0 || end < 0) {
+      throw new Error(`register.ts 缺少 PSB Meka 输入门禁锚点: ${startMarker} / ${endMarker}`);
+    }
+    return registerSource.slice(start, end);
+  }
+
+  function compile(source: string, returnedExpression: string): string {
+    return transpileModule(`${source}\nreturn ${returnedExpression};`, {
+      compilerOptions: { target: ScriptTarget.ES2022 },
+    }).outputText;
+  }
+
+  const throwIpcError = (code: string, message: string): never => {
+    throw Object.assign(new Error(message), { code });
+  };
+
+  type MekaOwnerInputGuard = {
+    assertMekaManagedPsbOwnerInput(
+      sessionId: string,
+      input?: { sendOpts?: unknown; createOpts?: unknown },
+    ): Promise<void>;
+  };
+
+  function buildGuard(options: {
+    route?: { agentKind: string; remoteHostId: string | null; providerId: string | null } | null;
+    metaError?: Error;
+    deviceLink: boolean;
+  }): MekaOwnerInputGuard {
+    const guardSource = extract('const isMekaManagedPsbCodexRoute = (', 'const sendToAgentAccepted: typeof');
+    return new Function(
+      'maker', 'isDeviceLinkInvoke', 'parsePsbRemoteHostId', 'mekaManagedRouteSelected', 'throwIpcError',
+      compile(guardSource, '{ assertMekaManagedPsbOwnerInput }'),
+    )(
+      {
+        getSessionMeta: async () => {
+          if (options.metaError) throw options.metaError;
+          return options.route ?? null;
+        },
+      },
+      () => options.deviceLink,
+      parsePsbRemoteHostId,
+      (providerId: string) => providerId === MEKA_PROVIDER,
+      throwIpcError,
+    ) as MekaOwnerInputGuard;
+  }
+
+  /** 执行 register 里 `maker:send` wrapper 的门禁段；放行后返回合成标记，不进入后续事务。 */
+  function buildSendGuard(guard: MekaOwnerInputGuard): (...args: unknown[]) => Promise<unknown> {
+    const guardBody = extract(
+      'const sendToAgentAccepted: typeof sendToAgentAcceptedUnlocked = async (...args) => {',
+      'agentPrewarmer.markUsed(sessionId);',
+    );
+    return new Function(
+      'sendToAgentAcceptedUnlocked', 'assertMekaManagedPsbOwnerInput',
+      compile(`${guardBody}return 'send-transaction';\n  };`, 'sendToAgentAccepted'),
+    )(async () => 'send-transaction', guard.assertMekaManagedPsbOwnerInput) as (
+      ...args: unknown[]
+    ) => Promise<unknown>;
+  }
+
+  /** 执行 register 里 steer 事务的 `assertInputAllowed` 闭包。 */
+  function buildSteerInputGate(guard: MekaOwnerInputGuard): (sessionId: string) => Promise<void> {
+    const assertSource = extract(
+      '    assertInputAllowed: async sessionId => {',
+      '    assertInputCurrent: (sessionId, sendOpts) => {',
+    );
+    // `.select().from().leftJoin().where().limit()` 只用于读 bot lane 行；返回空行即可。
+    const query: Record<string, unknown> = {};
+    Object.assign(query, {
+      from: () => query,
+      leftJoin: () => query,
+      where: () => query,
+      limit: async () => [],
+    });
+    return new Function(
+      'assertReviewExternalInputAllowed', 'getDbClient', 'sessions', 'botSessionLinks', 'botProfiles',
+      'eq', 'botSessionInputBlockReason', 'throwIpcError', 'assertMekaManagedPsbOwnerInput',
+      compile(`const steerMember = ({${assertSource}});`, 'steerMember.assertInputAllowed'),
+    )(
+      async () => undefined,
+      () => ({ drizzle: { select: () => query } }),
+      {}, {}, {},
+      () => undefined,
+      () => null,
+      throwIpcError,
+      guard.assertMekaManagedPsbOwnerInput,
+    ) as (sessionId: string) => Promise<void>;
+  }
+
+  it('rejects device-link and shared-task input into a Meka-managed PSB Codex task', async () => {
+    const send = buildSendGuard(buildGuard({ route: PSB_MEKA_ROUTE, deviceLink: false }));
+    await expect(
+      send('task-1', 'hello', undefined, { fromDeviceLinkClient: true }),
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    // 共享任务访客的输入带 sharedTaskAuthor（persistUserMessage 上那份同样算数）。
+    await expect(
+      send('task-1', 'hello', undefined, {
+        persistUserMessage: { sharedTaskAuthor: { accountId: 'guest-account' } },
+      }),
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    // 会话行读失败时不能静默放行：本批已在手的 createOpts 仍能命中同一判据。
+    await expect(
+      buildGuard({ metaError: new Error('db unavailable'), deviceLink: true }).assertMekaManagedPsbOwnerInput(
+        'task-1',
+        { createOpts: PSB_MEKA_ROUTE },
+      ),
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  });
+
+  it('keeps owner input and ordinary remote sessions on their existing path', async () => {
+    const ownerSend = buildSendGuard(buildGuard({ route: PSB_MEKA_ROUTE, deviceLink: false }));
+    // 本机主人的普通发送没有 device-link / 共享标识，不受门禁影响。
+    await expect(ownerSend('task-1', 'hello', undefined, undefined)).resolves.toBe('send-transaction');
+    // 同一条 device-link 输入到普通 Codex 任务照旧放行。
+    await expect(
+      buildSendGuard(buildGuard({
+        route: { agentKind: 'codex', remoteHostId: null, providerId: 'xd' },
+        deviceLink: false,
+      }))('task-2', 'hello', undefined, { fromDeviceLinkClient: true }),
+    ).resolves.toBe('send-transaction');
+    // 读会话行失败按「无法确认」处理，不把一次 DB 抖动升级成所有远控 send 的硬失败。
+    await expect(
+      buildGuard({ metaError: new Error('db unavailable'), deviceLink: false })
+        .assertMekaManagedPsbOwnerInput('task-3'),
+    ).resolves.toBeUndefined();
+  });
+
+  it('rejects device-link steer into a Meka-managed PSB Codex task', async () => {
+    await expect(
+      buildSteerInputGate(buildGuard({ route: PSB_MEKA_ROUTE, deviceLink: true }))('task-1'),
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    // 本机主人的同轮插话仍走原路径；普通任务的远控插话也不被这条守卫波及。
+    await expect(
+      buildSteerInputGate(buildGuard({ route: PSB_MEKA_ROUTE, deviceLink: false }))('task-1'),
+    ).resolves.toBeUndefined();
+    await expect(
+      buildSteerInputGate(buildGuard({
+        route: { agentKind: 'codex', remoteHostId: null, providerId: 'xd' },
+        deviceLink: true,
+      }))('task-2'),
+    ).resolves.toBeUndefined();
+  });
+
+  /** 执行 register 里 `maker:input:enqueue` handler 的门禁段（入队 / 附件物化之前）。 */
+  function buildEnqueueGate(guard: MekaOwnerInputGuard): (
+    sid: string,
+    inputSessionRow: unknown,
+    parsed: { createOpts?: unknown },
+  ) => Promise<void> {
+    const gateSource = extract(
+      'await assertMekaManagedPsbOwnerInput(sid, {',
+      '      assertCurrentInputGeneration();',
+    );
+    return new Function(
+      'assertMekaManagedPsbOwnerInput',
+      compile(`async function enqueueGate(sid, inputSessionRow, parsed) {\n${gateSource}\n}`, 'enqueueGate'),
+    )(guard.assertMekaManagedPsbOwnerInput) as (
+      sid: string,
+      inputSessionRow: unknown,
+      parsed: { createOpts?: unknown },
+    ) => Promise<void>;
+  }
+
+  // 测试价值
+  // - 生产入口与可观察结果：`maker:input:enqueue` 的真实 handler（经 createInputEnqueueHarness
+  //   执行）在门禁命中时抛 PERMISSION_DENIED，队列 / accepted 回调 / 派发都没有新增；门禁
+  //   判据本身按本文件既有做法从 register.ts 切出执行（register.ts 是 Electron 入口不可 import）。
+  // - Bug／规则依据：verify-queue-gate 发现——此前只有 send / steer 有「PSB Meka 只收本机
+  //   主人输入」闸门，远端可把这批输入塞进队列，drain 时才拒绝并按队首恢复成失败项，阻塞
+  //   其后本机消息（无内容泄漏）。
+  // - 现有覆盖缺口：已有 PSB Meka 门禁用例只切 send wrapper / steer assertInputAllowed，
+  //   既没有 enqueue 调用点，也没有「先于附件物化与写队列」的顺序约束。
+  // - 最小失败输入：device-link 入队到 codex + `psb:` + Meka 托管来源的任务；修复前不抛错，
+  //   附件会先落本地临时文件、队列出现新条目。
+  // - tier：unit（源码切片 + 注入端口执行是既有做法，本文件已在 test-hygiene 基线登记）。
+  it('rejects a remote/shared enqueue into a Meka-managed PSB Codex task before the queue is touched', async () => {
+    // 1) 真实 handler：门禁一旦拒绝，入队路径就地终止——队列没有新增，也没有占位回调。
+    const h = createHarness();
+    const sid = 'meka-psb-task';
+    const psbItem = makeItem('remote-1', 'from another device');
+    psbItem.createOpts = { ...psbItem.createOpts, ...PSB_MEKA_ROUTE };
+    const gate = vi.fn(async () => {
+      throw Object.assign(new Error('owner only'), { code: 'PERMISSION_DENIED' });
+    });
+    const input = createInputEnqueueHarness(h.coordinator, {
+      remote: true,
+      assertMekaManagedPsbOwnerInput: gate,
+    });
+    await expect(input.enqueue({}, sid, psbItem)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(input.acceptedCallbacks.size).toBe(0);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    // 门禁拿到的是 handler 发送前刚读到的会话行（device-link 路径）与 wire createOpts。
+    expect(gate).toHaveBeenCalledWith(sid, expect.objectContaining({
+      sessionRoute: { clearedAt: null },
+      createOpts: expect.objectContaining({
+        agentKind: 'codex', remoteHostId: 'psb:remote-session-1', providerId: MEKA_PROVIDER,
+      }),
+    }));
+
+    // 2) 顺序约束（源码级）：门禁必须在附件物化（落本地临时文件）与写队列之前；「继续任务」
+    //    那条入队路径同样在其后。否则请求虽然被拒，队首仍会留下一个永不投递的失败项。
+    const enqueueHandler = extract('MAKER_INVOKE.INPUT_ENQUEUE,', 'MAKER_INVOKE.INPUT_COMPACT,');
+    const gateAt = enqueueHandler.indexOf('assertMekaManagedPsbOwnerInput(');
+    expect(gateAt).toBeGreaterThanOrEqual(0);
+    expect(gateAt).toBeLessThan(enqueueHandler.indexOf('materializeQueuedOssAttachmentsDeferred('));
+    expect(gateAt).toBeLessThan(enqueueHandler.indexOf('inputCoordinator.enqueue('));
+    expect(gateAt).toBeLessThan(enqueueHandler.indexOf('resumeInterruptedScheduleRun('));
+
+    // 3) 真实判据：远端控制端（含共享任务访客：二者都走 device-link invoke）入队到命中
+    //    codex + `psb:` + Meka 托管来源的会话时拒绝。会话行由 handler 经 sessionRoute 传入
+    //    （此处 maker.getSessionMeta 故意返回 null，证明不再多读一次 DB）。
+    await expect(
+      buildEnqueueGate(buildGuard({ route: null, deviceLink: true }))('task-1', PSB_MEKA_ROUTE, {}),
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    // wire createOpts 自称 Meka PSB 而会话行不是：同样拒绝。drain 派发时 send wrapper 会用
+    // 同一份 createOpts 兜底判据，这里放行就会留下阻塞队列的失败队首。
+    await expect(
+      buildEnqueueGate(buildGuard({ route: null, deviceLink: true }))(
+        'task-3',
+        { agentKind: 'codex', remoteHostId: null, providerId: 'xd' },
+        { createOpts: PSB_MEKA_ROUTE },
+      ),
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    // 本机主人的入队不受影响（无 device-link / 共享标识，门禁直接返回、不读会话行）。
+    await expect(
+      buildEnqueueGate(buildGuard({ route: PSB_MEKA_ROUTE, deviceLink: false }))('task-2', PSB_MEKA_ROUTE, {}),
+    ).resolves.toBeUndefined();
+    // 普通 Codex 任务的远控入队照旧放行。
+    await expect(
+      buildEnqueueGate(buildGuard({
+        route: { agentKind: 'codex', remoteHostId: null, providerId: 'xd' },
+        deviceLink: true,
+      }))('task-4', { agentKind: 'codex', remoteHostId: null, providerId: 'xd' }, {}),
+    ).resolves.toBeUndefined();
   });
 });

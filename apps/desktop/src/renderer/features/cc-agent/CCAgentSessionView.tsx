@@ -2137,6 +2137,13 @@ function CCAgentSessionContent({
   // 身份解析只经 `sidebar/isRemoteWorkspaceSession.ts` 一份实现（`psbStreamSessionId` 别名已删）。
   const psbSessionId = remoteWorkspacePsbSessionId(psbRebind.remoteHostId);
   const psbRemoteStatus = usePsbRemoteSessionStatus(psbSessionId, { enabled: !readOnly });
+  const mekaPsbSnapshot = psbRemoteStatus.snapshot;
+  const mekaPsbOccupancy = mekaPsbSnapshot?.workspace.occupancy;
+  const mekaPsbSelectionAllowed = !readOnly && psbSessionId !== null && psbRemoteStatus.inputAllowed &&
+    mekaPsbSnapshot?.session.id === psbSessionId &&
+    mekaPsbSnapshot.session.workspaceId === mekaPsbSnapshot.workspace.id &&
+    mekaPsbOccupancy?.occupied === true && mekaPsbOccupancy.byMe &&
+    !!mekaPsbOccupancy.personId && mekaPsbOccupancy.personId === mekaPsbSnapshot.session.createdBy.personId;
   // 「没读到快照」时不锁输入（网络抖动不该锁死 composer）；读到过就按最后一次已知状态执行。
   // 终态不会走到这里：`psbSessionInputAllowed()` 对终态返回允许（发送时重建）。
   const psbInputBlocked = psbSessionId !== null && !psbRemoteStatus.inputAllowed;
@@ -6377,6 +6384,7 @@ function CCAgentSessionContent({
                   mekaModelAllowlist={mekaModelAllowlist}
                   mekaModelAllowlistRefresh={refreshMekaModelAllowlist}
                   mekaModelFilterExpected={mekaModelFilterExpected}
+                  mekaPsbSelectionAllowed={mekaPsbSelectionAllowed}
                   sessionModelPickRef={sessionModelPickRef}
                   {...(taskModelGroups ? { modelGroups: taskModelGroups } : {})}
                   modelPickerRequest={sharedTaskRecovery.modelPickerRequest}

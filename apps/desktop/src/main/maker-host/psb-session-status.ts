@@ -94,6 +94,7 @@ export interface PsbSessionStatusStore {
    * 缺省用 TTL。读失败不抛异常，而是返回 `unavailable`（调用方 fail-open）。
    */
   read(psbSessionId: string, options?: { readonly maxAgeMs?: number }): Promise<PsbSessionStatusLookup>;
+  readMekaSessionForCredential(psbSessionId: string): Promise<PsbSessionStatusResult>;
   /** 只查缓存，不发请求（侧栏 / 诊断用）。 */
   peek(psbSessionId: string): PsbSessionStatusSnapshot | null;
   /** 用一次已知的会话行覆盖快照（例如刚创建 / 刚重绑 / 推送通知带回了新状态）。 */
@@ -212,6 +213,7 @@ export function createPsbSessionStatusStore(
   }
 
   return {
+    readMekaSessionForCredential: deps.read,
     async read(psbSessionId, options) {
       const id = psbSessionId.trim();
       if (!id) return { ok: false, kind: 'missing' };

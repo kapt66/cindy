@@ -9,12 +9,19 @@ const BYOK_ENDPOINT = 'https://byok.example.test/v1';
 const BYOK_KEY = 'byok-fixture-key';
 
 const readClaudeApiKey = vi.fn<() => string | null>(() => null);
-const getActiveCatalog = vi.fn<() => { providers: unknown[] }>(() => ({ providers: [] }));
+const getActiveCatalog = vi.fn<() => { providers: unknown[]; modelRegistry?: unknown }>(() => ({
+  providers: [],
+}));
 const resolveProviderRouteDecision = vi.fn<(...args: unknown[]) => Promise<unknown>>();
 const inferProviderIdForModel = vi.fn<(...args: unknown[]) => string | null>(() => null);
 const isProviderRouteMutationInProgress = vi.fn<(...args: unknown[]) => boolean>(() => false);
 const hasCustomProviderKey = vi.fn<(...args: unknown[]) => boolean>(() => true);
 const getProviderRouteCredentialRevision = vi.fn<(...args: unknown[]) => number>(() => 0);
+// Meka(内置托管供给)的依赖:供给 / PSB 会话状态 / device-link 来源都是进程级单例或注入点,
+// 单测里换成可逐例重置的 fixture。
+const getMekaManagedSupply = vi.fn();
+const getPsbSessionStatusStore = vi.fn<() => unknown>(() => null);
+const isDeviceLinkInvoke = vi.fn<() => boolean>(() => false);
 
 vi.mock('../auth-adapters.js', () => ({ readClaudeApiKey: () => readClaudeApiKey() }));
 vi.mock('../active-catalog.js', () => ({ getActiveCatalog: () => getActiveCatalog() }));
@@ -30,7 +37,30 @@ vi.mock('../provider-route.js', () => ({
 vi.mock('../codex-gateway-config.desktop.js', () => ({
   buildCodexGatewayBaseUrl: () => GATEWAY_ENDPOINT,
 }));
+// 只替换供给单例;buildMekaManagedProvider / isMekaManagedProvider 保留真实现,
+// 让目录里的 Meka provider 走真实 WeakMap 归属判定。
+vi.mock('../meka-model-provider.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../meka-model-provider.js')>(),
+  getMekaManagedSupply: () => getMekaManagedSupply(),
+}));
+vi.mock('../psb-session-status.js', () => ({
+  getPsbSessionStatusStore: () => getPsbSessionStatusStore(),
+}));
+vi.mock('../../device-link/invoke-context.js', () => ({
+  isDeviceLinkInvoke: () => isDeviceLinkInvoke(),
+}));
+// 真实 store 读 owner 作用域的偏好文件,单测里没有装配 owner context。
+vi.mock('../model-disable-store.js', () => ({
+  readModelDisableOverrides: () => ({ disabledModels: {}, disabledProviders: {} }),
+}));
 
+import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../../shared/meka-model-supply-action.js';
+import type {
+  PsbRemoteSession,
+  PsbRemoteWorkspace,
+  PsbSessionStatusResult,
+} from '../../../shared/psb-remote-workspace.js';
+import { buildMekaManagedProvider } from '../meka-model-provider.js';
 import {
   readRemoteCodexRouteMaterial,
   resolveRemoteCodexRoute,
@@ -90,6 +120,128 @@ async function resolveMaterial(input: Parameters<typeof resolveRemoteCodexRoute>
   return { handle: handle!, material: readRemoteCodexRouteMaterial(handle!) };
 }
 
+/* ===================== 内置 Cindy Meka 的 PSB 准入 fixture ===================== */
+
+const MEKA_MODEL = 'meka-fixture-model';
+const MEKA_KEY = 'meka-fixture-key';
+const MEKA_ENDPOINT = 'https://responses.meka.example.test/v1';
+const PSB_SESSION_ID = 'psb-fixture-session';
+const LOCAL_SESSION_ID = 'local-fixture-session';
+const PSB_REMOTE_HOST_ID = `psb:${PSB_SESSION_ID}`;
+
+function mekaSupplyFixture(overrides: {
+  lease?: AbortController;
+  snapshotState?: 'ready' | 'loading' | 'empty';
+  models?: Array<{ id: string; name: string }>;
+  credentials?: { baseUrl: string; apiKey: string } | null;
+} = {}) {
+  const lease = overrides.lease ?? new AbortController();
+  return {
+    lease,
+    readSnapshot: vi.fn(() => ({
+      source: MEKA_MANAGED_MODEL_PROVIDER_ID,
+      state: overrides.snapshotState ?? 'ready',
+      models: overrides.models ?? [{ id: MEKA_MODEL, name: 'Meka fixture' }],
+    })),
+    readCredentials: vi.fn<() => { source: string; baseUrl: string; apiKey: string } | null>(() => {
+      const credentials = overrides.credentials;
+      if (credentials === undefined) {
+        return { source: MEKA_MANAGED_MODEL_PROVIDER_ID, baseUrl: MEKA_ENDPOINT, apiKey: MEKA_KEY };
+      }
+      return credentials === null
+        ? null
+        : { source: MEKA_MANAGED_MODEL_PROVIDER_ID, ...credentials };
+    }),
+    readCredentialSignal: vi.fn<() => AbortSignal | null>(() => lease.signal),
+    rejectMekaCredential: vi.fn(),
+  };
+}
+
+type MekaSupplyFixture = ReturnType<typeof mekaSupplyFixture>;
+
+/** 把 Meka provider 发布进活动目录(真实 WeakMap 归属判定)。 */
+function publishMekaProvider(supply: MekaSupplyFixture) {
+  const provider = buildMekaManagedProvider(supply as never);
+  getActiveCatalog.mockReturnValue({ providers: [provider] });
+  return provider;
+}
+
+function mekaRouteInput(
+  overrides: Partial<Parameters<typeof resolveRemoteCodexRoute>[0]> = {},
+): Parameters<typeof resolveRemoteCodexRoute>[0] {
+  return {
+    remoteHostId: PSB_REMOTE_HOST_ID,
+    sessionId: LOCAL_SESSION_ID,
+    providerId: MEKA_MANAGED_MODEL_PROVIDER_ID,
+    model: MEKA_MODEL,
+    ...overrides,
+  };
+}
+
+function mekaPsbStatus(overrides: {
+  session?: Partial<PsbRemoteSession>;
+  workspace?: Partial<PsbRemoteWorkspace>;
+  occupancy?: Partial<PsbRemoteWorkspace['occupancy']>;
+} = {}): PsbSessionStatusResult {
+  const workspace: PsbRemoteWorkspace = {
+    id: 'psb-workspace-1',
+    title: 'Fixture workspace',
+    clientId: 'psb-client-1',
+    clientName: 'Fixture machine',
+    clientOnline: true,
+    clientPlatform: 'linux',
+    state: 'ready',
+    templateKey: null,
+    templateTitle: null,
+    directoryName: 'fixture-dir',
+    clientPath: '/home/fixture',
+    occupancy: {
+      occupied: true,
+      byMe: true,
+      personId: 'person-me',
+      personName: 'Me',
+      occupiedAt: 1,
+      ...overrides.occupancy,
+    },
+    usable: true,
+    unusableReason: null,
+    sessionCount: 0,
+    webUrl: null,
+    sessionsWebUrl: null,
+    ...overrides.workspace,
+  };
+  const session: PsbRemoteSession = {
+    id: PSB_SESSION_ID,
+    workspaceId: workspace.id,
+    clientId: workspace.clientId,
+    title: 'Fixture session',
+    agentKind: 'codex',
+    status: 'running',
+    statusMessage: null,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    createdBy: { personId: 'person-me', personName: 'Me', source: 'cindy' },
+    webUrl: null,
+    ...overrides.session,
+  };
+  return { session, workspace };
+}
+
+function installPsbStatus(result: PsbSessionStatusResult) {
+  const store = { readMekaSessionForCredential: vi.fn(async () => result) };
+  getPsbSessionStatusStore.mockReturnValue(store);
+  return store;
+}
+
+/** 目录里发布 Meka + 当前供给可用 + PSB 会话归本人占用:成功路径的基线。 */
+function installReadyMeka(options: { supply?: MekaSupplyFixture } = {}) {
+  const supply = options.supply ?? mekaSupplyFixture();
+  publishMekaProvider(supply);
+  getMekaManagedSupply.mockReturnValue(supply);
+  const store = installPsbStatus(mekaPsbStatus());
+  return { supply, store };
+}
+
 beforeEach(() => {
   resetRemoteCodexRouteCacheForTests();
   readClaudeApiKey.mockReset().mockReturnValue(GATEWAY_KEY);
@@ -99,6 +251,9 @@ beforeEach(() => {
   isProviderRouteMutationInProgress.mockReset().mockReturnValue(false);
   hasCustomProviderKey.mockReset().mockReturnValue(true);
   getProviderRouteCredentialRevision.mockReset().mockReturnValue(0);
+  getMekaManagedSupply.mockReset().mockReturnValue(undefined);
+  getPsbSessionStatusStore.mockReset().mockReturnValue(null);
+  isDeviceLinkInvoke.mockReset().mockReturnValue(false);
 });
 
 describe('resolveRemoteCodexRoute — transport 边界', () => {
@@ -426,5 +581,263 @@ describe('readRemoteCodexRouteMaterial', () => {
     }
     expect(message).not.toContain(GATEWAY_KEY);
     expect(message).not.toContain(BYOK_KEY);
+  });
+});
+
+describe('resolveRemoteCodexRoute — 内置 Cindy Meka 仅限本人占用的 PSB Codex 会话', () => {
+  it('成功路径:handle 只含 routeKey / credentialMode / mekaExactModel,秘密只留在 material', async () => {
+    const { supply, store } = installReadyMeka();
+    // 来源前后带空白也必须命中同一个归一化后的 id(旧实现会先命中再误拒)。
+    const handle = await resolveRemoteCodexRoute(
+      mekaRouteInput({ providerId: ` ${MEKA_MANAGED_MODEL_PROVIDER_ID} ` }),
+    );
+
+    expect(handle).toEqual({
+      routeKey: expect.stringMatching(/^[a-f0-9]{64}$/),
+      credentialMode: 'provider-oauth',
+      mekaExactModel: true,
+    });
+    const serialized = JSON.stringify(handle);
+    expect(serialized).not.toContain(MEKA_KEY);
+    expect(serialized).not.toContain('responses.meka.example.test');
+    expect(serialized).not.toContain('apiKey');
+    expect(serialized).not.toContain('endpoint');
+    // 状态读口就是「这次远端身份」的 PSB 会话,且只读一次。
+    expect(store.readMekaSessionForCredential).toHaveBeenCalledWith(PSB_SESSION_ID);
+    expect(store.readMekaSessionForCredential).toHaveBeenCalledTimes(1);
+
+    const material = readRemoteCodexRouteMaterial(handle!, PSB_REMOTE_HOST_ID);
+    expect(material).toMatchObject({
+      routeKey: handle!.routeKey,
+      credentialMode: 'provider-oauth',
+      authKind: 'api-key',
+      endpoint: MEKA_ENDPOINT,
+      apiKey: MEKA_KEY,
+    });
+  });
+
+  it('material 只按本远端身份取用,assertWrite 拒绝跨型号、租约 abort 后拒绝继续写', async () => {
+    const { supply } = installReadyMeka();
+    const handle = (await resolveRemoteCodexRoute(mekaRouteInput()))!;
+
+    expect(() => readRemoteCodexRouteMaterial(handle, 'psb:another-session')).toThrow(
+      '[REMOTE_PROVIDER_UNSUPPORTED]',
+    );
+    expect(() => readRemoteCodexRouteMaterial(handle)).toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
+    expect(() =>
+      readRemoteCodexRouteMaterial(
+        { routeKey: handle.routeKey, credentialMode: handle.credentialMode },
+        PSB_REMOTE_HOST_ID,
+      ),
+    ).toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
+
+    const material = readRemoteCodexRouteMaterial(handle, PSB_REMOTE_HOST_ID);
+    const assertWrite = material.mekaPsb!.assertWrite;
+    expect(() =>
+      assertWrite(JSON.stringify({ method: 'turn/start', params: { model: 'other-model' } })),
+    ).toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
+    expect(() =>
+      assertWrite(JSON.stringify({ method: 'turn/start', params: { model: MEKA_MODEL } })),
+    ).not.toThrow();
+
+    // 租约被换掉 = 供给正在重领:不是永久不可用,按可重试分类。
+    supply.lease.abort();
+    expect(() =>
+      assertWrite(JSON.stringify({ method: 'turn/start', params: { model: MEKA_MODEL } })),
+    ).toThrow('[REMOTE_PROVIDER_UPDATING]');
+  });
+
+  it('供给缺失 / 租约缺失 → 可重试分类,且不读 PSB 状态', async () => {
+    const ready = mekaSupplyFixture();
+    publishMekaProvider(ready);
+    const store = { readMekaSessionForCredential: vi.fn() };
+    getPsbSessionStatusStore.mockReturnValue(store);
+
+    getMekaManagedSupply.mockReturnValue(undefined);
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      '[REMOTE_PROVIDER_UPDATING]',
+    );
+
+    const noLease = mekaSupplyFixture();
+    noLease.readCredentialSignal.mockReturnValue(null);
+    getMekaManagedSupply.mockReturnValue(noLease);
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      '[REMOTE_PROVIDER_UPDATING]',
+    );
+
+    expect(store.readMekaSessionForCredential).not.toHaveBeenCalled();
+    expect(noLease.readCredentials).not.toHaveBeenCalled();
+  });
+
+  it('租约已 abort → 可重试分类(不是「没显式选择」)', async () => {
+    const supply = mekaSupplyFixture();
+    publishMekaProvider(supply);
+    getMekaManagedSupply.mockReturnValue(supply);
+    supply.lease.abort();
+
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      '[REMOTE_PROVIDER_UPDATING]',
+    );
+  });
+
+  it('供给快照还没 ready(loading)→ 可重试分类,不读 PSB 状态', async () => {
+    const supply = mekaSupplyFixture({ snapshotState: 'loading' });
+    publishMekaProvider(supply);
+    getMekaManagedSupply.mockReturnValue(supply);
+    const store = { readMekaSessionForCredential: vi.fn() };
+    getPsbSessionStatusStore.mockReturnValue(store);
+
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      '[REMOTE_PROVIDER_UPDATING]',
+    );
+    expect(store.readMekaSessionForCredential).not.toHaveBeenCalled();
+  });
+
+  it('PSB 状态读取失败 / 超时 / store 未装配 → 可重试分类', async () => {
+    const supply = mekaSupplyFixture();
+    publishMekaProvider(supply);
+    getMekaManagedSupply.mockReturnValue(supply);
+
+    getPsbSessionStatusStore.mockReturnValue({
+      readMekaSessionForCredential: vi.fn(async () => {
+        throw new Error('PSB session status request timed out');
+      }),
+    });
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      '[REMOTE_PROVIDER_UPDATING]',
+    );
+
+    getPsbSessionStatusStore.mockReturnValue(null);
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      '[REMOTE_PROVIDER_UPDATING]',
+    );
+  });
+
+  it('读 PSB 状态期间供给被重领 → 可重试分类(不继续物化旧租约)', async () => {
+    const first = mekaSupplyFixture();
+    const next = mekaSupplyFixture();
+    publishMekaProvider(first);
+    getMekaManagedSupply.mockReturnValue(first);
+    getPsbSessionStatusStore.mockReturnValue({
+      readMekaSessionForCredential: vi.fn(async () => {
+        getMekaManagedSupply.mockReturnValue(next);
+        return mekaPsbStatus();
+      }),
+    });
+
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      '[REMOTE_PROVIDER_UPDATING]',
+    );
+  });
+
+  it('非 psb transport 显式选 Meka → 永久拒绝,不读 PSB 状态、不请求凭证', async () => {
+    const supply = mekaSupplyFixture();
+    publishMekaProvider(supply);
+    getMekaManagedSupply.mockReturnValue(supply);
+    const store = { readMekaSessionForCredential: vi.fn() };
+    getPsbSessionStatusStore.mockReturnValue(store);
+
+    for (const remoteHostId of ['mcpr:instance-1', 'ssh-host-1']) {
+      await expect(
+        resolveRemoteCodexRoute(mekaRouteInput({ remoteHostId })),
+      ).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
+    }
+    expect(store.readMekaSessionForCredential).not.toHaveBeenCalled();
+    expect(supply.readCredentials).not.toHaveBeenCalled();
+    // 也不静默回落到本机网关 route。
+    expect(readClaudeApiKey).not.toHaveBeenCalled();
+  });
+
+  it('工作区被他人占用 / 会话非本人创建 / 工作区不可写 → 永久拒绝', async () => {
+    installReadyMeka();
+
+    installPsbStatus(mekaPsbStatus({
+      occupancy: { byMe: false, personId: 'person-other', personName: 'Other' },
+    }));
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      '[REMOTE_PROVIDER_UNSUPPORTED]',
+    );
+
+    installPsbStatus(mekaPsbStatus({
+      session: { createdBy: { personId: 'person-other', personName: 'Other', source: 'web' } },
+    }));
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      '[REMOTE_PROVIDER_UNSUPPORTED]',
+    );
+
+    installPsbStatus(mekaPsbStatus({ workspace: { clientOnline: false } }));
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      '[REMOTE_PROVIDER_UNSUPPORTED]',
+    );
+  });
+
+  it('PSB 会话已终态 → 永久拒绝;状态未知(null)按契约放行', async () => {
+    installReadyMeka();
+
+    installPsbStatus(mekaPsbStatus({ session: { status: 'stopped' } }));
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      '[REMOTE_PROVIDER_UNSUPPORTED]',
+    );
+
+    // 共享契约明确 null 按「未知」处理(psbSessionNeedsRebind(null) === false),
+    // 不能把「PSB 下发了新状态词」当成终态拒绝。
+    installPsbStatus(mekaPsbStatus({ session: { status: null } }));
+    const handle = await resolveRemoteCodexRoute(mekaRouteInput());
+    expect(handle?.mekaExactModel).toBe(true);
+  });
+
+  it('device-link invoke 来源 → 永久拒绝,不继续读 PSB 状态', async () => {
+    const { store } = installReadyMeka();
+    isDeviceLinkInvoke.mockReturnValue(true);
+
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      '[REMOTE_PROVIDER_UNSUPPORTED]',
+    );
+    expect(store.readMekaSessionForCredential).not.toHaveBeenCalled();
+  });
+
+  it('供给 ready 但目录里没有所选型号 → 永久拒绝', async () => {
+    const supply = mekaSupplyFixture({ models: [{ id: 'another-model', name: 'Other' }] });
+    publishMekaProvider(supply);
+    getMekaManagedSupply.mockReturnValue(supply);
+    installPsbStatus(mekaPsbStatus());
+
+    await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+      '[REMOTE_PROVIDER_UNSUPPORTED]',
+    );
+  });
+
+  it('loopback / 非 HTTPS endpoint → 永久拒绝(远端一定不可达)', async () => {
+    for (const baseUrl of [
+      'http://responses.meka.example.test/v1',
+      'https://127.0.0.1:8443/v1',
+      'https://localhost/v1',
+    ]) {
+      resetRemoteCodexRouteCacheForTests();
+      const supply = mekaSupplyFixture({ credentials: { baseUrl, apiKey: MEKA_KEY } });
+      publishMekaProvider(supply);
+      getMekaManagedSupply.mockReturnValue(supply);
+      installPsbStatus(mekaPsbStatus());
+
+      await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+        '[REMOTE_PROVIDER_UNSUPPORTED]',
+      );
+    }
+  });
+
+  it('带全部尾点的 loopback 主机 → 永久拒绝(不物化可用 material)', async () => {
+    // URL 的 hostname 保留尾点(`https://localhost../v1` → `localhost..`):归一化只去一个
+    // 尾点会残留 `localhost.`/`127.0.0.1.`，绕过本地 host 判定与共享 loopback 判据。
+    for (const baseUrl of ['https://localhost../v1', 'https://127.0.0.1../v1']) {
+      resetRemoteCodexRouteCacheForTests();
+      const supply = mekaSupplyFixture({ credentials: { baseUrl, apiKey: MEKA_KEY } });
+      publishMekaProvider(supply);
+      getMekaManagedSupply.mockReturnValue(supply);
+      installPsbStatus(mekaPsbStatus());
+
+      await expect(resolveRemoteCodexRoute(mekaRouteInput())).rejects.toThrow(
+        '[REMOTE_PROVIDER_UNSUPPORTED]',
+      );
+    }
   });
 });

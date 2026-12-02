@@ -5273,8 +5273,18 @@ assertRouteCurrent();
       ? await resolveRemoteCodexRoute({
           remoteHostId: opts.remoteHostId, sessionId: sid,
           providerId: opts.providerId, model: opts.model,
+          ...(opts.effort !== undefined ? { mekaSelectedEffort: opts.effort } : {}),
         })
       : undefined;
+    // Desktop's persisted "no effort" sentinel is the empty string（见 clampEffortForCodex
+    // 的同一约定）；它在 session 内保留，wire 侧由 mekaWireEffort() 折叠成 undefined。
+    if (remoteCodexRoute?.mekaExactModel && opts.effort === undefined) mutableEffort = '' as unknown as Effort;
+    const mekaWireModel = () => remoteCodexRoute?.mekaExactModel
+      ? opts.model
+      : mutableModel === 'gpt-5' ? undefined : mutableModel;
+    const mekaWireEffort = () => remoteCodexRoute?.mekaExactModel
+      ? mutableEffort || undefined
+      : clampEffortForCodex(mutableModel, mutableEffort);
     let routeSelection = opts.remoteHostId
       ? { policy: 'legacy-shared' as const, isCurrent: () => true }
       : await this.resolveLocalAuthSelection(opts.providerId, opts.model);
@@ -7101,8 +7111,8 @@ assertRouteCurrent();
         return {
           mode: 'plan',
           settings: {
-            model: mutableModel,
-            reasoning_effort: clampEffortForCodex(mutableModel, mutableEffort) ?? null,
+            model: remoteCodexRoute?.mekaExactModel ? opts.model : mutableModel,
+            reasoning_effort: mekaWireEffort() ?? null,
             developer_instructions: null,
           },
         };
@@ -7112,8 +7122,8 @@ assertRouteCurrent();
         return {
           mode: 'default',
           settings: {
-            model: mutableModel,
-            reasoning_effort: clampEffortForCodex(mutableModel, mutableEffort) ?? null,
+            model: remoteCodexRoute?.mekaExactModel ? opts.model : mutableModel,
+            reasoning_effort: mekaWireEffort() ?? null,
             developer_instructions: developerInstructions,
           },
         };
@@ -7415,7 +7425,7 @@ assertRouteCurrent();
         ...currentThreadWorkspaceConfig(),
         ...(sessionDynamicTools.length > 0 ? { dynamicTools: sessionDynamicTools } : {}),
         ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
-        ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
+        ...(mekaWireModel() ? { model: mekaWireModel() } : {}),
         ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
         ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
       };
@@ -7551,7 +7561,7 @@ assertRouteCurrent();
         cwd: appServerCwd,
         ...currentThreadWorkspaceConfig(),
         ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
-        ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
+        ...(mekaWireModel() ? { model: mekaWireModel() } : {}),
         ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
         ...(shouldSendNativeDeveloperInstructions
           ? { developerInstructions }
@@ -7892,7 +7902,7 @@ assertRouteCurrent();
             // Fork inherits the source tools; only thread/start accepts their registration.
             ...(!retainHistory && sessionDynamicTools.length > 0 ? { dynamicTools: sessionDynamicTools } : {}),
             ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
-            ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
+            ...(mekaWireModel() ? { model: mekaWireModel() } : {}),
             ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
             ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
           }, options)),
@@ -8033,7 +8043,7 @@ assertRouteCurrent();
                 cwd: appServerCwd,
                 ...resumeThreadWorkspaceConfig,
                 ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
-                ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
+                ...(mekaWireModel() ? { model: mekaWireModel() } : {}),
                 ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
               }, options),
             });
@@ -8090,7 +8100,7 @@ assertRouteCurrent();
                 ...(resumeExcludeTurnsSupported ? { excludeTurns: true } : {}),
                 ...workspaceConfig,
                 ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
-                ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
+                ...(mekaWireModel() ? { model: mekaWireModel() } : {}),
                 ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
                 ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
               }, options),
@@ -14044,12 +14054,12 @@ assertRouteCurrent();
           threadId,
           input: turnInput,
           ...turnWorkspaceConfig,
-          effort: clampEffortForCodex(mutableModel, mutableEffort),
+          effort: mekaWireEffort(),
           // 强制 reasoning summary='auto' — 不依赖用户 ~/.codex/config.toml 写没写
           // model_reasoning_summary, 让 thinking 文本在所有用户机器上一致流式出。
           // (v2.rs:5801-5803 turn/start 的 summary 会 override server config)
           summary: 'auto',
-          ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
+          ...(mekaWireModel() ? { model: mekaWireModel() } : {}),
           ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
           ...(collaborationMode ? { collaborationMode } : {}),
         };
@@ -14478,9 +14488,16 @@ assertRouteCurrent();
               } else if (resumeServiceTierGeneration !== serviceTierMutationGeneration) {
                 void pushThreadSettings({ serviceTier: serviceTierState.value ?? null });
               }
-              turnParams.effort = clampEffortForCodex(mutableModel, mutableEffort);
-              if (mutableModel && mutableModel !== 'gpt-5') {
-                turnParams.model = mutableModel;
+              // Meka: replay the turn with the same wire projection as the main path.
+              // The daemon may have restarted between the accepted settings and this
+              // retry, so the pinned remote-route model and the user-selected effort
+              // must be carried verbatim instead of being re-clamped/fallback-picked.
+              // Non-Meka: mekaWireModel()/mekaWireEffort() fall back to the exact
+              // previous expressions (see their definitions near remoteCodexRoute).
+              turnParams.effort = mekaWireEffort();
+              const wireModel = mekaWireModel();
+              if (wireModel) {
+                turnParams.model = wireModel;
               } else {
                 delete turnParams.model;
               }
@@ -14496,9 +14513,11 @@ assertRouteCurrent();
                 delete turnParams.serviceTier;
               }
               if (turnParams.collaborationMode) {
-                turnParams.collaborationMode.settings.model = mutableModel;
+                turnParams.collaborationMode.settings.model = remoteCodexRoute?.mekaExactModel
+                  ? opts.model
+                  : mutableModel;
                 turnParams.collaborationMode.settings.reasoning_effort =
-                  clampEffortForCodex(mutableModel, mutableEffort) ?? null;
+                  mekaWireEffort() ?? null;
               }
               workspacePermissionProfileActive = 'permissions' in turnThreadWorkspaceConfig;
               workspacePermissionProfileFingerprint = workspacePermissionProfileActive
@@ -15106,7 +15125,9 @@ assertRouteCurrent();
         // 否则标记永远立不起来，当轮拉起的跨供应商子代理不会继承这个档位。
         const becameSelected = !hasSelectedEffort;
         if (newEffort === mutableEffort && !becameSelected) return; // 去重: 值没变且已选过，不重推
-        const clamped = clampEffortForCodex(mutableModel, newEffort);
+        const clamped = remoteCodexRoute?.mekaExactModel
+          ? newEffort || undefined
+          : clampEffortForCodex(mutableModel, newEffort);
         log.debug('setEffort', { from: mutableEffort, to: newEffort, clamped });
         mutableEffort = newEffort;
         // 当轮显式改档（含改成「不用推理」的空字符串，以及首次选中与默认相同的 high）
@@ -15438,7 +15459,7 @@ assertRouteCurrent();
             // MCP routes and capability isolation before the new runtime starts.
             ...currentThreadWorkspaceConfig(),
             ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
-            ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
+            ...(mekaWireModel() ? { model: mekaWireModel() } : {}),
             ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
             ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
           };

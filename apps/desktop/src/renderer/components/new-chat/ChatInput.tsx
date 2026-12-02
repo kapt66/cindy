@@ -379,6 +379,7 @@ import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalo
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { chatEligibleSourcesForModel, effectiveSourceIdForModel } from '@cindy/model-providers';
 import type { MekaModelFilterSelection } from '../../../shared/meka-model-filter';
+import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { resolveTaskModelSwitchDraftWrite } from '@/lib/taskModelSwitchDraft';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
@@ -616,6 +617,8 @@ interface ChatInputProps {
    * desktop + agent-builtin 命令、关闭 @ 文件面板。null/undefined = 本地。
    */
   remoteHostId?: string | null;
+  mekaPsbDraft?: boolean;
+  mekaPsbSelectionAllowed?: boolean;
   /** Draft route shares discovery with model calibration and submission. */
   sshCodexCatalogOverride?: SshCodexCatalog;
   /**
@@ -1354,6 +1357,8 @@ export function ChatInput({
   sessionOrcaRemoteWorker,
   initialWorkingDir,
   remoteHostId,
+  mekaPsbDraft = false,
+  mekaPsbSelectionAllowed = false,
   sshCodexCatalogOverride,
   deviceLinkDeviceId: _deviceLinkDeviceId,
   deviceLinkDeviceName = null,
@@ -10264,6 +10269,11 @@ export function ChatInput({
                     mekaModelAllowlist={mekaModelAllowlist}
                     mekaModelAllowlistRefresh={mekaModelAllowlistRefresh}
                     mekaModelFilterExpected={mekaModelFilterExpected}
+                    mekaManagedSelectionBlocked={sharedGuest || (
+                      (!!remoteHostId || mekaPsbDraft) &&
+                      !(mekaPsbSelectionAllowed && !deviceLinkDeviceId &&
+                        (remoteHostId ? parsePsbRemoteHostId(remoteHostId) !== null : mekaPsbDraft))
+                    )}
                     openRequest={modelPickerRequest}
                     onOpenRequestConsumed={onModelPickerRequestConsumed}
                     sshCodex={sshCodexCatalog}

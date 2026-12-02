@@ -2,6 +2,7 @@ import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { sameRunLocationProvider, duplicateSubscriptionProviders, subscriptionModelsCoveredBy } from '@cindy/model-providers';
 import { resolveMekaPickerAllowlist } from '@/lib/mekaModelAllowlist';
 import type { MekaModelFilterSelection } from '../../../shared/meka-model-filter';
+import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../../shared/meka-model-supply-action';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { ProviderShareQuotaViewingContext, useProviderShareQuotaViewing } from '@/features/provider-share/useProviderShareWeeklyQuota';
 import { SpeedIcon } from './SpeedIcon';
@@ -758,6 +759,7 @@ export interface ModelSelectorBaseProps {
   mekaModelAllowlistRefresh?: () => void;
   /** 当前入口预期为 Meka 范围（即使 scope 尚未就绪）；不走种子收藏。 */
   mekaModelFilterExpected?: boolean;
+  mekaManagedSelectionBlocked?: boolean;
   /** Nonzero request from a terminal-error recovery action; selection still uses the normal transaction. */
   openRequest?: number;
   onOpenRequestConsumed?: (nonce: number) => void;
@@ -997,6 +999,7 @@ export type ModelSelectorContentProps = ModelSelectorContentBaseProps & ModelSel
 export interface ModelSelectorContentBaseProps {
   mekaModelAllowlist?: MekaModelFilterSelection | null;
   mekaModelFilterExpected?: boolean;
+  mekaManagedSelectionBlocked?: boolean;
   /** 新任务的「让插件选」；只有草稿传(已有任务、伙伴对话不传)。 */
   pluginModels?: PluginModelsPickerProps;
   /** 新任务的模型组(用户建的模式与路线)；只有草稿传。 */
@@ -1277,9 +1280,15 @@ export function ModelSelectorContent(props: ModelSelectorContentProps) {
 /** 「让插件选」生效时不点亮任何模型行(空 modelId 不匹配任何条目)。 */
 const NO_MODEL_SELECTION = { providerId: null, modelId: '' } as const;
 
+export function isMekaManagedPickerProvider(provider: ProviderView | null | undefined): boolean {
+  return provider?.id === MEKA_MANAGED_MODEL_PROVIDER_ID &&
+    provider.source === 'builtin' && provider.auth.method === 'managed';
+}
+
 function ModelSelectorContentView({
   mekaModelAllowlist,
   mekaModelFilterExpected,
+  mekaManagedSelectionBlocked: requestedMekaSelectionBlocked,
   pluginModels,
   modelGroups,
   providersOverride,
@@ -1682,18 +1691,27 @@ function ModelSelectorContentView({
     // biome-ignore lint/correctness/useExhaustiveDependencies: visibilityVersion 是本机可见性偏好的外部刷新信号(值本身不进判定)。
     [providersOverride, sshCodexActive, deviceId, remoteProviders.modelVisibilityOverrides, visibilityVersion],
   );
+  const mekaManagedSelectionBlocked = requestedMekaSelectionBlocked ?? (excludeChatBridgedCodex === true);
+  const mekaSelectableProviders = useMemo(
+    () => mekaManagedSelectionBlocked
+      ? providers.filter(provider => !isMekaManagedPickerProvider(provider))
+      : providers,
+    [mekaManagedSelectionBlocked, providers],
+  );
   const unifiedExcludeProvider = useMemo(
-    () =>
-      excludeChatBridgedCodex
-        ? (provider: ProviderView, agent: AgentKind): boolean =>
-            isLocalOnlyProviderForAgent(provider, agent)
-        : undefined,
-    [excludeChatBridgedCodex],
+    () => (provider: ProviderView, agent: AgentKind): boolean =>
+      (excludeChatBridgedCodex === true && isLocalOnlyProviderForAgent(provider, agent)) ||
+      (isMekaManagedPickerProvider(provider) && (
+        agent !== 'codex' || mekaManagedSelectionBlocked || !!deviceId || !provider.connected ||
+        provider.suspended === true || provider.routing.codex?.disabled === true
+      )),
+    [excludeChatBridgedCodex, mekaManagedSelectionBlocked, deviceId],
   );
   const unifiedExcludeModel = useMemo(
     () =>
       excludeSubscriptionDirect
-        ? (model: { id: string }): boolean => isSubscriptionDirectModel(model.id)
+        ? (model: { id: string }, provider: ProviderView): boolean =>
+            !isMekaManagedPickerProvider(provider) && isSubscriptionDirectModel(model.id)
         : undefined,
     [excludeSubscriptionDirect],
   );
@@ -1909,28 +1927,6 @@ function ModelSelectorContentView({
   const hasRemoteAgent = remoteAgent !== undefined;
   const homeProviders = homeDeviceId ? homeDeviceProviders.providers : localProviders.providers;
   const homeModelVisibilityOverrides = homeDeviceProviders.modelVisibilityOverrides;
-  const remoteAgentLocalRailItems = useMemo(() => {
-    if (!hasRemoteAgent) return undefined;
-    void visibilityVersion;
-    const entries = unifiedModelEntries({
-      providers: homeProviders.filter((provider) => !runLocationFold.hiddenLocal.has(provider.id)),
-      isVisible: homeDeviceId
-        ? (providerId, model, agent) =>
-            isDeviceModelVisible(homeModelVisibilityOverrides, agent, providerId, model)
-        : (providerId, model, agent) => isModelEnabled(agent, providerId, model),
-      includePaymentRequired: true,
-      scope: 'draft',
-    });
-    return buildUnifiedRail(entries, undefined, homeDeviceId ? undefined : localProviders.providerOrder);
-  }, [
-    hasRemoteAgent,
-    homeDeviceId,
-    homeProviders,
-    homeModelVisibilityOverrides,
-    localProviders.providerOrder,
-    visibilityVersion,
-    runLocationFold,
-  ]);
   // 供应商组在分组标题与左栏提示里带上台数(provider-groups.md §10)：「Anthropic · 供应商组 · 2 台电脑」。
   // 只算任务所在电脑就是本机时本机建的组；被控电脑上的任务看那台的目录，不在这里标。远程 Agent 面板正在浏览
   // 另一台电脑的目录时，左栏本机那几格仍是本机的供应商，照样带台数。
@@ -2111,7 +2107,7 @@ function ModelSelectorContentView({
       selectVisibleModels({
         agentKind,
         deviceId,
-        providers,
+        providers: mekaSelectableProviders,
         deviceCcModels: cc.capabilities?.availableModels ?? [],
         deviceCodexModels: codex.capabilities?.availableModels ?? [],
         devicePiModels: pi.capabilities?.availableModels ?? [],
@@ -2121,7 +2117,7 @@ function ModelSelectorContentView({
     [
       agentKind,
       deviceId,
-      providers,
+      mekaSelectableProviders,
       cc.capabilities,
       codex.capabilities,
       pi.capabilities,
@@ -2183,13 +2179,13 @@ function ModelSelectorContentView({
   const sourcesEnabled = !!onProviderChange;
   const connected = useMemo(() => {
     if (!sourcesEnabled || !currentAgentKind) return [];
-    const candidates = connectedProvidersForAgent(providers, currentAgentKind);
+    const candidates = connectedProvidersForAgent(mekaSelectableProviders, currentAgentKind);
     return filterChatBridgedCodexProviders(
       candidates,
       currentAgentKind,
       excludeChatBridgedCodex === true,
     );
-  }, [sourcesEnabled, providers, currentAgentKind, excludeChatBridgedCodex]);
+  }, [sourcesEnabled, mekaSelectableProviders, currentAgentKind, excludeChatBridgedCodex]);
   // 生效来源必须按当前模型收窄。只按 agent 从 connected 里兜底，会在 XD key 缺失但
   // OpenAI 已连接时拼出「OpenAI 图标 + Opus」这种不存在的路由。
   // 用「实际路由口径」(actualSourceIdForModel,不剔除停用拷贝):这里描述的是**当前
@@ -2281,6 +2277,11 @@ function ModelSelectorContentView({
         : t('newChat.modelSelector.subscriptionDirectDisabled.generic');
   };
   const modelDisabledOf = (provider: ProviderView | null, id: string, rowAgent?: AgentKind): boolean => {
+    if (provider && isMekaManagedPickerProvider(provider)) {
+      const agent = rowAgent ?? agentKind;
+      return agent !== 'codex' || unifiedExcludeProvider(provider, agent) ||
+        getModel(provider, id, agent)?.disabled === true;
+    }
     if (!deviceId) {
       if (subscriptionDirectDisabledReason(id)) return true;
       // openai-codex/ 与 codex/ 的本机 key gate 只属于 XD 网关折扣路由。自定义(user)供应商目录里的
@@ -2346,6 +2347,36 @@ function ModelSelectorContentView({
       (mekaPickerContains?.(providerId, model, agent) ?? true),
     [unifiedIsVisible, mekaPickerContains],
   );
+  const mekaPickerVersion = useMemo(
+    () => mekaPickerContains ? JSON.stringify(mekaModelAllowlist) : '',
+    [mekaPickerContains, mekaModelAllowlist],
+  );
+  const remoteAgentLocalRailItems = useMemo(() => {
+    if (!hasRemoteAgent) return undefined;
+    void visibilityVersion;
+    const entries = unifiedModelEntries({
+      providers: homeProviders.filter((provider) => !runLocationFold.hiddenLocal.has(provider.id) &&
+        (!isMekaManagedPickerProvider(provider) || (!homeDeviceId && !mekaManagedSelectionBlocked))),
+      isVisible: homeDeviceId
+        ? (providerId, model, agent) =>
+            isDeviceModelVisible(homeModelVisibilityOverrides, agent, providerId, model)
+        : (providerId, model, agent) => isModelEnabled(agent, providerId, model) &&
+            (mekaPickerContains?.(providerId, model, agent) ?? true),
+      includePaymentRequired: true,
+      scope: 'draft',
+    });
+    return buildUnifiedRail(entries, undefined, homeDeviceId ? undefined : localProviders.providerOrder);
+  }, [
+    hasRemoteAgent,
+    homeDeviceId,
+    homeProviders,
+    homeModelVisibilityOverrides,
+    localProviders.providerOrder,
+    visibilityVersion,
+    runLocationFold,
+    mekaPickerContains,
+    mekaManagedSelectionBlocked,
+  ]);
 
   // ── 供应商分段 / flat 列表 ────────────────────────────────────────────────
   // sections 非空 = 按供应商分段(每行 = (供应商, 模型));null = flat(无供应商概念)。
@@ -2357,11 +2388,11 @@ function ModelSelectorContentView({
   const sectionProviders = useMemo(() => {
     if (!currentAgentKind || !activeSourceId) return connected;
     if (connected.some((p) => p.id === activeSourceId)) return connected;
-    const actual = providers.find((p) => p.id === activeSourceId);
+    const actual = mekaSelectableProviders.find((p) => p.id === activeSourceId);
     // 只补「已连接但 suspended」的当前来源;未连接来源仍走既有空态/断链路径。
     if (!actual?.connected || !actual.agents.includes(currentAgentKind)) return connected;
     return [...connected, actual];
-  }, [connected, providers, activeSourceId, currentAgentKind]);
+  }, [connected, mekaSelectableProviders, activeSourceId, currentAgentKind]);
   // Provider order is a display preference. Apply it only to local picker sections so source
   // resolution and first-wins catalog derivation keep their canonical catalog order.
   const orderedSectionProviders = useMemo(
@@ -3877,6 +3908,8 @@ function ModelSelectorContentView({
               excludeChatBridgedCodex ? 1 : 0,
               remoteProviders.modelVisibilityOverrides ? 'ov' : 'no-ov',
               sshCodexActive ? 'ssh' : '',
+              mekaManagedSelectionBlocked ? 'meka-blocked' : '',
+              mekaPickerVersion,
             ].join('|')}
             query={query}
             // field 形态的面板宽度绑 trigger,定宽 sizer 无用武之地(见该 prop 说明)。
@@ -4379,6 +4412,7 @@ export function ModelSelector({
   mekaModelAllowlist,
   mekaModelAllowlistRefresh,
   mekaModelFilterExpected,
+  mekaManagedSelectionBlocked,
   openRequest = 0,
   onOpenRequestConsumed,
   pluginModels,
@@ -4936,7 +4970,7 @@ export function ModelSelector({
   // 多实例同屏(IM 目录偏好)时前置「字段名 · 行别名」,读屏才能区分行与行。
   const accessibleLabel = activePluginModel || activeModelGroupRow ? triggerTitle : (pendingSelectionTitle ? triggerTitle : withAgentDeviceLabel(baseAriaLabel));
   const ariaLabel = ariaContext ? `${ariaContext}:${accessibleLabel}` : accessibleLabel;
-  const isBudget = isCodexGatewayWireModel(modelId);
+  const isBudget = !isMekaManagedPickerProvider(routeProvider ?? displayProvider) && isCodexGatewayWireModel(modelId);
   const isFieldTrigger = triggerVariant === 'field';
   const fieldPanelFollowsTrigger = isFieldTrigger && fieldPanelWidth === 'trigger';
   const isSettingsTrigger = triggerVariant === 'settings';
@@ -5325,6 +5359,7 @@ export function ModelSelector({
     <ModelSelectorContentView
       mekaModelAllowlist={mekaModelAllowlist}
       mekaModelFilterExpected={mekaModelFilterExpected}
+      mekaManagedSelectionBlocked={mekaManagedSelectionBlocked}
       modelId={modelId}
       effort={effort}
       onModelChange={onModelChange}

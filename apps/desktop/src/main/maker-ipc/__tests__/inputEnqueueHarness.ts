@@ -98,6 +98,10 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   mobile?: boolean;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
+  assertMekaManagedPsbOwnerInput?: (
+    sessionId: string,
+    input: { sessionRoute?: unknown; createOpts?: unknown },
+  ) => Promise<void>;
 } = {}) {
   const { remote = true, mobile = false, resumeInterruptedScheduleRun = async () => null } = options;
   const noop = () => undefined;
@@ -110,6 +114,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     CONTINUE_AFTER_APP_EXIT_PROMPT,
     markManualSchedulerContinuation,
     resumeInterruptedScheduleRun,
+    // PSB Meka 主人门禁默认放行：本 harness 关注队列语义；门禁判据由调用方注入。
+    assertMekaManagedPsbOwnerInput: options.assertMekaManagedPsbOwnerInput ?? (async () => {}),
     getSessionFsSnapshot: options.getSessionFsSnapshot ?? (async () => ({ planModeEnabled: false })),
     schedulerQueuedPromptDiscardWatchers: new Map(),
     schedulerQueuedPromptPreparations: preparations,

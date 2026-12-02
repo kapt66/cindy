@@ -360,6 +360,17 @@ Desktop 的 `ModelRouteSelector` 提供完整控件，`ModelRouteSelectorContent
 
 ## 5. 验收与测试
 
+- Desktop 的 Meka 验证使用 `unifiedModelPanelRendering.test.tsx` 挂载真实联合列表和配置浮层：
+  Codex 可用时，Pi 草稿切到有八条模型的本机 Meka 来源，仍可精确选中该来源的 Codex 模型。
+  思考强度读取该 `(providerId, agent, wireModelId)` 目录行的 `efforts` 和 `defaultEffort`；
+  至少两个有效档位才呈现滑杆。裸目录不借用 OpenAI 同 ID 模型的档位；Meka 行供给档位后，
+  现有滑杆按该行初始值展示，改档只记入该三元组，下次选择携带所记档位，不改全局默认模型。
+  这组夹具不验证实际 Meka 目录是否声明档位、上游是否接受参数，也不证明此前实机空列表的原因。
+- PSB 远程工作区选定目标后，可显式选用本机已连接的内置 Cindy Meka Codex 模型；
+  只选渠道、尚未选工作区时不提供。已建任务沿用现有 PSB 快照：当前会话由本人创建、
+  工作区由本人占用且输入可用，才提供新选择。未知时保留已有绑定，不改用同名模型的其他来源。
+  此选项不进入 PSB 自动默认值，也不开放给 SSH、MCPRouter、共享访客或其他电脑。
+  选择器保留精确来源、模型和档位；真正的远端准入由 Host 核验，沿用现有 Codex 隧道。
 - 单测:M1 推导规则(含多来源/bridge/前缀归一)、M2 store(含 owner 分区/迁移空态)、滑杆档位色映射、收藏锚点语义。
 - 更新既有锁:`agentSelect`/`chatInputModelSelectorRouting`/`modelSelectorTriggerVariant`/`modelSelectorProviderGroups`/`draftModelCalibration`/`modelDefinitionsDefaults`/`deviceLinkModelMirror` 等——有意变更逐条在 PR「风险」说明。
 - 门禁:根 `pnpm test:unit` + `pnpm --filter desktop run typecheck` + `pnpm --filter @cindy/model-providers run --if-present typecheck`。

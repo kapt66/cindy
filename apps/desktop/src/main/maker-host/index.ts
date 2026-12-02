@@ -2166,7 +2166,7 @@ export function getMaker(): Maker {
         // route 缺失 = 旧调用点（旧测试 / 未接线路径）: 两条隧道 transport 仍按网关 key 装配,
         // SSH / 本地本来就忽略 route（它们用自己的 CODEX_HOME / 本机登录态）。
         // 契约见 docs/dev-rules/remote-model-route.md §3。
-        const routeMaterial = route ? readRemoteCodexRouteMaterial(route) : undefined;
+        const routeMaterial = route ? readRemoteCodexRouteMaterial(route, remoteHostId) : undefined;
         const transport = classifyRemoteSessionTransport(remoteHostId);
         if (transport === 'mcpr') {
           const mcprInstanceId = parseMcprRemoteHostId(remoteHostId);
@@ -2201,6 +2201,7 @@ export function getMaker(): Maker {
               openControlStream: () => openRemoteTunnel(remoteHostId, 'cc-mgr'),
             }),
             openStream: () => openRemoteTunnel(remoteHostId, 'codex-appserver'),
+            mekaScope: routeMaterial?.mekaPsb,
             logger: desktopMakerLogger,
             // PSB 会话退休 / 重绑 / 停止时，数据面 transport 会 close；控制通道（`mode=cc-mgr`）
             // 在 `mcpr-codex-capability` 里按 `psb:<sessionId>` 缓存，只有流自己 close 才会被

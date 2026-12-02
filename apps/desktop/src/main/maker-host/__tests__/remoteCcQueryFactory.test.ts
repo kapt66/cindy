@@ -70,7 +70,7 @@ describe('remote transport wiring (MCPRouter + PSB tunnels)', () => {
     // route handle 由 maker-core 解析、Host 物化:material 必须在分类/分支之前取到, 否则
     // mcpr / psb 的 buildHeader 又退回「无条件读本机网关 key」的旧行为。
     const routeMaterial = factory.indexOf(
-      'const routeMaterial = route ? readRemoteCodexRouteMaterial(route) : undefined;',
+      'const routeMaterial = route ? readRemoteCodexRouteMaterial(route, remoteHostId) : undefined;',
     );
     const transportClass = factory.indexOf('classifyRemoteSessionTransport(remoteHostId)');
     const mcprGuard = factory.indexOf("transport === 'mcpr'", transportClass);

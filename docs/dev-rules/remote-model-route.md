@@ -34,6 +34,11 @@ P1 解决“组织 BYOK / 用户 API key 模型在 `psb:`、`mcpr:` Codex 上不
 - 组织 BYOK（`source: organization`，`auth.method: managed`）：`api-key-header` +
   `openai-responses` + 无 `requestPath` / `modelIdRewrite` / model-interface 改写时允许；
 - 用户自定义 API Key：同上，且没有无法表达的请求头；
+- 内置 Cindy Meka 仅对显式选定且由本人占用的 PSB Codex 会话开放。Host 验证本人
+  会话、现有供给租约、精确线路型号和档位；按任务、远端会话、型号和租约分别装配，
+  不与其他来源复用进程，不接受其他 transport 或跨线路热切换。推理复用现有 BYOK
+  bridge 与原生 Codex 重定向行为，不改变本机禁重定向、网关或其他来源。实际 Key
+  只走同一 spawn env；本地停止/丢弃租约不等于撤销已复制的远端 Key。
 - 其它来源（订阅 OAuth、`oauth-*`、`openai-chat` 本地桥、loopback、自带 requestPath /
   modelIdRewrite）继续拒绝，复用既有错误码；
 - Orca 远端 Codex Worker 在 P1 仍保持 gateway-only（现有 `xd` 强制不放开），并在文档中
@@ -96,8 +101,10 @@ getRemoteCodexTransport?: (remoteHostId: string, route?: RemoteCodexRouteHandle)
    - 其余 `headerOverride` 作为远端额外 header（密钥走 env）；
    - `forceCindyCodexOriginator` 为真时补 `originator: cindy`；
    - `credentialMode='provider-oauth'`。
-5. `routeKey`：`hash(providerId | endpoint | authKind | keyFingerprint | headerFingerprint |
-   credentialRevision)`，**不含 model**；key 只以 SHA-256 摘要参与，不进日志/错误。
+5. **普通 route** 的 `routeKey`：`hash(providerId | endpoint | authKind | keyFingerprint |
+   headerFingerprint | credentialRevision)`，**不含 model**；key 只以 SHA-256 摘要参与，不进
+   日志/错误。内置 Cindy Meka 的 routeKey 固定含 session／remoteHost／model／lease revision，
+   换模型必须重建远端任务（`[REMOTE_MODEL_SWITCH_ROUTE_CHANGE]`）。
 6. Material 存在 Host 内存（有界，按 `routeKey`），`getRemoteCodexTransport` 按 handle 取用；
    进程重启后重新解析。
 
@@ -110,9 +117,35 @@ getRemoteCodexTransport?: (remoteHostId: string, route?: RemoteCodexRouteHandle)
   `REMOTE_MODEL_SWITCH_ROUTE_CHANGE`；不新增 `REMOTE_MODEL_*` 码。
   进程重启 / material 缓存淘汰后旧 handle 失效时，`[REMOTE_CODEX_ROUTE_NOT_MATERIALIZED]`
   在 `sessionCreateHandler` 归到 `REMOTE_PROVIDER_UPDATING`，提示重试或重建任务。
-- 路由变更：`setModel` 重新解析并比较 `routeKey`；不同则抛
+- **内置 Cindy Meka 的准入分档**：Meka 分支（`resolveRemoteCodexRoute` 的 Meka 准入与
+  `assertWrite` 写前校验）只复用 `REMOTE_PROVIDER_UPDATING` / `REMOTE_PROVIDER_UNSUPPORTED`
+  这两个既有码，不新增 Meka 专用码；`sessionCreateHandler` 把
+  `[REMOTE_PROVIDER_UPDATING]` 归为**可重试**、`[REMOTE_PROVIDER_UNSUPPORTED]` 归为**永久
+  不可用**：
+  - 瞬时／可重试（`[REMOTE_PROVIDER_UPDATING]`）：没有供给服务或当前凭证租约、租约已
+    abort（正在重领）、供给快照非 `ready`（连接中或空目录）、PSB 会话状态读取失败／超时／
+    状态 store 未装配、读状态期间供给被换掉，以及准入或写前校验期间目录里的 Meka provider
+    消失（来源正在重建）。它们表示「这一刻还确认不了」，用户稍后重试即可。
+  - 永久（`[REMOTE_PROVIDER_UNSUPPORTED]`）：非 `psb:` transport（含 `mcpr:` / SSH，不回落
+    网关）、device-link invoke 来源、PSB 会话非本人创建或非本人当前占用、工作区不可写
+    （他人占用／客户端离线／未就绪）、所选型号或档位不在当前供给目录（含被停用）、PSB
+    会话处于需要重绑的终态、endpoint 为 loopback／localhost／非 HTTPS（远端一定不可达）。
+- `providerId` 先 `trim` 归一化再判来源：显式来源可能是 `" meka "` 这类带空白的输入，入口
+  只归一化一次，后续分支、routeKey 与错误信息都使用同一个值；否则会先命中 Meka 分支，再被
+  未归一化的字符串比较误拒。
+- `session.status === null` 按共享契约视为「未知」并放行（会话状态口径见
+  [PSB 远程会话 transport](psb-remote-session-transport.md)）：准入只拒
+  `psbSessionNeedsRebind(status)` 为真的终态。真正失效的会话会在建隧道时以
+  `[PSB_SESSION_STOPPED]` 等可行动错误 fail closed，因此「PSB 下发了客户端还不认识的
+  状态词」不得在准入阶段变成永久拒绝。
+- **普通 route** 的路由变更：`setModel` 重新解析并比较 `routeKey`；不同则抛
   `[REMOTE_MODEL_SWITCH_ROUTE_CHANGE]`，由 `runtimeSetModel` / `register` 映射；同 route
-  只换模型放行。
+  只换模型放行。内置 Cindy Meka 的 routeKey 固定含 session／remoteHost／model／lease
+  revision，换模型必须重建远端任务（`[REMOTE_MODEL_SWITCH_ROUTE_CHANGE]`）。
+- 档位是两条 Meka transport 的有意差异：本机 Meka Responses 代理遇到不支持的
+  `reasoning.effort` 时**舍弃该字段继续发送**（保留其它 `reasoning` 字段）；PSB 远端 Meka
+  在 `writeLine` 前置校验里对非法档位直接**拒绝该回合**（fail-closed），避免静默改变用户
+  已选档位。
 
 ## 4. Codex bridge 装载
 
@@ -175,6 +208,10 @@ getRemoteCodexTransport?: (remoteHostId: string, route?: RemoteCodexRouteHandle)
 - `remoteCodexRoute`：gateway / 组织 BYOK / 用户 key / 订阅 / openai-chat / requestPath /
   modelIdRewrite / loopback / mutation / 缺 key；断言 routeKey 不含明文 key、BYOK 不读
   gateway key、错误 marker 正确。
+- `remoteCodexRoute` 的本批 Meka 用例（与代码同批交付，按文件登记）：非 `psb:` transport
+  拒绝、非本人创建或占用的 PSB 会话拒绝、密钥只留主进程 material 而不进 handle／routeKey／
+  错误、`assertWrite` 对型号做前置校验（跨型号即拒绝该回合）、租约变化后旧 route 失效。
+  本节不列举具体用例名，用例数与通过状态，以及档位校验等未覆盖项见 §7.2。
 - `mcprCodexCapability`：gateway route 参数逐字节不变；BYOK route 只含一个 provider 块、
   name≠OpenAI、key 只在 `env`、`extraArgs` 不含 key；`originator` 只进 `http_headers`。
 - `maker-core`：route handle 传到 transport；同一 remoteHostId 不同 routeKey 不共享 host；
@@ -182,7 +219,7 @@ getRemoteCodexTransport?: (remoteHostId: string, route?: RemoteCodexRouteHandle)
 - 交付门禁：`pnpm test:unit:related`、涉及 package 的 `typecheck`、`pnpm check:dev-docs`、
   `pnpm check:test-hygiene`；真实 PSB 验收按 §6 未验证项登记。
 
-### 7.1 本轮验证现状（2026-11-30）
+### 7.1 P1 验证现状（2026-11-30）
 
 - 通过：`remoteCodexRoute` 22 例、`remoteCodexAvailability` 9 例、
   `mcprCodexCapability` 18 例、`remoteCcQueryFactory` 17 例、
@@ -198,3 +235,29 @@ getRemoteCodexTransport?: (remoteHostId: string, route?: RemoteCodexRouteHandle)
 - 2026-11-30 PSB 只读回执已确认：`cc-mgr 0.0.12` / `codex-package 0.166.0` 与 Cindy pin
   一致，`model_providers` 六字段通过 0.166.0 配置解析，PSB 不需要改代码；BYOK endpoint 与
   改后一轮 2xx 仍待持有组织 BYOK 的账号在 test 客户端发起。
+
+### 7.2 内置 Cindy Meka 准入验证现状（2026-12-02）
+
+- 通过：`remoteCodexRoute.test.ts` 36 例（§7.1 的 2026-11-30 基线为 22 例；本批 Meka 准入
+  13 例，本批加固新增 loopback 双尾点拒绝 1 例）、`codexProxyHost.test.ts` 388 例、
+  `pnpm --filter desktop run typecheck`、`pnpm check:test-hygiene`。
+- 新增用例已覆盖：分档错误码（瞬时 `[REMOTE_PROVIDER_UPDATING]` 与永久
+  `[REMOTE_PROVIDER_UNSUPPORTED]`）；成功路径的 handle 只含 routeKey／credentialMode／
+  `mekaExactModel`，`endpoint` 与 `apiKey` 只留在 Host 内存的 material（用于构造 bridge
+  header／env），不进 handle、routeKey、错误信息、IPC 与目录；`readRemoteCodexRouteMaterial`
+  校验 `remoteHostId` 与 `mekaExactModel`；`assertWrite` 拒绝跨型号，租约 abort 后拒绝继续写
+  （归可重试分类）；准入拒绝矩阵——非 `psb:` transport、device-link invoke、他人占用或非本人
+  创建、工作区不可写、会话终态、loopback／localhost／非 HTTPS endpoint、目录里没有所选型号。
+- loopback／本地主机判定已改为**去掉全部尾点后判定**（`https://localhost../v1` 这类输入在只去
+  一个尾点的旧实现里会漏判），与 Meka 供应侧的主机归一化口径一致；新增的 1 例即断言该输入被
+  永久拒绝且不物化可用 material。
+- **未覆盖（只登记，不得宣称已验证）**：准入与 `assertWrite` 对档位（`mekaSelectedEffort`、
+  `effort`／`reasoningEffort`）非法值的拒绝；目录里 Meka provider 被停用／消失的分支。
+- **`mekaScope` 交接线**：远端 transport 的消费侧已由 `mcprCodexTransport.test.ts` 覆盖
+  （6 例，本批 +2：写前逐行 `assertWrite` 拒绝且不写底层流、租约 abort 后关流恰好一次）；
+  但 `maker-host/index.ts` 把路线 material 的 `mekaScope: routeMaterial?.mekaPsb` 透传给
+  transport 的这一行仍未覆盖——删掉该行不会让任何用例变红（选项 optional，typecheck 也不拦）。
+- `codexProxyHost.test.ts` 388 例是本机 Codex 代理的回归基线，不覆盖 PSB 链路。
+- **未验证**：真实 PSB Meka 准入（真实 Connection JWT、上游 2xx）仍未实机验证。需在更新后
+  的 Desktop 上由持有效 PSB 身份的账号走完「本人占用的 PSB 工作区 → Codex → Cindy Meka
+  型号 → 发送」，确认 tunnel 建立且首轮推理 2xx；在此之前只登记合成用例与类型检查结论。
