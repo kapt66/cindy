@@ -3049,6 +3049,8 @@ function getCindyGhostsMcpDeps(
           callId,
           signal,
           sessionId: callSessionContext?.sessionId,
+          mekaPsbModelCall: !pageCall && !!callSessionContext?.sessionId && !callSessionContext.hostCaller &&
+            !callSessionContext.remoteHostId && (tool === 'submit' || tool === 'call_tool'),
           onProgress: pageCall?.onProgress,
         });
         // Meka：Unity Editor 启动是 Host 自有的恢复动作（meka-unity 特例）。

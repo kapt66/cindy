@@ -24,6 +24,9 @@ Connection 取令牌、Bearer HTTP 与限量 JSON 读取。远程工作区仍走
 路径参数只能是至多 64 个字符的大写 Jira key。Desktop 逻辑页复用已有 `cindy.request`
 管子，不开放给面板或随包 Node；宿主用发送源查物理实例，要求当前启用、批准且现有
 Connection resolver 认定逻辑身份为 Meka 提交、允许当前部署、允许当前组织 membership。
+逻辑身份以 Connection audience（`<orgSlug>:meka-submit`）为准；Meka 开发渠道安装采用的
+`pluginSlug` 是物理 runtime id（`meka-dev-<pluginId>-<8hex>`），不得用它与 `meka-submit`
+比较来判否，否则开发安装会被一律拒绝。
 每单还要求同一物理实例的在途本机模型调用，或由真实卡片派发器绑定到原卡及衍生卡的
 60 秒凭据；仅重开卡片更新窗口不会产生凭据。安装、账号或调用归属失效后不交付结果。
 插件不能选 URL、方法、路径、身份、audience、请求头或令牌，也不能调模型凭证接口。
@@ -87,8 +90,10 @@ Connection resolver 认定逻辑身份为 Meka 提交、允许当前部署、允
 
 ### 验证
 
-- Unit：`mekaPsbPluginAccess.test.ts` 生产 handler 验证固定走向、伪造调用、换号、
-  卡片过期及恶意或畸形响应；最小反例是合法调用加入原本可由插件指定的请求头或跨账号签发，
+- Unit：`meka-psb/__tests__/mekaPsbPluginAccess.test.ts`（14 例）生产 handler 验证固定走向、
+  伪造调用、换号、卡片过期及恶意或畸形响应；dev 渠道物理 `pluginSlug` + 逻辑 audience 可通过、
+  audience／membership 不匹配拒绝，及固定 `GET /api/submissions/...` 路径的 origin／pathname
+  断言均有覆盖。最小反例是合法调用加入原本可由插件指定的请求头或跨账号签发，
   旧网络槽测试不覆盖新宿主路由。单跑 2.18 秒（Vitest 统计）。
 - 插件 VM unit：`meka-submit.host.test.ts` 从真实打包入口验证 `get`、能力探针、
   评审人历史与直连分支；最小反例是已声明能力的宿主拒绝后仍回落，旧测试只模拟直连。

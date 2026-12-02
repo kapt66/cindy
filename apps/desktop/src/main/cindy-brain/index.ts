@@ -753,6 +753,8 @@ import { readModelDisableOverrides } from '../maker-host/model-disable-store.js'
 import { isCatalogMediaModelVisible } from './mediaDisplayVisibility.js';
 import { readProviderOrder } from '../maker-host/provider-order-store.js';
 import { guardedOutboundFetch, outboundFetch, createOutboundHttpAgent } from '../maker-host/outbound-fetch.desktop.js';
+import { createMekaPsbPluginAccess } from '../meka-psb/mekaPsbPluginAccess.js';
+import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
 import { setGhostToolApprovalResolver } from '../maker-host/mcp-tool-approval-policy.js';
 import { createHostToolRuntime, disposePluginHostTools, hasPluginHostTools, reconcilePluginHostTools } from '../mcp-integrations/hostToolCaller.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
@@ -7295,6 +7297,30 @@ function captureGhostNetworkRequestGuard(ghostId: string): () => void {
   };
 }
 
+function captureMekaPsbPluginInstallation(id: string): (() => void) | null {
+  const ghost = findGhostForPhysicalStoragePart(id);
+  if (!ghost?.enabled || ghost.approval.state !== 'approved' || installedGhostStoragePart(ghost) !== id) return null;
+  const assertCurrent = captureGhostNetworkRequestGuard(id);
+  return () => {
+    assertCurrent();
+    if (!findGhostForPhysicalStoragePart(id)?.enabled) throw new Error('PERMISSION_DENIED');
+  };
+}
+
+const mekaPsbPluginAccess = createMekaPsbPluginAccess({
+  getAuthState,
+  getPsbOrigin: () => resolvePsbEndpoint().origin,
+  isOwnerTransitioning: () => isGhostBoundaryPending() || isAppSessionBoundaryPending(),
+  tokens: {
+    getToken: request => getConnectionTokenProvider().getToken(request),
+    invalidate: request => getConnectionTokenProvider().invalidate(request),
+  },
+  fetch: (url, init) => outboundFetch(url, init),
+  captureInstallation: captureMekaPsbPluginInstallation,
+  resolvePluginAuthorization: resolveConnectionAudienceForGhost,
+  getModelCallSignal: (id, callId) => getGhostPipeDispatcher().getMekaPsbModelCallSignal(id, callId),
+});
+
 // 内置《Cindy MCP Apps 页面生成手册》的 CDN 引用(cindy.fetch 自动带给业务后端)；
 // 开发版 0.0.0 与找不到手册时为 null。
 const bundledMcpAppsManual = createMcpAppsManualResolver({
@@ -11250,7 +11276,11 @@ export function registerGhostIpc(): void {
     // 未知 kind 明确拒绝，避免接口悄悄扩面。
     if (type === 'host-request') {
       const kind = (payload as { kind?: unknown } | null)?.kind;
-      if (kind === 'app-context') return currentGhostAppContext();
+      if (kind === 'app-context') return { ...currentGhostAppContext(), mekaPsbPluginReads: 1 };
+      if (kind === 'meka-psb') {
+        return mekaPsbPluginAccess.handleMekaPsbPluginRead(id, payload,
+          () => !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id);
+      }
       if (kind === 'control-points') return { ok: true, points: ghostControlPointInfo(id) };
       if (kind === 'cindy-preference') {
         return getGhostConfiguredMediaModel(

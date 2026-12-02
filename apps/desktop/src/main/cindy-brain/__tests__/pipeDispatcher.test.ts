@@ -337,6 +337,71 @@ describe('caller cancellation', () => {
   });
 });
 
+// Regression: plugin PSB reads are authorized by `getMekaPsbModelCallSignal` only, and
+// that signal comes from this dispatcher's pending table (wired as `getModelCallSignal`
+// in cindy-brain/index.ts). meka-psb/__tests__/mekaPsbPluginAccess.test.ts injects a fake
+// signal, so a regression that grants it to an unflagged call, a call without an owning
+// session, or a call belonging to another plugin would not be caught there.
+// Rule: docs/dev-rules/meka-psb-host-access.md「每单还要求同一物理实例的在途本机模型调用」;
+// ghost.ts sets `mekaPsbModelCall` only for local, non-pageCall/non-hostCaller/non-remote
+// submit/call_tool calls. Minimal failing input: any of the three gates below returning a
+// live signal lets an unauthorized plugin call read PSB submissions. tier: unit (pure DI,
+// no Electron); measured: this file 86 tests in 2.6s locally.
+describe('Meka model-call authorization signal', () => {
+  const PSB_GHOST = fakeGhost({
+    manifest: {
+      ...fakeGhost().manifest,
+      id: 'meka-psb-tools',
+      tools: [{ name: 'call_tool', description: '分派' }],
+    },
+    dir: '/fake/brain/meka-psb-tools',
+  });
+  const MODEL_CALL = { ghostId: 'meka-psb-tools', tool: 'call_tool', args: {} };
+
+  it('authorizes only while the flagged, session-bound call is in flight, then revokes it', async () => {
+    const h = makeHarness({ ghost: PSB_GHOST });
+    const pending = h.dispatcher.callGhostTool({
+      ...MODEL_CALL, callId: 'psb-call', sessionId: 'task-1', mekaPsbModelCall: true,
+    });
+    const signal = h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call');
+    expect(signal).not.toBeNull();
+    expect(signal).toBe(h.dispatcher.getPendingCallSignal('meka-psb-tools', 'psb-call'));
+    h.dispatcher.cancelSessionCalls('task-1');
+    await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(signal!.aborted).toBe(true);
+    expect(h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call')).toBeNull();
+  });
+
+  it('does not authorize the same call for another plugin id', async () => {
+    const h = makeHarness({ ghost: PSB_GHOST });
+    const pending = h.dispatcher.callGhostTool({
+      ...MODEL_CALL, callId: 'psb-call', sessionId: 'task-1', mekaPsbModelCall: true,
+    });
+    expect(h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call')).not.toBeNull();
+    expect(h.dispatcher.getMekaPsbModelCallSignal('other-plugin', 'psb-call')).toBeNull();
+    h.dispatcher.handleToolResult('meka-psb-tools', { callId: 'psb-call', ok: true, result: 'ok' });
+    await expect(pending).resolves.toEqual({ ok: true, result: 'ok' });
+  });
+
+  it('does not authorize an in-flight call dispatched without the model-call flag', async () => {
+    const h = makeHarness({ ghost: PSB_GHOST });
+    const pending = h.dispatcher.callGhostTool({ ...MODEL_CALL, callId: 'psb-call', sessionId: 'task-1' });
+    expect(h.dispatcher.getPendingCallSignal('meka-psb-tools', 'psb-call')).not.toBeNull();
+    expect(h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call')).toBeNull();
+    h.dispatcher.handleToolResult('meka-psb-tools', { callId: 'psb-call', ok: true, result: 'ok' });
+    await expect(pending).resolves.toEqual({ ok: true, result: 'ok' });
+  });
+
+  it('does not authorize a flagged call that has no owning session', async () => {
+    const h = makeHarness({ ghost: PSB_GHOST });
+    const pending = h.dispatcher.callGhostTool({ ...MODEL_CALL, callId: 'psb-call', mekaPsbModelCall: true });
+    expect(h.dispatcher.getPendingCallSignal('meka-psb-tools', 'psb-call')).not.toBeNull();
+    expect(h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call')).toBeNull();
+    h.dispatcher.handleToolResult('meka-psb-tools', { callId: 'psb-call', ok: true, result: 'ok' });
+    await expect(pending).resolves.toEqual({ ok: true, result: 'ok' });
+  });
+});
+
 describe('资格审(结构化错误分类)', () => {
   it('未装入 → GHOST_NOT_FOUND', async () => {
     const h = makeHarness({ ghost: null });

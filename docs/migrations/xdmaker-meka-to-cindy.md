@@ -9009,7 +9009,9 @@ Meka 不可通过菜单或双击重命名，保留停用和恢复。
 线协议不变。复用现有 PSB HTTPS 部署选择与本人 Connection Bearer，
 Sub2API Key 不落盘。插件通用网络继续访问原有工单路由，但不能调用模型领钥端点。
 接口、并发与回退边界见
-[Meka 会话模型过滤](../dev-rules/meka-model-filter.md)。会话菜单的只读名单覆盖本机 Meka、
+[Meka 会话模型过滤](../dev-rules/meka-model-filter.md)。领取、租约与到期、本机 Responses
+边界见 [Meka 模型供应](../dev-rules/meka-model-supply.md)，插件 PSB 只读接入见
+[PSB 宿主接入](../dev-rules/meka-psb-host-access.md)。会话菜单的只读名单覆盖本机 Meka、
 PSB 远程工作区与 MCPRouter 远程项目的草稿/会话，进入/切换范围读一次、每次打开模型菜单刷新；
 `xd` 消费 cindy-ai 名单，内置 `openai`、Pi 原生 `openai-codex`、组织 BYOK
 `byok-openai-codex` 与多账号 ChatGPT 订阅来源消费 openai-codex 名单，兼容 `chatgpt/`、
