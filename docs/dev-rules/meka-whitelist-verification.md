@@ -4530,30 +4530,38 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 **与上游的关系**：刻意新增（Meka 私有）。上游没有 PSB transport 与 Meka 托管来源；上游同步
 时按本项验收，不得退回「任意 `remoteHostId` 都走网关／SSH 探针」，也不得让非本人占用放行。
 
-### WL-35 PSB 远程 Meka 会话只接受本机主人输入（2026-12-02 登记）
+### WL-35 PSB 远程 Meka 会话只接受本机主人输入（2026-12-02 登记；同日补入队前置拒绝）
 
 **保护的不变量**：内置 Cindy Meka 托管来源 + PSB 远程工作区（`psb:`）+ codex 的会话，只接受
-**本机主人在这台 Desktop 上发起的输入**。直接发送、队列投递（drain）与插话（steer）走**同一
-主进程判据**：命中共享任务来源（`sharedTaskAuthor`，含持久化消息上的来源）、device-link 客户端
-或 device-link 调用上下文时返回 `PERMISSION_DENIED`，不投递、不产生副作用；不存在「发送被拦、
-换成排队／插话即可绕过」的旁路。队列 drain 转发来源标识后经发送入口，插话在
-`assertInputAllowed` 调用同一个判据函数。判定在主进程受理输入时完成，不依赖界面置灰；会话
-meta 读取失败按「无法确认」放行（send 仍可用本批已持有的 createOpts 兜底命中），不让一次 DB
-抖动把普通 device-link／共享 send 变成硬失败。**不改变其它路径**：其它 PSB 会话（非 Meka 托管
-来源）、普通本地任务与其它远端任务的既有输入路径不变。
+**本机主人在这台 Desktop 上发起的输入**。直接发送、入队（`maker:input:enqueue`）、队列投递
+（drain）与插话（steer）走**同一主进程判据**：命中共享任务来源（`sharedTaskAuthor`，含持久化
+消息上的来源）、device-link 客户端或 device-link 调用上下文（`isDeviceLinkInvoke()`；共享任务
+访客同走 device-link invoke）时返回 `PERMISSION_DENIED`，不投递、不产生副作用；不存在「发送
+被拦、换成排队／插话即可绕过」的旁路。入队门禁放在读到会话行之后、**附件物化与写队列之前**：
+命中即就地拒绝，避免 drain 才拒并按队首恢复成失败项后阻塞其后本机消息；判据直接复用发送前
+刚读到的会话行（`sessionRoute`）与 wire `createOpts`，不再多读一次 DB。队列 drain 转发来源
+标识后经发送入口，插话在 `assertInputAllowed` 调用同一个判据函数。判定在主进程受理输入时
+完成，不依赖界面置灰；会话 meta 读取失败按「无法确认」放行（send 仍可用本批已持有的 createOpts
+兜底命中），不让一次 DB 抖动把普通 device-link／共享 send 变成硬失败。**不改变其它路径**：
+其它 PSB 会话（非 Meka 托管来源）、普通本地任务与其它远端任务的既有输入路径不变。
+
+**已知边界**：本修只挡新入队。崩溃恢复或升级前已在持久化快照里的同类条目仍按 drain 时序拒绝
+（沿用既有队首失败恢复），清理这些旧条目不在本修范围。
 
 **代码锚点**：`apps/desktop/src/main/maker-ipc/register.ts` 的
-`assertMekaManagedPsbOwnerInput`（`maker:send` 包装与 steer 的 `assertInputAllowed` 共用），
+`assertMekaManagedPsbOwnerInput`（`maker:send` 包装、`maker:input:enqueue` handler 与 steer 的
+`assertInputAllowed` 共用；enqueue 的调用点在附件物化与 `agent-input-coordinator` 写队列之前），
 队列来源透传在 `apps/desktop/src/main/maker-ipc/agent-input-coordinator.ts`。产品口径见
 [远程工作区](../product-rules/psb-remote-workspace-sessions.md) §3.1。
 
 **自动化门禁**：`pnpm --filter desktop exec vitest run src/main/maker-ipc/__tests__/agent-input-coordinator.test.ts`。
-2026-12-02 实跑：**762 例**通过（含 send 对 device-link／共享来源拒绝、steer 对 device-link
-拒绝、本机主人与普通非 Meka 任务放行、DB 读失败不升级为硬失败）；`pnpm --filter desktop run typecheck` 通过。
+2026-12-02 实跑：**763 例**通过（含 send 对 device-link／共享来源拒绝、steer 对 device-link
+拒绝、入队前置拒绝——命中时队列无新增且不物化附件、判据位置先于附件物化／写队列／调度续跑，
+本机主人与普通非 Meka 任务放行、DB 读失败不升级为硬失败）；`pnpm --filter desktop run typecheck` 通过。
 
 **实机验证**：**未执行**。需真实 PSB 会话 + device-link 控制端（手机／另一台电脑）与共享任务
-访客：向该会话发送均被拒且会话无新输入、本机主人输入正常；同时在非 Meka 的 PSB 会话上回归
-device-link／共享输入仍可用。合成用例不能替代该实机步骤。
+访客：向该会话直接发送、入队与插话均被拒且会话无新输入、队列无新增条目，本机主人输入正常；
+同时在非 Meka 的 PSB 会话上回归 device-link／共享输入仍可用。合成用例不能替代该实机步骤。
 
 **与上游的关系**：刻意新增（Meka 私有安全边界）。上游没有 PSB transport 与 Meka 托管来源；
 上游同步时按本项验收，不得让远端／共享输入重新可达，也不得把该守卫扩大到其它 PSB 会话。
