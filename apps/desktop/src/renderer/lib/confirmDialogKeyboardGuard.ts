@@ -127,10 +127,21 @@ export function shouldSwallowOutsideConfirmDialogKey(
   return true;
 }
 
-/** 测试用：清空模块级状态（provider 换文件 / 用例之间不互相泄漏）。 */
-export function __resetConfirmDialogKeyboardGuardForTests(): void {
+/**
+ * 清空键盘闸门的运行期状态（保留订阅者）。
+ *
+ * 模块级状态的生命周期属于 `ConfirmDialogProvider`：provider 卸载后没有它能消费这些键，
+ * 残留的「刚关框」抑制会让下一个渲染树（次级窗口 / 测试用例）误吞 Escape / Enter。
+ * 因此 provider 卸载时归还这份状态（见 `ConfirmDialogProvider` 的清理 effect）。
+ */
+export function resetConfirmDialogKeyboardGuardState(): void {
   openDialogs = 0;
   lastDialogKey = null;
   suppressed = null;
+}
+
+/** 测试用：清空模块级状态（provider 换文件 / 用例之间不互相泄漏）。 */
+export function __resetConfirmDialogKeyboardGuardForTests(): void {
+  resetConfirmDialogKeyboardGuardState();
   settledListeners.clear();
 }

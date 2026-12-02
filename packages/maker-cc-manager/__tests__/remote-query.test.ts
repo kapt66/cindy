@@ -368,6 +368,11 @@ describe('RemoteQuery', () => {
   // 此前 remote-query 只 end 队列、把 reason/detail 丢掉，上层只剩通用
   // `[REMOTE_DAEMON_CLOSED]`，本地 UI 只显示 `Session <id> is closed`，需要跨仓
   // 对 journal 才能排障（2026-11-26 PSB cc-mgr 远端会话实报）。
+  //
+  // 契约（上游不变）：error 型 closed 在 drain 完缓冲事件后由 iterator **抛出** daemon
+  // 原文（见上方 `drains buffered SDK events before surfacing the bounded, redacted
+  // daemon error`）。本用例守住的是同一事件上 Meka 新增的诊断回调：`onSessionClosed`
+  // 必须在抛出前收到 reason/detail，否则调用方拿不到 daemon 的根因。
   it('surfaces the daemon session/closed reason and detail', async () => {
     const closed: Array<{ reason: string; detail?: string }> = [];
     const remote = await createRemoteQuery({
@@ -378,7 +383,7 @@ describe('RemoteQuery', () => {
         closed.push(info);
       },
     });
-    await drainToDone(remote);
+    await expect(drainToDone(remote)).rejects.toThrow(/ENOENT/);
     expect(closed).toHaveLength(1);
     expect(closed[0]!.reason).toBe('error');
     expect(closed[0]!.detail).toContain('ENOENT');

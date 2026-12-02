@@ -15,6 +15,7 @@ import {
   noteConfirmDialogDismissKey,
   noteConfirmDialogOpened,
   noteConfirmDialogSettled,
+  resetConfirmDialogKeyboardGuardState,
   shouldSwallowOutsideConfirmDialogKey,
 } from '@/lib/confirmDialogKeyboardGuard';
 
@@ -359,6 +360,9 @@ function useConfirmSlot(hooks: ConfirmSlotHooks = {}): ConfirmSlot {
 
 export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
+  // 键盘闸门的模块级状态由本 provider 拥有：卸载后没有它能消费 Enter / Esc，
+  // 残留抑制会误吞下一个渲染树（次级窗口 / 测试用例）的按键，这里归还状态。
+  useEffect(() => () => resetConfirmDialogKeyboardGuardState(), []);
   // 模块初始化时跑一次性清理,放进 useRef 兜底防止 React StrictMode 双跑(虽然
   // 内部 sentinel 已经够防,这里 ref 只是让闭包语义更清晰)。
   const cleanupOnceRef = useRef(false);
