@@ -30,9 +30,9 @@ export async function downloadVerifiedPlugin(
   url: string,
   expected: { sizeBytes: number; sha256: string },
   targetPath: string,
-  options: PluginDownloadOptions = {},
   /** Display-only progress callbacks; they never change how the package is fetched or checked. */
   progress?: Pick<DownloadOptions, 'onProgress' | 'onRetry' | 'onVerifying'>,
+  options: PluginDownloadOptions = {},
 ): Promise<void> {
   const channelMaxBytes = options.maxBytes ?? PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES;
   if (!Number.isSafeInteger(channelMaxBytes) || channelMaxBytes <= 0) {

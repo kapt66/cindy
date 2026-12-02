@@ -4148,7 +4148,7 @@ export class PluginMarketService {
                   }
                 : {}),
             };
-      await downloadVerifiedPlugin(download.url, download, tempPath, downloadOptions, options.progress?.callbacks);
+      await downloadVerifiedPlugin(download.url, download, tempPath, options.progress?.callbacks, downloadOptions);
       requireSameMarketOwner(owner);
       const inspected = await getGhostManager().inspect(tempPath, 'stored-release');
       if (!('rejection' in inspected)) {
