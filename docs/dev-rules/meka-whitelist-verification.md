@@ -1562,7 +1562,10 @@ Agent 建议预选只在交棒 resume 后由插件应用一次（文件/评审�
 P4 工作区根 / Git instance+submodulePath 去重，`仓库 N/M` 按实际仓库数；单仓库不显示
 「跳过此仓库」，多仓库按仓库组跳过。③ 确认/回执卡用富文本 hero + 仓库卡片 + 信息区（不再
 整串表格式行），Host 高度内容自适应（user `min-h-160px`、上限 48dvh/440；receipt
-`max-h-clamp(200,45dvh,420)`），body `px-3 py-2`、唯一滚动、footer 固定。
+`max-h-clamp(200,45dvh,420)`），body `px-3 py-2`、唯一滚动、footer 固定。④ **旧 packaged
+宿主单仓回退**：旧宿主仍返回 `MEKA_BATCH_SOURCE_UNTRUSTED`/`MEKA_BATCH_TARGET_UNSUPPORTED`
+时，插件对单仓、非交棒场景退回「原生确认 → 一个 `executor-request`」旧链（多仓/交棒仍
+fail closed，不拆多次确认）；这是插件兼容降级，不是宿主安全门放宽。
 旧插件 / 旧宿主 / 升级前已落库的旧 HTML 卡继续走原卡位、180 秒累计等待与旧确认链；
 不新增 manifest 权限槽、不改跨端协议、不要求重装或重新授权。**已知限制（不得写成已支持）**：
 取消/终态回执仍在 `MessageStream` 历史里随历史滚动（输入框上方只固定活动卡，未改）；声明式
@@ -1590,7 +1593,8 @@ approve、P1-1 `mekaOnlyKeys` 参数 allowlist 与 `message` 展示）；rendere
 （choices/role/choice 载荷）、`flow/cards.js`（`flowRichHero/Section/RepoCard/Definition/
 Message`）、`flow/stage.js`（确认/回执富文本）、`flow/targets.js`（`flowRepoKey` /
 `flowRepoCount` / `flowCanSkipTarget`）、`flow/advice.js`（Agent 建议预选）、`flow/scope.js`
-（fl:done 不再带 disabled）、`host/kv-compact.js`（`FLOW_ACTIVE_STALE_MS` /
+（fl:done 不再带 disabled）、`flow/batch-run.js`（`flowHostBatchApprove` 旧宿主单仓回退 /
+`flowExecuteLegacySingle`）、`host/kv-compact.js`（`FLOW_ACTIVE_STALE_MS` /
 `compactStaleActiveFlowRuns` 超时 active 收口、终态摘要、/kv 整包压缩）、
 `host/state-compact.js`（v1 压缩）、`host/ledger.js`（`kvPutInner` 每次写先清理）。契约与验证
 现状见 [Meka 提交流程卡](meka-submit-flow-card.md)，旧卡兼容见
@@ -1607,9 +1611,10 @@ Renderer flow-card **18** 通过；ui:check `flow-user-html,flow-user-scope,tick
 900×720 × Light/Dark **6/6**（`artifacts/ui-check/meka-submit-dock-pZrd8C`，commit
 `dadda08dae` dirty、Electron），富文本预览 `artifacts/ui-check/meka-rich-preview.png`；
 完整 8 case × 3 视口矩阵沿用迭代三 **48/48**（`BfzyxT`）。插件 **313 测试**通过、
-`main.js` **877,635B** / SHA-256
-`4D7BB06635CCF593020F677D608948F48EDB59B14863B0B1CDFF51CADA887FBD`（历史旧值
-864,217 / 7130522A… 仅作记录）。
+`main.js` **877,966B** / SHA-256
+`7400FED34BA17D62B3647C965B996C80A518003976C01DE1B1737C2A941F7B9B`（历史旧值
+877,635 / 4D7BB066…、864,217 / 7130522A… 仅作记录）。插件测试含「旧宿主单仓来源拒绝：
+退回旧原生确认链并完成单仓提交」。
 证据索引见 [2026-12-01 设计证据](../design-evidence/2026-12-01-meka-submit-flow-card.md)。
 
 **实机验证**（2026-12-02，口径按交付审查修正）：dev Desktop 真实会话（session `ef977d8e`）
@@ -1627,7 +1632,9 @@ default 10→9，其余 9 个未动）、P4 Code Review **#6531354**（评审人
 校验，风险见上）；Git 批次、多仓库/多评审人、同根多 CL、按仓库组跳过、失败回滚；重启与
 历史回放的墓碑/回执；真实 hints 预选效果；完整 360×360/390×480 矩阵（沿用 BfzyxT）；
 11 语言/窄窗目检；macOS / Linux、手机/IM/远端观看端；取消/终态回执仍留历史（未改）；
-`facts` 绝对路径体积未处理。单页夹具 mock 了 scope 与 action 桥，不能替代上述实机验收。
+`facts` 绝对路径体积未处理；**旧 packaged 宿主单仓回退只有插件单测，未在真实旧 asar 联调**，
+多仓/交棒 fail-closed 未在旧宿主实机验证。单页夹具 mock 了 scope 与 action 桥，不能替代上述
+实机验收。
 
 ### WL-11 Meka 项目、角色与正式事项
 

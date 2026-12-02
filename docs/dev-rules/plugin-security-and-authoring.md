@@ -219,8 +219,8 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   单个 `executor.targets` 最多 8 组 × 每组 16 个工具，重复 `ghostId` 自动合并。
 - Meka 提交批次是 Desktop Host 专用路径，不是通用免确认能力。**2026-12-02 用户明确裁决：
   批次批准不再校验安装来源**——只要来源是本机已启用、逻辑身份为 `meka-submit` 的实例
-  （含 packaged 版本里的 dev / 手动安装副本）即可；`MEKA_BATCH_SOURCE_UNTRUSTED` 不再作为
-  用户可见失败分支存在。`index.ts:mekaSourceEligible` 只要求本机启用 + 身份匹配；
+  （含 packaged 版本里的 dev / 手动安装副本）即可；`MEKA_BATCH_SOURCE_UNTRUSTED` 在新宿主
+  不再作为用户可见失败分支存在（旧 packaged 宿主仍可能返回，见下条兼容回退）。`index.ts:mekaSourceEligible` 只要求本机启用 + 身份匹配；
   `mekaBatchExecutorIdentity` 只要求「本机启用 + 版本满足」，开发运行时优先按逻辑 id 映射，
   不再要求市场账本身份；插件直接 `cindy.send` 的 `meka-submit-batch-approve`（没有经过卡片
   点击的 `noteMekaAction`）由 Host 用 `runId + revision` 合成动作 id
@@ -234,6 +234,14 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   不能用这条裁决放宽正式包的其他来源校验，也不能据此给其它插件补批次能力。旧版本的普通
   工具调用不因此失效；`mekaBatchMarketIdentity` 仍服务流程卡点击的 owner/安装证据校验等
   其它既有链路，只是不再决定批次批准资格。
+- **旧 packaged 宿主兼容（2026-12-02，插件侧回退）**：旧 packaged 宿主（用户运行中的
+  CindyMeka 旧 asar）仍会对单仓批次返回 `MEKA_BATCH_SOURCE_UNTRUSTED` /
+  `MEKA_BATCH_TARGET_UNSUPPORTED`。插件 `flowHostBatchApprove` 对**单仓、非交棒**的这两个
+  code 返回 `unsupported`，退回既有的「原生确认 → 一个 `executor-request`」链路
+  （`flowExecuteLegacySingle`），旧宿主也能完成单仓提交；**多仓或交棒仍 fail closed**（提示
+  升级客户端、保留选择），不拆成多次确认。**新宿主的根修在 host（来源校验移除）；旧宿主靠
+  插件单仓回退**——这是兼容降级，不是宿主安全门放宽，不能写成「正式包来源校验已放宽」。
+  单测：`旧宿主单仓来源拒绝：退回旧原生确认链并完成单仓提交`（313 全过）。
 - `meka-submit-batch-approve` 接收 `callId/runId/revision/summary/entries`。无卡片 `note`
   时按本机已启用来源合成动作（同一张卡已进入原生确认/批次执行时拒绝第二次批准）；随后
   Host 从精确参数生成实际顺序、仓库、文件、去向，与流程摘要一起显示在一个原生确认框中，

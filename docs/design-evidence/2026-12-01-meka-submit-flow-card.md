@@ -246,6 +246,13 @@ node apps/desktop/scripts/ui-page/cli.mjs --page meka-submit-dock `
 - **批次批准来源门禁移除（用户裁决）**：不再校验 market 安装来源；保护改为原生确认框 +
   精确执行计划 + args allowlist。风险：失去来源证明，本机已启用且自称 `meka-submit` 的副本
   可发起批准，安全依赖真人确认。详见流程卡 §6。
+- **旧 packaged 宿主兼容（插件侧单仓回退，2026-12-02）**：旧 asar 仍会对单仓批次返回
+  `MEKA_BATCH_SOURCE_UNTRUSTED` / `MEKA_BATCH_TARGET_UNSUPPORTED`；插件 `flowHostBatchApprove`
+  对单仓、非交棒场景把这两个 code 当 `unsupported`，退回「原生确认 → 一个 `executor-request`」
+  旧链（`flowExecuteLegacySingle`），旧宿主也能完成单仓提交；**多仓/交棒仍 fail closed**，
+  不拆多次确认。**新宿主根修在 host；旧宿主靠插件回退**——这是兼容降级，不是宿主安全门
+  放宽。单测「旧宿主单仓来源拒绝：退回旧原生确认链并完成单仓提交」已加（313 全过，插件
+  `main.js` 现为 **877,966B / SHA-256 `7400FED3…1F7B9B`**；旧 877,635 / 4D7B 仅记录）。
 - **单页证据**：900×720、Light/Dark、zh-CN 重跑 `flow-user-html,flow-user-scope,
   ticket-choices` → **6/6 passed**，产物 `artifacts/ui-check/meka-submit-dock-pZrd8C/`
   （commit `dadda08dae` dirty、Electron）；富文本确认/回执预览截图
@@ -255,5 +262,5 @@ node apps/desktop/scripts/ui-page/cli.mjs --page meka-submit-dock `
   （先热更新验证，再在重启后的 dev 实例按持久化卡重建复核）。该任务报告为准，本页不重复。
 - **未验证**：**没有**在迭代七新代码上重跑完整 submit-through-native；用户截图里的
   **#6533100 是用户环境事件，不属于本仓实机步骤**；多仓库/同根多 CL 的真实 P4/Git 批次、
-  按仓库组跳过、失败/取消回执的真实高度与双模式目检未覆盖。本补充不构成设计师/用户目检
-  批准。
+  按仓库组跳过、失败/取消回执的真实高度与双模式目检未覆盖；旧 packaged 宿主单仓回退只有
+  插件单测，**未在真实旧 asar 联调**。本补充不构成设计师/用户目检批准。

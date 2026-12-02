@@ -9193,7 +9193,8 @@ Meka 模型供应文档。
   SHA-256 `2EF8D9B050D03FCB0AE6F0143B146CEEC30BE6813604136733AC9D7366D447DA`（迭代三时点；
   第五轮已升到 **313 测试 / 864,025 字节 / 5B2CDDD0…054A90**；第六轮 `main.js` 变为
   **863,927 字节 / 1D4864B5…604E0FDA2**；交付审查后曾为 **864,217 字节 / 7130522A…12F094E**；
-  迭代七当前为 **877,635 字节 / 4D7BB066…A887FBD**，见下多节）。
+  迭代七当前为 **877,966 字节 / 7400FED3…1F7B9B**（历史 877,635 / 4D7BB066… 仅记录），
+  见下多节）。
   **未验证**：footer/相对路径/建议预选与 Agent hints 的真实会话效果、真实插件/批准/执行器、
   `/kv` 修复后的真实 Host 复验、重启与历史回放、11 语言目检、macOS/Linux、手机/IM/远端；
   PSB 结算后点击不覆盖声明式卡、index flow-scope owner 仅单测；取消/终态回执仍留历史
@@ -9222,7 +9223,8 @@ Meka 模型供应文档。
 - **验证现状（第五轮）**：插件 **313 测试**通过；`main.js` **864,025 字节** / SHA-256
   `5B2CDDD0D0D7C00270E90CC2B638D8B7EAFB3A46134BCFCDF7A1779839054A90`（第五轮时点；第六轮
   曾变为 **863,927 / 1D4864B5…604E0FDA2**，交付审查后曾为 **864,217 / 7130522A…12F094E**；
-  迭代七当前为 **877,635 / 4D7BB066…A887FBD**，见下节）；Host/Renderer/ui:check 本轮无变化
+  迭代七当前为 **877,966 / 7400FED3…1F7B9B**（历史 877,635 / 4D7BB066… 仅记录），见下节）；
+  Host/Renderer/ui:check 本轮无变化
   （沿用迭代三：Host 82 例、Renderer 51/66 含旧路径 18、ui:check 48/48）。
   **未验证**：修复后的真机备份/真实 Host `/kv` 未复测；多会话并发自动取消的实际体验、
   facts 路径体积未处理；取消/终态回执仍留历史（未改）。
@@ -9270,7 +9272,8 @@ Meka 模型供应文档。
   2 个，新提交可写（不再 64KB 拒绝）。
 - **验证现状（第六轮/迭代五 + 交付审查）**：插件 **313 测试**；`main.js` **864,217 字节** /
   SHA-256 `7130522A4DA15DC1B7C0EF85EA5BEFAB2C321EAABED8FA766CEF0A03312F094E`（迭代七当前
-  877,635 / 4D7BB066…A887FBD，见下节）；Host
+  877,966 / 7400FED3…1F7B9B（历史 877,635 / 4D7BB066…、864,217 / 7130522A… 仅记录）；
+  Host
   flow-card **17 例** + ghostExecutorSlot **15 例**；Renderer flow-card **18 例**（本轮新增
   1 条）；ui:check `flow-user-html,flow-user-scope,ticket-choices` 900×720 × Light/Dark
   **6/6**（`artifacts/ui-check/meka-submit-dock-B8NmzV`）。
@@ -9291,6 +9294,13 @@ Meka 模型供应文档。
   allowlist。**风险**：失去安装来源证明，本机任何已启用且自称 `meka-submit` 的副本都能发起
   批准请求，安全依赖真人点击原生确认；不得据此弱化确认框/计划/allowlist，也不得给其它插件
   补批次能力。
+- **旧 packaged 宿主兼容（插件侧单仓回退）**：旧 asar 仍会对单仓批次返回
+  `MEKA_BATCH_SOURCE_UNTRUSTED` / `MEKA_BATCH_TARGET_UNSUPPORTED`；插件
+  `flowHostBatchApprove` 对单仓、非交棒场景把这两个 code 当 `unsupported`，退回既有的
+  「原生确认 → 一个 `executor-request`」链路（`flowExecuteLegacySingle`），旧宿主也能完成
+  单仓提交；**多仓/交棒仍 fail closed**，不拆多次确认。**新宿主根修在 host；旧宿主靠插件
+  回退**，这是兼容降级，不是宿主安全门放宽。单测「旧宿主单仓来源拒绝：退回旧原生确认链并
+  完成单仓提交」已加（313 全过）。
 - **仓库单位与跳过**：插件 `flowRepoKey` 按 P4 工作区根 / Git instance+submodulePath 去重；
   `flowCanSkipTarget = flowRepoCount>1`——单仓库不显示「跳过此仓库」，多仓库按仓库组跳过；
   scope 页 `仓库 N/M` 按实际仓库计数（P4 同根多 CL 算一个仓库）。
@@ -9300,10 +9310,10 @@ Meka 模型供应文档。
   Host `MekaFlowCardShell` 高度改内容自适应（user `min-h-160px/max-h-48dvh/440`、
   receipt `max-h-clamp(200,45dvh,420)`），body `px-3 py-2`，footer 固定；ui fixture 高度
   断言改为「内容适配且不超上限」。
-- **验证（迭代七）**：插件 **313 测试**；`main.js` **877,635 字节** / SHA-256
-  `4D7BB06635CCF593020F677D608948F48EDB59B14863B0B1CDFF51CADA887FBD`（历史旧值
-  864,217 / 7130522A… 仅作记录）；Host ghostExecutorSlot **15**、flow-card **17**、
-  ghostCardStore **24**、Renderer flow-card **18** 通过；ui:check
+- **验证（迭代七）**：插件 **313 测试**（含旧宿主单仓回退）；`main.js` **877,966 字节** /
+  SHA-256 `7400FED34BA17D62B3647C965B996C80A518003976C01DE1B1737C2A941F7B9B`（历史旧值
+  877,635 / 4D7BB066…、864,217 / 7130522A… 仅作记录）；Host ghostExecutorSlot **15**、
+  flow-card **17**、ghostCardStore **24**、Renderer flow-card **18** 通过；ui:check
   `flow-user-html,flow-user-scope,ticket-choices` 900×720 × Light/Dark **6/6**
   （`artifacts/ui-check/meka-submit-dock-pZrd8C`，commit `dadda08dae` dirty）；富文本预览
   `artifacts/ui-check/meka-rich-preview.png`；stale-card 实机证据见其任务报告

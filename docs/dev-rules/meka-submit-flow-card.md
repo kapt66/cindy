@@ -8,6 +8,7 @@ scope 工作区相对路径与 `selected||suggested` 默认勾选、`fl:done` �
 footer 直出上限 4→6。第六轮补：P0/P1 修复与真机口径修正（P4 写入一次在 P0 修复前；修复后
 多步到确认卡已验证，完整 submit-through-native 未重跑，§9）。第七轮补：批次批准不再校验
 安装来源（用户裁决，§6）、仓库单位/跳过（§3.5）、富文本确认/回执与内容自适应高度（§3.7）。
+第八轮补：旧 packaged 宿主单仓回退（§6，插件兼容降级）。
 代码锚点：
 [shared/mekaSubmitFlow.ts](../../apps/desktop/src/shared/mekaSubmitFlow.ts)、
 [main/cindy-brain/mekaSubmitFlow.ts](../../apps/desktop/src/main/cindy-brain/mekaSubmitFlow.ts)、
@@ -474,6 +475,18 @@ IPC 层（`ghosts:meka-submit:scope`）还要求受信主窗、当前焦点会�
   **风险边界（如实登记）**：失去安装来源证明；本机任何已启用且自称 `meka-submit` 的副本都能
   发起批准请求，安全依赖原生确认框的真人点击。不能据此弱化确认框/计划/allowlist，也不能给
   其它插件补批次能力。
+- **旧 packaged 宿主的单仓回退（2026-12-02，插件侧兼容）**：旧 packaged 宿主（当前用户运行中
+  的 CindyMeka 旧 asar）仍会对批次批准返回 `MEKA_BATCH_SOURCE_UNTRUSTED` /
+  `MEKA_BATCH_TARGET_UNSUPPORTED`（**新宿主已不再返回这两个 code**）。插件
+  `flowHostBatchApprove` 把**单仓、非交棒**场景的这两个 code 当作 `unsupported`，回退到既有
+  的「原生确认 → 一个 `executor-request`」链路（`flowExecuteLegacySingle`），让旧宿主也能
+  完成单仓提交。**多仓或交棒仍 fail closed**（提示升级客户端、保留选择），不拆成多次确认、
+  不绕过原生确认。
+  口径：**新宿主的根修在 host（来源校验移除）；旧宿主靠插件单仓回退**——这是兼容降级，不是
+  宿主安全门放宽，不能写成「正式包来源校验已放宽」。
+- 单测：插件 `旧宿主单仓来源拒绝：退回旧原生确认链并完成单仓提交`（模拟旧宿主返回
+  `MEKA_BATCH_SOURCE_UNTRUSTED`，断言一次原生确认、一个 `executor-request`、回执 completed、
+  失败卡不出现该 code）；多仓/交棒的不支持路径仍由既有用例锁定。
 - **展示 = 执行参数（2026-12-01 P1-1）**：原生确认弹窗里的每一项都由同一份执行参数
   （`mekaPlanLine`）生成；P4 `p4_submit` 与 Git `git_submit` 的 args 走 **allowlist**
   （`mekaOnlyKeys`），未知键直接拒绝整批批准，避免「弹窗没显示、执行时却带上」。提交信息
@@ -568,10 +581,10 @@ IPC 层（`ghosts:meka-submit:scope`）还要求受信主窗、当前焦点会�
   声明式载荷、cardSeq、动作修订、prompt/intent/selection/choice/role、choices single/multi、
   旧宿主回落、点击不返回、交棒返回、receipt 先于返回、Agent 建议预选、终态立即压缩、
   v1 僵尸清理与 v2 active 草稿 30 分钟自动收口、评审人 >3 位拒绝并停在原步骤、仓库单位/
-  跳过与富文本确认/回执；`main.js` **877,635 字节**，SHA-256
-  `4D7BB06635CCF593020F677D608948F48EDB59B14863B0B1CDFF51CADA887FBD`（构建产物，
-  本次按文件读取核对；历史旧值 864,217 / 7130522A… 仅作记录）；`check-module-layout.mjs`
-  通过。
+  跳过与富文本确认/回执、旧 packaged 宿主单仓回退；`main.js` **877,966 字节**，SHA-256
+  `7400FED34BA17D62B3647C965B996C80A518003976C01DE1B1737C2A941F7B9B`（构建产物，
+  本次按文件读取核对；历史旧值 877,635 / 4D7BB066…、864,217 / 7130522A… 仅作记录）；
+  `check-module-layout.mjs` 通过。
 - **真机 E2E（2026-12-01 迭代五，口径已按交付审查修正）**：
   - **P4 写入成功过一次（P0 修复前）**：dev Desktop 真实会话（session `ef977d8e`）走完
     ticket → scope → reviewers → confirm → **native confirm** → executor；P4 新建 CL
@@ -599,6 +612,9 @@ IPC 层（`ghosts:meka-submit:scope`）还要求受信主窗、当前焦点会�
   正式包来源路径未复验**；保护只剩原生确认框、精确执行计划与 args allowlist。
 - 仓库单位/跳过与富文本确认/回执卡只由插件单测 + 单页夹具验证；**多仓库真实 P4/Git 批次、
   同根多 CL、按仓库组跳过、失败/取消回执的真实文案与高度**未实机验证。
+- 旧 packaged 宿主的单仓回退只有插件单测（模拟 `MEKA_BATCH_SOURCE_UNTRUSTED`），**没有在
+  真实旧 asar 上联调**；多仓/交手的 fail-closed 分支也未在旧宿主实机验证。该回退只是兼容
+  降级，不能当作正式包来源校验放宽。
 - 真实 Host 重启 / 历史回放 / 跨会话切换时的墓碑与回执：真机观察过「等待期间重启 Desktop
   后重新发起流程正常」「Agent 回复期间停止 → 输入队列暂停 → 继续发送后新卡出现」，但
   **卡片历史回放、跨会话切换的墓碑状态**仍未系统验证。
