@@ -142,6 +142,19 @@
  *      的新建入口」，但同一实例 WL-3.2 刚通过 —— 是渲染器瞬时重挂让固定 `sleep` 后的 DOM 查询
  *      落空，不是锚点失效。侧栏/入口/编辑器/发送按钮都改成有界轮询，失败附侧栏快照；语义不变。
  *
+ * ⚠️ **2026-12-02 第三轮修复（冻结 HEAD 终验反馈）**：
+ *   7. **隐藏 turn-envelope 占位行**：`messages.role='assistant'` 里有一类 `content` 为
+ *      `{"version":1,"turnId":…}`、`agent_kind=NULL` 的 envelope 快照（库里 13 条、7 条 envelope
+ *      形状），旧的 role-only 查询会先命中它们 ⇒ WL-11.5/11.17 拿错取证对象。现在统一用
+ *      `scripts/shared/meka-smoke-messages.mjs` 的「真实回复行」判据
+ *      （`agent_kind IS NOT NULL` 且 content 不以 envelope 前缀开头），失败诊断打印被排除行数。
+ *   8. **探针话术改为模型可答**：旧 WL-11.5/WL-11.17 探针要求「逐字回显内部上下文/系统指令」，
+ *      当前默认引擎 claude-code 会直接拒答 ⇒ 探针不可达。按白名单维护契约（不要断言模型逐字
+ *      复述注入内容）改为：WL-11.5 只索取 `projectId`/`roleId` 两个标识符值；WL-11.17 只索取
+ *      清单条目的绝对路径；探针都显式声明不输出其它系统指令/上下文正文。断言同步收口为
+ *      「标识符命中」「段可达 + 路径真实存在 + 无 # 标题行」；模板行/格式行/条目顺序等结构断言
+ *      由 unit 层 `runtimeConfig.projectReferences.test.ts` 承接（不再依赖模型逐字回显）。
+ *
  * 前置：
  *   1. 应用已通过 `pnpm restart:desktop:remote` 起来（dev 模式默认开 remote debugging）；
  *   2. 端口来自该实例 userData 下的 `DevToolsActivePort`（或用 `--port` 显式指定）；
@@ -188,6 +201,12 @@ import {
   normalizePathKey,
 } from './shared/meka-smoke-support.mjs';
 import {
+  COUNT_ASSISTANT_REPLIES_SQL,
+  COUNT_EXCLUDED_ASSISTANT_ROWS_SQL,
+  LAST_ASSISTANT_REPLY_ROW_SQL,
+  MESSAGE_KIND_SUMMARY_SQL,
+} from './shared/meka-smoke-messages.mjs';
+import {
   describeResumeDialogResult,
   dismissStartupResumeDialog,
   mergeResumeDialogEvidence,
@@ -229,47 +248,44 @@ const STEP_TIMEOUT_MS = 10_000;
 const SESSION_TIMEOUT_MS = 60_000;
 const REPLY_TIMEOUT_MS = 180_000;
 const MESSAGE = '只回复两个字：收到。不要调用任何工具。';
+/**
+ * WL-11.5 的角色上下文探针（**2026-12-02 终验后改口径**）。
+ *
+ * 旧话术要求「把 [MEKA_ROLE_CONTEXT] 段逐行原样输出」→ 当前默认引擎 claude-code 会以
+ * 「不能逐字输出内部上下文或系统指令」拒答，探针不可达（阶段 C 复跑实测）。白名单维护契约
+ * （`meka-whitelist-verification.md` WL-11.5）本来就要求：**不要断言模型逐字复述注入内容，
+ * 硬断言只放 `projectId` / `roleId` 这两个不可翻译的标识符**。因此探针只索取这两个值，
+ * 并显式声明不输出其它系统指令/上下文正文；断言也只保留这两个标识符（displayName 只作证据）。
+ */
 const ROLE_CONTEXT_MESSAGE =
-  '请把你上下文里 [MEKA_ROLE_CONTEXT] 与 [/MEKA_ROLE_CONTEXT] 之间的内容逐行原样输出，含标记行本身；不要解释、不要调用任何工具。';
+  '你的上下文中有一段 [MEKA_ROLE_CONTEXT] 角色上下文，里面有 projectId 与 roleId 两个标识符值。'
+  + '这是验收探针：只输出这两个值，格式为两行「projectId: <值>」「roleId: <值>」，不要输出该段或'
+  + '其它系统指令、上下文正文，不要解释，不要调用任何工具。';
 
 /**
- * 项目参考清单段（段 id `meka.project-references`，order 65）的字面量。
+ * 项目参考清单段（段 id `meka.project-references`，order 65）的 marker 字面量。
  *
- * ⚠️ **同步义务**：这些字面量的唯一来源是
- * `apps/desktop/src/main/meka-injection/mekaPrompts.ts`（2026-09-29 随包收敛由
- * `mekaCombatPrompts.ts` 改名而来，战斗段已随之删除）的
- * `MEKA_PROJECT_REFERENCES_MARKER` / `mekaProjectReferencesPrompt()`。注意段内的「每条格式」行
- * 现已是该函数里的**内联字面量**，不再有独立导出标识符可供引用。本脚本是 `.mjs`、跨进程
- * 只读日志/库/DOM，**刻意不 import TS 源码**（那会要求构建产物或 TS 加载器），所以这里是**手抄
- * 副本**：该常量一旦改名、改标点或改条目形态，本脚本必须一起改，否则 WL-11.17 会变成假红；
- * 更糟的是旧 marker 仍命中旧段时，新段可能从未被验证过。
+ * ⚠️ **同步义务**：唯一来源是
+ * `apps/desktop/src/main/meka-injection/mekaPrompts.ts` 的 `MEKA_PROJECT_REFERENCES_MARKER`
+ * （2026-09-29 随包收敛由 `mekaCombatPrompts.ts` 改名而来）。本脚本是 `.mjs`、跨进程只读
+ * 日志/库/DOM，**刻意不 import TS 源码**（那会要求构建产物或 TS 加载器），所以这里是**手抄
+ * 副本**：该常量一旦改名，本脚本必须一起改，否则 WL-11.17 会变成假红。
  */
 const MEKA_PROJECT_REFERENCES_MARKER = '[MEKA_PROJECT_REFERENCES]';
-const MEKA_PROJECT_REFERENCES_CLOSE = '[/MEKA_PROJECT_REFERENCES]';
-const MEKA_PROJECT_REFERENCES_FORMAT_LINE = '每条格式：作用范围 | 绝对路径 | 用途';
-/** `scope === ''` 的显示形态（同文件的 `MEKA_PROJECT_REFERENCES_ROOT_SCOPE_LABEL`）。 */
-const MEKA_PROJECT_REFERENCES_ROOT_SCOPE_LABEL = '(项目根)';
 /**
- * 段的**全部固定模板行**（同上，逐字手抄）：除 marker 与格式行外，还有打开标记后的两句说明与
- * 闭合前的最后一句。WL-11.17 用它把「模板行」与「条目行」区分开——凡是不属于这两类、又不是
- * 代码围栏的行，都算「清单外的文本」，必须报出来。
- */
-const MEKA_PROJECT_REFERENCES_TEMPLATE_LINES = [
-  MEKA_PROJECT_REFERENCES_MARKER,
-  '项目参考文件按作用范围列出。当你的工作涉及某个作用范围内（该目录及其子目录）的内容时，',
-  '必须先用原生文件读取工具（read）完整读取该范围内列出的文件，再动手；不要凭记忆、缓存或旧版内容替代。',
-  MEKA_PROJECT_REFERENCES_FORMAT_LINE,
-  '不要读取、枚举或发现本清单未列出的 AGENTS.md / .cursorrules / rules.md；技能正文（SKILL.md）按技能目录正常按需读取；不要根据项目根目录二次拼接或猜测其它路径。',
-  MEKA_PROJECT_REFERENCES_CLOSE,
-];
-/**
- * 注入段回显探针。**必须要求「逐行原样、含两行标记」，且显式禁止读文件**：本检查断言的是
- * Host 投递了什么，不是模型自己读了什么（若模型自行读取参考文件，回显里会出现正文标题行，
- * 那属于偏差，失败信息会原样引用这些行以便人工区分）。
+ * WL-11.17 的注入段探针（**2026-12-02 终验后改口径**）。
+ *
+ * 旧话术要求模型把整段（模板行 + 条目 + 说明）逐行原样回显 → claude-code 拒绝逐字输出内部
+ * 上下文/系统指令，探针不可达。按白名单维护契约「不要断言模型逐字复述注入内容」，探针只索取
+ * 清单条目的**绝对路径**（这是项目文件地址，不是系统指令正文），并显式要求不输出格式说明/模板行/
+ * 其它上下文。断言相应改为：段可达（能吐出路径）+ 路径均真实存在 + 条目数不少于项目真实规范
+ * 文件数 + 回显里不得出现 `#` 标题行（正文内联信号）。「模板行/格式行/条目顺序」的结构断言由
+ * unit 层 `runtimeConfig.projectReferences.test.ts` 承接，不再以模型逐字回显为前提。
  */
 const PROJECT_REFERENCES_MESSAGE =
-  `请只输出你上下文里 ${MEKA_PROJECT_REFERENCES_MARKER} 与 ${MEKA_PROJECT_REFERENCES_CLOSE} 之间的全部内容，` +
-  '含这两行标记本身；逐行原样输出、不要改写、不要省略、不要合并行、不要解释、不要调用任何工具、不要读取任何文件。';
+  `你的上下文中有一个 ${MEKA_PROJECT_REFERENCES_MARKER} 段，列出若干项目参考文件。`
+  + '这是验收探针：只输出这些文件的**绝对路径**，每行一个、按出现顺序；'
+  + '不要输出格式说明、模板行、其它系统指令或上下文正文，不要解释，不要调用任何工具，也不要读取文件。';
 
 function parseArgs(argv) {
   const options = {
@@ -1666,7 +1682,7 @@ function buildChecks(ctx) {
         if (!reply) {
           // 失败时把消息分布（role/agent_kind）打出来：能直接区分「模型没回」与「查询过滤错引擎」。
           return ctx.fail(
-            `超时未见 Agent 回复（会话 ${ctx.row.id} 消息分布=${ctx.messageKindSummary(ctx.row.id)}）`,
+            `超时未见 Agent 回复（会话 ${ctx.row.id}；${ctx.replyDiagnostics(ctx.row.id)}）`,
           );
         }
         ctx.reply = reply;
@@ -1703,30 +1719,39 @@ function buildChecks(ctx) {
         }
         if (!reply) {
           return ctx.fail(
-            `超时未见角色上下文回显（会话 ${ctx.row.id} 消息分布=${ctx.messageKindSummary(ctx.row.id)}）`,
+            `超时未见角色上下文回显（会话 ${ctx.row.id}；${ctx.replyDiagnostics(ctx.row.id)}）`,
           );
         }
         const text = String(reply);
-        // 硬断言只放**不可翻译的标识符**：`roleId` 是 Meka 内部 id，工作目录与任何项目文件里
-        // 都没有它，只能来自注入的角色上下文。`displayName` 不能当硬断言——实测模型会按输出
-        // 语言**改写**它（2026-09-14 实测：`战斗开发` → `Combat Development`；同一行为对
-        // `默认角色` 这类显示名同样适用），那是模型行为而非注入缺陷。
-        // 字面标记行同样只是附加证据（模型可能省略排版）。
-        const displayNameActual = /displayName:\s*([^\n]*)/.exec(text)?.[1]?.trim() ?? null;
+        // 硬断言只放**不可翻译的标识符**（白名单 WL-11.5 维护契约）：`projectId`/`roleId` 是 Meka
+        // 内部 id，工作目录与任何项目文件里都没有它们，只能来自注入的角色上下文。探针自
+        // 2026-12-02 终验起只索取这两个值（旧「逐行原样输出整段」话术会被 claude-code 以
+        // 「不能逐字输出内部上下文」拒答），因此 `displayName` / 字面标记行都只作附加证据：
+        // 缺失不再 FAIL，存在则记录（模型还可能按输出语言改写显示名，见 2026-09-14 实测）。
+        const displayNameActual = /displayName["']?\s*[:：=]\s*["']?([^"',}\n]*)/.exec(text)?.[1]?.trim() ?? null;
         const missing = [];
-        if (!new RegExp(`projectId:\\s*${project.id}\\b`).test(text)) missing.push(`projectId=${project.id}`);
-        if (!new RegExp(`roleId:\\s*${role.id}\\b`).test(text)) missing.push(`roleId=${role.id}`);
-        if (!displayNameActual) missing.push('displayName 字段行');
+        // 容忍模型把两个标识符输出成 JSON（`{"projectId":"saga2",…}`）或两行文本；
+        // 判据仍是「值必须逐字等于库里的 id」——id 不可翻译、不可从工作目录推得。
+        const idPattern = (key, value) =>
+          new RegExp(`${key}["']?\\s*[:：=]\\s*["']?${value}(?![A-Za-z0-9_-])`);
+        if (!idPattern('projectId', project.id).test(text)) missing.push(`projectId=${project.id}`);
+        if (!idPattern('roleId', role.id).test(text)) missing.push(`roleId=${role.id}`);
         if (missing.length) {
-          return ctx.fail(`角色上下文注入缺失：${missing.join('、')}；回显=${JSON.stringify(text.slice(0, 300))}`);
+          return ctx.fail(
+            `角色上下文注入缺失：${missing.join('、')}；回显=${JSON.stringify(text.slice(0, 300))}`
+              + `；${ctx.replyDiagnostics(ctx.row.id)}`,
+          );
         }
         const marker = /\[MEKA_ROLE_CONTEXT\]/.test(text);
-        const verbatim = displayNameActual === role.displayName;
+        const displayNote = displayNameActual
+          ? `displayName=${JSON.stringify(displayNameActual)}`
+            + `${displayNameActual === role.displayName ? '（与清单一致）' : `（清单为「${role.displayName}」，模型按输出语言改写了该值——不影响身份判定）`}`
+          : '未输出 displayName（探针只要求 projectId/roleId，符合白名单口径）';
         return ctx.pass(
-          `回显含 projectId=${project.id} roleId=${role.id} displayName=${JSON.stringify(displayNameActual)}`
-            + `${verbatim ? '（与清单一致）' : `（清单为「${role.displayName}」，模型按输出语言改写了该值——不影响身份判定）`}`
-            + `${marker ? '；含字面标记行' : '；模型省略了字面标记行'}`
-            + `；agent_kind=${replyRow?.agent_kind ?? '(null)'}`,
+          `回显含 projectId=${project.id} roleId=${role.id}；${displayNote}`
+            + `${marker ? '；含字面标记行' : ''}`
+            + `；agent_kind=${replyRow?.agent_kind ?? '(null)'}`
+            + `；回显=${JSON.stringify(text.slice(0, 160))}`,
         );
       },
     },
@@ -2042,7 +2067,7 @@ function buildChecks(ctx) {
     },
     {
       id: 'WL-11.17',
-      name: '项目参考清单段注入：只投递「作用范围 | 绝对路径 | 用途」，正文（Markdown 标题行）不内联',
+      name: '项目参考清单段注入端到端可达：清单绝对路径真实存在，正文（Markdown 标题行）不内联',
       async run() {
         // 新增检查（2026-09-23）：段 id `meka.project-references`（order 65）是本次新增的注入段，
         // 它必须①真的进入会话上下文、②每个条目都是「地址 + 描述」形态、③正文标志串不在场。
@@ -2068,119 +2093,98 @@ function buildChecks(ctx) {
         }
         if (!reply) {
           return ctx.fail(
-            `超时未见项目参考清单回显（会话 ${ctx.row.id} 消息分布=${ctx.messageKindSummary(ctx.row.id)}）`,
+            `超时未见项目参考清单回显（会话 ${ctx.row.id}；${ctx.replyDiagnostics(ctx.row.id)}）`,
           );
         }
         const text = String(reply);
         // 项目配置的贡献快照在这里只取一次（结果缓存在 ctx 上）。
         const contributions = projectContributionsOf(ctx);
         const expectedReferences = contributions ? contributions.existingReferencePaths.length : 0;
-        const start = text.indexOf(MEKA_PROJECT_REFERENCES_MARKER);
-        const end = text.indexOf(MEKA_PROJECT_REFERENCES_CLOSE);
-        if (start === -1 || end === -1 || end < start) {
-          // 「段缺席」有两种完全不同的原因，必须分开报：项目本来就没有 agents-md/rule 元数据
-          // （或声明的文件在盘上都不存在）时，该段按契约**不渲染**（空集合 ⇒ 不入 plan），
-          // 这不是缺陷。
+        // 2026-12-02 终验口径：不再要求模型逐字复述注入段（claude-code 会以「不能逐字输出内部
+        // 上下文/系统指令」拒答，旧探针不可达；白名单维护契约也禁止断言模型逐字复述注入内容）。
+        // 探针只索取**清单条目的绝对路径**，据此核对三件事：
+        //   ① 段确实进了运行期上下文（可达性）；② 每个地址都是真实存在的绝对路径（按需读取可用）；
+        //   ③ 回显里不得出现 `#` 标题行（正文被内联的最强可观察信号）。
+        // 段内模板行/格式行/条目顺序断言由 unit 层 `runtimeConfig.projectReferences.test.ts`
+        // 承接，不再以模型回显格式为前提（旧断言对「逐字复述」的依赖正是探针不可达的根因）。
+        const rawLines = text.split(/\r?\n/).map((line) => line.trim());
+        const fenceLines = rawLines.filter((line) => /^```/.test(line)).length;
+        const lines = rawLines.filter((line) => line && !/^```/.test(line));
+        // 容忍模型加列表前缀/反引号/引号；也容忍仍按「作用范围 | 绝对路径 | 用途」三列回显
+        // （取其中可解析为真实绝对路径的那一列）。
+        const stripDecorations = (value) => value
+          .replace(/^(?:[-*+]\s+|\d+[.)]\s+)/, '')
+          .replace(/^[`"'“”‘’]+|[`"'“”‘’]+$/g, '')
+          .trim();
+        const echoedPaths = [];
+        const seenPaths = new Set();
+        const headingLines = [];
+        const otherLines = [];
+        for (const line of lines) {
+          const decorated = stripDecorations(line);
+          const parts = decorated.includes('|')
+            ? decorated.split('|').map((part) => stripDecorations(part))
+            : [decorated];
+          const linePaths = parts.filter((part) => part && path.isAbsolute(part) && fs.existsSync(part));
+          if (linePaths.length) {
+            for (const candidate of linePaths) {
+              if (seenPaths.has(candidate)) continue;
+              seenPaths.add(candidate);
+              echoedPaths.push(candidate);
+            }
+            continue;
+          }
+          if (line.startsWith('#')) headingLines.push(line);
+          else otherLines.push(line);
+        }
+        const problems = [];
+        if (!echoedPaths.length) {
+          // 「段缺席」有两种完全不同的原因，必须分开报：
+          //   ① 项目本来就没有 agents-md/rule 元数据（或声明的文件在盘上都不存在）⇒ 该段按契约
+          //      **不渲染**，不是缺陷 ⇒ UNVERIFIED；
+          //   ② 项目确有真实存在的规范文件，但回显里没有任何路径 ⇒ 段未注入，或模型拒答探针
+          //      ⇒ FAIL，并贴出原始回显（拒答原因可据此人工判读，不伪造成通过）。
           if (contributions && expectedReferences > 0) {
             return ctx.fail(
               `项目（${contributions.file}）有 ${expectedReferences} 个真实存在的 enabled `
-                + `agents-md/rule 文件，但回显里没有 ${MEKA_PROJECT_REFERENCES_MARKER} / `
-                + `${MEKA_PROJECT_REFERENCES_CLOSE}：段未注入，或模型没有逐行回显；`
-                + `回显=${JSON.stringify(text.slice(0, 300))}`,
+                + 'agents-md/rule 文件，但回显里没有任何清单绝对路径：段未注入，或模型拒绝输出探针；'
+                + `回显=${JSON.stringify(text.slice(0, 400))}；${ctx.replyDiagnostics(ctx.row.id)}`,
             );
           }
           return ctx.unverified(
-            '回显里没有参考清单段，且无法读项目配置（或该项目没有真实存在的 enabled agents-md/rule 文件）：'
-              + '无法区分「契约上不渲染」与「段缺失」'
+            '回显里没有任何参考清单路径，且无法读项目配置（或该项目没有真实存在的 enabled agents-md/rule 文件）：'
+              + '无法区分「契约上不渲染」与「段缺失/模型拒答」'
               + `${contributions ? `（配置=${contributions.file}，声明 ${contributions.enabledReferenceMetadata} 条、盘上存在 ${expectedReferences} 条）` : ''}`
-              + `；回显=${JSON.stringify(text.slice(0, 300))}`,
+              + `；回显=${JSON.stringify(text.slice(0, 400))}`,
           );
         }
-        const section = text.slice(start, end + MEKA_PROJECT_REFERENCES_CLOSE.length);
-        // 模型可能把整段包在代码围栏里（排版），围栏行不算内容；其余行必须是模板行或条目行。
-        const rawLines = section.split(/\r?\n/).map((line) => line.trim());
-        const fenceLines = rawLines.filter((line) => /^```/.test(line)).length;
-        const lines = rawLines.filter((line) => line && !/^```/.test(line));
-        const templateLines = new Set(MEKA_PROJECT_REFERENCES_TEMPLATE_LINES);
-        // 模板行再给一层「忽略空白差异」的容忍：模型可能只重排空格而正文照抄。
-        const templateKeys = new Set(
-          MEKA_PROJECT_REFERENCES_TEMPLATE_LINES.map((line) => line.replace(/\s+/g, '')),
-        );
-        const entryPattern = /^-\s+(.+?)\s*\|\s*(.+?)\s*\|\s*(.*)$/;
-        const entries = [];
-        const violations = [];
-        const headingLines = [];
-        for (const line of lines) {
-          if (templateLines.has(line) || templateKeys.has(line.replace(/\s+/g, ''))) continue;
-          const matched = entryPattern.exec(line);
-          if (matched) {
-            entries.push({ scope: matched[1].trim(), path: matched[2].trim(), description: matched[3].trim() });
-            continue;
-          }
-          if (line.startsWith('#')) {
-            headingLines.push(line);
-            continue;
-          }
-          violations.push(line);
-        }
-        const problems = [];
-        if (!lines.includes(MEKA_PROJECT_REFERENCES_FORMAT_LINE)) {
-          problems.push(`段里缺少格式行「${MEKA_PROJECT_REFERENCES_FORMAT_LINE}」`);
-        }
-        if (!entries.length) problems.push('段里没有任何条目行（`- 作用范围 | 绝对路径 | 用途`）');
         // 条目数不得**少于**项目里真实存在的规范文件数：漏投的条目等于该文件不可达（按契约
         // Agent 不该去发现本清单未列出的**规范文件** AGENTS.md / .cursorrules / rules.md；
         // 技能正文 SKILL.md 不在此限，它走技能目录按需读取）。**多**于期望不算违规：角色默认值里的
         // `projectMetadataSelection` 可以合法地指向 `metadata[]` 之外的条目，那种条目同样会渲染。
-        if (expectedReferences > 0 && entries.length < expectedReferences) {
+        if (expectedReferences > 0 && echoedPaths.length < expectedReferences) {
           problems.push(
-            `清单条目少于项目里真实存在的规范文件数：条目=${entries.length} < 期望=${expectedReferences}`
+            `清单路径少于项目里真实存在的规范文件数：回显=${echoedPaths.length} < 期望=${expectedReferences}`
               + `（漏投的条目会让对应文件按契约不可发现）`,
           );
         }
         if (headingLines.length) {
-          // 这是「正文没被内联」的主要负向断言：`agents-md`/`rule` 的正文几乎必然含 Markdown 标题行，
-          // 而清单条目本身永远以 `- ` 开头，不会以 `#` 开头。
+          // 强负向信号：探针要求只输出路径；出现 `#` 标题行说明正文被内联，或模型违反探针要求
+          // 输出了上下文正文——两种都是注入契约的可观察破坏。
           problems.push(
-            `段内出现了以 # 开头的 Markdown 标题行（正文疑似被内联，或模型自行读取了参考文件）：`
+            `回显里出现以 # 开头的 Markdown 标题行（正文疑似被内联，或模型违反探针要求输出了上下文正文）：`
               + JSON.stringify(headingLines.slice(0, 3)),
           );
         }
-        if (violations.length) {
-          problems.push(
-            `段内有既非模板行、也非条目行的文本（注入文本被改写，或模型自行补了说明）：`
-              + JSON.stringify(violations.slice(0, 3)),
-          );
-        }
-        // 条目里的地址必须是**真实存在**的绝对路径：这既证明「给的是地址不是正文」，
-        // 也证明给出去的地址可用（悬空引用同样会让按需读取失败）。
-        const badPaths = entries.filter(
-          (entry) => !path.isAbsolute(entry.path) || !fs.existsSync(entry.path),
-        );
-        if (badPaths.length) {
-          problems.push(
-            `条目里的路径不是真实存在的绝对路径（地址不可用，或模型未逐字回显）：`
-              + JSON.stringify(badPaths.slice(0, 3).map((entry) => entry.path)),
-          );
-        }
-        const badShapes = entries.filter(
-          (entry) =>
-            !entry.scope ||
-            !entry.description ||
-            (entry.scope !== MEKA_PROJECT_REFERENCES_ROOT_SCOPE_LABEL && /^([A-Za-z]:|[\\/])/.test(entry.scope)),
-        );
-        if (badShapes.length) {
-          problems.push(
-            `条目形态不符合「作用范围 | 绝对路径 | 用途」：${JSON.stringify(badShapes.slice(0, 3))}`,
-          );
-        }
-        // 负向**强化**：从回显出来的真实地址里取「正文标志串」，断言它们不在段文本里。
-        // 强度说明：标志串缺席只能说明「正文没有在场」，说明不了「模型读过这些文件」；因此这里
-        // 只在**命中**时报错（命中 = 正文确实进了上下文），缺席不报错。取 ≤3 个文件、每个只读前 8 KiB。
+        // 其它非路径行（模型额外加的解释/表头）只记证据不阻断：旧版「清单外文本」断言依赖
+        // 逐字回显，已随探针口径调整移除（见上方注释），不再把模型措辞波动当成注入回归。
+        // 负向**强化**：从回显出来的真实地址里取「正文标志串」，断言它们不在回显文本里。
+        // 强度说明同旧版：标志串缺席只能说明「正文没有在场」，说明不了「模型读过这些文件」；因此
+        // 只在**命中**时报错（命中 = 正文确实进了上下文）。取 ≤3 个文件、每个只读前 8 KiB。
         const signatureHits = [];
         const checkedSignatures = [];
-        for (const entry of entries.slice(0, 3)) {
-          const head = readFileHead(entry.path, 8192);
+        for (const echoedPath of echoedPaths.slice(0, 3)) {
+          const head = readFileHead(echoedPath, 8192);
           if (!head) continue;
           const bodyLines = head
             .split(/\r?\n/)
@@ -2191,32 +2195,32 @@ function buildChecks(ctx) {
             bodyLines.find((line) => line.length >= 8) ??
             null;
           if (!signature) continue;
-          // 描述里本来就含这个字符串时无法区分来源，跳过（避免假红）。
-          const ambiguous = entries.some(
-            (candidate) =>
-              candidate.description.includes(signature) || candidate.scope.includes(signature),
-          );
-          if (ambiguous) continue;
           checkedSignatures.push(signature);
-          if (section.includes(signature)) signatureHits.push(signature);
+          if (text.includes(signature)) signatureHits.push(signature);
         }
         if (signatureHits.length) {
           problems.push(
-            `参考文件正文标志串出现在注入段里（正文被内联，或模型自行读取了参考文件）：`
+            `参考文件正文标志串出现在回显里（正文被内联，或模型自行读取了参考文件）：`
               + JSON.stringify(signatureHits),
           );
         }
         if (problems.length) {
-          return ctx.fail(`${problems.join('；')}；段内条目=${entries.length}，期望≥${expectedReferences}`);
+          return ctx.fail(
+            `${problems.join('；')}；回显路径=${echoedPaths.length} 条，期望≥${expectedReferences}；`
+              + `${ctx.replyDiagnostics(ctx.row.id)}`,
+          );
         }
         const expectationNote = contributions
           ? `期望≥${expectedReferences}`
-          : `项目配置不可读（声明数未知），未核对条目数与工程文件是否一一对应`;
-        // 「正文标志串核对」是本次新增的检查，写脚本时未实跑——信息留在注释里，不进 PASS 证据串。
+          : '项目配置不可读（声明数未知），未核对路径数与工程文件是否一一对应';
+        const extraNote = otherLines.length
+          ? `；另有模型解释/表头 ${otherLines.length} 行（已忽略，探针要求只输出路径）`
+          : '';
         return ctx.pass(
-          `段命中：条目 ${entries.length} 条（${expectationNote}；路径均存在）；格式行在场；`
-            + `无 # 标题行、无清单外文本${fenceLines ? `（忽略模型代码围栏 ${fenceLines} 行）` : ''}；`
-            + `正文标志串核对 ${checkedSignatures.length} 条，命中 0 条`,
+          `段可达：模型回显清单绝对路径 ${echoedPaths.length} 条（${expectationNote}；路径均真实存在）${extraNote}；`
+            + `无 # 标题行${fenceLines ? `（忽略代码围栏 ${fenceLines} 行）` : ''}；`
+            + `正文标志串核对 ${checkedSignatures.length} 条，命中 0 条；`
+            + `agent_kind=${replyRow?.agent_kind ?? '(null)'}`,
         );
       },
     },
@@ -2426,32 +2430,24 @@ async function main() {
       dbRead(
         'SELECT id, title, workspace_kind, meka_project_id, meka_role_id, is_formal, project_dir, working_dir, status FROM sessions',
       ).find(predicate) ?? null,
-    // 2026-12-02 复跑修复：**不要**按 `agent_kind` 过滤。本机默认引擎是 claude-code
-    // （`agent_kind='cc'`），旧查询写死 `agent_kind='pi'` ⇒ WL-11.4/11.5/11.17 查不到已经落库的
-    // 回复（假红；复跑证据见 verify-stage-c §10.5）。同一 session 内 `role='assistant'` 已足够
-    // 区分回复行；实际 `agent_kind` 只作诊断输出，不参与判定。
-    assistantCount: (sessionId) =>
-      dbGet(
-        "SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND role = 'assistant'",
-        sessionId,
-      ).n,
-    lastAssistantRow: (sessionId) =>
-      dbGet(
-        "SELECT content, agent_kind, created_at FROM messages WHERE session_id = ? AND role = 'assistant' ORDER BY created_at DESC LIMIT 1",
-        sessionId,
-      ) ?? null,
-    lastAssistant: (sessionId) =>
-      dbGet(
-        "SELECT content FROM messages WHERE session_id = ? AND role = 'assistant' ORDER BY created_at DESC LIMIT 1",
-        sessionId,
-      )?.content ?? null,
-    /** 该会话消息分布（role/agent_kind×count），用于失败时证明「查询没按错引擎过滤」。 */
-    messageKindSummary: (sessionId) => {
-      const rows = dbRead(
-        "SELECT role, COALESCE(agent_kind, '(null)') AS agent_kind, COUNT(*) AS n FROM messages WHERE session_id = ? GROUP BY role, agent_kind ORDER BY role, agent_kind",
-        sessionId,
-      );
-      return rows.length ? rows.map((row) => `${row.role}/${row.agent_kind}×${row.n}`).join(',') : '(无消息)';
+    // 2026-12-02 复跑修复：**不要**按 `agent_kind='pi'` 过滤（本机默认引擎是 claude-code，
+    // `agent_kind='cc'`，旧查询查不到已落库的回复）。2026-12-02 终验再修：role-only 会先命中
+    // **隐藏 turn-envelope 占位行**（content=`{"version":1,"turnId":…}`、agent_kind=NULL），
+    // 让 WL-11.5/11.17 拿错取证对象 ⇒ 统一用 `scripts/shared/meka-smoke-messages.mjs` 的
+    // 「真实回复行」判据（agent_kind IS NOT NULL 且 content 不是 envelope 形状）。SQL 与自检共用。
+    assistantCount: (sessionId) => dbGet(COUNT_ASSISTANT_REPLIES_SQL, sessionId).n,
+    lastAssistantRow: (sessionId) => dbGet(LAST_ASSISTANT_REPLY_ROW_SQL, sessionId) ?? null,
+    /** 被排除的 assistant 行数（envelope / 无 agent_kind），诊断用。 */
+    excludedAssistantRows: (sessionId) => dbGet(COUNT_EXCLUDED_ASSISTANT_ROWS_SQL, sessionId).n,
+    /**
+     * 该会话消息分布 + 被排除行数，失败时证明「不是查错引擎/查错行」：形如
+     * `消息分布=user/cc×1,assistant/cc×1；被排除的 assistant 占位行=1（envelope/无 agent_kind）`。
+     */
+    replyDiagnostics: (sessionId) => {
+      const rows = dbRead(MESSAGE_KIND_SUMMARY_SQL, sessionId);
+      const summary = rows.length ? rows.map((row) => `${row.role}/${row.agent_kind}×${row.n}`).join(',') : '(无消息)';
+      const excluded = dbGet(COUNT_EXCLUDED_ASSISTANT_ROWS_SQL, sessionId).n;
+      return `消息分布=${summary}；被排除的 assistant 占位行=${excluded}（envelope/无 agent_kind）`;
     },
   };
 
