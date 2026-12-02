@@ -17,7 +17,13 @@ describe('注入接线(源码级守卫)', () => {
     );
     // 注入链:normalized → withHandoff → withPlanReconcile → withGoalInactiveNote
     // → 引用说明 → 来源说明 → 客户端说明(元信息都在交接段之前)。
-    expect(source).toContain('prependPrivateChatContext(withGoalInactiveNote as HandoffWireMessage, replyQuoteNote, sessionId, deps.prepareSendUserMessage)');
+    // 引用说明的第 4 参按上游 `PrepareMessage` 契约传的是本地适配器 `prepareWireMessage`：
+    // Meka 的 prepared hooks 只服务真实用户消息，私有聊天（图片探针）只解包出
+    // 规范化后的 wire message —— 说明仍然只进 wire payload。
+    expect(source).toContain(
+      'prependPrivateChatContext(withGoalInactiveNote as HandoffWireMessage, replyQuoteNote, sessionId, prepareWireMessage)',
+    );
+    expect(source).toContain('const prepareWireMessage = async (');
     expect(source).toContain('prependNoteToWireUserMessage(withReplyQuoteNote as HandoffWireMessage, messageSourceNote)');
     // 环境说明经 wireNoteMemory 去重后再前置(内容没变就不重复),链路位置不变。
     expect(source).toContain("prependNoteToWireUserMessage(withSourceNote as HandoffWireMessage, plannedNotes['client-environment'])");

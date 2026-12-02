@@ -3289,9 +3289,10 @@ export function LegacyGhostRecoveryNotice({
 }
 
 function MarketRecommendationFace({
-  item, featured, layer, moving, metadataId, metadata, detailButton, actions, onIconLoadError,
+  item, surface, featured, layer, moving, metadataId, metadata, detailButton, actions, onIconLoadError,
 }: {
   item: PluginMarketItem;
+  surface: PluginMarketSurface;
   featured: boolean;
   layer?: 'current' | 'outgoing';
   moving: boolean;
@@ -3303,7 +3304,7 @@ function MarketRecommendationFace({
 }) {
   const { t } = useTranslation();
   const icon = usePluginMarketIcon(item, { deferUntilVisible: false });
-  const origin = pluginPresentationOrigin(item);
+  const origin = pluginPresentationOrigin(item, surface);
   const publisherFilter = publicPublisherFilter(item);
   return <div className="plugin-recommendation-face" data-recommendation-layer={layer}
     hidden={!layer} inert={moving || undefined} aria-hidden={layer !== 'current' || undefined}>
@@ -3457,7 +3458,7 @@ export function MarketPluginCard({
       const controls = layer === 'current' ? faceControls
         : layer === 'outgoing' && settledControls.current?.pluginId === outgoingId ? settledControls.current : undefined;
       return <MarketRecommendationFace key={candidate.pluginId} item={candidate} featured={featured}
-        layer={layer} moving={Boolean(outgoingId)} metadata={metadata} metadataId={metadataId}
+        surface={surface} layer={layer} moving={Boolean(outgoingId)} metadata={metadata} metadataId={metadataId}
         detailButton={controls?.detailButton} actions={controls?.actions}
         onIconLoadError={() => onIconLoadError(candidate)} />;
     })}
@@ -3508,7 +3509,6 @@ export function MarketPluginCard({
         <span className="flex min-w-0 flex-1 flex-col self-stretch pt-0.5">
           <span className="plugin-catalog-name-group plugin-market-row-name-group flex min-w-0 items-center gap-2">
             <span className="plugin-catalog-name truncate text-15 font-medium text-[var(--text-primary)]" title={item.name}>{item.name}</span>
-            <PluginPublisherBadge origin={origin} kind={item.publisherKind} />
             <span className="plugin-market-row-facts contents">
               {sourceMark}
               {metric === undefined ? (
@@ -3752,7 +3752,7 @@ export function GhostPluginCard({
     installationLabel = t(`mcpApps.source.${source?.kind ?? 'unknown'}`, { namespace: source?.namespace });
   }
   const visibleAuthor = origin === 'public' && publisherKind !== 'official' ? null : author;
-  const sourceMarkLabel = !origin || (origin === 'public' && !hasPublicBadge) ? installationLabel : undefined;
+  const sourceMarkLabel = origin === 'public' && !hasPublicBadge ? installationLabel : undefined;
   const installationMetadata = sourceMarkLabel ? undefined : installationLabel;
   const enabled = effectiveEnabled ?? item.enabled;
   const needsReapproval = onReapprove !== undefined &&
@@ -3885,6 +3885,11 @@ export function GhostPluginCard({
               <AttentionDot tone="awaiting" size={6} className="mt-px" />
             ) : unread ? (
               <AttentionDot size={6} className="mt-px" />
+            ) : null}
+            {sourceTag ? (
+              <span className="plugin-installed-source-tag inline-flex h-5 shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 text-11 font-medium leading-none text-[var(--text-secondary)]">
+                {sourceTag}
+              </span>
             ) : null}
           </span>
           <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2">
@@ -4042,7 +4047,7 @@ export function GhostPluginCard({
               {mekaDevError}
             </span>
           ) : null}
-          {!readOnly && enabled === false && !item.retirement
+          {!readOnly && enabled === false && !item.retirement && !needsReapproval
             ? ` · ${t('settings.ghosts.disabledTag')}`
             : ''}
         </span>

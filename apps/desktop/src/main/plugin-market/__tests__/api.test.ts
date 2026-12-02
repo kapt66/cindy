@@ -237,6 +237,17 @@ describe('PluginMarketApi 旧服务端兼容', () => {
 });
 
 describe('PluginMarketApi', () => {
+  // 合并前这里每个用例都会重置共享 mock 的调用记录（cindyBaseUrl / Meka 路由访问 /
+  // Router 断言都依赖 `sources.serverApiFetch.mock.calls[0]` 是本用例的第一次请求）。
+  // 上游把该文件重构为顶层用例后丢了这段 beforeEach，导致后置用例索引到前一条用例的调用。
+  beforeEach(() => {
+    sources.cindyBaseUrl = 'https://cindy-plugin.test.invalid';
+    sources.mekaAccess.baseUrl = 'https://mcp-router.test.invalid';
+    sources.mekaAccess.clientKey = 'meka-client-key';
+    sources.mekaRegistryFails = false;
+    sources.serverApiFetch.mockReset();
+  });
+
   // Unit: one HTTP call for either server generation. Verify the existing version
   // and simulator migration signals survive when the recommendation query opts in.
   it.each([false, true])('reads recommendations from servers with public opt-in support %s', async (supportsPublic) => {
@@ -646,8 +657,9 @@ describe('PluginMarketApi', () => {
     ).resolves.toMatchObject({
       currentRelease: { manifest: { slots: ['tool', 'confirm'] } },
     });
+    // 上游给详情加上了 `usage=none`（详情默认不拉用量），Meka 渠道走同一路由约定。
     expect(sources.serverApiFetch).toHaveBeenCalledWith(
-      `/api/plugins/${PLUGIN_A}`,
+      `/api/plugins/${PLUGIN_A}?usage=none`,
       expect.objectContaining({ token: 'meka-client-key' }),
     );
   });

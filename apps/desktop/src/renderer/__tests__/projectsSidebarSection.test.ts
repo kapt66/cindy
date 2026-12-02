@@ -93,7 +93,7 @@ describe('Projects sidebar section', () => {
     );
     expect(headerSource).toContain('group/sidebar-header flex h-6');
     expect(actionsSource).toContain(
-      'pointer-events-none opacity-0 transition-opacity duration-150',
+      'pointer-events-none opacity-0 transition-opacity duration-[var(--motion-fast)]',
     );
     expect(actionsSource).toContain(
       'group-hover/sidebar-header:pointer-events-auto group-hover/sidebar-header:opacity-100',
