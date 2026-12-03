@@ -11,6 +11,9 @@ type MekaTreeRow = {
   children: MekaTreeRow[]; change?: MekaVcsChange;
 };
 
+/** 变更列表的两种呈现：默认树状；平铺按完整相对路径排成单层。 */
+export type MekaVcsChangeListMode = 'tree' | 'flat';
+
 const mekaStatusIcons = {
   add: FilePlus, edit: Pencil, delete: Minus, move: ArrowRightLeft, untracked: CircleDot,
   modified: Pencil, deleted: Minus, staged: CircleDot, mekaStagedModified: Pencil, conflicted: AlertTriangle,
@@ -51,17 +54,43 @@ function mekaBuildTree(changes: readonly MekaVcsChange[]) {
   return roots;
 }
 
+/**
+ * 平铺模式：每个文件一行、不带目录层级，显示完整仓库相对路径。
+ *
+ * 与树状共用同一套行渲染与键盘导航；这里只把路径直接摊平。重复路径（如 move 的两条记录）
+ * 仍按出现顺序保留，id 与树状一致，避免键冲突。
+ */
+function mekaBuildFlatRows(changes: readonly MekaVcsChange[]): MekaTreeRow[] {
+  const occurrences = new Map<string, number>();
+  const rows = changes.map((change) => {
+    const occurrence = occurrences.get(change.path) ?? 0;
+    occurrences.set(change.path, occurrence + 1);
+    return {
+      id: JSON.stringify([change.path, occurrence]), name: change.path, path: change.path,
+      depth: 0, children: [], change,
+    };
+  });
+  rows.sort((left, right) => left.path.localeCompare(right.path) || left.id.localeCompare(right.id));
+  return rows;
+}
+
 interface MekaVcsFileActions {
   readonly canRevert: (file: MekaVcsChange) => boolean;
   readonly revert: (file: MekaVcsChange) => void;
 }
 
-export function MekaVcsChangeTree({ changes, fileActions }: {
+export function MekaVcsChangeTree({ changes, fileActions, mode = 'tree', onSelectFile }: {
   readonly changes: readonly MekaVcsChange[];
   readonly fileActions?: MekaVcsFileActions;
+  readonly mode?: MekaVcsChangeListMode;
+  /** `undefined` = 当前没有选中文件（例如只选中了目录行）。 */
+  readonly onSelectFile?: (file: MekaVcsChange | undefined) => void;
 }) {
   const { t } = useTranslation();
-  const roots = useMemo(() => mekaBuildTree(changes), [changes]);
+  const roots = useMemo(
+    () => mode === 'flat' ? mekaBuildFlatRows(changes) : mekaBuildTree(changes),
+    [changes, mode],
+  );
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [focused, setFocused] = useState<string>();
   const [selected, setSelected] = useState<string>();
@@ -71,6 +100,8 @@ export function MekaVcsChangeTree({ changes, fileActions }: {
   const rows = useRef(new Map<string, HTMLLIElement>());
   const previous = useRef<readonly MekaTreeRow[]>([]);
   const ownsFocus = useRef(false);
+  const onSelectFileRef = useRef(onSelectFile);
+  onSelectFileRef.current = onSelectFile;
   const items = useMemo(() => {
     const all = new Set<string>();
     const visible: MekaTreeRow[] = [];
@@ -96,20 +127,31 @@ export function MekaVcsChangeTree({ changes, fileActions }: {
     return () => document.removeEventListener('pointerdown', releaseFocus, true);
   }, []);
 
+  function fileOf(id: string | undefined): MekaVcsChange | undefined {
+    return id === undefined ? undefined : visible.find((item) => item.id === id)?.change;
+  }
+
+  function selectItem(id: string | undefined) {
+    setSelected(id);
+    onSelectFileRef.current?.(fileOf(id));
+  }
+
   useLayoutEffect(() => {
     if (focused !== tabStop && ownsFocus.current) {
       if (tabStop) rows.current.get(tabStop)?.focus();
       else {
         tree.current?.focus();
-        setSelected(undefined);
+        selectItem(undefined);
       }
     } else if (selected && !items.all.has(selected)) {
       const selectedIndex = previous.current.findIndex((item) => item.id === selected);
       const start = Math.min(Math.max(0, selectedIndex), visible.length - 1);
-      setSelected(visible.slice(start).find((item) => item.change)?.id ??
-        visible.slice(0, start).findLast((item) => item.change)?.id);
+      const next = visible.slice(start).find((item) => item.change)?.id ??
+        visible.slice(0, start).findLast((item) => item.change)?.id;
+      selectItem(next);
     }
     previous.current = visible;
+    // `visible` 由 roots/collapsed 派生；回调走 ref，避免父组件内联函数每次渲染都重跑本效果。
   }, [focused, items.all, selected, tabStop, visible]);
 
   function toggle(id: string) {
@@ -126,7 +168,7 @@ export function MekaVcsChangeTree({ changes, fileActions }: {
     const row = rows.current.get(item.id);
     if (!file || !row || !fileActions?.canRevert(file)) return false;
     row.focus();
-    setSelected(item.id);
+    selectItem(item.id);
     menuRow.current = item.id;
     const rect = row.getBoundingClientRect();
     setMenu({ rowId: item.id, file, x: offset?.x ?? rect.left + 8, y: offset?.y ?? rect.bottom });
@@ -147,17 +189,19 @@ export function MekaVcsChangeTree({ changes, fileActions }: {
       case 'ArrowUp': destination = visible[index - 1]?.id; break;
       case 'ArrowDown': destination = visible[index + 1]?.id; break;
       case 'ArrowRight':
+        if (mode === 'flat') return;
         if (branch && !expanded) toggle(item.id);
         else destination = item.children[0]?.id;
         break;
       case 'ArrowLeft':
+        if (mode === 'flat') return;
         if (expanded) toggle(item.id);
         else destination = item.parent;
         break;
       case 'Enter':
       case ' ':
         if (branch) toggle(item.id);
-        else setSelected(item.id);
+        else selectItem(item.id);
         break;
       default: return;
     }
@@ -175,23 +219,28 @@ export function MekaVcsChangeTree({ changes, fileActions }: {
     const FolderIcon = expanded ? FolderOpen : Folder;
     const Chevron = expanded ? ChevronDown : ChevronRight;
     const path = file?.previousPath ? file.previousPath + ' → ' + item.path : item.path;
+    const label = mode === 'flat' ? item.path : item.name;
+    const selectedRow = file !== undefined && selected === item.id;
     return <li key={item.id} role="treeitem" aria-label={status ? path + ' · ' + status : path}
-      aria-expanded={branch ? expanded : undefined} aria-selected={file ? selected === item.id : undefined}
+      aria-expanded={branch ? expanded : undefined} aria-selected={file ? selectedRow : undefined}
       aria-haspopup={file && fileActions?.canRevert(file) ? 'menu' : undefined}
       aria-keyshortcuts={file && fileActions?.canRevert(file) ? 'Shift+F10 ContextMenu' : undefined}
       tabIndex={item.id === tabStop ? 0 : -1}
       ref={(node) => { if (node) rows.current.set(item.id, node); else rows.current.delete(item.id); }}
-      className="min-w-0 outline-none [&:focus-visible>div]:outline [&:focus-visible>div]:-outline-offset-1 [&:focus-visible>div]:outline-[var(--focus-ring)]"
+      // 方向键移动不画 focus-visible 外框（用户明确要求去掉蓝色框）；焦点/选择由行背景表达。
+      className="min-w-0 outline-none"
       onFocus={(event) => {
         if (event.currentTarget !== event.target) return;
         setFocused(item.id);
-        setSelected(file ? item.id : undefined);
+        if (file) selectItem(item.id);
+        else selectItem(undefined);
       }}
       onKeyDown={(event) => navigate(event, item)}>
       <div title={status ? path + ' · ' + status : path}
-        className={'flex min-w-0 cursor-default items-center gap-1.5 rounded-sm py-1 pe-2 ' +
-          (selected === item.id ? 'bg-sidebar-item-active font-medium text-sidebar-item-active-foreground' : 'hover:bg-sidebar-item-hover')}
-        style={{ paddingInlineStart: 4 + Math.min(item.depth, 6) * 12 }}
+        className={'flex min-w-0 cursor-default items-center gap-1.5 rounded-sm py-1 pr-2 ' +
+          (selectedRow ? 'bg-sidebar-item-active font-medium text-sidebar-item-active-foreground'
+            : focused === item.id ? 'bg-sidebar-item-hover' : 'hover:bg-sidebar-item-hover')}
+        style={{ paddingInlineStart: mode === 'flat' ? 4 : 4 + Math.min(item.depth, 6) * 12 }}
         onContextMenu={(event) => {
           if (openFileMenu(item, { x: event.clientX, y: event.clientY })) {
             event.preventDefault();
@@ -201,12 +250,12 @@ export function MekaVcsChangeTree({ changes, fileActions }: {
         onClick={() => {
           rows.current.get(item.id)?.focus();
           if (branch) toggle(item.id);
-          else setSelected(item.id);
+          else selectItem(item.id);
         }}>
         {branch ? <Chevron size={13} aria-hidden="true" className="shrink-0" /> : <span className="size-[13px] shrink-0" />}
         {branch || file?.kind === 'dir' ? <FolderIcon size={14} aria-hidden="true" className="shrink-0 text-[var(--text-secondary)]" />
           : <FileTypeIcon name={item.name} className="shrink-0 text-[var(--text-secondary)]" />}
-        <span className="min-w-0 flex-1 truncate">{item.name}</span>
+        <span className="min-w-0 flex-1 truncate" title={mode === 'flat' ? path : undefined}>{label}</span>
         {StatusIcon && <StatusIcon size={14} aria-hidden="true" className="shrink-0 text-[var(--text-secondary)]" />}
       </div>
       {expanded && <ul role="group">{item.children.map(renderRow)}</ul>}
@@ -214,6 +263,8 @@ export function MekaVcsChangeTree({ changes, fileActions }: {
   }
 
   return <><ul ref={tree} role="tree" aria-label={t('mekaWorkspaceVcs.title')} tabIndex={visible.length ? undefined : -1}
+    data-meka-vcs-change-tree={mode}
+    className="outline-none"
     onKeyDownCapture={(event) => { if (event.key === 'Tab') ownsFocus.current = false; }}
     onFocusCapture={() => { ownsFocus.current = true; }}
     onBlurCapture={(event) => {

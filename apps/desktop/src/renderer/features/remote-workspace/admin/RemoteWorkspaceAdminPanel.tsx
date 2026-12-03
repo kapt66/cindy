@@ -14,19 +14,20 @@
  *      次要色）→ 占用；**目录名就是主标题，页头不再单独显示目录段**。三块靠左紧凑、
  *      `min-w-0 + truncate`、`flex-nowrap`，长名称截断、绝不换行、不推高布局；右侧是通用操作按钮
  *      （占用 / 解除占用、在网页打开，`shrink-0` 靠右，不与信息行抢位）。
- *   2. 分类导航（分段控件）：`概览 / 版本控制 / 远程连接`，**左对齐紧凑排列**（inline 轨道、
- *      固定内边距、不拉伸铺满、不参与 space-between）。
+ *   2. 分类导航（分段控件）：`概览 / 版本控制 / 客户端管理 / 服务器管理`，**左对齐紧凑排列**
+ *      （inline 轨道、固定内边距、不拉伸铺满、不参与 space-between）。
  *   3. 内容区：
- *      - 远程连接 = 横条控制区（启动 / 停止同一个按钮切换、详情浮层、串流信息、全屏 + 状态文案）+ 占满剩余高度的
+ *      - 客户端管理 = 横条控制区（启动 / 停止同一个按钮切换、详情浮层、串流信息、全屏 + 状态文案）+ 占满剩余高度的
  *        串流画面；详情是 Popover 浮层，不改变任何布局高度；
+ *      - 服务器管理 = saga2_server 的构建 / 启停 / 端口 / 编译信息 / 配置 / Unity 地址；
  *      - 概览 = 工作区的占用、会话、桌面和串流状态，未提供的数据不推断；
  *      - 版本控制在 main 有版本控制检查通知时显示内联提示条 `WorkspaceVcsNoticeView
  *        variant="inline"`（查看详情 / 一键清理 / 继续），仓库操作由版本控制面板处理；
  *      - 没有可用工作区 / 读不到 / 旧 preload 没有管理桥时，内容区显示对应空态，但页头与
  *        分类导航**始终保留**（页面结构不变）。
  *
- * **分类切换保活（2026-11-26 独立审查 r4 P1）**：切到概览 / 版本控制**不卸载**远程连接面板
- * （只 `hidden` 起来），已建立的串流继续；只有页签不可见 / 关闭 / 换工作区才自动释放观看名额。
+ * **分类切换保活（2026-11-26 独立审查 r4 P1）**：切到概览 / 版本控制 / 服务器管理**不卸载**
+ * 客户端管理面板（只 `hidden` 起来），已建立的串流继续；只有页签不可见 / 关闭 / 换工作区才自动释放观看名额。
  * 旧实现按分类卸载连接区并静默停播：用户看一眼「版本控制」回来就得重新点启动。
  *
  * **stale（2026-11-26 真机事故）**：页头在 stale / 工作区不可见时仍显示名称、模板 · 机器
@@ -41,12 +42,7 @@
  */
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import {
-  MonitorCog,
-  RefreshCw,
-  TriangleAlert,
-  type LucideIcon,
-} from 'lucide-react';
+import { MonitorCog, RefreshCw, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -74,66 +70,36 @@ import {
 } from '../vcs/vcsNoticeStore';
 import { WorkspaceVcsNoticeView } from '../vcs/WorkspaceVcsNoticeView';
 
+import { AdminEmptyState } from './AdminEmptyState';
 import { MekaRemoteWorkspaceOverview } from './MekaRemoteWorkspaceOverview';
 import { MekaWorkspaceManagementShell } from './MekaWorkspaceManagementShell';
 import { MekaWorkspaceTransfer } from './MekaWorkspaceTransfer';
 import { RemoteWorkspaceAdminActions } from './RemoteWorkspaceAdminActions';
 import { RemoteWorkspaceAdminConnection } from './RemoteWorkspaceAdminConnection';
+import { RemoteWorkspaceAdminServer } from './RemoteWorkspaceAdminServer';
 import { useWorkspaceAdminContext } from './useWorkspaceAdminContext';
 
 /** 页签自身不存任何东西：看哪个工作区由主进程解析，不落盘。 */
 export type RemoteWorkspaceAdminTabState = Record<string, never>;
 
-export type RemoteWorkspaceAdminCategory = 'mekaOverview' | 'versionControl' | 'connection';
+export type RemoteWorkspaceAdminCategory =
+  'mekaOverview' | 'versionControl' | 'connection' | 'server';
 
 const CATEGORY_VALUES: readonly RemoteWorkspaceAdminCategory[] = [
   'mekaOverview',
   'versionControl',
   'connection',
+  'server',
 ];
 
 const CATEGORY_LABEL_KEYS: Record<RemoteWorkspaceAdminCategory, string> = {
   mekaOverview: 'remoteWorkspace.admin.categories.mekaOverview',
   connection: 'remoteWorkspace.admin.categories.connection',
   versionControl: 'remoteWorkspace.admin.categories.versionControl',
+  server: 'remoteWorkspace.admin.categories.server',
 };
 
 const EMPTY_VALUE = '—';
-
-/** 统一风格的空态：图标 + 标题 + 一句说明，居中；不摆假按钮。 */
-function AdminEmptyState({
-  icon: Icon,
-  title,
-  hint,
-  testId,
-  tone = 'neutral',
-  action,
-}: {
-  readonly icon: LucideIcon;
-  readonly title: string;
-  readonly hint?: string;
-  readonly testId?: string;
-  readonly tone?: 'neutral' | 'failed';
-  readonly action?: ReactNode;
-}) {
-  return (
-    <div
-      data-testid={testId}
-      className="flex h-full min-h-0 flex-col items-center justify-center gap-2 px-6 text-center"
-    >
-      <Icon
-        size={22}
-        className={tone === 'failed' ? 'text-[var(--error-fg)]' : 'text-[var(--text-tertiary)]'}
-        aria-hidden
-      />
-      <p className="text-13 font-medium text-[var(--text-primary)]">{title}</p>
-      {hint ? (
-        <p className="max-w-[360px] text-12 leading-[1.667] text-[var(--text-secondary)]">{hint}</p>
-      ) : null}
-      {action}
-    </div>
-  );
-}
 
 /**
  * 顶部页头：**单行**（≤40px），左侧信息**靠左紧凑**排布，右侧通用操作靠右且 `shrink-0`。
@@ -248,11 +214,7 @@ function WorkspaceStaleNotice({
       role="status"
       className="flex shrink-0 items-start gap-1.5 border-b border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1.5"
     >
-      <TriangleAlert
-        size={13}
-        className="mt-0.5 shrink-0 text-[var(--warning-fg)]"
-        aria-hidden
-      />
+      <TriangleAlert size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" aria-hidden />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-11 leading-[1.455]">
         <p className="font-medium text-[var(--text-primary)]">{t(copy.title)}</p>
         <p className="text-[var(--text-secondary)]">{t(copy.hint)}</p>
@@ -288,6 +250,7 @@ export function RemoteWorkspaceAdminPanel({
   });
   const [category, setCategory] = useState<RemoteWorkspaceAdminCategory>('mekaOverview');
   const [hasOpenedMekaConnection, setHasOpenedMekaConnection] = useState(false);
+  const [hasOpenedServer, setHasOpenedServer] = useState(false);
   const [mekaOverviewRefreshVersion, setMekaOverviewRefreshVersion] = useState(0);
   const refreshMekaOverview = async () => {
     await refresh();
@@ -440,53 +403,85 @@ export function RemoteWorkspaceAdminPanel({
       active={category}
       onSelect={(value) => {
         if (value === 'connection') setHasOpenedMekaConnection(true);
+        if (value === 'server') setHasOpenedServer(true);
         setCategory(value);
       }}
-      header={<WorkspaceHeader
-        context={status === 'ready' ? context : null}
-        actions={
-          status === 'ready' && context ? (
-            <>
-              <MekaWorkspaceTransfer context={context} onRefresh={refreshMekaAfterTransfer} />
-              <RemoteWorkspaceAdminActions context={context} onChanged={refresh} visible={visible} />
-            </>
-          ) : undefined
-        }
-      />}
-      afterHeader={status === 'ready' && context && psbAdminContextIsStale(context) ? (
-        <WorkspaceStaleNotice context={context} onRefresh={() => void refresh()} />
-      ) : undefined}
-      body={<>
-        {contextState ??
-          (category === 'versionControl' ? (
-            versionControlContent()
-          ) : category === 'mekaOverview' && context ? (
-            <MekaRemoteWorkspaceOverview
-              context={context}
-              visible={visible}
-              localSessionId={localSessionId}
-              refreshVersion={mekaOverviewRefreshVersion}
-              onRefresh={refreshMekaOverview}
-            />
-          ) : null)}
-        {/* 远程连接面板**保活**：切到别的分类只隐藏，不卸载（串流不因此中断 / 释放名额）；
+      header={
+        <WorkspaceHeader
+          context={status === 'ready' ? context : null}
+          actions={
+            status === 'ready' && context ? (
+              <>
+                <MekaWorkspaceTransfer context={context} onRefresh={refreshMekaAfterTransfer} />
+                <RemoteWorkspaceAdminActions
+                  context={context}
+                  onChanged={refresh}
+                  visible={visible}
+                />
+              </>
+            ) : undefined
+          }
+        />
+      }
+      afterHeader={
+        status === 'ready' && context && psbAdminContextIsStale(context) ? (
+          <WorkspaceStaleNotice context={context} onRefresh={() => void refresh()} />
+        ) : undefined
+      }
+      body={
+        <>
+          {contextState ??
+            (category === 'versionControl' ? (
+              versionControlContent()
+            ) : category === 'mekaOverview' && context ? (
+              <MekaRemoteWorkspaceOverview
+                context={context}
+                visible={visible}
+                localSessionId={localSessionId}
+                refreshVersion={mekaOverviewRefreshVersion}
+                onRefresh={refreshMekaOverview}
+              />
+            ) : null)}
+          {/* 服务器管理面板**保活**：切走只隐藏，构建/配置执行窗口与未保存表单都留在原处。
+            key = 工作区 id：切到另一个工作区即重挂，旧表单/旧 status 不跟随到新工作区。 */}
+          {status === 'ready' && context && hasOpenedServer ? (
+            <div
+              data-testid="remote-workspace-admin-server-panel"
+              aria-hidden={category === 'server' && contextState === null ? undefined : true}
+              className={cn(
+                'min-h-0 flex-1 flex-col',
+                category === 'server' && contextState === null ? 'flex' : 'hidden',
+              )}
+            >
+              <RemoteWorkspaceAdminServer
+                key={context.workspaceId}
+                context={context}
+                visible={visible && category === 'server' && contextState === null}
+              />
+            </div>
+          ) : null}
+          {/* 客户端管理面板**保活**：切到别的分类只隐藏，不卸载（串流不因此中断 / 释放名额）；
             只有页签不可见 / 关闭 / 换工作区时连接区才卸载并释放观看名额。 */}
-        {status === 'ready' && context && hasOpenedMekaConnection ? (
-          <div
-            data-testid="remote-workspace-admin-connection-panel"
-            aria-hidden={category === 'connection' ? undefined : true}
-            className={cn('min-h-0 flex-1 flex-col', category === 'connection' ? 'flex' : 'hidden')}
-          >
-            <RemoteWorkspaceAdminConnection
-              // key = 工作区 id：切到另一个工作区即重挂，串流状态重置、旧观看名额随卸载释放。
-              key={context.workspaceId}
-              context={context}
-              active={active}
-              shellVisible={shellVisible}
-            />
-          </div>
-        ) : null}
-      </>}
+          {status === 'ready' && context && hasOpenedMekaConnection ? (
+            <div
+              data-testid="remote-workspace-admin-connection-panel"
+              aria-hidden={category === 'connection' ? undefined : true}
+              className={cn(
+                'min-h-0 flex-1 flex-col',
+                category === 'connection' ? 'flex' : 'hidden',
+              )}
+            >
+              <RemoteWorkspaceAdminConnection
+                // key = 工作区 id：切到另一个工作区即重挂，串流状态重置、旧观看名额随卸载释放。
+                key={context.workspaceId}
+                context={context}
+                active={active}
+                shellVisible={shellVisible}
+              />
+            </div>
+          ) : null}
+        </>
+      }
     />
   );
 }

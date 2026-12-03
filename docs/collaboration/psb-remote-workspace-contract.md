@@ -174,6 +174,18 @@ PSB 原子替换占用并回传新占用；冲突、活跃控制或在途工作�
   终态才 start → 轮询到 running → 订阅），**不需要用户再去网页**；此前借用的通用网页
   `/api/remote/**` 例外已从 `resolvePsbUrl` 删除。详见工程契约 §11.8。
 
+### 1.7 2026-12-03 增补：P4V/CLI、服务器管理、VCS 同步与 Diff
+
+> **编号说明**：任务书原定新增 `CINDY-RW-18..20`；但 `CINDY-RW-18` 已被 2026-12-01 的「Meka 会话
+> 提示词读取口」占用（编号一次分配后不复用）。经协调，本轮顺延为 **CINDY-RW-19/20/21**，PSB 侧对应的
+> **PSB-RW-12/13/14 不变**。
+
+| Cindy | PSB | 主题 | 已落地的契约事实 | 真机 |
+| --- | --- | --- | --- | --- |
+| CINDY-RW-19 | PSB-RW-12 | P4V + 原生 CLI 鉴权 | PSB `session.start` 加性可选 `p4`/`credentials`；**PSB 远程客户端**在会话启动把 P4 票据（`p4 login` stdin）与 Git SSH 私钥物化到 `<workspace>/.psb/tmp/session-<id>/`，`P4PORT/P4USER/P4CLIENT/P4CONFIG/P4TICKETS/GIT_SSH_COMMAND` 进桌面 env；`P4PASSWD` 不留会话 env；`PSB_SESSION_CREDENTIALS=off|0|false` 只关物化；P4V 快捷方式只在「有 P4 上下文 + 已装 P4V」时出现。Cindy 不落库、不把凭据送渲染层/日志；审计副本由 PSB 脱敏。 | 待真机（P4V 自动定位当前 client、真实票据/Git 远端） |
+| CINDY-RW-20 | PSB-RW-13 | `saga2_server` 服务器管理 | `workspace.server` kind；PSB 三条 Cindy 路由 `GET …/server`、`POST …/server/actions`、`GET …/server/operations/:id`；Cindy 三条 IPC `SERVER_STATUS/SERVER_ACTION/SERVER_OPERATION`；动作 `build/start/stop/configure/set-unity-address`，状态八态；空闲 30s、动作 2s、整体 15min；旧 PSB/旧客户端整组空态；写动作占用门禁在 PSB，Cindy 只做确认→占用→重试一次。 | 待真机（真实构建/启停、并行端口、Redis/Unity 地址） |
+| CINDY-RW-21 | PSB-RW-14 | VCS 同步与 Diff | 现代目录 `repositorySyncActions`/`fileDiff`/`aheadBehind`；单仓快照 `snapshot.ahead/behind/upstream`；Git `fetch/pull/push`（push 必须 confirm，P4 无 fetch/push）；文件 `diff` 只读，202 后轮询 Cindy `GET …/vcs/operations/:id`；面板 ≥720px 右侧 Diff，2000 行上限，二进制/截断分开；方向键行不画蓝框。 | 待真机（真实 SSH 远端、超大 P4 depot） |
+
 ## 2. 跨仓确认项（稳定编号 `CINDY-RW-*`）
 
 编号一次分配后不复用；`CINDY-RW-11` 未使用。本表是这些确认项的**最终结论**，旧问答以本表为准。
@@ -197,6 +209,9 @@ PSB 原子替换占用并回传新占用；冲突、活跃控制或在途工作�
 | CINDY-RW-16 | 串流停止 ≠ 销毁；显式销毁接口 | 停止观看不影响桌面会话；销毁走 `access/stop`（`confirm` 必须，二次确认文案要写明未保存内容会丢失） | 停止语义已实现；显式销毁入口未接入（产品无此入口，有意） |
 | CINDY-RW-17 | 启动桌面访问的 Cindy 入口与最终响应形状 | PSB 0.1.183（测试环境 0.1.183 / 提交 0b7f6a3）起在 Cindy 命名空间放行 `POST …/workspaces/:id/access/start`（幂等 ensure，**不自动占用**：空闲 403 `WORKSPACE_NOT_OCCUPIED` / 他人占用 409 `WORKSPACE_OCCUPIED_BY_OTHER`）；202 = 开始启动、200 = 已 starting 或 running（`attached:true`）；`GET …/access` 返回 `data.access.state`；错误外壳 `{error:{code,message,details}}`、可读中文在 `error.message`。占用守卫同码同形（创建/继续 Agent 会话空闲 403 / 他人占用 409），**agent-tunnel 建连外层码是 `FORBIDDEN`/`CONFLICT`、业务码在 `error.details.code`**，释放占用时有会话输出 409 `AGENT_SESSION_ACTIVE`，还有 `TOO_MANY_TUNNELS`（隧道容量）需要可行动文案 | 已实现（状态机 + 错误码提升 + 12 locale 文案 + toast 呈现）；真机未复验 |
 | CINDY-RW-18 | Meka 会话提示词读取口（Cindy → PSB，2026-12-01） | `GET /api/meka/session-prompts`，**只带一个可选参数 `workspaceType`**：`local` / `remote` / **不传 = 不区分**（无法判定类型的将来分支）；项目维度不传、由 PSB 决定适用范围。鉴权复用 Meka 提交那条 Connection JWT（audience `<orgSlug>:meka-submit`，不新增 audience/header），只读；成功 `200 {data:{prompts:[{id,title,content,…}]}}`，空数组也是 200，`Cache-Control: no-store`，无分页 / ETag；**PSB 演进（2026-12-01 核对）**：0.1.147 起行内范围字段可为 `null`、并带 `createdAt`/`updatedAt`，Cindy **忽略范围字段与时间戳**、只读 `id/title/content`；0.1.148 正式部署起 GET 不传参数也可读（`workspaceType` 只是可选过滤，不传 = 不过滤），**项目维度已退休**（部署级单条，页面在 0.1.149 改名「提示词注入」，URL/API 不变）；0.1.150 起 `workspaceType` 是真实过滤值，非法值才 400——Cindy 只发 `local`/`remote`/不传，不会触发。旧版（0.1.146 及以前）若要求必填参数会 400，Cindy 按 fail-soft 忽略。 | Cindy 已实现（客户端只发 `workspaceType`、2s 超时、512 KiB、所有异常忽略）；PSB 侧改动由 PSB 负责，**真实 Cindy JWT 的 200 未验证** |
+| CINDY-RW-19 | P4V + 原生 CLI 鉴权（Cindy → PSB，2026-12-03；任务书原写 CINDY-RW-18，因 18 已占用顺延） | PSB `session.start` 新增加性可选 `p4?: {port,user,clientName,password|null}` 与 `credentials?: {git?:{privateKey}}`；来源「设置 › 项目」，无 P4/Git 检出不下发、空密码/空私钥不伪造。**PSB 远程客户端**在会话启动把 P4 票据与 Git SSH 私钥物化到 `<workspace>/.psb/tmp/session-<id>/`（0700/0600），`P4TICKETS`/`GIT_SSH_COMMAND` 进桌面 env，停止/失败清理；`P4PASSWD` 不入会话 env；`PSB_SESSION_CREDENTIALS=off|0|false` 只关物化，连接上下文仍给。P4V 能力包（Linux x64 上游 tarball，`install/update/remove/verify`）与桌面快捷方式只在有 P4 上下文时出现。 | 契约/物化/快捷方式已实现并有单测；**P4V 自动定位当前 client、真实 P4 票据/Git 远端、Windows P4V 待真机/待实现** |
+| CINDY-RW-20 | `saga2_server` 服务器管理（Cindy → PSB，2026-12-03；顺延前为 19） | PSB `workspace.server` kind 与三条 Cindy 路由：`GET …/server`（5s 缓存，`?refresh=1` 跳过）、`POST …/server/actions`（202+operationId）、`GET …/server/operations/:id`（operationId→workspaceId，未知/跨工作区 404）。动作 `build/start/stop/configure/set-unity-address`，状态八态；`capabilities.server` 旧端缺省 false，读口 200 unsupported、写口 409 `UNSUPPORTED`。Cindy IPC `SERVER_STATUS/SERVER_ACTION/SERVER_OPERATION`，空闲 30s、动作 2s、整体 15min；写动作占用门禁在 PSB，Cindy 只做确认→占用→重试一次；Redis 密码读口恒 null。 | 契约/服务/客户端/面板已实现并有定向单测；**真实 `make localserver`、11 服务 `daemon ping`、并行端口、Unity 地址刷新待真机** |
+| CINDY-RW-21 | VCS 同步与 Diff（Cindy → PSB，2026-12-03；顺延前为 20） | 现代目录 `repositorySyncActions`/`fileDiff`/`aheadBehind`；单仓快照 `snapshot.ahead/behind/upstream`（P4 的 `behind` 来自单仓 `readRepository`，opened-only 不从 `snapshots[]` 推断）；Git `fetch/pull/push`（push 必须 `confirm:true`），P4 无 fetch/push（400）。文件 `diff` 只读，`POST …/vcs/files` 202 后轮询 `GET …/vcs/operations/:id`（前 5s 每 250ms、之后 1s，整体 65s）；同步终态观察预算 320s，覆盖 PSB `repositoryActionWaitMs=300s`；Cindy 面板 ≥720px 右侧 Diff（2000 行、二进制/截断区分），方向键行不画蓝框。 | 契约/主进程/面板已实现并有定向单测；**真实 SSH 远端 fetch/push、超大 P4 depot 待真机** |
 
 > **跟进项（CINDY-RW-09，2026-11-26）**：请 PSB 提供 `packages/shared/src/stream-cursor.ts` 的
 > **版本化快照**（或发布共享包；PSB 在 CINDY-RW-09 第 4 点已表示可发布到共享包或给出版本化
@@ -253,6 +268,17 @@ PSB 原子替换占用并回传新占用；冲突、活跃控制或在途工作�
   toast（`starting` 显示「正在启动桌面访问…」）。证据入口：工程契约 §11.8 / §13.2 / §13.4；
   跨仓 §1.6；定向测试 `psbClient.test.ts` / `psbTunnel.test.ts` / `psbWorkspaceAdminService.test.ts` /
   `psbRemoteWorkspaceParsing.test.ts` / `psbFailureText.test.ts` / `RemoteWorkspaceAdminPanel.test.tsx`。
+- **服务器管理（CINDY-RW-20，2026-12-03）已适配**：三条 IPC `SERVER_STATUS/SERVER_ACTION/SERVER_OPERATION`
+  接 PSB `server/*`；共享 `psb-workspace-server.ts` 做形状校验；面板空闲 30s、动作 2s、整体 15min，
+  写动作过「确认 → 占用 → 只重试一次」，旧端整组空态。证据入口：工程契约 §4.3、产品规则 §2.9；
+  定向测试 `RemoteWorkspaceAdminServer.test.tsx`、`psbWorkspaceServer.test.ts`、
+  `psb-workspace-server.test.ts`、`psbWorkspaceAdminBridge.test.ts`、IPC guard。
+- **VCS 同步与 Diff（CINDY-RW-21，2026-12-03）已适配**：目录 `repositorySyncActions`/`fileDiff`/
+  `aheadBehind` 与单仓 `snapshot.ahead/behind/upstream` 已解析；Git fetch/pull/push（push 确认）、
+  P4 拒绝由 main 先挡；右侧 Diff ≥720px、2000 行上限、二进制/截断区分，树/平铺与去蓝框在
+  `MekaVcsChangeTree`。证据入口：工程契约 §4.1、产品规则 §2.8；定向测试
+  `mekaWorkspaceVcsSync.test.ts`、`MekaWorkspaceVcsPanel.test.tsx`、`MekaVcsChangeTree.test.tsx`、
+  `MekaVcsDiffPane.test.tsx`。
 - 证据入口：工程契约 §5、§6.1、§10–§12 的定向测试清单；产品规则 §2.4、§8.1–§8.2；测试命令形如
   `pnpm --filter desktop exec vitest run <file>`（具体文件见工程契约 §8 与各小节「验证方式」）。
 
@@ -274,7 +300,6 @@ PSB 原子替换占用并回传新占用；冲突、活跃控制或在途工作�
    ccess/start，Cindy 的「启动串流」必经 ensure 状态机（90s 预算）并删除旧的「能力位 / 后台
    预热」编排；旧 PSB（404/405）仍退回直接订阅。**真机证据未取**：测试部署虽已上线 0.1.183，但
    「点启动 → PSB 侧拉起访问 → 出画面」的端到端尚未复验（产品规则 §8.2 已登记）。
-
 ### 3.3 未验证（真机 / 环境）
 
 - Windows 远端的 `SendInput` 注入路径：PSB 未做生产验证，Cindy 不按「已支持」承诺。
@@ -298,3 +323,9 @@ PSB 原子替换占用并回传新占用；冲突、活跃控制或在途工作�
   advisory 主路径（2xx `data.vcs`、`clean-workspace` 202 + `operationId`、「清理已开始 + 刷新」）
   **需要 PSB 0.1.180 已上线后真机联调**，当前只有单测；③ `clean-workspace` 后的刷新/轮询端点
   形状待 PSB 给出（Cindy 未猜路径）。
+- **CINDY-RW-19 真机**：P4V 在远程桌面（Xvfb/LXQt）启动、自动定位当前 client、真实 P4 票据与 Git
+  SSH 远端；Windows P4V 尚未实现。
+- **CINDY-RW-20 真机**：真实 `saga2_server` 的 `make localserver`、11 服务 `daemon ping`、并行工作区
+  端口、Redis 与 Unity 地址刷新；当前只有 Cindy 面板/主进程单测和 PSB 侧单测。
+- **CINDY-RW-21 真机**：真实 SSH 远端 fetch/push、超大 P4 depot 的 `p4 sync -n` 耗时、Cindy 真机
+  轮询与右栏 Diff。

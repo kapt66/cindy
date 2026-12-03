@@ -79,6 +79,12 @@ import { recordPsbSessionWorkspace, recordPsbWorkspaceSeen } from './adminRecent
 import { clearPendingWorkspaceReleases } from '../maker-host/psb-workspace-session-release.js';
 import { createPsbStreamViewer } from './streamViewer.js';
 import type { MekaVcsRequest, MekaVcsResult } from '../../shared/meka-workspace-vcs.js';
+import type {
+  PsbWorkspaceServerActionInput,
+  PsbWorkspaceServerActionResult,
+  PsbWorkspaceServerOperationViewResult,
+  PsbWorkspaceServerStatusResult,
+} from '../../shared/psb-workspace-server.js';
 import type { MekaWorkspaceReleaseBridge } from '../../shared/meka-workspace-release.js';
 import {
   createWorkspaceVcsNoticeCache,
@@ -129,6 +135,18 @@ export interface PsbRemoteService {
   readMekaWorkspaceRelease: MekaWorkspaceReleaseBridge['readMekaWorkspaceRelease'];
   releaseMekaWorkspaceWithTeardown: MekaWorkspaceReleaseBridge['releaseMekaWorkspaceWithTeardown'];
   mekaWorkspaceVcs(input: MekaVcsRequest): Promise<MekaVcsResult>;
+  /**
+   * 项目服务器管理（2026-12-03）：现场 / 动作 / 进度。
+   *
+   * 读写分离：`workspaceServerStatus` 只读；`workspaceServerAction` 是写（PSB 侧做占用门禁，
+   * main 不自动占用）；`workspaceServerOperation` 只轮询操作记录，**不重放写**。
+   */
+  workspaceServerStatus(workspaceId: string): Promise<PsbWorkspaceServerStatusResult>;
+  workspaceServerAction(input: PsbWorkspaceServerActionInput): Promise<PsbWorkspaceServerActionResult>;
+  workspaceServerOperation(input: {
+    workspaceId: string;
+    operationId: string;
+  }): Promise<PsbWorkspaceServerOperationViewResult>;
   /**
    * 读某工作区当前的版本控制检查通知（CINDY-RW-10 更正版）。
    *
@@ -496,6 +514,9 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
       return result;
     },
     mekaWorkspaceVcs: (input) => api.mekaWorkspaceVcs(input),
+    workspaceServerStatus: (workspaceId) => api.workspaceServerStatus(workspaceId),
+    workspaceServerAction: (input) => api.workspaceServerAction(input),
+    workspaceServerOperation: (input) => api.workspaceServerOperation(input),
     readWorkspaceVcsNotice: (workspaceId) => vcsNotices.read(workspaceId),
 
     async runWorkspaceVcsAction(input) {

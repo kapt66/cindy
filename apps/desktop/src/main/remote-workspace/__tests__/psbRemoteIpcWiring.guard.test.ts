@@ -113,6 +113,11 @@ const ADMIN_BRIDGE_METHODS: ReadonlyArray<{
   { method: 'setAdminStreamCaptureActive', channel: 'STREAM_CAPTURE', invoke: true },
   { method: 'onAdminContextChanged', channel: 'CONTEXT_CHANGED', invoke: false },
   { method: 'onAdminStreamEvent', channel: 'STREAM_EVENT', invoke: false },
+  // 项目服务器管理（2026-12-03）：三条工作区级 invoke，方法名在 preload 的
+  // `PsbAdminWorkspaceServerBridge` 扩展面上（不并回 `PsbRemoteBridge`）。
+  { method: 'workspaceServerStatus', channel: 'SERVER_STATUS', invoke: true },
+  { method: 'workspaceServerAction', channel: 'SERVER_ACTION', invoke: true },
+  { method: 'workspaceServerOperation', channel: 'SERVER_OPERATION', invoke: true },
 ];
 
 describe('PSB 远程工作区 IPC 接线', () => {
@@ -187,10 +192,19 @@ describe('PSB 远程工作区 IPC 接线', () => {
   });
 
   it('管理页每个桥方法在渲染层接口、preload 实现与 main handler 里都有对应接线', () => {
+    // 服务器管理是 preload 的**扩展面**（`PsbAdminWorkspaceServerBridge`），刻意不并回
+    // `PsbRemoteBridge`：它由并行改动线维护，且旧 preload 缺它时只降级服务器分类。
+    const serverBridgeMethods = new Set([
+      'workspaceServerStatus',
+      'workspaceServerAction',
+      'workspaceServerOperation',
+    ]);
     for (const { method, channel, invoke } of ADMIN_BRIDGE_METHODS) {
-      expect(bridgeInterface, `PsbRemoteBridge 缺少 ${method}(`).toMatch(
-        new RegExp(`\\b${method}\\??\\s*\\(`),
-      );
+      if (!serverBridgeMethods.has(method)) {
+        expect(bridgeInterface, `PsbRemoteBridge 缺少 ${method}(`).toMatch(
+          new RegExp(`\\b${method}\\??\\s*\\(`),
+        );
+      }
       expect(preloadBridge, `preload 桥缺少 ${method}`).toMatch(new RegExp(`\\b${method}\\s*:`));
       expect(preloadSource, `preload 未使用通道常量 ${channel}`).toContain(
         `PSB_ADMIN_CHANNELS.${channel}`,

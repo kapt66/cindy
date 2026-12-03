@@ -72,6 +72,7 @@ import {
   mekaVcsRecord,
   mekaVcsRevisionView,
   parseMekaVcsCatalogue,
+  parseMekaVcsFileDiffOperationResult,
   parseMekaVcsRepositorySnapshot,
   parseMekaVcsRevisionResult,
   parseMekaVcsWorkspaceSnapshot,
@@ -83,6 +84,18 @@ import {
   type MekaVcsResult,
   type MekaVcsRevisionRequest,
 } from '../../shared/meka-workspace-vcs.js';
+import {
+  readPsbWorkspaceServerAcceptedFor,
+  readPsbWorkspaceServerActionInput,
+  readPsbWorkspaceServerOperation,
+  readPsbWorkspaceServerOperationId,
+  readPsbWorkspaceServerStatus,
+  type PsbWorkspaceServerActionInput,
+  type PsbWorkspaceServerActionResult,
+  type PsbWorkspaceServerOperation,
+  type PsbWorkspaceServerOperationViewResult,
+  type PsbWorkspaceServerStatusResult,
+} from '../../shared/psb-workspace-server.js';
 import {
   isMekaVcsExecutionRequest, isMekaVcsExecutionTerminal, isMekaVcsManagedRestorePath, MEKA_VCS_EXECUTION_LOG_LIMIT,
   MEKA_VCS_BATCH_CONFIRM_MS, parseMekaVcsBatchExecutionPlan, parseMekaVcsExecutionPlan, parseMekaVcsExecutionView,
@@ -118,6 +131,38 @@ const MEKA_VCS_EXECUTION_OBSERVE_MS = 15 * 60_000;
 const MEKA_VCS_EXECUTION_READ_MS = 18_000;
 const MEKA_VCS_EXECUTION_CHECK_LIMIT = 180;
 const MEKA_VCS_EXECUTION_INTERVAL_MS = 1_000;
+/** 服务器管理的只读/短动作预算；构建/启停的进度靠操作轮询，不占这条预算。 */
+/**
+ * PSB `GET …/server` 是长读口：服务端无缓存时最多等 `read` 20s，外加 5s 兜底。
+ * 客户端预算必须覆盖 25s，否则服务端正要返回 `reasonZh` 时先被本地 abort。
+ */
+const PSB_WORKSPACE_SERVER_STATUS_TIMEOUT_MS = 30_000;
+const PSB_WORKSPACE_SERVER_ACTION_TIMEOUT_MS = 30_000;
+const PSB_WORKSPACE_SERVER_OPERATION_TIMEOUT_MS = 20_000;
+/**
+ * 仓库同步（fetch/pull/push）202 后的终态观察预算。
+ *
+ * PSB `WORKSPACE_VCS_LIMITS.repositoryActionWaitMs = 300_000`（P4 大 sync、Git hook 都吃这个窗口）。
+ * 客户端必须覆盖它再加 margin，否则服务端仍在执行、页面先冻结写入。前 5s 用 500ms 保住小动作
+ * 的手感，之后 1s，避免为一条慢 pull 打上千次轮询。
+ */
+const MEKA_VCS_REPOSITORY_SYNC_OBSERVE_MS = 320_000;
+const MEKA_VCS_REPOSITORY_SYNC_FAST_POLL_MS = 500;
+const MEKA_VCS_REPOSITORY_SYNC_SLOW_POLL_MS = 1_000;
+const MEKA_VCS_REPOSITORY_SYNC_FAST_WINDOW_MS = 5_000;
+const MEKA_VCS_REPOSITORY_SYNC_OP_TIMEOUT_MS = 5_000;
+/**
+ * diff 只读操作：提交后轮询到终态的总预算与节奏。
+ *
+ * PSB `WORKSPACE_VCS_LIMITS.fileDiffWaitMs = 60s`（P4 大文件 `diff -f` 可能接近这个窗口）。
+ * 预算必须覆盖它，否则服务端仍在生成、页面先报「暂时读不到」；前 5s 用 250ms 保住小 diff 的
+ * 手感，之后降到 1s，避免为一次大 diff 打 240 次轮询。
+ */
+const MEKA_VCS_FILE_DIFF_OBSERVE_MS = 65_000;
+const MEKA_VCS_FILE_DIFF_POLL_MS = 250;
+const MEKA_VCS_FILE_DIFF_SLOW_POLL_MS = 1_000;
+const MEKA_VCS_FILE_DIFF_FAST_POLL_WINDOW_MS = 5_000;
+const MEKA_VCS_FILE_DIFF_OP_TIMEOUT_MS = 5_000;
 
 type MekaVcsOccupation = { key: string; clientId: string };
 type MekaVcsExecutionCatalogue = { version: number; binding: string; repositories: ReadonlyMap<string, 'p4' | 'git'>;
@@ -489,6 +534,25 @@ export interface PsbApi {
   getWorkspace(workspaceId: string): Promise<PsbRemoteWorkspace>;
   mekaWorkspaceVcs(input: MekaVcsRequest): Promise<MekaVcsResult>;
   /**
+   * 读某工作区的服务器现场（`GET …/workspaces/:id/server`）。
+   *
+   * 返回值区分 `unsupported`（旧 PSB 没有路由）/ `unavailable`（这次没读到）——页面据此决定
+   * 是「降级成不支持」还是「保留上一次状态」，不把网络抖动画成「没有服务器」。
+   */
+  workspaceServerStatus(workspaceId: string): Promise<PsbWorkspaceServerStatusResult>;
+  /**
+   * 发起一条服务器动作（`POST …/server/actions`）。
+   *
+   * 受理返回 `{kind:'accepted', operationId}`；**写失败不重放**，非 2xx 只映射成
+   * rejected/unsupported/unavailable（未占用 / 被他人占用 / BUSY / 旧端）。
+   */
+  workspaceServerAction(input: PsbWorkspaceServerActionInput): Promise<PsbWorkspaceServerActionResult>;
+  /** 轮询一次服务器动作的进度/终态（只读，不重发动作）。 */
+  workspaceServerOperation(input: {
+    workspaceId: string;
+    operationId: string;
+  }): Promise<PsbWorkspaceServerOperationViewResult>;
+  /**
    * 占用工作区（PSB 侧幂等）。
    *
    * 0.1.180 起占用**恒成功**（除权限 / 被他人占用 / 不存在等原有错误）；成功响应里可能带
@@ -690,8 +754,29 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
   const mekaVcsExecutionAttempts = new Map<string, MekaVcsExecutionAttempt>();
   const mekaVcsRestoreSnapshots = new Map<string, MekaVcsRestoreSnapshot>();
   const mekaVcsRestoreProofs = new Map<string, MekaVcsRestoreProof>();
+  /** 同一身份/仓库/快照/文件的 diff 读取去重：选中抖动只保留一条 POST。 */
+  const mekaVcsFileDiffReads = new Map<string, Promise<MekaVcsResult>>();
+  /** 每个 workspace 只保留一条 diff 轮询；选中新文件时取消上一条的后续 PSB 请求。 */
+  const mekaVcsFileDiffControllers = new Map<
+    string,
+    { readonly key: string; readonly controller: AbortController }
+  >();
+  /** 服务器管理路由能力证据：成功读过状态/动作/操作后才把后续 404 视为「已过期」。 */
+  const workspaceServerEvidence = new Set<string>();
+  /** 文件 diff 提交已被 202 受理过的 workspace：轮询 404 是过期，不是旧端。 */
+  const mekaVcsFileDiffEvidence = new Set<string>();
   const mekaVcsCatalogues = new Map<string, {
     verifiedGitRevert: boolean; filesSupported: boolean; expiresAt: number;
+    /**
+     * 客户端上报的同步能力；`undefined` = 旧客户端没上报（**能力未知**），不能当成空数组。
+     *
+     * 未知时让 PSB server 决定（它会按平台/版本拒绝不支持的写）；只有服务端明确给出
+     * 不含该动作的列表时才在本地拦下。把未知当成 `[]` 会让 UI 降级后按钮可见但点击
+     * 永远 rejected，请求根本到不了已修好的服务端。
+     */
+    syncActions: readonly ('fetch' | 'pull' | 'push')[] | undefined;
+    fileDiff: boolean;
+    aheadBehind: boolean;
     execution?: MekaVcsExecutionCatalogue;
     repositories: ReadonlyMap<string, {
       binding: string; version: number; kind: 'p4' | 'git'; mekaP4OpenedOnly: boolean;
@@ -726,6 +811,509 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
 
   function hasMekaRestoreEvidence(key: string, proof: MekaVcsRestoreProof) {
     return mekaVcsRestoreSnapshots.get(key) === proof.snapshot && proof.snapshot.expiresAt > Date.now();
+  }
+
+  /**
+   * 旧 PSB 没有这条路由：404/405 与它们的等价业务码。
+   *
+   * 这是 `psbClient` 内**跨能力**的降级判据：服务器管理把整个分类降成「不支持」，文件 diff
+   * 把面板降成「这版客户端看不了差异」；两者都不该被画成「读取失败 / 文件坏了」。
+   */
+  function isPsbRouteUnsupported(error: unknown): boolean {
+    if (!(error instanceof PsbClientError)) return false;
+    if (error.status === 404 || error.status === 405) return true;
+    switch (error.failure.code) {
+      case PSB_ERROR_CODES.notFound:
+      case 'UNSUPPORTED':
+      case 'NOT_IMPLEMENTED':
+      case 'ROUTE_NOT_FOUND':
+      case 'HTTP_404':
+      case 'HTTP_405':
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * 旧 PSB 的 `onRequest` 白名单在路由匹配前就拒绝未注册的 Cindy 路径：403 + `FORBIDDEN`。
+   * 它不是业务权限（业务权限走 WORKSPACE_NOT_OCCUPIED 等 details.code），只在**没有成功证据**时
+   * 当作「这版 PSB 没有该接口」。
+   */
+  function isPsbOldRouteForbidden(error: unknown): boolean {
+    return error instanceof PsbClientError && error.status === 403 &&
+      error.failure.code === PSB_ERROR_CODES.forbidden;
+  }
+
+  function workspaceServerEvidenceKey(workspaceId: string): string {
+    const auth = deps.getAuthState();
+    const identity = resolvePsbConnectionIdentity(auth);
+    return JSON.stringify([
+      resolvePsbEndpoint().origin,
+      auth.dataOwnerId ?? null,
+      identity.kind === 'ready' ? identity.identity.orgSlug : null,
+      identity.kind === 'ready' ? identity.identity.membershipId : null,
+      workspaceId,
+    ]);
+  }
+
+  /** 网络 / 协议失败：保留上次状态或给「暂时读不到」，不当作业务拒绝。 */
+  function isPsbTransportFailure(error: unknown): boolean {
+    return error instanceof PsbClientError &&
+      (error.failure.code === PSB_FAILURE_DESCRIPTORS.PSB_UNREACHABLE.psbCode ||
+        error.failure.code === PSB_LOCAL_DIAGNOSTIC_CODES.protocol);
+  }
+
+  /** 服务器动作里可行动的拒绝码：未占用 / 被他人占用 / 客户端离线 / BUSY / 参数错。 */
+  function workspaceServerRejectedResult(error: PsbClientError): PsbWorkspaceServerActionResult {
+    return {
+      kind: 'rejected',
+      code: error.failure.code,
+      message: error.failure.message ?? null,
+    };
+  }
+
+  /** 读 `{data:{status}}` 或 `{data: status}`（旧/新服务端两种外壳都见过）。 */
+  function readWorkspaceServerStatusPayload(data: unknown) {
+    if (isRecord(data) && 'status' in data) return readPsbWorkspaceServerStatus(data['status']);
+    return readPsbWorkspaceServerStatus(data);
+  }
+
+  /** 读操作记录：PSB Cindy 入口可能包一层 `{operation}`；两种都认。 */
+  function readWorkspaceOperationPayload(data: unknown): PsbWorkspaceServerOperation | null {
+    if (isRecord(data) && isRecord(data['operation'])) {
+      return readPsbWorkspaceServerOperation(data['operation']);
+    }
+    return readPsbWorkspaceServerOperation(data);
+  }
+
+  async function workspaceServerStatus(workspaceId: string): Promise<PsbWorkspaceServerStatusResult> {
+    const evidenceKey = workspaceServerEvidenceKey(workspaceId);
+    const known = workspaceServerEvidence.has(evidenceKey);
+    try {
+      const result = await call<PsbWorkspaceServerStatusResult>(
+        'workspace-server-status',
+        PSB_CINDY_ROUTES.workspaceServer(workspaceId),
+        {
+          timeoutMs: PSB_WORKSPACE_SERVER_STATUS_TIMEOUT_MS,
+          parse: (data) => {
+            const status = readWorkspaceServerStatusPayload(data);
+            return status ? { kind: 'ready', status } : null;
+          },
+        },
+      );
+      if (result.kind === 'ready') workspaceServerEvidence.add(evidenceKey);
+      return result;
+    } catch (error) {
+      // 旧 PSB 没有这条路由时通常是 403（Bearer 白名单）+ FORBIDDEN；有成功证据后才是真权限失败。
+      if (isPsbOldRouteForbidden(error)) {
+        if (!known) return { kind: 'unsupported' };
+        throw error;
+      }
+      if (isPsbRouteUnsupported(error)) {
+        // 曾成功过说明路由存在：这次 404 更像是工作区已删除/操作过期，保留上次现场。
+        return known ? { kind: 'unavailable' } : { kind: 'unsupported' };
+      }
+      if (isPsbTransportFailure(error)) return { kind: 'unavailable' };
+      // 鉴权 / 权限 / 未知业务失败照常抛给 IPC：轮询钩子保留上次状态，不把账号问题画成「没服务器」。
+      throw error;
+    }
+  }
+
+  async function workspaceServerAction(
+    input: PsbWorkspaceServerActionInput,
+  ): Promise<PsbWorkspaceServerActionResult> {
+    const request = readPsbWorkspaceServerActionInput(input);
+    if (!request) throw createIpcError('INVALID_PARAMS', 'invalid workspace server action');
+    const identity = resolvePsbConnectionIdentity(deps.getAuthState());
+    if (identity.kind !== 'ready') {
+      return { kind: 'rejected', code: PSB_FAILURE_DESCRIPTORS.PSB_AUTH_REQUIRED.psbCode, message: null };
+    }
+    const canSend = () => {
+      const current = resolvePsbConnectionIdentity(deps.getAuthState());
+      return current.kind === 'ready' &&
+        current.identity.orgSlug === identity.identity.orgSlug &&
+        current.identity.membershipId === identity.identity.membershipId;
+    };
+    const evidenceKey = workspaceServerEvidenceKey(request.workspaceId);
+    const known = workspaceServerEvidence.has(evidenceKey);
+    try {
+      const result = await call<PsbWorkspaceServerActionResult>(
+        'workspace-server-action',
+        PSB_CINDY_ROUTES.workspaceServerActions(request.workspaceId),
+        {
+          method: 'POST',
+          body: {
+            action: request.action,
+            ...('config' in request ? { config: request.config } : {}),
+            ...('address' in request ? { address: request.address } : {}),
+          },
+          timeoutMs: PSB_WORKSPACE_SERVER_ACTION_TIMEOUT_MS,
+          canSend,
+          parse: (data) => {
+            const operationId = readPsbWorkspaceServerAcceptedFor(data, request);
+            return operationId ? { kind: 'accepted', operationId } : null;
+          },
+        },
+      );
+      workspaceServerEvidence.add(evidenceKey);
+      return result;
+    } catch (error) {
+      if (isPsbOldRouteForbidden(error) && !known) return { kind: 'unsupported' };
+      if (isPsbRouteUnsupported(error)) return known ? { kind: 'unavailable' } : { kind: 'unsupported' };
+      if (isPsbTransportFailure(error)) return { kind: 'unavailable' };
+      if (error instanceof PsbClientError &&
+        (error.status === 400 || error.status === 403 || error.status === 409)) {
+        return workspaceServerRejectedResult(error);
+      }
+      throw error;
+    }
+  }
+
+  async function workspaceServerOperation(input: {
+    workspaceId: string;
+    operationId: string;
+  }): Promise<PsbWorkspaceServerOperationViewResult> {
+    if (!readPsbWorkspaceServerOperationId(input.operationId)) {
+      throw createIpcError('INVALID_PARAMS', 'invalid server operation id');
+    }
+    const evidenceKey = workspaceServerEvidenceKey(input.workspaceId);
+    const known = workspaceServerEvidence.has(evidenceKey);
+    try {
+      const result = await call<PsbWorkspaceServerOperationViewResult>(
+        'workspace-server-operation',
+        PSB_CINDY_ROUTES.workspaceServerOperation(input.workspaceId, input.operationId),
+        {
+          timeoutMs: PSB_WORKSPACE_SERVER_OPERATION_TIMEOUT_MS,
+          parse: (data) => {
+            const view = readWorkspaceOperationPayload(data);
+            // 回执必须还是本次请求的那条操作；坏代理/错路由不能把别的终态画到这次动作上。
+            if (!view || view.operationId !== input.operationId) return null;
+            return { kind: 'operation', view };
+          },
+        },
+      );
+      if (result.kind === 'operation') workspaceServerEvidence.add(evidenceKey);
+      return result;
+    } catch (error) {
+      if (isPsbOldRouteForbidden(error)) return known ? { kind: 'unavailable' } : { kind: 'unsupported' };
+      if (isPsbRouteUnsupported(error)) {
+        // 曾成功读过 server 说明路由存在；404 是操作过期/PSB 重启，不是「版本不支持」。
+        return known ? { kind: 'unavailable' } : { kind: 'unsupported' };
+      }
+      if (isPsbTransportFailure(error)) return { kind: 'unavailable' };
+      throw error;
+    }
+  }
+
+  /**
+   * 读仓库同步动作的终态；`null` = 形状不认识（不能猜成功）。
+   *
+   * PSB 真实 `done.result` 形如 `{action, outcome:{repositoryId,kind,action,ok,affected,
+   * resultZh}, errorZh}`：`repositoryId/ok/affected` 在嵌套 `outcome`，**顶层不必有**。
+   * 顶层字段只作为旧服务端的兼容回退，不能因此把真实成功判成 unknown。
+   */
+  function mekaRepositorySyncOutcome(
+    value: unknown,
+    input: Extract<MekaVcsRequest, { action: 'fetch' | 'pull' | 'push' }>,
+  ): {
+    readonly ok: boolean;
+    readonly resultZh?: string;
+    readonly errorZh?: string | null;
+    readonly affected?: number;
+  } | null {
+    const row = mekaVcsRecord(value);
+    if (!row) return null;
+    const outcome = mekaVcsRecord(row.outcome) ?? row;
+    const repositoryId = outcome.repositoryId ?? row.repositoryId;
+    const action = outcome.action ?? row.action;
+    if (repositoryId !== input.repositoryId || action !== input.action) return null;
+    if (typeof outcome.ok !== 'boolean') return null;
+    const affected = typeof outcome.affected === 'number' &&
+      Number.isSafeInteger(outcome.affected) && outcome.affected >= 0
+      ? outcome.affected
+      : undefined;
+    const resultZh = typeof outcome.resultZh === 'string' && outcome.resultZh.trim()
+      ? outcome.resultZh
+      : undefined;
+    const errorZh = row.errorZh === undefined
+      ? (typeof outcome.errorZh === 'string' ? outcome.errorZh : null)
+      : (typeof row.errorZh === 'string' ? row.errorZh : null);
+    return { ok: outcome.ok, ...(resultZh ? { resultZh } : {}), errorZh, ...(affected === undefined ? {} : { affected }) };
+  }
+
+  /**
+   * 仓库同步动作（fetch / pull / push）：`POST …/vcs/actions`。
+   *
+   * 与服务端同一张闭集：`fetch`/`push` 只给 Git；`push` 必须 `confirm:true`。P4 的 `fetch`/`push`
+   * 在这里就按已读到的 catalogue 拒绝，不把一条注定 400 的请求发出去。
+   */
+  async function mekaWorkspaceRepositorySync(
+    input: Extract<MekaVcsRequest, { action: 'fetch' | 'pull' | 'push' }>,
+  ): Promise<MekaVcsResult> {
+    const identity = resolvePsbConnectionIdentity(deps.getAuthState());
+    if (identity.kind !== 'ready') return { kind: 'rejected' };
+    const canSend = () => {
+      const current = resolvePsbConnectionIdentity(deps.getAuthState());
+      return current.kind === 'ready' &&
+        current.identity.orgSlug === identity.identity.orgSlug &&
+        current.identity.membershipId === identity.identity.membershipId;
+    };
+    const scope = mekaVcsReadKey(input.workspaceId);
+    const capability = scope ? mekaVcsCatalogues.get(scope) : undefined;
+    if (!scope || !capability || capability.expiresAt <= Date.now()) {
+      // 没有当前目录 = 页面还没读到这台客户端能做什么：不发一条注定被服务端拒绝的写。
+      return { kind: 'rejected' };
+    }
+    const repository = capability.repositories.get(input.repositoryId);
+    if (!repository) return { kind: 'rejected' };
+    if (capability.syncActions !== undefined && !capability.syncActions.includes(input.action)) {
+      // 服务端**明确**上报了不含这个动作的列表：按钮不该出现，本地再挡一次。
+      // 只有 `undefined`（旧客户端没有这个字段）才放行给 PSB server 判定。
+      return { kind: 'rejected' };
+    }
+    if (input.action !== 'pull' && repository.kind !== 'git') {
+      // P4 没有独立的「获取」概念，也没有「推送」；服务端 400，页面按钮本就不该出现。
+      return { kind: 'rejected' };
+    }
+    const body = {
+      repositoryId: input.repositoryId,
+      action: input.action,
+      ...(input.action === 'push' ? { confirm: true as const } : {}),
+    };
+    let operationId: string;
+    // `call<string>` 的失败回调必须回字符串；用一个不会成为合法 operationId 的哨兵把「旧端不支持」
+    // 从 callback 带到 try 之后，避免把对象当 operationId 去拼 URL。
+    const unsupportedSentinel = '\u0000unsupported';
+    const rejectedSentinel = '\u0000rejected';
+    const unknownSentinel = '\u0000unknown';
+    try {
+      operationId = await call<string>(
+        'meka-vcs-repository-sync',
+        PSB_CINDY_ROUTES.workspaceVcsActions(input.workspaceId),
+        {
+          method: 'POST',
+          body,
+          canSend,
+          mekaVcsFailure: (status, envelope) => {
+            // 旧 PSB 在路由匹配前用 403 FORBIDDEN 拒绝新路径；能力未知时按「不支持」处理。
+            // 能力已明确上报的客户端/service 不会被本地降级，业务 403 仍能照常显示。
+            if ((status === 404 || status === 405 || status === 403) &&
+              capability.syncActions === undefined) {
+              return { result: unsupportedSentinel, invalidateToken: false };
+            }
+            const failure = mekaVcsHttpFailure(status, envelope, input.workspaceId);
+            return {
+              result: failure === 'unknown' ? unknownSentinel : rejectedSentinel,
+              invalidateToken: failure === 'auth-rejected',
+            };
+          },
+          parse: (data) => {
+            const receipt = mekaVcsRecord(data);
+            return receipt &&
+              receipt.workspaceId === input.workspaceId &&
+              receipt.repositoryId === input.repositoryId &&
+              receipt.action === input.action &&
+              typeof receipt.operationId === 'string' &&
+              receipt.operationId.trim() !== '' &&
+              receipt.operationId.length <= 64
+              ? receipt.operationId
+              : null;
+          },
+        },
+      );
+    } catch (error) {
+      if (isPsbOldRouteForbidden(error) && capability.syncActions === undefined) {
+        return { kind: 'mekaReadUnsupported' };
+      }
+      return { kind: 'unknown' };
+    }
+    if (operationId === unsupportedSentinel) return { kind: 'mekaReadUnsupported' };
+    if (operationId === rejectedSentinel) return { kind: 'rejected' };
+    if (operationId === unknownSentinel) return { kind: 'unknown' };
+
+    /**
+     * 202 只代表「已受理」，不是成功：pull 会改工作区，push 是外部不可逆动作。
+     * 轮询同一条 `/vcs/operations/:id` 到终态；失败/取消给 rejected（UI 的 warning 路径），
+     * 超时/结果丢失给 unknown（用户可重试），绝不把 202 当成功。
+     */
+    const startedAt = Date.now();
+    const deadline = startedAt + MEKA_VCS_REPOSITORY_SYNC_OBSERVE_MS;
+    while (Date.now() < deadline) {
+      if (!canSend()) return { kind: 'unknown' };
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      let view: PsbWorkspaceServerOperation | null = null;
+      try {
+        view = await call<PsbWorkspaceServerOperation | null>(
+          'meka-vcs-repository-operation',
+          PSB_CINDY_ROUTES.workspaceVcsOperation(input.workspaceId, operationId),
+          {
+            timeoutMs: Math.min(MEKA_VCS_REPOSITORY_SYNC_OP_TIMEOUT_MS, Math.max(1, remaining)),
+            parse: (data) => readWorkspaceOperationPayload(data),
+          },
+        );
+      } catch (error) {
+        // 老服务端没有 operations 读口：动作可能已执行，不能谎报「不支持」；给 unknown 让用户确认。
+        if (isPsbOldRouteForbidden(error) || isPsbRouteUnsupported(error)) return { kind: 'unknown' };
+        view = null;
+      }
+      if (view) {
+        if (view.operationId !== operationId) return { kind: 'unknown' };
+        if (view.state === 'succeeded') {
+          const outcome = mekaRepositorySyncOutcome(view.result, input);
+          if (!outcome) return { kind: 'unknown' };
+          const fields = {
+            ...(outcome.resultZh ? { resultZh: outcome.resultZh } : {}),
+            errorZh: outcome.errorZh,
+            ...(outcome.affected === undefined ? {} : { affected: outcome.affected }),
+          };
+          return outcome.ok
+            ? { kind: 'accepted', operationId, ...fields }
+            : { kind: 'rejected', ...fields };
+        }
+        if (view.state === 'failed' || view.state === 'cancelled') {
+          return {
+            kind: 'rejected',
+            ...(view.errorZh ? { errorZh: view.errorZh } : {}),
+          };
+        }
+      }
+      await waitForAccessPoll(
+        Date.now() - startedAt < MEKA_VCS_REPOSITORY_SYNC_FAST_WINDOW_MS
+          ? MEKA_VCS_REPOSITORY_SYNC_FAST_POLL_MS
+          : MEKA_VCS_REPOSITORY_SYNC_SLOW_POLL_MS,
+      );
+    }
+    return { kind: 'unknown' };
+  }
+
+  /**
+   * 文件差异：`POST …/vcs/files {action:'diff'}` → 202 + operationId → 轮询
+   * `GET …/vcs/operations/:id` 到终态，再解析 `done.result.diff`。
+   *
+   * 去重按 (workspace, repository, path)：用户快速点选多个文件时，同一文件只发一条 POST；
+   * 轮询只读、不重放；总预算覆盖 PSB 的 60s 生成窗口，超时给 `unavailable`（页面可重试，
+   * 不当作空 diff）。旧 PSB 没有 `diff` / operations 路由时给 `mekaReadUnsupported`，不画成
+   * 「文件读失败」。
+   */
+  async function mekaWorkspaceFileDiff(
+    input: Extract<MekaVcsRequest, { action: 'readFileDiff' }>,
+  ): Promise<MekaVcsResult> {
+    const scope = mekaVcsReadKey(input.workspaceId);
+    if (!scope) return { kind: 'rejected' };
+    const capability = mekaVcsCatalogues.get(scope);
+    // 目录明确说没有 diff 就不发：旧客户端/旧 PSB 的按钮本就不该出现，main 再挡一层。
+    if (capability && capability.expiresAt > Date.now() && capability.fileDiff !== true) {
+      return { kind: 'mekaReadUnsupported' };
+    }
+    // key 带身份/仓库快照代次：换账号或刷新扫描后不能复用旧 in-flight 结果。
+    const repoVersion = capability?.repositories.get(input.repositoryId)?.version;
+    const key = JSON.stringify([scope, input.repositoryId, input.path, repoVersion ?? null]);
+    const existing = mekaVcsFileDiffReads.get(key);
+    if (existing) return existing;
+    // 同一 workspace 只保留最新一条 diff 轮询；选中新文件时取消上一条的后续请求。
+    const previous = mekaVcsFileDiffControllers.get(scope);
+    if (previous && previous.key !== key) previous.controller.abort();
+    const controller = new AbortController();
+    mekaVcsFileDiffControllers.set(scope, { key, controller });
+    const identity = resolvePsbConnectionIdentity(deps.getAuthState());
+    if (identity.kind !== 'ready') {
+      mekaVcsFileDiffControllers.delete(scope);
+      return { kind: 'rejected' };
+    }
+    const canSend = () => {
+      const current = resolvePsbConnectionIdentity(deps.getAuthState());
+      return current.kind === 'ready' &&
+        current.identity.orgSlug === identity.identity.orgSlug &&
+        current.identity.membershipId === identity.identity.membershipId;
+    };
+    const pending = (async (): Promise<MekaVcsResult> => {
+      let operationId: string;
+      try {
+        operationId = await call<string>(
+          'meka-vcs-file-diff-submit',
+          PSB_CINDY_ROUTES.workspaceVcsFiles(input.workspaceId),
+          {
+            method: 'POST',
+            body: { repositoryId: input.repositoryId, action: 'diff', paths: [input.path] },
+            canSend,
+            parse: (data) => {
+              const receipt = mekaVcsRecord(data);
+              return receipt &&
+                receipt.workspaceId === input.workspaceId &&
+                receipt.repositoryId === input.repositoryId &&
+                receipt.action === 'diff' &&
+                typeof receipt.operationId === 'string' &&
+                receipt.operationId.trim() !== '' &&
+                receipt.operationId.length <= 64
+                ? receipt.operationId
+                : null;
+            },
+          },
+        );
+      } catch (error) {
+        if (controller.signal.aborted) return { kind: 'unavailable' };
+        // 旧 PSB 没有 `/vcs/files` 的 diff 受理口（404/405 或白名单 403）：这是「不支持」。
+        return isPsbRouteUnsupported(error) || isPsbOldRouteForbidden(error)
+          ? { kind: 'mekaReadUnsupported' }
+          : { kind: 'readFailed' };
+      }
+      mekaVcsFileDiffEvidence.add(scope);
+      const startedAt = Date.now();
+      const deadline = startedAt + MEKA_VCS_FILE_DIFF_OBSERVE_MS;
+      while (Date.now() < deadline) {
+        if (controller.signal.aborted || !canSend()) return { kind: 'unavailable' };
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        let view: PsbWorkspaceServerOperation | null = null;
+        try {
+          view = await call<PsbWorkspaceServerOperation | null>(
+            'meka-vcs-file-diff-operation',
+            PSB_CINDY_ROUTES.workspaceVcsOperation(input.workspaceId, operationId),
+            {
+              timeoutMs: Math.min(MEKA_VCS_FILE_DIFF_OP_TIMEOUT_MS, Math.max(1, remaining)),
+              parse: (data) => readWorkspaceOperationPayload(data),
+            },
+          );
+        } catch (error) {
+          if (controller.signal.aborted) return { kind: 'unavailable' };
+          // 旧服务端没有 operations 读口（白名单 403）：目录明确支持 diff 时才是权限/过期，
+          // 否则快速降级「不支持」，不重试到预算耗尽。
+          if (isPsbOldRouteForbidden(error)) {
+            return capability?.fileDiff === true ? { kind: 'readFailed' } : { kind: 'mekaReadUnsupported' };
+          }
+          // 受理已成功说明路由存在：404 只可能是操作过期/重启，不是「这版看不了 diff」。
+          if (isPsbRouteUnsupported(error) && mekaVcsFileDiffEvidence.has(scope)) {
+            return { kind: 'readFailed' };
+          }
+          if (isPsbRouteUnsupported(error)) return { kind: 'mekaReadUnsupported' };
+          // 其它单次轮询失败（网络抖动 / 坏回包）不重发 POST，按节奏再试到预算耗尽。
+          view = null;
+        }
+        if (view) {
+          if (view.operationId !== operationId) return { kind: 'unknown' };
+          if (view.state === 'succeeded') {
+            return parseMekaVcsFileDiffOperationResult(view.result, input) ?? { kind: 'readFailed' };
+          }
+          if (view.state === 'failed' || view.state === 'cancelled') {
+            return { kind: 'readFailed' };
+          }
+        }
+        await waitForAccessPoll(
+          Date.now() - startedAt < MEKA_VCS_FILE_DIFF_FAST_POLL_WINDOW_MS
+            ? MEKA_VCS_FILE_DIFF_POLL_MS
+            : MEKA_VCS_FILE_DIFF_SLOW_POLL_MS,
+        );
+      }
+      return { kind: 'unavailable' };
+    })().finally(() => {
+      mekaVcsFileDiffReads.delete(key);
+      const current = mekaVcsFileDiffControllers.get(scope);
+      if (current?.controller === controller) mekaVcsFileDiffControllers.delete(scope);
+    });
+    mekaVcsFileDiffReads.set(key, pending);
+    return pending;
   }
 
   function mekaVcsReadKey(workspaceId: string): string | null {
@@ -1849,6 +2437,16 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           ? mekaWorkspaceRevision(request, PSB_CINDY_ROUTES.workspace(request.workspaceId) + '/vcs')
           : { kind: 'rejected' };
       }
+      if (input.action === 'readFileDiff') {
+        const request = readMekaVcsRequest(input);
+        return request?.action === 'readFileDiff'
+          ? mekaWorkspaceFileDiff(request) : { kind: 'rejected' };
+      }
+      if (input.action === 'fetch' || input.action === 'push' || input.action === 'pull') {
+        const request = readMekaVcsRequest(input);
+        return request && (request.action === 'fetch' || request.action === 'push' || request.action === 'pull')
+          ? mekaWorkspaceRepositorySync(request) : { kind: 'rejected' };
+      }
       const identity = resolvePsbConnectionIdentity(deps.getAuthState());
       const canSend = () => {
         const current = resolvePsbConnectionIdentity(deps.getAuthState());
@@ -1947,6 +2545,9 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
               mekaVcsCatalogues.set(scope, {
                 expiresAt: now + MEKA_VCS_CATALOGUE_TTL_MS, repositories,
                 filesSupported: result.filesSupported, verifiedGitRevert: result.verifiedGitRevert,
+                syncActions: result.repositorySyncActions,
+                fileDiff: result.fileDiff === true,
+                aheadBehind: result.aheadBehind === true,
                 ...(actions.length > 0 ? { execution: mekaExecutionCatalogue(result.repositories, actions, previous, now) } : {}),
               });
             } else if (result.kind === 'catalogue' || result.kind === 'unavailable' || result.kind === 'mekaReadUnsupported') {
@@ -1966,7 +2567,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         return pending;
       }
       if (identity.kind !== 'ready') return { kind: 'rejected' };
-      if (input.action === 'pull') return { kind: 'rejected' };
       const legacyScope = mekaVcsReadKey(input.workspaceId);
       const mayUseLegacyRevert = () => legacyScope !== null && mekaVcsReadKey(input.workspaceId) === legacyScope &&
         !mekaVcsCatalogues.get(legacyScope)?.execution?.actions.includes('restore-file');
@@ -2049,7 +2649,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
               receipt.repositoryId === (input.repositoryId ?? null) &&
               receipt.action === body.action && (input.action !== 'revert' || receipt.attached !== true) &&
               typeof receipt.operationId === 'string' && receipt.operationId.trim() !== '' &&
-              receipt.operationId.length <= 128
+              receipt.operationId.length <= 64
               ? { kind: 'accepted', operationId: receipt.operationId } : null;
           },
         });
@@ -2057,6 +2657,9 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         return { kind: 'unknown' };
       }
     },
+    workspaceServerStatus,
+    workspaceServerAction,
+    workspaceServerOperation,
     async listSessions(workspaceId) {
       return call('list-sessions', PSB_CINDY_ROUTES.sessions(workspaceId), {
         parse: readArray('sessions', parsePsbRemoteSession),

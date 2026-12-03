@@ -250,7 +250,10 @@ describe('Meka VCS execution', () => {
     }
     await expect(api.mekaWorkspaceVcs({ ...prepare, intent: { action: 'restore-file', repositoryId, proofId: 'p'.repeat(32) } }))
       .resolves.toEqual({ kind: 'unavailable' });
-    await expect(api.mekaWorkspaceVcs({ workspaceId, action: 'pull', repositoryId })).resolves.toEqual({ kind: 'rejected' });
+    // 用另一个没有目录缓存的 workspace：验证「无效目录不能凭空启用 pull」，又不依赖
+    // 旧 catalogue 是否被后续坏回包清掉（那是另一条缓存语义）。
+    await expect(api.mekaWorkspaceVcs({ workspaceId: 'ws-without-capability', action: 'pull', repositoryId }))
+      .resolves.toEqual({ kind: 'rejected' });
     expect(fetch.mock.calls.map(([url, init]) => [new URL(url).search, init.method])).toEqual([
       ['?catalog=1', 'GET'], ['?catalog=1', 'GET'], ['?catalog=1', 'GET'], ['?catalog=1', 'GET'], ['?catalog=1', 'GET'],
     ]);
@@ -1327,25 +1330,40 @@ describe('Meka workspace VCS', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('never starts the old panel pull when the server can offer only acceptance, not execution observation', async () => {
+  it('capability unknown（旧服务端没有 repositorySyncActions）时 pull 仍发到 /vcs/actions', async () => {
     const workspaceId = 'ws-1';
     const repositoryId = 'git:sub';
     const gitRepo = { ...repo, id: repositoryId, kind: 'git', label: 'sub', relPath: 'sub' };
+    const accepted = () => jsonResponse(202, { data: {
+      workspaceId, repositoryId, action: 'pull', operationId: 'op-pull', attached: false,
+    } });
     const fetch = vi.fn()
-      .mockResolvedValueOnce(jsonResponse(200, { data: { repositoryManagement: { repositories: [gitRepo] } } }))
       .mockResolvedValueOnce(jsonResponse(200, { data: {
         workspaceId, status: 'ready', readMode: 'catalog', singleRepositorySnapshot: true,
         repositories: [gitRepo], repositoryRevisions: true, verifiedGitBranchSwitch: true,
+      } }))
+      .mockResolvedValueOnce(accepted())
+      .mockResolvedValueOnce(jsonResponse(200, { data: {
+        operationId: 'op-pull', state: 'succeeded', progress: null, progressEvents: [],
+        result: {
+          action: 'pull',
+          outcome: { repositoryId, kind: 'git', action: 'pull', ok: true, affected: 0, resultZh: '拉取完成' },
+        },
+        errorCode: null, errorZh: null,
       } }));
     const api = makeApi(fetch, makeTokens().port);
     const pull = { workspaceId, repositoryId, action: 'pull' } as const;
-    for (const singleRepositorySnapshot of [false, true]) {
-      await expect(api.mekaWorkspaceVcs({ workspaceId, action: 'readCatalogue' }))
-        .resolves.toMatchObject({ kind: 'catalogue', singleRepositorySnapshot });
-      await expect(api.mekaWorkspaceVcs(pull)).resolves.toEqual({ kind: 'rejected' });
-    }
-    expect(fetch.mock.calls.map(([url, init]) => [new URL(url).search, init.method])).toEqual([
-      ['?catalog=1', 'GET'], ['?catalog=1', 'GET'],
+    await expect(api.mekaWorkspaceVcs({ workspaceId, action: 'readCatalogue' }))
+      .resolves.toMatchObject({ kind: 'catalogue', singleRepositorySnapshot: true });
+    await expect(api.mekaWorkspaceVcs(pull)).resolves.toMatchObject({
+      kind: 'accepted', operationId: 'op-pull', resultZh: '拉取完成', affected: 0,
+    });
+    expect(fetch.mock.calls.map(([url, init]) => [
+      new URL(url).pathname + new URL(url).search, init.method,
+    ])).toEqual([
+      ['/api/cindy/remote/workspaces/ws-1/vcs?catalog=1', 'GET'],
+      ['/api/cindy/remote/workspaces/ws-1/vcs/actions', 'POST'],
+      ['/api/cindy/remote/workspaces/ws-1/vcs/operations/op-pull', 'GET'],
     ]);
   });
 

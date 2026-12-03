@@ -43,6 +43,14 @@ import {
   type PsbRunWorkspaceVcsActionResponse,
   type PsbWorkspaceVcsNoticeResult,
 } from '../../shared/psb-workspace-vcs.js';
+import {
+  readPsbWorkspaceServerActionInput,
+  readPsbWorkspaceServerOperationId,
+  readPsbWorkspaceServerWorkspaceId,
+  type PsbWorkspaceServerActionResult,
+  type PsbWorkspaceServerOperationViewResult,
+  type PsbWorkspaceServerStatusResult,
+} from '../../shared/psb-workspace-server.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { MEKA_WORKSPACE_VCS_CHANNEL, readMekaVcsRequest } from '../../shared/meka-workspace-vcs.js';
 import { MEKA_WORKSPACE_RELEASE_CHANNELS } from '../../shared/meka-workspace-release.js';
@@ -602,6 +610,32 @@ export function registerPsbRemoteIpc(
       ...(body['mekaReadOtherWorkspaces'] === true ? { mekaReadOtherWorkspaces: true } : {}),
     });
     return result satisfies PsbWorkspaceAdminContextResult;
+  });
+
+  /* ------------------- 项目服务器管理（工作区级，2026-12-03） ------------------- */
+
+  handleInvoke(PSB_ADMIN_CHANNELS.SERVER_STATUS, async (_event, payload) => {
+    const workspaceId = readPsbWorkspaceServerWorkspaceId(requireObject(payload)['workspaceId']);
+    if (!workspaceId) throwIpcError('INVALID_PARAMS', 'Invalid workspace id');
+    return (await service().workspaceServerStatus(workspaceId)) satisfies PsbWorkspaceServerStatusResult;
+  });
+
+  handleInvoke(PSB_ADMIN_CHANNELS.SERVER_ACTION, async (_event, payload) => {
+    // 动作/配置/地址的形状在共享契约里校验一次；未知键、越过闭集的动作在产生任何副作用前拒绝。
+    const input = readPsbWorkspaceServerActionInput(payload);
+    if (!input) throwIpcError('INVALID_PARAMS', 'Invalid workspace server action');
+    return (await service().workspaceServerAction(input)) satisfies PsbWorkspaceServerActionResult;
+  });
+
+  handleInvoke(PSB_ADMIN_CHANNELS.SERVER_OPERATION, async (_event, payload) => {
+    const body = requireObject(payload);
+    const workspaceId = readPsbWorkspaceServerWorkspaceId(body['workspaceId']);
+    const operationId = readPsbWorkspaceServerOperationId(body['operationId']);
+    if (!workspaceId || !operationId) {
+      throwIpcError('INVALID_PARAMS', 'Invalid server operation request');
+    }
+    return (await service().workspaceServerOperation({ workspaceId, operationId })) satisfies
+      PsbWorkspaceServerOperationViewResult;
   });
 
   handleInvoke(PSB_ADMIN_CHANNELS.STREAM_START, async (event, payload) => {

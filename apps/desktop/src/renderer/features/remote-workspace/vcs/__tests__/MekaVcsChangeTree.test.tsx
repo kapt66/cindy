@@ -107,3 +107,28 @@ it('keeps mouse selection and gates the context menu on the exact file', async (
   await user.click(await screen.findByRole('menuitem', { name: 'revert' }));
   expect(revert).toHaveBeenCalledExactlyOnceWith(mekaTreeChanges[0]);
 });
+
+it('renders a flat list with full relative paths and notifies the selected file', async () => {
+  const user = userEvent.setup();
+  const selected = vi.fn();
+  render(<MekaVcsChangeTree changes={mekaTreeChanges} mode="flat" onSelectFile={selected} />);
+  expect(screen.queryByRole('treeitem', { name: 'proto' })).toBeNull();
+  const row = screen.getByRole('treeitem', { name: 'proto/game/level.txt · change.edit' });
+  await user.click(row);
+  expect(document.activeElement).toBe(row);
+  expect(row.getAttribute('aria-selected')).toBe('true');
+  expect(selected).toHaveBeenLastCalledWith(mekaTreeChanges[0]);
+});
+
+it('never paints a focus-visible outline on rows moved by keyboard', async () => {
+  const user = userEvent.setup();
+  render(<MekaVcsChangeTree changes={mekaTreeChanges} />);
+  await user.tab();
+  await user.keyboard('{ArrowDown}{ArrowDown}');
+  const row = mekaTreeItem('proto/game/level.txt · change.edit');
+  expect(document.activeElement).toBe(row);
+  expect(row.className).toContain('outline-none');
+  expect(row.className).not.toContain('focus-visible');
+  expect(row.firstElementChild?.className ?? '').not.toContain('outline');
+  expect(row.getAttribute('aria-selected')).toBe('true');
+});

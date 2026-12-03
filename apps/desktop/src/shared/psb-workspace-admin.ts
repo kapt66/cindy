@@ -90,6 +90,16 @@ export const PSB_ADMIN_CHANNELS = {
    * 也不改 PSB 侧任何状态。退出全屏 / 页面卸载 / 窗口失焦都必须发 `active:false`。
    */
   STREAM_CAPTURE: 'psb-remote:admin-stream-capture',
+  /**
+   * 项目服务器管理（2026-12-03）：读现场 / 发起动作 / 轮询动作进度。
+   *
+   * 三条都是**工作区级** invoke：渲染层只传 workspaceId 与动作，PSB 路径与鉴权在 main；
+   * **占用门禁由 PSB server 判定**（main 不自动占用，只把 `WORKSPACE_NOT_OCCUPIED` 等拒绝码
+   * 映射成可行动结果）。与 `STREAM_*` 分开命名，是因为服务器动作不是串流会话状态，失败语义也不同。
+   */
+  SERVER_STATUS: 'psb-remote:admin-server-status',
+  SERVER_ACTION: 'psb-remote:admin-server-action',
+  SERVER_OPERATION: 'psb-remote:admin-server-operation',
 } as const;
 
 export type PsbAdminChannel = keyof typeof PSB_ADMIN_CHANNELS;

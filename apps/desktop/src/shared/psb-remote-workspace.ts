@@ -201,6 +201,32 @@ export const PSB_CINDY_ROUTES = {
   workspaceAccess: (workspaceId: string): string =>
     `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/access`,
   /**
+   * **项目服务器管理**（2026-12-03）：现场读口 / 动作受理 / 动作进度。
+   *
+   * 与 PSB `CINDY_REMOTE_ROUTES.workspaceServer*` 逐字一致；路径只在这里拼一次，main 与
+   * 契约测试都引用它，禁止调用点手写 `/server` 字面量。
+   */
+  workspaceServer: (workspaceId: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/server`,
+  workspaceServerActions: (workspaceId: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/server/actions`,
+  workspaceServerOperation: (workspaceId: string, operationId: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/server/operations/` +
+    encodeURIComponent(operationId),
+  /**
+   * **文件级 VCS 动作的操作结果**（2026-12-03）：`diff` 返回 202 + operationId 后，main 用
+   * 这条读口轮询到 `done.result.diff`。服务端按工作区可见性再判一次（不只按客户端归属）。
+   */
+  workspaceVcsOperation: (workspaceId: string, operationId: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/vcs/operations/` +
+    encodeURIComponent(operationId),
+  /** 仓库级动作（fetch/pull/push/revert/switch-branch）：2026-12-03 起 fetch/push 也走这条。 */
+  workspaceVcsActions: (workspaceId: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/vcs/actions`,
+  /** 文件级动作（diff/stage/revert/delete/commit）：diff 返回 202 + operationId。 */
+  workspaceVcsFiles: (workspaceId: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/vcs/files`,
+  /**
    * **幂等 ensure 拉起桌面访问**（CINDY-RW-17，PSB 0.1.183 起 Cindy Bearer 已放行）：
    * `POST /api/cindy/remote/workspaces/:id/access/start`。语义 = 网页「启动访问」那条链的
    * 机器形态，**不自动占用**：工作区空闲未占用 → 403 `WORKSPACE_NOT_OCCUPIED`；被他人占用

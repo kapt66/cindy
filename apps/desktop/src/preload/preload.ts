@@ -66,6 +66,13 @@ import {
   type PsbWorkspaceAdminStreamStartResult,
   type PsbWorkspaceAdminStreamStatusResult,
 } from '../shared/psb-workspace-admin';
+import type {
+  PsbAdminWorkspaceServerBridge,
+  PsbWorkspaceServerActionInput,
+  PsbWorkspaceServerActionResult,
+  PsbWorkspaceServerOperationViewResult,
+  PsbWorkspaceServerStatusResult,
+} from '../shared/psb-workspace-server';
 import type { PsbRemoteBridge } from '../renderer/features/remote-workspace/bridge';
 import { MEKA_WORKSPACE_RELEASE_CHANNELS } from '../shared/meka-workspace-release';
 import { MEKA_WORKSPACE_REVIEW_CHANNELS, type MekaWorkspaceReviewReadBridge } from '../shared/meka-workspace-review';
@@ -970,7 +977,12 @@ const fanOutPsbAdminStreamEvent = createIpcFanOut(PSB_ADMIN_CHANNELS.STREAM_EVEN
  * 回调只透传 payload，丢弃 `IpcRendererEvent`。
  */
 function createPsbRemoteBridge(): PsbRemoteBridge {
-  return {
+  /**
+   * 服务器管理是 2026-12-03 的扩展面：不并回渲染层共享的 `PsbRemoteBridge`（那条接口由并行
+   * 改动线维护），但 preload 实现必须带这些方法，缺了页面只能降级。返回类型仍是
+   * `PsbRemoteBridge`（窄接口），扩展方法由 `PsbAdminWorkspaceServerBridge` 描述。
+   */
+  const bridge: PsbRemoteBridge & PsbAdminWorkspaceServerBridge = {
     mekaWorkspaceVcs: (input) => ipcRenderer.invoke(MEKA_WORKSPACE_VCS_CHANNEL, input),
     status: () => ipcRenderer.invoke(PSB_REMOTE_CHANNELS.STATUS),
     listWorkspaces: (input) =>
@@ -1050,7 +1062,24 @@ function createPsbRemoteBridge(): PsbRemoteBridge {
       ipcRenderer.invoke(PSB_ADMIN_CHANNELS.STREAM_CAPTURE, input) as Promise<void>,
     onAdminStreamEvent: (handler) =>
       fanOutPsbAdminStreamEvent((data) => handler(data as PsbAdminStreamEvent)),
+    // 项目服务器管理（2026-12-03）：三条工作区级 invoke，失败形状与其它管理页方法一致。
+    workspaceServerStatus: (input) =>
+      ipcRenderer.invoke(
+        PSB_ADMIN_CHANNELS.SERVER_STATUS,
+        input,
+      ) as Promise<PsbWorkspaceServerStatusResult>,
+    workspaceServerAction: (input: PsbWorkspaceServerActionInput) =>
+      ipcRenderer.invoke(
+        PSB_ADMIN_CHANNELS.SERVER_ACTION,
+        input,
+      ) as Promise<PsbWorkspaceServerActionResult>,
+    workspaceServerOperation: (input) =>
+      ipcRenderer.invoke(
+        PSB_ADMIN_CHANNELS.SERVER_OPERATION,
+        input,
+      ) as Promise<PsbWorkspaceServerOperationViewResult>,
   };
+  return bridge;
 }
 // Hook 连接(hook-control)状态推送(单条连接快照)。
 const fanOutHookControlStatus = createIpcFanOut('maker:hook-control:status-changed');

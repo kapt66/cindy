@@ -183,7 +183,8 @@ Harness，那些实现只依赖「一条字节流 + mode 选择」。因此 PSB 
   IDENTITY_NOT_LINKED` 不是「token 坏了」，**不重签**。
 - **网络失败与业务失败分开**：连不上/超时记 `PSB_UNREACHABLE`（用户查网络），PSB 返回的
   `{error:{code}}` 保留原码并映射成文案键（用户看工作区）。混成一个码会让「为什么不能开会话」
-  永远只有一句「操作失败」。单次请求预算 20s，超时按网络失败处理；「尽力拉起桌面访问」的轮询
+  永远只有一句「操作失败」。单次请求默认预算 20s；服务器 `GET …/server` 读口单独 30s，
+  覆盖 PSB 最坏 25s 的读等待。超时按网络失败处理；「尽力拉起桌面访问」的轮询
   另受**总 deadline** 约束（CINDY-RW-17 起默认 `totalMs=90_000` 覆盖 Unity / 虚拟桌面冷启动，
   每次请求超时压到剩余预算内，见 §15.7）。
 - **409 必须可行动**：`WORKSPACE_OCCUPIED_BY_OTHER`（带占用人名，用于文案插值）、`CLIENT_OFFLINE`、
@@ -202,8 +203,8 @@ Harness，那些实现只依赖「一条字节流 + mode 选择」。因此 PSB 
 
 ## 4. IPC 面
 
-远程工作区的 IPC 面很宽（列表 / 占用 / 建会话 / 管理页 / 版本控制 / 会话结束释放），必须收口，否则同一条判据会
-散在三处且各自漂移。**当前合计 23 个 invoke + 6 条推送**，唯一来源是共享契约的
+远程工作区的 IPC 面很宽（列表 / 占用 / 建会话 / 管理页 / 版本控制 / 服务器管理 / 会话结束释放），必须收口，
+否则同一条判据会散在三处且各自漂移。**当前合计 28 个 invoke + 6 条推送**，唯一来源是共享契约的
 两组常量；`psbRemoteIpcWiring.guard.test.ts` 用「方法 ↔ 通道」映射表锁住常量、preload、bridge 与
 main handler 四处一一对应，新增 / 改名四处同改、不允许硬编码字符串。
 
@@ -220,9 +221,11 @@ main handler 四处一一对应，新增 / 改名四处同改、不允许硬编�
   （main 待释放账本变了：失败入账 / 重试成功出账 / 退出前重试，见 §16.4）。
   会话级 `STREAM_STATUS` / `STREAM_START` / `STREAM_STOP` / `STREAM_INPUT`（4 个 invoke）与
   `STREAM_EVENT`（1 个 push）**已删除**：渲染层零消费，串流一律走工作区级管理页通道（r10 死面清理）。
-- **工作区级管理页通道**：`PSB_ADMIN_CHANNELS`，**8 条 = 6 invoke + 2 推送**。
+- **工作区级管理页通道**：`PSB_ADMIN_CHANNELS`，**13 条 = 11 invoke + 2 推送**。
   invoke：`admin-context` / `admin-stream-start` / `admin-stream-stop` / `admin-stream-status` /
-  `admin-stream-input`（工作区级键鼠）/ `admin-stream-capture`（全屏捕获态）；
+  `admin-stream-input`（工作区级键鼠）/ `admin-stream-capture`（全屏捕获态）/
+  `admin-server-status` / `admin-server-action` / `admin-server-operation`（项目服务器管理，见 §4.3）/
+  `admin-meka-transfer-recipients` / `admin-meka-transfer-occupancy`（占用转移候选，既有）；
   推送：`admin-context-changed` / `admin-stream-event`（`sessionId` = 观看端绑定会话：正常是
   桌面访问会话 id，旧 PSB 过渡回退是内部 Agent 会话 id，见 §11）。
   语义与生命周期见 §11。**多窗口按工作区引用计数**：`start` +1、`stop` / 窗口销毁 -1，只有归零
@@ -288,6 +291,30 @@ P4 覆盖能力变化只让同目录的 P4 失效，不使同代 Git 在途详�
 选中仓，在响应结束后 30 秒保鲜（单面板健康时最多约 2 次详情/分钟，不与慢请求叠加）；
 临时失败延至 60/120 秒，明确不支持不安排后续保鲜。目录只在进入、绑定变化
 或选中仓读取所需的目录能力到期时读，不单独轮询。不扇出，不尝试 `refresh=1` 或旧 `snapshot=1` 全仓扫。
+
+**2026-12-03 增补：同步动作与 Diff**。现代目录的 `repositorySyncActions` / `fileDiff` /
+`aheadBehind` 是**能力标志**，缺省表示旧 PSB/旧客户端，不按版本号猜；单仓快照新增
+`snapshot.ahead` / `snapshot.behind` / `snapshot.upstream`（**P4 的落后数只在单仓
+`readRepository` 的 `snapshot.behind`，opened-only 覆盖时不要从 `snapshots[]` 找**）。渲染层只在标志存在时
+显示 Git「获取 / 拉取(N) / 推送(N)」与 P4「拉取(N)」；只有 `catalogue.partial===true` 且当前仓
+`readRepository` 已证明 `ahead/behind` 时，才允许按快照推断缺失的同步标志；旧端的 `undefined`
+一律保持隐藏。`N` 取当前仓快照计数，未知显示不带数字，不能画成 0。fetch/pull 不带 confirm；
+push 必须 `confirm:true`，主进程只下发已验证动作；P4 的 fetch/push 在 main 就按目录拒绝，
+不发注定 400 的请求。Diff 只在面板宽度 ≥720px、当前仓有完整快照、`fileDiff===true`（或本地测试
+入口显式声明）且选中文件行时读取；`fileDiff` 缺省的旧端不显示右栏，不发注定 `mekaReadUnsupported`
+的读取。150ms 去抖，同一 `(workspace, repository, path, scannedAt)` 缓存命中或 in-flight 合并，
+缓存上限 32；`POST …/vcs/files` 的 202 operationId 之后由 main 轮询
+`GET …/vcs/operations/:operationId`（前 5s 每 250ms，之后每 1s；整体预算 65s），只认终态结果，
+不重发 POST。仓库同步 `fetch/pull/push` 的终态另由 main 观察：前 5s 每 500ms、之后每 1s，
+总预算 320s（覆盖 PSB `repositoryActionWaitMs=300s` 再加网络余量）；只有形状不可信或预算耗尽
+才归 `unknown`，不重放写。
+旧 PSB 的 Cindy 白名单在路由匹配前返回 `403 FORBIDDEN`：本次新增的读口/动作口在**没有成功证据**
+时按「旧端不支持」降级，只有曾成功读过同一能力后才把 403 当真实权限失败；文件 diff 轮询遇 403
+且目录未声明 `fileDiff` 时快速结束，不重试到 65s 预算。
+右栏固定宽 `min(56%, 760px)`、min 320px；二进制/截断/空差异分开呈现，最多渲染 2000 行。
+宽度降到 720px 以下卸载右栏并停止后续 diff 读；窄于 520px 时还原入口收进溢出菜单。
+方向键导航的行不画 focus 蓝框（`outline-none`，焦点/选择由行背景表达），这是用户明确要求的行为。
+
 隐藏、失焦、离线、换工作区、换绑定或切仓
 后丢弃旧回执；已经提交给 PSB 的只读扫描不声明已取消。只在同一面板等待一个已发单仓读取结束，仅发送最新选择，
 回到匹配的在途仓时复用此次读取；隐藏或换绑定后不发送旧选择。不在不同面板或客户端之间排队，
@@ -406,6 +433,36 @@ PSB 执行器定向测试覆盖父仓回退、真实目录越界、独立仓与�
 
 定向验证：`mekaWorkspaceRelease.test.ts` 通过真实 Main IPC handler 和本机合成 HTTP 端点覆盖
 纯读、锁／身份／轮次变化、200／202、指定轮次进度、旧版、业务拒绝及写回执丢失；不连接业务部署。
+
+### 4.3 项目服务器管理（`saga2_server`，2026-12-03）
+
+`PSB_ADMIN_CHANNELS` 新增三条**工作区级** invoke，渲染层只传工作区 id / 封闭动作，不接触 URL、token
+或 PSB 路径：
+
+| 通道 | main 方法 | PSB 精确形状 |
+| --- | --- | --- |
+| `psb-remote:admin-server-status` | `workspaceServerStatus(workspaceId)` | `GET /api/cindy/remote/workspaces/:id/server` |
+| `psb-remote:admin-server-action` | `workspaceServerAction(input)` | `POST /api/cindy/remote/workspaces/:id/server/actions` |
+| `psb-remote:admin-server-operation` | `workspaceServerOperation({workspaceId,operationId})` | `GET /api/cindy/remote/workspaces/:id/server/operations/:operationId` |
+
+- **形状校验只有一处**：main 与渲染层共用 `apps/desktop/src/shared/psb-workspace-server.ts` 的
+  `read*` 函数；未知键、越界端口/路径、动作不在闭集、operationId 不合法都在发 HTTP / 产生副作用前
+  拒绝（`INVALID_PARAMS`）。动作闭集是 `build/start/stop/configure/set-unity-address`，`read` 只走
+  status 读口，不暴露成写按钮。
+- **节奏**：渲染层空闲时立即读一次 status，之后 **30 秒**一次；窗口重新聚焦/可见时补读，页签不可见、
+  卸载或有在途操作时不读。main 的 status/operation HTTP 预算各 **20 秒**，action **30 秒**；PSB 读口
+  自身还有 5 秒现场缓存。动作受理后每 **2 秒**读一次 operation，渲染层整体上限 **15 分钟**。
+- **不重发写**：202 只是受理；轮询只读原 `operationId`，超时/读不到报「结果未知，请刷新状态确认」，
+  不重发 POST、不把旧 operation 当新结果。status 的 `unavailable` 保留上一份现场，从未读到才进失败空态；
+  `unsupported`（旧 PSB 路由不存在 / 旧客户端能力缺失）走统一空态，不当网络错误。
+- **占用门禁在 PSB**：main 不自动占用；`WORKSPACE_NOT_OCCUPIED` / 旧码 `PSB_WORKSPACE_NOT_OCCUPIED`
+  由渲染层现有 `occupyRequired` 路径弹「确认 → 占用 → **只重试一次**」，取消即结束；他人占用 409 显示
+  可行动原因。管理员不豁免，main 不替代 PSB 的最终判定。
+- **旧端降级**：旧 preload / 旧 main 缺任意一条服务器方法时，`psbWorkspaceServerBridge` 判定整组不可用，
+  页面显示「此版本暂不支持服务器管理」，而不是「状态能读、动作没有」的半可用面板；旧 PSB 的 404 归为
+  `unsupported`，不当作工作区不存在。
+- 服务器状态/动作/操作的字段级正本在 PSB `packages/shared/src/remote-workspace-server.ts`；Cindy 只镜像
+  页面需要的那一份，不 import PSB 包。
 
 ## 5. 串流观看端链路
 
@@ -1364,16 +1421,21 @@ invoke 结果同形，渲染层直接替换状态。main 不轮询 PSB。串流�
 - **`viewerSessionId` 语义（字段名不变）**：正常是**桌面访问会话** id；只有旧 PSB 的过渡回退才
   是内部 Agent 会话 id。渲染层只做等值过滤，不做 id 形状判断。
 
-### 11.4 IPC 面（6 invoke + 2 推送）
+### 11.4 IPC 面（11 invoke + 2 推送）
 
 | 通道 | 方向 | 语义 |
 | --- | --- | --- |
+| `psb-remote:admin-meka-transfer-recipients` | invoke | `{ workspaceId }` → 占用转移候选（既有） |
+| `psb-remote:admin-meka-transfer-occupancy` | invoke | `{ workspaceId }` → 占用转移占用快照（既有） |
 | `psb-remote:admin-context` | invoke | `{ localSessionId? }` → `{ context: PsbWorkspaceAdminContext \| null }` |
 | `psb-remote:admin-stream-start` | invoke | `{ workspaceId, localSessionId? }` → `{ status, workspaceId, viewerSessionId }`（`localSessionId` 可选：只用于把 `CONTEXT_CHANGED` / 串流动作记到发起窗口的桶，不是身份字段） |
 | `psb-remote:admin-stream-stop` | invoke | `{ workspaceId, localSessionId? }` → `void`（幂等，只停观看） |
 | `psb-remote:admin-stream-status` | invoke | `{ workspaceId, localSessionId? }` → `{ status: PsbWorkspaceAdminStreamStatus \| null, viewerSessionId: string \| null }`（**只用绑定里的会话 id**：内存绑定 / 本机记录里的 `desktopSessions[workspaceId]`；**不订阅、不创建会话、不占用工作区**；见 §11.2） |
 | `psb-remote:admin-stream-input` | invoke | `{ workspaceId, event }` → `void`（键鼠输入，见 §12.2） |
 | `psb-remote:admin-stream-capture` | invoke | `{ active, workspaceId? }` → `void`（捕获态开关，见 §12.4） |
+| `psb-remote:admin-server-status` | invoke | `{ workspaceId }` → `{ kind:'ready', status } \| { kind:'unsupported' } \| { kind:'unavailable' }`（见 §4.3） |
+| `psb-remote:admin-server-action` | invoke | `PsbWorkspaceServerActionInput` → `{ kind:'accepted', operationId }` 或 `{ kind:'rejected', code, message }` / `unsupported` / `unavailable` |
+| `psb-remote:admin-server-operation` | invoke | `{ workspaceId, operationId }` → `{ kind:'operation', view }` / `unsupported` / `unavailable` |
 | `psb-remote:admin-context-changed` | push | `{ context, localSessionId: string \| null }`（`context` 与 invoke 结果同形；`localSessionId` 供渲染层按窗口过滤，见 §11.2） |
 | `psb-remote:admin-stream-event` | push | `PsbStreamEvent`（`sessionId` = 观看端绑定会话：正常是桌面访问会话 id，旧 PSB 过渡回退是内部 Agent 会话 id；含 `frame/status/cursor/closed/error`，`cursor` 见 §12.9） |
 
@@ -1384,9 +1446,9 @@ invoke 结果同形，渲染层直接替换状态。main 不轮询 PSB。串流�
   校验通过才产生副作用；`message` 不含 token/身份字段。
 - preload 桥方法：`adminContext` / `onAdminContextChanged` / `adminStreamStart` /
   `adminStreamStop` / `adminStreamStatus` / `adminStreamInput` / `setAdminStreamCaptureActive` /
-  `onAdminStreamEvent`（渲染层窄入口
-  `PsbRemoteBridge` 的接口同步，`psbRemoteIpcWiring.guard.test.ts` 的
-  `ADMIN_BRIDGE_METHODS` 守两边一致）。
+  `onAdminStreamEvent` / `workspaceServerStatus` / `workspaceServerAction` /
+  `workspaceServerOperation`（渲染层窄入口 `PsbWorkspaceAdminBridge` / `PsbWorkspaceServerBridge`；
+  `psbRemoteIpcWiring.guard.test.ts` 的 `ADMIN_BRIDGE_METHODS` 守两边一致）。
 
 ### 11.5 本机持久化（最近工作区 + 会话映射 + 观看端绑定 + 固定信息快照）
 
@@ -1837,7 +1899,7 @@ PSB 0.1.172（2026-11-26）给出的事实，作为当前实现的边界写在�
 
 ### 12.7 真机验收（2026-11-26，测试部署 0.1.167 → 0.1.170）
 
-- **手动启动（2026-11-26 新口径，0.1.172 后按工作区级订阅复验）**：应用重启后进入「远程连接」页，
+- **手动启动（2026-11-26 新口径，0.1.172 后按工作区级订阅复验）**：应用重启后进入「客户端管理」页，
   main 在没有观看端绑定时**什么都不做**（不订阅、不建会话、不占名额）；页面保持「串流未启动」，
   **点「启动」才走 `stream/subscribe` 建立绑定并订阅出画面**；切走页签自动 `adminStreamStop`
   释放名额，回来是未启动态。旧「应用重启后自动订阅 / 切回自动重订」结论**已作废**，按新口径复验

@@ -227,3 +227,7 @@ artifacts/
 # 点目录段，会把所有 native 解包规则静默关掉（2026-11-02 的 canary 事故）。
 forge-tmp/
 .playwright-mcp/
+
+# authAssetPreparation 单测把 codexHome 指向相对路径 'unused-test-home' 生成规则文件；
+# 测试未清理时会在仓库里留下未跟踪产物，防止被 `git add -A` 误收（2026-12-04 审查）。
+apps/desktop/unused-test-home/
