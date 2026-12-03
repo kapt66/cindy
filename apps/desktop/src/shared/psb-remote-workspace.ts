@@ -170,6 +170,12 @@ export const PSB_CINDY_ROUTES = {
     `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}`,
   occupy: (workspaceId: string): string =>
     `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/occupy`,
+  mekaWorkspaceOccupancy: (workspaceId: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/occupancy`,
+  mekaWorkspaceRelease: (workspaceId: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/release`,
+  mekaOccupancyTransfer: (workspaceId: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/occupancy/transfer`,
   sessions: (workspaceId: string): string =>
     `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/sessions`,
   /**
@@ -286,6 +292,7 @@ export interface PsbWorkspaceOccupancy {
   readonly personName: string;
   /** 占用时刻（毫秒时间戳）；未占用时 `null`。 */
   readonly occupiedAt: number | null;
+  readonly mekaCanTransfer?: true;
 }
 
 /** 列表 / 详情 / 创建 / 占用共用的工作区行（PSB 仓 `协作需求.md` §4.1）。 */
@@ -315,7 +322,7 @@ export interface PsbRemoteWorkspace {
   /** 是否允许开启新会话（判据在 PSB，见 `PSB_WORKSPACE_UNUSABLE_REASONS`）。 */
   readonly usable: boolean;
   readonly unusableReason: PsbWorkspaceUnusableReason | null;
-  readonly sessionCount: number;
+  readonly sessionCount: number | null;
   /** PSB 网页工作区详情绝对地址（Cindy 图标按钮跳转用）。 */
   readonly webUrl: string | null;
   readonly sessionsWebUrl: string | null;
@@ -825,6 +832,13 @@ export const PSB_FAILURE_DESCRIPTORS = {
     state: 'stopping',
     nextStep: 'wait',
   },
+  PSB_UNITY_VERSION_UNSET: {
+    psbCode: 'UNITY_VERSION_UNSET',
+    noticeCode: null,
+    messageKey: 'remoteWorkspace.admin.streamUnityVersionUnset',
+    state: null,
+    nextStep: 'none',
+  },
   // ── 鉴权 / 身份（`psbAuthFailure` 的唯一映射目标）──
   PSB_AUTH_REQUIRED: {
     psbCode: PSB_ERROR_CODES.authRequired,
@@ -1204,6 +1218,7 @@ function readOccupancy(value: unknown): PsbWorkspaceOccupancy {
     personId,
     personName: readBoundedString(value['personName'], PSB_TEXT_LIMITS.name) ?? '',
     occupiedAt: readNumber(value['occupiedAt']),
+    ...(value['canTransfer'] === true ? { mekaCanTransfer: true as const } : {}),
   };
 }
 
@@ -1240,7 +1255,7 @@ export function parsePsbRemoteWorkspace(value: unknown): PsbRemoteWorkspace | nu
     occupancy: readOccupancy(value['occupancy']),
     usable: readBoolean(value['usable']),
     unusableReason,
-    sessionCount: readNumber(value['sessionCount']) ?? 0,
+    sessionCount: readNumber(value['sessionCount']),
     webUrl: readBoundedString(value['webUrl'], PSB_TEXT_LIMITS.url),
     sessionsWebUrl: readBoundedString(value['sessionsWebUrl'], PSB_TEXT_LIMITS.url),
   };
@@ -1393,6 +1408,14 @@ export function parsePsbWorkspaceStreamSubscription(
  * `state`；只带子对象的历史形状也兼容）。**不解析中文、不猜别的字段**：读不到 / 未知词返回
  * `null`，由调用方决定「未知 = 仍需 ensure / 不能确认 running」，不能把它当成某个已知状态。
  */
+export function readMekaWorkspaceStreamSubscribers(value: unknown): number | null {
+  if (!isRecord(value) || !isRecord(value.stream)) return null;
+  const subscribers = value.stream.subscribers;
+  return typeof subscribers === 'number' && Number.isSafeInteger(subscribers) && subscribers >= 0
+    ? subscribers
+    : null;
+}
+
 export function readPsbWorkspaceAccessState(value: unknown): PsbWorkspaceAccessState | null {
   if (!isRecord(value)) return null;
   const nested = isRecord(value['access']) ? value['access']['state'] : undefined;
@@ -2025,7 +2048,7 @@ export interface PsbWorkspaceHealth {
 }
 
 export function psbWorkspaceLockState(
-  occupancy: PsbWorkspaceOccupancy,
+  occupancy: Pick<PsbWorkspaceOccupancy, 'occupied' | 'byMe'>,
 ): PsbWorkspaceLockState {
   if (!occupancy.occupied) return 'none';
   return occupancy.byMe ? 'mine' : 'other';
@@ -2123,8 +2146,11 @@ export interface PsbWorkspaceWritability {
 /** 工作区可写判据需要的字段（`PsbRemoteWorkspace` 的子集，快照/会话行自带的部分也能传）。 */
 export type PsbWorkspaceWritabilityInput = Pick<
   PsbRemoteWorkspace,
-  'state' | 'clientOnline' | 'occupancy' | 'usable' | 'unusableReason'
->;
+  'state' | 'clientOnline' | 'usable' | 'unusableReason'
+> & {
+  readonly occupancy: Pick<PsbWorkspaceOccupancy, 'occupied' | 'byMe' | 'personName'> &
+    Partial<Pick<PsbWorkspaceOccupancy, 'personId' | 'occupiedAt'>>;
+};
 
 /**
  * 可写判据的四条原因 → IPC 码 / 文案键（**单表投影**，见 §4b 的 `PSB_FAILURE_DESCRIPTORS`）。

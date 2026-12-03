@@ -24,6 +24,7 @@ import type {
 import type {
   PsbWorkspaceAdminContext,
   PsbWorkspaceAdminContextChangedEvent,
+  MekaWorkspaceAdminContextRequest,
   PsbWorkspaceAdminContextResult,
   PsbWorkspaceAdminStreamStartResult,
   PsbWorkspaceAdminStreamStatus,
@@ -37,7 +38,7 @@ import {
 
 /** 页面真正消费的管理桥方法子集（来自正式 `PsbRemoteBridge`）。 */
 export interface PsbWorkspaceAdminBridge {
-  adminContext(input: { localSessionId: string }): Promise<PsbWorkspaceAdminContextResult>;
+  adminContext(input: MekaWorkspaceAdminContextRequest): Promise<PsbWorkspaceAdminContextResult>;
   onAdminContextChanged(
     handler: (event: PsbWorkspaceAdminContextChangedEvent) => void,
   ): () => void;

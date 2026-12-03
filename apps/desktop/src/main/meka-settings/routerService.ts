@@ -246,6 +246,8 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
     ((directoryPath) => fs.mkdir(directoryPath, { recursive: true }).then(() => undefined));
   let sequence = 0;
   let reconnectInFlight: Promise<boolean> | null = null;
+  let mekaLocalVcsConnectionEpoch = 0;
+  let mekaLocalVcsConnectionChanges = 0;
 
   async function load(): Promise<JsonRecord> {
     const content = await readFile(deps.configPath);
@@ -363,6 +365,8 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
     }
     const effectiveMekaDesignUrl =
       existingMekaDesignUrl ?? (raw.mekaDesignRouterSyncSuppressed === true ? null : mekaDesignUrl);
+    mekaLocalVcsConnectionEpoch += 1;
+    mekaLocalVcsConnectionChanges += 1;
     try {
       deps.vault.store(SECRET_KEYS.password, password);
       deps.vault.store(SECRET_KEYS.sessionToken, token);
@@ -388,6 +392,8 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
         deps.vault.remove(SECRET_KEYS.mekaDesignUrl);
       }
       throw error;
+    } finally {
+      mekaLocalVcsConnectionChanges -= 1;
     }
   }
 
@@ -619,15 +625,21 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
       const baseUrl = configuredBaseUrl ? client.normalizeBaseUrl(configuredBaseUrl) : null;
       const token = deps.vault.read(SECRET_KEYS.sessionToken);
       if (baseUrl && token) await client.logout(baseUrl, token);
-      for (const key of [SECRET_KEYS.password, SECRET_KEYS.sessionToken, SECRET_KEYS.clientKey]) {
-        deps.vault.remove(key);
+      mekaLocalVcsConnectionEpoch += 1;
+      mekaLocalVcsConnectionChanges += 1;
+      try {
+        for (const key of [SECRET_KEYS.password, SECRET_KEYS.sessionToken, SECRET_KEYS.clientKey]) {
+          deps.vault.remove(key);
+        }
+        await save({
+          ...raw,
+          routerUrl: null,
+          routerUsername: null,
+          routeEnabledCache: {},
+        });
+      } finally {
+        mekaLocalVcsConnectionChanges -= 1;
       }
-      await save({
-        ...raw,
-        routerUrl: null,
-        routerUsername: null,
-        routeEnabledCache: {},
-      });
     },
 
     async listToolsAndRoutes(): Promise<{ tools: MekaRouterTool[]; routes: MekaRouterRoute[] }> {
@@ -780,6 +792,13 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
       return deps.vault.read(SECRET_KEYS.mekaDesignUrl);
     },
 
+    async previewMekaWorkspaceGitReview(
+      instanceId: string, attestation: string, submodulePath?: string,
+    ): Promise<Response> {
+      const { baseUrl, token } = await auth();
+      return client.previewMekaWorkspaceGitReview(baseUrl, token, instanceId, attestation, submodulePath);
+    },
+
     async listInstances(): Promise<MekaRouterInstance[]> {
       const { baseUrl, token } = await auth();
       const rows = await client.listInstances(baseUrl, token);
@@ -818,6 +837,22 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
       )) as JsonRecord;
       const rawInstance = isRecord(result.instance) ? result.instance : result;
       return normalizeInstance(rawInstance);
+    },
+
+    async getMekaLocalVcsRevision(projectId: string, instanceId?: string): Promise<string | null> {
+      const generation = sequence;
+      const connection = mekaLocalVcsConnectionEpoch;
+      const raw = await load();
+      if (generation !== sequence || connection !== mekaLocalVcsConnectionEpoch || mekaLocalVcsConnectionChanges) return null;
+      const bindings = isRecord(raw.projectRemoteInstanceIds) ? raw.projectRemoteInstanceIds[projectId] : null;
+      const ids = new Set(Array.isArray(bindings)
+        ? bindings.flatMap(item => typeof item === 'string' && item.trim() ? [item.trim()] : []) : []);
+      const url = text(raw.routerUrl);
+      const token = deps.vault.read(SECRET_KEYS.sessionToken);
+      const clientKey = deps.vault.read(SECRET_KEYS.clientKey);
+      const [boundId] = ids;
+      if (!url || !token || !clientKey || ids.size !== 1 || (instanceId !== undefined && boundId !== instanceId)) return null;
+      return opaqueEndpointId(JSON.stringify([generation, connection, url, raw.routerUsername, boundId, token, clientKey]));
     },
 
     async listProjectBindings(projectId: string): Promise<string[]> {

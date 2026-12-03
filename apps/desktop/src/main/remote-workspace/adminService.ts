@@ -179,6 +179,8 @@ import type {
 } from '../../shared/psb-remote-workspace.js';
 import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import type {
+  MekaAdminOtherWorkspace,
+  MekaWorkspaceAdminContextRequest,
   PsbWorkspaceAdminContext,
   PsbWorkspaceAdminContextChangedEvent,
   PsbWorkspaceAdminContextResult,
@@ -216,12 +218,13 @@ export interface PsbAdminLogger {
  * 在可见会话列表里认领（那会认到别人的会话，见 `adminRecentStore` 文件头）。
  */
 export interface PsbAdminRemotePort {
-  listWorkspaces(): Promise<PsbRemoteWorkspace[]>;
+  listWorkspaces(input?: { clientId?: string }): Promise<PsbRemoteWorkspace[]>;
+  readMekaWorkspaceViewerCount?(workspaceId: string): Promise<number | null>;
   /**
    * 读一条 **agent** PSB 会话。管理页只用它解析「当前打开的任务属于哪个工作区」；
    * **不拿它订阅 / 读串流状态**（串流走桌面访问会话，见 `subscribeWorkspaceStream`）。
    */
-  sessionStatus(sessionId: string): Promise<PsbSessionStatusResult>;
+  sessionStatus(sessionId: string, onMekaWorkspaceList?: (rows: readonly PsbRemoteWorkspace[]) => void): Promise<PsbSessionStatusResult>;
   /**
    * 工作区级串流订阅（PSB 0.1.172 服务接口）：返回当前 `running` **桌面访问会话** id，
    * **不创建任何 Agent 会话**。没有 running 访问会话时抛 404/409（可读原因）；PSB 0.1.180
@@ -321,7 +324,7 @@ export interface PsbAdminActionInput {
 }
 
 export interface PsbWorkspaceAdminService {
-  context(input: { localSessionId?: string | null }): Promise<PsbWorkspaceAdminContextResult>;
+  context(input: MekaWorkspaceAdminContextRequest): Promise<PsbWorkspaceAdminContextResult>;
   streamStart(
     workspaceId: string,
     input?: PsbAdminActionInput,
@@ -383,6 +386,7 @@ interface ViewerBinding {
 interface ResolvedWorkspaceLive {
   readonly kind: 'live';
   readonly workspace: PsbRemoteWorkspace;
+  readonly mekaWorkspaceRows?: readonly PsbRemoteWorkspace[];
   readonly source: PsbWorkspaceAdminContextSource;
   /** 解析时 PSB 给的可读失败原因（只在兜底到缓存时用于解释）。 */
   readonly failureMessageZh: string | null;
@@ -423,7 +427,7 @@ interface ResolvedWorkspaceStale {
 type ResolvedWorkspace = ResolvedWorkspaceLive | ResolvedWorkspaceStale;
 
 type WorkspaceLookup =
-  | { readonly kind: 'found'; readonly workspace: PsbRemoteWorkspace }
+  | { readonly kind: 'found'; readonly workspace: PsbRemoteWorkspace; readonly mekaWorkspaceRows: readonly PsbRemoteWorkspace[] }
   | { readonly kind: 'missing' }
   | { readonly kind: 'failed'; readonly failure: PsbRemoteFailure };
 
@@ -678,6 +682,7 @@ export function createPsbWorkspaceAdminService(
   const lastStatusByWorkspace = new Map<string, PsbWorkspaceAdminStreamStatus>();
   /** localSessionId 分桶的推送基线（多窗口，见文件头）。 */
   const contextBuckets = new Map<string, ContextBucket>();
+  const mekaWorkspaceListsInFlight = new Map<string, Promise<readonly PsbRemoteWorkspace[]>>();
   /** 过渡回退创建的内部 Agent 会话（用于回滚 / TTL 清理，见文件头）。 */
   const fallbackSessions = new Map<string, FallbackSessionRecord>();
   /** 按工作区的串行队列尾部：start / stop 同一工作区不并发。 */
@@ -720,6 +725,7 @@ export function createPsbWorkspaceAdminService(
     lastWorkspaceRowById.clear();
     lastStatusByWorkspace.clear();
     contextBuckets.clear();
+    mekaWorkspaceListsInFlight.clear();
     fallbackSessions.clear();
     workspaceOperationTail.clear();
     workspaceGeneration.clear();
@@ -825,7 +831,7 @@ export function createPsbWorkspaceAdminService(
       const workspaces = await remote().listWorkspaces();
       const found = workspaces.find((entry) => entry.id === workspaceId);
       if (!found) return { kind: 'missing' };
-      return { kind: 'found', workspace: found };
+      return { kind: 'found', workspace: found, mekaWorkspaceRows: workspaces };
     } catch (error) {
       const failure = toPsbRemoteFailure(error);
       deps.log.debug('psb admin: listing workspaces failed while resolving the page workspace', {
@@ -868,6 +874,7 @@ export function createPsbWorkspaceAdminService(
       readonly persist?: boolean;
       readonly inferred?: boolean;
       readonly failureMessageZh?: string | null;
+      readonly mekaWorkspaceRows?: readonly PsbRemoteWorkspace[];
     } = {},
   ): ResolvedWorkspaceLive {
     const inferred = options.inferred === true;
@@ -888,6 +895,7 @@ export function createPsbWorkspaceAdminService(
     return {
       kind: 'live',
       workspace,
+      mekaWorkspaceRows: options.mekaWorkspaceRows,
       source,
       failureMessageZh: options.failureMessageZh ?? null,
       inferred,
@@ -1062,12 +1070,13 @@ export function createPsbWorkspaceAdminService(
     psbSessionId: string,
   ): Promise<ResolvedWorkspaceLive | null> {
     try {
-      const result = await remote().sessionStatus(psbSessionId);
+      let mekaWorkspaceRows: readonly PsbRemoteWorkspace[] | undefined;
+      const result = await remote().sessionStatus(psbSessionId, (rows) => { mekaWorkspaceRows = rows; });
       const workspace = result.workspace;
       // **权威映射**：会话详情读成功才把「这条 PSB 会话属于哪个工作区」落盘（启发式匹配不写）。
       deps.store.rememberSessionWorkspace(psbSessionId, workspace.id);
       deps.store.rememberWorkspace(workspace.id);
-      return liveResolved(workspace, 'session');
+      return liveResolved(workspace, 'session', { mekaWorkspaceRows });
     } catch (error) {
       const failure = toPsbRemoteFailure(error);
       deps.log.debug('psb admin: reading the task PSB session failed; falling back to records', {
@@ -1098,7 +1107,7 @@ export function createPsbWorkspaceAdminService(
     const lookup = await lookupWorkspace(workspaceId);
     if (lookup.kind === 'found') {
       return {
-        resolved: liveResolved(lookup.workspace, 'last-used'),
+        resolved: liveResolved(lookup.workspace, 'last-used', { mekaWorkspaceRows: lookup.mekaWorkspaceRows }),
         listFailed: false,
         failure: null,
       };
@@ -1477,7 +1486,6 @@ export function createPsbWorkspaceAdminService(
       deps.log.warn('psb admin: workspace access ensure threw', {
         workspaceId,
         code: failure.code,
-        error: error instanceof Error ? error.message : String(error),
       });
       throw error;
     }
@@ -1979,12 +1987,47 @@ export function createPsbWorkspaceAdminService(
 
   /* ------------------------------ 上下文 ------------------------------ */
 
+  function projectMekaOtherWorkspaces(
+    current: PsbRemoteWorkspace,
+    rows: readonly PsbRemoteWorkspace[],
+  ): readonly MekaAdminOtherWorkspace[] | null {
+    if (!current.clientId || !current.templateKey) return null;
+    const seenMekaWorkspaceIds = new Set([current.id]);
+    return rows.flatMap((row) => {
+      if (
+        seenMekaWorkspaceIds.has(row.id) ||
+        row.clientId !== current.clientId ||
+        row.templateKey !== current.templateKey
+      ) return [];
+      seenMekaWorkspaceIds.add(row.id);
+      return [{
+        id: row.id,
+        title: row.title,
+        directoryName: row.directoryName,
+        clientName: row.clientName,
+        clientOnline: row.clientOnline,
+        state: row.state,
+        usable: row.usable,
+        unusableReason: row.unusableReason,
+        occupancy: {
+          occupied: row.occupancy.occupied,
+          byMe: row.occupancy.byMe,
+          personName: row.occupancy.personName,
+          occupiedAt: row.occupancy.occupiedAt,
+        },
+      }];
+    });
+  }
+
   /** PSB 实时行构造上下文（固定字段与状态字段都是真值）。 */
   function buildLiveContext(input: {
     workspace: PsbRemoteWorkspace;
     source: PsbWorkspaceAdminContextSource;
     binding: ViewerBinding | null;
     desktop: PsbWorkspaceAdminStreamStatus | null;
+    captureActive: boolean | null;
+    mekaOverviewReadsAvailable: boolean;
+    mekaOtherWorkspaces?: readonly MekaAdminOtherWorkspace[] | null;
     failureMessageZh: string | null;
   }): PsbWorkspaceAdminContext {
     const { workspace, desktop } = input;
@@ -2001,6 +2044,20 @@ export function createPsbWorkspaceAdminService(
         occupied: workspace.occupancy.occupied,
         byMe: workspace.occupancy.byMe,
         personName: workspace.occupancy.personName,
+        ...(workspace.occupancy.byMe && workspace.occupancy.mekaCanTransfer &&
+          workspace.occupancy.personId !== null && workspace.occupancy.occupiedAt !== null
+          ? { mekaTransferSnapshot: {
+              expectedPersonId: workspace.occupancy.personId,
+              expectedOccupiedAt: workspace.occupancy.occupiedAt,
+            } }
+          : {}),
+      },
+      mekaOverview: {
+        readsAvailable: input.mekaOverviewReadsAvailable,
+        occupiedAt: workspace.occupancy.occupiedAt,
+        sessionCount: workspace.sessionCount,
+        captureActive: input.captureActive,
+        otherWorkspaces: input.mekaOtherWorkspaces,
       },
       // 未知就是 `null`：`none` 只表示 PSB 明确说「没有桌面会话」。
       desktopSession: desktop?.desktopSession ?? null,
@@ -2056,11 +2113,64 @@ export function createPsbWorkspaceAdminService(
     };
   }
 
-  async function context(input: {
-    localSessionId?: string | null;
-  }): Promise<PsbWorkspaceAdminContextResult> {
+  async function readMekaOverviewForContext(
+    localSessionId: string | null,
+    request: MekaWorkspaceAdminContextRequest,
+  ): Promise<PsbWorkspaceAdminContextResult> {
+    const empty = { context: null };
+    const port = remote();
+    const key = bucketKeyFor(localSessionId);
+    const workspaceId = contextBuckets.get(key)?.lastWorkspaceId;
+    if (!workspaceId) return empty;
+    const isCurrent = () => {
+      const known = lastWorkspaceState.get(workspaceId);
+      return port === remote() &&
+        contextBuckets.get(key)?.lastWorkspaceId === workspaceId &&
+        !!known && workspaceStateIsWritable(known) &&
+        lastWorkspaceRowById.get(workspaceId)?.inferred === false;
+    };
+    if (!isCurrent()) return empty;
+    if (request.mekaReadOtherWorkspaces) {
+      const workspace = lastWorkspaceRowById.get(workspaceId)?.row;
+      if (!workspace?.clientId || !workspace.templateKey) {
+        return { context: null, mekaOtherWorkspaces: { workspaceId, workspaces: null } };
+      }
+      const scopeKey = JSON.stringify([workspace.clientId, workspace.templateKey]);
+      let pending = mekaWorkspaceListsInFlight.get(scopeKey);
+      if (!pending) {
+        pending = port.listWorkspaces({ clientId: workspace.clientId });
+        mekaWorkspaceListsInFlight.set(scopeKey, pending);
+      }
+      let workspaces: readonly MekaAdminOtherWorkspace[] | null = null;
+      try {
+        workspaces = projectMekaOtherWorkspaces(workspace, await pending);
+      } catch (error) {
+        deps.log.debug('psb admin: listing sibling workspaces failed', {
+          code: toPsbRemoteFailure(error).code,
+        });
+      } finally {
+        if (mekaWorkspaceListsInFlight.get(scopeKey) === pending) {
+          mekaWorkspaceListsInFlight.delete(scopeKey);
+        }
+      }
+      const current = lastWorkspaceRowById.get(workspaceId)?.row;
+      return isCurrent() && current?.clientId === workspace.clientId && current.templateKey === workspace.templateKey
+        ? { context: null, mekaOtherWorkspaces: { workspaceId, workspaces } }
+        : empty;
+    }
+    if (!port.readMekaWorkspaceViewerCount) return empty;
+    const subscribers = await port.readMekaWorkspaceViewerCount(workspaceId).catch(() => null);
+    return isCurrent()
+      ? { context: null, mekaViewerCount: { workspaceId, subscribers } }
+      : empty;
+  }
+
+  async function context(input: MekaWorkspaceAdminContextRequest): Promise<PsbWorkspaceAdminContextResult> {
     // 入参固化到局部：全局「最近 id」正是多窗口串工作区的根因（见文件头）。
     const localSessionId = normalizedId(input.localSessionId);
+    if (input.mekaReadViewerCount || input.mekaReadOtherWorkspaces) {
+      return readMekaOverviewForContext(localSessionId, input);
+    }
     const resolved = await resolveWorkspace(localSessionId);
     if (!resolved) {
       emitIfChanged(null, localSessionId, null);
@@ -2084,6 +2194,7 @@ export function createPsbWorkspaceAdminService(
     const persisted = binding ? null : persistedBindingSessionId(workspaceId);
     const sessionId = binding?.sessionId ?? persisted;
     let desktop = lastStatusByWorkspace.get(workspaceId) ?? binding?.status ?? null;
+    let mekaCaptureActive: boolean | null = null;
     let failureMessageZh = resolved.failureMessageZh;
 
     // 桌面会话状态只能借**绑定里那条会话 id** 去问 PSB。读路径**不订阅、不建会话、不占用工作区**：
@@ -2093,6 +2204,7 @@ export function createPsbWorkspaceAdminService(
       const probe = await probeBinding(sessionId);
       if (probe.kind === 'ok') {
         desktop = probe.status;
+        mekaCaptureActive = probe.status.active;
         // 读到新状态就以它为准（它自带 lastErrorZh）。
         failureMessageZh = null;
         if (!binding) binding = adoptBinding(workspaceId, sessionId);
@@ -2120,6 +2232,11 @@ export function createPsbWorkspaceAdminService(
       source: resolved.source,
       binding,
       desktop,
+      captureActive: mekaCaptureActive,
+      mekaOverviewReadsAvailable: !resolved.inferred,
+      mekaOtherWorkspaces: !resolved.inferred && resolved.mekaWorkspaceRows
+        ? projectMekaOtherWorkspaces(resolved.workspace, resolved.mekaWorkspaceRows)
+        : undefined,
       failureMessageZh,
     });
     emitIfChanged(built, localSessionId, workspaceId);

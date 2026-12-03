@@ -8524,6 +8524,11 @@ src/renderer/features/remote-workspace`（15 files / 144 tests）与 main + rend
 草稿相关合并运行（29 files / 470 tests）通过；`pnpm --filter desktop run typecheck`、`pnpm check:i18n`、
 `pnpm check:i18n-glossary` 实跑通过。真机复测点见产品规则 §8.2 与工程契约 §12.8。
 
+**2026-12-03 Meka 工作区确认释放**：桌面 Main 使用 Connection 身份接入与网页共用的 PSB 收尾服务。
+纯读占用与显式确认分离；确认绑定占用锁与本端见到的释放轮次，202 不等同于完成，未知结果不重放，
+旧部署未注册路由不触发降级写入。草稿与归档的非收尾释放路径保留。
+接口、兼容与合成 HTTP 验证见[传输契约 §4.2](../dev-rules/psb-remote-session-transport.md#42-meka-工作区确认释放)。
+
 **2026-11-26 占用/释放版本控制检查（CINDY-RW-10，实现事实）**：PSB 0.1.180 起占用/释放恒成功并在
 2xx `data.vcs` 带**建议性**版本控制通知（advisory：查看详情 / 一键清理（202 异步 + operationId）/
 继续）；旧版 409 `WORKSPACE_VCS_*` 保留为兼容路径（retry / 旧 revert，无 force）。Cindy 新增
@@ -8590,7 +8595,7 @@ src/renderer/features/remote-workspace/admin/__tests__/RemoteWorkspaceAdminPanel
 有界回放，失败抛 `PsbTunnelError`；`createSession` 先读工作区再建、`getSession` / `ensureForSession`
 如实 2 次 HTTP，`deriveRebindRequestId` 确定性去重键；管理页观看端多窗口 owner 引用计数 + frame /
 cursor 定向 + 主动关闭补发 `closed(superseded/client-stopped)`，重启预检通过后原子替换、失败保留旧
-连接；面板显式状态机 + 分类切换保活 + 首帧 20s watchdog；任务归档 / 删除 / 退出应用时释放 PSB 占用
+连接；面板显式状态机 + 分类切换保活 + 首帧 20s watchdog；任务删除 / 正常退出应用时按规则释放 PSB 占用
 （main 端口 + 渲染层事件账本，IPC 接线同批完成）；渲染层失败文案单源 `psbFailureText(t,error)`、
 新建任务目标单判据 `resolveDraftTargetKind`、右栏页签单入口 `openRemoteWorkspaceAdminTab`。
 详见工程契约 §9.7 / §11.3 / §13.4 / §13.5.3 / §15 / §16 与产品规则 §2.3–§2.7。
@@ -8607,13 +8612,17 @@ cursor 定向 + 主动关闭补发 `closed(superseded/client-stopped)`，重启�
 - **字节工具三处合一**：`main/maker-host/mcpr-tunnel.ts` 已改 import `remote-workspace/wsFrames.ts`
   （`toBuffer` / `createExecByteStream`），MCPRouter 与 PSB 两条 WS 共用一份，不再有「第三份副本待切
   换」（工程契约 §15.5 / §16.3）。
-- **会话结束释放收敛为 main 单权威**：归档 / 删除由 main 的终态 observer 发起，渲染层
+- **会话结束释放收敛为 main 单权威**：删除由 main 的终态 observer 发起，渲染层
   `psbOccupancyRelease.ts` 降为旧 main / 旧 preload 的兼容账本（能力探测 `releaseWorkspaceForSession`）；
   **同工作区还有活动 `psb:` 任务时跳过且不入账**（`workspace-in-use`）；失败账本条目带
   `workspaceId`（重试按工作区直接释放、不依赖 PSB 会话行）、终止归因出账、带 dataOwner 印记
   （切号不替旧账号归还）；**重试前两道复核**（终局复审 P1）：会话被恢复成活动任务 → 只出账、
   不释放也不收隧道；读不到活动列表、或同工作区「是否在用」结论为 `unknown` → **保留条目**等
   下次重试（工程契约 §16.4 / 产品规则 §2.5）。
+- **远程工作区归档保留占用**：本地任务归档只清状态缓存、收该任务的隧道，不调用 PSB 解除占用
+  或停止会话；旧渲染层归档释放记录不再重投。删除、正常退出对活动任务的释放、用户显式解除
+  及草稿创建失败回滚不变。无配置或协议变更；定向回归覆盖主进程归档 / 删除、旧 IPC 与账本
+  重投、界面归档和草稿回滚。未联调真实 PSB。
 - **待释放占用常驻提示条落地（T3）**：主窗右下角非阻塞提示，合并 main 账本与工作区级账本展示，
   计数徽标 + 最多 3 条原因 + 唯一「重试」与「关闭」（只隐藏当前这一批）；**展示按 `workspaceId`
   跨源去重**（main 条目优先，计数 = 可能被占住的工作区数；main 内部同一工作区取最近失败那条），
@@ -8795,6 +8804,42 @@ src/renderer/features/remote-workspace/admin/__tests__/RemoteWorkspaceAdminPanel
   pi 子进程 cwd，发布后 PSB 才可去掉 `cd` 前缀缓解。
 - **门禁口径**：`meka/main` 是直推分支，推送前仍必须一次性跑完 `pnpm test:unit:related` 与相关
   package `typecheck`；本条只登记文档落点与语义验收范围。
+
+**2026-12-02 工作区管理共用入口**：标题入口统一命名「工作区管理」；本地 Meka 与 PSB 共用单例与
+管理外壳，内容和数据来源仍独立。本地概览使用可信任务目录、项目绑定及现有 MCPRouter 查询；不新增配置、
+IPC、账号授权或服务端协议，未接通的分类不提供操作。验收见产品 §2.4 与 WL-30，真实实例及主题目检未验证。
+
+**2026-12-02 本地审查只读接入**：本地管理页签以当前任务 ID 调用既有本地审查面板，按需读取 Jira 与
+P4/Git 关联，未新增协议、配置或授权。暂不连接执行端，不开放预览、拉取应用或反向清理；离线验证见 WL-30。
+
+**2026-12-02 本地概览启动入口**：仅本机 Meka 的可见概览挂出「启动服务器」，按当前任务和项目读取状态，
+不因挂载启动，也不在 PSB 分支复用。本地绑定必须唯一且插件状态工具明确给出可用；旧插件不支持时按钮可见
+但不可点击。接线与离线复验见 WL-30。
+
+**2026-12-02 占用转移待核对**：没有明确回执时由桌面主进程按来源、登录主体、工作区和锁代次阻止重发；
+关窗与渲染重载不丢状态，整进程退出后不持久化。仍可手动刷新，只凭明确回执或同源新鲜的锁变化解除，
+未改 PSB 接口、授权或存储。复现与边界见 WL-30。
+
+**2026-12-02 Meka 选择窗口占用展示**：新建远程工作区任务时，已占用行直接显示占用人和秒级经过时长，
+旧 PSB 列表无有效起点时只显示占用人。时长消费列表已有的毫秒起点，开窗只用一个本地时钟，
+关闭停止，不增加列表请求、端点/配置、IPC 或数据迁移；草稿下拉与 PSB 锁判据不变。
+参见[产品规则 §2.2](../product-rules/psb-remote-workspace-sessions.md#22-新建任务只选工作区或当场建一个)
+与[白名单 WL-30](../dev-rules/meka-whitelist-verification.md#wl-30-远程工作区psb-第三种远端-transportpsb-鉴权与端点2026-11-25-登记2026-11-26-联调后按最终行为重写)。
+回归覆盖秒级推进、缺起点回退、不轮询及卸载清理；亮暗模式实机目检与真实 PSB 复验未完成，
+可复现命令及限制见 WL-30。
+同日增加侧栏「工作区列表」：即使没有本机任务也可只读打开，与新建选择窗口共用读取、刷新和显示，
+没有选择、占用、释放或创建入口，无新增服务端接口或配置。新建选择项的可访问名称不含秒级时长，
+两种模式不逐秒主动播报。相关回归入口和亮暗模式、系统读屏的实机验证边界亦见 WL-30。
+同日调整两种窗口共用行布局：宽窗分开工作区信息、占用人、计时与徽标；窄窗按列表实际宽度将人名与时长
+移至第二层，长名可查看全文，在线未占用行不填假数据。只变布局，不调整计时、键盘、占用或创建行为。
+
+**2026-12-02 仓库管理**：桌面版本控制分类打开即读取 PSB 当前仓库和变更快照，区分 P4、Git 根仓和子仓；
+无检查按钮、无轮询，不自动更新或占用。支持按仓更新；还原仅处理确认过的文件。Git 根仓和子仓需要 PSB 明确支持执行时验根，只还原
+HEAD 已跟踪文件；旧版本按仓跳过或拒绝，不回落整仓清理。执行授权仍在 PSB，
+仅展示按仓受理结果，未验证生产执行。边界见[远程工作区版本控制分类](../product-rules/psb-remote-workspace-sessions.md#28-版本控制分类按仓库查看和操作)。
+
+**2026-12-02 按需读取**：桌面先读 PSB 仓库目录，明确支持严格单仓扫描才读所选仓实时变更；
+换仓丢弃晚回包，不刷新或回退到全仓扫描。旧服务保留已有目录，不提供详情和写操作。
 
 ### 11.44 2026-11-30 `meka-submit` 重设计为单入口 `submit`：Meka 提交意图段（order 55）正文随之重写
 
@@ -8998,6 +9043,11 @@ src/renderer/features/remote-workspace/admin/__tests__/RemoteWorkspaceAdminPanel
 - 文件追加使用确认过的范围准备独立 CL，Swarm 确认关联到选中的 Review 才报追加；Swarm 用户名的添加与文件回执分别核实。
 - 不迁移存量插件数据、不改宿主协议、权限、安装和更新渠道；工单追踪邮箱不自动映射成 Swarm 用户名。
 - 验证以插件仓的离线回归与包级校验为准；未操作生产 Review。
+
+**本地工作区管理的 Git 审查预览**：Desktop 宿主按本机 Meka 任务绑定项目与 MCPRouter 实例；
+PSB 通过原关联读取口签发实时固定 GitLab MR 版本，MCPRouter 验签、核验当前实例归属后只读目标仓。
+预览始终不可应用；不兼容或缺版本时保持不可用，不走已有 Git 写接口。验证和部署边界见
+[Git 审查执行边界](../dev-rules/meka-workspace-git-review.md)。
 
 ### Meka 模型供应与会话菜单筛选现状（2026-12-01）
 

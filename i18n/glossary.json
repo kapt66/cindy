@@ -4362,6 +4362,7 @@
         "desktop:newChat.atMention.typeToSearchFiles",
         "desktop:newChat.collaboration.archiveWorkerConfirmDesc",
         "desktop:newChat.collaboration.stopConfirmDesc",
+        "desktop:remoteWorkspace.admin.mekaOverview.sessions",
         "desktop:settings.about.debugLogDescription",
         "desktop:settings.builtinTools.toast.disabled",
         "desktop:settings.builtinTools.toast.enabled",

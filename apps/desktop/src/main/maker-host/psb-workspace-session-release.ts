@@ -3,19 +3,13 @@
  *
  * ## 为什么需要它（用户要求 + 审查 r6/r7 + 二轮审查 s2/s5/s8）
  *
- * PSB 的工作区占用（协作锁）是**写权限**：占用者之外的写入会被服务端拒绝。Cindy 现有的
- * 释放入口全是「用户在工作区页面上手动点」；用户把远程任务归档 / 删除、退出应用之后，
- * 那把锁仍挂在自己名下 —— 别的同事（或自己的另一台设备）想接手同一工作区时会被
- * `PSB_WORKSPACE_OCCUPIED_BY_OTHER` 挡住，而工作区里其实已经没有任务在跑。
- * 所以「任务结束」必须等价于「释放占用」。
+ * PSB 的工作区占用（协作锁）是工作区级写权限，独立于本地会话的归档状态。
  *
  * ## 口径（main 是唯一权威）
  *
- *  - **单权威**：归档 / 删除的释放由 main 的终态 observer（`localDb/ipc/sessions.ts` 的
- *    `setTerminalSessionStatusObserver` → `maker-ipc/register.ts`）发起。渲染层不再对同一个
- *    动作重复上报 —— 一次归档只会有一轮 PSB 请求（`sessionStatus` + `release`）。渲染层
- *    只保留「旧 main / 旧 preload 没有终态释放」的兼容账本（见 `psbOccupancyRelease.ts`）。
- *  - **工作区级、不是会话级**：同一工作区可以有多条自己的任务。归档其中一条时，只要还有
+ *  - **单权威**：归档只收隧道，删除才发起占用释放，均由 main 的终态 observer 落库后处理。
+ *    旧渲染层补投的归档释放请求是兼容 no-op。
+ *  - **工作区级、不是会话级**：同一工作区可以有多条自己的任务。删除其中一条时，只要还有
  *    **活动**（`sessions.status = 'active'`）的 `psb:` 任务落在同一个工作区，就**跳过释放且不
  *    入账**（`reason:'workspace-in-use'`）—— 提前解锁会让别人接手正在使用的工作区。判据只能
  *    在 main 算：它同时掌握会话表、会话→工作区的本机映射和 PSB 状态。
@@ -41,7 +35,7 @@
  *
  * **重试前的两道复核**（2026-11-27 终局复审 P1，不能把待释放义务静默丢掉）：
  *
- *  1. **会话是否又被恢复成活动任务**：归档 → 入账 → 用户在界面上恢复该任务 → 点提示条重试，
+ *  1. **会话是否又成为活动任务**：释放失败后，若该任务重新活动再点提示条重试，
  *     此时锁正被恢复的任务合法占用。重试入口按 `localSessionId` 复核活动 psb 任务（
  *     `ledgerSessionActivity`）：`active` 只出账、不释放也不收隧道；读不到活动列表（`unknown`）
  *     保留条目。渲染层的恢复路径不负责清账本，所以判据必须在这里。
@@ -442,11 +436,26 @@ async function ledgerSessionActivity(
 
 async function releaseSessionTransports(
   wired: PsbWorkspaceReleasePorts,
-  request: PsbWorkspaceReleaseRequest,
+  request: Pick<PsbWorkspaceReleaseRequest, 'sessionId' | 'remoteHostId'>,
 ): Promise<void> {
   await wired
     .releaseTransports({ sessionId: request.sessionId, remoteHostId: request.remoteHostId ?? '' })
     .catch(() => undefined);
+}
+
+export async function handleMekaPsbTerminalSessionStatus(
+  request: Pick<PsbWorkspaceReleaseRequest, 'sessionId' | 'remoteHostId'>,
+  status: 'archived' | 'deleted',
+): Promise<void> {
+  if (status === 'deleted') {
+    await releasePsbWorkspaceForSession({ ...request, reason: 'session-deleted' });
+    return;
+  }
+  const psbSessionId = parsePsbRemoteHostId(request.remoteHostId);
+  const wired = ports;
+  if (!psbSessionId || !wired) return;
+  wired.invalidateSessionStatus(psbSessionId);
+  await releaseSessionTransports(wired, request);
 }
 
 /** 本机持久化的 `psbSessionId → workspaceId`（读不到就 `null`，不抛）。 */
@@ -557,6 +566,9 @@ export async function releasePsbWorkspaceForSession(
     // 未装配（Node Host / 单测 / 早期启动）：不制造假失败，也不记账。
     return { ok: true, released: false, reason: 'not-wired' };
   }
+  if (request.reason === 'session-archived') {
+    return { ok: true, released: false, reason: 'not-held' };
+  }
   const now = wired.now ?? (() => Date.now());
   const key = pendingKey(request);
   const attempt = await attemptRelease({ wired, psbSessionId, request, options });
@@ -629,8 +641,7 @@ async function retryPendingRelease(input: {
     reason: current.info.reason,
   };
 
-  // 「这条会话又 active 了」必须在任何释放动作之前复核（终局复审 P1）：归档 → 入账 → 用户恢复
-  // 该任务 → 点提示条重试，此时锁正被恢复的任务合法占用。见 `ledgerSessionActivity`。
+  // 「这条会话又 active 了」必须在任何释放动作之前复核：重新活动的任务仍合法占用锁。
   const ledgersActivity = await ledgerSessionActivity(wired, current.localSessionId);
   if (ledgersActivity === 'active') {
     // 只出账：这次「任务结束」已不成立，不释放工作区，也不收隧道（隧道正被恢复的任务用着）。

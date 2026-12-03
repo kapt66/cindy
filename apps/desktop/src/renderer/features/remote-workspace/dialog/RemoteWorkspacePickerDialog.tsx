@@ -76,17 +76,23 @@ import { usePsbWorkspaceSelection } from './usePsbWorkspaceSelection';
 
 export type { RemoteWorkspacePickerCreated };
 
-export interface RemoteWorkspacePickerDialogProps {
+export type RemoteWorkspacePickerDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 选中并成功占用工作区后的工作区级载荷（无 sessionId / agentKind）。 */
-  onCreated: (result: RemoteWorkspacePickerCreated) => void;
-  /**
-   * 打开时落在哪个页签。草稿页位置渠道的「新建远程工作区」入口直接落在「新建工作区」；
-   * 侧栏入口保持默认的「选择工作区」。
-   */
-  initialTab?: 'existing' | 'create';
-}
+} & (
+  | {
+      mekaReadOnly: true;
+      onMekaBrowseCloseAutoFocus?: (event: Event) => void;
+      onCreated?: never;
+      initialTab?: never;
+    }
+  | {
+      mekaReadOnly?: false;
+      onMekaBrowseCloseAutoFocus?: never;
+      onCreated: (result: RemoteWorkspacePickerCreated) => void;
+      initialTab?: 'existing' | 'create';
+    }
+);
 
 type DialogTab = 'existing' | 'create';
 
@@ -113,11 +119,13 @@ export function RemoteWorkspacePickerDialog({
   onOpenChange,
   onCreated,
   initialTab = 'existing',
+  mekaReadOnly = false,
+  onMekaBrowseCloseAutoFocus,
 }: RemoteWorkspacePickerDialogProps) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [tab, setTab] = useState<DialogTab>(
-    CREATE_WORKSPACE_TAB_ENABLED ? initialTab : 'existing',
+    CREATE_WORKSPACE_TAB_ENABLED && !mekaReadOnly ? initialTab : 'existing',
   );
   const [status, setStatus] = useState<PsbRemoteStatus | null>(null);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
@@ -140,9 +148,21 @@ export function RemoteWorkspacePickerDialog({
 
   const selection = usePsbWorkspaceSelection({
     open,
-    disabled: creatingWorkspace,
+    disabled: creatingWorkspace || mekaReadOnly,
   });
   const busy = selection.busy || creatingWorkspace;
+  const [mekaOccupancyNow, setMekaOccupancyNow] = useState(Date.now);
+  const mekaOccupancyClockRunning =
+    open &&
+    tab === 'existing' &&
+    selection.workspaces.some(({ occupancy }) => occupancy.occupied && (occupancy.occupiedAt ?? 0) > 0);
+
+  useEffect(() => {
+    if (!mekaOccupancyClockRunning) return;
+    setMekaOccupancyNow(Date.now());
+    const mekaOccupancyTimer = window.setInterval(() => setMekaOccupancyNow(Date.now()), 1_000);
+    return () => window.clearInterval(mekaOccupancyTimer);
+  }, [mekaOccupancyClockRunning]);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -170,7 +190,7 @@ export function RemoteWorkspacePickerDialog({
   // 不跨打开保留）；在途占用由 hook 的 open/unmount 清理保证不留无名占用。
   useEffect(() => {
     if (!open) return;
-    setTab(CREATE_WORKSPACE_TAB_ENABLED ? initialTab : 'existing');
+    setTab(CREATE_WORKSPACE_TAB_ENABLED && !mekaReadOnly ? initialTab : 'existing');
     setSelectedWorkspaceId(null);
     setCreateDataError(null);
     setCreateDataLoaded(false);
@@ -181,11 +201,11 @@ export function RemoteWorkspacePickerDialog({
     setTitle('');
     setCreatedSelectTarget(null);
     void loadStatus();
-  }, [initialTab, loadStatus, open]);
+  }, [initialTab, loadStatus, mekaReadOnly, open]);
 
   // 新建工作区表单的客户端 / 模板只在第一次切到该页签时拉一次（不重复打 PSB）。
   useEffect(() => {
-    if (!open || tab !== 'create' || createDataLoaded || createDataRequestRef.current) return;
+    if (!open || mekaReadOnly || tab !== 'create' || createDataLoaded || createDataRequestRef.current) return;
     const bridge = tryGetPsbRemoteBridge();
     if (!bridge) {
       setCreateDataError(readPsbFailure(null));
@@ -211,7 +231,7 @@ export function RemoteWorkspacePickerDialog({
         if (aliveRef.current) setCreateDataLoading(false);
       }
     })();
-  }, [createDataLoaded, open, tab]);
+  }, [createDataLoaded, mekaReadOnly, open, tab]);
 
   const selectedIndex = useMemo(
     () => selection.workspaces.findIndex((workspace) => workspace.id === selectedWorkspaceId),
@@ -231,10 +251,10 @@ export function RemoteWorkspacePickerDialog({
   const keyboard = usePsbWorkspaceListKeyboard({
     role: 'listbox',
     ariaLabel: t('remoteWorkspace.dialog.tabExisting'),
-    itemCount: selection.workspaces.length,
+    itemCount: mekaReadOnly ? 0 : selection.workspaces.length,
     isEnabled: (index) => {
       const workspace = selection.workspaces[index];
-      return !!workspace && psbWorkspaceHealth(workspace).canStartSession;
+      return !mekaReadOnly && !!workspace && psbWorkspaceHealth(workspace).canStartSession;
     },
     selectedIndex,
     onMoveFocus: () => undefined,
@@ -247,7 +267,7 @@ export function RemoteWorkspacePickerDialog({
   const beginWorkspaceSelection = useCallback(
     async (workspace: PsbRemoteWorkspace) => {
       // 待确认 / 忙时不再叠第二个确认框（双击行、回车连发都走这里）。
-      if (busy || selection.pendingOccupy) return;
+      if (mekaReadOnly || busy || selection.pendingOccupy) return;
       const outcome = selection.requestSelect(workspace);
       if (outcome.kind === 'blocked') return;
       if (outcome.releasedWorkspaceId) setSelectedWorkspaceId(null);
@@ -272,17 +292,17 @@ export function RemoteWorkspacePickerDialog({
       if (!created) return;
       setSelectedWorkspaceId(created.workspaceId);
     },
-    [busy, confirm, selection, t],
+    [busy, confirm, mekaReadOnly, selection, t],
   );
 
   const close = useCallback(
     (next: boolean) => {
       // 关闭/取消 = 放弃这次选择：在途占用作废（它若之后成功会被立刻释放并记账），
       // 已占用但还没交接的工作区也在 `cancel()` 里归还。
-      if (!next) selection.cancel();
+      if (!next && !mekaReadOnly) selection.cancel();
       onOpenChange(next);
     },
-    [onOpenChange, selection],
+    [mekaReadOnly, onOpenChange, selection],
   );
 
   /**
@@ -290,7 +310,7 @@ export function RemoteWorkspacePickerDialog({
    * 占用失败**不**回调、不导航（产品验收：占用失败不留在草稿里）。
    */
   const handleSelectWorkspace = useCallback(() => {
-    if (busy) return;
+    if (!onCreated || busy) return;
     const created = selection.handoffSelection();
     if (!created) return;
     onCreated(created);
@@ -301,7 +321,7 @@ export function RemoteWorkspacePickerDialog({
 
   const handleCreateWorkspace = useCallback(async () => {
     const bridge = tryGetPsbRemoteBridge();
-    if (!bridge || !clientId || !templateKey) return;
+    if (mekaReadOnly || !bridge || !clientId || !templateKey) return;
     if (creatingWorkspaceRef.current || selection.busy) return;
     creatingWorkspaceRef.current = true;
     setCreatingWorkspace(true);
@@ -332,7 +352,7 @@ export function RemoteWorkspacePickerDialog({
       creatingWorkspaceRef.current = false;
       if (aliveRef.current) setCreatingWorkspace(false);
     }
-  }, [clientId, selection, templateKey, title]);
+  }, [clientId, mekaReadOnly, selection, templateKey, title]);
 
   // 新建出来就已经 ready 的工作区：等 `creatingWorkspace` 落下后再弹确认（创建在途时禁用选择，
   // 同步调用会被 `disabled` 挡掉）。
@@ -344,6 +364,7 @@ export function RemoteWorkspacePickerDialog({
   }, [beginWorkspaceSelection, createdSelectTarget, creatingWorkspace, open]);
 
   const statusReason = status && !status.ready ? status.reasonKey : null;
+  const MekaWorkspaceList = mekaReadOnly ? 'ul' : 'div';
 
   return (
     <Dialog.Root
@@ -355,20 +376,21 @@ export function RemoteWorkspacePickerDialog({
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-[10000]" />
         <Dialog.Content
-          className="modal-panel fixed left-1/2 top-1/2 z-[10001] flex max-h-[min(620px,85vh)] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col p-4 focus:outline-none"
+          className="modal-panel fixed left-1/2 top-1/2 z-[10001] flex max-h-[min(620px,85vh)] w-[min(600px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col p-4 focus:outline-none"
           onPointerDownOutside={(event) => event.preventDefault()}
+          onCloseAutoFocus={onMekaBrowseCloseAutoFocus}
         >
           <Dialog.Title className="shrink-0 text-18 font-medium text-[var(--confirm-title)]">
-            {t('remoteWorkspace.dialog.title')}
+            {t(mekaReadOnly ? 'remoteWorkspace.dialog.mekaWorkspaceList' : 'remoteWorkspace.dialog.title')}
           </Dialog.Title>
           <Dialog.Description className="mt-1 shrink-0 text-13 leading-[1.5] text-[var(--confirm-desc)]">
-            {t('remoteWorkspace.dialog.subtitle')}
+            {t(mekaReadOnly ? 'remoteWorkspace.dialog.mekaWorkspaceListDescription' : 'remoteWorkspace.dialog.subtitle')}
           </Dialog.Description>
           {status?.ready && status.host ? (
             <p className="mt-1 shrink-0 text-11 text-[var(--text-tertiary)]">{status.host}</p>
           ) : null}
 
-          {CREATE_WORKSPACE_TAB_ENABLED ? (
+          {CREATE_WORKSPACE_TAB_ENABLED && !mekaReadOnly ? (
             <div className="mt-3 shrink-0">
               <SegmentedControl<DialogTab>
                 aria-label={t('remoteWorkspace.dialog.title')}
@@ -395,28 +417,39 @@ export function RemoteWorkspacePickerDialog({
             </div>
           ) : null}
 
-          <div className="mt-3 min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5">
-            {tab === 'existing' ? (
+          {mekaReadOnly || tab === 'existing' ? (
+            <div className="mt-3 flex shrink-0 items-center justify-between gap-2">
+              {!mekaReadOnly ? (
+                <span className={cn(SECTION_LABEL_CLASS, 'mb-0')}>
+                  {t('remoteWorkspace.dialog.tabExisting')}
+                </span>
+              ) : null}
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                compact
+                className={mekaReadOnly ? 'ml-auto' : undefined}
+                disabled={selection.listLoading || busy}
+                onClick={() => void selection.refresh()}
+              >
+                <RefreshCw
+                  size={12}
+                  className={selection.listLoading ? 'animate-spin' : undefined}
+                />
+                {t('remoteWorkspace.dialog.refresh')}
+              </Button>
+            </div>
+          ) : null}
+
+          <div
+            className={cn(
+              'min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5',
+              mekaReadOnly || tab === 'existing' ? 'mt-1.5' : 'mt-3',
+            )}
+          >
+            {mekaReadOnly || tab === 'existing' ? (
               <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between">
-                  <span className={cn(SECTION_LABEL_CLASS, 'mb-0')}>
-                    {t('remoteWorkspace.dialog.tabExisting')}
-                  </span>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="secondary"
-                    compact
-                    disabled={selection.listLoading || busy}
-                    onClick={() => void selection.refresh()}
-                  >
-                    <RefreshCw
-                      size={12}
-                      className={selection.listLoading ? 'animate-spin' : undefined}
-                    />
-                    {t('remoteWorkspace.dialog.refresh')}
-                  </Button>
-                </div>
                 {selection.listError ? (
                   <ErrorNotice
                     message={psbFailureText(t, selection.listError)}
@@ -448,10 +481,12 @@ export function RemoteWorkspacePickerDialog({
                     {t('remoteWorkspace.dialog.workspaceListEmpty')}
                   </p>
                 ) : null}
-                <div
-                  className="flex flex-col gap-1.5"
+                <MekaWorkspaceList
+                  className="flex flex-col gap-1.5 [container-type:inline-size]"
                   data-testid="psb-workspace-list"
-                  {...keyboard.containerProps}
+                  {...(mekaReadOnly
+                    ? { 'aria-label': t('remoteWorkspace.dialog.mekaWorkspaceList') }
+                    : keyboard.containerProps)}
                 >
                   {selection.workspaces.map((workspace, index) => {
                     const health = psbWorkspaceHealth(workspace);
@@ -461,6 +496,8 @@ export function RemoteWorkspacePickerDialog({
                         key={workspace.id}
                         workspace={workspace}
                         health={health}
+                        mekaOccupancyNow={mekaOccupancyNow}
+                        mekaReadOnly={mekaReadOnly}
                         labels={
                           selection.labels.get(workspace.id) ?? {
                             name: workspace.title || workspace.id,
@@ -479,7 +516,7 @@ export function RemoteWorkspacePickerDialog({
                       />
                     );
                   })}
-                </div>
+                </MekaWorkspaceList>
               </div>
             ) : (
               <div className="flex flex-col gap-3" data-testid="psb-workspace-create-form">
@@ -621,7 +658,7 @@ export function RemoteWorkspacePickerDialog({
             )}
           </div>
 
-          {selection.vcsNotice ? (
+          {!mekaReadOnly && selection.vcsNotice ? (
             <div className="mt-3 shrink-0" data-testid="psb-workspace-vcs-notice-slot">
               <WorkspaceVcsNoticeView
                 workspaceId={selection.vcsNotice.workspaceId}
@@ -631,7 +668,7 @@ export function RemoteWorkspacePickerDialog({
             </div>
           ) : null}
 
-          {selection.visibleActionError ? (
+          {!mekaReadOnly && selection.visibleActionError ? (
             <div className="mt-3 shrink-0">
               <ErrorNotice
                 message={psbFailureText(t, selection.visibleActionError)}
@@ -652,9 +689,9 @@ export function RemoteWorkspacePickerDialog({
               variant="secondary"
               onClick={() => close(false)}
             >
-              {t('remoteWorkspace.dialog.cancel')}
+              {t(mekaReadOnly ? 'remoteWorkspace.dialog.mekaWorkspaceListClose' : 'remoteWorkspace.dialog.cancel')}
             </Button>
-            {tab === 'existing' ? (
+            {mekaReadOnly ? null : tab === 'existing' ? (
               <Button
                 type="button"
                 size="lg"

@@ -40,6 +40,7 @@ const host = vi.hoisted(() => ({
     streamStart: vi.fn(),
     streamStop: vi.fn(),
   },
+  mekaWorkspaceVcs: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -79,13 +80,14 @@ vi.mock('../../maker-host/psb-workspace-session-release.js', () => ({
   retryPendingWorkspaceReleases: vi.fn(),
 }));
 vi.mock('../streamCaptureRuntime.js', () => ({ updatePsbStreamCapture: () => {} }));
-// PSB 远程服务图很重（登录态 / 网络 / maker-host），本文件不需要任何一条它的通道。
-vi.mock('../index.js', () => ({ getPsbRemoteService: () => ({}) }));
+vi.mock('../index.js', () => ({ getPsbRemoteService: () => ({ mekaWorkspaceVcs: host.mekaWorkspaceVcs }) }));
 
+import { MEKA_WORKSPACE_VCS_CHANNEL } from '../../../shared/meka-workspace-vcs';
 import { PSB_ADMIN_CHANNELS } from '../../../shared/psb-workspace-admin';
 import type { PsbWorkspaceAdminStreamStatus } from '../../../shared/psb-workspace-admin';
 import type { PsbStreamEvent } from '../../../shared/psb-remote-workspace';
 import { registerPsbRemoteIpc } from '../ipc';
+import { PsbClientError } from '../psbClient';
 import { broadcastPsbAdminStreamEvent } from '../push';
 
 const STREAM_STATUS: PsbWorkspaceAdminStreamStatus = {
@@ -156,6 +158,7 @@ beforeEach(() => {
   destroyedSenders.clear();
   host.admin.streamStart.mockReset();
   host.admin.streamStop.mockReset();
+  host.mekaWorkspaceVcs.mockReset();
   host.admin.streamStop.mockResolvedValue(undefined);
   // 生产语义：每次 start 返回**同一条**观看端绑定（工作区级订阅复用桌面访问会话）。
   host.admin.streamStart.mockImplementation(async (workspaceId: string) => ({
@@ -166,7 +169,68 @@ beforeEach(() => {
   registerPsbRemoteIpc();
 });
 
+it('routes a typed one-file Meka preview without accepting raw proof or execution fields on IPC', async () => {
+  const invoke = handler(MEKA_WORKSPACE_VCS_CHANNEL);
+  const event = invokeEvent(501);
+  const preview = { workspaceId: 'ws', repositoryId: 'git:.', managed: true, action: 'prepareRevert',
+    snapshot: { scannedAt: '2026-12-03T00:00:00Z', changes: [{ path: 'src/file.txt', kind: 'file', action: 'modified' }] } };
+  const proofId = 'meka-managed-00000000-0000-4000-8000-000000000000';
+  for (const invalid of [{ ...preview, proofId }, { ...preview, managed: false },
+    { workspaceId: 'ws', action: 'prepareVcsExecution', intent: { action: 'restore-file', repositoryId: 'git:.', proofId,
+      relativePath: 'src/other.txt' } }, { ...preview, action: 'revert', managed: undefined, proofId }]) {
+    await expect(invoke(event, invalid)).rejects.toThrow();
+  }
+  expect(host.mekaWorkspaceVcs).not.toHaveBeenCalled();
+  host.mekaWorkspaceVcs.mockResolvedValueOnce({ kind: 'prepared', proofId });
+  await expect(invoke(event, preview)).resolves.toEqual({ kind: 'prepared', proofId });
+  expect(host.mekaWorkspaceVcs).toHaveBeenCalledExactlyOnceWith(preview);
+});
+
+it('routes strict batch intents through the trusted Meka IPC without accepting targets or server tokens', async () => {
+  const invoke = handler(MEKA_WORKSPACE_VCS_CHANNEL);
+  const event = invokeEvent(502);
+  const pull = { workspaceId: 'ws', action: 'prepareVcsExecution', intent: { action: 'pull-all' } };
+  const reset = { ...pull, intent: { action: 'reset-all' } };
+  for (const invalid of [
+    { ...pull, repositoryId: 'git:.' },
+    { ...reset, intent: { ...reset.intent, files: ['src/private.txt'] } },
+    { workspaceId: 'ws', action: 'submitVcsExecution', confirmationToken: 'p'.repeat(43) },
+  ]) await expect(invoke(event, invalid)).rejects.toThrow();
+  expect(host.mekaWorkspaceVcs).not.toHaveBeenCalled();
+  host.mekaWorkspaceVcs.mockResolvedValue({ kind: 'unavailable' });
+  await expect(invoke(event, pull)).resolves.toEqual({ kind: 'unavailable' });
+  await expect(invoke(event, reset)).resolves.toEqual({ kind: 'unavailable' });
+  expect(host.mekaWorkspaceVcs.mock.calls).toEqual([[pull], [reset]]);
+});
+
 describe('管理页串流多窗口 owner 账本（真实 IPC handler）', () => {
+  it('projects a prerequisite rejection to the existing IPC code without raw text or affecting another viewer', async () => {
+    const workspaceId = 'ws-prerequisite';
+    const viewer = addWindow(1);
+    const rejected = addWindow(2);
+    await startStream(1, workspaceId);
+    host.admin.streamStart.mockRejectedValueOnce(new PsbClientError({
+      code: 'UNITY_VERSION_UNSET',
+      messageKey: 'remoteWorkspace.admin.streamUnityVersionUnset',
+      message: '/private/settings',
+    }, 409));
+    const error = await startStream(2, workspaceId).catch((cause: Error) => cause);
+    expect(error).toMatchObject({ message: expect.stringContaining('[PSB_UNITY_VERSION_UNSET]') });
+    expect(String(error)).not.toContain('/private/settings');
+    host.admin.streamStart.mockRejectedValueOnce(new Error('/private/settings'));
+    const unknown = await startStream(2, workspaceId).catch((cause: Error) => cause);
+    expect(unknown).toMatchObject({ message: expect.stringContaining('[INTERNAL]') });
+    expect(String(unknown)).not.toContain('/private/settings');
+    broadcastPsbAdminStreamEvent({
+      type: 'frame',
+      sessionId: `viewer-${workspaceId}`,
+      payload: new ArrayBuffer(4),
+    });
+    expect(viewer.sent).toHaveLength(1);
+    expect(rejected.sent).toHaveLength(0);
+    expect(host.admin.streamStop).not.toHaveBeenCalled();
+  });
+
   it('A、B 两个窗口看同一工作区：A 停止只减计数，最后离开的 B 才真的停流', async () => {
     const workspaceId = 'ws-multi-1';
     const viewerSessionId = `viewer-${workspaceId}`;

@@ -723,6 +723,16 @@ export function createMekaRouterClient(deps: RouterClientDeps = {}) {
       }
     },
 
+    async previewMekaWorkspaceGitReview(
+      baseUrl: string, token: string, instanceId: string, attestation: string, submodulePath?: string,
+    ) {
+      return request(
+        deps, baseUrl, `/api/project-agent-instances/${encodeURIComponent(instanceId)}/repository/meka-review-preview`,
+        { method: 'POST', redirect: 'manual', headers: sessionHeaders(token),
+          body: JSON.stringify({ attestation, submodulePath }) },
+      );
+    },
+
     async listInstances(baseUrl: string, token: string) {
       const response = await request(deps, baseUrl, '/api/project-agent-instances', {
         headers: sessionHeaders(token),

@@ -103,7 +103,7 @@ function orderedActions(notice: WorkspaceVcsNotice): readonly WorkspaceVcsAction
     // 即使因旧数据 / 手改载荷混进来也**不渲染按钮**）。
     .filter((action) => isWorkspaceVcsActionKind(action.kind))
     // 详情由专用开关（`detailsShow` / `detailsHide`）提供，不再把 inspect-vcs 摆成一个动作按钮。
-    .filter((action) => action.kind !== 'inspect-vcs')
+    .filter((action) => action.kind !== 'inspect-vcs' && !workspaceVcsActionIsIrreversible(action.kind))
     .sort((left, right) => ACTION_ORDER.indexOf(left.kind) - ACTION_ORDER.indexOf(right.kind));
 }
 

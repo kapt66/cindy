@@ -1,9 +1,9 @@
 /**
  * PSB 工作区占用的**会话结束释放**（`maker-host/psb-workspace-session-release.ts`）。
  *
- * 规则依据：用户要求「会话结束也释放占用」+ 审查 r6/r7 —— 归档 / 删除 / 退出应用之后，
- * PSB 侧那把协作锁仍挂在自己名下，别人接手同一工作区会被 `PSB_WORKSPACE_OCCUPIED_BY_OTHER`
- * 挡住，而工作区里已经没有任务在跑。
+ * 规则依据：归档保留工作区锁；删除 / 退出应用保留原有释放语义。
+ * Unit（注入 PSB 端口）：单条由我占用的任务以 archived 进入生产终态处理器，原逻辑会读取并释放锁；
+ * 现在必须只收隧道，且旧版补投不得误断连或生成待释放条目。
  *
  * 口径：幂等（重复/并发/已被释放都是 no-op）、可重试（失败进账本，不吞）、不阻断主流程。
  */
@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   clearPendingWorkspaceReleases,
+  handleMekaPsbTerminalSessionStatus,
   hasPendingWorkspaceRelease,
   installPsbWorkspaceReleasePorts,
   listPendingWorkspaceReleases,
@@ -90,19 +91,45 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
   it('releases the workspace the session holds and frees the tunnel entries', async () => {
     const { releaseWorkspace, invalidateSessionStatus, releaseTransports } = ports();
 
-    const outcome = await releasePsbWorkspaceForSession({
+    await handleMekaPsbTerminalSessionStatus({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
-    });
-
-    expect(outcome).toEqual({ ok: true, released: true, reason: 'released' });
+    }, 'deleted');
     expect(releaseWorkspace).toHaveBeenCalledWith('ws-1');
     expect(invalidateSessionStatus).toHaveBeenCalledWith('psb-session');
     expect(releaseTransports).toHaveBeenCalledWith({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
     });
+    expect(listPendingWorkspaceReleases()).toEqual([]);
+  });
+
+  it('closes archived task transports and invalidates session state without releasing the workspace', async () => {
+    const { deps, releaseWorkspace, invalidateSessionStatus, releaseTransports } = ports();
+    const session = { sessionId: 'local-1', remoteHostId: 'psb:psb-session' };
+
+    await handleMekaPsbTerminalSessionStatus(session, 'archived');
+
+    expect(invalidateSessionStatus).toHaveBeenCalledWith('psb-session');
+    expect(releaseTransports).toHaveBeenCalledWith(session);
+    expect(deps.readSessionStatus).not.toHaveBeenCalled();
+    expect(releaseWorkspace).not.toHaveBeenCalled();
+    expect(listPendingWorkspaceReleases()).toEqual([]);
+  });
+
+  it('acknowledges a legacy archive release without touching occupancy or a possibly reopened task', async () => {
+    const { deps, releaseWorkspace, invalidateSessionStatus, releaseTransports } = ports();
+
+    await expect(releasePsbWorkspaceForSession({
+      sessionId: 'local-1',
+      remoteHostId: 'psb:psb-session',
+      reason: 'session-archived',
+    })).resolves.toMatchObject({ ok: true, released: false });
+
+    expect(deps.readSessionStatus).not.toHaveBeenCalled();
+    expect(releaseWorkspace).not.toHaveBeenCalled();
+    expect(invalidateSessionStatus).not.toHaveBeenCalled();
+    expect(releaseTransports).not.toHaveBeenCalled();
     expect(listPendingWorkspaceReleases()).toEqual([]);
   });
 
@@ -127,7 +154,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
       await expect(releasePsbWorkspaceForSession({
         sessionId: 'local-1',
         remoteHostId,
-        reason: 'session-archived',
+        reason: 'session-deleted',
       })).resolves.toEqual({ ok: true, released: false, reason: 'not-psb' });
     }
     expect(deps.readSessionStatus).not.toHaveBeenCalled();
@@ -148,7 +175,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     const first = await releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     });
     expect(first.ok).toBe(false);
     if (first.ok) throw new Error('unreachable');
@@ -158,7 +185,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     expect(pending).toHaveLength(1);
     // 读会话行成功过 → 账本记下 workspaceId，重试可直接按工作区释放（不再读 PSB 会话行）。
     expect(pending[0]).toMatchObject({
-      reason: 'session-archived',
+      reason: 'session-deleted',
       attempt: 1,
       failureCode: 'TUNNEL_UNREACHABLE',
       workspaceId: 'ws-1',
@@ -192,7 +219,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     const outcome = await releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     });
 
     expect(outcome).toEqual({ ok: true, released: false, reason: 'workspace-in-use' });
@@ -218,7 +245,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     await expect(releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     })).resolves.toEqual({ ok: true, released: true, reason: 'released' });
     expect(releaseWorkspace).toHaveBeenCalledWith('ws-1');
   });
@@ -264,7 +291,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     await releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     });
     expect(listPendingWorkspaceReleases()).toHaveLength(1);
     releaseWorkspace.mockClear();
@@ -318,7 +345,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     await releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     });
     expect(listPendingWorkspaceReleases()).toHaveLength(1);
     releaseWorkspace.mockClear();
@@ -370,7 +397,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     await releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     });
     expect(listPendingWorkspaceReleases()).toHaveLength(1);
     releaseWorkspace.mockClear();
@@ -410,7 +437,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     await releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     });
     expect(listPendingWorkspaceReleases()[0]?.workspaceId).toBe('ws-1');
     expect(readSessionStatus).toHaveBeenCalledTimes(1);
@@ -442,7 +469,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     await releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     });
     const entry = listPendingWorkspaceReleases()[0]!;
     expect(entry.workspaceId).toBeNull();
@@ -494,7 +521,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     await releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     });
     expect(listPendingWorkspaceReleases()[0]).toMatchObject({
       psbSessionId: 'psb-session',
@@ -523,7 +550,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     await releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     });
     releaseWorkspace.mockClear();
     releaseWorkspace.mockImplementation(async () => {
@@ -554,7 +581,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     await releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     });
     expect(listPendingWorkspaceReleases()).toHaveLength(1);
 
@@ -584,7 +611,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     await releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     });
     expect(listPendingWorkspaceReleases()).toHaveLength(1);
 
@@ -611,7 +638,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     await releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     });
     expect(listPendingWorkspaceReleases()).toHaveLength(1);
     clearPendingWorkspaceReleases();
@@ -629,7 +656,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     await expect(releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     })).resolves.toMatchObject({ ok: false });
     expect(listPendingWorkspaceReleases()).toHaveLength(1);
     // PSB 恢复后会话行已不存在 / 已不再由我占用。
@@ -659,7 +686,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     await expect(releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     })).resolves.toEqual({ ok: true, released: false, reason: 'not-wired' });
   });
 });

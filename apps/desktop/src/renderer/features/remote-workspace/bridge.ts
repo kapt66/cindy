@@ -53,8 +53,12 @@ import type {
   PsbWorkspaceVcsNoticeResult,
 } from '../../../shared/psb-workspace-vcs';
 import type {
+  MekaWorkspaceTransferCandidates,
+  MekaWorkspaceTransferRequest,
+  MekaWorkspaceTransferResult,
   PsbAdminStreamEvent,
   PsbWorkspaceAdminContextChangedEvent,
+  MekaWorkspaceAdminContextRequest,
   PsbWorkspaceAdminContextResult,
   PsbWorkspaceAdminStreamCaptureRequest,
   PsbWorkspaceAdminStreamInputRequest,
@@ -62,7 +66,13 @@ import type {
   PsbWorkspaceAdminStreamStatusResult,
 } from '../../../shared/psb-workspace-admin';
 
+import type { MekaVcsRequest, MekaVcsResult } from '../../../shared/meka-workspace-vcs';
+import type { MekaWorkspaceReleaseBridge } from '../../../shared/meka-workspace-release';
+
 export interface PsbRemoteBridge {
+  readMekaWorkspaceRelease?: MekaWorkspaceReleaseBridge['readMekaWorkspaceRelease'];
+  releaseMekaWorkspaceWithTeardown?: MekaWorkspaceReleaseBridge['releaseMekaWorkspaceWithTeardown'];
+  mekaWorkspaceVcs(input: MekaVcsRequest): Promise<MekaVcsResult>;
   status(): Promise<PsbRemoteStatus>;
   listWorkspaces(input?: { clientId?: string; readyOnly?: boolean }): Promise<PsbListWorkspacesResult>;
   listClients(): Promise<PsbListClientsResult>;
@@ -146,7 +156,9 @@ export interface PsbRemoteBridge {
    * `context: null` = 本机没有任何线索（空提示态）；PSB 暂时读不到但本机有记录时返回的是
    * 带 `lastErrorZh` 的上一次快照，不会清空页面。
    */
-  adminContext(input?: { localSessionId?: string | null }): Promise<PsbWorkspaceAdminContextResult>;
+  adminMekaTransferRecipients?(input: PsbWorkspaceRefRequest & { mekaReconcile?: true }): Promise<MekaWorkspaceTransferCandidates>;
+  adminMekaTransferOccupancy?(input: MekaWorkspaceTransferRequest): Promise<MekaWorkspaceTransferResult>;
+  adminContext(input?: MekaWorkspaceAdminContextRequest): Promise<PsbWorkspaceAdminContextResult>;
   /** 当前工作区变化（工作区 / 占用 / 桌面会话状态 / 观看端绑定）→ 载荷与 `adminContext` 结果同形。 */
   onAdminContextChanged(
     handler: (event: PsbWorkspaceAdminContextChangedEvent) => void,

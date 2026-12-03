@@ -20,6 +20,7 @@
  *   `occupancy { occupied: true, byMe: false }`（旧实现会显示「在线」）；把节点放在
  *   `{groups.map}` 之后（顺序回退）；`onCreated` 仍带 sessionId/agentKind（旧口径）。
  * - tier：unit（jsdom 组件测试，stub preload 桥，无网络 / 无 Electron）。
+ * - §2.1 只读入口：即使没有任务，列表图标也应可用并打开只读窗口，不改变折叠状态或导航。
  */
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -79,8 +80,9 @@ vi.mock('@/features/cc-agent/sidebar/SessionEntryList', () => ({
 // 弹窗由 `React.lazy` 装载，mock 掉模块后 lazy 仍会 await 一次动态 import（Suspense）。
 // 载荷是**工作区级**（不含会话 id / 引擎，引擎与模型在草稿页选）。
 vi.mock('@/features/remote-workspace/dialog/RemoteWorkspacePickerDialog', () => ({
-  RemoteWorkspacePickerDialog: ({ open, onCreated }: {
+  RemoteWorkspacePickerDialog: ({ open, mekaReadOnly, onOpenChange, onCreated }: {
     open: boolean;
+    mekaReadOnly?: boolean;
     onOpenChange(open: boolean): void;
     onCreated(result: {
       workspaceId: string;
@@ -91,6 +93,13 @@ vi.mock('@/features/remote-workspace/dialog/RemoteWorkspacePickerDialog', () => 
     }): void;
   }) => {
     if (!open) return null;
+    if (mekaReadOnly) {
+      return (
+        <div role="dialog" aria-label="meka-workspace-browser">
+          <button type="button" onClick={() => onOpenChange(false)}>close</button>
+        </div>
+      );
+    }
     return (
       <div data-testid="remote-workspace-picker">
         <button
@@ -306,6 +315,25 @@ describe('远程工作区侧栏节点', () => {
       workspaceTitle: 'Checkout',
       directoryName: 'checkout',
     });
+  });
+  it('没有任务、折叠时仍能只读浏览，旁边新建入口保留', async () => {
+    installBridge([]);
+    const onWorkspaceSelected = vi.fn();
+    renderSection([], onWorkspaceSelected);
+    const mekaFold = screen.getByRole('button', { name: 'remoteWorkspace.sidebar.title' });
+    fireEvent.click(mekaFold);
+    expect(mekaFold.getAttribute('aria-expanded')).toBe('false');
+    const mekaList = screen.getByRole('button', { name: 'remoteWorkspace.dialog.mekaWorkspaceList' });
+    expect(mekaList.closest('[data-tip]')?.getAttribute('data-tip')).toBe('remoteWorkspace.dialog.mekaWorkspaceList');
+    fireEvent.click(mekaList);
+    const mekaBrowser = await screen.findByRole('dialog', { name: 'meka-workspace-browser' });
+    expect(mekaFold.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByTestId('picker-create')).toBeNull();
+    fireEvent.click(within(mekaBrowser).getByRole('button', { name: 'close' }));
+    expect(screen.queryByRole('dialog', { name: 'meka-workspace-browser' })).toBeNull();
+    expect(onWorkspaceSelected).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'remoteWorkspace.sidebar.newSession' }));
+    expect(await screen.findByTestId('picker-create')).toBeTruthy();
   });
 });
 

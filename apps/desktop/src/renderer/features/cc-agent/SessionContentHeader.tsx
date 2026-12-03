@@ -944,6 +944,7 @@ export function SessionContentHeader({
         <RemoteWorkspaceAdminButton
           sessionId={session.id}
           remoteHostId={session.remoteHostId}
+          session={session}
           className="ml-1"
         />
       )}

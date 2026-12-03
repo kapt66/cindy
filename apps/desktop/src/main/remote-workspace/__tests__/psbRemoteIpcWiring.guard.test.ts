@@ -103,6 +103,8 @@ const ADMIN_BRIDGE_METHODS: ReadonlyArray<{
   readonly invoke: boolean;
 }> = [
   { method: 'adminContext', channel: 'CONTEXT', invoke: true },
+  { method: 'adminMekaTransferRecipients', channel: 'MEKA_TRANSFER_RECIPIENTS', invoke: true },
+  { method: 'adminMekaTransferOccupancy', channel: 'MEKA_TRANSFER_OCCUPANCY', invoke: true },
   { method: 'adminStreamStart', channel: 'STREAM_START', invoke: true },
   { method: 'adminStreamStop', channel: 'STREAM_STOP', invoke: true },
   { method: 'adminStreamStatus', channel: 'STREAM_STATUS', invoke: true },
@@ -187,7 +189,7 @@ describe('PSB 远程工作区 IPC 接线', () => {
   it('管理页每个桥方法在渲染层接口、preload 实现与 main handler 里都有对应接线', () => {
     for (const { method, channel, invoke } of ADMIN_BRIDGE_METHODS) {
       expect(bridgeInterface, `PsbRemoteBridge 缺少 ${method}(`).toMatch(
-        new RegExp(`\\b${method}\\s*\\(`),
+        new RegExp(`\\b${method}\\??\\s*\\(`),
       );
       expect(preloadBridge, `preload 桥缺少 ${method}`).toMatch(new RegExp(`\\b${method}\\s*:`));
       expect(preloadSource, `preload 未使用通道常量 ${channel}`).toContain(
@@ -354,15 +356,13 @@ describe('PSB 远程工作区 IPC 接线', () => {
   });
 
   it('会话结束释放的触发权威只在 main，渲染层只做旧 main 兼容探测；teardown 清账本', () => {
-    // 二轮审查 s5/s8 P1：main 终态 observer 与渲染层对同一次归档各发一次 release =
-    // 一次归档两轮 PSB 请求 + 双记账。触发权威必须在 main（终态 observer 注册槽），
-    // 渲染层生命周期入口不得直接调 bridge。
+    // 删除触发权威在 main 的终态 observer，renderer 不直接调 bridge，避免重复释放。
     const registerSource = readSource('src/main/maker-ipc/register.ts');
     expect(registerSource, 'register 未注册终态释放 observer').toContain(
       'setTerminalSessionStatusObserver((sessionId, status) => {',
     );
-    expect(registerSource, 'observer 未调用 main 的释放端口').toContain(
-      'await releasePsbWorkspaceForSession({',
+    expect(registerSource, 'observer 未接入 PSB 终态处理').toContain(
+      'await handleMekaPsbTerminalSessionStatus(',
     );
     // 同一工作区还有活动任务时不能提前解锁：端口必须拿到会话表查询与「会话→工作区」映射。
     expect(registerSource, '释放端口未注入活动任务查询').toContain('listActivePsbSessions: async () =>');

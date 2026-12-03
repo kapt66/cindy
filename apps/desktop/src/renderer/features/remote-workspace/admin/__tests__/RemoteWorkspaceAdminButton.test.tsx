@@ -40,6 +40,8 @@ import {
 import { __resetTabGroupsForTest, getTabGroup, setTabGroup } from '@/features/right-sidebar/tabGroups';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { RemoteWorkspaceAdminButton } from '../RemoteWorkspaceAdminButton';
+import { MekaLocalWorkspaceManagement } from '../MekaLocalWorkspaceManagement';
+import type { MekaWorkspaceManagementSession } from '../mekaWorkspaceManagementTarget';
 
 let visibilityRequests: Array<[SidebarVisibilityRequest, SidebarVisibilityRequestOptions]>;
 let unsubscribe: () => void;
@@ -64,19 +66,17 @@ afterEach(() => {
   __resetTabGroupsForTest();
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function renderButton() {
   render(<RemoteWorkspaceAdminButton sessionId="local-1" remoteHostId="psb:abc123" />);
-  return screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.title') });
+  return screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.mekaManagementTitle') });
 }
 
 it('opens the global admin tab as a titled title-bar button', () => {
   const action = renderButton();
-  // 文字按钮：可见标签就在按钮里（不是 icon-only），文案已按用户 2026-11-26 口径改为
-  // 「远程工作区」。28px 高度档是共享 Button 的规格，视觉由 `pnpm ui:check` 复核。
-  expect(i18n.t('remoteWorkspace.admin.title')).toBe('Remote workspace');
-  expect(action.textContent).toContain(i18n.t('remoteWorkspace.admin.title'));
+  expect(action.textContent).toContain(i18n.t('remoteWorkspace.admin.mekaManagementTitle'));
   // 标题行是窗口拖拽区：按钮必须自挖 no-drag，否则点击被当成拖窗吞掉。
   expect((action.style as CSSStyleDeclaration & { WebkitAppRegion?: string }).WebkitAppRegion).toBe(
     'no-drag',
@@ -85,6 +85,51 @@ it('opens the global admin tab as a titled title-bar button', () => {
   fireEvent.click(action);
   expect(findRemoteWorkspaceAdminTab()?.id).toBe(REMOTE_WORKSPACE_ADMIN_TAB_ID);
   expect(getActiveGlobalTabId()).toBe(REMOTE_WORKSPACE_ADMIN_TAB_ID);
+});
+
+it('opens the same management tab for a bound local Meka task, not a remote or virtual local directory', () => {
+  const mekaSession: MekaWorkspaceManagementSession = {
+    id: 'local-1',
+    workingDir: 'C:/projects/checkout',
+    workspaceKind: 'project',
+    mekaProjectId: 'project-a',
+    mekaRoleId: 'role-a',
+  };
+  const view = render(<RemoteWorkspaceAdminButton sessionId="local-1" remoteHostId={null} session={mekaSession} />);
+  fireEvent.click(screen.getByRole('button'));
+  expect(getGlobalTabs().filter((tab) => tab.kind === 'remote-workspace-admin')).toHaveLength(1);
+  for (const mekaRemote of [
+    { ...mekaSession, remoteHostId: 'mcpr:remote-1' },
+    { ...mekaSession, remoteHostId: 'ssh-host' },
+    { ...mekaSession, deviceLinkDeviceId: 'other-device' },
+    { ...mekaSession, workingDir: '/mcpr/remote-1' },
+    { ...mekaSession, workingDir: null },
+  ]) {
+    view.rerender(<RemoteWorkspaceAdminButton sessionId="local-1" remoteHostId={mekaRemote.remoteHostId} session={mekaRemote} />);
+    expect(screen.queryByRole('button')).toBeNull();
+  }
+});
+
+it('shows only project-bound MCPRouter instances in the local overview, and switches to injected local content', async () => {
+  const getProjectBindings = vi.fn(async () => ['bound-1']);
+  const listInstances = vi.fn(async () => [
+    { id: 'bound-1', instanceId: 'Bound runner', projectName: 'Router project' },
+    { id: 'unbound-2', instanceId: 'Unbound runner' },
+  ]);
+  vi.stubGlobal('electronAPI', {
+    mekaSettings: { router: { getProjectBindings, listInstances, get: vi.fn(async () => ({ configured: true })) } },
+  });
+  const mekaTarget = { sessionId: 'local-1', directory: 'C:/projects/checkout', projectId: 'project-a' };
+  const mekaReview = vi.fn(() => <p>Local review content</p>);
+  render(<MekaLocalWorkspaceManagement visible target={mekaTarget} renderMekaLocalReview={mekaReview} />);
+  expect(screen.getByRole('heading').textContent).toBe(mekaTarget.directory);
+  expect(await screen.findByText('Router project · Bound runner')).toBeTruthy();
+  expect(screen.queryByText('Unbound runner')).toBeNull();
+  expect(getProjectBindings).toHaveBeenCalledExactlyOnceWith('project-a');
+  expect(listInstances).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('tab', { name: i18n.t('remoteWorkspace.admin.categories.mekaLocalReview') }));
+  expect(screen.getByRole('tabpanel').textContent).toContain('Local review content');
+  expect(mekaReview).toHaveBeenCalledWith({ target: mekaTarget, visible: true });
 });
 
 it('lands in the same tab group as the plugin windows and does not pop the right dock', () => {

@@ -505,6 +505,7 @@ const IPC_ERROR_CODES = {
   PSB_STREAM_NO_RUNNING_SESSION: true,
   PSB_STREAM_ACCESS_STARTING: true,
   PSB_STREAM_ACCESS_STOPPING: true,
+  PSB_UNITY_VERSION_UNSET: true,
 } as const;
 
 export type IpcErrorCode = keyof typeof IPC_ERROR_CODES;

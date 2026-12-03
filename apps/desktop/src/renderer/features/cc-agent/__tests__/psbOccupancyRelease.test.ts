@@ -4,7 +4,7 @@
  * - 生产入口与可观察结果：`releasePsbOccupancyForEndedSession` / `flushPsbSessionReleases`
  *   （本地任务结束 → 归还 PSB 远程工作区占用的渲染层**兼容层**）。
  * - Bug／规则依据：2026-11-26 审查 r6 P1（占用无 TTL、任务结束没有释放路径）；
- *   2026-11-27 二轮审查 s5/s8 P1（main 终态 observer 与渲染层重复触发 = 一次归档两轮 PSB 请求）。
+ *   删除不重复触发释放；旧存储中的归档释放记录不能在升级后作为新的释放义务。
  * - 现有覆盖缺口：没有用例证明「新 main 下渲染层零上报 / 零本地记账」，也没有用例覆盖
  *   旧实现只存 psbSessionId 的记录会永久 pending-port。
  * - 最小失败输入：新 main 下仍调用 `releaseWorkspaceForSession`（双触发）；或只有 psbSessionId
@@ -45,14 +45,14 @@ describe('PSB session-end occupancy release', () => {
   it('derives the release obligation from a PSB session row only', () => {
     expect(psbOccupancyReleaseRecordOfSession(
       { id: 'local-1', remoteHostId: 'psb:psb-1' },
-      'session-archived',
-    )).toMatchObject({ localSessionId: 'local-1', psbSessionId: 'psb-1', reason: 'session-archived' });
+      'session-deleted',
+    )).toMatchObject({ localSessionId: 'local-1', psbSessionId: 'psb-1', reason: 'session-deleted' });
     expect(psbOccupancyReleaseRecordOfSession({ id: 'local-1', remoteHostId: 'mcpr:x' }, 'session-deleted')).toBeNull();
     expect(psbOccupancyReleaseRecordOfSession({ id: 'local-1', remoteHostId: null }, 'session-deleted')).toBeNull();
     expect(psbOccupancyReleaseRecordOfSession(null, 'session-deleted')).toBeNull();
   });
 
-  // 二轮审查 s5/s8 P1：一次归档/删除只能有一轮 PSB 请求。新 main 的终态 observer 已经发起
+  // 二轮审查 s5/s8 P1：一次删除只能有一轮 PSB 请求。新 main 的终态 observer 已经发起
   // 释放，渲染层再报一次就是第二轮 `sessionStatus` + `release`，还会和 main 的账本双记账。
   // 最小失败输入：这里断言「没有调用 releaseWorkspaceForSession」。
   it('does not re-report a release when main owns session-end release (main authority)', async () => {
@@ -72,7 +72,7 @@ describe('PSB session-end occupancy release', () => {
   it('clears a legacy record for the same task instead of delivering it a second time', async () => {
     const record = psbOccupancyReleaseRecordOfSession(
       { id: 'local-seed', remoteHostId: 'psb:psb-seed' },
-      'session-archived',
+      'session-deleted',
     );
     // 旧 build：没有释放 IPC，事件只能先留在本地账本。
     __testing.setBridge(legacyBridge);
@@ -91,7 +91,7 @@ describe('PSB session-end occupancy release', () => {
   it('keeps an old-build obligation until the upgraded main can take it, then delivers it once', async () => {
     const record = psbOccupancyReleaseRecordOfSession(
       { id: 'local-2', remoteHostId: 'psb:psb-2' },
-      'session-archived',
+      'session-deleted',
     );
 
     // 旧 preload / 主进程未就绪：桥或端口缺失，事件先留在本地账本。
@@ -106,15 +106,34 @@ describe('PSB session-end occupancy release', () => {
     expect(releaseWorkspaceForSession).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'local-2',
       remoteHostId: 'psb:psb-2',
-      reason: 'session-archived',
+      reason: 'session-deleted',
     }));
+    expect(listPsbSessionReleases()).toHaveLength(0);
+  });
+
+  it('replays legacy deletion but not archive release records after upgrade', async () => {
+    window.localStorage.setItem(__testing.storageKey, JSON.stringify({
+      records: [
+        { localSessionId: 'local-archive', psbSessionId: 'psb-archive', reason: 'session-archived' },
+        { localSessionId: 'local-delete', psbSessionId: 'psb-delete', reason: 'session-deleted' },
+      ],
+    }));
+    const releaseWorkspaceForSession = vi.fn(async () => undefined);
+    __testing.setBridge(() => makeBridge(releaseWorkspaceForSession));
+
+    await expect(flushPsbSessionReleases()).resolves.toEqual({ attempted: 1, released: 1, retained: 0 });
+    expect(releaseWorkspaceForSession).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'local-delete',
+      remoteHostId: 'psb:psb-delete',
+      reason: 'session-deleted',
+    });
     expect(listPsbSessionReleases()).toHaveLength(0);
   });
 
   it('retains a transient delivery failure with backoff instead of silently dropping it', async () => {
     const record = psbOccupancyReleaseRecordOfSession(
       { id: 'local-3', remoteHostId: 'psb:psb-3' },
-      'session-archived',
+      'session-deleted',
     );
     __testing.setBridge(legacyBridge);
     await releasePsbOccupancyForEndedSession(record);
@@ -153,7 +172,7 @@ describe('PSB session-end occupancy release', () => {
     window.localStorage.setItem(__testing.storageKey, JSON.stringify({
       records: [{
         psbSessionId: 'psb-orphan',
-        reason: 'session-archived',
+        reason: 'session-deleted',
         enqueuedAt: 1,
         attempts: 0,
         nextAttemptAt: 0,
@@ -173,7 +192,7 @@ describe('PSB session-end occupancy release', () => {
     // 渲染层若把它当投递失败留在自己的账本里，会让同一件事被两边各重试一遍。
     const record = psbOccupancyReleaseRecordOfSession(
       { id: 'local-5', remoteHostId: 'psb:psb-5' },
-      'session-archived',
+      'session-deleted',
     );
     __testing.setBridge(legacyBridge);
     await releasePsbOccupancyForEndedSession(record);
@@ -194,7 +213,7 @@ describe('PSB session-end occupancy release', () => {
   it('keeps the event pending when main has not wired its release port yet', async () => {
     const record = psbOccupancyReleaseRecordOfSession(
       { id: 'local-6', remoteHostId: 'psb:psb-6' },
-      'session-archived',
+      'session-deleted',
     );
     __testing.setBridge(legacyBridge);
     await releasePsbOccupancyForEndedSession(record);

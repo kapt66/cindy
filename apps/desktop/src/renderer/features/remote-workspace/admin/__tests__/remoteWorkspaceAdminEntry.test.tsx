@@ -12,9 +12,15 @@
  * - 现有覆盖缺口：加号菜单的全局页签分支此前只覆盖插件项（`plugin-view`）。
  * - 最小失败输入：菜单项走 `addTab` → 页签落进当前任务桶、切任务就消失；重复选中产生第二个页签。
  * - tier：unit（jsdom localStorage + RTL，无 Electron）。
+ *
+ * 本地审查接线回归：直接渲染注册的工作区管理页签，进入已绑定本地 Meka 任务的本地审查并搜索工单。
+ * 产品 §2.4 要求仅传任务身份，缺执行端仍只读；单独的面板测试不覆盖实际宿主。
+ * 最小失败输入是本地任务选中本地审查却展示占位，或将工作目录、项目身份随读请求发送。
+ * 本地启动接线回归：产品 §2.4 只许可见的本地概览读取当前任务状态。主进程单测不含页签可见性；
+ * 最小失败输入是宿主隐藏或切出概览时仍触发读/写，或插件缺能力时出现可用启动按钮。
  */
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 // 真实注册：菜单项来自页签注册表，本用例要验证的就是真实条目，不复制 label / 排序常量。
@@ -32,8 +38,17 @@ import { getTabKind, listTabKindMenuMetas } from '@/features/right-sidebar/regis
 import type { TabKindId } from '@/features/right-sidebar/types';
 import { useTabCreationMenu } from '@/features/right-sidebar/lib/useTabCreationMenu';
 import { __resetTabGroupsForTest, getTabGroup, setTabGroup } from '@/features/right-sidebar/tabGroups';
+import type { MekaWorkspaceReviewReadBridge } from '../../../../../shared/meka-workspace-review';
+import type { MekaWorkspaceServerStartRequest, MekaWorkspaceServerStartView } from '../../../../../shared/meka-workspace-server-start';
 
 const m = vi.hoisted(() => ({ rows: new Map<string, { remoteHostId?: string | null }>() }));
+const mekaLocalSession = {
+  id: 'local-review-session',
+  workingDir: 'C:/projects/checkout',
+  workspaceKind: 'project',
+  mekaProjectId: 'project-a',
+  mekaRoleId: 'role-a',
+};
 
 // 菜单项文案在这个用例里只用来定位按钮，不验证译法；但 `openSideChatTab` 会连带初始化
 // 真实 i18n 实例，所以保留其余导出（只替换 useTranslation）。
@@ -42,6 +57,10 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => [] }));
+vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: [mekaLocalSession] }) }));
+vi.mock('../RemoteWorkspaceAdminPanel', () => ({
+  RemoteWorkspaceAdminPanel: () => <p>PSB management surface</p>,
+}));
 vi.mock('@/features/bots/botStore', () => ({
   useBotProfiles: () => [],
   canonicalBotSessionId: () => undefined,
@@ -53,6 +72,7 @@ vi.mock('@/lib/sessionsStore', () => ({
   },
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
+  getSessionDeviceId: () => null,
   useRemoteProjectSessions: () => [],
 }));
 
@@ -99,6 +119,8 @@ afterEach(() => {
   window.localStorage.clear();
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 it('registers one remote workspace tab kind and retires the old stream kind', () => {
@@ -115,7 +137,7 @@ it('opens and focuses the one global tab instead of adding a per-task tab', () =
   const onSelect = vi.fn();
   render(<MenuProbe sessionId="local-1" onSelect={onSelect} />);
   const item = () =>
-    screen.getByRole('button', { name: 'remoteWorkspace.admin.title' }) as HTMLButtonElement;
+    screen.getByRole('button', { name: 'remoteWorkspace.admin.mekaManagementTitle' }) as HTMLButtonElement;
   expect(item().disabled).toBe(false);
   expect(item().dataset.alreadyOpen).toBe('false');
 
@@ -134,7 +156,7 @@ it('opens and focuses the one global tab instead of adding a per-task tab', () =
 it('allows opening the page with no task open and keeps it in the requesting tab group', () => {
   const onSelect = vi.fn();
   render(<MenuProbe sessionId="" onSelect={onSelect} groupId="left" />);
-  const item = screen.getByRole('button', { name: 'remoteWorkspace.admin.title' }) as HTMLButtonElement;
+  const item = screen.getByRole('button', { name: 'remoteWorkspace.admin.mekaManagementTitle' }) as HTMLButtonElement;
   // 没有打开任务也能手动加这一页（页面自己显示提示态）。
   expect(item.disabled).toBe(false);
   fireEvent.click(item);
@@ -149,7 +171,112 @@ it('falls back to the plugin window group when the menu does not say which bar i
   setTabGroup(plugin.id, 'bottom');
   const onSelect = vi.fn();
   render(<MenuProbe sessionId="local-1" onSelect={onSelect} />);
-  fireEvent.click(screen.getByRole('button', { name: 'remoteWorkspace.admin.title' }));
+  fireEvent.click(screen.getByRole('button', { name: 'remoteWorkspace.admin.mekaManagementTitle' }));
   expect(getTabGroup(REMOTE_WORKSPACE_ADMIN_TAB_ID)).toBe('bottom');
   expect(onSelect).not.toHaveBeenCalled();
+});
+
+function mekaLocalManagementTab() {
+  const mekaPlugin = getTabKind('remote-workspace-admin')!;
+  const MekaManagementTabBody = mekaPlugin.TabBody;
+  const mekaBodyProps = {
+    state: mekaPlugin.defaultState(),
+    ctx: {
+      tabId: REMOTE_WORKSPACE_ADMIN_TAB_ID,
+      sessionId: mekaLocalSession.id,
+      workdir: mekaLocalSession.workingDir,
+      remoteHostId: null,
+      deviceLinkDeviceId: null,
+      patchState: vi.fn(),
+      onVisibilityChange: vi.fn(),
+      setCloseInterceptor: () => () => {},
+    },
+  };
+  return { MekaManagementTabBody, mekaBodyProps };
+}
+
+it('opens real local review from the registered Meka management tab and only sends the session identity', async () => {
+  const mekaRead = vi.fn<MekaWorkspaceReviewReadBridge['read']>(async (request) =>
+    request.kind === 'jira'
+      ? { kind: 'jira', issues: [{ key: 'SAGA-230', summary: 'Window' }] }
+      : request.kind === 'p4-revision'
+        ? {
+          kind: 'p4-preview', canApply: false, reviewId: 456, reviewVersion: 4, shelfChange: 9001, depot: '//fixture/main',
+          files: [{ depotFile: '//fixture/main/review.txt', action: 'edit' }],
+        }
+      : { kind: 'links', tracked: true, links: [
+          { id: 'meka-p4-link', kind: 'p4', repoKey: 'p4:saga', title: 'P4 changes', reviewId: 456, shelfRevision: null, depot: null },
+          { id: 'meka-git-link', kind: 'git', repoKey: 'gitlab:host/saga', title: 'Git changes', iid: 42, baseSha: null, headSha: null },
+        ] });
+  vi.stubGlobal('electronAPI', { mekaWorkspaceReview: { read: mekaRead, cancel: vi.fn(async () => {}) } });
+  const { MekaManagementTabBody, mekaBodyProps } = mekaLocalManagementTab();
+  const mekaView = render(<MekaManagementTabBody {...mekaBodyProps} />);
+  fireEvent.click(screen.getByRole('tab', { name: 'remoteWorkspace.admin.categories.mekaLocalReview' }));
+  expect(screen.getByText('mekaWorkspaceReview.chooseIssue')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'mekaWorkspaceReview.preview' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'mekaWorkspaceReview.apply' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'mekaWorkspaceReview.findJira' }));
+  expect(mekaRead).not.toHaveBeenCalled();
+
+  vi.useFakeTimers();
+  const mekaInput = screen.getByRole('combobox');
+  fireEvent.change(mekaInput, { target: { value: 'SAGA' } });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+  vi.useRealTimers();
+  fireEvent.click(screen.getByRole('option', { name: /SAGA-230/ }));
+
+  const mekaP4 = await screen.findByRole('radio', { name: /P4 changes/ });
+  expect(screen.queryByRole('button', { name: 'mekaWorkspaceReview.preview' })).toBeNull();
+  fireEvent.click(screen.getByRole('radio', { name: /Git changes/ }));
+  expect(mekaRead.mock.calls).toEqual([
+    [{ kind: 'jira', sessionId: mekaLocalSession.id, query: 'SAGA', requestId: expect.any(String) }],
+    [{ kind: 'links', sessionId: mekaLocalSession.id, jiraKey: 'SAGA-230', requestId: expect.any(String) }],
+  ]);
+  expect(screen.getByRole('status').textContent).toBe('mekaWorkspaceReview.unsupported');
+  expect(screen.queryByRole('button', { name: 'mekaWorkspaceReview.preview' })).toBeNull();
+  fireEvent.click(mekaP4);
+  const mekaPreview = screen.getByRole('button', { name: 'mekaWorkspaceReview.preview' });
+  expect(mekaPreview).toHaveProperty('disabled', false);
+  fireEvent.click(mekaPreview);
+  expect(await screen.findByText('mekaWorkspaceReview.readOnlyPreview')).toBeTruthy();
+  expect(mekaRead.mock.lastCall?.[0]).toEqual({
+    kind: 'p4-revision', sessionId: mekaLocalSession.id, jiraKey: 'SAGA-230', linkId: 'meka-p4-link', requestId: expect.any(String),
+  });
+  expect(screen.queryByRole('button', { name: 'mekaWorkspaceReview.apply' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'mekaWorkspaceReview.cleanup' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'mekaWorkspaceReview.findJira' }));
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  mekaView.rerender(<MekaManagementTabBody {...mekaBodyProps} active={false} />);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('reads local server status only on the visible local overview without starting anything', async () => {
+  const mekaServerCall = vi.fn<(request: MekaWorkspaceServerStartRequest) => Promise<MekaWorkspaceServerStartView>>()
+    .mockResolvedValueOnce({ status: 'plugin-unsupported' })
+    .mockResolvedValueOnce({ status: 'ready', instanceId: 'meka-bound-record' });
+  vi.stubGlobal('electronAPI', { mekaWorkspaceServerStart: mekaServerCall });
+  const { MekaManagementTabBody, mekaBodyProps } = mekaLocalManagementTab();
+  const mekaServerButton = () => screen.queryByRole('button', { name: 'mekaWorkspaceServerStart.action' });
+  const mekaView = render(<MekaManagementTabBody {...mekaBodyProps} shellVisible={false} />);
+  expect(mekaServerButton()).toBeNull();
+  expect(mekaServerCall).not.toHaveBeenCalled();
+
+  await act(async () => { mekaView.rerender(<MekaManagementTabBody {...mekaBodyProps} />); });
+  expect(mekaServerButton()).toHaveProperty('disabled', true);
+  expect(screen.getByRole('status').textContent).toBe('mekaWorkspaceServerStart.plugin-unsupported');
+  fireEvent.click(screen.getByRole('tab', { name: 'remoteWorkspace.admin.categories.versionControl' }));
+  expect(mekaServerButton()).toBeNull();
+  expect(mekaServerCall).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('tab', { name: 'remoteWorkspace.admin.categories.mekaOverview' }));
+  });
+  expect(mekaServerButton()).toHaveProperty('disabled', false);
+  mekaView.rerender(
+    <MekaManagementTabBody {...mekaBodyProps} ctx={{ ...mekaBodyProps.ctx, remoteHostId: 'psb:preview-workspace' }} />,
+  );
+  expect(screen.getByText('PSB management surface')).toBeTruthy();
+  expect(mekaServerButton()).toBeNull();
+  const mekaExpected = { sessionId: mekaLocalSession.id, projectId: mekaLocalSession.mekaProjectId, action: 'read' };
+  expect(mekaServerCall.mock.calls).toEqual([[mekaExpected], [mekaExpected]]);
 });

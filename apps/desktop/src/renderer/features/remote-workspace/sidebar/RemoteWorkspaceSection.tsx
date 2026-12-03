@@ -31,9 +31,10 @@
  * 不依赖任何会话 id。
  */
 
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Monitor, SquarePen } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, List, Monitor, SquarePen } from 'lucide-react';
 
+import { SidebarIconButton } from '@/components/sidebar/SidebarIconButton';
 import { Tip } from '@/components/ui/tooltip';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 import type { Session } from '@/lib/ccAgent.types';
@@ -127,7 +128,8 @@ export function RemoteWorkspaceSection({
 }: RemoteWorkspaceSectionProps) {
   const { t } = useTranslation();
   const [collapsed, setCollapsed] = useState(false);
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [mekaPickerMode, setMekaPickerMode] = useState<'meka-browse' | 'create' | null>(null);
+  const mekaBrowseTrigger = useRef<HTMLButtonElement | null>(null);
   const statusSnapshot = useRemoteWorkspaceListSnapshot();
 
   // 只有这个节点挂载期间才轮询 PSB 工作区状态（引用计数，见 store）。
@@ -145,11 +147,19 @@ export function RemoteWorkspaceSection({
     (target: RemoteWorkspacePickerCreated) => {
       // 弹窗只做了「选 / 建工作区（顺带占用）」；本组件把工作区级载荷交给父层导航到草稿页。
       // 会话与 `psb:<id>` 身份在草稿页首条消息时才创建，侧栏这里没有任何会话 id 可记。
-      setPickerOpen(false);
+      setMekaPickerMode(null);
       onWorkspaceSelected(target);
     },
     [onWorkspaceSelected],
   );
+  const handleMekaPickerOpenChange = useCallback((open: boolean) => {
+    if (!open) setMekaPickerMode(null);
+  }, []);
+  const restoreMekaBrowseFocus = useCallback((event: Event) => {
+    if (!mekaBrowseTrigger.current?.isConnected) return;
+    event.preventDefault();
+    mekaBrowseTrigger.current.focus();
+  }, []);
 
   const ToggleIcon = collapsed ? ChevronRight : ChevronDown;
   const newSessionLabel = t('remoteWorkspace.sidebar.newSession');
@@ -157,29 +167,25 @@ export function RemoteWorkspaceSection({
   return (
     <div className="relative flex w-full flex-col select-none">
       <div
-        role="button"
-        tabIndex={0}
-        aria-expanded={!collapsed}
-        onClick={() => setCollapsed((value) => !value)}
-        onKeyDown={(event) => {
-          if (event.key !== 'Enter' && event.key !== ' ') return;
-          event.preventDefault();
-          setCollapsed((value) => !value);
-        }}
         className={cn(
           // 与 Meka 项目行同款几何：h-8 / rounded-full / pl-3 / hover 底。
-          'group flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-full pl-3 pr-1',
+          'group flex h-8 w-full items-center gap-1 rounded-full pr-1',
           'text-sm font-normal text-[var(--sidebar-list-muted)] transition-colors',
           'hover:bg-sidebar-item-hover',
         )}
       >
-        <Monitor
-          size={15}
-          strokeWidth={1.8}
-          className="shrink-0 text-[var(--sidebar-list-muted)]"
-          aria-hidden="true"
-        />
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          onClick={() => setCollapsed((value) => !value)}
+          className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-full pl-3 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+        >
+          <Monitor
+            size={15}
+            strokeWidth={1.8}
+            className="shrink-0 text-[var(--sidebar-list-muted)]"
+            aria-hidden="true"
+          />
           <span className="min-w-0 flex-1 truncate">{t('remoteWorkspace.sidebar.title')}</span>
           <ToggleIcon
             size={13}
@@ -188,19 +194,23 @@ export function RemoteWorkspaceSection({
             // DESIGN §14.4:时长走 motion token（`--motion-fast`），不写死毫秒数。
             className="shrink-0 text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity duration-[var(--motion-fast)] group-hover:opacity-100"
           />
-        </div>
-        {/* 「＋ 新建会话」常显（它是这个节点唯一的入口动作，不像项目行的次级动作藏在 hover）。 */}
+        </button>
+        <SidebarIconButton
+          icon={List}
+          label={t('remoteWorkspace.dialog.mekaWorkspaceList')}
+          aria-haspopup="dialog"
+          aria-expanded={mekaPickerMode === 'meka-browse'}
+          className="size-7 [&_svg]:size-3.5"
+          onClick={(event) => {
+            mekaBrowseTrigger.current = event.currentTarget;
+            setMekaPickerMode('meka-browse');
+          }}
+        />
         <Tip text={newSessionLabel}>
           <button
             type="button"
             aria-label={newSessionLabel}
-            onClick={(event) => {
-              // 父行点击 = 折叠，按钮必须拦下来。
-              event.stopPropagation();
-              setPickerOpen(true);
-            }}
-            onPointerDown={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
+            onClick={() => setMekaPickerMode('create')}
             className={cn(
               // 尺寸与同段既有行内图标钮一致(size-5 / icon 14);圆角按 DESIGN §5 的 control
               // tier 取 pill(rounded-full),6px 的 rounded-md 不在 §5 半径清单内。
@@ -261,13 +271,24 @@ export function RemoteWorkspaceSection({
         </div>
       </SectionCollapse>
 
-      {pickerOpen ? (
+      {mekaPickerMode ? (
         <Suspense fallback={null}>
-          <RemoteWorkspacePickerDialog
-            open={pickerOpen}
-            onOpenChange={setPickerOpen}
-            onCreated={handleSelected}
-          />
+          {mekaPickerMode === 'meka-browse' ? (
+            <RemoteWorkspacePickerDialog
+              key="meka-browse"
+              mekaReadOnly
+              open
+              onOpenChange={handleMekaPickerOpenChange}
+              onMekaBrowseCloseAutoFocus={restoreMekaBrowseFocus}
+            />
+          ) : (
+            <RemoteWorkspacePickerDialog
+              key="create"
+              open
+              onOpenChange={handleMekaPickerOpenChange}
+              onCreated={handleSelected}
+            />
+          )}
         </Suspense>
       ) : null}
     </div>

@@ -55,7 +55,12 @@ import {
   readWorkspaceVcsOperationId,
   readWorkspaceWebUrl,
 } from './psbClient.js';
-import type { PsbApi, PsbWorkspaceAccessEnsureOutcome } from './psbClient.js';
+import type { MekaTransferAttempts, PsbApi, PsbWorkspaceAccessEnsureOutcome } from './psbClient.js';
+import type {
+  MekaWorkspaceTransferCandidates,
+  MekaWorkspaceTransferRequest,
+  MekaWorkspaceTransferResult,
+} from '../../shared/psb-workspace-admin.js';
 import {
   getPsbConnectionToken,
   resolvePsbConnectionIdentity,
@@ -73,6 +78,8 @@ import { recordPsbSessionWorkspace, recordPsbWorkspaceSeen } from './adminRecent
 // （见 `maker-host/psb-workspace-session-release.ts` 文件头「账本」）。
 import { clearPendingWorkspaceReleases } from '../maker-host/psb-workspace-session-release.js';
 import { createPsbStreamViewer } from './streamViewer.js';
+import type { MekaVcsRequest, MekaVcsResult } from '../../shared/meka-workspace-vcs.js';
+import type { MekaWorkspaceReleaseBridge } from '../../shared/meka-workspace-release.js';
 import {
   createWorkspaceVcsNoticeCache,
   sanitizeWorkspaceVcsNotice,
@@ -92,6 +99,7 @@ interface PsbServiceLogger {
 }
 
 export interface PsbRemoteServiceDeps {
+  mekaTransferAttempts?: MekaTransferAttempts;
   getAuthState(): AuthState;
   /** 只取函数引用；真正取 token 时才调用（见文件头第 1 条）。 */
   getConnectionTokenProvider(): PsbConnectionTokenPort;
@@ -108,6 +116,8 @@ export interface PsbRemoteServiceDeps {
 }
 
 export interface PsbRemoteService {
+  mekaWorkspaceTransferRecipients(workspaceId: string, mekaReconcile?: boolean): Promise<MekaWorkspaceTransferCandidates>;
+  mekaTransferWorkspace(input: MekaWorkspaceTransferRequest): Promise<MekaWorkspaceTransferResult>;
   /** 入口可用性（登录态 + 企业组织 + 当前生效站点）。不发网络请求。 */
   status(): PsbRemoteStatus;
   listWorkspaces(input?: { clientId?: string; readyOnly?: boolean }): Promise<PsbRemoteWorkspace[]>;
@@ -116,6 +126,9 @@ export interface PsbRemoteService {
   createWorkspace(input: PsbCreateWorkspaceRequest): Promise<PsbRemoteWorkspace>;
   occupyWorkspace(workspaceId: string): Promise<PsbRemoteWorkspace>;
   releaseWorkspace(workspaceId: string): Promise<PsbRemoteWorkspace>;
+  readMekaWorkspaceRelease: MekaWorkspaceReleaseBridge['readMekaWorkspaceRelease'];
+  releaseMekaWorkspaceWithTeardown: MekaWorkspaceReleaseBridge['releaseMekaWorkspaceWithTeardown'];
+  mekaWorkspaceVcs(input: MekaVcsRequest): Promise<MekaVcsResult>;
   /**
    * 读某工作区当前的版本控制检查通知（CINDY-RW-10 更正版）。
    *
@@ -184,6 +197,7 @@ export interface PsbRemoteService {
    * `unsupported` 外一律带码抛出。**本方法不抛异常。**
    */
   ensureWorkspaceAccess(workspaceId: string): Promise<PsbWorkspaceAccessEnsureOutcome>;
+  readMekaWorkspaceViewerCount(workspaceId: string): Promise<number | null>;
   /**
    * 某工作区里可见的 PSB 会话（含网页建的、别人的）。
    *
@@ -193,7 +207,7 @@ export interface PsbRemoteService {
    * 迁移使用。
    */
   listSessions(workspaceId: string): Promise<PsbRemoteSession[]>;
-  sessionStatus(sessionId: string): Promise<PsbSessionStatusResult>;
+  sessionStatus(sessionId: string, onMekaWorkspaceList?: (rows: readonly PsbRemoteWorkspace[]) => void): Promise<PsbSessionStatusResult>;
   stopSession(sessionId: string): Promise<void>;
   /**
    * 解析某工作区的 PSB 网页地址（已按当前站点根归一）。
@@ -237,6 +251,7 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
 
   const api: PsbApi = createPsbApi({
     fetch: deps.fetch,
+    mekaTransferAttempts: deps.mekaTransferAttempts,
     getAuthState: deps.getAuthState,
     tokens,
     logger: deps.logger,
@@ -459,11 +474,39 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
       }
     },
 
+    async readMekaWorkspaceRelease(input) {
+      const result = await api.readMekaWorkspaceRelease(input);
+      if (result.kind === 'ready' && (result.release?.state === 'running' || !result.occupancy.isMine)) {
+        workspaceLock.invalidate(input.workspaceId);
+      }
+      return result;
+    },
+    async releaseMekaWorkspaceWithTeardown(input) {
+      workspaceLock.invalidate(input.workspaceId);
+      const result = await api.releaseMekaWorkspaceWithTeardown(input);
+      workspaceLock.invalidate(input.workspaceId);
+      return result;
+    },
+    mekaWorkspaceTransferRecipients: (workspaceId, mekaReconcile) =>
+      api.mekaWorkspaceTransferRecipients(workspaceId, mekaReconcile),
+    async mekaTransferWorkspace(input) {
+      workspaceLock.invalidate(input.workspaceId);
+      const result = await api.mekaTransferWorkspace(input);
+      workspaceLock.invalidate(input.workspaceId);
+      return result;
+    },
+    mekaWorkspaceVcs: (input) => api.mekaWorkspaceVcs(input),
     readWorkspaceVcsNotice: (workspaceId) => vcsNotices.read(workspaceId),
 
     async runWorkspaceVcsAction(input) {
       const id = input.workspaceId.trim();
       if (!id) throw createIpcError('INVALID_PARAMS', 'workspaceId is required');
+      if (workspaceVcsActionIsIrreversible(input.kind)) {
+        throw createIpcError(
+          'PSB_WORKSPACE_VCS_UNSUPPORTED',
+          'Legacy restore is unavailable; use the verified workspace management flow',
+        );
+      }
 
       /** 清掉提示 + 补一次工作区快照（动作已生效后调用）。 */
       async function refreshAfterAction(kind: WorkspaceVcsActionKind): Promise<void> {
@@ -500,11 +543,6 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
           'PRECONDITION_FAILED',
           'no actionable PSB workspace vcs action is cached for this workspace',
         );
-      }
-      // 不可逆动作（清理 / 还原）必须显式确认：渲染层弹二次确认后传 confirm:true；
-      // main 不信「点了按钮」这件事（即使 IPC 被绕过也不能凭一个 kind 就还原用户检出）。
-      if (workspaceVcsActionIsIrreversible(input.kind) && input.confirm !== true) {
-        throw createIpcError('INVALID_PARAMS', 'this action requires explicit confirmation');
       }
       let data: unknown;
       try {
@@ -579,8 +617,9 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
      * 但 PSB 的 `access/start` 自己会拒绝「空闲未占用 / 被他人占用」，由调用方按失败码处理。
      */
     ensureWorkspaceAccess: (workspaceId) => api.ensureWorkspaceAccess(workspaceId),
+    readMekaWorkspaceViewerCount: (workspaceId) => api.readMekaWorkspaceViewerCount(workspaceId),
 
-    sessionStatus: (sessionId) => api.getSession(sessionId),
+    sessionStatus: (sessionId, onMekaWorkspaceList) => api.getSession(sessionId, onMekaWorkspaceList),
     listSessions: (workspaceId) => api.listSessions(workspaceId),
     stopSession: (sessionId) => api.stopSession(sessionId),
 
@@ -609,9 +648,12 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
   };
 }
 
+const mekaTransferAttempts: MekaTransferAttempts = new Map();
+
 function createDefaultDeps(): PsbRemoteServiceDeps {
   return {
     getAuthState,
+    mekaTransferAttempts,
     getConnectionTokenProvider,
     fetch: outboundFetch,
     createHttpAgent: createOutboundHttpAgent,

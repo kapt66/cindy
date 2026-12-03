@@ -29,6 +29,14 @@
   `{ error: { code, message, details? } }`；工作区单行 GET 在 Cindy 身份下恒 403，工作区事实只从
   **列表口**读（单行仅作 403/404/405 兜底并视为「该读口没有答案」）。
 
+#### 工作区占用转移（加性）
+
+PSB 支持时，列表在当前占用人这一侧返回 `occupancy.canTransfer: true`。仅当前占用人可对
+`/api/cindy/remote/workspaces/:workspaceId/occupancy/transfer` 用同一个 Connection JWT 发
+GET（只读候选稳定 ID 和名称）及 POST（`expectedPersonId`、`expectedOccupiedAt`、`recipientId`）。
+PSB 原子替换占用并回传新占用；冲突、活跃控制或在途工作不会隐式释放。PSB 先部署，旧双方都
+不要求新字段，不回退为释放后再占用。字段级正本见 PSB `协作需求.md` §9.3.1；未做跨仓真机验收。
+
 ### 1.2 隧道（`agent-tunnel`）
 
 - 帧契约与 MCPRouter `agent-tunnel` **逐字节一致**；`mode` ∈ `cc-mgr` / `codex-appserver` / `pi` /
@@ -67,6 +75,8 @@
   都允许输入，**终态永不逆转**（PSB 状态机显式保证，`stop()` 对终态幂等）。
 - **终态语义**：Cindy 侧产品裁决是「终态不等于任务结束」——下一次发送在同一工作区新建 PSB 会话并
   透明重绑本地任务，不把输入锁死；PSB 不需要为 Cindy 实现 resume（会话记录是全新的）。
+- **归档与占用相互独立**：Cindy 本地归档关闭该任务的 Agent 隧道，不调用解除占用或停止会话接口。
+  PSB 按原规则处理隧道断开与回答中断，不因 Cindy 侧隧道关闭解除工作区占用；不需要变更跨仓协议。
 - **停止串流 ≠ 销毁环境**：关观看 WS / 断网只让观看者数归零，桌面会话继续运行；需要收掉环境时走
   PSB 的显式访问接口（销毁要带 `confirm:"destroy-unsaved-content"`，会丢未保存内容）。
 
@@ -107,6 +117,10 @@
   `package.json` 的版本）。`host` 位图只是 PSB 的**可选**外观策略，Cindy 固定 `system`
   （宿主风格），不渲染位图；未知 / 缺名 → `default`，**绝不 `none`**。Cindy 不 import PSB 包，
   表是带版本注明的只读副本；漂移检查与后续替换点见工程契约 §12.9。
+
+从 2026-12-03 起，Cindy 在 `POST access/start` 遇到 HTTP 409 `UNITY_VERSION_UNSET`
+（可在 `error.details.code`）时只投影本地化的缺配置原因。兼容没有业务码、只有完整历史固定提示的旧返回；
+其他 409 不因文本提到 Unity 被归入此类。本次失败不产生订阅，也不改变工作区的可见性。
 
 ### 1.5 串流输入与权限模型（2026-11-26，PSB 0.1.172）
 
@@ -214,6 +228,9 @@
   证据入口：工程契约 §11、产品规则 §2.4；定向测试
   `apps/desktop/src/main/remote-workspace/__tests__/psbWorkspaceAdminService.test.ts` 与
   `psbClient.test.ts`。
+- **Meka 版控页只读快照（2026-12-02）**：`GET …/vcs?snapshot=1` 返回同一工作区仓库列表与逐仓变更；
+  按工作区合并，不走旧 `refresh`、不轮询、不调用更新/还原/占用。旧端缓存响应或不支持回执不会显示为干净，
+  后续重新打开可再试。操作确认和权限见[传输契约 §4.1](../dev-rules/psb-remote-session-transport.md#41-meka-仓库管理)。
 - **版本控制检查（CINDY-RW-10，2026-11-26）已适配**：0.1.180 的 2xx `data.vcs`（advisory）被解析为
   非阻塞提示（查看详情 / 一键清理（二次确认）/ 继续）；旧版 409 `details.vcs` 保留兼容处置
   （`retry` / 旧 `revert-*`）；无 force 分支，action 的 method/path/body 由 main 的

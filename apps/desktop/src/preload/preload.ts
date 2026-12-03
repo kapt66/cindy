@@ -57,6 +57,7 @@ import type {
   PsbWorkspaceVcsNoticeEvent,
   PsbWorkspaceVcsNoticeResult,
 } from '../shared/psb-workspace-vcs';
+import { MEKA_WORKSPACE_VCS_CHANNEL } from '../shared/meka-workspace-vcs';
 import {
   PSB_ADMIN_CHANNELS,
   type PsbAdminStreamEvent,
@@ -66,6 +67,13 @@ import {
   type PsbWorkspaceAdminStreamStatusResult,
 } from '../shared/psb-workspace-admin';
 import type { PsbRemoteBridge } from '../renderer/features/remote-workspace/bridge';
+import { MEKA_WORKSPACE_RELEASE_CHANNELS } from '../shared/meka-workspace-release';
+import { MEKA_WORKSPACE_REVIEW_CHANNELS, type MekaWorkspaceReviewReadBridge } from '../shared/meka-workspace-review';
+import { MEKA_WORKSPACE_SERVER_START_CHANNEL, type MekaWorkspaceServerStartRequest, type MekaWorkspaceServerStartView } from '../shared/meka-workspace-server-start';
+import { MEKA_LOCAL_WORKSPACE_VCS_CANCEL_CHANNEL, MEKA_LOCAL_WORKSPACE_VCS_CHANNEL, type MekaLocalWorkspaceVcsResult } from '../shared/meka-local-workspace-vcs';
+import {
+  MEKA_WORKSPACE_GIT_REVIEW_PREVIEW, type MekaWorkspaceGitReviewRequest, type MekaWorkspaceGitReviewPreview,
+} from '../shared/meka-workspace-git-review';
 import {
   LOGIN_ITEM_GET_CHANNEL,
   LOGIN_ITEM_SET_CHANNEL,
@@ -963,6 +971,7 @@ const fanOutPsbAdminStreamEvent = createIpcFanOut(PSB_ADMIN_CHANNELS.STREAM_EVEN
  */
 function createPsbRemoteBridge(): PsbRemoteBridge {
   return {
+    mekaWorkspaceVcs: (input) => ipcRenderer.invoke(MEKA_WORKSPACE_VCS_CHANNEL, input),
     status: () => ipcRenderer.invoke(PSB_REMOTE_CHANNELS.STATUS),
     listWorkspaces: (input) =>
       ipcRenderer.invoke(PSB_REMOTE_CHANNELS.LIST_WORKSPACES, input ?? {}),
@@ -971,6 +980,9 @@ function createPsbRemoteBridge(): PsbRemoteBridge {
     createWorkspace: (input) => ipcRenderer.invoke(PSB_REMOTE_CHANNELS.CREATE_WORKSPACE, input),
     occupyWorkspace: (input) => ipcRenderer.invoke(PSB_REMOTE_CHANNELS.OCCUPY_WORKSPACE, input),
     releaseWorkspace: (input) => ipcRenderer.invoke(PSB_REMOTE_CHANNELS.RELEASE_WORKSPACE, input),
+    readMekaWorkspaceRelease: (input) => ipcRenderer.invoke(MEKA_WORKSPACE_RELEASE_CHANNELS.READ, input),
+    releaseMekaWorkspaceWithTeardown: (input) =>
+      ipcRenderer.invoke(MEKA_WORKSPACE_RELEASE_CHANNELS.CONFIRM, input),
     createSession: (input) => ipcRenderer.invoke(PSB_REMOTE_CHANNELS.CREATE_SESSION, input),
     refreshWorkspaces: (input) =>
       ipcRenderer.invoke(PSB_REMOTE_CHANNELS.REFRESH_WORKSPACES, input ?? {}),
@@ -1015,6 +1027,10 @@ function createPsbRemoteBridge(): PsbRemoteBridge {
     onWorkspaceVcsNotice: (handler) =>
       fanOutPsbWorkspaceVcsNotice((data) => handler(data as PsbWorkspaceVcsNoticeEvent)),
     // 「远程工作区」管理页：工作区级上下文 + 观看端绑定（桌面访问会话）的串流事件。
+    adminMekaTransferRecipients: (input) =>
+      ipcRenderer.invoke(PSB_ADMIN_CHANNELS.MEKA_TRANSFER_RECIPIENTS, input),
+    adminMekaTransferOccupancy: (input) =>
+      ipcRenderer.invoke(PSB_ADMIN_CHANNELS.MEKA_TRANSFER_OCCUPANCY, input),
     adminContext: (input) =>
       ipcRenderer.invoke(PSB_ADMIN_CHANNELS.CONTEXT, input ?? {}) as Promise<PsbWorkspaceAdminContextResult>,
     onAdminContextChanged: (handler) =>
@@ -4814,6 +4830,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // PSB 远程工作区（会话跑在 PSB 远端机器的工作区里）。方法集合由渲染层窄入口
   // `PsbRemoteBridge` 决定，组件经 `renderer/features/remote-workspace/bridge.ts` 使用。
   psbRemote: createPsbRemoteBridge(),
+  mekaWorkspaceReview: {
+    read: (input) => ipcRenderer.invoke(MEKA_WORKSPACE_REVIEW_CHANNELS.read, input),
+    cancel: (requestId) => ipcRenderer.invoke(MEKA_WORKSPACE_REVIEW_CHANNELS.cancel, requestId),
+  } satisfies MekaWorkspaceReviewReadBridge,
+  mekaWorkspaceServerStart: (input: MekaWorkspaceServerStartRequest): Promise<MekaWorkspaceServerStartView> =>
+    ipcRenderer.invoke(MEKA_WORKSPACE_SERVER_START_CHANNEL, input),
+  readMekaLocalWorkspaceVcs: (sessionId: string, readId: string): Promise<MekaLocalWorkspaceVcsResult> =>
+    ipcRenderer.invoke(MEKA_LOCAL_WORKSPACE_VCS_CHANNEL, sessionId, readId),
+  cancelMekaLocalWorkspaceVcs: (readId: string): Promise<void> =>
+    ipcRenderer.invoke(MEKA_LOCAL_WORKSPACE_VCS_CANCEL_CHANNEL, readId),
+  mekaWorkspaceGitReview: {
+    preview: (input: MekaWorkspaceGitReviewRequest): Promise<MekaWorkspaceGitReviewPreview> =>
+      ipcRenderer.invoke(MEKA_WORKSPACE_GIT_REVIEW_PREVIEW, input),
+  },
   mekaModelFilters: {
     readForSession: (): Promise<MekaModelFilterSelection | null> => ipcRenderer.invoke(MEKA_MODEL_FILTER_READ_IPC),
   },

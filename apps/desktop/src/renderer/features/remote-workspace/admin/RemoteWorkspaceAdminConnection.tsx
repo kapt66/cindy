@@ -27,7 +27,7 @@
  *    滚动条；未启动 / 等待时在画面上叠可聚焦的空态说明。
  *
  * **临时提示一律不占布局**（2026-11-27 用户口径：「不要有临时提示信息固定存在并影响布局」）：
- * 启动失败 / 串流错误 / 停止失败 / 观看端被 PSB 关闭的原因都经全局 toast（
+ * 启动过程和失败原因在执行窗口内；观看中的串流错误 / 停止失败 / 被 PSB 关闭的原因经全局 toast（
  * `@/lib/toast`，`ToastContainer` 绝对定位、自动消失）呈现，**不再**在控制条下方渲染
  * `border-b` + `shrink-0` 的内联条。布局里只保留**持久状态**：控制条上的「串流未启动 /
  * 正在启动桌面访问… / 已连接等待画面 / 串流中」、详情浮层字段与画面本身。
@@ -88,7 +88,8 @@
  * 影响。停止 / closed / 错误 / 切工作区 / 卸载恢复宿主默认光标。
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import { Cast, Eye, Minimize2, MousePointerClick, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -96,6 +97,8 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useMekaExecutionTask } from '../operations/useMekaExecutionTask';
 
 import {
   psbAdminContextActionBlockedKey,
@@ -113,19 +116,41 @@ import {
   adminStreamStartDisabled,
   adminStreamStopDisabled,
   useAdminStreamSession,
-  type StreamFailureBanner,
 } from './useAdminStreamSession';
 import { useFullscreen } from './useFullscreen';
 import { useStreamHud } from './useStreamHud';
-import {
-  normalizeWorkspaceAdminStreamStatus,
-  tryGetPsbWorkspaceAdminBridge,
-} from './psbWorkspaceAdminBridge';
+import { tryGetPsbWorkspaceAdminBridge } from './psbWorkspaceAdminBridge';
 import { usePsbStreamCursor } from './usePsbStreamCursor';
 import { usePsbStreamInteraction } from './usePsbStreamInteraction';
 
 /** 详情里没有值时的占位（不编造数据）。 */
 const EMPTY_VALUE = '—';
+
+function mekaObserveStreamCanvas(canvas: HTMLCanvasElement, onPaint: () => void): HTMLCanvasElement {
+  return new Proxy(canvas, {
+    get(target, key) {
+      if (key !== 'getContext') return Reflect.get(target, key, target);
+      return (kind: '2d') => {
+        const context = target.getContext(kind);
+        if (!context) return null;
+        return new Proxy(context, {
+          get(contextTarget, contextKey) {
+            const value = Reflect.get(contextTarget, contextKey, contextTarget);
+            if (typeof value !== 'function') return value;
+            if (contextKey !== 'drawImage') return value.bind(contextTarget);
+            return (...args: unknown[]) => {
+              Reflect.apply(value, contextTarget, args);
+              onPaint();
+            };
+          },
+        });
+      };
+    },
+    set(target, key, value) {
+      return Reflect.set(target, key, value, target);
+    },
+  });
+}
 
 /**
  * 「为什么现在没有画面」的引导文案。
@@ -163,15 +188,23 @@ function desktopSessionLabel(
   return EMPTY_VALUE;
 }
 
-export function RemoteWorkspaceAdminConnection({
-  context,
-  active,
-  shellVisible,
-}: {
+interface MekaAdminStreamConnectionProps {
   readonly context: PsbWorkspaceAdminContext;
   readonly active?: boolean;
   readonly shellVisible?: boolean;
-}) {
+}
+
+export function RemoteWorkspaceAdminConnection(props: MekaAdminStreamConnectionProps) {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  return (
+    <MekaAdminStreamConnection
+      key={JSON.stringify([owner.dataOwnerId, owner.generation, props.context.workspaceId])}
+      {...props}
+    />
+  );
+}
+
+function MekaAdminStreamConnection({ context, active, shellVisible }: MekaAdminStreamConnectionProps) {
   const { t } = useTranslation();
   const bridge = tryGetPsbWorkspaceAdminBridge();
   const workspaceId = context.workspaceId;
@@ -186,9 +219,26 @@ export function RemoteWorkspaceAdminConnection({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<PsbStreamPlayer | null>(null);
+  const mekaStreamButtonRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const [playerUnavailable, setPlayerUnavailable] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const mekaVisible = active !== false && shellVisible !== false;
+  const [mekaConfirming, setMekaConfirming] = useState(false);
+  const mekaResumeTask = useRef<(() => void) | null>(null);
+  const confirmMekaOccupancy = useCallback(async (confirm: () => Promise<boolean>) => {
+    flushSync(() => setMekaConfirming(true));
+    try {
+      return await confirm();
+    } finally {
+      if (mountedRef.current) {
+        await new Promise<void>((resolve) => {
+          mekaResumeTask.current = resolve;
+          setMekaConfirming(false);
+        });
+      }
+    }
+  }, []);
 
   /**
    * `t` 的最新引用：订阅 / 定时器里的文案按当下语言取，但**不因语言切换重订阅 / 重开播**
@@ -211,7 +261,8 @@ export function RemoteWorkspaceAdminConnection({
     workspaceName: context.title,
     blockedActionKey,
     contextViewerSessionId: context.viewerSessionId,
-    visible: active !== false && shellVisible !== false,
+    visible: mekaVisible,
+    confirmMekaOccupancy,
     onFrame: (payload) => {
       playerRef.current?.push(payload);
       hudRef.current?.recordFrame(payload.byteLength);
@@ -222,7 +273,25 @@ export function RemoteWorkspaceAdminConnection({
     },
     translate,
   });
-  const { phase, status, viewerSessionIdRef } = session;
+  const { phase, status, failure, viewerSessionIdRef } = session;
+  const mekaStartTask = useMekaExecutionTask({
+    scopeKey: workspaceId,
+    presentation: 'dialog',
+    title: t('remoteWorkspace.session.start'),
+    visible: mekaVisible && !mekaConfirming,
+    autoCloseOnSuccess: true,
+    cancel: { disabledReason: t('mekaWorkspaceExecution.cannotTerminate') },
+    restoreFocusTarget: () => mekaStreamButtonRef.current,
+  });
+  const { trigger: triggerMekaStart } = mekaStartTask;
+  useEffect(() => {
+    if (mekaConfirming || !mekaResumeTask.current) return;
+    if (mekaVisible) void triggerMekaStart(session.start);
+    const resume = mekaResumeTask.current;
+    mekaResumeTask.current = null;
+    resume();
+  }, [mekaConfirming, mekaVisible, session.start, triggerMekaStart]);
+  useEffect(() => () => mekaResumeTask.current?.(), []);
   const hud = useStreamHud({ playerRef, phase });
   hudRef.current = hud;
   const fullscreen = useFullscreen(stageRef);
@@ -234,7 +303,7 @@ export function RemoteWorkspaceAdminConnection({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return undefined;
-    const player = createPsbStreamPlayer(canvas, {
+    const player = createPsbStreamPlayer(mekaObserveStreamCanvas(canvas, session.reportMekaFramePainted), {
       onFailure: (playerFailure) => {
         if (!mountedRef.current) return;
         const translateNow = translateRef.current;
@@ -258,7 +327,7 @@ export function RemoteWorkspaceAdminConnection({
       playerRef.current = null;
       player.dispose();
     };
-  }, [session.reportFailure]);
+  }, [session.reportFailure, session.reportMekaFramePainted]);
 
   // 键鼠交互（可交互观看）：输入归一 / 全屏捕获 / 释放策略都在 hook 里，这里只消费状态。
   // 上行失败 → 会话 hook 节流提示并回 idle（旧实现静默吞掉，「鼠标不动了」无任何反馈）。
@@ -328,11 +397,17 @@ export function RemoteWorkspaceAdminConnection({
       : phase === 'connecting' || phase === 'waiting-frame'
         ? t('remoteWorkspace.session.streamWaiting')
         : t('remoteWorkspace.session.streamIdle');
-  const overlayHint = unavailable || playing || phase === 'starting'
-    ? null
-    : reasonHintKey
-      ? t(reasonHintKey)
-      : psbHint || t('remoteWorkspace.admin.streamStartHint');
+  const mekaPrerequisite = phase === 'error' ? failure?.mekaPrerequisiteKey : undefined;
+  const mekaWebAccessAction = phase === 'error' && failure?.offerOpenWeb === true;
+  const overlayHint = mekaPrerequisite
+    ? t(mekaPrerequisite)
+    : mekaWebAccessAction
+      ? failure.text
+      : unavailable || playing || phase === 'starting'
+        ? null
+        : reasonHintKey
+          ? t(reasonHintKey)
+          : psbHint || t('remoteWorkspace.admin.streamStartHint');
   const statusText = phase === 'streaming'
     ? t('remoteWorkspace.session.streamLive')
     : phase === 'starting'
@@ -406,15 +481,15 @@ export function RemoteWorkspaceAdminConnection({
       className="flex shrink-0 items-center gap-1 border-b border-[var(--border-default)] px-2 py-1.5"
     >
       {/* 启动 / 停止合并成一个按钮（同一位置切换）：未在播显示「启动」，在播显示「停止」。 */}
-      {playing || phase === 'stopping' ? (
+      {!mekaStartTask.busy && (playing || phase === 'stopping') ? (
         <Button
+          ref={mekaStreamButtonRef}
           type="button"
           size="xs"
           compact
           variant="secondary"
           tone="quiet"
           disabled={stopDisabled}
-          loading={phase === 'stopping'}
           aria-busy={phase === 'stopping'}
           onClick={() => session.stop()}
         >
@@ -422,15 +497,16 @@ export function RemoteWorkspaceAdminConnection({
         </Button>
       ) : (
         <Button
+          ref={mekaStreamButtonRef}
           type="button"
           size="xs"
           compact
           variant="secondary"
           tone="quiet"
-          disabled={startDisabled}
-          loading={phase === 'starting'}
-          aria-busy={phase === 'starting'}
-          onClick={() => session.start()}
+          disabled={!mekaStartTask.busy && startDisabled}
+          loading={mekaStartTask.busy}
+          allowWhileLoading
+          onClick={() => void triggerMekaStart(session.start)}
         >
           {t('remoteWorkspace.session.start')}
         </Button>
@@ -519,6 +595,7 @@ export function RemoteWorkspaceAdminConnection({
           data-testid="remote-workspace-admin-stream-status"
           role="status"
           aria-live="polite"
+          title={statusText}
           className="min-w-0 truncate text-11 text-[var(--text-secondary)]"
         >
           {statusText}
@@ -546,6 +623,7 @@ export function RemoteWorkspaceAdminConnection({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {controls}
+      {mekaStartTask.dialog}
       {/* 临时提示（失败 / 被关闭）一律走全局 toast（绝对定位、自动消失、不参与布局）：
           用户明确要求「不要有临时提示信息固定存在并影响布局」。这里只保留**持久状态**：
           控制条上的串流未启动 / 等待画面文案、详情浮层与画面本身。 */}
@@ -664,9 +742,20 @@ export function RemoteWorkspaceAdminConnection({
             <Cast size={22} className="text-[var(--text-tertiary)]" aria-hidden />
             <p className="text-12 leading-[1.667] text-[var(--text-secondary)]">{overlayText}</p>
             {overlayHint ? (
-              <p className="max-w-[360px] text-11 leading-[1.455] text-[var(--text-tertiary)]">
+              <p
+                role={mekaPrerequisite ? 'status' : undefined}
+                className={cn(
+                  'max-w-[360px] break-words text-11 leading-[1.455]',
+                  mekaPrerequisite ? 'text-[var(--text-secondary)]' : 'text-[var(--text-tertiary)]',
+                )}
+              >
                 {overlayHint}
               </p>
+            ) : null}
+            {mekaWebAccessAction ? (
+              <Button type="button" size="xs" variant="secondary" onClick={session.openWebForAccess}>
+                {t('remoteWorkspace.admin.streamAccessOpenWeb')}
+              </Button>
             ) : null}
           </div>
         ) : null}

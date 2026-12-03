@@ -694,12 +694,10 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
 });
 
 describe('useSessionLifecycleActions PSB workspace release', () => {
-  // 二轮审查 s5/s8 P1：归档 / 删除的占用归还是 **main 单权威**（终态 observer 在落库后发起）。
-  // 渲染层若为同一次动作再报一次，就是一次归档两轮 PSB 请求（sessionStatus + release）并与
-  // main 账本双记账。最小失败输入：这里断言 `releaseWorkspaceForSession` 未被调用。
-  it('does not send a second PSB release report after the archive write succeeds', async () => {
+  // Unit: archiving a single PSB task without release IPC previously queued a release.
+  it.each([true, false])('does not report or queue a PSB release when archiving (main release IPC: %s)', async (mainHasRelease) => {
     const releaseWorkspaceForSession = vi.fn().mockResolvedValue(undefined);
-    psbReleaseTesting.setBridge(() => ({ releaseWorkspaceForSession }) as never);
+    psbReleaseTesting.setBridge(() => (mainHasRelease ? { releaseWorkspaceForSession } : {}) as never);
     psbReleaseTesting.reset();
     mocks.findById.mockReturnValue({ id: 'psb-task', remoteHostId: 'psb:psb-session-9', status: 'active' });
     try {

@@ -224,7 +224,7 @@ describe('旧版 409（兼容路径）', () => {
     });
   });
 
-  it('旧版 actions（revert-then-release / retry）仍能通过 runWorkspaceVcsAction 执行', async () => {
+  it('旧版通知不能按 revert-then-release 发出覆盖命令，即使带 confirm', async () => {
     const harness = createHarness([
       () =>
         jsonResponse(409, {
@@ -256,68 +256,27 @@ describe('旧版 409（兼容路径）', () => {
     ]);
 
     await harness.service.occupyWorkspace('ws-1').catch(() => undefined);
-    const result = await harness.service.runWorkspaceVcsAction({
+    await expect(harness.service.runWorkspaceVcsAction({
       workspaceId: 'ws-1',
       kind: 'revert-then-release',
       confirm: true,
-    });
-
-    expect(harness.calls[1]).toMatchObject({
-      method: 'DELETE',
-      url: expect.stringContaining('/api/cindy/remote/workspaces/ws-1/occupy'),
-      body: JSON.stringify({ revert: true }),
-    });
-    expect(result).toMatchObject({ kind: 'revert-then-release', accepted: false, operationId: null });
+    })).rejects.toMatchObject({ code: 'PSB_WORKSPACE_VCS_UNSUPPORTED' });
+    expect(harness.calls).toHaveLength(1);
   });
 });
 
 describe('runWorkspaceVcsAction：只传 kind，路径由服务端 notice 决定', () => {
-  it('clean-workspace 必须 confirm:true；缺确认直接拒绝且不发请求', async () => {
+  it('旧的一键清理即使已确认也不发请求，保留可读取的通知', async () => {
     const harness = createHarness([
       () => jsonResponse(200, { data: { workspace: workspaceRow(), vcs: ADVISORY_VCS } }),
     ]);
     await harness.service.occupyWorkspace('ws-1');
     const callsBefore = harness.calls.length;
-
-    const error = await harness.service
-      .runWorkspaceVcsAction({ workspaceId: 'ws-1', kind: 'clean-workspace' })
-      .catch((cause: unknown) => cause);
-
-    expect(error).toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(harness.service.runWorkspaceVcsAction({
+      workspaceId: 'ws-1', kind: 'clean-workspace', confirm: true,
+    })).rejects.toMatchObject({ code: 'PSB_WORKSPACE_VCS_UNSUPPORTED' });
     expect(harness.calls).toHaveLength(callsBefore);
-    // 未确认不应清掉提示：用户可能点错了，按钮还要在。
     expect(harness.service.readWorkspaceVcsNotice('ws-1')).not.toBeNull();
-  });
-
-  it('clean-workspace 确认后按服务端 method/path/body 执行；202 operationId → accepted 并清提示', async () => {
-    const harness = createHarness([
-      () => jsonResponse(200, { data: { workspace: workspaceRow(), vcs: ADVISORY_VCS } }),
-      () => jsonResponse(202, { data: { operationId: 'op-42' } }),
-      () => jsonResponse(200, { data: { workspaces: [workspaceRow()] } }),
-    ]);
-    await harness.service.occupyWorkspace('ws-1');
-
-    const result = await harness.service.runWorkspaceVcsAction({
-      workspaceId: 'ws-1',
-      kind: 'clean-workspace',
-      confirm: true,
-    });
-
-    expect(harness.calls[1]).toMatchObject({
-      method: 'POST',
-      url: expect.stringContaining('/api/cindy/remote/workspaces/ws-1/vcs/revert'),
-      body: JSON.stringify({ projectIds: [1], confirm: 'revert' }),
-    });
-    expect(result).toMatchObject({
-      workspaceId: 'ws-1',
-      kind: 'clean-workspace',
-      accepted: true,
-      operationId: 'op-42',
-    });
-    expect(harness.service.readWorkspaceVcsNotice('ws-1')).toBeNull();
-    expect(harness.cleared).toHaveLength(1);
-    // 成功后补一次工作区快照（各窗口的占用/会话数不用等自己轮询）。
-    expect(harness.calls[2].url).toContain('/api/cindy/remote/workspaces');
   });
 
   it('continue 不发请求，只清 main 缓存并广播 notice:null（幂等）', async () => {

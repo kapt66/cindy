@@ -16,7 +16,14 @@
  *    永远只有一句"操作失败"。
  */
 
+import { randomUUID } from 'node:crypto';
 import type { AuthState } from '../authManager.js';
+import type {
+  MekaWorkspaceTransferRecipient,
+  MekaWorkspaceTransferCandidates,
+  MekaWorkspaceTransferRequest,
+  MekaWorkspaceTransferResult,
+} from '../../shared/psb-workspace-admin.js';
 import type {
   PsbAgentKind,
   PsbCreateSessionRequest,
@@ -54,18 +61,105 @@ import {
   psbNoRunningSessionIpcCode,
   psbNoRunningSessionMessageKey,
   readPsbFailureFields,
-  readPsbWorkspaceAccessState,
+  readPsbWorkspaceAccessState, readMekaWorkspaceStreamSubscribers,
   resolvePsbFailureCode,
 } from '../../shared/psb-remote-workspace.js';
 import { parseWorkspaceVcsNotice, readAdvisoryWorkspaceVcs } from '../../shared/psb-workspace-vcs.js';
 import type { WorkspaceVcsNotice } from '../../shared/psb-workspace-vcs.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
-import { getPsbConnectionToken, invalidatePsbConnectionToken, psbAuthFailure } from './psbAuth.js';
+import {
+  isMekaVcsRevisionRequest,
+  mekaVcsRecord,
+  mekaVcsRevisionView,
+  parseMekaVcsCatalogue,
+  parseMekaVcsRepositorySnapshot,
+  parseMekaVcsRevisionResult,
+  parseMekaVcsWorkspaceSnapshot,
+  readMekaVcsRequest,
+  type MekaVcsBranchEvent,
+  type MekaVcsRequest,
+  type MekaVcsRepository,
+  type MekaVcsSnapshot,
+  type MekaVcsResult,
+  type MekaVcsRevisionRequest,
+} from '../../shared/meka-workspace-vcs.js';
+import {
+  isMekaVcsExecutionRequest, isMekaVcsExecutionTerminal, isMekaVcsManagedRestorePath, MEKA_VCS_EXECUTION_LOG_LIMIT,
+  MEKA_VCS_BATCH_CONFIRM_MS, parseMekaVcsBatchExecutionPlan, parseMekaVcsExecutionPlan, parseMekaVcsExecutionView,
+  type MekaVcsBatchImpact, type MekaVcsExecutionTarget,
+  type MekaVcsExecutionAction, type MekaVcsExecutionLog, type MekaVcsExecutionRequest,
+  type MekaVcsExecutionRow, type MekaVcsExecutionView,
+} from '../../shared/meka-workspace-vcs-execution.js';
+import {
+  getPsbConnectionToken, invalidatePsbConnectionToken, psbAuthFailure, resolvePsbConnectionIdentity,
+} from './psbAuth.js';
 import type { PsbConnectionTokenPort } from './psbAuth.js';
-import { PsbUrlRejectedError, resolvePsbUrl } from './psbEndpoint.js';
+import { PsbUrlRejectedError, resolvePsbEndpoint, resolvePsbUrl } from './psbEndpoint.js';
+import type { MekaWorkspaceReleaseBridge } from '../../shared/meka-workspace-release.js';
+import { createMekaWorkspaceRelease } from './mekaWorkspaceRelease.js';
 
 /** 单次 HTTP 调用的默认预算。列表类接口都不该更久；超时按网络失败处理。 */
 const DEFAULT_HTTP_TIMEOUT_MS = 20_000;
+const MEKA_VCS_SNAPSHOT_TIMEOUT_MS = 55_000;
+const MEKA_VCS_CATALOGUE_TIMEOUT_MS = 10_000;
+const MEKA_VCS_REPOSITORY_TIMEOUT_MS = 30_000;
+const MEKA_VCS_CATALOGUE_TTL_MS = 5 * 60_000;
+const MEKA_VCS_CATALOGUE_LIMIT = 64;
+const MEKA_VCS_REVISION_TIMEOUT_MS = 10_000;
+const MEKA_VCS_BRANCH_CONFIRMATION_MS = 60_000;
+const MEKA_VCS_BRANCH_RECEIPT_LIMIT = 24;
+const MEKA_VCS_BRANCH_RECEIPT_INTERVAL_MS = 1_000;
+const MEKA_VCS_REVISION_LIMIT = 32;
+const MEKA_VCS_CURSOR_LIMIT = 512;
+const MEKA_VCS_EXECUTION_CONFIRM_MS = 120_000;
+const MEKA_VCS_MANAGED_RESTORE_EVIDENCE_MS = 60_000;
+const MEKA_VCS_EXECUTION_PREPARE_MS = 65_000;
+const MEKA_VCS_EXECUTION_OBSERVE_MS = 15 * 60_000;
+const MEKA_VCS_EXECUTION_READ_MS = 18_000;
+const MEKA_VCS_EXECUTION_CHECK_LIMIT = 180;
+const MEKA_VCS_EXECUTION_INTERVAL_MS = 1_000;
+
+type MekaVcsOccupation = { key: string; clientId: string };
+type MekaVcsExecutionCatalogue = { version: number; binding: string; repositories: ReadonlyMap<string, 'p4' | 'git'>;
+  actions: readonly MekaVcsExecutionAction[]; inventory: ReadonlyMap<string, MekaVcsRepository> };
+type MekaVcsRestoreSnapshot = {
+  version: number; expiresAt: number; snapshot: MekaVcsSnapshot;
+};
+type MekaVcsRestoreProof = {
+  snapshot: MekaVcsRestoreSnapshot; occupation: MekaVcsOccupation; relativePath: string; version: number;
+  localProof: string; remoteProof: string;
+};
+type MekaVcsExecutionPlan = {
+  scope: string; version: number; occupation: MekaVcsOccupation; action: MekaVcsExecutionAction;
+  confirmationId: string; confirmationToken: string; expiresAt: number; rows: readonly MekaVcsExecutionRow[];
+  restore?: { key: string; proof: MekaVcsRestoreProof };
+};
+type MekaVcsExecutionAttempt = {
+  scope: string; occupation: MekaVcsOccupation; action: MekaVcsExecutionAction; rows: readonly MekaVcsExecutionRow[];
+  executionId?: string; logLines: readonly MekaVcsExecutionLog[]; after: number;
+  view?: MekaVcsExecutionView;
+  expiresAt: number; checks: number; checkedAt: number; canCancel?: boolean;
+  cancelSent?: boolean; cancelRequested?: boolean; cancel?: Promise<MekaVcsResult>;
+  read?: { after: number; pending: Promise<MekaVcsResult> };
+};
+
+type MekaVcsGitBranches = Extract<MekaVcsResult, { kind: 'gitBranches' }>;
+type MekaVcsGitBranchSwitch = Extract<MekaVcsRevisionRequest, { action: 'switchGitBranch' }>;
+type MekaVcsBranchAttempt = {
+  readonly actor: string;
+  readonly scope: string;
+  readonly target: MekaVcsGitBranchSwitch;
+  readonly events: MekaVcsBranchEvent['code'][];
+  operationId?: string;
+  checks: number;
+  checkedAt: number;
+  observedEvents?: boolean;
+  canCancel?: boolean;
+  cancelRequested?: boolean;
+  cancelSent?: boolean;
+  cancel?: Promise<MekaVcsResult>;
+  receipt?: { after: number; result: Promise<MekaVcsResult> };
+};
 
 /**
  * 单次 HTTP 响应体的读取上限（4 MiB）。
@@ -90,7 +184,15 @@ interface Logger {
   warn(message: string, fields?: Record<string, unknown>): void;
 }
 
+interface MekaTransferAttempt {
+  readonly expectedOccupiedAt: number;
+  phase: 'meka-in-flight' | 'meka-pending' | 'meka-cleared' | 'meka-rejected';
+}
+
+export type MekaTransferAttempts = Map<string, MekaTransferAttempt>;
+
 export interface PsbApiDeps {
+  mekaTransferAttempts?: MekaTransferAttempts;
   /** 出网实现（生产 = `outboundFetch`，走系统代理；单测注入假实现）。 */
   fetch(input: string, init: RequestInit): Promise<Response>;
   getAuthState(): AuthState;
@@ -312,6 +414,12 @@ export function readWorkspaceVcsOperationId(data: unknown): string | null {
   return null;
 }
 
+function mekaTransferRecord(input: unknown): Record<string, unknown> | null {
+  return typeof input === 'object' && input !== null && !Array.isArray(input)
+    ? input as Record<string, unknown>
+    : null;
+}
+
 interface ResponseEnvelope {
   readonly data?: unknown;
   readonly error?: { readonly code?: unknown; readonly message?: unknown; readonly details?: unknown };
@@ -335,6 +443,29 @@ function readFailureFields(envelope: ResponseEnvelope | null): PsbFailureFields 
   return readPsbFailureFields(envelope);
 }
 
+function mekaVcsHttpFailure(
+  status: number,
+  envelope: ResponseEnvelope | null,
+  workspaceId: string,
+): 'auth-rejected' | 'rejected' | 'unknown' {
+  const receipt = mekaVcsRecord(envelope?.error);
+  if (!receipt || typeof receipt.message !== 'string' || !receipt.message.trim()) return 'unknown';
+  const { code } = receipt;
+  if (status === 401 && (code === PSB_ERROR_CODES.authRequired ||
+    code === PSB_ERROR_CODES.authExpired || code === PSB_ERROR_CODES.authInvalid)) {
+    return 'auth-rejected';
+  }
+  if (status === 403 && code === PSB_ERROR_CODES.identityNotLinked) return 'rejected';
+  const details = mekaVcsRecord(receipt.details);
+  if (details?.workspaceId !== workspaceId) return 'unknown';
+  if (status === 400 && code === 'BAD_REQUEST' && details.code === 'BAD_REQUEST') return 'rejected';
+  if (status === 403 && code === PSB_ERROR_CODES.workspaceNotOccupied) return 'rejected';
+  if (status === 409 && (code === PSB_ERROR_CODES.occupiedByOther ||
+    code === PSB_ERROR_CODES.clientOffline ||
+    (code === 'CONFLICT' && details.code === 'WORKSPACE_NOT_READY'))) return 'rejected';
+  return 'unknown';
+}
+
 function parseEnvelope(text: string): ResponseEnvelope | null {
   if (text.trim().length === 0) return null;
   try {
@@ -347,6 +478,8 @@ function parseEnvelope(text: string): ResponseEnvelope | null {
 }
 
 export interface PsbApi {
+  mekaWorkspaceTransferRecipients(workspaceId: string, mekaReconcile?: boolean): Promise<MekaWorkspaceTransferCandidates>;
+  mekaTransferWorkspace(input: MekaWorkspaceTransferRequest): Promise<MekaWorkspaceTransferResult>;
   listWorkspaces(input?: {
     clientId?: string;
     readyOnly?: boolean;
@@ -354,6 +487,7 @@ export interface PsbApi {
   listProjectTemplates(): Promise<PsbProjectTemplate[]>;
   createWorkspace(input: PsbCreateWorkspaceRequest): Promise<PsbRemoteWorkspace>;
   getWorkspace(workspaceId: string): Promise<PsbRemoteWorkspace>;
+  mekaWorkspaceVcs(input: MekaVcsRequest): Promise<MekaVcsResult>;
   /**
    * 占用工作区（PSB 侧幂等）。
    *
@@ -363,6 +497,8 @@ export interface PsbApi {
    */
   occupyWorkspace(workspaceId: string): Promise<PsbWorkspaceOperationOutcome>;
   releaseWorkspace(workspaceId: string): Promise<PsbWorkspaceOperationOutcome>;
+  readMekaWorkspaceRelease: MekaWorkspaceReleaseBridge['readMekaWorkspaceRelease'];
+  releaseMekaWorkspaceWithTeardown: MekaWorkspaceReleaseBridge['releaseMekaWorkspaceWithTeardown'];
   /**
    * 执行 PSB 下发的一条处置动作（CINDY-RW-10 版本控制 notice 的 `actions[]`）。
    *
@@ -388,7 +524,7 @@ export interface PsbApi {
     session: PsbRemoteSession;
     workspace: PsbRemoteWorkspace;
   }>;
-  getSession(sessionId: string): Promise<{
+  getSession(sessionId: string, onMekaWorkspaceList?: (rows: readonly PsbRemoteWorkspace[]) => void): Promise<{
     session: PsbRemoteSession;
     workspace: PsbRemoteWorkspace;
   }>;
@@ -419,6 +555,7 @@ export interface PsbApi {
    * `null` = PSB 没给 / 给了 Cindy 不认识的词（不猜成某个已知状态）。
    */
   readWorkspaceAccess(workspaceId: string): Promise<PsbWorkspaceAccessState | null>;
+  readMekaWorkspaceViewerCount(workspaceId: string): Promise<number | null>;
   /**
    * **网页同款状态机**确保桌面访问到 `running`：读 access → 终态（none/stopped/failed）
    * 才 `POST access/start` → 轮询 `GET access` 到 running。
@@ -541,6 +678,130 @@ function waitForAccessPoll(ms: number): Promise<void> {
 
 export function createPsbApi(deps: PsbApiDeps): PsbApi {
   const timeoutMs = deps.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
+  const mekaVcsReads = new Map<string, Promise<MekaVcsResult>>();
+  const mekaVcsRevisionReads = new Map<string, { key: string; result: Promise<MekaVcsResult> }>();
+  const mekaVcsCursors = new Map<string, { binding: string; expiresAt: number }>();
+  const mekaVcsBranchCandidates = new Map<string, {
+    result: MekaVcsGitBranches; workspace: { key: string; clientId: string }; expiresAt: number; binding: string;
+  }>();
+  const mekaVcsBranchAttempts = new Map<string, MekaVcsBranchAttempt>();
+  const mekaVcsExecutionPlans = new Map<string, MekaVcsExecutionPlan>();
+  const mekaVcsExecutionPrepares = new Set<string>();
+  const mekaVcsExecutionAttempts = new Map<string, MekaVcsExecutionAttempt>();
+  const mekaVcsRestoreSnapshots = new Map<string, MekaVcsRestoreSnapshot>();
+  const mekaVcsRestoreProofs = new Map<string, MekaVcsRestoreProof>();
+  const mekaVcsCatalogues = new Map<string, {
+    verifiedGitRevert: boolean; filesSupported: boolean; expiresAt: number;
+    execution?: MekaVcsExecutionCatalogue;
+    repositories: ReadonlyMap<string, {
+      binding: string; version: number; kind: 'p4' | 'git'; mekaP4OpenedOnly: boolean;
+      revisionVersion: number; revisions: boolean; verifiedBranchSwitch: boolean;
+    }>;
+  }>();
+  let mekaVcsCatalogueVersion = 0;
+  const mekaAttempts = deps.mekaTransferAttempts ?? new Map<string, MekaTransferAttempt>();
+
+  function mekaExecutionCatalogue(
+    repositories: readonly MekaVcsRepository[],
+    actions: readonly MekaVcsExecutionAction[],
+    previous: { expiresAt: number; execution?: MekaVcsExecutionCatalogue } | undefined,
+    now: number,
+  ): MekaVcsExecutionCatalogue {
+    const binding = JSON.stringify([[...actions].sort(), repositories.map((repo) =>
+      JSON.stringify([repo.id, repo.kind, repo.relPath, repo.rootCheckout, repo.available])).sort()]);
+    if (previous && previous.expiresAt > now && previous.execution?.binding === binding) return previous.execution;
+    return { version: ++mekaVcsCatalogueVersion, binding, actions,
+      repositories: new Map(repositories.map((repo) => [repo.id, repo.kind])),
+      inventory: new Map(repositories.map((repo) => [repo.id, repo])) };
+  }
+
+  function storeMekaRestoreEvidence<T>(entries: Map<string, T>, key: string, value: T) {
+    entries.delete(key);
+    if (entries.size >= MEKA_VCS_CATALOGUE_LIMIT) {
+      const oldest = entries.keys().next().value;
+      if (oldest !== undefined) entries.delete(oldest);
+    }
+    entries.set(key, value);
+  }
+
+  function hasMekaRestoreEvidence(key: string, proof: MekaVcsRestoreProof) {
+    return mekaVcsRestoreSnapshots.get(key) === proof.snapshot && proof.snapshot.expiresAt > Date.now();
+  }
+
+  function mekaVcsReadKey(workspaceId: string): string | null {
+    const auth = deps.getAuthState();
+    const identity = resolvePsbConnectionIdentity(auth);
+    if (identity.kind !== 'ready' || !auth.dataOwnerId) return null;
+    return JSON.stringify([resolvePsbEndpoint().origin, auth.dataOwnerId, auth.ownerGeneration,
+      identity.identity.orgSlug, identity.identity.membershipId, workspaceId]);
+  }
+
+  function mekaTransferKey(workspaceId: string): string | null {
+    const auth = deps.getAuthState();
+    const identity = resolvePsbConnectionIdentity(auth);
+    if (identity.kind !== 'ready' || !auth.dataOwnerId) return null;
+    return JSON.stringify([
+      resolvePsbEndpoint().origin, auth.dataOwnerId, identity.identity.orgSlug,
+      identity.identity.membershipId, workspaceId,
+    ]);
+  }
+  const mekaAccessReads = new Map<string, {
+    deadline: number;
+    pending: Promise<{ state: PsbWorkspaceAccessState | null; subscribers: number | null }>;
+  }>();
+  const mekaAccessSnapshots = new Map<string, { receivedAt: number; subscribers: number | null }>();
+
+  async function readMekaWorkspaceAccess(
+    workspaceId: string,
+    options: { readonly reuseSnapshot?: boolean; readonly timeoutMs?: number } = {},
+  ): Promise<{ state: PsbWorkspaceAccessState | null; subscribers: number | null }> {
+    const identity = resolvePsbConnectionIdentity(deps.getAuthState());
+    const key = identity.kind === 'ready'
+      ? JSON.stringify([identity.identity.orgSlug, identity.identity.membershipId, workspaceId])
+      : null;
+    const canSend = () => {
+      const current = resolvePsbConnectionIdentity(deps.getAuthState());
+      return identity.kind === 'ready' && current.kind === 'ready' &&
+        current.identity.orgSlug === identity.identity.orgSlug &&
+        current.identity.membershipId === identity.identity.membershipId;
+    };
+    const now = Date.now();
+    const deadline = now + (options.timeoutMs ?? timeoutMs);
+    const existing = key ? mekaAccessReads.get(key) : undefined;
+    if (existing && (options.timeoutMs === undefined || existing.deadline <= deadline)) {
+      return existing.pending;
+    }
+    const cached = key && options.reuseSnapshot ? mekaAccessSnapshots.get(key) : undefined;
+    if (cached && now - cached.receivedAt <= 1_000) {
+      return { state: null, subscribers: cached.subscribers };
+    }
+    const pending = call('workspace-access-status', PSB_CINDY_ROUTES.workspaceAccess(workspaceId), {
+      timeoutMs: options.timeoutMs,
+      ...(key ? { canSend } : {}),
+      parse: (data) => ({
+        state: readPsbWorkspaceAccessState(data),
+        subscribers: readMekaWorkspaceStreamSubscribers(data),
+      }),
+    }).then((result) =>
+      key && !canSend() ? { state: null, subscribers: null } : result,
+    );
+    if (key) mekaAccessReads.set(key, { deadline, pending });
+    try {
+      const result = await pending;
+      if (key && !canSend()) return { state: null, subscribers: null };
+      if (key && mekaAccessReads.get(key)?.pending === pending) {
+        mekaAccessSnapshots.delete(key);
+        mekaAccessSnapshots.set(key, { receivedAt: Date.now(), subscribers: result.subscribers });
+        if (mekaAccessSnapshots.size > 32) {
+          const oldest = mekaAccessSnapshots.keys().next().value;
+          if (oldest !== undefined) mekaAccessSnapshots.delete(oldest);
+        }
+      }
+      return result;
+    } finally {
+      if (key && mekaAccessReads.get(key)?.pending === pending) mekaAccessReads.delete(key);
+    }
+  }
 
   async function requestOnce(
     path: string,
@@ -549,6 +810,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       body?: unknown;
       token: string;
       timeoutMs?: number;
+      redirect?: RequestRedirect;
     },
   ): Promise<{ response: Response; text: string }> {
     // URL 解析与越界判定只走 `resolvePsbUrl`（origin / 归一化 pathname / 命名空间三道）：
@@ -580,6 +842,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     try {
       const response = await deps.fetch(url, {
         method: init.method,
+        ...(init.redirect === undefined ? {} : { redirect: init.redirect }),
         headers: {
           authorization: `Bearer ${init.token}`,
           accept: 'application/json',
@@ -612,6 +875,28 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     return text;
   }
 
+  const mekaWorkspaceRelease = createMekaWorkspaceRelease({
+    scope: mekaVcsReadKey,
+    async request(path, canSend, expected) {
+      if (!canSend()) return 'scope-changed';
+      const auth = await getPsbConnectionToken(deps).catch(() => null);
+      if (!canSend()) return 'scope-changed';
+      if (!auth) return 'unavailable';
+      if (!auth.ok) return auth.kind === 'unreachable' ? 'unavailable' : 'auth';
+      try {
+        const { response, text } = await requestOnce(path, expected === undefined
+          ? { method: 'GET', token: auth.token, redirect: 'error' }
+          : { method: 'POST', token: auth.token, redirect: 'error', body: { confirm: 'release-with-teardown', expected } });
+        if (response.status === 401 && canSend()) invalidatePsbConnectionToken(deps);
+        const envelope = parseEnvelope(text);
+        if (!envelope) return 'invalid';
+        return { status: response.status, data: envelope.data, error: envelope.error };
+      } catch (error) {
+        return error instanceof PsbResponseTooLargeError ? 'invalid' : 'unavailable';
+      }
+    },
+  });
+
   /**
    * 带一次重签的请求。`parse` 决定成功响应的形状；`parse` 返回 `null` 视为协议错。
    */
@@ -621,10 +906,17 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     options: {
       method?: 'GET' | 'POST' | 'DELETE';
       body?: unknown;
-      parse: (data: unknown) => T | null;
+      parse: (data: unknown, status: number) => T | null;
       allowEmptyResult?: boolean;
       /** 订阅串流专用：把 409「没有 running 桌面访问」解析成结构化失败（见 `call` 的调用点）。 */
       mapNoRunningSession?: boolean;
+      canSend?: () => boolean;
+      onDispatch?: () => void;
+      redirect?: 'error';
+      mekaVcsFailure?: (status: number, envelope: ResponseEnvelope | null) => {
+        result: T;
+        invalidateToken: boolean;
+      };
       /**
        * 本次请求的超时上限（毫秒）。生产只有「拉起桌面访问」的轮询会传：它必须服从一个
        * **总预算**，不能让每次请求各自吃满 20s（见 `ensureWorkspaceAccess`）。
@@ -635,6 +927,9 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     const method = options.method ?? 'GET';
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const auth = await getPsbConnectionToken(deps);
+      if (options.canSend && !options.canSend()) {
+        throw createIpcError('PRECONDITION_FAILED', 'PSB identity changed');
+      }
       if (!auth.ok) {
         // 取 token 失败的归因只有一份（`psbAuthFailure`）：未登录 / 非企业组织 → AUTH_REQUIRED，
         // 签发通道抖动 → PSB_UNREACHABLE。**不失效缓存**（见 psbAuth 的说明）。
@@ -642,10 +937,12 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       }
       let outcome: { response: Response; text: string };
       try {
+        options.onDispatch?.();
         outcome = await requestOnce(path, {
           method,
           ...(options.body === undefined ? {} : { body: options.body }),
           token: auth.token,
+          ...(options.redirect === undefined ? {} : { redirect: options.redirect }),
           ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
         });
       } catch (error) {
@@ -674,6 +971,11 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
 
       const envelope = parseEnvelope(outcome.text);
       const status = outcome.response.status;
+      if (!outcome.response.ok && options.mekaVcsFailure) {
+        const failure = options.mekaVcsFailure(status, envelope);
+        if (failure.invalidateToken && options.canSend?.()) invalidatePsbConnectionToken(deps);
+        return failure.result;
+      }
       const fields = readFailureFields(envelope);
 
       if (status === 401 || status === 403) {
@@ -738,7 +1040,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           status,
         );
       }
-      const parsed = options.parse(envelope.data);
+      const parsed = options.parse(envelope.data, status);
       if (parsed === null) {
         deps.logger.warn('psb returned an unexpected payload', { label, status });
         throw new PsbClientError(
@@ -823,6 +1125,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
   async function requireWorkspaceById(
     workspaceId: string,
     label: string,
+    onMekaWorkspaceList?: (rows: readonly PsbRemoteWorkspace[]) => void,
   ): Promise<PsbRemoteWorkspace> {
     const list = await call('list-workspaces-for-session', PSB_CINDY_ROUTES.workspaces, {
       parse: readArray('workspaces', parsePsbRemoteWorkspace),
@@ -842,7 +1145,515 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         null,
       );
     }
+    onMekaWorkspaceList?.(list);
     return found;
+  }
+
+  async function mekaBranchOccupancy(
+    workspaceId: string, canSend: () => boolean, clientId?: string,
+  ): Promise<MekaVcsOccupation | null> {
+    const query = clientId ? '?' + new URLSearchParams({ clientId }).toString() : '';
+    return call<{ workspace: { key: string; clientId: string } | null }>(
+      'meka-vcs-branch-occupancy', PSB_CINDY_ROUTES.workspaces + query, {
+      canSend,
+      redirect: 'error',
+      timeoutMs: deps.timeoutMs ?? MEKA_VCS_REVISION_TIMEOUT_MS,
+      parse: (data) => {
+        const rows = mekaVcsRecord(data)?.workspaces;
+        if (!Array.isArray(rows)) return null;
+        const matching = rows.filter((row: unknown) => mekaVcsRecord(row)?.id === workspaceId);
+        const raw = matching.length === 1 ? matching[0] : null;
+        const workspace = parsePsbRemoteWorkspace(raw);
+        const rawOccupancy = mekaVcsRecord(mekaVcsRecord(raw)?.occupancy);
+        const occupancy = workspace?.occupancy;
+        if (!workspace?.clientId || !workspace.clientOnline || workspace.state !== 'ready' ||
+          (clientId && workspace.clientId !== clientId) || rawOccupancy?.occupied !== true ||
+          !occupancy?.byMe ||
+          !occupancy.personId || occupancy.occupiedAt === null || !Number.isSafeInteger(occupancy.occupiedAt) ||
+          occupancy.occupiedAt <= 0) return { workspace: null };
+        return { workspace: { key: JSON.stringify([workspace.clientId, occupancy.personId, occupancy.occupiedAt]),
+          clientId: workspace.clientId } };
+      },
+      mekaVcsFailure: () => ({ result: { workspace: null }, invalidateToken: false }),
+    }).then(({ workspace }) => canSend() ? workspace : null, () => null);
+  }
+
+  async function mekaWorkspaceVcsExecution(input: MekaVcsExecutionRequest): Promise<MekaVcsResult> {
+    const { workspaceId } = input;
+    const scope = mekaVcsReadKey(workspaceId);
+    if (!scope) return { kind: 'unavailable' };
+    const writeScope = JSON.stringify([resolvePsbEndpoint().origin, workspaceId]);
+    const sameIdentity = () => mekaVcsReadKey(workspaceId) === scope;
+    const path = PSB_CINDY_ROUTES.workspace(workspaceId) + '/vcs/executions';
+    const attempt = mekaVcsExecutionAttempts.get(writeScope);
+    const catalogue = mekaVcsCatalogues.get(scope);
+    const execution = catalogue?.execution;
+    const ready = () => {
+      const current = mekaVcsCatalogues.get(scope);
+      return sameIdentity() && !!execution && !!current && current.expiresAt > Date.now() &&
+        current.execution?.version === execution.version;
+    };
+    const requestOptions = { redirect: 'error', timeoutMs: deps.timeoutMs ?? MEKA_VCS_REVISION_TIMEOUT_MS } as const;
+
+    if (input.action === 'prepareVcsExecution') {
+      const action = input.intent.action;
+      if (!execution?.actions.includes(action) || !ready()) return { kind: 'unavailable' };
+      if (attempt || mekaVcsBranchAttempts.has(writeScope)) return { kind: 'unknown' };
+      if (mekaVcsExecutionPrepares.has(writeScope) || mekaVcsExecutionPrepares.size >= MEKA_VCS_REVISION_LIMIT) {
+        return { kind: 'unavailable' };
+      }
+      const intent = input.intent;
+      const restoreKey = intent.action === 'restore-file' ? JSON.stringify([scope, intent.repositoryId]) : undefined;
+      const proof = restoreKey ? mekaVcsRestoreProofs.get(restoreKey) : undefined;
+      if (intent.action === 'restore-file' && (!proof || !restoreKey || proof.localProof !== intent.proofId ||
+        proof.version !== execution.version || !hasMekaRestoreEvidence(restoreKey, proof))) return { kind: 'stale' };
+      const restore = proof && restoreKey ? { key: restoreKey, proof } : undefined;
+      if (restore) mekaVcsRestoreProofs.delete(restore.key);
+      mekaVcsExecutionPrepares.add(writeScope);
+      mekaVcsExecutionPlans.delete(writeScope);
+      const canPrepare = () => ready() && (!restore || hasMekaRestoreEvidence(restore.key, restore.proof)) &&
+        !mekaVcsExecutionAttempts.has(writeScope) && !mekaVcsBranchAttempts.has(writeScope);
+      try {
+        const occupation = await mekaBranchOccupancy(workspaceId, canPrepare, proof?.occupation.clientId);
+        if (!occupation || !canPrepare() || (proof && occupation.key !== proof.occupation.key)) return { kind: 'unavailable' };
+        const body = intent.action === 'restore-file' && proof
+          ? { action, repositoryId: intent.repositoryId, proofId: proof.remoteProof } : intent;
+        const startedAt = Date.now();
+        type Prepared = {
+          rows: readonly MekaVcsExecutionRow[]; confirmationToken: string | null; expiresAt: number | null;
+          target?: MekaVcsExecutionTarget | undefined; batchImpact?: MekaVcsBatchImpact;
+        };
+        const response = await call<{ plan: Prepared | null }>(
+          'meka-vcs-execution-prepare', path + '/prepare', {
+          ...requestOptions, method: 'POST', body, canSend: canPrepare,
+          timeoutMs: deps.timeoutMs ?? MEKA_VCS_EXECUTION_PREPARE_MS,
+          parse: (data, status) => {
+            if (status !== 200) return null;
+            const plan = action === 'restore-file'
+              ? parseMekaVcsExecutionPlan(data, workspaceId, action)
+              : parseMekaVcsBatchExecutionPlan(data, workspaceId, action, execution.inventory);
+            return plan ? { plan } : null;
+          },
+          mekaVcsFailure: () => ({ result: { plan: null }, invalidateToken: false }),
+        });
+        const plan = response.plan;
+        if (!plan || !canPrepare() || (!restore && plan.rows.length !== execution.repositories.size) ||
+          plan.rows.some((row) => execution.repositories.get(row.repositoryId) !== row.kind)) return { kind: 'unavailable' };
+        if (intent.action === 'restore-file' && (plan.target?.repositoryId !== intent.repositoryId ||
+          plan.target?.relativePath !== proof?.relativePath)) return { kind: 'unavailable' };
+        const projection = {
+          ...(plan.target ? { target: plan.target } : {}),
+          ...(plan.batchImpact ? { batchImpact: plan.batchImpact } : {}),
+        };
+        if (!plan.confirmationToken || plan.expiresAt === null) {
+          return { kind: 'mekaVcsExecutionPlan', workspaceId, action, confirmationId: null, expiresAt: null,
+            rows: plan.rows, ...projection };
+        }
+        const expiresAt = Math.min(plan.expiresAt, action === 'restore-file' ? Date.now() + MEKA_VCS_EXECUTION_CONFIRM_MS
+          : startedAt + MEKA_VCS_BATCH_CONFIRM_MS,
+          proof?.snapshot.expiresAt ?? Infinity);
+        if (expiresAt <= Date.now()) return { kind: 'stale' };
+        if (mekaVcsExecutionPlans.size >= MEKA_VCS_CATALOGUE_LIMIT) {
+          const oldest = mekaVcsExecutionPlans.keys().next().value;
+          if (oldest !== undefined) mekaVcsExecutionPlans.delete(oldest);
+        }
+        const confirmationId = randomUUID();
+        mekaVcsExecutionPlans.set(writeScope, { scope, action, version: execution.version, occupation,
+          confirmationId, confirmationToken: plan.confirmationToken, expiresAt, rows: plan.rows, restore });
+        return { kind: 'mekaVcsExecutionPlan', workspaceId, action, confirmationId, expiresAt, rows: plan.rows, ...projection };
+      } catch {
+        return { kind: 'unavailable' };
+      } finally {
+        mekaVcsExecutionPrepares.delete(writeScope);
+      }
+    }
+
+    if (input.action === 'submitVcsExecution') {
+      if (attempt || mekaVcsBranchAttempts.has(writeScope)) return { kind: 'unknown' };
+      if (!execution || !ready() || mekaVcsExecutionAttempts.size >= MEKA_VCS_CATALOGUE_LIMIT) return { kind: 'unavailable' };
+      const plan = mekaVcsExecutionPlans.get(writeScope);
+      if (!plan || plan.scope !== scope || plan.confirmationId !== input.confirmationId ||
+        plan.version !== execution.version || !execution.actions.includes(plan.action) || plan.expiresAt <= Date.now() ||
+        (plan.restore && !hasMekaRestoreEvidence(plan.restore.key, plan.restore.proof))) return { kind: 'stale' };
+      const reserved: MekaVcsExecutionAttempt = { scope, occupation: plan.occupation, action: plan.action, rows: plan.rows,
+        logLines: [], after: 0, checks: 0, checkedAt: 0, expiresAt: 0 };
+      mekaVcsExecutionAttempts.set(writeScope, reserved);
+      mekaVcsExecutionPlans.delete(writeScope);
+      let dispatched = false;
+      const canSubmit = () => ready() && plan.expiresAt > Date.now() &&
+        (!plan.restore || hasMekaRestoreEvidence(plan.restore.key, plan.restore.proof));
+      try {
+        const current = await mekaBranchOccupancy(workspaceId, canSubmit, plan.occupation.clientId);
+        if (current?.key !== plan.occupation.key || !canSubmit()) return { kind: 'stale' };
+        const result = await call<MekaVcsResult>('meka-vcs-execution-submit', path, {
+          ...requestOptions, method: 'POST', body: { confirmationToken: plan.confirmationToken }, canSend: canSubmit,
+          onDispatch: () => { dispatched = true; },
+          parse: (data, status) => {
+            const view = status === 202 ? parseMekaVcsExecutionView(data, workspaceId, plan.action, plan.rows, 0) : null;
+            return view?.state === 'running' &&
+              (plan.action === 'restore-file' || (view.rows.every((row) => row.state === 'pending' &&
+                row.progress === undefined && row.reason === undefined) && !view.logLines.length && !view.logsTruncated))
+              ? { ...view, kind: 'mekaVcsExecutionAccepted' } : null;
+          },
+          mekaVcsFailure: (status, envelope) => {
+            const code = mekaVcsRecord(readFailureFields(envelope).details)?.code;
+            return { result: { kind: status === 409 && (code === 'BUSY' || code === 'INVALID_CONFIRMATION' || code === 'UNSUPPORTED')
+              ? 'rejected' : 'unknown' }, invalidateToken: false };
+          },
+        });
+        if (result.kind === 'mekaVcsExecutionAccepted') {
+          reserved.executionId = result.executionId;
+          reserved.logLines = result.logLines;
+          reserved.after = result.nextAfter;
+          reserved.view = result;
+          reserved.expiresAt = Date.now() + MEKA_VCS_EXECUTION_OBSERVE_MS;
+        } else if (result.kind === 'rejected') {
+          mekaVcsExecutionAttempts.delete(writeScope);
+        }
+        return sameIdentity() ? result : { kind: 'unknown' };
+      } catch {
+        return { kind: dispatched ? 'unknown' : 'stale' };
+      } finally {
+        if (!dispatched) mekaVcsExecutionAttempts.delete(writeScope);
+      }
+    }
+
+    if (!attempt?.executionId || attempt.executionId !== input.executionId || attempt.scope !== scope) {
+      return { kind: 'unavailable' };
+    }
+    const canObserve = () => sameIdentity() && mekaVcsExecutionAttempts.get(writeScope) === attempt &&
+      attempt.expiresAt > Date.now();
+    const target = path + '/' + encodeURIComponent(input.executionId);
+    const requestView = (after: number, canSend: () => boolean, method: 'GET' | 'POST') =>
+      call<{ view: MekaVcsExecutionView | null }>('meka-vcs-execution-observe',
+        method === 'POST' ? target + '/cancel' : target + (after ? '?after=' + after : ''), {
+          ...requestOptions, method, canSend,
+          timeoutMs: deps.timeoutMs ?? (method === 'GET' ? MEKA_VCS_EXECUTION_READ_MS : MEKA_VCS_REVISION_TIMEOUT_MS),
+          parse: (data, status) => {
+            const view = status === 200
+              ? parseMekaVcsExecutionView(data, workspaceId, attempt.action, attempt.rows, after, input.executionId) : null;
+            return view ? { view } : null;
+          },
+          mekaVcsFailure: () => ({ result: { view: null }, invalidateToken: false }),
+        }).then(({ view }) => canObserve() ? view : null, () => null);
+
+    if (input.action === 'cancelVcsExecution') {
+      if (attempt.cancel) return attempt.cancel;
+      if (!attempt.canCancel || attempt.cancelSent || attempt.cancelRequested || !canObserve()) return { kind: 'unavailable' };
+      attempt.cancelSent = true;
+      const canCancel = () => canObserve() && attempt.canCancel === true && !attempt.cancelRequested;
+      const pending = (async (): Promise<MekaVcsResult> => {
+        const current = await mekaBranchOccupancy(workspaceId, canCancel, attempt.occupation.clientId);
+        if (current?.key !== attempt.occupation.key || !canCancel()) return { kind: 'unknown' };
+        const view = await requestView(0, canCancel, 'POST');
+        if (!view || view.state !== 'stopping') return { kind: 'unknown' };
+        attempt.cancelRequested = true;
+        return { kind: 'mekaVcsExecutionCancelRequested', workspaceId, executionId: input.executionId };
+      })().finally(() => { delete attempt.cancel; });
+      attempt.cancel = pending;
+      return pending;
+    }
+
+    const after = input.after ?? 0;
+    if (after > attempt.after) return { kind: 'unavailable' };
+    if (attempt.read) return attempt.read.after === after ? attempt.read.pending : { kind: 'unavailable' };
+    if (!canObserve() || attempt.checks >= MEKA_VCS_EXECUTION_CHECK_LIMIT) return { kind: 'unknown' };
+    const now = Date.now();
+    if (attempt.checks > 0 && now - attempt.checkedAt < MEKA_VCS_EXECUTION_INTERVAL_MS) return { kind: 'unavailable' };
+    attempt.checks++;
+    attempt.checkedAt = now;
+    const pending = requestView(after, canObserve, 'GET').then((view): MekaVcsResult => {
+      if (!view || view.nextAfter < attempt.after ||
+        (attempt.view?.state === 'unknown' && (view.state === 'running' || view.state === 'stopping')) ||
+        attempt.view?.rows.some((previous, index) =>
+          ['succeeded', 'failed', 'cancelled', 'blocked', 'skipped'].includes(previous.state) &&
+          (view.rows[index]?.state !== previous.state || view.rows[index]?.reason !== previous.reason)) ||
+        view.logLines.some((line) => {
+        const previous = attempt.logLines.find((known) => known.sequence === line.sequence);
+        return previous && (previous.code !== line.code || previous.repositoryId !== line.repositoryId);
+      })) {
+        attempt.canCancel = false;
+        return { kind: 'unknown' };
+      }
+      attempt.after = view.nextAfter;
+      attempt.view = view;
+      attempt.logLines = [...attempt.logLines.filter((old) => !view.logLines.some((line) => line.sequence === old.sequence)),
+        ...view.logLines].sort((left, right) => left.sequence - right.sequence).slice(-MEKA_VCS_EXECUTION_LOG_LIMIT);
+      attempt.cancelRequested ||= view.state === 'stopping';
+      attempt.canCancel = view.state === 'running' && !attempt.cancelRequested;
+      if (isMekaVcsExecutionTerminal(view.state)) mekaVcsExecutionAttempts.delete(writeScope);
+      return { ...view, kind: 'mekaVcsExecutionStatus', cancelRequested: attempt.cancelRequested,
+        canCancel: attempt.canCancel && !attempt.cancelSent };
+    }).finally(() => { delete attempt.read; });
+    attempt.read = { after, pending };
+    return pending;
+  }
+
+  async function mekaPrepareManagedRestoreProof(input: Extract<MekaVcsRequest, { action: 'prepareRevert' }>): Promise<MekaVcsResult> {
+    const { workspaceId, repositoryId, snapshot } = input;
+    const scope = mekaVcsReadKey(workspaceId);
+    if (!scope) return { kind: 'unavailable' };
+    const writeScope = JSON.stringify([resolvePsbEndpoint().origin, workspaceId]);
+    const catalogue = mekaVcsCatalogues.get(scope);
+    const execution = catalogue?.execution;
+    if (!execution?.actions.includes('restore-file') || execution.repositories.get(repositoryId) !== 'git') {
+      return { kind: 'unavailable' };
+    }
+    const key = JSON.stringify([scope, repositoryId]);
+    const evidence = mekaVcsRestoreSnapshots.get(key);
+    const selected = snapshot.changes[0];
+    const change = evidence?.snapshot.changes.find((row) => row.path === selected?.path);
+    if (!evidence || evidence.version !== execution.version || evidence.snapshot.scannedAt !== snapshot.scannedAt ||
+      snapshot.changes.length !== 1 || !selected || !change || !isMekaVcsManagedRestorePath(selected.path) ||
+      change.kind !== 'file' || selected.kind !== change.kind || selected.action !== change.action ||
+      selected.code !== change.code || selected.previousPath !== undefined || change.previousPath !== undefined ||
+      ['move', 'conflicted', 'untracked', 'add'].includes(change.action) || change.code?.includes('A')) {
+      return { kind: 'stale' };
+    }
+    const canSend = () => {
+      const current = mekaVcsCatalogues.get(scope);
+      return mekaVcsReadKey(workspaceId) === scope && !!current && current.expiresAt > Date.now() &&
+        current.execution?.version === execution.version && mekaVcsRestoreSnapshots.get(key) === evidence &&
+        evidence.expiresAt > Date.now() && !mekaVcsExecutionAttempts.has(writeScope) && !mekaVcsBranchAttempts.has(writeScope);
+    };
+    if (!canSend() || mekaVcsExecutionPrepares.has(writeScope) || mekaVcsExecutionPrepares.size >= MEKA_VCS_REVISION_LIMIT) {
+      return { kind: 'stale' };
+    }
+    mekaVcsExecutionPrepares.add(writeScope);
+    mekaVcsRestoreProofs.delete(key);
+    mekaVcsExecutionPlans.delete(writeScope);
+    try {
+      const occupation = await mekaBranchOccupancy(workspaceId, canSend);
+      if (!occupation || !canSend()) return { kind: 'stale' };
+      const { proofId } = await call<{ proofId: string | null }>('meka-vcs-managed-proof',
+        PSB_CINDY_ROUTES.workspace(workspaceId) + '/vcs/files', {
+          method: 'POST', redirect: 'error', canSend,
+          body: { action: 'meka-preview-git-revert', repositoryId, paths: [change.path],
+            expected: [{ path: change.path, action: change.action, ...(change.code === undefined ? {} : { code: change.code }) }] },
+          parse: (data, status) => {
+            const row = mekaVcsRecord(data);
+            return status === 200 && row && Object.keys(row).length === 3 && row.workspaceId === workspaceId &&
+              row.repositoryId === repositoryId && typeof row.proofId === 'string' && /^[a-f0-9-]{36}$/u.test(row.proofId)
+              ? { proofId: row.proofId } : null;
+          },
+          mekaVcsFailure: () => ({ result: { proofId: null }, invalidateToken: false }),
+        });
+      if (!proofId || !canSend()) return { kind: 'stale' };
+      const localProof = 'meka-managed-' + randomUUID();
+      storeMekaRestoreEvidence(mekaVcsRestoreProofs, key, {
+        snapshot: evidence, occupation, relativePath: change.path, version: execution.version, localProof, remoteProof: proofId,
+      });
+      return { kind: 'prepared', proofId: localProof };
+    } catch {
+      return { kind: 'stale' };
+    } finally {
+      mekaVcsExecutionPrepares.delete(writeScope);
+    }
+  }
+
+  async function mekaWorkspaceRevision(input: MekaVcsRequest & MekaVcsRevisionRequest, base: string): Promise<MekaVcsResult> {
+    const scope = mekaVcsReadKey(input.workspaceId);
+    const actor = mekaTransferKey(input.workspaceId);
+    if (!scope || !actor) return { kind: 'unavailable' };
+    const writeScope = JSON.stringify([resolvePsbEndpoint().origin, input.workspaceId]);
+    const sameIdentity = () => mekaVcsReadKey(input.workspaceId) === scope;
+    const { repositoryId } = input;
+    const attempt = mekaVcsBranchAttempts.get(writeScope);
+    const branchPath = base + '/branch-switch';
+    const query = new URLSearchParams({ repositoryId });
+
+    if (input.action === 'readGitBranchSwitchReceipt' || input.action === 'cancelGitBranchSwitch') {
+      if (!attempt?.operationId || attempt.operationId !== input.operationId ||
+        attempt.actor !== actor || attempt.scope !== scope || attempt.target.repositoryId !== repositoryId) {
+        return { kind: 'unavailable' };
+      }
+      const canSend = () => sameIdentity() && mekaVcsBranchAttempts.get(writeScope) === attempt;
+      const receiptPath = branchPath + '/' + encodeURIComponent(input.operationId);
+      if (input.action === 'cancelGitBranchSwitch') {
+        if (attempt.cancel) return attempt.cancel;
+        if (!attempt.canCancel || attempt.cancelSent || attempt.cancelRequested) return { kind: 'unavailable' };
+        attempt.cancelSent = true;
+        const pending = call<MekaVcsResult>('meka-vcs-branch-cancel', receiptPath + '/cancel?' + query.toString(), {
+          method: 'POST',
+          canSend: () => canSend() && attempt.canCancel === true && !attempt.cancelRequested,
+          timeoutMs: deps.timeoutMs ?? MEKA_VCS_REVISION_TIMEOUT_MS,
+          parse: (data, status) => status === 200 ? parseMekaVcsRevisionResult(data, input, 'git', attempt.target) : null,
+          mekaVcsFailure: () => ({ result: { kind: 'unknown' }, invalidateToken: false }),
+        }).then((result): MekaVcsResult => {
+          if (!canSend() || result.kind !== 'gitBranchSwitchReceipt' || result.cancelRequested !== true) {
+            return { kind: 'unknown' };
+          }
+          attempt.cancelRequested = true;
+          return { kind: 'gitBranchSwitchCancelRequested', workspaceId: input.workspaceId,
+            repositoryId, operationId: input.operationId };
+        }, (): MekaVcsResult => ({ kind: 'unknown' })).finally(() => { delete attempt.cancel; });
+        attempt.cancel = pending;
+        return pending;
+      }
+
+      const after = input.after ?? 0;
+      if (after > attempt.events.length) return { kind: 'unavailable' };
+      if (attempt.receipt) return attempt.receipt.after === after ? attempt.receipt.result : { kind: 'unavailable' };
+      const now = Date.now();
+      if (attempt.checks >= MEKA_VCS_BRANCH_RECEIPT_LIMIT) return { kind: 'unknown' };
+      if (attempt.checks > 0 && now - attempt.checkedAt < MEKA_VCS_BRANCH_RECEIPT_INTERVAL_MS) {
+        return { kind: 'unavailable' };
+      }
+      attempt.checks += 1;
+      attempt.checkedAt = now;
+      const unknownReceipt = (): MekaVcsResult => {
+        if (canSend()) attempt.canCancel = false;
+        return { kind: 'unknown' };
+      };
+      if (after > 0) query.set('after', String(after));
+      const pending = call<MekaVcsResult>('meka-vcs-branch-receipt', receiptPath + '?' + query.toString(), {
+          canSend,
+          timeoutMs: deps.timeoutMs ?? MEKA_VCS_REVISION_TIMEOUT_MS,
+          parse: (data, status) => status === 200 ? parseMekaVcsRevisionResult(data, input, 'git', attempt.target) : null,
+          mekaVcsFailure: () => ({ result: { kind: 'unknown' }, invalidateToken: false }),
+        }).then((result): MekaVcsResult => {
+          if (!canSend() || result.kind !== 'gitBranchSwitchReceipt') return unknownReceipt();
+          if (result.events && result.nextAfter !== undefined) {
+            const observed = [...attempt.events];
+            if (result.nextAfter < observed.length) return unknownReceipt();
+            for (const event of result.events) {
+              const existingCode = observed[event.sequence - 1];
+              if (existingCode ? existingCode !== event.code : observed.includes(event.code)) return unknownReceipt();
+              if (!existingCode) observed.push(event.code);
+            }
+            attempt.events.splice(0, attempt.events.length, ...observed);
+            attempt.observedEvents = true;
+            attempt.cancelRequested ||= result.cancelRequested === true;
+          } else if (attempt.observedEvents) {
+            return unknownReceipt();
+          }
+          attempt.canCancel = result.events !== undefined && result.status === 'pending' && !attempt.cancelRequested;
+          if (result.status === 'succeeded' || result.status === 'rejected') mekaVcsBranchAttempts.delete(writeScope);
+          return result.events ? { ...result, cancelRequested: attempt.cancelRequested === true,
+            canCancel: attempt.canCancel && !attempt.cancelSent } : result;
+        }, unknownReceipt).finally(() => { delete attempt.receipt; });
+      attempt.receipt = { after, result: pending };
+      return pending;
+    }
+
+    const capability = mekaVcsCatalogues.get(scope);
+    const repository = capability?.repositories.get(repositoryId);
+    if (!capability || capability.expiresAt <= Date.now() || !repository) return { kind: 'unavailable' };
+    if (!repository.revisions || (input.action === 'readGitBranches' && repository.kind !== 'git')) {
+      return { kind: 'mekaReadUnsupported' };
+    }
+    const binding = JSON.stringify([scope, repositoryId, repository.revisionVersion]);
+    const stillCurrent = () => {
+      const current = mekaVcsCatalogues.get(scope);
+      return sameIdentity() && !!current && current.expiresAt > Date.now() &&
+        current.repositories.get(repositoryId)?.revisionVersion === repository.revisionVersion;
+    };
+    const candidateKey = JSON.stringify([scope, repositoryId]);
+
+    if (input.action === 'switchGitBranch') {
+      if (!repository.verifiedBranchSwitch) return { kind: 'rejected' };
+      if (attempt || mekaVcsExecutionAttempts.has(writeScope)) return { kind: 'unknown' };
+      const candidate = mekaVcsBranchCandidates.get(candidateKey);
+      const { expectedHead, expectedBranch, targetRef, targetOid } = input;
+      if (!candidate || candidate.binding !== binding || candidate.expiresAt <= Date.now() ||
+        expectedHead !== candidate.result.head || expectedBranch !== candidate.result.branch ||
+        'refs/heads/' + expectedBranch === targetRef ||
+        !candidate.result.branches.some((branch) => branch.ref === targetRef && branch.oid === targetOid)) {
+        return { kind: 'stale' };
+      }
+      if (mekaVcsBranchAttempts.size >= MEKA_VCS_CATALOGUE_LIMIT) return { kind: 'unavailable' };
+      const reserved: MekaVcsBranchAttempt = { actor, scope, target: input, events: [], checks: 0, checkedAt: 0 };
+      mekaVcsBranchAttempts.set(writeScope, reserved);
+      mekaVcsBranchCandidates.delete(candidateKey);
+      let dispatched = false;
+      const canSend = () => stillCurrent() && candidate.expiresAt > Date.now();
+      try {
+        const current = await mekaBranchOccupancy(input.workspaceId, canSend, candidate.workspace.clientId);
+        if (!current || current.key !== candidate.workspace.key || !canSend()) return { kind: 'stale' };
+        const result = await call<MekaVcsResult>('meka-vcs-branch-switch', branchPath, {
+          method: 'POST',
+          body: { repositoryId, expectedHead, expectedBranch, targetRef, targetOid },
+          canSend,
+          onDispatch: () => { dispatched = true; },
+          timeoutMs: deps.timeoutMs ?? MEKA_VCS_REVISION_TIMEOUT_MS,
+          parse: (data, status) => status === 202 ? parseMekaVcsRevisionResult(data, input, 'git') : null,
+          mekaVcsFailure: (status, envelope) => {
+            const code = mekaVcsRecord(readFailureFields(envelope).details)?.code;
+            const rejected = status === 409 &&
+              (code === 'WORKSPACE_BUSY' || code === 'WORKSPACE_NOT_READY' || code === 'UNSUPPORTED');
+            return { result: { kind: status === 409 && code === 'STALE_BRANCH_SELECTION' ? 'stale'
+              : rejected ? 'rejected' : 'unknown' }, invalidateToken: status === 401 };
+          },
+        });
+        if (result.kind === 'gitBranchSwitchAccepted') {
+          mekaVcsBranchAttempts.set(writeScope, { ...reserved, operationId: result.operationId });
+        } else if (result.kind === 'rejected' || result.kind === 'stale') {
+          mekaVcsBranchAttempts.delete(writeScope);
+        }
+        return sameIdentity() ? result : { kind: 'unknown' };
+      } catch {
+        return { kind: dispatched ? 'unknown' : 'stale' };
+      } finally {
+        if (!dispatched) mekaVcsBranchAttempts.delete(writeScope);
+      }
+    }
+
+    const view = mekaVcsRevisionView(input.action);
+    query.set('view', view);
+    if (input.action === 'readRevisionHistory' && input.cursor !== undefined) {
+      const issued = mekaVcsCursors.get(input.cursor);
+      if (!issued || issued.binding !== binding || issued.expiresAt <= Date.now()) return { kind: 'unavailable' };
+      query.set('cursor', input.cursor);
+    }
+    const key = JSON.stringify([binding, query.toString()]);
+    const existing = mekaVcsRevisionReads.get(writeScope);
+    if (existing) return existing.key === key ? existing.result : { kind: 'unavailable' };
+    if (mekaVcsRevisionReads.size >= MEKA_VCS_REVISION_LIMIT) return { kind: 'unavailable' };
+    const startedAt = Date.now();
+    const pending = (async (): Promise<MekaVcsResult> => {
+      const workspace = view === 'branches' && repository.verifiedBranchSwitch && !attempt
+        ? await mekaBranchOccupancy(input.workspaceId, stillCurrent)
+        : null;
+      if (!stillCurrent()) return { kind: 'unavailable' };
+      const result = await call<MekaVcsResult>('meka-vcs-revisions', base + '/revisions?' + query.toString(), {
+        canSend: stillCurrent,
+        timeoutMs: deps.timeoutMs ?? MEKA_VCS_REVISION_TIMEOUT_MS,
+        parse: (data, status) => status === 200
+          ? parseMekaVcsRevisionResult(data, input, repository.kind, undefined, 'psb') : null,
+        mekaVcsFailure: (status, envelope) => {
+          const failure = readFailureFields(envelope);
+          return { result: { kind: status === 404 || status === 405 ||
+            mekaVcsRecord(failure.details)?.code === 'UNSUPPORTED' ? 'mekaReadUnsupported' : 'readFailed' },
+            invalidateToken: status === 401 };
+        },
+      });
+      if (!stillCurrent()) return { kind: 'unavailable' };
+      if (result.kind === 'revisionHistory' && result.nextCursor) {
+        if (mekaVcsCursors.has(result.nextCursor)) return { kind: 'readFailed' };
+        if (mekaVcsCursors.size >= MEKA_VCS_CURSOR_LIMIT) {
+          const oldest = mekaVcsCursors.keys().next().value;
+          if (oldest !== undefined) mekaVcsCursors.delete(oldest);
+        }
+        mekaVcsCursors.set(result.nextCursor, { binding, expiresAt: startedAt + MEKA_VCS_CATALOGUE_TTL_MS });
+      }
+      if (result.kind === 'gitBranches') {
+        mekaVcsBranchCandidates.delete(candidateKey);
+        const expiresAt = startedAt + MEKA_VCS_BRANCH_CONFIRMATION_MS;
+        if (workspace && Date.now() < expiresAt && !mekaVcsBranchAttempts.has(writeScope) &&
+          !mekaVcsExecutionAttempts.has(writeScope)) {
+          if (mekaVcsBranchCandidates.size >= MEKA_VCS_CATALOGUE_LIMIT) {
+            const oldest = mekaVcsBranchCandidates.keys().next().value;
+            if (oldest !== undefined) mekaVcsBranchCandidates.delete(oldest);
+          }
+          const available = { ...result, canSwitch: true };
+          mekaVcsBranchCandidates.set(candidateKey, { result: available, workspace, expiresAt, binding });
+          return available;
+        }
+      }
+      return result;
+    })().catch((): MekaVcsResult => ({ kind: 'readFailed' })).finally(() => mekaVcsRevisionReads.delete(writeScope));
+    mekaVcsRevisionReads.set(writeScope, { key, result: pending });
+    return pending;
   }
 
   return {
@@ -899,6 +1710,118 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         parse: parseWorkspaceOperation,
       });
     },
+    ...mekaWorkspaceRelease,
+    async mekaWorkspaceTransferRecipients(workspaceId, mekaReconcile) {
+      const mekaKey = mekaTransferKey(workspaceId);
+      if (!mekaKey) return { kind: 'pending' };
+      const mekaAttempt = mekaAttempts.get(mekaKey);
+      if (mekaReconcile) {
+        if (!mekaAttempt || mekaAttempt.phase === 'meka-in-flight') return { kind: 'pending' };
+        if (mekaAttempt.phase === 'meka-cleared' || mekaAttempt.phase === 'meka-rejected') {
+          return { kind: 'meka-cleared' };
+        }
+        const mekaStillCurrent = () => mekaTransferKey(workspaceId) === mekaKey;
+        try {
+          const mekaChanged = await call('meka-transfer-check', PSB_CINDY_ROUTES.workspaces, {
+            canSend: mekaStillCurrent,
+            parse: (data) => {
+              const rows = mekaTransferRecord(data)?.['workspaces'];
+              if (!Array.isArray(rows)) return null;
+              const row = rows.find((entry) => mekaTransferRecord(entry)?.['id'] === workspaceId);
+              const occupancy = mekaTransferRecord(mekaTransferRecord(row)?.['occupancy']);
+              const occupiedAt = occupancy?.['occupiedAt'];
+              return (occupancy?.['occupied'] === false && occupancy['personId'] === null &&
+                  occupiedAt === null) ||
+                (occupancy?.['occupied'] === true && typeof occupancy['personId'] === 'string' &&
+                  /^[1-9][0-9]{0,18}$/.test(occupancy['personId']) &&
+                  typeof occupiedAt === 'number' && Number.isSafeInteger(occupiedAt) &&
+                  occupiedAt > mekaAttempt.expectedOccupiedAt);
+            },
+          });
+          if (mekaChanged && mekaStillCurrent() && mekaAttempts.get(mekaKey) === mekaAttempt) {
+            mekaAttempt.phase = 'meka-cleared';
+            return { kind: 'meka-cleared' };
+          }
+        } catch {
+          return { kind: 'pending' };
+        }
+        return { kind: 'pending' };
+      }
+      if (mekaAttempt?.phase === 'meka-in-flight' || mekaAttempt?.phase === 'meka-pending') {
+        return { kind: 'pending' };
+      }
+      return call('meka-transfer-recipients', PSB_CINDY_ROUTES.mekaOccupancyTransfer(workspaceId), {
+        parse: (data) => {
+          const entries = mekaTransferRecord(data)?.['recipients'];
+          if (!Array.isArray(entries)) return null;
+          const recipients: MekaWorkspaceTransferRecipient[] = [];
+          const seen = new Set<string>();
+          for (const entry of entries) {
+            const record = mekaTransferRecord(entry);
+            const personId = record?.['personId'];
+            const name = record?.['name'];
+            if (typeof personId !== 'string' || !/^[1-9][0-9]{0,18}$/.test(personId) ||
+                typeof name !== 'string' || !name.trim() || seen.has(personId)) return null;
+            seen.add(personId);
+            recipients.push({ personId, name: name.trim().slice(0, 256) });
+          }
+          return recipients;
+        },
+      });
+    },
+    async mekaTransferWorkspace(input) {
+      const { workspaceId, ...body } = input;
+      const mekaKey = mekaTransferKey(workspaceId);
+      if (!mekaKey) return { kind: 'rejected', reason: 'unavailable' };
+      const mekaPrevious = mekaAttempts.get(mekaKey);
+      if (mekaPrevious?.phase === 'meka-in-flight' || mekaPrevious?.phase === 'meka-pending') {
+        return { kind: 'pending' };
+      }
+      if (mekaPrevious?.phase === 'meka-cleared' && input.expectedOccupiedAt <= mekaPrevious.expectedOccupiedAt) {
+        return { kind: 'rejected', reason: 'occupancy-changed' };
+      }
+      const mekaAttempt: MekaTransferAttempt = {
+        expectedOccupiedAt: input.expectedOccupiedAt,
+        phase: 'meka-in-flight',
+      };
+      mekaAttempts.set(mekaKey, mekaAttempt);
+      const canSend = () => mekaTransferKey(workspaceId) === mekaKey;
+      try {
+        const mekaResult = await call<MekaWorkspaceTransferResult>(
+          'meka-transfer-occupancy', PSB_CINDY_ROUTES.mekaOccupancyTransfer(workspaceId), {
+            method: 'POST',
+            body,
+            canSend,
+            parse: (data) => {
+              const receipt = mekaTransferRecord(data);
+              const occupancy = mekaTransferRecord(receipt?.['occupancy']);
+              const occupiedAt = occupancy?.['occupiedAt'];
+              return receipt?.['workspaceId'] === workspaceId &&
+                occupancy?.['personId'] === input.recipientId &&
+                typeof occupiedAt === 'number' && Number.isSafeInteger(occupiedAt) &&
+                occupiedAt > input.expectedOccupiedAt
+                ? { kind: 'transferred' }
+                : null;
+            },
+          },
+        );
+        mekaAttempt.phase = 'meka-cleared';
+        return mekaResult;
+      } catch (error) {
+        if (error instanceof PsbClientError && error.status !== null &&
+            error.status >= 400 && error.status < 500 && error.status !== 408) {
+          mekaAttempt.phase = error.failure.code === 'OCCUPANCY_CHANGED' ? 'meka-cleared' : 'meka-rejected';
+          return {
+            kind: 'rejected',
+            reason: error.failure.code === 'OCCUPANCY_CHANGED'
+              ? 'occupancy-changed'
+              : error.status === 409 ? 'busy' : 'unavailable',
+          };
+        }
+        mekaAttempt.phase = 'meka-pending';
+        return { kind: 'pending' };
+      }
+    },
     async runRemoteAction(input) {
       assertRemoteAction(input);
       const result = (await call<{ value: unknown }>('workspace-vcs-action', input.path, {
@@ -908,6 +1831,231 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         parse: (data) => ({ value: data }),
       })) as { value: unknown } | undefined;
       return result === undefined ? null : result.value;
+    },
+    async mekaWorkspaceVcs(input) {
+      if (input.action === 'prepareRevert' && input.managed === true) {
+        const request = readMekaVcsRequest(input);
+        return request?.action === 'prepareRevert' && request.managed === true
+          ? mekaPrepareManagedRestoreProof(request) : { kind: 'rejected' };
+      }
+      if (isMekaVcsExecutionRequest(input)) {
+        const request = readMekaVcsRequest(input);
+        return request && isMekaVcsExecutionRequest(request)
+          ? mekaWorkspaceVcsExecution(request) : { kind: 'rejected' };
+      }
+      if (isMekaVcsRevisionRequest(input)) {
+        const request = readMekaVcsRequest(input);
+        return request && isMekaVcsRevisionRequest(request)
+          ? mekaWorkspaceRevision(request, PSB_CINDY_ROUTES.workspace(request.workspaceId) + '/vcs')
+          : { kind: 'rejected' };
+      }
+      const identity = resolvePsbConnectionIdentity(deps.getAuthState());
+      const canSend = () => {
+        const current = resolvePsbConnectionIdentity(deps.getAuthState());
+        return identity.kind === 'ready' && current.kind === 'ready' &&
+          current.identity.orgSlug === identity.identity.orgSlug &&
+          current.identity.membershipId === identity.identity.membershipId;
+      };
+      const base = PSB_CINDY_ROUTES.workspace(input.workspaceId) + '/vcs';
+      if (input.action === 'read' || input.action === 'readCatalogue' || input.action === 'readRepository') {
+        const scope = mekaVcsReadKey(input.workspaceId);
+        if (!scope) return { kind: 'readFailed' };
+        const repositoryId = input.action === 'readRepository' ? input.repositoryId : undefined;
+        const catalogue = input.action === 'readCatalogue';
+        const capability = mekaVcsCatalogues.get(scope);
+        const repository = repositoryId === undefined ? undefined : capability?.repositories.get(repositoryId);
+        if (repositoryId !== undefined &&
+          (!capability || capability.expiresAt <= Date.now() || !repository)) {
+          return { kind: 'unavailable' };
+        }
+        if (repository?.kind === 'p4' && !repository.mekaP4OpenedOnly) return { kind: 'mekaReadUnsupported' };
+        const mekaCoverage = repository?.mekaP4OpenedOnly ? 'opened-only' : undefined;
+        const key = JSON.stringify([scope, input.action, repositoryId, repository?.version]);
+        const existing = mekaVcsReads.get(key);
+        if (existing) return existing;
+        const restoreVersion = capability?.execution?.actions.includes('restore-file') ? capability.execution.version : undefined;
+        const restoreKey = repository?.kind === 'git' && restoreVersion !== undefined && repositoryId !== undefined
+          ? JSON.stringify([scope, repositoryId]) : undefined;
+        const startedAt = Date.now();
+        const stillCurrent = () => {
+          if (mekaVcsReadKey(input.workspaceId) !== scope) return false;
+          if (repositoryId === undefined) return true;
+          const mekaCurrentCapability = mekaVcsCatalogues.get(scope);
+          return !!repository && !!mekaCurrentCapability && mekaCurrentCapability.expiresAt > Date.now() &&
+            mekaCurrentCapability.repositories.get(repositoryId)?.version === repository.version;
+        };
+        const pending = call<MekaVcsResult>('meka-vcs-read', catalogue ? base + '?catalog=1'
+          : repositoryId === undefined ? base + '?snapshot=1'
+            : base + '?snapshot=1&repositoryId=' + encodeURIComponent(repositoryId) +
+              (mekaCoverage ? '&coverage=' + mekaCoverage : ''), {
+          canSend: stillCurrent,
+          timeoutMs: deps.timeoutMs ?? (catalogue ? MEKA_VCS_CATALOGUE_TIMEOUT_MS
+            : repositoryId === undefined ? MEKA_VCS_SNAPSHOT_TIMEOUT_MS : MEKA_VCS_REPOSITORY_TIMEOUT_MS),
+          parse: (data) => catalogue ? parseMekaVcsCatalogue(data, input.workspaceId)
+            : (repositoryId !== undefined && capability
+              ? parseMekaVcsRepositorySnapshot(data, input.workspaceId, repositoryId, capability, mekaCoverage)
+              : parseMekaVcsWorkspaceSnapshot(data, input.workspaceId)),
+          mekaVcsFailure: (status, envelope) => {
+            const failure = readFailureFields(envelope);
+            return {
+              result: { kind: status === 409 && (failure.code === 'UNSUPPORTED' ||
+                mekaVcsRecord(failure.details)?.code === 'UNSUPPORTED')
+                ? input.action === 'read' ? 'unavailable' : 'mekaReadUnsupported'
+                : 'readFailed' },
+              invalidateToken: status === 401,
+            };
+          },
+        }).then((result): MekaVcsResult => {
+          if (!stillCurrent()) return { kind: 'readFailed' };
+          if (restoreKey && restoreVersion !== undefined && mekaVcsCatalogues.get(scope)?.execution?.version === restoreVersion) {
+            if (result.kind === 'repository' && result.filesSupported && result.verifiedGitRevert &&
+              result.mekaGitRevertContentProof && !result.snapshot.truncated && result.snapshot.scannedAt) {
+              storeMekaRestoreEvidence(mekaVcsRestoreSnapshots, restoreKey, {
+                version: restoreVersion, expiresAt: startedAt + MEKA_VCS_MANAGED_RESTORE_EVIDENCE_MS, snapshot: result.snapshot,
+              });
+            } else {
+              mekaVcsRestoreSnapshots.delete(restoreKey);
+            }
+          }
+          if (catalogue) {
+            if (result.kind === 'catalogue' && result.singleRepositorySnapshot) {
+              const now = Date.now();
+              const previous = mekaVcsCatalogues.get(scope);
+              const equivalent = previous && previous.expiresAt > now &&
+                previous.filesSupported === result.filesSupported && previous.verifiedGitRevert === result.verifiedGitRevert;
+              const repositories = new Map(result.repositories.filter((repo) => repo.available).map((repo) => {
+                const mekaP4OpenedOnly = repo.kind === 'p4' && result.p4OpenedOnly === true;
+                const binding = JSON.stringify([repo.kind, repo.relPath, repo.rootCheckout, mekaP4OpenedOnly]);
+                const prior = equivalent ? previous.repositories.get(repo.id) : undefined;
+                const current = prior?.binding === binding ? prior : {
+                  binding, version: ++mekaVcsCatalogueVersion, kind: repo.kind, mekaP4OpenedOnly,
+                };
+                const revisions = result.repositoryRevisions === true;
+                const verifiedBranchSwitch = revisions && repo.kind === 'git' && result.verifiedGitBranchSwitch === true;
+                return [repo.id, { ...current, revisions, verifiedBranchSwitch,
+                  revisionVersion: prior?.binding === binding && prior.revisions === revisions &&
+                    prior.verifiedBranchSwitch === verifiedBranchSwitch
+                    ? prior.revisionVersion : ++mekaVcsCatalogueVersion,
+                }] as const;
+              }));
+              mekaVcsCatalogues.delete(scope);
+              if (mekaVcsCatalogues.size >= MEKA_VCS_CATALOGUE_LIMIT) {
+                const oldest = mekaVcsCatalogues.keys().next().value;
+                if (oldest !== undefined) mekaVcsCatalogues.delete(oldest);
+              }
+              const actions = [...(result.mekaVcsExecutionActions ?? []), ...(result.mekaVcsBatchExecutionActions ?? [])];
+              mekaVcsCatalogues.set(scope, {
+                expiresAt: now + MEKA_VCS_CATALOGUE_TTL_MS, repositories,
+                filesSupported: result.filesSupported, verifiedGitRevert: result.verifiedGitRevert,
+                ...(actions.length > 0 ? { execution: mekaExecutionCatalogue(result.repositories, actions, previous, now) } : {}),
+              });
+            } else if (result.kind === 'catalogue' || result.kind === 'unavailable' || result.kind === 'mekaReadUnsupported') {
+              mekaVcsCatalogues.delete(scope);
+            }
+          }
+          return result;
+        })
+          .catch((): MekaVcsResult => {
+            if (restoreKey && mekaVcsCatalogues.get(scope)?.execution?.version === restoreVersion) {
+              mekaVcsRestoreSnapshots.delete(restoreKey);
+            }
+            return { kind: 'readFailed' };
+          })
+          .finally(() => mekaVcsReads.delete(key));
+        mekaVcsReads.set(key, pending);
+        return pending;
+      }
+      if (identity.kind !== 'ready') return { kind: 'rejected' };
+      if (input.action === 'pull') return { kind: 'rejected' };
+      const legacyScope = mekaVcsReadKey(input.workspaceId);
+      const mayUseLegacyRevert = () => legacyScope !== null && mekaVcsReadKey(input.workspaceId) === legacyScope &&
+        !mekaVcsCatalogues.get(legacyScope)?.execution?.actions.includes('restore-file');
+      if (!mayUseLegacyRevert() || (input.action === 'revert' && input.proofId?.startsWith('meka-managed-'))) {
+        return { kind: 'gitRevertUnavailable' };
+      }
+      const noPendingExecution = () =>
+        !mekaVcsExecutionAttempts.has(JSON.stringify([resolvePsbEndpoint().origin, input.workspaceId]));
+      if (!noPendingExecution()) return { kind: 'unknown' };
+
+      const path = base + '/files';
+      let body: Record<string, unknown> = {
+        action: input.action,
+        ...(input.repositoryId === undefined ? {} : { repositoryId: input.repositoryId }),
+      };
+      if (input.action === 'revert' || input.action === 'prepareRevert') {
+        if (!input.repositoryId.startsWith('git:') ||
+          (input.action === 'revert' && !input.proofId)) return { kind: 'gitRevertUnavailable' };
+        const snapshot = input.snapshot;
+        body = {
+          ...body,
+          action: input.action === 'revert' ? 'meka-apply-git-revert' : 'meka-preview-git-revert',
+          ...(input.action === 'revert' ? { confirm: true, mekaProofId: input.proofId } : {}),
+          paths: snapshot.changes.map((change) => change.path),
+          expected: snapshot.changes.map(({ path: filePath, action, code }) =>
+            ({ path: filePath, action, ...(code === undefined ? {} : { code }) })),
+        };
+        if (input.action === 'prepareRevert') {
+          const key = mekaVcsReadKey(input.workspaceId);
+          if (!key) return { kind: 'gitRevertUnavailable' };
+          const stillCurrent = () => mekaVcsReadKey(input.workspaceId) === key && noPendingExecution() && mayUseLegacyRevert();
+          try {
+            const prepared = await call<MekaVcsResult>('meka-vcs-revert-proof', path, {
+              method: 'POST', body, canSend: stillCurrent,
+              mekaVcsFailure: () => ({ result: { kind: 'stale' }, invalidateToken: false }),
+              parse: (data) => {
+                const receipt = mekaVcsRecord(data);
+                const proofId = receipt?.proofId;
+                return receipt?.workspaceId === input.workspaceId && receipt.repositoryId === input.repositoryId &&
+                  typeof proofId === 'string' && /^[a-f0-9-]{36}$/u.test(proofId)
+                  ? { kind: 'prepared', proofId } : null;
+              },
+            });
+            return stillCurrent() ? prepared : { kind: 'stale' };
+          } catch {
+            return { kind: 'stale' };
+          }
+        }
+      }
+      if (!canSend()) return { kind: 'rejected' };
+      try {
+        return await call<MekaVcsResult>('meka-vcs-action', path, {
+          method: 'POST',
+          body,
+          canSend: () => canSend() && noPendingExecution() && mayUseLegacyRevert(),
+          mekaVcsFailure: (status, envelope) => {
+            if (input.action === 'revert' && status === 409) {
+              const receipt = readFailureFields(envelope);
+              const details = mekaVcsRecord(receipt.details);
+              if (details?.workspaceId === input.workspaceId) {
+                if (receipt.code === 'WORKSPACE_VCS_STALE') {
+                  return { result: { kind: 'stale' }, invalidateToken: false };
+                }
+                const error = mekaVcsRecord(envelope?.error);
+                if (error?.code === 'CONFLICT' && details.code === 'OPERATION_BUSY' &&
+                  typeof error.message === 'string' && error.message.trim() !== '') {
+                  return { result: { kind: 'rejected' }, invalidateToken: false };
+                }
+              }
+            }
+            const failure = mekaVcsHttpFailure(status, envelope, input.workspaceId);
+            return {
+              result: { kind: failure === 'unknown' ? 'unknown' : 'rejected' },
+              invalidateToken: failure === 'auth-rejected',
+            };
+          },
+          parse: (data) => {
+            const receipt = mekaVcsRecord(data);
+            return receipt?.workspaceId === input.workspaceId &&
+              receipt.repositoryId === (input.repositoryId ?? null) &&
+              receipt.action === body.action && (input.action !== 'revert' || receipt.attached !== true) &&
+              typeof receipt.operationId === 'string' && receipt.operationId.trim() !== '' &&
+              receipt.operationId.length <= 128
+              ? { kind: 'accepted', operationId: receipt.operationId } : null;
+          },
+        });
+      } catch {
+        return { kind: 'unknown' };
+      }
     },
     async listSessions(workspaceId) {
       return call('list-sessions', PSB_CINDY_ROUTES.sessions(workspaceId), {
@@ -978,12 +2126,12 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       });
     },
     async readWorkspaceAccess(workspaceId) {
-      const read = await call<{ state: PsbWorkspaceAccessState | null }>(
-        'workspace-access-status',
-        PSB_CINDY_ROUTES.workspaceAccess(workspaceId),
-        { parse: (data) => ({ state: readPsbWorkspaceAccessState(data) }) },
-      );
+      const read = await readMekaWorkspaceAccess(workspaceId);
       return read.state;
+    },
+    async readMekaWorkspaceViewerCount(workspaceId) {
+      const read = await readMekaWorkspaceAccess(workspaceId, { reuseSnapshot: true });
+      return read.subscribers;
     },
     /**
      * 网页同款「启动访问」状态机（CINDY-RW-17）。**永不抛异常**，失败收敛成可行动结果。
@@ -1055,14 +2203,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
 
       async function readState(): Promise<AccessStep> {
         try {
-          const read = await call<{ state: PsbWorkspaceAccessState | null }>(
-            'workspace-access-status',
-            PSB_CINDY_ROUTES.workspaceAccess(workspaceId),
-            {
-              timeoutMs: remainingBudgetMs(),
-              parse: (data) => ({ state: readPsbWorkspaceAccessState(data) }),
-            },
-          );
+          const read = await readMekaWorkspaceAccess(workspaceId, { timeoutMs: remainingBudgetMs() });
           if (read.state !== null) lastState = read.state;
           return { kind: 'state', state: read.state };
         } catch (error) {
@@ -1085,6 +2226,20 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           if (state !== null) lastState = state;
           return { kind: 'state', state };
         } catch (error) {
+          const failure = error instanceof PsbClientError ? error.failure : null;
+          if (
+            error instanceof PsbClientError &&
+            error.status === 409 &&
+            (failure?.code === 'UNITY_VERSION_UNSET' ||
+              (failure?.code === 'CONFLICT' &&
+                /^还没有配置 Unity 编辑器版本：请到「远程工作区 › 通用配置」填写版本(?:（如 [0-9]+\.[0-9]+\.[0-9]+[a-z][0-9]+）)?，会话才能启动。$/u.test(failure.message?.trim() ?? '')))
+          ) {
+            const descriptor = PSB_FAILURE_DESCRIPTORS.PSB_UNITY_VERSION_UNSET;
+            return {
+              kind: 'error',
+              failure: { code: descriptor.psbCode, messageKey: descriptor.messageKey, message: null },
+            };
+          }
           return classify(error);
         }
       }
@@ -1187,11 +2342,11 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       }
       return pollToRunning(true);
     },
-    async getSession(sessionId) {
+    async getSession(sessionId, onMekaWorkspaceList) {
       const session = await call('get-session', PSB_CINDY_ROUTES.session(sessionId), {
         parse: parseSessionRow,
       });
-      const workspace = await requireWorkspaceById(session.workspaceId, 'get-session');
+      const workspace = await requireWorkspaceById(session.workspaceId, 'get-session', onMekaWorkspaceList);
       return { session, workspace };
     },
     async stopSession(sessionId) {

@@ -1,22 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * `WorkspaceVcsNoticeView` 单测（CINDY-RW-10）。
- *
- * 测试价值
- * - 生产入口与可观察结果：这是版本控制提示的唯一展示/处置组件，会被挂进页头、横幅与弹层。
- *   用户可观察结果：advisory 是否以非错误形态出现、按钮文案来自哪（PSB descriptionZh / 本地
- *   key）、点「一键清理」是否先二次确认、确认后是否只传 kind + confirm（路径由 main 决定）、
- *   202 后是否出现「清理已开始」与刷新入口、stale 时动作是否禁用。
- * - Bug／规则依据（2026-11-26 20:4x 再更正 + 独立审查 r4）：
- *   ① advisory 非阻塞；`clean-workspace` 不可逆需二次确认且确认文案按 kind 生成、列出检出与
- *      修改数；② 只有 clean-workspace 会显示「清理已开始」（旧实现任何带 operationId 的动作都
- *      会挂这句）；③ 旧 `force-release` 已删除，即使混进数据也不得渲染；④ 详情不重复列检出
- *      范围（范围只在正文列一次）；⑤ 失败文案统一走根 `psbFailureText`。
- * - 最小失败输入：notice.actions 里塞 `force-release`（手动构造，绕过解析层）、clean 未确认
- *   就点、requestConfirm 返回 false、stale 时点清理。
- * - tier：unit（jsdom + 内存 fake bridge）。
- */
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -108,7 +91,7 @@ afterEach(() => {
 });
 
 describe('advisory 展示（0.1.180）', () => {
-  it('用 PSB messageZh 作为标题，渲染 clean / continue，不把 advisory 显示成错误', () => {
+  it('旧清理按钮不再显示，advisory 保留详情和继续使用', () => {
     installBridge();
     render(
       <WorkspaceVcsNoticeView
@@ -122,7 +105,8 @@ describe('advisory 展示（0.1.180）', () => {
     expect(root.dataset['advisory']).toBe('true');
     expect(screen.getByTestId('workspace-vcs-notice-message').getAttribute('role')).toBe('status');
     expect(root.textContent).toContain('检测到未提交修改（1 个检出）');
-    expect(root.textContent).toContain('一键清理');
+    expect(screen.queryByRole('button', { name: '一键清理' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'remoteWorkspace.vcs.detailsShow' })).toBeTruthy();
     expect(root.textContent).toContain('忽略提示，继续使用工作区');
     // 横幅写清是哪个工作区。
     expect(screen.getByTestId('workspace-vcs-workspace-label').textContent).toBe(
@@ -198,8 +182,7 @@ describe('advisory 展示（0.1.180）', () => {
     expect(screen.getByTestId('workspace-vcs-read-only-hint').textContent).toBe(
       '暂时连不上这个远程工作区，请检查网络后重试。',
     );
-    // 清理是不可逆写操作：stale 时不能摆一个点下去只有 404 的按钮。
-    expect((screen.getByText('一键清理') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: '一键清理' })).toBeNull();
     expect((screen.getByText('忽略提示，继续使用工作区') as HTMLButtonElement).disabled).toBe(
       true,
     );
@@ -208,157 +191,6 @@ describe('advisory 展示（0.1.180）', () => {
   });
 });
 
-describe('一键清理：不可逆动作必须二次确认', () => {
-  it('先进入确认区，按 kind 生成文案并列出检出与修改数；取消后不发请求', async () => {
-    const bridge = installBridge();
-    render(<WorkspaceVcsNoticeView workspaceId="ws-1" notice={ADVISORY} />);
-
-    fireEvent.click(screen.getByText('一键清理'));
-
-    const confirm = screen.getByTestId('workspace-vcs-confirm');
-    expect(confirm.getAttribute('role')).toBe('group');
-    expect(confirm.textContent).toContain('remoteWorkspace.vcs.confirm.title');
-    expect(confirm.textContent).toContain('remoteWorkspace.vcs.irreversibleNote');
-    // 确认范围：具体检出路径 + 未提交修改数（不是只有一个总数）。
-    expect(confirm.textContent).toContain('remoteWorkspace.vcs.projectLine#.,p4,3');
-
-    fireEvent.click(screen.getByText('remoteWorkspace.vcs.confirm.cancel'));
-    expect(screen.queryByTestId('workspace-vcs-confirm')).toBeNull();
-    expect(bridge.runWorkspaceVcsAction).not.toHaveBeenCalled();
-  });
-
-  it('确认后只传 kind + confirm:true；202 operationId → 显示「清理已开始」+ 刷新', async () => {
-    const bridge = installBridge();
-    const onResolved = vi.fn();
-    render(
-      <WorkspaceVcsNoticeView workspaceId="ws-1" notice={ADVISORY} onResolved={onResolved} />,
-    );
-
-    fireEvent.click(screen.getByText('一键清理'));
-    fireEvent.click(screen.getByText('remoteWorkspace.vcs.confirm.action'));
-
-    await waitFor(() =>
-      expect(bridge.runWorkspaceVcsAction).toHaveBeenCalledWith({
-        workspaceId: 'ws-1',
-        kind: 'clean-workspace',
-        confirm: true,
-      }),
-    );
-    await waitFor(() => expect(screen.getByTestId('workspace-vcs-cleaning')).toBeTruthy());
-    expect(onResolved).toHaveBeenCalledWith({
-      kind: 'clean-workspace',
-      accepted: true,
-      operationId: 'op-7',
-    });
-    // 成功 toast 在 onResolved（宿主刷新事实）之后。
-    expect(toastMock.success).toHaveBeenCalledWith('remoteWorkspace.vcs.cleanStarted');
-
-    fireEvent.click(screen.getByText('remoteWorkspace.dialog.refresh'));
-    await waitFor(() =>
-      expect(bridge.refreshWorkspaces).toHaveBeenCalledWith({ workspaceIds: ['ws-1'] }),
-    );
-  });
-
-  it('「清理已开始」只属于 clean-workspace：普通动作带 operationId 也不显示', async () => {
-    const bridge = installBridge({
-      runWorkspaceVcsAction: vi.fn(async () => ({
-        workspaceId: 'ws-1',
-        kind: 'retry',
-        accepted: false,
-        operationId: 'op-should-not-show',
-        data: null,
-      })),
-    });
-    render(
-      <WorkspaceVcsNoticeView
-        workspaceId="ws-1"
-        notice={{
-          ...LEGACY_REJECTION,
-          actions: [
-            { kind: 'retry', method: 'POST', path: '/api/cindy/remote/workspaces/ws-1/vcs/check' },
-          ],
-        }}
-      />,
-    );
-
-    fireEvent.click(screen.getByText('remoteWorkspace.vcs.action.retry'));
-    await waitFor(() => expect(bridge.runWorkspaceVcsAction).toHaveBeenCalledTimes(1));
-    expect(screen.queryByTestId('workspace-vcs-cleaning')).toBeNull();
-  });
-
-  it('宿主提供 requestConfirm 时只走宿主确认一次（不叠加内联确认区）；取消则不执行', async () => {
-    const bridge = installBridge();
-    const requestConfirm = vi.fn(
-      async (_input: {
-        title: string;
-        description: string;
-        confirmText: string;
-        lines?: readonly string[];
-      }) => false,
-    );
-    render(
-      <WorkspaceVcsNoticeView
-        workspaceId="ws-1"
-        notice={ADVISORY}
-        requestConfirm={requestConfirm}
-      />,
-    );
-
-    // 点「一键清理」应直接弹宿主确认：内联确认区不再出现（否则用户要点两次）。
-    fireEvent.click(screen.getByText('一键清理'));
-    expect(screen.queryByTestId('workspace-vcs-confirm')).toBeNull();
-
-    await waitFor(() => expect(requestConfirm).toHaveBeenCalledTimes(1));
-    expect(requestConfirm.mock.calls[0]?.[0]).toMatchObject({
-      title: 'remoteWorkspace.vcs.confirm.title',
-      confirmText: 'remoteWorkspace.vcs.confirm.action',
-      // 确认范围逐条给出（宿主可用富内容区渲染，不在字符串里拼中文标点）。
-      lines: ['remoteWorkspace.vcs.projectLine#.,p4,3'],
-    });
-    expect(bridge.runWorkspaceVcsAction).not.toHaveBeenCalled();
-  });
-
-  it('宿主确认返回 true → 直接执行（confirm:true），无需第二次点击', async () => {
-    const bridge = installBridge();
-    const requestConfirm = vi.fn(
-      async (_input: { title: string; description: string; confirmText: string }) => true,
-    );
-    render(
-      <WorkspaceVcsNoticeView
-        workspaceId="ws-1"
-        notice={ADVISORY}
-        requestConfirm={requestConfirm}
-      />,
-    );
-
-    fireEvent.click(screen.getByText('一键清理'));
-
-    await waitFor(() =>
-      expect(bridge.runWorkspaceVcsAction).toHaveBeenCalledWith({
-        workspaceId: 'ws-1',
-        kind: 'clean-workspace',
-        confirm: true,
-      }),
-    );
-    expect(screen.queryByTestId('workspace-vcs-confirm')).toBeNull();
-  });
-
-  it('确认后请求失败 → 用根 psbFailureText 的可行动文案 toast，不静默', async () => {
-    const bridge = installBridge({
-      runWorkspaceVcsAction: vi.fn(async () => {
-        throw new Error('[PSB_WORKSPACE_VCS_UNAVAILABLE] 无法确认');
-      }),
-    });
-    render(<WorkspaceVcsNoticeView workspaceId="ws-1" notice={ADVISORY} />);
-
-    fireEvent.click(screen.getByText('一键清理'));
-    fireEvent.click(screen.getByText('remoteWorkspace.vcs.confirm.action'));
-
-    await waitFor(() => expect(toastMock.error).toHaveBeenCalledTimes(1));
-    expect(toastMock.error.mock.calls[0][0]).toContain('remoteWorkspace.vcs.unavailable');
-    expect(bridge.runWorkspaceVcsAction).toHaveBeenCalledTimes(1);
-  });
-});
 
 describe('旧版 409 兼容形态', () => {
   it('错误形态（advisory:false）用 alert 语义，渲染重试按钮，点后只传 kind 执行', async () => {
@@ -396,49 +228,17 @@ describe('旧版 409 兼容形态', () => {
     expect(onResolved).toHaveBeenCalledWith({ kind: 'retry', accepted: false, operationId: null });
   });
 
-  it('旧 revert-then-release 同样走二次确认（不可逆），确认后带 confirm:true', async () => {
-    const bridge = installBridge({
-      runWorkspaceVcsAction: vi.fn(async () => ({
-        workspaceId: 'ws-1',
-        kind: 'revert-then-release',
-        accepted: false,
-        operationId: null,
-        data: null,
-      })),
-    });
-    render(
-      <WorkspaceVcsNoticeView
-        workspaceId="ws-1"
-        notice={{
-          ...LEGACY_REJECTION,
-          actions: [
-            {
-              kind: 'revert-then-release',
-              method: 'DELETE',
-              path: '/api/cindy/remote/workspaces/ws-1/occupy',
-              body: { revert: true },
-            },
-          ],
-        }}
-      />,
-    );
-
-    fireEvent.click(screen.getByText('remoteWorkspace.vcs.action.revert-then-release'));
-    const confirm = screen.getByTestId('workspace-vcs-confirm');
-    // 确认文案按 kind 生成：标题是「还原后解除占用（不可撤销）」，不是清理的「清理工作区并继续？」。
-    expect(confirm.textContent).toContain('remoteWorkspace.vcs.action.revert-then-release');
-    expect(confirm.textContent).not.toContain('remoteWorkspace.vcs.confirm.title');
-    expect(confirm.textContent).toContain('remoteWorkspace.vcs.projectLine#.,p4,3');
-    // 通用确认文案（复用共享确认框默认文案，不新造“清理并继续”这种错语义）。
-    fireEvent.click(screen.getByText('commonUi.confirmDialog.confirm'));
-
-    await waitFor(() =>
-      expect(bridge.runWorkspaceVcsAction).toHaveBeenCalledWith({
-        workspaceId: 'ws-1',
-        kind: 'revert-then-release',
-        confirm: true,
-      }),
-    );
+  it('旧的还原后释放、还原后占用和直接还原都不显示按钮', () => {
+    const bridge = installBridge();
+    const actions = (['revert-then-release', 'revert-then-occupy', 'revert-vcs'] as const)
+      .map((kind) => ({ kind, descriptionZh: kind }));
+    render(<WorkspaceVcsNoticeView
+      workspaceId="ws-1"
+      notice={{ ...LEGACY_REJECTION, actions: [...actions, ...LEGACY_REJECTION.actions] }}
+    />);
+    for (const { kind } of actions) expect(screen.queryByRole('button', { name: kind })).toBeNull();
+    expect(screen.getByRole('button', { name: 'remoteWorkspace.vcs.action.retry' })).toBeTruthy();
+    expect(bridge.runWorkspaceVcsAction).not.toHaveBeenCalled();
   });
 });
 

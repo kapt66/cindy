@@ -3227,8 +3227,7 @@ function removeImAttachmentsIfStillDeleted(sessionId: string): Promise<void> {
 
 function cleanupSessionTerminalArtifacts(sessionId: string, status: unknown): void {
   if (status !== 'deleted' && status !== 'archived') return;
-  // 任务结束 = 远端协作锁的终点：让远端会话占用的 PSB 工作区在这里释放（幂等、失败记账、
-  // 不阻断归档/删除）。口径见 maker-host/psb-workspace-session-release.ts。
+  // PSB 的归档断连和删除释放都由终态 observer 在落库后处理，不阻断状态写入。
   try {
     terminalSessionStatusObserver?.(sessionId, status);
   } catch (error) {

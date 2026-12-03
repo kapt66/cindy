@@ -24,6 +24,11 @@
 
 ## 1. `psb:` 是第三种远端身份
 
+工作区级转移只复用现有 PSB HTTP 和受信任的管理 IPC，不新增 transport、凭据配置或端点 override。
+候选在用户打开转移框时读取一次，筛选在 renderer 内完成；main 只投影人员 id/名称，并校验写入和回执
+的工作区/占用快照/接收人。成功或冲突走管理页刷新；网络丢失或回执不符标为待核对，只允许先刷新，
+不自动重发 POST。没有 remote/mobile 写路径；故障只影响当前工作区的本次移交，保留其他 IPC 与隧道。
+
 `remoteHostId` 现在是三种 transport 的联合，三者互不混用：
 
 | 值 | transport | 进入哪条路径 |
@@ -265,6 +270,143 @@ main handler 四处一一对应，新增 / 改名四处同改、不允许硬编�
 - **不得经 IPC 暴露身份凭据**：`PsbRemoteStatus` 只给 `ready` / `reasonKey` / `host` / `testHost`；
   token、`orgSlug`、`membershipId` 一概不出 main。渲染层能看到的身份事实只有「连的是哪个部署」。
 
+### 4.1 Meka 仓库管理
+
+`psb-remote:meka-workspace-vcs` 只接收受信渲染器的工作区、PSB 仓库 id 和封闭动作，不接收 URL、
+命令、鉴权或 shell 参数。HTTP 复用现有 Connection JWT 和端点覆盖。可见页进入、重开或可信工作区切换
+时先用 `GET …/vcs?catalog=1` 读取仓库目录。只有当前身份和工作区返回
+`readMode:"catalog", status:"ready", singleRepositorySnapshot:true`，才对选中的可用仓库发
+`GET …/vcs?snapshot=1&repositoryId=…`。Git 请求不变；P4 要求同一 ready 目录另有 `p4OpenedOnly:true`，
+才追加 `&coverage=opened-only`，只认匹配工作区和仓库且带 `snapshot.coverage:"opened-only"` 的回执。
+旧 PSB 回普通缓存 view 时只展示已知目录，不发详情；现代目录无 P4 能力也不发 P4 请求或回退全扫。
+main 按部署、身份代次、工作区和仓库合并并行读取，目录/单仓 HTTP 预算分别为 10/30 秒（PSB 等待 6/25 秒）。
+同部署、同身份代次、同工作区的等价目录在过期前续期后，仍可用且绑定同代的仓按当前目录有效期接收在途回执，
+不会重置 HTTP 超时或还原时限。当前目录过期、明确不可用、旧端降级、能力或仓库绑定变化使旧读失效，
+之后恢复也不接收旧代次。目录未回执期间不会暂时撤销已确认的能力。
+P4 覆盖能力变化只让同目录的 P4 失效，不使同代 Git 在途详情失效。
+没有精确到仓的可信变更推送；现有占用/版本控制通知不是文件变更信号。仅前台、可见、在线且有严格读取能力的
+选中仓，在响应结束后 30 秒保鲜（单面板健康时最多约 2 次详情/分钟，不与慢请求叠加）；
+临时失败延至 60/120 秒，明确不支持不安排后续保鲜。目录只在进入、绑定变化
+或选中仓读取所需的目录能力到期时读，不单独轮询。不扇出，不尝试 `refresh=1` 或旧 `snapshot=1` 全仓扫。
+隐藏、失焦、离线、换工作区、换绑定或切仓
+后丢弃旧回执；已经提交给 PSB 的只读扫描不声明已取消。只在同一面板等待一个已发单仓读取结束，仅发送最新选择，
+回到匹配的在途仓时复用此次读取；隐藏或换绑定后不发送旧选择。不在不同面板或客户端之间排队，
+服务端已有其他在途操作时仍可能暂不可读。单仓超时或暂不可用不影响目录，
+只有明确不支持或旧目录未提供单仓能力时才提示版本不支持。
+滚动部署时，目录和单仓读可能落到不同版本的 PSB 节点；旧节点可能忽略仓库选择参数。客户端拒绝非严格单仓回执，
+但不能撤销旧节点已经开始的扫描；应在确认相关节点都支持选择参数后开放完整能力。
+只有严格实时单仓回执可建立当前仓列表；后台失败可保留本仓上次读到的列表，但不显示零改动或开启写入。
+P4 轻读只表示已打开文件，空不是工作区干净，`truncated` 仅代表行数裁剪，不认作完整清单、文件还原
+能力或内容凭证。旧有非面板通用快照读口不变。
+还原最多使用从本次详情请求起算 60 秒的范围，并需既有 PSB 内容确认凭证；旧客户端未返回严格证据时不开放还原。
+没有相同工作区、演员和原执行 ID 的状态／日志与停止接口时，工作区管理面板不通过旧
+`POST …/vcs/actions` 发起单仓更新；旧接口的受理回执不能证明更新结束。其它通道的既有兼容能力不变。
+还原的内容核验只在用户发起时进行，不改 Cindy 跨端 wire protocol。
+
+同一通道的 HEAD／历史／Git 本地分支只读入口要求现代目录明确具备 `repositoryRevisions:true`，
+只下发所选可用仓的 `GET …/vcs/revisions?repositoryId=…&view=summary|history|branches`。
+同范围相同查询合并，异查询不排队；Main 只传递当前仓和身份下由 PSB 发出的历史游标。
+HTTP 预算 10 秒（PSB 等待 8 秒）；服务端明确 `timeout` 和 HTTP 读取失败分别返回。
+P4 的摘要是 `p4-have-latest`，不表示 Git HEAD、工作区干净或具备写能力。
+
+Git 切分支还要求 `verifiedGitBranchSwitch:true`。读取候选前 Main 只在该能力下从现有工作区列表核对
+在线、就绪、本人占用及占用时间；确认后按同一客户端过滤列表复核。候选从请求开始最多有效 60 秒，
+与 Git 文件还原证据独立。Main 只向 `POST …/vcs/branch-switch` 提交该候选精确匹配的当前 HEAD、分支和
+目标 ref/OID；PSB 独立执行最终授权和仓状态检查。确认请求不接收权限布尔值、URL、路径或 shell 参数。
+只认精确 202/工作区/仓库/操作 id 为受理，不推断成功。Main 进程内同部署、同工作区同时只允许一个未知或
+在途切换，换任务或账号不解锁。只按原部署、账号代次、工作区、仓库及已受理 id 查回执（合并相同查询，
+每秒最多一次，每次操作最多 24 次）。现代回执附带 `events`／`cancelRequested`；Main 只传去掉原文、固定键且
+连续的事件序号，游标 `after` 不可超过本次已看见的序号。当前 PSB 每个分支事件键最多一次、总计最多三条；
+超限或缺口判未知，不拼成完整日志。旧回执不显示日志，也不开放停止。
+只有可信待执行回执才允许对原 id 发一次 `POST …/:operationId/cancel`，没有重试或通用管理接口回退。
+停止回执的请求标记只表示 PSB 收到停止请求；由通用操作注册表给出的本地取消在当前 PSB 只能报结果未知，
+不能当成执行器已经停止。即使停止请求已受理，也只有精确 GET 终态可解锁，成功还须核对目标 HEAD 和分支。
+超时、查无和未知不解锁，不重发写请求。
+如果 202 遗失，Main 没有可信 operation id 可查询；此限制与 Main 重启不恢复尝试记录都不可包装为成功
+或可安全重试。客户端保护不替代服务端的跨进程占用、排他和对账。
+
+批量执行仅使用完整、现代 ready 目录明示的 `mekaVcsBatchExecutionActions`（`pull-all` / `reset-all`）。
+旧 `mekaVcsExecutions:true` 与旧动作列表不会开启批量，不回退到旧逐仓写法。Main 从既有列表核对工作区和本人占用，
+调用 `POST …/vcs/executions/prepare`，严格对照完整仓库集合及类型、固定目标版本、每条规范仓相对路径与实际效果；
+信息缺失、截断、越界、冲突或者不一致时拒收整份计划，不截短后让用户确认。
+`mekaVcsExecutionPlan.batchImpact` 提供完整逐仓受影响文件与状态；合法 `blocked` / `unchanged` 可读但没有本地确认 ID，
+只有 `confirmable` 能创建一次性本地确认 ID。不暴露 PSB token、原生证明、绝对路径或诊断原文。
+Main 提交前复核部署、身份代次、原目录版本、原客户端及占用时间，期限取 PSB 原截止与请求起算 60 秒的较早值。
+渲染层须按独立批量能力展示全部影响，尤其 P4 重置只表示已验证的默认 changelist 编辑，不是清空工作区。
+单文件还原仍要求旧 `mekaVcsExecutionActions` 明示 `restore-file`。`prepareRevert(managed:true)` 只允许 Main 当前完整 Git 单仓快照中的
+一条普通文件变更，使用现有 PSB 内容预检生成不透明的本地 proof；渲染层既不能提供 PSB 原 proof，也不能提交路径。
+受管 prepare 只接受该一次性 proof 对应的原仓与原占用，并要求服务器计划的唯一仓和 `target.relativePath` 字节式精确
+匹配已核验的规范仓相对路径。对话框只确认该文件；确认不能延长原快照请求起算的 60 秒。缺证明、能力撤销、换仓/占用、
+路径失配或过期不写入；本地 proof 不能走旧还原。生产能力仍以 PSB 受信执行端装配为准。
+
+`POST …/vcs/executions` 的精确 202 只是受理；只按本次已知的原 ID 读取真实逐仓状态及日志。
+日志保留 PSB 序号、仓库 id、固定代码和截断标记，不转原文；游标不能超过已观察序号。Main 不自主轮询，
+相同查询合并，每秒最多一次，每个执行最多 180 次／15 分钟；读取单次最多 18 秒，覆盖 PSB 对账等待。
+仅精确在途且本人仍持原占用时可发送一次 `POST …/vcs/executions/:executionId/cancel`，无请求体；
+200 或 `stopping` 不能证明执行已停。只有同执行的可核实 GET 终态可解锁；丢失受理、停止响应、身份切换、
+超时及未知不重放，未知锁不因观察预算结束而解除。Main 内存内留存的原 ID 和未知锁不替代 PSB 持久账本，
+不承诺跨 Main 重启恢复。
+
+共用展示 `MekaWorkspaceVcsDisplay` 只收可信来源的 `targetKey`、可见时的 `enabled`、稳定引用的
+`readSnapshot`、不支持说明和可选写能力；`MekaWorkspaceVcsPanel` 负责 PSB 适配。本地只读来源不传写能力，
+以自己的可信目标 key 和快照函数绑定真实目录/实例，不需要构造 PSB 工作区 ID。仓库读取失败用空扫描时间
+（不是零改动），成功的零条变更带扫描时间；不传写入能力时不显示写按钮。
+本地与远程版控共用布局：仓库选择、状态和操作固定，仅支持选中文件的变更树滚动。现代端有写权限时在加载和失败
+期间保留禁用的操作槽；只读不显示该槽。读取失败、能力不可用、加载中、真实无仓分别呈现，读取失败不投影为零改动。
+本地只读和覆盖范围说明固定，
+不另加分隔带；仓库工具区仅用一条默认边框。
+
+本地工作区的版本控制、服务控制和只读审查由 Desktop 启动入口独立注册；PSB 远程工作区 IPC
+不加载本地审查与启动宿主。验证远程串流注册隔离使用 `psbAdminStreamOwnership.test.ts`。
+
+P4 在缺内容级证据时禁用单仓还原，严格批量不能跳过缺证据的仓再受理其余仓；
+主进程及 PSB Connection 均拒绝旧还原入口，不影响检查/更新。
+旧通知仍可展示、读详情、重试原操作或关闭，但不提供一键清理或任何「还原后…」按钮；即使旧客户端带确认，
+Cindy Connection 的工作区级 `/vcs/revert` 和仓库级 `/vcs/actions` 的旧 `revert` 也只返回兼容拒绝。
+该约束只针对 Cindy，PSB 网页及其它独立信任入口不变。
+Git 根仓和子仓需要 `mekaGitRevertContentProof`：用户发起还原后先在 `POST …/vcs/files` 发送只读
+`meka-preview-git-revert`，只对完整且近期的候选（最多 32 路径/仓）读真实范围和内容摘要。
+桌面最多预检 4 仓，20 秒后不启动下一项；PSB 预检等待 15 秒。确认后发送独立的
+`meka-apply-git-revert` 和一次性凭证；缓存、凭证超过 60 秒或用户/占用/仓库/范围变化拒绝。
+同仓另一个凭证还原在途时，PSB 明确返回 409 `OPERATION_BUSY`，不把第二次确认附到旧操作或消耗其凭证；
+桌面仅将工作区匹配的明确忙碌回执归为未受理；旧版 PSB 若把确认附到已有操作，视为受理未知，
+不接旧操作 ID、不自动重发。
+执行端在写命令前重新核对固定仓库、索引、HEAD 和各目标 SHA-256（含缺失标记），只还原确认时 HEAD 已跟踪的
+普通文件；同为 edit 但内容变化亦拒绝，不能回退旧路径。外部编辑器不受 Git/PSB 锁控制，最后一次复核至
+系统进程实际写入之间不是文件系统事务。
+
+旧还原流程按仓串行送达。HTTP 202 只代表受理；只有有明确 PSB 拒绝回执才算未受理，408、缺少明确回执的网关
+错误与连接异常都算受理未知，停止发送余仓且不重放写请求。已协商的批量更新只通过上面的执行接口获取逐仓回执；
+两条路径均不借用网页 operation 的身份和读口。
+确认和写入期间暂停当前面板保鲜；明确过期、失效或受理只触发当前仓一次只读，不重放动作或弹窗。
+未知回执单独冻结写入；同一渲染器和身份代次的成功读取、切页或重挂均不解除。无跨渲染器持久回执账本。
+
+定向验证：`psbClient.test.ts` 的 Meka VCS 用例以合成 HTTP 验证 408／网关错误与 PSB 明确拒绝的区分、
+请求不重放、旧 PSB 的 Git 零写、新 PSB 只发经验证动作，以及 P4 仅下发确认路径和复核基准。
+`MekaWorkspaceVcsPanel.test.tsx` 覆盖取消零写、按仓显示受理结果、受理未知时停发余仓及混版本降级。
+PSB 执行器定向测试覆盖父仓回退、真实目录越界、独立仓与吸收式子模块；未访问真实 PSB 或用户工作副本。
+
+### 4.2 Meka 工作区确认释放
+
+受信桌面 preload 的 `readMekaWorkspaceRelease` 只发带 Connection 鉴权的
+`GET /api/cindy/remote/workspaces/:id/occupancy`；不 reconcile、不触发客户端命令、不轮询。
+确认视图使用服务端占用时刻与占用人、最新释放和残留。持确认回执只查同一 `expectedReleaseId`；
+无对应轮次或已换轮次时不把其它轮次当作结果。
+
+`releaseMekaWorkspaceWithTeardown` 要求主机在同一身份代次、部署、工作区签发的一次性短期确认标识。
+在写入前重新读取并核对权限、锁快照及最近轮次；PSB 的 POST 只接受
+`{confirm:'release-with-teardown', expected:{personId,occupiedAt}}`，原子比对锁由 PSB 执行。
+轮次 ID、状态和模式仅做本端对照，不是线上的 CAS 字段。只有此显式入口组装确认字面量；
+草稿、补偿以及归档释放仍沿用既有非收尾路径，不升级成此 POST。
+
+200 表示已结算，202 仅代表受理（含服务端确认的同一触发方附着）；业务拒绝按机读码和工作区投影，
+不传 HTTP 错误壳、凭证或内部资源 ID。旧 PSB 的精确未注册路由回执显示不支持，和工作区不存在区分；
+不会回退 DELETE。网络断开或不可信写回执使当前尝试结果未知，不自动重发；
+同一授权作用域内，未见锁或轮次变化不签发新的确认。没有跨进程持久化，不修改 self-hosted relay 协议。
+
+定向验证：`mekaWorkspaceRelease.test.ts` 通过真实 Main IPC handler 和本机合成 HTTP 端点覆盖
+纯读、锁／身份／轮次变化、200／202、指定轮次进度、旧版、业务拒绝及写回执丢失；不连接业务部署。
+
 ## 5. 串流观看端链路
 
 Cindy 是 PSB 会话串流的**第二个观看端实现**（浏览器是第一个），复用同一套帧协议，不自造流格式。
@@ -485,7 +627,7 @@ dev 实例，所以本功能不引入 migration。`sessionRebind.ts` 的 `PsbSes
 - **要不要重建**（`preparePsbRemoteRebind`）读 `maker-host/psb-session-status.ts` 的**进程内会话
   快照**，不再每条消息各打一次 `sessionStatus`（`GET` + 全量 list）：
   - `PSB_SESSION_STATUS_TTL_MS = 10_000` 内复用；`maxAgeMs: 0` 强制刷新（重建决策前）；
-  - 事件失效：重绑（旧 PSB 会话）、`stopSession`、归档 / 删除释放、应用退出都 `invalidate` /
+  - 事件失效：重绑（旧 PSB 会话）、`stopSession`、归档断连 / 删除释放、应用退出都 `invalidate` /
     `record`，隧道报出终态码时 `psb-agent-tunnel` 也失效；
   - **读不到 fail-open**：网络 / 鉴权 / 协议错**不是判定结果**——本轮继续发送、不重绑；真正
     的终态由建隧道时的 `[PSB_SESSION_STOPPED]` 等可行动失败报出。失败时若还有旧快照一并交回
@@ -587,8 +729,8 @@ dev 实例，所以本功能不引入 migration。`sessionRebind.ts` 的 `PsbSes
 | `main/remote-workspace/adminRuntime.ts` | 管理页服务的生产装配（PSB 服务单例、localDb 会话行懒读、本机记录文件、两条推送） | 宿主依赖只在这里出现 |
 | `main/remote-workspace/push.ts` | `WORKSPACE_CHANGED` / `WORKSPACE_VCS_NOTICE` / `SESSIONS_REBOUND` / `ADMIN_CONTEXT_CHANGED` / `ADMIN_STREAM_EVENT` 广播（只发受信窗口；`ADMIN_STREAM_EVENT` 的帧 / 光标 / 本端主动关闭按观看端 owner 定向，`status` / `error` 广播） | 出站推送同样是授权边界 |
 | `main/remote-workspace/sessionRebind.ts` | 发送前透明重建的决策与幂等（终态/404 判定、同工作区新建、CAS 落库、并发去重） | 不 import Electron/DB/PSB：副作用全走注入（见 §6.1） |
-| `main/maker-host/psb-session-status.ts` | 发送前 PSB 会话状态快照：10s TTL + 事件失效（重绑 / 停止 / 隧道终态 / 归档释放）+ 并发共享单次读取 + **读不到 fail-open**（交回 stale 快照，不判终态） | 进程内存、不落盘、不含凭据；读口由 `maker-ipc/register.ts` 注入，**只服务发送前重建**（占用闸门 2026-11-27 起改走权威读，不读这份快照） |
-| `main/maker-host/psb-workspace-session-release.ts` | 会话结束（归档 / 删除 / 退出应用）释放 PSB 工作区占用：main **单权威**（终态 observer 触发）、幂等、同工作区还有活动任务则跳过且不入账（`workspace-in-use`）、失败进有界账本（带 `workspaceId`，重试不依赖会话行）可重试、不阻断主流程 | 只对 `psb:` 生效；dataOwner 边界（切号不替旧账号归还）；渲染层提示条消费同一账本，不另记一份 |
+| `main/maker-host/psb-session-status.ts` | 发送前 PSB 会话状态快照：10s TTL + 事件失效（重绑 / 停止 / 隧道终态 / 归档断连）+ 并发共享单次读取 + **读不到 fail-open**（交回 stale 快照，不判终态） | 进程内存、不落盘、不含凭据；读口由 `maker-ipc/register.ts` 注入，**只服务发送前重建**（占用闸门 2026-11-27 起改走权威读，不读这份快照） |
+| `main/maker-host/psb-workspace-session-release.ts` | 归档只关闭会话隧道；删除 / 正常退出按原规则释放 PSB 工作区占用：main **单权威**、幂等、同工作区还有活动任务则跳过且不入账（`workspace-in-use`）、失败进有界账本（带 `workspaceId`，重试不依赖会话行）可重试、不阻断主流程 | 只对 `psb:` 生效；dataOwner 边界（切号不替旧账号归还）；渲染层提示条消费同一账本，不另记一份 |
 | `main/maker-host/psb-agent-tunnel.ts` | 三种 Harness 共用的**唯一**取 token 处 → 交给数据面 | 不在 transport 层解析登录态 |
 | `main/maker-host/remote-tunnel-dispatch.ts` | `mcpr:` → `openMcprTunnel`、`psb:` → `openPsbAgentTunnel` 的唯一分派 | 本地 / SSH 到这里是编程错误，不回落 SSH pool |
 
@@ -685,7 +827,7 @@ video 帧按需把 Annex-B 转 AVCC 后喂解码器。观看端连接带客户�
   计算 disabled 条件或拼 `openTab` 参数。
 - **失败文案**：根 `renderer/features/remote-workspace/psbFailureText.ts` 的
   `psbFailureText(t,error)`（规则见 §13.4）。
-- **占用释放**：main 单权威（归档 / 删除由终态 observer 发起；同工作区还有活动 `psb:` 任务时
+- **占用释放**：main 单权威（删除由终态 observer 发起，归档只断开隧道；同工作区还有活动 `psb:` 任务时
   跳过且不入账）。渲染层 `features/cc-agent/psbOccupancyRelease.ts` 只剩**旧 main / 旧 preload
   的兼容补投**（能力探测 `releaseWorkspaceForSession`，新 main 下零调用）；提示条消费两个数据源
   （main 账本 + 工作区级账本，按 `workspaceId` 跨源去重展示；同一工作区重试由 main 代表），
@@ -1458,6 +1600,11 @@ GET …/access → 终态（none / stopped / failed）才 POST …/access/start�
      取消 → 不占用、不启动、不产常驻错误，状态收回「串流未启动」；
    - 布局里只保留**持久状态**：控制条上的串流未启动 / 正在启动桌面访问… / 已连接等待画面 /
      串流中、详情浮层字段与画面本身。
+   - 2026-12-03：`POST access/start` 的 409 缺 Unity 版本（`UNITY_VERSION_UNSET`）用现有 IPC
+     错误合同传 `PSB_UNITY_VERSION_UNSET`，不透传响应文本。旧 PSB 只有 `CONFLICT` 时，仅这一
+     POST 的 409 允许匹配完整的历史固定提示并转成同一码；未知正文、示例值和栈不回显。
+     缺版本或尚未就绪的已知业务拒绝，不继续轮询、不订阅、不自动重试。渲染层让同一已本地化的
+     原因在 Toast 和未播放舞台可见，不把启动失败写入工作区读取状态，也不清除其他观看端。
    - **画面缩放（2026-11-27 用户复测）**：canvas 的 CSS 盒子固定为舞台大小
      （`h-full w-full object-contain`），内容按比例缩放、留黑边；不使用「按帧像素的原生尺寸盒 +
      `max-w/max-h`」——远端分辨率与屏幕/面板尺寸不一致时，原生盒会被舞台 `overflow-hidden`
@@ -2420,15 +2567,19 @@ resolveRemoteTransportCapabilities(remoteHostId): {
 `maker-host/psb-workspace-session-release.ts` 是 main 侧的释放端口（幂等、可重试、不阻断）。
 **触发与事实判断都在 main（单权威）**：
 
-- 触发点：任务进入终态（`localDb/ipc/sessions.ts` 的 `cleanupSessionTerminalArtifacts` 经
-  `setTerminalSessionStatusObserver` 注册槽，覆盖批量归档 / 元数据 patch / 侧删 / 解绑）、
+- 触发点：任务删除（`localDb/ipc/sessions.ts` 的 `cleanupSessionTerminalArtifacts` 经
+  `setTerminalSessionStatusObserver` 注册槽，覆盖元数据 patch / 侧删 / 解绑）、
   应用退出（`bootstrap-electron.ts` 的 `onQuit('psb-workspace-session-end-release', …, 'async')`，
   并行释放 `status='active' AND remote_host_id LIKE 'psb:%'` 的任务 + 两种作用域的隧道 +
-  待释放账本重试）。渲染层**不再**对同一次归档 / 删除重复上报：`psbOccupancyRelease.ts` 降为
+  待释放账本重试；不扫描已归档任务）。渲染层**不再**对同一次删除重复上报：`psbOccupancyRelease.ts` 是
   **旧 main / 旧 preload 的兼容账本**——能力探测 `releaseWorkspaceForSession` 存在 = 新 main 已有
   终态 observer，渲染层零调用、不写本地账本；只有旧 build 才把结束事件入账并在启动 / 可见 /
   pagehide 补投一次。同一动作因此只产生一轮 PSB 请求，不会双记账。
-- **工作区级而不是会话级**：归档其中一条时，只要同一工作区还有**活动**（`status='active'`）的
+- **归档断连，不释放工作区**：统一 observer 覆盖单条、批量和元数据归档，丢弃该 PSB 会话的状态缓存、
+  关闭会话级和 host 级隧道，不读取工作区占用、不调用解除占用或停止会话接口、不入待释放账本。
+  旧渲染层的 `session-archived` 账本记录忽略；新 main 仍接受旧 IPC 原因，确认 no-op，不断开可能
+  已重开的隧道。无新配置或 wire 变更，PSB 仍负责既有隧道关闭及回答中断状态。
+- **工作区级而不是会话级**：删除其中一条时，只要同一工作区还有**活动**（`status='active'`）的
   `psb:` 任务，就跳过释放且**不入账**（`reason:'workspace-in-use'`）——提前解锁会让别人接手
   正在使用的工作区。判据只能在 main 算（会话表 + 本机会话→工作区映射 + PSB 状态）。
 - 口径：先读 PSB 会话行，只有「由我占用」才 `releaseWorkspace`（PSB 侧幂等）；未占用 / 别人
@@ -2448,7 +2599,7 @@ resolveRemoteTransportCapabilities(remoteHostId): {
   「别人在用」把待释放义务与提示条一起静默丢掉。首次释放路径遇到 `unknown` 同样保守按
   「在用」跳过、不提前解锁。
 - **不**在普通 runtime close 上释放：`/clear`、换模型、漂移回收都会 close，那不是任务结束，
-  释放会让协作锁在用户还在用时被别人拿走；真正的「任务结束」= 归档 / 删除 / 应用退出。
+  释放会让协作锁在用户还在用时被别人拿走。
 - **渲染层常驻提示条（2026-11-27，T3）**：`features/remote-workspace/release/PsbPendingReleaseNotice.tsx`
   + `pendingReleaseNoticeStore.ts` 在主窗挂一次（副窗 / 侧栏窗不挂，同一账本不会渲染多份），把
   **main 账本**与**工作区级账本**（picker 放弃草稿 / 在途取消）合并成一条展示：右下角非阻塞
@@ -2464,9 +2615,9 @@ resolveRemoteTransportCapabilities(remoteHostId): {
   无 bridge 时订阅 no-op、读取空快照、重试不假成功。「N 个远程工作区」的带数量汇总文案键留给
   i18n Wave 2，当前用计数徽标表达 N。12 locale 的 `remoteWorkspace.draft.releasePending` /
   `releaseRetained` 文案已在跨组集成波次补齐。
-- **渲染层会话级事件账本（兼容层）**：只在旧 main / 旧 preload 时生效（见上），补投覆盖归档 /
-  删除 / 启动 / 可见 / pagehide；`ok:false`（新 main 已记账、负责重试）按「已送达」处理，渲染层
-  不再为同一事件排第二份重试。
+- **渲染层会话级事件账本（兼容层）**：仅对删除保留旧 main / 旧 preload 兼容补投，可在启动、
+  页面可见或 `pagehide` 时重试。读取旧账本时过滤归档记录，不补投归档释放。`ok:false`（新 main
+  已记账、负责重试）按「已送达」处理，渲染层不再为同一事件排第二份重试。
 - **IPC 接线（跨组集成波次，2026-11-27）**：共享通道 `RELEASE_SESSION_WORKSPACE` /
   `PENDING_RELEASES_GET` / `PENDING_RELEASES_RETRY` / `PENDING_RELEASES_CHANGED`，preload
   `psbRemote` 桥四个对应方法，bridge.ts 类型同步；guard 表与 main handler / preload / bridge
@@ -2476,9 +2627,10 @@ resolveRemoteTransportCapabilities(remoteHostId): {
 ### 16.5 测试与验证现状
 
 定向单测：`maker-host/__tests__/psbSessionStatus.test.ts`（TTL / 并发共享 / fail-open / 404
-清快照 / 事件失效 / 上限）、`psbWorkspaceSessionRelease.test.ts`（释放 / 幂等 / 非 psb no-op /
+清快照 / 事件失效 / 上限）、`psbWorkspaceSessionRelease.test.ts`（归档断连保留占用 / 忽略旧归档补投 /
+删除释放 / 幂等 / 非 psb no-op /
 同工作区还有活动任务 → `workspace-in-use` 跳过且不入账 / 同工作区「在用」结论 `unknown` 时
-**保留条目** / 会话归档后又被恢复成活动任务时重试**只出账不释放锁** / 账本按 `workspaceId`
+**保留条目** / 会话重新活动后重试**只出账不释放锁** / 账本按 `workspaceId`
 直接重试 / `NOT_FOUND` 等终止归因出账 / dataOwner 切号边界 / 失败记账 / 退出并行释放）、
 `remoteTransportRegistry.test.ts`（会话 + host 两档 + 退出全释放）、`remote-session-routing.test.ts`
 （能力表 / mode 单表 / 归因码 / `resolveRemoteCcTunnelStartParams` 含畸形 `psb:`）、删除
@@ -2517,7 +2669,8 @@ resolveRemoteTransportCapabilities(remoteHostId): {
 列表（发送闸门的权威读；重建判定本身仍走快照，不额外打 `sessionStatus`）；② 工作区被交接给
 别人后，下一条消息仍能读到状态一致的结果（拒绝并显示人名）；③ 无人占用行点击先弹占用确认、
 取消后不占用不选中，mine 行直接可选、不弹确认；④ 终态后下一条消息透明重绑且模型记得前文；
-⑤ 归档远程任务后工作区立即可被他人占用（同一工作区还有另一条活动远程任务时应**保持占用**）；
+⑤ 归档工作区的最后一条远程任务后，原占用仍保留；先用另一位有占用权限的用户验证不能接手，
+再由原占用者在工作区管理页显式解除占用，最后验证该用户可以占用；
 ⑥ 退出应用后 PSB 工作区不再显示本地占用；⑦ 释放失败时常驻提示条能读到 main 账本并显式重试、
 重试失败换成「占用可能仍未解除」文案（UI 已实现、单测覆盖，真机未验证）。
 

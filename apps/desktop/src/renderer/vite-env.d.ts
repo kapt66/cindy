@@ -2074,6 +2074,13 @@ interface ElectronAPI {
    * `tryGetPsbRemoteBridge()`（只读渲染）或 `getPsbRemoteBridge()`（用户显式动作）取用。
    */
   psbRemote: import('./features/remote-workspace/bridge').PsbRemoteBridge;
+  mekaWorkspaceServerStart?: (
+    input: import('../shared/meka-workspace-server-start').MekaWorkspaceServerStartRequest,
+  ) => Promise<import('../shared/meka-workspace-server-start').MekaWorkspaceServerStartView>;
+  readMekaLocalWorkspaceVcs?: (
+    sessionId: string, readId: string,
+  ) => Promise<import('../shared/meka-local-workspace-vcs').MekaLocalWorkspaceVcsResult>;
+  cancelMekaLocalWorkspaceVcs?: (readId: string) => Promise<void>;
   mekaModelFilters?: {
     readForSession(): Promise<import('../shared/meka-model-filter').MekaModelFilterSelection | null>;
   };

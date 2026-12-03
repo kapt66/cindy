@@ -17,7 +17,7 @@
  * - tier：unit（jsdom + 内存 fake bridge，无真实 PSB / Electron）。
  */
 
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -141,10 +141,9 @@ afterEach(() => {
 });
 
 describe('WorkspaceVcsNoticeHost', () => {
-  it('订阅 main 的推送并显示非阻塞横幅，点「一键清理」先走宿主确认框', async () => {
+  it('订阅 main 的推送并显示非阻塞横幅，旧一键清理不能打开确认或执行', async () => {
     const bridge = installBridge();
     renderHost();
-    // 没有通知：宿主不占位。
     expect(screen.queryByTestId('workspace-vcs-notice-host')).toBeNull();
 
     await act(async () => {
@@ -155,52 +154,31 @@ describe('WorkspaceVcsNoticeHost', () => {
     expect(host.contains(banner)).toBe(true);
     expect(banner.dataset['variant']).toBe('banner');
     expect(banner.dataset['advisory']).toBe('true');
-    expect(banner.textContent).toContain('检测到未提交修改（1 个检出）');
-    // 悬浮容器不遮断输入：advisory 是建议，不是模态。
     expect(host.getAttribute('data-placement')).toBe('bottom-right');
-
-    // 不可逆动作：宿主已有确认框能力，点一下**直接**弹宿主确认（不再叠加 View 的内联两步确认，
-    // 否则用户要点两次）；此时没有发出任何后端动作。
-    fireEvent.click(screen.getByText('一键清理'));
-    expect(screen.queryByTestId('workspace-vcs-confirm')).toBeNull();
-    const dialog = await screen.findByRole('alertdialog');
-    expect(within(dialog).getByText('remoteWorkspace.vcs.confirm.title')).toBeTruthy();
-    // 确认框必须列出确认范围（检出路径 + 未提交修改数），而不是只说「1 个检出」。
-    expect(dialog.textContent).toContain(
-      'remoteWorkspace.vcs.projectLine#.,p4,3',
-    );
+    expect(banner.textContent).toContain('检测到未提交修改（1 个检出）');
+    expect(within(banner).queryByRole('button', { name: '一键清理' })).toBeNull();
+    expect(within(banner).getByRole('button', { name: 'remoteWorkspace.vcs.detailsShow' })).toBeTruthy();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(bridge.runWorkspaceVcsAction).not.toHaveBeenCalled();
-
-    // 取消：不执行。
-    fireEvent.click(within(dialog).getByRole('button', { name: 'commonUi.confirmDialog.cancel' }));
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-    expect(bridge.runWorkspaceVcsAction).not.toHaveBeenCalled();
-    // 横幅仍在（提示没被误清掉）。
-    expect(screen.getByTestId('workspace-vcs-notice-host')).toBeTruthy();
   });
 
-  it('在宿主确认框确认后只按 kind + confirm:true 执行清理', async () => {
+  it('旧阻断提示也不触发清理，关闭时只清提示缓存', async () => {
     const bridge = installBridge();
     renderHost();
     await act(async () => {
-      pushNotice(ADVISORY);
+      pushNotice(NON_ADVISORY);
     });
 
-    fireEvent.click(screen.getByText('一键清理'));
-    const dialog = await screen.findByRole('alertdialog');
-    expect(bridge.runWorkspaceVcsAction).not.toHaveBeenCalled();
-
-    // Host 传给确认框的 confirmText 就是 View 的确认动作文案（同一把尺子）；点击宿主框的确认。
-    fireEvent.click(
-      within(dialog).getByRole('button', { name: 'remoteWorkspace.vcs.confirm.action' }),
-    );
-    await waitFor(() =>
-      expect(bridge.runWorkspaceVcsAction).toHaveBeenCalledWith({
-        workspaceId: 'ws-1',
-        kind: 'clean-workspace',
-        confirm: true,
-      }),
-    );
+    const banner = screen.getByTestId('workspace-vcs-notice');
+    expect(banner.dataset['advisory']).toBe('false');
+    expect(banner.textContent).toContain(NON_ADVISORY.messageZh);
+    expect(within(banner).queryByRole('button', { name: 'remoteWorkspace.vcs.action.clean-workspace' })).toBeNull();
+    await act(async () => {
+      fireEvent.click(within(banner).getByRole('button', { name: 'remoteWorkspace.vcs.dismiss' }));
+    });
+    expect(bridge.runWorkspaceVcsAction).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'ws-1', kind: 'continue' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByTestId('workspace-vcs-notice-host')).toBeNull();
   });
 
   it('多工作区并存时只显示最近更新的一条，并带工作区名', async () => {

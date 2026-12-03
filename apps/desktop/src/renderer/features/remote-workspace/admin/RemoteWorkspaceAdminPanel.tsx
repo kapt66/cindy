@@ -14,18 +14,18 @@
  *      次要色）→ 占用；**目录名就是主标题，页头不再单独显示目录段**。三块靠左紧凑、
  *      `min-w-0 + truncate`、`flex-nowrap`，长名称截断、绝不换行、不推高布局；右侧是通用操作按钮
  *      （占用 / 解除占用、在网页打开，`shrink-0` 靠右，不与信息行抢位）。
- *   2. 分类导航（分段控件）：`远程连接 / 版本控制 / 设置`，**左对齐紧凑排列**（inline 轨道、
+ *   2. 分类导航（分段控件）：`概览 / 版本控制 / 远程连接`，**左对齐紧凑排列**（inline 轨道、
  *      固定内边距、不拉伸铺满、不参与 space-between）。
  *   3. 内容区：
  *      - 远程连接 = 横条控制区（启动 / 停止同一个按钮切换、详情浮层、串流信息、全屏 + 状态文案）+ 占满剩余高度的
  *        串流画面；详情是 Popover 浮层，不改变任何布局高度；
- *      - 版本控制 / 设置 = 统一风格的「后续提供」占位空态（不放假按钮）；
- *        版本控制在 main 有版本控制检查通知时显示内联提示条 `WorkspaceVcsNoticeView
- *        variant="inline"`（查看详情 / 一键清理 / 继续），没有通知时回落到同一个占位空态；
+ *      - 概览 = 工作区的占用、会话、桌面和串流状态，未提供的数据不推断；
+ *      - 版本控制在 main 有版本控制检查通知时显示内联提示条 `WorkspaceVcsNoticeView
+ *        variant="inline"`（查看详情 / 一键清理 / 继续），仓库操作由版本控制面板处理；
  *      - 没有可用工作区 / 读不到 / 旧 preload 没有管理桥时，内容区显示对应空态，但页头与
  *        分类导航**始终保留**（页面结构不变）。
  *
- * **分类切换保活（2026-11-26 独立审查 r4 P1）**：切到版本控制 / 设置**不卸载**远程连接面板
+ * **分类切换保活（2026-11-26 独立审查 r4 P1）**：切到概览 / 版本控制**不卸载**远程连接面板
  * （只 `hidden` 起来），已建立的串流继续；只有页签不可见 / 关闭 / 换工作区才自动释放观看名额。
  * 旧实现按分类卸载连接区并静默停播：用户看一眼「版本控制」回来就得重新点启动。
  *
@@ -42,17 +42,14 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  GitBranch,
   MonitorCog,
   RefreshCw,
-  Settings2,
   TriangleAlert,
   type LucideIcon,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
-import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import type { TabKindBodyProps } from '@/features/right-sidebar/types';
 import { cn } from '@/lib/utils';
@@ -69,12 +66,17 @@ import {
   psbWorkspaceTemplateMachineText,
 } from '../dialog/psbWorkspaceDisplay';
 import { formatWorkspaceOccupancy } from '../occupancyLabel';
+import { refreshRemoteWorkspaces } from '../sidebar/remoteWorkspaceStatusStore';
+import { MekaWorkspaceVcsPanel } from '../vcs/MekaWorkspaceVcsPanel';
 import {
   rememberWorkspaceVcsNoticeWorkspaceLabel,
   useWorkspaceVcsNotice,
 } from '../vcs/vcsNoticeStore';
 import { WorkspaceVcsNoticeView } from '../vcs/WorkspaceVcsNoticeView';
 
+import { MekaRemoteWorkspaceOverview } from './MekaRemoteWorkspaceOverview';
+import { MekaWorkspaceManagementShell } from './MekaWorkspaceManagementShell';
+import { MekaWorkspaceTransfer } from './MekaWorkspaceTransfer';
 import { RemoteWorkspaceAdminActions } from './RemoteWorkspaceAdminActions';
 import { RemoteWorkspaceAdminConnection } from './RemoteWorkspaceAdminConnection';
 import { useWorkspaceAdminContext } from './useWorkspaceAdminContext';
@@ -82,19 +84,18 @@ import { useWorkspaceAdminContext } from './useWorkspaceAdminContext';
 /** 页签自身不存任何东西：看哪个工作区由主进程解析，不落盘。 */
 export type RemoteWorkspaceAdminTabState = Record<string, never>;
 
-/** 三个分类；`kind` 名保留旧值不变，只改展示。 */
-export type RemoteWorkspaceAdminCategory = 'connection' | 'versionControl' | 'settings';
+export type RemoteWorkspaceAdminCategory = 'mekaOverview' | 'versionControl' | 'connection';
 
 const CATEGORY_VALUES: readonly RemoteWorkspaceAdminCategory[] = [
-  'connection',
+  'mekaOverview',
   'versionControl',
-  'settings',
+  'connection',
 ];
 
 const CATEGORY_LABEL_KEYS: Record<RemoteWorkspaceAdminCategory, string> = {
+  mekaOverview: 'remoteWorkspace.admin.categories.mekaOverview',
   connection: 'remoteWorkspace.admin.categories.connection',
   versionControl: 'remoteWorkspace.admin.categories.versionControl',
-  settings: 'remoteWorkspace.admin.categories.settings',
 };
 
 const EMPTY_VALUE = '—';
@@ -187,7 +188,7 @@ function WorkspaceHeader({
     <div
       data-testid="remote-workspace-admin-workspace-line"
       data-stale={context ? String(stale) : undefined}
-      className="flex h-10 shrink-0 flex-nowrap items-center gap-2 overflow-hidden whitespace-nowrap border-b border-[var(--border-default)] px-2.5"
+      className="flex h-10 shrink-0 flex-nowrap items-center gap-2 overflow-hidden whitespace-nowrap border-b border-[var(--border-default)] px-2.5 [container-type:inline-size]"
     >
       <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-hidden">
         <MonitorCog size={13} className="shrink-0 text-[var(--text-tertiary)]" aria-hidden />
@@ -285,13 +286,22 @@ export function RemoteWorkspaceAdminPanel({
     localSessionId,
     enabled: visible,
   });
-  const [category, setCategory] = useState<RemoteWorkspaceAdminCategory>('connection');
+  const [category, setCategory] = useState<RemoteWorkspaceAdminCategory>('mekaOverview');
+  const [hasOpenedMekaConnection, setHasOpenedMekaConnection] = useState(false);
+  const [mekaOverviewRefreshVersion, setMekaOverviewRefreshVersion] = useState(0);
+  const refreshMekaOverview = async () => {
+    await refresh();
+    setMekaOverviewRefreshVersion((version) => version + 1);
+  };
+  const refreshMekaAfterTransfer = async () => {
+    await Promise.all([refreshMekaOverview(), refreshRemoteWorkspaces(true)]);
+  };
   /**
    * 当前工作区的版本控制检查通知（CINDY-RW-10，2026-11-26）。
    *
    * 数据来自 main 的广播（占用 / 释放时缓存后广播）与本 hook 首次挂载 / 换工作区时的兜底读；
    * 页面**不解析也不拼** method/path/body——「查看详情 / 一键清理 / 继续」由 View 按 kind 调
-   * `runWorkspaceVcsAction`。有 notice 时版本控制分类显示内联提示条，没有则保留原占位空态。
+   * `runWorkspaceVcsAction`。有 notice 时版本控制分类显示内联提示条，不影响仓库面板。
    * 按 `context.workspaceId` 过滤：换工作区后旧工作区的提示不会串到新工作区的页面上。
    */
   const vcsNotice = useWorkspaceVcsNotice(context?.workspaceId ?? null);
@@ -319,8 +329,6 @@ export function RemoteWorkspaceAdminPanel({
       CATEGORY_VALUES.map((value) => ({
         value,
         label: t(CATEGORY_LABEL_KEYS[value]),
-        id: `remote-workspace-admin-category-${value}`,
-        'aria-controls': `remote-workspace-admin-category-panel-${value}`,
       })),
     [t],
   );
@@ -390,92 +398,80 @@ export function RemoteWorkspaceAdminPanel({
     : null;
 
   const versionControlContent = (): ReactNode => {
-    // 版本控制分类的挂载点（CINDY-RW-10）：main 广播过 advisory / 旧版 409 时，展示内联
-    // 提示与处置动作；没有通知时保留统一占位空态（不放假按钮）。
-    if (!vcsNotice) {
-      return (
-        <AdminEmptyState
-          testId="remote-workspace-admin-version-control"
-          icon={GitBranch}
-          title={t('remoteWorkspace.admin.categories.versionControl')}
-          hint={t('remoteWorkspace.admin.placeholderComingSoon')}
-        />
-      );
-    }
+    if (!context) return null;
     return (
       <div
         data-testid="remote-workspace-admin-version-control"
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto p-2.5"
+        className="flex min-h-0 flex-1 flex-col"
       >
-        <WorkspaceVcsNoticeView
-          workspaceId={vcsNotice.workspaceId}
-          workspaceLabel={workspaceName || vcsNotice.workspaceLabel}
-          notice={vcsNotice.notice}
-          variant="inline"
-          readOnly={vcsReadOnly}
-          readOnlyHint={vcsReadOnlyHint}
-          onResolved={async (result) => {
-            // 清理已接受（202 异步）后先刷新事实，View 会在刷新完成后再弹成功 toast。
-            if (result.kind === 'clean-workspace' && result.accepted) await refresh();
-          }}
-        />
+        {vcsNotice ? (
+          <div className="shrink-0 px-2.5 py-1.5">
+            <WorkspaceVcsNoticeView
+              workspaceId={vcsNotice.workspaceId}
+              workspaceLabel={workspaceName || vcsNotice.workspaceLabel}
+              notice={vcsNotice.notice}
+              variant="inline"
+              readOnly={vcsReadOnly}
+              readOnlyHint={vcsReadOnlyHint}
+              onResolved={async (result) => {
+                if (result.kind === 'clean-workspace' && result.accepted) await refresh();
+              }}
+            />
+          </div>
+        ) : null}
+        {!vcsReadOnly ? (
+          <MekaWorkspaceVcsPanel
+            workspaceId={context.workspaceId}
+            mekaBindingKey={JSON.stringify([localSessionId, context.viewerSessionId])}
+            canWrite={context.occupancy.occupied && context.occupancy.byMe}
+            enabled={visible && category === 'versionControl'}
+          />
+        ) : null}
       </div>
     );
   };
 
-  const settingsContent = (): ReactNode => (
-    <AdminEmptyState
-      testId="remote-workspace-admin-settings"
-      icon={Settings2}
-      title={t('remoteWorkspace.admin.categories.settings')}
-      hint={t('remoteWorkspace.admin.placeholderComingSoon')}
-    />
-  );
-
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <WorkspaceHeader
+    <MekaWorkspaceManagementShell
+      idPrefix="remote-workspace-admin-category"
+      navigationTestId="remote-workspace-admin-categories"
+      label={t('remoteWorkspace.admin.mekaManagementTitle')}
+      tabs={options}
+      active={category}
+      onSelect={(value) => {
+        if (value === 'connection') setHasOpenedMekaConnection(true);
+        setCategory(value);
+      }}
+      header={<WorkspaceHeader
         context={status === 'ready' ? context : null}
         actions={
           status === 'ready' && context ? (
-            <RemoteWorkspaceAdminActions context={context} onChanged={refresh} />
+            <>
+              <MekaWorkspaceTransfer context={context} onRefresh={refreshMekaAfterTransfer} />
+              <RemoteWorkspaceAdminActions context={context} onChanged={refresh} visible={visible} />
+            </>
           ) : undefined
         }
-      />
-      {/* stale 降级说明：固定信息仍在上方页头显示，这里只解释「为什么状态读不到」+ 重试。 */}
-      {status === 'ready' && context && psbAdminContextIsStale(context) ? (
+      />}
+      afterHeader={status === 'ready' && context && psbAdminContextIsStale(context) ? (
         <WorkspaceStaleNotice context={context} onRefresh={() => void refresh()} />
-      ) : null}
-      {/* 分类导航：左对齐紧凑排列 —— inline 轨道按内容宽度排布，靠左，不拉伸铺满，
-          也不参与 space-between（用户 2026-11-26 口径）。 */}
-      <div
-        data-testid="remote-workspace-admin-categories"
-        className="flex shrink-0 items-center justify-start border-b border-[var(--border-default)] px-2.5 py-1.5"
-      >
-        <SegmentedControl
-          value={category}
-          options={options}
-          onValueChange={setCategory}
-          role="tablist"
-          aria-label={t('remoteWorkspace.admin.title')}
-          className="w-max max-w-full"
-        />
-      </div>
-      <div
-        id={`remote-workspace-admin-category-panel-${category}`}
-        role="tabpanel"
-        aria-labelledby={`remote-workspace-admin-category-${category}`}
-        className="flex min-h-0 flex-1 flex-col"
-      >
+      ) : undefined}
+      body={<>
         {contextState ??
           (category === 'versionControl' ? (
             versionControlContent()
-          ) : category === 'settings' ? (
-            settingsContent()
+          ) : category === 'mekaOverview' && context ? (
+            <MekaRemoteWorkspaceOverview
+              context={context}
+              visible={visible}
+              localSessionId={localSessionId}
+              refreshVersion={mekaOverviewRefreshVersion}
+              onRefresh={refreshMekaOverview}
+            />
           ) : null)}
         {/* 远程连接面板**保活**：切到别的分类只隐藏，不卸载（串流不因此中断 / 释放名额）；
             只有页签不可见 / 关闭 / 换工作区时连接区才卸载并释放观看名额。 */}
-        {context && !contextState ? (
+        {status === 'ready' && context && hasOpenedMekaConnection ? (
           <div
             data-testid="remote-workspace-admin-connection-panel"
             aria-hidden={category === 'connection' ? undefined : true}
@@ -490,7 +486,7 @@ export function RemoteWorkspaceAdminPanel({
             />
           </div>
         ) : null}
-      </div>
-    </div>
+      </>}
+    />
   );
 }

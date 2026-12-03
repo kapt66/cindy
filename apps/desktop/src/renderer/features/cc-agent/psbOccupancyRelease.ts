@@ -3,18 +3,15 @@
  *
  * ## 为什么需要这一层
  *
- * PSB 的「占用」是写操作协作锁，**没有 TTL**：谁占着，别人就改不了那个工作区，只能去 PSB
- * 网页手动解除。Cindy 之前只在「放弃草稿」时归还（`releasePsbDraftTarget`），而**成功发出
- * 首条消息之后**占用被本地会话接手，从此没有任何释放路径：归档、删除任务、退出应用都不还
- * —— 一条已经结束的任务会永久锁住那台远端工作区。
+ * PSB 的「占用」是没有 TTL 的工作区写权限。归档只整理本地任务而不解除占用，
+ * 旧版留下的归档释放记录不再补投。
  *
  * ## 权威在 main（2026-11-27 审查 s5/s8 P1）
  *
- * 释放的事实判断与**触发**都归 main：归档 / 删除落库后，main 的终态 observer
+ * 释放的事实判断与**触发**都归 main：删除落库后，main 的终态 observer
  * （`localDb/ipc/sessions.ts` 的 `setTerminalSessionStatusObserver`）已经发起释放，main 同时掌握
  * 「这条本地会话 → PSB 会话 → 工作区」的账本、其它会话的活动状态和「同一工作区还有没有别的
- * 任务」，因此也只有它能正确回答「现在能不能解锁」。渲染层若也为同一次归档再报一次，就是
- * **一次归档两轮 PSB 请求**，还会和 main 的账本双记账。
+ * 任务」，因此也只有它能正确回答「现在能不能解锁」。渲染层不重复发起释放或记账。
  *
  * 所以本模块从「生命周期触发层」降级为**旧 main 的兼容账本**：
  *   - 新 main（`psbBridgeHasMethod(bridge, 'releaseWorkspaceForSession')` 为真）→ 渲染层零调用
@@ -24,8 +21,7 @@
  *
  * ## 幂等
  *
- * `releaseWorkspaceForSession` 必须幂等（main 侧按本地会话 id 去重）：同一会话被归档后又删除、
- * 或页面卸载与用户动作同时触发，都不会重复释放别人的/自己的占用。本模块的账本只保证
+ * `releaseWorkspaceForSession` 必须幂等。本模块的账本只保证
  * 「**事件至少送达一次**」，不判断占用最终状态——那是 main 的事实。
  */
 import {
@@ -45,7 +41,6 @@ const log = createLogger('psbOccupancyRelease');
 
 /** 结束本地任务的原因（main 只用它做归因 / 日志，不改变释放判据）。 */
 export type PsbOccupancyReleaseReason =
-  | 'session-archived'
   | 'session-deleted'
   | 'session-stopped'
   | 'app-quit';
@@ -74,7 +69,7 @@ export interface PsbOccupancyReleaseRecord {
  * 只在「旧 main 没有终态 observer」时用这份账本保证「结束事件至少送达 main 一次」。
  *
  * 这个方法本身也是**能力探测位**：存在 = 新 main 自己拥有会话结束释放（`main-authority`），
- * 渲染层不再为同一次归档重复上报（见文件头）。
+ * 渲染层不再为同一次删除重复上报（见文件头）。
  */
 export interface PsbOccupancyReleaseDeps {
   /** 默认读 `window.electronAPI.psbRemote`（测试注入）。 */
@@ -140,8 +135,7 @@ function parseStoredRecord(value: unknown): PsbOccupancyReleaseRecord | null {
   if (!isRecord(value)) return null;
   const reason = value.reason;
   if (
-    reason !== 'session-archived'
-    && reason !== 'session-deleted'
+    reason !== 'session-deleted'
     && reason !== 'session-stopped'
     && reason !== 'app-quit'
   ) {

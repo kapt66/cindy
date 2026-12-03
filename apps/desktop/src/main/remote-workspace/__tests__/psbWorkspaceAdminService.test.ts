@@ -206,7 +206,7 @@ function subscribeUnavailable(
 
 /** 可变的 PSB 行为：测试中途改它就等于「PSB 的事实变了」，不必重建服务实例。 */
 interface RemoteBehavior {
-  listWorkspaces: () => Promise<PsbRemoteWorkspace[]>;
+  listWorkspaces: (input?: { clientId?: string }) => Promise<PsbRemoteWorkspace[]>;
   sessionStatus: (sessionId: string) => Promise<PsbSessionStatusResult>;
   streamStatus: (sessionId: string) => Promise<PsbSessionStreamStatus>;
   startStream: (sessionId: string) => Promise<PsbSessionStreamStatus>;
@@ -303,7 +303,7 @@ function createRemote(
   withoutAccessEnsure = false,
 ): PsbAdminRemotePort {
   return {
-    listWorkspaces: () => behavior.listWorkspaces(),
+    listWorkspaces: (input) => behavior.listWorkspaces(input),
     sessionStatus: (sessionId) => behavior.sessionStatus(sessionId),
     subscribeWorkspaceStream: async (workspaceId) => {
       calls.subscribed.push(workspaceId);
@@ -514,6 +514,53 @@ describe('管理页：当前工作区解析', () => {
     expect(harness.subscribeCalls).toHaveLength(0);
     expect(harness.createSessionCalls).toHaveLength(0);
     expect(harness.lockChecks).toHaveLength(0);
+  });
+
+  it('filters overview peers by exact machine and project template and reuses the resolving list', async () => {
+    const sibling = workspaceRow({ id: 'peer', directoryName: 'peer-dir' });
+    const listWorkspaces = vi.fn(async () => [
+      workspaceRow(), sibling, sibling,
+      workspaceRow({ id: 'other-machine', clientId: 'elsewhere' }),
+      workspaceRow({ id: 'other-project', templateKey: 'elsewhere' }),
+    ]);
+    const harness = createHarness({ behavior: { listWorkspaces } });
+    harness.deps.store.rememberWorkspace(WORKSPACE_ID);
+    const { context } = await harness.service.context({});
+    expect(listWorkspaces).toHaveBeenCalledTimes(1);
+    expect(context?.mekaOverview?.otherWorkspaces).toMatchObject([
+      { id: 'peer', directoryName: 'peer-dir', occupancy: { personName: '我', occupiedAt: 1 } },
+    ]);
+  });
+
+  it('returns the live context before supplemental reads, coalesces the list, and isolates list failures', async () => {
+    let settle!: (rows: PsbRemoteWorkspace[]) => void;
+    const listWorkspaces = vi.fn(() => new Promise<PsbRemoteWorkspace[]>((resolve) => {
+      settle = resolve;
+    }));
+    const harness = createHarness({
+      behavior: { localRemoteHostId: 'psb:psb-user-session', listWorkspaces },
+    });
+    const { context } = await harness.service.context({ localSessionId: 'local-1' });
+    expect(listWorkspaces).not.toHaveBeenCalled();
+    expect(context).toMatchObject({
+      workspaceId: WORKSPACE_ID,
+      stale: false,
+      occupancy: { occupied: true, byMe: true },
+      mekaOverview: { occupiedAt: 1, sessionCount: 1 },
+    });
+    const readList = () => harness.service.context({
+      localSessionId: 'local-1', mekaReadOtherWorkspaces: true,
+    });
+    const first = readList();
+    const second = readList();
+    expect(listWorkspaces).toHaveBeenCalledExactlyOnceWith({ clientId: 'client-pack' });
+    expect((await harness.service.context({ localSessionId: 'local-1' })).context?.workspaceId).toBe(WORKSPACE_ID);
+    settle([workspaceRow(), workspaceRow({ id: 'peer' })]);
+    for (const result of await Promise.all([first, second])) {
+      expect(result.mekaOtherWorkspaces?.workspaces).toMatchObject([{ id: 'peer' }]);
+    }
+    listWorkspaces.mockRejectedValueOnce(new Error('offline'));
+    expect((await readList()).mekaOtherWorkspaces).toEqual({ workspaceId: WORKSPACE_ID, workspaces: null });
   });
 
   it('PSB 没给模板标题 / 只给空白时 templateTitle 归一为 null（页头省略模板段）', async () => {
@@ -1422,14 +1469,23 @@ describe('管理页：启动串流前必须确保桌面访问 running', () => {
               messageKey: 'remoteWorkspace.error.occupiedByOther',
               message: '李四',
             }
-          : {
+          : reason === 'failed'
+            ? {
+                code: 'UNITY_VERSION_UNSET',
+                messageKey: 'remoteWorkspace.admin.streamUnityVersionUnset',
+                message: null,
+              }
+            : {
               code: 'PSB_STREAM_ACCESS_STARTING',
               messageKey: 'remoteWorkspace.admin.streamAccessStarting',
               message: null,
               streamAccessState: 'starting' as const,
             };
       const harness = createHarness({
-        behavior: { ensureWorkspaceAccess: async () => ({ ok: false, reason, failure }) },
+        behavior: {
+          localRemoteHostId: 'psb:psb-user-session',
+          ensureWorkspaceAccess: async () => ({ ok: false, reason, failure }),
+        },
       });
 
       const error = (await harness.service
@@ -1440,6 +1496,13 @@ describe('管理页：启动串流前必须确保桌面访问 running', () => {
       expect(harness.subscribeCalls).toHaveLength(0);
       expect(harness.startStreamCalls).toHaveLength(0);
       expect(harness.createSessionCalls).toHaveLength(0);
+      if (reason === 'failed') {
+        const { context } = await harness.service.context({ localSessionId: 'local-1' });
+        expect(context?.workspaceId).toBe(WORKSPACE_ID);
+        expect(context?.availability ?? 'live').toBe('live');
+        expect(harness.ensureAccessCalls).toEqual([WORKSPACE_ID]);
+        expect(harness.subscribeCalls).toHaveLength(0);
+      }
     },
   );
 

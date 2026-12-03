@@ -23,20 +23,24 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { openRemoteWorkspaceAdminTab } from './remoteWorkspaceAdminTab';
 import { shouldShowRemoteWorkspaceAdminEntry } from '../stream/psbStreamSession';
+import { resolveMekaWorkspaceManagementTarget, type MekaWorkspaceManagementSession } from './mekaWorkspaceManagementTarget';
 
 export function RemoteWorkspaceAdminButton({
   sessionId,
   remoteHostId,
+  session,
   className,
 }: {
   /** 当前打开的会话 id（没有打开会话时为 null / undefined）。 */
   sessionId: string | null | undefined;
   /** 该会话的远端身份；只有 `psb:` 才渲染。 */
   remoteHostId: string | null | undefined;
+  session?: MekaWorkspaceManagementSession | null;
   className?: string;
 }) {
   const { t } = useTranslation();
-  if (!shouldShowRemoteWorkspaceAdminEntry({ sessionId, remoteHostId })) return null;
+  if (!shouldShowRemoteWorkspaceAdminEntry({ sessionId, remoteHostId }) &&
+      !(session?.id === sessionId && resolveMekaWorkspaceManagementTarget(session))) return null;
 
   return (
     <Button
@@ -51,7 +55,7 @@ export function RemoteWorkspaceAdminButton({
       onClick={() => openRemoteWorkspaceAdminTab({ sessionId })}
     >
       <MonitorCog size={13} aria-hidden />
-      {t('remoteWorkspace.admin.title')}
+      {t('remoteWorkspace.admin.mekaManagementTitle')}
     </Button>
   );
 }

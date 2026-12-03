@@ -172,7 +172,7 @@ const KIND_LABEL_KEY: Record<BuiltinTabKindId, string> = {
   'background-tasks': 'rightSidebar.tabs.kinds.backgroundTasks',
   'resource-usage': 'rightSidebar.tabs.kinds.resourceUsage',
   'cindy-make': 'settings.cindyMake.title',
-  'remote-workspace-admin': 'remoteWorkspace.admin.title',
+  'remote-workspace-admin': 'remoteWorkspace.admin.mekaManagementTitle',
   'plugin-view': 'rightSidebar.tabs.kinds.pluginView',
   'plugin-task': 'rightSidebar.tabs.kinds.pluginTask',
 };

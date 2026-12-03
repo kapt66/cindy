@@ -36,6 +36,7 @@ import {
 } from './psb-remote-workspace';
 import type {
   PsbDesktopSessionState,
+  PsbRemoteWorkspace,
   PsbSessionStreamStatus,
   PsbStreamEvent,
   PsbStreamReasonCode,
@@ -54,6 +55,8 @@ import type {
 export const PSB_ADMIN_CHANNELS = {
   /** 读当前工作区上下文（页面顶部信息条的唯一数据源）。 */
   CONTEXT: 'psb-remote:admin-context',
+  MEKA_TRANSFER_RECIPIENTS: 'psb-remote:admin-meka-transfer-recipients',
+  MEKA_TRANSFER_OCCUPANCY: 'psb-remote:admin-meka-transfer-occupancy',
   /** main → renderer：当前工作区上下文变化（工作区 / 占用 / 桌面会话状态 / 观看端绑定）。 */
   CONTEXT_CHANGED: 'psb-remote:admin-context-changed',
   /**
@@ -100,7 +103,39 @@ export interface PsbWorkspaceAdminOccupancy {
   readonly byMe: boolean;
   /** 占用人显示名（未占用时 `''`）。 */
   readonly personName: string;
+  readonly mekaTransferSnapshot?: MekaWorkspaceTransferSnapshot;
 }
+
+export type MekaAdminOtherWorkspace = Pick<
+  PsbRemoteWorkspace,
+  'id' | 'title' | 'directoryName' | 'clientName' | 'clientOnline' | 'state' | 'usable' | 'unusableReason'
+> & {
+  readonly occupancy: PsbWorkspaceAdminOccupancy & { readonly occupiedAt: number | null };
+};
+
+export interface MekaWorkspaceTransferSnapshot {
+  readonly expectedPersonId: string;
+  readonly expectedOccupiedAt: number;
+}
+
+export interface MekaWorkspaceTransferRequest extends MekaWorkspaceTransferSnapshot {
+  readonly workspaceId: string;
+  readonly recipientId: string;
+}
+
+export interface MekaWorkspaceTransferRecipient {
+  readonly personId: string;
+  readonly name: string;
+}
+
+export type MekaWorkspaceTransferCandidates =
+  | readonly MekaWorkspaceTransferRecipient[]
+  | { readonly kind: 'pending' | 'meka-cleared' };
+
+export type MekaWorkspaceTransferResult =
+  | { readonly kind: 'transferred' }
+  | { readonly kind: 'rejected'; readonly reason: 'occupancy-changed' | 'busy' | 'unavailable' }
+  | { readonly kind: 'pending' };
 
 /**
  * 该工作区的桌面会话状态（PSB 下发的三态 + `null` = 不知道）。
@@ -192,6 +227,13 @@ export interface PsbWorkspaceAdminContext {
    */
   readonly state: PsbWorkspaceState | null;
   readonly occupancy: PsbWorkspaceAdminOccupancy;
+  readonly mekaOverview?: {
+    readonly readsAvailable?: boolean;
+    readonly occupiedAt: number | null;
+    readonly sessionCount: number | null;
+    readonly captureActive: boolean | null;
+    readonly otherWorkspaces?: readonly MekaAdminOtherWorkspace[] | null;
+  };
   readonly desktopSession: PsbWorkspaceAdminDesktopSession;
   /**
    * 「此刻为什么没有画面」的 PSB 机器码（`NO_DESKTOP_SESSION` / …）；没有则 `null`。
@@ -247,6 +289,20 @@ export interface PsbWorkspaceAdminContext {
  */
 export interface PsbWorkspaceAdminContextResult {
   readonly context: PsbWorkspaceAdminContext | null;
+  readonly mekaViewerCount?: {
+    readonly workspaceId: string;
+    readonly subscribers: number | null;
+  };
+  readonly mekaOtherWorkspaces?: {
+    readonly workspaceId: string;
+    readonly workspaces: readonly MekaAdminOtherWorkspace[] | null;
+  };
+}
+
+export interface MekaWorkspaceAdminContextRequest {
+  readonly localSessionId?: string | null;
+  readonly mekaReadViewerCount?: boolean;
+  readonly mekaReadOtherWorkspaces?: boolean;
 }
 
 /**

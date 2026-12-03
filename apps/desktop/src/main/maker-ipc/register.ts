@@ -1181,7 +1181,7 @@ import {
 } from '../maker-host/psb-session-status.js';
 import {
   installPsbWorkspaceReleasePorts,
-  releasePsbWorkspaceForSession,
+  handleMekaPsbTerminalSessionStatus,
 } from '../maker-host/psb-workspace-session-release.js';
 import { releaseRemoteHostTransport } from '../maker-host/remoteTransportRegistry.js';
 import { commitRemoteSessionRebindWithPorts } from '../localDb/contextRebuildPersistence.js';
@@ -21399,12 +21399,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     read: (psbSessionId) => getPsbRemoteService().sessionStatus(psbSessionId),
     logger: log,
   });
-  // 会话结束（归档 / 删除）→ 释放它占用的 PSB 工作区（幂等、失败记账、不阻断状态写入）。
-  // 注册槽在 localDb/ipc/sessions.ts 的终态清理收口点；远端身份在这里解析（localDb 不认识前缀）。
-  //
-  // **这是会话结束释放的唯一权威**（二轮审查 s5/s8 P1）：归档 / 删除落库后由下面的终态
-  // observer 发起，渲染层不再对同一个动作重复上报（否则一次归档 = 两轮 PSB 请求）。渲染层
-  // 只保留「旧 main / 旧 preload 没有终态释放」的兼容账本（`psbOccupancyRelease.ts`）。
+  // 归档只关闭 PSB 隧道，删除才做占用释放；统一在任务状态落库后处理。
   installPsbWorkspaceReleasePorts({
     readSessionStatus: (psbSessionId) => getPsbRemoteService().sessionStatus(psbSessionId),
     releaseWorkspace: async (workspaceId) => {
@@ -21416,7 +21411,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await releaseRemoteTransport(sessionId, 'session-end').catch(() => undefined);
       await releaseRemoteHostTransport(remoteHostId, 'session-end').catch(() => undefined);
     },
-    // 工作区锁是**工作区级**：归档一条任务时，同工作区还有活动任务就不能提前解锁
+    // 工作区锁是**工作区级**：删除一条任务时，同工作区还有活动任务就不能提前解锁
     // （否则别人接手正在跑的工作区）。判据要同时看会话表与「会话→工作区」本机映射。
     listActivePsbSessions: async () => {
       const rows = await listActiveRemoteSessions();
@@ -21442,14 +21437,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     void (async () => {
       try {
         const remoteHostId = await readSessionRemoteHostIdCached(sessionId);
-        if (!parsePsbRemoteHostId(remoteHostId)) return;
-        await releasePsbWorkspaceForSession({
-          sessionId,
-          remoteHostId,
-          reason: status === 'deleted' ? 'session-deleted' : 'session-archived',
-        });
+        await handleMekaPsbTerminalSessionStatus({ sessionId, remoteHostId }, status);
       } catch (error) {
-        log.warn('psb workspace release at session end skipped', {
+        log.warn('psb terminal session cleanup skipped', {
           sessionId,
           status,
           error: error instanceof Error ? error.message : String(error),

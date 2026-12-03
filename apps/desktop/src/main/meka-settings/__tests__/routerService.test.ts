@@ -270,6 +270,26 @@ describe('MekaRouterService', () => {
     expect(incomplete.client.listRoutes).not.toHaveBeenCalled();
   });
 
+  it('invalidates a local VCS read revision on a new connection or a changed project binding', async () => {
+    const fixture = setup({ routerUrl: 'https://router.example/', routerUsername: 'first',
+      projectRemoteInstanceIds: { project: ['stable'] } });
+    fixture.secrets.set('meka.router.sessionToken', 'existing-session');
+    fixture.secrets.set('meka.router.clientKey', 'existing-client-key');
+    const read = fixture.service.getMekaLocalVcsRevision;
+    const initial = await read('project', 'stable');
+    expect(initial).toMatch(/^[a-f0-9]{64}$/);
+    expect(fixture.client.listInstances).not.toHaveBeenCalled();
+    await fixture.service.setProjectBindings('project', ['stable', 'second']);
+    await expect(read('project', 'stable')).resolves.toBeNull();
+    await fixture.service.setProjectBindings('project', ['stable']);
+    const rebound = await read('project', 'stable');
+    expect(rebound).not.toBe(initial);
+    await fixture.service.connect('https://other-router.example/', 'second', 'synthetic-password');
+    const newConnection = await read('project', 'stable');
+    expect(newConnection).toMatch(/^[a-f0-9]{64}$/);
+    expect(newConnection).not.toBe(rebound);
+  });
+
   it('routes a previously saved HTTP origin through the production HTTPS Router', async () => {
     const fixture = setup({ routerUrl: 'http://retired-router.example/' });
     fixture.secrets.set('meka.router.sessionToken', 'existing-session');

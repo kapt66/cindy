@@ -44,6 +44,13 @@ import {
   type PsbWorkspaceVcsNoticeResult,
 } from '../../shared/psb-workspace-vcs.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
+import { MEKA_WORKSPACE_VCS_CHANNEL, readMekaVcsRequest } from '../../shared/meka-workspace-vcs.js';
+import { MEKA_WORKSPACE_RELEASE_CHANNELS } from '../../shared/meka-workspace-release.js';
+import {
+  mekaLegacyReleaseConflict,
+  readMekaWorkspaceReleaseConfirmation,
+  readMekaWorkspaceReleasePayload,
+} from './mekaWorkspaceRelease.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import {
   optionalString,
@@ -284,6 +291,8 @@ async function dropAdminStreamOwner(
 interface PsbAdminWindowAwarePort {
   context(input: {
     readonly localSessionId: string | null;
+    readonly mekaReadViewerCount?: boolean;
+    readonly mekaReadOtherWorkspaces?: boolean;
   }): Promise<PsbWorkspaceAdminContextResult>;
   streamStart(
     workspaceId: string,
@@ -349,8 +358,41 @@ export function registerPsbRemoteIpc(
   });
 
   handleInvoke(PSB_REMOTE_CHANNELS.RELEASE_WORKSPACE, async (_event, payload) => {
-    const workspace = await service().releaseWorkspace(readWorkspaceRef(payload).workspaceId);
-    return { workspace } satisfies PsbOccupyWorkspaceResult;
+    try {
+      const workspace = await service().releaseWorkspace(readWorkspaceRef(payload).workspaceId);
+      return { workspace } satisfies PsbOccupyWorkspaceResult;
+    } catch (error) {
+      if (isIpcError(error)) throw error;
+      if (error instanceof PsbClientError) {
+        const { failure } = error;
+        if (error.status === 409) {
+          const conflict = mekaLegacyReleaseConflict(failure.code, failure.message);
+          if (conflict) throwIpcError('PRECONDITION_FAILED', conflict);
+        }
+        throwIpcError(psbIpcCodeForFailure(failure) ?? 'INTERNAL', '');
+      }
+      throwIpcError('INTERNAL', '');
+    }
+  });
+
+  handleInvoke(MEKA_WORKSPACE_RELEASE_CHANNELS.READ, async (_event, payload) => {
+    const input = readMekaWorkspaceReleasePayload(payload);
+    if (!input) throwIpcError('INVALID_PARAMS', 'Invalid Meka workspace release read');
+    try {
+      return await service().readMekaWorkspaceRelease(input);
+    } catch {
+      return { kind: 'rejected', reason: { code: 'UNAVAILABLE' } } as const;
+    }
+  });
+
+  handleInvoke(MEKA_WORKSPACE_RELEASE_CHANNELS.CONFIRM, async (_event, payload) => {
+    const input = readMekaWorkspaceReleaseConfirmation(payload);
+    if (!input) throwIpcError('INVALID_PARAMS', 'Invalid Meka workspace release confirmation');
+    try {
+      return await service().releaseMekaWorkspaceWithTeardown(input);
+    } catch {
+      return { kind: 'unknown' } as const;
+    }
   });
 
   /* ---------------------- CINDY-RW-10：占用/释放的版本控制检查 ---------------------- */
@@ -379,6 +421,12 @@ export function registerPsbRemoteIpc(
       ...(confirm === undefined ? {} : { confirm }),
     });
     return result satisfies PsbRunWorkspaceVcsActionResponse;
+  });
+
+  handleInvoke(MEKA_WORKSPACE_VCS_CHANNEL, (_event, payload) => {
+    const request = readMekaVcsRequest(payload);
+    if (!request) throwIpcError('INVALID_PARAMS', 'Invalid Meka workspace VCS request');
+    return service().mekaWorkspaceVcs(request);
   });
 
   handleInvoke(PSB_REMOTE_CHANNELS.CREATE_SESSION, (_event, payload) => {
@@ -518,12 +566,41 @@ export function registerPsbRemoteIpc(
   const admin = (): PsbAdminWindowAwarePort =>
     getPsbWorkspaceAdminService() as unknown as PsbAdminWindowAwarePort;
 
+  handleInvoke(PSB_ADMIN_CHANNELS.MEKA_TRANSFER_RECIPIENTS, (_event, payload) =>
+    service().mekaWorkspaceTransferRecipients(
+      readWorkspaceRef(payload).workspaceId,
+      requireObject(payload)['mekaReconcile'] === true,
+    ));
+
+  handleInvoke(PSB_ADMIN_CHANNELS.MEKA_TRANSFER_OCCUPANCY, (_event, payload) => {
+    const body = requireObject(payload);
+    const expectedPersonId = requireString(body['expectedPersonId'], 'expectedPersonId');
+    const recipientId = requireString(body['recipientId'], 'recipientId');
+    const expectedOccupiedAt = body['expectedOccupiedAt'];
+    const personIdPattern = /^[1-9][0-9]{0,18}$/;
+    if (!personIdPattern.test(expectedPersonId) || !personIdPattern.test(recipientId) ||
+        expectedPersonId === recipientId || typeof expectedOccupiedAt !== 'number' ||
+        !Number.isSafeInteger(expectedOccupiedAt) || expectedOccupiedAt < 0) {
+      throwIpcError('INVALID_PARAMS', 'Invalid workspace occupancy transfer');
+    }
+    return service().mekaTransferWorkspace({
+      workspaceId: readWorkspaceRef(payload).workspaceId,
+      expectedPersonId,
+      expectedOccupiedAt,
+      recipientId,
+    });
+  });
+
   handleInvoke(PSB_ADMIN_CHANNELS.CONTEXT, async (_event, payload) => {
     // 入参只有「当前打开的任务」这一条线索（可为空）：工作区解析完全在 main 侧，
     // 渲染层不传 remoteHostId / workspaceId —— 那些是主进程的事实，传进来只会成为可伪造的输入。
     const body = readOptionalBody(payload);
     const localSessionId = optionalString(body['localSessionId']) ?? null;
-    const result = await admin().context({ localSessionId });
+    const result = await admin().context({
+      localSessionId,
+      ...(body['mekaReadViewerCount'] === true ? { mekaReadViewerCount: true } : {}),
+      ...(body['mekaReadOtherWorkspaces'] === true ? { mekaReadOtherWorkspaces: true } : {}),
+    });
     return result satisfies PsbWorkspaceAdminContextResult;
   });
 
@@ -541,7 +618,8 @@ export function registerPsbRemoteIpc(
     } catch (error) {
       // 启动失败 = 这条调用没有建立观看连接，也不该留下「待停止」标记影响下一次启动。
       consumeAdminStreamRelease(workspaceId, ownerId);
-      throw error;
+      const code = psbIpcCodeForFailure(toPsbRemoteFailure(error));
+      throwIpcError(code ?? 'INTERNAL', '');
     }
     // 窗口在启动**在途**被销毁（2026-11-27 终局复审 P1）：`trackAdminStreamOwner` 的
     // `destroyed` 回收监听是**登记 owner 时**才挂的；sender 已经销毁就再也不会回调 —— 此刻

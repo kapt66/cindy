@@ -6,6 +6,11 @@
 > 以及新增、修改或删除任何 Meka 专属能力时。
 > **适用路径**：按主题
 
+**占用移交补充验收**：`MekaWorkspaceTransfer` 只对 PSB 明确支持且当前本人占用的工作区开放。
+自动化：`pnpm --filter desktop exec vitest run src/main/remote-workspace/__tests__/psbClient.test.ts`
+验证只投影必要人员字段、选中 ID 的写入和丢失回包不重发；PSB 镜像部署后，用两个测试身份在隔离工作区
+验收转移前后写权反转、活跃控制拒绝、旧 PSB 无入口，核对 Light / Dark 的键盘选择与回执。真机未执行。
+
 ## 1. 白名单机制：为什么是「清单内全绿即可接纳上游」
 
 本仓对上游的默认策略是**完整接纳**（重构、重命名、替换、删除都接），只有经审计的 Meka
@@ -4455,6 +4460,35 @@ typecheck 证据，打包后仍须按「实机验证」逐条确认）；② Pi 
 
 ### WL-30 远程工作区（`psb:` 第三种远端 transport、PSB 鉴权与端点）（2026-11-25 登记；2026-11-26 联调后按最终行为重写）
 
+**版本控制验收**（2026-12-02）：管理页版本控制按 PSB 仓库目录区分 P4、Git 根仓和子仓；批量确认
+按仓列范围，P4 缺少可信内容证据时不写；Git 根仓和子仓无内容凭证时跳过，支持时仅处理确认的 HEAD
+已跟踪普通文件；确认后同一状态的内容变化、凭证过期/重复使用或目标变化均不写，
+不触发整仓清理；各仓区分受理、未受理、
+受理未知和未发送。408 或无明确拒绝回执的网关错误须停发余仓，不把受理当成执行成功。
+验证可见进入、重开和切可信工作区先显示仓库目录，只在新目录明确确认单仓能力时读当前仓；
+单仓超时目录仍可切换；单槽下快速 A→B→C 只发送 A/C，回到仍在途的 A 不重发；隐藏后旧选择不发。
+两面板同身份在旧目录过期前续期时，可接收跨旧有效期但仍在当前有效期内的同代详情；当前过期或仓不可用后旧详情失效。
+旧服务只保留缓存目录，不发送详情，不全仓扫描，
+不把缓存目录当已确认的变更。
+P4 检查 ready 目录的 `p4OpenedOnly:true`，只在选中可用的 P4 仓时请求 `coverage=opened-only`，
+拒收缺标记或能力失效前发出的旧回执；同目录 Git 的读取不受该位变化影响。检查 P4 空态显示「没有已打开的文件」、
+非空或裁剪只描述已打开文件，不能作为还原清单。无该能力的目录对 P4 零详情 HTTP，保留标签与真实错误提示。
+旧端、加载失败和干净状态不混淆、无自动占用或写入。运行 `psbClient.test.ts` 的 Meka workspace VCS
+定向用例及 `MekaWorkspaceVcsPanel.test.tsx`；PSB 用 `remote-workspaces-vcs.test.ts` 验证合并与零写。
+版控面板的离线用例覆盖标准描边按钮、带状态的可选文件树和方向键、同名文件身份、保鲜后焦点与选择保持、
+单仓慢读不重叠、30/60/120 秒预算、失焦/恢复、失效只补读而不重写、未知回执后禁止写入。
+操作结果走全局通知；自动读取不会弹确认。远程现代端在超时期间保留固定操作槽，本地只读不出现写按钮。
+修订入口定向验证：变更列表首读不等待 HEAD；历史打开前零历史读取，下一页只读当前仓且拒绝串仓响应；
+分离 HEAD、P4 已同步变更分别显示；切换确认包含精确的当前和目标版本。生产入口离线夹具验证缺目录能力或
+Host 拒绝写入时零提交；先打开执行窗口再发切换，仅以原 ID 和已见序号观察安全阶段，关闭不终止、重开继续、
+切换工作区不串结果；终止只发一次并等原终态，不能以受理代替成功。确认终态后仅补读仍在当前页的对应仓。
+使用合成数据验证 360/760 宽度、Light/Dark 的请求切换、行内计数及分支执行窗口的受理日志和终态；
+未对真实 PSB 执行切换。
+受管批量界面验证使用注入的执行端口：同一执行窗口先于提交打开，关闭不停止、不后台读，重开继续同一 ID；
+读取真实阶段和日志数据，终止只请求一次，按终态收口。无可信执行端口时实际 PSB 面板不显示旧更新或还原入口，
+也不发旧写请求；不能把此离线用例当成服务端批量或终止联调。
+验收真实动作需测试部署与专用工作区，见[传输契约 §4.1](psb-remote-session-transport.md#41-meka-仓库管理)。
+
 **保护的不变量**
 1. `psb:<sessionId>` 是第三种远端身份：分类顺序为 `psb` → `mcpr` → `ssh`，渲染层镜像判据把
    `psb:` 判为**非 SSH**；`psb:` 不得进入 SSH pool、SSH-only 探针、远端 Codex 清单探针与
@@ -4487,6 +4521,52 @@ typecheck 证据，打包后仍须按「实机验证」逐条确认）；② Pi 
    会话。旧 PSB 的过渡回退带 `purpose:'internal'`（列表不可见 / 不计数），灰度面收窄后删除。
    工程细节见工程 §11.3 / §11.7。
 
+**工作区管理的共用入口（2026-12-02）**：已确认身份与工作目录的本地 Meka 任务和 PSB 任务都打开同一个
+全局单例。本地不按目录猜项目，不把普通本地、MCPR/SSH 或其他设备任务当成本地 Meka。页头与导航固定，
+本地概览只按明确的项目绑定查询 MCPRouter 实例，缺失不猜、不轮询、不新增 IPC；远程读写仍由 PSB 分支
+负责。共用壳与本地模式在 `apps/desktop/src/renderer/features/remote-workspace/admin/`；
+入口、落点与本地概览可用
+`pnpm --filter desktop exec vitest run src/renderer/features/remote-workspace/admin/__tests__/RemoteWorkspaceAdminButton.test.tsx`
+复现；真实实例、Light/Dark 实机待验证。
+
+**本地审查接入（2026-12-02）**：本地任务进入「工作区管理 → 本地审查」后可按需搜索 Jira、读取 P4/Git
+关联；只携带任务 ID 和查询所需参数，使用现有 PSB Connection 和端点配置，不新增客户端轮询或写操作。
+Git 使用绑定实例预览；P4 仅在选中关联并点击预览时查询权威 shelf，区分工件与当前变更，始终不可应用或反向清理。
+没有可信源时 P4 继续禁用，不回退到普通 CL。隐藏窗口后关闭搜索弹窗并取消在途读取。可用
+`pnpm --filter desktop exec vitest run src/renderer/features/remote-workspace/admin/__tests__/remoteWorkspaceAdminEntry.test.tsx`
+以离线桥接样例复现；未连接真实服务，未做 Light/Dark 实机目检。
+
+**本地启动服务器（2026-12-02）**：本地概览与宿主共用项目绑定判定。只有唯一绑定、稳定 ID 可用且插件支持时，
+用户才能显式走既有的服务器管理插件流程。多绑定即使只返回一个可用实例也不猜测；目标变化时不得写入，
+执行中不并发发起，回执未确认时不自动重试。
+主进程离线验证：
+`pnpm --filter desktop exec vitest run src/main/remote-workspace/__tests__/mekaWorkspaceServerStart.test.ts`。
+覆盖同名记录、无绑定、多绑定、绑定对象不可用、写前重新核对绑定、并发抑制、回执不明与启动后状态复核。
+前端入口由 `remoteWorkspaceAdminEntry.test.tsx` 验证：仅本机 Meka 可见概览出现按钮并按当前任务与项目
+读取，旧插件不支持时禁用，明确可用时可点击；隐藏窗口、其他页签及 PSB 分支不触发读，挂载不触发启动。
+未安装本次开发插件，未连接真实服务，也未实机启动或检查亮暗模式。
+
+**本地版本控制（2026-12-02）**：打开可见页签才读取，P4 限当前实际目录内已经打开的文件，
+并可作预算受控的未打开改动只读预览，部分结果不报干净。MCPRouter 按当前项目唯一可用的稳定实例 ID，
+先验根，再读其 HEAD 声明及 gitlink 得到有上限的子仓清单，不调用旧提交状态；
+连接或绑定代次变更时清除 Git、不影响有效 P4。无检查、写入或轮询。
+以 `mekaLocalWorkspaceVcs.test.ts` 和 `MekaLocalWorkspaceVcs.test.tsx` 验证目标隔离、不可用不冒充干净、
+可见才发起读取且不显示写控件。旧版能力或失败必须保持不可用；真实 P4、MCPRouter 与实机亮暗未验证。
+
+**转移待核对**：回执未知的主进程记录跨窗口/渲染重载，按 PSB 来源、桌面数据归属、组织成员身份、
+工作区和原锁代次隔离，不落盘。刷新错误、旧快照、迟到或未明确归属的结果不解除；仅以明确回执或同源
+新鲜读取的空闲/更新锁判定，原代次不再写。可复现：
+`pnpm --filter desktop exec vitest run src/main/remote-workspace/__tests__/psbClient.test.ts src/renderer/features/remote-workspace/admin/__tests__/MekaWorkspaceTransfer.test.tsx`。
+
+**选择窗口的占用展示（2026-12-02）**：本人和他人已占用的行都内联展示占用人和秒级经过时长。
+时长消费列表已有的 `occupancy.occupiedAt`（Unix 毫秒），旧数据没有有效起点时只显示占用人。
+有有效起点的选择窗口共用一个本地时钟，关闭或卸载后停止；无新增服务端读取、配置和协议字段。
+既有锁、状态、可选性、草稿下拉不变；宽窗把工作区信息、占用人、计时与状态划成三块，窄窗按列表宽度将
+人名与时长移到第二层，保留徽标和长名悬停全文。标题与底部不滚动，未占用行不显示占用字段。
+侧栏标题的「工作区列表」与「新建任务」共用一个窗口，一次只打开一个模式。无本机任务或折叠时也可打开
+只读列表；只有刷新和关闭，行不是可选控件，不执行占用、释放或创建。关闭后焦点回到列表图标。
+新建模式保留原有键盘选项，时长作为可访问辅助说明，不进入选项名称；两种模式都不逐秒主动播报。
+
 **代码锚点**
 - 共享契约：`apps/desktop/src/shared/psb-remote-workspace.ts`（`psb:` 身份前缀与纯函数、PSB 路径、
   DTO 解析、IPC 通道、状态 / 锁 / 输入判据、`PSB_*` 失败码映射）与
@@ -4508,6 +4588,10 @@ typecheck 证据，打包后仍须按「实机验证」逐条确认）；② Pi 
   `features/remote-workspace/stream/`，工作区级页面与输入 / 捕获 / 光标在
   `features/remote-workspace/admin/`，入口与页签落点守卫在
   `features/remote-workspace/admin/__tests__/remoteWorkspaceAdminPlacement.guard.test.ts`。
+- 占用展示：`apps/desktop/src/renderer/features/remote-workspace/dialog/RemoteWorkspacePickerDialog.tsx`
+  （窗口时钟）、同目录的 `PsbWorkspaceRow.tsx`（占用人、经过时长、窄窗保留项）；产品规则 §2.2。
+- 只读列表入口：`apps/desktop/src/renderer/features/remote-workspace/sidebar/RemoteWorkspaceSection.tsx`
+  （侧栏标题区与弹窗模式共用挂载点）；产品规则 §2.1。
 - maker-host 接入层：`apps/desktop/src/main/maker-host/remote-tunnel-dispatch.ts`
   （transport → 字节流的唯一分派点，非隧道 transport 不回落 SSH）与
   `apps/desktop/src/main/maker-host/psb-agent-tunnel.ts`（三种 Harness 共用的唯一取 token 处）。
@@ -4519,6 +4603,15 @@ typecheck 证据，打包后仍须按「实机验证」逐条确认）；② Pi 
   `remoteTransportProbeWiring.guard.test.ts` 与 `psbRemoteIpcWiring.guard.test.ts` 接线守卫，
   `main/remote-workspace/__tests__/` 的客户端 / 端点 / 隧道 / 观看端 / 管理页 / 透明重建 /
   键鼠输入 / 光标用例，以及 `features/remote-workspace/**/__tests__/` 的页面、生命周期与输入用例。
+- 占用展示单独复现：
+  `pnpm --filter desktop exec vitest run --silent=true src/renderer/features/remote-workspace/dialog/__tests__/RemoteWorkspacePickerDialog.test.tsx`。
+  断言不同起点的占用行秒级推进、旧数据回退、他人占用仍禁用、只发初始列表请求和卸载清除时钟。
+  Windows 实测单文件进程外墙钟 5.65 秒（含包管理器启动，略超 5 秒预算），Vitest 运行 4.27 秒，
+  测试体 1.06 秒；此前报告的 5.06 秒是含转换、收集、初始化的单文件 Vitest 总时长，不是测试体耗时。
+- 只读入口复现：
+  `pnpm --filter desktop exec vitest run src/renderer/features/remote-workspace/sidebar/__tests__/remoteWorkspaceSidebar.test.tsx src/renderer/features/remote-workspace/dialog/__tests__/RemoteWorkspacePickerDialog.test.tsx`。
+  覆盖空分组折叠时仍可打开、新建入口保留、选项跨 tick 名称等价且时长仍更新，以及浏览时刷新查询、
+  点击和 Enter 无占用或创建、无逐秒播报。
 - 本项易漂移点的直接证据：系统代理 = **代码接线**（`psbTunnel.ts` 的 `agentForUrl` +
   `psb-agent-tunnel.ts` 注入 `createOutboundHttpAgent`；当前**没有**独立单测，登记为验证缺口）；
   可交互上行只有 `input` = `streamViewer.test.ts`；名额 / `subscriberId` = `streamViewer.test.ts` +
@@ -4575,6 +4668,12 @@ IPC 面、串流观看端与工作区页都在本仓；上游同步时按本项�
     原因：本轮开发实例被其它联调占用、未重启应用。影响：不得把「修复后的 codex 远端回合」写成
     已验证；下一次测试部署重启后优先复测（`thread/start` / `turn/start` 下行参数、首帧时间、
     停止后控制隧道消失）。
+
+**选择窗口亮暗模式**：Windows 隔离 Electron 用同一生产弹窗与合成数据做单页预览，创建/浏览 ×
+760×670 / 360×480 × Light/Dark 共 8 个变体通过。已目检三块布局、秒钟/徽标对齐、窄窗换行与
+长名截断，未发现横向溢出；未启动或重启日常 Desktop、未连接真实 PSB，也未验证系统读屏。
+复验可用 `ui:check` 的临时入口，模拟状态读口与列表读口，包含空闲、我占用、他人占用、长邮箱及
+无起点的旧记录。不判定真实连接，也不代替焦点和时间语义的定向测试。
 
 ### WL-34 PSB 远程 Meka Codex 准入（瞬时／永久分档，2026-12-02 登记）
 
