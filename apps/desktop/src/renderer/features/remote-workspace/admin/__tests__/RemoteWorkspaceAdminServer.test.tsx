@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * 测试价值
- * - 生产入口与可观察结果：工作区管理页 › 服务器管理（真实 `RemoteWorkspaceAdminServer` +
+ * - 生产入口与可观察结果：工作区管理页 › 远程连接 › 服务器管理栏（真实 `RemoteWorkspaceAdminServer` +
  *   `useWorkspaceServer` + `useMekaExecutionTask` 执行窗口）。
  * - 覆盖：状态/端口/HEAD/构建时间/运行时间/Redis/表格路径/Unity 地址的持久展示；
  *   构建/启停/配置/Unity 按钮门禁；空闲 30s 状态轮询、操作中 2s 操作轮询；stale / 未占用 /

@@ -1,5 +1,5 @@
 /**
- * 「远程工作区 › 远程连接」分类的页面主体：横条控制区 + 全屏串流画面。
+ * 「远程工作区 › 远程连接」分类的页面主体：上下分栏（顶部服务器管理 + 客户端/串流控制，底部串流画面）。
  *
  * 数据全部来自**工作区级**桥（`psbWorkspaceAdminBridge.ts`，契约正本
  * `shared/psb-workspace-admin.ts`）：
@@ -22,7 +22,9 @@
  *
  * ## 布局
  *
- * 1. 横条控制区：启动 / 停止是同一个按钮切换，另有详情 / 串流信息 / 全屏 + 状态文案；高度恒定。
+ * 1. 上下分栏：顶部是有限高度的控制区——左半由页面注入 `leading`（服务器管理），右半是
+ *    客户端/串流控制（启动 / 停止同一个按钮切换，另有详情 / 串流信息 / 全屏 + 状态文案）；
+ *    底部是占满剩余高度的画面。
  * 2. 画面：`flex-1 min-h-0` 的 canvas 容器，等比铺满、容器自己 `overflow-hidden`，不产生第二层
  *    滚动条；未启动 / 等待时在画面上叠可聚焦的空态说明。
  *
@@ -88,7 +90,14 @@
  * 影响。停止 / closed / 错误 / 切工作区 / 卸载恢复宿主默认光标。
  */
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { flushSync } from 'react-dom';
 import { Cast, Eye, Minimize2, MousePointerClick, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -97,7 +106,10 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { useMekaExecutionTask } from '../operations/useMekaExecutionTask';
 
 import {
@@ -126,7 +138,10 @@ import { usePsbStreamInteraction } from './usePsbStreamInteraction';
 /** 详情里没有值时的占位（不编造数据）。 */
 const EMPTY_VALUE = '—';
 
-function mekaObserveStreamCanvas(canvas: HTMLCanvasElement, onPaint: () => void): HTMLCanvasElement {
+function mekaObserveStreamCanvas(
+  canvas: HTMLCanvasElement,
+  onPaint: () => void,
+): HTMLCanvasElement {
   return new Proxy(canvas, {
     get(target, key) {
       if (key !== 'getContext') return Reflect.get(target, key, target);
@@ -192,6 +207,8 @@ interface MekaAdminStreamConnectionProps {
   readonly context: PsbWorkspaceAdminContext;
   readonly active?: boolean;
   readonly shellVisible?: boolean;
+  /** 顶部控制区左半：工作区服务器管理（由页面注入，保持本组件只负责串流/客户端）。 */
+  readonly leading?: ReactNode;
 }
 
 export function RemoteWorkspaceAdminConnection(props: MekaAdminStreamConnectionProps) {
@@ -204,7 +221,12 @@ export function RemoteWorkspaceAdminConnection(props: MekaAdminStreamConnectionP
   );
 }
 
-function MekaAdminStreamConnection({ context, active, shellVisible }: MekaAdminStreamConnectionProps) {
+function MekaAdminStreamConnection({
+  context,
+  active,
+  shellVisible,
+  leading,
+}: MekaAdminStreamConnectionProps) {
   const { t } = useTranslation();
   const bridge = tryGetPsbWorkspaceAdminBridge();
   const workspaceId = context.workspaceId;
@@ -303,20 +325,23 @@ function MekaAdminStreamConnection({ context, active, shellVisible }: MekaAdminS
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return undefined;
-    const player = createPsbStreamPlayer(mekaObserveStreamCanvas(canvas, session.reportMekaFramePainted), {
-      onFailure: (playerFailure) => {
-        if (!mountedRef.current) return;
-        const translateNow = translateRef.current;
-        session.reportFailure(
-          translateNow('remoteWorkspace.session.streamFailed', {
-            message:
-              playerFailure === 'unsupported'
-                ? translateNow('remoteWorkspace.session.streamUnsupported')
-                : translateNow('remoteWorkspace.error.unknown'),
-          }),
-        );
+    const player = createPsbStreamPlayer(
+      mekaObserveStreamCanvas(canvas, session.reportMekaFramePainted),
+      {
+        onFailure: (playerFailure) => {
+          if (!mountedRef.current) return;
+          const translateNow = translateRef.current;
+          session.reportFailure(
+            translateNow('remoteWorkspace.session.streamFailed', {
+              message:
+                playerFailure === 'unsupported'
+                  ? translateNow('remoteWorkspace.session.streamUnsupported')
+                  : translateNow('remoteWorkspace.error.unknown'),
+            }),
+          );
+        },
       },
-    });
+    );
     if (!player) {
       setPlayerUnavailable(true);
       return undefined;
@@ -408,13 +433,14 @@ function MekaAdminStreamConnection({ context, active, shellVisible }: MekaAdminS
         : reasonHintKey
           ? t(reasonHintKey)
           : psbHint || t('remoteWorkspace.admin.streamStartHint');
-  const statusText = phase === 'streaming'
-    ? t('remoteWorkspace.session.streamLive')
-    : phase === 'starting'
-      ? t('remoteWorkspace.admin.streamAccessStarting')
-      : phase === 'connecting' || phase === 'waiting-frame'
-        ? t('remoteWorkspace.session.streamWaiting')
-        : t('remoteWorkspace.session.streamIdle');
+  const statusText =
+    phase === 'streaming'
+      ? t('remoteWorkspace.session.streamLive')
+      : phase === 'starting'
+        ? t('remoteWorkspace.admin.streamAccessStarting')
+        : phase === 'connecting' || phase === 'waiting-frame'
+          ? t('remoteWorkspace.session.streamWaiting')
+          : t('remoteWorkspace.session.streamIdle');
   const resolution =
     status?.width != null && status.height != null
       ? `${status.width} × ${status.height}`
@@ -478,7 +504,7 @@ function MekaAdminStreamConnection({ context, active, shellVisible }: MekaAdminS
       data-testid="remote-workspace-admin-stream-controls"
       role="group"
       aria-label={t('remoteWorkspace.admin.categories.connection')}
-      className="flex shrink-0 items-center gap-1 border-b border-[var(--border-default)] px-2 py-1.5"
+      className="flex flex-wrap items-center gap-1 rounded-md border border-[var(--border-default)] px-2 py-1.5"
     >
       {/* 启动 / 停止合并成一个按钮（同一位置切换）：未在播显示「启动」，在播显示「停止」。 */}
       {!mekaStartTask.busy && (playing || phase === 'stopping') ? (
@@ -564,7 +590,7 @@ function MekaAdminStreamConnection({ context, active, shellVisible }: MekaAdminS
       >
         {t('remoteWorkspace.admin.streamInfo')}
       </Button>
-      <div className="ml-auto flex min-w-0 items-center gap-1">
+      <div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">
         {/* 可交互 / 只读：让用户知道「现在鼠标键盘属于远端」而不是本地。
             键盘焦点也能到它（span 挂 tabIndex + Tip 在 focus 时打开），小屏 / 读屏用户
             不会因为它是纯文本就拿不到这条说明。 */}
@@ -577,7 +603,9 @@ function MekaAdminStreamConnection({ context, active, shellVisible }: MekaAdminS
             data-input-state={inputState}
             className={cn(
               'flex shrink-0 items-center gap-1 whitespace-nowrap rounded-sm text-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-              interaction.interactive ? 'text-[var(--text-secondary)]' : 'text-[var(--text-tertiary)]',
+              interaction.interactive
+                ? 'text-[var(--text-secondary)]'
+                : 'text-[var(--text-tertiary)]',
             )}
           >
             {interaction.interactive ? (
@@ -621,161 +649,190 @@ function MekaAdminStreamConnection({ context, active, shellVisible }: MekaAdminS
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {controls}
-      {mekaStartTask.dialog}
-      {/* 临时提示（失败 / 被关闭）一律走全局 toast（绝对定位、自动消失、不参与布局）：
+    <div className="flex h-full min-h-0 flex-col [container-type:inline-size]">
+      {/* 上下分栏：上面是服务器管理 + 客户端/串流控制（高度有限，内部各自滚动），下面是串流画面。
+          页面本身不滚动；更多配置走按钮弹窗，提示走 toast，都不改变这里的高度。 */}
+      <div
+        data-testid="remote-workspace-admin-connection-controls"
+        className="flex h-[clamp(210px,36%,340px)] min-h-0 shrink-0 flex-row overflow-hidden border-b border-[var(--border-default)] [@container(max-width:560px)]:h-[clamp(320px,55%,460px)] [@container(max-width:560px)]:flex-col"
+      >
+        {leading ? (
+          <aside
+            data-testid="remote-workspace-admin-server-column"
+            className="flex min-h-0 w-1/2 min-w-0 flex-col overflow-hidden border-r border-[var(--border-default)] [@container(max-width:560px)]:h-1/2 [@container(max-width:560px)]:w-full [@container(max-width:560px)]:border-b [@container(max-width:560px)]:border-r-0"
+          >
+            {leading}
+          </aside>
+        ) : null}
+        <section
+          data-testid="remote-workspace-admin-client-column"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-2 [@container(max-width:560px)]:h-1/2 [@container(max-width:560px)]:w-full"
+        >
+          {controls}
+        </section>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col">
+        {mekaStartTask.dialog}
+        {/* 临时提示（失败 / 被关闭）一律走全局 toast（绝对定位、自动消失、不参与布局）：
           用户明确要求「不要有临时提示信息固定存在并影响布局」。这里只保留**持久状态**：
           控制条上的串流未启动 / 等待画面文案、详情浮层与画面本身。 */}
-      <div
-        ref={stageRef}
-        data-testid="remote-workspace-admin-stream-stage"
-        data-fullscreen={fullscreen.isFullscreen ? 'true' : undefined}
-        data-interactive={interaction.interactive ? 'true' : undefined}
-        data-stream-keyboard-lock={interaction.keyboardLock}
-        // 画面可操作时可聚焦：被动态的键盘转发只认「画面自身持有焦点」；键盘焦点进来时画一圈
-        // 焦点环（旧实现 `outline-none` 后没有任何可见焦点，键盘用户找不到画面）。
-        tabIndex={interaction.interactive ? 0 : undefined}
-        aria-label={interaction.interactive ? inputLabel : undefined}
-        className={cn(
-          'relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[hsl(var(--surface-hsl))] outline-none',
-          'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
-          // 全屏时浏览器把本容器铺满屏幕。
-          fullscreen.isFullscreen && 'h-full w-full',
-        )}
-      >
-        <canvas
-          ref={canvasRef}
-          aria-hidden
-          data-testid="remote-workspace-admin-stream-canvas"
-          data-has-picture={phase === 'streaming' ? 'true' : 'false'}
-          // 画面「铺满可用区域并按比例缩放」：`w-full h-full` 让 canvas 的 CSS 盒子等于舞台，
-          // `object-contain` 负责留黑边；不能用 `max-w/max-h` 的原生尺寸盒——远端分辨率不是
-          // 屏幕分辨率时，盒子会按帧尺寸落成（大于舞台就被 `overflow-hidden` 裁掉，小于舞台就
-          // 不放大），两端都表现为「显示不全」。指针映射仍按 `object-contain` 的实际内容矩形
-          // 计算（`fitContentIntoRect`），坐标不受黑边影响。
-          className={cn('h-full w-full object-contain', phase !== 'streaming' && 'hidden')}
-        />
-        {/* 串流信息 HUD：右上角浮层（半透明深色 chrome，复用 lightbox-toolbar 语义 token），
+        <div
+          ref={stageRef}
+          data-testid="remote-workspace-admin-stream-stage"
+          data-fullscreen={fullscreen.isFullscreen ? 'true' : undefined}
+          data-interactive={interaction.interactive ? 'true' : undefined}
+          data-stream-keyboard-lock={interaction.keyboardLock}
+          // 画面可操作时可聚焦：被动态的键盘转发只认「画面自身持有焦点」；键盘焦点进来时画一圈
+          // 焦点环（旧实现 `outline-none` 后没有任何可见焦点，键盘用户找不到画面）。
+          tabIndex={interaction.interactive ? 0 : undefined}
+          aria-label={interaction.interactive ? inputLabel : undefined}
+          className={cn(
+            'relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[hsl(var(--surface-hsl))] outline-none',
+            'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
+            // 全屏时浏览器把本容器铺满屏幕。
+            fullscreen.isFullscreen && 'h-full w-full',
+          )}
+        >
+          <canvas
+            ref={canvasRef}
+            aria-hidden
+            data-testid="remote-workspace-admin-stream-canvas"
+            data-has-picture={phase === 'streaming' ? 'true' : 'false'}
+            // 画面「铺满可用区域并按比例缩放」：`w-full h-full` 让 canvas 的 CSS 盒子等于舞台，
+            // `object-contain` 负责留黑边；不能用 `max-w/max-h` 的原生尺寸盒——远端分辨率不是
+            // 屏幕分辨率时，盒子会按帧尺寸落成（大于舞台就被 `overflow-hidden` 裁掉，小于舞台就
+            // 不放大），两端都表现为「显示不全」。指针映射仍按 `object-contain` 的实际内容矩形
+            // 计算（`fitContentIntoRect`），坐标不受黑边影响。
+            className={cn('h-full w-full object-contain', phase !== 'streaming' && 'hidden')}
+          />
+          {/* 串流信息 HUD：右上角浮层（半透明深色 chrome，复用 lightbox-toolbar 语义 token），
             不参与布局；全屏下同样显示。 */}
-        {hud.open ? (
-          <div
-            id="remote-workspace-admin-stream-info"
-            data-testid="remote-workspace-admin-stream-info"
-            role="group"
-            aria-label={t('remoteWorkspace.admin.streamInfo')}
-            className="pointer-events-auto absolute right-2 top-2 z-20 w-[252px] cursor-default rounded-xl border border-[var(--lightbox-toolbar-border)] bg-[var(--lightbox-toolbar-bg)] p-2.5 text-11 leading-[1.455] text-[var(--lightbox-toolbar-fg)] shadow-[shadow:var(--shadow-menu)] backdrop-blur-sm"
-          >
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <span className="font-medium text-[var(--lightbox-toolbar-fg-hover)]">
-                {t('remoteWorkspace.admin.streamInfo')}
-              </span>
-              <Tip text={t('remoteWorkspace.admin.streamInfoClose')} side="left">
-                <button
-                  type="button"
-                  aria-label={t('remoteWorkspace.admin.streamInfoClose')}
-                  onClick={hud.close}
-                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-[var(--lightbox-toolbar-fg)] transition-colors hover:bg-[var(--lightbox-toolbar-hover-bg)] hover:text-[var(--lightbox-toolbar-fg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                >
-                  <X size={12} aria-hidden />
-                </button>
-              </Tip>
-            </div>
-            <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5">
-              <dt>{t('remoteWorkspace.session.detailResolution')}</dt>
-              <dd className="text-right text-[var(--lightbox-toolbar-fg-hover)]">{resolution}</dd>
-              <dt>{t('remoteWorkspace.admin.streamInfoCodec')}</dt>
-              <dd
-                data-testid="remote-workspace-admin-stream-info-codec"
-                className="truncate text-right text-[var(--lightbox-toolbar-fg-hover)]"
-              >
-                {hudCodec}
-              </dd>
-              <dt>{t('remoteWorkspace.session.detailFps')}</dt>
-              <dd
-                data-testid="remote-workspace-admin-stream-info-fps"
-                className="text-right text-[var(--lightbox-toolbar-fg-hover)]"
-              >
-                {hudFps}
-              </dd>
-              <dt>{t('remoteWorkspace.admin.streamInfoBitrate')}</dt>
-              <dd
-                data-testid="remote-workspace-admin-stream-info-bitrate"
-                className="text-right text-[var(--lightbox-toolbar-fg-hover)]"
-              >
-                {hudBitrate}
-              </dd>
-              <dt>{t('remoteWorkspace.admin.streamInfoDecodeTime')}</dt>
-              <dd
-                data-testid="remote-workspace-admin-stream-info-decode"
-                className="text-right text-[var(--lightbox-toolbar-fg-hover)]"
-              >
-                {hudDecode}
-              </dd>
-              <dt>{t('remoteWorkspace.admin.streamInfoDropped')}</dt>
-              <dd
-                data-testid="remote-workspace-admin-stream-info-dropped"
-                className="text-right text-[var(--lightbox-toolbar-fg-hover)]"
-              >
-                {hudDropped}
-              </dd>
-              <dt>{t('remoteWorkspace.admin.streamInfoQueue')}</dt>
-              <dd
-                data-testid="remote-workspace-admin-stream-info-queue"
-                className="text-right text-[var(--lightbox-toolbar-fg-hover)]"
-              >
-                {hudQueue}
-              </dd>
-              <dt>{t('remoteWorkspace.admin.streamInfoConnection')}</dt>
-              <dd className="text-right text-[var(--lightbox-toolbar-fg-hover)]">{statusText}</dd>
-            </dl>
-          </div>
-        ) : null}
-        {phase !== 'streaming' ? (
-          // 空态说明可聚焦：键盘 / 读屏用户能停在画面上读到「为什么没有画面」与下一步。
-          <div
-            data-testid="remote-workspace-admin-stream-overlay"
-            tabIndex={0}
-            role="status"
-            className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 rounded-sm px-4 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
-          >
-            <Cast size={22} className="text-[var(--text-tertiary)]" aria-hidden />
-            <p className="text-12 leading-[1.667] text-[var(--text-secondary)]">{overlayText}</p>
-            {overlayHint ? (
-              <p
-                role={mekaPrerequisite ? 'status' : undefined}
-                className={cn(
-                  'max-w-[360px] break-words text-11 leading-[1.455]',
-                  mekaPrerequisite ? 'text-[var(--text-secondary)]' : 'text-[var(--text-tertiary)]',
-                )}
-              >
-                {overlayHint}
-              </p>
-            ) : null}
-            {mekaWebAccessAction ? (
-              <Button type="button" size="xs" variant="secondary" onClick={session.openWebForAccess}>
-                {t('remoteWorkspace.admin.streamAccessOpenWeb')}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-        {/* 全屏极简：页面 chrome / 控制条都由原生全屏隐藏，只留右下角一个退出按钮
-            （PSB 网页同款；Esc 也能退出）。 */}
-        {fullscreen.isFullscreen ? (
-          <Tip text={t('remoteWorkspace.admin.exitFullscreenEsc')} side="left">
-            <Button
-              type="button"
-              size="md"
-              variant="secondary"
-              tone="quiet"
-              aria-label={fullscreenLabel}
-              className="absolute bottom-3 right-3 z-20 w-8 cursor-default px-0"
-              onClick={() => void toggleFullscreen()}
+          {hud.open ? (
+            <div
+              id="remote-workspace-admin-stream-info"
+              data-testid="remote-workspace-admin-stream-info"
+              role="group"
+              aria-label={t('remoteWorkspace.admin.streamInfo')}
+              className="pointer-events-auto absolute right-2 top-2 z-20 w-[252px] cursor-default rounded-xl border border-[var(--lightbox-toolbar-border)] bg-[var(--lightbox-toolbar-bg)] p-2.5 text-11 leading-[1.455] text-[var(--lightbox-toolbar-fg)] shadow-[shadow:var(--shadow-menu)] backdrop-blur-sm"
             >
-              <Minimize2 size={15} aria-hidden />
-            </Button>
-          </Tip>
-        ) : null}
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="font-medium text-[var(--lightbox-toolbar-fg-hover)]">
+                  {t('remoteWorkspace.admin.streamInfo')}
+                </span>
+                <Tip text={t('remoteWorkspace.admin.streamInfoClose')} side="left">
+                  <button
+                    type="button"
+                    aria-label={t('remoteWorkspace.admin.streamInfoClose')}
+                    onClick={hud.close}
+                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-[var(--lightbox-toolbar-fg)] transition-colors hover:bg-[var(--lightbox-toolbar-hover-bg)] hover:text-[var(--lightbox-toolbar-fg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  >
+                    <X size={12} aria-hidden />
+                  </button>
+                </Tip>
+              </div>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5">
+                <dt>{t('remoteWorkspace.session.detailResolution')}</dt>
+                <dd className="text-right text-[var(--lightbox-toolbar-fg-hover)]">{resolution}</dd>
+                <dt>{t('remoteWorkspace.admin.streamInfoCodec')}</dt>
+                <dd
+                  data-testid="remote-workspace-admin-stream-info-codec"
+                  className="truncate text-right text-[var(--lightbox-toolbar-fg-hover)]"
+                >
+                  {hudCodec}
+                </dd>
+                <dt>{t('remoteWorkspace.session.detailFps')}</dt>
+                <dd
+                  data-testid="remote-workspace-admin-stream-info-fps"
+                  className="text-right text-[var(--lightbox-toolbar-fg-hover)]"
+                >
+                  {hudFps}
+                </dd>
+                <dt>{t('remoteWorkspace.admin.streamInfoBitrate')}</dt>
+                <dd
+                  data-testid="remote-workspace-admin-stream-info-bitrate"
+                  className="text-right text-[var(--lightbox-toolbar-fg-hover)]"
+                >
+                  {hudBitrate}
+                </dd>
+                <dt>{t('remoteWorkspace.admin.streamInfoDecodeTime')}</dt>
+                <dd
+                  data-testid="remote-workspace-admin-stream-info-decode"
+                  className="text-right text-[var(--lightbox-toolbar-fg-hover)]"
+                >
+                  {hudDecode}
+                </dd>
+                <dt>{t('remoteWorkspace.admin.streamInfoDropped')}</dt>
+                <dd
+                  data-testid="remote-workspace-admin-stream-info-dropped"
+                  className="text-right text-[var(--lightbox-toolbar-fg-hover)]"
+                >
+                  {hudDropped}
+                </dd>
+                <dt>{t('remoteWorkspace.admin.streamInfoQueue')}</dt>
+                <dd
+                  data-testid="remote-workspace-admin-stream-info-queue"
+                  className="text-right text-[var(--lightbox-toolbar-fg-hover)]"
+                >
+                  {hudQueue}
+                </dd>
+                <dt>{t('remoteWorkspace.admin.streamInfoConnection')}</dt>
+                <dd className="text-right text-[var(--lightbox-toolbar-fg-hover)]">{statusText}</dd>
+              </dl>
+            </div>
+          ) : null}
+          {phase !== 'streaming' ? (
+            // 空态说明可聚焦：键盘 / 读屏用户能停在画面上读到「为什么没有画面」与下一步。
+            <div
+              data-testid="remote-workspace-admin-stream-overlay"
+              tabIndex={0}
+              role="status"
+              className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 rounded-sm px-4 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+            >
+              <Cast size={22} className="text-[var(--text-tertiary)]" aria-hidden />
+              <p className="text-12 leading-[1.667] text-[var(--text-secondary)]">{overlayText}</p>
+              {overlayHint ? (
+                <p
+                  role={mekaPrerequisite ? 'status' : undefined}
+                  className={cn(
+                    'max-w-[360px] break-words text-11 leading-[1.455]',
+                    mekaPrerequisite
+                      ? 'text-[var(--text-secondary)]'
+                      : 'text-[var(--text-tertiary)]',
+                  )}
+                >
+                  {overlayHint}
+                </p>
+              ) : null}
+              {mekaWebAccessAction ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  onClick={session.openWebForAccess}
+                >
+                  {t('remoteWorkspace.admin.streamAccessOpenWeb')}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+          {/* 全屏极简：页面 chrome / 控制条都由原生全屏隐藏，只留右下角一个退出按钮
+            （PSB 网页同款；Esc 也能退出）。 */}
+          {fullscreen.isFullscreen ? (
+            <Tip text={t('remoteWorkspace.admin.exitFullscreenEsc')} side="left">
+              <Button
+                type="button"
+                size="md"
+                variant="secondary"
+                tone="quiet"
+                aria-label={fullscreenLabel}
+                className="absolute bottom-3 right-3 z-20 w-8 cursor-default px-0"
+                onClick={() => void toggleFullscreen()}
+              >
+                <Minimize2 size={15} aria-hidden />
+              </Button>
+            </Tip>
+          ) : null}
+        </div>
       </div>
     </div>
   );

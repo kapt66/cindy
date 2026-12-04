@@ -38,6 +38,7 @@ import {
 import { psbBridgeHasMethod, tryGetPsbRemoteBridge } from '../bridge';
 import { MekaVcsChangeTree, type MekaVcsChangeListMode } from './MekaVcsChangeTree';
 import { MekaVcsDiffPane, type MekaVcsDiffPaneState } from './MekaVcsDiffPane';
+import { useMekaExecutionTask } from '../operations/useMekaExecutionTask';
 import { useMekaVcsRevision } from './MekaVcsRevisionView';
 import { createMekaVcsRevisionOperations } from './mekaVcsRevisionBridge';
 import {
@@ -986,6 +987,23 @@ function MekaWorkspaceVcsContent({
     !mekaRevision.branchRunning &&
     !mekaExecution.busy;
   /**
+   * 单仓同步（获取 / 拉取 / 推送）也走统一执行窗口：用户要求「点拉取就能看到执行过程与日志」，
+   * 不再只发一条 toast。任务本身仍由 main 轮询 PSB 终态（预算 320s），窗口只呈现阶段与终态。
+   */
+  const mekaSyncTaskScope = JSON.stringify(['repository-sync', targetKey, repositoryId ?? '']);
+  const mekaSyncTaskOptions = {
+    presentation: 'dialog' as const,
+    visible: (enabled ?? true) && canWrite,
+    autoCloseOnSuccess: false,
+    cancel: { disabledReason: t('mekaWorkspaceExecution.cannotTerminate') },
+    restoreFocusTarget: () => document.activeElement as HTMLElement | null,
+  };
+  const mekaPullTask = useMekaExecutionTask({
+    ...mekaSyncTaskOptions,
+    scopeKey: JSON.stringify(['pull', mekaSyncTaskScope]),
+    title: t('mekaWorkspaceVcs.pull'),
+  });
+  /**
    * 选中文件的差异（只读）：面板宽 ≥720px 且当前仓库有完整快照时才请求。
    *
    * - 150ms 去抖：方向键/连续点击只取最后一个文件；
@@ -1355,13 +1373,54 @@ function MekaWorkspaceVcsContent({
     locked.current = true;
     setBusy(true);
     try {
-      const result =
+      const label = mekaVcsRepositoryLabel(selected, repos) || selected.id;
+      let result: MekaVcsResult | undefined;
+      let started = false;
+      const executeWrite = () =>
         action === 'push'
-          ? await writeAccess.run({ repositoryId: selected.id, action: 'push', confirm: true })
-          : await writeAccess.run({ repositoryId: selected.id, action });
+          ? writeAccess.run({ repositoryId: selected.id, action: 'push', confirm: true })
+          : writeAccess.run({ repositoryId: selected.id, action });
+      if (action === 'pull') {
+        await mekaPullTask.trigger(async ({ report }) => {
+          started = true;
+          const running = t('mekaWorkspaceVcs.execution.state.running');
+          report({
+            rows: [{ id: selected.id, stage: label, status: running }],
+            log: `${label} · ${running}`,
+          });
+          const written = await executeWrite();
+          result = written;
+          const writtenStatus = mekaActionOutcome(written);
+          const executionState: 'succeeded' | 'failed' | 'unknown' =
+            writtenStatus === 'accepted' || writtenStatus === 'stale'
+              ? 'succeeded'
+              : writtenStatus === 'rejected'
+                ? 'failed'
+                : 'unknown';
+          const terminal = t('mekaWorkspaceVcs.execution.state.' + executionState);
+          const terminalMessage = mekaVcsTerminalMessage(label, written, terminal, (count) =>
+            t('mekaWorkspaceVcs.affected', { count }),
+          );
+          report({
+            rows: [{ id: selected.id, stage: label, status: terminal, message: terminalMessage }],
+            log: terminalMessage,
+          });
+          return { outcome: executionState, message: terminalMessage };
+        });
+      } else {
+        started = true;
+        result = await executeWrite();
+      }
+      if (!started) return;
+      if (!result) {
+        if (inScope()) {
+          blockMekaVcsWrite(mekaWriteScope, selected.id);
+          toast.warning(label + ': ' + t('mekaWorkspaceVcs.unknown'));
+        }
+        return;
+      }
       const status = mekaActionOutcome(result);
       if (!inScope()) return;
-      const label = mekaVcsRepositoryLabel(selected, repos) || selected.id;
       const fallback =
         status === 'accepted'
           ? t('mekaWorkspaceVcs.resultAccepted')
@@ -1376,6 +1435,26 @@ function MekaWorkspaceVcsContent({
         toast.info(message);
       }
       if (status === 'accepted' || status === 'stale') {
+        // 拉取成功后先本地把 behind 清掉，按钮立即从「拉取（75）」变回「拉取」；
+        // 后台 refresh 再用 PSB 的新快照校正文件列表与 ahead/behind。
+        if (action === 'pull') {
+          setMekaDetail((previous) => {
+            if (
+              !previous ||
+              previous.repositoryId !== selected.id ||
+              previous.result.kind !== 'repository'
+            )
+              return previous;
+            return {
+              ...previous,
+              requestedAt: performance.now(),
+              result: {
+                ...previous.result,
+                snapshot: { ...previous.result.snapshot, behind: 0 },
+              },
+            };
+          });
+        }
         setMekaInvalidated(true);
         requestMekaRefresh((value) => value + 1);
       }
@@ -1560,56 +1639,6 @@ function MekaWorkspaceVcsContent({
                     onClick={() => void runSync('push')}
                   >
                     {mekaPushLabel}
-                  </Button>
-                )}
-                {mekaNarrow ? (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        size="sm"
-                        compact
-                        variant="secondary"
-                        aria-label={t('mekaWorkspaceVcs.revert')}
-                        title={t('mekaWorkspaceVcs.revert')}
-                        disabled={
-                          !mekaSyncWritable ||
-                          !mekaFreshRevert() ||
-                          !current ||
-                          !mekaVcsRevertSnapshot(current, selected.id)
-                        }
-                      >
-                        <Ellipsis size={14} aria-hidden="true" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem
-                        variant="danger"
-                        disabled={
-                          !mekaSyncWritable ||
-                          !mekaFreshRevert() ||
-                          !current ||
-                          !mekaVcsRevertSnapshot(current, selected.id)
-                        }
-                        onSelect={() => void run('revert', [selected], false)}
-                      >
-                        {t('mekaWorkspaceVcs.revert')}
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                ) : (
-                  <Button
-                    size="sm"
-                    compact
-                    variant="secondary"
-                    disabled={
-                      !mekaSyncWritable ||
-                      !mekaFreshRevert() ||
-                      !current ||
-                      !mekaVcsRevertSnapshot(current, selected.id)
-                    }
-                    onClick={() => void run('revert', [selected], false)}
-                  >
-                    {t('mekaWorkspaceVcs.revert')}
                   </Button>
                 )}
               </div>
@@ -1805,6 +1834,7 @@ function MekaWorkspaceVcsContent({
           />
         ) : null}
       </div>
+      {mekaPullTask.dialog}
       {mekaExecution.dialog}
       {mekaRevision.branchDialog}
     </section>

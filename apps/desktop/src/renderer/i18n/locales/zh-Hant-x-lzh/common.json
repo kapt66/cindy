@@ -26135,7 +26135,7 @@
         "mekaOverview": "總覽",
         "mekaLocalReview": "本地審查",
         "versionControl": "版本控制",
-        "connection": "用戶端管理",
+        "connection": "遠端連線",
         "server": "伺服器管理"
       },
       "mekaManagementTitle": "工作區治理",

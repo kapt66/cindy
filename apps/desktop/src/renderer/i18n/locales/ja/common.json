@@ -26137,7 +26137,7 @@
         "mekaOverview": "概要",
         "mekaLocalReview": "ローカルレビュー",
         "versionControl": "バージョン管理",
-        "connection": "クライアント管理",
+        "connection": "リモート接続",
         "server": "サーバー管理"
       },
       "mekaManagementTitle": "ワークスペース管理",

@@ -25881,7 +25881,7 @@
       "occupancyMine": "You",
       "occupancyTakenByOther": "Someone else",
       "categories": {
-        "connection": "Manajemen klien",
+        "connection": "Koneksi jarak jauh",
         "server": "Manajemen server",
         "versionControl": "Version control",
         "mekaLocalReview": "Tinjauan lokal",

@@ -14,20 +14,22 @@
  *      次要色）→ 占用；**目录名就是主标题，页头不再单独显示目录段**。三块靠左紧凑、
  *      `min-w-0 + truncate`、`flex-nowrap`，长名称截断、绝不换行、不推高布局；右侧是通用操作按钮
  *      （占用 / 解除占用、在网页打开，`shrink-0` 靠右，不与信息行抢位）。
- *   2. 分类导航（分段控件）：`概览 / 版本控制 / 客户端管理 / 服务器管理`，**左对齐紧凑排列**
+ *   2. 分类导航（分段控件）：`概览 / 版本控制 / 远程连接`，**左对齐紧凑排列**
  *      （inline 轨道、固定内边距、不拉伸铺满、不参与 space-between）。
  *   3. 内容区：
- *      - 客户端管理 = 横条控制区（启动 / 停止同一个按钮切换、详情浮层、串流信息、全屏 + 状态文案）+ 占满剩余高度的
- *        串流画面；详情是 Popover 浮层，不改变任何布局高度；
- *      - 服务器管理 = saga2_server 的构建 / 启停 / 端口 / 编译信息 / 配置 / Unity 地址；
+ *      - 远程连接 = 上下分栏：顶部有限高度的控制区（左半 saga2_server 的构建 / 启停 / 端口 /
+ *        编译信息 / 配置 / Unity 地址；右半客户端与串流控制：启动 / 停止同一个按钮切换、详情
+ *        浮层、串流信息、全屏 + 状态文案）；底部占满剩余高度的串流画面。详情是 Popover 浮层，
+ *        不改变任何布局高度；
  *      - 概览 = 工作区的占用、会话、桌面和串流状态，未提供的数据不推断；
  *      - 版本控制在 main 有版本控制检查通知时显示内联提示条 `WorkspaceVcsNoticeView
  *        variant="inline"`（查看详情 / 一键清理 / 继续），仓库操作由版本控制面板处理；
  *      - 没有可用工作区 / 读不到 / 旧 preload 没有管理桥时，内容区显示对应空态，但页头与
  *        分类导航**始终保留**（页面结构不变）。
  *
- * **分类切换保活（2026-11-26 独立审查 r4 P1）**：切到概览 / 版本控制 / 服务器管理**不卸载**
- * 客户端管理面板（只 `hidden` 起来），已建立的串流继续；只有页签不可见 / 关闭 / 换工作区才自动释放观看名额。
+ * **分类切换保活（2026-11-26 独立审查 r4 P1）**：切到概览 / 版本控制**不卸载**远程连接面板
+ * （只 `hidden` 起来），已建立的串流与服务器构建/配置执行窗口都继续；只有页签不可见 / 关闭 /
+ * 换工作区才自动释放观看名额。
  * 旧实现按分类卸载连接区并静默停播：用户看一眼「版本控制」回来就得重新点启动。
  *
  * **stale（2026-11-26 真机事故）**：页头在 stale / 工作区不可见时仍显示名称、模板 · 机器
@@ -82,21 +84,18 @@ import { useWorkspaceAdminContext } from './useWorkspaceAdminContext';
 /** 页签自身不存任何东西：看哪个工作区由主进程解析，不落盘。 */
 export type RemoteWorkspaceAdminTabState = Record<string, never>;
 
-export type RemoteWorkspaceAdminCategory =
-  'mekaOverview' | 'versionControl' | 'connection' | 'server';
+export type RemoteWorkspaceAdminCategory = 'mekaOverview' | 'versionControl' | 'connection';
 
 const CATEGORY_VALUES: readonly RemoteWorkspaceAdminCategory[] = [
   'mekaOverview',
   'versionControl',
   'connection',
-  'server',
 ];
 
 const CATEGORY_LABEL_KEYS: Record<RemoteWorkspaceAdminCategory, string> = {
   mekaOverview: 'remoteWorkspace.admin.categories.mekaOverview',
   connection: 'remoteWorkspace.admin.categories.connection',
   versionControl: 'remoteWorkspace.admin.categories.versionControl',
-  server: 'remoteWorkspace.admin.categories.server',
 };
 
 const EMPTY_VALUE = '—';
@@ -250,7 +249,6 @@ export function RemoteWorkspaceAdminPanel({
   });
   const [category, setCategory] = useState<RemoteWorkspaceAdminCategory>('mekaOverview');
   const [hasOpenedMekaConnection, setHasOpenedMekaConnection] = useState(false);
-  const [hasOpenedServer, setHasOpenedServer] = useState(false);
   const [mekaOverviewRefreshVersion, setMekaOverviewRefreshVersion] = useState(0);
   const refreshMekaOverview = async () => {
     await refresh();
@@ -403,7 +401,6 @@ export function RemoteWorkspaceAdminPanel({
       active={category}
       onSelect={(value) => {
         if (value === 'connection') setHasOpenedMekaConnection(true);
-        if (value === 'server') setHasOpenedServer(true);
         setCategory(value);
       }}
       header={
@@ -442,25 +439,8 @@ export function RemoteWorkspaceAdminPanel({
                 onRefresh={refreshMekaOverview}
               />
             ) : null)}
-          {/* 服务器管理面板**保活**：切走只隐藏，构建/配置执行窗口与未保存表单都留在原处。
-            key = 工作区 id：切到另一个工作区即重挂，旧表单/旧 status 不跟随到新工作区。 */}
-          {status === 'ready' && context && hasOpenedServer ? (
-            <div
-              data-testid="remote-workspace-admin-server-panel"
-              aria-hidden={category === 'server' && contextState === null ? undefined : true}
-              className={cn(
-                'min-h-0 flex-1 flex-col',
-                category === 'server' && contextState === null ? 'flex' : 'hidden',
-              )}
-            >
-              <RemoteWorkspaceAdminServer
-                key={context.workspaceId}
-                context={context}
-                visible={visible && category === 'server' && contextState === null}
-              />
-            </div>
-          ) : null}
-          {/* 客户端管理面板**保活**：切到别的分类只隐藏，不卸载（串流不因此中断 / 释放名额）；
+          {/* 远程连接（服务器 + 客户端/串流）面板**保活**：切到别的分类只隐藏，不卸载
+            （串流不因此中断 / 释放名额；构建/配置执行窗口与未保存表单也留在原处）。
             只有页签不可见 / 关闭 / 换工作区时连接区才卸载并释放观看名额。 */}
           {status === 'ready' && context && hasOpenedMekaConnection ? (
             <div
@@ -477,6 +457,13 @@ export function RemoteWorkspaceAdminPanel({
                 context={context}
                 active={active}
                 shellVisible={shellVisible}
+                leading={
+                  <RemoteWorkspaceAdminServer
+                    key={context.workspaceId}
+                    context={context}
+                    visible={visible && category === 'connection' && contextState === null}
+                  />
+                }
               />
             </div>
           ) : null}

@@ -26137,7 +26137,7 @@
         "mekaOverview": "개요",
         "mekaLocalReview": "로컬 검토",
         "versionControl": "버전 관리",
-        "connection": "클라이언트 관리",
+        "connection": "원격 연결",
         "server": "서버 관리"
       },
       "mekaManagementTitle": "워크스페이스 관리",

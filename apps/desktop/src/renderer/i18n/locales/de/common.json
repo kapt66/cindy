@@ -26242,7 +26242,7 @@
         "mekaOverview": "Übersicht",
         "mekaLocalReview": "Lokale Prüfung",
         "versionControl": "Versionskontrolle",
-        "connection": "Client-Verwaltung",
+        "connection": "Remote-Verbindung",
         "server": "Server-Verwaltung"
       },
       "mekaManagementTitle": "Arbeitsbereich verwalten",

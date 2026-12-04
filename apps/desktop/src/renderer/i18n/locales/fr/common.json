@@ -26495,7 +26495,7 @@
         "mekaOverview": "Vue d’ensemble",
         "mekaLocalReview": "Vérification locale",
         "versionControl": "Contrôle de version",
-        "connection": "Gestion du client",
+        "connection": "Connexion distante",
         "server": "Gestion du serveur"
       },
       "mekaManagementTitle": "Gestion de l’espace de travail",

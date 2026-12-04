@@ -26132,7 +26132,7 @@
         "mekaOverview": "概览",
         "mekaLocalReview": "本地审查",
         "versionControl": "版本控制",
-        "connection": "客户端管理",
+        "connection": "远程连接",
         "server": "服务器管理"
       },
       "mekaManagementTitle": "工作区管理",

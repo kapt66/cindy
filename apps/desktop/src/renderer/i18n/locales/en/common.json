@@ -26242,7 +26242,7 @@
         "mekaOverview": "Overview",
         "mekaLocalReview": "Local review",
         "versionControl": "Version control",
-        "connection": "Client management",
+        "connection": "Remote connection",
         "server": "Server management"
       },
       "mekaManagementTitle": "Workspace management",

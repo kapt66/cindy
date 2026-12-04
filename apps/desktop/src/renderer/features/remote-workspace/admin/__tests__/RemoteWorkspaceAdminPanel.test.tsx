@@ -8,8 +8,9 @@
  *        目录名就是主标题，**不再单独显示目录段**；右侧通用操作（占用 / 解除占用 / 在网页打开）
  *        靠右且不被窄窗口挤压；
  *     ② 分类导航左对齐紧凑排列（inline 轨道、不拉伸铺满、不参与 space-between）；
- *     ③ 四个分类（概览 / 版本控制 / 客户端管理 / 服务器管理）可切换，
- *        客户端管理保持串流面板，服务器管理由 `RemoteWorkspaceAdminServer.test.tsx` 单独覆盖；
+ *     ③ 三个分类（概览 / 版本控制 / 远程连接）可切换；远程连接内是上下分栏
+ *        （顶部服务器管理 + 客户端/串流控制，底部画面），服务器管理细节由
+ *        `RemoteWorkspaceAdminServer.test.tsx` 单独覆盖；
  *     ④ 远程连接横条控制区（启动 / 停止是同一个按钮切换、详情浮层、串流信息、全屏 + 状态文案）
  *        与占满剩余高度的画面；
  *        详情是 Popover 浮层，**开合不改变任何布局**（控制条高度/子节点、画面容器 class 都不变）；
@@ -310,7 +311,7 @@ const bridge = {
   workspaceVcsNotice: vi.fn(),
   onWorkspaceVcsNotice: vi.fn(),
   runWorkspaceVcsAction: vi.fn(),
-  /** 服务器管理（task-5 的 IPC 面；本文件只钉分类拆分与面板接线）。 */
+  /** 服务器管理（task-5 的 IPC 面；本文件只钉远程连接上下分栏接线）。 */
   workspaceServerStatus: vi.fn(),
   workspaceServerAction: vi.fn(),
   workspaceServerOperation: vi.fn(),
@@ -679,17 +680,16 @@ it('keeps the category navigation as one tablist inside a dedicated nav row', as
   // 结构契约（左对齐 / 不拉伸的视觉本身交给 `pnpm ui:check`）：页面里只有一个分类 tablist，
   // 且它就在分类导航行里，不和页头操作混在一起。
   expect(within(nav).getByRole('tablist')).toBe(track);
-  expect(within(nav).getAllByRole('tab')).toHaveLength(4);
+  expect(within(nav).getAllByRole('tab')).toHaveLength(3);
 });
 
-it('opens Overview first, keeps the four tabs in order and leaves streaming explicit', async () => {
+it('opens Overview first, keeps the three tabs in order and leaves streaming explicit', async () => {
   await renderPanel({ keepDefaultCategory: true });
-  const [overview, versionControl, connection, server] = screen.getAllByRole('tab');
-  expect([overview, versionControl, connection, server].map((tab) => tab.textContent)).toEqual([
+  const [overview, versionControl, connection] = screen.getAllByRole('tab');
+  expect([overview, versionControl, connection].map((tab) => tab.textContent)).toEqual([
     i18n.t('remoteWorkspace.admin.categories.mekaOverview'),
     i18n.t('remoteWorkspace.admin.categories.versionControl'),
     i18n.t('remoteWorkspace.admin.categories.connection'),
-    i18n.t('remoteWorkspace.admin.categories.server'),
   ]);
   expect(overview.getAttribute('aria-selected')).toBe('true');
   expect(
@@ -1879,9 +1879,9 @@ it('keeps the page structure with a no-workspace hint when main resolves no work
   expect(screen.getByTestId('remote-workspace-admin-no-workspace').textContent).toContain(
     i18n.t('remoteWorkspace.admin.emptyNoWorkspaceTitle'),
   );
-  // 结构保留：页头 + 四个分类都在，只是没有观看端与通用操作。
+  // 结构保留：页头 + 三个分类都在，只是没有观看端与通用操作。
   expect(screen.getByTestId('remote-workspace-admin-workspace-line').textContent).toContain('—');
-  expect(screen.getAllByRole('tab')).toHaveLength(4);
+  expect(screen.getAllByRole('tab')).toHaveLength(3);
   expect(screen.queryByTestId('remote-workspace-admin-actions')).toBeNull();
   expect(
     screen.queryByRole('button', { name: i18n.t('remoteWorkspace.session.start') }),
@@ -1894,7 +1894,7 @@ it('degrades to an unavailable hint when the preload has no workspace-admin brid
   expect(screen.getByTestId('remote-workspace-admin-unavailable').textContent).toContain(
     i18n.t('remoteWorkspace.admin.emptyUnavailableTitle'),
   );
-  expect(screen.getAllByRole('tab')).toHaveLength(4);
+  expect(screen.getAllByRole('tab')).toHaveLength(3);
 });
 
 it('offers a real retry when the context read fails and then recovers', async () => {
@@ -2939,10 +2939,10 @@ it('keeps the stream alive when switching categories (only a hidden tab releases
   expect(panel.getAttribute('aria-hidden')).toBe('true');
   expect(bridge.adminStreamStop).not.toHaveBeenCalled();
 
-  // 服务器管理同样只是切走：连接面板继续 hidden 保活，不释放观看名额。
+  // 概览同样只是切走：连接面板继续 hidden 保活，不释放观看名额。
   await act(async () => {
     fireEvent.click(
-      screen.getByRole('tab', { name: i18n.t('remoteWorkspace.admin.categories.server') }),
+      screen.getByRole('tab', { name: i18n.t('remoteWorkspace.admin.categories.mekaOverview') }),
     );
   });
   expect(panel.getAttribute('aria-hidden')).toBe('true');
@@ -2960,31 +2960,51 @@ it('keeps the stream alive when switching categories (only a hidden tab releases
   );
 });
 
-it('keeps the server panel mounted and hidden after switching away', async () => {
+it('lays out remote connection as bounded controls above the stream stage', async () => {
   await renderPanel();
   await act(async () => {
     fireEvent.click(
-      screen.getByRole('tab', { name: i18n.t('remoteWorkspace.admin.categories.server') }),
+      screen.getByRole('tab', { name: i18n.t('remoteWorkspace.admin.categories.connection') }),
     );
   });
-  const serverPanel = screen.getByTestId('remote-workspace-admin-server-panel');
-  expect(serverPanel.getAttribute('aria-hidden')).toBeNull();
+  const controls = screen.getByTestId('remote-workspace-admin-connection-controls');
+  const server = screen.getByTestId('remote-workspace-admin-server-column');
+  const client = screen.getByTestId('remote-workspace-admin-client-column');
+  const stage = screen.getByTestId('remote-workspace-admin-stream-stage');
+  expect(controls.contains(server)).toBe(true);
+  expect(controls.contains(client)).toBe(true);
+  // 上下分栏：服务器与客户端控制在上，串流画面在下（不是第三列）。
+  expect(controls.contains(stage)).toBe(false);
+  expect(controls.compareDocumentPosition(stage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('keeps the server column mounted inside the remote connection panel after switching away', async () => {
+  await renderPanel();
+  await act(async () => {
+    fireEvent.click(
+      screen.getByRole('tab', { name: i18n.t('remoteWorkspace.admin.categories.connection') }),
+    );
+  });
+  const panel = screen.getByTestId('remote-workspace-admin-connection-panel');
+  const serverColumn = screen.getByTestId('remote-workspace-admin-server-column');
+  expect(panel.getAttribute('aria-hidden')).toBeNull();
 
   await act(async () => {
     fireEvent.click(
       screen.getByRole('tab', { name: i18n.t('remoteWorkspace.admin.categories.versionControl') }),
     );
   });
-  expect(screen.getByTestId('remote-workspace-admin-server-panel')).toBe(serverPanel);
-  expect(serverPanel.getAttribute('aria-hidden')).toBe('true');
+  expect(screen.getByTestId('remote-workspace-admin-connection-panel')).toBe(panel);
+  expect(screen.getByTestId('remote-workspace-admin-server-column')).toBe(serverColumn);
+  expect(panel.getAttribute('aria-hidden')).toBe('true');
 
   await act(async () => {
     fireEvent.click(
-      screen.getByRole('tab', { name: i18n.t('remoteWorkspace.admin.categories.server') }),
+      screen.getByRole('tab', { name: i18n.t('remoteWorkspace.admin.categories.connection') }),
     );
   });
-  expect(screen.getByTestId('remote-workspace-admin-server-panel')).toBe(serverPanel);
-  expect(serverPanel.getAttribute('aria-hidden')).toBeNull();
+  expect(screen.getByTestId('remote-workspace-admin-server-column')).toBe(serverColumn);
+  expect(panel.getAttribute('aria-hidden')).toBeNull();
 });
 
 it('releases the viewer exactly once after unmount and ignores late writes', async () => {

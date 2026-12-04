@@ -62,10 +62,12 @@ it('moves focus and single selection together through only visible rows', async 
 
 it('keeps focus and selection on refresh, and never pulls focus back after Tab leaves', async () => {
   const user = userEvent.setup();
-  const mekaTree = (changes: readonly MekaVcsChange[]) => <>
-    <MekaVcsChangeTree changes={changes} />
-    <button type="button">After</button>
-  </>;
+  const mekaTree = (changes: readonly MekaVcsChange[]) => (
+    <>
+      <MekaVcsChangeTree changes={changes} />
+      <button type="button">After</button>
+    </>
+  );
   const { rerender } = render(mekaTree(mekaTreeChanges));
   await user.tab();
   await user.keyboard('{ArrowDown}{ArrowDown}');
@@ -96,12 +98,20 @@ it('retains keyboard activation for folders and file selection', async () => {
 it('keeps mouse selection and gates the context menu on the exact file', async () => {
   const user = userEvent.setup();
   const revert = vi.fn();
-  render(<MekaVcsChangeTree changes={mekaTreeChanges}
-    fileActions={{ canRevert: (file) => file.path === 'proto/game/level.txt', revert }} />);
+  render(
+    <MekaVcsChangeTree
+      changes={mekaTreeChanges}
+      fileActions={{ canRevert: (file) => file.path === 'proto/game/level.txt', revert }}
+    />,
+  );
   const fileRows = screen.getAllByText('level.txt', { exact: true });
   await user.click(fileRows[1]!);
   mekaExpectCurrent('proto/level.txt · change.edit', true);
+  // 鼠标右键先弹菜单，但安全门禁不通过时还原项置灰（不再静默吞掉右键）。
   await user.pointer({ target: fileRows[1], keys: '[MouseRight]' });
+  expect(screen.getByRole('menu')).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: 'revert' }).hasAttribute('data-disabled')).toBe(true);
+  await user.keyboard('{Escape}');
   expect(screen.queryByRole('menu')).toBeNull();
   await user.pointer({ target: fileRows[0], keys: '[MouseRight]' });
   await user.click(await screen.findByRole('menuitem', { name: 'revert' }));
