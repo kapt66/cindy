@@ -107,7 +107,9 @@ async function waitForViteBuildQuiescence(): Promise<void> {
       return;
     }
     if (Date.now() - startedAt >= timeoutMs) {
-      console.warn('[forge:prePackage] Vite build output still changing after 60s; continuing anyway');
+      console.warn(
+        '[forge:prePackage] Vite build output still changing after 60s; continuing anyway',
+      );
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -135,6 +137,21 @@ function stageCindySourceMetadata(): void {
 
 function removeCindySourceMetadata(): void {
   fs.rmSync(CINDY_SOURCE_METADATA_PATH, { force: true });
+}
+
+/**
+ * electron-packager normally copies `resources/cindy-source.json` through
+ * extraResource, but the staging directory can already contain an output tree
+ * from an interrupted run on the persistent Windows runner. In that case the
+ * extra resource is silently absent even though prePackage staged it, and
+ * package-desktop's post-make verification fails. Write the packaged copy
+ * explicitly from the staged source before the source file is removed.
+ */
+function stageCindySourceMetadataIntoPackage(buildPath: string, platform: string): void {
+  const metadata = fs.readFileSync(CINDY_SOURCE_METADATA_PATH, 'utf8');
+  const resources = packagedResourcesPath(buildPath, platform);
+  fs.mkdirSync(resources, { recursive: true });
+  fs.writeFileSync(path.join(resources, 'cindy-source.json'), metadata, 'utf8');
 }
 
 // ── 构建期身份(Cindy Meka 独立渠道) ────────────────────────────────────────────
@@ -505,8 +522,11 @@ const isDev =
   process.env.NODE_ENV !== 'production' &&
   !process.argv.includes('make') &&
   !process.argv.includes('package');
-const usePrebuiltPersonalInterface = isDev && /^[a-f0-9]{64}$/.test(process.env.CINDY_PERSONAL_ASSET_DIGEST ?? '') &&
-  !!process.env.CINDY_PERSONAL_GENERATION && !!process.env.CINDY_PERSONAL_MONITOR_DIR;
+const usePrebuiltPersonalInterface =
+  isDev &&
+  /^[a-f0-9]{64}$/.test(process.env.CINDY_PERSONAL_ASSET_DIGEST ?? '') &&
+  !!process.env.CINDY_PERSONAL_GENERATION &&
+  !!process.env.CINDY_PERSONAL_MONITOR_DIR;
 const isWin = process.platform === 'win32';
 
 /**
@@ -811,7 +831,8 @@ function readMacExecutableEntitlements(exePath: string): Buffer | undefined {
   if (result.status === 0) return result.stdout.length > 0 ? result.stdout : undefined;
 
   const stderr = result.stderr.toString().trim();
-  if (result.status === 1 && stderr.endsWith(': code object is not signed at all')) return undefined;
+  if (result.status === 1 && stderr.endsWith(': code object is not signed at all'))
+    return undefined;
   throw new Error(
     `[forge:postPackage] Failed to read macOS entitlements (${exePath}): ${stderr || result.signal || result.status}`,
   );
@@ -831,7 +852,8 @@ async function applyMacUniqueExecutableUuid(buildPath: string, platform: string)
   // nested code before sealing the outer app. Forge's intermediate app can be unsigned.
   const shouldResign =
     process.platform === 'darwin' && process.env.CINDY_FORGE_DEFER_MAC_SIGNING !== '1';
-  const { deriveMacAppMachoUuid, patchMachoUuid } = await import('../../scripts/macos-macho-uuid.mjs');
+  const { deriveMacAppMachoUuid, patchMachoUuid } =
+    await import('../../scripts/macos-macho-uuid.mjs');
   const electronVersion = (_require('electron/package.json') as { version: string }).version;
   const apps = fs.readdirSync(buildPath).filter((n) => n.endsWith('.app'));
   for (const appDir of apps) {
@@ -912,7 +934,11 @@ function runDesktopWidgetsBuild(args: string[]): void {
   if (result.error || result.status !== 0) throw new Error('macOS desktop widgets build failed');
 }
 
-function installMacDesktopWidgetsExtension(buildPath: string, platform: string, arch: string): void {
+function installMacDesktopWidgetsExtension(
+  buildPath: string,
+  platform: string,
+  arch: string,
+): void {
   if (platform !== 'darwin' || process.platform !== 'darwin') return;
   for (const appDir of fs.readdirSync(buildPath).filter((n) => n.endsWith('.app'))) {
     runDesktopWidgetsBuild(['extension', path.join(buildPath, appDir), arch]);
@@ -1207,8 +1233,14 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
   const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
   fs.mkdirSync(destDir, { recursive: true });
   if (platform === 'linux') {
-    fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-input-guard.py'), path.join(destDir, 'linux-input-guard.py'));
-    fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-x11-privacy-input.py'), path.join(destDir, 'linux-x11-privacy-input.py'));
+    fs.copyFileSync(
+      path.join(__dirname, 'native', 'remote-desktop', 'linux-input-guard.py'),
+      path.join(destDir, 'linux-input-guard.py'),
+    );
+    fs.copyFileSync(
+      path.join(__dirname, 'native', 'remote-desktop', 'linux-x11-privacy-input.py'),
+      path.join(destDir, 'linux-x11-privacy-input.py'),
+    );
   }
   if (process.platform === 'linux' && platform === 'linux') {
     if (arch !== process.arch)
@@ -1335,8 +1367,14 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
         MACOS_REMOTE_DESKTOP_INPUT_DEPLOYMENT_TARGET,
         // Names Cindy in the system owner-verification prompt; identifier unchanged.
         [
-          '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist',
-          '-Xlinker', path.join(__dirname, 'native', 'remote-desktop', 'macos-input-Info.plist'),
+          '-Xlinker',
+          '-sectcreate',
+          '-Xlinker',
+          '__TEXT',
+          '-Xlinker',
+          '__info_plist',
+          '-Xlinker',
+          path.join(__dirname, 'native', 'remote-desktop', 'macos-input-Info.plist'),
         ],
         'remote desktop input',
       );
@@ -1443,12 +1481,7 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
         'cindy-windows-desktop-input.exe',
         'cindy-windows-desktop-input.exe',
       ],
-      [
-        'windows-host',
-        '--bin',
-        'cindy-windows-desktop-host.exe',
-        'cindy-windows-desktop-host.exe',
-      ],
+      ['windows-host', '--bin', 'cindy-windows-desktop-host.exe', 'cindy-windows-desktop-host.exe'],
       [
         'windows-host',
         '--lib',
@@ -1557,20 +1590,32 @@ function stageAgentNetNative(platform: ForgePlatform, arch: ForgeArch): void {
   const required = platform === 'win32' || process.env.CINDY_REQUIRE_AGENT_NET_NATIVE === '1';
   const target = AGENT_NET_NATIVE_TARGETS[`${platform}-${arch}`];
   if (!target) {
-    if (required) throw new Error(`[forge] No Agent-Net native engine target for ${platform}-${arch}`);
-    console.warn(`[forge:prePackage] Agent-Net native engine: no target for ${platform}-${arch}; the worker uses WASM`);
+    if (required)
+      throw new Error(`[forge] No Agent-Net native engine target for ${platform}-${arch}`);
+    console.warn(
+      `[forge:prePackage] Agent-Net native engine: no target for ${platform}-${arch}; the worker uses WASM`,
+    );
     return;
   }
   const result = spawnSync(
     process.execPath,
-    [path.join(__dirname, '..', '..', 'packages', 'agent-net-native', 'node', 'build.mjs'), '--target', target, '--out', dest],
+    [
+      path.join(__dirname, '..', '..', 'packages', 'agent-net-native', 'node', 'build.mjs'),
+      '--target',
+      target,
+      '--out',
+      dest,
+    ],
     { stdio: 'inherit', windowsHide: true },
   );
   if (!result.error && result.status === 0) return;
   fs.rmSync(dest, { force: true });
   const reason = result.error?.message ?? `exited ${result.status}`;
-  if (required) throw new Error(`[forge] Agent-Net native engine build failed (${target}): ${reason}`);
-  console.warn(`[forge:prePackage] Agent-Net native engine not built for ${target} (${reason}); the worker uses WASM`);
+  if (required)
+    throw new Error(`[forge] Agent-Net native engine build failed (${target}): ${reason}`);
+  console.warn(
+    `[forge:prePackage] Agent-Net native engine not built for ${target} (${reason}); the worker uses WASM`,
+  );
 }
 
 function buildWindowsAtomicRenameHelper(platform: ForgePlatform, arch: ForgeArch): void {
@@ -1673,7 +1718,8 @@ function buildRegionScreenshotHelper(platform: ForgePlatform, arch: ForgeArch): 
   if (process.platform !== 'win32' || platform !== 'win32') return;
   const target =
     arch === 'arm64' ? 'aarch64-pc-windows-msvc' : arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
-  if (!target) throw new Error(`[forge] Unsupported region screenshot helper architecture: ${arch}`);
+  if (!target)
+    throw new Error(`[forge] Unsupported region screenshot helper architecture: ${arch}`);
   const source = path.join(__dirname, 'native', 'region-screenshot', 'windows-snapshot');
   const userCargo = process.env.USERPROFILE
     ? path.join(process.env.USERPROFILE, '.cargo', 'bin', 'cargo.exe')
@@ -2009,7 +2055,8 @@ function buildMacMenubarHelper(platform: ForgePlatform, arch: ForgeArch): void {
   // A single-file AppKit tool still needs an application identity for defaults
   // (including NSStatusItem.autosaveName). Embed it before the normal signing pass.
   const infoPlistPath = `${dest}.Info.plist`;
-  const infoPlist = fs.readFileSync(path.join(srcDir, 'Info.plist'), 'utf8')
+  const infoPlist = fs
+    .readFileSync(path.join(srcDir, 'Info.plist'), 'utf8')
     .replace('$(PRODUCT_BUNDLE_IDENTIFIER)', `${CINDY_APP_ID}.menubar`);
   fs.writeFileSync(infoPlistPath, infoPlist, 'utf8');
   buildSwiftHelperForForgeArch(
@@ -2018,8 +2065,18 @@ function buildMacMenubarHelper(platform: ForgePlatform, arch: ForgeArch): void {
     arch,
     MACOS_MENUBAR_HELPER_DEPLOYMENT_TARGET,
     // The helper uses @main, which requires library parsing mode.
-    ['-O', '-parse-as-library',
-      '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist', '-Xlinker', infoPlistPath],
+    [
+      '-O',
+      '-parse-as-library',
+      '-Xlinker',
+      '-sectcreate',
+      '-Xlinker',
+      '__TEXT',
+      '-Xlinker',
+      '__info_plist',
+      '-Xlinker',
+      infoPlistPath,
+    ],
     'menu bar helper',
   );
   for (const asset of assets) fs.copyFileSync(path.join(srcDir, asset), path.join(destDir, asset));
@@ -2209,8 +2266,10 @@ const config: ForgeConfig = {
     //
     //   Windows / Linux 完全忽略此字段。
     extendInfo: {
-      NSMicrophoneUsageDescription: 'Cindy uses the microphone for voice input and screen recordings.',
-      NSAudioCaptureUsageDescription: 'Cindy captures computer audio for screen recordings and your connected remote desktop.',
+      NSMicrophoneUsageDescription:
+        'Cindy uses the microphone for voice input and screen recordings.',
+      NSAudioCaptureUsageDescription:
+        'Cindy captures computer audio for screen recordings and your connected remote desktop.',
       // agent 会话中访问受 TCC 保护的目录(桌面/文稿/下载)时，macOS 需要这些声明才能向
       // 用户展示授权弹窗；缺失时系统直接静默拒绝，不弹窗。
       NSDesktopFolderUsageDescription:
@@ -2279,8 +2338,10 @@ const config: ForgeConfig = {
     // helper bundles also need the usage description for macOS TCC to register
     // the packaged app correctly in Privacy & Security > Microphone.
     extendHelperInfo: {
-      NSMicrophoneUsageDescription: 'Cindy uses the microphone for voice input and screen recordings.',
-      NSAudioCaptureUsageDescription: 'Cindy captures computer audio for screen recordings and your connected remote desktop.',
+      NSMicrophoneUsageDescription:
+        'Cindy uses the microphone for voice input and screen recordings.',
+      NSAudioCaptureUsageDescription:
+        'Cindy captures computer audio for screen recordings and your connected remote desktop.',
       NSDesktopFolderUsageDescription:
         "Cindy's AI agent needs access to read and write files on your Desktop.",
       NSDocumentsFolderUsageDescription:
@@ -2337,13 +2398,18 @@ const config: ForgeConfig = {
     generateAssets: async (_config, platform, arch) => {
       if (process.platform !== 'win32' || platform !== 'win32') return;
       const source = path.join(__dirname, 'native', 'file-preview');
-      const result = spawnSync(process.execPath, [
-        _require.resolve('node-gyp/bin/node-gyp.js'), 'rebuild', '--release', '--arch=' + arch,
-      ], { cwd: source, stdio: 'inherit' });
+      const result = spawnSync(
+        process.execPath,
+        [_require.resolve('node-gyp/bin/node-gyp.js'), 'rebuild', '--release', '--arch=' + arch],
+        { cwd: source, stdio: 'inherit' },
+      );
       if (result.status !== 0) throw new Error('Windows Shell preview helper build failed');
       const dest = path.join(__dirname, 'resources', 'tools', 'file-preview');
       fs.mkdirSync(dest, { recursive: true });
-      fs.copyFileSync(path.join(source, 'build', 'Release', 'cindy-file-preview.exe'), path.join(dest, 'cindy-file-preview.exe'));
+      fs.copyFileSync(
+        path.join(source, 'build', 'Release', 'cindy-file-preview.exe'),
+        path.join(dest, 'cindy-file-preview.exe'),
+      );
     },
     // Builds cindy-updater.exe before electron-packager copies resources/ into
     // the package — guarantees the shipped updater matches HEAD.
@@ -2389,16 +2455,24 @@ const config: ForgeConfig = {
       if (platform === 'darwin') {
         const desktopBlurBuild = spawnSync(
           process.execPath,
-          [path.join(__dirname, 'native/desktop-blur/build.mjs'),
-            path.join(__dirname, 'resources/tools/desktop-blur/cindy-desktop-blur.node'), arch],
+          [
+            path.join(__dirname, 'native/desktop-blur/build.mjs'),
+            path.join(__dirname, 'resources/tools/desktop-blur/cindy-desktop-blur.node'),
+            arch,
+          ],
           { stdio: 'inherit' },
         );
         if (desktopBlurBuild.error || desktopBlurBuild.status !== 0)
           throw new Error('Native desktop blur build failed');
-        const loginItemBuild = spawnSync(process.execPath, [
-          path.join(__dirname, 'native/login-item/build.mjs'),
-          path.join(__dirname, 'resources/tools/login-item/cindy-login-item.node'), arch,
-        ], { stdio: 'inherit' });
+        const loginItemBuild = spawnSync(
+          process.execPath,
+          [
+            path.join(__dirname, 'native/login-item/build.mjs'),
+            path.join(__dirname, 'resources/tools/login-item/cindy-login-item.node'),
+            arch,
+          ],
+          { stdio: 'inherit' },
+        );
         if (loginItemBuild.error || loginItemBuild.status !== 0)
           throw new Error('Native login item build failed');
         const trackpadBuild = spawnSync(
@@ -2437,6 +2511,7 @@ const config: ForgeConfig = {
     postPackage: async (_forgeConfig, opts) => {
       try {
         for (const buildPath of opts.outputPaths) {
+          stageCindySourceMetadataIntoPackage(buildPath, opts.platform);
           stageLinuxBuildInfo(
             buildPath,
             opts.platform,
@@ -2468,240 +2543,244 @@ const config: ForgeConfig = {
     // chat-data-localization F1：自动 unpack 任何 *.node 原生模块（better-sqlite3）
     // 使其在 packaged 应用中可以被 require()——asar 会阻止原生模块的 dlopen 调用。
     new PersonalNativeLaunchPlugin({}),
-    ...(usePrebuiltPersonalInterface ? [] : [new VitePlugin({
-      // Dev keeps all watcher targets in one process. Build them serially at
-      // startup so the initial graph does not multiply the same high baseline;
-      // packaged builds retain Forge's normal concurrency.
-      concurrent: isDev ? false : true,
-      build: [
-        {
-          entry: 'src/main/index.ts',
-          config: 'vite.main.config.ts',
-          target: 'main',
-        },
-        {
-          entry: 'src/main/localDb/worker/dbWorker.ts',
-          config: 'vite.db-worker.config.ts',
-          // 借用 preload target 的 CJS 单文件输出；这里运行时是 Node worker_threads，
-          // 不是 Electron preload。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/localDb/dbSlimmingMaintenanceProcess.ts',
-          config: 'vite.db-slimming-worker.config.ts',
-          // DELETE / VACUUM can run for minutes on a large database. An OS-killable
-          // utility process keeps Main responsive and lets users cancel before swap.
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/cindy-brain/libraryDbWorker.ts',
-          config: 'vite.library-db-worker.config.ts',
-          // 插件 Library SQLite 隔离在 per-plugin worker：恶意慢查询只饿死
-          // 自己的线程，宿主可 terminate（WAL 保证不损坏库）。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/im/wechat/silkWorker.ts',
-          config: 'vite.silk-worker.config.ts',
-          // SILK/WASM 解码隔离在线程中，避免阻塞 Electron main。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/voice-input/speaker/speakerGateWorker.ts',
-          config: 'vite.speaker-gate-worker.config.ts',
-          // 声纹过滤的 ONNX 推理是同步 CPU 计算，隔离在线程中，避免阻塞 Electron main。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/voice-input/local-asr/localAsrWorker.ts',
-          config: 'vite.speaker-gate-worker.config.ts',
-          // 本地离线 ASR（sherpa-onnx）的 ONNX 推理隔离在独立线程中，避免阻塞 Electron main。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/im/imessage/archiveWorker.ts',
-          config: 'vite.node-worker.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/bot-import/openclawCronWorker.ts',
-          config: 'vite.node-worker.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/maker-host/claudeCliStatusWorker.ts',
-          config: 'vite.node-worker.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/worktree/recoveryArchiveWorker.ts',
-          config: 'vite.recovery-archive-worker.config.ts',
-          // Physical ASAR bytes belong in recovery archives; isolate noAsar from main.
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/process-monitor/windowsProcessScanWorker.ts',
-          config: 'vite.process-scan-worker.config.ts',
-          // Windows PowerShell 的进程管道偶发 ENOTCONN；一次性 worker 隔离后
-          // 只降级资源用量快照，不能再变成 Electron main 的 uncaughtException。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/mcp-integrations/forgeIconConversionProcess.ts',
-          config: 'vite.forge-icon-conversion-process.config.ts',
-          // Sharp/libvips 转换在一次性 utility process 中执行；超时可 kill，
-          // 不把不可取消的 native 任务留在 Electron main。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/reviewer/reviewPdfUtilityProcess.ts',
-          config: 'vite.review-pdf-process.config.ts',
-          // 正式包关闭 RunAsNode；PDF.js 在一次性 utility process 中执行，
-          // 超时直接 kill，不阻塞 Electron main。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/doc-tools/docsOutputWriterUtilityProcess.ts',
-          config: 'vite.preload.config.ts',
-          // 最终文档落盘绑定到已验证父目录的 cwd capability，避免 main 侧
-          // realpath 与 write/rename 之间被 symlink 替换。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/skillhub/customizationScanProcess.ts',
-          config: 'vite.node-worker.config.ts',
-          // File approvals can stall native scandir indefinitely. Keep discovery
-          // in a killable utility process so Main can time out and recover.
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/watcher-host/watcherHostProcess.ts',
-          config: 'vite.watcher-host.config.ts',
-          // 同 dbWorker:借 preload target 出 CJS 单文件；运行时是 Electron
-          // utilityProcess（@parcel/watcher 的 native 崩溃隔离，见 watcher-host/）。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/worklouder-codex/workLouderCodexHostProcess.ts',
-          config: 'vite.preload.config.ts',
-          // 私有 Work Louder SDK + node-hid 只在独立 utilityProcess 内加载；
-          // SDK 缺失或原生崩溃都不能影响 Electron main。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/cindy-brain/piSubagentRunnerProcess.ts',
-          config: 'vite.preload.config.ts',
-          // 正式包关闭 RunAsNode；Pi Subagent 后台管理程序通过固定的
-          // utility-process 入口执行，开发版和正式包保持同一进程边界。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/cindy-brain/nodeRuntimeWorkerProcess.desktop.ts',
-          config: 'vite.preload.config.ts',
-          // 正式包关闭 RunAsNode fuse；随包插件改由 Electron utilityProcess
-          // 承载。独立 CJS entry 与 main bundle 同目录，dev / packaged 同路径。
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/cindy-brain/forgeScaffoldWorkerProcess.ts',
-          config: 'vite.preload.config.ts',
-          // Stable-parent scaffold publish/cleanup runs in a utility process;
-          // the worker's cwd is the validated parent directory capability.
-          target: 'preload',
-        },
-        {
-          entry: 'src/main/cindy-brain/ghostSnapshotWorkerProcess.ts',
-          config: 'vite.preload.config.ts',
-          // Approval snapshot mutation is cwd-relative inside a stable-parent worker.
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/preload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/desktopCapturePreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          // 全局框选截图浮层与贴图窗口: 各自只暴露截图的固定通道和只读外观快照。
-          entry: 'src/preload/regionScreenshotPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/regionScreenshotPinPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/regionScreenshotEditorPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/recordingPreviewPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          // 资源用量独立窗不加载主应用的通用 bridge 与模块级同步初始化。
-          entry: 'src/preload/resourceUsagePreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/quotaTrayPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/cloudLoginWindowPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/remoteDesktopViewerPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          // 右侧栏独立子窗口专用 preload:最小权限 bridge,不加载主 preload 完整桥。
-          entry: 'src/preload/sidebarWindowPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          // RSB 内置浏览器 webview 的 guest 注入层(页面评论 overlay)。由
-          // main 的 webview hardener 在 will-attach-webview 时按
-          // `path.join(__dirname, 'browserCommentPreload.js')` 强制注入,
-          // renderer 端 `<webview preload>` 写什么都不认。
-          entry: 'src/preload/browserCommentPreload.ts',
-          config: 'vite.preload.config.ts',
-          target: 'preload',
-        },
-        {
-          entry: 'src/preload/ghostPagePreload.ts',
-          config: 'vite.ghost-preload.config.ts',
-          target: 'preload',
-        },
-        {
-          // 意识电子脑管子桥，独立于插件可见页面的最小选模桥。
-          entry: 'src/preload/ghostPreload.ts',
-          config: 'vite.ghost-preload.config.ts',
-          target: 'preload',
-        },
-      ],
-      renderer: [
-        { name: 'desktop_capture', config: 'vite.capture.config.ts' },
-        {
-          name: 'main_window',
-          config: 'vite.renderer.config.ts',
-        },
-      ],
-    })]),
+    ...(usePrebuiltPersonalInterface
+      ? []
+      : [
+          new VitePlugin({
+            // Dev keeps all watcher targets in one process. Build them serially at
+            // startup so the initial graph does not multiply the same high baseline;
+            // packaged builds retain Forge's normal concurrency.
+            concurrent: isDev ? false : true,
+            build: [
+              {
+                entry: 'src/main/index.ts',
+                config: 'vite.main.config.ts',
+                target: 'main',
+              },
+              {
+                entry: 'src/main/localDb/worker/dbWorker.ts',
+                config: 'vite.db-worker.config.ts',
+                // 借用 preload target 的 CJS 单文件输出；这里运行时是 Node worker_threads，
+                // 不是 Electron preload。
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/localDb/dbSlimmingMaintenanceProcess.ts',
+                config: 'vite.db-slimming-worker.config.ts',
+                // DELETE / VACUUM can run for minutes on a large database. An OS-killable
+                // utility process keeps Main responsive and lets users cancel before swap.
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/cindy-brain/libraryDbWorker.ts',
+                config: 'vite.library-db-worker.config.ts',
+                // 插件 Library SQLite 隔离在 per-plugin worker：恶意慢查询只饿死
+                // 自己的线程，宿主可 terminate（WAL 保证不损坏库）。
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/im/wechat/silkWorker.ts',
+                config: 'vite.silk-worker.config.ts',
+                // SILK/WASM 解码隔离在线程中，避免阻塞 Electron main。
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/voice-input/speaker/speakerGateWorker.ts',
+                config: 'vite.speaker-gate-worker.config.ts',
+                // 声纹过滤的 ONNX 推理是同步 CPU 计算，隔离在线程中，避免阻塞 Electron main。
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/voice-input/local-asr/localAsrWorker.ts',
+                config: 'vite.speaker-gate-worker.config.ts',
+                // 本地离线 ASR（sherpa-onnx）的 ONNX 推理隔离在独立线程中，避免阻塞 Electron main。
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/im/imessage/archiveWorker.ts',
+                config: 'vite.node-worker.config.ts',
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/bot-import/openclawCronWorker.ts',
+                config: 'vite.node-worker.config.ts',
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/maker-host/claudeCliStatusWorker.ts',
+                config: 'vite.node-worker.config.ts',
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/worktree/recoveryArchiveWorker.ts',
+                config: 'vite.recovery-archive-worker.config.ts',
+                // Physical ASAR bytes belong in recovery archives; isolate noAsar from main.
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/process-monitor/windowsProcessScanWorker.ts',
+                config: 'vite.process-scan-worker.config.ts',
+                // Windows PowerShell 的进程管道偶发 ENOTCONN；一次性 worker 隔离后
+                // 只降级资源用量快照，不能再变成 Electron main 的 uncaughtException。
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/mcp-integrations/forgeIconConversionProcess.ts',
+                config: 'vite.forge-icon-conversion-process.config.ts',
+                // Sharp/libvips 转换在一次性 utility process 中执行；超时可 kill，
+                // 不把不可取消的 native 任务留在 Electron main。
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/reviewer/reviewPdfUtilityProcess.ts',
+                config: 'vite.review-pdf-process.config.ts',
+                // 正式包关闭 RunAsNode；PDF.js 在一次性 utility process 中执行，
+                // 超时直接 kill，不阻塞 Electron main。
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/doc-tools/docsOutputWriterUtilityProcess.ts',
+                config: 'vite.preload.config.ts',
+                // 最终文档落盘绑定到已验证父目录的 cwd capability，避免 main 侧
+                // realpath 与 write/rename 之间被 symlink 替换。
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/skillhub/customizationScanProcess.ts',
+                config: 'vite.node-worker.config.ts',
+                // File approvals can stall native scandir indefinitely. Keep discovery
+                // in a killable utility process so Main can time out and recover.
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/watcher-host/watcherHostProcess.ts',
+                config: 'vite.watcher-host.config.ts',
+                // 同 dbWorker:借 preload target 出 CJS 单文件；运行时是 Electron
+                // utilityProcess（@parcel/watcher 的 native 崩溃隔离，见 watcher-host/）。
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/worklouder-codex/workLouderCodexHostProcess.ts',
+                config: 'vite.preload.config.ts',
+                // 私有 Work Louder SDK + node-hid 只在独立 utilityProcess 内加载；
+                // SDK 缺失或原生崩溃都不能影响 Electron main。
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/cindy-brain/piSubagentRunnerProcess.ts',
+                config: 'vite.preload.config.ts',
+                // 正式包关闭 RunAsNode；Pi Subagent 后台管理程序通过固定的
+                // utility-process 入口执行，开发版和正式包保持同一进程边界。
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/cindy-brain/nodeRuntimeWorkerProcess.desktop.ts',
+                config: 'vite.preload.config.ts',
+                // 正式包关闭 RunAsNode fuse；随包插件改由 Electron utilityProcess
+                // 承载。独立 CJS entry 与 main bundle 同目录，dev / packaged 同路径。
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/cindy-brain/forgeScaffoldWorkerProcess.ts',
+                config: 'vite.preload.config.ts',
+                // Stable-parent scaffold publish/cleanup runs in a utility process;
+                // the worker's cwd is the validated parent directory capability.
+                target: 'preload',
+              },
+              {
+                entry: 'src/main/cindy-brain/ghostSnapshotWorkerProcess.ts',
+                config: 'vite.preload.config.ts',
+                // Approval snapshot mutation is cwd-relative inside a stable-parent worker.
+                target: 'preload',
+              },
+              {
+                entry: 'src/preload/preload.ts',
+                config: 'vite.preload.config.ts',
+                target: 'preload',
+              },
+              {
+                entry: 'src/preload/desktopCapturePreload.ts',
+                config: 'vite.preload.config.ts',
+                target: 'preload',
+              },
+              {
+                // 全局框选截图浮层与贴图窗口: 各自只暴露截图的固定通道和只读外观快照。
+                entry: 'src/preload/regionScreenshotPreload.ts',
+                config: 'vite.preload.config.ts',
+                target: 'preload',
+              },
+              {
+                entry: 'src/preload/regionScreenshotPinPreload.ts',
+                config: 'vite.preload.config.ts',
+                target: 'preload',
+              },
+              {
+                entry: 'src/preload/regionScreenshotEditorPreload.ts',
+                config: 'vite.preload.config.ts',
+                target: 'preload',
+              },
+              {
+                entry: 'src/preload/recordingPreviewPreload.ts',
+                config: 'vite.preload.config.ts',
+                target: 'preload',
+              },
+              {
+                // 资源用量独立窗不加载主应用的通用 bridge 与模块级同步初始化。
+                entry: 'src/preload/resourceUsagePreload.ts',
+                config: 'vite.preload.config.ts',
+                target: 'preload',
+              },
+              {
+                entry: 'src/preload/quotaTrayPreload.ts',
+                config: 'vite.preload.config.ts',
+                target: 'preload',
+              },
+              {
+                entry: 'src/preload/cloudLoginWindowPreload.ts',
+                config: 'vite.preload.config.ts',
+                target: 'preload',
+              },
+              {
+                entry: 'src/preload/remoteDesktopViewerPreload.ts',
+                config: 'vite.preload.config.ts',
+                target: 'preload',
+              },
+              {
+                // 右侧栏独立子窗口专用 preload:最小权限 bridge,不加载主 preload 完整桥。
+                entry: 'src/preload/sidebarWindowPreload.ts',
+                config: 'vite.preload.config.ts',
+                target: 'preload',
+              },
+              {
+                // RSB 内置浏览器 webview 的 guest 注入层(页面评论 overlay)。由
+                // main 的 webview hardener 在 will-attach-webview 时按
+                // `path.join(__dirname, 'browserCommentPreload.js')` 强制注入,
+                // renderer 端 `<webview preload>` 写什么都不认。
+                entry: 'src/preload/browserCommentPreload.ts',
+                config: 'vite.preload.config.ts',
+                target: 'preload',
+              },
+              {
+                entry: 'src/preload/ghostPagePreload.ts',
+                config: 'vite.ghost-preload.config.ts',
+                target: 'preload',
+              },
+              {
+                // 意识电子脑管子桥，独立于插件可见页面的最小选模桥。
+                entry: 'src/preload/ghostPreload.ts',
+                config: 'vite.ghost-preload.config.ts',
+                target: 'preload',
+              },
+            ],
+            renderer: [
+              { name: 'desktop_capture', config: 'vite.capture.config.ts' },
+              {
+                name: 'main_window',
+                config: 'vite.renderer.config.ts',
+              },
+            ],
+          }),
+        ]),
     // FusesPlugin conflicts with VitePlugin on `start` command — only load for package/make
     ...(isDev
       ? []
