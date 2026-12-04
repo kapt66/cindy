@@ -207,11 +207,6 @@ export function installDesktopWidgetsExtension(appPath, arch = process.arch) {
     // Protocol conformances used by ComputerIntent.swift, including WidgetConfigurationIntent's AppIntent.
     fs.writeFileSync(protocols, JSON.stringify(['AppIntent', 'AppEntity', 'EntityQuery', 'AppEnum', 'DynamicOptionsProvider']));
     const supportsConstGather = swiftSupportsConstGather();
-    if (!supportsConstGather) {
-      // appintentsmetadataprocessor still expects a readable path; an empty
-      // const-values list is the compatible fallback for older Swift drivers.
-      fs.writeFileSync(constValues, '');
-    }
     swiftc(arch, [
       '-parse-as-library', '-application-extension', '-whole-module-optimization',
       ...(supportsConstGather
@@ -221,21 +216,28 @@ export function installDesktopWidgetsExtension(appPath, arch = process.arch) {
       '-Xlinker', '-e', '-Xlinker', '_NSExtensionMain',
       '-o', path.join(appex, 'Contents/MacOS', EXTENSION_NAME),
     ]);
-    const sourceList = path.join(work, 'sources');
-    const valuesList = path.join(work, 'const-values');
-    fs.writeFileSync(sourceList, sources.join('\n') + '\n');
-    fs.writeFileSync(valuesList, constValues + '\n');
     fs.mkdirSync(resources, { recursive: true });
-    execFileSync('xcrun', [
-      'appintentsmetadataprocessor', '--module-name', MODULE_NAME,
-      '--output', resources, '--toolchain-dir', toolchain,
-      '--sdk-root', execFileSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], { encoding: 'utf8' }).trim(),
-      '--xcode-version', execFileSync('xcodebuild', ['-version'], { encoding: 'utf8' }).trim().split('Build version ')[1],
-      '--platform-family', 'macOS', '--deployment-target', MIN_SYSTEM, '--target-triple', triple(arch),
-      '--source-file-list', sourceList, '--swift-const-vals-list', valuesList,
-    ], { stdio: 'inherit' });
-    if (!fs.existsSync(path.join(resources, 'Metadata.appintents/extract.actionsdata'))) {
-      throw new Error('Desktop widget App Intents metadata was not generated');
+    if (supportsConstGather) {
+      const sourceList = path.join(work, 'sources');
+      const valuesList = path.join(work, 'const-values');
+      fs.writeFileSync(sourceList, sources.join('\n') + '\n');
+      fs.writeFileSync(valuesList, constValues + '\n');
+      execFileSync('xcrun', [
+        'appintentsmetadataprocessor', '--module-name', MODULE_NAME,
+        '--output', resources, '--toolchain-dir', toolchain,
+        '--sdk-root', execFileSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], { encoding: 'utf8' }).trim(),
+        '--xcode-version', execFileSync('xcodebuild', ['-version'], { encoding: 'utf8' }).trim().split('Build version ')[1],
+        '--platform-family', 'macOS', '--deployment-target', MIN_SYSTEM, '--target-triple', triple(arch),
+        '--source-file-list', sourceList, '--swift-const-vals-list', valuesList,
+      ], { stdio: 'inherit' });
+      if (!fs.existsSync(path.join(resources, 'Metadata.appintents/extract.actionsdata'))) {
+        throw new Error('Desktop widget App Intents metadata was not generated');
+      }
+    } else {
+      // Older Swift drivers cannot emit App Intents const values. Keep the
+      // compiled widget extension (static widgets still render) but skip the
+      // metadata exporter instead of feeding it an invalid empty document.
+      log('App Intents metadata skipped: Swift driver lacks const-gather support');
     }
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
