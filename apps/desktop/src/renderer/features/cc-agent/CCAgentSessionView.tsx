@@ -180,7 +180,8 @@ import { useCindyMakeState } from '@/lib/cindyMakeState';
 import { resolveLearnDesktopCommandFeedback } from '@/features/learn/desktopCommandFeedback';
 import { openSideChatTab, sideChatUnavailableKey, watchSideChatTabs } from '@/features/right-sidebar/lib/openSideChatTab';
 import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
-import { MekaSubmitComposerCard } from '@/components/chat/MekaSubmitComposerCard';
+import { getMekaSubmitMounts, MekaSubmitComposerCard } from '@/components/chat/MekaSubmitComposerCard';
+import { getMekaHostSubmitBridge } from '@/features/meka-submit/mekaHostSubmitBridge';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
@@ -6819,7 +6820,9 @@ function CCAgentSessionContent({
 
   </>;
   const pendingMcpSetup = useMcpSetupRequest(sessionId ?? null, !remoteDeviceId && !readOnly);
-  const mekaSubmitDock = Boolean(session && !readOnly && !remoteDeviceId && !session.remoteHostId && !session.agentDeviceId);
+  const { mekaSubmitDock, mekaHostSubmitEligible } = getMekaSubmitMounts({
+    session, sessionId, readOnly, remoteDeviceId, mekaHasHostBridge: Boolean(getMekaHostSubmitBridge()),
+  });
   const messageStreamEl = (
     <BotChatQuoteProvider value={botChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>
@@ -6844,6 +6847,7 @@ function CCAgentSessionContent({
       key={sessionId}
       sessionId={sessionId}
       mekaSubmitDock={mekaSubmitDock}
+      mekaHostSubmitEligible={mekaHostSubmitEligible}
       quoteDraftKey={draftKeyProp ? composerDraftKey : undefined}
       sessionTitle={session?.title ?? null}
       // 透传 agentKind 让 UserMessage 能按 capabilities.fork / rewind 决定
@@ -7346,7 +7350,10 @@ function CCAgentSessionContent({
               style={{ width: inputWidth }}
               data-chat-composer-stack
             >
-              {mekaSubmitDock && sessionId ? <MekaSubmitComposerCard key={sessionId} sessionId={sessionId} /> : null}
+              {(mekaHostSubmitEligible || mekaSubmitDock) && sessionId ? (
+                <MekaSubmitComposerCard key={sessionId} sessionId={sessionId} mekaHostSubmitEligible={mekaHostSubmitEligible}
+                  allowLegacyFallback={mekaSubmitDock} />
+              ) : null}
               {!readOnly && sessionId && <McpAppPermissionPrompt sessionId={sessionId} floating />}
               {/* 远程工作区：远程会话被透明重建后的**轻提示**（会话已换新、本轮上下文可能不
                   延续）。它是信息不是告警：任务没有结束，用户直接继续发消息即可 —— 所以用

@@ -1658,6 +1658,31 @@ describe('remote sessions share the same permission semantics', () => {
     await handle.close();
   });
 
+  it('passes the host route to MCP discovery and projects the PSB submit server through the Claude tunnel', async () => {
+    const configDir = await makeTempDir();
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    const workingDir = await makeTempDir();
+    const deps = createDeps();
+    const remoteHostId = 'psb:workspace';
+    const mekaSdkConfig = { type: 'sdk', name: 'meka_submit', instance: {} };
+    const isEnabled = vi.fn((context: McpProviderContext) => context.remoteHostId === remoteHostId);
+    deps.mcpProviders = [{ name: 'meka_submit', isEnabled, toClaudeSdkConfig: () => mekaSdkConfig }];
+    const openTunnel = vi.fn<NonNullable<AgentDeps['remoteCcQueryFactory']>>(async () => createFakeQuery() as never);
+    deps.remoteCcQueryFactory = openTunnel;
+    const handle = await new ClaudeCodeAgent(deps).startSession({
+      sessionId: 'session-psb-mcp', model: 'claude-opus-4-6', workingDir, remoteHostId,
+    });
+    try {
+      expect(isEnabled).toHaveBeenCalledWith(expect.objectContaining({ remoteHostId, sessionId: 'session-psb-mcp' }));
+      expect(openTunnel).toHaveBeenCalledWith(expect.objectContaining({
+        inProcessMcpServers: { meka_submit: mekaSdkConfig },
+      }));
+      expect(openTunnel.mock.calls[0]?.[0].startParams).not.toHaveProperty('tunneledMcpServers');
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('attributes factory-injected http MCP servers to the MCP policy (collab bridge)', async () => {
     // cc-2a 回归:maker-host remoteCcQueryFactory 会把 cindy_orca /
     // orca_worker_bridge 追加进 startParams.mcpServers (远端协同恢复通道)。

@@ -2,7 +2,7 @@
  * Meka 注入段的**文本唯一来源**：平台五段里的四段由本文件承载。
  *
  * 平台注入面（order 见 `mekaInjectionTypes.ts` 的 `MEKA_PROMPT_SEGMENT_ORDER`）：
- * - 55 `meka.submit-intent` —— `mekaSubmitIntentPrompt`（本文件；提交意图 → 先取改动清单再走 meka-submit 单入口 `submit` 的顺序规则）
+ * - 55 `meka.submit-intent` —— `mekaSubmitIntentPrompt`（本文件；提交意图 → 宿主原生提交卡）
  * - 60 `meka.role-context` —— `roleContextPrompt`（本文件）
  * - 65 `meka.project-references` —— `mekaProjectReferencesPrompt`（本文件）
  * - 70 `meka.role-prompt` —— 角色 `promptText`，由 `meka-projects/runtimeConfig.ts` 产出，
@@ -40,29 +40,17 @@ export const MEKA_SUBMIT_INTENT_MARKER = '[MEKA_SUBMIT_INTENT]';
 /**
  * 提交意图段（段 id `meka.submit-intent`，order 55）。
  *
- * 修的是真实会话里的一条失败链（Pi harness，用户只说「帮我提交模块表定义」）：模型先跑了
- * 13 次 `bash`、2 次 `read`、1 次 `grep`（全盘找 memory、探测 p4 CLI、全仓 grep「模块定义」），
- * **0 次**插件调用，直到 turn 被 abort 都没发出真实提交；thinking 里已经知道该走 meka-submit ⇒
- * 缺的是「提交意图 ⇒ 先取改动清单、再走插件」的顺序，不是插件可见性。
- * 2026-11-30 插件重设计为单入口 `submit`（原 13 步 `list_tools` → `submit_start` → `submit_check` →
- * `submit_confirm` … 流程已不存在）：模型只做一次只读的改动清单读取并把原文交 `submit`；选 Jira 单、
- * 新提交/追加评审、1–3 位评审人由插件自己的卡片问用户；`list_tools` / `call_tool` 不得用于提交。
- *
- * 三条契约：
- * - **文本是固定常量**：不读 deps、不做 I/O、不含时间/随机值 ⇒ 前缀逐字节稳定（§3.1）；
- *   行数固定 7，测试逐行断言，改字必须同时改用例与 `docs/dev-rules/meka-injection-layer.md` §3.3。
- * - **先后即语义**：清单在 `submit` 之前，`submit` 在 `need_facts` / `awaiting_user` /
- *   `need_execution` 之前；拿到清单前禁止 p4/git CLI 探测与全仓 find / grep。
- * - **只在 Meka 会话 bootstrap 路径注入**（与 60/65/70 同进同出，I4/I6），文本与项目/角色无关。
+ * 文本固定为七行，与 60 / 65 / 70 同进同出。宿主采集事实并持有提交状态，
+ * 用户在提交卡上确认，Agent 只在收到交棒后写入建议。
  */
 export function mekaSubmitIntentPrompt(): string {
   return [
     MEKA_SUBMIT_INTENT_MARKER,
-    '提交意图（提交 / 提交代码 / 推送 / 建 MR）：先只读取改动清单——本机 P4 用 meka-p4 的 p4_status，远程 Git 用 mcpr-project-manager 的 git_status。跨仓提交按范围收集各仓清单，Git 主仓与登记的子仓分开取；取清单前不得用 p4 / git 等 CLI 探测，也不得全仓 find / grep。',
-    '取到清单后调用 meka-submit 的 submit：changes 传清单原文，hint 传用户原话。仅当工具参数支持数组时，跨仓用 {ghostId,tool,args,result} 按项封装原始返回，保留 Git 子仓的 submodulePath；不要合并清单或自行拆成多次提交。',
-    '选文件、Jira 单、评审方式和评审人由插件卡片完成；你只提供只读事实、摘要和建议，不替用户选择，不调用 ask_user_question，不代发消息或刷新卡片，不另走其它提交路径。',
-    '按 submit 的返回继续：need_facts 就取它点名的只读清单再调 submit；awaiting_user 表示卡片继续有效，停下，不替用户作答或重调；need_execution 只按旧单目标兼容结果里点名的执行调用，并把原样结果作为 execution 传回，不用于批次提交或绕开授权拒绝。',
-    '当前会话没有 meka-submit 插件时（市场安装、不随包），如实告知用户并按用户确认改用本机 CLI 或既有流程，不得假装插件可用。',
+    '用户要求提交、发评审、发 MR、推送或入库时，直接调用宿主工具 meka_submit_open。按需传本轮实际修改的文件路径 touchedFiles，以及 ticketHint、reviewersHint、brief、summary 或 analysis。',
+    '宿主会读取工作区事实和预填提交卡。不要先跑 p4_status 或 git_status 搬运改动 JSON，也不要用 ask_user_question 逐项询问卡片字段。',
+    'meka_submit_open 返回后停下，交给用户在宿主原生一屏提交卡核对并确认。需要查看进度或回执时只调用 meka_submit_status，无需轮询。',
+    '用户点击「让 Agent 帮忙」交棒后，按当前 runId 和 revision 调用 meka_submit_update 写入建议。建议完成后带 resumeToUser: true 交回用户。',
+    '提交确认和执行由用户在宿主上触发。不得替用户确认或执行，不得改走 CLI、p4_submit、git.submit 或旧插件流程。宿主入口不可用时如实告知用户。',
     '[/MEKA_SUBMIT_INTENT]',
   ].join('\n');
 }

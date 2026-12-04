@@ -44,6 +44,7 @@ export interface SdkQueryLike extends AsyncIterable<unknown> {
   setPermissionMode(mode: string): Promise<void>;
   applyFlagSettings(settings: Record<string, unknown>): Promise<void>;
   getContextUsage?(): Promise<unknown>;
+  setMcpServers?(servers: Record<string, unknown>): Promise<{ errors: Record<string, string> }>;
   /**
    * Authoritative MCP registry after settings/plugin discovery. The init event
    * only carries names, so it cannot distinguish a harness plugin from a
@@ -199,6 +200,8 @@ interface SessionState {
   toolGuardSelectionText: string;
   /** False after an SDK result; the next accepted input starts a fresh turn. */
   toolGuardTurnActive: boolean;
+  /** Accepted SDK input whose result has yet to arrive, including queued input. */
+  mekaPendingSdkTurns: number;
   /** Connected host/user/project/local MCPs that may own a colliding prefix. */
   toolGuardMcpServerNames: ReadonlySet<string>;
   /** Host-injected MCPs are non-harness sources even before SDK init. */
@@ -575,6 +578,7 @@ export class SessionRegistry {
       alive: true,
       toolGuardSelectionText: '',
       toolGuardTurnActive: false,
+      mekaPendingSdkTurns: 0,
       toolGuardMcpServerNames: hostMcpServerNames,
       toolGuardHostMcpServerNames: hostMcpServerNames,
       attachedNotify: null,
@@ -642,6 +646,7 @@ export class SessionRegistry {
         `session ${sessionId} input is closed`,
       );
     }
+    s.mekaPendingSdkTurns++;
     const userText = extractUserMessageText(message);
     s.toolGuardSelectionText = s.toolGuardTurnActive
       ? [s.toolGuardSelectionText, userText].filter(Boolean).join('\n')
@@ -944,6 +949,7 @@ export class SessionRegistry {
       session.sdkSessionId = message.session_id;
     }
     if (isSdkTurnResult(message)) {
+      if (session.mekaPendingSdkTurns > 0) session.mekaPendingSdkTurns--;
       // Keep the text until the next accepted input so any SDK-managed
       // continuation after the result retains the same explicit selection.
       session.toolGuardTurnActive = false;

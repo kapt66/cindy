@@ -31,13 +31,15 @@ import {
   resetMekaRuntimeMcpRegistryForTests,
 } from '../../mcp-integrations/meka-runtime-mcp.js';
 import { registerMekaCapabilities } from '../mekaMcpRegistration.js';
+import { renderMekaPromptSegments } from '../mekaApplyPlan.js';
+import { createMekaPromptSegment, MEKA_PROMPT_SEGMENT_ORDER } from '../mekaInjectionTypes.js';
+import { mekaSubmitIntentPrompt } from '../mekaPrompts.js';
 
 /**
  * 形态 B（进程级 Meka 能力注册）的契约测试。
  *
  * 钉住四件事：
- * 1. 三个 agent 的 provider 数组**都拿到** `mcp_router` + `meka_design`，且在原有 provider
- *    之后追加（claude-code / codex 的集合与顺序与收编前一致：I1/I2 的行为不变要求）；
+ * 1. 三个 agent 的 provider 数组均在原有 provider 之后追加 Router、设计和原生提交；
  * 2. pi 的数组与它们拿到的是**同一批 provider 实例**（矩阵 `runtimeMcp: true` 的可执行
  *    形式）；inline Meka provider 同样扇出到 pi 数组 ——
  *    「矩阵说拿到」必须真的落到数组上，否则就是又一次静默缺失；
@@ -49,10 +51,42 @@ import { registerMekaCapabilities } from '../mekaMcpRegistration.js';
  * 名字对照：角色配置里的 provider id 是 `mcp-router` / `meka-design`，落成 provider
  * 对象后 `name` 是 `mcp_router` / `meka_design`（见 meka-runtime-mcp.ts）。
  */
-const MEKA_PROVIDER_NAMES = ['mcp_router', 'meka_design'] as const;
-/** 三个 agent 的核心 provider：Meka 的两个 provider 必须追加在它们之后。 */
+const MEKA_PROVIDER_NAMES = ['mcp_router', 'meka_design', 'meka_submit'] as const;
+/** 三个 agent 的核心 provider，Meka provider 追加在它们之后。 */
 const BASE_PROVIDER_NAMES = ['lizi', 'orca-worker-bridge', 'cindy-make'] as const;
 const ALL_AGENT_KINDS = ['claude-code', 'codex', 'pi'] as const;
+
+// Unit tier. Render the native-submit segment with the existing neighbors at
+// the production boundary. An old plugin instruction or a shifted order 55
+// would route the same submission intent away from the native confirmation card.
+it('renders the native submit instructions at order 55 ahead of the existing prompt segments', () => {
+  expect(MEKA_PROMPT_SEGMENT_ORDER).toEqual({
+    'meka.submit-intent': 55, 'meka.role-context': 60, 'meka.project-references': 65,
+    'meka.role-prompt': 70, 'meka.session-prompt': 75,
+  });
+  const submit = mekaSubmitIntentPrompt();
+  const lines = submit.split('\n');
+  expect(lines).toHaveLength(7);
+  expect(lines[0]).toBe('[MEKA_SUBMIT_INTENT]');
+  expect(lines[1]).toMatch(/直接调用宿主工具 meka_submit_open.*touchedFiles/);
+  expect(lines[2]).toMatch(/不要先跑 p4_status 或 git_status.*不要用 ask_user_question/);
+  expect(lines[3]).toMatch(/交给用户.*核对并确认.*只调用 meka_submit_status/);
+  expect(lines[4]).toMatch(/让 Agent 帮忙.*meka_submit_update.*resumeToUser: true/);
+  expect(lines[5]).toMatch(/不得替用户确认或执行.*CLI、p4_submit、git.submit/);
+  expect(lines[6]).toBe('[/MEKA_SUBMIT_INTENT]');
+  expect(submit).not.toMatch(/need_facts|awaiting_user|need_execution/);
+
+  const existing = [
+    createMekaPromptSegment('meka.role-context', 'Role\ncontext'),
+    createMekaPromptSegment('meka.project-references', 'Project\nreferences'),
+    createMekaPromptSegment('meka.role-prompt', 'Role\ninstructions'),
+    createMekaPromptSegment('meka.session-prompt', 'Session\nconfiguration'),
+  ];
+  const previous = 'Role\ncontext\n\nProject\nreferences\n\nRole\ninstructions\n\nSession\nconfiguration\n\nUser request';
+  expect(renderMekaPromptSegments('User request', [
+    ...existing.toReversed(), createMekaPromptSegment('meka.submit-intent', submit),
+  ])).toBe(submit + '\n\n' + previous);
+});
 
 function provider(name: string): McpProvider {
   return { name };
@@ -85,7 +119,7 @@ beforeEach(() => {
 });
 
 describe('registerMekaCapabilities', () => {
-  it('三个 agent 都拿到 mcp_router + meka_design，追加在原数组之后', () => {
+  it('三个 agent 在原数组之后依次拿到 mcp_router、meka_design 和 meka_submit', () => {
     const { arrays, registry } = makeRuntimeArrays();
 
     const outcomes = registerMekaCapabilities(registry);

@@ -105,7 +105,66 @@ export function wireSdkHandlers(
   const subscriptionsByCtx = new WeakMap<object, ClientSubscriptions>();
   // Track which ClientCtx is currently attached to each session (for reverse-request routing).
   const attachedCtxBySession = new Map<string, ClientCtx>();
-  const tunneledServersBySession = new Map<string, Set<string>>();
+  const tunneledServersBySession = new WeakMap<ReturnType<SessionRegistry['get']>, {
+    base: NonNullable<QueryStartParams['mcpServers']>;
+    mounted: Set<string>;
+    requested?: string[];
+    updating?: Promise<SessionAttachResult['mekaTunneledMcpStatus']>;
+  }>();
+
+  function tunneledMcpConfig(sessionId: string, name: string) {
+    return {
+      type: 'stdio' as const,
+      command: process.execPath,
+      args: [process.argv[1], 'mcp-shim', '--socket', options.daemonSocketPath!, '--session', sessionId, '--server', name],
+    };
+  }
+
+  async function reconcileTunneledMcp(session: ReturnType<SessionRegistry['get']>): Promise<SessionAttachResult['mekaTunneledMcpStatus']> {
+    const state = tunneledServersBySession.get(session);
+    if (!state) return 'unavailable';
+    let status: SessionAttachResult['mekaTunneledMcpStatus'] = 'current';
+    while (state.updating || state.requested) {
+      if (state.updating) {
+        status = await state.updating;
+        continue;
+      }
+      if (!session.alive || session.killing) return 'unavailable';
+      const names = state.requested!;
+      if (names.length === state.mounted.size && names.every(name => state.mounted.has(name))) {
+        state.requested = undefined;
+        return 'current';
+      }
+      if (session.mekaPendingSdkTurns > 0) return 'deferred';
+      state.requested = undefined;
+      if (!session.query.setMcpServers || !options.daemonSocketPath ||
+          names.some(name => Object.hasOwn(state.base, name))) return 'unavailable';
+      const mounted = state.mounted;
+      const servers = { ...state.base };
+      for (const name of names) servers[name] = tunneledMcpConfig(session.sessionId, name);
+      // The SDK may discover the new shims before acknowledging the update.
+      state.mounted = new Set([...mounted, ...names]);
+      state.updating = Promise.resolve().then(async () => {
+        try {
+          const { errors } = await session.query.setMcpServers!(servers);
+          state.mounted = new Set(names.filter(name => !Object.hasOwn(errors, name)));
+          session.toolGuardHostMcpServerNames = new Set([...Object.keys(state.base), ...state.mounted]);
+          session.toolGuardMcpServerNames = new Set([
+            ...[...session.toolGuardMcpServerNames].filter(name => !mounted.has(name)),
+            ...session.toolGuardHostMcpServerNames,
+          ]);
+          return state.mounted.size === names.length ? 'current' : 'unavailable';
+        } catch {
+          state.mounted = mounted;
+          return 'unavailable';
+        } finally {
+          state.updating = undefined;
+        }
+      });
+      status = await state.updating;
+    }
+    return status;
+  }
 
   function getSubs(ctx: object): ClientSubscriptions {
     let subs = subscriptionsByCtx.get(ctx);
@@ -226,20 +285,7 @@ export function wireSdkHandlers(
         if (name in mcpServers) {
           throwInvalid(`tunneledMcpServers[${name}] conflicts with an mcpServers entry`);
         }
-        mcpServers[name] = {
-          type: 'stdio',
-          command: process.execPath,
-          args: [
-            process.argv[1],
-            'mcp-shim',
-            '--socket',
-            options.daemonSocketPath,
-            '--session',
-            p.sessionId!,
-            '--server',
-            name,
-          ],
-        };
+        mcpServers[name] = tunneledMcpConfig(p.sessionId!, name);
       }
     }
     const toolGuards = validateToolGuards(p.toolGuards);
@@ -272,9 +318,7 @@ export function wireSdkHandlers(
       registry.attach(session.sessionId, notify, { sinceSeq: 0 });
       getSubs(ctx as never).bySession.set(session.sessionId, notify);
       attachedCtxBySession.set(session.sessionId, ctx as unknown as ClientCtx);
-      if (tunneledNames.length > 0) {
-        tunneledServersBySession.set(session.sessionId, new Set(tunneledNames));
-      }
+      tunneledServersBySession.set(session, { base: { ...p.mcpServers }, mounted: new Set(tunneledNames) });
       const result: QueryStartResult = {
         sessionId: session.sessionId,
         ...(session.sdkSessionId ? { sdkSessionId: session.sdkSessionId } : {}),
@@ -286,11 +330,19 @@ export function wireSdkHandlers(
   };
 
   /* ----------------------------- query/send ----------------------------- */
-  const querySend: MethodHandler = async (params) => {
+  const querySend: MethodHandler = async (params, ctx) => {
     const p = (params ?? {}) as Partial<QuerySendParams>;
     requireString(p.sessionId, 'sessionId');
     if (p.message === undefined) throwInvalid('message is required');
     try {
+      const session = registry.get(p.sessionId!);
+      const tunnel = tunneledServersBySession.get(session);
+      if (tunnel?.updating || (tunnel?.requested && session.mekaPendingSdkTurns === 0)) {
+        await reconcileTunneledMcp(session);
+        if (registry.get(p.sessionId!) !== session || attachedCtxBySession.get(p.sessionId!) !== ctx) {
+          throw Object.assign(new Error('Session attachment changed while updating MCP'), { code: 'SESSION_NOT_FOUND' });
+        }
+      }
       registry.sendMessage(p.sessionId!, p.message);
       return { ok: true };
     } catch (err) {
@@ -388,7 +440,6 @@ export function wireSdkHandlers(
       subs.bySession.delete(p.sessionId!);
     }
     attachedCtxBySession.delete(p.sessionId!);
-    tunneledServersBySession.delete(p.sessionId!);
     return { ok: true };
   };
 
@@ -396,6 +447,8 @@ export function wireSdkHandlers(
   const sessionAttach: MethodHandler = async (params, ctx) => {
     const p = (params ?? {}) as Partial<SessionAttachParams>;
     requireString(p.sessionId, 'sessionId');
+    const names = p.tunneledMcpServers === undefined ? undefined : parseTunneledMcpServerNames(p.tunneledMcpServers);
+    if (names) requireProtocolV3(ctx);
     try {
       // Reject any in-flight approval requests bound to the old ctx before replacing.
       const oldCtx = attachedCtxBySession.get(p.sessionId!);
@@ -408,11 +461,15 @@ export function wireSdkHandlers(
       });
       getSubs(ctx as never).bySession.set(p.sessionId!, notify);
       attachedCtxBySession.set(p.sessionId!, ctx as unknown as ClientCtx);
+      const session = registry.get(p.sessionId!);
+      const tunnel = tunneledServersBySession.get(session);
+      if (tunnel) tunnel.requested = names;
       const result: SessionAttachResult = {
         sessionId: p.sessionId!,
         currentSeq: r.currentSeq,
         alive: r.alive,
         replayLossy: r.replayLossy,
+        ...(names && { mekaTunneledMcpStatus: await reconcileTunneledMcp(session) }),
       };
       return result;
     } catch (err) {
@@ -432,7 +489,6 @@ export function wireSdkHandlers(
     requireString(p.sessionId, 'sessionId');
     await registry.kill(p.sessionId!);
     attachedCtxBySession.delete(p.sessionId!);
-    tunneledServersBySession.delete(p.sessionId!);
     return { ok: true };
   };
 
@@ -444,7 +500,8 @@ export function wireSdkHandlers(
       throwInvalid('operation must be listTools or callTool');
     }
     if (p.operation === 'callTool') requireString(p.name, 'name');
-    if (!tunneledServersBySession.get(p.sessionId!)?.has(p.server!)) {
+    const session = registry.get(p.sessionId!);
+    if (!session.alive || !tunneledServersBySession.get(session)?.mounted.has(p.server!)) {
       const error = new Error(
         `session ${p.sessionId} did not declare tunneled MCP server ${p.server}`,
       ) as Error & { code: 'SESSION_NOT_FOUND' };

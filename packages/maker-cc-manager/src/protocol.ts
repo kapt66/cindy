@@ -59,7 +59,7 @@ export const PROTOCOL_VERSION = 5 as const;
 // larger than the published 0.0.11 object), so the pinned version moves with
 // it. Installing the migration under the old pin would leave already-published
 // 0.0.11 daemons claiming to be current while running different bytes.
-export const CC_MGR_BUNDLE_VERSION = '0.0.12' as const;
+export const CC_MGR_BUNDLE_VERSION = '0.0.13' as const;
 
 export type RpcId = number;
 
@@ -355,6 +355,8 @@ export interface SessionAttachParams {
   sessionId: string;
   /** If set, manager replays events with seq > sinceSeq before switching to live. */
   sinceSeq?: number;
+  /** Live reverse proxies on the attaching connection. Omission preserves the existing configuration. */
+  tunneledMcpServers?: string[];
 }
 
 export interface SessionAttachResult {
@@ -365,6 +367,8 @@ export interface SessionAttachResult {
   alive: boolean;
   /** True when the retained ring buffer could not cover the requested sinceSeq. */
   replayLossy: boolean;
+  /** Absent on legacy managers. Deferred updates run before the next idle send. */
+  mekaTunneledMcpStatus?: 'current' | 'deferred' | 'unavailable';
 }
 
 export interface SessionListParams {

@@ -876,6 +876,7 @@ import { registerMekaSettingsIpc } from './meka-settings/ipc';
 // PSB 远程工作区（`psb:` transport）的 IPC 面；服务是懒单例，注册期不取 token、不发请求。
 import { registerPsbRemoteIpc } from './remote-workspace/ipc';
 import { registerMekaWorkspaceGitReviewIpc } from './meka-psb/mekaWorkspaceGitReview.js';
+import { registerMekaHostSubmitIpc, startMekaHostSubmitRecovery } from './meka-submit/index.js';
 import { registerMekaWorkspaceReviewIpc } from './meka-psb/mekaWorkspaceReviewIpc.js';
 import { registerMekaLocalWorkspaceVcsIpc } from './remote-workspace/mekaLocalWorkspaceVcsIpc.js';
 import { registerMekaWorkspaceServerStartIpc } from './remote-workspace/mekaWorkspaceServerStartIpc.js';
@@ -11679,6 +11680,8 @@ app.on('ready', async () => {
   registerMekaWorkspaceServerStartIpc();
   registerMekaWorkspaceReviewIpc();
   registerMekaWorkspaceGitReviewIpc();
+  registerMekaHostSubmitIpc();
+  startMekaHostSubmitRecovery();
   registerMekaModelFilterIpc();
   registerMekaModelSupplyIpc();
   registerCindyFileIpc();

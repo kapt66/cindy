@@ -32,13 +32,16 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import {
   CC_MGR_BUNDLE_VERSION,
+  PROTOCOL_VERSION,
   RpcClient,
+  RpcClientError,
   createRemoteQuery,
   METHODS,
   SERVER_METHODS,
 } from '@cindy/maker-cc-manager';
 import type {
   RemoteQuery,
+  HelloResult,
   QueryStartParams,
   SessionListResult,
   ApprovalRequestParams,
@@ -59,6 +62,7 @@ import {
 } from '@cindy/maker-remote-ssh';
 import type { RemoteHost } from '@cindy/maker-remote-ssh';
 
+import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import { createLogger } from '../logger.js';
 import { drainPersistQueue } from '../messagePersistBroadcaster.desktop.js';
 import { recordRemoteTransportEvent } from './remoteTransportRegistry.js';
@@ -343,15 +347,17 @@ export async function openCcManagerSession(opts: {
   const transportId = opts.transportId ?? opts.host?.id ?? 'mcpr';
   if (opts.host) await ensureDaemonRunning(opts.host);
 
+  // Only this transport may declare shims, and only for proxies that connected.
+  const { tunneledMcpServers: _declared, ...startParams } = opts.startParams;
   const startParamsWithBinary: QueryStartParams = opts.host
     ? {
-        ...opts.startParams,
+        ...startParams,
         extraOptions: {
           ...(opts.startParams.extraOptions ?? {}),
           pathToClaudeCodeExecutable: opts.claudeBinaryPath,
         },
       }
-    : opts.startParams;
+    : startParams;
 
   // round-15 fix #5 (P2): 弃 `nc -U` — 太多最小 Linux / BusyBox 镜像没装
   // OpenBSD nc (-U 不支持 unix socket),会让 cc-manager 装好但 session 起不来。
@@ -392,7 +398,18 @@ export async function openCcManagerSession(opts: {
   };
 
   try {
-    const hello = await client.hello({ timeoutMs: RPC_REQUEST_TIMEOUT_MS });
+    const helloOptions = { timeoutMs: RPC_REQUEST_TIMEOUT_MS };
+    const hello = await client.hello(helloOptions).catch((error: unknown) => {
+      const previousBundle = '0.0.12';
+      if (!opts.stream || !parsePsbRemoteHostId(transportId) || !(error instanceof RpcClientError) ||
+          error.rpcError.code !== 'INVALID_BUNDLE_VERSION' ||
+          error.rpcError.message !== `client bundle ${CC_MGR_BUNDLE_VERSION} does not match server bundle ${previousBundle}`) throw error;
+      // This is the last compatible Claude tunnel bundle. Keep existing queries
+      // attached with their current tools until the daemon supports reconciliation.
+      return client.request<HelloResult>(METHODS.PROTOCOL_HELLO, {
+        protocolVersion: PROTOCOL_VERSION, bundleVersion: previousBundle,
+      }, helloOptions);
+    });
     log.debug('cc-mgr hello ok', {
       hostId: transportId,
       protocolVersion: hello.protocolVersion,
@@ -439,15 +456,17 @@ export async function openCcManagerSession(opts: {
       }
     });
 
-    for (const [name, cfg] of Object.entries(opts.inProcessMcpServers ?? {})) {
+    for (const [name, cfg] of Object.entries(opts.stream ? opts.inProcessMcpServers ?? {} : {})) {
       const instance = (cfg as { instance?: McpServer } | null | undefined)?.instance;
       if (!instance) continue;
+      const proxy = new McpClient({ name: `cc-mgr-tunnel:${name}`, version: '1.0.0' });
       try {
-        const proxy = new McpClient({ name: `cc-mgr-tunnel:${name}`, version: '1.0.0' });
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
         await Promise.all([instance.connect(serverTransport), proxy.connect(clientTransport)]);
         tunnelProxies.set(name, { proxy, instance });
       } catch (error) {
+        await proxy.close().catch(() => undefined);
+        await instance.close().catch(() => undefined);
         log.error('cc-mgr tunnel MCP proxy setup failed; server unavailable remotely', {
           hostId: transportId,
           sessionId: opts.sessionId,
@@ -460,7 +479,7 @@ export async function openCcManagerSession(opts: {
       client.setRequestHandler(SERVER_METHODS.MCP_TUNNEL_CALL, async (params) => {
         const p = params as McpTunnelCallParams;
         const entry = tunnelProxies.get(p.server);
-        if (!entry) throw new Error(`no tunnel MCP proxy for server ${p.server}`);
+        if (p.sessionId !== opts.sessionId || !entry) throw new Error(`no tunnel MCP proxy for server ${p.server}`);
         if (p.operation === 'listTools') return await entry.proxy.listTools();
         return await entry.proxy.callTool({
           name: p.name ?? '',
@@ -607,7 +626,15 @@ export async function openCcManagerSession(opts: {
           // live-only: 只接此刻之后的新 events,不 replay 旧的(对齐 codex
           // app-server subscription 模式)。**MVP**:断开期间的历史不补回
           // (jsonl-as-truth recovery 是 follow-up,尚未实现)。
-          attach: { sinceSeq: existing.lastSeq },
+          attach: {
+            sinceSeq: existing.lastSeq,
+            ...(opts.stream && hello.protocolVersion >= 3 ? { tunneledMcpServers: [...tunnelProxies.keys()] } : {}),
+          },
+          onMekaAttach: result => {
+            if (opts.stream && tunnelProxies.size && (!result.mekaTunneledMcpStatus || result.mekaTunneledMcpStatus === 'unavailable')) {
+              log.info('cc-mgr: retaining live query without a tunnel MCP refresh', { hostId: transportId, sessionId: opts.sessionId });
+            }
+          },
           onReplayLossy: (result) => {
             log.warn('cc-mgr: replay buffer lossy during reattach (MVP: 断开期间历史不恢复)', {
               hostId: transportId,

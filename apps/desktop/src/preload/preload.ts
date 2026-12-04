@@ -82,6 +82,13 @@ import {
   MEKA_WORKSPACE_GIT_REVIEW_PREVIEW, type MekaWorkspaceGitReviewRequest, type MekaWorkspaceGitReviewPreview,
 } from '../shared/meka-workspace-git-review';
 import {
+  MEKA_HOST_SUBMIT_ACTION_CHANNEL, MEKA_HOST_SUBMIT_GET_CHANNEL,
+  MEKA_HOST_SUBMIT_LOG_EVENT, MEKA_HOST_SUBMIT_RECEIPTS_CHANNEL, MEKA_HOST_SUBMIT_UPDATED_EVENT,
+  type MekaHostSubmitActionInput, type MekaHostSubmitActionResult, type MekaHostSubmitGetInput,
+  type MekaHostSubmitLogPayload, type MekaHostSubmitReceiptsInput, type MekaHostSubmitReceiptsResult,
+  type MekaHostSubmitUpdatedPayload, type MekaSubmitStatusResult,
+} from '../shared/mekaHostSubmit';
+import {
   LOGIN_ITEM_GET_CHANNEL,
   LOGIN_ITEM_SET_CHANNEL,
   type LoginItemState,
@@ -4875,6 +4882,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
   mekaWorkspaceGitReview: {
     preview: (input: MekaWorkspaceGitReviewRequest): Promise<MekaWorkspaceGitReviewPreview> =>
       ipcRenderer.invoke(MEKA_WORKSPACE_GIT_REVIEW_PREVIEW, input),
+  },
+  mekaHostSubmit: {
+    get: (input: MekaHostSubmitGetInput & { ownerGeneration: number }): Promise<MekaSubmitStatusResult> =>
+      ipcRenderer.invoke(MEKA_HOST_SUBMIT_GET_CHANNEL, input),
+    receipts: (input: MekaHostSubmitReceiptsInput): Promise<MekaHostSubmitReceiptsResult> =>
+      ipcRenderer.invoke(MEKA_HOST_SUBMIT_RECEIPTS_CHANNEL, input),
+    action: (input: MekaHostSubmitActionInput & { sessionId: string; ownerGeneration: number }): Promise<MekaHostSubmitActionResult> =>
+      ipcRenderer.invoke(MEKA_HOST_SUBMIT_ACTION_CHANNEL, input),
+    onUpdated: (listener: (payload: MekaHostSubmitUpdatedPayload & { ownerStamp: DataOwnerPushStamp }) => void): (() => void) => {
+      const wrapped = (_event: unknown, payload: MekaHostSubmitUpdatedPayload & { ownerStamp: DataOwnerPushStamp }) => {
+        if (payload?.run && isDataOwnerPushStamp(payload.ownerStamp)) listener(payload);
+      };
+      ipcRenderer.on(MEKA_HOST_SUBMIT_UPDATED_EVENT, wrapped);
+      return () => ipcRenderer.removeListener(MEKA_HOST_SUBMIT_UPDATED_EVENT, wrapped);
+    },
+    onLog: (listener: (payload: MekaHostSubmitLogPayload & { ownerStamp: DataOwnerPushStamp }) => void): (() => void) => {
+      const wrapped = (_event: unknown, payload: MekaHostSubmitLogPayload & { ownerStamp: DataOwnerPushStamp }) => {
+        if (payload?.line && isDataOwnerPushStamp(payload.ownerStamp)) listener(payload);
+      };
+      ipcRenderer.on(MEKA_HOST_SUBMIT_LOG_EVENT, wrapped);
+      return () => ipcRenderer.removeListener(MEKA_HOST_SUBMIT_LOG_EVENT, wrapped);
+    },
   },
   mekaModelFilters: {
     readForSession: (): Promise<MekaModelFilterSelection | null> => ipcRenderer.invoke(MEKA_MODEL_FILTER_READ_IPC),

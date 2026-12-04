@@ -1122,7 +1122,7 @@ describe('Claude invalid-resume recovery', () => {
     await collected;
   });
 
-  it('projects only the Orca worker bridge into remote Claude sessions', async () => {
+  it('passes the Orca SDK servers to the host for remote Claude projection', async () => {
     const workingDir = await makeTempDir();
     const stream = createControlledStream();
     const query = {
@@ -1165,9 +1165,7 @@ describe('Claude invalid-resume recovery', () => {
 
     expect(remoteCcQueryFactory).toHaveBeenCalledTimes(1);
     const call = remoteCcQueryFactory.mock.calls[0]![0];
-    expect(call.startParams).toMatchObject({
-      tunneledMcpServers: ['orca_worker_bridge', 'lizi_orca'],
-    });
+    expect(call.startParams).not.toHaveProperty('tunneledMcpServers');
     expect(call.inProcessMcpServers).toEqual({
       orca_worker_bridge: bridgeConfig,
       lizi_orca: leadConfig,

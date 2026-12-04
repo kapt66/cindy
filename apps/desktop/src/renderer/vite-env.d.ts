@@ -2081,6 +2081,20 @@ interface ElectronAPI {
     sessionId: string, readId: string,
   ) => Promise<import('../shared/meka-local-workspace-vcs').MekaLocalWorkspaceVcsResult>;
   cancelMekaLocalWorkspaceVcs?: (readId: string) => Promise<void>;
+  mekaHostSubmit?: {
+    get(input: import('../shared/mekaHostSubmit').MekaHostSubmitGetInput & { ownerGeneration: number }):
+      Promise<import('../shared/mekaHostSubmit').MekaSubmitStatusResult>;
+    action(input: import('../shared/mekaHostSubmit').MekaHostSubmitActionInput & { sessionId: string; ownerGeneration: number }):
+      Promise<import('../shared/mekaHostSubmit').MekaHostSubmitActionResult>;
+    receipts?(input: import('../shared/mekaHostSubmit').MekaHostSubmitReceiptsInput):
+      Promise<import('../shared/mekaHostSubmit').MekaHostSubmitReceiptsResult>;
+    onUpdated(listener: (event: import('../shared/mekaHostSubmit').MekaHostSubmitUpdatedPayload & {
+      ownerStamp: import('../shared/dataOwnerPush').DataOwnerPushStamp;
+    }) => void): () => void;
+    onLog(listener: (event: import('../shared/mekaHostSubmit').MekaHostSubmitLogPayload & {
+      ownerStamp: import('../shared/dataOwnerPush').DataOwnerPushStamp;
+    }) => void): () => void;
+  };
   mekaModelFilters?: {
     readForSession(): Promise<import('../shared/meka-model-filter').MekaModelFilterSelection | null>;
   };

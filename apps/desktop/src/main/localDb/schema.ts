@@ -2687,3 +2687,27 @@ export const githubObservations = sqliteTable('github_observations', {
   state: text('state').notNull(),
   updatedAt: integer('updated_at').notNull(),
 });
+
+export const mekaSubmitRuns = sqliteTable('meka_submit_runs', {
+  id: text('id').primaryKey(),
+  sessionId: text('session_id').notNull().references(() => sessions.id, { onDelete: 'cascade' }),
+  status: text('status', {
+    enum: [
+      'collecting', 'ready', 'needs_input', 'agent_assist', 'executing', 'failed_recoverable',
+      'outcome_unknown', 'waiting_dependency', 'completed', 'cancelled',
+    ],
+  }).notNull(),
+  revision: integer('revision').notNull().default(1),
+  jiraKey: text('jira_key').notNull().default(''),
+  payloadJson: text('payload_json').notNull(),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+  completedAt: integer('completed_at'),
+}, table => [
+  index('meka_submit_runs_session_updated_idx').on(table.sessionId, table.updatedAt),
+  index('meka_submit_runs_session_status_idx').on(table.sessionId, table.status),
+  uniqueIndex('meka_submit_runs_session_active_uidx').on(table.sessionId)
+    .where(sql`status NOT IN ('completed', 'cancelled')`),
+  index('meka_submit_runs_session_receipts_idx').on(table.sessionId, table.completedAt, table.id)
+    .where(sql`status IN ('completed', 'cancelled')`),
+]);

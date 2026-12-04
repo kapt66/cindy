@@ -26,6 +26,7 @@ import type {
   QueryEventNotification,
   QueryStartParams,
   QueryStartResult,
+  SessionAttachParams,
   SessionAttachResult,
   SessionClosedNotification,
 } from './protocol.js';
@@ -51,7 +52,8 @@ export interface CreateRemoteQueryOptions extends RemoteQueryOptions {
    * exclusive with `startParams`. Optional `sinceSeq` is forwarded so the
    * server can replay missed events (Phase 5).
    */
-  attach?: { sinceSeq?: number };
+  attach?: Omit<SessionAttachParams, 'sessionId'>;
+  onMekaAttach?: (result: SessionAttachResult) => void;
   /**
    * Per-request RPC timeout (ms). Applied to query/start, query/send,
    * setModel/setPermissionMode/applyFlagSettings/interrupt, query/close.
@@ -198,11 +200,9 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
     };
     await opts.client.request<QueryStartResult>(METHODS.QUERY_START, params, rpcOpts);
   } else if (opts.attach) {
-    const params = {
-      sessionId: opts.sessionId,
-      ...(opts.attach.sinceSeq !== undefined ? { sinceSeq: opts.attach.sinceSeq } : {}),
-    };
+    const params: SessionAttachParams = { sessionId: opts.sessionId, ...opts.attach };
     const result = await opts.client.request<SessionAttachResult>(METHODS.SESSION_ATTACH, params, rpcOpts);
+    opts.onMekaAttach?.(result);
     if (result.replayLossy) {
       closed = true;
       unsubscribe();

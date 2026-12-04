@@ -520,6 +520,7 @@ const READ_ONLY_CLAUDE_TOOLS: ReadonlySet<string> = new Set([
 const REMOTE_PROJECTABLE_MCP_SERVERS: ReadonlySet<string> = new Set([
   'orca_worker_bridge',
   'lizi_orca',
+  'meka_submit',
 ]);
 
 /** canUseTool fail-closed 分支用: 判断工具是否属于已知只读工具(见上方白名单注释)。 */
@@ -2097,6 +2098,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       const context: McpProviderContext = {
         agentKind: 'claude-code' as const,
         workingDir: opts.workingDir,
+        ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
         ...((makerMemoryEnabled || opts.makerMemoryScopeKey) ? { memoryScopeKey } : {}),
         vendorOptions: vo,
         // business sessionId 由 maker.createSession 通过 opts.sessionId 注入
@@ -4080,8 +4082,8 @@ export class ClaudeCodeAgent extends BaseAgent {
             });
           }
           if (Object.keys(projectedMcpServers).length > 0) {
-            log.info('cc remote: projecting in-process MCP servers over cc-mgr tunnel', {
-              projected: Object.keys(projectedMcpServers),
+            log.debug('cc remote: offering in-process MCP servers to the host transport', {
+              servers: Object.keys(projectedMcpServers),
             });
           }
         }
@@ -4162,9 +4164,6 @@ export class ClaudeCodeAgent extends BaseAgent {
             ? { additionalDirectories: [...new Set([...remoteExtraDirs, ...remoteWritableDirs])] }
             : {}),
           ...(remoteMcpServers && Object.keys(remoteMcpServers).length > 0 ? { mcpServers: remoteMcpServers } : {}),
-          ...(Object.keys(projectedMcpServers).length > 0
-            ? { tunneledMcpServers: Object.keys(projectedMcpServers) }
-            : {}),
           ...(resumeSdkSid ? { resumeSdkSessionId: resumeSdkSid } : {}),
           // includePartialMessages 必须跟本地分支保持一致 — 否则 daemon 端 SDK
           // 不发 stream_event / message_delta, UsageTracker 拿不到 per-turn cache

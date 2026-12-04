@@ -332,6 +332,7 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0171_acp_usage_reference_price.sql',
         '0172_pending-session-model-choice.sql',
         '0173_subagent_transcript_entries.sql',
+        '0174_meka_submit_runs.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
@@ -578,7 +579,7 @@ describeMigrationReplay('migration replay', () => {
         expect(result.applied.map((migration) => migration.seq)).toEqual([
           128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145,
           146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163,
-          164, 165, 166, 167, 168, 169, 170, 171, 172, 173,
+          164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174,
         ]);
         expect(columnNames(db, 'chat_cache_rooms')).toEqual(['namespace', 'room_id', 'state', 'version']);
         expect(columnNames(db, 'sessions')).toContain('scheduled_model_baseline');
@@ -757,7 +758,7 @@ describeMigrationReplay('migration replay', () => {
       expect(result.applied.map((migration) => migration.seq)).toEqual([
           133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150,
           151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168,
-          169, 170, 171, 172, 173,
+          169, 170, 171, 172, 173, 174,
       ]);
       expect(columnNames(db, 'sessions')).toContain('notifications_muted');
       // 存量任务全部回填为「未静音」：升级不能替用户少发提醒。
@@ -1393,7 +1394,7 @@ describeMigrationReplay('migration replay', () => {
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 167 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([168, 169, 170, 171, 172, 173]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([168, 169, 170, 171, 172, 173, 174]);
       expect(db.prepare('SELECT schedule_revision FROM schedules').pluck().get()).toBe(alreadyPresent ? 5 : 0);
       expect(db.prepare('SELECT input_tokens, cost_amount, acp_missing_price FROM daily_model_usage').get()).toEqual({
         input_tokens: 12, cost_amount: 0.75, acp_missing_price: alreadyPresent ? 1 : null,

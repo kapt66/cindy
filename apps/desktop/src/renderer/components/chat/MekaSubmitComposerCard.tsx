@@ -10,19 +10,50 @@ import {
 import { dispatchGhostCardAction } from '@/cindy-brain/ghostCardActions';
 import { Button } from '@/components/ui/button';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { MekaHostSubmitCard } from '@/features/meka-submit/MekaHostSubmitCard';
+import { useMekaHostSubmitBridge } from '@/features/meka-submit/mekaHostSubmitBridge';
+import { isMekaHostSubmitRunId } from '../../../shared/mekaHostSubmit';
+import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace';
 import type { MekaSubmitScope } from '../../../shared/mekaSubmitScope';
 import { GhostToolCard } from './GhostToolCard';
 import { MekaSubmitScopeChooser } from './MekaSubmitScopeChooser';
 import { MekaSubmitFlowCard } from './meka-submit/MekaSubmitFlowCard';
 
+export function getMekaSubmitMounts({ session, sessionId, readOnly, remoteDeviceId, mekaHasHostBridge }: {
+  session?: { id: string; mekaProjectId?: string | null; remoteHostId?: string | null; agentDeviceId?: string | null } | null;
+  sessionId?: string | null;
+  readOnly: boolean;
+  remoteDeviceId?: string | null;
+  mekaHasHostBridge: boolean;
+}) {
+  const mekaSubmitDock = Boolean(session && !readOnly && !remoteDeviceId && !session.remoteHostId && !session.agentDeviceId);
+  // A PSB/MCPR agent may run remotely while its session and submit service belong to this desktop.
+  const mekaHostSubmitEligible = Boolean(session && session.id === sessionId && isMekaHostSubmitRunId(sessionId)
+    && !readOnly && !remoteDeviceId && !session.agentDeviceId && mekaHasHostBridge
+    && (session.mekaProjectId?.trim() || parsePsbRemoteHostId(session.remoteHostId)));
+  return { mekaSubmitDock, mekaHostSubmitEligible };
+}
+
 /**
  * 输入框上方的 Meka 提交卡位。
  *
- * 新版插件提供声明式流程卡（`mekaFlow`）时渲染两态流程卡；没有时保持旧 HTML 卡
- * 路径原样（`MekaSubmitLegacyComposerCard`）。流程结束后 active 消失，卡位自动收起，
- * 回执由 MessageStream 在历史里渲染，这里不再出现。
+ * 活跃的宿主提交优先占用卡位。旧插件的声明式卡和 HTML 卡作为迁移期回退。
+ * 终态回执由 MessageStream 渲染。
  */
-export function MekaSubmitComposerCard({ sessionId }: { sessionId: string }) {
+export function MekaSubmitComposerCard({ sessionId, mekaHostSubmitEligible = true, allowLegacyFallback = true }: {
+  sessionId: string;
+  mekaHostSubmitEligible?: boolean;
+  allowLegacyFallback?: boolean;
+}) {
+  const { view, dispatch, settled } = useMekaHostSubmitBridge(mekaHostSubmitEligible ? sessionId : '');
+  if (view && view.status !== 'completed' && view.status !== 'cancelled') {
+    return <MekaHostSubmitCard view={view} onAction={dispatch} />;
+  }
+  if (!allowLegacyFallback || (mekaHostSubmitEligible && (!settled || view))) return null;
+  return <MekaSubmitPluginComposerCard sessionId={sessionId} />;
+}
+
+function MekaSubmitPluginComposerCard({ sessionId }: { sessionId: string }) {
   const snapshot = useSyncExternalStore(subscribeGhostCards, getGhostCardSnapshot);
   useEffect(() => ensureSessionCards(sessionId), [sessionId]);
   const flows = useMemo(() => projectMekaSubmitFlows(snapshot, sessionId), [snapshot, sessionId]);

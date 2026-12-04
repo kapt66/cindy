@@ -64,7 +64,10 @@ import {
   type HistoryReadSource,
 } from '@/lib/makerChatStore';
 import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/lib/cindyMakeComposer';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent,
+  subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { MekaHostSubmitCard } from '@/features/meka-submit/MekaHostSubmitCard';
+import { isMekaHostSubmitRevision, isMekaHostSubmitRunId, type MekaHostSubmitRunView } from '../../../shared/mekaHostSubmit';
 import { createPortal, flushSync } from 'react-dom';
 import { GitFork } from 'lucide-react';
 import { SelectionQuoteButton } from './SelectionQuoteButton';
@@ -486,6 +489,7 @@ interface MessageStreamProps {
   /** Host forms share the measured scroll area, outside message virtualization. */
   footer?: ReactNode;
   mekaSubmitDock?: boolean;
+  mekaHostSubmitEligible?: boolean;
   historyVisibleAfter?: number;
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   /** Active session id — used to reset scroll state on session switch. */
@@ -3331,6 +3335,53 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   );
 });
 
+export function MekaHostSubmitHistoryReceipts({ sessionId }: { sessionId: string }) {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  if (!owner.dataOwnerId) return null;
+  return <MekaHostSubmitScopedReceipts key={JSON.stringify([owner.dataOwnerId, owner.generation, sessionId])}
+    sessionId={sessionId} owner={owner} />;
+}
+
+function MekaHostSubmitScopedReceipts({ sessionId, owner }: { sessionId: string; owner: DataOwnerGeneration }) {
+  const [receipts, setReceipts] = useState<readonly MekaHostSubmitRunView[]>([]);
+  useEffect(() => {
+    const bridge = window.electronAPI?.mekaHostSubmit;
+    if (!bridge) return;
+    // The keyed scope clears rows synchronously. Its cleanup rejects late reads,
+    // including a response from the first visit when switching A → B → A.
+    let active = true;
+    const apply = (runs: readonly MekaHostSubmitRunView[]) => {
+      if (!active || !isDataOwnerGenerationCurrent(owner)) return;
+      const incoming = runs.filter(run => run.sessionId === sessionId && run.receipt
+        && (run.status === 'completed' || run.status === 'cancelled')
+        && isMekaHostSubmitRunId(run.runId) && isMekaHostSubmitRevision(run.revision));
+      if (!incoming.length) return;
+      setReceipts(previous => {
+        const merged = new Map(previous.map(run => [run.runId, run]));
+        let changed = false;
+        for (const run of incoming) {
+          const current = merged.get(run.runId);
+          if (current && run.revision <= current.revision) continue;
+          merged.set(run.runId, run);
+          changed = true;
+        }
+        return changed ? [...merged.values()].sort((a, b) => a.updatedAt - b.updatedAt || a.runId.localeCompare(b.runId)) : previous;
+      });
+    };
+    const unsubscribe = bridge.onUpdated(({ run, ownerStamp }) => {
+      if (isDataOwnerPushStampCurrent(ownerStamp)) apply([run]);
+    });
+    void bridge.receipts?.({ sessionId, ownerGeneration: owner.generation }).then(result => {
+      if (result.ok) apply(result.receipts);
+    }, () => {});
+    return () => { active = false; unsubscribe(); };
+  }, [sessionId, owner]);
+
+  return receipts.map(view => <div key={view.runId} className="mt-3.5">
+    <MekaHostSubmitCard view={view} presentation="receipt" />
+  </div>);
+}
+
 export function MessageStream({
   header,
   footer,
@@ -3345,6 +3396,7 @@ export function MessageStream({
   remoteHostId,
   ownerDeviceId,
   mekaSubmitDock = false,
+  mekaHostSubmitEligible = false,
   errorProviderDirectory,
   sessionSource,
   canConfigureAutoReview,
@@ -7571,6 +7623,7 @@ export function MessageStream({
                           height={entry.height} sessionId={sessionId} />}
                   </div>
                 ))}
+                {mekaHostSubmitEligible && sessionId ? <MekaHostSubmitHistoryReceipts sessionId={sessionId} /> : null}
                 {footer ? (
                   <div className="mt-3.5" data-message-stream-footer>{footer}</div>
                 ) : null}
