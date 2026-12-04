@@ -22,9 +22,9 @@
  *
  * ## 布局
  *
- * 1. 上下分栏：顶部是有限高度的控制区——左半由页面注入 `leading`（服务器管理），右半是
- *    客户端/串流控制（启动 / 停止同一个按钮切换，另有详情 / 串流信息 / 全屏 + 状态文案）；
- *    底部是占满剩余高度的画面。
+ * 1. 上下分栏：顶部左半是客户端控制菜单（客户端/工作区信息 + 启动/停止/详情），右半由页面
+ *    注入 `leading`（服务器控制菜单）；顶部下面单独一整行是串流控制菜单（串流信息 / 只读状态 /
+ *    状态文案 / 全屏）；底部是占满剩余高度的画面。
  * 2. 画面：`flex-1 min-h-0` 的 canvas 容器，等比铺满、容器自己 `overflow-hidden`，不产生第二层
  *    滚动条；未启动 / 等待时在画面上叠可聚焦的空态说明。
  *
@@ -90,27 +90,28 @@
  * 影响。停止 / closed / 错误 / 切工作区 / 卸载恢复宿主默认光标。
  */
 
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
-import { Cast, Eye, Minimize2, MousePointerClick, X } from 'lucide-react';
+import { Cast, Eye, Link2, Minimize2, MousePointerClick, Play, Square, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Tip } from '@/components/ui/tooltip';
+import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
   getDataOwnerGeneration,
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { useMekaExecutionTask } from '../operations/useMekaExecutionTask';
+import { RemoteWorkspaceAdminServerView } from './RemoteWorkspaceAdminServer';
+import { useWorkspaceServer } from './useWorkspaceServer';
 
 import {
   psbAdminContextActionBlockedKey,
@@ -207,8 +208,6 @@ interface MekaAdminStreamConnectionProps {
   readonly context: PsbWorkspaceAdminContext;
   readonly active?: boolean;
   readonly shellVisible?: boolean;
-  /** 顶部控制区左半：工作区服务器管理（由页面注入，保持本组件只负责串流/客户端）。 */
-  readonly leading?: ReactNode;
 }
 
 export function RemoteWorkspaceAdminConnection(props: MekaAdminStreamConnectionProps) {
@@ -225,11 +224,16 @@ function MekaAdminStreamConnection({
   context,
   active,
   shellVisible,
-  leading,
 }: MekaAdminStreamConnectionProps) {
   const { t } = useTranslation();
   const bridge = tryGetPsbWorkspaceAdminBridge();
   const workspaceId = context.workspaceId;
+  const panelVisible = active !== false && shellVisible !== false;
+  // 服务器状态只读一份：顶部右栏服务器面板与左栏「切换服务器」共用。
+  const server = useWorkspaceServer({
+    context,
+    visible: panelVisible && !psbAdminContextIsStale(context),
+  });
   /**
    * stale（固定信息来自本机快照 / 工作区已不可见）：串流是工作区写操作，启动前先给可行动
    * 原因，而不是把一次注定失败的 PSB 请求变成一条不可读的错误。画面区照旧渲染 —— 页头与
@@ -244,7 +248,6 @@ function MekaAdminStreamConnection({
   const mekaStreamButtonRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const [playerUnavailable, setPlayerUnavailable] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(false);
   const mekaVisible = active !== false && shellVisible !== false;
   const [mekaConfirming, setMekaConfirming] = useState(false);
   const mekaResumeTask = useRef<(() => void) | null>(null);
@@ -499,14 +502,116 @@ function MekaAdminStreamConnection({
 
   /* -------------------------------- 控制条 -------------------------------- */
 
+  const unityLocalAddress = server.status?.config
+    ? `127.0.0.1:${String(server.status.config.agentPort)}`
+    : null;
+  const unityValue = server.status?.unity?.value ?? null;
+  const unityMode: 'local' | 'intranet' | 'custom' | null = !server.status?.unity
+    ? null
+    : unityValue === null
+      ? 'intranet'
+      : unityValue === unityLocalAddress
+        ? 'local'
+        : 'custom';
+  const unityModeLabel =
+    unityMode === 'local'
+      ? t('remoteWorkspace.admin.serverLocal')
+      : unityMode === 'intranet'
+        ? t('remoteWorkspace.admin.serverIntranet')
+        : unityMode === 'custom'
+          ? t('remoteWorkspace.admin.serverCustom')
+          : EMPTY_VALUE;
+  const unityAddressText =
+    unityMode === 'local' && unityLocalAddress
+      ? `${t('remoteWorkspace.admin.serverLocal')} · ${unityLocalAddress}`
+      : unityMode === 'intranet'
+        ? t('remoteWorkspace.admin.customCleared')
+        : unityMode === 'custom'
+          ? `${t('remoteWorkspace.admin.serverCustom')} · ${unityValue ?? EMPTY_VALUE}`
+          : EMPTY_VALUE;
+  const switchUnityServer = async (mode: 'local' | 'intranet') => {
+    if (!unityLocalAddress || server.busy || stale) return;
+    const result =
+      mode === 'local'
+        ? await server.runAction('set-unity-address', { address: unityLocalAddress })
+        : await server.runAction('clear-unity-address');
+    if (result?.outcome === 'succeeded') toast.success(t('remoteWorkspace.admin.switchServerDone'));
+    else if (result?.outcome) toast.warning(t('remoteWorkspace.admin.switchServerFailed'));
+  };
+
+  const clientControls = (
+    <div
+      data-testid="remote-workspace-admin-client-controls"
+      className="flex min-w-0 flex-nowrap items-center gap-1"
+    >
+      <Tip text={t('remoteWorkspace.admin.unityPlayModeSoon')} side="bottom">
+        <span className="inline-flex">
+          <Button
+            type="button"
+            size="xs"
+            compact
+            variant="secondary"
+            tone="quiet"
+            className="px-1 text-10"
+            onClick={() => toast.info(t('remoteWorkspace.admin.unityPlayModeSoon'))}
+          >
+            <Play size={10} aria-hidden />
+            {t('remoteWorkspace.admin.startUnity')}
+          </Button>
+        </span>
+      </Tip>
+      <Tip text={t('remoteWorkspace.admin.unityPlayModeSoon')} side="bottom">
+        <span className="inline-flex">
+          <Button
+            type="button"
+            size="xs"
+            compact
+            variant="secondary"
+            tone="quiet"
+            className="px-1 text-10"
+            onClick={() => toast.info(t('remoteWorkspace.admin.unityPlayModeSoon'))}
+          >
+            <Square size={10} aria-hidden />
+            {t('remoteWorkspace.admin.stopUnity')}
+          </Button>
+        </span>
+      </Tip>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            size="xs"
+            compact
+            variant="secondary"
+            tone="quiet"
+            className="px-1 text-10"
+            aria-label={`${t('remoteWorkspace.admin.switchServer')}: ${unityModeLabel}`}
+            disabled={!unityLocalAddress || server.busy || stale}
+          >
+            <Link2 size={10} aria-hidden />
+            {unityModeLabel}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start">
+          <DropdownMenuItem onSelect={() => void switchUnityServer('local')}>
+            {t('remoteWorkspace.admin.serverLocal')}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void switchUnityServer('intranet')}>
+            {t('remoteWorkspace.admin.serverIntranet')}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+
   const controls = (
     <div
       data-testid="remote-workspace-admin-stream-controls"
       role="group"
-      aria-label={t('remoteWorkspace.admin.categories.connection')}
-      className="flex flex-wrap items-center gap-1 rounded-md border border-[var(--border-default)] px-2 py-1.5"
+      aria-label={t('remoteWorkspace.admin.streamInfo')}
+      className="flex w-full flex-nowrap items-center gap-1 overflow-hidden"
     >
-      {/* 启动 / 停止合并成一个按钮（同一位置切换）：未在播显示「启动」，在播显示「停止」。 */}
+      {/* 启停串流放在串流画面顶部的控制行；客户端管理只保留 Unity PlayMode 与服务器切换。 */}
       {!mekaStartTask.busy && (playing || phase === 'stopping') ? (
         <Button
           ref={mekaStreamButtonRef}
@@ -537,45 +642,6 @@ function MekaAdminStreamConnection({
           {t('remoteWorkspace.session.start')}
         </Button>
       )}
-      {/* 详情是浮层：Popover 内容 portal 到 body（全屏时挂到画面容器里），不参与布局。 */}
-      <Popover open={detailsOpen} onOpenChange={setDetailsOpen}>
-        <PopoverTrigger asChild>
-          <Button type="button" size="xs" compact variant="secondary" tone="quiet">
-            {t('remoteWorkspace.session.details')}
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent align="start" side="bottom" className="w-80">
-          <dl
-            data-testid="remote-workspace-admin-stream-details"
-            className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-11 leading-[1.455]"
-          >
-            <dt className="text-[var(--text-secondary)]">
-              {t('remoteWorkspace.session.detailResolution')}
-            </dt>
-            <dd className="min-w-0 break-all text-[var(--text-primary)]">{resolution}</dd>
-            <dt className="text-[var(--text-secondary)]">
-              {t('remoteWorkspace.session.detailCodec')}
-            </dt>
-            <dd className="min-w-0 break-all text-[var(--text-primary)]">{encoder}</dd>
-            <dt className="text-[var(--text-secondary)]">
-              {t('remoteWorkspace.session.detailFps')}
-            </dt>
-            <dd className="min-w-0 break-all text-[var(--text-primary)]">{fps}</dd>
-            <dt className="text-[var(--text-secondary)]">
-              {t('remoteWorkspace.admin.detailLastError')}
-            </dt>
-            <dd className="min-w-0 break-all text-[var(--text-primary)]">{lastError}</dd>
-            <dt className="text-[var(--text-secondary)]">
-              {t('remoteWorkspace.admin.detailReasonCode')}
-            </dt>
-            <dd className="min-w-0 break-all text-[var(--text-primary)]">{reasonCode}</dd>
-            <dt className="text-[var(--text-secondary)]">
-              {t('remoteWorkspace.admin.detailDesktopSession')}
-            </dt>
-            <dd className="min-w-0 break-all text-[var(--text-primary)]">{desktopSession}</dd>
-          </dl>
-        </PopoverContent>
-      </Popover>
       {/* 串流信息：右上角性能 HUD 的开关（HUD 是浮层，开合不改变控制条 / 画面布局）。 */}
       <Button
         type="button"
@@ -590,7 +656,7 @@ function MekaAdminStreamConnection({
       >
         {t('remoteWorkspace.admin.streamInfo')}
       </Button>
-      <div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">
+      <div className="ml-auto flex w-full min-w-0 flex-nowrap items-center justify-end gap-1 [@container(min-width:561px)]:w-auto">
         {/* 可交互 / 只读：让用户知道「现在鼠标键盘属于远端」而不是本地。
             键盘焦点也能到它（span 挂 tabIndex + Tip 在 focus 时打开），小屏 / 读屏用户
             不会因为它是纯文本就拿不到这条说明。 */}
@@ -654,22 +720,57 @@ function MekaAdminStreamConnection({
           页面本身不滚动；更多配置走按钮弹窗，提示走 toast，都不改变这里的高度。 */}
       <div
         data-testid="remote-workspace-admin-connection-controls"
-        className="flex h-[clamp(210px,36%,340px)] min-h-0 shrink-0 flex-row overflow-hidden border-b border-[var(--border-default)] [@container(max-width:560px)]:h-[clamp(320px,55%,460px)] [@container(max-width:560px)]:flex-col"
+        className="flex shrink-0 flex-row overflow-hidden border-b border-[var(--border-default)] [@container(max-width:560px)]:flex-col"
       >
-        {leading ? (
-          <aside
-            data-testid="remote-workspace-admin-server-column"
-            className="flex min-h-0 w-1/2 min-w-0 flex-col overflow-hidden border-r border-[var(--border-default)] [@container(max-width:560px)]:h-1/2 [@container(max-width:560px)]:w-full [@container(max-width:560px)]:border-b [@container(max-width:560px)]:border-r-0"
-          >
-            {leading}
-          </aside>
-        ) : null}
         <section
           data-testid="remote-workspace-admin-client-column"
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-2 [@container(max-width:560px)]:h-1/2 [@container(max-width:560px)]:w-full"
+          className="flex min-h-0 w-1/2 min-w-0 flex-col overflow-hidden [@container(max-width:560px)]:w-full [@container(max-width:560px)]:border-b [@container(max-width:560px)]:border-[var(--border-default)]"
         >
-          {controls}
+          <div className="flex h-9 shrink-0 flex-nowrap items-center gap-1 overflow-hidden border-b border-[var(--border-default)] px-2">
+            {clientControls}
+          </div>
+          <dl className="grid min-w-0 grid-cols-2 gap-2 p-2.5 text-11">
+            <div className="min-w-0">
+              <dt className="text-[var(--text-secondary)]">
+                {t('remoteWorkspace.admin.factServerAddress')}
+              </dt>
+              <dd
+                data-testid="remote-workspace-admin-client-server-address"
+                className="mt-0.5 break-words text-13 font-medium text-[var(--text-primary)]"
+              >
+                {unityAddressText}
+              </dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-[var(--text-secondary)]">
+                {t('remoteWorkspace.admin.clientUnityPlatform')}
+              </dt>
+              <dd
+                data-testid="remote-workspace-admin-client-unity-platform"
+                className="mt-0.5 break-words text-13 font-medium text-[var(--text-primary)]"
+              >
+                Linux
+              </dd>
+            </div>
+          </dl>
         </section>
+        <aside
+          data-testid="remote-workspace-admin-server-column"
+          className="flex min-h-0 w-1/2 min-w-0 flex-col overflow-hidden border-l border-[var(--border-default)] [@container(max-width:560px)]:w-full [@container(max-width:560px)]:border-b [@container(max-width:560px)]:border-l-0 [@container(max-width:560px)]:border-[var(--border-default)]"
+        >
+          <RemoteWorkspaceAdminServerView
+            server={server}
+            context={context}
+            compact
+            visible={panelVisible}
+          />
+        </aside>
+      </div>
+      <div
+        data-testid="remote-workspace-admin-stream-controls-row"
+        className="flex shrink-0 flex-nowrap items-center overflow-hidden border-b border-[var(--border-default)] px-2 py-1.5"
+      >
+        {controls}
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
         {mekaStartTask.dialog}

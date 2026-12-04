@@ -67,7 +67,8 @@ const ACTION_LABEL_KEYS: Record<PsbWorkspaceServerAction, string> = {
   start: 'remoteWorkspace.server.actionStart',
   stop: 'remoteWorkspace.server.actionStop',
   configure: 'remoteWorkspace.server.actionSaveConfig',
-  'set-unity-address': 'remoteWorkspace.server.actionWriteUnity',
+  'set-unity-address': 'remoteWorkspace.admin.serverLocal',
+  'clear-unity-address': 'remoteWorkspace.admin.serverIntranet',
 };
 
 const OCCUPY_REQUIRED_CODES = new Set(['WORKSPACE_NOT_OCCUPIED', 'PSB_WORKSPACE_NOT_OCCUPIED']);

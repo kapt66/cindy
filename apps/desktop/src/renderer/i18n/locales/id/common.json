@@ -135,7 +135,11 @@
     "unavailable": "Server PSB ini atau klien ruang kerjanya belum mendukung status repositori langsung.",
     "unsupported": "Dilewati: tidak ada daftar perubahan lengkap yang didukung atau repositori tidak tersedia.",
     "resultAccepted": "PSB menerima permintaan.",
-    "affected": "{{count}} terpengaruh"
+    "affected": "{{count}} terpengaruh",
+    "rescan": "Pindai perubahan",
+    "rescanning": "Memindai perubahan…",
+    "removeFile": "Hapus file",
+    "fileActionUnavailable": "Klien saat ini tidak mendukung tindakan ini untuk file ini."
   },
   "mekaSubmitScope": {
     "title": "Choose files",
@@ -25874,6 +25878,19 @@
       "loadFailed": "Could not load remote workspaces."
     },
     "admin": {
+        "clientUnityPlatform": "Platform Unity",
+        "startUnity": "Mulai Unity",
+        "stopUnity": "Hentikan Unity",
+        "unityPlayModeSoon": "Mulai/hentikan PlayMode Unity belum tersedia.",
+        "switchServer": "Server",
+        "serverLocal": "Server lokal",
+        "serverIntranet": "Server intranet",
+        "serverCustom": "Kustom",
+        "customCleared": "Intranet · alamat kustom dihapus (memakai default proyek)",
+        "switchServerDone": "Alamat server diperbarui",
+        "switchServerFailed": "Gagal mengganti alamat server",
+        "factServerAddress": "Alamat server",
+        "factConfigFolder": "Folder tabel konfigurasi",
       "title": "Remote workspace",
       "loading": "Reading the remote workspace…",
       "occupancyValue": "In use: {{value}}",
@@ -25960,6 +25977,10 @@
       }
     },
     "server": {
+      "fieldAgentPortReadonlyHint": "Dialokasikan otomatis; ruang kerja di mesin ini tidak saling bertabrakan.",
+      "fieldRedisAddress": "Alamat Redis",
+      "fieldRedisAddressHint": "Default 172.25.135.168:1040; kosongkan untuk memakai default.",
+      "fieldDatapathRelativeHint": "Relatif terhadap ruang kerja; kosongkan untuk memakai konfigurasi default saga2_server.",
       "title": "Manajemen server",
       "statusLoading": "Membaca status server…",
       "statusNotConfigured": "Belum dikonfigurasi",

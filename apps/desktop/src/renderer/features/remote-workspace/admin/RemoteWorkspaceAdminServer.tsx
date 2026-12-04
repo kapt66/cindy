@@ -18,22 +18,13 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Hammer,
-  Link2,
-  Play,
-  RefreshCw,
-  Server,
-  Settings2,
-  Square,
-  TriangleAlert,
-} from 'lucide-react';
+import { Play, RefreshCw, Server, Settings2, Square, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
@@ -50,7 +41,7 @@ import type {
   WorkspaceServerState,
   WorkspaceServerStatus,
 } from './psbWorkspaceServer';
-import { useWorkspaceServer } from './useWorkspaceServer';
+import { useWorkspaceServer, type WorkspaceServerHook } from './useWorkspaceServer';
 
 const EMPTY_VALUE = '—';
 
@@ -95,24 +86,46 @@ function formatTimestamp(value: number, locale: string): string {
 }
 
 interface ConfigFormState {
+  /** 自动分配，只读展示；保存时沿用该端口。 */
   agentPort: string;
-  redisHost: string;
-  redisPort: string;
-  redisPassword: string;
-  /** 显式清除密码；未勾选时留空 = 保留现有密码。 */
-  clearRedisPassword: boolean;
+  /** `host:port`，默认 172.25.135.168:1040；留空也回退默认。 */
+  redisAddress: string;
+  /** 相对工作区的表格路径；留空使用 saga2_server 默认配置。 */
   datapath: string;
+}
+
+const DEFAULT_AGENT_PORT = 19_100;
+const DEFAULT_REDIS_ADDRESS = '172.25.135.168:1040';
+
+function workspaceRootOf(state: WorkspaceServerStatus | null): string | null {
+  const checkout = state?.checkout;
+  if (!checkout?.path) return null;
+  const rel = checkout.relPath.replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '');
+  if (!rel) return checkout.path;
+  const normalized = checkout.path.replace(/\\/gu, '/');
+  const marker = `/${rel}`;
+  return normalized.endsWith(marker) ? normalized.slice(0, -marker.length) : null;
+}
+
+function relativeDatapath(state: WorkspaceServerStatus | null): string {
+  const datapath = state?.config?.datapath;
+  const root = workspaceRootOf(state);
+  if (!datapath || !root) return datapath ?? '';
+  const normalized = datapath.replace(/\\/gu, '/');
+  const normalizedRoot = root.replace(/\\/gu, '/').replace(/\/+$/u, '');
+  return normalized.startsWith(`${normalizedRoot}/`)
+    ? normalized.slice(normalizedRoot.length + 1)
+    : datapath;
 }
 
 function initialForm(state: WorkspaceServerStatus | null): ConfigFormState {
   const config = state?.config;
   return {
-    agentPort: String(config?.agentPort ?? 9000),
-    redisHost: config?.redis.host ?? '127.0.0.1',
-    redisPort: String(config?.redis.port ?? 13000),
-    redisPassword: config?.redis.password ?? '',
-    clearRedisPassword: false,
-    datapath: config?.datapath ?? '',
+    agentPort: String(config?.agentPort ?? DEFAULT_AGENT_PORT),
+    redisAddress: `${config?.redis.host ?? DEFAULT_REDIS_ADDRESS.split(':')[0]}:${
+      config?.redis.port ?? DEFAULT_REDIS_ADDRESS.split(':')[1]
+    }`,
+    datapath: relativeDatapath(state),
   };
 }
 
@@ -121,6 +134,16 @@ function parsePort(value: string): number | null {
   if (!/^\d{1,5}$/u.test(trimmed)) return null;
   const port = Number(trimmed);
   return Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : null;
+}
+
+function parseRedisAddress(value: string): { readonly host: string; readonly port: number } | null {
+  const trimmed = value.trim() || DEFAULT_REDIS_ADDRESS;
+  const separator = trimmed.lastIndexOf(':');
+  if (separator <= 0) return null;
+  const host = trimmed.slice(0, separator).trim();
+  const port = parsePort(trimmed.slice(separator + 1));
+  if (!host || port === null) return null;
+  return { host, port };
 }
 
 function Fact({
@@ -151,14 +174,32 @@ function Fact({
 export interface RemoteWorkspaceAdminServerProps {
   readonly context: PsbWorkspaceAdminContext;
   readonly visible: boolean;
+  /** 远程连接顶部右栏：只显示状态 / 端口 / Unity 与「详情」浮层，事实不铺满顶部。 */
+  readonly compact?: boolean;
 }
 
-export function RemoteWorkspaceAdminServer({ context, visible }: RemoteWorkspaceAdminServerProps) {
+interface RemoteWorkspaceAdminServerViewProps extends RemoteWorkspaceAdminServerProps {
+  readonly server: WorkspaceServerHook;
+}
+
+/** 独立入口：自己创建服务器状态 hook（测试 / 其它页面复用）。 */
+export function RemoteWorkspaceAdminServer(props: RemoteWorkspaceAdminServerProps) {
+  const server = useWorkspaceServer({
+    context: props.context,
+    visible: props.visible && !psbAdminContextIsStale(props.context),
+  });
+  return <RemoteWorkspaceAdminServerView {...props} server={server} />;
+}
+
+/** 远程连接三栏：由父级共享同一份服务器 hook，客户端地址切换和服务器面板不各读一份。 */
+export function RemoteWorkspaceAdminServerView({
+  context,
+  compact = false,
+  server,
+}: RemoteWorkspaceAdminServerViewProps) {
   const { t, i18n } = useTranslation();
-  // stale 时页面只显示降级空态，不读服务器状态（读也只会得到 404）：hook 的 visible 同步关掉，
-  // 避免「页面说读不到、后台仍在每 30 秒打一次 IPC」。
+  // stale 时页面只显示降级空态；父级已把 visible 关掉时这里不再重复读。
   const stale = psbAdminContextIsStale(context);
-  const server = useWorkspaceServer({ context, visible: visible && !stale });
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<ConfigFormState>(() => initialForm(server.status));
   const [attemptedSave, setAttemptedSave] = useState(false);
@@ -234,20 +275,20 @@ export function RemoteWorkspaceAdminServer({ context, visible }: RemoteWorkspace
     status?.unity?.value ??
     (status?.unity ? t('remoteWorkspace.server.notConfigured') : EMPTY_VALUE);
   const unityAddress = hasConfig && status?.config ? `127.0.0.1:${status.config.agentPort}` : null;
+  const serverAddress = unityAddress ?? EMPTY_VALUE;
+  const configFolder = status?.config?.datapath
+    ? (status.config.datapath.split(/[\\/]/u).filter(Boolean).at(-1) ?? datapath)
+    : t('remoteWorkspace.server.notConfigured');
 
   const portError =
     attemptedSave && parsePort(form.agentPort) === null
       ? t('remoteWorkspace.server.validationPort')
       : undefined;
-  const redisHostError =
-    attemptedSave && form.redisHost.trim() === ''
+  const redisAddressError =
+    attemptedSave && parseRedisAddress(form.redisAddress) === null
       ? t('remoteWorkspace.server.validationRedisHost')
       : undefined;
-  const redisPortError =
-    attemptedSave && parsePort(form.redisPort) === null
-      ? t('remoteWorkspace.server.validationRedisPort')
-      : undefined;
-  const formInvalid = Boolean(portError || redisHostError || redisPortError);
+  const formInvalid = Boolean(portError || redisAddressError);
 
   const staleHint = useMemo(
     () => (stale ? t('remoteWorkspace.server.staleHint') : null),
@@ -261,8 +302,8 @@ export function RemoteWorkspaceAdminServer({ context, visible }: RemoteWorkspace
     [context.occupancy.byMe, context.occupancy.occupied, t],
   );
 
+  // `failed` 也是「没有在跑」：允许直接重试启动；启动时按需补构建，不单独放构建按钮。
   const buildDisabled = !canOperate || busy || !status || starting || stopping || building;
-  // `failed` 也是「没有在跑」：允许直接重试启动，不必先跑一次构建（构建按钮另开）。
   const startDisabled =
     !canOperate || busy || !hasConfig || (state !== 'stopped' && state !== 'failed');
   const stopDisabled = !canOperate || busy || (!running && !starting);
@@ -271,6 +312,32 @@ export function RemoteWorkspaceAdminServer({ context, visible }: RemoteWorkspace
 
   const run = (action: 'build' | 'start' | 'stop') => {
     void server.runAction(action);
+  };
+
+  const writeUnityAddress = async () => {
+    if (!unityAddress) return;
+    const result = await server.runAction('set-unity-address', { address: unityAddress });
+    if (result?.outcome === 'succeeded') {
+      toast.success(
+        t('remoteWorkspace.server.unityWritten', {
+          path: status?.unity?.configPath ?? t('remoteWorkspace.server.notAvailable'),
+          value: unityAddress,
+        }),
+      );
+    }
+  };
+
+  const startWithBuild = async () => {
+    const buildState = status?.build;
+    const needsBuild =
+      !buildState ||
+      buildState.state !== 'succeeded' ||
+      (!!buildState.head && !!status?.checkout?.head && buildState.head !== status.checkout.head);
+    if (needsBuild) {
+      const built = await server.runAction('build');
+      if (built?.outcome !== 'succeeded') return;
+    }
+    await server.runAction('start');
   };
 
   const openConfig = () => {
@@ -285,23 +352,25 @@ export function RemoteWorkspaceAdminServer({ context, visible }: RemoteWorkspace
   const saveConfig = async () => {
     setAttemptedSave(true);
     const agentPort = parsePort(form.agentPort);
-    const redisPort = parsePort(form.redisPort);
-    const redisHost = form.redisHost.trim();
-    if (agentPort === null || redisPort === null || redisHost === '') return;
+    const redis = parseRedisAddress(form.redisAddress);
+    if (agentPort === null || redis === null) return;
+    const datapathInput = form.datapath.trim().replace(/^[/\\]+/u, '');
+    const workspaceRoot = workspaceRootOf(status);
+    const datapath =
+      datapathInput === ''
+        ? null
+        : workspaceRoot
+          ? `${workspaceRoot.replace(/[/\\]+$/u, '')}/${datapathInput}`
+          : datapathInput;
     const config: WorkspaceServerConfigInput = {
       agentPort,
       redis: {
-        host: redisHost,
-        port: redisPort,
-        // `''` = 保留现有密码（输入框留空 / 未修改），`null` = 显式清除。
-        // 不能把留空映射成 null：那会把用户只想改端口时的密码一并清掉。
-        password: form.clearRedisPassword
-          ? null
-          : form.redisPassword === ''
-            ? ''
-            : form.redisPassword,
+        host: redis.host,
+        port: redis.port,
+        // Redis 密码界面已移除；空串明确表示保留现有密码，不误清。
+        password: '',
       },
-      datapath: form.datapath.trim() === '' ? null : form.datapath.trim(),
+      datapath,
       group: status?.config?.group ?? '',
     };
     const result = await server.runAction('configure', { config });
@@ -309,18 +378,6 @@ export function RemoteWorkspaceAdminServer({ context, visible }: RemoteWorkspace
       setEditing(false);
       setAttemptedSave(false);
       toast.success(t('remoteWorkspace.server.configSaved'));
-    }
-  };
-  const writeUnityAddress = async () => {
-    if (!unityAddress) return;
-    const result = await server.runAction('set-unity-address', { address: unityAddress });
-    if (result?.outcome === 'succeeded') {
-      toast.success(
-        t('remoteWorkspace.server.unityWritten', {
-          path: status?.unity?.configPath ?? t('remoteWorkspace.server.notAvailable'),
-          value: unityAddress,
-        }),
-      );
     }
   };
 
@@ -428,6 +485,57 @@ export function RemoteWorkspaceAdminServer({ context, visible }: RemoteWorkspace
     );
   }
 
+  const facts = (
+    <dl
+      data-testid="remote-workspace-admin-server-facts"
+      className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-x-5 gap-y-4"
+    >
+      <Fact
+        label={t('remoteWorkspace.server.factState')}
+        value={statusLabel}
+        testId="remote-workspace-admin-server-fact-state"
+      />
+      <Fact
+        label={t('remoteWorkspace.server.factPort')}
+        value={port}
+        testId="remote-workspace-admin-server-fact-port"
+      />
+      <Fact
+        label={t('remoteWorkspace.server.factHead')}
+        value={head}
+        testId="remote-workspace-admin-server-fact-head"
+      />
+      <Fact
+        label={t('remoteWorkspace.server.factBuildTime')}
+        value={buildTimeValue}
+        title={buildFailureDetail}
+        testId="remote-workspace-admin-server-fact-build-time"
+      />
+      <Fact
+        label={t('remoteWorkspace.server.factUptime')}
+        value={uptime}
+        testId="remote-workspace-admin-server-fact-uptime"
+      />
+      <Fact
+        label={t('remoteWorkspace.server.factRedis')}
+        value={redis}
+        testId="remote-workspace-admin-server-fact-redis"
+      />
+      <Fact
+        label={t('remoteWorkspace.server.factDatapath')}
+        value={datapath}
+        title={status.config?.datapath ?? undefined}
+        testId="remote-workspace-admin-server-fact-datapath"
+      />
+      <Fact
+        label={t('remoteWorkspace.server.factUnity')}
+        value={unityValue}
+        title={status.unity?.configPath}
+        testId="remote-workspace-admin-server-fact-unity"
+      />
+    </dl>
+  );
+
   return (
     <div
       data-testid="remote-workspace-admin-server"
@@ -437,21 +545,22 @@ export function RemoteWorkspaceAdminServer({ context, visible }: RemoteWorkspace
       <div
         role="group"
         aria-label={t('remoteWorkspace.server.title')}
-        className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-default)] px-2 py-1.5"
+        className="flex h-9 shrink-0 flex-nowrap items-center gap-1 overflow-hidden border-b border-[var(--border-default)] px-2"
       >
-        <Button
-          type="button"
-          size="xs"
-          compact
-          variant="secondary"
-          tone="quiet"
-          data-testid="remote-workspace-admin-server-build"
-          disabled={buildDisabled}
-          onClick={() => run('build')}
-        >
-          <Hammer size={13} aria-hidden />
-          {t('remoteWorkspace.server.actionBuild')}
-        </Button>
+        {!compact ? (
+          <Button
+            type="button"
+            size="xs"
+            compact
+            variant="secondary"
+            tone="quiet"
+            data-testid="remote-workspace-admin-server-build"
+            disabled={buildDisabled}
+            onClick={() => run('build')}
+          >
+            {t('remoteWorkspace.server.actionBuild')}
+          </Button>
+        ) : null}
         <Button
           type="button"
           size="xs"
@@ -459,10 +568,21 @@ export function RemoteWorkspaceAdminServer({ context, visible }: RemoteWorkspace
           variant="secondary"
           tone="quiet"
           data-testid="remote-workspace-admin-server-start-stop"
+          className={compact ? 'px-1 text-10' : undefined}
           disabled={running || starting || stopping ? stopDisabled : startDisabled}
-          onClick={() => run(running || starting ? 'stop' : 'start')}
+          onClick={() =>
+            void (running || starting
+              ? server.runAction('stop')
+              : compact
+                ? startWithBuild()
+                : run('start'))
+          }
         >
-          {running || starting ? <Square size={13} aria-hidden /> : <Play size={13} aria-hidden />}
+          {running || starting ? (
+            <Square size={compact ? 10 : 13} aria-hidden />
+          ) : (
+            <Play size={compact ? 10 : 13} aria-hidden />
+          )}
           {running || starting
             ? t('remoteWorkspace.server.actionStop')
             : t('remoteWorkspace.server.actionStart')}
@@ -483,41 +603,53 @@ export function RemoteWorkspaceAdminServer({ context, visible }: RemoteWorkspace
               variant="secondary"
               tone="quiet"
               data-testid="remote-workspace-admin-server-configure"
+              className={compact ? 'px-1 text-10' : undefined}
               aria-pressed={editing}
               disabled={configureDisabled}
               onClick={() => (editing ? closeConfig() : openConfig())}
             >
-              <Settings2 size={13} aria-hidden />
+              <Settings2 size={compact ? 10 : 13} aria-hidden />
               {t('remoteWorkspace.server.actionConfigure')}
             </Button>
           </span>
         </Tip>
-        <Tip
-          text={
-            !hasConfig
-              ? t('remoteWorkspace.server.unityDisabledNoPort')
-              : !status.unity
-                ? t('remoteWorkspace.server.unityDisabledNoProject')
-                : t('remoteWorkspace.server.actionWriteUnity')
-          }
-          side="bottom"
-        >
-          <span className="inline-flex">
-            <Button
-              type="button"
-              size="xs"
-              compact
-              variant="secondary"
-              tone="quiet"
-              data-testid="remote-workspace-admin-server-unity"
-              disabled={unityDisabled}
-              onClick={() => void writeUnityAddress()}
+        {!compact ? (
+          <Button
+            type="button"
+            size="xs"
+            compact
+            variant="secondary"
+            tone="quiet"
+            data-testid="remote-workspace-admin-server-unity"
+            disabled={unityDisabled}
+            onClick={() => void writeUnityAddress()}
+          >
+            {t('remoteWorkspace.server.actionWriteUnity')}
+          </Button>
+        ) : null}
+        {compact ? (
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                size="xs"
+                compact
+                variant="secondary"
+                tone="quiet"
+                className="px-1 text-10"
+              >
+                {t('remoteWorkspace.session.details')}
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              side="bottom"
+              className="max-h-[70vh] w-[min(420px,calc(100vw-32px))] overflow-y-auto"
             >
-              <Link2 size={13} aria-hidden />
-              {t('remoteWorkspace.server.actionWriteUnity')}
-            </Button>
-          </span>
-        </Tip>
+              {facts}
+            </PopoverContent>
+          </Popover>
+        ) : null}
         <div className="ml-auto flex min-w-0 items-center gap-1.5">
           {/* 持久状态：状态词 + 需要占用/降级说明；临时错误一律 toast。 */}
           <span
@@ -529,7 +661,7 @@ export function RemoteWorkspaceAdminServer({ context, visible }: RemoteWorkspace
           >
             {statusLabel}
           </span>
-          {unoccupiedHint ? (
+          {!compact && unoccupiedHint ? (
             <span
               className="max-w-[220px] truncate text-11 text-[var(--text-tertiary)]"
               title={unoccupiedHint}
@@ -553,61 +685,49 @@ export function RemoteWorkspaceAdminServer({ context, visible }: RemoteWorkspace
         </div>
       </div>
       {server.dialog}
-      <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
-        <dl
-          data-testid="remote-workspace-admin-server-facts"
-          className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-x-5 gap-y-4"
-        >
-          <Fact
-            label={t('remoteWorkspace.server.factState')}
-            value={statusLabel}
-            testId="remote-workspace-admin-server-fact-state"
-          />
-          <Fact
-            label={t('remoteWorkspace.server.factPort')}
-            value={port}
-            testId="remote-workspace-admin-server-fact-port"
-          />
-          <Fact
-            label={t('remoteWorkspace.server.factHead')}
-            value={head}
-            testId="remote-workspace-admin-server-fact-head"
-          />
-          <Fact
-            label={t('remoteWorkspace.server.factBuildTime')}
-            value={buildTimeValue}
-            title={buildFailureDetail}
-            testId="remote-workspace-admin-server-fact-build-time"
-          />
-          <Fact
-            label={t('remoteWorkspace.server.factUptime')}
-            value={uptime}
-            testId="remote-workspace-admin-server-fact-uptime"
-          />
-          <Fact
-            label={t('remoteWorkspace.server.factRedis')}
-            value={redis}
-            testId="remote-workspace-admin-server-fact-redis"
-          />
-          <Fact
-            label={t('remoteWorkspace.server.factDatapath')}
-            value={datapath}
-            title={status.config?.datapath ?? undefined}
-            testId="remote-workspace-admin-server-fact-datapath"
-          />
-          <Fact
-            label={t('remoteWorkspace.server.factUnity')}
-            value={unityValue}
-            title={status.unity?.configPath}
-            testId="remote-workspace-admin-server-fact-unity"
-          />
-        </dl>
+      <div className={compact ? 'p-2.5' : 'min-h-0 flex-1 overflow-y-auto p-2.5'}>
+        {compact ? (
+          <div data-testid="remote-workspace-admin-server-facts-compact" className="space-y-2">
+            <div className="grid grid-cols-2 gap-2 [&>div]:border-b-0 [@container(max-width:560px)]:grid-cols-1">
+              <Fact
+                label={t('remoteWorkspace.admin.factServerAddress')}
+                value={serverAddress}
+                testId="remote-workspace-admin-server-fact-address"
+              />
+              <Fact
+                label={t('remoteWorkspace.server.factState')}
+                value={statusLabel}
+                testId="remote-workspace-admin-server-fact-state"
+              />
+              <Fact
+                label={t('remoteWorkspace.server.factBuildTime')}
+                value={buildTimeValue}
+                title={buildFailureDetail}
+                testId="remote-workspace-admin-server-fact-build-time"
+              />
+              <Fact
+                label={t('remoteWorkspace.admin.factConfigFolder')}
+                value={configFolder}
+                title={status.config?.datapath ?? undefined}
+                testId="remote-workspace-admin-server-fact-config-folder"
+              />
+            </div>
+          </div>
+        ) : (
+          facts
+        )}
 
         {editing ? (
           <section
             data-testid="remote-workspace-admin-server-config-form"
             aria-label={t('remoteWorkspace.server.actionConfigure')}
-            className="mt-5 border-t border-[var(--border-default)] pt-4"
+            role={compact ? 'dialog' : undefined}
+            aria-modal={compact ? true : undefined}
+            className={
+              compact
+                ? 'fixed inset-0 z-[100] m-auto h-fit max-h-[85vh] w-[min(560px,calc(100vw-32px))] overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-4 shadow-[shadow:var(--shadow-menu)]'
+                : 'mt-5 border-t border-[var(--border-default)] pt-4'
+            }
           >
             <h3 className="text-13 font-medium text-[var(--text-primary)]">
               {t('remoteWorkspace.server.actionConfigure')}
@@ -615,75 +735,40 @@ export function RemoteWorkspaceAdminServer({ context, visible }: RemoteWorkspace
             <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-3">
               <FormField
                 label={t('remoteWorkspace.server.fieldAgentPort')}
-                hint={t('remoteWorkspace.server.fieldAgentPortHint')}
+                hint={t('remoteWorkspace.server.fieldAgentPortReadonlyHint')}
                 error={portError}
               >
                 {(control) => (
                   <Input
                     {...control}
                     value={form.agentPort}
-                    onChange={(value) => setForm((current) => ({ ...current, agentPort: value }))}
-                    inputMode="numeric"
-                    size="sm"
-                  />
-                )}
-              </FormField>
-              <FormField label={t('remoteWorkspace.server.fieldRedisHost')} error={redisHostError}>
-                {(control) => (
-                  <Input
-                    {...control}
-                    value={form.redisHost}
-                    onChange={(value) => setForm((current) => ({ ...current, redisHost: value }))}
-                    size="sm"
-                  />
-                )}
-              </FormField>
-              <FormField label={t('remoteWorkspace.server.fieldRedisPort')} error={redisPortError}>
-                {(control) => (
-                  <Input
-                    {...control}
-                    value={form.redisPort}
-                    onChange={(value) => setForm((current) => ({ ...current, redisPort: value }))}
+                    onChange={() => undefined}
+                    readOnly
                     inputMode="numeric"
                     size="sm"
                   />
                 )}
               </FormField>
               <FormField
-                label={t('remoteWorkspace.server.fieldRedisPassword')}
-                hint={t('remoteWorkspace.server.fieldRedisPasswordHint')}
+                label={t('remoteWorkspace.server.fieldRedisAddress')}
+                hint={t('remoteWorkspace.server.fieldRedisAddressHint')}
+                error={redisAddressError}
               >
                 {(control) => (
-                  <div className="space-y-2">
-                    <Input
-                      {...control}
-                      value={form.redisPassword}
-                      onChange={(value) =>
-                        setForm((current) => ({ ...current, redisPassword: value }))
-                      }
-                      secret
-                      size="sm"
-                      disabled={form.clearRedisPassword}
-                    />
-                    <label className="flex items-center gap-2 text-12 text-[var(--text-secondary)]">
-                      <Checkbox
-                        checked={form.clearRedisPassword}
-                        onChange={(event) =>
-                          setForm((current) => ({
-                            ...current,
-                            clearRedisPassword: event.target.checked,
-                          }))
-                        }
-                        data-testid="remote-workspace-admin-server-clear-password"
-                      />
-                      {t('remoteWorkspace.server.fieldRedisPasswordClear')}
-                    </label>
-                  </div>
+                  <Input
+                    {...control}
+                    value={form.redisAddress}
+                    onChange={(value) =>
+                      setForm((current) => ({ ...current, redisAddress: value }))
+                    }
+                    placeholder={DEFAULT_REDIS_ADDRESS}
+                    size="sm"
+                  />
                 )}
               </FormField>
               <FormField
                 label={t('remoteWorkspace.server.fieldDatapath')}
-                hint={t('remoteWorkspace.server.fieldDatapathHint')}
+                hint={t('remoteWorkspace.server.fieldDatapathRelativeHint')}
               >
                 {(control) => (
                   <Input
@@ -721,7 +806,7 @@ export function RemoteWorkspaceAdminServer({ context, visible }: RemoteWorkspace
             </div>
             {formInvalid ? (
               <p className="mt-2 text-12 text-[var(--error-fg)]" role="alert">
-                {portError ?? redisHostError ?? redisPortError}
+                {portError ?? redisAddressError}
               </p>
             ) : null}
           </section>

@@ -135,7 +135,11 @@
     "clean": "건너뜀: 변경 사항이 없습니다.",
     "stale": "변경 사항이 일치하지 않습니다.",
     "resultAccepted": "PSB가 요청을 접수했습니다.",
-    "affected": "{{count}}개 영향"
+    "affected": "{{count}}개 영향",
+    "rescan": "변경 사항 검색",
+    "rescanning": "변경 사항을 검색하는 중…",
+    "removeFile": "파일 제거",
+    "fileActionUnavailable": "현재 클라이언트에서는 이 파일에 이 작업을 수행할 수 없습니다."
   },
   "mekaLocalWorkspaceVcs": {
     "gitCatalogueLimited": "Git 하위 저장소 또는 변경 사항 목록이 불완전합니다.",
@@ -26127,6 +26131,19 @@
       "loadFailed": "원격 워크스페이스를 불러오지 못했습니다."
     },
     "admin": {
+        "clientUnityPlatform": "Unity 플랫폼",
+        "startUnity": "Unity 시작",
+        "stopUnity": "Unity 중지",
+        "unityPlayModeSoon": "Unity PlayMode 시작/중지는 아직 지원되지 않습니다.",
+        "switchServer": "서버",
+        "serverLocal": "로컬 서버",
+        "serverIntranet": "인트라넷 서버",
+        "serverCustom": "사용자 지정",
+        "customCleared": "인트라넷 · 사용자 지정 주소가 지워짐(프로젝트 기본값 사용)",
+        "switchServerDone": "서버 주소가 업데이트되었습니다",
+        "switchServerFailed": "서버 주소 전환에 실패했습니다",
+        "factServerAddress": "서버 주소",
+        "factConfigFolder": "구성 테이블 폴더",
       "title": "원격 워크스페이스",
       "loading": "원격 워크스페이스를 읽는 중…",
       "occupancyValue": "사용 중: {{value}}",
@@ -26213,6 +26230,10 @@
       "occupancySelfValue": "{{name}}(나)"
     },
     "server": {
+      "fieldAgentPortReadonlyHint": "자동 할당되며 같은 머신의 다른 작업 공간과 충돌하지 않습니다.",
+      "fieldRedisAddress": "Redis 주소",
+      "fieldRedisAddressHint": "기본값은 172.25.135.168:1040이며 비워 두면 기본값을 사용합니다.",
+      "fieldDatapathRelativeHint": "작업 공간 기준 상대 경로입니다. 비워 두면 saga2_server 기본 설정을 사용합니다.",
       "title": "서버 관리",
       "statusLoading": "서버 상태를 읽는 중…",
       "statusNotConfigured": "구성되지 않음",

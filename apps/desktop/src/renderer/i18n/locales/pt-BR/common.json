@@ -135,7 +135,11 @@
     "clean": "Ignorado: não há alterações.",
     "stale": "As alterações não correspondem mais.",
     "resultAccepted": "O PSB aceitou a solicitação.",
-    "affected": "{{count}} afetados"
+    "affected": "{{count}} afetados",
+    "rescan": "Verificar alterações",
+    "rescanning": "Verificando alterações…",
+    "removeFile": "Remover arquivo",
+    "fileActionUnavailable": "O cliente atual não oferece suporte a esta ação para este arquivo."
   },
   "mekaLocalWorkspaceVcs": {
     "gitCatalogueLimited": "A lista de sub-repositórios Git ou de suas alterações está incompleta.",
@@ -26486,6 +26490,19 @@
       "loadFailed": "Não foi possível carregar os espaços de trabalho remotos."
     },
     "admin": {
+        "clientUnityPlatform": "Plataforma Unity",
+        "startUnity": "Iniciar Unity",
+        "stopUnity": "Parar Unity",
+        "unityPlayModeSoon": "Iniciar/parar o PlayMode do Unity ainda não está disponível.",
+        "switchServer": "Servidor",
+        "serverLocal": "Servidor local",
+        "serverIntranet": "Servidor intranet",
+        "serverCustom": "Personalizado",
+        "customCleared": "Intranet · endereço personalizado limpo (usa o padrão do projeto)",
+        "switchServerDone": "Endereço do servidor atualizado",
+        "switchServerFailed": "Não foi possível trocar o endereço do servidor",
+        "factServerAddress": "Endereço do servidor",
+        "factConfigFolder": "Pasta das tabelas de configuração",
       "title": "Espaço de trabalho remoto",
       "loading": "Lendo o espaço de trabalho remoto…",
       "occupancyValue": "Em uso por: {{value}}",
@@ -26572,6 +26589,10 @@
       "occupancySelfValue": "{{name}} (você)"
     },
     "server": {
+      "fieldAgentPortReadonlyHint": "Atribuído automaticamente; os espaços de trabalho desta máquina não entram em conflito.",
+      "fieldRedisAddress": "Endereço do Redis",
+      "fieldRedisAddressHint": "Padrão 172.25.135.168:1040; deixe vazio para usar o padrão.",
+      "fieldDatapathRelativeHint": "Relativo ao espaço de trabalho; deixe vazio para usar a configuração padrão do saga2_server.",
       "title": "Gerenciamento do servidor",
       "statusLoading": "Lendo o status do servidor…",
       "statusNotConfigured": "Não configurado",

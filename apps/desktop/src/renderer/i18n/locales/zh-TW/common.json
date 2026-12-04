@@ -135,7 +135,11 @@
     "clean": "已略過：沒有變更。",
     "stale": "變更清單已變化。",
     "resultAccepted": "PSB 已受理請求。",
-    "affected": "影響 {{count}} 項"
+    "affected": "影響 {{count}} 項",
+    "rescan": "掃描變更",
+    "rescanning": "正在掃描變更…",
+    "removeFile": "移除檔案",
+    "fileActionUnavailable": "目前用戶端暫不支援對此檔案執行此操作。"
   },
   "mekaLocalWorkspaceVcs": {
     "gitCatalogueLimited": "Git 子倉庫或其變更清單不完整。",
@@ -26122,6 +26126,19 @@
       "loadFailed": "無法載入遠端工作區清單。"
     },
     "admin": {
+        "clientUnityPlatform": "Unity 平台",
+        "startUnity": "啟動 Unity",
+        "stopUnity": "停止 Unity",
+        "unityPlayModeSoon": "Unity PlayMode 啟停暫未開放。",
+        "switchServer": "伺服器",
+        "serverLocal": "本機服",
+        "serverIntranet": "內網服",
+        "serverCustom": "自訂",
+        "customCleared": "內網服 · 自訂地址已清空（使用工程預設）",
+        "switchServerDone": "伺服器位址已切換",
+        "switchServerFailed": "切換伺服器位址失敗",
+        "factServerAddress": "伺服器位址",
+        "factConfigFolder": "設定表資料夾",
       "title": "遠端工作區",
       "loading": "正在讀取遠端工作區…",
       "occupancyValue": "佔用：{{value}}",
@@ -26208,6 +26225,10 @@
       "occupancySelfValue": "{{name}}（你）"
     },
     "server": {
+      "fieldAgentPortReadonlyHint": "自動分配，確保本機多個工作區不衝突。",
+      "fieldRedisAddress": "Redis 位址",
+      "fieldRedisAddressHint": "預設 172.25.135.168:1040；留空使用預設值。",
+      "fieldDatapathRelativeHint": "相對於工作區目錄；留空使用 saga2_server 預設設定。",
       "title": "伺服器管理",
       "statusLoading": "正在讀取伺服器狀態…",
       "statusNotConfigured": "尚未設定",

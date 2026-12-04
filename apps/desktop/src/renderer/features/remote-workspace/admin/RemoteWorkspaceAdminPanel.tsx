@@ -17,10 +17,10 @@
  *   2. 分类导航（分段控件）：`概览 / 版本控制 / 远程连接`，**左对齐紧凑排列**
  *      （inline 轨道、固定内边距、不拉伸铺满、不参与 space-between）。
  *   3. 内容区：
- *      - 远程连接 = 上下分栏：顶部有限高度的控制区（左半 saga2_server 的构建 / 启停 / 端口 /
- *        编译信息 / 配置 / Unity 地址；右半客户端与串流控制：启动 / 停止同一个按钮切换、详情
- *        浮层、串流信息、全屏 + 状态文案）；底部占满剩余高度的串流画面。详情是 Popover 浮层，
- *        不改变任何布局高度；
+ *      - 远程连接 = 上下分栏：顶部有限高度的控制区（左半客户端控制：启动 / 停止 / 详情；
+ *        右半 sag2_server 的构建 / 启停 / 配置 / Unity 地址 + 三个摘要事实，完整事实走详情
+ *        弹窗）；第二行整行串流控制（串流信息、只读状态、状态文案、全屏）；底部占满剩余高度
+ *        的串流画面。详情与配置都是浮层/弹窗，不改变任何布局高度；
  *      - 概览 = 工作区的占用、会话、桌面和串流状态，未提供的数据不推断；
  *      - 版本控制在 main 有版本控制检查通知时显示内联提示条 `WorkspaceVcsNoticeView
  *        variant="inline"`（查看详情 / 一键清理 / 继续），仓库操作由版本控制面板处理；
@@ -78,7 +78,6 @@ import { MekaWorkspaceManagementShell } from './MekaWorkspaceManagementShell';
 import { MekaWorkspaceTransfer } from './MekaWorkspaceTransfer';
 import { RemoteWorkspaceAdminActions } from './RemoteWorkspaceAdminActions';
 import { RemoteWorkspaceAdminConnection } from './RemoteWorkspaceAdminConnection';
-import { RemoteWorkspaceAdminServer } from './RemoteWorkspaceAdminServer';
 import { useWorkspaceAdminContext } from './useWorkspaceAdminContext';
 
 /** 页签自身不存任何东西：看哪个工作区由主进程解析，不落盘。 */
@@ -457,13 +456,6 @@ export function RemoteWorkspaceAdminPanel({
                 context={context}
                 active={active}
                 shellVisible={shellVisible}
-                leading={
-                  <RemoteWorkspaceAdminServer
-                    key={context.workspaceId}
-                    context={context}
-                    visible={visible && category === 'connection' && contextState === null}
-                  />
-                }
               />
             </div>
           ) : null}

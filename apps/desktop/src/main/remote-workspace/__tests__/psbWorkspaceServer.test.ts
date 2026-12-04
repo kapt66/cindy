@@ -445,6 +445,142 @@ describe('psbClient VCS fetch/push/diff', () => {
     expect(explicitFetch.posts).toHaveLength(1);
   });
 
+  it('rescan：全仓/单仓、202 轮询扫描终态、旧端 403/404 降级、失败可见', async () => {
+    const run = async (request: { repositoryId?: string }, options: {
+      readonly submitStatus?: number;
+      readonly state?: 'succeeded' | 'failed';
+    } = {}) => {
+      const bodies: unknown[] = [];
+      const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+        if (init.method === 'POST') {
+          bodies.push(JSON.parse(String(init.body)));
+          if (options.submitStatus === 403 || options.submitStatus === 404) {
+            return jsonResponse(options.submitStatus, {
+              error: { code: 'FORBIDDEN', message: '这个 Cindy 身份不能访问该接口。' },
+            });
+          }
+          return jsonResponse(options.submitStatus ?? 202, {
+            data: {
+              workspaceId: 'ws-1', repositoryId: request.repositoryId ?? null, action: 'rescan',
+              operationId: 'op-rescan', attached: false,
+            },
+          });
+        }
+        return jsonResponse(200, {
+          data: {
+            operationId: 'op-rescan', state: options.state ?? 'succeeded', progress: null, progressEvents: [],
+            result: {
+              action: 'scan',
+              scan: {
+                repositoryId: request.repositoryId ?? 'git:root', scannedAt: '2026-12-04T02:00:00Z',
+                total: 7, truncated: false, changes: [], filesSupported: true, verifiedGitRevert: true,
+              },
+            },
+            errorCode: options.state === 'failed' ? 'SCAN_FAILED' : null,
+            errorZh: options.state === 'failed' ? '扫描失败' : null,
+          },
+        });
+      });
+      const api = makeApi(fetch);
+      const result = await api.mekaWorkspaceVcs({
+        workspaceId: 'ws-1', action: 'rescan', ...(request.repositoryId ? { repositoryId: request.repositoryId } : {}),
+      });
+      return { result, bodies };
+    };
+
+    const all = await run({});
+    expect(all.result).toEqual({ kind: 'accepted', operationId: 'op-rescan', affected: 7 });
+    expect(all.bodies).toEqual([{ action: 'rescan' }]);
+
+    const one = await run({ repositoryId: 'git:saga2_server' });
+    expect(one.result).toMatchObject({ kind: 'accepted', operationId: 'op-rescan', affected: 7 });
+    expect(one.bodies).toEqual([{ action: 'rescan', repositoryId: 'git:saga2_server' }]);
+
+    // 兼容代理/旧网关把 202 折成 200 的情况；只要回执带 operationId 仍轮询到终态。
+    const http200 = await run({}, { submitStatus: 200 });
+    expect(http200.result).toMatchObject({ kind: 'accepted', operationId: 'op-rescan', affected: 7 });
+
+    await expect(run({}, { submitStatus: 403 })).resolves.toMatchObject({ result: { kind: 'mekaReadUnsupported' } });
+    await expect(run({}, { submitStatus: 404 })).resolves.toMatchObject({ result: { kind: 'mekaReadUnsupported' } });
+    await expect(run({}, { state: 'failed' })).resolves.toMatchObject({
+      result: { kind: 'rejected', errorZh: '扫描失败' },
+    });
+  });
+
+  it('deleteFile：confirm/expected 原样下发、轮询逐路径证词；失败/旧端/echo 错都可见', async () => {
+    const run = async (options: {
+      readonly outcomeOk?: boolean;
+      readonly submitStatus?: number;
+      readonly submitCode?: string;
+      readonly operationId?: string;
+    } = {}) => {
+      const bodies: unknown[] = [];
+      const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+        if (init.method === 'POST') {
+          bodies.push(JSON.parse(String(init.body)));
+          if (options.submitStatus === 403 || options.submitStatus === 404) {
+            return jsonResponse(options.submitStatus, {
+              error: {
+                code: options.submitCode ?? 'FORBIDDEN',
+                message: options.submitCode === 'WORKSPACE_NOT_OCCUPIED'
+                  ? '先占用这个工作区' : '这个 Cindy 身份不能访问该接口。',
+                ...(options.submitCode === 'WORKSPACE_NOT_OCCUPIED'
+                  ? { details: { workspaceId: 'ws-1', code: 'WORKSPACE_NOT_OCCUPIED' } } : {}),
+              },
+            });
+          }
+          return jsonResponse(202, {
+            data: {
+              workspaceId: 'ws-1', repositoryId: 'git:saga2_server', action: 'delete',
+              operationId: options.operationId ?? 'op-delete', attached: false,
+            },
+          });
+        }
+        return jsonResponse(200, {
+          data: {
+            operationId: 'op-delete', state: 'succeeded', progress: null, progressEvents: [],
+            result: {
+              action: 'delete', repositoryId: 'git:saga2_server', kind: 'git',
+              resultZh: options.outcomeOk === false ? '文件已变化，未移除' : '已移除文件',
+              outcomes: [{
+                path: 'src/new.ts', ok: options.outcomeOk !== false,
+                ...(options.outcomeOk === false ? { errorZh: '文件已被修改，请重新检查' } : {}),
+              }],
+            },
+            errorCode: null, errorZh: null,
+          },
+        });
+      });
+      const api = makeApi(fetch);
+      const result = await api.mekaWorkspaceVcs({
+        workspaceId: 'ws-1', action: 'deleteFile', repositoryId: 'git:saga2_server',
+        path: 'src/new.ts', expectedAction: 'untracked', expectedCode: '??',
+      });
+      return { result, bodies };
+    };
+
+    const ok = await run();
+    expect(ok.result).toEqual({
+      kind: 'accepted', operationId: 'op-delete', resultZh: '已移除文件', errorZh: null, affected: 1,
+    });
+    expect(ok.bodies).toEqual([{
+      repositoryId: 'git:saga2_server', action: 'delete', paths: ['src/new.ts'],
+      expected: [{ path: 'src/new.ts', action: 'untracked', code: '??' }], confirm: true,
+    }]);
+
+    await expect(run({ outcomeOk: false })).resolves.toMatchObject({
+      result: {
+        kind: 'rejected', resultZh: '文件已变化，未移除',
+        errorZh: '文件已被修改，请重新检查', affected: 0,
+      },
+    });
+    await expect(run({ submitStatus: 403 })).resolves.toMatchObject({ result: { kind: 'mekaReadUnsupported' } });
+    await expect(run({ submitStatus: 403, submitCode: 'WORKSPACE_NOT_OCCUPIED' }))
+      .resolves.toMatchObject({ result: { kind: 'rejected', errorZh: '先占用这个工作区' } });
+    await expect(run({ submitStatus: 404 })).resolves.toMatchObject({ result: { kind: 'mekaReadUnsupported' } });
+    await expect(run({ operationId: 'other-op' })).resolves.toMatchObject({ result: { kind: 'unknown' } });
+  });
+
   it('push 缺 confirm 在共享校验层就被拒，一条请求都不发', async () => {
     const fetch = vi.fn(async () => jsonResponse(202, {}));
     const api = makeApi(fetch);

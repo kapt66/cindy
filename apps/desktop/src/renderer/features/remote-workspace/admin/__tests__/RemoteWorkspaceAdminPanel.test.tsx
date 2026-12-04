@@ -1337,7 +1337,7 @@ it('starts, stops and streams in a full-height stage', async () => {
   );
 });
 
-it('opens the details as a floating overlay without changing the stream layout', async () => {
+it('removes stream details and keeps the stream-info HUD from changing the layout', async () => {
   bridge.adminStreamStatus.mockResolvedValue({
     status: {
       ...STREAM_ACTIVE,
@@ -1355,24 +1355,11 @@ it('opens the details as a floating overlay without changing the stream layout',
     controlsClass: controls.className,
     controlsChildren: controls.childElementCount,
   };
-  expect(screen.queryByTestId('remote-workspace-admin-details-overlay')).toBeNull();
-
-  fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.details') }));
-  // 浮层出现，但控制条与画面容器保持原样（高度/子节点/class 都不变）。
-  expect(screen.getByTestId('remote-workspace-admin-details-overlay')).toBeTruthy();
-  expect(stage.className).toBe(before.stageClass);
-  expect(controls.className).toBe(before.controlsClass);
-  expect(controls.childElementCount).toBe(before.controlsChildren);
-  const details = screen.getByTestId('remote-workspace-admin-stream-details');
-  expect(details.textContent).toContain('1920 × 1080');
-  expect(details.textContent).toContain('avc1.42E01E');
-  // 详情浮层按新口径显示 PSB 的机器字段与中文原话。
-  expect(details.textContent).toContain('NO_DESKTOP_SESSION');
-  expect(details.textContent).toContain('需要先启动桌面会话');
-  expect(details.textContent).toContain(i18n.t('remoteWorkspace.admin.desktopSessionNone'));
-
-  fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.details') }));
-  expect(screen.queryByTestId('remote-workspace-admin-details-overlay')).toBeNull();
+  expect(
+    screen.queryByRole('button', { name: i18n.t('remoteWorkspace.session.details') }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.streamInfo') }));
+  expect(screen.getByTestId('remote-workspace-admin-stream-info')).toBeTruthy();
   expect(stage.className).toBe(before.stageClass);
   expect(controls.className).toBe(before.controlsClass);
   expect(controls.childElementCount).toBe(before.controlsChildren);
@@ -2725,13 +2712,10 @@ it('does not turn the historical lastError into an error bar on entry (only this
     },
   });
   await renderPanel();
-  // 进页读到的历史错误只进详情 / 空态提示：这一轮用户还没做任何动作，红条会误导成「刚失败」。
+  // 进页读到的历史错误只进空态提示：这一轮用户还没做任何动作，红条会误导成「刚失败」。
+  // 串流详情已移除，历史错误不再通过详情浮层重复展示。
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.getByText('上次会话的错误')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.details') }));
-  expect(screen.getByTestId('remote-workspace-admin-stream-details').textContent).toContain(
-    '上次会话的错误',
-  );
 });
 
 it('returns to idle when the viewer is closed by another window (closed 补发)', async () => {
@@ -2960,6 +2944,89 @@ it('keeps the stream alive when switching categories (only a hidden tab releases
   );
 });
 
+it.each([
+  ['local', '127.0.0.1:9000', 'serverLocal', '127.0.0.1:9000'],
+  ['custom', '10.0.0.5:7777', 'serverCustom', '10.0.0.5:7777'],
+] as const)(
+  'labels the %s Unity server address with its concrete value',
+  async (_mode, value, labelKey, expectedValue) => {
+    bridge.workspaceServerStatus.mockResolvedValue({
+      kind: 'ready',
+      status: {
+        supported: true,
+        state: 'stopped',
+        checkout: {
+          projectId: 2,
+          name: 'saga2_server',
+          relPath: 'saga2_server',
+          path: '/workspace/saga2_server',
+          head: 'abc1234',
+        },
+        config: {
+          agentPort: 9000,
+          redis: { host: '172.25.135.168', port: 1040, password: null },
+          datapath: '/workspace/saga2_json',
+          group: 'ws-a',
+        },
+        build: null,
+        runtime: null,
+        unity: {
+          projectPath: '/workspace/saga2_unity',
+          configPath: '/workspace/saga2_unity/Assets/Resources/_CONSTS/SERVER_CONFIG.txt',
+          value,
+        },
+        reasonZh: null,
+      },
+    });
+    await renderPanel();
+    const address = await screen.findByTestId('remote-workspace-admin-client-server-address');
+    expect(address.textContent).toBe(
+      `${i18n.t(`remoteWorkspace.admin.${labelKey}`)} · ${expectedValue}`,
+    );
+    const controls = screen.getByTestId('remote-workspace-admin-connection-controls');
+    expect(controls.className).toContain('[@container(max-width:560px)]:flex-col');
+    const factsGrid = screen.getByTestId('remote-workspace-admin-server-facts-compact')
+      .firstElementChild as HTMLElement;
+    expect(factsGrid.className).toContain('[@container(max-width:560px)]:grid-cols-1');
+    expect(factsGrid.className).toContain('[&>div]:border-b-0');
+  },
+);
+
+it('shows the cleared custom Unity address as the intranet fallback', async () => {
+  bridge.workspaceServerStatus.mockResolvedValue({
+    kind: 'ready',
+    status: {
+      supported: true,
+      state: 'stopped',
+      checkout: {
+        projectId: 2,
+        name: 'saga2_server',
+        relPath: 'saga2_server',
+        path: '/workspace/saga2_server',
+        head: 'abc1234',
+      },
+      config: {
+        agentPort: 9000,
+        redis: { host: '172.25.135.168', port: 1040, password: null },
+        datapath: '/workspace/saga2_json',
+        group: 'ws-a',
+      },
+      build: null,
+      runtime: null,
+      unity: {
+        projectPath: '/workspace/saga2_unity',
+        configPath: '/workspace/saga2_unity/Assets/Resources/_CONSTS/SERVER_CONFIG.txt',
+        value: null,
+      },
+      reasonZh: null,
+    },
+  });
+  await renderPanel();
+  expect(
+    (await screen.findByTestId('remote-workspace-admin-client-server-address')).textContent,
+  ).toBe(i18n.t('remoteWorkspace.admin.customCleared'));
+});
+
 it('lays out remote connection as bounded controls above the stream stage', async () => {
   await renderPanel();
   await act(async () => {
@@ -2970,12 +3037,30 @@ it('lays out remote connection as bounded controls above the stream stage', asyn
   const controls = screen.getByTestId('remote-workspace-admin-connection-controls');
   const server = screen.getByTestId('remote-workspace-admin-server-column');
   const client = screen.getByTestId('remote-workspace-admin-client-column');
+  const streamControls = screen.getByTestId('remote-workspace-admin-stream-controls-row');
   const stage = screen.getByTestId('remote-workspace-admin-stream-stage');
-  expect(controls.contains(server)).toBe(true);
+  // 675px 左右分栏靠 flex-nowrap 保持单行；两侧顶栏明确同高，信息从同一 y 开始。
+  const clientControls = screen.getByTestId('remote-workspace-admin-client-controls');
+  expect(clientControls.className).toContain('flex-nowrap');
+  expect(clientControls.parentElement?.className).toContain('h-9');
+  expect(screen.getByTestId('remote-workspace-admin-stream-controls').className).toContain(
+    'flex-nowrap',
+  );
   expect(controls.contains(client)).toBe(true);
-  // 上下分栏：服务器与客户端控制在上，串流画面在下（不是第三列）。
+  expect(controls.contains(server)).toBe(true);
+  // 参考布局：客户端控制菜单在左，服务器控制菜单在右。
+  expect(client.compareDocumentPosition(server) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // 第二行是整行串流控制菜单，第三行才是画面。
   expect(controls.contains(stage)).toBe(false);
-  expect(controls.compareDocumentPosition(stage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(
+    streamControls.contains(screen.getByTestId('remote-workspace-admin-stream-controls')),
+  ).toBe(true);
+  expect(
+    controls.compareDocumentPosition(streamControls) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    streamControls.compareDocumentPosition(stage) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
 });
 
 it('keeps the server column mounted inside the remote connection panel after switching away', async () => {

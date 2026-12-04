@@ -46,6 +46,10 @@ const mekaVcsLabeledKeys = new Set([
   'diffError',
   'resultAccepted',
   'affected',
+  'rescan',
+  'rescanning',
+  'removeFile',
+  'fileActionUnavailable',
 ]);
 const mekaVcsEnglish = enCommon.mekaWorkspaceVcs as unknown as Record<string, unknown>;
 vi.mock('react-i18next', () => ({
@@ -119,6 +123,8 @@ const mekaStrictCatalogue = {
   filesSupported: true,
   verifiedGitRevert: true,
   p4OpenedOnly: true,
+  // 显式不支持 revision 的旧 catalogue；回归用例 mekaNoFlagsCatalogue 走缺省降级。
+  repositoryRevisions: false as unknown as true,
 } as const;
 
 function MekaCompatibilityDisplay({
@@ -148,7 +154,8 @@ function MekaCompatibilityDisplay({
       writeAccess={{
         allowed: true,
         confirm,
-        run: (action) => bridge.mekaWorkspaceVcs({ ...action, workspaceId }),
+        run: (action) =>
+          bridge.mekaWorkspaceVcs({ ...action, workspaceId } as unknown as MekaVcsRequest),
       }}
     />
   );
@@ -573,7 +580,8 @@ function renderMekaLegacyWriteDisplay(
       writeAccess={{
         allowed: true,
         confirm,
-        run: (action) => bridge({ ...action, workspaceId: 'ws-1' }),
+        run: (action) =>
+          bridge({ ...action, workspaceId: 'ws-1' } as unknown as MekaVcsRequest),
       }}
     />,
   );
@@ -866,9 +874,10 @@ it('freezes writes when a sync request throws with an unknown result', async () 
   await screen.findByText('game.txt');
   const pull = screen.getByRole('button', { name: 'Pull (3)' });
   await act(async () => fireEvent.click(pull));
-  await waitFor(() => expect(toastWarning).toHaveBeenCalled());
-  // 拉取现在会打开统一执行窗口（unknown 终态保留窗口展示原因）；写冻结由下一个用例
-  // 通过同一条 sync 门禁覆盖，这里不再越过 modal 去查背景按钮。
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  // 拉取现在只由统一执行窗口展示终态；不再额外 toast 重复同一原因。
+  expect(toastWarning).not.toHaveBeenCalled();
+  // 写冻结由下一个用例通过同一条 sync 门禁覆盖，这里不再越过 modal 去查背景按钮。
 });
 
 it('drops an old write receipt after rebinding without refreshing or toasting on the new P4 selection', async () => {
@@ -2048,6 +2057,7 @@ const mekaSyncCatalogue = {
   repositorySyncActions: ['fetch', 'pull', 'push'],
   aheadBehind: true,
   fileDiff: true,
+  repositoryRevisions: false as unknown as true,
 } as const;
 
 function mekaSyncRepositoryResult(workspaceId: string, changes: readonly string[]): MekaVcsResult {
@@ -2111,7 +2121,12 @@ it('shows concrete accepted result and affected count for a sync write', async (
   render(<MekaWorkspaceVcsPanel workspaceId="ws-sync-detail" canWrite />);
   await screen.findByText('game.txt');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pull (3)' })));
-  await waitFor(() => expect(toastInfo).toHaveBeenCalledWith('sync: Pulled 3 files · 3 affected'));
+  await waitFor(() =>
+    expect(screen.getByRole('dialog').textContent).toContain('Pulled 3 files · 3 affected'),
+  );
+  // 执行窗口已有终态摘要，不再 toast 同一句。
+  expect(toastInfo).not.toHaveBeenCalled();
+  expect(screen.getAllByText('sync: Pulled 3 files · 3 affected')).toHaveLength(1);
 });
 
 it('shows the concrete sync failure reason instead of a generic accepted toast', async () => {
@@ -2133,8 +2148,10 @@ it('shows the concrete sync failure reason instead of a generic accepted toast',
   await screen.findByText('game.txt');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pull (3)' })));
   await waitFor(() =>
-    expect(toastWarning).toHaveBeenCalledWith('sync: Permission denied · 0 affected'),
+    expect(screen.getByRole('dialog').textContent).toContain('Permission denied · 0 affected'),
   );
+  // 失败原因只由执行窗口呈现一次，不再用 toast 重复。
+  expect(toastWarning).not.toHaveBeenCalled();
   expect(toastInfo).not.toHaveBeenCalled();
 });
 
@@ -2300,6 +2317,7 @@ const mekaP4SyncCatalogue = {
   verifiedGitRevert: false,
   p4OpenedOnly: true,
   repositorySyncActions: ['pull'],
+  repositoryRevisions: false as unknown as true,
 } as const;
 
 function mekaP4SyncRepositoryResult(workspaceId: string, behind?: number | null): MekaVcsResult {
@@ -2534,6 +2552,127 @@ it('hides Diff when catalogue omits the fileDiff flag even with current changes'
   rect.mockRestore();
 });
 
+it('scans all P4 repositories with rescan, without a repositoryId, and refreshes', async () => {
+  let reads = 0;
+  const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
+    if (input.action === 'readCatalogue') return mekaP4SyncCatalogue;
+    if (input.action === 'readRepository') {
+      reads += 1;
+      return mekaP4SyncRepositoryResult(input.workspaceId, 7);
+    }
+    if (input.action === 'rescan') return { kind: 'accepted', operationId: 'op-rescan' };
+    throw new Error('Unexpected VCS operation');
+  });
+  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
+  render(<MekaWorkspaceVcsPanel workspaceId="ws-p4-rescan" canWrite />);
+  await screen.findByText('game.txt');
+  expect(reads).toBe(1);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Scan changes' })));
+  await waitFor(() =>
+    expect(bridge.mock.calls.find(([input]) => input.action === 'rescan')?.[0]).toEqual({
+      action: 'rescan',
+      workspaceId: 'ws-p4-rescan',
+    }),
+  );
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog.textContent).toContain('Scanning changes…');
+  expect(dialog.textContent).toContain('PSB accepted the request.');
+  await waitFor(() => expect(reads).toBe(2));
+  expect(toastWarning).not.toHaveBeenCalled();
+});
+
+it('shows a scan failure in the execution window instead of a bare toast', async () => {
+  const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
+    if (input.action === 'readCatalogue') return mekaP4SyncCatalogue;
+    if (input.action === 'readRepository') return mekaP4SyncRepositoryResult(input.workspaceId, 7);
+    if (input.action === 'rescan') {
+      return { kind: 'rejected', errorZh: 'scan failed' } as unknown as MekaVcsResult;
+    }
+    throw new Error('Unexpected VCS operation');
+  });
+  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
+  render(<MekaWorkspaceVcsPanel workspaceId="ws-p4-rescan-failed" canWrite />);
+  await screen.findByText('game.txt');
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Scan changes' })));
+  const dialog = await screen.findByRole('dialog');
+  await waitFor(() => expect(dialog.textContent).toContain('scan failed'));
+  expect(toastWarning).not.toHaveBeenCalled();
+});
+
+it('confirms then deletes an untracked file through the deleteFile action', async () => {
+  confirm.mockResolvedValue(true);
+  const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
+    if (input.action === 'readCatalogue') return mekaNoFlagsCatalogue;
+    if (input.action === 'readRepository') {
+      return {
+        kind: 'repository',
+        workspaceId: input.workspaceId,
+        filesSupported: true,
+        verifiedGitRevert: true,
+        snapshot: {
+          repositoryId: mekaSyncRepository.id,
+          scannedAt: '2026-12-04T00:00:00Z',
+          total: 1,
+          truncated: false,
+          changes: [{ path: 'new.txt', action: 'untracked', kind: 'file' }],
+        },
+      };
+    }
+    if ((input as { action: string }).action === 'deleteFile') {
+      return { kind: 'accepted', operationId: 'op-delete' };
+    }
+    throw new Error('Unexpected VCS operation');
+  });
+  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
+  render(<MekaWorkspaceVcsPanel workspaceId="ws-untracked-menu" canWrite />);
+  await screen.findByText('new.txt');
+  fireEvent.contextMenu(screen.getByText('new.txt'));
+  const remove = await screen.findByRole('menuitem', { name: /Remove file/u });
+  expect(remove.hasAttribute('data-disabled')).toBe(false);
+  await act(async () => fireEvent.click(remove));
+  await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(
+      bridge.mock.calls.find(([input]) => (input as { action: string }).action === 'deleteFile')?.[0],
+    ).toMatchObject({
+      action: 'deleteFile',
+      workspaceId: 'ws-untracked-menu',
+      repositoryId: mekaSyncRepository.id,
+      path: 'new.txt',
+      expectedAction: 'untracked',
+    }),
+  );
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog.textContent).toContain('new.txt');
+  expect(dialog.textContent).toContain('PSB accepted the request.');
+  expect(toastWarning).not.toHaveBeenCalled();
+});
+
+it('keeps status hints out of layout and wraps the change tree in a surface card', async () => {
+  const pending = Promise.withResolvers<MekaVcsResult>();
+  const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
+    if (input.action === 'readCatalogue') return mekaSyncCatalogue;
+    if (input.action === 'readRepository') return pending.promise;
+    throw new Error('Unexpected VCS operation');
+  });
+  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
+  render(<MekaWorkspaceVcsPanel workspaceId="ws-layout" canWrite />);
+  const status = await screen.findByRole('status');
+  expect(status.parentElement?.className).toContain('absolute');
+  expect(status.className).not.toContain('shrink-0');
+  pending.resolve(mekaSyncRepositoryResult('ws-layout', ['game.txt']));
+  await screen.findByText('game.txt');
+  const card = document.querySelector('[data-meka-vcs-change-card="true"]');
+  expect(card).not.toBeNull();
+  expect(card!.className).not.toContain('rounded-lg');
+  expect(card!.className).not.toContain('border-t');
+  expect(card!.className).not.toContain('rounded');
+  expect(card!.className).toContain('bg-[var(--surface)]');
+  expect(card!.className).toContain('flex-1');
+  expect(card!.className).toContain('min-h-0');
+  expect(card!.firstElementChild?.className).toContain('overflow-y-auto');
+});
+
 it('does not request fallback Diff when the panel is narrower than 720px', async () => {
   vi.useFakeTimers();
   const rect = vi
@@ -2556,4 +2695,134 @@ it('does not request fallback Diff when the panel is narrower than 720px', async
   expect(bridge.mock.calls.some(([input]) => input.action === 'readFileDiff')).toBe(false);
   expect(document.querySelector('[data-meka-vcs-diff-pane]')).toBeNull();
   rect.mockRestore();
+});
+
+it('restores HEAD and changes/history tabs when catalogue omits repositoryRevisions', async () => {
+  const head = {
+    id: 'abcdef123456' + '0'.repeat(28),
+    title: 'Restored HEAD',
+    author: 'Ada',
+    committedAt: '2026-12-03T10:00:00Z',
+  };
+  const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
+    if (input.action === 'readCatalogue') return mekaNoFlagsCatalogue;
+    if (input.action === 'readRepository') {
+      return mekaSyncRepositoryResult(input.workspaceId, ['game.txt']);
+    }
+    if (input.action === 'readRevisionSummary') {
+      return {
+        kind: 'revisionSummary',
+        workspaceId: input.workspaceId,
+        repositoryId: input.repositoryId,
+        head,
+        branch: 'develop',
+      };
+    }
+    if (input.action === 'readRevisionHistory') {
+      return {
+        kind: 'revisionHistory',
+        workspaceId: input.workspaceId,
+        repositoryId: input.repositoryId,
+        entries: [{ id: 'b'.repeat(40), title: 'History entry' }],
+      };
+    }
+    throw new Error('Unexpected VCS operation');
+  });
+  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
+  render(<MekaWorkspaceVcsPanel workspaceId="ws-head-fallback" canWrite={false} />);
+  await screen.findByRole('tab', { name: 'revision.changes', selected: true });
+  expect(document.querySelector('[data-meka-revision-header]')).not.toBeNull();
+  expect(screen.getByText('HEAD')).toBeTruthy();
+  expect(await screen.findByText('Restored HEAD')).toBeTruthy();
+  expect(screen.getByText(/Ada/u)).toBeTruthy();
+  expect(screen.getByText('abcdef123456')).toBeTruthy();
+  expect(screen.getByText('develop')).toBeTruthy();
+  expect(screen.getByRole('tree')).toBeTruthy();
+  fireEvent.click(screen.getByRole('tab', { name: 'revision.history' }));
+  expect(await screen.findByText('History entry')).toBeTruthy();
+  expect(screen.queryByRole('tree')).toBeNull();
+  expect(screen.queryByText('game.txt')).toBeNull();
+  const history = document.querySelector('[data-meka-vcs-history]');
+  expect(history?.className).toContain('flex-1');
+  expect(history?.className).not.toContain('border-t');
+  expect(history?.className).not.toContain('rounded');
+  expect(history?.className).not.toContain('justify-end');
+  expect(history?.className).not.toContain('mt-auto');
+  expect(history?.className).not.toContain('flex-col-reverse');
+  fireEvent.click(screen.getByRole('tab', { name: 'revision.changes' }));
+  expect(await screen.findByRole('tree')).toBeTruthy();
+  expect(screen.queryByText('History entry')).toBeNull();
+  const card = document.querySelector('[data-meka-vcs-change-card="true"]');
+  expect(card).not.toBeNull();
+  expect(card!.className).not.toContain('rounded-lg');
+  expect(card!.className).not.toContain('border-t');
+  expect(card!.className).toContain('flex-1');
+  expect(card!.className).toContain('min-h-0');
+});
+
+it('keeps the VCS shell slots and their layout classes stable before data arrives', async () => {
+  const first = Promise.withResolvers<MekaVcsResult>();
+  const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
+    if (input.action === 'readCatalogue') return first.promise;
+    if (input.action === 'readRepository') {
+      return mekaSyncRepositoryResult(input.workspaceId, ['game.txt']);
+    }
+    throw new Error('Unexpected VCS operation');
+  });
+  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
+  render(<MekaWorkspaceVcsPanel workspaceId="ws-shell" canWrite />);
+  const classes = () =>
+    Object.fromEntries(
+      [
+        '[data-meka-vcs-header]',
+        '[data-meka-vcs-repo-row]',
+        '[data-meka-vcs-head-slot]',
+        '[data-meka-vcs-actions]',
+        '[data-meka-revision-header]',
+        '[data-meka-vcs-toolbar]',
+        '[data-meka-vcs-change-card]',
+      ].map((selector) => [selector, document.querySelector(selector)?.className]),
+    );
+  const before = classes();
+  expect(Object.values(before).every(Boolean)).toBe(true);
+  expect(document.querySelector('[data-meka-vcs-head-slot]')?.textContent).toContain('HEAD');
+  expect(document.querySelector('[data-meka-vcs-change-card]')?.className).toContain('flex-1');
+  first.resolve(mekaSyncCatalogue);
+  await screen.findByText('game.txt');
+  expect(classes()).toEqual(before);
+});
+
+it('surfaces the main revision read reason instead of a generic unavailable label', async () => {
+  const catalogue = {
+    ...mekaStrictCatalogue,
+    repositories: [mekaVcsRepositories[1]!],
+    repositoryRevisions: true as const,
+  };
+  const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
+    if (input.action === 'readCatalogue') return catalogue;
+    if (input.action === 'readRepository') {
+      return {
+        kind: 'repository',
+        workspaceId: input.workspaceId,
+        filesSupported: true,
+        verifiedGitRevert: true,
+        snapshot: {
+          repositoryId: mekaVcsRepositories[1]!.id,
+          scannedAt: '2026-12-03T10:00:00Z',
+          total: 0,
+          changes: [],
+          truncated: false,
+        },
+      };
+    }
+    if (input.action === 'readRevisionSummary') {
+      return { kind: 'rejected', errorZh: 'PSB revision endpoint exploded' };
+    }
+    throw new Error('Unexpected VCS operation');
+  });
+  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
+  render(<MekaWorkspaceVcsPanel workspaceId="ws-revision-reason" canWrite={false} />);
+  expect(await screen.findByText('PSB revision endpoint exploded')).toBeTruthy();
+  expect(screen.getByText('HEAD')).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'revision.history' })).toBeTruthy();
 });

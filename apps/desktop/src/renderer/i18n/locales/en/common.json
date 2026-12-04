@@ -135,7 +135,11 @@
       "conflicted": "Conflict"
     },
     "resultAccepted": "PSB accepted the request.",
-    "affected": "{{count}} affected"
+    "affected": "{{count}} affected",
+    "rescan": "Scan changes",
+    "rescanning": "Scanning changes…",
+    "removeFile": "Remove file",
+    "fileActionUnavailable": "This action isn't available for this file in the current client."
   },
   "mekaLocalWorkspaceVcs": {
     "gitCatalogueLimited": "The list of Git subrepositories or their changes is incomplete.",
@@ -26232,6 +26236,19 @@
       "loadFailed": "Could not load remote workspaces."
     },
     "admin": {
+      "clientUnityPlatform": "Unity platform",
+      "startUnity": "Start Unity",
+      "stopUnity": "Stop Unity",
+      "unityPlayModeSoon": "Starting/stopping Unity Play Mode is not available yet.",
+      "switchServer": "Server",
+      "serverLocal": "Local server",
+      "serverIntranet": "Intranet server",
+      "serverCustom": "Custom",
+      "customCleared": "Intranet · custom address cleared (uses project default)",
+      "switchServerDone": "Server address updated",
+      "switchServerFailed": "Could not switch the server address",
+      "factServerAddress": "Server address",
+      "factConfigFolder": "Config table folder",
       "title": "Remote workspace",
       "loading": "Reading the remote workspace…",
       "occupancyValue": "In use: {{value}}",
@@ -26318,6 +26335,10 @@
       "occupancySelfValue": "{{name}} (you)"
     },
     "server": {
+      "fieldAgentPortReadonlyHint": "Allocated automatically; workspaces on this machine do not conflict.",
+      "fieldRedisAddress": "Redis address",
+      "fieldRedisAddressHint": "Defaults to 172.25.135.168:1040; leave blank to use the default.",
+      "fieldDatapathRelativeHint": "Relative to the workspace; leave blank to use the saga2_server default.",
       "title": "Server management",
       "statusLoading": "Reading server status…",
       "statusNotConfigured": "Not configured",

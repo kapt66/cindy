@@ -130,6 +130,56 @@ it('renders a flat list with full relative paths and notifies the selected file'
   expect(selected).toHaveBeenLastCalledWith(mekaTreeChanges[0]);
 });
 
+it.each(['tree', 'flat'] as const)('always shows a readable change badge in %s mode', (mode) => {
+  const changes: readonly MekaVcsChange[] = [
+    { path: 'src/added.txt', action: 'add' },
+    { path: 'src/untracked.txt', action: 'untracked' },
+    { path: 'src/deleted.txt', action: 'delete' },
+    { path: 'src/moved.txt', action: 'move' },
+    { path: 'src/conflicted.txt', action: 'conflicted' },
+    { path: 'src/modified.txt', action: 'modified' },
+  ];
+  const { container } = render(<MekaVcsChangeTree changes={changes} mode={mode} />);
+  for (const action of ['add', 'untracked', 'delete', 'move', 'conflicted', 'modified']) {
+    expect(
+      container.querySelector(`[data-meka-vcs-change-badge="${action}"]`)?.textContent,
+    ).toBe(`change.${action}`);
+  }
+});
+
+it('shows per-file menu actions with a visible reason when unavailable', async () => {
+  const user = userEvent.setup();
+  const restore = vi.fn();
+  const changes: readonly MekaVcsChange[] = [
+    { path: 'src/new.txt', action: 'untracked' },
+    { path: 'src/changed.txt', action: 'edit' },
+  ];
+  render(
+    <MekaVcsChangeTree
+      changes={changes}
+      fileActions={{
+        actions: (file) =>
+          file.action === 'untracked'
+            ? [{
+                id: 'remove', label: 'removeFile', variant: 'danger' as const, disabled: true,
+                reason: 'fileActionUnavailable',
+              }]
+            : [{ id: 'restore', label: 'revert', variant: 'danger' as const, run: restore }],
+      }}
+    />,
+  );
+  await user.pointer({ target: screen.getByText('new.txt'), keys: '[MouseRight]' });
+  const remove = await screen.findByRole('menuitem', { name: /removeFile/u });
+  expect(remove.hasAttribute('data-disabled')).toBe(true);
+  expect(screen.getByText('fileActionUnavailable')).toBeTruthy();
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('menu')).toBeNull();
+
+  await user.pointer({ target: screen.getByText('changed.txt'), keys: '[MouseRight]' });
+  await user.click(await screen.findByRole('menuitem', { name: 'revert' }));
+  expect(restore).toHaveBeenCalledOnce();
+});
+
 it('never paints a focus-visible outline on rows moved by keyboard', async () => {
   const user = userEvent.setup();
   render(<MekaVcsChangeTree changes={mekaTreeChanges} />);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Ellipsis, GitBranch, Info, LockKeyhole } from 'lucide-react';
+import { Ellipsis, GitBranch, Info, LockKeyhole, RefreshCw } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -36,7 +36,11 @@ import {
   type MekaVcsExecutionAction,
 } from '../../../../shared/meka-workspace-vcs-execution';
 import { psbBridgeHasMethod, tryGetPsbRemoteBridge } from '../bridge';
-import { MekaVcsChangeTree, type MekaVcsChangeListMode } from './MekaVcsChangeTree';
+import {
+  MekaVcsChangeTree,
+  type MekaVcsChangeListMode,
+  type MekaVcsFileAction,
+} from './MekaVcsChangeTree';
 import { MekaVcsDiffPane, type MekaVcsDiffPaneState } from './MekaVcsDiffPane';
 import { useMekaExecutionTask } from '../operations/useMekaExecutionTask';
 import { useMekaVcsRevision } from './MekaVcsRevisionView';
@@ -202,8 +206,10 @@ type MekaVcsDisplayAction =
   | Omit<Extract<MekaVcsRequest, { action: 'pull' }>, 'workspaceId'>
   | Omit<Extract<MekaVcsRequest, { action: 'fetch' }>, 'workspaceId'>
   | Omit<Extract<MekaVcsRequest, { action: 'push' }>, 'workspaceId'>
+  | Omit<Extract<MekaVcsRequest, { action: 'rescan' }>, 'workspaceId'>
   | Omit<Extract<MekaVcsRequest, { action: 'prepareRevert' }>, 'workspaceId'>
-  | Omit<Extract<MekaVcsRequest, { action: 'revert' }>, 'workspaceId'>;
+  | Omit<Extract<MekaVcsRequest, { action: 'revert' }>, 'workspaceId'>
+  | Omit<Extract<MekaVcsRequest, { action: 'deleteFile' }>, 'workspaceId'>;
 
 export interface MekaWorkspaceVcsDisplayProps {
   readonly targetKey: string;
@@ -370,6 +376,7 @@ function MekaWorkspaceVcsContent({
   const [mekaRevisionEpoch, setMekaRevisionEpoch] = useState(0);
   const [mekaInvalidated, setMekaInvalidated] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [mekaRescanning, setMekaRescanning] = useState(false);
   /** 变更列表：默认树状；平铺显示完整相对路径。 */
   const [mekaChangeMode, setMekaChangeMode] = useState<MekaVcsChangeListMode>('tree');
   const [mekaSelectedPath, setMekaSelectedPath] = useState<string | undefined>();
@@ -776,7 +783,20 @@ function MekaWorkspaceVcsContent({
       : t('mekaWorkspaceVcs.push');
   const mekaReadOnly =
     readOnlyLabel ?? (writeAccess && !canWrite ? t('mekaWorkspaceVcs.readOnly') : undefined);
-  const mekaSupportsRevision = mekaCatalogue?.repositoryRevisions === true;
+  /**
+   * 大仓 catalogue 超时/旧服务可能不返回 `repositoryRevisions`；但 readRepository 已成功时，
+   * revision summary/history 接口通常仍可用。缺字段时按当前仓库快照降级启用，避免 HEAD 行和
+   * 「变更列表 / 提交历史」两个 tab 被整个吞掉；明确 true 优先，显式缺省才降级。
+   */
+  const mekaRevisionExplicitlyDisabled =
+    (mekaCatalogue as { repositoryRevisions?: boolean } | undefined)?.repositoryRevisions === false;
+  const mekaSupportsRevision =
+    mekaCatalogue?.repositoryRevisions === true ||
+    (!mekaRevisionExplicitlyDisabled &&
+      mekaCatalogue?.repositoryRevisions === undefined &&
+      !!mekaRevisionSource &&
+      !!selected &&
+      current?.scanState === 'ok');
   const mekaSupportsBranchSwitch = mekaCatalogue?.verifiedGitBranchSwitch === true;
   const repositoryKind = selected?.kind;
   const mekaRevisionOperations = useMemo(() => {
@@ -1002,6 +1022,16 @@ function MekaWorkspaceVcsContent({
     ...mekaSyncTaskOptions,
     scopeKey: JSON.stringify(['pull', mekaSyncTaskScope]),
     title: t('mekaWorkspaceVcs.pull'),
+  });
+  const mekaScanTask = useMekaExecutionTask({
+    ...mekaSyncTaskOptions,
+    scopeKey: JSON.stringify(['rescan', mekaSyncTaskScope]),
+    title: t('mekaWorkspaceVcs.rescan'),
+  });
+  const mekaDeleteTask = useMekaExecutionTask({
+    ...mekaSyncTaskOptions,
+    scopeKey: JSON.stringify(['delete-file', mekaSyncTaskScope]),
+    title: t('mekaWorkspaceVcs.removeFile'),
   });
   /**
    * 选中文件的差异（只读）：面板宽 ≥720px 且当前仓库有完整快照时才请求。
@@ -1401,10 +1431,9 @@ function MekaWorkspaceVcsContent({
           const terminalMessage = mekaVcsTerminalMessage(label, written, terminal, (count) =>
             t('mekaWorkspaceVcs.affected', { count }),
           );
-          report({
-            rows: [{ id: selected.id, stage: label, status: terminal, message: terminalMessage }],
-            log: terminalMessage,
-          });
+          // 只把终态摘要交给执行窗口的 message；rows 只保留状态词，避免 row/log/dialog 三处
+          // 重复同一句「没有拉取 / 影响 0 项」。运行中的一行日志保留为必要过程证据。
+          report({ rows: [{ id: selected.id, stage: label, status: terminal }] });
           return { outcome: executionState, message: terminalMessage };
         });
       } else {
@@ -1415,7 +1444,9 @@ function MekaWorkspaceVcsContent({
       if (!result) {
         if (inScope()) {
           blockMekaVcsWrite(mekaWriteScope, selected.id);
-          toast.warning(label + ': ' + t('mekaWorkspaceVcs.unknown'));
+          if (action !== 'pull') {
+            toast.warning(label + ': ' + t('mekaWorkspaceVcs.unknown'));
+          }
         }
         return;
       }
@@ -1428,7 +1459,10 @@ function MekaWorkspaceVcsContent({
       const message = mekaVcsTerminalMessage(label, result, fallback, (count) =>
         t('mekaWorkspaceVcs.affected', { count }),
       );
-      if (status === 'unknown' || status === 'rejected') {
+      if (action === 'pull') {
+        // 拉取已有统一执行窗口展示终态摘要；不再额外 toast 同一句，避免重复。
+        if (status === 'unknown') blockMekaVcsWrite(mekaWriteScope, selected.id);
+      } else if (status === 'unknown' || status === 'rejected') {
         toast.warning(message);
         if (status === 'unknown') blockMekaVcsWrite(mekaWriteScope, selected.id);
       } else {
@@ -1462,10 +1496,145 @@ function MekaWorkspaceVcsContent({
       if (inScope()) {
         // 写可能已发出、结果未知：与 status==='unknown' 一样暂停该仓库写入，避免重试重放。
         blockMekaVcsWrite(mekaWriteScope, selected.id);
-        toast.warning(
-          mekaVcsRepositoryLabel(selected, repos) + ': ' + t('mekaWorkspaceVcs.unknown'),
-        );
+        if (action !== 'pull') {
+          toast.warning(
+            mekaVcsRepositoryLabel(selected, repos) + ': ' + t('mekaWorkspaceVcs.unknown'),
+          );
+        }
       }
+    } finally {
+      locked.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  /**
+   * P4「扫描改动」：调用 PSB `rescan`，重新发现未检出/未添加的改动。
+   * main 由 task-66 接线；这里只发现有 bridge action 并刷新，不重复扫描逻辑。
+   */
+  async function runRescan() {
+    if (
+      !writeAccess ||
+      !selected ||
+      selected.kind !== 'p4' ||
+      !mekaSyncWritable ||
+      locked.current ||
+      busy ||
+      mekaWriteUnknown
+    )
+      return;
+    const version = activation.current;
+    const owner = getDataOwnerGeneration();
+    const inScope = () =>
+      visible() &&
+      activation.current === version &&
+      mekaSelectedRepository.current === selected.id &&
+      isDataOwnerGenerationCurrent(owner);
+    const label = mekaVcsRepositoryLabel(selected, repos) || selected.id;
+    locked.current = true;
+    setBusy(true);
+    setMekaRescanning(true);
+    let result: MekaVcsResult | undefined;
+    try {
+      await mekaScanTask.trigger(async ({ report }) => {
+        const running = t('mekaWorkspaceVcs.rescanning');
+        report({
+          rows: [{ id: 'rescan', stage: label, status: running }],
+          log: `${label} · ${running}`,
+        });
+        // 全仓扫描：不传 repositoryId = 重新发现并扫描当前工作区全部仓库。
+        const written = await writeAccess.run({ action: 'rescan' });
+        result = written;
+        const state = mekaExecutionStateOf(written);
+        const status = mekaActionOutcome(written);
+        const terminal = t('mekaWorkspaceVcs.execution.state.' + state);
+        const fallback =
+          status === 'accepted'
+            ? t('mekaWorkspaceVcs.resultAccepted')
+            : t('mekaWorkspaceVcs.' + status);
+        const message = mekaVcsTerminalMessage(label, written, fallback, (count) =>
+          t('mekaWorkspaceVcs.affected', { count }),
+        );
+        report({ rows: [{ id: 'rescan', stage: label, status: terminal }] });
+        return { outcome: state, message };
+      });
+      if (!result || !inScope()) return;
+      const status = mekaActionOutcome(result);
+      if (status === 'accepted' || status === 'stale') {
+        setMekaInvalidated(true);
+        requestMekaRefresh((value) => value + 1);
+      }
+    } catch {
+      // 执行窗口负责终态与可行动原因；这里不 toast-only。
+    } finally {
+      locked.current = false;
+      if (mounted.current) {
+        setBusy(false);
+        setMekaRescanning(false);
+      }
+    }
+  }
+
+  /** 新增/未跟踪文件：确认后按 PSB `files delete` 真实移除，统一走执行窗口。 */
+  async function deleteFile(file: MekaVcsSnapshot['changes'][number]) {
+    if (!writeAccess || !selected || !mekaSyncWritable) return;
+    const confirmed = await writeAccess.confirm({
+      title: t('mekaWorkspaceVcs.removeFile'),
+      description: t('mekaWorkspaceVcs.revertWarning'),
+      confirmText: t('mekaWorkspaceVcs.removeFile'),
+      confirmVariant: 'destructive',
+    });
+    if (!confirmed) return;
+    const version = activation.current;
+    const owner = getDataOwnerGeneration();
+    const inScope = () =>
+      visible() &&
+      activation.current === version &&
+      mekaSelectedRepository.current === selected.id &&
+      isDataOwnerGenerationCurrent(owner);
+    if (!inScope()) return;
+    const label = mekaVcsRepositoryLabel(selected, repos) || selected.id;
+    locked.current = true;
+    setBusy(true);
+    let result: MekaVcsResult | undefined;
+    try {
+      await mekaDeleteTask.trigger(async ({ report }) => {
+        const running = t('mekaWorkspaceVcs.execution.state.running');
+        report({
+          rows: [{ id: file.path, stage: file.path, status: running }],
+          log: `${label} · ${file.path} · ${running}`,
+        });
+        const written = await writeAccess.run({
+          action: 'deleteFile',
+          repositoryId: selected.id,
+          path: file.path,
+          expectedAction: file.action === 'mekaStagedModified' ? 'modified' : file.action,
+          ...(file.code === undefined ? {} : { expectedCode: file.code }),
+        });
+        result = written;
+        const state = mekaExecutionStateOf(written);
+        const status = mekaActionOutcome(written);
+        const terminal = t('mekaWorkspaceVcs.execution.state.' + state);
+        const fallback =
+          status === 'accepted'
+            ? t('mekaWorkspaceVcs.resultAccepted')
+            : t('mekaWorkspaceVcs.' + status);
+        const message = mekaVcsTerminalMessage(label, written, fallback, (count) =>
+          t('mekaWorkspaceVcs.affected', { count }),
+        );
+        report({
+          rows: [{ id: file.path, stage: file.path, status: terminal }],
+        });
+        return { outcome: state, message };
+      });
+      if (!result || !inScope()) return;
+      const status = mekaActionOutcome(result);
+      if (status === 'accepted' || status === 'stale') {
+        setMekaInvalidated(true);
+        requestMekaRefresh((value) => value + 1);
+      }
+    } catch {
+      // 执行窗口负责失败/未知终态；不额外 toast 重复。
     } finally {
       locked.current = false;
       if (mounted.current) setBusy(false);
@@ -1531,30 +1700,89 @@ function MekaWorkspaceVcsContent({
               : 'mekaWorkspaceVcs.unsupported',
           )
         : '';
+  /**
+   * 右键菜单按文件动作分派；不可用的动作保留并显示原因，避免整菜单只剩一个 disabled「还原」。
+   *
+   * PSB 侧有文件级 `POST …/vcs/files {action:'delete'}`，但 Cindy main 目前只接了 diff 与
+   * managed restore，没有按文件删除入口；所以新增/未跟踪文件先显示禁用的「移除文件」+ 可行动
+   * 原因。等 main 接线后把 disabled/reason 换成真实调用即可。
+   */
+  const mekaFileActionItems = (
+    file: MekaVcsSnapshot['changes'][number],
+  ): readonly MekaVcsFileAction[] => {
+    const restoreAction = (): MekaVcsFileAction => {
+      const allowed = mekaCanUseRestore(file) && !mekaExecution.blocksWrite;
+      const reason = allowed
+        ? undefined
+        : !canWrite
+          ? t('mekaWorkspaceVcs.readOnly')
+          : selected?.kind !== 'git' || !mekaExecutionActions.includes('restore-file')
+            ? t('mekaWorkspaceVcs.unsupported')
+            : t('mekaWorkspaceVcs.gitRevertUnavailable');
+      return {
+        id: 'restore',
+        label: t('mekaWorkspaceVcs.revert'),
+        variant: 'danger',
+        disabled: !allowed,
+        reason,
+        run: () => {
+          if (!allowed || !repositoryId || !current?.scannedAt) return;
+          mekaExecution.restore({
+            repositoryId,
+            relativePath: file.path,
+            snapshot: { scannedAt: current.scannedAt, changes: [file] },
+          });
+        },
+      };
+    };
+    if (file.kind !== 'file') return [restoreAction()];
+    switch (file.action) {
+      case 'add':
+      case 'untracked': {
+        const allowed = mekaSyncWritable && !mekaExecution.blocksWrite;
+        return [{
+          id: 'remove',
+          label: t('mekaWorkspaceVcs.removeFile'),
+          variant: 'danger',
+          disabled: !allowed,
+          reason: allowed
+            ? undefined
+            : !canWrite
+              ? t('mekaWorkspaceVcs.readOnly')
+              : t('mekaWorkspaceVcs.unsupported'),
+          run: () => void deleteFile(file),
+        }];
+      }
+      case 'edit':
+      case 'modified':
+      case 'staged':
+      case 'mekaStagedModified':
+      case 'delete':
+      case 'deleted':
+        return [restoreAction()];
+      case 'move':
+      case 'conflicted':
+      default:
+        return [restoreAction()];
+    }
+  };
   const mekaFileActions =
-    mekaExecutionActions.includes('restore-file') &&
-    !mekaExecution.blocksWrite &&
-    repositoryId &&
-    current?.scannedAt
-      ? {
-          canRevert: mekaCanUseRestore,
-          revert: (file: MekaVcsSnapshot['changes'][number]) =>
-            mekaExecution.restore({
-              repositoryId,
-              relativePath: file.path,
-              snapshot: { scannedAt: current.scannedAt, changes: [file] },
-            }),
-        }
+    repositoryId && current?.scannedAt
+      ? { actions: mekaFileActionItems }
       : undefined;
 
   return (
     <section
       aria-label={t('mekaWorkspaceVcs.title')}
-      className="flex min-h-0 min-w-0 flex-1 flex-col text-13 text-[var(--text-primary)]"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col text-13 text-[var(--text-primary)]"
     >
+      {!selected && <MekaVcsPanelShell />}
       {selected && (
-        <div className="flex shrink-0 flex-col gap-2 border-b border-[color:var(--border-default)] px-3 py-2">
-          <div className="flex min-w-0 items-center gap-2">
+        <div
+          data-meka-vcs-header
+          className="flex shrink-0 flex-col gap-2 border-b border-[color:var(--border-default)] px-3 py-2"
+        >
+          <div data-meka-vcs-repo-row className="flex h-8 min-w-0 items-center gap-2">
             <div className="min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]">
               <SegmentedControl
                 aria-label={t('mekaWorkspaceVcs.repositories')}
@@ -1584,6 +1812,7 @@ function MekaWorkspaceVcsContent({
                 disabled={busy}
               />
             </div>
+            <div data-meka-vcs-actions className="contents">
             {mekaShowWrites && !mekaReadRepository && (
               <div className="ms-auto flex shrink-0 gap-1">
                 <Button
@@ -1706,6 +1935,23 @@ function MekaWorkspaceVcsContent({
                     {t('mekaWorkspaceVcs.revert')}
                   </Button>
                 )}
+                <Button
+                  size="sm"
+                  compact
+                  variant="secondary"
+                  aria-label={t('mekaWorkspaceVcs.rescan')}
+                  disabled={!mekaSyncWritable || mekaRescanning}
+                  onClick={() => void runRescan()}
+                >
+                  {mekaRescanning ? (
+                    <Spinner size={13} />
+                  ) : (
+                    <RefreshCw size={13} aria-hidden="true" />
+                  )}
+                  {mekaRescanning
+                    ? t('mekaWorkspaceVcs.rescanning')
+                    : t('mekaWorkspaceVcs.rescan')}
+                </Button>
               </div>
             )}
             {mekaShowWrites && !mekaShowSyncWrites && (
@@ -1737,90 +1983,116 @@ function MekaWorkspaceVcsContent({
               </div>
             )}
             {mekaExecution.toolbar}
+            </div>
           </div>
-          {mekaRevision.header}
+          <div data-meka-vcs-head-slot className="min-h-[52px] min-w-0">
+            {mekaRevision.header ?? <MekaVcsHeadShell />}
+          </div>
         </div>
       )}
+      {/* 状态/只读/范围说明只做浮层，不进入 flex 文档流，避免顶部提示占行推移列表。 */}
       {(mekaReadOnly || mekaStatus || mekaWriteStatus || !!mekaScopeNotes?.length) && (
-        <div className="min-w-0 shrink-0 space-y-1 px-3 pb-1 pt-2">
+        <div className="pointer-events-none absolute inset-x-2 bottom-2 z-20 flex min-w-0 flex-col items-start gap-1">
           {mekaReadOnly && (
-            <p className="flex items-start gap-1.5 text-12 leading-relaxed text-[var(--text-secondary)]">
-              <LockKeyhole size={13} aria-hidden="true" className="mt-0.5 shrink-0" />
-              <span>{mekaReadOnly}</span>
+            <p className="flex max-w-full min-w-0 items-start gap-1.5 truncate rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 text-11 leading-4 text-[var(--text-secondary)] shadow-sm">
+              <LockKeyhole size={12} aria-hidden="true" className="mt-0.5 shrink-0" />
+              <span className="truncate">{mekaReadOnly}</span>
             </p>
           )}
-          {(mekaStatus || mekaWriteStatus) && (
-            <div className="flex min-w-0 items-center gap-2 leading-4">
-              {mekaStatus && (
-                <p
-                  role="status"
-                  title={mekaStatus}
-                  className="flex min-w-0 items-center gap-2 text-[var(--text-primary)]"
-                >
-                  <MekaStatusIcon
-                    size={15}
-                    aria-hidden="true"
-                    className="shrink-0 text-[var(--text-secondary)]"
-                  />
-                  <span className="min-w-0 truncate">{mekaStatus}</span>
-                </p>
-              )}
-              {mekaWriteStatus && (
-                <p
-                  title={mekaWriteStatus}
-                  className="ms-auto min-w-0 truncate text-12 leading-4 text-[var(--text-secondary)]"
-                >
-                  {mekaWriteStatus}
-                </p>
-              )}
-            </div>
+          {mekaStatus && (
+            <p
+              role="status"
+              title={mekaStatus}
+              className="flex max-w-full min-w-0 items-center gap-1.5 truncate rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 text-11 leading-4 text-[var(--text-primary)] shadow-sm"
+            >
+              <MekaStatusIcon
+                size={13}
+                aria-hidden="true"
+                className="shrink-0 text-[var(--text-secondary)]"
+              />
+              <span className="min-w-0 truncate">{mekaStatus}</span>
+            </p>
+          )}
+          {mekaWriteStatus && (
+            <p
+              title={mekaWriteStatus}
+              className="max-w-full min-w-0 truncate rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 text-11 leading-4 text-[var(--text-secondary)] shadow-sm"
+            >
+              {mekaWriteStatus}
+            </p>
           )}
           {mekaScopeNotes?.length ? (
-            <ul className="space-y-1 text-12 leading-relaxed text-[var(--text-secondary)]">
+            <ul className="flex max-w-full flex-col gap-1 text-11 leading-4 text-[var(--text-secondary)]">
               {mekaScopeNotes.map((note) => (
-                <li key={note}>{note}</li>
+                <li
+                  key={note}
+                  className="max-w-full min-w-0 truncate rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 shadow-sm"
+                >
+                  {note}
+                </li>
               ))}
             </ul>
           ) : null}
         </div>
       )}
       <div ref={mekaContentRef} className="flex min-h-0 min-w-0 flex-1">
-        <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3 pb-2">
-          {!mekaRevision.showingHistory && current?.scanState === 'ok' ? (
-            <div className="mb-1 flex items-center justify-end">
-              <SegmentedControl
-                aria-label={t('mekaWorkspaceVcs.changeView')}
-                value={mekaChangeMode}
-                options={[
-                  { value: 'tree', label: t('mekaWorkspaceVcs.tree') },
-                  { value: 'flat', label: t('mekaWorkspaceVcs.flat') },
-                ]}
-                onValueChange={(mode) => setMekaChangeMode(mode as MekaVcsChangeListMode)}
-              />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-3 pb-2">
+          {!mekaRevision.showingHistory ? (
+            <div data-meka-vcs-toolbar className="mb-1 flex h-8 items-center justify-end">
+              {current?.scanState === 'ok' ? (
+                <SegmentedControl
+                  aria-label={t('mekaWorkspaceVcs.changeView')}
+                  value={mekaChangeMode}
+                  options={[
+                    { value: 'tree', label: t('mekaWorkspaceVcs.tree') },
+                    { value: 'flat', label: t('mekaWorkspaceVcs.flat') },
+                  ]}
+                  onValueChange={(mode) => setMekaChangeMode(mode as MekaVcsChangeListMode)}
+                />
+              ) : (
+                <span
+                  data-meka-vcs-toolbar-skeleton
+                  aria-hidden="true"
+                  className="h-7 w-32 animate-pulse rounded bg-[var(--surface-elevated)]"
+                />
+              )}
             </div>
           ) : null}
-          <div
-            id={mekaRevision.changesPanelId}
-            role={mekaRevision.changesPanelId ? 'tabpanel' : undefined}
-            aria-label={
-              mekaRevision.changesPanelId ? t('mekaWorkspaceVcs.revision.changes') : undefined
-            }
-            hidden={mekaRevision.showingHistory}
-          >
-            {current?.scanState === 'ok' && (
-              <MekaVcsChangeTree
-                key={repositoryId}
-                changes={current.changes}
-                fileActions={mekaFileActions}
-                mode={mekaChangeMode}
-                onSelectFile={(file) => {
-                  setMekaSelectedPath(file?.path);
-                  setMekaDiff(undefined);
-                }}
-              />
-            )}
-          </div>
-          {mekaRevision.history}
+          {!mekaRevision.showingHistory ? (
+            <div
+              id={mekaRevision.changesPanelId}
+              role={mekaRevision.changesPanelId ? 'tabpanel' : undefined}
+              aria-label={
+                mekaRevision.changesPanelId ? t('mekaWorkspaceVcs.revision.changes') : undefined
+              }
+              data-meka-vcs-change-card="true"
+              className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface)] pt-1"
+            >
+              {current?.scanState === 'ok' ? (
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  <MekaVcsChangeTree
+                    key={repositoryId}
+                    changes={current.changes}
+                    fileActions={mekaFileActions}
+                    mode={mekaChangeMode}
+                    onSelectFile={(file) => {
+                      setMekaSelectedPath(file?.path);
+                      setMekaDiff(undefined);
+                    }}
+                  />
+                </div>
+              ) : (
+                <MekaVcsChangeListSkeleton />
+              )}
+            </div>
+          ) : (
+            <div
+              data-meka-vcs-history
+              className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-[var(--surface)] pt-1"
+            >
+              {mekaRevision.history ?? <MekaVcsChangeListSkeleton />}
+            </div>
+          )}
         </div>
         {mekaShowDiff && mekaSelectedPath ? (
           <MekaVcsDiffPane
@@ -1835,10 +2107,74 @@ function MekaWorkspaceVcsContent({
         ) : null}
       </div>
       {mekaPullTask.dialog}
+      {mekaScanTask.dialog}
+      {mekaDeleteTask.dialog}
       {mekaExecution.dialog}
       {mekaRevision.branchDialog}
     </section>
   );
+}
+
+/** 首帧固定壳：仓库 tabs/操作行与 HEAD/tabs 占位，避免数据到达时整块布局跳动。 */
+function MekaVcsPanelShell() {
+  return (
+    <div
+      data-meka-vcs-header
+      className="flex shrink-0 flex-col gap-2 border-b border-[color:var(--border-default)] px-3 py-2"
+    >
+      <div data-meka-vcs-repo-row className="flex h-8 min-w-0 items-center gap-2">
+        <div className="flex h-8 min-w-0 flex-1 items-center gap-1 overflow-hidden rounded-md bg-[var(--surface-elevated)] px-2">
+          <span className="h-4 w-20 animate-pulse rounded bg-[var(--border-default)]" />
+          <span className="h-4 w-16 animate-pulse rounded bg-[var(--border-default)]" />
+        </div>
+        <div data-meka-vcs-actions className="contents">
+          <span className="h-6 w-28 shrink-0 animate-pulse rounded bg-[var(--surface-elevated)]" />
+        </div>
+      </div>
+      <div data-meka-vcs-head-slot className="min-h-[52px] min-w-0">
+        <MekaVcsHeadShell />
+      </div>
+    </div>
+  );
+}
+
+function MekaVcsHeadShell() {
+  return (
+    <>
+      <div data-meka-revision-header className="flex h-6 min-w-0 items-center gap-2">
+        <span className="shrink-0 font-medium">HEAD</span>
+        <span className="h-4 w-40 max-w-full animate-pulse rounded bg-[var(--surface-elevated)]" />
+      </div>
+      <div className="flex h-7 min-w-0 items-center gap-1">
+        <span className="h-6 w-20 animate-pulse rounded bg-[var(--surface-elevated)]" />
+        <span className="h-6 w-20 animate-pulse rounded bg-[var(--surface-elevated)]" />
+      </div>
+    </>
+  );
+}
+
+function MekaVcsChangeListSkeleton() {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-1 p-1" aria-hidden="true">
+      {[0, 1, 2, 3].map((row) => (
+        <span
+          key={row}
+          className="h-6 w-full animate-pulse rounded bg-[var(--surface-elevated)]"
+        />
+      ))}
+    </div>
+  );
+}
+
+function mekaExecutionStateOf(
+  result: MekaVcsResult,
+): 'succeeded' | 'failed' | 'unknown' {
+  const status = mekaActionOutcome(result);
+  return status === 'accepted' || status === 'stale'
+    ? 'succeeded'
+    : status === 'rejected' || status === 'gitRevertUnavailable'
+      ? 'failed'
+      : 'unknown';
 }
 
 function mekaActionOutcome(result: MekaVcsResult): MekaVcsOutcome {

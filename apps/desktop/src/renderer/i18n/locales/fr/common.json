@@ -135,7 +135,11 @@
     "clean": "Ignoré : aucune modification.",
     "stale": "Les modifications ne correspondent plus.",
     "resultAccepted": "PSB a accepté la demande.",
-    "affected": "{{count}} affectés"
+    "affected": "{{count}} affectés",
+    "rescan": "Analyser les modifications",
+    "rescanning": "Analyse des modifications…",
+    "removeFile": "Supprimer le fichier",
+    "fileActionUnavailable": "Le client actuel ne prend pas en charge cette action pour ce fichier."
   },
   "mekaLocalWorkspaceVcs": {
     "gitCatalogueLimited": "La liste des sous-dépôts Git ou de leurs modifications est incomplète.",
@@ -26485,6 +26489,19 @@
       "loadFailed": "Impossible de charger les espaces de travail distants."
     },
     "admin": {
+        "clientUnityPlatform": "Plateforme Unity",
+        "startUnity": "Démarrer Unity",
+        "stopUnity": "Arrêter Unity",
+        "unityPlayModeSoon": "Le démarrage/arrêt du PlayMode Unity n’est pas encore disponible.",
+        "switchServer": "Serveur",
+        "serverLocal": "Serveur local",
+        "serverIntranet": "Serveur intranet",
+        "serverCustom": "Personnalisé",
+        "customCleared": "Intranet · adresse personnalisée effacée (valeur par défaut du projet utilisée)",
+        "switchServerDone": "Adresse du serveur mise à jour",
+        "switchServerFailed": "Impossible de changer l’adresse du serveur",
+        "factServerAddress": "Adresse du serveur",
+        "factConfigFolder": "Dossier des tables de configuration",
       "title": "Espace de travail distant",
       "loading": "Lecture de l’espace de travail distant…",
       "occupancyValue": "Utilisé par : {{value}}",
@@ -26571,6 +26588,10 @@
       "occupancySelfValue": "{{name}} (vous)"
     },
     "server": {
+      "fieldAgentPortReadonlyHint": "Attribué automatiquement ; les espaces de travail de cette machine ne sont pas en conflit.",
+      "fieldRedisAddress": "Adresse Redis",
+      "fieldRedisAddressHint": "Par défaut 172.25.135.168:1040 ; laissez vide pour utiliser la valeur par défaut.",
+      "fieldDatapathRelativeHint": "Relatif à l’espace de travail ; laissez vide pour utiliser la configuration saga2_server par défaut.",
       "title": "Gestion du serveur",
       "statusLoading": "Lecture de l’état du serveur…",
       "statusNotConfigured": "Non configuré",

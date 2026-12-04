@@ -40,6 +40,47 @@ describe('VCS 请求闭集（fetch/push/readFileDiff）', () => {
     })).toBeNull();
   });
 
+  it('rescan 可省略仓库（全仓重新发现），带仓库时归一化；不接受多余字段', () => {
+    expect(readMekaVcsRequest({ workspaceId: 'ws-1', action: 'rescan' })).toEqual({
+      workspaceId: 'ws-1', action: 'rescan',
+    });
+    expect(readMekaVcsRequest({
+      workspaceId: 'ws-1', action: 'rescan', repositoryId: 'git:repo',
+    })).toEqual({ workspaceId: 'ws-1', action: 'rescan', repositoryId: 'git:repo' });
+    expect(readMekaVcsRequest({
+      workspaceId: 'ws-1', action: 'rescan', repositoryId: 'git:repo', confirm: true,
+    })).toBeNull();
+    expect(readMekaVcsRequest({
+      workspaceId: 'ws-1', action: 'rescan', repositoryId: '',
+    })).toBeNull();
+  });
+
+  it('deleteFile 只接受单文件 + 用户看到的那一行动作；拒绝多余字段/坏路径', () => {
+    expect(readMekaVcsRequest({
+      workspaceId: 'ws-1', repositoryId: 'git:repo', action: 'deleteFile',
+      path: 'src/new.ts', expectedAction: 'untracked', expectedCode: '??',
+    })).toEqual({
+      workspaceId: 'ws-1', repositoryId: 'git:repo', action: 'deleteFile',
+      path: 'src/new.ts', expectedAction: 'untracked', expectedCode: '??',
+    });
+    expect(readMekaVcsRequest({
+      workspaceId: 'ws-1', repositoryId: 'git:repo', action: 'deleteFile',
+      path: 'src/new.ts', expectedAction: 'untracked',
+    })).not.toBeNull();
+    for (const bad of [
+      { expectedAction: 'unknown' },
+      { path: '../x' },
+      { path: '.git/config' },
+      { expectedCode: '' },
+      { confirm: true },
+    ]) {
+      expect(readMekaVcsRequest({
+        workspaceId: 'ws-1', repositoryId: 'git:repo', action: 'deleteFile',
+        path: 'src/new.ts', expectedAction: 'untracked', ...bad,
+      })).toBeNull();
+    }
+  });
+
   it('readFileDiff 只接受仓库相对安全路径（拒绝绝对路径、反斜杠与 .. 段）', () => {
     expect(readMekaVcsRequest({
       workspaceId: 'ws-1', repositoryId: 'git:repo', action: 'readFileDiff', path: 'src/a.ts',
@@ -95,6 +136,23 @@ describe('VCS 能力标志与 ahead/behind', () => {
     expect(parseMekaVcsCatalogue({
       ...CATALOGUE_BODY, repositorySyncActions: ['fetch', 'fetch'],
     }, 'ws-1')).toBeNull();
+  });
+
+  it('partial 目录仍保留客户端能力标志（大工作区不误报版本/分支不可用）', () => {
+    expect(parseMekaVcsCatalogue({
+      workspaceId: 'ws-1', readMode: 'catalog', singleRepositorySnapshot: true, status: 'ready',
+      partial: true,
+      repositories: [{
+        id: 'git:repo', kind: 'git', label: 'repo', relPath: 'repo', state: 'ok',
+      }],
+      filesSupported: true, verifiedGitRevert: true,
+      repositoryRevisions: true, verifiedGitBranchSwitch: true,
+      repositorySyncActions: ['fetch', 'pull', 'push'], fileDiff: true, aheadBehind: true,
+    }, 'ws-1')).toMatchObject({
+      kind: 'catalogue', partial: true,
+      repositoryRevisions: true, verifiedGitBranchSwitch: true,
+      repositorySyncActions: ['fetch', 'pull', 'push'], fileDiff: true, aheadBehind: true,
+    });
   });
 
   it('仓库快照带 ahead/behind/upstream；坏值整条拒绝，不把字符串画成数字', () => {

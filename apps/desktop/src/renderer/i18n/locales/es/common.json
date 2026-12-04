@@ -135,7 +135,11 @@
     "clean": "Omitido: no hay cambios.",
     "stale": "Los cambios ya no coinciden.",
     "resultAccepted": "PSB aceptó la solicitud.",
-    "affected": "{{count}} afectados"
+    "affected": "{{count}} afectados",
+    "rescan": "Buscar cambios",
+    "rescanning": "Buscando cambios…",
+    "removeFile": "Eliminar archivo",
+    "fileActionUnavailable": "El cliente actual no admite esta acción para este archivo."
   },
   "mekaLocalWorkspaceVcs": {
     "gitCatalogueLimited": "La lista de subrepositorios de Git o de sus cambios está incompleta.",
@@ -26485,6 +26489,19 @@
       "loadFailed": "No se pudieron cargar los espacios de trabajo remotos."
     },
     "admin": {
+        "clientUnityPlatform": "Plataforma Unity",
+        "startUnity": "Iniciar Unity",
+        "stopUnity": "Detener Unity",
+        "unityPlayModeSoon": "Iniciar/detener el PlayMode de Unity aún no está disponible.",
+        "switchServer": "Servidor",
+        "serverLocal": "Servidor local",
+        "serverIntranet": "Servidor de intranet",
+        "serverCustom": "Personalizado",
+        "customCleared": "Intranet · dirección personalizada borrada (se usa el valor predeterminado del proyecto)",
+        "switchServerDone": "Dirección del servidor actualizada",
+        "switchServerFailed": "No se pudo cambiar la dirección del servidor",
+        "factServerAddress": "Dirección del servidor",
+        "factConfigFolder": "Carpeta de tablas de configuración",
       "title": "Espacio de trabajo remoto",
       "loading": "Leyendo el espacio de trabajo remoto…",
       "occupancyValue": "En uso por: {{value}}",
@@ -26571,6 +26588,10 @@
       "occupancySelfValue": "{{name}} (tú)"
     },
     "server": {
+      "fieldAgentPortReadonlyHint": "Se asigna automáticamente; los espacios de trabajo de este equipo no entran en conflicto.",
+      "fieldRedisAddress": "Dirección de Redis",
+      "fieldRedisAddressHint": "Por defecto 172.25.135.168:1040; déjalo vacío para usar el valor predeterminado.",
+      "fieldDatapathRelativeHint": "Relativo al espacio de trabajo; déjalo vacío para usar la configuración predeterminada de saga2_server.",
       "title": "Gestión del servidor",
       "statusLoading": "Leyendo el estado del servidor…",
       "statusNotConfigured": "Sin configurar",

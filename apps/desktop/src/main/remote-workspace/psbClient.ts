@@ -151,6 +151,10 @@ const MEKA_VCS_REPOSITORY_SYNC_FAST_POLL_MS = 500;
 const MEKA_VCS_REPOSITORY_SYNC_SLOW_POLL_MS = 1_000;
 const MEKA_VCS_REPOSITORY_SYNC_FAST_WINDOW_MS = 5_000;
 const MEKA_VCS_REPOSITORY_SYNC_OP_TIMEOUT_MS = 5_000;
+/** rescan 只读扫描；PSB `repositoryScanWaitMs = 180_000`，留 margin。 */
+const MEKA_VCS_RESCAN_OBSERVE_MS = 200_000;
+const MEKA_VCS_RESCAN_POLL_MS = 500;
+const MEKA_VCS_RESCAN_OP_TIMEOUT_MS = 5_000;
 /**
  * diff 只读操作：提交后轮询到终态的总预算与节奏。
  *
@@ -163,6 +167,10 @@ const MEKA_VCS_FILE_DIFF_POLL_MS = 250;
 const MEKA_VCS_FILE_DIFF_SLOW_POLL_MS = 1_000;
 const MEKA_VCS_FILE_DIFF_FAST_POLL_WINDOW_MS = 5_000;
 const MEKA_VCS_FILE_DIFF_OP_TIMEOUT_MS = 5_000;
+/** 文件级 delete：PSB `fileActionWaitMs = 120_000`，留 margin。 */
+const MEKA_VCS_FILE_DELETE_OBSERVE_MS = 140_000;
+const MEKA_VCS_FILE_DELETE_POLL_MS = 500;
+const MEKA_VCS_FILE_DELETE_OP_TIMEOUT_MS = 5_000;
 
 type MekaVcsOccupation = { key: string; clientId: string };
 type MekaVcsExecutionCatalogue = { version: number; binding: string; repositories: ReadonlyMap<string, 'p4' | 'git'>;
@@ -1042,6 +1050,111 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     return { ok: outcome.ok, ...(resultZh ? { resultZh } : {}), errorZh, ...(affected === undefined ? {} : { affected }) };
   }
 
+  /** rescan 终态里的改动数：PSB 扫描结果 `{action:'scan', scan:{total,...}}`。 */
+  function mekaRescanAffected(value: unknown): number | undefined {
+    const row = mekaVcsRecord(value);
+    if (!row || row.action !== 'scan') return undefined;
+    const scan = mekaVcsRecord(row.scan);
+    const total = scan?.total;
+    return typeof total === 'number' && Number.isSafeInteger(total) && total >= 0
+      ? total
+      : undefined;
+  }
+
+  /**
+   * 重新发现 + 扫描改动（PSB `POST …/vcs/actions {action:'rescan'}`，只读）。
+   *
+   * 不自己实现 p4 reconcile / git status；只接 PSB 已有动作并轮询终态。省略 repositoryId
+   * 表示全仓重新发现，成功后清掉本地 catalogue，让下一次读取重新拿仓库列表。
+   */
+  async function mekaWorkspaceRescan(
+    input: Extract<MekaVcsRequest, { action: 'rescan' }>,
+  ): Promise<MekaVcsResult> {
+    const identity = resolvePsbConnectionIdentity(deps.getAuthState());
+    if (identity.kind !== 'ready') return { kind: 'rejected' };
+    const canSend = () => {
+      const current = resolvePsbConnectionIdentity(deps.getAuthState());
+      return current.kind === 'ready' &&
+        current.identity.orgSlug === identity.identity.orgSlug &&
+        current.identity.membershipId === identity.identity.membershipId;
+    };
+    let operationId: string;
+    try {
+      operationId = await call<string>(
+        'meka-vcs-rescan',
+        PSB_CINDY_ROUTES.workspaceVcsActions(input.workspaceId),
+        {
+          method: 'POST',
+          body: { action: 'rescan', ...(input.repositoryId ? { repositoryId: input.repositoryId } : {}) },
+          canSend,
+          parse: (data) => {
+            const receipt = mekaVcsRecord(data);
+            return receipt &&
+              receipt.workspaceId === input.workspaceId &&
+              receipt.action === 'rescan' &&
+              (receipt.repositoryId === null || receipt.repositoryId === undefined ||
+                receipt.repositoryId === input.repositoryId) &&
+              typeof receipt.operationId === 'string' &&
+              receipt.operationId.trim() !== '' &&
+              receipt.operationId.length <= 64
+              ? receipt.operationId
+              : null;
+          },
+        },
+      );
+    } catch (error) {
+      if (isPsbRouteUnsupported(error) || isPsbOldRouteForbidden(error)) {
+        return { kind: 'mekaReadUnsupported' };
+      }
+      if (error instanceof PsbClientError &&
+        (error.status === 400 || error.status === 409)) return { kind: 'rejected' };
+      return { kind: 'unknown' };
+    }
+
+    const startedAt = Date.now();
+    const deadline = startedAt + MEKA_VCS_RESCAN_OBSERVE_MS;
+    while (Date.now() < deadline) {
+      if (!canSend()) return { kind: 'unknown' };
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      let view: PsbWorkspaceServerOperation | null = null;
+      try {
+        view = await call<PsbWorkspaceServerOperation | null>(
+          'meka-vcs-rescan-operation',
+          PSB_CINDY_ROUTES.workspaceVcsOperation(input.workspaceId, operationId),
+          {
+            timeoutMs: Math.min(MEKA_VCS_RESCAN_OP_TIMEOUT_MS, Math.max(1, remaining)),
+            parse: (data) => readWorkspaceOperationPayload(data),
+          },
+        );
+      } catch (error) {
+        // 旧端没有 operations 读口：动作可能已执行，给 unknown 让用户刷新确认，不谎报「不支持」。
+        if (isPsbOldRouteForbidden(error) || isPsbRouteUnsupported(error)) return { kind: 'unknown' };
+        view = null;
+      }
+      if (view) {
+        if (view.operationId !== operationId) return { kind: 'unknown' };
+        if (view.state === 'succeeded') {
+          const affected = mekaRescanAffected(view.result);
+          // 扫描结果会改变仓库列表/改动清单：清掉本地目录缓存，下一次读取重新发现。
+          const scope = mekaVcsReadKey(input.workspaceId);
+          if (scope) mekaVcsCatalogues.delete(scope);
+          return {
+            kind: 'accepted',
+            operationId,
+            ...(affected === undefined ? {} : { affected }),
+            ...(view.errorZh ? { errorZh: view.errorZh } : {}),
+          };
+        }
+        if (view.state === 'failed' || view.state === 'cancelled') {
+          return { kind: 'rejected', ...(view.errorZh ? { errorZh: view.errorZh } : {}) };
+        }
+      }
+      await waitForAccessPoll(MEKA_VCS_RESCAN_POLL_MS);
+    }
+    return { kind: 'unknown' };
+  }
+
   /**
    * 仓库同步动作（fetch / pull / push）：`POST …/vcs/actions`。
    *
@@ -1314,6 +1427,123 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     });
     mekaVcsFileDiffReads.set(key, pending);
     return pending;
+  }
+
+  /**
+   * 移除一个新增/未跟踪文件：`POST …/vcs/files {action:'delete'}` + `expected[]` + confirm，
+   * 202 后轮询终态。PSB 的 `outcomes[]` 是逐路径证词：只有目标路径 `ok:true` 才算成功。
+   */
+  async function mekaWorkspaceDeleteFile(
+    input: Extract<MekaVcsRequest, { action: 'deleteFile' }>,
+  ): Promise<MekaVcsResult> {
+    const identity = resolvePsbConnectionIdentity(deps.getAuthState());
+    if (identity.kind !== 'ready') return { kind: 'rejected' };
+    const canSend = () => {
+      const current = resolvePsbConnectionIdentity(deps.getAuthState());
+      return current.kind === 'ready' &&
+        current.identity.orgSlug === identity.identity.orgSlug &&
+        current.identity.membershipId === identity.identity.membershipId;
+    };
+    let operationId: string;
+    try {
+      operationId = await call<string>(
+        'meka-vcs-delete-submit',
+        PSB_CINDY_ROUTES.workspaceVcsFiles(input.workspaceId),
+        {
+          method: 'POST',
+          body: {
+            repositoryId: input.repositoryId,
+            action: 'delete',
+            paths: [input.path],
+            expected: [{
+              path: input.path,
+              action: input.expectedAction,
+              ...(input.expectedCode === undefined ? {} : { code: input.expectedCode }),
+            }],
+            confirm: true,
+          },
+          canSend,
+          parse: (data) => {
+            const receipt = mekaVcsRecord(data);
+            return receipt &&
+              receipt.workspaceId === input.workspaceId &&
+              receipt.repositoryId === input.repositoryId &&
+              receipt.action === 'delete' &&
+              typeof receipt.operationId === 'string' &&
+              receipt.operationId.trim() !== '' &&
+              receipt.operationId.length <= 64
+              ? receipt.operationId
+              : null;
+          },
+        },
+      );
+    } catch (error) {
+      if (isPsbRouteUnsupported(error)) return { kind: 'mekaReadUnsupported' };
+      if (isPsbOldRouteForbidden(error)) {
+        // 403 外层可能是旧 PSB 白名单，也可能是业务占用码被提升到 failure.code：后者要可行动。
+        const code = error instanceof PsbClientError ? error.failure.code : null;
+        return code === PSB_ERROR_CODES.workspaceNotOccupied ||
+          code === PSB_ERROR_CODES.occupiedByOther ||
+          code === PSB_ERROR_CODES.identityNotLinked
+          ? { kind: 'rejected', errorZh: error instanceof PsbClientError ? error.failure.message ?? null : null }
+          : { kind: 'mekaReadUnsupported' };
+      }
+      if (error instanceof PsbClientError &&
+        (error.status === 400 || error.status === 403 || error.status === 409)) {
+        return { kind: 'rejected', errorZh: error.failure.message ?? null };
+      }
+      return { kind: 'unknown' };
+    }
+
+    const startedAt = Date.now();
+    const deadline = startedAt + MEKA_VCS_FILE_DELETE_OBSERVE_MS;
+    while (Date.now() < deadline) {
+      if (!canSend()) return { kind: 'unknown' };
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      let view: PsbWorkspaceServerOperation | null = null;
+      try {
+        view = await call<PsbWorkspaceServerOperation | null>(
+          'meka-vcs-delete-operation',
+          PSB_CINDY_ROUTES.workspaceVcsOperation(input.workspaceId, operationId),
+          {
+            timeoutMs: Math.min(MEKA_VCS_FILE_DELETE_OP_TIMEOUT_MS, Math.max(1, remaining)),
+            parse: (data) => readWorkspaceOperationPayload(data),
+          },
+        );
+      } catch (error) {
+        if (isPsbOldRouteForbidden(error) || isPsbRouteUnsupported(error)) return { kind: 'unknown' };
+        view = null;
+      }
+      if (view) {
+        if (view.operationId !== operationId) return { kind: 'unknown' };
+        if (view.state === 'succeeded') {
+          const result = mekaVcsRecord(view.result);
+          if (!result || result.action !== 'delete' || result.repositoryId !== input.repositoryId) {
+            return { kind: 'unknown' };
+          }
+          const outcomes = Array.isArray(result.outcomes) ? result.outcomes : [];
+          const target = outcomes
+            .map((item) => mekaVcsRecord(item))
+            .find((item) => item?.path === input.path);
+          const resultZh = typeof result.resultZh === 'string' ? result.resultZh : undefined;
+          const outcomeError = typeof target?.errorZh === 'string' ? target.errorZh : null;
+          const ok = target ? target.ok === true && result.stale !== true : result.errorZh == null && result.stale !== true;
+          const errorZh = outcomeError ?? (typeof result.errorZh === 'string' ? result.errorZh : null);
+          const fields = {
+            ...(resultZh ? { resultZh } : {}),
+            errorZh,
+            affected: ok ? 1 : 0,
+          };
+          return ok ? { kind: 'accepted', operationId, ...fields } : { kind: 'rejected', ...fields };
+        }
+        if (view.state === 'failed' || view.state === 'cancelled') {
+          return { kind: 'rejected', ...(view.errorZh ? { errorZh: view.errorZh } : {}) };
+        }
+      }
+      await waitForAccessPoll(MEKA_VCS_FILE_DELETE_POLL_MS);
+    }
+    return { kind: 'unknown' };
   }
 
   function mekaVcsReadKey(workspaceId: string): string | null {
@@ -2441,6 +2671,14 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         const request = readMekaVcsRequest(input);
         return request?.action === 'readFileDiff'
           ? mekaWorkspaceFileDiff(request) : { kind: 'rejected' };
+      }
+      if (input.action === 'rescan') {
+        const request = readMekaVcsRequest(input);
+        return request?.action === 'rescan' ? mekaWorkspaceRescan(request) : { kind: 'rejected' };
+      }
+      if (input.action === 'deleteFile') {
+        const request = readMekaVcsRequest(input);
+        return request?.action === 'deleteFile' ? mekaWorkspaceDeleteFile(request) : { kind: 'rejected' };
       }
       if (input.action === 'fetch' || input.action === 'push' || input.action === 'pull') {
         const request = readMekaVcsRequest(input);

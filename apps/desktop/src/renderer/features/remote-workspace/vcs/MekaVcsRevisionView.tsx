@@ -21,7 +21,7 @@ export type MekaGitBranches = {
   current: string; checkout: MekaGitCheckout; branches: readonly MekaGitBranchChoice[]; partial?: boolean; canSwitch: boolean;
 };
 export type MekaVcsRevisionRead<Result> = { kind: 'ready'; value: Result } |
-  { kind: 'unavailable' | 'failed' | 'unsupported' | 'timeout' };
+  { kind: 'unavailable' | 'failed' | 'unsupported' | 'timeout'; reason?: string };
 export type MekaBranchTransition = {
   expectedHead: string; expectedBranch: string | null; targetRef: string; targetOid: string;
 };
@@ -95,7 +95,7 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
   const [summary, setSummary] = useState<{ key: string; value: MekaVcsRevisionRead<MekaRevisionSummary> }>();
   const [history, setHistory] = useState<{ key: string; value: MekaVcsRevisionRead<MekaRevisionHistory> }>();
   const [historyBusy, setHistoryBusy] = useState(false);
-  const [historyTailStatus, setHistoryTailStatus] = useState<MekaVcsRevisionRead<never>['kind']>();
+  const [historyTailStatus, setHistoryTailStatus] = useState<MekaVcsRevisionRead<never>>();
   const [menuOpen, setMenuOpen] = useState(false);
   const [branches, setBranches] = useState<MekaVcsRevisionRead<MekaGitBranches>>();
   const [summaryBusy, setSummaryBusy] = useState(false);
@@ -163,7 +163,7 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
         .catch((): MekaVcsRevisionRead<MekaRevisionHistory> => ({ kind: 'failed' }));
       if (!active(key, epoch) || latest.current.page !== 'history') return;
       if (cursor && currentHistory?.kind === 'ready') {
-        if (value.kind !== 'ready') { setHistoryTailStatus(value.kind); return; }
+        if (value.kind !== 'ready') { setHistoryTailStatus(value); return; }
         const known = new Set(currentHistory.value.entries.map(({ id }) => id));
         const combined = currentHistory.value.entries.concat(value.value.entries.filter(({ id }) => !known.has(id)));
         const next = combined.length < MEKA_HISTORY_DISPLAY_LIMIT && value.value.next !== cursor ? value.value.next : undefined;
@@ -244,6 +244,11 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
   };
   const readLabel = (kind?: MekaVcsRevisionRead<never>['kind']) => t('mekaWorkspaceVcs.revision.' +
     (kind === 'timeout' ? 'timeout' : kind === 'failed' ? 'failed' : kind ? 'unavailable' : 'loading'));
+  // main/PSB 返回的具体失败原因优先展示，不能退化成笼统的「版本信息不可用」。
+  const readText = (read?: { kind: MekaVcsRevisionRead<never>['kind']; reason?: string }) =>
+    read?.reason || readLabel(read?.kind);
+  const readReason = (read?: { kind: string; reason?: string }) =>
+    read && read.kind !== 'ready' ? read.reason : undefined;
   const checkout = current?.checkout;
   const branchText = checkout?.kind === 'named' ? checkout.name
     : t(checkout?.kind === 'detached' ? 'mekaWorkspaceVcs.revision.detached' : 'mekaWorkspaceVcs.revision.branchUnknown');
@@ -262,9 +267,9 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
         </span>
         {current?.status === 'current' && current.entry ? <span className="flex min-w-0 flex-1 items-center gap-2">
           <MekaRevisionFields entry={current.entry} p4={repositoryKind === 'p4'} />
-        </span> : <span className="min-w-0 truncate text-[var(--text-secondary)]">
+        </span> : <span className="min-w-0 truncate text-[var(--text-secondary)]" title={readReason(summaryCurrent)}>
           {current ? t(current.status === 'mixed' ? 'mekaWorkspaceVcs.revision.mixed' : 'mekaWorkspaceVcs.revision.currentUnknown')
-            : readLabel(summaryCurrent?.kind)}
+            : readText(summaryCurrent)}
         </span>}
       </div>
       {(operations.history || repositoryKind === 'git') && <div className="flex h-7 min-w-0 items-center gap-2">
@@ -287,7 +292,7 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="max-h-60 max-w-64 overflow-y-auto">
             {!branchData || !matchCurrent ? <DropdownMenuItem disabled>
-              {branchData ? t('mekaWorkspaceVcs.revision.switchStale') : readLabel(branches?.kind)}
+              {branchData ? t('mekaWorkspaceVcs.revision.switchStale') : readText(branches)}
             </DropdownMenuItem> : <>
               {!branchData.branches.length && <DropdownMenuItem disabled>{t('mekaWorkspaceVcs.revision.noBranches')}</DropdownMenuItem>}
               {branchData.branches.map((branch) => <DropdownMenuItem key={branch.name}
@@ -313,10 +318,10 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
           </li>)}
         </ul> : <p className="py-1 text-[var(--text-secondary)]">{t('mekaWorkspaceVcs.revision.noHistory')}</p>}
         {currentHistory.value.partial && <p className="py-1 text-[var(--text-secondary)]">{t('mekaWorkspaceVcs.revision.partial')}</p>}
-        {historyTailStatus && <p role="status">{readLabel(historyTailStatus)}</p>}
+        {historyTailStatus && <p role="status" title={readReason(historyTailStatus)}>{readText(historyTailStatus)}</p>}
         {currentHistory.value.next && <Button size="xs" variant="secondary" aria-disabled={historyBusy}
           onClick={() => void readHistory(currentHistory.value.next)}>{t('mekaWorkspaceVcs.revision.loadMore')}</Button>}
-      </> : <p role="status" className="py-1 text-[var(--text-secondary)]">{readLabel(currentHistory?.kind)}</p>}
+      </> : <p role="status" className="py-1 text-[var(--text-secondary)]" title={readReason(currentHistory)}>{readText(currentHistory)}</p>}
     </div>,
   };
 }

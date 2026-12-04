@@ -32,6 +32,7 @@ export const PSB_WORKSPACE_SERVER_ACTIONS = [
   'stop',
   'configure',
   'set-unity-address',
+  'clear-unity-address',
 ] as const;
 
 export type PsbWorkspaceServerAction = (typeof PSB_WORKSPACE_SERVER_ACTIONS)[number];
@@ -61,8 +62,7 @@ export type PsbWorkspaceServerBuildState = (typeof PSB_WORKSPACE_SERVER_BUILD_ST
 
 export const PSB_WORKSPACE_SERVER_SERVICE_STATES = ['running', 'stopped', 'unknown'] as const;
 
-export type PsbWorkspaceServerServiceState =
-  (typeof PSB_WORKSPACE_SERVER_SERVICE_STATES)[number];
+export type PsbWorkspaceServerServiceState = (typeof PSB_WORKSPACE_SERVER_SERVICE_STATES)[number];
 
 export const PSB_WORKSPACE_SERVER_LIMITS = Object.freeze({
   maxTextLength: 512,
@@ -290,7 +290,8 @@ function readRedisConfig(value: unknown): PsbWorkspaceServerRedisConfig | null {
 
 /** 读服务器配置；`null` = 形状不合法。 */
 export function readPsbWorkspaceServerConfig(value: unknown): PsbWorkspaceServerConfig | null {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['agentPort', 'redis', 'datapath', 'group'])) return null;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['agentPort', 'redis', 'datapath', 'group']))
+    return null;
   if (!isPort(value.agentPort)) return null;
   const redis = readRedisConfig(value.redis);
   if (!redis) return null;
@@ -323,10 +324,7 @@ export function readPsbWorkspaceServerConfig(value: unknown): PsbWorkspaceServer
 export function readPsbWorkspaceServerConfigInput(
   value: unknown,
 ): PsbWorkspaceServerConfigInput | null {
-  if (
-    !isRecord(value) ||
-    !hasOnlyKeys(value, ['agentPort', 'redis', 'datapath', 'group'])
-  ) {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['agentPort', 'redis', 'datapath', 'group'])) {
     return null;
   }
   if (!isPort(value.agentPort)) return null;
@@ -553,7 +551,10 @@ export function readPsbWorkspaceServerActionInput(
   }
   if (action === 'set-unity-address') {
     if (value.config !== undefined) return null;
-    if (typeof value.address !== 'string' || !PSB_WORKSPACE_SERVER_ADDRESS_PATTERN.test(value.address)) {
+    if (
+      typeof value.address !== 'string' ||
+      !PSB_WORKSPACE_SERVER_ADDRESS_PATTERN.test(value.address)
+    ) {
       return null;
     }
     return { workspaceId: value.workspaceId, action, address: value.address };
@@ -609,26 +610,25 @@ export function readPsbWorkspaceServerAcceptedFor(
 
 /* ============================== 6. 操作轮询 ============================== */
 
-const PSB_OPERATION_STATES = [
-  'queued',
-  'running',
-  'succeeded',
-  'failed',
-  'cancelled',
-] as const;
+const PSB_OPERATION_STATES = ['queued', 'running', 'succeeded', 'failed', 'cancelled'] as const;
 
 type PsbOperationState = (typeof PSB_OPERATION_STATES)[number];
 
 function readProgress(value: unknown): PsbWorkspaceServerOperation['progress'] {
   if (value === null || value === undefined) return null;
   if (!isRecord(value) || !hasOnlyKeys(value, ['step', 'percent', 'text'])) return null;
-  if (value.step !== undefined && !isBoundedText(value.step, PSB_WORKSPACE_SERVER_LIMITS.maxProgressStepLength)) {
+  if (
+    value.step !== undefined &&
+    !isBoundedText(value.step, PSB_WORKSPACE_SERVER_LIMITS.maxProgressStepLength)
+  ) {
     return null;
   }
   if (
     value.percent !== undefined &&
-    (typeof value.percent !== 'number' || !Number.isFinite(value.percent) ||
-      value.percent < 0 || value.percent > 100)
+    (typeof value.percent !== 'number' ||
+      !Number.isFinite(value.percent) ||
+      value.percent < 0 ||
+      value.percent > 100)
   ) {
     return null;
   }
@@ -640,14 +640,9 @@ function readProgress(value: unknown): PsbWorkspaceServerOperation['progress'] {
   };
 }
 
-function readProgressEvents(
-  value: unknown,
-): PsbWorkspaceServerOperation['progressEvents'] | null {
+function readProgressEvents(value: unknown): PsbWorkspaceServerOperation['progressEvents'] | null {
   if (value === undefined) return [];
-  if (
-    !Array.isArray(value) ||
-    value.length > PSB_WORKSPACE_SERVER_LIMITS.maxProgressEvents
-  ) {
+  if (!Array.isArray(value) || value.length > PSB_WORKSPACE_SERVER_LIMITS.maxProgressEvents) {
     return null;
   }
   const events: Array<PsbWorkspaceServerOperation['progressEvents'][number]> = [];
@@ -680,7 +675,9 @@ function readOperationId(value: unknown): string | null {
  * 只接受页面需要的字段；`payload` / `logChunkCount` 等原样字段不跨 IPC。`null` = 形状不合法。
  * `result` 原样保留，由 {@link readPsbWorkspaceServerOperationResult} 按 kind 再解析。
  */
-export function readPsbWorkspaceServerOperation(value: unknown): PsbWorkspaceServerOperation | null {
+export function readPsbWorkspaceServerOperation(
+  value: unknown,
+): PsbWorkspaceServerOperation | null {
   if (!isRecord(value)) return null;
   const operationId = readOperationId(value.operationId);
   if (!operationId) return null;
@@ -697,7 +694,8 @@ export function readPsbWorkspaceServerOperation(value: unknown): PsbWorkspaceSer
   if (value.errorCode !== null && value.errorCode !== undefined) {
     if (!isBoundedText(value.errorCode, 128)) return null;
   }
-  if (!isOptionalNote(value.errorZh, PSB_WORKSPACE_SERVER_LIMITS.maxOperationErrorLength)) return null;
+  if (!isOptionalNote(value.errorZh, PSB_WORKSPACE_SERVER_LIMITS.maxOperationErrorLength))
+    return null;
   return {
     operationId,
     state: value.state as PsbOperationState,
@@ -716,10 +714,7 @@ export function readPsbWorkspaceServerOperation(value: unknown): PsbWorkspaceSer
 export function readPsbWorkspaceServerOperationResult(
   value: unknown,
 ): PsbWorkspaceServerOperationResult | null {
-  if (
-    !isRecord(value) ||
-    !hasOnlyKeys(value, ['action', 'status', 'resultZh', 'errorZh'])
-  ) {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['action', 'status', 'resultZh', 'errorZh'])) {
     return null;
   }
   if (
@@ -732,7 +727,8 @@ export function readPsbWorkspaceServerOperationResult(
   const status = readPsbWorkspaceServerStatus(value.status);
   if (!status) return null;
   if (!isBoundedText(value.resultZh, PSB_WORKSPACE_SERVER_LIMITS.maxTextLength)) return null;
-  if (!isOptionalNote(value.errorZh, PSB_WORKSPACE_SERVER_LIMITS.maxOperationErrorLength)) return null;
+  if (!isOptionalNote(value.errorZh, PSB_WORKSPACE_SERVER_LIMITS.maxOperationErrorLength))
+    return null;
   return {
     action: value.action as PsbWorkspaceServerOperationResult['action'],
     status,
@@ -753,7 +749,9 @@ export function readPsbWorkspaceServerOperationResult(
  */
 export interface PsbAdminWorkspaceServerBridge {
   workspaceServerStatus(input: { workspaceId: string }): Promise<PsbWorkspaceServerStatusResult>;
-  workspaceServerAction(input: PsbWorkspaceServerActionInput): Promise<PsbWorkspaceServerActionResult>;
+  workspaceServerAction(
+    input: PsbWorkspaceServerActionInput,
+  ): Promise<PsbWorkspaceServerActionResult>;
   workspaceServerOperation(input: {
     workspaceId: string;
     operationId: string;

@@ -1,16 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import {
-  AlertTriangle,
-  ArrowRightLeft,
-  ChevronDown,
-  ChevronRight,
-  CircleDot,
-  FilePlus,
-  Folder,
-  FolderOpen,
-  Minus,
-  Pencil,
-} from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder, FolderOpen } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
@@ -34,19 +23,6 @@ type MekaTreeRow = {
 
 /** 变更列表的两种呈现：默认树状；平铺按完整相对路径排成单层。 */
 export type MekaVcsChangeListMode = 'tree' | 'flat';
-
-const mekaStatusIcons = {
-  add: FilePlus,
-  edit: Pencil,
-  delete: Minus,
-  move: ArrowRightLeft,
-  untracked: CircleDot,
-  modified: Pencil,
-  deleted: Minus,
-  staged: CircleDot,
-  mekaStagedModified: Pencil,
-  conflicted: AlertTriangle,
-};
 
 function mekaBuildTree(changes: readonly MekaVcsChange[]) {
   const roots: MekaTreeRow[] = [];
@@ -125,9 +101,37 @@ function mekaBuildFlatRows(changes: readonly MekaVcsChange[]): MekaTreeRow[] {
   return rows;
 }
 
+export interface MekaVcsFileAction {
+  readonly id: string;
+  readonly label: string;
+  readonly variant?: 'default' | 'danger';
+  readonly disabled?: boolean;
+  /** 禁用原因的完整文案；菜单里直接显示，不只放在 title。 */
+  readonly reason?: string;
+  readonly run?: () => void;
+}
+
 interface MekaVcsFileActions {
-  readonly canRevert: (file: MekaVcsChange) => boolean;
-  readonly revert: (file: MekaVcsChange) => void;
+  /** 旧调用方仍可用 canRevert/revert；新调用方优先用 actions 按文件动作分派。 */
+  readonly canRevert?: (file: MekaVcsChange) => boolean;
+  readonly revert?: (file: MekaVcsChange) => void;
+  readonly actions?: (file: MekaVcsChange) => readonly MekaVcsFileAction[];
+}
+
+function mekaFileActionsFor(
+  fileActions: MekaVcsFileActions | undefined,
+  file: MekaVcsChange,
+  t: (key: string) => string,
+): readonly MekaVcsFileAction[] {
+  if (fileActions?.actions) return fileActions.actions(file);
+  if (!fileActions) return [];
+  return [{
+    id: 'restore',
+    label: t('mekaWorkspaceVcs.revert'),
+    variant: 'danger',
+    disabled: !fileActions.canRevert?.(file),
+    run: () => fileActions.revert?.(file),
+  }];
 }
 
 export function MekaVcsChangeTree({
@@ -233,9 +237,15 @@ export function MekaVcsChangeTree({
   function openFileMenu(item: MekaTreeRow, offset?: { x: number; y: number }) {
     const file = item.change;
     const row = rows.current.get(item.id);
-    // 鼠标右键任何变更文件都先弹出菜单（还原项按安全门禁置灰，不静默吞掉右键）；
-    // 键盘 Shift+F10 保持旧行为：只有当前文件可执行动作时才打开，避免空菜单打断键盘用户。
-    if (!file || !row || (!offset && !fileActions?.canRevert(file))) return false;
+    if (!file || !row) return false;
+    // 鼠标右键任何变更文件都先弹出菜单（动作不可用时显示原因，不静默吞掉右键）；
+    // 键盘 Shift+F10 对新 actions API 只在本文件至少有一个可执行动作时打开；旧 canRevert API
+    // 保持原来的「没有可执行动作就不打断键盘」行为。
+    const actions = mekaFileActionsFor(fileActions, file, t);
+    const keyboardOpen = fileActions?.actions
+      ? actions.some((action) => !action.disabled && !!action.run)
+      : !!fileActions?.canRevert?.(file);
+    if (!offset && !keyboardOpen) return false;
     row.focus();
     selectItem(item.id);
     menuRow.current = item.id;
@@ -293,7 +303,6 @@ export function MekaVcsChangeTree({
     const expanded = branch && !collapsed.has(item.id);
     const file = item.change;
     const status = file && t('mekaWorkspaceVcs.change.' + file.action);
-    const StatusIcon = file && mekaStatusIcons[file.action];
     const FolderIcon = expanded ? FolderOpen : Folder;
     const Chevron = expanded ? ChevronDown : ChevronRight;
     const path = file?.previousPath ? file.previousPath + ' → ' + item.path : item.path;
@@ -363,12 +372,22 @@ export function MekaVcsChangeTree({
           <span className="min-w-0 flex-1 truncate" title={mode === 'flat' ? path : undefined}>
             {label}
           </span>
-          {StatusIcon && (
-            <StatusIcon
-              size={14}
-              aria-hidden="true"
-              className="shrink-0 text-[var(--text-secondary)]"
-            />
+          {status && (
+            <span
+              data-meka-vcs-change-badge={file.action}
+              className={
+                'shrink-0 rounded-[4px] px-1 py-px text-10 leading-[1.4] ' +
+                (file.action === 'add' || file.action === 'untracked'
+                  ? 'bg-[var(--diff-add-bg)] text-[var(--diff-add-fg)]'
+                  : file.action === 'delete' || file.action === 'deleted'
+                    ? 'bg-[var(--diff-del-bg)] text-[var(--diff-del-fg)]'
+                    : file.action === 'conflicted'
+                      ? 'bg-[var(--warning-bg-soft)] text-[var(--warning-fg)]'
+                      : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)]')
+              }
+            >
+              {status}
+            </span>
           )}
         </div>
         {expanded && <ul role="group">{item.children.map(renderRow)}</ul>}
@@ -427,15 +446,29 @@ export function MekaVcsChangeTree({
             if (menuRow.current) rows.current.get(menuRow.current)?.focus();
           }}
         >
-          <DropdownMenuItem
-            variant="danger"
-            disabled={!menu || !fileActions?.canRevert(menu.file)}
-            onSelect={() => {
-              if (menu && fileActions?.canRevert(menu.file)) fileActions.revert(menu.file);
-            }}
-          >
-            {t('mekaWorkspaceVcs.revert')}
-          </DropdownMenuItem>
+          {menu
+            ? mekaFileActionsFor(fileActions, menu.file, t).map((action) => (
+                <DropdownMenuItem
+                  key={action.id}
+                  variant={action.variant}
+                  disabled={!!action.disabled || !action.run}
+                  title={action.reason}
+                  className="items-start"
+                  onSelect={() => {
+                    if (!action.disabled && action.run) action.run();
+                  }}
+                >
+                  <span className="flex min-w-0 flex-col">
+                    <span>{action.label}</span>
+                    {action.disabled && action.reason ? (
+                      <span className="mt-0.5 whitespace-normal text-11 font-normal text-[var(--text-secondary)]">
+                        {action.reason}
+                      </span>
+                    ) : null}
+                  </span>
+                </DropdownMenuItem>
+              ))
+            : null}
         </DropdownMenuContent>
       </DropdownMenu>
     </>

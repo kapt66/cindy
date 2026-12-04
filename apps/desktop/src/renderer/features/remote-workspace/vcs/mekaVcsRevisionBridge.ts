@@ -17,8 +17,14 @@ function mekaEntry(entry: MekaVcsRevision): MekaRevisionEntry {
 }
 
 function mekaReadFailure(result: MekaVcsResult): MekaVcsRevisionRead<never> {
-  return { kind: result.kind === 'mekaReadUnsupported' ? 'unsupported'
-    : result.kind === 'mekaReadTimeout' ? 'timeout' : result.kind === 'unavailable' ? 'unavailable' : 'failed' };
+  const reason = 'errorZh' in result && typeof result.errorZh === 'string' && result.errorZh.trim()
+    ? result.errorZh
+    : undefined;
+  return {
+    kind: result.kind === 'mekaReadUnsupported' ? 'unsupported'
+      : result.kind === 'mekaReadTimeout' ? 'timeout' : result.kind === 'unavailable' ? 'unavailable' : 'failed',
+    ...(reason ? { reason } : {}),
+  };
 }
 
 export function createMekaVcsRevisionOperations(
@@ -70,8 +76,12 @@ export function createMekaVcsRevisionOperations(
         return { kind, workspaceId, repositoryId: repository.id, operationId: request.operationId, status: data.status,
           events, nextAfter: data.nextAfter, cancelRequested: data.cancelRequested, canCancel: data.canCancel };
       }
+      case 'rejected': {
+        // 保留 main/PSB 的具体失败原因，UI 不能吞成笼统的「版本信息不可用」。
+        const reason = typeof data.errorZh === 'string' && data.errorZh.trim() ? data.errorZh : undefined;
+        return { kind, ...(reason ? { errorZh: reason } : {}) };
+      }
       case 'stale':
-      case 'rejected':
       case 'unknown':
       case 'readFailed':
       case 'unavailable':

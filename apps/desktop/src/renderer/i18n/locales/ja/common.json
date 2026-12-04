@@ -135,7 +135,11 @@
     "clean": "スキップ：変更はありません。",
     "stale": "変更内容が一致しません。",
     "resultAccepted": "PSB がリクエストを受け付けました。",
-    "affected": "{{count}} 件に影響"
+    "affected": "{{count}} 件に影響",
+    "rescan": "変更をスキャン",
+    "rescanning": "変更をスキャン中…",
+    "removeFile": "ファイルを削除",
+    "fileActionUnavailable": "現在のクライアントではこのファイルに対してこの操作を実行できません。"
   },
   "mekaLocalWorkspaceVcs": {
     "gitCatalogueLimited": "Git サブリポジトリまたはその変更の一覧は不完全です。",
@@ -26127,6 +26131,19 @@
       "loadFailed": "リモートワークスペースを読み込めませんでした。"
     },
     "admin": {
+        "clientUnityPlatform": "Unity プラットフォーム",
+        "startUnity": "Unity を起動",
+        "stopUnity": "Unity を停止",
+        "unityPlayModeSoon": "Unity PlayMode の起動/停止はまだ利用できません。",
+        "switchServer": "サーバー",
+        "serverLocal": "ローカルサーバー",
+        "serverIntranet": "イントラネットサーバー",
+        "serverCustom": "カスタム",
+        "customCleared": "イントラネット · カスタムアドレスは消去済み（プロジェクト既定を使用）",
+        "switchServerDone": "サーバーアドレスを更新しました",
+        "switchServerFailed": "サーバーアドレスの切り替えに失敗しました",
+        "factServerAddress": "サーバーアドレス",
+        "factConfigFolder": "設定テーブルフォルダー",
       "title": "リモートワークスペース",
       "loading": "リモートワークスペースを読み込み中…",
       "occupancyValue": "占有：{{value}}",
@@ -26213,6 +26230,10 @@
       "occupancySelfValue": "{{name}}（あなた）"
     },
     "server": {
+      "fieldAgentPortReadonlyHint": "自動割り当て。同じマシン上のワークスペースと競合しません。",
+      "fieldRedisAddress": "Redis アドレス",
+      "fieldRedisAddressHint": "既定値は 172.25.135.168:1040。空欄の場合は既定値を使用します。",
+      "fieldDatapathRelativeHint": "ワークスペースからの相対パス。空欄の場合は saga2_server の既定設定を使用します。",
       "title": "サーバー管理",
       "statusLoading": "サーバーの状態を読み込み中…",
       "statusNotConfigured": "未設定",

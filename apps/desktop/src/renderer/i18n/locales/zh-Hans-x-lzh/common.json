@@ -135,7 +135,11 @@
     "clean": "已略：无改动。",
     "stale": "改动已异。",
     "resultAccepted": "PSB 已受理请求。",
-    "affected": "影响 {{count}} 项"
+    "affected": "影响 {{count}} 项",
+    "rescan": "扫描改动",
+    "rescanning": "正在扫描改动…",
+    "removeFile": "移除文件",
+    "fileActionUnavailable": "当前客户端暂不支持对该文件执行此操作。"
   },
   "mekaLocalWorkspaceVcs": {
     "gitCatalogueLimited": "Git 子仓库或其改动所列未全。",
@@ -26125,6 +26129,19 @@
       "loadFailed": "远程工作区未能载入。"
     },
     "admin": {
+        "clientUnityPlatform": "Unity 平台",
+        "startUnity": "启动 Unity",
+        "stopUnity": "停止 Unity",
+        "unityPlayModeSoon": "Unity PlayMode 启停暂未开放。",
+        "switchServer": "服务器",
+        "serverLocal": "本地服",
+        "serverIntranet": "内网服",
+        "serverCustom": "自定义",
+        "customCleared": "内网服 · 自定义地址已清空（使用工程默认）",
+        "switchServerDone": "服务器地址已切换",
+        "switchServerFailed": "切换服务器地址失败",
+        "factServerAddress": "服务器地址",
+        "factConfigFolder": "配置表文件夹",
       "title": "远程工作区",
       "loading": "方读远程工作区…",
       "occupancyValue": "占用：{{value}}",
@@ -26211,6 +26228,10 @@
       "occupancySelfValue": "{{name}}（君）"
     },
     "server": {
+      "fieldAgentPortReadonlyHint": "自动分配，保证本机多个工作区不冲突。",
+      "fieldRedisAddress": "Redis 地址",
+      "fieldRedisAddressHint": "默认 172.25.135.168:1040；留空使用默认值。",
+      "fieldDatapathRelativeHint": "相对工作区目录；留空使用 saga2_server 默认配置。",
       "title": "服务器管理",
       "statusLoading": "正在读取服务器状态…",
       "statusNotConfigured": "尚未配置",

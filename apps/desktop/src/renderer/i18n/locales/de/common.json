@@ -135,7 +135,11 @@
     "clean": "Übersprungen: keine Änderungen.",
     "stale": "Die Änderungen stimmen nicht mehr überein.",
     "resultAccepted": "PSB hat die Anfrage angenommen.",
-    "affected": "{{count}} betroffen"
+    "affected": "{{count}} betroffen",
+    "rescan": "Änderungen scannen",
+    "rescanning": "Änderungen werden gescannt…",
+    "removeFile": "Datei entfernen",
+    "fileActionUnavailable": "Der aktuelle Client unterstützt diese Aktion für diese Datei nicht."
   },
   "mekaLocalWorkspaceVcs": {
     "gitCatalogueLimited": "Die Liste der Git-Submodule oder ihrer Änderungen ist unvollständig.",
@@ -26232,6 +26236,19 @@
       "loadFailed": "Remote-Arbeitsbereiche konnten nicht geladen werden."
     },
     "admin": {
+        "clientUnityPlatform": "Unity-Plattform",
+        "startUnity": "Unity starten",
+        "stopUnity": "Unity stoppen",
+        "unityPlayModeSoon": "Unity-PlayMode starten/stoppen ist noch nicht verfügbar.",
+        "switchServer": "Server",
+        "serverLocal": "Lokaler Server",
+        "serverIntranet": "Intranet-Server",
+        "serverCustom": "Benutzerdefiniert",
+        "customCleared": "Intranet · benutzerdefinierte Adresse gelöscht (Projektstandard wird verwendet)",
+        "switchServerDone": "Serveradresse aktualisiert",
+        "switchServerFailed": "Serveradresse konnte nicht gewechselt werden",
+        "factServerAddress": "Serveradresse",
+        "factConfigFolder": "Konfigurationstabellenordner",
       "title": "Remote-Arbeitsbereich",
       "loading": "Remote-Arbeitsbereich wird gelesen…",
       "occupancyValue": "Belegt von: {{value}}",
@@ -26318,6 +26335,10 @@
       "occupancySelfValue": "{{name}} (du)"
     },
     "server": {
+      "fieldAgentPortReadonlyHint": "Wird automatisch vergeben; Arbeitsbereiche auf diesem Rechner kollidieren nicht.",
+      "fieldRedisAddress": "Redis-Adresse",
+      "fieldRedisAddressHint": "Standard 172.25.135.168:1040; leer lassen, um den Standard zu verwenden.",
+      "fieldDatapathRelativeHint": "Relativ zum Arbeitsbereich; leer lassen, um die saga2_server-Standardkonfiguration zu verwenden.",
       "title": "Server-Verwaltung",
       "statusLoading": "Serverstatus wird gelesen…",
       "statusNotConfigured": "Nicht konfiguriert",

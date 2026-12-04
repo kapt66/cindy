@@ -6,6 +6,9 @@ const MEKA_VCS_ACTIONS = [
   'add', 'edit', 'delete', 'move', 'untracked', 'modified', 'deleted', 'staged', 'conflicted',
 ] as const;
 
+/** 删除请求里可回传的「用户看到的那一行」动作闭集（不含 UI 内部动作）。 */
+export type MekaVcsDeleteExpectedAction = (typeof MEKA_VCS_ACTIONS)[number];
+
 export interface MekaVcsRepository {
   readonly id: string;
   readonly kind: 'p4' | 'git';
@@ -67,6 +70,8 @@ export type MekaVcsRequest = { readonly workspaceId: string } & (
   | { readonly action: 'read'; readonly repositoryId?: never }
   | { readonly action: 'readCatalogue'; readonly repositoryId?: never }
   | { readonly action: 'readRepository'; readonly repositoryId: string }
+  /** 重新发现并扫描改动（PSB `POST …/vcs/actions` 的 `rescan`）；省略仓库 = 全部仓库。 */
+  | { readonly action: 'rescan'; readonly repositoryId?: string }
   | { readonly action: 'pull'; readonly repositoryId: string }
   /** `git fetch --prune`（P4 不支持；PSB 400，main 映射成 rejected）。 */
   | { readonly action: 'fetch'; readonly repositoryId: string }
@@ -74,6 +79,14 @@ export type MekaVcsRequest = { readonly workspaceId: string } & (
   | { readonly action: 'push'; readonly repositoryId: string; readonly confirm: true }
   /** 看一个文件的差异（只读；PSB 走 `workspace.vcs.files` 的 `diff` + 操作轮询）。 */
   | { readonly action: 'readFileDiff'; readonly repositoryId: string; readonly path: string }
+  /**
+   * 移除一个新增/未跟踪文件（PSB `POST …/vcs/files` 的 `delete`；会删工作区文件，必须确认）。
+   *
+   * `expectedAction/expectedCode` 是用户确认时看到的那一行的事实；main 原样放进 PSB 的
+   * `expected[]`，让客户端执行前靶向复核。
+   */
+  | { readonly action: 'deleteFile'; readonly repositoryId: string; readonly path: string;
+      readonly expectedAction: MekaVcsDeleteExpectedAction; readonly expectedCode?: string }
   | { readonly action: 'prepareRevert'; readonly repositoryId: string; readonly snapshot: MekaVcsSnapshot; readonly managed?: true }
   | { readonly action: 'revert'; readonly repositoryId: string; readonly snapshot: MekaVcsSnapshot; readonly proofId?: string }
   | MekaVcsRevisionRequest
@@ -464,15 +477,22 @@ export function parseMekaVcsCatalogue(value: unknown, workspaceId: string): Meka
     ? (readMekaVcsExecutionActions(body.mekaVcsExecutionActions) ?? []).filter((action) => action === 'restore-file') : undefined;
   const batchActions = mekaStrict && body.partial !== true && isMekaVcsBatchInventory(repositories)
     ? readMekaVcsBatchExecutionActions(body.mekaVcsBatchExecutionActions) : null;
-  const syncActions = mekaStrict && body.partial !== true
-    ? readMekaVcsRepositorySyncActions(body.repositorySyncActions) : undefined;
+  /**
+   * 能力标志在 `partial:true` 时也必须保留。
+   *
+   * `partial` 只描述**仓库/改动清单被截断**；`repositoryRevisions` / `verifiedGitBranchSwitch` /
+   * `repositorySyncActions` / `fileDiff` / `aheadBehind` 是客户端能力事实，PSB 的目录响应在
+   * partial 时同样会带它们。此前把它们一起丢掉，会让大工作区（partial）里的 Git 版本/分支/历史
+   * 全部显示「不可用」，而 PSB 实际支持。
+   */
+  const syncActions = mekaStrict ? readMekaVcsRepositorySyncActions(body.repositorySyncActions) : undefined;
   if (syncActions === null) return null;
   return { kind: 'catalogue', repositories, singleRepositorySnapshot: mekaStrict,
     filesSupported: mekaStrict && body.filesSupported === true,
     verifiedGitRevert: mekaStrict && body.verifiedGitRevert === true,
     ...(syncActions === undefined ? {} : { repositorySyncActions: syncActions }),
-    ...(mekaStrict && body.partial !== true && body.fileDiff === true ? { fileDiff: true } : {}),
-    ...(mekaStrict && body.partial !== true && body.aheadBehind === true ? { aheadBehind: true } : {}),
+    ...(mekaStrict && body.fileDiff === true ? { fileDiff: true } : {}),
+    ...(mekaStrict && body.aheadBehind === true ? { aheadBehind: true } : {}),
     ...(mekaStrict && body.p4OpenedOnly === true ? { p4OpenedOnly: true } : {}),
     ...(mekaStrict && body.repositoryRevisions === true ? { repositoryRevisions: true } : {}),
     ...(mekaActions !== undefined ? { mekaVcsExecutionActions: mekaActions } : {}),
@@ -716,6 +736,11 @@ export function readMekaVcsRequest(value: unknown): MekaVcsRequest | null {
   if (action === 'read' || action === 'readCatalogue') {
     return repositoryId === undefined ? { workspaceId, action } : null;
   }
+  if (action === 'rescan') {
+    if (!mekaVcsExact(body, ['workspaceId', 'action', 'repositoryId'])) return null;
+    if (repositoryId !== undefined && !mekaVcsText(repositoryId, 512)) return null;
+    return { workspaceId, action, ...(typeof repositoryId === 'string' ? { repositoryId } : {}) };
+  }
   if (typeof repositoryId !== 'string') return null;
   const scope = { workspaceId, repositoryId };
   const base = ['workspaceId', 'repositoryId', 'action'];
@@ -762,6 +787,20 @@ export function readMekaVcsRequest(value: unknown): MekaVcsRequest | null {
     if (!mekaVcsExact(body, [...base, 'path']) || !mekaVcsText(repositoryId, 512) ||
       !mekaVcsRelativePath(body.path, repositoryId)) return null;
     return { workspaceId, repositoryId, action, path: body.path };
+  }
+  if (action === 'deleteFile') {
+    if (!mekaVcsExact(body, [...base, 'path', 'expectedAction', 'expectedCode']) ||
+      !mekaVcsText(repositoryId, 512) || !mekaVcsRelativePath(body.path, repositoryId) ||
+      typeof body.expectedAction !== 'string' ||
+      !(MEKA_VCS_ACTIONS as readonly string[]).includes(body.expectedAction) ||
+      (body.expectedCode !== undefined && !mekaVcsText(body.expectedCode, 64))) {
+      return null;
+    }
+    return {
+      workspaceId, repositoryId, action, path: body.path,
+      expectedAction: body.expectedAction as MekaVcsDeleteExpectedAction,
+      ...(body.expectedCode === undefined ? {} : { expectedCode: body.expectedCode }),
+    };
   }
   if (action !== 'revert' && action !== 'prepareRevert') return null;
   const proofId = body.proofId;
