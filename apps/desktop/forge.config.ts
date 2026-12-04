@@ -2322,6 +2322,7 @@ const config: ForgeConfig = {
     afterCopyExtraResources: [
       (buildPath, _electronVersion, platform, _arch, callback) => {
         try {
+          stageCindySourceMetadataIntoPackage(buildPath, platform);
           prunePackagedMigrationSnapshots(packagedResourcesPath(buildPath, platform));
           if (platform === 'darwin' || platform === 'mas') {
             stageMacPermissionLocales(packagedResourcesPath(buildPath, platform));
