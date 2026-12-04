@@ -374,9 +374,13 @@ export function RemoteWorkspacePickerDialog({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-[10000]" />
+        {/* 这里调用全局 `confirm()` 弹占用确认框：按 DESIGN §6，遮罩与面板都用 `z-modal`，
+            让后挂载的 ConfirmDialog 按 DOM 顺序压在上面。用 `modal-raised`（10001）会把全局
+            确认框（10000）压在面板下面 —— 2026-12-04 用户验收的占用弹窗层级错误就是这一条。 */}
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
-          className="modal-panel fixed left-1/2 top-1/2 z-[10001] flex max-h-[min(620px,85vh)] w-[min(600px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col p-4 focus:outline-none"
+          data-testid="remote-workspace-picker-dialog"
+          className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[min(620px,85vh)] w-[min(600px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col p-4 focus:outline-none"
           onPointerDownOutside={(event) => event.preventDefault()}
           onCloseAutoFocus={onMekaBrowseCloseAutoFocus}
         >

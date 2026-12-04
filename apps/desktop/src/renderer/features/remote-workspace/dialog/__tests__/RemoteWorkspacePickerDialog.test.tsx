@@ -225,6 +225,11 @@ describe('RemoteWorkspacePickerDialog', () => {
     // 连点行不会叠第二个确认框。
     fireEvent.click(screen.getByTestId('psb-workspace-row-workspace-1'));
     expect(screen.getAllByRole('alertdialog')).toHaveLength(1);
+    // 占用确认是全局 ConfirmDialog（z-modal）：选择器本身若用 modal-raised，会把确认框
+    // 压在面板下面（2026-12-04 验收的层级错误）。这里钉住 DESIGN §6 的同类弹窗规则。
+    const picker = screen.getByTestId('remote-workspace-picker-dialog');
+    expect(picker.className).toContain('z-modal');
+    expect(picker.className).not.toContain('z-[10001]');
 
     // 确认框复用全局 ConfirmDialog，文案走 remoteWorkspace.dialog.confirmOccupy.*。
     const prompt = await screen.findByRole('alertdialog');
