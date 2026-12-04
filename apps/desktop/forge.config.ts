@@ -880,14 +880,17 @@ async function applyMacUniqueExecutableUuid(buildPath: string, platform: string)
           // whole intermediate bundle first; the release signer seals it again
           // with the real identity and entitlements afterwards.
           if (/code object is not signed at all|In subcomponent/iu.test(String(detail))) {
+            // appDir is just the .app basename; codesign has no cwd set here,
+            // so pass the absolute bundle path.
+            const bundlePath = path.join(buildPath, appDir);
             const deepResign = spawnSync(
               'codesign',
-              ['--force', '--deep', '--sign', '-', appDir],
+              ['--force', '--deep', '--sign', '-', bundlePath],
               { env: { ...process.env, LC_ALL: 'C' } },
             );
             if (!deepResign.error && deepResign.status === 0) {
               console.warn(
-                `[forge:postPackage] ad-hoc deep-signed intermediate app after unsigned Framework: ${appDir}`,
+                `[forge:postPackage] ad-hoc deep-signed intermediate app after unsigned Framework: ${bundlePath}`,
               );
             } else {
               const deepDetail =
