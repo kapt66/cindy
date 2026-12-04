@@ -8637,6 +8637,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         executionDeviceId?: string;
         /** 运行设备上的工作目录；缺省由那台分配。 */
         workingDir?: string;
+        /** 首个 Worker 的显式远端目标（Meka 目标选择器选中的绑定 MCPRouter 实例）；缺省由 Host 按 Lead 位置裁决。 */
+        remoteHostId?: string;
         worktree?: import('../shared/orca-worker-project').WorkerWorktreeRequest;
         projectPath?: string;
         /** 首个 Worker 的 Agent 所在电脑(远程供应商)；null = 任务所在电脑，缺省 = 跟 Lead。 */

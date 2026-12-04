@@ -344,6 +344,11 @@ export interface UnifiedModelPanelProps {
   rememberView?: boolean;
   isRouteDisabled?: (providerId: string, modelId: string, agent: AgentKind) => boolean;
   /**
+   * 该行 route 在**选择前**就不可用的原因(隧道远端 Codex 的订阅/桥接/改写来源)。
+   * 只对 `isRouteDisabled` 判为不可用的行展示;不传 = 既有行为,不新增文案。
+   */
+  routeUnavailableNotice?: (providerId: string, modelId: string, agent: AgentKind) => string | null;
+  /**
    * official = 模型优先的受限入口。忽略全局引擎偏好、模型记忆和收藏配置，
    * 始终使用目录为该模型给出的官方推荐引擎与默认配置。
    */
@@ -618,6 +623,7 @@ function UnifiedModelPanelContent({
   selectionPolicy = 'personalized',
   deviceId,
   isRouteDisabled,
+  routeUnavailableNotice,
   sessionEngineFilter,
   followSession,
   onSelect,
@@ -2405,6 +2411,15 @@ function UnifiedModelPanelContent({
     // 最近行本身不持有收藏态:命中的收藏就是它的星标与**选中锚点**
     // (点击=按这份副本配置应用,同收藏副本语义 —— 带上 uid,锚点/星标才一致)。
     const starredFavorite = row.favorite ?? matchingFavorite;
+    const rowDisabled = rowIsDisabled(row, config);
+    // 不可用原因与选中前的事实同源:只有真的被 gate 住的行才展示,避免正常行多一行说明。
+    const routeNotice = rowDisabled
+      ? routeUnavailableNotice?.(
+          row.entry.providerId,
+          config.wireModelId ?? row.entry.modelId,
+          config.agent,
+        ) ?? undefined
+      : undefined;
     return (
       <UnifiedModelRow
         key={key}
@@ -2419,7 +2434,7 @@ function UnifiedModelPanelContent({
           : {})}
         sourceNotice={remoteActiveDeviceId
           ? remoteSources?.homeUnavailableReasonOf?.(remoteActiveDeviceId, row.entry.providerId)
-          : undefined}
+          : routeNotice}
         selected={isSelectedRow(row.anchor, row.entry)}
         active={sameAnchor(flyAnchor, row.anchor)}
         isFavoriteRow={!!starredFavorite}
@@ -2432,7 +2447,7 @@ function UnifiedModelPanelContent({
         // 不出配置浮层的行(最近行只读副本、设置类入口)一律 customizable=false：
         // 按钮、← 快捷键与右键浮层都由这一个闸门收掉，不宣告存在却无响应。
         customizable={!!configurationEnabled && !recentRow}
-        interactionDisabled={rowIsDisabled(row, config)}
+        interactionDisabled={rowDisabled}
         {...lockedRowProps(row.entry, true)}
         effortLabelOf={effortLabelOf}
         providers={providers}

@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import {
   remoteCodexProviderAvailability,
+  remoteCodexUnavailablePlacement,
   type RemoteCodexProviderAvailabilityInput,
+  type RemoteCodexProviderUnavailableReason,
 } from '../remoteCodexAvailability';
+import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../meka-model-supply-action';
 
 function provider(overrides: Record<string, unknown> = {}) {
   return {
@@ -32,6 +35,19 @@ function input(
     hasApiKey: true,
     ...overrides,
   };
+}
+
+/** The built-in managed supply publishes an empty upstream + `managed` auth. */
+function mekaProvider(overrides: Record<string, unknown> = {}) {
+  return {
+    id: MEKA_MANAGED_MODEL_PROVIDER_ID,
+    source: 'builtin',
+    auth: { method: 'managed' },
+    routing: {
+      codex: { upstream: '', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' },
+    },
+    ...overrides,
+  } as unknown as NonNullable<RemoteCodexProviderAvailabilityInput['provider']>;
 }
 
 describe('remoteCodexProviderAvailability', () => {
@@ -66,5 +82,70 @@ describe('remoteCodexProviderAvailability', () => {
       .toEqual({ ok: false, reason: 'loopback' });
     expect(remoteCodexProviderAvailability(input({ hasApiKey: false })))
       .toEqual({ ok: false, reason: 'no-api-key' });
+  });
+
+  it('managed Cindy Meka is directly expressible on the tunnel transports only', () => {
+    const meka = mekaProvider();
+    expect(remoteCodexProviderAvailability({
+      providerId: MEKA_MANAGED_MODEL_PROVIDER_ID,
+      provider: meka,
+      model: 'gpt-fixture',
+      transport: 'mcpr',
+    })).toEqual({ ok: true, kind: 'managed-supply' });
+    expect(remoteCodexProviderAvailability({
+      providerId: MEKA_MANAGED_MODEL_PROVIDER_ID,
+      provider: meka,
+      model: 'gpt-fixture',
+      transport: 'psb',
+    })).toEqual({ ok: true, kind: 'managed-supply' });
+    expect(remoteCodexProviderAvailability({
+      providerId: MEKA_MANAGED_MODEL_PROVIDER_ID,
+      provider: meka,
+      model: 'gpt-fixture',
+      transport: 'ssh',
+    })).toEqual({ ok: false, reason: 'managed-supply-transport' });
+  });
+
+  it('only the exact managed Meka shape is treated as managed supply', () => {
+    expect(remoteCodexProviderAvailability({
+      providerId: MEKA_MANAGED_MODEL_PROVIDER_ID,
+      provider: null,
+      model: 'gpt-fixture',
+      transport: 'mcpr',
+    })).toEqual({ ok: false, reason: 'unknown-provider' });
+    expect(remoteCodexProviderAvailability({
+      providerId: MEKA_MANAGED_MODEL_PROVIDER_ID,
+      provider: mekaProvider({ source: 'user' }),
+      model: 'gpt-fixture',
+      transport: 'mcpr',
+    })).toEqual({ ok: false, reason: 'unknown-provider' });
+    expect(remoteCodexProviderAvailability({
+      providerId: MEKA_MANAGED_MODEL_PROVIDER_ID,
+      provider: mekaProvider({
+        routing: { codex: { upstream: 'https://x.test/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-chat' } },
+      }),
+      model: 'gpt-fixture',
+      transport: 'mcpr',
+    })).toEqual({ ok: false, reason: 'unknown-provider' });
+  });
+
+  it.each<[RemoteCodexProviderUnavailableReason, 'control-plane-proxy' | 'disabled']>([
+    ['subscription-oauth', 'control-plane-proxy'],
+    ['oauth-token', 'control-plane-proxy'],
+    ['openai-chat', 'control-plane-proxy'],
+    ['wire-protocol', 'control-plane-proxy'],
+    ['request-path', 'control-plane-proxy'],
+    ['model-id-rewrite', 'control-plane-proxy'],
+    ['model-interface', 'control-plane-proxy'],
+    ['custom-headers', 'control-plane-proxy'],
+    ['loopback', 'control-plane-proxy'],
+    ['no-auth', 'disabled'],
+    ['no-api-key', 'disabled'],
+    ['unsupported-auth', 'disabled'],
+    ['not-custom-routed', 'disabled'],
+    ['managed-supply-transport', 'disabled'],
+    ['unknown-provider', 'disabled'],
+  ])('placement of %s is %s', (reason, placement) => {
+    expect(remoteCodexUnavailablePlacement(reason)).toBe(placement);
   });
 });

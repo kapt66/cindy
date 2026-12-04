@@ -3,6 +3,10 @@ import { compactModelDisplayName, duplicateSubscriptionProviders, listedSourceFo
 import { resolveMekaPickerAllowlist } from '@/lib/mekaModelAllowlist';
 import type { MekaModelFilterSelection } from '../../../shared/meka-model-filter';
 import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../../shared/meka-model-supply-action';
+import {
+  remoteCodexProviderAvailability,
+  type RemoteCodexProviderUnavailableReason,
+} from '../../../shared/remoteCodexAvailability';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { ProviderShareQuotaViewingContext, useProviderShareQuotaViewing } from '@/features/provider-share/useProviderShareWeeklyQuota';
 import { SpeedIcon } from './SpeedIcon';
@@ -1053,6 +1057,14 @@ export interface ModelSelectorBaseProps {
    */
   excludeChatBridgedCodex?: boolean;
   /**
+   * 远端 Codex 的 transport(由调用方按 remoteHostId 分类)。只有 `psb` / `mcpr` 会让本机
+   * Host 物化 route:这些来源里远端 Codex 只能拿到「endpoint + API key」,订阅 OAuth、
+   * openai-chat 桥、requestPath / modelIdRewrite、自定义 header、loopback 等需要控制端
+   * 代理的能力必须在**选择前**置灰(而不是启动后才失败)。SSH 主机有自己的登录态,不套用
+   * 本机目录矩阵。
+   */
+  remoteCodexTransport?: 'ssh' | 'mcpr' | 'psb';
+  /**
    * device-link 远程切换 in-flight:trigger 置灰 + 禁用点击,直到被控端 echo 回流。
    * 配合 ChatInput 的乐观显示(chip 已显示目标值)给一个「正在生效」的视觉提示,避免回落默认态的跳变。
    * 仅远程会话会为 true;本地会话恒 false。
@@ -1221,6 +1233,8 @@ export interface ModelSelectorContentBaseProps {
   excludeSubscriptionDirect?: boolean;
   /** SSH 远程会话隐藏 Chat 桥接的 Codex 供应商模型(语义同 ModelSelectorProps 同名字段)。 */
   excludeChatBridgedCodex?: boolean;
+  /** 远端 Codex 的 transport(语义同 ModelSelectorProps 同名字段)。 */
+  remoteCodexTransport?: 'ssh' | 'mcpr' | 'psb';
   /** 选中后是否自动关闭。Popover 场景传入,内嵌场景不传。 */
   onDismiss?: () => void;
   /**
@@ -1516,6 +1530,7 @@ function ModelSelectorContentView({
   remoteAgent,
   excludeSubscriptionDirect,
   excludeChatBridgedCodex,
+  remoteCodexTransport,
   onDismiss,
   actualRoute = false,
   subscriptionTaskId,
@@ -2646,16 +2661,55 @@ function ModelSelectorContentView({
       referencePricing,
     });
   };
+  // 隧道远端(psb:/mcpr:)的 Codex route 由本机 Host 物化,远端只拿 endpoint + key。
+  // 本机目录里需要控制端代理的能力(订阅 OAuth / oauth-token / openai-chat / requestPath /
+  // 自定义 header / loopback)无法这样表达:在列表里置灰并给出原因,而不是等启动才失败。
+  // SSH 主机有自己的登录态,不套用这张矩阵。
+  const tunnelRemoteCodex = remoteCodexTransport === 'psb' || remoteCodexTransport === 'mcpr';
   // SSH 远程会话里订阅直连模型(chatgpt/ / xai/)不可路由:远端 cc 不经本地
   // compat-proxy 的 responses-bridge,选了必失败。保留在列表但置灰 + 原因提示,
   // 避免静默消失让用户误以为订阅掉了。device-link 远程(deviceId 非空)不受此限。
+  // 隧道远端(psb:/mcpr:)的远端 Codex 同一事实但原因不同:它没有本机 proxy,也没有
+  // 远端登录态,不能用「SSH 会话」文案,改用既有远端订阅错误文案。
   const subscriptionDirectDisabledReason = (id: string): string | null => {
     if (!excludeSubscriptionDirect || !isSubscriptionDirectModel(id)) return null;
+    if (tunnelRemoteCodex) return t('logic.errors.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE');
     return id.startsWith(CHATGPT_MODEL_PREFIX)
       ? t('newChat.modelSelector.subscriptionDirectDisabled.chatgpt')
       : id.startsWith(XAI_MODEL_PREFIX)
         ? t('newChat.modelSelector.subscriptionDirectDisabled.xai')
         : t('newChat.modelSelector.subscriptionDirectDisabled.generic');
+  };
+  const remoteCodexUnavailableReason = (
+    provider: ProviderView | null,
+    id: string,
+    rowAgent?: AgentKind,
+  ): RemoteCodexProviderUnavailableReason | null => {
+    if (!tunnelRemoteCodex || !provider) return null;
+    if (isMekaManagedPickerProvider(provider)) return null;
+    const agent = rowAgent ?? agentKind;
+    if (agent !== 'codex') return null;
+    const availability = remoteCodexProviderAvailability({
+      providerId: provider.id,
+      provider,
+      model: id,
+      endpoint: provider.routing?.codex?.upstream ?? null,
+      transport: remoteCodexTransport,
+    });
+    return availability.ok ? null : availability.reason;
+  };
+  const remoteCodexUnavailableNotice = (
+    provider: ProviderView | null,
+    id: string,
+    rowAgent?: AgentKind,
+  ): string | null => {
+    const reason = remoteCodexUnavailableReason(provider, id, rowAgent);
+    if (!reason) return null;
+    if (reason === 'subscription-oauth' || reason === 'oauth-token') {
+      return t('logic.errors.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE');
+    }
+    if (reason === 'loopback') return t('logic.errors.remoteError.REMOTE_LOCAL_ONLY_PROVIDER');
+    return t('logic.errors.remoteError.REMOTE_PROVIDER_UNSUPPORTED');
   };
   const modelDisabledOf = (provider: ProviderView | null, id: string, rowAgent?: AgentKind): boolean => {
     if (provider && isMekaManagedPickerProvider(provider)) {
@@ -2665,6 +2719,7 @@ function ModelSelectorContentView({
     }
     if (!deviceId) {
       if (subscriptionDirectDisabledReason(id)) return true;
+      if (remoteCodexUnavailableReason(provider, id, rowAgent)) return true;
       // openai-codex/ 与 codex/ 的本机 key gate 只属于 XD 网关折扣路由。自定义(user)供应商目录里的
       // 同前缀模型由该供应商自身配置路由(codex-proxy-host 按会话显式供应商解析,
       // 不按前缀落网关),不依赖 Cindy 登录/网关 key(#1568)。flat 列表(provider
@@ -3637,7 +3692,8 @@ function ModelSelectorContentView({
         ? 'newChat.modelSelector.upstreamApplication.unlock'
         : 'newChat.modelSelector.paymentRequired.unlock',
     );
-    const disabledReason = subscriptionDirectDisabledReason(model.id);
+    const disabledReason = subscriptionDirectDisabledReason(model.id)
+      ?? remoteCodexUnavailableNotice(provider, model.id);
     // 只选择模型 id 的入口没有 effort / Fast 语义；继续展示目录默认档会让用户
     // 误以为该值可在当前入口调整。选择事务仍由 handleRowSelect 独立解析 effort，
     // 此处只收窄可见摘要，不改变支持配置入口的行为。
@@ -4530,6 +4586,8 @@ function ModelSelectorContentView({
             recordRecentUsage={recordRecentModelsOnSelect}
             rememberView={rememberView}
             isRouteDisabled={(providerId, id, rowAgent) => providersOverride || (sshCodexActive && rowAgent === 'codex') ? false : modelDisabledOf(providers.find((provider) => provider.id === providerId) ?? null, id, rowAgent)}
+            routeUnavailableNotice={(providerId, id, rowAgent) =>
+              remoteCodexUnavailableNotice(providers.find((provider) => provider.id === providerId) ?? null, id, rowAgent)}
             {...(panelSessionEngineFilter ? { sessionEngineFilter: panelSessionEngineFilter } : {})}
             {...(followSession ? { followSession: {
               ...followSession,
@@ -5007,6 +5065,7 @@ export function ModelSelector({
   agentDevice = null,
   excludeSubscriptionDirect,
   excludeChatBridgedCodex,
+  remoteCodexTransport,
   switching = false,
   disabled = false,
   dense: denseProp = false,
@@ -6606,6 +6665,7 @@ export function ModelSelector({
       {...(remoteAgent ? { remoteAgent } : { remoteAgent: undefined })}
       excludeSubscriptionDirect={excludeSubscriptionDirect}
       excludeChatBridgedCodex={excludeChatBridgedCodex}
+      remoteCodexTransport={remoteCodexTransport}
       onDismiss={() => setOpenWithoutAutoRefresh(false)}
       actualRoute={actualRoute}
       subscriptionTaskId={subscriptionTaskId}

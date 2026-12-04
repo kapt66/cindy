@@ -3583,6 +3583,12 @@ interface EnableOrcaOptions {
   executionDeviceId?: string;
   /** 运行设备上的工作目录；缺省由那台分配。只在指定运行设备时生效。 */
   workingDir?: string;
+  /**
+   * 首个 Worker 的显式远端目标（Meka 目标选择器选中的绑定 MCPRouter 实例）。
+   * 缺省 = 由 Host 的 `resolveWorkerTarget` 按 Lead 位置裁决（远程 MCPR Lead 继承同一实例，
+   * 本地 Meka Lead 走 P4 root 校验）。
+   */
+  remoteHostId?: string;
   /** 首个 Worker 的 Agent 所在位置(远程供应商)；语义见 OrcaWorkerCreateParams.agentDeviceId。 */
   agentDeviceId?: string | null;
   worktree?: WorkerWorktreeRequest;
@@ -13555,6 +13561,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       delegateTask: opts.delegateTask,
       deferDelegateTask: opts.deferDelegateTask,
       workerPermissionMode: opts.workerPermissionMode,
+      ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
       ...(opts.executionDeviceId
         ? {
             executionDeviceId: opts.executionDeviceId,
@@ -22133,19 +22140,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   const canRecoverTurn = interruptedTurnAutoResumeHooks.canRecoverTurn;
 
-  // PSB 远程工作区里的 Meka 托管 Codex 任务只接受「本机主人」输入：device-link 控制端与
-  // 共享任务访客分别从 send / steer / enqueue 三条入口到达同一个判定点，判据必须只有一处。
-  const isMekaManagedPsbCodexRoute = (candidate: {
+  // 隧道远程工作区(PSB / MCPR)里的 Meka 托管 Codex 任务只接受「本机主人」输入:
+  // device-link 控制端与共享任务访客分别从 send / steer / enqueue 三条入口到达同一个判定点,
+  // 判据必须只有一处。Meka 供给租约绑定本机 owner;不做这层校验,共享访客的一轮就会消费
+  // 主人的 Meka 额度。
+  const isMekaManagedRemoteCodexRoute = (candidate: {
     readonly agentKind?: unknown;
     readonly remoteHostId?: unknown;
     readonly providerId?: unknown;
   } | null | undefined): boolean =>
     candidate?.agentKind === 'codex' &&
-    typeof candidate.remoteHostId === 'string' && parsePsbRemoteHostId(candidate.remoteHostId) !== null &&
+    typeof candidate.remoteHostId === 'string' &&
+    (parsePsbRemoteHostId(candidate.remoteHostId) !== null ||
+      parseMcprRemoteHostId(candidate.remoteHostId) !== null) &&
     typeof candidate.providerId === 'string' && mekaManagedRouteSelected(candidate.providerId);
 
   /**
-   * 远端 / 共享输入的 Meka PSB Codex 门禁：命中「codex + `psb:` 会话 + Meka 托管来源」时
+   * 远端 / 共享输入的 Meka Codex 门禁：命中「codex + `psb:`/`mcpr:` 会话 + Meka 托管来源」时
    * 拒绝，本机主人的普通输入不受影响（没有远端 / 共享标识时直接返回，不读 DB）。
    *
    * send / steer / enqueue 共用本函数：`maker:send` 的 wrapper 用
@@ -22157,7 +22168,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
    * `maker.getSessionMeta` 读失败按「无法确认」处理：不让一次 DB 抖动把所有 device-link /
    * 共享任务输入变成硬失败（与 `makerSteerTransaction` 的既有写法同口径）。
    */
-  const assertMekaManagedPsbOwnerInput = async (
+  const assertMekaManagedRemoteOwnerInput = async (
     sessionId: string,
     input: {
       sendOpts?: unknown;
@@ -22177,16 +22188,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const sessionRoute = input.sessionRoute !== undefined
       ? input.sessionRoute
       : await maker.getSessionMeta(sessionId).catch(() => null);
-    if (isMekaManagedPsbCodexRoute(sessionRoute)
-        || isMekaManagedPsbCodexRoute(input.createOpts as AgentInputCreateOpts | undefined)) {
-      throwIpcError('PERMISSION_DENIED', 'Cindy Meka in a PSB workspace requires input from the task owner on this desktop');
+    if (isMekaManagedRemoteCodexRoute(sessionRoute)
+        || isMekaManagedRemoteCodexRoute(input.createOpts as AgentInputCreateOpts | undefined)) {
+      throwIpcError('PERMISSION_DENIED', 'Cindy Meka in a remote workspace requires input from the task owner on this desktop');
     }
   };
 
   const sendToAgentAccepted: typeof sendToAgentAcceptedUnlocked = async (...args) => {
     const [sessionId, , rawCreateOpts, rawSendOpts] = args;
     if (typeof sessionId !== 'string') return await sendToAgentAcceptedUnlocked(...args);
-    await assertMekaManagedPsbOwnerInput(sessionId, {
+    await assertMekaManagedRemoteOwnerInput(sessionId, {
       sendOpts: rawSendOpts,
       createOpts: rawCreateOpts,
     });
@@ -22451,9 +22462,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .limit(1);
       const blocked = botSessionInputBlockReason(botInput ?? null);
       if (blocked) throwIpcError('PRECONDITION_FAILED', blocked);
-      // steer 与 send 共用同一个「PSB Meka 只收本机主人输入」判据（2026-12 审查 P1：
+      // steer 与 send 共用同一个「PSB/MCPR Meka 只收本机主人输入」判据（2026-12 审查 P1：
       // `maker:steer` / `maker:input:steer` 在 device-link allowlist 里，此前只有 send 有闸）。
-      await assertMekaManagedPsbOwnerInput(sessionId);
+      await assertMekaManagedRemoteOwnerInput(sessionId);
     },
     assertInputCurrent: (sessionId, sendOpts) => {
       const remote = isDeviceLinkInvoke();
@@ -24777,10 +24788,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertRemoteInputClearNotInFlight(sid, true);
         assertExpectedRemoteInputClearBoundary(sid, clearBoundaryPrecondition, inputSessionRow);
       }
-      // PSB Meka 会话只收本机主人输入：与 send / steer 共用同一判据，但必须在恢复队列、
+      // PSB/MCPR Meka 会话只收本机主人输入：与 send / steer 共用同一判据，但必须在恢复队列、
       // 物化附件与写队列之前拒绝，否则远端会在队首留下一个 drain 必然失败、按队首恢复
       // 并阻塞其后本机输入的条目。
-      await assertMekaManagedPsbOwnerInput(sid, {
+      await assertMekaManagedRemoteOwnerInput(sid, {
         sessionRoute: inputSessionRow,
         createOpts: parsed.createOpts,
       });

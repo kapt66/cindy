@@ -115,7 +115,8 @@ handler 发送 HTTP Responses。目录和渲染层拿不到实际上游地址及
 当前凭证收到明确拒绝时撤销租约；普通 401/403 不是到期证明，不能仅凭 HTTP 错误自动重领。
 等待已知到期或显式调用兼容激活入口，不自动重发推理。HTTP 传输失败只回安全分类。
 只读 `/models` 查已发现缓存，不领取新 Key。Claude Code、Pi、SSH、MCPRouter、
-其他电脑和分享任务、协作子 Agent、WebSocket 及媒体路由未接通。
+其他电脑和分享任务、协作子 Agent、WebSocket 及媒体路由未接通**本机这条 loopback 代理**；
+MCPRouter 远端 Codex 不走本机代理，而由 Host 的远程 route 单独物化（见下一段）。
 
 **PSB 远程工作区**：工程准入（本人会话／本人占用、瞬时与永久分档、错误码、真实端到端验证
 状态）的正本是 [远程 Codex 模型路由](remote-model-route.md) §3.3 / §7.2，本节只保留供应侧
@@ -124,6 +125,13 @@ handler 发送 HTTP Responses。目录和渲染层拿不到实际上游地址及
 配置，实际 Key 只走已有 bridge 的受保护环境变量。供应租约失效会关闭本次连接；关闭不能
 撤销已被复制的 Key。远端按用户确认的现有 BYOK 行为使用原生 Codex（可能跟随重定向并把
 正文发到另一地址），本机 handler 的禁重定向行为不变。无新增 PSB 接口、代理或隧道帧。
+
+**MCPR 远程项目（2026-12-04）**：同一条 supply 的 endpoint/key 也可物化成 MCPRouter 远端
+Codex 的 route。准入事实与 PSB 不同：不读 PSB 会话/工作区/占用，改用本机 owner 作用域、
+本地会话 id、精确型号/档位、供给租约与目标 MCPRouter 实例（`supported && available`）。
+具体分档、`routeKey` 与验证状态见 [远程 Codex 模型路由](remote-model-route.md) §3.2.1 /
+§3.3 / §7.3。Key 仍只留在 Host material，不进 handle/routeKey/日志；租约轮换/到期会 abort
+transport，已建立的远端进程重建任务才换 key。
 
 ## 会话菜单：只读附加过滤
 

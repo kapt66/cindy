@@ -1993,6 +1993,58 @@ describe('OrcaWorkerCreationService', () => {
     }));
   });
 
+  it('keeps the Host-resolved remote MCPRouter target when a Meka Lead passes a directory hint', async () => {
+    // 回归：Meka 的首个 Worker 弹窗按选中目标带 `working_dir` 提示；远端 MCPR 目标下目录由
+    // `resolveWorkerTarget` 按路由器注册表给出，旧实现会拿提示去 SSH 池 / 本机 fs 探测
+    // （`mcpr:` 不是 SSH host）并让 enable-orca 必失败。
+    const { deps, service } = createDeps({
+      getLeadSessionRow: vi.fn(async () => ({
+        id: 'lead-1',
+        agentKind: 'claude-code' as const,
+        workspaceKind: 'project' as const,
+        workingDir: '/workspace/project',
+        mekaProjectId: 'saga2',
+        mekaRoleId: 'role-1',
+        model: 'claude-sonnet-4-6',
+        effort: 'high',
+        permissionMode: 'default',
+        fastMode: false,
+        providerId: 'xd',
+        remoteHostId: 'mcpr:instance-1',
+      })),
+      resolveWorkerTarget: vi.fn(async () => ({
+        ok: true as const,
+        workingDir: '/workspace/project',
+        remoteHostId: 'mcpr:instance-1',
+      })),
+    });
+
+    await expect(
+      service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        label: 'developer',
+        workingDir: '/workspace/hint',
+      }),
+    ).resolves.toMatchObject({
+      ok: true,
+      resolved: {
+        workingDir: '/workspace/project',
+        remoteHostId: 'mcpr:instance-1',
+      },
+    });
+
+    expect(deps.resolveWorkerWorkingDir).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      workingDir: '/workspace/project',
+      remoteHostId: 'mcpr:instance-1',
+      mekaProjectId: 'saga2',
+      mekaRoleId: 'role-1',
+    }));
+  });
+
   it('omits remoteHostId in worker create opts for a local lead', async () => {
     const { deps, service } = createDeps();
 

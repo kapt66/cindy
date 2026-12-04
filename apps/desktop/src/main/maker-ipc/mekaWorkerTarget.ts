@@ -5,6 +5,7 @@ import { isMekaAssistantSession } from '../../shared/mekaAssistantSession.js';
 import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
 import type { MekaP4SettingsService } from '../meka-settings/service.js';
 import type { MekaRouterService } from '../meka-settings/routerService.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import { createLogger } from '../logger.js';
 import type { OrcaLeadSessionSnapshot } from './orcaWorkerCreationService.js';
 
@@ -110,6 +111,90 @@ export function createMekaWorkerTargetResolver(deps: {
     return process.platform === 'win32' ? normalized.toLocaleLowerCase() : normalized;
   };
 
+  /**
+   * 远端 Worker 目标的唯一校验路径（显式目标与 Lead 继承共用）。
+   *
+   * `remoteHostId` 是 transport 身份而不是主机名：先走全进程唯一的
+   * `classifyRemoteSessionTransport`，只接受 MCPRouter（`mcpr:`）。非 MCPR 的远端身份
+   * （SSH / PSB / 畸形值）必须明确失败，绝不回退成本地 P4 Worker —— 否则 Lead 在远端、
+   * Worker 却在本机 P4 目录跑，任务与回报都会错位。
+   *
+   * 实例合法性不在这里另起一套查找：稳定 id 用 `parseMcprRemoteHostId` 解析，绑定、
+   * 实例与在线状态复用 router 的 `listProjectBindings` / `listInstances` 结果。绑定或可用性
+   * 失败逐项报错（不 fallback），并以注册表值而不是请求值填充工作目录与 host。
+   */
+  async function resolveRemoteWorkerTarget(
+    projectId: string,
+    remoteHostId: string,
+    agent: AgentKind,
+  ): Promise<MekaWorkerTargetResult> {
+    const transport = classifyRemoteSessionTransport(remoteHostId);
+    if (transport !== 'mcpr') {
+      const targetKind = transport === 'psb' ? 'a PSB remote workspace' : 'an SSH remote host';
+      return {
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+        message:
+          `Meka Worker targets must be the local P4 workspace or a bound MCPRouter instance; ` +
+          `${remoteHostId} is ${targetKind}, not an MCPRouter instance`,
+      };
+    }
+    if (!MCPR_WORKER_AGENTS.has(agent)) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+        message: 'MCPRouter Workers support Claude Code, Codex and Pi only',
+      };
+    }
+    const instanceId = parseMcprRemoteHostId(remoteHostId);
+    if (!instanceId) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+        message: 'invalid MCPRouter Worker target',
+      };
+    }
+    try {
+      const [bindings, instances] = await Promise.all([
+        deps.router.listProjectBindings(projectId),
+        deps.router.listInstances(),
+      ]);
+      if (!bindings.includes(instanceId)) {
+        return {
+          ok: false,
+          errorCode: 'INVALID_PARAMS',
+          message: `MCPRouter instance ${instanceId} is not bound to this Meka project`,
+        };
+      }
+      const instance = instances.find((candidate) => candidate.id === instanceId);
+      if (!instance) {
+        return {
+          ok: false,
+          errorCode: 'NOT_FOUND',
+          message: `MCPRouter instance ${instanceId} was not found`,
+        };
+      }
+      if (!instance.supported || !instance.available) {
+        return {
+          ok: false,
+          errorCode: 'INVALID_PARAMS',
+          message: `MCPRouter instance ${instanceId} is unavailable or unsupported`,
+        };
+      }
+      return {
+        ok: true,
+        workingDir: instance.workingDir,
+        remoteHostId: instance.remoteHostId,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+        message: error instanceof Error ? error.message : 'MCPRouter is unavailable',
+      };
+    }
+  }
+
   return async function resolveMekaWorkerTarget(
     input: MekaWorkerTargetInput,
   ): Promise<MekaWorkerTargetResult> {
@@ -138,61 +223,19 @@ export function createMekaWorkerTargetResolver(deps: {
       };
     }
 
-    if (requestedRemoteHostId) {
-      if (!MCPR_WORKER_AGENTS.has(agent)) {
-        return {
-          ok: false,
-          errorCode: 'INVALID_PARAMS',
-          message: 'MCPRouter Workers support Claude Code, Codex and Pi only',
-        };
-      }
-      const instanceId = parseMcprRemoteHostId(requestedRemoteHostId);
-      if (!instanceId) {
-        return {
-          ok: false,
-          errorCode: 'INVALID_PARAMS',
-          message: 'invalid MCPRouter Worker target',
-        };
-      }
-      try {
-        const [bindings, instances] = await Promise.all([
-          deps.router.listProjectBindings(lead.mekaProjectId),
-          deps.router.listInstances(),
-        ]);
-        if (!bindings.includes(instanceId)) {
-          return {
-            ok: false,
-            errorCode: 'INVALID_PARAMS',
-            message: `MCPRouter instance ${instanceId} is not bound to this Meka project`,
-          };
-        }
-        const instance = instances.find((candidate) => candidate.id === instanceId);
-        if (!instance) {
-          return {
-            ok: false,
-            errorCode: 'NOT_FOUND',
-            message: `MCPRouter instance ${instanceId} was not found`,
-          };
-        }
-        if (!instance.supported || !instance.available) {
-          return {
-            ok: false,
-            errorCode: 'INVALID_PARAMS',
-            message: `MCPRouter instance ${instanceId} is unavailable or unsupported`,
-          };
-        }
-        return {
-          ok: true,
-          workingDir: instance.workingDir,
-          remoteHostId: instance.remoteHostId,
-        };
-      } catch (error) {
-        return {
-          ok: false,
-          errorCode: 'INVALID_PARAMS',
-          message: error instanceof Error ? error.message : 'MCPRouter is unavailable',
-        };
-      }
+    // Worker 目标的唯一来源裁决：
+    //   1. 显式目标（MCP `create_worker` 的 `remote_host_id`，或首个 Worker 弹窗的
+    //      MCPRouter 选择）优先；
+    //   2. 否则 Meka Lead 继承自己的远端 host —— 远程 MCPR Lead 的 Worker 必须落在
+    //      同一实例，不能因为缺显式目标就退回本地 P4 校验；
+    //   3. 两者都没有 = 本地 Meka Lead，只有这时才校验 P4 root。
+    // 继承到的远端身份若不是 MCPR（SSH / PSB），由 resolveRemoteWorkerTarget 明确失败，
+    // 不静默当成本地 Worker。
+    const inheritedRemoteHostId = lead.remoteHostId?.trim() || null;
+    const explicitRemoteHostId = requestedRemoteHostId?.trim() || null;
+    const remoteHostId = explicitRemoteHostId ?? inheritedRemoteHostId;
+    if (remoteHostId) {
+      return resolveRemoteWorkerTarget(lead.mekaProjectId, remoteHostId, agent);
     }
 
     const p4 = await deps.p4.get();

@@ -461,6 +461,49 @@ function rowFor(name: string): HTMLElement {
   return within(list).getByText(name).closest('[data-unified-anchor]') as HTMLElement;
 }
 
+// 2026-12-04: 隧道远端(psb:/mcpr:)的 Codex route 由本机 Host 物化。订阅 OAuth /
+// oauth-token / openai-chat / requestPath / 自定义 header / loopback 无法直接表达,必须
+// 在**选择前**置灰并给出原因,而不是启动后才报 REMOTE_NATIVE_OAUTH_UNAVAILABLE /
+// REMOTE_PROVIDER_UNSUPPORTED。最小输入:一条 OAuth 来源 + 一条组织 BYOK,
+// remoteCodexTransport='mcpr';断言 OAuth 行 disabled + 原因、BYOK 行可用。
+it('MCPR tunnel greys out unexpressible Codex routes before selection and explains why', async () => {
+  const oauthProvider: ProviderView = {
+    id: 'openai', name: 'OpenAI-Codex', source: 'builtin', connected: true,
+    agents: ['codex'], auth: { method: 'oauth' },
+    routing: { codex: { upstream: 'https://chatgpt.com/backend-api/codex', authStrategy: 'oauth-passthrough' } },
+    models: { codex: [{ id: 'gpt-oauth', name: 'GPT OAuth', contextWindow: 200_000, efforts: ['low'], defaultEffort: 'low' }] },
+  } as ProviderView;
+  const byokProvider: ProviderView = {
+    id: 'byok-openai-codex', name: 'OpenAI-Codex BYOK', source: 'organization', connected: true,
+    agents: ['codex'], auth: { method: 'managed' },
+    routing: { codex: { upstream: 'https://byok.example/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' } },
+    models: { codex: [{ id: 'gpt-byok', name: 'GPT BYOK', contextWindow: 200_000, efforts: ['low'], defaultEffort: 'low' }] },
+  } as ProviderView;
+
+  const previousProviders = providersRef.providers;
+  providersRef.providers = [oauthProvider, byokProvider];
+  onTestFinished(() => {
+    providersRef.providers = previousProviders;
+  });
+
+  renderPanel({
+    remoteCodexTransport: 'mcpr',
+    vendorKey: 'codex',
+    modelId: 'gpt-byok',
+    currentProviderId: 'byok-openai-codex',
+    onModelChange: vi.fn(),
+    onEffortChange: vi.fn(),
+    onProviderChange: vi.fn(),
+  });
+
+  await waitFor(() => expect(rowFor('GPT OAuth')).toBeTruthy());
+  expect(rowFor('GPT OAuth').getAttribute('aria-disabled')).toBe('true');
+  expect(within(rowFor('GPT OAuth')).getByText('logic.errors.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')).toBeTruthy();
+  expect(rowFor('GPT BYOK').getAttribute('aria-disabled')).not.toBe('true');
+  expect(within(rowFor('GPT BYOK')).queryByText('logic.errors.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')).toBeNull();
+});
+
+
 async function openRowFlyout(name: string): Promise<HTMLElement> {
   await act(async () => {
     fireEvent.click(within(rowFor(name)).getByRole('button', { name: '自定义' }));

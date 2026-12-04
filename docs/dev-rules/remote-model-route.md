@@ -34,17 +34,66 @@ P1 解决“组织 BYOK / 用户 API key 模型在 `psb:`、`mcpr:` Codex 上不
 - 组织 BYOK（`source: organization`，`auth.method: managed`）：`api-key-header` +
   `openai-responses` + 无 `requestPath` / `modelIdRewrite` / model-interface 改写时允许；
 - 用户自定义 API Key：同上，且没有无法表达的请求头；
-- 内置 Cindy Meka 仅对显式选定且由本人占用的 PSB Codex 会话开放。Host 验证本人
-  会话、现有供给租约、精确线路型号和档位；按任务、远端会话、型号和租约分别装配，
-  不与其他来源复用进程，不接受其他 transport 或跨线路热切换。推理复用现有 BYOK
-  bridge 与原生 Codex 重定向行为，不改变本机禁重定向、网关或其他来源。实际 Key
-  只走同一 spawn env；本地停止/丢弃租约不等于撤销已复制的远端 Key。
+- 内置 Cindy Meka 对**两条隧道 transport** 开放（2026-12-04 起）：
+  - `psb:`：Host 验证本人会话、现有供给租约、精确线路型号和档位；按任务、远端会话、型号和
+    租约分别装配，不与其他来源复用进程；
+  - `mcpr:`：不复制 PSB 的 occupancy 语义（MCPR 没有 PSB 会话记录）。改用
+    **owner 作用域 + 本地会话 + 精确型号/档位 + 供给租约 + 目标 MCPRouter 实例** 的租约：
+    `activeOwnerScopeKey()`（owner/模式/代次）在解析和每次写前复核；`sessionId` 参与
+    `routeKey`；型号与档位必须命中当前供给目录；目标实例必须仍在本账号的
+    `supported && available` 实例列表里。租约 abort 会关闭已建立的 transport，后续帧不再发送；
+  - 两条 transport 都只接受显式选择，不做按模型推断的隐式接管；推理复用现有 BYOK bridge
+    与原生 Codex 重定向行为。实际 Key 只走同一 spawn env；本地停止/丢弃租约不等于撤销
+    已复制的远端 Key；
 - 其它来源（订阅 OAuth、`oauth-*`、`openai-chat` 本地桥、loopback、自带 requestPath /
   modelIdRewrite）继续拒绝，复用既有错误码；
 - Orca 远端 Codex Worker 在 P1 仍保持 gateway-only（现有 `xd` 强制不放开），并在文档中
   登记为已知边界；
-- 渲染层的“置灰 + 原因”矩阵、Provider 分享代理、服务端 scoped credential、route refresh
-  留到 P2/P3。
+- 渲染层的“置灰 + 原因”矩阵已完成**隧道 transport 的第一版**：`psb:` / `mcpr:` 上不可
+  直接表达的来源在选择前列为 disabled 并给原因（见 §2.1）；Provider 分享代理、服务端
+  scoped credential、route refresh 留到 P2/P3。
+
+### 2.1 能力/威胁模型（远端 Codex 表达边界）
+
+远端 Codex app-server 只接受**进程级** `model_provider` 配置；它只能拿到：
+
+- 一个 HTTPS `base_url`（远端机器必须可达）；
+- 一个 Bearer key / gateway key（只经 bridge `env`，不进 argv、日志、远端磁盘明文）；
+- 非密钥 header（`http_headers`）与密钥 header 的 env 引用（`env_http_headers`）。
+
+因此按“远端能否安全直接表达”分三类。`apps/desktop/src/shared/remoteCodexAvailability.ts`
+是唯一分类函数；Host 解析器与渲染层选择器必须消费同一份判据。
+
+| 类别 | 例子 | 远端直接表达？ | 处理 |
+| --- | --- | --- | --- |
+| 网关 / 组织 BYOK / 用户 API key | `xd`、`byok-*`、用户自建 Responses 供应商 | 是 | Host 物化 endpoint + key；`provider-oauth` 凭证模式 |
+| 内置 Cindy Meka | `meka`（PSB supply 短期 key） | 是（仅 `psb:` / `mcpr:`） | 供给租约 + 型号/档位；PSB 另验本人占用；MCPR 用 owner/会话/实例租约 |
+| 订阅 OAuth / OAuth token | ChatGPT(`openai`)、Claude 订阅、`oauth-token`、`provider-oauth-header` | 否 | **控制端代理**：远端不接触 token。当前以类型化错误拒绝 |
+| 本地协议桥 / 改写 | `openai-chat`、`requestPath`、`modelIdRewrite`、`modelInterface`、Host 保存的自定义 header | 否 | 同上，需要控制端 HTTP 代理或把改写下沉到远端 |
+| 仅本机可达 | loopback / `localhost` 上游 | 否 | 控制端代理；或选择远端可达 endpoint |
+| 无鉴权 / 未知来源 | `authStrategy: none`、目录外 provider | 禁用 | 明确拒绝，不回落网关 |
+
+威胁模型要点：
+
+1. **OAuth/订阅 token 永不下发**：refresh token 的撤销、账号归属与额度都绑定本机；把
+   access token 塞进远端 spawn 会绕过撤销通道，且远端磁盘/argv 会留下明文。需要能力时走
+   控制端代理，而不是复制凭证。
+2. **Managed supply key 是短期委托，不是 BYOK 长期 key**：PSB 签发的 key 有到期与黑名单
+   语义；Host 只在内存 material 里保存，按租约 revision 生成 `routeKey`。租约轮换/到期/
+   owner 切换会 abort transport；但已经复制到远端进程的 key 不能被本机撤销——这与 §5 的
+   BYOK 边界一致，必须重建远端任务才能换 key。
+3. **归属/计费可解释**：route 来源、providerId、model 只进 Host 与错误文案，不进远端；
+   PSB supply 的用量归属由 PSB 身份/租约决定；BYOK 用量归属由 Provider 目录决定。
+4. **PSB 与 MCPR 的准入事实不同**：PSB 有服务端会话/工作区/占用记录，MCPR 只有本机
+   MCPRouter 实例目录。不得把 PSB 的 occupancy 断言复制到 MCPR，也不得因为 MCPR 没有
+   occupancy 就删掉 PSB 的校验。
+5. **loopback 一定不可达**：远端执行的是另一台机器；`127.0.0.1` / `localhost` /
+   `0.0.0.0` / IPv6 loopback 的 endpoint 必须在选择/解析前拒绝。
+6. **控制端代理是协议议题**：MCPRouter/PSB 的隧道目前只有 `cc-mgr` / `codex-appserver` /
+   `pi` / `exec` 四种 mode，没有把远端 HTTP 请求转回控制端的通道。要实现 OpenAI-Codex
+   订阅、openai-chat 桥等来源，需要新增受鉴权的 forward/proxy mode（跨仓协议变更），
+   不能在本仓私自发明隧道帧。
+
 
 ## 3. Route 解析
 
@@ -93,6 +142,8 @@ getRemoteCodexTransport?: (remoteHostId: string, route?: RemoteCodexRouteHandle)
    - `auth.method === 'oauth'` → `[REMOTE_NATIVE_OAUTH_UNAVAILABLE]`；
      `authStrategy` 为 `none` 或 loopback → `[REMOTE_LOCAL_ONLY_PROVIDER]`；
      其它不可表达 → `[REMOTE_PROVIDER_UNSUPPORTED]`。
+   - 内置 Cindy Meka（`source: builtin` + `auth.method: managed` + 空 upstream 的精确
+     `meka` 条目）不走本分支：只接受 `psb:` / `mcpr:` 的显式选择，见 §3.2.1。
 4. 用 `resolveProviderRouteDecision(providerId, 'codex', readClaudeApiKey(), model, sessionId)`
    取得 `decision`：   - 返回 null 且 route mutation 窗口 → `[REMOTE_PROVIDER_UPDATING]`；
    - 无 `decision` / 无 `upstreamOverride` / 无 Bearer key → `[REMOTE_PROVIDER_UNSUPPORTED]`；
@@ -106,7 +157,26 @@ getRemoteCodexTransport?: (remoteHostId: string, route?: RemoteCodexRouteHandle)
    日志/错误。内置 Cindy Meka 的 routeKey 固定含 session／remoteHost／model／lease revision，
    换模型必须重建远端任务（`[REMOTE_MODEL_SWITCH_ROUTE_CHANGE]`）。
 6. Material 存在 Host 内存（有界，按 `routeKey`），`getRemoteCodexTransport` 按 handle 取用；
-   进程重启后重新解析。
+   进程重启后重新解析。Meka 的租约句柄在 material 的 `mekaLease`（`remoteHostId` /
+   `transport` / `AbortSignal` / `assertWrite`）；`getRemoteCodexTransport` 把它接到隧道
+   transport 的 `mekaScope`，租约 abort 时关闭 transport。
+
+#### 3.2.1 内置 Cindy Meka 的两条隧道准入
+
+- 共同的显式性：`resolveRemoteCodexRoute` 只对**显式** `providerId === 'meka'` 走 Meka
+  分支；按模型推断出 Meka 时永久拒绝，不静默接管。
+- `psb:`：沿用 §3.3 的本人会话/占用/工作区可写校验，不放松。
+- `mcpr:`（2026-12-04 新增）：
+  - `parseMcprRemoteHostId(remoteHostId)` 必须给出实例 id；`sessionId` 必填；
+  - 当前 supply 租约必须存在且未 abort；`activeOwnerScopeKey()` 与解析时一致；
+  - 型号与档位必须命中当前供给目录（`mekaEffortMetadata`）；
+  - 目标实例必须在本账号的实例列表里为 `supported && available`（`getMekaRouterService()
+    .listInstances()`）；读不到列表按瞬时失败，实例不存在/未运行按永久失败；
+  - endpoint 必须是远端可达的 HTTPS（拒绝 loopback / localhost / 非 HTTPS / 全尾点变体）；
+  - 不读取、也不声称有 PSB 的 occupancy/工作区记录；PSB 分支的校验不得被删。
+- 两条 transport 的 `assertWrite` 都在每次 wire 写入前复核租约、owner 会话、型号与档位；
+  跨型号/非法档位拒绝该回合（fail-closed），与“本机 Meka 代理舍弃非法档位继续发”有意不同。
+
 
 ### 3.3 准入与错误
 
@@ -123,13 +193,17 @@ getRemoteCodexTransport?: (remoteHostId: string, route?: RemoteCodexRouteHandle)
   `[REMOTE_PROVIDER_UPDATING]` 归为**可重试**、`[REMOTE_PROVIDER_UNSUPPORTED]` 归为**永久
   不可用**：
   - 瞬时／可重试（`[REMOTE_PROVIDER_UPDATING]`）：没有供给服务或当前凭证租约、租约已
-    abort（正在重领）、供给快照非 `ready`（连接中或空目录）、PSB 会话状态读取失败／超时／
-    状态 store 未装配、读状态期间供给被换掉，以及准入或写前校验期间目录里的 Meka provider
-    消失（来源正在重建）。它们表示「这一刻还确认不了」，用户稍后重试即可。
-  - 永久（`[REMOTE_PROVIDER_UNSUPPORTED]`）：非 `psb:` transport（含 `mcpr:` / SSH，不回落
-    网关）、device-link invoke 来源、PSB 会话非本人创建或非本人当前占用、工作区不可写
-    （他人占用／客户端离线／未就绪）、所选型号或档位不在当前供给目录（含被停用）、PSB
-    会话处于需要重绑的终态、endpoint 为 loopback／localhost／非 HTTPS（远端一定不可达）。
+    abort（正在重领）、owner 作用域变化 / 正在切号、供给快照非 `ready`（连接中或空目录）、
+    PSB 会话状态读取失败／超时／状态 store 未装配、MCPR 实例列表读取失败、读状态期间供给
+    被换掉，以及准入或写前校验期间目录里的 Meka provider 消失（来源正在重建）。它们表示
+    「这一刻还确认不了」，用户稍后重试即可。
+  - 永久（`[REMOTE_PROVIDER_UNSUPPORTED]`）：SSH transport（不回落网关）、未显式选择、
+    device-link invoke 来源、PSB 会话非本人创建或非本人当前占用、工作区不可写（他人占用／
+    客户端离线／未就绪）、MCPR 实例不属于本账号或未运行、所选型号或档位不在当前供给目录
+    （含被停用）、PSB 会话处于需要重绑的终态、endpoint 为 loopback／localhost／非 HTTPS
+    （远端一定不可达）。
+- **MCPR 与 PSB 是不同准入事实**：MCPR 没有服务端会话/工作区/占用记录，不得为“统一”而
+  复制 occupancy 断言；PSB 的本人占用/工作区可写校验也不得因 MCPR 分支而删除。
 - `providerId` 先 `trim` 归一化再判来源：显式来源可能是 `" meka "` 这类带空白的输入，入口
   只归一化一次，后续分支、routeKey 与错误信息都使用同一个值；否则会先命中 Meka 分支，再被
   未归一化的字符串比较误拒。
@@ -143,9 +217,9 @@ getRemoteCodexTransport?: (remoteHostId: string, route?: RemoteCodexRouteHandle)
   只换模型放行。内置 Cindy Meka 的 routeKey 固定含 session／remoteHost／model／lease
   revision，换模型必须重建远端任务（`[REMOTE_MODEL_SWITCH_ROUTE_CHANGE]`）。
 - 档位是两条 Meka transport 的有意差异：本机 Meka Responses 代理遇到不支持的
-  `reasoning.effort` 时**舍弃该字段继续发送**（保留其它 `reasoning` 字段）；PSB 远端 Meka
-  在 `writeLine` 前置校验里对非法档位直接**拒绝该回合**（fail-closed），避免静默改变用户
-  已选档位。
+  `reasoning.effort` 时**舍弃该字段继续发送**（保留其它 `reasoning` 字段）；PSB / MCPR
+  远端 Meka 在 `writeLine` 前置校验里对非法档位直接**拒绝该回合**（fail-closed），避免静默
+  改变用户已选档位。
 
 ## 4. Codex bridge 装载
 
@@ -175,6 +249,10 @@ getRemoteCodexTransport?: (remoteHostId: string, route?: RemoteCodexRouteHandle)
   语义是“别人/我的其他电脑调用这台电脑上的 Provider”，与本场景方向相反；P1 以“用户在远程
   工作区显式选择该来源”为同意，并在产品文档/后续 UI 说明 key 会下发到远端工作区。
 - 订阅 OAuth / refresh token 永不下发。
+- 内置 Cindy Meka 的 supply key 是 PSB 签发的**短期委托**（带 `expiresAt`、进程内拒绝
+  指纹），Host 只留在内存 material；`routeKey` 只含 lease revision 摘要。租约到期/轮换/
+  owner 切换会 abort 已建立 transport；已复制到远端进程的 key 仍无法由本机撤销（与 BYOK
+  同一边界，重建远端任务才换 key）。
 - Provider 分享不在本矩阵内：分享是 `agentDeviceId='share:<id>'` 的运行位置，PSB/MCPR 草稿
   已结构排除，不会出现在本机 Provider 目录。
 - key 生命周期 = 远端进程生命周期：本机关闭不影响已建立隧道里的远端进程；key 轮换/撤销没有
@@ -185,8 +263,44 @@ getRemoteCodexTransport?: (remoteHostId: string, route?: RemoteCodexRouteHandle)
 
 - **Orca 远端 Worker**：P1 继续 gateway-only（`orcaWorkerCreationService` 现有 `xd` 强制），
   非网关来源返回既有 `PROVIDER_ROUTE_UNAVAILABLE`；P2 与普通任务统一。
-- **渲染层矩阵**：P1 不新增置灰原因通道；不可表达来源由主进程在启动/切模型时给既有 IPC
-  文案。P2 再与 Claude/Pi 共用 placement 矩阵。
+- **渲染层矩阵（2026-12-04 第一版）**：`remoteCodexAvailability.ts` 的 placement 判据已被
+  模型选择器消费——`ChatInput` 把 `remoteHostId` 分类成 `psb` / `mcpr` / `ssh`，隧道
+  transport 上不可直接表达的来源在列表里置灰并在统一面板给出原因（订阅/代理/loopback
+  分别复用既有远端错误文案）。`ssh` 仍按“远端主机有自己的登录态”不套用本机目录矩阵。
+  完整 placement 矩阵（Claude/Pi 共用、跨 device-link）仍留到 P2。
+- **OpenAI-Codex 订阅来源（ChatGPT/Codex OAuth）**：远端不可直接表达，本轮**不**下发
+  OAuth token。选择器在选择前置灰并提示；主进程仍以
+  `[REMOTE_NATIVE_OAUTH_UNAVAILABLE]` fail closed。要真正可用，需要 MCPR/PSB 新增受鉴权的
+  HTTP forward/proxy mode（或服务端按 provider/model 签发可撤销 scoped credential），
+  属于跨仓协议变更；本仓不擅自发明隧道帧。
+
+#### 6.1 订阅/OAuth 来源的控制端代理方案（待协议，未实现）
+
+目标：让远端 Codex 能使用只在控制端成立的鉴权/改写能力（ChatGPT 订阅、`oauth-token`、
+openai-chat 桥、requestPath/modelIdRewrite、自定义 header、loopback），同时**不把 token、
+refresh token 或自定义 header 值写到远端**。
+
+推荐方案（控制端 egress，需 MCPR/PSB 协议支持）：
+
+1. 远端 capability bundle 启动一个只监听 `127.0.0.1` 的极小 Responses 代理，Codex spawn
+   的 `model_providers.<id>.base_url` 指向它；它不是通用 HTTP 代理，只接受
+   `POST /responses` 与允许的模型。
+2. 代理把请求通过**现有已鉴权 agent tunnel** 转发给控制端（新的 framed RPC，例如
+   `http_forward`：requestId / method / path / 受限 header 白名单 / body 流 / cancel）。
+   远端→控制端方向用隧道既有身份，不新增可被远端伪造的 bearer。
+3. 控制端收到后走本机既有 provider 路由（`resolveSessionRoute` / 本地 bridge），用本机
+   OAuth/headers 发真实上游，再把响应流按同一帧回传；连接关闭/租约撤销即中止上游请求。
+4. 计费/归属保持在控制端；远端进程只看到 `127.0.0.1` 代理地址，看不到端点、token 或
+   header 值。
+5. 失败语义：控制端离线/未登录 → 429/503 + 可行动错误；模型未授权 → 403；不支持的方法
+   一律拒绝（不是开放正向代理）。
+
+替代方案：服务端签发按 provider/model 限定、短 TTL 可撤销的 scoped credential（P2 已有
+`expiresAt` 预留）。对 ChatGPT 订阅后端通常不可行（其鉴权不接受第三方 scoped key），因此
+不能替代 egress 代理。
+
+在协议落地前，产品行为保持：隧道远端上的订阅/OAuth 来源在选择器里 disabled + 原因，
+主进程 fail closed；**不得**把 OAuth token 塞进 bridge `env` 充数。
 - **Provider 分享**：保持“Agent 在分享者电脑运行”；不在 PSB 上委托 key；如产品需要，P3 用
   scoped share token 或来源电脑代理。
 - **服务端 scoped credential**：P1 预留 `expiresAt`/失败语义；P2 由 Server 仓签发 TTL、按
@@ -208,10 +322,14 @@ getRemoteCodexTransport?: (remoteHostId: string, route?: RemoteCodexRouteHandle)
 - `remoteCodexRoute`：gateway / 组织 BYOK / 用户 key / 订阅 / openai-chat / requestPath /
   modelIdRewrite / loopback / mutation / 缺 key；断言 routeKey 不含明文 key、BYOK 不读
   gateway key、错误 marker 正确。
-- `remoteCodexRoute` 的本批 Meka 用例（与代码同批交付，按文件登记）：非 `psb:` transport
-  拒绝、非本人创建或占用的 PSB 会话拒绝、密钥只留主进程 material 而不进 handle／routeKey／
-  错误、`assertWrite` 对型号做前置校验（跨型号即拒绝该回合）、租约变化后旧 route 失效。
-  本节不列举具体用例名，用例数与通过状态，以及档位校验等未覆盖项见 §7.2。
+- `remoteCodexRoute` 的本批 Meka 用例（与代码同批交付，按文件登记）：SSH transport 拒绝、
+  PSB 上非本人创建或占用的会话拒绝、MCPR 上成功路由与实例/租约/owner 作用域分档、密钥只留
+  主进程 material 而不进 handle／routeKey／错误、`assertWrite` 对型号/档位做前置校验
+  （跨型号即拒绝该回合）、租约变化后旧 route 失效。本节不列举具体用例名，用例数与通过状态
+  见 §7.2 / §7.3。
+- `remoteCodexAvailability`：gateway / BYOK / 用户 key / 订阅 / openai-chat / requestPath /
+  modelIdRewrite / modelInterface / custom headers / loopback / 缺 key；managed Meka 仅在
+  `psb` / `mcpr` 可表达；每个不可用原因映射到 `control-plane-proxy` 或 `disabled`。
 - `mcprCodexCapability`：gateway route 参数逐字节不变；BYOK route 只含一个 provider 块、
   name≠OpenAI、key 只在 `env`、`extraArgs` 不含 key；`originator` 只进 `http_headers`。
 - `maker-core`：route handle 传到 transport；同一 remoteHostId 不同 routeKey 不共享 host；
@@ -255,9 +373,30 @@ getRemoteCodexTransport?: (remoteHostId: string, route?: RemoteCodexRouteHandle)
   `effort`／`reasoningEffort`）非法值的拒绝；目录里 Meka provider 被停用／消失的分支。
 - **`mekaScope` 交接线**：远端 transport 的消费侧已由 `mcprCodexTransport.test.ts` 覆盖
   （6 例，本批 +2：写前逐行 `assertWrite` 拒绝且不写底层流、租约 abort 后关流恰好一次）；
-  但 `maker-host/index.ts` 把路线 material 的 `mekaScope: routeMaterial?.mekaPsb` 透传给
+  但 `maker-host/index.ts` 把路线 material 的 `mekaScope: routeMaterial?.mekaLease` 透传给
   transport 的这一行仍未覆盖——删掉该行不会让任何用例变红（选项 optional，typecheck 也不拦）。
-- `codexProxyHost.test.ts` 388 例是本机 Codex 代理的回归基线，不覆盖 PSB 链路。
+  MCPR 分支本轮同样接线（`mekaLease` → `mekaScope`），同样只有 transport 侧用例。
+- `codexProxyHost.test.ts` 388 例是本机 Codex 代理的回归基线，不覆盖 PSB/MCPR 链路。
 - **未验证**：真实 PSB Meka 准入（真实 Connection JWT、上游 2xx）仍未实机验证。需在更新后
   的 Desktop 上由持有效 PSB 身份的账号走完「本人占用的 PSB 工作区 → Codex → Cindy Meka
   型号 → 发送」，确认 tunnel 建立且首轮推理 2xx；在此之前只登记合成用例与类型检查结论。
+
+### 7.3 内置 Cindy Meka 的 MCPR 准入验证现状（2026-12-04）
+
+- 通过：`remoteCodexRoute.test.ts` 46 例（含本批 MCPR Meka 10 例与 MCPR BYOK 1 例）、
+  `remoteCodexAvailability.test.ts` 26 例（含 managed-supply / placement 新用例）、
+  `agent-input-coordinator.test.ts` 的「PSB/MCPR Meka owner input guard」4 例（send/steer/
+  enqueue，PSB + MCPR 双路由）、`unifiedModelPanelRendering.test.tsx` 新增 1 例（MCPR
+  选择器置灰 + 原因）；`pnpm --filter desktop run typecheck` 通过。
+- 新增覆盖：MCPR 成功路径（handle 无秘密、material endpoint/key、`mekaLease.transport ===
+  'mcpr'`、实例读取一次）；routeKey 随 session/远端/型号/租约 revision 变化；`assertWrite`
+  跨型号、`collaborationMode.settings.model` 跨型号、非法档位拒绝、合法档位放行、租约 abort
+  后 `[REMOTE_PROVIDER_UPDATING]`；owner 作用域变化/切号边界；实例 `unavailable` 永久拒绝、
+  实例列表读不到可重试；未显式选择不接管；device-link / 缺会话 / 畸形实例 id；目录缺型号
+  与 loopback 双尾点；PSB 分支仍拒绝他人占用。
+- **未覆盖（只登记，不得宣称已验证）**：
+  - `maker-host/index.ts` 的 MCPR `mekaScope` 透传行（同 §7.2 的交接线）；
+  - 真实 MCPRouter 实例 + 真实 supply key 的端到端首轮推理 2xx；
+  - 目录里 Meka provider 被停用/消失时的 MCPR 分支（PSB 已有同类覆盖）；
+  - SSH 主机的旧订阅直连提示文案未改（仍用“SSH 远程会话”口径，属既有行为）。
+

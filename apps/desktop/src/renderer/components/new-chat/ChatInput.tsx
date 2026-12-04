@@ -399,6 +399,7 @@ import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { chatEligibleSourcesForModel, effectiveSourceIdForModel } from '@cindy/model-providers';
 import type { MekaModelFilterSelection } from '../../../shared/meka-model-filter';
 import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace';
+import { parseMcprRemoteHostId } from '../../../shared/meka-router';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { resolveTaskModelSwitchDraftWrite } from '@/lib/taskModelSwitchDraft';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
@@ -10390,10 +10391,18 @@ export function ChatInput({
                     mekaModelAllowlist={mekaModelAllowlist}
                     mekaModelAllowlistRefresh={mekaModelAllowlistRefresh}
                     mekaModelFilterExpected={mekaModelFilterExpected}
+                    // 隧道 remote(psb:/mcpr:)的 Meka 选择门禁:
+                    //  - PSB 仍需本人占用且本机主人输入(mekaPsbSelectionAllowed);
+                    //  - MCPR 不复制 PSB 占用语义,由 Host 的 owner/会话/型号租约与供给连接态
+                    //    决定(Meka 来源未连接时 ModelSelector 的 connected gate 会置灰);
+                    //  - SSH 与 device-link 继续隐藏 Meka(远端无 Host route / 非本机主人)。
                     mekaManagedSelectionBlocked={sharedGuest || (
                       (!!remoteHostId || mekaPsbDraft) &&
                       !(mekaPsbSelectionAllowed && !deviceLinkDeviceId &&
-                        (remoteHostId ? parsePsbRemoteHostId(remoteHostId) !== null : mekaPsbDraft))
+                        (remoteHostId
+                          ? parsePsbRemoteHostId(remoteHostId) !== null
+                          : mekaPsbDraft)) &&
+                      !(!deviceLinkDeviceId && !!remoteHostId && parseMcprRemoteHostId(remoteHostId) !== null)
                     )}
                     openRequest={modelPickerRequest}
                     toggleRequest={shortcutModelPickerToggleRequest}
@@ -10592,6 +10601,16 @@ export function ChatInput({
                     // 同理隐藏 openai-chat 桥接的 Codex 供应商(DeepSeek / Kimi / GLM 等):
                     // Responses→Chat 桥只挂在本地 codex-proxy,SSH 远程走 daemon 不经它。
                     excludeChatBridgedCodex={!!remoteHostId}
+                    // 隧道远端(psb:/mcpr:)的 Codex route 由本机 Host 物化:订阅 OAuth /
+                    // oauth-token / requestPath / 自定义 header / loopback 等需要控制端代理
+                    // 的来源在列表里置灰 + 说明(SSH 有自己的登录态,不传)。
+                    remoteCodexTransport={remoteHostId
+                      ? parsePsbRemoteHostId(remoteHostId) !== null
+                        ? 'psb'
+                        : parseMcprRemoteHostId(remoteHostId) !== null
+                          ? 'mcpr'
+                          : 'ssh'
+                      : undefined}
                     dense={effectiveDenseToolbar}
                     // 意图期与 activeModel 同一份目标快照(null = 跟随目标引擎默认路由);
                     // 无意图才回到会话 runtime 的 selectedProviderId。

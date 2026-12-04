@@ -1,14 +1,16 @@
 import type { ProviderView, RoutingDescriptor } from '@cindy/model-providers';
 import { isLoopbackProviderUrl } from '@cindy/model-providers';
 
+import { MEKA_MANAGED_MODEL_PROVIDER_ID } from './meka-model-supply-action';
+
 /**
  * Why a Provider/model cannot be expressed by a **remote** Codex app-server.
  *
- * This is the pure capability matrix shared by the Host resolver and (future) renderer
- * projection. It deliberately describes only what is expressible through the codex-bridge
- * spawn header: a single Responses provider block with an API key / gateway key. Transport
- * placement (`psb:` / `mcpr:`) and credential presence are compiled into the result by the
- * caller.
+ * This is the pure capability matrix shared by the Host resolver and the renderer projection.
+ * It deliberately describes only what is expressible through the codex-bridge spawn header:
+ * a single Responses provider block with an API key / gateway key / managed supply lease.
+ * Transport placement (`psb:` / `mcpr:`) and credential presence are compiled into the result
+ * by the caller.
  */
 export type RemoteCodexProviderUnavailableReason =
   | 'subscription-oauth'
@@ -24,11 +26,49 @@ export type RemoteCodexProviderUnavailableReason =
   | 'no-api-key'
   | 'unsupported-auth'
   | 'not-custom-routed'
+  | 'managed-supply-transport'
   | 'unknown-provider';
 
 export type RemoteCodexProviderAvailability =
-  | { ok: true; kind: 'gateway' | 'api-key' }
+  | { ok: true; kind: 'gateway' | 'api-key' | 'managed-supply' }
   | { ok: false; reason: RemoteCodexProviderUnavailableReason };
+
+/**
+ * How a missing capability could be made available without pretending it is already expressible.
+ *
+ * - `direct`: the Host can materialize endpoint + key today (gateway, organization BYOK, user
+ *   API-key connection, managed Cindy Meka supply on a tunnel transport).
+ * - `control-plane-proxy`: the request must leave the remote machine through the controlling
+ *   desktop (subscription OAuth, oauth-token refresh, local Responses→Chat bridge, request-path /
+ *   model-id rewriting, loopback-only upstreams, Host-stored custom headers). Stuffing the
+ *   token/header into the remote app-server would bypass revocation and ownership; the correct
+ *   fix is an MCPR/PSB proxy endpoint, which is a protocol decision, not a client switch.
+ * - `disabled`: no safe expression exists for remote Codex (no auth at all, unknown provider,
+ *   managed supply on a transport that cannot carry it).
+ */
+export type RemoteCodexUnavailablePlacement = 'control-plane-proxy' | 'disabled';
+
+const CONTROL_PLANE_PROXY_REASONS: ReadonlySet<RemoteCodexProviderUnavailableReason> = new Set([
+  'subscription-oauth',
+  'oauth-token',
+  'openai-chat',
+  'wire-protocol',
+  'request-path',
+  'model-id-rewrite',
+  'model-interface',
+  'custom-headers',
+  'loopback',
+]);
+
+/** Whether the reason describes a capability a controlling-desktop proxy could carry. */
+export function remoteCodexUnavailablePlacement(
+  reason: RemoteCodexProviderUnavailableReason,
+): RemoteCodexUnavailablePlacement {
+  return CONTROL_PLANE_PROXY_REASONS.has(reason) ? 'control-plane-proxy' : 'disabled';
+}
+
+/** Transport a route would actually run on. Managed supply only exists on tunnel transports. */
+export type RemoteCodexAvailabilityTransport = 'local' | 'ssh' | 'mcpr' | 'psb';
 
 export interface RemoteCodexProviderAvailabilityInput {
   providerId: string | null;
@@ -39,17 +79,52 @@ export interface RemoteCodexProviderAvailabilityInput {
   endpoint?: string | null;
   /** Host already verified that the Provider runtime has an injectable API key. */
   hasApiKey?: boolean;
+  /**
+   * Where the route would run. Managed Cindy Meka is only expressible on the two tunnel
+   * transports (`psb:` / `mcpr:`); SSH keeps its own machine login and local never materializes
+   * a remote route. Defaults to `mcpr` so existing callers keep the remote tunnel semantics.
+   */
+  transport?: RemoteCodexAvailabilityTransport;
+}
+
+/**
+ * The built-in managed supply (`Cindy Meka`) is not a user/organization Provider, so it never
+ * matches the custom-routing branch below. Its Host-side materialization is governed by the
+ * supply lease (owner / organization / deployment / model / effort) instead of a stored key.
+ */
+function isManagedMekaProvider(
+  providerId: string | null,
+  provider: RemoteCodexProviderAvailabilityInput['provider'],
+): boolean {
+  if (providerId !== MEKA_MANAGED_MODEL_PROVIDER_ID) return false;
+  return provider?.source === 'builtin'
+    && provider.auth?.method === 'managed'
+    && provider.routing?.codex?.authStrategy === 'api-key-header'
+    && provider.routing.codex.wireProtocol === 'openai-responses';
 }
 
 /**
  * `ok: api-key` means the Route can be materialized with an endpoint + bearer key and the
  * remote codex provider block; it does not prove that the upstream is reachable from PSB.
+ * `ok: managed-supply` means the Host own the credential lease (Cindy Meka) and will inject a
+ * short-lived supply key only after verifying the selected model/effort on that transport.
  */
 export function remoteCodexProviderAvailability(
   input: RemoteCodexProviderAvailabilityInput,
 ): RemoteCodexProviderAvailability {
   const providerId = input.providerId?.trim() || null;
   if (providerId === null || providerId === 'xd') return { ok: true, kind: 'gateway' };
+
+  if (providerId === MEKA_MANAGED_MODEL_PROVIDER_ID) {
+    if (!isManagedMekaProvider(providerId, input.provider)) {
+      return { ok: false, reason: 'unknown-provider' };
+    }
+    const transport = input.transport ?? 'mcpr';
+    if (transport !== 'psb' && transport !== 'mcpr') {
+      return { ok: false, reason: 'managed-supply-transport' };
+    }
+    return { ok: true, kind: 'managed-supply' };
+  }
 
   const provider = input.provider;
   if (!provider) return { ok: false, reason: 'unknown-provider' };

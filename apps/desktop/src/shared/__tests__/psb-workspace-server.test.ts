@@ -5,10 +5,16 @@
  * - 生产入口与可观察结果：main 用这些解析器读 PSB 响应与 IPC 入参；渲染层用同一套形状。
  *   解析错误的表现是「面板把坏数据画成半张卡」或「动作带着未知键发到 PSB」。
  * - Bug／规则依据：`docs/dev-rules/psb-remote-session-transport.md` §4（共享契约单一来源、
- *   IPC 边界校验）；PSB `remote-workspace-server.ts` 的强校验口径。
+ *   IPC 边界校验）；PSB `remote-workspace-server.ts` 的强校验口径与
+ *   `REMOTE_WORKSPACE_SERVER_UNITY_MODES` / `REMOTE_WORKSPACE_SERVER_UNITY_SOURCES`。
+ *   2026-12-04 生产回归：PSB 0.1.169 的 `unity.mode/source` 新字段被旧白名单整份拒绝，
+ *   面板因此显示「读取服务器状态失败」。
+ * - 现有覆盖缺口：旧用例只有不带 `mode/source` 的旧响应；新字段、非法枚举和 `unity` 未知键
+ *   都没有进入断言。
  * - 最小失败输入：`agentPort: '9000'`、动作带矛盾字段、旧 PSB 的 `{status:{...}}` 外壳、
- *   形状不完整的操作记录。
+ *   形状不完整的操作记录、`unity.mode: 'cloud'` / `unity.source: 'env'`。
  * - tier：unit（纯函数）。
+ * - 实测耗时：单文件 `vitest run` 墙钟约 1.6s（Windows，2026-12-04）。
  */
 
 import { describe, expect, it } from 'vitest';
@@ -100,10 +106,49 @@ describe('PSB 服务器管理共享契约', () => {
       redis: { host: '127.0.0.1', port: 13000, password: 'x' },
     })).not.toBeNull();
     expect(readPsbWorkspaceServerStatus({ ...STATUS, extra: true })).toBeNull();
+    // unity 只多放行 mode/source；其它未登记键仍整份拒绝。
+    expect(readPsbWorkspaceServerStatus({
+      ...STATUS,
+      unity: { ...STATUS.unity, address: '127.0.0.1:10000' },
+    })).toBeNull();
     expect(readPsbWorkspaceServerStatus({
       ...STATUS,
       runtime: { ...STATUS.runtime, services: [{ name: 'zagent', port: 0, state: 'running' }] },
     })).toBeNull();
+  });
+
+  it('Unity 状态：旧响应无 mode/source 仍接受，且不补出 undefined 键', () => {
+    const parsed = readPsbWorkspaceServerStatus(STATUS);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.unity).toStrictEqual(STATUS.unity);
+  });
+
+  it('Unity 状态：接受 mode/source 各自可选的闭集组合', () => {
+    for (const fields of [
+      { mode: 'local', source: 'playerPrefs' },
+      { mode: 'intranet', source: 'config' },
+      { mode: 'custom', source: 'default' },
+      { mode: 'local' },
+      { source: 'default' },
+    ] as const) {
+      expect(
+        readPsbWorkspaceServerStatus({ ...STATUS, unity: { ...STATUS.unity, ...fields } }),
+      ).toMatchObject({ unity: { ...STATUS.unity, ...fields } });
+    }
+  });
+
+  it('Unity 状态：mode/source 只认闭集，null/大小写不符/非字符串都拒绝', () => {
+    for (const unity of [
+      { ...STATUS.unity, mode: 'cloud' },
+      { ...STATUS.unity, mode: 'LOCAL' },
+      { ...STATUS.unity, mode: null },
+      { ...STATUS.unity, mode: 1 },
+      { ...STATUS.unity, source: 'env' },
+      { ...STATUS.unity, source: 'playerprefs' },
+      { ...STATUS.unity, source: null },
+    ]) {
+      expect(readPsbWorkspaceServerStatus({ ...STATUS, unity })).toBeNull();
+    }
   });
 
   it('动作入参按动作约束必填/禁止字段，并拒绝未知工作区 id', () => {

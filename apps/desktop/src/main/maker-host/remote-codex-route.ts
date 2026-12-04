@@ -12,7 +12,13 @@
  *     类型化报错,不把未鉴权请求打到网关;
  *   - 显式 Provider → 只接受可被远端 Codex Responses 直接表达的来源(组织 BYOK / 用户
  *     API key);订阅 OAuth、`openai-chat` 本地桥、requestPath / modelIdRewrite、loopback
- *     与用户自定义 header 一律在启动前拒绝;
+ *     与用户自定义 header 一律在启动前拒绝。这些来源不是"没实现",而是必须先由控制端
+ *     (本机)代理;把远端拿不到的 OAuth/header 硬塞进 spawn 会绕过撤销与归属边界,见
+ *     `docs/dev-rules/remote-model-route.md` §2.1;
+ *   - 内置 Cindy Meka 在两条隧道 transport(`psb:` / `mcpr:`)上直接表达,但凭据是
+ *     PSB 签发的短期 supply key,不落 handle:PSB 走本人会话/占用校验;MCPR 改用
+ *     「本机 owner 作用域 + 本会话 + 精确型号/档位 + 供给租约」,不复制 PSB 的占用语义。
+ *     租约失效会 abort 已建立的 transport,不再发送后续帧;
  *   - `routeKey` 只含不可逆摘要,不含明文 key。普通 route 不含 model(同一 endpoint/key 下
  *     可复用远端 host);内置 Cindy Meka 分支的 routeKey 固定含 session／remoteHost／model／
  *     lease revision,换模型必须重建远端任务。
@@ -32,6 +38,8 @@ import {
   psbWorkspaceWritable,
   type PsbSessionStatusResult,
 } from '../../shared/psb-remote-workspace.js';
+import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { mekaObject } from '../meka-psb/mekaPsbModelAccess.js';
 import { remoteCodexProviderAvailability } from '../../shared/remoteCodexAvailability.js';
@@ -77,8 +85,15 @@ export interface RemoteCodexRouteMaterial {
   envHeaders?: Record<string, string>;
   /** `envHeaders` 指向的环境变量名 → header 值。只在 bridge 首行 `env` 内下发。 */
   envValues?: Record<string, string>;
-  mekaPsb?: {
+  /**
+   * 内置 Cindy Meka 的租约绑定(两条隧道 transport 共用同一形状)。
+   *
+   * `assertWrite` 在每次 wire 写入前重新核对供给租约、owner 作用域、所选型号与档位;
+   * `signal` abort(租约轮换 / 到期 / owner 切换)时 transport 关闭,不再发送后续帧。
+   */
+  mekaLease?: {
     remoteHostId: string;
+    transport: 'psb' | 'mcpr';
     signal: AbortSignal;
     assertWrite(line?: string): void;
   };
@@ -108,9 +123,12 @@ export async function resolveRemoteCodexRoute(
   // 否则会先命中 Meka 分支、再被未 trim 的字符串比较误拒。
   const providerId = input.providerId?.trim() || null;
   if (transport !== 'local' && providerId && mekaManagedRouteSelected(providerId)) {
-    // mekaManagedRouteSelected 已经要求精确来源 id;非 psb 的任一 transport 都是永久不可用。
-    if (transport !== 'psb') throw mekaPsbRouteUnavailable();
-    const material = await materializeMekaPsbRoute(input);
+    if (transport !== 'psb' && transport !== 'mcpr') throw mekaRouteUnavailable(transport);
+    // mekaManagedRouteSelected 已经要求精确来源 id;两条隧道 transport 各用自己的准入:
+    // PSB 校验本人会话/占用,MCPR 校验 owner 作用域 + 本会话 + 租约,互不复制。
+    const material = transport === 'psb'
+      ? await materializeMekaPsbRoute(input)
+      : await materializeMekaMcprRoute(input);
     rememberRouteMaterial(material);
     return { routeKey: material.routeKey, credentialMode: material.credentialMode, mekaExactModel: true };
   }
@@ -119,7 +137,10 @@ export async function resolveRemoteCodexRoute(
   // 未显式指定来源时按模型的唯一归属推断；推断不出仍回落网关（gateway route 是
   // 历史默认）。显式来源一律以用户选择为准，不在这里改写。
   const resolvedProviderId = providerId || inferProviderIdForModel(input.model, CODEX_AGENT);
-  if (resolvedProviderId && mekaManagedRouteSelected(resolvedProviderId)) throw mekaPsbRouteUnavailable();
+  if (resolvedProviderId && mekaManagedRouteSelected(resolvedProviderId)) {
+    // 内置 Cindy Meka 只认显式选择:推断出 Meka 时不静默接管远端 host。
+    throw mekaRouteUnavailable(transport);
+  }
   const material =
     resolvedProviderId === null || resolvedProviderId === 'xd'
       ? materializeGatewayRoute()
@@ -148,9 +169,9 @@ export function readRemoteCodexRouteMaterial(
       `[REMOTE_CODEX_ROUTE_NOT_MATERIALIZED] remote Codex route material "${handle.routeKey}" has a different credential mode; start the remote task again`,
     );
   }
-  if (material.mekaPsb) {
-    if (remoteHostId !== material.mekaPsb.remoteHostId || handle.mekaExactModel !== true) throw mekaPsbRouteUnavailable();
-    material.mekaPsb.assertWrite();
+  if (material.mekaLease) {
+    if (remoteHostId !== material.mekaLease.remoteHostId || handle.mekaExactModel !== true) throw mekaRouteUnavailable();
+    material.mekaLease.assertWrite();
   }
   // 命中即刷新 LRU 顺序(仍不改变内容)。
   routeMaterials.delete(material.routeKey);
@@ -168,31 +189,61 @@ export function mekaManagedRouteSelected(providerId: string): boolean {
  * 复用既有可重试标记 `[REMOTE_PROVIDER_UPDATING]`(sessionCreateHandler 会转成
  * REMOTE_PROVIDER_UPDATING,界面提示稍后重试),不自造新错误码。
  */
-function mekaPsbRouteTransient(reason: string): Error {
+function mekaRouteTransient(reason: string): Error {
   return providerUpdating(MEKA_MODEL_SUPPLY_SOURCE_ID, reason);
 }
 
 /** 永久不可用:来源/transport/身份/工作区/型号与档位在远端不可表达。 */
-function mekaPsbRouteUnavailable(): Error {
-  return providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, 'requires explicit selection, a current connection, and your own occupied PSB Codex workspace');
+function mekaRouteUnavailable(transport?: 'psb' | 'mcpr' | 'ssh' | 'local'): Error {
+  if (transport === 'psb') {
+    return providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, 'requires explicit selection, a current connection, and your own occupied PSB Codex workspace');
+  }
+  if (transport === 'mcpr') {
+    return providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, 'requires explicit selection, a current connection, and one of your own running MCPRouter Codex instances');
+  }
+  return providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, 'requires explicit selection, a tunnel transport, and a current Cindy Meka connection');
 }
 
-async function materializeMekaPsbRoute(input: RemoteCodexRouteInput): Promise<RemoteCodexRouteMaterial> {
-  const psbSessionId = parsePsbRemoteHostId(input.remoteHostId);
+/**
+ * MCPR 上 Meka 的「owner / app-session / model」租约:
+ *
+ * - **owner**:本机已登录的 Cindy owner 作用域(`activeOwnerScopeKey()`,含 owner 代次)
+ *   + 供给自身的 PSB 身份租约;二者任一变化都视为租约轮换,当前连接必须重建。
+ * - **app-session**:`sessionId` 参与 routeKey,handle 不能跨会话复用。
+ * - **model**:精确型号 + 生效档位只在当前供给目录内;写前逐帧复核。
+ *
+ * 不复制 PSB 的 occupancy 语义:PSB 会话记录不存在于 MCPR,占用不是这里的身份事实。
+ */
+function currentMekaLease(): {
+  supply: NonNullable<ReturnType<typeof getMekaManagedSupply>>;
+  signal: AbortSignal;
+  ownerScope: string;
+} {
   const supply = getMekaManagedSupply();
   const signal = supply?.readCredentialSignal();
-  if (!psbSessionId || !input.sessionId || isDeviceLinkInvoke()) throw mekaPsbRouteUnavailable();
-  if (!supply || !signal) throw mekaPsbRouteTransient('has no current credential lease');
-  if (signal.aborted) throw mekaPsbRouteTransient('credential lease is being renewed');
+  if (!supply || !signal) throw mekaRouteTransient('has no current credential lease');
+  if (signal.aborted) throw mekaRouteTransient('credential lease is being renewed');
+  if (isAppSessionBoundaryPending()) throw mekaRouteTransient('is changing the signed-in session');
+  return { supply, signal, ownerScope: activeOwnerScopeKey() };
+}
 
-  const assertMekaCurrent = (effort?: unknown) => {
-    if (isDeviceLinkInvoke()) throw mekaPsbRouteUnavailable();
-    if (signal.aborted || getMekaManagedSupply() !== supply ||
-        supply.readCredentialSignal() !== signal || !mekaManagedRouteSelected(MEKA_MODEL_SUPPLY_SOURCE_ID)) {
-      throw mekaPsbRouteTransient('is reconnecting or its credential lease changed');
+/** 写前 / 取 key 前的统一租约与目录复核(两条 transport 共用)。 */
+function createMekaRouteGuard(
+  input: RemoteCodexRouteInput,
+  lease: ReturnType<typeof currentMekaLease>,
+  transport: 'psb' | 'mcpr',
+): (effort?: unknown) => void {
+  return (effort?: unknown) => {
+    if (isDeviceLinkInvoke()) throw mekaRouteUnavailable(transport);
+    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== lease.ownerScope) {
+      throw mekaRouteTransient('owner session changed');
     }
-    const snapshot = supply.readSnapshot();
-    if (snapshot.state !== 'ready') throw mekaPsbRouteTransient('is still connecting');
+    if (lease.signal.aborted || getMekaManagedSupply() !== lease.supply ||
+        lease.supply.readCredentialSignal() !== lease.signal || !mekaManagedRouteSelected(MEKA_MODEL_SUPPLY_SOURCE_ID)) {
+      throw mekaRouteTransient('is reconnecting or its credential lease changed');
+    }
+    const snapshot = lease.supply.readSnapshot();
+    if (snapshot.state !== 'ready') throw mekaRouteTransient('is still connecting');
     const model = snapshot.models.find(candidate => candidate.id === input.model);
     const access = readModelDisableOverrides();
     if (!model || isProviderDisabled(access, MEKA_MODEL_SUPPLY_SOURCE_ID) ||
@@ -204,16 +255,102 @@ async function materializeMekaPsbRoute(input: RemoteCodexRouteInput): Promise<Re
       throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, 'does not offer the selected reasoning effort');
     }
   };
-  assertMekaCurrent(input.mekaSelectedEffort);
+}
+
+/**
+ * supply 回包的 endpoint 必须是远端可达的 HTTPS origin:loopback / localhost / 0.0.0.0 在
+ * 远端一定不可达。URL 保留尾点(`https://localhost../v1` 的 hostname 是 `localhost..`);
+ * 只去一个尾点会残留 `localhost.` 而绕过本地判定。归一化去全部尾点,再重建一个只含 host
+ * 的 HTTPS URL 复用共享 loopback 判据(`isLoopbackProviderUrl` 自己不归一化尾点)。
+ */
+function mekaRouteEndpoint(credentials: { baseUrl: string }, transport: 'psb' | 'mcpr'): URL {
+  const endpoint = mekaResponsesBaseUrl(credentials.baseUrl);
+  const hostname = endpoint?.hostname.replace(/\.+$/, '') ?? '';
+  if (!endpoint || !hostname || hostname === 'localhost' || hostname.endsWith('.localhost') ||
+      hostname === '0.0.0.0' || hostname === '[::]' ||
+      hostname.startsWith('[::ffff:') || isLoopbackProviderUrl(`https://${hostname}/`)) {
+    throw mekaRouteUnavailable(transport);
+  }
+  return endpoint;
+}
+
+/** 每个 supply 租约一个单调 revision;租约换新 → routeKey 变 → 远端任务必须重建。 */
+function mekaLeaseRevision(signal: AbortSignal): number {
+  let revision = mekaLeaseRevisions.get(signal);
+  if (revision === undefined) {
+    revision = ++mekaNextLeaseRevision;
+    mekaLeaseRevisions.set(signal, revision);
+  }
+  return revision;
+}
+
+/** 写前逐帧校验型号 / 档位;跨型号直接拒绝该回合(fail-closed),与 PSB 同口径。 */
+function createMekaWriteAssertion(
+  input: RemoteCodexRouteInput,
+  transport: 'psb' | 'mcpr',
+  assertCurrent: (effort?: unknown) => void,
+): (line?: string) => void {
+  return (line) => {
+    assertCurrent();
+    if (line === undefined) return;
+    let request;
+    try { request = mekaObject(JSON.parse(line)); }
+    catch { throw mekaRouteUnavailable(transport); }
+    const params = mekaObject(request?.method && request.params);
+    if (!params) return;
+    const plan = mekaObject(mekaObject(params.collaborationMode)?.settings);
+    if ((request?.method === 'turn/start' && params.model !== input.model) ||
+        (params.model != null && params.model !== input.model) ||
+        (plan && plan.model !== input.model)) {
+      throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, 'does not offer the selected Codex model');
+    }
+    assertCurrent(params.effort);
+    assertCurrent(params.reasoningEffort);
+    if (plan) assertCurrent(plan.reasoning_effort);
+  };
+}
+
+/** MCPR 目标实例是否仍是本账号下 running/supported 的实例(生产默认经 routerService)。 */
+export type RemoteCodexMcprInstanceState = 'available' | 'unavailable' | 'unknown';
+type RemoteCodexMcprInstanceReader = (instanceId: string) => Promise<RemoteCodexMcprInstanceState>;
+let mcprInstanceReaderOverride: RemoteCodexMcprInstanceReader | undefined;
+
+/** 测试隔离:注入 MCPRouter 实例读取器(生产走 `getMekaRouterService().listInstances()`)。 */
+export function setRemoteCodexMcprInstanceReaderForTests(
+  reader: RemoteCodexMcprInstanceReader | undefined,
+): void {
+  mcprInstanceReaderOverride = reader;
+}
+
+async function readMcprInstanceState(instanceId: string): Promise<RemoteCodexMcprInstanceState> {
+  if (mcprInstanceReaderOverride) return mcprInstanceReaderOverride(instanceId);
+  try {
+    // 动态 import:本模块的单测不装载 electron/meka-settings 的完整模块图。
+    const { getMekaRouterService } = await import('../meka-settings/ipc.js');
+    const instance = (await getMekaRouterService().listInstances())
+      .find(candidate => candidate.id === instanceId);
+    return instance?.supported && instance.available ? 'available' : 'unavailable';
+  } catch {
+    // 读不到实例列表(未登录 / Router 不可达)≠ 实例被销毁;给可重试分类。
+    return 'unknown';
+  }
+}
+
+async function materializeMekaPsbRoute(input: RemoteCodexRouteInput): Promise<RemoteCodexRouteMaterial> {
+  const psbSessionId = parsePsbRemoteHostId(input.remoteHostId);
+  if (!psbSessionId || !input.sessionId || isDeviceLinkInvoke()) throw mekaRouteUnavailable('psb');
+  const lease = currentMekaLease();
+  const assertCurrent = createMekaRouteGuard(input, lease, 'psb');
+  assertCurrent(input.mekaSelectedEffort);
   let status: PsbSessionStatusResult | null;
   try {
     status = await getPsbSessionStatusStore()?.readMekaSessionForCredential(psbSessionId) ?? null;
   } catch {
     // 读失败 / 超时不是「会话已死」的判定:本轮无法确认远端身份,给可重试分类。
-    throw mekaPsbRouteTransient('could not read its PSB session status');
+    throw mekaRouteTransient('could not read its PSB session status');
   }
-  assertMekaCurrent(input.mekaSelectedEffort);
-  if (!status) throw mekaPsbRouteTransient('could not read its PSB session status');
+  assertCurrent(input.mekaSelectedEffort);
+  if (!status) throw mekaRouteTransient('could not read its PSB session status');
   const { session, workspace } = status;
   const occupancy = workspace.occupancy;
   // session.status 为 null = PSB 下发了 Cindy 还不认识的状态词:共享契约按「未知」处理
@@ -223,57 +360,72 @@ async function materializeMekaPsbRoute(input: RemoteCodexRouteInput): Promise<Re
       session.agentKind !== CODEX_AGENT || psbSessionNeedsRebind(session.status) ||
       !occupancy.occupied || !occupancy.byMe || !occupancy.personId || occupancy.personId !== session.createdBy.personId ||
       !psbWorkspaceWritable(workspace).ok) {
-    throw mekaPsbRouteUnavailable();
+    throw mekaRouteUnavailable('psb');
   }
 
-  const credentials = supply.readCredentials();
-  if (!credentials) throw mekaPsbRouteTransient('credential lease changed while preparing the route');
-  const endpoint = mekaResponsesBaseUrl(credentials.baseUrl);
-  // URL 保留尾点(`https://localhost../v1` 的 hostname 是 `localhost..`);只去一个尾点会残留
-  // `localhost.` 而绕过下面的本地判定。归一化去全部尾点,再重建一个只含 host 的 HTTPS URL
-  // 复用共享 loopback 判据(`isLoopbackProviderUrl` 自己不归一化尾点)。
-  const hostname = endpoint?.hostname.replace(/\.+$/, '') ?? '';
-  if (!endpoint || !hostname || hostname === 'localhost' || hostname.endsWith('.localhost') ||
-      hostname === '0.0.0.0' || hostname === '[::]' ||
-      hostname.startsWith('[::ffff:') || isLoopbackProviderUrl(`https://${hostname}/`)) throw mekaPsbRouteUnavailable();
-
-  let revision = mekaLeaseRevisions.get(signal);
-  if (revision === undefined) {
-    revision = ++mekaNextLeaseRevision;
-    mekaLeaseRevisions.set(signal, revision);
-  }
+  const credentials = lease.supply.readCredentials();
+  if (!credentials) throw mekaRouteTransient('credential lease changed while preparing the route');
+  const endpoint = mekaRouteEndpoint(credentials, 'psb');
+  const revision = mekaLeaseRevision(lease.signal);
   return {
     routeKey: digest(JSON.stringify([MEKA_MODEL_SUPPLY_SOURCE_ID, input.sessionId, input.remoteHostId, input.model, revision])),
     credentialMode: 'provider-oauth',
     authKind: 'api-key',
     endpoint: endpoint.href,
     get apiKey() {
-      assertMekaCurrent();
-      const current = supply.readCredentials();
-      if (!current) throw mekaPsbRouteTransient('credential lease changed while preparing the route');
+      assertCurrent();
+      const current = lease.supply.readCredentials();
+      if (!current) throw mekaRouteTransient('credential lease changed while preparing the route');
       return current.apiKey;
     },
-    mekaPsb: {
+    mekaLease: {
       remoteHostId: input.remoteHostId,
-      signal,
-      assertWrite(line) {
-        assertMekaCurrent();
-        if (line === undefined) return;
-        let request;
-        try { request = mekaObject(JSON.parse(line)); }
-        catch { throw mekaPsbRouteUnavailable(); }
-        const params = mekaObject(request?.method && request.params);
-        if (!params) return;
-        const plan = mekaObject(mekaObject(params.collaborationMode)?.settings);
-        if ((request?.method === 'turn/start' && params.model !== input.model) ||
-            (params.model != null && params.model !== input.model) ||
-            (plan && plan.model !== input.model)) {
-          throw providerUnsupported(MEKA_MODEL_SUPPLY_SOURCE_ID, 'does not offer the selected Codex model');
-        }
-        assertMekaCurrent(params.effort);
-        assertMekaCurrent(params.reasoningEffort);
-        if (plan) assertMekaCurrent(plan.reasoning_effort);
-      },
+      transport: 'psb',
+      signal: lease.signal,
+      assertWrite: createMekaWriteAssertion(input, 'psb', assertCurrent),
+    },
+  };
+}
+
+/**
+ * MCPR 上的 Cindy Meka:复用 supply 的 endpoint/key,但不借用 PSB 会话占用断言。
+ *
+ * 准入事实全部来自本进程:显式选择 + 当前 supply 租约 + owner 作用域 + 本会话 + 精确
+ * 型号/档位 + 目标实例仍是本账号下 running/supported 的 MCPRouter 实例。Key 只留在
+ * material 的 getter 里,不进 handle/routeKey/错误;租约 abort 时 transport 关闭。
+ */
+async function materializeMekaMcprRoute(input: RemoteCodexRouteInput): Promise<RemoteCodexRouteMaterial> {
+  const mcprInstanceId = parseMcprRemoteHostId(input.remoteHostId);
+  if (!mcprInstanceId || !input.sessionId || isDeviceLinkInvoke()) throw mekaRouteUnavailable('mcpr');
+  const lease = currentMekaLease();
+  const assertCurrent = createMekaRouteGuard(input, lease, 'mcpr');
+  assertCurrent(input.mekaSelectedEffort);
+
+  const instanceState = await readMcprInstanceState(mcprInstanceId);
+  if (instanceState === 'unavailable') throw mekaRouteUnavailable('mcpr');
+  if (instanceState === 'unknown') throw mekaRouteTransient('could not confirm its MCPRouter instance');
+  assertCurrent(input.mekaSelectedEffort);
+
+  const credentials = lease.supply.readCredentials();
+  if (!credentials) throw mekaRouteTransient('credential lease changed while preparing the route');
+  const endpoint = mekaRouteEndpoint(credentials, 'mcpr');
+  const revision = mekaLeaseRevision(lease.signal);
+  return {
+    routeKey: digest(JSON.stringify([MEKA_MODEL_SUPPLY_SOURCE_ID, input.sessionId, input.remoteHostId, input.model, revision])),
+    credentialMode: 'provider-oauth',
+    authKind: 'api-key',
+    endpoint: endpoint.href,
+    get apiKey() {
+      assertCurrent();
+      const current = lease.supply.readCredentials();
+      if (!current) throw mekaRouteTransient('credential lease changed while preparing the route');
+      return current.apiKey;
+    },
+    mekaLease: {
+      remoteHostId: input.remoteHostId,
+      transport: 'mcpr',
+      signal: lease.signal,
+      assertWrite: createMekaWriteAssertion(input, 'mcpr', assertCurrent),
     },
   };
 }

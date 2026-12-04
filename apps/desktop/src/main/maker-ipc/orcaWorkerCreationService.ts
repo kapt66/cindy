@@ -1536,7 +1536,12 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     }
 
     let workingDir = lead.workingDir ?? '';
-    if (params.workingDir !== undefined) {
+    // 显式 / 继承的 MCPRouter 目标（`mcpr:`）工作目录由 Host 的 `resolveWorkerTarget` 按
+    // 路由器注册表给出（finishWorkerCreation 的 `hostResolvedTarget` 优先），`working_dir`
+    // 在这条路径上只是契约明示被忽略的提示（`create_worker`：传 `remote_host_id` 时本参数
+    // 被忽略）。不能再拿它去本机 fs 或 SSH 池探测：`mcpr:` 不是 SSH host，首个 Worker 弹窗
+    // 按 Meka 目标带上的目录提示会让创建必失败。SSH Lead 的目录仍要在远端校验。
+    if (params.workingDir !== undefined && classifyRemoteSessionTransport(target.remoteHostId) !== 'mcpr') {
       const requested = typeof params.workingDir === 'string' ? params.workingDir : '';
       const paths = lead.remoteHostId ? path.posix : path;
       if (!requested || requested.length > 4096 || requested.includes('\0') || !paths.isAbsolute(requested)) {

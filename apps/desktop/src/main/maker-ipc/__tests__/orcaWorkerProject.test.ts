@@ -94,6 +94,8 @@ function ipcHarness(ssh = false) {
     workingDir: '/repo',
     workspaceKind: 'project',
     orcaRole: 'lead',
+    mekaProjectId: null as string | null,
+    mekaRoleId: null as string | null,
   };
   const worker = { ...lead, id: 'worker-session', orcaRole: 'worker' };
   const getSession = vi.fn(async () => lead);
@@ -217,6 +219,42 @@ describe('Worker project IPC cross-device boundary', () => {
       expect(h.remember).not.toHaveBeenCalled();
     },
   );
+
+  // 回归：Meka 项目绑定远程 MCPR 实例后，首个 Worker 弹窗把选中的实例目录当 `workingDir`
+  // 提示送出。它是 Worker 目标提示而不是本机项目选择，Host 的目标裁决在
+  // `resolveWorkerTarget`；若在这里按「本机项目只读」拒绝，远程 MCPR Lead 永远开不了协同。
+  it.each(creationChannels)(
+    'passes a Meka target directory hint through for a remote MCPRouter Lead through %s',
+    async (channel) => {
+      const h = ipcHarness();
+      h.getSession.mockResolvedValue({
+        ...h.lead,
+        remoteHostId: 'mcpr:instance-1',
+        mekaProjectId: 'project-1',
+        mekaRoleId: 'role-1',
+      });
+      const directory = path.resolve('mcpr-target');
+      const project = await h.options({ workingDir: directory }, false, channel);
+      expect(project.fields).toEqual({ workingDir: directory });
+      await project.remember();
+      expect(h.readContext).not.toHaveBeenCalled();
+      expect(h.probe).not.toHaveBeenCalled();
+      expect(h.remember).not.toHaveBeenCalled();
+      // 本机项目字段（worktree）仍不接受远端 Lead：Meka 提示只放宽 workingDir 提示。
+      await expect(
+        h.options({ worktree: { sourceBranch: 'main' } }, false, channel),
+      ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    },
+  );
+
+  it('still rejects a local workingDir selection for a non-Meka SSH Lead', async () => {
+    const h = ipcHarness(true);
+    await expect(
+      h.options({ workingDir: path.resolve('local-project') }, false),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(h.readContext).not.toHaveBeenCalled();
+    expect(h.remember).not.toHaveBeenCalled();
+  });
 
   // Parsing exposes only the extension fields and a deferred success callback. It must
   // not write history while validation/creation can still fail; register owns dispatch.

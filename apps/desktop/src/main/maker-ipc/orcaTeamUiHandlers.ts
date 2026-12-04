@@ -41,6 +41,23 @@ function parseWorkerModelGroup(value: unknown): string | undefined {
   return value.trim();
 }
 
+/**
+ * Worker 目标的显式远端身份（MCPRouter `mcpr:<instance.id>`）。
+ *
+ * 只做 wire 形状收窄；实例是否绑定项目、是否在线由 Host 的 `resolveWorkerTarget` 在
+ * Main 侧重核（提示不可信，resolver 返回注册表值）。畸形 `mcpr:` 保留给 resolver 报
+ * 明确的 MCPRouter 错误，不能在这里静默丢弃 —— 丢弃会退回本地 P4 Worker。
+ */
+function parseWorkerRemoteHostId(value: unknown): string | undefined {
+  // 旧控制端不带该字段 / 未选择目标时按「未指定」处理，由 Host 继承 Lead 位置。
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throwIpcError('INVALID_PARAMS', 'remoteHostId must be a string');
+  const remoteHostId = value.trim();
+  if (!remoteHostId) return undefined;
+  if (remoteHostId.length > 512) throwIpcError('INVALID_PARAMS', 'remoteHostId is too long');
+  return remoteHostId;
+}
+
 export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: OrcaTeamUiDeps): void {
   registry.handle(
     MAKER_INVOKE.SESSION_ENABLE_ORCA,
@@ -64,6 +81,7 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
         worktree?: unknown;
         projectPath?: unknown;
         agentDeviceId?: unknown;
+        remoteHostId?: unknown;
       };
       // 'acp' = the first Worker runs on a plugin engine (docs/plans/acp-plugin-bridge.md).
       const workerAgent: EngineKind =
@@ -80,6 +98,7 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
       if (body.deferDelegateTask !== undefined && typeof body.deferDelegateTask !== 'boolean') {
         throwIpcError('INVALID_PARAMS', 'deferDelegateTask must be a boolean');
       }
+      const remoteHostId = parseWorkerRemoteHostId(body.remoteHostId);
       const project = await deps.projectOptions(_e, leadSessionId, body);
       const result = await deps.enableOrca(leadSessionId, {
         ...project.fields,
@@ -98,6 +117,9 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
             : undefined,
         workerPermissionMode: body.workerPermissionMode,
         deferDelegateTask: body.deferDelegateTask,
+        // 首个 Worker 的显式远端目标（Meka 目标选择器选中的绑定 MCPRouter 实例）。
+        // 缺省 = 由 Host 按 Lead 位置裁决（远程 MCPR Lead 继承同一实例）。
+        ...(remoteHostId ? { remoteHostId } : {}),
         // 运行设备与那台上的目录(可选)；旧控制端不带，行为不变。
         ...(typeof body.executionDeviceId === 'string' && body.executionDeviceId.trim()
           ? {
@@ -212,6 +234,7 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
     }
     const project = await deps.projectOptions(_e, b.leadSessionId, b);
     await deps.assertLead(b.leadSessionId);
+    const remoteHostId = parseWorkerRemoteHostId(b.remoteHostId);
     const result = await deps.createWorker({
       ...project.fields,
       leadSessionId: b.leadSessionId,
@@ -226,6 +249,8 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
         typeof b.providerId === 'string' && b.providerId.trim().length > 0
           ? b.providerId.trim()
           : undefined,
+      // 显式远端目标（Meka 目标选择器选中的绑定 MCPRouter 实例）；缺省 = Lead 继承/本机。
+      ...(remoteHostId ? { remoteHostId } : {}),
       workerPermissionMode: b.workerPermissionMode,
       label: label.value,
       initialTask:

@@ -1,3 +1,19 @@
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：`createMekaWorkerTargetResolver` 是 `maker:session:enable-orca` /
+ *   `maker:worker:create` / MCP `create_worker` 共用的 Host 侧 Worker 目标唯一裁决点，结果决定
+ *   Worker 在哪个 transport、哪个目录启动，以及失败时返回给调用方的 IPC 错误码与文案。
+ * - Bug／规则依据：Meka 项目绑定远程 MCPR 实例后开启协同，首个 Worker 没有显式目标时按本地
+ *   P4 校验并报 `INVALID_PARAMS`（远程 Lead 的 `mcpr:` 身份没有传给 worker target）。规则见
+ *   docs/dev-rules/orca-team-architecture.md「MCPRouter（`mcpr:`）远端 Worker」与
+ *   docs/dev-rules/meka-whitelist-verification.md WL-4.2.1。
+ * - 现有覆盖缺口：原用例只覆盖显式 `requestedRemoteHostId`，没有覆盖远程 MCPR Lead 的继承、
+ *   非 MCPR 远端身份的明确拒绝，以及绑定/可用性失败不得回退本地 P4。
+ * - 最小失败输入：`lead.remoteHostId='mcpr:instance-1'` 且不带 `requestedRemoteHostId`；旧实现
+ *   直接进 P4 分支，对远端目标目录报 `Meka local Workers must use ...`。
+ * - tier：unit（纯依赖注入，无 fs / 网络）。
+ * - 实测耗时：单文件 vitest 内部 0.76s / 命令行墙钟约 1.9s。
+ */
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -19,15 +35,25 @@ const mekaLead = {
   remoteHostId: null,
 };
 
+/** 远程 MCPR Lead：Worker 目标应继承同一绑定实例，而不是回退本地 P4。 */
+const remoteMcprLead = {
+  ...mekaLead,
+  workingDir: '/workspace/project',
+  remoteHostId: 'mcpr:instance-1',
+};
+
 function createResolver(
   overrides: {
     p4RootPath?: string | null;
     extraDirs?: string[];
     bindings?: string[];
+    instanceIds?: string[];
     available?: boolean;
     supported?: boolean;
+    routerError?: string;
   } = {},
 ) {
+  const instanceIds = overrides.instanceIds ?? ['instance-1'];
   return createMekaWorkerTargetResolver({
     p4: {
       get: vi.fn(async () => ({
@@ -38,24 +64,28 @@ function createResolver(
       })),
     },
     router: {
-      listProjectBindings: vi.fn(async () => overrides.bindings ?? ['instance-1']),
-      listInstances: vi.fn(async () => [
-        {
-          id: 'instance-1',
-          instanceId: 'worker-one',
+      listProjectBindings: vi.fn(async () => {
+        if (overrides.routerError) throw new Error(overrides.routerError);
+        return overrides.bindings ?? instanceIds;
+      }),
+      listInstances: vi.fn(async () => {
+        if (overrides.routerError) throw new Error(overrides.routerError);
+        return instanceIds.map((id) => ({
+          id,
+          instanceId: id === 'instance-1' ? 'worker-one' : id,
           projectId: 'remote-project',
           projectName: 'Remote project',
           projectDescription: null,
           agentType: 'claude',
           agentMode: 'ask',
           status: overrides.available === false ? 'stopped' : 'running',
-          workspaceRef: '/workspace/project',
+          workspaceRef: id === 'instance-1' ? '/workspace/project' : `/workspace/${id}`,
           supported: overrides.supported !== false,
           available: overrides.available !== false && overrides.supported !== false,
-          remoteHostId: 'mcpr:instance-1',
-          workingDir: '/workspace/project',
-        },
-      ]),
+          remoteHostId: `mcpr:${id}`,
+          workingDir: id === 'instance-1' ? '/workspace/project' : `/workspace/${id}`,
+        }));
+      }),
     },
   });
 }
@@ -237,6 +267,41 @@ describe('Meka Worker target resolver', () => {
     ).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
   });
 
+  it('inherits a remote MCPR Lead host when no explicit Worker target is requested', async () => {
+    // 首个 Worker 弹窗仍会带 Meka 目标目录提示；远端目标必须用注册表解析结果，不采信提示，
+    // 也不能因为提示不是 P4 目录就退回本地校验。
+    await expect(
+      createResolver()({
+        lead: remoteMcprLead,
+        agent: 'claude-code',
+        requestedWorkingDir: '/workspace/forged',
+      }),
+    ).resolves.toEqual({
+      ok: true,
+      workingDir: '/workspace/project',
+      remoteHostId: 'mcpr:instance-1',
+    });
+  });
+
+  it('prefers an explicit Worker target over the Lead MCPRouter instance', async () => {
+    const resolve = createResolver({
+      bindings: ['instance-1', 'instance-2'],
+      instanceIds: ['instance-1', 'instance-2'],
+    });
+
+    await expect(
+      resolve({
+        lead: remoteMcprLead,
+        agent: 'codex',
+        requestedRemoteHostId: 'mcpr:instance-2',
+      }),
+    ).resolves.toEqual({
+      ok: true,
+      workingDir: '/workspace/instance-2',
+      remoteHostId: 'mcpr:instance-2',
+    });
+  });
+
   it('resolves a bound, available Claude, Codex or Pi MCPRouter instance', async () => {
     const resolve = createResolver();
 
@@ -296,6 +361,55 @@ describe('Meka Worker target resolver', () => {
         requestedRemoteHostId: 'mcpr:instance-1',
       }),
     ).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+  });
+
+  it('rejects a non-MCPRouter remote host instead of treating it as local', async () => {
+    // 远程 MCPR Lead 的继承目标若是 SSH host，不得回退本机 P4（即使请求目录就是 P4 root）。
+    const sshLead = { ...mekaLead, workingDir: '/srv/repo', remoteHostId: 'build-box-1' };
+    const inherited = await createResolver()({
+      lead: sshLead,
+      agent: 'codex',
+      requestedWorkingDir: 'C:\\P4',
+    });
+    expect(inherited).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect((inherited as { message: string }).message).toContain('MCPRouter');
+
+    // 显式传入 PSB 远端身份同样明确失败，不能被当成「未知字符串 = 本机」。
+    const explicitPsb = await createResolver()({
+      lead: mekaLead,
+      agent: 'claude-code',
+      requestedRemoteHostId: 'psb:workspace-1',
+    });
+    expect(explicitPsb).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect((explicitPsb as { message: string }).message).toContain('MCPRouter');
+  });
+
+  it('does not fall back to the local P4 workspace when the inherited instance cannot be used', async () => {
+    const request = {
+      lead: remoteMcprLead,
+      agent: 'claude-code' as const,
+      requestedWorkingDir: 'C:\\P4',
+    };
+
+    await expect(createResolver({ bindings: [] })(request)).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'INVALID_PARAMS',
+    });
+    await expect(createResolver({ supported: false })(request)).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'INVALID_PARAMS',
+    });
+    await expect(createResolver({ available: false })(request)).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'INVALID_PARAMS',
+    });
+    await expect(
+      createResolver({ bindings: ['instance-1'], instanceIds: [] })(request),
+    ).resolves.toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+    await expect(createResolver({ routerError: 'router down' })(request)).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'INVALID_PARAMS',
+    });
   });
 
   it('does not allow custom targets on ordinary Cindy sessions', async () => {

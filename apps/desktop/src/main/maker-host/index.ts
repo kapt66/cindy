@@ -2206,6 +2206,10 @@ export function getMaker(): Maker {
           return createMcprCodexTransport({
             instanceId: mcprInstanceId,
             buildHeader: () => buildRemoteCodexBridgeHeader(mcprInstanceId, routeMaterial),
+            // 内置 Cindy Meka 在 MCPR 上同样按供给租约/型号/档位逐帧校验;租约 abort 会关闭
+            // 这条 transport。PSB 的控制通道释放逻辑不适用于 MCPRouter(按实例缓存,由流
+            // 自身 close / bundleRelease 收口),所以这里只接 mekaScope。
+            mekaScope: routeMaterial?.mekaLease,
             logger: desktopMakerLogger,
           });
         }
@@ -2229,7 +2233,7 @@ export function getMaker(): Maker {
               openControlStream: () => openRemoteTunnel(remoteHostId, 'cc-mgr'),
             }),
             openStream: () => openRemoteTunnel(remoteHostId, 'codex-appserver'),
-            mekaScope: routeMaterial?.mekaPsb,
+            mekaScope: routeMaterial?.mekaLease,
             logger: desktopMakerLogger,
             // PSB 会话退休 / 重绑 / 停止时，数据面 transport 会 close；控制通道（`mode=cc-mgr`）
             // 在 `mcpr-codex-capability` 里按 `psb:<sessionId>` 缓存，只有流自己 close 才会被

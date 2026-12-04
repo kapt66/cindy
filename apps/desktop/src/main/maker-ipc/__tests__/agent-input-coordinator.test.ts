@@ -26,6 +26,7 @@ import { telegramQuestionOrigin, stampTelegramQuestionAnswer, TELEGRAM_QUESTION_
 import { FORWARDED_REQUEST_RECEIPT } from '../../../shared/forwardedRequest.js';
 import { BOT_GROUP_CLIENT_ID } from '../../../shared/botGroupChat.js';
 import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace.js';
+import { parseMcprRemoteHostId } from '../../../shared/meka-router.js';
 import { authorizeGroupTool, registerGroupToolAuthority } from '../botGroupToolAuthorization.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -21283,11 +21284,16 @@ describe('teammate relay review intent', () => {
 // - 最小失败输入：device-link 输入到 codex + `psb:` + Meka 托管来源的任务；修复前 wrapper 直接
 //   放行、assertInputAllowed 不抛错。
 // - tier：unit（文件内源码切片执行 + 注入端口是既有做法，本文件已在 test-hygiene 基线登记）。
-describe('PSB Meka owner input guard', () => {
+describe('PSB/MCPR Meka owner input guard', () => {
   const MEKA_PROVIDER = 'meka-managed-test';
   const PSB_MEKA_ROUTE = {
     agentKind: 'codex' as const,
     remoteHostId: 'psb:remote-session-1',
+    providerId: MEKA_PROVIDER,
+  };
+  const MCPR_MEKA_ROUTE = {
+    agentKind: 'codex' as const,
+    remoteHostId: 'mcpr:remote-instance-1',
     providerId: MEKA_PROVIDER,
   };
   const registerSource = REGISTER_SOURCE_TEXT;
@@ -21312,7 +21318,7 @@ describe('PSB Meka owner input guard', () => {
   };
 
   type MekaOwnerInputGuard = {
-    assertMekaManagedPsbOwnerInput(
+    assertMekaManagedRemoteOwnerInput(
       sessionId: string,
       input?: { sendOpts?: unknown; createOpts?: unknown },
     ): Promise<void>;
@@ -21323,10 +21329,11 @@ describe('PSB Meka owner input guard', () => {
     metaError?: Error;
     deviceLink: boolean;
   }): MekaOwnerInputGuard {
-    const guardSource = extract('const isMekaManagedPsbCodexRoute = (', 'const sendToAgentAccepted: typeof');
+    const guardSource = extract('const isMekaManagedRemoteCodexRoute = (', 'const sendToAgentAccepted: typeof');
     return new Function(
-      'maker', 'isDeviceLinkInvoke', 'parsePsbRemoteHostId', 'mekaManagedRouteSelected', 'throwIpcError',
-      compile(guardSource, '{ assertMekaManagedPsbOwnerInput }'),
+      'maker', 'isDeviceLinkInvoke', 'parsePsbRemoteHostId', 'parseMcprRemoteHostId',
+      'mekaManagedRouteSelected', 'throwIpcError',
+      compile(guardSource, '{ assertMekaManagedRemoteOwnerInput }'),
     )(
       {
         getSessionMeta: async () => {
@@ -21336,6 +21343,7 @@ describe('PSB Meka owner input guard', () => {
       },
       () => options.deviceLink,
       parsePsbRemoteHostId,
+      parseMcprRemoteHostId,
       (providerId: string) => providerId === MEKA_PROVIDER,
       throwIpcError,
     ) as MekaOwnerInputGuard;
@@ -21348,9 +21356,9 @@ describe('PSB Meka owner input guard', () => {
       'agentPrewarmer.markUsed(sessionId);',
     );
     return new Function(
-      'sendToAgentAcceptedUnlocked', 'assertMekaManagedPsbOwnerInput',
+      'sendToAgentAcceptedUnlocked', 'assertMekaManagedRemoteOwnerInput',
       compile(`${guardBody}return 'send-transaction';\n  };`, 'sendToAgentAccepted'),
-    )(async () => 'send-transaction', guard.assertMekaManagedPsbOwnerInput) as (
+    )(async () => 'send-transaction', guard.assertMekaManagedRemoteOwnerInput) as (
       ...args: unknown[]
     ) => Promise<unknown>;
   }
@@ -21371,7 +21379,7 @@ describe('PSB Meka owner input guard', () => {
     });
     return new Function(
       'assertReviewExternalInputAllowed', 'getDbClient', 'sessions', 'botSessionLinks', 'botProfiles',
-      'eq', 'botSessionInputBlockReason', 'throwIpcError', 'assertMekaManagedPsbOwnerInput',
+      'eq', 'botSessionInputBlockReason', 'throwIpcError', 'assertMekaManagedRemoteOwnerInput',
       compile(`const steerMember = ({${assertSource}});`, 'steerMember.assertInputAllowed'),
     )(
       async () => undefined,
@@ -21380,28 +21388,30 @@ describe('PSB Meka owner input guard', () => {
       () => undefined,
       () => null,
       throwIpcError,
-      guard.assertMekaManagedPsbOwnerInput,
+      guard.assertMekaManagedRemoteOwnerInput,
     ) as (sessionId: string) => Promise<void>;
   }
 
-  it('rejects device-link and shared-task input into a Meka-managed PSB Codex task', async () => {
-    const send = buildSendGuard(buildGuard({ route: PSB_MEKA_ROUTE, deviceLink: false }));
-    await expect(
-      send('task-1', 'hello', undefined, { fromDeviceLinkClient: true }),
-    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
-    // 共享任务访客的输入带 sharedTaskAuthor（persistUserMessage 上那份同样算数）。
-    await expect(
-      send('task-1', 'hello', undefined, {
-        persistUserMessage: { sharedTaskAuthor: { accountId: 'guest-account' } },
-      }),
-    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
-    // 会话行读失败时不能静默放行：本批已在手的 createOpts 仍能命中同一判据。
-    await expect(
-      buildGuard({ metaError: new Error('db unavailable'), deviceLink: true }).assertMekaManagedPsbOwnerInput(
-        'task-1',
-        { createOpts: PSB_MEKA_ROUTE },
-      ),
-    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  it('rejects device-link and shared-task input into a Meka-managed PSB/MCPR Codex task', async () => {
+    for (const route of [PSB_MEKA_ROUTE, MCPR_MEKA_ROUTE]) {
+      const send = buildSendGuard(buildGuard({ route, deviceLink: false }));
+      await expect(
+        send('task-1', 'hello', undefined, { fromDeviceLinkClient: true }),
+      ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      // 共享任务访客的输入带 sharedTaskAuthor（persistUserMessage 上那份同样算数）。
+      await expect(
+        send('task-1', 'hello', undefined, {
+          persistUserMessage: { sharedTaskAuthor: { accountId: 'guest-account' } },
+        }),
+      ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      // 会话行读失败时不能静默放行：本批已在手的 createOpts 仍能命中同一判据。
+      await expect(
+        buildGuard({ metaError: new Error('db unavailable'), deviceLink: true }).assertMekaManagedRemoteOwnerInput(
+          'task-1',
+          { createOpts: route },
+        ),
+      ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    }
   });
 
   it('keeps owner input and ordinary remote sessions on their existing path', async () => {
@@ -21418,7 +21428,7 @@ describe('PSB Meka owner input guard', () => {
     // 读会话行失败按「无法确认」处理，不把一次 DB 抖动升级成所有远控 send 的硬失败。
     await expect(
       buildGuard({ metaError: new Error('db unavailable'), deviceLink: false })
-        .assertMekaManagedPsbOwnerInput('task-3'),
+        .assertMekaManagedRemoteOwnerInput('task-3'),
     ).resolves.toBeUndefined();
   });
 
@@ -21445,13 +21455,13 @@ describe('PSB Meka owner input guard', () => {
     parsed: { createOpts?: unknown },
   ) => Promise<void> {
     const gateSource = extract(
-      'await assertMekaManagedPsbOwnerInput(sid, {',
+      'await assertMekaManagedRemoteOwnerInput(sid, {',
       '      assertCurrentInputGeneration();',
     );
     return new Function(
-      'assertMekaManagedPsbOwnerInput',
+      'assertMekaManagedRemoteOwnerInput',
       compile(`async function enqueueGate(sid, inputSessionRow, parsed) {\n${gateSource}\n}`, 'enqueueGate'),
-    )(guard.assertMekaManagedPsbOwnerInput) as (
+    )(guard.assertMekaManagedRemoteOwnerInput) as (
       sid: string,
       inputSessionRow: unknown,
       parsed: { createOpts?: unknown },
@@ -21481,7 +21491,7 @@ describe('PSB Meka owner input guard', () => {
     });
     const input = createInputEnqueueHarness(h.coordinator, {
       remote: true,
-      assertMekaManagedPsbOwnerInput: gate,
+      assertMekaManagedRemoteOwnerInput: gate,
     });
     await expect(input.enqueue({}, sid, psbItem)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
@@ -21498,7 +21508,7 @@ describe('PSB Meka owner input guard', () => {
     // 2) 顺序约束（源码级）：门禁必须在附件物化（落本地临时文件）与写队列之前；「继续任务」
     //    那条入队路径同样在其后。否则请求虽然被拒，队首仍会留下一个永不投递的失败项。
     const enqueueHandler = extract('MAKER_INVOKE.INPUT_ENQUEUE,', 'MAKER_INVOKE.INPUT_COMPACT,');
-    const gateAt = enqueueHandler.indexOf('assertMekaManagedPsbOwnerInput(');
+    const gateAt = enqueueHandler.indexOf('assertMekaManagedRemoteOwnerInput(');
     expect(gateAt).toBeGreaterThanOrEqual(0);
     expect(gateAt).toBeLessThan(enqueueHandler.indexOf('materializeQueuedOssAttachmentsDeferred('));
     expect(gateAt).toBeLessThan(enqueueHandler.indexOf('inputCoordinator.enqueue('));

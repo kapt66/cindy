@@ -64,6 +64,16 @@ export const PSB_WORKSPACE_SERVER_SERVICE_STATES = ['running', 'stopped', 'unkno
 
 export type PsbWorkspaceServerServiceState = (typeof PSB_WORKSPACE_SERVER_SERVICE_STATES)[number];
 
+/** Unity 实际生效的服务器地址模式（与 PSB `REMOTE_WORKSPACE_SERVER_UNITY_MODES` 同词）。 */
+export const PSB_WORKSPACE_SERVER_UNITY_MODES = ['local', 'intranet', 'custom'] as const;
+
+export type PsbWorkspaceServerUnityMode = (typeof PSB_WORKSPACE_SERVER_UNITY_MODES)[number];
+
+/** Unity 地址事实来源（与 PSB `REMOTE_WORKSPACE_SERVER_UNITY_SOURCES` 同词）。 */
+export const PSB_WORKSPACE_SERVER_UNITY_SOURCES = ['playerPrefs', 'config', 'default'] as const;
+
+export type PsbWorkspaceServerUnitySource = (typeof PSB_WORKSPACE_SERVER_UNITY_SOURCES)[number];
+
 export const PSB_WORKSPACE_SERVER_LIMITS = Object.freeze({
   maxTextLength: 512,
   maxPathLength: 4_096,
@@ -144,10 +154,19 @@ export interface PsbWorkspaceServerRuntimeStatus {
   readonly services: readonly PsbWorkspaceServerServiceStatus[];
 }
 
+/**
+ * Unity 工程里服务器地址的**实际生效值**。
+ *
+ * 0.1.169 起的 PSB 在 `value` 之外下发 `mode` / `source`，页面据此显示「本机 / 内网 / 自定义」
+ * 与地址来自哪里，而不是只显示一个文件值；旧 PSB 响应可不带这两个键（可选字段），缺省时
+ * 页面降级按 `value` 展示。
+ */
 export interface PsbWorkspaceServerUnityStatus {
   readonly projectPath: string;
   readonly configPath: string;
   readonly value: string | null;
+  readonly mode?: PsbWorkspaceServerUnityMode;
+  readonly source?: PsbWorkspaceServerUnitySource;
 }
 
 export interface PsbWorkspaceServerStatus {
@@ -455,7 +474,12 @@ function readRuntimeStatus(value: unknown): PsbWorkspaceServerRuntimeStatus | nu
 }
 
 function readUnityStatus(value: unknown): PsbWorkspaceServerUnityStatus | null {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['projectPath', 'configPath', 'value'])) return null;
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ['projectPath', 'configPath', 'value', 'mode', 'source'])
+  ) {
+    return null;
+  }
   if (!isAbsolutePathLike(value.projectPath, PSB_WORKSPACE_SERVER_LIMITS.maxPathLength)) {
     return null;
   }
@@ -463,10 +487,28 @@ function readUnityStatus(value: unknown): PsbWorkspaceServerUnityStatus | null {
     return null;
   }
   if (!isOptionalNote(value.value, PSB_WORKSPACE_SERVER_LIMITS.maxTextLength)) return null;
+  if (
+    value.mode !== undefined &&
+    (typeof value.mode !== 'string' ||
+      !(PSB_WORKSPACE_SERVER_UNITY_MODES as readonly string[]).includes(value.mode))
+  ) {
+    return null;
+  }
+  if (
+    value.source !== undefined &&
+    (typeof value.source !== 'string' ||
+      !(PSB_WORKSPACE_SERVER_UNITY_SOURCES as readonly string[]).includes(value.source))
+  ) {
+    return null;
+  }
   return {
     projectPath: value.projectPath,
     configPath: value.configPath,
     value: value.value ? (value.value as string) : null,
+    ...(value.mode === undefined ? {} : { mode: value.mode as PsbWorkspaceServerUnityMode }),
+    ...(value.source === undefined
+      ? {}
+      : { source: value.source as PsbWorkspaceServerUnitySource }),
   };
 }
 

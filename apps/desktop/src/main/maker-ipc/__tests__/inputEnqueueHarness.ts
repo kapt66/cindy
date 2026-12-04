@@ -153,7 +153,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
-  assertMekaManagedPsbOwnerInput?: (
+  assertMekaManagedRemoteOwnerInput?: (
     sessionId: string,
     input: { sessionRoute?: unknown; createOpts?: unknown },
   ) => Promise<void>;
@@ -178,7 +178,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     markManualSchedulerContinuation,
     resumeInterruptedScheduleRun,
     // PSB Meka 主人门禁默认放行：本 harness 关注队列语义；门禁判据由调用方注入。
-    assertMekaManagedPsbOwnerInput: options.assertMekaManagedPsbOwnerInput ?? (async () => {}),
+    assertMekaManagedRemoteOwnerInput: options.assertMekaManagedRemoteOwnerInput ?? (async () => {}),
     getSessionFsSnapshot: options.getSessionFsSnapshot ?? (async () => ({ planModeEnabled: false })),
     schedulerQueueBridgeHolder: schedulerBridge,
     schedulerQueuedPromptDiscardWatchers: discardWatchers,
