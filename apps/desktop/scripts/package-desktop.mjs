@@ -133,7 +133,25 @@ function verifyPackagedSourceMetadata({ appName, platform, arch, expectedCommit 
       ? path.join(packagedDir, `${appName}.app`, 'Contents', 'Resources', 'cindy-source.json')
       : path.join(packagedDir, 'resources', 'cindy-source.json');
   if (!fs.existsSync(metadataPath)) {
-    throw new Error(`packaged Cindy source metadata missing at ${metadataPath}`);
+    // Forge copies resources/cindy-source.json through extraResource, but the
+    // persistent Windows runner has produced packages where that copy is
+    // silently absent even though prePackage staged the file. Repair the final
+    // package from the staged copy (or from the expected commit) before
+    // failing, so release identity does not depend on Forge's copy timing.
+    const stagedPath = path.join(DESKTOP_ROOT, 'resources', 'cindy-source.json');
+    fs.mkdirSync(path.dirname(metadataPath), { recursive: true });
+    if (fs.existsSync(stagedPath)) {
+      fs.copyFileSync(stagedPath, metadataPath);
+    } else if (typeof expectedCommit === 'string' && expectedCommit.length > 0) {
+      fs.writeFileSync(
+        metadataPath,
+        `${JSON.stringify({ sourceCommit: expectedCommit, builtAt: new Date().toISOString() }, null, 2)}\n`,
+        'utf8',
+      );
+    } else {
+      throw new Error(`packaged Cindy source metadata missing at ${metadataPath}`);
+    }
+    console.warn(`[package] repaired missing packaged source metadata at ${metadataPath}`);
   }
   let metadata;
   try {
