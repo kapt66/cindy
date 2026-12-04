@@ -22490,6 +22490,7 @@
       "permissionRestoreWindowUnavailable": "Die Standardberechtigung für Worker konnte nicht wiederhergestellt werden. Öffne das Hauptfenster von Cindy auf dem Computer, auf dem sich die Aufgabe befindet, und versuche es erneut",
       "noAvailableModels": "Kein {{agent}}-Modell verfügbar. Prüfe die Anbieterverbindung und die Zugangsdaten in den Einstellungen.",
       "savedModelUnavailable": "Das gespeicherte Modell oder seine Quelle ist nicht verfügbar.",
+      "providerModelMismatch": "Der ausgewählte Anbieter {{provider}} bietet das Modell {{model}} nicht an. Wählen Sie vor dem Erstellen des Workers ein passendes Anbieter/Modell-Paar.",
       "pluginEngineNoWorktree": "Worker mit Plugin-Engine können keinen Worktree verwenden. Deaktiviere die Worktree-Option, um diesen Worker zu erstellen.",
       "reselectModel": "Modell auswählen",
       "effortLabel": "Denkintensität",
@@ -22499,6 +22500,7 @@
       "enableCollabSubmit": "Zusammenarbeit starten",
       "target": {
         "label": "Worker target",
+        "unavailable": "MCPRouter-Ziele konnten nicht geladen werden. Der MCPRouter-Dienst ist möglicherweise nicht verfügbar; bitte später erneut versuchen.",
         "none": "Configure a P4 root or bind an available MCPRouter instance",
         "p4Root": "Local · configured P4 root",
         "localDirectory": "Local · {{name}}",

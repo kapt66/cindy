@@ -33,6 +33,31 @@ export interface CodexRouteSpawnArgsInput {
 
 const ROUTE_PROVIDER_ID = 'cindy_gateway';
 
+/** host-egress route 的 env_key 名；值只是让 Codex 有东西可送，**不是**凭证。 */
+export const CODEX_EGRESS_API_KEY_ENV = 'XDT_CODEX_EGRESS_KEY';
+
+/**
+ * host-egress route 的 provider override：base_url 指向**远端 loopback** 上的
+ * `mode=host-egress` 代理（`http://127.0.0.1:<port>/<handle>/v1`），鉴权用占位 key。
+ *
+ * 真正的订阅 token 由控制端在收到 framed request 后注入；远端 app-server 的 argv、
+ * env、磁盘都不出现 token。`name` 不能是 "OpenAI"，否则 Codex 会对这条第三方
+ * Responses 上游启用远端压缩（上游不支持）。
+ */
+export function buildCodexEgressSpawnArgs(endpoint: string): string[] {
+  const provider = ROUTE_PROVIDER_ID;
+  return [
+    '-c', 'features.code_mode_only=true',
+    '-c', `model_provider="${provider}"`,
+    '-c', `model_providers.${provider}.name="Cindy Provider"`,
+    '-c', `model_providers.${provider}.base_url=${codexTomlString(endpoint)}`,
+    '-c', `model_providers.${provider}.wire_api="responses"`,
+    '-c', `model_providers.${provider}.env_key="${CODEX_EGRESS_API_KEY_ENV}"`,
+    '-c', `model_providers.${provider}.supports_websockets=false`,
+    '-c', 'features.enable_request_compression=false',
+  ];
+}
+
 /** header 名/值里的 CR/LF 会截断或注入额外 TOML 结构,统一压成单行空格。 */
 function sanitizeHeaderText(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').trim();

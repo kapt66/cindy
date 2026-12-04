@@ -240,6 +240,17 @@ export function buildLocalProviderRoutingContext(views: ProviderView[], modelReg
         ),
         localOnlyForSsh:
           isLocalOnlyProviderForAgent(provider, agent),
+        // Main-only remote Codex admission (MCPR / SSH worker preflight): same descriptor
+        // shape the remote route resolver consumes. Never projected to renderer / discovery.
+        ...(agent === 'codex' && provider.routing.codex
+          ? {
+              remoteCodexRoute: {
+                source: provider.source,
+                authMethod: provider.auth.method,
+                routing: provider.routing.codex,
+              },
+            }
+          : {}),
       };
     });
 

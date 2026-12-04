@@ -199,11 +199,12 @@ import {
   writeCodexHistoryHasProductPrompt,
 } from './session-storage.js';
 import { desktopMakerLogger } from './logger-adapter.js';
-import { guardedOutboundFetch } from './outbound-fetch.desktop.js';
+import { guardedOutboundFetch, outboundFetch } from './outbound-fetch.desktop.js';
 import { captureCodexLocalAuthPolicy, needsClaudeMidConversationSystemFallback, resolveConnectedDefaultProviderIdForModel } from './provider-route.js';
 import { resolveSessionCcDebugFile, trackSessionCcDebugFile } from '../logger.js';
 import { resetProviderModelAutoRefreshCooldowns } from './provider-model-auto-refresh.js';
 import { createMcprCodexTransport, createSshDaemonTransport } from './codex-remote-transport.js';
+import { createRemoteCodexEgress } from './remote-codex-egress.js';
 import { getThinkingEnabledFromMemory } from './newMakerDefaultsCache.js';
 import { registerUsagePricing, clearUsagePricing } from './model-usage-pricing.js';
 import { getSessionFastMode } from './session-effort-store.js';
@@ -284,7 +285,7 @@ import {
   settleLocalPiPackageRuntimeSnapshot,
   type PiPackageRuntimeInvalidationSnapshot,
 } from './pi-package-runtime-invalidation.js';
-import { clearChatgptBridgeCredentialCache, getChatgptBridgeAuthForDispatch } from './anthropic-responses-bridge-host.js';
+import { clearChatgptBridgeCredentialCache, getChatgptBridgeAuthForDispatch, invalidateChatgptBridgeAuth } from './anthropic-responses-bridge-host.js';
 import {
   getDesktopSelectableCatalog,
   getDesktopProviderService,
@@ -2196,6 +2197,44 @@ export function getMaker(): Maker {
         // 契约见 docs/dev-rules/remote-model-route.md §3。
         const routeMaterial = route ? readRemoteCodexRouteMaterial(route, remoteHostId) : undefined;
         const transport = classifyRemoteSessionTransport(remoteHostId);
+        // 订阅 OAuth：route 只含元数据；真正的 token 由 egress 在每次 dispatch 前向
+        // 本机凭证链现取。egress 在 transport bootstrap 里先于 bridge header 启动，
+        // 拿到远端 loopback 代理地址；transport 终态时关闭它。
+        const egressRoute = routeMaterial?.egress;
+        const egress = egressRoute
+          ? createRemoteCodexEgress(
+              {
+                remoteHostId: egressRoute.remoteHostId,
+                sessionId: egressRoute.sessionId,
+                providerId: egressRoute.providerId,
+                model: egressRoute.model,
+                upstream: egressRoute.upstream,
+                credentialRevision: egressRoute.credentialRevision,
+              },
+              {
+                openStream: () => openRemoteTunnel(remoteHostId, 'host-egress'),
+                readCredential: async () => {
+                  const auth = await getChatgptBridgeAuthForDispatch(egressRoute.providerId);
+                  return {
+                    accessToken: auth.accessToken,
+                    accountId: auth.accountId,
+                    canDispatch: auth.canDispatch,
+                  };
+                },
+                fetchImpl: outboundFetch as unknown as typeof fetch,
+                onUpstreamAuthFailure: async (failure) => {
+                  await invalidateChatgptBridgeAuth(failure, egressRoute.providerId);
+                },
+                isDispatchAllowed: () =>
+                  activeOwnerScopeKey() === egressRoute.ownerScope && !isAppSessionBoundaryPending(),
+                onAudit: (event) => {
+                  // Metadata only: no prompt/response body, no header/token values.
+                  desktopMakerLogger.info('remote codex oauth egress request', { ...event });
+                },
+                logger: desktopMakerLogger,
+              },
+            )
+          : undefined;
         if (transport === 'mcpr') {
           const mcprInstanceId = parseMcprRemoteHostId(remoteHostId);
           if (!mcprInstanceId) {
@@ -2205,11 +2244,13 @@ export function getMaker(): Maker {
           }
           return createMcprCodexTransport({
             instanceId: mcprInstanceId,
-            buildHeader: () => buildRemoteCodexBridgeHeader(mcprInstanceId, routeMaterial),
+            buildHeader: (egressEndpoint) =>
+              buildRemoteCodexBridgeHeader(mcprInstanceId, routeMaterial, egressEndpoint),
             // 内置 Cindy Meka 在 MCPR 上同样按供给租约/型号/档位逐帧校验;租约 abort 会关闭
             // 这条 transport。PSB 的控制通道释放逻辑不适用于 MCPRouter(按实例缓存,由流
             // 自身 close / bundleRelease 收口),所以这里只接 mekaScope。
             mekaScope: routeMaterial?.mekaLease,
+            egress,
             logger: desktopMakerLogger,
           });
         }
@@ -2227,13 +2268,15 @@ export function getMaker(): Maker {
           const codexTransport = createMcprCodexTransport({
             instanceId: psbSessionId,
             transportLabel: 'PSB',
-            buildHeader: () => buildTunnelRemoteCodexBridgeHeader({
+            buildHeader: (egressEndpoint) => buildTunnelRemoteCodexBridgeHeader({
               remoteHostId,
               route: routeMaterial,
+              egressEndpoint,
               openControlStream: () => openRemoteTunnel(remoteHostId, 'cc-mgr'),
             }),
             openStream: () => openRemoteTunnel(remoteHostId, 'codex-appserver'),
             mekaScope: routeMaterial?.mekaLease,
+            egress,
             logger: desktopMakerLogger,
             // PSB 会话退休 / 重绑 / 停止时，数据面 transport 会 close；控制通道（`mode=cc-mgr`）
             // 在 `mcpr-codex-capability` 里按 `psb:<sessionId>` 缓存，只有流自己 close 才会被

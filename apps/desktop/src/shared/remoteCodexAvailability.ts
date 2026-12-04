@@ -30,8 +30,16 @@ export type RemoteCodexProviderUnavailableReason =
   | 'unknown-provider';
 
 export type RemoteCodexProviderAvailability =
-  | { ok: true; kind: 'gateway' | 'api-key' | 'managed-supply' }
+  | { ok: true; kind: 'gateway' | 'api-key' | 'managed-supply' | 'host-egress' }
   | { ok: false; reason: RemoteCodexProviderUnavailableReason };
+
+/**
+ * Whether the remote transport can carry a **controlling-desktop egress proxy**
+ * (`agent-tunnel` `mode=host-egress`). This is runtime-version dependent, so the
+ * renderer and the Host read it from the remote instance/session capability and pass
+ * it in; absence means "unknown" and must be treated exactly like unsupported.
+ */
+export type RemoteCodexOauthEgressSupport = 'supported' | 'unsupported' | 'unknown';
 
 /**
  * How a missing capability could be made available without pretending it is already expressible.
@@ -67,13 +75,39 @@ export function remoteCodexUnavailablePlacement(
   return CONTROL_PLANE_PROXY_REASONS.has(reason) ? 'control-plane-proxy' : 'disabled';
 }
 
+/**
+ * The only subscription upstream the Host egress proxy implements today is the
+ * ChatGPT/Codex backend. Other OAuth passthrough providers (xAI, …) are a different
+ * token family and must not be enabled by the same capability flag.
+ */
+function isSubscriptionOauthUpstream(upstream: string | null | undefined): boolean {
+  if (!upstream) return false;
+  try {
+    const url = new URL(upstream);
+    return url.protocol === 'https:' &&
+      url.hostname === 'chatgpt.com' &&
+      url.pathname.replace(/\/+$/, '') === '/backend-api/codex';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `provider.auth.native` is present on codex account providers (OpenAI multi-account
+ * connections) but not on every ProviderView shape; declare it here so this pure
+ * module does not depend on the full provider type.
+ */
+type RemoteCodexProviderView = Pick<ProviderView, 'id' | 'source' | 'auth' | 'routing'> & {
+  auth?: { method?: string; native?: string };
+};
+
 /** Transport a route would actually run on. Managed supply only exists on tunnel transports. */
 export type RemoteCodexAvailabilityTransport = 'local' | 'ssh' | 'mcpr' | 'psb';
 
 export interface RemoteCodexProviderAvailabilityInput {
   providerId: string | null;
   /** Active-catalog ProviderView; omit for gateway / unknown. */
-  provider?: Pick<ProviderView, 'id' | 'source' | 'auth' | 'routing'> | null;
+  provider?: RemoteCodexProviderView | null;
   model: string;
   /** Resolved endpoint, when the caller already has it (e.g. `decision.upstreamOverride`). */
   endpoint?: string | null;
@@ -85,6 +119,13 @@ export interface RemoteCodexProviderAvailabilityInput {
    * a remote route. Defaults to `mcpr` so existing callers keep the remote tunnel semantics.
    */
   transport?: RemoteCodexAvailabilityTransport;
+  /**
+   * Whether the target tunnel runtime advertises `mode=host-egress` (the controlling
+   * desktop forwards the Responses request and injects subscription OAuth only in Host
+   * memory). `unknown` (default) is treated as unsupported: a missing capability is not
+   * evidence of support, and silently enabling an OAuth row would fail at start.
+   */
+  oauthEgress?: RemoteCodexOauthEgressSupport;
 }
 
 /**
@@ -128,7 +169,24 @@ export function remoteCodexProviderAvailability(
 
   const provider = input.provider;
   if (!provider) return { ok: false, reason: 'unknown-provider' };
-  if (provider.auth?.method === 'oauth') return { ok: false, reason: 'subscription-oauth' };
+  if (provider.auth?.method === 'oauth') {
+    // Subscription OAuth is never copied to the remote machine. It becomes expressible
+    // only through the Host egress proxy, and only when the target runtime advertises
+    // the additive `host-egress` tunnel mode. Otherwise the row stays disabled with the
+    // existing subscription reason (the picker explains it); the Host fails closed.
+    const routing = provider.routing?.codex;
+    const oauthPassthrough = routing?.authStrategy === 'oauth-passthrough';
+    const nativeChatgpt = provider.id === 'openai' || provider.auth?.native === 'codex';
+    if (
+      input.oauthEgress === 'supported'
+      && oauthPassthrough
+      && nativeChatgpt
+      && isSubscriptionOauthUpstream(routing?.upstream ?? input.endpoint)
+    ) {
+      return { ok: true, kind: 'host-egress' };
+    }
+    return { ok: false, reason: 'subscription-oauth' };
+  }
   if (provider.source !== 'user' && provider.source !== 'organization') {
     return { ok: false, reason: 'not-custom-routed' };
   }

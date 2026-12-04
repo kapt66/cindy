@@ -3309,6 +3309,172 @@ describe('OrcaWorkerCreationService', () => {
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
   });
 
+  // 2026-12-04 用户实测：MCPR 目标 + CindyMeka 渠道 + Meka supply 型号
+  // （gpt-6.2-sol）开启子 Worker 仍报 PROVIDER_ROUTE_UNAVAILABLE。根因：MCPR Codex
+  // Worker 创建曾强制 gateway-only（显式来源非 xd 直接拒绝、并把 providerId 改写成 xd），
+  // 与已经支持 MCPR Meka 的 remote-codex-route 分叉。本用例锁定：显式 Meka 来源不要求
+  // 本机 Gateway key，providerId 原样持久化，交给 Host route resolver 做最终准入。
+  it('creates a remote MCPRouter Codex Worker on the selected Cindy Meka source', async () => {
+    const { deps, service } = createDeps({
+      // 本机没有 AI Gateway key 也不能挡住 Meka（Meka 用 supply 短期 key，不用网关 key）。
+      readClaudeApiKey: vi.fn((): string | null => null),
+      getAvailableModels: vi.fn((agent: AgentKind) => (
+        agent === 'codex'
+          ? [{ id: 'gpt-6.2-sol', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }]
+          : []
+      )),
+      getLeadSessionRow: vi.fn(async () => ({
+        id: 'lead-1',
+        agentKind: 'codex' as const,
+        workspaceKind: 'project' as const,
+        workingDir: '/workspace/project',
+        mekaProjectId: null,
+        model: 'gpt-6.2-sol',
+        effort: 'medium',
+        permissionMode: 'default',
+        fastMode: false,
+        providerId: 'meka',
+        remoteHostId: 'mcpr:instance-1',
+      })),
+      getProviderRoutingContext: vi.fn(async () => providerRoutingContext({
+        codex: [{
+          id: 'meka',
+          name: 'Cindy Meka',
+          models: ['gpt-6.2-sol'],
+          requiresExplicitRoute: true,
+          effortMetaByModel: { 'gpt-6.2-sol': { efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' } },
+          remoteCodexRoute: {
+            source: 'builtin',
+            authMethod: 'managed',
+            routing: { upstream: '', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' },
+          },
+        }],
+      })),
+      resolveWorkerTarget: vi.fn(async () => ({
+        ok: true as const,
+        workingDir: '/workspace/project',
+        remoteHostId: 'mcpr:instance-1',
+      })),
+    });
+
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1',
+      role: 'developer',
+      agent: 'codex',
+      model: 'gpt-6.2-sol',
+      providerId: 'meka',
+      label: 'developer',
+      remoteHostId: 'mcpr:instance-1',
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      resolved: {
+        providerId: 'meka',
+        model: 'gpt-6.2-sol',
+        remoteHostId: 'mcpr:instance-1',
+      },
+    });
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'codex',
+      providerId: 'meka',
+      model: 'gpt-6.2-sol',
+      remoteHostId: 'mcpr:instance-1',
+    }));
+  });
+
+  // 与上一条同一矩阵的**正向**：目标 MCPR runtime 广告 host-egress 能力时，订阅 OAuth
+  // （chatgpt/ 前缀的 subscription-direct 模型）必须通过创建前准入；真正的 token 仍由
+  // Host egress 在请求时现取，Worker 创建只持久化来源与模型。
+  it('creates a remote MCPRouter Codex Worker on an OAuth source when host-egress is advertised', async () => {
+    const model = 'chatgpt/gpt-6.2-sol';
+    const { deps, service } = createDeps({
+      getAvailableModels: vi.fn((agent: AgentKind) => (
+        agent === 'codex' ? [{ id: model, efforts: ['high'], defaultEffort: 'high' }] : []
+      )),
+      getRemoteCodexEgressSupport: vi.fn(async () => 'supported' as const),
+      getProviderRoutingContext: vi.fn(async () => providerRoutingContext({
+        codex: [{
+          id: 'openai',
+          name: 'OpenAI-Codex',
+          models: [model],
+          remoteCodexRoute: {
+            source: 'builtin',
+            authMethod: 'oauth',
+            routing: { upstream: 'https://chatgpt.com/backend-api/codex', authStrategy: 'oauth-passthrough' },
+          },
+        }],
+      })),
+      resolveWorkerTarget: vi.fn(async () => ({
+        ok: true as const,
+        workingDir: '/workspace/project',
+        remoteHostId: 'mcpr:instance-1',
+      })),
+    });
+
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1',
+      role: 'developer',
+      agent: 'codex',
+      model,
+      providerId: 'openai',
+      label: 'developer',
+      remoteHostId: 'mcpr:instance-1',
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      resolved: { providerId: 'openai', model, remoteHostId: 'mcpr:instance-1' },
+    });
+    expect(deps.getRemoteCodexEgressSupport).toHaveBeenCalledWith('mcpr:instance-1');
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'codex', providerId: 'openai', model, remoteHostId: 'mcpr:instance-1',
+    }));
+  });
+
+  // 同一张能力矩阵的负向：OAuth 订阅来源在 MCPR 上仍不可直接表达，创建前 fail closed，
+  // 并带稳定 reason（确定性回归信号，不用本地化文案）。
+  it('rejects a remote MCPRouter Codex Worker for an OAuth source with a structured reason', async () => {
+    const { deps, service } = createDeps({
+      getAvailableModels: vi.fn((agent: AgentKind) => (
+        agent === 'codex' ? [{ id: 'gpt-6.2-astra', efforts: ['high'], defaultEffort: 'high' }] : []
+      )),
+      getProviderRoutingContext: vi.fn(async () => providerRoutingContext({
+        codex: [{
+          id: 'openai',
+          name: 'OpenAI-Codex',
+          models: ['gpt-6.2-astra'],
+          remoteCodexRoute: {
+            source: 'builtin',
+            authMethod: 'oauth',
+            routing: { upstream: 'https://chatgpt.com/backend-api/codex', authStrategy: 'oauth-passthrough' },
+          },
+        }],
+      })),
+      resolveWorkerTarget: vi.fn(async () => ({
+        ok: true as const,
+        workingDir: '/workspace/project',
+        remoteHostId: 'mcpr:instance-1',
+      })),
+    });
+
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1',
+      role: 'developer',
+      agent: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      label: 'developer',
+      remoteHostId: 'mcpr:instance-1',
+    })).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+      message: expect.stringContaining('[MCPR_CODEX_ROUTE:subscription-oauth]'),
+    });
+
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
   it('inherits and persists the Meka project and role binding for a Worker', async () => {
     const { deps, service } = createDeps({
       getLeadSessionRow: vi.fn(async () => ({

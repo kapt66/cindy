@@ -223,6 +223,7 @@ describe('maker session CREATE_SESSION IPC handler', () => {
     ['[REMOTE_PROVIDER_UPDATING] provider "p" credentials are being updated; retry in a moment', 'REMOTE_PROVIDER_UPDATING'],
     ['[REMOTE_CODEX_ROUTE_NOT_MATERIALIZED] remote Codex route material "x" is not available in this host process; start the remote task again', 'REMOTE_PROVIDER_UPDATING'],
     ['[REMOTE_PROVIDER_UNSUPPORTED] provider "p" has no claude-code route on this desktop', 'REMOTE_PROVIDER_UNSUPPORTED'],
+    ['[REMOTE_CODEX_OAUTH_EGRESS_UNSUPPORTED] provider "openai" needs a remote runtime with host-egress support', 'REMOTE_PROVIDER_UNSUPPORTED'],
     ['[REMOTE_NATIVE_OAUTH_UNAVAILABLE] Anthropic subscription is not connected on this desktop', 'REMOTE_NATIVE_OAUTH_UNAVAILABLE'],
     ['[CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE] /repo/.claude/settings.json sets ANTHROPIC_BASE_URL', 'CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE'],
     // 轮 40-w4-t3 HIGH:远端 Pi 会话启动时 Cindy AI gateway 未就绪 —— 必须映射

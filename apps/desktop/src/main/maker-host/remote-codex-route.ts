@@ -29,6 +29,7 @@
 
 import { createHash } from 'node:crypto';
 
+import type { ProviderView } from '@cindy/model-providers';
 import type { RemoteCodexRouteHandle, RemoteCodexRouteInput } from '@cindy/maker-core';
 import { isLoopbackProviderUrl, isModelDisabled, isProviderDisabled } from '@cindy/model-providers';
 
@@ -43,10 +44,13 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionS
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { mekaObject } from '../meka-psb/mekaPsbModelAccess.js';
 import { remoteCodexProviderAvailability } from '../../shared/remoteCodexAvailability.js';
-import type { RemoteCodexProviderUnavailableReason } from '../../shared/remoteCodexAvailability.js';
+import type {
+  RemoteCodexOauthEgressSupport,
+  RemoteCodexProviderUnavailableReason,
+} from '../../shared/remoteCodexAvailability.js';
 import { getActiveCatalog } from './active-catalog.js';
 import { readClaudeApiKey } from './auth-adapters.js';
-import { buildCodexGatewayBaseUrl } from './codex-gateway-config.desktop.js';
+import { buildCodexGatewayBaseUrl, CODEX_OAUTH_UPSTREAM } from './codex-gateway-config.desktop.js';
 import { readModelDisableOverrides } from './model-disable-store.js';
 import {
   getProviderRouteCredentialRevision,
@@ -70,9 +74,10 @@ export interface RemoteCodexRouteMaterial {
   /** 与 `RemoteCodexRouteHandle.routeKey` 相同的不可逆指纹。 */
   routeKey: string;
   credentialMode: 'gateway-key' | 'provider-oauth';
-  authKind: 'gateway-key' | 'api-key';
+  authKind: 'gateway-key' | 'api-key' | 'host-egress';
   endpoint: string;
-  apiKey: string;
+  /** gateway / api-key route 的 key；host-egress 不携带（token 只在 egress 闭包里现取）。 */
+  apiKey?: string;
   /**
    * 非密钥 header(字面值)。值可以进 codex `-c` 参数,但仍不得出现在 bridge 日志里。
    * header 名保持 Host 解析出的原始大小写。
@@ -85,6 +90,23 @@ export interface RemoteCodexRouteMaterial {
   envHeaders?: Record<string, string>;
   /** `envHeaders` 指向的环境变量名 → header 值。只在 bridge 首行 `env` 内下发。 */
   envValues?: Record<string, string>;
+  /**
+   * 订阅 OAuth 的控制端 egress route。
+   *
+   * `endpoint` / `apiKey` 在这里都不是有效上游：远端只拿到 egress 隧道启动后返回的
+   * loopback 地址；token 只在 `remote-codex-egress` 的闭包里现取，永不下发。
+   */
+  egress?: {
+    providerId: string;
+    model: string;
+    /** 固定的订阅上游基址；egress 只允许向它发请求。 */
+    upstream: string;
+    remoteHostId: string;
+    sessionId: string;
+    /** 解析时的 owner 作用域；每次 dispatch 前复核，变化即拒绝。 */
+    ownerScope: string;
+    credentialRevision: number;
+  };
   /**
    * 内置 Cindy Meka 的租约绑定(两条隧道 transport 共用同一形状)。
    *
@@ -471,8 +493,11 @@ async function materializeProviderRoute(
   if (!routing) {
     throw providerUnsupported(providerId, 'has no Codex route on this desktop');
   }
-  // 订阅登录态只在本机 agent 进程里,永不下发;先判它才能给出准确的「仅本机」原因。
-  if (provider.auth?.method === 'oauth') throw providerNativeOauth(providerId);
+  // 订阅 OAuth：token 永不下发。只有目标 transport 明确声明 `mode=host-egress`
+  // （远端 runtime 广告能力）时才物化成控制端 egress route；否则类型化拒绝。
+  if (provider.auth?.method === 'oauth') {
+    return await materializeOauthEgressRoute(input, providerId, provider);
+  }
   if (routing.disabled) {
     throw providerUnsupported(providerId, 'route is disabled; update or re-enable it first');
   }
@@ -605,6 +630,127 @@ async function materializeProviderRoute(
   };
 }
 
+/**
+ * 远端 runtime 是否能把 Responses 请求转回控制端（`agent-tunnel mode=host-egress`）。
+ *
+ * 能力来自 tunnel 目标自身，不由 Cindy 版本推断：
+ *   - MCPR：server 把 runtime `/health` 的 `hostEgress` 合并进实例行（加性字段）；
+ *     读不到实例 / 字段缺失 = `unknown`（可重试），明确 `false` = `unsupported`。
+ *   - PSB：现网 remote-client 尚未实现本 mode，恒 `unsupported`；实现时只需在同一
+ *     会话状态 DTO 里广告能力，本函数加一条读取。
+ */
+type RemoteCodexOauthEgressSupportReader = (
+  transport: 'psb' | 'mcpr',
+  remoteHostId: string,
+) => Promise<RemoteCodexOauthEgressSupport>;
+let oauthEgressSupportOverride: RemoteCodexOauthEgressSupportReader | undefined;
+
+/** 测试隔离：注入远端 egress 能力读取器。 */
+export function setRemoteCodexOauthEgressSupportForTests(
+  reader: RemoteCodexOauthEgressSupportReader | undefined,
+): void {
+  oauthEgressSupportOverride = reader;
+}
+
+export async function readRemoteCodexOauthEgressSupport(
+  transport: 'psb' | 'mcpr',
+  remoteHostId: string,
+): Promise<RemoteCodexOauthEgressSupport> {
+  if (oauthEgressSupportOverride) return oauthEgressSupportOverride(transport, remoteHostId);
+  if (transport === 'psb') return 'unsupported';
+  const instanceId = parseMcprRemoteHostId(remoteHostId);
+  if (!instanceId) return 'unsupported';
+  try {
+    // 动态 import：本模块单测不装载 electron/meka-settings 的完整模块图。
+    const { getMekaRouterService } = await import('../meka-settings/ipc.js');
+    const instance = (await getMekaRouterService().listInstances())
+      .find(candidate => candidate.id === instanceId);
+    if (!instance || !instance.supported || !instance.available) return 'unsupported';
+    return instance.capabilities?.hostEgress === true ? 'supported' : 'unknown';
+  } catch {
+    // 读不到实例列表（未登录 / Router 不可达）≠ 能力不存在；给可重试分类。
+    return 'unknown';
+  }
+}
+
+/**
+ * 订阅 OAuth route 的物化：**不复制任何 token**，只冻结远端 egress 需要的元数据。
+ *
+ * 真正的 access token 由 `remote-codex-egress` 在每次 dispatch 前用
+ * `getChatgptBridgeAuthForDispatch(providerId)` 现取（带 owner/账号代次证明），
+ * 只在 Host 内存里拼 Authorization 头。route material 里只有上游 origin、模型和
+ * 会话绑定，远端拿到的是 egress 隧道启动后返回的 loopback 地址。
+ */
+async function materializeOauthEgressRoute(
+  input: RemoteCodexRouteInput,
+  providerId: string,
+  provider: Pick<ProviderView, 'id' | 'source' | 'auth' | 'routing'>,
+): Promise<RemoteCodexRouteMaterial> {
+  const transport = classifyRemoteSessionTransport(input.remoteHostId);
+  if (transport !== 'psb' && transport !== 'mcpr') throw providerNativeOauth(providerId);
+  if (isDeviceLinkInvoke()) {
+    throw providerUnsupported(providerId, 'cannot carry a signed-in subscription from a device-link invoke');
+  }
+  const routing = provider.routing[CODEX_AGENT];
+  if (!routing || routing.authStrategy !== 'oauth-passthrough') {
+    throw providerUnsupported(providerId, 'is not an OAuth passthrough Codex route on this desktop');
+  }
+  if (routing.upstream !== CODEX_OAUTH_UPSTREAM) {
+    // Pin the only upstream this token may reach. A different OAuth origin is either a
+    // provider family this egress proxy does not implement or a catalog drift; both
+    // must fail before any request instead of sending the token somewhere new.
+    throw providerUnsupported(providerId, 'does not route to the supported subscription upstream');
+  }
+  if (provider.id !== 'openai' && provider.auth?.native !== 'codex') {
+    throw providerUnsupported(providerId, 'is not an OpenAI-Codex subscription account');
+  }
+  if (isProviderRouteMutationInProgress(providerId)) throw providerUpdating(providerId);
+
+  const support = await readRemoteCodexOauthEgressSupport(transport, input.remoteHostId);
+  if (support === 'unknown') {
+    throw providerUpdating(providerId, 'could not confirm that the remote runtime supports subscription egress');
+  }
+  if (support !== 'supported') throw providerOauthEgressUnsupported(providerId);
+  if (!input.sessionId) {
+    throw providerUnsupported(providerId, 'has no app session to bind the subscription credential to');
+  }
+  const availability = remoteCodexProviderAvailability({
+    providerId,
+    provider,
+    model: input.model,
+    endpoint: routing.upstream,
+    hasApiKey: true,
+    transport,
+    oauthEgress: support,
+  });
+  if (!availability.ok) throw providerAvailabilityError(providerId, availability.reason);
+
+  const credentialRevision = getProviderRouteCredentialRevision(providerId);
+  return {
+    routeKey: digest(JSON.stringify([
+      'host-egress',
+      providerId,
+      input.sessionId,
+      input.remoteHostId,
+      input.model,
+      credentialRevision,
+    ])),
+    credentialMode: 'provider-oauth',
+    authKind: 'host-egress',
+    // 仅用于日志/诊断；远端 spawn 时真正的 base_url 来自 egress 隧道。
+    endpoint: routing.upstream,
+    egress: {
+      providerId,
+      model: input.model,
+      upstream: routing.upstream,
+      remoteHostId: input.remoteHostId,
+      sessionId: input.sessionId,
+      ownerScope: activeOwnerScopeKey(),
+      credentialRevision,
+    },
+  };
+}
+
 function providerAvailabilityError(
   providerId: string,
   reason: RemoteCodexProviderUnavailableReason,
@@ -695,6 +841,19 @@ function providerUpdating(
 function providerNativeOauth(providerId: string): Error {
   return new Error(
     `[REMOTE_NATIVE_OAUTH_UNAVAILABLE] provider "${providerId}" uses a subscription login that stays on this desktop; pick a gateway or API-key model for the remote session`,
+  );
+}
+
+/**
+ * 目标 transport 不支持控制端 egress（旧 MCPR runtime / 现网 PSB / 能力字段缺失）。
+ *
+ * 这是**永久**分类，但与 `REMOTE_NATIVE_OAUTH_UNAVAILABLE` 不同：它说的是「这台远端
+ * 运行时还没这个通道」，下一步是升级远端 runtime（或换来源），而不是「订阅永远不能在
+ * 远端用」。主进程会把它当 provider unsupported 处理；渲染层按同一原因置灰。
+ */
+function providerOauthEgressUnsupported(providerId: string): Error {
+  return new Error(
+    `[REMOTE_CODEX_OAUTH_EGRESS_UNSUPPORTED] provider "${providerId}" needs a remote runtime with host-egress support; update the remote runtime or pick a gateway or API-key model`,
   );
 }
 

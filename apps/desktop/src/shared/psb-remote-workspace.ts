@@ -94,9 +94,13 @@ export function isPsbAgentKind(value: unknown): value is PsbAgentKind {
  *   - `cc-mgr`：Claude Code 的 cc-mgr 控制桥；
  *   - `codex-appserver`：Codex app-server 的 NDJSON 桥；
  *   - `pi`：pi-manager 两阶段（RPC → 同连接 JSONL）；
- *   - `exec`：单连接单次执行（file ops / 探针）。
+ *   - `exec`：单连接单次执行（file ops / 探针）；
+ *   - `host-egress`：订阅 OAuth 的控制端出口（远端只读 Responses 代理 → framed RPC
+ *     → 控制端 HTTPS；token 只在控制端内存）。不是 agent 引擎通道，按需单独打开。
+ *
+ * 旧服务端/旧客户端不认识 `host-egress` 时必须在开隧道阶段显式拒绝，不得静默回退网关。
  */
-export const PSB_TUNNEL_MODES = ['cc-mgr', 'codex-appserver', 'pi', 'exec'] as const;
+export const PSB_TUNNEL_MODES = ['cc-mgr', 'codex-appserver', 'pi', 'exec', 'host-egress'] as const;
 
 export type PsbTunnelMode = (typeof PSB_TUNNEL_MODES)[number];
 

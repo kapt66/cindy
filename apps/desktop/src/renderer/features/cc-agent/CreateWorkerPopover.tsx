@@ -92,7 +92,10 @@ import {
 import type { Effort } from '@/lib/userPreferences.types';
 import type { Session } from '@/lib/ccAgent.types';
 import type { MekaRouterInstance } from '../../../shared/meka-router';
+import { remoteCodexProviderAvailability } from '../../../shared/remoteCodexAvailability';
+import type { RemoteCodexProviderUnavailableReason } from '../../../shared/remoteCodexAvailability';
 import { isMekaAssistantSession } from '../../../shared/mekaAssistantSession';
+import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../../shared/meka-model-supply-action';
 import { extractIpcError } from '@/utils/ipcError';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Tip } from '@/components/ui/tooltip';
@@ -322,6 +325,9 @@ export function CreateWorkerPopover({
   const [mekaLocalDirectories, setMekaLocalDirectories] = useState<string[]>([]);
   const [mekaRemoteInstances, setMekaRemoteInstances] = useState<MekaRouterInstance[]>([]);
   const [mekaTargetsLoading, setMekaTargetsLoading] = useState(false);
+  // MCPR 服务可用性单独分类：listInstances 502 / 断连时不能伪装成“没有可选目标”，
+  // 也不能让用户把它和“来源+模型不匹配”混为一谈。
+  const [mekaTargetsError, setMekaTargetsError] = useState<'unavailable' | null>(null);
   const [submittingVoice, setSubmittingVoice] = useState(false);
   const submittingRef = useRef(false);
   const roleInputRef = useRef<HTMLInputElement>(null);
@@ -545,6 +551,34 @@ export function CreateWorkerPopover({
         : null;
     },
     [agent, deviceId, remoteProviders.unsupported, routableProviders],
+  );
+
+  // CindyMeka 的托管供给模型：模型 id 可能同时出现在其它来源的拍平目录里，但
+  // **没显式选来源时不能落成 null** —— main 会按默认来源解析成 xd，enable-orca
+  // 再报「Cindy AI 不提供模型」（2026-12-04 实机日志）。这里只回答“Meka 是否提供
+  // 这个模型”，来源选择仍由下面的显式/收窄逻辑决定。
+  const mekaSupplyOffersModel = useCallback(
+    (modelId: string): boolean => {
+      if (deviceId) return false;
+      const meka = routableProviders.find((provider) => provider.id === MEKA_MANAGED_MODEL_PROVIDER_ID);
+      return !!meka && providerOffersModel(meka, modelId, agent);
+    },
+    [agent, deviceId, routableProviders],
+  );
+  /**
+   * 表单最终会提交的 (来源, 模型) 配对。
+   *
+   * 规则：显式来源且确实提供该模型 → 用它；否则 Meka 供给模型 → 用 `meka`；
+   * 其余保持原来的 `null` 语义（由 main 按默认来源解析，不在这里扩大显式来源面）。
+   */
+  const resolveProviderForModel = useCallback(
+    (candidate: string | null, modelId: string): string | null => {
+      const narrowed = narrowProviderSource(candidate, modelId);
+      if (narrowed) return narrowed;
+      if (mekaSupplyOffersModel(modelId)) return MEKA_MANAGED_MODEL_PROVIDER_ID;
+      return null;
+    },
+    [mekaSupplyOffersModel, narrowProviderSource],
   );
 
   // per-provider Fast 能力:同一 model id 在不同来源下 supportsFastMode 可不同(见
@@ -781,23 +815,26 @@ export function CreateWorkerPopover({
       setMekaLocalDirectories([]);
       setMekaRemoteInstances([]);
       setMekaTargetsLoading(false);
+      setMekaTargetsError(null);
       return;
     }
     let cancelled = false;
     setMekaTargetsLoading(true);
+    setMekaTargetsError(null);
     void Promise.all([
       window.electronAPI.mekaSettings.getP4(),
       window.electronAPI.mekaSettings.router
         .getProjectBindings(leadSession.mekaProjectId)
         .then(async (bindings) => {
           if (bindings.length === 0) return [];
+          // 不吞错：MCPRouter 502 / 断连必须与“绑定里没有可用实例”分开显示，
+          // 否则用户只会看到目标下拉为空、以为是配置问题。
           const instances = await window.electronAPI.mekaSettings.router.listInstances();
           const allowed = new Set(bindings);
           return instances.filter(
             (instance) => allowed.has(instance.id) && instance.supported && instance.available,
           );
-        })
-        .catch(() => []),
+        }),
     ])
       .then(([p4, instances]) => {
         if (cancelled) return;
@@ -814,6 +851,7 @@ export function CreateWorkerPopover({
         setMekaLocalDirectories([]);
         setMekaRemoteInstances([]);
         setWorkerTarget('');
+        setMekaTargetsError('unavailable');
       })
       .finally(() => {
         if (!cancelled) setMekaTargetsLoading(false);
@@ -832,6 +870,26 @@ export function CreateWorkerPopover({
     : workerTarget.startsWith('local:')
       ? workerTarget.slice('local:'.length)
       : undefined;
+  // Worker 的目标是 MCPR 实例时，模型选择器必须套用与 ChatInput 相同的远端 route 矩阵；
+  // 订阅 OAuth 只有在目标 runtime 广告 host-egress 能力时才可选（否则行内置灰 + 原因，
+  // 并在这里阻止提交——不能等到点“开启协同”才由 main 报 PROVIDER_ROUTE_UNAVAILABLE）。
+  const workerRemoteCodexTransport = selectedRemoteInstance ? 'mcpr' as const : undefined;
+  const workerRemoteCodexOauthEgress = selectedRemoteInstance?.capabilities?.hostEgress === true;
+  const workerRouteSourceId = narrowProviderSource(providerSource, model)
+    ?? effectiveSourceIdForModel(routableProviders, null, model, agent);
+  const workerRouteProvider = routableProviders.find((provider) => provider.id === workerRouteSourceId) ?? null;
+  const workerRemoteCodexUnavailable = useMemo<RemoteCodexProviderUnavailableReason | null>(() => {
+    if (agent !== 'codex' || !workerRemoteCodexTransport || !workerRouteProvider) return null;
+    const availability = remoteCodexProviderAvailability({
+      providerId: workerRouteProvider.id,
+      provider: workerRouteProvider,
+      model,
+      endpoint: workerRouteProvider.routing?.codex?.upstream ?? null,
+      transport: workerRemoteCodexTransport,
+      oauthEgress: workerRemoteCodexOauthEgress ? 'supported' : 'unsupported',
+    });
+    return availability.ok ? null : availability.reason;
+  }, [agent, model, workerRemoteCodexOauthEgress, workerRemoteCodexTransport, workerRouteProvider]);
 
   useEffect(() => {
     if (!supportsWorkerPermissionModeSelection && selectedWorkerPermissionMode !== 'auto') {
@@ -864,14 +922,18 @@ export function CreateWorkerPopover({
       setEffort(effortMeta.defaultEffort ?? metaEfforts[metaEfforts.length - 1]);
     }
     // 恢复出来的显式来源可能已断开或不提供收敛后的模型 —— 目录就绪后同步收窄。
+    // 未显式来源时，只有 Meka 供给模型需要提前钉来源，避免提交时被 main 落成 xd。
     if (providerSource !== null) {
       const narrowed = narrowProviderSource(providerSource, selected.id);
       if (narrowed !== providerSource && !restoredModelSelectionRef.current) setProviderSource(narrowed);
+    } else if (!restoredModelSelectionRef.current && mekaSupplyOffersModel(selected.id)) {
+      setProviderSource(MEKA_MANAGED_MODEL_PROVIDER_ID);
     }
   }, [
     activeModels,
     agent,
     effort,
+    mekaSupplyOffersModel,
     model,
     modelCatalogLoading,
     narrowProviderSource,
@@ -935,15 +997,15 @@ export function CreateWorkerPopover({
       if (effortMeta && metaEfforts.length > 0 && !metaEfforts.includes(effort)) {
         setEffort(effortMeta.defaultEffort ?? metaEfforts[metaEfforts.length - 1]);
       }
-      // 仅换模型:当前显式来源不提供新模型时收窄,避免形成不可能组合;
-      // Fast 与选行路径同判据(providerFastSupported,per-provider),不用拍平并集值。
-      const narrowed = narrowProviderSource(providerSource, nextModel);
+      // 仅换模型:当前显式来源不提供新模型时收窄;Meka 供给模型在未显式来源时
+      // 必须同步到 meka(不能留 null 让 main 落默认 xd)。Fast 与选行路径同判据。
+      const narrowed = resolveProviderForModel(providerSource, nextModel);
       setProviderSource(narrowed);
       if (!providerFastSupported(narrowed, nextModel)) {
         setFast(false);
       }
     },
-    [effort, narrowProviderSource, providerFastSupported, providerSource, routeEffortMetaFor],
+    [effort, providerFastSupported, providerSource, resolveProviderForModel, routeEffortMetaFor],
   );
 
   // 分段行原子选择 (来源, 模型):与 composer 的 handleProviderChange 同语义。
@@ -955,7 +1017,7 @@ export function CreateWorkerPopover({
       modelSelectionChosenRef.current = true;
       restoredModelSelectionRef.current = false;
       const nextModel = modelId ?? model;
-      const narrowed = narrowProviderSource(providerId, nextModel);
+      const narrowed = resolveProviderForModel(providerId, nextModel);
       // 「钉/重选当前生效来源」与「切到恰好提供同一模型的另一来源」必须区分
       // (codex review):前者保留表单 live 值(仅把生效来源钉成显式);后者是真实
       // 来源切换,要恢复目标行显示的预设。判据 = 目标来源是否就是切换前的生效来源
@@ -1251,6 +1313,24 @@ export function CreateWorkerPopover({
   // 选了 Lead 之外的位置、但任务所在电脑现在不能带这个字段(能力还在读 / 已降级)：不能悄悄按 Lead 的位置建。
   const agentLocationUnsendable =
     !agentLocationSelectable && agentDeviceId !== (executionDeviceId ? null : leadAgentDeviceId ?? null);
+  // 提交配对在渲染期解析一次：canCreate 的 pre-check、提示与真正的 onCreate 用同一个值，
+  // 避免“面板显示可用、提交却带旧来源”的分叉（2026-12-04 enable-orca 实测）。
+  const submitProviderId = resolveProviderForModel(providerSource, model);
+  const submitProviderSnapshot = submitProviderId
+    ? routableProviders.find((provider) => provider.id === submitProviderId)
+    : undefined;
+  // Meka Lead 的记忆来源可能还停在旧来源（例如 xd）而模型已切到 Meka 供给型号：
+  // 面板直接标出配对失效并禁用提交，不再等 enable-orca 报“供应商不提供模型”。
+  // 非 Meka Lead 保持既有 null/默认来源语义，不扩大拦截面。
+  const providerModelMismatch =
+    isMekaLead &&
+    !modelGroup &&
+    !activePluginEngine &&
+    !remoteModelListBlocked &&
+    !modelCatalogLoading &&
+    !!currentModel &&
+    providerSource !== null &&
+    submitProviderId === null;
   // Keep the remembered route intact; explain the blocked form only after its catalog settles.
   const savedModelUnavailable = !modelGroup && prefsRestored && !modelCatalogLoading
     && (activeCaps !== null || activeCapabilitiesState.error !== null)
@@ -1273,7 +1353,11 @@ export function CreateWorkerPopover({
       ? true
       : modelGroup
         ? modelGroupsAllowed
-        : !remoteModelListBlocked && !agentLocationUnsendable && !rememberedSourceUnavailable && !!currentModel);
+        : !remoteModelListBlocked && !agentLocationUnsendable && !rememberedSourceUnavailable &&
+          !!currentModel && !providerModelMismatch) &&
+    // 目标 transport 不能表达当前来源（尤其订阅 OAuth）时，选择器已置灰；保持提交禁用，
+    // 不要把失败推迟到 main 的 PROVIDER_ROUTE_UNAVAILABLE。
+    !workerRemoteCodexUnavailable;
   const resolvedTitle = title ?? t('orca.createWorker.title');
   const resolvedSubmitLabel = submitLabel ?? t('orca.createWorker.submit');
 
@@ -1385,8 +1469,10 @@ export function CreateWorkerPopover({
       }
       return;
     }
-    // 提交前对 (来源, 模型) 再收窄一次:收敛 effect 与提交之间目录可能已变化。
-    const submitProviderId = narrowProviderSource(providerSource, model);
+    // 提交前对 (来源, 模型) 再解析一次:收敛 effect 与提交之间目录可能已变化。
+    // 渲染期已经算过同一口径；这里用共享 resolver 兜底 Meka 供给模型，不能退回
+    // `narrowProviderSource`（旧的 null 会落成 main 默认 xd）。
+    const submitProviderId = resolveProviderForModel(providerSource, model);
     // 弹窗打开期间，手机或另一台电脑可能已改了这台电脑的记忆(角色清单、上次选择，App 直接写进存储)。
     // 所以记忆以存储里最新的为准，只叠加本次提交自己的字段，不用打开时的快照覆盖别处的改动。
     const withSubmission = (base: WorkerCreationPrefs): WorkerCreationPrefs => ({
@@ -1859,6 +1945,10 @@ export function CreateWorkerPopover({
                 // codex-proxy,远端都不经翻译)—— 否则提交才被 main 侧 guard 拒绝。
                 excludeSubscriptionDirect={sshRemote === true}
                 excludeChatBridgedCodex={sshRemote === true}
+                // Worker 的目标是 MCPR 实例时，与 ChatInput 同一张远端 Codex route 矩阵：
+                // OAuth 行随目标 runtime 的 host-egress 能力放开/置灰。
+                remoteCodexTransport={workerRemoteCodexTransport}
+                remoteCodexOauthEgress={workerRemoteCodexOauthEgress}
                 popoverSide="bottom"
                 currentProviderId={
                   sshRemote === true ? narrowProviderSource(providerSource, model) : providerSource
@@ -1912,6 +2002,20 @@ export function CreateWorkerPopover({
               agent: agent === 'codex' ? 'Codex' : agent === 'pi' ? 'Pi' : 'Claude Code',
             })}
           </p>
+        ) : providerModelMismatch ? (
+          <ErrorNotice
+            className="-mt-2 mb-4"
+            role="status"
+            message={t('orca.createWorker.providerModelMismatch', {
+              model,
+              provider: submitProviderSnapshot?.name ?? submitProviderId ?? '',
+            })}
+            actions={(
+              <Button type="button" size="sm" onClick={() => setModelPickerOpenRequest(++modelPickerRequestSequence.current)}>
+                {t('orca.createWorker.reselectModel')}
+              </Button>
+            )}
+          />
         ) : savedModelUnavailable ? (
           <ErrorNotice
             className="-mt-2 mb-4"
@@ -2018,8 +2122,23 @@ export function CreateWorkerPopover({
                 </option>
               ))}
             </select>
+            {mekaTargetsError ? (
+              <p className="mt-2 text-12 leading-snug text-[var(--error-fg)]" role="status">
+                {t('orca.createWorker.target.unavailable')}
+              </p>
+            ) : null}
           </div>
         )}
+
+        {workerRemoteCodexUnavailable ? (
+          <p className="mb-2 text-12 text-[var(--error-fg)]" role="alert">
+            {workerRemoteCodexUnavailable === 'subscription-oauth' || workerRemoteCodexUnavailable === 'oauth-token'
+              ? t('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')
+              : workerRemoteCodexUnavailable === 'loopback'
+                ? t('chat.remoteError.REMOTE_LOCAL_ONLY_PROVIDER')
+                : t('chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED')}
+          </p>
+        ) : null}
 
         <Button
           variant="cta"

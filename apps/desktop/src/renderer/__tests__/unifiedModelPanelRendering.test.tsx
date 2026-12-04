@@ -498,9 +498,42 @@ it('MCPR tunnel greys out unexpressible Codex routes before selection and explai
 
   await waitFor(() => expect(rowFor('GPT OAuth')).toBeTruthy());
   expect(rowFor('GPT OAuth').getAttribute('aria-disabled')).toBe('true');
-  expect(within(rowFor('GPT OAuth')).getByText('logic.errors.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')).toBeTruthy();
+  expect(within(rowFor('GPT OAuth')).getByText('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')).toBeTruthy();
   expect(rowFor('GPT BYOK').getAttribute('aria-disabled')).not.toBe('true');
-  expect(within(rowFor('GPT BYOK')).queryByText('logic.errors.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')).toBeNull();
+  expect(within(rowFor('GPT BYOK')).queryByText('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')).toBeNull();
+});
+
+
+// 目标 MCPR runtime 广告 host-egress 能力时，订阅 OAuth 行必须可选（真正的 token 由
+// Host egress 在请求时注入，远端不接触）。这条用例防止把「置灰」做成永久行为。
+it('MCPR tunnel allows an OAuth source when the runtime advertises host-egress', async () => {
+  const oauthProvider: ProviderView = {
+    id: 'openai', name: 'OpenAI-Codex', source: 'builtin', connected: true,
+    agents: ['codex'], auth: { method: 'oauth', native: 'codex' },
+    routing: { codex: { upstream: 'https://chatgpt.com/backend-api/codex', authStrategy: 'oauth-passthrough' } },
+    models: { codex: [{ id: 'gpt-oauth', name: 'GPT OAuth', contextWindow: 200_000, efforts: ['low'], defaultEffort: 'low' }] },
+  } as ProviderView;
+
+  const previousProviders = providersRef.providers;
+  providersRef.providers = [oauthProvider];
+  onTestFinished(() => {
+    providersRef.providers = previousProviders;
+  });
+
+  renderPanel({
+    remoteCodexTransport: 'mcpr',
+    remoteCodexOauthEgress: true,
+    vendorKey: 'codex',
+    modelId: 'gpt-oauth',
+    currentProviderId: 'openai',
+    onModelChange: vi.fn(),
+    onEffortChange: vi.fn(),
+    onProviderChange: vi.fn(),
+  });
+
+  await waitFor(() => expect(rowFor('GPT OAuth')).toBeTruthy());
+  expect(rowFor('GPT OAuth').getAttribute('aria-disabled')).not.toBe('true');
+  expect(within(rowFor('GPT OAuth')).queryByText('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')).toBeNull();
 });
 
 

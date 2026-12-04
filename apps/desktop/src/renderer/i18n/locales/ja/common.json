@@ -22401,6 +22401,7 @@
       "permissionRestoreWindowUnavailable": "Worker の権限を既定に戻せませんでした。タスクがあるコンピューターで Cindy のメインウィンドウを開き、もう一度お試しください",
       "noAvailableModels": "利用可能な {{agent}} モデルがありません。設定でプロバイダーの接続と認証情報を確認してください。",
       "savedModelUnavailable": "前回選択したモデルまたはその接続元を利用できません。",
+      "providerModelMismatch": "選択したプロバイダー {{provider}} はモデル {{model}} を提供していません。作成前にプロバイダーまたはモデルを選び直してください。",
       "pluginEngineNoWorktree": "プラグインエンジンの Worker は worktree を使えません。worktree のオプションをオフにしてから作成してください。",
       "reselectModel": "モデルを選び直す",
       "effortLabel": "推論強度",
@@ -22408,6 +22409,7 @@
       "initialTaskPlaceholder": "最初に任せることを入力。空欄の場合は待機し、Lead が割り振ります",
       "target": {
         "label": "Worker ターゲット",
+        "unavailable": "MCPRouter のターゲットを取得できませんでした。MCPRouter サービスが利用できない可能性があります。しばらくしてから再試行してください。",
         "none": "P4 ルートを設定するか、利用可能な MCPRouter インスタンスをバインドしてください",
         "p4Root": "ローカル · 設定済み P4 ルート",
         "localDirectory": "ローカル · {{name}}",

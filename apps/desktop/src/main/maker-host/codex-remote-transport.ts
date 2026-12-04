@@ -612,10 +612,19 @@ const CODEX_BRIDGE_HEADER_KEY = '$codexBridge';
 
 export interface McprCodexTransportOptions {
   instanceId: string;
-  buildHeader: () => Promise<CodexBridgeSpawnHeader>;
+  buildHeader: (egressEndpoint?: string) => Promise<CodexBridgeSpawnHeader>;
   logger: Logger;
   openStream?: (instanceId: string) => Promise<ExecStreamHandle>;
   handshakeTimeoutMs?: number;
+  /**
+   * Subscription-OAuth控制端出口。存在时 transport 在构造 bridge header **之前**
+   * 打开 `mode=host-egress` 隧道并拿到远端 loopback 代理地址；transport 进入终态时
+   * 关闭它（远端代理随之停监听、abort 在途上游）。
+   */
+  egress?: {
+    start(): Promise<{ endpoint: string }>;
+    close(reason?: string): void;
+  };
   mekaScope?: {
     signal: AbortSignal;
     assertWrite(line?: string): void;
@@ -684,6 +693,11 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
     const error = new Error(`${transportLabel} Codex transport closed: ${reason}`);
     for (const pending of pendingWrites.splice(0)) pending.reject(error);
     try {
+      opts.egress?.close(reason);
+    } catch {
+      // Egress teardown must not mask the transport close reason.
+    }
+    try {
       stream?.kill();
     } catch {
       // Best-effort transport teardown.
@@ -728,7 +742,12 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
 
   const bootstrap = async (): Promise<void> => {
     opts.mekaScope?.assertWrite();
-    const header = await opts.buildHeader();
+    // The remote loopback proxy must exist before the spawn header can point codex's
+    // provider base_url at it. Starting it first also means a missing/old remote mode
+    // fails this session explicitly instead of letting codex run with an unreachable
+    // base_url.
+    const egress = opts.egress ? await opts.egress.start() : undefined;
+    const header = await opts.buildHeader(egress?.endpoint);
     opts.mekaScope?.assertWrite();
     const handle = await openStream(opts.instanceId);
     if (state === 'closed') {

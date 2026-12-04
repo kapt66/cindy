@@ -161,6 +161,41 @@ describe('MekaRouterService', () => {
     ]);
   });
 
+  it('parses the additive host-egress capability and leaves it absent on older servers', async () => {
+    const fixture = setup({ routerUrl: 'https://router.example/' });
+    fixture.secrets.set('meka.router.sessionToken', 'existing-session');
+    fixture.secrets.set('meka.router.clientKey', 'existing-client-key');
+    vi.mocked(fixture.client.listInstances).mockResolvedValue([
+      {
+        id: 'capable-codex',
+        instanceId: 'capable',
+        agentType: 'codex',
+        status: 'ready',
+        capabilities: { hostEgress: true },
+      },
+      {
+        id: 'old-codex',
+        instanceId: 'old',
+        agentType: 'codex',
+        status: 'ready',
+      },
+      {
+        id: 'lying-codex',
+        instanceId: 'lying',
+        agentType: 'codex',
+        status: 'ready',
+        capabilities: { hostEgress: 'yes' },
+      },
+    ]);
+
+    const instances = await fixture.service.listInstances();
+    expect(instances[0]?.capabilities).toEqual({ hostEgress: true });
+    // Missing capability = unknown/unsupported, never inferred.
+    expect(instances[1]?.capabilities).toBeUndefined();
+    // Only a literal `true` counts.
+    expect(instances[2]?.capabilities).toEqual({ hostEgress: false });
+  });
+
   it('probes and calls Plugin capabilities with the stored Host session', async () => {
     const fixture = setup({ routerUrl: 'https://router.example/' });
     fixture.secrets.set('meka.router.sessionToken', 'existing-session');

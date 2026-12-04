@@ -1575,7 +1575,7 @@ import {
 } from '../maker-host/session-provider-store.js';
 import { getActiveCatalog, getXdGatewayModelAccessSnapshot, setDiscoveredProviderModels } from '../maker-host/active-catalog.js';
 import { createSilentGatewaySwitchForSend } from './silentGatewaySwitch.js';
-import { mekaManagedRouteSelected } from '../maker-host/remote-codex-route.js';
+import { mekaManagedRouteSelected, readRemoteCodexOauthEgressSupport } from '../maker-host/remote-codex-route.js';
 import { createSubscriptionFastPolicy } from '../maker-host/subscription-fast-policy.js';
 import { DEFAULT_MODEL_COMPACTION_PCT, modelCompactionTarget } from '../../shared/modelContextLimit.js';
 import { resolveModelDefaultContextWindow } from '../maker-host/catalog-to-descriptors.js';
@@ -19073,6 +19073,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       : agent === 'codex' && remoteHostId && classifyRemoteSessionTransport(remoteHostId) === 'ssh'
         ? sshCodexWorkerRoutingContext(await readSshCodexModelList({ id: remoteHostId }, listSshCodexProviders))
         : getProviderRoutingContext(),
+    // 目标隧道 transport 的订阅 OAuth egress 能力（MCPR runtime `/health` → 实例行）。
+    // Worker 创建与模型选择都消费同一事实；旧 server / 现网 PSB 返回 unsupported。
+    getRemoteCodexEgressSupport: async (remoteHostId) => {
+      const transport = classifyRemoteSessionTransport(remoteHostId);
+      if (transport !== 'mcpr' && transport !== 'psb') return 'unsupported';
+      try {
+        return await readRemoteCodexOauthEgressSupport(transport, remoteHostId);
+      } catch {
+        return 'unknown';
+      }
+    },
     isSelfDeviceId: (deviceId) => deviceId === getSelfDeviceId(),
     readClaudeApiKey,
     reserveWorkerCreation,

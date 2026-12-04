@@ -2,12 +2,14 @@ import { resolveWorkerCreationDefaults, type OrcaWorkerCreateRequest, type Worke
 import type { WorkerCreationSelection } from '../../shared/workerCreationSelection';
 import type { WorkerWorktreeRequest, WorkerOwnedWorktree, WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project';
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
-import { isCodexGatewayWireModel, type AuthStrategy, type CatalogModel, type ProviderAccess } from '@cindy/model-providers';
+import { isCodexGatewayWireModel, type AuthMethod, type AuthStrategy, type CatalogModel, type ProviderAccess, type ProviderSource, type RoutingDescriptor } from '@cindy/model-providers';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole, orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
 import path from 'node:path';
 
 import { isCredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
 import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
+import { remoteCodexProviderAvailability } from '../../shared/remoteCodexAvailability.js';
+import type { RemoteCodexOauthEgressSupport } from '../../shared/remoteCodexAvailability.js';
 import {
   hasMekaAssistantBinding,
   isMekaAssistantSession,
@@ -176,6 +178,20 @@ export interface OrcaWorkerProviderSnapshot {
    * isLocalOnlyProviderForAgent with the picker.
    */
   localOnlyForSsh?: boolean;
+  /**
+   * Non-secret route descriptor used **only** by main-process remote-worker admission.
+   *
+   * MCPR Codex Workers are no longer gateway-only: the remote Codex route is materialized by
+   * the Host from the selected source (managed Cindy Meka supply, organization BYOK, user
+   * API-key). This field lets the worker preflight run the same capability matrix as
+   * `remote-codex-route.ts` without exposing endpoints/keys or the whole provider config to
+   * renderer, MCP `list_available_models`, or discovery projections.
+   */
+  remoteCodexRoute?: {
+    source: ProviderSource;
+    authMethod: AuthMethod;
+    routing: RoutingDescriptor;
+  };
 }
 
 /** 自带凭证或明确无鉴权的第三方路由都不能回落到 worker/lead 的默认上游。 */
@@ -448,6 +464,15 @@ export interface OrcaWorkerCreationDeps {
      */
     agentDeviceId?: string | null,
   ): Promise<OrcaWorkerProviderRoutingContext>;
+  /**
+   * 目标隧道 transport 是否支持订阅 OAuth 的控制端 egress 代理
+   * （`agent-tunnel mode=host-egress`）。缺省 = 不支持（旧 server / PSB 现网）。
+   *
+   * Worker 创建前必须按目标 transport 准入：OAuth 行在 UI 里禁用，MCP 调用方走
+   * 这条依赖统一 fail closed；远端 runtime 升级后能力为 `supported`，创建放行，
+   * token 仍只在 Host 内存。
+   */
+  getRemoteCodexEgressSupport?(remoteHostId: string): Promise<RemoteCodexOauthEgressSupport>;
   /** 本机设备 id 判定：Worker 指向本机时按任务所在电脑处理。缺省 = 不判定。 */
   isSelfDeviceId?(deviceId: string): boolean;
   readClaudeApiKey(): string | null;
@@ -1710,43 +1735,90 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     const isRemoteMcprCodex =
       params.agent === 'codex'
       && classifyRemoteSessionTransport(target.remoteHostId) === 'mcpr';
+    // Capability is a fact of the **target runtime**, not of this desktop. Read it once
+    // per creation; unknown/unsupported both keep OAuth out (the UI greys the row).
+    const remoteCodexEgressSupport: RemoteCodexOauthEgressSupport =
+      isRemoteMcprCodex && deps.getRemoteCodexEgressSupport && target.remoteHostId
+        ? await deps.getRemoteCodexEgressSupport(target.remoteHostId)
+        : 'unsupported';
     if (isRemoteMcprCodex) {
-      if (!deps.readClaudeApiKey()) {
-        return {
-          ok: false,
-          errorCode: 'INVALID_PARAMS',
-          message: 'Remote MCPRouter Codex Workers require an AI Gateway API key',
-        };
+      // 2026-12-04：MCPR Codex Worker 不再强制 gateway-only。远端 app-server 的
+      // `model_provider` 由 Host 在会话启动时按用户选择物化（`remote-codex-route.ts`）：
+      //   - `xd` / 未显式来源 → 既有网关 route：必须有本机 AI Gateway key，且模型在网关目录；
+      //   - 显式来源（Cindy Meka 托管供给 / 组织 BYOK / 用户 API key）→ 与普通远程
+      //     Codex 会话同一张能力矩阵；OAuth、openai-chat、requestPath、自定义 header、
+      //     loopback 等不可直接表达的来源在创建前就给出稳定原因，而不是把它们改写成 xd
+      //     后再让远端 401/403。
+      // 最终准入仍由 Host 的 route resolver 在 startSession / setModel 时裁决（供给租约、
+      // owner 作用域、目标 MCPRouter 实例），Worker 创建只负责不把可选来源误判成不可用。
+      const selectedProviderId = resolved.providerId;
+      if (selectedProviderId === null || selectedProviderId === 'xd') {
+        if (!deps.readClaudeApiKey()) {
+          return {
+            ok: false,
+            errorCode: 'INVALID_PARAMS',
+            message: 'Remote MCPRouter Codex Workers require an AI Gateway API key',
+          };
+        }
+        const gatewayProvider = agentProviders.find((provider) => provider.id === 'xd');
+        if (!gatewayProvider?.models.includes(resolved.model)) {
+          return {
+            ok: false,
+            errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+            message: buildProviderRouteUnavailableMessage(
+              params.agent,
+              'xd',
+              resolved.model,
+              gatewayProvider,
+            ),
+          };
+        }
+        // The gateway route persists the same source in session state so the UI/provider
+        // metadata cannot claim OAuth routing.
+        resolved.providerId = 'xd';
+      } else {
+        const provider = agentProviders.find((candidate) => candidate.id === selectedProviderId);
+        const remoteRoute = provider?.remoteCodexRoute;
+        const availability = remoteRoute
+          ? remoteCodexProviderAvailability({
+              providerId: selectedProviderId,
+              provider: {
+                id: selectedProviderId,
+                source: remoteRoute.source,
+                auth: { method: remoteRoute.authMethod },
+                routing: { codex: remoteRoute.routing },
+              },
+              model: resolved.model,
+              transport: 'mcpr',
+              oauthEgress: remoteCodexEgressSupport,
+            })
+          : ({ ok: false as const, reason: 'unknown-provider' as const });
+        const unavailableReason = availability.ok
+          ? (provider?.models.includes(resolved.model) ? null : 'model-not-offered-by-provider')
+          : availability.reason;
+        if (unavailableReason) {
+          return {
+            ok: false,
+            errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+            message: `${buildProviderRouteUnavailableMessage(
+              params.agent,
+              selectedProviderId,
+              resolved.model,
+              provider,
+            )} [MCPR_CODEX_ROUTE:${unavailableReason}]`,
+          };
+        }
+        // Keep the selected source; the Host route resolver is the final authority and
+        // reports [REMOTE_PROVIDER_*] / [MCPR_*] at session start.
       }
-      const gatewayProvider = agentProviders.find((provider) => provider.id === 'xd');
-      if (
-        (explicitSourceId !== null && explicitSourceId !== 'xd') ||
-        !gatewayProvider?.models.includes(resolved.model)
-      ) {
-        return {
-          ok: false,
-          errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
-          message: buildProviderRouteUnavailableMessage(
-            params.agent,
-            'xd',
-            resolved.model,
-            gatewayProvider,
-          ),
-        };
-      }
-      // The remote spawn header is gateway-key only. Persist the same route in
-      // session state so the UI/provider metadata cannot claim OAuth routing.
-      resolved.providerId = 'xd';
     }
     // Fast 与 effort 都按**实际路由来源**自己的模型条目判定(显式来源、defaults 缓存
     // 来源、spawn 默认来源统一)—— getAvailableModels 是跨来源拍平清单(首来源 wins,
     // 且不含连接态),同 id 模型的 supportsFastMode / efforts 在不同来源可分叉:首来源
     // 的元数据会误杀或误放行真实路由来源的能力(codex review 三轮)。
-    const routeProviderId = isRemoteMcprCodex
-      ? 'xd'
-      : (explicitSourceId ??
-        resolved.providerId ??
-        providerRouting.resolveDefaultProviderIdForModel(params.agent, resolved.model));
+    const routeProviderId = explicitSourceId
+      ?? resolved.providerId
+      ?? providerRouting.resolveDefaultProviderIdForModel(params.agent, resolved.model);
     const routeProvider = routeProviderId === null
       ? undefined
       : agentProviders.find((provider) => provider.id === routeProviderId);
@@ -1820,13 +1892,20 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     // (renderer/lib/providerModels.ts 同语义), worker 创建 (UI popover 与
     // MCP 调用) 在此统一拒绝, 失败提前到创建前而非远端运行期。
     if (target.remoteHostId) {
-      if (isSubscriptionDirectModel(resolved.model)) {
+      // Subscription-direct models (chatgpt/…) are normally local-proxy-only. The
+      // host-egress route is the exception: the remote sends its Responses request
+      // back to this desktop, which injects the subscription credential in memory.
+      const oauthEgressModel =
+        isRemoteMcprCodex
+        && remoteCodexEgressSupport === 'supported'
+        && routeProvider?.remoteCodexRoute?.authMethod === 'oauth';
+      if (!oauthEgressModel && isSubscriptionDirectModel(resolved.model)) {
         return {
           ok: false,
           errorCode: 'INVALID_PARAMS',
           message:
-            `model "${resolved.model}" is not available for SSH remote workers: ` +
-            'subscription-direct models require the local proxy path — pick an SSH-compatible model',
+            `model "${resolved.model}" is not available for remote workers without host-egress support: ` +
+            'subscription-direct models require the local proxy path — pick a supported model',
         };
       }
       // 未显式来源的 Worker 也必须按最终持久化的实际 routeProvider 判定；否则

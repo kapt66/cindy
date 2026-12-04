@@ -22399,6 +22399,7 @@
       "permissionRestoreWindowUnavailable": "未能复 Worker 默认权限，请于差事所在之电脑开启 Cindy 主窗口再试",
       "noAvailableModels": "无可用之 {{agent}} 模型，请于规制中察供方之相通与凭证。",
       "savedModelUnavailable": "前选模型或其来源今不可用。",
+      "providerModelMismatch": "所選供方 {{provider}} 不供型號 {{model}}，請易來源或型號而後建 Worker。",
       "pluginEngineNoWorktree": "法器引擎之 Worker 不可用 worktree，去其勾选而后建之。",
       "reselectModel": "重选模型",
       "effortLabel": "思之深浅",
@@ -22450,6 +22451,7 @@
       },
       "target": {
         "label": "Worker 目标",
+        "unavailable": "不能讀 MCPRouter 目標，其服或不可用，請稍後再試。",
         "none": "请配置 P4 根目录或绑定一个可用的 MCPRouter 实例",
         "p4Root": "本地 · 已配置的 P4 根目录",
         "localDirectory": "本地 · {{name}}",

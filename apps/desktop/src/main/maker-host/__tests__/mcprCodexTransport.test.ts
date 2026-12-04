@@ -207,4 +207,58 @@ describe('createMcprCodexTransport', () => {
     expect(closeReasons).toHaveLength(1);
     await expect(transport.writeLine('{}')).rejects.toThrow('after close');
   });
+
+  it('starts host-egress before the bridge header and closes it with the transport', async () => {
+    const stream = fakeStream();
+    const order: string[] = [];
+    const egress = {
+      start: vi.fn(async () => {
+        order.push('egress-start');
+        return { endpoint: 'http://127.0.0.1:54321/deadbeefdeadbeef/v1' };
+      }),
+      close: vi.fn(() => {
+        order.push('egress-close');
+      }),
+    };
+    const transport = createMcprCodexTransport({
+      instanceId: 'instance-1',
+      buildHeader: async (endpoint) => {
+        order.push(`header:${endpoint ?? 'none'}`);
+        return { version: 1 };
+      },
+      logger,
+      openStream: async () => stream,
+      egress,
+    });
+
+    await vi.waitFor(() => expect(stream.written).toHaveLength(1));
+    expect(order).toEqual([
+      'egress-start',
+      'header:http://127.0.0.1:54321/deadbeefdeadbeef/v1',
+    ]);
+    await transport.close();
+    expect(egress.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails the session when the remote cannot start the egress proxy', async () => {
+    const openStream = vi.fn(async () => fakeStream());
+    const transport = createMcprCodexTransport({
+      instanceId: 'instance-1',
+      buildHeader: async () => ({ version: 1 }),
+      logger,
+      openStream,
+      egress: {
+        start: async () => {
+          throw new Error('[REMOTE_CODEX_OAUTH_EGRESS_UNAVAILABLE] old remote');
+        },
+        close: () => undefined,
+      },
+    });
+    const reasons: string[] = [];
+    transport.onClose((info) => reasons.push(info.reason));
+    await vi.waitFor(() => expect(reasons).toHaveLength(1));
+    expect(reasons[0]).toContain('REMOTE_CODEX_OAUTH_EGRESS_UNAVAILABLE');
+    // No codex-appserver tunnel is opened when egress negotiation fails.
+    expect(openStream).not.toHaveBeenCalled();
+  });
 });

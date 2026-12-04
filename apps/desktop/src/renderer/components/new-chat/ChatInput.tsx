@@ -1244,6 +1244,10 @@ function resolveModelThinkingIntent(input: {
   return remembered ?? true;
 }
 
+/** 远端 egress 能力按 MCPR 实例缓存：能力随 runtime 部署变化，不随模型切换变化。 */
+const remoteCodexEgressSupportCache = new Map<string, { readAt: number; supported: boolean }>();
+const REMOTE_CODEX_EGRESS_CACHE_MS = 60_000;
+
 export function ChatInput({
   sessionModelPickRef,
   modelPickerRequest,
@@ -1812,6 +1816,41 @@ export function ChatInput({
   workingDirRef.current = workingDir;
   const remoteHostIdRef = useRef<string | null | undefined>(remoteHostId);
   remoteHostIdRef.current = remoteHostId;
+  // 目标隧道 runtime 是否支持订阅 OAuth 的 host-egress（远端能力，不是客户端版本）。
+  // MCPR 的实例行带 `capabilities.hostEgress`；PSB 现网未实现，恒 false。读取失败也按
+  // 不支持处理（选择器置灰 + 原因），绝不让 OAuth 行看起来可选而启动才失败。
+  const [remoteCodexOauthEgress, setRemoteCodexOauthEgress] = useState(false);
+  useEffect(() => {
+    const instanceId = remoteHostId ? parseMcprRemoteHostId(remoteHostId) : null;
+    if (!instanceId) {
+      setRemoteCodexOauthEgress(false);
+      return;
+    }
+    const cached = remoteCodexEgressSupportCache.get(instanceId);
+    if (cached && Date.now() - cached.readAt < REMOTE_CODEX_EGRESS_CACHE_MS) {
+      setRemoteCodexOauthEgress(cached.supported);
+      return;
+    }
+    let cancelled = false;
+    const readInstances = window.electronAPI?.mekaSettings?.router?.listInstances;
+    if (!readInstances) {
+      setRemoteCodexOauthEgress(false);
+      return;
+    }
+    void readInstances()
+      .then((instances) => {
+        const supported = instances.find((instance) => instance.id === instanceId)
+          ?.capabilities?.hostEgress === true;
+        remoteCodexEgressSupportCache.set(instanceId, { readAt: Date.now(), supported });
+        if (!cancelled) setRemoteCodexOauthEgress(supported);
+      })
+      .catch(() => {
+        if (!cancelled) setRemoteCodexOauthEgress(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [remoteHostId]);
   const deviceLinkDeviceIdRef = useRef<string | null | undefined>(deviceLinkDeviceId);
   deviceLinkDeviceIdRef.current = deviceLinkDeviceId;
   // Every restored draft drops retired capability atoms while preserving its content.
@@ -10597,13 +10636,15 @@ export function ChatInput({
                     }
                     // SSH 远程会话隐藏订阅直连模型(chatgpt/ / xai/):bridge 只挂在本地 compat-proxy,
                     // 远程模式走 remoteEndpoint 不经翻译,选了必失败。
-                    excludeSubscriptionDirect={!!remoteHostId}
+                    excludeSubscriptionDirect={!!remoteHostId && !remoteCodexOauthEgress}
                     // 同理隐藏 openai-chat 桥接的 Codex 供应商(DeepSeek / Kimi / GLM 等):
                     // Responses→Chat 桥只挂在本地 codex-proxy,SSH 远程走 daemon 不经它。
                     excludeChatBridgedCodex={!!remoteHostId}
                     // 隧道远端(psb:/mcpr:)的 Codex route 由本机 Host 物化:订阅 OAuth /
                     // oauth-token / requestPath / 自定义 header / loopback 等需要控制端代理
                     // 的来源在列表里置灰 + 说明(SSH 有自己的登录态,不传)。
+                    // OAuth 只有在目标 runtime 广告 host-egress 能力时才放行。
+                    remoteCodexOauthEgress={remoteCodexOauthEgress}
                     remoteCodexTransport={remoteHostId
                       ? parsePsbRemoteHostId(remoteHostId) !== null
                         ? 'psb'

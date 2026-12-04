@@ -241,7 +241,7 @@ const IPC_ERROR_CODES = {
   // 拒绝启动订阅会话。
   CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE: true,
   // 远端 Pi 会话启动时 Cindy AI gateway endpoint 未就绪(登录后自动下发):
-  // renderer 走 logic.errors.remoteError.REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE。
+  // renderer 走 chat.remoteError.REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE。
   REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE: true,
   // 远端 Pi 会话选了 baseUrl 指向本机 loopback 的 BYOM provider(Ollama 等):
   // 远端进程连不到本机服务, 创建时拒绝并引导换网关/远端可达 BYOM。

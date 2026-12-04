@@ -47,8 +47,12 @@ P1 解决“组织 BYOK / 用户 API key 模型在 `psb:`、`mcpr:` Codex 上不
     已复制的远端 Key；
 - 其它来源（订阅 OAuth、`oauth-*`、`openai-chat` 本地桥、loopback、自带 requestPath /
   modelIdRewrite）继续拒绝，复用既有错误码；
-- Orca 远端 Codex Worker 在 P1 仍保持 gateway-only（现有 `xd` 强制不放开），并在文档中
-  登记为已知边界；
+- Orca 远端 Codex Worker：**MCPR 目标不再 gateway-only**（2026-12-04）。首 Worker
+  （`enable-orca`）与后续 `create_worker` 共用同一个创建内核：显式 `xd`/未指定来源仍走既有
+  网关 route（要求本机 Gateway key 且模型在网关目录）；显式 Cindy Meka / 组织 BYOK / 用户
+  API key 交给与普通远程会话同一张能力矩阵，不可表达来源在创建前返回
+  `PROVIDER_ROUTE_UNAVAILABLE` 并带 `[MCPR_CODEX_ROUTE:<reason>]` 稳定原因。SSH 远端
+  Worker 的既有兼容闸不变（本地协议桥 / 订阅直连仍拒绝）。
 - 渲染层的“置灰 + 原因”矩阵已完成**隧道 transport 的第一版**：`psb:` / `mcpr:` 上不可
   直接表达的来源在选择前列为 disabled 并给原因（见 §2.1）；Provider 分享代理、服务端
   scoped credential、route refresh 留到 P2/P3。
@@ -68,7 +72,7 @@ P1 解决“组织 BYOK / 用户 API key 模型在 `psb:`、`mcpr:` Codex 上不
 | --- | --- | --- | --- |
 | 网关 / 组织 BYOK / 用户 API key | `xd`、`byok-*`、用户自建 Responses 供应商 | 是 | Host 物化 endpoint + key；`provider-oauth` 凭证模式 |
 | 内置 Cindy Meka | `meka`（PSB supply 短期 key） | 是（仅 `psb:` / `mcpr:`） | 供给租约 + 型号/档位；PSB 另验本人占用；MCPR 用 owner/会话/实例租约 |
-| 订阅 OAuth / OAuth token | ChatGPT(`openai`)、Claude 订阅、`oauth-token`、`provider-oauth-header` | 否 | **控制端代理**：远端不接触 token。当前以类型化错误拒绝 |
+| 订阅 OAuth / OAuth token | ChatGPT(`openai`)、Claude 订阅、`oauth-token`、`provider-oauth-header` | 否 | **控制端代理**：远端不接触 token。OpenAI-Codex 订阅已实现 `host-egress`（MCPR，2026-12-04）；PSB 与其它 OAuth 家族仍类型化拒绝 |
 | 本地协议桥 / 改写 | `openai-chat`、`requestPath`、`modelIdRewrite`、`modelInterface`、Host 保存的自定义 header | 否 | 同上，需要控制端 HTTP 代理或把改写下沉到远端 |
 | 仅本机可达 | loopback / `localhost` 上游 | 否 | 控制端代理；或选择远端可达 endpoint |
 | 无鉴权 / 未知来源 | `authStrategy: none`、目录外 provider | 禁用 | 明确拒绝，不回落网关 |
@@ -261,46 +265,127 @@ getRemoteCodexTransport?: (remoteHostId: string, route?: RemoteCodexRouteHandle)
 
 ## 6. 已知边界与后续
 
-- **Orca 远端 Worker**：P1 继续 gateway-only（`orcaWorkerCreationService` 现有 `xd` 强制），
-  非网关来源返回既有 `PROVIDER_ROUTE_UNAVAILABLE`；P2 与普通任务统一。
+- **Orca 远端 Worker**：SSH 远端 Worker 的既有兼容闸不变（本地协议桥 / 订阅直连仍拒绝）；
+  MCPR 目标已与普通远程 Codex 会话共用 §3.2 的 route 能力（见 §2 P1 范围与 §7.3）。
+  Worker 弹窗与 main 创建内核都按“目标 transport + provider + model”解析最终来源：
+  CindyMeka 供给模型在未显式来源时同步为 `meka`，不回落 xd；MCPRouter 实例列表失败在
+  弹窗内显示为服务可用性问题（`orca.createWorker.target.unavailable`），不再伪装成“无目标”。
 - **渲染层矩阵（2026-12-04 第一版）**：`remoteCodexAvailability.ts` 的 placement 判据已被
   模型选择器消费——`ChatInput` 把 `remoteHostId` 分类成 `psb` / `mcpr` / `ssh`，隧道
   transport 上不可直接表达的来源在列表里置灰并在统一面板给出原因（订阅/代理/loopback
   分别复用既有远端错误文案）。`ssh` 仍按“远端主机有自己的登录态”不套用本机目录矩阵。
   完整 placement 矩阵（Claude/Pi 共用、跨 device-link）仍留到 P2。
-- **OpenAI-Codex 订阅来源（ChatGPT/Codex OAuth）**：远端不可直接表达，本轮**不**下发
-  OAuth token。选择器在选择前置灰并提示；主进程仍以
-  `[REMOTE_NATIVE_OAUTH_UNAVAILABLE]` fail closed。要真正可用，需要 MCPR/PSB 新增受鉴权的
-  HTTP forward/proxy mode（或服务端按 provider/model 签发可撤销 scoped credential），
-  属于跨仓协议变更；本仓不擅自发明隧道帧。
+- **OpenAI-Codex 订阅来源（ChatGPT/Codex OAuth）**：2026-12-04 起在 MCPR 上通过
+  `agent-tunnel mode=host-egress` 的控制端 egress 代理落地（见 §6.1）。Cindy **永不**把
+  OAuth token 下发到远端；远端只拿到 loopback 代理地址。PSB 现网客户端尚未实现该 mode，
+  仍以 `[REMOTE_CODEX_OAUTH_EGRESS_UNSUPPORTED]` fail closed（不是回退网关）；PSB 方案
+  见 §6.2。其它 OAuth 家族（xAI / 通用 `oauth-token`）不在本轮范围。
 
-#### 6.1 订阅/OAuth 来源的控制端代理方案（待协议，未实现）
+#### 6.1 订阅/OAuth 来源的控制端代理（`host-egress`，2026-12-04 MCPR 落地）
 
-目标：让远端 Codex 能使用只在控制端成立的鉴权/改写能力（ChatGPT 订阅、`oauth-token`、
-openai-chat 桥、requestPath/modelIdRewrite、自定义 header、loopback），同时**不把 token、
-refresh token 或自定义 header 值写到远端**。
+目标：让远端 Codex 使用**只在控制端成立**的 ChatGPT 订阅鉴权，同时 token、refresh token
+与自定义 header 值永不出现在远端 argv / env / 磁盘 / 日志 / 帧里。
 
-推荐方案（控制端 egress，需 MCPR/PSB 协议支持）：
+**线缆（v1，加性）**：一条已鉴权的 agent-tunnel 字节流上的 NDJSON，一行一帧。地址固定为
+`?mode=host-egress`，无额外 querystring；旧服务端/旧客户端不认识该 mode 时在开隧道阶段
+以 4003 / 1011 显式拒绝。帧形状的唯一来源是
+`apps/desktop/src/shared/hostEgressProtocol.ts`（Host 侧）与 MCPR
+`packages/cindy-remote-runtime/src/tunnel/hostEgress.ts`（远端侧），两处必须逐字一致：
 
-1. 远端 capability bundle 启动一个只监听 `127.0.0.1` 的极小 Responses 代理，Codex spawn
-   的 `model_providers.<id>.base_url` 指向它；它不是通用 HTTP 代理，只接受
-   `POST /responses` 与允许的模型。
-2. 代理把请求通过**现有已鉴权 agent tunnel** 转发给控制端（新的 framed RPC，例如
-   `http_forward`：requestId / method / path / 受限 header 白名单 / body 流 / cancel）。
-   远端→控制端方向用隧道既有身份，不新增可被远端伪造的 bearer。
-3. 控制端收到后走本机既有 provider 路由（`resolveSessionRoute` / 本地 bridge），用本机
-   OAuth/headers 发真实上游，再把响应流按同一帧回传；连接关闭/租约撤销即中止上游请求。
-4. 计费/归属保持在控制端；远端进程只看到 `127.0.0.1` 代理地址，看不到端点、token 或
-   header 值。
-5. 失败语义：控制端离线/未登录 → 429/503 + 可行动错误；模型未授权 → 403；不支持的方法
-   一律拒绝（不是开放正向代理）。
+| 方向 | 帧 | 作用 |
+| --- | --- | --- |
+| Host → 远端 | `open{handle,limits}` | 第一条；远端据此启动 loopback 代理 |
+| 远端 → Host | `ready{handle,port,pathPrefix,limits}` | 代理已监听；Host 用它拼 codex base_url |
+| 远端 → Host | `req{id,handle,method:"POST",path:"/responses",headers,bodyB64,model}` | codex 的 Responses 请求；body 上限 32 MiB |
+| Host → 远端 | `head{id,status,headers,window}` / `chunk{id,b64}` / `end{id}` | 上游响应头 + 流式 body |
+| 远端 → Host | `ack{id,bytes}` | 响应流控（窗口 1 MiB，Host 未确认字节不超窗口） |
+| 双向 | `cancel{id,reason}` | codex 中断 / 租约撤销 / 上游中止 |
+| 双向 | `ping` / `pong`，`close` | 应用层保活与优雅收尾 |
+| 远端 → Host | `err{id,code,message}` | 远端本地拒绝（未上网） |
 
-替代方案：服务端签发按 provider/model 限定、短 TTL 可撤销的 scoped credential（P2 已有
-`expiresAt` 预留）。对 ChatGPT 订阅后端通常不可行（其鉴权不接受第三方 scoped key），因此
-不能替代 egress 代理。
+未知 `t` 与未知字段一律忽略（加性演进基线）；`v` 只接受 1。
 
-在协议落地前，产品行为保持：隧道远端上的订阅/OAuth 来源在选择器里 disabled + 原因，
-主进程 fail closed；**不得**把 OAuth token 塞进 bridge `env` 充数。
+**远端半边**（MCPR `mode=host-egress`）：启动只监听 `127.0.0.1` 的极小 Responses 代理，
+只转发 `POST <pathPrefix>/responses`（`pathPrefix = /<handle>/v1`）。方法/路径/请求头白名单、
+并发（2）、请求体（32 MiB）、响应体（64 MiB）、body 读超时、请求总时长、静默超时都在远端
+再判一次；codex 关闭连接 → `cancel`；Host 取消/断开 → 代理销毁在途响应并停止监听。它
+**不是**通用正向代理，也不接受远端自定义上游/host。
+
+**控制端半边**（`apps/desktop/src/main/maker-host/remote-codex-egress.ts`）：
+
+1. 上游 origin 在 route 物化时冻结为 `https://chatgpt.com/backend-api/codex`；只允许
+   HTTPS、非 loopback、无 userinfo。请求路径只拼 `/responses`。`redirect: 'manual'`，
+   3xx 直接转 502——**绝不**让 token 跟着 Location 去别的主机。
+2. token 每次 dispatch 前由 `getChatgptBridgeAuthForDispatch(providerId)` 现取（带 owner /
+   账号代次证明），只在闭包里拼 `Authorization`；上游 401/403 交给
+   `invalidateChatgptBridgeAuth`，与本地订阅 bridge 同口径。
+3. 请求体里的 `model` 必须逐字等于 route 选择的模型，否则 403；远端不能借这条隧道跑用户
+   没选的模型。
+4. 每次 dispatch 前、流式响应每块前复核 owner 作用域与 `isAppSessionBoundaryPending()`；
+   切号/登出/租约撤销会中止上游并关隧道。
+5. 审计只记 remoteHostId / sessionId / providerId / model / status / 字节数 / 耗时 /
+   是否取消；不记 body、header 值或 token。
+6. 并发、请求/响应体、首字节 120 s、总时长 10 min、申请窗口都受
+   `DEFAULT_HOST_EGRESS_LIMITS` 约束；远端只能收紧不能放宽。
+
+威胁边界（必须在 review 中显式接受）：远端**同用户**进程可以从 argv 读到 loopback
+地址与 `handle`，并在会话存活期间向代理发请求、消耗当前用户的订阅额度；它拿不到 token，
+也不能换上游/型号。因此能力边界是**本会话租约**（owner + app session + 目标远端 +
+模型），不是账户级隔离；会话结束/租约撤销即关隧道。远端 runtime 若被攻破，仍可在租约
+存续期消耗额度——这与“远端 Agent 本身可发起模型请求”一致，不构成新的提权面。
+
+**Route 物化**（`remote-codex-route.ts`）：`provider.auth.method === 'oauth'` 且
+`authStrategy === 'oauth-passthrough'`、上游是 ChatGPT 后端、provider 是内置 `openai` 或
+`auth.native === 'codex'` 的账号时，才走 `materializeOauthEgressRoute`。material 只含
+`{providerId, model, upstream, remoteHostId, sessionId, ownerScope, credentialRevision}`，
+`authKind = 'host-egress'`，`apiKey` 为空；routeKey 含 session / remoteHost / model /
+credentialRevision，换模型必须重建远端任务。bridge spawn 用
+`buildCodexEgressSpawnArgs(egressEndpoint)`：`base_url` 指向远端 loopback 代理，
+`env_key` 是**占位** `XDT_CODEX_EGRESS_KEY`，不含任何凭证；endpoint 未就绪时 fail closed。
+
+**能力准入（唯一事实：目标 runtime，不是 Cindy 版本）**：
+
+- MCPR runtime `/health` 广告 `hostEgress: true` 与 `tunnelModes`；MCPR server 把它投影成
+  实例行的 `capabilities.hostEgress`（加性字段，旧 server 不返回）。
+- `remoteCodexProviderAvailability({oauthEgress})` 只在 `supported` 时返回
+  `kind: 'host-egress'`；`unknown` / 缺省按不支持。
+- Host 解析：`unsupported` → `[REMOTE_CODEX_OAUTH_EGRESS_UNSUPPORTED]`（永久，提示升级
+  远端 runtime 或换来源）；能力读取失败 → `[REMOTE_PROVIDER_UPDATING]`（可重试）。
+  **没有任何静默回退网关的分支**；不把 token 塞进 bridge `env` 充数。
+- 选择器：`ChatInput` / `CreateWorkerPopover` 把目标 transport 与
+  `capabilities.hostEgress` 一起传给 `ModelSelector`；OAuth 行只有 supported 时可点，
+  否则置灰并复用既有远端订阅原因文案。Worker 创建服务（`orcaWorkerCreationService`）
+  消费同一条 `getRemoteCodexEgressSupport` 依赖：不可用时在创建前返回
+  `PROVIDER_ROUTE_UNAVAILABLE`，不再等“开启协同”后才失败；supported 时放行
+  subscription-direct 模型（`chatgpt/…`）的远端限制。
+
+**部署/回滚顺序**：先发布 MCPR runtime（新增 mode + `/health`）与 server（mode 白名单 +
+能力投影），再发布 Cindy（Host egress + route + UI）。旧 Cindy 不请求新 mode，不受影响；
+新 Cindy + 旧 MCPR 得到显式 unsupported（UI 置灰、Host 类型化拒绝），不静默降级。回滚
+Cindy 即停止使用；远端 runtime 回滚后新 Cindy 自动回到 unsupported。
+
+#### 6.2 PSB 复用同一协议的实现/兼容方案（未落地）
+
+PSB 的 `agent-tunnel` 与 MCPR 是**同一份帧契约、同一组 mode 语义**，因此复用本节的
+`host-egress` v1，不另造协议：
+
+1. PSB server：`CINDY_REMOTE_TUNNEL_MODES` / `parseAgentTunnelQuery` 增加
+   `host-egress`（无额外参数），中继保持纯字节转发；能力投影加到 Cindy 会话/工作区
+   DTO（例如 `capabilities.hostEgress`）。
+2. PSB 客户端：在 `packages/agent-tunnel-host`（或 `remote-client/src/agent-tunnel`）
+   实现远端半边：loopback Responses 代理 + 同一帧编解码，资源上限与 MCPR 对齐；
+   `capabilities.agent` / doctor 暴露该 mode 的可用性。下发与 MCPR 同为
+   `mode=host-egress`，鉴权用 PSB Connection JWT，不新增 bearer。
+3. Cindy：`readRemoteCodexOauthEgressSupport` 对 `psb:` 改为读取 PSB 会话/工作区能力字
+   段；Host egress、route material、UI 均无需改动。旧 PSB 返回 unsupported，行为不变。
+4. 验收：两端各自单测帧校验/大小/取消/超时；再用真实 PSB 会话跑一轮 ChatGPT 订阅 2xx
+   与 token 不出 Host 的抓包/日志断言。**在 PSB 客户端发布前，PSB 上 OAuth 保持置灰 +
+   `[REMOTE_CODEX_OAUTH_EGRESS_UNSUPPORTED]`，不得用“先下发 token”绕过。**
+
+**未验证/风险**：真实 ChatGPT 订阅上游的 2xx（需要账号；单测用 fake upstream）、真实
+MCPR 部署上的 `host-egress` 端到端、PSB 实现、xAI/通用 OAuth 家族、组织网络下
+`chatgpt.com` 可达性与风控；远端代理与 Host egress 两处帧实现是**复制契约**，改一处必须
+同步另一处（有单测钉住各自形状，但没有跨仓共享类型）。
 - **Provider 分享**：保持“Agent 在分享者电脑运行”；不在 PSB 上委托 key；如产品需要，P3 用
   scoped share token 或来源电脑代理。
 - **服务端 scoped credential**：P1 预留 `expiresAt`/失败语义；P2 由 Server 仓签发 TTL、按
@@ -400,3 +485,52 @@ refresh token 或自定义 header 值写到远端**。
   - 目录里 Meka provider 被停用/消失时的 MCPR 分支（PSB 已有同类覆盖）；
   - SSH 主机的旧订阅直连提示文案未改（仍用“SSH 远程会话”口径，属既有行为）。
 
+### 7.4 Orca Worker 创建路径（2026-12-04 实测回归）
+
+- 用户实测：MCPR 目标 + CindyMeka 渠道 `gpt-6.2-sol`，首 Worker `enable-orca` 报
+  “Codex Worker 选择的供应商 "Cindy AI · 心动" 不提供模型”。根因分两层：
+  1. 渲染层 Worker 弹窗在 flat 选择（只回传 modelId）时把 `providerSource` 留成 null，
+     提交 `providerId=null`；main 按默认来源解析成 `xd`，而 xd 目录没有该 Meka 型号；
+  2. main 的 MCPR Codex Worker 分支仍强制 gateway-only，会把显式非 xd 来源改写成 xd。
+  修复：弹窗在 Meka 供给模型上同步 `providerId=meka`（含恢复的旧配对），提交前按最终
+  provider+model 判定并在面板内提示；main 的 MCPR Codex 分支改用共享能力矩阵，保留
+  网关路径的字节行为，并对不可表达来源返回带 reason 的 `PROVIDER_ROUTE_UNAVAILABLE`。
+- 通过：`CreateWorkerPopover.test.tsx` 128 例（新增 Meka flat 选择同步 1 例）、
+  `orcaWorkerCreationService.test.ts` 的 MCPR Codex 用例 5 例（新增 Meka 成功 1 例、
+  OAuth 来源结构化拒绝 1 例）；desktop typecheck 通过。
+- **仍未实机验证**：真实 canary 上重新创建 Worker 的首轮对话；`MCPRouter list project
+  instances failed (status 502)` 属于 MCPRouter 服务侧可用性事件（客户端现在在弹窗内
+  显示 target unavailable 并区分于来源/模型不匹配），是否恢复需观察 Router 服务。
+
+### 7.4 host-egress 订阅 OAuth 验证现状（2026-12-04）
+
+- 通过（定向，未跑全量门禁）：
+  - MCPR runtime `src/tunnel/hostEgress.test.ts` 8 例：真实 HTTP → loopback 代理 → 假控制端
+    帧（ready / req / head / chunk / ack / end / cancel）、只允许 POST `/responses`、
+    请求体上限、codex 中断 → `cancel`、控制端 cancel → 504、handle/首帧/JSON 校验、
+    隧道关闭销毁在途响应；`pnpm run typecheck` 通过。
+  - MCPR server `project-agent-routes.test.ts` 的 `parseAgentTunnelQuery` 新用例（host-egress
+    白名单）与 runtime capability 投影用例**未能在本机执行**：本地 `better-sqlite3` 原生模块
+    按 Node 22 ABI 编译，当前 Node 26 报 `NODE_MODULE_VERSION` 不匹配；server typecheck
+    通过，用例保留给 CI / Node 22。
+  - Cindy `remoteCodexEgress.test.ts` 6 例：token 只出现在发往固定上游的 Authorization、
+    不出现在任何隧道帧 / 审计 / 日志；模型不匹配 403；上游 3xx 不跟随；远端 cancel 中止
+    上游；owner 边界 fail closed；旧端无 ready → 显式 unsupported。
+  - Cindy `remoteCodexRoute.test.ts` 49 例（新增 PSB unsupported、MCPR supported material
+    无 token、unsupported/unknown 分档、非 ChatGPT 上游拒绝）；
+    `remoteCodexAvailability.test.ts` 27 例（supported 才返回 host-egress）；
+    `mcprCodexCapability.test.ts` 19 例（egress spawn 只含 loopback 地址 + 占位 env）；
+    `mcprCodexTransport.test.ts` 8 例（egress 先于 header 启动、关闭与失败路径）；
+    `orcaWorkerCreationService.test.ts` 正向/负向 OAuth 准入；
+    `CreateWorkerPopover.test.tsx` 把目标 transport / 能力传给选择器；
+    `unifiedModelPanelRendering.test.tsx` 支持时 OAuth 行可选；
+    `remote-session-routing` 与 desktop main/renderer 单 shard typecheck。
+  - **未验证**：
+    - 真实 MCPR runtime + 真实 ChatGPT 订阅账号的首轮推理 2xx（含 `gpt-6.2-sol` 等
+      型号名是否被 ChatGPT 后端接受）；
+    - 真实部署上的 `mode=host-egress` 隧道（本机只跑合成 socket / HTTP）；
+    - PSB 实现（§6.2 未落地，当前 PSB 上 OAuth 仍置灰 + unsupported）；
+    - `apps/host`（Node Host）是否也装载该 egress 依赖链未验证；
+    - 远端 app-server 对 `GET /models` 等非 `/responses` 路径的容忍度（代理只转发
+      `POST /responses`，其它路径 404）；
+    - 两处帧实现的跨仓漂移只能靠各自单测，没有共享类型。

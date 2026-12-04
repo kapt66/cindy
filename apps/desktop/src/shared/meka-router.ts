@@ -45,6 +45,17 @@ export interface MekaRouterInstance {
   available: boolean;
   remoteHostId: string;
   workingDir: string;
+  /**
+   * Remote-runtime capability advertisement (additive, 2026-12-04).
+   *
+   * `hostEgress` means the MCPRouter runtime can carry `mode=host-egress`, which is
+   * required for a **remote Codex subscription-OAuth** route (the token stays on the
+   * controlling desktop). Missing / `false` = unsupported; the model picker must not
+   * offer OAuth sources there. Older servers omit the field entirely.
+   */
+  capabilities?: {
+    hostEgress?: boolean;
+  };
 }
 
 export const ROUTER_INSTANCE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/;

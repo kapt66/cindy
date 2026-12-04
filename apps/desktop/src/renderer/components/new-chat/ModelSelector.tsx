@@ -1065,6 +1065,13 @@ export interface ModelSelectorBaseProps {
    */
   remoteCodexTransport?: 'ssh' | 'mcpr' | 'psb';
   /**
+   * 目标隧道 runtime 是否支持订阅 OAuth 的控制端 egress（`mode=host-egress`）。
+   *
+   * 只有为 true 时才允许 OAuth 来源；false / 缺省一律按不支持置灰。能力来自远端
+   * runtime（MCPR 实例行的 `capabilities.hostEgress`），不能按客户端版本推断。
+   */
+  remoteCodexOauthEgress?: boolean;
+  /**
    * device-link 远程切换 in-flight:trigger 置灰 + 禁用点击,直到被控端 echo 回流。
    * 配合 ChatInput 的乐观显示(chip 已显示目标值)给一个「正在生效」的视觉提示,避免回落默认态的跳变。
    * 仅远程会话会为 true;本地会话恒 false。
@@ -1235,6 +1242,8 @@ export interface ModelSelectorContentBaseProps {
   excludeChatBridgedCodex?: boolean;
   /** 远端 Codex 的 transport(语义同 ModelSelectorProps 同名字段)。 */
   remoteCodexTransport?: 'ssh' | 'mcpr' | 'psb';
+  /** 目标隧道 runtime 是否支持 host-egress 订阅 OAuth(语义同 ModelSelectorProps)。 */
+  remoteCodexOauthEgress?: boolean;
   /** 选中后是否自动关闭。Popover 场景传入,内嵌场景不传。 */
   onDismiss?: () => void;
   /**
@@ -1531,6 +1540,7 @@ function ModelSelectorContentView({
   excludeSubscriptionDirect,
   excludeChatBridgedCodex,
   remoteCodexTransport,
+  remoteCodexOauthEgress = false,
   onDismiss,
   actualRoute = false,
   subscriptionTaskId,
@@ -2673,7 +2683,7 @@ function ModelSelectorContentView({
   // 远端登录态,不能用「SSH 会话」文案,改用既有远端订阅错误文案。
   const subscriptionDirectDisabledReason = (id: string): string | null => {
     if (!excludeSubscriptionDirect || !isSubscriptionDirectModel(id)) return null;
-    if (tunnelRemoteCodex) return t('logic.errors.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE');
+    if (tunnelRemoteCodex) return t('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE');
     return id.startsWith(CHATGPT_MODEL_PREFIX)
       ? t('newChat.modelSelector.subscriptionDirectDisabled.chatgpt')
       : id.startsWith(XAI_MODEL_PREFIX)
@@ -2695,6 +2705,7 @@ function ModelSelectorContentView({
       model: id,
       endpoint: provider.routing?.codex?.upstream ?? null,
       transport: remoteCodexTransport,
+      oauthEgress: remoteCodexOauthEgress ? 'supported' : 'unsupported',
     });
     return availability.ok ? null : availability.reason;
   };
@@ -2706,10 +2717,10 @@ function ModelSelectorContentView({
     const reason = remoteCodexUnavailableReason(provider, id, rowAgent);
     if (!reason) return null;
     if (reason === 'subscription-oauth' || reason === 'oauth-token') {
-      return t('logic.errors.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE');
+      return t('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE');
     }
-    if (reason === 'loopback') return t('logic.errors.remoteError.REMOTE_LOCAL_ONLY_PROVIDER');
-    return t('logic.errors.remoteError.REMOTE_PROVIDER_UNSUPPORTED');
+    if (reason === 'loopback') return t('chat.remoteError.REMOTE_LOCAL_ONLY_PROVIDER');
+    return t('chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED');
   };
   const modelDisabledOf = (provider: ProviderView | null, id: string, rowAgent?: AgentKind): boolean => {
     if (provider && isMekaManagedPickerProvider(provider)) {
@@ -5066,6 +5077,7 @@ export function ModelSelector({
   excludeSubscriptionDirect,
   excludeChatBridgedCodex,
   remoteCodexTransport,
+  remoteCodexOauthEgress = false,
   switching = false,
   disabled = false,
   dense: denseProp = false,
@@ -6666,6 +6678,7 @@ export function ModelSelector({
       excludeSubscriptionDirect={excludeSubscriptionDirect}
       excludeChatBridgedCodex={excludeChatBridgedCodex}
       remoteCodexTransport={remoteCodexTransport}
+      remoteCodexOauthEgress={remoteCodexOauthEgress}
       onDismiss={() => setOpenWithoutAutoRefresh(false)}
       actualRoute={actualRoute}
       subscriptionTaskId={subscriptionTaskId}

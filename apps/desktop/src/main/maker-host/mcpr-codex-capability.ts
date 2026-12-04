@@ -35,6 +35,8 @@ import {
 } from './codex-gateway-config.desktop.js';
 import {
   buildCodexRouteSpawnArgs,
+  buildCodexEgressSpawnArgs,
+  CODEX_EGRESS_API_KEY_ENV,
   CODEX_ROUTE_API_KEY_ENV,
 } from './codex-route-spawn-args.js';
 import { openMcprTunnel } from './mcpr-tunnel.js';
@@ -384,6 +386,13 @@ export interface TunnelCodexBridgeHeaderInput {
    */
   route?: RemoteCodexRouteMaterial;
   openControlStream: () => Promise<ExecStreamHandle>;
+  /**
+   * host-egress route 的远端 loopback 代理地址（`http://127.0.0.1:<port>/<handle>/v1`）。
+   *
+   * 由 transport 在打开 egress 隧道并收到 `ready` 后传入；非 host-egress route 忽略。
+   * 不得把控制端 endpoint / token 塞进这个值。
+   */
+  egressEndpoint?: string;
 }
 
 /** capability MCP server 的 `-c` 参数;gateway 与显式 Provider route 共用。 */
@@ -439,7 +448,7 @@ export async function buildTunnelRemoteCodexBridgeHeader(
     return {
       ...common,
       env: {
-        [CODEX_GATEWAY_ENV_KEY]: route ? route.apiKey : gatewayKey!,
+        [CODEX_GATEWAY_ENV_KEY]: route ? (route.apiKey ?? '') : gatewayKey!,
         [CODEX_MCP_TOKEN_ENV]: capabilityToken,
       },
       extraArgs: [
@@ -453,10 +462,32 @@ export async function buildTunnelRemoteCodexBridgeHeader(
     };
   }
 
+  // 订阅 OAuth：远端只拿到 loopback egress 地址 + 一个**占位** env_key；真实 token
+  // 由控制端在 framed dispatch 时注入。地址没就绪时 fail closed，不把上游 endpoint
+  // 或任何凭证塞进 spawn。
+  if (route.authKind === 'host-egress') {
+    if (!input.egressEndpoint) {
+      throw new Error(
+        '[REMOTE_CODEX_OAUTH_EGRESS_UNAVAILABLE] the remote host-egress proxy did not start',
+      );
+    }
+    return {
+      ...common,
+      env: {
+        [CODEX_EGRESS_API_KEY_ENV]: 'xdt-host-egress-placeholder',
+        [CODEX_MCP_TOKEN_ENV]: capabilityToken,
+      },
+      extraArgs: [
+        ...buildCodexEgressSpawnArgs(input.egressEndpoint),
+        ...buildCapabilityMcpArgs(hello),
+      ],
+    };
+  }
+
   return {
     ...common,
     env: {
-      [CODEX_ROUTE_API_KEY_ENV]: route.apiKey,
+      [CODEX_ROUTE_API_KEY_ENV]: route.apiKey ?? '',
       // envHeaders 指向的环境变量名 → header 值;值只在 bridge env,不进 args。
       ...(route.envValues ?? {}),
       [CODEX_MCP_TOKEN_ENV]: capabilityToken,
@@ -477,6 +508,7 @@ export async function buildTunnelRemoteCodexBridgeHeader(
 export async function buildRemoteCodexBridgeHeader(
   instanceId: string,
   route?: RemoteCodexRouteMaterial,
+  egressEndpoint?: string,
 ): Promise<CodexBridgeSpawnHeader> {
   const target = (await getMekaRouterService().listInstances()).find(
     // `instanceId` here is parsed from `mcpr:<remoteHostId>`. The host ID is
@@ -494,6 +526,7 @@ export async function buildRemoteCodexBridgeHeader(
     remoteHostId: control.remoteHostId,
     cwd: target.workingDir,
     route,
+    egressEndpoint,
     openControlStream: control.openControlStream,
   });
 }

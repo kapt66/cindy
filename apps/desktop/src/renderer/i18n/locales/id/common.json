@@ -22252,6 +22252,7 @@
       "permissionRestoreWindowUnavailable": "Izin default Worker tidak dapat dikembalikan. Buka jendela utama Cindy di komputer tugas tersebut lalu coba lagi",
       "noAvailableModels": "Tidak ada model {{agent}} yang tersedia. Periksa koneksi dan kredensial penyedia di Pengaturan.",
       "savedModelUnavailable": "Model atau sumber yang dipilih terakhir sedang tidak tersedia.",
+      "providerModelMismatch": "Penyedia yang dipilih {{provider}} tidak menyediakan model {{model}}. Pilih pasangan penyedia/model yang valid sebelum membuat Worker.",
       "pluginEngineNoWorktree": "Worker mesin plugin tidak dapat memakai worktree. Nonaktifkan opsi worktree untuk membuat Worker ini.",
       "reselectModel": "Pilih model lagi",
       "effortLabel": "Tingkat penalaran",
@@ -22261,6 +22262,7 @@
       "enableCollabSubmit": "Mulai kolaborasi",
       "target": {
         "label": "Worker target",
+        "unavailable": "Tidak dapat memuat target MCPRouter. Layanan MCPRouter mungkin tidak tersedia; coba lagi nanti.",
         "none": "Configure a P4 root or bind an available MCPRouter instance",
         "p4Root": "Local · configured P4 root",
         "localDirectory": "Local · {{name}}",

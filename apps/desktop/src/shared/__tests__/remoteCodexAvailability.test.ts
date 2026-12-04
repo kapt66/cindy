@@ -129,6 +129,53 @@ describe('remoteCodexProviderAvailability', () => {
     })).toEqual({ ok: false, reason: 'unknown-provider' });
   });
 
+  it('subscription OAuth becomes expressible only through a host-egress-capable runtime', () => {
+    const oauth = provider({
+      id: 'openai',
+      source: 'builtin',
+      auth: { method: 'oauth', native: 'codex' },
+      routing: {
+        codex: { upstream: 'https://chatgpt.com/backend-api/codex', authStrategy: 'oauth-passthrough' },
+      },
+    });
+    expect(remoteCodexProviderAvailability(input({
+      providerId: 'openai',
+      provider: oauth,
+      model: 'gpt-6.2-sol',
+      endpoint: 'https://chatgpt.com/backend-api/codex',
+      transport: 'mcpr',
+    }))).toEqual({ ok: false, reason: 'subscription-oauth' });
+    expect(remoteCodexProviderAvailability(input({
+      providerId: 'openai',
+      provider: oauth,
+      model: 'gpt-6.2-sol',
+      endpoint: 'https://chatgpt.com/backend-api/codex',
+      transport: 'mcpr',
+      oauthEgress: 'unknown',
+    }))).toEqual({ ok: false, reason: 'subscription-oauth' });
+    expect(remoteCodexProviderAvailability(input({
+      providerId: 'openai',
+      provider: oauth,
+      model: 'gpt-6.2-sol',
+      endpoint: 'https://chatgpt.com/backend-api/codex',
+      transport: 'mcpr',
+      oauthEgress: 'supported',
+    }))).toEqual({ ok: true, kind: 'host-egress' });
+    // A runtime capability cannot turn a non-passthrough OAuth route into one.
+    expect(remoteCodexProviderAvailability(input({
+      providerId: 'openai',
+      provider: provider({
+        id: 'openai',
+        source: 'builtin',
+        auth: { method: 'oauth' },
+        routing: { codex: { upstream: 'https://x.test/v1', authStrategy: 'oauth-token' } },
+      }),
+      model: 'gpt-6.2-sol',
+      transport: 'mcpr',
+      oauthEgress: 'supported',
+    }))).toEqual({ ok: false, reason: 'subscription-oauth' });
+  });
+
   it.each<[RemoteCodexProviderUnavailableReason, 'control-plane-proxy' | 'disabled']>([
     ['subscription-oauth', 'control-plane-proxy'],
     ['oauth-token', 'control-plane-proxy'],

@@ -221,6 +221,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
     effort?: string;
     currentProviderId?: string | null;
     onProviderChange?: (providerId: string | null, modelId?: string, effort?: string, fast?: boolean) => void;
+    onModelChange?: (modelId: string) => void;
     onEffortChange: (effort: string) => void;
     reselectEmitsChange?: boolean;
     fastMode?: boolean;
@@ -230,6 +231,8 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
     remoteAgent?: { selectedDeviceId: string | null; homeDeviceId?: string; devices: Array<{ deviceId: string }> };
     agentDevice?: { deviceId: string } | null;
     pluginEngines?: { engines: readonly unknown[]; active: { providerId: string } | null; onSelect(selection: { providerId: string; modelId: string }): void };
+    remoteCodexTransport?: 'ssh' | 'mcpr' | 'psb';
+    remoteCodexOauthEgress?: boolean;
   }) => (
     <div
       data-testid="model-selector"
@@ -247,6 +250,8 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       data-memory-wired={String(props.modelMemory !== undefined)}
       data-navigate-wired={String(props.onNavigateToProviders !== undefined)}
       data-effort={props.effort ?? ''}
+      data-remote-codex-transport={props.remoteCodexTransport ?? ''}
+      data-remote-oauth-egress={String(props.remoteCodexOauthEgress === true)}
     >
       {props.modelId}
       <button data-testid="pick-plugin-engine" onClick={() => props.pluginEngines?.onSelect({ providerId: 'acp-plugin:dsh-acp:dsh', modelId: 'dsh-pro' })} />
@@ -276,6 +281,12 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
         type="button"
         data-testid="pick-xd-row-bare"
         onClick={() => props.onProviderChange?.('xd', 'gpt-5.5')}
+      />
+      {/* flat 列表（无来源维度的行）只回传 modelId；Meka 供给模型必须在这里同步来源。 */}
+      <button
+        type="button"
+        data-testid="pick-meka-model-bare"
+        onClick={() => props.onModelChange?.('gpt-6.2-sol')}
       />
     </div>
   ),
@@ -1575,6 +1586,10 @@ describe('CreateWorkerPopover', () => {
     ).toBe('local:C:\\P4\\saga2_pm');
     expect(target.textContent).toContain('orca.createWorker.target.remote');
     fireEvent.change(target, { target: { value: 'mcpr:instance-1' } });
+    expect(screen.getByTestId('model-selector').dataset.remoteCodexTransport).toBe('mcpr');
+    // Default fixture runtime does not advertise host-egress: the picker must not
+    // offer OAuth sources there.
+    expect(screen.getByTestId('model-selector').dataset.remoteOauthEgress).toBe('false');
 
     // 统一面板里选 Codex(engine=codex)仍然可用,且不会被目标类型禁用。
     fireEvent.click(screen.getByTestId('pick-codex-config'));
@@ -1595,6 +1610,33 @@ describe('CreateWorkerPopover', () => {
       ),
     );
   });
+  it('passes an advertised host-egress capability to the model picker', async () => {
+    const api = window.electronAPI as unknown as {
+      mekaSettings: { router: { listInstances: () => Promise<Array<Record<string, unknown>>> } };
+    };
+    const [instance] = await api.mekaSettings.router.listInstances();
+    api.mekaSettings.router.listInstances = vi.fn(async () => [
+      { ...instance, capabilities: { hostEgress: true } },
+    ]);
+    const leadSession = {
+      id: 'lead-1',
+      workspaceKind: 'meka',
+      mekaProjectId: 'project-1',
+      mekaRoleId: 'role-1',
+    } as Session;
+    render(
+      <CreateWorkerPopover open leadSession={leadSession} onClose={vi.fn()} onCreate={vi.fn()} />,
+    );
+
+    const target = await screen.findByRole('combobox');
+    await waitFor(() =>
+      expect(screen.getByRole('option', { name: 'orca.createWorker.target.remote' })).toBeTruthy(),
+    );
+    fireEvent.change(target, { target: { value: 'mcpr:instance-1' } });
+    expect(screen.getByTestId('model-selector').dataset.remoteCodexTransport).toBe('mcpr');
+    expect(screen.getByTestId('model-selector').dataset.remoteOauthEgress).toBe('true');
+  });
+
   // #10313, unit: the real form must explain a restored, unusable selection and recover
   // after an explicit pick. Existing isolation tests only asserted the disabled submit.
   // Minimal input: saved route + unavailable model/source, with another usable row.
@@ -1718,6 +1760,45 @@ describe('CreateWorkerPopover', () => {
     await waitFor(() =>
       expect(onCreate).toHaveBeenCalledWith(
         expect.objectContaining({ model: 'gpt-5.5', providerId: 'openai', effort: 'medium' }),
+      ),
+    );
+  });
+
+  // 2026-12-04 实机回归：Worker 弹窗选了 CindyMeka 渠道的 gpt-6.2-sol，提交却带
+  // providerId='xd'（Cindy AI），enable-orca 报“Cindy AI 不提供模型”。
+  // 根因：flat 选择只回传 modelId，旧实现 `narrowProviderSource(null, model)` 留 null，
+  // main 再按默认来源解析成 xd。现在 Meka 供给模型必须同步成 meka 并原样提交。
+  it('syncs the CindyMeka supply source when a Meka model is picked from the flat list', async () => {
+    mocks.modelsByAgent.codex = [model('gpt-6.2-sol', ['medium'], 'medium')];
+    mocks.capabilitiesByAgent.codex = { availableModels: [{ id: 'gpt-6.2-sol' }] };
+    mocks.localProviders = [
+      {
+        id: 'xd',
+        name: 'Cindy AI · 心动',
+        connected: true,
+        agents: ['codex'],
+        models: { codex: [], 'claude-code': [] },
+      },
+      {
+        id: 'meka',
+        name: 'Cindy Meka',
+        connected: true,
+        agents: ['codex'],
+        models: { codex: [{ id: 'gpt-6.2-sol' }], 'claude-code': [] },
+      },
+    ];
+    const onCreate = vi.fn();
+
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={onCreate} />);
+    fireEvent.click(await screen.findByTestId('pick-meka-model-bare'));
+    await waitFor(() =>
+      expect(screen.getByTestId('model-selector').dataset.currentProvider).toBe('meka'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+
+    await waitFor(() =>
+      expect(onCreate).toHaveBeenCalledWith(
+        expect.objectContaining({ model: 'gpt-6.2-sol', providerId: 'meka' }),
       ),
     );
   });

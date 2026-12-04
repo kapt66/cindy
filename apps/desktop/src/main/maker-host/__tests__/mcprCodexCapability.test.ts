@@ -502,6 +502,52 @@ describe('explicit Provider route bridge header', () => {
     expect(header.extraArgs!.join(' ')).not.toContain(ROUTE_API_KEY);
   });
 
+  it('host-egress route points codex at the remote loopback proxy and sends no credential', async () => {
+    const egressRoute: RemoteCodexRouteMaterial = {
+      routeKey: 'route-oauth-egress',
+      credentialMode: 'provider-oauth',
+      authKind: 'host-egress',
+      endpoint: 'https://chatgpt.com/backend-api/codex',
+      egress: {
+        providerId: 'openai',
+        model: 'gpt-6.2-sol',
+        upstream: 'https://chatgpt.com/backend-api/codex',
+        remoteHostId: 'mcpr:instance-1',
+        sessionId: 'app-session-1',
+        ownerScope: 'cloud:owner-a:1',
+        credentialRevision: 3,
+      },
+    };
+    const endpoint = 'http://127.0.0.1:54321/0123456789abcdef0123456789abcdef/v1';
+    const header = await buildTunnelRemoteCodexBridgeHeader({
+      remoteHostId: 'mcpr:instance-1',
+      route: egressRoute,
+      egressEndpoint: endpoint,
+      openControlStream,
+    });
+
+    expect(header.env).toEqual({
+      XDT_CODEX_EGRESS_KEY: 'xdt-host-egress-placeholder',
+      LIZI_MCP_TOKEN: 'daemon-token',
+    });
+    expect(header.env).not.toHaveProperty('XDT_CODEX_ROUTE_API_KEY');
+    expect(header.env).not.toHaveProperty('XDT_CODEX_API_KEY');
+    const args = header.extraArgs!;
+    expect(args).toContain(`model_providers.cindy_gateway.base_url="${endpoint}"`);
+    expect(args).toContain('model_providers.cindy_gateway.env_key="XDT_CODEX_EGRESS_KEY"');
+    expect(args).toContain('model_providers.cindy_gateway.name="Cindy Provider"');
+    // The subscription upstream and any token must never appear in the spawn material.
+    expect(args.join(' ')).not.toContain('chatgpt.com');
+    expect(args.join(' ')).not.toContain('Bearer');
+    expect(args.join(' ')).not.toContain('access_token');
+    // No egress endpoint yet = fail closed, never fall back to the upstream directly.
+    await expect(buildTunnelRemoteCodexBridgeHeader({
+      remoteHostId: 'mcpr:instance-1',
+      route: egressRoute,
+      openControlStream,
+    })).rejects.toThrow('[REMOTE_CODEX_OAUTH_EGRESS_UNAVAILABLE]');
+  });
+
   it('gateway route keeps the legacy spawn args byte-for-byte and uses the route key', async () => {
     const legacy = await buildRemoteCodexBridgeHeader('instance-1');
     const gatewayRoute: RemoteCodexRouteMaterial = {

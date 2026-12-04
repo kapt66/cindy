@@ -195,6 +195,13 @@ function normalizeInstance(raw: JsonRecord): MekaRouterInstance {
   // the stable instance identity used by bindings and `remoteHostId`; the
   // human-facing `instanceId` may be a different name.
   const supported = (agentType === 'claude' || agentType === 'codex') && !!id;
+  // Additive capability from the MCPRouter server (runtime `/health` projection).
+  // An older server omits it: keep the field absent (= unknown/unsupported), never
+  // infer support from the client version.
+  const capabilitiesRaw = isRecord(raw.capabilities) ? raw.capabilities : null;
+  const capabilities = capabilitiesRaw
+    ? { hostEgress: capabilitiesRaw.hostEgress === true }
+    : undefined;
   return {
     id,
     instanceId,
@@ -209,6 +216,7 @@ function normalizeInstance(raw: JsonRecord): MekaRouterInstance {
     available: supported && isMekaRouterInstanceAvailable(status),
     remoteHostId: id ? buildMcprRemoteHostId(id) : '',
     workingDir: workspaceRef ?? `/mcpr/${instanceId}`,
+    ...(capabilities ? { capabilities } : {}),
   };
 }
 

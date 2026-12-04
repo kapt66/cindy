@@ -7,6 +7,7 @@ const GATEWAY_ENDPOINT = 'https://gateway.cindy.test/v1';
 const GATEWAY_KEY = 'gateway-fixture-key';
 const BYOK_ENDPOINT = 'https://byok.example.test/v1';
 const BYOK_KEY = 'byok-fixture-key';
+const CODEX_OAUTH_UPSTREAM_FIXTURE = 'https://chatgpt.com/backend-api/codex';
 
 const readClaudeApiKey = vi.fn<() => string | null>(() => null);
 const getActiveCatalog = vi.fn<() => { providers: unknown[]; modelRegistry?: unknown }>(() => ({
@@ -46,6 +47,7 @@ vi.mock('../provider-route.js', () => ({
 }));
 vi.mock('../codex-gateway-config.desktop.js', () => ({
   buildCodexGatewayBaseUrl: () => GATEWAY_ENDPOINT,
+  CODEX_OAUTH_UPSTREAM: 'https://chatgpt.com/backend-api/codex',
 }));
 // 只替换供给单例;buildMekaManagedProvider / isMekaManagedProvider 保留真实现,
 // 让目录里的 Meka provider 走真实 WeakMap 归属判定。
@@ -73,9 +75,10 @@ import type {
 import { buildMekaManagedProvider } from '../meka-model-provider.js';
 import {
   readRemoteCodexRouteMaterial,
-  resolveRemoteCodexRoute,
   resetRemoteCodexRouteCacheForTests,
+  resolveRemoteCodexRoute,
   setRemoteCodexMcprInstanceReaderForTests,
+  setRemoteCodexOauthEgressSupportForTests,
 } from '../remote-codex-route.js';
 
 function byokProvider(overrides: Record<string, unknown> = {}) {
@@ -270,6 +273,7 @@ beforeEach(() => {
   ownerSession.boundaryPending = false;
   readMcprInstanceState.mockReset().mockResolvedValue('available');
   setRemoteCodexMcprInstanceReaderForTests(readMcprInstanceState);
+  setRemoteCodexOauthEgressSupportForTests(undefined);
 });
 
 describe('resolveRemoteCodexRoute — transport 边界', () => {
@@ -459,20 +463,100 @@ describe('resolveRemoteCodexRoute — 远端不可表达的来源 → 类型化�
     };
   }
 
-  it('订阅 OAuth → REMOTE_NATIVE_OAUTH_UNAVAILABLE,不解析 provider route', async () => {
+  it('PSB 上订阅 OAuth → REMOTE_CODEX_OAUTH_EGRESS_UNSUPPORTED(旧客户端无 host-egress 通道)', async () => {
     getActiveCatalog.mockReturnValue({
       providers: [
-        providerWith({ wireProtocol: 'openai-responses' }, {
-          id: 'openai',
-          source: 'builtin',
-          auth: { method: 'oauth', native: 'codex' },
-        }),
+        providerWith(
+          { upstream: CODEX_OAUTH_UPSTREAM_FIXTURE, authStrategy: 'oauth-passthrough', wireProtocol: 'openai-responses' },
+          { id: 'openai', source: 'builtin', auth: { method: 'oauth', native: 'codex' } },
+        ),
       ],
     });
     await expect(
       resolveRemoteCodexRoute({ remoteHostId: 'psb:s', providerId: 'openai', model: 'gpt-fixture' }),
-    ).rejects.toThrow('[REMOTE_NATIVE_OAUTH_UNAVAILABLE]');
+    ).rejects.toThrow('[REMOTE_CODEX_OAUTH_EGRESS_UNSUPPORTED]');
     expect(resolveProviderRouteDecision).not.toHaveBeenCalled();
+  });
+
+  it('MCPR 声明 host-egress 能力时物化订阅 route:material 无 token,只含 egress 元数据', async () => {
+    getActiveCatalog.mockReturnValue({
+      providers: [
+        providerWith(
+          { upstream: CODEX_OAUTH_UPSTREAM_FIXTURE, authStrategy: 'oauth-passthrough', wireProtocol: 'openai-responses' },
+          { id: 'openai', source: 'builtin', auth: { method: 'oauth', native: 'codex' } },
+        ),
+      ],
+    });
+    setRemoteCodexOauthEgressSupportForTests(async () => 'supported');
+    const { handle, material } = await resolveMaterial({
+      remoteHostId: 'mcpr:instance-1',
+      sessionId: 'app-session-1',
+      providerId: 'openai',
+      model: 'gpt-6.2-sol',
+    });
+    expect(handle).toEqual({
+      routeKey: expect.stringMatching(/^[a-f0-9]{64}$/),
+      credentialMode: 'provider-oauth',
+    });
+    expect(material).toMatchObject({
+      authKind: 'host-egress',
+      credentialMode: 'provider-oauth',
+      endpoint: CODEX_OAUTH_UPSTREAM_FIXTURE,
+      egress: {
+        providerId: 'openai',
+        model: 'gpt-6.2-sol',
+        upstream: CODEX_OAUTH_UPSTREAM_FIXTURE,
+        remoteHostId: 'mcpr:instance-1',
+        sessionId: 'app-session-1',
+        ownerScope: 'cloud:owner-a:1',
+      },
+    });
+    // No credential material of any kind in the handle / egress descriptor.
+    const serialized = JSON.stringify({ handle, egress: material.egress });
+    expect(serialized).not.toMatch(/authorization|bearer|accessToken|apiKey/i);
+    expect(material.apiKey).toBeUndefined();
+    expect(resolveProviderRouteDecision).not.toHaveBeenCalled();
+  });
+
+  it('MCPR 明确不支持 / 能力未知 → 永久 unsupported / 可重试 updating', async () => {
+    getActiveCatalog.mockReturnValue({
+      providers: [
+        providerWith(
+          { upstream: CODEX_OAUTH_UPSTREAM_FIXTURE, authStrategy: 'oauth-passthrough' },
+          { id: 'openai', source: 'builtin', auth: { method: 'oauth', native: 'codex' } },
+        ),
+      ],
+    });
+    const input = {
+      remoteHostId: 'mcpr:instance-1',
+      sessionId: 'app-session-1',
+      providerId: 'openai',
+      model: 'gpt-fixture',
+    };
+    setRemoteCodexOauthEgressSupportForTests(async () => 'unsupported');
+    await expect(resolveRemoteCodexRoute(input)).rejects.toThrow('[REMOTE_CODEX_OAUTH_EGRESS_UNSUPPORTED]');
+    setRemoteCodexOauthEgressSupportForTests(async () => 'unknown');
+    await expect(resolveRemoteCodexRoute(input)).rejects.toThrow('[REMOTE_PROVIDER_UPDATING]');
+  });
+
+  it('订阅 OAuth 但上游不是受支持的 ChatGPT 后端 → REMOTE_PROVIDER_UNSUPPORTED', async () => {
+    getActiveCatalog.mockReturnValue({
+      providers: [
+        providerWith(
+          { upstream: BYOK_ENDPOINT, authStrategy: 'oauth-passthrough' },
+          { id: 'openai', source: 'builtin', auth: { method: 'oauth', native: 'codex' } },
+        ),
+      ],
+    });
+    setRemoteCodexOauthEgressSupportForTests(async () => 'supported');
+    await expect(
+      resolveRemoteCodexRoute({
+        remoteHostId: 'mcpr:instance-1',
+        sessionId: 'app-session-1',
+        providerId: 'openai',
+        model: 'gpt-fixture',
+      }),
+    ).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
   });
 
   it('openai-chat 本地桥 → REMOTE_PROVIDER_UNSUPPORTED', async () => {

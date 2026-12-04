@@ -22401,6 +22401,7 @@
       "permissionRestoreWindowUnavailable": "未能恢复 Worker 默认权限，请在任务所在的电脑上打开 Cindy 主窗口后重试",
       "noAvailableModels": "没有可用的 {{agent}} 模型，请在设置中检查供应商连接和凭证。",
       "savedModelUnavailable": "上次选择的模型或来源当前不可用。",
+      "providerModelMismatch": "所选供应商 {{provider}} 不提供模型 {{model}}，请重新选择来源或模型后再创建 Worker。",
       "pluginEngineNoWorktree": "插件引擎 Worker 不能使用 worktree，取消勾选 worktree 后再创建。",
       "reselectModel": "重新选择模型",
       "effortLabel": "推理强度",
@@ -22410,6 +22411,7 @@
       "enableCollabSubmit": "开启协同",
       "target": {
         "label": "Worker 目标",
+        "unavailable": "无法读取 MCPRouter 目标，MCPRouter 服务可能不可用，请稍后重试。",
         "none": "请配置 P4 根目录或绑定一个可用的 MCPRouter 实例",
         "p4Root": "本地 · 已配置的 P4 根目录",
         "localDirectory": "本地 · {{name}}",
