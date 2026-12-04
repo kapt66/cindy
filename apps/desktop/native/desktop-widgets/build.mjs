@@ -77,6 +77,18 @@ function nodeApiHeaders() {
   return headers;
 }
 
+function swiftSupportsConstGather() {
+  // Newer Xcode Swift drivers accept -const-gather-protocols-list; older
+  // toolchains reject it outright. Probe the driver instead of assuming the
+  // Xcode version and appintentsmetadataprocessor stay in lockstep.
+  try {
+    const help = execFileSync('xcrun', ['swiftc', '-help'], { encoding: 'utf8' });
+    return help.includes('-const-gather-protocols-list');
+  } catch {
+    return false;
+  }
+}
+
 function swiftc(arch, args) {
   execFileSync('xcrun', ['swiftc', '-module-name', MODULE_NAME, '-target', triple(arch), '-O', ...args], {
     stdio: 'inherit',
@@ -194,10 +206,17 @@ export function installDesktopWidgetsExtension(appPath, arch = process.arch) {
     const protocols = path.join(work, 'protocols.json');
     // Protocol conformances used by ComputerIntent.swift, including WidgetConfigurationIntent's AppIntent.
     fs.writeFileSync(protocols, JSON.stringify(['AppIntent', 'AppEntity', 'EntityQuery', 'AppEnum', 'DynamicOptionsProvider']));
+    const supportsConstGather = swiftSupportsConstGather();
+    if (!supportsConstGather) {
+      // appintentsmetadataprocessor still expects a readable path; an empty
+      // const-values list is the compatible fallback for older Swift drivers.
+      fs.writeFileSync(constValues, '');
+    }
     swiftc(arch, [
       '-parse-as-library', '-application-extension', '-whole-module-optimization',
-      '-emit-const-values-path', constValues,
-      '-const-gather-protocols-list', protocols,
+      ...(supportsConstGather
+        ? ['-emit-const-values-path', constValues, '-const-gather-protocols-list', protocols]
+        : []),
       ...sources,
       '-Xlinker', '-e', '-Xlinker', '_NSExtensionMain',
       '-o', path.join(appex, 'Contents/MacOS', EXTENSION_NAME),
