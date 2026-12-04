@@ -44,7 +44,11 @@ import type {
   PsbSessionsReboundEvent,
   PsbStreamEvent,
   PsbWorkspaceChangedEvent,
+  PsbWorkspaceNoteUpdateRequest,
+  PsbWorkspaceNoteUpdateResult,
   PsbWorkspaceRefRequest,
+  PsbWorkspaceUnityPlaymodeRequest,
+  PsbWorkspaceUnityPlaymodeResult,
 } from '../../../shared/psb-remote-workspace';
 import type {
   PsbRunWorkspaceVcsActionRequest,
@@ -79,6 +83,10 @@ export interface PsbRemoteBridge {
   listProjectTemplates(): Promise<PsbListTemplatesResult>;
   createWorkspace(input: PsbCreateWorkspaceRequest): Promise<PsbCreateWorkspaceResult>;
   occupyWorkspace(input: PsbWorkspaceRefRequest): Promise<PsbOccupyWorkspaceResult>;
+  /** 备注写入/清空（旧 PSB 缺 PATCH 时返回 `unsupported`，不当成功）。 */
+  updateWorkspaceNote(input: PsbWorkspaceNoteUpdateRequest): Promise<PsbWorkspaceNoteUpdateResult>;
+  /** Unity Editor PlayMode：status/start/stop；旧 PSB 无路由 → unsupported。 */
+  unityPlaymode(input: PsbWorkspaceUnityPlaymodeRequest): Promise<PsbWorkspaceUnityPlaymodeResult>;
   releaseWorkspace(input: PsbWorkspaceRefRequest): Promise<PsbOccupyWorkspaceResult>;
   /**
    * 读某工作区当前的版本控制检查通知（CINDY-RW-10 更正版）。

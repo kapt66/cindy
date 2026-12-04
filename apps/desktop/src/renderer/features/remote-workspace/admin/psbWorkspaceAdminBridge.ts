@@ -19,7 +19,11 @@ import { psbBridgeHasMethod, tryGetPsbRemoteBridge } from '../bridge';
 import type {
   PsbOccupyWorkspaceResult,
   PsbStreamEvent,
+  PsbWorkspaceNoteUpdateRequest,
+  PsbWorkspaceNoteUpdateResult,
   PsbWorkspaceRefRequest,
+  PsbWorkspaceUnityPlaymodeRequest,
+  PsbWorkspaceUnityPlaymodeResult,
 } from '../../../../shared/psb-remote-workspace';
 import type {
   PsbWorkspaceAdminContext,
@@ -55,6 +59,10 @@ export interface PsbWorkspaceAdminBridge {
   onAdminStreamEvent(handler: (event: PsbStreamEvent) => void): () => void;
   /** 页头的通用工作区操作（占用 / 解除占用 / 在网页打开）。 */
   occupyWorkspace(input: PsbWorkspaceRefRequest): Promise<PsbOccupyWorkspaceResult>;
+  /** 备注 PATCH（可选：旧 preload/旧 PSB 没有；调用方必须先探测）。 */
+  updateWorkspaceNote?(input: PsbWorkspaceNoteUpdateRequest): Promise<PsbWorkspaceNoteUpdateResult>;
+  /** Unity PlayMode（可选：旧 preload 没有；调用方先探测）。 */
+  unityPlaymode?(input: PsbWorkspaceUnityPlaymodeRequest): Promise<PsbWorkspaceUnityPlaymodeResult>;
   releaseWorkspace(input: PsbWorkspaceRefRequest): Promise<PsbOccupyWorkspaceResult>;
   openWebWorkspace(input: { workspaceId: string }): Promise<void>;
   /**
@@ -148,6 +156,12 @@ export function tryGetPsbWorkspaceAdminBridge(): PsbWorkspaceAdminBridge | null 
     adminStreamStatus: (input) => bridge.adminStreamStatus(input),
     onAdminStreamEvent: (handler) => bridge.onAdminStreamEvent(handler),
     occupyWorkspace: (input) => bridge.occupyWorkspace(input),
+    ...(typeof bridge.updateWorkspaceNote === 'function'
+      ? { updateWorkspaceNote: (input) => bridge.updateWorkspaceNote!(input) }
+      : {}),
+    ...(typeof bridge.unityPlaymode === 'function'
+      ? { unityPlaymode: (input) => bridge.unityPlaymode!(input) }
+      : {}),
     releaseWorkspace: (input) => bridge.releaseWorkspace(input),
     openWebWorkspace: (input) => bridge.openWebWorkspace(input),
   };

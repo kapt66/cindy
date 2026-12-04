@@ -138,7 +138,7 @@ export interface PsbWorkspaceSelection {
    * 用户确认占用后调用：走 `occupy()`，成功返回可交接载荷并登记「本次选择新占用」。
    * 失败返回 `null`，失败事实仍在 `actionError` / `vcsNotice`（保持未选中）。
    */
-  readonly confirmOccupy: () => Promise<RemoteWorkspacePickerCreated | null>;
+  readonly confirmOccupy: (note?: string) => Promise<RemoteWorkspacePickerCreated | null>;
   /** 用户放弃确认（或切换行）：清掉 `pendingOccupy`，不发占用。 */
   readonly cancelOccupy: () => void;
   /** 当前已占用、等待交接的工作区 id（`null` = 还没有可交接的选择）。 */
@@ -365,7 +365,10 @@ export function usePsbWorkspaceSelection(
   );
 
   const occupy = useCallback(
-    async (workspace: PsbRemoteWorkspace): Promise<RemoteWorkspacePickerCreated | null> => {
+    async (
+      workspace: PsbRemoteWorkspace,
+      note = '',
+    ): Promise<RemoteWorkspacePickerCreated | null> => {
       const bridge = tryGetPsbRemoteBridge();
       if (!bridge || disabled) return null;
       if (!psbWorkspaceHealth(workspace).canStartSession) return null;
@@ -394,7 +397,13 @@ export function usePsbWorkspaceSelection(
       };
 
       // 占用请求的落地必须一直被盯住：超时 / 取消之后它仍可能成功（锁已经生效）。
-      const call = bridge.occupyWorkspace({ workspaceId });
+      // note 复用 PSB 工作区备注；空串不发送，避免覆盖已有备注。task-82 落地前请求类型
+      // 还没有 note 字段，用运行时字段先接通，桥接实现替换后类型自然收敛。
+      const noteText = note.trim();
+      const call = bridge.occupyWorkspace({
+        workspaceId,
+        ...(noteText ? { note: noteText } : {}),
+      });
       call.then(
         () => {
           if (!attempt.releaseOnLateSuccess) return;
@@ -480,21 +489,24 @@ export function usePsbWorkspaceSelection(
   );
 
   /** 用户确认占用：这时才真正走 `occupy()`；成功登记为「本次选择新占用」。 */
-  const confirmOccupy = useCallback(async (): Promise<RemoteWorkspacePickerCreated | null> => {
-    const pending = pendingRef.current;
-    if (!pending) return null;
-    pendingRef.current = null;
-    setPendingOccupy(null);
-    if (disabled) return null;
-    const workspace = pending.workspace;
-    const held = heldRef.current;
-    if (held && held.workspaceId === workspace.id) return held.created;
-    const created = await occupy(workspace);
-    if (!created) return null;
-    heldRef.current = { workspaceId: workspace.id, created, newlyOccupied: true };
-    setHeldWorkspaceId(workspace.id);
-    return created;
-  }, [disabled, occupy]);
+  const confirmOccupy = useCallback(
+    async (note = ''): Promise<RemoteWorkspacePickerCreated | null> => {
+      const pending = pendingRef.current;
+      if (!pending) return null;
+      pendingRef.current = null;
+      setPendingOccupy(null);
+      if (disabled) return null;
+      const workspace = pending.workspace;
+      const held = heldRef.current;
+      if (held && held.workspaceId === workspace.id) return held.created;
+      const created = await occupy(workspace, note);
+      if (!created) return null;
+      heldRef.current = { workspaceId: workspace.id, created, newlyOccupied: true };
+      setHeldWorkspaceId(workspace.id);
+      return created;
+    },
+    [disabled, occupy],
+  );
 
   const cancelOccupy = useCallback(() => {
     pendingRef.current = null;

@@ -65,6 +65,11 @@
       "mixed": "Synchronisierte Dateien haben unterschiedliche Änderungsstände.",
       "currentUnknown": "Aktuelle Revision unbekannt.",
       "noBranches": "Keine lokalen Branches zur Auswahl.",
+
+      "branchListSparse": "Es wurde nur ein Branch zurückgegeben; andere lokale oder Remote-Branches werden möglicherweise nicht angezeigt.",
+
+
+      "remoteBranch": "Remote",
       "partial": "Nur ein Teil der Ergebnisse wird angezeigt.",
       "noHistory": "Keine Verlaufseinträge.",
       "loadMore": "Mehr laden"
@@ -26125,6 +26130,15 @@
     "close": "Schließen",
     "selected": "An {{name}} übertragen",
     "submitting": "Wird übertragen…",
+    "forceTitle": "Freigabe erzwingen und übertragen?",
+    "forceDescription": "Dadurch werden Fernsteuerung und laufende Vorgänge in diesem Arbeitsbereich beendet, die aktuelle Belegung aufgehoben und an {{name}} übertragen. Wer ihn gerade nutzt, wird sofort getrennt; fahre nur fort, wenn kein wichtiger Vorgang läuft.",
+    "forceConfirm": "Freigeben und übertragen",
+    "forceSubmitting": "Freigabe wird erzwungen und übertragen…",
+    "forceBusy": "Die erzwungene Übertragung ist nicht abgeschlossen. Der Arbeitsbereich wird noch freigegeben/übertragen; aktualisiere später und prüfe die aktuelle Belegung.",
+    "forceUnsupported": "Diese PSB-Version unterstützt keine erzwungene Übertragung.",
+    "forceForbidden": "Du hast keine Berechtigung, diesen Arbeitsbereich zwangsweise zu übertragen.",
+    "forceReleaseFailed": "Die erzwungene Freigabe ist fehlgeschlagen; der Arbeitsbereich ist möglicherweise noch belegt.",
+    "forceCas": "Die Belegung hat sich geändert; die erzwungene Übertragung wurde nicht gesendet. Aktualisiere und prüfe die aktuelle Belegung.",
     "loadError": "Empfänger konnten nicht geladen werden. Schließe den Dialog und öffne ihn erneut.",
     "busy": "Die Belegung kann noch nicht übertragen werden. Beende die Fernsteuerung und warte, bis laufende Vorgänge abgeschlossen sind.",
     "changed": "Die Belegung hat sich geändert. Schließe den Dialog und öffne ihn erneut, um zu prüfen, wer den Arbeitsbereich belegt.",
@@ -26263,6 +26277,20 @@
         "server": "Server-Verwaltung"
       },
       "mekaManagementTitle": "Arbeitsbereich verwalten",
+      "noteLabel": "Notiz (max. 30 Zeichen)",
+      "noteEdit": "Notiz bearbeiten",
+      "noteSave": "Notiz speichern",
+      "noteCancel": "Abbrechen",
+      "noteSaveFailed": "Notiz konnte nicht gespeichert werden: {{reason}}",
+      "noteUnsupported": "Diese Version unterstützt das Bearbeiten von Notizen nicht.",
+      "unityPlayModeHint": "Unity PlayMode betreten/verlassen (startet nicht den Editor).",
+      "unityPlayModeNotOccupied": "Belege diesen Arbeitsbereich, bevor du PlayMode änderst.",
+      "unityPlayModeStale": "Die Arbeitsbereichsdaten sind veraltet. Aktualisiere und versuche es erneut.",
+      "unityPlayModeUnavailable": "Diese Version kann Unity PlayMode nicht ändern.",
+      "unityPlayModeBusy": "Unity PlayMode wird geändert…",
+      "unityPlayModeStarted": "PlayMode betreten.",
+      "unityPlayModeStopped": "PlayMode verlassen.",
+      "unityPlayModeFailed": "Unity PlayMode konnte nicht geändert werden.",
       "mekaLocalDirectory": "Lokales Arbeitsverzeichnis",
       "mekaBoundInstances": "Verknüpfte MCPRouter-Instanzen",
       "mekaNoBoundInstances": "Mit diesem Projekt sind keine Instanzen verknüpft.",
@@ -26441,7 +26469,10 @@
         "confirm": "Belegen",
         "cancel": "Abbrechen",
         "occupying": "Wird belegt…"
-      }
+      },
+      "noteLabel": "Notiz (max. 30 Zeichen)",
+      "notePlaceholder": "Notiz für diesen Arbeitsbereich hinzufügen",
+      "noteClear": "Löschen"
     },
     "draft": {
       "location": "Remote-Arbeitsbereich",

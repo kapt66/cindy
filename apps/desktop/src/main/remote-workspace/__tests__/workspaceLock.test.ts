@@ -42,6 +42,7 @@ function workspaceRow(overrides: Partial<PsbRemoteWorkspace> = {}): PsbRemoteWor
   return {
     id: WORKSPACE_ID,
     title: 'saga2_project',
+    note: '',
     clientId: 'client-pack',
     clientName: '打包机',
     clientOnline: true,

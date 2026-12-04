@@ -6705,6 +6705,7 @@ describe('psb workspace lock before dispatch', () => {
     const workspace = (occupancy: PsbRemoteWorkspace['occupancy']): PsbRemoteWorkspace => ({
       id: WORKSPACE_ID,
       title: 'saga2_project',
+      note: '',
       clientId: 'client-pack',
       clientName: '打包机',
       clientOnline: true,

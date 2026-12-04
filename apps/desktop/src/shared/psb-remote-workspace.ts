@@ -170,6 +170,10 @@ export const PSB_CINDY_ROUTES = {
     `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}`,
   occupy: (workspaceId: string): string =>
     `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/occupy`,
+  workspaceNote: (workspaceId: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/note`,
+  workspaceUnityPlaymode: (workspaceId: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/unity-playmode`,
   mekaWorkspaceOccupancy: (workspaceId: string): string =>
     `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/occupancy`,
   mekaWorkspaceRelease: (workspaceId: string): string =>
@@ -321,11 +325,21 @@ export interface PsbWorkspaceOccupancy {
   readonly mekaCanTransfer?: true;
 }
 
+/** PSB Cindy 入口的备注上限（code point；与 PSB `CINDY_REMOTE_LIMITS.maxNoteLength` 对齐）。 */
+export const PSB_WORKSPACE_NOTE_MAX_CODE_POINTS = 30;
+
+/** 备注按 code point 限制；空串合法（PATCH 的显式清空）。 */
+export function isPsbWorkspaceNoteWithinLimit(note: string): boolean {
+  return Array.from(note).length <= PSB_WORKSPACE_NOTE_MAX_CODE_POINTS;
+}
+
 /** 列表 / 详情 / 创建 / 占用共用的工作区行（PSB 仓 `协作需求.md` §4.1）。 */
 export interface PsbRemoteWorkspace {
   readonly id: string;
   /** 工作区**名称**（PSB 工作区标题，创建时可填、之后可在 PSB 侧改）：Cindy 的实例标签主标题用它。 */
   readonly title: string;
+  /** 占用人写的备注（最多 30 code point）；旧 PSB 缺省为 `''`。 */
+  readonly note: string;
   readonly clientId: string;
   readonly clientName: string;
   readonly clientOnline: boolean;
@@ -1269,6 +1283,8 @@ export function parsePsbRemoteWorkspace(value: unknown): PsbRemoteWorkspace | nu
   return {
     id,
     title: readBoundedString(value['title'], PSB_TEXT_LIMITS.name) ?? '',
+    note: Array.from(readBoundedString(value['note'], PSB_TEXT_LIMITS.name) ?? '')
+      .slice(0, PSB_WORKSPACE_NOTE_MAX_CODE_POINTS).join(''),
     clientId: readIdentityString(value['clientId']) ?? '',
     clientName: readBoundedString(value['clientName'], PSB_TEXT_LIMITS.name) ?? '',
     clientOnline: readBoolean(value['clientOnline']),
@@ -2319,6 +2335,10 @@ export const PSB_REMOTE_CHANNELS = {
   CREATE_WORKSPACE: 'psb-remote:create-workspace',
   /** 占用工作区（协作锁）。 */
   OCCUPY_WORKSPACE: 'psb-remote:occupy-workspace',
+  /** 更新占用人备注（PATCH 显式清空/写入；旧 PSB 返回 unsupported）。 */
+  UPDATE_WORKSPACE_NOTE: 'psb-remote:update-workspace-note',
+  /** 工作区 Unity Editor PlayMode：status / start / stop（旧 PSB 无路由 → unsupported）。 */
+  UNITY_PLAYMODE: 'psb-remote:unity-playmode',
   /** 释放工作区（自己占用时）。 */
   RELEASE_WORKSPACE: 'psb-remote:release-workspace',
   /** 在某工作区上创建 PSB 会话（返回的 id 用于拼 `psb:` 身份）。 */
@@ -2490,6 +2510,8 @@ export interface PsbCreateWorkspaceResult {
 
 export interface PsbWorkspaceRefRequest {
   readonly workspaceId: string;
+  /** 占用时附带的备注；仅非空 trim 后发送，缺省/空串保持旧请求体。 */
+  readonly note?: string;
   /**
    * 发起这次动作的本地任务 id（加性、可空）。
    *
@@ -2502,6 +2524,123 @@ export interface PsbWorkspaceRefRequest {
 
 export interface PsbOccupyWorkspaceResult {
   readonly workspace: PsbRemoteWorkspace;
+}
+
+export interface PsbWorkspaceNoteUpdateRequest {
+  readonly workspaceId: string;
+  /** `''` = 显式清空；UTF-16 字符串，按 code point 计最多 30。 */
+  readonly note: string;
+}
+
+export type PsbWorkspaceNoteUpdateResult =
+  | { readonly kind: 'updated'; readonly workspace: PsbRemoteWorkspace }
+  /** 旧 PSB 没有 PATCH 路由（404/405）：不是成功。 */
+  | { readonly kind: 'unsupported' }
+  | { readonly kind: 'rejected'; readonly reason:
+      | 'forbidden' | 'not-occupied' | 'invalid' | 'unavailable' };
+
+/* ============================== Unity PlayMode ============================== */
+
+export const PSB_UNITY_PLAYMODE_ACTIONS = ['status', 'start', 'stop'] as const;
+export type PsbUnityPlaymodeAction = (typeof PSB_UNITY_PLAYMODE_ACTIONS)[number];
+
+/** 与 PSB `REMOTE_WORKSPACE_UNITY_PLAYMODE_STATES` 同闭集；未知值解析成 `null`。 */
+export const PSB_UNITY_PLAYMODE_STATES = [
+  'started',
+  'stopped',
+  'already-playing',
+  'already-stopped',
+  'playing',
+  'not-playing',
+  'editor-not-running',
+  'editor-not-ready',
+  'command-missing',
+  'timeout',
+  'cancelled',
+  'unsupported-client',
+  'error',
+] as const;
+export type PsbUnityPlaymodeState = (typeof PSB_UNITY_PLAYMODE_STATES)[number];
+
+export interface PsbWorkspaceUnityPlaymodeRequest {
+  readonly workspaceId: string;
+  readonly action: PsbUnityPlaymodeAction;
+}
+
+/** 成功视图（PSB `RemoteWorkspaceUnityPlaymodeView` 的 Cindy 投影）。 */
+export interface PsbWorkspaceUnityPlaymodeView {
+  readonly workspaceId: string;
+  readonly operationId: string | null;
+  readonly action: PsbUnityPlaymodeAction;
+  readonly state: PsbUnityPlaymodeState;
+  readonly isPlaying: boolean | null;
+  readonly projectPath: string | null;
+  readonly reasonZh: string;
+  readonly durationMs: number;
+  readonly changed: boolean;
+  readonly reportedAt: number;
+}
+
+/**
+ * 平铺结果：`completed` 才代表 PSB 明确回了已知状态；其它 kind 的 nullable 字段一律 null。
+ * `state` 未知不会被画成 completed（不伪造 success）。
+ */
+export interface PsbWorkspaceUnityPlaymodeResult {
+  readonly kind: 'completed' | 'unsupported' | 'rejected' | 'unavailable';
+  readonly workspaceId: string;
+  readonly action: PsbUnityPlaymodeAction;
+  readonly state: PsbUnityPlaymodeState | null;
+  readonly isPlaying: boolean | null;
+  readonly projectPath: string | null;
+  readonly reasonZh: string | null;
+  readonly durationMs: number | null;
+  readonly changed: boolean | null;
+  readonly operationId: string | null;
+  readonly reportedAt: number | null;
+  /** PSB 原始业务码（403/409 时用于 UI 分类）；无则 null。 */
+  readonly failureCode: string | null;
+}
+
+function isPsbUnityPlaymodeAction(value: unknown): value is PsbUnityPlaymodeAction {
+  return typeof value === 'string' && (PSB_UNITY_PLAYMODE_ACTIONS as readonly string[]).includes(value);
+}
+
+function isPsbUnityPlaymodeState(value: unknown): value is PsbUnityPlaymodeState {
+  return typeof value === 'string' && (PSB_UNITY_PLAYMODE_STATES as readonly string[]).includes(value);
+}
+
+/** 严格解析 PSB PlayMode 成功视图；未知 state / 形状不符返回 null。 */
+export function parsePsbWorkspaceUnityPlaymodeView(
+  value: unknown,
+): PsbWorkspaceUnityPlaymodeView | null {
+  if (!isRecord(value)) return null;
+  const workspaceId = readIdentityString(value['workspaceId']);
+  if (!workspaceId || !isPsbUnityPlaymodeAction(value['action'])) return null;
+  if (!isPsbUnityPlaymodeState(value['state'])) return null;
+  const isPlaying = value['isPlaying'];
+  if (isPlaying !== null && typeof isPlaying !== 'boolean') return null;
+  const projectPath = value['projectPath'];
+  if (projectPath !== null && (typeof projectPath !== 'string' ||
+      projectPath.length > PSB_TEXT_LIMITS.url || projectPath.trim() === '')) return null;
+  const reasonZh = readBoundedString(value['reasonZh'], PSB_TEXT_LIMITS.name);
+  if (reasonZh === null || !Number.isFinite(value['durationMs']) ||
+      typeof value['durationMs'] !== 'number' || value['durationMs'] < 0 ||
+      typeof value['changed'] !== 'boolean') return null;
+  const operationId = value['operationId'];
+  if (operationId !== null && (typeof operationId !== 'string' || operationId.length > 64)) return null;
+  if (typeof value['reportedAt'] !== 'number' || !Number.isFinite(value['reportedAt'])) return null;
+  return {
+    workspaceId,
+    operationId: operationId as string | null,
+    action: value['action'],
+    state: value['state'],
+    isPlaying: isPlaying as boolean | null,
+    projectPath: projectPath as string | null,
+    reasonZh,
+    durationMs: value['durationMs'],
+    changed: value['changed'],
+    reportedAt: value['reportedAt'],
+  };
 }
 
 /**

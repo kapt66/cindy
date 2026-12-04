@@ -2003,6 +2003,7 @@ export function createPsbWorkspaceAdminService(
       return [{
         id: row.id,
         title: row.title,
+        note: row.note ?? '',
         directoryName: row.directoryName,
         clientName: row.clientName,
         clientOnline: row.clientOnline,
@@ -2036,6 +2037,7 @@ export function createPsbWorkspaceAdminService(
       clientName: workspace.clientName,
       clientOnline: workspace.clientOnline,
       title: workspace.title,
+      note: workspace.note ?? '',
       // PSB 行给模板标题；空白串归一成 `null`，页头据此省略「模板 ·」段。
       templateTitle: workspace.templateTitle?.trim() || null,
       directoryName: workspace.directoryName ?? '',

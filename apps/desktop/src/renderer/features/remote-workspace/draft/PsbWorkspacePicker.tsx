@@ -49,8 +49,9 @@ import { psbFailureText } from '../psbFailureText';
 import { WorkspaceVcsNoticeView } from '../vcs/WorkspaceVcsNoticeView';
 import { psbFailureDiagnosticText } from '../dialog/psbFailure';
 import { PsbWorkspaceRow } from '../dialog/PsbWorkspaceRow';
+import { usePsbOccupyConfirmation } from '../dialog/PsbOccupyNoteConfirm';
 import type { RemoteWorkspacePickerCreated } from '../dialog/psbSessionIdentity';
-import { psbWorkspaceRowDisplayName } from '../dialog/psbWorkspaceDisplay';
+import { psbWorkspaceNote, psbWorkspaceRowDisplayName } from '../dialog/psbWorkspaceDisplay';
 import { usePsbWorkspaceListKeyboard } from '../dialog/usePsbWorkspaceListKeyboard';
 import { usePsbWorkspaceSelection } from '../dialog/usePsbWorkspaceSelection';
 
@@ -76,6 +77,7 @@ export function PsbWorkspacePicker({
 }: PsbWorkspacePickerProps) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
+  const confirmOccupyWithNote = usePsbOccupyConfirmation();
   const selection = usePsbWorkspaceSelection({ open, disabled });
 
   const selectedIndex = selection.workspaces.findIndex(
@@ -112,23 +114,22 @@ export function PsbWorkspacePicker({
       }
       const name =
         selection.labels.get(workspace.id)?.name ?? psbWorkspaceRowDisplayName(workspace);
-      const confirmed = await confirm({
-        title: t('remoteWorkspace.dialog.confirmOccupy.title', { name }),
-        description: t('remoteWorkspace.dialog.confirmOccupy.body'),
-        confirmText: t('remoteWorkspace.dialog.confirmOccupy.confirm'),
-        cancelText: t('remoteWorkspace.dialog.confirmOccupy.cancel'),
+      const confirmation = await confirmOccupyWithNote({
+        confirm,
+        workspaceName: name,
+        initialNote: psbWorkspaceNote(workspace),
       });
-      if (!confirmed) {
+      if (!confirmation.confirmed) {
         selection.cancelOccupy();
         return;
       }
-      const created = await selection.confirmOccupy();
+      const created = await selection.confirmOccupy(confirmation.note);
       if (!created) return;
       // 交接成功 = 释放责任交给草稿 / 任务；父层会随之关闭下拉。
       const handoff = selection.handoffSelection();
       if (handoff) onSelect(handoff);
     },
-    [confirm, disabled, onSelect, selection, t],
+    [confirm, confirmOccupyWithNote, disabled, onSelect, selection, t],
   );
 
   return (
@@ -179,9 +180,7 @@ export function PsbWorkspacePicker({
             {t('remoteWorkspace.dialog.workspaceListLoading')}
           </div>
         ) : null}
-        {!selection.listLoading &&
-        !selection.listError &&
-        selection.workspaces.length === 0 ? (
+        {!selection.listLoading && !selection.listError && selection.workspaces.length === 0 ? (
           <div className="px-3 py-[10px] text-sm text-[var(--folder-item-path)]">
             {t('remoteWorkspace.dialog.workspaceListEmpty')}
           </div>

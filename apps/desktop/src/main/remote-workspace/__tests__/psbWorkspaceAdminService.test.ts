@@ -77,6 +77,7 @@ function workspaceRow(overrides: Partial<PsbRemoteWorkspace> = {}): PsbRemoteWor
   return {
     id: WORKSPACE_ID,
     title: 'saga2_project',
+    note: '',
     clientId: 'client-pack',
     clientName: '打包机',
     clientOnline: true,
@@ -577,7 +578,7 @@ describe('管理页：当前工作区解析', () => {
       const { context } = await harness.service.context({ localSessionId: 'local-1' });
       expect(context?.templateTitle).toBeNull();
       // 其它字段不受影响：机器名与标题仍映射出来。
-      expect(context).toMatchObject({ clientName: '打包机', title: 'saga2_project' });
+      expect(context).toMatchObject({ clientName: '打包机', title: 'saga2_project', note: '' });
     }
   });
 

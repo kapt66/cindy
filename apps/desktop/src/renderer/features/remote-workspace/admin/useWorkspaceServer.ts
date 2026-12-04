@@ -353,7 +353,9 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
           const operation: PsbWorkspaceServerOperation = viewResult.view;
           const parsed: PsbWorkspaceServerOperationResult | null =
             readPsbWorkspaceServerOperationResult(operation.result);
-          if (parsed) applyStatus(parsed.status);
+          // Unity 地址只认随后 read 回来的 status：动作回执里的 status 不作为展示事实。
+          const addressAction = action === 'set-unity-address' || action === 'clear-unity-address';
+          if (parsed && !addressAction) applyStatus(parsed.status);
 
           const percent = operation.progress?.percent;
           if (typeof percent === 'number') {

@@ -16,7 +16,9 @@ export type MekaRevisionSummary = {
   checkout?: MekaGitCheckout;
 };
 export type MekaRevisionHistory = { entries: readonly MekaRevisionEntry[]; next?: string; partial?: boolean };
-export type MekaGitBranchChoice = { name: string; revision: string; ref: string };
+export type MekaGitBranchChoice = {
+  name: string; revision: string; ref: string; kind?: 'local' | 'remote';
+};
 export type MekaGitBranches = {
   current: string; checkout: MekaGitCheckout; branches: readonly MekaGitBranchChoice[]; partial?: boolean; canSwitch: boolean;
 };
@@ -300,8 +302,16 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
                   (checkout?.kind === 'named' && checkout.name === branch.name)}
                 onSelect={() => void switchBranch(branch)}>
                 <span className="truncate" title={branch.name}>{branch.name}</span>
+                {branch.kind === 'remote' && (
+                  <span className="ms-auto shrink-0 rounded-[4px] border border-[var(--border-default)] px-1 text-10 text-[var(--text-secondary)]">
+                    {t('mekaWorkspaceVcs.revision.remoteBranch')}
+                  </span>
+                )}
               </DropdownMenuItem>)}
               {branchData.partial && <DropdownMenuItem disabled>{t('mekaWorkspaceVcs.revision.partial')}</DropdownMenuItem>}
+              {branchData.branches.length === 1 && !branchData.partial && <DropdownMenuItem disabled data-meka-vcs-branch-sparse>
+                {t('mekaWorkspaceVcs.revision.branchListSparse')}
+              </DropdownMenuItem>}
             </>}
           </DropdownMenuContent>
         </DropdownMenu> : <span className="ms-auto flex min-w-0 items-center gap-1 text-12 text-[var(--text-secondary)]" title={branchText}>

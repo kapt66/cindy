@@ -248,6 +248,7 @@ function MekaAdminStreamConnection({
   const mekaStreamButtonRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const [playerUnavailable, setPlayerUnavailable] = useState(false);
+  const [unityPlaymodeBusy, setUnityPlaymodeBusy] = useState<'start' | 'stop' | null>(null);
   const mekaVisible = active !== false && shellVisible !== false;
   const [mekaConfirming, setMekaConfirming] = useState(false);
   const mekaResumeTask = useRef<(() => void) | null>(null);
@@ -502,17 +503,14 @@ function MekaAdminStreamConnection({
 
   /* -------------------------------- 控制条 -------------------------------- */
 
+  type UnityMode = 'local' | 'intranet' | 'custom';
+  const unityStatus = server.status?.unity as
+    (NonNullable<typeof server.status>['unity'] & { readonly mode?: UnityMode }) | null | undefined;
+  const unityValue = unityStatus?.value ?? null;
+  const unityMode = unityStatus?.mode ?? null;
   const unityLocalAddress = server.status?.config
     ? `127.0.0.1:${String(server.status.config.agentPort)}`
     : null;
-  const unityValue = server.status?.unity?.value ?? null;
-  const unityMode: 'local' | 'intranet' | 'custom' | null = !server.status?.unity
-    ? null
-    : unityValue === null
-      ? 'intranet'
-      : unityValue === unityLocalAddress
-        ? 'local'
-        : 'custom';
   const unityModeLabel =
     unityMode === 'local'
       ? t('remoteWorkspace.admin.serverLocal')
@@ -520,23 +518,68 @@ function MekaAdminStreamConnection({
         ? t('remoteWorkspace.admin.serverIntranet')
         : unityMode === 'custom'
           ? t('remoteWorkspace.admin.serverCustom')
-          : EMPTY_VALUE;
-  const unityAddressText =
-    unityMode === 'local' && unityLocalAddress
-      ? `${t('remoteWorkspace.admin.serverLocal')} · ${unityLocalAddress}`
-      : unityMode === 'intranet'
-        ? t('remoteWorkspace.admin.customCleared')
-        : unityMode === 'custom'
-          ? `${t('remoteWorkspace.admin.serverCustom')} · ${unityValue ?? EMPTY_VALUE}`
-          : EMPTY_VALUE;
+          : t('remoteWorkspace.admin.factServerAddress');
+  const unityReadFailed = server.readErrorZh !== null || server.readState === 'failed';
+  const unityAddressText = unityReadFailed
+    ? t('remoteWorkspace.server.readFailed')
+    : unityStatus && unityValue !== null
+      ? `${unityModeLabel}（${unityValue}）`
+      : EMPTY_VALUE;
   const switchUnityServer = async (mode: 'local' | 'intranet') => {
     if (!unityLocalAddress || server.busy || stale) return;
     const result =
       mode === 'local'
         ? await server.runAction('set-unity-address', { address: unityLocalAddress })
         : await server.runAction('clear-unity-address');
-    if (result?.outcome === 'succeeded') toast.success(t('remoteWorkspace.admin.switchServerDone'));
-    else if (result?.outcome) toast.warning(t('remoteWorkspace.admin.switchServerFailed'));
+    if (result?.outcome === 'succeeded') {
+      toast.success(t('remoteWorkspace.admin.switchServerDone'));
+      // 地址只认最新远端 read；动作回执里的 status 不作为展示事实。
+      await server.refresh();
+    } else if (result?.outcome) {
+      toast.warning(t('remoteWorkspace.admin.switchServerFailed'));
+      await server.refresh();
+    }
+  };
+
+  const unityPlaymodeBusyRef = useRef(false);
+  const unityPlaymodeDisabledReason = stale
+    ? t('remoteWorkspace.admin.unityPlayModeStale')
+    : !context.occupancy.byMe
+      ? t('remoteWorkspace.admin.unityPlayModeNotOccupied')
+      : !bridge?.unityPlaymode || !server.status || server.status.supported === false
+        ? t('remoteWorkspace.admin.unityPlayModeUnavailable')
+        : unityPlaymodeBusy
+          ? t('remoteWorkspace.admin.unityPlayModeBusy')
+          : null;
+
+  const runUnityPlaymode = async (action: 'start' | 'stop') => {
+    if (unityPlaymodeDisabledReason || unityPlaymodeBusyRef.current || !bridge?.unityPlaymode) {
+      return;
+    }
+    unityPlaymodeBusyRef.current = true;
+    setUnityPlaymodeBusy(action);
+    try {
+      const result = await bridge.unityPlaymode({ workspaceId, action });
+      if (result.kind === 'completed') {
+        toast.success(
+          result.reasonZh ||
+            t(
+              action === 'start'
+                ? 'remoteWorkspace.admin.unityPlayModeStarted'
+                : 'remoteWorkspace.admin.unityPlayModeStopped',
+            ),
+        );
+        await server.refresh();
+      } else {
+        toast.error(result.reasonZh || t('remoteWorkspace.admin.unityPlayModeFailed'));
+      }
+    } catch (error) {
+      const reason = error instanceof Error && error.message.trim() ? error.message.trim() : '';
+      toast.error(reason || t('remoteWorkspace.admin.unityPlayModeFailed'));
+    } finally {
+      unityPlaymodeBusyRef.current = false;
+      setUnityPlaymodeBusy(null);
+    }
   };
 
   const clientControls = (
@@ -544,7 +587,10 @@ function MekaAdminStreamConnection({
       data-testid="remote-workspace-admin-client-controls"
       className="flex min-w-0 flex-nowrap items-center gap-1"
     >
-      <Tip text={t('remoteWorkspace.admin.unityPlayModeSoon')} side="bottom">
+      <Tip
+        text={unityPlaymodeDisabledReason ?? t('remoteWorkspace.admin.unityPlayModeHint')}
+        side="bottom"
+      >
         <span className="inline-flex">
           <Button
             type="button"
@@ -553,14 +599,20 @@ function MekaAdminStreamConnection({
             variant="secondary"
             tone="quiet"
             className="px-1 text-10"
-            onClick={() => toast.info(t('remoteWorkspace.admin.unityPlayModeSoon'))}
+            loading={unityPlaymodeBusy === 'start'}
+            disabled={unityPlaymodeDisabledReason !== null}
+            data-testid="remote-workspace-admin-unity-start"
+            onClick={() => void runUnityPlaymode('start')}
           >
             <Play size={10} aria-hidden />
             {t('remoteWorkspace.admin.startUnity')}
           </Button>
         </span>
       </Tip>
-      <Tip text={t('remoteWorkspace.admin.unityPlayModeSoon')} side="bottom">
+      <Tip
+        text={unityPlaymodeDisabledReason ?? t('remoteWorkspace.admin.unityPlayModeHint')}
+        side="bottom"
+      >
         <span className="inline-flex">
           <Button
             type="button"
@@ -569,7 +621,10 @@ function MekaAdminStreamConnection({
             variant="secondary"
             tone="quiet"
             className="px-1 text-10"
-            onClick={() => toast.info(t('remoteWorkspace.admin.unityPlayModeSoon'))}
+            loading={unityPlaymodeBusy === 'stop'}
+            disabled={unityPlaymodeDisabledReason !== null}
+            data-testid="remote-workspace-admin-unity-stop"
+            onClick={() => void runUnityPlaymode('stop')}
           >
             <Square size={10} aria-hidden />
             {t('remoteWorkspace.admin.stopUnity')}

@@ -582,19 +582,48 @@ it('removes the Redis port/password fields and keeps the single Redis address ed
   expect((redisInput as HTMLInputElement).value).toBe('172.25.135.168:1040');
 });
 
-it('defaults Redis to 172.25.135.168:1040 and a relative datapath when config is absent', async () => {
+it('starts without config and shows remote defaults instead of local values', async () => {
   bridge.workspaceServerStatus.mockResolvedValue({
     kind: 'ready',
-    status: serverStatus({ config: null }),
+    status: serverStatus({ state: 'not-configured', config: null }),
   });
   await renderServer();
+  const startStop = screen.getByTestId('remote-workspace-admin-server-start-stop');
+  expect(startStop).toHaveProperty('disabled', false);
+  fireEvent.click(startStop);
+  await waitFor(() =>
+    expect(bridge.workspaceServerAction).toHaveBeenCalledWith({
+      workspaceId: 'ws-a',
+      action: 'start',
+    }),
+  );
+  expect(
+    bridge.workspaceServerAction.mock.calls.some(([request]) => request.action === 'build'),
+  ).toBe(false);
+
+  await waitFor(() =>
+    expect(screen.getByTestId('remote-workspace-admin-server-configure')).toHaveProperty(
+      'disabled',
+      false,
+    ),
+  );
   fireEvent.click(screen.getByTestId('remote-workspace-admin-server-configure'));
+  const portInput = screen.getByLabelText(i18n.t('remoteWorkspace.server.fieldAgentPort'));
+  expect((portInput as HTMLInputElement).value).toBe('');
+  expect((portInput as HTMLInputElement).placeholder).toBe(
+    i18n.t('remoteWorkspace.server.fieldAgentPortReadonlyHint'),
+  );
+  expect((portInput as HTMLInputElement).readOnly).toBe(true);
   const redisInput = screen.getByLabelText(i18n.t('remoteWorkspace.server.fieldRedisAddress'));
-  expect((redisInput as HTMLInputElement).value).toBe('172.25.135.168:1040');
+  expect((redisInput as HTMLInputElement).value).toBe('');
+  expect((redisInput as HTMLInputElement).placeholder).toBe(
+    i18n.t('remoteWorkspace.server.fieldRedisAddressHint'),
+  );
   const datapathInput = screen.getByLabelText(i18n.t('remoteWorkspace.server.fieldDatapath'));
   expect((datapathInput as HTMLInputElement).value).toBe('');
-  const portInput = screen.getByLabelText(i18n.t('remoteWorkspace.server.fieldAgentPort'));
-  expect((portInput as HTMLInputElement).readOnly).toBe(true);
+  expect(
+    screen.getByRole('button', { name: i18n.t('remoteWorkspace.server.actionSaveConfig') }),
+  ).toHaveProperty('disabled', true);
 });
 
 it('keeps the form open and skips the success toast when configure reports a user-level failure', async () => {

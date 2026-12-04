@@ -87,6 +87,27 @@ afterEach(() => {
 });
 
 describe('PsbWorkspacePicker', () => {
+  it('草稿页占用确认复用备注输入并随占用发送', async () => {
+    const workspace = makePsbWorkspace({ note: '草稿备注' });
+    const bridge = installPsbBridge({
+      listWorkspaces: vi.fn(async () => ({ workspaces: [workspace] })),
+      occupyWorkspace: vi.fn(async () => occupiedByMeResult(workspace)),
+    });
+    renderPicker({ selectedWorkspaceId: 'workspace-1' });
+    fireEvent.click(await screen.findByTestId('psb-picker-workspace-row-workspace-1'));
+    const prompt = await screen.findByRole('alertdialog');
+    const input = within(prompt).getByTestId('psb-occupy-note-input');
+    expect((input as HTMLInputElement).value).toBe('草稿备注');
+    fireEvent.change(input, { target: { value: '草稿新备注' } });
+    fireEvent.click(within(prompt).getByRole('button', { name: CONFIRM_CONFIRM_KEY }));
+    await waitFor(() =>
+      expect(bridge.occupyWorkspace).toHaveBeenCalledWith({
+        workspaceId: 'workspace-1',
+        note: '草稿新备注',
+      }),
+    );
+  });
+
   it('无人占用：点击先弹占用确认，确认后占用一次并回传工作区级载荷', async () => {
     const workspace = makePsbWorkspace({});
     const bridge = installPsbBridge({

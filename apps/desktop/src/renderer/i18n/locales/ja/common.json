@@ -65,6 +65,11 @@
       "mixed": "同期済みファイルのチェンジリストが異なります。",
       "currentUnknown": "現在のリビジョンが不明です。",
       "noBranches": "選択できるローカルブランチはありません。",
+
+      "branchListSparse": "ブランチが 1 つだけ返されました。他のローカルまたはリモートブランチが表示されていない可能性があります。",
+
+
+      "remoteBranch": "リモート",
       "partial": "一部の結果を表示しています。",
       "noHistory": "履歴はありません。",
       "loadMore": "さらに読み込む"
@@ -26020,6 +26025,15 @@
     "close": "閉じる",
     "selected": "{{name}} に引き継ぐ",
     "submitting": "引き継ぎ中…",
+    "forceTitle": "強制解除して再転送しますか？",
+    "forceDescription": "このワークスペースのリモート操作と進行中の処理を停止し、現在の占有を解除して {{name}} に転送します。使用中の人はすぐに切断されます。重要な操作がないことを確認してから続行してください。",
+    "forceConfirm": "強制解除して転送",
+    "forceSubmitting": "強制解除して転送しています…",
+    "forceBusy": "強制転送は完了していません。ワークスペースはまだ解放/転送中です。後で更新して現在の占有者を確認してください。",
+    "forceUnsupported": "この PSB バージョンは強制転送に対応していません。",
+    "forceForbidden": "このワークスペースを強制転送する権限がありません。",
+    "forceReleaseFailed": "強制解除に失敗しました。ワークスペースはまだ占有されている可能性があります。",
+    "forceCas": "占有状況が変わりました。強制転送は送信されていません。更新して現在の占有者を確認してください。",
     "loadError": "引き継ぎ先を読み込めませんでした。閉じてから開き直してください。",
     "busy": "まだ引き継げません。リモート操作を終了し、実行中の処理が終わるまでお待ちください。",
     "changed": "占有状態が変わりました。閉じてから開き直し、現在の占有者を確認してください。",
@@ -26158,6 +26172,20 @@
         "server": "サーバー管理"
       },
       "mekaManagementTitle": "ワークスペース管理",
+      "noteLabel": "メモ（最大30文字）",
+      "noteEdit": "メモを編集",
+      "noteSave": "メモを保存",
+      "noteCancel": "キャンセル",
+      "noteSaveFailed": "メモを保存できませんでした：{{reason}}",
+      "noteUnsupported": "このバージョンはメモの編集に対応していません。",
+      "unityPlayModeHint": "Unity PlayMode に進入/退出します（Editor の起動ではありません）。",
+      "unityPlayModeNotOccupied": "このワークスペースを占有してから PlayMode を切り替えてください。",
+      "unityPlayModeStale": "ワークスペース情報が古くなっています。更新して再試行してください。",
+      "unityPlayModeUnavailable": "このバージョンでは Unity PlayMode を切り替えられません。",
+      "unityPlayModeBusy": "Unity PlayMode を切り替えています…",
+      "unityPlayModeStarted": "PlayMode に進入しました。",
+      "unityPlayModeStopped": "PlayMode を終了しました。",
+      "unityPlayModeFailed": "Unity PlayMode を切り替えられませんでした。",
       "mekaLocalDirectory": "ローカル作業ディレクトリ",
       "mekaBoundInstances": "関連付けられた MCPRouter インスタンス",
       "mekaNoBoundInstances": "このプロジェクトに関連付けられたインスタンスはありません。",
@@ -26336,7 +26364,10 @@
         "confirm": "占有する",
         "cancel": "キャンセル",
         "occupying": "占有中…"
-      }
+      },
+      "noteLabel": "メモ（最大30文字）",
+      "notePlaceholder": "このワークスペースにメモを残す",
+      "noteClear": "クリア"
     },
     "draft": {
       "location": "リモートワークスペース",

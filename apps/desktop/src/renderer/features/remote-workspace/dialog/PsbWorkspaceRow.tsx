@@ -21,9 +21,13 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
 
-import type { PsbRemoteWorkspace, PsbWorkspaceHealth } from '../../../../shared/psb-remote-workspace';
+import type {
+  PsbRemoteWorkspace,
+  PsbWorkspaceHealth,
+} from '../../../../shared/psb-remote-workspace';
 import { formatWorkspaceOccupancy } from '../occupancyLabel';
 import {
+  psbWorkspaceNote,
   psbWorkspaceUnavailableReason,
   type PsbWorkspaceRowLabels,
 } from './psbWorkspaceDisplay';
@@ -46,7 +50,9 @@ function formatMekaOccupancyElapsed(mekaElapsedSeconds: number): string {
     Math.floor(mekaElapsedSeconds / 3_600),
     Math.floor((mekaElapsedSeconds % 3_600) / 60),
     mekaElapsedSeconds % 60,
-  ].map((part) => String(part).padStart(2, '0')).join(':');
+  ]
+    .map((part) => String(part).padStart(2, '0'))
+    .join(':');
 }
 
 /** 键盘 / ARIA props 由 `usePsbWorkspaceListKeyboard` 的 `getItemProps` 原样展开。 */
@@ -94,19 +100,19 @@ export function PsbWorkspaceRow({
 }: PsbWorkspaceRowProps) {
   const { t } = useTranslation();
   const mekaElapsedId = useId();
+  const note = psbWorkspaceNote(workspace);
   const unavailable = !health.canStartSession;
   const rowDisabled = unavailable || disabled;
   // 可行动说明只给占用态（人名 + 下一步）；离线 / 准备中 / 失败的徽标已经是完整短句，
   // 再挂一条同名 tooltip 等于把同一句话写两遍。
   const hoverHint =
-    health.lock === 'other'
-      ? psbWorkspaceUnavailableReason(workspace, health, t)
-      : null;
+    health.lock === 'other' ? psbWorkspaceUnavailableReason(workspace, health, t) : null;
   const lockLabel =
     health.lock === 'mine' ? formatWorkspaceOccupancy(workspace.occupancy, t) : null;
-  const mekaOccupant = mekaOccupancyNow !== undefined && workspace.occupancy.occupied
-    ? lockLabel ?? formatWorkspaceOccupancy(workspace.occupancy, t)
-    : null;
+  const mekaOccupant =
+    mekaOccupancyNow !== undefined && workspace.occupancy.occupied
+      ? (lockLabel ?? formatWorkspaceOccupancy(workspace.occupancy, t))
+      : null;
   const mekaOccupiedAt = workspace.occupancy.occupiedAt;
   const mekaElapsedSeconds =
     mekaOccupancyNow !== undefined && mekaOccupiedAt !== null && mekaOccupiedAt > 0
@@ -116,7 +122,8 @@ export function PsbWorkspaceRow({
   const occupyingLabel = occupying ? t('remoteWorkspace.dialog.confirmOccupy.occupying') : null;
   const mekaBadgeLabel = t(health.badgeKey);
   const mekaRowName = [labels.name, labels.secondary, mekaOccupant ?? lockLabel, mekaBadgeLabel]
-    .filter(Boolean).join(' · ');
+    .filter(Boolean)
+    .join(' · ');
   const mekaDialogRow = mekaOccupancyNow !== undefined;
   const mekaWorkspaceLabel = (
     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -127,13 +134,29 @@ export function PsbWorkspaceRow({
             ? 'text-[var(--text-secondary)]'
             : 'text-[var(--text-primary)]',
         )}
-        title={mekaDialogRow && labels.name !== workspace.id ? `${labels.name} · ${workspace.id}` : workspace.id}
+        title={
+          mekaDialogRow && labels.name !== workspace.id
+            ? `${labels.name} · ${workspace.id}`
+            : workspace.id
+        }
       >
         {labels.name}
       </span>
       {labels.secondary ? (
-        <span className="w-full truncate text-12 text-[var(--text-secondary)]" title={labels.secondary}>
+        <span
+          className="w-full truncate text-12 text-[var(--text-secondary)]"
+          title={labels.secondary}
+        >
           {labels.secondary}
+        </span>
+      ) : null}
+      {note ? (
+        <span
+          className="w-full truncate text-11 text-[var(--text-secondary)]"
+          title={note}
+          data-testid={`${testId}-note`}
+        >
+          {note}
         </span>
       ) : null}
     </span>
@@ -142,7 +165,11 @@ export function PsbWorkspaceRow({
     <WorkspaceStatusBadge
       tone={health.tone}
       label={mekaBadgeLabel}
-      className={mekaDialogRow ? 'min-w-0 shrink whitespace-normal text-right [overflow-wrap:anywhere]' : undefined}
+      className={
+        mekaDialogRow
+          ? 'min-w-0 shrink whitespace-normal text-right [overflow-wrap:anywhere]'
+          : undefined
+      }
     />
   );
   const mekaLock = lockLabel ? (

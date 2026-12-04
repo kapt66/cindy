@@ -41,12 +41,11 @@ export function deferred<T>(): Deferred<T> {
 }
 
 /** 一个可用的 PSB 工作区行（默认 ready / 在线 / 未占用）。 */
-export function makePsbWorkspace(
-  overrides: Partial<PsbRemoteWorkspace> = {},
-): PsbRemoteWorkspace {
+export function makePsbWorkspace(overrides: Partial<PsbRemoteWorkspace> = {}): PsbRemoteWorkspace {
   return {
     id: 'workspace-1',
     title: 'SAGA2 设计',
+    note: '',
     clientId: 'client-1',
     clientName: '设计机-01',
     clientOnline: true,
@@ -122,10 +121,14 @@ export function makePsbClient(overrides: Partial<PsbRemoteClient> = {}): PsbRemo
   };
 }
 
-export function makePsbTemplate(
-  overrides: Partial<PsbProjectTemplate> = {},
-): PsbProjectTemplate {
-  return { key: 'saga2_design', title: 'SAGA2 设计', description: null, checkoutCount: 2, ...overrides };
+export function makePsbTemplate(overrides: Partial<PsbProjectTemplate> = {}): PsbProjectTemplate {
+  return {
+    key: 'saga2_design',
+    title: 'SAGA2 设计',
+    description: null,
+    checkoutCount: 2,
+    ...overrides,
+  };
 }
 
 /** 旧版 PSB（<0.1.180）409 携带的版本控制检查通知：`advisory:false` = 操作被拒。 */
@@ -184,14 +187,14 @@ export function installPsbBridge(overrides: Partial<FakePsbBridge> = {}): FakePs
     })),
     listWorkspaces: vi.fn(async (): Promise<PsbListWorkspacesResult> => ({ workspaces: [] })),
     listClients: vi.fn(async (): Promise<PsbListClientsResult> => ({ clients: [makePsbClient()] })),
-    listProjectTemplates: vi.fn(
-      async (): Promise<PsbListTemplatesResult> => ({ templates: [makePsbTemplate()] }),
-    ),
+    listProjectTemplates: vi.fn(async (): Promise<PsbListTemplatesResult> => ({
+      templates: [makePsbTemplate()],
+    })),
     createWorkspace: vi.fn(),
     occupyWorkspace: vi.fn(),
-    releaseWorkspace: vi.fn(
-      async (): Promise<PsbOccupyWorkspaceResult> => ({ workspace: makePsbWorkspace() }),
-    ),
+    releaseWorkspace: vi.fn(async (): Promise<PsbOccupyWorkspaceResult> => ({
+      workspace: makePsbWorkspace(),
+    })),
     // 选择器**不应**调用：PSB 会话在草稿页首条消息发送时才懒建。留 spy 用于断言零调用。
     createSession: vi.fn(),
     refreshWorkspaces: vi.fn(async (): Promise<PsbListWorkspacesResult> => ({ workspaces: [] })),

@@ -69,8 +69,9 @@ import { psbFailureText } from '../psbFailureText';
 import { WorkspaceVcsNoticeView } from '../vcs/WorkspaceVcsNoticeView';
 import { psbFailureDiagnosticText, readPsbFailure, type PsbFailureInfo } from './psbFailure';
 import { PsbWorkspaceRow } from './PsbWorkspaceRow';
+import { usePsbOccupyConfirmation } from './PsbOccupyNoteConfirm';
 import type { RemoteWorkspacePickerCreated } from './psbSessionIdentity';
-import { psbWorkspaceRowDisplayName } from './psbWorkspaceDisplay';
+import { psbWorkspaceNote, psbWorkspaceRowDisplayName } from './psbWorkspaceDisplay';
 import { usePsbWorkspaceListKeyboard } from './usePsbWorkspaceListKeyboard';
 import { usePsbWorkspaceSelection } from './usePsbWorkspaceSelection';
 
@@ -124,6 +125,7 @@ export function RemoteWorkspacePickerDialog({
 }: RemoteWorkspacePickerDialogProps) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
+  const confirmOccupyWithNote = usePsbOccupyConfirmation();
   const [tab, setTab] = useState<DialogTab>(
     CREATE_WORKSPACE_TAB_ENABLED && !mekaReadOnly ? initialTab : 'existing',
   );
@@ -155,7 +157,9 @@ export function RemoteWorkspacePickerDialog({
   const mekaOccupancyClockRunning =
     open &&
     tab === 'existing' &&
-    selection.workspaces.some(({ occupancy }) => occupancy.occupied && (occupancy.occupiedAt ?? 0) > 0);
+    selection.workspaces.some(
+      ({ occupancy }) => occupancy.occupied && (occupancy.occupiedAt ?? 0) > 0,
+    );
 
   useEffect(() => {
     if (!mekaOccupancyClockRunning) return;
@@ -205,7 +209,14 @@ export function RemoteWorkspacePickerDialog({
 
   // 新建工作区表单的客户端 / 模板只在第一次切到该页签时拉一次（不重复打 PSB）。
   useEffect(() => {
-    if (!open || mekaReadOnly || tab !== 'create' || createDataLoaded || createDataRequestRef.current) return;
+    if (
+      !open ||
+      mekaReadOnly ||
+      tab !== 'create' ||
+      createDataLoaded ||
+      createDataRequestRef.current
+    )
+      return;
     const bridge = tryGetPsbRemoteBridge();
     if (!bridge) {
       setCreateDataError(readPsbFailure(null));
@@ -238,7 +249,7 @@ export function RemoteWorkspacePickerDialog({
     [selectedWorkspaceId, selection.workspaces],
   );
   const selectedWorkspace =
-    selectedIndex >= 0 ? selection.workspaces[selectedIndex] ?? null : null;
+    selectedIndex >= 0 ? (selection.workspaces[selectedIndex] ?? null) : null;
   // 主按钮只交接**已占用**的选择：行点击在确认 / 占用成功后才设 `selectedWorkspaceId`，
   // 新建出来但还没占用的行（provisioning）即使被选中也不能交接。
   const canSelect =
@@ -277,22 +288,21 @@ export function RemoteWorkspacePickerDialog({
       }
       const name =
         selection.labels.get(workspace.id)?.name ?? psbWorkspaceRowDisplayName(workspace);
-      const confirmed = await confirm({
-        title: t('remoteWorkspace.dialog.confirmOccupy.title', { name }),
-        description: t('remoteWorkspace.dialog.confirmOccupy.body'),
-        confirmText: t('remoteWorkspace.dialog.confirmOccupy.confirm'),
-        cancelText: t('remoteWorkspace.dialog.confirmOccupy.cancel'),
+      const confirmation = await confirmOccupyWithNote({
+        confirm,
+        workspaceName: name,
+        initialNote: psbWorkspaceNote(workspace),
       });
-      if (!confirmed) {
+      if (!confirmation.confirmed) {
         // 取消 = 不占用、不选中；此前已释放的选择由 outcome.releasedWorkspaceId 清掉选中态。
         selection.cancelOccupy();
         return;
       }
-      const created = await selection.confirmOccupy();
+      const created = await selection.confirmOccupy(confirmation.note);
       if (!created) return;
       setSelectedWorkspaceId(created.workspaceId);
     },
-    [busy, confirm, mekaReadOnly, selection, t],
+    [busy, confirm, confirmOccupyWithNote, mekaReadOnly, selection, t],
   );
 
   const close = useCallback(
@@ -385,10 +395,18 @@ export function RemoteWorkspacePickerDialog({
           onCloseAutoFocus={onMekaBrowseCloseAutoFocus}
         >
           <Dialog.Title className="shrink-0 text-18 font-medium text-[var(--confirm-title)]">
-            {t(mekaReadOnly ? 'remoteWorkspace.dialog.mekaWorkspaceList' : 'remoteWorkspace.dialog.title')}
+            {t(
+              mekaReadOnly
+                ? 'remoteWorkspace.dialog.mekaWorkspaceList'
+                : 'remoteWorkspace.dialog.title',
+            )}
           </Dialog.Title>
           <Dialog.Description className="mt-1 shrink-0 text-13 leading-[1.5] text-[var(--confirm-desc)]">
-            {t(mekaReadOnly ? 'remoteWorkspace.dialog.mekaWorkspaceListDescription' : 'remoteWorkspace.dialog.subtitle')}
+            {t(
+              mekaReadOnly
+                ? 'remoteWorkspace.dialog.mekaWorkspaceListDescription'
+                : 'remoteWorkspace.dialog.subtitle',
+            )}
           </Dialog.Description>
           {status?.ready && status.host ? (
             <p className="mt-1 shrink-0 text-11 text-[var(--text-tertiary)]">{status.host}</p>
@@ -592,7 +610,9 @@ export function RemoteWorkspacePickerDialog({
                   )}
                 </div>
                 <div>
-                  <span className={SECTION_LABEL_CLASS}>{t('remoteWorkspace.dialog.template')}</span>
+                  <span className={SECTION_LABEL_CLASS}>
+                    {t('remoteWorkspace.dialog.template')}
+                  </span>
                   {createDataLoading && templates.length === 0 ? (
                     <div className="flex items-center gap-2 px-1 py-3 text-13 text-[var(--text-secondary)]">
                       <Spinner size={14} />
@@ -650,7 +670,9 @@ export function RemoteWorkspacePickerDialog({
                   )}
                 </div>
                 <label className="block">
-                  <span className={SECTION_LABEL_CLASS}>{t('remoteWorkspace.dialog.titleLabel')}</span>
+                  <span className={SECTION_LABEL_CLASS}>
+                    {t('remoteWorkspace.dialog.titleLabel')}
+                  </span>
                   <Input
                     value={title}
                     onChange={setTitle}
@@ -676,9 +698,7 @@ export function RemoteWorkspacePickerDialog({
             <div className="mt-3 shrink-0">
               <ErrorNotice
                 message={psbFailureText(t, selection.visibleActionError)}
-                description={
-                  psbFailureDiagnosticText(selection.visibleActionError) ?? undefined
-                }
+                description={psbFailureDiagnosticText(selection.visibleActionError) ?? undefined}
               />
             </div>
           ) : null}
@@ -687,13 +707,12 @@ export function RemoteWorkspacePickerDialog({
               忙时两个按钮都保持可聚焦（loading + allowWhileLoading + aria-disabled），
               否则开始占用的那一刻焦点会被 disabled 甩回 body。 */}
           <div className="mt-4 flex shrink-0 justify-end gap-2.5">
-            <Button
-              type="button"
-              size="lg"
-              variant="secondary"
-              onClick={() => close(false)}
-            >
-              {t(mekaReadOnly ? 'remoteWorkspace.dialog.mekaWorkspaceListClose' : 'remoteWorkspace.dialog.cancel')}
+            <Button type="button" size="lg" variant="secondary" onClick={() => close(false)}>
+              {t(
+                mekaReadOnly
+                  ? 'remoteWorkspace.dialog.mekaWorkspaceListClose'
+                  : 'remoteWorkspace.dialog.cancel',
+              )}
             </Button>
             {mekaReadOnly ? null : tab === 'existing' ? (
               <Button

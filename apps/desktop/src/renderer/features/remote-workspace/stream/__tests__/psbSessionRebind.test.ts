@@ -48,6 +48,7 @@ function workspace(patch: Partial<PsbRemoteWorkspace> = {}): PsbRemoteWorkspace 
   return {
     id: 'ws-a',
     title: 'Workspace A',
+    note: '',
     clientId: 'client-a',
     clientName: 'Machine A',
     clientOnline: true,

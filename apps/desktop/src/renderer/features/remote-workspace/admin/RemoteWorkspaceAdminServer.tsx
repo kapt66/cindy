@@ -86,16 +86,13 @@ function formatTimestamp(value: number, locale: string): string {
 }
 
 interface ConfigFormState {
-  /** 自动分配，只读展示；保存时沿用该端口。 */
+  /** 远端事实：只读展示；无 config 时留空，由远端自动分配。 */
   agentPort: string;
-  /** `host:port`，默认 172.25.135.168:1040；留空也回退默认。 */
+  /** 用户显式覆盖的 `host:port`；留空沿用远端 config。 */
   redisAddress: string;
   /** 相对工作区的表格路径；留空使用 saga2_server 默认配置。 */
   datapath: string;
 }
-
-const DEFAULT_AGENT_PORT = 19_100;
-const DEFAULT_REDIS_ADDRESS = '172.25.135.168:1040';
 
 function workspaceRootOf(state: WorkspaceServerStatus | null): string | null {
   const checkout = state?.checkout;
@@ -121,10 +118,8 @@ function relativeDatapath(state: WorkspaceServerStatus | null): string {
 function initialForm(state: WorkspaceServerStatus | null): ConfigFormState {
   const config = state?.config;
   return {
-    agentPort: String(config?.agentPort ?? DEFAULT_AGENT_PORT),
-    redisAddress: `${config?.redis.host ?? DEFAULT_REDIS_ADDRESS.split(':')[0]}:${
-      config?.redis.port ?? DEFAULT_REDIS_ADDRESS.split(':')[1]
-    }`,
+    agentPort: config ? String(config.agentPort) : '',
+    redisAddress: config ? `${config.redis.host}:${config.redis.port}` : '',
     datapath: relativeDatapath(state),
   };
 }
@@ -137,7 +132,8 @@ function parsePort(value: string): number | null {
 }
 
 function parseRedisAddress(value: string): { readonly host: string; readonly port: number } | null {
-  const trimmed = value.trim() || DEFAULT_REDIS_ADDRESS;
+  const trimmed = value.trim();
+  if (trimmed === '') return null;
   const separator = trimmed.lastIndexOf(':');
   if (separator <= 0) return null;
   const host = trimmed.slice(0, separator).trim();
@@ -281,11 +277,13 @@ export function RemoteWorkspaceAdminServerView({
     : t('remoteWorkspace.server.notConfigured');
 
   const portError =
-    attemptedSave && parsePort(form.agentPort) === null
+    attemptedSave && !!status?.config && parsePort(form.agentPort) === null
       ? t('remoteWorkspace.server.validationPort')
       : undefined;
   const redisAddressError =
-    attemptedSave && parseRedisAddress(form.redisAddress) === null
+    attemptedSave &&
+    form.redisAddress.trim() !== '' &&
+    parseRedisAddress(form.redisAddress) === null
       ? t('remoteWorkspace.server.validationRedisHost')
       : undefined;
   const formInvalid = Boolean(portError || redisAddressError);
@@ -304,8 +302,12 @@ export function RemoteWorkspaceAdminServerView({
 
   // `failed` 也是「没有在跑」：允许直接重试启动；启动时按需补构建，不单独放构建按钮。
   const buildDisabled = !canOperate || busy || !status || starting || stopping || building;
+  // not-configured 也允许启动：远端 start/read 会分配默认配置；缺 config 不再要求先保存。
   const startDisabled =
-    !canOperate || busy || !hasConfig || (state !== 'stopped' && state !== 'failed');
+    !canOperate ||
+    busy ||
+    status?.supported === false ||
+    (state !== 'stopped' && state !== 'failed' && state !== 'not-configured');
   const stopDisabled = !canOperate || busy || (!running && !starting);
   const configureDisabled = !canOperate || busy || !configurable;
   const unityDisabled = !canOperate || busy || !hasConfig || !status?.unity;
@@ -329,10 +331,14 @@ export function RemoteWorkspaceAdminServerView({
 
   const startWithBuild = async () => {
     const buildState = status?.build;
+    // 没有远端 config 时不先在 Cindy 端拼构建：start 会由远端 ensure 默认配置并启动。
     const needsBuild =
-      !buildState ||
-      buildState.state !== 'succeeded' ||
-      (!!buildState.head && !!status?.checkout?.head && buildState.head !== status.checkout.head);
+      !!status?.config &&
+      (!buildState ||
+        buildState.state !== 'succeeded' ||
+        (!!buildState.head &&
+          !!status?.checkout?.head &&
+          buildState.head !== status.checkout.head));
     if (needsBuild) {
       const built = await server.runAction('build');
       if (built?.outcome !== 'succeeded') return;
@@ -351,9 +357,16 @@ export function RemoteWorkspaceAdminServerView({
   };
   const saveConfig = async () => {
     setAttemptedSave(true);
-    const agentPort = parsePort(form.agentPort);
-    const redis = parseRedisAddress(form.redisAddress);
-    if (agentPort === null || redis === null) return;
+    const currentConfig = status?.config;
+    if (!currentConfig) return;
+    // 端口只读，保存沿用远端事实，不由 Cindy 造默认。
+    const agentPort = currentConfig.agentPort;
+    const explicitRedis = parseRedisAddress(form.redisAddress);
+    if (form.redisAddress.trim() !== '' && explicitRedis === null) return;
+    const redis = explicitRedis ?? {
+      host: currentConfig.redis.host,
+      port: currentConfig.redis.port,
+    };
     const datapathInput = form.datapath.trim().replace(/^[/\\]+/u, '');
     const workspaceRoot = workspaceRootOf(status);
     const datapath =
@@ -371,7 +384,7 @@ export function RemoteWorkspaceAdminServerView({
         password: '',
       },
       datapath,
-      group: status?.config?.group ?? '',
+      group: currentConfig.group,
     };
     const result = await server.runAction('configure', { config });
     if (result?.outcome === 'succeeded') {
@@ -744,6 +757,11 @@ export function RemoteWorkspaceAdminServerView({
                     value={form.agentPort}
                     onChange={() => undefined}
                     readOnly
+                    placeholder={
+                      status?.config
+                        ? undefined
+                        : t('remoteWorkspace.server.fieldAgentPortReadonlyHint')
+                    }
                     inputMode="numeric"
                     size="sm"
                   />
@@ -761,7 +779,9 @@ export function RemoteWorkspaceAdminServerView({
                     onChange={(value) =>
                       setForm((current) => ({ ...current, redisAddress: value }))
                     }
-                    placeholder={DEFAULT_REDIS_ADDRESS}
+                    placeholder={
+                      status?.config ? undefined : t('remoteWorkspace.server.fieldRedisAddressHint')
+                    }
                     size="sm"
                   />
                 )}
@@ -798,7 +818,7 @@ export function RemoteWorkspaceAdminServerView({
                 variant="primary"
                 loading={busy}
                 allowWhileLoading
-                disabled={!canOperate || busy || !configurable}
+                disabled={!canOperate || busy || !configurable || !status?.config}
                 onClick={() => void saveConfig()}
               >
                 {t('remoteWorkspace.server.actionSaveConfig')}

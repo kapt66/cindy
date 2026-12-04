@@ -65,6 +65,11 @@
       "mixed": "Os arquivos sincronizados têm listas de alterações diferentes.",
       "currentUnknown": "Revisão atual desconhecida.",
       "noBranches": "Não há branches locais para selecionar.",
+
+      "branchListSparse": "Apenas um branch foi retornado; outros branches locais ou remotos podem não estar listados.",
+
+
+      "remoteBranch": "Remoto",
       "partial": "Exibindo resultados parciais.",
       "noHistory": "Nenhum registro de histórico.",
       "loadMore": "Carregar mais"
@@ -26379,6 +26384,15 @@
     "close": "Fechar",
     "selected": "Transferir para {{name}}",
     "submitting": "Transferindo…",
+    "forceTitle": "Forçar liberação e transferir?",
+    "forceDescription": "Isso interrompe o controle remoto e as operações em andamento neste espaço, libera a ocupação atual e a transfere para {{name}}. Quem estiver usando será desconectado imediatamente; continue apenas se não houver nenhuma operação importante em andamento.",
+    "forceConfirm": "Forçar liberação e transferir",
+    "forceSubmitting": "Forçando liberação e transferência…",
+    "forceBusy": "A transferência forçada não foi concluída. O espaço ainda está sendo liberado/transferido; atualize mais tarde e confirme o ocupante atual.",
+    "forceUnsupported": "Esta versão do PSB não oferece suporte a transferência forçada.",
+    "forceForbidden": "Você não tem permissão para transferir este espaço à força.",
+    "forceReleaseFailed": "A liberação forçada falhou; o espaço ainda pode estar ocupado.",
+    "forceCas": "A ocupação mudou; a transferência forçada não foi enviada. Atualize e confirme o ocupante atual.",
     "loadError": "Não foi possível carregar os destinatários. Feche e reabra a janela para tentar novamente.",
     "busy": "Ainda não é possível transferir a ocupação. Encerre o controle remoto e aguarde a conclusão das operações em andamento.",
     "changed": "A ocupação mudou. Feche e reabra a janela para verificar quem ocupa o espaço.",
@@ -26517,6 +26531,20 @@
         "server": "Gerenciamento do servidor"
       },
       "mekaManagementTitle": "Gerenciamento do espaço de trabalho",
+      "noteLabel": "Nota (máx. 30 caracteres)",
+      "noteEdit": "Editar nota",
+      "noteSave": "Salvar nota",
+      "noteCancel": "Cancelar",
+      "noteSaveFailed": "Não foi possível salvar a nota: {{reason}}",
+      "noteUnsupported": "Esta versão não oferece suporte à edição de notas.",
+      "unityPlayModeHint": "Entrar ou sair do PlayMode do Unity (não abre o Editor).",
+      "unityPlayModeNotOccupied": "Ocupe este espaço de trabalho antes de alterar o PlayMode.",
+      "unityPlayModeStale": "Os dados do espaço de trabalho estão desatualizados. Atualize e tente novamente.",
+      "unityPlayModeUnavailable": "Esta versão não pode alterar o Unity PlayMode.",
+      "unityPlayModeBusy": "Alterando o Unity PlayMode…",
+      "unityPlayModeStarted": "Entrou no PlayMode.",
+      "unityPlayModeStopped": "Saiu do PlayMode.",
+      "unityPlayModeFailed": "Não foi possível alterar o Unity PlayMode.",
       "mekaLocalDirectory": "Diretório de trabalho local",
       "mekaBoundInstances": "Instâncias vinculadas do MCPRouter",
       "mekaNoBoundInstances": "Nenhuma instância está vinculada a este projeto.",
@@ -26695,7 +26723,10 @@
         "confirm": "Ocupar",
         "cancel": "Cancelar",
         "occupying": "Ocupando…"
-      }
+      },
+      "noteLabel": "Nota (máx. 30 caracteres)",
+      "notePlaceholder": "Adicionar uma nota a este espaço de trabalho",
+      "noteClear": "Limpar"
     },
     "draft": {
       "location": "Espaço de trabalho remoto",

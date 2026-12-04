@@ -315,6 +315,8 @@ const bridge = {
   workspaceServerStatus: vi.fn(),
   workspaceServerAction: vi.fn(),
   workspaceServerOperation: vi.fn(),
+  updateWorkspaceNote: vi.fn(),
+  unityPlaymode: vi.fn(),
 };
 
 let pushContext:
@@ -749,6 +751,58 @@ it('shows verified workspace facts, ticks locally, and does not invent missing v
   });
   expect(overviewValue('occupant')).toBe(notProvided);
   expect(overviewValue('occupiedFor')).toBe(notProvided);
+});
+
+it('edits the workspace note for the occupant and refreshes after save', async () => {
+  const noted = context({
+    ...({ note: '旧备注' } as unknown as Partial<PsbWorkspaceAdminContext>),
+  });
+  bridge.adminContext.mockResolvedValue({ context: noted });
+  bridge.updateWorkspaceNote.mockResolvedValue({
+    kind: 'updated',
+    workspace: { id: 'ws-a', note: '新备注' },
+  });
+  await renderPanel({ keepDefaultCategory: true });
+  expect(screen.getByTestId('remote-workspace-admin-note-value').textContent).toBe('旧备注');
+  fireEvent.click(screen.getByTestId('remote-workspace-admin-note-edit'));
+  const input = screen.getByTestId('remote-workspace-admin-note-input') as HTMLInputElement;
+  fireEvent.change(input, { target: { value: '备'.repeat(31) } });
+  expect(input.value).toBe('备'.repeat(30));
+  fireEvent.click(screen.getByTestId('remote-workspace-admin-note-save'));
+  await waitFor(() =>
+    expect(bridge.updateWorkspaceNote).toHaveBeenCalledWith({
+      workspaceId: 'ws-a',
+      note: '备'.repeat(30),
+    }),
+  );
+  await waitFor(() => expect(bridge.adminContext.mock.calls.length).toBeGreaterThan(1));
+});
+
+it('shows the workspace note read-only to a non-occupant', async () => {
+  const noted = context({
+    occupancy: { occupied: false, byMe: false, personName: '' },
+    ...({ note: '别人的备注' } as unknown as Partial<PsbWorkspaceAdminContext>),
+  });
+  bridge.adminContext.mockResolvedValue({ context: noted });
+  await renderPanel({ keepDefaultCategory: true });
+  expect(screen.getByTestId('remote-workspace-admin-note-value').textContent).toBe('别人的备注');
+  expect(screen.queryByTestId('remote-workspace-admin-note-edit')).toBeNull();
+});
+
+it('shows the concrete rejection reason when saving a note fails', async () => {
+  const noted = context({
+    ...({ note: '旧备注' } as unknown as Partial<PsbWorkspaceAdminContext>),
+  });
+  bridge.adminContext.mockResolvedValue({ context: noted });
+  bridge.updateWorkspaceNote.mockResolvedValue({ kind: 'rejected', reason: 'forbidden' });
+  await renderPanel({ keepDefaultCategory: true });
+  fireEvent.click(screen.getByTestId('remote-workspace-admin-note-edit'));
+  fireEvent.change(screen.getByTestId('remote-workspace-admin-note-input'), {
+    target: { value: '改不了' },
+  });
+  fireEvent.click(screen.getByTestId('remote-workspace-admin-note-save'));
+  expect((await screen.findByRole('alert')).textContent).toContain('forbidden');
+  expect(screen.getByTestId('remote-workspace-admin-note-input')).toBeTruthy();
 });
 
 it('keeps the connection tab usable during overview reads and ignores a previous workspace’s replies', async () => {
@@ -1188,6 +1242,177 @@ it('works from the workspace context alone: no task/session state is read, and t
   expect(
     screen.queryByRole('button', { name: i18n.t('remoteWorkspace.session.start') }),
   ).toBeNull();
+});
+
+it('calls the real Unity PlayMode bridge for start and stop', async () => {
+  bridge.workspaceServerStatus.mockResolvedValue({
+    kind: 'ready',
+    status: {
+      supported: true,
+      state: 'stopped',
+      checkout: null,
+      config: {
+        agentPort: 9000,
+        redis: { host: '172.25.135.168', port: 1040, password: null },
+        datapath: null,
+        group: 'ws-a',
+      },
+      build: null,
+      runtime: null,
+      unity: {
+        projectPath: '/workspace/saga2_unity',
+        configPath: '/workspace/saga2_unity/Assets/Resources/_CONSTS/SERVER_CONFIG.txt',
+        value: '127.0.0.1:9000',
+      },
+      reasonZh: null,
+    },
+  });
+  bridge.unityPlaymode.mockResolvedValue({
+    kind: 'completed',
+    workspaceId: 'ws-a',
+    action: 'start',
+    state: 'started',
+    isPlaying: true,
+    projectPath: '/workspace/saga2_unity',
+    reasonZh: '已进入 PlayMode',
+    durationMs: 1,
+    changed: true,
+    operationId: 'op-unity',
+    reportedAt: Date.now(),
+    failureCode: null,
+  });
+  await renderPanel();
+  await act(async () => {
+    fireEvent.click(
+      screen.getByRole('tab', { name: i18n.t('remoteWorkspace.admin.categories.connection') }),
+    );
+  });
+  const start = screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.startUnity') });
+  await waitFor(() => expect(start).toHaveProperty('disabled', false));
+  fireEvent.click(start);
+  await waitFor(() =>
+    expect(bridge.unityPlaymode).toHaveBeenCalledWith({ workspaceId: 'ws-a', action: 'start' }),
+  );
+  await waitFor(() => expect(bridge.workspaceServerStatus.mock.calls.length).toBeGreaterThan(1));
+
+  bridge.unityPlaymode.mockResolvedValue({
+    kind: 'completed',
+    workspaceId: 'ws-a',
+    action: 'stop',
+    state: 'stopped',
+    isPlaying: false,
+    projectPath: '/workspace/saga2_unity',
+    reasonZh: '已退出 PlayMode',
+    durationMs: 1,
+    changed: true,
+    operationId: 'op-unity-2',
+    reportedAt: Date.now(),
+    failureCode: null,
+  });
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.stopUnity') }));
+  await waitFor(() =>
+    expect(bridge.unityPlaymode).toHaveBeenCalledWith({ workspaceId: 'ws-a', action: 'stop' }),
+  );
+  expect(toast.info).not.toHaveBeenCalledWith(i18n.t('remoteWorkspace.admin.unityPlayModeSoon'));
+});
+
+it('blocks duplicate PlayMode clicks while a request is in flight', async () => {
+  bridge.workspaceServerStatus.mockResolvedValue({
+    kind: 'ready',
+    status: {
+      supported: true,
+      state: 'stopped',
+      checkout: null,
+      config: null,
+      build: null,
+      runtime: null,
+      unity: null,
+      reasonZh: null,
+    },
+  });
+  const pending = Promise.withResolvers<{
+    kind: 'completed';
+    workspaceId: string;
+    action: 'start';
+    state: 'started';
+    isPlaying: true;
+    projectPath: string | null;
+    reasonZh: string;
+    durationMs: number;
+    changed: boolean;
+    operationId: string | null;
+    reportedAt: number;
+    failureCode: null;
+  }>();
+  bridge.unityPlaymode.mockReturnValue(pending.promise);
+  await renderPanel();
+  await act(async () => {
+    fireEvent.click(
+      screen.getByRole('tab', { name: i18n.t('remoteWorkspace.admin.categories.connection') }),
+    );
+  });
+  const start = screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.startUnity') });
+  await waitFor(() => expect(start).toHaveProperty('disabled', false));
+  fireEvent.click(start);
+  fireEvent.click(start);
+  expect(bridge.unityPlaymode).toHaveBeenCalledTimes(1);
+  expect(start).toHaveProperty('disabled', true);
+  pending.resolve({
+    kind: 'completed',
+    workspaceId: 'ws-a',
+    action: 'start',
+    state: 'started',
+    isPlaying: true,
+    projectPath: null,
+    reasonZh: '',
+    durationMs: 1,
+    changed: true,
+    operationId: null,
+    reportedAt: Date.now(),
+    failureCode: null,
+  });
+  await waitFor(() => expect(start).toHaveProperty('disabled', false));
+});
+
+it('shows the PlayMode failure reason instead of a success', async () => {
+  bridge.workspaceServerStatus.mockResolvedValue({
+    kind: 'ready',
+    status: {
+      supported: true,
+      state: 'stopped',
+      checkout: null,
+      config: null,
+      build: null,
+      runtime: null,
+      unity: null,
+      reasonZh: null,
+    },
+  });
+  bridge.unityPlaymode.mockResolvedValue({
+    kind: 'rejected',
+    workspaceId: 'ws-a',
+    action: 'start',
+    state: 'editor-not-running',
+    isPlaying: null,
+    projectPath: null,
+    reasonZh: '编辑器未运行',
+    durationMs: null,
+    changed: null,
+    operationId: null,
+    reportedAt: null,
+    failureCode: 'EDITOR_NOT_RUNNING',
+  });
+  await renderPanel();
+  await act(async () => {
+    fireEvent.click(
+      screen.getByRole('tab', { name: i18n.t('remoteWorkspace.admin.categories.connection') }),
+    );
+  });
+  const start = screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.startUnity') });
+  await waitFor(() => expect(start).toHaveProperty('disabled', false));
+  fireEvent.click(start);
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith('编辑器未运行'));
+  expect(toast.success).not.toHaveBeenCalledWith('编辑器未运行');
 });
 
 it('uses one start/stop button that switches label with the stream state', async () => {
@@ -2974,6 +3199,7 @@ it.each([
           projectPath: '/workspace/saga2_unity',
           configPath: '/workspace/saga2_unity/Assets/Resources/_CONSTS/SERVER_CONFIG.txt',
           value,
+          mode: _mode,
         },
         reasonZh: null,
       },
@@ -2981,7 +3207,7 @@ it.each([
     await renderPanel();
     const address = await screen.findByTestId('remote-workspace-admin-client-server-address');
     expect(address.textContent).toBe(
-      `${i18n.t(`remoteWorkspace.admin.${labelKey}`)} · ${expectedValue}`,
+      `${i18n.t(`remoteWorkspace.admin.${labelKey}`)}（${expectedValue}）`,
     );
     const controls = screen.getByTestId('remote-workspace-admin-connection-controls');
     expect(controls.className).toContain('[@container(max-width:560px)]:flex-col');
@@ -2992,7 +3218,7 @@ it.each([
   },
 );
 
-it('shows the cleared custom Unity address as the intranet fallback', async () => {
+it('shows the actual intranet Unity address from status', async () => {
   bridge.workspaceServerStatus.mockResolvedValue({
     kind: 'ready',
     status: {
@@ -3016,7 +3242,8 @@ it('shows the cleared custom Unity address as the intranet fallback', async () =
       unity: {
         projectPath: '/workspace/saga2_unity',
         configPath: '/workspace/saga2_unity/Assets/Resources/_CONSTS/SERVER_CONFIG.txt',
-        value: null,
+        value: '172.25.135.108:9000',
+        mode: 'intranet',
       },
       reasonZh: null,
     },
@@ -3024,7 +3251,121 @@ it('shows the cleared custom Unity address as the intranet fallback', async () =
   await renderPanel();
   expect(
     (await screen.findByTestId('remote-workspace-admin-client-server-address')).textContent,
-  ).toBe(i18n.t('remoteWorkspace.admin.customCleared'));
+  ).toBe(`${i18n.t('remoteWorkspace.admin.serverIntranet')}（172.25.135.108:9000）`);
+});
+
+it('shows the latest read failure instead of the previous server address', async () => {
+  bridge.workspaceServerStatus.mockResolvedValue({
+    kind: 'ready',
+    status: {
+      supported: true,
+      state: 'stopped',
+      checkout: {
+        projectId: 2,
+        name: 'saga2_server',
+        relPath: 'saga2_server',
+        path: '/workspace/saga2_server',
+        head: 'abc1234',
+      },
+      config: {
+        agentPort: 9000,
+        redis: { host: '172.25.135.168', port: 1040, password: null },
+        datapath: '/workspace/saga2_json',
+        group: 'ws-a',
+      },
+      build: null,
+      runtime: null,
+      unity: {
+        projectPath: '/workspace/saga2_unity',
+        configPath: '/workspace/saga2_unity/Assets/Resources/_CONSTS/SERVER_CONFIG.txt',
+        value: '127.0.0.1:9000',
+        mode: 'local',
+      },
+      reasonZh: null,
+    },
+  });
+  await renderPanel();
+  expect(
+    (await screen.findByTestId('remote-workspace-admin-client-server-address')).textContent,
+  ).toBe(`${i18n.t('remoteWorkspace.admin.serverLocal')}（127.0.0.1:9000）`);
+
+  bridge.workspaceServerStatus.mockResolvedValue({ kind: 'unavailable' });
+  await act(async () => {
+    pushContext?.({ context: context({ workspaceId: 'ws-b' }) });
+  });
+  await waitFor(() =>
+    expect(screen.getByTestId('remote-workspace-admin-client-server-address').textContent).toBe(
+      i18n.t('remoteWorkspace.server.readFailed'),
+    ),
+  );
+});
+
+it('refreshes the address from remote status after switching servers', async () => {
+  const statusWith = (value: string, mode: string) => ({
+    kind: 'ready' as const,
+    status: {
+      supported: true,
+      state: 'stopped' as const,
+      checkout: {
+        projectId: 2,
+        name: 'saga2_server',
+        relPath: 'saga2_server',
+        path: '/workspace/saga2_server',
+        head: 'abc1234',
+      },
+      config: {
+        agentPort: 9000,
+        redis: { host: '172.25.135.168', port: 1040, password: null },
+        datapath: '/workspace/saga2_json',
+        group: 'ws-a',
+      },
+      build: null,
+      runtime: null,
+      unity: {
+        projectPath: '/workspace/saga2_unity',
+        configPath: '/workspace/saga2_unity/Assets/Resources/_CONSTS/SERVER_CONFIG.txt',
+        value,
+        mode,
+      },
+      reasonZh: null,
+    },
+  });
+  bridge.workspaceServerStatus.mockResolvedValue(statusWith('127.0.0.1:9000', 'local'));
+  await renderPanel();
+  await screen.findByTestId('remote-workspace-admin-client-server-address');
+  bridge.workspaceServerAction.mockResolvedValue({ kind: 'accepted', operationId: 'op-switch' });
+  bridge.workspaceServerOperation.mockResolvedValue({
+    kind: 'operation',
+    view: {
+      operationId: 'op-switch',
+      state: 'succeeded',
+      progress: null,
+      progressEvents: [],
+      result: {
+        action: 'clear-unity-address',
+        status: statusWith('127.0.0.1:9000', 'local').status,
+        resultZh: '已切换',
+        errorZh: null,
+      },
+      errorCode: null,
+      errorZh: null,
+    },
+  });
+  bridge.workspaceServerStatus.mockResolvedValue(statusWith('172.25.135.108:9000', 'intranet'));
+  const switchButton = screen.getByRole('button', {
+    name: `${i18n.t('remoteWorkspace.admin.switchServer')}: ${i18n.t('remoteWorkspace.admin.serverLocal')}`,
+  });
+  fireEvent.pointerDown(switchButton, { button: 0, ctrlKey: false });
+  fireEvent.click(
+    screen.getByRole('menuitem', { name: i18n.t('remoteWorkspace.admin.serverIntranet') }),
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId('remote-workspace-admin-client-server-address').textContent).toBe(
+      `${i18n.t('remoteWorkspace.admin.serverIntranet')}（172.25.135.108:9000）`,
+    ),
+  );
+  expect(bridge.workspaceServerStatus.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(bridge.workspaceServerStatus).toHaveBeenLastCalledWith({ workspaceId: 'ws-a' });
 });
 
 it('lays out remote connection as bounded controls above the stream stage', async () => {

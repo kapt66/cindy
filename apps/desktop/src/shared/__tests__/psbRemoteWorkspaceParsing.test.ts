@@ -48,6 +48,7 @@ import {
   psbWorkspaceHealth,
   psbWorkspaceWritable,
   parsePsbWorkspaceAccessStartResult,
+  parsePsbWorkspaceUnityPlaymodeView,
   readPsbGuardFailurePromotion,
   readPsbWorkspaceAccessState,
   resolvePsbFailureCode,
@@ -74,6 +75,32 @@ const READY_WORKSPACE = {
   webUrl: 'https://psb.example/workspaces/ws-1',
   sessionsWebUrl: 'https://psb.example/workspaces/ws-1/sessions',
 } as const;
+
+describe('Unity PlayMode 视图', () => {
+  const view = {
+    workspaceId: 'ws-1', operationId: 'op-1', action: 'start', state: 'started',
+    isPlaying: true, projectPath: 'D:\\saga2\\saga2_unity', reasonZh: '已进入 PlayMode。',
+    durationMs: 1200, changed: true, reportedAt: 1_795_000_000_000,
+  };
+
+  it('严格解析已知状态；未知 state / 坏形状返回 null（不伪造 success）', () => {
+    expect(parsePsbWorkspaceUnityPlaymodeView(view)).toMatchObject({
+      action: 'start', state: 'started', isPlaying: true, changed: true,
+    });
+    expect(parsePsbWorkspaceUnityPlaymodeView({ ...view, state: 'future-state' })).toBeNull();
+    expect(parsePsbWorkspaceUnityPlaymodeView({ ...view, isPlaying: 'yes' })).toBeNull();
+    expect(parsePsbWorkspaceUnityPlaymodeView({ ...view, action: 'publish' })).toBeNull();
+  });
+});
+
+describe('工作区备注', () => {
+  it('旧 PSB 缺 note 解析成空串；有 note 按 30 code point 截断，不把整行判坏', () => {
+    expect(parsePsbRemoteWorkspace(READY_WORKSPACE)?.note).toBe('');
+    expect(parsePsbRemoteWorkspace({ ...READY_WORKSPACE, note: ' 交接给夜班 ' })?.note).toBe(' 交接给夜班 ');
+    expect(parsePsbRemoteWorkspace({ ...READY_WORKSPACE, note: '😀'.repeat(31) })?.note)
+      .toBe('😀'.repeat(30));
+  });
+});
 
 describe('未知 PSB 枚举不落可写默认', () => {
   it('未知 agentKind / status 解析成 null（不回落 claude-code / failed）', () => {

@@ -120,6 +120,8 @@ export type MekaAdminOtherWorkspace = Pick<
   PsbRemoteWorkspace,
   'id' | 'title' | 'directoryName' | 'clientName' | 'clientOnline' | 'state' | 'usable' | 'unusableReason'
 > & {
+  /** 旧 main 可能不带；新 main 从 PSB 行填充。 */
+  readonly note?: string;
   readonly occupancy: PsbWorkspaceAdminOccupancy & { readonly occupiedAt: number | null };
 };
 
@@ -131,6 +133,11 @@ export interface MekaWorkspaceTransferSnapshot {
 export interface MekaWorkspaceTransferRequest extends MekaWorkspaceTransferSnapshot {
   readonly workspaceId: string;
   readonly recipientId: string;
+  /**
+   * 显式强制转移：PSB 负责原子地停止远程控制/在途操作、解除占用并转给 recipient。
+   * 缺省 = 普通转移；UI 不得先 release 再 transfer。
+   */
+  readonly force?: boolean;
 }
 
 export interface MekaWorkspaceTransferRecipient {
@@ -144,7 +151,10 @@ export type MekaWorkspaceTransferCandidates =
 
 export type MekaWorkspaceTransferResult =
   | { readonly kind: 'transferred' }
-  | { readonly kind: 'rejected'; readonly reason: 'occupancy-changed' | 'busy' | 'unavailable' }
+  | { readonly kind: 'rejected'; readonly reason:
+      | 'occupancy-changed' | 'busy' | 'unavailable'
+      /** task-79 强制转移的可行动失败码（普通 transfer 不会返回）。 */
+      | 'unsupported' | 'forbidden' | 'release-failed' | 'force-in-progress' }
   | { readonly kind: 'pending' };
 
 /**
@@ -222,6 +232,13 @@ export interface PsbWorkspaceAdminContext {
   readonly clientOnline: boolean;
   /** PSB 工作区 title（例如 `saga2_project`）。 */
   readonly title: string;
+  /**
+   * 占用人备注（PSB 行 `note`；旧 main 缺省时按 `''` 读）。
+   *
+   * 与 `title` 分开：PSB 在 note 非空时会让 `title` 也显示 note，但备注有独立编辑入口，
+   * 不能把 `title` 当唯一数据源。
+   */
+  readonly note?: string;
   /**
    * PSB 工作区模板标题（例如 `Saga2`）；未指定模板 / PSB 没给时 `null`。
    *

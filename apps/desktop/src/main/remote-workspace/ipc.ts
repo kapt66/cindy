@@ -21,12 +21,17 @@ import {
   PSB_AGENT_KINDS,
   PSB_REMOTE_CHANNELS,
   PSB_SESSION_RELEASE_REASONS,
+  PSB_UNITY_PLAYMODE_ACTIONS,
+  PSB_WORKSPACE_NOTE_MAX_CODE_POINTS,
+  isPsbWorkspaceNoteWithinLimit,
   psbIpcCodeForFailure,
   type PsbCreateWorkspaceResult,
   type PsbListClientsResult,
   type PsbListTemplatesResult,
   type PsbListWorkspacesResult,
   type PsbOccupyWorkspaceResult,
+  type PsbWorkspaceNoteUpdateResult,
+  type PsbWorkspaceUnityPlaymodeResult,
   type PsbPendingWorkspaceReleasesResult,
   type PsbPendingWorkspaceReleasesRetryResult,
   type PsbSessionWorkspaceReleaseResult,
@@ -361,8 +366,43 @@ export function registerPsbRemoteIpc(
   });
 
   handleInvoke(PSB_REMOTE_CHANNELS.OCCUPY_WORKSPACE, async (_event, payload) => {
-    const workspace = await service().occupyWorkspace(readWorkspaceRef(payload).workspaceId);
+    const body = requireObject(payload);
+    const note = body['note'];
+    const trimmedNote = typeof note === 'string' ? note.trim() : undefined;
+    if (note !== undefined && (typeof note !== 'string' ||
+        (trimmedNote !== undefined && trimmedNote !== '' && !isPsbWorkspaceNoteWithinLimit(trimmedNote)))) {
+      throwIpcError('INVALID_PARAMS', `Workspace note must be at most ${String(PSB_WORKSPACE_NOTE_MAX_CODE_POINTS)} code points`);
+    }
+    const workspace = await service().occupyWorkspace(
+      readWorkspaceRef(payload).workspaceId,
+      trimmedNote || undefined,
+    );
     return { workspace } satisfies PsbOccupyWorkspaceResult;
+  });
+
+  handleInvoke(PSB_REMOTE_CHANNELS.UNITY_PLAYMODE, async (_event, payload) => {
+    const body = requireObject(payload);
+    const action = body['action'];
+    if (typeof action !== 'string' ||
+        !(PSB_UNITY_PLAYMODE_ACTIONS as readonly string[]).includes(action)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid Unity PlayMode action');
+    }
+    return await service().unityPlaymode({
+      workspaceId: readWorkspaceRef(payload).workspaceId,
+      action: action as (typeof PSB_UNITY_PLAYMODE_ACTIONS)[number],
+    }) satisfies PsbWorkspaceUnityPlaymodeResult;
+  });
+
+  handleInvoke(PSB_REMOTE_CHANNELS.UPDATE_WORKSPACE_NOTE, async (_event, payload) => {
+    const body = requireObject(payload);
+    const note = body['note'];
+    if (typeof note !== 'string' || !isPsbWorkspaceNoteWithinLimit(note)) {
+      throwIpcError('INVALID_PARAMS', `Workspace note must be at most ${String(PSB_WORKSPACE_NOTE_MAX_CODE_POINTS)} code points`);
+    }
+    return await service().updateWorkspaceNote({
+      workspaceId: readWorkspaceRef(payload).workspaceId,
+      note,
+    }) satisfies PsbWorkspaceNoteUpdateResult;
   });
 
   handleInvoke(PSB_REMOTE_CHANNELS.RELEASE_WORKSPACE, async (_event, payload) => {
@@ -585,10 +625,12 @@ export function registerPsbRemoteIpc(
     const expectedPersonId = requireString(body['expectedPersonId'], 'expectedPersonId');
     const recipientId = requireString(body['recipientId'], 'recipientId');
     const expectedOccupiedAt = body['expectedOccupiedAt'];
+    const force = body['force'];
     const personIdPattern = /^[1-9][0-9]{0,18}$/;
     if (!personIdPattern.test(expectedPersonId) || !personIdPattern.test(recipientId) ||
         expectedPersonId === recipientId || typeof expectedOccupiedAt !== 'number' ||
-        !Number.isSafeInteger(expectedOccupiedAt) || expectedOccupiedAt < 0) {
+        !Number.isSafeInteger(expectedOccupiedAt) || expectedOccupiedAt < 0 ||
+        (force !== undefined && typeof force !== 'boolean')) {
       throwIpcError('INVALID_PARAMS', 'Invalid workspace occupancy transfer');
     }
     return service().mekaTransferWorkspace({
@@ -596,6 +638,7 @@ export function registerPsbRemoteIpc(
       expectedPersonId,
       expectedOccupiedAt,
       recipientId,
+      ...(force === true ? { force: true as const } : {}),
     });
   });
 

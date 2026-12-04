@@ -14,7 +14,19 @@
  * 选错工作区的代价是占用 / 会话落到别人的记录上。
  */
 
-import type { PsbRemoteWorkspace, PsbWorkspaceHealth } from '../../../../shared/psb-remote-workspace';
+import type {
+  PsbRemoteWorkspace,
+  PsbWorkspaceHealth,
+} from '../../../../shared/psb-remote-workspace';
+
+/**
+ * 工作区 note 的唯一读取口径。旧 PSB / 旧 bridge 没有 note 时返回空串；
+ * 渲染层只做 trim 与展示，不解析 note 的语义。
+ */
+export function psbWorkspaceNote(workspace: PsbRemoteWorkspace): string {
+  const note = (workspace as { readonly note?: unknown }).note;
+  return typeof note === 'string' ? note.trim() : '';
+}
 
 /**
  * 工作区实例 id 的短显示形态：保留前 8 位（PSB id 形态不在 Cindy 侧解析，只截断显示）。

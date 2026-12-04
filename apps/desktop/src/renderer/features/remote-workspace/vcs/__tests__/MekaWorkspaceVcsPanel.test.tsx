@@ -50,6 +50,8 @@ const mekaVcsLabeledKeys = new Set([
   'rescanning',
   'removeFile',
   'fileActionUnavailable',
+  'revision.branchListSparse',
+  'revision.remoteBranch',
 ]);
 const mekaVcsEnglish = enCommon.mekaWorkspaceVcs as unknown as Record<string, unknown>;
 vi.mock('react-i18next', () => ({
@@ -63,9 +65,15 @@ vi.mock('react-i18next', () => ({
         return template.replace('{{name}}', String(options?.name ?? ''));
       }
       const base = key.replace('mekaWorkspaceVcs.', '');
+      const nested = base.split('.').reduce<unknown>(
+        (value, part) => value && typeof value === 'object'
+          ? (value as Record<string, unknown>)[part]
+          : undefined,
+        mekaVcsEnglish,
+      );
       let text =
-        mekaVcsLabeledKeys.has(base) && typeof mekaVcsEnglish[base] === 'string'
-          ? String(mekaVcsEnglish[base])
+        mekaVcsLabeledKeys.has(base) && typeof nested === 'string'
+          ? nested
           : base;
       for (const [name, value] of Object.entries(options ?? {})) {
         text = text.replaceAll(`{{${name}}}`, String(value));
@@ -2825,4 +2833,104 @@ it('surfaces the main revision read reason instead of a generic unavailable labe
   expect(await screen.findByText('PSB revision endpoint exploded')).toBeTruthy();
   expect(screen.getByText('HEAD')).toBeTruthy();
   expect(screen.getByRole('tab', { name: 'revision.history' })).toBeTruthy();
+});
+
+function mekaBranchBridge(branchResult: MekaVcsResult, onRead?: () => void) {
+  const head = {
+    id: 'a'.repeat(40),
+    title: 'Branch fixture HEAD',
+    author: 'Branch Author',
+    committedAt: '2026-12-03T10:00:00Z',
+  };
+  const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
+    if (input.action === 'readCatalogue') {
+      return { ...mekaSyncCatalogue, repositoryRevisions: true, verifiedGitBranchSwitch: true };
+    }
+    if (input.action === 'readRepository') return mekaSyncRepositoryResult(input.workspaceId, ['game.txt']);
+    if (input.action === 'readRevisionSummary') {
+      return {
+        kind: 'revisionSummary',
+        workspaceId: input.workspaceId,
+        repositoryId: input.repositoryId,
+        head,
+        branch: 'develop',
+      };
+    }
+    if (input.action === 'readGitBranches') {
+      onRead?.();
+      return {
+        ...branchResult,
+        workspaceId: input.workspaceId,
+        repositoryId: input.repositoryId,
+      } as MekaVcsResult;
+    }
+    throw new Error('Unexpected VCS operation');
+  });
+  return { bridge, head };
+}
+
+it('shows every returned local/remote branch, disables the current branch, and refreshes on each open', async () => {
+  const head = 'a'.repeat(40);
+  const feature = 'b'.repeat(40);
+  const remote = 'c'.repeat(40);
+  let reads = 0;
+  const { bridge } = mekaBranchBridge({
+    kind: 'gitBranches',
+    workspaceId: 'ws-branches',
+    repositoryId: mekaSyncRepository.id,
+    head,
+    branch: 'develop',
+    canSwitch: true,
+    truncated: true,
+    branches: [
+      { name: 'develop', ref: 'refs/heads/develop', oid: head },
+      { name: 'feature/login', ref: 'refs/heads/feature/login', oid: feature },
+      { name: 'origin/feature/login', ref: 'refs/remotes/origin/feature/login', oid: remote, kind: 'remote' },
+    ],
+  }, () => { reads += 1; });
+  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
+  render(<MekaWorkspaceVcsPanel workspaceId="ws-branches" canWrite />);
+  const trigger = await screen.findByRole('button', { name: /develop/u });
+  fireEvent.keyDown(trigger, { key: 'Enter' });
+  expect(await screen.findByRole('menuitem', { name: 'feature/login' })).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: /origin\/feature\/login/u })).toBeTruthy();
+  expect(screen.getByText('Remote')).toBeTruthy();
+  expect(screen.getByText('revision.partial')).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: 'develop' }).hasAttribute('data-disabled')).toBe(true);
+  expect(screen.queryByText(String((mekaVcsEnglish.revision as Record<string, unknown>).branchListSparse))).toBeNull();
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  fireEvent.keyDown(trigger, { key: 'Enter' });
+  await waitFor(() => expect(reads).toBe(2));
+});
+
+it('shows a sparse-branch warning instead of silently showing only the current branch', async () => {
+  const head = 'a'.repeat(40);
+  const { bridge } = mekaBranchBridge({
+    kind: 'gitBranches',
+    workspaceId: 'ws-branch-sparse',
+    repositoryId: mekaSyncRepository.id,
+    head,
+    branch: 'develop',
+    canSwitch: true,
+    branches: [{ name: 'develop', ref: 'refs/heads/develop', oid: head }],
+  });
+  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
+  render(<MekaWorkspaceVcsPanel workspaceId="ws-branch-sparse" canWrite />);
+  fireEvent.keyDown(await screen.findByRole('button', { name: /develop/u }), { key: 'Enter' });
+  expect(
+    await screen.findByText(
+      String((mekaVcsEnglish.revision as Record<string, unknown>).branchListSparse),
+    ),
+  ).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: 'develop' }).hasAttribute('data-disabled')).toBe(true);
+});
+
+it('shows the branch read failure reason instead of an empty or fake list', async () => {
+  const { bridge } = mekaBranchBridge({ kind: 'rejected', errorZh: 'branch read exploded' });
+  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
+  render(<MekaWorkspaceVcsPanel workspaceId="ws-branch-failed" canWrite />);
+  fireEvent.keyDown(await screen.findByRole('button', { name: /develop/u }), { key: 'Enter' });
+  expect(await screen.findByText('branch read exploded')).toBeTruthy();
+  expect(screen.queryByRole('menuitem', { name: 'feature/login' })).toBeNull();
 });

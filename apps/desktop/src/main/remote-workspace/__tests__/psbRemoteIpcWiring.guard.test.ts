@@ -72,6 +72,8 @@ const BRIDGE_METHODS: ReadonlyArray<{
   { method: 'listProjectTemplates', channel: 'LIST_TEMPLATES', invoke: true },
   { method: 'createWorkspace', channel: 'CREATE_WORKSPACE', invoke: true },
   { method: 'occupyWorkspace', channel: 'OCCUPY_WORKSPACE', invoke: true },
+  { method: 'updateWorkspaceNote', channel: 'UPDATE_WORKSPACE_NOTE', invoke: true },
+  { method: 'unityPlaymode', channel: 'UNITY_PLAYMODE', invoke: true },
   { method: 'releaseWorkspace', channel: 'RELEASE_WORKSPACE', invoke: true },
   { method: 'createSession', channel: 'CREATE_SESSION', invoke: true },
   { method: 'refreshWorkspaces', channel: 'REFRESH_WORKSPACES', invoke: true },

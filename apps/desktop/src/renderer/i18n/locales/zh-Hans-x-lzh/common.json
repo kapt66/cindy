@@ -65,6 +65,11 @@
       "mixed": "所同步文件之变更不一。",
       "currentUnknown": "当前版本未明。",
       "noBranches": "无可择之本地分支。",
+
+      "branchListSparse": "仅返一支，其余本机或远端分支或未列示。",
+
+
+      "remoteBranch": "遠端",
       "partial": "仅示部分结果。",
       "noHistory": "无记录。",
       "loadMore": "再载"
@@ -26018,6 +26023,15 @@
     "close": "关闭",
     "selected": "转移给 {{name}}",
     "submitting": "正在转移…",
+    "forceTitle": "强制解除占用并重新转移？",
+    "forceDescription": "此将停止该工作区之远程控制与在途操作、解除现有占用，并转予 {{name}}。正在使用者将立即断开；请确认无重要操作再继续。",
+    "forceConfirm": "强制解除并转移",
+    "forceSubmitting": "正在强制解除占用并转移…",
+    "forceBusy": "强制转移未完成：工作区仍在释放或转移，请稍后刷新并确认当前占用人。",
+    "forceUnsupported": "现行 PSB 版本不支持强制转移。",
+    "forceForbidden": "现有身份无强制转移此工作区之权限。",
+    "forceReleaseFailed": "强制解除占用失败，工作区或仍被占用。",
+    "forceCas": "占用已变，强制转移未送出；请刷新并确认现有占用人。",
     "loadError": "无法加载接收人。请关闭后重新打开再试。",
     "busy": "暂不能转移。请先结束远程控制，并等待正在进行的操作结束。",
     "changed": "占用状态已变更。请关闭后重新打开，确认当前的占用人。",
@@ -26156,6 +26170,20 @@
         "server": "服务器管理"
       },
       "mekaManagementTitle": "工作区治理",
+      "noteLabel": "備註（至多三十字）",
+      "noteEdit": "編輯備註",
+      "noteSave": "保存備註",
+      "noteCancel": "取消",
+      "noteSaveFailed": "保存備註失敗：{{reason}}",
+      "noteUnsupported": "此版本不支持修改備註。",
+      "unityPlayModeHint": "進入/退出 Unity PlayMode（非啟動編輯器）。",
+      "unityPlayModeNotOccupied": "佔用此工作區後方可切換 Unity PlayMode。",
+      "unityPlayModeStale": "工作區信息已陳舊，請刷新後重試。",
+      "unityPlayModeUnavailable": "此版本無法切換 Unity PlayMode。",
+      "unityPlayModeBusy": "正在切換 Unity PlayMode…",
+      "unityPlayModeStarted": "已進入 PlayMode。",
+      "unityPlayModeStopped": "已退出 PlayMode。",
+      "unityPlayModeFailed": "切換 Unity PlayMode 失敗。",
       "mekaLocalDirectory": "本地工作目录",
       "mekaBoundInstances": "已绑定之 MCPRouter 实例",
       "mekaNoBoundInstances": "此项目尚无绑定实例。",
@@ -26334,7 +26362,10 @@
         "confirm": "占之",
         "cancel": "罢",
         "occupying": "方占…"
-      }
+      },
+      "noteLabel": "備註（至多三十字）",
+      "notePlaceholder": "為此工作區留一備註",
+      "noteClear": "清空"
     },
     "draft": {
       "location": "远程工作区",

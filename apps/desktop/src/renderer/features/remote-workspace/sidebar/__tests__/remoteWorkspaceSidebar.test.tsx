@@ -159,6 +159,7 @@ function fakeWorkspace(patch: Partial<PsbRemoteWorkspace> = {}): PsbRemoteWorksp
   return {
     id: 'ws-a',
     title: 'Checkout',
+    note: '',
     clientId: 'client-a',
     clientName: 'Build box',
     clientOnline: true,

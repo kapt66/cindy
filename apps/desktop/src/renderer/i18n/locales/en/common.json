@@ -65,6 +65,11 @@
       "mixed": "Synced files are at different changelists.",
       "currentUnknown": "Current revision unknown.",
       "noBranches": "No local branches to choose from.",
+
+      "branchListSparse": "Only one branch was returned; other local or remote branches may not be listed.",
+
+
+      "remoteBranch": "Remote",
       "partial": "Showing partial results.",
       "noHistory": "No history entries.",
       "loadMore": "Load more"
@@ -26140,6 +26145,15 @@
     "close": "Close",
     "selected": "Transfer to {{name}}",
     "submitting": "Transferring…",
+    "forceTitle": "Force-release and transfer?",
+    "forceDescription": "This stops remote control and in-flight operations in this workspace, releases the current occupancy, and transfers it to {{name}}. Anyone using it will be disconnected immediately; continue only if no important operation is running.",
+    "forceConfirm": "Force-release and transfer",
+    "forceSubmitting": "Force-releasing and transferring…",
+    "forceBusy": "Forced transfer did not finish. The workspace is still releasing or transferring; refresh later and confirm the current occupant.",
+    "forceUnsupported": "This PSB version does not support forced transfer.",
+    "forceForbidden": "You do not have permission to force-transfer this workspace.",
+    "forceReleaseFailed": "Force-release failed; the workspace may still be occupied.",
+    "forceCas": "Occupancy changed; forced transfer was not sent.",
     "loadError": "Couldn’t load the recipients. Close and reopen to try again.",
     "busy": "The workspace isn’t ready to transfer. End remote control and wait for any ongoing operations to finish.",
     "changed": "The occupancy changed. Close and reopen to confirm who holds it.",
@@ -26263,6 +26277,20 @@
         "server": "Server management"
       },
       "mekaManagementTitle": "Workspace management",
+      "noteLabel": "Note (max 30 characters)",
+      "noteEdit": "Edit note",
+      "noteSave": "Save note",
+      "noteCancel": "Cancel",
+      "noteSaveFailed": "Could not save note: {{reason}}",
+      "noteUnsupported": "This version does not support editing notes.",
+      "unityPlayModeHint": "Enter or exit Unity PlayMode (this does not open the Editor).",
+      "unityPlayModeNotOccupied": "Occupy this workspace before switching PlayMode.",
+      "unityPlayModeStale": "The workspace details are stale. Refresh and try again.",
+      "unityPlayModeUnavailable": "This version cannot switch Unity PlayMode.",
+      "unityPlayModeBusy": "Switching Unity PlayMode…",
+      "unityPlayModeStarted": "Entered PlayMode.",
+      "unityPlayModeStopped": "Exited PlayMode.",
+      "unityPlayModeFailed": "Could not switch Unity PlayMode.",
       "mekaLocalDirectory": "Local working directory",
       "mekaBoundInstances": "Bound MCPRouter instances",
       "mekaNoBoundInstances": "No instances are bound to this project.",
@@ -26441,7 +26469,10 @@
         "confirm": "Occupy",
         "cancel": "Cancel",
         "occupying": "Occupying…"
-      }
+      },
+      "noteLabel": "Note (max 30 characters)",
+      "notePlaceholder": "Add a note for this workspace",
+      "noteClear": "Clear"
     },
     "draft": {
       "location": "Remote workspace",

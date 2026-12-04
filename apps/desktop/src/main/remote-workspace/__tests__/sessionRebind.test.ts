@@ -46,6 +46,7 @@ function makeWorkspace(overrides: Partial<PsbRemoteWorkspace> = {}): PsbRemoteWo
   return {
     id: WORKSPACE_ID,
     title: '远程工作区',
+    note: '',
     clientId: 'client-1',
     clientName: '远端机器',
     clientOnline: true,

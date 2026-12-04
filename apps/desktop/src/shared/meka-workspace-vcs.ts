@@ -124,6 +124,8 @@ export interface MekaVcsGitBranch {
   readonly name: string;
   readonly ref: string;
   readonly oid: string;
+  /** 缺省 = local；remote 的 name/ref 形如 origin/feature、refs/remotes/origin/feature。 */
+  readonly kind?: 'local' | 'remote';
 }
 
 /** 一个文件的统一 diff（PSB `workspace.vcs.files` 的 `done.result.diff`）。 */
@@ -299,9 +301,15 @@ export function parseMekaVcsRevisionResult(
     if (modern && (!events || typeof row.cancelRequested !== 'boolean')) return null;
     if (modern) keys.push('events', 'cancelRequested');
     const { status } = row;
+    const remoteTarget = branchTarget?.targetRef.startsWith('refs/remotes/') === true;
+    const localNameOfRemoteTarget = remoteTarget
+      ? branchTarget!.targetRef.slice('refs/remotes/'.length).split('/').slice(1).join('/')
+      : '';
     const valid = status === 'succeeded'
       ? branchTarget && mekaVcsExact(row, [...keys, 'head', 'branch']) && row.head === branchTarget.targetOid &&
-        mekaVcsBranch(row.branch) && 'refs/heads/' + row.branch === branchTarget.targetRef
+        mekaVcsBranch(row.branch) &&
+        ('refs/heads/' + row.branch === branchTarget.targetRef ||
+          (remoteTarget && localNameOfRemoteTarget !== '' && row.branch === localNameOfRemoteTarget))
       : status === 'pending' ? mekaVcsExact(row, keys)
         : (status === 'rejected' || status === 'unknown') && mekaVcsExact(row, [...keys, 'code']) &&
           (row.code === undefined || typeof row.code === 'string' && /^[A-Z0-9_]{1,64}$/u.test(row.code));
@@ -351,8 +359,21 @@ export function parseMekaVcsRevisionResult(
         (row.truncated !== undefined && row.truncated !== true)) return null;
       const branches = row.branches.map((entry: unknown): MekaVcsGitBranch | null => {
         const candidate = mekaVcsRecord(entry);
-        return candidate && mekaVcsExact(candidate, ['name', 'ref', 'oid']) && mekaVcsBranch(candidate.name) &&
-          candidate.ref === 'refs/heads/' + candidate.name && mekaVcsOid(candidate.oid)
+        if (!candidate || !mekaVcsExact(candidate, ['name', 'ref', 'oid', 'kind']) ||
+          !mekaVcsBranch(candidate.name) || !mekaVcsOid(candidate.oid) ||
+          (candidate.kind !== undefined && candidate.kind !== 'local' && candidate.kind !== 'remote')) {
+          return null;
+        }
+        const kind = candidate.kind ?? 'local';
+        if (kind === 'remote') {
+          // remote 短名必须形如 origin/feature，ref 必须严格对应 refs/remotes/<name>；
+          // origin/HEAD 这类远端符号引用不进入可切换候选。
+          const parts = candidate.name.split('/');
+          if (parts.length < 2 || parts[parts.length - 1] === 'HEAD' ||
+            candidate.ref !== 'refs/remotes/' + candidate.name) return null;
+          return { name: candidate.name, ref: candidate.ref, oid: candidate.oid, kind: 'remote' };
+        }
+        return candidate.ref === 'refs/heads/' + candidate.name
           ? { name: candidate.name, ref: candidate.ref, oid: candidate.oid } : null;
       });
       if (!branches.every((branch) => branch !== null) ||
@@ -767,11 +788,16 @@ export function readMekaVcsRequest(value: unknown): MekaVcsRequest | null {
   }
   if (action === 'switchGitBranch') {
     const { expectedHead, expectedBranch, targetRef, targetOid } = body;
-    const prefix = 'refs/heads/';
+    const prefix = typeof targetRef === 'string' && targetRef.startsWith('refs/heads/') ? 'refs/heads/'
+      : typeof targetRef === 'string' && targetRef.startsWith('refs/remotes/') ? 'refs/remotes/' : null;
+    const targetName = prefix && typeof targetRef === 'string' ? targetRef.slice(prefix.length) : null;
     return mekaVcsExact(body, [...base, 'expectedHead', 'expectedBranch', 'targetRef', 'targetOid']) &&
       mekaVcsOid(expectedHead) && (expectedBranch === null || mekaVcsBranch(expectedBranch)) &&
-      typeof targetRef === 'string' && targetRef.startsWith(prefix) && mekaVcsBranch(targetRef.slice(prefix.length)) &&
-      mekaVcsOid(targetOid) ? { ...scope, action, expectedHead, expectedBranch, targetRef, targetOid } : null;
+      targetName !== null && targetName !== '' && mekaVcsBranch(targetName) &&
+      !(prefix === 'refs/remotes/' && targetName.endsWith('/HEAD')) &&
+      mekaVcsOid(targetOid) ? {
+        ...scope, action, expectedHead, expectedBranch, targetRef: targetRef as string, targetOid,
+      } : null;
   }
   if (action === 'readRepository') return mekaVcsText(repositoryId, 512) ? { workspaceId, repositoryId, action } : null;
   if (action === 'pull' || action === 'fetch') {

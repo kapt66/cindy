@@ -93,6 +93,94 @@ function makeApi(
   });
 }
 
+describe('Meka workspace note', () => {
+  it('sends occupied note only when non-empty after trim, keeping the legacy body otherwise', async () => {
+    const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>(async () =>
+      jsonResponse(200, { data: { id: 'ws-1', note: '夜班交接' } }));
+    const api = makeApi(fetch, makeTokens().port);
+    await api.occupyWorkspace('ws-1');
+    expect(fetch.mock.calls[0]?.[1].body).toBeUndefined();
+    await api.occupyWorkspace('ws-1', '  夜班交接  ');
+    expect(JSON.parse(String(fetch.mock.calls[1]?.[1].body))).toEqual({ note: '夜班交接' });
+    await api.occupyWorkspace('ws-1', '   ');
+    expect(fetch.mock.calls[2]?.[1].body).toBeUndefined();
+  });
+
+  it('PATCHes the note, maps old routes to unsupported and rejects invalid without success', async () => {
+    const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(jsonResponse(200, { data: { id: 'ws-1', note: '新备注' } }))
+      .mockResolvedValueOnce(jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'x' } }))
+      .mockResolvedValueOnce(jsonResponse(400, {
+        error: { code: 'BAD_REQUEST', message: 'note too long', details: { code: 'BAD_REQUEST' } },
+      }))
+      .mockResolvedValueOnce(jsonResponse(403, {
+        error: { code: 'FORBIDDEN', message: 'not occupied', details: { code: 'WORKSPACE_NOT_OCCUPIED' } },
+      }));
+    const api = makeApi(fetch, makeTokens().port);
+    await expect(api.updateWorkspaceNote({ workspaceId: 'ws-1', note: '新备注' }))
+      .resolves.toMatchObject({ kind: 'updated', workspace: { id: 'ws-1', note: '新备注' } });
+    expect(fetch.mock.calls[0]?.[1].method).toBe('PATCH');
+    expect(new URL(fetch.mock.calls[0]![0]).pathname).toMatch(/\/api\/cindy\/remote\/workspaces\/ws-1\/note$/);
+    expect(fetch.mock.calls[0]?.[1].body).toBe(JSON.stringify({ note: '新备注' }));
+    await expect(api.updateWorkspaceNote({ workspaceId: 'ws-1', note: 'x' }))
+      .resolves.toEqual({ kind: 'unsupported' });
+    await expect(api.updateWorkspaceNote({ workspaceId: 'ws-1', note: 'x' }))
+      .resolves.toEqual({ kind: 'rejected', reason: 'invalid' });
+    await expect(api.updateWorkspaceNote({ workspaceId: 'ws-1', note: 'x' }))
+      .resolves.toEqual({ kind: 'rejected', reason: 'not-occupied' });
+  });
+});
+
+describe('Unity PlayMode', () => {
+  const view = (action: 'status' | 'start' | 'stop') => ({
+    workspaceId: 'ws-1', operationId: 'op-1', action,
+    state: action === 'status' ? 'playing' : action === 'start' ? 'started' : 'stopped',
+    isPlaying: action !== 'stop', projectPath: 'D:\\ws\\unity', reasonZh: 'ok',
+    durationMs: 12, changed: action !== 'status', reportedAt: 1_795_000_000_000,
+  });
+
+  it('sends the exact action body and parses known states', async () => {
+    for (const action of ['status', 'start', 'stop'] as const) {
+      const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>(async () =>
+        jsonResponse(200, { data: view(action) }));
+      const api = makeApi(fetch, makeTokens().port);
+      await expect(api.unityPlaymode({ workspaceId: 'ws-1', action }))
+        .resolves.toMatchObject({ kind: 'completed', action, state: view(action).state, isPlaying: view(action).isPlaying });
+      expect(fetch.mock.calls[0]?.[1].body).toBe(JSON.stringify({ action }));
+      expect(fetch.mock.calls[0]?.[1].method).toBe('POST');
+    }
+  });
+
+  it('maps old routes / 403 / 409 / malformed states without fake success', async () => {
+    const old = makeApi(async () => jsonResponse(404, { error: { code: 'NOT_FOUND', message: 'x' } }), makeTokens().port);
+    await expect(old.unityPlaymode({ workspaceId: 'ws-1', action: 'status' }))
+      .resolves.toMatchObject({ kind: 'unsupported', state: null });
+    const forbidden = makeApi(async () => jsonResponse(403, {
+      error: { code: 'FORBIDDEN', message: 'not allowed', details: { code: 'WORKSPACE_OCCUPIED_BY_OTHER' } },
+    }), makeTokens().port);
+    await expect(forbidden.unityPlaymode({ workspaceId: 'ws-1', action: 'start' }))
+      .resolves.toMatchObject({ kind: 'rejected', failureCode: 'WORKSPACE_OCCUPIED_BY_OTHER', state: null });
+    const busy = makeApi(async () => jsonResponse(409, {
+      error: { code: 'CONFLICT', message: 'busy', details: { code: 'UNITY_PLAYMODE_BUSY' } },
+    }), makeTokens().port);
+    await expect(busy.unityPlaymode({ workspaceId: 'ws-1', action: 'stop' }))
+      .resolves.toMatchObject({ kind: 'rejected', failureCode: 'UNITY_PLAYMODE_BUSY' });
+    const malformed = makeApi(async () => jsonResponse(200, {
+      data: { ...view('start'), state: 'future-state' },
+    }), makeTokens().port);
+    await expect(malformed.unityPlaymode({ workspaceId: 'ws-1', action: 'start' }))
+      .resolves.toMatchObject({ kind: 'unavailable', state: null });
+    const network = makeApi(async () => { throw new Error('lost'); }, makeTokens().port);
+    await expect(network.unityPlaymode({ workspaceId: 'ws-1', action: 'status' }))
+      .resolves.toMatchObject({ kind: 'unavailable' });
+    const timeout = makeApi((_url, init) => new Promise<Response>((_, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    }), makeTokens().port, { timeoutMs: 10 });
+    await expect(timeout.unityPlaymode({ workspaceId: 'ws-1', action: 'status' }))
+      .resolves.toMatchObject({ kind: 'unavailable' });
+  });
+});
+
 describe('Meka occupancy transfer', () => {
   const input = {
     workspaceId: 'workspace-1', expectedPersonId: '12', expectedOccupiedAt: 100, recipientId: '24',
@@ -115,6 +203,32 @@ describe('Meka occupancy transfer', () => {
       expectedPersonId: '12', expectedOccupiedAt: 100, recipientId: '24',
     }));
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('maps force transfer detail codes to actionable reasons and sends force once', async () => {
+    const cases = [
+      ['FORCE_TRANSFER_UNAVAILABLE', 'unsupported'],
+      ['FORCE_TRANSFER_TEARDOWN_FAILED', 'release-failed'],
+      ['FORCE_TRANSFER_IN_PROGRESS', 'force-in-progress'],
+      ['OCCUPANCY_CHANGED', 'occupancy-changed'],
+    ] as const;
+    for (const [detailsCode, reason] of cases) {
+      const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>(async () => jsonResponse(409, {
+        error: { code: 'CONFLICT', message: 'force failed', details: { code: detailsCode, stage: 'teardown' } },
+      }));
+      const api = makeApi(fetch, makeTokens().port);
+      await expect(api.mekaTransferWorkspace({ ...input, force: true }))
+        .resolves.toEqual({ kind: 'rejected', reason });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch.mock.calls[0]?.[1].body).toBe(JSON.stringify({
+        expectedPersonId: '12', expectedOccupiedAt: 100, recipientId: '24', force: true,
+      }));
+    }
+    const forbidden = makeApi(async () => jsonResponse(403, {
+      error: { code: 'FORBIDDEN', message: 'not allowed', details: { code: 'FORBIDDEN' } },
+    }), makeTokens().port);
+    await expect(forbidden.mekaTransferWorkspace({ ...input, force: true }))
+      .resolves.toEqual({ kind: 'rejected', reason: 'forbidden' });
   });
 
   it('does not retry a network failure or accept a receipt for another recipient', async () => {

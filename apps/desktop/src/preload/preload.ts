@@ -991,6 +991,9 @@ function createPsbRemoteBridge(): PsbRemoteBridge {
     listProjectTemplates: () => ipcRenderer.invoke(PSB_REMOTE_CHANNELS.LIST_TEMPLATES),
     createWorkspace: (input) => ipcRenderer.invoke(PSB_REMOTE_CHANNELS.CREATE_WORKSPACE, input),
     occupyWorkspace: (input) => ipcRenderer.invoke(PSB_REMOTE_CHANNELS.OCCUPY_WORKSPACE, input),
+    updateWorkspaceNote: (input) =>
+      ipcRenderer.invoke(PSB_REMOTE_CHANNELS.UPDATE_WORKSPACE_NOTE, input),
+    unityPlaymode: (input) => ipcRenderer.invoke(PSB_REMOTE_CHANNELS.UNITY_PLAYMODE, input),
     releaseWorkspace: (input) => ipcRenderer.invoke(PSB_REMOTE_CHANNELS.RELEASE_WORKSPACE, input),
     readMekaWorkspaceRelease: (input) => ipcRenderer.invoke(MEKA_WORKSPACE_RELEASE_CHANNELS.READ, input),
     releaseMekaWorkspaceWithTeardown: (input) =>

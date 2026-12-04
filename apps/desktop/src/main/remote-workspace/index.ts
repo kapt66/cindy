@@ -35,6 +35,10 @@ import type {
   PsbRemoteSession,
   PsbRemoteStatus,
   PsbRemoteWorkspace,
+  PsbWorkspaceNoteUpdateRequest,
+  PsbWorkspaceNoteUpdateResult,
+  PsbWorkspaceUnityPlaymodeRequest,
+  PsbWorkspaceUnityPlaymodeResult,
   PsbSessionStatusResult,
   PsbSessionStreamStatus,
   PsbStreamEvent,
@@ -130,8 +134,10 @@ export interface PsbRemoteService {
   listClients(): Promise<PsbRemoteClient[]>;
   listProjectTemplates(): Promise<PsbProjectTemplate[]>;
   createWorkspace(input: PsbCreateWorkspaceRequest): Promise<PsbRemoteWorkspace>;
-  occupyWorkspace(workspaceId: string): Promise<PsbRemoteWorkspace>;
+  occupyWorkspace(workspaceId: string, note?: string): Promise<PsbRemoteWorkspace>;
   releaseWorkspace(workspaceId: string): Promise<PsbRemoteWorkspace>;
+  updateWorkspaceNote(input: PsbWorkspaceNoteUpdateRequest): Promise<PsbWorkspaceNoteUpdateResult>;
+  unityPlaymode(input: PsbWorkspaceUnityPlaymodeRequest): Promise<PsbWorkspaceUnityPlaymodeResult>;
   readMekaWorkspaceRelease: MekaWorkspaceReleaseBridge['readMekaWorkspaceRelease'];
   releaseMekaWorkspaceWithTeardown: MekaWorkspaceReleaseBridge['releaseMekaWorkspaceWithTeardown'];
   mekaWorkspaceVcs(input: MekaVcsRequest): Promise<MekaVcsResult>;
@@ -354,10 +360,11 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
    */
   async function occupyWithVcsNotice(
     workspaceId: string,
+    note: string | undefined,
     operation: WorkspaceVcsOperation,
   ): Promise<PsbRemoteWorkspace> {
     try {
-      const outcome = await api.occupyWorkspace(workspaceId);
+      const outcome = await api.occupyWorkspace(workspaceId, note);
       if (outcome.vcs) rememberWorkspaceVcsAdvisory(workspaceId, outcome.vcs, operation);
       else clearWorkspaceVcsNotice(workspaceId);
       return outcome.workspace;
@@ -373,7 +380,7 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
     // 自动占用同样会产生 advisory：`occupyWithVcsNotice` 已在 'ensure' 入口缓存并广播，
     // 锁只拿工作区行判占用（advisory 通知的是渲染层，不是锁判据）。
     occupyWorkspace: async (workspaceId) => {
-      const workspace = await occupyWithVcsNotice(workspaceId, 'ensure');
+      const workspace = await occupyWithVcsNotice(workspaceId, undefined, 'ensure');
       return { workspace, vcs: null };
     },
     // 发送前闸门读会话行（自带工作区快照）：比工作区列表轻，且天然「足够新」。
@@ -459,15 +466,28 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
       return workspace;
     },
 
-    async occupyWorkspace(workspaceId) {
+    async occupyWorkspace(workspaceId, note) {
       // 0.1.180 起占用恒成功；成功响应可能带**建议性** `data.vcs`（检出脏）→ 非阻塞提示。
       // 旧版 PSB 的 409 拒绝仍在 `occupyWithVcsNotice` 里按兼容路径缓存后重抛。
-      const workspace = await occupyWithVcsNotice(workspaceId, 'occupy');
+      const workspace = await occupyWithVcsNotice(workspaceId, note, 'occupy');
       workspaceLock.invalidate(workspaceId);
       emitWorkspaceSnapshot(deps, workspace);
       // 占用成功 = 一次新鲜的固定信息确认（用户建会话前必走这里）：落盘快照。
       recordPsbWorkspaceSeen(workspace);
       return workspace;
+    },
+
+    async updateWorkspaceNote(input) {
+      const result = await api.updateWorkspaceNote(input);
+      if (result.kind === 'updated') {
+        emitWorkspaceSnapshot(deps, result.workspace);
+        recordPsbWorkspaceSeen(result.workspace);
+      }
+      return result;
+    },
+
+    async unityPlaymode(input) {
+      return api.unityPlaymode(input);
     },
 
     async releaseWorkspace(workspaceId) {

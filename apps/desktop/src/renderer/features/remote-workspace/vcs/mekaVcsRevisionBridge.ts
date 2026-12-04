@@ -112,7 +112,9 @@ export function createMekaVcsRevisionOperations(
         const reply = await invoke({ action: 'readGitBranches', repositoryId });
         return reply.kind === 'gitBranches' ? { kind: 'ready', value: {
           current: reply.head, checkout: mekaCheckout(reply.branch),
-          branches: reply.branches.map(({ name, ref, oid }) => ({ name, ref, revision: oid })),
+          branches: reply.branches.map(({ name, ref, oid, kind }) => ({
+            name, ref, revision: oid, ...(kind === 'remote' ? { kind: 'remote' as const } : {}),
+          })),
           partial: reply.truncated, canSwitch: reply.canSwitch,
         } } : mekaReadFailure(reply);
       },

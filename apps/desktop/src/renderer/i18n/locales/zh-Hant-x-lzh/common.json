@@ -65,6 +65,11 @@
       "mixed": "所同步檔案之變更不一。",
       "currentUnknown": "當前版本未明。",
       "noBranches": "無可擇之本機分支。",
+
+      "branchListSparse": "僅返一支，其餘本機或遠端分支或未列示。",
+
+
+      "remoteBranch": "遠端",
       "partial": "僅示部分結果。",
       "noHistory": "無記錄。",
       "loadMore": "再載"
@@ -26018,6 +26023,15 @@
     "close": "關閉",
     "selected": "轉移給 {{name}}",
     "submitting": "正在轉移…",
+    "forceTitle": "強制解除占用並重新轉移？",
+    "forceDescription": "此將停止該工作區之遠端控制與在途操作、解除現有占用，並轉予 {{name}}。正在使用者將立即斷開；請確認無重要操作再繼續。",
+    "forceConfirm": "強制解除並轉移",
+    "forceSubmitting": "正在強制解除占用並轉移…",
+    "forceBusy": "強制轉移未完成：工作區仍在釋放或轉移，請稍後重新整理並確認目前占用人。",
+    "forceUnsupported": "現行 PSB 版本不支援強制轉移。",
+    "forceForbidden": "現有身分無強制轉移此工作區之權限。",
+    "forceReleaseFailed": "強制解除占用失敗，工作區或仍被占用。",
+    "forceCas": "占用已變，強制轉移未送出；請重新整理並確認現有占用人。",
     "loadError": "無法載入接收人。請關閉後重新開啟再試。",
     "busy": "暫時無法轉移。請先結束遠端控制，並等待進行中的操作完成。",
     "changed": "佔用狀態已變更。請關閉後重新開啟，確認目前的佔用人。",
@@ -26156,6 +26170,20 @@
         "server": "伺服器管理"
       },
       "mekaManagementTitle": "工作區治理",
+      "noteLabel": "備註（至多三十字）",
+      "noteEdit": "編輯備註",
+      "noteSave": "儲存備註",
+      "noteCancel": "取消",
+      "noteSaveFailed": "儲存備註失敗：{{reason}}",
+      "noteUnsupported": "此版本不支援修改備註。",
+      "unityPlayModeHint": "進入/退出 Unity PlayMode（非啟動編輯器）。",
+      "unityPlayModeNotOccupied": "佔用此工作區後方可切換 Unity PlayMode。",
+      "unityPlayModeStale": "工作區資訊已陳舊，請重新整理後重試。",
+      "unityPlayModeUnavailable": "此版本無法切換 Unity PlayMode。",
+      "unityPlayModeBusy": "正在切換 Unity PlayMode…",
+      "unityPlayModeStarted": "已進入 PlayMode。",
+      "unityPlayModeStopped": "已退出 PlayMode。",
+      "unityPlayModeFailed": "切換 Unity PlayMode 失敗。",
       "mekaLocalDirectory": "本地工作目錄",
       "mekaBoundInstances": "已繫結之 MCPRouter 執行個體",
       "mekaNoBoundInstances": "此專案尚無繫結執行個體。",
@@ -26334,7 +26362,10 @@
         "confirm": "佔之",
         "cancel": "罷",
         "occupying": "方佔…"
-      }
+      },
+      "noteLabel": "備註（至多三十字）",
+      "notePlaceholder": "為此工作區留一備註",
+      "noteClear": "清除"
     },
     "draft": {
       "location": "遠端工作區",

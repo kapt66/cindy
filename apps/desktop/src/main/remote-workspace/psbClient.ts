@@ -36,6 +36,11 @@ import type {
   PsbSessionStreamStatus,
   PsbWorkspaceAccessStartResult,
   PsbWorkspaceAccessState,
+  PsbWorkspaceNoteUpdateRequest,
+  PsbWorkspaceNoteUpdateResult,
+  PsbWorkspaceUnityPlaymodeRequest,
+  PsbWorkspaceUnityPlaymodeResult,
+  PsbWorkspaceUnityPlaymodeView,
   PsbWorkspaceStreamSubscription,
   PsbFailureFields,
 } from '../../shared/psb-remote-workspace.js';
@@ -56,6 +61,7 @@ import {
   parsePsbRemoteWorkspace,
   parsePsbSessionStreamStatus,
   parsePsbWorkspaceAccessStartResult,
+  parsePsbWorkspaceUnityPlaymodeView,
   parsePsbWorkspaceStreamSubscription,
   psbFailureMessageKeyForPsbCode,
   psbNoRunningSessionIpcCode,
@@ -265,7 +271,12 @@ export interface PsbApiDeps {
 
 /** 失败：`failure.messageKey` 是 i18n 键，`failure.message` 是 PSB 原文（兜底显示，不含凭据）。 */
 export class PsbClientError extends Error {
-  constructor(readonly failure: PsbRemoteFailure, readonly status: number | null) {
+  constructor(
+    readonly failure: PsbRemoteFailure,
+    readonly status: number | null,
+    /** PSB 业务细码（`error.details.code`）；外层 code 常是泛化的 CONFLICT，不能覆盖它。 */
+    readonly detailsCode: string | null = null,
+  ) {
     // `message` 允许为 null（例如只给 i18n 键的失败）；Error.message 需要字符串，空串即"没有可读原文"。
     super(failure.message ?? '');
     this.name = 'PsbClientError';
@@ -294,6 +305,11 @@ export function readOccupiedByName(details: unknown): string | null {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** `details.code` 的业务细码；外层 `code` 可能是泛化的 CONFLICT/FORBIDDEN。 */
+function readFailureDetailsCode(details: unknown): string | null {
+  return isRecord(details) && typeof details['code'] === 'string' ? details['code'] : null;
 }
 
 /** `details` 里给用户看的中文原话（PSB 两种拼写都见过：`messageZh` / `message`）。 */
@@ -567,8 +583,10 @@ export interface PsbApi {
    * 一份**建议性**版本控制通知（`data.vcs`，`advisory:true`）。旧版 PSB 仍可能用
    * `409 WORKSPACE_VCS_*` 拒绝，那条兼容路径由 `PsbClientError.failure.vcs` 承载。
    */
-  occupyWorkspace(workspaceId: string): Promise<PsbWorkspaceOperationOutcome>;
+  occupyWorkspace(workspaceId: string, note?: string): Promise<PsbWorkspaceOperationOutcome>;
   releaseWorkspace(workspaceId: string): Promise<PsbWorkspaceOperationOutcome>;
+  updateWorkspaceNote(input: PsbWorkspaceNoteUpdateRequest): Promise<PsbWorkspaceNoteUpdateResult>;
+  unityPlaymode(input: PsbWorkspaceUnityPlaymodeRequest): Promise<PsbWorkspaceUnityPlaymodeResult>;
   readMekaWorkspaceRelease: MekaWorkspaceReleaseBridge['readMekaWorkspaceRelease'];
   releaseMekaWorkspaceWithTeardown: MekaWorkspaceReleaseBridge['releaseMekaWorkspaceWithTeardown'];
   /**
@@ -1722,7 +1740,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     label: string,
     path: string,
     options: {
-      method?: 'GET' | 'POST' | 'DELETE';
+      method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
       body?: unknown;
       parse: (data: unknown, status: number) => T | null;
       allowEmptyResult?: boolean;
@@ -1823,6 +1841,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
             mapNoRunningSession: options.mapNoRunningSession,
           }),
           status,
+          readFailureDetailsCode(fields.details),
         );
       }
 
@@ -1837,6 +1856,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
             mapNoRunningSession: options.mapNoRunningSession,
           }),
           status,
+          readFailureDetailsCode(fields.details),
         );
       }
 
@@ -2516,11 +2536,111 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         },
       });
     },
-    async occupyWorkspace(workspaceId) {
+    async occupyWorkspace(workspaceId, note) {
+      const trimmed = note?.trim();
       return call('occupy-workspace', PSB_CINDY_ROUTES.occupy(workspaceId), {
         method: 'POST',
+        ...(trimmed ? { body: { note: trimmed } } : {}),
         parse: parseWorkspaceOperation,
       });
+    },
+    async updateWorkspaceNote(input) {
+      try {
+        const workspace = await call<PsbRemoteWorkspace>(
+          'update-workspace-note',
+          PSB_CINDY_ROUTES.workspaceNote(input.workspaceId),
+          {
+            method: 'PATCH',
+            body: { note: input.note },
+            parse: (data) => parsePsbRemoteWorkspace(data),
+          },
+        );
+        return { kind: 'updated', workspace };
+      } catch (error) {
+        if (!(error instanceof PsbClientError)) return { kind: 'rejected', reason: 'unavailable' };
+        if (isPsbRouteUnsupported(error) || isPsbOldRouteForbidden(error)) {
+          return { kind: 'unsupported' };
+        }
+        const code = error.detailsCode ?? error.failure.code;
+        if (code === PSB_ERROR_CODES.workspaceNotOccupied ||
+            code === 'WORKSPACE_NOT_OCCUPIED' || code === 'NOT_OCCUPIED') {
+          return { kind: 'rejected', reason: 'not-occupied' };
+        }
+        if (error.status === 403) return { kind: 'rejected', reason: 'forbidden' };
+        if (error.status === 400 || code === 'BAD_REQUEST' || code === 'NOTE_INVALID' ||
+            code === 'INVALID_NOTE') {
+          return { kind: 'rejected', reason: 'invalid' };
+        }
+        return { kind: 'rejected', reason: 'unavailable' };
+      }
+    },
+    async unityPlaymode(input) {
+      const failed = (kind: 'rejected' | 'unavailable', failureCode: string | null): PsbWorkspaceUnityPlaymodeResult => ({
+        kind,
+        workspaceId: input.workspaceId,
+        action: input.action,
+        state: null,
+        isPlaying: null,
+        projectPath: null,
+        reasonZh: null,
+        durationMs: null,
+        changed: null,
+        operationId: null,
+        reportedAt: null,
+        failureCode,
+      });
+      try {
+        const view = await call<PsbWorkspaceUnityPlaymodeView>(
+          'unity-playmode',
+          PSB_CINDY_ROUTES.workspaceUnityPlaymode(input.workspaceId),
+          {
+            method: 'POST',
+            body: { action: input.action },
+            timeoutMs: deps.timeoutMs ?? 45_000,
+            parse: (data) => parsePsbWorkspaceUnityPlaymodeView(data),
+          },
+        );
+        if (view.workspaceId !== input.workspaceId || view.action !== input.action) {
+          return failed('unavailable', null);
+        }
+        return {
+          kind: 'completed',
+          workspaceId: view.workspaceId,
+          action: view.action,
+          state: view.state,
+          isPlaying: view.isPlaying,
+          projectPath: view.projectPath,
+          reasonZh: view.reasonZh,
+          durationMs: view.durationMs,
+          changed: view.changed,
+          operationId: view.operationId,
+          reportedAt: view.reportedAt,
+          failureCode: null,
+        };
+      } catch (error) {
+        if (!(error instanceof PsbClientError)) return failed('unavailable', null);
+        if (error.status === 404 || error.status === 405 || isPsbRouteUnsupported(error)) {
+          return {
+            kind: 'unsupported',
+            workspaceId: input.workspaceId,
+            action: input.action,
+            state: null,
+            isPlaying: null,
+            projectPath: null,
+            reasonZh: null,
+            durationMs: null,
+            changed: null,
+            operationId: null,
+            reportedAt: null,
+            failureCode: null,
+          };
+        }
+        const code = error.detailsCode ?? error.failure.code;
+        if (error.status === 403 || error.status === 409 || error.status === 400) {
+          return failed('rejected', code);
+        }
+        return failed('unavailable', null);
+      }
     },
     async releaseWorkspace(workspaceId) {
       return call('release-workspace', PSB_CINDY_ROUTES.occupy(workspaceId), {
@@ -2628,10 +2748,23 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       } catch (error) {
         if (error instanceof PsbClientError && error.status !== null &&
             error.status >= 400 && error.status < 500 && error.status !== 408) {
-          mekaAttempt.phase = error.failure.code === 'OCCUPANCY_CHANGED' ? 'meka-cleared' : 'meka-rejected';
+          const code = error.detailsCode ?? error.failure.code;
+          if (input.force === true) {
+            // task-79：force 的 409 各有可行动阶段，不能一律画成 busy。
+            const forceReason =
+              code === 'FORCE_TRANSFER_UNAVAILABLE' ? 'unsupported' as const
+                : code === 'FORCE_TRANSFER_TEARDOWN_FAILED' ? 'release-failed' as const
+                  : code === 'FORCE_TRANSFER_IN_PROGRESS' ? 'force-in-progress' as const
+                    : code === 'OCCUPANCY_CHANGED' ? 'occupancy-changed' as const
+                      : error.status === 403 ? 'forbidden' as const
+                        : error.status === 409 ? 'busy' as const : 'unavailable' as const;
+            mekaAttempt.phase = forceReason === 'occupancy-changed' ? 'meka-cleared' : 'meka-rejected';
+            return { kind: 'rejected', reason: forceReason };
+          }
+          mekaAttempt.phase = code === 'OCCUPANCY_CHANGED' ? 'meka-cleared' : 'meka-rejected';
           return {
             kind: 'rejected',
-            reason: error.failure.code === 'OCCUPANCY_CHANGED'
+            reason: code === 'OCCUPANCY_CHANGED'
               ? 'occupancy-changed'
               : error.status === 409 ? 'busy' : 'unavailable',
           };

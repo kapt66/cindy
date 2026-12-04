@@ -65,6 +65,11 @@
       "mixed": "Berkas tersinkron berada di daftar perubahan yang berbeda.",
       "currentUnknown": "Revisi saat ini tidak diketahui.",
       "noBranches": "Tidak ada branch lokal untuk dipilih.",
+
+      "branchListSparse": "Hanya satu branch yang dikembalikan; branch lokal atau remote lain mungkin tidak tercantum.",
+
+
+      "remoteBranch": "Remote",
       "partial": "Menampilkan sebagian hasil.",
       "noHistory": "Tidak ada entri riwayat.",
       "loadMore": "Muat lebih banyak"
@@ -25960,6 +25965,20 @@
       "mekaLocalDirectory": "Direktori kerja lokal",
       "mekaLocalPanelUnavailable": "Bagian ini belum tersedia.",
       "mekaManagementTitle": "Manajemen ruang kerja",
+      "noteLabel": "Catatan (maks. 30 karakter)",
+      "noteEdit": "Edit catatan",
+      "noteSave": "Simpan catatan",
+      "noteCancel": "Batal",
+      "noteSaveFailed": "Gagal menyimpan catatan: {{reason}}",
+      "noteUnsupported": "Versi ini tidak mendukung pengeditan catatan.",
+      "unityPlayModeHint": "Masuk atau keluar Unity PlayMode (bukan membuka Editor).",
+      "unityPlayModeNotOccupied": "Occupy ruang kerja ini sebelum mengganti PlayMode.",
+      "unityPlayModeStale": "Informasi ruang kerja sudah usang. Segarkan lalu coba lagi.",
+      "unityPlayModeUnavailable": "Versi ini tidak dapat mengganti Unity PlayMode.",
+      "unityPlayModeBusy": "Mengganti Unity PlayMode…",
+      "unityPlayModeStarted": "Masuk PlayMode.",
+      "unityPlayModeStopped": "Keluar PlayMode.",
+      "unityPlayModeFailed": "Gagal mengganti Unity PlayMode.",
       "mekaNoBoundInstances": "Tidak ada instance yang terikat ke proyek ini.",
       "mekaOverview": {
         "capturing": "Pengambilan aktif",
@@ -26081,6 +26100,9 @@
         "cancel": "Cancel",
         "occupying": "Occupying…"
       },
+      "noteLabel": "Catatan (maks. 30 karakter)",
+      "notePlaceholder": "Tambahkan catatan untuk ruang kerja ini",
+      "noteClear": "Hapus",
       "mekaWorkspaceList": "Daftar ruang kerja",
       "mekaWorkspaceListClose": "Tutup",
       "mekaWorkspaceListDescription": "Lihat status ruang kerja jarak jauh dan siapa yang memakainya."
@@ -26343,6 +26365,15 @@
     "search": "Cari penerima",
     "selected": "Alihkan ke {{name}}",
     "submitting": "Mengalihkan…",
+    "forceTitle": "Paksa lepas dan alihkan?",
+    "forceDescription": "Ini menghentikan kontrol jarak jauh dan operasi yang sedang berjalan di ruang kerja ini, melepaskan kepemilikan saat ini, lalu mengalihkannya ke {{name}}. Siapa pun yang sedang memakainya akan langsung terputus; lanjutkan hanya jika tidak ada operasi penting yang berjalan.",
+    "forceConfirm": "Paksa lepas dan alihkan",
+    "forceSubmitting": "Memaksa lepas dan mengalihkan…",
+    "forceBusy": "Transfer paksa belum selesai. Ruang kerja masih dilepas/dialihkan; muat ulang nanti dan pastikan pemilik saat ini.",
+    "forceUnsupported": "Versi PSB ini tidak mendukung transfer paksa.",
+    "forceForbidden": "Kamu tidak memiliki izin untuk memindahkan ruang kerja ini secara paksa.",
+    "forceReleaseFailed": "Pelepasan paksa gagal; ruang kerja mungkin masih ditempati.",
+    "forceCas": "Kepemilikan berubah; transfer paksa tidak dikirim. Segarkan dan pastikan pemilik saat ini.",
     "title": "Alihkan keterisian ruang kerja",
     "unavailable": "Keterisian tidak dapat dialihkan. Ruang kerja atau penerima mungkin sudah tidak tersedia."
   }

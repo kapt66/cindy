@@ -102,6 +102,60 @@ afterEach(() => {
 });
 
 describe('RemoteWorkspacePickerDialog', () => {
+  it('prefills the note, clamps 30 code points and sends it with occupy', async () => {
+    const workspace = makePsbWorkspace({ note: '已有备注' });
+    const bridge = installPsbBridge({
+      listWorkspaces: vi.fn(async () => ({ workspaces: [workspace] })),
+      occupyWorkspace: vi.fn(async () => occupiedByMeResult(workspace)),
+    });
+    renderDialog();
+    fireEvent.click(await screen.findByTestId('psb-workspace-row-workspace-1'));
+    const prompt = await screen.findByRole('alertdialog');
+    const input = within(prompt).getByTestId('psb-occupy-note-input');
+    expect((input as HTMLInputElement).value).toBe('已有备注');
+    fireEvent.change(input, { target: { value: '备'.repeat(31) } });
+    expect((input as HTMLInputElement).value).toBe('备'.repeat(30));
+    fireEvent.click(within(prompt).getByRole('button', { name: CONFIRM_CONFIRM_KEY }));
+    await waitFor(() =>
+      expect(bridge.occupyWorkspace).toHaveBeenCalledWith({
+        workspaceId: 'workspace-1',
+        note: '备'.repeat(30),
+      }),
+    );
+  });
+
+  it('clears a prefilled note without sending an empty override', async () => {
+    const workspace = makePsbWorkspace({ note: '已有备注' });
+    const bridge = installPsbBridge({
+      listWorkspaces: vi.fn(async () => ({ workspaces: [workspace] })),
+      occupyWorkspace: vi.fn(async () => occupiedByMeResult(workspace)),
+    });
+    renderDialog();
+    fireEvent.click(await screen.findByTestId('psb-workspace-row-workspace-1'));
+    const prompt = await screen.findByRole('alertdialog');
+    fireEvent.click(within(prompt).getByTestId('psb-occupy-note-clear'));
+    fireEvent.click(within(prompt).getByRole('button', { name: CONFIRM_CONFIRM_KEY }));
+    await waitFor(() =>
+      expect(bridge.occupyWorkspace).toHaveBeenCalledWith({ workspaceId: 'workspace-1' }),
+    );
+  });
+
+  it('shows a note in the workspace row only when present', async () => {
+    installPsbBridge({
+      listWorkspaces: vi.fn(async () => ({
+        workspaces: [
+          makePsbWorkspace({ id: 'with-note', note: '单行备注' }),
+          makePsbWorkspace({ id: 'without-note', note: '' }),
+        ],
+      })),
+    });
+    renderDialog();
+    const withNote = await screen.findByTestId('psb-workspace-row-with-note-note');
+    expect(withNote.textContent).toBe('单行备注');
+    expect(withNote.getAttribute('title')).toBe('单行备注');
+    expect(screen.queryByTestId('psb-workspace-row-without-note-note')).toBeNull();
+  });
+
   it('已占用行显示占用人，统一按毫秒起点更新秒级时长，不重新读取列表', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     const mekaNow = Date.UTC(2026, 11, 2, 2);
@@ -113,7 +167,14 @@ describe('RemoteWorkspacePickerDialog', () => {
       listWorkspaces: vi.fn(async () => ({
         workspaces: [
           { ...mekaMine, occupancy: { ...mekaMine.occupancy, occupiedAt: mekaNow - 90_061_900 } },
-          { ...mekaOther, occupancy: { ...mekaOther.occupancy, personName: mekaLongOccupant, occupiedAt: mekaNow - 59_900 } },
+          {
+            ...mekaOther,
+            occupancy: {
+              ...mekaOther.occupancy,
+              personName: mekaLongOccupant,
+              occupiedAt: mekaNow - 59_900,
+            },
+          },
           {
             ...mekaOther,
             id: 'workspace-legacy',
@@ -130,25 +191,36 @@ describe('RemoteWorkspacePickerDialog', () => {
     const mekaMineRow = screen.getByTestId('psb-workspace-row-workspace-mine');
     const mekaOtherRow = screen.getByTestId('psb-workspace-row-workspace-other');
     const mekaLegacyRow = screen.getByTestId('psb-workspace-row-workspace-legacy');
-    expect(within(mekaMineRow).getByText('remoteWorkspace.admin.occupancySelfValue#我')).toBeTruthy();
+    expect(
+      within(mekaMineRow).getByText('remoteWorkspace.admin.occupancySelfValue#我'),
+    ).toBeTruthy();
     expect(within(mekaMineRow).getByText('25:01:01')).toBeTruthy();
-    expect(within(mekaOtherRow).getByText(mekaLongOccupant)).toHaveProperty('title', mekaLongOccupant);
+    expect(within(mekaOtherRow).getByText(mekaLongOccupant)).toHaveProperty(
+      'title',
+      mekaLongOccupant,
+    );
     expect(within(mekaOtherRow).getByText('00:00:59')).toBeTruthy();
     expect((mekaOtherRow as HTMLButtonElement).disabled).toBe(true);
-    expect(within(mekaLegacyRow).getByText('remoteWorkspace.admin.occupancyTakenByOther')).toBeTruthy();
+    expect(
+      within(mekaLegacyRow).getByText('remoteWorkspace.admin.occupancyTakenByOther'),
+    ).toBeTruthy();
     expect(mekaLegacyRow.querySelector('time')).toBeNull();
 
     act(() => mekaMineRow.focus());
     const mekaMineName = mekaMineRow.getAttribute('aria-label') ?? '';
     expect(mekaMineName).toContain('remoteWorkspace.admin.occupancySelfValue#我');
     expect(mekaMineName).not.toContain('25:01:01');
-    expect(screen.getByRole('option', { name: mekaMineName, description: '25:01:01' })).toBe(mekaMineRow);
+    expect(screen.getByRole('option', { name: mekaMineName, description: '25:01:01' })).toBe(
+      mekaMineRow,
+    );
     expect(vi.getTimerCount()).toBe(1);
     act(() => {
       vi.advanceTimersByTime(1_000);
     });
     expect(within(mekaMineRow).getByText('25:01:02')).toBeTruthy();
-    expect(screen.getByRole('option', { name: mekaMineName, description: '25:01:02' })).toBe(mekaMineRow);
+    expect(screen.getByRole('option', { name: mekaMineName, description: '25:01:02' })).toBe(
+      mekaMineRow,
+    );
     expect(document.activeElement).toBe(mekaMineRow);
     expect(within(mekaOtherRow).getByText('00:01:00')).toBeTruthy();
     expect(bridge.listWorkspaces).toHaveBeenCalledTimes(1);
@@ -178,7 +250,9 @@ describe('RemoteWorkspacePickerDialog', () => {
       await Promise.resolve();
     });
 
-    const mekaBrowser = screen.getByRole('dialog', { name: 'remoteWorkspace.dialog.mekaWorkspaceList' });
+    const mekaBrowser = screen.getByRole('dialog', {
+      name: 'remoteWorkspace.dialog.mekaWorkspaceList',
+    });
     expect(within(mekaBrowser).queryByRole('listbox')).toBeNull();
     const mekaList = within(mekaBrowser).getByRole('list');
     const [mekaFreeRow, mekaOtherRow] = within(mekaList).getAllByRole('listitem');
@@ -197,8 +271,12 @@ describe('RemoteWorkspacePickerDialog', () => {
     fireEvent.keyDown(mekaFreeRow, { key: 'Enter' });
     expectNoOccupyPrompt();
 
-    const mekaRefresh = within(mekaBrowser).getByRole('button', { name: 'remoteWorkspace.dialog.refresh' });
-    const mekaClose = within(mekaBrowser).getByRole('button', { name: 'remoteWorkspace.dialog.mekaWorkspaceListClose' });
+    const mekaRefresh = within(mekaBrowser).getByRole('button', {
+      name: 'remoteWorkspace.dialog.refresh',
+    });
+    const mekaClose = within(mekaBrowser).getByRole('button', {
+      name: 'remoteWorkspace.dialog.mekaWorkspaceListClose',
+    });
     expect(within(mekaBrowser).getAllByRole('button')).toEqual([mekaRefresh, mekaClose]);
     await act(async () => {
       fireEvent.click(mekaRefresh);
@@ -241,7 +319,9 @@ describe('RemoteWorkspacePickerDialog', () => {
     fireEvent.click(within(prompt).getByRole('button', { name: CONFIRM_CANCEL_KEY }));
     await waitFor(() => expectNoOccupyPrompt());
     expect(bridge.occupyWorkspace).not.toHaveBeenCalled();
-    expect(screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected')).toBeNull();
+    expect(
+      screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected'),
+    ).toBeNull();
     // 没有已占用的选择 → 不能交接。
     expect((screen.getByTestId('psb-start-session') as HTMLButtonElement).disabled).toBe(true);
   });
@@ -257,9 +337,9 @@ describe('RemoteWorkspacePickerDialog', () => {
     await acceptOccupyPrompt();
 
     await waitFor(() =>
-      expect(screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected')).toBe(
-        'true',
-      ),
+      expect(
+        screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected'),
+      ).toBe('true'),
     );
     expect(bridge.occupyWorkspace).toHaveBeenCalledTimes(1);
     expect(bridge.occupyWorkspace).toHaveBeenCalledWith({ workspaceId: 'workspace-1' });
@@ -378,18 +458,22 @@ describe('RemoteWorkspacePickerDialog', () => {
     fireEvent.click(await screen.findByTestId('psb-workspace-row-workspace-a'));
     await acceptOccupyPrompt();
     await waitFor(() =>
-      expect(screen.getByTestId('psb-workspace-row-workspace-a').getAttribute('data-selected')).toBe(
-        'true',
-      ),
+      expect(
+        screen.getByTestId('psb-workspace-row-workspace-a').getAttribute('data-selected'),
+      ).toBe('true'),
     );
 
     // 换到 B（无人占用）：A 已经不要了，先归还再弹 B 的确认框。
     fireEvent.click(screen.getByTestId('psb-workspace-row-workspace-b'));
     await screen.findByRole('alertdialog');
     await waitFor(() =>
-      expect(bridge.releaseWorkspace).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'workspace-a' }),
+      expect(bridge.releaseWorkspace).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: 'workspace-a',
+      }),
     );
-    expect(screen.getByTestId('psb-workspace-row-workspace-a').getAttribute('data-selected')).toBeNull();
+    expect(
+      screen.getByTestId('psb-workspace-row-workspace-a').getAttribute('data-selected'),
+    ).toBeNull();
     // 取消 B 的确认：只清 pending，不再发占用、不再发第二次 release（切换时已归还）。
     fireEvent.click(
       within(screen.getByRole('alertdialog')).getByRole('button', { name: CONFIRM_CANCEL_KEY }),
@@ -409,15 +493,17 @@ describe('RemoteWorkspacePickerDialog', () => {
     fireEvent.click(await screen.findByTestId('psb-workspace-row-workspace-1'));
     await acceptOccupyPrompt();
     await waitFor(() =>
-      expect(screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected')).toBe(
-        'true',
-      ),
+      expect(
+        screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected'),
+      ).toBe('true'),
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'remoteWorkspace.dialog.cancel' }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
     await waitFor(() =>
-      expect(bridge.releaseWorkspace).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'workspace-1' }),
+      expect(bridge.releaseWorkspace).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: 'workspace-1',
+      }),
     );
     expect(bridge.releaseWorkspace).toHaveBeenCalledTimes(1);
     expect(onCreated).not.toHaveBeenCalled();
@@ -433,9 +519,9 @@ describe('RemoteWorkspacePickerDialog', () => {
     fireEvent.click(await screen.findByTestId('psb-workspace-row-workspace-1'));
     await acceptOccupyPrompt();
     await waitFor(() =>
-      expect(screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected')).toBe(
-        'true',
-      ),
+      expect(
+        screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected'),
+      ).toBe('true'),
     );
     fireEvent.click(screen.getByTestId('psb-start-session'));
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
@@ -508,7 +594,10 @@ describe('RemoteWorkspacePickerDialog', () => {
     });
     renderDialog();
     const row = await screen.findByTestId('psb-workspace-row-9c747178aabbccdd');
-    expect(within(row).getByText('saga2_project-3')).toHaveProperty('title', 'saga2_project-3 · 9c747178aabbccdd');
+    expect(within(row).getByText('saga2_project-3')).toHaveProperty(
+      'title',
+      'saga2_project-3 · 9c747178aabbccdd',
+    );
     expect(row.querySelector('[title="saga2_project · 打包机"]')?.textContent).toBe(
       'saga2_project · 打包机',
     );
@@ -555,7 +644,9 @@ describe('RemoteWorkspacePickerDialog', () => {
     expect(bridge.createSession).not.toHaveBeenCalled();
     expect(onCreated).not.toHaveBeenCalled();
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
-    expect(screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected')).toBeNull();
+    expect(
+      screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected'),
+    ).toBeNull();
     // 错误可行动：文案带占用人名（i18n key#name），而不是一句「操作失败」。
     expect(
       (await screen.findAllByText('remoteWorkspace.error.occupiedByOther#张三')).length,
@@ -590,7 +681,9 @@ describe('RemoteWorkspacePickerDialog', () => {
     expect(screen.queryByText('remoteWorkspace.vcs.dirty')).toBeNull();
     // 占用失败不回调父级（不带着未占用的工作区进草稿）。
     expect(onCreated).not.toHaveBeenCalled();
-    expect(screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected')).toBeNull();
+    expect(
+      screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected'),
+    ).toBeNull();
   });
 
   it('连续点击确认只发起一次占用，交接只回调一次', async () => {
@@ -639,7 +732,9 @@ describe('RemoteWorkspacePickerDialog', () => {
     // 取消之后占用才成功：必须还回去，并且不回调父级。
     pending.resolve(occupiedByMeResult(workspace));
     await waitFor(() =>
-      expect(bridge.releaseWorkspace).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'workspace-1' }),
+      expect(bridge.releaseWorkspace).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: 'workspace-1',
+      }),
     );
     expect(onCreated).not.toHaveBeenCalled();
   });
@@ -664,7 +759,9 @@ describe('RemoteWorkspacePickerDialog', () => {
       await vi.advanceTimersByTimeAsync(PSB_OCCUPY_TIMEOUT_MS + 1);
     });
     expect(screen.getByText('remoteWorkspace.error.unreachable')).toBeTruthy();
-    expect(screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected')).toBeNull();
+    expect(
+      screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected'),
+    ).toBeNull();
     pending.resolve(occupiedByMeResult(workspace));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -697,4 +794,3 @@ describe('RemoteWorkspacePickerDialog', () => {
     expect(rowB.getAttribute('data-selected')).toBeNull();
   });
 });
-

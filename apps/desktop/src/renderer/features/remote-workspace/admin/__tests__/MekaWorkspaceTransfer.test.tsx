@@ -126,6 +126,101 @@ it('shows the rejected receipt without refreshing or retrying the write', async 
   expect(transfer).toHaveBeenCalledTimes(1);
 });
 
+async function mekaBusyForcePrompt() {
+  const confirm = await mekaChooseRecipient();
+  fireEvent.click(confirm);
+  const execution = await screen.findByRole('dialog', { name: 'title' });
+  const alert = await within(execution).findByRole('alertdialog');
+  return { execution, alert };
+}
+
+it('offers an inline force confirmation after busy, focuses it, and sends force only once', async () => {
+  const transfer = vi.fn()
+    .mockResolvedValueOnce({ kind: 'rejected' as const, reason: 'busy' as const })
+    .mockResolvedValueOnce({ kind: 'transferred' as const });
+  const refresh = vi.fn();
+  vi.stubGlobal('electronAPI', { psbRemote: {
+    adminMekaTransferRecipients: vi.fn(async () => [mekaRecipient]),
+    adminMekaTransferOccupancy: transfer,
+  } });
+  render(<MekaWorkspaceTransfer context={context} onRefresh={refresh} />);
+  const { execution, alert } = await mekaBusyForcePrompt();
+  const force = within(alert).getByRole('button', { name: 'forceConfirm' });
+  await waitFor(() => expect(document.activeElement).toBe(force));
+  expect(within(execution).getByRole('button', { name: 'mekaWorkspaceExecution.close' })).toBeTruthy();
+  act(() => { force.click(); force.click(); });
+  await waitFor(() => expect(transfer).toHaveBeenCalledTimes(2));
+  expect(transfer.mock.calls[1]?.[0]).toEqual({
+    workspaceId: 'workspace-1', expectedPersonId: '12', expectedOccupiedAt: 100,
+    recipientId: '42', force: true,
+  });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
+
+it('cancels the inline force confirmation without sending a second transfer', async () => {
+  const transfer = vi.fn(async () => ({ kind: 'rejected' as const, reason: 'busy' as const }));
+  const refresh = vi.fn();
+  vi.stubGlobal('electronAPI', { psbRemote: {
+    adminMekaTransferRecipients: vi.fn(async () => [mekaRecipient]), adminMekaTransferOccupancy: transfer,
+  } });
+  render(<MekaWorkspaceTransfer context={context} onRefresh={refresh} />);
+  const { execution, alert } = await mekaBusyForcePrompt();
+  fireEvent.click(within(alert).getByRole('button', { name: 'cancel' }));
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(execution).toBeTruthy();
+  expect(transfer).toHaveBeenCalledTimes(1);
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it('Esc cancels the force confirmation without closing the execution window or sending', async () => {
+  const transfer = vi.fn(async () => ({ kind: 'rejected' as const, reason: 'busy' as const }));
+  vi.stubGlobal('electronAPI', { psbRemote: {
+    adminMekaTransferRecipients: vi.fn(async () => [mekaRecipient]), adminMekaTransferOccupancy: transfer,
+  } });
+  render(<MekaWorkspaceTransfer context={context} onRefresh={vi.fn()} />);
+  const { alert } = await mekaBusyForcePrompt();
+  fireEvent.keyDown(alert, { key: 'Escape' });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.getByRole('dialog', { name: 'title' })).toBeTruthy();
+  expect(transfer).toHaveBeenCalledTimes(1);
+});
+
+it('does not send force if the occupancy changed after the busy confirmation', async () => {
+  const transfer = vi.fn(async () => ({ kind: 'rejected' as const, reason: 'busy' as const }));
+  const refresh = vi.fn();
+  vi.stubGlobal('electronAPI', { psbRemote: {
+    adminMekaTransferRecipients: vi.fn(async () => [mekaRecipient]), adminMekaTransferOccupancy: transfer,
+  } });
+  const rendered = render(<MekaWorkspaceTransfer context={context} onRefresh={refresh} />);
+  const { alert } = await mekaBusyForcePrompt();
+  rendered.rerender(<MekaWorkspaceTransfer context={{ ...context, occupancy: {
+    ...context.occupancy, mekaTransferSnapshot: { expectedPersonId: '12', expectedOccupiedAt: 101 },
+  } }} onRefresh={refresh} />);
+  fireEvent.click(within(alert).getByRole('button', { name: 'forceConfirm' }));
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('forceCas'));
+  expect(transfer).toHaveBeenCalledTimes(1);
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
+
+it('shows a force failure honestly without refreshing or reporting success', async () => {
+  const transfer = vi.fn()
+    .mockResolvedValueOnce({ kind: 'rejected' as const, reason: 'busy' as const })
+    .mockResolvedValueOnce({ kind: 'rejected' as const, reason: 'busy' as const });
+  const refresh = vi.fn();
+  vi.stubGlobal('electronAPI', { psbRemote: {
+    adminMekaTransferRecipients: vi.fn(async () => [mekaRecipient]), adminMekaTransferOccupancy: transfer,
+  } });
+  render(<MekaWorkspaceTransfer context={context} onRefresh={refresh} />);
+  const { alert } = await mekaBusyForcePrompt();
+  fireEvent.click(within(alert).getByRole('button', { name: 'forceConfirm' }));
+  await waitFor(() => expect(transfer).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('forceBusy'));
+  expect(refresh).not.toHaveBeenCalled();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.getByRole('button', { name: 'mekaWorkspaceExecution.close' })).toBeTruthy();
+});
+
 it('refreshes a confirmed transfer even when the document is hidden at settlement', async () => {
   let resolve!: (result: MekaWorkspaceTransferResult) => void;
   const transfer = vi.fn(() => new Promise<MekaWorkspaceTransferResult>((done) => { resolve = done; }));
