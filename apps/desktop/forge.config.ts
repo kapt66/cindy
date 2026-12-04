@@ -875,9 +875,32 @@ async function applyMacUniqueExecutableUuid(buildPath: string, platform: string)
         if (resign.error) throw resign.error;
         if (resign.status !== 0) {
           const detail = resign.stderr.toString().trim() || resign.signal || resign.status;
-          throw new Error(
-            `[forge:postPackage] ad-hoc codesign failed after LC_UUID patch (${exePath}): ${detail}`,
-          );
+          // Recent Xcode refuses to sign only the outer executable when the
+          // packaged Electron Framework is still unsigned. Ad-hoc sign the
+          // whole intermediate bundle first; the release signer seals it again
+          // with the real identity and entitlements afterwards.
+          if (/code object is not signed at all|In subcomponent/iu.test(String(detail))) {
+            const deepResign = spawnSync(
+              'codesign',
+              ['--force', '--deep', '--sign', '-', appDir],
+              { env: { ...process.env, LC_ALL: 'C' } },
+            );
+            if (!deepResign.error && deepResign.status === 0) {
+              console.warn(
+                `[forge:postPackage] ad-hoc deep-signed intermediate app after unsigned Framework: ${appDir}`,
+              );
+            } else {
+              const deepDetail =
+                deepResign.stderr?.toString().trim() || deepResign.signal || deepResign.status;
+              throw new Error(
+                `[forge:postPackage] ad-hoc codesign failed after LC_UUID patch (${exePath}): ${detail}; deep fallback: ${deepDetail}`,
+              );
+            }
+          } else {
+            throw new Error(
+              `[forge:postPackage] ad-hoc codesign failed after LC_UUID patch (${exePath}): ${detail}`,
+            );
+          }
         }
       } finally {
         if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
