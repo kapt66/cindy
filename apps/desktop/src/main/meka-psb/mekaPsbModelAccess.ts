@@ -21,7 +21,9 @@ export interface MekaPsbModelAccessDeps {
   getAuthState(): AuthState;
   getPsbOrigin(): string;
   isOwnerTransitioning(): boolean;
-  tokens: PsbConnectionTokenPort;
+  tokens: PsbConnectionTokenPort & {
+    invalidate(input: Parameters<PsbConnectionTokenPort['invalidate']>[0] & { expectedToken?: string }): void;
+  };
   fetch: typeof fetch;
 }
 
@@ -137,8 +139,14 @@ export function readMekaPsbModelToken(deps: MekaPsbModelAccessDeps, scope: MekaP
   return getPsbConnectionToken({ getAuthState: () => scope.auth, tokens: deps.tokens });
 }
 
-export function invalidateMekaPsbModelToken(deps: MekaPsbModelAccessDeps, scope: MekaPsbModelScope): void {
-  deps.tokens.invalidate({ membershipId: scope.membershipId, audience: buildPsbConnectionAudience(scope.orgSlug) });
+export function invalidateMekaPsbModelToken(
+  deps: MekaPsbModelAccessDeps, scope: MekaPsbModelScope, expectedToken?: string,
+): void {
+  deps.tokens.invalidate({
+    membershipId: scope.membershipId,
+    audience: buildPsbConnectionAudience(scope.orgSlug),
+    ...(expectedToken !== undefined ? { expectedToken } : {}),
+  });
 }
 
 export function requestMekaPsbModelOperation(

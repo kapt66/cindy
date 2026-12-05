@@ -19,7 +19,8 @@ import { buildRouteDecision, inferProviderIdForModel } from '../provider-route.j
 import { fetchProviderModels } from '../provider-model-fetch.js';
 import type { AuthState } from '../../authManager.js';
 import { deriveModelsDiscoveryUrl } from '../generic-oauth.desktop.js';
-import { createMekaModelSupplyService } from '../meka-model-supply.js';
+import { createMekaModelSupplyService, mekaRejectedKeysRetryAt, rememberMekaRejectedKey } from '../meka-model-supply.js';
+import { ConnectionTokenProvider } from '../../cindy-brain/connectionTokenProvider.js';
 import { buildLocalProviderRoutingContext } from '../../maker-ipc/orcaProviderRoutingContext.js';
 import { resolveSendToSessionExecutionConfig } from '../../maker-ipc/sendToSessionExecutionConfig.js';
 import { PSB_FORMAL_HOST, PSB_TEST_HOST } from '../../remote-workspace/psbEndpoint.js';
@@ -30,10 +31,10 @@ const MEKA_MOCK_CONNECTION = 'synthetic-connection-token';
 const MEKA_MOCK_SUB2API_KEY = 'synthetic-supply-token';
 
 function mekaFixture(
-  opts: Pick<
+  { tokens: suppliedTokens, ...opts }: Partial<Pick<
     Parameters<typeof createMekaModelSupplyService>[0],
-    'readMekaProviderGate' | 'onMekaChanged' | 'onMekaDiagnostic'
-  > = {},
+    'readMekaProviderGate' | 'onMekaChanged' | 'onMekaDiagnostic' | 'tokens'
+  >> = {},
 ) {
   const fetch = vi.fn<typeof globalThis.fetch>();
   const auth = {
@@ -50,7 +51,7 @@ function mekaFixture(
     getAuthState: () => auth,
     getPsbOrigin: () => origin,
     isOwnerTransitioning: () => false,
-    tokens,
+    tokens: suppliedTokens ?? tokens,
     deriveModelsUrl: deriveModelsDiscoveryUrl,
     mekaRandom: () => 0,
     ...opts,
@@ -215,7 +216,6 @@ describe('Meka PSB model supply (unit)', () => {
   });
 
   it.each([
-    [401, 'unauthorized'],
     [403, 'forbidden'],
     [302, 'redirect'],
     [429, 'rate-limited'],
@@ -240,7 +240,7 @@ describe('Meka PSB model supply (unit)', () => {
       expect(await meka.supply.refresh()).toEqual(outcome);
       expect(meka.fetch).toHaveBeenCalledOnce();
       expect(meka.supply.readCredentials()).toBeNull();
-      expect(meka.tokens.invalidate).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+      expect(meka.tokens.invalidate).not.toHaveBeenCalled();
     },
   );
 
@@ -297,8 +297,8 @@ describe('Meka PSB model supply (unit)', () => {
     },
   );
 
-  // 供应合同：单次领取加发现的总预算为 20 秒，超时后不得重放有副作用的 POST。
-  it('times out the whole claim at the 20-second budget without a second PSB request', async () => {
+  // 供应合同：单次签发、领取、发现共用 40 秒预算。超时不能重放领钥 POST。
+  it('times out the whole claim at the 40-second budget without a second PSB request', async () => {
     vi.useFakeTimers();
     try {
       const onMekaDiagnostic = vi.fn();
@@ -311,7 +311,7 @@ describe('Meka PSB model supply (unit)', () => {
       const result = meka.supply.connect();
       const claimSignal = await claimStarted.promise;
       expect(claimSignal?.aborted).toBe(false);
-      await vi.advanceTimersByTimeAsync(19_999);
+      await vi.advanceTimersByTimeAsync(39_999);
       expect(meka.fetch).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(1);
       await expect(result).resolves.toEqual({
@@ -331,6 +331,96 @@ describe('Meka PSB model supply (unit)', () => {
         [{ phase: 'psb', event: 'failed', reason: 'timeout' }],
       ]);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // F2 unit：旧 Connection JWT 被 PSB 拒绝时，首次连接应在一轮内恢复。超时用例覆盖的是未确认结果。
+  it.each([true, false])('makes one PSB 401 replay with a newly issued JWT (accepted: %s)', async (accepted) => {
+    const meka = mekaFixture();
+    const mekaFreshConnection = 'synthetic-fresh-connection-token';
+    meka.tokens.getToken.mockResolvedValueOnce(MEKA_MOCK_CONNECTION).mockResolvedValueOnce(mekaFreshConnection);
+    meka.fetch
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(accepted ? mekaCredential() : new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(mekaResponsesCatalog());
+
+    expect(await meka.supply.connect()).toMatchObject(accepted
+      ? { state: 'ready' }
+      : { state: 'unavailable', stage: 'psb', reason: 'unauthorized' });
+    expect(meka.tokens.invalidate).toHaveBeenCalledWith({
+      membershipId: 'membership-fixture', audience: 'org-fixture:meka-submit', expectedToken: MEKA_MOCK_CONNECTION,
+    });
+    if (!accepted) expect(meka.tokens.invalidate).toHaveBeenLastCalledWith({
+      membershipId: 'membership-fixture', audience: 'org-fixture:meka-submit', expectedToken: mekaFreshConnection,
+    });
+    expect(meka.fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get('Authorization'))).toEqual([
+      `Bearer ${MEKA_MOCK_CONNECTION}`,
+      `Bearer ${mekaFreshConnection}`,
+      ...(accepted ? [`Bearer ${MEKA_MOCK_SUB2API_KEY}`] : []),
+    ]);
+  });
+
+  // F2 unit: model supply and another caller share the production JWT cache.
+  it('replays a late PSB 401 using the JWT another caller already replaced', async () => {
+    let serial = 0;
+    const tokens = new ConnectionTokenProvider({
+      issue: async audience => ({ audience, token: `synthetic-connection-${++serial}`, expiresIn: 1_800 }),
+    });
+    const meka = mekaFixture({ tokens });
+    const firstPost = Promise.withResolvers<void>();
+    const firstResponse = Promise.withResolvers<Response>();
+    meka.fetch.mockImplementationOnce(() => {
+      firstPost.resolve();
+      return firstResponse.promise;
+    }).mockResolvedValueOnce(mekaCredential()).mockResolvedValueOnce(mekaResponsesCatalog());
+    const claim = meka.supply.connect();
+    await firstPost.promise;
+    const scope = { membershipId: 'membership-fixture', audience: 'org-fixture:meka-submit' };
+    tokens.invalidate(scope);
+    const replacement = await tokens.getToken(scope);
+    firstResponse.resolve(new Response(null, { status: 401 }));
+    await expect(claim).resolves.toMatchObject({ state: 'ready' });
+    expect(new Headers(meka.fetch.mock.calls[1]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${replacement}`);
+    expect(serial).toBe(2);
+  });
+
+  // F2 unit: the old timeout test stalls before the 401. Stalling issuance of the
+  // replacement must preserve the original deadline and stop further POST on owner change.
+  it.each(['timeout', 'scope-changed'])('ignores a second JWT that arrives after %s', async reason => {
+    vi.useFakeTimers();
+    const meka = mekaFixture();
+    try {
+      const firstPost = Promise.withResolvers<void>();
+      const firstResponse = Promise.withResolvers<Response>();
+      const issuingAgain = Promise.withResolvers<void>();
+      const fresh = Promise.withResolvers<string>();
+      meka.tokens.getToken.mockResolvedValueOnce(MEKA_MOCK_CONNECTION).mockImplementationOnce(() => {
+        issuingAgain.resolve();
+        return fresh.promise;
+      });
+      meka.fetch.mockImplementationOnce(() => {
+        firstPost.resolve();
+        return firstResponse.promise;
+      });
+      const result = meka.supply.connect();
+      await firstPost.promise;
+      await vi.advanceTimersByTimeAsync(39_000);
+      firstResponse.resolve(new Response(null, { status: 401 }));
+      await issuingAgain.promise;
+      if (reason === 'timeout') {
+        await vi.advanceTimersByTimeAsync(1_000);
+      } else {
+        meka.auth.ownerGeneration += 1;
+        meka.supply.syncScope();
+      }
+      await expect(result).resolves.toMatchObject({ state: 'unavailable', reason });
+      fresh.resolve('synthetic-late-jwt');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(meka.fetch).toHaveBeenCalledOnce();
+      expect(meka.supply.readCredentials()).toBeNull();
+    } finally {
+      meka.supply.clear();
       vi.useRealTimers();
     }
   });
@@ -538,7 +628,8 @@ describe('Meka background model supply (unit)', () => {
     }
   });
 
-  it('shares Retry-After and caps the burst of retries even when activate is called in between', async () => {
+  // F2 unit：自动预算耗尽且最后一轮带 Retry-After 时，恢复入口只在冷却后重启一轮。
+  it('caps automatic retries and allows one recovery after the final Retry-After', async () => {
     vi.useFakeTimers();
     try {
       const meka = mekaFixture();
@@ -554,18 +645,77 @@ describe('Meka background model supply (unit)', () => {
       expect(meka.fetch).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(minute);
       expect(meka.fetch).toHaveBeenCalledTimes(2);
-      await vi.advanceTimersByTimeAsync(20 * minute);
+      await vi.advanceTimersByTimeAsync(5 * minute);
+      expect(meka.fetch).toHaveBeenCalledTimes(3);
+      meka.fetch.mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'retry-after': '120' } }));
+      await vi.advanceTimersByTimeAsync(15 * minute);
       expect(meka.fetch).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(2 * minute - 2);
+      meka.supply.recoverIfUnavailable();
+      meka.supply.recoverIfUnavailable();
+      expect(meka.fetch).toHaveBeenCalledTimes(4);
+      meka.fetch.mockResolvedValueOnce(mekaCredential()).mockResolvedValueOnce(mekaResponsesCatalog());
+      // The resume that arrived during cooldown is sufficient to restart once it elapses.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(meka.supply.readSnapshot().state).toBe('ready');
+      expect(meka.fetch).toHaveBeenCalledTimes(6);
       await vi.advanceTimersByTimeAsync(7 * 24 * 60 * minute);
-      expect(meka.fetch).toHaveBeenCalledTimes(4);
-      await meka.supply.refresh();
-      expect(meka.fetch).toHaveBeenCalledTimes(5);
+      meka.supply.recoverIfUnavailable();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(meka.fetch).toHaveBeenCalledTimes(6);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('revokes only the matching Responses lease on 401 and leaves non-expiring keys to manual recovery', async () => {
+  it('leaves an already-loading recovery as one claim across repeated wakeups', async () => {
+    vi.useFakeTimers();
+    const meka = mekaFixture();
+    try {
+      const started = Promise.withResolvers<void>();
+      const claimResponse = Promise.withResolvers<Response>();
+      meka.fetch.mockImplementationOnce(() => {
+        started.resolve();
+        return claimResponse.promise;
+      }).mockResolvedValueOnce(mekaResponsesCatalog());
+      meka.supply.setMekaBackgroundEnabled(true);
+      const claim = meka.supply.connect();
+      await started.promise;
+      expect(meka.supply.readSnapshot().state).toBe('loading');
+      meka.supply.recoverIfUnavailable();
+      meka.supply.recoverIfUnavailable();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(meka.fetch).toHaveBeenCalledOnce();
+      claimResponse.resolve(mekaCredential());
+      await expect(claim).resolves.toMatchObject({ state: 'ready' });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(meka.fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      meka.supply.clear();
+      vi.useRealTimers();
+    }
+  });
+
+  // F2 unit: hit the actual cooldown bookkeeping with two in-flight completions
+  // for the last slot. Service rate limits make preloading 31 live entries impractical.
+  it('keeps the 32-key cooldown circuit breaker bounded when two rejections arrive at capacity', () => {
+    const rejected = new Map<string, number>();
+    const start = 10_000;
+    for (let i = 0; i < 31; i++) rememberMekaRejectedKey(rejected, `fingerprint-${i}`, start + i);
+    rememberMekaRejectedKey(rejected, 'current-lease', start + 31);
+    rememberMekaRejectedKey(rejected, 'in-flight-claim', start + 32);
+    expect(rejected.size).toBe(32);
+    expect(rejected.has('fingerprint-0')).toBe(false);
+    expect(rejected.has('current-lease')).toBe(true);
+    expect(rejected.has('in-flight-claim')).toBe(true);
+    const cooldownEnd = start + 1 + 5 * minute;
+    expect(mekaRejectedKeysRetryAt(rejected, cooldownEnd - 1)).toBe(cooldownEnd);
+    expect(mekaRejectedKeysRetryAt(rejected, cooldownEnd)).toBe(0);
+    expect(rejected.size).toBe(31);
+  });
+
+  // F2 unit：Responses 的过期 lease 与当前 lease 都可能返回 401。只撤销当前，且同一 Key 冷却后可恢复。
+  it('revokes only the matching Responses lease and reuses a recovered Key after its 401 cooldown', async () => {
     vi.useFakeTimers();
     try {
       const meka = mekaFixture();
@@ -612,12 +762,19 @@ describe('Meka background model supply (unit)', () => {
       await Promise.all([runMekaTurn(), runMekaTurn()]);
       expect(rotatedLease?.aborted).toBe(true);
       expect(meka.supply.readCredentials()).toBeNull();
-      await vi.advanceTimersByTimeAsync(7 * 24 * 60 * minute);
+      await vi.advanceTimersByTimeAsync(minute - 1);
       expect(meka.fetch).toHaveBeenCalledTimes(8);
-      meka.fetch.mockResolvedValueOnce(mekaCredential(MEKA_MOCK_GATEWAY, mekaRotatedKey));
-      await meka.supply.refresh();
-      expect(meka.fetch).toHaveBeenCalledTimes(9);
+      meka.fetch
+        .mockResolvedValueOnce(mekaCredential(MEKA_MOCK_GATEWAY, mekaRotatedKey))
+        .mockResolvedValueOnce(mekaCredential(MEKA_MOCK_GATEWAY, mekaRotatedKey))
+        .mockResolvedValueOnce(mekaCredential(MEKA_MOCK_GATEWAY, mekaRotatedKey))
+        .mockResolvedValueOnce(mekaResponsesCatalog());
+      await vi.advanceTimersByTimeAsync(1);
+      expect(meka.fetch).toHaveBeenCalledTimes(9); // PSB only during the rejected Key's cooldown.
       expect(meka.supply.readCredentials()).toBeNull();
+      await vi.advanceTimersByTimeAsync(6 * minute);
+      expect(meka.supply.readCredentials()?.apiKey).toBe(mekaRotatedKey);
+      expect(meka.fetch).toHaveBeenCalledTimes(12);
       expect(
         meka.fetch.mock.calls.filter(([url]) => String(url).endsWith('/responses')),
       ).toHaveLength(4);
@@ -713,7 +870,7 @@ describe('Meka background model supply (unit)', () => {
     }
   });
 
-  it('does not advance a known expiry when an otherwise live lease is explicitly rejected', async () => {
+  it('replaces a rejected lease without waiting for its original expiry', async () => {
     vi.useFakeTimers();
     try {
       const meka = mekaFixture();
@@ -725,7 +882,7 @@ describe('Meka background model supply (unit)', () => {
       await vi.advanceTimersByTimeAsync(1);
       const lease = meka.supply.readCredentialSignal()!;
       meka.supply.rejectMekaCredential(lease);
-      await vi.advanceTimersByTimeAsync(5 * minute - 2);
+      await vi.advanceTimersByTimeAsync(minute - 2);
       expect(lease.aborted).toBe(true);
       expect(meka.supply.readCredentials()).toBeNull();
       expect(meka.fetch).toHaveBeenCalledTimes(2);

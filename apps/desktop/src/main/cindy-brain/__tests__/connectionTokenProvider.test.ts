@@ -47,6 +47,22 @@ describe('ConnectionTokenProvider', () => {
     expect(await provider.getToken(b)).toBe('token-5');
   });
 
+  // F2 unit: a 401 for the previous token must not discard the new shared session.
+  it('only conditionally invalidates the token a caller actually used', async () => {
+    let serial = 0;
+    const provider = new ConnectionTokenProvider({
+      issue: async (audience) => ({ token: `fixture-${++serial}`, expiresIn: 1_800, audience }),
+    });
+    const scope = { membershipId: 'membership-1', audience: 'org-example:meka-submit' };
+    const previous = await provider.getToken(scope);
+    provider.invalidate({ ...scope, expectedToken: previous });
+    const current = await provider.getToken(scope);
+    expect(current).not.toBe(previous);
+    provider.invalidate({ ...scope, expectedToken: previous });
+    await expect(provider.getToken(scope)).resolves.toBe(current);
+    expect(serial).toBe(2);
+  });
+
   it('rejects malformed issuer responses and does not cache them', async () => {
     const issue = vi
       .fn()

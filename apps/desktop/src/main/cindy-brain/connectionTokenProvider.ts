@@ -58,8 +58,11 @@ export class ConnectionTokenProvider {
     return entry.promise;
   }
 
-  invalidate(input: { membershipId: string; audience: string }): void {
-    this.cache.delete(cacheKey(input.membershipId, input.audience));
+  invalidate(input: { membershipId: string; audience: string; expectedToken?: string }): void {
+    const key = cacheKey(input.membershipId, input.audience);
+    if (input.expectedToken === undefined || this.cache.get(key)?.token === input.expectedToken) {
+      this.cache.delete(key);
+    }
   }
 
   clearAll(): void {

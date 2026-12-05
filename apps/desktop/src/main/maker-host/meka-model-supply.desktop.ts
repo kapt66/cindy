@@ -71,7 +71,9 @@ export function stopMekaSupplyLifecycle(): void {
 }
 
 export function reconcileMekaSupplyAfterResume(): void {
-  if (disposeMekaSupplyLifecycle) mekaSupply?.syncScope();
+  if (!disposeMekaSupplyLifecycle || !mekaSupply) return;
+  mekaSupply.syncScope();
+  mekaSupply.recoverIfUnavailable();
 }
 
 export async function activateMekaManagedProvider(): Promise<'ready' | 'empty' | 'unavailable'> {
