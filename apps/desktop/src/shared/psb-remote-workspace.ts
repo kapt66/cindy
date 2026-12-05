@@ -216,6 +216,9 @@ export const PSB_CINDY_ROUTES = {
    */
   workspaceServer: (workspaceId: string): string =>
     `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/server`,
+  mekaWorkspaceServerLogs: (workspaceId: string, service?: string): string =>
+    `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/server/logs` +
+    (service === undefined ? '' : `?${new URLSearchParams({ service })}`),
   workspaceServerActions: (workspaceId: string): string =>
     `${PSB_CINDY_API_PREFIX}/workspaces/${encodeURIComponent(workspaceId)}/server/actions`,
   workspaceServerOperation: (workspaceId: string, operationId: string): string =>

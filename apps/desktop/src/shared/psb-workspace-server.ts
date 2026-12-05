@@ -614,6 +614,71 @@ export function readPsbWorkspaceServerWorkspaceId(value: unknown): string | null
     : null;
 }
 
+export interface MekaWorkspaceServerLogsRequest {
+  readonly workspaceId: string;
+  readonly ownerGeneration: number;
+  readonly mekaRequestId?: string;
+  readonly service?: string;
+}
+
+export interface MekaWorkspaceServerLogSnapshot {
+  readonly service: string;
+  readonly lines: readonly string[];
+  readonly state: 'ready' | 'waiting';
+  readonly truncated: boolean;
+}
+
+export type MekaWorkspaceServerLogsResult =
+  | { readonly kind: 'ready'; readonly services: readonly string[]; readonly selected: MekaWorkspaceServerLogSnapshot | null }
+  | { readonly kind: 'unsupported' }
+  | { readonly kind: 'failed'; readonly reason: 'auth' | 'forbidden' | 'not-occupied' | 'not-found' | 'unknown-service' | 'unavailable' | 'invalid' }
+  | { readonly kind: 'failed'; readonly reason: 'rate-limited'; readonly retryAt: number };
+
+const MEKA_WORKSPACE_SERVER_LOG_SERVICE = /^[a-z][a-z0-9_-]{0,63}$/u;
+const MEKA_WORKSPACE_SERVER_LOG_MAX_LINES = 120;
+const MEKA_WORKSPACE_SERVER_LOG_MAX_LINE_LENGTH = 2_048;
+
+function isMekaWorkspaceServerLogService(value: unknown): value is string {
+  return typeof value === 'string' && MEKA_WORKSPACE_SERVER_LOG_SERVICE.test(value);
+}
+
+export function isMekaWorkspaceServerLogRequestId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9-]{1,64}$/u.test(value);
+}
+
+export function readMekaWorkspaceServerLogsRequest(value: unknown): MekaWorkspaceServerLogsRequest | null {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['workspaceId', 'ownerGeneration', 'mekaRequestId', 'service'])) return null;
+  const workspaceId = readPsbWorkspaceServerWorkspaceId(value.workspaceId);
+  const { ownerGeneration, mekaRequestId, service } = value;
+  if (!workspaceId || typeof ownerGeneration !== 'number' || !Number.isSafeInteger(ownerGeneration) || ownerGeneration <= 0 ||
+      (mekaRequestId !== undefined && !isMekaWorkspaceServerLogRequestId(mekaRequestId)) ||
+      (service !== undefined && !isMekaWorkspaceServerLogService(service))) return null;
+  return { workspaceId, ownerGeneration, ...(mekaRequestId === undefined ? {} : { mekaRequestId }),
+    ...(service === undefined ? {} : { service }) };
+}
+
+export function readMekaWorkspaceServerLogsResult(
+  value: unknown,
+  service?: string,
+): MekaWorkspaceServerLogsResult | null {
+  if (!isRecord(value) || typeof value.supported !== 'boolean' || !Array.isArray(value.services) ||
+      value.services.length > PSB_WORKSPACE_SERVER_LIMITS.maxServices ||
+      !value.services.every(isMekaWorkspaceServerLogService)) return null;
+  const { services, selected } = value;
+  if (!value.supported) return services.length === 0 && selected === null ? { kind: 'unsupported' } : null;
+  if (new Set(services).size !== services.length) return null;
+  if (service === undefined) return selected === null ? { kind: 'ready', services, selected: null } : null;
+  if (!services.includes(service) || !isRecord(selected) || selected.service !== service ||
+      (selected.state !== 'ready' && selected.state !== 'waiting') || typeof selected.truncated !== 'boolean' ||
+      !Array.isArray(selected.lines) || selected.lines.length > MEKA_WORKSPACE_SERVER_LOG_MAX_LINES ||
+      !selected.lines.every((line): line is string => typeof line === 'string' && line.length <= MEKA_WORKSPACE_SERVER_LOG_MAX_LINE_LENGTH) ||
+      (selected.state === 'waiting' && (selected.lines.length > 0 || selected.truncated))) return null;
+  return {
+    kind: 'ready', services,
+    selected: { service, lines: selected.lines, state: selected.state, truncated: selected.truncated },
+  };
+}
+
 /** operationId 的形状（IPC 与 PSB 轮询共用；实现见 {@link readOperationId}）。 */
 export function readPsbWorkspaceServerOperationId(value: unknown): string | null {
   return readOperationId(value);
@@ -791,6 +856,8 @@ export function readPsbWorkspaceServerOperationResult(
  */
 export interface PsbAdminWorkspaceServerBridge {
   workspaceServerStatus(input: { workspaceId: string }): Promise<PsbWorkspaceServerStatusResult>;
+  mekaWorkspaceServerLogs(input: MekaWorkspaceServerLogsRequest): Promise<MekaWorkspaceServerLogsResult>;
+  mekaCancelWorkspaceServerLogs(mekaRequestId: string): Promise<void>;
   workspaceServerAction(
     input: PsbWorkspaceServerActionInput,
   ): Promise<PsbWorkspaceServerActionResult>;

@@ -118,6 +118,8 @@ const ADMIN_BRIDGE_METHODS: ReadonlyArray<{
   // 项目服务器管理（2026-12-03）：三条工作区级 invoke，方法名在 preload 的
   // `PsbAdminWorkspaceServerBridge` 扩展面上（不并回 `PsbRemoteBridge`）。
   { method: 'workspaceServerStatus', channel: 'SERVER_STATUS', invoke: true },
+  { method: 'mekaWorkspaceServerLogs', channel: 'MEKA_SERVER_LOGS', invoke: true },
+  { method: 'mekaCancelWorkspaceServerLogs', channel: 'MEKA_SERVER_LOGS_CANCEL', invoke: true },
   { method: 'workspaceServerAction', channel: 'SERVER_ACTION', invoke: true },
   { method: 'workspaceServerOperation', channel: 'SERVER_OPERATION', invoke: true },
 ];
@@ -198,6 +200,8 @@ describe('PSB 远程工作区 IPC 接线', () => {
     // `PsbRemoteBridge`：它由并行改动线维护，且旧 preload 缺它时只降级服务器分类。
     const serverBridgeMethods = new Set([
       'workspaceServerStatus',
+      'mekaWorkspaceServerLogs',
+      'mekaCancelWorkspaceServerLogs',
       'workspaceServerAction',
       'workspaceServerOperation',
     ]);
@@ -217,6 +221,14 @@ describe('PSB 远程工作区 IPC 接线', () => {
         );
       }
     }
+  });
+
+  it('checks the server log owner generation before resolving the PSB service', () => {
+    const mekaLogsHandler = ipcSource.slice(
+      ipcSource.indexOf('handleInvoke(PSB_ADMIN_CHANNELS.MEKA_SERVER_LOGS,'),
+      ipcSource.indexOf('handleInvoke(PSB_ADMIN_CHANNELS.MEKA_SERVER_LOGS_CANCEL,'),
+    );
+    expect(mekaLogsHandler).toMatch(/readMekaWorkspaceServerLogsRequest\(payload\)[\s\S]*ownerGeneration === input\.ownerGeneration[\s\S]*if \(!mekaOwnerCurrent\(\)\)[\s\S]*service\(\)\.mekaWorkspaceServerLogs/);
   });
 
   it('main handler 统一校验来源、统一映射失败码，且通道名不硬编码', () => {

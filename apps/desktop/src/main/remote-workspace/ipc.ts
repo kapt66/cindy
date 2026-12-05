@@ -50,11 +50,14 @@ import {
 } from '../../shared/psb-workspace-vcs.js';
 import {
   readPsbWorkspaceServerActionInput,
+  readMekaWorkspaceServerLogsRequest,
+  isMekaWorkspaceServerLogRequestId,
   readPsbWorkspaceServerOperationId,
   readPsbWorkspaceServerWorkspaceId,
   type PsbWorkspaceServerActionResult,
   type PsbWorkspaceServerOperationViewResult,
   type PsbWorkspaceServerStatusResult,
+  type MekaWorkspaceServerLogsResult,
 } from '../../shared/psb-workspace-server.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { MEKA_WORKSPACE_VCS_CHANNEL, readMekaVcsRequest } from '../../shared/meka-workspace-vcs.js';
@@ -65,6 +68,7 @@ import {
   readMekaWorkspaceReleasePayload,
 } from './mekaWorkspaceRelease.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import {
   optionalString,
   requireBoolean,
@@ -661,6 +665,36 @@ export function registerPsbRemoteIpc(
     const workspaceId = readPsbWorkspaceServerWorkspaceId(requireObject(payload)['workspaceId']);
     if (!workspaceId) throwIpcError('INVALID_PARAMS', 'Invalid workspace id');
     return (await service().workspaceServerStatus(workspaceId)) satisfies PsbWorkspaceServerStatusResult;
+  });
+
+  const mekaLogRequests = new Map<number, { id?: string; controller: AbortController }>();
+  handleInvoke(PSB_ADMIN_CHANNELS.MEKA_SERVER_LOGS, async ({ sender }, payload) => {
+    const input = readMekaWorkspaceServerLogsRequest(payload);
+    if (!input) throwIpcError('INVALID_PARAMS', 'Invalid workspace server logs request');
+    const mekaOwnerCurrent = () => !isAppSessionBoundaryPending() &&
+      getActiveDataOwnerPushStamp().ownerGeneration === input.ownerGeneration;
+    if (!mekaOwnerCurrent()) throwIpcError('PRECONDITION_FAILED', 'Workspace server logs owner changed');
+    if (sender.isDestroyed()) return { kind: 'failed', reason: 'auth' } satisfies MekaWorkspaceServerLogsResult;
+    const mekaRead = { id: input.mekaRequestId, controller: new AbortController() };
+    const mekaAbort = () => mekaRead.controller.abort();
+    mekaLogRequests.get(sender.id)?.controller.abort();
+    mekaLogRequests.set(sender.id, mekaRead);
+    sender.once('destroyed', mekaAbort);
+    const mekaUnsubscribe = onAppSessionInvalidated(mekaAbort);
+    try {
+      const result = await service().mekaWorkspaceServerLogs(input, mekaRead.controller.signal);
+      return (!mekaOwnerCurrent() || mekaRead.controller.signal.aborted
+        ? { kind: 'failed', reason: 'auth' } : result) satisfies MekaWorkspaceServerLogsResult;
+    } finally {
+      mekaUnsubscribe();
+      sender.removeListener('destroyed', mekaAbort);
+      if (mekaLogRequests.get(sender.id) === mekaRead) mekaLogRequests.delete(sender.id);
+    }
+  });
+  handleInvoke(PSB_ADMIN_CHANNELS.MEKA_SERVER_LOGS_CANCEL, ({ sender }, payload) => {
+    if (!isMekaWorkspaceServerLogRequestId(payload)) throwIpcError('INVALID_PARAMS', 'Invalid workspace server logs request id');
+    const mekaRead = mekaLogRequests.get(sender.id);
+    if (mekaRead?.id === payload) mekaRead.controller.abort();
   });
 
   handleInvoke(PSB_ADMIN_CHANNELS.SERVER_ACTION, async (_event, payload) => {

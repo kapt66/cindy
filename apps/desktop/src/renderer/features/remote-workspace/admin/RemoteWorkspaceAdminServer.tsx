@@ -9,7 +9,7 @@
  * ## 数据与动作边界
  *
  * - 数据全部来自 `useWorkspaceServer`（main → PSB → 客户端）；组件不拼路径、不读 PSB 数据。
- * - 构建 / 启停 / 配置 / 写 Unity 地址都走 `useMekaExecutionTask` 的统一执行窗口；操作中
+ * - 构建 / 启停 / 配置 / 写 Unity 地址共用 `useMekaExecutionTask`；启动在日志窗口显示进度与结果。操作中
  *   2 秒轮询进度，空闲 30 秒刷新状态。
  * - 读状态失败只 toast + 保留上一份状态；面板内不摆临时错误条（用户 2026-11-27 口径：
  *   临时提示不占布局）。只有持久状态与表单校验留在页面里。
@@ -17,8 +17,8 @@
  *   `occupyRequired` 路径弹「确认 → 占用 → 只重试一次」。
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Play, RefreshCw, Server, Settings2, Square, TriangleAlert } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { FileText, Play, RefreshCw, Server, Settings2, Square, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -27,15 +27,24 @@ import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
+import { cn } from '@/lib/utils';
 
 import {
   psbAdminContextCanOperate,
   psbAdminContextIsStale,
   type PsbWorkspaceAdminContext,
 } from '../../../../shared/psb-workspace-admin';
+import { PSB_WORKSPACE_SERVER_LIMITS } from '../../../../shared/psb-workspace-server';
+import { mekaExecutionLogText, type MekaExecutionTaskReport, type MekaExecutionTaskResult } from '../operations/useMekaExecutionTask';
 import { AdminEmptyState } from './AdminEmptyState';
+import { MekaWorkspaceServerLogsDialog, type MekaWorkspaceServerStartProgress } from './MekaWorkspaceServerLogsDialog';
 import type {
   WorkspaceServerConfigInput,
   WorkspaceServerState,
@@ -192,6 +201,7 @@ export function RemoteWorkspaceAdminServerView({
   context,
   compact = false,
   server,
+  visible,
 }: RemoteWorkspaceAdminServerViewProps) {
   const { t, i18n } = useTranslation();
   // stale 时页面只显示降级空态；父级已把 visible 关掉时这里不再重复读。
@@ -200,6 +210,12 @@ export function RemoteWorkspaceAdminServerView({
   const [form, setForm] = useState<ConfigFormState>(() => initialForm(server.status));
   const [attemptedSave, setAttemptedSave] = useState(false);
   const previousWorkspaceId = useRef(context.workspaceId);
+  const mekaOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
+  const mekaLogsScope = JSON.stringify([context.workspaceId, mekaOwner.dataOwnerId, mekaOwner.generation]);
+  const [mekaLogsOpen, setMekaLogsOpen] = useState<{ scope: string; opener: HTMLButtonElement }>();
+  const [mekaStartProgress, setMekaStartProgress] = useState<MekaWorkspaceServerStartProgress & { scope: string }>();
+  const mekaLogsButton = useRef<HTMLButtonElement>(null);
+  const mekaStartInFlight = useRef<string | null>(null);
 
   // 父级虽已用 key 重挂，这里仍兜底：直接复用组件（测试 / 其他入口）切工作区时，
   // 未保存的 A 配置、编辑态与校验错误都不能带到 B。
@@ -312,8 +328,8 @@ export function RemoteWorkspaceAdminServerView({
   const configureDisabled = !canOperate || busy || !configurable;
   const unityDisabled = !canOperate || busy || !hasConfig || !status?.unity;
 
-  const run = (action: 'build' | 'start' | 'stop') => {
-    void server.runAction(action);
+  const openMekaLogs = (opener: HTMLButtonElement) => {
+    setMekaLogsOpen({ scope: mekaLogsScope, opener });
   };
 
   const writeUnityAddress = async () => {
@@ -329,21 +345,58 @@ export function RemoteWorkspaceAdminServerView({
     }
   };
 
-  const startWithBuild = async () => {
+  const startWithMekaLogs = async (opener: HTMLButtonElement) => {
+    if (!visible || startDisabled || mekaStartInFlight.current === mekaLogsScope) return;
+    mekaStartInFlight.current = mekaLogsScope;
+    openMekaLogs(opener);
     const buildState = status?.build;
     // 没有远端 config 时不先在 Cindy 端拼构建：start 会由远端 ensure 默认配置并启动。
     const needsBuild =
+      compact &&
       !!status?.config &&
       (!buildState ||
         buildState.state !== 'succeeded' ||
         (!!buildState.head &&
           !!status?.checkout?.head &&
           buildState.head !== status.checkout.head));
-    if (needsBuild) {
-      const built = await server.runAction('build');
-      if (built?.outcome !== 'succeeded') return;
+    const requestedAction = t(needsBuild ? 'remoteWorkspace.server.actionBuild' : 'remoteWorkspace.server.actionStart');
+    setMekaStartProgress({
+      scope: mekaLogsScope,
+      message: t('remoteWorkspace.server.operationRequested', { action: requestedAction }),
+      lines: [],
+    });
+    const updateMekaProgress = (
+      update: (current: MekaWorkspaceServerStartProgress) => MekaWorkspaceServerStartProgress,
+    ) => {
+      if (!isDataOwnerGenerationCurrent(mekaOwner)) return;
+      setMekaStartProgress((current) => current?.scope === mekaLogsScope
+        ? { ...update(current), scope: mekaLogsScope }
+        : current);
+    };
+    const mekaReport = ({ message, progress, log }: MekaExecutionTaskReport) => {
+      const line = log ? mekaExecutionLogText(log) : '';
+      updateMekaProgress((current) => ({
+        ...current,
+        message: message ?? current.message,
+        progress: progress ?? current.progress,
+        lines: line ? [...current.lines.slice(1 - PSB_WORKSPACE_SERVER_LIMITS.maxProgressEvents), line] : current.lines,
+      }));
+    };
+    let result: MekaExecutionTaskResult | undefined;
+    try {
+      if (needsBuild) result = await server.runAction('build', { mekaReport });
+      if (!needsBuild || result?.outcome === 'succeeded') {
+        if (needsBuild) updateMekaProgress((current) => ({ ...current, progress: undefined }));
+        result = await server.runAction('start', { mekaReport });
+      }
+      updateMekaProgress((current) => ({
+        ...current,
+        message: result?.message ?? t('remoteWorkspace.server.operationUnknown'),
+        outcome: result?.outcome ?? 'unknown',
+      }));
+    } finally {
+      if (mekaStartInFlight.current === mekaLogsScope) mekaStartInFlight.current = null;
     }
-    await server.runAction('start');
   };
 
   const openConfig = () => {
@@ -558,7 +611,10 @@ export function RemoteWorkspaceAdminServerView({
       <div
         role="group"
         aria-label={t('remoteWorkspace.server.title')}
-        className="flex h-9 shrink-0 flex-nowrap items-center gap-1 overflow-hidden border-b border-[var(--border-default)] px-2"
+        className={cn(
+          'flex shrink-0 items-center gap-x-1 border-b border-[var(--border-default)] px-2',
+          compact ? 'min-h-9 flex-wrap whitespace-nowrap py-1.5' : 'h-9 flex-nowrap overflow-hidden',
+        )}
       >
         {!compact ? (
           <Button
@@ -569,7 +625,7 @@ export function RemoteWorkspaceAdminServerView({
             tone="quiet"
             data-testid="remote-workspace-admin-server-build"
             disabled={buildDisabled}
-            onClick={() => run('build')}
+            onClick={() => void server.runAction('build')}
           >
             {t('remoteWorkspace.server.actionBuild')}
           </Button>
@@ -583,13 +639,10 @@ export function RemoteWorkspaceAdminServerView({
           data-testid="remote-workspace-admin-server-start-stop"
           className={compact ? 'px-1 text-10' : undefined}
           disabled={running || starting || stopping ? stopDisabled : startDisabled}
-          onClick={() =>
-            void (running || starting
-              ? server.runAction('stop')
-              : compact
-                ? startWithBuild()
-                : run('start'))
-          }
+          onClick={(event) => {
+            if (running || starting) void server.runAction('stop');
+            else void startWithMekaLogs(event.currentTarget);
+          }}
         >
           {running || starting ? (
             <Square size={compact ? 10 : 13} aria-hidden />
@@ -599,6 +652,19 @@ export function RemoteWorkspaceAdminServerView({
           {running || starting
             ? t('remoteWorkspace.server.actionStop')
             : t('remoteWorkspace.server.actionStart')}
+        </Button>
+        <Button
+          ref={mekaLogsButton}
+          type="button"
+          size="xs"
+          compact
+          variant="secondary"
+          tone="quiet"
+          className={compact ? 'px-1 text-10' : undefined}
+          onClick={(event) => openMekaLogs(event.currentTarget)}
+        >
+          <FileText size={compact ? 10 : 13} aria-hidden />
+          {t('remoteWorkspace.server.mekaLogs.action')}
         </Button>
         <Tip
           text={
@@ -663,7 +729,7 @@ export function RemoteWorkspaceAdminServerView({
             </PopoverContent>
           </Popover>
         ) : null}
-        <div className="ml-auto flex min-w-0 items-center gap-1.5">
+        <div className={cn('ml-auto flex min-w-0 items-center gap-1.5', compact && 'max-w-full shrink-0')}>
           {/* 持久状态：状态词 + 需要占用/降级说明；临时错误一律 toast。 */}
           <span
             data-testid="remote-workspace-admin-server-status"
@@ -688,6 +754,7 @@ export function RemoteWorkspaceAdminServerView({
             compact
             variant="secondary"
             tone="quiet"
+            className={compact ? 'size-6 p-0' : undefined}
             aria-label={t('remoteWorkspace.server.actionRefresh')}
             data-testid="remote-workspace-admin-server-refresh"
             disabled={busy}
@@ -698,6 +765,20 @@ export function RemoteWorkspaceAdminServerView({
         </div>
       </div>
       {server.dialog}
+      {visible && mekaLogsOpen?.scope === mekaLogsScope ? (
+        <MekaWorkspaceServerLogsDialog
+          workspaceId={context.workspaceId}
+          mekaOccupancyRevision={server.mekaOccupancyRevision}
+          mekaLegacyProcessNames={status.runtime?.services.map(({ name }) => name) ?? []}
+          operation={mekaStartProgress?.scope === mekaLogsScope ? mekaStartProgress : undefined}
+          onClose={() => setMekaLogsOpen(undefined)}
+          restoreFocusTarget={() => {
+            if (!isDataOwnerGenerationCurrent(mekaOwner) || previousWorkspaceId.current !== context.workspaceId) return null;
+            const { opener } = mekaLogsOpen;
+            return opener.isConnected && !opener.disabled ? opener : mekaLogsButton.current;
+          }}
+        />
+      ) : null}
       <div className={compact ? 'p-2.5' : 'min-h-0 flex-1 overflow-y-auto p-2.5'}>
         {compact ? (
           <div data-testid="remote-workspace-admin-server-facts-compact" className="space-y-2">

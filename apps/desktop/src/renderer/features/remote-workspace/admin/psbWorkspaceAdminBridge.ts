@@ -40,6 +40,8 @@ import {
   readPsbAdminStreamStatus,
 } from '../../../../shared/psb-workspace-admin';
 import type {
+  MekaWorkspaceServerLogsRequest,
+  MekaWorkspaceServerLogsResult,
   PsbAdminWorkspaceServerBridge,
   PsbWorkspaceServerActionInput,
   PsbWorkspaceServerActionResult,
@@ -72,6 +74,8 @@ export interface PsbWorkspaceAdminBridge {
    * 缺省时页面显示「此版本暂不支持服务器管理」，不影响客户端管理（串流）那一半。
    */
   serverStatus?(input: { workspaceId: string }): Promise<PsbWorkspaceServerStatusResult>;
+  mekaServerLogs?(input: MekaWorkspaceServerLogsRequest): Promise<MekaWorkspaceServerLogsResult>;
+  mekaCancelServerLogs?(mekaRequestId: string): Promise<void>;
   serverAction?(input: PsbWorkspaceServerActionInput): Promise<PsbWorkspaceServerActionResult>;
   serverOperation?(input: {
     workspaceId: string;
@@ -168,6 +172,12 @@ export function tryGetPsbWorkspaceAdminBridge(): PsbWorkspaceAdminBridge | null 
   // 服务器管理是加性方法：不并回 `PsbRemoteBridge`（并行改动线维护），用扩展接口探测后挂到
   // 管理桥上。旧 preload 缺任意一条就整组不挂——避免「状态能读、动作没有」的半可用面板。
   const serverBridge = bridge as unknown as Partial<PsbAdminWorkspaceServerBridge>;
+  if (typeof serverBridge.mekaWorkspaceServerLogs === 'function') {
+    wrapper.mekaServerLogs = (input) => serverBridge.mekaWorkspaceServerLogs!(input);
+  }
+  if (typeof serverBridge.mekaCancelWorkspaceServerLogs === 'function') {
+    wrapper.mekaCancelServerLogs = (mekaRequestId) => serverBridge.mekaCancelWorkspaceServerLogs!(mekaRequestId);
+  }
   if (
     typeof serverBridge.workspaceServerStatus === 'function' &&
     typeof serverBridge.workspaceServerAction === 'function' &&

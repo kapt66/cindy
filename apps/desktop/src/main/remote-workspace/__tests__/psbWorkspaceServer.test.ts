@@ -9,6 +9,7 @@
  *   写不重放、token 只重签一次）；PSB `remote-workspace-server.ts` / `remote-workspace-vcs.ts`
  *   的动作闭集与 confirm 规则。
  * - 最小失败输入：旧 PSB 404、403 未占用、push 未确认、diff 操作 failed。
+ * - 日志覆盖缺口：此前没有读口。验证无选择只取清单、选中读取、越界响应拒绝、账号变化不交付旧正文。
  * - tier：unit（假 fetch，无真实网络/Electron）。
  */
 
@@ -16,11 +17,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AuthState } from '../../authManager';
 import { createPsbApi, PsbClientError } from '../psbClient';
+import { PSB_HTTP_MAX_RESPONSE_BYTES } from '../psbClient';
+import { readMekaWorkspaceServerLogsRequest, readMekaWorkspaceServerLogsResult } from '../../../shared/psb-workspace-server';
 import type { PsbConnectionTokenPort } from '../psbAuth';
 
 const AUTH_STATE = {
   isAuthenticated: true,
   dataOwnerId: 'owner-1',
+  ownerGeneration: 1,
   user: { id: 'membership-1', membershipKind: 'org', orgSlug: 'xd' },
 } as unknown as AuthState;
 
@@ -78,6 +82,186 @@ const STATUS = {
 } as const;
 
 describe('psbClient 服务器管理', () => {
+  it('rejects missing or stale log generations before issuing a token or HTTP request', async () => {
+    const mekaFetch = vi.fn();
+    const mekaTokens = { getToken: vi.fn(), invalidate: vi.fn() };
+    const api = createPsbApi({
+      fetch: mekaFetch, getAuthState: () => ({ ...AUTH_STATE, ownerGeneration: 2 }), tokens: mekaTokens, logger: LOGGER,
+    });
+    // @ts-expect-error A stale preload can omit this required generation.
+    await expect(api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1' })).rejects.toThrow('INVALID_PARAMS');
+    await expect(api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1', ownerGeneration: 1 }))
+      .resolves.toEqual({ kind: 'failed', reason: 'auth' });
+    expect(mekaTokens.getToken).not.toHaveBeenCalled();
+    expect(mekaFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([['1agent', false], ['Zagent', false], ['a'.repeat(64), true], ['a'.repeat(65), false]])(
+    'matches the PSB service grammar for request and directory name %s',
+    (mekaService, mekaValid) => {
+      expect(Boolean(readMekaWorkspaceServerLogsRequest({
+        workspaceId: 'ws-1', ownerGeneration: 1, service: mekaService,
+      }))).toBe(mekaValid);
+      expect(Boolean(readMekaWorkspaceServerLogsResult({ supported: true, services: [mekaService], selected: null }))).toBe(mekaValid);
+    },
+  );
+
+  it('cancels a chunked reply as soon as it crosses the response budget', async () => {
+    const mekaCancel = vi.fn();
+    const mekaBlock = new Uint8Array(PSB_HTTP_MAX_RESPONSE_BYTES / 2);
+    let mekaPulls = 0;
+    const mekaBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        mekaPulls++;
+        if (mekaPulls <= 8) controller.enqueue(mekaBlock);
+        else controller.close();
+      },
+      cancel: mekaCancel,
+    }, { highWaterMark: 0 });
+    const api = makeApi(async () => new Response(mekaBody));
+    await expect(api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1', ownerGeneration: 1 }))
+      .resolves.toEqual({ kind: 'failed', reason: 'invalid' });
+    expect(mekaCancel).toHaveBeenCalledOnce();
+    expect(mekaPulls).toBe(3);
+  });
+
+  it('reads only one workspace and selected service using the signed Cindy endpoint', async () => {
+    const services = ['zbmaker', 'zagent', 'zplatform'];
+    const waiting = { service: 'zagent', lines: [], state: 'waiting', truncated: false };
+    const fetch = vi.fn(async (input: string) => jsonResponse(200, {
+      data: { supported: true, services, selected: new URL(input).search ? waiting : null },
+    }));
+    const api = makeApi(fetch);
+    await expect(api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1', ownerGeneration: 1 })).resolves.toEqual({ kind: 'ready', services, selected: null });
+    await expect(api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1', ownerGeneration: 1, service: 'zagent' })).resolves.toEqual({ kind: 'ready', services, selected: waiting });
+    expect(fetch.mock.calls.map(([url]) => new URL(url).pathname + new URL(url).search)).toEqual([
+      '/api/cindy/remote/workspaces/ws-1/server/logs',
+      '/api/cindy/remote/workspaces/ws-1/server/logs?service=zagent',
+    ]);
+    expect(fetch).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({
+      method: 'GET', redirect: 'error', headers: expect.objectContaining({ authorization: 'Bearer token-1' }),
+    }));
+    await expect(api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1', ownerGeneration: 1, service: '../zagent.log' })).rejects.toThrow('INVALID_PARAMS');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [404, { error: { code: 'NOT_FOUND', message: 'No route for GET /api/cindy/remote/workspaces/ws-1/server/logs.' } }, { kind: 'unsupported' }],
+    [404, { error: { code: 'NOT_FOUND', message: 'Workspace not found' } }, { kind: 'failed', reason: 'not-found' }],
+    [404, { error: { code: 'NOT_FOUND', message: 'No route for GET /api/cindy/remote/workspaces/other/server/logs.' } }, { kind: 'failed', reason: 'not-found' }],
+    [404, { error: { code: 'NOT_FOUND', message: '工作区不存在，或已经被删除。' } }, { kind: 'failed', reason: 'not-found' }],
+    [404, { statusCode: 404, error: 'Not Found', message: 'Route not found' }, { kind: 'unsupported' }],
+    [404, undefined, { kind: 'unsupported' }],
+    [400, { error: { code: 'BAD_REQUEST', message: '未知的服务器进程。' } }, { kind: 'failed', reason: 'unknown-service' }],
+    [400, { error: { code: 'UNKNOWN_SERVICE' } }, { kind: 'failed', reason: 'unknown-service' }],
+    [403, { error: { code: 'FORBIDDEN', message: '这个 Cindy 身份不能访问该接口。' } }, { kind: 'unsupported' }],
+    [403, { code: 'FORBIDDEN', message: '这个 Cindy 身份不能访问该接口。' }, { kind: 'failed', reason: 'forbidden' }],
+    [403, { error: { code: 'FORBIDDEN', message: '这个 Cindy 身份不能访问该接口。 ' } }, { kind: 'failed', reason: 'forbidden' }],
+    [403, { error: { code: 'FORBIDDEN', message: '这个 Cindy 身份不能访问该接口。', details: { code: 'WORKSPACE_NOT_OCCUPIED' } } }, { kind: 'failed', reason: 'not-occupied' }],
+    [403, { error: { code: 'FORBIDDEN', message: 'sensitive server error body' } }, { kind: 'failed', reason: 'forbidden' }],
+    [409, { error: { code: 'CLIENT_OFFLINE' } }, { kind: 'failed', reason: 'unavailable' }],
+    [403, { error: { code: 'FORBIDDEN', details: { code: 'WORKSPACE_NOT_OCCUPIED' } } }, { kind: 'failed', reason: 'not-occupied' }],
+    [409, { error: { code: 'WORKSPACE_OCCUPIED_BY_OTHER' } }, { kind: 'failed', reason: 'forbidden' }],
+    [409, { error: { code: 'CONFLICT', details: { code: 'RELEASE_IN_PROGRESS' } } }, { kind: 'failed', reason: 'forbidden' }],
+    [409, { error: { code: 'CONFLICT' } }, { kind: 'failed', reason: 'unavailable' }],
+    [200, { data: { supported: false, services: [], selected: null } }, { kind: 'unsupported' }],
+  ])('classifies the log response %s without returning remote errors as log lines', async (status, body, expected) => {
+    const api = makeApi(async () => body === undefined ? new Response(null, { status }) : jsonResponse(status, body));
+    await expect(api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1', ownerGeneration: 1 })).resolves.toEqual(expected);
+  });
+
+  it('matches the PSB route-miss message for a selected-service URL', async () => {
+    const api = makeApi(async () => jsonResponse(404, {
+      error: { code: 'NOT_FOUND', message: 'No route for GET /api/cindy/remote/workspaces/ws-1/server/logs?service=zagent.' },
+    }));
+    await expect(api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1', ownerGeneration: 1, service: 'zagent' }))
+      .resolves.toEqual({ kind: 'unsupported' });
+  });
+
+  it.each([
+    { service: 'zplatform', lines: ['other service'], state: 'ready', truncated: false },
+    { service: 'zagent', lines: Array.from({ length: 121 }, () => 'line'), state: 'ready', truncated: true },
+    { service: 'zagent', lines: ['😀'.repeat(1025)], state: 'ready', truncated: false },
+    { service: 'zagent', lines: ['unexpected data'], state: 'waiting', truncated: false },
+  ])('rejects a mismatched or out-of-contract selected log snapshot', async (selected) => {
+    const api = makeApi(async () => jsonResponse(200, { data: { supported: true, services: ['zagent', 'zplatform'], selected } }));
+    await expect(api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1', ownerGeneration: 1, service: 'zagent' })).resolves.toEqual({ kind: 'failed', reason: 'invalid' });
+  });
+
+  it('coalesces concurrent reads and drops log content when the signed-in owner changes', async () => {
+    let auth = { ...AUTH_STATE, ownerGeneration: 1 };
+    const response = Promise.withResolvers<Response>();
+    const dispatched = Promise.withResolvers<void>();
+    const fetch = vi.fn(() => { dispatched.resolve(); return response.promise; });
+    const api = createPsbApi({ fetch, getAuthState: () => auth, tokens: makeTokens(), logger: LOGGER });
+    const input = { workspaceId: 'ws-1', service: 'zagent', ownerGeneration: 1 };
+    const first = api.mekaWorkspaceServerLogs(input);
+    const duplicate = api.mekaWorkspaceServerLogs(input);
+    await dispatched.promise;
+    auth = { ...auth, ownerGeneration: 2 };
+    response.resolve(jsonResponse(200, { data: { supported: true, services: ['zagent'], selected: {
+      service: 'zagent', lines: ['previous owner output'], state: 'ready', truncated: false,
+    } } }));
+    await expect(Promise.all([first, duplicate])).resolves.toEqual([
+      { kind: 'failed', reason: 'auth' }, { kind: 'failed', reason: 'auth' },
+    ]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('honours Retry-After for the same workspace across directory and selected-service requests', async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const limited = new Response('{}', { status: 429, headers: { 'Retry-After': '45' } });
+    const fetch = vi.fn(async () => jsonResponse(200, { data: { supported: false, services: [], selected: null } }))
+      .mockResolvedValueOnce(limited);
+    const api = makeApi(fetch);
+    const expected = { kind: 'failed', reason: 'rate-limited', retryAt: now + 45_000 };
+    await expect(api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1', ownerGeneration: 1 })).resolves.toEqual(expected);
+    await vi.advanceTimersByTimeAsync(44_999);
+    await expect(api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1', ownerGeneration: 1, service: 'zagent' })).resolves.toEqual(expected);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1', ownerGeneration: 1 })).resolves.toEqual({ kind: 'unsupported' });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not invalidate or reissue a new account token when an old log request returns 401 late', async () => {
+    let auth = { ...AUTH_STATE, ownerGeneration: 1 };
+    const old = Promise.withResolvers<Response>();
+    const dispatched = Promise.withResolvers<void>();
+    const tokens: PsbConnectionTokenPort = {
+      getToken: vi.fn(async ({ membershipId }) => `token-${membershipId}`), invalidate: vi.fn(),
+    };
+    const fetch = vi.fn(async (_input: string, init: RequestInit) => {
+      if (new Headers(init.headers).get('authorization') === 'Bearer token-membership-1') {
+        dispatched.resolve();
+        return old.promise;
+      }
+      return jsonResponse(200, { data: { supported: true, services: ['zagent'], selected: null } });
+    });
+    const api = createPsbApi({ fetch, getAuthState: () => auth, tokens, logger: LOGGER });
+    const pending = api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1', ownerGeneration: 1 });
+    await dispatched.promise;
+    auth = { ...auth, dataOwnerId: 'owner-2', ownerGeneration: 2, user: { ...auth.user!, id: 'membership-2' } };
+    await expect(api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1', ownerGeneration: 2 })).resolves.toEqual({ kind: 'ready', services: ['zagent'], selected: null });
+    old.resolve(jsonResponse(401, { error: { code: 'AUTH_EXPIRED' } }));
+    await expect(pending).resolves.toEqual({ kind: 'failed', reason: 'auth' });
+    expect(tokens.invalidate).not.toHaveBeenCalled();
+    expect(tokens.getToken).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('reissues the current account token once when the current log request returns 401', async () => {
+    const fetch = vi.fn(async () => jsonResponse(200, { data: { supported: true, services: ['zagent'], selected: null } }))
+      .mockResolvedValueOnce(jsonResponse(401, { error: { code: 'AUTH_EXPIRED' } }));
+    const tokens = { getToken: vi.fn(async () => 'token'), invalidate: vi.fn() };
+    const api = createPsbApi({ fetch, getAuthState: () => AUTH_STATE, tokens, logger: LOGGER });
+    await expect(api.mekaWorkspaceServerLogs({ workspaceId: 'ws-1', ownerGeneration: 1 })).resolves.toEqual({ kind: 'ready', services: ['zagent'], selected: null });
+    expect(tokens.invalidate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ membershipId: 'membership-1' }));
+    expect(tokens.getToken).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('读状态：接受 `{status}` 外壳；旧 PSB 404 → unsupported；网络失败 → unavailable', async () => {
     const ok = makeApi(async () => jsonResponse(200, { data: { status: STATUS } }));
     await expect(ok.workspaceServerStatus('ws-1')).resolves.toEqual({ kind: 'ready', status: STATUS });

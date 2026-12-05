@@ -88,6 +88,8 @@ import type {
   PsbWorkspaceServerActionResult,
   PsbWorkspaceServerOperationViewResult,
   PsbWorkspaceServerStatusResult,
+  MekaWorkspaceServerLogsRequest,
+  MekaWorkspaceServerLogsResult,
 } from '../../shared/psb-workspace-server.js';
 import type { MekaWorkspaceReleaseBridge } from '../../shared/meka-workspace-release.js';
 import {
@@ -148,6 +150,7 @@ export interface PsbRemoteService {
    * main 不自动占用）；`workspaceServerOperation` 只轮询操作记录，**不重放写**。
    */
   workspaceServerStatus(workspaceId: string): Promise<PsbWorkspaceServerStatusResult>;
+  mekaWorkspaceServerLogs(input: MekaWorkspaceServerLogsRequest, signal?: AbortSignal): Promise<MekaWorkspaceServerLogsResult>;
   workspaceServerAction(input: PsbWorkspaceServerActionInput): Promise<PsbWorkspaceServerActionResult>;
   workspaceServerOperation(input: {
     workspaceId: string;
@@ -535,6 +538,7 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
     },
     mekaWorkspaceVcs: (input) => api.mekaWorkspaceVcs(input),
     workspaceServerStatus: (workspaceId) => api.workspaceServerStatus(workspaceId),
+    mekaWorkspaceServerLogs: (input, signal) => api.mekaWorkspaceServerLogs(input, signal),
     workspaceServerAction: (input) => api.workspaceServerAction(input),
     workspaceServerOperation: (input) => api.workspaceServerOperation(input),
     readWorkspaceVcsNotice: (workspaceId) => vcsNotices.read(workspaceId),

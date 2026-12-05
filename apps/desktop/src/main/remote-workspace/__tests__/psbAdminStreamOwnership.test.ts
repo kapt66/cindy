@@ -26,6 +26,7 @@
  *   广播，未观看的第三个窗口也会收到一条它不该看到的「关闭」；④ start 在途时 sender 被销毁 →
  *   若照样登记 owner，之后最后一个观看者离开时 `streamStop` 不会被调用。
  * - tier：unit（`electron` 用替身；无真实窗口 / PSB / 网络）。
+ * - 日志 IPC 覆盖缺口：新读口必须先通过来源校验，再验工作区与服务标识，禁止接收远端路径参数。
  * - 实测耗时：单独运行约 1.8s（其中 6 条用例 <10ms；其余为 vitest 启动与模块加载）。
  */
 
@@ -41,6 +42,10 @@ const host = vi.hoisted(() => ({
     streamStop: vi.fn(),
   },
   mekaWorkspaceVcs: vi.fn(),
+  mekaWorkspaceServerLogs: vi.fn(),
+  mekaOwnerGeneration: 2,
+  mekaLogInvalidations: new Set<() => void>(),
+  assertTrustedAppRendererEvent: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -61,7 +66,7 @@ vi.mock('electron', () => ({
 
 // 来源校验 / 受信窗口判据：被测逻辑是账本与投递，不是安全边界（后者有自己的单测）。
 vi.mock('../../security/trustedAppRenderer.js', () => ({
-  assertTrustedAppRendererEvent: () => {},
+  assertTrustedAppRendererEvent: host.assertTrustedAppRendererEvent,
   isTrustedAppRendererWindow: (win: Record<string, unknown>) => win['trusted'] !== false,
 }));
 
@@ -80,7 +85,19 @@ vi.mock('../../maker-host/psb-workspace-session-release.js', () => ({
   retryPendingWorkspaceReleases: vi.fn(),
 }));
 vi.mock('../streamCaptureRuntime.js', () => ({ updatePsbStreamCapture: () => {} }));
-vi.mock('../index.js', () => ({ getPsbRemoteService: () => ({ mekaWorkspaceVcs: host.mekaWorkspaceVcs }) }));
+vi.mock('../../appSessionState.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../appSessionState.js')>(),
+  getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: host.mekaOwnerGeneration }),
+  isAppSessionBoundaryPending: () => false,
+  onAppSessionInvalidated: (listener: () => void) => {
+    host.mekaLogInvalidations.add(listener);
+    return () => host.mekaLogInvalidations.delete(listener);
+  },
+}));
+vi.mock('../index.js', () => ({ getPsbRemoteService: () => ({
+  mekaWorkspaceVcs: host.mekaWorkspaceVcs,
+  mekaWorkspaceServerLogs: host.mekaWorkspaceServerLogs,
+}) }));
 
 import { MEKA_WORKSPACE_VCS_CHANNEL } from '../../../shared/meka-workspace-vcs';
 import { PSB_ADMIN_CHANNELS } from '../../../shared/psb-workspace-admin';
@@ -126,7 +143,7 @@ function addWindow(id: number): {
 
 /** `ipcMain.handle` 收到的最小 invoke 事件面（只用到 sender.id / sender.once / sender.isDestroyed）。 */
 function invokeEvent(id: number): Record<string, unknown> {
-  return { sender: { id, once: () => {}, isDestroyed: () => destroyedSenders.has(id) } };
+  return { sender: { id, once: () => {}, removeListener: () => {}, isDestroyed: () => destroyedSenders.has(id) } };
 }
 
 /**
@@ -159,6 +176,10 @@ beforeEach(() => {
   host.admin.streamStart.mockReset();
   host.admin.streamStop.mockReset();
   host.mekaWorkspaceVcs.mockReset();
+  host.mekaWorkspaceServerLogs.mockReset();
+  host.mekaOwnerGeneration = 2;
+  host.mekaLogInvalidations.clear();
+  host.assertTrustedAppRendererEvent.mockReset();
   host.admin.streamStop.mockResolvedValue(undefined);
   // 生产语义：每次 start 返回**同一条**观看端绑定（工作区级订阅复用桌面访问会话）。
   host.admin.streamStart.mockImplementation(async (workspaceId: string) => ({
@@ -167,6 +188,50 @@ beforeEach(() => {
     viewerSessionId: `viewer-${workspaceId}`,
   }));
   registerPsbRemoteIpc();
+});
+
+it('only forwards server log reads from a trusted sender with a workspace id and service name', async () => {
+  const invoke = handler(PSB_ADMIN_CHANNELS.MEKA_SERVER_LOGS);
+  const event = invokeEvent(501);
+  const input = { workspaceId: 'ws', service: 'zagent', ownerGeneration: 2 };
+  host.assertTrustedAppRendererEvent.mockImplementationOnce(() => { throw new Error('Untrusted sender'); });
+  await expect(invoke(event, input)).rejects.toThrow('Untrusted sender');
+  for (const invalid of [{ workspaceId: 'ws' }, { ...input, ownerGeneration: 0 },
+    { ...input, path: '/logs/zagent.log' }, { ...input, service: '../zagent' }, { ...input, workspaceId: 'other/ws' }]) {
+    await expect(invoke(event, invalid)).rejects.toThrow('INVALID_PARAMS');
+  }
+  await expect(invoke(event, { ...input, ownerGeneration: 1 })).rejects.toThrow('PRECONDITION_FAILED');
+  expect(host.mekaWorkspaceServerLogs).not.toHaveBeenCalled();
+  const result = { kind: 'ready', services: ['zagent'], selected: { service: 'zagent', lines: ['line'], state: 'ready', truncated: false } };
+  host.mekaWorkspaceServerLogs.mockResolvedValue(result);
+  await expect(invoke(event, input)).resolves.toEqual(result);
+  expect(host.mekaWorkspaceServerLogs).toHaveBeenCalledExactlyOnceWith(input, expect.any(AbortSignal));
+});
+
+it('cancels only the matching window request and aborts all remaining old-owner requests on invalidation', async () => {
+  const mekaRead = handler(PSB_ADMIN_CHANNELS.MEKA_SERVER_LOGS);
+  const mekaCancel = handler(PSB_ADMIN_CHANNELS.MEKA_SERVER_LOGS_CANCEL);
+  host.mekaWorkspaceServerLogs.mockImplementation((_input, signal: AbortSignal) =>
+    new Promise(resolve => signal.addEventListener('abort', () => resolve({ kind: 'failed', reason: 'auth' }), { once: true })));
+  const mekaInput = { workspaceId: 'ws', ownerGeneration: 2 };
+  const mekaFirst = mekaRead(invokeEvent(501), { ...mekaInput, mekaRequestId: 'first' });
+  const mekaOther = mekaRead(invokeEvent(502), { ...mekaInput, mekaRequestId: 'other' });
+  const [mekaFirstSignal, mekaOtherSignal] = host.mekaWorkspaceServerLogs.mock.calls.map(([, signal]) => signal as AbortSignal);
+  await mekaCancel(invokeEvent(502), 'first');
+  expect(mekaFirstSignal.aborted).toBe(false);
+  const mekaReplacement = mekaRead(invokeEvent(501), { ...mekaInput, mekaRequestId: 'replacement' });
+  const mekaReplacementSignal = host.mekaWorkspaceServerLogs.mock.lastCall?.[1] as AbortSignal;
+  expect(mekaFirstSignal.aborted).toBe(true);
+  await mekaCancel(invokeEvent(501), 'first');
+  expect(mekaReplacementSignal.aborted).toBe(false);
+  await mekaCancel(invokeEvent(501), 'replacement');
+  expect(mekaReplacementSignal.aborted).toBe(true);
+  expect(mekaOtherSignal.aborted).toBe(false);
+  host.mekaOwnerGeneration++;
+  for (const mekaInvalidate of host.mekaLogInvalidations) mekaInvalidate();
+  expect(mekaOtherSignal.aborted).toBe(true);
+  await Promise.all([mekaFirst, mekaOther, mekaReplacement]);
+  expect(host.mekaLogInvalidations.size).toBe(0);
 });
 
 it('routes a typed one-file Meka preview without accepting raw proof or execution fields on IPC', async () => {

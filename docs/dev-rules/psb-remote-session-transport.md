@@ -204,7 +204,7 @@ Harness，那些实现只依赖「一条字节流 + mode 选择」。因此 PSB 
 ## 4. IPC 面
 
 远程工作区的 IPC 面很宽（列表 / 占用 / 建会话 / 管理页 / 版本控制 / 服务器管理 / 会话结束释放），必须收口，
-否则同一条判据会散在三处且各自漂移。**当前合计 28 个 invoke + 6 条推送**，唯一来源是共享契约的
+否则同一条判据会散在三处且各自漂移。**当前合计 29 个 invoke + 6 条推送**，唯一来源是共享契约的
 两组常量；`psbRemoteIpcWiring.guard.test.ts` 用「方法 ↔ 通道」映射表锁住常量、preload、bridge 与
 main handler 四处一一对应，新增 / 改名四处同改、不允许硬编码字符串。
 
@@ -221,10 +221,11 @@ main handler 四处一一对应，新增 / 改名四处同改、不允许硬编�
   （main 待释放账本变了：失败入账 / 重试成功出账 / 退出前重试，见 §16.4）。
   会话级 `STREAM_STATUS` / `STREAM_START` / `STREAM_STOP` / `STREAM_INPUT`（4 个 invoke）与
   `STREAM_EVENT`（1 个 push）**已删除**：渲染层零消费，串流一律走工作区级管理页通道（r10 死面清理）。
-- **工作区级管理页通道**：`PSB_ADMIN_CHANNELS`，**13 条 = 11 invoke + 2 推送**。
+- **工作区级管理页通道**：`PSB_ADMIN_CHANNELS`，**15 条 = 13 invoke + 2 推送**。
   invoke：`admin-context` / `admin-stream-start` / `admin-stream-stop` / `admin-stream-status` /
   `admin-stream-input`（工作区级键鼠）/ `admin-stream-capture`（全屏捕获态）/
-  `admin-server-status` / `admin-server-action` / `admin-server-operation`（项目服务器管理，见 §4.3）/
+  `admin-server-status` / `admin-server-action` / `admin-server-operation` / `meka-server-logs` /
+  `meka-server-logs-cancel`（项目服务器管理，见 §4.3）/
   `admin-meka-transfer-recipients` / `admin-meka-transfer-occupancy`（占用转移候选，既有）；
   推送：`admin-context-changed` / `admin-stream-event`（`sessionId` = 观看端绑定会话：正常是
   桌面访问会话 id，旧 PSB 过渡回退是内部 Agent 会话 id，见 §11）。
@@ -436,7 +437,7 @@ PSB 执行器定向测试覆盖父仓回退、真实目录越界、独立仓与�
 
 ### 4.3 项目服务器管理（`saga2_server`，2026-12-03）
 
-`PSB_ADMIN_CHANNELS` 新增三条**工作区级** invoke，渲染层只传工作区 id / 封闭动作，不接触 URL、token
+`PSB_ADMIN_CHANNELS` 提供**工作区级** invoke，渲染层只传工作区 id / 封闭动作 / 服务名，不接触 URL、token
 或 PSB 路径：
 
 | 通道 | main 方法 | PSB 精确形状 |
@@ -444,6 +445,8 @@ PSB 执行器定向测试覆盖父仓回退、真实目录越界、独立仓与�
 | `psb-remote:admin-server-status` | `workspaceServerStatus(workspaceId)` | `GET /api/cindy/remote/workspaces/:id/server` |
 | `psb-remote:admin-server-action` | `workspaceServerAction(input)` | `POST /api/cindy/remote/workspaces/:id/server/actions` |
 | `psb-remote:admin-server-operation` | `workspaceServerOperation({workspaceId,operationId})` | `GET /api/cindy/remote/workspaces/:id/server/operations/:operationId` |
+| `psb-remote:meka-server-logs` | `mekaWorkspaceServerLogs({workspaceId, ownerGeneration, mekaRequestId?, service?})` | `GET /api/cindy/remote/workspaces/:id/server/logs`，可选 `?service=<服务名>` |
+| `psb-remote:meka-server-logs-cancel` | `mekaCancelWorkspaceServerLogs(mekaRequestId)` | 本机取消同一窗口中匹配的读取 |
 
 - **形状校验只有一处**：main 与渲染层共用 `apps/desktop/src/shared/psb-workspace-server.ts` 的
   `read*` 函数；未知键、越界端口/路径、动作不在闭集、operationId 不合法都在发 HTTP / 产生副作用前
@@ -463,6 +466,30 @@ PSB 执行器定向测试覆盖父仓回退、真实目录越界、独立仓与�
   `unsupported`，不当作工作区不存在。
 - 服务器状态/动作/操作的字段级正本在 PSB `packages/shared/src/remote-workspace-server.ts`；Cindy 只镜像
   页面需要的那一份，不 import PSB 包。
+- **服务日志**：Main 验证可信顶层 Renderer、必填且匹配当前账号的正安全整数 `ownerGeneration`、
+  工作区 id 和可选服务名。服务名与 PSB 同口径，首字符为小写字母，总长最多 64 字符，其余可用小写字母、
+  数字、下划线与连字符。PSB 以现有 Cindy 登录身份核验工作区
+  权限，响应为 `{data:{supported,services,selected}}`。无 `service` 时只返回清单，`selected` 为 `null`。
+  选中服务时，`selected` 包含同名 `service`、`lines`、`state`（`ready` 或 `waiting`）与 `truncated`。
+  清单按运行端配置顺序返回，包括尚未启动的进程。等待文件与已存在的空文件分别是 `waiting` 与 `ready`。
+  Main 校验最多 120 行、每行最多 2048 个 UTF-16 编码单元，并拒绝与查询不符的服务。HTTP 响应按流计数，
+  超过 4 MiB 立即取消，即使服务端未声明长度。
+- **日志读取生命周期**：弹窗打开和重开读取清单。正文只在弹窗可见且选中服务时读取，前一次完成后等
+  2 秒再读。清单和正文短时不可用时每 4、8、16 秒退避重试。429 等待 `Retry-After`，缺省等待 30 秒，
+  Main 按账号代次和工作区限制重新请求，避免重开绕过限流。最小化、原生窗口隐藏或文档不可见时暂停，
+  显示后恢复有效的清单或选中项。切换页签、切换工作区、隐藏或关闭弹窗时，Renderer 按请求标识取消 HTTP。
+  Main 按窗口独立持有取消信号，窗口销毁、下一次读取或账号边界失效立即中止旧请求。旧账号的迟到 401
+  不清除当前凭据也不触发重签。日志快照原地替换，只存内存并按文本渲染。
+- **日志权限与旧端**：日志路由缺失的 404（包括 PSB 的 `NOT_FOUND` 与精确匹配当前请求的
+  `No route for GET <path>.`）、`supported:false`，或旧 PSB Cindy Bearer 白名单的
+  `403 {error:{code:'FORBIDDEN',message:'这个 Cindy 身份不能访问该接口。'}}` 只降级日志能力。
+  业务 404 `NOT_FOUND` 显示资源不存在。选中服务被移除时，`400 UNKNOWN_SERVICE` 或同义的旧
+  `BAD_REQUEST` 响应触发一次不带服务名的清单刷新并选中最新默认项。若新选项也失效，停止自动回退。
+  用户手动切换服务后，可以再自动刷新一次。
+  一般业务 403 和 `409 WORKSPACE_OCCUPIED_BY_OTHER` / `RELEASE_IN_PROGRESS` / `WORKSPACE_RESIDUAL_UNRESOLVED`
+  清空已显示正文并停止读；
+  其他 409 可退避。`WORKSPACE_NOT_OCCUPIED` 等待当前工作区和账号的占用确认成功后补读一次清单，
+  不改变原启动动作的重试次数。
 
 ## 5. 串流观看端链路
 
@@ -1421,7 +1448,7 @@ invoke 结果同形，渲染层直接替换状态。main 不轮询 PSB。串流�
 - **`viewerSessionId` 语义（字段名不变）**：正常是**桌面访问会话** id；只有旧 PSB 的过渡回退才
   是内部 Agent 会话 id。渲染层只做等值过滤，不做 id 形状判断。
 
-### 11.4 IPC 面（11 invoke + 2 推送）
+### 11.4 IPC 面（12 invoke + 2 推送）
 
 | 通道 | 方向 | 语义 |
 | --- | --- | --- |
@@ -1436,6 +1463,8 @@ invoke 结果同形，渲染层直接替换状态。main 不轮询 PSB。串流�
 | `psb-remote:admin-server-status` | invoke | `{ workspaceId }` → `{ kind:'ready', status } \| { kind:'unsupported' } \| { kind:'unavailable' }`（见 §4.3） |
 | `psb-remote:admin-server-action` | invoke | `PsbWorkspaceServerActionInput` → `{ kind:'accepted', operationId }` 或 `{ kind:'rejected', code, message }` / `unsupported` / `unavailable` |
 | `psb-remote:admin-server-operation` | invoke | `{ workspaceId, operationId }` → `{ kind:'operation', view }` / `unsupported` / `unavailable` |
+| `psb-remote:meka-server-logs` | invoke | `{ workspaceId, ownerGeneration, mekaRequestId?, service? }` → `MekaWorkspaceServerLogsResult`（只读，见 §4.3） |
+| `psb-remote:meka-server-logs-cancel` | invoke | `mekaRequestId: string` → `void`（仅取消同一窗口中匹配的读取） |
 | `psb-remote:admin-context-changed` | push | `{ context, localSessionId: string \| null }`（`context` 与 invoke 结果同形；`localSessionId` 供渲染层按窗口过滤，见 §11.2） |
 | `psb-remote:admin-stream-event` | push | `PsbStreamEvent`（`sessionId` = 观看端绑定会话：正常是桌面访问会话 id，旧 PSB 过渡回退是内部 Agent 会话 id；含 `frame/status/cursor/closed/error`，`cursor` 见 §12.9） |
 
@@ -1447,7 +1476,7 @@ invoke 结果同形，渲染层直接替换状态。main 不轮询 PSB。串流�
 - preload 桥方法：`adminContext` / `onAdminContextChanged` / `adminStreamStart` /
   `adminStreamStop` / `adminStreamStatus` / `adminStreamInput` / `setAdminStreamCaptureActive` /
   `onAdminStreamEvent` / `workspaceServerStatus` / `workspaceServerAction` /
-  `workspaceServerOperation`（渲染层窄入口 `PsbWorkspaceAdminBridge` / `PsbWorkspaceServerBridge`；
+  `workspaceServerOperation` / `mekaWorkspaceServerLogs` / `mekaCancelWorkspaceServerLogs`（渲染层窄入口 `PsbWorkspaceAdminBridge` / `PsbWorkspaceServerBridge`；
   `psbRemoteIpcWiring.guard.test.ts` 的 `ADMIN_BRIDGE_METHODS` 守两边一致）。
 
 ### 11.5 本机持久化（最近工作区 + 会话映射 + 观看端绑定 + 固定信息快照）

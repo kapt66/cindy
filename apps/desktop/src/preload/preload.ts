@@ -72,6 +72,7 @@ import type {
   PsbWorkspaceServerActionResult,
   PsbWorkspaceServerOperationViewResult,
   PsbWorkspaceServerStatusResult,
+  MekaWorkspaceServerLogsResult,
 } from '../shared/psb-workspace-server';
 import type { PsbRemoteBridge } from '../renderer/features/remote-workspace/bridge';
 import { MEKA_WORKSPACE_RELEASE_CHANNELS } from '../shared/meka-workspace-release';
@@ -1072,12 +1073,16 @@ function createPsbRemoteBridge(): PsbRemoteBridge {
       ipcRenderer.invoke(PSB_ADMIN_CHANNELS.STREAM_CAPTURE, input) as Promise<void>,
     onAdminStreamEvent: (handler) =>
       fanOutPsbAdminStreamEvent((data) => handler(data as PsbAdminStreamEvent)),
-    // 项目服务器管理（2026-12-03）：三条工作区级 invoke，失败形状与其它管理页方法一致。
+    // 项目服务器管理：工作区级窄 invoke。
     workspaceServerStatus: (input) =>
       ipcRenderer.invoke(
         PSB_ADMIN_CHANNELS.SERVER_STATUS,
         input,
       ) as Promise<PsbWorkspaceServerStatusResult>,
+    mekaWorkspaceServerLogs: (input) =>
+      ipcRenderer.invoke(PSB_ADMIN_CHANNELS.MEKA_SERVER_LOGS, input) as Promise<MekaWorkspaceServerLogsResult>,
+    mekaCancelWorkspaceServerLogs: (mekaRequestId) =>
+      ipcRenderer.invoke(PSB_ADMIN_CHANNELS.MEKA_SERVER_LOGS_CANCEL, mekaRequestId) as Promise<void>,
     workspaceServerAction: (input: PsbWorkspaceServerActionInput) =>
       ipcRenderer.invoke(
         PSB_ADMIN_CHANNELS.SERVER_ACTION,

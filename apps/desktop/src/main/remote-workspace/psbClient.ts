@@ -92,6 +92,8 @@ import {
 } from '../../shared/meka-workspace-vcs.js';
 import {
   readPsbWorkspaceServerAcceptedFor,
+  readMekaWorkspaceServerLogsRequest,
+  readMekaWorkspaceServerLogsResult,
   readPsbWorkspaceServerActionInput,
   readPsbWorkspaceServerOperation,
   readPsbWorkspaceServerOperationId,
@@ -101,6 +103,8 @@ import {
   type PsbWorkspaceServerOperation,
   type PsbWorkspaceServerOperationViewResult,
   type PsbWorkspaceServerStatusResult,
+  type MekaWorkspaceServerLogsRequest,
+  type MekaWorkspaceServerLogsResult,
 } from '../../shared/psb-workspace-server.js';
 import {
   isMekaVcsExecutionRequest, isMekaVcsExecutionTerminal, isMekaVcsManagedRestorePath, MEKA_VCS_EXECUTION_LOG_LIMIT,
@@ -116,6 +120,7 @@ import type { PsbConnectionTokenPort } from './psbAuth.js';
 import { PsbUrlRejectedError, resolvePsbEndpoint, resolvePsbUrl } from './psbEndpoint.js';
 import type { MekaWorkspaceReleaseBridge } from '../../shared/meka-workspace-release.js';
 import { createMekaWorkspaceRelease } from './mekaWorkspaceRelease.js';
+import { retryAfterDelayMs } from '../host-settings/retryAfter.js';
 
 /** 单次 HTTP 调用的默认预算。列表类接口都不该更久；超时按网络失败处理。 */
 const DEFAULT_HTTP_TIMEOUT_MS = 20_000;
@@ -143,6 +148,8 @@ const MEKA_VCS_EXECUTION_INTERVAL_MS = 1_000;
  * 客户端预算必须覆盖 25s，否则服务端正要返回 `reasonZh` 时先被本地 abort。
  */
 const PSB_WORKSPACE_SERVER_STATUS_TIMEOUT_MS = 30_000;
+const MEKA_WORKSPACE_SERVER_LOGS_TIMEOUT_MS = 12_000;
+const MEKA_WORKSPACE_SERVER_LOGS_DEFAULT_RATE_LIMIT_MS = 30_000;
 const PSB_WORKSPACE_SERVER_ACTION_TIMEOUT_MS = 30_000;
 const PSB_WORKSPACE_SERVER_OPERATION_TIMEOUT_MS = 20_000;
 /**
@@ -276,6 +283,7 @@ export class PsbClientError extends Error {
     readonly status: number | null,
     /** PSB 业务细码（`error.details.code`）；外层 code 常是泛化的 CONFLICT，不能覆盖它。 */
     readonly detailsCode: string | null = null,
+    readonly retryAfterMs?: number,
   ) {
     // `message` 允许为 null（例如只给 i18n 键的失败）；Error.message 需要字符串，空串即"没有可读原文"。
     super(failure.message ?? '');
@@ -564,6 +572,7 @@ export interface PsbApi {
    * 是「降级成不支持」还是「保留上一次状态」，不把网络抖动画成「没有服务器」。
    */
   workspaceServerStatus(workspaceId: string): Promise<PsbWorkspaceServerStatusResult>;
+  mekaWorkspaceServerLogs(input: MekaWorkspaceServerLogsRequest, signal?: AbortSignal): Promise<MekaWorkspaceServerLogsResult>;
   /**
    * 发起一条服务器动作（`POST …/server/actions`）。
    *
@@ -789,6 +798,8 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
   >();
   /** 服务器管理路由能力证据：成功读过状态/动作/操作后才把后续 404 视为「已过期」。 */
   const workspaceServerEvidence = new Set<string>();
+  const mekaWorkspaceLogReads = new Map<string, Promise<MekaWorkspaceServerLogsResult>>();
+  const mekaWorkspaceLogRetryAt = new Map<string, number>();
   /** 文件 diff 提交已被 202 受理过的 workspace：轮询 404 是过期，不是旧端。 */
   const mekaVcsFileDiffEvidence = new Set<string>();
   const mekaVcsCatalogues = new Map<string, {
@@ -826,7 +837,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       inventory: new Map(repositories.map((repo) => [repo.id, repo])) };
   }
 
-  function storeMekaRestoreEvidence<T>(entries: Map<string, T>, key: string, value: T) {
+  function storeMekaWorkspaceEvidence<T>(entries: Map<string, T>, key: string, value: T) {
     entries.delete(key);
     if (entries.size >= MEKA_VCS_CATALOGUE_LIMIT) {
       const oldest = entries.keys().next().value;
@@ -944,6 +955,80 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       // 鉴权 / 权限 / 未知业务失败照常抛给 IPC：轮询钩子保留上次状态，不把账号问题画成「没服务器」。
       throw error;
     }
+  }
+
+  async function mekaWorkspaceServerLogs(input: MekaWorkspaceServerLogsRequest, signal?: AbortSignal): Promise<MekaWorkspaceServerLogsResult> {
+    const request = readMekaWorkspaceServerLogsRequest(input);
+    if (!request) throw createIpcError('INVALID_PARAMS', 'Invalid workspace server logs request');
+    const { workspaceId, service, ownerGeneration } = request;
+    if (signal?.aborted || deps.getAuthState().ownerGeneration !== ownerGeneration) return { kind: 'failed', reason: 'auth' };
+    const scope = mekaVcsReadKey(workspaceId);
+    if (scope === null) return { kind: 'failed', reason: 'auth' };
+    const sameIdentity = () => !signal?.aborted && mekaVcsReadKey(workspaceId) === scope;
+    const now = Date.now();
+    for (const [key, retryAt] of mekaWorkspaceLogRetryAt) {
+      if (retryAt <= now) mekaWorkspaceLogRetryAt.delete(key);
+    }
+    const retryAt = mekaWorkspaceLogRetryAt.get(scope);
+    if (retryAt !== undefined) return { kind: 'failed', reason: 'rate-limited', retryAt };
+    const key = JSON.stringify([scope, service]);
+    const existing = signal ? undefined : mekaWorkspaceLogReads.get(key);
+    if (existing) return existing;
+
+    const mekaPath = PSB_CINDY_ROUTES.mekaWorkspaceServerLogs(workspaceId, service);
+    const read = call<MekaWorkspaceServerLogsResult>('meka-workspace-server-logs', mekaPath, {
+      canSend: sameIdentity,
+      signal,
+      redirect: 'error',
+      timeoutMs: MEKA_WORKSPACE_SERVER_LOGS_TIMEOUT_MS,
+      parse: (data, status) => status === 200 ? readMekaWorkspaceServerLogsResult(data, service) : null,
+      mekaParseExpectedFailure: (status, envelope) => {
+        const error = envelope?.error;
+        if (status === 404 && isRecord(error) && error.code === PSB_ERROR_CODES.notFound &&
+            error.message === `No route for GET ${mekaPath}.`) return { kind: 'unsupported' };
+        if (status === 400 && isRecord(error) &&
+            (error.code === 'UNKNOWN_SERVICE' || (isRecord(error.details) && error.details.code === 'UNKNOWN_SERVICE') ||
+              (error.code === 'BAD_REQUEST' && error.message === '未知的服务器进程。'))) {
+          return { kind: 'failed', reason: 'unknown-service' };
+        }
+        // PSB's old Cindy route allowlist runs after identity verification and before routing.
+        if (status === 403 && isRecord(error) && error.code === PSB_ERROR_CODES.forbidden &&
+            error.message === '这个 Cindy 身份不能访问该接口。' && error.details === undefined) {
+          return { kind: 'unsupported' };
+        }
+        return null;
+      },
+    }).then((result): MekaWorkspaceServerLogsResult => {
+      return sameIdentity() ? result : { kind: 'failed', reason: 'auth' };
+    }).catch((error: unknown): MekaWorkspaceServerLogsResult => {
+      if (!sameIdentity()) return { kind: 'failed', reason: 'auth' };
+      if (!(error instanceof PsbClientError)) return { kind: 'failed', reason: 'invalid' };
+      const { status, failure, detailsCode } = error;
+      if (status === 401 || failure.code === PSB_ERROR_CODES.authRequired) return { kind: 'failed', reason: 'auth' };
+      const hasCode = (code: string) => failure.code === code || detailsCode === code;
+      if (status === 403 && hasCode(PSB_ERROR_CODES.workspaceNotOccupied)) return { kind: 'failed', reason: 'not-occupied' };
+      if (status === 409 && (hasCode(PSB_ERROR_CODES.occupiedByOther) || hasCode('RELEASE_IN_PROGRESS') ||
+          hasCode('WORKSPACE_RESIDUAL_UNRESOLVED'))) {
+        return { kind: 'failed', reason: 'forbidden' };
+      }
+      if (status === 403) return { kind: 'failed', reason: 'forbidden' };
+      if (status === 404) {
+        if (hasCode(PSB_ERROR_CODES.notFound)) return { kind: 'failed', reason: 'not-found' };
+        if (!detailsCode && ['HTTP_404', 'ROUTE_NOT_FOUND'].includes(failure.code)) return { kind: 'unsupported' };
+      }
+      if (status === 429) {
+        const retryAt = Math.max(mekaWorkspaceLogRetryAt.get(scope) ?? 0,
+          Date.now() + Math.max(2_000, error.retryAfterMs ?? MEKA_WORKSPACE_SERVER_LOGS_DEFAULT_RATE_LIMIT_MS));
+        storeMekaWorkspaceEvidence(mekaWorkspaceLogRetryAt, scope, retryAt);
+        return { kind: 'failed', reason: 'rate-limited', retryAt };
+      }
+      if (failure.code === PSB_FAILURE_DESCRIPTORS.PSB_UNREACHABLE.psbCode ||
+          failure.code === PSB_ERROR_CODES.clientOffline || status === 408 || status === 409 ||
+          (status !== null && status >= 500)) return { kind: 'failed', reason: 'unavailable' };
+      return { kind: 'failed', reason: 'invalid' };
+    }).finally(() => { if (!signal) mekaWorkspaceLogReads.delete(key); });
+    if (!signal) mekaWorkspaceLogReads.set(key, read);
+    return read;
   }
 
   async function workspaceServerAction(
@@ -1647,6 +1732,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       token: string;
       timeoutMs?: number;
       redirect?: RequestRedirect;
+      signal?: AbortSignal;
     },
   ): Promise<{ response: Response; text: string }> {
     // URL 解析与越界判定只走 `resolvePsbUrl`（origin / 归一化 pathname / 命名空间三道）：
@@ -1673,9 +1759,11 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     }
     const budgetMs = Math.max(1, init.timeoutMs ?? timeoutMs);
     const controller = new AbortController();
+    const mekaSignal = init.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal;
     const timer = setTimeout(() => controller.abort(), budgetMs);
     timer.unref?.();
     try {
+      mekaSignal.throwIfAborted();
       const response = await deps.fetch(url, {
         method: init.method,
         ...(init.redirect === undefined ? {} : { redirect: init.redirect }),
@@ -1685,7 +1773,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-        signal: controller.signal,
+        signal: mekaSignal,
       });
       const text = await readResponseText(response);
       return { response, text };
@@ -1694,15 +1782,37 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     }
   }
 
-  /** 读响应体并强制上限：声明了过大的 `content-length` 时直接拒绝，不把 body 读进内存。 */
+  /** 在读流过程中执行字节上限，覆盖无 Content-Length 的响应。 */
   async function readResponseText(response: Response): Promise<string> {
     const declaredHeader = response.headers?.get?.('content-length') ?? null;
     if (declaredHeader !== null) {
       const declared = Number(declaredHeader);
       if (Number.isFinite(declared) && declared > PSB_HTTP_MAX_RESPONSE_BYTES) {
         // 不读 body（读就等于先把攻击面分配出来）；best-effort 取消流，避免连接停在半读状态。
-        await response.body?.cancel().catch(() => undefined);
+        void response.body?.cancel?.().catch(() => undefined);
         throw new PsbResponseTooLargeError(declared);
+      }
+    }
+    const mekaReader = response.body?.getReader?.();
+    if (mekaReader) {
+      const mekaDecoder = new TextDecoder();
+      const mekaParts: string[] = [];
+      let mekaBytes = 0;
+      try {
+        for (;;) {
+          const { value, done } = await mekaReader.read();
+          if (done) break;
+          mekaBytes += value.byteLength;
+          if (mekaBytes > PSB_HTTP_MAX_RESPONSE_BYTES) {
+            void mekaReader.cancel().catch(() => undefined);
+            throw new PsbResponseTooLargeError(mekaBytes);
+          }
+          const mekaText = mekaDecoder.decode(value, { stream: true });
+          if (mekaText) mekaParts.push(mekaText);
+        }
+        return mekaParts.join('') + mekaDecoder.decode();
+      } finally {
+        mekaReader.releaseLock();
       }
     }
     const text = await response.text();
@@ -1753,6 +1863,8 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         result: T;
         invalidateToken: boolean;
       };
+      mekaParseExpectedFailure?: (status: number, envelope: ResponseEnvelope | null) => T | null;
+      signal?: AbortSignal;
       /**
        * 本次请求的超时上限（毫秒）。生产只有「拉起桌面访问」的轮询会传：它必须服从一个
        * **总预算**，不能让每次请求各自吃满 20s（见 `ensureWorkspaceAccess`）。
@@ -1762,7 +1874,9 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
   ): Promise<T> {
     const method = options.method ?? 'GET';
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const auth = await getPsbConnectionToken(deps);
+      options.signal?.throwIfAborted();
+      const authState = deps.getAuthState();
+      const auth = await getPsbConnectionToken({ tokens: deps.tokens, getAuthState: () => authState });
       if (options.canSend && !options.canSend()) {
         throw createIpcError('PRECONDITION_FAILED', 'PSB identity changed');
       }
@@ -1780,8 +1894,10 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           token: auth.token,
           ...(options.redirect === undefined ? {} : { redirect: options.redirect }),
           ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+          signal: options.signal,
         });
       } catch (error) {
+        options.signal?.throwIfAborted();
         // 已经是可归因失败（例如 URL 越界被判协议违约）：原样上抛，不再包成网络失败。
         if (error instanceof PsbClientError) throw error;
         if (error instanceof PsbResponseTooLargeError) {
@@ -1812,6 +1928,10 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         if (failure.invalidateToken && options.canSend?.()) invalidatePsbConnectionToken(deps);
         return failure.result;
       }
+      if (!outcome.response.ok) {
+        const expected = options.mekaParseExpectedFailure?.(status, envelope);
+        if (expected != null) return expected;
+      }
       const fields = readFailureFields(envelope);
 
       if (status === 401 || status === 403) {
@@ -1824,12 +1944,15 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           (code === PSB_ERROR_CODES.authInvalid ||
             code === PSB_ERROR_CODES.authExpired ||
             code === PSB_ERROR_CODES.authRequired);
-        if (retriable) {
+        const currentAuth = deps.getAuthState();
+        if (retriable && (!options.canSend || options.canSend()) &&
+            authState.dataOwnerId === currentAuth.dataOwnerId && authState.ownerGeneration === currentAuth.ownerGeneration &&
+            authState.user?.id === currentAuth.user?.id && authState.user?.orgSlug === currentAuth.user?.orgSlug) {
           deps.logger.info('psb rejected the connection token; reissuing once', {
             label,
             code,
           });
-          invalidatePsbConnectionToken(deps);
+          invalidatePsbConnectionToken({ tokens: deps.tokens, getAuthState: () => currentAuth });
           continue;
         }
         throw new PsbClientError(
@@ -1857,6 +1980,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           }),
           status,
           readFailureDetailsCode(fields.details),
+          status === 429 ? retryAfterDelayMs(outcome.response) ?? undefined : undefined,
         );
       }
 
@@ -2278,7 +2402,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         });
       if (!proofId || !canSend()) return { kind: 'stale' };
       const localProof = 'meka-managed-' + randomUUID();
-      storeMekaRestoreEvidence(mekaVcsRestoreProofs, key, {
+      storeMekaWorkspaceEvidence(mekaVcsRestoreProofs, key, {
         snapshot: evidence, occupation, relativePath: change.path, version: execution.version, localProof, remoteProof: proofId,
       });
       return { kind: 'prepared', proofId: localProof };
@@ -2879,7 +3003,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           if (restoreKey && restoreVersion !== undefined && mekaVcsCatalogues.get(scope)?.execution?.version === restoreVersion) {
             if (result.kind === 'repository' && result.filesSupported && result.verifiedGitRevert &&
               result.mekaGitRevertContentProof && !result.snapshot.truncated && result.snapshot.scannedAt) {
-              storeMekaRestoreEvidence(mekaVcsRestoreSnapshots, restoreKey, {
+              storeMekaWorkspaceEvidence(mekaVcsRestoreSnapshots, restoreKey, {
                 version: restoreVersion, expiresAt: startedAt + MEKA_VCS_MANAGED_RESTORE_EVIDENCE_MS, snapshot: result.snapshot,
               });
             } else {
@@ -3029,6 +3153,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       }
     },
     workspaceServerStatus,
+    mekaWorkspaceServerLogs,
     workspaceServerAction,
     workspaceServerOperation,
     async listSessions(workspaceId) {

@@ -5,7 +5,7 @@
  *
  * - **空闲**：面板可见、没有在途操作时，立即读一次 `SERVER_STATUS`，之后每 30 秒读一次；
  *   窗口重新聚焦 / 页面重新可见时补读。页签不可见、组件卸载、有在途操作时不读。
- * - **操作中**：构建 / 启停 / 配置 / 写 Unity 地址都走 `useMekaExecutionTask` 的执行窗口；
+ * - **操作中**：构建 / 启停 / 配置 / 写 Unity 地址都由 `useMekaExecutionTask` 管理；
  *   动作受理后每 2 秒读一次 `SERVER_OPERATION`，直到终态或超时。轮询**不重发写**：超时只报
  *   「结果未知」，由用户刷新状态确认。
  *
@@ -19,13 +19,14 @@
  *   用户取消则静默结束，不重发写。
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 
@@ -46,12 +47,14 @@ import {
 import { psbWorkspaceInstanceName } from '../dialog/psbWorkspaceDisplay';
 import {
   useMekaExecutionTask,
+  type MekaExecutionTaskReport,
   type MekaExecutionTaskResult,
 } from '../operations/useMekaExecutionTask';
 import {
   confirmAndOccupyPsbWorkspaceDetailed,
   isPsbOccupyRequiredFailure,
 } from '../occupyRequired';
+import { psbFailureText } from '../psbFailureText';
 import { isWorkspaceServerTerminal } from './psbWorkspaceServer';
 import { tryGetPsbWorkspaceServerBridge } from './psbWorkspaceServerBridge';
 
@@ -102,16 +105,24 @@ export interface UseWorkspaceServerInput {
   readonly visible: boolean;
 }
 
+interface MekaServerActionOptions {
+  readonly config?: PsbWorkspaceServerConfig;
+  readonly address?: string;
+  /** The logs dialog owns presentation for the Start flow, including an implicit build. */
+  readonly mekaReport?: (update: MekaExecutionTaskReport) => void;
+}
+
 export interface WorkspaceServerHook {
   readonly bridgeAvailable: boolean;
   readonly readState: WorkspaceServerReadState;
   readonly status: PsbWorkspaceServerStatus | null;
   readonly readErrorZh: string | null;
   readonly busy: boolean;
+  readonly mekaOccupancyRevision: number;
   readonly refresh: () => Promise<void>;
   readonly runAction: (
     action: PsbWorkspaceServerAction,
-    input?: { readonly config?: PsbWorkspaceServerConfig; readonly address?: string },
+    input?: MekaServerActionOptions,
   ) => Promise<MekaExecutionTaskResult | undefined>;
   readonly dialog: ReturnType<typeof useMekaExecutionTask>['dialog'];
 }
@@ -121,6 +132,12 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
   const confirmDialog = useOptionalConfirmDialog();
   const { context, visible } = input;
   const workspaceId = context.workspaceId;
+  const mekaOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
+  const [mekaConfirmedOccupancy, setMekaConfirmedOccupancy] = useState<{
+    workspaceId: string;
+    owner: typeof mekaOwner;
+    revision: number;
+  }>();
   const bridge = tryGetPsbWorkspaceServerBridge();
   const [status, setStatus] = useState<PsbWorkspaceServerStatus | null>(null);
   const [readState, setReadState] = useState<WorkspaceServerReadState>('loading');
@@ -130,7 +147,17 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
   const failureToastRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const workspaceRef = useRef(workspaceId);
+  const mekaOccupancyScope = useRef<AbortController | null>(null);
   workspaceRef.current = workspaceId;
+
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    mekaOccupancyScope.current = controller;
+    return () => {
+      mekaOccupancyScope.current = null;
+      controller.abort();
+    };
+  }, [mekaOwner, workspaceId]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -139,7 +166,7 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
     };
   }, []);
 
-  // 切工作区：旧工作区的 status / 在途读结果 / 旧操作进度全部作废；新工作区从 loading 重读。
+  // 切换工作区或账号时，清空旧状态，从 loading 重读。
   // 父级另有 key 重挂兜底，这里保证直接复用 hook 的入口也不会串台。
   useEffect(() => {
     generation.current += 1;
@@ -148,7 +175,7 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
     setReadState('loading');
     setReadErrorZh(null);
     failureToastRef.current = null;
-  }, [workspaceId]);
+  }, [mekaOwner, workspaceId]);
 
   const applyStatus = useCallback(
     (next: PsbWorkspaceServerStatus) => {
@@ -211,7 +238,7 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
         toast.error(message);
       }
     }
-  }, [applyStatus, bridge, t, workspaceId]);
+  }, [applyStatus, bridge, mekaOwner, t, workspaceId]);
 
   const task = useMekaExecutionTask({
     scopeKey: visible && bridge ? JSON.stringify([workspaceId, 'server']) : null,
@@ -226,7 +253,7 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
   const runAction = useCallback(
     (
       action: PsbWorkspaceServerAction,
-      actionInput: { readonly config?: PsbWorkspaceServerConfig; readonly address?: string } = {},
+      actionInput: MekaServerActionOptions = {},
     ): Promise<MekaExecutionTaskResult | undefined> => {
       if (
         !bridge ||
@@ -237,6 +264,10 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
         return Promise.resolve(undefined);
       }
       const actionLabel = t(ACTION_LABEL_KEYS[action]);
+      const owner = getDataOwnerGeneration();
+      const signal = mekaOccupancyScope.current?.signal;
+      const isCurrent = () => mountedRef.current && workspaceRef.current === workspaceId &&
+        signal?.aborted === false && isDataOwnerGenerationCurrent(owner);
       const workspaceName = psbWorkspaceInstanceName({
         directoryName: context.directoryName,
         workspaceTitle: context.title,
@@ -258,12 +289,13 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
         }
       };
 
-      const pending = trigger(async ({ report }) => {
+      const pending = trigger(async ({ report: reportToTask }) => {
+        const report = actionInput.mekaReport ?? reportToTask;
         report({
           message: t('remoteWorkspace.server.operationRequested', { action: actionLabel }),
         });
         let result = await invoke();
-        if (!mountedRef.current || workspaceRef.current !== workspaceId) {
+        if (!isCurrent()) {
           return {
             outcome: 'cancelled',
             message: t('remoteWorkspace.server.operationCancelled', { action: actionLabel }),
@@ -279,7 +311,7 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
           report({ message: t('remoteWorkspace.error.occupyRequired') });
           const outcome = await confirmAndOccupyPsbWorkspaceDetailed({
             t,
-            confirm: (copy) => confirmDialog.confirm(copy),
+            confirm: async (copy) => (await confirmDialog.confirm(copy, signal)) && isCurrent(),
             workspaceName,
             workspaceId,
           });
@@ -292,12 +324,20 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
           if (outcome.status === 'failed') {
             return {
               outcome: 'failed',
-              message: t('remoteWorkspace.server.operationFailed', { action: actionLabel }),
+              message: outcome.error == null
+                ? t('remoteWorkspace.server.operationFailed', { action: actionLabel })
+                : psbFailureText(t, outcome.error),
             };
           }
-          result = await invoke();
+          if (isCurrent()) {
+            setMekaConfirmedOccupancy((previous) => ({
+              workspaceId, owner,
+              revision: previous?.workspaceId === workspaceId && previous.owner === owner ? previous.revision + 1 : 1,
+            }));
+            result = await invoke();
+          }
         }
-        if (!mountedRef.current || workspaceRef.current !== workspaceId) {
+        if (!isCurrent()) {
           return {
             outcome: 'cancelled',
             message: t('remoteWorkspace.server.operationCancelled', { action: actionLabel }),
@@ -327,12 +367,12 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
         report({ message: t('remoteWorkspace.server.operationRunning', { action: actionLabel }) });
         const startedAt = Date.now();
         let sentEvents = 0;
-        while (mountedRef.current && Date.now() - startedAt < SERVER_OPERATION_TIMEOUT_MS) {
+        while (isCurrent() && Date.now() - startedAt < SERVER_OPERATION_TIMEOUT_MS) {
           const viewResult = await bridge.serverOperation({
             workspaceId,
             operationId: result.operationId,
           });
-          if (!mountedRef.current || workspaceRef.current !== workspaceId) {
+          if (!isCurrent()) {
             return {
               outcome: 'cancelled',
               message: t('remoteWorkspace.server.operationCancelled', { action: actionLabel }),
@@ -427,7 +467,7 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
           outcome: 'unknown',
           message: t('remoteWorkspace.server.operationUnknown'),
         };
-      });
+      }, actionInput.mekaReport !== undefined);
       return pending ?? Promise.resolve(undefined);
     },
     [applyStatus, bridge, confirmDialog, context, t, trigger, visible, workspaceId],
@@ -470,6 +510,8 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
     status,
     readErrorZh,
     busy: task.busy,
+    mekaOccupancyRevision: mekaConfirmedOccupancy?.workspaceId === workspaceId && mekaConfirmedOccupancy.owner === mekaOwner
+      ? mekaConfirmedOccupancy.revision : 0,
     refresh,
     runAction,
     dialog: task.dialog,

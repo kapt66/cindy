@@ -98,6 +98,8 @@ export const PSB_ADMIN_CHANNELS = {
    * 映射成可行动结果）。与 `STREAM_*` 分开命名，是因为服务器动作不是串流会话状态，失败语义也不同。
    */
   SERVER_STATUS: 'psb-remote:admin-server-status',
+  MEKA_SERVER_LOGS: 'psb-remote:meka-server-logs',
+  MEKA_SERVER_LOGS_CANCEL: 'psb-remote:meka-server-logs-cancel',
   SERVER_ACTION: 'psb-remote:admin-server-action',
   SERVER_OPERATION: 'psb-remote:admin-server-operation',
 } as const;

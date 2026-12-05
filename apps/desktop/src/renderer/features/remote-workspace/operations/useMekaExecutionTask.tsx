@@ -46,6 +46,7 @@ type MekaExecutionTaskSlot = {
   readonly scopeKey: string;
   readonly owner: DataOwnerGeneration;
   readonly title: string;
+  readonly mekaSilent: boolean;
   open: boolean;
   rows: readonly MekaWorkspaceExecutionRow[];
   progress?: MekaExecutionTaskReport['progress'];
@@ -75,18 +76,21 @@ function subscribeMekaExecutionVisibility(listener: () => void) {
   return () => document.removeEventListener('visibilitychange', listener);
 }
 
-function mekaExecutionAppendLog(slot: MekaExecutionTaskSlot, value: string) {
-  const clipped = value.slice(0, MEKA_EXECUTION_MAX_LOG_LENGTH);
-  const text = Array.from(clipped)
+export function mekaExecutionLogText(value: string): string {
+  return Array.from(value.slice(0, MEKA_EXECUTION_MAX_LOG_LENGTH))
     .filter((character) => {
       const code = character.charCodeAt(0);
       return code === 9 || code === 10 || (code > 31 && (code < 127 || code > 159));
     })
     .join('')
     .trim();
+}
+
+function mekaExecutionAppendLog(slot: MekaExecutionTaskSlot, value: string) {
+  const text = mekaExecutionLogText(value);
   if (!text) return;
   const remaining = MEKA_EXECUTION_MAX_LOG_LINES - 1;
-  slot.logsTruncated ||= value.length > clipped.length || slot.logs.length > remaining;
+  slot.logsTruncated ||= value.length > MEKA_EXECUTION_MAX_LOG_LENGTH || slot.logs.length > remaining;
   slot.logs = [...slot.logs.slice(-remaining), { sequence: ++slot.logSequence, text }];
 }
 
@@ -154,12 +158,15 @@ export function useMekaExecutionTask(options: MekaExecutionTaskOptions) {
     startQueued(slot);
   }, [options.presentation, owner, revision, scopeKey, startQueued, visible]);
 
-  const trigger = useCallback((run: MekaExecutionTaskRun): Promise<MekaExecutionTaskResult | undefined> | undefined => {
+  const trigger = useCallback((
+    run: MekaExecutionTaskRun,
+    mekaSilent = false,
+  ): Promise<MekaExecutionTaskResult | undefined> | undefined => {
     if (!scopeKey || !isVisible(scopeKey, owner)) return;
     const config = current.current.options;
     const active = slots.current.get(scopeKey);
     if (active?.owner === owner && !active.result) {
-      if (config.presentation === 'dialog' && !active.open) {
+      if (config.presentation === 'dialog' && !active.mekaSilent && !active.open) {
         active.open = true;
         refresh();
       }
@@ -167,7 +174,8 @@ export function useMekaExecutionTask(options: MekaExecutionTaskOptions) {
     }
 
     const slot: MekaExecutionTaskSlot = {
-      id: ++nextId.current, scopeKey, owner, title: config.title, open: config.presentation === 'dialog',
+      id: ++nextId.current, scopeKey, owner, title: config.title, mekaSilent,
+      open: config.presentation === 'dialog' && !mekaSilent,
       rows: [], logs: [], logSequence: 0, logsTruncated: false, cancelState: 'idle',
     };
     const report = (update: MekaExecutionTaskReport) => {
@@ -187,7 +195,7 @@ export function useMekaExecutionTask(options: MekaExecutionTaskOptions) {
         }
         const relevant = isCurrent(scopeKey, owner);
         const stillVisible = isVisible(scopeKey, owner);
-        const dialogPresentation = current.current.options.presentation === 'dialog';
+        const dialogPresentation = current.current.options.presentation === 'dialog' && !slot.mekaSilent;
         const mustShowOutcome = mekaExecutionNeedsAttention(outcome);
         if (!relevant || !dialogPresentation || (outcome.outcome === 'succeeded' && config.autoCloseOnSuccess) ||
             (!mustShowOutcome && (!stillVisible || !slot.open))) {
@@ -198,7 +206,7 @@ export function useMekaExecutionTask(options: MekaExecutionTaskOptions) {
           slot.open = true;
         }
         if (relevant) refresh();
-        resolve(stillVisible ? outcome : undefined);
+        resolve(stillVisible || (slot.mekaSilent && relevant) ? outcome : undefined);
       };
       slot.start = () => {
         if (!ownsSlot(slot) || !isCurrent(scopeKey, owner)) {
@@ -251,7 +259,7 @@ export function useMekaExecutionTask(options: MekaExecutionTaskOptions) {
     })();
   }
 
-  const dialog = options.presentation === 'dialog' && task ? (
+  const dialog = options.presentation === 'dialog' && task && !task.mekaSilent ? (
     <MekaWorkspaceExecutionDialog
       key={task.id}
       title={task.title}
