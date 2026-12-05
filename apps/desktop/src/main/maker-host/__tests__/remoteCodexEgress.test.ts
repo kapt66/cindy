@@ -1,5 +1,7 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 
+import { openMcprTunnel } from '../mcpr-tunnel.js';
 import {
   createRemoteCodexEgress,
   type RemoteCodexEgressDeps,
@@ -9,6 +11,8 @@ import {
   HOST_EGRESS_PROTOCOL_VERSION,
   hostEgressBaseUrl,
 } from '../../../shared/hostEgressProtocol.js';
+
+vi.mock('../../meka-settings/ipc.js', () => ({ getMekaRouterService: vi.fn() }));
 
 /**
  * Host-side egress contract for remote subscription OAuth.
@@ -187,14 +191,12 @@ function harness(overrides: Partial<RemoteCodexEgressDeps> = {}): Harness {
   return { stream, deps, audit, logger, fetchMock };
 }
 
-async function startReady(harnessed: Harness): Promise<string> {
-  const egress = createRemoteCodexEgress(route(), harnessed.deps);
+async function startReady(harnessed: Harness, egress = createRemoteCodexEgress(route(), harnessed.deps)): Promise<string> {
   const started = egress.start();
-  const open = await waitFor(
-    () => harnessed.stream.frames().find(frame => frame.t === 'open'),
-    'open frame',
-  );
-  expect(open).toMatchObject({ v: HOST_EGRESS_PROTOCOL_VERSION, t: 'open', handle: HANDLE });
+  // The injected openStream resolves in the next microtask. Observe the actual wire
+  // open before sending ready, with either real or fake timers.
+  await Promise.resolve();
+  expect(harnessed.stream.frames()[0]).toMatchObject({ v: HOST_EGRESS_PROTOCOL_VERSION, t: 'open', handle: HANDLE });
   harnessed.stream.push({
     v: HOST_EGRESS_PROTOCOL_VERSION,
     t: 'ready',
@@ -203,6 +205,7 @@ async function startReady(harnessed: Harness): Promise<string> {
     pathPrefix: `/${HANDLE}/v1`,
     limits: {},
   });
+  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(5);
   const { endpoint } = await started;
   return endpoint;
 }
@@ -233,6 +236,64 @@ function requestFrame(id: string, extra: Record<string, unknown> = {}): Record<s
 }
 
 describe('remote codex host egress', () => {
+  // R4-signal-final, unit: existing ready coverage injects an already open stream.
+  // Exercise the actual opener with a socket whose Upgrade never completes.
+  it('terminates a pending host-egress Upgrade immediately when closed', async () => {
+    const constructed = deferred<void>();
+    const terminate = vi.fn();
+    class PendingSocket extends EventEmitter {
+      readyState = 0;
+      send() {}
+      close() {}
+      terminate = terminate;
+
+      constructor() {
+        super();
+        constructed.resolve();
+      }
+    }
+    const egressRoute = route();
+    const h = harness({
+      openStream: signal => openMcprTunnel(egressRoute.remoteHostId, {
+        mode: 'host-egress',
+        signal,
+        WebSocketCtor: PendingSocket,
+        getAuth: async () => ({ baseUrl: 'https://router.example', sessionToken: 'fixture' }),
+      }),
+    });
+    const egress = createRemoteCodexEgress(egressRoute, h.deps);
+    const started = egress.start();
+
+    await constructed.promise;
+    expect(terminate).not.toHaveBeenCalled();
+    egress.close('session ended during Upgrade');
+    expect(terminate).toHaveBeenCalledOnce();
+    await expect(started).rejects.toThrow('session ended during Upgrade');
+  });
+
+  // R3-final P2-1 / unit: the bound catalog model remains the authorization
+  // identity, while the same valid request reaches ChatGPT with a native ID.
+  it('strips the bound catalog prefix only after exact model validation', async () => {
+    const h = harness();
+    const model = `chatgpt/${MODEL}`;
+    const egress = createRemoteCodexEgress({ ...route(), model }, h.deps);
+    await startReady(h, egress);
+    try {
+      const send = (id: string, bodyModel: string) => h.stream.push(requestFrame(id, {
+        model, bodyB64: Buffer.from(JSON.stringify({ model: bodyModel, input: 'hi' })).toString('base64'),
+      }));
+      send('wrong-model', MODEL);
+      expect(h.stream.frames()).toContainEqual(expect.objectContaining({ id: 'wrong-model', t: 'head', status: 403 }));
+      expect(h.fetchMock).not.toHaveBeenCalled();
+      send('bound-model', model);
+      await waitFor(() => h.stream.frames().find(frame => frame.t === 'end' && frame.id === 'bound-model'), 'response end');
+      expect(h.fetchMock).toHaveBeenCalledExactlyOnceWith(`${UPSTREAM}/responses`, expect.objectContaining({
+        body: JSON.stringify({ model: MODEL, input: 'hi' }),
+      }));
+    } finally {
+      egress.close('test done');
+    }
+  });
   it('handshakes and forwards a Responses request with the subscription token only upstream', async () => {
     const h = harness();
     const egress = createRemoteCodexEgress(route(), h.deps);
@@ -370,6 +431,102 @@ describe('remote codex host egress', () => {
     await waitFor(() => signal.aborted, 'upstream abort');
     expect(h.audit.at(-1)).toMatchObject({ cancelled: true });
     egress.close('test done');
+  });
+
+  // F1/B5, unit: an upstream fetch still pending at either deadline must receive an
+  // abort as well as the peer receiving a single 504. Remote cancel covered neither timer.
+  it.each([
+    { deadline: 'first-byte', requestTimeoutMs: 180_000, elapsedMs: 120_000 },
+    { deadline: 'total', requestTimeoutMs: 30_000, elapsedMs: 30_000 },
+  ])('settles the $deadline timeout once and aborts the upstream fetch', async ({ requestTimeoutMs, elapsedMs }) => {
+    vi.useFakeTimers();
+    const abortSignal = deferred<AbortSignal>();
+    const h = harness({
+      limits: { requestTimeoutMs },
+      fetchImpl: async (_url, init) => new Promise<Response>((_resolve, reject) => {
+        const signal = init!.signal!;
+        abortSignal.resolve(signal);
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }),
+    });
+    const egress = createRemoteCodexEgress(route(), h.deps);
+    try {
+      await startReady(h, egress);
+      h.stream.push(requestFrame('1'));
+      const signal = await abortSignal.promise;
+      // Keep the peer alive beyond its silence deadline so the first-byte timer owns the failure.
+      const halfway = elapsedMs / 2;
+      await vi.advanceTimersByTimeAsync(halfway);
+      h.stream.push({ v: HOST_EGRESS_PROTOCOL_VERSION, t: 'pong' });
+      await vi.advanceTimersByTimeAsync(halfway);
+
+      const response = h.stream.frames().filter(frame => frame.id === '1');
+      expect(response.map(frame => frame.t)).toEqual(['head', 'chunk', 'end']);
+      expect(response[0]).toMatchObject({ status: 504 });
+      expect(Buffer.from(String(response[1]?.b64), 'base64').toString('utf8')).toContain('HOST_EGRESS_TIMEOUT');
+      expect(signal.aborted).toBe(true);
+      expect(h.audit).toEqual([expect.objectContaining({ status: 504, cancelled: true })]);
+    } finally {
+      egress.close('test done');
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts a stalled response body on total timeout without sending a second HTTP head', async () => {
+    vi.useFakeTimers();
+    const readBody = deferred<AbortSignal>();
+    const h = harness({
+      limits: { requestTimeoutMs: 30_000 },
+      fetchImpl: async (_url, init) => new Response(new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const signal = init!.signal!;
+          signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+          readBody.resolve(signal);
+        },
+      })),
+    });
+    const egress = createRemoteCodexEgress(route(), h.deps);
+    try {
+      await startReady(h, egress);
+      h.stream.push(requestFrame('1'));
+      const signal = await readBody.promise;
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      const frames = h.stream.frames().filter(frame => frame.id === '1');
+      expect(frames.map(frame => frame.t)).toEqual(['head', 'cancel', 'end']);
+      expect(frames[0]).toMatchObject({ status: 200 });
+      expect(signal.aborted).toBe(true);
+      expect(h.audit).toEqual([expect.objectContaining({ status: 504, cancelled: true })]);
+    } finally {
+      egress.close('test done');
+      vi.useRealTimers();
+    }
+  });
+
+  // F1/B2, unit: prior startup coverage observed close before ready only. A peer
+  // that drops after ready must notify its dependent app-server exactly once.
+  it('notifies close subscribers when a ready egress stream ends', async () => {
+    const h = harness();
+    const egress = createRemoteCodexEgress(route(), h.deps);
+    await startReady(h, egress);
+    const onClose = vi.fn();
+    egress.onClose(() => { throw new Error('subscriber failed'); });
+    egress.onClose(onClose);
+
+    h.stream.end();
+    egress.close('already closed');
+
+    expect(onClose.mock.calls).toEqual([['host-egress tunnel closed (code=0)']]);
+    expect(egress.closed).toBe(true);
+
+    const late = vi.fn();
+    const cancelled = vi.fn();
+    egress.onClose(late);
+    egress.onClose(cancelled)();
+    expect(late).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(late.mock.calls).toEqual(onClose.mock.calls);
+    expect(cancelled).not.toHaveBeenCalled();
   });
 
   it('fails closed when the owner/session boundary changes before dispatch', async () => {

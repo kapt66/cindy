@@ -171,15 +171,17 @@ export async function resolveModelGroup(
   context?: ModelGroupResolveRequest['context'],
   /** 显式指定位置过滤；省略则按路由自身候选(含跨位置)。 */
   location?: ModelGroupResolveRequest['location'],
-  options?: { sshHostId?: string; existingSession?: true },
+  options?: { remoteHostId?: string; existingSession?: true; sessionId?: string },
 ): Promise<ModelGroupResolveResult | null> {
   try {
     return await window.electronAPI.modelGroups.resolve({
       selection,
       ...(context ? { context } : {}),
       ...(options?.existingSession ? { existingSession: true as const } : {}),
+      ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
       ...(location ? { location } : {}),
-      ...(options?.sshHostId ? { sshHostId: options.sshHostId } : {}),
+      // Keep the legacy wire field for older task hosts.
+      ...(options?.remoteHostId ? { sshHostId: options.remoteHostId } : {}),
     });
   } catch (err) {
     log.warn('model group resolve failed', err);

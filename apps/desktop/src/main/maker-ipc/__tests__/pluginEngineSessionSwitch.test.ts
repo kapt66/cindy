@@ -371,13 +371,15 @@ describe('switching a task onto a plugin engine', () => {
   });
 
   it.each([
-    { name: 'a review task', row: { source: 'review' }, code: 'UNSUPPORTED_CAPABILITY' },
-    { name: 'an SSH task', row: { remoteHostId: 'ssh-host' }, code: 'SSH_HARNESS_SWITCH_UNSUPPORTED' },
-  ])('still refuses $name before staging anything', async ({ row, code }) => {
+    { name: 'a review task', row: { source: 'review' }, message: '[UNSUPPORTED_CAPABILITY]' },
+    { name: 'an SSH task', row: { remoteHostId: 'ssh-host' }, message: '[SSH_HARNESS_SWITCH_UNSUPPORTED]' },
+    { name: 'a PSB task', row: { remoteHostId: 'psb:workspace' }, message: '[UNSUPPORTED_CAPABILITY] MEKA_PSB_HARNESS_SWITCH_UNSUPPORTED' },
+    { name: 'an MCPRouter task', row: { remoteHostId: 'mcpr:instance' }, message: '[UNSUPPORTED_CAPABILITY] MEKA_MCPR_HARNESS_SWITCH_UNSUPPORTED' },
+  ])('still refuses $name before staging anything', async ({ row, message }) => {
     const { deps, pendingSwitches } = makeDeps(makeRow(row));
     await expect(performSessionAgentSwitch(deps, {
       sessionId: 's1', targetAgentKind: 'acp', model: 'default', providerId: ENGINE,
-    })).rejects.toThrow(`[${code}]`);
+    })).rejects.toThrow(message);
     expect(pendingSwitches.get('s1')).toBeUndefined();
     expect(deps.admitPluginEngineTarget).not.toHaveBeenCalled();
   });

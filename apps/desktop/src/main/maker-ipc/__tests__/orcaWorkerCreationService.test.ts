@@ -18,7 +18,8 @@ import { type DispatchWorkerTaskResult, type OrcaWorkerStatus } from '../orcaTea
 import type { MakerSessionCreateOpts } from '../sessionRequest';
 import { CredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
-import { deviceAvailableModels, deviceWorkerRoutingContext, sshCodexWorkerRoutingContext } from '../orcaProviderRoutingContext';
+import { buildLocalProviderRoutingContext, deviceAvailableModels, deviceWorkerRoutingContext, sshCodexWorkerRoutingContext } from '../orcaProviderRoutingContext';
+import { providerRoutingForModel } from '../../maker-host/provider-route.js';
 import type { ProviderView } from '@cindy/model-providers';
 import { resolveSessionGitDir, resolveWorkerInheritedDirectory } from '../../git-context/sessionDirResolver';
 import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
@@ -3345,8 +3346,8 @@ describe('OrcaWorkerCreationService', () => {
           effortMetaByModel: { 'gpt-6.2-sol': { efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' } },
           remoteCodexRoute: {
             source: 'builtin',
-            authMethod: 'managed',
-            routing: { upstream: '', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' },
+            auth: { method: 'managed' },
+            mekaRoutingForModel: () => ({ upstream: '', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' }),
           },
         }],
       })),
@@ -3383,28 +3384,61 @@ describe('OrcaWorkerCreationService', () => {
     }));
   });
 
+  // R3 P2-3 / unit: an SSH Lead and an explicit MCPR Worker must share the Host's
+  // target across group selection, catalog lookup and bootstrap.
+  it('uses the resolved Worker target instead of reading the SSH Lead catalog', async () => {
+    const prepare = vi.fn(async () => ({
+      route: { agentKind: 'codex' as const, providerId: 'xd', model: 'gpt-5.5', agentDeviceId: null },
+      token: 'group-pick',
+    }));
+    const { deps, service } = createDeps({ modelGroupStart: { prepare } });
+    const lead = (await deps.getLeadSessionRow('lead-1'))!;
+    vi.mocked(deps.getLeadSessionRow).mockResolvedValue({ ...lead, remoteHostId: 'ssh-lead' });
+    vi.mocked(deps.resolveWorkerTarget).mockResolvedValue({
+      ok: true, workingDir: '/worker', remoteHostId: 'mcpr:canonical',
+    });
+    const created = await service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer',
+      remoteHostId: 'mcpr:requested', modelGroup: 'group',
+    });
+    expect(created).toMatchObject({ ok: true, workingDir: '/worker' });
+    expect(deps.resolveWorkerTarget).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      requestedRemoteHostId: 'mcpr:requested',
+    }));
+    expect(prepare).toHaveBeenCalledExactlyOnceWith('group', expect.objectContaining({ remoteHostId: 'mcpr:canonical' }));
+    expect(deps.getProviderRoutingContext).toHaveBeenCalledExactlyOnceWith('codex', 'mcpr:canonical');
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ remoteHostId: 'mcpr:canonical', workingDir: '/worker' }));
+  });
+
   // 与上一条同一矩阵的**正向**：目标 MCPR runtime 广告 host-egress 能力时，订阅 OAuth
   // （chatgpt/ 前缀的 subscription-direct 模型）必须通过创建前准入；真正的 token 仍由
   // Host egress 在请求时现取，Worker 创建只持久化来源与模型。
-  it('creates a remote MCPRouter Codex Worker on an OAuth source when host-egress is advertised', async () => {
-    const model = 'chatgpt/gpt-6.2-sol';
+  // R3-final P1-1 / unit: project the real catalog before calling createWorker.
+  // A model overriding Chat to Responses and a named OAuth connection must retain
+  // their routing/auth facts through MCPR admission and into bootstrap.
+  it.each([
+    ['my-byok', 'gpt-6.2-sol', { method: 'apiKey' }, {
+      upstream: 'https://api.example.test/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-chat',
+    }, { baseUrl: 'https://api.example.test/responses', wireProtocol: 'openai-responses' }],
+    ['openai', 'chatgpt/gpt-6.2-sol', { method: 'oauth' }, {
+      upstream: 'https://chatgpt.com/backend-api/codex', authStrategy: 'oauth-passthrough',
+    }, undefined],
+    ['standalone-codex', 'chatgpt/gpt-6.2-sol', { method: 'oauth', native: 'codex' }, {
+      upstream: 'https://chatgpt.com/backend-api/codex', authStrategy: 'oauth-passthrough',
+    }, undefined],
+  ] as const)('creates a remote MCPRouter Codex Worker using %s', async (providerId, model, auth, routing, modelRoute) => {
+    const view = {
+      id: providerId, name: providerId, source: providerId === 'openai' ? 'builtin' : 'user',
+      auth, connected: true, agents: ['codex'], routing: { codex: { ...routing, enabled: true } },
+      models: { codex: [{ id: model, name: model, mode: 'chat', efforts: ['high'], route: modelRoute }] },
+    } as unknown as ProviderView;
     const { deps, service } = createDeps({
       getAvailableModels: vi.fn((agent: AgentKind) => (
         agent === 'codex' ? [{ id: model, efforts: ['high'], defaultEffort: 'high' }] : []
       )),
       getRemoteCodexEgressSupport: vi.fn(async () => 'supported' as const),
-      getProviderRoutingContext: vi.fn(async () => providerRoutingContext({
-        codex: [{
-          id: 'openai',
-          name: 'OpenAI-Codex',
-          models: [model],
-          remoteCodexRoute: {
-            source: 'builtin',
-            authMethod: 'oauth',
-            routing: { upstream: 'https://chatgpt.com/backend-api/codex', authStrategy: 'oauth-passthrough' },
-          },
-        }],
-      })),
+      getProviderRoutingContext: async () =>
+        buildLocalProviderRoutingContext([view], undefined, (provider, modelId) => providerRoutingForModel(provider, 'codex', modelId)),
       resolveWorkerTarget: vi.fn(async () => ({
         ok: true as const,
         workingDir: '/workspace/project',
@@ -3417,18 +3451,18 @@ describe('OrcaWorkerCreationService', () => {
       role: 'developer',
       agent: 'codex',
       model,
-      providerId: 'openai',
+      providerId,
       label: 'developer',
       remoteHostId: 'mcpr:instance-1',
     });
 
-    expect(result).toMatchObject({
+    expect(result, JSON.stringify(result)).toMatchObject({
       ok: true,
-      resolved: { providerId: 'openai', model, remoteHostId: 'mcpr:instance-1' },
+      resolved: { providerId, model, remoteHostId: 'mcpr:instance-1' },
     });
     expect(deps.getRemoteCodexEgressSupport).toHaveBeenCalledWith('mcpr:instance-1');
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
-      agentKind: 'codex', providerId: 'openai', model, remoteHostId: 'mcpr:instance-1',
+      agentKind: 'codex', providerId, model, remoteHostId: 'mcpr:instance-1',
     }));
   });
 
@@ -3446,8 +3480,8 @@ describe('OrcaWorkerCreationService', () => {
           models: ['gpt-6.2-astra'],
           remoteCodexRoute: {
             source: 'builtin',
-            authMethod: 'oauth',
-            routing: { upstream: 'https://chatgpt.com/backend-api/codex', authStrategy: 'oauth-passthrough' },
+            auth: { method: 'oauth' },
+            mekaRoutingForModel: () => ({ upstream: 'https://chatgpt.com/backend-api/codex', authStrategy: 'oauth-passthrough' }),
           },
         }],
       })),

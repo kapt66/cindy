@@ -1412,6 +1412,8 @@ export interface AgentDeps {
    * 本地 binaryPath(错误语义,host 应在 getRemotePiTransport 之前 resolve)。
    */
   resolveRemotePiBinaryPath?: (remoteHostId: string) => Promise<string>;
+  /** Preflight for host-backed providers, before building their remote runtime config. */
+  supportsMekaRemotePiHostProxyForward?: (remoteHostId: string) => boolean;
 
   /**
    * Pi 专用:远端会话是否跳过 MCP bridge 注入。Phase 1 远端不桥 in-process MCP

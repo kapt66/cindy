@@ -70,4 +70,12 @@ describe('Meka MCPRouter tunnel', () => {
     expect(capturedCookie).toBe('session=session-token');
     expect(stream).toHaveProperty('onStdoutBytes');
   });
+
+  // Unit regression: MCPRouter Codex data must request the version already accepted by control.
+  it('writes the selected version into a Codex data tunnel URL', () => {
+    const url = new URL(
+      buildMcprTunnelUrl('https://router.example', 'instance-1', 'codex-appserver', '0.0.12'),
+    );
+    expect(url.searchParams.get('bundleVersion')).toBe('0.0.12');
+  });
 });

@@ -24,24 +24,17 @@
  *     `host.exec({ timeoutMs })` + catch 接住, daemon setsid 不跟死
  */
 
-import { Duplex } from 'node:stream';
-
 import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import {
-  CC_MGR_BUNDLE_VERSION,
-  PROTOCOL_VERSION,
-  RpcClient,
-  RpcClientError,
   createRemoteQuery,
   METHODS,
   SERVER_METHODS,
 } from '@cindy/maker-cc-manager';
 import type {
   RemoteQuery,
-  HelloResult,
   QueryStartParams,
   SessionListResult,
   ApprovalRequestParams,
@@ -60,23 +53,16 @@ import {
   REMOTE_CC_MGR_SOCK_PATH,
   REMOTE_XDT_NODE_PATH,
 } from '@cindy/maker-remote-ssh';
-import type { RemoteHost } from '@cindy/maker-remote-ssh';
+import type { ExecStreamHandle, RemoteHost } from '@cindy/maker-remote-ssh';
 
-import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import { createLogger } from '../logger.js';
 import { drainPersistQueue } from '../messagePersistBroadcaster.desktop.js';
+import { negotiateCcMgrBundle, type CcManagerByteStream } from './cc-mgr-bundle-negotiation.js';
 import { recordRemoteTransportEvent } from './remoteTransportRegistry.js';
 
-const log = createLogger('cc-manager-client');
+export type { CcManagerByteStream } from './cc-mgr-bundle-negotiation.js';
 
-export interface CcManagerByteStream {
-  write(data: string | Buffer): void;
-  end(data?: string | Buffer): void;
-  kill(signal?: string): void;
-  onStdoutBytes(cb: (chunk: Buffer) => void): () => void;
-  onClose(cb: (info: { code: number | null; signal: string | null }) => void): () => void;
-  onError(cb: (err: Error) => void): () => void;
-}
+const log = createLogger('cc-manager-client');
 
 /* ============================== 远端路径常量 ============================== */
 // 跟 `packages/maker-remote-ssh/src/bootstrap/cc-manager-installer.ts` 保持一致;
@@ -216,68 +202,6 @@ echo "$DAEMON_PID" > "${REMOTE_PID}"
   );
 }
 
-/* ============================== Duplex adapter ============================== */
-
-/**
- * 把 `ExecStreamHandle` (event-based) 包成 Node `Duplex` (RpcClient 接的 shape)。
- *
- * - `onStdoutBytes(buf)` → `duplex.push(buf)` (server → client 字节流)
- * - `duplex.write(chunk)` → `handle.write(chunk)` (client → server)
- * - `onClose` → `duplex.push(null)` (EOF 信号)
- * - `onError` → `duplex.destroy(err)`
- * - duplex 被 destroy 反向调 `handle.kill()` 关 ssh channel
- *
- * **NDJSON 协议必须用 `onStdoutBytes` 而非 `onStdout`** — 后者会 UTF-8 解码,
- * 二进制安全性丢失 (这里我们的 NDJSON 全是 ASCII, 实际无差, 但走 bytes 路径更稳)。
- *
- * Backpressure: ExecStreamHandle 没暴露 pause/resume, push 返 false 时只能依赖
- * SSH 自身的 channel window flow control (ssh2 库内部处理)。实测 NDJSON RPC
- * 流量小, 不会触发反压, best-effort 即可。
- */
-export function bridgeStreamToDuplex(handle: CcManagerByteStream): Duplex {
-  const duplex = new Duplex({
-    read(): void {
-      /* push-driven, 无主动 pull 逻辑 */
-    },
-    write(chunk: Buffer, _enc, cb): void {
-      try {
-        handle.write(chunk);
-        cb();
-      } catch (err) {
-        cb(err as Error);
-      }
-    },
-    final(cb): void {
-      try {
-        handle.end();
-        cb();
-      } catch (err) {
-        cb(err as Error);
-      }
-    },
-    destroy(err, cb): void {
-      try {
-        handle.kill();
-      } catch {
-        /* channel 已死 */
-      }
-      cb(err);
-    },
-  });
-
-  handle.onStdoutBytes((buf) => {
-    duplex.push(buf);
-  });
-  handle.onClose(() => {
-    duplex.destroy();
-  });
-  handle.onError((err) => {
-    duplex.destroy(err);
-  });
-
-  return duplex;
-}
-
 /* ============================== openCcManagerSession ============================== */
 
 /**
@@ -297,6 +221,9 @@ export function bridgeStreamToDuplex(handle: CcManagerByteStream): Duplex {
 export async function openCcManagerSession(opts: {
   host?: RemoteHost;
   stream?: CcManagerByteStream;
+  /** Opens the control tunnel for the initial handshake and any compatible retry. */
+  openStream?: (bundleVersion?: string, signal?: AbortSignal) => Promise<ExecStreamHandle>;
+  signal?: AbortSignal;
   transportId?: string;
   sessionId: string;
   startParams: QueryStartParams;
@@ -342,7 +269,8 @@ export async function openCcManagerSession(opts: {
   dispose: () => Promise<void>;
   detach: () => Promise<void>;
 }> {
-  if (!opts.host && !opts.stream) throw new Error('cc-manager transport is required');
+  const tunneled = Boolean(opts.stream || opts.openStream);
+  if (!opts.host && !tunneled) throw new Error('cc-manager transport is required');
   if (opts.host && !opts.claudeBinaryPath) throw new Error('remote Claude binary path is required');
   const transportId = opts.transportId ?? opts.host?.id ?? 'mcpr';
   if (opts.host) await ensureDaemonRunning(opts.host);
@@ -367,26 +295,25 @@ export async function openCcManagerSession(opts: {
   // 下来的同款), 已经在 REMOTE_XDT_NODE_PATH; cc-mgr.mjs 也已经在 REMOTE_BUNDLE,
   // 两个都不依赖远端系统额外软件。比 `nc -U` 多 1 个 node 启动开销 (~30ms),
   // 换"任意 Linux 镜像都能跑"的稳定性。
-  const handle: CcManagerByteStream =
-    opts.stream ??
-    (await opts.host!.execStream(
-      `"${REMOTE_NODE}" "${REMOTE_BUNDLE}" bridge --socket "${REMOTE_SOCK}"`,
-    ));
-  // 隧道关闭码是这段排障链路上**唯一**能回答「谁先断」的证据：以前只有 4003/4004
-  // 会被 psbTunnel 分类成错误，其余关闭码（含 PSB 观测到的 1011）静默变成字节流结束，
-  // 日志里既没有 code 也没有 reason，只能跨仓对 journal（2026-11-26 cc-mgr 远端联调）。
-  handle.onClose((info) => {
-    const logAt = info.code === 1000 || info.code === null ? log.debug : log.warn;
-    logAt('cc-mgr transport closed', {
-      hostId: transportId,
-      sessionId: opts.sessionId,
-      code: info.code,
-      signal: info.signal,
-    });
-  });
-  const duplex = bridgeStreamToDuplex(handle);
-  const client = new RpcClient(duplex, {
-    bundleVersion: CC_MGR_BUNDLE_VERSION,
+  const { stream: handle, client, hello } = await negotiateCcMgrBundle<CcManagerByteStream>({
+    stream: opts.stream,
+    openStream: opts.openStream ?? (
+      opts.host && !opts.stream
+        ? () => opts.host!.execStream(`"${REMOTE_NODE}" "${REMOTE_BUNDLE}" bridge --socket "${REMOTE_SOCK}"`)
+        : undefined
+    ),
+    allowFallback: tunneled,
+    signal: opts.signal,
+    timeoutMs: RPC_REQUEST_TIMEOUT_MS,
+    onStreamClose(info) {
+      const logAt = info.code === 1000 || info.code === null ? log.debug : log.warn;
+      logAt('cc-mgr transport closed', {
+        hostId: transportId,
+        sessionId: opts.sessionId,
+        code: info.code,
+        signal: info.signal,
+      });
+    },
   });
   const tunnelProxies = new Map<string, { proxy: McpClient; instance: McpServer }>();
   const closeTunnelProxies = async (): Promise<void> => {
@@ -398,18 +325,6 @@ export async function openCcManagerSession(opts: {
   };
 
   try {
-    const helloOptions = { timeoutMs: RPC_REQUEST_TIMEOUT_MS };
-    const hello = await client.hello(helloOptions).catch((error: unknown) => {
-      const previousBundle = '0.0.12';
-      if (!opts.stream || !parsePsbRemoteHostId(transportId) || !(error instanceof RpcClientError) ||
-          error.rpcError.code !== 'INVALID_BUNDLE_VERSION' ||
-          error.rpcError.message !== `client bundle ${CC_MGR_BUNDLE_VERSION} does not match server bundle ${previousBundle}`) throw error;
-      // This is the last compatible Claude tunnel bundle. Keep existing queries
-      // attached with their current tools until the daemon supports reconciliation.
-      return client.request<HelloResult>(METHODS.PROTOCOL_HELLO, {
-        protocolVersion: PROTOCOL_VERSION, bundleVersion: previousBundle,
-      }, helloOptions);
-    });
     log.debug('cc-mgr hello ok', {
       hostId: transportId,
       protocolVersion: hello.protocolVersion,
@@ -456,7 +371,7 @@ export async function openCcManagerSession(opts: {
       }
     });
 
-    for (const [name, cfg] of Object.entries(opts.stream ? opts.inProcessMcpServers ?? {} : {})) {
+    for (const [name, cfg] of Object.entries(tunneled ? opts.inProcessMcpServers ?? {} : {})) {
       const instance = (cfg as { instance?: McpServer } | null | undefined)?.instance;
       if (!instance) continue;
       const proxy = new McpClient({ name: `cc-mgr-tunnel:${name}`, version: '1.0.0' });
@@ -628,10 +543,10 @@ export async function openCcManagerSession(opts: {
           // (jsonl-as-truth recovery 是 follow-up,尚未实现)。
           attach: {
             sinceSeq: existing.lastSeq,
-            ...(opts.stream && hello.protocolVersion >= 3 ? { tunneledMcpServers: [...tunnelProxies.keys()] } : {}),
+            ...(tunneled && hello.protocolVersion >= 3 ? { tunneledMcpServers: [...tunnelProxies.keys()] } : {}),
           },
           onMekaAttach: result => {
-            if (opts.stream && tunnelProxies.size && (!result.mekaTunneledMcpStatus || result.mekaTunneledMcpStatus === 'unavailable')) {
+            if (tunneled && tunnelProxies.size && (!result.mekaTunneledMcpStatus || result.mekaTunneledMcpStatus === 'unavailable')) {
               log.info('cc-mgr: retaining live query without a tunnel MCP refresh', { hostId: transportId, sessionId: opts.sessionId });
             }
           },

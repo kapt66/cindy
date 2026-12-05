@@ -11,9 +11,12 @@ cc-manager protocol v5 的 `session/attach` 增加可选 `tunneledMcpServers`。
 在下一条输入交给 SDK 前更新一次。
 同名集合无需更新。回复可选字段 `mekaTunneledMcpStatus` 表达已同步、延后或不可用。
 
-旧 daemon 忽略附加字段并省略状态。遇到 PSB 已经接入的上一版 bundle 0.0.12，Desktop 可按该精确
-版本完成同一连接的握手，保留该 Query 的旧工具。支持重连挂载的 bundle 从 0.0.13 开始交付。
-该兼容行为局限于 PSB 的 Claude 字节流。协调只作用于目标 Query，失败时沿用现有会话和发送入口。
+旧 daemon 忽略附加字段并省略状态。支持重连挂载的 bundle 从 0.0.13 开始交付。Desktop 优先请求当前
+bundle。仅当 daemon 的 `INVALID_BUNDLE_VERSION` 指明一个尚未尝试的同协议兼容版本，才在原流重发
+hello。若打开隧道时收到 `PSB_AT_VERSION_MISMATCH`，可用兼容版本重新打开目标隧道。有了可用的
+旧 daemon，原 Query 的工具保持可用。协商在 `query/start`、`session/attach` 和发送输入前完成。
+回退只作用于这次握手和目标隧道，最多尝试一次每个兼容版本。鉴权、会话终态、网络和协议不兼容
+沿用原错误路径。兼容列表取自 `CC_MGR_COMPATIBLE_FALLBACK_BUNDLE_VERSIONS`。
 
 回归使用 Desktop 客户端与本机 daemon 的真实 RPC，覆盖 PSB／MCPRouter 冷启动、SSH、不匹配的空闲
 和运行中重连，以及旧 daemon 降级。运行中用例还覆盖上一轮结束后，下一轮已在运行而第三条输入到达的竞态。

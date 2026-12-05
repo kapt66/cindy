@@ -1,5 +1,5 @@
 import type { ProviderView, RoutingDescriptor } from '@cindy/model-providers';
-import { isLoopbackProviderUrl } from '@cindy/model-providers';
+import { isMekaRemoteLocalProviderUrl } from '@cindy/model-providers';
 
 import { MEKA_MANAGED_MODEL_PROVIDER_ID } from './meka-model-supply-action';
 
@@ -213,7 +213,7 @@ export function remoteCodexProviderAvailability(
     return { ok: false, reason: 'model-interface' };
   }
   if (routing.headerOverrideState) return { ok: false, reason: 'custom-headers' };
-  if (input.endpoint && isLoopbackProviderUrl(input.endpoint)) {
+  if (input.endpoint && isMekaRemoteLocalProviderUrl(input.endpoint)) {
     return { ok: false, reason: 'loopback' };
   }
   if (input.hasApiKey === false) return { ok: false, reason: 'no-api-key' };

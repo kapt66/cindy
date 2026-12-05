@@ -37,6 +37,7 @@ import { constants as fsConstants, promises as fs } from 'node:fs';
 import { statSync } from 'node:fs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { piSupportedEfforts } from '@cindy/model-providers/pi-thinking-levels';
+import { isMekaRemoteLocalProviderUrl } from '@cindy/model-providers';
 import { readPiGlobalContext } from './global-context.js';
 import { findPiCloudContextFile, piCloudContextDisplayPath } from './startup-context-diagnostic.js';
 import { scanPiSessionJsonl } from './session-jsonl-scan.js';
@@ -399,27 +400,6 @@ export function constrainPiDestructivePathResolution(
 }
 
 /**
- * baseUrl 是否指向本机 loopback(远端会话不可达)。与 host 侧 isLoopbackUrl 同口径:
- * localhost / ::1 / 0.0.0.0 / **整个 127.0.0.0/8**(轮 42 P2 —— 只匹配 127.0.0.1
- * 会漏 127.0.1.1 等别名, 那些 URL 在远端解析到远端自己)。
- */
-function isLoopbackOnlyBaseUrl(baseUrl: string): boolean {
-  try {
-    const host = new URL(baseUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (host === 'localhost' || host === '::1' || host === '0.0.0.0') return true;
-    // 127.0.0.0/8:第一段 127, 后三段任意。
-    const m = /^127(?:\.\d{1,3}){3}$/.exec(host);
-    if (m) {
-      const parts = host.split('.').map(Number);
-      return parts.every((p) => p >= 0 && p <= 255);
-    }
-    return false;
-  } catch {
-    return false; // 非法 URL 不判 loopback(其它校验兜底)
-  }
-}
-
-/**
  * OpenAI subscription context profiles are catalog identities whose wire model id must be
  * rewritten by Desktop's local compat handler. SSH Pi sessions do not traverse that handler,
  * so publishing one remotely would leak the `[1m]` suffix to the gateway/upstream model id.
@@ -585,7 +565,7 @@ function normalizeWindowsProxyEnv(env: NodeJS.ProcessEnv): void {
 function loopbackProviderHosts(providers: readonly PiNativeProviderSpec[]): string[] {
   return providers.flatMap(provider => [provider.baseUrl,
     ...provider.models.map(model => model.baseUrl ?? provider.baseUrl)])
-    .filter(isLoopbackOnlyBaseUrl)
+    .filter(isMekaRemoteLocalProviderUrl)
     .map(baseUrl => new URL(baseUrl).hostname.replace(/^\[|\]$/g, ''));
 }
 
@@ -2956,7 +2936,7 @@ export class PiAgent extends BaseAgent {
       // aliases and per-model endpoints, rather than probing the unused default.
       const nativeModelId = resolveNativeModelId(runtimeProviderId, model);
       const baseUrl = native.models.find(candidate => candidate.id === nativeModelId)?.baseUrl ?? native.baseUrl;
-      if (!isLoopbackOnlyBaseUrl(baseUrl)) return;
+      if (!isMekaRemoteLocalProviderUrl(baseUrl)) return;
       let reachable = false;
       try {
         reachable = await this.deps.probeRemotePiProviderEndpoint?.(opts.remoteHostId, baseUrl) === true;
@@ -3042,8 +3022,9 @@ export class PiAgent extends BaseAgent {
     const effectiveWorkingContextWindow = (
       source: string | null | undefined,
       model: string,
+      budget: number | null = sessionContextWindowBudget,
     ): number | undefined =>
-      sessionContextWindowBudget
+      budget
       ?? this.deps.resolveModelContextLimit?.(source, model)
       ?? undefined;
     const startupWorkingContextWindow = effectiveWorkingContextWindow(authProviderId, opts.model);
@@ -3262,6 +3243,15 @@ export class PiAgent extends BaseAgent {
       );
     };
 
+    const missingMekaHostProxyForward = (provider: string) => new Error(
+      `[REMOTE_HOST_PROXY_FORWARD_UNAVAILABLE] pi: provider '${provider}' requires a Desktop host proxy forward, ` +
+      'but this remote transport cannot establish one.',
+    );
+    const initialHostProxyForward = opts.remoteHostId ? nativeProviderById.get(initialProvider)?.hostProxyForward : undefined;
+    if (opts.remoteHostId && initialHostProxyForward &&
+      this.deps.supportsMekaRemotePiHostProxyForward?.(opts.remoteHostId) === false) {
+      throw missingMekaHostProxyForward(initialProvider);
+    }
     const credentialMode =
       resolveAgentCredentialMode({ agentKind: 'pi', providerId: authProviderId, model: opts.model,
       }) ??
@@ -3289,7 +3279,7 @@ export class PiAgent extends BaseAgent {
     // pi 会把占位 key 当网关 key 打真实 upstream → 每个远端 turn 都失败。
     // 远端只支持 gateway-key(与 writeModelsJson 的远端分支一致)。fail-fast
     // 拒绝比「看似启动、首回合 401」可诊断。
-    const remoteOAuthViaHostProxy = Boolean(opts.remoteHostId && nativeProviderById.get(initialProvider)?.hostProxyForward);
+    const remoteOAuthViaHostProxy = Boolean(initialHostProxyForward);
     if (opts.remoteHostId && credentialMode === 'oauth-bearer' && !remoteOAuthViaHostProxy) {
       // 轮 42 P2(codex-connector):NotSupportedError 自己拼 message, 不带
       // bracketed code —— sessionCreateHandler 只认 [REMOTE_*] 前缀。message
@@ -6214,7 +6204,6 @@ export class PiAgent extends BaseAgent {
       }
       mergeLoopbackNoProxy(spawnEnv, remote ? nativeProviders : []);
       durableSpawnEnv = spawnEnv;
-      const initialHostProxyForward = nativeProviderById.get(initialProvider)?.hostProxyForward;
       companionEnvironment?.assertCurrent?.();
       piSpawnStartedAt = Date.now();
       // A remote rejection may lose the reply after spawning. Local spawning is
@@ -6242,6 +6231,10 @@ export class PiAgent extends BaseAgent {
         effectivePiBinaryPath,
       );
       sessionTransport = transport;
+      if (initialHostProxyForward && !transport.ensureHostProxyForward) {
+        await transport.close('provider forward unavailable').catch(() => undefined);
+        throw missingMekaHostProxyForward(initialProvider);
+      }
       onRuntimeStartAttempted();
       proc = new PiRpcProcess({
         transport,
@@ -7604,6 +7597,9 @@ export class PiAgent extends BaseAgent {
           return { action: 'unavailable', targetContextWindow: null, windowVerified: false,
             modelNotOffered: true, reason: `Pi provider '${sourceId}' does not offer model '${model}'` };
         }
+        if (remote && native.hostProxyForward && !sessionTransport?.ensureHostProxyForward) {
+          throw missingMekaHostProxyForward(native.id);
+        }
         inheritsNativeWindow = native.inheritModels === true && nativeModel.api === undefined
           && nativeModel.catalogAddition !== true && nativeModel.contextWindow === undefined;
       }
@@ -7721,6 +7717,7 @@ export class PiAgent extends BaseAgent {
     const refreshLiveCatalog = async (
       model: string,
       requestedProviderId: string | null | undefined,
+      contextWindowBudgetOverride: number | null = sessionContextWindowBudget,
     ): Promise<void> => {
       const live = await sessionNativeProviderResolver()?.({
         workingDir: opts.workingDir,
@@ -7751,6 +7748,10 @@ export class PiAgent extends BaseAgent {
       }
       // The resolver can change between preview and refresh. Check again before
       // any configuration/registry mutation rather than accepting a late alias.
+      const targetNativeProvider = nextProviders.find((entry) => (entry.sourceProviderId ?? entry.id) === sourceId);
+      if (remote && targetNativeProvider?.hostProxyForward && !sessionTransport?.ensureHostProxyForward) {
+        throw missingMekaHostProxyForward(targetNativeProvider.id);
+      }
       if (needsLoopbackProxyRestart(nextProviders)) throw new Error(loopbackProxyRebuildReason);
       const nextDescriptor = this.deps.resolvePiRuntimeModelDescriptor
         ? this.deps.resolvePiRuntimeModelDescriptor(sourceId, model)
@@ -7813,8 +7814,8 @@ export class PiAgent extends BaseAgent {
           nextGateway ? requestedProviderId : authProviderId,
           { remote, fileOps, contextWindow: nextDescriptor?.contextWindow ?? ctx.contextWindow,
             allowedModelIds: hosted?.guestProvider?.modelIds,
-            workingContextWindow: effectiveWorkingContextWindow(sourceId, model),
-            sessionContextWindowBudget,
+            workingContextWindow: effectiveWorkingContextWindow(sourceId, model, contextWindowBudgetOverride),
+            sessionContextWindowBudget: contextWindowBudgetOverride,
             piCompactionPct: sessionPiAutoCompactPct,
             runtimeBinaryPath: sessionRuntimeBinaryPath,
             packages: nativePackagePaths,
@@ -7988,16 +7989,17 @@ export class PiAgent extends BaseAgent {
       setOpts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; thinkingEnabled?: boolean },
     ): Promise<void> => {
       const requestedContextWindowBudget = setOpts?.contextWindowBudget;
-      // 任务级预算变化必须走完整重写 + switch_session 重载，不能命中同路由 no-op。
-      if (requestedContextWindowBudget !== undefined) {
-        sessionContextWindowBudget = requestedContextWindowBudget ?? null;
-      }
+      const nextSessionContextWindowBudget = requestedContextWindowBudget !== undefined
+        ? requestedContextWindowBudget : sessionContextWindowBudget;
       const requestedProviderId = setOpts && Object.hasOwn(setOpts, 'providerId')
         ? setOpts.providerId
         : undefined;
       assertRemotePiContextProfileAvailable(opts.remoteHostId, model, requestedProviderId);
       const effectiveProviderId = requestedProviderId === undefined ? mutableProviderId : requestedProviderId;
-      const preview = await previewPiModelSwitch(model, { providerId: effectiveProviderId });
+      const preview = await previewPiModelSwitch(model, {
+        providerId: effectiveProviderId,
+        contextWindowBudget: nextSessionContextWindowBudget,
+      });
       if (preview.action === 'unavailable') throw new Error(preview.reason ?? 'Pi model route is unavailable');
       if (preview.action === 'rebuild') {
         throw new Error(preview.reason ?? 'Pi model route needs a new process startup input');
@@ -8008,7 +8010,9 @@ export class PiAgent extends BaseAgent {
       // docs/research/pi-native-model-refresh.md 与 docs/dev-rules/pi-harness.md
       // 「只适配官方 Pi」）。任务级窗口预算因此不走热改：预算变化由宿主判定有效窗口变化后
       // 重启引擎（createOpts 重新注入），或在预演里判定需要重建后走既有恢复分支。
-      if (preview.action === 'refresh') await refreshLiveCatalog(model, effectiveProviderId);
+      if (preview.action === 'refresh') {
+        await refreshLiveCatalog(model, effectiveProviderId, nextSessionContextWindowBudget);
+      }
       // Never let a requested native source silently fall through to Cindy's
       // gateway when a provider disappeared or a model was removed.
       if (explicitByomUnresolvable(effectiveProviderId, model)) {
@@ -8040,10 +8044,7 @@ export class PiAgent extends BaseAgent {
       const hostProxyForward = nativeProviderById.get(provider)?.hostProxyForward;
       if (remote && hostProxyForward) {
         if (!sessionTransport?.ensureHostProxyForward) {
-          throw new Error(
-            `[REMOTE_HOST_PROXY_FORWARD_UNAVAILABLE] pi: provider '${provider}' requires a Desktop host proxy forward, ` +
-              'but this remote transport cannot establish one; restart the session after reconnecting the remote host.',
-          );
+          throw missingMekaHostProxyForward(provider);
         }
         await sessionTransport.ensureHostProxyForward(hostProxyForward);
       }
@@ -8067,7 +8068,8 @@ export class PiAgent extends BaseAgent {
       // 所以这一步落的是**带 pending 标记的**新路由:内容已经就位(证明可写、内容可回滚),但
       // 扩展见到 `pending: true` 就拒绝派发。等待窗口里一个子进程都起不来,既不会用未确认的新
       // 路由、也不会用与父不一致的旧路由;确认后再清掉标记放行。
-      if (routeUnchanged && preview.action === 'hot' && !pendingCurrentDescriptorRefresh) {
+      if (routeUnchanged && preview.action === 'hot' && !pendingCurrentDescriptorRefresh
+        && nextSessionContextWindowBudget === sessionContextWindowBudget) {
         if (!(await writeSubagentRuntimeFile({ model: wireModel, provider }))) {
           deps.logger.warn('pi: same-route setModel could not refresh subagent snapshot', { model, provider });
         }
@@ -8181,27 +8183,29 @@ export class PiAgent extends BaseAgent {
           throw new Error('Pi did not confirm the requested model and context window');
         }
         const verifiedWindow = verifiedModel.contextWindow;
-        const verifiedReserve = reserveForWindow(verifiedWindow, effectiveProviderId, model);
+        const verifiedReserve = reserveForWindow(verifiedWindow, effectiveProviderId, model, nextSessionContextWindowBudget);
         if (!liveRuntimeSettings ||
             resolvePiNativeReserve(liveRuntimeSettings, provider, wireModel) !== verifiedReserve) {
           throw new Error('Pi selected a model whose native compaction settings require a fresh runtime');
         }
+        const workingContextWindow = effectiveWorkingContextWindow(effectiveProviderId, model, nextSessionContextWindowBudget);
         await this.writePiRuntimeSettings(configHome, {
           fileOps, contextWindow: verifiedWindow,
-          workingContextWindow: effectiveWorkingContextWindow(effectiveProviderId, model),
+          workingContextWindow,
           // 任务预算随切后写盘显式下发（zqchris review）：顶层保留量的预算来源
           // 不再依赖调用方把它预折叠进 workingContextWindow；其它模型的按预算
           // modelOverrides 由下方保留分支原样保住（「连切两次仍热切」用例守着）。
-          sessionContextWindowBudget,
+          sessionContextWindowBudget: nextSessionContextWindowBudget,
           piCompactionPct: sessionPiAutoCompactPct, packages: nativePackagePaths,
           disabledSkills: disabledSkillLaunch,
         });
         ctx.contextWindow = verifiedWindow;
         // 任务预算不能在这里被模型级上限顶掉:下一次预演要按同一个口径算保留量。
-        ctx.workingContextWindow = effectiveWorkingContextWindow(effectiveProviderId, model);
+        ctx.workingContextWindow = workingContextWindow;
       } catch (error) {
         await terminateUnconfirmedCatalogReload(error);
       }
+      sessionContextWindowBudget = nextSessionContextWindowBudget;
       mutableModel = model;
       pendingCurrentDescriptorRefresh = false;
       mutableWireModel = wireModel;

@@ -17,6 +17,7 @@ vi.mock('../model-discovery/xai.js', () => ({
 vi.mock('../auth-adapters.js', () => ({ readClaudeApiKey: () => readClaudeApiKey() }));
 vi.mock('../active-catalog.js', () => ({ getActiveCatalog: () => getActiveCatalog() }));
 vi.mock('../provider-route.js', () => ({
+  MISSING_CUSTOM_PROVIDER_API_KEY: 'cindy-missing-custom-provider-api-key',
   resolveProviderRouteDecision: (...args: unknown[]) => resolveProviderRouteDecision(...args),
   gatewayDefaultRouteDecision: (...args: unknown[]) => gatewayDefaultRouteDecision(...args),
   isProviderRouteMutationInProgress: (...args: unknown[]) => isProviderRouteMutationInProgress(...args),
@@ -167,6 +168,36 @@ describe('resolveRemoteClaudeRoute — 远端无法表达的能力 → 明确报
       );
     },
   );
+
+  // F3/C5 (unit): a saved remote route can survive removal of its credential.
+  // Neither the synthetic auth header nor an authenticated Desktop loopback can reach inference.
+  it.each([
+    ['http://127.0.0.1:8123', 'fixture-api-key', /loopback/i],
+    ['http://[::ffff:127.0.0.1]:8123', 'fixture-api-key', /loopback/i],
+    ['http://0.0.0.0:8080', 'fixture-api-key', /loopback/i],
+    ['https://api.example.test', 'cindy-missing-custom-provider-api-key', /credentials/i],
+  ])('rejects unusable API-key routes before returning remote env (%s)', async (endpoint, token, reason) => {
+    resolveProviderRouteDecision.mockResolvedValueOnce({
+      providerId: 'custom-claude',
+      routing: { authStrategy: 'api-key-header', wireProtocol: 'anthropic-messages', upstream: endpoint },
+      decision: { upstreamOverride: endpoint, headerOverride: { 'x-api-key': token, authorization: `Bearer ${token}` } },
+    });
+    await expect(resolveRemoteClaudeRoute({ model: 'claude-model', providerId: 'custom-claude' })).rejects.toThrow(reason);
+  });
+
+  it('keeps a legacy Bearer credential when only the x-api-key header is synthetic', async () => {
+    const endpoint = 'https://api.example.test';
+    resolveProviderRouteDecision.mockResolvedValueOnce({
+      providerId: 'legacy-claude',
+      routing: { authStrategy: 'api-key-header', wireProtocol: 'anthropic-messages', upstream: endpoint },
+      decision: { upstreamOverride: endpoint, headerOverride: {
+        'x-api-key': 'cindy-missing-custom-provider-api-key', authorization: 'Bearer legacy-fixture',
+      } },
+    });
+    await expect(resolveRemoteClaudeRoute({ model: 'claude-model', providerId: 'legacy-claude' })).resolves.toEqual({
+      endpoint, env: { ANTHROPIC_AUTH_TOKEN: 'legacy-fixture' },
+    });
+  });
 
   it('自定义 requestPath → REMOTE_PROVIDER_UNSUPPORTED', async () => {
     resolveProviderRouteDecision.mockResolvedValue({

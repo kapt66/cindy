@@ -8282,28 +8282,41 @@ describe("Pi provider-aware model routing", () => {
     const probe = vi.fn(async (_host: string, url: string) => url === modelBaseUrl);
     let baseUrl = "http://127.0.0.9:23425/v1";
     let refreshedBaseUrl: string | undefined;
-    const deps = byomDeps(async input => ({ providers: [{
+    let attachForwardDuringRefresh = false;
+    let requestsAtLiveRead = 0;
+    const writeRemoteFile = vi.fn(async (file: string, content: string) => {
+      captured.remoteModels.set(file, content);
+    });
+    const deps = byomDeps(async input => {
+      const live = input.purpose === 'live-refresh';
+      if (live) requestsAtLiveRead = captured.requests.length;
+      return { providers: [{
       id: "shared-loopback", name: "Shared loopback",
       baseUrl: input.purpose === 'live-refresh' ? refreshedBaseUrl ?? baseUrl : baseUrl,
       api: "openai-completions", modelIdAliases: { "local-model": "native-model" },
-      models: [{ id: "native-model", wireId: "wire-model", baseUrl: modelBaseUrl },
-        { id: "second-model", baseUrl: "http://127.0.0.3:23425/v1" }],
+      models: [{ id: "native-model", wireId: "wire-model", baseUrl: modelBaseUrl, contextWindow: 200_000 },
+        { id: "second-model", baseUrl: "http://127.0.0.3:23425/v1", contextWindow: 400_000 }],
+      ...(live && attachForwardDuringRefresh ? {
+        hostProxyForward: { localUrl: 'http://127.0.0.1:3030', remotePort: 23425 },
+      } : {}),
     }, {
       id: "other-loopback", name: "Other loopback", baseUrl: "http://127.0.0.3:23425/v1",
       api: "openai-completions", models: [{ id: "other-model", baseUrl: "http://127.0.0.5:23425/v1" }],
-    }], env: {} }));
+    }], env: {} };
+    });
     const agent = new PiAgent({
       ...deps,
+      runtimeConfig: { ...deps.runtimeConfig, piAutoCompactThresholdPct: 75 },
       probeRemotePiProviderEndpoint: probe,
       getRemotePiAgentProxyEnv: async () => ({ HTTP_PROXY: 'http://proxy.test:8080',
         NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: 'corp.test' }),
       resolveRemotePiBinaryPath: async () => "/remote/pi",
       getRemotePiFileOps: () => ({
         mkdirp: async () => {},
-        writeFile: async (file, content) => { captured.remoteModels.set(file, content); },
+        writeFile: writeRemoteFile,
         stat: async () => null, rm: async () => {}, listDir: async () => [],
         readFile: async (file) => captured.remoteModels.get(file) ?? "",
-        sha256File: async () => "unused",
+        sha256File: async (file) => createHash('sha256').update(captured.remoteModels.get(file) ?? '').digest('hex'),
       }),
       getRemotePiTransport: async (host, options) => {
         expect(host).toBe("shared-network-host");
@@ -8317,7 +8330,7 @@ describe("Pi provider-aware model routing", () => {
     });
     const handle = await agent.startSession({ sessionId: `remote-reachable-${route}`, workingDir: cwd,
       model: "local-model", ...(route === "explicit" ? { providerId: "shared-loopback" } : {}),
-      remoteHostId: "shared-network-host" });
+      remoteHostId: "shared-network-host", contextWindowBudget: 250_000 });
     try {
       expect(probe).toHaveBeenCalledExactlyOnceWith("shared-network-host", modelBaseUrl);
       const models = JSON.parse([...captured.remoteModels].find(([file]) => file.endsWith("/models.json"))![1]);
@@ -8356,6 +8369,30 @@ describe("Pi provider-aware model routing", () => {
       refreshedBaseUrl = 'http://127.0.0.4:23425/v1';
       await expect(handle.setModel!('local-model', { providerId: 'shared-loopback' })).rejects.toThrow(/proxy bypass/);
       expect([...captured.remoteModels]).toEqual(filesBeforeRefresh);
+      // R3-final P2-2 / unit: the preview still sees a directly reachable route,
+      // but the second read requires a forward the open session cannot create.
+      if (route === "explicit") {
+        refreshedBaseUrl = undefined;
+        attachForwardDuringRefresh = true;
+        await expect(handle.previewModelSwitch!('local-model', { providerId: 'shared-loopback' }))
+          .resolves.toMatchObject({ action: 'refresh' });
+        writeRemoteFile.mockClear();
+        await expect(handle.setModel!('local-model', { providerId: 'shared-loopback', contextWindowBudget: 330_000 }))
+          .rejects.toThrow(/\[REMOTE_HOST_PROXY_FORWARD_UNAVAILABLE\]/);
+        expect(writeRemoteFile).not.toHaveBeenCalled();
+        expect(captured.requests.slice(requestsAtLiveRead)).toEqual([]);
+        expect([...captured.remoteModels]).toEqual(filesBeforeRefresh);
+        expect(handle.model).toBe('local-model');
+        expect(handle.requiresModelSwitchRebuild?.('local-model', { providerId: 'shared-loopback' })).toBe(false);
+        attachForwardDuringRefresh = false;
+        // F3-pi-budget-fix / unit: both budgets fit the active model's compaction
+        // guard, but the wider model's override must use this refresh's budget.
+        probe.mockImplementation(async (_host, url) => url === modelBaseUrl);
+        await handle.setModel!('local-model', { providerId: 'shared-loopback', contextWindowBudget: 300_000 });
+        const settings = JSON.parse([...captured.remoteModels].find(([file]) => file.endsWith('/settings.json'))![1]);
+        expect(settings.compaction.modelOverrides['shared-loopback/second-model']).toEqual({ reserveTokens: 175_000 });
+        probe.mockResolvedValue(false);
+      }
       refreshedBaseUrl = undefined;
       baseUrl = 'http://127.0.0.9:23425/v1';
       // A late successful probe must not write a route snapshot after teardown.
@@ -8509,6 +8546,7 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("allows an explicitly forwarded remote xAI provider and keeps proxy auth in the remote env", async () => {
+    const ensureHostProxyForward = vi.fn(async () => {});
     const remoteStub: import("../transport.js").PiTransport = {
       writeLine: async () => {},
       onLine: () => () => {},
@@ -8519,7 +8557,7 @@ describe("Pi provider-aware model routing", () => {
       isClosed: () => false,
       remoteBinaryPath: "/remote/pi",
       killRemoteSession: async () => {},
-      ensureHostProxyForward: async () => {},
+      ensureHostProxyForward,
     };
     let transportOptions:
       Parameters<NonNullable<AgentDeps["getRemotePiTransport"]>>[1] | undefined;
@@ -8572,6 +8610,7 @@ describe("Pi provider-aware model routing", () => {
     const stableTokens = new Map([
       ["remote-xai-forward", "a".repeat(43)],
       ["remote-xai-other", "b".repeat(43)],
+      ["tunnel-xai-forward", "c".repeat(43)],
     ]);
     const derivePiProxySessionToken = vi.fn((sessionId: string) =>
       stableTokens.get(sessionId)!,
@@ -8618,6 +8657,42 @@ describe("Pi provider-aware model routing", () => {
       },
     };
     const agent = new PiAgent(agentDeps);
+    // F3/C1 (unit): the same provider needs an actual reverse forward at cold
+    // startup. The tunnel fixture can open RPC but deliberately exposes no forward.
+    const tunnel = new PiAgent({
+      ...agentDeps,
+      getRemotePiTransport: async () => ({ ...remoteStub, ensureHostProxyForward: undefined }),
+    });
+    await expect(tunnel.startSession({
+      sessionId: "tunnel-xai-forward",
+      workingDir: cwd,
+      model: "grok-4.6",
+      providerId: "xai",
+      remoteHostId: "psb:workspace",
+    })).rejects.toThrow("[REMOTE_HOST_PROXY_FORWARD_UNAVAILABLE]");
+    // R3 P2-4 / unit: a live gateway session must reject a forwarded target
+    // before rewriting remote files, refreshing Pi or changing its active model.
+    const tunnelHandle = await tunnel.startSession({
+      sessionId: "tunnel-xai-forward",
+      workingDir: cwd,
+      model: "gateway-model",
+      providerId: "xd",
+      remoteHostId: "psb:workspace",
+    });
+    const originalConfig = new Map(captured.remoteModels);
+    remoteWrittenFiles.length = 0;
+    captured.requests.length = 0;
+    await expect(tunnelHandle.previewModelSwitch!("grok-4.6", { providerId: "xai" }))
+      .rejects.toThrow("[REMOTE_HOST_PROXY_FORWARD_UNAVAILABLE]");
+    await expect(tunnelHandle.setModel!("grok-4.6", { providerId: "xai" }))
+      .rejects.toThrow("[REMOTE_HOST_PROXY_FORWARD_UNAVAILABLE]");
+    expect(tunnelHandle.model).toBe("gateway-model");
+    expect(captured.remoteModels).toEqual(originalConfig);
+    expect(remoteWrittenFiles).toEqual([]);
+    expect(captured.requests).toEqual([]);
+    await tunnelHandle.close();
+    remoteWrittenFiles.length = 0;
+    disposed = 0;
     const handle = await agent.startSession({
       sessionId: "remote-xai-forward",
       workingDir: cwd,
@@ -8667,6 +8742,13 @@ describe("Pi provider-aware model routing", () => {
 
     captured.requests.length = 0;
     await handle.setModel!("gateway-model", { providerId: "xd" });
+    // F3-pi-budget-atomic / unit: an available reverse forward can still fail
+    // to open. Rebuild detection on the active gateway exposes a leaked budget.
+    ensureHostProxyForward.mockRejectedValueOnce(new Error("fixture reverse forward failed"));
+    await expect(handle.setModel!("grok-4.6", { providerId: "xai", contextWindowBudget: 300_000 }))
+      .rejects.toThrow("fixture reverse forward failed");
+    expect(handle.model).toBe("gateway-model");
+    expect(handle.requiresModelSwitchRebuild?.("gateway-model", { providerId: "xd" })).toBe(false);
     await handle.setModel!("grok-4.6", { providerId: "xai" });
     expect(captured.requests).toContainEqual({
       type: "set_model",

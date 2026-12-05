@@ -146,7 +146,7 @@ function axisCatalogBindings(row: object = {}) {
 }
 
 describe('Worker model-group account handoff', () => {
-  function setup() {
+  function setup(remoteHostId?: string) {
     const settleAppliedModelChoice = vi.fn();
     const performSessionAgentSwitch = vi.fn(async () => ({ switched: true }));
     const keepSessionTaskChoice = vi.fn();
@@ -157,11 +157,13 @@ describe('Worker model-group account handoff', () => {
       captureOrcaTaskAuthority: async () => ({ assertCurrent: async () => {} }),
       orcaTeamService: { resolveWorkerSession: async () => ({ ok: true, sessionId: 'worker-s1', workerId: 'w1' }) },
       orcaRemoteWorkersForHost: undefined,
-      getSessionRowSnapshot: async () => ({ agentKind: 'codex' }),
+      getSessionRowSnapshot: async () => ({ agentKind: 'codex', remoteHostId }),
       getSessionRuntimeControlSnapshot: () => ({ generation: 1 }),
       sessionRuntimeGenerationMatches: () => true,
       refreshAutoModelGroupRoutes: async () => {},
-      desktopModelGroupRuntime: { resolver: { resolve: async () => ({ outcome: 'routed', route: {
+      mekaRemoteSessionHarness: (row: { remoteHostId?: string; agentKind: string }) => row.remoteHostId ? row.agentKind : undefined,
+      desktopModelGroupRuntime: { resolver: { resolve: async (_request: unknown, harness?: string) =>
+        remoteHostId && harness === 'codex' ? { outcome: 'unavailable' } : ({ outcome: 'routed', route: {
         agentKind: 'codex', model: 'target', providerId: 'provider', accountId: 'next', effort: 'high',
       } }) } },
       withSendToSessionLock, readSessionBoundSubscriptionAccount: () => 'previous',
@@ -194,6 +196,17 @@ describe('Worker model-group account handoff', () => {
     expect(h.performSessionAgentSwitch).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining(axes));
     expect(h.settleAppliedModelChoice).toHaveBeenCalledExactlyOnceWith('worker-s1');
     expect(h.keepSessionTaskChoice).toHaveBeenCalledOnce();
+  });
+
+  // R3-final P1-2: the worker-update adapter sends the remote task's Harness
+  // to the group resolver, which rules out a group with only a different Harness.
+  it('rejects a group with no source for the existing remote Worker Harness', async () => {
+    const h = setup('mcpr:worker');
+    expect(await h.setWorkerRuntime({ callerLeadSessionId: 'lead', workerId: 'w1', patch: { modelGroup: 'group' } }))
+      .toMatchObject({ ok: false, errorCode: 'ROUTE_UNAVAILABLE' });
+    expect(h.readChoice).not.toHaveBeenCalled();
+    expect(h.performSessionAgentSwitch).not.toHaveBeenCalled();
+    expect(h.bindModelGroupSession).not.toHaveBeenCalled();
   });
 });
 

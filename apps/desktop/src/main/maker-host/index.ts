@@ -480,10 +480,10 @@ import {
 } from './mcp-tool-approval-policy.js';
 import { mapCodexAppServerModelsToCatalog } from './codex-model-discovery.js';
 import {
+  createMekaRemoteTransportLifecycle,
   registerRemoteHostTransport,
   registerRemoteTransport,
-  releaseRemoteHostTransport,
-  releaseRemoteTransport,
+  hasRemoteHostTransport,
   setRemoteTransportLogger,
 } from './remoteTransportRegistry.js';
 import { prepareSharedProjectSkillLinks } from './shared-global-skills.js';
@@ -528,6 +528,7 @@ const AGENT_APP_UPDATE_TURN_DRAIN_MS = 2 * 60 * 1000;
 const pendingBotRuntimeSnapshots = new Map<string, BotProfileRuntimeSnapshot>();
 // Maker copies start options for every runtime, including rebuilds of one task.
 const worktreeRuntimeLeases = new WeakMap<object, WorktreeRuntimeLease>();
+const mekaRemoteTransportLifecycle = createMekaRemoteTransportLifecycle();
 let botRuntimeResourcePreflight:
   | ((opts: MakerSessionCreateOpts) => Promise<BotProfileRuntimeSnapshot | null>)
   | null = null;
@@ -1692,9 +1693,8 @@ export function getMaker(): Maker {
             remoteHostId,
             startParams as unknown as Record<string, unknown>,
           );
-          const stream = await openRemoteTunnel(remoteHostId, 'cc-mgr');
           const { remoteQuery, dispose, detach } = await openCcManagerSession({
-            stream,
+            openStream: (bundleVersion, signal) => openRemoteTunnel(remoteHostId, 'cc-mgr', { bundleVersion, signal }),
             transportId: remoteHostId,
             sessionId,
             startParams: tunnelStartParams as unknown as Parameters<
@@ -1711,9 +1711,9 @@ export function getMaker(): Maker {
             >[0]['onOAuthRefresh'],
             ...(inProcessMcpServers ? { inProcessMcpServers } : {}),
           });
-          registerRemoteTransport(sessionId, remoteHostId, dispose);
+          const registration = registerRemoteTransport(sessionId, remoteHostId, dispose);
           return Object.assign(remoteQuery, {
-            close: () => releaseRemoteTransport(sessionId, 'agent-close'),
+            close: () => registration.release('agent-close'),
             detach,
           }) as unknown as RemoteCcQuery;
         }
@@ -1898,9 +1898,9 @@ export function getMaker(): Maker {
           }
           await dispose();
         };
-        registerRemoteTransport(sessionId, remoteHostId, disposeWithMcpCleanup);
+        const registration = registerRemoteTransport(sessionId, remoteHostId, disposeWithMcpCleanup);
         const remoteQueryWithDispose = Object.assign(remoteQuery, {
-          close: () => releaseRemoteTransport(sessionId, 'agent-close'),
+          close: () => registration.release('agent-close'),
           detach,
         });
         return remoteQueryWithDispose as unknown as RemoteCcQuery;
@@ -2212,7 +2212,7 @@ export function getMaker(): Maker {
                 credentialRevision: egressRoute.credentialRevision,
               },
               {
-                openStream: () => openRemoteTunnel(remoteHostId, 'host-egress'),
+                openStream: (signal) => openRemoteTunnel(remoteHostId, 'host-egress', { signal }),
                 readCredential: async () => {
                   const auth = await getChatgptBridgeAuthForDispatch(egressRoute.providerId);
                   return {
@@ -2244,8 +2244,10 @@ export function getMaker(): Maker {
           }
           return createMcprCodexTransport({
             instanceId: mcprInstanceId,
-            buildHeader: (egressEndpoint) =>
-              buildRemoteCodexBridgeHeader(mcprInstanceId, routeMaterial, egressEndpoint),
+            buildHeader: (egressEndpoint, signal) =>
+              buildRemoteCodexBridgeHeader(mcprInstanceId, routeMaterial, egressEndpoint, signal),
+            openStream: (_instanceId, bundleVersion, signal) =>
+              openRemoteTunnel(remoteHostId, 'codex-appserver', { bundleVersion, signal }),
             // 内置 Cindy Meka 在 MCPR 上同样按供给租约/型号/档位逐帧校验;租约 abort 会关闭
             // 这条 transport。PSB 的控制通道释放逻辑不适用于 MCPRouter(按实例缓存,由流
             // 自身 close / bundleRelease 收口),所以这里只接 mekaScope。
@@ -2268,13 +2270,15 @@ export function getMaker(): Maker {
           const codexTransport = createMcprCodexTransport({
             instanceId: psbSessionId,
             transportLabel: 'PSB',
-            buildHeader: (egressEndpoint) => buildTunnelRemoteCodexBridgeHeader({
+            buildHeader: (egressEndpoint, signal) => buildTunnelRemoteCodexBridgeHeader({
               remoteHostId,
               route: routeMaterial,
               egressEndpoint,
-              openControlStream: () => openRemoteTunnel(remoteHostId, 'cc-mgr'),
+              signal,
+              openControlStream: (bundleVersion, signal) => openRemoteTunnel(remoteHostId, 'cc-mgr', { bundleVersion, signal }),
             }),
-            openStream: () => openRemoteTunnel(remoteHostId, 'codex-appserver'),
+            openStream: (_instanceId, bundleVersion, signal) =>
+              openRemoteTunnel(remoteHostId, 'codex-appserver', { bundleVersion, signal }),
             mekaScope: routeMaterial?.mekaLease,
             egress,
             logger: desktopMakerLogger,
@@ -2284,19 +2288,22 @@ export function getMaker(): Maker {
             // 后续 stop / commit 类动作会被它牵住）。关闭假设：PSB 在会话停止时也会关该会话的
             // 隧道，所以这里是幂等「先自己关」；服务端若已关，end 只是空操作。
             onClosed: () => {
-              void releaseTunnelCodexControlChannel(remoteHostId);
+              // The transport close subscribers run first. Keep the shared control channel
+              // if a replacement already owns this PSB tunnel identity.
+              if (!hasRemoteHostTransport(remoteHostId)) {
+                void releaseTunnelCodexControlChannel(remoteHostId);
+              }
             },
           });
           // 统一登记（与 cc 同一张表，只是作用域按**隧道身份**）：会话结束 / 应用退出 /
           // 归档删除都能释放它，诊断里也看得见。Codex transport 的 close 是幂等的，
           // 关闭时自己注销，释放入口只负责兜底。
-          registerRemoteHostTransport(remoteHostId, async () => {
+          const registration = registerRemoteHostTransport(remoteHostId, async () => {
             await codexTransport.close('psb transport released');
           });
           const unregisterOnClose = codexTransport.onClose(() => {
             unregisterOnClose();
-            // 终态已到：登记表里这条不再需要（释放路径调 close 时这里只是把条目清掉）。
-            void releaseRemoteHostTransport(remoteHostId, 'transport-closed');
+            registration.unregister('transport-closed');
           });
           return codexTransport;
         }
@@ -2643,18 +2650,16 @@ export function getMaker(): Maker {
           // agent close」，只有 registry 能在会话结束 / 应用退出时兜底释放（PSB 侧按活动隧道
           // 统计，泄漏会牵住 stop / commit）。close 是幂等的，正常关闭只是清条目。
           const originalClose = transport.close.bind(transport);
+          const registration = sessionId
+            ? registerRemoteTransport(sessionId, remoteHostId, () => originalClose('remote transport released'))
+            : null;
           transport.close = async (reason?: string) => {
             try {
               await originalClose(reason);
             } finally {
-              if (sessionId) await releaseRemoteTransport(sessionId, 'pi-transport-closed');
+              registration?.unregister('pi-transport-closed');
             }
           };
-          if (sessionId) {
-            registerRemoteTransport(sessionId, remoteHostId, async () => {
-              await originalClose('remote transport released');
-            });
-          }
           return transport;
           // hostProxyForwards 有意忽略:隧道形态没有到控制端的反向转发,provider 转发
           // 本身不可达(见 `resolveMcprPiAgentProxyEnv` 的说明)。
@@ -3210,6 +3215,9 @@ export function getMaker(): Maker {
           applyBotRuntimeToolPolicy(createOpts, botRuntimeSnapshot,
             getPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir),
             _mcpProviders[companionToolAgentKind(createOpts.agentKind)] ?? []);
+          // Transport registration can happen during startSession, before onStartSucceeded.
+          const mekaHostId = opts.remoteHostId && remoteSessionHostOwnsCwd(opts.remoteHostId) ? opts.remoteHostId : undefined;
+          mekaRemoteTransportLifecycle.start(sessionId, mekaHostId, opts);
         },
         onBeforeStart: async ({ agentKind, workingDir, remoteHostId }) => {
           // 延迟记忆重启 pending 时,本地 Codex 新会话加入 shared host 前先尝试
@@ -3255,6 +3263,8 @@ export function getMaker(): Maker {
           }
         },
         onStartFailed: async ({ sessionId, options, stage, error, runtimeMayBeAlive }) => {
+          const mekaHostId = options.remoteHostId && remoteSessionHostOwnsCwd(options.remoteHostId) ? options.remoteHostId : undefined;
+          mekaRemoteTransportLifecycle.forget(sessionId, mekaHostId, options);
           const lease = worktreeRuntimeLeases.get(options);
           if (lease && !runtimeMayBeAlive) {
             await releaseWorktreeRuntimeLease(lease).catch((error) => {
@@ -3299,36 +3309,32 @@ export function getMaker(): Maker {
             rehydrateCloseSuppression.isSuppressed(sessionId),
           );
           clearUsagePricing(sessionId);
-          // A session can leave Maker's active set without reaching the agent's
-          // close (finished worker that was archived, event loop that ended,
-          // failed abort). Release the remote transport here so the SSH channel /
-          // MCPRouter / PSB tunnel cannot outlive the session and block submissions.
-          await releaseRemoteTransport(sessionId, 'session-close');
-          // `psb:` 的 Codex app-server 连接按**隧道身份**登记（Maker 会话可以在同一 PSB
-          // 会话上重建 runtime，长连接只有一条），同样要在这里兜底释放；别的 transport
-          // 没有这一档条目，调用是 no-op。
-          if (options.remoteHostId && remoteSessionHostOwnsCwd(options.remoteHostId)) {
-            await releaseRemoteHostTransport(options.remoteHostId, 'session-close');
+          const mekaHostId = options.remoteHostId && remoteSessionHostOwnsCwd(options.remoteHostId) ? options.remoteHostId : undefined;
+          try {
+            // Capture this runtime's transports before any disposer or await can register a replacement.
+            await mekaRemoteTransportLifecycle.release(sessionId, mekaHostId, options, 'session-close');
+            const lease = worktreeRuntimeLeases.get(options);
+            if (lease) {
+              await releaseWorktreeRuntimeLease(lease).catch((error) => {
+                desktopMakerLogger.warn('worktree runtime lease release postponed', { sessionId, code: (error as NodeJS.ErrnoException).code });
+              });
+            }
+            // rehydrate close suppression 只跳过 worktree / temp file 这类重副作用;
+            // registry 必须先清,后续 resume 会在首个 /responses 前重新登记,避免旧 thread prompt 驻留。
+            unregisterCodexProxyPrompt(sessionId);
+            void cleanupComputerDriverSession(sessionId);
+            await rehydrateCloseSuppression.runOnCloseSideEffects(sessionId, async () => {
+              await cleanupSessionTempAttachments(sessionId);
+              // ephemeral worktree: clean → 池化复用, dirty → 保留不删(scheduler 生命周期)。
+              // 非 ephemeral worktree **不再在 close 时回收**(P0 重构):close 是进程
+              // 生命周期事件,不代表用户不要工作区了(/clear、重连、CLI 崩溃都会走到
+              // 这)。回收只由会话显式删除/归档驱动,见 localDb/ipc/sessions.ts →
+              // worktree/sessionRemovalRecycle.ts。
+              await WorktreePool.releaseWorktree(sessionId).catch(() => undefined);
+            }, { skip: transient });
+          } finally {
+            mekaRemoteTransportLifecycle.forget(sessionId, mekaHostId, options);
           }
-          const lease = worktreeRuntimeLeases.get(options);
-          if (lease) {
-            await releaseWorktreeRuntimeLease(lease).catch((error) => {
-              desktopMakerLogger.warn('worktree runtime lease release postponed', { sessionId, code: (error as NodeJS.ErrnoException).code });
-            });
-          }
-          // rehydrate close suppression 只跳过 worktree / temp file 这类重副作用;
-          // registry 必须先清,后续 resume 会在首个 /responses 前重新登记,避免旧 thread prompt 驻留。
-          unregisterCodexProxyPrompt(sessionId);
-          void cleanupComputerDriverSession(sessionId);
-          await rehydrateCloseSuppression.runOnCloseSideEffects(sessionId, async () => {
-            await cleanupSessionTempAttachments(sessionId);
-            // ephemeral worktree: clean → 池化复用, dirty → 保留不删(scheduler 生命周期)。
-            // 非 ephemeral worktree **不再在 close 时回收**(P0 重构):close 是进程
-            // 生命周期事件,不代表用户不要工作区了(/clear、重连、CLI 崩溃都会走到
-            // 这)。回收只由会话显式删除/归档驱动,见 localDb/ipc/sessions.ts →
-            // worktree/sessionRemovalRecycle.ts。
-            await WorktreePool.releaseWorktree(sessionId).catch(() => undefined);
-          }, { skip: transient });
         },
       },
     });

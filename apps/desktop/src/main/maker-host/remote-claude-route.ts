@@ -31,9 +31,11 @@ import { isClaudeSubscriptionProviderId } from './subscription-account-auth.js';
 
 import type { RemoteClaudeRoute } from '@cindy/maker-core';
 import type { RoutingDecision } from '@cindy/anthropic-compat-proxy';
+import { isMekaRemoteLocalProviderUrl } from '@cindy/model-providers';
 
 import { readClaudeApiKey } from './auth-adapters.js';
 import {
+  MISSING_CUSTOM_PROVIDER_API_KEY,
   isProviderRouteMutationInProgress,
   resolveProviderRouteDecision,
   type ResolvedProviderRouteDecision,
@@ -142,27 +144,27 @@ function materializeRoutedProvider(routed: ResolvedProviderRouteDecision): Remot
       `[REMOTE_PROVIDER_UNSUPPORTED] provider "${providerId}" route did not resolve to remote-usable credentials`,
     );
   }
-  // no-auth + loopback upstream:baseUrl 指向本机 localhost,materialize 后远端
+  // loopback upstream:baseUrl 指向本机 localhost,materialize 后远端
   // ANTHROPIC_BASE_URL 会指向**远端机器的** localhost,必错(codex-connector review
   // #1035)。除非显式隧道(follow-up),一律拒绝;非 loopback 的 no-auth(如内网
   // 自托管)远端可能可达,仍放行。
   const endpoint = (decision.upstreamOverride ?? routing.upstream)?.trim();
-  if (routing.authStrategy === 'none' && endpoint && isLoopbackUrl(endpoint)) {
+  if (endpoint && isMekaRemoteLocalProviderUrl(endpoint)) {
     throw new Error(
-      `[REMOTE_PROVIDER_UNSUPPORTED] provider "${providerId}" (no-auth loopback) isn't supported on remote Claude Code sessions: the loopback base URL would point at the remote host's localhost`,
+      `[REMOTE_PROVIDER_UNSUPPORTED] provider "${providerId}" uses a loopback base URL that would point at the remote host's localhost`,
     );
   }
   if (!endpoint) {
     throw new Error(`[REMOTE_PROVIDER_UNSUPPORTED] provider "${providerId}" has no upstream endpoint`);
   }
-  return { endpoint, env: routeDecisionToCcEnv(decision) };
+  return { endpoint, env: routeDecisionToCcEnv(decision, routing.authStrategy === 'api-key-header' ? providerId : undefined) };
 }
 
 /**
  * RoutingDecision.headerOverride → cc env(R2:单鉴权门 + 其余头进 ANTHROPIC_CUSTOM_HEADERS)。
  * buildRouteDecision 用小写 'x-api-key' / 'authorization';这里大小写不敏感地识别。
  */
-function routeDecisionToCcEnv(decision: RoutingDecision): Record<string, string> {
+function routeDecisionToCcEnv(decision: RoutingDecision, apiKeyProviderId?: string): Record<string, string> {
   const env: Record<string, string> = {};
   const headers: Record<string, string> = { ...(decision.headerOverride ?? {}) };
   const findHeaderKey = (name: string): string | undefined =>
@@ -170,10 +172,21 @@ function routeDecisionToCcEnv(decision: RoutingDecision): Record<string, string>
 
   const xApiKeyKey = findHeaderKey('x-api-key');
   const authKey = findHeaderKey('authorization');
-  if (xApiKeyKey) {
+  if (apiKeyProviderId) {
+    // A legacy route can hold only one of the two headers. Drop the placeholder
+    // so the remaining real credential can pass the CLI's single auth gate.
+    for (const key of [xApiKeyKey, authKey]) {
+      const value = key ? stripBearer(headers[key]).trim() : '';
+      if (key && (!value || value === MISSING_CUSTOM_PROVIDER_API_KEY)) delete headers[key];
+    }
+    if (!findHeaderKey('x-api-key') && !findHeaderKey('authorization')) {
+      throw new Error(`[REMOTE_PROVIDER_UNSUPPORTED] provider "${apiKeyProviderId}" has no remote-usable API key credentials`);
+    }
+  }
+  if (xApiKeyKey && xApiKeyKey in headers) {
     env.ANTHROPIC_API_KEY = headers[xApiKeyKey];
     delete headers[xApiKeyKey];
-  } else if (authKey) {
+  } else if (authKey && authKey in headers) {
     env.ANTHROPIC_AUTH_TOKEN = stripBearer(headers[authKey]);
     delete headers[authKey];
   } else {
@@ -190,21 +203,6 @@ function routeDecisionToCcEnv(decision: RoutingDecision): Record<string, string>
 function stripBearer(value: string): string {
   const m = /^\s*Bearer\s+(.*)$/i.exec(value);
   return m ? m[1] : value;
-}
-
-/** URL 是否指向本机 loopback(localhost / 127.x.y.z / ::1)。
- *  轮 36 HIGH:与 pi-host.ts 的 isLoopbackUrl 对齐 —— startsWith('127.') 会误杀
- *  127.example.com 等合法域名, 改为精确 IPv4 loopback 正则。 */
-function isLoopbackUrl(url: string): boolean {
-  try {
-    const host = new URL(url).hostname.toLowerCase();
-    return host === 'localhost'
-      || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
-      || host === '::1'
-      || host === '[::1]';
-  } catch {
-    return false;
-  }
 }
 
 /** cc 的 ANTHROPIC_CUSTOM_HEADERS 格式:每行 `Name: Value`,换行分隔(header-echo 探测确认)。

@@ -10362,6 +10362,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       overrides ? { effort: overrides.effort || undefined, fastMode: overrides.fast } : undefined,
       location,
       true,
+      sessionId,
     );
     if (deviceIdRef.current !== deviceAtStart) return false;
     if (!result || result.outcome !== 'routed') {

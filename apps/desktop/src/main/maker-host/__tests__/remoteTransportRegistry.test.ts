@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  createMekaRemoteTransportLifecycle,
   hasRemoteHostTransport,
   hasRemoteTransport,
   listRemoteHostTransports,
@@ -49,18 +50,20 @@ describe('remote transport registry', () => {
     expect(warnings[0]?.details).toMatchObject({ sessionId: 'session-2', reason: 'session-close' });
   });
 
-  it('disposes the previous transport when a session id is reused', async () => {
+  it('disposes the previous transport when a session id is reused and ignores its late release', async () => {
     const first = vi.fn(async () => undefined);
     const second = vi.fn(async () => undefined);
-    registerRemoteTransport('session-3', 'mcpr:instance-1', first, 1000);
-    registerRemoteTransport('session-3', 'mcpr:instance-2', second, 2000);
+    const previous = registerRemoteTransport('session-3', 'mcpr:instance-1', first, 1000);
+    const current = registerRemoteTransport('session-3', 'mcpr:instance-2', second, 2000);
 
     await vi.waitFor(() => expect(first).toHaveBeenCalledTimes(1));
     expect(listRemoteTransports()).toEqual([
       { sessionId: 'session-3', hostId: 'mcpr:instance-2', openedAt: 2000 },
     ]);
 
-    await releaseRemoteTransport('session-3', 'agent-close');
+    await expect(previous.release('agent-close')).resolves.toBe(false);
+    expect(second).not.toHaveBeenCalled();
+    await expect(current.release('agent-close')).resolves.toBe(true);
     expect(second).toHaveBeenCalledTimes(1);
   });
 
@@ -92,15 +95,40 @@ describe('remote transport registry (host scope)', () => {
     expect(hasRemoteHostTransport('psb:s1')).toBe(false);
   });
 
-  it('disposes the previous host transport when the same identity is re-registered', async () => {
-    const first = vi.fn(async () => undefined);
-    const second = vi.fn(async () => undefined);
-    registerRemoteHostTransport('psb:s1', first, 1);
-    registerRemoteHostTransport('psb:s1', second, 2);
+  // F1/B1, unit: registering a replacement calls the old disposer, which can synchronously
+  // report close. The old replacement test never re-entered the registry from that disposer.
+  // Only a vacant host entry lets the PSB transport's terminal callback release the control channel.
+  it('preserves the replacement and its control channel when old disposal reports close', async () => {
+    const hostId = 'psb:s1';
+    const releaseControl = vi.fn();
+    const staleClose: Array<{ isCurrent: boolean; removed: boolean }> = [];
+    const first = vi.fn(async () => {
+      staleClose.push({ isCurrent: previous.isCurrent(), removed: previous.unregister('transport-closed') });
+      if (!hasRemoteHostTransport(hostId)) releaseControl();
+    });
+    const second = vi.fn(async () => {
+      if (!hasRemoteHostTransport(hostId)) releaseControl();
+    });
+    const previous = registerRemoteHostTransport(hostId, first, 1);
+    const current = registerRemoteHostTransport(hostId, second, 2);
     await vi.waitFor(() => expect(first).toHaveBeenCalledTimes(1));
+    expect(staleClose).toEqual([{ isCurrent: false, removed: false }]);
     expect(listRemoteHostTransports()).toEqual([{ hostId: 'psb:s1', openedAt: 2 }]);
-    await releaseRemoteHostTransport('psb:s1', 'session-end');
+    expect(current.isCurrent()).toBe(true);
+    expect(second).not.toHaveBeenCalled();
+    expect(releaseControl).not.toHaveBeenCalled();
+    await expect(releaseRemoteHostTransport(hostId, 'session-end')).resolves.toBe(true);
     expect(second).toHaveBeenCalledTimes(1);
+    expect(releaseControl).toHaveBeenCalledTimes(1);
+  });
+
+  it('unregisters a naturally closed host transport without disposing it again', async () => {
+    const dispose = vi.fn(async () => undefined);
+    const registration = registerRemoteHostTransport('psb:s1', dispose);
+    expect(registration.unregister('transport-closed')).toBe(true);
+    expect(hasRemoteHostTransport('psb:s1')).toBe(false);
+    await expect(registration.release('session-end')).resolves.toBe(false);
+    expect(dispose).not.toHaveBeenCalled();
   });
 
   it('releases both scopes on app quit', async () => {
@@ -113,5 +141,64 @@ describe('remote transport registry (host scope)', () => {
     expect(hostDispose).toHaveBeenCalledTimes(1);
     expect(listRemoteTransports()).toEqual([]);
     expect(listRemoteHostTransports()).toEqual([]);
+  });
+
+  // R1 P1, unit: a synchronous disposer can register another generation during a bulk close.
+  it('releases only the entries present at the start of a bulk close', async () => {
+    const hostId = 'psb:s1';
+    const oldHostDispose = vi.fn(async () => undefined);
+    const replacementDispose = vi.fn(async () => undefined);
+    const oldHost = registerRemoteHostTransport(hostId, oldHostDispose);
+    const replacement = Promise.withResolvers<ReturnType<typeof registerRemoteHostTransport>>();
+    registerRemoteTransport('session-1', hostId, async () => {
+      replacement.resolve(registerRemoteHostTransport(hostId, replacementDispose));
+    });
+    const otherDispose = vi.fn(async () => undefined);
+    registerRemoteHostTransport('psb:other', otherDispose);
+
+    await expect(releaseAllRemoteTransports('app-quit')).resolves.toEqual({ sessions: 1, hosts: 2 });
+    expect(oldHost.isCurrent()).toBe(false);
+    expect(oldHostDispose).toHaveBeenCalledOnce();
+    expect(otherDispose).toHaveBeenCalledOnce();
+    expect((await replacement.promise).isCurrent()).toBe(true);
+    expect(replacementDispose).not.toHaveBeenCalled();
+  });
+
+  // R1 P1, unit: a pending session disposer must not leave the host lookup until after its await.
+  it('keeps a replacement registered while an older lifecycle close awaits disposal', async () => {
+    const lifecycle = createMekaRemoteTransportLifecycle();
+    const sessionId = 'session-1';
+    const hostId = 'psb:s1';
+    const oldOptions = {};
+    const replacementOptions = {};
+    const sessionDisposed = Promise.withResolvers<void>();
+    lifecycle.start(sessionId, hostId, oldOptions);
+    registerRemoteTransport(sessionId, hostId, () => sessionDisposed.promise);
+    const oldHostDispose = vi.fn(async () => undefined);
+    const oldHost = registerRemoteHostTransport(hostId, oldHostDispose);
+
+    const closing = lifecycle.release(sessionId, hostId, oldOptions, 'session-close');
+    expect(oldHost.isCurrent()).toBe(false);
+    expect(oldHostDispose).not.toHaveBeenCalled();
+    lifecycle.start(sessionId, hostId, replacementOptions);
+    const replacementDispose = vi.fn(async () => undefined);
+    const replacementSessionDispose = vi.fn(async () => undefined);
+    const replacementSession = registerRemoteTransport(sessionId, hostId, replacementSessionDispose);
+    const replacement = registerRemoteHostTransport(hostId, replacementDispose);
+    sessionDisposed.resolve();
+    await closing;
+    lifecycle.forget(sessionId, hostId, oldOptions);
+
+    // A duplicate late notification from the old runtime also has no ownership.
+    await lifecycle.release(sessionId, hostId, oldOptions, 'late-close');
+    expect(oldHostDispose).toHaveBeenCalledOnce();
+    expect(replacement.isCurrent()).toBe(true);
+    expect(replacementDispose).not.toHaveBeenCalled();
+    expect(replacementSession.isCurrent()).toBe(true);
+    expect(replacementSessionDispose).not.toHaveBeenCalled();
+
+    await lifecycle.release(sessionId, hostId, replacementOptions, 'session-close');
+    expect(replacementDispose).toHaveBeenCalledOnce();
+    expect(replacementSessionDispose).toHaveBeenCalledOnce();
   });
 });

@@ -76,6 +76,7 @@ export interface ModelGroupRuntimePorts {
   remotePluginEngines?(agentDeviceId: string): Promise<readonly PluginEngineView[]>;
   pricing?(): Promise<{ gateway: ModelPricingCatalog | null; reference: ModelPricingCatalog | null }>;
   listSshCodexProviders?(hostId: string): Promise<ProviderView[]>;
+  mekaTunnelFilter?: ModelGroupResolverDeps['mekaTunnelFilter'];
   readSession(sessionId: string): Promise<ModelGroupSwitchOfferSessionRow | null>;
   isShared(sessionId: string): boolean;
   hasGoal(sessionId: string): Promise<boolean>;
@@ -299,6 +300,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     pricing: ports.pricing ? () => ports.pricing!() : undefined,
     sshFilter,
     sshCodexViews,
+    mekaTunnelFilter: ports.mekaTunnelFilter,
   });
 
   const switchOfferDeps = {
@@ -307,8 +309,8 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     isShared: (sessionId: string) => ports.isShared(sessionId),
     hasGoal: (sessionId: string) => ports.hasGoal(sessionId),
     config: readModelGroupsConfigForSelected,
-    candidateFacts: (route: Parameters<typeof resolver.candidateFacts>[0], context?: ModelGroupResolveRequest['context'], options?: { sshHostId?: string; cachedQuota?: boolean }) =>
-      resolver.candidateFacts(route, context, options),
+    candidateFacts: (...args: Parameters<typeof resolver.candidateFacts>) =>
+      resolver.candidateFacts(...args),
     now,
   };
 
@@ -339,14 +341,14 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
 
   async function pickModelGroupRoute(
     groupId: string,
-    options: { dryRun: boolean; sshHostId?: string; location?: { agentDeviceId: string | null }; context?: ModelGroupResolveRequest['context'] },
+    options: { dryRun: boolean; remoteHostId?: string; sshHostId?: string; location?: { agentDeviceId: string | null }; context?: ModelGroupResolveRequest['context'] },
   ) {
     let result: Awaited<ReturnType<typeof resolver.resolve>>;
     try {
       result = await resolver.resolve({
         selection: { type: 'route', id: groupId },
         dryRun: options.dryRun,
-        ...(options.sshHostId ? { sshHostId: options.sshHostId } : {}),
+        remoteHostId: options.remoteHostId ?? options.sshHostId,
         ...(options.location ? { location: options.location } : {}),
         ...(options.context ? { context: options.context } : {}),
       });

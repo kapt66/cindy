@@ -491,6 +491,7 @@ export async function resolveHostModelGroup(
   context?: { hasImages?: boolean; effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast' },
   location?: { agentDeviceId: string | null; sshHostId?: string },
   existingSession?: true,
+  sessionId?: string,
 ): Promise<HostModelGroupResult | null> {
   try {
     const sshHostId = location?.sshHostId?.trim();
@@ -498,6 +499,7 @@ export async function resolveHostModelGroup(
     return parseHostModelGroupResult(await maker.resolveModelGroup({
       selection: { type: 'route', id },
       ...(existingSession ? { existingSession } : {}),
+      ...(sessionId ? { sessionId } : {}),
       ...(context ? { context } : {}),
       ...(wireLocation ? { location: wireLocation } : {}),
       ...(sshHostId ? { sshHostId } : {}),

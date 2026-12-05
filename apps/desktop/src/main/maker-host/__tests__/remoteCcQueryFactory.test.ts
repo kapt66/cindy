@@ -29,18 +29,19 @@ describe('remote transport wiring (MCPRouter + PSB tunnels)', () => {
     const factoryEnd = source.indexOf('\n    });\n    const codexMcpProviders', factoryStart);
     const factory = source.slice(factoryStart, factoryEnd);
     const tunnelGuard = factory.indexOf('isTunnelRemoteSessionTransport(remoteHostId)');
-    const tunnelOpen = factory.indexOf("await openRemoteTunnel(remoteHostId, 'cc-mgr')", tunnelGuard);
     const sshLookup = factory.indexOf('getRemoteSshPool().get(remoteHostId)', tunnelGuard);
 
     expect(factoryStart).toBeGreaterThan(-1);
     expect(factoryEnd).toBeGreaterThan(factoryStart);
     expect(tunnelGuard).toBeGreaterThan(-1);
-    expect(tunnelOpen).toBeGreaterThan(tunnelGuard);
-    expect(sshLookup).toBeGreaterThan(tunnelOpen);
-    expect(factory.slice(tunnelGuard, sshLookup)).toContain('inProcessMcpServers');
-    expect(factory.slice(tunnelGuard, sshLookup)).toContain('onSubagentModelAccessRequest');
-    // 两条隧道 transport 共用同一条 Claude 通道:`openRemoteTunnel` 按 transport 选来源。
-    expect(factory.slice(tunnelGuard, sshLookup)).toContain('openCcManagerSession({');
+    expect(sshLookup).toBeGreaterThan(tunnelGuard);
+    const tunnel = factory.slice(tunnelGuard, sshLookup);
+    expect(tunnel).toContain('inProcessMcpServers');
+    expect(tunnel).toContain('onSubagentModelAccessRequest');
+    // 协商器通过回调按所选版本开流。工厂若预开固定版本的流，Claude 就无法按协商结果重开。
+    expect(tunnel).toMatch(
+      /openCcManagerSession\(\{\s*openStream: \(bundleVersion, signal\) =>\s*openRemoteTunnel\(remoteHostId, 'cc-mgr', \{ bundleVersion, signal \}\),/,
+    );
   });
 
   it('sends the host-owned cwd (`.`) for psb instead of the virtual /psb-remote path', () => {
@@ -77,7 +78,6 @@ describe('remote transport wiring (MCPRouter + PSB tunnels)', () => {
     const mcprTransport = factory.indexOf('createMcprCodexTransport({', mcprGuard);
     const psbGuard = factory.indexOf("transport === 'psb'", mcprTransport);
     const psbTransport = factory.indexOf('createMcprCodexTransport({', psbGuard);
-    const psbTunnelOpen = factory.indexOf("openRemoteTunnel(remoteHostId, 'codex-appserver')", psbGuard);
     const sshLookup = factory.indexOf('getRemoteSshPool().get(remoteHostId)', transportClass);
 
     expect(factoryStart).toBeGreaterThan(-1);
@@ -86,20 +86,23 @@ describe('remote transport wiring (MCPRouter + PSB tunnels)', () => {
     expect(transportClass).toBeGreaterThan(routeMaterial);
     expect(mcprGuard).toBeGreaterThan(-1);
     expect(mcprTransport).toBeGreaterThan(mcprGuard);
-    // 两条隧道都必须把 material 交给各自的 header builder (mcpr 走闭包第二参数,
-    // psb 走 `route` 字段); SSH / 本地忽略 route —— 它们用自己的 CODEX_HOME / 本机登录态。
-    const mcprHeader = factory.indexOf(
-      'buildRemoteCodexBridgeHeader(mcprInstanceId, routeMaterial)',
-    );
-    const psbHeader = factory.indexOf('route: routeMaterial,');
-    expect(mcprHeader).toBeGreaterThan(mcprTransport);
-    expect(psbHeader).toBeGreaterThan(psbTransport);
-    // `psb:` 必须是独立的隧道分支,不得落进 SSH 默认分支(同一份 Codex transport,只换
-    // openStream/buildHeader —— 不另造协议)。
     expect(psbGuard).toBeGreaterThan(mcprTransport);
     expect(psbTransport).toBeGreaterThan(psbGuard);
-    expect(psbTunnelOpen).toBeGreaterThan(psbGuard);
     expect(sshLookup).toBeGreaterThan(psbTransport);
+
+    const mcpr = factory.slice(mcprTransport, psbGuard);
+    const psb = factory.slice(psbTransport, sshLookup);
+    // 两条隧道都必须把 material 交给各自的 header builder (mcpr 走闭包第二参数,
+    // psb 走 `route` 字段); SSH / 本地忽略 route —— 它们用自己的 CODEX_HOME / 本机登录态。
+    expect(mcpr).toContain(
+      'buildRemoteCodexBridgeHeader(mcprInstanceId, routeMaterial, egressEndpoint, signal)',
+    );
+    expect(psb).toContain('route: routeMaterial,');
+    // 两条数据通道都需透传控制通道为本次握手选出的版本，避免重开到不匹配的 bundle。
+    const openDataStream =
+      /openStream: \(_instanceId, bundleVersion, signal\) =>\s*openRemoteTunnel\(remoteHostId, 'codex-appserver', \{ bundleVersion, signal \}\),/;
+    expect(mcpr).toMatch(openDataStream);
+    expect(psb).toMatch(openDataStream);
     // Host 必须把解析器接进 AgentDeps, 否则 maker-core 永远拿不到 route (静默退回旧
     // gateway 行为)。导入侧用别名, 避免与 dep 同名。
     expect(source).toContain(
@@ -206,11 +209,23 @@ describe('remoteCcQueryFactory cleanup wiring', () => {
     expect(killForFreshBlock).toContain('stillAlive');
   });
 
-  it('pins the cc-mgr bundle identity in protocol/hello for MCPRouter and SSH daemons', () => {
-    expect(ccManagerClientSource).toContain('CC_MGR_BUNDLE_VERSION');
-    expect(ccManagerClientSource).toMatch(
-      /new RpcClient\(duplex,\s*\{[\s\S]*bundleVersion:\s*CC_MGR_BUNDLE_VERSION,/,
+  it('starts the Claude query with the shared cc-manager negotiation result', () => {
+    // mekaCcMgrBundleNegotiation.test.ts 验证握手及版本校验。这里守住生产装配，确保查询
+    // 使用协商返回的 RPC client 和 hello，并且兼容降级仅用于隧道。
+    expect(ccManagerClientSource).toContain("from './cc-mgr-bundle-negotiation.js'");
+    const handshake = ccManagerClientSource.indexOf(
+      'const { stream: handle, client, hello } = await negotiateCcMgrBundle<CcManagerByteStream>({',
     );
+    const optionsEnd = ccManagerClientSource.indexOf('\n  });', handshake);
+    expect(handshake).toBeGreaterThan(-1);
+    expect(optionsEnd).toBeGreaterThan(handshake);
+    const options = ccManagerClientSource.slice(handshake, optionsEnd);
+    expect(options).toContain('openStream: opts.openStream ?? (');
+    expect(options).toContain('opts.host!.execStream(');
+    expect(options).toContain('allowFallback: tunneled,');
+    const query = ccManagerClientSource.slice(optionsEnd);
+    expect(query).toContain('protocolVersion: hello.protocolVersion,');
+    expect(query).toMatch(/await client\.request<SessionListResult>\(\s*METHODS\.SESSION_LIST,/);
   });
 
   it('clears forced-fresh tracking when the bridge instance is rebuilt', () => {

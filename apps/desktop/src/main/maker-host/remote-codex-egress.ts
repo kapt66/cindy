@@ -25,6 +25,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { CHATGPT_MODEL_PREFIX } from '@cindy/model-providers';
 
 import type { ExecStreamHandle } from '@cindy/maker-remote-ssh';
 
@@ -85,7 +86,7 @@ export interface RemoteCodexEgressRoute {
 
 export interface RemoteCodexEgressDeps {
   /** 打开 `mode=host-egress` 的隧道字节流（生产由 remote-tunnel-dispatch 注入）。 */
-  openStream(): Promise<ExecStreamHandle>;
+  openStream(signal?: AbortSignal): Promise<ExecStreamHandle>;
   /** 读本机订阅凭证；实现必须是 getChatgptBridgeAuthForDispatch 这类带 dispatch 证明的读取。 */
   readCredential(): Promise<HostEgressCredential>;
   fetchImpl: typeof fetch;
@@ -105,6 +106,8 @@ export interface RemoteCodexEgress {
   /** 启动并等远端 `ready`；返回 codex 的 base_url（`http://127.0.0.1:<port>/<handle>/v1`）。 */
   start(): Promise<{ endpoint: string }>;
   close(reason?: string): void;
+  /** Late subscribers receive the terminal reason on the next microtask unless unsubscribed. */
+  onClose(handler: (reason: string) => void): () => void;
   readonly lastActivityAt: number;
   readonly closed: boolean;
 }
@@ -204,8 +207,11 @@ export function createRemoteCodexEgress(
   const handle = deps.handle ?? randomBytes(16).toString('hex');
   if (!HOST_HANDLE_PATTERN.test(handle)) throw new Error('invalid host-egress handle');
 
+  const openController = new AbortController();
   let stream: ExecStreamHandle | null = null;
   let closed = false;
+  let closeReason = '';
+  const closeHandlers = new Set<(reason: string) => void>();
   let ready = false;
   let port = 0;
   let pathPrefix = '';
@@ -263,23 +269,37 @@ export function createRemoteCodexEgress(
     }
   };
 
+  const abortUpstream = (entry: PendingRequest, reason: string): void => {
+    if (!entry.controller.signal.aborted) entry.controller.abort(new Error(reason));
+  };
+
   const abortRequest = (entry: PendingRequest, reason: string): void => {
     if (entry.ended) return;
     // 499 is the audit-only marker for "cancelled before the upstream produced a
     // status"; it is never written on the wire.
     if (!entry.status) entry.status = 499;
-    try {
-      entry.controller.abort(new Error(reason));
-    } catch {
-      entry.controller.abort();
-    }
     finishRequest(entry, true);
+    abortUpstream(entry, reason);
+  };
+
+  const mekaNotifyClose = (handler: (reason: string) => void): void => {
+    try {
+      handler(closeReason);
+    } catch {
+      // One subscriber must not prevent the other dependents from closing.
+    }
   };
 
   const close = (reason: string): void => {
     if (closed) return;
+    closed = true;
+    closeReason = reason;
+    openController.abort(new Error(reason));
+    const handlers = [...closeHandlers];
+    closeHandlers.clear();
+    ready = false;
     if (stream) {
-      // Best effort close frame before the terminal flag: the remote tears down the
+      // Best-effort close frame: the remote tears down the
       // loopback proxy and aborts in-flight upstream requests on socket close.
       try {
         stream.write(`${JSON.stringify({ v: HOST_EGRESS_PROTOCOL_VERSION, t: 'close' })}\n`);
@@ -287,8 +307,6 @@ export function createRemoteCodexEgress(
         // Peer gone.
       }
     }
-    closed = true;
-    ready = false;
     if (pingTimer) clearInterval(pingTimer);
     pingTimer = undefined;
     if (silenceTimer) clearTimeout(silenceTimer);
@@ -307,35 +325,41 @@ export function createRemoteCodexEgress(
       sessionId: route.sessionId,
       reason,
     });
+    for (const handler of handlers) mekaNotifyClose(handler);
   };
 
-  const sendTerminalFailure = (entry: PendingRequest, status: number, code: string, message: string): void => {
+  const sendTerminalFailure = (
+    entry: PendingRequest,
+    status: number,
+    code: string,
+    message: string,
+    abortReason?: string,
+  ): void => {
     if (entry.ended) return;
     entry.status = status;
-    if (entry.headSent) {
+    const headWasSent = entry.headSent;
+    if (headWasSent) {
       send({ v: HOST_EGRESS_PROTOCOL_VERSION, t: 'cancel', id: entry.id, reason: message });
-      send({ v: HOST_EGRESS_PROTOCOL_VERSION, t: 'end', id: entry.id });
-      finishRequest(entry, true);
-      return;
+    } else {
+      entry.headSent = true;
+      send({
+        v: HOST_EGRESS_PROTOCOL_VERSION,
+        t: 'head',
+        id: entry.id,
+        status,
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+        window: limits.windowBytes,
+      });
+      send({
+        v: HOST_EGRESS_PROTOCOL_VERSION,
+        t: 'chunk',
+        id: entry.id,
+        b64: Buffer.from(JSON.stringify({ error: { code, message } }), 'utf8').toString('base64'),
+      });
     }
-    entry.headSent = true;
-    entry.status = status;
-    send({
-      v: HOST_EGRESS_PROTOCOL_VERSION,
-      t: 'head',
-      id: entry.id,
-      status,
-      headers: { 'content-type': 'application/json; charset=utf-8' },
-      window: limits.windowBytes,
-    });
-    send({
-      v: HOST_EGRESS_PROTOCOL_VERSION,
-      t: 'chunk',
-      id: entry.id,
-      b64: Buffer.from(JSON.stringify({ error: { code, message } }), 'utf8').toString('base64'),
-    });
     send({ v: HOST_EGRESS_PROTOCOL_VERSION, t: 'end', id: entry.id });
-    finishRequest(entry, false);
+    finishRequest(entry, headWasSent || abortReason !== undefined);
+    if (abortReason !== undefined) abortUpstream(entry, abortReason);
   };
 
   /** 等远端 ack 把未确认窗口降下来；窗口内直接返回。 */
@@ -407,6 +431,11 @@ export function createRemoteCodexEgress(
       sendTerminalFailure(entry, 403, 'HOST_EGRESS_MODEL', 'model is not allowed on this route');
       return;
     }
+    // The tunnel binds the catalog model exactly. ChatGPT's upstream expects
+    // its native model ID, so drop the catalog prefix only after authorization.
+    if (parsedBody && typeof parsedBody.model === 'string' && parsedBody.model.startsWith(CHATGPT_MODEL_PREFIX)) {
+      body = JSON.stringify({ ...parsedBody, model: parsedBody.model.slice(CHATGPT_MODEL_PREFIX.length) });
+    }
     void dispatch(id, headers, body, bodyBytes);
   };
 
@@ -446,14 +475,16 @@ export function createRemoteCodexEgress(
     pending.set(id, entry);
     const firstByteTimer = setTimeout(() => {
       if (!entry.headSent && !entry.ended) {
-        sendTerminalFailure(entry, 504, 'HOST_EGRESS_TIMEOUT', 'upstream did not answer in time');
-        abortRequest(entry, 'upstream first-byte timeout');
+        sendTerminalFailure(
+          entry, 504, 'HOST_EGRESS_TIMEOUT', 'upstream did not answer in time', 'upstream first-byte timeout',
+        );
       }
     }, FIRST_BYTE_TIMEOUT_MS);
     const totalTimer = setTimeout(() => {
       if (!entry.ended) {
-        sendTerminalFailure(entry, 504, 'HOST_EGRESS_TIMEOUT', 'upstream request timed out');
-        abortRequest(entry, 'upstream request timeout');
+        sendTerminalFailure(
+          entry, 504, 'HOST_EGRESS_TIMEOUT', 'upstream request timed out', 'upstream request timeout',
+        );
       }
     }, limits.requestTimeoutMs);
     firstByteTimer.unref?.();
@@ -761,7 +792,7 @@ export function createRemoteCodexEgress(
     start() {
       if (startPromise) return startPromise;
       startPromise = (async () => {
-        const opened = await deps.openStream();
+        const opened = await deps.openStream(openController.signal);
         if (closed) {
           try {
             opened.kill();
@@ -836,6 +867,15 @@ export function createRemoteCodexEgress(
     },
     close(reason = 'host-egress closed') {
       close(reason);
+    },
+    onClose(handler) {
+      closeHandlers.add(handler);
+      if (closed) {
+        queueMicrotask(() => {
+          if (closeHandlers.delete(handler)) mekaNotifyClose(handler);
+        });
+      }
+      return () => { closeHandlers.delete(handler); };
     },
   };
 }

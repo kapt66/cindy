@@ -8,10 +8,14 @@
 import {
   isLocalOnlyProviderForAgent,
   isSubscriptionDirectModel,
+  CHATGPT_MODEL_PREFIX,
   type AgentKind,
   type ProviderView,
+  type RoutingDescriptor,
 } from '@cindy/model-providers';
 import type { ModelGroupCandidate } from '../../shared/modelGroups.js';
+import { remoteCodexProviderAvailability, type RemoteCodexOauthEgressSupport } from '../../shared/remoteCodexAvailability.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 
 const SSH_CODEX_CACHE_TTL_MS = 15_000;
 
@@ -64,4 +68,49 @@ export function createSshModelGroupFilter(ports: {
   now?: () => number;
 }) {
   return createSshModelGroupSupport(ports).sshFilter;
+}
+
+/** Per-selection route checks. The target's egress capability is read at most once. */
+export function createMekaTunnelModelGroupFilter(ports: {
+  codexRouting(view: ProviderView, model: string): RoutingDescriptor | null;
+  hasCodexApiKey(providerId: string): boolean;
+  isProviderUpdating(providerId: string): boolean;
+  hasMekaLease(): boolean;
+  readCodexEgress(remoteHostId: string): Promise<RemoteCodexOauthEgressSupport>;
+  claudeByok(providerId: string, model: string): Promise<boolean>;
+  piByok(remoteHostId: string, providerId: string, model: string): Promise<boolean>;
+}) {
+  return (remoteHostId: string) => {
+    const transport = classifyRemoteSessionTransport(remoteHostId);
+    let egress: Promise<RemoteCodexOauthEgressSupport> | undefined;
+    return async ({ providerId, agentKind, model }: ModelGroupCandidate, view: ProviderView | undefined) => {
+      if (transport !== 'psb' && transport !== 'mcpr') return false;
+      const subscriptionDirect = isSubscriptionDirectModel(model);
+      if (subscriptionDirect && (transport !== 'mcpr' || agentKind !== 'codex'
+        || !model.startsWith(CHATGPT_MODEL_PREFIX) || view?.auth?.method !== 'oauth')) return false;
+      if (providerId === 'xd') return true;
+      if (!view || ports.isProviderUpdating(providerId)) return false;
+      if (agentKind === 'codex') {
+        const routing = ports.codexRouting(view, model);
+        const availability = remoteCodexProviderAvailability({
+          providerId,
+          provider: routing && view.auth?.method !== 'oauth' ? { ...view, routing: { ...view.routing, codex: routing } } : view,
+          model,
+          transport,
+          endpoint: routing?.upstream,
+          hasApiKey: routing?.authStrategy === 'api-key-header' ? ports.hasCodexApiKey(providerId) : undefined,
+          oauthEgress: transport === 'mcpr' && view.auth?.method === 'oauth' && (providerId === 'openai' || view.auth.native === 'codex')
+            ? await (egress ??= ports.readCodexEgress(remoteHostId))
+            : 'unsupported',
+        });
+        if (!availability.ok) return false;
+        if (subscriptionDirect) return availability.kind === 'host-egress';
+        if (availability.kind === 'managed-supply') return ports.hasMekaLease();
+        return availability.kind !== 'api-key' || !!routing?.upstream;
+      }
+      if (view.auth?.method !== 'apiKey') return false;
+      if (agentKind === 'cc') return ports.claudeByok(providerId, model);
+      return agentKind === 'pi' && ports.piByok(remoteHostId, providerId, model);
+    };
+  };
 }

@@ -525,6 +525,7 @@ export interface MobileMakerTransport {
   /** 请被控电脑按它的模式选来源；返回那台的选路结果(按不可信数据解析)。 */
   resolveModelGroup(request: {
     existingSession?: true;
+    sessionId?: string;
     selection: { type: 'route'; id: string };
     context?: { hasImages?: boolean; effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast' };
     location?: { agentDeviceId: string | null; sshHostId?: string };

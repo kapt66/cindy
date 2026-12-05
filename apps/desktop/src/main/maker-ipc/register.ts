@@ -277,6 +277,7 @@ import { listRemoteTransportEvents, listRemoteTransports, releaseRemoteTransport
 import { readSshCodexModelList } from '../remote-ssh/codex-model-list.js';
 import { prepareCodexCustomContextCatalog } from '../maker-host/codex-custom-context-catalog.js';
 import { resolveConnectedDefaultProviderIdForModel } from '../maker-host/provider-route.js';
+import { mekaRemoteSessionHarness } from '../model-groups/handlersCore.js';
 import { bindGroupFastPolicy } from '../provider-group/fastPolicyRuntime.js';
 import { resolveConfiguredContextWindow, resolveDesktopHandoffWindow, contextWindowBudgetChangesEffectiveWindow, resolveDesktopModelContextProviderId, resolveSessionContextWindowBounds, readStoredSessionContextWindowBudget, applySessionContextWindowBudgetToCreateOpts } from '../maker-host/model-context-settings.js';
 import { isSessionContextWindowBudgetCustomized, readSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
@@ -1605,6 +1606,7 @@ import { fetchProviderModels, fetchSavedOAuthProviderModels } from '../maker-hos
 import { detectProviderDeployment } from '../maker-host/provider-detection.js';
 import {
   beginProviderRouteMutation,
+  providerRoutingForModel,
   setPendingCredentialSwitchReader,
 } from '../maker-host/provider-route.js';
 import { refreshXaiModelsFromHttp } from '../maker-host/model-discovery/xai.js';
@@ -14148,7 +14150,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (selectedModelGroupId && typeof modelGroupSessionStart === 'object' && modelGroupSessionStart) {
             const prepared = await modelGroupSessionStart.prepare(selectedModelGroupId, {
               keptModelName: inheritedBase.model,
-              ...(meta.remoteHostId ? { sshHostId: meta.remoteHostId } : {}),
+              ...(meta.remoteHostId ? { remoteHostId: meta.remoteHostId } : {}),
             });
             if (explicitModelGroup && !prepared?.route) {
               return {
@@ -18897,6 +18899,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readOrcaWorkerProviderRoutingContext({
       providerService: getDesktopProviderService(),
       getCatalog: getActiveCatalog,
+      mekaCodexRoutingForModel: (provider, model) => providerRoutingForModel(provider, 'codex', model),
     });
 
   const assertPluginWorkerAutoAuthorized = (pluginId: string, task: { status: string; permissionMode?: string; planModeEnabled?: boolean }) => {
@@ -19983,9 +19986,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         commitUnchangedDeferredChoice: async (sid, commit) => {
           await modelChoiceStore.write(sid, { kind: 'applied', binding: commit.binding }, commit.expected);
         },
-        resolveDeferredSelection: async (request) => {
+        resolveDeferredSelection: async (request, mekaRemoteHarness) => {
           await refreshAutoModelGroupRoutes({ waitRemote: true });
-          return desktopModelGroupRuntime.resolver.resolve(request);
+          return desktopModelGroupRuntime.resolver.resolve(request, mekaRemoteHarness);
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         readTaskAccount: readSessionBoundSubscriptionAccount,
@@ -21018,12 +21021,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await refreshAutoModelGroupRoutes({ waitRemote: true });
           const resolved = await desktopModelGroupRuntime.resolver.resolve({
             selection: { type: 'route', id: requestedModelGroup },
-            ...(workerRow?.remoteHostId ? { sshHostId: workerRow.remoteHostId } : {}),
+            ...(workerRow?.remoteHostId ? { remoteHostId: workerRow.remoteHostId } : {}),
             context: {
               ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
               ...(patch.fastMode ? { fastMode: patch.fastMode } : {}),
             },
-          });
+          }, mekaRemoteSessionHarness(workerRow));
           if (resolved.outcome !== 'routed') {
             return {
               ok: false,

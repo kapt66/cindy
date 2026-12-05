@@ -420,7 +420,7 @@ import {
 import { RunningTokenRatePopover, useRunningTokenRateHistory } from './RunningTokenRatePopover';
 import type { TokenSpeedSnapshot } from './lib/runningTokenRateHistory';
 import { matchNavigationCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
-import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { extractIpcError, mapIpcErrorToI18nKey, mekaHarnessSwitchErrorI18nKey } from '@/utils/ipcError';
 import { listActiveRunsForSession } from '@/features/learn/useLearnRun';
 import { subscribeLearnEvents } from '@/features/learn/learnTransport';
 import { getUserPrompt } from '@/lib/userPromptStore';
@@ -3235,11 +3235,11 @@ function CCAgentSessionContent({
     try {
       // 选路期间切到了别的任务：换模型的入口已属于那个任务，这次作废，不动任何一个。
       const navigationVersion = sessionNavigationVersionRef.current;
-      const sshHostId = session?.remoteHostId || undefined;
+      const remoteHostId = session?.remoteHostId || undefined;
       // 非 SSH 任务不锁位置，允许按路由规则跨本机 / 分享 / 其他电脑交接；SSH 任务按远端主机能力过滤并保持本机发起。
       const result = modelGroupsTaskDeviceId
-        ? await resolveDeviceModelGroup(modelGroupsTaskDeviceId, selection, context, undefined, { existingSession: true, ...(sshHostId ? { sshHostId } : {}) })
-        : await resolveModelGroup(selection, context, undefined, { existingSession: true, ...(sshHostId ? { sshHostId } : {}) });
+        ? await resolveDeviceModelGroup(modelGroupsTaskDeviceId, selection, context, undefined, { existingSession: true, sessionId, remoteHostId })
+        : await resolveModelGroup(selection, context, undefined, { existingSession: true, sessionId, remoteHostId });
       if (sessionNavigationVersionRef.current !== navigationVersion) return false;
       if (!result || result.outcome !== 'routed') {
         if (result) toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName }));
@@ -3276,7 +3276,7 @@ function CCAgentSessionContent({
           // 模式指定了推理强度 / Fast 且选中的模型支持时一起换(选路时已按目录核对过)。
           ...(result.route.effort ? { effort: result.route.effort as Effort } : {}),
           ...(result.route.fastMode !== undefined ? { fastMode: result.route.fastMode } : {}),
-          ...(!sshHostId ? { agentDeviceId: result.route.agentDeviceId ?? null } : {}),
+          ...(!remoteHostId ? { agentDeviceId: result.route.agentDeviceId ?? null } : {}),
         });
       }
       if (!applied) return false;
@@ -4314,7 +4314,7 @@ function CCAgentSessionContent({
     } catch (err) {
       // 插件停用、卸载或不可用时主进程给出的说明直接展示；带错误码的按既有文案。
       toast.error(extractIpcError(err)
-        ? t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.agentSwitch.failed' }))
+        ? t(mekaHarnessSwitchErrorI18nKey(err) ?? mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.agentSwitch.failed' }))
         : err instanceof Error && err.message ? err.message : t('newChat.chatInput.agentSwitch.failed'));
       return false;
     } finally {

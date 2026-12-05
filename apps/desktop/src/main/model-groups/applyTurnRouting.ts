@@ -88,7 +88,7 @@ export interface RunModelGroupBeforeSendPorts {
   clearDeferredChoice?(sessionId: string, expected: string): Promise<boolean>;
   commitUnchangedDeferredChoice?(sessionId: string, commit: SessionModelChoiceCommit): Promise<void>;
   settleAppliedChoice?(sessionId: string, options?: { taskEffort?: boolean; taskEffortLevel?: string }): Promise<void>;
-  resolveDeferredSelection?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
+  resolveDeferredSelection?(request: ModelGroupResolveRequest, mekaRemoteHarness?: ModelGroupAgentKind): Promise<ModelGroupResolveResult>;
   commitDeferredSelection?(decisionId: string): void;
   applySameEngineRoute(params: {
     modelChoiceCommit?: SessionModelChoiceCommit;
@@ -212,7 +212,7 @@ export async function runModelGroupBeforeSend(
         : { taskEffort: false };
       const resolved = await ports.resolveDeferredSelection({
         selection: deferred.selection,
-        ...(row.remoteHostId ? { sshHostId: row.remoteHostId } : {}),
+        ...(row.remoteHostId ? { remoteHostId: row.remoteHostId } : {}),
         ...(deferred.options.location ? { location: deferred.options.location } : {}),
         context: {
           effort: effectiveDeferredEffort,
@@ -221,7 +221,7 @@ export async function runModelGroupBeforeSend(
           ...(options.hasImages ? { hasImages: true } : {}),
           ...(options.scheduled ? { scheduled: true } : {}),
         },
-      });
+      }, row.remoteHostId ? current.agentKind : undefined);
       options.signal?.throwIfAborted();
       // Expanded model routes are rebuilt from live sources. An absent child
       // says nothing about deletion, so retain the choice and stop this send.

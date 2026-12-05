@@ -449,9 +449,11 @@ describe('host model group strategies', () => {
     await maker.getModelGroupSwitchOffer('sess-1');
     expect(invoke).toHaveBeenCalledWith('desk', 'model-groups:switch-offer', [{ sessionId: 'sess-1' }]);
 
-    await resolveHostModelGroup(maker, 'daily', undefined, { agentDeviceId: null, sshHostId: 'ssh-host-1' });
+    await resolveHostModelGroup(maker, 'daily', undefined, { agentDeviceId: null, sshHostId: 'ssh-host-1' }, true, 'task-1');
     expect(invoke).toHaveBeenCalledWith('desk', 'model-groups:resolve', [{
       selection: { type: 'route', id: 'daily' },
+      existingSession: true,
+      sessionId: 'task-1',
       location: { agentDeviceId: null },
       sshHostId: 'ssh-host-1',
     }]);

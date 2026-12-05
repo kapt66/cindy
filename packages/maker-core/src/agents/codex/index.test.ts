@@ -38582,6 +38582,28 @@ describe('Codex remote model route', () => {
     }
   });
 
+  // F3/B4 (unit): startSession must pass a materialized route for an independent
+  // account to MCPRouter, while a route-less SSH target must never open a transport.
+  it('only starts a remote independent Codex account with a materialized route', async () => {
+    const getRemoteCodexTransport = remoteTransport();
+    const resolveRemoteCodexRoute = vi.fn(async ({ remoteHostId }: RemoteCodexRouteInput) =>
+      remoteHostId.startsWith('mcpr:') ? BYOK_ROUTE : null);
+    const agent = new CodexAgent(createDeps({}, {
+      getRemoteCodexTransport, resolveRemoteCodexRoute,
+      isCodexAccountProvider: (id) => id === 'openai-independent',
+    }));
+    const options = { sessionId: 'remote-independent', workingDir: '/repo', model: 'gpt-5.4', providerId: 'openai-independent' };
+    try {
+      await expect(agent.startSession({ ...options, remoteHostId: 'ssh-host' })).rejects.toThrow('belongs to the local device');
+      expect(getRemoteCodexTransport).not.toHaveBeenCalled();
+      const handle = await agent.startSession({ ...options, remoteHostId: 'mcpr:instance' });
+      expect(getRemoteCodexTransport).toHaveBeenCalledWith('mcpr:instance', BYOK_ROUTE);
+      await handle.close();
+    } finally {
+      await agent.dispose();
+    }
+  });
+
   it('keeps the same remote host on separate app-servers per route', async () => {
     const getRemoteCodexTransport = remoteTransport();
     const resolveRemoteCodexRoute = vi.fn(

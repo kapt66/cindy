@@ -18,9 +18,18 @@
  */
 
 export interface RemoteTransportEntry {
+  token: number;
   hostId: string;
   openedAt: number;
   dispose: () => Promise<void>;
+}
+
+export interface RemoteTransportRegistration {
+  isCurrent(): boolean;
+  /** Remove this generation without disposing the transport again. */
+  unregister(reason?: string): boolean;
+  /** Remove and dispose this generation if it still owns the entry. */
+  release(reason: string): Promise<boolean>;
 }
 
 export interface RemoteTransportSnapshot {
@@ -39,6 +48,7 @@ export interface RemoteTransportEvent {
   at: number;
   type:
     | 'register'
+    | 'unregister'
     | 'replaced'
     | 'release-start'
     | 'release-done'
@@ -58,7 +68,8 @@ const transports = new Map<string, RemoteTransportEntry>();
  * 只有一条。它同样会「会话退休但不经过 agent close」地泄漏，而 PSB 侧按会话统计活动隧道
  * （泄漏会让 stop / commit 类动作被牵住），所以两种作用域都必须有登记与释放入口。
  */
-const hostTransports = new Map<string, { openedAt: number; dispose: () => Promise<void> }>();
+const hostTransports = new Map<string, RemoteTransportEntry>();
+let nextRegistrationToken = 0;
 const events: RemoteTransportEvent[] = [];
 const MAX_EVENTS = 200;
 
@@ -87,17 +98,40 @@ export function setRemoteTransportLogger(
   logger = next;
 }
 
+function mekaTransportRegistration(
+  entries: Map<string, RemoteTransportEntry>,
+  key: string,
+  eventId: string,
+  token: number,
+  releaseCurrent: (reason: string) => Promise<boolean>,
+): RemoteTransportRegistration {
+  const isCurrent = () => entries.get(key)?.token === token;
+  return {
+    isCurrent,
+    unregister(reason) {
+      if (!isCurrent()) return false;
+      entries.delete(key);
+      recordRemoteTransportEvent('unregister', eventId, reason);
+      return true;
+    },
+    async release(reason) {
+      return isCurrent() && releaseCurrent(reason);
+    },
+  };
+}
+
 export function registerRemoteTransport(
   sessionId: string,
   hostId: string,
   dispose: () => Promise<void>,
   now: number = Date.now(),
-): void {
+): RemoteTransportRegistration {
   // A replaced session (runtime refresh / agent switch) may reuse the business
   // id. The old entry is dead weight once the new transport is registered, but we
   // cannot `await` here — fire-and-forget so the stale socket still gets closed.
   const previous = transports.get(sessionId);
-  transports.set(sessionId, { hostId, openedAt: now, dispose });
+  const token = ++nextRegistrationToken;
+  transports.set(sessionId, { token, hostId, openedAt: now, dispose });
   recordRemoteTransportEvent('register', sessionId, hostId);
   if (previous) {
     recordRemoteTransportEvent('replaced', sessionId, previous.hostId);
@@ -109,6 +143,8 @@ export function registerRemoteTransport(
       });
     });
   }
+  return mekaTransportRegistration(transports, sessionId, sessionId, token, (reason) =>
+    releaseRemoteTransport(sessionId, reason));
 }
 
 export function hasRemoteTransport(sessionId: string): boolean {
@@ -133,9 +169,10 @@ export function registerRemoteHostTransport(
   hostId: string,
   dispose: () => Promise<void>,
   now: number = Date.now(),
-): void {
+): RemoteTransportRegistration {
   const previous = hostTransports.get(hostId);
-  hostTransports.set(hostId, { openedAt: now, dispose });
+  const token = ++nextRegistrationToken;
+  hostTransports.set(hostId, { token, hostId, openedAt: now, dispose });
   recordRemoteTransportEvent('register', `host:${hostId}`, hostId);
   if (previous) {
     recordRemoteTransportEvent('replaced', `host:${hostId}`, hostId);
@@ -146,6 +183,8 @@ export function registerRemoteHostTransport(
       });
     });
   }
+  return mekaTransportRegistration(hostTransports, hostId, `host:${hostId}`, token, (reason) =>
+    releaseRemoteHostTransport(hostId, reason));
 }
 
 export function hasRemoteHostTransport(hostId: string): boolean {
@@ -166,23 +205,7 @@ export function listRemoteHostTransports(): RemoteHostTransportSnapshot[] {
  * 会话结束释放、应用退出三条路径都调它时只有第一条真正干活。
  */
 export async function releaseRemoteHostTransport(hostId: string, reason: string): Promise<boolean> {
-  const entry = hostTransports.get(hostId);
-  if (!entry) return false;
-  hostTransports.delete(hostId);
-  recordRemoteTransportEvent('release-start', `host:${hostId}`, `${hostId}/${reason}`);
-  try {
-    await entry.dispose();
-    recordRemoteTransportEvent('release-done', `host:${hostId}`, hostId);
-    return true;
-  } catch (error) {
-    recordRemoteTransportEvent('release-error', `host:${hostId}`, String((error as Error)?.message ?? error));
-    logger?.warn('remote host transport dispose failed', {
-      hostId,
-      reason,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return false;
-  }
+  return detachMekaRemoteTransport(hostTransports, hostId, reason)?.() ?? false;
 }
 
 /**
@@ -193,13 +216,14 @@ export async function releaseRemoteHostTransport(hostId: string, reason: string)
 export async function releaseAllRemoteTransports(
   reason: string,
 ): Promise<{ sessions: number; hosts: number }> {
-  const sessionIds = [...transports.keys()];
-  const hostIds = [...hostTransports.keys()];
+  const sessions = [...transports.keys()].map((id) => detachMekaRemoteTransport(transports, id, reason));
+  const hosts = [...hostTransports.keys()].map((id) => detachMekaRemoteTransport(hostTransports, id, reason));
+  // Both registries are detached before the first disposer can re-enter either one.
   await Promise.allSettled([
-    ...sessionIds.map((sessionId) => releaseRemoteTransport(sessionId, reason)),
-    ...hostIds.map((hostId) => releaseRemoteHostTransport(hostId, reason)),
+    ...sessions.map((dispose) => dispose?.()),
+    ...hosts.map((dispose) => dispose?.()),
   ]);
-  return { sessions: sessionIds.length, hosts: hostIds.length };
+  return { sessions: sessions.length, hosts: hosts.length };
 }
 
 /**
@@ -208,24 +232,68 @@ export async function releaseAllRemoteTransports(
  * all call this and only the first one does the work.
  */
 export async function releaseRemoteTransport(sessionId: string, reason: string): Promise<boolean> {
-  const entry = transports.get(sessionId);
-  if (!entry) return false;
-  transports.delete(sessionId);
-  recordRemoteTransportEvent('release-start', sessionId, `${entry.hostId}/${reason}`);
-  try {
-    await entry.dispose();
-    recordRemoteTransportEvent('release-done', sessionId, entry.hostId);
-    return true;
-  } catch (error) {
-    recordRemoteTransportEvent('release-error', sessionId, String((error as Error)?.message ?? error));
-    logger?.warn('remote transport dispose failed', {
-      sessionId,
-      hostId: entry.hostId,
-      reason,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return false;
-  }
+  return detachMekaRemoteTransport(transports, sessionId, reason)?.() ?? false;
+}
+
+function detachMekaRemoteTransport(
+  entries: Map<string, RemoteTransportEntry>,
+  id: string,
+  reason: string,
+): (() => Promise<boolean>) | undefined {
+  const entry = entries.get(id);
+  if (!entry) return;
+  entries.delete(id);
+  const hostScoped = entries === hostTransports;
+  const eventId = hostScoped ? `host:${id}` : id;
+  recordRemoteTransportEvent('release-start', eventId, `${entry.hostId}/${reason}`);
+  return async () => {
+    try {
+      await entry.dispose();
+      recordRemoteTransportEvent('release-done', eventId, entry.hostId);
+      return true;
+    } catch (error) {
+      recordRemoteTransportEvent('release-error', eventId, String((error as Error)?.message ?? error));
+      logger?.warn(hostScoped ? 'remote host transport dispose failed' : 'remote transport dispose failed', {
+        ...(!hostScoped ? { sessionId: id } : {}),
+        hostId: entry.hostId,
+        reason,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  };
+}
+
+/** Maker reuses task IDs, but gives each runtime its own startup options object. */
+export function createMekaRemoteTransportLifecycle() {
+  const latestSessionLifecycleOptions = new Map<string, object>();
+  const latestHostLifecycleOptions = new Map<string, object>();
+
+  return {
+    start(sessionId: string, hostId: string | undefined, options: object): void {
+      latestSessionLifecycleOptions.set(sessionId, options);
+      if (hostId !== undefined) latestHostLifecycleOptions.set(hostId, options);
+    },
+    forget(sessionId: string, hostId: string | undefined, options: object): void {
+      if (latestSessionLifecycleOptions.get(sessionId) === options) latestSessionLifecycleOptions.delete(sessionId);
+      if (hostId !== undefined && latestHostLifecycleOptions.get(hostId) === options) {
+        latestHostLifecycleOptions.delete(hostId);
+      }
+    },
+    async release(sessionId: string, hostId: string | undefined, options: object, reason: string): Promise<void> {
+      const sessionOptions = latestSessionLifecycleOptions.get(sessionId);
+      const hostOptions = hostId === undefined ? undefined : latestHostLifecycleOptions.get(hostId);
+      const releaseSession = sessionOptions === undefined || sessionOptions === options
+        ? detachMekaRemoteTransport(transports, sessionId, reason)
+        : undefined;
+      const releaseHost = hostId !== undefined && (hostOptions === undefined || hostOptions === options)
+        ? detachMekaRemoteTransport(hostTransports, hostId, reason)
+        : undefined;
+      // Capture both generations before yielding or calling a disposer that can register again.
+      await releaseSession?.();
+      await releaseHost?.();
+    },
+  };
 }
 
 export function resetRemoteTransportRegistryForTests(): void {

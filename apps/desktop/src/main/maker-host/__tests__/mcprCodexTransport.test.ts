@@ -14,6 +14,7 @@ const logger = {
 interface FakeStream extends ExecStreamHandle {
   written: string[];
   ended: boolean;
+  killCount: number;
   emitBytes(chunk: Buffer): void;
   emitClose(): void;
 }
@@ -25,6 +26,7 @@ function fakeStream(): FakeStream {
   const stream: FakeStream = {
     written: [],
     ended: false,
+    killCount: 0,
     write(data) {
       stream.written.push(String(data));
       return true;
@@ -33,7 +35,7 @@ function fakeStream(): FakeStream {
       if (data !== undefined) stream.written.push(String(data));
       stream.ended = true;
     },
-    kill() {},
+    kill() { stream.killCount += 1; },
     onStdout() {
       return () => undefined;
     },
@@ -261,4 +263,152 @@ describe('createMcprCodexTransport', () => {
     // No codex-appserver tunnel is opened when egress negotiation fails.
     expect(openStream).not.toHaveBeenCalled();
   });
+
+  // F1/B2, unit: the prior startup and parent-close cases missed the reverse signal.
+  // An egress-only disconnect on an open transport must invalidate the old endpoint and reject writes.
+  it('closes an open transport when its egress disconnects independently', async () => {
+    const stream = fakeStream();
+    const egressCloseHandlers = new Set<(reason: string) => void>();
+    const openStream = vi.fn(async () => stream);
+    const transport = createMcprCodexTransport({
+      instanceId: 'instance-1',
+      buildHeader: async () => ({ version: 1 }),
+      logger,
+      openStream,
+      egress: {
+        start: async () => ({ endpoint: 'http://127.0.0.1:54321/deadbeefdeadbeef/v1' }),
+        close: () => undefined,
+        onClose: (handler: (reason: string) => void) => {
+          egressCloseHandlers.add(handler);
+          return () => { egressCloseHandlers.delete(handler); };
+        },
+      },
+    });
+    const reasons: string[] = [];
+    transport.onClose(info => reasons.push(info.reason));
+    await transport.writeLine('{"id":1,"method":"initialize"}');
+
+    for (const handler of egressCloseHandlers) handler('peer went silent');
+
+    expect(reasons).toEqual(['host-egress closed: peer went silent']);
+    await expect(transport.writeLine('{"id":2,"method":"turn/start"}')).rejects.toThrow('after close');
+    expect(egressCloseHandlers.size).toBe(0);
+    expect(openStream).toHaveBeenCalledTimes(1);
+    expect(stream.killCount).toBe(1);
+    expect(stream.written).toHaveLength(2);
+  });
+
+  // R1 P2, unit: an open in flight can still return a live stream after egress is gone.
+  it('kills a late app-server stream after egress closes during bootstrap', async () => {
+    const stream = fakeStream();
+    const opening = Promise.withResolvers<FakeStream>();
+    const openStarted = Promise.withResolvers<void>();
+    const egress = fakeMekaEgress();
+    const openStream = vi.fn(() => {
+      openStarted.resolve();
+      return opening.promise;
+    });
+    const transport = createMcprCodexTransport({
+      instanceId: 'instance-1',
+      buildHeader: async () => ({ version: 1 }),
+      logger,
+      openStream,
+      egress,
+    });
+    const written = expect(transport.writeLine('{"id":1,"method":"turn/start"}'))
+      .rejects.toThrow('host-egress closed: peer disconnected');
+    await openStarted.promise;
+    egress.close('peer disconnected');
+    await written;
+    opening.resolve(stream);
+    await opening.promise;
+
+    expect(stream.killCount).toBe(1);
+    expect(stream.written).toEqual([]);
+    expect(openStream).toHaveBeenCalledOnce();
+  });
+
+  // R4 unit: a delayed app-server open must never receive another control generation's token.
+  it('kills a data stream if its control channel changes before the spawn frame', async () => {
+    const stream = fakeStream();
+    const opening = Promise.withResolvers<FakeStream>();
+    const openStarted = Promise.withResolvers<void>();
+    let isCurrent = true;
+    const openStream = vi.fn(() => {
+      openStarted.resolve();
+      return opening.promise;
+    });
+    const transport = createMcprCodexTransport({
+      instanceId: 'instance-1',
+      buildHeader: async () => ({
+        header: { version: 1, env: { LIZI_MCP_TOKEN: 'old-capability' } },
+        bundleVersion: '0.0.12',
+        isControlChannelCurrent: () => isCurrent,
+      }),
+      logger,
+      openStream,
+    });
+    const pendingWrite = transport.writeLine('{"id":1,"method":"initialize"}');
+    const pendingResult = Promise.allSettled([pendingWrite]);
+    await openStarted.promise;
+    isCurrent = false;
+    opening.resolve(stream);
+
+    expect(await pendingResult).toEqual([
+      { status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('control channel changed') }) },
+    ]);
+    expect(openStream).toHaveBeenCalledExactlyOnceWith('instance-1', '0.0.12', expect.any(AbortSignal));
+    expect(stream.killCount).toBe(1);
+    expect(stream.written).toEqual([]);
+  });
+
+  it('settles a parent close once when egress synchronously reports its own close', async () => {
+    const egress = fakeMekaEgress();
+    const openStream = vi.fn(async () => fakeStream());
+    const transport = createMcprCodexTransport({
+      instanceId: 'instance-1',
+      buildHeader: async () => ({ version: 1 }),
+      logger,
+      openStream,
+      egress,
+    });
+    const reasons: string[] = [];
+    transport.onClose(info => reasons.push(info.reason));
+    const closeFromEgress = vi.fn((reason: string) => transport.close(reason));
+    egress.onClose(closeFromEgress);
+    const written = expect(transport.writeLine('{"id":1,"method":"turn/start"}'))
+      .rejects.toThrow('parent closed');
+
+    await Promise.all([transport.close('parent closed'), transport.close('second close')]);
+    await written;
+
+    expect(reasons).toEqual(['parent closed']);
+    expect(egress.close).toHaveBeenCalledExactlyOnceWith('parent closed');
+    expect(closeFromEgress).toHaveBeenCalledExactlyOnceWith('parent closed');
+    expect(egress.notified).toEqual(['parent closed']);
+    expect(egress.subscriberCount()).toBe(0);
+    expect(openStream).not.toHaveBeenCalled();
+  });
 });
+
+function fakeMekaEgress() {
+  const handlers = new Set<(reason: string) => void>();
+  const notified: string[] = [];
+  let closed = false;
+  return {
+    notified,
+    subscriberCount: () => handlers.size,
+    start: async () => ({ endpoint: 'http://127.0.0.1:54321/deadbeefdeadbeef/v1' }),
+    close: vi.fn((reason: string) => {
+      if (closed) return;
+      closed = true;
+      notified.push(reason);
+      for (const handler of handlers) handler(reason);
+      handlers.clear();
+    }),
+    onClose(handler: (reason: string) => void) {
+      handlers.add(handler);
+      return () => { handlers.delete(handler); };
+    },
+  };
+}

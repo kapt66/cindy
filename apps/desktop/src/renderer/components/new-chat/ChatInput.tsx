@@ -88,7 +88,7 @@ import { cn } from '@/lib/utils';
 import { markComposerTypingActivity } from '@/lib/composerTypingActivity';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from '@/lib/toast';
-import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { mapIpcErrorToI18nKey, mekaHarnessSwitchErrorI18nKey } from '@/utils/ipcError';
 import { buildModelWindowRecoveryToast } from './modelWindowErrorToast';
 import { Tip } from '@/components/ui/tooltip';
 import type {
@@ -7985,7 +7985,7 @@ export function ChatInput({
         return true;
       } catch (err) {
         toast.error(
-          t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.agentSwitch.failed' })),
+          t(mekaHarnessSwitchErrorI18nKey(err) ?? mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.agentSwitch.failed' })),
         );
         // 切换事务抛错 = 没切成:调用方不得在此之上做「成功才做」的清理。
         return false;

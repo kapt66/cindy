@@ -51,6 +51,7 @@ export async function resolveWorkerCreationDefaults(
     input.useCreationPrefs &&
     !explicitRoute &&
     !lead.remoteHostId &&
+    input.remoteHostId === undefined &&
     input.executionDeviceId === undefined
       ? deps.getCreationSelection?.()
       : null;

@@ -588,6 +588,8 @@ export type ModelGroupApplySwitchOfferResult = 'switched' | 'stale' | 'failed';
 export interface ModelGroupResolveRequest {
   /** Opt in to the host capability marker for an existing task. */
   existingSession?: true;
+  /** Optional existing-task identity. Updated hosts derive its location and Harness from the row. */
+  sessionId?: string;
   selection: ModelGroupSelection;
   /** 只看会选谁：不推进「轮流」的顺序。 */
   dryRun?: boolean;
@@ -623,10 +625,9 @@ export interface ModelGroupResolveRequest {
    * 只能用这台开了「允许被远程调用」的来源(model-groups.md §3.1、§6.3)。其余来源按用不了处理。
    */
   remoteInvocableOnly?: boolean;
-  /**
-   * SSH 远程主机 id：存在时强制按 SSH 可用边界过滤候选(仅限本机直传源与该 SSH 主机原生 Codex，
-   * 禁止跨 agentDeviceId、禁止订阅直连与本机桥接源)。
-   */
+  /** Workdir host identity. Candidates must support its transport and cannot change execution devices. */
+  remoteHostId?: string;
+  /** Legacy IPC field, also used by older clients for PSB and MCPRouter identities. */
   sshHostId?: string;
 }
 

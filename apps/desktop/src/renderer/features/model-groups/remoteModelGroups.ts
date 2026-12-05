@@ -320,16 +320,18 @@ export async function resolveDeviceModelGroup(
   selection: ModelGroupSelection,
   context?: ModelGroupResolveRequest['context'],
   location?: ModelGroupResolveRequest['location'],
-  options?: { remoteInvocableOnly?: boolean; sshHostId?: string; existingSession?: true },
+  options?: { remoteInvocableOnly?: boolean; remoteHostId?: string; existingSession?: true; sessionId?: string },
 ): Promise<ModelGroupResolveResult | null> {
   try {
     const request: ModelGroupResolveRequest = {
       selection: modelGroupSelectionForOwner(selection),
       ...(context ? { context } : {}),
       ...(options?.existingSession ? { existingSession: true as const } : {}),
+      ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
       ...(location ? { location } : {}),
       ...(options?.remoteInvocableOnly ? { remoteInvocableOnly: true } : {}),
-      ...(options?.sshHostId ? { sshHostId: options.sshHostId } : {}),
+      // Older peers require the legacy field to apply a workdir-host filter.
+      ...(options?.remoteHostId ? { sshHostId: options.remoteHostId } : {}),
     };
     const result = await invoke<ModelGroupResolveResult>(deviceId, MODEL_GROUPS_IPC.RESOLVE, [request]);
     return result && typeof result === 'object' ? modelGroupResolveResultFromRemote(result) : result;

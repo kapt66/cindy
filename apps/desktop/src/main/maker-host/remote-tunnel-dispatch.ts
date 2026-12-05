@@ -18,6 +18,7 @@
 import type { ExecStreamHandle } from '@cindy/maker-remote-ssh';
 
 import type { PsbTunnelMode } from '../../shared/psb-remote-workspace.js';
+import { getNegotiatedTunnelBundleVersion } from './cc-mgr-bundle-negotiation.js';
 import { openMcprTunnel } from './mcpr-tunnel.js';
 import { openPsbAgentTunnel } from './psb-agent-tunnel.js';
 import {
@@ -37,10 +38,16 @@ import {
  */
 export type RemoteTunnelMode = PsbTunnelMode;
 
+interface MekaRemoteTunnelOptions {
+  bundleVersion?: string;
+  signal?: AbortSignal;
+}
+
 /** `pi-mcpr-remote.ts` 的 `openTunnel` 注入点与本模块同形（测试也用它注入假隧道）。 */
 export type RemoteTunnelOpener = (
   remoteHostId: string,
   mode: RemoteTunnelMode,
+  opts?: MekaRemoteTunnelOptions,
 ) => Promise<ExecStreamHandle>;
 
 /**
@@ -64,12 +71,19 @@ export function remoteTunnelModeForAgent(
 export async function openRemoteTunnel(
   remoteHostId: string,
   mode: RemoteTunnelMode,
+  opts?: MekaRemoteTunnelOptions,
 ): Promise<ExecStreamHandle> {
+  const bundleVersion = opts?.bundleVersion ??
+    (mode === 'codex-appserver' ? getNegotiatedTunnelBundleVersion(remoteHostId) : undefined);
+  const signal = opts?.signal;
+  const openOptions = { ...(bundleVersion ? { bundleVersion } : {}), ...(signal ? { signal } : {}) };
   switch (classifyRemoteSessionTransport(remoteHostId)) {
     case 'mcpr':
-      return openMcprTunnel(remoteHostId, { mode });
+      return openMcprTunnel(remoteHostId, { mode, ...openOptions });
     case 'psb':
-      return openPsbAgentTunnel(remoteHostId, mode);
+      return bundleVersion || signal
+        ? openPsbAgentTunnel(remoteHostId, mode, openOptions)
+        : openPsbAgentTunnel(remoteHostId, mode);
     default:
       throw new Error(
         `[REMOTE_TUNNEL_INVALID] ${JSON.stringify(remoteHostId)} is not a tunnel transport (mode=${mode})`,

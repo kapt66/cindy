@@ -301,8 +301,15 @@ describe('computeModelGroupSwitchOffer', () => {
     expect(d.candidateFacts).toHaveBeenCalledWith(
       expect.objectContaining({ candidates: expect.arrayContaining([expect.objectContaining({ agentDeviceId: 'dev-2', off: true })]) }),
       undefined,
-      { sshHostId: 'host-1' },
+      { remoteHostId: 'host-1' },
     );
+  });
+
+  // R3 P1-2 / unit: a Claude candidate ahead of the Codex fallback tempted the
+  // manual recovery banner into offering a Harness the tunnel cannot switch to.
+  it.each(['psb:ws', 'mcpr:host'])('only offers the existing Harness for %s', async (remoteHostId) => {
+    expect(await computeModelGroupSwitchOffer(deps({ row: { remoteHostId } }), 's1'))
+      .toMatchObject({ agentKind: 'codex', providerId: 'acct-b', crossEngine: false });
   });
 
   it('recovers a task currently running on another computer back to a healthy local or remote source', async () => {
@@ -387,9 +394,10 @@ function bindPendingRoute(
   const handlers = createModelGroupHandlers({
     isDeviceLink: () => false,
     deviceLinkOrigin: () => undefined,
+    readSessionTarget: async () => null,
     markPendingModelGroupPick: registry.markModelGroupPick,
-  } as Parameters<typeof createModelGroupHandlers>[0]);
-  handlers.bindSession({ sessionId, selection: { type: 'route', id: 'r1' }, route }, () => {});
+  } as unknown as Parameters<typeof createModelGroupHandlers>[0]);
+  return handlers.bindSession({ sessionId, selection: { type: 'route', id: 'r1' }, route }, () => {});
 }
 
 describe('model group session bindings', () => {
@@ -791,7 +799,7 @@ describe('model group session bindings', () => {
       providerId: 'acct-a',
       model: 'gpt',
     });
-    bindPendingRoute(pendingSwitches, 's-switch', { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' });
+    await bindPendingRoute(pendingSwitches, 's-switch', { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' });
     await applyPendingAgentSwitchIfIdle(deps, 's-switch');
     expect(row.agentKind).toBe('codex');
     expect(readModelGroupSessionBinding('s-switch')).toMatchObject({
@@ -815,7 +823,7 @@ describe('model group session bindings', () => {
     pendingSwitches.set(sessionId, {
       targetAgentKind: 'codex', providerId: current.providerId, model: current.model, sameAgentSelection: true,
     });
-    if (routed) bindPendingRoute(pendingSwitches, sessionId, current);
+    if (routed) await bindPendingRoute(pendingSwitches, sessionId, current);
     expect(Boolean(projectModelGroupSessionBinding({
       binding: readModelGroupSessionBinding(sessionId),
       config: { routes: [route('order')] },
@@ -961,6 +969,68 @@ describe('model group session bindings', () => {
       await expect(send).rejects.toThrow(/My route.*off/);
       expect((await store.read(id))?.choice.kind).toBe('route');
     }
+  });
+
+  // R3 P1-2 / unit: a saved choice is re-resolved when the next turn starts.
+  // A Claude candidate first in the group is usable for a fresh task only.
+  it('resolves a deferred tunnel selection in the current Harness', async () => {
+    const id = 'saved-tunnel-route';
+    const store = testModelChoiceStore(() => 'owner');
+    const selection = { type: 'route', id: 'r1' } as const;
+    await store.write(id, { kind: 'route', selection, options: {} });
+    let candidates = [CANDIDATES[2], CANDIDATES[3]];
+    const config = () => ({ routes: [{ ...route('order'), candidates }] });
+    const resolver = createModelGroupResolver({
+      config,
+      views: async () => candidates.map(({ providerId, agentKind, model }) => {
+        const agent = agentKind === 'cc' ? 'claude-code' : agentKind;
+        return {
+          id: providerId, name: providerId, source: 'user', connected: true, agents: [agent],
+          routing: { [agent]: { enabled: true } }, models: { [agent]: [{ id: model, name: model }] },
+        } as unknown as ProviderView;
+      }),
+      mekaTunnelFilter: () => async () => true,
+      agents: () => ['codex', 'claude-code'], harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
+    });
+    const remoteHostId = 'mcpr:host';
+    expect(await resolver.resolve({ selection, remoteHostId, dryRun: true })).toMatchObject({
+      outcome: 'routed', route: { agentKind: 'cc' },
+    });
+    // R3-final P1-2 / unit: the picker and save handler agree with send-time
+    // selection; caller-supplied workspace and Harness cannot override the row.
+    const readConfig = vi.spyOn(modelGroupStore, 'readModelGroupsConfigForSelected').mockImplementation(config);
+    const saveDeferredRouteChoice = vi.fn(async () => {});
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => true, deviceLinkOrigin: () => 'owner', runtime: () => ({ resolver }),
+      readSessionTarget: async () => ({ ...ROW, remoteHostId, status: 'active' }),
+      saveDeferredRouteChoice,
+    } as unknown as Parameters<typeof createModelGroupHandlers>[0]);
+    try {
+      await expect(handlers.resolve({ sessionId: id, selection, existingSession: true, sshHostId: 'fake-ssh' }))
+        .resolves.toMatchObject({ outcome: 'routed', route: CANDIDATES[3], supportsDeferredSessionSelection: true });
+      await expect(handlers.bindSession({ sessionId: id, selection, deferSelection: {} })).resolves.toEqual({ deferred: true });
+      candidates = [CANDIDATES[2]];
+      await expect(handlers.bindSession({ sessionId: id, selection, deferSelection: {} }))
+        .rejects.toThrow('[MODEL_SELECTION_UNAVAILABLE]');
+      await expect(handlers.bindSession({ sessionId: id, selection, route: CANDIDATES[2] }))
+        .rejects.toThrow('[MODEL_SELECTION_UNAVAILABLE]');
+      await expect(handlers.bindSession({ sessionId: id, selection, route: CANDIDATES[3] }))
+        .rejects.toThrow('[MODEL_SELECTION_UNAVAILABLE]');
+      expect(saveDeferredRouteChoice).toHaveBeenCalledTimes(1);
+    } finally {
+      candidates = [CANDIDATES[2], CANDIDATES[3]];
+      readConfig.mockRestore();
+    }
+    const applySameEngineRoute = vi.fn(async () => ({}));
+    const performCrossSwitch = vi.fn();
+    await expect(runModelGroupBeforeSend({
+      readSession: async () => ({ ...ROW, remoteHostId }), readDeferredChoice: store.read,
+      resolveDeferredSelection: resolver.resolve, applySameEngineRoute, performCrossSwitch,
+      evaluateTurnRouting: vi.fn(),
+    }, id)).resolves.toMatchObject({ switched: true });
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'acct-b' }));
+    expect(performCrossSwitch).not.toHaveBeenCalled();
   });
 
   // #14699 review, unit: the plain-route cases above cannot represent a model
@@ -1225,6 +1295,18 @@ describe('evaluateModelGroupBeforeSend', () => {
       now: base.now,
     };
   };
+
+  // R3 P1-2 / unit: a depleted remote task with only a healthy cross-Harness
+  // alternative must retain its current route before sending.
+  it('skips a cross-Harness-only backup on the next tunnel turn', async () => {
+    const d = turnDeps({
+      config: { routes: [{ ...route('order'), candidates: [CANDIDATES[0], CANDIDATES[2]] }] },
+      facts: [FACTS[0], FACTS[2]],
+    });
+    expect(await evaluateModelGroupBeforeSend(d, 's1', {
+      source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt', remoteHostId: 'mcpr:host',
+    }, { hasImages: false })).toMatchObject({ action: 'keep' });
+  });
 
   it('switches before send when the bound source is exhausted or unavailable (preflight)', async () => {
     const decision = await evaluateModelGroupBeforeSend(turnDeps(), 's1', {

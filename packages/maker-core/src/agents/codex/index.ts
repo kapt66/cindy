@@ -5695,7 +5695,6 @@ assertRouteCurrent();
     const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     nativeSubscriptionAccount?.assertCurrent();
     const accountSessionHost = !opts.remoteHostId && (nativeSubscriptionAccount !== undefined || accountProviderId !== undefined || this.deps.isolateCodexAccountSessions === true);
-    if (opts.remoteHostId && accountProviderId) throw new Error('This Codex account belongs to the local device');
     const startupRouteSignal = this.routeResolutionAbort.signal;
     // Meka: remote Codex route materialization. The Host owns the endpoint/auth material
     // (tunnel providers); maker-core only freezes an opaque handle for this session. Must
@@ -5711,6 +5710,9 @@ assertRouteCurrent();
           ...(opts.effort !== undefined ? { mekaSelectedEffort: opts.effort } : {}),
         })
       : undefined;
+    if (opts.remoteHostId && accountProviderId && !remoteCodexRoute) {
+      throw new Error('This Codex account belongs to the local device');
+    }
     // Desktop's persisted "no effort" sentinel is the empty string（见 clampEffortForCodex
     // 的同一约定）；它在 session 内保留，wire 侧由 mekaWireEffort() 折叠成 undefined。
     if (remoteCodexRoute?.mekaExactModel && opts.effort === undefined) mutableEffort = '' as unknown as Effort;

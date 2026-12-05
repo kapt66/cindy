@@ -60,6 +60,7 @@ export function buildMcprTunnelUrl(
   baseUrl: string,
   instanceId: string,
   mode: McprTunnelMode = 'cc-mgr',
+  bundleVersion: string = CC_MGR_BUNDLE_VERSION,
 ): string {
   const url = new URL(baseUrl);
   if (url.protocol === 'http:') url.protocol = 'ws:';
@@ -76,12 +77,10 @@ export function buildMcprTunnelUrl(
   // cc-mgr bundle，且同样要过 `assertCcMgrBundlePin`。只在 cc-mgr 模式声明版本会让 Codex 的
   // MCPRouter 会话继续撞 `[INVALID_BUNDLE_VERSION]`。
   //
-  // 版本值来自 `CC_MGR_BUNDLE_VERSION` —— 与 `protocol/hello` 断言的值**同一份来源**；
-  // 绝不能在这里另写一个字面量。老服务端只读 `mode`，未知参数被忽略（已核实），因此这个
-  // 加法对老服务端天然兼容。
+  // 缺省使用当前 pin。兼容握手重开或 Codex 打开数据通道时，由调用方传入选定的版本。
   const params = new URLSearchParams();
   if (mode !== 'cc-mgr') params.set('mode', mode);
-  if (CC_MGR_BACKED_TUNNEL_MODES.has(mode)) params.set('bundleVersion', CC_MGR_BUNDLE_VERSION);
+  if (CC_MGR_BACKED_TUNNEL_MODES.has(mode)) params.set('bundleVersion', bundleVersion);
   url.search = params.toString();
   url.hash = '';
   return url.toString();
@@ -93,32 +92,41 @@ export async function openMcprTunnel(
     getAuth?: () => Promise<{ baseUrl: string; sessionToken: string }>;
     WebSocketCtor?: WebSocketConstructor;
     mode?: McprTunnelMode;
+    bundleVersion?: string;
+    signal?: AbortSignal;
   } = {},
 ): Promise<ExecStreamHandle> {
+  const { signal } = deps;
+  signal?.throwIfAborted();
   const instanceId = parseMcprRemoteHostId(remoteHostId);
   if (!instanceId) throw new Error('[MCPR_INSTANCE_INVALID] invalid MCPRouter host id');
   const auth = await (deps.getAuth ?? (() => getMekaRouterService().getTunnelAuth()))();
+  signal?.throwIfAborted();
   const Ctor = deps.WebSocketCtor ?? (WebSocket as unknown as WebSocketConstructor);
-  const socket = new Ctor(buildMcprTunnelUrl(auth.baseUrl, instanceId, deps.mode), {
+  const socket = new Ctor(buildMcprTunnelUrl(auth.baseUrl, instanceId, deps.mode, deps.bundleVersion), {
     headers: { cookie: `session=${auth.sessionToken}` },
   });
   socket.binaryType = 'nodebuffer';
 
   return new Promise<ExecStreamHandle>((resolve, reject) => {
-    let opened = false;
-    const fail = (error: Error) => {
-      if (opened) return;
-      opened = true;
+    let settled = false;
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
       try {
-        socket.terminate?.();
+        if (socket.terminate) socket.terminate();
+        else socket.close();
       } catch {
         /* no-op */
       }
       reject(error);
     };
+    const onAbort = () => fail(signal?.reason);
     socket.on('open', () => {
-      if (opened) return;
-      opened = true;
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
       // 字节搬运与句柄包装复用共享实现（与 PSB 的两条 WS 通道同一份）：
       // MCPRouter 的隧道没有控制帧（`binaryOnly` 缺省 false，所有帧都是业务字节），
       // 关闭码 4003 / 4004 在 close 前再发一次可归因错误（与旧实现逐字节等价）。
@@ -140,6 +148,8 @@ export async function openMcprTunnel(
       );
     });
     socket.on('close', (code, reason) => fail(classifyClose(code, reason)));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
   });
 }
 

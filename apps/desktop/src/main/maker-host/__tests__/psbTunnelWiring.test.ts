@@ -95,6 +95,12 @@ describe('buildPsbTunnelUrl：mode 必填、bundleVersion 声明与就绪帧 opt
     expect(url.searchParams.get('bundleVersion')).toBe(CC_MGR_BUNDLE_VERSION);
   });
 
+  // Unit regression for PSB_AT_VERSION_MISMATCH: the old builder ignored an explicit compatible version.
+  it('carries the selected fallback in the PSB tunnel URL', () => {
+    const url = new URL(buildPsbTunnelUrl('session-1', 'cc-mgr', '0.0.12'));
+    expect(url.searchParams.get('bundleVersion')).toBe('0.0.12');
+  });
+
   it.each(['pi', 'exec'] as const)(
     '%s 不带 bundleVersion（不消费 cc-mgr 产物，声明版本只会让服务端白做物化）',
     (mode) => {

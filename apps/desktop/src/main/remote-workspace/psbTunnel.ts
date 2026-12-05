@@ -108,6 +108,7 @@ export class PsbTunnelError extends Error {
     readonly code: PsbTunnelErrorCode,
     readonly detail: string,
     readonly failure: PsbRemoteFailure | null = null,
+    readonly mekaCloseInfo?: { code: 1011; signal: string },
   ) {
     super(detail.length > 0 ? `[${code}] ${detail}` : `[${code}]`);
     this.name = 'PsbTunnelError';
@@ -213,6 +214,8 @@ export type PsbTunnelTokenResult =
     };
 
 export interface PsbTunnelDeps {
+  bundleVersion?: string;
+  signal?: AbortSignal;
   /** 取当前身份的 PSB Connection JWT（生产 = `getPsbConnectionToken(deps)` 的结果）。 */
   getToken?: () => Promise<PsbTunnelTokenResult>;
   WebSocketCtor?: WebSocketConstructor;
@@ -258,7 +261,11 @@ export interface PsbTunnelDeps {
  * 远程任务启动 / 文件操作会累计多等十几到几十秒（2026-11-26 审查）。服务端只认字面量 `1`；
  * 超时兜底（老服务端不发 ready）仍保留在 `openPsbTunnel`，两者互不替代。
  */
-export function buildPsbTunnelUrl(sessionId: string, mode: PsbTunnelMode): string {
+export function buildPsbTunnelUrl(
+  sessionId: string,
+  mode: PsbTunnelMode,
+  bundleVersion: string = CC_MGR_BUNDLE_VERSION,
+): string {
   // 会话 id 会被编进路径：含 `/` `\` `%` 空白等字符时 `encodeURIComponent` 会产出 `%2F` / `%5C`
   // 这类编码分隔符，而路径校验（2026-11-27 复审 P2）拒绝它们 —— 那是协议违约的 id，不是要放行的
   // 合法形态，所以在拼 URL 前明确拒绝（真实 PSB 会话 id 是 UUID / 短标识）。
@@ -266,7 +273,7 @@ export function buildPsbTunnelUrl(sessionId: string, mode: PsbTunnelMode): strin
   const url = new URL(psbWebSocketUrl(psbAgentTunnelPath(sessionId)));
   const params = new URLSearchParams();
   params.set('mode', mode);
-  if (psbTunnelNeedsBundleVersion(mode)) params.set('bundleVersion', CC_MGR_BUNDLE_VERSION);
+  if (psbTunnelNeedsBundleVersion(mode)) params.set('bundleVersion', bundleVersion);
   // PSB 0.1.160+：就绪帧是 opt-in，不写这一条服务端就不发（日志 `readyFrame=false`）。
   params.set('readyFrame', '1');
   url.search = params.toString();
@@ -352,6 +359,8 @@ export async function openPsbTunnel(
   remoteHostId: string,
   deps: PsbTunnelDeps & { mode?: PsbTunnelMode } = {},
 ): Promise<ExecStreamHandle> {
+  const { signal } = deps;
+  signal?.throwIfAborted();
   const sessionId = parsePsbRemoteHostId(remoteHostId);
   if (!sessionId) {
     throw new PsbTunnelError(
@@ -361,10 +370,12 @@ export async function openPsbTunnel(
   }
   const mode = deps.mode ?? 'cc-mgr';
   const auth = deps.getToken ? await deps.getToken() : null;
+  signal?.throwIfAborted();
   if (!auth || !auth.ok) throw tokenFailureError(auth);
   const Ctor = deps.WebSocketCtor ?? (WebSocket as unknown as WebSocketConstructor);
-  const url = buildPsbTunnelUrl(sessionId, mode);
+  const url = buildPsbTunnelUrl(sessionId, mode, deps.bundleVersion);
   const agent = deps.agentForUrl ? await deps.agentForUrl(url) : deps.agent?.();
+  signal?.throwIfAborted();
   const socket = new Ctor(url, {
     headers: { authorization: `Bearer ${auth.token}` },
     ...(agent === undefined ? {} : { agent }),
@@ -375,6 +386,7 @@ export async function openPsbTunnel(
     let settled = false;
     let opened = false;
     let readyTimer: ReturnType<typeof setTimeout> | null = null;
+    let upgradeTimer: ReturnType<typeof setTimeout> | undefined;
     /**
      * 就绪前到达的 binary 帧（业务字节）：有界排队，句柄交给调用方后回放。
      * 旧实现直接丢弃，表现为「隧道连上了但首帧丢了」。
@@ -406,22 +418,29 @@ export async function openPsbTunnel(
         readyTimer = null;
       }
     };
-    const fail = (error: Error): void => {
+    const cleanup = (): void => {
+      clearReadyTimer();
+      clearTimeout(upgradeTimer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const fail = (error: unknown): void => {
       if (settled) return;
       settled = true;
-      clearReadyTimer();
+      cleanup();
       try {
-        socket.terminate?.();
+        if (socket.terminate) socket.terminate();
+        else socket.close();
       } catch {
         /* best-effort：握手阶段失败时 socket 可能还没建立 */
       }
       reject(error);
     };
+    const onAbort = (): void => fail(signal?.reason);
     /** 就绪（真实 ready 帧或超时兼容）后才把句柄交给调用方，避免在客户端隧道配对前发首帧。 */
     const proceed = (): void => {
       if (settled || !opened) return;
       settled = true;
-      clearReadyTimer();
+      cleanup();
       resolve(
         createExecByteStream(socket, {
           classifyError: classifyPsbError,
@@ -461,8 +480,8 @@ export async function openPsbTunnel(
     });
     // 文本帧 = 控制面；binary 帧 = 业务字节，就绪前先排队（见上）。
     socket.on('message', (data, isBinary) => {
+      if (settled) return; // 句柄已接管，或此次握手已取消。
       if (isBinary !== false) {
-        if (settled) return; // 句柄已接管（它自己的监听器负责转发）
         const chunk = toBuffer(data);
         if (chunk.byteLength === 0) return;
         pendingFrames.push(chunk);
@@ -486,6 +505,10 @@ export async function openPsbTunnel(
     });
     socket.on('error', (error) => fail(classifyPsbError(error)));
     socket.on('unexpected-response', (_request, response) => {
+      if (settled) {
+        response.resume();
+        return;
+      }
       // Upgrade 被拒时 PSB 会带一句可行动的中文原因（例如「mode 必须是 cc-mgr / codex-appserver /
       // pi / exec 之一（收到 …）」）。只拿状态码会让用户和联调都看不到真正原因（400 只剩
       // `handshake failed (400)`），所以这里读一小段 body 附在错误后面；读不到就按状态码分类。
@@ -493,26 +516,22 @@ export async function openPsbTunnel(
       let body = '';
       let responseSettled = false;
       const finish = (): void => {
-        if (responseSettled) return;
+        if (settled || responseSettled) return;
         responseSettled = true;
         response.resume();
         fail(withUpgradeDetail(classifyPsbHandshakeStatus(status), body));
       };
-      const timer = setTimeout(finish, PSB_TUNNEL_UPGRADE_BODY_TIMEOUT_MS);
-      timer.unref?.();
+      upgradeTimer = setTimeout(finish, PSB_TUNNEL_UPGRADE_BODY_TIMEOUT_MS);
+      upgradeTimer.unref?.();
       response.on('data', (chunk: Buffer | string) => {
         if (body.length < PSB_TUNNEL_UPGRADE_BODY_LIMIT) body += chunk.toString();
       });
-      response.on('end', () => {
-        clearTimeout(timer);
-        finish();
-      });
-      response.on('error', () => {
-        clearTimeout(timer);
-        finish();
-      });
+      response.on('end', finish);
+      response.on('error', finish);
     });
     socket.on('close', (code, reason) => fail(classifyPsbClose(code, reason)));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
   });
 }
 
@@ -618,8 +637,11 @@ export function classifyPsbClose(code: number, reason: Buffer): PsbTunnelError {
       },
     );
   }
-  const detail = reason.length > 0 ? `: ${reason.toString('utf8')}` : '';
-  return new PsbTunnelError('PSB_TUNNEL_UNREACHABLE', `tunnel closed (${code})${detail}`);
+  const signal = reason.toString('utf8');
+  const detail = signal ? `: ${signal}` : '';
+  // Only the WebSocket close event can attach this evidence, even before ready.
+  return new PsbTunnelError('PSB_TUNNEL_UNREACHABLE', `tunnel closed (${code})${detail}`, null,
+    code === 1011 ? { code, signal } : undefined);
 }
 
 /** 网络层错误 → 隧道可归因错误（已带 `[PSB_*]` 的 passthrough 成结构化码）。 */

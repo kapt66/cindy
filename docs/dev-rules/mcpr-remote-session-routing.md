@@ -287,6 +287,12 @@ transport 身份，`agentType` 为 `claude` 或 `codex` 时才进入支持判断
   （2026-11-19：SDK 0.3 边界合并改变产物字节后 pin 升到 `0.0.12`；发布侧遇到
   「同路径内容不同，拒绝覆盖」时先确认产物确实变了再 bump，不要放宽不可覆盖约束。）
   Bundle `0.0.13` 支持[Claude 隧道在重连时更新 MCP 挂载](protocol-compatibility/meka-claude-tunnel-mcp-attach.md)。
+- CDN 发布 `0.0.13` 后，仍 pin `0.0.12` 的 MCPRouter 镜像若用 WebSocket 1011 的
+  `cc-manager bundle pin mismatch` 明确拒绝新版本，Desktop 会按白名单改用对端的
+  `0.0.12` 重开一次，并要求 hello 确认该 bundle 和当前的 protocol 5。镜像升 pin 后直接走
+  首次握手。HTTP Upgrade 错误的正文不参与降级判定。Codex 数据隧道的版本和首帧凭据取自同一次
+  控制握手，写首帧前再次核对控制通道归属。只有无人等待的在途协商会收到取消，取消会关闭
+  正在 Upgrade 的 WebSocket。
 - protocol `4` 起的 immutable bundle 文件可二选一携带 UTF-8 `content` 或规范
   `contentBase64`；后者用于完整投递角色 Skill 的脚本、引用和二进制资产。daemon 必须先解码、
   校验规范 base64 与文件 SHA-256，再原子物化。Desktop 使用任务快照的 revision 和原始字节，

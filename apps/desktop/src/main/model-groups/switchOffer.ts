@@ -43,7 +43,7 @@ export interface ModelGroupSwitchOfferDeps {
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
-    options?: { sshHostId?: string; cachedQuota?: boolean },
+    options?: { remoteHostId?: string; cachedQuota?: boolean },
   ): Promise<ModelGroupCandidateFacts[]>;
   now(): number;
 }
@@ -146,12 +146,12 @@ export async function computeModelGroupSwitchOffer(
   if (target.outcome === 'missing') return null;
   const { route } = target;
 
-  const sshHostId = row.remoteHostId || undefined;
+  const remoteHostId = row.remoteHostId || undefined;
   const accountUnavailable = recovery?.accountUnavailable ?? true;
   const groupExhausted = recovery?.providerGroupExhausted === true || hint?.providerGroupExhausted === true;
   // 同一运行位置上的同一个供应商连接是同一个账号、同一份配额：一并跳过，连同正在用的这个。
   // 不同电脑或不同分享上即使 providerId 同名，也不是同一份额度，保留为可用接替候选。
-  // SSH 任务不能跨 agentDeviceId，仅允许本机直传/SSH 原生候选。
+  // 远端工作区任务沿用当前 Harness 和执行位置。
   const eligible: ModelGroupRoute = {
     ...route,
     candidates: route.candidates.map((candidate) => {
@@ -163,8 +163,9 @@ export async function computeModelGroupSwitchOffer(
       const failed = key === currentKey || sameGroup
         || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount);
       if (failed) recovery?.recordUnavailable(candidate);
-      const locationBlocked = (!!sshHostId || recovery?.scheduled === true) && !!candidate.agentDeviceId;
-      return locationBlocked || failed || recovery?.visited.has(key)
+      const locationBlocked = (!!remoteHostId || recovery?.scheduled === true) && !!candidate.agentDeviceId;
+      const harnessBlocked = !!remoteHostId && candidate.agentKind !== row.agentKind;
+      return locationBlocked || harnessBlocked || failed || recovery?.visited.has(key)
         ? { ...candidate, off: true }
         : candidate;
     }),
@@ -186,7 +187,7 @@ export async function computeModelGroupSwitchOffer(
       ...(wanted?.fastMode ? { fastMode: wanted.fastMode } : {}),
       ...(preferredTaskEffort ? { taskEffort: true as const } : {}),
     } : undefined,
-    sshHostId ? { sshHostId } : undefined,
+    remoteHostId ? { remoteHostId } : undefined,
   );
 
   const needsImage = recovery?.hasImages === true && (

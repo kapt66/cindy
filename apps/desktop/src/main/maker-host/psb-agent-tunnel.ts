@@ -79,10 +79,12 @@ async function getPsbTunnelToken(): Promise<PsbTunnelTokenResult> {
 export async function openPsbAgentTunnel(
   remoteHostId: string,
   mode: PsbTunnelMode,
+  opts: { bundleVersion?: string; signal?: AbortSignal } = {},
 ): Promise<ExecStreamHandle> {
   try {
     return await openPsbTunnel(remoteHostId, {
       mode,
+      ...opts,
       getToken: getPsbTunnelToken,
       agentForUrl: (url) => createOutboundHttpAgent(url),
       // 就绪前超 1MiB 丢帧要留一条证据（只 warn 一次）：静默丢业务字节在真机上表现为

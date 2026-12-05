@@ -63,6 +63,13 @@ function sessionIdOf(value: Record<string, unknown>): string {
   return sessionId;
 }
 
+export function mekaRemoteSessionHarness(target: ModelGroupSessionTarget | null) {
+  if (!target?.remoteHostId) return undefined;
+  const kind = target.agentKind;
+  if (kind === 'cc' || kind === 'codex' || kind === 'pi' || kind === 'acp') return kind;
+  throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The active remote Harness could not be verified');
+}
+
 export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
   const assertCaller = (assertLocal?: () => void) =>
     assertModelGroupsCallerCore({
@@ -85,6 +92,21 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
 
   const withSelectionLock = <T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>) =>
     ports.withSelectionLock ? ports.withSelectionLock(sessionId, work) : work(() => {});
+  const validateMekaRemoteSelection = async (
+    target: ModelGroupSessionTarget | null,
+    selection: ModelGroupSelection,
+    assertCurrent: () => void,
+    context?: ModelGroupResolveRequest['context'],
+  ) => {
+    if (!target?.remoteHostId) return;
+    const result = await ports.runtime().resolver.resolve({
+      selection, remoteHostId: target.remoteHostId, dryRun: true, cachedQuota: true, context,
+    }, mekaRemoteSessionHarness(target));
+    assertCurrent();
+    if (result.outcome !== 'routed') {
+      throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route has no source for the current remote Harness');
+    }
+  };
   const detachSession = (sessionId: string) => withSelectionLock(sessionId, async (assertCurrent) => {
     const canceled = await ports.cancelDeferredRouteChoice?.(sessionId);
     assertCurrent();
@@ -127,11 +149,16 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       if (rawLocation && rawLocation.agentDeviceId !== null && rawLocation.agentDeviceId !== undefined && !locationId) {
         throwIpcError('INVALID_PARAMS', 'model group location is invalid');
       }
-      const sshHostId = typeof value.sshHostId === 'string' && value.sshHostId.trim() && value.sshHostId.trim().length <= 256
-        ? value.sshHostId.trim()
-        : undefined;
+      const hostId = value.remoteHostId ?? value.sshHostId;
       // 在 await 之前读：调用来源只在同步段里可靠。
       const remote = ports.isDeviceLink();
+      const target = value.sessionId !== undefined ? await ports.readSessionTarget(sessionIdOf(value)) : null;
+      if (value.sessionId !== undefined && (!target || target.status === 'deleted' || target.status === 'archived')) {
+        throwIpcError('NOT_FOUND', 'Active task not found');
+      }
+      const remoteHostId = target
+        ? target.remoteHostId || undefined
+        : typeof hostId === 'string' && hostId.trim() && hostId.trim().length <= 256 ? hostId.trim() : undefined;
       const request: ModelGroupResolveRequest = {
         selection,
         dryRun: value.dryRun === true,
@@ -145,9 +172,9 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         } } : {}),
         ...(rawLocation ? { location: { agentDeviceId: locationId } } : {}),
         ...(value.remoteInvocableOnly === true ? { remoteInvocableOnly: true } : {}),
-        ...(sshHostId ? { sshHostId } : {}),
+        ...(remoteHostId ? { remoteHostId } : {}),
       };
-      const result = await ports.runtime().resolver.resolve(request);
+      const result = await ports.runtime().resolver.resolve(request, mekaRemoteSessionHarness(target));
       if (value.existingSession === true && ports.saveDeferredRouteChoice) result.supportsDeferredSessionSelection = true;
       return remote ? modelGroupResolveResultForRemote(result) : result;
     },
@@ -181,6 +208,12 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           if (!findModelGroupRoute(readModelGroupsConfigForSelected(), selection)) {
             throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route no longer exists');
           }
+          await validateMekaRemoteSelection(current, selection, assertCurrent, {
+            effort: deferredChoice.effort,
+            taskEffort: deferredChoice.taskEffort,
+            fastMode: deferredChoice.fastMode || undefined,
+          });
+          assertCurrent();
           await ports.saveDeferredRouteChoice!(sessionId, selection, deferredChoice);
           return { deferred: true as const };
         });
@@ -217,8 +250,12 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         // Retire a previously staged route only after verifying that model on
         // the owning host; a deferred cross-engine/location pick still uses
         // the pending registry, and must not lose its intent here.
-        const current = agentKind === 'acp' && ports.cancelDeferredRouteChoice
-          ? await ports.readSessionTarget(sessionId) : null;
+        const current = await ports.readSessionTarget(sessionId);
+        assertCurrent();
+        if (current?.remoteHostId && (agentDeviceId || agentKind !== mekaRemoteSessionHarness(current))) {
+          throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route does not match the current remote Harness');
+        }
+        await validateMekaRemoteSelection(current, selection, assertCurrent);
         assertCurrent();
         if (bindModelGroupSession(sessionId, selection, pickedKey, undefined, bindOptions)) {
           if (current?.status === 'active' && current.model === model &&

@@ -610,20 +610,29 @@ export function shellQuote(s: string): string {
 
 const CODEX_BRIDGE_HEADER_KEY = '$codexBridge';
 
+export interface MekaCodexBridgeStartup {
+  header: CodexBridgeSpawnHeader;
+  bundleVersion?: string;
+  isControlChannelCurrent?: () => boolean;
+}
+
 export interface McprCodexTransportOptions {
   instanceId: string;
-  buildHeader: (egressEndpoint?: string) => Promise<CodexBridgeSpawnHeader>;
+  buildHeader: (egressEndpoint?: string, signal?: AbortSignal) =>
+    Promise<CodexBridgeSpawnHeader | MekaCodexBridgeStartup>;
   logger: Logger;
-  openStream?: (instanceId: string) => Promise<ExecStreamHandle>;
+  openStream?: (instanceId: string, bundleVersion?: string, signal?: AbortSignal) => Promise<ExecStreamHandle>;
   handshakeTimeoutMs?: number;
   /**
    * Subscription-OAuth控制端出口。存在时 transport 在构造 bridge header **之前**
    * 打开 `mode=host-egress` 隧道并拿到远端 loopback 代理地址；transport 进入终态时
-   * 关闭它（远端代理随之停监听、abort 在途上游）。
+   * 关闭它（远端代理随之停监听、abort 在途上游）。egress 单独断开也会关闭 transport，
+   * 因为进程级 provider 地址绑定到那条 egress 的端口。
    */
   egress?: {
     start(): Promise<{ endpoint: string }>;
     close(reason?: string): void;
+    onClose?(handler: (reason: string) => void): () => void;
   };
   mekaScope?: {
     signal: AbortSignal;
@@ -642,7 +651,8 @@ export interface McprCodexTransportOptions {
    *
    * PSB 用它释放同会话的控制通道（`mode=cc-mgr` 那条长连接）：那条通道在
    * `mcpr-codex-capability` 里按 `psb:<sessionId>` 缓存，只靠「流自己 close」清不掉，
-   * 会话退休后会留下一条没人认领的隧道。回调里的异常不会影响 close 的其它订阅者。
+   * 会话退休后会留下一条没人认领的隧道。控制通道已换代时，旧 transport 不再调用这个清理回调。
+   * 回调里的异常不会影响 close 的其它订阅者。
    */
   onClosed?: () => void;
 }
@@ -661,9 +671,9 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
   const transportLabel = opts.transportLabel ?? 'MCPRouter';
   const handshakeTimeoutMs = opts.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
   const openStream = opts.openStream
-    ?? ((instanceId: string) => openMcprTunnel(
+    ?? ((instanceId: string, bundleVersion?: string, signal?: AbortSignal) => openMcprTunnel(
       `mcpr:${instanceId}`,
-      { mode: 'codex-appserver' },
+      { mode: 'codex-appserver', bundleVersion, signal },
     ));
 
   const lineHandlers = new Set<LineHandler>();
@@ -681,6 +691,9 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
   const decoder = new StringDecoder('utf8');
   let incomingRemainder = '';
   let handshakeTimer: NodeJS.Timeout | null = null;
+  let unsubscribeEgressClose: (() => void) | undefined;
+  const mekaBootstrap = new AbortController();
+  let mekaIsControlChannelCurrent: (() => boolean) | undefined;
 
   const fireClose = (reason: string): void => {
     if (state === 'closed') return;
@@ -691,8 +704,11 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
       handshakeTimer = null;
     }
     const error = new Error(`${transportLabel} Codex transport closed: ${reason}`);
+    mekaBootstrap.abort(error);
     for (const pending of pendingWrites.splice(0)) pending.reject(error);
     try {
+      unsubscribeEgressClose?.();
+      unsubscribeEgressClose = undefined;
       opts.egress?.close(reason);
     } catch {
       // Egress teardown must not mask the transport close reason.
@@ -712,12 +728,13 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
       }
     }
     try {
-      opts.onClosed?.();
+      if (mekaIsControlChannelCurrent?.() !== false) opts.onClosed?.();
     } catch {
       // Terminal-state cleanup must never mask the close reason.
     }
   };
   const closeMekaScope = () => fireClose('Meka model connection changed');
+  const mekaIsClosed = () => state === 'closed';
 
   const fireLine = (line: string): void => {
     if (!lineHandlerArmed) {
@@ -747,10 +764,21 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
     // fails this session explicitly instead of letting codex run with an unreachable
     // base_url.
     const egress = opts.egress ? await opts.egress.start() : undefined;
-    const header = await opts.buildHeader(egress?.endpoint);
+    if (mekaIsClosed()) return;
+    const startup = await opts.buildHeader(egress?.endpoint, mekaBootstrap.signal);
+    if (mekaIsClosed()) return;
+    const { header, bundleVersion, isControlChannelCurrent } = 'header' in startup
+      ? startup : { header: startup };
+    mekaIsControlChannelCurrent = isControlChannelCurrent;
+    const assertMekaControlChannel = () => {
+      if (mekaIsControlChannelCurrent?.() === false) {
+        throw new Error('Remote Codex control channel changed before the spawn frame');
+      }
+    };
+    assertMekaControlChannel();
     opts.mekaScope?.assertWrite();
-    const handle = await openStream(opts.instanceId);
-    if (state === 'closed') {
+    const handle = await openStream(opts.instanceId, bundleVersion, mekaBootstrap.signal);
+    if (mekaIsClosed()) {
       try {
         handle.kill();
       } catch {
@@ -781,7 +809,10 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
       fireClose(`${transportLabel} tunnel error: ${error.message}`);
     });
 
+    if (mekaIsClosed()) return;
+    assertMekaControlChannel();
     handle.write(`${JSON.stringify({ [CODEX_BRIDGE_HEADER_KEY]: header })}\n`);
+    if (mekaIsClosed()) return;
     state = 'open';
     if (handshakeTimer) {
       clearTimeout(handshakeTimer);
@@ -800,8 +831,10 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
   }, handshakeTimeoutMs);
   handshakeTimer.unref?.();
   opts.mekaScope?.signal.addEventListener('abort', closeMekaScope, { once: true });
+  unsubscribeEgressClose = opts.egress?.onClose?.((reason) => fireClose(`host-egress closed: ${reason}`));
 
   void bootstrap().catch((error) => {
+    if (mekaIsClosed()) return;
     logger.error('bootstrap failed', { message: (error as Error).message });
     fireClose(`bootstrap failed: ${(error as Error).message}`);
   });

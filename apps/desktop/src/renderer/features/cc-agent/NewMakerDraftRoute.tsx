@@ -1283,8 +1283,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         ? 'ccAgent.draft.remoteProviderUpdating'
         : code === 'REMOTE_CODEX_SOURCE_UNSUPPORTED'
           ? 'settings.remote.startSession.unsupportedCodexSource'
+        : code === 'REMOTE_AGENT_DEVICE_UNREACHABLE'
+          ? 'chat.remoteError.REMOTE_AGENT_UNAVAILABLE'
         : code === 'REMOTE_PROVIDER_UNSUPPORTED'
-          ? 'ccAgent.draft.remoteProviderUnsupported'
+          ? 'chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED'
           : code === 'REMOTE_NATIVE_OAUTH_UNAVAILABLE'
             ? 'ccAgent.draft.remoteNativeOauthUnavailable'
             : code === 'CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE'
@@ -6758,7 +6760,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           const modelGroupRoute = modelGroupAtSend
             ? await resolveDraftModelGroup(modelGroupAtSend, {
                 draftDeviceId: modelGroupDraftDeviceId,
-                ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
+                ...(effectiveRemoteHostId ? { remoteHostId: effectiveRemoteHostId } : {}),
                 // 思考深度与 Fast：供应商路由下的模型在选择器里是普通模型行，用户在那里选的这两项随选路带过去，
                 // 选中的来源支持才生效(主进程核对)。
                 context: {
@@ -8261,7 +8263,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         const modelGroupRoute = goalModelGroup
           ? await resolveDraftModelGroup(goalModelGroup, {
               draftDeviceId: goalModelGroupDraftDeviceId,
-              ...(effectiveRemoteHostId ? { sshHostId: effectiveRemoteHostId } : {}),
+              ...(effectiveRemoteHostId ? { remoteHostId: effectiveRemoteHostId } : {}),
               context: {
                 hasImages: false,
                 ...(goalRouteTaskEffort

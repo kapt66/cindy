@@ -72,6 +72,7 @@ export const PORTS_ONLY_PI_READS = {
   onPiManagedPackageMutationSettled: undefined,
   preparePiExtraSpawnConfig: undefined,
   probeRemotePiProviderEndpoint: undefined,
+  supportsMekaRemotePiHostProxyForward: undefined,
   registerPiProxySession: undefined,
   remotePiSkipMcpBridge: undefined,
   resolvePiAgentHome: undefined,

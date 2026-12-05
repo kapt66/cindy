@@ -22,7 +22,10 @@
     可选 `remoteInvocableOnly: true`：Agent 将在这台为另一台电脑运行，只用这台开了「允许被远程调用」的连接。
     返回那台的选路结果（`route` 可选携带 `fastMode`）；`route.agentDeviceId` 是**那台电脑眼里的**运行位置。
   - `model-groups:commit`、`model-groups:bind-session`：与本机接口相同。会话 id 是那台电脑上的任务 id。
-    手机与 Desktop 的已有任务选择器在 resolve 传 `existingSession: true`。宿主返回 `supportsDeferredSessionSelection: true`
+    手机与 Desktop 的已有任务选择器在 resolve 传 `existingSession: true`，可附带 `sessionId`。
+    新版宿主据任务记录确定远端主机及当前 Harness，并在保存远端选择时复核。旧宿主忽略
+    `sessionId`，仍可用原有 `sshHostId` 字段作兼容过滤。
+    宿主返回 `supportsDeferredSessionSelection: true`
     时，控制端用 `bind-session` 发送会话 ID、路由与 `deferSelection`（可选的思考档、Fast 和位置过滤），不传预览来源。
     当前任务与预览来源是同一个 ACP 插件引擎、同一个位置时例外：仍按即时换模型再绑定的原流程，不登记待生效选择。
     `{ deferred: true }` 表示宿主已保存选择，实际来源由发送时的路由、账号开关和准入决定。旧宿主与 Node Host 沿用原

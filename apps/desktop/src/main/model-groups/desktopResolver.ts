@@ -3,7 +3,7 @@
  * 所有依赖顶层静态导入，所有端口调用期转发；纯 Node 核心逻辑在 runtimeCore.ts。
  */
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
-import type { AgentKind, ProviderView } from '@cindy/model-providers';
+import { isMekaRemoteLocalProviderUrl, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind } from '../../shared/modelGroups.js';
 import { pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
@@ -11,6 +11,7 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getPluginModelPickerAgents, isPluginRouteHarnessInstalled } from '../cindy-brain/ghostModelPicker.js';
 import { remoteBackgroundInvoke } from '../device-link/index.js';
+import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { onReceivedShareCatalogChanged, onProviderShareReceivedChanged } from '../device-link/providerShareGuest.js';
 import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
@@ -19,6 +20,12 @@ import { t } from '../i18n.desktop.js';
 import { getSessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
+import { getMekaManagedSupply } from '../maker-host/meka-model-provider.js';
+import { resolvePiNativeProviders } from '../maker-host/pi-host.js';
+import { hasCustomProviderKey, isProviderRouteMutationInProgress, providerRoutingForModel } from '../maker-host/provider-route.js';
+import { resolveRemoteClaudeRoute } from '../maker-host/remote-claude-route.js';
+import { readRemoteCodexOauthEgressSupport } from '../maker-host/remote-codex-route.js';
+import { type RemoteCodexOauthEgressSupport } from '../../shared/remoteCodexAvailability.js';
 import * as pluginEnginesIpc from '../maker-ipc/pluginEnginesIpc.js';
 import { readWorkerAgentLocations } from '../maker-ipc/workerAgentLocations.js';
 import { isOpenAiGroupAccountUnavailable } from '../provider-group/localOpenAiAccounts.js';
@@ -48,6 +55,7 @@ import type { ModelGroupInnerQuota } from './pick.js';
 import { modelGroupQuotaKey, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupLocalAccountFact, type ModelGroupQuotaWindow } from './resolver.js';
 import { createModelGroupRuntime, type ModelGroupRunningSession } from './runtimeCore.js';
 import type { SourceCatalogAccount } from './sourceRoutes.js';
+import { createMekaTunnelModelGroupFilter } from './sshFilter.js';
 
 /** 选路时让额度总览保持采集这么久；面板没开时它平时不采集。 */
 const QUOTA_LEASE_MS = 5 * 60_000;
@@ -306,6 +314,63 @@ export function isDesktopRemoteModelSourceAllowed(providerId: string, model?: st
     && (model === undefined || remoteModelAccess.allows(providerId, model));
 }
 
+const MEKA_CODEX_EGRESS_CACHE_TTL_MS = 15_000;
+const MEKA_CODEX_EGRESS_CACHE_MAX_HOSTS = 128;
+let mekaCodexEgressScope: string | undefined;
+const mekaCodexEgressCache = new Map<string, {
+  expiresAt: number;
+  support: Promise<RemoteCodexOauthEgressSupport>;
+}>();
+
+async function readMekaModelGroupCodexEgress(remoteHostId: string): Promise<RemoteCodexOauthEgressSupport> {
+  if (isDeviceLinkInvoke()) return 'unsupported';
+  const scope = activeOwnerScopeKey();
+  if (mekaCodexEgressScope !== scope) {
+    mekaCodexEgressCache.clear();
+    mekaCodexEgressScope = scope;
+  }
+  const now = Date.now();
+  let entry = mekaCodexEgressCache.get(remoteHostId);
+  if (!entry || entry.expiresAt <= now) {
+    const snapshot = {
+      expiresAt: Infinity,
+      support: readRemoteCodexOauthEgressSupport('mcpr', remoteHostId).catch(() => 'unknown' as const),
+    };
+    void snapshot.support.then(() => { snapshot.expiresAt = Date.now() + MEKA_CODEX_EGRESS_CACHE_TTL_MS; });
+    mekaCodexEgressCache.delete(remoteHostId);
+    mekaCodexEgressCache.set(remoteHostId, snapshot);
+    if (mekaCodexEgressCache.size > MEKA_CODEX_EGRESS_CACHE_MAX_HOSTS) {
+      const oldest = mekaCodexEgressCache.keys().next();
+      if (!oldest.done) mekaCodexEgressCache.delete(oldest.value);
+    }
+    entry = snapshot;
+  }
+  const support = await entry.support;
+  return activeOwnerScopeKey() === scope ? support : 'unknown';
+}
+
+const mekaTunnelFilter = createMekaTunnelModelGroupFilter({
+  codexRouting: (provider, model) => providerRoutingForModel(provider, 'codex', model),
+  hasCodexApiKey: (providerId) => hasCustomProviderKey(providerId, 'codex'),
+  isProviderUpdating: (providerId) => isProviderRouteMutationInProgress(providerId),
+  hasMekaLease: () => {
+    if (isDeviceLinkInvoke()) return false;
+    const lease = getMekaManagedSupply()?.readCredentialSignal();
+    return !!lease && !lease.aborted;
+  },
+  readCodexEgress: readMekaModelGroupCodexEgress,
+  claudeByok: async (providerId, model) => !!await resolveRemoteClaudeRoute({ providerId, model }),
+  async piByok(remoteHostId, providerId, model) {
+    const { providers } = await resolvePiNativeProviders({ remoteHostId, providerId, model, workingDir: '', purpose: 'preview' });
+    return providers.some((provider) => {
+      if ((provider.sourceProviderId ?? provider.id) !== providerId || provider.hostProxyForward) return false;
+      const nativeModel = provider.models.find(entry => entry.id === (provider.modelIdAliases?.[model] ?? model));
+      const endpoint = nativeModel?.baseUrl ?? provider.baseUrl;
+      return !!nativeModel && !!endpoint && !isMekaRemoteLocalProviderUrl(endpoint);
+    });
+  },
+});
+
 export const desktopModelGroupRuntime = createModelGroupRuntime({
   scope: () => activeOwnerScopeKey(),
   localViews: () => {
@@ -343,6 +408,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   remotePluginEngines: (agentDeviceId) => readRemotePluginEngines(agentDeviceId),
   pricing: async () => ({ gateway: await getGatewayModelPricing(), reference: getReferenceModelPricing() }),
   listSshCodexProviders: (hostId) => sshCodexProvidersReader ? sshCodexProvidersReader(hostId) : Promise.resolve([]),
+  mekaTunnelFilter,
   readSession: (sessionId) => getSessionRowSnapshot(sessionId),
   isShared: (sessionId) => isSessionSharedTaskActive(sessionId),
   hasGoal: async (sessionId: string) => {

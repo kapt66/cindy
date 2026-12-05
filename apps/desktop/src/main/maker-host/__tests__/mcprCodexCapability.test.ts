@@ -48,6 +48,7 @@ vi.mock('@cindy/maker-cc-manager', async (importOriginal) => {
         rpcOptions.push(options);
       }
       hello = hello;
+      dispose() {}
       bundleEnsure = bundleEnsure;
       capabilityRevisionRegister = revisionRegister;
       capabilityThreadRegister = threadRegister;
@@ -127,7 +128,7 @@ describe('MCPRouter Codex capability control', () => {
   });
 
   it('sends the capability protocol 3 requirement with the real pin, and builds a gateway-only spawn header', async () => {
-    const header = await buildRemoteCodexBridgeHeader('instance-1');
+    const { header } = await buildRemoteCodexBridgeHeader('instance-1');
 
     expect(rpcOptions).toContainEqual(
       expect.objectContaining({
@@ -166,7 +167,7 @@ describe('MCPRouter Codex capability control', () => {
     listInstances.mockResolvedValueOnce([target]).mockResolvedValueOnce([target]);
 
     await expect(buildRemoteCodexBridgeHeader('stable-instance-id')).resolves.toMatchObject({
-      cwd: '/workspace/project',
+      header: { cwd: '/workspace/project' },
     });
     await expect(buildRemoteCodexBridgeHeader('display-name')).rejects.toThrow(
       'MCPR_INSTANCE_NOT_READY',
@@ -275,7 +276,7 @@ describe('PSB Codex capability control', () => {
   });
 
   it('builds the same gateway-key header over the PSB control tunnel, without a cwd', async () => {
-    const header = await buildTunnelRemoteCodexBridgeHeader({
+    const { header } = await buildTunnelRemoteCodexBridgeHeader({
       remoteHostId: 'psb:session-1',
       openControlStream,
     });
@@ -367,24 +368,26 @@ describe('PSB Codex capability control', () => {
       },
     }));
 
-    await buildTunnelRemoteCodexBridgeHeader({
+    const old = await buildTunnelRemoteCodexBridgeHeader({
       remoteHostId: 'psb:session-close-race',
       openControlStream: opener,
     });
-    // 控制通道自己注册一个 onClose（索引 0），bridgeStreamToDuplex 可能再注册一个；用
-    // 「每开一条通道就多几个 handler」判断，取第一条（本模块的守卫）来触发迟到 close。
+    // 触发旧流的全部 close 订阅者，覆盖握手状态、RPC 字节流与缓存退役。
     const handlersPerChannel = closeHandlers.length;
     expect(handlersPerChannel).toBeGreaterThanOrEqual(1);
+    expect(old.isControlChannelCurrent?.()).toBe(true);
 
     await releaseTunnelCodexControlChannel('psb:session-close-race');
-    await buildTunnelRemoteCodexBridgeHeader({
+    const replacement = await buildTunnelRemoteCodexBridgeHeader({
       remoteHostId: 'psb:session-close-race',
       openControlStream: opener,
     });
     expect(closeHandlers.length).toBe(handlersPerChannel * 2);
 
     // 旧通道的 close 此刻才到：不能删掉新通道的缓存条目。
-    closeHandlers[0]!();
+    for (const close of closeHandlers.slice(0, handlersPerChannel)) close();
+    expect(old.isControlChannelCurrent?.()).toBe(false);
+    expect(replacement.isControlChannelCurrent?.()).toBe(true);
     await buildTunnelRemoteCodexBridgeHeader({
       remoteHostId: 'psb:session-close-race',
       openControlStream: opener,
@@ -453,7 +456,7 @@ describe('explicit Provider route bridge header', () => {
   });
 
   it('declares only the cindy_gateway provider, keeps the key in env and originator in http_headers', async () => {
-    const header = await buildTunnelRemoteCodexBridgeHeader({
+    const { header } = await buildTunnelRemoteCodexBridgeHeader({
       remoteHostId: 'psb:byok-session',
       route: byokRoute(),
       openControlStream,
@@ -495,7 +498,7 @@ describe('explicit Provider route bridge header', () => {
   });
 
   it('passes the route through buildRemoteCodexBridgeHeader for MCPRouter instances', async () => {
-    const header = await buildRemoteCodexBridgeHeader('instance-1', byokRoute());
+    const { header } = await buildRemoteCodexBridgeHeader('instance-1', byokRoute());
     expect(header.cwd).toBe('/workspace/project');
     expect(header.env?.XDT_CODEX_ROUTE_API_KEY).toBe(ROUTE_API_KEY);
     expect(header.env).not.toHaveProperty('XDT_CODEX_API_KEY');
@@ -519,7 +522,7 @@ describe('explicit Provider route bridge header', () => {
       },
     };
     const endpoint = 'http://127.0.0.1:54321/0123456789abcdef0123456789abcdef/v1';
-    const header = await buildTunnelRemoteCodexBridgeHeader({
+    const { header } = await buildTunnelRemoteCodexBridgeHeader({
       remoteHostId: 'mcpr:instance-1',
       route: egressRoute,
       egressEndpoint: endpoint,
@@ -549,7 +552,7 @@ describe('explicit Provider route bridge header', () => {
   });
 
   it('gateway route keeps the legacy spawn args byte-for-byte and uses the route key', async () => {
-    const legacy = await buildRemoteCodexBridgeHeader('instance-1');
+    const { header: legacy } = await buildRemoteCodexBridgeHeader('instance-1');
     const gatewayRoute: RemoteCodexRouteMaterial = {
       routeKey: 'route-gateway',
       credentialMode: 'gateway-key',
@@ -561,7 +564,7 @@ describe('explicit Provider route bridge header', () => {
     // 没有本机网关 key 也能用 route(route 已由 Host 解析并持有 key)。
     readKey.mockReturnValue(null);
     readKey.mockClear();
-    const routed = await buildTunnelRemoteCodexBridgeHeader({
+    const { header: routed } = await buildTunnelRemoteCodexBridgeHeader({
       remoteHostId: 'psb:gateway-route',
       route: gatewayRoute,
       openControlStream,

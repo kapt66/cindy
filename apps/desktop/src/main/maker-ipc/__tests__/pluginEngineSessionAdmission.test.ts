@@ -94,6 +94,8 @@ describe('opening a task on a plugin engine', () => {
     ['a raw provider-share wire peer', body({ agentDeviceId: providerShareGuestPeer('s1', 'm1', 'd1') }), [harness({ state: 'available' })], '无效的插件引擎运行位置'],
     ['a shared-task peer', body({ agentDeviceId: sharedTaskGuestPeer('t1', 'm1', 'd1') }), [harness({ state: 'available' })], '无效的插件引擎运行位置'],
     ['an SSH host', body({ remoteHostId: 'host-1' }), [harness({ state: 'available' })], '不能在 SSH 工作区里运行'],
+    ['a PSB workspace', body({ remoteHostId: 'psb:workspace' }), [harness({ state: 'available' })], 'PSB'],
+    ['an MCPRouter instance', body({ remoteHostId: 'mcpr:instance' }), [harness({ state: 'available' })], 'MCPRouter'],
   ] as const)('refuses with a reason when %s', (_label, input, harnesses, message) => {
     expect(() => admitPluginEngineSession(input, harnesses)).toThrow(message);
   });

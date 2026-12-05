@@ -12,8 +12,7 @@
  * {@link buildTunnelRemoteCodexBridgeHeader} instead of duplicating the hello/RPC logic.
  */
 
-import { CC_MGR_BUNDLE_VERSION, RpcClient } from '@cindy/maker-cc-manager';
-import type { BundleFile, HelloResult } from '@cindy/maker-cc-manager';
+import type { BundleFile, HelloResult, RpcClient } from '@cindy/maker-cc-manager';
 import type { ExecStreamHandle } from '@cindy/maker-remote-ssh';
 
 import { createLogger } from '../logger.js';
@@ -24,10 +23,15 @@ import {
 } from '../mcp-integrations/codexEnvironment.js';
 import { getMekaRouterService } from '../meka-settings/ipc.js';
 import { readClaudeApiKey } from './auth-adapters.js';
+import { RPC_REQUEST_TIMEOUT_MS } from './cc-manager-client.js';
 import {
-  bridgeStreamToDuplex,
-  RPC_REQUEST_TIMEOUT_MS,
-} from './cc-manager-client.js';
+  clearNegotiatedTunnelBundleVersion,
+  closeCcMgrStream,
+  negotiateCcMgrBundle,
+  recordNegotiatedTunnelBundleVersion,
+  waitForMekaCcMgrResult,
+} from './cc-mgr-bundle-negotiation.js';
+import type { MekaCodexBridgeStartup } from './codex-remote-transport.js';
 import {
   buildCodexGatewayBaseUrl,
   buildCodexProxySpawnArgs,
@@ -51,6 +55,8 @@ interface RemoteCodexControlChannel {
   client: RpcClient;
   stream: ExecStreamHandle;
   hello: HelloResult;
+  bundleVersion: string;
+  isCurrent(): boolean;
   closeState: {
     info: { code: number | null; signal: string | null } | null;
   };
@@ -64,10 +70,17 @@ interface RemoteCodexControlChannel {
  */
 interface RemoteCodexControlTarget {
   remoteHostId: string;
-  openControlStream: () => Promise<ExecStreamHandle>;
+  openControlStream: (bundleVersion?: string, signal?: AbortSignal) => Promise<ExecStreamHandle>;
 }
 
-const channels = new Map<string, Promise<RemoteCodexControlChannel>>();
+interface MekaControlOpening {
+  promise: Promise<RemoteCodexControlChannel>;
+  controller: AbortController;
+  waiters: number;
+  claimed: boolean;
+}
+
+const channels = new Map<string, MekaControlOpening>();
 
 function enrichStreamClosedError(
   error: unknown,
@@ -88,71 +101,93 @@ function enrichStreamClosedError(
 function mcprControlTarget(instanceId: string): RemoteCodexControlTarget {
   return {
     remoteHostId: `mcpr:${instanceId}`,
-    openControlStream: () => openMcprTunnel(`mcpr:${instanceId}`),
+    openControlStream: (bundleVersion, signal) => openMcprTunnel(`mcpr:${instanceId}`, { bundleVersion, signal }),
   };
 }
 
 async function getControlChannel(
   target: RemoteCodexControlTarget,
+  signal?: AbortSignal,
 ): Promise<RemoteCodexControlChannel> {
-  const existing = channels.get(target.remoteHostId);
-  if (existing) return await existing;
+  signal?.throwIfAborted();
+  const opening = channels.get(target.remoteHostId) ?? openMekaControlChannel(target);
+  opening.waiters++;
+  try {
+    const channel = await waitForMekaCcMgrResult(opening.promise, signal);
+    signal?.throwIfAborted();
+    if (!channel.isCurrent()) throw new Error('Remote Codex control channel released during handshake');
+    opening.claimed = true;
+    return channel;
+  } finally {
+    opening.waiters--;
+    if (signal?.aborted && opening.waiters === 0 && !opening.claimed &&
+        channels.get(target.remoteHostId) === opening) {
+      channels.delete(target.remoteHostId);
+      clearNegotiatedTunnelBundleVersion(target.remoteHostId);
+      opening.controller.abort(signal.reason);
+      // Negotiation may have finished just before the last waiter was cancelled.
+      void opening.promise.then(({ client, stream }) => {
+        client.dispose();
+        closeCcMgrStream(stream);
+      }, () => {});
+    }
+  }
+}
 
-  const opening = (async (): Promise<RemoteCodexControlChannel> => {
-    const stream = await target.openControlStream();
-    const closeState: RemoteCodexControlChannel['closeState'] = { info: null };
-    stream.onClose((info) => {
-      closeState.info = info;
-      // 只删**自己那一条**：`releaseTunnelCodexControlChannel` 会先摘掉旧 entry 再关旧流；
-      // 若这期间同一 key 已经插入了新通道，旧流的迟到 close 不能把新条目删掉（否则下一次
-      // hello 会无谓地重开一条隧道）。身份比较用同一个 `opening` 对象。
-      if (channels.get(target.remoteHostId) === opening) channels.delete(target.remoteHostId);
-    });
-    try {
-      const client = new RpcClient(bridgeStreamToDuplex(stream), {
+function openMekaControlChannel(target: RemoteCodexControlTarget): MekaControlOpening {
+  const controller = new AbortController();
+  const promise = Promise.resolve().then(async (): Promise<RemoteCodexControlChannel> => {
+    const signal = controller.signal;
+    const channel = await negotiateCcMgrBundle({
+      openStream: target.openControlStream,
+      signal,
+      rpc: {
         protocolVersion: MCPR_CODEX_PROTOCOL_VERSION,
-        bundleVersion: CC_MGR_BUNDLE_VERSION,
         enforceBundleVersion: true,
         clientId: 'cindy-meka-remote-codex',
-      });
-      let hello: HelloResult;
-      try {
-        hello = await client.hello({ timeoutMs: RPC_REQUEST_TIMEOUT_MS });
-      } catch (error) {
-        throw enrichStreamClosedError(error, target.remoteHostId, closeState.info);
+      },
+      timeoutMs: RPC_REQUEST_TIMEOUT_MS,
+    });
+    const { stream, client, hello, closeState } = channel;
+    const isCurrent = () => channels.get(target.remoteHostId) === opening && !closeState.info;
+    try {
+      signal.throwIfAborted();
+      if (channels.get(target.remoteHostId) !== opening) {
+        throw new Error('Remote Codex control channel released during handshake');
+      }
+      if (closeState.info) {
+        throw enrichStreamClosedError(new Error('RPC stream closed'), target.remoteHostId, closeState.info);
       }
       if (!hello.capabilityMcpUrl || !hello.capabilityMcpToken) {
-        // 归因码跟着 transport 走：PSB 会话上冒出 `[MCPR_*]` 会把运维指向错误的系统。
         throw new Error(
           classifyRemoteSessionTransport(target.remoteHostId) === 'psb'
             ? '[PSB_CAPABILITY_UNAVAILABLE] cc-mgr did not advertise a capability MCP endpoint'
             : '[MCPR_CAPABILITY_UNAVAILABLE] cc-mgr did not advertise a capability MCP endpoint',
         );
       }
-      log.info('remote Codex control channel open', {
-        remoteHostId: target.remoteHostId,
-        bundleVersion: hello.bundleVersion,
+      const bundleVersion = hello.bundleVersion;
+      if (!bundleVersion) throw new Error('Remote Codex control channel did not confirm its bundle version');
+      stream.onClose(() => {
+        // A failed attempt or an older channel must not evict its replacement.
+        if (channels.get(target.remoteHostId) !== opening) return;
+        channels.delete(target.remoteHostId);
+        clearNegotiatedTunnelBundleVersion(target.remoteHostId);
       });
-      return { client, stream, hello, closeState };
+      recordNegotiatedTunnelBundleVersion(target.remoteHostId, bundleVersion);
+      log.info('remote Codex control channel open', { remoteHostId: target.remoteHostId, bundleVersion });
+      return { stream, client, hello, bundleVersion, closeState, isCurrent };
     } catch (error) {
-      // hello / capability 校验失败时这条流没有进入缓存，不会被任何 close 事件收尸；
-      // 不在这里 kill 就会「每次失败重试泄漏一条隧道」（PSB 侧按会话统计活动隧道）。
-      try {
-        stream.kill();
-      } catch {
-        // best-effort：已经断开的流 kill 失败不影响原始归因。
-      }
+      client.dispose();
+      closeCcMgrStream(stream);
       throw error;
     }
-  })();
-
-  channels.set(target.remoteHostId, opening);
-  try {
-    return await opening;
-  } catch (error) {
-    channels.delete(target.remoteHostId);
+  }).catch(error => {
+    if (channels.get(target.remoteHostId) === opening) channels.delete(target.remoteHostId);
     throw error;
-  }
+  });
+  const opening: MekaControlOpening = { promise, controller, waiters: 0, claimed: false };
+  channels.set(target.remoteHostId, opening);
+  return opening;
 }
 
 export interface RemoteCodexCapabilityBundle {
@@ -177,13 +212,15 @@ export interface RemoteCodexCapabilityBundle {
  * 反过来说，若 PSB 并不代关，这条释放就是唯一让隧道消失的路径。
  */
 export async function releaseTunnelCodexControlChannel(remoteHostId: string): Promise<void> {
+  clearNegotiatedTunnelBundleVersion(remoteHostId);
   const pending = channels.get(remoteHostId);
   if (!pending) return;
   // 先删缓存：之后任何一次 hello 都会重新打开一条干净通道，而不是复用正在关闭的旧连接。
   channels.delete(remoteHostId);
+  pending.controller.abort(new Error('Remote Codex control channel released during handshake'));
   let channel: RemoteCodexControlChannel;
   try {
-    channel = await pending;
+    channel = await pending.promise;
   } catch {
     // 打开失败的 promise 已在 getControlChannel 内部清缓存并上报原因，无需再处理。
     return;
@@ -368,6 +405,7 @@ export interface CodexBridgeSpawnHeader {
 }
 
 export interface TunnelCodexBridgeHeaderInput {
+  signal?: AbortSignal;
   /** 完整隧道身份(`mcpr:<id>` / `psb:<sessionId>`),同时作为控制通道缓存键与归因标签。 */
   remoteHostId: string;
   /**
@@ -385,7 +423,7 @@ export interface TunnelCodexBridgeHeaderInput {
    * `cindy_gateway` provider 块 + bridge `env` 注入。
    */
   route?: RemoteCodexRouteMaterial;
-  openControlStream: () => Promise<ExecStreamHandle>;
+  openControlStream: (bundleVersion?: string, signal?: AbortSignal) => Promise<ExecStreamHandle>;
   /**
    * host-egress route 的远端 loopback 代理地址（`http://127.0.0.1:<port>/<handle>/v1`）。
    *
@@ -424,7 +462,7 @@ function buildCapabilityMcpArgs(hello: HelloResult): string[] {
  */
 export async function buildTunnelRemoteCodexBridgeHeader(
   input: TunnelCodexBridgeHeaderInput,
-): Promise<CodexBridgeSpawnHeader> {
+): Promise<MekaCodexBridgeStartup> {
   const route = input.route;
   // 无 route 的历史路径:先校验网关 key,缺失时不打开控制通道(避免无谓隧道)。
   const gatewayKey = route ? null : readClaudeApiKey();
@@ -434,10 +472,23 @@ export async function buildTunnelRemoteCodexBridgeHeader(
     );
   }
 
-  const { hello } = await getControlChannel({
+  const { hello, bundleVersion, isCurrent } = await getControlChannel({
     remoteHostId: input.remoteHostId,
     openControlStream: input.openControlStream,
-  });
+  }, input.signal);
+  return {
+    header: buildMekaTunnelCodexSpawnHeader(input, gatewayKey, hello),
+    bundleVersion,
+    isControlChannelCurrent: isCurrent,
+  };
+}
+
+function buildMekaTunnelCodexSpawnHeader(
+  input: TunnelCodexBridgeHeaderInput,
+  gatewayKey: string | null,
+  hello: HelloResult,
+): CodexBridgeSpawnHeader {
+  const { route } = input;
   const capabilityToken = hello.capabilityMcpToken!;
   const common = {
     version: 1 as const,
@@ -509,7 +560,9 @@ export async function buildRemoteCodexBridgeHeader(
   instanceId: string,
   route?: RemoteCodexRouteMaterial,
   egressEndpoint?: string,
-): Promise<CodexBridgeSpawnHeader> {
+  signal?: AbortSignal,
+): Promise<MekaCodexBridgeStartup> {
+  signal?.throwIfAborted();
   const target = (await getMekaRouterService().listInstances()).find(
     // `instanceId` here is parsed from `mcpr:<remoteHostId>`. The host ID is
     // built from the API record's stable `id`, not its display/name field.
@@ -527,11 +580,16 @@ export async function buildRemoteCodexBridgeHeader(
     cwd: target.workingDir,
     route,
     egressEndpoint,
+    signal,
     openControlStream: control.openControlStream,
   });
 }
 
 export function resetMcprCodexCapabilityForTests(): void {
+  for (const [remoteHostId, opening] of channels) {
+    clearNegotiatedTunnelBundleVersion(remoteHostId);
+    opening.controller.abort();
+  }
   channels.clear();
   remoteCodexBySession.clear();
   remoteCodexByThread.clear();

@@ -34,6 +34,7 @@ export interface ModelGroupInnerQuota {
 
 export interface ModelGroupCandidateFactsOptions {
   remoteInvocableOnly?: boolean;
+  remoteHostId?: string;
   sshHostId?: string;
   cachedQuota?: boolean;
   /** Only this exact source may retain a merged alias while resuming its existing native thread. */

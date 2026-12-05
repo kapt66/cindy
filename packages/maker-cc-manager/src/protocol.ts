@@ -61,6 +61,10 @@ export const PROTOCOL_VERSION = 5 as const;
 // 0.0.11 daemons claiming to be current while running different bytes.
 export const CC_MGR_BUNDLE_VERSION = '0.0.13' as const;
 
+// Published bundles compatible with PROTOCOL_VERSION, newest first. Optional
+// capabilities may be absent. Never list bundles from an older protocol version.
+export const CC_MGR_COMPATIBLE_FALLBACK_BUNDLE_VERSIONS = ['0.0.12'] as const;
+
 export type RpcId = number;
 
 export interface RpcError {

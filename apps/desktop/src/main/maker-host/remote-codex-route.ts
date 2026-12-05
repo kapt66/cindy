@@ -31,7 +31,7 @@ import { createHash } from 'node:crypto';
 
 import type { ProviderView } from '@cindy/model-providers';
 import type { RemoteCodexRouteHandle, RemoteCodexRouteInput } from '@cindy/maker-core';
-import { isLoopbackProviderUrl, isModelDisabled, isProviderDisabled } from '@cindy/model-providers';
+import { isMekaRemoteLocalProviderUrl, isModelDisabled, isProviderDisabled } from '@cindy/model-providers';
 
 import {
   parsePsbRemoteHostId,
@@ -283,14 +283,14 @@ function createMekaRouteGuard(
  * supply 回包的 endpoint 必须是远端可达的 HTTPS origin:loopback / localhost / 0.0.0.0 在
  * 远端一定不可达。URL 保留尾点(`https://localhost../v1` 的 hostname 是 `localhost..`);
  * 只去一个尾点会残留 `localhost.` 而绕过本地判定。归一化去全部尾点,再重建一个只含 host
- * 的 HTTPS URL 复用共享 loopback 判据(`isLoopbackProviderUrl` 自己不归一化尾点)。
+ * 的 HTTPS URL 复用共享远端地址判据。
  */
 function mekaRouteEndpoint(credentials: { baseUrl: string }, transport: 'psb' | 'mcpr'): URL {
   const endpoint = mekaResponsesBaseUrl(credentials.baseUrl);
   const hostname = endpoint?.hostname.replace(/\.+$/, '') ?? '';
   if (!endpoint || !hostname || hostname === 'localhost' || hostname.endsWith('.localhost') ||
       hostname === '0.0.0.0' || hostname === '[::]' ||
-      hostname.startsWith('[::ffff:') || isLoopbackProviderUrl(`https://${hostname}/`)) {
+      hostname.startsWith('[::ffff:') || isMekaRemoteLocalProviderUrl(`https://${hostname}/`)) {
     throw mekaRouteUnavailable(transport);
   }
   return endpoint;
@@ -501,6 +501,8 @@ async function materializeProviderRoute(
   if (routing.disabled) {
     throw providerUnsupported(providerId, 'route is disabled; update or re-enable it first');
   }
+  // Model interface overrides inherit authentication from the provider.
+  if (routing.authStrategy === 'none') throw providerAvailabilityError(providerId, 'no-auth');
   const hasApiKey = hasCustomProviderKey(providerId, CODEX_AGENT);
   // 缺 key 时 `buildRouteDecision` 会给出哑 Bearer(让上游 401),那在本地是安全兜底,
   // 在远端却等于把「未配置凭证」伪装成可启动。启动前 fail closed,报可行动的 unsupported。
@@ -512,20 +514,6 @@ async function materializeProviderRoute(
       'has no API key stored on this desktop; connect or repair the Provider first',
     );
   }
-  // Single expressibility predicate also used by the model picker projection (P2).
-  // Host remains the final authority: a false result rejects startup instead of falling
-  // back to the gateway identity and emitting a cross-source 403.
-  const availability = remoteCodexProviderAvailability({
-    providerId,
-    provider,
-    model: input.model,
-    endpoint: routing.upstream,
-    hasApiKey: true,
-  });
-  if (!availability.ok) {
-    throw providerAvailabilityError(providerId, availability.reason);
-  }
-
   const resolved = await resolveProviderRouteDecision(
     providerId,
     CODEX_AGENT,
@@ -551,11 +539,17 @@ async function materializeProviderRoute(
   if (!endpoint) {
     throw providerUnsupported(providerId, 'route did not resolve an upstream endpoint');
   }
-  // Re-run the matrix with the final model-level route and resolved endpoint; requestPath /
-  // model-interface can be model-scoped and differ from the provider-level descriptor.
+  // Route resolution applies the selected model and the session interface pin.
+  // Check the effective protocol, path and endpoint before issuing a launch handle.
   const resolvedAvailability = remoteCodexProviderAvailability({
     providerId,
-    provider,
+    provider: {
+      ...provider,
+      routing: {
+        ...provider.routing,
+        codex: { ...resolved.routing, requestPath: decision.pathOverride ?? resolved.routing.requestPath },
+      },
+    },
     model: input.model,
     endpoint,
     hasApiKey: true,
@@ -563,13 +557,6 @@ async function materializeProviderRoute(
   if (!resolvedAvailability.ok) {
     throw providerAvailabilityError(providerId, resolvedAvailability.reason);
   }
-  if (isLoopbackProviderUrl(endpoint)) {
-    throw providerLocalOnly(
-      providerId,
-      'points at this host\'s loopback, which the remote machine cannot reach',
-    );
-  }
-
   const headers = { ...(decision.headerOverride ?? {}) };
   const authorizationName = Object.keys(headers).find(
     (name) => name.toLowerCase() === 'authorization',
@@ -635,7 +622,7 @@ async function materializeProviderRoute(
  *
  * 能力来自 tunnel 目标自身，不由 Cindy 版本推断：
  *   - MCPR：server 把 runtime `/health` 的 `hostEgress` 合并进实例行（加性字段）；
- *     读不到实例 / 字段缺失 = `unknown`（可重试），明确 `false` = `unsupported`。
+ *     实例列表读取失败 = `unknown`（可重试），实例没有明确广告能力 = `unsupported`。
  *   - PSB：现网 remote-client 尚未实现本 mode，恒 `unsupported`；实现时只需在同一
  *     会话状态 DTO 里广告能力，本函数加一条读取。
  */
@@ -666,7 +653,7 @@ export async function readRemoteCodexOauthEgressSupport(
     const instance = (await getMekaRouterService().listInstances())
       .find(candidate => candidate.id === instanceId);
     if (!instance || !instance.supported || !instance.available) return 'unsupported';
-    return instance.capabilities?.hostEgress === true ? 'supported' : 'unknown';
+    return instance.capabilities?.hostEgress === true ? 'supported' : 'unsupported';
   } catch {
     // 读不到实例列表（未登录 / Router 不可达）≠ 能力不存在；给可重试分类。
     return 'unknown';

@@ -101,8 +101,13 @@ Harness，那些实现只依赖「一条字节流 + mode 选择」。因此 PSB 
   Agent 类型到 mode 的映射与「只有消费 cc-mgr 产物的两种 mode 才声明 `bundleVersion`」由共享
   纯函数（`psbTunnelModeForAgent` / `psbTunnelNeedsBundleVersion`）决定。**四种 mode 都必须显式写**：
   PSB 把 `mode` 当必填（缺省不会落到 `cc-mgr`），2026-11-26 联调已因此纠正，见 §10.5。
-- **`bundleVersion`**：值一律取自 `CC_MGR_BUNDLE_VERSION` 常量，**不在这里写第二份字面量**；只在
-  `cc-mgr` / `codex-appserver` 上携带，`pi` / `exec` 不带（服务端白做一次物化没有收益）。
+- **`bundleVersion`**：默认请求 `CC_MGR_BUNDLE_VERSION`，仅在 `cc-mgr` / `codex-appserver`
+  上携带。控制隧道由 WebSocket 1011 关闭且原因以 `PSB_AT_VERSION_MISMATCH` 开头时，
+  Desktop 才在白名单内按 `ccMgr` 指定版本或截断前缀重开。完整版本不兼容则原样失败；
+  HTTP Upgrade 错误的正文不参与判定。降级必须经 hello 确认兼容 bundle 和当前的 protocol 5。
+  Codex 数据隧道使用这次握手的版本和凭据，首帧写入前若控制通道已更换或关闭，直接关闭迟到的流。
+  启动超时只取消没有其它等待者的控制协商。取消传到正在 Upgrade 或等待 ready 的 WebSocket，
+  立即释放该连接的资源。
 - **exec 帧形状**：与 MCPR `mode=exec` 的冻结 NDJSON 形状一致（请求行 / 流帧 / 末行 / error 行）；
   `truncated:true` 是**失败**（截断输出不得当完整数据返回给 file-ops），未知字段一律忽略。
 - **关闭码**：`4003` 鉴权被拒、`4004` 会话/运行时未就绪，其它按不可用；握手阶段的 HTTP

@@ -13,7 +13,7 @@ import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 /**
- * remote-claude-route 抛出的 [REMOTE_*] 前缀错误 → 共享 IPC 错误码。
+ * 远端路由和启动错误的 [REMOTE_*] 标记 → 共享 IPC 错误码。
  * 纯字符串匹配,不引入 maker-core 类型(避免 main 侧耦合)。
  */
 function remoteRouteErrorCode(err: unknown): IpcErrorCode | null {
@@ -26,6 +26,8 @@ function remoteRouteErrorCode(err: unknown): IpcErrorCode | null {
   // `chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED`，因为这两个来源的处置相同：
   // 换一个远端可表达的来源，或升级/替换目标。
   if (msg.includes('[REMOTE_CODEX_OAUTH_EGRESS_UNSUPPORTED]')) return 'REMOTE_PROVIDER_UNSUPPORTED';
+  if (msg.includes('[REMOTE_HOST_PROXY_FORWARD_UNAVAILABLE]')) return 'REMOTE_PROVIDER_UNSUPPORTED';
+  if (msg.includes('[REMOTE_CODEX_OAUTH_EGRESS_UNAVAILABLE]')) return 'REMOTE_AGENT_DEVICE_UNREACHABLE';
   if (msg.includes('[REMOTE_NATIVE_OAUTH_UNAVAILABLE]')) return 'REMOTE_NATIVE_OAUTH_UNAVAILABLE';
   // maker-core workspace-settings-guard:工作区设置会改写 Claude 订阅会话的上游 / 鉴权。
   if (msg.includes('[CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE]')) return 'CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE';

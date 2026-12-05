@@ -8,6 +8,7 @@ import {
   type Catalog,
   type CatalogModel,
   type ProviderView,
+  type RoutingDescriptor,
 } from '@cindy/model-providers';
 
 import type { ProviderService } from '../maker-host/provider-service.js';
@@ -178,6 +179,7 @@ export function localAvailableModels(
 export async function readOrcaWorkerProviderRoutingContext(deps: {
   providerService: ProviderService;
   getCatalog: () => Catalog;
+  mekaCodexRoutingForModel?: (provider: ProviderView, model: string) => RoutingDescriptor | null;
 }): Promise<OrcaWorkerProviderRoutingContext> {
   let postClaimCatalog: Catalog | undefined;
   const views = await deps.providerService.listProviders({
@@ -189,11 +191,15 @@ export async function readOrcaWorkerProviderRoutingContext(deps: {
     },
   });
   const catalog = postClaimCatalog ?? deps.getCatalog();
-  return buildLocalProviderRoutingContext(views, catalog.modelRegistry);
+  return buildLocalProviderRoutingContext(views, catalog.modelRegistry, deps.mekaCodexRoutingForModel);
 }
 
 /** Both launchers project admission from their current provider views identically. */
-export function buildLocalProviderRoutingContext(views: ProviderView[], modelRegistry?: Catalog['modelRegistry']): OrcaWorkerProviderRoutingContext {
+export function buildLocalProviderRoutingContext(
+  views: ProviderView[],
+  modelRegistry?: Catalog['modelRegistry'],
+  mekaCodexRoutingForModel?: (provider: ProviderView, model: string) => RoutingDescriptor | null,
+): OrcaWorkerProviderRoutingContext {
 
   // Keep the route policy aligned with modelList.ts: disabled/non-chat capability entries do not
   // enter a new worker route, while the model registry identity remains provider-specific.
@@ -246,8 +252,10 @@ export function buildLocalProviderRoutingContext(views: ProviderView[], modelReg
           ? {
               remoteCodexRoute: {
                 source: provider.source,
-                authMethod: provider.auth.method,
-                routing: provider.routing.codex,
+                auth: provider.auth,
+                mekaRoutingForModel: (model: string) => mekaCodexRoutingForModel
+                  ? mekaCodexRoutingForModel(provider, model)
+                  : provider.routing.codex ?? null,
               },
             }
           : {}),

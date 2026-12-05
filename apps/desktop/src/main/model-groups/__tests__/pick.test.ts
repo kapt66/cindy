@@ -38,7 +38,7 @@ import {
 } from '../../../shared/modelGroups.js';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, modelGroupQuotaKey } from '../resolver.js';
-import { createSshModelGroupSupport } from '../sshFilter.js';
+import { createMekaTunnelModelGroupFilter, createSshModelGroupSupport } from '../sshFilter.js';
 
 const NOW = Date.UTC(2026, 10, 11, 4);
 const HOUR = 3_600_000;
@@ -938,6 +938,61 @@ it('resolves SSH native Codex candidates from the SSH host catalog without local
   });
   const missing = await resolver.resolve({ selection: { type: 'route', id: 'r-ssh' }, sshHostId: 'ssh-empty' });
   expect(missing).toMatchObject({ outcome: 'unavailable' });
+});
+
+// F3/B3 (unit): resolve() must use the tunnel route and never probe the SSH
+// catalog. The existing SSH fixture only covers a real SSH host.
+// R3 P2-1 (unit): only MCPR with known egress may select a chatgpt/ candidate.
+it.each([
+  ['psb:workspace', 'supported', 'chatgpt/gpt-5.5', 'xd', 0],
+  ['mcpr:instance', 'supported', 'gpt-5.5', 'openai', 1],
+  ['mcpr:instance', 'supported', 'chatgpt/gpt-5.5', 'openai', 1],
+  ['mcpr:instance', 'unknown', 'chatgpt/gpt-5.5', 'xd', 1],
+  ['mcpr:instance', 'supported', 'xai/gpt-5.5', 'xd', 0],
+] as const)('routes %s with egress %s and model %s', async (remoteHostId, egress, model, providerId, egressReads) => {
+  const view = (id: string) => ({
+    id, name: id, source: id === 'loopback' ? 'user' : 'builtin', connected: true, agents: ['codex'],
+    auth: id === 'openai' ? { method: 'oauth', native: 'codex' } : { method: 'apiKey' },
+    routing: { codex: id === 'openai'
+      ? { authStrategy: 'oauth-passthrough', upstream: 'https://chatgpt.com/backend-api/codex' }
+      : { authStrategy: 'api-key-header', wireProtocol: 'openai-responses', upstream: 'http://localhost:8123/v1' } },
+    models: { codex: [...new Set([model, 'gpt-5.5'])].map(id => ({ id, name: id, mode: 'chat', efforts: [] })) },
+  }) as unknown as ProviderView;
+  const sshCodexViews = vi.fn(async () => []);
+  const readCodexEgress = vi.fn(async () => egress);
+  const resolver = createModelGroupResolver({
+    config: () => ({ routes: [{
+      id: 'r-tunnel', name: 'Tunnel', strategy: 'order',
+      candidates: [
+        { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', agentDeviceId: 'device' },
+        { agentKind: 'codex', providerId: 'loopback', model: 'gpt-5.5' },
+        { agentKind: 'codex', providerId: 'openai', model },
+        { agentKind: 'codex', providerId: 'xd', model: 'gpt-5.5' },
+      ],
+    }] }),
+    views: async () => [view('openai'), view('loopback'), view('xd')],
+    agents: () => [],
+    harnessInstalled: async () => false,
+    quotaWindows: async () => new Map(),
+    scope: () => 'owner',
+    now: () => NOW,
+    sshCodexViews,
+    mekaTunnelFilter: createMekaTunnelModelGroupFilter({
+      codexRouting: (provider) => provider.routing.codex ?? null,
+      hasCodexApiKey: () => true,
+      isProviderUpdating: () => false,
+      hasMekaLease: () => false,
+      readCodexEgress,
+      claudeByok: async () => false,
+      piByok: async () => false,
+    }),
+  });
+  const selection = { type: 'route' as const, id: 'r-tunnel' };
+  await expect(resolver.resolve({ selection, sshHostId: remoteHostId })).resolves.toMatchObject({
+    outcome: 'routed', route: { agentKind: 'codex', providerId, model: providerId === 'openai' ? model : 'gpt-5.5' },
+  });
+  expect(sshCodexViews).not.toHaveBeenCalled();
+  expect(readCodexEgress).toHaveBeenCalledTimes(egressReads);
 });
 
 // 2026-11-28 用户裁决：拆平后的单账号候选直接按各自独立配额窗口解析，不走 innerQuota 二次包裹，

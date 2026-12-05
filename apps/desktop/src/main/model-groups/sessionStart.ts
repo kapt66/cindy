@@ -89,9 +89,9 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
      * 新建任务前按模式选(不提交)。模式已删除返回 null：按没选模式建任务，不写说明。
      * `throwOnResolveError`：区分路由已删与选路出错，允许严格入口只在路由已删时沿用原模型。
      * `localOnly`：只在本机的来源里选(只在本机运行的自动化)。
-     * `sshHostId`：SSH 远程主机 id，仅允许目标 SSH 主机可运行的来源。
+     * `remoteHostId` selects the transport and the compatible sources for that host.
      */
-    async prepare(groupId: string, options: { keptModelName: string; context?: ModelGroupResolveRequest['context']; scheduled?: boolean; localOnly?: boolean; sshHostId?: string; throwOnResolveError?: boolean }): Promise<ModelGroupStartPrepared | null> {
+    async prepare(groupId: string, options: { keptModelName: string; context?: ModelGroupResolveRequest['context']; scheduled?: boolean; localOnly?: boolean; remoteHostId?: string; sshHostId?: string; throwOnResolveError?: boolean }): Promise<ModelGroupStartPrepared | null> {
       const selection: ModelGroupSelection = { type: 'route', id: groupId };
       let result: ModelGroupResolveResult;
       try {
@@ -99,7 +99,7 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
           selection,
           ...(options.context || options.scheduled ? { context: { ...options.context, ...(options.scheduled ? { scheduled: true } : {}) } } : {}),
           ...(options.localOnly ? { location: { agentDeviceId: null } } : {}),
-          ...(options.sshHostId ? { sshHostId: options.sshHostId } : {}),
+          remoteHostId: options.remoteHostId ?? options.sshHostId,
         });
       } catch (error) {
         if (options.throwOnResolveError) throw error;
@@ -128,12 +128,12 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       };
     },
     /** 只看模式此刻能不能选出可用来源(保存准入用)，不留凭据、不推进轮流。 */
-    async canRoute(groupId: string, options: { localOnly?: boolean; sshHostId?: string } = {}): Promise<boolean> {
+    async canRoute(groupId: string, options: { localOnly?: boolean; remoteHostId?: string; sshHostId?: string } = {}): Promise<boolean> {
       const result = await ports.resolve({
         selection: { type: 'route', id: groupId },
         dryRun: true,
         ...(options.localOnly ? { location: { agentDeviceId: null } } : {}),
-        ...(options.sshHostId ? { sshHostId: options.sshHostId } : {}),
+        remoteHostId: options.remoteHostId ?? options.sshHostId,
       });
       return result.outcome === 'routed';
     },

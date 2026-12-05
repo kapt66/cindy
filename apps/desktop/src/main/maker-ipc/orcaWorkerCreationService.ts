@@ -2,7 +2,7 @@ import { resolveWorkerCreationDefaults, type OrcaWorkerCreateRequest, type Worke
 import type { WorkerCreationSelection } from '../../shared/workerCreationSelection';
 import type { WorkerWorktreeRequest, WorkerOwnedWorktree, WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project';
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
-import { isCodexGatewayWireModel, type AuthMethod, type AuthStrategy, type CatalogModel, type ProviderAccess, type ProviderSource, type RoutingDescriptor } from '@cindy/model-providers';
+import { CHATGPT_MODEL_PREFIX, isCodexGatewayWireModel, type AuthStrategy, type CatalogModel, type ProviderAccess, type ProviderView, type ProviderSource, type RoutingDescriptor } from '@cindy/model-providers';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole, orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
 import path from 'node:path';
 
@@ -189,8 +189,8 @@ export interface OrcaWorkerProviderSnapshot {
    */
   remoteCodexRoute?: {
     source: ProviderSource;
-    authMethod: AuthMethod;
-    routing: RoutingDescriptor;
+    auth: ProviderView['auth'];
+    mekaRoutingForModel(model: string): RoutingDescriptor | null;
   };
 }
 
@@ -1314,7 +1314,8 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     // 同上：给 finishWorkerCreation 用的已确认 Lead。
     const workerLead: OrcaLeadSessionSnapshot = lead;
     if (workingParams.worktree !== undefined && (!workingParams.worktree || typeof workingParams.worktree !== 'object'
-      || Array.isArray(workingParams.worktree) || lead.remoteHostId || workingParams.executionDeviceId !== undefined
+      || Array.isArray(workingParams.worktree) || lead.remoteHostId || workingParams.remoteHostId !== undefined
+      || workingParams.executionDeviceId !== undefined
       || (lead.workspaceKind === 'dialogue' && workingParams.workingDir === undefined)
       || !deps.resolveWorkerWorktreeSource || !deps.getWorkerWorktree
       || !deps.createWorkerWorktree || !deps.discardWorkerWorktree)) {
@@ -1323,9 +1324,23 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     if (workingParams.modelGroup && !deps.modelGroupStart) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Model groups are unavailable for this Worker location' };
     }
+    const resolveTarget = (agent: AgentKind) => deps.resolveWorkerTarget({
+      lead,
+      agent,
+      requestedWorkingDir: workingParams.workingDir,
+      requestedRemoteHostId: workingParams.remoteHostId,
+    });
+    // Host remote-target admission is shared by the three built-ins. A group can
+    // choose the final Harness only after Host has resolved the execution target.
+    const remoteTarget = workingParams.executionDeviceId === undefined
+      && (workingParams.remoteHostId !== undefined || lead.remoteHostId)
+      && (workingParams.modelGroup || workingParams.agent !== 'acp')
+      ? await resolveTarget(workingParams.agent && workingParams.agent !== 'acp' ? workingParams.agent : 'codex')
+      : null;
+    if (remoteTarget && !remoteTarget.ok) return remoteTarget;
     const modelGroup = workingParams.modelGroup && workingParams.executionDeviceId === undefined ? await deps.modelGroupStart!.prepare(workingParams.modelGroup, {
       keptModelName: workingParams.model || (lead.agentKind === 'acp' ? '' : lead.model),
-      ...(lead.remoteHostId ? { sshHostId: lead.remoteHostId } : {}),
+      ...(remoteTarget?.remoteHostId ? { remoteHostId: remoteTarget.remoteHostId } : {}),
     }) : null;
     const groupRoute = modelGroup?.route;
     if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !groupRoute && !hasExplicitFallbackAgent) {
@@ -1356,7 +1371,10 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker agent is required' };
     }
     const params: OrcaWorkerCreateInTeamParams = { ...workingParams, agent: workingParams.agent };
-    const workerLocation = resolveWorkerAgentDeviceId(params, lead, deps.isSelfDeviceId);
+    const locationLead = remoteTarget
+      ? { ...lead, remoteHostId: remoteTarget.remoteHostId ?? null, agentDeviceId: null }
+      : lead;
+    const workerLocation = resolveWorkerAgentDeviceId(params, locationLead, deps.isSelfDeviceId);
     if (!workerLocation.ok) {
       return { ok: false, errorCode: 'INVALID_PARAMS', message: workerLocation.message };
     }
@@ -1373,10 +1391,9 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     }
     if (params.agent === 'acp') {
       // 插件引擎 Worker(docs/plans/acp-plugin-bridge.md)：支持本机、另一台同账号电脑与分享来的插件引擎；
-      // SSH 远端主机不支持插件引擎。
-      if (lead.remoteHostId) {
+      if (remoteTarget?.remoteHostId || (!remoteTarget && (params.remoteHostId !== undefined || lead.remoteHostId))) {
         return { ok: false, errorCode: 'INVALID_PARAMS',
-          message: 'plugin engines are not supported for SSH Lead Workers' };
+          message: 'plugin engines are not supported for remote workspace Workers' };
       }
       if (isDisallowedPluginEngineDeviceId(workerLocation.agentDeviceId)) {
         return { ok: false, errorCode: 'INVALID_PARAMS',
@@ -1455,19 +1472,23 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     // 标准面板显式选定的来源(非空 string)直接生效,由下方精确 preflight 把关「已连接且
     // 提供该模型」;空串/null/undefined 一律按未显式处理(与 IPC 边界同口径,service 作为
     // 共用内核自防调用方漏归一)。
+    const target = remoteTarget ?? await resolveTarget(params.agent);
+    if (!target.ok) return target;
+    const catalogRemoteHostId = target.remoteHostId ?? null;
     const requestedSourceId =
       typeof params.providerId === 'string' && params.providerId.trim().length > 0
         ? params.providerId.trim()
         : null;
     // Lead 归在供应商组里：跟 Lead 的 Worker 跟那个组(组按策略给它选电脑、出问题时换电脑，与普通任务选组那一项
     // 一样)。组那一项不提供这个模型或读不到时照旧跟 Lead 所在那台。
-    let groupFollow = rememberedRouting || groupRoute ? null : leadProviderGroupFollowCandidate(params, lead, workerLocation.agentDeviceId, requestedSourceId);
+    let groupFollow = rememberedRouting || groupRoute || catalogRemoteHostId
+      ? null : leadProviderGroupFollowCandidate(params, lead, workerLocation.agentDeviceId, requestedSourceId);
     let groupFollowRouting: OrcaWorkerProviderRoutingContext | undefined;
     if (groupFollow) {
       try {
         groupFollowRouting = groupFollow.agentDeviceId
-          ? await deps.getProviderRoutingContext(params.agent, lead.remoteHostId, groupFollow.agentDeviceId)
-          : await deps.getProviderRoutingContext(params.agent, lead.remoteHostId);
+          ? await deps.getProviderRoutingContext(params.agent, catalogRemoteHostId, groupFollow.agentDeviceId)
+          : await deps.getProviderRoutingContext(params.agent, catalogRemoteHostId);
         const groupProvider = groupFollowRouting.availability[params.agent]
           ?.find((provider) => provider.id === groupFollow!.providerId);
         if (!groupProvider?.models.includes(params.model ?? lead.model)) groupFollow = null;
@@ -1482,23 +1503,24 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     const workerAgentDeviceId = groupFollow ? groupFollow.agentDeviceId : workerLocation.agentDeviceId;
     // Lead 的模型与来源属于它自己所在位置的目录：Worker 换了位置就不沿用 Lead 的来源(来源 id 在
     // 不同电脑上不是一回事)，只在同一位置时继承；模型只在那一处也有时沿用。
-    const sameLocationAsLead = workerAgentDeviceId === leadAgentDeviceId(followedLead);
+    const sameLocationAsLead = catalogRemoteHostId === (followedLead.remoteHostId ?? null)
+      && workerAgentDeviceId === leadAgentDeviceId(followedLead);
     const routeLead: OrcaLeadSessionSnapshot = sameLocationAsLead
       ? followedLead
       : { ...lead, providerId: null };
     let providerRouting: OrcaWorkerProviderRoutingContext;
-    if (rememberedRouting) {
+    if (rememberedRouting && !catalogRemoteHostId) {
       providerRouting = rememberedRouting;
     } else if (groupFollow && groupFollowRouting) {
       providerRouting = groupFollowRouting;
     } else if (workerAgentDeviceId) {
       try {
-        providerRouting = await deps.getProviderRoutingContext(params.agent, lead.remoteHostId, workerAgentDeviceId);
+        providerRouting = await deps.getProviderRoutingContext(params.agent, catalogRemoteHostId, workerAgentDeviceId);
       } catch (err) {
         return agentDeviceCatalogFailure(err);
       }
     } else {
-      providerRouting = await deps.getProviderRoutingContext(params.agent, lead.remoteHostId);
+      providerRouting = await deps.getProviderRoutingContext(params.agent, catalogRemoteHostId);
     }
     const availableModels = providerRouting.remoteCodexModels ?? deps.getAvailableModels(params.agent);
     const providerAvailability = providerRouting.availability;
@@ -1540,16 +1562,6 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       };
     }
 
-    // Lead 行已在上面（上游 hoist）取过并做过 NOT_FOUND 快速失败，这里只做 Meka 的
-    // 目标解析：worker 的 workingDir / remoteHostId / vendor 一律由 Host 裁决，
-    // 不得采信 prompt 字段（WL-4.2.1）。
-    const target = await deps.resolveWorkerTarget({
-      lead,
-      agent: params.agent,
-      requestedWorkingDir: params.workingDir,
-      requestedRemoteHostId: params.remoteHostId,
-    });
-    if (!target.ok) return target;
     // Meka Lead 没有可继承的成对绑定（旧 kind='meka' 缺 project/role、或只有更旧的
     // 角色标记）时拒绝：身份只由绑定承载，写不出完整绑定的 Worker 不如不建。
     if (isMekaAssistantSession(lead) && !hasMekaAssistantBinding(lead)) {
@@ -1568,12 +1580,12 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     // 按 Meka 目标带上的目录提示会让创建必失败。SSH Lead 的目录仍要在远端校验。
     if (params.workingDir !== undefined && classifyRemoteSessionTransport(target.remoteHostId) !== 'mcpr') {
       const requested = typeof params.workingDir === 'string' ? params.workingDir : '';
-      const paths = lead.remoteHostId ? path.posix : path;
+      const paths = target.remoteHostId ? path.posix : path;
       if (!requested || requested.length > 4096 || requested.includes('\0') || !paths.isAbsolute(requested)) {
         return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir must be an existing absolute directory on the Worker host' };
       }
       try {
-        workingDir = await deps.resolveWorkerWorkingDir(requested, lead);
+        workingDir = await deps.resolveWorkerWorkingDir(requested, { ...lead, remoteHostId: catalogRemoteHostId });
       } catch {
         return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started' };
       }
@@ -1779,16 +1791,18 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       } else {
         const provider = agentProviders.find((candidate) => candidate.id === selectedProviderId);
         const remoteRoute = provider?.remoteCodexRoute;
-        const availability = remoteRoute
+        const routing = remoteRoute?.mekaRoutingForModel(resolved.model);
+        const availability = remoteRoute && routing
           ? remoteCodexProviderAvailability({
               providerId: selectedProviderId,
               provider: {
                 id: selectedProviderId,
                 source: remoteRoute.source,
-                auth: { method: remoteRoute.authMethod },
-                routing: { codex: remoteRoute.routing },
+                auth: remoteRoute.auth,
+                routing: { codex: routing },
               },
               model: resolved.model,
+              endpoint: routing.upstream,
               transport: 'mcpr',
               oauthEgress: remoteCodexEgressSupport,
             })
@@ -1897,20 +1911,26 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       // back to this desktop, which injects the subscription credential in memory.
       const oauthEgressModel =
         isRemoteMcprCodex
+        && resolved.model.startsWith(CHATGPT_MODEL_PREFIX)
         && remoteCodexEgressSupport === 'supported'
-        && routeProvider?.remoteCodexRoute?.authMethod === 'oauth';
+        && routeProvider?.remoteCodexRoute?.auth.method === 'oauth';
       if (!oauthEgressModel && isSubscriptionDirectModel(resolved.model)) {
+        const transport = classifyRemoteSessionTransport(target.remoteHostId);
+        const location = transport === 'ssh' ? 'SSH remote workers'
+          : transport === 'psb' ? 'PSB remote workers' : 'MCPRouter workers without host-egress support';
         return {
           ok: false,
           errorCode: 'INVALID_PARAMS',
           message:
-            `model "${resolved.model}" is not available for remote workers without host-egress support: ` +
+            `model "${resolved.model}" is not available for ${location}: ` +
             'subscription-direct models require the local proxy path — pick a supported model',
         };
       }
       // 未显式来源的 Worker 也必须按最终持久化的实际 routeProvider 判定；否则
       // 默认来源上的 chat-bridged provider 会漏过远端兼容闸。
-      if (routeProvider?.localOnlyForSsh === true) {
+      // MCPRouter Codex already passed the model-level matrix above. SSH's
+      // native-only catalog would reject legitimate BYOK and host-egress routes.
+      if (!isRemoteMcprCodex && routeProvider?.localOnlyForSsh === true) {
         return {
           ok: false,
           errorCode: 'INVALID_PARAMS',
@@ -1989,9 +2009,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     // Lead 仍走上游的本地目录继承（显式目录 → project）。
     const usesHostResolvedTarget = hasMekaAssistantBinding(lead) || params.remoteHostId !== undefined;
     // 是否远程只用 Host 解析后的 transport 身份判定：MCPRouter / SSH Lead 继承 / 显式远端。
-    const workerRemoteHostId = usesHostResolvedTarget
-      ? target.remoteHostId
-      : workerLead.remoteHostId ?? undefined;
+    const workerRemoteHostId = target.remoteHostId;
     // 远程 Worker 由 Lead 派单、没有用户直接参与，Auto 没有 userIntent/delegatedTask 只放行
     // 只读，创建即强制 Full access；本机 Worker 保持原有 auto / bypassPermissions 语义。
     const workerPermission = resolveOrcaWorkerPermissionForTarget({

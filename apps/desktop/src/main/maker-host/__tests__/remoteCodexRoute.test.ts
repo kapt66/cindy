@@ -28,6 +28,16 @@ const ownerSession = vi.hoisted(() => ({ scopeKey: 'cloud:owner-a:1', boundaryPe
 const readMcprInstanceState = vi.fn<
   (instanceId: string) => Promise<'available' | 'unavailable' | 'unknown'>
 >(async () => 'available');
+const listMcprInstances = vi.fn<() => Promise<{
+  id: string;
+  supported: boolean;
+  available: boolean;
+  capabilities?: { hostEgress?: boolean };
+}[]>>();
+
+vi.mock('../../meka-settings/ipc.js', () => ({
+  getMekaRouterService: () => ({ listInstances: listMcprInstances }),
+}));
 
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => ownerSession.scopeKey,
@@ -201,6 +211,7 @@ function mekaPsbStatus(overrides: {
   const workspace: PsbRemoteWorkspace = {
     id: 'psb-workspace-1',
     title: 'Fixture workspace',
+    note: '',
     clientId: 'psb-client-1',
     clientName: 'Fixture machine',
     clientOnline: true,
@@ -272,6 +283,7 @@ beforeEach(() => {
   ownerSession.scopeKey = 'cloud:owner-a:1';
   ownerSession.boundaryPending = false;
   readMcprInstanceState.mockReset().mockResolvedValue('available');
+  listMcprInstances.mockReset().mockResolvedValue([]);
   setRemoteCodexMcprInstanceReaderForTests(readMcprInstanceState);
   setRemoteCodexOauthEgressSupportForTests(undefined);
 });
@@ -478,12 +490,14 @@ describe('resolveRemoteCodexRoute — 远端不可表达的来源 → 类型化�
     expect(resolveProviderRouteDecision).not.toHaveBeenCalled();
   });
 
-  it('MCPR 声明 host-egress 能力时物化订阅 route:material 无 token,只含 egress 元数据', async () => {
+  // F3/B4 (unit): the independent login's provider ID must reach the egress
+  // credential lookup. The built-in case alone cannot catch an account rewrite.
+  it.each(['openai', 'openai-independent'])('materializes a credential-free host-egress route for %s', async (providerId) => {
     getActiveCatalog.mockReturnValue({
       providers: [
         providerWith(
           { upstream: CODEX_OAUTH_UPSTREAM_FIXTURE, authStrategy: 'oauth-passthrough', wireProtocol: 'openai-responses' },
-          { id: 'openai', source: 'builtin', auth: { method: 'oauth', native: 'codex' } },
+          { id: providerId, source: providerId === 'openai' ? 'builtin' : 'user', auth: { method: 'oauth', native: 'codex' } },
         ),
       ],
     });
@@ -491,7 +505,7 @@ describe('resolveRemoteCodexRoute — 远端不可表达的来源 → 类型化�
     const { handle, material } = await resolveMaterial({
       remoteHostId: 'mcpr:instance-1',
       sessionId: 'app-session-1',
-      providerId: 'openai',
+      providerId,
       model: 'gpt-6.2-sol',
     });
     expect(handle).toEqual({
@@ -503,7 +517,7 @@ describe('resolveRemoteCodexRoute — 远端不可表达的来源 → 类型化�
       credentialMode: 'provider-oauth',
       endpoint: CODEX_OAUTH_UPSTREAM_FIXTURE,
       egress: {
-        providerId: 'openai',
+        providerId,
         model: 'gpt-6.2-sol',
         upstream: CODEX_OAUTH_UPSTREAM_FIXTURE,
         remoteHostId: 'mcpr:instance-1',
@@ -518,7 +532,14 @@ describe('resolveRemoteCodexRoute — 远端不可表达的来源 → 类型化�
     expect(resolveProviderRouteDecision).not.toHaveBeenCalled();
   });
 
-  it('MCPR 明确不支持 / 能力未知 → 永久 unsupported / 可重试 updating', async () => {
+  // F5/B6 (unit): start through the production egress-capability reader.
+  // The prior status-only stub could not catch omission of the capability
+  // on a successful instance-list response.
+  it.each([
+    { name: 'old runtime', capabilities: undefined, error: 'REMOTE_CODEX_OAUTH_EGRESS_UNSUPPORTED' },
+    { name: 'explicitly unsupported runtime', capabilities: { hostEgress: false }, error: 'REMOTE_CODEX_OAUTH_EGRESS_UNSUPPORTED' },
+    { name: 'instance list failure', listFailed: true, error: 'REMOTE_PROVIDER_UPDATING' },
+  ])('reports the correct admission error for $name', async ({ capabilities, listFailed, error }) => {
     getActiveCatalog.mockReturnValue({
       providers: [
         providerWith(
@@ -533,10 +554,15 @@ describe('resolveRemoteCodexRoute — 远端不可表达的来源 → 类型化�
       providerId: 'openai',
       model: 'gpt-fixture',
     };
-    setRemoteCodexOauthEgressSupportForTests(async () => 'unsupported');
-    await expect(resolveRemoteCodexRoute(input)).rejects.toThrow('[REMOTE_CODEX_OAUTH_EGRESS_UNSUPPORTED]');
-    setRemoteCodexOauthEgressSupportForTests(async () => 'unknown');
-    await expect(resolveRemoteCodexRoute(input)).rejects.toThrow('[REMOTE_PROVIDER_UPDATING]');
+    if (listFailed) {
+      listMcprInstances.mockRejectedValue(new Error('Router unreachable'));
+    } else {
+      listMcprInstances.mockResolvedValue([{
+        id: 'instance-1', supported: true, available: true,
+        ...(capabilities === undefined ? {} : { capabilities }),
+      }]);
+    }
+    await expect(resolveRemoteCodexRoute(input)).rejects.toThrow(`[${error}]`);
   });
 
   it('订阅 OAuth 但上游不是受支持的 ChatGPT 后端 → REMOTE_PROVIDER_UNSUPPORTED', async () => {
@@ -559,41 +585,55 @@ describe('resolveRemoteCodexRoute — 远端不可表达的来源 → 类型化�
     ).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
   });
 
-  it('openai-chat 本地桥 → REMOTE_PROVIDER_UNSUPPORTED', async () => {
-    getActiveCatalog.mockReturnValue({
-      providers: [providerWith({ wireProtocol: 'openai-chat' })],
-    });
-    await expect(
-      resolveRemoteCodexRoute({ remoteHostId: 'psb:s', providerId: 'p', model: 'm' }),
-    ).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
+  // R3 P1-1 / unit: launch admission uses the selected descriptor supplied by the
+  // route resolver. A single model overriding its provider's protocol or path used
+  // to be rejected or accepted based on the provider default alone.
+  it.each([
+    ['openai-chat', 'openai-responses', undefined, true],
+    ['openai-responses', 'openai-chat', undefined, false],
+    ['openai-responses', 'openai-responses', '/tenant/responses', false],
+  ] as const)('launches %s defaults with model wire %s and path %s only if expressible', async (defaultWire, wireProtocol, requestPath, allowed) => {
+    const provider = providerWith({ wireProtocol: defaultWire });
+    getActiveCatalog.mockReturnValue({ providers: [provider] });
+    resolveProviderRouteDecision.mockResolvedValue(byokResolved({
+      providerId: 'p', routing: { ...provider.routing.codex, wireProtocol, requestPath },
+    }));
+    const input = { remoteHostId: 'psb:s', providerId: 'p', model: 'override-model' };
+    if (allowed) {
+      expect((await resolveMaterial(input)).material).toMatchObject({ endpoint: BYOK_ENDPOINT });
+    } else {
+      await expect(resolveRemoteCodexRoute(input)).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
+    }
+    expect(resolveProviderRouteDecision).toHaveBeenCalledWith('p', 'codex', GATEWAY_KEY, input.model, undefined);
   });
 
-  it('requestPath / modelIdRewrite / modelInterface 改写 → REMOTE_PROVIDER_UNSUPPORTED', async () => {
+  it('modelIdRewrite / modelInterface 改写 → REMOTE_PROVIDER_UNSUPPORTED', async () => {
     for (const routing of [
-      { requestPath: '/v2/responses' },
       { modelIdRewrite: { stripPrefix: 'p/' } },
       { modelInterface: { wireModelId: 'wire-other' } },
     ]) {
-      getActiveCatalog.mockReturnValue({ providers: [providerWith(routing)] });
+      const provider = providerWith(routing);
+      getActiveCatalog.mockReturnValue({ providers: [provider] });
+      resolveProviderRouteDecision.mockResolvedValue(byokResolved({ routing: provider.routing.codex }));
       await expect(
         resolveRemoteCodexRoute({ remoteHostId: 'psb:s', providerId: 'p', model: 'm' }),
       ).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
     }
   });
 
-  it('headerOverrideState(自定义头 P1 不读安全存储)→ REMOTE_PROVIDER_UNSUPPORTED', async () => {
-    getActiveCatalog.mockReturnValue({
-      providers: [providerWith({ headerOverrideState: 'configured' })],
-    });
+  it('headerOverrideState (custom headers) → REMOTE_PROVIDER_UNSUPPORTED', async () => {
+    const provider = providerWith({ headerOverrideState: 'configured' });
+    getActiveCatalog.mockReturnValue({ providers: [provider] });
+    resolveProviderRouteDecision.mockResolvedValue(byokResolved({ routing: provider.routing.codex }));
     await expect(
       resolveRemoteCodexRoute({ remoteHostId: 'psb:s', providerId: 'p', model: 'm' }),
     ).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
   });
 
   it('authStrategy=none → REMOTE_LOCAL_ONLY_PROVIDER', async () => {
-    getActiveCatalog.mockReturnValue({
-      providers: [providerWith({ authStrategy: 'none' })],
-    });
+    const provider = providerWith({ authStrategy: 'none' });
+    getActiveCatalog.mockReturnValue({ providers: [provider] });
+    hasCustomProviderKey.mockReturnValue(false);
     await expect(
       resolveRemoteCodexRoute({ remoteHostId: 'psb:s', providerId: 'p', model: 'm' }),
     ).rejects.toThrow('[REMOTE_LOCAL_ONLY_PROVIDER]');

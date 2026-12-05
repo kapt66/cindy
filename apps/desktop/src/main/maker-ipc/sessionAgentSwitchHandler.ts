@@ -80,6 +80,7 @@ import {
   type SessionRuntimeRouteChangeAttribution,
 } from './sessionRuntimeControl.js';
 import { isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../provider-group/failurePolicy.js';
 
 function throwIfAgentSwitchAborted(signal: AbortSignal | undefined): void {
@@ -1157,9 +1158,13 @@ export async function performSessionAgentSwitch(
   if (row.source === 'review') {
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Review task settings are fixed to the source task');
   }
-  if (row.remoteHostId) {
-    // SSH can run all three Harnesses, but cannot hand off an existing task between them.
+  const transport = classifyRemoteSessionTransport(row.remoteHostId);
+  if (transport === 'ssh') {
     throwIpcError('SSH_HARNESS_SWITCH_UNSUPPORTED', 'agent switch is not supported for remote sessions');
+  }
+  if (transport === 'psb' || transport === 'mcpr') {
+    const reason = transport === 'psb' ? 'MEKA_PSB_HARNESS_SWITCH_UNSUPPORTED' : 'MEKA_MCPR_HARNESS_SWITCH_UNSUPPORTED';
+    throwIpcError('UNSUPPORTED_CAPABILITY', reason);
   }
   const sourceIsPluginEngine = isPluginEngineKind(row.agentKind);
   // 普通任务可切到本机或自己另一台电脑开放的插件引擎，并沿用文字交接。

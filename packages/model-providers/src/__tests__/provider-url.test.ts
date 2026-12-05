@@ -3,8 +3,21 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   appendProviderRequestPath,
   isLoopbackProviderUrl,
+  isMekaRemoteLocalProviderUrl,
   isProviderRequestPath,
 } from '../provider-url.js';
+
+// R3 P1-3 / unit: the remote route gate rejects addresses of the runner itself.
+// Local no-auth tests don't cover wildcard binds or canonicalized IPv4-mapped addresses.
+it.each([
+  ['localhost', true], ['api.localhost.', true], ['127.8.9.10', true],
+  ['[::1]', true], ['[::]', true], ['0.0.0.0', true],
+  ['[::ffff:127.0.0.1]', true], ['[::ffff:7f00:1]', true],
+  ['[0:0:0:0:0:ffff:0.0.0.0]', true], ['[::ffff:0:0]', true],
+  ['[::ffff:203.0.113.7]', false], ['localhost.example.test', false],
+] as const)('classifies remote endpoint host %s', (host, local) => {
+  expect(isMekaRemoteLocalProviderUrl(`http://${host}:8080/v1`)).toBe(local);
+});
 
 describe('isProviderRequestPath', () => {
   it('accepts an encoded same-origin path with query parameters', () => {

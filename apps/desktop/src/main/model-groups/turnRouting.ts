@@ -159,11 +159,12 @@ export async function evaluateModelGroupBeforeSend(
   }
 
   const autoSwitchOn = modelGroupAutoSwitchFor(config, selection);
-  const sshHostId = current.remoteHostId || undefined;
-  const route: ModelGroupRoute = sshHostId
+  const remoteHostId = current.remoteHostId || undefined;
+  const route: ModelGroupRoute = remoteHostId
     ? {
         ...target.route,
-        candidates: target.route.candidates.map((c) => (c.agentDeviceId || c.agentKind === 'acp' ? { ...c, off: true } : c)),
+        candidates: target.route.candidates.map((c) =>
+          c.agentDeviceId || c.agentKind !== current.agentKind ? { ...c, off: true } : c),
       }
     : target.route;
 
@@ -185,7 +186,7 @@ export async function evaluateModelGroupBeforeSend(
       // 任务记着「按自己的推理强度」(新建或任务中手动调过)：换来源沿用记住的目标档位（不支持时就近钳位），不退回来源 / 路由的。
       ...(preferredTaskEffort ? { taskEffort: true as const } : {}),
     },
-    { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey },
+    { remoteHostId, cachedQuota: true, continuingSourceKey },
   );
 
   // 用全量候选先跑一次只读 trace，精确判定当前来源是否不可用或已满额。

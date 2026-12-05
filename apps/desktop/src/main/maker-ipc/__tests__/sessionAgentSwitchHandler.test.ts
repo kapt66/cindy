@@ -1447,9 +1447,19 @@ describe('performSessionAgentSwitch', () => {
     expect(calls).toEqual([]);
   });
 
-  it('远程会话仍拒绝切换，Orca Lead/Worker 复用跨引擎交接事务', async () => {
-    const remote = makeDeps({ getSessionRow: vi.fn(async () => makeRow({ remoteHostId: 'host-1' })) });
-    await expect(performSessionAgentSwitch(remote.deps, validParams)).rejects.toThrow(/SSH_HARNESS_SWITCH_UNSUPPORTED/);
+  // R3 P2-6 / unit: a remote switch reports the actual transport and never
+  // changes the task. The SSH error code remains compatible with old clients.
+  it.each([
+    ['host-1', /SSH_HARNESS_SWITCH_UNSUPPORTED/],
+    ['psb:workspace', /\[UNSUPPORTED_CAPABILITY\] MEKA_PSB_HARNESS_SWITCH_UNSUPPORTED/],
+    ['mcpr:instance', /\[UNSUPPORTED_CAPABILITY\] MEKA_MCPR_HARNESS_SWITCH_UNSUPPORTED/],
+  ])('rejects Harness switching for %s with transport-specific guidance', async (remoteHostId, reason) => {
+    const remote = makeDeps({ getSessionRow: vi.fn(async () => makeRow({ remoteHostId })) });
+    await expect(performSessionAgentSwitch(remote.deps, validParams)).rejects.toThrow(reason);
+    expect(remote.calls).toEqual([]);
+  });
+
+  it('Orca Lead/Worker 复用跨引擎交接事务', async () => {
     const orca = makeDeps({ getSessionRow: vi.fn(async () => makeRow({ orcaRole: 'lead' })) });
     await expect(performSessionAgentSwitch(orca.deps, validParams)).resolves.toMatchObject({
       switched: true,

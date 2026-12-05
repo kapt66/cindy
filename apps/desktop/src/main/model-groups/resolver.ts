@@ -35,6 +35,7 @@ import {
 import { isPayAsYouGoProvider } from '../../shared/providerQuotaSource.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { applyRouteWeightStep, type RouteWeightStep } from '../provider-group/scheduler.js';
 import { autoUsageSourceKey, type AutoUsageProfileSnapshot } from './autoUsageProfile.js';
@@ -131,6 +132,9 @@ export interface ModelGroupResolverDeps {
    * Codex 候选可用性与能力，不依赖本机 openai 登录或本机 codex 安装。
    */
   sshCodexViews?(sshHostId: string): Promise<ProviderView[] | null>;
+  mekaTunnelFilter?(remoteHostId: string): (
+    candidate: ModelGroupCandidate, view: ProviderView | undefined,
+  ) => Promise<boolean>;
   /**
    * 「最省钱」用的报价目录，与模型选择器显示价格同一来源：Cindy AI(xd)取网关报价，其余取参考价
    * (注册表、连接自带价、用户自定价)。只在路线选法是 cheapest 时读取；没提供时一律按没有标价。
@@ -321,17 +325,21 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     context?: ModelGroupResolveRequest['context'],
     cachedQuota = false,
     remoteInvocableOnly = false,
-    sshHostId?: string,
+    remoteHostId?: string,
     dryRun = false,
     passiveQuota = false,
     continuingSourceKey?: string,
   ): Promise<ModelGroupCandidateFacts[]> {
     const agents = deps.agents();
+    const transport = classifyRemoteSessionTransport(remoteHostId);
+    const sshHostId = transport === 'ssh' ? remoteHostId : undefined;
+    const mekaTunnel = transport === 'psb' || transport === 'mcpr';
+    const mekaTunnelFilter = mekaTunnel && remoteHostId ? deps.mekaTunnelFilter?.(remoteHostId) : undefined;
     // 推理强度逐个来源定(modelGroupEffortChain)：任务自己选的 → 来源的 → 路由的；供应商路由展开出来的路由最后看用户在
     // 模型行上选的。取选中模型支持的第一档，都不支持时不带。Fast 只有展开路由用用户选的。
     const wantedFast = route.parent ? context?.fastMode : undefined;
     // 远程读取、SSH Codex 目录读取与读额度同时进行，整体仍在额度等待的时限内。
-    const remote = remoteReads(route);
+    const remote = mekaTunnel ? null : remoteReads(route);
     const hasSshCodex = Boolean(
       sshHostId && deps.sshCodexViews && route.candidates.some(
         (candidate) => !candidate.off && !candidate.agentDeviceId && candidate.agentKind === 'codex' && candidate.providerId === 'openai',
@@ -353,14 +361,14 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       const useSshCodex = Boolean(
         sshHostId && !candidate.agentDeviceId && candidate.agentKind === 'codex' && candidate.providerId === 'openai' && deps.sshCodexViews,
       );
-      if (!candidate.agentDeviceId && !useSshCodex && !installed.has(agent)) installed.set(agent, await deps.harnessInstalled(agent));
+      if (!candidate.agentDeviceId && !useSshCodex && !mekaTunnel && !installed.has(agent)) installed.set(agent, await deps.harnessInstalled(agent));
     }
     const localPluginEngines = route.candidates.some((c) => c.agentKind === 'acp' && !c.agentDeviceId)
       ? (deps.pluginEngines?.() ?? [])
       : [];
     const locations = remote ? await remote.locations : null;
     const heldProviders = new Set<string>();
-    if (context?.scheduled && !sshHostId && deps.billingUnavailable) {
+    if (context?.scheduled && !remoteHostId && deps.billingUnavailable) {
       const localProviders = new Set(route.candidates.filter(candidate =>
         !candidate.off && !candidate.agentDeviceId && candidate.agentKind !== 'acp').map(candidate => candidate.providerId));
       for (const id of localProviders) if (deps.billingUnavailable(id)) heldProviders.add(id);
@@ -373,7 +381,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       const running = runningSourceCounts?.get(autoUsageSourceKey(agentDeviceId, candidate.providerId)) ?? 0;
       // The catalogs of other execution devices and SSH supply their own access
       // decision. For a local candidate, check the live grant including its model.
-      const remoteAllowed = !remoteInvocableOnly || !!agentDeviceId || !!sshHostId
+      const remoteAllowed = !remoteInvocableOnly || !!agentDeviceId || !!remoteHostId
         || (deps.remoteInvocable
           ? deps.remoteInvocable(candidate.providerId, candidate.model)
           : views.some(view => view.id === candidate.providerId && view.remoteInvocationEnabled === true));
@@ -409,7 +417,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && !(engine.defaultModelAllowed === false
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const available = remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed
+        const available = remoteAllowed && !remoteHostId && locationAllowed && engineAvailable && modelAllowed
           && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
         const sourceRunning = candidate.accountId
           ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
@@ -440,7 +448,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         ? { views: remoteViews ?? [], agents: GHOST_REMOTE_AGENT_MODELS }
         : useSshCodex
           ? { views: sshCodex ?? [], agents: ['codex'] }
-          : { views, agents };
+          : { views, agents: mekaTunnel ? [agent] : agents };
       const view = catalog.views.find((item) => item.id === candidate.providerId);
       // 本机归并旧入口不参加新选路（也不能作为发前接手来源）；仅允许原线程继续用当前旧入口。
       // 远程授权目录仍沿用既有判据，归并标记不能覆盖已开放的旧入口。
@@ -457,13 +465,16 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
       const exact = { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false as const };
       // 拆平后的单账号候选与供应商路由（route.parent）不再套第二层内层自动选路。
-      const inner = remoteAllowed && !mergedAlias && !agentDeviceId && !sshHostId && !candidate.accountId && !route.parent && deps.innerQuota
+      const inner = remoteAllowed && !mergedAlias && !agentDeviceId && !remoteHostId && !candidate.accountId && !route.parent && deps.innerQuota
         ? await deps.innerQuota({ providerId: candidate.providerId, model: candidate.model, agentKind: candidate.agentKind }).catch(() => null)
         : null;
-      const sshAllowed = !sshHostId
-        ? true
-        : !agentDeviceId && (!deps.sshFilter || await Promise.resolve(deps.sshFilter(sshHostId, candidate, view)).catch(() => false));
-      const baseAvailable = sshAllowed
+      const transportAllowed = mekaTunnel
+        // A pooled account requires a local binding. Independent connections
+        // already have a unique providerId and can use Host egress.
+        ? !candidate.off && !agentDeviceId && !candidate.accountId
+          && !!mekaTunnelFilter && await within(mekaTunnelFilter(candidate, view), deps.remoteWaitMs ?? MODEL_GROUP_REMOTE_WAIT_MS).catch(() => false)
+        : !sshHostId || (!agentDeviceId && (!deps.sshFilter || await Promise.resolve(deps.sshFilter(sshHostId, candidate, view)).catch(() => false)));
+      const baseAvailable = transportAllowed
         && (!view || !!agentDeviceId || useSshCodex || !!candidate.accountId || deps.localCandidateAvailable?.(view, agent) !== false)
         && (!!agentDeviceId || !heldProviders.has(candidate.providerId)) && (agentDeviceId
         // 与插件卡片里的远程模型同一判断：位置此刻能选，模型也在那里允许远程调用的目录里。
@@ -476,7 +487,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         : useSshCodex
           // SSH 原生 Codex 以远端 SSH 主机目录与远端就绪态为准，不要求本机登录 openai 或安装本机 codex。
           ? !!sshCodex && isPluginModelPickerRouteAvailable(exact, sshCodex, ['codex'])
-          : installed.get(agent) === true && isPluginModelPickerRouteAvailable(exact, views, agents));
+          : (mekaTunnel || installed.get(agent) === true) && isPluginModelPickerRouteAvailable(exact, catalog.views, catalog.agents));
       const available = remoteAllowed && !mergedAlias && baseAvailable && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
       const baseSourceName = view?.name ?? candidate.providerId;
       const sourceName = accountFact?.label && accountFact.label !== baseSourceName
@@ -520,7 +531,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     }));
   }
 
-  async function resolve(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult> {
+  async function resolve(
+    request: ModelGroupResolveRequest,
+    mekaRemoteHarness?: ModelGroupCandidate['agentKind'],
+  ): Promise<ModelGroupResolveResult> {
     const scope = deps.scope();
     const now = deps.now();
     // 先读目录再读配置：自动路由是按目录生成的，配置要与这次用的目录是同一时刻的。
@@ -529,11 +543,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     if (target.outcome === 'missing') return prepare(request, scope, { outcome: 'missing', groupName: target.groupName, trace: [] });
     const { groupName, via } = target;
     // 限定运行位置或 SSH 模式(不能跨 agentDeviceId)时，别的位置上的来源按停用处理：不选它们，也不为它们去读别处的目录。
-    const location = request.sshHostId ? { agentDeviceId: null } : request.location;
+    const remoteHostId = request.remoteHostId ?? request.sshHostId;
+    const location = remoteHostId ? { agentDeviceId: null } : request.location;
     const route = location
       ? {
           ...target.route,
           candidates: target.route.candidates.map((candidate) => ((candidate.agentDeviceId ?? null) === location.agentDeviceId
+            && (!remoteHostId || !mekaRemoteHarness || candidate.agentKind === mekaRemoteHarness)
             ? candidate
             : { ...candidate, off: true })),
         }
@@ -550,7 +566,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         request.context,
         request.cachedQuota === true,
         request.remoteInvocableOnly === true,
-        request.sshHostId,
+        remoteHostId,
         request.dryRun === true,
         request.passiveQuota === true,
       ),
@@ -602,7 +618,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     context?: ModelGroupResolveRequest['context'],
     options?: ModelGroupCandidateFactsOptions,
   ): Promise<ModelGroupCandidateFacts[]> {
-    return inspect(route, await deps.views(), context, options?.cachedQuota === true, options?.remoteInvocableOnly === true, options?.sshHostId, false, false, options?.continuingSourceKey);
+    return inspect(route, await deps.views(), context, options?.cachedQuota === true, options?.remoteInvocableOnly === true, options?.remoteHostId ?? options?.sshHostId, false, false, options?.continuingSourceKey);
   }
 
   function dispose(): void {

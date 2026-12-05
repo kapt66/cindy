@@ -61,6 +61,23 @@ export function isLoopbackProviderUrl(value: unknown): value is string {
   }
 }
 
+/** Addresses that resolve to the execution host itself. Keep this separate
+ * from the narrower loopback authorization for unauthenticated providers. */
+export function isMekaRemoteLocalProviderUrl(value: string): boolean {
+  try {
+    const host = new URL(value).hostname.toLowerCase().replace(/^\[|\]$|\.+$/g, '');
+    if (host === 'localhost' || host.endsWith('.localhost') || host === '0.0.0.0'
+      || host === '::' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host)) return true;
+    // WHATWG normalizes both dotted and expanded IPv4-mapped IPv6 to hex.
+    const mapped = /^::ffff:([0-9a-f]+):([0-9a-f]+)$/.exec(host);
+    if (!mapped) return false;
+    const high = Number.parseInt(mapped[1], 16);
+    return (high >>> 8) === 127 || (high === 0 && Number.parseInt(mapped[2], 16) === 0);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 把已验证的精确推理路径追加到 base URL，同时保留 base query。
  * requestPath 自带的 query 追加在 base query 后，fragment 一律不进入请求。

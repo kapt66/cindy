@@ -14,6 +14,7 @@ import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import type { PluginHarness } from '../cindy-brain/pluginHarnesses.js';
 import type { SessionOpenBody } from '../localDb/sessionOpening.js';
+import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
 import { SessionModelUnavailableError } from './sessionExecutionSelection.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import {
@@ -60,8 +61,10 @@ export function admitPluginEngineSession(
 ): SessionOpenBody {
   const key = pluginEngineKeyFromProviderId(body.providerId);
   if (!key) throw new Error('插件引擎任务缺少引擎标识。请在新建任务时重新选择插件引擎。');
-  if (body.remoteHostId) {
-    throw new Error('插件引擎不能在 SSH 工作区里运行。请在新建任务时选择本机或你的另一台电脑。');
+  const transport = classifyRemoteSessionTransport(body.remoteHostId);
+  if (transport !== 'local') {
+    const workspace = transport === 'ssh' ? 'SSH 工作区' : transport === 'psb' ? 'PSB 远程工作区' : 'MCPRouter 实例';
+    throw new Error(`插件引擎不能在 ${workspace}里运行。请在新建任务时选择本机或你的另一台电脑。`);
   }
   if (typeof body.agentDeviceId === 'string' && body.agentDeviceId.trim()) {
     return admitPluginEngineSessionElsewhere(body, isRemoteDisabled);

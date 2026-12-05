@@ -33,12 +33,16 @@ const host = vi.hoisted(() => ({
     .mockResolvedValue(null),
   engines: [] as PluginEngineView[],
   quotaSources: [] as ReturnType<typeof pluginEngineSource>[],
+  owner: 'load-test-owner',
+  extraViews: [] as ProviderView[],
+  readEgress: vi.fn(),
+  readPiProviders: vi.fn(),
 }));
 
 vi.mock('../../agent-island/service.js', () => ({
   getAgentIslandService: () => ({ getSessionActivitySnapshots: host.activities }),
 }));
-vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'load-test-owner' }));
+vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => host.owner }));
 vi.mock('../../device-link/index.js', () => ({}));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
   onProviderShareReceivedChanged: () => () => {},
@@ -50,10 +54,10 @@ vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 vi.mock('../../localDb/sessionDispatchSnapshot.js', () => ({}));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopProviderService: () => ({
-    listProviders: async () => [...sources, 'openai'].map(id => ({
+    listProviders: async () => [...[...sources, 'openai'].map(id => ({
       id, name: id, source: 'user', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
       models: { codex: [{ id: 'gpt-6', name: 'GPT-6' }] },
-    }) as unknown as ProviderView),
+    }) as unknown as ProviderView), ...host.extraViews],
   }),
 }));
 vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({ listPluginEngineViews: () => host.engines, onPluginEnginesChanged: () => {} }));
@@ -61,6 +65,13 @@ vi.mock('../../maker-ipc/workerAgentLocations.js', () => ({
   readWorkerAgentLocations: async () => ({ locations: [] }),
 }));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({}));
+vi.mock('../../maker-host/pi-host.js', () => ({ resolvePiNativeProviders: host.readPiProviders }));
+vi.mock('../../maker-host/remote-claude-route.js', () => ({}));
+vi.mock('../../maker-host/remote-codex-route.js', () => ({ readRemoteCodexOauthEgressSupport: host.readEgress }));
+vi.mock('../../maker-host/provider-route.js', () => ({
+  providerRoutingForModel: (view: ProviderView) => view.routing.codex,
+  isProviderRouteMutationInProgress: () => false,
+}));
 vi.mock('../../provider-group/runtime.js', () => ({}));
 vi.mock('../../provider-group/store.js', () => ({ readProviderGroup: () => null }));
 vi.mock('../../quota-overview/service.js', () => ({
@@ -105,8 +116,69 @@ afterEach(() => {
   host.poolScheduling.mockReset().mockResolvedValue(null);
   host.engines = [];
   host.quotaSources = [];
+  host.owner = 'load-test-owner';
+  host.extraViews = [];
+  host.readEgress.mockReset();
+  host.readPiProviders.mockReset();
+  vi.useRealTimers();
   host.activities.mockReset().mockReturnValue([]);
   desktopModelGroupRuntime.dispose();
+});
+
+// R3 P2-2 / unit. The actual Desktop group resolver used to look at the provider
+// default even when an alias selected a model with a different endpoint.
+it.each([
+  ['https://provider.example.test', 'http://[::ffff:127.0.0.1]:8080', 'unavailable'],
+  ['https://provider.example.test', 'http://0.0.0.0:8080', 'unavailable'],
+  ['http://0.0.0.0:8080', 'https://model.example.test', 'routed'],
+] as const)('preflights the aliased Pi model endpoint %s → %s', async (baseUrl, modelUrl, outcome) => {
+  const providerId = 'pi-byok';
+  const model = 'display-model';
+  host.extraViews = [{
+    id: providerId, name: providerId, source: 'user', connected: true, agents: ['pi'], auth: { method: 'apiKey' },
+    routing: { pi: { enabled: true } }, models: { pi: [{ id: model, name: model }] },
+  } as unknown as ProviderView];
+  host.route = { ...route, strategy: 'order', candidates: [{ agentKind: 'pi', providerId, model }] };
+  host.readPiProviders.mockResolvedValue({ providers: [{
+    id: 'runtime-id', sourceProviderId: providerId, baseUrl, modelIdAliases: { [model]: 'native-model' },
+    models: [{ id: 'native-model', baseUrl: modelUrl }],
+  }] });
+  await expect(resolver.resolve({ selection: { type: 'route', id: route.id }, remoteHostId: 'psb:workspace' }))
+    .resolves.toMatchObject({ outcome });
+});
+
+// R3 P2-5 / unit. Consecutive turns on the same Router instance share the read,
+// while the TTL, owner transition and a different target each require new facts.
+it('shares MCPRouter egress observations only within their owner, host and TTL', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  host.owner = 'meka-cache-owner-a';
+  const providerId = 'codex-account';
+  const model = 'chatgpt/gpt-6';
+  host.extraViews = [{
+    id: providerId, name: providerId, source: 'user', connected: true, agents: ['codex'],
+    auth: { method: 'oauth', native: 'codex' },
+    routing: { codex: { enabled: true, authStrategy: 'oauth-passthrough', upstream: 'https://chatgpt.com/backend-api/codex' } },
+    models: { codex: [{ id: model, name: model }] },
+  } as unknown as ProviderView];
+  host.route = { ...route, strategy: 'order', candidates: [{ agentKind: 'codex', providerId, model }] };
+  host.readEgress.mockResolvedValue('supported');
+  const resolve = (remoteHostId = 'mcpr:cache-a') => resolver.resolve({
+    selection: { type: 'route', id: route.id }, remoteHostId, dryRun: true,
+  });
+  const concurrent = await Promise.all([resolve(), resolve()]);
+  expect(concurrent.map(result => result.outcome)).toEqual(['routed', 'routed']);
+  expect(host.readEgress).toHaveBeenCalledExactlyOnceWith('mcpr', 'mcpr:cache-a');
+  host.readEgress.mockResolvedValue('unsupported');
+  expect((await resolve()).outcome).toBe('routed');
+  expect((await resolve('mcpr:cache-b')).outcome).toBe('unavailable');
+  vi.setSystemTime(Date.now() + 15_000);
+  expect((await resolve()).outcome).toBe('unavailable');
+  host.owner = 'meka-cache-owner-b';
+  host.readEgress.mockResolvedValue('supported');
+  expect((await resolve()).outcome).toBe('routed');
+  expect(host.readEgress.mock.calls).toEqual([
+    ['mcpr', 'mcpr:cache-a'], ['mcpr', 'mcpr:cache-b'], ['mcpr', 'mcpr:cache-a'], ['mcpr', 'mcpr:cache-a'],
+  ]);
 });
 
 it('previews an idle source over an equally eligible source running a task', async () => {
