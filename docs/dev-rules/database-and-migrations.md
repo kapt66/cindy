@@ -14,5 +14,5 @@
 ## Meka 迁移谱系
 
 - 第十轮同步前的 `meka/main@6e4646e68f` 冻结 `0000`–`0174`，含同名 companion。保留 `0082`–`0095` 的历史 SQL 和有／无 companion 两类占位槽；`0000`–`0079` 另有 SHA256 基线。上游同步前核对 Git 冻结基线，显式 `XDT_MIGRATION_BASE_REF`／PR base 优先，其后为 `meka/main`、`origin/meka/main`、`origin/main`、`main`。
-- 同步只追加上游增量。保留 SQL 和 companion 内容，按相同偏移调整基名，以 Meka schema delta 生成新 snapshot 并接续既有 `id`／`prevId`，追加连续 journal，同步按编号定位的测试与文档。第十轮对应上游 `0171`–`0176` → Meka `0175`–`0180`（+4）；以收口后的迁移报告记录校验结果。
+- 同步只追加上游增量。保留 SQL 和 companion 内容，按相同偏移调整基名，以 Meka schema delta 生成新 snapshot 并接续既有 `id`／`prevId`，追加连续 journal，同步按编号定位的测试与文档。第十轮将上游 `0171`–`0176` 的 6 个 SQL 与 5 个 companion 顺移为 Meka `0175`–`0180`（+4）。`validate-migrations.mjs` 实跑 7/7 通过，`migrationReplay` 实跑 42/42 通过。见[第十轮同步报告](../migrations/2026-12-07-origin-main-to-meka-main.md)。
 - 历史对照见[迁移总账](../migrations/xdmaker-meka-to-cindy.md)及[第九轮报告](../migrations/2026-12-02-origin-main-to-meka-main.md)。旧文档使用的上游 `0114_shared_task_events`、`0126_melodic_toxin`、`0127_bot_group_task_posts`、`0128_demonic_odin`、`0148_schedule_webhook_trigger`、`0165_whole_nemesis` 对应 Meka 的 `0117`、`0129`、`0130`、`0131`、`0151`、`0168`。
