@@ -3430,7 +3430,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           ? 'settings.providers.mekaManaged.needOrganization'
           : effectiveSelected?.connected
             ? null
-            : 'settings.providers.mekaManaged.statusUnknown';
+            : effectiveSelected?.mekaSupplyUnavailableReason === 'identity-not-linked'
+              ? 'remoteWorkspace.error.identityNotLinked'
+              : 'settings.providers.mekaManaged.statusUnknown';
   const mekaSupplyAccountBlocked =
     mekaSupplyStatusKey === 'settings.providers.mekaManaged.needSignIn' ||
     mekaSupplyStatusKey === 'settings.providers.mekaManaged.needOrganization';

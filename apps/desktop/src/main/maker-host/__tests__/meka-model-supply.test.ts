@@ -1420,4 +1420,39 @@ describe('Meka managed Codex provider (unit)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('classifies PSB 403 IDENTITY_NOT_LINKED separately from generic forbidden without leaking body text', async () => {
+    const diagnostics: unknown[] = [];
+    const unlinked = mekaFixture({ onMekaDiagnostic: diagnostic => diagnostics.push(diagnostic) });
+    unlinked.fetch.mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'IDENTITY_NOT_LINKED', message: 'secret-raw-body-do-not-leak' } },
+        { status: 403 },
+      ),
+    );
+    expect(await unlinked.supply.refresh()).toMatchObject({
+      state: 'unavailable',
+      stage: 'psb',
+      reason: 'identity-not-linked',
+    });
+    expect(diagnostics.at(-1)).toEqual({
+      phase: 'psb',
+      event: 'failed',
+      reason: 'identity-not-linked',
+    });
+    expect(JSON.stringify(diagnostics)).not.toContain('secret-raw-body-do-not-leak');
+    const provider = buildMekaManagedProvider(unlinked.supply);
+    const { getMekaManagedProviderUnavailableReason } = await import('../meka-model-provider.js');
+    expect(getMekaManagedProviderUnavailableReason(provider)).toBe('identity-not-linked');
+
+    const genericForbidden = mekaFixture();
+    genericForbidden.fetch.mockResolvedValueOnce(
+      Response.json({ error: { code: 'FORBIDDEN' } }, { status: 403 }),
+    );
+    expect(await genericForbidden.supply.refresh()).toMatchObject({
+      state: 'unavailable',
+      stage: 'psb',
+      reason: 'forbidden',
+    });
+  });
 });

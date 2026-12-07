@@ -47,7 +47,7 @@ export function rememberMekaRejectedKey(rejected: Map<string, number>, fingerpri
 
 type MekaSupplyStage = 'identity' | 'token' | 'psb' | 'models';
 type MekaSupplyFailureReason = 'signed-out' | 'organization-required' | 'scope-changed' |
-  'invalid-url' | 'unauthorized' | 'forbidden' | 'redirect' | 'unavailable' |
+  'invalid-url' | 'unauthorized' | 'forbidden' | 'identity-not-linked' | 'redirect' | 'unavailable' |
   'rate-limited' | 'timeout' | 'malformed' | 'duplicate-model-id' | 'provider-conflict' | 'expired' |
   'owner-catalog-not-ready' | 'invalid-connection-token' | 'invalid-credential' | 'invalid-expiry';
 
@@ -100,6 +100,21 @@ interface MekaSupplyDeps extends MekaPsbModelAccessDeps {
 
 function mekaFailure(stage: MekaSupplyStage, reason: MekaSupplyFailureReason): MekaSupplyFailure {
   return { state: 'unavailable', stage, reason };
+}
+
+const MEKA_PSB_ERROR_BYTES = 4_096;
+
+/** 从 PSB 403 响应体中只提取白名单业务码（不透传原文），无法解析时回退为通用 forbidden。 */
+async function readPsbForbiddenFailureReason(
+  response: Response,
+): Promise<'identity-not-linked' | 'forbidden'> {
+  try {
+    const parsed = mekaObject(await mekaReadJson(response, MEKA_PSB_ERROR_BYTES));
+    const code = mekaObject(parsed?.error)?.code;
+    return code === 'IDENTITY_NOT_LINKED' ? 'identity-not-linked' : 'forbidden';
+  } catch {
+    return 'forbidden';
+  }
 }
 
 /**
@@ -382,6 +397,11 @@ export function createMekaModelSupplyService(deps: MekaSupplyDeps): MekaModelSup
         const supplyFailure = mekaBearerHttpFailure(psbResponse, claim.url);
         if (!supplyFailure) break;
         if (supplyFailure === 'rate-limited' || supplyFailure === 'unavailable') mekaRetryAfter = mekaRetryAfterMs(psbResponse);
+        if (supplyFailure === 'forbidden') {
+          const forbiddenReason = await readPsbForbiddenFailureReason(psbResponse);
+          if (!isCurrent()) return changed();
+          return mekaFailure('psb', forbiddenReason);
+        }
         mekaCancelResponse(psbResponse);
         if (supplyFailure === 'unauthorized') {
           invalidateMekaPsbModelToken(deps, scope, auth.token);

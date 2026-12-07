@@ -15,7 +15,12 @@
 import { connectionArtworkFields, type ConnectionArtwork } from '@cindy/model-providers/branding';
 import type { ProviderPickerModel } from '@cindy/device-link';
 import { createLogger } from '../logger.js';
-import { isMekaManagedProvider, isMekaManagedProviderConnected } from './meka-model-provider.js';
+import {
+  getMekaManagedProviderUnavailableReason,
+  isMekaManagedProvider,
+  isMekaManagedProviderConnected,
+  type MekaManagedUnavailableReason,
+} from './meka-model-provider.js';
 import { mediaErrorForLog } from '../cindy-media/mediaRequestLog.js';
 import { subscriptionProviderContainerName } from '../../shared/subscriptionProviderName.js';
 
@@ -306,11 +311,17 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
     const sourceCatalog = pickerCatalog ?? opts?.getCatalog?.() ?? opts?.catalog ?? deps.getCatalog();
     const catalog = pickerCatalog ?? deps.projectCatalog?.(sourceCatalog, routingCatalog) ?? sourceCatalog;
     const connected: ConnectionState = { xd, anthropic, openai, xai };
+    const mekaUnavailableReasons = new Map<string, MekaManagedUnavailableReason>();
     for (const p of catalog.providers) {
       // 无鉴权供应商无需任何登录或密钥：只要目录声明有效，就可立即参与模型选择。
       // 该规则与 source 无关，覆盖远端目录下发的 built-in/self-hosted 条目。
       if (isMekaManagedProvider(p)) {
-        connected[p.id] = isMekaManagedProviderConnected(p);
+        const isConnected = isMekaManagedProviderConnected(p);
+        connected[p.id] = isConnected;
+        if (!isConnected) {
+          const reason = getMekaManagedProviderUnavailableReason(p);
+          if (reason) mekaUnavailableReasons.set(p.id, reason);
+        }
       } else if (p.auth.method === 'none') {
         connected[p.id] = p.agents.some((agent) => {
           const routing = p.routing[agent];
@@ -436,6 +447,9 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
         ? { subscriptionReadUnavailable: true as const,
           ...(deps.subscriptionReadUnreachable?.(provider.id) ? { subscriptionReadUnreachable: true as const } : {}) } : {}),
       ...(displayModels.has(provider.id) ? { subscriptionDisplayModels: displayModels.get(provider.id) } : {}),
+      ...(mekaUnavailableReasons.has(provider.id)
+        ? { mekaSupplyUnavailableReason: mekaUnavailableReasons.get(provider.id) }
+        : {}),
     };
     }).map(
       (provider) =>

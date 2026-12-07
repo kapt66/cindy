@@ -338,6 +338,13 @@ describe('ProvidersSection — 双栏管理', () => {
     const mekaSection = () => <MemoryRouter initialEntries={['/?connect=meka']}><ProvidersSection /></MemoryRouter>;
     const view = render(mekaSection());
     expect((await screen.findByRole('status')).textContent).toBe('settings.providers.mekaManaged.statusUnknown');
+    // PSB 403 IDENTITY_NOT_LINKED 透传为明确的身份未绑定提示，不再笼统展示连接状态暂不可用。
+    providerSnapshotState.customOverride = { ...mekaProvider, mekaSupplyUnavailableReason: 'identity-not-linked' };
+    view.rerender(mekaSection());
+    expect(screen.getByRole('status').textContent).toBe('remoteWorkspace.error.identityNotLinked');
+    providerSnapshotState.customOverride = mekaProvider;
+    view.rerender(mekaSection());
+    expect(screen.getByRole('status').textContent).toBe('settings.providers.mekaManaged.statusUnknown');
     // 详情头动作区不提供手工连接/改钥，供钥由主进程托管；模型区对齐 Cindy AI 等内置供应商提供刷新按钮。
     const detailActions = screen.getByTestId('provider-detail-actions');
     expect(within(detailActions).queryAllByRole('button')).toHaveLength(0);

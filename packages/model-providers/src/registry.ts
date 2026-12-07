@@ -135,6 +135,8 @@ export interface ProviderView extends Provider {
   availableMediaModelIds?: string[];
   /** Local Desktop settings only. On the Gemini image row, identifies the connection managing its key. */
   geminiImageSettingsConnectionId?: string;
+  /** Local Desktop settings only: safe failure reason when Cindy Meka managed supply is unavailable. */
+  mekaSupplyUnavailableReason?: 'identity-not-linked' | 'forbidden' | 'unauthorized' | 'unavailable';
   /** Non-secret presentation metadata resolved before routing details cross device-link. */
   logoKind?: ProviderLogoKind;
   /** Local/same-account presentation: the user explicitly renamed this built-in/created provider. */

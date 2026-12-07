@@ -143,4 +143,39 @@ describe('remoteWorkspaceStatusStore：引用释放', () => {
     expect(resolveRemoteWorkspaceForSession(SESSION)).toBeNull();
     unsubscribe();
   });
+
+  it('遇到 PSB_IDENTITY_NOT_LINKED 时暂停 15s 背景轮询，窗口聚焦仍会重试并在成功后恢复轮询', async () => {
+    vi.useFakeTimers();
+    const unlinkedErr = Object.assign(
+      new Error('Error invoking remote method: Error: [PSB_IDENTITY_NOT_LINKED] 未关联通讯录'),
+      { code: 'PSB_IDENTITY_NOT_LINKED' },
+    );
+    const bridge = installPsbBridge({
+      refreshWorkspaces: vi.fn(async () => {
+        throw unlinkedErr;
+      }),
+    });
+
+    const release = retainRemoteWorkspaceStatus();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(bridge.refreshWorkspaces).toHaveBeenCalledTimes(1);
+
+    // 多个 15s 轮询周期过去，不再继续高频打 PSB。
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(bridge.refreshWorkspaces).toHaveBeenCalledTimes(1);
+
+    // 管理员绑定或 PSB 自动建档后，用户切回窗口触发聚焦重试并恢复正常轮询。
+    bridge.refreshWorkspaces.mockResolvedValue({ workspaces: [makePsbWorkspace()] });
+    window.dispatchEvent(new Event('focus'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(bridge.refreshWorkspaces).toHaveBeenCalledTimes(2);
+    expect(resolveRemoteWorkspaceForSession(SESSION)).not.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(bridge.refreshWorkspaces).toHaveBeenCalledTimes(3);
+
+    release();
+  });
 });

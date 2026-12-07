@@ -31,7 +31,13 @@ export function getMekaModelSupplyService(): MekaModelSupplyService {
     mekaSupply = createMekaModelSupplyService({
       ...mekaPsbModelDeps, deriveModelsUrl: baseUrl => deriveModelsDiscoveryUrl(baseUrl),
       readMekaProviderGate, onMekaChanged: notifyMekaManagedProviderChanged,
-      onMekaDiagnostic: diagnostic => mekaSupplyLog.debug('Meka model supply', diagnostic),
+      onMekaDiagnostic: diagnostic => {
+        if (diagnostic.event === 'failed') {
+          mekaSupplyLog.warn('Meka model supply failed', diagnostic);
+        } else {
+          mekaSupplyLog.debug('Meka model supply', diagnostic);
+        }
+      },
     });
   }
   return mekaSupply;

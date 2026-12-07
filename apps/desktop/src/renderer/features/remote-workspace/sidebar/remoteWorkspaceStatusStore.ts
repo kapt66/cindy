@@ -81,6 +81,24 @@ let releaseBridgeEvents: (() => void) | null = null;
 let retainCount = 0;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let focusRegistered = false;
+/** 遇到静态身份/鉴权拒绝时暂停 15s 背景轮询，避免每天刷上万条重复报错；切回窗口或显式刷新仍会重试并在成功后恢复。 */
+let pausedPollReason: string | null = null;
+
+const STATIC_AUTH_ERROR_CODES = new Set([
+  'PSB_IDENTITY_NOT_LINKED',
+  'AUTH_REQUIRED',
+  'PSB_AUTH_EXPIRED',
+]);
+
+function extractStaticAuthErrorCode(error: unknown): string | null {
+  if (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string') {
+    const code = (error as { code: string }).code;
+    if (STATIC_AUTH_ERROR_CODES.has(code)) return code;
+  }
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const match = message.match(/\[(PSB_IDENTITY_NOT_LINKED|AUTH_REQUIRED|PSB_AUTH_EXPIRED)\]/);
+  return match ? match[1] : null;
+}
 /**
  * 会话 → 工作区反查的**单次解析缓存**：侧栏同一行会挂两个装饰组件（外链按钮 + 状态徽标），
  * 它们各自调用 `resolveRemoteWorkspaceForSession`，一次渲染就是两次全表扫描。
@@ -211,12 +229,20 @@ export function refreshRemoteWorkspaces(force = false): Promise<void> {
       }
       workspacesById = next;
       loadedAtMs = Date.now();
+      pausedPollReason = null;
       publishListChange(false);
     })
     .catch((error: unknown) => {
       loadedAtMs = Date.now();
+      const staticCode = extractStaticAuthErrorCode(error);
+      const alreadyPausedWithSameCode = staticCode !== null && pausedPollReason === staticCode;
+      if (staticCode !== null) {
+        pausedPollReason = staticCode;
+      }
       publishListChange(true);
-      log.warn('refresh workspaces failed', error);
+      if (!alreadyPausedWithSameCode) {
+        log.warn('refresh workspaces failed', error);
+      }
     })
     .finally(() => {
       inFlight = null;
@@ -309,6 +335,7 @@ export function retainRemoteWorkspaceStatus(): () => void {
     }
     void refreshRemoteWorkspaces(true);
     pollTimer = setInterval(() => {
+      if (pausedPollReason !== null) return;
       void refreshRemoteWorkspaces(true);
     }, POLL_INTERVAL_MS);
     if (typeof window !== 'undefined' && !focusRegistered) {
@@ -338,6 +365,7 @@ export function retainRemoteWorkspaceStatus(): () => void {
     resolveCacheResult = null;
     inFlight = null;
     loadedAtMs = 0;
+    pausedPollReason = null;
     // **清空也要 publish**：否则已经挂着的会话行还拿着旧工作区引用，占用锁/状态标签不会消失
     // （旧实现只在清空前不通知，节点收起后行上残留「使用中」）。
     snapshot = { revision: snapshot.revision + 1, loadFailed: false };
@@ -363,6 +391,7 @@ export function resetRemoteWorkspaceStatusForTest(): void {
   listListeners.clear();
   snapshot = { revision: 0, loadFailed: false };
   loadedAtMs = 0;
+  pausedPollReason = null;
   inFlight = null;
   retainCount = 0;
 }
