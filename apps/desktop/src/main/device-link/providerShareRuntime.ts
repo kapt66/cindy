@@ -181,6 +181,7 @@ import {
 import { getProviderShareUsageStore, installProviderShareUsageStore, providerUsageLocalDay } from './providerShareUsageStore.js';
 import { readDeviceLinkSettings, readLastKnownDeviceNames } from './settings-store.desktop.js';
 import { currentProviderPartyUsageStore, type ProviderPartyUsage } from '../usage/providerPartyUsageStore.js';
+import { resolvePluginEngineModelPrice } from '../usage/pluginEngineModelPrice.js';
 
 const log = createLogger('provider-share');
 
@@ -931,11 +932,18 @@ function createUsageEstimator() {
       return sdkMoney;
     }
     try {
+      const pluginPrice = row.kind === 'acp'
+        ? resolvePluginEngineModelPrice(row.providerId, row.model)
+        : undefined;
       // XD 的实际报价与其他供应商的参考价独立，不能跨来源借价。
-      const pricing = row.providerId === 'xd'
-        ? await (gatewayPricing ??= getGatewayModelPricing())
-        : referenceCatalog(row.day);
-      const price = getModelPriceQuote(pricing, row.providerId, model, agent);
+      const price = pluginPrice ?? getModelPriceQuote(
+        row.providerId === 'xd'
+          ? await (gatewayPricing ??= getGatewayModelPricing())
+          : referenceCatalog(row.day),
+        row.providerId,
+        model,
+        agent,
+      );
       // 与本机记账(resolveTurnCost)一致：非 Anthropic 供应商优先按有效报价重算，
       // Anthropic 仅让用户显式覆写覆盖 SDK 账单事实，其余仍保留 SDK 记录金额。
       if (!sdkMoney || !isOfficialAnthropic || price?.source === 'user-override') {

@@ -38,6 +38,7 @@ import {
   isPureHostRoutedPluginEngine,
   pluginEngineProviderId,
   isPluginEngineEffort,
+  normalizePluginEngineModelPrice,
   type PluginEnginePermissionMode,
   type PluginEnginePrefsInput,
   type PluginEngineView,
@@ -79,11 +80,14 @@ export function pluginEngineModelsOf(harness: PluginHarness): PluginEngineView['
 /** The engine without what only its own computer's settings page shows. */
 function withoutSettingsDetails(view: PluginEngineView): PluginEngineView {
   if (view.declaredName === undefined && view.disabledModels === undefined && view.modelEfforts === undefined
+    && view.modelPrices === undefined && view.priceCurrencies === undefined
     && view.reportedModelDetails === undefined) return view;
   const offered = { ...view };
   delete offered.declaredName;
   delete offered.disabledModels;
   delete offered.modelEfforts;
+  delete offered.modelPrices;
+  delete offered.priceCurrencies;
   delete offered.reportedModelDetails;
   return offered;
 }
@@ -148,6 +152,7 @@ export interface PluginEngineSettings {
   suspended?: true;
   disabledModels?: readonly string[];
   modelEfforts?: PluginEngineView['modelEfforts'];
+  modelPrices?: PluginEngineView['modelPrices'];
 }
 
 /**
@@ -160,6 +165,7 @@ export interface PluginEngineSettingsAccess {
   onChange(listener: () => void): () => void;
 }
 let settingsAccess: PluginEngineSettingsAccess | null = null;
+let allowedPriceCurrenciesAccess: (() => ReadonlyArray<'USD' | 'CNY'>) | null = null;
 
 /**
  * Providers the user took accounts of an engine out into (subscription-account-pools.md
@@ -248,6 +254,8 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
     ...(customName ? { declaredName: declared } : {}),
     ...(disabledModels.length > 0 ? { disabledModels } : {}),
     ...(settings.modelEfforts ? { modelEfforts: settings.modelEfforts } : {}),
+    ...(settings.modelPrices ? { modelPrices: settings.modelPrices } : {}),
+    ...(allowedPriceCurrenciesAccess ? { priceCurrencies: [...allowedPriceCurrenciesAccess()] } : {}),
     ...(harness.accounts ? { accounts: { methods: harness.accounts.methods.map((method) => ({ ...method })) } } : {}),
     ...(harness.hostModelRouting ? {
       hostModelRouting: {
@@ -303,7 +311,7 @@ export function listPluginEngineViewsWithDetails(): PluginEngineView[] {
   return listPluginEngineViews().map(withReportedModelDetails);
 }
 
-const PREFS_FIELDS = new Set(['key', 'name', 'hidden', 'suspended', 'models', 'modelEffort', 'ownerStamp']);
+const PREFS_FIELDS = new Set(['key', 'name', 'hidden', 'suspended', 'models', 'modelEffort', 'modelPrice', 'ownerStamp']);
 
 /** Shape and size check of a settings change; null = not a valid request. */
 function parsePluginEnginePrefsInput(input: unknown): PluginEnginePrefsInput | null {
@@ -338,6 +346,19 @@ function parsePluginEnginePrefsInput(input: unknown): PluginEnginePrefsInput | n
         typeof edit.id !== 'string' || !edit.id.trim() || edit.id.length > 256 ||
         (edit.effort !== null && !isPluginEngineEffort(edit.effort))) return null;
     request.modelEffort = { id: edit.id, effort: edit.effort };
+    if (!isDataOwnerPushStamp(value.ownerStamp)) return null;
+  }
+  if (value.modelPrice !== undefined) {
+    const edit = value.modelPrice as { id?: unknown; price?: unknown } | null;
+    if (!edit || typeof edit !== 'object' || Array.isArray(edit) ||
+        typeof edit.id !== 'string' || !edit.id.trim() || edit.id.length > 256) return null;
+    if (edit.price === null) {
+      request.modelPrice = { id: edit.id, price: null };
+    } else {
+      const normalized = normalizePluginEngineModelPrice(edit.price);
+      if (!normalized) return null;
+      request.modelPrice = { id: edit.id, price: normalized };
+    }
     if (!isDataOwnerPushStamp(value.ownerStamp)) return null;
   }
   if (Object.keys(request).length === 1) return null;
@@ -434,6 +455,10 @@ export interface RegisterPluginEnginesIpcOpts {
    */
   notifyRemoteChanged?(): void;
   isCurrentOwner?(stamp: DataOwnerPushStamp): boolean;
+  /** Currencies allowed when saving plugin model prices (e.g. ['USD'] for USD-only ledgers). */
+  allowedPriceCurrencies?(): ReadonlyArray<'USD' | 'CNY'>;
+  /** Called after a plugin model price is saved or cleared so usage views can refresh. */
+  onPriceChanged?(): void;
 }
 
 const viewListeners = new Set<() => void>();
@@ -462,6 +487,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
   remoteUseAccess = opts.remoteUse ?? null;
   settingsAccess = opts.settings ?? null;
   accountProvidersAccess = opts.accountProviders ?? null;
+  allowedPriceCurrenciesAccess = opts.allowedPriceCurrencies ?? null;
   opts.handle(PLUGIN_ENGINES_INVOKE.LIST, (event, input) => {
     if (remote()) {
       const omitIcons = input && typeof input === 'object' && !Array.isArray(input)
@@ -543,7 +569,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     // Setting something needs an engine this computer lists (and models it lists); undoing always
     // works, also for an engine whose plugin was turned off meanwhile.
     const sets = typeof patch.name === 'string' || patch.hidden === true || patch.suspended === true
-      || patch.models?.disabled === true || Boolean(patch.modelEffort?.effort);
+      || patch.models?.disabled === true || Boolean(patch.modelEffort?.effort) || Boolean(patch.modelPrice?.price);
     if (sets && !harness) throwIpcError('NOT_FOUND', 'The plugin that provides this engine is disabled or removed');
     if (harness && patch.models?.disabled) {
       const listed = new Set(engineModels(harness).map((model) => model.id));
@@ -555,6 +581,15 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
         throwIpcError('INVALID_PARAMS', 'The plugin does not offer this level for the model');
       }
     }
+    if (harness && patch.modelPrice?.price) {
+      const { id, price } = patch.modelPrice;
+      if (!engineModels(harness).some(model => model.id === id)) {
+        throwIpcError('INVALID_PARAMS', 'Unknown plugin engine model');
+      }
+      if (allowedPriceCurrenciesAccess && !allowedPriceCurrenciesAccess().includes(price.currency)) {
+        throwIpcError('INVALID_PARAMS', 'Price currency is not allowed for the active ledger');
+      }
+    }
     // The default provider name is the default, not a custom display name to remember.
     if (harness && engineKey === key && patch.name === defaultProviderNameOf(harness)) patch.name = null;
     try {
@@ -562,6 +597,13 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     } catch {
       // The store's own errors can name files of this computer; they stay in main's log.
       throwIpcError('INTERNAL', 'Plugin engine settings could not be saved');
+    }
+    if (patch.modelPrice !== undefined) {
+      try {
+        opts.onPriceChanged?.();
+      } catch {
+        // Isolate pricing broadcast failures from saving the local setting.
+      }
     }
     publish();
     const updated = harness ? listPluginEngineViews().find((view) => view.key === key) : undefined;
@@ -620,5 +662,6 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     remoteUseAccess = null;
     settingsAccess = null;
     accountProvidersAccess = null;
+    allowedPriceCurrenciesAccess = null;
   };
 }

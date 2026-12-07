@@ -1339,6 +1339,116 @@ describe('guest provider access and usage', () => {
     }
   });
 
+  // Unit: host strips spoofed sharedTurnValue from plugin events and attaches host-estimated sharedTurnValue for guest ACP turns only.
+  it('strips spoofed sharedTurnValue and attaches host-estimated sharedTurnValue on guest ACP prompt_end events', async () => {
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const spoofedDone = {
+      type: 'done',
+      data: {
+        type: 'acp/prompt_end',
+        usageModel: 'gemini-4-neon',
+        usage: { inputTokens: 1_000_000, outputTokens: 100_000, cacheReadTokens: 0, cacheCreationTokens: 0 },
+        sharedTurnValue: { amount: 999, currency: 'USD' },
+      },
+    } as unknown as AgentEvent;
+    const estimateTurn = vi.fn(() => ({ amount: 3, currency: 'USD' as const }));
+    const makeAcpHandle = (input: Parameters<NonNullable<Parameters<typeof createRemoteAgentHost>[0]['pluginEngines']>['start']>[0]): AgentSessionHandle => {
+      const queued: AgentEvent[] = [spoofedDone];
+      return {
+        id: `acp-${input.hostSessionId}`,
+        agentKind: 'acp',
+        model: input.options.model,
+        async send() {},
+        async steer() {},
+        async abort() {},
+        async close() {},
+        events: () => ({
+          [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
+            next: () => queued.length > 0
+              ? Promise.resolve({ value: queued.shift()!, done: false })
+              : new Promise<IteratorResult<AgentEvent>>(() => undefined),
+          }),
+        }),
+        getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        setInteractionResolver() {},
+      };
+    };
+    const host = makeHost([], {
+      pluginEngines: {
+        canUse: () => true,
+        isOffered: (id) => id === providerId,
+        estimateTurn,
+        start: async (input) => {
+          for (const [id, method] of [[1, 'initialize'], [2, 'tools/list']] as const) {
+            const response = await fetch(`${input.tunnel.url}/mcp/cindy_exec`, {
+              method: 'POST',
+              headers: { authorization: `Bearer ${input.tunnel.token}`, 'content-type': 'application/json' },
+              body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
+            });
+            await response.arrayBuffer();
+          }
+          return makeAcpHandle(input);
+        },
+      },
+    });
+    try {
+      await host.handle(GUEST, {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'acp',
+        payload: { json: openPayload('task-guest-acp-value', { options: { model: 'gemini-4-neon', providerId } }) },
+      });
+      await host.handle(OWNER, {
+        op: 'open',
+        runId: RUN_2,
+        agentKind: 'acp',
+        payload: { json: openPayload('task-owner-acp-value', { options: { model: 'gemini-4-neon', providerId } }) },
+      });
+      const replied = new Set<string>();
+      const doneEventFor = async (controller: string, runId: string) => {
+        let found: Record<string, unknown> | undefined;
+        await vi.waitFor(async () => {
+          const poll = await host.handle(controller, { op: 'poll', runs: [{ runId, cursor: 0 }], waitMs: 0 }) as {
+            runs: Array<{ data?: string }>;
+          };
+          const raw = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+          const lines = raw.split('\n').filter(Boolean).map(line => JSON.parse(line) as {
+            t?: string;
+            requestId?: string;
+            request?: { path?: string };
+            event?: { type?: string; data?: Record<string, unknown> };
+          });
+          for (const entry of lines) {
+            if (entry.t === 'request' && entry.requestId && !replied.has(entry.requestId)) {
+              replied.add(entry.requestId);
+              const isExec = entry.request?.path === '/mcp/cindy_exec';
+              await host.handle(controller, {
+                op: 'reply',
+                runId,
+                requestId: entry.requestId,
+                payload: {
+                  json: isExec
+                    ? { type: 'http', status: 200, headers: [['content-type', 'application/json']], body: b64(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} })) }
+                    : { type: 'http', status: 404, headers: [] },
+                },
+              });
+            }
+          }
+          found = lines.find(entry => entry.t === 'event' && entry.event?.type === 'done')?.event?.data;
+          expect(found).toBeDefined();
+        }, { timeout: 5_000 });
+        return found!;
+      };
+      const guestDone = await doneEventFor(GUEST, RUN_1);
+      const ownerDone = await doneEventFor(OWNER, RUN_2);
+      expect(guestDone.sharedTurnValue).toEqual({ amount: 3, currency: 'USD' });
+      expect(ownerDone).not.toHaveProperty('sharedTurnValue');
+      expect(estimateTurn).toHaveBeenCalledTimes(1);
+    } finally {
+      await host.dispose();
+    }
+  });
+
   it('does not record a late turn after the account changed', async () => {
     const done = {
       type: 'done',

@@ -34,6 +34,7 @@ import { getModelUsageSince } from '../../../desktop/src/main/localDb/dailyModel
 import { getSessionUsageSince, getUsageTaskMeta } from '../../../desktop/src/main/localDb/dailySessionUsage.js';
 import { readRemoteBotSessionAccessBatch } from '../../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
+import { resolvePluginEngineModelPrice } from '../../../desktop/src/main/usage/pluginEngineModelPrice.js';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { readCodexLocalAuthState } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
 import {
@@ -506,6 +507,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
       getGatewayModelPricing: () => usagePorts?.readGatewayModelPricing?.() ?? Promise.resolve(null),
       getReferenceModelPricing: () => usagePorts?.readReferenceModelPricing?.() ?? getReferenceModelPricing(),
       getModelPriceOverridesSnapshot: readModelPriceOverridesSnapshot,
+      getPluginEngineModelPrice: resolvePluginEngineModelPrice,
       isModelPricingRefreshInFlight: () => usagePorts?.isModelPricingRefreshInFlight?.() ?? false,
       todayKey: () => localDayKey(),
     },

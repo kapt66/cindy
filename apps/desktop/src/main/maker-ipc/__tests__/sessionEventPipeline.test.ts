@@ -3180,6 +3180,49 @@ describe('usage through the production event pipeline', () => {
     }
   });
 
+  // Production entry: handleSessionEvent (shared guest ACP prompt_end with verified sharedTurnValue); unit.
+  it('writes verified sharedTurnValue onto guest ACP assistant messages and ignores unbound payloads', async () => {
+    const device = 'share:share-1';
+    for (const scenario of ['verified', 'unbound'] as const) {
+      effects.fn('recordSchedulerTurnCost').mockClear();
+      effects.fn('recordTurnUsageOnMessage').mockClear();
+      const h = harness(undefined, 'acp');
+      Object.defineProperty(h.session, 'agentDeviceId', { value: device });
+      try {
+        effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('acp-guest-row');
+        const raw: AgentEvent = {
+          type: 'done',
+          sessionTurnGeneration: 1,
+          data: {
+            type: 'acp/prompt_end',
+            status: 'completed',
+            usageModel: 'gemini-4-neon',
+            usage: { inputTokens: 1000, outputTokens: 180, cacheReadTokens: 200, cacheCreationTokens: 0 },
+            sharedTurnValue: { amount: 0.35, currency: 'USD' },
+          },
+        };
+        h.emit(scenario === 'verified' ? acceptSharedTurnValue(raw, 'task', device) : raw);
+        await vi.advanceTimersByTimeAsync(0);
+        if (scenario === 'verified') {
+          expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            sessionId: 'task',
+            clientId: 'acp-guest-row',
+            requireMessage: true,
+            actualAmounts: [],
+            money: expect.objectContaining({ amount: 0.35, currency: 'USD', kind: 'value-estimate' }),
+            estimatedAmounts: [expect.objectContaining({ amount: 0.35, currency: 'USD', kind: 'value-estimate' })],
+          }));
+          expect(effects.fn('recordTurnUsageOnMessage')).not.toHaveBeenCalled();
+        } else {
+          expect(effects.fn('recordSchedulerTurnCost')).not.toHaveBeenCalled();
+          expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        await h.dispose();
+      }
+    }
+  });
+
   const tokens = { inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0 };
   const segment = { ...tokens, model: 'test-model', priceVariant: 'standard' };
   function usage(source: 'codex' | 'pi') {

@@ -23,6 +23,7 @@ import {
   getReferenceModelPricing,
   readModelPriceOverridesSnapshot,
 } from './referenceModelPricing';
+import { resolvePluginEngineModelPrice } from './pluginEngineModelPrice.js';
 import { getPeerUsageSync } from './peerUsageSync';
 import {
   createCachedUsageHistoryReader,
@@ -77,6 +78,7 @@ const defaultDeps: UsageHistoryDeps = {
   getGatewayModelPricing,
   getReferenceModelPricing,
   getModelPriceOverridesSnapshot: readModelPriceOverridesSnapshot,
+  getPluginEngineModelPrice: resolvePluginEngineModelPrice,
   isModelPricingRefreshInFlight,
   todayKey: () => localDayKey(),
 };

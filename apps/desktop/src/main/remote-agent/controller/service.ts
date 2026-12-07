@@ -32,6 +32,7 @@ import {
   LOCAL_AGENT_CLIENT,
   AgentStartupStoppedError,
   AgentStartupResourcesReleasedError,
+  isTerminalAgentErrorEvent,
   isolatedBotProfile,
   resolveAllowedManagedSkills,
   snapshotManagedSkillGrants,
@@ -953,6 +954,14 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
             ? acceptSharedTurnValue(mapped, sessionId, input.deviceId) : mapped;
         };
       },
+      ...(pluginEngine && sessionId && initialShareId && initialAccessEpoch !== undefined ? {
+        mapPluginEvent: (event: AgentEvent) =>
+          (event.type === 'done' || isTerminalAgentErrorEvent(event))
+          && activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending()
+          && providerShareAccessEpoch(initialShareId) === initialAccessEpoch
+            ? acceptSharedTurnValue(event, sessionId, input.deviceId)
+            : event,
+      } : {}),
       newId: randomUUID,
       log: {
         debug: (message, fields) => startupLog.debug(message, fields),

@@ -22,7 +22,12 @@
  * writes changes when a plugin engine is renamed, hidden or turned off. The engine's 「允许被远程调用」
  * switch stays where it was (remote-provider-access-store, keyed by the task `providerId`).
  */
-import { isPluginEngineEffort, type PluginEnginePrefsInput, type PluginEngineView } from '../../shared/pluginEngines.js';
+import {
+  isPluginEngineEffort,
+  normalizePluginEngineModelPrice,
+  type PluginEnginePrefsInput,
+  type PluginEngineView,
+} from '../../shared/pluginEngines.js';
 import { ownerScopedPath as ownerScopedUserDataPath } from '../ownerContext.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import {
@@ -37,6 +42,7 @@ export interface PluginEnginePrefs {
   suspended?: true;
   disabledModels?: string[];
   modelEfforts?: PluginEngineView['modelEfforts'];
+  modelPrices?: PluginEngineView['modelPrices'];
 }
 
 export interface PluginEnginePrefsPatch {
@@ -47,6 +53,7 @@ export interface PluginEnginePrefsPatch {
   /** Turns these models off or on again; other models keep their state. */
   models?: { ids: readonly string[]; disabled: boolean };
   modelEffort?: PluginEnginePrefsInput['modelEffort'];
+  modelPrice?: PluginEnginePrefsInput['modelPrice'];
 }
 
 interface PluginEnginePrefsFile {
@@ -99,6 +106,19 @@ function normalizeModelEfforts(raw: unknown): NonNullable<PluginEnginePrefs['mod
     .slice(0, PLUGIN_ENGINE_PREFS_MODELS_MAX));
 }
 
+function normalizeModelPrices(raw: unknown): NonNullable<PluginEnginePrefs['modelPrices']> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries: Array<[string, NonNullable<ReturnType<typeof normalizePluginEngineModelPrice>>]> = [];
+  for (const [id, value] of Object.entries(raw)) {
+    if (!id.trim() || id.length > PLUGIN_ENGINE_PREFS_MODEL_ID_MAX) continue;
+    const normalized = normalizePluginEngineModelPrice(value);
+    if (!normalized) continue;
+    entries.push([id, normalized]);
+    if (entries.length >= PLUGIN_ENGINE_PREFS_MODELS_MAX) break;
+  }
+  return Object.fromEntries(entries);
+}
+
 /** Keeps only explicit choices: an entry that says nothing is dropped. */
 function normalizeEntry(raw: unknown): PluginEnginePrefs | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -106,12 +126,14 @@ function normalizeEntry(raw: unknown): PluginEnginePrefs | null {
   const name = normalizeName(value.name);
   const disabledModels = normalizeModels(value.disabledModels);
   const modelEfforts = normalizeModelEfforts(value.modelEfforts);
+  const modelPrices = normalizeModelPrices(value.modelPrices);
   const entry: PluginEnginePrefs = {
     ...(name ? { name } : {}),
     ...(value.hidden === true ? { hidden: true as const } : {}),
     ...(value.suspended === true ? { suspended: true as const } : {}),
     ...(disabledModels.length > 0 ? { disabledModels } : {}),
     ...(Object.keys(modelEfforts).length ? { modelEfforts } : {}),
+    ...(Object.keys(modelPrices).length ? { modelPrices } : {}),
   };
   return Object.keys(entry).length > 0 ? entry : null;
 }
@@ -182,6 +204,19 @@ function applyPatch(current: PluginEnginePrefs, patch: PluginEnginePrefsPatch): 
     else entries.set(id, effort);
     if (entries.size > PLUGIN_ENGINE_PREFS_MODELS_MAX) throw new Error('Too many saved plugin model levels');
     next.modelEfforts = Object.fromEntries(entries);
+  }
+  if (patch.modelPrice) {
+    const { id, price } = patch.modelPrice;
+    const entries = new Map(Object.entries(current.modelPrices ?? {}));
+    if (price === null) {
+      entries.delete(id);
+    } else {
+      const normalized = normalizePluginEngineModelPrice(price);
+      if (!normalized) throw new Error('Invalid plugin model price');
+      entries.set(id, normalized);
+    }
+    if (entries.size > PLUGIN_ENGINE_PREFS_MODELS_MAX) throw new Error('Too many saved plugin model prices');
+    next.modelPrices = Object.fromEntries(entries);
   }
   return normalizeEntry(next);
 }

@@ -114,6 +114,11 @@ vi.mock('../../usage/referenceModelPricing.js', () => ({
   getReferenceModelPricing: usageStores.referencePricing,
   readModelPriceOverridesSnapshot: usageStores.priceOverrides,
 }));
+const pluginEnginePrefsByKey = vi.hoisted(() => new Map<string, Record<string, unknown>>());
+vi.mock('../../maker-host/plugin-engine-prefs-store.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../maker-host/plugin-engine-prefs-store.js')>(),
+  readPluginEnginePrefs: (key: string) => pluginEnginePrefsByKey.get(key) ?? {},
+}));
 vi.mock('../../usage/providerPartyUsageStore.js', () => ({
   currentProviderPartyUsageStore: () => ({ history: usageStores.ownHistory }),
 }));
@@ -941,6 +946,48 @@ describe('provider share usage estimates', () => {
     for (const usage of [result.self, result.relays[0]!, result.members[0]!]) {
       expect(usage.days[0]?.amount?.amount).toBeCloseTo(0.0034, 8);
       expect(usage.days[0]?.amount?.currency).toBe('USD');
+    }
+  });
+
+  it('prices shared ACP plugin usage for self and members from local plugin model prices', async () => {
+    pluginEnginePrefsByKey.clear();
+    const providerId = 'acp-plugin:antigravity:agy';
+    const acpRow = {
+      ...historyRow(0, 'gemini-4-neon'),
+      providerId,
+      kind: 'acp',
+      inputTokens: 1_000_000,
+      outputTokens: 100_000,
+      cacheReadTokens: 2_000_000,
+      cacheCreateTokens: 0,
+      sdkCostUsd: 0,
+    };
+    usageStores.ownHistory.mockReturnValue({
+      self: { lastUsedAt: null, days: [acpRow] },
+      relays: [],
+    });
+    host.snapshot.mockReturnValue([{ providerId, shareId: 's-acp', members: [{ memberId: 'm1' }] }]);
+    usageStores.memberHistory.mockReturnValue([{ shareId: 's-acp', memberId: 'm1', lastUsedAt: null, days: [acpRow] }]);
+
+    // Without a configured price, both self and member stay unestimated (null).
+    const before = await executeProviderShareManagementCommand({ action: 'usage-history', providerId }) as ProviderUsageHistoryView;
+    expect(before.self.days[0]?.amount).toBeNull();
+    expect(before.members[0]?.days[0]?.amount).toBeNull();
+
+    // After configuring a local price on the sharer's computer, both self and member rows estimate immediately.
+    pluginEnginePrefsByKey.set('antigravity:agy', {
+      modelPrices: {
+        'gemini-4-neon': { currency: 'USD', inputPerMtok: 2, outputPerMtok: 10, cacheReadPerMtok: 0.5 },
+      },
+    });
+    try {
+      const after = await executeProviderShareManagementCommand({ action: 'usage-history', providerId }) as ProviderUsageHistoryView;
+      for (const usage of [after.self, after.members[0]!]) {
+        expect(usage.days[0]?.amount?.amount).toBeCloseTo(4, 8);
+        expect(usage.days[0]?.amount?.currency).toBe('USD');
+      }
+    } finally {
+      pluginEnginePrefsByKey.clear();
     }
   });
 

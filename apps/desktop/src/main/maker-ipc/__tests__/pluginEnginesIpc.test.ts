@@ -117,7 +117,10 @@ let disposers: Array<() => void> = [];
 let caseIndex = 0;
 
 /** The channel handlers as the main window (or, with `deviceLink`, another device) reaches them. */
-function register(harnesses: PluginHarness[] = [dsh()]) {
+function register(
+  harnesses: PluginHarness[] = [dsh()],
+  extra: { allowedPriceCurrencies?: () => ReadonlyArray<'USD' | 'CNY'>; onPriceChanged?: () => void } = {},
+) {
   host.owner = `account-${caseIndex += 1}`;
   host.harnesses = harnesses;
   const handlers = new Map<string, (event: unknown, input?: unknown) => unknown>();
@@ -133,6 +136,8 @@ function register(harnesses: PluginHarness[] = [dsh()]) {
     remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
     settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
     isCurrentOwner: (stamp) => stamp.dataOwnerId === host.owner && stamp.ownerGeneration === 1,
+    ...(extra.allowedPriceCurrencies ? { allowedPriceCurrencies: extra.allowedPriceCurrencies } : {}),
+    ...(extra.onPriceChanged ? { onPriceChanged: extra.onPriceChanged } : {}),
   }));
   const invoke = (channel: string, input?: unknown) => handlers.get(channel)!({}, input);
   return {
@@ -258,6 +263,50 @@ describe('plugin engines with the settings from Settings → Model providers', (
     expect(other).not.toHaveProperty('modelEfforts');
     expect(other?.models[0]?.defaultEffort).toBe('high');
     expect(other?.models[0]).not.toHaveProperty('declaredDefaultEffort');
+    expect(readPluginEnginePrefs(KEY)).toEqual({});
+  });
+
+  // Unit: real settings IPC and owner-scoped file persist per-model prices locally and strip them from remote views.
+  it('persists and clears a per-model price estimate, enforcing ledger currencies and stripping remote views', async () => {
+    const onPriceChanged = vi.fn();
+    const ipc = register([dsh()], {
+      allowedPriceCurrencies: () => ['USD'],
+      onPriceChanged,
+    });
+    const ownerStamp = { dataOwnerId: host.owner, ownerGeneration: 1 };
+    const price = { currency: 'USD' as const, inputPerMtok: 2.5, outputPerMtok: 12, cacheReadPerMtok: 0.25 };
+    await expect(ipc.set({
+      key: KEY,
+      ownerStamp,
+      modelPrice: { id: 'unknown-model', price },
+    })).rejects.toThrow('INVALID_PARAMS');
+    await expect(ipc.set({
+      key: KEY,
+      ownerStamp,
+      modelPrice: { id: 'deepseek-v4', price: { ...price, currency: 'CNY' } },
+    })).rejects.toThrow('INVALID_PARAMS');
+    await expect(ipc.set({
+      key: KEY,
+      ownerStamp: { ...ownerStamp, ownerGeneration: 0 },
+      modelPrice: { id: 'deepseek-v4', price },
+    })).rejects.toThrow('PERMISSION_DENIED');
+
+    await ipc.set({ key: KEY, ownerStamp, modelPrice: { id: 'deepseek-v4', price } });
+    expect(onPriceChanged).toHaveBeenCalledTimes(1);
+    expect(ipc.list()[0]).toMatchObject({
+      modelPrices: { 'deepseek-v4': price },
+      priceCurrencies: ['USD'],
+    });
+    expect(JSON.parse(fs.readFileSync(ipc.prefsFile(), 'utf8')).engines[KEY]).toEqual({
+      modelPrices: { 'deepseek-v4': price },
+    });
+    const remote = ipc.listFromAnotherDevice()[0];
+    expect(remote).not.toHaveProperty('modelPrices');
+    expect(remote).not.toHaveProperty('priceCurrencies');
+
+    const cleared = await ipc.set({ key: KEY, ownerStamp, modelPrice: { id: 'deepseek-v4', price: null } });
+    expect(onPriceChanged).toHaveBeenCalledTimes(2);
+    expect(cleared).not.toHaveProperty('modelPrices');
     expect(readPluginEnginePrefs(KEY)).toEqual({});
   });
 

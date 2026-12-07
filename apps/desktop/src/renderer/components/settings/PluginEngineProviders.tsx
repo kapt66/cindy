@@ -473,6 +473,8 @@ function EngineModels({ engine }: { engine: PluginEngineView }) {
           customized={Object.hasOwn(engine.modelEfforts ?? {}, currentModel.id)}
           enabled={Boolean(enabledModel)}
           visibilityBusy={pendingIds.includes(currentModel.id)}
+          savedPrice={engine.modelPrices?.[currentModel.id]}
+          allowedCurrencies={engine.priceCurrencies}
           onToggle={next => setModelEnabled(currentModel.id, next)}
           onSave={effort => {
             if (!isDataOwnerGenerationCurrent(owner)) return Promise.resolve(false);
@@ -481,6 +483,14 @@ function EngineModels({ engine }: { engine: PluginEngineView }) {
               modelEffort: { id: currentModel.id, effort },
               ownerStamp,
             }, t('settings.providers.models.accessWriteFailed'));
+          }}
+          onSavePrice={price => {
+            if (!isDataOwnerGenerationCurrent(owner)) return Promise.resolve(false);
+            return writePluginEnginePrefs(pageApi, {
+              key: engine.key,
+              modelPrice: { id: currentModel.id, price },
+              ownerStamp,
+            }, t('settings.providers.models.priceOverride.saveFailed'));
           }}
           onClose={() => setOpened(undefined)}
           onCloseAutoFocus={event => {

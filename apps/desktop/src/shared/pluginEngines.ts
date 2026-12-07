@@ -44,6 +44,49 @@ export function isPluginEngineEffort(value: unknown): value is PluginEngineEffor
   return typeof value === 'string' && (PLUGIN_ENGINE_EFFORTS as readonly string[]).includes(value);
 }
 
+/** Local per-million-token price estimate saved for one model of a plugin engine. */
+export interface PluginEngineModelPrice {
+  currency: 'USD' | 'CNY';
+  inputPerMtok: number;
+  outputPerMtok: number;
+  cacheReadPerMtok?: number | null;
+  cacheCreatePerMtok?: number | null;
+}
+
+const PLUGIN_ENGINE_PRICE_FIELDS = new Set([
+  'currency',
+  'inputPerMtok',
+  'outputPerMtok',
+  'cacheReadPerMtok',
+  'cacheCreatePerMtok',
+]);
+
+function isFiniteNonNegativeNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+/** Validates and normalizes a plugin model price quote; returns null when malformed. */
+export function normalizePluginEngineModelPrice(raw: unknown): PluginEngineModelPrice | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  if (Object.keys(value).some((field) => !PLUGIN_ENGINE_PRICE_FIELDS.has(field))) return null;
+  if (value.currency !== 'USD' && value.currency !== 'CNY') return null;
+  if (!isFiniteNonNegativeNumber(value.inputPerMtok) || !isFiniteNonNegativeNumber(value.outputPerMtok)) {
+    return null;
+  }
+  const cacheRead = value.cacheReadPerMtok;
+  const cacheCreate = value.cacheCreatePerMtok;
+  if (cacheRead !== undefined && cacheRead !== null && !isFiniteNonNegativeNumber(cacheRead)) return null;
+  if (cacheCreate !== undefined && cacheCreate !== null && !isFiniteNonNegativeNumber(cacheCreate)) return null;
+  return {
+    currency: value.currency,
+    inputPerMtok: value.inputPerMtok,
+    outputPerMtok: value.outputPerMtok,
+    ...(cacheRead !== undefined && cacheRead !== null ? { cacheReadPerMtok: cacheRead } : {}),
+    ...(cacheCreate !== undefined && cacheCreate !== null ? { cacheCreatePerMtok: cacheCreate } : {}),
+  };
+}
+
 /** Live facts for the local settings page only. */
 export interface PluginEngineReportedModelDetails {
   modelId: string;
@@ -156,6 +199,10 @@ export interface PluginEngineView {
   reportedModelDetails?: PluginEngineReportedModelDetails[];
   /** Explicit per-model reasoning defaults, for settings on this computer. */
   modelEfforts?: Readonly<Partial<Record<string, PluginEngineEffort>>>;
+  /** Explicit per-model API price estimates (per MTok), for settings on this computer. */
+  modelPrices?: Readonly<Partial<Record<string, PluginEngineModelPrice>>>;
+  /** Currencies allowed when saving `modelPrices` on this computer. */
+  priceCurrencies?: ReadonlyArray<'USD' | 'CNY'>;
   /**
    * 2026-11-23 (subscription-account-pools.md 插件引擎的账号): the plugin reports this engine's
    * account; with sign-in methods, Cindy can add accounts to it. Absent on older hosts and plugins.
@@ -197,6 +244,8 @@ export interface PluginEnginePrefsInput {
   models?: { ids: string[]; disabled: boolean };
   /** A null effort restores the plugin's default for this model. */
   modelEffort?: { id: string; effort: PluginEngineEffort | null };
+  /** A null price clears the local estimate for this model. */
+  modelPrice?: { id: string; price: PluginEngineModelPrice | null };
 }
 
 /** Longest display name the user can give an engine (a plugin's declared name has the same bound). */
@@ -268,6 +317,9 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
     delete offered.suspended;
     delete offered.declaredName;
     delete offered.disabledModels;
+    delete offered.modelEfforts;
+    delete offered.modelPrices;
+    delete offered.priceCurrencies;
     return isPluginEngineOfferedRemotely(offered) ? [offered] : [];
   });
 }

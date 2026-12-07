@@ -75,7 +75,7 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
-import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
+import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, isTerminalAgentErrorEvent, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
 import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 
 import { EXEC_SERVER_WS_PATH } from '../controller/execServerRelay';
@@ -292,6 +292,7 @@ export interface RemoteAgentHostDeps {
     supportsHostToolsOnly?(providerId: string): boolean;
     isOffered(providerId: string, controller: string, model?: string): boolean;
     start(input: PluginEngineHostedStartInput): Promise<AgentSessionHandle>;
+    estimateTurn?(providerId: string, event: AgentEvent): import('../sharedTurnValue.js').SharedTurnValue | undefined;
   };
   startHosted(input: HostedStartInput): Promise<AgentSessionHandle>;
   forkHosted?(kind: RemoteAgentKind, options: ForkSdkSessionOptions): Promise<ForkSdkSessionResult>;
@@ -2674,7 +2675,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (run.closing) break;
         // Only this host can attach a shared value to a local engine event.
         let event = nativeEvent;
-        if (event.type === 'done' && event.source === 'codex' && event.data && typeof event.data === 'object'
+        if ((event.type === 'done' || isTerminalAgentErrorEvent(event))
+          && (event.source === 'codex' || run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND)
+          && event.data && typeof event.data === 'object'
           && 'sharedTurnValue' in event.data) {
           const { sharedTurnValue: _discarded, ...data } = event.data;
           event = { ...event, data };
@@ -2751,6 +2754,18 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                   pricedNativeTurns.add(turnId);
                   outgoing = { ...event, data: { ...data, sharedTurnValue } };
                 }
+              }
+            } catch {
+              // Pricing is optional. A failed local lookup must still deliver the original terminal.
+            }
+          } else if (run.trust === 'guest' && run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND
+            && (event.type === 'done' || isTerminalAgentErrorEvent(event))
+            && event.turnScope !== 'background' && !event.agentMeta?.parentUuid
+            && data?.type === 'acp/prompt_end' && run.providerId && deps.pluginEngines?.estimateTurn) {
+            try {
+              const sharedTurnValue = deps.pluginEngines.estimateTurn(run.providerId, event);
+              if (sharedTurnValue) {
+                outgoing = { ...event, data: { ...data, sharedTurnValue } };
               }
             } catch {
               // Pricing is optional. A failed local lookup must still deliver the original terminal.

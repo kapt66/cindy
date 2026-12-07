@@ -613,6 +613,41 @@ describe('readUsageHistoryWith', () => {
     expect(widget?.models).toEqual([{ name: 'Gemini 4 Hydrogen', harness: 'acp' }, { name: 'other-model', harness: 'pi' }]);
   });
 
+  it('estimates historical ACP rows from configured plugin model prices when available', async () => {
+    const result = await readUsageHistoryWith(makeDeps({
+      getModelUsageSince: async () => [
+        {
+          ...modelRow(TODAY, 'acp', 'gemini-4-neon', actual(0), {
+            inputTokens: 1_000_000,
+            outputTokens: 100_000,
+            cacheReadTokens: 2_000_000,
+          }),
+          providerId: 'acp-plugin:antigravity:agy',
+          acpMissingPrice: true,
+        },
+      ],
+      getPluginEngineModelPrice: (providerId, modelId) => (
+        providerId === 'acp-plugin:antigravity:agy' && modelId === 'gemini-4-neon'
+          ? {
+              providerId,
+              modelId,
+              currency: 'USD',
+              source: 'user-override',
+              approximate: true,
+              inputPerMtok: 2,
+              outputPerMtok: 10,
+              cacheReadPerMtok: 0.5,
+            }
+          : undefined
+      ),
+    }));
+    const acpRows = result.modelDaily.filter(r => r.agentKind === 'acp');
+    expect(acpRows).toHaveLength(1);
+    expect(acpRows[0]).toMatchObject({ acpHasEstimate: true, acpMissingPrice: false });
+    expect(acpRows[0]!.money.amount).toBeCloseTo(4, 8);
+    expect(result.models.find(r => r.agentKind === 'acp')?.estimatedMoney?.amount).toBeCloseTo(4, 8);
+  });
+
   it('keeps media fees in actual totals and model detail without inventing chat tokens', async () => {
     const money = actual(1.25);
     const result = await readUsageHistoryWith(makeDeps({

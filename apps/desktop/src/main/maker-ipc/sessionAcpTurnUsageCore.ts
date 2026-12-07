@@ -1,12 +1,17 @@
 import { isTerminalAgentErrorEvent, type AgentEvent, type Session } from '@cindy/maker-core';
-import type { RegionalMoney } from '../../shared/regionalMoney.js';
+import { sumMoneyByCurrency, type RegionalMoney } from '../../shared/regionalMoney.js';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
+import { sharedTurnReceipt } from '../remote-agent/sharedTurnValue.js';
+import { resolvePluginEngineModelPrice } from '../usage/pluginEngineModelPrice.js';
+import { computePriceQuoteTurnMoney } from '../usage/turnCostCalculator.js';
 import { mayRecordTurnUsage } from '../usage/turnUsageAdmission.js';
 import {
+  broadcastSchedulerChanged,
   rebroadcastTodaySpend,
   recordModelTurnUsage,
+  recordSchedulerTurnCost,
   recordSubscriptionCapacityTurn,
   recordTurnUsageOnMessage,
 } from './turnUsagePorts.js';
@@ -102,6 +107,27 @@ export function recordSessionAcpTurnUsage(
     lastRecordedGeneration.set(session, generation);
   }
 
+  const acpProviderId = pluginEngine?.providerId ?? getSessionProvider(session.id) ?? undefined;
+  const acpProviderName = pluginEngine?.engineName?.trim() || undefined;
+  if (!session.agentDeviceId && acpProviderId) {
+    deltas = deltas.map((delta) => {
+      if (delta.model === 'unknown') return delta;
+      const configured = resolvePluginEngineModelPrice(acpProviderId, delta.model);
+      const estimated = configured
+        ? computePriceQuoteTurnMoney(
+            {
+              inputTokens: delta.inputTokensDelta,
+              outputTokens: delta.outputTokensDelta,
+              cacheReadTokens: delta.cacheReadTokensDelta,
+              cacheCreateTokens: delta.cacheCreateTokensDelta,
+            },
+            configured,
+          )
+        : null;
+      return estimated ? { ...delta, money: estimated } : delta;
+    });
+  }
+
   const scope = captureDataOwnerBroadcastScope();
   // ACP has already separated cache tokens from input in the prompt response.
   if (!mayRecordTurnUsage()) return;
@@ -144,8 +170,6 @@ export function recordSessionAcpTurnUsage(
 
   if (!isPromptEnd || !turnAssistantPersistId) return;
   const models = deltas.map(delta => delta.model).filter(model => model !== 'unknown');
-  const acpProviderId = pluginEngine?.providerId ?? getSessionProvider(session.id) ?? undefined;
-  const acpProviderName = pluginEngine?.engineName?.trim() || undefined;
   const turnUsageDetails = buildTurnUsageDetails({
     ...(acpProviderId ? { providerId: acpProviderId } : {}),
     ...(acpProviderName ? { providerName: acpProviderName } : {}),
@@ -161,6 +185,30 @@ export function recordSessionAcpTurnUsage(
     trace: data.generationTrace,
   });
   if (!turnUsageDetails) return;
+  const receipt = session.agentDeviceId ? sharedTurnReceipt(event, session.id, session.agentDeviceId) : undefined;
+  const estimatedAmounts = receipt?.money
+    ? [receipt.money]
+    : sumMoneyByCurrency(
+        deltas
+          .map((delta) => delta.money)
+          .filter((money): money is RegionalMoney => Boolean(money && money.amount > 0)),
+      );
+  const messageMoney = estimatedAmounts[0];
+  if (messageMoney && messageMoney.amount > 0) {
+    void recordSchedulerTurnCost({
+      sessionId: session.id,
+      clientId: turnAssistantPersistId,
+      money: messageMoney,
+      ...(receipt ? { requireMessage: true } : {}),
+      actualAmounts: [],
+      estimatedAmounts,
+      turnUsageDetails,
+      ...(event.turnOrigin?.kind === 'scheduler' ? { turnOrigin: event.turnOrigin } : {}),
+    }).then((changedScheduleId) => {
+      if (changedScheduleId) broadcastSchedulerChanged(changedScheduleId);
+    });
+    return;
+  }
   void recordTurnUsageOnMessage({
     sessionId: session.id,
     clientId: turnAssistantPersistId,

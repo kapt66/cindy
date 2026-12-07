@@ -19,6 +19,7 @@ import {
   readPluginEnginePrefs,
   updatePluginEnginePrefs,
 } from '../../../desktop/src/main/maker-host/plugin-engine-prefs-store.js';
+import { getHostModelPriceCurrencies } from '../../../desktop/src/main/usage/modelPriceOverrideStore.js';
 import { createPluginEngineRemoteUse } from '../../../desktop/src/main/maker-host/pluginEngineRemoteUseCore.js';
 import { createRemoteProviderAccessStore } from '../../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { registerPluginEnginesIpc } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
@@ -85,6 +86,7 @@ export function createHostPluginEngines(deps: HostPluginEnginesDeps) {
       onChange: (listener) => onPluginEngineAccountsChanged((_providerId, change) => { if (!change) listener(); }),
     },
     isCurrentOwner,
+    allowedPriceCurrencies: getHostModelPriceCurrencies,
   });
 
   const invoke = (channel: string, args: readonly unknown[] = []): unknown => {

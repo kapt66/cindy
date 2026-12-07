@@ -1212,6 +1212,7 @@ import {
 } from '../usage/referenceModelPricing.js';
 import {
   clearModelPriceOverride,
+  getHostModelPriceCurrencies,
   stageProviderModelPriceOverridesClear,
   readModelPriceOverrideView,
   setModelPriceOverride,
@@ -9331,6 +9332,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return !isAppSessionBoundaryPending() && stamp.dataOwnerId === current.dataOwnerId
         && stamp.ownerGeneration === current.ownerGeneration;
     },
+    allowedPriceCurrencies: getHostModelPriceCurrencies,
+    onPriceChanged: broadcastReferenceModelPricing,
   });
 
   ipcMain.handle(MAKER_INVOKE.TURN_CHANGE_SETS_LIST, async (event, sessionId: unknown) => {

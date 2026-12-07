@@ -13,6 +13,7 @@ import {
   aggregateDisplayCurrency,
   convertMoneyForDisplay,
   normalizeRegionalMoney,
+  type ModelPriceQuote,
   type MoneyCurrency,
   type MoneyEstimateReason,
   type RegionalMoney,
@@ -354,6 +355,8 @@ export interface UsageHistoryDeps {
   getReferenceModelPricing(): ModelPricingMap;
   /** 覆盖记录快照,一次聚合读一份——历史重合并逐行读文件会在慢盘上拖垮 Main 线程。 */
   getModelPriceOverridesSnapshot(): ModelPriceOverridesSnapshot;
+  /** 本机插件引擎模型的自定义单价；缺省时沿用落库时的 ACP 估值。 */
+  getPluginEngineModelPrice?(providerId: string | null | undefined, modelId: string): ModelPriceQuote | undefined;
   isModelPricingRefreshInFlight(): boolean;
   todayKey(): string;
 }
@@ -442,7 +445,19 @@ export async function readUsageHistoryWith(
   }
   const pricedModels = rawModels.map((row) => {
     let money = row.money;
+    let acpMissingPrice = row.acpMissingPrice;
     if (
+      row.agentKind === 'acp' &&
+      (!modelCutoff || row.day >= modelCutoff) &&
+      deps.getPluginEngineModelPrice
+    ) {
+      const quote = deps.getPluginEngineModelPrice(row.providerId, row.model);
+      const estimated = computePriceQuoteTurnMoney(row, quote);
+      if (estimated) {
+        money = estimated;
+        acpMissingPrice = false;
+      }
+    } else if (
       row.agentKind !== 'acp' &&
       (!modelCutoff || row.day >= modelCutoff) &&
       isSubscriptionUsageModel(row.model) &&
@@ -461,7 +476,7 @@ export async function readUsageHistoryWith(
     if (money.amount > 0) {
       available.add(money.currency);
     }
-    return { ...row, money };
+    return { ...row, money, ...(acpMissingPrice !== undefined ? { acpMissingPrice } : {}) };
   });
   const currencies = [...available].sort();
   const ledgerCurrency =

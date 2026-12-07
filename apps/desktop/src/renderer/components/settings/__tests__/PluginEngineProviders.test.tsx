@@ -164,22 +164,60 @@ describe('plugin providers in the provider list', () => {
       'settings.providers.models.advanced.outputModalities',
       'Fast',
       'newChat.modelSelector.speed.ultrafast',
-      'settings.providers.models.priceOverride.currency',
-      'settings.providers.models.priceOverride.input',
-      'settings.providers.models.priceOverride.output',
-      'settings.providers.models.priceOverride.cacheRead',
-      'settings.providers.models.priceOverride.cacheWrite',
-      'settings.providers.models.advanced.discount',
-      'settings.providers.models.priceOverride.referenceDetails',
       'settings.providers.models.management.brand',
     ]) {
       const row = dialog.getByText(label).parentElement!;
       expect(within(row).getByText('-')).toBeTruthy();
     }
+    expect((dialog.getByLabelText('settings.providers.models.priceOverride.input') as HTMLInputElement).value).toBe('');
+    expect((dialog.getByLabelText('settings.providers.models.priceOverride.output') as HTMLInputElement).value).toBe('');
     expect(dialog.getByText('plugin-model')).toBeTruthy();
     expect(dialog.queryByRole('radio')).toBeNull();
     expect(dialog.queryByRole('textbox')).toBeNull();
     expect(api.setPluginEnginePrefs).not.toHaveBeenCalled();
+  });
+
+  // Unit: plugin model advanced dialog persists and resets local per-model price estimates via setPluginEnginePrefs.
+  it('edits, saves, validates, and resets a plugin model price estimate', async () => {
+    const api = stubApi();
+    const { dataOwnerId, generation } = getDataOwnerGeneration();
+    const stamp = { dataOwnerId, ownerGeneration: generation };
+    const engineView = engine({
+      name: 'Antigravity',
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      priceCurrencies: ['USD', 'CNY'],
+    });
+    const { updateView } = renderDetail(engineView);
+    await userEvent.click(screen.getByRole('button', { name: /advanced.openAria/ }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Gemini 4 Neon' }));
+    const input = dialog.getByLabelText('settings.providers.models.priceOverride.input') as HTMLInputElement;
+    const output = dialog.getByLabelText('settings.providers.models.priceOverride.output') as HTMLInputElement;
+    const cacheRead = dialog.getByLabelText('settings.providers.models.priceOverride.cacheRead') as HTMLInputElement;
+
+    await userEvent.type(input, '1.25');
+    await userEvent.type(output, '10');
+    await userEvent.type(cacheRead, '0.125');
+    fireEvent.blur(cacheRead);
+
+    await waitFor(() => expect(api.setPluginEnginePrefs).toHaveBeenLastCalledWith({
+      key: engineView.key,
+      modelPrice: {
+        id: 'gemini-4-neon',
+        price: { currency: 'USD', inputPerMtok: 1.25, outputPerMtok: 10, cacheReadPerMtok: 0.125 },
+      },
+      ownerStamp: stamp,
+    }));
+
+    updateView({
+      ...engineView,
+      modelPrices: { 'gemini-4-neon': { currency: 'USD', inputPerMtok: 1.25, outputPerMtok: 10, cacheReadPerMtok: 0.125 } },
+    });
+    await userEvent.click(dialog.getByRole('button', { name: 'settings.providers.models.priceOverride.resetShort' }));
+    await waitFor(() => expect(api.setPluginEnginePrefs).toHaveBeenLastCalledWith({
+      key: engineView.key,
+      modelPrice: { id: 'gemini-4-neon', price: null },
+      ownerStamp: stamp,
+    }));
   });
 
   // Regression: the ACP report fills two rows without inferring model specifications or price.
@@ -197,7 +235,7 @@ describe('plugin providers in the provider list', () => {
     expect(dialog.getByText(/524,288/)).toBeTruthy();
     expect(row('settings.providers.models.advanced.imageInput').getByText('settings.providers.models.advanced.unsupported')).toBeTruthy();
     expect(row('settings.providers.models.advanced.contextWindow').getByText('-')).toBeTruthy();
-    expect(row('settings.providers.models.priceOverride.input').getByText('-')).toBeTruthy();
+    expect((dialog.getByLabelText('settings.providers.models.priceOverride.input') as HTMLInputElement).value).toBe('');
 
     updateView({ ...anti, reportedModelDetails: [{ modelId: 'gemini-4-hydrogen', imageInput: true }] });
     expect(row('settings.providers.models.advanced.imageInput').getByText('settings.providers.models.advanced.supported')).toBeTruthy();

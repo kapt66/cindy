@@ -72,6 +72,7 @@ import { hostedProviderOffersModel } from '../../maker-host/guest-provider-route
 import { isRemoteProviderInvocationAllowed } from '../../maker-host/remote-provider-access-store.js';
 import { createGuestProviderRouteBinder, guestProviderModelIds, resolveGuestProviderId, resolveSharedProviderId } from './providerAccess';
 import { createRemoteAgentHost, type GroupRelayLoad, type HostedStartInput, type RemoteAgentHost, type RunUsageRecord } from './runHost';
+import { sharedAcpTurnValue } from './sharedAcpTurnValue.js';
 import { reshareKeyForGuest } from './groupRelay.js';
 import { purgeClaudeHostedSessionArtifacts, purgeClaudeHostedTranscripts, purgePiHostedSubagentRuns } from './transcripts';
 import { captureGeneratedImageStorage, generatedImageErrorCode, handleGeneratedImageArtifacts, prepareGeneratedImageTransport } from '../../cindy-media/generatedImageStorage';
@@ -1097,6 +1098,7 @@ export function installRemoteAgentHost(options: {
     // 插件提供的引擎：给同账号电脑和声明了 guestWorkspace 的直连分享受邀者使用，用引擎自己的登录直连厂商。
     pluginEngines: {
       supportsHostToolsOnly: supportsPluginEngineHostToolsOnly,
+      estimateTurn: (providerId, event) => sharedAcpTurnValue(providerId, event),
       canUse: (controller) => {
         if (!isProviderSharePeer(controller)) return isControllerAuthorized(controller);
         const access = ownedProviderShareGuestAccess(controller);

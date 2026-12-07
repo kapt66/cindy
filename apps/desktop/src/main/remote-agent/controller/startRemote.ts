@@ -238,6 +238,8 @@ export interface StartRemoteAgentDeps {
   };
   /** 改写来自对方的事件(如工具名)。 */
   mapEvent?: (kind: RemoteAgentKind) => ((event: AgentEvent) => AgentEvent) | undefined;
+  /** 改写来自对方插件引擎(ACP)的事件(如验签绑定 sharedTurnValue)。 */
+  mapPluginEvent?: (event: AgentEvent) => AgentEvent;
   /** 本机 Codex 程序(给对方的 Codex 提供 exec-server 执行环境)；缺省时不提供。 */
   codexPath?: () => string | undefined;
   /** 这个任务由供应商组分配到那台：告诉那台直接运行，不再进入它自己的组(防转圈)。 */
@@ -1691,12 +1693,18 @@ async function prepareAndStartRemoteAgentSession(
         // 插件引擎的工具卡片标题由它自己的 Agent 给出，Cindy 不猜测改名；但引擎若省略了 MCP
         // `tool_call_update` 的输出正文，从本机 MCP 桥回填 `tool_result_full`（如 PR 卡片令牌）。
         mapEvent: pluginEngine
-          ? (mcp.takeMcpToolResult
-              ? createAcpMcpResultBackfiller({
-                  takeMcpToolResult: mcp.takeMcpToolResult,
-                  serverNames: [...mcp.servers.keys()],
-                })
-              : undefined)
+          ? (() => {
+              const backfill = mcp.takeMcpToolResult
+                ? createAcpMcpResultBackfiller({
+                    takeMcpToolResult: mcp.takeMcpToolResult,
+                    serverNames: [...mcp.servers.keys()],
+                  })
+                : undefined;
+              const extra = deps.mapPluginEvent;
+              if (!backfill) return extra;
+              if (!extra) return backfill;
+              return (event: AgentEvent) => extra(backfill(event));
+            })()
           : deps.mapEvent?.(builtinKind),
         newId: deps.newId,
         ...(deps.groupSwitch?.takeNewRound ? { takeGroupNewRound: deps.groupSwitch.takeNewRound } : {}),
