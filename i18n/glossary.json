@@ -128,6 +128,14 @@
           {
             "text": "activo",
             "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Activa",
+            "when": "阴性名词（如 tarea）作标题或状态标签时用 Activa，复数为 Activas。"
+          },
+          {
+            "text": "activa",
+            "when": "阴性名词在句中用 activa，复数为 activas。"
           }
         ],
         "pt-PT": [
@@ -4247,6 +4255,14 @@
           {
             "text": "En cours d'exécution",
             "when": "标题或状态标签使用大写首字母；句中仍使用小写首字母。"
+          },
+          {
+            "text": "en cours d’exécution",
+            "when": "句中可用法语排印撇号（’）。"
+          },
+          {
+            "text": "En cours d’exécution",
+            "when": "标题或状态标签用大写首字母，也可用法语排印撇号（’）。"
           }
         ],
         "zh-CN": [

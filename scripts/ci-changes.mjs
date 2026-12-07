@@ -52,6 +52,7 @@ export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
 	"apps/desktop/src/main/maker-host/model-visibility-mirror*",
 	"apps/desktop/src/main/mcp-apps/history.ts",
 	"apps/desktop/src/main/uiText.ts",
+	"apps/desktop/src/shared/browserBackend.ts",
 	"apps/desktop/src/shared/cloudSettingsErrors.ts",
 	"apps/desktop/src/shared/dataOwnerPush.ts",
 	"apps/desktop/src/shared/ipc-errors.ts",

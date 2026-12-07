@@ -836,7 +836,7 @@ export async function install(
             await unpackMarketSkill(zipBuf, stage, signal, check);
             check();
             onProgress({ phase: 'registering', name: p.name });
-            authorId = source ? source.authorId : await marketAuthor(ports, p, signal);
+            authorId = source ? (source.authorId ?? '') : await marketAuthor(ports, p, signal);
           }, (folderHash, previous) => {
             const published = previous?.origin === 'published' && previous.catalogScope === p.catalogScope;
             return {
@@ -944,7 +944,7 @@ export async function install(
 
     // 拉 hub 元数据 — 落盘 authorId 给渲染层兜底用（离线 fallback）。
     // The Meka registry already supplied channel-scoped authorship.
-    let authorId = source ? source.authorId : await marketAuthor(ports, p, signal);
+    let authorId = source ? (source.authorId ?? '') : await marketAuthor(ports, p, signal);
 
     const folderHash = (await computeFolderHash(finalDir).catch(() => null)) ?? '';
     const nowSec = Math.floor(Date.now() / 1000);

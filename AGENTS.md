@@ -1,6 +1,6 @@
 # Cindy 客户端仓：Agent 入口
 
-本仓是 Cindy Meka 客户端私有 fork，维护 `meka/main`。模块入口见[仓库地图](docs/dev-rules/repo-map.md)，Meka 约定见[开发工作流](docs/dev-rules/development-workflow.md)。服务端独立，未授权勿跨仓改。
+本仓是 Cindy Meka 客户端私有 fork，维护 `meka/main`。模块入口见[仓库地图](docs/dev-rules/repo-map.md)，Meka 约定见[开发工作流](docs/dev-rules/development-workflow.md)与[Meka 能力白名单](docs/dev-rules/meka-whitelist-verification.md)。服务端独立，未授权勿跨仓改。
 
 ## 产品方向
 

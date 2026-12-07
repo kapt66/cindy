@@ -44,11 +44,12 @@ Implementation: [Desktop consent and settings](../apps/desktop/src/main/analytic
 Online heartbeats and diagnostic logs are separate mechanisms, unaffected by the
 usage statistics switch. Desktop sends heartbeats to Cindy services only during a
 verified cloud sign-in (account ID, platform, and version); local mode sends none.
-Desktop native crash dumps stay local and are never uploaded automatically.
-Diagnostic logs can be uploaded manually; a separate, default-off automatic crash
-log upload option is also available. Log uploads require privacy consent. See the
-[heartbeat implementation](../apps/desktop/src/main/heartbeatService.ts) and
-log redaction code in `apps/desktop/src/main/logger.ts`.
+See the [heartbeat implementation](../apps/desktop/src/main/heartbeatService.ts).
+
+Cindy Meka collects and redacts diagnostic logs on the device. Desktop native
+crash dumps stay local. Cindy Meka has no manual or automatic client log upload
+to SLS on Desktop or Mobile. When you report a problem on Desktop, you can choose
+to include related, redacted logs with that report.
 
 **Building from source?** You are not required to keep analytics:
 

@@ -109,6 +109,8 @@
 | Active | zh-TW | 生效中 | 計費語境（"no active subscription"→沒有生效中的訂閱），指訂閱狀態而非活躍度 |
 | **Active** | es | Activo | 默认 |
 | Active | es | activo | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| Active | es | Activa | 阴性名词（如 tarea）作标题或状态标签时用 Activa，复数为 Activas。 |
+| Active | es | activa | 阴性名词在句中用 activa，复数为 activas。 |
 | **Active** | pt-PT | Ativo | 默认 |
 | Active | pt-PT | ativo | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | Active | pt-PT | Ativa | 阴性名词（如 tarefa）作标题或状态标签时使用 Ativa / Ativas。 |
@@ -260,6 +262,8 @@
 | Quota | id | kuota | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
 | **Running** | fr | en cours d'exécution | 默认 |
 | Running | fr | En cours d'exécution | 标题或状态标签使用大写首字母；句中仍使用小写首字母。 |
+| Running | fr | en cours d’exécution | 句中可用法语排印撇号（’）。 |
+| Running | fr | En cours d’exécution | 标题或状态标签用大写首字母，也可用法语排印撇号（’）。 |
 | **Running** | zh-CN | 运行中 | 默认 |
 | Running | zh-CN | 正在运行 | 完整句子里作谓语时（"Agent 正在运行"），不是状态标签 |
 | **Running** | zh-TW | 執行中 | 默认 |

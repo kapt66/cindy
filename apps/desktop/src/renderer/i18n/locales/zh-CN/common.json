@@ -28727,12 +28727,12 @@
     "desktopRepair": "修复远程桌面",
     "commands": {
       "session_start": {
-        "title": "启动桌面会话",
+        "title": "启动远程桌面",
         "description": "准备并启动远程桌面和串流"
       },
       "session_stop": {
-        "title": "停止桌面会话",
-        "description": "停止当前远程桌面会话"
+        "title": "停止远程桌面",
+        "description": "停止当前远程桌面连接"
       },
       "session_repair": {
         "title": "修复远程桌面",
@@ -28813,7 +28813,7 @@
     },
     "state": {
       "queued": "排队中",
-      "running": "执行中",
+      "running": "运行中",
       "cancelling": "正在终止…",
       "succeeded": "成功",
       "failed": "失败",

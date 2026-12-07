@@ -12,6 +12,7 @@ import { and, eq, gte, isNull } from 'drizzle-orm';
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import { isMekaAssistantSession } from '../../../desktop/src/shared/mekaAssistantSession.js';
 import { DEFAULT_ORCA_WORKER_PERMISSION_MODE, isOrcaWorkerPermissionMode, resolveOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../desktop/src/shared/orca-worker-permission-mode.js';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -613,6 +614,16 @@ export function createHostOrca(ports: HostOrcaPorts) {
       return buildOrcaLeadSessionSnapshot({ ...row, id, workspaceKind: row.workspaceKind,
         agentKind: dbToMakerEngineKind(row.agentKind), model: row.model ?? '', effort: row.effort ?? null,
         permissionMode: row.permissionMode ?? '' });
+    },
+    async resolveWorkerTarget({ lead, requestedRemoteHostId }) {
+      if (requestedRemoteHostId !== undefined || isMekaAssistantSession(lead)) {
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Meka Worker targets are unavailable on this Host' };
+      }
+      return {
+        ok: true,
+        workingDir: lead.workingDir ?? '',
+        ...(lead.remoteHostId ? { remoteHostId: lead.remoteHostId } : {}),
+      };
     },
     getWorkerDefaults: getWorkerDefaultsFromNewMaker,
     modelGroupStart: {

@@ -3397,7 +3397,7 @@ describe('skillhub/installService', () => {
     const { net } = await import('electron');
     const { getCurrentUserId } = await import('../../authManager');
     const { registryService } = await import('../registry');
-    const { install } = await import('../installService');
+    const { install } = await import('../installService.desktop');
     const finalDir = path.join(TEST_ROOT, 'skills', 'meka-skill');
 
     vi.mocked(getCurrentUserId).mockReturnValue(null);

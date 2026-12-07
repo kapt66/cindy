@@ -9,6 +9,12 @@ import { mekaVcsRecord } from '../../shared/meka-workspace-vcs.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getAuthState } from '../authManager.js';
+import { findGhostForInstanceId, getGhostPipeDispatcher } from '../cindy-brain/index.js';
+import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
+import { getDbClient } from '../localDb/client/current.js';
+import { getMekaProjectById } from '../localDb/ipc/mekaProjects.js';
+import { sessions } from '../localDb/schema.js';
+import { getMekaRouterService } from '../meka-settings/ipc.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { createMekaLocalWorkspaceVcsReader } from './mekaLocalWorkspaceVcs.js';
 
@@ -20,9 +26,6 @@ export function registerMekaLocalWorkspaceVcsIpc(): void {
   const pending = new WeakMap<WebContents, string>();
   const read = createMekaLocalWorkspaceVcsReader({
     async resolve(sessionId) {
-      const [{ getDbClient }, { sessions }, { getMekaProjectById }] = await Promise.all([
-        import('../localDb/client/current.js'), import('../localDb/schema.js'), import('../localDb/ipc/mekaProjects.js'),
-      ]);
       const [row] = await getDbClient().drizzle.select({
         mekaProjectId: sessions.mekaProjectId, mekaRoleId: sessions.mekaRoleId, workingDir: sessions.workingDir,
         remoteHostId: sessions.remoteHostId, agentDeviceId: sessions.agentDeviceId,
@@ -38,9 +41,6 @@ export function registerMekaLocalWorkspaceVcsIpc(): void {
       return { projectId: row.mekaProjectId, directory };
     },
     async readP4(sessionId, directory) {
-      const [{ findGhostForInstanceId, getGhostPipeDispatcher }, { isGhostDisabledForWorkdir }] = await Promise.all([
-        import('../cindy-brain/index.js'), import('../cindy-brain/ghostWorkdirPrefs.js'),
-      ]);
       const ghost = findGhostForInstanceId('meka-p4');
       const tool = ghost?.manifest.tools?.find((tool) => tool.name === 'p4_status');
       const scoped = mekaVcsRecord(mekaVcsRecord(tool?.parameters?.properties)?.mekaWorkspaceDirectory);
@@ -53,18 +53,15 @@ export function registerMekaLocalWorkspaceVcsIpc(): void {
       return reply.ok ? reply.result : null;
     },
     async readBindings(projectId, current) {
-      const { getMekaRouterService } = await import('../meka-settings/ipc.js');
       const router = getMekaRouterService();
       return readMekaWorkspaceBindings({
         getProjectBindings: router.listProjectBindings, get: router.getConnectionStatus, listInstances: router.listInstances,
       }, projectId, current);
     },
     async readRouterRevision(projectId, instanceId) {
-      const { getMekaRouterService } = await import('../meka-settings/ipc.js');
       return getMekaRouterService().getMekaLocalVcsRevision(projectId, instanceId);
     },
     async readGit(projectId, instanceId, submodulePath) {
-      const { getMekaRouterService } = await import('../meka-settings/ipc.js');
       const response = await getMekaRouterService().callProjectCapability(projectId, 'git.preview', {
         instanceId, refresh: false, requireExactScope: true,
         ...(submodulePath ? { submodulePath } : {}),

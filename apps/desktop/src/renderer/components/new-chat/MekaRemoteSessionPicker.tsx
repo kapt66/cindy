@@ -114,7 +114,12 @@ export function MekaRemoteSessionPicker({ open, onSelect }: Props) {
               onClick={() => void refresh()}
               className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-[var(--error-fg)] underline-offset-2 hover:underline disabled:opacity-40"
             >
-              <RefreshCw size={12} className={loading ? 'animate-spin' : undefined} />
+              <span
+                className={loading ? 'inline-flex animate-spin motion-reduce:animate-none' : 'inline-flex'}
+                aria-hidden="true"
+              >
+                <RefreshCw size={12} />
+              </span>
               {t('newChat.folderPicker.retryRemoteProjects')}
             </button>
           </div>
@@ -123,7 +128,9 @@ export function MekaRemoteSessionPicker({ open, onSelect }: Props) {
       <div data-folder-picker-scroll="true" className="pending-queue-scroll max-h-[180px] overflow-y-auto">
         {loading && availableInstances.length === 0 ? (
           <div className="flex items-center gap-2 px-3 py-[10px] text-sm text-[var(--folder-item-path)]">
-            <RefreshCw size={14} className="animate-spin" />
+            <span className="inline-flex animate-spin motion-reduce:animate-none" aria-hidden="true">
+              <RefreshCw size={14} />
+            </span>
             {t('newChat.folderPicker.remoteLoading')}
           </div>
         ) : null}
@@ -213,7 +220,11 @@ export function MekaRemoteSessionPicker({ open, onSelect }: Props) {
                   {t('logic.confirm.cancel')}
                 </button>
                 <button className={controlClass} type="button" disabled={creating || !templateId || !nameValid} onClick={() => void createFromTemplate()}>
-                  {creating ? <RefreshCw size={13} className="animate-spin" /> : null}
+                  {creating ? (
+                    <span className="inline-flex animate-spin motion-reduce:animate-none" aria-hidden="true">
+                      <RefreshCw size={13} />
+                    </span>
+                  ) : null}
                   {creating ? t('meka.remote.creating') : t('meka.remote.create')}
                 </button>
               </div>

@@ -184,7 +184,9 @@ export function MekaFormalIssueModal({
                 >
                   {loadState === 'checking' ? (
                     <div className="flex flex-1 items-center justify-center gap-2 text-13 text-[var(--text-tertiary)]">
-                      <Loader2 size={14} className="animate-spin" />
+                      <span className="inline-flex animate-spin motion-reduce:animate-none" aria-hidden="true">
+                        <Loader2 size={14} />
+                      </span>
                       {t('meka.formalPicker.loading')}
                     </div>
                   ) : filteredIssues.length > 0 ? (
@@ -281,7 +283,11 @@ export function MekaFormalIssueModal({
                   className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--accent-cta-bg)] px-4 text-xs font-medium text-[var(--accent-pure-cta-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
                   onClick={() => void prepare()}
                 >
-                  {preparing ? <Loader2 size={13} className="animate-spin" /> : null}
+                  {preparing ? (
+                    <span className="inline-flex animate-spin motion-reduce:animate-none" aria-hidden="true">
+                      <Loader2 size={13} />
+                    </span>
+                  ) : null}
                   {preparing ? t('meka.formalPicker.preparing') : t('meka.formalPicker.confirm')}
                 </button>
               ) : null}

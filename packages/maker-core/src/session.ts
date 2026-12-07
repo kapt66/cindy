@@ -41,6 +41,7 @@ import type {
   AgentKind,
   EngineKind,
   UserMessage,
+  WorkspaceKind,
 } from './types/common.js';
 import type {
   Capabilities,
@@ -230,7 +231,7 @@ export interface SessionOptions {
   agentKind: EngineKind;
   workDir: string;
   projectDir?: string | null;
-  workspaceKind?: 'project' | 'dialogue';
+  workspaceKind?: WorkspaceKind;
   handle: AgentSessionHandle;
   capabilities: Capabilities;
   logger: Logger;
@@ -577,7 +578,7 @@ export class Session {
   }
   readonly workDir: string;
   readonly projectDir?: string | null;
-  readonly workspaceKind?: 'project' | 'dialogue';
+  readonly workspaceKind?: WorkspaceKind;
   private readonly initialCapabilities: Capabilities;
   get capabilities(): Capabilities {
     const base = this.agentKind === 'acp'

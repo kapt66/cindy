@@ -11,7 +11,8 @@
 //                merge_group → event.merge_group.base_sha、push → event.before；
 //                已知事件缺字段时直接失败，不退回本地猜测。
 //   本地检查：   `--base <ref>` → `GITHUB_BASE_REF` → 当前分支的 `origin/<branch>`
-//                （meka/main → origin/meka/main）→ `origin/main`。
+//                （meka/main → origin/meka/main）→ 本地包含 Meka 独立集成历史时用
+//                origin/meka/main → origin/main.
 //   直推集成分支（meka/main）必须用自己的 `origin/<branch>`：它继承上游新增的基线文件后，
 //   上游基线天然不含本分支存量条目，用 `origin/main` 会把合法的首轮登记误判为上调。
 //
@@ -1970,6 +1971,15 @@ function gitRefExists(git, ref) {
   }
 }
 
+function isGitAncestor(git, ancestor, target) {
+  try {
+    git(['merge-base', '--is-ancestor', ancestor, target]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 本地（非 GitHub 事件）基准解析。
  *
@@ -1979,7 +1989,8 @@ function gitRefExists(git, ref) {
  * 上一版，没有基线文件）却是合法的首轮登记 —— 同一条命令两种结论。
  *
  * 解析顺序：显式 `--base <ref>` → `GITHUB_BASE_REF`（PR 兼容）→ 当前分支的
- * `refs/remotes/origin/<branch>`（meka/main → origin/meka/main）→ `origin/main`。
+ * `refs/remotes/origin/<branch>`→ 已包含 Meka 独立集成历史时用 origin/meka/main → origin/main。
+ * 同步 worktree 通常没有同名远程分支，但仍需沿用 Meka 已有的基线。
  * 只改「拿哪个提交当基准」，不改任何阈值、不放宽任何规则；GitHub 事件分支仍用
  * `event.pull_request.base.sha` / `event.merge_group.base_sha` / `event.before`，
  * 行为完全不变。
@@ -1995,7 +2006,13 @@ function resolveLocalBaseRef(git, args, env) {
     const ownBranchRef = 'refs/remotes/origin/' + branch;
     if (gitRefExists(git, ownBranchRef)) return ownBranchRef;
   }
-  return 'refs/remotes/origin/main';
+  const upstreamRef = 'refs/remotes/origin/main';
+  const mekaRef = 'refs/remotes/origin/meka/main';
+  if (gitRefExists(git, upstreamRef) &&
+      isGitAncestor(git, mekaRef, 'HEAD') && !isGitAncestor(git, mekaRef, upstreamRef)) {
+    return mekaRef;
+  }
+  return upstreamRef;
 }
 
 function readTrustedBaseline(root, env, args) {

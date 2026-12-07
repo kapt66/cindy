@@ -138,7 +138,6 @@
       "apps/desktop/src/main/mcp-integrations/discordMcpServer.ts": 2,
       "apps/desktop/src/main/mcp-integrations/ghost.ts": 6,
       "apps/desktop/src/main/ownerNamespaceMigration.ts": 14,
-      "apps/desktop/src/main/performance-trace/artifacts.ts": 3,
       "apps/desktop/src/main/projectCreation.ts": 1,
       "apps/desktop/src/main/remote-agent/nativeHistoryTransfer.ts": 2,
       "apps/desktop/src/main/remote-desktop/linuxDisplay.ts": 2,

@@ -161,7 +161,10 @@ it('retains a companion queue head when its explicit cross-engine target becomes
   const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
     pendingSwitches: pending, getSessionRow: async () => row,
     getLiveSession: () => ({ isTurnRunning: () => false }),
-    assertModelRouteUsable: async () => { if (!available) throw new Error('chosen target unavailable'); },
+    assertModelRouteUsable: async () => {
+      if (!available) throw new Error('chosen target unavailable');
+      return undefined;
+    },
     closeSession: vi.fn(async () => {}), listMessagesForHandoff: async () => [],
     applyAgentSwitchToDb: vi.fn(async (_id, patch) => { row = { ...row, ...patch }; }),
     setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
@@ -24164,16 +24167,16 @@ describe('teammate relay review intent', () => {
   });
 });
 
-// PSB 远程工作区里的 Meka 托管 Codex 任务只接受「本机主人」输入：device-link 控制端与共享任务
+// PSB 远程工作区里的 Meka 托管 Codex 任务只接受「本机用户本人」输入：device-link 控制端与共享任务
 // 访客分别从 send / steer 两条入口到达同一个门禁。register.ts 是 Electron 入口，单测无法
 // import（会拉起 electron / IPC 注册），这里按本文件 `Goal input boundary` 的既有做法，从生产
 // 源码切出门禁函数、send wrapper 的守卫段与 steer 的 assertInputAllowed，用注入端口执行。
 //
 // 测试价值
 // - 生产入口与可观察结果：`maker:send` wrapper、steer 事务的 assertInputAllowed 命中时抛
-//   PERMISSION_DENIED；本机主人输入、普通任务的远控输入照旧放行。
+//   PERMISSION_DENIED；本机用户本人输入、普通任务的远控输入照旧放行。
 // - Bug／规则依据：2026-12 审查——`maker:steer` / `maker:input:steer` 在 device-link allowlist
-//   里，此前只有 send 有「PSB Meka 只收本机主人输入」闸门，远控端可向运行中的回合插话。
+//   里，此前只有 send 有「PSB Meka 只收本机用户本人输入」闸门，远控端可向运行中的回合插话。
 // - 现有覆盖缺口：send / steer 的既有用例都在 send 事务 / coordinator 层，没有执行 register 里
 //   这条权限判据；删掉任一入口的调用都不会有测试变红。
 // - 最小失败输入：device-link 输入到 codex + `psb:` + Meka 托管来源的任务；修复前 wrapper 直接
@@ -24311,7 +24314,7 @@ describe('PSB/MCPR Meka owner input guard', () => {
 
   it('keeps owner input and ordinary remote sessions on their existing path', async () => {
     const ownerSend = buildSendGuard(buildGuard({ route: PSB_MEKA_ROUTE, deviceLink: false }));
-    // 本机主人的普通发送没有 device-link / 共享标识，不受门禁影响。
+    // 本机用户的普通发送没有 device-link / 共享标识，不受门禁影响。
     await expect(ownerSend('task-1', 'hello', undefined, undefined)).resolves.toBe('send-transaction');
     // 同一条 device-link 输入到普通 Codex 任务照旧放行。
     await expect(
@@ -24331,7 +24334,7 @@ describe('PSB/MCPR Meka owner input guard', () => {
     await expect(
       buildSteerInputGate(buildGuard({ route: PSB_MEKA_ROUTE, deviceLink: true }))('task-1'),
     ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
-    // 本机主人的同轮插话仍走原路径；普通任务的远控插话也不被这条守卫波及。
+    // 本机用户的同轮插话仍走原路径；普通任务的远控插话也不被这条守卫波及。
     await expect(
       buildSteerInputGate(buildGuard({ route: PSB_MEKA_ROUTE, deviceLink: false }))('task-1'),
     ).resolves.toBeUndefined();
@@ -24368,7 +24371,7 @@ describe('PSB/MCPR Meka owner input guard', () => {
   //   执行）在门禁命中时抛 PERMISSION_DENIED，队列 / accepted 回调 / 派发都没有新增；门禁
   //   判据本身按本文件既有做法从 register.ts 切出执行（register.ts 是 Electron 入口不可 import）。
   // - Bug／规则依据：verify-queue-gate 发现——此前只有 send / steer 有「PSB Meka 只收本机
-  //   主人输入」闸门，远端可把这批输入塞进队列，drain 时才拒绝并按队首恢复成失败项，阻塞
+  //   用户输入」闸门，远端可把这批输入塞进队列，drain 时才拒绝并按队首恢复成失败项，阻塞
   //   其后本机消息（无内容泄漏）。
   // - 现有覆盖缺口：已有 PSB Meka 门禁用例只切 send wrapper / steer assertInputAllowed，
   //   既没有 enqueue 调用点，也没有「先于附件物化与写队列」的顺序约束。
@@ -24424,7 +24427,7 @@ describe('PSB/MCPR Meka owner input guard', () => {
         { createOpts: PSB_MEKA_ROUTE },
       ),
     ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
-    // 本机主人的入队不受影响（无 device-link / 共享标识，门禁直接返回、不读会话行）。
+    // 本机用户的入队不受影响（无 device-link / 共享标识，门禁直接返回、不读会话行）。
     await expect(
       buildEnqueueGate(buildGuard({ route: PSB_MEKA_ROUTE, deviceLink: false }))('task-2', PSB_MEKA_ROUTE, {}),
     ).resolves.toBeUndefined();

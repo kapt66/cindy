@@ -23917,7 +23917,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 }));
             },
             cancelQueuedReport: async (clientId) => {
-              // 队列主人在自己队列里撤回机器消息：授权口径与 steer/move 一致
+              // 队列所有者在自己队列里撤回机器消息：授权口径与 steer/move 一致
               // （MCP 的 cancel_queued_message 只允许撤回自己发出的消息，不适用于 worker 报告）。
               // 撤回后 dispatcher 登记过的 accepted 回调由 coordinator 的
               // onDiscardedQueuedMessage 统一清理，这里不再重复处理。
@@ -25331,10 +25331,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   const canRecoverTurn = interruptedTurnAutoResumeHooks.canRecoverTurn;
 
-  // 隧道远程工作区(PSB / MCPR)里的 Meka 托管 Codex 任务只接受「本机主人」输入:
+  // 隧道远程工作区(PSB / MCPR)里的 Meka 托管 Codex 任务只接受「本机用户本人」输入:
   // device-link 控制端与共享任务访客分别从 send / steer / enqueue 三条入口到达同一个判定点,
   // 判据必须只有一处。Meka 供给租约绑定本机 owner;不做这层校验,共享访客的一轮就会消费
-  // 主人的 Meka 额度。
+  // 用户的 Meka 额度。
   const isMekaManagedRemoteCodexRoute = (candidate: {
     readonly agentKind?: unknown;
     readonly remoteHostId?: unknown;
@@ -25348,7 +25348,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   /**
    * 远端 / 共享输入的 Meka Codex 门禁：命中「codex + `psb:`/`mcpr:` 会话 + Meka 托管来源」时
-   * 拒绝，本机主人的普通输入不受影响（没有远端 / 共享标识时直接返回，不读 DB）。
+   * 拒绝，本机用户的普通输入不受影响（没有远端 / 共享标识时直接返回，不读 DB）。
    *
    * send / steer / enqueue 共用本函数：`maker:send` 的 wrapper 用
    * `persistUserMessage.sharedTaskAuthor` / `fromDeviceLinkClient` / invoke 上下文识别来源，
@@ -25657,7 +25657,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .limit(1);
       const blocked = botSessionInputBlockReason(botInput ?? null);
       if (blocked) throwIpcError('PRECONDITION_FAILED', blocked);
-      // steer 与 send 共用同一个「PSB/MCPR Meka 只收本机主人输入」判据（2026-12 审查 P1：
+      // steer 与 send 共用同一个「PSB/MCPR Meka 只收本机用户本人输入」判据（2026-12 审查 P1：
       // `maker:steer` / `maker:input:steer` 在 device-link allowlist 里，此前只有 send 有闸）。
       await assertMekaManagedRemoteOwnerInput(sessionId);
     },
@@ -28068,7 +28068,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertRemoteInputClearNotInFlight(sid, true);
         assertExpectedRemoteInputClearBoundary(sid, clearBoundaryPrecondition, inputSessionRow);
       }
-      // PSB/MCPR Meka 会话只收本机主人输入：与 send / steer 共用同一判据，但必须在恢复队列、
+      // PSB/MCPR Meka 会话只收本机用户本人输入：与 send / steer 共用同一判据，但必须在恢复队列、
       // 物化附件与写队列之前拒绝，否则远端会在队首留下一个 drain 必然失败、按队首恢复
       // 并阻塞其后本机输入的条目。
       await assertMekaManagedRemoteOwnerInput(sid, {

@@ -916,9 +916,9 @@ describe('startup crash dump diagnostics', () => {
   /*
    * 测试价值（启动日志脱敏与崩溃判定边界）：
    * - 生产入口与可观察结果：initStartupDiagnostics() 对损坏标记只打 basename + 固定枚举 reason + size，
-   *   不泄露原始内容与完整目录路径；对读锁标记只打 basename + 系统错误码且不触发崩溃 dump 扫描或 crash-backfill。
-   * - Bug／规则依据：log-upload-and-redaction.md 隐私脱敏红线与 crashTriggers.ts 补传边界。
-   * - 现有覆盖缺口：相邻测试未验证 initStartupDiagnostics 日志行脱敏，也未验证 unreadable 不触发 hadAbnormal/backfill。
+   *   不泄露原始内容与完整目录路径；对读锁标记只打 basename + 系统错误码且不触发崩溃 dump 扫描。
+   * - Bug／规则依据：log-upload-and-redaction.md 隐私脱敏边界。
+   * - 现有覆盖缺口：相邻测试未验证 initStartupDiagnostics 日志行脱敏，也未验证 unreadable 不触发崩溃 dump 扫描。
    * - 最小失败输入：含敏感串的损坏 marker（run-904.json）与持续返回 EBUSY 的 marker（run-905.json）。
    * - tier：unit（拦截 Atomics.wait 避免真实等待，单文件耗时保持 <5s）。
    */
@@ -960,14 +960,12 @@ describe('startup crash dump diagnostics', () => {
         // reset-modules: 独立模拟启动入口以重建幂等的诊断单例。
         vi.resetModules();
         const { initStartupDiagnostics, getPreviousRunReports } = await import('../startup-diagnostics');
-        const { shouldBackfillForReportKind } = await import('../log-upload/crashTriggers');
         initStartupDiagnostics();
 
         const warnLines = warn.mock.calls.map((call) => call.map(String).join(' '));
         const reports = getPreviousRunReports();
         if (scenario === 'corrupt-with-secret') {
           expect(reports).toMatchObject([{ kind: 'corrupt', corruptReason: 'invalid-json' }]);
-          expect(shouldBackfillForReportKind(reports[0].kind)).toBe(true);
           expect(warnLines).toContainEqual(
             expect.stringContaining(
               `[exit-diagnosis] found corrupt run marker run-904.json (reason=invalid-json, size=${Buffer.byteLength(`{"secret":"${secret}"`)})`,
@@ -980,7 +978,6 @@ describe('startup crash dump diagnostics', () => {
           expect(fs.existsSync(targetFile)).toBe(false);
         } else {
           expect(reports).toMatchObject([{ kind: 'unreadable', errorCode: 'EBUSY' }]);
-          expect(shouldBackfillForReportKind(reports[0].kind)).toBe(false);
           expect(warnLines).toContainEqual(
             '[exit-diagnosis] unable to read run marker run-905.json (code=EBUSY) — skipped without deleting',
           );

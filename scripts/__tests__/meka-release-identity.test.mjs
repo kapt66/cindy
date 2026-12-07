@@ -154,9 +154,12 @@ test('macOS release accepts the existing Meka certificate without requiring nota
   const ciLib = read('apps/desktop/scripts/ci/lib.mjs');
   const envExample = read('apps/desktop/.env.example');
 
-  assert.match(packager, /requestedSigningMode === 'self-signed'/);
-  assert.match(packager, /timestamp: false/);
-  assert.match(packager, /signingMode = 'self-signed'/);
+  const branch = /^  if \(wantsRealSigning && requestedSigningMode === 'self-signed' && signIdentity\) \{\r?\n([\s\S]*?)^  \}/m.exec(packager);
+  assert.ok(branch, 'self-signed packaging must be available with the signing identity alone');
+  assert.match(branch[1], /const identity = \{ signIdentity, timestamp: false \}/);
+  assert.match(branch[1], /signMacAppWithIdentity\([^;\n]*\bidentity\b/);
+  assert.match(branch[1], /signing: \{ mode: 'self-signed' \}/);
+  assert.doesNotMatch(branch[1], /applePassword|notarizeMacApp|signAndPackMacApp/);
   assert.match(ciLib, /identity\.timestamp === false \? '' : ' --timestamp'/);
   assert.match(envExample, /MAC_SIGNING_MODE=developer-id/);
 });
@@ -265,9 +268,10 @@ test('packaging asserts the artifact version after make and before collecting ar
   const assertAt = packager.indexOf(
     'verifyPackagedAppVersion({ appName, platform, arch, version, versionless });',
   );
-  const collectAt = packager.indexOf('await finishers[platform]({');
+  const collect = /\bawait\s+\(\s*buildStage\s*\?\s*finishDarwinBuildStage\s*:\s*finishers\[platform\]\s*\)\s*\(\{/.exec(packager);
+  assert.ok(collect, '必须识别分机打包和常规打包共用的产物归集入口');
 
   assert.ok(assertAt > makeAt, '产物级版本断言必须在 runForgeMake 之后');
-  assert.ok(collectAt > assertAt, '产物级版本断言必须在产物归集之前');
+  assert.ok(collect.index > assertAt, '产物级版本断言必须在两条产物归集路径之前');
   assert.match(packager, /APP_VERSION: version/);
 });

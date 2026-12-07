@@ -65,7 +65,6 @@ import {
   flushPsbSessionReleases,
   refreshPendingWorkspaceReleases,
 } from '@/features/cc-agent/psbOccupancyRelease';
-import { schedulePreviewLightboxPreload } from '@/components/chat/lazyPreviewLightboxes';
 import { scheduleBotRoutePreload } from '@/features/bots/botRoutePreload';
 import {
   initializePromptRecommendationStore,
@@ -331,8 +330,6 @@ export function App() {
     };
   }, []);
 
-  // 文本／Mermaid 预览弹窗不进首屏;窗口可见、首帧稳定后空闲预取,首次点开不必等加载。
-  useEffect(() => schedulePreviewLightboxPreload(), []);
   // 轻量伙伴路由不进首屏;窗口可见、首帧稳定后空闲预取。
   useEffect(() => {
     if (isSecondaryWindow() || isSidebarWindow()) return;

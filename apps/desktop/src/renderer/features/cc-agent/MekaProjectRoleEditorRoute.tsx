@@ -2770,11 +2770,12 @@ export function MekaProjectRoleEditorRoute() {
                     action={
                       !selectionReadOnly ? (
                         <button className={buttonClass} onClick={discoverMetadata} disabled={busy}>
-                          <RefreshCw
-                            size={14}
-                            className={cn(busy && 'animate-spin')}
+                          <span
+                            className={busy ? 'inline-flex animate-spin motion-reduce:animate-none' : 'inline-flex'}
                             aria-hidden="true"
-                          />
+                          >
+                            <RefreshCw size={14} />
+                          </span>
                           {t('meka.discover')}
                         </button>
                       ) : undefined

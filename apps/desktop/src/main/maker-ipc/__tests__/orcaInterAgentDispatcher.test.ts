@@ -152,7 +152,7 @@ describe('batch first task delivery', () => {
       getActiveTeamByLead: async () => ({ id: 'team', leadSessionId: 'lead', workerPermissionMode: 'auto' }),
       getWorkerPermissionMode: () => 'auto',
       createWorkerInTeam: async () => ({ ok: true, teamId: 'team', workerId: 'worker', workerSessionId: 'target-session',
-        workingDir: '/fixture', resolved: { agent: 'codex', model: 'fixture', effort: null, fastMode: false,
+        workingDir: '/fixture', permissionMode: 'auto', resolved: { agent: 'codex', model: 'fixture', effort: null, fastMode: false,
           providerId: null, role: 'developer', label: 'worker' } }),
       broadcastSessionCreated: () => {}, broadcastOrcaWorkerChanged: () => {},
       dispatchWorkerTask: async ({ targetSessionId, message, initialTaskClientId, imagePaths, dispatchMeta }) => {
@@ -316,7 +316,7 @@ describe('sender-chosen steering into an active turn', () => {
     await h.store.write(h.sessionId, { kind: 'route', selection, options: {} }, previous);
     await h.coordinator.retryLastError(h.sessionId, 'client-1');
     await vi.waitFor(() => expect(h.upstream).toHaveBeenCalledExactlyOnceWith('B', 'client-1'));
-    expect(h.resolve).toHaveBeenLastCalledWith(expect.objectContaining({ selection }));
+    expect(h.resolve).toHaveBeenLastCalledWith(expect.objectContaining({ selection }), undefined);
     expect(h.coordinator.getProjection(h.sessionId).pendingQueue).toHaveLength(0);
     expect(await h.store.read(h.sessionId)).toBeNull();
   });

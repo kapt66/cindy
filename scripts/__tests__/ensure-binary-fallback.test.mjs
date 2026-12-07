@@ -155,7 +155,8 @@ test('installPinnedPlatform(ripgrep): 用 pin 校验过的归档替换带正确 
     const inner = `ripgrep-${RIPGREP_PIN}-test`;
     fs.mkdirSync(path.join(work, inner));
     fs.writeFileSync(path.join(work, inner, 'rg'), BIN);
-    execFileSync('tar', ['-czf', path.join(work, 'rg.tar.gz'), '-C', work, inner]);
+    // Git Bash may resolve GNU tar first on Windows, where a drive-letter archive path looks remote.
+    execFileSync('tar', ['-czf', 'rg.tar.gz', inner], { cwd: work });
     const archive = fs.readFileSync(path.join(work, 'rg.tar.gz'));
     const url = `https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_PIN}/${inner}.tar.gz`;
     const pinWith = (archiveSha, assetUrl = url) => ({

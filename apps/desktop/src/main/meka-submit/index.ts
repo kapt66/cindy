@@ -16,7 +16,7 @@ import { createLogger } from '../logger.js';
 import { createMekaPsbSubmitClient } from '../meka-psb/mekaPsbSubmitClient.js';
 import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
 import { isTrustedTopLevelCindyRendererEvent, isTrustedCindyRendererWindow } from '../security/trustedAppRenderer.js';
-import { createMekaSubmitDesktopWorkspacePorts, type MekaSubmitWrite } from './mekaSubmitAdapters.js';
+import { createMekaSubmitDesktopWorkspacePorts, type MekaSubmitWrite } from './mekaSubmitAdapters.desktop.js';
 import { createMekaSubmitEngine, type MekaHostSubmitService, type MekaSubmitPayload } from './mekaSubmitEngine.js';
 import { registerMekaSubmitIpcHandlers } from './mekaSubmitIpc.js';
 import { createMekaSubmitStore } from './mekaSubmitStore.js';

@@ -105,6 +105,7 @@ describe('companion collaboration integration', () => {
       workerSessionId: 'w-2',
       teamId: 't-1',
       workingDir: '/tmp/repo',
+      permissionMode: 'bypassPermissions' as const,
       resolved: { agent: 'codex' as const, model: 'gpt-5.4', effort: null, fastMode: false, providerId: null, role: 'frontend', label: 'frontend' },
     }));
     const linkBotToCollabSession = vi.fn(async () => {

@@ -13,7 +13,7 @@ import type {
 } from '../../shared/mekaSkillMarket.js';
 import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getMekaRouterService } from '../meka-settings/ipc.js';
-import * as installService from '../skillhub/installService.js';
+import { install, type InstallResult } from '../skillhub/installService.desktop.js';
 import { registryService } from '../skillhub/registry/index.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { MekaSkillMarketApi, type VisibleMekaSkill } from './api.js';
@@ -181,7 +181,7 @@ export class MekaSkillMarketService {
     return zip;
   }
 
-  async install(request: MekaSkillInstallRequest): Promise<installService.InstallResult> {
+  async install(request: MekaSkillInstallRequest): Promise<InstallResult> {
     const owner = captureOwner();
     const capturedAccess = await this.api.access();
     const detail = await this.api.detail(request.skillId);
@@ -189,7 +189,7 @@ export class MekaSkillMarketService {
       throwIpcError('PRECONDITION_FAILED', 'Meka Skill release changed before installation');
     }
     validatePackageIndex(detail);
-    return installService.install(
+    return install(
       {
         name: detail.slug,
         version: detail.currentRelease.version,

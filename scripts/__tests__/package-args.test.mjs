@@ -177,10 +177,10 @@ test('--stage build 只用于 macOS 有版本打包,签名机按 pending build-i
   assert.throws(() => parsePackageArgs([...versioned, '--stage', 'build', '--no-sign'], mac), /--no-sign/);
   assert.throws(() => parsePackageArgs([...versioned, '--stage', 'build'], { platform: 'win32', arch: 'x64' }), /CINDY_WIN_SIGN_CMD/);
 
-  const unsigned = { role: 'unsigned-app', name: 'cindy-1.2.3-arm64-unsigned.zip', sha256: 'a'.repeat(64), size: 1 };
+  const unsigned = { role: 'unsigned-app', name: 'cindy-meka-1.2.3-arm64-unsigned.zip', sha256: 'a'.repeat(64), size: 1 };
   const vendors = { mode: 'latest', components: { claude: { version: '2.1.321' } } };
   const pending = buildBuildInfo({ version: '1.2.3', versionless: false, region: 'global', platform: 'darwin', arch: 'arm64', files: [unsigned], signing: { mode: 'pending', webAuthnAppleTeamId: 'ABCDE12345' }, vendors });
-  const files = [{ role: 'installer', name: 'cindy-1.2.3-arm64.dmg', sha256: 'b'.repeat(64), size: 2 }];
+  const files = [{ role: 'installer', name: 'cindy-meka-1.2.3-arm64.dmg', sha256: 'b'.repeat(64), size: 2 }];
   const signed = signedBuildInfo(pending, { files, teamId: 'ABCDE12345' });
   assert.deepEqual(signed.files, files);
   assert.equal(signed.signing.mode, 'developer-id+notarized');
@@ -197,7 +197,7 @@ test('--stage build 只用于 macOS 有版本打包,签名机按 pending build-i
     { arch: 'arm64$(touch /tmp/pwned)' },
     { version: '1.2.3"; id; "' },
     { region: '../global' },
-    { files: [{ ...unsigned, name: '../../cindy-1.2.3-arm64-unsigned.zip' }] },
+    { files: [{ ...unsigned, name: '../../' + unsigned.name }] },
     { signing: { mode: 'pending', webAuthnAppleTeamId: 'X$(id)' } },
   ]) {
     assert.throws(() => signedBuildInfo({ ...pending, ...bad }, { files, teamId: 'ABCDE12345' }), /非法|只记录一个未签名包/, JSON.stringify(bad));

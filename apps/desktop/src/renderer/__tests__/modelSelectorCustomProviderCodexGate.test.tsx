@@ -168,6 +168,7 @@ vi.mock('@/state/deviceLinkModelMirror', () => ({
 
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
 import { useSshCodexProviders } from '@/hooks/useSshCodexProviders';
+import { asSshRemoteHostId } from '@/lib/remoteCodexModelHost';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { addModelFavorite, removeModelFavorite } from '@/state/modelFavorites';
 
@@ -505,7 +506,7 @@ describe.each([true, false])('SSH model picker hints (unified = %s)', (unifiedPa
     const listCodexModels = vi.fn().mockRejectedValue(new Error(`[${code}] Remote failure`));
     Object.assign(window.electronAPI, { remoteSsh: { listCodexModels, onStatusChanged: () => () => {} } });
     function SshPicker() {
-      const sshCodex = useSshCodexProviders('fixture');
+      const sshCodex = useSshCodexProviders(asSshRemoteHostId('fixture'));
       return (
         <ModelSelector purpose="chat" remoteAgent={undefined} modelId="codex/gpt-5.5" vendorKey="codex" effort="high"
           onModelChange={vi.fn()} onEffortChange={vi.fn()} sshCodex={sshCodex} unifiedPanel={unifiedPanel} />

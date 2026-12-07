@@ -292,6 +292,11 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       fromLead(leadSessionId, () => getOrcaWorkerDiagnosticStatusReadOnly(diagnostics, leadSessionId, workerId)),
     readWorker: ({ leadSessionId, workerId }) =>
       fromLead(leadSessionId, () => readOrcaWorkerOutputReadOnly(diagnostics, leadSessionId, workerId)),
+    waitForWorkerReport: ({ leadSessionId }) => fromLead(leadSessionId, async () => ({
+      ok: false as const,
+      errorCode: 'UNSUPPORTED_CAPABILITY',
+      message: 'This Host delivers Worker reports as new messages after the current turn.',
+    })),
   };
 
   const bridge = createOrcaWorkerBridgeMcpProvider({

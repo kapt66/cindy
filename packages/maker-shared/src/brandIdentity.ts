@@ -332,3 +332,10 @@ export function legacyDialogueUserDataDirNames(
 ): readonly string[] {
   return identity.legacyUserDataDirNames;
 }
+
+/** 品牌迁移前的历史目录名，用于识别旧数据命名空间。 */
+export function legacyBrandUserDataDirNames(
+  identity: BrandIdentity = BRAND_IDENTITY,
+): readonly string[] {
+  return identity.legacyUserDataDirNames;
+}

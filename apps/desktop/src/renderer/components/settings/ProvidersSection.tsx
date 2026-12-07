@@ -759,7 +759,7 @@ function DetailHeader({
   // Model execution can be remote while account management still belongs to this computer.
   const borrowing = pageHooks.useProviderBorrow(provider).borrowed !== null;
   const canRename = can('rename') && !!provider && provider.id !== 'xd' && !isOrganizationManagedProvider(provider) && !isMekaManagedSettingsProvider(provider);
-  const resolvedDelete = !can('remove') || isMekaManagedSettingsProvider(provider)
+  const resolvedDelete = !can('remove') || isMekaManagedSettingsProvider(provider ?? null)
     ? undefined
     : deleteAction ??
       (provider && supportsBuiltinConnectionManagement(provider)

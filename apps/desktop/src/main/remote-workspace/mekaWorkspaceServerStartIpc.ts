@@ -9,6 +9,12 @@ import { hasMekaAssistantBinding } from '../../shared/mekaAssistantSession.js';
 import { readMekaWorkspaceBindings } from '../../shared/meka-workspace-bindings.js';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getAuthState } from '../authManager.js';
+import { findGhostForInstanceId, getGhostPipeDispatcher } from '../cindy-brain/index.js';
+import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
+import { getDbClient } from '../localDb/client/current.js';
+import { getMekaProjectById } from '../localDb/ipc/mekaProjects.js';
+import { sessions } from '../localDb/schema.js';
+import { getMekaRouterService } from '../meka-settings/ipc.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { createMekaWorkspaceServerStart } from './mekaWorkspaceServerStart.js';
 
@@ -36,15 +42,6 @@ export function registerMekaWorkspaceServerStartIpc(): void {
     captureOwner: mekaOwner,
     isOwnerCurrent: (owner) => !isAppSessionBoundaryPending() && owner === mekaOwner(),
     async resolve({ sessionId, projectId }, isCurrent) {
-      const [{ getDbClient }, { sessions }, { getMekaProjectById }, { getMekaRouterService },
-        { findGhostForInstanceId, getGhostPipeDispatcher }, { isGhostDisabledForWorkdir }] = await Promise.all([
-        import('../localDb/client/current.js'),
-        import('../localDb/schema.js'),
-        import('../localDb/ipc/mekaProjects.js'),
-        import('../meka-settings/ipc.js'),
-        import('../cindy-brain/index.js'),
-        import('../cindy-brain/ghostWorkdirPrefs.js'),
-      ]);
       const [row] = await getDbClient().drizzle.select({
         mekaProjectId: sessions.mekaProjectId, mekaRoleId: sessions.mekaRoleId,
         remoteHostId: sessions.remoteHostId, agentDeviceId: sessions.agentDeviceId,

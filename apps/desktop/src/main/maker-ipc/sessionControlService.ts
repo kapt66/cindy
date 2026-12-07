@@ -442,7 +442,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
     /**
      * Host-internal：撤回队列里的机器消息（Orca worker 报告）。
      *
-     * 授权口径与 steer/move 一致——队列主人可以处理自己队列里由协同成员投递的机器消息；
+     * 授权口径与 steer/move 一致——队列所有者可以处理自己队列里由协同成员投递的机器消息；
      * 用户手打、伙伴委派、插件与定时任务条目仍不开放。仅用于 `wait_for_worker` 把报告
      * 提前取走（同一条报告只交付一次），不走 MCP `cancel_queued_message` 的用户语义。
      */

@@ -43,6 +43,7 @@ import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { mekaObject } from '../meka-psb/mekaPsbModelAccess.js';
+import { getMekaRouterService } from '../meka-settings/ipc.js';
 import { remoteCodexProviderAvailability } from '../../shared/remoteCodexAvailability.js';
 import type {
   RemoteCodexOauthEgressSupport,
@@ -348,7 +349,6 @@ async function readMcprInstanceState(instanceId: string): Promise<RemoteCodexMcp
   if (mcprInstanceReaderOverride) return mcprInstanceReaderOverride(instanceId);
   try {
     // 动态 import:本模块的单测不装载 electron/meka-settings 的完整模块图。
-    const { getMekaRouterService } = await import('../meka-settings/ipc.js');
     const instance = (await getMekaRouterService().listInstances())
       .find(candidate => candidate.id === instanceId);
     return instance?.supported && instance.available ? 'available' : 'unavailable';
@@ -649,7 +649,6 @@ export async function readRemoteCodexOauthEgressSupport(
   if (!instanceId) return 'unsupported';
   try {
     // 动态 import：本模块单测不装载 electron/meka-settings 的完整模块图。
-    const { getMekaRouterService } = await import('../meka-settings/ipc.js');
     const instance = (await getMekaRouterService().listInstances())
       .find(candidate => candidate.id === instanceId);
     if (!instance || !instance.supported || !instance.available) return 'unsupported';

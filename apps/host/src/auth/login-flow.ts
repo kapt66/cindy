@@ -38,7 +38,6 @@ import {
 import {
   loginPreparingErrorState,
   parseDesktopLoginAction,
-  type DesktopLoginAction,
   type DesktopLoginActionResult,
   type DesktopLoginState,
 } from '../../../desktop/src/shared/authIpc.ts';
@@ -678,7 +677,7 @@ export function createHostLoginFlow(deps: HostLoginFlowDeps) {
     }
     expireIfIdle();
     const action = parseDesktopLoginAction(rawAction);
-    if (!action) {
+    if (!action || action.type === 'select-realm') {
       return { success: false, code: 'INVALID_AUTH_ACTION', state: sanitizeLoginState(loginFlowState) };
     }
 

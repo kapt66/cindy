@@ -45,7 +45,7 @@
   （WL-2 的 Meka 入口需按新结构重实现）。
 - `24320dc07e feat(mcp-apps): 支持标准 MCP Apps 与通用交互卡片 (#6057)`。
 - `ae54765a32 feat(provider-share): 同账号任意电脑管理供应商组…(#6069)`、
-  `4f26df40fa feat(provider-share): 分享来的供应商经组转给他人需原主人逐人同意 (#6100)`、
+  `4f26df40fa feat(provider-share): 分享来的供应商经组转给他人需原拥有者逐人同意 (#6100)`、
   `2c1d7e54c4 feat(provider-group): 同一台电脑上的多个账号按电脑聚合显示与计数 (#6156)`。
 - `58761bbac0 perf(desktop): 裁剪安装包冗余资源并去重运行依赖 (#6090)` —— `forge.config.ts`
   新增 `prunePackagedRuntime` / `prunePackagedMigrationSnapshots` / `forge-runtime-deps`。

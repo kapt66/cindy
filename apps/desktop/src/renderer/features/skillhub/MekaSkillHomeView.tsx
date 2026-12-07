@@ -339,10 +339,10 @@ export function MekaSkillHomeView() {
                       key={index}
                       className="flex h-[100px] flex-col gap-2 rounded-[12px] border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] p-3"
                     >
-                      <div className="h-3.5 w-2/3 animate-pulse rounded bg-[var(--cmd-palette-item-hover)] opacity-60" />
-                      <div className="h-3 w-full animate-pulse rounded bg-[var(--cmd-palette-item-hover)] opacity-40" />
-                      <div className="h-3 w-4/5 animate-pulse rounded bg-[var(--cmd-palette-item-hover)] opacity-40" />
-                      <div className="mt-auto h-3 w-1/3 animate-pulse rounded bg-[var(--cmd-palette-item-hover)] opacity-40" />
+                      <div className="h-3.5 w-2/3 animate-pulse motion-reduce:animate-none rounded bg-[var(--cmd-palette-item-hover)] opacity-60" />
+                      <div className="h-3 w-full animate-pulse motion-reduce:animate-none rounded bg-[var(--cmd-palette-item-hover)] opacity-40" />
+                      <div className="h-3 w-4/5 animate-pulse motion-reduce:animate-none rounded bg-[var(--cmd-palette-item-hover)] opacity-40" />
+                      <div className="mt-auto h-3 w-1/3 animate-pulse motion-reduce:animate-none rounded bg-[var(--cmd-palette-item-hover)] opacity-40" />
                     </div>
                   ))}
                 </div>

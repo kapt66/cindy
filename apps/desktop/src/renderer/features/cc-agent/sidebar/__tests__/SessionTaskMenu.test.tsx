@@ -231,6 +231,15 @@ it('loads only on open and groups task organization, sharing, viewing and remova
   expect(state.rowClick).not.toHaveBeenCalled();
 });
 
+// Unit regression: Meka project/role bindings cannot move across computers.
+// The submenu test leaves the standalone migration item in the production task menu uncovered.
+it('keeps project moves but hides cross-computer migration for a bound Meka task', async () => {
+  render(<Harness target={{ ...session, workspaceKind: 'project', mekaProjectId: 'meka', mekaRoleId: 'role' }} />);
+  await act(async () => openMenu());
+  expect(screen.getByRole('menuitem', { name: 'moveToProject' })).toBeTruthy();
+  expect(screen.queryByRole('menuitem', { name: 'menuItem' })).toBeNull();
+});
+
 it('offers moving a task whose agent runs on another computer to another project', () => {
   render(<Harness target={{ ...session, agentDeviceId: 'device-b' } as Session} />);
   openMenu();

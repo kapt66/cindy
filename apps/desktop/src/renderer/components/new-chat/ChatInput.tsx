@@ -10676,10 +10676,10 @@ export function ChatInput({
                     mekaModelAllowlistRefresh={mekaModelAllowlistRefresh}
                     mekaModelFilterExpected={mekaModelFilterExpected}
                     // 隧道 remote(psb:/mcpr:)的 Meka 选择门禁:
-                    //  - PSB 仍需本人占用且本机主人输入(mekaPsbSelectionAllowed);
+                    //  - PSB 仍需本人占用且由本机用户输入(mekaPsbSelectionAllowed);
                     //  - MCPR 不复制 PSB 占用语义,由 Host 的 owner/会话/型号租约与供给连接态
                     //    决定(Meka 来源未连接时 ModelSelector 的 connected gate 会置灰);
-                    //  - SSH 与 device-link 继续隐藏 Meka(远端无 Host route / 非本机主人)。
+                    //  - SSH 与 device-link 继续隐藏 Meka(远端无 Host route / 当前操作者并非本机用户)。
                     mekaManagedSelectionBlocked={sharedGuest || (
                       (!!remoteHostId || mekaPsbDraft) &&
                       !(mekaPsbSelectionAllowed && !deviceLinkDeviceId &&

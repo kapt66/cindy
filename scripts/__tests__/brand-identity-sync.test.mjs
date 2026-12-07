@@ -286,21 +286,21 @@ test("linux register-desktop.sh 注册的深链 scheme 镜像 brandIdentity 的 
     "register-desktop.sh desktop entry MimeType",
   );
   assert.deepEqual(
-    mimeType.split(";").filter(Boolean),
+    mimeType.split(";").filter((type) => type.startsWith("x-scheme-handler/")),
     REGISTERED_SCHEME_HANDLERS,
-    "register-desktop.sh 的 MimeType 必须逐个等于 primaryScheme + legacySchemes（顺序一致）",
+    "register-desktop.sh 的 MimeType 深链处理器必须等于 primaryScheme + legacySchemes（顺序一致）",
   );
 
   // ② 真正交给 xdg-mime 的注册实参
   const xdgArgs = extractLiteral(
     source,
-    /xdg-mime default "\$id" ([^\n]+)\n/,
+    /xdg-mime default "\$desktop_id" ([^\r\n]+)/,
     "register-desktop.sh xdg-mime default 实参",
   );
   assert.deepEqual(
-    xdgArgs.trim().split(/\s+/),
+    xdgArgs.trim().split(/\s+/).filter((type) => type.startsWith("x-scheme-handler/")),
     REGISTERED_SCHEME_HANDLERS,
-    "register-desktop.sh 的 xdg-mime default 实参必须逐个等于 primaryScheme + legacySchemes",
+    "register-desktop.sh 的 xdg-mime default 深链处理器必须等于 primaryScheme + legacySchemes",
   );
 
   // ③ 负向：上游独占 scheme 只能解析、不得注册（抢占同机 Cindy 的系统协议所有权）

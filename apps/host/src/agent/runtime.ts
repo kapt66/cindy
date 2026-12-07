@@ -949,6 +949,9 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         },
         getRemoteAgentFileOps: options.sshCodex?.getRemoteAgentFileOps,
         getRemoteCodexTransport: options.sshCodex?.getRemoteCodexTransport,
+        // PSB/MCPRouter routing and credential delegation are Desktop capabilities.
+        resolveRemoteCodexCredentialMode: undefined,
+        resolveRemoteCodexRoute: undefined,
         // Only for the local-agent service's host-tools-only sessions, which the Host does not have (row 29).
         prepareCodexHostToolCatalog: undefined,
         // Cindy Skill projection into the Codex home is not on the Host yet (row 25).

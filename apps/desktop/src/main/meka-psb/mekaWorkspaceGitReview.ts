@@ -14,14 +14,13 @@ import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getAuthState } from '../authManager.js';
 import { getConnectionTokenProvider } from '../cindy-brain/index.js';
 import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
+import { getDbClient } from '../localDb/client/current.js';
+import { getMekaProjectById } from '../localDb/ipc/mekaProjects.js';
+import { sessions } from '../localDb/schema.js';
+import { getMekaRouterService } from '../meka-settings/ipc.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 
 async function resolveMekaGitReviewSession(sessionId: string) {
-  const [{ getDbClient }, { sessions }, { getMekaProjectById }] = await Promise.all([
-    import('../localDb/client/current.js'),
-    import('../localDb/schema.js'),
-    import('../localDb/ipc/mekaProjects.js'),
-  ]);
   const [row] = await getDbClient().drizzle.select({
     projectId: sessions.mekaProjectId, roleId: sessions.mekaRoleId, status: sessions.status,
     remoteHostId: sessions.remoteHostId, agentDeviceId: sessions.agentDeviceId, workingDir: sessions.workingDir,
@@ -43,14 +42,9 @@ export function registerMekaWorkspaceGitReviewIpc(): void {
     },
     fetch: (input, init) => globalThis.fetch(input, init),
     resolveSession: resolveMekaGitReviewSession,
-    listProjectBindings: async projectId => {
-      const { getMekaRouterService } = await import('../meka-settings/ipc.js');
-      return getMekaRouterService().listProjectBindings(projectId);
-    },
-    previewRouter: async (instanceId, attestation, submodulePath) => {
-      const { getMekaRouterService } = await import('../meka-settings/ipc.js');
-      return getMekaRouterService().previewMekaWorkspaceGitReview(instanceId, attestation, submodulePath);
-    },
+    listProjectBindings: projectId => getMekaRouterService().listProjectBindings(projectId),
+    previewRouter: (instanceId, attestation, submodulePath) =>
+      getMekaRouterService().previewMekaWorkspaceGitReview(instanceId, attestation, submodulePath),
   });
   ipcMain.handle(MEKA_WORKSPACE_GIT_REVIEW_PREVIEW, (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);

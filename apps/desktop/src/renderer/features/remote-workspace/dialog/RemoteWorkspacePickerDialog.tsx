@@ -30,7 +30,7 @@
  *
  * 占用可能很慢（网络卡住）。旧实现忙时禁止关闭，用户只能等；现在可以随时取消/关闭：
  * `usePsbWorkspaceSelection().cancel()` 会作废这次尝试，而**它之后若成功落地会被立刻释放**
- * 并记账（占用无 TTL，不能留一把没有主人、界面上也看不见的锁）。占用本身还有 20s 超时。
+ * 并记账（占用无 TTL，不能留下界面不可见、无人管理的锁）。占用本身还有 20s 超时。
  *
  * ## 版本控制检查通知（CINDY-RW-10）
  *
@@ -455,10 +455,12 @@ export function RemoteWorkspacePickerDialog({
                 disabled={selection.listLoading || busy}
                 onClick={() => void selection.refresh()}
               >
-                <RefreshCw
-                  size={12}
-                  className={selection.listLoading ? 'animate-spin' : undefined}
-                />
+                <span
+                  className={selection.listLoading ? 'inline-flex animate-spin motion-reduce:animate-none' : 'inline-flex'}
+                  aria-hidden="true"
+                >
+                  <RefreshCw size={12} />
+                </span>
                 {t('remoteWorkspace.dialog.refresh')}
               </Button>
             </div>

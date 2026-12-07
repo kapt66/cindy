@@ -77,13 +77,13 @@ function nodeApiHeaders() {
   return headers;
 }
 
+const SWIFT_CONST_GATHER_FLAG = '-const-gather-protocols-file';
+
 function swiftSupportsConstGather() {
-  // Newer Xcode Swift drivers accept -const-gather-protocols-list; older
-  // toolchains reject it outright. Probe the driver instead of assuming the
-  // Xcode version and appintentsmetadataprocessor stay in lockstep.
+  // Probe the frontend's hidden options: Swift receives this flag via -Xfrontend.
   try {
-    const help = execFileSync('xcrun', ['swiftc', '-help'], { encoding: 'utf8' });
-    return help.includes('-const-gather-protocols-list');
+    const help = execFileSync('xcrun', ['swiftc', '-frontend', '-help-hidden'], { encoding: 'utf8' });
+    return help.split(/\s+/).includes(SWIFT_CONST_GATHER_FLAG);
   } catch {
     return false;
   }
@@ -191,9 +191,9 @@ export function installDesktopWidgetsExtension(appPath, arch = process.arch) {
   }
   if (!swiftSupportsConstGather()) {
     // App Intents metadata is mandatory for a configurable WidgetKit extension.
-    // Older Swift drivers reject the const-gather flags and cannot export that
+    // Older Swift frontends reject the const-gather flag and cannot export that
     // metadata, so omit the extension instead of shipping a broken appex.
-    log('extension skipped: Swift driver lacks const-gather support');
+    log('extension skipped: Swift frontend lacks const-gather support');
     return false;
   }
   const appPlist = path.join(appPath, 'Contents/Info.plist');
@@ -216,7 +216,7 @@ export function installDesktopWidgetsExtension(appPath, arch = process.arch) {
     swiftc(arch, [
       '-parse-as-library', '-application-extension', '-whole-module-optimization',
       '-emit-const-values-path', constValues,
-      '-Xfrontend', '-const-gather-protocols-file', '-Xfrontend', protocols,
+      '-Xfrontend', SWIFT_CONST_GATHER_FLAG, '-Xfrontend', protocols,
       ...sources,
       '-Xlinker', '-e', '-Xlinker', '_NSExtensionMain',
       '-o', path.join(appex, 'Contents/MacOS', EXTENSION_NAME),

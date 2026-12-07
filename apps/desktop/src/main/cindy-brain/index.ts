@@ -1056,6 +1056,7 @@ import {
 import { getMekaRouterService } from '../meka-settings/ipc.js';
 import { openMekaRouterLoginWindow } from '../meka-settings/routerLoginWindow.js';
 import { watcherHostClient } from '../watcher-host/index.js';
+import { configureMekaFormalCredentials } from '../meka-formal/providers.js';
 import { isIpcErrorCode, type IpcErrorCode } from '../../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 
@@ -8826,7 +8827,6 @@ export function getGhostFsSlot(): GhostFsSlot {
       resolvePickedDirectory: getGhostPickedDirectory,
       getCallSignal: (id, callId) => getGhostPipeDispatcher().getPendingCallSignal(id, callId),
       watchDirectory: async (root, changed, failed) => {
-        const { watcherHostClient } = await import('../watcher-host/index.js');
         if (watcherHostClient.isDegraded) throw new Error('FILE_WATCH_UNAVAILABLE');
         const subscription = await watcherHostClient.subscribe(root, [], events => {
           for (const event of events) {
@@ -11073,6 +11073,11 @@ async function readTaskArchiveStatus(sessionId: string): Promise<TaskArchiveSnap
 /** Lazy on purpose: git-context/ipc.ts -> scheduler-host -> script-capability-broker -> this module is a real import cycle. */
 const loadGitContextIpc = () => import('../git-context/ipc.js');
 
+configureMekaFormalCredentials({
+  getAtlassianAccessToken: accountId => getMekaAtlassianAccessToken(accountId),
+  resolveGitlabToken: async host => resolveMekaGitlabToken(host),
+});
+
 export function registerGhostIpc(
   getHostComposerRead?: () => GhostComposerHostRead | undefined,
   { sessionFocusDelegated = false, hostClientMode = false } = {},
@@ -12044,7 +12049,7 @@ export function registerGhostIpc(
     listGhosts: availableGhosts,
     isAvailable: isGhostAvailableForActiveSession,
     readAvailability: (ghostId) => publishedHarnessesStore().read(ghostId),
-    uiLocale: () => currentGhostAppContext().context.uiLocale,
+    uiLocale: () => currentGhostAppContext().context.uiLocale ?? 'en',
     ownerScopeKey: () => JSON.stringify({
       ...captureDataOwnerBroadcastScope(),
       boundaryPending: isAppSessionBoundaryPending(),

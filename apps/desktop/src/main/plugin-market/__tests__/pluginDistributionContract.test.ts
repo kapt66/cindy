@@ -11,6 +11,9 @@ import {
 import { app } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { serverApiFetch } from '../../serverApiClient.desktop.js';
+import { createDesktopPluginMarketApi } from '../api.desktop.js';
+
 import {
   applyDevPluginIdentityOverride,
   basePluginClientVersionForEdition,
@@ -23,6 +26,11 @@ import {
   readPluginClientIdentity,
   resolvePluginClientIdentity,
 } from '../clientIdentity';
+
+vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: vi.fn() }));
+vi.mock('../../clientEndpointsService.js', () => ({
+  getClientEndpoint: () => 'https://cindy-plugin.test.invalid',
+}));
 
 /**
  * 插件分发来源与版本空间的声明契约门禁（设计正本
@@ -84,6 +92,7 @@ const MARKET_SOURCE_ROOT = 'apps/desktop/src/main/plugin-market';
 const REGISTER_SOURCE_PATH = `${MARKET_SOURCE_ROOT}/registerIpc.ts`;
 const SERVICE_SOURCE_PATH = `${MARKET_SOURCE_ROOT}/service.ts`;
 const API_SOURCE_PATH = `${MARKET_SOURCE_ROOT}/api.ts`;
+const DESKTOP_API_SOURCE_PATH = `${MARKET_SOURCE_ROOT}/api.desktop.ts`;
 const IDENTITY_SOURCE_PATH = `${MARKET_SOURCE_ROOT}/clientIdentity.ts`;
 /**
  * Meka 渠道账本的落点正本。2026-11-17 起账本实例从 `registerIpc.ts` 抽到
@@ -619,52 +628,24 @@ describe('渠道构造点的身份收口（源码级断言）', () => {
   const registerSource = readRepoFile(REGISTER_SOURCE_PATH);
   const serviceSource = readRepoFile(SERVICE_SOURCE_PATH);
   const apiSource = readRepoFile(API_SOURCE_PATH);
+  const desktopApiSource = readRepoFile(DESKTOP_API_SOURCE_PATH);
   const identitySource = readRepoFile(IDENTITY_SOURCE_PATH);
 
-  it('两条渠道的构造点都从 clientIdentity 取身份，且不得退回无参构造', () => {
-    expect(registerSource).toContain("new MekaPluginMarketApi(pluginClientVersionReader('meka'))");
-    expect(serviceSource).toContain(
-      "new PluginMarketApi(undefined, pluginClientVersionReader('cindy'))",
+  it('两条市场渠道从 clientIdentity 取版本，Desktop 使用自己的 API 工厂', () => {
+    expect(registerSource).toContain("new MekaPluginMarketApi(pluginClientVersionReader('meka'),");
+    expect(serviceSource).toContain('private readonly api = createDesktopPluginMarketApi()');
+    expect(desktopApiSource).toContain("pluginClientVersionReader('cindy'),");
+    expect(apiSource).toMatch(/constructor\(identityVersionReader: \(\) => string,\s*private readonly ports: MekaPluginMarketPorts\)/);
+    expect(apiSource).toMatch(/},\s*identityVersionReader,/);
+  });
+
+  it('两个 Desktop 渠道仅在声明的空间头开关打开时提供各自 edition', () => {
+    expect(registerSource).toContain(
+      "getSpaceHeader: () => PLUGIN_SPACE_HEADER_ENABLED ? pluginSpaceHeaderValue('meka') : undefined",
     );
-    for (const source of [registerSource, serviceSource]) {
-      // 无参构造会落到基类默认值 0.0.0：等于把该渠道的服务端版本兼容门整体关掉。
-      expect(source).not.toMatch(/new MekaPluginMarketApi\(\s*\)/);
-      expect(source).not.toMatch(/new PluginMarketApi\(\s*\)/);
-      expect(source).not.toContain("() => '0.0.0'");
-    }
-    // 基类默认值本身保留（参数形态兼容单测与注入 fetcher 的假渠道），但只允许出现在
-    // 基类签名这一处；Meka 子类不得再有无参路径。
-    expect(apiSource.match(/\(\) => '0\.0\.0'/g)).toHaveLength(1);
-    expect(apiSource).not.toMatch(/new MekaPluginMarketApi\(\s*\)/);
-  });
-
-  it('MekaPluginMarketApi 的身份读取器是必填参数（没有默认值可退）', () => {
-    expect(apiSource).toContain('constructor(identityVersionReader: () => string) {');
-    expect(apiSource).not.toMatch(/constructor\(identityVersionReader: \(\) => string\s*=/);
-    expect(apiSource).toContain('super(mekaFetcher, identityVersionReader);');
-  });
-
-  it('默认请求头只有 x-cindy-version；空间头只写在开关分支里（默认不发）', () => {
-    // RFC P2-1 的 `x-cindy-plugin-space` 必须双端同时上线，提前单端发出去就是 wire 漂移
-    // （`protocol-and-submodules.md` 的修改准入）。P2 客户端就绪件的口径是：**常量与写头代码
-    // 都在，但默认不发送**——所以这里钉住两件事：① 版本头照旧；② 空间头的写入只出现在
-    // `if (PLUGIN_SPACE_HEADER_ENABLED)` 分支内，开关为 false 时那一支不执行。
-    const start = apiSource.indexOf('private requestOptions()');
-    const end = apiSource.indexOf('\n  }', start);
-    expect(start).toBeGreaterThan(-1);
-    const requestOptionsBody = apiSource.slice(start, end);
-
-    const guard = 'if (PLUGIN_SPACE_HEADER_ENABLED) {';
-    const guardStart = requestOptionsBody.indexOf(guard);
-    expect(guardStart).toBeGreaterThan(-1);
-    const alwaysSentPart = requestOptionsBody.slice(0, guardStart);
-    expect(alwaysSentPart).toContain('[CINDY_CLIENT_VERSION_HEADER]: this.versionReader()');
-    // 开关分支之前（即默认路径上）不得出现任何空间头写入：默认请求与今天逐字节相同。
-    expect(alwaysSentPart).not.toMatch(/plugin-space|pluginSpace|CINDY_PLUGIN_SPACE_HEADER/);
-
-    const guardedPart = requestOptionsBody.slice(guardStart);
-    expect(guardedPart).toContain('headers[CINDY_PLUGIN_SPACE_HEADER] =');
-    expect(guardedPart).toContain('pluginSpaceHeaderValue(this.pluginEdition())');
+    expect(desktopApiSource).toContain(
+      "() => PLUGIN_SPACE_HEADER_ENABLED ? pluginSpaceHeaderValue('cindy') : undefined",
+    );
   });
 
   it('空间头只在 ON 时按渠道 edition 取值，且取值来自身份解析的同一轴（不新造映射表）', () => {
@@ -744,6 +725,28 @@ describe('渠道构造点的身份收口（源码级断言）', () => {
     expect(identitySource).toContain('basePluginClientVersionForEdition(edition, app.getVersion())');
     expect(identitySource).toContain('readPluginClientIdentity(edition).reportedVersion');
   });
+});
+
+// Unit regression for 6e4646e68f: one empty catalog from the real Desktop factory
+// captures the request heading upstream, which testing the version reader alone misses.
+it('Desktop 默认工厂上报同步基线与迁移头，空间头默认关闭', async () => {
+  vi.mocked(serverApiFetch).mockResolvedValueOnce({
+    schemaVersion: 2,
+    plugins: [],
+    nextCursor: null,
+  });
+
+  await createDesktopPluginMarketApi().listAll();
+
+  expect(serverApiFetch).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/^\/api\/plugins\?/),
+    expect.objectContaining({
+      headers: {
+        [CINDY_CLIENT_VERSION_HEADER]: MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version,
+        'x-cindy-plugin-migrations': 'simulator-id-v1',
+      },
+    }),
+  );
 });
 
 describe('插件客户端身份解析（RFC §6.1：身份可复现）', () => {

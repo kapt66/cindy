@@ -61,9 +61,9 @@ const PLUGIN_VERSION_SPACES: Record<PluginEdition, PluginVersionSpace> = {
  * 每次上游同步必须同一次交付里更新此常量与 `config/plugin-distribution.json`。
  */
 export const MEKA_UPSTREAM_CINDY_SYNC_BASELINE = {
-  version: '0.1.155',
-  upstreamCommit: 'a53521456bf7d9db22ee42d2bed64fc3f8cba1bc',
-  syncedAt: '2026-12-02',
+  version: '0.1.160',
+  upstreamCommit: '52c5547b5ba02cb104d25c721be07d64ba4d1d1f',
+  syncedAt: '2026-12-07',
 } as const;
 
 /**

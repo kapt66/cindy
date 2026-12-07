@@ -1,3 +1,4 @@
+import type { WorkspaceKind } from '@cindy/maker-core';
 import { and, eq, isNull } from 'drizzle-orm';
 import { getDbClient } from './client/current.js';
 import { botSessionLinks, sessions, sessionTaskTags, taskTags } from './schema.js';
@@ -10,7 +11,7 @@ export interface SessionFsSnapshot {
   permissionMode: string;
   planModeEnabled: boolean;
   remoteHostId: string | null;
-  workspaceKind?: 'project' | 'dialogue' | null;
+  workspaceKind?: WorkspaceKind | null;
   status?: 'active' | 'archived' | 'deleted' | null;
   source?: string | null;
   orcaRole?: 'lead' | 'worker' | null;

@@ -148,7 +148,7 @@ export function getChatAttachmentCacheRoot(): string {
 
 /** Remove staged chat copies after the owning session has been deleted. */
 export async function cleanupStagedChatAttachments(filePaths: readonly string[]): Promise<void> {
-  const root = normalizePathForComparison(chatAttachmentCacheDir());
+  const root = normalizePathForComparison(getChatAttachmentCacheRoot());
   await Promise.all(
     filePaths.map(async (filePath) => {
       if (

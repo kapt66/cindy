@@ -330,7 +330,12 @@ export function MekaAssistantSettingsSection() {
             disabled={loading}
             aria-label={t('settings.meka.p4.refresh')}
           >
-            <RefreshCw size={16} className={cn(loading && 'animate-spin')} />
+            <span
+              className={loading ? 'inline-flex animate-spin motion-reduce:animate-none' : 'inline-flex'}
+              aria-hidden="true"
+            >
+              <RefreshCw size={16} />
+            </span>
           </button>
         </div>
 
@@ -423,7 +428,12 @@ export function MekaAssistantSettingsSection() {
                   disabled={routerRefreshing}
                   aria-label={t('settings.meka.router.refresh')}
                 >
-                  <RefreshCw size={14} className={cn(routerRefreshing && 'animate-spin')} />
+                  <span
+                    className={routerRefreshing ? 'inline-flex animate-spin motion-reduce:animate-none' : 'inline-flex'}
+                    aria-hidden="true"
+                  >
+                    <RefreshCw size={14} />
+                  </span>
                 </button>
               </div>
               {routerClients.clients.length === 0 && routerClients.systemToolCount === 0 && (

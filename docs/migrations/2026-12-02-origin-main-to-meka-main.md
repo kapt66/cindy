@@ -194,7 +194,7 @@
   CRLF 归一由 lead 收口处理）。
 - **保留的 Meka 不变量**：WL-3.9（register 身份收口/先落行后启动、reconciler 三键、IM/`hook-control` 冷启动同一注入入口、
   Worker 按绑定继承、Meka 目录外部投影）、WL-3.8（fork 继承）、WL-17（`.cshare` 往返）、WL-25、WL-29/30（三 transport /
-  PSB 发送前重建/占用/释放）、WL-31（创建入口语义不变）、WL-34、WL-35（主人输入边界三路径共用判据）、WL-4.1.8（bundle
+  PSB 发送前重建/占用/释放）、WL-31（创建入口语义不变）、WL-34、WL-35（本机用户输入边界三路径共用判据）、WL-4.1.8（bundle
   revision 成对 release）、Orca 23 工具口径。
 - **定向验证（报告 §5）**：冲突标记 38/38 = 0；transpile 38/38 OK；`gen:help-kb` 33 docs；vitest 汇总 **1091 passing**
   （`makerSendToSessionOrdering` 36、`orcaSessionStartOptions` 78、`orcaLifecycle+botGroupChat` 166、`task-migration` 69、

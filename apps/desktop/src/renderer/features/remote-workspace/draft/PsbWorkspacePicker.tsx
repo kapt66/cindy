@@ -146,7 +146,12 @@ export function PsbWorkspacePicker({
           onClick={() => void selection.refresh()}
           className="inline-flex size-5 items-center justify-center rounded-full text-[var(--folder-item-path)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
         >
-          <RefreshCw size={12} className={selection.listLoading ? 'animate-spin' : undefined} />
+          <span
+            className={selection.listLoading ? 'inline-flex animate-spin motion-reduce:animate-none' : 'inline-flex'}
+            aria-hidden="true"
+          >
+            <RefreshCw size={12} />
+          </span>
         </button>
       </div>
 

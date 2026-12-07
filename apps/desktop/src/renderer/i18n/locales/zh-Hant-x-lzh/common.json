@@ -28727,12 +28727,12 @@
     "desktopRepair": "修復遠端桌面",
     "commands": {
       "session_start": {
-        "title": "啟動桌面會話",
+        "title": "啟動遠端桌面",
         "description": "準備並啟動遠程桌面和串流"
       },
       "session_stop": {
-        "title": "停止桌面會話",
-        "description": "停止當前遠程桌面會話"
+        "title": "停止遠端桌面",
+        "description": "停止現有遠端桌面連線"
       },
       "session_repair": {
         "title": "修復遠程桌面",

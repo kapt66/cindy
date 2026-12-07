@@ -206,7 +206,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     CONTINUE_AFTER_APP_EXIT_PROMPT,
     markManualSchedulerContinuation,
     resumeInterruptedScheduleRun,
-    // PSB Meka 主人门禁默认放行：本 harness 关注队列语义；门禁判据由调用方注入。
+    // PSB Meka 用户输入门禁默认放行：本 harness 关注队列语义；门禁判据由调用方注入。
     assertMekaManagedRemoteOwnerInput: options.assertMekaManagedRemoteOwnerInput ?? (async () => {}),
     getSessionFsSnapshot: options.getSessionFsSnapshot ?? (async () => ({ planModeEnabled: false })),
     schedulerQueueBridgeHolder: schedulerBridge,

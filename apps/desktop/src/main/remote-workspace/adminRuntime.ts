@@ -5,7 +5,7 @@
  * 内存 fake；本文件是它唯一的宿主接线点：
  *
  *   - PSB 远程端口 → `getPsbRemoteService()` 单例（账号边界会换实例，服务自己按实例身份失效）；
- *   - 「当前打开任务」的会话行快照 → localDb（懒加载，见下）：`remoteHostId` 解析工作区，
+ *   - 「当前打开任务」的会话行快照 → localDb：`remoteHostId` 解析工作区，
  *     `title` / `workingDir` 是历史会话在 PSB 读不到时的固定信息种子；
  *   - 最近使用记录 + 固定信息快照 → 本机 profile 的小 JSON（单例在 `adminRecentRuntime.ts`，
  *     与 `index.ts` 的工作区会话启动写入点共用同一个实例）；
@@ -14,6 +14,7 @@
 
 import { randomUUID } from 'node:crypto';
 
+import { getSessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { createLogger } from '../logger.js';
 import {
   PSB_ADMIN_RECENT_WORKSPACE_FILE,
@@ -32,39 +33,8 @@ export { PSB_ADMIN_RECENT_WORKSPACE_FILE };
 
 const log = createLogger('psb-remote-admin');
 
-/**
- * 当前打开任务的 PSB 会话行快照。
- *
- * 懒加载 localDb 的会话行快照模块：本模块在启动期随 `registerPsbRemoteIpc()` 一起被求值，
- * 静态 import DB 客户端会把 `localDb` 整张模块图拉进 PSB 的加载链；真正需要读库只在
- * 管理页打开时发生。
- *
- * **失败不缓存**（2026-11-26 审查）：`import()` 的 promise 可能因为打包 / 磁盘 / 加载顺序
- * 暂时失败；把 rejected promise 永久留在模块变量里，会让「当前任务 → 工作区」解析在本进程
- * 余下生命周期里全部失效（页面永远退化成「最近使用」）。所以失败时清掉缓存，下一次动作重试
- * 一次 import。
- */
-type SessionSnapshotModule = typeof import('../localDb/sessionDispatchSnapshot.js');
-let sessionSnapshotModule: Promise<SessionSnapshotModule> | null = null;
-
-async function readSessionRowSnapshot(
-  localSessionId: string,
-): Promise<Awaited<ReturnType<SessionSnapshotModule['getSessionRowSnapshot']>>> {
-  sessionSnapshotModule ??= import('../localDb/sessionDispatchSnapshot.js');
-  const pending = sessionSnapshotModule;
-  try {
-    const { getSessionRowSnapshot } = await pending;
-    return getSessionRowSnapshot(localSessionId);
-  } catch (error) {
-    // 只清自己这一票：并发调用者共享同一个 rejected promise 时，谁先清都等价；
-    // 若期间已被别的调用替换成新 promise，不要误清新票。
-    if (sessionSnapshotModule === pending) sessionSnapshotModule = null;
-    throw error;
-  }
-}
-
 async function readLocalSessionRemoteHostId(localSessionId: string): Promise<string | null> {
-  const row = await readSessionRowSnapshot(localSessionId);
+  const row = await getSessionRowSnapshot(localSessionId);
   const value = row?.remoteHostId;
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
@@ -77,7 +47,7 @@ async function readLocalSessionRemoteHostId(localSessionId: string): Promise<str
 async function readLocalSessionHint(
   localSessionId: string,
 ): Promise<PsbAdminLocalSessionHint | null> {
-  const row = await readSessionRowSnapshot(localSessionId);
+  const row = await getSessionRowSnapshot(localSessionId);
   if (!row) return null;
   const remoteHostId =
     typeof row.remoteHostId === 'string' && row.remoteHostId.trim()

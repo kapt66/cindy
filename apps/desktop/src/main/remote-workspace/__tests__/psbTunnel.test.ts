@@ -17,7 +17,7 @@
 
 import { EventEmitter } from 'node:events';
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   PsbTunnelError,
@@ -98,6 +98,8 @@ describe('openPsbTunnel — 握手拒绝与就绪帧', () => {
     FakeSocket.instances = [];
   });
 
+  afterEach(() => vi.useRealTimers());
+
   it('Upgrade 400：错误里带 PSB 的 body 原因', async () => {
     const socket = new FakeSocket();
     await expect(
@@ -161,20 +163,21 @@ describe('openPsbTunnel — 握手拒绝与就绪帧', () => {
   });
 
   it('等到 agent-tunnel.ready 才把句柄交出去；文本帧不进业务字节流', async () => {
+    vi.useFakeTimers();
     const socket = new FakeSocket();
-    const opened = openPsbTunnel(
-      'psb:session-1',
-      baseDeps(socket, {
-        frames: [
-          { data: '{"type":"agent-tunnel.ready","sessionId":"session-1","mode":"pi","at":1,"waitedMs":5}', binary: false },
-          { data: 'hello-bytes', binary: true },
-        ],
-      }),
-    );
+    const ready = '{"type":"agent-tunnel.ready","sessionId":"session-1","mode":"pi","at":1,"waitedMs":5}';
+    const opened = openPsbTunnel('psb:session-1', baseDeps(socket, {}));
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(Promise.race([opened, Promise.resolve(null)])).resolves.toBeNull();
+
+    socket.emit('message', Buffer.from(ready), false);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(Promise.race([opened, Promise.resolve(null)])).resolves.not.toBeNull();
     const handle = await opened;
     const received: string[] = [];
     handle.onStdout((chunk) => received.push(chunk));
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    socket.emit('message', Buffer.from(ready), false);
+    socket.emit('message', Buffer.from('hello-bytes'), true);
     // 只有 binary 帧被当成业务输出；ready 文本帧不出现。
     expect(received.join('')).toBe('hello-bytes');
   });
@@ -210,25 +213,22 @@ describe('openPsbTunnel — 握手拒绝与就绪帧', () => {
   });
 
   it('探测到老服务端不支持 ready 帧后，后续连接在 open 时立即交句柄（不再固定等 5s）', async () => {
+    vi.useFakeTimers();
     // 第一次：等不到 ready → 判定 unsupported。
     const first = new FakeSocket();
-    await openPsbTunnel(
+    const probe = openPsbTunnel(
       'psb:session-1',
       baseDeps(first, {}, { readyTimeoutMs: 5 }),
     );
+    await vi.advanceTimersByTimeAsync(5);
+    await expect(Promise.race([probe, Promise.resolve(null)])).resolves.not.toBeNull();
     expect(readPsbTunnelReadyFrameCapability()).toBe('unsupported');
 
     // 第二次：即使把兜底超时设成 5s，也必须在 open 时立即返回（探测结果被复用）。
     const second = new FakeSocket();
     const opened = openPsbTunnel('psb:session-2', baseDeps(second, {}));
-    const raced = await Promise.race([
-      opened.then(() => 'opened' as const),
-      new Promise<'timeout'>((resolve) => {
-        const timer = setTimeout(() => resolve('timeout'), 60);
-        timer.unref?.();
-      }),
-    ]);
-    expect(raced).toBe('opened');
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(Promise.race([opened, Promise.resolve(null)])).resolves.not.toBeNull();
   });
 
   it('就绪前业务字节超过 1MiB：丢最旧的帧，且只 warn 一次（不静默丢业务字节）', async () => {

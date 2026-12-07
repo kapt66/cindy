@@ -33,8 +33,9 @@ export type PluginDownloadProgressCallbacks = Pick<DownloadOptions, 'onProgress'
 /** 旧调用（Meka 渠道、`download.test`）把 `PluginDownloadOptions` 直接放在第 4 参。 */
 function isLegacyDownloadOptions(
   value: PluginDownloadProgressCallbacks | PluginDownloadOptions | undefined,
+  hasSeparateOptions: boolean,
 ): value is PluginDownloadOptions {
-  return value !== undefined && !('onRetry' in value) && !('onVerifying' in value);
+  return !hasSeparateOptions && value !== undefined && !('onRetry' in value) && !('onVerifying' in value);
 }
 
 /** 兼容旧调用：第 4 参是 `PluginDownloadOptions`。 */
@@ -59,7 +60,7 @@ export async function downloadVerifiedPlugin(
   progressOrOptions?: PluginDownloadProgressCallbacks | PluginDownloadOptions,
   optionsArg: PluginDownloadOptions = {},
 ): Promise<void> {
-  const legacyOptions = arguments.length < 5 && isLegacyDownloadOptions(progressOrOptions);
+  const legacyOptions = isLegacyDownloadOptions(progressOrOptions, arguments.length >= 5);
   const progress = legacyOptions ? undefined : progressOrOptions;
   const options = legacyOptions ? progressOrOptions : optionsArg;
   const channelMaxBytes = options.maxBytes ?? PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES;
@@ -93,19 +94,16 @@ export async function downloadVerifiedPlugin(
       retry: { maxAttempts: 3 },
       timeout: { connectMs: 60_000, idleMs: 60_000, totalMs: 120_000 },
       // 上游渠道的展示型进度回调与 Meka 渠道的安装进度合并：两者都只呈现，不改变下载/校验。
-      ...progress,
-      ...(options.onProgress
-        ? {
-            onProgress: (event) => {
-              progress?.onProgress?.(event);
-              const downloadedBytes = Math.min(event.loaded, expected.sizeBytes);
-              const nextPercent = Math.floor((downloadedBytes / expected.sizeBytes) * 100);
-              if (nextPercent === reportedPercent) return;
-              reportedPercent = nextPercent;
-              reportProgress(options.onProgress, downloadedBytes, expected.sizeBytes);
-            },
-          }
-        : {}),
+      onRetry: progress?.onRetry,
+      onVerifying: progress?.onVerifying,
+      onProgress: options.onProgress ? (event) => {
+        progress?.onProgress?.(event);
+        const downloadedBytes = Math.min(event.loaded, expected.sizeBytes);
+        const nextPercent = Math.floor((downloadedBytes / expected.sizeBytes) * 100);
+        if (nextPercent === reportedPercent) return;
+        reportedPercent = nextPercent;
+        reportProgress(options.onProgress, downloadedBytes, expected.sizeBytes);
+      } : progress?.onProgress,
     });
     if (reportedPercent !== 100) {
       reportProgress(options.onProgress, expected.sizeBytes, expected.sizeBytes);

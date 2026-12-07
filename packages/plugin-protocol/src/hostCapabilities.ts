@@ -100,7 +100,7 @@ export interface GhostSessionContextSnapshotInput {
 export interface GhostSessionRawSnapshot {
   workingDir: string | null;
   remoteHostId: string | null;
-  workspaceKind?: 'project' | 'dialogue' | null;
+  workspaceKind?: GhostSessionContextSnapshotInput['workspaceKind'] | 'meka';
   status?: 'active' | 'archived' | 'deleted' | null;
   source?: string | null;
   orcaRole?: 'lead' | 'worker' | null;

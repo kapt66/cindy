@@ -12,6 +12,7 @@ import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
+import { getMekaHostSubmitService } from '../meka-submit/index.js';
 import type { MekaHostSubmitService } from '../meka-submit/mekaSubmitEngine.js';
 
 const mekaSubmitName = 'meka_submit';
@@ -191,7 +192,6 @@ export function createMekaSubmitMcpProvider(
           if (!args.success) return mekaSubmitError('invalid_input', 'Arguments do not match this Meka Submit tool schema.');
 
           const work = Promise.resolve().then(async () => {
-            const { getMekaHostSubmitService } = await import('../meka-submit/index.js');
             if (!owner.isCurrent()) return identityError();
             const result = await invoke(getMekaHostSubmitService(), args.data);
             return owner.isCurrent() ? mekaSnapshot(result) : identityError();

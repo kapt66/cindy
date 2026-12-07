@@ -1526,7 +1526,7 @@ function MekaWorkspaceVcsContent({
                 <span
                   data-meka-vcs-toolbar-skeleton
                   aria-hidden="true"
-                  className="h-7 w-32 animate-pulse rounded bg-[var(--surface-elevated)]"
+                  className="h-7 w-32 animate-pulse motion-reduce:animate-none rounded bg-[var(--surface-elevated)]"
                 />
               )}
             </div>
@@ -1592,11 +1592,11 @@ function MekaVcsPanelShell() {
     >
       <div data-meka-vcs-repo-row className="flex h-8 min-w-0 items-center gap-2">
         <div className="flex h-8 min-w-0 flex-1 items-center gap-1 overflow-hidden rounded-md bg-[var(--surface-elevated)] px-2">
-          <span className="h-4 w-20 animate-pulse rounded bg-[var(--border-default)]" />
-          <span className="h-4 w-16 animate-pulse rounded bg-[var(--border-default)]" />
+          <span className="h-4 w-20 animate-pulse motion-reduce:animate-none rounded bg-[var(--border-default)]" />
+          <span className="h-4 w-16 animate-pulse motion-reduce:animate-none rounded bg-[var(--border-default)]" />
         </div>
         <div data-meka-vcs-actions className="contents">
-          <span className="h-6 w-28 shrink-0 animate-pulse rounded bg-[var(--surface-elevated)]" />
+          <span className="h-6 w-28 shrink-0 animate-pulse motion-reduce:animate-none rounded bg-[var(--surface-elevated)]" />
         </div>
       </div>
       <div data-meka-vcs-head-slot className="min-h-[52px] min-w-0">
@@ -1611,11 +1611,11 @@ function MekaVcsHeadShell() {
     <>
       <div data-meka-revision-header className="flex h-6 min-w-0 items-center gap-2">
         <span className="shrink-0 font-medium">HEAD</span>
-        <span className="h-4 w-40 max-w-full animate-pulse rounded bg-[var(--surface-elevated)]" />
+        <span className="h-4 w-40 max-w-full animate-pulse motion-reduce:animate-none rounded bg-[var(--surface-elevated)]" />
       </div>
       <div className="flex h-7 min-w-0 items-center gap-1">
-        <span className="h-6 w-20 animate-pulse rounded bg-[var(--surface-elevated)]" />
-        <span className="h-6 w-20 animate-pulse rounded bg-[var(--surface-elevated)]" />
+        <span className="h-6 w-20 animate-pulse motion-reduce:animate-none rounded bg-[var(--surface-elevated)]" />
+        <span className="h-6 w-20 animate-pulse motion-reduce:animate-none rounded bg-[var(--surface-elevated)]" />
       </div>
     </>
   );
@@ -1627,7 +1627,7 @@ function MekaVcsChangeListSkeleton() {
       {[0, 1, 2, 3].map((row) => (
         <span
           key={row}
-          className="h-6 w-full animate-pulse rounded bg-[var(--surface-elevated)]"
+          className="h-6 w-full animate-pulse motion-reduce:animate-none rounded bg-[var(--surface-elevated)]"
         />
       ))}
     </div>

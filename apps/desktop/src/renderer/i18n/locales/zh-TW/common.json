@@ -28154,7 +28154,7 @@
     "selected": "轉移給 {{name}}",
     "submitting": "正在轉移…",
     "forceTitle": "強制解除占用並重新轉移？",
-    "forceDescription": "這會停止此工作區上的遠端控制與進行中的操作、解除目前占用，並轉移給 {{name}}。正在使用的人會立即中斷；請確認沒有重要操作正在進行再繼續。",
+    "forceDescription": "這會停止此工作區的遠端控制與正在執行的操作，解除目前的占用，並轉移給 {{name}}。正在使用的人會立即中斷連線。請先確認沒有重要操作正在執行，再繼續。",
     "forceConfirm": "強制解除並轉移",
     "forceSubmitting": "正在強制解除占用並轉移…",
     "forceBusy": "強制轉移未完成：工作區仍在釋放或轉移，請稍後重新整理並確認目前占用人。",
@@ -28727,12 +28727,12 @@
     "desktopRepair": "修復遠端桌面",
     "commands": {
       "session_start": {
-        "title": "啟動桌面會話",
+        "title": "啟動遠端桌面",
         "description": "準備並啟動遠程桌面和串流"
       },
       "session_stop": {
-        "title": "停止桌面會話",
-        "description": "停止當前遠程桌面會話"
+        "title": "停止遠端桌面",
+        "description": "停止目前遠端桌面連線"
       },
       "session_repair": {
         "title": "修復遠程桌面",

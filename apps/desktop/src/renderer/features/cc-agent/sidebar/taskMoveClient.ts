@@ -7,6 +7,7 @@ import type {
 } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { isMekaAssistantSession } from '../../../../shared/mekaAssistantSession';
 
 /** Last choice of "continue automatically when it arrives"; on unless the user turned it off. */
 const AUTO_CONTINUE_KEY = 'cindy.taskMove.autoContinue';
@@ -118,6 +119,7 @@ export function canContinueElsewhere(session: Session): boolean {
   return (
     ['desktop', 'shared'].includes(session.source ?? 'desktop') &&
     session.status === 'active' &&
+    !isMekaAssistantSession(session) &&
     session.orcaRole !== 'worker' &&
     !session.agentDeviceId &&
     !session.orcaRemoteLead &&

@@ -9,23 +9,29 @@ import {
   parseGitlabProjectUrl,
 } from '../../shared/gitlab.js';
 import type { MekaProject } from '../../shared/meka-projects.js';
-import { fetchGitlabIssue, fetchGitlabIssues } from './gitlabClient.js';
-import { fetchJiraIssue, fetchJiraIssues } from './jiraClient.js';
+import { fetchGitlabIssue, fetchGitlabIssues, type GitlabClientDeps } from './gitlabClient.js';
+import { fetchJiraIssue, fetchJiraIssues, type JiraClientDeps } from './jiraClient.js';
 import type { FormalIssueContent, MekaFormalWorkflowProvider } from './provider.js';
 import { registerFormalProvider } from './registry.js';
 
-const jiraDeps = {
-  getAccessToken: async (accountId?: string) => {
-    const brain = await import('../cindy-brain/index.js');
-    return brain.getMekaAtlassianAccessToken(accountId);
-  },
+interface MekaFormalCredentialPorts {
+  getAtlassianAccessToken: JiraClientDeps['getAccessToken'];
+  resolveGitlabToken: GitlabClientDeps['resolveToken'];
+}
+
+let credentials: MekaFormalCredentialPorts | undefined;
+
+export function configureMekaFormalCredentials(ports: MekaFormalCredentialPorts): void {
+  credentials = ports;
+}
+
+const jiraDeps: JiraClientDeps = {
+  getAccessToken: async accountId => credentials?.getAtlassianAccessToken(accountId)
+    ?? { ok: false, error: 'NO_ACCOUNT' },
 };
 
-const gitlabDeps = {
-  resolveToken: async (host: string) => {
-    const brain = await import('../cindy-brain/index.js');
-    return brain.resolveMekaGitlabToken(host);
-  },
+const gitlabDeps: GitlabClientDeps = {
+  resolveToken: async host => credentials?.resolveGitlabToken(host) ?? null,
 };
 
 function gitlabContext(project: MekaProject): { host: string; projectPath: string } | null {

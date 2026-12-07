@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  buildMekaSubmitTargets, collectMekaSubmitWorkspaceFacts, createMekaSubmitDesktopWorkspacePorts, detectMekaGitlinkWaitingTargets,
+  buildMekaSubmitTargets, collectMekaSubmitWorkspaceFacts, detectMekaGitlinkWaitingTargets,
   normalizeMekaExecutorOutcome, orderMekaExecutionBatch, type MekaSubmitWorkspacePorts,
 } from '../mekaSubmitAdapters';
+import { createMekaSubmitDesktopWorkspacePorts } from '../mekaSubmitAdapters.desktop.js';
 
 const mekaRouter = vi.hoisted(() => ({
   listProjectBindings: vi.fn<(projectId: string) => Promise<string[]>>(),

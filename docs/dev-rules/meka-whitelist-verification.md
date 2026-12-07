@@ -4721,10 +4721,10 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 **与上游的关系**：刻意新增（Meka 私有）。上游没有 PSB transport 与 Meka 托管来源；上游同步
 时按本项验收，不得退回「任意 `remoteHostId` 都走网关／SSH 探针」，也不得让非本人占用放行。
 
-### WL-35 PSB 远程 Meka 会话只接受本机主人输入（2026-12-02 登记；同日补入队前置拒绝）
+### WL-35 PSB 远程 Meka 会话只接受本机用户输入（2026-12-02 登记；同日补入队前置拒绝）
 
 **保护的不变量**：内置 Cindy Meka 托管来源 + PSB 远程工作区（`psb:`）+ codex 的会话，只接受
-**本机主人在这台 Desktop 上发起的输入**。直接发送、入队（`maker:input:enqueue`）、队列投递
+**本机用户在这台 Desktop 上发起的输入**。直接发送、入队（`maker:input:enqueue`）、队列投递
 （drain）与插话（steer）走**同一主进程判据**：命中共享任务来源（`sharedTaskAuthor`，含持久化
 消息上的来源）、device-link 客户端或 device-link 调用上下文（`isDeviceLinkInvoke()`；共享任务
 访客同走 device-link invoke）时返回 `PERMISSION_DENIED`，不投递、不产生副作用；不存在「发送
@@ -4748,10 +4748,10 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 **自动化门禁**：`pnpm --filter desktop exec vitest run src/main/maker-ipc/__tests__/agent-input-coordinator.test.ts`。
 2026-12-02 实跑：**763 例**通过（含 send 对 device-link／共享来源拒绝、steer 对 device-link
 拒绝、入队前置拒绝——命中时队列无新增且不物化附件、判据位置先于附件物化／写队列／调度续跑，
-本机主人与普通非 Meka 任务放行、DB 读失败不升级为硬失败）；`pnpm --filter desktop run typecheck` 通过。
+本机用户输入与普通非 Meka 任务放行、DB 读失败不升级为硬失败）；`pnpm --filter desktop run typecheck` 通过。
 
 **实机验证**：**未执行**。需真实 PSB 会话 + device-link 控制端（手机／另一台电脑）与共享任务
-访客：向该会话直接发送、入队与插话均被拒且会话无新输入、队列无新增条目，本机主人输入正常；
+访客：向该会话直接发送、入队与插话均被拒且会话无新输入、队列无新增条目，本机用户输入正常；
 同时在非 Meka 的 PSB 会话上回归 device-link／共享输入仍可用。合成用例不能替代该实机步骤。
 
 **与上游的关系**：刻意新增（Meka 私有安全边界）。上游没有 PSB transport 与 Meka 托管来源；

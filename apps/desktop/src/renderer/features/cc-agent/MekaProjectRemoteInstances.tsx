@@ -116,7 +116,12 @@ export function MekaProjectRemoteInstances({ projectId }: { projectId: string })
         </div>
         <div className="flex gap-2">
           <button className={buttonClass} onClick={() => void refresh()} disabled={busy}>
-            <RefreshCw size={13} className={cn(busy && 'animate-spin')} />
+            <span
+              className={busy ? 'inline-flex animate-spin motion-reduce:animate-none' : 'inline-flex'}
+              aria-hidden="true"
+            >
+              <RefreshCw size={13} />
+            </span>
             {t('meka.remote.refresh')}
           </button>
           <button
