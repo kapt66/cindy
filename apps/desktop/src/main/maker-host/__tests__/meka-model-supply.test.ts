@@ -1252,4 +1252,172 @@ describe('Meka managed Codex provider (unit)', () => {
     expect((await run('fixture-response')).writeHead).toHaveBeenCalledWith(503, expect.anything());
     expect(meka.fetch).toHaveBeenCalledTimes(3);
   });
+
+  it('refreshes Sub2API models in place without re-claiming PSB key and preserves LKG on failure', async () => {
+    const onMekaChanged = vi.fn();
+    const meka = mekaFixture({ onMekaChanged });
+    meka.fetch
+      .mockResolvedValueOnce(mekaCredential())
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'model-v1' }] }));
+    expect(await meka.supply.connect()).toMatchObject({ state: 'ready', models: [{ id: 'model-v1' }] });
+    const leaseBefore = meka.supply.readCredentialSignal();
+    onMekaChanged.mockClear();
+
+    meka.fetch.mockResolvedValueOnce(
+      Response.json({ data: [{ id: 'model-v1' }, { id: 'model-v2' }] }),
+    );
+    expect(await meka.supply.refreshModels()).toMatchObject({
+      state: 'ready',
+      models: [{ id: 'model-v1' }, { id: 'model-v2' }],
+    });
+    expect(meka.fetch).toHaveBeenCalledTimes(3);
+    expect(String(meka.fetch.mock.calls[2]?.[0])).toBe(MEKA_MOCK_GATEWAY + '/models');
+    expect(meka.tokens.getToken).toHaveBeenCalledTimes(1);
+    expect(meka.supply.readCredentialSignal()).toBe(leaseBefore);
+    expect(leaseBefore?.aborted).toBe(false);
+    expect(buildMekaManagedProvider(meka.supply).models.codex?.map((m) => m.id)).toEqual([
+      'model-v1',
+      'model-v2',
+    ]);
+    expect(onMekaChanged).toHaveBeenCalledTimes(1);
+
+    // Transient /models failure reports failure to caller while preserving the healthy LKG catalog.
+    meka.fetch.mockResolvedValueOnce(new Response('busy', { status: 503 }));
+    expect(await meka.supply.refreshModels()).toMatchObject({
+      state: 'unavailable',
+      stage: 'models',
+      reason: 'unavailable',
+    });
+    expect(meka.supply.readSnapshot()).toMatchObject({
+      state: 'ready',
+      models: [{ id: 'model-v1' }, { id: 'model-v2' }],
+    });
+    expect(meka.supply.readCredentials()?.apiKey).toBe(MEKA_MOCK_SUB2API_KEY);
+  });
+
+  it('recovers via PSB claim when refreshModels hits 401 and throttles stale focus refreshes', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
+      const meka = mekaFixture();
+      // Disconnected: stale focus refresh is a no-op and never claims from PSB.
+      expect(await meka.supply.refreshModelsIfStale(5 * 60_000)).toBeNull();
+      expect(meka.fetch).not.toHaveBeenCalled();
+
+      meka.fetch
+        .mockResolvedValueOnce(mekaCredential())
+        .mockResolvedValueOnce(Response.json({ data: [{ id: 'initial-model' }] }));
+      expect(await meka.supply.connect()).toMatchObject({ state: 'ready' });
+      expect(meka.fetch).toHaveBeenCalledTimes(2);
+
+      // Within the 5-minute window: stale focus refresh is skipped.
+      vi.advanceTimersByTime(5 * 60_000 - 1);
+      expect(await meka.supply.refreshModelsIfStale(5 * 60_000)).toBeNull();
+      expect(meka.fetch).toHaveBeenCalledTimes(2);
+
+      // At 5 minutes: refreshes /models directly without re-claiming PSB.
+      vi.advanceTimersByTime(1);
+      meka.fetch.mockResolvedValueOnce(
+        Response.json({ data: [{ id: 'initial-model' }, { id: 'focus-model' }] }),
+      );
+      expect(await meka.supply.refreshModelsIfStale(5 * 60_000)).toMatchObject({
+        state: 'ready',
+        models: [{ id: 'initial-model' }, { id: 'focus-model' }],
+      });
+      expect(meka.fetch).toHaveBeenCalledTimes(3);
+      expect(meka.tokens.getToken).toHaveBeenCalledTimes(1);
+
+      // If /models returns 401 after PSB cooldown has passed, revokes the old lease and re-claims.
+      meka.fetch
+        .mockResolvedValueOnce(new Response('unauthorized', { status: 401 }))
+        .mockResolvedValueOnce(mekaCredential(MEKA_MOCK_GATEWAY, 'synthetic-rotated-token'))
+        .mockResolvedValueOnce(Response.json({ data: [{ id: 'rotated-model' }] }));
+      expect(await meka.supply.refreshModels()).toMatchObject({
+        state: 'ready',
+        models: [{ id: 'rotated-model' }],
+      });
+      expect(meka.supply.readCredentials()?.apiKey).toBe('synthetic-rotated-token');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bypasses local backoff on manual refreshModels and network-restored recovery while honoring Retry-After', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
+      const meka = mekaFixture();
+      meka.fetch
+        .mockResolvedValueOnce(new Response('down', { status: 503 }))
+        .mockResolvedValueOnce(new Response('down', { status: 503 }));
+      meka.supply.setMekaBackgroundEnabled(true);
+      await vi.advanceTimersByTimeAsync(1); // initial attempt -> 1m backoff
+      expect(meka.fetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000); // retry #1 -> 5m backoff
+      expect(meka.fetch).toHaveBeenCalledTimes(2);
+
+      // Inside the 5-minute backoff: manual refreshModels bypasses local backoff and recovers immediately.
+      meka.fetch
+        .mockResolvedValueOnce(mekaCredential())
+        .mockResolvedValueOnce(Response.json({ data: [{ id: 'recovered-manual' }] }));
+      expect(await meka.supply.refreshModels()).toMatchObject({
+        state: 'ready',
+        models: [{ id: 'recovered-manual' }],
+      });
+      expect(meka.fetch).toHaveBeenCalledTimes(4);
+
+      // Healthy connection: recoverOnNetworkRestored is a no-op (never re-claims PSB key).
+      meka.supply.recoverOnNetworkRestored();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(meka.fetch).toHaveBeenCalledTimes(4);
+
+      // Fresh unavailable fixture: network-restored breaks out of 5m backoff immediately,
+      // unless server explicitly returned Retry-After.
+      const netMeka = mekaFixture();
+      netMeka.fetch
+        .mockResolvedValueOnce(new Response('down', { status: 503 }))
+        .mockResolvedValueOnce(new Response('down', { status: 503 }));
+      netMeka.supply.setMekaBackgroundEnabled(true);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(netMeka.fetch).toHaveBeenCalledTimes(2);
+
+      netMeka.fetch
+        .mockResolvedValueOnce(mekaCredential())
+        .mockResolvedValueOnce(Response.json({ data: [{ id: 'recovered-online' }] }));
+      netMeka.supply.recoverOnNetworkRestored();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(netMeka.supply.readSnapshot()).toMatchObject({
+        state: 'ready',
+        models: [{ id: 'recovered-online' }],
+      });
+
+      // Server Retry-After is still honored by both manual refreshModels and network-restored.
+      const rateLimitedMeka = mekaFixture();
+      rateLimitedMeka.fetch.mockResolvedValueOnce(
+        new Response('slow down', { status: 429, headers: { 'retry-after': '120' } }),
+      );
+      rateLimitedMeka.supply.setMekaBackgroundEnabled(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rateLimitedMeka.fetch).toHaveBeenCalledTimes(1);
+      expect(await rateLimitedMeka.supply.refreshModels()).toMatchObject({
+        state: 'unavailable',
+        reason: 'rate-limited',
+      });
+      expect(rateLimitedMeka.fetch).toHaveBeenCalledTimes(1);
+      rateLimitedMeka.supply.recoverOnNetworkRestored();
+      await vi.advanceTimersByTimeAsync(119_000);
+      expect(rateLimitedMeka.fetch).toHaveBeenCalledTimes(1);
+      rateLimitedMeka.fetch
+        .mockResolvedValueOnce(mekaCredential())
+        .mockResolvedValueOnce(Response.json({ data: [{ id: 'after-retry-after' }] }));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(rateLimitedMeka.supply.readSnapshot()).toMatchObject({
+        state: 'ready',
+        models: [{ id: 'after-retry-after' }],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

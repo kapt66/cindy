@@ -31,6 +31,7 @@ export interface BuiltinProviderModelRefreshDeps {
   refreshOpenAiMedia(): Promise<boolean>;
   refreshXai(): Promise<boolean>;
   refreshXaiMedia(): Promise<boolean>;
+  refreshMeka?(): Promise<void>;
 }
 
 export async function refreshBuiltinProviderModels(
@@ -40,6 +41,12 @@ export async function refreshBuiltinProviderModels(
   switch (providerId) {
     case 'xd':
       await deps.refreshXd();
+      return;
+    case 'meka':
+      if (!deps.refreshMeka) {
+        throw new Error('Cindy Meka model refresh is not configured');
+      }
+      await deps.refreshMeka();
       return;
     case 'anthropic':
       if (!(await deps.refreshAnthropic())) {

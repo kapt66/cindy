@@ -1065,7 +1065,7 @@ function CloudProviderCatalogPage({
     setRefreshing(p.id);
     try {
       await writeOrToast({
-        op: isBuiltinRefreshableProviderId(p.id) ? 'refresh' : 'rediscover',
+        op: p.source === 'builtin' && isBuiltinRefreshableProviderId(p.id) ? 'refresh' : 'rediscover',
         providerId: p.id,
       });
     } finally {
@@ -1274,7 +1274,7 @@ function CloudProviderCatalogPage({
                         catalog.source &&
                         (providerHasModels(selected) ||
                           isCustomRoutedProvider(selected) ||
-                          isBuiltinRefreshableProviderId(selected.id)) && (
+                          (selected.source === 'builtin' && isBuiltinRefreshableProviderId(selected.id))) && (
                           <>
                             <div
                               className="border-t"
@@ -1296,14 +1296,14 @@ function CloudProviderCatalogPage({
                               }
                               compactWhenEmpty={isManagedLocalProvider(selected.id)}
                               compact={isManagedLocalProvider(selected.id)}
-                              {...(isBuiltinRefreshableProviderId(selected.id) ||
+                              {...((selected.source === 'builtin' && isBuiltinRefreshableProviderId(selected.id)) ||
                               (selected.source === 'user' &&
                                 selected.id !== MANAGED_LLAMACPP_PROVIDER_ID)
                                 ? {
                                     onRefresh: () => void refreshModels(selected),
                                     refreshing: refreshing === selected.id,
                                     refreshDisabled: refreshing !== null || !online,
-                                    ...(isBuiltinRefreshableProviderId(selected.id)
+                                    ...(selected.source === 'builtin' && isBuiltinRefreshableProviderId(selected.id)
                                       ? {
                                           refreshIdleLabel: t(
                                             'settings.providers.models.refreshBuiltinAria',

@@ -976,7 +976,14 @@ import { registerMekaWorkspaceServerStartIpc } from './remote-workspace/mekaWork
 import { registerMekaModelFilterIpc } from './maker-host/meka-model-filter-ipc.js';
 import { stopMekaModelFilters } from './maker-host/meka-model-filter.desktop.js';
 import { registerMekaModelSupplyIpc } from './maker-host/meka-model-supply-ipc.js';
-import { reconcileMekaSupplyAfterResume, startMekaSupplyLifecycle, stopMekaSupplyLifecycle } from './maker-host/meka-model-supply.desktop.js';
+import {
+  reconcileMekaSupplyAfterResume,
+  reconcileMekaSupplyOnFocus,
+  reconcileMekaSupplyOnNetworkRestored,
+  refreshMekaManagedModels,
+  startMekaSupplyLifecycle,
+  stopMekaSupplyLifecycle,
+} from './maker-host/meka-model-supply.desktop.js';
 import { startMekaSessionPromptSource } from './maker-host/meka-session-prompts.desktop.js';
 import { disposePsbRemoteService } from './remote-workspace/index';
 import { registerCindyFileIpc } from './cindy-files/register';
@@ -5329,6 +5336,7 @@ app.on('browser-window-focus', (_event, win) => {
   const focusedAppContent = isAppContentWindow(win);
   syncAppFocusState();
   if (focusedAppContent) {
+    reconcileMekaSupplyOnFocus();
     syncPluginMarketForActiveOwner(30_000, 'foreground');
     // OAuth and system settings may complete outside Cindy. Focus is a
     // metadata-only fallback wake-up: each pending plugin is re-assessed, but
@@ -8692,6 +8700,8 @@ const registerIpcHandlers = () => {
           notifyUpdateAutoRelaunchBusyStateChanged();
         },
         refreshXdGatewayModels,
+        refreshMekaManagedModels,
+        onMekaSupplyNetworkRestored: reconcileMekaSupplyOnNetworkRestored,
         waitForAccountProviderModelsReady: waitForCurrentAccountProviderModelsReady,
         onProviderModelAutoRefreshConfigured: markMakerProviderRefreshConfigured,
       });
@@ -12723,6 +12733,7 @@ app.on('ready', async () => {
   });
   const stopConnectivitySignals = onDeviceLinkConnectivitySignal((signal) => {
     if (signal.kind === 'network-changed') {
+      reconcileMekaSupplyOnNetworkRestored();
       notifyNetworkRecoveryConnectivityChange('network-change');
       notifyGoalConnectivityRecovered();
     } else if (signal.kind === 'relay-online') {

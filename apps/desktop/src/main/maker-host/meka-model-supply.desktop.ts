@@ -70,10 +70,40 @@ export function stopMekaSupplyLifecycle(): void {
   disposeMekaSupplyLifecycle = undefined;
 }
 
+/** 窗口聚焦节流间隔（对齐 Cindy AI 网关的 5 分钟聚焦刷新）。 */
+export const MEKA_MODELS_FOREGROUND_REFRESH_INTERVAL_MS = 5 * 60_000;
+
 export function reconcileMekaSupplyAfterResume(): void {
   if (!disposeMekaSupplyLifecycle || !mekaSupply) return;
   mekaSupply.syncScope();
   mekaSupply.recoverIfUnavailable();
+}
+
+export function reconcileMekaSupplyOnFocus(): void {
+  if (!disposeMekaSupplyLifecycle || !mekaSupply) return;
+  mekaSupply.syncScope();
+  mekaSupply.recoverIfUnavailable();
+  void mekaSupply.refreshModelsIfStale(MEKA_MODELS_FOREGROUND_REFRESH_INTERVAL_MS);
+}
+
+export function reconcileMekaSupplyOnNetworkRestored(): void {
+  if (!disposeMekaSupplyLifecycle || !mekaSupply) return;
+  mekaSupply.syncScope();
+  mekaSupply.recoverOnNetworkRestored();
+}
+
+export async function refreshMekaManagedModels(): Promise<void> {
+  if (!disposeMekaSupplyLifecycle || !getActiveCatalog().providers.some(isMekaManagedProvider)) {
+    mekaSupplyLog.debug('Meka model supply', {
+      phase: 'identity', event: 'blocked',
+      reason: !disposeMekaSupplyLifecycle ? 'lifecycle-inactive' : 'source-unmounted',
+    });
+    throw new Error('Cindy Meka model supply is unavailable.');
+  }
+  const result = await getMekaModelSupplyService().refreshModels();
+  if (result.state === 'unavailable') {
+    throw new Error(`Cindy Meka model list refresh failed (${result.stage}/${result.reason}).`);
+  }
 }
 
 export async function activateMekaManagedProvider(): Promise<'ready' | 'empty' | 'unavailable'> {

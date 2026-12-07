@@ -16,6 +16,7 @@ function deps(
     refreshOpenAiMedia: vi.fn(async () => true),
     refreshXai: vi.fn(async () => true),
     refreshXaiMedia: vi.fn(async () => true),
+    refreshMeka: vi.fn(async () => {}),
     ...overrides,
   };
 }
@@ -26,6 +27,7 @@ describe('refreshBuiltinProviderModels', () => {
     ['anthropic', 'refreshAnthropic'],
     ['openai', 'refreshOpenAi'],
     ['xai', 'refreshXai'],
+    ['meka', 'refreshMeka'],
   ] as const)('dispatches %s to its existing refresh source', async (providerId, method) => {
     const d = deps();
     await refreshBuiltinProviderModels(providerId, d);

@@ -471,6 +471,37 @@ describe('provider model auto-refresh coordinator', () => {
       expect.objectContaining({ trigger: 'providers-open' }),
     );
   });
+
+  it('auto-refreshes connected built-in meka while skipping disconnected or user-defined meka', async () => {
+    const refreshProvider = vi.fn(async (_providerId: BuiltinRefreshableProviderId) => {});
+    const connectedCoordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [view('meka', true, 'builtin')],
+      refreshProvider,
+      now: () => 1_000,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+    await connectedCoordinator.requestAutoRefresh('providers-open');
+    expect(refreshProvider).toHaveBeenCalledExactlyOnceWith('meka');
+
+    refreshProvider.mockClear();
+    const disconnectedCoordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [view('meka', false, 'builtin')],
+      refreshProvider,
+      now: () => 1_000,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+    await disconnectedCoordinator.requestAutoRefresh('model-selector-open');
+    expect(refreshProvider).not.toHaveBeenCalled();
+
+    const customCoordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [view('meka', true, 'user')],
+      refreshProvider,
+      now: () => 1_000,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+    await customCoordinator.requestAutoRefresh('providers-open');
+    expect(refreshProvider).not.toHaveBeenCalled();
+  });
 });
 
 describe('app focus auto-refresh tracker', () => {

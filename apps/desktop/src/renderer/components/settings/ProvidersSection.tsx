@@ -3431,6 +3431,14 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           : effectiveSelected?.connected
             ? null
             : 'settings.providers.mekaManaged.statusUnknown';
+  const mekaSupplyAccountBlocked =
+    mekaSupplyStatusKey === 'settings.providers.mekaManaged.needSignIn' ||
+    mekaSupplyStatusKey === 'settings.providers.mekaManaged.needOrganization';
+  const builtinRefreshableSelected =
+    !!effectiveSelected &&
+    effectiveSelected.source === 'builtin' &&
+    isBuiltinRefreshableProviderId(effectiveSelected.id) &&
+    !(mekaManagedSelected && mekaSupplyAccountBlocked);
   const managesGeminiImages = effectiveSelected?.source === 'user' &&
     effectiveSelected.id === geminiImageConnectionId && (geminiImages?.imageModels?.length ?? 0) > 0;
   const modelsProvider = effectiveSelected?.id === 'gemini' && geminiImageConnectionId !== undefined
@@ -3728,10 +3736,10 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     [confirmProviderChange, dataOwnerId, ownerGeneration, providers, refetch, removingWithdrawn, t, withdrawnReview],
   );
 
-  /** 内置四家复用 main 已有的 provider-specific 真源刷新，不在 Renderer 复制网络逻辑。 */
+  /** 内置供应商复用 main 已有的 provider-specific 真源刷新，不在 Renderer 复制网络逻辑。 */
   const handleRefreshBuiltinModels = useCallback(
     async (p: ProviderView) => {
-      if (!isBuiltinRefreshableProviderId(p.id) || !beginProviderRefresh(p.id)) return;
+      if (p.source !== 'builtin' || !isBuiltinRefreshableProviderId(p.id) || !beginProviderRefresh(p.id)) return;
       try {
         await pageApi.maker.refreshBuiltinProviderModels(p.id);
         toast.success(t('settings.providers.models.refreshDone'));
@@ -4565,7 +4573,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                     modelsProvider &&
                     (providerHasModels(modelsProvider) ||
                       isCustomRoutedProvider(effectiveSelected) ||
-                      (isBuiltinRefreshableProviderId(effectiveSelected.id) &&
+                      (builtinRefreshableSelected &&
                         !effectiveSelected.modelDiscoveryFailure) ||
                       isManagedLocalProvider(effectiveSelected.id)) && (
                       <>
@@ -4610,9 +4618,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                           }
                           compactWhenEmpty={isManagedLocalProvider(effectiveSelected.id)}
                           compact={isManagedLocalProvider(effectiveSelected.id)}
-                          {...(!can('refreshModels') || mekaManagedSelected
+                          {...(!can('refreshModels')
                             ? {}
-                            : isBuiltinRefreshableProviderId(effectiveSelected.id)
+                            : builtinRefreshableSelected
                             ? {
                                 onRefresh: () => void handleRefreshBuiltinModels(effectiveSelected),
                                 refreshing: refreshingProviderId === effectiveSelected.id,
@@ -4671,7 +4679,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                     !isManagedLocalProvider(effectiveSelected.id) &&
                     !mekaManagedSelected &&
                     (Boolean(effectiveSelected.modelDiscoveryFailure) ||
-                      !isBuiltinRefreshableProviderId(effectiveSelected.id)) && (
+                      !builtinRefreshableSelected) && (
                       <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center text-13">
                         {/* 已连接却无模型(如 Codex 刚登录、models_cache 未生成;或网关清单拉取失败)
                         不能沿用未连接的「授权后…」文案——那对已连接供应商自相矛盾。

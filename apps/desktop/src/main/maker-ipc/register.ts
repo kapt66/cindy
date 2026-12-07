@@ -1742,6 +1742,7 @@ import {
 } from '../maker-host/provider-route.js';
 import { refreshXaiModelsFromHttp } from '../maker-host/model-discovery/xai.js';
 import { refreshBuiltinProviderModels, refreshModelsWithCatalog } from '../maker-host/provider-model-refresh.js';
+import { isMekaManagedProvider } from '../maker-host/meka-model-provider.js';
 import {
   configureProviderModelAutoRefresh,
   refreshProviderModelsManually,
@@ -8879,6 +8880,10 @@ export interface RegisterMakerIpcOptions {
   onAnySessionTurnKeepaliveChange?: (isRunning: boolean) => void;
   /** 由 bootstrap 注入，避免 maker-ipc → model-access → maker-host 的循环依赖。 */
   refreshXdGatewayModels(): Promise<void>;
+  /** 可选：内置托管 Cindy Meka 模型目录刷新（仅 Desktop 生命周期挂载）。 */
+  refreshMekaManagedModels?(): Promise<void>;
+  /** 可选：网络恢复时为不可用的 Cindy Meka 供给触发恢复。 */
+  onMekaSupplyNetworkRestored?(): void;
   /** DB 可读后仍在后台运行的账号模型发现；新建 / 懒恢复路由前必须等待。 */
   waitForAccountProviderModelsReady(): Promise<void>;
   /** Provider 刷新协调器已可用；紧跟 configure 发出，避免后续 handler 失败造成永久等待。 */
@@ -9864,6 +9869,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         refreshOpenAiMedia: refreshOpenAiMediaModels,
         refreshXai: refreshXaiModelsFromHttp,
         refreshXaiMedia: refreshXaiMediaModels,
+        refreshMeka: options.refreshMekaManagedModels,
       }),
   });
   options.onProviderModelAutoRefreshConfigured();
@@ -10052,7 +10058,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return null;
     },
     refreshBuiltinModels: refreshProviderModelsManually,
-    requestModelsAutoRefresh: requestProviderModelAutoRefresh,
+    isMekaManagedProviderMounted: () =>
+      getActiveCatalog().providers.some(isMekaManagedProvider),
+    requestModelsAutoRefresh: async (trigger) => {
+      if (trigger === 'network-restored') options.onMekaSupplyNetworkRestored?.();
+      await requestProviderModelAutoRefresh(trigger);
+    },
     scanLocalCli: () => scanLocalCliAuth(createLocalCliScanDeps()),
     // 「模型 / 供应商停用」override 写入(main 侧持久化,handler 写后广播 PROVIDER_CHANGED)。
     setModelsDisabled: (providerId, modelIds, disabled) =>

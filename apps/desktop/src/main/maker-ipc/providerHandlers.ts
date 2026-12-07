@@ -308,8 +308,10 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   selectProviderImportFile?(event: unknown): Promise<string | null>;
   confirmLocalProviderDestination?(event: unknown, destination: string): Promise<boolean>;
   detectProvider?(spec: ProviderModelsFetchSpec, signal: AbortSignal): Promise<DeploymentDetectionResult>;
-  /** 内置四家的模型真源刷新；生产按 providerId 分派到既有 discovery 机制。 */
+  /** 内置供应商的模型真源刷新；生产按 providerId 分派到既有 discovery 机制。 */
   refreshBuiltinModels(providerId: BuiltinRefreshableProviderId): Promise<void>;
+  /** 可选：检查内置托管 Meka 供应商是否挂载（避免命中同 ID 的用户自定义供应商）。 */
+  isMekaManagedProviderMounted?(): boolean;
   /** Renderer 自动刷新提示；Main 侧负责静默失败、冷却和跨窗口去重。 */
   requestModelsAutoRefresh(trigger: ProviderModelAutoRefreshRendererTrigger): Promise<void>;
   /**
@@ -849,7 +851,10 @@ export function registerProviderHandlers(
     MAKER_INVOKE.PROVIDER_MODELS_REFRESH,
     async (event, providerId: unknown): Promise<ProviderModelRefreshResult> => {
       assertTrustedProviderMutationSender(event);
-      if (!isBuiltinRefreshableProviderId(providerId)) {
+      if (
+        !isBuiltinRefreshableProviderId(providerId) ||
+        (providerId === 'meka' && deps.isMekaManagedProviderMounted?.() === false)
+      ) {
         throwIpcError(
           'INVALID_PARAMS',
           `providerId must be one of: ${BUILTIN_REFRESHABLE_PROVIDER_IDS.join(', ')}`,
@@ -2252,7 +2257,10 @@ export function registerProviderHandlers(
     try {
       // Settings and helper rediscovery must use the same live source. The legacy
       // discovery hook may be a no-op for SDK-backed subscription providers.
-      if (isBuiltinRefreshableProviderId(providerId)) {
+      if (
+        isBuiltinRefreshableProviderId(providerId) &&
+        (providerId !== 'meka' || deps.isMekaManagedProviderMounted?.() !== false)
+      ) {
         await deps.refreshBuiltinModels(providerId);
         return { ok: true };
       }

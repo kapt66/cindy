@@ -1381,6 +1381,31 @@ describe('provider:models-refresh handler', () => {
       message: '[MODEL_CATALOG_FETCH_DISABLED] 模型目录远程拉取未启用,本次未发起请求',
     });
   });
+
+  it('routes meka builtin refresh only when managed meka provider is mounted', async () => {
+    const harness = new IpcHarness();
+    const refreshBuiltinModels = vi.fn(async () => {});
+    let mounted = true;
+    registerProviderHandlers(
+      harness,
+      makeDeps({
+        refreshBuiltinModels,
+        isMekaManagedProviderMounted: () => mounted,
+      }),
+    );
+
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_REFRESH, 'meka'),
+    ).resolves.toEqual({ ok: true, providerId: 'meka' });
+    expect(refreshBuiltinModels).toHaveBeenCalledExactlyOnceWith('meka');
+
+    mounted = false;
+    refreshBuiltinModels.mockClear();
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_REFRESH, 'meka'),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    expect(refreshBuiltinModels).not.toHaveBeenCalled();
+  });
 });
 
 describe('provider:models-auto-refresh handler', () => {

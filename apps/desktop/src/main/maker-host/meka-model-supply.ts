@@ -78,12 +78,15 @@ export interface MekaModelSupplyService {
   readSnapshot(): MekaSupplySnapshot;
   connect(): Promise<MekaSupplyRefreshResult>;
   refresh(): Promise<MekaSupplyRefreshResult>;
+  refreshModels(): Promise<MekaSupplyRefreshResult>;
+  refreshModelsIfStale(intervalMs: number): Promise<MekaSupplyRefreshResult | null>;
   readCredentials(): MekaSupplyCredentials | null;
   readCredentialSignal(): AbortSignal | null;
   rejectMekaCredential(lease: AbortSignal): void;
   setMekaBackgroundEnabled(enabled: boolean): void;
   syncScope(): boolean;
   recoverIfUnavailable(): void;
+  recoverOnNetworkRestored(): void;
   clear(): void;
 }
 
@@ -185,7 +188,9 @@ export function createMekaModelSupplyService(deps: MekaSupplyDeps): MekaModelSup
   let mekaDueAt: number | null = null;
   let mekaExpiresAt: number | null = null;
   let mekaManualAt = 0;
+  let mekaRetryAfterAt = 0;
   let mekaFailureCount = 0;
+  let lastModelsSyncStartedAt = 0;
   let mekaGateDiagnostic: MekaSupplyFailureReason | undefined;
   const mekaRejectedKeys = new Map<string, number>();
   const mekaJitter = (ms: number) => Math.floor((deps.mekaRandom ?? Math.random)() * ms);
@@ -212,7 +217,9 @@ export function createMekaModelSupplyService(deps: MekaSupplyDeps): MekaModelSup
     mekaDueAt = null;
     mekaExpiresAt = null;
     mekaManualAt = 0;
+    mekaRetryAfterAt = 0;
     mekaFailureCount = 0;
+    lastModelsSyncStartedAt = 0;
     mekaRejectedKeys.clear();
     previous?.controller.abort();
   }
@@ -310,7 +317,23 @@ export function createMekaModelSupplyService(deps: MekaSupplyDeps): MekaModelSup
     scheduleMekaBackground();
   }
 
-  function start(explicitRefresh: boolean): Promise<MekaSupplyRefreshResult> {
+  /**
+   * 网络恢复时立刻为不可用连接重排恢复（跳出 5m/15m 本地退避，仍尊重服务端 Retry-After
+   * 与被拒密钥冷却；已健康、在途或无权账号均为无操作）。
+   */
+  function recoverOnNetworkRestored(): void {
+    if (!mekaBackground || 'state' in readScope() || credentials || inflight ||
+      last?.state !== 'unavailable') return;
+    const now = Date.now();
+    const earliest = Math.max(now, mekaRetryAfterAt);
+    mekaFailureCount = 0;
+    mekaManualAt = Math.min(mekaManualAt, earliest);
+    mekaDueAt = earliest;
+    cancelMekaTimer();
+    scheduleMekaBackground();
+  }
+
+  function start(explicitRefresh: boolean, bypassBackoff = false): Promise<MekaSupplyRefreshResult> {
     const scope = readScope();
     if ('state' in scope) {
       deps.onMekaDiagnostic?.({ phase: scope.stage, event: 'blocked', reason: scope.reason });
@@ -319,7 +342,10 @@ export function createMekaModelSupplyService(deps: MekaSupplyDeps): MekaModelSup
     if (inflight) return inflight.promise;
     if (!explicitRefresh && last) return Promise.resolve(mekaSourced(last));
     const now = Date.now();
-    if (now < Math.max(mekaManualAt, mekaRejectedKeysRetryAt(mekaRejectedKeys, now))) {
+    const cooldownUntil = bypassBackoff
+      ? Math.max(mekaRetryAfterAt, mekaRejectedKeysRetryAt(mekaRejectedKeys, now))
+      : Math.max(mekaManualAt, mekaRejectedKeysRetryAt(mekaRejectedKeys, now));
+    if (now < cooldownUntil) {
       return Promise.resolve(mekaSourced(last ?? mekaFailure('psb', 'unavailable')));
     }
     cancelMekaTimer();
@@ -397,6 +423,7 @@ export function createMekaModelSupplyService(deps: MekaSupplyDeps): MekaModelSup
       try { modelsUrl = parseMekaHttpsUrl(deps.deriveModelsUrl(baseUrl.href)); } catch { modelsUrl = null; }
       if (!modelsUrl || mekaOriginKey(modelsUrl) !== mekaOriginKey(baseUrl)) return mekaFailure('models', 'invalid-url');
       deps.onMekaDiagnostic?.({ phase: 'models', event: 'started' });
+      lastModelsSyncStartedAt = Date.now();
       const modelsResponse = await requestMekaBearerJson(deps.fetch, modelsUrl, 'GET', supply.apiKey, signal);
       if (!isCurrent()) { mekaCancelResponse(modelsResponse); return changed(); }
       const modelsFailure = mekaBearerHttpFailure(modelsResponse, modelsUrl);
@@ -480,6 +507,7 @@ export function createMekaModelSupplyService(deps: MekaSupplyDeps): MekaModelSup
           ? 0
           : retryMinutes * MEKA_SUPPLY_MINUTE + mekaJitter(MEKA_SUPPLY_COLD_JITTER_MS);
         mekaManualAt = now + Math.max(MEKA_SUPPLY_MINUTE, retryDelay, mekaRetryAfter);
+        mekaRetryAfterAt = mekaRetryAfter > 0 ? Math.max(mekaRetryAfterAt, now + mekaRetryAfter) : 0;
         mekaDueAt = retryDelay ? mekaManualAt : null;
         cancelMekaTimer();
         scheduleMekaBackground();
@@ -492,6 +520,141 @@ export function createMekaModelSupplyService(deps: MekaSupplyDeps): MekaModelSup
     return promise;
   }
 
+  /**
+   * 仅刷新模型清单（对齐 Cindy AI 的刷新策略）：已有有效租约时直接用现有凭证请求
+   * Sub2API `/models`，不重复向 PSB 领钥；尚无有效凭证时才走 `start(true)` 领钥并发现。
+   * 临时失败保留已有健康目录（LKG），但向调用方返回本次真实失败结果以便正确退避与提示。
+   */
+  function refreshModels(): Promise<MekaSupplyRefreshResult> {
+    const scope = readScope();
+    if ('state' in scope) {
+      deps.onMekaDiagnostic?.({ phase: scope.stage, event: 'blocked', reason: scope.reason });
+      return Promise.resolve(mekaSourced(scope));
+    }
+    if (inflight) return inflight.promise;
+    const activeCredentials = credentials;
+    const activeLease = credentialLease;
+    if (!activeCredentials || !activeLease || activeLease.signal.aborted) {
+      return start(true, true);
+    }
+    const fingerprint = mekaCredentialFingerprint(activeCredentials.apiKey);
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, activeLease.signal]);
+    const changed = () => mekaFailure('identity', 'scope-changed');
+    const isCurrent = () => {
+      const current = readScope();
+      return !signal.aborted && !('state' in current) && current.key === scope.key &&
+        inflight?.controller === controller &&
+        credentials?.apiKey === activeCredentials.apiKey &&
+        credentials?.baseUrl === activeCredentials.baseUrl &&
+        credentialLease === activeLease;
+    };
+    let mekaListedCount = 0;
+    let mekaUnauthorized = false;
+    let mekaRetryAfter = 0;
+
+    const run = async (): Promise<MekaSupplyOutcome> => {
+      const baseUrl = parseMekaHttpsUrl(activeCredentials.baseUrl);
+      if (!baseUrl) return mekaFailure('models', 'invalid-url');
+      let modelsUrl: URL | null;
+      try { modelsUrl = parseMekaHttpsUrl(deps.deriveModelsUrl(baseUrl.href)); } catch { modelsUrl = null; }
+      if (!modelsUrl || mekaOriginKey(modelsUrl) !== mekaOriginKey(baseUrl)) {
+        return mekaFailure('models', 'invalid-url');
+      }
+      deps.onMekaDiagnostic?.({ phase: 'models', event: 'started' });
+      lastModelsSyncStartedAt = Date.now();
+      const modelsResponse = await requestMekaBearerJson(deps.fetch, modelsUrl, 'GET', activeCredentials.apiKey, signal);
+      if (!isCurrent()) { mekaCancelResponse(modelsResponse); return changed(); }
+      const modelsFailure = mekaBearerHttpFailure(modelsResponse, modelsUrl);
+      if (modelsFailure) {
+        if (modelsFailure === 'rate-limited' || modelsFailure === 'unavailable') {
+          mekaRetryAfter = mekaRetryAfterMs(modelsResponse);
+        }
+        mekaCancelResponse(modelsResponse);
+        if (modelsFailure === 'unauthorized') mekaUnauthorized = true;
+        return mekaFailure('models', modelsFailure);
+      }
+      let models: ReturnType<typeof mekaParseModels>;
+      try {
+        models = mekaParseModels(
+          await mekaReadJson(modelsResponse, MEKA_SUPPLY_MODELS_BYTES),
+          modelsUrl,
+          [activeCredentials.apiKey],
+        );
+      } catch {
+        return mekaFailure('models', 'malformed');
+      }
+      if (models.state === 'unavailable') return models;
+      mekaListedCount = models.total;
+      return models.models.length ? { state: 'ready', models: models.models } : { state: 'empty' };
+    };
+
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, MEKA_SUPPLY_TIMEOUT_MS);
+    timer.unref();
+    const aborted = new Promise<MekaSupplyOutcome>(resolve => {
+      signal.addEventListener('abort', () => resolve(timedOut ? mekaFailure('models', 'timeout') : changed()), { once: true });
+    });
+    const promise = Promise.race([aborted, Promise.resolve().then(run).catch(() => mekaFailure('models', 'unavailable'))])
+      .then((result): Promise<MekaSupplyRefreshResult> | MekaSupplyRefreshResult => {
+        const current = readScope();
+        if ('state' in current || current.key !== scope.key || inflight?.controller !== controller) {
+          deps.onMekaDiagnostic?.({ phase: 'identity', event: 'failed', reason: 'scope-changed' });
+          return mekaSourced(changed());
+        }
+        inflight = null;
+        if (mekaUnauthorized) {
+          if (credentialLease === activeLease) rejectMekaCredential(activeLease.signal);
+          deps.onMekaDiagnostic?.({ phase: 'models', event: 'failed', reason: 'unauthorized' });
+          const now = Date.now();
+          if (now >= Math.max(mekaRetryAfterAt, mekaRejectedKeysRetryAt(mekaRejectedKeys, now))) {
+            return start(true, true);
+          }
+          return mekaSourced(mekaFailure('models', 'unauthorized'));
+        }
+        if (credentials?.apiKey !== activeCredentials.apiKey ||
+          credentials?.baseUrl !== activeCredentials.baseUrl ||
+          activeLease.signal.aborted) {
+          const failure = last?.state === 'unavailable' ? last : mekaFailure('models', 'scope-changed');
+          return mekaSourced(failure);
+        }
+        mekaRejectedKeysRetryAt(mekaRejectedKeys, Date.now());
+        if (mekaRejectedKeys.has(fingerprint)) {
+          return mekaSourced(mekaFailure('models', 'unauthorized'));
+        }
+        if (result.state === 'ready' || result.state === 'empty') {
+          const previous = last;
+          last = result;
+          deps.onMekaDiagnostic?.({
+            phase: 'models', event: 'discovered', total: mekaListedCount,
+            responses: result.state === 'ready' ? result.models.length : 0,
+          });
+          if (JSON.stringify(previous) !== JSON.stringify(last)) deps.onMekaChanged?.();
+          return mekaSourced(result);
+        }
+        if (mekaRetryAfter > 0) {
+          const until = Date.now() + mekaRetryAfter;
+          mekaManualAt = Math.max(mekaManualAt, until);
+          mekaRetryAfterAt = Math.max(mekaRetryAfterAt, until);
+        }
+        deps.onMekaDiagnostic?.({ phase: result.stage, event: 'failed', reason: result.reason });
+        return mekaSourced(result);
+      }).finally(() => clearTimeout(timer));
+    inflight = { controller, promise };
+    return promise;
+  }
+
+  function refreshModelsIfStale(intervalMs: number): Promise<MekaSupplyRefreshResult | null> {
+    const scope = readScope();
+    if ('state' in scope || !credentials || !credentialLease || credentialLease.signal.aborted || inflight) {
+      return Promise.resolve(null);
+    }
+    if (Date.now() - lastModelsSyncStartedAt < intervalMs) {
+      return Promise.resolve(null);
+    }
+    return refreshModels();
+  }
+
   return {
     readSnapshot: () => {
       const scope = readScope();
@@ -499,6 +662,8 @@ export function createMekaModelSupplyService(deps: MekaSupplyDeps): MekaModelSup
     },
     connect: () => start(false),
     refresh: () => start(true),
+    refreshModels,
+    refreshModelsIfStale,
     readCredentials: () => 'state' in readScope() || last?.state !== 'ready' || !credentials ? null : mekaSourced(credentials),
     readCredentialSignal: () => 'state' in readScope() ? null : credentialLease?.signal ?? null,
     rejectMekaCredential,
@@ -509,6 +674,7 @@ export function createMekaModelSupplyService(deps: MekaSupplyDeps): MekaModelSup
     },
     syncScope: syncMekaScope,
     recoverIfUnavailable,
+    recoverOnNetworkRestored,
     clear,
   };
 }

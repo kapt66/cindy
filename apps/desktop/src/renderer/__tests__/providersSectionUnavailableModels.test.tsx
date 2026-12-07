@@ -327,7 +327,7 @@ afterEach(() => {
 });
 
 describe('ProvidersSection — 双栏管理', () => {
-  it('renders Cindy Meka connection updates and identity guidance without a manual key or refresh action', async () => {
+  it('renders Cindy Meka connection updates, identity guidance, and built-in model refresh without manual key actions', async () => {
     const mekaProvider: ProviderView = {
       id: 'meka', name: 'Cindy Meka', source: 'builtin', agents: ['codex'],
       auth: { method: 'managed' }, routing: {}, connected: false, models: { codex: [] },
@@ -338,14 +338,12 @@ describe('ProvidersSection — 双栏管理', () => {
     const mekaSection = () => <MemoryRouter initialEntries={['/?connect=meka']}><ProvidersSection /></MemoryRouter>;
     const view = render(mekaSection());
     expect((await screen.findByRole('status')).textContent).toBe('settings.providers.mekaManaged.statusUnknown');
-    // 负向判据必须是真实可观察的控件：设置页不提供连接/重新领钥/刷新，供钥由主进程
-    // 自动完成。详情头动作区是唯一的鉴权操作位（连接、断开、重新授权都只能从这里
-    // 出现），它没有任何按钮；模型区也没有内置供应商的刷新入口。
+    // 详情头动作区不提供手工连接/改钥，供钥由主进程托管；模型区对齐 Cindy AI 等内置供应商提供刷新按钮。
     const detailActions = screen.getByTestId('provider-detail-actions');
     expect(within(detailActions).queryAllByRole('button')).toHaveLength(0);
-    expect(
-      screen.queryByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' }),
-    ).toBeNull();
+    const refreshButton = screen.getByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' });
+    await act(async () => { fireEvent.click(refreshButton); });
+    expect(refreshBuiltinModelsSpy).toHaveBeenCalledExactlyOnceWith('meka');
     authState.ownerBoundaryPending = true;
     view.rerender(mekaSection());
     expect(screen.getByRole('status').textContent).toBe('settings.providers.mekaManaged.statusUnknown');
@@ -353,15 +351,23 @@ describe('ProvidersSection — 双栏管理', () => {
     providerSnapshotState.customOverride = { ...mekaProvider, connected: true };
     view.rerender(mekaSection());
     expect(screen.getByText('settings.providers.pill.connected')).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' }),
+    ).toBeTruthy();
     authState.membershipKind = 'personal';
     view.rerender(mekaSection());
     expect(screen.getByRole('status').textContent).toBe('settings.providers.mekaManaged.needOrganization');
     expect(screen.queryByText('settings.providers.pill.connected')).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' }),
+    ).toBeNull();
     authState.mode = 'signed-out';
     view.rerender(mekaSection());
     expect(screen.getByRole('status').textContent).toBe('settings.providers.mekaManaged.needSignIn');
+    expect(
+      screen.queryByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' }),
+    ).toBeNull();
     expect(mekaActivate).not.toHaveBeenCalled();
-    expect(refreshBuiltinModelsSpy).not.toHaveBeenCalled();
   });
 
   it('keeps Cindy Meka renaming unavailable from the menu and rail while preserving disable and enable', async () => {
