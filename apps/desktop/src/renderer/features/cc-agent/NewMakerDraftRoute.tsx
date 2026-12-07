@@ -1475,6 +1475,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     if (isMekaDraft) {
       setMcprSettings(null);
       setMcprChannelSelected(false);
+      setPsbChannelSelected(false);
       return;
     }
     const router = window.electronAPI?.mekaSettings?.router;
@@ -1882,7 +1883,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   //     (与手机端远程建任务同一套 `maker:list-plugin-engines` / `maker:create-session` 通道；选择只留内存，
   //     不写本机 newMakerDraft)，以及被控电脑名单里同账号其他电脑与它收到的插件供应商分享开放的引擎
   //     (经被控电脑代读，与内置模型同一套名单，provider-sharing.md §5.1)。SSH、协同与共享任务访客不提供。
-  const pluginEnginesAllowed = !isDeviceLinkDraft && !effectiveRemoteHostId;
+  // PSB 远程工作区在首条发送前 `effectiveRemoteHostId` 仍为 null，但主进程准入明确拒绝在 PSB
+  // 上运行插件引擎（pluginEngineSessionAdmission），因此此处同步按 `isPsbChannelSelected` 排除。
+  const pluginEnginesAllowed = !isDeviceLinkDraft && !isPsbChannelSelected && !effectiveRemoteHostId;
   const controlledPluginEnginesAllowed =
     isDeviceLinkDraft && !isSharedTaskPeer(effectiveDeviceLinkDeviceId) && !effectiveRemoteHostId;
   const pluginEngineList = usePluginEngines(pluginEnginesAllowed);
@@ -2499,7 +2502,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           workspaceKind: 'meka',
         })
       : collabEntry.eligible;
-  const effectiveCollabEnabled = effectiveCollab.enabled && showCollabToggle;
+  const effectiveCollabEnabled =
+    effectiveCollab.enabled && showCollabToggle && (!isMekaDraft || !activePluginEngine);
   // PSB 远程工作区会话不支持协同（远端 Worker 拉起还没有契约），项目级 collab 开关
   // 也不该拿虚拟工作目录在本机 fs 上查。
   const collabPolicyEligible = !isMekaDraft && !isPsbDraft && collabEntry.eligible;
@@ -7824,8 +7828,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
           : null,
       });
-      // 协同首发复用下方已有的 ACP Lead → enableOrca 链路；独立插件首发不建队。
-      if (activePluginEngine && !pluginSourceRoute && !effectiveCollab.enabled) {
+      // 协同首发与 Meka / PSB 草稿复用下方已有的完整创建链路（含 ACP `keptPluginRoute`、
+      // Meka 身份绑定 / 正式流程 / 配置门禁与 PSB 懒建）；独立普通插件首发才走精简路径。
+      if (activePluginEngine && !pluginSourceRoute && !effectiveCollab.enabled && !isMekaDraft && !isPsbDraft) {
         return sendWithPluginEngine(activePluginEngine, message, permissionMode, files, mentions, opts);
       }
       if (!activePluginEngine && !pluginSourceRoute && (rememberedPluginEngineDeviceId || dlPluginEngine)) {
@@ -8175,6 +8180,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             return;
           }
           const submittedEffort = routedTo ? (routedTo.effort ?? '') as Effort : sendBaseRoute.submittedEffort;
+          const submittedPermissionMode =
+            isRoutedPluginEngine && activePluginEngine && routedTo === keptPluginRoute
+              ? pluginEnginePermissionMode(permissionMode, activePluginEngine.engine)
+              : permissionMode;
+          const submittedPlanMode = isRoutedPluginEngine ? false : effectivePlanMode;
           const effectiveFastMode = routedTo
             ? (pluginRoute?.outcome !== 'routed' && modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.route.fastMode ?? false : false)
             : sendBaseRoute.effectiveFastMode;
@@ -8732,9 +8742,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               providerId,
             },
             makeDraftSessionId,
-            // Worktree sends never reuse a non-worktree provisional task (and run
-            // async worktreeSuggestName before createSession, so must not claim it).
-            isLocalWorktreeSend ? { disallowReuse: true } : undefined,
+            // Worktree, Meka, and PSB sends never reuse an ordinary provisional task.
+            isLocalWorktreeSend || isMekaDraft || isPsbDraft ? { disallowReuse: true } : undefined,
           );
           const optimisticTitle = optimisticFirstMessageTitle(
             message,
@@ -9341,9 +9350,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             agentKind: persistedAgentKind,
             model,
             effort: submittedEffort,
-            permissionMode,
+            permissionMode: submittedPermissionMode,
             fastMode: effectiveFastMode,
-            planModeEnabled: effectivePlanMode,
+            planModeEnabled: submittedPlanMode,
             // 没选项目目录 = 创建 standalone dialogue;main 端会按 workspaceKind='dialogue'
             // 自动分配 <userData>/dialogues/<date>/<sid>/ 作为运行目录,不进入项目段。
             // Meka 草稿:归属身份是 (mekaProjectId, mekaRoleId) 而不是 workingDir(WL-3),
@@ -9383,7 +9392,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           rememberCreatedWorkspace();
           carryLocalFavoriteAnchor(newSession.id);
           // 计划模式是一次性选择:随本次发送被消耗,草稿勾选同步熄灭。
-          if (effectivePlanMode) patchActivePrefs({ planMode: false });
+          if (submittedPlanMode) patchActivePrefs({ planMode: false });
           // 本机/SSH 首条在下面直接 sendMessage,createOpts 读 chat store 的
           // planModeEnabled / remoteHostId —— ensureInitialMessages 的行水合是异步的,
           // 必须先确定性 seed store,否则勾了计划模式的首条可能以 planMode:false 发出,
@@ -9393,7 +9402,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               ? { sessionProviderId: providerId ?? null }
               : { agentKind: capabilityAgentKind }),
             fastMode: effectiveFastMode,
-            planModeEnabled: effectivePlanMode,
+            planModeEnabled: submittedPlanMode,
             // PSB 懒建成功后用真实 `psb:<id>`（同一段代码也服务 SSH / device-link / 本机）。
             remoteHostId: workingDir ? (sendRemoteHostId ?? null) : null,
           });
@@ -9550,7 +9559,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               dispatchedMessage,
               model,
               submittedEffort,
-              permissionMode,
+              submittedPermissionMode,
               sendWorkingDir,
               rehydratedFiles,
               mentions,

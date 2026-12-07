@@ -374,6 +374,15 @@ async function submit(options: {
   activePluginEngine?: ActivePluginEngine | null;
   dlPluginEngine?: PluginEngineSelection | null;
   workingDir?: string;
+  permissionMode?: string;
+  planMode?: boolean;
+  isMekaDraft?: boolean;
+  mekaSelection?: { projectId: string; roleId: string };
+  isFormalDraft?: boolean;
+  formalDraft?: { type: string; link: string; ref: string; content?: unknown } | null;
+  formalFirstMessage?: string;
+  mekaConfigProceed?: boolean;
+  isPsbChannelSelected?: boolean;
   finishPluginCheckout?: (request: { name: string; sourceBranch: string }) => Promise<void>;
   onFirstSend?: () => void;
 } = {}) {
@@ -421,8 +430,13 @@ async function submit(options: {
     if (options.createLocal) return options.createLocal(body);
     if (options.activePluginEngine) {
       if (body.localPluginWorktree) await options.finishPluginCheckout?.(body.localPluginWorktree);
-      return { ...body, workingDir: body.localPluginWorktree ? worktreePath : body.workingDir ?? '/isolated/dialogue',
-        worktreePath: body.localPluginWorktree ? worktreePath : null };
+      return {
+        ...body,
+        workingDir: body.localPluginWorktree
+          ? worktreePath
+          : body.workingDir ?? (body.mekaProjectId ? `/meka/${body.mekaProjectId}` : '/isolated/dialogue'),
+        worktreePath: body.localPluginWorktree ? worktreePath : null,
+      };
     }
     return { ...body, ...admit(body), id: 'created', workingDir: '/isolated/dialogue' };
   });
@@ -587,6 +601,7 @@ async function submit(options: {
       applyWorkdirDraftModel: workdirModelMemory.applyWorkdirDraftModel,
       activeRestoredWorkdir: null,
       isDeviceLinkDraft: !!options.deviceId,
+      isPsbChannelSelected: options.isPsbChannelSelected ?? false,
       effectiveRemoteHostId: options.remoteHostId,
       savedDraft: {
         vendor: agentKind,
@@ -610,8 +625,14 @@ async function submit(options: {
     effectiveCollab: options.collab ?? { enabled: !!options.worktreeSkillsAfterCollab },
     // `handleSend` 只读派生值；上游新增后这里的源码沙箱必须同步提供，否则
     // evalmachine 里是 ReferenceError（不是运行时行为差异）。
-    effectiveCollabEnabled: !!(options.collab?.enabled ?? options.worktreeSkillsAfterCollab),
-    isMekaDraft: false, isFormalDraft: false,
+    effectiveCollabEnabled: !!(options.collab?.enabled ?? options.worktreeSkillsAfterCollab)
+      && (!options.isMekaDraft || !options.activePluginEngine),
+    isMekaDraft: options.isMekaDraft ?? false,
+    mekaSelection: options.mekaSelection ?? { projectId: '', roleId: '' },
+    isFormalDraft: options.isFormalDraft ?? false,
+    formalDraft: options.formalDraft ?? null,
+    formalFirstMessage: options.formalFirstMessage ?? '',
+    mekaConfigGate: { checkAndConfirm: vi.fn(async () => ({ proceed: options.mekaConfigProceed ?? true })) },
     collabPolicy: options.collabPolicy ?? { enabled: true }, collabPolicyEligible: true,
     usesDeviceCatalog: !!options.agentDeviceId || !!options.deviceId, deviceLinkInitial: null,
     // 这份 harness 不演「用户为这个目标明确选过某一家来源」的场景;显式选择的场景在
@@ -625,11 +646,12 @@ async function submit(options: {
     ensurePsbSessionForSend: async () => null,
     // 位置渠道选了远程工作区但还没选工作区 = 无 psb 目标；harness 不演这个入口拦截，
     // 提供 false 与打开项目下拉的假入口让源码沙箱与真实运行环境同形。
-    isPsbChannelSelected: false, setFolderPickerOpen: noop,
+    isPsbChannelSelected: options.isPsbChannelSelected ?? false, setFolderPickerOpen: noop,
     isAgentDeviceDraft: !!options.agentDeviceId, remoteModelListStatus: options.remoteModelListStatus ?? 'ready', remoteDraftState: { status: 'ready' },
     effectiveRemoteHostId: options.remoteHostId, effectiveAgentDeviceId: options.agentDeviceId,
     effectiveWorkingDir: options.workingDir ?? (hasWorktree || options.worktree ? baseRepo : options.remoteHostId ? '/remote/project' : null),
-    effectiveExtraDirs: [], effectiveWritableDirs: [], effectiveFastMode: false, effectivePlanMode: false,
+    effectiveExtraDirs: [], effectiveWritableDirs: [], effectiveFastMode: false, effectivePlanMode: options.planMode ?? false,
+    patchActivePrefs: vi.fn(),
     effectiveDeviceLinkDeviceId: options.deviceId, effectiveDeviceLinkDeviceName: options.deviceName ?? options.deviceId,
     catalogDeviceId: modelCatalogKey(options.agentDeviceId ?? options.deviceId, options.catalogHostDeviceId),
     agentCatalogProviders: providers, deviceProvidersLoading: false, deviceProvidersUnsupported: false,
@@ -783,7 +805,7 @@ async function submit(options: {
       catch (error) { errors.push(error); }
     } else {
       accepted = await callback(options.message ?? 'hello', selectedModel, options.submittedEffort ?? selection.effort ?? '',
-        'default', options.files ?? [], [], { providerId: selectedProviderId, slashCommandRanges: options.slashCommandRanges, selectedSlashCommand: options.selectedSlashCommand });
+        options.permissionMode ?? 'default', options.files ?? [], [], { providerId: selectedProviderId, slashCommandRanges: options.slashCommandRanges, selectedSlashCommand: options.selectedSlashCommand });
     }
     if (started) await finished;
     if (hasWorktree && (!options.activePluginEngine || options.collab?.enabled) && createSession.mock.calls.length) await worktreeFinished;
@@ -3182,6 +3204,129 @@ describe('local plugin engine worktree submission', () => {
       created.id, 'hello', syntheticPluginEngine.modelId, '', 'default',
       '/isolated/dialogue', [], [], expect.any(Object),
     );
+  });
+
+  // 2026-12-07 实报回归：通过左侧「Meka 助理」项目新建会话时，若草稿选中了 ACP 插件执行引擎
+  // （如 Antigravity），handleSend 此前会短路到 sendWithPluginEngine，丢失 workspaceKind='meka'
+  // 与 (mekaProjectId, mekaRoleId) 绑定，导致会话落成普通对话（dialogue）而非 Meka 会话。
+  // 最小失败输入：isMekaDraft=true + mekaSelection + activePluginEngine 发送首条消息。tier：unit。
+  it('preserves Meka project/role binding when submitting a Meka draft with a plugin engine', async () => {
+    const result = await submit({
+      activePluginEngine: syntheticPluginEngine,
+      isMekaDraft: true,
+      mekaSelection: { projectId: 'project-alpha', roleId: 'role-dev' },
+      permissionMode: 'acceptEdits',
+      planMode: true,
+      collab: { enabled: true, worker: 'codex' },
+      message: '/engine-cmd check build',
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'acp',
+      providerId: syntheticPluginEngine.engine.providerId,
+      model: syntheticPluginEngine.modelId,
+      effort: syntheticPluginEngine.effort,
+      permissionMode: 'default',
+      fastMode: false,
+      planModeEnabled: false,
+      workingDir: undefined,
+      workspaceKind: 'meka',
+      mekaProjectId: 'project-alpha',
+      mekaRoleId: 'role-dev',
+    }));
+    expect(result.enableOrca).not.toHaveBeenCalled();
+    expect(result.checkAndConfirm).not.toHaveBeenCalled();
+    expect(result.environment.patchActivePrefs).not.toHaveBeenCalled();
+    const [[created]] = result.ipcCreate.mock.calls;
+    expect(result.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      created.id,
+      '/engine-cmd check build',
+      syntheticPluginEngine.modelId,
+      syntheticPluginEngine.effort,
+      'default',
+      '/meka/project-alpha',
+      [],
+      [],
+      expect.any(Object),
+    );
+  });
+
+  it('preserves formal workflow payload and formalFirstMessage for a Meka formal draft with a plugin engine', async () => {
+    const formalDraft = {
+      type: 'jira',
+      link: 'https://jira.example.invalid/browse/MEKA-42',
+      ref: 'MEKA-42',
+      content: { summary: 'Fix combat sync' },
+    };
+    const result = await submit({
+      activePluginEngine: syntheticPluginEngine,
+      isMekaDraft: true,
+      mekaSelection: { projectId: 'project-alpha', roleId: 'role-dev' },
+      isFormalDraft: true,
+      formalDraft,
+      formalFirstMessage: '请按 Jira MEKA-42 排查同步问题',
+      message: 'ignored composer text',
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'acp',
+      workspaceKind: 'meka',
+      mekaProjectId: 'project-alpha',
+      mekaRoleId: 'role-dev',
+      isFormal: true,
+      formal: formalDraft,
+    }));
+    const [[created]] = result.ipcCreate.mock.calls;
+    expect(result.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      created.id,
+      '请按 Jira MEKA-42 排查同步问题',
+      syntheticPluginEngine.modelId,
+      syntheticPluginEngine.effort,
+      'default',
+      '/meka/project-alpha',
+      [],
+      [],
+      expect.any(Object),
+    );
+  });
+
+  it('blocks a Meka draft missing project/role or rejected by saga2 config gate even with a plugin engine', async () => {
+    const missing = await submit({
+      activePluginEngine: syntheticPluginEngine,
+      isMekaDraft: true,
+      mekaSelection: { projectId: 'project-alpha', roleId: '' },
+    });
+    expect(missing.accepted).toBe(false);
+    expect(missing.toastError).toHaveBeenCalledWith('meka.projectsRoles.selectionRequired');
+    expect(missing.ipcCreate).not.toHaveBeenCalled();
+
+    const blockedSaga2 = await submit({
+      activePluginEngine: syntheticPluginEngine,
+      isMekaDraft: true,
+      mekaSelection: { projectId: 'saga2', roleId: 'saga2-default-role' },
+      mekaConfigProceed: false,
+    });
+    expect(blockedSaga2.environment.mekaConfigGate.checkAndConfirm).toHaveBeenCalledOnce();
+    expect(blockedSaga2.ipcCreate).not.toHaveBeenCalled();
+    expect(blockedSaga2.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('disables plugin engines when the PSB remote workspace channel is selected', () => {
+    const remembered = runInNewContext(pluginEngineSelectionCode, {
+      applyAlternateDraftModel,
+      applyWorkdirDraftModel: workdirModelMemory.applyWorkdirDraftModel,
+      activeRestoredWorkdir: null,
+      isDeviceLinkDraft: false,
+      isPsbChannelSelected: true,
+      effectiveRemoteHostId: null,
+      savedDraft: {
+        vendor: 'cc',
+        lastByVendor: { cc: { model: modelId, providerId, effort: 'medium' } },
+        pluginEngine: { deviceId: 'engine-computer' },
+      },
+      localAlternate: null,
+    });
+    expect(remembered).toBeUndefined();
   });
 
   // 2026-11-25 用户反馈：项目在另一台电脑(远程控制)或引擎在另一台电脑时，勾选 worktree 直接报
