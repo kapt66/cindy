@@ -1978,6 +1978,69 @@ describe('CreateWorkerPopover', () => {
     expect(screen.getByTestId('model-selector').dataset.remoteOauthEgress).toBe('true');
   });
 
+  it('forwards local Meka workingDir for plugin engines and blocks remote Meka targets with an alert', async () => {
+    mocks.pluginEngines = [{
+      key: '_root__cindy-antigravity-acp:agy',
+      providerId: 'acp-plugin:agy:agy',
+      ghostId: '_root__cindy-antigravity-acp',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      deviceId: 'agent-pc',
+      availability: { state: 'available' },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      permissionModes: [{ id: 'auto' }],
+      defaultPermissionMode: 'auto',
+    }];
+    const onCreate = vi.fn();
+    const leadSession = {
+      id: 'lead-1',
+      workspaceKind: 'project',
+      mekaProjectId: 'project-1',
+      mekaRoleId: 'role-1',
+    } as Session;
+    render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        remoteAgentDevices={[{ deviceId: 'agent-pc', name: 'Remote Mac' }]}
+        leadSession={leadSession}
+        onClose={vi.fn()}
+        onCreate={onCreate}
+      />,
+    );
+
+    const target = await screen.findByRole('combobox');
+    await waitFor(() =>
+      expect(screen.getByRole('option', { name: 'orca.createWorker.target.remote' })).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByTestId('pick-remote-plugin-engine'));
+
+    // Switching WORKER target to remote MCPRouter blocks submit and explains why instead of silently dropping remoteHostId.
+    fireEvent.change(target, { target: { value: 'mcpr:instance-1' } });
+    const submit = screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    expect(screen.getByRole('alert').textContent).toBe('chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED');
+
+    // Switching back to a local Meka directory enables submit and passes the chosen workingDir.
+    fireEvent.change(target, { target: { value: 'local:C:\\P4\\saga2_pm' } });
+    expect(submit.disabled).toBe(false);
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(submit);
+
+    await waitFor(() =>
+      expect(onCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agent: 'acp',
+          providerId: 'acp-plugin:agy:agy',
+          model: 'gemini-4-neon',
+          agentDeviceId: 'agent-pc',
+          workingDir: 'C:\\P4\\saga2_pm',
+        }),
+      ),
+    );
+    expect(onCreate.mock.calls[0]?.[0]).not.toHaveProperty('remoteHostId');
+  });
+
   // #10313, unit: the real form must explain a restored, unusable selection and recover
   // after an explicit pick. Existing isolation tests only asserted the disabled submit.
   // Minimal input: saved route + unavailable model/source, with another usable row.

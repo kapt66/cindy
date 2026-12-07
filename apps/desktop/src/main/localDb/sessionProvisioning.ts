@@ -62,6 +62,7 @@ export async function insertProvisionedSessionRow(
       projectDir: input.projectDir ?? null,
       workspaceKind: input.workspaceKind,
       model: input.model,
+      providerId: input.providerId ?? null,
       effort: input.effort ?? undefined,
       permissionMode: input.permissionMode ?? undefined,
       fastMode: input.fastMode ?? undefined,
