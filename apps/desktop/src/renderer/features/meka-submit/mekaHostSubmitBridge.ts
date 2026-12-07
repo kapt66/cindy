@@ -88,8 +88,8 @@ export function useMekaHostSubmitBridge(sessionId: string) {
       try {
         const result = await api.action({ ...input, sessionId, ownerGeneration: owner.generation });
         if (!isCurrent() || !result.ok || result.run.runId !== input.runId || result.run.sessionId !== sessionId) return false;
-        apply(result.run);
-        return true;
+        const applied = apply(result.run);
+        return applied || result.run.revision > input.revision;
       } catch {
         return false;
       }

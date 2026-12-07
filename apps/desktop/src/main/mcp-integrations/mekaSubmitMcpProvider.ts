@@ -6,7 +6,7 @@ import { z } from 'zod';
 
 import {
   isMekaHostSubmitRelativePath, isMekaHostSubmitRunId, isMekaJiraKey,
-  type MekaHostSubmitArtifact, type MekaHostSubmitRunView, type MekaSubmitStatusResult,
+  type MekaHostSubmitArtifact, type MekaHostSubmitFailure, type MekaHostSubmitRunView, type MekaSubmitStatusResult,
 } from '../../shared/mekaHostSubmit.js';
 import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -127,6 +127,15 @@ const mekaNextSteps: Record<MekaHostSubmitRunView['status'], string> = {
   failed_recoverable: 'return_to_user', outcome_unknown: 'return_to_user', completed: 'done', cancelled: 'done',
 };
 
+function mekaFailureSummary(failure: MekaHostSubmitFailure | null | undefined) {
+  if (!failure) return undefined;
+  return {
+    code: failure.code,
+    outcomeKnown: failure.outcomeKnown,
+    ...(failure.targetKey ? { targetKey: failure.targetKey } : {}),
+  };
+}
+
 function mekaSnapshot(result: MekaSubmitStatusResult) {
   if (!result.ok) {
     // Provider responses and transport errors can include paths or credentials.
@@ -136,16 +145,22 @@ function mekaSnapshot(result: MekaSubmitStatusResult) {
   if (!run) return mekaSubmitResult({ ok: true, run: null, nextStep: 'no_run' });
   const targets = Array.isArray(run.targets) ? run.targets : [];
   const receiptTargets = Array.isArray(run.receipt?.targets) ? run.receipt.targets : [];
+  const failure = mekaFailureSummary(run.failure);
   return mekaSubmitResult({
     ok: true, runId: run.runId, status: run.status, revision: run.revision,
     nextStep: mekaNextSteps[run.status], canConfirm: run.canConfirm,
     jiraKey: run.ticket?.key, missingItems: Array.isArray(run.missingItems) ? run.missingItems : [],
+    ...(failure ? { failure } : {}),
     targetCount: targets.length,
-    targets: targets.slice(0, mekaSubmitTargetLimit).map(target => ({
-      targetKey: target.targetKey, kind: target.kind, status: target.status,
-      selectedCount: Array.isArray(target.selectedPaths) ? target.selectedPaths.length : 0,
-      ...(target.artifact ? { artifact: mekaArtifact(target.artifact) } : {}),
-    })),
+    targets: targets.slice(0, mekaSubmitTargetLimit).map(target => {
+      const targetFailure = mekaFailureSummary(target.failure);
+      return {
+        targetKey: target.targetKey, kind: target.kind, status: target.status,
+        selectedCount: Array.isArray(target.selectedPaths) ? target.selectedPaths.length : 0,
+        ...(target.artifact ? { artifact: mekaArtifact(target.artifact) } : {}),
+        ...(targetFailure ? { failure: targetFailure } : {}),
+      };
+    }),
     ...(run.receipt ? { receipt: {
       status: run.receipt.status, jiraKey: run.receipt.jiraKey,
       trackingUrl: mekaReceiptUrl(run.receipt.trackingUrl),

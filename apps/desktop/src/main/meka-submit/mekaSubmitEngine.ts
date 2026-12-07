@@ -57,15 +57,22 @@ type MekaSubmitEvent =
   | { type: 'updated'; payload: MekaHostSubmitUpdatedPayload }
   | { type: 'log'; payload: MekaHostSubmitLogPayload };
 
-function mekaFailure(code: string, message: string, outcomeKnown = true, targetKey?: string): MekaHostSubmitFailure {
+function mekaFailure(
+  code: string, message: string, outcomeKnown = true, targetKey?: string, allowEdit = false,
+): MekaHostSubmitFailure {
   return { code, message, outcomeKnown, targetKey, recoverable: outcomeKnown,
-    nextActions: outcomeKnown ? ['retry_failed', 'cancel'] : ['verify_remote', 'cancel'] };
+    nextActions: !outcomeKnown ? ['verify_remote', 'cancel']
+      : allowEdit ? ['retry_failed', 'refresh_facts', 'set_drilldown', 'request_agent_assist', 'cancel']
+      : ['retry_failed', 'cancel'] };
 }
 const mekaRejected = (code: string, message: string) => ({ ok: false as const, failure: mekaFailure(code, message) });
 const mekaIdentity = () => mekaRejected('identity_unavailable', '提交账号或会话已变化，请返回原账号后继续');
 const mekaConflict = () => mekaRejected('revision_conflict', '提交状态已变化，请刷新后重试');
 const mekaEditable = (status: MekaHostSubmitRunView['status']) => status === 'ready' || status === 'needs_input';
 const mekaTerminal = (status: MekaHostSubmitRunView['status']) => status === 'completed' || status === 'cancelled';
+const mekaHasIrreversibleTarget = (targets: readonly MekaHostSubmitTarget[], ignoreTargetKey?: string) =>
+  targets.some(item => item.targetKey !== ignoreTargetKey &&
+    (item.status === 'completed' || item.status === 'unknown' || item.status === 'executing'));
 
 function mekaView(row: MekaStored): MekaHostSubmitRunView {
   const { mekaPlan: _plan, mekaHints: _hints, mekaScope: _scope, mekaEvidence: _evidence, mekaGitTypes: _types, ...visible } = row.payload;
@@ -378,9 +385,18 @@ export function createMekaSubmitEngine(deps: MekaSubmitEngineDeps) {
   }
 
   function mekaBackgroundCollect(context: MekaSubmitEngineContext, row: MekaStored, hints: MekaSubmitPrefillHints) {
-    const pending = mekaCollect(context, row, hints).catch(async () => {
-      await mekaSave(context, row, { status: 'needs_input', failure: mekaFailure('workspace_unavailable', '无法读取提交工作区') })
-        .catch(() => undefined);
+    const pending = mekaCollect(context, row, hints).then(async saved => {
+      if (saved || !context.isCurrent()) return;
+      const latest = await context.store.getById(row.id).catch(() => null);
+      if (latest && latest.revision === row.revision && latest.status === 'collecting') {
+        await mekaSave(context, latest, {
+          status: 'needs_input', failure: mekaFailure('workspace_unavailable', '无法读取提交工作区', true, undefined, true),
+        }).catch(() => undefined);
+      }
+    }).catch(async () => {
+      await mekaSave(context, row, {
+        status: 'needs_input', failure: mekaFailure('workspace_unavailable', '无法读取提交工作区', true, undefined, true),
+      }).catch(() => undefined);
     });
     jobs.set(row.id, pending);
     void pending.finally(() => jobs.delete(row.id));
@@ -574,8 +590,9 @@ export function createMekaSubmitEngine(deps: MekaSubmitEngineDeps) {
       if (outcome.status !== 'completed') {
         const knownFailure = outcome.status === 'failed';
         const identityChanged = !current();
+        const allowEdit = knownFailure && !identityChanged && !mekaHasIrreversibleTarget(stored.payload.targets, target.targetKey);
         const failure = mekaFailure(identityChanged ? 'identity_unavailable' : outcome.code,
-          identityChanged ? '账号已变化，请在原账号核实提交结果' : outcome.message, knownFailure, target.targetKey);
+          identityChanged ? '账号已变化，请在原账号核实提交结果' : outcome.message, knownFailure, target.targetKey, allowEdit);
         const artifact = outcome.status === 'unknown' && outcome.pushed
           ? { mergeRequestUrl: outcome.mergeRequestUrl, registrationStatus: 'pending' as const } : undefined;
         await mekaTargetUpdate(target.targetKey, { status: outcome.status, failure, artifact },
@@ -708,11 +725,14 @@ export function createMekaSubmitEngine(deps: MekaSubmitEngineDeps) {
       case 'set_drilldown': return mekaUpdated(await mekaSave(context, row, { drilldown: action.drilldown }));
       default: return mekaRejected('invalid_action', '此动作不能修改草稿');
     }
+    draft.targets = draft.targets.map(target => target.status === 'failed'
+      ? { ...target, status: target.skipped ? 'skipped' : target.selectedPaths.length ? 'ready' : 'pending', failure: undefined }
+      : target);
     draft.gitAllowedTypes = mekaSubmitGitTypes(draft.targets, row.payload.mekaGitTypes ?? {});
     if (!draft.gitType || !draft.gitAllowedTypes.includes(draft.gitType)) {
       draft.gitType = draft.gitAllowedTypes.length === 1 ? draft.gitAllowedTypes[0] : null;
     }
-    return mekaUpdated(await mekaSave(context, row, { ...draft, ...mekaSubmitReadiness(draft) }));
+    return mekaUpdated(await mekaSave(context, row, { ...draft, failure: null, ...mekaSubmitReadiness(draft) }));
   }
 
   const mekaUpdated = (row: MekaStored | null): MekaSubmitOpenResult => row ? { ok: true, run: mekaView(row) } : mekaConflict();
@@ -744,15 +764,24 @@ export function createMekaSubmitEngine(deps: MekaSubmitEngineDeps) {
     const row = await mekaLoad(context, input.runId, sessionId);
     if (!row) return mekaRejected('run_not_found', '找不到此任务的提交');
     const locked = mekaLocks(context);
-    if (locked.has(row.sessionId)) return { ok: true, run: mekaView(row) };
-    if (row.revision !== input.revision) return mekaConflict();
     const { action } = input;
+    if (locked.has(row.sessionId)) {
+      return action.type === 'confirm_execute' || action.type === 'retry_failed'
+        ? { ok: true, run: mekaView(row) }
+        : mekaConflict();
+    }
+    if (row.revision !== input.revision) return mekaConflict();
     locked.add(row.sessionId);
     try {
       if (action.type === 'cancel' && !mekaTerminal(row.status) && row.status !== 'executing') {
         return await mekaCancel(context, row);
       }
-      if (action.type === 'request_agent_assist' && mekaEditable(row.status)) {
+      if (row.status === 'agent_assist' && action.type === 'set_drilldown' && action.drilldown === 'none') {
+        const draft = mekaView(row);
+        return mekaUpdated(await mekaSave(context, row, { ...draft, failure: null, ...mekaSubmitReadiness(draft) }));
+      }
+      const canRecoverEdit = row.status === 'failed_recoverable' && !mekaHasIrreversibleTarget(row.payload.targets);
+      if (action.type === 'request_agent_assist' && (mekaEditable(row.status) || canRecoverEdit)) {
         const next = await mekaSave(context, row, { status: 'agent_assist', canConfirm: false });
         if (next) await deps.requestMekaAgentAssist?.(mekaView(next));
         return mekaUpdated(next);
@@ -765,7 +794,7 @@ export function createMekaSubmitEngine(deps: MekaSubmitEngineDeps) {
         const scope = action.type === 'confirm_execute' ? live : mekaRebindScope(row.payload.mekaScope, live);
         return scope ? await mekaStart(context, row, Object.freeze({ ...scope }), action.type) : mekaIdentity();
       }
-      return mekaEditable(row.status) ? await mekaEdit(context, row, action)
+      return mekaEditable(row.status) || canRecoverEdit ? await mekaEdit(context, row, action)
         : mekaRejected('invalid_state', '当前提交状态不允许此操作');
     } finally {
       locked.delete(row.sessionId);
@@ -791,7 +820,7 @@ export function createMekaSubmitEngine(deps: MekaSubmitEngineDeps) {
       const createdAt = now();
       const id = 'run-' + randomUUID();
       const empty = buildMekaSubmitPrefill({ facts: { workspace: null, git: [] }, hints }).draft;
-      const payload: MekaSubmitPayload = { ...empty, runId: id, sessionId, revision: 1, status: 'collecting', canConfirm: false,
+      const payload: MekaSubmitPayload = { ...empty, missingItems: [], runId: id, sessionId, revision: 1, status: 'collecting', canConfirm: false,
         createdAt, updatedAt: createdAt, failure: null, receipt: null, executionLogs: [], mekaHints: hints };
       const result = await context.store.createRun({ id, sessionId, createdAt, status: 'collecting', payload });
       if (!context.isCurrent()) return mekaIdentity();
@@ -809,6 +838,9 @@ export function createMekaSubmitEngine(deps: MekaSubmitEngineDeps) {
       const context = deps.context();
       if (!context || !await context.hasSession(sessionId) || !context.isCurrent()) return null;
       const row = await context.store.getActiveForSession(sessionId);
+      if (row && context.isCurrent() && row.status === 'collecting' && !jobs.has(row.id)) {
+        mekaBackgroundCollect(context, row, row.payload.mekaHints ?? {});
+      }
       return row && context.isCurrent() ? mekaView(row) : null;
     },
     async listReceiptsForSession(sessionId: string) {
@@ -822,6 +854,9 @@ export function createMekaSubmitEngine(deps: MekaSubmitEngineDeps) {
       if (!context || !await context.hasSession(sessionId) || !context.isCurrent()) return mekaIdentity();
       const stored = runId ? await mekaLoad(context, runId, sessionId) : await context.store.getActiveForSession(sessionId);
       if (!context.isCurrent()) return mekaIdentity();
+      if (stored && stored.status === 'collecting' && !jobs.has(stored.id)) {
+        mekaBackgroundCollect(context, stored, stored.payload.mekaHints ?? {});
+      }
       return { ok: true as const, run: stored ? mekaView(stored) : null };
     },
     updateDraft: mekaAction,

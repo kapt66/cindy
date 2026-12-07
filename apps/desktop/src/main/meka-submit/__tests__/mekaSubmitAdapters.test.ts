@@ -5,6 +5,8 @@ import {
   normalizeMekaExecutorOutcome, orderMekaExecutionBatch, type MekaSubmitWorkspacePorts,
 } from '../mekaSubmitAdapters';
 import { createMekaSubmitDesktopWorkspacePorts } from '../mekaSubmitAdapters.desktop.js';
+import { createMekaHostSubmitApprovalGate } from '../mekaSubmitApprovalGate.js';
+import { bindMekaExecutorDispatch, takeMekaExecutorConfirmation } from '../../cindy-brain/mekaSubmitApproval.js';
 
 const mekaRouter = vi.hoisted(() => ({
   listProjectBindings: vi.fn<(projectId: string) => Promise<string[]>>(),
@@ -530,6 +532,64 @@ describe('Meka submit Desktop P4 adapter', () => {
     });
     expect(mekaP4Call.mock.calls.map(([call]) => call.tool)).toEqual(['p4_status', 'p4_status', 'p4_submit']);
     expect(mekaP4Call.mock.lastCall?.[0].args).toEqual(args);
+  });
+
+  it.each([
+    { label: 'numbered CL', changelist: 6571847 as const, expectedTools: ['p4_status', 'p4_status', 'p4_submit'] },
+    { label: 'default CL', changelist: 'default' as const, expectedTools: ['p4_status', 'p4_submit'] },
+  ])('keeps preflight p4_status outside mekaExecutorScope and binds real confirmation only on p4_submit ($label)', async ({ changelist, expectedTools }) => {
+    const gate = createMekaHostSubmitApprovalGate();
+    const ports = createMekaSubmitDesktopWorkspacePorts({
+      consumeWriteAuthorization: write => gate.consumeWriteAuthorization(write),
+      runApprovedP4Dispatch: (write, dispatch) => gate.runApprovedP4Dispatch(write, dispatch),
+    });
+    const selected = mekaLocalRoot + '/selected.cs';
+    const another = mekaLocalRoot + '/also-in-cl.cs';
+    const files = typeof changelist === 'number' ? [selected, another] : [selected];
+    const args = { mode: 'review' as const, changelist, files, message: 'SAGA-416 调整布点' };
+    let callSeq = 0;
+    const confirmedResults: Array<boolean | undefined> = [];
+    mekaP4Call.mockReset().mockImplementation(async ({ tool, args: toolArgs }) => {
+      const callId = 'call-' + ++callSeq;
+      // Mirrors PipeDispatcher.callGhostTool -> bindMekaExecutorDispatch before dispatching to sandbox.
+      if (!bindMekaExecutorDispatch(callId, 'meka-p4', 'task', tool, toolArgs, () => true)) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Meka 提交批次授权已失效或目标已改变' };
+      }
+      if (tool === 'p4_status') {
+        confirmedResults.push(takeMekaExecutorConfirmation('meka-p4', callId));
+        if (!toolArgs.mekaWorkspaceDirectory) {
+          return { ok: true, result: { p4RootPath: mekaLocalRoot,
+            changelists: [{ id: 6571847, description: 'SAGA-416', fileCount: 2, fileCountExact: true }] } };
+        }
+        return { ok: true, result: { mekaWorkspaceDirectory: mekaLocalRoot, mekaCoverage: 'opened-only',
+          staged: [], unstaged: files.map(file => ({ path: file, change: changelist })) } };
+      }
+      confirmedResults.push(takeMekaExecutorConfirmation('meka-p4', callId));
+      // Second confirmation attempt on the same single-shot lease must be denied.
+      confirmedResults.push(takeMekaExecutorConfirmation('meka-p4', callId));
+      return { ok: true, result: { status: 'submitted', reviewId: 901, reviewUrl: 'https://p4.test/reviews/901', changelist } };
+    });
+
+    const reply = await gate.runP4Write({
+      sessionId: 'task', directory: mekaLocalRoot, executorInstanceId: 'meka-p4', args, isCurrent: () => true,
+    }, () => ports.executeP4Submit('task', args));
+
+    expect(normalizeMekaExecutorOutcome({ kind: 'p4' }, reply)).toMatchObject({ status: 'completed', reviewId: 901 });
+    expect(mekaP4Call.mock.calls.map(([call]) => call.tool)).toEqual(expectedTools);
+    expect(confirmedResults).toEqual([...expectedTools.slice(0, -1).map(() => undefined), true, false]);
+  });
+
+  it('surfaces FACTS_UNAVAILABLE instead of misreporting scope change when p4_status preflight fails', async () => {
+    const consumeWriteAuthorization = vi.fn(() => true);
+    const runApprovedP4Dispatch = vi.fn();
+    const ports = createMekaSubmitDesktopWorkspacePorts({ consumeWriteAuthorization, runApprovedP4Dispatch });
+    const selected = mekaLocalRoot + '/selected.cs';
+    mekaP4Call.mockReset().mockResolvedValueOnce({ ok: false, errorCode: 'PERMISSION_DENIED', message: 'P4 状态不可用' });
+    const reply = await ports.executeP4Submit('task', { mode: 'review', changelist: 6571847, files: [selected], message: 'SAGA-416' });
+    expect(reply).toMatchObject({ ok: false, errorCode: 'FACTS_UNAVAILABLE', outcomeKnown: true, message: 'P4 状态不可用' });
+    expect(normalizeMekaExecutorOutcome({ kind: 'p4' }, reply)).toMatchObject({ status: 'failed', code: 'FACTS_UNAVAILABLE' });
+    expect(consumeWriteAuthorization).not.toHaveBeenCalled();
+    expect(runApprovedP4Dispatch).not.toHaveBeenCalled();
   });
 });
 

@@ -281,15 +281,23 @@ describe('Meka host submission card', () => {
     });
   });
 
-  it('hands the draft to Agent and renders the agent state with no body or controls', async () => {
+  it('hands the draft to Agent with no body while keeping reclaim and cancel controls in the header', async () => {
     const onAction = vi.fn(async () => true);
     const { rerender } = render(<MekaHostSubmitCard view={mekaView()} onAction={onAction} />);
     await act(async () => mekaClick('Ask Agent for help'));
     expect(onAction).toHaveBeenCalledWith({ runId: 'run-1', revision: 7, action: { type: 'request_agent_assist' } });
     rerender(<MekaHostSubmitCard view={mekaView({ status: 'agent_assist', revision: 8 })} onAction={onAction} />);
     expect(screen.getByRole('status').textContent).toContain('Agent is helping with this submission');
-    expect(screen.queryByRole('button')).toBeNull();
     expect(screen.queryByRole('region', { name: 'Flow content' })).toBeNull();
+    expect(screen.getAllByRole('button').map(button => button.textContent)).toEqual(['Back', 'Cancel submission']);
+    await act(async () => mekaClick('Back'));
+    expect(onAction).toHaveBeenLastCalledWith({
+      runId: 'run-1', revision: 8, action: { type: 'set_drilldown', drilldown: 'none' },
+    });
+    await act(async () => mekaClick('Cancel submission'));
+    expect(onAction).toHaveBeenLastCalledWith({
+      runId: 'run-1', revision: 8, action: { type: 'cancel' },
+    });
   });
 
   it('keeps the execution scroll region mounted and updates logs without submit controls', () => {
@@ -326,6 +334,36 @@ describe('Meka host submission card', () => {
     ]);
     await act(async () => mekaClick('Retry failed targets'));
     expect(onAction).toHaveBeenCalledWith({ runId: 'run-1', revision: 7, action: { type: 'retry_failed' } });
+  });
+
+  it('offers refresh_facts on clean recoverable failure and blocks partial numbered CL scope save', async () => {
+    const onAction = vi.fn(async () => true);
+    const { rerender } = render(<MekaHostSubmitCard view={mekaView({
+      status: 'failed_recoverable',
+      failure: {
+        code: 'APPROVED_SCOPE_CHANGED', message: 'CL changed', recoverable: true, outcomeKnown: true,
+        targetKey: 'p4:6571847', nextActions: ['retry_failed', 'refresh_facts', 'set_drilldown', 'request_agent_assist', 'cancel'],
+      },
+    })} onAction={onAction} />);
+    await act(async () => mekaClick('Refresh changes'));
+    expect(onAction).toHaveBeenCalledWith({ runId: 'run-1', revision: 7, action: { type: 'refresh_facts' } });
+
+    rerender(<MekaHostSubmitCard view={mekaView({
+      drilldown: 'scope',
+      missingItems: [{ field: 'scope', blocking: true, reason: '请选择有效的提交范围。编号 CL 需要选择全部文件' }],
+      targets: [{
+        ...mekaPrimaryTarget,
+        targetKey: 'p4:6571847',
+        changelist: 6571847,
+        files: [
+          { path: 'a.asset', action: 'edit', changelist: 6571847 },
+          { path: 'b.json', action: 'edit', changelist: 6571847 },
+        ],
+        selectedPaths: ['a.asset'],
+      }],
+    })} onAction={onAction} />);
+    expect((screen.getByRole('button', { name: 'Confirm' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('请选择有效的提交范围。编号 CL 需要选择全部文件')).toBeTruthy();
   });
 
   it('offers only verification and cancellation for unknown results and explains dependencies', async () => {
@@ -485,5 +523,22 @@ describe('Meka host submission bridge', () => {
     vi.stubGlobal('electronAPI', {});
     const { container } = render(<MekaHostSubmitSessionCard sessionId="task-1" />);
     expect(container.childElementCount).toBe(0);
+  });
+
+  it('does not freeze submit buttons when a locked action returns an unchanged revision', async () => {
+    setDataOwnerGeneration('owner-fixture', 30);
+    const get = vi.fn<MekaHostSubmitRendererBridge['get']>(async () => ({ ok: true, run: mekaView({ revision: 7 }) }));
+    const action = vi.fn<MekaHostSubmitRendererBridge['action']>()
+      .mockResolvedValueOnce({ ok: true, run: mekaView({ revision: 7 }) })
+      .mockResolvedValueOnce({ ok: true, run: mekaView({ revision: 8, status: 'cancelled' }) });
+    const api: MekaHostSubmitRendererBridge = { get, action, onUpdated: () => () => {} };
+    vi.stubGlobal('electronAPI', { mekaHostSubmit: api });
+    render(<MekaHostSubmitSessionCard sessionId="task-1" />);
+    const confirm = await screen.findByRole('button', { name: 'Confirm and submit' }) as HTMLButtonElement;
+    await act(async () => mekaClick('Confirm and submit'));
+    expect(confirm.disabled).toBe(false);
+    await act(async () => mekaClick('Cancel submission'));
+    expect(action).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('status').textContent).toContain('Cancelled');
   });
 });

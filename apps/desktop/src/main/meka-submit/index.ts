@@ -1,13 +1,9 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomUUID } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
 import { BrowserWindow, ipcMain } from 'electron';
 import { eq } from 'drizzle-orm';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getAuthState } from '../authManager.js';
 import { findGhostForInstanceId, getConnectionTokenProvider } from '../cindy-brain/index.js';
-import { runMekaApprovedExecutor } from '../cindy-brain/mekaSubmitApproval.js';
 import { getCurrentDbClientSnapshot, onCurrentDbClientInstalled } from '../localDb/client/current.js';
 import { retainDbClient } from '../localDb/client/pendingOperations.js';
 import { sessions } from '../localDb/schema.js';
@@ -17,16 +13,17 @@ import { setMekaRuntimeSubmitService } from '../mcp-integrations/meka-runtime-mc
 import { createMekaPsbSubmitClient } from '../meka-psb/mekaPsbSubmitClient.js';
 import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
 import { isTrustedTopLevelCindyRendererEvent, isTrustedCindyRendererWindow } from '../security/trustedAppRenderer.js';
-import { createMekaSubmitDesktopWorkspacePorts, type MekaSubmitWrite } from './mekaSubmitAdapters.desktop.js';
+import { createMekaSubmitDesktopWorkspacePorts } from './mekaSubmitAdapters.desktop.js';
+import { createMekaHostSubmitApprovalGate } from './mekaSubmitApprovalGate.js';
 import { createMekaSubmitEngine, type MekaHostSubmitService, type MekaSubmitPayload } from './mekaSubmitEngine.js';
 import { registerMekaSubmitIpcHandlers } from './mekaSubmitIpc.js';
 import { createMekaSubmitStore } from './mekaSubmitStore.js';
 
 const mekaSubmitLog = createLogger('meka-host-submit');
-const mekaApproval = new AsyncLocalStorage<{ write: MekaSubmitWrite; used: boolean; isCurrent: () => boolean }>();
 const mekaDefined = <T extends object>(input: T): T =>
   Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)) as T;
 const mekaPermissionDenied = { ok: false, errorCode: 'PERMISSION_DENIED', outcomeKnown: true };
+const mekaApprovalGate = createMekaHostSubmitApprovalGate();
 
 function mekaReadContext() {
   const snapshot = getCurrentDbClientSnapshot();
@@ -81,12 +78,8 @@ export function getMekaHostSubmitService(): MekaHostSubmitService {
     fetch: (input, init) => globalThis.fetch(input, init),
   });
   const workspace = createMekaSubmitDesktopWorkspacePorts({
-    consumeWriteAuthorization(write) {
-      const approval = mekaApproval.getStore();
-      if (!approval || approval.used || !approval.isCurrent() || !isDeepStrictEqual(approval.write, write)) return false;
-      approval.used = true;
-      return true;
-    },
+    consumeWriteAuthorization: write => mekaApprovalGate.consumeWriteAuthorization(write),
+    runApprovedP4Dispatch: (write, dispatch) => mekaApprovalGate.runApprovedP4Dispatch(write, dispatch),
     // The workspace adapter parses mcpr:<instanceId> directly and checks local
     // project bindings. PsbRemoteSession exposes a PSB workspaceId/clientId;
     // neither identifies a Router instance. Without an authoritative mapping
@@ -118,17 +111,12 @@ export function getMekaHostSubmitService(): MekaHostSubmitService {
       if (!ghost || !isCurrent()) return mekaPermissionDenied;
       const executorInstanceId = installedGhostStoragePart(ghost);
       const args = mekaDefined(input);
-      const { changelist, ...fields } = args;
-      const wire = { ...fields, ...(typeof changelist === 'number' ? { changelist } : {}) };
-      const entry = { instanceId: executorInstanceId, ghostId: executorInstanceId, tool: 'p4_submit', args: wire,
-        targetId: sessionId, receipt: randomUUID() };
-      return mekaApproval.run({ write: { kind: 'p4', sessionId, directory, executorInstanceId, args }, used: false, isCurrent },
-        () => runMekaApprovedExecutor({ entry, sessionId, isCurrent, used: false },
-          () => workspace.executeP4Submit(sessionId, args)));
+      return mekaApprovalGate.runP4Write({ sessionId, directory, executorInstanceId, args, isCurrent },
+        () => workspace.executeP4Submit(sessionId, args));
     },
     async executeMekaGit(projectId, input, isCurrent) {
       const normalized = mekaDefined(input);
-      return mekaApproval.run({ write: { kind: 'git', projectId, input: normalized }, used: false, isCurrent },
+      return mekaApprovalGate.runGitWrite({ projectId, input: normalized, isCurrent },
         () => workspace.executeGitSubmit(projectId, normalized));
     },
     warnMekaRecovery(unrecoverableRunIds) {

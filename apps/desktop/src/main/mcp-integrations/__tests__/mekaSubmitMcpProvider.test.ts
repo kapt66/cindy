@@ -291,6 +291,29 @@ describe('native Meka Submit MCP', () => {
     const failure = await client.callTool({ name: 'meka_submit_status' });
     expect(failure).toMatchObject({ isError: true, structuredContent: { code: 'identity_unavailable' } });
     expect(JSON.stringify(failure)).not.toMatch(/private|secret/);
+
+    service.getSessionSnapshot.mockResolvedValue({ ok: true, run: mekaRun({
+      status: 'failed_recoverable',
+      failure: {
+        code: 'FACTS_UNAVAILABLE', message: 'private host path D:/secret', outcomeKnown: true,
+        recoverable: true, targetKey: 'p4:6571847', nextActions: ['retry_failed', 'cancel'],
+      },
+      targets: [{
+        targetKey: 'p4:6571847', kind: 'p4', label: 'P4 · CL 6571847', destination: 'P4 · CL 6571847',
+        files: [], selectedPaths: ['a.asset'], skipped: false, status: 'failed',
+        failure: {
+          code: 'FACTS_UNAVAILABLE', message: 'private token=xyz', outcomeKnown: true,
+          recoverable: true, targetKey: 'p4:6571847', nextActions: ['retry_failed', 'cancel'],
+        },
+      }],
+    }) });
+    const failedSnapshot = await client.callTool({ name: 'meka_submit_status', arguments: { runId: 'run-1' } });
+    expect(failedSnapshot.structuredContent).toMatchObject({
+      status: 'failed_recoverable',
+      failure: { code: 'FACTS_UNAVAILABLE', outcomeKnown: true, targetKey: 'p4:6571847' },
+      targets: [{ targetKey: 'p4:6571847', status: 'failed', failure: { code: 'FACTS_UNAVAILABLE', outcomeKnown: true } }],
+    });
+    expect(JSON.stringify(failedSnapshot)).not.toMatch(/private|secret|token=xyz/);
   });
 
   it('maps suggestions with their revision and rejects all execution actions before dispatch', async () => {

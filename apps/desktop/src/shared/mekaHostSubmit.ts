@@ -196,7 +196,7 @@ export type MekaHostSubmitUiAction =
 
 /** Uses the same discriminants as the UI action. The UI supplies the drilldown when opening an editor. */
 export type MekaHostSubmitFailureAction = Extract<MekaHostSubmitUiAction, {
-  type: 'retry_failed' | 'set_drilldown' | 'request_agent_assist' | 'verify_remote' | 'cancel';
+  type: 'retry_failed' | 'refresh_facts' | 'set_drilldown' | 'request_agent_assist' | 'verify_remote' | 'cancel';
 }>['type'];
 
 export interface MekaHostSubmitGetInput {

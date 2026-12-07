@@ -608,7 +608,7 @@ export function normalizeMekaExecutorOutcome(
       if (target.kind !== 'p4' && reply.pushed === true) return unknown(code, message, mekaGitPushFacts(reply));
       const reason = mekaText(reply.reason, 160);
       const detail = mekaText(error?.reasonHint ?? reply.reasonHint, 300);
-      const rejected = /^(?:INVALID_|BAD_|PERMISSION_DENIED$|FORBIDDEN$|AUTH_|NOT_AVAILABLE$|ROUTE_NOT_FOUND$|SCOPE_REQUIRED$|RATE_LIMITED$|RISK_CONFIRMATION_REQUIRED$|DECLINED$|NOTHING_TO_REVIEW$|P4_APPEND_FILES_REQUIRED$|APPROVED_SCOPE_CHANGED$)/.test(code);
+      const rejected = /^(?:INVALID_|BAD_|PERMISSION_DENIED$|FORBIDDEN$|AUTH_|NOT_AVAILABLE$|ROUTE_NOT_FOUND$|SCOPE_REQUIRED$|RATE_LIMITED$|RISK_CONFIRMATION_REQUIRED$|DECLINED$|NOTHING_TO_REVIEW$|P4_APPEND_FILES_REQUIRED$|APPROVED_SCOPE_CHANGED$|FACTS_UNAVAILABLE$)/.test(code);
       if (reply.status !== 'blocked' && !rejected && reply.outcomeKnown !== true && error?.outcomeKnown !== true) {
         return unknown(code, message);
       }

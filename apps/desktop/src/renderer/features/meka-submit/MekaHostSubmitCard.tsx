@@ -104,7 +104,8 @@ function MekaHostSubmitRunCard({ view, onAction, presentation }: MekaHostSubmitC
   const choiceField = JSON.stringify([editor, editor === 'review' ? target?.targetKey : undefined]);
 
   const send = async (action: MekaHostSubmitUiAction) => {
-    if (!onAction || pending.current || awaitingExecution() || receipt || agent || view.status === 'executing') return;
+    if (!onAction || pending.current || awaitingExecution() || receipt || view.status === 'executing') return;
+    if (agent && action.type !== 'cancel' && !(action.type === 'set_drilldown' && action.drilldown === 'none')) return;
     if (outcomeUnknown && action.type !== 'verify_remote' && action.type !== 'cancel') return;
     pending.current = true;
     setSending(true);
@@ -316,6 +317,8 @@ function MekaHostSubmitRunCard({ view, onAction, presentation }: MekaHostSubmitC
   const cancel = () => add('cancel', text('cancel'), 'cancel', () => void send({ type: 'cancel' }));
   const assist = () => add('request_agent_assist', text('assist'), 'advice', () => void send({ type: 'request_agent_assist' }));
   const verify = () => add('verify_remote', text('verify'), 'primary', () => void send({ type: 'verify_remote' }));
+  const partialNumberedCl = editor === 'scope' && typeof target?.changelist === 'number' && !target.skipped &&
+    selectedPaths.length > 0 && selectedPaths.length < (scope?.files.length ?? 0);
   const canConfirm = view.canConfirm && !view.missingItems.some(item => item.blocking);
   if (!receipt && !agent && view.status !== 'executing' && outcomeUnknown) {
     cancel();
@@ -335,7 +338,7 @@ function MekaHostSubmitRunCard({ view, onAction, presentation }: MekaHostSubmitC
       }
       add('back', text('back'), 'back', back);
       add('confirm_edit', text('done'), 'primary', confirmEdit,
-        editor === 'scope' ? selectedPaths.length === 0 || !!target?.skipped
+        editor === 'scope' ? selectedPaths.length === 0 || !!target?.skipped || partialNumberedCl
           : editor !== 'summary' && (choiceCount === 0 || (editor === 'reviewers' && choiceCount > 3)));
     }
   } else if (!receipt) {
@@ -350,6 +353,9 @@ function MekaHostSubmitRunCard({ view, onAction, presentation }: MekaHostSubmitC
           case 'cancel': cancel(); break;
           case 'request_agent_assist': assist(); break;
           case 'verify_remote': verify(); break;
+          case 'refresh_facts':
+            add(action, text('refresh'), 'secondary', () => void send({ type: 'refresh_facts' }));
+            break;
           case 'set_drilldown': {
             const field = view.missingItems.find(item => item.blocking)?.field ?? (view.failure?.targetKey ? 'scope' : 'summary');
             add(action, text('edit'), 'secondary', () => {
@@ -380,12 +386,17 @@ function MekaHostSubmitRunCard({ view, onAction, presentation }: MekaHostSubmitC
       {!agent && <h2 className="min-w-0 truncate text-13 font-medium">{text(receipt ? 'receipt' : editing ? editor as MekaHostSubmitEdit : 'title')}</h2>}
       {(view.status === 'executing' || view.status === 'collecting' || agent) && <Spinner size={12} aria-hidden="true" />}
       <span role="status" className="min-w-0 truncate text-12 text-[var(--text-secondary)]">{text(outcomeUnknown && !receipt && !agent ? 'outcome_unknown' : view.status)}</span>
+      {agent && <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        <Button size="sm" compact variant="secondary" tone="quiet" disabled={blocked} onClick={back}>{text('back')}</Button>
+        <Button size="sm" compact variant="secondary" tone="quiet" disabled={blocked} onClick={() => void send({ type: 'cancel' })}>{text('cancel')}</Button>
+      </div>}
       {editing && scope && targetPicker && <div className="ml-auto min-w-0 max-w-[55%]">{targetPicker}</div>}
     </>}
     bodyScroll={!(editing && scope)} actions={actions} actionBusy={blocked}
     actionDisabled={() => manualOpen} onAction={action => handlers.get(action.id)?.()}
     footerNote={failed ? <span role="alert">{text('actionFailed')}</span>
       : busy ? <span role="status">{text('dispatching')}</span>
+      : partialNumberedCl ? (view.missingItems.find(item => item.field === 'scope')?.reason ?? text('missingRequired'))
       : draft && editor === 'none' && !canConfirm ? text('missingRequired')
       : editor === 'reviewers' && choiceCount > 3 ? text('reviewerLimit') : undefined}
     footerInput={manualOpen ? <form className="flex flex-wrap items-start gap-2"

@@ -471,4 +471,57 @@ describe('Meka submission engine', () => {
     expect(await restarted.getActiveRunForSession('session')).toBeNull();
     expect(h.order).toEqual([]);
   });
+
+  it('starts collecting without false missingItems and resumes orphaned collecting runs on snapshot read', async () => {
+    const h = mekaHarness();
+    const opened = await h.engine.openRun('session', { ticketHint: 'GAME-7', reviewersHint: [mekaProgram.email] });
+    if (!opened.ok) throw new Error(opened.failure.code);
+    expect(opened.run.status).toBe('collecting');
+    expect(opened.run.missingItems).toEqual([]);
+    await h.engine.waitForMekaSubmitCollection(opened.run.runId);
+
+    // Simulate restart leaving a persisted collecting row with no active in-memory job.
+    const stored = await h.store.getById(opened.run.runId);
+    if (!stored) throw new Error('Missing persisted run');
+    const collectingPayload = JSON.stringify({ ...stored.payload, status: 'collecting', missingItems: [] });
+    h.raw.prepare("UPDATE meka_submit_runs SET status = 'collecting', payload_json = ? WHERE id = ?").run(collectingPayload, opened.run.runId);
+    const restarted = createMekaSubmitEngine(h.deps);
+    const snap = await restarted.getSessionSnapshot('session');
+    if (!snap.ok || !snap.run) throw new Error('Missing snapshot');
+    expect(snap.run.status).toBe('collecting');
+    await restarted.waitForMekaSubmitCollection(snap.run.runId);
+    const settled = await restarted.getRun(opened.run.runId);
+    expect(settled?.status).toBe('ready');
+  });
+
+  it('allows refresh, editing, and agent assist recovery after a clean pre-write failure and lets users reclaim control from agent_assist', async () => {
+    const h = mekaHarness();
+    vi.mocked(h.deps.executeMekaP4).mockResolvedValueOnce({
+      ok: false, errorCode: 'APPROVED_SCOPE_CHANGED', message: 'P4 文件已变化', outcomeKnown: true,
+    });
+    const run = await h.open();
+    const failed = await h.engine.confirmAndExecute(run.runId, run.revision);
+    if (!failed.ok) throw new Error(failed.failure.code);
+    expect(failed.run.status).toBe('failed_recoverable');
+    expect(failed.run.failure?.nextActions).toEqual([
+      'retry_failed', 'refresh_facts', 'set_drilldown', 'request_agent_assist', 'cancel',
+    ]);
+
+    // User can refresh workspace facts directly from failed_recoverable without cancelling.
+    const refreshed = await h.engine.updateDraft({ runId: run.runId, revision: failed.run.revision, action: { type: 'refresh_facts' } });
+    if (!refreshed.ok) throw new Error(refreshed.failure.code);
+    expect(refreshed.run.status).toBe('ready');
+    expect(refreshed.run.failure).toBeNull();
+
+    // User can reclaim control from agent_assist even if the agent never calls meka_submit_update.
+    const assist = await h.engine.requestAgentAssist(run.runId, refreshed.run.revision, 'session');
+    if (!assist.ok) throw new Error(assist.failure.code);
+    expect(assist.run.status).toBe('agent_assist');
+    const reclaimed = await h.engine.updateDraft({
+      runId: run.runId, revision: assist.run.revision, action: { type: 'set_drilldown', drilldown: 'none' },
+    });
+    if (!reclaimed.ok) throw new Error(reclaimed.failure.code);
+    expect(reclaimed.run.status).toBe('ready');
+    expect(reclaimed.run.canConfirm).toBe(true);
+  });
 });

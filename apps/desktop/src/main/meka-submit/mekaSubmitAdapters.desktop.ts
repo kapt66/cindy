@@ -30,6 +30,11 @@ export type MekaSubmitWrite =
 export interface MekaSubmitDesktopWorkspaceOptions {
   /** Main-owned one-shot approval for this exact write and its current owner/session. */
   consumeWriteAuthorization(write: MekaSubmitWrite): boolean;
+  /** Runs only the single approved P4 executor write call inside Main's executor confirmation scope. */
+  runApprovedP4Dispatch?<T>(
+    write: Extract<MekaSubmitWrite, { kind: 'p4' }>,
+    dispatch: () => Promise<T>,
+  ): Promise<T>;
   /** Resolves the authoritative PSB session → Router instance association in the current owner's scope. */
   resolveMekaPsbRouterInstance?(input: { sessionId: string; psbSessionId: string; projectId: string }): Promise<string | null>;
 }
@@ -86,16 +91,36 @@ async function mekaP4Executor(directory: string, tool: 'p4_status' | 'p4_submit'
   return { id, dispatcher: getGhostPipeDispatcher(), declaration, isCurrent };
 }
 
-function mekaP4ScopeMatches(raw: unknown, directory: string, changelist: MekaP4Changelist, selected: readonly string[]) {
+function mekaP4WriteScopeProblem(
+  raw: unknown, directory: string, changelist: MekaP4Changelist, selected: readonly string[],
+): { code: string; message: string } | undefined {
   const fresh = mekaReadP4Facts(directory, raw);
-  if (!fresh.available) return false;
+  if (!fresh.available) {
+    return { code: 'FACTS_UNAVAILABLE', message: fresh.error ?? '无法核实本地 P4 工作区状态，请刷新后重试' };
+  }
   const owned = fresh.files.filter(file => file.changelist === changelist);
   const key = (file: string) => /^[a-z]:/i.test(directory) ? mekaPathKey(file).toLowerCase() : file;
   const keys = new Set(owned.map(file => key(file.path)));
   const approved = new Set(selected.map(key));
-  return approved.size === selected.length && [...approved].every(file => keys.has(file)) &&
-    (typeof changelist !== 'number' || (keys.size === selected.length &&
-      fresh.changelists[changelist]?.exactFileCount === selected.length));
+  if (typeof changelist === 'number') {
+    const exactCount = fresh.changelists[changelist]?.exactFileCount;
+    if (exactCount === undefined) {
+      return { code: 'APPROVED_SCOPE_CHANGED', message: '无法全量核实 P4 编号 CL 的成员数量，请刷新工作区后重新确认' };
+    }
+    if (approved.size !== selected.length || keys.size !== selected.length ||
+        exactCount !== selected.length || ![...approved].every(file => keys.has(file))) {
+      return {
+        code: 'APPROVED_SCOPE_CHANGED',
+        message: exactCount !== selected.length
+          ? `P4 编号 CL ${changelist} 当前含 ${exactCount} 个文件，与已确认的 ${selected.length} 个不一致，请刷新后重新确认`
+          : `P4 编号 CL ${changelist} 的成员已变化，请刷新工作区后重新确认`,
+      };
+    }
+    return;
+  }
+  if (approved.size !== selected.length || ![...approved].every(file => keys.has(file))) {
+    return { code: 'APPROVED_SCOPE_CHANGED', message: '选中的 P4 文件已离开原归属或无法核实，请刷新工作区后重新确认' };
+  }
 }
 
 async function mekaRealP4File(directory: string, file: string): Promise<boolean> {
@@ -264,25 +289,27 @@ export function createMekaSubmitDesktopWorkspacePorts(options: MekaSubmitDesktop
       const scope = changelist ?? 'unassigned';
       const numbered = typeof scope === 'number';
       const fresh = await readMekaP4Status(sessionId, directory, numbered).catch(() => undefined);
-      if (!current() || !mekaP4ScopeMatches(fresh, directory, scope, files)) {
-        return mekaSubmitFault('APPROVED_SCOPE_CHANGED', numbered
-          ? 'P4 编号 CL 的成员已变化或无法全量核实，请重新确认文件'
-          : '选中的 P4 文件已离开原归属或无法核实，请刷新工作区后重新确认');
-      }
+      if (!current()) return denied();
+      const problem = mekaP4WriteScopeProblem(fresh, directory, scope, files);
+      if (problem) return mekaSubmitFault(problem.code, problem.message);
       const approvedArgs: MekaP4SubmitInput = { mode, files, message,
         ...(changelist !== undefined ? { changelist } : {}), ...(expectedReviewId !== undefined ? { expectedReviewId } : {}),
         ...(reviewers !== undefined ? { reviewers } : {}) };
-      const isCurrent = () => current() && executor.isCurrent();
-      if (!isCurrent() || !options.consumeWriteAuthorization({
+      const write: Extract<MekaSubmitWrite, { kind: 'p4' }> = {
         kind: 'p4', sessionId, directory, executorInstanceId: executor.id, args: approvedArgs,
-      })) return denied();
+      };
+      const isCurrent = () => current() && executor.isCurrent();
+      if (!isCurrent() || !options.consumeWriteAuthorization(write)) return denied();
       const { changelist: _scope, ...wire } = approvedArgs;
       // Numbered CLs can consume all members. Carry the confirmed exact member
       // snapshot in a dedicated wire field when meka-p4 supports checking it under its write lock.
-      const reply = await executor.dispatcher.callGhostTool({
+      const dispatchP4 = () => executor.dispatcher.callGhostTool({
         ghostId: executor.id, sessionId, tool: 'p4_submit',
         args: { ...wire, ...(typeof changelist === 'number' ? { changelist } : {}) }, isCurrent,
-      }).catch(() => mekaSubmitFault('P4_EXECUTION_UNKNOWN', '未收到 P4 评审回执', false));
+      });
+      const reply = await (options.runApprovedP4Dispatch
+        ? options.runApprovedP4Dispatch(write, dispatchP4)
+        : dispatchP4()).catch(() => mekaSubmitFault('P4_EXECUTION_UNKNOWN', '未收到 P4 评审回执', false));
       if (!current() && normalizeMekaExecutorOutcome({ kind: 'p4' }, reply).status !== 'completed') {
         return mekaSubmitFault('P4_EXECUTION_UNKNOWN', '提交会话已变化，需核实 P4 结果', false);
       }
