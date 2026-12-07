@@ -662,9 +662,7 @@ describe('sendToSession ordering', () => {
     const setModelBlock = setModelSource();
     const directSendSwitchBlock = extractBetween(
       source,
-      // 上游本轮把该 holder 的签名再扩一参（新增 `scheduledModelOverride`，第五轮时由 3 → 4
-      // 加过 `beforeApply`；本轮再新增 `scheduledInput`）；源码标记必须随之更新，否则该用例必然找不到起点。
-      'pendingAgentSwitchApplyHolder = async (sessionId, signal, selection, beforeApply, scheduledModelOverride, scheduledInput) =>',
+      'pendingAgentSwitchApplyHolder = async (',
       'ipcMain.handle(MAKER_INVOKE.MARK_ORCA_ROLE',
     );
 

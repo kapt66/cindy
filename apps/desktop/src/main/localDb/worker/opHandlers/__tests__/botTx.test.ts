@@ -711,10 +711,14 @@ describe('Bot named worker transactions', () => {
       botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1, session: session('main', 'bypassPermissions'), now: 1,
     } });
     const addLane = (id: string, routeKey: string, permissionMode: string) => {
-      db.prepare(`INSERT INTO sessions SELECT ?, title, title_source, working_dir, project_dir, workspace_kind, model, effort, ?, status,
-        scheduled_model_baseline, sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode,
-        plan_mode_enabled, cleared_at, pinned_at, snoozed_until, snoozed_at, archived_at, user_send_at, agent_kind, orca_role, parent_session_id, forked_at_message_id,
-        worktree_path, extra_dirs, remote_host_id, provider_id, agent_device_id, source, created_at, updated_at FROM sessions WHERE id = 'main'`).run(id, permissionMode);
+      db.prepare(`INSERT INTO sessions
+        (id, title, title_source, working_dir, project_dir, workspace_kind, model, effort, permission_mode,
+         status, total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode, plan_mode_enabled,
+         agent_kind, extra_dirs, source, created_at, updated_at, meka_project_id, meka_role_id)
+        SELECT ?, title, title_source, working_dir, project_dir, workspace_kind, model, effort, ?,
+         status, total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode, plan_mode_enabled,
+         agent_kind, extra_dirs, source, created_at, updated_at, meka_project_id, meka_role_id
+        FROM sessions WHERE id = 'main'`).run(id, permissionMode);
       db.prepare('INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, route_key, created_at) VALUES (?, ?, ?, 1, ?, ?, 1)')
         .run(id, 'bot-1', id, 'group', routeKey);
     };

@@ -12,7 +12,6 @@ import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
-import { getMekaHostSubmitService } from '../meka-submit/index.js';
 import type { MekaHostSubmitService } from '../meka-submit/mekaSubmitEngine.js';
 
 const mekaSubmitName = 'meka_submit';
@@ -157,10 +156,11 @@ function mekaSnapshot(result: MekaSubmitStatusResult) {
   });
 }
 
-type MekaSubmitService = Pick<MekaHostSubmitService, 'openRun' | 'getSessionSnapshot' | 'applyAgentAssist'>;
+export type MekaSubmitService = Pick<MekaHostSubmitService, 'openRun' | 'getSessionSnapshot' | 'applyAgentAssist'>;
 
 export function createMekaSubmitMcpProvider(
   isBootstrap: (context: McpProviderContext) => boolean,
+  getService: () => MekaSubmitService | undefined,
 ): McpProvider {
   return {
     name: mekaSubmitName,
@@ -193,7 +193,9 @@ export function createMekaSubmitMcpProvider(
 
           const work = Promise.resolve().then(async () => {
             if (!owner.isCurrent()) return identityError();
-            const result = await invoke(getMekaHostSubmitService(), args.data);
+            const service = getService();
+            if (!service) return mekaSubmitError('unavailable', 'Meka Submit is unavailable on this host.');
+            const result = await invoke(service, args.data);
             return owner.isCurrent() ? mekaSnapshot(result) : identityError();
           }).catch(() => mekaSubmitError('unavailable', 'Meka Submit could not finish this draft operation. Check the native submission card.'));
           let timer: ReturnType<typeof setTimeout> | undefined;

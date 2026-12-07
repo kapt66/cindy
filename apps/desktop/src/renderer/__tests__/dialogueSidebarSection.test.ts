@@ -14,6 +14,7 @@
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import ts from 'typescript';
 
 import { describe, expect, it } from 'vitest';
 
@@ -37,10 +38,19 @@ const newMakerDraftRouteSource = readFileSync(
   'utf8',
 );
 
-function extractHandlerBlock(source: string, name: string): string {
-  const match = source.match(new RegExp(`const ${name}\\s*=\\s*[\\s\\S]*?(?:\\}, \\[|\\};)`));
-  expect(match, `expected to find handler ${name}`).not.toBeNull();
-  return match![0];
+const sidebarFile = ts.createSourceFile('CCAgentSidebarUpper.tsx', sidebarSource, ts.ScriptTarget.Latest, true);
+
+function extractHandlerBlock(name: string): string {
+  function findDeclaration(node: ts.Node): ts.VariableDeclaration | undefined {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name) {
+      return node;
+    }
+    return ts.forEachChild(node, findDeclaration);
+  }
+
+  const declaration = findDeclaration(sidebarFile);
+  expect(declaration, `expected to find handler ${name}`).toBeDefined();
+  return declaration!.getText(sidebarFile);
 }
 
 const remoteProjectsHookSource = readFileSync(
@@ -79,7 +89,7 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
   });
 
   it('holds the current priority rank before click-path attention clear', () => {
-    const clickHandler = extractHandlerBlock(sidebarSource, 'handleSessionClick');
+    const clickHandler = extractHandlerBlock('handleSessionClick');
     // Remote rows live in the merged index, not the local sessions array.
     expect(clickHandler).toContain('const target = sessionsByIdRef.current.get(id)');
     expect(clickHandler).toContain('target ? [target] : []');
@@ -170,7 +180,7 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
   });
 
   it('routes standalone dialogue targets through the mounted draft page transition', () => {
-    const handler = extractHandlerBlock(sidebarSource, 'handleCreateDialogue');
+    const handler = extractHandlerBlock('handleCreateDialogue');
     expect(sidebarSource).toContain(
       'resolveDialogueDeviceTarget(selectedMachineId, switcherDevices, deviceListSettled)',
     );

@@ -1467,7 +1467,7 @@ function MekaWorkspaceVcsContent({
       {(mekaReadOnly || mekaStatus || mekaWriteStatus || !!mekaScopeNotes?.length) && (
         <div className="pointer-events-none absolute inset-x-2 bottom-2 z-20 flex min-w-0 flex-col items-start gap-1">
           {mekaReadOnly && (
-            <p className="flex max-w-full min-w-0 items-start gap-1.5 truncate rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 text-11 leading-4 text-[var(--text-secondary)] shadow-sm">
+            <p className="flex max-w-full min-w-0 items-start gap-1.5 truncate rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 text-11 leading-[1.455] text-[var(--text-secondary)]">
               <LockKeyhole size={12} aria-hidden="true" className="mt-0.5 shrink-0" />
               <span className="truncate">{mekaReadOnly}</span>
             </p>
@@ -1476,7 +1476,7 @@ function MekaWorkspaceVcsContent({
             <p
               role="status"
               title={mekaStatus}
-              className="flex max-w-full min-w-0 items-center gap-1.5 truncate rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 text-11 leading-4 text-[var(--text-primary)] shadow-sm"
+              className="flex max-w-full min-w-0 items-center gap-1.5 truncate rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 text-11 leading-[1.455] text-[var(--text-primary)]"
             >
               <MekaStatusIcon
                 size={13}
@@ -1489,17 +1489,17 @@ function MekaWorkspaceVcsContent({
           {mekaWriteStatus && (
             <p
               title={mekaWriteStatus}
-              className="max-w-full min-w-0 truncate rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 text-11 leading-4 text-[var(--text-secondary)] shadow-sm"
+              className="max-w-full min-w-0 truncate rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 text-11 leading-[1.455] text-[var(--text-secondary)]"
             >
               {mekaWriteStatus}
             </p>
           )}
           {mekaScopeNotes?.length ? (
-            <ul className="flex max-w-full flex-col gap-1 text-11 leading-4 text-[var(--text-secondary)]">
+            <ul className="flex max-w-full flex-col gap-1 text-11 leading-[1.455] text-[var(--text-secondary)]">
               {mekaScopeNotes.map((note) => (
                 <li
                   key={note}
-                  className="max-w-full min-w-0 truncate rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1 shadow-sm"
+                  className="max-w-full min-w-0 truncate rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1"
                 >
                   {note}
                 </li>

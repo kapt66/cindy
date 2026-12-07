@@ -43,13 +43,25 @@ describe('Meka plugin update prompt wiring', () => {
     expect(calls).toHaveLength(2);
 
     // 两个入口各自在打开草稿之前先问，不是把确认挂到别处。
-    const regularStart = sidebarUpperSource.indexOf('const handleCreateRegularMeka = useCallback(');
-    const formalStart = sidebarUpperSource.indexOf('const handleCreateFormalMeka = useCallback(');
+    const regularStart = sidebarUpperSource.indexOf('const handleCreateRegularMeka =');
+    const formalStart = sidebarUpperSource.indexOf('const handleCreateFormalMeka =');
     expect(regularStart).toBeGreaterThan(-1);
     expect(formalStart).toBeGreaterThan(regularStart);
     expect(calls[0]).toBeGreaterThan(regularStart);
     expect(calls[0]).toBeLessThan(formalStart);
     expect(calls[1]).toBeGreaterThan(formalStart);
+    const regularHandler = sidebarUpperSource.slice(regularStart, formalStart);
+    const formalEnd = sidebarUpperSource.indexOf('\n  });', formalStart);
+    expect(formalEnd).toBeGreaterThan(calls[1]);
+    const formalHandler = sidebarUpperSource.slice(formalStart, formalEnd);
+    for (const [handler, nextAction] of [
+      [regularHandler, "navigate('/cc-agent/new'"],
+      [formalHandler, 'setFormalMekaProject(project)'],
+    ]) {
+      const confirmAt = handler.indexOf(CONFIRM_CALL);
+      expect(confirmAt).toBeGreaterThanOrEqual(0);
+      expect(handler.indexOf(nextAction)).toBeGreaterThan(confirmAt);
+    }
   });
 
   it('asks before switching the draft when a Meka project is selected', () => {

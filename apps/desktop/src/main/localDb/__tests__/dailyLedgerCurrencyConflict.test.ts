@@ -43,6 +43,8 @@ import {
   setActiveLedgerCurrency,
 } from '../../usage/ledgerCurrency';
 
+const AUXILIARY_USAGE_RECEIPTS_MIGRATION = new URL('../../../../drizzle/0154_opposite_nightcrawler.sql', import.meta.url);
+
 const DDL = `
   CREATE TABLE daily_spend (
     day TEXT NOT NULL,
@@ -107,7 +109,7 @@ describe('daily ledger multi-currency rows', () => {
   it('round-trips independent plugin buckets through the SQLite writer and reader', async () => {
     const harness = createHarness();
     try {
-      harness.sqlite.exec(await readFile(new URL('../../../../drizzle/0151_opposite_nightcrawler.sql', import.meta.url), 'utf8'));
+      harness.sqlite.exec(await readFile(AUXILIARY_USAGE_RECEIPTS_MIGRATION, 'utf8'));
       const delta = { agentKind: 'acp' as const, model: 'gemini-4-neon', inputTokensDelta: 10,
         outputTokensDelta: 0, cacheReadTokensDelta: 0, cacheCreateTokensDelta: 0 };
       await incrementDailyModelUsage(delta);
@@ -313,7 +315,7 @@ describe('daily ledger multi-currency rows', () => {
     const harness = createHarness();
     const getPath = vi.spyOn(app, 'getPath').mockReturnValue(root);
     try {
-      harness.sqlite.exec(await readFile(new URL('../../../../drizzle/0151_opposite_nightcrawler.sql', import.meta.url), 'utf8'));
+      harness.sqlite.exec(await readFile(AUXILIARY_USAGE_RECEIPTS_MIGRATION, 'utf8'));
       const timestamp = Date.now();
       await incrementDailySpend(usd(7), timestamp);
       await incrementDailyModelUsage({

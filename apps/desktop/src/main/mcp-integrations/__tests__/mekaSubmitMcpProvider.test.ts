@@ -11,7 +11,7 @@ import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } 
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import { createMekaSubmitEngine, type MekaSubmitPayload } from '../../meka-submit/mekaSubmitEngine.js';
 import { createMekaSubmitStore } from '../../meka-submit/mekaSubmitStore.js';
-import { registerMekaRuntimeMcpArrays, resetMekaRuntimeMcpRegistryForTests } from '../meka-runtime-mcp.js';
+import { registerMekaRuntimeMcpArrays, resetMekaRuntimeMcpRegistryForTests, setMekaRuntimeSubmitService } from '../meka-runtime-mcp.js';
 
 // Test value (unit/db). Use the registered MCP SDK server and the real worker
 // Drizzle proxy over in-memory SQLite. The engine suite cannot catch incorrect
@@ -26,7 +26,6 @@ const getMekaHostSubmitService = vi.hoisted(() => vi.fn(() => service));
 vi.mock('../../appSessionState.js', () => ({
   getActiveDataOwnerPushStamp: () => ({ ...mekaOwner }), isAppSessionBoundaryPending: () => false,
 }));
-vi.mock('../../meka-submit/index.js', () => ({ getMekaHostSubmitService }));
 vi.mock('../../meka-settings/ipc.js', () => ({ getMekaRouterService: vi.fn() }));
 
 const mekaContext: McpProviderContext = {
@@ -94,6 +93,7 @@ beforeEach(() => {
   installMekaProxy();
   getMekaHostSubmitService.mockReturnValue(service);
   resetMekaRuntimeMcpRegistryForTests();
+  setMekaRuntimeSubmitService(getMekaHostSubmitService);
   const providers: McpProvider[] = [];
   registerMekaRuntimeMcpArrays(providers);
   provider = providers.find(candidate => candidate.name === 'meka_submit')!;

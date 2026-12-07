@@ -97,7 +97,6 @@ import type {
   CodexAppServerCloseInfo as TransportCloseInfo,
 } from '@cindy/maker-core';
 import type { CodexBridgeSpawnHeader } from './mcpr-codex-capability.js';
-import { openMcprTunnel } from './mcpr-tunnel.js';
 
 /** Minimal Logger surface we need (matches maker-core's interface shape). */
 interface Logger {
@@ -673,7 +672,7 @@ export interface McprCodexTransportOptions {
   buildHeader: (egressEndpoint?: string, signal?: AbortSignal) =>
     Promise<CodexBridgeSpawnHeader | MekaCodexBridgeStartup>;
   logger: Logger;
-  openStream?: (instanceId: string, bundleVersion?: string, signal?: AbortSignal) => Promise<ExecStreamHandle>;
+  openStream: (instanceId: string, bundleVersion?: string, signal?: AbortSignal) => Promise<ExecStreamHandle>;
   handshakeTimeoutMs?: number;
   /**
    * Subscription-OAuth控制端出口。存在时 transport 在构造 bridge header **之前**
@@ -722,11 +721,6 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
   const logger = opts.logger.child('codex-mcpr-transport');
   const transportLabel = opts.transportLabel ?? 'MCPRouter';
   const handshakeTimeoutMs = opts.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
-  const openStream = opts.openStream
-    ?? ((instanceId: string, bundleVersion?: string, signal?: AbortSignal) => openMcprTunnel(
-      `mcpr:${instanceId}`,
-      { mode: 'codex-appserver', bundleVersion, signal },
-    ));
 
   const lineHandlers = new Set<LineHandler>();
   const closeHandlers = new Set<CloseHandler>();
@@ -829,7 +823,7 @@ export function createMcprCodexTransport(opts: McprCodexTransportOptions): Trans
     };
     assertMekaControlChannel();
     opts.mekaScope?.assertWrite();
-    const handle = await openStream(opts.instanceId, bundleVersion, mekaBootstrap.signal);
+    const handle = await opts.openStream(opts.instanceId, bundleVersion, mekaBootstrap.signal);
     if (mekaIsClosed()) {
       try {
         handle.kill();

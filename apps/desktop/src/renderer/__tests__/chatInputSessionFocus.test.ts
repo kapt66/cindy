@@ -229,13 +229,15 @@ describe('ChatInput session switch focus contract', () => {
       'if (result === false) {',
       'finishAgentSendDispatch();',
     );
-    // 合并后 worktree 首条发送的守卫多了 PSB 条件（Meka：远程工作区不建本机 worktree），
-    // 块尾用 `})();\n\n return;` 定位到该 worktree 分支结束；语义仍是「成功受理（accepted）
-    // 才记最近插件使用 / 派发延迟 UI 赋值」。
+    // The local worktree send is a distinct branch. Check acknowledgement and
+    // deferred assignment inside that branch so another send path cannot satisfy the guard.
+    const localWorktreeBlock = extractBetween(
+      newMakerDraftRouteSource,
+      'if (!isRemoteProjectDraft && !isPsbDraft && !isMekaDraft && wt.enabled && wt.baseRepo) {',
+      'const carryLocalFavoriteAnchor =',
+    );
     const worktreeSendBlock = extractBetween(
-      newMakerDraftRouteSource.slice(
-        newMakerDraftRouteSource.indexOf('if (!isRemoteProjectDraft && !isPsbDraft && wt.enabled && wt.baseRepo)'),
-      ),
+      localWorktreeBlock,
       'const accepted = await makerChatStore.sendMessage(',
       '})();\n\n            return;',
     );

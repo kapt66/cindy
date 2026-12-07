@@ -109,8 +109,6 @@ const OTHER_MEANINGS: ReadonlyArray<{ meaning: string; entries: Readonly<Record<
         'inputHandoff.failure.unreadable',
         'inputHandoff.holder.host',
         'inputHandoff.picture.hint',
-        'inputHandoff.record.doneHost_one',
-        'inputHandoff.record.doneHost_other',
         'inputHandoff.remoteUnavailable',
       ],
     },

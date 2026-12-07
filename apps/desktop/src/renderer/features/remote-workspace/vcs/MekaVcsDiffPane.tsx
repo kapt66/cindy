@@ -180,7 +180,7 @@ export function MekaVcsDiffPane({ path, state, onClose }: {
         className="p-3 text-12 text-[var(--text-secondary)]">{t('mekaWorkspaceVcs.diffEmpty')}</p> : null}
       {diff && !diff.binary && parsed && parsed.rows.length > 0 ? <>
         <div aria-label={title}
-          className="grid w-max min-w-full grid-cols-[2.5rem_minmax(max-content,1fr)_2.5rem_minmax(max-content,1fr)] font-mono text-11 leading-5">
+          className="grid w-max min-w-full grid-cols-[2.5rem_minmax(max-content,1fr)_2.5rem_minmax(max-content,1fr)] font-mono text-11 leading-[1.818]">
           {parsed.rows.map((row) => row.type === 'hunk'
             ? <div key={row.key} data-meka-vcs-diff-hunk="true"
               className="col-span-4 border-y border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[var(--text-tertiary)]">

@@ -13,6 +13,7 @@ import { retainDbClient } from '../localDb/client/pendingOperations.js';
 import { sessions } from '../localDb/schema.js';
 import { getMekaProjectById } from '../localDb/ipc/mekaProjects.js';
 import { createLogger } from '../logger.js';
+import { setMekaRuntimeSubmitService } from '../mcp-integrations/meka-runtime-mcp.js';
 import { createMekaPsbSubmitClient } from '../meka-psb/mekaPsbSubmitClient.js';
 import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
 import { isTrustedTopLevelCindyRendererEvent, isTrustedCindyRendererWindow } from '../security/trustedAppRenderer.js';
@@ -145,6 +146,7 @@ let mekaIpcRegistered = false;
 export function registerMekaHostSubmitIpc(): void {
   if (mekaIpcRegistered) return;
   mekaIpcRegistered = true;
+  setMekaRuntimeSubmitService(() => getMekaHostSubmitService());
   registerMekaSubmitIpcHandlers({
     handle: (channel, handler) => ipcMain.handle(channel, handler),
     trusted: isTrustedTopLevelCindyRendererEvent, ownerStamp: getActiveDataOwnerPushStamp,
