@@ -1,14 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Ellipsis, GitBranch, Info, LockKeyhole, RefreshCw } from 'lucide-react';
+import { GitBranch, Info, LockKeyhole, RefreshCw } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
@@ -19,10 +13,11 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { isWindowShown, useWindowShown, useWindowVisible } from '@/hooks/useWindowVisible';
 import { toast } from '@/lib/toast';
+import { buildMekaVcsFileCommandTargetKey } from '../../../../shared/meka-remote-tasks';
 import {
   mekaVcsRepositoryView,
   mekaVcsRevertBlocked,
-  mekaVcsRevertSnapshot,
+  parseMekaVcsFileDiffOperationResult,
 } from '../../../../shared/meka-workspace-vcs';
 import type {
   MekaVcsRepository,
@@ -42,14 +37,15 @@ import {
   type MekaVcsFileAction,
 } from './MekaVcsChangeTree';
 import { MekaVcsDiffPane, type MekaVcsDiffPaneState } from './MekaVcsDiffPane';
-import { useMekaExecutionTask } from '../operations/useMekaExecutionTask';
+import { useMekaRemoteCommand } from '../operations/useMekaRemoteCommand';
+import { useMekaRemoteTaskContext } from '../operations/MekaRemoteTaskProvider';
 import { useMekaVcsRevision } from './MekaVcsRevisionView';
 import { createMekaVcsRevisionOperations } from './mekaVcsRevisionBridge';
 import {
-  useMekaVcsExecution,
+  useMekaVcsTaskConfirmation,
   type MekaVcsExecutionSource,
   type MekaVcsRestoreSelection,
-} from './MekaVcsExecution';
+} from './MekaVcsTaskConfirmation';
 
 export interface MekaWorkspaceVcsPanelProps {
   readonly workspaceId: string;
@@ -58,15 +54,6 @@ export interface MekaWorkspaceVcsPanelProps {
   readonly enabled?: boolean;
 }
 
-type MekaVcsOutcome =
-  | 'accepted'
-  | 'stale'
-  | 'rejected'
-  | 'unknown'
-  | 'unsupported'
-  | 'clean'
-  | 'notSent'
-  | 'gitRevertUnavailable';
 type MekaVcsCatalogue = Extract<MekaVcsResult, { kind: 'catalogue' }>;
 type MekaVcsPendingRead = {
   repositoryId: string;
@@ -79,8 +66,6 @@ const MEKA_VCS_REFRESH_DELAYS = [30_000, 60_000, 120_000] as const;
 const MEKA_VCS_CATALOGUE_RENEW_MS = 5 * 60_000;
 /** 右侧 Diff 的最小可用宽度（面板自身宽度，不是窗口宽度）。 */
 export const MEKA_VCS_DIFF_MIN_WIDTH = 720;
-/** 窄于这个宽度时，仓库操作条的「还原」收进溢出菜单。 */
-export const MEKA_VCS_NARROW_WIDTH = 520;
 
 /**
  * catalogue 能力标志缺失时的降级推断。
@@ -202,15 +187,6 @@ export type MekaVcsDisplayReadResult =
   | MekaVcsCatalogue
   | { readonly kind: 'readFailed' | 'unavailable' | 'mekaReadTimeout' };
 
-type MekaVcsDisplayAction =
-  | Omit<Extract<MekaVcsRequest, { action: 'pull' }>, 'workspaceId'>
-  | Omit<Extract<MekaVcsRequest, { action: 'fetch' }>, 'workspaceId'>
-  | Omit<Extract<MekaVcsRequest, { action: 'push' }>, 'workspaceId'>
-  | Omit<Extract<MekaVcsRequest, { action: 'rescan' }>, 'workspaceId'>
-  | Omit<Extract<MekaVcsRequest, { action: 'prepareRevert' }>, 'workspaceId'>
-  | Omit<Extract<MekaVcsRequest, { action: 'revert' }>, 'workspaceId'>
-  | Omit<Extract<MekaVcsRequest, { action: 'deleteFile' }>, 'workspaceId'>;
-
 export interface MekaWorkspaceVcsDisplayProps {
   readonly targetKey: string;
   readonly mekaWriteScope?: string;
@@ -231,7 +207,6 @@ export interface MekaWorkspaceVcsDisplayProps {
   readonly mekaScopeNotes?: readonly string[];
   readonly writeAccess?: {
     readonly allowed: boolean;
-    readonly run: (action: MekaVcsDisplayAction) => Promise<MekaVcsResult>;
     readonly confirm: ReturnType<typeof useConfirmDialog>['confirm'];
   };
 }
@@ -291,18 +266,23 @@ export function MekaWorkspaceVcsPanel(props: MekaWorkspaceVcsPanelProps) {
           },
     [mekaWorkspaceVcs, workspaceId, owner],
   );
+  const mekaRun = useMekaRemoteTaskContext()?.mekaRun;
+  const mekaRunRef = useRef(mekaRun);
+  mekaRunRef.current = mekaRun;
   const mekaReadFileDiff = useCallback(
     async (repositoryId: string, path: string): Promise<MekaVcsResult> => {
-      if (!mekaWorkspaceVcs || !isDataOwnerGenerationCurrent(owner)) return { kind: 'unavailable' };
-      const result = await mekaWorkspaceVcs({
-        action: 'readFileDiff',
-        workspaceId,
-        repositoryId,
-        path,
-      });
-      return isDataOwnerGenerationCurrent(owner) ? result : { kind: 'unavailable' };
+      if (!isDataOwnerGenerationCurrent(owner)) return { kind: 'unavailable' };
+      const task = await mekaRunRef.current?.({
+        commandId: 'workspace.vcs.fileDiff',
+        targetKey: buildMekaVcsFileCommandTargetKey({ repositoryId, path }),
+        payload: { repositoryId, paths: [path] },
+      }, { silent: true });
+      if (!isDataOwnerGenerationCurrent(owner) || task?.workspaceId !== workspaceId) return { kind: 'unavailable' };
+      return task.state === 'succeeded'
+        ? parseMekaVcsFileDiffOperationResult(task.result, { workspaceId, repositoryId, path }) ?? { kind: 'readFailed' }
+        : { kind: 'readFailed' };
     },
-    [mekaWorkspaceVcs, workspaceId, owner],
+    [workspaceId, owner],
   );
   return (
     <MekaWorkspaceVcsDisplay
@@ -320,10 +300,6 @@ export function MekaWorkspaceVcsPanel(props: MekaWorkspaceVcsPanelProps) {
         mekaWorkspaceVcs
           ? {
               allowed: canWrite,
-              run: (action) =>
-                isDataOwnerGenerationCurrent(owner)
-                  ? mekaWorkspaceVcs({ ...action, workspaceId })
-                  : Promise.resolve({ kind: 'rejected' }),
               confirm,
             }
           : undefined
@@ -376,13 +352,11 @@ function MekaWorkspaceVcsContent({
   const [mekaRevisionEpoch, setMekaRevisionEpoch] = useState(0);
   const [mekaInvalidated, setMekaInvalidated] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [mekaRescanning, setMekaRescanning] = useState(false);
   /** 变更列表：默认树状；平铺显示完整相对路径。 */
   const [mekaChangeMode, setMekaChangeMode] = useState<MekaVcsChangeListMode>('tree');
   const [mekaSelectedPath, setMekaSelectedPath] = useState<string | undefined>();
   const [mekaDiff, setMekaDiff] = useState<{ key: string; state: MekaVcsDiffPaneState }>();
   const [mekaWide, setMekaWide] = useState(false);
-  const [mekaNarrow, setMekaNarrow] = useState(false);
   const mekaContentRef = useRef<HTMLDivElement>(null);
   const mekaDiffCache = useRef(new Map<string, MekaVcsResult>());
   const mekaDiffInFlight = useRef(new Map<string, Promise<MekaVcsResult>>());
@@ -455,7 +429,6 @@ function MekaWorkspaceVcsContent({
     const apply = (width: number) => {
       if (!live || !Number.isFinite(width) || width <= 0) return;
       setMekaWide(width >= MEKA_VCS_DIFF_MIN_WIDTH);
-      setMekaNarrow(width < MEKA_VCS_NARROW_WIDTH);
     };
     apply(node.getBoundingClientRect().width);
     if (typeof ResizeObserver === 'undefined') return;
@@ -807,13 +780,6 @@ function MekaWorkspaceVcsContent({
       { id: repositoryId, kind: repositoryKind },
       mekaSupportsBranchSwitch,
       (request) => {
-        if (
-          request.action === 'switchGitBranch' ||
-          request.action === 'readGitBranchSwitchReceipt' ||
-          request.action === 'cancelGitBranchSwitch'
-        ) {
-          return mekaRevisionSource.call(request);
-        }
         const version = activation.current;
         const foreground = mekaForegroundGeneration.current;
         return mekaSerialRead<MekaVcsResult>(
@@ -900,9 +866,7 @@ function MekaWorkspaceVcsContent({
     file.previousPath === undefined &&
     !['move', 'conflicted', 'untracked', 'add'].includes(file.action) &&
     !file.code?.includes('A');
-  const mekaExecution = useMekaVcsExecution({
-    scope: targetKey,
-    writeScope: mekaWriteScope,
+  const mekaExecution = useMekaVcsTaskConfirmation({
     source: mekaExecutionSource,
     authorized: canWrite,
     catalogue: mekaExecutionCatalogue,
@@ -913,13 +877,11 @@ function MekaWorkspaceVcsContent({
       restore.snapshot.changes.length === 1 &&
       restore.snapshot.changes[0].path === restore.relativePath &&
       mekaCanUseRestore(restore.snapshot.changes[0]),
-    ownerCurrent: () => isDataOwnerGenerationCurrent(mekaCurrentOwner),
     current: () =>
       visible() &&
       isDataOwnerGenerationCurrent(mekaCurrentOwner) &&
       document.hasFocus() &&
       navigator.onLine,
-    visible: enabled && mekaForeground,
     writeBlocked: mekaWriteUnknown,
     canStart: () =>
       !!mekaExecutionCatalogue &&
@@ -929,22 +891,17 @@ function MekaWorkspaceVcsContent({
       !mekaBranchRunning.current &&
       !mekaVcsWriteBlocked(mekaWriteScope) &&
       !repos.some(({ id }) => mekaVcsWriteBlocked(mekaWriteScope, id)),
-    blockWrite: () => {
-      if (isDataOwnerGenerationCurrent(mekaCurrentOwner)) blockMekaVcsWrite(mekaWriteScope);
-    },
     confirm: writeAccess?.confirm,
-    refreshSelected: (status) => {
-      if (
-        !mekaCurrentScope() ||
-        !status.rows.some((row) => row.repositoryId === repositoryId && row.state === 'succeeded')
-      )
-        return;
+    mekaBlockWrite: (id) => blockMekaVcsWrite(mekaWriteScope, id),
+    refreshSelected: () => {
+      if (!mounted.current || !isDataOwnerGenerationCurrent(mekaCurrentOwner)) return;
       setMekaInvalidated(true);
       requestMekaRefresh((value) => value + 1);
       setMekaRevisionEpoch((value) => value + 1);
     },
   });
   const mekaBranchWritable =
+    mekaSupportsBranchSwitch &&
     canWrite &&
     !mekaExecution.blocksWrite &&
     !mekaWriteUnknown &&
@@ -1006,33 +963,18 @@ function MekaWorkspaceVcsContent({
     !mekaRevision.readBusy &&
     !mekaRevision.branchRunning &&
     !mekaExecution.busy;
-  /**
-   * 单仓同步（获取 / 拉取 / 推送）也走统一执行窗口：用户要求「点拉取就能看到执行过程与日志」，
-   * 不再只发一条 toast。任务本身仍由 main 轮询 PSB 终态（预算 320s），窗口只呈现阶段与终态。
-   */
-  const mekaSyncTaskScope = JSON.stringify(['repository-sync', targetKey, repositoryId ?? '']);
-  const mekaSyncTaskOptions = {
-    presentation: 'dialog' as const,
-    visible: (enabled ?? true) && canWrite,
-    autoCloseOnSuccess: false,
-    cancel: { disabledReason: t('mekaWorkspaceExecution.cannotTerminate') },
-    restoreFocusTarget: () => document.activeElement as HTMLElement | null,
+  const mekaVcsTasks = useMekaRemoteTaskContext();
+  const mekaPullTask = useMekaRemoteCommand(repositoryId ? { commandId: 'workspace.vcs.pull', targetKey: repositoryId } : undefined);
+  const mekaFetchTask = useMekaRemoteCommand(repositoryId ? { commandId: 'workspace.vcs.fetch', targetKey: repositoryId } : undefined);
+  const mekaPushTask = useMekaRemoteCommand(repositoryId ? { commandId: 'workspace.vcs.push', targetKey: repositoryId } : undefined);
+  const mekaScanTask = useMekaRemoteCommand({ commandId: 'workspace.vcs.scan' });
+  const mekaRescanning = mekaScanTask.loading;
+  const mekaRefreshAfterWrite = () => {
+    if (!mounted.current || !isDataOwnerGenerationCurrent(mekaCurrentOwner)) return;
+    setMekaInvalidated(true);
+    requestMekaRefresh((value) => value + 1);
+    setMekaRevisionEpoch((value) => value + 1);
   };
-  const mekaPullTask = useMekaExecutionTask({
-    ...mekaSyncTaskOptions,
-    scopeKey: JSON.stringify(['pull', mekaSyncTaskScope]),
-    title: t('mekaWorkspaceVcs.pull'),
-  });
-  const mekaScanTask = useMekaExecutionTask({
-    ...mekaSyncTaskOptions,
-    scopeKey: JSON.stringify(['rescan', mekaSyncTaskScope]),
-    title: t('mekaWorkspaceVcs.rescan'),
-  });
-  const mekaDeleteTask = useMekaExecutionTask({
-    ...mekaSyncTaskOptions,
-    scopeKey: JSON.stringify(['delete-file', mekaSyncTaskScope]),
-    title: t('mekaWorkspaceVcs.removeFile'),
-  });
   /**
    * 选中文件的差异（只读）：面板宽 ≥720px 且当前仓库有完整快照时才请求。
    *
@@ -1169,343 +1111,30 @@ function MekaWorkspaceVcsContent({
     mekaExecution.busy,
   ]);
 
-  async function run(
-    action: 'pull' | 'revert',
-    targets: readonly MekaVcsRepository[],
-    all: boolean,
-  ) {
-    if (
-      mekaRequireTrackedWrites ||
-      mekaExecution.available ||
-      !writeAccess ||
-      !mekaView ||
-      !canOperate ||
-      locked.current ||
-      mekaInvalidated ||
-      mekaRevision.readBusy ||
-      (mekaReadRepository && mekaPendingRead.current) ||
-      targets.length === 0
-    )
-      return;
-    const version = activation.current;
-    const owner = getDataOwnerGeneration();
-    const inScope = () =>
-      visible() &&
-      activation.current === version &&
-      mekaSelectedRepository.current === repositoryId &&
-      isDataOwnerGenerationCurrent(owner);
-    const writable = () => {
-      if (
-        !inScope() ||
-        !access.current.canWrite ||
-        mekaVcsWriteBlocked(mekaWriteScope, repositoryId)
-      )
-        return false;
-      if (action === 'revert' && !mekaFreshRevert()) {
-        refresh = true;
-        return false;
-      }
-      return true;
-    };
-    function notify(repo: MekaVcsRepository, status: MekaVcsOutcome, result?: MekaVcsResult) {
-      if (!inScope() || (status === 'stale' && mekaReadRepository)) return;
-      const fallback =
-        status === 'accepted'
-          ? t('mekaWorkspaceVcs.resultAccepted')
-          : t('mekaWorkspaceVcs.' + status);
-      const message = result
-        ? mekaVcsTerminalMessage(mekaVcsRepositoryLabel(repo, repos), result, fallback, (count) =>
-            t('mekaWorkspaceVcs.affected', { count }),
-          )
-        : mekaVcsRepositoryLabel(repo, repos) + ': ' + fallback;
-      if (status === 'unknown' || status === 'rejected') toast.warning(message);
-      else toast.info(message);
-    }
-    if (!inScope() || !access.current.canWrite) return;
-    locked.current = true;
-    setBusy(true);
-    let refresh = false;
-    let freeze = false;
-    try {
-      const plan: {
-        repo: MekaVcsRepository;
-        snapshot?: MekaVcsSnapshot;
-        proofId?: string;
-        skip?: MekaVcsOutcome;
-      }[] = [];
-      let previewCount = 0;
-      const previewDeadline = Date.now() + 20_000;
-      for (const repo of targets) {
-        if (!writable()) return;
-        if (action === 'revert' && mekaVcsRevertBlocked(repo, mekaView)) {
-          plan.push({ repo, skip: repo.kind === 'git' ? 'gitRevertUnavailable' : 'unsupported' });
-        } else if (!repo.available || !snapshots.get(repo.id)?.scannedAt) {
-          plan.push({ repo, skip: 'unsupported' });
-        } else if (action === 'pull') {
-          plan.push({ repo });
-        } else {
-          const repositorySnapshot = snapshots.get(repo.id);
-          const snapshot = repositorySnapshot
-            ? mekaVcsRevertSnapshot(mekaVcsRepositoryView(mekaView, repositorySnapshot), repo.id)
-            : null;
-          const clean =
-            repositorySnapshot &&
-            !repositorySnapshot.coverage &&
-            !repositorySnapshot.truncated &&
-            repositorySnapshot.total === 0;
-          if (!snapshot || previewCount >= 4 || Date.now() >= previewDeadline) {
-            plan.push({ repo, skip: clean ? 'clean' : 'unsupported' });
-            continue;
-          }
-          previewCount += 1;
-          const receipt = await writeAccess
-            .run({ repositoryId: repo.id, action: 'prepareRevert', snapshot })
-            .catch(() => ({ kind: 'unavailable' as const }));
-          if (receipt.kind === 'stale') refresh = true;
-          plan.push(
-            receipt.kind === 'prepared'
-              ? { repo, snapshot, proofId: receipt.proofId }
-              : {
-                  repo,
-                  skip:
-                    receipt.kind === 'stale'
-                      ? 'stale'
-                      : receipt.kind === 'rejected'
-                        ? 'rejected'
-                        : 'gitRevertUnavailable',
-                },
-          );
-        }
-      }
-      if (!writable()) return;
-      if (plan.some((entry) => !entry.skip) && (all || action === 'revert')) {
-        const accepted = await writeAccess.confirm({
-          title: t(
-            action === 'revert' ? 'mekaWorkspaceVcs.confirmRevert' : 'mekaWorkspaceVcs.confirmPull',
-          ),
-          description: t(
-            action === 'revert' ? 'mekaWorkspaceVcs.revertWarning' : 'mekaWorkspaceVcs.pullWarning',
-          ),
-          confirmText: t(action === 'revert' ? 'mekaWorkspaceVcs.revert' : 'mekaWorkspaceVcs.pull'),
-          confirmVariant: action === 'revert' ? 'destructive' : 'default',
-          describeContent: true,
-          content: (
-            <ul className="max-h-64 space-y-2 overflow-auto text-13">
-              {plan.map(({ repo, skip, snapshot }) => (
-                <li key={repo.id} className="break-all">
-                  <strong>{repo.label}</strong> {skip && t('mekaWorkspaceVcs.' + skip)}
-                  {snapshot && (
-                    <ul className="pl-3">
-                      {snapshot.changes.map((change) => (
-                        <li key={change.path}>{change.path}</li>
-                      ))}
-                    </ul>
-                  )}
-                </li>
-              ))}
-            </ul>
-          ),
-        });
-        if (!accepted || !writable()) return;
-      }
-
-      for (const [index, target] of plan.entries()) {
-        if (!writable()) break;
-        if (target.skip) {
-          notify(target.repo, target.skip);
-          continue;
-        }
-        let status: MekaVcsOutcome;
-        let result: MekaVcsResult | undefined;
-        try {
-          result =
-            action === 'pull'
-              ? await writeAccess.run({ repositoryId: target.repo.id, action: 'pull' })
-              : target.snapshot && target.proofId
-                ? await writeAccess.run({
-                    repositoryId: target.repo.id,
-                    action: 'revert',
-                    snapshot: target.snapshot,
-                    proofId: target.proofId,
-                  })
-                : { kind: 'stale' as const };
-          status = mekaActionOutcome(result);
-        } catch {
-          status = 'unknown';
-        }
-        refresh ||= status === 'accepted' || status === 'stale';
-        notify(target.repo, status, result);
-        if (status === 'unknown') {
-          freeze = true;
-          if (isDataOwnerGenerationCurrent(owner)) {
-            blockMekaVcsWrite(mekaWriteScope, mekaReadRepository ? target.repo.id : undefined);
-          }
-          for (const remaining of plan.slice(index + 1))
-            notify(remaining.repo, remaining.skip ?? 'notSent');
-          break;
-        }
-      }
-    } finally {
-      locked.current = false;
-      if (mounted.current) {
-        setBusy(false);
-        if (refresh && !freeze && inScope()) {
-          if (mekaReadRepository) {
-            setMekaInvalidated(true);
-            requestMekaRefresh((value) => value + 1);
-          } else {
-            setMekaInvalidated(true);
-          }
-        }
-      }
-    }
-  }
-
-  /**
-   * 单仓同步：Git 获取 / 拉取 / 推送，P4 只用拉取。
-   *
-   * 与批量 `run` 分开：这三条不是「清单型写操作」（不需要 preview/proof），但仍必须过
-   * 同一道 `canOperate / mekaRepositoryWritable / 占用 / 新鲜度 / 未知回执` 门禁。
-   * 推送是外部不可逆动作，确认里列 upstream 与提交数。
-   */
   async function runSync(action: 'fetch' | 'pull' | 'push') {
-    if (
-      !writeAccess ||
-      !selected ||
-      !mekaRepositoryWritable ||
-      !mekaSyncWritable ||
-      locked.current ||
-      busy ||
-      mekaWriteUnknown ||
-      !mekaCurrentScope()
-    )
-      return;
-    if (action === 'push') {
-      const upstream = mekaUpstream ?? 'origin';
-      const confirmed = await writeAccess.confirm({
+    if (!writeAccess || !selected || !mekaVcsTasks?.available) return;
+    const commandId = action === 'fetch' ? 'workspace.vcs.fetch' : action === 'pull' ? 'workspace.vcs.pull'
+      : 'workspace.vcs.push';
+    const targetKey = selected.id;
+    const slot = mekaVcsTasks.mekaSlot({ commandId, targetKey });
+    const active = mekaVcsTasks.state.activeTaskIdBySlot[slot] || mekaVcsTasks.pending.has(slot);
+    if (!active && (!mekaSyncWritable || !mekaCurrentScope() || locked.current || busy || mekaWriteUnknown)) return;
+    const upstream = mekaUpstream ?? 'origin';
+    const title = t('mekaWorkspaceVcs.' + action);
+    await mekaVcsTasks.mekaRun({ commandId, targetKey, payload: { repositoryId: targetKey } }, {
+      title, stillCurrent: mekaCurrentScope,
+      onUnconfirmed: () => blockMekaVcsWrite(mekaWriteScope, targetKey),
+      onSettled: (task) => {
+        if (task.state === 'disconnected' || task.state === 'timed_out') blockMekaVcsWrite(mekaWriteScope, targetKey);
+        mekaRefreshAfterWrite();
+      },
+      ...(action === 'push' ? { confirm: {
         title: t('mekaWorkspaceVcs.confirmPush'),
-        description:
-          mekaAhead === null
-            ? t('mekaWorkspaceVcs.pushWarningUnknown', { upstream })
-            : t('mekaWorkspaceVcs.pushWarning', { upstream, count: mekaAhead }),
-        confirmText: t('mekaWorkspaceVcs.push'),
-        confirmVariant: 'default',
-      });
-      if (!confirmed || !mekaCurrentScope()) return;
-    }
-    const version = activation.current;
-    const owner = getDataOwnerGeneration();
-    const inScope = () =>
-      visible() &&
-      activation.current === version &&
-      mekaSelectedRepository.current === selected.id &&
-      isDataOwnerGenerationCurrent(owner);
-    locked.current = true;
-    setBusy(true);
-    try {
-      const label = mekaVcsRepositoryLabel(selected, repos) || selected.id;
-      let result: MekaVcsResult | undefined;
-      let started = false;
-      const executeWrite = () =>
-        action === 'push'
-          ? writeAccess.run({ repositoryId: selected.id, action: 'push', confirm: true })
-          : writeAccess.run({ repositoryId: selected.id, action });
-      if (action === 'pull') {
-        await mekaPullTask.trigger(async ({ report }) => {
-          started = true;
-          const running = t('mekaWorkspaceVcs.execution.state.running');
-          report({
-            rows: [{ id: selected.id, stage: label, status: running }],
-            log: `${label} · ${running}`,
-          });
-          const written = await executeWrite();
-          result = written;
-          const writtenStatus = mekaActionOutcome(written);
-          const executionState: 'succeeded' | 'failed' | 'unknown' =
-            writtenStatus === 'accepted' || writtenStatus === 'stale'
-              ? 'succeeded'
-              : writtenStatus === 'rejected'
-                ? 'failed'
-                : 'unknown';
-          const terminal = t('mekaWorkspaceVcs.execution.state.' + executionState);
-          const terminalMessage = mekaVcsTerminalMessage(label, written, terminal, (count) =>
-            t('mekaWorkspaceVcs.affected', { count }),
-          );
-          // 只把终态摘要交给执行窗口的 message；rows 只保留状态词，避免 row/log/dialog 三处
-          // 重复同一句「没有拉取 / 影响 0 项」。运行中的一行日志保留为必要过程证据。
-          report({ rows: [{ id: selected.id, stage: label, status: terminal }] });
-          return { outcome: executionState, message: terminalMessage };
-        });
-      } else {
-        started = true;
-        result = await executeWrite();
-      }
-      if (!started) return;
-      if (!result) {
-        if (inScope()) {
-          blockMekaVcsWrite(mekaWriteScope, selected.id);
-          if (action !== 'pull') {
-            toast.warning(label + ': ' + t('mekaWorkspaceVcs.unknown'));
-          }
-        }
-        return;
-      }
-      const status = mekaActionOutcome(result);
-      if (!inScope()) return;
-      const fallback =
-        status === 'accepted'
-          ? t('mekaWorkspaceVcs.resultAccepted')
-          : t('mekaWorkspaceVcs.' + status);
-      const message = mekaVcsTerminalMessage(label, result, fallback, (count) =>
-        t('mekaWorkspaceVcs.affected', { count }),
-      );
-      if (action === 'pull') {
-        // 拉取已有统一执行窗口展示终态摘要；不再额外 toast 同一句，避免重复。
-        if (status === 'unknown') blockMekaVcsWrite(mekaWriteScope, selected.id);
-      } else if (status === 'unknown' || status === 'rejected') {
-        toast.warning(message);
-        if (status === 'unknown') blockMekaVcsWrite(mekaWriteScope, selected.id);
-      } else {
-        toast.info(message);
-      }
-      if (status === 'accepted' || status === 'stale') {
-        // 拉取成功后先本地把 behind 清掉，按钮立即从「拉取（75）」变回「拉取」；
-        // 后台 refresh 再用 PSB 的新快照校正文件列表与 ahead/behind。
-        if (action === 'pull') {
-          setMekaDetail((previous) => {
-            if (
-              !previous ||
-              previous.repositoryId !== selected.id ||
-              previous.result.kind !== 'repository'
-            )
-              return previous;
-            return {
-              ...previous,
-              requestedAt: performance.now(),
-              result: {
-                ...previous.result,
-                snapshot: { ...previous.result.snapshot, behind: 0 },
-              },
-            };
-          });
-        }
-        setMekaInvalidated(true);
-        requestMekaRefresh((value) => value + 1);
-      }
-    } catch {
-      if (inScope()) {
-        // 写可能已发出、结果未知：与 status==='unknown' 一样暂停该仓库写入，避免重试重放。
-        blockMekaVcsWrite(mekaWriteScope, selected.id);
-        if (action !== 'pull') {
-          toast.warning(
-            mekaVcsRepositoryLabel(selected, repos) + ': ' + t('mekaWorkspaceVcs.unknown'),
-          );
-        }
-      }
-    } finally {
-      locked.current = false;
-      if (mounted.current) setBusy(false);
-    }
+        description: mekaAhead === null ? t('mekaWorkspaceVcs.pushWarningUnknown', { upstream })
+          : t('mekaWorkspaceVcs.pushWarning', { upstream, count: mekaAhead }),
+        confirmText: title,
+      } } : {}),
+    });
   }
 
   /**
@@ -1513,132 +1142,39 @@ function MekaWorkspaceVcsContent({
    * main 由 task-66 接线；这里只发现有 bridge action 并刷新，不重复扫描逻辑。
    */
   async function runRescan() {
-    if (
-      !writeAccess ||
-      !selected ||
-      selected.kind !== 'p4' ||
-      !mekaSyncWritable ||
-      locked.current ||
-      busy ||
-      mekaWriteUnknown
-    )
-      return;
-    const version = activation.current;
-    const owner = getDataOwnerGeneration();
-    const inScope = () =>
-      visible() &&
-      activation.current === version &&
-      mekaSelectedRepository.current === selected.id &&
-      isDataOwnerGenerationCurrent(owner);
-    const label = mekaVcsRepositoryLabel(selected, repos) || selected.id;
-    locked.current = true;
-    setBusy(true);
-    setMekaRescanning(true);
-    let result: MekaVcsResult | undefined;
-    try {
-      await mekaScanTask.trigger(async ({ report }) => {
-        const running = t('mekaWorkspaceVcs.rescanning');
-        report({
-          rows: [{ id: 'rescan', stage: label, status: running }],
-          log: `${label} · ${running}`,
-        });
-        // 全仓扫描：不传 repositoryId = 重新发现并扫描当前工作区全部仓库。
-        const written = await writeAccess.run({ action: 'rescan' });
-        result = written;
-        const state = mekaExecutionStateOf(written);
-        const status = mekaActionOutcome(written);
-        const terminal = t('mekaWorkspaceVcs.execution.state.' + state);
-        const fallback =
-          status === 'accepted'
-            ? t('mekaWorkspaceVcs.resultAccepted')
-            : t('mekaWorkspaceVcs.' + status);
-        const message = mekaVcsTerminalMessage(label, written, fallback, (count) =>
-          t('mekaWorkspaceVcs.affected', { count }),
-        );
-        report({ rows: [{ id: 'rescan', stage: label, status: terminal }] });
-        return { outcome: state, message };
-      });
-      if (!result || !inScope()) return;
-      const status = mekaActionOutcome(result);
-      if (status === 'accepted' || status === 'stale') {
-        setMekaInvalidated(true);
-        requestMekaRefresh((value) => value + 1);
-      }
-    } catch {
-      // 执行窗口负责终态与可行动原因；这里不 toast-only。
-    } finally {
-      locked.current = false;
-      if (mounted.current) {
-        setBusy(false);
-        setMekaRescanning(false);
-      }
-    }
+    if (!writeAccess || !selected || selected.kind !== 'p4' || !mekaSyncWritable || mekaWriteUnknown) return;
+    await mekaVcsTasks?.mekaRun({ commandId: 'workspace.vcs.scan' }, {
+      title: t('mekaWorkspaceVcs.rescan'), onSettled: mekaRefreshAfterWrite,
+    });
   }
 
-  /** 新增/未跟踪文件：确认后按 PSB `files delete` 真实移除，统一走执行窗口。 */
   async function deleteFile(file: MekaVcsSnapshot['changes'][number]) {
-    if (!writeAccess || !selected || !mekaSyncWritable) return;
-    const confirmed = await writeAccess.confirm({
-      title: t('mekaWorkspaceVcs.removeFile'),
-      description: t('mekaWorkspaceVcs.revertWarning'),
-      confirmText: t('mekaWorkspaceVcs.removeFile'),
-      confirmVariant: 'destructive',
-    });
-    if (!confirmed) return;
-    const version = activation.current;
-    const owner = getDataOwnerGeneration();
-    const inScope = () =>
-      visible() &&
-      activation.current === version &&
-      mekaSelectedRepository.current === selected.id &&
-      isDataOwnerGenerationCurrent(owner);
-    if (!inScope()) return;
-    const label = mekaVcsRepositoryLabel(selected, repos) || selected.id;
-    locked.current = true;
-    setBusy(true);
-    let result: MekaVcsResult | undefined;
-    try {
-      await mekaDeleteTask.trigger(async ({ report }) => {
-        const running = t('mekaWorkspaceVcs.execution.state.running');
-        report({
-          rows: [{ id: file.path, stage: file.path, status: running }],
-          log: `${label} · ${file.path} · ${running}`,
-        });
-        const written = await writeAccess.run({
-          action: 'deleteFile',
-          repositoryId: selected.id,
-          path: file.path,
-          expectedAction: file.action === 'mekaStagedModified' ? 'modified' : file.action,
-          ...(file.code === undefined ? {} : { expectedCode: file.code }),
-        });
-        result = written;
-        const state = mekaExecutionStateOf(written);
-        const status = mekaActionOutcome(written);
-        const terminal = t('mekaWorkspaceVcs.execution.state.' + state);
-        const fallback =
-          status === 'accepted'
-            ? t('mekaWorkspaceVcs.resultAccepted')
-            : t('mekaWorkspaceVcs.' + status);
-        const message = mekaVcsTerminalMessage(label, written, fallback, (count) =>
-          t('mekaWorkspaceVcs.affected', { count }),
-        );
-        report({
-          rows: [{ id: file.path, stage: file.path, status: terminal }],
-        });
-        return { outcome: state, message };
-      });
-      if (!result || !inScope()) return;
-      const status = mekaActionOutcome(result);
-      if (status === 'accepted' || status === 'stale') {
-        setMekaInvalidated(true);
-        requestMekaRefresh((value) => value + 1);
-      }
-    } catch {
-      // 执行窗口负责失败/未知终态；不额外 toast 重复。
-    } finally {
-      locked.current = false;
-      if (mounted.current) setBusy(false);
+    if (!writeAccess || !selected || !mekaSyncWritable || !mekaCurrentScope()) return;
+    const repositoryId = selected.id;
+    const paths = [file.path];
+    const action = file.action === 'mekaStagedModified' ? 'modified' : file.action;
+    const expected = [{ path: file.path, action, ...(file.code === undefined ? {} : { code: file.code }) }];
+    // PSB hashes [commit message, sorted expected tuples]. Delete has one tuple and no message.
+    const basis = new TextEncoder().encode(JSON.stringify([null, [[file.path, action, file.code]]]));
+    const digest = await crypto.subtle?.digest('SHA-256', basis).catch(() => null);
+    if (!mekaCurrentScope()) return;
+    if (!digest) {
+      toast.error(t('mekaRemoteTask.dispatchFailed'));
+      return;
     }
+    const expectedFingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    await mekaVcsTasks?.mekaRun({
+      commandId: 'workspace.vcs.fileDelete',
+      targetKey: buildMekaVcsFileCommandTargetKey({ repositoryId, paths, expectedFingerprint }),
+      payload: { repositoryId, paths, expected },
+    }, {
+      title: t('mekaWorkspaceVcs.removeFile'), stillCurrent: mekaCurrentScope, onSettled: mekaRefreshAfterWrite,
+      onUnconfirmed: () => blockMekaVcsWrite(mekaWriteScope, repositoryId),
+      confirm: {
+        title: t('mekaWorkspaceVcs.removeFile'), description: t('mekaWorkspaceVcs.revertWarning'),
+        confirmText: t('mekaWorkspaceVcs.removeFile'), confirmVariant: 'destructive',
+      },
+    });
   }
 
   const mekaDetailLoading =
@@ -1819,19 +1355,12 @@ function MekaWorkspaceVcsContent({
                   size="sm"
                   compact
                   variant="secondary"
-                  disabled={!canOperate || mekaInvalidated}
-                  onClick={() => void run('pull', repos, true)}
+                  disabled={(!canOperate || mekaInvalidated) && !mekaPullTask.loading}
+                  loading={mekaPullTask.loading}
+                  allowWhileLoading
+                  onClick={() => void runSync('pull')}
                 >
                   {t('mekaWorkspaceVcs.pullAll')}
-                </Button>
-                <Button
-                  size="sm"
-                  compact
-                  variant="secondary"
-                  disabled={!canOperate || mekaInvalidated || !view?.filesSupported}
-                  onClick={() => void run('revert', repos, true)}
-                >
-                  {t('mekaWorkspaceVcs.revertAll')}
                 </Button>
               </div>
             )}
@@ -1843,6 +1372,7 @@ function MekaWorkspaceVcsContent({
                     compact
                     variant="secondary"
                     disabled={!mekaSyncWritable}
+                    loading={mekaFetchTask.loading}
                     onClick={() => void runSync('fetch')}
                   >
                     {t('mekaWorkspaceVcs.fetch')}
@@ -1853,7 +1383,9 @@ function MekaWorkspaceVcsContent({
                     size="sm"
                     compact
                     variant="secondary"
-                    disabled={!mekaSyncWritable}
+                    disabled={!mekaSyncWritable && !mekaPullTask.loading}
+                    loading={mekaPullTask.loading}
+                    allowWhileLoading
                     onClick={() => void runSync('pull')}
                   >
                     {mekaPullLabel}
@@ -1864,7 +1396,9 @@ function MekaWorkspaceVcsContent({
                     size="sm"
                     compact
                     variant="secondary"
-                    disabled={!mekaSyncWritable}
+                    disabled={!mekaSyncWritable && !mekaPushTask.loading}
+                    loading={mekaPushTask.loading}
+                    allowWhileLoading
                     onClick={() => void runSync('push')}
                   >
                     {mekaPushLabel}
@@ -1879,60 +1413,12 @@ function MekaWorkspaceVcsContent({
                     size="sm"
                     compact
                     variant="secondary"
-                    disabled={!mekaSyncWritable}
+                    disabled={!mekaSyncWritable && !mekaPullTask.loading}
+                    loading={mekaPullTask.loading}
+                    allowWhileLoading
                     onClick={() => void runSync('pull')}
                   >
                     {mekaPullLabel}
-                  </Button>
-                )}
-                {mekaNarrow ? (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        size="sm"
-                        compact
-                        variant="secondary"
-                        aria-label={t('mekaWorkspaceVcs.revert')}
-                        title={t('mekaWorkspaceVcs.revert')}
-                        disabled={
-                          !mekaSyncWritable ||
-                          !mekaFreshRevert() ||
-                          !current ||
-                          !mekaVcsRevertSnapshot(current, selected.id)
-                        }
-                      >
-                        <Ellipsis size={14} aria-hidden="true" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem
-                        variant="danger"
-                        disabled={
-                          !mekaSyncWritable ||
-                          !mekaFreshRevert() ||
-                          !current ||
-                          !mekaVcsRevertSnapshot(current, selected.id)
-                        }
-                        onSelect={() => void run('revert', [selected], false)}
-                      >
-                        {t('mekaWorkspaceVcs.revert')}
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                ) : (
-                  <Button
-                    size="sm"
-                    compact
-                    variant="secondary"
-                    disabled={
-                      !mekaSyncWritable ||
-                      !mekaFreshRevert() ||
-                      !current ||
-                      !mekaVcsRevertSnapshot(current, selected.id)
-                    }
-                    onClick={() => void run('revert', [selected], false)}
-                  >
-                    {t('mekaWorkspaceVcs.revert')}
                   </Button>
                 )}
                 <Button
@@ -1961,24 +1447,11 @@ function MekaWorkspaceVcsContent({
                   compact
                   variant="secondary"
                   disabled={!mekaRepositoryWritable || mekaRevision.readBusy}
-                  onClick={() => void run('pull', [selected], false)}
+                  loading={mekaPullTask.loading}
+                    allowWhileLoading
+                    onClick={() => void runSync('pull')}
                 >
                   {t('mekaWorkspaceVcs.pull')}
-                </Button>
-                <Button
-                  size="sm"
-                  compact
-                  variant="secondary"
-                  disabled={
-                    !mekaRepositoryWritable ||
-                    mekaRevision.readBusy ||
-                    !mekaFreshRevert() ||
-                    !current ||
-                    !mekaVcsRevertSnapshot(current, selected.id)
-                  }
-                  onClick={() => void run('revert', [selected], false)}
-                >
-                  {t('mekaWorkspaceVcs.revert')}
                 </Button>
               </div>
             )}
@@ -2106,11 +1579,6 @@ function MekaWorkspaceVcsContent({
           />
         ) : null}
       </div>
-      {mekaPullTask.dialog}
-      {mekaScanTask.dialog}
-      {mekaDeleteTask.dialog}
-      {mekaExecution.dialog}
-      {mekaRevision.branchDialog}
     </section>
   );
 }
@@ -2163,51 +1631,5 @@ function MekaVcsChangeListSkeleton() {
         />
       ))}
     </div>
-  );
-}
-
-function mekaExecutionStateOf(
-  result: MekaVcsResult,
-): 'succeeded' | 'failed' | 'unknown' {
-  const status = mekaActionOutcome(result);
-  return status === 'accepted' || status === 'stale'
-    ? 'succeeded'
-    : status === 'rejected' || status === 'gitRevertUnavailable'
-      ? 'failed'
-      : 'unknown';
-}
-
-function mekaActionOutcome(result: MekaVcsResult): MekaVcsOutcome {
-  switch (result.kind) {
-    case 'accepted':
-      // 防御：main 若把用户级失败投影成 accepted + errorZh，按失败呈现。
-      return result.errorZh ? 'rejected' : 'accepted';
-    case 'stale':
-    case 'rejected':
-    case 'gitRevertUnavailable':
-      return result.kind;
-    default:
-      return 'unknown';
-  }
-}
-
-/**
- * PSB 202 终态可能带用户级结果：`resultZh`（成功说明）、`errorZh`（失败原因）、
- * `affected`（影响数）。main/shared 以可选字段加入；这里按记录读取，旧端没有就保持 undefined。
- */
-function mekaVcsTerminalMessage(
-  label: string,
-  result: MekaVcsResult,
-  fallback: string,
-  affectedText: (count: number) => string,
-): string {
-  if (result.kind !== 'accepted' && result.kind !== 'rejected') {
-    return label + ': ' + fallback;
-  }
-  const message = result.errorZh || result.resultZh || fallback;
-  return (
-    label +
-    ': ' +
-    (result.affected !== undefined ? `${message} · ${affectedText(result.affected)}` : message)
   );
 }

@@ -26614,5 +26614,141 @@
       "notificationsMuted": "已靜音該任務通知",
       "notificationsUnmuted": "已恢復該任務通知"
     }
+  },
+  "mekaRemoteTask": {
+    "errors": {
+      "MEKA_TASK_OCCUPY_FIRST": "請先占用工作區，再重試。",
+      "MEKA_TASK_OCCUPIED": "請等待目前占用者歸還工作區。",
+      "MEKA_TASK_CLIENT_OFFLINE": "請確認遠端電腦在線，再重試。",
+      "MEKA_TASK_WORKSPACE_NOT_READY": "請等待工作區就緒。",
+      "MEKA_TASK_CONFIRMATION_STALE": "確認已失效或工作區已變更，請重新檢查並確認。",
+      "MEKA_TASK_UNSUPPORTED": "目前 PSB 服務或遠端用戶端暫不支援此操作。",
+      "MEKA_TASK_INVALID_PARAMS": "PSB 拒絕了任務參數，請檢查目標和選項。",
+      "MEKA_TASK_AUTH_REQUIRED": "請重新登入後再存取 PSB 任務。",
+      "MEKA_TASK_FORBIDDEN": "目前帳號無權操作此 PSB 任務。",
+      "MEKA_TASK_NOT_FOUND": "找不到此 PSB 任務或命令，請重新整理工作區。",
+      "MEKA_TASK_CONFLICT": "工作區或任務狀態已變更，請重新整理後再試。",
+      "MEKA_TASK_THROTTLED": "PSB 請求過於頻繁，請稍後查看任務狀態。",
+      "MEKA_TASK_WRITE_UNCONFIRMED": "無法確認 PSB 是否已受理，請先查看任務狀態。",
+      "MEKA_TASK_READ_UNAVAILABLE": "暫時無法讀取 PSB 任務，請檢查連線。",
+      "MEKA_TASK_SCOPE_CHANGED": "PSB 帳號已切換，請重新整理工作區。",
+      "MEKA_TASK_ORG_REQUIRED": "請選擇組織身分後再存取 PSB 任務。",
+      "MEKA_TASK_OBSERVATION_UNAVAILABLE": "PSB 已無法提供此任務，暫時無法確認執行結果。",
+      "TASK_STREAM_UNAVAILABLE": "無法訂閱任務，請檢查 PSB 權限和服務版本。"
+    },
+    "subscriptionFailed": "無法訂閱任務更新",
+    "completed": "{{title}}已完成",
+    "outcome": "{{title}} · {{state}}",
+    "dispatchFailed": "無法確認任務請求",
+    "cancelUnconfirmed": "無法確認終止請求",
+    "reconnecting": "正在重新連線以接收任務更新…",
+    "result": "執行結果",
+    "scrollBottom": "回到底部",
+    "closeBackground": "關閉（在背景繼續）",
+    "terminate": "強制終止",
+    "desktopRepair": "修復遠端桌面",
+    "commands": {
+      "session_start": {
+        "title": "啟動桌面會話",
+        "description": "準備並啟動遠程桌面和串流"
+      },
+      "session_stop": {
+        "title": "停止桌面會話",
+        "description": "停止當前遠程桌面會話"
+      },
+      "session_repair": {
+        "title": "修復遠程桌面",
+        "description": "檢查並修復桌面及串流所需環境"
+      },
+      "workspace_release": {
+        "title": "解除占用",
+        "description": "解除工作区占用並收尾關聯資源"
+      },
+      "workspace_vcs_scan": {
+        "title": "扫描倉庫",
+        "description": "讀取倉庫目錄及版本控制狀态"
+      },
+      "workspace_vcs_fetch": {
+        "title": "獲取遠程版本",
+        "description": "獲取倉庫的遠程引用"
+      },
+      "workspace_vcs_pull": {
+        "title": "拉取倉庫",
+        "description": "將遠程版本同步到選中的倉庫"
+      },
+      "workspace_vcs_push": {
+        "title": "推送倉庫",
+        "description": "推送選中倉庫的本地提交"
+      },
+      "workspace_vcs_switchBranch": {
+        "title": "切換分支",
+        "description": "切換到選中的 Git 分支"
+      },
+      "workspace_vcs_pullAll": {
+        "title": "拉取全部倉庫",
+        "description": "按已确認的批次同步工作区倉庫"
+      },
+      "workspace_vcs_resetAll": {
+        "title": "还原全部倉庫",
+        "description": "按已确認的批次还原工作区改動"
+      },
+      "workspace_vcs_fileDiff": {
+        "title": "查看文件差异",
+        "description": "讀取選中文件的版本控制差异"
+      },
+      "workspace_vcs_fileRevert": {
+        "title": "还原文件",
+        "description": "还原已确認的文件改動"
+      },
+      "workspace_vcs_fileDelete": {
+        "title": "刪除版本控制文件",
+        "description": "刪除選中並确認的文件"
+      },
+      "workspace_server_build": {
+        "title": "構建項目服務器",
+        "description": "構建當前工作区的項目服務器"
+      },
+      "workspace_server_start": {
+        "title": "啟動項目服務器",
+        "description": "啟動項目服務器並檢查就绪狀态"
+      },
+      "workspace_server_stop": {
+        "title": "停止項目服務器",
+        "description": "停止當前工作区的項目服務器"
+      },
+      "workspace_server_configure": {
+        "title": "配置項目服務器",
+        "description": "保存項目服務器端口和依赖配置"
+      },
+      "workspace_server_setUnityAddress": {
+        "title": "設置 Unity 服務器地址",
+        "description": "將項目服務器地址寫入 Unity 工程"
+      },
+      "workspace_server_clearUnityAddress": {
+        "title": "清除 Unity 服務器地址",
+        "description": "清除 Unity 工程中的自定义服務器地址"
+      },
+      "workspace_unity_playmode": {
+        "title": "切換 Unity 播放模式",
+        "description": "开始或停止 Unity 編辑器的播放模式"
+      }
+    },
+    "state": {
+      "queued": "排隊中",
+      "running": "執行中",
+      "cancelling": "正在終止…",
+      "succeeded": "成功",
+      "failed": "失敗",
+      "cancelled": "已終止",
+      "timed_out": "逾時",
+      "disconnected": "失聯",
+      "dispatchUnknown": "請求未確認"
+    },
+    "stream": {
+      "system": "系統",
+      "stdout": "輸出",
+      "stderr": "錯誤輸出",
+      "result": "結果"
+    }
   }
 }

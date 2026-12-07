@@ -30,6 +30,8 @@ import type { PsbWorkspaceAdminContext } from '../../../../../shared/psb-workspa
 import type { MekaWorkspaceServerLogsRequest, MekaWorkspaceServerLogsResult } from '../../../../../shared/psb-workspace-server';
 import type { WorkspaceServerStatus } from '../psbWorkspaceServer';
 import { toast } from '@/lib/toast';
+import { MekaRemoteTaskProvider } from '../../operations/MekaRemoteTaskProvider';
+import { createMekaRemoteTaskFixture, mekaTaskRecord } from '../../operations/__tests__/mekaRemoteTaskFixture';
 import { RemoteWorkspaceAdminServer } from '../RemoteWorkspaceAdminServer';
 
 const confirmDialogMock = vi.hoisted(() => ({ confirm: vi.fn(async () => true) }));
@@ -58,7 +60,9 @@ vi.mock('@/lib/toast', () => ({
  * `workspaceServer*`。这里同时给齐管理页必需方法和服务器方法，让真实 `tryGetPsbWorkspaceAdminBridge`
  * 能把服务器扩展挂上。
  */
+const mekaTasks = createMekaRemoteTaskFixture();
 const bridge = {
+  ...mekaTasks.bridge,
   adminContext: vi.fn(),
   onAdminContextChanged: vi.fn(() => () => {}),
   adminStreamStart: vi.fn(),
@@ -138,6 +142,12 @@ function serverStatus(patch: Partial<WorkspaceServerStatus> = {}): WorkspaceServ
   return { ...STATUS, ...patch };
 }
 
+function MekaServerWithTasks(props: Parameters<typeof RemoteWorkspaceAdminServer>[0]) {
+  return <MekaRemoteTaskProvider workspaceId={props.context.workspaceId} clientId="machine-a" visible={props.visible}>
+    <RemoteWorkspaceAdminServer {...props} />
+  </MekaRemoteTaskProvider>;
+}
+
 async function renderServer(
   input: {
     context?: PsbWorkspaceAdminContext;
@@ -145,7 +155,7 @@ async function renderServer(
   } = {},
 ) {
   const view = render(
-    <RemoteWorkspaceAdminServer
+    <MekaServerWithTasks
       context={input.context ?? context()}
       visible={input.visible ?? true}
     />,
@@ -156,6 +166,10 @@ async function renderServer(
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  mekaTasks.clear();
+  bridge.mekaTaskDispatch.mockReset().mockImplementation(async (input) => ({
+    task: mekaTaskRecord(input, { state: 'succeeded' }), attached: false,
+  }));
   confirmDialogMock.confirm.mockReset();
   confirmDialogMock.confirm.mockResolvedValue(true);
   bridge.workspaceServerStatus.mockResolvedValue({ kind: 'ready', status: STATUS });
@@ -249,7 +263,7 @@ it('renders running state and a live uptime instead of the no-value placeholder'
 });
 
 it('renders the compact header summary with details and no separate build button', async () => {
-  render(<RemoteWorkspaceAdminServer context={context()} visible compact />);
+  render(<MekaServerWithTasks context={context()} visible compact />);
   await screen.findByTestId('remote-workspace-admin-server-facts-compact');
   const serverTop = screen.getByRole('group', { name: i18n.t('remoteWorkspace.server.title') });
   expect(screen.queryByTestId('remote-workspace-admin-server-build')).toBeNull();
@@ -338,7 +352,7 @@ it('drops an unsaved A configuration when the workspace changes to B', async () 
     kind: 'ready',
     status: serverStatus({ config: { ...STATUS.config!, agentPort: 9200 } }),
   });
-  view.rerender(<RemoteWorkspaceAdminServer context={context({ workspaceId: 'ws-b' })} visible />);
+  view.rerender(<MekaServerWithTasks context={context({ workspaceId: 'ws-b' })} visible />);
   await waitFor(() =>
     expect(bridge.workspaceServerStatus).toHaveBeenLastCalledWith({ workspaceId: 'ws-b' }),
   );
@@ -359,11 +373,11 @@ it('ignores a late status response from the previous workspace', async () => {
   });
 
   const view = render(
-    <RemoteWorkspaceAdminServer context={context({ workspaceId: 'ws-a' })} visible />,
+    <MekaServerWithTasks context={context({ workspaceId: 'ws-a' })} visible />,
   );
   await act(async () => {});
   expect(bridge.workspaceServerStatus).toHaveBeenCalledWith({ workspaceId: 'ws-a' });
-  view.rerender(<RemoteWorkspaceAdminServer context={context({ workspaceId: 'ws-b' })} visible />);
+  view.rerender(<MekaServerWithTasks context={context({ workspaceId: 'ws-b' })} visible />);
   await waitFor(() =>
     expect(screen.getByTestId('remote-workspace-admin-server-fact-port').textContent).toBe('9200'),
   );
@@ -378,175 +392,56 @@ it('ignores a late status response from the previous workspace', async () => {
   expect(screen.getByTestId('remote-workspace-admin-server-fact-port').textContent).toBe('9200');
 });
 
-it('polls status every 30s while visible and not busy', async () => {
+it('refreshes status on focus without polling when visible', async () => {
   vi.useFakeTimers();
   await renderServer();
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
   expect(bridge.workspaceServerStatus).toHaveBeenCalledTimes(1);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(29_000);
-  });
-  expect(bridge.workspaceServerStatus).toHaveBeenCalledTimes(1);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(1_000);
-  });
+  await act(async () => window.dispatchEvent(new Event('focus')));
   expect(bridge.workspaceServerStatus).toHaveBeenCalledTimes(2);
 });
 
-it('builds through the execution window and polls the operation every 2s', async () => {
-  bridge.workspaceServerOperation
-    .mockResolvedValueOnce({
-      kind: 'operation',
-      view: {
-        operationId: 'op-1',
-        state: 'running',
-        progress: { step: '构建', percent: 10 },
-        progressEvents: [{ at: Date.now(), step: '构建', percent: 10, text: 'compiling' }],
-        result: null,
-        errorCode: null,
-        errorZh: null,
-      },
-    })
-    .mockResolvedValueOnce({
-      kind: 'operation',
-      view: {
-        operationId: 'op-1',
-        state: 'succeeded',
-        progress: { step: '构建', percent: 100 },
-        progressEvents: [
-          { at: Date.now(), step: '构建', percent: 10, text: 'compiling' },
-          { at: Date.now(), step: '构建', percent: 100, text: 'done' },
-        ],
-        result: { action: 'build', status: STATUS, resultZh: '构建完成', errorZh: null },
-        errorCode: null,
-        errorZh: null,
-      },
-    });
+it('tracks a build from push events, reopens the same task, and preserves a failure', async () => {
   vi.useFakeTimers();
-  await renderServer();
-  fireEvent.click(screen.getByTestId('remote-workspace-admin-server-build'));
-  await act(async () => {
-    await Promise.resolve();
-  });
-  expect(bridge.workspaceServerAction).toHaveBeenCalledWith({
-    workspaceId: 'ws-a',
-    action: 'build',
-  });
-  expect(bridge.workspaceServerOperation).toHaveBeenCalledTimes(1);
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(2_000);
-  });
-  expect(bridge.workspaceServerOperation).toHaveBeenCalledTimes(2);
-  await act(async () => {
-    await Promise.resolve();
-  });
-  expect(toast.error).not.toHaveBeenCalled();
-});
-
-it('runs start from stopped and stop from running through serverAction', async () => {
-  await renderServer();
-  const startStop = screen.getByTestId('remote-workspace-admin-server-start-stop');
-  expect(startStop.textContent).toContain(i18n.t('remoteWorkspace.server.actionStart'));
-  fireEvent.click(startStop);
-  expect(screen.getByRole('dialog', { name: i18n.t('remoteWorkspace.server.mekaLogs.title') })).toBeTruthy();
-  await waitFor(() =>
-    expect(bridge.workspaceServerAction).toHaveBeenCalledWith({
-      workspaceId: 'ws-a',
-      action: 'start',
-    }),
-  );
-  fireEvent.click(screen.getByRole('button', { name: i18n.t('mekaWorkspaceExecution.close') }));
-
-  bridge.workspaceServerStatus.mockResolvedValue({
-    kind: 'ready',
-    status: serverStatus({
-      state: 'running',
-      runtime: {
-        startedAt: Date.now() - 30_000,
-        uptimeMs: 30_000,
-        services: [{ name: 'zagent', port: 9000, state: 'running' }],
-      },
-    }),
-  });
-  fireEvent.click(screen.getByTestId('remote-workspace-admin-server-refresh'));
-  await waitFor(() =>
-    expect(startStop.textContent).toContain(i18n.t('remoteWorkspace.server.actionStop')),
-  );
-  fireEvent.click(startStop);
-  await waitFor(() =>
-    expect(bridge.workspaceServerAction).toHaveBeenLastCalledWith({
-      workspaceId: 'ws-a',
-      action: 'stop',
-    }),
-  );
-});
-
-it('reopens the same start progress after occupancy confirmation and shows the remote failure', async () => {
-  vi.useFakeTimers();
-  bridge.workspaceServerAction
-    .mockResolvedValueOnce({ kind: 'rejected', code: 'WORKSPACE_NOT_OCCUPIED', message: null })
-    .mockResolvedValueOnce({ kind: 'accepted', operationId: 'op-1' });
-  const progress = { at: Date.now(), step: 'launch', percent: 30, text: 'Creating process zagent' };
-  bridge.workspaceServerOperation
-    .mockResolvedValueOnce({
-      kind: 'operation',
-      view: { operationId: 'op-1', state: 'running', progress, progressEvents: [progress], result: null },
-    })
-    .mockResolvedValueOnce({
-      kind: 'operation',
-      view: { operationId: 'op-1', state: 'failed', progress: null, progressEvents: [progress],
-        result: null, errorZh: 'zagent exited with code 7' },
-    });
-  render(<ConfirmDialogProvider><RemoteWorkspaceAdminServer context={context()} visible compact /></ConfirmDialogProvider>);
-  await act(async () => {});
-
-  const dialogName = i18n.t('remoteWorkspace.server.mekaLogs.title');
-  const dialog = () => within(screen.getByRole('dialog', { name: dialogName }));
-  fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.server.actionStart') }));
-  expect(dialog().getByRole('tab', { name: i18n.t('remoteWorkspace.server.mekaLogs.startProgress') })).toBeTruthy();
-  await act(async () => {});
-  expect(bridge.occupyWorkspace).not.toHaveBeenCalled();
-  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', {
-    name: i18n.t('remoteWorkspace.dialog.confirmOccupy.confirm'),
+  bridge.mekaTaskDispatch.mockImplementation(async (input) => ({
+    task: mekaTaskRecord(input), attached: false,
   }));
-  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
-
-  expect(dialog().getByRole('progressbar')).toHaveProperty('value', 30);
-  fireEvent.click(dialog().getByRole('tab', { name: 'zagent' }));
-  expect(dialog().getByRole('tabpanel').textContent).toBe(i18n.t('remoteWorkspace.server.mekaLogs.unavailable'));
-  fireEvent.click(dialog().getByRole('button', { name: i18n.t('mekaWorkspaceExecution.close') }));
-  expect(screen.queryByRole('dialog', { name: dialogName })).toBeNull();
-
-  const readCount = bridge.workspaceServerStatus.mock.calls.length;
-  fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.server.mekaLogs.action') }));
-  expect(dialog().getByRole('tabpanel').textContent).toContain(progress.text);
-  expect(bridge.workspaceServerStatus).toHaveBeenCalledTimes(readCount);
-  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-
-  expect(dialog().getByRole('alert').textContent).toBe('zagent exited with code 7');
-  expect(dialog().getByRole('tabpanel').textContent?.match(/Creating process zagent/gu)).toHaveLength(1);
-  expect(bridge.occupyWorkspace).toHaveBeenCalledTimes(1);
-  expect(bridge.workspaceServerAction.mock.calls).toEqual([
-    [{ workspaceId: 'ws-a', action: 'start' }],
-    [{ workspaceId: 'ws-a', action: 'start' }],
-  ]);
+  await renderServer();
+  const build = screen.getByTestId('remote-workspace-admin-server-build');
+  await act(async () => fireEvent.click(build));
+  expect(bridge.mekaTaskDispatch).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: 'ws-a', clientId: 'machine-a', commandId: 'workspace.server.build', payload: {},
+  });
+  const input = bridge.mekaTaskDispatch.mock.calls[0][0];
+  const result = mekaTaskRecord(input, { state: 'failed', errorZh: 'Build failed on PSB', lastLogSeq: 1 });
+  const first = screen.getByRole('dialog');
+  fireEvent.click(within(first).getByRole('button', { name: i18n.t('mekaRemoteTask.closeBackground') }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(6_000));
+  expect(bridge.workspaceServerOperation).not.toHaveBeenCalled();
+  fireEvent.click(build);
+  const reopened = screen.getByRole('dialog');
+  act(() => {
+    mekaTasks.push({ type: 'task.log', workspaceId: 'ws-a', taskId: result.taskId, truncated: false,
+      entries: [{ seq: 1, ts: 1, stream: 'stderr', text: 'Compiler exit 1' }] });
+    mekaTasks.push({ type: 'task.settled', workspaceId: 'ws-a', task: result });
+  });
+  expect(within(reopened).getByText('Compiler exit 1')).toBeTruthy();
+  expect(within(reopened).getByRole('alert').textContent).toBe('Build failed on PSB');
+  expect(bridge.mekaTaskDispatch).toHaveBeenCalledTimes(1);
+  expect(bridge.workspaceServerAction).not.toHaveBeenCalled();
 });
 
-it('shows an implicit build failure in start progress and never sends start', async () => {
-  bridge.workspaceServerStatus.mockResolvedValue({
-    kind: 'ready', status: serverStatus({ build: { ...STATUS.build!, head: 'previous-head' } }),
-  });
-  bridge.workspaceServerOperation.mockResolvedValue({
-    kind: 'operation',
-    view: {
-      operationId: 'op-1', state: 'failed', progress: null, progressEvents: [],
-      result: null, errorZh: 'Missing build dependency',
-    },
-  });
-  render(<RemoteWorkspaceAdminServer context={context()} visible compact />);
-  fireEvent.click(await screen.findByRole('button', { name: i18n.t('remoteWorkspace.server.actionStart') }));
-  const dialog = screen.getByRole('dialog', { name: i18n.t('remoteWorkspace.server.mekaLogs.title') });
-  expect((await within(dialog).findByRole('alert')).textContent).toBe('Missing build dependency');
-  expect(bridge.workspaceServerAction.mock.calls).toEqual([[{ workspaceId: 'ws-a', action: 'build' }]]);
+it.each([
+  ['stopped', 'start'], ['running', 'stop'],
+] as const)('dispatches the server action from %s through the unified task bridge', async (state, action) => {
+  bridge.workspaceServerStatus.mockResolvedValue({ kind: 'ready', status: serverStatus({ state }) });
+  await renderServer();
+  fireEvent.click(screen.getByTestId('remote-workspace-admin-server-start-stop'));
+  await waitFor(() => expect(bridge.mekaTaskDispatch).toHaveBeenCalledExactlyOnceWith({
+    commandId: 'workspace.server.' + action, workspaceId: 'ws-a', clientId: 'machine-a', payload: {},
+  }));
+  expect(bridge.workspaceServerAction).not.toHaveBeenCalled();
 });
 
 const mekaLogServices = ['zbmaker', 'zplatform', 'zmaster'];
@@ -603,17 +498,22 @@ it.each(['confirm', 'cancel', 'late-denial'] as const)('re-reads a denied direct
     kind: 'ready', status: serverStatus({ build: { ...STATUS.build!, head: 'old-head' } }),
   });
   bridge.workspaceServerAction.mockResolvedValueOnce({ kind: 'rejected', code: 'WORKSPACE_NOT_OCCUPIED', message: null });
-  render(<ConfirmDialogProvider><RemoteWorkspaceAdminServer context={context({ occupancy: {
+  render(<ConfirmDialogProvider><MekaServerWithTasks context={context({ occupancy: {
     occupied: false, byMe: false, personName: '',
   } })} visible compact /></ConfirmDialogProvider>);
   await act(async () => {});
-  fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.server.actionStart') }));
+  const start = screen.getByRole('button', { name: i18n.t('remoteWorkspace.server.actionStart') });
+  mekaOpenLogs();
+  await act(async () => {});
+  fireEvent.click(start);
   await act(async () => {});
   const prompt = within(screen.getByRole('alertdialog'));
   expect(read).toHaveBeenCalledExactlyOnceWith(mekaLogRequest('ws-a'));
   const decision = scenario === 'cancel' ? 'cancel' : 'confirm';
   fireEvent.click(prompt.getByRole('button', { name: i18n.t(`remoteWorkspace.dialog.confirmOccupy.${decision}`) }));
   await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  const taskWindow = screen.queryByRole('dialog', { name: i18n.t('mekaRemoteTask.commands.workspace_server_start.title') });
+  if (taskWindow) fireEvent.click(within(taskWindow).getByRole('button', { name: i18n.t('mekaWorkspaceExecution.close') }));
   if (scenario === 'late-denial') {
     expect(bridge.occupyWorkspace).toHaveBeenCalledTimes(1);
     await act(async () => { first.resolve({ kind: 'failed', reason: 'not-occupied' }); });
@@ -622,9 +522,9 @@ it.each(['confirm', 'cancel', 'late-denial'] as const)('re-reads a denied direct
 
   if (decision === 'confirm') {
     expect(screen.getByRole('tab', { name: 'zbmaker' })).toBeTruthy();
-    expect(screen.getByRole('tabpanel').textContent).toContain('build ok');
+    expect(screen.getByRole('tabpanel').textContent).toContain(i18n.t('remoteWorkspace.server.mekaLogs.noStart'));
     expect(bridge.occupyWorkspace).toHaveBeenCalledTimes(1);
-    expect(bridge.workspaceServerAction.mock.calls.map(([request]) => request.action)).toEqual(['build', 'build', 'start']);
+    expect(bridge.mekaTaskDispatch.mock.calls.map(([request]) => request.commandId)).toEqual(['workspace.server.start']);
     expect(read.mock.calls).toEqual([[mekaLogRequest('ws-a')], [mekaLogRequest('ws-a')]]);
     fireEvent.click(screen.getByRole('button', { name: i18n.t('mekaWorkspaceExecution.close') }));
     mekaOpenLogs();
@@ -636,7 +536,7 @@ it.each(['confirm', 'cancel', 'late-denial'] as const)('re-reads a denied direct
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
     expect(read).toHaveBeenCalledTimes(1);
     expect(bridge.occupyWorkspace).not.toHaveBeenCalled();
-    expect(bridge.workspaceServerAction.mock.calls.map(([request]) => request.action)).toEqual(['build']);
+    expect(bridge.mekaTaskDispatch).not.toHaveBeenCalled();
   }
 });
 
@@ -829,7 +729,7 @@ it.each(['close', 'workspace', 'owner'] as const)('discards in-flight service lo
     await act(async () => {});
   };
   await openService();
-  if (boundary === 'workspace') view.rerender(<RemoteWorkspaceAdminServer visible context={context({ workspaceId: 'ws-b' })} />);
+  if (boundary === 'workspace') view.rerender(<MekaServerWithTasks visible context={context({ workspaceId: 'ws-b' })} />);
   else if (boundary === 'owner') act(() => setDataOwnerGeneration('owner-b'));
   else fireEvent.click(screen.getByRole('button', { name: i18n.t('mekaWorkspaceExecution.close') }));
   await act(async () => {});
@@ -871,7 +771,7 @@ it.each(['close', 'service', 'workspace', 'owner'] as const)('aborts PSB fetch w
   await act(async () => {});
   expect(mekaFetchSignal?.aborted).toBe(false);
   if (boundary === 'service') fireEvent.click(screen.getByRole('tab', { name: 'zplatform' }));
-  else if (boundary === 'workspace') view.rerender(<RemoteWorkspaceAdminServer visible context={context({ workspaceId: 'ws-b' })} />);
+  else if (boundary === 'workspace') view.rerender(<MekaServerWithTasks visible context={context({ workspaceId: 'ws-b' })} />);
   else if (boundary === 'owner') act(() => setDataOwnerGeneration('owner-b'));
   else fireEvent.click(screen.getByRole('button', { name: i18n.t('mekaWorkspaceExecution.close') }));
   expect(mekaFetchSignal?.aborted).toBe(true);
@@ -935,10 +835,10 @@ it.each(['workspace', 'owner', 'unmount'] as const)('dismisses an old occupancy 
   bridge.workspaceServerAction.mockResolvedValueOnce({ kind: 'rejected', code: 'WORKSPACE_NOT_OCCUPIED', message: null });
   const tree = (current?: PsbWorkspaceAdminContext) => (
     <ConfirmDialogProvider>
-      {current ? <RemoteWorkspaceAdminServer visible compact context={current} /> : null}
+      {current ? <MekaServerWithTasks visible compact context={current} /> : null}
     </ConfirmDialogProvider>
   );
-  const view = render(tree(context()));
+  const view = render(tree(context({ occupancy: { occupied: false, byMe: false, personName: '' } })));
   await act(async () => {});
   fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.server.actionStart') }));
   await act(async () => {});
@@ -951,7 +851,7 @@ it.each(['workspace', 'owner', 'unmount'] as const)('dismisses an old occupancy 
 
   expect(screen.queryByRole('alertdialog')).toBeNull();
   expect(bridge.occupyWorkspace).not.toHaveBeenCalled();
-  expect(bridge.workspaceServerAction.mock.calls).toEqual([[{ workspaceId: 'ws-a', action: 'start' }]]);
+  expect(bridge.mekaTaskDispatch).not.toHaveBeenCalled();
 
   if (boundary !== 'unmount') {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.server.mekaLogs.action') }));
@@ -972,39 +872,20 @@ it('disables start/stop while building or while an operation is in flight', asyn
   bridge.workspaceServerStatus.mockResolvedValue({ kind: 'ready', status: STATUS });
   fireEvent.click(screen.getByTestId('remote-workspace-admin-server-refresh'));
   await waitFor(() => expect(button).toHaveProperty('disabled', false));
-  bridge.workspaceServerOperation.mockReturnValue(new Promise(() => {}));
+  bridge.mekaTaskDispatch.mockReturnValue(new Promise(() => {}));
   fireEvent.click(button);
-  await waitFor(() => expect(button).toHaveProperty('disabled', true));
+  await waitFor(() => expect(button.getAttribute('aria-busy')).toBe('true'));
+  expect(button).toHaveProperty('disabled', false);
 });
 
-it('confirms occupancy and retries a write exactly once after PSB_WORKSPACE_NOT_OCCUPIED', async () => {
-  bridge.workspaceServerAction
-    .mockResolvedValueOnce({
-      kind: 'rejected',
-      code: 'WORKSPACE_NOT_OCCUPIED',
-      message: '这个工作区还没有被占用',
-    })
-    .mockResolvedValueOnce({ kind: 'accepted', operationId: 'op-1' });
-  bridge.workspaceServerOperation.mockResolvedValue({
-    kind: 'operation',
-    view: {
-      operationId: 'op-1',
-      state: 'succeeded',
-      progress: null,
-      progressEvents: [],
-      result: { action: 'build', status: STATUS, resultZh: '构建完成', errorZh: null },
-      errorCode: null,
-      errorZh: null,
-    },
-  });
-  await renderServer({
-    context: context({ occupancy: { occupied: false, byMe: false, personName: '' } }),
-  });
+it('confirms and acquires occupancy before dispatching the server write once', async () => {
+  await renderServer({ context: context({ occupancy: { occupied: false, byMe: false, personName: '' } }) });
   expect(screen.getByText(i18n.t('remoteWorkspace.server.unoccupiedHint'))).toBeTruthy();
   fireEvent.click(screen.getByTestId('remote-workspace-admin-server-build'));
-  await waitFor(() => expect(bridge.workspaceServerAction).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(bridge.mekaTaskDispatch).toHaveBeenCalledTimes(1));
   expect(confirmDialogMock.confirm).toHaveBeenCalledTimes(1);
   expect(bridge.occupyWorkspace).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'ws-a' });
+  expect(bridge.occupyWorkspace.mock.invocationCallOrder[0]).toBeLessThan(bridge.mekaTaskDispatch.mock.invocationCallOrder[0]);
 });
 
 it('keeps configuration editable only while stopped and submits the form values', async () => {
@@ -1051,16 +932,15 @@ it('keeps configuration editable only while stopped and submits the form values'
     screen.getByRole('button', { name: i18n.t('remoteWorkspace.server.actionSaveConfig') }),
   );
   await waitFor(() =>
-    expect(bridge.workspaceServerAction).toHaveBeenCalledWith({
-      workspaceId: 'ws-a',
-      action: 'configure',
-      config: {
+    expect(bridge.mekaTaskDispatch).toHaveBeenCalledWith({
+      workspaceId: 'ws-a', clientId: 'machine-a', commandId: 'workspace.server.configure',
+      payload: { config: {
         agentPort: 9000,
         // Redis 密码界面已移除；空串 = 保留现有密码。
         redis: { host: '127.0.0.1', port: 13000, password: '' },
         datapath: '/workspace/saga2_json',
         group: 'ws-a',
-      },
+      } },
     }),
   );
 });
@@ -1079,35 +959,14 @@ it('removes the Redis port/password fields and keeps the single Redis address ed
 it('starts without config and shows remote defaults instead of local values', async () => {
   const unconfigured = serverStatus({ state: 'not-configured', config: null });
   bridge.workspaceServerStatus.mockResolvedValue({ kind: 'ready', status: unconfigured });
-  bridge.workspaceServerOperation.mockResolvedValue({
-    kind: 'operation',
-    view: {
-      operationId: 'op-1', state: 'failed', progress: null, progressEvents: [],
-      result: { action: 'start', status: unconfigured, resultZh: null, errorZh: 'Default configuration was not generated' },
-      errorZh: 'Default configuration was not generated',
-    },
-  });
   await renderServer();
   const startStop = screen.getByTestId('remote-workspace-admin-server-start-stop');
   expect(startStop).toHaveProperty('disabled', false);
   fireEvent.click(startStop);
-  fireEvent.click(screen.getByRole('button', { name: i18n.t('mekaWorkspaceExecution.close') }));
-  await waitFor(() =>
-    expect(bridge.workspaceServerAction).toHaveBeenCalledWith({
-      workspaceId: 'ws-a',
-      action: 'start',
-    }),
-  );
-  expect(
-    bridge.workspaceServerAction.mock.calls.some(([request]) => request.action === 'build'),
-  ).toBe(false);
-
-  await waitFor(() =>
-    expect(screen.getByTestId('remote-workspace-admin-server-configure')).toHaveProperty(
-      'disabled',
-      false,
-    ),
-  );
+  await waitFor(() => expect(bridge.mekaTaskDispatch).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: 'ws-a', clientId: 'machine-a', commandId: 'workspace.server.start', payload: {},
+  }));
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: i18n.t('mekaWorkspaceExecution.close') }));
   fireEvent.click(screen.getByTestId('remote-workspace-admin-server-configure'));
   const portInput = screen.getByLabelText(i18n.t('remoteWorkspace.server.fieldAgentPort'));
   expect((portInput as HTMLInputElement).value).toBe('');
@@ -1130,28 +989,13 @@ it('starts without config and shows remote defaults instead of local values', as
 it('keeps the form open and skips the success toast when configure reports a user-level failure', async () => {
   await renderServer();
   fireEvent.click(screen.getByTestId('remote-workspace-admin-server-configure'));
-  bridge.workspaceServerAction.mockResolvedValue({ kind: 'accepted', operationId: 'op-failed' });
-  bridge.workspaceServerOperation.mockResolvedValue({
-    kind: 'operation',
-    view: {
-      operationId: 'op-failed',
-      state: 'succeeded',
-      progress: null,
-      progressEvents: [],
-      result: {
-        action: 'configure',
-        status: serverStatus({ state: 'failed', reasonZh: '端口被占用' }),
-        resultZh: '配置未保存。',
-        errorZh: '端口被占用',
-      },
-      errorCode: null,
-      errorZh: null,
-    },
-  });
+  bridge.mekaTaskDispatch.mockImplementation(async (input) => ({
+    task: mekaTaskRecord(input, { state: 'failed', errorZh: 'Port is in use' }), attached: false,
+  }));
   fireEvent.click(
     screen.getByRole('button', { name: i18n.t('remoteWorkspace.server.actionSaveConfig') }),
   );
-  await waitFor(() => expect(bridge.workspaceServerOperation).toHaveBeenCalled());
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Port is in use'));
   expect(await screen.findByTestId('remote-workspace-admin-server-config-form')).toBeTruthy();
   expect(toast.success).not.toHaveBeenCalled();
 });
@@ -1160,10 +1004,9 @@ it('writes the Unity address with the configured agent port', async () => {
   await renderServer();
   fireEvent.click(screen.getByTestId('remote-workspace-admin-server-unity'));
   await waitFor(() =>
-    expect(bridge.workspaceServerAction).toHaveBeenCalledWith({
-      workspaceId: 'ws-a',
-      action: 'set-unity-address',
-      address: '127.0.0.1:9000',
+    expect(bridge.mekaTaskDispatch).toHaveBeenCalledWith({
+      workspaceId: 'ws-a', clientId: 'machine-a', commandId: 'workspace.server.setUnityAddress',
+      payload: { address: '127.0.0.1:9000' },
     }),
   );
 });
@@ -1175,9 +1018,7 @@ it('keeps temporary status failures in toast and preserves the last status', asy
   vi.useFakeTimers();
   await renderServer();
   expect(screen.getByTestId('remote-workspace-admin-server')).toBeTruthy();
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(30_000);
-  });
+  await act(async () => window.dispatchEvent(new Event('focus')));
   expect(toast.error).toHaveBeenCalledWith(i18n.t('remoteWorkspace.server.readFailed'));
   expect(screen.getByTestId('remote-workspace-admin-server-fact-port').textContent).toBe('9000');
 });

@@ -1,24 +1,3 @@
-/**
- * 「远程工作区 › 服务器管理」的数据与动作 hook。
- *
- * ## 数据节奏
- *
- * - **空闲**：面板可见、没有在途操作时，立即读一次 `SERVER_STATUS`，之后每 30 秒读一次；
- *   窗口重新聚焦 / 页面重新可见时补读。页签不可见、组件卸载、有在途操作时不读。
- * - **操作中**：构建 / 启停 / 配置 / 写 Unity 地址都由 `useMekaExecutionTask` 管理；
- *   动作受理后每 2 秒读一次 `SERVER_OPERATION`，直到终态或超时。轮询**不重发写**：超时只报
- *   「结果未知」，由用户刷新状态确认。
- *
- * ## 失败语义
- *
- * - `serverStatus` 的 `unavailable`：保留上一份状态；从未读到过才进失败空态。临时失败用全局
- *   toast，不占布局；同一句失败不重复弹。
- * - `unsupported`：旧 PSB / 旧客户端，页面显示「此版本不支持」，不当网络失败。
- * - 写操作需要占用：结果 `rejected` 且码是 `WORKSPACE_NOT_OCCUPIED`（或旧码
- *   `PSB_WORKSPACE_NOT_OCCUPIED`）时复用 `occupyRequired` 的「确认 → 占用 → 只重试一次」；
- *   用户取消则静默结束，不重发写。
- */
-
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -32,74 +11,29 @@ import { toast } from '@/lib/toast';
 
 import type {
   PsbWorkspaceServerAction,
-  PsbWorkspaceServerActionInput,
-  PsbWorkspaceServerActionResult,
   PsbWorkspaceServerConfig,
-  PsbWorkspaceServerOperation,
-  PsbWorkspaceServerOperationResult,
   PsbWorkspaceServerStatus,
 } from '../../../../shared/psb-workspace-server';
-import { readPsbWorkspaceServerOperationResult } from '../../../../shared/psb-workspace-server';
 import {
   psbAdminContextCanOperate,
   type PsbWorkspaceAdminContext,
 } from '../../../../shared/psb-workspace-admin';
 import { psbWorkspaceInstanceName } from '../dialog/psbWorkspaceDisplay';
-import {
-  useMekaExecutionTask,
-  type MekaExecutionTaskReport,
-  type MekaExecutionTaskResult,
-} from '../operations/useMekaExecutionTask';
-import {
-  confirmAndOccupyPsbWorkspaceDetailed,
-  isPsbOccupyRequiredFailure,
-} from '../occupyRequired';
-import { psbFailureText } from '../psbFailureText';
-import { isWorkspaceServerTerminal } from './psbWorkspaceServer';
+import { useMekaRemoteTaskContext } from '../operations/MekaRemoteTaskProvider';
+import { confirmAndOccupyPsbWorkspaceDetailed } from '../occupyRequired';
+import { tryGetPsbWorkspaceAdminBridge } from './psbWorkspaceAdminBridge';
 import { tryGetPsbWorkspaceServerBridge } from './psbWorkspaceServerBridge';
 
-export const SERVER_STATUS_REFRESH_MS = 30_000;
-export const SERVER_OPERATION_POLL_MS = 2_000;
-export const SERVER_OPERATION_TIMEOUT_MS = 15 * 60_000;
+export type WorkspaceServerReadState = 'loading' | 'ready' | 'unsupported' | 'failed' | 'unavailable';
 
-export type WorkspaceServerReadState =
-  'loading' | 'ready' | 'unsupported' | 'failed' | 'unavailable';
-
-const ACTION_LABEL_KEYS: Record<PsbWorkspaceServerAction, string> = {
-  build: 'remoteWorkspace.server.actionBuild',
-  start: 'remoteWorkspace.server.actionStart',
-  stop: 'remoteWorkspace.server.actionStop',
-  configure: 'remoteWorkspace.server.actionSaveConfig',
-  'set-unity-address': 'remoteWorkspace.admin.serverLocal',
-  'clear-unity-address': 'remoteWorkspace.admin.serverIntranet',
-};
-
-const OCCUPY_REQUIRED_CODES = new Set(['WORKSPACE_NOT_OCCUPIED', 'PSB_WORKSPACE_NOT_OCCUPIED']);
-
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, ms);
-  });
-}
-
-function occupyRequired(result: PsbWorkspaceServerActionResult): boolean {
-  return result.kind === 'rejected' && OCCUPY_REQUIRED_CODES.has(result.code);
-}
-
-function actionRequest(
-  workspaceId: string,
-  action: PsbWorkspaceServerAction,
-  input: { readonly config?: PsbWorkspaceServerConfig; readonly address?: string },
-): PsbWorkspaceServerActionInput | null {
-  if (action === 'configure') {
-    return input.config ? { workspaceId, action, config: input.config } : null;
-  }
-  if (action === 'set-unity-address') {
-    return input.address ? { workspaceId, action, address: input.address } : null;
-  }
-  return { workspaceId, action };
-}
-
+const MEKA_SERVER_COMMANDS = {
+  build: 'workspace.server.build',
+  start: 'workspace.server.start',
+  stop: 'workspace.server.stop',
+  configure: 'workspace.server.configure',
+  'set-unity-address': 'workspace.server.setUnityAddress',
+  'clear-unity-address': 'workspace.server.clearUnityAddress',
+} as const;
 export interface UseWorkspaceServerInput {
   readonly context: PsbWorkspaceAdminContext;
   readonly visible: boolean;
@@ -108,8 +42,6 @@ export interface UseWorkspaceServerInput {
 interface MekaServerActionOptions {
   readonly config?: PsbWorkspaceServerConfig;
   readonly address?: string;
-  /** The logs dialog owns presentation for the Start flow, including an implicit build. */
-  readonly mekaReport?: (update: MekaExecutionTaskReport) => void;
 }
 
 export interface WorkspaceServerHook {
@@ -123,8 +55,8 @@ export interface WorkspaceServerHook {
   readonly runAction: (
     action: PsbWorkspaceServerAction,
     input?: MekaServerActionOptions,
-  ) => Promise<MekaExecutionTaskResult | undefined>;
-  readonly dialog: ReturnType<typeof useMekaExecutionTask>['dialog'];
+  ) => Promise<{ outcome: 'succeeded' | 'failed' } | undefined>;
+  readonly mekaActionBusy: (action: PsbWorkspaceServerAction) => boolean;
 }
 
 export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceServerHook {
@@ -240,280 +172,63 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
     }
   }, [applyStatus, bridge, mekaOwner, t, workspaceId]);
 
-  const task = useMekaExecutionTask({
-    scopeKey: visible && bridge ? JSON.stringify([workspaceId, 'server']) : null,
-    presentation: 'dialog',
-    title: t('remoteWorkspace.server.operationTitle'),
-    visible,
-    autoCloseOnSuccess: true,
-    cancel: { disabledReason: t('mekaWorkspaceExecution.cannotTerminate') },
-  });
-  const { trigger } = task;
+  const mekaTasks = useMekaRemoteTaskContext();
+  const mekaActionBusy = (action: PsbWorkspaceServerAction) => {
+    if (!mekaTasks) return false;
+    const slot = mekaTasks.mekaSlot({ commandId: MEKA_SERVER_COMMANDS[action] });
+    return mekaTasks.pending.has(slot) || !!mekaTasks.state.activeTaskIdBySlot[slot];
+  };
+  const busy = (Object.keys(MEKA_SERVER_COMMANDS) as PsbWorkspaceServerAction[]).some(mekaActionBusy);
 
-  const runAction = useCallback(
-    (
-      action: PsbWorkspaceServerAction,
-      actionInput: MekaServerActionOptions = {},
-    ): Promise<MekaExecutionTaskResult | undefined> => {
-      if (
-        !bridge ||
-        !visible ||
-        !psbAdminContextCanOperate(context) ||
-        workspaceRef.current !== workspaceId
-      ) {
-        return Promise.resolve(undefined);
-      }
-      const actionLabel = t(ACTION_LABEL_KEYS[action]);
-      const owner = getDataOwnerGeneration();
-      const signal = mekaOccupancyScope.current?.signal;
-      const isCurrent = () => mountedRef.current && workspaceRef.current === workspaceId &&
-        signal?.aborted === false && isDataOwnerGenerationCurrent(owner);
-      const workspaceName = psbWorkspaceInstanceName({
-        directoryName: context.directoryName,
-        workspaceTitle: context.title,
-      });
-      const request = actionRequest(workspaceId, action, actionInput);
-      if (!request) {
-        return Promise.resolve({
-          outcome: 'failed',
-          message: t('remoteWorkspace.server.operationFailed', { action: actionLabel }),
+  async function runAction(action: PsbWorkspaceServerAction, payload: MekaServerActionOptions = {}) {
+    if (!visible || !mekaTasks?.available || !psbAdminContextCanOperate(context)) return;
+    if ((action === 'configure' && !payload.config) || (action === 'set-unity-address' && !payload.address)) return;
+    const signal = mekaOccupancyScope.current?.signal;
+    const mekaCurrent = () => !!signal && !signal.aborted && mountedRef.current &&
+      workspaceRef.current === workspaceId && isDataOwnerGenerationCurrent(mekaOwner);
+    const result = await mekaTasks.mekaRun({ commandId: MEKA_SERVER_COMMANDS[action], payload }, {
+      prepare: async () => {
+        if (!mekaCurrent()) return false;
+        if (context.occupancy.byMe) return true;
+        const mekaBridge = tryGetPsbWorkspaceAdminBridge();
+        if (!mekaBridge || !confirmDialog || context.occupancy.occupied) return false;
+        const outcome = await confirmAndOccupyPsbWorkspaceDetailed({
+          t, workspaceId, workspaceName: psbWorkspaceInstanceName({
+            directoryName: context.directoryName, workspaceTitle: context.title,
+          }), bridge: mekaBridge, confirm: (copy) => confirmDialog.confirm(copy, signal),
         });
-      }
-
-      const invoke = async (): Promise<PsbWorkspaceServerActionResult> => {
-        try {
-          return await bridge.serverAction(request);
-        } catch (error) {
-          if (!isPsbOccupyRequiredFailure(error)) return { kind: 'unavailable' };
-          return { kind: 'rejected', code: 'PSB_WORKSPACE_NOT_OCCUPIED', message: null };
-        }
-      };
-
-      const pending = trigger(async ({ report: reportToTask }) => {
-        const report = actionInput.mekaReport ?? reportToTask;
-        report({
-          message: t('remoteWorkspace.server.operationRequested', { action: actionLabel }),
-        });
-        let result = await invoke();
-        if (!isCurrent()) {
-          return {
-            outcome: 'cancelled',
-            message: t('remoteWorkspace.server.operationCancelled', { action: actionLabel }),
-          };
-        }
-        if (occupyRequired(result)) {
-          if (!confirmDialog) {
-            return {
-              outcome: 'failed',
-              message: t('remoteWorkspace.server.operationFailed', { action: actionLabel }),
-            };
-          }
-          report({ message: t('remoteWorkspace.error.occupyRequired') });
-          const outcome = await confirmAndOccupyPsbWorkspaceDetailed({
-            t,
-            confirm: async (copy) => (await confirmDialog.confirm(copy, signal)) && isCurrent(),
-            workspaceName,
-            workspaceId,
-          });
-          if (outcome.status === 'declined') {
-            return {
-              outcome: 'cancelled',
-              message: t('remoteWorkspace.server.operationCancelled', { action: actionLabel }),
-            };
-          }
-          if (outcome.status === 'failed') {
-            return {
-              outcome: 'failed',
-              message: outcome.error == null
-                ? t('remoteWorkspace.server.operationFailed', { action: actionLabel })
-                : psbFailureText(t, outcome.error),
-            };
-          }
-          if (isCurrent()) {
-            setMekaConfirmedOccupancy((previous) => ({
-              workspaceId, owner,
-              revision: previous?.workspaceId === workspaceId && previous.owner === owner ? previous.revision + 1 : 1,
-            }));
-            result = await invoke();
-          }
-        }
-        if (!isCurrent()) {
-          return {
-            outcome: 'cancelled',
-            message: t('remoteWorkspace.server.operationCancelled', { action: actionLabel }),
-          };
-        }
-        if (result.kind === 'unsupported') {
-          return {
-            outcome: 'failed',
-            message: t('remoteWorkspace.server.emptyUnavailableTitle'),
-          };
-        }
-        if (result.kind === 'unavailable') {
-          return {
-            outcome: 'unknown',
-            message: t('remoteWorkspace.server.operationUnknown'),
-          };
-        }
-        if (result.kind === 'rejected') {
-          return {
-            outcome: 'failed',
-            message:
-              result.message ??
-              t('remoteWorkspace.server.operationFailed', { action: actionLabel }),
-          };
-        }
-
-        report({ message: t('remoteWorkspace.server.operationRunning', { action: actionLabel }) });
-        const startedAt = Date.now();
-        let sentEvents = 0;
-        while (isCurrent() && Date.now() - startedAt < SERVER_OPERATION_TIMEOUT_MS) {
-          const viewResult = await bridge.serverOperation({
-            workspaceId,
-            operationId: result.operationId,
-          });
-          if (!isCurrent()) {
-            return {
-              outcome: 'cancelled',
-              message: t('remoteWorkspace.server.operationCancelled', { action: actionLabel }),
-            };
-          }
-          if (viewResult.kind === 'unsupported') {
-            return {
-              outcome: 'failed',
-              message: t('remoteWorkspace.server.emptyUnavailableTitle'),
-            };
-          }
-          if (viewResult.kind === 'unavailable') {
-            return {
-              outcome: 'unknown',
-              message: t('remoteWorkspace.server.operationReadFailed'),
-            };
-          }
-          const operation: PsbWorkspaceServerOperation = viewResult.view;
-          const parsed: PsbWorkspaceServerOperationResult | null =
-            readPsbWorkspaceServerOperationResult(operation.result);
-          // Unity 地址只认随后 read 回来的 status：动作回执里的 status 不作为展示事实。
-          const addressAction = action === 'set-unity-address' || action === 'clear-unity-address';
-          if (parsed && !addressAction) applyStatus(parsed.status);
-
-          const percent = operation.progress?.percent;
-          if (typeof percent === 'number') {
-            report({
-              progress: {
-                value: percent,
-                total: 100,
-                label: operation.progress?.step ?? actionLabel,
-              },
-            });
-          }
-          if (operation.progress?.text) report({ message: operation.progress.text });
-          if (operation.progressEvents.length > sentEvents) {
-            for (const event of operation.progressEvents.slice(sentEvents)) {
-              const line = event.text ?? event.step;
-              if (line) report({ log: line });
-            }
-            sentEvents = operation.progressEvents.length;
-          }
-
-          if (isWorkspaceServerTerminal(operation.state)) {
-            switch (operation.state) {
-              case 'succeeded': {
-                // PSB 用户级失败也走 done：操作通道 succeeded，但 status.state==='failed'
-                // 或 errorZh 非空。此时不能按成功关窗/弹成功 toast。
-                const failed =
-                  (parsed?.errorZh !== null && parsed?.errorZh !== undefined) ||
-                  parsed?.status.state === 'failed';
-                if (failed) {
-                  return {
-                    outcome: 'failed',
-                    message:
-                      parsed?.errorZh ??
-                      parsed?.resultZh ??
-                      t('remoteWorkspace.server.operationFailed', { action: actionLabel }),
-                  };
-                }
-                return {
-                  outcome: 'succeeded',
-                  message:
-                    parsed?.resultZh ??
-                    parsed?.errorZh ??
-                    t('remoteWorkspace.server.operationSucceeded', { action: actionLabel }),
-                };
-              }
-              case 'failed':
-                return {
-                  outcome: 'failed',
-                  message:
-                    operation.errorZh ??
-                    parsed?.errorZh ??
-                    t('remoteWorkspace.server.operationFailed', { action: actionLabel }),
-                };
-              case 'cancelled':
-                return {
-                  outcome: 'cancelled',
-                  message: t('remoteWorkspace.server.operationCancelled', { action: actionLabel }),
-                };
-              default:
-                return {
-                  outcome: 'unknown',
-                  message: t('remoteWorkspace.server.operationUnknown'),
-                };
-            }
-          }
-          await wait(SERVER_OPERATION_POLL_MS);
-        }
-        return {
-          outcome: 'unknown',
-          message: t('remoteWorkspace.server.operationUnknown'),
-        };
-      }, actionInput.mekaReport !== undefined);
-      return pending ?? Promise.resolve(undefined);
-    },
-    [applyStatus, bridge, confirmDialog, context, t, trigger, visible, workspaceId],
-  );
+        if (!mekaCurrent() || outcome.status !== 'occupied') return false;
+        setMekaConfirmedOccupancy((previous) => ({
+          workspaceId, owner: mekaOwner, revision: (previous?.revision ?? 0) + 1,
+        }));
+        return true;
+      },
+      onSettled: () => { if (mekaCurrent()) return loadStatus(); },
+    });
+    if (result) return { outcome: result.state === 'succeeded' ? 'succeeded' as const : 'failed' as const };
+  }
 
   useEffect(() => {
-    if (!visible) return undefined;
-    if (!bridge) {
-      setReadState('unavailable');
-      return undefined;
-    }
-    if (task.busy) return undefined;
-    let cancelled = false;
+    if (!visible) return;
     const tick = () => {
-      if (!cancelled && document.visibilityState !== 'hidden') void loadStatus();
+      if (document.visibilityState !== 'hidden') void loadStatus();
     };
     tick();
-    const timer = window.setInterval(tick, SERVER_STATUS_REFRESH_MS);
-    const onFocus = () => tick();
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') tick();
-    };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', tick);
+    document.addEventListener('visibilitychange', tick);
     return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', tick);
+      document.removeEventListener('visibilitychange', tick);
     };
-  }, [bridge, loadStatus, task.busy, visible]);
-
-  const refresh = useCallback(async (): Promise<void> => {
-    await loadStatus();
-  }, [loadStatus]);
+  }, [loadStatus, visible]);
 
   return {
     bridgeAvailable: bridge !== null,
-    readState,
-    status,
-    readErrorZh,
-    busy: task.busy,
+    readState, status, readErrorZh, busy,
     mekaOccupancyRevision: mekaConfirmedOccupancy?.workspaceId === workspaceId && mekaConfirmedOccupancy.owner === mekaOwner
       ? mekaConfirmedOccupancy.revision : 0,
-    refresh,
+    refresh: loadStatus,
     runAction,
-    dialog: task.dialog,
+    mekaActionBusy,
   };
 }

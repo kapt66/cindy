@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Globe, Lock, LockOpen } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -21,7 +21,6 @@ import {
   type PsbWorkspaceAdminContext,
 } from '../../../../shared/psb-workspace-admin';
 import { tryGetPsbRemoteBridge } from '../bridge';
-import { useMekaExecutionTask } from '../operations/useMekaExecutionTask';
 import { psbFailureText } from '../psbFailureText';
 import { hydrateWorkspaceVcsNotice } from '../vcs/vcsNoticeStore';
 import { tryGetPsbWorkspaceAdminBridge } from './psbWorkspaceAdminBridge';
@@ -36,7 +35,7 @@ interface RemoteWorkspaceAdminActionsProps {
 export function RemoteWorkspaceAdminActions(props: RemoteWorkspaceAdminActionsProps) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const mekaScopeKey = JSON.stringify([owner.dataOwnerId, owner.generation, props.context.workspaceId]);
-  return <MekaRemoteWorkspaceAdminActions key={mekaScopeKey} mekaOwner={owner} mekaScopeKey={mekaScopeKey} {...props} />;
+  return <MekaRemoteWorkspaceAdminActions key={mekaScopeKey} mekaOwner={owner} {...props} />;
 }
 
 async function hydrateMekaAdminActionNotice(workspaceId: string, isCurrent: () => boolean) {
@@ -53,18 +52,11 @@ async function hydrateMekaAdminActionNotice(workspaceId: string, isCurrent: () =
 }
 
 function MekaRemoteWorkspaceAdminActions({
-  context, onChanged, visible = true, mekaOwner, mekaScopeKey,
-}: RemoteWorkspaceAdminActionsProps & { mekaOwner: DataOwnerGeneration; mekaScopeKey: string }) {
+  context, onChanged, visible = true, mekaOwner,
+}: RemoteWorkspaceAdminActionsProps & { mekaOwner: DataOwnerGeneration }) {
   const { t } = useTranslation();
   const bridge = tryGetPsbWorkspaceAdminBridge();
-  const mekaOccupy = useMekaExecutionTask({
-    scopeKey: `${mekaScopeKey}:occupy`, presentation: 'silent', visible,
-    title: t('remoteWorkspace.admin.actionOccupy'),
-  });
-  const mekaWeb = useMekaExecutionTask({
-    scopeKey: `${mekaScopeKey}:web`, presentation: 'silent', visible,
-    title: t('remoteWorkspace.admin.actionOpenWeb'),
-  });
+  const [mekaAction, setMekaAction] = useState<'occupy' | 'web' | null>(null);
   const mekaInFlight = useRef(false);
   const mekaVisibility = useRef<object | null>(null);
   const mekaCurrent = useRef({ context, onChanged });
@@ -76,7 +68,7 @@ function MekaRemoteWorkspaceAdminActions({
   const releaseButton = useRef<HTMLButtonElement>(null);
   const webButton = useRef<HTMLButtonElement>(null);
   const release = useMekaWorkspaceRelease({
-    context, visible, onChanged, restoreFocusTarget: () => releaseButton.current ?? webButton.current,
+    context, visible, onChanged,
   });
   const releaseRunning = release.running;
   const showRelease = context.occupancy.byMe || releaseRunning;
@@ -87,65 +79,52 @@ function MekaRemoteWorkspaceAdminActions({
     return false;
   }
 
-  function runAction(kind: 'occupy' | 'web') {
+  async function runAction(kind: 'occupy' | 'web') {
     const presentation = mekaVisibility.current;
-    if (!bridge || !presentation || mekaInFlight.current || mekaOccupy.busy || mekaWeb.busy ||
+    if (!bridge || !presentation || mekaInFlight.current ||
         release.busy || !isDataOwnerGenerationCurrent(mekaOwner)) return;
     if (kind === 'occupy' && !mekaOccupancyAllowed(context)) return;
     const isCurrent = () => mekaVisibility.current === presentation &&
       document.visibilityState !== 'hidden' && isDataOwnerGenerationCurrent(mekaOwner);
-    const task = kind === 'occupy' ? mekaOccupy : mekaWeb;
     mekaInFlight.current = true;
-    const pending = task.trigger(async () => {
-      try {
-        if (!isCurrent()) return { outcome: 'cancelled' };
-        if (kind === 'occupy' && !mekaOccupancyAllowed(mekaCurrent.current.context)) {
-          return { outcome: 'failed' };
-        }
-        const input = { workspaceId: context.workspaceId };
-        if (kind === 'web') {
-          await bridge.openWebWorkspace(input);
-        } else {
-          await bridge.occupyWorkspace(input);
-          if (isCurrent()) await hydrateMekaAdminActionNotice(context.workspaceId, isCurrent);
-          if (isCurrent()) await mekaCurrent.current.onChanged();
-          if (isCurrent()) toast.success(t('remoteWorkspace.admin.actionOccupyDone'));
-        }
-        return { outcome: 'succeeded' };
-      } catch (error) {
-        const ipc = extractIpcError(error);
-        const descriptor = ipc && psbFailureDescriptorForIpcCode(ipc.code);
-        const outcome = !descriptor || ipc?.code === 'PSB_UNREACHABLE' ? 'unknown' : 'failed';
-        if (kind === 'web' && (ipc?.code === 'PSB_NOT_FOUND' || ipc?.code === 'NOT_FOUND')) {
-          if (isCurrent()) toast.error(t('remoteWorkspace.admin.staleMissingTitle'));
-          return { outcome: 'failed' };
-        }
-        if (kind === 'occupy' && descriptor?.noticeCode && isCurrent()) {
-          const notice = await hydrateMekaAdminActionNotice(context.workspaceId, isCurrent);
-          if (notice?.code === descriptor.noticeCode) return { outcome };
-        }
-        const key = descriptor?.messageKey;
-        if (isCurrent()) {
-          toast.error(key === 'remoteWorkspace.error.occupiedByOther' ? psbFailureText(t, error)
-            : key ? t(key) : t('remoteWorkspace.error.unknown'));
-        }
-        return { outcome };
+    setMekaAction(kind);
+    try {
+      if (!isCurrent()) return;
+      if (kind === 'occupy' && !mekaOccupancyAllowed(mekaCurrent.current.context)) return;
+      const input = { workspaceId: context.workspaceId };
+      if (kind === 'web') {
+        await bridge.openWebWorkspace(input);
+        return;
       }
-    });
-    const releaseSlot = () => { mekaInFlight.current = false; };
-    if (pending) void pending.then(releaseSlot, releaseSlot);
-    else releaseSlot();
+      await bridge.occupyWorkspace(input);
+      if (isCurrent()) await hydrateMekaAdminActionNotice(context.workspaceId, isCurrent);
+      if (isCurrent()) await mekaCurrent.current.onChanged();
+      if (isCurrent()) toast.success(t('remoteWorkspace.admin.actionOccupyDone'));
+    } catch (error) {
+      if (!isCurrent()) return;
+      const ipc = extractIpcError(error);
+      const descriptor = ipc && psbFailureDescriptorForIpcCode(ipc.code);
+      if (kind === 'web' && (ipc?.code === 'PSB_NOT_FOUND' || ipc?.code === 'NOT_FOUND')) {
+        toast.error(t('remoteWorkspace.admin.staleMissingTitle'));
+        return;
+      }
+      if (kind === 'occupy' && descriptor?.noticeCode) {
+        const notice = await hydrateMekaAdminActionNotice(context.workspaceId, isCurrent);
+        if (notice?.code === descriptor.noticeCode) return;
+      }
+      const key = descriptor?.messageKey;
+      if (isCurrent()) toast.error(key === 'remoteWorkspace.error.occupiedByOther' ? psbFailureText(t, error)
+        : key ? t(key) : t('remoteWorkspace.error.unknown'));
+    } finally {
+      mekaInFlight.current = false;
+      setMekaAction(null);
+    }
   }
 
   async function startMekaRelease() {
-    if (!mekaVisibility.current || mekaInFlight.current || mekaOccupy.busy || mekaWeb.busy ||
+    if (!mekaVisibility.current || mekaInFlight.current ||
         !isDataOwnerGenerationCurrent(mekaOwner)) return;
-    mekaInFlight.current = true;
-    try {
-      await release.start();
-    } finally {
-      mekaInFlight.current = false;
-    }
+    await release.start();
   }
 
   return (
@@ -160,7 +139,7 @@ function MekaRemoteWorkspaceAdminActions({
           className="[@container(max-width:320px)]:px-1"
           loading={release.busy}
           allowWhileLoading
-          disabled={mekaOccupy.busy || mekaWeb.busy}
+          disabled={!release.available || mekaAction !== null}
           onClick={() => void startMekaRelease()}
         >
           <LockOpen size={13} className="[@container(max-width:320px)]:hidden" aria-hidden />
@@ -173,9 +152,9 @@ function MekaRemoteWorkspaceAdminActions({
           compact
           variant="secondary"
           tone="quiet"
-          loading={mekaOccupy.busy}
-          disabled={mekaWeb.busy || release.busy}
-          onClick={() => runAction('occupy')}
+          loading={mekaAction === 'occupy'}
+          disabled={mekaAction === 'web' || release.busy}
+          onClick={() => void runAction('occupy')}
         >
           <Lock size={13} aria-hidden />
           {t('remoteWorkspace.admin.actionOccupy')}
@@ -191,14 +170,13 @@ function MekaRemoteWorkspaceAdminActions({
           tone="quiet"
           className="w-7 px-0"
           aria-label={t('remoteWorkspace.admin.actionOpenWeb')}
-          loading={mekaWeb.busy}
-          disabled={mekaOccupy.busy || release.busy}
-          onClick={() => runAction('web')}
+          loading={mekaAction === 'web'}
+          disabled={mekaAction === 'occupy' || release.busy}
+          onClick={() => void runAction('web')}
         >
           <Globe size={14} aria-hidden />
         </Button>
       </Tip>
-      {release.dialog}
     </div>
   );
 }

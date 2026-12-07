@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createIpcError } from '../../shared/ipc-errors.js';
 import {
   MEKA_WORKSPACE_RELEASE_MODES,
   MEKA_WORKSPACE_RELEASE_RESOURCE_KINDS,
@@ -226,6 +227,12 @@ function mekaReleaseSameRun(left: MekaReleaseSnapshot, right: MekaReleaseSnapsho
     left.release?.state === right.release?.state && left.release?.mode === right.release?.mode;
 }
 
+function mekaReleaseResourceFacts(snapshot: MekaReleaseSnapshot) {
+  const signature = (items: readonly MekaWorkspaceReleaseResource[]) =>
+    items.map(({ kind, state, count }) => JSON.stringify([kind, state, count])).sort();
+  return JSON.stringify([signature(snapshot.release?.resources ?? []), signature(snapshot.residuals)]);
+}
+
 function mekaReleaseMode(snapshot: MekaReleaseSnapshot): MekaWorkspaceReleaseRun['mode'] | null {
   if (snapshot.release?.state === 'running') return null;
   if (snapshot.occupancy.canRelease) return snapshot.occupancy.isMine ? 'release' : 'admin-release';
@@ -305,11 +312,44 @@ export function createMekaWorkspaceRelease(transport: MekaReleaseTransport) {
       const previous = scope.confirmation;
       if (previous && previous.expiresAt > Date.now() && mekaReleaseSameRun(previous.snapshot, snapshot) &&
           mekaReleaseSameLock(previous.snapshot.occupancy, snapshot.occupancy) &&
+          mekaReleaseResourceFacts(previous.snapshot) === mekaReleaseResourceFacts(snapshot) &&
           mekaReleaseMode(previous.snapshot) === mekaReleaseMode(snapshot)) {
         return { ...snapshot, confirmationId: previous.id };
       }
       scope.confirmation = { id: randomUUID(), expiresAt: Date.now() + MEKA_CONFIRMATION_TTL_MS, snapshot };
       return { ...snapshot, confirmationId: scope.confirmation.id };
+    },
+
+    async prepareMekaTaskRelease(input: ReleaseMekaWorkspaceWithTeardownRequest) {
+      const key = transport.scope(input.workspaceId);
+      const scope = key ? scopes.get(key) : undefined;
+      const confirmation = scope?.confirmation;
+      const stale = () => createIpcError('PRECONDITION_FAILED', 'MEKA_TASK_CONFIRMATION_STALE');
+      const mode = input.expected.personId === null ? 'reconcile' : 'release';
+      if (!key || !scope || !confirmation || confirmation.id !== input.confirmationId ||
+          !mekaReleaseSameLock(confirmation.snapshot.occupancy, input.expected) ||
+          mekaReleaseMode(confirmation.snapshot) !== mode) throw stale();
+      const current = () => transport.scope(input.workspaceId) === key && !scope.attempt &&
+        scopes.get(key) === scope && scope.confirmation === confirmation && confirmation.expiresAt > Date.now();
+      if (!current()) throw stale();
+      const snapshot = await readMekaReleaseSnapshot(input.workspaceId, current);
+      if (snapshot.kind !== 'ready' || !mekaReleaseSameLock(snapshot.occupancy, input.expected) ||
+          !mekaReleaseSameRun(confirmation.snapshot, snapshot) || mekaReleaseMode(snapshot) !== mode ||
+          mekaReleaseResourceFacts(confirmation.snapshot) !== mekaReleaseResourceFacts(snapshot) ||
+          !current()) throw stale();
+      const attempt = { phase: 'unknown', snapshot } as const;
+      return {
+        canSend() {
+          if (!current()) return false;
+          scope.confirmation = null;
+          // A lost receipt must not authorize a second write against the same occupancy and run.
+          scope.attempt = attempt;
+          return true;
+        },
+        mekaOnRejected() {
+          if (scope.attempt === attempt) delete scope.attempt;
+        },
+      };
     },
 
     async releaseMekaWorkspaceWithTeardown(input: ReleaseMekaWorkspaceWithTeardownRequest):

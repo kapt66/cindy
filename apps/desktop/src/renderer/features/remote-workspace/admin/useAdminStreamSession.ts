@@ -59,15 +59,6 @@ import type { TFunction } from 'i18next';
 import { toast } from '@/lib/toast';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 
-import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import {
-  confirmAndOccupyPsbWorkspaceDetailed,
-  isPsbOccupyRequiredFailure,
-} from '../occupyRequired';
-import type {
-  MekaExecutionTaskResult,
-  MekaExecutionTaskRun,
-} from '../operations/useMekaExecutionTask';
 import {
   readPsbAdminStreamStatus,
   type PsbWorkspaceAdminStreamStatus,
@@ -76,12 +67,7 @@ import {
   psbFailureMessageKeyForIpcCode,
   type PsbStreamEvent,
 } from '../../../../shared/psb-remote-workspace';
-import { extractIpcError } from '@/utils/ipcError';
-import {
-  psbFailureText,
-  psbStreamAccessFailureNotice,
-  type PsbStreamAccessFailureState,
-} from '../psbFailureText';
+import { psbFailureText } from '../psbFailureText';
 import { canManuallyStartPsbStream, shouldReleasePsbStreamOnLeave } from './psbStreamLifecycle';
 import {
   normalizeWorkspaceAdminStreamStart,
@@ -104,14 +90,6 @@ export function adminStreamPhaseConnected(phase: AdminStreamPhase): boolean {
   return phase === 'connecting' || phase === 'waiting-frame' || phase === 'streaming';
 }
 
-/**
- * `starting` 竞态的自动重试间隔（约 2s）。
- *
- * 只在「工作区访问正在启动」时用一次：Unity / 虚拟桌面通常几秒内就就绪，用户点「启动」后干等
- * 不如自动再试一次；不循环（第二次仍失败就停在可行动文案上，由用户决定）。
- */
-export const STARTING_RETRY_DELAY_MS = 2_000;
-
 /** 首帧 watchdog：订阅建立后这么久还没有任何帧，读一次状态确认绑定是否还有效。 */
 export const FIRST_FRAME_TIMEOUT_MS = 20_000;
 
@@ -129,11 +107,6 @@ export interface StreamFailureBanner {
   readonly text: string;
   /** PSB 原文（诊断行；`null` = 没有 / 与正文重复）。 */
   readonly detail: string | null;
-  /** 横幅归属的状态（只有「没有 running 桌面访问」三档会有值）。 */
-  readonly accessState?: PsbStreamAccessFailureState | null;
-  /** 是否给「在网页启动访问」按钮（`starting` / `stopping` 的正确动作是等）。 */
-  readonly offerOpenWeb?: boolean;
-  readonly mekaPrerequisiteKey?: string;
 }
 
 interface StreamSessionState {
@@ -229,34 +202,21 @@ function eventFailureMessage(
     const localized = t(key, { defaultValue: '' });
     if (localized) return localized;
   }
-  const message = failure.message?.trim();
-  if (message) return message;
+  if (failure.code === 'PSB_STREAM_UNREACHABLE') return t('remoteWorkspace.error.unreachable');
+  const reason = psbFailureMessageKeyForIpcCode(failure.code);
+  if (reason) return t(reason);
   return t('remoteWorkspace.error.unknown');
-}
-
-function mekaAdminStreamFailureMessage(t: TFunction, code?: string): string {
-  if (code === 'PSB_STREAM_UNREACHABLE') return t('remoteWorkspace.error.unreachable');
-  const key = code && psbFailureMessageKeyForIpcCode(code);
-  if (key === 'remoteWorkspace.error.occupiedByOther') return t('remoteWorkspace.error.workspaceOccupied');
-  return key ? t(key) : t('remoteWorkspace.error.unknown');
 }
 
 export interface AdminStreamSessionInput {
   readonly bridge: PsbWorkspaceAdminBridge | null;
   readonly workspaceId: string;
-  /**
-   * 工作区显示名（确认占用弹窗用；`null` = 还不知道名字，用中性标题）。
-   *
-   * 名字来自 `adminContext.title`（页头同源），这里不让 hook 再读一遍上下文。
-   */
-  readonly workspaceName?: string | null;
   /** stale 时启动 / 停止的可行动原因 key（`null` = 工作区事实可用）。 */
   readonly blockedActionKey: string | null;
   /** 当前 PSB 观看端绑定（`context.viewerSessionId`）：跨窗口 stop / 重绑时用来回 `idle`。 */
   readonly contextViewerSessionId: string | null;
   /** 页签是否可见（不可见时释放观看名额；可见也不自动开播）。 */
   readonly visible: boolean;
-  readonly confirmMekaOccupancy: (confirm: () => Promise<boolean>) => Promise<boolean>;
   /** 首帧到达（组件送进播放器 + 计数）。 */
   readonly onFrame: (payload: ArrayBuffer) => void;
   /** 清画面（停止 / closed / 错误 / 卸载前的本端复位；不碰远端）。 */
@@ -272,12 +232,10 @@ export interface AdminStreamSession {
   readonly closedNote: string | null;
   /** 本工作区观看端绑定会话 id（用于过滤串流事件；未知时 `null`）。 */
   readonly viewerSessionIdRef: RefObject<string | null>;
-  readonly start: MekaExecutionTaskRun;
+  readonly start: () => Promise<void>;
   readonly reportMekaFramePainted: () => void;
   /** 用户显式停止 / 页签不可见释放（幂等）。 */
   readonly stop: () => void;
-  /** 「在网页启动访问」：复用既有 `openWebWorkspace`，失败时把真实原因写回横幅。 */
-  readonly openWebForAccess: () => void;
   /** 输入通道发送失败：节流提示 + 回 `idle`（画面已不可用）。 */
   readonly reportInputError: (error: unknown) => void;
   /** 播放器自身失败（WebCodecs 不可用 / 解码错误）：进入本轮错误态。 */
@@ -285,7 +243,7 @@ export interface AdminStreamSession {
 }
 
 export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStreamSession {
-  const { bridge, workspaceId, blockedActionKey, contextViewerSessionId, visible, confirmMekaOccupancy } = input;
+  const { bridge, workspaceId, blockedActionKey, contextViewerSessionId, visible } = input;
   const [state, dispatch] = useReducer(reduceSession, INITIAL_STATE);
   const lifecycleRef = useRef(INITIAL_STATE);
   const mountedRef = useRef(true);
@@ -295,29 +253,9 @@ export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStre
   mekaVisibleRef.current = visible;
   const mekaCurrent = useCallback(() =>
     mountedRef.current && isDataOwnerGenerationCurrent(ownerRef.current), []);
-  const mekaRunRef = useRef<{
-    readonly report: Parameters<MekaExecutionTaskRun>[0]['report'];
-    readonly resolve: (result: MekaExecutionTaskResult) => void;
-    frameDeadline: number | null;
-    awaitingFrame: boolean;
-  } | null>(null);
   const stoppingRef = useRef(false);
   const viewerSessionIdRef = useRef<string | null>(contextViewerSessionId);
-  /** `starting` 自动重试定时器（卸载 / 再次点击 / 停止时清掉）。 */
-  const retryTimerRef = useRef<number | null>(null);
-  /** 本次用户点「启动」是否已经自动重试过（每轮用户操作最多一次）。 */
-  const retriedStartingRef = useRef(false);
   const lastInputFailureAtRef = useRef(0);
-  /**
-   * 「需要占用」确认框（2026-11-27 用户复测：main 的占用闸门不再替用户占用）。
-   *
-   * 用**可选**读法：管理页也能被裸渲染（单测 / 旧壳），没有 Provider 时降级为「不给确认框、
-   * 按普通失败展示」，而不是抛错整页崩。
-   */
-  const confirmDialog = useOptionalConfirmDialog();
-  /** 工作区显示名（确认框标题）；`null` 时用中性标题，不编造名字。 */
-  const workspaceNameRef = useRef(input.workspaceName ?? '');
-  workspaceNameRef.current = input.workspaceName ?? '';
 
   /** 回调经 ref 取最新：事件订阅 / 定时器不因闭包或依赖变化重挂。 */
   const onFrameRef = useRef(input.onFrame);
@@ -326,8 +264,6 @@ export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStre
   onClearPictureRef.current = input.onClearPicture;
   const translateRef = useRef(input.translate);
   translateRef.current = input.translate;
-  /** 「在网页启动访问」（toast 的动作按钮用；实现定义在下方，经 ref 取最新版本）。 */
-  const openWebRef = useRef<(() => void) | null>(null);
   /** 卸载 / 相位检查后仍要能派发（mounted 令牌统一在派发处判）。 */
   const emit = useCallback(
     (action: StreamSessionAction) => {
@@ -338,37 +274,11 @@ export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStre
     [mekaCurrent],
   );
 
-  const reportMekaStage = useCallback((stage: string, text: string) => {
-    if (!mekaCurrent()) return;
-    mekaRunRef.current?.report({ rows: [{ id: stage, stage: text }], log: text });
-  }, [mekaCurrent]);
-
-  const finishMekaStart = useCallback((outcome: MekaExecutionTaskResult['outcome'], message: string) => {
-    const run = mekaRunRef.current;
-    if (!run) return false;
-    mekaRunRef.current = null;
-    if (run.frameDeadline !== null) window.clearTimeout(run.frameDeadline);
-    if (mekaCurrent()) run.report({ log: message });
-    run.resolve({ outcome, message });
-    return true;
-  }, [mekaCurrent]);
-
   const reportMekaFramePainted = useCallback(() => {
     if (!mekaCurrent() || !mekaVisibleRef.current || stoppingRef.current) return;
     const phase = lifecycleRef.current.phase;
-    if (phase !== 'connecting' && phase !== 'waiting-frame') return;
-    emit({ type: 'frame' });
-    if (mekaRunRef.current?.awaitingFrame && viewerSessionIdRef.current) {
-      finishMekaStart('succeeded', translateRef.current()('remoteWorkspace.session.streamLive'));
-    }
-  }, [emit, finishMekaStart, mekaCurrent]);
-
-  const clearStartingRetry = useCallback(() => {
-    if (retryTimerRef.current !== null) {
-      window.clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
-    }
-  }, []);
+    if (phase === 'connecting' || phase === 'waiting-frame') emit({ type: 'frame' });
+  }, [emit, mekaCurrent]);
 
   /**
    * 本轮失败用 **toast** 呈现（2026-11-27 用户口径：临时提示不得占布局）。
@@ -386,21 +296,10 @@ export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStre
     (failure: {
       readonly text: string;
       readonly detail?: string | null;
-      readonly offerOpenWeb?: boolean;
     }) => {
       const t = translateRef.current();
       const detail = failure.detail?.trim();
       const message = detail && detail !== failure.text ? `${failure.text}\n${detail}` : failure.text;
-      // 只有「在网页启动访问」这一档需要动作按钮：没有动作时不传第二个参数（调用点断言更干净）。
-      if (failure.offerOpenWeb === true) {
-        toast.error(message, {
-          action: {
-            label: t('remoteWorkspace.admin.streamAccessOpenWeb'),
-            onClick: () => openWebRef.current?.(),
-          },
-        });
-        return;
-      }
       toast.error(message);
     },
     [],
@@ -432,161 +331,42 @@ export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStre
 
   /* -------------------------------- 启动 -------------------------------- */
 
-  const startAttempt = useCallback(
-    async (run: NonNullable<typeof mekaRunRef.current>, options?: {
-      readonly resume?: boolean;
-    }) => {
-      const t = translateRef.current();
-      const ownsRun = () => mekaCurrent() && mekaRunRef.current === run;
-      const canContinue = () => ownsRun() && mekaVisibleRef.current && document.visibilityState !== 'hidden';
-      const fail = (failure: StreamFailureBanner) => {
-        if (!ownsRun()) return;
-        emit({ type: 'start-failed', failure });
-        finishMekaStart('failed', failure.text);
-      };
-      if (!canContinue() || !bridge) {
-        finishMekaStart('cancelled', t('remoteWorkspace.session.streamIdle'));
-        return;
-      }
-      if (blockedActionKey) {
-        fail({ text: t(blockedActionKey), detail: null });
-        return;
-      }
-
-      emit({ type: 'start-request' });
-      reportMekaStage('access', t('remoteWorkspace.admin.streamAccessStarting'));
-      try {
-        const next = normalizeWorkspaceAdminStreamStatus(
-          await bridge.adminStreamStatus({ workspaceId }),
-        );
-        if (!canContinue()) {
-          if (ownsRun()) {
-            emit({ type: 'remote-stopped' });
-            finishMekaStart('cancelled', t('remoteWorkspace.session.streamIdle'));
-          }
-          return;
-        }
-        if (next) emit({ type: 'status', status: next });
-        if (next && !next.capability) {
-          fail({ text: t('remoteWorkspace.session.streamUnsupported'), detail: null });
-          return;
-        }
-        mekaStartDispatchedRef.current = true;
-        const receipt = await bridge.adminStreamStart({ workspaceId });
-        if (!ownsRun()) return;
-        mekaStartDispatchedRef.current = false;
-        const started = normalizeWorkspaceAdminStreamStart(receipt);
-        if (!started || receipt.workspaceId !== workspaceId) {
-          fail({ text: t('remoteWorkspace.error.unknown'), detail: null });
-          return;
-        }
-        viewerSessionIdRef.current = started.viewerSessionId;
-        run.awaitingFrame = true;
-        emit({ type: 'start-accepted', status: started.status });
-        reportMekaStage('waiting-frame', t('remoteWorkspace.session.streamWaiting'));
-        run.frameDeadline = window.setTimeout(() => {
-          if (!ownsRun() || !run.awaitingFrame) return;
-          const nowT = translateRef.current();
-          finishMekaStart('unknown', `${nowT('mekaWorkspaceVcs.execution.state.unknown')} — ${nowT('remoteWorkspace.session.streamWaiting')}`);
-        }, FIRST_FRAME_TIMEOUT_MS);
-      } catch (rawFailure) {
-        if (!ownsRun()) return;
-        mekaStartDispatchedRef.current = false;
-        if (!canContinue()) {
-          emit({ type: 'remote-stopped' });
-          finishMekaStart('cancelled', t('remoteWorkspace.session.streamIdle'));
-          return;
-        }
-        const code = extractIpcError(rawFailure)?.code;
-        const messageKey = code ? psbFailureMessageKeyForIpcCode(code) : null;
-        if (messageKey && (code === 'PSB_UNITY_VERSION_UNSET' || code === 'PSB_WORKSPACE_NOT_READY')) {
-          fail({ text: t(messageKey), detail: null, mekaPrerequisiteKey: messageKey });
-          return;
-        }
-        if (!options?.resume && isPsbOccupyRequiredFailure(rawFailure) && confirmDialog) {
-          reportMekaStage('occupancy', t('remoteWorkspace.error.occupyRequired'));
-          const outcome = await confirmAndOccupyPsbWorkspaceDetailed({
-            t,
-            confirm: (copy) => confirmMekaOccupancy(async () => {
-              const confirmed = await confirmDialog.confirm(copy);
-              return confirmed && canContinue();
-            }).then((confirmed) => confirmed && canContinue()),
-            bridge,
-            workspaceId,
-            workspaceName: workspaceNameRef.current,
-          }).catch(() => ({ status: 'failed' as const, error: null }));
-          if (!ownsRun()) return;
-          if (outcome.status === 'declined' || !canContinue()) {
-            emit({ type: 'stopped', failure: null });
-            finishMekaStart('cancelled', t('mekaWorkspaceVcs.execution.state.cancelled'));
-            return;
-          }
-          if (outcome.status === 'occupied') {
-            reportMekaStage('occupied', t('remoteWorkspace.admin.actionOccupyDone'));
-            void startRef.current(run, { ...options, resume: true });
-            return;
-          }
-          fail({ text: mekaAdminStreamFailureMessage(t, extractIpcError(outcome.error)?.code), detail: null });
-          return;
-        }
-        const notice = psbStreamAccessFailureNotice(t, rawFailure);
-        if (notice) {
-          if (notice.state === 'starting' && notice.retryOnce && !retriedStartingRef.current) {
-            retriedStartingRef.current = true;
-            reportMekaStage('access-retry', notice.text);
-            retryTimerRef.current = window.setTimeout(() => {
-              retryTimerRef.current = null;
-              if (ownsRun()) void startRef.current(run, options);
-            }, STARTING_RETRY_DELAY_MS);
-            return;
-          }
-          fail({ text: notice.text, detail: null, offerOpenWeb: notice.offerOpenWeb });
-          return;
-        }
-        fail({
-          text: t('remoteWorkspace.session.streamFailed', {
-            message: mekaAdminStreamFailureMessage(t, code),
-          }),
-          detail: null,
-        });
-      }
-    },
-    [
-      blockedActionKey,
-      bridge,
-      confirmDialog,
-      confirmMekaOccupancy,
-      emit,
-      finishMekaStart,
-      mekaCurrent,
-      reportMekaStage,
-      workspaceId,
-    ],
-  );
-  const startRef = useRef(startAttempt);
-  startRef.current = startAttempt;
-
-  const start = useCallback<MekaExecutionTaskRun>(({ report }) => {
-    const t = translateRef.current();
+  const start = useCallback(async () => {
     const phase = lifecycleRef.current.phase;
-    if (!mekaCurrent() || stoppingRef.current || phase === 'starting' ||
-        phase === 'stopping' || adminStreamPhaseConnected(phase)) {
-      return Promise.resolve({ outcome: 'cancelled', message: t('mekaWorkspaceVcs.execution.state.cancelled') });
+    if (!bridge || !mekaCurrent() || !mekaVisibleRef.current || stoppingRef.current ||
+      phase === 'starting' || phase === 'stopping' || adminStreamPhaseConnected(phase)) return;
+    const t = translateRef.current();
+    if (blockedActionKey) return;
+    emit({ type: 'start-request' });
+    mekaStartDispatchedRef.current = true;
+    try {
+      const receipt = await bridge.adminStreamStart({ workspaceId, mekaViewerOnly: true });
+      if (!mekaCurrent() || lifecycleRef.current.phase !== 'starting') return;
+      if (!mekaVisibleRef.current) {
+        releaseOwnership();
+        emit({ type: 'remote-stopped' });
+        return;
+      }
+      const started = normalizeWorkspaceAdminStreamStart(receipt);
+      if (!started || receipt.workspaceId !== workspaceId) throw new Error(t('remoteWorkspace.error.unknown'));
+      viewerSessionIdRef.current = started.viewerSessionId;
+      emit({ type: 'start-accepted', status: started.status });
+    } catch (error) {
+      if (!mekaCurrent() || !mekaVisibleRef.current) return;
+      const failure = {
+        text: t('remoteWorkspace.session.streamFailed', { message: psbFailureText(t, error) }),
+        detail: null,
+      };
+      emit({ type: 'start-failed', failure });
+      showFailureToast(failure);
+    } finally {
+      mekaStartDispatchedRef.current = false;
     }
-    retriedStartingRef.current = false;
-    clearStartingRetry();
-    return new Promise<MekaExecutionTaskResult>((resolve) => {
-      const run = { report, resolve, frameDeadline: null, awaitingFrame: false };
-      mekaRunRef.current = run;
-      void startRef.current(run);
-    });
-  }, [clearStartingRetry, mekaCurrent]);
-
-  /* -------------------------------- 停止 -------------------------------- */
+  }, [blockedActionKey, bridge, emit, mekaCurrent, releaseOwnership, showFailureToast, workspaceId]);
 
   const stopInternal = useCallback(
     async (options: { readonly updateUi: boolean }): Promise<void> => {
-      clearStartingRetry();
+
       if (!bridge || stoppingRef.current) return;
       const phase = lifecycleRef.current.phase;
       if (phase === 'idle' || phase === 'error' || phase === 'stopping') {
@@ -606,20 +386,17 @@ export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStre
           text: translateRef.current()('remoteWorkspace.session.stopFailed'),
           detail: null,
         };
-        if (mekaCurrent() && !mekaRunRef.current) showFailureToast(failure);
+        if (mekaCurrent()) showFailureToast(failure);
       } finally {
         stoppingRef.current = false;
         if (mekaCurrent()) {
           resetViewer();
           if (options.updateUi) emit({ type: 'stopped', failure });
-          finishMekaStart(
-            failure ? 'unknown' : 'cancelled',
-            failure?.text ?? translateRef.current()('mekaWorkspaceVcs.execution.state.cancelled'),
-          );
+
         }
       }
     },
-    [bridge, clearStartingRetry, emit, finishMekaStart, mekaCurrent, resetViewer, showFailureToast, workspaceId],
+    [bridge, emit, mekaCurrent, resetViewer, showFailureToast, workspaceId],
   );
 
   const stop = useCallback(() => {
@@ -670,11 +447,8 @@ export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStre
         const messageZh = event.detail?.messageZh?.trim() ?? null;
         // 观看端被 PSB 关闭是一句**临时说明**（不是本轮失败）：走中性 toast，不占布局。
         const t = translateRef.current();
-        const closed = finishMekaStart(
-          event.reason === 'client-stopped' ? 'cancelled' : 'failed',
-          t(event.reason === 'not-ready' ? 'remoteWorkspace.admin.streamReasonCaptureNotReady' : 'remoteWorkspace.session.streamIdle'),
-        );
-        if (!closed && messageZh) toast.info(messageZh);
+
+        if (messageZh) toast.info(messageZh);
         emit({ type: 'closed', note: messageZh });
         return;
       }
@@ -686,17 +460,15 @@ export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStre
       const t = translateRef.current();
       const failure: StreamFailureBanner = {
         text: t('remoteWorkspace.session.streamFailed', {
-          message: mekaRunRef.current
-            ? mekaAdminStreamFailureMessage(t, event.failure.code)
-            : eventFailureMessage(t, event.failure),
+          message: eventFailureMessage(t, event.failure),
         }),
         detail: null,
       };
       emit({ type: 'stream-error', failure });
-      if (!finishMekaStart('failed', failure.text)) showFailureToast(failure);
+      showFailureToast(failure);
     });
     // 不依赖 `t`：语言切换不能重订阅（旧实现把 t 放进依赖，切语言就重挂事件）。
-  }, [bridge, emit, finishMekaStart, mekaCurrent, releaseOwnership, resetViewer, showFailureToast]);
+  }, [bridge, emit, mekaCurrent, releaseOwnership, resetViewer, showFailureToast]);
 
   /* ----------------------- 进页读一次状态（不产错误条） ----------------------- */
 
@@ -750,19 +522,19 @@ export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStre
     // 绑定从「有」变「无 / 换成了别的观看端」：本端不再拥有这条画面（另一个窗口停止 / 重绑）。
     const ours = viewerSessionIdRef.current;
     if (contextViewerSessionId === null || (ours !== null && contextViewerSessionId !== ours)) {
-      clearStartingRetry();
+
       resetViewer();
       // 绑定已经不属于这条连接：main 的 owner 账本里本窗口这一票也必须退掉，否则最后一个
       // 窗口停止时计数不归零、流不停（2026-11-27 复审 P1）。
       releaseOwnership();
       emit({ type: 'remote-stopped' });
-      finishMekaStart('cancelled', translateRef.current()('remoteWorkspace.session.streamIdle'));
+
     }
   }, [
-    clearStartingRetry,
+
     contextViewerSessionId,
     emit,
-    finishMekaStart,
+
     releaseOwnership,
     resetViewer,
   ]);
@@ -814,22 +586,18 @@ export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStre
       lastInputFailureAtRef.current = now;
       // 输入通道失败通常意味着观看端已断：回 idle、清画面、退掉 owner，用统一失败文案说清原因。
       if (!mekaCurrent() || !adminStreamPhaseConnected(lifecycleRef.current.phase)) return;
-      clearStartingRetry();
+
       resetViewer();
       releaseOwnership();
       const failure: StreamFailureBanner = {
-        text: mekaRunRef.current
-          ? mekaAdminStreamFailureMessage(translateRef.current(), extractIpcError(error)?.code)
-          : psbFailureText(translateRef.current(), error),
+        text: psbFailureText(translateRef.current(), error),
         detail: null,
       };
       emit({ type: 'stream-error', failure });
-      if (!finishMekaStart('failed', failure.text)) showFailureToast(failure);
+      showFailureToast(failure);
     },
-    [clearStartingRetry, emit, finishMekaStart, mekaCurrent, releaseOwnership, resetViewer, showFailureToast],
+    [emit, mekaCurrent, releaseOwnership, resetViewer, showFailureToast],
   );
-
-  /* ---------------------------- 在网页启动访问 ---------------------------- */
 
   const reportFailure = useCallback(
     (text: string) => {
@@ -839,26 +607,10 @@ export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStre
       resetViewer();
       releaseOwnership();
       emit({ type: 'stream-error', failure: { text, detail: null } });
-      if (!finishMekaStart('failed', text)) showFailureToast({ text });
+      showFailureToast({ text });
     },
-    [emit, finishMekaStart, mekaCurrent, releaseOwnership, resetViewer, showFailureToast],
+    [emit, mekaCurrent, releaseOwnership, resetViewer, showFailureToast],
   );
-
-  const openWebForAccess = useCallback(() => {
-    if (!bridge || !mekaCurrent()) return;
-    void bridge.openWebWorkspace({ workspaceId }).catch((error: unknown) => {
-      if (!mekaCurrent()) return;
-      const failure: StreamFailureBanner = {
-        text: psbFailureText(translateRef.current(), error),
-        detail: null,
-      };
-      emit({ type: 'stream-error', failure });
-      showFailureToast(failure);
-    });
-  }, [bridge, emit, mekaCurrent, showFailureToast, workspaceId]);
-  // toast 上的「在网页启动访问」动作按钮经 ref 调用最新实现（toast 是命令式全局 API，
-  // 创建时只能捕获闭包；这里保证语言 / bridge 变化后仍调用当前版本）。
-  openWebRef.current = openWebForAccess;
 
   /* ------------------------------- 卸载 ------------------------------- */
 
@@ -867,8 +619,7 @@ export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStre
     return () => {
       mountedRef.current = false;
       // 只发一次释放请求，不写状态（旧实现卸载后仍有 setState 无守护）。
-      clearStartingRetry();
-      finishMekaStart('cancelled', '');
+
       if (!bridge || !isDataOwnerGenerationCurrent(ownerRef.current) || stoppingRef.current) return;
       // `starting` 也要释放：这时 `STREAM_START` 可能还在 PSB 里飞、main 尚未登记 owner，
       // 但启动一旦落定就会登记 —— main 把这次 stop 记成「启动在途的停止请求」，在启动落定时
@@ -880,7 +631,7 @@ export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStre
         /* 页面已经不在：错误留给 main 的断连兜底，这里没有可展示的地方。 */
       });
     };
-  }, [bridge, clearStartingRetry, finishMekaStart, workspaceId]);
+  }, [bridge, workspaceId]);
 
   return {
     phase: state.phase,
@@ -891,7 +642,6 @@ export function useAdminStreamSession(input: AdminStreamSessionInput): AdminStre
     start,
     reportMekaFramePainted,
     stop,
-    openWebForAccess,
     reportInputError,
     reportFailure,
   };

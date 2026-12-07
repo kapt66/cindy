@@ -6,8 +6,7 @@ import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import type { MekaVcsBranchEvent } from '../../../../shared/meka-workspace-vcs';
-import { useMekaVcsBranchExecution } from './MekaVcsBranchExecution';
+import { useMekaRemoteCommand } from '../operations/useMekaRemoteCommand';
 
 export type MekaRevisionEntry = { id: string; title?: string; author?: string; date?: string };
 export type MekaGitCheckout = { kind: 'named'; name: string } | { kind: 'detached' | 'unknown' };
@@ -27,22 +26,10 @@ export type MekaVcsRevisionRead<Result> = { kind: 'ready'; value: Result } |
 export type MekaBranchTransition = {
   expectedHead: string; expectedBranch: string | null; targetRef: string; targetOid: string;
 };
-export type MekaBranchReceipt =
-  | { kind: 'accepted'; operationId: string }
-  | { kind: 'rejected' | 'stale' | 'unknown' };
-
-type MekaBranchObservation = { kind: 'unknown' } | {
-  kind: 'receipt'; status: 'pending' | 'succeeded' | 'rejected' | 'unknown';
-  events: readonly MekaVcsBranchEvent[]; after: number; canCancel: boolean; cancelRequested: boolean;
-};
-
 export interface MekaVcsRevisionOperations {
   readonly summary: (repositoryId: string) => Promise<MekaVcsRevisionRead<MekaRevisionSummary>>;
   readonly history?: (repositoryId: string, cursor?: string) => Promise<MekaVcsRevisionRead<MekaRevisionHistory>>;
   readonly branches?: (repositoryId: string) => Promise<MekaVcsRevisionRead<MekaGitBranches>>;
-  readonly switchBranch?: (repositoryId: string, change: MekaBranchTransition) => Promise<MekaBranchReceipt>;
-  readonly receipt?: (repositoryId: string, operationId: string, after: number) => Promise<MekaBranchObservation>;
-  readonly cancelBranch?: (repositoryId: string, operationId: string) => Promise<boolean>;
 }
 
 const MEKA_HISTORY_DISPLAY_LIMIT = 200;
@@ -112,10 +99,8 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
   const historyRequest = useRef<{ key: string; epoch: number } | undefined>(undefined);
   const menuVisible = useRef(false);
   const branchTrigger = useRef<HTMLButtonElement>(null);
-  const execution = useMekaVcsBranchExecution({
-    ...options, scope: options.executionScope, authorized: options.branchAuthorized, canStartWrite: options.canSwitch,
-    restoreFocusTarget: () => branchTrigger.current,
-  });
+  const mekaBranchCommand = useMekaRemoteCommand(repositoryId
+    ? { commandId: 'workspace.vcs.switchBranch', targetKey: repositoryId } : undefined);
   const summaryCurrent = summary?.key === key ? summary.value : undefined;
   const current = summaryCurrent?.kind === 'ready' ? summaryCurrent.value : undefined;
   const currentHistory = history?.key === key ? history.value : undefined;
@@ -185,10 +170,6 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
   }, [showingHistory, enabled, canRead, summaryCurrent, currentHistory, historyBusy, readHistory]);
 
   async function openBranches(next: boolean) {
-    if (next && execution.canReopen) {
-      execution.reopenTask();
-      return;
-    }
     menuVisible.current = next;
     setMenuOpen(next);
     if (!next || !active(key, epoch) || !operations?.branches || !repositoryId || branchQueryBusy || historyBusy) return;
@@ -202,8 +183,8 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
   }
 
   async function switchBranch(target: MekaGitBranchChoice) {
-    if (!active(key, epoch) || !latest.current.canSwitch || !execution.canStart ||
-      !operations?.switchBranch || !operations.receipt || !operations.cancelBranch ||
+    if (!active(key, epoch) || !latest.current.canSwitch ||
+      !mekaBranchCommand.available || mekaBranchCommand.loading ||
       !options.confirm || !repositoryId || branches?.kind !== 'ready' || !branches.value.canSwitch || current?.status !== 'current' ||
       !current.entry || branches.value.current !== current.entry.id ||
       !mekaSameCheckout(current.checkout, branches.value.checkout) || current.checkout?.kind === 'unknown') return;
@@ -230,9 +211,17 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
         </dl>,
       }, controller.signal);
       if (!confirmed || controller.signal.aborted || !active(key, epoch) || !latest.current.canSwitch) return;
-      execution.start({
-        switchBranch: operations.switchBranch, receipt: operations.receipt, cancelBranch: operations.cancelBranch,
-      }, change, choice.name);
+      void mekaBranchCommand.mekaRun?.({
+        commandId: 'workspace.vcs.switchBranch', targetKey: repositoryId,
+        payload: { repositoryId, branch: choice.name, ...change },
+      }, {
+        title: t('mekaWorkspaceVcs.revision.switchBranch'),
+        onUnconfirmed: () => latest.current.blockWrite(repositoryId),
+        onSettled: (task) => {
+          if (task.state === 'succeeded') latest.current.afterWrite(repositoryId);
+          else if (task.state === 'disconnected' || task.state === 'timed_out') latest.current.blockWrite(repositoryId);
+        },
+      });
     } finally {
       if (branchAbort.current === controller) branchAbort.current = undefined;
       setBranchBusy(false);
@@ -240,9 +229,9 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
     }
   }
 
-  const branchExecution = { branchDialog: execution.dialog, branchRunning: execution.busy };
+  const branchExecution = { branchDialog: null, branchRunning: mekaBranchCommand.loading };
   if (!operations || !repositoryId || !repositoryKind) return {
-    header: execution.reopen, history: null, showingHistory: false, readBusy: false, ...branchExecution,
+    header: null, history: null, showingHistory: false, readBusy: false, ...branchExecution,
   };
   const readLabel = (kind?: MekaVcsRevisionRead<never>['kind']) => t('mekaWorkspaceVcs.revision.' +
     (kind === 'timeout' ? 'timeout' : kind === 'failed' ? 'failed' : kind ? 'unavailable' : 'loading'));
@@ -256,7 +245,7 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
     : t(checkout?.kind === 'detached' ? 'mekaWorkspaceVcs.revision.detached' : 'mekaWorkspaceVcs.revision.branchUnknown');
   const menuSupported = repositoryKind === 'git' && operations.branches &&
     checkout?.kind !== 'unknown' && !!current?.entry && current.status === 'current';
-  const switchSupported = operations.switchBranch && operations.receipt && operations.cancelBranch && options.confirm;
+  const switchSupported = mekaBranchCommand.available && options.confirm;
   const branchData = branches?.kind === 'ready' ? branches.value : undefined;
   const matchCurrent = branchData && current?.entry?.id === branchData.current && mekaSameCheckout(checkout, branchData.checkout);
   return {
@@ -284,8 +273,9 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
         {repositoryKind === 'git' && (menuSupported ? <DropdownMenu open={menuOpen} onOpenChange={(next) => void openBranches(next)}>
           <DropdownMenuTrigger asChild>
             <Button ref={branchTrigger} variant="secondary" size="xs" compact className="ms-auto min-w-0"
-              disabled={branchBusy || historyBusy}
-              aria-label={execution.canReopen ? t('mekaWorkspaceVcs.revision.switchExecution') : switchSupported && options.canSwitch
+              aria-busy={mekaBranchCommand.loading || undefined}
+              disabled={branchBusy || historyBusy || mekaBranchCommand.loading}
+              aria-label={switchSupported && options.canSwitch
                 ? t('mekaWorkspaceVcs.revision.switchBranch') + ': ' + branchText : branchText}>
               <GitBranch size={13} aria-hidden="true" className="shrink-0" />
               <span className="truncate">{branchText}</span>
@@ -298,7 +288,7 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
             </DropdownMenuItem> : <>
               {!branchData.branches.length && <DropdownMenuItem disabled>{t('mekaWorkspaceVcs.revision.noBranches')}</DropdownMenuItem>}
               {branchData.branches.map((branch) => <DropdownMenuItem key={branch.name}
-                disabled={!switchSupported || !options.canSwitch || !branchData.canSwitch || branchBusy || !execution.canStart ||
+                disabled={!switchSupported || !options.canSwitch || !branchData.canSwitch || branchBusy ||
                   (checkout?.kind === 'named' && checkout.name === branch.name)}
                 onSelect={() => void switchBranch(branch)}>
                 <span className="truncate" title={branch.name}>{branch.name}</span>
@@ -317,7 +307,6 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
         </DropdownMenu> : <span className="ms-auto flex min-w-0 items-center gap-1 text-12 text-[var(--text-secondary)]" title={branchText}>
           <GitBranch size={13} aria-hidden="true" className="shrink-0" /><span className="truncate">{branchText}</span>
         </span>)}
-        {!menuSupported && execution.reopen}
       </div>}
     </>,
     history: showingHistory && <div id={panelId + '-history'} role="tabpanel" aria-label={t('mekaWorkspaceVcs.revision.history')}>

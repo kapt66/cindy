@@ -319,6 +319,7 @@ export interface PsbWorkspaceAdminServiceDeps {
 
 /** 启动 / 停止 / 状态读数的可选入参：发起动作的窗口任务 id（多窗口推送分桶用）。 */
 export interface PsbAdminActionInput {
+  readonly mekaViewerOnly?: boolean;
   /** 发起这次动作的窗口当前打开的任务；只用于刷新该窗口的上下文桶。 */
   readonly localSessionId?: string | null;
 }
@@ -356,6 +357,7 @@ export interface PsbWorkspaceAdminService {
 /** 工作区的观看端绑定（每个工作区最多一条）。 */
 interface ViewerBinding {
   readonly workspaceId: string;
+  readonly mekaWorkspaceSubscription?: boolean;
   /**
    * 观看端连接所挂的会话 id。
    *
@@ -1525,7 +1527,7 @@ export function createPsbWorkspaceAdminService(
    * 这里的 409 只可能是竞态（访问刚被回收），语义仍是可行动的
    * `PSB_STREAM_NO_RUNNING_SESSION` + `state`，原样上抛给渲染层。
    */
-  async function acquireBinding(workspaceId: string): Promise<ViewerBinding> {
+  async function acquireBinding(workspaceId: string, mekaViewerOnly: boolean): Promise<ViewerBinding> {
     let sessionId: string;
     let viaInternalFallback = false;
     try {
@@ -1534,7 +1536,7 @@ export function createPsbWorkspaceAdminService(
       // 新端点可用：本进程遗留的旧回退内部会话该收了（TTL / 失效，见文件头）。
       cleanupFallbackSessionsAfterSubscribe();
     } catch (error) {
-      if (!isWorkspaceSubscribeUnavailable(error)) throw error;
+      if (mekaViewerOnly || !isWorkspaceSubscribeUnavailable(error)) throw error;
       viaInternalFallback = true;
       const failure = toPsbRemoteFailure(error);
       deps.log.warn(
@@ -1564,6 +1566,7 @@ export function createPsbWorkspaceAdminService(
       sessionId,
       status: null,
       viewerActive: false,
+      mekaWorkspaceSubscription: !viaInternalFallback,
     };
     bindings.set(workspaceId, binding);
     // 立刻落盘：应用重启 / 页面重新打开时**只认这条记录**去读状态（读路径不订阅、不建会话）。
@@ -1584,13 +1587,13 @@ export function createPsbWorkspaceAdminService(
    * 回退）。同一工作区的并发启动共享一次「拿绑定」，绝不建出两条内部会话 / 两次订阅。
    * **读路径不调用本函数**（那会让打开页签变成一次订阅 / 不受欢迎的写操作）。
    */
-  async function ensureBinding(workspaceId: string): Promise<ViewerBinding> {
+  async function ensureBinding(workspaceId: string, mekaViewerOnly: boolean): Promise<ViewerBinding> {
     const inFlight = ensureInFlight.get(workspaceId);
     if (inFlight) return inFlight;
     const task = (async (): Promise<ViewerBinding> => {
       const usable = await resolveUsableBinding(workspaceId);
-      if (usable) return usable;
-      return acquireBinding(workspaceId);
+      if (usable && (!mekaViewerOnly || usable.mekaWorkspaceSubscription === true)) return usable;
+      return acquireBinding(workspaceId, mekaViewerOnly);
     })().finally(() => {
       if (ensureInFlight.get(workspaceId) === task) ensureInFlight.delete(workspaceId);
     });
@@ -1633,11 +1636,11 @@ export function createPsbWorkspaceAdminService(
    * 过渡回退创建的内部会话若起观看端失败，**回滚它**（best-effort `stopSession`）：旧实现
    * 建了会话就留在 PSB 里，用户会看到一条自己没有发起过的任务。
    */
-  async function startStreamWithRecovery(workspaceId: string): Promise<{
+  async function startStreamWithRecovery(workspaceId: string, mekaViewerOnly: boolean): Promise<{
     binding: ViewerBinding;
     status: PsbSessionStreamStatus;
   }> {
-    const binding = await ensureBinding(workspaceId);
+    const binding = await ensureBinding(workspaceId, mekaViewerOnly);
     try {
       const status = await remote().startStream(binding.sessionId);
       binding.viewerActive = true;
@@ -1656,7 +1659,7 @@ export function createPsbWorkspaceAdminService(
       binding.viewerActive = false;
       await stopStreamQuietly(binding.sessionId);
       forgetBinding(workspaceId);
-      const rebuilt = await ensureBinding(workspaceId);
+      const rebuilt = await ensureBinding(workspaceId, mekaViewerOnly);
       try {
         const retryStatus = await remote().startStream(rebuilt.sessionId);
         rebuilt.viewerActive = true;
@@ -1731,6 +1734,7 @@ export function createPsbWorkspaceAdminService(
     workspaceId: string,
     localSessionId: string | null,
     generationAtEntry: number,
+    mekaViewerOnly: boolean,
   ): Promise<PsbWorkspaceAdminStreamStartResult> {
     // 「这个工作区上次解析出来就是不可见 / 连不上」时**直接给可行动失败**，不再先打占用闸门：
     // 那条路只会得到一条 404 或 20s 网络超时，用户看到的是不可行动的错误。但结论必须够新：
@@ -1764,7 +1768,7 @@ export function createPsbWorkspaceAdminService(
     // 永远不归零 → 最后一个窗口停止时流不停。所以「已经有健康连接」时这一次启动只表示**多一个
     // 观看者**：返回当前状态，连接不动（owner +1 由 ipc 层在成功返回后登记）。
     const reusable = bindings.get(workspaceId);
-    if (reusable?.viewerActive === true) {
+    if (reusable?.viewerActive === true && (!mekaViewerOnly || reusable.mekaWorkspaceSubscription === true)) {
       deps.log.debug('psb admin: reusing the healthy viewer connection for another window', {
         workspaceId,
         viewerSessionId: reusable.sessionId,
@@ -1797,7 +1801,7 @@ export function createPsbWorkspaceAdminService(
     // 不在访问没起来时继续订阅；只有旧 PSB（没有该路由）才退回直接订阅，由订阅的 409 给
     // 可行动文案。
     try {
-      await ensureWorkspaceAccessOrThrow(workspaceId);
+      if (!mekaViewerOnly) await ensureWorkspaceAccessOrThrow(workspaceId);
     } catch (error) {
       // 未占用 / 被他人占用是工作区级事实：与占用闸门同一套失败归因（但**不**吸收成
       // 「工作区不可见」——那两种码在 bsorbWriteFailure 里本来就不处理）。
@@ -1811,7 +1815,7 @@ export function createPsbWorkspaceAdminService(
 
     let started: { binding: ViewerBinding; status: PsbSessionStreamStatus };
     try {
-      started = await startStreamWithRecovery(workspaceId);
+      started = await startStreamWithRecovery(workspaceId, mekaViewerOnly);
     } catch (error) {
       // **归因修正**（2026-11-27 审查 s2 P1）：走到这里时工作区已经在这一轮
       // `ensureWorkspaceLocked` 里被 PSB 确认「可见 / 就绪 / 由我锁定」，失败只可能来自
@@ -1871,7 +1875,7 @@ export function createPsbWorkspaceAdminService(
     const generationAtEntry = currentGeneration(id);
     // 代次在**入队时**取：若 stop 在排队期间推进了它，start 落定后会自停。
     return runWorkspaceOperation(id, () =>
-      startStreamLocked(id, localSessionId, generationAtEntry),
+      startStreamLocked(id, localSessionId, generationAtEntry, input?.mekaViewerOnly === true),
     );
   }
 
@@ -2036,6 +2040,7 @@ export function createPsbWorkspaceAdminService(
       workspaceId: workspace.id,
       clientName: workspace.clientName,
       clientOnline: workspace.clientOnline,
+      mekaClientId: workspace.clientId,
       title: workspace.title,
       note: workspace.note ?? '',
       // PSB 行给模板标题；空白串归一成 `null`，页头据此省略「模板 ·」段。

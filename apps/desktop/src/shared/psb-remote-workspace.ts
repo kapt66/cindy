@@ -168,6 +168,18 @@ export type PsbTunnelErrorCode = PsbTunnelFailureCode | PsbIpcFailureCode;
  */
 export const PSB_CINDY_API_PREFIX = '/api/cindy/remote';
 
+export const MEKA_REMOTE_TASK_CHANNELS = {
+  CATALOG: 'psb-remote:meka-task-catalog',
+  LIST: 'psb-remote:meka-task-list',
+  DISPATCH: 'psb-remote:meka-task-dispatch',
+  DETAIL: 'psb-remote:meka-task-detail',
+  LOGS: 'psb-remote:meka-task-logs',
+  CANCEL: 'psb-remote:meka-task-cancel',
+  SUBSCRIBE: 'psb-remote:meka-task-subscribe',
+  UNSUBSCRIBE: 'psb-remote:meka-task-unsubscribe',
+  EVENT: 'psb-remote:meka-task-event',
+} as const;
+
 export const PSB_CINDY_ROUTES = {
   workspaces: `${PSB_CINDY_API_PREFIX}/workspaces`,
   workspace: (workspaceId: string): string =>

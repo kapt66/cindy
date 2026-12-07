@@ -100,8 +100,6 @@ export const PSB_ADMIN_CHANNELS = {
   SERVER_STATUS: 'psb-remote:admin-server-status',
   MEKA_SERVER_LOGS: 'psb-remote:meka-server-logs',
   MEKA_SERVER_LOGS_CANCEL: 'psb-remote:meka-server-logs-cancel',
-  SERVER_ACTION: 'psb-remote:admin-server-action',
-  SERVER_OPERATION: 'psb-remote:admin-server-operation',
 } as const;
 
 export type PsbAdminChannel = keyof typeof PSB_ADMIN_CHANNELS;
@@ -230,6 +228,7 @@ export type PsbWorkspaceAdminStaleReason =
  */
 export interface PsbWorkspaceAdminContext {
   readonly workspaceId: string;
+  readonly mekaClientId?: string;
   readonly clientName: string;
   readonly clientOnline: boolean;
   /** PSB 工作区 title（例如 `saga2_project`）。 */

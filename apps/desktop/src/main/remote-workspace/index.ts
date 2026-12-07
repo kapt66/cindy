@@ -22,6 +22,7 @@
 
 import type { AuthState } from '../authManager.js';
 import { getAuthState } from '../authManager.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { getConnectionTokenProvider } from '../cindy-brain/index.js';
 import { createLogger } from '../logger.js';
 import { createOutboundHttpAgent, outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
@@ -67,10 +68,13 @@ import type {
 } from '../../shared/psb-workspace-admin.js';
 import {
   getPsbConnectionToken,
+  invalidatePsbConnectionToken,
   resolvePsbConnectionIdentity,
   type PsbConnectionTokenPort,
 } from './psbAuth.js';
 import { resolvePsbEndpoint } from './psbEndpoint.js';
+import { createMekaTaskClient, type MekaTaskClient } from './mekaTaskClient.js';
+import { createMekaTaskStream, type MekaTaskStream } from './mekaTaskStream.js';
 import {
   broadcastPsbWorkspaceChanged,
   broadcastPsbWorkspaceVcsNotice,
@@ -128,6 +132,8 @@ export interface PsbRemoteServiceDeps {
 }
 
 export interface PsbRemoteService {
+  readonly mekaTaskClient: MekaTaskClient;
+  readonly mekaTaskStream: MekaTaskStream;
   mekaWorkspaceTransferRecipients(workspaceId: string, mekaReconcile?: boolean): Promise<MekaWorkspaceTransferCandidates>;
   mekaTransferWorkspace(input: MekaWorkspaceTransferRequest): Promise<MekaWorkspaceTransferResult>;
   /** 入口可用性（登录态 + 企业组织 + 当前生效站点）。不发网络请求。 */
@@ -275,6 +281,29 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
       deps.getConnectionTokenProvider().invalidate(input);
     },
   };
+
+  const mekaAuthDeps = { getAuthState: deps.getAuthState, tokens };
+  let mekaTasksDisposed = false;
+  const mekaTaskDeps = {
+    getScope() {
+      if (mekaTasksDisposed || isAppSessionBoundaryPending()) return null;
+      const auth = resolvePsbConnectionIdentity(deps.getAuthState());
+      return auth.kind === 'ready'
+        ? JSON.stringify([activeOwnerScopeKey(), resolvePsbEndpoint().origin, auth.identity.orgSlug, auth.identity.membershipId])
+        : null;
+    },
+    getToken: () => getPsbConnectionToken(mekaAuthDeps),
+    invalidateToken: () => invalidatePsbConnectionToken(mekaAuthDeps),
+  };
+  const mekaTaskClient = createMekaTaskClient({
+    ...mekaTaskDeps, fetch: deps.fetch, prepareMekaDispatch: (input) => api.prepareMekaDispatch(input),
+  });
+  const mekaTaskStream = createMekaTaskStream({
+    ...mekaTaskDeps,
+    createHttpAgent: deps.createHttpAgent,
+    getTaskLogs: mekaTaskClient.getTaskLogs,
+  });
+  const mekaStopTaskInvalidation = onAppSessionInvalidated(() => mekaTaskStream.dispose());
 
   const api: PsbApi = createPsbApi({
     fetch: deps.fetch,
@@ -674,6 +703,8 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
       return readWorkspaceWebUrl(api, workspaceId);
     },
 
+    mekaTaskClient,
+    mekaTaskStream,
     getStreamStatus: (sessionId) => api.getStreamStatus(sessionId),
     startStream: (sessionId) => viewer.start(sessionId),
     stopStream: (sessionId) => viewer.stop(sessionId),
@@ -685,6 +716,9 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
       };
     },
     dispose: () => {
+      mekaTasksDisposed = true;
+      mekaStopTaskInvalidation();
+      mekaTaskStream.dispose();
       // 先退订：dispose 会断开全部连接并把「本端主动断开」归因，订阅者不必再看这些事件。
       streamListeners.clear();
       workspaceLock.clear();

@@ -72,8 +72,18 @@ import type {
 
 import type { MekaVcsRequest, MekaVcsResult } from '../../../shared/meka-workspace-vcs';
 import type { MekaWorkspaceReleaseBridge } from '../../../shared/meka-workspace-release';
+import type { MekaRemoteTaskBridge } from '../../../shared/meka-remote-tasks';
 
 export interface PsbRemoteBridge {
+  mekaTaskCatalog?: MekaRemoteTaskBridge['mekaTaskCatalog'];
+  mekaTaskList?: MekaRemoteTaskBridge['mekaTaskList'];
+  mekaTaskDispatch?: MekaRemoteTaskBridge['mekaTaskDispatch'];
+  mekaTaskDetail?: MekaRemoteTaskBridge['mekaTaskDetail'];
+  mekaTaskLogs?: MekaRemoteTaskBridge['mekaTaskLogs'];
+  mekaTaskCancel?: MekaRemoteTaskBridge['mekaTaskCancel'];
+  mekaTaskSubscribe?: MekaRemoteTaskBridge['mekaTaskSubscribe'];
+  mekaTaskUnsubscribe?: MekaRemoteTaskBridge['mekaTaskUnsubscribe'];
+  onMekaTaskEvent?: MekaRemoteTaskBridge['onMekaTaskEvent'];
   readMekaWorkspaceRelease?: MekaWorkspaceReleaseBridge['readMekaWorkspaceRelease'];
   releaseMekaWorkspaceWithTeardown?: MekaWorkspaceReleaseBridge['releaseMekaWorkspaceWithTeardown'];
   mekaWorkspaceVcs(input: MekaVcsRequest): Promise<MekaVcsResult>;
@@ -175,7 +185,7 @@ export interface PsbRemoteBridge {
    * 启动串流：main 走工作区级 `stream/subscribe` 拿**桌面访问会话 id**（不建 Agent 会话；
    * 旧 PSB 才过渡回退到内部会话），返回它的 `viewerSessionId` 供事件过滤。
    */
-  adminStreamStart(input: PsbWorkspaceRefRequest): Promise<PsbWorkspaceAdminStreamStartResult>;
+  adminStreamStart(input: PsbWorkspaceRefRequest & { mekaViewerOnly?: boolean }): Promise<PsbWorkspaceAdminStreamStartResult>;
   /** 停止串流（观看端绑定保留，供下次复用）。幂等。 */
   adminStreamStop(input: PsbWorkspaceRefRequest): Promise<void>;
   /** 读串流状态；`status: null` = 此刻读不到 PSB 状态（**不是**「客户端不支持串流」）。 */

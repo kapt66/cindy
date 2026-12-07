@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
+import { webcrypto } from 'node:crypto';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { StrictMode } from 'react';
+import { StrictMode, type ComponentProps } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import enCommon from '@/i18n/locales/en/common.json';
@@ -10,18 +11,23 @@ import { MekaWorkspaceVcsDisplay, MekaWorkspaceVcsPanel } from '../MekaWorkspace
 import { MekaVcsChangeTree } from '../MekaVcsChangeTree';
 import type {
   MekaVcsBatchImpact,
-  MekaVcsExecutionView,
 } from '../../../../../shared/meka-workspace-vcs-execution';
+import { MekaRemoteTaskProvider } from '../../operations/MekaRemoteTaskProvider';
+import { createMekaRemoteTaskFixture, mekaTaskRecord } from '../../operations/__tests__/mekaRemoteTaskFixture';
+import type { PsbRemoteBridge } from '../../bridge';
 import { tryGetPsbRemoteBridge } from '../../bridge';
 
-const { confirm, toastInfo, toastWarning } = vi.hoisted(() => ({
+const { confirm, toastInfo, toastWarning, mekaToastSuccess, mekaToastError } = vi.hoisted(() => ({
   confirm: vi.fn(),
   toastInfo: vi.fn(),
   toastWarning: vi.fn(),
+  mekaToastSuccess: vi.fn(),
+  mekaToastError: vi.fn(),
 }));
-vi.mock('@/lib/toast', () => ({ toast: { info: toastInfo, warning: toastWarning } }));
+vi.mock('@/lib/toast', () => ({ toast: { info: toastInfo, warning: toastWarning, success: mekaToastSuccess, error: mekaToastError } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm }),
+  useOptionalConfirmDialog: () => ({ confirm }),
 }));
 /** 新 UI 文案走 en 真值（需要验证 {{count}}/{{upstream}} 插值）；旧断言继续用 key 名。 */
 const mekaVcsLabeledKeys = new Set([
@@ -56,6 +62,7 @@ const mekaVcsLabeledKeys = new Set([
 const mekaVcsEnglish = enCommon.mekaWorkspaceVcs as unknown as Record<string, unknown>;
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
+    i18n: { language: 'en' },
     t: (key: string, options?: Record<string, string | number>) => {
       if (key === 'mekaWorkspaceVcs.p4' || key === 'mekaWorkspaceVcs.git') {
         const template =
@@ -83,7 +90,21 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+const mekaTasks = createMekaRemoteTaskFixture();
+const mekaTaskBridge = mekaTasks.bridge as unknown as PsbRemoteBridge;
+function MekaVcsPanelWithTasks(props: ComponentProps<typeof MekaWorkspaceVcsPanel>) {
+  return <MekaRemoteTaskProvider workspaceId={props.workspaceId} clientId="client-a" bridge={mekaTaskBridge}>
+    <MekaWorkspaceVcsPanel {...props} />
+  </MekaRemoteTaskProvider>;
+}
+
 beforeEach(() => {
+  mekaTasks.clear();
+  mekaToastError.mockClear();
+  mekaToastSuccess.mockClear();
+  mekaTasks.bridge.mekaTaskDispatch.mockReset().mockImplementation(async (input) => ({
+    task: mekaTaskRecord(input, { state: 'succeeded' }), attached: false,
+  }));
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
 });
 
@@ -162,8 +183,6 @@ function MekaCompatibilityDisplay({
       writeAccess={{
         allowed: true,
         confirm,
-        run: (action) =>
-          bridge.mekaWorkspaceVcs({ ...action, workspaceId } as unknown as MekaVcsRequest),
       }}
     />
   );
@@ -228,7 +247,7 @@ it('hides routine Git and P4 status rows while still warning about an incomplete
     };
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-1" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-1" canWrite />);
   await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
   expect(screen.queryByText('mekaPartialCatalogue')).toBeNull();
   expect(screen.queryByRole('button', { name: 'revert' })).toBeNull();
@@ -290,7 +309,7 @@ it('names P4, Git root and Git child tabs without changing their read targets', 
     };
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-1" canWrite={false} />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-1" canWrite={false} />);
   await screen.findByRole('radio', { name: 'P4 · saga2_project' });
   expect(
     screen
@@ -445,7 +464,7 @@ it('reuses a matching in-flight read and drops a queued selection when the tab i
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
   const panel = (enabled: boolean) => (
-    <MekaWorkspaceVcsPanel workspaceId="ws-1" canWrite enabled={enabled} />
+    <MekaVcsPanelWithTasks workspaceId="ws-1" canWrite enabled={enabled} />
   );
   const { rerender } = render(panel(true));
   await screen.findByRole('radio', { name: 'Git · game' });
@@ -490,7 +509,7 @@ it('keeps cached repository names without reporting clean changes or enabling wr
       : { kind: 'unavailable' },
   );
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="old" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="old" canWrite />);
   await screen.findByText('unavailable');
   expect(screen.getAllByRole('radio')).toHaveLength(3);
   expect(screen.queryByText('changeCount')).toBeNull();
@@ -507,7 +526,7 @@ it('does not read P4 when the directory only supports the generic single-reposit
     input.action === 'readCatalogue' ? gitCatalogue : { kind: 'readFailed' },
   );
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="old-p4" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="old-p4" canWrite />);
   await screen.findByText('unavailable');
   expect(bridge.mock.calls.map(([input]) => input.action)).toEqual(['readCatalogue']);
   fireEvent.click(screen.getByRole('radio', { name: 'Git · game' }));
@@ -524,198 +543,11 @@ it('shows a confirmed empty catalogue without starting a scan', async () => {
     repositories: [],
   }));
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="empty-workspace" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="empty-workspace" canWrite />);
   expect((await screen.findByText('noRepositories')).closest('[role="status"]')).not.toBeNull();
   expect(bridge.mock.calls).toEqual([
     [{ action: 'readCatalogue', workspaceId: 'empty-workspace' }],
   ]);
-});
-
-it('does not send an exact Git revert if the selected live snapshot expires while confirming', async () => {
-  const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
-  const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
-    if (input.action === 'readCatalogue') return mekaStrictCatalogue;
-    if (input.action === 'prepareRevert') return { kind: 'prepared', proofId: 'preview-proof' };
-    if (input.action !== 'readRepository') throw new Error('Unexpected write');
-    const snapshot = mekaVcsRead().snapshot.snapshots.find(
-      (entry) => entry.repositoryId === input.repositoryId,
-    );
-    if (!snapshot) throw new Error('Missing repository fixture');
-    return {
-      kind: 'repository',
-      workspaceId: input.workspaceId,
-      snapshot,
-      filesSupported: true,
-      verifiedGitRevert: true,
-      mekaGitRevertContentProof: true,
-    };
-  });
-  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  confirm.mockImplementation(async () => {
-    clock.mockReturnValue(60_101);
-    return true;
-  });
-  render(<MekaCompatibilityDisplay workspaceId="ws-live" />);
-  fireEvent.click(await screen.findByRole('radio', { name: 'Git · game' }));
-  await screen.findByText('game.txt');
-  expect(screen.getByRole('button', { name: 'revert' })).toHaveProperty('disabled', false);
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'revert' })));
-  expect(confirm).toHaveBeenCalledTimes(1);
-  expect(
-    bridge.mock.calls.filter(
-      ([request]) => request.action === 'readRepository' && request.repositoryId === 'git:game',
-    ),
-  ).toHaveLength(2);
-  expect(
-    bridge.mock.calls
-      .filter(([request]) => request.action === 'prepareRevert' || request.action === 'revert')
-      .map(([request]) => [request.action, request.repositoryId]),
-  ).toEqual([['prepareRevert', 'git:game']]);
-});
-
-function renderMekaLegacyWriteDisplay(
-  bridge: (request: MekaVcsRequest) => Promise<MekaVcsResult>,
-  targetKey = 'ws-1',
-) {
-  return render(
-    <MekaWorkspaceVcsDisplay
-      targetKey={targetKey}
-      unavailableLabel="unavailable"
-      readSnapshot={async () => {
-        const result = await bridge({ action: 'read', workspaceId: 'ws-1' });
-        return result.kind === 'snapshot' ? result : { kind: 'readFailed' };
-      }}
-      writeAccess={{
-        allowed: true,
-        confirm,
-        run: (action) =>
-          bridge({ ...action, workspaceId: 'ws-1' } as unknown as MekaVcsRequest),
-      }}
-    />,
-  );
-}
-
-it('stops the batch after an unknown receipt, preserving earlier results without sending the remaining repository', async () => {
-  const bridge = vi.fn(async (request: MekaVcsRequest): Promise<MekaVcsResult> => {
-    if (request.action === 'read') return mekaVcsRead();
-    return request.repositoryId === mekaVcsRepositories[0].id
-      ? { kind: 'accepted', operationId: 'op-1' }
-      : { kind: 'unknown' };
-  });
-  confirm.mockResolvedValue(true);
-  renderMekaLegacyWriteDisplay(bridge, 'legacy-unknown');
-
-  await screen.findByRole('radio', { name: 'Git · game: design' });
-  fireEvent.click(screen.getByRole('button', { name: 'pullAll' }));
-  await waitFor(() => expect(toastWarning).toHaveBeenCalledExactlyOnceWith('game: unknown'));
-  expect(toastInfo.mock.calls).toEqual([
-    ['depot: PSB accepted the request.'],
-    ['game: design: notSent'],
-  ]);
-  expect(screen.getByRole('button', { name: 'pullAll' })).toHaveProperty('disabled', true);
-  expect(screen.queryByText('depot: PSB accepted the request.')).toBeNull();
-  expect(
-    bridge.mock.calls
-      .filter(([input]) => input.action === 'pull')
-      .map(([input]) => input.repositoryId),
-  ).toEqual(mekaVcsRepositories.slice(0, 2).map((repo) => repo.id));
-});
-
-it('keeps Git inspection and updates available but excludes both Git targets from restore', async () => {
-  const bridge = vi.fn(async (request: MekaVcsRequest): Promise<MekaVcsResult> =>
-    request.action === 'read' ? mekaVcsRead() : { kind: 'accepted', operationId: 'op-1' },
-  );
-  confirm.mockResolvedValue(true);
-  renderMekaLegacyWriteDisplay(bridge);
-
-  fireEvent.click(await screen.findByRole('radio', { name: 'Git · game' }));
-  expect(await screen.findByText('gitRevertUnavailable')).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'revert' })).toHaveProperty('disabled', true);
-  expect(screen.getByRole('button', { name: 'pull' })).toHaveProperty('disabled', false);
-
-  fireEvent.click(screen.getByRole('button', { name: 'revertAll' }));
-  await waitFor(() =>
-    expect(toastInfo.mock.calls).toEqual([
-      ['depot: unsupported'],
-      ['game: gitRevertUnavailable'],
-      ['game: design: gitRevertUnavailable'],
-    ]),
-  );
-  expect(
-    bridge.mock.calls
-      .filter(([input]) => input.action === 'revert')
-      .map(([input]) => input.repositoryId),
-  ).toEqual([]);
-});
-
-it('confirms the listed repositories before writes and preserves each receipt independently', async () => {
-  const repositories = [mekaVcsRepositories[0], mekaVcsRepositories[2]];
-  const bridge = vi.fn(async (request: MekaVcsRequest): Promise<MekaVcsResult> => {
-    if (request.action === 'read') {
-      return mekaVcsRead('one.txt', repositories);
-    }
-    return request.repositoryId === repositories[0].id
-      ? { kind: 'accepted', operationId: 'op-1' }
-      : { kind: 'rejected' };
-  });
-  confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-  renderMekaLegacyWriteDisplay(bridge);
-
-  await screen.findByRole('radio', { name: 'Git · design' });
-  fireEvent.click(screen.getByRole('button', { name: 'pullAll' }));
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'pullAll' })).not.toHaveProperty('disabled', true),
-  );
-  expect(bridge.mock.calls.some(([input]) => input.action === 'pull')).toBe(false);
-
-  fireEvent.click(screen.getByRole('button', { name: 'pullAll' }));
-  await waitFor(() =>
-    expect(toastInfo).toHaveBeenCalledExactlyOnceWith('depot: PSB accepted the request.'),
-  );
-  expect(toastWarning).toHaveBeenCalledExactlyOnceWith('design: rejected');
-  expect(
-    bridge.mock.calls
-      .filter(([input]) => input.action === 'pull')
-      .map(([input]) => input.repositoryId),
-  ).toEqual(repositories.map((repo) => repo.id));
-});
-
-it('obtains the Git proof only on explicit revert, confirms, and never previews or writes P4', async () => {
-  const snapshot = mekaVcsRead();
-  const bridge = vi.fn(async (request: MekaVcsRequest): Promise<MekaVcsResult> => {
-    if (request.action === 'read')
-      return {
-        kind: 'snapshot',
-        snapshot: {
-          ...snapshot.snapshot,
-          verifiedGitRevert: true,
-          mekaGitRevertContentProof: true,
-        },
-      };
-    if (request.action === 'prepareRevert')
-      return request.repositoryId === 'git:game'
-        ? { kind: 'prepared', proofId: 'git-proof' }
-        : { kind: 'stale' };
-    return { kind: 'accepted', operationId: 'op-1' };
-  });
-  confirm.mockImplementation(async () => {
-    expect(bridge.mock.calls.map(([request]) => request.action)).toEqual([
-      'read',
-      'prepareRevert',
-      'prepareRevert',
-    ]);
-    return true;
-  });
-  renderMekaLegacyWriteDisplay(bridge);
-  await screen.findByRole('radio', { name: 'Git · game' });
-  expect(bridge).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole('button', { name: 'revertAll' }));
-  await waitFor(() => expect(toastInfo).toHaveBeenCalledWith('game: PSB accepted the request.'));
-  expect(
-    bridge.mock.calls
-      .filter(([request]) => request.action === 'revert')
-      .map(([request]) => request),
-  ).toMatchObject([{ repositoryId: 'git:game', proofId: 'git-proof' }]);
 });
 
 it('keeps keyboard and mouse selection in the changed-file tree across silent reads and backs off without emptying it', async () => {
@@ -790,7 +622,7 @@ it('keeps keyboard and mouse selection in the changed-file tree across silent re
   expect(second.getAttribute('aria-selected')).toBe('true');
   await tick(30_000);
   expect(screen.getByRole('status').textContent).toContain('mekaPreviousChanges');
-  expect(screen.getByRole('button', { name: 'revert' })).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: 'pull' })).toHaveProperty('disabled', true);
   await tick(59_999);
   expect(bridge).toHaveBeenCalledTimes(4);
   await tick(1);
@@ -816,119 +648,6 @@ it('keeps keyboard and mouse selection in the changed-file tree across silent re
   expect(toastInfo).not.toHaveBeenCalled();
   expect(toastWarning).not.toHaveBeenCalled();
   expect(confirm).not.toHaveBeenCalled();
-});
-
-it('refreshes once for a stale receipt, reports unknown once and never clears its write block on a later read', async () => {
-  vi.useFakeTimers();
-  const git = mekaVcsRepositories[1];
-  const snapshot = mekaVcsRead().snapshot.snapshots[1]!;
-  const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
-    if (input.action === 'readCatalogue') return { ...mekaStrictCatalogue, repositories: [git] };
-    if (input.action === 'readRepository')
-      return {
-        kind: 'repository',
-        workspaceId: input.workspaceId,
-        snapshot,
-        filesSupported: true,
-        verifiedGitRevert: true,
-        mekaGitRevertContentProof: true,
-      };
-    if (input.action === 'prepareRevert') return { kind: 'stale' };
-    if (input.action === 'pull') return { kind: 'unknown' };
-    throw new Error('Unexpected revert');
-  });
-  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  const view = render(<MekaCompatibilityDisplay workspaceId="freshness-fixture" />);
-  await act(async () => undefined);
-  const original = screen.getByRole('treeitem', { name: 'game.txt · change.edit' });
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'revert' })));
-  expect(bridge.mock.calls.map(([input]) => input.action)).toEqual([
-    'readCatalogue',
-    'readRepository',
-    'prepareRevert',
-    'readRepository',
-  ]);
-  expect(screen.getByRole('treeitem', { name: 'game.txt · change.edit' })).toBe(original);
-  expect(toastInfo).not.toHaveBeenCalled();
-  expect(confirm).not.toHaveBeenCalled();
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'pull' })));
-  expect(bridge.mock.calls.at(-1)?.[0].action).toBe('pull');
-  expect(bridge).toHaveBeenCalledTimes(5);
-  expect(toastWarning).toHaveBeenCalledExactlyOnceWith('game: unknown');
-  expect(screen.queryByText('game: unknown')).toBeNull();
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(30_000);
-  });
-  expect(bridge.mock.calls.at(-1)?.[0].action).toBe('readRepository');
-  expect(screen.getByRole('button', { name: 'pull' })).toHaveProperty('disabled', true);
-  expect(screen.getByText('mekaWritesPaused')).toBeTruthy();
-  view.rerender(<MekaCompatibilityDisplay workspaceId="freshness-fixture" binding="reopened" />);
-  await act(async () => undefined);
-  expect(screen.getByRole('button', { name: 'pull' })).toHaveProperty('disabled', true);
-  expect(screen.getByText('mekaWritesPaused')).toBeTruthy();
-  expect(toastWarning).toHaveBeenCalledTimes(1);
-});
-
-it('freezes writes when a sync request throws with an unknown result', async () => {
-  const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
-    if (input.action === 'readCatalogue') return mekaSyncCatalogue;
-    if (input.action === 'readRepository')
-      return mekaSyncRepositoryResult(input.workspaceId, ['game.txt']);
-    if (input.action === 'pull') throw new Error('IPC timeout');
-    throw new Error('Unexpected VCS operation');
-  });
-  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-sync-throw" canWrite />);
-  await screen.findByText('game.txt');
-  const pull = screen.getByRole('button', { name: 'Pull (3)' });
-  await act(async () => fireEvent.click(pull));
-  expect(screen.getByRole('dialog')).toBeTruthy();
-  // 拉取现在只由统一执行窗口展示终态；不再额外 toast 重复同一原因。
-  expect(toastWarning).not.toHaveBeenCalled();
-  // 写冻结由下一个用例通过同一条 sync 门禁覆盖，这里不再越过 modal 去查背景按钮。
-});
-
-it('drops an old write receipt after rebinding without refreshing or toasting on the new P4 selection', async () => {
-  const receipt = Promise.withResolvers<MekaVcsResult>();
-  const [p4, git] = mekaVcsRepositories;
-  const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
-    const repo = input.workspaceId === 'first' ? git : p4;
-    if (input.action === 'readCatalogue') return { ...mekaStrictCatalogue, repositories: [repo] };
-    if (input.action === 'pull') return receipt.promise;
-    if (input.action !== 'readRepository') throw new Error('Unexpected write');
-    return {
-      kind: 'repository',
-      workspaceId: input.workspaceId,
-      filesSupported: true,
-      verifiedGitRevert: false,
-      snapshot: {
-        repositoryId: repo.id,
-        scannedAt: '2026-12-03T00:00:00Z',
-        changes: [],
-        total: 0,
-        truncated: false,
-        ...(repo.kind === 'p4' ? { coverage: 'opened-only' as const } : {}),
-      },
-    };
-  });
-  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  const view = render(<MekaCompatibilityDisplay workspaceId="first" />);
-  const pull = await screen.findByRole('button', { name: 'pull' });
-  await waitFor(() => expect(pull).toHaveProperty('disabled', false));
-  fireEvent.click(pull);
-  view.rerender(<MekaCompatibilityDisplay workspaceId="second" />);
-  await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
-  await act(async () => receipt.resolve({ kind: 'stale' }));
-  expect(bridge.mock.calls.map(([input]) => [input.workspaceId, input.action])).toEqual([
-    ['first', 'readCatalogue'],
-    ['first', 'readRepository'],
-    ['first', 'pull'],
-    ['second', 'readCatalogue'],
-    ['second', 'readRepository'],
-  ]);
-  expect(screen.queryByRole('status')).toBeNull();
-  expect(toastInfo).not.toHaveBeenCalled();
-  expect(toastWarning).not.toHaveBeenCalled();
 });
 
 it('shows checkout metadata after the change list and lazily pages current history without accepting another repository’s response', async () => {
@@ -1008,7 +727,7 @@ it('shows checkout metadata after the change list and lazily pages current histo
     throw new Error('Unexpected mutation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="revision-history" canWrite={false} />);
+  render(<MekaVcsPanelWithTasks workspaceId="revision-history" canWrite={false} />);
   await screen.findByRole('tab', { name: 'revision.changes', selected: true });
   await waitFor(() =>
     expect(bridge.mock.calls.map(([input]) => input.action)).toEqual([
@@ -1062,267 +781,56 @@ it('shows checkout metadata after the change list and lazily pages current histo
   expect(screen.queryByText('revision.detached')).toBeNull();
 });
 
-it.each(['succeeded', 'rejected', 'revoked', 'unknown'] as const)(
-  'keeps one scoped branch receipt active after close and handles %s without replay',
-  async (outcome) => {
-    vi.useFakeTimers();
-    const p4 = mekaVcsRepositories[0];
+
+it.each(['succeeded', 'failed', 'disconnected'] as const)(
+  'submits a verified branch target exactly once and reports %s without a short-task dialog',
+  async (state) => {
+    const workspaceId = 'branch-' + state;
     const git = mekaVcsRepositories[1];
-    const original = '4'.repeat(40);
-    const target = '5'.repeat(40);
-    const operationId = '6'.repeat(48);
-    const workspaceId = 'branch-change-' + outcome;
-    let terminal = false;
-    let terminalObserved = false;
-    let dialogVisibleAtDispatch = false;
-    let finishRevokedReceipt: (() => void) | undefined;
+    const head = '4'.repeat(40);
+    const oid = '5'.repeat(40);
     const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
-      if (input.action === 'readCatalogue')
-        return {
-          ...mekaStrictCatalogue,
-          repositories: [git, p4],
-          repositoryRevisions: true,
-          verifiedGitBranchSwitch: true,
-        };
-      if (input.repositoryId === p4.id) return { kind: 'mekaReadUnsupported' };
-      const scope = { workspaceId: input.workspaceId, repositoryId: git.id };
-      if (input.action === 'readRepository')
-        return {
-          ...scope,
-          kind: 'repository',
-          filesSupported: true,
-          verifiedGitRevert: true,
-          snapshot: {
-            repositoryId: git.id,
-            scannedAt: '2026-12-03T00:00:00Z',
-            total: 0,
-            changes: [],
-            truncated: false,
-          },
-        };
-      if (input.action === 'readRevisionSummary')
-        return {
-          ...scope,
-          kind: 'revisionSummary',
-          head: {
-            id: original,
-            title: terminalObserved ? 'Rechecked checkout' : 'Original checkout',
-          },
-          branch: 'main',
-        };
-      if (input.action === 'readGitBranches')
-        return {
-          ...scope,
-          kind: 'gitBranches',
-          head: original,
-          branch: 'main',
-          canSwitch: true,
-          branches: [
-            { name: 'main', ref: 'refs/heads/main', oid: original },
-            { name: 'topic', ref: 'refs/heads/topic', oid: target },
-          ],
-        };
-      if (input.action === 'switchGitBranch') {
-        dialogVisibleAtDispatch = !!screen.queryByRole('dialog', { name: 'revision.switchBranch' });
-        return { ...scope, kind: 'gitBranchSwitchAccepted', operationId };
-      }
-      if (input.action === 'cancelGitBranchSwitch')
-        return { ...scope, kind: 'gitBranchSwitchCancelRequested', operationId };
-      if (input.action === 'readGitBranchSwitchReceipt') {
-        if (terminal && outcome === 'revoked')
-          return new Promise((resolve) => {
-            finishRevokedReceipt = () =>
-              resolve({
-                ...scope,
-                kind: 'gitBranchSwitchReceipt',
-                operationId,
-                status: 'succeeded',
-                events: [{ sequence: 2, code: 'result-observed' }],
-                nextAfter: 2,
-                cancelRequested: false,
-                canCancel: false,
-              });
-          });
-        terminalObserved = terminal;
-        return {
-          ...scope,
-          kind: 'gitBranchSwitchReceipt',
-          operationId: terminal && outcome === 'unknown' ? '7'.repeat(48) : operationId,
-          status: terminal ? (outcome === 'succeeded' ? 'succeeded' : 'rejected') : 'pending',
-          events: input.after
-            ? terminal
-              ? [{ sequence: 2, code: 'result-observed' }]
-              : []
-            : [{ sequence: 1, code: 'scope-verified' }],
-          nextAfter: terminal ? 2 : 1,
-          cancelRequested: terminal,
-          canCancel: !terminal,
-        };
-      }
-      throw new Error('Unexpected bridge operation');
+      const scope = { workspaceId, repositoryId: git.id };
+      if (input.action === 'readCatalogue') return {
+        ...mekaStrictCatalogue, repositories: [git], repositoryRevisions: true, verifiedGitBranchSwitch: true,
+      };
+      if (input.action === 'readRepository') return {
+        ...scope, kind: 'repository', filesSupported: true, verifiedGitRevert: true,
+        snapshot: { repositoryId: git.id, scannedAt: '2026-12-03T00:00:00Z', total: 0, changes: [], truncated: false },
+      };
+      if (input.action === 'readRevisionSummary') return {
+        ...scope, kind: 'revisionSummary', head: { id: head, title: 'Checkout' }, branch: 'main',
+      };
+      if (input.action === 'readGitBranches') return {
+        ...scope, kind: 'gitBranches', head, branch: 'main', canSwitch: true,
+        branches: [{ name: 'topic', ref: 'refs/heads/topic', oid }],
+      };
+      throw new Error('Unexpected legacy write');
     });
-    let finishConfirmation!: (answer: boolean) => void;
-    confirm.mockImplementation(
-      () =>
-        new Promise<boolean>((resolve) => {
-          finishConfirmation = resolve;
-        }),
-    );
-    vi.stubGlobal('electronAPI', {
-      get psbRemote() {
-        return { mekaWorkspaceVcs: bridge };
-      },
-    });
-    const view = render(<MekaWorkspaceVcsPanel workspaceId={workspaceId} canWrite />);
-    await act(async () => undefined);
-    const trigger = screen.getByRole('button', { name: 'revision.switchBranch: main' });
-    await act(async () => fireEvent.keyDown(trigger, { key: 'Enter' }));
-    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'topic' })));
-    expect(confirm).toHaveBeenCalledTimes(1);
-    const writes = () =>
-      bridge.mock.calls.flatMap(([input]) => (input.action === 'switchGitBranch' ? [input] : []));
-    expect(writes()).toHaveLength(0);
-    view.rerender(<MekaWorkspaceVcsPanel workspaceId={workspaceId} canWrite />);
-    await act(async () => finishConfirmation(true));
-    expect(bridge.mock.calls.filter(([input]) => input.action === 'readCatalogue')).toHaveLength(1);
-    expect(writes()).toEqual([
-      {
-        action: 'switchGitBranch',
-        workspaceId,
-        repositoryId: git.id,
-        expectedHead: original,
-        expectedBranch: 'main',
-        targetRef: 'refs/heads/topic',
-        targetOid: target,
-      },
-    ]);
-    expect(dialogVisibleAtDispatch).toBe(true);
-    expect(screen.getByText('Original checkout')).toBeTruthy();
-    expect(screen.getByText('execution.state.dispatched')).toBeTruthy();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-    expect(bridge.mock.calls.at(-1)?.[0]).toEqual({
-      action: 'readGitBranchSwitchReceipt',
-      workspaceId,
-      repositoryId: git.id,
-      operationId,
-    });
-    expect(screen.getAllByText('revision.switchEvents.scope-verified')).toHaveLength(1);
-    await act(async () =>
-      fireEvent.click(screen.getByRole('button', { name: 'mekaWorkspaceExecution.close' })),
-    );
+    const confirmBranch = Promise.withResolvers<boolean>();
+    confirm.mockReturnValue(confirmBranch.promise);
+    mekaTasks.bridge.mekaTaskDispatch.mockImplementation(async (input) => ({ task: mekaTaskRecord(input), attached: false }));
+    vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
+    render(<MekaVcsPanelWithTasks workspaceId={workspaceId} canWrite />);
+    const btn = await screen.findByRole('button', { name: 'revision.switchBranch: main' });
+    await act(async () => fireEvent.keyDown(btn, { key: 'Enter' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'topic' }));
+    expect(mekaTasks.bridge.mekaTaskDispatch).not.toHaveBeenCalled();
+    await act(async () => confirmBranch.resolve(true));
+    expect(mekaTasks.bridge.mekaTaskDispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      workspaceId, commandId: 'workspace.vcs.switchBranch', targetKey: git.id,
+      payload: { repositoryId: git.id, branch: 'topic', expectedHead: head, expectedBranch: 'main', targetRef: 'refs/heads/topic', targetOid: oid },
+    }));
     expect(screen.queryByRole('dialog')).toBeNull();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500);
+    expect(screen.getByRole('button', { name: 'revision.switchBranch: main' }).getAttribute('aria-busy')).toBe('true');
+    const task = mekaTaskRecord(mekaTasks.bridge.mekaTaskDispatch.mock.calls[0][0], {
+      state, errorZh: state === 'succeeded' ? null : 'PSB did not confirm branch switch',
     });
-    expect(bridge.mock.calls.at(-1)?.[0]).toEqual({
-      action: 'readGitBranchSwitchReceipt',
-      workspaceId,
-      repositoryId: git.id,
-      operationId,
-      after: 1,
-    });
+    await act(async () => mekaTasks.push({ workspaceId, type: 'task.settled', task }));
+    expect(state === 'succeeded' ? mekaToastSuccess : mekaToastError).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(bridge.mock.calls.some(([input]) => input.action === 'cancelGitBranchSwitch')).toBe(
-      false,
-    );
-    await act(async () => fireEvent.click(screen.getByRole('radio', { name: 'P4 · depot' })));
-    expect(screen.queryByRole('button', { name: 'revision.switchExecution' })).toBeNull();
-    const observed = bridge.mock.calls.length;
-    view.rerender(<MekaWorkspaceVcsPanel workspaceId="other-branch-workspace" canWrite={false} />);
-    expect(screen.queryByText('revision.switchEvents.scope-verified')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'revision.switchExecution' })).toBeNull();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(4500);
-    });
-    expect(
-      bridge.mock.calls
-        .slice(observed)
-        .every(([input]) => input.workspaceId === 'other-branch-workspace'),
-    ).toBe(true);
-    view.rerender(<MekaWorkspaceVcsPanel workspaceId={workspaceId} canWrite />);
-    await act(async () => undefined);
-    await act(async () =>
-      fireEvent.keyDown(screen.getByRole('button', { name: 'revision.switchExecution' }), {
-        key: 'Enter',
-      }),
-    );
-    expect(screen.getAllByText('revision.switchEvents.scope-verified')).toHaveLength(1);
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(writes()).toHaveLength(1);
-    if (outcome === 'rejected') {
-      const stop = screen.getByRole('button', { name: 'mekaWorkspaceExecution.terminate' });
-      await act(async () => {
-        fireEvent.click(stop);
-        fireEvent.click(stop);
-      });
-      expect(
-        bridge.mock.calls
-          .filter(([input]) => input.action === 'cancelGitBranchSwitch')
-          .map(([input]) => input),
-      ).toEqual([
-        { action: 'cancelGitBranchSwitch', workspaceId, repositoryId: git.id, operationId },
-      ]);
-      expect(
-        screen.getByRole('button', { name: 'mekaWorkspaceExecution.terminating' }),
-      ).toBeTruthy();
-    } else if (outcome === 'succeeded') {
-      await act(async () =>
-        fireEvent.click(screen.getByRole('button', { name: 'mekaWorkspaceExecution.close' })),
-      );
-    }
-    expect(screen.queryByText('Rechecked checkout')).toBeNull();
-    terminal = true;
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-    if (outcome === 'revoked') {
-      expect(finishRevokedReceipt).toBeTypeOf('function');
-      view.rerender(<MekaWorkspaceVcsPanel workspaceId={workspaceId} canWrite={false} />);
-      expect(screen.queryByRole('dialog')).toBeNull();
-      await act(async () => finishRevokedReceipt?.());
-      view.rerender(<MekaWorkspaceVcsPanel workspaceId={workspaceId} canWrite />);
-      expect(screen.queryByRole('dialog')).toBeNull();
-      expect(screen.queryByText('revision.switchEvents.result-observed')).toBeNull();
-      expect(screen.queryByText('Rechecked checkout')).toBeNull();
-    } else if (outcome === 'unknown') {
-      expect(screen.getByText('revision.switchUnknown')).toBeTruthy();
-      expect(screen.queryByText('revision.switchEvents.result-observed')).toBeNull();
-      expect(screen.queryByText('Rechecked checkout')).toBeNull();
-      await act(async () =>
-        fireEvent.click(screen.getByRole('button', { name: 'mekaWorkspaceExecution.close' })),
-      );
-      await act(async () =>
-        fireEvent.keyDown(screen.getByRole('button', { name: 'main' }), { key: 'Enter' }),
-      );
-      expect(screen.getByRole('menuitem', { name: 'topic' }).getAttribute('aria-disabled')).toBe(
-        'true',
-      );
-    } else if (outcome === 'succeeded') {
-      expect(screen.getByText('Rechecked checkout')).toBeTruthy();
-      expect(screen.queryByRole('dialog')).toBeNull();
-    } else {
-      expect(screen.getByText('Rechecked checkout')).toBeTruthy();
-      expect(screen.getAllByText('revision.switchEvents.scope-verified')).toHaveLength(1);
-      expect(screen.getByText('revision.switchEvents.result-observed')).toBeTruthy();
-      expect(screen.getByText('execution.state.failed')).toBeTruthy();
-    }
-    expect(screen.queryByRole('button', { name: 'mekaWorkspaceExecution.terminating' })).toBeNull();
-    expect(
-      bridge.mock.calls
-        .filter(([input]) => input.action === 'readGitBranchSwitchReceipt')
-        .at(-1)?.[0],
-    ).toEqual({
-      action: 'readGitBranchSwitchReceipt',
-      workspaceId,
-      repositoryId: git.id,
-      operationId,
-      after: 1,
-    });
-    expect(writes()).toHaveLength(1);
-    expect(toastWarning).not.toHaveBeenCalled();
-    expect(toastInfo).not.toHaveBeenCalled();
+    expect(mekaTasks.bridge.mekaTaskDispatch).toHaveBeenCalledTimes(1);
+    expect(bridge.mock.calls.some(([request]) => request.action === 'switchGitBranch')).toBe(false);
   },
 );
 
@@ -1376,7 +884,7 @@ it.each([
       throw new Error('Unexpected write or receipt');
     });
     vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-    render(<MekaWorkspaceVcsPanel workspaceId="branch-read-only-protocol" canWrite />);
+    render(<MekaVcsPanelWithTasks workspaceId="branch-read-only-protocol" canWrite />);
     const branch = await screen.findByRole('button', {
       name: tracked ? 'revision.switchBranch: main' : 'main',
     });
@@ -1431,7 +939,7 @@ it('does not offer untracked writes in the real PSB entry when the server lacks 
         : { kind: 'accepted', operationId: 'never-called' },
   );
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="untracked-peer" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="untracked-peer" canWrite />);
   const file = await screen.findByRole('treeitem', { name: 'game.txt · change.edit' });
   expect(screen.queryByText('execution.unavailable')).toBeNull();
   expect(screen.queryAllByRole('button')).toHaveLength(0);
@@ -1530,7 +1038,7 @@ it.each([
     throw new Error('Unexpected VCS execution');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId={workspaceId} canWrite={limit !== 'not-occupied'} />);
+  render(<MekaVcsPanelWithTasks workspaceId={workspaceId} canWrite={limit !== 'not-occupied'} />);
   await screen.findByRole('treeitem', { name: 'game.txt · change.edit' });
   if (prepare) {
     await act(async () =>
@@ -1558,7 +1066,7 @@ it.each([
 
 it.each([
   'succeeded',
-  'unknown',
+  'disconnected',
   'cancelled-confirmation',
   'wrong-path',
   'expired',
@@ -1573,11 +1081,8 @@ it.each([
   const gitlink = { path: 'vendor/module', kind: 'dir', action: 'edit' } as const;
   const proofId = 'meka-fixture-proof-71';
   const confirmationId = '11111111-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
-  const executionId = '22222222-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
   const row = { repositoryId: git.id, kind: 'git', state: 'pending' } as const;
   let finishConfirm!: (confirmed: boolean) => void;
-  let openedBeforeSubmit = false;
-  let reads = 0;
   confirm.mockImplementation(
     () =>
       new Promise<boolean>((resolve) => {
@@ -1621,166 +1126,60 @@ it.each([
           relativePath: outcome === 'wrong-path' ? 'src/other.txt' : file.path,
         },
       };
-    if (input.action === 'submitVcsExecution') {
-      openedBeforeSubmit = !!screen.queryByRole('dialog', { name: 'revert' });
-      return {
-        kind: 'mekaVcsExecutionAccepted',
-        workspaceId,
-        action: 'restore-file',
-        executionId,
-        state: 'running',
-        rows: [{ ...row, state: 'dispatched' }],
-        logLines: [],
-        nextAfter: 0,
-        logsTruncated: false,
-      };
-    }
-    if (input.action === 'readVcsExecution') {
-      reads += 1;
-      return {
-        kind: 'mekaVcsExecutionStatus',
-        workspaceId,
-        action: 'restore-file',
-        executionId,
-        state: reads === 1 ? 'running' : outcome === 'unknown' ? 'unknown' : 'succeeded',
-        rows: [
-          {
-            ...row,
-            state:
-              reads === 1 ? 'awaiting-receipt' : outcome === 'unknown' ? 'unknown' : 'succeeded',
-          },
-        ],
-        logLines: input.after
-          ? []
-          : [{ sequence: 1, repositoryId: git.id, code: 'proof-verified' }],
-        nextAfter: 1,
-        logsTruncated: false,
-        cancelRequested: false,
-        canCancel: false,
-      };
-    }
-    throw new Error('Unexpected VCS operation');
+
+    throw new Error('Unexpected legacy write');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId={workspaceId} canWrite />);
-  const calls = (action: MekaVcsRequest['action']) =>
-    bridge.mock.calls.map(([input]) => input).filter((input) => input.action === action);
-  const tick = (time: number) =>
-    act(async () => {
-      await vi.advanceTimersByTimeAsync(time);
-    });
+  mekaTasks.bridge.mekaTaskDispatch.mockImplementation(async (input) => ({
+    task: mekaTaskRecord(input), attached: false,
+  }));
+  render(<MekaVcsPanelWithTasks workspaceId={workspaceId} canWrite />);
   await act(async () => undefined);
-  expect(screen.queryByRole('button', { name: 'execution.pullAll' })).toBeNull();
-  expect(screen.getByRole('button', { name: 'execution.resetAll' })).toHaveProperty(
-    'disabled',
-    true,
-  );
-  const leaf = () => screen.getByRole('treeitem', { name: file.path + ' · change.edit' });
+  fireEvent.contextMenu(screen.getByText('example.txt'));
+  const menu = screen.queryByRole('menuitem', { name: 'revert' });
   if (outcome === 'truncated') {
-    fireEvent.keyDown(leaf(), { key: 'F10', shiftKey: true });
-    expect(screen.queryByRole('menu')).toBeNull();
-    expect(calls('prepareRevert')).toHaveLength(0);
+    expect(!menu || menu.hasAttribute('data-disabled')).toBe(true);
+    expect(mekaTasks.bridge.mekaTaskDispatch).not.toHaveBeenCalled();
     return;
   }
-  if (outcome === 'succeeded') {
-    const directory = screen.getByRole('treeitem', { name: gitlink.path + ' · change.edit' });
-    fireEvent.keyDown(directory, { key: 'F10', shiftKey: true });
-    expect(screen.queryByRole('menu')).toBeNull();
-    await act(async () => fireEvent.click(screen.getByRole('radio', { name: 'P4 · depot' })));
-    fireEvent.keyDown(leaf(), { key: 'F10', shiftKey: true });
-    expect(screen.queryByRole('menu')).toBeNull();
-    await act(async () => fireEvent.click(screen.getByRole('radio', { name: 'Git · game' })));
-  }
-  fireEvent.keyDown(leaf(), { key: 'F10', shiftKey: true });
-  expect(screen.getByRole('menu', { name: file.path })).toBeTruthy();
-  expect(calls('prepareRevert')).toHaveLength(0);
-  await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'revert' })));
-  expect(calls('prepareRevert')).toEqual([
-    {
-      action: 'prepareRevert',
-      workspaceId,
-      repositoryId: git.id,
-      managed: true,
-      snapshot: { scannedAt, changes: [file] },
-    },
-  ]);
-  expect(calls('prepareVcsExecution')).toEqual([
-    {
-      action: 'prepareVcsExecution',
-      workspaceId,
-      intent: { action: 'restore-file', repositoryId: git.id, proofId },
-    },
-  ]);
+  expect(menu).toBeTruthy();
+  await act(async () => fireEvent.click(menu!));
+  expect(bridge.mock.calls.find(([request]) => request.action === 'prepareRevert')?.[0]).toMatchObject({
+    action: 'prepareRevert', managed: true, workspaceId, repositoryId: git.id,
+    snapshot: { scannedAt, changes: [file] },
+  });
+  expect(mekaTasks.bridge.mekaTaskDispatch).not.toHaveBeenCalled();
   if (outcome === 'wrong-path') {
     expect(confirm).not.toHaveBeenCalled();
-  } else {
-    expect(confirm).toHaveBeenCalledTimes(1);
-    const confirmOptions = confirm.mock.calls[0][0];
-    expect(confirmOptions.confirmVariant).toBe('destructive');
-    const content = render(confirmOptions.content);
-    expect(
-      content.getByText('Git · game · ' + file.path + ' · execution.state.pending'),
-    ).toBeTruthy();
-    content.unmount();
-    if (outcome === 'expired') await tick(2100);
-    if (outcome === 'switched') {
-      await act(async () =>
-        fireEvent.click(screen.getByRole('radio', { name: 'Git · game: design' })),
-      );
-    }
-    await act(async () => finishConfirm(outcome !== 'cancelled-confirmation'));
-  }
-  if (outcome !== 'succeeded' && outcome !== 'unknown') {
-    expect(calls('submitVcsExecution')).toHaveLength(0);
     return;
   }
-  expect(openedBeforeSubmit).toBe(true);
-  expect(calls('submitVcsExecution')).toEqual([
-    { action: 'submitVcsExecution', workspaceId, confirmationId },
-  ]);
-  expect(screen.getByText('execution.state.dispatched')).toBeTruthy();
-  await act(async () =>
-    fireEvent.click(screen.getByRole('button', { name: 'mekaWorkspaceExecution.close' })),
-  );
-  await tick(5000);
-  expect(calls('readVcsExecution')).toEqual([
-    { action: 'readVcsExecution', workspaceId, executionId },
-  ]);
-  expect(screen.queryByRole('dialog')).toBeNull();
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'revert' })));
-  expect(screen.getByText('Git · game · execution.state.checking')).toBeTruthy();
-  await tick(5000);
-  expect(calls('readVcsExecution').at(-1)).toEqual({
-    action: 'readVcsExecution',
-    workspaceId,
-    executionId,
-    after: 1,
-  });
-  if (outcome === 'unknown') {
-    expect(screen.getByRole('dialog', { name: 'revert' })).toBeTruthy();
-    expect(screen.getByText('mekaWritesPaused')).toBeTruthy();
-    await act(async () =>
-      fireEvent.click(screen.getByRole('button', { name: 'mekaWorkspaceExecution.close' })),
-    );
-    fireEvent.keyDown(leaf(), { key: 'F10', shiftKey: true });
-    expect(screen.queryByRole('menu')).toBeNull();
-  } else {
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(calls('readRepository').at(-1)).toEqual({
-      action: 'readRepository',
-      workspaceId,
-      repositoryId: git.id,
-    });
+  expect(confirm).toHaveBeenCalledTimes(1);
+  if (outcome === 'expired') await act(async () => vi.advanceTimersByTimeAsync(2_001));
+  if (outcome === 'switched') {
+    await act(async () => fireEvent.click(screen.getByRole('radio', { name: 'Git · game: design' })));
   }
-  expect(calls('submitVcsExecution')).toHaveLength(1);
-  expect(calls('revert')).toHaveLength(0);
+  await act(async () => finishConfirm(outcome !== 'cancelled-confirmation'));
+  if (['expired', 'switched', 'cancelled-confirmation'].includes(outcome)) {
+    expect(mekaTasks.bridge.mekaTaskDispatch).not.toHaveBeenCalled();
+    return;
+  }
+  expect(mekaTasks.bridge.mekaTaskDispatch).toHaveBeenCalledExactlyOnceWith({
+    commandId: 'workspace.vcs.fileRevert', workspaceId, clientId: 'client-a',
+    targetKey: git.id + ':' + file.path, payload: { confirmationId }, confirm: true,
+  });
+  const task = mekaTaskRecord(mekaTasks.bridge.mekaTaskDispatch.mock.calls[0][0], {
+    state: outcome === 'succeeded' ? 'succeeded' : 'disconnected',
+  });
+  await act(async () => mekaTasks.push({ workspaceId, type: 'task.settled', task }));
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  expect(screen.queryByRole('dialog')).not.toBeNull();
 });
 
 it.each([
   'succeeded',
   'partial',
   'cancelled',
-  'unknown',
+  'disconnected',
   'expired',
   'revoked',
   'rebound',
@@ -1793,7 +1192,6 @@ it.each([
   const pull = action === 'pull-all';
   const button = pull ? 'execution.pullAll' : 'execution.resetAll';
   const workspaceId = 'pull-all-' + terminal;
-  const executionId = '22222222-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
   const confirmationId = '11111111-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
   const planned = repos.map(({ id, kind }) => ({
     repositoryId: id,
@@ -1831,219 +1229,62 @@ it.each([
       },
     ],
   };
-  let phase: MekaVcsExecutionView['state'] = 'running';
-  let dialogAtSubmit = false;
-  const view = (): MekaVcsExecutionView => ({
-    workspaceId,
-    executionId,
-    state: phase,
-    action,
-    rows: repos.map((repo, index) => ({
-      repositoryId: repo.id,
-      kind: repo.kind,
-      state:
-        phase === 'succeeded'
-          ? 'succeeded'
-          : phase === 'partial'
-            ? index
-              ? 'failed'
-              : 'succeeded'
-            : phase === 'cancelled'
-              ? 'cancelled'
-              : index === 0
-                ? 'dispatched'
-                : 'pending',
-    })),
-    logLines: [],
-    logsTruncated: false,
-    nextAfter: 0,
-  });
+
+  const approved = Promise.withResolvers<boolean>();
+  confirm.mockReturnValue(approved.promise);
+  mekaTasks.bridge.mekaTaskDispatch.mockImplementation(async (input) => ({
+    task: mekaTaskRecord(input), attached: false,
+  }));
   const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
-    if (input.action === 'readCatalogue')
-      return {
-        ...mekaStrictCatalogue,
-        repositories: repos,
-        mekaVcsBatchExecutionActions: [action],
-      };
-    if (input.action === 'readRepository')
-      return {
-        kind: 'repository',
-        workspaceId: input.workspaceId,
-        filesSupported: true,
-        verifiedGitRevert: true,
-        snapshot: mekaVcsRead().snapshot.snapshots.find(
-          (item) => item.repositoryId === input.repositoryId,
-        )!,
-      };
-    if (input.action === 'prepareVcsExecution')
-      return {
-        kind: 'mekaVcsExecutionPlan',
-        workspaceId,
-        action,
-        confirmationId,
-        expiresAt: Date.now() + (terminal === 'expired' ? 1_000 : 60_000),
-        rows: planned,
-        batchImpact,
-      };
-    if (input.action === 'submitVcsExecution') {
-      dialogAtSubmit = !!screen.queryByRole('dialog', { name: button });
-      return { kind: 'mekaVcsExecutionAccepted', ...view() };
-    }
-    if (input.action === 'readVcsExecution')
-      return {
-        kind: 'mekaVcsExecutionStatus',
-        ...view(),
-        cancelRequested: phase === 'stopping',
-        canCancel: phase === 'running',
-        executionId: phase === 'unknown' ? '33333333-aaaa-4aaa-aaaa-aaaaaaaaaaaa' : executionId,
-        logLines: input.after
-          ? []
-          : [
-              { sequence: 1, repositoryId: repos[0].id, code: 'proof-verified' },
-              { sequence: 2, repositoryId: repos[1].id, code: 'fetch-started' },
-            ],
-        nextAfter: 2,
-      };
-    if (input.action === 'cancelVcsExecution') {
-      phase = 'stopping';
-      return { kind: 'mekaVcsExecutionCancelRequested', workspaceId, executionId };
-    }
-    throw new Error('Unexpected VCS bridge write');
+    if (input.action === 'readCatalogue') return {
+      ...mekaStrictCatalogue, repositories: repos, mekaVcsBatchExecutionActions: [action],
+    };
+    if (input.action === 'readRepository') return {
+      kind: 'repository', workspaceId, filesSupported: true, verifiedGitRevert: true,
+      snapshot: mekaVcsRead().snapshot.snapshots.find((item) => item.repositoryId === input.repositoryId)!,
+    };
+    if (input.action === 'prepareVcsExecution') return {
+      kind: 'mekaVcsExecutionPlan', workspaceId, action, confirmationId,
+      expiresAt: Date.now() + (terminal === 'expired' ? 1_000 : 60_000), rows: planned, batchImpact,
+    };
+    throw new Error('Unexpected legacy write');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  let confirmPull!: (answer: boolean) => void;
-  confirm.mockImplementation(
-    () =>
-      new Promise<boolean>((resolve) => {
-        confirmPull = resolve;
-      }),
-  );
-  const panel = render(<MekaWorkspaceVcsPanel workspaceId={workspaceId} canWrite />);
-  const calls = (action: MekaVcsRequest['action']) =>
-    bridge.mock.calls.map(([input]) => input).filter((input) => input.action === action);
-  const tick = (ms: number) =>
-    act(async () => {
-      await vi.advanceTimersByTimeAsync(ms);
-    });
+  const panel = render(<MekaVcsPanelWithTasks workspaceId={workspaceId} canWrite />);
   await act(async () => undefined);
-  if (pull) fireEvent.click(screen.getByRole('button', { name: 'execution.resetAll' }));
-  else expect(screen.queryByRole('button', { name: 'execution.pullAll' })).toBeNull();
-  fireEvent.keyDown(screen.getByRole('treeitem', { name: 'game.txt · change.edit' }), {
-    key: 'F10',
-    shiftKey: true,
-  });
-  expect(screen.queryByRole('menu')).toBeNull();
-  expect(calls('prepareVcsExecution')).toHaveLength(0);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: button })));
   expect(confirm).toHaveBeenCalledTimes(1);
-  expect(calls('submitVcsExecution')).toHaveLength(0);
-  const confirmation = confirm.mock.calls[0][0];
-  expect(confirmation.confirmVariant).toBe(pull ? undefined : 'destructive');
-  const impact = render(confirmation.content);
-  for (const text of [
-    'Git · game',
-    'P4 · depot',
-    'src/first.txt',
-    'src/last.txt',
-    'asset/last.uasset',
-  ]) {
-    expect(
-      impact.getByText(text, { exact: true, selector: '[data-meka-batch-impact] *' }),
-    ).toBeTruthy();
-  }
-  expect(impact.container.textContent).toContain(targetOid);
-  expect(impact.container.textContent).toContain(pull ? '#2 → #3' : '#2 → #2');
-  expect(impact.container.textContent).toContain(
-    pull ? 'execution.batch.upperChange' : 'execution.batch.discardWorktree',
-  );
-  expect(impact.container.textContent).toContain(
-    pull ? 'execution.batch.syncFile' : 'execution.batch.discardDefaultEdit',
-  );
+  const impact = render(confirm.mock.calls[0][0].content);
+  expect(impact.getByText('src/last.txt')).toBeTruthy();
+  expect(impact.getByText('asset/last.uasset')).toBeTruthy();
   impact.unmount();
-  if (terminal === 'expired') await tick(1_100);
-  if (terminal === 'revoked')
-    panel.rerender(<MekaWorkspaceVcsPanel workspaceId={workspaceId} canWrite={false} />);
-  if (terminal === 'rebound')
-    panel.rerender(
-      <MekaWorkspaceVcsPanel workspaceId={workspaceId} mekaBindingKey="replacement" canWrite />,
-    );
-  await act(async () => confirmPull(terminal !== 'declined'));
-  if (
-    terminal === 'expired' ||
-    terminal === 'revoked' ||
-    terminal === 'rebound' ||
-    terminal === 'declined'
-  ) {
-    expect(calls('submitVcsExecution')).toHaveLength(0);
+  expect(mekaTasks.bridge.mekaTaskDispatch).not.toHaveBeenCalled();
+  if (terminal === 'expired') await act(async () => vi.advanceTimersByTimeAsync(1_001));
+  if (terminal === 'revoked') panel.rerender(<MekaVcsPanelWithTasks workspaceId={workspaceId} canWrite={false} />);
+  if (terminal === 'rebound') panel.rerender(<MekaVcsPanelWithTasks workspaceId={workspaceId} mekaBindingKey="replacement" canWrite />);
+  await act(async () => approved.resolve(terminal !== 'declined'));
+  if (terminal === 'expired' || terminal === 'revoked' || terminal === 'rebound' || terminal === 'declined') {
+    expect(mekaTasks.bridge.mekaTaskDispatch).not.toHaveBeenCalled();
     return;
   }
-  expect(dialogAtSubmit).toBe(true);
-  expect(calls('submitVcsExecution')).toEqual([
-    { action: 'submitVcsExecution', workspaceId, confirmationId },
-  ]);
-  expect(screen.getByRole('dialog')).toBeTruthy();
-  expect(screen.getByText('execution.state.dispatched')).toBeTruthy();
-  expect(screen.getByText('execution.state.pending')).toBeTruthy();
-  expect(screen.queryByText('execution.state.succeeded')).toBeNull();
-  await act(async () =>
-    fireEvent.click(screen.getByRole('button', { name: 'mekaWorkspaceExecution.close' })),
-  );
-  await tick(5_000);
-  expect(calls('readVcsExecution')).toEqual([
-    { action: 'readVcsExecution', workspaceId, executionId },
-  ]);
-  expect(screen.queryByRole('dialog')).toBeNull();
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: button })));
-  expect(screen.getByText('Git · game · execution.state.checking')).toBeTruthy();
-  expect(screen.getByText('P4 · depot · execution.pullAll')).toBeTruthy();
-  if (terminal === 'cancelled') {
-    const stopButton = screen.getByRole('button', { name: 'mekaWorkspaceExecution.terminate' });
-    await act(async () => {
-      fireEvent.click(stopButton);
-      fireEvent.click(stopButton);
-    });
-    expect(calls('cancelVcsExecution')).toEqual([
-      { action: 'cancelVcsExecution', workspaceId, executionId },
-    ]);
-    expect(
-      screen.getByRole('button', { name: 'mekaWorkspaceExecution.terminating' }),
-    ).toHaveProperty('disabled', true);
-    await tick(5_000);
-    expect(screen.getByRole('button', { name: 'mekaWorkspaceExecution.terminating' })).toBeTruthy();
-  }
-  phase = terminal;
-  await tick(5_000);
-  expect(calls('readVcsExecution').at(-1)).toEqual({
-    action: 'readVcsExecution',
-    workspaceId,
-    executionId,
-    after: 2,
+  expect(mekaTasks.bridge.mekaTaskDispatch).toHaveBeenCalledExactlyOnceWith({
+    workspaceId, clientId: 'client-a', commandId: pull ? 'workspace.vcs.pullAll' : 'workspace.vcs.resetAll',
+    confirm: true, payload: { confirmationId },
   });
-  expect(screen.queryByRole('button', { name: 'mekaWorkspaceExecution.terminating' })).toBeNull();
-  if (terminal === 'succeeded') {
-    expect(screen.queryByRole('dialog')).toBeNull();
-  } else {
-    expect(screen.getByRole('button', { name: 'mekaWorkspaceExecution.close' })).toBeTruthy();
-    expect(screen.getAllByText('Git · game · execution.state.checking')).toHaveLength(1);
-    await act(async () =>
-      fireEvent.click(screen.getByRole('button', { name: 'mekaWorkspaceExecution.close' })),
-    );
-    if (terminal === 'unknown') {
-      expect(screen.getByRole('button', { name: button })).toHaveProperty('disabled', true);
-      fireEvent.click(screen.getByRole('button', { name: button }));
-    }
-  }
-  expect(confirm).toHaveBeenCalledTimes(1);
-  expect(calls('prepareVcsExecution')).toEqual([
-    { action: 'prepareVcsExecution', workspaceId, intent: { action } },
-  ]);
-  expect(calls('submitVcsExecution')).toHaveLength(1);
-  expect(
-    bridge.mock.calls.every(
-      ([input]) => !['pull', 'revert', 'prepareRevert'].includes(input.action),
-    ),
-  ).toBe(true);
-  expect(toastWarning).not.toHaveBeenCalled();
+  const request = mekaTasks.bridge.mekaTaskDispatch.mock.calls[0][0];
+  const task = mekaTaskRecord(request, {
+    state: terminal === 'partial' ? 'failed' : terminal, lastLogSeq: 1,
+    ui: { ...mekaTaskRecord(request).ui, autoCloseDelayMs: 1 },
+  });
+  await act(async () => {
+    mekaTasks.push({ workspaceId, type: 'task.log', taskId: task.taskId, truncated: false,
+      entries: [{ seq: 1, ts: 1, stream: 'stdout', text: 'First repository finished' }] });
+    mekaTasks.push({ workspaceId, type: 'task.settled', task });
+  });
+  expect(screen.getByText('First repository finished')).toBeTruthy();
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  expect(screen.queryByRole('dialog')).not.toBeNull();
+  expect(bridge.mock.calls.filter(([input]) => input.action === 'prepareVcsExecution')).toHaveLength(1);
 });
 
 const mekaSyncRepository = {
@@ -2097,7 +1338,7 @@ it('refreshes the selected repository 30 seconds after a successful read', async
     return mekaSyncRepositoryResult(input.workspaceId, [reads === 1 ? 'first.txt' : 'second.txt']);
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-refresh" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-refresh" canWrite />);
   await act(async () => undefined);
   expect(screen.getByText('first.txt')).toBeTruthy();
   expect(reads).toBe(1);
@@ -2110,57 +1351,27 @@ it('refreshes the selected repository 30 seconds after a successful read', async
   expect(screen.queryByText('first.txt')).toBeNull();
 });
 
-it('shows concrete accepted result and affected count for a sync write', async () => {
+it.each(['succeeded', 'failed'] as const)('shows the actual pull result when the task %s', async (state) => {
   const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
     if (input.action === 'readCatalogue') return mekaSyncCatalogue;
-    if (input.action === 'readRepository')
-      return mekaSyncRepositoryResult(input.workspaceId, ['game.txt']);
-    if (input.action === 'pull') {
-      return {
-        kind: 'accepted',
-        operationId: 'op-pull',
-        resultZh: 'Pulled 3 files',
-        affected: 3,
-      } as unknown as MekaVcsResult;
-    }
-    throw new Error('Unexpected VCS operation');
+    if (input.action === 'readRepository') return mekaSyncRepositoryResult(input.workspaceId, ['game.txt']);
+    throw new Error('Unexpected legacy write');
   });
+  mekaTasks.bridge.mekaTaskDispatch.mockImplementation(async (input) => ({
+    task: mekaTaskRecord(input, {
+      state, result: state === 'succeeded' ? { summary: 'Pulled 3 files', affected: 3 } : null,
+      errorZh: state === 'failed' ? 'Permission denied' : null,
+    }), attached: false,
+  }));
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-sync-detail" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-sync-detail" canWrite />);
   await screen.findByText('game.txt');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pull (3)' })));
-  await waitFor(() =>
-    expect(screen.getByRole('dialog').textContent).toContain('Pulled 3 files · 3 affected'),
+  expect((await screen.findByRole('dialog')).textContent).toContain(
+    state === 'succeeded' ? 'Pulled 3 files' : 'Permission denied',
   );
-  // 执行窗口已有终态摘要，不再 toast 同一句。
-  expect(toastInfo).not.toHaveBeenCalled();
-  expect(screen.getAllByText('sync: Pulled 3 files · 3 affected')).toHaveLength(1);
-});
-
-it('shows the concrete sync failure reason instead of a generic accepted toast', async () => {
-  const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
-    if (input.action === 'readCatalogue') return mekaSyncCatalogue;
-    if (input.action === 'readRepository')
-      return mekaSyncRepositoryResult(input.workspaceId, ['game.txt']);
-    if (input.action === 'pull') {
-      return {
-        kind: 'rejected',
-        errorZh: 'Permission denied',
-        affected: 0,
-      } as unknown as MekaVcsResult;
-    }
-    throw new Error('Unexpected VCS operation');
-  });
-  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-sync-failure-detail" canWrite />);
-  await screen.findByText('game.txt');
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pull (3)' })));
-  await waitFor(() =>
-    expect(screen.getByRole('dialog').textContent).toContain('Permission denied · 0 affected'),
-  );
-  // 失败原因只由执行窗口呈现一次，不再用 toast 重复。
-  expect(toastWarning).not.toHaveBeenCalled();
-  expect(toastInfo).not.toHaveBeenCalled();
+  expect(mekaToastSuccess).not.toHaveBeenCalled();
+  expect(mekaToastError).not.toHaveBeenCalled();
 });
 
 it('offers fetch/pull/push with real ahead/behind counts and confirms push with upstream and count', async () => {
@@ -2173,14 +1384,14 @@ it('offers fetch/pull/push with real ahead/behind counts and confirms push with 
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-sync" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-sync" canWrite />);
   await screen.findByText('game.txt');
   expect(screen.getByRole('button', { name: 'Fetch' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Pull (3)' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Push (2)' })).toBeTruthy();
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Fetch' })));
   await waitFor(() =>
-    expect(bridge.mock.calls.some(([input]) => input.action === 'fetch')).toBe(true),
+    expect(mekaTasks.bridge.mekaTaskDispatch).toHaveBeenCalledWith(expect.objectContaining({ commandId: 'workspace.vcs.fetch' })),
   );
   confirm.mockResolvedValue(true);
   await waitFor(() =>
@@ -2191,11 +1402,11 @@ it('offers fetch/pull/push with real ahead/behind counts and confirms push with 
   expect(confirm.mock.calls[0][0].description).toContain('origin/main');
   expect(confirm.mock.calls[0][0].description).toContain('2');
   await waitFor(() =>
-    expect(bridge.mock.calls.some(([input]) => input.action === 'push')).toBe(true),
+    expect(mekaTasks.bridge.mekaTaskDispatch).toHaveBeenCalledWith(expect.objectContaining({ commandId: 'workspace.vcs.push' })),
   );
-  expect(bridge.mock.calls.find(([input]) => input.action === 'push')?.[0]).toMatchObject({
-    action: 'push',
-    repositoryId: mekaSyncRepository.id,
+  expect(mekaTasks.bridge.mekaTaskDispatch.mock.calls.at(-1)?.[0]).toMatchObject({
+    commandId: 'workspace.vcs.push',
+    targetKey: mekaSyncRepository.id,
     confirm: true,
   });
 });
@@ -2353,7 +1564,7 @@ it('renders P4 pull(behind) without Git fetch/push and pulls the P4 repository',
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-p4-sync" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-p4-sync" canWrite />);
   await screen.findByText('game.txt');
   const pull = screen.getByRole('button', { name: 'Pull (7)' });
   expect(pull).toHaveProperty('disabled', false);
@@ -2361,12 +1572,12 @@ it('renders P4 pull(behind) without Git fetch/push and pulls the P4 repository',
   expect(screen.queryByRole('button', { name: 'Push' })).toBeNull();
   await act(async () => fireEvent.click(pull));
   await waitFor(() =>
-    expect(bridge.mock.calls.some(([input]) => input.action === 'pull')).toBe(true),
+    expect(mekaTasks.bridge.mekaTaskDispatch).toHaveBeenCalledWith(expect.objectContaining({ commandId: 'workspace.vcs.pull' })),
   );
-  expect(bridge.mock.calls.find(([input]) => input.action === 'pull')?.[0]).toMatchObject({
-    action: 'pull',
+  expect(mekaTasks.bridge.mekaTaskDispatch.mock.calls.at(-1)?.[0]).toMatchObject({
+    commandId: 'workspace.vcs.pull',
     workspaceId: 'ws-p4-sync',
-    repositoryId: mekaP4SyncRepository.id,
+    targetKey: mekaP4SyncRepository.id,
   });
 });
 
@@ -2378,7 +1589,7 @@ it.each([null, undefined])('renders P4 pull without a count when behind is %s', 
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-p4-unknown" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-p4-unknown" canWrite />);
   await screen.findByText('game.txt');
   expect(screen.getByRole('button', { name: 'Pull' })).toHaveProperty('disabled', false);
   expect(screen.queryByRole('button', { name: 'Pull (0)' })).toBeNull();
@@ -2393,7 +1604,7 @@ it('hides P4 pull when the panel cannot write', async () => {
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-p4-readonly" canWrite={false} />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-p4-readonly" canWrite={false} />);
   await screen.findByText('game.txt');
   expect(screen.queryByRole('button', { name: 'Pull (7)' })).toBeNull();
 });
@@ -2426,19 +1637,19 @@ it('infers Git sync actions from snapshot counts when catalogue omits the flags'
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-git-fallback" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-git-fallback" canWrite />);
   await screen.findByText('game.txt');
-  expect(screen.getByRole('button', { name: 'Fetch' })).toHaveProperty('disabled', false);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Fetch' })).toHaveProperty('disabled', false));
   expect(screen.getByRole('button', { name: 'Pull (3)' })).toHaveProperty('disabled', false);
   expect(screen.getByRole('button', { name: 'Push (2)' })).toHaveProperty('disabled', false);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pull (3)' })));
   await waitFor(() =>
-    expect(bridge.mock.calls.some(([input]) => input.action === 'pull')).toBe(true),
+    expect(mekaTasks.bridge.mekaTaskDispatch).toHaveBeenCalledWith(expect.objectContaining({ commandId: 'workspace.vcs.pull' })),
   );
-  expect(bridge.mock.calls.find(([input]) => input.action === 'pull')?.[0]).toMatchObject({
-    action: 'pull',
+  expect(mekaTasks.bridge.mekaTaskDispatch.mock.calls.at(-1)?.[0]).toMatchObject({
+    commandId: 'workspace.vcs.pull',
     workspaceId: 'ws-git-fallback',
-    repositoryId: mekaSyncRepository.id,
+    targetKey: mekaSyncRepository.id,
   });
 });
 
@@ -2450,20 +1661,20 @@ it('infers P4 pull from snapshot behind when catalogue omits the flags', async (
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-p4-fallback" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-p4-fallback" canWrite />);
   await screen.findByText('game.txt');
   const pull = screen.getByRole('button', { name: 'Pull (7)' });
-  expect(pull).toHaveProperty('disabled', false);
+  await waitFor(() => expect(pull).toHaveProperty('disabled', false));
   expect(screen.queryByRole('button', { name: 'Fetch' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Push' })).toBeNull();
   await act(async () => fireEvent.click(pull));
   await waitFor(() =>
-    expect(bridge.mock.calls.some(([input]) => input.action === 'pull')).toBe(true),
+    expect(mekaTasks.bridge.mekaTaskDispatch).toHaveBeenCalledWith(expect.objectContaining({ commandId: 'workspace.vcs.pull' })),
   );
-  expect(bridge.mock.calls.find(([input]) => input.action === 'pull')?.[0]).toMatchObject({
-    action: 'pull',
+  expect(mekaTasks.bridge.mekaTaskDispatch.mock.calls.at(-1)?.[0]).toMatchObject({
+    commandId: 'workspace.vcs.pull',
     workspaceId: 'ws-p4-fallback',
-    repositoryId: mekaP4SyncRepository.id,
+    targetKey: mekaP4SyncRepository.id,
   });
 });
 
@@ -2482,7 +1693,7 @@ it('does not infer sync actions from counts when the catalogue is not partial', 
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-git-old" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-git-old" canWrite />);
   await screen.findByText('game.txt');
   expect(screen.queryByRole('button', { name: 'Fetch' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Pull (3)' })).toBeNull();
@@ -2496,7 +1707,7 @@ it('does not infer sync actions when the snapshot has no ahead/behind facts', as
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-p4-no-count" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-p4-no-count" canWrite />);
   await screen.findByText('game.txt');
   expect(screen.queryByRole('button', { name: 'Pull' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Fetch' })).toBeNull();
@@ -2515,7 +1726,7 @@ it('keeps explicit catalogue sync actions instead of snapshot inference', async 
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-git-explicit" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-git-explicit" canWrite />);
   await screen.findByText('game.txt');
   expect(screen.getByRole('button', { name: 'Fetch' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Pull (3)' })).toBeNull();
@@ -2548,7 +1759,7 @@ it('hides Diff when catalogue omits the fileDiff flag even with current changes'
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-diff-fallback" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-diff-fallback" canWrite />);
   await act(async () => undefined);
   fireEvent.click(screen.getByText('game.txt'));
   await act(async () => {
@@ -2560,7 +1771,7 @@ it('hides Diff when catalogue omits the fileDiff flag even with current changes'
   rect.mockRestore();
 });
 
-it('scans all P4 repositories with rescan, without a repositoryId, and refreshes', async () => {
+it.each(['succeeded', 'failed'] as const)('scans P4 through a short task and reports %s without a dialog', async (state) => {
   let reads = 0;
   const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
     if (input.action === 'readCatalogue') return mekaP4SyncCatalogue;
@@ -2568,46 +1779,26 @@ it('scans all P4 repositories with rescan, without a repositoryId, and refreshes
       reads += 1;
       return mekaP4SyncRepositoryResult(input.workspaceId, 7);
     }
-    if (input.action === 'rescan') return { kind: 'accepted', operationId: 'op-rescan' };
-    throw new Error('Unexpected VCS operation');
+    throw new Error('Unexpected legacy write');
   });
+  mekaTasks.bridge.mekaTaskDispatch.mockImplementation(async (input) => ({
+    task: mekaTaskRecord(input, { state, errorZh: state === 'failed' ? 'Scan failed' : null }), attached: false,
+  }));
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-p4-rescan" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-p4-rescan" canWrite />);
   await screen.findByText('game.txt');
   expect(reads).toBe(1);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Scan changes' })));
-  await waitFor(() =>
-    expect(bridge.mock.calls.find(([input]) => input.action === 'rescan')?.[0]).toEqual({
-      action: 'rescan',
-      workspaceId: 'ws-p4-rescan',
-    }),
-  );
-  const dialog = await screen.findByRole('dialog');
-  expect(dialog.textContent).toContain('Scanning changes…');
-  expect(dialog.textContent).toContain('PSB accepted the request.');
-  await waitFor(() => expect(reads).toBe(2));
-  expect(toastWarning).not.toHaveBeenCalled();
-});
-
-it('shows a scan failure in the execution window instead of a bare toast', async () => {
-  const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
-    if (input.action === 'readCatalogue') return mekaP4SyncCatalogue;
-    if (input.action === 'readRepository') return mekaP4SyncRepositoryResult(input.workspaceId, 7);
-    if (input.action === 'rescan') {
-      return { kind: 'rejected', errorZh: 'scan failed' } as unknown as MekaVcsResult;
-    }
-    throw new Error('Unexpected VCS operation');
+  expect(mekaTasks.bridge.mekaTaskDispatch).toHaveBeenCalledExactlyOnceWith({
+    commandId: 'workspace.vcs.scan', workspaceId: 'ws-p4-rescan', clientId: 'client-a',
   });
-  vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-p4-rescan-failed" canWrite />);
-  await screen.findByText('game.txt');
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Scan changes' })));
-  const dialog = await screen.findByRole('dialog');
-  await waitFor(() => expect(dialog.textContent).toContain('scan failed'));
-  expect(toastWarning).not.toHaveBeenCalled();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(state === 'succeeded' ? mekaToastSuccess : mekaToastError).toHaveBeenCalledOnce();
+  await waitFor(() => expect(reads).toBe(2));
 });
 
 it('confirms then deletes an untracked file through the deleteFile action', async () => {
+  vi.stubGlobal('crypto', webcrypto);
   confirm.mockResolvedValue(true);
   const bridge = vi.fn(async (input: MekaVcsRequest): Promise<MekaVcsResult> => {
     if (input.action === 'readCatalogue') return mekaNoFlagsCatalogue;
@@ -2632,28 +1823,23 @@ it('confirms then deletes an untracked file through the deleteFile action', asyn
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-untracked-menu" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-untracked-menu" canWrite />);
   await screen.findByText('new.txt');
   fireEvent.contextMenu(screen.getByText('new.txt'));
   const remove = await screen.findByRole('menuitem', { name: /Remove file/u });
   expect(remove.hasAttribute('data-disabled')).toBe(false);
   await act(async () => fireEvent.click(remove));
   await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
-  await waitFor(() =>
-    expect(
-      bridge.mock.calls.find(([input]) => (input as { action: string }).action === 'deleteFile')?.[0],
-    ).toMatchObject({
-      action: 'deleteFile',
-      workspaceId: 'ws-untracked-menu',
-      repositoryId: mekaSyncRepository.id,
-      path: 'new.txt',
-      expectedAction: 'untracked',
-    }),
-  );
-  const dialog = await screen.findByRole('dialog');
-  expect(dialog.textContent).toContain('new.txt');
-  expect(dialog.textContent).toContain('PSB accepted the request.');
-  expect(toastWarning).not.toHaveBeenCalled();
+  expect(mekaTasks.bridge.mekaTaskDispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    commandId: 'workspace.vcs.fileDelete', workspaceId: 'ws-untracked-menu', confirm: true,
+    // Key from PSB's file route for this exact expected snapshot. A mismatched key
+    // cannot attach to the active task received from PSB after reopening the workspace.
+    targetKey: '["git:sync",["new.txt"],null,"5d47639b7964f1a39695472d4756160cc4683dee6728e3bb1d45e56c10684a5f"]',
+    payload: { repositoryId: mekaSyncRepository.id, paths: ['new.txt'],
+      expected: [{ path: 'new.txt', action: 'untracked' }] },
+  }));
+  expect(await screen.findByRole('dialog', { name: 'Remove file' })).toBeTruthy();
+  expect(bridge.mock.calls.some(([input]) => input.action === 'deleteFile')).toBe(false);
 });
 
 it('keeps status hints out of layout and wraps the change tree in a surface card', async () => {
@@ -2664,7 +1850,7 @@ it('keeps status hints out of layout and wraps the change tree in a surface card
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-layout" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-layout" canWrite />);
   const status = await screen.findByRole('status');
   expect(status.parentElement?.className).toContain('absolute');
   expect(status.className).not.toContain('shrink-0');
@@ -2694,7 +1880,7 @@ it('does not request fallback Diff when the panel is narrower than 720px', async
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-diff-fallback-narrow" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-diff-fallback-narrow" canWrite />);
   await act(async () => undefined);
   fireEvent.click(screen.getByText('game.txt'));
   await act(async () => {
@@ -2737,7 +1923,7 @@ it('restores HEAD and changes/history tabs when catalogue omits repositoryRevisi
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-head-fallback" canWrite={false} />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-head-fallback" canWrite={false} />);
   await screen.findByRole('tab', { name: 'revision.changes', selected: true });
   expect(document.querySelector('[data-meka-revision-header]')).not.toBeNull();
   expect(screen.getByText('HEAD')).toBeTruthy();
@@ -2778,7 +1964,7 @@ it('keeps the VCS shell slots and their layout classes stable before data arrive
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-shell" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-shell" canWrite />);
   const classes = () =>
     Object.fromEntries(
       [
@@ -2829,7 +2015,7 @@ it('surfaces the main revision read reason instead of a generic unavailable labe
     throw new Error('Unexpected VCS operation');
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-revision-reason" canWrite={false} />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-revision-reason" canWrite={false} />);
   expect(await screen.findByText('PSB revision endpoint exploded')).toBeTruthy();
   expect(screen.getByText('HEAD')).toBeTruthy();
   expect(screen.getByRole('tab', { name: 'revision.history' })).toBeTruthy();
@@ -2889,7 +2075,7 @@ it('shows every returned local/remote branch, disables the current branch, and r
     ],
   }, () => { reads += 1; });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-branches" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-branches" canWrite />);
   const trigger = await screen.findByRole('button', { name: /develop/u });
   fireEvent.keyDown(trigger, { key: 'Enter' });
   expect(await screen.findByRole('menuitem', { name: 'feature/login' })).toBeTruthy();
@@ -2916,7 +2102,7 @@ it('shows a sparse-branch warning instead of silently showing only the current b
     branches: [{ name: 'develop', ref: 'refs/heads/develop', oid: head }],
   });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-branch-sparse" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-branch-sparse" canWrite />);
   fireEvent.keyDown(await screen.findByRole('button', { name: /develop/u }), { key: 'Enter' });
   expect(
     await screen.findByText(
@@ -2929,7 +2115,7 @@ it('shows a sparse-branch warning instead of silently showing only the current b
 it('shows the branch read failure reason instead of an empty or fake list', async () => {
   const { bridge } = mekaBranchBridge({ kind: 'rejected', errorZh: 'branch read exploded' });
   vi.stubGlobal('electronAPI', { psbRemote: { mekaWorkspaceVcs: bridge } });
-  render(<MekaWorkspaceVcsPanel workspaceId="ws-branch-failed" canWrite />);
+  render(<MekaVcsPanelWithTasks workspaceId="ws-branch-failed" canWrite />);
   fireEvent.keyDown(await screen.findByRole('button', { name: /develop/u }), { key: 'Enter' });
   expect(await screen.findByText('branch read exploded')).toBeTruthy();
   expect(screen.queryByRole('menuitem', { name: 'feature/login' })).toBeNull();

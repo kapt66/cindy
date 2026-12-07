@@ -14,10 +14,11 @@
  * - 推送（帧 / 状态 / 工作区变更）只经 `push.ts` 发给受信窗口，不在这里 `webContents.send`。
  */
 
-import { ipcMain, shell } from 'electron';
+import { BrowserWindow, ipcMain, shell } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 
 import {
+  MEKA_REMOTE_TASK_CHANNELS,
   PSB_AGENT_KINDS,
   PSB_REMOTE_CHANNELS,
   PSB_SESSION_RELEASE_REASONS,
@@ -49,25 +50,23 @@ import {
   type PsbWorkspaceVcsNoticeResult,
 } from '../../shared/psb-workspace-vcs.js';
 import {
-  readPsbWorkspaceServerActionInput,
   readMekaWorkspaceServerLogsRequest,
   isMekaWorkspaceServerLogRequestId,
-  readPsbWorkspaceServerOperationId,
   readPsbWorkspaceServerWorkspaceId,
-  type PsbWorkspaceServerActionResult,
-  type PsbWorkspaceServerOperationViewResult,
   type PsbWorkspaceServerStatusResult,
   type MekaWorkspaceServerLogsResult,
 } from '../../shared/psb-workspace-server.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { MEKA_WORKSPACE_VCS_CHANNEL, readMekaVcsRequest } from '../../shared/meka-workspace-vcs.js';
 import { MEKA_WORKSPACE_RELEASE_CHANNELS } from '../../shared/meka-workspace-release.js';
+import type { MekaRemoteTaskDispatchInput, MekaRemoteTaskListInput } from '../../shared/meka-remote-tasks.js';
+import { mekaTaskIdentifier, mekaTaskObject } from './mekaTaskClient.js';
 import {
   mekaLegacyReleaseConflict,
   readMekaWorkspaceReleaseConfirmation,
   readMekaWorkspaceReleasePayload,
 } from './mekaWorkspaceRelease.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import {
   optionalString,
@@ -313,7 +312,7 @@ interface PsbAdminWindowAwarePort {
   }): Promise<PsbWorkspaceAdminContextResult>;
   streamStart(
     workspaceId: string,
-    options?: { readonly localSessionId?: string | null },
+    options?: { readonly localSessionId?: string | null; readonly mekaViewerOnly?: boolean },
   ): Promise<PsbWorkspaceAdminStreamStartResult>;
   streamStop(
     workspaceId: string,
@@ -332,6 +331,67 @@ export function registerPsbRemoteIpc(
   // 每次调用现取单例：账号边界会 dispose 服务（断开串流），下次动作要拿到重新装配的新实例，
   // 而不是一个已 dispose 的旧对象（那会让串流在本进程内永久不可用）。
   const service = (): PsbRemoteService => resolveService();
+
+  const mekaTaskService = () => {
+    if (isAppSessionBoundaryPending()) throwIpcError('PSB_AUTH_REQUIRED', '请等待账号切换完成。');
+    return service();
+  };
+  handleInvoke(MEKA_REMOTE_TASK_CHANNELS.CATALOG, (_event, payload) => {
+    if (payload !== undefined) mekaTaskObject(payload, []);
+    return mekaTaskService().mekaTaskClient.fetchCatalog();
+  });
+  handleInvoke(MEKA_REMOTE_TASK_CHANNELS.LIST, (_event, payload) =>
+    mekaTaskService().mekaTaskClient.listTasks(payload as MekaRemoteTaskListInput | undefined));
+  handleInvoke(MEKA_REMOTE_TASK_CHANNELS.DISPATCH, (_event, payload) =>
+    mekaTaskService().mekaTaskClient.dispatchTask(payload as MekaRemoteTaskDispatchInput));
+  handleInvoke(MEKA_REMOTE_TASK_CHANNELS.DETAIL, (_event, payload) => {
+    const body = mekaTaskObject(payload, ['taskId']);
+    return mekaTaskService().mekaTaskClient.getTask(mekaTaskIdentifier(body.taskId));
+  });
+  handleInvoke(MEKA_REMOTE_TASK_CHANNELS.LOGS, (_event, payload) => {
+    const body = mekaTaskObject(payload, ['taskId', 'afterSeq']);
+    const afterSeq = body.afterSeq;
+    if (afterSeq !== undefined &&
+      (typeof afterSeq !== 'number' || !Number.isSafeInteger(afterSeq) || afterSeq < 0)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid PSB task log cursor');
+    }
+    return mekaTaskService().mekaTaskClient.getTaskLogs(mekaTaskIdentifier(body.taskId), afterSeq);
+  });
+  handleInvoke(MEKA_REMOTE_TASK_CHANNELS.CANCEL, (_event, payload) => {
+    const body = mekaTaskObject(payload, ['taskId']);
+    return mekaTaskService().mekaTaskClient.cancelTask(mekaTaskIdentifier(body.taskId));
+  });
+  handleInvoke(MEKA_REMOTE_TASK_CHANNELS.SUBSCRIBE, ({ sender }, payload) => {
+    const body = mekaTaskObject(payload, ['workspaceId', 'subscriptionId']);
+    const workspaceId = mekaTaskIdentifier(body.workspaceId);
+    const subscriptionId = mekaTaskIdentifier(body.subscriptionId);
+    const frame = sender.mainFrame;
+    mekaTaskService().mekaTaskStream.subscribe(workspaceId, subscriptionId, {
+      id: sender.id,
+      isCurrent: () => !isAppSessionBoundaryPending() && !sender.isDestroyed() && sender.mainFrame === frame &&
+        isTrustedAppRendererWindow(BrowserWindow.fromWebContents(sender)),
+      send: (taskEvent) => frame.send(MEKA_REMOTE_TASK_CHANNELS.EVENT, taskEvent),
+      onDispose: (dispose) => {
+        const mekaNavigation = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean) => {
+          if (isMainFrame && !isInPlace) dispose();
+        };
+        sender.once('destroyed', dispose);
+        sender.once('render-process-gone', dispose);
+        sender.on('did-start-navigation', mekaNavigation);
+        return () => {
+          sender.removeListener('destroyed', dispose);
+          sender.removeListener('render-process-gone', dispose);
+          sender.removeListener('did-start-navigation', mekaNavigation);
+        };
+      },
+    });
+  });
+  handleInvoke(MEKA_REMOTE_TASK_CHANNELS.UNSUBSCRIBE, ({ sender }, payload) => {
+    const body = mekaTaskObject(payload, ['workspaceId', 'subscriptionId']);
+    service().mekaTaskStream.unsubscribe(
+      mekaTaskIdentifier(body.workspaceId), mekaTaskIdentifier(body.subscriptionId), sender.id,
+    );
+  });
 
   handleInvoke(PSB_REMOTE_CHANNELS.STATUS, () => service().status());
 
@@ -697,24 +757,6 @@ export function registerPsbRemoteIpc(
     if (mekaRead?.id === payload) mekaRead.controller.abort();
   });
 
-  handleInvoke(PSB_ADMIN_CHANNELS.SERVER_ACTION, async (_event, payload) => {
-    // 动作/配置/地址的形状在共享契约里校验一次；未知键、越过闭集的动作在产生任何副作用前拒绝。
-    const input = readPsbWorkspaceServerActionInput(payload);
-    if (!input) throwIpcError('INVALID_PARAMS', 'Invalid workspace server action');
-    return (await service().workspaceServerAction(input)) satisfies PsbWorkspaceServerActionResult;
-  });
-
-  handleInvoke(PSB_ADMIN_CHANNELS.SERVER_OPERATION, async (_event, payload) => {
-    const body = requireObject(payload);
-    const workspaceId = readPsbWorkspaceServerWorkspaceId(body['workspaceId']);
-    const operationId = readPsbWorkspaceServerOperationId(body['operationId']);
-    if (!workspaceId || !operationId) {
-      throwIpcError('INVALID_PARAMS', 'Invalid server operation request');
-    }
-    return (await service().workspaceServerOperation({ workspaceId, operationId })) satisfies
-      PsbWorkspaceServerOperationViewResult;
-  });
-
   handleInvoke(PSB_ADMIN_CHANNELS.STREAM_START, async (event, payload) => {
     const { workspaceId } = readWorkspaceRef(payload);
     const body = readOptionalBody(payload);
@@ -725,7 +767,7 @@ export function registerPsbRemoteIpc(
     consumeAdminStreamRelease(workspaceId, ownerId);
     let result: PsbWorkspaceAdminStreamStartResult;
     try {
-      result = await admin().streamStart(workspaceId, { localSessionId });
+      result = await admin().streamStart(workspaceId, { localSessionId, mekaViewerOnly: true });
     } catch (error) {
       // 启动失败 = 这条调用没有建立观看连接，也不该留下「待停止」标记影响下一次启动。
       consumeAdminStreamRelease(workspaceId, ownerId);

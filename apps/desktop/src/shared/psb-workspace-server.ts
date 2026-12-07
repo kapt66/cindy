@@ -858,11 +858,5 @@ export interface PsbAdminWorkspaceServerBridge {
   workspaceServerStatus(input: { workspaceId: string }): Promise<PsbWorkspaceServerStatusResult>;
   mekaWorkspaceServerLogs(input: MekaWorkspaceServerLogsRequest): Promise<MekaWorkspaceServerLogsResult>;
   mekaCancelWorkspaceServerLogs(mekaRequestId: string): Promise<void>;
-  workspaceServerAction(
-    input: PsbWorkspaceServerActionInput,
-  ): Promise<PsbWorkspaceServerActionResult>;
-  workspaceServerOperation(input: {
-    workspaceId: string;
-    operationId: string;
-  }): Promise<PsbWorkspaceServerOperationViewResult>;
+
 }

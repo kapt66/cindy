@@ -43,9 +43,6 @@ import type {
   MekaWorkspaceServerLogsRequest,
   MekaWorkspaceServerLogsResult,
   PsbAdminWorkspaceServerBridge,
-  PsbWorkspaceServerActionInput,
-  PsbWorkspaceServerActionResult,
-  PsbWorkspaceServerOperationViewResult,
   PsbWorkspaceServerStatusResult,
 } from '../../../../shared/psb-workspace-server';
 
@@ -55,7 +52,7 @@ export interface PsbWorkspaceAdminBridge {
   onAdminContextChanged(
     handler: (event: PsbWorkspaceAdminContextChangedEvent) => void,
   ): () => void;
-  adminStreamStart(input: { workspaceId: string }): Promise<PsbWorkspaceAdminStreamStartResult>;
+  adminStreamStart(input: { workspaceId: string; mekaViewerOnly?: boolean }): Promise<PsbWorkspaceAdminStreamStartResult>;
   adminStreamStop(input: { workspaceId: string }): Promise<void>;
   adminStreamStatus(input: { workspaceId: string }): Promise<PsbWorkspaceAdminStreamStatusResult>;
   onAdminStreamEvent(handler: (event: PsbStreamEvent) => void): () => void;
@@ -67,34 +64,15 @@ export interface PsbWorkspaceAdminBridge {
   unityPlaymode?(input: PsbWorkspaceUnityPlaymodeRequest): Promise<PsbWorkspaceUnityPlaymodeResult>;
   releaseWorkspace(input: PsbWorkspaceRefRequest): Promise<PsbOccupyWorkspaceResult>;
   openWebWorkspace(input: { workspaceId: string }): Promise<void>;
-  /**
-   * 项目服务器管理（2026-12-03；**可选**）。
-   *
-   * 旧 preload / 单测替身可能只有管理页基础方法。三个方法同时存在才启用服务器分类；
-   * 缺省时页面显示「此版本暂不支持服务器管理」，不影响客户端管理（串流）那一半。
-   */
   serverStatus?(input: { workspaceId: string }): Promise<PsbWorkspaceServerStatusResult>;
   mekaServerLogs?(input: MekaWorkspaceServerLogsRequest): Promise<MekaWorkspaceServerLogsResult>;
   mekaCancelServerLogs?(mekaRequestId: string): Promise<void>;
-  serverAction?(input: PsbWorkspaceServerActionInput): Promise<PsbWorkspaceServerActionResult>;
-  serverOperation?(input: {
-    workspaceId: string;
-    operationId: string;
-  }): Promise<PsbWorkspaceServerOperationViewResult>;
 }
 
-/**
- * 服务器管理桥是否完整可用（三条方法都存在）。
- *
- * 页面用它决定服务器分类是「可用」还是「此版本暂不支持」；不要逐个方法散判，否则三个按钮
- * 可能各走一条降级路径。
- */
 export function workspaceAdminHasServerBridge(
   bridge: PsbWorkspaceAdminBridge | null | undefined,
-): bridge is PsbWorkspaceAdminBridge &
-  Required<Pick<PsbWorkspaceAdminBridge, 'serverStatus' | 'serverAction' | 'serverOperation'>> {
-  return !!bridge && typeof bridge.serverStatus === 'function' &&
-    typeof bridge.serverAction === 'function' && typeof bridge.serverOperation === 'function';
+): bridge is PsbWorkspaceAdminBridge & Required<Pick<PsbWorkspaceAdminBridge, 'serverStatus'>> {
+  return !!bridge && typeof bridge.serverStatus === 'function';
 }
 
 /** 归一化后的串流状态；`null` = 此刻读不到（不等于 `capability:false`）。 */
@@ -169,8 +147,6 @@ export function tryGetPsbWorkspaceAdminBridge(): PsbWorkspaceAdminBridge | null 
     releaseWorkspace: (input) => bridge.releaseWorkspace(input),
     openWebWorkspace: (input) => bridge.openWebWorkspace(input),
   };
-  // 服务器管理是加性方法：不并回 `PsbRemoteBridge`（并行改动线维护），用扩展接口探测后挂到
-  // 管理桥上。旧 preload 缺任意一条就整组不挂——避免「状态能读、动作没有」的半可用面板。
   const serverBridge = bridge as unknown as Partial<PsbAdminWorkspaceServerBridge>;
   if (typeof serverBridge.mekaWorkspaceServerLogs === 'function') {
     wrapper.mekaServerLogs = (input) => serverBridge.mekaWorkspaceServerLogs!(input);
@@ -178,14 +154,8 @@ export function tryGetPsbWorkspaceAdminBridge(): PsbWorkspaceAdminBridge | null 
   if (typeof serverBridge.mekaCancelWorkspaceServerLogs === 'function') {
     wrapper.mekaCancelServerLogs = (mekaRequestId) => serverBridge.mekaCancelWorkspaceServerLogs!(mekaRequestId);
   }
-  if (
-    typeof serverBridge.workspaceServerStatus === 'function' &&
-    typeof serverBridge.workspaceServerAction === 'function' &&
-    typeof serverBridge.workspaceServerOperation === 'function'
-  ) {
+  if (typeof serverBridge.workspaceServerStatus === 'function') {
     wrapper.serverStatus = (input) => serverBridge.workspaceServerStatus!(input);
-    wrapper.serverAction = (input) => serverBridge.workspaceServerAction!(input);
-    wrapper.serverOperation = (input) => serverBridge.workspaceServerOperation!(input);
   }
   adminBridgeCache.set(bridge, wrapper);
   return wrapper;

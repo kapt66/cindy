@@ -26724,5 +26724,141 @@
       "notificationsMuted": "Muted notifications for this task",
       "notificationsUnmuted": "Unmuted notifications for this task"
     }
+  },
+  "mekaRemoteTask": {
+    "errors": {
+      "MEKA_TASK_OCCUPY_FIRST": "Occupy the workspace before trying again.",
+      "MEKA_TASK_OCCUPIED": "Wait for the current occupant to release the workspace.",
+      "MEKA_TASK_CLIENT_OFFLINE": "Check that the remote computer is online and try again.",
+      "MEKA_TASK_WORKSPACE_NOT_READY": "Wait for the workspace to be ready.",
+      "MEKA_TASK_CONFIRMATION_STALE": "The confirmation expired or the workspace changed. Review and confirm the action again.",
+      "MEKA_TASK_UNSUPPORTED": "This PSB deployment or remote client does not yet support this action.",
+      "MEKA_TASK_INVALID_PARAMS": "PSB rejected the task parameters. Check the target and options.",
+      "MEKA_TASK_AUTH_REQUIRED": "Sign in again to access PSB tasks.",
+      "MEKA_TASK_FORBIDDEN": "Your account does not have permission for this PSB task.",
+      "MEKA_TASK_NOT_FOUND": "PSB could not find this task or command. Refresh the workspace.",
+      "MEKA_TASK_CONFLICT": "The workspace or task has changed. Refresh before trying again.",
+      "MEKA_TASK_THROTTLED": "PSB is receiving too many requests. Check the task status shortly.",
+      "MEKA_TASK_WRITE_UNCONFIRMED": "Could not confirm whether PSB accepted the request. Check the task status before trying again.",
+      "MEKA_TASK_READ_UNAVAILABLE": "Could not read the PSB task. Check your connection.",
+      "MEKA_TASK_SCOPE_CHANGED": "The PSB account changed. Refresh the workspace.",
+      "MEKA_TASK_ORG_REQUIRED": "Select an organization to access PSB tasks.",
+      "MEKA_TASK_OBSERVATION_UNAVAILABLE": "PSB no longer exposes this task. Its outcome could not be verified.",
+      "TASK_STREAM_UNAVAILABLE": "Could not subscribe to tasks. Check your PSB permissions and server version."
+    },
+    "subscriptionFailed": "Could not subscribe to task updates",
+    "completed": "{{title}} completed",
+    "outcome": "{{title}} · {{state}}",
+    "dispatchFailed": "Could not confirm the task request",
+    "cancelUnconfirmed": "Could not confirm termination",
+    "reconnecting": "Reconnecting to task updates…",
+    "result": "Execution result",
+    "scrollBottom": "Back to bottom",
+    "closeBackground": "Close and continue in background",
+    "terminate": "Force terminate",
+    "desktopRepair": "Repair desktop",
+    "commands": {
+      "session_start": {
+        "title": "Start remote desktop",
+        "description": "Prepare the remote desktop and start streaming."
+      },
+      "session_stop": {
+        "title": "Stop remote desktop",
+        "description": "Stop the current remote desktop session."
+      },
+      "session_repair": {
+        "title": "Repair remote desktop",
+        "description": "Check and repair the desktop and streaming environment."
+      },
+      "workspace_release": {
+        "title": "Release workspace",
+        "description": "Release the workspace and clean up associated resources."
+      },
+      "workspace_vcs_scan": {
+        "title": "Scan repositories",
+        "description": "Read the repository catalogue and version control status."
+      },
+      "workspace_vcs_fetch": {
+        "title": "Fetch remote references",
+        "description": "Fetch remote references for the selected repository."
+      },
+      "workspace_vcs_pull": {
+        "title": "Pull repository",
+        "description": "Sync the selected repository with its remote."
+      },
+      "workspace_vcs_push": {
+        "title": "Push repository",
+        "description": "Push local commits from the selected repository."
+      },
+      "workspace_vcs_switchBranch": {
+        "title": "Switch branch",
+        "description": "Switch to the selected Git branch."
+      },
+      "workspace_vcs_pullAll": {
+        "title": "Pull all repositories",
+        "description": "Sync the workspace repositories using the confirmed plan."
+      },
+      "workspace_vcs_resetAll": {
+        "title": "Revert all repositories",
+        "description": "Revert workspace changes using the confirmed plan."
+      },
+      "workspace_vcs_fileDiff": {
+        "title": "View file diff",
+        "description": "Read the version control diff for this file."
+      },
+      "workspace_vcs_fileRevert": {
+        "title": "Revert file",
+        "description": "Revert the confirmed changes to this file."
+      },
+      "workspace_vcs_fileDelete": {
+        "title": "Remove file",
+        "description": "Delete the selected file after confirmation."
+      },
+      "workspace_server_build": {
+        "title": "Build project server",
+        "description": "Build the project server for the current workspace."
+      },
+      "workspace_server_start": {
+        "title": "Start project server",
+        "description": "Start the project server and check that it is ready."
+      },
+      "workspace_server_stop": {
+        "title": "Stop project server",
+        "description": "Stop the project server for the current workspace."
+      },
+      "workspace_server_configure": {
+        "title": "Configure project server",
+        "description": "Save the project server port and dependency settings."
+      },
+      "workspace_server_setUnityAddress": {
+        "title": "Set Unity server address",
+        "description": "Write the server address to the Unity project."
+      },
+      "workspace_server_clearUnityAddress": {
+        "title": "Clear Unity server address",
+        "description": "Remove the custom server address from the Unity project."
+      },
+      "workspace_unity_playmode": {
+        "title": "Change Unity Play Mode",
+        "description": "Start or stop Play Mode in the Unity editor."
+      }
+    },
+    "state": {
+      "queued": "Queued",
+      "running": "Running",
+      "cancelling": "Terminating…",
+      "succeeded": "Succeeded",
+      "failed": "Failed",
+      "cancelled": "Terminated",
+      "timed_out": "Timed out",
+      "disconnected": "Disconnected",
+      "dispatchUnknown": "Request unconfirmed"
+    },
+    "stream": {
+      "system": "System",
+      "stdout": "Output",
+      "stderr": "Error output",
+      "result": "Result"
+    }
   }
 }

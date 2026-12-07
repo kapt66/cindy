@@ -65,6 +65,7 @@ import {
 } from '../dialog/psbWorkspaceDisplay';
 import { formatWorkspaceOccupancy } from '../occupancyLabel';
 import { refreshRemoteWorkspaces } from '../sidebar/remoteWorkspaceStatusStore';
+import { MekaRemoteTaskProvider } from '../operations/MekaRemoteTaskProvider';
 import { MekaWorkspaceVcsPanel } from '../vcs/MekaWorkspaceVcsPanel';
 import {
   rememberWorkspaceVcsNoticeWorkspaceLabel,
@@ -392,6 +393,8 @@ export function RemoteWorkspaceAdminPanel({
   };
 
   return (
+    <MekaRemoteTaskProvider workspaceId={context?.mekaClientId ? context.workspaceId : undefined}
+      clientId={context?.mekaClientId} visible={visible}>
     <MekaWorkspaceManagementShell
       idPrefix="remote-workspace-admin-category"
       navigationTestId="remote-workspace-admin-categories"
@@ -462,5 +465,6 @@ export function RemoteWorkspaceAdminPanel({
         </>
       }
     />
+    </MekaRemoteTaskProvider>
   );
 }

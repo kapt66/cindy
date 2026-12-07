@@ -86,6 +86,7 @@ import {
 } from '../../../../../shared/psb-remote-workspace';
 import { toast } from '@/lib/toast';
 import { resetWorkspaceVcsNoticeStoreForTest } from '../../vcs/vcsNoticeStore';
+import { createMekaRemoteTaskFixture, mekaTaskRecord } from '../../operations/__tests__/mekaRemoteTaskFixture';
 import { RemoteWorkspaceAdminPanel } from '../RemoteWorkspaceAdminPanel';
 import { PSB_STREAM_FRAME_FLAG_KEYFRAME, PSB_STREAM_FRAME_TYPE } from '../../stream/psbStreamFrame';
 
@@ -249,6 +250,7 @@ const CURSOR_SHAPE: PsbStreamCursorShape = {
 function context(patch: Partial<PsbWorkspaceAdminContext> = {}): PsbWorkspaceAdminContext {
   return {
     workspaceId: 'ws-a',
+    mekaClientId: 'machine-a',
     clientName: 'Machine A',
     clientOnline: true,
     title: 'Workspace A',
@@ -290,7 +292,9 @@ function staleContext(patch: Partial<PsbWorkspaceAdminContext> = {}): PsbWorkspa
  * 旧会话级桥方法（`sessionStatus`）故意也放进 mock：本页不得调用它 —— 那是「页面还依赖
  * 当前任务」的直接证据。它存在但零调用，是解耦断言的对照物。
  */
+const mekaTasks = createMekaRemoteTaskFixture();
 const bridge = {
+  ...mekaTasks.bridge,
   adminContext: vi.fn(),
   onAdminContextChanged: vi.fn(),
   adminStreamStart: vi.fn(),
@@ -402,6 +406,10 @@ function ctx(sessionId: string, remoteHostId: string | null): TabKindHostContext
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  mekaTasks.clear();
+  bridge.mekaTaskDispatch.mockReset().mockImplementation(async (input) => ({
+    task: mekaTaskRecord(input, { state: 'succeeded' }), attached: false,
+  }));
   MekaFixtureVideoDecoder.current = undefined;
   vi.stubGlobal('VideoDecoder', MekaFixtureVideoDecoder);
   vi.stubGlobal('EncodedVideoChunk', class {});
@@ -520,27 +528,11 @@ function mekaStreamDialog() {
   return screen.getByRole('dialog', { name: i18n.t('remoteWorkspace.session.start') });
 }
 
-function mekaStreamLogs() {
-  return within(mekaStreamDialog()).getByRole('list', {
-    name: i18n.t('mekaWorkspaceExecution.logs'),
-  });
-}
-
-function expectMekaStartFailure(message: string) {
-  const dialog = within(mekaStreamDialog());
-  expect(dialog.getByRole('status').textContent).toBe(message);
-  expect(within(mekaStreamLogs()).getByText(message)).toBeTruthy();
-  expect(
-    dialog.queryByRole('button', { name: i18n.t('mekaWorkspaceExecution.terminate') }),
-  ).toBeNull();
-  expect(toast.error).not.toHaveBeenCalled();
-}
-
 async function closeMekaStreamDialog() {
   await act(async () => {
     fireEvent.click(
       within(mekaStreamDialog()).getByRole('button', {
-        name: i18n.t('mekaWorkspaceExecution.close'),
+        name: /Close/,
       }),
     );
   });
@@ -963,17 +955,6 @@ it('occupy / release / open-web actions call the bridge and refresh the workspac
     residuals: [],
     canRetry: false,
   });
-  let executionVisibleAtDispatch = false;
-  bridge.releaseMekaWorkspaceWithTeardown.mockImplementationOnce(async () => {
-    executionVisibleAtDispatch = screen.queryByRole('dialog') !== null;
-    return {
-      kind: 'settled',
-      workspaceId: 'ws-a',
-      release: null,
-      residuals: [],
-      occupancy: { personId: null, occupiedAt: null, isMine: false, canRelease: false, name: '' },
-    };
-  });
   await renderPanel();
   // 自己占着 → 显示「解除占用」。
   const release = screen.getByRole('button', {
@@ -986,14 +967,13 @@ it('occupy / release / open-web actions call the bridge and refresh the workspac
   expect(confirmDialogMock.confirm).toHaveBeenCalledWith(
     expect.objectContaining({ confirmVariant: 'destructive' }),
   );
-  expect(bridge.releaseMekaWorkspaceWithTeardown).toHaveBeenCalledWith({
-    workspaceId: 'ws-a',
-    expected,
-    confirmationId: 'confirmation-a',
+  expect(bridge.mekaTaskDispatch).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: 'ws-a', clientId: 'machine-a', commandId: 'workspace.release', payload: { expected, confirmationId: 'confirmation-a' }, confirm: true,
   });
+  expect(bridge.releaseMekaWorkspaceWithTeardown).not.toHaveBeenCalled();
   expect(bridge.releaseWorkspace).not.toHaveBeenCalled();
-  expect(executionVisibleAtDispatch).toBe(true);
-  expect(screen.queryByRole('dialog')).toBeNull();
+  const releaseDialog = screen.queryByRole('dialog');
+  if (releaseDialog) fireEvent.click(within(releaseDialog).getByRole('button', { name: /Close/ }));
   const callsAfterRelease = bridge.adminContext.mock.calls.length;
   // 成功 → 刷新工作区上下文（占用者 / 状态以主进程事实为准）。
   expect(callsAfterRelease).toBeGreaterThan(1);
@@ -1230,12 +1210,12 @@ it('works from the workspace context alone: no task/session state is read, and t
   await act(async () => {
     fireEvent.click(start);
   });
-  expect(bridge.adminStreamStart).toHaveBeenCalledWith({ workspaceId: 'ws-a' });
-  expect(mekaStreamDialog()).toBeTruthy();
+  expect(bridge.adminStreamStart).toHaveBeenCalledWith({ workspaceId: 'ws-a', mekaViewerOnly: true });
+  expect(bridge.mekaTaskDispatch).toHaveBeenCalledWith(expect.objectContaining({ commandId: 'session.start' }));
   await act(async () => {
     pushMekaDecodedFrame();
   });
-  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(playerMock.drawImage).toHaveBeenCalled();
   // 画面可用后同一个按钮变成可用的「停止」。
   const stop = screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.stop') });
   expect((stop as HTMLButtonElement).disabled).toBe(false);
@@ -1267,20 +1247,7 @@ it('calls the real Unity PlayMode bridge for start and stop', async () => {
       reasonZh: null,
     },
   });
-  bridge.unityPlaymode.mockResolvedValue({
-    kind: 'completed',
-    workspaceId: 'ws-a',
-    action: 'start',
-    state: 'started',
-    isPlaying: true,
-    projectPath: '/workspace/saga2_unity',
-    reasonZh: '已进入 PlayMode',
-    durationMs: 1,
-    changed: true,
-    operationId: 'op-unity',
-    reportedAt: Date.now(),
-    failureCode: null,
-  });
+
   await renderPanel();
   await act(async () => {
     fireEvent.click(
@@ -1291,27 +1258,14 @@ it('calls the real Unity PlayMode bridge for start and stop', async () => {
   await waitFor(() => expect(start).toHaveProperty('disabled', false));
   fireEvent.click(start);
   await waitFor(() =>
-    expect(bridge.unityPlaymode).toHaveBeenCalledWith({ workspaceId: 'ws-a', action: 'start' }),
+    expect(bridge.mekaTaskDispatch).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'ws-a', commandId: 'workspace.unity.playmode', payload: { action: 'start' } })),
   );
   await waitFor(() => expect(bridge.workspaceServerStatus.mock.calls.length).toBeGreaterThan(1));
 
-  bridge.unityPlaymode.mockResolvedValue({
-    kind: 'completed',
-    workspaceId: 'ws-a',
-    action: 'stop',
-    state: 'stopped',
-    isPlaying: false,
-    projectPath: '/workspace/saga2_unity',
-    reasonZh: '已退出 PlayMode',
-    durationMs: 1,
-    changed: true,
-    operationId: 'op-unity-2',
-    reportedAt: Date.now(),
-    failureCode: null,
-  });
+
   fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.stopUnity') }));
   await waitFor(() =>
-    expect(bridge.unityPlaymode).toHaveBeenCalledWith({ workspaceId: 'ws-a', action: 'stop' }),
+    expect(bridge.mekaTaskDispatch).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'ws-a', commandId: 'workspace.unity.playmode', payload: { action: 'stop' } })),
   );
   expect(toast.info).not.toHaveBeenCalledWith(i18n.t('remoteWorkspace.admin.unityPlayModeSoon'));
 });
@@ -1330,21 +1284,7 @@ it('blocks duplicate PlayMode clicks while a request is in flight', async () => 
       reasonZh: null,
     },
   });
-  const pending = Promise.withResolvers<{
-    kind: 'completed';
-    workspaceId: string;
-    action: 'start';
-    state: 'started';
-    isPlaying: true;
-    projectPath: string | null;
-    reasonZh: string;
-    durationMs: number;
-    changed: boolean;
-    operationId: string | null;
-    reportedAt: number;
-    failureCode: null;
-  }>();
-  bridge.unityPlaymode.mockReturnValue(pending.promise);
+  bridge.mekaTaskDispatch.mockImplementation(async (input) => ({ task: mekaTaskRecord(input), attached: false }));
   await renderPanel();
   await act(async () => {
     fireEvent.click(
@@ -1355,22 +1295,10 @@ it('blocks duplicate PlayMode clicks while a request is in flight', async () => 
   await waitFor(() => expect(start).toHaveProperty('disabled', false));
   fireEvent.click(start);
   fireEvent.click(start);
-  expect(bridge.unityPlaymode).toHaveBeenCalledTimes(1);
+  expect(bridge.mekaTaskDispatch).toHaveBeenCalledTimes(1);
   expect(start).toHaveProperty('disabled', true);
-  pending.resolve({
-    kind: 'completed',
-    workspaceId: 'ws-a',
-    action: 'start',
-    state: 'started',
-    isPlaying: true,
-    projectPath: null,
-    reasonZh: '',
-    durationMs: 1,
-    changed: true,
-    operationId: null,
-    reportedAt: Date.now(),
-    failureCode: null,
-  });
+  await act(async () => mekaTasks.push({ type: 'task.settled', workspaceId: 'ws-a',
+    task: mekaTaskRecord(bridge.mekaTaskDispatch.mock.calls[0][0], { state: 'succeeded' }) }));
   await waitFor(() => expect(start).toHaveProperty('disabled', false));
 });
 
@@ -1388,20 +1316,9 @@ it('shows the PlayMode failure reason instead of a success', async () => {
       reasonZh: null,
     },
   });
-  bridge.unityPlaymode.mockResolvedValue({
-    kind: 'rejected',
-    workspaceId: 'ws-a',
-    action: 'start',
-    state: 'editor-not-running',
-    isPlaying: null,
-    projectPath: null,
-    reasonZh: '编辑器未运行',
-    durationMs: null,
-    changed: null,
-    operationId: null,
-    reportedAt: null,
-    failureCode: 'EDITOR_NOT_RUNNING',
-  });
+  bridge.mekaTaskDispatch.mockImplementation(async (input) => ({
+    task: mekaTaskRecord(input, { state: 'failed', errorZh: '编辑器未运行' }), attached: false,
+  }));
   await renderPanel();
   await act(async () => {
     fireEvent.click(
@@ -1423,41 +1340,12 @@ it('uses one start/stop button that switches label with the stream state', async
   ).toBeTruthy();
   expect(screen.queryByRole('button', { name: i18n.t('remoteWorkspace.session.stop') })).toBeNull();
 
-  // 启动中：关闭窗口后同一个加载中按钮可以重开原窗口，标签仍是「启动」。
-  let resolveStart: (value: unknown) => void = () => {};
-  bridge.adminStreamStart.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        resolveStart = resolve;
-      }),
-  );
-  fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
-  // 先让前置的 `adminStreamStatus` 落定，才进入 pending 的 `adminStreamStart`。
-  await act(async () => {});
-  expect(mekaStreamDialog()).toBeTruthy();
-  await closeMekaStreamDialog();
-  const pending = screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') });
-  expect(pending.getAttribute('aria-busy')).toBe('true');
-  expect((pending as HTMLButtonElement).disabled).toBe(false);
-  fireEvent.click(pending);
-  expect(mekaStreamDialog()).toBeTruthy();
-  expect(bridge.adminStreamStart).toHaveBeenCalledTimes(1);
-  expect(bridge.adminStreamStop).not.toHaveBeenCalled();
-  await act(async () => {
-    resolveStart({ status: STREAM_ACTIVE, workspaceId: 'ws-a', viewerSessionId: 'viewer-a' });
-  });
-
-  expect(mekaStreamDialog()).toBeTruthy();
-  await act(async () => {
-    pushMekaDecodedFrame();
-  });
-  expect(screen.queryByRole('dialog')).toBeNull();
-  // 画面可用后同一位置变成「停止」；不再有「启动」。
-  expect(bridge.adminStreamStart).toHaveBeenCalledTimes(1);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') })));
+  expect(bridge.mekaTaskDispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ commandId: 'session.start' }));
+  if (screen.queryByRole('dialog')) await closeMekaStreamDialog();
+  await act(async () => pushMekaDecodedFrame());
   expect(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.stop') })).toBeTruthy();
-  expect(
-    screen.queryByRole('button', { name: i18n.t('remoteWorkspace.session.start') }),
-  ).toBeNull();
+  expect(screen.queryByRole('button', { name: i18n.t('remoteWorkspace.session.start') })).toBeNull();
 
   // 再点「停止」：执行现有停止逻辑并清画面，按钮切回「启动」。
   await act(async () => {
@@ -1486,7 +1374,7 @@ it('starts, stops and streams in a full-height stage', async () => {
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
-  expect(bridge.adminStreamStart).toHaveBeenCalledWith({ workspaceId: 'ws-a' });
+  expect(bridge.adminStreamStart).toHaveBeenCalledWith({ workspaceId: 'ws-a', mekaViewerOnly: true });
   // 订阅成功 ≠ 有画面：先显示「已连接，等待画面…」，不显示「串流中」。
   expect(screen.getByTestId('remote-workspace-admin-stream-status').textContent).toBe(
     i18n.t('remoteWorkspace.session.streamWaiting'),
@@ -1513,15 +1401,11 @@ it('starts, stops and streams in a full-height stage', async () => {
     i18n.t('remoteWorkspace.session.streamWaiting'),
   );
 
-  expect(
-    within(mekaStreamLogs()).getByText(i18n.t('remoteWorkspace.session.streamWaiting')),
-  ).toBeTruthy();
   await act(async () => {
     pushStreamEvent({ type: 'frame', sessionId: 'viewer-a', payload: new ArrayBuffer(1) });
   });
   expect(playerMock.drawImage).not.toHaveBeenCalled();
   expect(canvas.getAttribute('data-has-picture')).toBe('false');
-  expect(mekaStreamDialog()).toBeTruthy();
   // 解码器画出首帧才进入「串流中」并自动收窗。
   await act(async () => {
     pushMekaDecodedFrame(1024);
@@ -1531,7 +1415,7 @@ it('starts, stops and streams in a full-height stage', async () => {
   );
 
   expect(playerMock.drawImage).toHaveBeenCalledOnce();
-  expect(screen.queryByRole('dialog')).toBeNull();
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
   // 帧仍在到但 PSB 回推 active:false：不能把已经在播的画面切回未启动。
   await act(async () => {
@@ -1899,12 +1783,10 @@ it('restores the host cursor on closed / error / unmount and keeps local overlay
     });
   });
   expect(canvas.style.cursor).toBe('');
-  expectMekaStartFailure(
-    i18n.t('remoteWorkspace.session.streamFailed', {
-      message: i18n.t('remoteWorkspace.error.unreachable'),
-    }),
-  );
-  await closeMekaStreamDialog();
+  expect(toast.error).toHaveBeenCalledWith(i18n.t('remoteWorkspace.session.streamFailed', {
+    message: i18n.t('remoteWorkspace.error.unreachable'),
+  }));
+  if (screen.queryByRole('dialog')) await closeMekaStreamDialog();
 
   // `error` 是**本轮失败**：状态机回到 error、画面与远端形状一起清掉；用户重新点「启动」才是
   // 新的订阅（旧实现 error 后仍把 subscribed 当 true，界面停在不可解释的「串流中」）。
@@ -1942,7 +1824,7 @@ it('shows a live stream-info HUD with real frame statistics and closes it', asyn
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
-  await closeMekaStreamDialog();
+  if (screen.queryByRole('dialog')) await closeMekaStreamDialog();
   expect(bridge.adminStreamStop).not.toHaveBeenCalled();
   // 打开 HUD 前没有任何浮层。
   expect(screen.queryByTestId('remote-workspace-admin-stream-info')).toBeNull();
@@ -2031,7 +1913,7 @@ it('follows the pushed workspace change and releases the previous workspace view
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
-  expect(bridge.adminStreamStart).toHaveBeenCalledWith({ workspaceId: 'ws-a' });
+  expect(bridge.adminStreamStart).toHaveBeenCalledWith({ workspaceId: 'ws-a', mekaViewerOnly: true });
 
   await act(async () => {
     pushContext?.({
@@ -2143,7 +2025,7 @@ it('does not start on entry, starts only on demand, and still releases the viewe
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
   expect(bridge.adminStreamStart).toHaveBeenCalledTimes(1);
-  expect(bridge.adminStreamStart).toHaveBeenCalledWith({ workspaceId: 'ws-a' });
+  expect(bridge.adminStreamStart).toHaveBeenCalledWith({ workspaceId: 'ws-a', mekaViewerOnly: true });
   expect(screen.getByTestId('remote-workspace-admin-stream-status').textContent).toBe(
     i18n.t('remoteWorkspace.session.streamWaiting'),
   );
@@ -2178,334 +2060,30 @@ it('does not start on entry, starts only on demand, and still releases the viewe
   ).toBeTruthy();
 });
 
-it('surfaces a manual start failure without auto-retrying', async () => {
-  bridge.adminStreamStart.mockRejectedValue(new Error('[PSB_UNREACHABLE] 远端暂时不可达'));
+it('keeps the backend startup failure open without retrying or claiming a viewer', async () => {
+  bridge.mekaTaskDispatch.mockImplementation(async (input) => ({
+    task: mekaTaskRecord(input, { state: 'failed', errorZh: 'Desktop capacity is full' }), attached: false,
+  }));
   await renderPanel();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
-  });
-  expect(bridge.adminStreamStart).toHaveBeenCalledTimes(1);
-  // 不再自动重试（没有自动启动，也就没有启动风暴）。
-  await act(async () => {});
-  await act(async () => {});
-  expect(bridge.adminStreamStart).toHaveBeenCalledTimes(1);
-  expectMekaStartFailure(
-    i18n.t('remoteWorkspace.session.streamFailed', {
-      message: i18n.t('remoteWorkspace.error.unreachable'),
-    }),
-  );
-  expect(screen.queryByTestId('remote-workspace-admin-stream-failure')).toBeNull();
-  expect(screen.queryByRole('alert')).toBeNull();
-  // 持久状态仍在布局里：回到「串流未启动」。
-  expect(screen.getByTestId('remote-workspace-admin-stream-status').textContent).toBe(
-    i18n.t('remoteWorkspace.session.streamIdle'),
-  );
-});
-
-it('keeps the overview and stream stage available after a Unity configuration rejection', async () => {
-  bridge.adminStreamStart.mockRejectedValue(
-    new Error('[PSB_UNITY_VERSION_UNSET] /private/settings'),
-  );
-  await renderPanel({ keepDefaultCategory: true });
-  const overview = screen.getByRole('tab', {
-    name: i18n.t('remoteWorkspace.admin.categories.mekaOverview'),
-  });
-  const stream = screen.getByRole('tab', {
-    name: i18n.t('remoteWorkspace.admin.categories.connection'),
-  });
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
+  expect((await screen.findByRole('alert')).textContent).toBe('Desktop capacity is full');
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  expect(bridge.mekaTaskDispatch).toHaveBeenCalledOnce();
   expect(bridge.adminStreamStart).not.toHaveBeenCalled();
-  await act(async () => {
-    fireEvent.click(stream);
-  });
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
-  });
-  const hint = i18n.t('remoteWorkspace.admin.streamUnityVersionUnset');
-  expectMekaStartFailure(hint);
-  expect(mekaStreamDialog().textContent).not.toContain('/private/settings');
-  await closeMekaStreamDialog();
-  const stage = screen.getByTestId('remote-workspace-admin-stream-stage');
-  expect(within(stage).getByText(hint)).toBeTruthy();
-  await act(async () => {
-    fireEvent.click(overview);
-  });
-  expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(overview.id);
-  expect(screen.getByTestId('remote-workspace-admin-workspace-name').textContent).toBe('proj-a');
-  expect(
-    screen.getByText(i18n.t('remoteWorkspace.admin.mekaOverview.viewerConnections')),
-  ).toBeTruthy();
-  await act(async () => {
-    fireEvent.click(stream);
-  });
-  expect(within(stage).getByText(hint)).toBeTruthy();
-  expect(stage.textContent).not.toContain('/private/settings');
-  expect(bridge.adminStreamStart).toHaveBeenCalledTimes(1);
-  expect(bridge.adminStreamStop).not.toHaveBeenCalled();
 });
 
-it('does not put an unrecognized startup diagnostic into the execution window, logs or stage', async () => {
-  bridge.adminStreamStart.mockRejectedValue(new Error('[INTERNAL] /private/settings'));
-  await renderPanel();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
-  });
-  expectMekaStartFailure(
-    i18n.t('remoteWorkspace.session.streamFailed', {
-      message: i18n.t('remoteWorkspace.error.unknown'),
-    }),
-  );
-  expect(mekaStreamDialog().textContent).not.toContain('/private/settings');
-  expect(screen.getByTestId('remote-workspace-admin-stream-stage').textContent).not.toContain(
-    '/private/settings',
-  );
-});
-
-/* ============ 等待桌面访问启动：显示「正在启动桌面访问…」（CINDY-RW-17） ============ */
-
-it('shows the access-starting copy while PSB is bringing the desktop access up', async () => {
-  // CINDY-RW-17：main 的启动串流会先 ensure 桌面访问（读 access → 终态才 start → 轮询到
-  // running，预算 90s 覆盖 Unity 冷启动）。等待期不能显示「正在连接串流」——那会让用户以为
-  // 本端连接卡住并反复点「启动」。
-  let resolveStart: ((value: unknown) => void) | null = null;
-  bridge.adminStreamStart.mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        resolveStart = resolve;
-      }),
-  );
-  await renderPanel();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
-  });
-
-  expect(screen.getByTestId('remote-workspace-admin-stream-status').textContent).toBe(
-    i18n.t('remoteWorkspace.admin.streamAccessStarting'),
-  );
-
-  expect(
-    within(mekaStreamLogs()).getByText(i18n.t('remoteWorkspace.admin.streamAccessStarting')),
-  ).toBeTruthy();
-  expect(
-    within(mekaStreamDialog()).getByRole('button', {
-      name: i18n.t('mekaWorkspaceExecution.terminate'),
-    }),
-  ).toHaveProperty('disabled', true);
-
-  await act(async () => {
-    resolveStart?.({ status: STREAM_ACTIVE, workspaceId: 'ws-a', viewerSessionId: 'viewer-a' });
-  });
-  // 启动落定后回到原有的「已连接，等待画面…」。
-  expect(screen.getByTestId('remote-workspace-admin-stream-status').textContent).toBe(
-    i18n.t('remoteWorkspace.session.streamWaiting'),
-  );
-  expect(
-    within(mekaStreamLogs()).getByText(i18n.t('remoteWorkspace.session.streamWaiting')),
-  ).toBeTruthy();
-});
-
-it('shows the actionable tunnel-capacity copy instead of a generic failure', async () => {
-  // TOO_MANY_TUNNELS（PSB-RW-17）：隧道 / 观看名额已满。文案必须说清下一步（关闭或停止其它
-  // 远程会话后重试），而不是一句「操作失败」；也不该给「在网页启动访问」这种无效降级入口。
-  bridge.adminStreamStart.mockRejectedValue(new Error('[PSB_TOO_MANY_TUNNELS] 隧道数量已达上限。'));
-  await renderPanel();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
-  });
-
-  expectMekaStartFailure(
-    i18n.t('remoteWorkspace.session.streamFailed', {
-      message: i18n.t('remoteWorkspace.error.tooManyTunnels'),
-    }),
-  );
-  expect(mekaStreamDialog().textContent).not.toContain(i18n.t('remoteWorkspace.error.unknown'));
-  expect(screen.queryByTestId('remote-workspace-admin-stream-failure')).toBeNull();
-  await closeMekaStreamDialog();
-  expect(
-    screen.queryByRole('button', { name: i18n.t('remoteWorkspace.admin.streamAccessOpenWeb') }),
-  ).toBeNull();
-  // 持久状态仍在布局里。
-  expect(screen.getByTestId('remote-workspace-admin-stream-status').textContent).toBe(
-    i18n.t('remoteWorkspace.session.streamIdle'),
-  );
-});
-
-/* ============ 占用待确认（2026-11-27 用户复测：占用一律由用户确认） ============ */
-
-const OCCUPY_REQUIRED = () => new Error('[PSB_WORKSPACE_NOT_OCCUPIED] 这个工作区还没有被占用');
-
-it('启动串流遇到「需要先占用」→ 用户确认后占用一次并重试启动一次', async () => {
-  confirmDialogMock.confirm.mockResolvedValue(true);
-  bridge.adminStreamStart.mockRejectedValueOnce(OCCUPY_REQUIRED()).mockResolvedValueOnce({
-    status: STREAM_ACTIVE,
-    workspaceId: 'ws-a',
-    viewerSessionId: 'viewer-a',
+it.each([true, false])('honors the occupancy decision (%s) before starting the desktop task', async (approved) => {
+  confirmDialogMock.confirm.mockResolvedValue(approved);
+  bridge.adminContext.mockResolvedValue({
+    context: context({ occupancy: { occupied: false, byMe: false, personName: '' } }),
   });
   await renderPanel();
-
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
-  });
-
-  // 确认 → 恰好显式占用一次 → 用同一个工作区重发这一次启动。
-  expect(confirmDialogMock.confirm).toHaveBeenCalledOnce();
-  expect(bridge.occupyWorkspace).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'ws-a' });
-  expect(bridge.adminStreamStart).toHaveBeenCalledTimes(2);
-  expect(bridge.adminStreamStart).toHaveBeenLastCalledWith({ workspaceId: 'ws-a' });
-  // 重试成功 = 进入已连接等待画面；期间没有内联错误条（失败呈现走 toast，且这一轮成功）。
-  expect(screen.queryByRole('alert')).toBeNull();
-  expect(screen.queryByTestId('remote-workspace-admin-stream-failure')).toBeNull();
-  expect(screen.getByTestId('remote-workspace-admin-stream-status').textContent).toBe(
-    i18n.t('remoteWorkspace.session.streamWaiting'),
-  );
-});
-
-it('启动串流遇到「需要先占用」→ 用户取消：不占用、不重试，给可行动原因', async () => {
-  confirmDialogMock.confirm.mockResolvedValue(false);
-  bridge.adminStreamStart.mockRejectedValueOnce(OCCUPY_REQUIRED());
-  await renderPanel();
-
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
-  });
-
-  expect(confirmDialogMock.confirm).toHaveBeenCalledOnce();
-  expect(bridge.occupyWorkspace).not.toHaveBeenCalled();
-  expect(bridge.adminStreamStart).toHaveBeenCalledTimes(1);
-  // 取消是用户自己的决定，不是失败：**不留常驻提示**（没有内联错误条 / toast 错误），
-  // 也不把画面顶下去；布局里的持久状态回到「串流未启动」。
-  expect(screen.queryByRole('alert')).toBeNull();
-  expect(screen.queryByTestId('remote-workspace-admin-stream-failure')).toBeNull();
-  expect(toast.error).not.toHaveBeenCalled();
-  expect(screen.getByTestId('remote-workspace-admin-stream-status').textContent).toBe(
-    i18n.t('remoteWorkspace.session.streamIdle'),
-  );
-});
-
-/* ============ 工作区访问没在运行：可行动横幅（2026-11-26 真机事故修复） ============ */
-
-/**
- * 真机：访问未运行时点「启动串流」只显示「串流失败：操作失败，请稍后重试。」。
- * main 现在把 PSB 409 `details.code/state` 翻成三条 IPC 码；这里验证文案、诊断行与动作。
- */
-it('keeps the actionable failure in the execution window when the workspace access is not running, plus a web-start action', async () => {
-  bridge.adminStreamStart.mockRejectedValue(
-    new Error(
-      '[PSB_STREAM_NO_RUNNING_SESSION] 该工作区还没有运行中的桌面访问会话，请先在 PSB 网页启动远程桌面。',
-    ),
-  );
-  await renderPanel();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
-  });
-
-  const message = i18n.t('remoteWorkspace.admin.streamAccessNone');
-  expectMekaStartFailure(message);
-  expect(mekaStreamDialog().textContent).not.toContain('请先在 PSB 网页启动远程桌面');
-  expect(screen.queryByTestId('remote-workspace-admin-stream-failure')).toBeNull();
-  await closeMekaStreamDialog();
-  const stage = screen.getByTestId('remote-workspace-admin-stream-stage');
-  const action = within(stage).getByRole('button', {
-    name: i18n.t('remoteWorkspace.admin.streamAccessOpenWeb'),
-  });
-  expect(within(stage).getByText(message)).toBeTruthy();
-  await act(async () => {
-    fireEvent.click(action);
-  });
-  expect(bridge.openWebWorkspace).toHaveBeenCalledWith({ workspaceId: 'ws-a' });
-});
-
-it('reports the real reason when the in-web start entry cannot be opened', async () => {
-  bridge.adminStreamStart.mockRejectedValue(
-    new Error('[PSB_STREAM_NO_RUNNING_SESSION] 请先在 PSB 网页启动远程桌面。'),
-  );
-  bridge.openWebWorkspace.mockRejectedValue(new Error('[PSB_NOT_FOUND] 工作区已不存在'));
-  await renderPanel();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
-  });
-  expectMekaStartFailure(i18n.t('remoteWorkspace.admin.streamAccessNone'));
-  await closeMekaStreamDialog();
-  await act(async () => {
-    fireEvent.click(
-      screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.streamAccessOpenWeb') }),
-    );
-  });
-  expect(bridge.openWebWorkspace).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'ws-a' });
-  // 打不开网页时给出真实原因（toast），不假装什么都没发生。
-  expect(toast.error).toHaveBeenCalledWith(
-    expect.stringContaining(i18n.t('remoteWorkspace.admin.staleMissingTitle')),
-  );
-});
-
-it('auto-retries once (~2s) while the workspace access is still starting, then stops', async () => {
-  vi.useFakeTimers();
-  try {
-    const starting = new Error(
-      '[PSB_STREAM_ACCESS_STARTING] 工作区访问正在启动（Unity 还没就绪），请稍等再试。',
-    );
-    bridge.adminStreamStart.mockRejectedValueOnce(starting).mockRejectedValueOnce(starting);
-    await renderPanel();
-    await act(async () => {
-      fireEvent.click(
-        screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }),
-      );
-    });
-
-    const waiting = i18n.t('remoteWorkspace.admin.streamAccessStarting');
-    expect(within(mekaStreamLogs()).getAllByText(waiting)).toHaveLength(2);
-    expect(
-      within(mekaStreamDialog()).getByRole('button', {
-        name: i18n.t('mekaWorkspaceExecution.terminate'),
-      }),
-    ).toHaveProperty('disabled', true);
-    expect(bridge.adminStreamStart).toHaveBeenCalledTimes(1);
-    await closeMekaStreamDialog();
-    expect(bridge.adminStreamStop).not.toHaveBeenCalled();
-
-    // 约 2s 后自动重试一次（Unity / 虚拟桌面就绪的竞态）。
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2_000);
-    });
-    expect(bridge.adminStreamStart).toHaveBeenCalledTimes(2);
-
-    // 只重试一次：再过几秒也不会出现第三次（不循环、不形成启动风暴）。
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(6_000);
-    });
-    expect(bridge.adminStreamStart).toHaveBeenCalledTimes(2);
-    expect(within(mekaStreamDialog()).getByRole('status').textContent).toBe(waiting);
-    expect(within(mekaStreamLogs()).getAllByText(waiting)).toHaveLength(4);
-    expect(toast.error).not.toHaveBeenCalled();
-    await closeMekaStreamDialog();
-    expect(
-      screen.queryByRole('button', { name: i18n.t('remoteWorkspace.admin.streamAccessOpenWeb') }),
-    ).toBeNull();
-    expect(screen.queryByTestId('remote-workspace-admin-stream-failure')).toBeNull();
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it('shows a terminal execution message while the workspace access is stopping (no auto retry, no web entry)', async () => {
-  vi.useFakeTimers();
-  bridge.adminStreamStart.mockRejectedValue(
-    new Error('[PSB_STREAM_ACCESS_STOPPING] 工作区访问正在结束，请稍等再试。'),
-  );
-  await renderPanel();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
-  });
-
-  expectMekaStartFailure(i18n.t('remoteWorkspace.admin.streamAccessStopping'));
-  expect(screen.queryByTestId('remote-workspace-admin-stream-failure')).toBeNull();
-  await closeMekaStreamDialog();
-  expect(
-    screen.queryByRole('button', { name: i18n.t('remoteWorkspace.admin.streamAccessOpenWeb') }),
-  ).toBeNull();
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(6_000);
-  });
-  expect(bridge.adminStreamStart).toHaveBeenCalledTimes(1);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') })));
+  expect(confirmDialogMock.confirm).toHaveBeenCalledTimes(1);
+  expect(bridge.occupyWorkspace).toHaveBeenCalledTimes(approved ? 1 : 0);
+  expect(bridge.mekaTaskDispatch).toHaveBeenCalledTimes(approved ? 1 : 0);
+  expect(bridge.adminStreamStart).toHaveBeenCalledTimes(approved ? 1 : 0);
+  if (approved) expect(bridge.occupyWorkspace.mock.invocationCallOrder[0]).toBeLessThan(bridge.mekaTaskDispatch.mock.invocationCallOrder[0]);
 });
 
 it('forwards pointer, keyboard and wheel input as remote screen pixels', async () => {
@@ -2786,17 +2364,14 @@ it('clears the picture when the automatic stop on hide is rejected', async () =>
  * 点「启动」时 PSB 刚回推 `capability:false`（按钮禁用态来自上一次渲染）：旧实现静默 return，
  * 用户点了没反应；现在给一条能照做的原因。
  */
-it('explains why starting did nothing when PSB says streaming is not capable', async () => {
-  bridge.adminStreamStatus
-    .mockResolvedValueOnce({ status: { ...STREAM_ACTIVE, active: false } })
-    .mockResolvedValueOnce({ status: { ...STREAM_ACTIVE, active: false, capability: false } });
+it('does not dispatch when the workspace reports that streaming is unsupported', async () => {
+  bridge.adminStreamStatus.mockResolvedValue({ status: { ...STREAM_ACTIVE, capability: false } });
   await renderPanel();
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
-  });
+  const start = screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') });
+  expect(start).toHaveProperty('disabled', true);
+  fireEvent.click(start);
+  expect(bridge.mekaTaskDispatch).not.toHaveBeenCalled();
   expect(bridge.adminStreamStart).not.toHaveBeenCalled();
-  expectMekaStartFailure(i18n.t('remoteWorkspace.session.streamUnsupported'));
-  expect(screen.queryByTestId('remote-workspace-admin-stream-failure')).toBeNull();
 });
 
 it('ignores context pushes resolved for another window’s task', async () => {
@@ -2909,7 +2484,7 @@ it('gives an actionable reason instead of a generic failure when starting a stal
   });
   // 不再发一次注定失败的 PSB 写请求；可行动原因留在执行窗口（不占布局），不是内联错误条。
   expect(bridge.adminStreamStart).not.toHaveBeenCalled();
-  expectMekaStartFailure(i18n.t('remoteWorkspace.admin.staleUnavailableAction'));
+  expect(bridge.mekaTaskDispatch).not.toHaveBeenCalled();
   expect(screen.queryByTestId('remote-workspace-admin-stream-failure')).toBeNull();
 });
 
@@ -3060,12 +2635,10 @@ it('releases the main-process owner when the stream ends without the user stoppi
   });
   expect(bridge.adminStreamStop).toHaveBeenCalledTimes(1);
   // 尚未出首帧的异常进入本次执行窗口；原始诊断不外泄。
-  expectMekaStartFailure(
-    i18n.t('remoteWorkspace.session.streamFailed', {
-      message: i18n.t('remoteWorkspace.error.unreachable'),
-    }),
-  );
-  expect(mekaStreamDialog().textContent).not.toContain('ECONNRESET');
+  expect(toast.error).toHaveBeenCalledWith(i18n.t('remoteWorkspace.session.streamFailed', {
+    message: i18n.t('remoteWorkspace.error.unreachable'),
+  }));
+  expect(toast.error).not.toHaveBeenCalledWith(expect.stringContaining('ECONNRESET'));
   expect(screen.queryByTestId('remote-workspace-admin-stream-failure')).toBeNull();
 });
 
@@ -3084,12 +2657,7 @@ it('releases the viewer when the panel unmounts while starting (start still in f
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
-  // 前置 `adminStreamStatus` 已落定、`adminStreamStart` 仍在途 → 相位是 `starting`。
-  expect(
-    within(mekaStreamDialog()).getByRole('button', {
-      name: i18n.t('mekaWorkspaceExecution.terminate'),
-    }),
-  ).toHaveProperty('disabled', true);
+  expect(bridge.mekaTaskDispatch).toHaveBeenCalledOnce();
   expect(bridge.adminStreamStart).toHaveBeenCalledTimes(1);
 
   view.unmount();

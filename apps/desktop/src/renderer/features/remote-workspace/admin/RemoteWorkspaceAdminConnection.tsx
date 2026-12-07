@@ -53,20 +53,7 @@
  * 观看名额（先补释放键鼠；PSB 每工作区观看名额有限，见产品正本 §2.4、工程契约 §5）；切到
  * 版本控制 / 设置分类**不释放**（面板保活，回来仍是同一场串流）。
  *
- * **「工作区访问没在运行」给可行动 toast，不是「操作失败」，也不占布局**：PSB 0.1.180 的订阅
- * 409 带 `details.code='NO_RUNNING_SESSION'` + `details.state`；main 按状态翻成三条 IPC 码
- * （`PSB_NO_RUNNING_SESSION_IPC_CODES`），本组件据此显示：
- *   - `none` / `stopped` / `failed`：toast 说明「请先在 PSB 网页该工作区的『远程控制』启动访问」，
- *     并把「在网页启动访问」作为 toast 上的动作按钮（复用 `openWebWorkspace`，main 解析
- *     `webUrl` 后系统浏览器打开）；
- *   - `starting`：说明访问正在启动（Unity / 虚拟桌面还没就绪），并**自动重试一次**（约 2s，
- *     不循环）；`stopping`：说明正在结束，等它落定。
- * PSB 的中文原话作为 toast 的第二行诊断；正文是本地化文案——两者都不再落到通用「操作失败」。
- *
- * **启动时 main 先 ensure 桌面访问**（CINDY-RW-17）：等待期间控制条显示「正在启动桌面访问…」，
- * 不再显示「正在连接串流」（那会让用户以为本端连接卡住）。工作区空闲未占用时 main 返回
- * `PSB_WORKSPACE_NOT_OCCUPIED`，本组件**直接弹「占用工作区」确认框**（没有内联错误条）：确认 →
- * 显式占用 → 自动重试同一次启动；取消 → 不占用、不启动、不留常驻错误，只把状态收回未启动。
+ * 桌面启动、停止和修复通过统一任务触发。启动成功后建立工作区观看端，首帧绘制后显示串流中。
  *
  * **「已连接」与「有画面」是两个状态**：`connecting` 只表示本端订阅已建立（「启动」成功、
  * 按钮切「停止」），`streaming` **只由本端收到的 `frame` 事件**进入。PSB 的 `active` 表示
@@ -91,7 +78,6 @@
  */
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { flushSync } from 'react-dom';
 import { Cast, Eye, Link2, Minimize2, MousePointerClick, Play, Square, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -109,7 +95,10 @@ import {
   getDataOwnerGeneration,
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
-import { useMekaExecutionTask } from '../operations/useMekaExecutionTask';
+import { useMekaRemoteCommand } from '../operations/useMekaRemoteCommand';
+import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { psbFailureText } from '../psbFailureText';
+import { confirmAndOccupyPsbWorkspaceDetailed } from '../occupyRequired';
 import { RemoteWorkspaceAdminServerView } from './RemoteWorkspaceAdminServer';
 import { useWorkspaceServer } from './useWorkspaceServer';
 
@@ -248,24 +237,32 @@ function MekaAdminStreamConnection({
   const mekaStreamButtonRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const [playerUnavailable, setPlayerUnavailable] = useState(false);
-  const [unityPlaymodeBusy, setUnityPlaymodeBusy] = useState<'start' | 'stop' | null>(null);
   const mekaVisible = active !== false && shellVisible !== false;
-  const [mekaConfirming, setMekaConfirming] = useState(false);
-  const mekaResumeTask = useRef<(() => void) | null>(null);
-  const confirmMekaOccupancy = useCallback(async (confirm: () => Promise<boolean>) => {
-    flushSync(() => setMekaConfirming(true));
-    try {
-      return await confirm();
-    } finally {
-      if (mountedRef.current) {
-        await new Promise<void>((resolve) => {
-          mekaResumeTask.current = resolve;
-          setMekaConfirming(false);
-        });
-      }
-    }
-  }, []);
-
+  const mekaConfirm = useOptionalConfirmDialog();
+  const mekaOccupancySignal = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    mekaOccupancySignal.current = controller;
+    return () => controller.abort();
+  }, [workspaceId, mekaVisible]);
+  const mekaLatest = useRef({ context, mekaVisible });
+  mekaLatest.current = { context, mekaVisible };
+  async function mekaPrepareSession() {
+    const signal = mekaOccupancySignal.current?.signal;
+    const mekaCurrent = () => !signal?.aborted && mountedRef.current &&
+      mekaLatest.current.mekaVisible && mekaLatest.current.context.workspaceId === workspaceId;
+    const now = mekaLatest.current;
+    if (!now.mekaVisible || now.context.workspaceId !== workspaceId || psbAdminContextIsStale(now.context)) return false;
+    if (now.context.occupancy.byMe) return true;
+    if (!bridge || !mekaConfirm || now.context.occupancy.occupied) return false;
+    const result = await confirmAndOccupyPsbWorkspaceDetailed({
+      t, bridge, workspaceId, workspaceName: context.title,
+      confirm: async (copy) => await mekaConfirm.confirm(copy, signal) && mekaCurrent(),
+    });
+    if (!mekaCurrent()) return false;
+    if (result.status === 'failed') toast.error(psbFailureText(t, result.error));
+    return result.status === 'occupied';
+  }
   /**
    * `t` 的最新引用：订阅 / 定时器里的文案按当下语言取，但**不因语言切换重订阅 / 重开播**
    * （旧实现把 `t` 放进事件订阅依赖，切语言就重挂监听）。
@@ -283,12 +280,9 @@ function MekaAdminStreamConnection({
   const session = useAdminStreamSession({
     bridge,
     workspaceId,
-    // 确认占用弹窗的标题用页头同源的工作区名（不让 hook 再读一遍上下文）。
-    workspaceName: context.title,
     blockedActionKey,
     contextViewerSessionId: context.viewerSessionId,
     visible: mekaVisible,
-    confirmMekaOccupancy,
     onFrame: (payload) => {
       playerRef.current?.push(payload);
       hudRef.current?.recordFrame(payload.byteLength);
@@ -299,25 +293,17 @@ function MekaAdminStreamConnection({
     },
     translate,
   });
-  const { phase, status, failure, viewerSessionIdRef } = session;
-  const mekaStartTask = useMekaExecutionTask({
-    scopeKey: workspaceId,
-    presentation: 'dialog',
-    title: t('remoteWorkspace.session.start'),
-    visible: mekaVisible && !mekaConfirming,
-    autoCloseOnSuccess: true,
-    cancel: { disabledReason: t('mekaWorkspaceExecution.cannotTerminate') },
-    restoreFocusTarget: () => mekaStreamButtonRef.current,
+  const { phase, status, viewerSessionIdRef } = session;
+  const mekaStartTask = useMekaRemoteCommand({ commandId: 'session.start' }, {
+    title: t('remoteWorkspace.session.start'), autoCloseOnSuccess: true, prepare: mekaPrepareSession,
+    onSettled: (task) => { if (task.state === 'succeeded') return session.start(); },
   });
-  const { trigger: triggerMekaStart } = mekaStartTask;
-  useEffect(() => {
-    if (mekaConfirming || !mekaResumeTask.current) return;
-    if (mekaVisible) void triggerMekaStart(session.start);
-    const resume = mekaResumeTask.current;
-    mekaResumeTask.current = null;
-    resume();
-  }, [mekaConfirming, mekaVisible, session.start, triggerMekaStart]);
-  useEffect(() => () => mekaResumeTask.current?.(), []);
+  const mekaRepairTask = useMekaRemoteCommand({ commandId: 'session.repair' }, { prepare: mekaPrepareSession });
+  const mekaUnityStart = useMekaRemoteCommand({ commandId: 'workspace.unity.playmode', targetKey: 'start',
+    payload: { action: 'start' } }, { title: t('remoteWorkspace.admin.unityPlayModeStart'), onSettled: () => server.refresh() });
+  const mekaUnityStop = useMekaRemoteCommand({ commandId: 'workspace.unity.playmode', targetKey: 'stop',
+    payload: { action: 'stop' } }, { title: t('remoteWorkspace.admin.unityPlayModeStop'), onSettled: () => server.refresh() });
+  const unityPlaymodeBusy = mekaUnityStart.loading ? 'start' : mekaUnityStop.loading ? 'stop' : null;
   const hud = useStreamHud({ playerRef, phase });
   hudRef.current = hud;
   const fullscreen = useFullscreen(stageRef);
@@ -416,35 +402,18 @@ function MekaAdminStreamConnection({
 
   const reasonHintKey = streamReasonHintKey(context, status);
   const psbHint = status?.lastErrorZh?.trim() || context.lastErrorZh?.trim() || null;
-  // `starting` = 正在等 PSB 把桌面访问拉起到 running（CINDY-RW-17：main 的启动串流会先
-  // ensure 访问，Unity / 虚拟桌面冷启动可能要几十秒）。这里必须说「正在启动桌面访问」，
-  // 而不是「正在连接串流」——后者会让用户以为本端连接卡住、反复点「启动」。
-  const overlayText = unavailable
-    ? t('remoteWorkspace.session.streamUnsupported')
-    : phase === 'starting'
-      ? t('remoteWorkspace.admin.streamAccessStarting')
-      : phase === 'connecting' || phase === 'waiting-frame'
-        ? t('remoteWorkspace.session.streamWaiting')
-        : t('remoteWorkspace.session.streamIdle');
-  const mekaPrerequisite = phase === 'error' ? failure?.mekaPrerequisiteKey : undefined;
-  const mekaWebAccessAction = phase === 'error' && failure?.offerOpenWeb === true;
-  const overlayHint = mekaPrerequisite
-    ? t(mekaPrerequisite)
-    : mekaWebAccessAction
-      ? failure.text
-      : unavailable || playing || phase === 'starting'
-        ? null
-        : reasonHintKey
-          ? t(reasonHintKey)
-          : psbHint || t('remoteWorkspace.admin.streamStartHint');
   const statusText =
     phase === 'streaming'
       ? t('remoteWorkspace.session.streamLive')
-      : phase === 'starting'
+      : mekaStartTask.loading
         ? t('remoteWorkspace.admin.streamAccessStarting')
-        : phase === 'connecting' || phase === 'waiting-frame'
+        : phase === 'connecting' || phase === 'waiting-frame' || phase === 'starting'
           ? t('remoteWorkspace.session.streamWaiting')
           : t('remoteWorkspace.session.streamIdle');
+  const overlayText = unavailable ? t('remoteWorkspace.session.streamUnsupported') : statusText;
+  const overlayHint = blockedActionKey ? t(blockedActionKey)
+    : unavailable || playing || phase === 'starting' || mekaStartTask.loading ? null
+    : reasonHintKey ? t(reasonHintKey) : psbHint || t('remoteWorkspace.admin.streamStartHint');
   const resolution =
     status?.width != null && status.height != null
       ? `${status.width} × ${status.height}`
@@ -541,45 +510,18 @@ function MekaAdminStreamConnection({
     }
   };
 
-  const unityPlaymodeBusyRef = useRef(false);
   const unityPlaymodeDisabledReason = stale
     ? t('remoteWorkspace.admin.unityPlayModeStale')
     : !context.occupancy.byMe
       ? t('remoteWorkspace.admin.unityPlayModeNotOccupied')
-      : !bridge?.unityPlaymode || !server.status || server.status.supported === false
+      : !mekaUnityStart.available || !server.status || server.status.supported === false
         ? t('remoteWorkspace.admin.unityPlayModeUnavailable')
         : unityPlaymodeBusy
           ? t('remoteWorkspace.admin.unityPlayModeBusy')
           : null;
 
-  const runUnityPlaymode = async (action: 'start' | 'stop') => {
-    if (unityPlaymodeDisabledReason || unityPlaymodeBusyRef.current || !bridge?.unityPlaymode) {
-      return;
-    }
-    unityPlaymodeBusyRef.current = true;
-    setUnityPlaymodeBusy(action);
-    try {
-      const result = await bridge.unityPlaymode({ workspaceId, action });
-      if (result.kind === 'completed') {
-        toast.success(
-          result.reasonZh ||
-            t(
-              action === 'start'
-                ? 'remoteWorkspace.admin.unityPlayModeStarted'
-                : 'remoteWorkspace.admin.unityPlayModeStopped',
-            ),
-        );
-        await server.refresh();
-      } else {
-        toast.error(result.reasonZh || t('remoteWorkspace.admin.unityPlayModeFailed'));
-      }
-    } catch (error) {
-      const reason = error instanceof Error && error.message.trim() ? error.message.trim() : '';
-      toast.error(reason || t('remoteWorkspace.admin.unityPlayModeFailed'));
-    } finally {
-      unityPlaymodeBusyRef.current = false;
-      setUnityPlaymodeBusy(null);
-    }
+  const runUnityPlaymode = (action: 'start' | 'stop') => {
+    if (!unityPlaymodeDisabledReason) void (action === 'start' ? mekaUnityStart.run() : mekaUnityStop.run());
   };
 
   const clientControls = (
@@ -667,7 +609,7 @@ function MekaAdminStreamConnection({
       className="flex w-full flex-nowrap items-center gap-1 overflow-hidden"
     >
       {/* 启停串流放在串流画面顶部的控制行；客户端管理只保留 Unity PlayMode 与服务器切换。 */}
-      {!mekaStartTask.busy && (playing || phase === 'stopping') ? (
+      {!mekaStartTask.loading && (playing || phase === 'stopping') ? (
         <Button
           ref={mekaStreamButtonRef}
           type="button"
@@ -676,8 +618,7 @@ function MekaAdminStreamConnection({
           variant="secondary"
           tone="quiet"
           disabled={stopDisabled}
-          aria-busy={phase === 'stopping'}
-          onClick={() => session.stop()}
+          onClick={session.stop}
         >
           {t('remoteWorkspace.session.stop')}
         </Button>
@@ -689,14 +630,19 @@ function MekaAdminStreamConnection({
           compact
           variant="secondary"
           tone="quiet"
-          disabled={!mekaStartTask.busy && startDisabled}
-          loading={mekaStartTask.busy}
+          disabled={!mekaStartTask.available || (!mekaStartTask.loading && (startDisabled || stale))}
+          loading={mekaStartTask.loading}
           allowWhileLoading
-          onClick={() => void triggerMekaStart(session.start)}
+          onClick={() => void mekaStartTask.run()}
         >
           {t('remoteWorkspace.session.start')}
         </Button>
       )}
+      <Button size="xs" compact variant="secondary" tone="quiet"
+        disabled={!mekaRepairTask.available || (!mekaRepairTask.loading && (stale || !context.clientOnline))}
+        allowWhileLoading loading={mekaRepairTask.loading} onClick={() => void mekaRepairTask.run()}>
+        {t('mekaRemoteTask.desktopRepair')}
+      </Button>
       {/* 串流信息：右上角性能 HUD 的开关（HUD 是浮层，开合不改变控制条 / 画面布局）。 */}
       <Button
         type="button"
@@ -828,7 +774,6 @@ function MekaAdminStreamConnection({
         {controls}
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
-        {mekaStartTask.dialog}
         {/* 临时提示（失败 / 被关闭）一律走全局 toast（绝对定位、自动消失、不参与布局）：
           用户明确要求「不要有临时提示信息固定存在并影响布局」。这里只保留**持久状态**：
           控制条上的串流未启动 / 等待画面文案、详情浮层与画面本身。 */}
@@ -948,26 +893,13 @@ function MekaAdminStreamConnection({
               <p className="text-12 leading-[1.667] text-[var(--text-secondary)]">{overlayText}</p>
               {overlayHint ? (
                 <p
-                  role={mekaPrerequisite ? 'status' : undefined}
                   className={cn(
                     'max-w-[360px] break-words text-11 leading-[1.455]',
-                    mekaPrerequisite
-                      ? 'text-[var(--text-secondary)]'
-                      : 'text-[var(--text-tertiary)]',
+                    'text-[var(--text-tertiary)]',
                   )}
                 >
                   {overlayHint}
                 </p>
-              ) : null}
-              {mekaWebAccessAction ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="secondary"
-                  onClick={session.openWebForAccess}
-                >
-                  {t('remoteWorkspace.admin.streamAccessOpenWeb')}
-                </Button>
               ) : null}
             </div>
           ) : null}

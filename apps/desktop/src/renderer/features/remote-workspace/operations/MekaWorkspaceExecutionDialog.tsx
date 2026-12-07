@@ -1,15 +1,143 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { isMekaRemoteTaskActive, type MekaRemoteTaskRecord, type MekaWorkspaceTaskLogs } from '../../../../shared/meka-remote-tasks';
 
 export interface MekaWorkspaceExecutionRow {
   readonly id: string;
   readonly stage: string;
   readonly status?: string;
   readonly message?: string;
+}
+
+interface MekaRemoteTaskExecutionDialogProps {
+  readonly title: string;
+  readonly description: string;
+  readonly task?: MekaRemoteTaskRecord;
+  readonly log?: MekaWorkspaceTaskLogs;
+  readonly error?: string | null;
+  readonly reconnecting: boolean;
+  readonly cancelling: boolean;
+  readonly onCancel?: () => void;
+  readonly mekaObservationUnavailable?: boolean;
+  readonly mekaRetry?: { label: string; run: () => void };
+  readonly onClose: () => void;
+  readonly onInteract: () => void;
+}
+
+const MEKA_TASK_LOG_COLORS = {
+  system: 'text-[var(--text-secondary)]',
+  stdout: 'text-[var(--text-primary)]',
+  stderr: 'text-[var(--text-danger)]',
+  result: 'font-medium text-[var(--text-primary)]',
+} as const;
+
+export function MekaRemoteTaskExecutionDialog({
+  title, description, task, log, error, reconnecting, cancelling, onCancel, mekaRetry, mekaObservationUnavailable, onClose, onInteract,
+}: MekaRemoteTaskExecutionDialogProps) {
+  const { t, i18n } = useTranslation();
+  const body = useRef<HTMLDivElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  const mekaRestoreFocus = useRef<HTMLElement | null>(null);
+  const [following, setFollowing] = useState(true);
+  const active = !mekaObservationUnavailable && (task ? isMekaRemoteTaskActive(task.state) : !error);
+  const stopping = cancelling || task?.state === 'cancelling';
+  const phase = mekaObservationUnavailable ? 'dispatchUnknown' : stopping ? 'cancelling' : task?.state ?? (error ? 'dispatchUnknown' : 'queued');
+  const cancelDisabled = !task || !task.cancellable || !onCancel || stopping;
+  const time = new Intl.DateTimeFormat(i18n.language || undefined, { timeStyle: 'medium' });
+  useLayoutEffect(() => {
+    if (following && body.current) body.current.scrollTop = body.current.scrollHeight;
+  }, [following, log?.lastSeq, task?.state, task?.result, error]);
+  let result = '';
+  if (task && !active && task.result != null) {
+    result = typeof task.result === 'string' ? task.result : JSON.stringify(task.result, null, 2);
+  }
+  return (
+    <Dialog.Root open onOpenChange={(next) => { if (!next) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
+        <Dialog.Content
+          className="modal-panel fixed inset-0 z-modal-raised m-auto flex h-[min(560px,85dvh)] w-[calc(100%_-_2rem)] max-w-[600px] flex-col gap-3 p-4"
+          style={WINDOW_NO_DRAG_STYLE}
+          onPointerDownOutside={(event) => event.preventDefault()}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            mekaRestoreFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            close.current?.focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            if (!mekaRestoreFocus.current?.isConnected) return;
+            event.preventDefault();
+            mekaRestoreFocus.current.focus({ preventScroll: true });
+          }}
+          onPointerDown={onInteract}
+          onKeyDown={onInteract}
+        >
+          <header className="shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <Dialog.Title className="break-words text-16 font-medium text-[var(--confirm-title)]">{title}</Dialog.Title>
+              <span role="status" className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-12 text-[var(--text-secondary)]">
+                {t('mekaRemoteTask.state.' + phase)}
+              </span>
+            </div>
+            <Dialog.Description className="mt-1 text-13 text-[var(--confirm-desc)]">{description}</Dialog.Description>
+            {reconnecting ? <p role="status" className="mt-1 text-12 text-[var(--text-secondary)]">{t('mekaRemoteTask.reconnecting')}</p> : null}
+          </header>
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div ref={body} tabIndex={0}
+              aria-label={t('mekaWorkspaceExecution.logs')}
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-y border-[var(--border-default)] py-2 text-12"
+              onScroll={(event) => {
+                const node = event.currentTarget;
+                const atEnd = node.scrollHeight - node.clientHeight - node.scrollTop <= 8;
+                if (!atEnd) onInteract();
+                setFollowing(atEnd);
+              }}>
+              {log?.truncated || task?.logsTruncated ? <p>{t('mekaWorkspaceExecution.logsTruncated')}</p> : null}
+              {log?.entries.length ? (
+                <ol className="select-text whitespace-pre-wrap break-words font-mono">
+                  {log.entries.map((entry) => (
+                    <li key={entry.seq} className={MEKA_TASK_LOG_COLORS[entry.stream]}>
+                      {entry.ts <= 8.64e15 ? <time className="mr-2 text-[var(--text-tertiary)]">{time.format(entry.ts)}</time> : null}
+                      <span className="mr-2 text-[var(--text-secondary)]">{t('mekaRemoteTask.stream.' + entry.stream)}</span>
+                      {entry.text}
+                    </li>
+                  ))}
+                </ol>
+              ) : <p>{t(active ? 'mekaWorkspaceExecution.logsWaiting' : 'mekaWorkspaceExecution.logsEmpty')}</p>}
+              {task?.progress?.text && active ? <p className="mt-2">{task.progress.text}</p> : null}
+              {result || task?.errorZh || error ? (
+                <section className="mt-3 space-y-1 border-t border-[var(--border-default)] pt-2">
+                  <h3 className="font-medium">{t('mekaRemoteTask.result')}</h3>
+                  {task?.errorZh || error ? <p role="alert" className="text-[var(--text-danger)]">{error ?? task?.errorZh}</p> : null}
+                  {result ? <pre className="whitespace-pre-wrap break-words font-mono">{result}</pre> : null}
+                </section>
+              ) : null}
+            </div>
+            {!following ? <Button type="button" className="absolute bottom-2 end-2" size="xs" variant="secondary"
+              onClick={() => setFollowing(true)}>{t('mekaRemoteTask.scrollBottom')}</Button> : null}
+          </div>
+          <footer className="flex shrink-0 flex-wrap items-center gap-2">
+            {active && cancelDisabled && !stopping && task ? (
+              <span className="text-12 text-[var(--text-secondary)]">{task.cancelDisabledReasonZh ?? t('mekaWorkspaceExecution.cannotTerminate')}</span>
+            ) : null}
+            <div className="ml-auto flex flex-wrap justify-end gap-2">
+              {!active && mekaRetry ? <Button variant="secondary" onClick={mekaRetry.run}>{mekaRetry.label}</Button> : null}
+              <Button ref={close} variant={active ? 'secondary' : 'primary'} onClick={onClose}>
+                {t(active ? 'mekaRemoteTask.closeBackground' : 'mekaWorkspaceExecution.close')}
+              </Button>
+              {active && task ? <Button variant="secondary" tone="danger" disabled={cancelDisabled} onClick={onCancel}>
+                {t(stopping ? 'mekaWorkspaceExecution.terminating' : 'mekaRemoteTask.terminate')}
+              </Button> : null}
+            </div>
+          </footer>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
 }
 
 export interface MekaWorkspaceExecutionLogs {

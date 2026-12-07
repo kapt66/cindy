@@ -17,6 +17,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { buildMekaVcsFileCommandTargetKey, type MekaRemoteTaskDispatchInput } from '../../shared/meka-remote-tasks.js';
 import type { AuthState } from '../authManager.js';
 import type {
   MekaWorkspaceTransferRecipient,
@@ -119,7 +120,7 @@ import {
 import type { PsbConnectionTokenPort } from './psbAuth.js';
 import { PsbUrlRejectedError, resolvePsbEndpoint, resolvePsbUrl } from './psbEndpoint.js';
 import type { MekaWorkspaceReleaseBridge } from '../../shared/meka-workspace-release.js';
-import { createMekaWorkspaceRelease } from './mekaWorkspaceRelease.js';
+import { createMekaWorkspaceRelease, readMekaWorkspaceReleaseConfirmation } from './mekaWorkspaceRelease.js';
 import { retryAfterDelayMs } from '../host-settings/retryAfter.js';
 
 /** 单次 HTTP 调用的默认预算。列表类接口都不该更久；超时按网络失败处理。 */
@@ -555,6 +556,11 @@ function parseEnvelope(text: string): ResponseEnvelope | null {
 }
 
 export interface PsbApi {
+  prepareMekaDispatch(input: MekaRemoteTaskDispatchInput): Promise<{
+    input: MekaRemoteTaskDispatchInput;
+    canSend: () => boolean;
+    mekaOnRejected?: () => void;
+  } | undefined>;
   mekaWorkspaceTransferRecipients(workspaceId: string, mekaReconcile?: boolean): Promise<MekaWorkspaceTransferCandidates>;
   mekaTransferWorkspace(input: MekaWorkspaceTransferRequest): Promise<MekaWorkspaceTransferResult>;
   listWorkspaces(input?: {
@@ -2619,6 +2625,92 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
   }
 
   return {
+    async prepareMekaDispatch(input) {
+      const { commandId, workspaceId } = input;
+      if (commandId === 'workspace.release') {
+        const payload = mekaVcsRecord(input.payload);
+        const confirmation = payload && readMekaWorkspaceReleaseConfirmation({ ...payload, workspaceId });
+        if (input.confirm !== true || !confirmation || input.targetKey != null) {
+          throw createIpcError('PRECONDITION_FAILED', 'MEKA_TASK_CONFIRMATION_STALE');
+        }
+        return {
+          input: { ...input, payload: { expected: confirmation.expected } },
+          ...await mekaWorkspaceRelease.prepareMekaTaskRelease(confirmation),
+        };
+      }
+      const action = commandId === 'workspace.vcs.pullAll' ? 'pull-all'
+        : commandId === 'workspace.vcs.resetAll' ? 'reset-all'
+          : commandId === 'workspace.vcs.fileRevert' ? 'restore-file' : null;
+      if (!action && commandId !== 'workspace.vcs.switchBranch') return;
+      const stale = () => createIpcError('PRECONDITION_FAILED', 'PSB 版本或占用已变化，请重新检查并确认。');
+      if (!workspaceId) throw stale();
+      const scope = mekaVcsReadKey(workspaceId);
+      if (!scope) throw stale();
+      const workspaceKey = JSON.stringify([resolvePsbEndpoint().origin, workspaceId]);
+      const payload = mekaVcsRecord(input.payload);
+      if (!payload || mekaVcsBranchAttempts.has(workspaceKey) || mekaVcsExecutionAttempts.has(workspaceKey)) throw stale();
+      const currentCatalogue = () => mekaVcsReadKey(workspaceId) === scope ? mekaVcsCatalogues.get(scope) : undefined;
+
+      if (action) {
+        const plan = mekaVcsExecutionPlans.get(workspaceKey);
+        const confirmationId = payload.confirmationId;
+        const target = plan?.restore ? {
+          repositoryId: plan.rows[0]?.repositoryId,
+          relativePath: plan.restore.proof.relativePath,
+        } : undefined;
+        if (!plan || plan.scope !== scope || plan.action !== action || plan.confirmationId !== confirmationId ||
+          (action === 'restore-file' && (!target?.repositoryId || input.targetKey !== buildMekaVcsFileCommandTargetKey({
+            repositoryId: target.repositoryId, path: target.relativePath,
+          })))) throw stale();
+        const ready = () => {
+          const catalogue = currentCatalogue();
+          return mekaVcsExecutionPlans.get(workspaceKey) === plan &&
+            !!catalogue && catalogue.expiresAt > Date.now() && catalogue.execution?.version === plan.version &&
+            catalogue.execution.actions.includes(action) && plan.expiresAt > Date.now() &&
+            (!plan.restore || hasMekaRestoreEvidence(plan.restore.key, plan.restore.proof));
+        };
+        const occupation = await mekaBranchOccupancy(workspaceId, ready, plan.occupation.clientId);
+        if (occupation?.key !== plan.occupation.key || !ready()) throw stale();
+        return {
+          input: {
+            ...input, confirm: true,
+            payload: { confirmationToken: plan.confirmationToken, ...(target ? { target, confirm: true } : {}) },
+          },
+          canSend: () => {
+            if (!ready()) return false;
+            mekaVcsExecutionPlans.delete(workspaceKey);
+            return true;
+          },
+        };
+      }
+
+      const { repositoryId, branch, expectedHead, expectedBranch, targetRef, targetOid } = payload;
+      const branchRequest = readMekaVcsRequest({ action: 'switchGitBranch', workspaceId, repositoryId,
+        expectedHead, expectedBranch, targetRef, targetOid });
+      if (!branchRequest || branchRequest.action !== 'switchGitBranch' || input.targetKey !== repositoryId) throw stale();
+      const candidateKey = JSON.stringify([scope, repositoryId]);
+      const candidate = mekaVcsBranchCandidates.get(candidateKey);
+      if (!candidate || candidate.result.head !== expectedHead || candidate.result.branch !== expectedBranch ||
+        'refs/heads/' + expectedBranch === targetRef ||
+        !candidate.result.branches.some((choice) => choice.name === branch && choice.ref === targetRef && choice.oid === targetOid)) throw stale();
+      const ready = () => {
+        const catalogue = currentCatalogue();
+        const repository = catalogue?.repositories.get(branchRequest.repositoryId);
+        return !!catalogue && catalogue.expiresAt > Date.now() && repository?.verifiedBranchSwitch === true &&
+          candidate.binding === JSON.stringify([scope, repositoryId, repository.revisionVersion]) &&
+          candidate.expiresAt > Date.now() && mekaVcsBranchCandidates.get(candidateKey) === candidate;
+      };
+      const occupation = await mekaBranchOccupancy(workspaceId, ready, candidate.workspace.clientId);
+      if (occupation?.key !== candidate.workspace.key || !ready()) throw stale();
+      return {
+        input: { ...input, payload: { repositoryId, branch, expectedHead, expectedBranch, targetRef, targetOid } },
+        canSend: () => {
+          if (!ready()) return false;
+          mekaVcsBranchCandidates.delete(candidateKey);
+          return true;
+        },
+      };
+    },
     async listWorkspaces(input) {
       const params = new URLSearchParams();
       if (input?.clientId) params.set('clientId', input.clientId);

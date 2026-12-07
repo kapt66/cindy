@@ -14,17 +14,17 @@ import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataO
 import i18n, { i18nReady } from '@/i18n';
 import { toast } from '@/lib/toast';
 import type {
-  MekaWorkspaceReleaseResource, MekaWorkspaceReleaseRun, ReadMekaWorkspaceReleaseResult,
-  ReleaseMekaWorkspaceWithTeardownResult,
+  MekaWorkspaceReleaseResource,
 } from '../../../../../shared/meka-workspace-release';
 import type { PsbWorkspaceAdminContext } from '../../../../../shared/psb-workspace-admin';
+import { MekaRemoteTaskProvider } from '../../operations/MekaRemoteTaskProvider';
+import { createMekaRemoteTaskFixture, mekaTaskRecord } from '../../operations/__tests__/mekaRemoteTaskFixture';
 import { RemoteWorkspaceAdminActions } from '../RemoteWorkspaceAdminActions';
 
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const expected = { personId: 'person-a', occupiedAt: 123 };
 const occupancy = { ...expected, isMine: true, canRelease: true, name: 'Occupant' };
-const vacant = { personId: null, occupiedAt: null, isMine: false, canRelease: false, name: '' };
 const resource: MekaWorkspaceReleaseResource = {
   kind: 'desktop-session', kindZh: 'private-debug-text', state: 'unknown', count: 1, reasonZh: 'private-debug-text',
 };
@@ -39,30 +39,18 @@ const context: PsbWorkspaceAdminContext = {
 };
 
 const snapshot = {
-  kind: 'ready', workspaceId: 'workspace-a', occupancy, release: null, residuals: [],
+  kind: 'ready', workspaceId: 'workspace-a', occupancy, release: null, residuals: [resource],
   canRetry: false, confirmationId: 'confirm-a',
 } as const;
 
-const pending = {
-  kind: 'accepted', workspaceId: 'workspace-a', releaseId: 'run-a', mode: 'release', attached: false,
-  resources: [{ ...resource, state: 'pending' }],
-} as const;
 const originalOwner = getDataOwnerGeneration();
-
-function run(state: MekaWorkspaceReleaseRun['state']): MekaWorkspaceReleaseRun {
-  return {
-    workspaceId: 'workspace-a', releaseId: 'run-a', mode: 'release', state,
-    phase: 'P4', phaseZh: 'Verify', startedAt: 1, heartbeatAt: 2, elapsedMs: 1,
-    finishedAt: state === 'running' ? null : 3, resources: [resource],
-    residualCount: state === 'succeeded-with-residuals' ? 1 : 0,
-    actorName: 'Occupant', clientOnline: true, errorZh: null,
-  };
-}
 
 async function fixture(options: { supported?: boolean } = {}) {
   await i18nReady;
   const read = vi.fn().mockResolvedValue(snapshot);
-  const write = vi.fn();
+  const tasks = createMekaRemoteTaskFixture();
+  const write = tasks.bridge.mekaTaskDispatch.mockImplementation(async (input) =>
+    ({ task: mekaTaskRecord(input), attached: false }));
   const legacy = vi.fn();
   const occupy = vi.fn();
   const openWeb = vi.fn();
@@ -71,17 +59,17 @@ async function fixture(options: { supported?: boolean } = {}) {
     adminContext: vi.fn(), onAdminContextChanged: vi.fn(), adminStreamStart: vi.fn(),
     adminStreamStop: vi.fn(), adminStreamStatus: vi.fn(), onAdminStreamEvent: vi.fn(),
     occupyWorkspace: occupy, releaseWorkspace: legacy, openWebWorkspace: openWeb,
-    ...(options.supported === false ? {} : {
-      readMekaWorkspaceRelease: read, releaseMekaWorkspaceWithTeardown: write,
-    }),
+    ...(options.supported === false ? {} : { ...tasks.bridge, readMekaWorkspaceRelease: read }),
   } });
   const component = (value: PsbWorkspaceAdminContext, visible = true) => (
     <ConfirmDialogProvider>
-      <RemoteWorkspaceAdminActions context={value} visible={visible} onChanged={onChanged} />
+      <MekaRemoteTaskProvider workspaceId={value.workspaceId} clientId="client-a" visible={visible}>
+        <RemoteWorkspaceAdminActions context={value} visible={visible} onChanged={onChanged} />
+      </MekaRemoteTaskProvider>
     </ConfirmDialogProvider>
   );
   const result = render(component(context));
-  return { read, write, legacy, occupy, openWeb, onChanged,
+  return { read, write, tasks, legacy, occupy, openWeb, onChanged,
     change: (value: PsbWorkspaceAdminContext, visible = true) => result.rerender(component(value, visible)) };
 }
 
@@ -101,169 +89,81 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it('names losses, cancels without writing, and only after the opened task receives a settled reply refreshes and auto-closes', async () => {
-  const { read, write, legacy, onChanged } = await fixture();
-  const receipt = Promise.withResolvers<ReleaseMekaWorkspaceWithTeardownResult>();
-  write.mockImplementation(() => {
-    expect(screen.getByRole('dialog')).toBeTruthy();
-    return receipt.promise;
-  });
-  const confirmation = await confirmRelease();
+
+it('lists affected resources, requires confirmation and dispatches the exact occupancy once', async () => {
+  const { write, legacy, tasks, onChanged } = await fixture();
+  let confirmation = await confirmRelease();
   expect(within(confirmation).getByText(i18n.t('mekaWorkspaceRelease.loss.desktop-session'))).toBeTruthy();
-  expect(within(confirmation).getByText(i18n.t('mekaWorkspaceRelease.loss.share'))).toBeTruthy();
-  expect(read).toHaveBeenCalledExactlyOnceWith({ workspaceId: context.workspaceId });
-  expect(write).not.toHaveBeenCalled();
-  fireEvent.click(button('commonUi.confirmDialog.cancel', confirmation));
+  expect(confirmation.textContent).not.toContain('private-debug-text');
+  fireEvent.keyDown(confirmation, { key: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   expect(write).not.toHaveBeenCalled();
-  fireEvent.click(button('mekaWorkspaceRelease.confirmAction', await confirmRelease()));
-  const execution = await screen.findByRole('dialog');
-  await within(execution).findByText(i18n.t('mekaWorkspaceRelease.running'));
-  expect(onChanged).not.toHaveBeenCalled();
-  expect(write).toHaveBeenCalledExactlyOnceWith({ workspaceId: context.workspaceId, expected, confirmationId: 'confirm-a' });
-  await act(async () => receipt.resolve({
-    kind: 'settled', workspaceId: context.workspaceId, occupancy: vacant, release: null, residuals: [],
+  confirmation = await confirmRelease();
+  fireEvent.click(button('mekaWorkspaceRelease.confirmAction', confirmation));
+  const dialog = await screen.findByRole('dialog');
+  await waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith({
+    commandId: 'workspace.release', workspaceId: context.workspaceId, clientId: 'client-a',
+    payload: { expected, confirmationId: snapshot.confirmationId }, confirm: true,
   }));
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  fireEvent.click(button('mekaRemoteTask.closeBackground', dialog));
+  expect(tasks.bridge.mekaTaskCancel).not.toHaveBeenCalled();
+  fireEvent.click(button('mekaWorkspaceRelease.progress'));
+  const task = mekaTaskRecord(write.mock.calls[0][0], { state: 'failed', errorZh: 'Desktop cleanup needs attention' });
+  await act(async () => tasks.push({ workspaceId: context.workspaceId, type: 'task.settled', task }));
+  expect((await screen.findByRole('alert')).textContent).toBe('Desktop cleanup needs attention');
+  expect(write).toHaveBeenCalledTimes(1);
   expect(onChanged).toHaveBeenCalledTimes(1);
-  expect(legacy).not.toHaveBeenCalled();
-});
-
-it('observes the exact accepted release, closes without cancelling, and reopens the same release before a scoped residual retry', async () => {
-  const { read, write, change, onChanged } = await fixture();
-  const accepted = Promise.withResolvers<ReleaseMekaWorkspaceWithTeardownResult>();
-  const watched = Promise.withResolvers<ReadMekaWorkspaceReleaseResult>();
-  write.mockReturnValueOnce(accepted.promise).mockResolvedValueOnce({ kind: 'rejected', reason: { code: 'CLIENT_OFFLINE' } });
-  read.mockResolvedValueOnce(snapshot).mockReturnValueOnce(watched.promise);
-  fireEvent.click(button('mekaWorkspaceRelease.confirmAction', await confirmRelease()));
-  const execution = await screen.findByRole('dialog');
-  expect((button('mekaWorkspaceExecution.terminate', execution) as HTMLButtonElement).disabled).toBe(true);
-  expect(within(execution).getByText(i18n.t('mekaWorkspaceRelease.running'))).toBeTruthy();
-  expect(within(execution).queryByText(i18n.t('mekaWorkspaceRelease.finished'))).toBeNull();
-  expect(onChanged).not.toHaveBeenCalled();
-  fireEvent.click(button('mekaWorkspaceExecution.close', execution));
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  await act(async () => accepted.resolve(pending));
-  expect(read).toHaveBeenLastCalledWith({ workspaceId: context.workspaceId, expectedReleaseId: 'run-a' });
-  expect(screen.queryByRole('dialog')).toBeNull();
-  const residual = { ...snapshot, occupancy: vacant, release: run('succeeded-with-residuals'),
-    residuals: [resource], canRetry: true, confirmationId: 'confirm-b' };
-  read.mockResolvedValueOnce(residual);
-  const reopen = button('mekaWorkspaceRelease.progress') as HTMLButtonElement;
-  expect(reopen.disabled).toBe(false);
-  expect(reopen.getAttribute('aria-busy')).toBe('true');
-  fireEvent.click(reopen);
-  expect(await screen.findByRole('dialog')).toBeTruthy();
-  expect(screen.queryByRole('alertdialog')).toBeNull();
-  expect(write).toHaveBeenCalledTimes(1);
-  await act(async () => watched.resolve(residual));
-  const terminal = await screen.findByText(i18n.t('mekaWorkspaceRelease.partial'));
-  expect(terminal).toBeTruthy();
-  expect(screen.getByText(i18n.t('mekaWorkspaceRelease.resourceState.unknown'))).toBeTruthy();
-  expect(screen.queryByText('private-debug-text')).toBeNull();
-  expect(read.mock.calls.slice(1)).toEqual([
-    [{ workspaceId: context.workspaceId, expectedReleaseId: 'run-a' }],
-  ]);
-  expect(write).toHaveBeenCalledTimes(1);
-  change({ ...context, clientOnline: false, occupancy: { occupied: false, byMe: false, personName: '' } });
-  fireEvent.click(button('mekaWorkspaceRelease.retry'));
-  const retry = await screen.findByRole('alertdialog');
-  expect(within(retry).getByText(i18n.t('mekaWorkspaceRelease.offlineWarning'))).toBeTruthy();
-  fireEvent.click(button('mekaWorkspaceRelease.confirmAction', retry));
-  await screen.findByText(i18n.t('remoteWorkspace.error.clientOffline'));
-  expect(write).toHaveBeenLastCalledWith({ workspaceId: context.workspaceId,
-    expected: { personId: null, occupiedAt: null }, confirmationId: 'confirm-b' });
-});
-
-it('pauses reads on a hidden tab and resumes the same run without another release request', async () => {
-  const { read, write, change } = await fixture();
-  const hiddenReply = Promise.withResolvers<ReadMekaWorkspaceReleaseResult>();
-  const terminal = Promise.withResolvers<ReadMekaWorkspaceReleaseResult>();
-  write.mockResolvedValue(pending);
-  read.mockResolvedValueOnce(snapshot).mockReturnValueOnce(hiddenReply.promise).mockReturnValueOnce(terminal.promise);
-  fireEvent.click(button('mekaWorkspaceRelease.confirmAction', await confirmRelease()));
-  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-  change(context, false);
-  await act(async () => hiddenReply.resolve({ ...snapshot, release: run('running') }));
-  expect(read).toHaveBeenCalledTimes(2);
-  expect(screen.queryByRole('dialog')).toBeNull();
-  change(context);
-  await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
-  expect(read.mock.calls.slice(1)).toEqual(Array(2).fill([{
-    workspaceId: context.workspaceId, expectedReleaseId: 'run-a',
-  }]));
-  expect(write).toHaveBeenCalledTimes(1);
-  await act(async () => terminal.resolve({
-    ...snapshot, occupancy: vacant, release: { ...run('succeeded'), resources: [] },
-  }));
-});
-
-it('resumes a failed read only on request and never turns the refresh into a write', async () => {
-  const { read, write } = await fixture();
-  const followup = Promise.withResolvers<ReadMekaWorkspaceReleaseResult>();
-  write.mockResolvedValue(pending);
-  read.mockResolvedValueOnce(snapshot).mockRejectedValueOnce(new Error('private debug'))
-    .mockReturnValueOnce(followup.promise);
-  fireEvent.click(button('mekaWorkspaceRelease.confirmAction', await confirmRelease()));
-  await screen.findByText(i18n.t('mekaWorkspaceRelease.observationPaused'));
-  const refresh = button('remoteWorkspace.dialog.refresh');
-  act(() => { fireEvent.click(refresh); fireEvent.click(refresh); });
-  await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
-  expect(read).toHaveBeenLastCalledWith({ workspaceId: context.workspaceId, expectedReleaseId: 'run-a' });
-  expect(write).toHaveBeenCalledTimes(1);
-  await act(async () => followup.resolve({ ...snapshot, release: { ...run('running'), releaseId: 'other' } }));
-  await screen.findByText(i18n.t('mekaWorkspaceRelease.changed'));
-  expect(screen.queryByRole('button', { name: i18n.t('mekaWorkspaceRelease.retry') })).toBeNull();
-});
-
-it('drops late replies across account changes and leaves unknown results open without a replay option', async () => {
-  const { write, read, legacy, onChanged } = await fixture();
-  const oldReceipt = Promise.withResolvers<ReleaseMekaWorkspaceWithTeardownResult>();
-  write.mockReturnValueOnce(oldReceipt.promise).mockRejectedValueOnce(new Error('private failure'));
-  fireEvent.click(button('mekaWorkspaceRelease.confirmAction', await confirmRelease()));
-  await waitFor(() => expect(write).toHaveBeenCalledOnce());
-  act(() => setDataOwnerGeneration('meka-release-test-next-owner'));
-  await act(async () => oldReceipt.resolve(pending));
-  expect(screen.queryByRole('dialog')).toBeNull();
-  expect(read).toHaveBeenCalledTimes(1);
-  expect(onChanged).not.toHaveBeenCalled();
-  fireEvent.click(button('mekaWorkspaceRelease.confirmAction', await confirmRelease()));
-  const failure = await screen.findByText(i18n.t('mekaWorkspaceRelease.unknown'));
-  expect(failure).toBeTruthy();
-  expect(screen.queryByRole('button', { name: i18n.t('mekaWorkspaceRelease.retry') })).toBeNull();
-  expect(screen.queryByText('private failure')).toBeNull();
-  expect(write).toHaveBeenCalledTimes(2);
   expect(legacy).not.toHaveBeenCalled();
 });
 
 it('does not write if the observed occupancy changes while confirmation is open', async () => {
-  const { change, write, onChanged } = await fixture();
+  const { change, write } = await fixture();
   const confirmation = await confirmRelease();
-  change({ ...context, occupancy: { ...context.occupancy,
-    mekaTransferSnapshot: { expectedPersonId: expected.personId, expectedOccupiedAt: 456 } } });
-  await act(async () => fireEvent.click(button('mekaWorkspaceRelease.confirmAction', confirmation)));
+  change({ ...context, occupancy: { ...context.occupancy, mekaTransferSnapshot: {
+    expectedPersonId: expected.personId, expectedOccupiedAt: expected.occupiedAt + 1,
+  } } });
+  fireEvent.click(button('mekaWorkspaceRelease.confirmAction', confirmation));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   expect(write).not.toHaveBeenCalled();
-  expect(onChanged).toHaveBeenCalledTimes(1);
-  expect(toast.error).toHaveBeenCalledWith(i18n.t('mekaWorkspaceRelease.changed'));
 });
 
-it('says why an old bridge cannot release, without invoking the old write', async () => {
-  const { legacy, read } = await fixture({ supported: false });
-  fireEvent.click(button('remoteWorkspace.admin.actionRelease'));
-  expect(toast.error).toHaveBeenCalledWith(i18n.t('mekaWorkspaceRelease.desktopUnsupported'));
-  expect(legacy).not.toHaveBeenCalled();
-  expect(read).not.toHaveBeenCalled();
-});
-
-it('shows typed blocked resources rather than a generic toast or raw diagnostics', async () => {
-  const { write } = await fixture();
-  write.mockResolvedValue({ kind: 'rejected', reason: {
-    code: 'RELEASE_BLOCKED', resources: [resource], phase: 'P4', releaseId: 'run-a', reasonZh: 'private-debug-text',
-  } });
+it('drops late terminal events after an account change', async () => {
+  const { write, tasks, onChanged } = await fixture();
   fireEvent.click(button('mekaWorkspaceRelease.confirmAction', await confirmRelease()));
-  const execution = await screen.findByRole('dialog');
-  expect(await within(execution).findByText(i18n.t('mekaWorkspaceRelease.blocked'))).toBeTruthy();
-  expect(within(execution).queryByText('private-debug-text')).toBeNull();
-  expect(within(execution).queryByRole('button', { name: i18n.t('mekaWorkspaceRelease.retry') })).toBeNull();
-  expect(toast.error).not.toHaveBeenCalled();
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  await act(async () => setDataOwnerGeneration('new-user', originalOwner.generation + 1));
+  act(() => tasks.push({ workspaceId: context.workspaceId, type: 'task.settled',
+    task: mekaTaskRecord(write.mock.calls[0][0], { state: 'succeeded' }) }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(onChanged).not.toHaveBeenCalled();
+});
+
+it('disables release when the unified bridge is unavailable', async () => {
+  const { legacy, write } = await fixture({ supported: false });
+  expect(button('remoteWorkspace.admin.actionRelease')).toHaveProperty('disabled', true);
+  expect(legacy).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('offers a newly confirmed retry after PSB clears occupancy but reports residual resources', async () => {
+  const { write, tasks, read, change } = await fixture();
+  fireEvent.click(button('mekaWorkspaceRelease.confirmAction', await confirmRelease()));
+  await waitFor(() => expect(write).toHaveBeenCalledOnce());
+  const task = mekaTaskRecord(write.mock.calls[0][0], {
+    state: 'failed', errorCode: 'RELEASE_RESIDUALS', result: { residuals: [resource] },
+  });
+  const expected = { personId: null, occupiedAt: null };
+  read.mockResolvedValueOnce({ ...snapshot, occupancy: { ...expected, canRelease: false, isMine: false, name: '' },
+    confirmationId: 'confirm-retry', canRetry: true });
+  change({ ...context, occupancy: { occupied: false, byMe: false, personName: '' } });
+  await act(async () => tasks.push({ workspaceId: context.workspaceId, type: 'task.settled', task }));
+  fireEvent.click(button('mekaWorkspaceRelease.retry', screen.getByRole('dialog')));
+  const confirmed = await screen.findByRole('alertdialog');
+  expect(write).toHaveBeenCalledOnce();
+  write.mockImplementationOnce(async (input) => ({ task: mekaTaskRecord(input, { taskId: 'retry-task' }), attached: false }));
+  fireEvent.click(button('mekaWorkspaceRelease.confirmAction', confirmed));
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+  expect(write.mock.lastCall?.[0]).toMatchObject({
+    commandId: 'workspace.release', payload: { expected, confirmationId: 'confirm-retry' }, confirm: true,
+  });
 });

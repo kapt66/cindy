@@ -45,6 +45,7 @@ import type { ByokStatus } from '../shared/modelAccess.js';
 import type { LocalPluginOauthRequest, LocalPluginSecretRequest } from '../shared/pluginOauth';
 import { REMOTE_VIEWER } from '../shared/remoteDesktopViewer';
 import {
+  MEKA_REMOTE_TASK_CHANNELS,
   PSB_REMOTE_CHANNELS,
   type PsbPendingWorkspaceReleasesResult,
   type PsbPendingWorkspaceReleasesRetryResult,
@@ -68,13 +69,11 @@ import {
 } from '../shared/psb-workspace-admin';
 import type {
   PsbAdminWorkspaceServerBridge,
-  PsbWorkspaceServerActionInput,
-  PsbWorkspaceServerActionResult,
-  PsbWorkspaceServerOperationViewResult,
   PsbWorkspaceServerStatusResult,
   MekaWorkspaceServerLogsResult,
 } from '../shared/psb-workspace-server';
 import type { PsbRemoteBridge } from '../renderer/features/remote-workspace/bridge';
+import type { MekaRemoteTaskBridge, MekaRemoteTaskEvent } from '../shared/meka-remote-tasks';
 import { MEKA_WORKSPACE_RELEASE_CHANNELS } from '../shared/meka-workspace-release';
 import { MEKA_WORKSPACE_REVIEW_CHANNELS, type MekaWorkspaceReviewReadBridge } from '../shared/meka-workspace-review';
 import { MEKA_WORKSPACE_SERVER_START_CHANNEL, type MekaWorkspaceServerStartRequest, type MekaWorkspaceServerStartView } from '../shared/meka-workspace-server-start';
@@ -984,13 +983,24 @@ const fanOutPsbAdminStreamEvent = createIpcFanOut(PSB_ADMIN_CHANNELS.STREAM_EVEN
  * 解构 `window.electronAPI.psbRemote`。推送走 `createIpcFanOut`（懒绑定 + 引用计数），
  * 回调只透传 payload，丢弃 `IpcRendererEvent`。
  */
+const fanOutMekaTaskEvent = createIpcFanOut(MEKA_REMOTE_TASK_CHANNELS.EVENT);
+
 function createPsbRemoteBridge(): PsbRemoteBridge {
   /**
    * 服务器管理是 2026-12-03 的扩展面：不并回渲染层共享的 `PsbRemoteBridge`（那条接口由并行
    * 改动线维护），但 preload 实现必须带这些方法，缺了页面只能降级。返回类型仍是
    * `PsbRemoteBridge`（窄接口），扩展方法由 `PsbAdminWorkspaceServerBridge` 描述。
    */
-  const bridge: PsbRemoteBridge & PsbAdminWorkspaceServerBridge = {
+  const bridge: PsbRemoteBridge & PsbAdminWorkspaceServerBridge & MekaRemoteTaskBridge = {
+    mekaTaskCatalog: () => ipcRenderer.invoke(MEKA_REMOTE_TASK_CHANNELS.CATALOG),
+    mekaTaskList: (input) => ipcRenderer.invoke(MEKA_REMOTE_TASK_CHANNELS.LIST, input),
+    mekaTaskDispatch: (input) => ipcRenderer.invoke(MEKA_REMOTE_TASK_CHANNELS.DISPATCH, input),
+    mekaTaskDetail: (input) => ipcRenderer.invoke(MEKA_REMOTE_TASK_CHANNELS.DETAIL, input),
+    mekaTaskLogs: (input) => ipcRenderer.invoke(MEKA_REMOTE_TASK_CHANNELS.LOGS, input),
+    mekaTaskCancel: (input) => ipcRenderer.invoke(MEKA_REMOTE_TASK_CHANNELS.CANCEL, input),
+    mekaTaskSubscribe: (input) => ipcRenderer.invoke(MEKA_REMOTE_TASK_CHANNELS.SUBSCRIBE, input),
+    mekaTaskUnsubscribe: (input) => ipcRenderer.invoke(MEKA_REMOTE_TASK_CHANNELS.UNSUBSCRIBE, input),
+    onMekaTaskEvent: (handler) => fanOutMekaTaskEvent((payload) => handler(payload as MekaRemoteTaskEvent)),
     mekaWorkspaceVcs: (input) => ipcRenderer.invoke(MEKA_WORKSPACE_VCS_CHANNEL, input),
     status: () => ipcRenderer.invoke(PSB_REMOTE_CHANNELS.STATUS),
     listWorkspaces: (input) =>
@@ -1083,16 +1093,6 @@ function createPsbRemoteBridge(): PsbRemoteBridge {
       ipcRenderer.invoke(PSB_ADMIN_CHANNELS.MEKA_SERVER_LOGS, input) as Promise<MekaWorkspaceServerLogsResult>,
     mekaCancelWorkspaceServerLogs: (mekaRequestId) =>
       ipcRenderer.invoke(PSB_ADMIN_CHANNELS.MEKA_SERVER_LOGS_CANCEL, mekaRequestId) as Promise<void>,
-    workspaceServerAction: (input: PsbWorkspaceServerActionInput) =>
-      ipcRenderer.invoke(
-        PSB_ADMIN_CHANNELS.SERVER_ACTION,
-        input,
-      ) as Promise<PsbWorkspaceServerActionResult>,
-    workspaceServerOperation: (input) =>
-      ipcRenderer.invoke(
-        PSB_ADMIN_CHANNELS.SERVER_OPERATION,
-        input,
-      ) as Promise<PsbWorkspaceServerOperationViewResult>,
   };
   return bridge;
 }

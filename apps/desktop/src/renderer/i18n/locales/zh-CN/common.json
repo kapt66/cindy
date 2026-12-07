@@ -26614,5 +26614,141 @@
       "notificationsMuted": "已静音该任务通知",
       "notificationsUnmuted": "已恢复该任务通知"
     }
+  },
+  "mekaRemoteTask": {
+    "errors": {
+      "MEKA_TASK_OCCUPY_FIRST": "请先占用工作区，然后重试。",
+      "MEKA_TASK_OCCUPIED": "请等待当前占用者归还工作区。",
+      "MEKA_TASK_CLIENT_OFFLINE": "请确认远程电脑在线，然后重试。",
+      "MEKA_TASK_WORKSPACE_NOT_READY": "请等待工作区就绪。",
+      "MEKA_TASK_CONFIRMATION_STALE": "确认已失效或工作区已变化，请重新检查并确认。",
+      "MEKA_TASK_UNSUPPORTED": "当前 PSB 服务或远程客户端暂不支持此操作。",
+      "MEKA_TASK_INVALID_PARAMS": "PSB 拒绝了任务参数，请检查目标与选项。",
+      "MEKA_TASK_AUTH_REQUIRED": "请重新登录后再访问 PSB 任务。",
+      "MEKA_TASK_FORBIDDEN": "当前账号无权操作此 PSB 任务。",
+      "MEKA_TASK_NOT_FOUND": "未找到此 PSB 任务或命令，请刷新工作区。",
+      "MEKA_TASK_CONFLICT": "工作区或任务状态已变化，请刷新后再试。",
+      "MEKA_TASK_THROTTLED": "PSB 请求过于频繁，请稍后查看任务状态。",
+      "MEKA_TASK_WRITE_UNCONFIRMED": "无法确认 PSB 是否已受理，请先查看任务状态。",
+      "MEKA_TASK_READ_UNAVAILABLE": "暂时无法读取 PSB 任务，请检查连接。",
+      "MEKA_TASK_SCOPE_CHANGED": "PSB 账号已切换，请刷新工作区。",
+      "MEKA_TASK_ORG_REQUIRED": "请选择组织身份后再访问 PSB 任务。",
+      "MEKA_TASK_OBSERVATION_UNAVAILABLE": "PSB 已无法提供此任务，暂时无法确认执行结果。",
+      "TASK_STREAM_UNAVAILABLE": "无法订阅任务，请检查 PSB 权限和服务版本。"
+    },
+    "subscriptionFailed": "无法订阅任务更新",
+    "completed": "{{title}}已完成",
+    "outcome": "{{title}} · {{state}}",
+    "dispatchFailed": "无法确认任务请求",
+    "cancelUnconfirmed": "无法确认终止请求",
+    "reconnecting": "正在重新连接任务更新…",
+    "result": "执行结果",
+    "scrollBottom": "回到底部",
+    "closeBackground": "关闭（后台继续）",
+    "terminate": "强制终止",
+    "desktopRepair": "修复远程桌面",
+    "commands": {
+      "session_start": {
+        "title": "启动桌面会话",
+        "description": "准备并启动远程桌面和串流"
+      },
+      "session_stop": {
+        "title": "停止桌面会话",
+        "description": "停止当前远程桌面会话"
+      },
+      "session_repair": {
+        "title": "修复远程桌面",
+        "description": "检查并修复桌面及串流所需环境"
+      },
+      "workspace_release": {
+        "title": "解除占用",
+        "description": "解除工作区占用并收尾关联资源"
+      },
+      "workspace_vcs_scan": {
+        "title": "扫描仓库",
+        "description": "读取仓库目录及版本控制状态"
+      },
+      "workspace_vcs_fetch": {
+        "title": "获取远程版本",
+        "description": "获取仓库的远程引用"
+      },
+      "workspace_vcs_pull": {
+        "title": "拉取仓库",
+        "description": "将远程版本同步到选中的仓库"
+      },
+      "workspace_vcs_push": {
+        "title": "推送仓库",
+        "description": "推送选中仓库的本地提交"
+      },
+      "workspace_vcs_switchBranch": {
+        "title": "切换分支",
+        "description": "切换到选中的 Git 分支"
+      },
+      "workspace_vcs_pullAll": {
+        "title": "拉取全部仓库",
+        "description": "按已确认的批次同步工作区仓库"
+      },
+      "workspace_vcs_resetAll": {
+        "title": "还原全部仓库",
+        "description": "按已确认的批次还原工作区改动"
+      },
+      "workspace_vcs_fileDiff": {
+        "title": "查看文件差异",
+        "description": "读取选中文件的版本控制差异"
+      },
+      "workspace_vcs_fileRevert": {
+        "title": "还原文件",
+        "description": "还原已确认的文件改动"
+      },
+      "workspace_vcs_fileDelete": {
+        "title": "删除版本控制文件",
+        "description": "删除选中并确认的文件"
+      },
+      "workspace_server_build": {
+        "title": "构建项目服务器",
+        "description": "构建当前工作区的项目服务器"
+      },
+      "workspace_server_start": {
+        "title": "启动项目服务器",
+        "description": "启动项目服务器并检查就绪状态"
+      },
+      "workspace_server_stop": {
+        "title": "停止项目服务器",
+        "description": "停止当前工作区的项目服务器"
+      },
+      "workspace_server_configure": {
+        "title": "配置项目服务器",
+        "description": "保存项目服务器端口和依赖配置"
+      },
+      "workspace_server_setUnityAddress": {
+        "title": "设置 Unity 服务器地址",
+        "description": "将项目服务器地址写入 Unity 工程"
+      },
+      "workspace_server_clearUnityAddress": {
+        "title": "清除 Unity 服务器地址",
+        "description": "清除 Unity 工程中的自定义服务器地址"
+      },
+      "workspace_unity_playmode": {
+        "title": "切换 Unity 播放模式",
+        "description": "开始或停止 Unity 编辑器的播放模式"
+      }
+    },
+    "state": {
+      "queued": "排队中",
+      "running": "执行中",
+      "cancelling": "正在终止…",
+      "succeeded": "成功",
+      "failed": "失败",
+      "cancelled": "已终止",
+      "timed_out": "超时",
+      "disconnected": "失联",
+      "dispatchUnknown": "请求未确认"
+    },
+    "stream": {
+      "system": "系统",
+      "stdout": "输出",
+      "stderr": "错误输出",
+      "result": "结果"
+    }
   }
 }

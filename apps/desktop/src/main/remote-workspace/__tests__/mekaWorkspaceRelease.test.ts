@@ -12,8 +12,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthState } from '../../authManager';
+import { getMekaRemoteCommandSpec, MEKA_REMOTE_TASK_ROUTES } from '../../../shared/meka-remote-tasks';
+import { createMekaTaskClient } from '../mekaTaskClient';
 import { MEKA_WORKSPACE_RELEASE_CHANNELS } from '../../../shared/meka-workspace-release';
-import { PSB_CINDY_ROUTES, PSB_REMOTE_CHANNELS } from '../../../shared/psb-remote-workspace';
+import { MEKA_REMOTE_TASK_CHANNELS, PSB_CINDY_ROUTES, PSB_REMOTE_CHANNELS } from '../../../shared/psb-remote-workspace';
 import { registerPsbRemoteIpc } from '../ipc';
 import type { PsbRemoteService } from '../index';
 import { createPsbApi } from '../psbClient';
@@ -89,6 +91,16 @@ async function mekaTestRequest(request: IncomingMessage, response: ServerRespons
   };
   seen.push(entry);
   if (entry.method === 'GET' && entry.path === occupancyPath) read(entry, response);
+  else if (entry.method === 'POST' && entry.path === MEKA_REMOTE_TASK_ROUTES.dispatch) {
+    const commandId = 'workspace.release';
+    mekaReleaseReply(response, 202, { data: { attached: false, task: {
+      ...getMekaRemoteCommandSpec(commandId), taskId: 'task-1', commandId, workspaceId, clientId: 'client-1',
+      slotKey: 'release', state: 'running', progress: null, result: null, errorCode: null, errorZh: null,
+      cancelDisabledReasonZh: 'Release is running', exitCode: null, createdAt: 1, startedAt: 2,
+      cancelRequestedAt: null, finishedAt: null, lastLogSeq: 0, logsTruncated: false,
+      requestedBy: null, requestedByPersonId: null,
+    } } });
+  }
   else if (entry.method === 'POST' && entry.path === releasePath) write(entry, response);
   else if (entry.method === 'DELETE' && entry.path === legacyPath) legacy(entry, response);
   else mekaReleaseReply(response, 404, { error: { code: 'NOT_FOUND', message: 'missing fixture route' } });
@@ -137,11 +149,66 @@ describe('Meka confirmed PSB release through the trusted Main IPC', () => {
       fetch: (url, options) => fetch(origin + new URL(url).pathname, options),
       logger: { debug: () => {}, info: () => {}, warn: () => {} },
     });
+    const mekaTaskClient = createMekaTaskClient({
+      getScope: () => 'test-owner',
+      getToken: async () => ({ ok: true, token: 'test-connection-token', audience: 'fixture' }),
+      invalidateToken: () => {},
+      prepareMekaDispatch: api.prepareMekaDispatch,
+      fetch: (url, options) => fetch(origin + new URL(url).pathname, options),
+    });
     registerPsbRemoteIpc(() => ({
+      mekaTaskClient,
       readMekaWorkspaceRelease: api.readMekaWorkspaceRelease,
       releaseMekaWorkspaceWithTeardown: api.releaseMekaWorkspaceWithTeardown,
       releaseWorkspace: async (id: string) => (await api.releaseWorkspace(id)).workspace,
     } as unknown as PsbRemoteService));
+  });
+
+  it('requires a fresh Main confirmation for unified release and supports a separately confirmed residual retry', async () => {
+    const mekaDispatch = (payload: unknown) => mekaReleaseInvoke(MEKA_REMOTE_TASK_CHANNELS.DISPATCH, {
+      commandId: 'workspace.release', workspaceId, clientId: 'client-1', confirm: true, payload,
+    });
+    const mekaWrites = () => seen.filter((entry) => entry.path === MEKA_REMOTE_TASK_ROUTES.dispatch);
+    await expect(mekaDispatch({ expected })).rejects.toThrow('MEKA_TASK_CONFIRMATION_STALE');
+    const expired = await mekaReleaseConfirmation();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 300_001);
+    try {
+      await expect(mekaDispatch({ expected, confirmationId: expired.confirmationId })).rejects.toThrow('MEKA_TASK_CONFIRMATION_STALE');
+    } finally {
+      clock.mockRestore();
+    }
+    const { confirmationId } = await mekaReleaseConfirmation();
+    await expect(mekaDispatch({ expected: { personId: null, occupiedAt: null }, confirmationId }))
+      .rejects.toThrow('MEKA_TASK_CONFIRMATION_STALE');
+    const readUnchanged = read;
+    read = (_request, response) => mekaReleaseReply(response, 200, { data: {
+      ...mekaReleaseSnapshot().data, residuals: [resource],
+    } });
+    await expect(mekaDispatch({ expected, confirmationId })).rejects.toThrow('MEKA_TASK_CONFIRMATION_STALE');
+    read = readUnchanged;
+    expect(mekaWrites()).toHaveLength(0);
+    const outcomes = await Promise.allSettled([
+      mekaDispatch({ expected, confirmationId }), mekaDispatch({ expected, confirmationId }),
+    ]);
+    expect(outcomes.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+    await expect(mekaDispatch({ expected, confirmationId })).rejects.toThrow('MEKA_TASK_CONFIRMATION_STALE');
+    expect(mekaWrites()).toHaveLength(1);
+    expect(mekaWrites()[0].body).toEqual({
+      commandId: 'workspace.release', workspaceId, clientId: 'client-1', confirm: true, payload: { expected },
+    });
+
+    read = (_request, response) => mekaReleaseReply(response, 200, { data: {
+      workspaceId, occupancy: free, release: { ...succeeded, state: 'succeeded-with-residuals', residualCount: 1 },
+      residuals: [{ ...resource, state: 'unknown' }], canRetry: true,
+    } });
+    const fresh = await mekaReleaseInvoke(MEKA_WORKSPACE_RELEASE_CHANNELS.READ, { workspaceId }) as { confirmationId: string };
+    expect(fresh.confirmationId).toEqual(expect.any(String));
+    expect(fresh.confirmationId).not.toBe(confirmationId);
+    const vacancy = { personId: null, occupiedAt: null };
+    await expect(mekaDispatch({ expected: vacancy, confirmationId: fresh.confirmationId })).resolves.toMatchObject({
+      task: { commandId: 'workspace.release' },
+    });
+    expect(mekaWrites()[1].body).toMatchObject({ payload: { expected: vacancy } });
   });
 
   it('reads without writing and sends only the host constant plus the original lock once', async () => {

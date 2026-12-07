@@ -8,7 +8,7 @@
  *   不能整页降级（客户端管理 / 串流不依赖这些方法）。
  * - Bug／规则依据：`docs/dev-rules/psb-remote-session-transport.md` §4（旧 preload 加性降级）；
  *   本任务计划「旧 preload 缺方法时降级」。
- * - 最小失败输入：旧 preload 没有 `workspaceServer*` 三方法；页面不应崩或拿到半组方法。
+ * - 最小失败输入：缺少服务器状态读口时只降级服务器分类。
  * - tier：unit（假 window.electronAPI，无 Electron）。
  */
 
@@ -49,36 +49,21 @@ describe('管理页服务器扩展桥', () => {
     expect(bridge).not.toBeNull();
     expect(workspaceAdminHasServerBridge(bridge)).toBe(false);
     expect(bridge?.serverStatus).toBeUndefined();
-    expect(bridge?.serverAction).toBeUndefined();
-    expect(bridge?.serverOperation).toBeUndefined();
   });
 
-  it('三条扩展方法齐全时挂到管理桥并原样转发 workspaceId / 入参', async () => {
+  it('只读服务器桥接受独立状态方法并转发工作区，旧写口不接入管理桥', async () => {
     const serverStatus = vi.fn(async () => ({ kind: 'unsupported' as const }));
-    const serverAction = vi.fn(async () => ({ kind: 'unsupported' as const }));
-    const serverOperation = vi.fn(async () => ({ kind: 'unsupported' as const }));
+    const serverOperation = vi.fn();
     installBridge({
       ...baseBridge(),
       workspaceServerStatus: serverStatus,
-      workspaceServerAction: serverAction,
       workspaceServerOperation: serverOperation,
     });
     const bridge = tryGetPsbWorkspaceAdminBridge();
     expect(workspaceAdminHasServerBridge(bridge)).toBe(true);
-    await bridge?.serverStatus?.({ workspaceId: 'ws-1' });
-    await bridge?.serverOperation?.({ workspaceId: 'ws-1', operationId: 'op-1' });
-    expect(serverStatus).toHaveBeenCalledWith({ workspaceId: 'ws-1' });
-    expect(serverOperation).toHaveBeenCalledWith({ workspaceId: 'ws-1', operationId: 'op-1' });
-  });
-
-  it('只有半组方法时不挂：避免「状态能读、动作没有」的半可用面板', () => {
-    installBridge({
-      ...baseBridge(),
-      workspaceServerStatus: vi.fn(async () => ({ kind: 'unsupported' as const })),
-    });
-    const bridge = tryGetPsbWorkspaceAdminBridge();
-    expect(bridge).not.toBeNull();
-    expect(workspaceAdminHasServerBridge(bridge)).toBe(false);
-    expect(bridge?.serverStatus).toBeUndefined();
+    expect(await bridge?.serverStatus?.({ workspaceId: 'ws-1' })).toEqual({ kind: 'unsupported' });
+    expect(serverStatus).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'ws-1' });
+    expect(bridge).not.toHaveProperty('serverOperation');
+    expect(serverOperation).not.toHaveBeenCalled();
   });
 });

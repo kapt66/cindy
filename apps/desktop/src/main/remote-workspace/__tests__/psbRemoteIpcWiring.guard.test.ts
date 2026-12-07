@@ -120,8 +120,6 @@ const ADMIN_BRIDGE_METHODS: ReadonlyArray<{
   { method: 'workspaceServerStatus', channel: 'SERVER_STATUS', invoke: true },
   { method: 'mekaWorkspaceServerLogs', channel: 'MEKA_SERVER_LOGS', invoke: true },
   { method: 'mekaCancelWorkspaceServerLogs', channel: 'MEKA_SERVER_LOGS_CANCEL', invoke: true },
-  { method: 'workspaceServerAction', channel: 'SERVER_ACTION', invoke: true },
-  { method: 'workspaceServerOperation', channel: 'SERVER_OPERATION', invoke: true },
 ];
 
 describe('PSB 远程工作区 IPC 接线', () => {
@@ -202,8 +200,6 @@ describe('PSB 远程工作区 IPC 接线', () => {
       'workspaceServerStatus',
       'mekaWorkspaceServerLogs',
       'mekaCancelWorkspaceServerLogs',
-      'workspaceServerAction',
-      'workspaceServerOperation',
     ]);
     for (const { method, channel, invoke } of ADMIN_BRIDGE_METHODS) {
       if (!serverBridgeMethods.has(method)) {
@@ -320,7 +316,7 @@ describe('PSB 远程工作区 IPC 接线', () => {
     const streamEnsure = adminSource.indexOf(
       'await remote().ensureWorkspaceLocked(workspaceId, { allowAutoOccupy: false })',
     );
-    const streamBind = adminSource.indexOf('await startStreamWithRecovery(workspaceId)');
+    const streamBind = adminSource.indexOf('await startStreamWithRecovery(workspaceId, mekaViewerOnly)');
     expect(streamStartAt, 'adminService 缺少 streamStart').toBeGreaterThanOrEqual(0);
     expect(lockedStartAt, 'adminService 缺少 startStreamLocked').toBeGreaterThanOrEqual(0);
     // wrapper 必须经串行队列把动作交给 locked 函数（不能自己直接执行、绕过互斥）。
