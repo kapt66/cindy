@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -147,6 +148,157 @@ test('Windows release keeps the old Meka signing service without exposing its to
   assert.match(signer, /SIGNING_POLL_ATTEMPTS = 200/);
   assert.match(signer, /SIGNING_POLL_INTERVAL_SECONDS = 3/);
   assert.match(signer, /range\(SIGNING_POLL_ATTEMPTS\)/);
+});
+
+test('Windows sign.py stages .dll and .node PE binaries as .exe for NPKG and fails closed if unsigned', () => {
+  const pythonBin = ['python3', 'python'].find(
+    (cmd) => spawnSync(cmd, ['--version'], { stdio: 'ignore' }).status === 0,
+  );
+  assert.ok(pythonBin, 'python3 or python must be available to test apps/desktop/scripts/sign.py');
+
+  const signScriptPath = path.join(ROOT, 'apps', 'desktop', 'scripts', 'sign.py');
+  const signedRuntimeDll = path.join(
+    ROOT,
+    'apps',
+    'desktop',
+    'resources',
+    'cindy-updater-runtime',
+    'vcruntime140.dll',
+  );
+
+  const pythonTest = `
+import importlib.util
+import io
+import os
+import struct
+import sys
+import tempfile
+import types
+import zipfile
+
+spec = importlib.util.spec_from_file_location("cindy_sign", sys.argv[1])
+sign_mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sign_mod)
+
+def make_pe(pe64=True, signed=False):
+    pe_offset = 0x80
+    buf = bytearray(pe_offset)
+    buf[0:2] = b"MZ"
+    struct.pack_into("<I", buf, 0x3C, pe_offset)
+    opt_size = 240 if pe64 else 224
+    coff = bytearray(24)
+    coff[0:4] = b"PE\\x00\\x00"
+    struct.pack_into("<H", coff, 20, opt_size)
+    opt = bytearray(opt_size)
+    magic = 0x20B if pe64 else 0x10B
+    struct.pack_into("<H", opt, 0, magic)
+    num_rva_off = 108 if pe64 else 92
+    data_dir_off = 112 if pe64 else 96
+    struct.pack_into("<I", opt, num_rva_off, 16)
+    out = buf + coff + opt
+    if signed:
+        cert_blob = b"\\x30\\x82\\x00\\x10" + b"S" * 16
+        cert_offset = len(out)
+        struct.pack_into("<II", out, pe_offset + 24 + data_dir_off + 4 * 8, cert_offset, len(cert_blob))
+        out.extend(cert_blob)
+    return bytes(out)
+
+assert sign_mod.archive_entry_name("CindyMeka.exe") == "CindyMeka.exe"
+assert sign_mod.archive_entry_name("cindy-agent-net.node") == "cindy-agent-net.node.exe"
+assert sign_mod.archive_entry_name("vec0.dll") == "vec0.dll.exe"
+assert sign_mod.archive_entry_name("UPPERCASE.DLL") == "UPPERCASE.DLL.exe"
+assert sign_mod.archive_entry_name("ADDON.NODE") == "ADDON.NODE.exe"
+
+runtime_dll = sys.argv[2]
+if os.path.isfile(runtime_dll):
+    assert sign_mod.has_pe_authenticode_signature(runtime_dll) is True
+
+class FakeResponse:
+    def __init__(self, status_code=200, json_data=None, content=b""):
+        self.status_code = status_code
+        self._json = json_data
+        self._content = content
+    def json(self):
+        return self._json
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+    def iter_content(self, chunk_size=65536):
+        yield self._content
+
+class FakeRequestException(Exception):
+    pass
+
+def make_fake_requests(sign_only_exe=True, actually_sign=True):
+    state = {"uploaded_entries": [], "signed_zip": b""}
+    mod = types.SimpleNamespace(RequestException=FakeRequestException)
+    def post(url, headers=None, data=None, files=None, timeout=None):
+        raw_zip = files[0][1][1].read()
+        out_buf = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zin, zipfile.ZipFile(out_buf, "w") as zout:
+            names = zin.namelist()
+            state["uploaded_entries"].append(names)
+            for name in names:
+                payload = zin.read(name)
+                if actually_sign and (not sign_only_exe or name.lower().endswith(".exe")):
+                    is_pe64 = struct.unpack_from("<H", payload, 0x80 + 24)[0] == 0x20B
+                    payload = make_pe(pe64=is_pe64, signed=True)
+                zout.writestr(f"signed/{name}", payload)
+        state["signed_zip"] = out_buf.getvalue()
+        return FakeResponse(201, {"id": 42})
+    def get(url, headers=None, stream=False, timeout=None):
+        if url.endswith("/api/v1/packages/42/"):
+            return FakeResponse(200, {"sign_status": "completed", "sign_file": "/download/42.zip"})
+        if url.endswith("/download/42.zip"):
+            return FakeResponse(200, content=state["signed_zip"])
+        raise AssertionError(f"unexpected URL: {url}")
+    mod.post = post
+    mod.get = get
+    return mod, state
+
+with tempfile.TemporaryDirectory(prefix="cindy-sign-test-") as tmp:
+    # 1. .exe, .node, .dll (both PE32 and PE32+, including uppercase) all sign and preserve original filename
+    for filename, pe64, expected_entry in [
+        ("CindyMeka.exe", True, "CindyMeka.exe"),
+        ("cindy-agent-net.node", True, "cindy-agent-net.node.exe"),
+        ("vec0.dll", False, "vec0.dll.exe"),
+        ("UPPERCASE.DLL", True, "UPPERCASE.DLL.exe"),
+    ]:
+        target = os.path.join(tmp, filename)
+        with open(target, "wb") as f:
+            f.write(make_pe(pe64=pe64, signed=False))
+        assert sign_mod.has_pe_authenticode_signature(target) is False
+        fake_req, state = make_fake_requests(sign_only_exe=True, actually_sign=True)
+        sign_mod.requests = fake_req
+        sign_mod.sign_file(target, "test-token")
+        assert state["uploaded_entries"] == [[expected_entry]], (filename, state["uploaded_entries"])
+        assert sign_mod.has_pe_authenticode_signature(target) is True, filename
+
+    # 2. If NPKG returns an unsigned binary, sign_file must fail closed and leave original untouched
+    unsigned_target = os.path.join(tmp, "better_sqlite3.node")
+    original_bytes = make_pe(pe64=True, signed=False)
+    with open(unsigned_target, "wb") as f:
+        f.write(original_bytes)
+    fake_req, _ = make_fake_requests(sign_only_exe=True, actually_sign=False)
+    sign_mod.requests = fake_req
+    try:
+        sign_mod.sign_file(unsigned_target, "test-token")
+    except SystemExit as exc:
+        assert exc.code == 1
+    else:
+        raise AssertionError("expected sign_file to fail closed when returned PE is unsigned")
+    with open(unsigned_target, "rb") as f:
+        assert f.read() == original_bytes
+`;
+
+  const result = spawnSync(pythonBin, ['-c', pythonTest, signScriptPath, signedRuntimeDll], {
+    encoding: 'utf8',
+  });
+  assert.equal(
+    result.status,
+    0,
+    `sign.py test failed (status=${result.status}):\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+  );
 });
 
 test('macOS release accepts the existing Meka certificate without requiring notarization credentials', () => {
