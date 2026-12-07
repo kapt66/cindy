@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { brandExecutableName } from '@cindy/maker-shared/brand-identity';
 import { createSourceElectronTree } from '../test-support/source-electron-tree.mjs';
 
 import { createCredentialStore, createPreparedLinuxCredentialStore, SafeStorageUnavailableError } from './store.mjs';
@@ -116,7 +117,7 @@ test('macOS and Windows retain Desktop keychain identity and pass secrets only o
     assert.equal(store.read('synthetic'), 'test-only-secret');
     assert.equal(calls.length, 2);
     for (const { args, options } of calls) {
-      assert.equal(options.env.CINDY_HOST_CREDENTIAL_APP, 'CindyDev');
+      assert.equal(options.env.CINDY_HOST_CREDENTIAL_APP, brandExecutableName('dev'));
       assert.equal(options.env.CINDY_HOST_DATA_DIR, userDataDir);
       assert.equal(JSON.stringify(args).includes('test-only-secret'), false);
       assert.equal(options.env.ELECTRON_RUN_AS_NODE, undefined);

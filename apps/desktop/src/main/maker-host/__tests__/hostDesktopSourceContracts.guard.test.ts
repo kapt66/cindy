@@ -1055,9 +1055,16 @@ function hostImportGraph(): Promise<string[]> {
       plugins: [{ name: 'host-graph', setup(builder) {
         builder.onResolve({ filter: /\?raw$/ }, () => ({ path: 'raw', namespace: 'raw' }));
         builder.onLoad({ filter: /.*/, namespace: 'raw' }, () => ({ contents: '', loader: 'text' }));
-        builder.onResolve({ filter: /^[^./]/ }, args => (isBuiltin(args.path)
-          || !(args.path.startsWith('@cindy/') || /^cindy-tools(\/|$)/.test(args.path) || args.path.startsWith('#'))
-          ? { path: args.path, external: true } : undefined));
+        builder.onResolve({ filter: /^[^./]/ }, args => {
+          // Mirror the production Host bundle: a Node entry cannot load Electron.
+          if (args.path === 'electron' || args.path.startsWith('electron/')) {
+            throw new Error('Node Host imports Electron from ' + path.relative(repo, args.importer));
+          }
+          if (isBuiltin(args.path)
+            || !(args.path.startsWith('@cindy/') || /^cindy-tools(\/|$)/.test(args.path) || args.path.startsWith('#'))) {
+            return { path: args.path, external: true };
+          }
+        });
       } }],
     });
     return Object.keys(result.metafile.inputs).filter(file => /\.(ts|tsx|mts|cts|js|mjs|cjs)$/.test(file));

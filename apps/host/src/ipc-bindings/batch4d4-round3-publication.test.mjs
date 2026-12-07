@@ -864,23 +864,27 @@ test('recovery gives an untried receipt priority over entries whose cooldown has
     fs.writeFileSync(path.join(stageDir, 'publication.json'), JSON.stringify({ ...receipt, name }));
   }
   const readdir = fs.readdirSync;
-  const now = Date.now;
-  let elapsed = 0;
-  const clock = t.mock.method(Date, 'now', () => now() + elapsed);
+  const startedAt = Date.now();
+  let now = startedAt;
+  const clock = t.mock.method(Date, 'now', () => now);
   const order = t.mock.method(fs, 'readdirSync', (dir, options) => {
     const entries = readdir(dir, options);
     return dir === f.work && options?.withFileTypes ? entries.sort((a, b) => a.name.localeCompare(b.name)) : entries;
   });
+  // Keep the foreground scan's timeout pending so both calls observe settled
+  // recovery. The 100 ms cutoff is covered by the separate slow-proof test.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   try {
     assert.equal((await f.resetRoute()).success, true);
     assert.equal(f.stages().length, 3);
     assert.equal((await registry.getInstall(f.name, f.absolutePath)), null);
-    elapsed += 61_000;
+    now += 61_000;
     assert.equal((await f.scan()).success, true);
     assert.deepEqual(f.stages(), ['publish-missingone', 'publish-missingtwo']);
     assert.equal((await registry.getInstall(f.name, f.absolutePath))?.version, '1.1.0');
     assert.equal(f.commits.length, 1);
   } finally {
+    t.mock.timers.reset();
     clock.mock.restore();
     order.mock.restore();
   }

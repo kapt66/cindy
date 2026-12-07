@@ -108,8 +108,6 @@ import {
   resolveWorkspacePrefOverrides,
   type HookPrefsChannel,
 } from './workspacePrefsStore.js';
-import { applyMekaRuntimeConfig } from '../meka-injection/index.js';
-import { ensurePersistedMekaSessionBinding } from '../meka-injection/persistedBinding.js';
 import type { MakerSessionCreateOpts } from '../maker-ipc/sessionRequest.js';
 import { observeHookTurn, type HookTurnObserver } from './turnObserver.js';
 import { bindRuntimeRecoveryNotice } from '../im/shared/runtimeRecoveryNotice.js';
@@ -1394,7 +1392,8 @@ export function createMakerHookSessionRunner(
         //     kind）仍只走桌面入口，不在 hook 复刻。
         //   - 复用 / 接管：持久化行（含旧 kind / 旧角色标记的兼容）。
         // 绑定解析 / 读库 / 注入失败按既有 fail 路径收口，不吞。
-        if (!maker.getSession(req.sessionId)) {
+        const mekaSessionStart = runtime.mekaSessionStart;
+        if (mekaSessionStart && !maker.getSession(req.sessionId)) {
           if (req.isNew) {
             const identity = await resolveSessionIdentityForCreate({
               workspaceKind: createOpts.workspaceKind ?? 'project',
@@ -1410,12 +1409,10 @@ export function createMakerHookSessionRunner(
               createOpts.mekaRoleId = identity.mekaRoleId;
               createOpts.projectDir = identity.projectDir ?? createOpts.projectDir;
               createOpts.workspaceKind = 'project';
-              await applyMekaRuntimeConfig(createOpts, {
-                readPersistedSession: ensurePersistedMekaSessionBinding,
-              });
+              await mekaSessionStart.applyRuntimeConfig(createOpts);
             }
           } else {
-            const persistedBinding = await ensurePersistedMekaSessionBinding(req.sessionId);
+            const persistedBinding = await mekaSessionStart.readPersistedSession(req.sessionId);
             if (persistedBinding && isMekaAssistantSession(persistedBinding)) {
               Object.assign(createOpts, {
                 workspaceKind: persistedBinding.workspaceKind,
@@ -1424,9 +1421,7 @@ export function createMakerHookSessionRunner(
                 mekaRole: persistedBinding.mekaRole,
               });
               // 渠道 vendorOptions（isNew / 伙伴轮次）已先构造：注入层只 spread 合并 Meka 键。
-              await applyMekaRuntimeConfig(createOpts, {
-                readPersistedSession: ensurePersistedMekaSessionBinding,
-              });
+              await mekaSessionStart.applyRuntimeConfig(createOpts);
             }
           }
         }

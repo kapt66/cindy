@@ -183,14 +183,16 @@ async function fakeAuthServers(kind, logout = 'ok') {
   return { hits, servers, close };
 }
 
-test('login follows the Desktop rule: personal accounts stay in the package region, organizations may cross', async () => {
-  for (const [packageRegion, region, kind, admitted] of [
-    ['global', 'cn', 'personal', false],
-    ['cn', 'global', 'personal', false],
-    ['global', 'cn', 'org', true],
-    ['cn', 'global', 'org', true],
-    ['global', 'global', 'personal', true],
-    ['cn', 'cn', 'personal', true],
+// Meka accepts both service realms. Exercise CLI admission and the persisted
+// realm, including personal login when the selected realm differs from the build.
+test('Meka login keeps the selected realm for personal and organization accounts', async () => {
+  for (const [packageRegion, region, kind] of [
+    ['global', 'cn', 'personal'],
+    ['cn', 'global', 'personal'],
+    ['global', 'cn', 'org'],
+    ['cn', 'global', 'org'],
+    ['global', 'global', 'personal'],
+    ['cn', 'cn', 'personal'],
   ]) {
     const label = `package ${packageRegion}, --region=${region}, ${kind}`;
     const fake = await fakeAuthServers(kind);
@@ -205,18 +207,9 @@ test('login follows the Desktop rule: personal accounts stay in the package regi
         hostedCallbackUrl: `${fake.servers[region].url}/desktop/callback`,
         openBrowser: async () => {},
       });
-      if (admitted) {
-        assert.deepEqual(await login, { authenticated: true, realm: region, method: 'google' }, label);
-        assert.equal(parseAuthSessionRecord([...written.values()][0])?.realm, region, label);
-      } else {
-        await assert.rejects(login, (error) => error.code === 'HOST_CROSS_REGION_PERSONAL_ACCOUNT'
-          && error.message.includes(`"${region}" region`) && error.message.includes(`"${packageRegion}" region`), label);
-        assert.equal(written.size, 0, `${label}: no session is saved`);
-        // The issued session is ended once, at the account's own region only (the Host addition).
-        assert.deepEqual(fake.hits.filter((hit) => hit.endsWith('/api/auth/logout')), [`${region} /api/auth/logout`], label);
-      }
-      if (admitted) assert.equal(fake.hits.some((hit) => hit.endsWith('/api/auth/logout')), false, label);
-      // Every request went to the account's own region, admitted or not.
+      assert.deepEqual(await login, { authenticated: true, realm: region, method: 'google' }, label);
+      assert.equal(parseAuthSessionRecord([...written.values()][0])?.realm, region, label);
+      assert.equal(fake.hits.some((hit) => hit.endsWith('/api/auth/logout')), false, label);
       assert.ok(fake.hits.length > 0 && fake.hits.every((hit) => hit.startsWith(`${region} `)), label);
     } finally {
       await fake.close();
@@ -228,6 +221,7 @@ test('login follows the Desktop rule: personal accounts stay in the package regi
 // sign-in service must not change the refusal or keep the command waiting, and the warning carries
 // neither the token nor the account. Minimal failure: logout answers 500, or never answers.
 test('a refused login ends its session at most best effort and stays refused', async () => {
+  const refused = new Error('Another account is using the Host profile');
   for (const logout of ['fail', 'hang']) {
     const fake = await fakeAuthServers('personal', logout);
     const warnings = [];
@@ -237,9 +231,12 @@ test('a refused login ends its session at most best effort and stays refused', a
         client: new CindyAuthClient({ baseUrl: fake.servers.cn.url, region: 'cn', deviceId: 'fixture-device', clientType: 'desktop', fetch }),
         store: { write: (key, value) => written.set(key, value) }, deviceId: 'fixture-device',
         region: 'cn', packageRegion: 'global', hostedCallbackUrl: `${fake.servers.cn.url}/desktop/callback`,
-        openBrowser: async () => {}, warn: (line) => warnings.push(line), refusedSessionLogoutTimeoutMs: 50,
-      }), (error) => error.code === 'HOST_CROSS_REGION_PERSONAL_ACCOUNT', logout);
+        openBrowser: async () => {},
+        admitAccount: () => { throw refused; },
+        warn: (line) => warnings.push(line), refusedSessionLogoutTimeoutMs: 50,
+      }), (error) => error === refused, logout);
       assert.equal(written.size, 0, logout);
+      assert.deepEqual(fake.hits.filter((hit) => hit.endsWith('/api/auth/logout')), ['cn /api/auth/logout'], logout);
       assert.equal(warnings.length, 1, logout);
       assert.doesNotMatch(warnings[0], /fixture-access-value|fixture-cn-member|fixture-device/, logout);
       assert.ok(fake.hits.every((hit) => hit.startsWith('cn ')), logout);
@@ -249,12 +246,9 @@ test('a refused login ends its session at most best effort and stays refused', a
   }
 });
 
-// The package region of a release (区域单元, 甲 20): built for cn, run with CINDY_HOST_REGION unset,
-// the rule must judge against cn, not the source default global. Only a release has a build region,
-// so this runs one child process with the release constant the builder bakes in
-// (__CINDY_HOST_RELEASE__, runtime-layout.mjs). Minimal failure: hostPackageRegion() ignoring the
-// release and answering global.
-test('a cn release judges sign-in against cn with CINDY_HOST_REGION unset', async () => {
+// The baked release region stays cn with a clean environment. Meka's regional
+// admission is independent of this setting, including for personal accounts.
+test('a cn Meka release reports its build region and admits both service realms', async () => {
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');
   const { fileURLToPath } = await import('node:url');
@@ -268,5 +262,5 @@ test('a cn release judges sign-in against cn with CINDY_HOST_REGION unset', asyn
   delete env.CINDY_HOST_REGION;
   const { stdout } = await promisify(execFile)(process.execPath,
     ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs', '--input-type=module', '-e', script], { cwd: hostDir, env });
-  assert.deepEqual(JSON.parse(stdout), { region: 'cn', cn: 'admitted', global: 'HOST_CROSS_REGION_PERSONAL_ACCOUNT' });
+  assert.deepEqual(JSON.parse(stdout), { region: 'cn', cn: 'admitted', global: 'admitted' });
 });

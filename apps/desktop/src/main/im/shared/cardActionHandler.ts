@@ -37,8 +37,6 @@ import {
   setSessionProvider,
 } from '../../maker-host/session-provider-store';
 import { applyRuntimeSetModelChange } from '../../maker-ipc/runtimeSetModel';
-import { applyMekaRuntimeConfig } from '../../meka-injection/index.js';
-import { ensurePersistedMekaSessionBinding } from '../../meka-injection/persistedBinding.js';
 import { resolveSessionIdentityForCreate } from '../../localDb/sessionIdentity.js';
 import type { MakerSessionCreateOpts } from '../../maker-ipc/sessionRequest.js';
 import { cancelPendingSessionRuntimeMutation } from '../../maker-ipc/sessionRuntimeControl';
@@ -1116,7 +1114,7 @@ export function createCardActionHandler(
     const applyMekaBindingToCreateOpts = async (
       createOpts: MakerSessionCreateOpts,
     ): Promise<void> => {
-      if (createOpts.mekaProjectId || createOpts.mekaRoleId) return;
+      if (!runtime.mekaSessionStart || createOpts.mekaProjectId || createOpts.mekaRoleId) return;
       const identity = await resolveSessionIdentityForCreate({
         workspaceKind: createOpts.workspaceKind ?? 'project',
         workingDir: createOpts.workingDir ?? null,
@@ -1129,9 +1127,7 @@ export function createCardActionHandler(
       createOpts.mekaRoleId = identity.mekaRoleId;
       createOpts.projectDir = identity.projectDir ?? createOpts.projectDir;
       createOpts.workspaceKind = 'project';
-      await applyMekaRuntimeConfig(createOpts, {
-        readPersistedSession: ensurePersistedMekaSessionBinding,
-      });
+      await runtime.mekaSessionStart.applyRuntimeConfig(createOpts);
     };
     const persistCreatedSessionProvider = async (session: {
       id: string;

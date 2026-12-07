@@ -222,31 +222,21 @@ async function adoptStoredSession(packageRegion, sessionRealm, kind) {
   return { h, hits, memberId, stored: () => parseAuthSessionRecord(records.get(AUTH_SESSION_KEY)), close };
 }
 
-test('an adopted cross-region personal session stays signed out; an organization session is used', async () => {
-  for (const [packageRegion, sessionRealm, kind, adopted] of [
-    ['global', 'cn', 'personal', false],
-    ['cn', 'global', 'personal', false],
-    ['global', 'cn', 'org', true],
-    ['cn', 'global', 'org', true],
-    ['global', 'global', 'personal', true],
+test('Meka adopts a stored personal or organization session in its own realm', async () => {
+  for (const [packageRegion, sessionRealm, kind] of [
+    ['global', 'cn', 'personal'],
+    ['cn', 'global', 'personal'],
+    ['global', 'cn', 'org'],
+    ['cn', 'global', 'org'],
+    ['global', 'global', 'personal'],
   ]) {
     const label = `package ${packageRegion}, stored ${sessionRealm} ${kind}`;
     const run = await adoptStoredSession(packageRegion, sessionRealm, kind);
     try {
-      if (adopted) {
-        await assert.rejects(run.h.start(run.memberId), /database opened/, label);
-        assert.equal(run.h.opens[0]?.ownerId, run.memberId, label);
-        assert.equal(run.h.token(), 'fixture-access-value', label);
-        assert.equal(run.h.account().realm, sessionRealm, label);
-      } else {
-        await assert.rejects(run.h.start(run.memberId), (error) => error.code === 'HOST_CROSS_REGION_PERSONAL_ACCOUNT', label);
-        assert.deepEqual(run.h.opens, [], `${label}: no account database is opened`);
-        assert.equal(run.h.token(), null, `${label}: the session is not adopted`);
-        // Cleared, as the Desktop resets to its build realm; an empty realm is what makes the web
-        // shim block every statistics collector (甲 21).
-        assert.deepEqual(run.h.account(), { authenticated: false, realm: null }, label);
-      }
-      // As the Desktop: the rotated token stays in the record of its own region either way.
+      await assert.rejects(run.h.start(run.memberId), /database opened/, label);
+      assert.equal(run.h.opens[0]?.ownerId, run.memberId, label);
+      assert.equal(run.h.token(), 'fixture-access-value', label);
+      assert.equal(run.h.account().realm, sessionRealm, label);
       assert.deepEqual([run.stored()?.realm, run.stored()?.refreshToken], [sessionRealm, `fixture-rotated-${sessionRealm}`], label);
       assert.ok(run.hits.length > 0 && run.hits.every((hit) => hit.startsWith(`${sessionRealm} `)), label);
     } finally {
@@ -663,8 +653,6 @@ for (const [name, start] of [
   ['the server rejected the session', () => failedStart({ refreshHostSession: async () => {
     throw new AuthApiError('INVALID_REFRESH_TOKEN', 401, SENTINEL);
   } })],
-  ['a personal account of another region', () => failedStart({ hostPackageRegion: () => 'cn',
-    CindyAuthClient: class { async getMe() { return { membership: { id: 'account-b', kind: 'personal' } }; } } })],
 ]) {
   test(`an ordinary signed-out start (${name}) carries no start-failure reason`, async t => {
     const error = await start();

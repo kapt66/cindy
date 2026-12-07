@@ -15,11 +15,18 @@ import type { ImDefaultSettings, ImDefaultSettingsChannel } from '../../../share
 import type { parseOfferedPluginEngines } from '../../../shared/pluginEngines.js';
 import type { AutoReviewHistory } from '../../maker-ipc/autoReviewUserIntent.js';
 import type { createImCompanionRouteDeps } from './imBotBindingRuntime.js';
+import type { MakerSessionCreateOpts } from '../../maker-ipc/sessionRequest.js';
+import type { PersistedMekaSessionBinding } from '../../meka-injection/mekaInjectionTypes.js';
 
 /** Task, presentation and storage ports of the process hosting the IM runtime. */
 export interface ImRuntimePorts {
   maker(): Maker;
   createSession(options: Parameters<Maker['createSession']>[0]): ReturnType<Maker['createSession']>;
+  /** Desktop-only session start capability. Node Host runs IM without Meka injection. */
+  mekaSessionStart?: {
+    readPersistedSession(sessionId: string): Promise<PersistedMekaSessionBinding | null>;
+    applyRuntimeConfig(options: MakerSessionCreateOpts): Promise<void>;
+  };
   /** Register the provisional Host turn and return cleanup for that attempt if send is not accepted. */
   prepareDirectTurn?(sessionId: string): Promise<(() => Promise<void>) | void>;
   listProviders(allowSideEffects: boolean): Promise<ProviderView[]>;

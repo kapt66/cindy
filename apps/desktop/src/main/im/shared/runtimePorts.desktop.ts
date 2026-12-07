@@ -25,11 +25,19 @@ import { materializeTaskImageText } from '../../cindy-media/taskImageDelivery.js
 import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
 import { tryGetDbClient } from '../../localDb/client/current.js';
 import { readAutoReviewHistoryPage } from '../../localDb/ipc/messages.js';
+import { applyMekaRuntimeConfig } from '../../meka-injection/index.js';
+import { ensurePersistedMekaSessionBinding } from '../../meka-injection/persistedBinding.js';
 
 export function bindDesktopImRuntime(): void {
   bindImRuntimePorts({
     maker: () => getMaker(),
     createSession: options => getMaker().createSession(options),
+    mekaSessionStart: {
+      readPersistedSession: sessionId => ensurePersistedMekaSessionBinding(sessionId),
+      async applyRuntimeConfig(options) {
+        await applyMekaRuntimeConfig(options, { readPersistedSession: ensurePersistedMekaSessionBinding });
+      },
+    },
     listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }),
     async prepareModelVisibility() {
       await waitForModelVisibilityMirror();
