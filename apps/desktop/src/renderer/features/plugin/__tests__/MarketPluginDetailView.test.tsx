@@ -10,6 +10,7 @@
  * @vitest-environment jsdom
  */
 
+import { transferableAbortController } from 'node:util';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom';
@@ -369,11 +370,25 @@ describe('More plugins', () => {
 });
 
 describe('MarketPluginDetailView', () => {
-  it('keeps the remote marketplace from offering a local review entry', () => {
-    render(<MemoryRouter><MarketPluginDetailView remote detail={{ ...detail, ratingStatistics: { average: 4, count: 1 } }}
-      busy={false} onBack={vi.fn()} onIconLoadError={vi.fn()} /></MemoryRouter>);
-    expect(screen.queryByRole('tab', { name: 'settings.ghosts.reviews.tab' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '4.0 settings.ghosts.reviews.score' })).toBeNull();
+  // Unit: a Meka release with rating metadata or retained review navigation state
+  // cannot open a Cindy review target. The remote case protects the same boundary.
+  it.each([
+    ['remote', { remote: true }],
+    ['Meka', { surface: 'meka' as const }],
+  ] as const)('keeps the %s marketplace from opening a Cindy review target', (_, props) => {
+    const reviewTarget = vi.fn();
+    vi.stubGlobal('electronAPI', { pluginMarket: { reviewTarget } });
+    try {
+      render(<MemoryRouter initialEntries={[{
+        pathname: '/plugins', state: { pluginReview: { pluginId: detail.pluginId } },
+      }]}><MarketPluginDetailView {...props} detail={{ ...detail, ratingStatistics: { average: 4, count: 1 } }}
+        busy={false} onBack={vi.fn()} onIconLoadError={vi.fn()} /></MemoryRouter>);
+      expect(screen.queryByRole('tab', { name: 'settings.ghosts.reviews.tab' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '4.0 settings.ghosts.reviews.score' })).toBeNull();
+      expect(reviewTarget).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   // Unit: a rated detail without optional download/usage counters must retain
@@ -402,6 +417,8 @@ describe('MarketPluginDetailView', () => {
         ownerKey: 'detail-review-test', installedVersion: null }),
       reviews, myReview,
     } });
+    // React Router uses Node's Request, which requires a Node AbortSignal in jsdom.
+    vi.stubGlobal('AbortController', transferableAbortController().constructor);
     try {
       const router = createMemoryRouter([{ path: '/plugins', element: marketDetailElement({
         ratingStatistics: summary,

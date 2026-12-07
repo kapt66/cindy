@@ -48,8 +48,7 @@ export interface StartTeamDeps {
 const DESCRIPTION =
   "为当前 session 创建 orca team, 进入多 worker 协同模式。" +
   "失败码: LEAD_NOT_SUPPORTED / WORKER_CANNOT_NEST / ALREADY_ENABLED / USER_CANCELLED / CONFIRM_TIMEOUT。" +
-  "worker_permission_mode 可选:auto(Auto-review)或 bypassPermissions(Full access);未显式指定且没有团队权限记录时，完全访问的 Lead 默认 bypassPermissions，其余沿用上次 Worker 创建偏好。没有保存过偏好时默认 bypassPermissions,但这只是可选初始值,可以显式选择 auto;手动选择后继续沿用该选择。当前 session 已是 Lead 时,必须显式指定模式才能更新默认值。" +
-  "【Worker 权限的授权前提】创建 Worker 的默认权限是完全访问(full access / bypassPermissions)。只有用户本人在这个 Worker 任务里直接对话、Auto 能拿到用户原话时才选 auto:Auto(自动审核)需要 owning session 的用户原话(userIntent)或经批准插件的委派(delegatedTask),两者都没有时只放行只读,写操作必然被拦;由 Lead 派单创建、没有用户直接参与的 Worker(尤其远程 Worker)不要选 auto。远程 Worker(remote_host_id,或 execution_device_id 指向另一台电脑;SSH Lead 继承的远端目标同样算)在团队模式为 auto 时,主机会在 create_worker / create_workers 创建处强制以 full access 启动,并在结果里回显 permission_mode_upgraded=true、permission_mode_reason='remote-worker-requires-full-access' 与说明;该升级只作用于本次创建的 Worker,不写用户全局 Worker 偏好,本机 Worker 不升级。" +
+  "Worker 默认权限由 worker_permission_mode 决定。Auto 写操作须有用户原话或获批插件委派；没有用户直接参与的 Worker 请用完全访问。远程 Worker 的 Auto 会由宿主升为完全访问并回显 permission_mode_upgraded=true，只影响本次 Worker。" +
   "【成为 Lead 后的等待方式】派单成功后直接结束本轮(报告会作为下一条消息送达);若本轮必须拿到结果,调用一次 wait_for_worker,不要 bash sleep,也不要轮询 worker_status / read_worker。" +
   "显式指定后,它会成为 UI 与 agent tool 后续创建 Worker 的共同默认权限;不改变 Lead 自己的权限。从 auto 升级到 bypassPermissions 时,若 Lead 本身不是完全访问,主机会等待用户确认;取消或超时不会更新偏好、也不会开启 team。" +
   "注:start_team 开启的是 session 级、持久、UI 可见的多 worker 协同。若用户要的是一个 subagent(一次性、用完即弃的子任务执行体),请用你自己的原生 subagent 机制(如 Codex 的 spawn_agent、Claude Code 的 Task 工具),不要为此 start_team 开协同。" +

@@ -1,3 +1,4 @@
+import { buildTaskDeepLink } from '@cindy/maker-shared/brand-identity';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
@@ -1176,7 +1177,7 @@ describe('MCP App message authorization', () => {
 
 describe('late task-link read guidance', () => {
   it('adds only read guidance and leaves the wire unchanged without usable tools', () => {
-    const message = { type: 'user' as const, content: 'check cindy://session/task' };
+    const message = { type: 'user' as const, content: 'check ' + buildTaskDeepLink('task') };
     const sessionReadHint = { agentKind: 'claude-code' as const, supportsRemote: true, supportsTaskDigest: true };
 
     expect(attachSessionReferenceReadNoteToWireMessage(message, {})).toBe(message);

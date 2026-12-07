@@ -2118,6 +2118,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
           isDeviceLinkDraft: false,
           usesDeviceCatalog: true,
           effectiveRemoteHostId: null,
+          sshRemoteHostId: null,
           effectiveAgentDeviceId: 'computer-a',
           effectiveDeviceLinkDeviceId: null,
           controlledModelRoute: { catalogHostDeviceId: undefined },
@@ -2276,6 +2277,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
           isDeviceLinkDraft: false,
           usesDeviceCatalog: true,
           effectiveRemoteHostId: null,
+          sshRemoteHostId: null,
           effectiveAgentDeviceId: 'computer-a',
           effectiveDeviceLinkDeviceId: null,
           controlledModelRoute: { catalogHostDeviceId: undefined },
@@ -2425,6 +2427,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
           isDeviceLinkDraft: false,
           usesDeviceCatalog: false,
           effectiveRemoteHostId: null,
+          sshRemoteHostId: null,
           effectiveAgentDeviceId: null,
           effectiveDeviceLinkDeviceId: null,
           controlledModelRoute: { catalogHostDeviceId: undefined },
@@ -2975,6 +2978,7 @@ describe('plugin engine draft collaboration', () => {
   it('exposes the existing collaboration control for an eligible plugin engine', () => {
     const patchCollab = vi.fn();
     const control = runInNewContext(executable('collaboration'), {
+      showCollabToggle: true, isMekaDraft: false,
       collabPolicyEligible: true, activePluginEngine: syntheticPluginEngine,
       effectiveCollab: { enabled: false, worker: 'codex' }, collabPolicy: { enabled: true },
       patchCollab, setCreateWorkerOpen: vi.fn(), t: (key: string) => key,

@@ -1408,7 +1408,7 @@ describe('model group session bindings', () => {
     expect(resolveDeferredSelection).toHaveBeenCalledWith(expect.objectContaining({
       context: expect.objectContaining({ effort: undefined, fastMode: true }),
       location: { agentDeviceId: null },
-    }));
+    }), undefined);
     expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
       effort: 'high',
       fastMode: true,

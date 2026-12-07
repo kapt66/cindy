@@ -485,7 +485,8 @@ describe('Slack personal file delivery', () => {
     // While the user is looking at the approval prompt, the approved folder is swapped for a link.
     setSessionPathAuthorizer(async () => {
       renameSync(approved, path.join(outside, 'approved-old'));
-      symlinkSync(other, approved);
+      // A Windows junction redirects the directory without requiring symlink privileges.
+      symlinkSync(other, approved, process.platform === 'win32' ? 'junction' : 'dir');
       return { allowed: true, isCurrent: () => true };
     });
     const upstream: string[] = [];

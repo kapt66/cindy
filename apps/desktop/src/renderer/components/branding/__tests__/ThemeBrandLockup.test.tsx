@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -112,7 +113,7 @@ describe('ThemeBrandLockup', () => {
     const view = render(<ThemeBrandLockup theme={theme} testId="brand" />);
     const logo = view.getByTestId('brand-logo');
     expect(logo.querySelector('img')).toBeNull();
-    expect(logo.querySelector('svg[role="img"]')?.getAttribute('aria-label')).toBe('Cindy');
+    expect(logo.querySelector('svg[role="img"]')?.getAttribute('aria-label')).toBe(BRAND_NAME);
     expect(logo.querySelectorAll('path')).toHaveLength(2);
     expect(logo.querySelector('mask')).toBeNull();
   });

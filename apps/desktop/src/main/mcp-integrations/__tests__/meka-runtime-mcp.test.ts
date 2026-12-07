@@ -25,6 +25,10 @@ vi.mock('../../meka-settings/ipc.js', () => ({
   getMekaP4SettingsService: () => p4Service,
 }));
 
+// These tests supply the providers directly. The custom registry suite covers
+// the owner-scoped readiness gate and startup failure when its DB is missing.
+vi.mock('../custom-mcp-registry.desktop.js', () => ({ ensureCustomMcpProvidersReady: async () => {} }));
+
 import {
   prepareMekaRuntimeMcp,
   registerMekaRuntimeMcpArrays,

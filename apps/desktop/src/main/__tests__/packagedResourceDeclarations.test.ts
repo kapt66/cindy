@@ -21,6 +21,7 @@
  *    同名字符串(注释、其它字段、文档)不参与,避免把 `builtin-ghosts` 之类
  *    在别处被提到的名字误当成声明;函数体边界用花括号配对确定,函数改名即硬失败
  *    (宁可响亮地报「抽取口径失效」,也不能静默变成空集合)。
+ *  - 声明侧:对临时目录 staging 的 remote-daemon，验证实际 push、路径名和 prePackage 写入。
  *  - 声明侧:模板字面量(`${...}`)与函数调用返回值不可静态求值,显式登记在
  *    `TEMPLATE_DECLARATIONS` / `RUNTIME_FUNCTION_DECLARATIONS` 并断言其形态仍在源码里。
  *  - 读点侧:覆盖 `process.resourcesPath, '<name>'`、
@@ -82,6 +83,7 @@ const TEMPLATE_DECLARATIONS = new Map<string, string>([
  */
 const RUNTIME_FUNCTION_CALL_MARKER = 'windowsUpdaterRuntimeExtraResourceForTarget(targetPlatform)';
 const RUNTIME_FUNCTION_DECLARATIONS = ['resources/cindy-updater-runtime'];
+const REMOTE_DAEMON_DECLARATION = 'resources/remote-daemon';
 
 /**
  * 构建期 stage 的声明条目白名单:这些条目由 prePackage / 前置脚本现场生成,
@@ -113,6 +115,18 @@ const BUILD_TIME_GENERATED_RESOURCES = new Map<string, string>([
   [
     'resources/remote-file-service',
     'build-remote-bundles.mjs 生成,.gitignore:42。',
+  ],
+  [
+    'resources/device-link-relay',
+    'build-remote-bundles.mjs 在打包前生成自建中转 bundle，由 .gitignore 忽略。',
+  ],
+  [
+    'resources/agent-net',
+    'build-remote-bundles.mjs 生成 worker、relay 和 WASM；prePackage 按平台 stage 原生模块，由 .gitignore 忽略。',
+  ],
+  [
+    REMOTE_DAEMON_DECLARATION,
+    '设置 CINDY_REMOTE_DAEMON_RELEASE_DIR 时，prePackage 把经校验的 release 写入临时目录的 remote-daemon 子目录；extraResource 按目录 basename 拷入包内。',
   ],
   [
     'resources/cindy-meka-updater.exe',
@@ -270,6 +284,17 @@ function extractDeclaredResources(forgeSource: string): DeclaredResources {
   for (const raw of RUNTIME_FUNCTION_DECLARATIONS) {
     add(raw, normalizeDeclaredLiteral(raw));
   }
+
+  // Upstream Forge appends a temporary directory; the literal name is in its
+  // path construction, not inside extraResourcesForTarget().
+  const remoteDaemonIsStaged =
+    /if\s*\(REMOTE_DAEMON_RESOURCE\)\s*base\.push\(REMOTE_DAEMON_RESOURCE\)/.test(body) &&
+    /const REMOTE_DAEMON_RESOURCE\s*=\s*REMOTE_DAEMON_STAGE\s*\?\s*path\.join\(REMOTE_DAEMON_STAGE,\s*'remote-daemon'\)/.test(forgeSource) &&
+    /await stageRemoteDaemonExtraResource\(REMOTE_DAEMON_RELEASE_DIR,\s*REMOTE_DAEMON_RESOURCE,/.test(forgeSource);
+  if (!remoteDaemonIsStaged) {
+    throw new Error('remote-daemon 的 staging 路径或 extraResource 接线已变化，请同步核对声明。');
+  }
+  add(REMOTE_DAEMON_DECLARATION, normalizeDeclaredLiteral(REMOTE_DAEMON_DECLARATION));
 
   if (names.size === 0) {
     throw new Error(

@@ -152,13 +152,13 @@ describe('managed llama.cpp model lifecycle', () => {
         // Include only the payload: Windows tar can mistake an existing './'
         // directory for the archive (libarchive/libarchive#3781), preventing
         // these cases from reaching manifest publication and cleanup.
-        execFileSync(process.platform === 'win32' ? 'tar.exe' : '/usr/bin/tar', [
-          '-cf',
-          dest,
-          '-C',
-          source,
-          binary,
-        ]);
+        // Using stdout also keeps the Windows drive letter out of GNU tar's archive argument.
+        const archive = execFileSync(
+          process.platform === 'win32' ? 'tar.exe' : '/usr/bin/tar',
+          ['-cf', '-', binary],
+          { cwd: source },
+        );
+        await fs.writeFile(dest, archive);
       });
       const error = Object.assign(new Error('manifest publication failed'), { code: 'ENOSPC' });
       mocks.writeFile.mockImplementation(async (file, data, options) => {

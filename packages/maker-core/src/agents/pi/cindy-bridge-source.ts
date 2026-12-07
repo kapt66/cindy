@@ -4193,16 +4193,6 @@ class CindyMcpGateway {
           }],
         };
       }
-    } else if (canonicalServerName && tools.length === 0
-      && !(this.botMemoryFacadeEnabled && canonicalServerName === 'cindy_memory')) {
-      payload = {
-        ok: false,
-        errorCode: 'UNKNOWN_SERVER',
-        requested: serverName,
-        availableServers: this.availableServers(),
-        unavailableServers,
-        hint: 'This MCP server is registered but currently exposes no tools.',
-      };
     } else {
       const query = typeof input.query === 'string' ? input.query.trim().toLowerCase() : '';
       const offset = Number.isSafeInteger(input.offset) && Number(input.offset) >= 0 ? Number(input.offset) : 0;
@@ -4226,10 +4216,12 @@ class CindyMcpGateway {
         offset,
         ...(offset + page.length < matches.length ? { nextOffset: offset + page.length } : {}),
         availableServers: this.availableServers(),
-        hint: (query && matches.length === 0 && tools.length > 0
-          ? 'No tools matched the query. Omit query or try a shorter keyword and start at offset 0. Browse by a known server, or pass exact server and tool to inspect its schema.'
-          : 'Use query or server to narrow results; follow nextOffset for more. Inspect an exact server and tool for the complete description and input schema.')
-          + (!serverName && ghostEntryAvailable ? ' ' + ghostHint : ''),
+        hint: serverName && tools.length === 0 && !facadeNote.reason
+          ? 'This MCP server is registered but currently exposes no tools.'
+          : (query && matches.length === 0 && tools.length > 0
+              ? 'No tools matched the query. Omit query or try a shorter keyword and start at offset 0. Browse by a known server, or pass exact server and tool to inspect its schema.'
+              : 'Use query or server to narrow results; follow nextOffset for more. Inspect an exact server and tool for the complete description and input schema.')
+            + (!serverName && ghostEntryAvailable ? ' ' + ghostHint : ''),
         ...facadeNote,
         ...(unavailableServers.length > 0 ? { unavailableServers } : {}),
       };

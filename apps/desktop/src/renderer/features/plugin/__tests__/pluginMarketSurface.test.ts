@@ -49,6 +49,13 @@ const ALLOWED_DIRECT_CHANNEL_CALLS: Record<string, readonly string[]> = {
   'lib/pluginCatalogMemory.ts': ['pluginMarket.recommendations'],
   // 批量更新的 Cindy 默认适配器；Meka 面总会传入自己的 updateAllMarketApi。
   'lib/updateAllController.ts': ['pluginMarket.detail', 'pluginMarket.install'],
+  // 评价面板只为 Cindy 本机市场详情挂载。Meka 和远端详情不提供 Cindy 评价入口。
+  'lib/usePluginReviews.ts': [
+    'pluginMarket.reviewTarget',
+    'pluginMarket.myReview',
+    'pluginMarket.reviews',
+    'pluginMarket.putMyReview',
+  ],
   // Meka 渠道没有本地图标批量读取端点，图标批量读取只服务 Cindy 面。
   'lib/usePluginMarketIcon.ts': ['pluginMarket.localIcons'],
   // 下面几个 lib helper 只在 Cindy 面被调用（聊天插件提示、设置页官方模型插件步骤、

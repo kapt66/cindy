@@ -76,6 +76,10 @@ beforeAll(async () => {
   // 就会导到真实会话而不只是临时 home 的样本；钉到临时 home 才符合本文件
   // "临时目录里的文件" 的 tier 约定。
   vi.stubEnv('DSH_HOME', path.join(home, '.dsh'));
+  // Editors and Copilot can otherwise pick stores outside the supplied home.
+  vi.stubEnv('APPDATA', path.join(home, 'AppData', 'Roaming'));
+  vi.stubEnv('XDG_CONFIG_HOME', path.join(home, '.config'));
+  vi.stubEnv('COPILOT_SESSION_STATE_DIR', undefined);
 });
 
 afterAll(async () => {

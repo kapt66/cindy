@@ -642,13 +642,16 @@ describe('agent-facing Composer projection', () => {
     expect(selfChip).toContain('session_id="on-a"');
 
     // Plain text automation draft with 10 links: appends exactly one O(1) guidance line and qualifies bare remote links.
-    const draft = Array.from({ length: 10 }, (_, i) => `- session: cindy://session/s-${i}`).join('\n');
+    const draft = Array.from({ length: 10 }, (_, i) => `- session: cindy://session/s-${i}`)
+      .concat('- session: cindy-meka://session/native', '- session: xdt-maker://session/legacy').join('\n');
     const projectedDraft = projectAgentFacingText({
       text: draft,
-      sessionRefDevices: { 's-0': 'dev-a' },
+      sessionRefDevices: { 's-0': 'dev-a', native: 'dev-a', legacy: 'dev-a' },
       sessionRead: { agentKind: 'claude-code', supportsRemote: true, supportsTaskDigest: true, selfDeviceId: 'dev-b' },
     });
     expect(projectedDraft).toContain('cindy://session/s-0?device=dev-a');
+    expect(projectedDraft).toContain('cindy-meka://session/native?device=dev-a');
+    expect(projectedDraft).toContain('xdt-maker://session/legacy?device=dev-a');
     expect(projectedDraft.split(PROJECTED_SESSION_LINKS_NOTE_MARKER)).toHaveLength(2);
     expect(projectedDraft).toContain('name="get_task_digest"');
     expect(projectedDraft).toContain('limit=20');

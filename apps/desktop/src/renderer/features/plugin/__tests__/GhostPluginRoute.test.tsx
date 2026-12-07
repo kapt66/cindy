@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
+import { transferableAbortController } from 'node:util';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, Outlet, RouterProvider, useLocation } from 'react-router-dom';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { RouteErrorFallback } from '@/components/error/RouteErrorFallback';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
 import { createPluginPageLoader } from '../GhostPluginRoute';
@@ -22,8 +23,16 @@ function Shell() {
   );
 }
 
+beforeEach(() => {
+  // The data router uses Node's Request, which requires a native AbortSignal.
+  const nativeAbortController = transferableAbortController();
+  vi.stubGlobal('AbortController', nativeAbortController.constructor);
+  vi.stubGlobal('AbortSignal', nativeAbortController.signal.constructor);
+});
+
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 

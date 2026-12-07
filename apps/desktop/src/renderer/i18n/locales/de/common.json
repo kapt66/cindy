@@ -28276,6 +28276,8 @@
       "clientUnityPlatform": "Unity-Plattform",
       "startUnity": "Unity starten",
       "stopUnity": "Unity stoppen",
+      "unityPlayModeStart": "Unity-PlayMode starten",
+      "unityPlayModeStop": "Unity-PlayMode beenden",
       "unityPlayModeSoon": "Unity-PlayMode starten/stoppen ist noch nicht verfügbar.",
       "switchServer": "Server",
       "serverLocal": "Lokaler Server",
@@ -28509,7 +28511,9 @@
       },
       "noteLabel": "Notiz (max. 30 Zeichen)",
       "notePlaceholder": "Notiz für diesen Arbeitsbereich hinzufügen",
-      "noteClear": "Löschen"
+      "noteClear": "Löschen",
+      "noteCancel": "Abbrechen",
+      "noteSave": "Notiz speichern"
     },
     "draft": {
       "location": "Remote-Arbeitsbereich",

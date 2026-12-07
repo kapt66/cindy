@@ -28276,6 +28276,8 @@
       "clientUnityPlatform": "Plateforme Unity",
       "startUnity": "Démarrer Unity",
       "stopUnity": "Arrêter Unity",
+      "unityPlayModeStart": "Activer le mode lecture de Unity",
+      "unityPlayModeStop": "Quitter le mode lecture de Unity",
       "unityPlayModeSoon": "Le démarrage/arrêt du PlayMode Unity n’est pas encore disponible.",
       "switchServer": "Serveur",
       "serverLocal": "Serveur local",
@@ -28509,7 +28511,9 @@
       },
       "noteLabel": "Note (30 caractères max)",
       "notePlaceholder": "Ajouter une note à cet espace de travail",
-      "noteClear": "Effacer"
+      "noteClear": "Effacer",
+      "noteCancel": "Annuler",
+      "noteSave": "Enregistrer la note"
     },
     "draft": {
       "location": "Espace de travail distant",

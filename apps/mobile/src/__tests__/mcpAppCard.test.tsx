@@ -11,6 +11,14 @@ import { MCP_APP_DEFAULT_HEIGHT, McpAppView } from '../session/mcpAppView';
 import { MessageListVisibility, MessageListVisibilityContext } from '../session/messageListVisibility';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from '../session/messageListReveal';
 
+const storedHeights = vi.hoisted(() => new Map<string, string>());
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: async (key: string) => storedHeights.get(key) ?? null,
+    setItem: async (key: string, value: string) => { storedHeights.set(key, value); },
+  },
+}));
+
 // #10431 unit: the real View must consume local focus geometry without sending
 // it to the remote host. Existing viewport prop tests do not exercise focus.
 it('keeps focus geometry local and rejects invalid or stale focus events', async () => {
@@ -330,6 +338,7 @@ const changeAppState = (value: string) => {
 };
 beforeEach(() => {
   vi.useFakeTimers();
+  storedHeights.clear();
   authOwnerTesting.reset();
   setMobileAuthOwner(`mcp-test-${++ownerTestCounter}`);
   state.random = 0;

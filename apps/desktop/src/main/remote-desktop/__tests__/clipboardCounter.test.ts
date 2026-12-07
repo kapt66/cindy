@@ -19,6 +19,7 @@ function fixture(binary = async () => '/fake/helper') {
       stderr: new PassThrough(),
       kill: vi.fn(() => true),
     }) as unknown as ChildProcessWithoutNullStreams;
+    vi.spyOn(child.stdin, 'write');
     children.push(child);
     return child;
   });
@@ -51,7 +52,10 @@ it('reuses one process but queries fresh counters, including concurrent portable
   const second = counter.read(true);
   await vi.advanceTimersByTimeAsync(0);
   const child = children[0];
-  expect((child.stdin as PassThrough).read()?.toString()).toBe('1 0\n2 1\n');
+  expect(vi.mocked(child.stdin.write).mock.calls.map(([request]) => request)).toEqual([
+    '1 0\n',
+    '2 1\n',
+  ]);
   child.stdout.emit('data', '1 10\n2 11\n');
   expect(await first).toBe('10');
   expect(await second).toBe('11');

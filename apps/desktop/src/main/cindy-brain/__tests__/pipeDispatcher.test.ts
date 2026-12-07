@@ -1650,7 +1650,13 @@ describe('production callGhostTool usage hot path and fail-closed boundaries', (
         PluginInvocations,
         GhostPipeDispatcher,
         ghostOwnerScope: { capture: () => ownerScope, isCurrent: (s: unknown) => s === ownerScope, isStable: (s: unknown) => !boundaryPending && s === ownerScope },
-        getGhostRuntime: () => ({ stateOf: () => 'running', spawnForTool: async () => ({ ok: true }) }),
+        getGhostRuntime: () => ({
+          stateOf: () => 'running',
+          spawnForTool: async () => ({ ok: true }),
+          isCurrentInstall: (ghost: InstalledGhost) =>
+            installedGhostStoragePart(ghost) === key &&
+            ghostInstallApprovalToken(ghost.approval) === ghostInstallApprovalToken(installed.ghost.approval),
+        }),
         sendToGhostLogic: (_id: string, payload: { callId: string }) => {
           if (deliveryMode === 'deferred') {
             return new Promise<boolean>((resolve) => { resolveDelivery = resolve; });

@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { createHashRouter, MemoryRouter, RouterProvider, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
+import { transferableAbortController } from 'node:util';
 
 import type { PluginMarketDetail } from '../../../../shared/pluginMarket';
 import type { ContributionTransferView, MyPluginDetailView, MyPluginReleasePageView } from '../../../../shared/pluginContributions';
@@ -3010,6 +3011,8 @@ it.each([[120, 50], [-50, 0]])('keeps the source switch viewport appropriate at 
 // Unit / #13778: the existing Escape cases do not traverse router history.
 // A real POP must return through the page before it can unmount the catalog.
 it.each(['market', 'installed'] as const)('returns from %s detail before leaving on history back', async kind => {
+  // React Router uses Node's Request, which requires a Node AbortSignal in jsdom.
+  vi.stubGlobal('AbortController', transferableAbortController().constructor);
   const name = detail.name;
   const installed = kind === 'installed' ? setupInstalledHistory() : null;
   window.history.replaceState({ idx: 0, key: 'origin' }, '', '/#/origin');
@@ -3048,6 +3051,7 @@ it.each(['market', 'installed'] as const)('returns from %s detail before leaving
 // Unit / review r4730197381: POP also means forward. With a retained forward
 // entry, opening a detail must not redirect forward navigation back to the list.
 it.each(['market', 'installed'] as const)('allows history forward out of %s detail', async kind => {
+  vi.stubGlobal('AbortController', transferableAbortController().constructor);
   if (kind === 'installed') setupInstalledHistory();
   window.history.replaceState({ idx: 0, key: 'plugins-forward' }, '', '/#/plugins');
   const router = createHashRouter([

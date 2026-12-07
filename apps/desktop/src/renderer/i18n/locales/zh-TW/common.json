@@ -151,7 +151,7 @@
       "partial": "P4：預覽不完整，可能還有未顯示的變更。",
       "complete": "P4：顯示已啟用資料夾內已開啟、已暫存及預覽找到的變更。"
     },
-    "unavailable": "無法讀取本機狀態。請檢查 P4 插件，或確認專案只綁定一個可用的 MCPRouter 執行個體。"
+    "unavailable": "無法讀取本機狀態。請檢查 P4 插件，或確認專案只繫結一個可用的 MCPRouter 執行個體。"
   },
   "mekaSubmitScope": {
     "title": "選擇檔案",
@@ -28225,8 +28225,8 @@
     "unavailable": "無法讀取伺服器狀態",
     "plugin-missing": "未安裝伺服器管理插件",
     "plugin-unsupported": "伺服器管理插件無法使用或需要更新",
-    "unbound": "此專案未綁定可用執行個體",
-    "ambiguous-binding": "此專案綁定了多個執行個體，無法確定啟動目標",
+    "unbound": "此專案未繫結可用執行個體",
+    "ambiguous-binding": "此專案繫結了多個執行個體，無法確定啟動目標",
     "needs-configuration": "請先在插件中設定伺服器",
     "no-programs": "沒有可執行的程式",
     "unconfirmed": "啟動結果未確認，請重新整理後再試。"
@@ -28276,6 +28276,8 @@
       "clientUnityPlatform": "Unity 平台",
       "startUnity": "啟動 Unity",
       "stopUnity": "停止 Unity",
+      "unityPlayModeStart": "進入 Unity 播放模式",
+      "unityPlayModeStop": "退出 Unity 播放模式",
       "unityPlayModeSoon": "Unity PlayMode 啟停暫未開放。",
       "switchServer": "伺服器",
       "serverLocal": "本機服",
@@ -28509,7 +28511,9 @@
       },
       "noteLabel": "備註（最多 30 字）",
       "notePlaceholder": "給這個工作區留個備註",
-      "noteClear": "清除"
+      "noteClear": "清除",
+      "noteCancel": "取消",
+      "noteSave": "儲存備註"
     },
     "draft": {
       "location": "遠端工作區",

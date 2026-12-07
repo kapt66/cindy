@@ -28176,6 +28176,8 @@
       "clientUnityPlatform": "Platform Unity",
       "startUnity": "Mulai Unity",
       "stopUnity": "Hentikan Unity",
+      "unityPlayModeStart": "Masuk ke Play Mode Unity",
+      "unityPlayModeStop": "Keluar dari Play Mode Unity",
       "unityPlayModeSoon": "Mulai/hentikan PlayMode Unity belum tersedia.",
       "switchServer": "Server",
       "serverLocal": "Server lokal",
@@ -28407,6 +28409,8 @@
       "noteLabel": "Catatan (maks. 30 karakter)",
       "notePlaceholder": "Tambahkan catatan untuk ruang kerja ini",
       "noteClear": "Hapus",
+      "noteCancel": "Batal",
+      "noteSave": "Simpan catatan",
       "mekaWorkspaceList": "Daftar ruang kerja",
       "mekaWorkspaceListClose": "Tutup",
       "mekaWorkspaceListDescription": "Lihat status ruang kerja jarak jauh dan siapa yang memakainya."

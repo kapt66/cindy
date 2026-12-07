@@ -28276,6 +28276,8 @@
       "clientUnityPlatform": "Unity 플랫폼",
       "startUnity": "Unity 시작",
       "stopUnity": "Unity 중지",
+      "unityPlayModeStart": "Unity 재생 모드 시작",
+      "unityPlayModeStop": "Unity 재생 모드 종료",
       "unityPlayModeSoon": "Unity PlayMode 시작/중지는 아직 지원되지 않습니다.",
       "switchServer": "서버",
       "serverLocal": "로컬 서버",
@@ -28509,7 +28511,9 @@
       },
       "noteLabel": "메모(최대 30자)",
       "notePlaceholder": "이 작업 공간에 메모 남기기",
-      "noteClear": "지우기"
+      "noteClear": "지우기",
+      "noteCancel": "취소",
+      "noteSave": "메모 저장"
     },
     "draft": {
       "location": "원격 워크스페이스",

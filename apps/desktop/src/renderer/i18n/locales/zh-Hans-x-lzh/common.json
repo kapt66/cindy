@@ -28276,6 +28276,8 @@
       "clientUnityPlatform": "Unity 平台",
       "startUnity": "启动 Unity",
       "stopUnity": "停止 Unity",
+      "unityPlayModeStart": "进入 Unity 播放模式",
+      "unityPlayModeStop": "退出 Unity 播放模式",
       "unityPlayModeSoon": "Unity PlayMode 启停暂未开放。",
       "switchServer": "服务器",
       "serverLocal": "本地服",
@@ -28509,7 +28511,9 @@
       },
       "noteLabel": "備註（至多三十字）",
       "notePlaceholder": "為此工作區留一備註",
-      "noteClear": "清空"
+      "noteClear": "清空",
+      "noteCancel": "取消",
+      "noteSave": "保存備註"
     },
     "draft": {
       "location": "远程工作区",

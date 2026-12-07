@@ -2961,14 +2961,16 @@ describe('cindy gateway discovery answers', () => {
     // 连上了但一个工具都没暴露:tools 表里没有它的任何记录,连接事实只在 connectedServers 里。
     // 只看 tools 表会把这种 server 答成 UNKNOWN_SERVER,还顺带贴一段不相干的插件教程 ——
     // 而连接路径明明知道这件事(连接日志写着 connected X (0 tools))。
-    gateway.add('empty-srv', { request: async () => ({ content: [] }) }, []);
-    const inspected: any = await list({ server: 'empty-srv' });
-    expect(inspected.details.ok).toBe(true);
-    expect(inspected.details.errorCode).toBeUndefined();
-    expect(inspected.details.requested).toBeUndefined();
-    expect(inspected.details.tools).toEqual([]);
-    expect(JSON.stringify(inspected.details))
-      .not.toContain('Installed plugins (ghosts) are not MCP servers');
+    gateway.add('empty-srv', { request: async () => ({ content: [] }) }, [], 'Empty server');
+    for (const server of ['empty-srv', 'Empty server']) {
+      const inspected: any = await list({ server });
+      expect(inspected.details).toMatchObject({ ok: true, tools: [], total: 0, hint: expect.stringContaining('no tools') });
+      expect(inspected.details.errorCode).toBeUndefined();
+      expect(inspected.details.requested).toBeUndefined();
+      expect(inspected.details.suggested).toBeUndefined();
+      expect(JSON.stringify(inspected.details))
+        .not.toContain('Installed plugins (ghosts) are not MCP servers');
+    }
 
     // 反例:从没连过的名字仍是 UNKNOWN_SERVER + 插件那一课。
     const never: any = await list({ server: 'never-connected' });

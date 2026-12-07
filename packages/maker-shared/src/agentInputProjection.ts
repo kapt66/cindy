@@ -775,7 +775,7 @@ function isScopedSharedTaskDeviceId(deviceId: string | null | undefined): boolea
 }
 
 function createPlainSessionDeepLinkRegex(): RegExp {
-  const schemeGroup = allDeepLinkSchemes()
+  const schemeGroup = allAcceptedDeepLinkSchemes()
     .map((scheme) => scheme.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     .join('|');
   return new RegExp(

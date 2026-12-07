@@ -28276,6 +28276,8 @@
       "clientUnityPlatform": "Unity platform",
       "startUnity": "Start Unity",
       "stopUnity": "Stop Unity",
+      "unityPlayModeStart": "Enter Unity Play Mode",
+      "unityPlayModeStop": "Exit Unity Play Mode",
       "unityPlayModeSoon": "Starting/stopping Unity Play Mode is not available yet.",
       "switchServer": "Server",
       "serverLocal": "Local server",
@@ -28509,7 +28511,9 @@
       },
       "noteLabel": "Note (max 30 characters)",
       "notePlaceholder": "Add a note for this workspace",
-      "noteClear": "Clear"
+      "noteClear": "Clear",
+      "noteCancel": "Cancel",
+      "noteSave": "Save note"
     },
     "draft": {
       "location": "Remote workspace",

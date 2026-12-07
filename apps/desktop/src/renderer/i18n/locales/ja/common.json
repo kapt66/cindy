@@ -28276,6 +28276,8 @@
       "clientUnityPlatform": "Unity プラットフォーム",
       "startUnity": "Unity を起動",
       "stopUnity": "Unity を停止",
+      "unityPlayModeStart": "Unity の再生モードを開始",
+      "unityPlayModeStop": "Unity の再生モードを終了",
       "unityPlayModeSoon": "Unity PlayMode の起動/停止はまだ利用できません。",
       "switchServer": "サーバー",
       "serverLocal": "ローカルサーバー",
@@ -28509,7 +28511,9 @@
       },
       "noteLabel": "メモ（最大30文字）",
       "notePlaceholder": "このワークスペースにメモを残す",
-      "noteClear": "クリア"
+      "noteClear": "クリア",
+      "noteCancel": "キャンセル",
+      "noteSave": "メモを保存"
     },
     "draft": {
       "location": "リモートワークスペース",

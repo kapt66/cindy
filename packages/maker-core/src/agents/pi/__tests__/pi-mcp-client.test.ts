@@ -218,7 +218,7 @@ describe('Pi MCP request lifecycle', () => {
     for (const server of ['empty', 'Empty MCP']) {
       const empty = (await h.list({ server })).details;
       expect(empty).toMatchObject({
-        errorCode: 'UNKNOWN_SERVER', hint: expect.stringContaining('registered'),
+        ok: true, tools: [], total: 0, hint: expect.stringContaining('registered'),
       });
       expect(empty.hint).toContain('no tools');
       expect(empty.suggested).toBeUndefined();

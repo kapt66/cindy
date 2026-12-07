@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createInstance, type TFunction } from 'i18next';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
@@ -35,7 +36,7 @@ describe('buildAutomationResolvePrompt', () => {
     const singlePrompt = buildAutomationResolvePrompt(fakeT, [single], 'en');
     expect(singlePrompt).toContain('scheduler.aiResolve.singlePrompt');
     expect(singlePrompt).toContain('sched-1');
-    expect(singlePrompt).toContain('cindy://session/sess-1');
+    expect(singlePrompt).toContain(`${BRAND_IDENTITY.primaryScheme}://session/sess-1`);
     expect(singlePrompt).toContain('token: [REDACTED]');
     expect(singlePrompt).not.toContain('fixture-only');
 
