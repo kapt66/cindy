@@ -315,29 +315,17 @@ function readGitText(args: string[]): string | null {
   }
 }
 
-interface AppDisplayVersionInfo {
-  display: string;
-  detail: string;
-}
+import {
+  resolveAppDisplayVersionInfo,
+  type AppDisplayVersionInfo,
+} from './appDisplayVersion';
 
 function getAppDisplayVersionInfo(): AppDisplayVersionInfo {
-  const version = app.getVersion();
-  if (app.isPackaged) {
-    return {
-      display: version,
-      detail: version,
-    };
-  }
-
-  const branch = readGitText(['branch', '--show-current']);
-  const sha = readGitText(['rev-parse', '--short=7', 'HEAD']);
-  const current = branch && sha ? `${branch}@${sha}` : sha;
-  const display = current ? `${version} · ${current}` : version;
-
-  return {
-    display,
-    detail: display,
-  };
+  return resolveAppDisplayVersionInfo({
+    version: app.getVersion(),
+    isPackaged: app.isPackaged,
+    readGitText,
+  });
 }
 
 import {
