@@ -1,4 +1,14 @@
 {
+  "discussion": {
+    "switchToAgent": "Passer à la conversation avec l’IA",
+    "switchToGroup": "Passer au chat d’équipe",
+    "switchedToAgent": "Conversation avec l’IA activée",
+    "switchedToGroup": "Chat d’équipe activé",
+    "unknownAuthor": "Expéditeur inconnu",
+    "modeUnavailable": "Impossible de vérifier le mode de discussion. Réessayez d’envoyer le message.",
+    "postUnconfirmed": "Ce message a peut-être déjà été reçu dans le chat d’équipe. Consultez la conversation, puis touchez Envoyer pour vérifier sa livraison.",
+    "textOnly": "Le chat d’équipe accepte les messages texte. Gardez les pièces jointes dans le brouillon ou passez à la conversation avec l’IA."
+  },
   "officialRelayNote": "Les partages Agent-Net utilisent le relais de l’invitation ; les anciens partages utilisent toujours le relais {{appName}}.",
   "selfJoin": "Vous avez lancé cette tâche partagée, vous n'avez donc pas besoin de la rejoindre. Ouvrez-la depuis « Partagées par moi ».",
   "waitingHost": "En attente de la réponse de l'hôte. Vous pouvez continuer à envoyer des messages.",

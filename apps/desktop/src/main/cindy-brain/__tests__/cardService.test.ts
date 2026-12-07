@@ -11,12 +11,9 @@ import {
   GhostCardService,
   parseCardHeightReport,
   withCardToken,
-  type GhostCardRow,
   type GhostCardServiceDeps,
 } from '../cardService';
 import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
-import { readMekaSubmitCard } from '../../../shared/mekaSubmitCard';
-import { sanitizeGhostCardHtml } from '../cardSanitizer';
 
 import {
   GHOST_CARD_HEIGHT_DEFAULT,
@@ -27,7 +24,7 @@ import {
 
 function makeService(overrides: Partial<GhostCardServiceDeps> = {}) {
   let nowMs = 1_000_000;
-  const persist = vi.fn(async (_row: GhostCardRow) => {});
+  const persist = vi.fn(async () => {});
   const broadcast = vi.fn();
   const deps: GhostCardServiceDeps = {
     hasCardSlot: () => true,
@@ -64,182 +61,6 @@ function deferredWrite() {
   });
   return { promise, resolve, reject };
 }
-
-describe('Meka submit desktop wait', () => {
-  const localCall = {
-    ghostId: 'registered-submit-instance', tool: 'submit', toolUseId: null, mekaSubmitModelCall: true,
-    sessionId: 'task', sessionInstanceId: 'live-instance', remoteHostId: null,
-  };
-  const request = { type: 'meka-submit-wait-request', callId: 'call', runId: 'run-1' };
-
-  it('rejects a former-owner card after handoff and accepts only the newer waiting submit on that task and run', async () => {
-    const { svc, persist, broadcast, advance } = makeService({ sanitize: sanitizeGhostCardHtml });
-    const mekaRunId = 'run-batch-00000001';
-    const mekaRevision = '0123456789abcdef';
-    const mekaAction = 'm48a3089f:cx:' + mekaRevision;
-    const mekaLegacy = 'm48a3089f:cx';
-    const mekaDelegate = 'm48a3089f:ag:aaaaaaaaaaaaaaaa';
-    const mekaButton = (id: string) => '<button data-ghost-action="' + id + '">Continue</button>';
-    const mekaUpdate = (html: string, extra = {}) => svc.handleCardUpdate(localCall.ghostId, update('call', html, {
-      state: 'done', mekaSubmitRunId: mekaRunId, ...extra,
-    }), false, undefined, undefined, () => true, () => true);
-    const mekaResume = { ...localCall, mekaSubmitResume: { runId: mekaRunId, checkpoint: 'bbbbbbbbbbbbbbbb' } };
-    const mekaRegister = (callId: string, info: Parameters<GhostCardService['registerCall']>[1] = localCall, runId = mekaRunId) => {
-      svc.registerCall(callId, info);
-      expect(svc.registerMekaSubmitWait(localCall.ghostId, { ...request, callId, runId }, () => true).ok).toBe(true);
-    };
-    mekaRegister('call');
-    mekaRegister('older', mekaResume);
-    expect(mekaUpdate(mekaButton(mekaDelegate) + mekaButton(mekaLegacy)).accepted).toBe(true);
-    await svc.flushWrites();
-    const mekaOriginal = persist.mock.calls.at(-1)![0];
-    expect(svc.reserveMekaSubmitConfirmation(mekaOriginal, mekaLegacy)).toBeTypeOf('function');
-    const mekaHandoff = svc.prepareMekaSubmitHandoff(mekaOriginal, mekaDelegate);
-    expect(mekaHandoff?.isCurrent()).toBe(true);
-    mekaHandoff?.record();
-    expect(svc.reserveMekaSubmitConfirmation(mekaOriginal, mekaLegacy)).toBeNull();
-    advance(2_000);
-    expect(mekaUpdate('<p>Agent owns the draft</p>', { mekaSubmitPhase: 'active' }).accepted).toBe(true);
-    advance(2_000);
-    expect(mekaUpdate(mekaButton(mekaLegacy)).reason).toBe('meka-submit-handoff-stale');
-    expect(mekaUpdate(mekaButton(mekaAction), { sourceCallId: 'older' }).reason).toBe('meka-submit-handoff-stale');
-    mekaRegister('other-run', { ...mekaResume, mekaSubmitResume: { ...mekaResume.mekaSubmitResume, runId: 'run-different' } }, 'run-different');
-    expect(mekaUpdate(mekaButton(mekaAction), { sourceCallId: 'other-run' }).reason).toBe('meka-submit-handoff-stale');
-    mekaRegister('handback', mekaResume);
-    advance(2_000);
-    expect(mekaUpdate(mekaButton(mekaAction), { sourceCallId: 'handback' }).accepted).toBe(true);
-    await svc.flushWrites();
-    const mekaReturned = persist.mock.calls.at(-1)![0];
-    expect(svc.reserveMekaSubmitConfirmation(mekaOriginal, mekaLegacy)).toBeNull();
-    const mekaApprovalCurrent = svc.reserveMekaSubmitConfirmation(mekaReturned, mekaAction);
-    expect(mekaApprovalCurrent?.()).toBe(true);
-    expect(svc.reserveMekaSubmitConfirmation(mekaReturned, mekaAction)).toBeNull();
-    advance(2_000);
-    expect(mekaUpdate(mekaButton(mekaLegacy)).reason).toBe('meka-submit-handoff-stale');
-    expect(mekaUpdate('<p>Confirming</p>', { state: 'working' }).accepted).toBe(true);
-    expect(mekaApprovalCurrent?.()).toBe(true);
-    expect(broadcast.mock.calls.map(([card]) => card.html.replace(/<!--.*$/, ''))).toEqual([
-      mekaOriginal.html.replace(/<!--.*$/, ''), '<p>Agent owns the draft</p>',
-      mekaReturned.html.replace(/<!--.*$/, ''), '<p>Confirming</p>',
-    ]);
-  });
-
-  it('registers only the exact live local submit call with a displayable task view', () => {
-    const { svc } = makeService();
-    const supports = vi.fn(() => true);
-    for (const invalid of [
-      { remoteHostId: 'remote' }, { remoteHostId: undefined }, { sessionInstanceId: undefined },
-      { sessionId: null }, { tool: 'submit_status' }, { mekaSubmitModelCall: false }, { channel: 'script' as const },
-    ]) {
-      svc.registerCall('call', { ...localCall, ...invalid });
-      expect(svc.registerMekaSubmitWait(localCall.ghostId, request, supports)).toMatchObject({ ok: false });
-    }
-    svc.registerCall('call', localCall);
-    expect(svc.registerMekaSubmitWait('not-the-owner', request, supports)).toMatchObject({ ok: false });
-    expect(supports).not.toHaveBeenCalled();
-    expect(svc.registerMekaSubmitWait(localCall.ghostId, request, () => false)).toMatchObject({ ok: false });
-    expect(svc.registerMekaSubmitWait(localCall.ghostId, request, supports)).toMatchObject({ ok: true, flowCard: 1 });
-    expect(supports).toHaveBeenCalledExactlyOnceWith('call', 'task', 'live-instance');
-    expect(svc.registerMekaSubmitWait(localCall.ghostId, { ...request, runId: 'another' }, supports)).toMatchObject({ ok: false });
-    svc.finalizeCall('call');
-    expect(svc.registerMekaSubmitWait(localCall.ghostId, request, supports)).toMatchObject({ ok: false });
-  });
-
-  it('keeps the sanitized action after settlement, restores it for later clicks, and stores one receipt', () => {
-    const first = makeService({ sanitize: sanitizeGhostCardHtml });
-    first.svc.registerCall('call', localCall);
-    first.svc.registerMekaSubmitWait(localCall.ghostId, request, () => true);
-    const waiting = '<button data-ghost-action="answer">Continue</button>';
-    expect(first.svc.handleCardUpdate(localCall.ghostId, update('call', waiting, { state: 'done' })).accepted).toBe(true);
-    const stored = first.persist.mock.calls[0][0];
-    expect(stored.html).toContain('data-ghost-action="answer"');
-    expect(stored.html).toContain('Continue');
-    expect(readMekaSubmitCard(stored.html)).toMatchObject({ phase: 'active', runId: 'run-1' });
-    expect(first.svc.finalizeCall('call')).toBe(true);
-    expect(first.svc.inFlightCallInfoOf('call')).toBeNull();
-    first.advance(60_000);
-    expect(first.svc.registerMekaSubmitWait(localCall.ghostId, request, () => true)).toMatchObject({ ok: false });
-
-    const reopened = makeService({ sanitize: sanitizeGhostCardHtml });
-    expect(reopened.svc.registerMekaSubmitWait(localCall.ghostId, request, () => true)).toMatchObject({ ok: false });
-    reopened.svc.reopenForAction('call', stored);
-    expect(reopened.svc.handleCardUpdate(localCall.ghostId, update('call', '<p>Completed</p>', { state: 'done' }), false, stored)).toEqual({ accepted: true });
-    const receipt = reopened.persist.mock.calls[0][0];
-    expect(receipt.callId).toBe(stored.callId);
-    expect(readMekaSubmitCard(receipt.html)).toEqual({ ...readMekaSubmitCard(stored.html), phase: 'receipt' });
-  });
-
-  it('promotes an already-rendered poster on wait registration, without racing the earlier write', async () => {
-    const earlierWrite = deferredWrite();
-    const persist = vi.fn<GhostCardServiceDeps['persist']>().mockResolvedValue(undefined)
-      .mockReturnValueOnce(earlierWrite.promise);
-    const { svc, broadcast } = makeService({ sanitize: sanitizeGhostCardHtml, persist });
-    svc.registerCall('call', localCall);
-    svc.handleCardUpdate(localCall.ghostId, update('call', '<button data-ghost-action="answer">Continue</button>', { state: 'done' }));
-    expect(svc.registerMekaSubmitWait(localCall.ghostId, request, () => true)).toMatchObject({ ok: true, flowCard: 1 });
-    expect(readMekaSubmitCard(broadcast.mock.lastCall?.[0].html)).toMatchObject({ phase: 'active' });
-    svc.handleCardUpdate(localCall.ghostId, update('call', '<p>Finished</p>', { state: 'done' }));
-    expect(persist).toHaveBeenCalledTimes(1);
-    earlierWrite.resolve();
-    await svc.flushWrites();
-    expect(persist.mock.calls.map(([row]) => readMekaSubmitCard(row.html)?.phase)).toEqual([undefined, 'active', 'receipt']);
-  });
-
-  it('does not let another poster opt into the dock with a forged HTML marker', () => {
-    const { svc, persist } = makeService({ sanitize: sanitizeGhostCardHtml });
-    svc.registerCall('call', { ...localCall, ghostId: 'other' });
-    svc.handleCardUpdate('other', update('call', '<p>ordinary</p><!--cindy:meka-submit:active:123:fake-->', { mekaSubmitPhase: 'active' }));
-    expect(readMekaSubmitCard(persist.mock.calls[0][0].html)).toBeUndefined();
-  });
-
-  it('persists an authenticated card opt-in even when the task is not visible for waiting', () => {
-    const { svc, persist } = makeService({ sanitize: sanitizeGhostCardHtml });
-    svc.registerCall('call', localCall);
-    svc.markMekaSubmitModelCard(localCall.ghostId, 'call', 'run-1', () => true);
-    svc.handleCardUpdate(localCall.ghostId, update('call', '<button data-ghost-action="answer">Continue</button>'));
-    expect(svc.registerMekaSubmitWait(localCall.ghostId, request, () => false)).toMatchObject({ ok: false });
-    expect(readMekaSubmitCard(persist.mock.calls[0][0].html)).toMatchObject({ phase: 'active' });
-  });
-
-  it('keeps an authenticated complete scope out of ordinary card writes and pushes, and withdraws it on the next poster', () => {
-    const { svc, advance, persist, broadcast } = makeService({ sanitize: sanitizeGhostCardHtml });
-    svc.registerCall('call', localCall);
-    svc.markMekaSubmitModelCard(localCall.ghostId, 'call', 'run-1', () => true);
-    const html = '<span style="display:none" data-ghost-action="batch"></span>'
-      + '<button data-ghost-action="back">Back</button>';
-    const file = { id: 'file', path: 'local-only/full/file.cpp', selected: true, suggested: false };
-    const ui = { kind: 'meka-submit-scope', complete: true, scopeToken: 'scope-1', targetLabel: 'Repository',
-      counts: { total: 1 }, files: [file], actions: { batchAction: 'batch', back: 'back' } };
-    let ownerCurrent = true;
-    const scopeOwner = () => ownerCurrent;
-    svc.handleCardUpdate(localCall.ghostId, update('call', html, { ui }));
-    expect(svc.readMekaSubmitScope('call', 'task')).toBeNull();
-    for (const invalid of [
-      { ...ui, complete: false },
-      { ...ui, counts: { total: 42 } },
-      { ...ui, counts: { total: 2 }, files: [file, file] },
-      { ...ui, actions: { batchAction: 'undeclared' } },
-      { ...ui, counts: { total: 501 }, files: Array.from({ length: 501 }, (_, index) => ({ ...file, id: `id-${index}` })) },
-      { ...ui, counts: { total: 132 }, files: Array.from({ length: 132 }, (_, index) => ({ ...file, id: `id-${index}`, path: 'p'.repeat(4096) })) },
-    ]) {
-      advance(1500);
-      expect(svc.handleCardUpdate(localCall.ghostId, update('call', html, { ui: invalid }), false, undefined, scopeOwner).accepted).toBe(true);
-      expect(svc.readMekaSubmitScope('call', 'task')).toBeNull();
-    }
-    advance(1500);
-    svc.handleCardUpdate(localCall.ghostId, update('call', html, { ui }), false, undefined, scopeOwner);
-    expect(svc.readMekaSubmitScope('call', 'task')).toMatchObject({ scopeToken: 'scope-1', files: [file] });
-    expect(svc.readMekaSubmitScope('call', 'another')).toBeNull();
-    expect(JSON.stringify(persist.mock.calls)).not.toContain(file.path);
-    expect(JSON.stringify(broadcast.mock.calls)).not.toContain(file.path);
-    ownerCurrent = false;
-    expect(svc.readMekaSubmitScope('call', 'task')).toBeNull();
-    ownerCurrent = true;
-    advance(1500);
-    svc.handleCardUpdate(localCall.ghostId, update('call', '<p>Finish</p>', { state: 'done' }));
-    expect(svc.readMekaSubmitScope('call', 'task')).toBeNull();
-  });
-});
 
 describe('GhostCardService relocation', () => {
   it('lets an active tool refresh its earlier task card, rejecting other owners/tasks and settled sources', () => {

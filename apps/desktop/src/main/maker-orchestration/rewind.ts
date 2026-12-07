@@ -895,6 +895,7 @@ async function loadCodexRewindNativeBoundary(
   const inTimeline = and(
     eq(messages.sessionId, sessionId),
     sql`${messages.createdAt} > ${clearedAt ?? -1}`,
+    sql`${messages.role} <> 'human_chat'`,
     beforeTarget,
   );
   // 只需回看到上一条 user / 引擎切换边界;取最近 200 行足够覆盖一轮的工具输出。

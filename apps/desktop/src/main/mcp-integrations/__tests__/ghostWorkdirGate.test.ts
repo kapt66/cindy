@@ -2838,30 +2838,6 @@ describe('ghost_call 兜底拒绝', () => {
 });
 
 describe('session-context 宿主铸造', () => {
-  it('passes Meka changes envelopes through ghost_call after a previous run cancels without reusing its call ID', async () => {
-    listMock.mockReturnValue([chipGhost('meka-submit', ['tool', 'session-context'], {
-      tools: [{ name: 'submit', description: 'Submit' }],
-    })]);
-    const mekaDeps = makeDeps('codex');
-    const mekaOldRun = 'run-old-00000001';
-    const mekaNewRun = 'run-new-00000002';
-    const mekaChanges = [
-      { ghostId: 'meka-p4', tool: 'p4_status', args: { connectionId: 'mock' },
-        result: { source: 'p4', changelists: [{ number: 12, files: ['//depot/synthetic.cs'] }] } },
-      { ghostId: 'mcpr-project-manager', tool: 'call_tool', args: { name: 'git_status', args: { instanceId: 'mock' } },
-        result: { operation: 'git_status', result: { unstaged: ['synthetic.ts'] } } },
-    ];
-    await handleGhostCall(mekaDeps, { ghost_id: 'meka-submit', tool: 'submit', args: { runId: mekaOldRun, cancel: true } });
-    await handleGhostCall(mekaDeps, { ghost_id: 'meka-submit', tool: 'submit', args: { runId: mekaNewRun, changes: mekaChanges } });
-    const [mekaOld, mekaNew] = (dispatchMock.mock.calls as unknown as Array<[{
-      callId: string; args: Record<string, unknown>; sessionId: string;
-    }]>).map(([call]) => call);
-    expect(mekaOld).toMatchObject({ args: { runId: mekaOldRun, cancel: true }, sessionId: 's1' });
-    expect(mekaNew).toMatchObject({ args: { runId: mekaNewRun, session_context: { session_id: 's1' } }, sessionId: 's1' });
-    expect(mekaNew.args.changes).toEqual(mekaChanges);
-    expect(mekaNew.callId).not.toBe(mekaOld.callId);
-  });
-
   it.each([null, 'acme'])('pins namespace %s across revalidation when a twin exists', async (namespace) => {
     listMock.mockReturnValue([
       chipGhost('art', ['tool', 'session-context']),

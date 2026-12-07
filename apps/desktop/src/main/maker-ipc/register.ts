@@ -78,7 +78,7 @@ import { removeRefById } from '../cindy-media/ledger.js';
 import { ghostToolDeclaresHandoff } from '../../shared/ghost.js';
 import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
-import { restorePluginPageSession } from '../mcp-apps/pluginPageCall.js';
+import { resolvePluginPageTask, restorePluginPageSession } from '../mcp-apps/pluginPageCall.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
 import { archiveQuietSilentTask } from '../scheduler-host/quietRunArchive.desktop.js';
 import {
@@ -463,6 +463,7 @@ import {
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
 import { touchRecentWorkdir } from '../localDb/ipc/recentWorkdirs.js';
+import { admitDiscussionAgentInput } from '../discussion/discussionIpc.js';
 import { createRemoteSessionOpener, createRemoteSessionExecutionResolver } from './remoteSessionCreation.js';
 import { projectForNewTask, registeredTaskProject, validateGroupProjectDir, listVisibleRegisteredProjectPaths } from '../mcp-integrations/projectManagementCore.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
@@ -8874,6 +8875,13 @@ async function confirmReviewExternalArtifacts(
 }
 
 export interface RegisterMakerIpcOptions {
+  bindDiscussionEnqueue?(enqueue: (
+    event: IpcMainInvokeEvent,
+    sessionId: string,
+    input: Pick<AgentInputQueuedMessage, 'clientId' | 'text' | 'persistedContent' | 'autoReviewUserText' | typeof HOST_ONLY_AGENT_PREFIX>,
+    expectedClearBoundaryMs: number | null,
+    assertCurrent: () => void,
+  ) => Promise<void>): void;
   /** Whether createDesktopMcpProviders injected sendToRemoteSession from historyRemote. */
   supportsRemoteSessionHandoff?: boolean;
   /** Reuse the normal settings save notifications, including credential-generation invalidation. */
@@ -11091,7 +11099,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     enforceReviewCreateOptions(o);
   }
 
-  async function assertReviewExternalInputAllowed(sessionId: string): Promise<void> {
+  type ComposerAdmission = <T>(admit: () => T | Promise<T>) => Promise<T>;
+  function assertReviewExternalInputAllowed(sessionId: string): Promise<void>;
+  function assertReviewExternalInputAllowed(
+    sessionId: string, admission: 'composer' | undefined,
+  ): Promise<ComposerAdmission | undefined>;
+  async function assertReviewExternalInputAllowed(
+    sessionId: string, admission?: 'composer',
+  ): Promise<ComposerAdmission | void> {
+    const composerOwner = admission ? getCurrentDbClientSnapshot() : undefined;
+    const directory = admission ? ownerScopedUserDataPath() : undefined;
     // A task moving to (or already continued on) another computer takes no input here.
     assertTaskAcceptsInput(sessionId);
     const source = await readSessionSource(sessionId);
@@ -11101,6 +11118,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // This shared admission boundary precedes both direct and queued/steered
     // Cindy input. Merely opening/viewing the task does not transfer ownership.
     await takeOverLocalAgentVisibleSession(sessionId);
+    if (directory === undefined) return;
+    return (admit) => admitDiscussionAgentInput(directory, sessionId, admit, () => {
+      if (!composerOwner || composerOwner !== getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) {
+        throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+      }
+    });
   }
 
   async function assertReviewSettingsUnlocked(sessionId: string, sendLockHeld = false): Promise<void> {
@@ -25801,19 +25824,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return result.ok ? pluginAppResult(result.result) : { isError: true,
         content: [{ type: 'text', text: JSON.stringify(result) }] };
     }
-    const pageSessionId = grant.sessionId;
-    const session = await withSendToSessionLock(pageSessionId, () => restorePluginPageSession(pageSessionId, {
-      getSession: (id) => maker.getSession(id),
-      getMeta: (id) => maker.getSessionMeta(id),
-      buildCreateOpts: (id, meta) => buildCreateOptsForQueuedSession(id, meta, true),
-      bootstrap: async (opts) => (await bootstrapSession({ ...opts, effort: opts.effort as Effort | undefined, permissionMode: permissionModeOrAsk(opts.permissionMode) }, assertOwner)).session,
-      assertCurrent: async () => { await grant.assertCurrent(); assertOwner(); },
-    }));
-    await grant.assertCurrent();
-    signal.throwIfAborted();
-    if (session.remoteHostId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
-    const deps = getCindyGhostsMcpDeps({ sessionId: session.id, sessionInstanceId: session.instanceId,
-      agentKind: session.agentKind, workingDir: session.workDir }, {
+    const task = await resolvePluginPageTask(grant, {
+      readSession: getSessionRowSnapshotStrict,
+      assertOwner,
+      restoreSession: pageSessionId => withSendToSessionLock(pageSessionId, () => restorePluginPageSession(pageSessionId, {
+        getSession: (id) => maker.getSession(id),
+        getMeta: (id) => maker.getSessionMeta(id),
+        buildCreateOpts: (id, meta) => buildCreateOptsForQueuedSession(id, meta, true),
+        bootstrap: async (opts) => (await bootstrapSession({ ...opts, effort: opts.effort as Effort | undefined, permissionMode: permissionModeOrAsk(opts.permissionMode) }, assertOwner)).session,
+        assertCurrent: async () => { await grant.assertCurrent(); assertOwner(); },
+      })),
+    });
+    const context = task.kind === 'psb-header'
+      ? { sessionId: task.sessionId, agentKind: '', workingDir: '', remoteHostId: task.remoteHostId }
+      : { sessionId: task.session.id, sessionInstanceId: task.session.instanceId, agentKind: task.session.agentKind, workingDir: task.session.workDir };
+    const deps = getCindyGhostsMcpDeps(context, task.kind === 'psb-header' ? {} : {
       getLiveSessionGrantState: (id, instanceId) => {
         const snapshot = resolveGhostFsSessionSnapshot((taskId) => maker.getSession(taskId), id, instanceId);
         if (!snapshot) return null;
@@ -28030,11 +28055,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // device-link 出方向:远程入队消息的 OSS 引用(files[] + persistedContent)在入队前一次性物化成本地
   // 临时文件(共用下载、用后删 OSS),保证喂 agent 的 files[] 与落库的 persistedContent 都是本地路径。
   // 本机会话无 OSS 引用 → materializeQueuedOssAttachmentsDeferred 原样返回,零开销。
-  ipcMain.handle(
-    MAKER_INVOKE.INPUT_ENQUEUE,
-    async (event, sessionId: unknown, item: unknown, opts?: unknown) => {
+  const enqueueInputRequest = async (
+    event: IpcMainInvokeEvent, sessionId: unknown, item: unknown, opts?: unknown,
+    discussion?: { assertCurrent(): void; autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'] },
+  ) => {
       const sid = requireSessionId(sessionId);
-      await assertReviewExternalInputAllowed(sid);
+      const admitComposer = await assertReviewExternalInputAllowed(sid, discussion ? undefined : 'composer');
       const deviceLinkInvoke = isDeviceLinkInvoke();
       if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
       const inputOwner = getCurrentDbClientSnapshot();
@@ -28056,6 +28082,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
       };
       const parsed = await prepareSharedTaskInput(sid, requireQueuedMessage(item));
+      if (discussion) parsed.autoReviewUserText = discussion.autoReviewUserText;
+      const checkClearBoundary = deviceLinkInvoke || Boolean(discussion);
       // debug 日志：远程发送在被控端各阶段的耗时，不影响任何判定。
       const sendTrace = deviceLinkInvoke ? beginRemoteSendTrace(sid, parsed.clientId) : undefined;
       if (parsed.durableDelivery) await awaitAgentInputQueueSnapshotPersistence(sid);
@@ -28074,10 +28102,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
       // 已删除的远控任务必须在恢复队列、附件下载、引用水合和自动起名预检之前终止。
       // 入队前仍会再读一次，覆盖准备期间发生的删除竞态。
-      let inputSessionRow = deviceLinkInvoke ? await getInputSessionRow(sid) : undefined;
+      let inputSessionRow = checkClearBoundary ? await getInputSessionRow(sid) : undefined;
       // 复用记录清空代次后的首个会话快照，避免 ACP 准入时清空任务却接受旧输入。
       if (isPluginInput) assertPluginEngineInput(inputSessionRow);
-      if (deviceLinkInvoke) {
+      if (checkClearBoundary) {
         inputCoordinator.observeClearBoundary(sid, inputSessionRow?.clearedAt);
         assertRemoteInputClearNotInFlight(sid, true);
         assertExpectedRemoteInputClearBoundary(sid, clearBoundaryPrecondition, inputSessionRow);
@@ -28166,7 +28194,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sendTrace?.stage('prepare');
         const commitAutoTitle = await prepareDeviceLinkAutoTitle(sid, queued);
         assertCurrentInputGeneration();
-        if (deviceLinkInvoke) {
+        if (checkClearBoundary) {
           assertRemoteInputClearNotInFlight(sid, true);
           inputSessionRow = await getInputSessionRow(sid);
           inputCoordinator.observeClearBoundary(sid, inputSessionRow.clearedAt);
@@ -28222,7 +28250,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
           : queued;
         let duplicate = false;
-        const enqueueInput = (input: AgentInputQueuedMessage) => {
+        const enqueueAuthorizedInput = (input: AgentInputQueuedMessage) => {
+          discussion?.assertCurrent();
+          if (discussion && clearBoundaryPrecondition.present) assertCurrentInputClearBoundary(sid, clearBoundaryPrecondition.expected);
           assertCurrentInputGeneration();
           if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
           assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
@@ -28238,7 +28268,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             },
           });
         };
-        let projection: ReturnType<typeof enqueueInput> | undefined;
+        const enqueueInput = (input: AgentInputQueuedMessage) => {
+          const admit = () => enqueueAuthorizedInput(input);
+          return admitComposer ? admitComposer(admit) : admit();
+        };
+        let projection: ReturnType<typeof enqueueAuthorizedInput> | undefined;
         if (!isPluginInput && queued.text === CONTINUE_AFTER_APP_EXIT_PROMPT
           && !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind))) {
           assertCurrentInputGeneration();
@@ -28266,7 +28300,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               req.onAcceptedRollback,
             );
             try {
-              projection = enqueueInput(continuation);
+              projection = await enqueueInput(continuation);
               // UI Continue may retry an existing queue head without retaining
               // this input. Only a retained item can own the claimed run; throw
               // through the existing preparation rollback before acknowledging.
@@ -28297,18 +28331,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         if (isPluginInput) {
           // Share the release path’s lock, and recheck after all async preparation.
-          projection = await withSendToSessionLock(sid, async () => {
+          const admit = () => withSendToSessionLock(sid, async () => {
             assertPluginEngineInput(await getInputSessionRow(sid));
             // ACP identifies the remote request for admission. Persist the same
             // built-in placeholder as local plugin input; dispatch reads the
             // actual engine and its route from the Worker session.
-            return enqueueInput({
+            return enqueueAuthorizedInput({
               ...queuedForCoordinator,
               createOpts: { ...queuedForCoordinator.createOpts, agentKind: 'claude-code' },
             });
           });
+          projection = await (admitComposer ? admitComposer(admit) : admit());
         } else {
-          projection ??= enqueueInput(queuedForCoordinator);
+          projection ??= await enqueueInput(queuedForCoordinator);
         }
         if (duplicate) {
           if (attachmentOwnerId) {
@@ -28340,8 +28375,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         } else markQueuedAttachmentDurableAfterSnapshot(sid, parsed.clientId, attachmentOwnerId);
         throw err;
       }
-    },
-  );
+  };
+  ipcMain.handle(MAKER_INVOKE.INPUT_ENQUEUE, (event, sid, item, opts) =>
+    enqueueInputRequest(event, sid, item, opts));
+  options.bindDiscussionEnqueue?.(async (event, sid, input, expectedClearBoundaryMs, assertCurrent) => {
+    assertCurrent();
+    const createOpts = await readSharedTaskTaskCreateOpts(sid);
+    assertCurrent();
+    const item: AgentInputQueuedMessage = {
+      ...input,
+      durableDelivery: true,
+      model: createOpts.model,
+      effort: createOpts.effort ?? '',
+      permissionMode: permissionModeOrAsk(createOpts.permissionMode),
+      workingDir: createOpts.workingDir,
+      createOpts,
+      chatMessage: {
+        clientId: input.clientId, role: 'user',
+        content: input.persistedContent, createdAt: new Date().toISOString(),
+      },
+    };
+    await enqueueInputRequest(event, sid, item, { expectedClearBoundaryMs }, {
+      assertCurrent, autoReviewUserText: input.autoReviewUserText,
+    });
+  });
 
   ipcMain.handle(
     MAKER_INVOKE.INPUT_COMPACT,
@@ -28374,7 +28431,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.INPUT_STEER,
     async (event, sessionId: unknown, item: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
-      await assertReviewExternalInputAllowed(sid);
+      const admitComposer = await assertReviewExternalInputAllowed(sid, 'composer');
       const deviceLinkInvoke = isDeviceLinkInvoke();
       if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
       const steerOpts =
@@ -28554,17 +28611,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         // steer 与 enqueue 不同:它会因同会话已有在飞 steer / Stop 边界 / 输入锁而
         // 返回 false。必须等它落定、受理了才改名 —— 被拒的文本改掉默认名 / 合成占位 /
         // fork 占位就是凭空改名(review P1)。
-        if (attachmentOwnerId) {
-          previousAttachmentOwnerId = queuedAttachmentOwnership.activateCurrentOwner(
-            sid,
-            parsed.clientId,
-            attachmentOwnerId,
-          );
-        }
-        const runSteer = () => inputCoordinator.steer(sid, queued, steerOpts);
-        const accepted = await (deviceLinkInvoke
-          ? runSteer()
-          : trustedDesktopSteerText.run(queued.text, runSteer));
+        const admit = () => {
+          assertCurrentInputGeneration();
+          assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
+          if (attachmentOwnerId) {
+            previousAttachmentOwnerId = queuedAttachmentOwnership.activateCurrentOwner(
+              sid, parsed.clientId, attachmentOwnerId,
+            );
+          }
+          const runSteer = () => inputCoordinator.steer(sid, queued, steerOpts);
+          return deviceLinkInvoke ? runSteer() : trustedDesktopSteerText.run(queued.text, runSteer);
+        };
+        // The coordinator reserves steer synchronously. Keep provider work outside the mode lock.
+        const steering = admitComposer ? (await admitComposer(() => ({ pending: admit() }))).pending : admit();
+        const accepted = await steering;
         acceptedByCoordinator = accepted;
         assertCurrentInputGeneration();
         if (accepted) {

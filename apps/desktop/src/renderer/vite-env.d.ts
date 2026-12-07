@@ -1744,8 +1744,6 @@ interface ElectronAPI {
         /** 意识声明的后台活动状态(card-action 干活):'working' 过程态 /
          *  'done' 终版 / null 未声明。不落库,历史回放恒无。 */
         state?: 'working' | 'done' | null;
-        /** 新版 Meka 提交流程卡的运行期视图（声明式卡面；旧插件/旧宿主没有）。 */
-        mekaFlow?: import('../shared/mekaSubmitFlow').MekaFlowView;
       }) => void,
     ) => () => void;
     /** 意识后台活动(card-action 干活)会话忙闲推送:0↔1 转变才推,
@@ -1753,7 +1751,6 @@ interface ElectronAPI {
     onSessionActivity: (
       callback: (payload: { sessionId: string; busy: boolean }) => void,
     ) => () => void;
-    getMekaSubmitScope: (sessionId: string, callId: string) => Promise<import('../shared/mekaSubmitScope').MekaSubmitScope | null>;
     /** 意识聊天卡片取件(历史回放):无卡返回 { card: null },renderer 降级
      *  为通用媒体渲染(远程会话 / 被 GC 的历史卡都走这条)。 */
     getCard: (callId: string) => Promise<{
@@ -2162,20 +2159,6 @@ interface ElectronAPI {
     sessionId: string, readId: string,
   ) => Promise<import('../shared/meka-local-workspace-vcs').MekaLocalWorkspaceVcsResult>;
   cancelMekaLocalWorkspaceVcs?: (readId: string) => Promise<void>;
-  mekaHostSubmit?: {
-    get(input: import('../shared/mekaHostSubmit').MekaHostSubmitGetInput & { ownerGeneration: number }):
-      Promise<import('../shared/mekaHostSubmit').MekaSubmitStatusResult>;
-    action(input: import('../shared/mekaHostSubmit').MekaHostSubmitActionInput & { sessionId: string; ownerGeneration: number }):
-      Promise<import('../shared/mekaHostSubmit').MekaHostSubmitActionResult>;
-    receipts?(input: import('../shared/mekaHostSubmit').MekaHostSubmitReceiptsInput):
-      Promise<import('../shared/mekaHostSubmit').MekaHostSubmitReceiptsResult>;
-    onUpdated(listener: (event: import('../shared/mekaHostSubmit').MekaHostSubmitUpdatedPayload & {
-      ownerStamp: import('../shared/dataOwnerPush').DataOwnerPushStamp;
-    }) => void): () => void;
-    onLog(listener: (event: import('../shared/mekaHostSubmit').MekaHostSubmitLogPayload & {
-      ownerStamp: import('../shared/dataOwnerPush').DataOwnerPushStamp;
-    }) => void): () => void;
-  };
   mekaModelFilters?: {
     readForSession(): Promise<import('../shared/meka-model-filter').MekaModelFilterSelection | null>;
   };
@@ -5759,6 +5742,17 @@ interface ElectronAPI {
   };
 
   // ── chat-data-localization (M-FE2) — local SQLite IPC bridge ──
+  mekaCollab: import('../shared/mekaCollabIpc').MekaCollabInvoke & {
+    onPendingInvitesUpdated(callback: (payload: import('../shared/mekaCollabIpc').MekaCollabPendingInvites) => void): () => void;
+    getAvailability(): Promise<boolean>;
+    onAvailabilityChanged(listener: (available: boolean) => void): () => void;
+  };
+  sessionDiscussion: {
+    getMode(sessionId: string): Promise<import('../shared/sessionDiscussionMode').SessionDiscussionState>;
+    setMode(sessionId: string, mode: import('../shared/sessionDiscussionMode').SessionDiscussionMode, expectedOwnerGeneration?: number): Promise<import('../shared/sessionDiscussionMode').SessionDiscussionState>;
+    post(sessionId: string, payload: import('../shared/sessionDiscussionMode').SessionDiscussionPost): Promise<import('../shared/sessionDiscussionMode').SessionDiscussionPostResult>;
+    onModeChanged(callback: (payload: { sessionId: string } & import('../shared/sessionDiscussionMode').SessionDiscussionState, ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void): () => void;
+  };
   localDb: {
     onRuntimeCorruption?: (callback: (stamp: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void) => () => void;
     /** Open / migrate the per-user db file. Failure → fatal dialog + ready:false. */
@@ -6461,6 +6455,12 @@ interface ElectronAPI {
             sessionId: string;
             message: import('@/lib/ccAgent.types').Message;
           },
+          ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+        ) => void,
+      ) => () => void;
+      onChanged: (
+        callback: (
+          payload: { sessionId: string; message: import('@/lib/ccAgent.types').Message },
           ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
         ) => void,
       ) => () => void;

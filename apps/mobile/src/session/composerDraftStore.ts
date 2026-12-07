@@ -209,20 +209,20 @@ export async function reconcileCommittedComposerDraft(
     const nextText = drafts.get(id);
     const replacementText = nextText !== undefined && nextText !== beforeText
       ? nextText : composerDocumentProjectedText(next);
-    if (memory && composerDocumentsEqual(memory, handoff.before)) {
-      documentDrafts.set(id, next);
-      cancelPendingDocumentPersist(id);
-    }
-    if (nextText === beforeText) {
-      drafts.set(id, replacementText);
-      cancelPendingPersist(id);
-    }
     const writes: [string, string][] = [];
     if (replaceDocument) writes.push([documentKey, JSON.stringify(next)]);
     if (text === beforeText) writes.push([textKey, replacementText]);
     if (writes.length > 0) {
       await AsyncStorage.multiSet(writes);
       guard();
+    }
+    if (memory && documentDrafts.get(id) === memory && composerDocumentsEqual(memory, handoff.before)) {
+      documentDrafts.set(id, next);
+      cancelPendingDocumentPersist(id);
+    }
+    if (nextText === beforeText && drafts.get(id) === nextText) {
+      drafts.set(id, replacementText);
+      cancelPendingPersist(id);
     }
   }, true);
 }

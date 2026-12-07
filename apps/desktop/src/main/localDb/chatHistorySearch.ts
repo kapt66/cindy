@@ -26,7 +26,7 @@
  *   - 上下文窗口 / content 解析复用 mapper.ts 的 messageToCamel(走 drizzle 驼峰行)。
  */
 
-import { inArray, sql } from 'drizzle-orm';
+import { and, inArray, sql } from 'drizzle-orm';
 
 import type {
   SearchChatHistoryArgs,
@@ -330,7 +330,7 @@ async function fetchAnchorContexts(
   const rows = await getDbClient()
     .drizzle.select()
     .from(messagesTable)
-    .where(inArray(messagesTable.id, uniqueIds));
+    .where(and(inArray(messagesTable.id, uniqueIds), sql`${messagesTable.role} <> 'human_chat'`));
 
   return new Map(rows.map((row) => [row.id, [rowToContext(row, true)]]));
 }
@@ -526,7 +526,7 @@ function buildFilterClause(
   args: SearchChatHistoryQueryArgs,
   workdirCandidates: string[] | null,
 ): { clause: string; params: unknown[] } {
-  const conds: string[] = ['m.rewind_at IS NULL'];
+  const conds: string[] = ['m.rewind_at IS NULL', "m.role <> 'human_chat'"];
   if (args.remoteVisibleOnly) conds.push(remoteVisibleSessionSql('s'));
   const params: unknown[] = [];
   if (args.teammateId) {
@@ -615,7 +615,7 @@ function contextBranchSql(side: 'before' | 'anchor' | 'after', roleCount: number
     m.content AS content, m.tool_use_id AS toolUseId, m.agent_meta AS agentMeta,
     m.agent_kind AS agentKind, m.created_at AS createdAt, m.rewind_at AS rewindAt`;
   if (side === 'anchor') {
-    return `SELECT ${projection} FROM messages m WHERE m.id = ? LIMIT 1`;
+    return `SELECT ${projection} FROM messages m WHERE m.id = ? AND m.role <> 'human_chat' LIMIT 1`;
   }
   const comparison =
     side === 'before'
@@ -627,7 +627,7 @@ function contextBranchSql(side: 'before' | 'anchor' | 'after', roleCount: number
       ? ` AND m.role IN (${Array.from({ length: roleCount }, () => '?').join(',')})`
       : '';
   return `SELECT ${projection} FROM messages m
-    WHERE m.session_id = ? AND m.rewind_at IS NULL${roleClause} AND ${comparison}
+    WHERE m.session_id = ? AND m.rewind_at IS NULL AND m.role <> 'human_chat'${roleClause} AND ${comparison}
     ORDER BY m.created_at ${order}, m.id ${order} LIMIT ?`;
 }
 

@@ -663,8 +663,6 @@ import {
 } from './cindySlot.js';
 import { GhostAgentSlot, type GhostAgentTurnRunner } from './agentSlot.js';
 import { createGhostExecutorSlot, type GhostExecutorSlot } from './ghostExecutorSlot.js';
-import { MEKA_SUBMIT_CONFIRM_ACTION_RE, MekaSubmitApproval, mekaDevSyntheticConfirmActionId, runMekaApprovedExecutor } from './mekaSubmitApproval.js';
-import { readMekaSubmitCard } from '../../shared/mekaSubmitCard.js';
 import { GhostErrandSlot, type GhostErrandRunner } from './errandSlot.js';
 import { readPluginTaskConfig, writePluginTaskConfig, validatePluginTaskConfig, relocateGhostErrandPrefs } from './pluginTaskPrefsStore.js';
 import {
@@ -687,6 +685,14 @@ import { LiveScreenHost } from './liveScreenHost.js';
 import { PluginLiveScreenViews } from '../remote-desktop-viewer/pluginViews.js';
 import { GhostScheduleSlot, isMainShellWindowUrl } from './scheduleSlot.js';
 import { GhostWorkspaceSlot, type WorkspaceSessionService } from './workspaceSlot.js';
+import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, readApprovedMekaP4Plugin, type MekaP4Run } from './mekaP4HostRoute.js';
+import type { P4CliProfile } from '../meka-p4-host/index.js';
+import { listMekaProjectsForRuntime } from '../localDb/ipc/mekaProjects.js';
+import {
+  mekaBearerHttpFailure, mekaCancelResponse, mekaObject, mekaReadJson, mekaToken,
+  readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson,
+} from '../meka-psb/mekaPsbModelAccess.js';
+import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
 import type { GhostTrustRegistry } from './ghostSignature.js';
 import { GhostNotifySlot, sanitizeGhostNoticeText } from './notifySlot.js';
 import { GhostBadgeSlot } from './badgeSlot.js';
@@ -826,7 +832,6 @@ import {
 } from '../plugin-market/ledger.js';
 import {
   installedMarketManifestIdentity,
-  verifyInstalledMarketManifest,
   type InstalledMarketManifestIdentity,
 } from '../plugin-market/installedManifestIdentity.js';
 import { createOrganizationPrefixStore } from '../plugin-market/organizationPrefixStore.js';
@@ -911,8 +916,6 @@ import { GITHUB_PLUGIN_RELEASE_PROGRESS_CHANNEL, type GithubPluginReleaseInstall
 import { checkGithubPluginRelease, downloadGithubPluginRelease, findGithubPluginInstall, installCheckedGithubPluginRelease, parseGithubPluginReleaseSource } from './githubPluginRelease.js';
 import { compareAppUpdateVersions } from '../updateVersionPolicy.js';
 import { guardedOutboundFetch, outboundFetch, createOutboundHttpAgent } from '../maker-host/outbound-fetch.desktop.js';
-import { createMekaPsbPluginAccess } from '../meka-psb/mekaPsbPluginAccess.js';
-import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
 import { setGhostToolApprovalResolver } from '../maker-host/mcp-tool-approval-policy.js';
 import {
   createHostToolRuntime,
@@ -3345,82 +3348,6 @@ export function getGhostAgentSlot(): GhostAgentSlot {
 
 let executorSlotSingleton: GhostExecutorSlot | null = null;
 
-function mekaBatchMarketIdentity(ghost: InstalledGhost | null): { instanceId: string; receipt: string } | null {
-  if (!ghost?.enabled || ghost.namespace !== null || ghost.namespaceState !== 'confirmed' || ghost.manifest.confirm !== true) return null;
-  const instanceId = installedGhostStoragePart(ghost);
-  const evidence = getGhostManager().approvedInstallEvidence(instanceId);
-  const lookup = readMekaMarketInstallation(ghost.manifest.id, null);
-  if (!evidence?.packageSha256 || lookup.kind !== 'found') return null;
-  const { record } = lookup;
-  if (!record.installed || record.source !== 'market' || record.sha256 !== evidence.packageSha256 ||
-    (!record.rawManifestSha256 && !record.manifestDigest)) return null;
-  const identity = readInstalledGhostManifestIdentity(instanceId);
-  if (!identity || !verifyInstalledMarketManifest(record, identity)) return null;
-  return { instanceId, receipt: evidence.packageSha256 };
-}
-
-function mekaLooksLikeDevInstance(id: string): boolean {
-  return /(^|[_/\\])meka-dev-/.test(id) || /meka-dev-/.test(id);
-}
-
-function mekaIsDevPluginInstance(id: string): boolean {
-  const ghost = findGhostForPhysicalStoragePart(id) ?? findGhostForInstanceId(id, null);
-  if (!ghost?.enabled) return false;
-  const instanceId = installedGhostStoragePart(ghost);
-  const logicalId = mekaDevPluginsSingleton?.logicalPluginIdForRuntime(instanceId);
-  // dev 运行时的 manifest.id 常是 meka-dev-*，不能拿它和逻辑 id 直接比较。
-  return ghost.manifest.id === 'meka-submit' || logicalId === 'meka-submit' || mekaLooksLikeDevInstance(instanceId);
-}
-
-function mekaBatchExecutorIdentity(ghostId: string) {
-  const minimum = ghostId === 'meka-p4' ? [1, 2, 9] : ghostId === 'mcpr-project-manager' ? [1, 0, 69] : null;
-  if (!minimum) return null;
-  let ghost = findGhostForInstanceId(ghostId, null);
-  // 开发副本按逻辑 id 登记，物理实例通常是 meka-dev-*：能解析到开发运行时就用它，
-  // 不再把 packaged 当门槛（CindyMeka 本机就是用开发副本验收的）。
-  const devRuntimeId = mekaDevPluginsSingleton?.runtimeIdFor(ghostId);
-  if (devRuntimeId) {
-    const devGhost = findGhostForInstanceId(devRuntimeId, null) ?? findGhostForPhysicalStoragePart(devRuntimeId);
-    if (devGhost?.enabled) ghost = devGhost;
-  }
-  if (!ghost) return null;
-  const version = ghost.manifest.version;
-  if (!version || !/^\d+\.\d+\.\d+$/.test(version)) return null;
-  const parts = version.split('.').map(Number);
-  const firstDifference = parts.findIndex((part, index) => part !== minimum[index]);
-  if (firstDifference !== -1 && parts[firstDifference]! < minimum[firstDifference]!) return null;
-  // 用户真机要求：批次批准不再看安装来源；具体执行目标只要求“本机已启用 + 版本够”。
-  return { instanceId: installedGhostStoragePart(ghost), receipt: app.isPackaged ? 'local:' + version : 'dev:' + version };
-}
-
-const mekaSubmitApproval = new MekaSubmitApproval({
-  resolveTarget: mekaBatchExecutorIdentity,
-  mekaSourceEligible: (id) => {
-    try {
-      const ghost = findGhostForPhysicalStoragePart(id) ?? findGhostForInstanceId(id, null);
-      if (!ghost?.enabled) return false;
-      const instanceId = installedGhostStoragePart(ghost);
-      const logicalId = mekaDevPluginsSingleton?.logicalPluginIdForRuntime(instanceId);
-      // 用户真机裁决：批次批准不再要求市场安装来源。本地开发副本、手动安装副本
-      // 只要启用就是合法来源；真正的保护点是宿主原生确认框 + 精确执行计划。
-      return ghost.manifest.id === 'meka-submit' || logicalId === 'meka-submit' || mekaLooksLikeDevInstance(instanceId);
-    } catch {
-      return false;
-    }
-  },
-  resolveSessionId: (ghostId, callId) => getPluginTaskSourceSessionId(ghostId, callId) ?? null,
-  confirm: async (ghostId, body) => {
-    const activity = getGhostSessionActivityTracker();
-    activity.holdForGhost(ghostId, 'confirm');
-    try {
-      const result = await getGhostConfirmSlot().handleMekaBatchRequest(ghostId, body);
-      return result.ok && result.confirmed === true;
-    } finally {
-      activity.releaseForGhost(ghostId);
-    }
-  },
-});
-
 /**
  * 执行器调用槽单例：插件 → 插件的一次性执行器调用。
  *
@@ -3432,7 +3359,6 @@ export function getGhostExecutorSlot(): GhostExecutorSlot {
   if (!executorSlotSingleton) {
     executorSlotSingleton = createGhostExecutorSlot({
       declared: (caller) => findGhostForInstanceId(caller)?.manifest.executor?.targets ?? [],
-      mekaBatch: mekaSubmitApproval,
       available: () => true,
               // 不做可及性预判：这里没有工具调用的 ALS 会话语境，visible/enabled 判不准，
               // 真机上出现过「meka-p4 刚被正常调用过却被判 TARGET_UNAVAILABLE」。
@@ -3441,23 +3367,16 @@ export function getGhostExecutorSlot(): GhostExecutorSlot {
       run: async (_caller, request, context) => {
         // 动态取用：cindy-brain 启动早期装配，静态依赖 mcp-integrations 会成环。
         const { getCindyGhostsMcpDeps } = await import('../mcp-integrations/ghost.desktop.js');
-        const batch = context.mekaBinding;
-        const session = batch ? await getSessionFsSnapshot(batch.sessionId) : null;
-        if (batch && (!session || !batch.isCurrent())) {
-          return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Meka 提交批次的任务已失效' };
-        }
         const deps = getCindyGhostsMcpDeps(
           context.sessionId
-            ? ({ ...session, sessionId: context.sessionId } as unknown as Parameters<typeof getCindyGhostsMcpDeps>[0])
+            ? ({ sessionId: context.sessionId } as unknown as Parameters<typeof getCindyGhostsMcpDeps>[0])
             : undefined,
         );
-        const invoke = () => deps.callGhostTool({
+        return await deps.callGhostTool({
           ghostId: request.ghostId,
-          ...(batch ? { namespace: null } : {}),
           tool: request.tool,
           args: request.args,
-        });
-        return (await (batch ? runMekaApprovedExecutor(batch, invoke) : invoke())) as unknown as Record<string, unknown>;
+        }) as unknown as Record<string, unknown>;
       },
     });
   }
@@ -3593,6 +3512,86 @@ export function getPluginTaskSourceSessionId(ghostId: string, callId?: string): 
   if (!callId) return undefined;
   const call = getGhostCardService().inFlightCallInfoOf(callId);
   return call?.ghostId === ghostId && !call.remoteHostId ? call.sessionId ?? undefined : undefined;
+}
+
+const mekaP4Executable = process.env.CINDY_MEKA_P4_EXECUTABLE;
+const mekaP4ExecutableSha256 = process.env.CINDY_MEKA_P4_EXECUTABLE_SHA256;
+const mekaP4ClientEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+  /^(?:SystemRoot|TEMP|TMP|USERPROFILE|HOME|P4PORT|P4USER|P4CLIENT|P4CHARSET|P4TICKETS|P4TRUST)$/i.test(key)));
+
+function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: () => boolean) {
+  const owner = ghostOwnerScope.capture();
+  const db = getCurrentDbClientSnapshot();
+  const ownerId = getActiveAppSession().dataOwnerId;
+  const ownerCurrent = () => !!ownerId && getCurrentDbClientUserId() === ownerId &&
+    getCurrentDbClientSnapshot()?.clientEpoch === db?.clientEpoch &&
+    ghostOwnerScope.isStable(owner) && senderCurrent() && isGhostAvailableForActiveSession(id);
+  const psb = {
+    getAuthState, getPsbOrigin: () => resolvePsbEndpoint().origin,
+    isOwnerTransitioning: isAppSessionBoundaryPending,
+    tokens: {
+      getToken: (input: Parameters<ConnectionTokenProvider['getToken']>[0]) => getConnectionTokenProvider().getToken(input),
+      invalidate: (input: Parameters<ConnectionTokenProvider['invalidate']>[0]) => getConnectionTokenProvider().invalidate(input),
+    },
+    fetch: globalThis.fetch,
+  };
+  const scope = readMekaPsbModelScope(psb);
+  const current = () => {
+    if (!ownerCurrent()) return false;
+    const latest = readMekaPsbModelScope(psb);
+    return 'key' in scope && 'key' in latest && latest.key === scope.key;
+  };
+  async function readPsb(route: string, signal: AbortSignal) {
+    if (!current() || !('key' in scope)) throw new Error('PSB account authorization unavailable');
+    const token = await readMekaPsbModelToken(psb, scope);
+    if (!current() || !token.ok || !mekaToken(token.token)) throw new Error('PSB account authorization unavailable');
+    const url = new URL('/api/auto-review' + route, scope.origin);
+    signal.throwIfAborted();
+    const response = await requestMekaBearerJson(psb.fetch, url, 'GET', token.token, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+    if (mekaBearerHttpFailure(response, url)) {
+      mekaCancelResponse(response);
+      throw new Error('PSB review authority unavailable');
+    }
+    const json = mekaObject(await mekaReadJson(response, 2 * 1024 * 1024));
+    const latest = readMekaPsbModelScope(psb);
+    if (!current() || !('key' in latest) || latest.key !== scope.key) throw new Error('PSB account changed');
+    return mekaObject(json?.data);
+  }
+  const cli = async (): Promise<P4CliProfile | undefined> => {
+    if (!mekaP4Executable || !mekaP4ExecutableSha256 || !/^[a-f0-9]{64}$/.test(mekaP4ExecutableSha256)) return undefined;
+    const { sessions } = localDbSchema;
+    const [rows, projects] = await Promise.all([
+      getDbClient().drizzle.selectDistinct({ workingDir: sessions.workingDir, projectDir: sessions.projectDir, worktree: sessions.worktreePath })
+        .from(sessions),
+      listMekaProjectsForRuntime(),
+    ]);
+    const candidates = [...new Set([...rows.flatMap(row => [row.workingDir, row.projectDir, row.worktree]), ...projects.map(p => p.path)])];
+    const writableRoots = candidates.filter((candidate): candidate is string => !!candidate && path.isAbsolute(candidate));
+    if (!current()) throw new Error('P4 account authorization changed');
+    return { executable: mekaP4Executable, sha256: mekaP4ExecutableSha256, env: mekaP4ClientEnv, writableRoots };
+  };
+  return dispatchMekaP4HostRequest({
+    current, cli, journalDirectory: ownerScopedUserDataPath('meka-p4-reviews'),
+    approvedPlugin: instance => current() ? readApprovedMekaP4Plugin(instance, {
+      target: key => getGhostManager().readInstalledInstanceTarget(key),
+      receipt: (key, revision) => getGhostManager().readApprovedInstallReceipt(key, revision),
+      installed: directory => {
+        const read = readInstalledGhostManifestSnapshot(directory, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+        return read.ok ? installedMarketManifestIdentity(read.snapshot) : null;
+      },
+      market: key => readMekaMarketInstallation(key, null),
+      development: key => mekaDevPluginsSingleton?.logicalPluginIdForRuntime(key),
+      resolveConnectionPlugin: key => resolveConnectionAudienceForGhost(key)?.audience.split(':').at(-1) ?? null,
+    }) : null,
+    callSession: getPluginTaskSourceSessionId,
+    focusedSession: () => ghostSessionFocusTracker.current(),
+    session: getSessionRowSnapshot,
+    runs: async ({ sessionId, runId }, signal) => {
+      const data = await readPsb(runId ? '/runs/' + encodeURIComponent(runId) : '/runs?' + new URLSearchParams({ sessionId: sessionId! }), signal);
+      return (runId ? (data?.run ? [data.run] : []) : Array.isArray(data?.items) ? data.items : []) as MekaP4Run[];
+    },
+    policy: (key, signal) => readPsb('/policies/' + encodeURIComponent(key), signal),
+  }, id, payload);
 }
 
 /** Legacy result-returning adapter; does not own ordinary task configuration. */
@@ -3894,70 +3893,6 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
           throw new Error('ghost pipe send failed');
         }
       },
-      prepareMekaSubmitAction: async (ghost, callId, sessionId, actionId) => {
-        if (ghost.manifest.id !== 'meka-submit') return;
-        const mekaInstance = installedGhostStoragePart(ghost);
-        const devSource = mekaDevPluginsSingleton?.logicalPluginIdForRuntime(mekaInstance) === 'meka-submit';
-        const identity = mekaBatchMarketIdentity(ghost);
-        if (!identity && !devSource) return;
-        const owner = getActiveDataOwnerPushStamp();
-        const mekaOwnerCurrent = () => isGhostOwnerStampCurrent(owner) && !isAppSessionBoundaryPending() &&
-          (identity ? mekaBatchMarketIdentity(findGhostForPhysicalStoragePart(mekaInstance))?.receipt === identity.receipt
-            : mekaDevPluginsSingleton?.logicalPluginIdForRuntime(mekaInstance) === 'meka-submit');
-        const cards = getGhostCardService();
-        // 新声明式流程：卡面、动作世代与可操作性全部来自宿主内存状态，不回读 DB、
-        // 不拿旧 HTML 当证据。record() 在投递成功后消费这次点击；旧卡动作 fail-closed。
-        const flowAction = cards.prepareMekaFlowAction(mekaInstance, callId, sessionId, actionId);
-        if (flowAction) {
-          const runId = cards.mekaFlowRunId(callId);
-          const isCurrent = () => mekaOwnerCurrent() && flowAction.isCurrent();
-          // 批准来源必须在投递前登记：插件收到点击后会立刻回调 approve，等 record()
-          // 之后才登记会与投递形成竞态（真机表现为 MEKA_BATCH_SOURCE_UNTRUSTED）。
-          if (runId && MEKA_SUBMIT_CONFIRM_ACTION_RE.test(actionId)) {
-            mekaSubmitApproval.noteMekaAction({
-              callId, sessionId, actionId, runId, ghostId: mekaInstance, isCurrent,
-            });
-          }
-          return {
-            isCurrent,
-            record: () => { flowAction.record(); },
-          };
-        }
-        // 旧 HTML 卡路径：保持既有行为（旧插件、旧宿主历史卡）。
-        const card = await getGhostCard(callId).catch(() => null);
-        const cardInfo = card && readMekaSubmitCard(card.html);
-        const mekaIsConfirmation = MEKA_SUBMIT_CONFIRM_ACTION_RE.test(actionId);
-        const mekaIsHandoff = /^m[0-9a-f]{8}:ag:/.test(actionId);
-        if (!card || card.ghostId !== mekaInstance || card.sessionId !== sessionId || !mekaOwnerCurrent()) return null;
-        if (!cards.mekaSubmitCardActionCurrent(card, actionId)) return null;
-        if (mekaIsHandoff && cardInfo?.phase === 'active') {
-          const handoff = cards.prepareMekaSubmitHandoff(card, actionId);
-          return handoff && { isCurrent: () => mekaOwnerCurrent() && handoff.isCurrent(), record: handoff.record };
-        }
-        if (!mekaIsConfirmation || !identity) {
-          return { isCurrent: () => mekaOwnerCurrent() && cards.mekaSubmitCardActionCurrent(card, actionId), record: () => {} };
-        }
-        if (cardInfo?.phase !== 'active') return null;
-        const mekaCardCurrent = cards.reserveMekaSubmitConfirmation(card, actionId);
-        if (!mekaCardCurrent) return null;
-        const isCurrent = () => mekaOwnerCurrent() && mekaCardCurrent();
-        return { isCurrent, record: () => mekaSubmitApproval.noteMekaAction({
-          callId, sessionId, actionId, runId: cardInfo.runId, ghostId: identity.instanceId, isCurrent,
-        }) };
-      },
-      prepareMekaPsbCardAction: async (ghost, callId, spawnCallId, sessionId, actionId) => {
-        const id = installedGhostStoragePart(ghost);
-        if (ghost.manifest.id !== 'meka-submit' &&
-            mekaDevPluginsSingleton?.logicalPluginIdForRuntime(id) !== 'meka-submit') return;
-        const assertCurrent = captureMekaPsbPluginInstallation(id);
-        if (!assertCurrent) return;
-        const card = await getGhostCard(callId).catch(() => null);
-        if (card?.ghostId !== id || card.sessionId !== sessionId || !card.html ||
-            !card.html.includes(' data-ghost-action="' + actionId + '"') ||
-            readMekaSubmitCard(card.html)?.phase === 'receipt') return;
-        return () => mekaPsbPluginAccess.noteAuthenticatedMekaCardAction(id, [callId, spawnCallId], assertCurrent);
-      },
-      isMekaFlowCall: (callId) => !!getGhostCardService().mekaFlowRunId(callId),
       issueUserActionToken: (ghostId, sessionId) =>
         getGhostAgentSlot().issueUserActionToken(ghostId, sessionId),
       onDelivered: (ghostId, sessionId) => recordAcceptedPluginUsage(ghostId, 'card-action', 'user', sessionId),
@@ -8354,30 +8289,6 @@ function captureGhostNetworkRequestGuard(ghostId: string): () => void {
   };
 }
 
-function captureMekaPsbPluginInstallation(id: string): (() => void) | null {
-  const ghost = findGhostForPhysicalStoragePart(id);
-  if (!ghost?.enabled || ghost.approval.state !== 'approved' || installedGhostStoragePart(ghost) !== id) return null;
-  const assertCurrent = captureGhostNetworkRequestGuard(id);
-  return () => {
-    assertCurrent();
-    if (!findGhostForPhysicalStoragePart(id)?.enabled) throw new Error('PERMISSION_DENIED');
-  };
-}
-
-const mekaPsbPluginAccess = createMekaPsbPluginAccess({
-  getAuthState,
-  getPsbOrigin: () => resolvePsbEndpoint().origin,
-  isOwnerTransitioning: () => isGhostBoundaryPending() || isAppSessionBoundaryPending(),
-  tokens: {
-    getToken: request => getConnectionTokenProvider().getToken(request),
-    invalidate: request => getConnectionTokenProvider().invalidate(request),
-  },
-  fetch: (url, init) => outboundFetch(url, init),
-  captureInstallation: captureMekaPsbPluginInstallation,
-  resolvePluginAuthorization: resolveConnectionAudienceForGhost,
-  getModelCallSignal: (id, callId) => getGhostPipeDispatcher().getMekaPsbModelCallSignal(id, callId),
-});
-
 // 内置《Cindy MCP Apps 页面生成手册》的 CDN 引用(cindy.fetch 自动带给业务后端)；
 // 开发版 0.0.0 与找不到手册时为 null。
 const bundledMcpAppsManual = createMcpAppsManualResolver({
@@ -12617,11 +12528,8 @@ export function registerGhostIpc(
     }
     if (type === 'host-request') {
       const kind = (payload as { kind?: unknown } | null)?.kind;
-      if (kind === 'app-context') return { ...currentGhostAppContext(), mekaPsbPluginReads: 1 };
-      if (kind === 'meka-psb') {
-        return mekaPsbPluginAccess.handleMekaPsbPluginRead(id, payload,
-          () => !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id);
-      }
+      if (kind === 'meka-p4') return handleMekaP4ElectronRequest(event.sender, id, payload, ghostIdForLogicWebContents, routeMekaP4PluginRequest);
+      if (kind === 'app-context') return currentGhostAppContext();
       if (kind === 'capabilities') {
         const ghost = findGhostForInstanceId(id);
         return buildGhostHostCapabilities({
@@ -12707,25 +12615,6 @@ export function registerGhostIpc(
     // 失败一律是结构化 errorCode，不抛：同时**收口这次卡片动作的呼吸**——插件在卡片
     // 动作里代调失败后常见的行为是就此放弃（不再供卡），宿主若不给结论，会话会一直
     // 显示"进行中"直到静默 TTL。插件若继续干活，后续 working 供片会重新点亮。
-    if (type === 'meka-submit-batch-approve') {
-      const body = payload as Record<string, unknown> | null;
-      const senderCurrent = () => !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id;
-      // 开发宿主不做安装来源校验（用户本地 dev 插件就是合法来源）：插件直接发来的
-      // approve 没有经过卡片点击的 noteMekaAction，用 runId + revision 合成同一动作，
-      // 仍保留 revision/sender 校验；正式包不会走这里。
-      if (body && (app.isPackaged === false || mekaIsDevPluginInstance(id)) &&
-          typeof body.callId === 'string' && typeof body.runId === 'string' && typeof body.revision === 'string') {
-        mekaSubmitApproval.noteMekaAction({
-          callId: body.callId,
-          sessionId: getPluginTaskSourceSessionId(id, body.callId) ?? '',
-          actionId: mekaDevSyntheticConfirmActionId(body.runId, body.revision),
-          runId: body.runId,
-          ghostId: id,
-          isCurrent: senderCurrent,
-        });
-      }
-      return mekaSubmitApproval.approve(id, payload as Record<string, unknown>, senderCurrent);
-    }
     if (type === 'executor-request') {
       const callId = (payload as { callId?: unknown } | null)?.callId;
       const sessionId = getPluginTaskSourceSessionId(id, typeof callId === 'string' ? callId : undefined);
@@ -12953,86 +12842,20 @@ export function registerGhostIpc(
       if (!ghost?.enabled || (ghost.manifest as { mail?: unknown }).mail !== true) return { ok: false };
       return type === 'mail-draft-read' ? getMailCardService().restore(id, payload, current) : getMailCardService().handle(id, payload, current);
     }
-    if (type === 'meka-submit-wait-request' || type === 'card-update') {
-      const isMekaSubmitInstance = () => {
-        const ghost = findGhostForInstanceId(id);
-        if (!ghost?.enabled || ghost.approval.state !== 'approved') return false;
-        const registeredDev = mekaDevPluginsSingleton?.logicalPluginIdForRuntime(id) === 'meka-submit';
-        if (!registeredDev) {
-          if (ghost.manifest.id !== 'meka-submit' || ghost.namespace !== null || ghost.namespaceState === 'pending' ||
-              ghost.namespaceState === 'unconfirmed') return false;
-          if (!ghost.builtin || !isTrustedBundledGhostId(ghost.manifest.id)) {
-            const installed = readMekaMarketInstallation('meka-submit', null);
-            if (installed.kind !== 'found' || !installed.record.installed || installed.record.source !== 'market') return false;
-            const manifest = readInstalledGhostManifestIdentity(id);
-            if (!manifest || !verifyInstalledMarketManifest(installed.record, manifest) ||
-                installed.record.sha256 !== getGhostManager().approvedInstallEvidence(id)?.packageSha256) return false;
-          }
-        }
-        return true;
-      };
-      const isLocalMekaSubmit = (callId: string, sessionId: string) => {
-        if (!isMekaSubmitInstance()) return false;
-        const dispatcher = getGhostPipeDispatcher();
-        return !!dispatcher.getPendingCallSignal(id, callId) && dispatcher.getPendingCallSessionId(id, callId) === sessionId;
-      };
+    if (type === 'card-update') {
       const service = getGhostCardService();
-      if (type === 'meka-submit-wait-request') {
-        // 等待不再要求用户正盯着这个会话：卡片是否可见由 renderer 决定，等待只是
-        // 让宿主持有在途调用；可信主窗存在 + 精确插件/任务/在途调用即可。
-        return service.registerMekaSubmitWait(id, payload, (callId, sessionId) =>
-          mainShellWindows().some(window => isTrustedAppRendererWindow(window)) &&
-          isLocalMekaSubmit(callId, sessionId));
-      }
       // 卡槽③供片:校验链(归属/卡槽/限速/净化)在 cardService,拒绝原因
       // 只进日志,恒回 { ok: true }(与 tool-result 同纪律,不给沙箱探测面)。
-      const card = payload as { callId?: unknown; sourceCallId?: unknown; mekaSubmitRunId?: unknown; ui?: { kind?: unknown; complete?: unknown } };
-      let mekaSourceCurrent: (() => boolean) | undefined;
+      const card = payload as { callId?: unknown; sourceCallId?: unknown };
       if (card.sourceCallId !== undefined) {
         if (typeof card.sourceCallId !== 'string' || typeof card.callId !== 'string') return { ok: true };
         const scope = captureDataOwnerBroadcastScope();
         const target = service.callInfoOf(card.callId) ?? await getGhostCard(card.callId);
         if (!target || !isDataOwnerBroadcastScopeCurrent(scope) || ghostIdForLogicWebContents(event.sender.id) !== id) return { ok: true };
         const sourceCallId = card.sourceCallId;
-        if (card.mekaSubmitRunId !== undefined && isMekaSubmitInstance()) {
-          const mekaSessionId = target.sessionId;
-          if (!mekaSessionId || !isLocalMekaSubmit(sourceCallId, mekaSessionId)) return { ok: true };
-          const mekaSignal = getGhostPipeDispatcher().getPendingCallSignal(id, sourceCallId);
-          mekaSourceCurrent = () => !!mekaSignal && !mekaSignal.aborted &&
-            getGhostPipeDispatcher().getPendingCallSignal(id, sourceCallId) === mekaSignal &&
-            isDataOwnerBroadcastScopeCurrent(scope) && isLocalMekaSubmit(sourceCallId, mekaSessionId) &&
-            ghostIdForLogicWebContents(event.sender.id) === id;
-        }
         if (!service.reopenForTool(id, card.callId, sourceCallId, { ghostId: target.ghostId, sessionId: target.sessionId ?? null })) return { ok: true };
       }
-      if (typeof card.callId === 'string' && card.callId.length <= 128 && card.mekaSubmitRunId !== undefined) {
-        service.markMekaSubmitModelCard(id, card.callId, card.mekaSubmitRunId, isLocalMekaSubmit);
-      }
-      const rawUi = card.ui;
-      const uiRecord = rawUi && typeof rawUi === 'object' ? rawUi as Record<string, unknown> : null;
-      const legacyScopeUi = !!uiRecord && uiRecord.kind === 'meka-submit-scope' && uiRecord.complete === true;
-      const flowScopeUi = !!uiRecord && uiRecord.kind === 'meka-submit-flow' &&
-        !!uiRecord.body && typeof uiRecord.body === 'object' &&
-        (uiRecord.body as { kind?: unknown }).kind === 'scope';
-      const mekaScopeOwner = typeof card.callId === 'string' && card.callId.length <= 128 &&
-        (legacyScopeUi || flowScopeUi) &&
-        service.ownerOf(card.callId) === id && isMekaSubmitInstance()
-        ? captureDataOwnerBroadcastScope() : undefined;
-      const mekaScopeOwnerCurrent = mekaScopeOwner && (() => isDataOwnerBroadcastScopeCurrent(mekaScopeOwner));
-      const mekaSenderScope = card.mekaSubmitRunId !== undefined && isMekaSubmitInstance() ? captureDataOwnerBroadcastScope() : undefined;
-      const mekaSenderCurrent = mekaSenderScope && (() => isDataOwnerBroadcastScopeCurrent(mekaSenderScope) &&
-        ghostIdForLogicWebContents(event.sender.id) === id && isMekaSubmitInstance());
-      if (typeof card.callId === 'string' && service.ownerOf(card.callId) === id && service.needsMekaSubmitRestore(card.callId) &&
-          (findGhostForInstanceId(id)?.manifest.id === 'meka-submit' ||
-            mekaDevPluginsSingleton?.logicalPluginIdForRuntime(id) === 'meka-submit')) {
-        const scope = captureDataOwnerBroadcastScope();
-        const restored = await getGhostCard(card.callId).catch(() => null);
-        if (!isDataOwnerBroadcastScopeCurrent(scope) || ghostIdForLogicWebContents(event.sender.id) !== id ||
-            (mekaSourceCurrent && !mekaSourceCurrent())) return { ok: true };
-        service.handleCardUpdate(id, payload, false, restored, mekaScopeOwnerCurrent, mekaSourceCurrent, mekaSenderCurrent, isMekaSubmitInstance());
-        return { ok: true };
-      }
-      service.handleCardUpdate(id, payload, false, undefined, mekaScopeOwnerCurrent, mekaSourceCurrent, mekaSenderCurrent, isMekaSubmitInstance());
+      service.handleCardUpdate(id, payload);
       return { ok: true };
     }
     if (type === 'event-verdict') {
@@ -13211,15 +13034,6 @@ export function registerGhostIpc(
       });
       return { card: null };
     }
-  });
-
-  ipcMain.handle('ghosts:meka-submit:scope', (event, sessionId: unknown, callId: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 128 ||
-        typeof callId !== 'string' || !callId || callId.length > 128 ||
-        ghostSessionFocusByWebContents.get(event.sender.id) !== sessionId ||
-        !mainShellWindows().some(window => window.webContents === event.sender)) return null;
-    return getGhostCardService().readMekaSubmitScope(callId, sessionId);
   });
 
   // A card of a task on another computer: read through that computer and sanitized again here.

@@ -93,7 +93,6 @@ import {
 } from '@/cindy-brain/ghostCardGallery';
 import {
   GHOST_CARD_ACTION_INFLIGHT_MS,
-  GHOST_CARD_HEIGHT_DEFAULT,
   GHOST_CARD_HEIGHT_MAX,
   GHOST_CARD_HEIGHT_MIN,
   isFullWidthGhostCardHtml,
@@ -156,16 +155,7 @@ function buildAudioRowHtml(durationLabel: string): string {
  *  于是不铺底色的全出血卡在暗色主题下整张变白(且切主题不变——白来自 UA)。
  *  取值与守卫见 ghostPanelTheme.readHostColorScheme。
  *  style-src 'unsafe-inline' 已放行本段内联样式。 */
-const mekaSubmitDockRoot = 'body > :is(section,div):only-of-type';
-const mekaSubmitDockOrder = '> header:first-child + :is(section,div) + footer:last-child';
-const mekaSubmitDockSections = `${mekaSubmitDockRoot}:has(${mekaSubmitDockOrder})`;
-const mekaSubmitDockBody = `${mekaSubmitDockSections} > header + :is(section,div)`;
-
-function buildCardSrcDoc(
-  sanitizedHtml: string,
-  themeVars: string,
-  layout: 'default' | 'mekaDock' | 'mekaFlowBody' = 'default',
-): string {
+function buildCardSrcDoc(sanitizedHtml: string, themeVars: string): string {
   return [
     '<!doctype html><html><head>',
     '<meta charset="utf-8">',
@@ -194,31 +184,6 @@ function buildCardSrcDoc(
     // syncFrameAnimations 与下面 onLoad 的对齐。
     '<style>html,body{margin:0;padding:0;overflow:hidden;font-family:system-ui,-apple-system,sans-serif}img{max-width:100%;-webkit-user-drag:none;-webkit-user-select:none;user-select:none}@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>',
     `<style>${sliderCss}</style>`,
-    layout === 'mekaDock' ? `<style>
-      html{overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scrollbar-color:var(--msg-scrollbar) transparent}
-      body{overflow:visible;overflow-wrap:anywhere;color:var(--text-primary)}
-      pre{white-space:pre-wrap;overflow-wrap:anywhere}
-      button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--focus-ring);outline-offset:-2px}
-      html:has(${mekaSubmitDockRoot} ${mekaSubmitDockOrder}){overflow:hidden;scrollbar-gutter:auto}
-      ${mekaSubmitDockSections}{box-sizing:border-box;display:grid!important;grid-template-rows:auto minmax(0,1fr) auto;max-height:100dvh!important;min-width:0;overflow:hidden;border:0!important;border-radius:0!important}
-      ${mekaSubmitDockSections} > header{border-bottom:1px solid var(--border-default)}
-      ${mekaSubmitDockBody}{min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
-      ${mekaSubmitDockSections} > footer{border-top:1px solid var(--border-default);background:var(--surface-elevated)}
-      @media(max-height:260px){
-        ${mekaSubmitDockSections} > :is(header,footer){padding-block:2px!important}
-      }
-    </style>` : '',
-    // 新流程卡的 HTML 正文由宿主卡壳负责高度与滚动，画布只量内容高：必须让
-    // html/body 溢出可见，否则 body 的 rect 等于 iframe 视口高，画布永远停在
-    // 首帧占位高度。插件正文里的动作按钮归 footer 所有，宿主在这里隐藏，
-    // 避免同一张卡出现两套可点动作。
-    layout === 'mekaFlowBody' ? `<style>
-      html,body{overflow:visible}
-      body{overflow-wrap:anywhere;color:var(--text-primary)}
-      pre{white-space:pre-wrap;overflow-wrap:anywhere}
-      button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--focus-ring);outline-offset:-2px}
-      [data-ghost-action],[data-ghost-prompt]{display:none!important}
-    </style>` : '',
     '</head><body>',
     mailCardFooterHtml(sanitizedHtml),
     '</body></html>',
@@ -270,78 +235,6 @@ export function GhostCardPreview({ callId, ghostId, html, sessionId, onEscape, s
     allowExternalLinks={externalLinks} />;
 }
 
-function MekaSubmitCardCanvas({ callId, ghostId, html, height, sessionId, receipt = false, mekaHasCurrentCard }: {
-  callId: string; ghostId: string; html: string; height: number; sessionId: string; receipt?: boolean;
-  mekaHasCurrentCard?: () => boolean;
-}) {
-  const themeVars = useGhostCardThemeVars();
-  const { t, i18n } = useTranslation();
-  const { name, externalLinks } = useGhostCardOwner(callId, ghostId, i18n.language);
-  const mekaDockRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const dock = mekaDockRef.current;
-    if (receipt || !dock) return;
-    const stack = dock.parentElement;
-    const overlay = dock.closest('.wallpaper-composer-zone')?.parentElement;
-    const pane = overlay?.offsetParent ?? stack;
-    let frame = 0;
-    const measureMekaBudget = () => {
-      frame = 0;
-      const paneBounds = pane?.getBoundingClientRect();
-      if (!paneBounds?.height) return;
-      const bottom = Math.min(window.innerHeight, dock.getBoundingClientRect().bottom);
-      const available = bottom - Math.max(0, paneBounds.top);
-      const historyRoom = Math.min(112, Math.max(8, (available - 224) / 5));
-      const maxHeight = Math.max(0, Math.floor(available - historyRoom - 2)) + 'px';
-      if (dock.style.getPropertyValue('--meka-submit-canvas-max-height') !== maxHeight) {
-        dock.style.setProperty('--meka-submit-canvas-max-height', maxHeight);
-      }
-    };
-    const scheduleMekaBudget = () => {
-      if (!frame) frame = window.requestAnimationFrame(measureMekaBudget);
-    };
-    measureMekaBudget();
-    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleMekaBudget) : undefined;
-    if (pane) observer?.observe(pane);
-    if (overlay) observer?.observe(overlay);
-    for (const sibling of stack?.children ?? []) {
-      if (sibling !== dock) observer?.observe(sibling);
-    }
-    window.addEventListener('resize', scheduleMekaBudget);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', scheduleMekaBudget);
-      window.cancelAnimationFrame(frame);
-    };
-  }, [receipt]);
-  return (
-    <div ref={mekaDockRef} className={receipt ? 'w-full' : 'w-full min-w-0 shrink-0 rounded-lg border border-border bg-[var(--surface-elevated)]'}>
-      <GhostCardCanvas callId={callId} html={html} height={height} sessionId={sessionId}
-        themeVars={themeVars} running={false} persistHeight={false} mekaSubmitReceipt={receipt} mekaSubmitDock={!receipt}
-        mekaHasCurrentCard={mekaHasCurrentCard}
-        ariaTitle={t('chat.ghostCall.cardAria', { name, tool: '' })} allowExternalLinks={!receipt && externalLinks} />
-    </div>
-  );
-}
-
-/**
- * 新版 Meka 提交流程卡的 HTML 正文（宿主卡壳唯一滚动区里的画布）。
- *
- * 与普通海报卡的差别只有宿主布局：卡片外壳负责固定高度/滚动与 footer，
- * 画布只负责把净化后的插件正文量出真实高度（`mekaFlowBody`），并隐藏正文里
- * 的 `data-ghost-action` / `data-ghost-prompt`——动作只能出现在宿主 footer。
- * 回执态复用同一画布但关闭点击桥，保持历史回执静态。
- */
-export function MekaFlowHtmlBody({ callId, html, sessionId, receipt = false }: {
-  callId: string; html: string; sessionId: string; receipt?: boolean;
-}) {
-  const themeVars = useGhostCardThemeVars();
-  const { t } = useTranslation();
-  return <GhostCardCanvas callId={callId} html={html} height={GHOST_CARD_HEIGHT_DEFAULT} sessionId={sessionId}
-    themeVars={themeVars} running={false} persistHeight={false} mekaFlowBody mekaSubmitReceipt={receipt}
-    ariaTitle={t('mekaSubmitFlow.bodyLabel')} />;
-}
-
 /**
  * 单块意识画布(母卡与衍生卡共用):沙箱 iframe + 点击桥(lightbox /
  * card-action / data-ghost-prompt 输入面板)+ 权威量高与写回。自带一层
@@ -359,11 +252,6 @@ function GhostCardCanvas({
   allowExternalLinks,
   mailPanel = false,
   persistHeight = true,
-  inDialog = false,
-  mekaSubmitReceipt = false,
-  mekaSubmitDock = false,
-  mekaFlowBody = false,
-  mekaHasCurrentCard,
   onEscape,
   settingsButtonRef,
 }: {
@@ -380,12 +268,6 @@ function GhostCardCanvas({
   allowExternalLinks?: boolean;
   mailPanel?: boolean;
   persistHeight?: boolean;
-  inDialog?: boolean;
-  mekaSubmitReceipt?: boolean;
-  mekaSubmitDock?: boolean;
-  /** 新版流程卡正文：隐藏插件自带的 action/prompt 按钮，只量真实内容高。 */
-  mekaFlowBody?: boolean;
-  mekaHasCurrentCard?: () => boolean;
   onEscape?: () => void;
   settingsButtonRef?: RefObject<HTMLButtonElement | null>;
 }): ReactNode {
@@ -613,12 +495,10 @@ function GhostCardCanvas({
     const doc = iframeRef.current?.contentDocument;
     const body = doc?.body;
     if (!doc || !body) return;
-    // scrollHeight is at least the iframe viewport height, so it cannot shrink after collapsing in-place.
-    // Meka 提交坞：正文之外按真实内容差量补高（dock 自己滚动，不能用 scrollHeight 撑 footer）。
+    // Persistent ordinary cards use the document height so content is not clipped by the iframe viewport.
+    // Form cards and transient previews keep the rect measurement used by their layout contract.
     const rectHeight = body.getBoundingClientRect().height;
-    const mekaContent = mekaSubmitDock ? doc.querySelector<HTMLElement>(mekaSubmitDockBody) : null;
-    const h = Math.ceil(rectHeight > 0 ? (formFields || !persistHeight ? rectHeight : body.scrollHeight) : body.scrollHeight)
-      + (mekaContent ? Math.max(0, mekaContent.scrollHeight - mekaContent.clientHeight) : 0);
+    const h = Math.ceil(rectHeight > 0 ? (formFields || !persistHeight ? rectHeight : body.scrollHeight) : body.scrollHeight);
     if (h <= 0) return;
     const clamped = Math.min(GHOST_CARD_HEIGHT_MAX, Math.max(GHOST_CARD_HEIGHT_MIN, h));
     const imagesPending = Array.from(doc.images).some((img) => !img.complete);
@@ -638,20 +518,7 @@ function GhostCardCanvas({
       // A remote card is stored on its own computer; this one only keeps it in memory.
       if (!remoteRef.current) window.electronAPI?.ghosts?.reportCardHeight?.(callId, clamped)?.catch(() => {});
     }
-  }, [callId, height, formFields, persistHeight, mekaSubmitDock]);
-
-  useEffect(() => {
-    const frame = iframeRef.current;
-    if (!mekaSubmitDock || !frame || typeof ResizeObserver !== 'function') return;
-    let width = frame.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (width === frame.clientWidth) return;
-      width = frame.clientWidth;
-      measureHeight();
-    });
-    observer.observe(frame);
-    return () => observer.disconnect();
-  }, [mekaSubmitDock, measureHeight]);
+  }, [callId, height, formFields, persistHeight]);
 
   /** data-ghost-audio 插槽装配:注入标准播放器行 + 双向接线(UI → audio 控制,
    *  audio 事件 → UI 刷新)。同 url 复用同一 <audio>(跨文档重载接续播放)。 */
@@ -782,10 +649,6 @@ function GhostCardCanvas({
     // Effects can run while srcDoc is replacing the document, before its root
     // or body exists. The existing iframe onLoad retries the bridge once ready.
     if (!doc?.documentElement || !doc.body) return;
-    if (mekaSubmitReceipt) {
-      measureHeight();
-      return;
-    }
     // 与宿主的装饰动画闸门对齐一次:窗口可能在本卡挂载之前就已隐藏,那时闸门的遍历
     // 还看不到这个 iframe。走闸门自己的入口,由它登记进共享的恢复集合 —— 自行 pause
     // 而不登记的话,窗口切回来时统一恢复路径不会 play 它们,这张卡的动画会永久停住。
@@ -901,7 +764,6 @@ function GhostCardCanvas({
       el.dataset.xdtActionBridged = '1';
       el.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (mekaHasCurrentCard && !mekaHasCurrentCard()) return;
         // 已锁(点过、等新卡)则忽略连点。
         if (el.getAttribute('aria-disabled') === 'true' || (el as HTMLButtonElement).disabled) return;
         // 插件更新后才声明 externalLinks:任务链接改由宿主直接跳转,不再走降级动作。
@@ -1069,13 +931,9 @@ function GhostCardCanvas({
     });
     setSessionLinks(previous => previous.length === taskLinks.length && previous.every((el, i) => el === taskLinks[i]) ? previous : taskLinks);
     measureHeight();
-  }, [measureHeight, callId, lockActionEl, bindAudioSlot, allowExternalLinks, html, sessionId, fillPrStatus, t, mekaSubmitReceipt, mekaHasCurrentCard]);
+  }, [measureHeight, callId, lockActionEl, bindAudioSlot, allowExternalLinks, html, sessionId, fillPrStatus, t]);
 
-  const cardSrcDoc = mekaFlowBody
-    ? buildCardSrcDoc(renderedCardHtml, themeVars, 'mekaFlowBody')
-    : mekaSubmitDock
-      ? buildCardSrcDoc(renderedCardHtml, themeVars, 'mekaDock')
-      : buildCardSrcDoc(renderedCardHtml, themeVars);
+  const cardSrcDoc = buildCardSrcDoc(renderedCardHtml, themeVars);
   const initialDocumentRef = useRef(cardSrcDoc);
   const appliedSrcDocRef = useRef<string | null>(null);
   const syncSettingsButton = useCallback((doc: Document) => {
@@ -1168,7 +1026,7 @@ function GhostCardCanvas({
   /** 输入面板发送:非空文字 → 锁源按钮 + 派发带 prompt 的 card-action。 */
   const submitPrompt = (overrideText?: string): void => {
     const text = (overrideText ?? promptText).trim();
-    if (!text || !promptAsk || (mekaHasCurrentCard && !mekaHasCurrentCard())) return;
+    if (!text || !promptAsk) return;
     const el = promptSourceElRef.current;
     if (el) lockActionEl(el);
     void dispatchGhostCardAction(callId, promptAsk.actionId, { prompt: text });
@@ -1218,25 +1076,13 @@ function GhostCardCanvas({
         }} /> : null}
       {/* Editable forms share a frame with their plugin-provided footer.
           Ordinary plugin posters keep their original transparent canvas. */}
-      <div className={formFields ? 'relative overflow-hidden rounded-b-xl border-t border-border' : mekaFlowBody ? 'relative overflow-hidden' : 'relative overflow-hidden rounded-[10px]'}>
+      <div className={formFields ? 'relative overflow-hidden rounded-b-xl border-t border-border' : 'relative overflow-hidden rounded-xl'}>
         <iframe
           ref={iframeRef}
           sandbox="allow-same-origin"
           srcDoc={initialDocumentRef.current}
           onLoad={() => {
             syncCardDocument(true);
-            if (mekaSubmitDock) {
-              const doc = iframeRef.current?.contentDocument;
-              const mekaContent = doc?.querySelector<HTMLElement>(mekaSubmitDockBody);
-              if (mekaContent) {
-                mekaContent.tabIndex = 0;
-                mekaContent.parentElement?.querySelectorAll<HTMLButtonElement>(
-                  'button[data-ghost-toggle="on"], button[data-ghost-toggle="off"]',
-                ).forEach(button => {
-                  button.setAttribute('aria-pressed', String(button.dataset.ghostToggle === 'on'));
-                });
-              }
-            }
             // Keyboard events in the sandbox document do not bubble to the popover.
             const doc = iframeRef.current?.contentDocument;
             if (onEscapeRef.current && doc?.documentElement && doc.documentElement.dataset.xdtEscapeBridged !== '1') {
@@ -1250,16 +1096,13 @@ function GhostCardCanvas({
           className="block w-full border-0"
           style={{
             height: measuredHeight ?? height,
-            maxHeight: mekaSubmitDock
-              ? 'var(--meka-submit-canvas-max-height, max(0px, calc(100dvh - 132px)))'
-              : undefined,
             // iframe 是 replaced element,UA frame chrome 不能指望子文档 reset
             // 覆盖;宿主侧显式清空,避免在圆角裁切处露出白边。
             border: 'none',
             outline: 'none',
             boxShadow: 'none',
             // 首帧/历史回放收敛瞬时贴合;只有活卡换海报(已有过权威实测)才缓动。
-            transition: !mekaSubmitDock && settledOnceRef.current ? 'height 200ms ease' : 'none',
+            transition: settledOnceRef.current ? 'height 200ms ease' : 'none',
           }}
         />
         {running && !animatedHtml ? (
@@ -1384,18 +1227,7 @@ function GhostCardCanvas({
   );
 }
 
-export function GhostToolCard(props: Parameters<typeof GhostToolCardOutsideMekaDock>[0] | {
-  callId: string; ghostId: string; html: string; height: number; sessionId: string;
-  mekaSubmitPresentation: 'active' | 'receipt';
-  mekaHasCurrentCard?: () => boolean;
-}) {
-  if ('mekaSubmitPresentation' in props) {
-    return <MekaSubmitCardCanvas {...props} receipt={props.mekaSubmitPresentation === 'receipt'} />;
-  }
-  return <GhostToolCardOutsideMekaDock {...props} />;
-}
-
-const GhostToolCardOutsideMekaDock = memo(function GhostToolCardOutsideMekaDock({
+export const GhostToolCard = memo(function GhostToolCard({
   callId,
   ghostId,
   toolName,

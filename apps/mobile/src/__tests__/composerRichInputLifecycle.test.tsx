@@ -795,9 +795,14 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
   const taskAutoArchive = createGhostCardTaskAutoArchive();
   taskAutoArchive.enable(currentSession.id);
   taskAutoArchive.setArmed(currentSession.id, 'card', true);
+  const composerDraftSource = createComposerDraftSource(doc);
   const sendFn = pageCallback('send', {
     messageEditSubmittingRef: { current: editorKind === 'message-edit-resend' },
     composerDraftHydrated: true,
+    composerDraftSource,
+    composerDraftScopeRef: { current: composerDraftSource },
+    isSharedTaskPeer: () => false,
+    liveDiscussion: { current: { getRoute: () => 'agent' } },
     voiceState: 'idle',
     messageEditingRef: { current: null },
     sendInFlightRef: { current: false },

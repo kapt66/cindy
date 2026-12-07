@@ -52,7 +52,7 @@ it('discovers persisted spawned cards through the scoped resource list', async (
   const list = vi.fn(async () => ['c::sp1', 'c::sp2']);
   const authorize = vi.fn(async () => {});
   const provider = createGhostCardRemoteProvider({
-    readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'plugin', html: '<p>root</p>', height: 80, v: 1 }),
+    readCard: async (callId) => ({ sessionId: 's', callId, ghostId: 'plugin', html: '<p>card</p>', height: 80, v: 1 }),
     listSpawnCallIds: list,
     authorize, captureScope: () => () => current,
   });
@@ -64,6 +64,43 @@ it('discovers persisted spawned cards through the scoped resource list', async (
   expect(authorize).toHaveBeenCalledWith('s');
   current = false;
   await expect(provider.list(context, query)).rejects.toThrow('Card does not exist');
+});
+
+it('hides retired Meka submit cards from remote reads, child catalogs, and actions', async () => {
+  const button = '<button data-ghost-action="edit">Edit</button>';
+  const cards = new Map([
+    ['root', { ghostId: 'plugin', html: '<p>root</p>' }],
+    ['root::sp1', { ghostId: 'plugin', html: button + '<!--cindy:meka-submit:receipt:1:run-->' }],
+    ['root::sp2', { ghostId: 'plugin', html: button }],
+    ['old-org', { ghostId: '_ns__acme__meka-submit', html: button }],
+    ['old-dev', { ghostId: '_root__meka-dev-meka-submit-12345678', html: button }],
+  ]);
+  const dispatch = vi.fn(async () => true);
+  const provider = createGhostCardRemoteProvider({
+    readCard: async (id) => {
+      const card = cards.get(id);
+      return card ? { ...card, sessionId: 's', callId: id, height: 80, v: 1 } : null;
+    },
+    listSpawnCallIds: async (_sessionId, _root, _plugin, after) =>
+      ['root::sp1', 'root::sp2'].filter(id => !after || id > after),
+    authorize: async () => {}, captureScope: () => () => true,
+    interactions: { externalLinks: () => false, dispatch },
+  });
+  const ref = (id: string) => ({ ...request.ref, id: JSON.stringify(['s', id]) });
+  for (const id of ['root::sp1', 'old-org', 'old-dev']) {
+    await expect(provider.get!(context, { ...request, ref: ref(id) })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  }
+  const query = { client: request.client, collectionId: 'plugin-results', query: ref('root').id, limit: 1 };
+  const first = await provider.list(context, query);
+  expect(first).toMatchObject({ items: [], nextCursor: 'root::sp1' });
+  const later = await provider.list(context, { ...query, cursor: first.nextCursor });
+  expect(later.items.map(item => item.ref)).toEqual([ref('root::sp2')]);
+  await expect(provider.list(context, { ...query, query: ref('old-org').id })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(provider.invoke!(context, {
+    client: request.client, collectionId: 'plugin-results', resourceRef: ref('old-org'),
+    actionId: 'edit', input: { revision: createHash('sha256').update(button).digest('hex'), pageId: 'page' },
+  })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(dispatch).not.toHaveBeenCalled();
 });
 
 // Unit: the same card viewed by old and new phones must expose exactly one usable

@@ -1,4 +1,14 @@
 {
+  "discussion": {
+    "switchToAgent": "AI 대화로 전환",
+    "switchToGroup": "팀 채팅으로 전환",
+    "switchedToAgent": "AI 대화로 전환했습니다",
+    "switchedToGroup": "팀 채팅으로 전환했습니다",
+    "unknownAuthor": "알 수 없는 보낸 사람",
+    "modeUnavailable": "채팅 모드를 확인할 수 없습니다. 다시 보내세요.",
+    "postUnconfirmed": "이 메시지가 이미 팀 채팅에 도착했을 수 있습니다. 대화 내용을 확인한 후 보내기를 눌러 전송 상태를 다시 확인하세요.",
+    "textOnly": "팀 채팅은 텍스트 메시지를 지원합니다. 첨부 파일은 초안에 두거나 AI 대화로 전환하세요."
+  },
   "officialRelayNote": "Agent-Net 공유는 초대에 지정된 중계를 사용하며, 기존 방식의 공유는 계속 {{appName}} 중계를 사용합니다.",
   "selfJoin": "내가 시작한 공유 작업이므로 참여할 필요가 없습니다. “내가 공유한 항목”에서 여세요.",
   "waitingHost": "호스트의 응답을 기다리고 있습니다. 메시지는 계속 보낼 수 있습니다.",

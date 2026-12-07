@@ -629,9 +629,6 @@ describe('Meka runtime MCP remote instance projection', () => {
     expect(config.extraArgs).toContainEqual(
       expect.stringMatching(/^mcp_servers\.meka_design\.url=/),
     );
-    expect(config.extraArgs).toContainEqual(
-      expect.stringMatching(/^mcp_servers\.meka_submit\.url=/),
-    );
 
     const provider = providers.find((candidate) => candidate.name === 'meka_design');
     const bridgeContext = {
@@ -862,29 +859,12 @@ describe('Meka runtime MCP 在进程级 Pi 桥里可用', () => {
     expect(servers.map((server) => server.name)).toContain('mcp_router');
     // meka_design 与 codex 同语义：工厂阶段就留在 facade 里，端点缺失时工具面为空。
     expect(servers.map((server) => server.name)).toContain('meka_design');
-    const submit = servers.find((server) => server.name === 'meka_submit')!;
-    expect(submit).toBeDefined();
-
     const router = servers.find((server) => server.name === 'mcp_router')!;
     const headers = {
       authorization: `Bearer ${config!.mcpBridge!.token}`,
       accept: 'application/json, text/event-stream',
       'content-type': 'application/json',
     };
-    const submitInit = await fetch(submit.url, { method: 'POST', headers, body: INIT_BODY(10) });
-    expect(submitInit.status).toBe(200);
-    const submitSessionId = submitInit.headers.get('mcp-session-id') ?? '';
-    await submitInit.text();
-    const listed = await fetch(submit.url, {
-      method: 'POST',
-      headers: { ...headers, 'mcp-session-id': submitSessionId },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/list' }),
-    });
-    expect(await readRpcText(listed)).toMatchObject({
-      result: { tools: [
-        { name: 'meka_submit_open' }, { name: 'meka_submit_status' }, { name: 'meka_submit_update' },
-      ] },
-    });
     const initResp = await fetch(router.url, { method: 'POST', headers, body: INIT_BODY(1) });
     expect(initResp.status).toBe(200);
     const mcpSessionId = initResp.headers.get('mcp-session-id') ?? '';
@@ -927,43 +907,6 @@ describe('Meka runtime MCP 在进程级 Pi 桥里可用', () => {
     const after = await fetch(router.url, { method: 'POST', headers, body: INIT_BODY(4) });
     expect(after.status).toBe(401);
     await after.text();
-  });
-
-  it('only advertises native submit on the Pi bridge to Meka or PSB workspace sessions', async () => {
-    const providers: McpProvider[] = [];
-    registerMekaRuntimeMcpArrays(providers);
-    for (const { sessionId, remoteHostId, expected } of [
-      { sessionId: 'ordinary-pi-submit', remoteHostId: undefined, expected: [] },
-      { sessionId: 'psb-pi-submit', remoteHostId: 'psb:workspace-session', expected: [
-        { name: 'meka_submit_open' }, { name: 'meka_submit_status' }, { name: 'meka_submit_update' },
-      ] },
-    ]) {
-      const config = await getPiExtraSpawnConfig(providers, noopLogger(), {
-        sessionId, remoteHostId, workingDir: '/workspace', vendorOptions: {},
-      });
-      const bridge = config!.mcpBridge!;
-      const { url } = bridge.servers!.find(server => server.name === 'meka_submit')!;
-      const headers = {
-        authorization: `Bearer ${bridge.token}`,
-        accept: 'application/json, text/event-stream',
-        'content-type': 'application/json',
-      };
-      try {
-        const init = await fetch(url, { method: 'POST', headers, body: INIT_BODY(1) });
-        expect(init.status).toBe(200);
-        const mcpSessionId = init.headers.get('mcp-session-id') ?? '';
-        await init.text();
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: { ...headers, 'mcp-session-id': mcpSessionId },
-          body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
-        });
-        const body = await readRpcText(response) as { result: { tools: { name: string }[] } };
-        expect(body.result.tools.map(tool => ({ name: tool.name }))).toEqual(expected);
-      } finally {
-        config!.disposeSessionCtx!();
-      }
-    }
   });
 
   it('普通（非 Meka）Pi 会话保留 facade 但工具不可用 —— 与 codex 同形态，不是每会话增删 server', async () => {

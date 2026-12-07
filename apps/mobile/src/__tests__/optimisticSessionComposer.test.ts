@@ -35,8 +35,9 @@ describe('mobile optimistic composer while session is not ready', () => {
   it('waits for committed draft ownership recovery before submitting the visible draft', () => {
     const source = readSource(SCREEN);
     const send = source.slice(source.indexOf('  async function send(options:'));
-    expect(send.indexOf('if (!composerDraftHydrated) return;')).toBeGreaterThan(0);
-    expect(send.indexOf('if (!composerDraftHydrated) return;')).toBeLessThan(send.indexOf('const documentAtSend ='));
+    const draftGate = send.indexOf('if (!composerDraftHydrated || !current()) return;');
+    expect(draftGate).toBeGreaterThan(0);
+    expect(draftGate).toBeLessThan(send.indexOf('const documentAtSend ='));
     expect(source).toContain('reconcileMobileOutboxDrafts(sessionId).then(() => Promise.all([');
   });
 
@@ -316,12 +317,13 @@ describe('mobile optimistic composer while session is not ready', () => {
     const branch = source.slice(handoffStart);
     expect(branch).toContain('const pendingSources = handoff ? await handoff.prepare() : [];');
     expect(branch).toContain('const readyAttachments = independent ? [] : [...attachmentsRef.current];');
-    for (const step of ['await handoff.prepare()', 'await retainOutboxFile', 'await mobileDurableOutbox.add(record)', 'handoff?.release(true)']) {
+    const add = 'await mobileDurableOutbox.add(record, assertAgentDiscussionRoute)';
+    for (const step of ['await handoff.prepare()', 'await retainOutboxFile', add, 'handoff?.release(true)']) {
       expect(branch.indexOf(step)).toBeGreaterThan(-1);
     }
     expect(branch.indexOf('await handoff.prepare()')).toBeLessThan(branch.indexOf('await retainOutboxFile'));
-    expect(branch.indexOf('await retainOutboxFile')).toBeLessThan(branch.indexOf('await mobileDurableOutbox.add(record)'));
-    expect(branch.indexOf('await mobileDurableOutbox.add(record)')).toBeLessThan(branch.indexOf('handoff?.release(true)'));
+    expect(branch.indexOf('await retainOutboxFile')).toBeLessThan(branch.indexOf(add));
+    expect(branch.indexOf(add)).toBeLessThan(branch.indexOf('handoff?.release(true)'));
     expect(branch).toContain('handoff?.release(committed)');
   });
 

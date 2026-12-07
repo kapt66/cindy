@@ -23,7 +23,7 @@ import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghos
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 import { isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
 import { pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
-import { getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
+import { getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, sessionHeaderRemoteApproval, type GhostHostUi } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
 import { parseGhostSecretCheck, type GhostSecretCheckDecl } from '@cindy/plugin-protocol';
 import { parseGhostAgentSettings, type GhostAgentSetting } from '@cindy/plugin-protocol';
@@ -217,6 +217,7 @@ const LEGACY_GHOST_SLOTS = [
   'library',
   'device-sync',
   'session-context',
+  'meka-p4',
   'pick',
   'preview',
   'skill',
@@ -2088,6 +2089,7 @@ export interface GhostManifest {
   sessionContext?: true;
   pick?: true;
   workspace?: true;
+  mekaP4?: true;
   /** @deprecated Retirement detection only. No runtime capability is granted. */
   iosSimulator?: true;
   /** 在系统文件管理器中定位本机文件或文件夹（不读内容、不回传路径）。 */
@@ -2207,6 +2209,7 @@ export interface InstalledGhost {
   approvedControlPoints?: GhostControlPointId[];
   /** Host receipt fact: tools declared `approval: "auto"` that the user confirmed in an install/update prompt. */
   approvedAutoTools?: string[];
+  approvedSessionHeaderActions?: string[];
   /** Independent Host consent for read-only project task observation. */
   observeCapabilityApproved?: true;
   /** Independent Host consent for reading companions: roster, live status, pending request summaries and latest reply. */
@@ -2336,6 +2339,7 @@ export function ghostContentKeys(manifest: GhostManifest): string[] {
   // skill 是信任面最高的内容(给主 Agent 灌指令),详情页必须如实露出。
   if (manifest.skill) keys.push('slotSkill');
   if (manifest.workspace === true) keys.push('slotWorkspace');
+  if (manifest.mekaP4 === true) keys.push('slotMekaP4');
   if (manifest.mcpr) keys.push('slotMcpr');
   if (manifest.reveal === true) keys.push('slotReveal');
   return keys;
@@ -2414,6 +2418,7 @@ export interface GhostPermissionItem {
     | 'skill'
     | 'reveal'
     | 'workspace'
+    | 'meka-p4'
     | 'mcpr'
     | 'live-screen'
     | 'executor'
@@ -2523,7 +2528,12 @@ export function getApprovedGhostHostUi(ghost: InstalledGhost): GhostHostUi | und
   const host = getPluginHostUi(ghost.manifest);
   if (!host) return;
   const projected = { ...host,
-    ...(host.contributions ? { contributions: host.contributions.filter(item => isHostUiPosition(item.position)) } : {}),
+    ...(host.contributions ? { contributions: host.contributions.filter(item => isHostUiPosition(item.position)).map(item => {
+      if (item.position !== 'session.header') return item;
+      const remote = sessionHeaderRemoteApproval(item);
+      const approved = remote && ghost.approvedSessionHeaderActions?.includes(JSON.stringify([remote.key, remote.detail]));
+      return approved ? item : { ...item, contexts: undefined };
+    }) } : {}),
     ...(host.capabilities ? { capabilities: host.capabilities.filter(capability => HOST_UI_CAPABILITIES.some(known => known === capability)) } : {}),
     ...(host.appearance ? { appearance: { ...host.appearance,
       ...(host.appearance.fields ? { fields: host.appearance.fields.filter(field => PLUGIN_APPEARANCE_FIELDS.some(known => known === field)) } : {}),
@@ -2531,6 +2541,13 @@ export function getApprovedGhostHostUi(ghost: InstalledGhost): GhostHostUi | und
   };
   return [projected.views, projected.contributions, projected.commands, projected.capabilities, projected.settings,
     projected.appearance?.fields, projected.appearance?.resources].some(items => items?.length) ? projected : undefined;
+}
+
+export function declaredSessionHeaderActions(manifest: GhostManifest) {
+  return (getPluginHostUi(manifest)?.contributions ?? []).flatMap(item => {
+    const approval = sessionHeaderRemoteApproval(item);
+    return approval ? [{ key: `ui:host:${approval.key}`, stamp: JSON.stringify([approval.key, approval.detail]) }] : [];
+  });
 }
 
 export function ghostPermissionProjectionFingerprint(manifest: GhostManifest): string {
@@ -2986,6 +3003,14 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
       kind: 'workspace',
       labelKey: 'workspace',
       detailKey: 'workspaceDetail',
+    });
+  }
+  if (manifest.mekaP4 === true) {
+    items.push({
+      key: 'meka-p4',
+      kind: 'meka-p4',
+      labelKey: 'mekaP4',
+      detailKey: 'mekaP4Detail',
     });
   }
   // live-screen:手机经远程桌面查看并操作插件提供的设备画面。需要 node 才生效。
@@ -3484,7 +3509,11 @@ export function diffInstalledGhostPermissionItems(
     };
     // Host declarations belong to the installed version, even when the legacy
     // page grant is absent and its UI resources are omitted from that baseline.
-    const previousItems = [...ghostHostUiPermissionItems(installed.manifest), ...ghostPermissionItems(previous)];
+    const approvedHeaderKeys = new Set(declaredSessionHeaderActions(installed.manifest)
+      .filter(item => installed.approvedSessionHeaderActions?.includes(item.stamp)).map(item => item.key));
+    const previousItems = [...ghostHostUiPermissionItems(installed.manifest)
+      .filter(item => !item.key.startsWith('ui:host:contribution:') || !item.key.endsWith(':remote') || approvedHeaderKeys.has(item.key)),
+      ...ghostPermissionItems(previous)];
     const diff = compareGhostPermissionItems(previous, next, previousItems);
     // Only the historical official GitHub installation keeps its PAT -> gh fingerprint
     // compatibility. Other installations must explicitly approve using the shared login.
@@ -4077,6 +4106,7 @@ const GHOST_MANIFEST_KNOWN_TOP_LEVEL_FIELDS = new Set([
   'library',
   'deviceSync',
   'sessionContext',
+  'mekaP4',
   'pick',
   'workspace',
   'iosSimulator',
@@ -4089,6 +4119,7 @@ const GHOST_MANIFEST_KNOWN_TOP_LEVEL_FIELDS = new Set([
 ]);
 
 const V3_BOOLEAN_CAPABILITY_FIELDS = [
+  'mekaP4',
   'notify',
   'badge',
   'confirm',
@@ -4121,6 +4152,7 @@ const V3_DECLARATION_TO_LEGACY_SLOT = [
 ] as const;
 
 const V3_BOOLEAN_TO_LEGACY_SLOT: Record<(typeof V3_BOOLEAN_CAPABILITY_FIELDS)[number], string> = {
+  mekaP4: 'meka-p4',
   notify: 'notify',
   badge: 'badge',
   confirm: 'confirm',
@@ -7726,6 +7758,7 @@ function validateGhostManifestInput(
       ...(slots.includes('session-context') ? { sessionContext: true as const } : {}),
       ...(slots.includes('pick') ? { pick: true as const } : {}),
       ...(slots.includes('workspace') ? { workspace: true as const } : {}),
+      ...(slots.includes('meka-p4') ? { mekaP4: true as const } : {}),
       ...(slots.includes('ios-simulator') ? { iosSimulator: true as const } : {}),
       ...(slots.includes('live-screen') ? { liveScreen: true as const } : {}),
       ...(setup !== undefined ? { setup } : {}),

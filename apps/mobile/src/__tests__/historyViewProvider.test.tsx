@@ -15,6 +15,7 @@ import {
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
   SHARED_TASK_CAPABILITY,
+  SHARED_TASK_DISCUSSION_MODE_CAPABILITY,
   isScopedPeer,
   sharedTaskHostPeer,
   type DeviceLinkClient,
@@ -73,6 +74,7 @@ import { acquireDeviceSendSlot, resetDeviceResponsivenessTracking, settleDeviceS
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { localNetworkStore, type NetworkState } from '../device-link/localNetworkStatus';
 import { remoteSessionStore, sessionPendingWrites } from '../session/remoteSessionStore';
+import { discussionChannels, subscribeDiscussionMode } from '../session/sessionDiscussion';
 import { getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteHistoryViews';
 import { normalizeRemoteMessages } from '../session/messageNormalize';
 import type { RemoteMessage, RemoteSession } from '../session/types';
@@ -157,6 +159,8 @@ const transport = vi.hoisted(() => {
     getStatus = () => this.status;
     getConnectionIssue = () => null;
     getConnectionEpoch = () => 1;
+    peerLinkGeneration = 1;
+    getPeerLinkGeneration = () => this.peerLinkGeneration;
     needsLinkRecovery = (_deviceId: string) => false;
     getReliableSendQueueDepth = () => 0;
     getPeerLinkSnapshots = (): ReturnType<DeviceLinkClient['getPeerLinkSnapshots']> => [];
@@ -2033,6 +2037,47 @@ describe('pending probe reply recovery', () => {
 });
 
 describe('Provider shared-task relay compatibility', () => {
+  it('refreshes a shared capability accept when the peer link generation changes on the same connection', async () => {
+    const client = transport.clients[0];
+    const peer = sharedTaskHostPeer('discussion-upgrade', 'host');
+    client.openLink.mockResolvedValueOnce(accepted([SHARED_TASK_CAPABILITY]));
+    await act(async () => {
+      expect((await context.openLink(peer)).capabilities).toEqual([SHARED_TASK_CAPABILITY]);
+      await context.openLink(peer);
+    });
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+    client.peerLinkGeneration += 1;
+    client.openLink.mockResolvedValueOnce(accepted([SHARED_TASK_CAPABILITY, SHARED_TASK_DISCUSSION_MODE_CAPABILITY]));
+    await act(async () => {
+      expect((await context.openLink(peer)).capabilities).toContain(SHARED_TASK_DISCUSSION_MODE_CAPABILITY);
+    });
+    expect(client.openLink).toHaveBeenCalledTimes(2);
+  });
+
+  it('negotiates discussion for the shared peer and delivers discussion pushes', async () => {
+    const client = transport.clients[0];
+    const peer = sharedTaskHostPeer('discussion-task', 'host');
+    const notify = vi.fn();
+    const off = subscribeDiscussionMode(notify);
+    const message = { id: 'discussion-row', clientId: 'discussion-row', sessionId: 'discussion-task',
+      role: 'human_chat', content: { kind: 'message', text: 'Update', author: { displayName: 'Lin' } },
+      createdAt: '2026-12-01T10:00:00Z', toolUseId: null, agentMeta: null };
+    try {
+      client.openLink.mockResolvedValue(accepted([SHARED_TASK_CAPABILITY, SHARED_TASK_DISCUSSION_MODE_CAPABILITY]));
+      await act(async () => { await context.openLink(peer); });
+      expect(client.openLink).toHaveBeenCalledWith(peer,
+        expect.objectContaining({ capabilities: expect.arrayContaining([SHARED_TASK_DISCUSSION_MODE_CAPABILITY]) }));
+      const push = (channel: string, payload: object) => client.frame({
+        v: 1, kind: 'push', src: peer, dst: 'mobile', payload: { channel, payload },
+      } as Parameters<typeof client.frame>[0]);
+      await act(async () => {
+        push(discussionChannels.modeChanged, { sessionId: message.sessionId, mode: 'group', executorRoleName: 'AI' });
+        push('local-db:messages:changed', { sessionId: message.sessionId, message });
+      });
+      expect(notify).toHaveBeenCalledWith(peer, message.sessionId, { mode: 'group', executorRoleName: 'AI' });
+      expect(remoteSessionStore.getMessages(message.sessionId)).toContainEqual(expect.objectContaining(message));
+    } finally { off(); }
+  });
   // PR #8182: a healthy official connection must keep serving a shared task
   // when the selected same-account relay disconnects or removes this phone.
   it('keeps shared requests, subscriptions and scoped UI online while the primary relay is stopped', async () => {

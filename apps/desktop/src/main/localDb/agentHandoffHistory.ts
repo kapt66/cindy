@@ -93,7 +93,8 @@ async function readHistoryPage(
     AND json_valid(${messages.agentMeta}) THEN CASE
       WHEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') IN ('scheduled-continuation', 'delegated-continuation')
       THEN 0 ELSE 1 END ELSE 1 END`;
-  const scope = and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), afterClear, afterWatermark,
+  const scope = and(eq(messages.sessionId, sessionId), sql`${messages.role} <> 'human_chat'`,
+    isNull(messages.rewindAt), afterClear, afterWatermark,
     before && or(lt(messages.createdAt, before.createdAt),
       and(eq(messages.createdAt, before.createdAt), lt(messageRowid, before.rowid))));
   const replayRoleFilter = inArray(messages.role, ['user', 'assistant', 'thinking', 'tool_use', 'tool_result', 'error', 'ask_user', 'plan_review']);

@@ -1,4 +1,5 @@
 import { readChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
+import { DiscussionModeChangedError, guardedDiscussionAgentSend } from "./sessionDiscussion";
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Alert, AppState } from "react-native";
@@ -394,16 +395,13 @@ export function MobileOutboxBridge() {
         endOutboxBackgroundSend(record);
       },
       enqueue: async (r, preSend, onRequestWritten) => {
-        const projection = await maker(r, preSend ? { preSend, onRequestWritten } : undefined).input.enqueue(
-          r.item.sessionId,
-          r.prepared!,
-          {
-            sendAtMs: r.sendAtMs,
-            ...(r.clearBoundaryMs !== undefined
-              ? { expectedClearBoundaryMs: r.clearBoundaryMs }
-              : {}),
-          },
-        );
+        const send = (discussionGuard?: () => void) => maker(r, preSend ? { preSend, onRequestWritten } : undefined)
+          .input.enqueue(r.item.sessionId, r.prepared!, {
+          sendAtMs: r.sendAtMs,
+          ...(r.clearBoundaryMs !== undefined ? { expectedClearBoundaryMs: r.clearBoundaryMs } : {}),
+        }, discussionGuard);
+        const projection = r.requireDiscussionAgentMode
+          ? await guardedDiscussionAgentSend(latest.current.link, r.deviceId, r.item.sessionId, send) : await send();
         endOutboxBackgroundSend(r);
         // An automatic first-message delivery must not undo a later archive.
         if (r.creation) return projection;
@@ -493,8 +491,9 @@ export function MobileOutboxBridge() {
         isAutoRecoveringRemoteError(error) ||
         (error instanceof MobileSessionReferenceError &&
           error.code === "SESSION_REFERENCE_OFFLINE"),
-      describe: formatRemoteError,
-      isEnqueueRefusal: (error) => describeOutboxEnqueueRefusal(error) !== undefined,
+      describe: error => error instanceof DiscussionModeChangedError
+        ? i18n.t('sharedTask.discussion.modeUnavailable') : formatRemoteError(error),
+      isEnqueueRefusal: (error) => error instanceof DiscussionModeChangedError || describeOutboxEnqueueRefusal(error) !== undefined,
       confirmationMessage: i18n.t("session.outbox.confirmationRequired"),
       clearedMessage: i18n.t("session.outbox.taskCleared"),
     });

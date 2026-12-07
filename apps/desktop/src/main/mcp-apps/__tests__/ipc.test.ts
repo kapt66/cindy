@@ -13,6 +13,8 @@ import type { AppServerConfig } from '../connection.js';
 import type { GhostHostUi } from '@cindy/plugin-protocol';
 import path from 'node:path';
 import { configurePluginSettings } from '../../app-settings/plugins.js';
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import { MCP_APPS_INVOKE } from '../../../shared/mcpApps.js';
 const state = vi.hoisted(() => ({
   owner: null as object | null,
   userData: '',
@@ -197,6 +199,41 @@ beforeEach(() => {
   registerMcpAppsIpc(async () => {}, request);
 });
 describe('MCP App persistence and IPC wiring', () => {
+  it('dispatches only scoped PSB and shared guest header actions with current authority', async () => {
+    const contexts: Array<'psb-remote' | 'shared-guest'> = ['psb-remote', 'shared-guest'];
+    const contribution = { id: 'run', title: 'Run', position: 'session.header', tool: 'apply', contexts };
+    state.plugin = { host: { contributions: [contribution] },
+      config: { id: 'plugin', url: '', transport: 'in-process', plugin: { assertCurrent() {} } as AppServerConfig['plugin'] } };
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    const action = { op: 'plugin-action', instanceId: 'demo', id: 'run' };
+    state.session.remoteHostId = 'psb:remote';
+    await state.handle!(event, 'task', action);
+    expect(state.action.mock.lastCall?.[4]).toEqual({ cindy_ui: { sessionId: 'task' } });
+    expect(state.action.mock.lastCall?.[2].psbHeader).toEqual({ remoteHostId: 'psb:remote' });
+    state.session.remoteHostId = 'ssh:remote';
+    await expect(state.action.mock.lastCall?.[2].assertCurrent()).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+    await expect(state.handle!(event, 'task', action)).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+    state.session.remoteHostId = null;
+    const deviceId = sharedTaskHostPeer('share', 'host');
+    state.invoke.mockResolvedValueOnce({ ok: true, result: 'from-host' });
+    await expect(state.handle!(event, 'task', { ...action, deviceId })).resolves.toBe('from-host');
+    expect(state.invoke).toHaveBeenCalledWith(deviceId, MCP_APPS_INVOKE, ['task', action], expect.anything());
+    let live = true;
+    state.remote = { controllerDeviceId: 'guest', sharedTask: { author: { sessionId: 'task' }, isCurrent: () => live,
+      authorize: (op: string) => op === 'input.send' } };
+    await expect(state.handle!({}, 'other', action)).rejects.toThrow('PERMISSION_DENIED');
+    await state.handle!({}, 'task', action);
+    const verify = state.action.mock.lastCall?.[2].assertCurrent;
+    expect(state.action.mock.lastCall?.[0]).toBe('device:guest');
+    expect(state.action.mock.lastCall?.[2].psbHeader).toBeUndefined();
+    expect(state.action.mock.lastCall?.[4]).toEqual({});
+    live = false;
+    await expect(verify()).rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+    live = true;
+    contexts.splice(1, 1);
+    await expect(state.handle!({}, 'task', action)).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+    expect(state.action).toHaveBeenCalledTimes(2);
+  });
   // Unit: dynamic labels never carry new authority. Main accepts only IDs in
   // this caller's currently published collection and retains the declared tool.
   it('dispatches only visible enabled items from a declared dynamic action', async () => {

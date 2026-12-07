@@ -481,6 +481,13 @@ export function decodeRemoteErrorMessage(msg: string): string {
 
 /** Keep known codes for the banner's active locale; retain unknown-code fallback behavior. */
 export function remoteErrorMessageForBanner(error: unknown): string {
+  if (isDiscussionModeConflict(error)) {
+    return i18n.t('sessionCollab.modeChangedRetry', {
+      defaultValue: (i18n.resolvedLanguage ?? i18n.language).startsWith('zh')
+        ? '会话已切换为团队群聊，请重新发送。'
+        : 'The session is now in team chat mode. Send the message again.',
+    });
+  }
   const msg = error instanceof Error ? error.message : String(error);
   // A Host refusal while a Cindy desktop app uses its data: the banner reads no key from it, so
   // say why and what to do here, in the window's language (the Host's own sentence is not shown).
@@ -2095,6 +2102,10 @@ function isRemoteInputStateUnavailableError(error: unknown): boolean {
 
 function isRemoteInputPreparationSupersededError(error: unknown): boolean {
   return formatRemoteError(error).includes('REMOTE_OPTIMISTIC_INPUT_SUPERSEDED');
+}
+
+function isDiscussionModeConflict(error: unknown): boolean {
+  return formatRemoteError(error).includes('DISCUSSION_MODE_CHANGED:');
 }
 
 function isRemoteInputClearBoundaryError(error: unknown): boolean {
@@ -13370,6 +13381,7 @@ async function dispatchRemoteOptimisticSend(
     return { kind: 'accepted' };
   } catch (error) {
     if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
+    if (isDiscussionModeConflict(error)) return { kind: 'failed', error };
     if (isRemoteInputPreparationSupersededError(error)) {
       // The host invalidated the input while it was being prepared (for
       // example, a remote clear advanced the coordinator generation). This

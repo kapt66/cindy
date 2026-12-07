@@ -1097,14 +1097,6 @@ Codex Subagent 的可选扩展调配开关。默认关闭以保留 Codex 原生 
 
 伙伴语音设置的合成语速；按伙伴保存，通话朗读、消息朗读和试听共用。区别于播放器倍速和语音输入停顿时间。
 
-### Submission flow
-
-2026-12-01 Meka 提交流程卡新增的卡面文案（`mekaSubmitFlow.cardLabel` 等）。12 locale 现有译法一致，但尚未经用户/设计裁决，故为 proposed。只指「一次提交从开始到回执的过程」；不要与插件市场/工单的「提交」（submit / submission 作为动作或记录）混用。
-
-### Submission receipt
-
-2026-12-01 Meka 提交流程卡结束后的历史静态卡标题（`mekaSubmitFlow.receiptTitle`）。12 locale 现有译法一致，尚未裁决，故为 proposed。指「本次提交的结果回执卡」，不是财务收据（invoice/receipt），也不是通知里的「已收到」（received）；不要用这两个概念替换本词。
-
 ### Header
 
 任务 PR/MR 关联展示的顶栏。沿用 ccAgent.gitContext.pr.manage.pin/hint 的既有译法；区别于系统窗口标题栏。

@@ -1,4 +1,5 @@
 import { hasVoiceCallContent, readVoiceCallRecord, type VoiceCallRecord } from '@cindy/maker-shared/voice-call-record';
+import { readHumanChat } from './sessionDiscussion';
 import {
   answerKey,
   classifyAskUserCard,
@@ -383,6 +384,13 @@ export function normalizeRemoteMessages(
   const result: NormalizedRemoteMessage[] = [];
   for (const message of ordered) {
     if (message.role === 'tool_result') continue;
+    if (message.role === 'human_chat') {
+      const discussion = readHumanChat(message.content);
+      result.push({ key: messageNormalizeKey(message), source: message, kind: 'system', role: message.role,
+        label: message.role, body: discussion.kind === 'message' ? discussion.text : '', createdAt: message.createdAt,
+        align: 'agent' });
+      continue;
+    }
     if (message.role === 'assistant') {
       const call = readVoiceCallRecord(message.agentMeta?.voiceCall);
       if (call) {

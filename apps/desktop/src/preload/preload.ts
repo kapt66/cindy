@@ -1,3 +1,5 @@
+import { MEKA_COLLAB_IPC, type MekaCollabInvoke } from '../shared/mekaCollabIpc';
+import { SESSION_DISCUSSION_IPC, type SessionDiscussionMode, type SessionDiscussionPost } from '../shared/sessionDiscussionMode';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
@@ -96,13 +98,6 @@ import { MEKA_LOCAL_WORKSPACE_VCS_CANCEL_CHANNEL, MEKA_LOCAL_WORKSPACE_VCS_CHANN
 import {
   MEKA_WORKSPACE_GIT_REVIEW_PREVIEW, type MekaWorkspaceGitReviewRequest, type MekaWorkspaceGitReviewPreview,
 } from '../shared/meka-workspace-git-review';
-import {
-  MEKA_HOST_SUBMIT_ACTION_CHANNEL, MEKA_HOST_SUBMIT_GET_CHANNEL,
-  MEKA_HOST_SUBMIT_LOG_EVENT, MEKA_HOST_SUBMIT_RECEIPTS_CHANNEL, MEKA_HOST_SUBMIT_UPDATED_EVENT,
-  type MekaHostSubmitActionInput, type MekaHostSubmitActionResult, type MekaHostSubmitGetInput,
-  type MekaHostSubmitLogPayload, type MekaHostSubmitReceiptsInput, type MekaHostSubmitReceiptsResult,
-  type MekaHostSubmitUpdatedPayload, type MekaSubmitStatusResult,
-} from '../shared/mekaHostSubmit';
 import {
   LOGIN_ITEM_GET_CHANNEL,
   LOGIN_ITEM_SET_CHANNEL,
@@ -1233,6 +1228,9 @@ const fanOutDeviceLinkPresenceChanged = createIpcFanOut('device-link:presence-ch
 const fanOutDeviceLinkStatusChanged = createIpcFanOut('device-link:status-changed');
 const fanOutDeviceLinkConnectionIssue = createIpcFanOut('device-link:connection-issue');
 const fanOutDeviceLinkRemotePush = createIpcFanOut('device-link:remote-push');
+const fanOutDiscussionModeChanged = createIpcFanOut(SESSION_DISCUSSION_IPC.modeChanged);
+const fanOutMekaPendingInvites = createIpcFanOut(MEKA_COLLAB_IPC.pendingInvitesUpdated);
+const fanOutMekaCollabAvailability = createIpcFanOut('meka-collab:availability-changed');
 const fanOutDeviceLinkControlledState = createIpcFanOut('device-link:controlled-state');
 const fanOutDeviceLinkAccessRevoked = createIpcFanOut('device-link:access-revoked');
 const fanOutDeviceLinkControlTargetChanged = createIpcFanOut('device-link:control-target-changed');
@@ -2068,8 +2066,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onLibraryReplaced: fanOutGhostLibraryReplaced,
     onPreviewMedia: fanOutGhostPreviewMedia,
     onCardUpdated: fanOutGhostCardUpdated,
-    getMekaSubmitScope: (sessionId: string, callId: string): Promise<import('../shared/mekaSubmitScope').MekaSubmitScope | null> =>
-      ipcRenderer.invoke('ghosts:meka-submit:scope', sessionId, callId),
     onSessionActivity: fanOutGhostSessionActivity,
     onUserMessageBlocked: fanOutGhostMessageBlocked,
     onUserMessageRewritten: fanOutGhostMessageRewritten,
@@ -5113,28 +5109,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     preview: (input: MekaWorkspaceGitReviewRequest): Promise<MekaWorkspaceGitReviewPreview> =>
       ipcRenderer.invoke(MEKA_WORKSPACE_GIT_REVIEW_PREVIEW, input),
   },
-  mekaHostSubmit: {
-    get: (input: MekaHostSubmitGetInput & { ownerGeneration: number }): Promise<MekaSubmitStatusResult> =>
-      ipcRenderer.invoke(MEKA_HOST_SUBMIT_GET_CHANNEL, input),
-    receipts: (input: MekaHostSubmitReceiptsInput): Promise<MekaHostSubmitReceiptsResult> =>
-      ipcRenderer.invoke(MEKA_HOST_SUBMIT_RECEIPTS_CHANNEL, input),
-    action: (input: MekaHostSubmitActionInput & { sessionId: string; ownerGeneration: number }): Promise<MekaHostSubmitActionResult> =>
-      ipcRenderer.invoke(MEKA_HOST_SUBMIT_ACTION_CHANNEL, input),
-    onUpdated: (listener: (payload: MekaHostSubmitUpdatedPayload & { ownerStamp: DataOwnerPushStamp }) => void): (() => void) => {
-      const wrapped = (_event: unknown, payload: MekaHostSubmitUpdatedPayload & { ownerStamp: DataOwnerPushStamp }) => {
-        if (payload?.run && isDataOwnerPushStamp(payload.ownerStamp)) listener(payload);
-      };
-      ipcRenderer.on(MEKA_HOST_SUBMIT_UPDATED_EVENT, wrapped);
-      return () => ipcRenderer.removeListener(MEKA_HOST_SUBMIT_UPDATED_EVENT, wrapped);
-    },
-    onLog: (listener: (payload: MekaHostSubmitLogPayload & { ownerStamp: DataOwnerPushStamp }) => void): (() => void) => {
-      const wrapped = (_event: unknown, payload: MekaHostSubmitLogPayload & { ownerStamp: DataOwnerPushStamp }) => {
-        if (payload?.line && isDataOwnerPushStamp(payload.ownerStamp)) listener(payload);
-      };
-      ipcRenderer.on(MEKA_HOST_SUBMIT_LOG_EVENT, wrapped);
-      return () => ipcRenderer.removeListener(MEKA_HOST_SUBMIT_LOG_EVENT, wrapped);
-    },
-  },
   mekaModelFilters: {
     readForSession: (): Promise<MekaModelFilterSelection | null> => ipcRenderer.invoke(MEKA_MODEL_FILTER_READ_IPC),
   },
@@ -7339,6 +7313,33 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // ── chat-data-localization (M-FE2)：本地 SQLite IPC 桥接 ──
   // 所有 db 操作 main 独占；renderer 仅通过这里间接访问。
+  mekaCollab: {
+    getSession: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.getSession, ...args),
+    listPeople: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.listPeople, ...args),
+    invite: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.invite, ...args),
+    setInviteLink: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.setInviteLink, ...args),
+    removeCollaborator: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.removeCollaborator, ...args),
+    listPendingInvites: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.listPendingInvites, ...args),
+    respondInvite: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.respondInvite, ...args),
+    joinLink: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.joinLink, ...args),
+    onPendingInvitesUpdated: fanOutMekaPendingInvites,
+    getAvailability: (): Promise<boolean> => ipcRenderer.invoke('meka-collab:availability'),
+    onAvailabilityChanged: (listener: (available: boolean) => void) => fanOutMekaCollabAvailability(available => {
+      if (typeof available === 'boolean') listener(available);
+    }),
+  } satisfies MekaCollabInvoke & {
+    onPendingInvitesUpdated: typeof fanOutMekaPendingInvites;
+    getAvailability(): Promise<boolean>;
+    onAvailabilityChanged(listener: (available: boolean) => void): () => void;
+  },
+  sessionDiscussion: {
+    getMode: (sessionId: string) => ipcRenderer.invoke(SESSION_DISCUSSION_IPC.getMode, sessionId),
+    setMode: (sessionId: string, mode: SessionDiscussionMode, expectedOwnerGeneration?: number) =>
+      ipcRenderer.invoke(SESSION_DISCUSSION_IPC.setMode, sessionId, mode, expectedOwnerGeneration),
+    post: (sessionId: string, payload: SessionDiscussionPost) =>
+      ipcRenderer.invoke(SESSION_DISCUSSION_IPC.post, sessionId, payload),
+    onModeChanged: fanOutDiscussionModeChanged,
+  },
   localDb: {
     onRuntimeCorruption: (callback: (stamp: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void) =>
       fanOutLocalDbRuntimeCorruption((data) => {
@@ -7893,6 +7894,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       /** Broadcast: main 端创建消息后通知 (e.g. feishu /ctr 接管路径写库时)。
        *  renderer 用这个触发 makerChatStore push 到 in-memory state。 */
       onCreated: createIpcFanOut('local-db:messages:created'),
+      onChanged: createIpcFanOut('local-db:messages:changed'),
       /** Broadcast:一条 user / assistant 消息内容已从本地会话删除。 */
       onDeleted: createIpcFanOut('local-db:messages:deleted'),
       /** Broadcast: terminal error 行落库后,renderer 把该会话 historyLoaded 置 false,

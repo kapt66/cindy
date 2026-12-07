@@ -19,7 +19,6 @@ import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess';
 import { PluginInvocations } from '../../plugin-usage/invocations';
 import { writeTestCindyPackage } from './cindyPackageFixture';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
-import { GhostCardService } from '../cardService';
 
 function fakeGhost(overrides: Partial<InstalledGhost> = {}): InstalledGhost {
   return {
@@ -258,43 +257,6 @@ describe('images shown to the model', () => {
 });
 
 describe('caller cancellation', () => {
-  it('cancels only the stopped Meka wait and rejects its late result and renewed wait after a new submit', async () => {
-    const mekaGhost = fakeGhost();
-    mekaGhost.manifest = { ...mekaGhost.manifest, id: 'meka-submit', tools: [{ name: 'submit', description: 'Submit' }] };
-    const { dispatcher } = makeHarness({ ghost: mekaGhost });
-    const mekaCards = new GhostCardService({
-      hasCardSlot: () => true, sanitize: html => ({ ok: true, html }), persist: async () => {}, broadcast: () => {},
-    });
-    const mekaGhostId = 'meka-submit';
-    const mekaStart = (callId: string, sessionId: string) => {
-      mekaCards.registerCall(callId, {
-        ghostId: mekaGhostId, tool: 'submit', toolUseId: null, mekaSubmitModelCall: true,
-        sessionId, sessionInstanceId: sessionId + '-instance', remoteHostId: null,
-      });
-      return dispatcher.callGhostTool({ ghostId: mekaGhostId, tool: 'submit', args: {}, callId, sessionId });
-    };
-    const mekaWait = (callId: string, runId: string) => mekaCards.registerMekaSubmitWait(mekaGhostId, { callId, runId },
-      (source, task) => !!dispatcher.getPendingCallSignal(mekaGhostId, source) &&
-        dispatcher.getPendingCallSessionId(mekaGhostId, source) === task);
-    const mekaStopped = mekaStart('old-call', 'task');
-    const mekaOther = mekaStart('other-call', 'other-task');
-    expect(mekaWait('old-call', 'old-run').ok).toBe(true);
-    expect(mekaWait('other-call', 'other-run').ok).toBe(true);
-    dispatcher.cancelSessionCalls('task');
-    await expect(mekaStopped).resolves.toMatchObject({ ok: false, errorCode: 'CANCELLED' });
-    const mekaNext = mekaStart('new-call', 'task');
-    expect(mekaWait('old-call', 'old-run').ok).toBe(false);
-    expect(mekaWait('old-call', 'new-run').ok).toBe(false);
-    expect(mekaWait('new-call', 'new-run').ok).toBe(true);
-    expect(dispatcher.handleToolResult(mekaGhostId, { callId: 'old-call', ok: true, result: 'stopped' }).accepted).toBe(false);
-    expect(dispatcher.getPendingCallSignal(mekaGhostId, 'other-call')?.aborted).toBe(false);
-    dispatcher.handleToolResult(mekaGhostId, { callId: 'new-call', ok: true, result: 'new' });
-    dispatcher.handleToolResult(mekaGhostId, { callId: 'other-call', ok: true, result: 'other' });
-    await expect(Promise.all([mekaNext, mekaOther])).resolves.toEqual([
-      { ok: true, result: 'new' }, { ok: true, result: 'other' },
-    ]);
-  });
-
   it('Host Stop affects only opted-in calls in that session, preserving legacy calls', async () => {
     const h = makeHarness();
     const stopped = h.dispatcher.callGhostTool({ ...CALL, callId: 'stopped', sessionId: 'session-a' });
@@ -378,71 +340,6 @@ describe('caller cancellation', () => {
     expect(h.dispatcher.getPendingCallSignal('art', 'late-bind')).toBeNull();
     expect(await pending).toMatchObject({ ok: false, errorCode: 'CANCELLED', message: 'Plugin tool call cancelled' });
     expect(h.dispatcher.pendingCount()).toBe(0);
-  });
-});
-
-// Regression: plugin PSB reads are authorized by `getMekaPsbModelCallSignal` only, and
-// that signal comes from this dispatcher's pending table (wired as `getModelCallSignal`
-// in cindy-brain/index.ts). meka-psb/__tests__/mekaPsbPluginAccess.test.ts injects a fake
-// signal, so a regression that grants it to an unflagged call, a call without an owning
-// session, or a call belonging to another plugin would not be caught there.
-// Rule: docs/dev-rules/meka-psb-host-access.md「每单还要求同一物理实例的在途本机模型调用」;
-// ghost.ts sets `mekaPsbModelCall` only for local, non-pageCall/non-hostCaller/non-remote
-// submit/call_tool calls. Minimal failing input: any of the three gates below returning a
-// live signal lets an unauthorized plugin call read PSB submissions. tier: unit (pure DI,
-// no Electron); measured: this file 86 tests in 2.6s locally.
-describe('Meka model-call authorization signal', () => {
-  const PSB_GHOST = fakeGhost({
-    manifest: {
-      ...fakeGhost().manifest,
-      id: 'meka-psb-tools',
-      tools: [{ name: 'call_tool', description: '分派' }],
-    },
-    dir: '/fake/brain/meka-psb-tools',
-  });
-  const MODEL_CALL = { ghostId: 'meka-psb-tools', tool: 'call_tool', args: {} };
-
-  it('authorizes only while the flagged, session-bound call is in flight, then revokes it', async () => {
-    const h = makeHarness({ ghost: PSB_GHOST });
-    const pending = h.dispatcher.callGhostTool({
-      ...MODEL_CALL, callId: 'psb-call', sessionId: 'task-1', mekaPsbModelCall: true,
-    });
-    const signal = h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call');
-    expect(signal).not.toBeNull();
-    expect(signal).toBe(h.dispatcher.getPendingCallSignal('meka-psb-tools', 'psb-call'));
-    h.dispatcher.cancelSessionCalls('task-1');
-    await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'CANCELLED' });
-    expect(signal!.aborted).toBe(true);
-    expect(h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call')).toBeNull();
-  });
-
-  it('does not authorize the same call for another plugin id', async () => {
-    const h = makeHarness({ ghost: PSB_GHOST });
-    const pending = h.dispatcher.callGhostTool({
-      ...MODEL_CALL, callId: 'psb-call', sessionId: 'task-1', mekaPsbModelCall: true,
-    });
-    expect(h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call')).not.toBeNull();
-    expect(h.dispatcher.getMekaPsbModelCallSignal('other-plugin', 'psb-call')).toBeNull();
-    h.dispatcher.handleToolResult('meka-psb-tools', { callId: 'psb-call', ok: true, result: 'ok' });
-    await expect(pending).resolves.toEqual({ ok: true, result: 'ok' });
-  });
-
-  it('does not authorize an in-flight call dispatched without the model-call flag', async () => {
-    const h = makeHarness({ ghost: PSB_GHOST });
-    const pending = h.dispatcher.callGhostTool({ ...MODEL_CALL, callId: 'psb-call', sessionId: 'task-1' });
-    expect(h.dispatcher.getPendingCallSignal('meka-psb-tools', 'psb-call')).not.toBeNull();
-    expect(h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call')).toBeNull();
-    h.dispatcher.handleToolResult('meka-psb-tools', { callId: 'psb-call', ok: true, result: 'ok' });
-    await expect(pending).resolves.toEqual({ ok: true, result: 'ok' });
-  });
-
-  it('does not authorize a flagged call that has no owning session', async () => {
-    const h = makeHarness({ ghost: PSB_GHOST });
-    const pending = h.dispatcher.callGhostTool({ ...MODEL_CALL, callId: 'psb-call', mekaPsbModelCall: true });
-    expect(h.dispatcher.getPendingCallSignal('meka-psb-tools', 'psb-call')).not.toBeNull();
-    expect(h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call')).toBeNull();
-    h.dispatcher.handleToolResult('meka-psb-tools', { callId: 'psb-call', ok: true, result: 'ok' });
-    await expect(pending).resolves.toEqual({ ok: true, result: 'ok' });
   });
 });
 

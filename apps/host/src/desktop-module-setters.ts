@@ -43,7 +43,6 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/cindy-brain/ghostSetupCoordinator.ts#initGhostSetupCoordinator': { status: 'pending', reason: 'Plugin batch (release table row 33)' },
   'apps/desktop/src/main/cindy-brain/ghostSetupInteractionBridge.ts#initGhostSetupInteractionBridge': { status: 'pending', reason: 'Plugin batch (release table row 33)' },
   'apps/desktop/src/main/cindy-brain/ghostSnapshotCapability.ts#configureGhostSnapshotProcess': { status: 'bound', where: 'apps/host/src/main.ts' },
-  'apps/desktop/src/main/cindy-brain/mekaSubmitApproval.ts#bindMekaExecutorDispatch': { status: 'internal', reason: 'Called by the shared plugin pipe dispatcher (cindy-brain/pipeDispatcher.ts) when a Meka submit card dispatches; the Host runs no Meka submit flow.' },
   'apps/desktop/src/main/cindy-brain/pluginHarnesses.ts#configurePluginHarnessRegistry': { status: 'bound', where: 'apps/host/src/plugins/runtime.ts' },
   'apps/desktop/src/main/cindy-brain/pluginTaskPrefsStore.ts#setPluginTaskConfigValidator': { status: 'pending', reason: 'Plugin batch (release table row 33): ghosts-ipc-service.ts projects task preferences read-only; validation belongs to the Host write path.' },
   'apps/desktop/src/main/cindy-brain/startupGhostTool.ts#registerStartupGhostToolTarget': { status: 'internal', reason: 'The task gateway fills its weak startup tool lookup as it builds a Desktop task catalog (mcp-integrations/ghost.ts); there is no Host port to bind.' },

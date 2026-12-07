@@ -128,45 +128,6 @@ const CUSTOM_ID = 'MJ::JOB::upsample::1::0f3a2b1c-4d5e-6f70-8a9b-0c1d2e3f4a5b';
 // 假时钟 1000 → 36 进制 'rs':派发器铸的衍生卡位。
 const SPAWN_ID = 'call-abc::sprs';
 
-it('does not deliver a Meka confirmation invalidated while the request was being prepared', async () => {
-  let mekaFinish!: (prepared: { isCurrent(): boolean; record(): void }) => void;
-  const mekaRecord = vi.fn();
-  const prepareMekaSubmitAction = vi.fn(() => new Promise<{ isCurrent(): boolean; record(): void }>(resolve => {
-    mekaFinish = resolve;
-  }));
-  const { dispatcher, sendToGhost } = makeDispatcher({
-    prepareMekaSubmitAction, resolveLiveInfo: () => ({ ghostId: 'cindy-mivo', sessionId: 'task' }),
-  });
-  const mekaClick = dispatcher.dispatch(CALL_ID, 'm48a3089f:cx:0123456789abcdef');
-  await Promise.resolve();
-  expect(prepareMekaSubmitAction).toHaveBeenCalledOnce();
-  mekaFinish({ isCurrent: () => false, record: mekaRecord });
-  await expect(mekaClick).resolves.toMatchObject({ ok: false, reason: 'meka-submit-confirmation-stale' });
-  expect(sendToGhost).not.toHaveBeenCalled();
-  expect(mekaRecord).not.toHaveBeenCalled();
-});
-
-it('delivers a declarative Meka flow action without minting a spawn card', async () => {
-  const mekaRecord = vi.fn();
-  const prepareMekaSubmitAction = vi.fn(async () => ({ isCurrent: () => true, record: mekaRecord }));
-  const { dispatcher, sendToGhost, reopenForAction } = makeDispatcher({
-    prepareMekaSubmitAction,
-    isMekaFlowCall: () => true,
-    resolveLiveInfo: () => ({ ghostId: 'cindy-mivo', sessionId: 'task' }),
-  });
-  await expect(dispatcher.dispatch(CALL_ID, 'm48a3089f:continue:r2', '  保留  ')).resolves.toEqual({ ok: true });
-  expect(prepareMekaSubmitAction).toHaveBeenCalledWith(
-    expect.objectContaining({ manifest: expect.objectContaining({ id: 'cindy-mivo' }) }),
-    CALL_ID, 'task', 'm48a3089f:continue:r2',
-  );
-  expect(sendToGhost).toHaveBeenCalledWith('cindy-mivo', expect.objectContaining({
-    type: 'event', name: 'card-action', callId: CALL_ID, spawnCallId: CALL_ID, prompt: '保留',
-  }));
-  expect(mekaRecord).toHaveBeenCalledOnce();
-  expect(reopenForAction).toHaveBeenCalledWith(CALL_ID, { ghostId: 'cindy-mivo', sessionId: 'task' });
-  expect(reopenForAction).not.toHaveBeenCalledWith(SPAWN_ID, expect.anything());
-});
-
 describe('cardActionDispatch · 载荷校验', () => {
   it('callId 缺失/空/超长、actionId 非法一律拒,不投递', async () => {
     const { dispatcher, sendToGhost } = makeDispatcher();

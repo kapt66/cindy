@@ -8,6 +8,10 @@ const source = readFileSync(
 );
 
 describe('ghost card iframe canvas styling', () => {
+  it('measures overflow on ordinary persisted cards and uses the body rect for forms and previews', () => {
+    expect(source).toContain('rectHeight > 0 ? (formFields || !persistHeight ? rectHeight : body.scrollHeight) : body.scrollHeight');
+  });
+
   it('removes frame chrome without forcing a background onto transparent cards', () => {
     expect(source).toContain("border: 'none'");
     expect(source).toContain("outline: 'none'");

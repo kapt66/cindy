@@ -1,6 +1,7 @@
-import { sharedTaskGuestPeer } from '@cindy/device-link';
+import { SHARED_TASK_DISCUSSION_MODE_CAPABILITY, sharedTaskGuestPeer } from '@cindy/device-link';
+import { getDeviceLinkInvokeContext } from '../invoke-context';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PLUGIN_OAUTH_CHANNEL, PROTOCOL_VERSION, SHARED_TASK_CAPABILITY, type SharedTaskDetail } from '@cindy/device-link';
+import { PLUGIN_OAUTH_CHANNEL, PROTOCOL_VERSION, SHARED_TASK_CAPABILITY, type LinkAcceptPayload, type OutboundSendGuard, type SharedTaskDetail } from '@cindy/device-link';
 
 vi.mock('electron', () => ({
   app: { getAppPath: () => '/tmp/cindy-test/app', getPath: () => '/tmp/cindy-test', getVersion: () => 'test' },
@@ -17,6 +18,8 @@ import { SharedTaskHost } from '../sharedTaskHost';
 import { setSharedTaskDispatchHost } from '../sharedTaskDispatch';
 import type { SharedTaskJournalEntry } from '../../localDb/sharedTasks';
 import * as pluginOauthRuntime from '../../plugin-oauth/runtime';
+import { tapWindowBroadcast } from '../broadcast-tap';
+import { readBotAuthorizationCard } from '../../../shared/botAuthorization';
 
 const peer = sharedTaskGuestPeer('sharedTask', 'member', 'phone');
 const read = { channel: 'local-db:messages:list', args: ['task'] };
@@ -26,11 +29,37 @@ let host: SharedTaskHost;
 const api = { create: vi.fn(), list: vi.fn(), get: vi.fn(), invite: vi.fn(), join: vi.fn(), remove: vi.fn(), leave: vi.fn(), close: vi.fn() };
 
 function client() {
+  let generation = 0;
+  let accepted: string | undefined;
+  type Frame = [dst: string, channel: string, payload: unknown, ownerStamp?: unknown, guard?: OutboundSendGuard];
+  const queued: Frame[] = [];
   return {
-    getStatus: vi.fn(() => 'online'), getConnectionEpoch: vi.fn(() => 1), getPeerLinkGeneration: vi.fn(() => 1),
-    getReliableSendQueueDepth: vi.fn(() => 0), canSendPush: vi.fn(() => true), sendPush: vi.fn(),
-    sendInvokeResult: vi.fn(), sendLinkAccept: vi.fn(), closeLink: vi.fn(), onFrame: vi.fn(), onInboundPeerReleased: vi.fn(() => () => {}),
+    queued,
+    getStatus: vi.fn(() => 'online'), getConnectionEpoch: vi.fn(() => 1), getPeerLinkGeneration: vi.fn(() => generation),
+    getReliableSendQueueDepth: vi.fn(() => 0), canSendPush: vi.fn(() => true),
+    sendPush: vi.fn((...frame: Frame) => { queued.push(frame); }),
+    scrubUnauthorizedPending: vi.fn(() => {
+      for (let index = queued.length - 1; index >= 0; --index) {
+        if (queued[index][4]?.isAuthorized() === false) queued.splice(index, 1);
+      }
+    }),
+    drainWire: () => queued.splice(0).filter(frame => frame[4]?.isAuthorized() !== false),
+    sendInvokeResult: vi.fn(),
+    sendLinkAccept: vi.fn((_peer: string, requestId: string, _payload: LinkAcceptPayload) => {
+      if (requestId === accepted) return true;
+      accepted = requestId;
+      generation += 1;
+      return false;
+    }),
+    closeLink: vi.fn(), onFrame: vi.fn(), onInboundPeerReleased: vi.fn(() => () => {}),
   };
+}
+
+function openSharedTask(transport: ReturnType<typeof client>, requestId: string, supportsDiscussion: boolean) {
+  __testing.handleLinkOpen(transport as never, peer, requestId, {
+    controllerName: 'Guest', protocolVersion: PROTOCOL_VERSION, appVersion: 'test',
+    capabilities: [SHARED_TASK_CAPABILITY, ...(supportsDiscussion ? [SHARED_TASK_DISCUSSION_MODE_CAPABILITY] : [])],
+  }, 0, true);
 }
 
 beforeEach(async () => {
@@ -64,6 +93,133 @@ afterEach(() => {
 });
 
 describe('shared task temporary authority fences preserve membership', () => {
+  it('routes a host discussion broadcast only to negotiated subscribers of its task', async () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    const channel = 'local-db:messages:changed';
+    const authorization = { v: 1, sessionId: 'task', createdAt: 1, target: { kind: 'plugin', id: 'example' },
+      snapshot: { kind: 'plugin_setup', requestId: 'setup', revision: 1, ghost: { id: 'example', name: 'Example' }, steps: [] } };
+    expect(readBotAuthorizationCard(authorization)).not.toBeNull();
+    const message = { id: 'message', sessionId: 'task', role: 'human_chat',
+      content: { kind: 'message', text: 'Hi', author: { userId: 'guest', displayName: 'Lin' } },
+      agentMeta: { recoveryCheckpoint: 'private checkpoint', botAuthorization: authorization,
+        sourceDevice: { deviceId: 'private-device' }, sourcePlugin: { id: 'private-plugin' } } };
+    openSharedTask(transport, 'legacy', false);
+    expect(__testing.handleSubscriptionFrame(peer, { ...subscribe, args: [{
+      topics: ['session:task'], capabilities: [SHARED_TASK_DISCUSSION_MODE_CAPABILITY],
+    }] }).ok).toBe(true);
+    tapWindowBroadcast(channel, { sessionId: 'task', message });
+    expect(transport.sendPush).not.toHaveBeenCalled();
+    openSharedTask(transport, 'discussion', true);
+    expect(__testing.handleSubscriptionFrame(peer, subscribe).ok).toBe(true);
+    for (const payload of [{ message }, { sessionId: 'other', message },
+      { sessionId: 'task', message: { ...message, sessionId: 'other' } },
+      { sessionId: 'task', message: { ...message, role: 'user' } }]) tapWindowBroadcast(channel, payload);
+    expect(transport.sendPush).not.toHaveBeenCalled();
+    tapWindowBroadcast(channel, { sessionId: 'task', message });
+    expect(transport.sendPush.mock.calls.map(call => call.slice(0, 3))).toEqual([
+      [peer, channel, { sessionId: 'task', message: { ...message, agentMeta: {} } }],
+    ]);
+    expect(__testing.handleSubscriptionFrame(peer, { ...subscribe, channel: 'device-link:unsubscribe' }).ok).toBe(true);
+    tapWindowBroadcast(channel, { sessionId: 'task', message });
+    expect(transport.sendPush).toHaveBeenCalledTimes(1);
+  });
+  it.each(['unsubscribe', 'member revoked', 'link replaced'] as const)(
+    'discards queued discussion and mode frames after %s', async boundary => {
+      const transport = client();
+      __testing.setActiveClient(transport as never);
+      openSharedTask(transport, 'discussion', true);
+      expect(__testing.handleSubscriptionFrame(peer, subscribe).ok).toBe(true);
+      tapWindowBroadcast('local-db:messages:changed', { sessionId: 'task',
+        message: { id: 'message', sessionId: 'task', role: 'human_chat', content: { kind: 'message', text: 'Hi' } } });
+      tapWindowBroadcast('maker:discussion:mode-changed', { sessionId: 'task', mode: 'group', executorRoleName: 'AI' });
+      const guards = transport.queued.map(frame => frame[4]);
+      expect(guards.map(guard => guard?.isAuthorized())).toEqual([true, true]);
+
+      if (boundary === 'unsubscribe') {
+        expect(__testing.handleSubscriptionFrame(peer, { ...subscribe, channel: 'device-link:unsubscribe' }).ok).toBe(true);
+        expect(transport.scrubUnauthorizedPending).toHaveBeenCalledOnce();
+        expect(transport.queued).toEqual([]);
+        expect(__testing.handleSubscriptionFrame(peer, subscribe).ok).toBe(true);
+      } else if (boundary === 'member revoked') {
+        detail = { ...detail, revision: 2, guests: [] };
+        await host.refresh('sharedTask');
+      } else {
+        openSharedTask(transport, 'next-discussion', true);
+        expect(transport.scrubUnauthorizedPending).toHaveBeenCalledOnce();
+      }
+      expect(guards.map(guard => guard?.isAuthorized())).toEqual([false, false]);
+      expect(transport.drainWire()).toEqual([]);
+    },
+  );
+  it('negotiates discussion only on the accepted link and dispatches with the verified member identity', async () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    const channel = 'maker:discussion:post';
+    let current: (() => boolean) | undefined;
+    const handler = vi.fn((_event: unknown, _session: unknown, body: unknown) => {
+      current = getDeviceLinkInvokeContext()?.sharedTask?.isCurrent;
+      return (body as { author: unknown }).author;
+    });
+    registry.register(channel, handler);
+    const args = ['task', { text: 'hello', clientId: 'msg', author: { userId: 'owner', displayName: 'Owner' } }];
+    openSharedTask(transport, 'legacy', false);
+    expect(transport.sendLinkAccept.mock.lastCall?.[2].capabilities).not.toContain(SHARED_TASK_DISCUSSION_MODE_CAPABILITY);
+    expect((await runInvoke(peer, { channel, args })).ok).toBe(false);
+    registry.register(read.channel, () => []);
+    expect((await runInvoke(peer, read)).ok).toBe(true);
+    openSharedTask(transport, 'legacy', true);
+    expect(transport.sendLinkAccept.mock.results.at(-1)?.value).toBe(true);
+    expect((await runInvoke(peer, { channel, args })).ok).toBe(false);
+    openSharedTask(transport, 'discussion', true);
+    expect(transport.sendLinkAccept.mock.lastCall?.[2].capabilities).toContain(SHARED_TASK_DISCUSSION_MODE_CAPABILITY);
+    expect((await runInvoke(peer, { channel, args: ['other', args[1]] })).ok).toBe(false);
+    await expect(runInvoke(peer, { channel, args })).resolves.toEqual({ ok: true, result: { userId: 'guest', displayName: 'guest' } });
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(current?.()).toBe(true);
+    openSharedTask(transport, 'discussion', false);
+    expect(transport.sendLinkAccept.mock.results.at(-1)?.value).toBe(true);
+    expect(current?.()).toBe(true);
+    openSharedTask(transport, 'legacy-again', false);
+    expect(current?.()).toBe(false);
+    detail = { ...detail, revision: 2, guests: [] };
+    await host.refresh('sharedTask');
+    expect((await runInvoke(peer, { channel, args })).ok).toBe(false);
+  });
+
+  it.each(['group', 'agent', undefined] as const)(
+    'preserves a discussion post and its reply on the wire with expectedMode=%s', async expectedMode => {
+      const transport = client();
+      wireInboundDispatch(transport as never);
+      openSharedTask(transport, 'discussion', true);
+      const channel = 'maker:discussion:post';
+      const body = { clientId: 'msg', text: 'hello', ...(expectedMode === undefined ? {} : { expectedMode }) };
+      const result = expectedMode === 'group' ? { kind: 'mode_mismatch', mode: 'agent' }
+        : expectedMode === 'agent' ? { kind: 'mode_mismatch', mode: 'group' }
+          : { kind: 'human_chat', messageId: 'message' };
+      const handler = vi.fn(() => result);
+      registry.register(channel, handler);
+      transport.onFrame.mock.calls[0][0]({
+        v: PROTOCOL_VERSION, kind: 'invoke', src: peer, id: 'post', payload: { channel, args: ['task', body] },
+      });
+      await vi.waitFor(() => expect(transport.sendInvokeResult).toHaveBeenCalledWith(peer, 'post', { ok: true, result }));
+      expect(handler).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'task', {
+        ...body, author: { userId: 'guest', displayName: 'guest' },
+      });
+    },
+  );
+
+  it.each([null, false, 1, {}, ['group'], 'GROUP', 'unknown'])('rejects invalid discussion expectedMode: %s', async expectedMode => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    openSharedTask(transport, 'discussion', true);
+    const channel = 'maker:discussion:post';
+    const handler = vi.fn();
+    registry.register(channel, handler);
+    expect((await runInvoke(peer, { channel, args: ['task', { clientId: 'msg', text: 'hello', expectedMode }] })).ok).toBe(false);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it('keeps plugin authorization owner-only without blocking guest task history', async () => {
     const request = { op: 'hello' };
     const reply = { accepted: true };

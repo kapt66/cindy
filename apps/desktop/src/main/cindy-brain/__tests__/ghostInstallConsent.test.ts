@@ -71,6 +71,28 @@ const userPrompt = (answer: boolean | Error) =>
 
 const reviewedDigest = 'a'.repeat(64);
 
+it('requires approval of each newly understood cross-device header action on an old receipt', async () => {
+  const next: GhostManifest = { ...manifest(['api.weather.test']), tools: [{ name: 'run', description: 'Run' }],
+    mcpApps: { host: { contributions: [{ id: 'run', position: 'session.header', title: 'Run', tool: 'run',
+      contexts: ['shared-guest'] }] } } };
+  const old = installed(next);
+  const policy = { mode: 'prompt' as const, prompt: userPrompt(true), initiator: 'user' as const, origin: 'market' as const };
+  const decision = await obtainGhostInstallConsent(policy, old, next, reviewedDigest);
+  expect(decision.mode).toBe('confirmed');
+  const { approvedSessionHeaderActions } = verifyGhostPackageApproval(decision, old, next, reviewedDigest);
+  expect(approvedSessionHeaderActions).toHaveLength(1);
+  const renewed = { ...old, approvedSessionHeaderActions };
+  expect(getApprovedGhostHostUi(old)?.contributions?.[0].contexts).toBeUndefined();
+  expect(getApprovedGhostHostUi(renewed)?.contributions?.[0].contexts).toEqual(['shared-guest']);
+  expect(diffInstalledGhostPermissionItems(renewed, next).added).toEqual([]);
+  const changed: GhostManifest = { ...next, mcpApps: { host: { contributions: [{
+    id: 'run', position: 'session.header', title: 'Run', tool: 'run', contexts: ['shared-guest', 'psb-remote'],
+  }] } } };
+  expect(diffInstalledGhostPermissionItems(renewed, changed).added).toEqual(expect.arrayContaining([
+    expect.objectContaining({ key: 'ui:host:contribution:run:remote' }),
+  ]));
+});
+
 // Unit: an ordinary update must confirm inheritance, but the existing verified
 // server-default exemption must still install it without any new approval path.
 it('keeps existing install policies when Node environment inheritance is enabled', async () => {

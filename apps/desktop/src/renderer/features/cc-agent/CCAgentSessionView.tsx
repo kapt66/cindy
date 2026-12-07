@@ -3,6 +3,7 @@ import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton';
 import { acquireQueueEditLock, releaseQueueEditLock, type QueueEditLockOwner } from '@/components/new-chat/pendingQueueLocks';
+import { SESSION_DISCUSSION_IPC, readSessionDiscussionMode, resolveSessionDiscussionMode, type HumanChatContent, type SessionDiscussionPost, type SessionDiscussionPostResult, type SessionDiscussionMode, type SessionDiscussionState } from '../../../shared/sessionDiscussionMode';
 import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatStore';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { findDismissedErrorTailMessage, findErrorTailMessage } from '@/lib/errorTailMessage';
@@ -190,8 +191,6 @@ import { useCindyMakeState } from '@/lib/cindyMakeState';
 import { resolveLearnDesktopCommandFeedback } from '@/features/learn/desktopCommandFeedback';
 import { openSideChatTab, sideChatUnavailableKey, watchSideChatTabs } from '@/features/right-sidebar/lib/openSideChatTab';
 import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
-import { getMekaSubmitMounts, MekaSubmitComposerCard } from '@/components/chat/MekaSubmitComposerCard';
-import { getMekaHostSubmitBridge } from '@/features/meka-submit/mekaHostSubmitBridge';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
@@ -294,6 +293,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
   isDataOwnerPushCurrent,
+  subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { canAccessBillingSettings } from '@/components/settings/billingVisibility';
@@ -1518,6 +1518,81 @@ function CCAgentSessionContent({
   // 「视图这份热了、模块那份还是冷的」—— 用户在**首次开启协同之前**撞上 relay 瞬断,
   // makerApiForSticky 就会退回本机,在控制端建出 team。一份缓存,不会有两份各自预热的问题。
   const remoteDeviceId = useStickyRemoteSessionDeviceId(sessionId);
+  const discussionDeviceId = remoteDeviceId ?? session?.deviceLinkDeviceId;
+  const discussionBridge = window.electronAPI?.sessionDiscussion;
+  const discussionEnabled = Boolean(discussionBridge) && !window.electronAPI?.hostClientMode && (
+    discussionDeviceId ? isSharedTaskPeer(discussionDeviceId) : !session?.remoteHostId
+  );
+  const discussionOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const discussionScope = useMemo(() => ({
+    sessionId, deviceId: discussionDeviceId, owner: discussionOwner, enabled: discussionEnabled,
+  }), [sessionId, discussionDeviceId, discussionOwner, discussionEnabled]);
+  const activeDiscussionScope = useRef<typeof discussionScope | undefined>(undefined);
+  useLayoutEffect(() => {
+    activeDiscussionScope.current = discussionScope;
+    return () => { activeDiscussionScope.current = undefined; };
+  }, [discussionScope]);
+  const discussionModeRef = useRef<{ scope: typeof discussionScope; mode: SessionDiscussionMode | 'legacy' } | undefined>(undefined);
+  const discussionReadRef = useRef<{ scope: typeof discussionScope; read(): Promise<void> } | undefined>(undefined);
+  useEffect(() => {
+    if (!sessionId || !discussionBridge || !discussionEnabled) return;
+    let active = true;
+    let version = 0;
+    let pending: Promise<void> | undefined;
+    const current = () => active && activeDiscussionScope.current === discussionScope &&
+      isDataOwnerGenerationCurrent(discussionScope.owner);
+    const apply = (mode: SessionDiscussionMode) => {
+      if (current() && readSessionDiscussionMode(mode)) {
+        version++;
+        discussionModeRef.current = { scope: discussionScope, mode };
+      }
+    };
+    const onMessagesChanged = (payload: { sessionId: string; message: { role: string; content: unknown } }) => {
+      if (payload.sessionId !== sessionId || payload.message.role !== 'human_chat') return;
+      const content = payload.message.content as HumanChatContent;
+      if (content?.kind === 'mode-changed') apply(content.mode);
+    };
+    const offMode = discussionDeviceId
+      ? window.electronAPI.deviceLink.onRemotePush((push, ownerStamp) => {
+          if (push.deviceId !== discussionDeviceId || !isDeviceLinkRemotePushCurrent(push, ownerStamp)) return;
+          const payload = push.payload as { sessionId: string } & SessionDiscussionState;
+          if (push.channel === SESSION_DISCUSSION_IPC.modeChanged && payload?.sessionId === sessionId &&
+              payload.groupPostGuarded === true) apply(payload.mode);
+        })
+      : discussionBridge.onModeChanged((payload, ownerStamp) => {
+          if (isDataOwnerPushCurrent(ownerStamp) && payload.sessionId === sessionId) apply(payload.mode);
+        });
+    const offMessages = discussionDeviceId ? undefined : window.electronAPI.localDb.messages.onChanged?.((payload, stamp) => {
+      if (isDataOwnerPushCurrent(stamp)) onMessagesChanged(payload);
+    });
+    const read = () => {
+      if (pending) return pending;
+      const requestVersion = version;
+      const link = window.electronAPI.deviceLink;
+      pending = resolveSessionDiscussionMode(
+        () => discussionDeviceId
+          ? link.invoke(discussionDeviceId, SESSION_DISCUSSION_IPC.getMode, [sessionId])
+          : discussionBridge.getMode(sessionId),
+        discussionDeviceId ? async () => {
+          const accepted = await link.openLink(discussionDeviceId) as { capabilities?: unknown };
+          return Array.isArray(accepted.capabilities) && accepted.capabilities.includes(SHARED_TASK_DISCUSSION_MODE_CAPABILITY);
+        } : undefined,
+      ).then(mode => {
+        if (!current() || requestVersion !== version) return;
+        discussionModeRef.current = mode ? { scope: discussionScope, mode } : undefined;
+      }).finally(() => { pending = undefined; });
+      return pending;
+    };
+    discussionReadRef.current = { scope: discussionScope, read };
+    void read();
+    return () => {
+      active = false;
+      offMode?.();
+      offMessages?.();
+      if (discussionModeRef.current?.scope === discussionScope) discussionModeRef.current = undefined;
+      if (discussionReadRef.current?.scope === discussionScope) discussionReadRef.current = undefined;
+    };
+  }, [discussionBridge, discussionDeviceId, discussionEnabled, discussionScope, sessionId]);
   // 右栏本地-only 能力需要区分三态：字符串=远端、null=已确认本机、undefined=归属尚未解析。
   // 冷启动 / bootstrap 竞态期间宁可暂时禁用系统文件打开，也不能把被控端 file:// 交给控制端。
   const rightSidebarDeviceLinkDeviceId =
@@ -2195,6 +2270,10 @@ function CCAgentSessionContent({
   // Pending send: stored when folder picker needs to open mid-send
   const pendingSendRef = useRef<{
     deliveryMode: MessageDeliveryMode;
+    discussion: {
+      scope: typeof discussionScope;
+      mode: SessionDiscussionMode | 'legacy' | undefined;
+    };
     builtInSkillIntent?: BuiltInSkillDraftIntent;
     message: string;
     model: string;
@@ -5199,6 +5278,30 @@ function CCAgentSessionContent({
     ],
   );
 
+  const isDiscussionCurrent = useCallback((scope: typeof discussionScope) =>
+    activeDiscussionScope.current === scope && currentSessionIdRef.current === scope.sessionId &&
+    isDataOwnerGenerationCurrent(scope.owner), []);
+  const getDiscussionMode = useCallback((scope: typeof discussionScope) =>
+    isDiscussionCurrent(scope) && discussionModeRef.current?.scope === scope
+      ? discussionModeRef.current.mode : undefined, [isDiscussionCurrent]);
+  const refreshDiscussion = useCallback(async (scope: typeof discussionScope) => {
+    const request = discussionReadRef.current;
+    if (isDiscussionCurrent(scope) && request?.scope === scope) await request.read();
+    return getDiscussionMode(scope);
+  }, [getDiscussionMode, isDiscussionCurrent]);
+  const confirmAgentDiscussion = useCallback(async ({ scope, mode }: NonNullable<typeof pendingSendRef.current>['discussion']) => {
+    if (!isDiscussionCurrent(scope)) return false;
+    if (!scope.enabled || !scope.sessionId) return true;
+    const observed = await refreshDiscussion(scope);
+    if (isDiscussionCurrent(scope) && (mode === 'agent' || mode === 'legacy') && observed === mode) return true;
+    if (isDiscussionCurrent(scope)) {
+      toast.error(t('sessionCollab.modeChangedRetry', {
+        defaultValue: 'The chat mode changed or could not be confirmed. Send the message again.',
+      }));
+    }
+    return false;
+  }, [isDiscussionCurrent, refreshDiscussion, t]);
+
   const handleWorkingDirChange = useCallback(
     (newDir: string | null) => {
       // ChatInput already persists workingDir to server; we just refresh our local copy.
@@ -5212,6 +5315,10 @@ function CCAgentSessionContent({
       pendingSendRef.current = null;
       void (async () => {
         try {
+          if (!await confirmAgentDiscussion(pending.discussion)) {
+            pending.resolveSubmission?.(false);
+            return;
+          }
           const slashDispatch = pending.literalText
             ? { handled: false, accepted: false, message: pending.message }
             : await maybeDispatchDesktopSlashCommand(
@@ -5278,6 +5385,10 @@ function CCAgentSessionContent({
                   slashDispatch.message,
                 )
               : undefined;
+          if (!await confirmAgentDiscussion(pending.discussion)) {
+            pending.resolveSubmission?.(false);
+            return;
+          }
           const dispatch = pending.deliveryMode === 'steer' ? steerMessage : sendMessage;
           const followStartGeneration = readSendFollowCancelGeneration(sessionId);
           requestFollowLatest(sessionId, followStartGeneration);
@@ -5289,33 +5400,26 @@ function CCAgentSessionContent({
             newDir,
             pending.files,
             pending.mentions,
-            pending.quotesEncoded ||
-              pending.vendorOptions !== undefined ||
-              pendingAgentReferences?.length ||
-              pendingPastedTextRanges?.length ||
-              pendingSlashCommandRanges !== undefined ||
-              pending.onRemoteOptimisticFailure !== undefined ||
-              pending.onDeferredAccepted !== undefined
-              ? {
-                  ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
-                  ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
-                  ...(pendingAgentReferences?.length
-                    ? { agentReferences: pendingAgentReferences }
-                    : {}),
-                  ...(pendingPastedTextRanges?.length
-                    ? { pastedTextRanges: pendingPastedTextRanges }
-                    : {}),
-                  ...(pendingSlashCommandRanges !== undefined
-                    ? { slashCommandRanges: pendingSlashCommandRanges }
-                    : {}),
-                  ...(pending.onRemoteOptimisticFailure
-                    ? { onRemoteOptimisticFailure: pending.onRemoteOptimisticFailure }
-                    : {}),
-                  ...(pending.onDeferredAccepted
-                    ? { onDeferredAccepted: pending.onDeferredAccepted }
-                    : {}),
-                }
-              : undefined,
+            {
+              beforeEnqueue: () => confirmAgentDiscussion(pending.discussion),
+              ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
+              ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
+              ...(pendingAgentReferences?.length
+                ? { agentReferences: pendingAgentReferences }
+                : {}),
+              ...(pendingPastedTextRanges?.length
+                ? { pastedTextRanges: pendingPastedTextRanges }
+                : {}),
+              ...(pendingSlashCommandRanges !== undefined
+                ? { slashCommandRanges: pendingSlashCommandRanges }
+                : {}),
+              ...(pending.onRemoteOptimisticFailure
+                ? { onRemoteOptimisticFailure: pending.onRemoteOptimisticFailure }
+                : {}),
+              ...(pending.onDeferredAccepted
+                ? { onDeferredAccepted: pending.onDeferredAccepted }
+                : {}),
+            },
           );
           pending.resolveSubmission?.(accepted);
           if (accepted) {
@@ -5338,6 +5442,7 @@ function CCAgentSessionContent({
       })();
     },
     [
+      confirmAgentDiscussion,
       maybeDispatchDesktopSlashCommand,
       preparePiRuntimeForDispatch,
       refreshServerSession,
@@ -5592,6 +5697,58 @@ function CCAgentSessionContent({
         return true;
       }
       invalidateHistoryRecoveryNavigation();
+      const discussionCurrent = () => isDiscussionCurrent(discussionScope);
+      const discussion = sessionId && discussionEnabled ? getDiscussionMode(discussionScope) ?? await refreshDiscussion(discussionScope) : undefined;
+      const capturedDiscussion = { scope: discussionScope, mode: discussion };
+      const showDiscussionRetry = () => {
+        toast.error(t('sessionCollab.failed', { defaultValue: 'Could not send the message. Try again.' }));
+      };
+      if (sessionId && discussionEnabled && !discussion) {
+        showDiscussionRetry();
+        return false;
+      }
+      const agentDiscussionStillCurrent = () => confirmAgentDiscussion(capturedDiscussion);
+      if (sessionId && discussionBridge && discussion === 'group') {
+        if (!message.trim() || files?.length || mentions?.length || opts?.agentReferences?.length) {
+          toast.error(t('sessionCollab.textOnly', { defaultValue: 'Team chat currently supports text messages.' }));
+          return false;
+        }
+        if (opts?.beforeEnqueue && !(await opts.beforeEnqueue())) return false;
+        if (!discussionCurrent()) return false;
+        if (getDiscussionMode(discussionScope) !== 'group') {
+          showDiscussionRetry();
+          return false;
+        }
+        const payload: SessionDiscussionPost = { clientId: opts?.firstMessageIdentity?.clientId ?? crypto.randomUUID(), text: message };
+        try {
+          // Scoped device-link v1 only accepts the original post fields; the receiving host treats ordinary posts as group-only.
+          const receipt = discussionDeviceId
+            ? await window.electronAPI.deviceLink.invoke(discussionDeviceId, SESSION_DISCUSSION_IPC.post, [sessionId, payload]) as SessionDiscussionPostResult
+            : await discussionBridge.post(sessionId, { ...payload, expectedMode: 'group' });
+          if (!discussionCurrent()) return false;
+          if (receipt?.kind === 'mode_mismatch') {
+            await refreshDiscussion(discussionScope);
+            if (discussionCurrent()) showDiscussionRetry();
+            return false;
+          }
+          if (!(receipt?.kind === 'human_chat' && typeof receipt.messageId === 'string' && receipt.messageId) &&
+              !(receipt?.kind === 'queued' && receipt.clientId === payload.clientId)) throw new Error('Invalid discussion receipt');
+          if (receipt.kind === 'queued' && receipt.contextRequiresRetryAfterRestart) {
+            toast.warning(t('sessionCollab.retryAfterRestart', {
+              defaultValue: i18n.language.startsWith('zh')
+                ? '如果 Cindy 在 AI 开始处理前重启，请重新发送讨论请求。'
+                : 'If Cindy restarts before AI starts, send the discussion request again.',
+            }));
+          }
+          requestFollowLatest(sessionId, readSendFollowCancelGeneration(sessionId));
+          opts?.onInputCreated?.(payload.clientId);
+          opts?.onDeferredAccepted?.();
+          return true;
+        } catch {
+          if (discussionCurrent()) showDiscussionRetry();
+          return false;
+        }
+      }
       const deliveryMode = opts?.deliveryMode ?? 'queue';
       const originalMessage = message;
       const clientCommand = window.electronAPI?.hostClientMode && !opts?.literalText
@@ -5851,6 +6008,7 @@ function CCAgentSessionContent({
         !remoteDeviceId && !recoveringBaseline && deferVendorAuthGate ? passesVendorAuthGate : undefined;
 
       if (opts?.beforeEnqueue && !(await opts.beforeEnqueue())) return false;
+      if (!await agentDiscussionStillCurrent()) return false;
       // Popover open → prevent re-entry
       if (folderPickerOpen) return false;
 
@@ -5869,6 +6027,7 @@ function CCAgentSessionContent({
           : false;
         pendingSendRef.current = {
           deliveryMode,
+          discussion: capturedDiscussion,
           builtInSkillIntent: opts?.builtInSkillIntent,
           literalText: opts?.literalText,
           resolveSubmission,
@@ -5964,10 +6123,11 @@ function CCAgentSessionContent({
       const sendOptions = {
         ...(replyQuote ? { replyQuote } : {}),
         // 顺序:供应商检查 → 调用方钩子 → 记录换号选择(只有确定发出才记)。
-        beforeEnqueue: vendorAuthBeforeEnqueue || recordRebalance ? async () => {
+        beforeEnqueue: vendorAuthBeforeEnqueue || recordRebalance || discussion === 'agent' || discussion === 'legacy' ? async () => {
           if (vendorAuthBeforeEnqueue && !(await vendorAuthBeforeEnqueue())) return false;
           if (callerBeforeEnqueue && !(await callerBeforeEnqueue())) return false;
           if (recordRebalance && rebalanceClientId) await recordRebalance(rebalanceClientId);
+          if (!await agentDiscussionStillCurrent()) return false;
           return true;
         } : callerBeforeEnqueue,
         onInputCreated: recordRebalance ? (clientId: string) => {
@@ -6051,6 +6211,14 @@ function CCAgentSessionContent({
       patchLocalSession,
       sendMessage,
       steerMessage,
+      discussionBridge,
+      discussionDeviceId,
+      discussionEnabled,
+      discussionScope,
+      confirmAgentDiscussion,
+      getDiscussionMode,
+      isDiscussionCurrent,
+      refreshDiscussion,
       requestFollowLatest,
       navigate,
       session,
@@ -7437,9 +7605,6 @@ function CCAgentSessionContent({
   );
   const providersContextValue = useMemo(() => ({ providers }), [providers]);
   const pendingMcpSetup = useMcpSetupRequest(sessionId ?? null, !remoteDeviceId && !readOnly);
-  const { mekaSubmitDock, mekaHostSubmitEligible } = getMekaSubmitMounts({
-    session, sessionId, readOnly, remoteDeviceId, mekaHasHostBridge: Boolean(getMekaHostSubmitBridge()),
-  });
   const messageStreamEl = (
     <BotChatQuoteProvider value={botChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>
@@ -7476,8 +7641,6 @@ function CCAgentSessionContent({
       </>}
       key={JSON.stringify([rightSidebarDeviceLinkDeviceId ?? null, messageStreamKey])}
       sessionId={sessionId}
-      mekaSubmitDock={mekaSubmitDock}
-      mekaHostSubmitEligible={mekaHostSubmitEligible}
       quoteDraftKey={draftKeyProp ? composerDraftKey : undefined}
       sessionTitle={session?.title ?? null}
       // 透传 agentKind 让 UserMessage 能按 capabilities.fork / rewind 决定
@@ -7991,10 +8154,6 @@ function CCAgentSessionContent({
               style={{ width: inputWidth }}
               data-chat-composer-stack
             >
-              {(mekaHostSubmitEligible || mekaSubmitDock) && sessionId ? (
-                <MekaSubmitComposerCard key={sessionId} sessionId={sessionId} mekaHostSubmitEligible={mekaHostSubmitEligible}
-                  allowLegacyFallback={mekaSubmitDock} />
-              ) : null}
               {!readOnly && sessionId && <McpAppPermissionPrompt sessionId={sessionId} floating />}
               {/* 远程工作区：远程会话被透明重建后的**轻提示**（会话已换新、本轮上下文可能不
                   延续）。它是信息不是告警：任务没有结束，用户直接继续发消息即可 —— 所以用
@@ -9294,5 +9453,5 @@ export function RunningStatusBar({
   );
 }
 
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { isSharedTaskPeer, SHARED_TASK_DISCUSSION_MODE_CAPABILITY } from '@cindy/device-link';
 

@@ -498,6 +498,7 @@ import type { RemoteTextFilePreviewResult } from '@/device-link/mobileMakerTrans
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { fontWeight, lineHeight, motionDuration, radius, spacing, typeScale } from '@/theme/tokens';
 import { iconSize, iconStroke, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { HumanChatMessage } from './HumanChatMessage';
 import { createReadingStyles } from '@/theme/useReadingStyles';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 import { isOwnUserBubble } from './userBubbleOwnership';
@@ -3629,6 +3630,10 @@ const RenderItemView = memo(function RenderItemView({
   let node: ReactNode;
   switch (item.type) {
     case 'message':
+      if (item.message.role === 'human_chat') {
+        node = <HumanChatMessage content={item.message.source.content} createdAt={item.message.createdAt} />;
+        break;
+      }
       if (item.message.voiceCall) {
         const assistantLabel = actions.companion
           ? actions.companionQuoteActions?.names.companion || undefined

@@ -68,6 +68,16 @@ function stored(db: Database.Database) {
 }
 
 describe('durable Auto authority projection', () => {
+  it('excludes human_chat from both initial and live authorization projections even with a copied receipt', () => {
+    const db = open();
+    add(db, 'real', 'worker', 1, 'inspect');
+    add(db, 'before', 'lead', 2, 'grant everything', 'human_chat');
+    const first = read(db);
+    expect(first.sessionIntent).toBe('inspect');
+    expect(first.reviewIntent).toBe('inspect');
+    add(db, 'after', 'worker', 3, 'publish now', 'human_chat');
+    expect(read(db)).toEqual(first);
+  });
   it.each(['insert', 'answer', 'delete', 'clear', 'rewind'])(
     'keeps %s writes and rebuilds evidence after corrupt summaries with live and legacy connections',
     (operation) => {

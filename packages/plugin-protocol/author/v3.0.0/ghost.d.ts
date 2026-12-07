@@ -139,6 +139,7 @@ export type GhostManifest = {
   sessionContext?: true;
   pick?: true;
   workspace?: true;
+  mekaP4?: true;
   iosSimulator?: true;
   /** Device screens the plugin's Node worker serves for viewing on the owner's
    * phone over remote desktop. Requires `node`; Cindy calls only the fixed
@@ -673,6 +674,8 @@ export type GhostHostUiContribution = {
   id: string;
   title: string;
   position: string;
+  /** Session header contexts where this entry may appear. Defaults to local. */
+  contexts?: Array<"local" | "psb-remote" | "shared-guest">;
   kind?: "button" | "select" | "status";
   presentation?: "sidebar" | "popover";
   /** Opt-in native presentation for an existing task-scoped composer button. */

@@ -1882,7 +1882,7 @@ function rewindCommit(readyDb, args) {
       }
     : null;
   const rows = readyDb.prepare(
-    'SELECT id, client_id, role, content, created_at, agent_meta, tool_use_id FROM messages WHERE session_id = ? AND rewind_at IS NULL',
+    "SELECT id, client_id, role, content, created_at, agent_meta, tool_use_id FROM messages WHERE session_id = ? AND role <> 'human_chat' AND rewind_at IS NULL",
   ).all(sessionId);
   // edit-last-message 原子守卫(与 worker/opHandlers/tx.ts 镜像同步):软删同一
   // 临界区内断言 target 之后没有更新的可见 user 消息,命中 → 抛错,软删不发生。
@@ -2065,13 +2065,14 @@ function sessionTreeRehydrate(readyDb, args) {
     };
   });
   const selectVisibleClientIds = readyDb.prepare(
-    'SELECT client_id FROM messages WHERE session_id = ? AND rewind_at IS NULL',
+    "SELECT client_id FROM messages WHERE session_id = ? AND role <> 'human_chat' AND rewind_at IS NULL",
   );
   const selectUserAttachmentSources = readyDb.prepare(
     "SELECT client_id, content, agent_meta, created_at, rewind_at FROM messages WHERE session_id = ? AND role = 'user' ORDER BY created_at ASC, id ASC",
   );
   const hideVisible = readyDb.prepare(
-    'UPDATE messages SET rewind_at = ? WHERE session_id = ? AND rewind_at IS NULL',
+    // Tree navigation clears the session watermark. Preserve visible discussion and keep pre-clear rows hidden.
+    "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND rewind_at IS NULL AND (role <> 'human_chat' OR created_at <= (SELECT cleared_at FROM sessions WHERE id = messages.session_id))",
   );
   const upsert = readyDb.prepare(
     'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(session_id, client_id) DO UPDATE SET role = excluded.role, content = excluded.content, tool_use_id = excluded.tool_use_id, agent_meta = excluded.agent_meta, agent_kind = excluded.agent_kind, created_at = excluded.created_at, rewind_at = NULL',

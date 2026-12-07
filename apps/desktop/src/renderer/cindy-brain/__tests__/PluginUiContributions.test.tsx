@@ -2,11 +2,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { GhostHostUiContribution } from '@cindy/plugin-protocol';
+import { hostUiApprovalSubjects } from '@cindy/plugin-protocol';
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import * as stickyOrigin from '@/features/device-link/stickySessionOrigin';
 import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
-import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/ghost';
+import { declaredSessionHeaderActions, diffInstalledGhostPermissionItems, getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/ghost';
 import { NativePluginUiState } from '../../../main/mcp-apps/nativeState';
 import type { PluginUiStateChange } from '../../../shared/pluginUi';
 import { getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
@@ -61,6 +64,77 @@ beforeEach(() => {
   }, onPluginUiAction: (listener: typeof receiveAction) => {
     receiveAction = listener; return () => {};
   } } } as unknown as typeof window.electronAPI;
+});
+
+it('filters session header contributions by approved context, including sticky device origins', async () => {
+  const base = { id: 'legacy', title: 'Legacy', position: 'session.header', tool: 'run' };
+  const remote = { ...base, id: 'remote', title: 'Remote', contexts: ['psb-remote'] } satisfies GhostHostUiContribution;
+  const guest = { ...base, id: 'guest', title: 'Guest', contexts: ['shared-guest'] } satisfies GhostHostUiContribution;
+  expect(hostUiApprovalSubjects({ contributions: [base] })).toEqual(hostUiApprovalSubjects({ contributions: [{ ...base, contexts: ['local'] }] }));
+  expect(hostUiApprovalSubjects({ contributions: [{ ...base, contexts: ['local', 'shared-guest'] }] })).not.toEqual(hostUiApprovalSubjects({ contributions: [base] }));
+  const old: InstalledGhost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+    manifest: { schemaVersion: 3, id: 'planner', name: 'Planner', kind: 'chip', entry: 'main.js', version: '1', tools: [{ name: 'run', description: 'Run' }],
+      mcpApps: { ui: { resources: [], tools: { run: { visibility: ['app'] } } }, host: { contributions: [base, remote, guest] } } } };
+  const granted = { ...old, approvedSessionHeaderActions: declaredSessionHeaderActions(old.manifest).map(item => item.stamp) };
+  expect(getApprovedGhostHostUi(old)?.contributions?.map(item => item.contexts)).toEqual([undefined, undefined, undefined]);
+  expect(diffInstalledGhostPermissionItems(old, old.manifest).added.map(item => item.key)).toEqual(expect.arrayContaining([
+    'ui:host:contribution:remote:remote', 'ui:host:contribution:guest:remote',
+  ]));
+  expect(diffInstalledGhostPermissionItems(granted, old.manifest).added.map(item => item.key)).not.toContain('ui:host:contribution:guest:remote');
+  installed.ghosts = [granted];
+  const peer = sharedTaskHostPeer('shared-task', 'device');
+  const sticky = vi.spyOn(stickyOrigin, 'getStickySessionDeviceId').mockReturnValue(undefined);
+  const scene = (remoteHostId?: string, deviceLinkDeviceId?: string) => <PluginUiProvider><PluginUiSlot position="session.header" sessionId="current" remoteHostId={remoteHostId} deviceLinkDeviceId={deviceLinkDeviceId} /></PluginUiProvider>;
+  const view = render(scene());
+  const titles = () => screen.queryAllByRole('button').map(button => button.textContent);
+  expect(titles()).toEqual(['Legacy']);
+  view.rerender(scene('psb:workspace')); expect(titles()).toEqual(['Remote']);
+  view.rerender(scene('psb:workspace', peer)); expect(titles()).toEqual(['Guest']);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Guest' })); });
+  expect(invoke).toHaveBeenCalledWith('current', expect.objectContaining({ op: 'plugin-action', id: 'guest', deviceId: peer }));
+  for (const invalid of ['psb:', 'psb:   ', 'psb:workspace ', 'ssh:host']) {
+    for (const explicit of [undefined, peer]) {
+      view.rerender(scene(invalid, explicit)); expect(titles()).toEqual([]);
+    }
+  }
+  view.rerender(scene('psb:workspace', 'physical-device')); expect(titles()).toEqual([]);
+  sticky.mockReturnValue(peer); view.rerender(scene()); expect(titles()).toEqual(['Guest']);
+  for (const invalid of ['psb:', 'psb:   ', 'psb:workspace ', 'ssh:host']) {
+    view.rerender(scene(invalid)); expect(titles()).toEqual([]);
+  }
+  view.rerender(scene('psb:id')); expect(titles()).toEqual(['Guest']);
+  sticky.mockReturnValue('physical-device'); view.rerender(scene()); expect(titles()).toEqual([]);
+});
+
+it('closes a session header popover when its task changes', async () => {
+  installed.ghosts = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+    manifest: { schemaVersion: 3, id: 'planner', name: 'Planner', kind: 'chip', entry: 'main.js', version: '1', tools: [],
+      mcpApps: { ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: {} },
+        host: { views: [{ id: 'view', title: 'View', resourceUri: 'ui://view', scope: 'task' }],
+          contributions: [{ id: 'view', title: 'Open', position: 'session.header', view: 'view', presentation: 'popover' }] } } } }];
+  const scene = (sessionId: string) => <PluginUiProvider><PluginUiSlot position="session.header" sessionId={sessionId} /></PluginUiProvider>;
+  const view = render(scene('first'));
+  fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+  await screen.findByText('Local page');
+  view.rerender(scene('second'));
+  expect(screen.queryByText('Local page')).toBeNull();
+});
+
+it('isolates a new session header operation while the previous task is still pending', async () => {
+  installed.ghosts = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+    manifest: { schemaVersion: 3, id: 'planner', name: 'Planner', kind: 'chip', entry: 'main.js', version: '1',
+      tools: [{ name: 'run', description: 'Run' }],
+      mcpApps: { host: { contributions: [{ id: 'run', title: 'Run', position: 'session.header', tool: 'run' }] } } } }];
+  let finish!: () => void;
+  invoke.mockImplementation((sessionId, input) => input.op === 'plugin-action' && sessionId === 'first'
+    ? new Promise(resolve => { finish = () => resolve({}); }) : Promise.resolve({}));
+  const scene = (sessionId: string) => <PluginUiProvider><PluginUiSlot position="session.header" sessionId={sessionId} /></PluginUiProvider>;
+  const view = render(scene('first'));
+  fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+  expect((screen.getByRole('button', { name: 'Run' }) as HTMLButtonElement).disabled).toBe(true);
+  view.rerender(scene('second'));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Run' })); finish(); });
+  expect(invoke.mock.calls.filter(([, input]) => input.op === 'plugin-action').map(([sessionId]) => sessionId)).toEqual(['first', 'second']);
 });
 
 // Unit: composer.header must enter the same on-demand view lifecycle as the toolbar.

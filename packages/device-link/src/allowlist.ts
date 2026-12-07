@@ -250,6 +250,9 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // —— 输入队列(input queue 全集,无本机副作用)——
   DL_SESSION_REFERENCE_CAPABILITY_CHANNEL,
   'maker:input:get-projection',
+  'maker:discussion:get-mode',
+  'maker:discussion:set-mode',
+  'maker:discussion:post',
   'maker:input:enqueue',
   'maker:input:compact',
   // 手动压缩(pi 原生 compact,capability-aware):上下文环 / 会话菜单对远程 pi 会话
@@ -888,6 +891,8 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
  * host-owned audit runs, so none of these channels may inject or mutate input.
  */
 export const REMOTE_REVIEW_EXTERNAL_INPUT_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:discussion:set-mode',
+  'maker:discussion:post',
   'maker:send',
   'maker:steer',
   'maker:input:enqueue',
@@ -950,6 +955,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   'maker:input:projection',
   'maker:interaction-request',
   'maker:interaction-dismissed',
+  'maker:discussion:mode-changed',
   // Claude Auto classifier 故障后降级到 ask;payload 带 sessionId,控制端显示同款提示。
   'maker:auto-permission:fallback',
   // Deferred model-provider outcome. Both payloads contain only task identity
@@ -1010,6 +1016,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   SESSION_ACTIVITY_CHANNEL,
   SESSION_SYNC_CHANNEL,
   'local-db:messages:created',
+  'local-db:messages:changed',
   'local-db:messages:deleted',
   // 被控端 Subagent 记录变化(payload 顶层 sessionId → session:<id> topic):控制端的
   // Subagent 页签发现据此重读一次,不再每 5 秒轮询 local-db:subagent-runs:list。

@@ -6,9 +6,7 @@ import { applyMekaRuntimeConfig as applyMekaRuntimeConfigImpl } from '../../meka
 import {
   MEKA_PROJECT_REFERENCES_MARKER,
   MEKA_SESSION_PROMPT_MARKER,
-  MEKA_SUBMIT_INTENT_MARKER,
   mekaProjectReferencesPrompt,
-  mekaSubmitIntentPrompt,
 } from '../../meka-injection/mekaPrompts.js';
 import { MEKA_PROMPT_SEGMENT_ORDER } from '../../meka-injection/mekaInjectionTypes.js';
 import type { MakerSessionCreateOpts } from '../sessionRequest.js';
@@ -22,12 +20,6 @@ import type { MakerSessionCreateOpts } from '../sessionRequest.js';
  * 重构（解析 → 计划 → 落地）的唯一「行为不变」证据。
  *
  * 平台注入面收敛后剩四段（order 见 `mekaInjectionTypes.ts` 的 `MEKA_PROMPT_SEGMENT_ORDER`）：
- * 55 `meka.submit-intent` / 60 `meka.role-context` / 65 `meka.project-references` /
- * 70 `meka.role-prompt`。原先的 10 档里有 7 档是战斗段，已随战斗业务与 workflow 机制整体退役
- * （2026-09-29）；2026-11-19 又在空档 55 新增了提交意图段（原有 60 / 65 / 70 的数值与文本
- * 未改）；2026-11-30 该段正文按 `meka-submit` 的单入口 `submit` 重写（order 55、marker 与既有
- * 60/65/70 均未变）。本文件因此**删除**了逐条战斗注入基线（含战斗 resume 与战斗 vendorOptions
- * 键序），只保留机制面（解析 / 落地 / resume 短路 / 原子写入 / order 表 / 各注入段）的基线。
  *
  * 约定：
  * - 只用显式字面量断言，不使用 snapshot（inline 或外部文件都不行），这样任何一处注入
@@ -205,8 +197,6 @@ describe('meka runtime injection baseline', () => {
 
     expect(opts.userPrompt).toBe(
       expectedPrompt([
-        // order 55：提交意图 → 先取改动清单、再走 meka-submit 单入口 submit（2026-11-19 新增空档段，见 §3.3）。
-        mekaSubmitIntentPrompt(),
         roleContextSection('general-development', '通用开发'),
         NON_COMBAT_ROLE_PROMPT,
         USER_PROMPT,
@@ -301,8 +291,6 @@ describe('meka runtime injection baseline', () => {
 
     expect(result).toStrictEqual(emptyResult());
     expect(opts.userPrompt).toBe(USER_PROMPT);
-    // I6 的边界证据：Meka-only 的提交意图段也不得出现在非 Meka 会话里。
-    expect(opts.userPrompt).not.toContain(MEKA_SUBMIT_INTENT_MARKER);
     expect(opts.userPrompt).not.toContain(MEKA_SESSION_PROMPT_MARKER);
     expect(opts.vendorOptions).toBeUndefined();
     expect(opts.nativeSkillPluginPath).toBeUndefined();
@@ -566,7 +554,6 @@ describe('meka project references segment (order 65)', () => {
     expect(opts.userPrompt).toContain(section!);
     expect(opts.userPrompt).toBe(
       expectedPrompt([
-        mekaSubmitIntentPrompt(),
         roleContextSection('general-development', '通用开发'),
         section!,
         NON_COMBAT_ROLE_PROMPT,
@@ -654,8 +641,6 @@ describe('meka project references segment (order 65)', () => {
     // 其余段落不受影响（与既有基线一致）。
     expect(opts.userPrompt).toBe(
       expectedPrompt([
-        // order 55：提交意图 → 先取改动清单、再走 meka-submit 单入口 submit（2026-11-19 新增空档段，见 §3.3）。
-        mekaSubmitIntentPrompt(),
         roleContextSection('general-development', '通用开发'),
         NON_COMBAT_ROLE_PROMPT,
         USER_PROMPT,
@@ -744,10 +729,7 @@ describe('meka project references segment (order 65)', () => {
 
   it('pins the order table and keeps the frozen 60/65/70 slots in place', () => {
     // 战斗段的 7 档（10/20/30/35/40/50/80）已随 workflow 机制删除。存活档的**数值原地冻结**：
-    // 删除相邻档不得触发重排，新增段只能插空档 ⇒ 2026-11-19 的提交意图段插在空档 55，
-    // 2026-12-01 的 PSB 会话提示词段插在 70 之后的第一个空档 75（追加语义）。
     expect(MEKA_PROMPT_SEGMENT_ORDER).toEqual({
-      'meka.submit-intent': 55,
       'meka.role-context': 60,
       'meka.project-references': 65,
       'meka.role-prompt': 70,
@@ -759,8 +741,6 @@ describe('meka project references segment (order 65)', () => {
     // 65 正好落在 60 与 70 之间：这是它唯一合法的位置。
     expect(orders.indexOf(65)).toBe(orders.indexOf(60) + 1);
     expect(orders.indexOf(65)).toBe(orders.indexOf(70) - 1);
-    // 新增段在角色段之前，且没有挤进 60 与 70 之间。
-    expect(orders.indexOf(55)).toBe(orders.indexOf(60) - 1);
     // 会话提示词段是**追加**段：紧跟角色 prompt，仍在调用方原始 prompt 之前。
     expect(orders.indexOf(75)).toBe(orders.indexOf(70) + 1);
   });
@@ -778,57 +758,12 @@ describe('meka project references segment (order 65)', () => {
       materializeSkillSnapshot: vi.fn(async () => nonCombatSnapshot()),
     });
 
-    // I4：resume 不重解析项目/角色 ⇒ 55 / 60 / 65 / 70 四段同进同出。
+    // I4：resume 不重解析项目/角色 ⇒ 60 / 65 / 70 三段同进同出。
     expect(resolveRuntimeConfig).not.toHaveBeenCalled();
-    expect(opts.userPrompt).not.toContain(MEKA_SUBMIT_INTENT_MARKER);
     expect(opts.userPrompt).not.toContain(MEKA_PROJECT_REFERENCES_MARKER);
     expect(opts.userPrompt).not.toContain(PROJECT_REFERENCES_CLOSING_MARKER);
     expect(opts.userPrompt).not.toContain('[MEKA_ROLE_CONTEXT]');
     expect(opts.userPrompt).not.toContain(NON_COMBAT_ROLE_PROMPT);
     expect(opts.userPrompt).toBe(RESUMED_USER_PROMPT);
-  });
-});
-
-// ————————————————————————————————————————————————————————————————
-// 第 17 组（order 55）：提交意图段 `meka.submit-intent`（2026-12-05 切换到宿主提交）。
-//
-// 测试价值
-// - 生产入口与可观察结果：`applyMekaRuntimeConfig` 落在 Meka 新会话的 system 前缀里时，
-//   出现固定的宿主提交指引；非 Meka 会话不出现
-//   （见上方 `writes nothing for a non-Meka session` 的负向断言）。
-// - 规则依据：宿主负责采集事实，用户在原生卡片确认，Agent 接棒后只填写建议。
-// - 覆盖缺口：工具注册和段渲染测试无法证明新会话实际收到固定的宿主指引。
-// - 最小失败输入：一次 Meka bootstrap（`baseOpts` 默认输入）仍注入旧插件提交指引。
-// - tier：unit（注入层落地，纯内存 fake，无 I/O）。
-// ————————————————————————————————————————————————————————————————
-
-describe('meka submit-intent segment (order 55)', () => {
-  it('injects and pins the native Meka submit instructions for a new session', async () => {
-    const opts = baseOpts({ userPrompt: USER_PROMPT });
-
-    await applyMekaRuntimeConfig(opts, {
-      resolveRuntimeConfig: vi.fn(async () => runtime()),
-      materializeSkillSnapshot: vi.fn(async () => nonCombatSnapshot()),
-    });
-
-    const prompt = opts.userPrompt ?? '';
-    const section = mekaSubmitIntentPrompt();
-    // 注入路径证据：段构建器的输出**确实**被渲染进 Meka 会话前缀。
-    expect(prompt).toContain(section);
-    // 散文契约（字面量，不从构建器推导）：改字必须同时改这里与 §3.3，否则就是契约变更。
-    expect(section.split('\n')).toEqual([
-      '[MEKA_SUBMIT_INTENT]',
-      '用户要求提交、发评审、发 MR、推送或入库时，直接调用宿主工具 meka_submit_open。按需传本轮实际修改的文件路径 touchedFiles，以及 ticketHint、reviewersHint、brief、summary 或 analysis。',
-      '宿主会读取工作区事实和预填提交卡。不要先跑 p4_status 或 git_status 搬运改动 JSON，也不要用 ask_user_question 逐项询问卡片字段。',
-      'meka_submit_open 返回后停下，交给用户在宿主原生一屏提交卡核对并确认。需要查看进度或回执时只调用 meka_submit_status，无需轮询。',
-      '用户点击「让 Agent 帮忙」交棒后，按当前 runId 和 revision 调用 meka_submit_update 写入建议。建议完成后带 resumeToUser: true 交回用户。',
-      '提交确认和执行由用户在宿主上触发。不得替用户确认或执行，不得改走 CLI、p4_submit、git.submit 或旧插件流程。宿主入口不可用时如实告知用户。',
-      '[/MEKA_SUBMIT_INTENT]',
-    ]);
-    // 段只出现一次，且作为 order 55 排在角色上下文（order 60）之前。
-    expect(prompt.split(MEKA_SUBMIT_INTENT_MARKER).length - 1).toBe(1);
-    const submitIntentIndex = prompt.indexOf(MEKA_SUBMIT_INTENT_MARKER);
-    expect(submitIntentIndex).toBeGreaterThan(-1);
-    expect(submitIntentIndex).toBeLessThan(prompt.indexOf('[MEKA_ROLE_CONTEXT]'));
   });
 });

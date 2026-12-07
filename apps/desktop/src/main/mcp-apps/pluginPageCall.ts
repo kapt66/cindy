@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace.js';
 
 export interface PluginPageProgress {
   progress: number;
@@ -13,6 +14,8 @@ export interface PluginPageCall {
   sessionId: string | null;
   /** Provider-owned page Session, with no live Agent or filesystem authority. */
   pluginSession?: true;
+  /** Main-only native header grant bound to the exact PSB transport on the task row. */
+  psbHeader?: { remoteHostId: string };
   clientId: string;
   tool: string;
   /** Tool visibility checked at dispatch: pages use `app` (default); answer components
@@ -21,6 +24,35 @@ export interface PluginPageCall {
   /** Native File bytes copied by Main; the plugin receives only the normal handoff. */
   attachmentBytes?: Uint8Array;
   assertCurrent(): Promise<void>;
+}
+
+/** A PSB header action uses task identity without restoring an Agent or granting local filesystem scope. */
+export async function resolvePluginPageTask<Session extends { id: string; remoteHostId?: string | null }>(
+  grant: PluginPageCall,
+  ports: {
+    readSession(id: string): Promise<{ status: string; remoteHostId?: string | null } | null>;
+    restoreSession(id: string): Promise<Session>;
+    assertOwner(): void;
+  },
+): Promise<{ kind: 'psb-header'; sessionId: string; remoteHostId: string } | { kind: 'local'; session: Session }> {
+  await grant.assertCurrent();
+  ports.assertOwner();
+  const id = grant.sessionId;
+  if (!id) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+  if (grant.psbHeader) {
+    const { remoteHostId } = grant.psbHeader;
+    if (!isPsbSessionHeaderTransport(remoteHostId)) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+    const row = await ports.readSession(id);
+    await grant.assertCurrent();
+    ports.assertOwner();
+    if (row?.status !== 'active' || row.remoteHostId !== remoteHostId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+    return { kind: 'psb-header', sessionId: id, remoteHostId };
+  }
+  const session = await ports.restoreSession(id);
+  await grant.assertCurrent();
+  ports.assertOwner();
+  if (session.id !== id || session.remoteHostId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+  return { kind: 'local', session };
 }
 
 /** Queue create options deliberately omit the business id; cold page restores must add it back. */

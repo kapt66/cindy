@@ -14,15 +14,11 @@ import {
   getGhostCardEntry,
   getGhostCardSnapshot,
   ingestCardPush,
-  projectMekaSubmitCards,
-  projectMekaSubmitFlows,
   retainLocalCardSession,
   subscribeGhostCards,
 } from '@/cindy-brain/ghostCardStore';
 
 import { markGhostCardSuperseded } from '@cindy/maker-shared/ghost-card-form';
-import { markMekaSubmitCard } from '../../shared/mekaSubmitCard';
-import { markMekaFlowMeta, type MekaFlowView } from '../../shared/mekaSubmitFlow';
 import { findSessionPrCard, projectPrCard } from '@/cindy-brain/useSessionPrCard';
 
 type GetCardResult = { card: { ghostId: string; html: string; height: number } | null };
@@ -56,6 +52,28 @@ const push = (callId: string, over: Partial<Parameters<typeof ingestCardPush>[0]
 });
 
 describe('ghostCardStore', () => {
+  it('omits retired host receipts from batch and individual history reads', async () => {
+    const card = { ghostId: 'g1', html: '<p>old</p><!--cindy:meka-submit:receipt:123:run-->', height: 240 };
+    mockApi(async () => ({ card }), async () => ({
+      cards: [{ ...card, callId: 'batch', ghostId: '_root__meka-dev-meka-submit-12345678', html: '<p>legacy</p>' }],
+    }));
+    ensureSessionCards('s1');
+    ensureCard('individual', 's1');
+    await vi.waitFor(() => {
+      expect(getGhostCardEntry('batch')).toEqual({ status: 'missing' });
+      expect(getGhostCardEntry('individual')).toEqual({ status: 'missing' });
+    });
+  });
+
+  it('omits organization-scoped retired cards without a legacy marker', async () => {
+    mockApi(undefined, async () => ({ cards: [{ callId: 'org-old', ghostId: '_ns__acme__meka-submit', html: '<p>legacy</p>', height: 240 }] }));
+    ensureSessionCards('s1');
+    await vi.waitFor(() => expect(getGhostCardEntry('org-old')).toEqual({ status: 'missing' }));
+    ingestCardPush(push('org-live', { ghostId: '_ns__acme__meka-submit' }));
+    expect(getGhostCardEntry('org-live')).toEqual({ status: 'missing' });
+    expect(getGhostCardSnapshot().liveCards).toHaveLength(0);
+  });
+
   // Unit: the 513th saved card crosses the budget. Finished animations and cards
   // from callers without a session ID must be recoverable by call ID alone.
   it.each([
@@ -275,171 +293,6 @@ describe('ghostCardStore', () => {
       ensureSessionCards('s1');
       expect(getGhostCardEntry('c9')).toMatchObject({ status: 'ready' });
     });
-  });
-});
-
-// 新版声明式流程卡：卡位只认最新 active，回执每 runId 一张；重启/回放只重建墓碑。
-describe('Meka flow card projection', () => {
-  const mekaFlowView = (over: Partial<MekaFlowView> = {}): MekaFlowView => ({
-    runId: 'run-flow',
-    cardSeq: 7,
-    revision: 'r7',
-    phase: 'user',
-    stage: { index: 2, total: 4, title: 'Choose files' },
-    status: { text: 'Waiting' },
-    actions: [{ id: 'm1a2b3c4d:continue:r7', label: 'Continue', variant: 'primary' }],
-    bodyKind: 'html',
-    ...over,
-  });
-  const mekaFlowPush = (callId: string, view: MekaFlowView, startedAt: number, sessionId = 'owner') => {
-    const meta = {
-      v: 1 as const,
-      runId: view.runId,
-      seq: view.cardSeq,
-      phase: view.phase,
-      ...(view.stage ? { stage: view.stage } : {}),
-      ...(view.status ? { status: view.status } : {}),
-      bodyKind: view.bodyKind,
-    };
-    return {
-      callId,
-      ghostId: 'meka-submit',
-      sessionId,
-      toolUseId: null,
-      height: 150,
-      html: markMekaSubmitCard(markMekaFlowMeta('<p>flow</p>', meta),
-        { runId: view.runId, startedAt, phase: view.phase === 'receipt' ? 'receipt' as const : 'active' as const }),
-      mekaFlow: view,
-    };
-  };
-
-  it('follows the pushed two-state phase and turns the terminal card into one receipt', () => {
-    ingestCardPush(mekaFlowPush('flow-call', mekaFlowView(), 2));
-    let projection = projectMekaSubmitFlows(getGhostCardSnapshot(), 'owner');
-    expect(projection.active?.callId).toBe('flow-call');
-    expect(projection.active?.view).toMatchObject({ phase: 'user', bodyKind: 'html' });
-    expect(projection.receipts).toEqual([]);
-
-    ingestCardPush(mekaFlowPush('flow-call', mekaFlowView({
-      phase: 'agent', actions: [], status: { text: 'Working…', busy: true },
-    }), 2));
-    projection = projectMekaSubmitFlows(getGhostCardSnapshot(), 'owner');
-    expect(projection.active?.view).toMatchObject({ phase: 'agent', actions: [] });
-
-    ingestCardPush(mekaFlowPush('flow-call', mekaFlowView({
-      phase: 'receipt', actions: [], status: { text: 'Submitted' },
-    }), 2));
-    projection = projectMekaSubmitFlows(getGhostCardSnapshot(), 'owner');
-    expect(projection.active).toBeUndefined();
-    expect(projection.receipts.map(card => card.view.phase)).toEqual(['receipt']);
-  });
-
-  it('passes native choices through the live flow projection', () => {
-    const choices = {
-      mode: 'single' as const,
-      note: 'Agent 解读',
-      options: [{ id: 'a', label: 'Candidate A', actionId: 'm1a2b3c4d:pick:r7' }],
-    };
-    ingestCardPush(mekaFlowPush('choices-call', mekaFlowView({ bodyKind: 'choices', choices }), 2));
-    const projection = projectMekaSubmitFlows(getGhostCardSnapshot(), 'owner');
-    expect(projection.active?.view.bodyKind).toBe('choices');
-    expect(projection.active?.view.choices).toEqual(choices);
-  });
-
-  it('keeps only the newest receipt per run and ignores other sessions', () => {
-    ingestCardPush(mekaFlowPush('flow-old', mekaFlowView({ phase: 'receipt', actions: [] }), 3));
-    ingestCardPush(mekaFlowPush('flow-new', mekaFlowView({ phase: 'receipt', actions: [] }), 4));
-    ingestCardPush(mekaFlowPush('flow-foreign', mekaFlowView({ phase: 'user' }), 5, 'another'));
-    const projection = projectMekaSubmitFlows(getGhostCardSnapshot(), 'owner');
-    expect(projection.active).toBeUndefined();
-    expect(projection.receipts.map(card => card.callId)).toEqual(['flow-new']);
-  });
-
-  it('empties the dock after a handed-off run resumes on a new callId and receipts', () => {
-    // 真机复现（2026-12-02，session 2009a733…）：第 2/4 步交棒后，paused 的 agent 卡
-    // 留在旧 callId（持久化标记仍是 active）；resume 的 submit 换新 callId 并只在新
-    // callId 上发回执。旧 callId 的卡时间上早于回执，不能在新回执之后重新顶成输入框
-    // 上方的当前活动卡。
-    ingestCardPush(mekaFlowPush('paused-call', mekaFlowView({
-      runId: 'run-resumed',
-      cardSeq: 4,
-      revision: 'r4',
-      phase: 'agent',
-      actions: [],
-      status: { text: '已交给 Agent，等待处理' },
-    }), 100));
-    expect(projectMekaSubmitFlows(getGhostCardSnapshot(), 'owner').active?.callId).toBe('paused-call');
-
-    ingestCardPush(mekaFlowPush('resume-receipt', mekaFlowView({
-      runId: 'run-resumed',
-      cardSeq: 16,
-      revision: 'r16',
-      phase: 'receipt',
-      actions: [],
-      status: { text: 'P4 Code Review #6533100' },
-    }), 200));
-    const projection = projectMekaSubmitFlows(getGhostCardSnapshot(), 'owner');
-    expect(projection.active).toBeUndefined();
-    expect(projection.receipts.map(card => card.callId)).toEqual(['resume-receipt']);
-    // 旧 callId 的卡仍在卡库（历史/时间线可读），只是不再被投影成活动卡；
-    // 卡位的旧 HTML 兜底投影也不能把它接回来。
-    expect(getGhostCardEntry('paused-call')).toMatchObject({ status: 'ready' });
-    expect(projectMekaSubmitCards(getGhostCardSnapshot(), 'owner').active).toBeUndefined();
-  });
-
-  it('rebuilds a suspended tombstone for a replayed active card without restoring actions', async () => {
-    mockApi(undefined, async () => ({ cards: [{
-      callId: 'restored-flow',
-      ghostId: 'meka-submit',
-      height: 150,
-      html: markMekaSubmitCard(markMekaFlowMeta('<p>flow</p>', {
-        v: 1, runId: 'restored-run', seq: 4, phase: 'user', bodyKind: 'scope',
-      }), { runId: 'restored-run', startedAt: 9, phase: 'active' }),
-    }] }));
-    ensureSessionCards('owner');
-    await vi.waitFor(() => {
-      expect(getGhostCardEntry('restored-flow')).toMatchObject({ status: 'ready' });
-    });
-    const projection = projectMekaSubmitFlows(getGhostCardSnapshot(), 'owner');
-    expect(projection.active?.view).toMatchObject({
-      runId: 'restored-run',
-      cardSeq: 4,
-      phase: 'agent',
-      suspended: true,
-      actions: [],
-      bodyKind: 'scope',
-    });
-    expect(projection.active?.restored).toBe(true);
-    expect(projection.receipts).toEqual([]);
-  });
-
-  it('rebuilds a receipt for a replayed terminal card', async () => {
-    mockApi(undefined, async () => ({ cards: [{
-      callId: 'restored-receipt',
-      ghostId: 'meka-submit',
-      height: 150,
-      html: markMekaSubmitCard(markMekaFlowMeta('<p>flow</p>', {
-        v: 1, runId: 'restored-receipt-run', seq: 5, phase: 'receipt', bodyKind: 'html',
-      }), { runId: 'restored-receipt-run', startedAt: 10, phase: 'receipt' }),
-    }] }));
-    ensureSessionCards('owner');
-    await vi.waitFor(() => {
-      expect(getGhostCardEntry('restored-receipt')).toMatchObject({ status: 'ready' });
-    });
-    const projection = projectMekaSubmitFlows(getGhostCardSnapshot(), 'owner');
-    expect(projection.active).toBeUndefined();
-    expect(projection.receipts.map(card => card.view)).toMatchObject([{ runId: 'restored-receipt-run', phase: 'receipt' }]);
-    expect(projection.receipts[0]?.restored).toBe(true);
-  });
-
-  it('leaves legacy Meka cards to the old projection', () => {
-    ingestCardPush(push('legacy', {
-      ghostId: 'meka-submit',
-      sessionId: 'owner',
-      html: markMekaSubmitCard('<button data-ghost-action="m:confirm">Go</button>', { runId: 'legacy', startedAt: 1, phase: 'active' }),
-    }));
-    expect(projectMekaSubmitFlows(getGhostCardSnapshot(), 'owner').active).toBeUndefined();
-    expect(projectMekaSubmitCards(getGhostCardSnapshot(), 'owner').active?.callId).toBe('legacy');
   });
 });
 

@@ -1,0 +1,474 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readProcessStartTimes } from '../../processIdentity.js';
+import { createP4AtomicRunner, P4WriteRejected, trustedExecutable, type ExecP4, type P4Record, type P4ReviewBinding } from '../p4AtomicRunner';
+import { bindWorkspace, containsPath } from '../p4WorkspaceFiles';
+import { snapshotWritableRoots, withPrivateReviewDirectory } from '../p4ReviewJournal';
+
+vi.mock('../../processIdentity.js', () => ({
+  readProcessStartTimes: vi.fn(async (pids: readonly number[]) => new Map(pids.map(pid => [pid, 1_000]))),
+}));
+vi.mock('node:child_process', async importOriginal => {
+  const childProcess = await importOriginal<typeof import('node:child_process')>();
+  return { ...childProcess, execFile: vi.fn(childProcess.execFile) };
+});
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, lstat: vi.fn(fs.lstat) };
+});
+
+let root: string, directory: string;
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'meka-p4-test-')));
+  directory = path.join(root, 'client');
+  await mkdir(directory);
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  await rm(root, { recursive: true, force: true });
+});
+const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+async function fixture(names = ['a.txt']) {
+  const calls: string[][] = [], states = new Map<string, P4Record>(), base = new Map<string, string>();
+  const changes = new Map([[7, 'Pending']]), shelves = new Map<number, P4Record[]>();
+  const submitted = new Map<string, P4Record>();
+  const who = { serverAddress: 'p4.example:1666', serverID: 'p4-1', clientName: 'dev', userName: 'user' };
+  let next = 30;
+  for (const name of names) {
+    const depotFile = '//depot/' + name, clientFile = path.join(directory, name);
+    await writeFile(clientFile, 'review');
+    base.set(depotFile, 'review');
+    states.set(depotFile, { depotFile, clientFile, haveRev: '1', action: 'edit', type: 'text', change: '7' });
+    submitted.set(depotFile, { depotFile, change: '20', rev: '2', type: 'text', action: 'edit' });
+  }
+  const exec: ExecP4 = async (args, options): Promise<P4Record[]> => {
+    calls.push(args);
+    const [cmd, flag] = args, last = args.at(-1)!;
+    const state = [...states.values()].find(r => r.clientFile === last || r.depotFile === last || last.startsWith(r.clientFile + '#'))!;
+    switch (cmd) {
+      case 'info': return [{ ...who }];
+      case 'reconcile': return [];
+      case 'changes': return [...changes].map(([id, desc]) => ({ change: String(id), desc }));
+      case 'fstat': {
+        const cl = args.includes('-e') ? args[args.indexOf('-e') + 1] : null;
+        if (flag === '-Rs') return shelves.get(Number(cl)) ?? [];
+        if (flag !== '-Ro') return state ? [{ ...state }] : [];
+        return [...states.values()].filter(r => r.action && (!cl || r.change === cl) && (last.endsWith('...') || args.includes(r.clientFile))).map(r => ({ ...r }));
+      }
+      case 'change': {
+        if (flag === '-o') return changes.has(Number(last)) ? [{ Change: last, User: who.userName, Client: who.clientName, Status: 'pending' }] : [];
+        if (flag !== '-i') throw new Error('Unsafe change command');
+        changes.set(++next, options.stdin!.split('Description:\n')[1].split('\nFiles:')[0].trim());
+        return [{ data: 'Change ' + next + ' created.' }];
+      }
+      case 'reopen': for (const file of args.slice(3)) states.get(file)!.change = args[2]; return [];
+      case 'shelve': {
+        if (flag !== '-c' || args.includes('-f')) throw new Error('Unsafe shelf command');
+        if (shelves.has(Number(args[2]))) throw new P4WriteRejected('Shelf already exists');
+        shelves.set(Number(args[2]), args.slice(4).map(d => ({ ...states.get(d)! })));
+        return [];
+      }
+      case 'describe': {
+        if (flag !== '-S') return last === '20' ? [{ change: last, status: 'submitted' }] : [];
+        const files = shelves.get(Number(last));
+        if (!files) return [];
+        return [{ change: last, status: 'pending', user: who.userName, client: who.clientName,
+          ...Object.fromEntries(files.flatMap((f, i) => [['depotFile' + i, f.depotFile], ['action' + i, f.action], ['type' + i, f.type]])) }];
+      }
+      case 'print': await writeFile(args[3], base.get(last.split(/@=|#/)[0])!); return [];
+      case 'files': return [submitted.get(last.split('@=')[0])!].filter(Boolean);
+      case 'revert': delete state.change; delete state.action; return [];
+      case 'sync': state.haveRev = '2'; return [];
+      case 'edit': state.action = 'edit'; state.change = args[args.indexOf('-c') + 1]; return [];
+      default: throw new Error('Unexpected P4 command ' + cmd);
+    }
+  };
+  const review: P4ReviewBinding = { id: 'review-1', journalDirectory: path.join(root, 'journal') };
+  const runner = createP4AtomicRunner({ execP4: exec, review });
+  const prepare = (paths = names) => runner.prepareCl({ directory, paths, jiraKey: 'DEV-8', description: 'Line\nFiles: still description' });
+  async function ready() {
+    const { changelist } = await prepare();
+    const shelf = await runner.shelveForReview({ directory, changelist });
+    if (shelf.status !== 'shelved') throw new Error(shelf.blocker);
+    review.submitted = { changelist: 20, shelfRevision: shelf.shelfRevision };
+    return { directory, changelist, submittedChangelist: 20, expectedDigests: shelf.fileDigests };
+  }
+  async function readJournal() {
+    const name = (await readdir(review.journalDirectory)).find(n => n.endsWith('.json'))!;
+    return JSON.parse(await readFile(path.join(review.journalDirectory, name), 'utf8'));
+  }
+  return { calls, states, shelves, base, changes, exec, runner, review, prepare, ready, who, readJournal };
+}
+describe('controlled P4 operations', () => {
+  it('inspects actual bytes, types, exclusive locks and pending descriptions', async () => {
+    const f = await fixture(['asset.uasset', 'a.txt']);
+    f.states.get('//depot/asset.uasset')!.type = 'binary+xl';
+    expect(await f.runner.inspectWorkspace({ directory })).toMatchObject({ pendingChangelists: [{ changelist: 7, description: 'Pending' }],
+      opened: [{ path: 'asset.uasset', changelist: 7, isBinary: true, isExclusiveLock: true }, { path: 'a.txt', action: 'edit', filetype: 'text' }],
+      fileDigests: { 'a.txt': hash('review') } });
+    f.states.clear();
+    expect(await f.runner.inspectWorkspace({ directory, paths: ['a.txt', 'gone.txt'] })).toMatchObject({ opened: [], fileDigests: { 'a.txt': hash('review'), 'gone.txt': null } });
+  });
+  it('reports workspace-relative unified diff and exact line stats, skipping binary content', async () => {
+    const f = await fixture(['a.txt', 'asset.uasset']);
+    f.base.set('//depot/a.txt', 'old\nkeep\n');
+    await writeFile(path.join(directory, 'a.txt'), 'new\nkeep\nadded\n');
+    const reply = await f.runner.inspectWorkspace({ directory, includeDiff: true });
+    expect(reply.diffText).toContain('--- a/a.txt');
+    expect(reply.diffText).toContain('+++ b/a.txt');
+    expect(reply.diffText).not.toContain(directory);
+    expect(reply.diffStats).toEqual({ fileCount: 2, addedLines: 2, deletedLines: 1 });
+    expect(f.calls.some(c => c.at(-1) === '//depot/asset.uasset#1')).toBe(false);
+  });
+  it('creates a numbered change, moves only selected files and reads its durable identity on retry', async () => {
+    const f = await fixture(['a.txt', 'b.txt']);
+    expect(await f.prepare(['b.txt'])).toEqual({ changelist: 31, fileDigests: { 'b.txt': hash('review') } });
+    expect(await f.prepare(['b.txt'])).toMatchObject({ changelist: 31 });
+    expect(f.states.get('//depot/a.txt')!.change).toBe('7');
+    expect(f.calls.filter(c => c[0] === 'change' && c[1] === '-i')).toHaveLength(1);
+  });
+  it('captures host-bound changes relative to the original workspace and distinguishes neighboring CLs', async () => {
+    const f = await fixture(['a.txt', 'other.txt']);
+    const { changelist } = await f.prepare(['a.txt']);
+    const baseline = await f.runner.readReviewBaseline({ directory });
+    expect(baseline?.authorizedPaths).toEqual(['a.txt']);
+    await writeFile(path.join(directory, 'a.txt'), 'authorized change');
+    await writeFile(path.join(directory, 'other.txt'), 'unrelated change');
+    const evidence = await f.runner.captureReviewChanges({ directory }, baseline!, [changelist]);
+    expect(evidence.selectedFiles.map(file => file.path)).toEqual(['a.txt']);
+    expect(evidence.fileDigests['other.txt']).toBe(hash('unrelated change'));
+    expect(evidence.diffText).toContain('b/a.txt');
+    expect(evidence.diffText).not.toContain('unrelated change');
+  });
+  it('reconciles lost reopen acknowledgment from exact membership without replay', async () => {
+    const f = await fixture();
+    const runner = createP4AtomicRunner({ review: f.review, execP4: async (args, options) => {
+      const answer = await f.exec(args, options);
+      if (args[0] === 'reopen') throw new Error('lost response');
+      return answer;
+    } });
+    await expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix' })).rejects.toThrow('lost response');
+    expect(await f.prepare()).toMatchObject({ changelist: 31 });
+    expect(f.calls.filter(c => c[0] === 'reopen')).toHaveLength(1);
+    expect(await f.readJournal()).toMatchObject({ last: { step: 'reopen review files', outcome: 'reconciled' } });
+  });
+  it('records unknown change creation and aborts in-flight when authorization expires, without allocating a duplicate', async () => {
+    const f = await fixture();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let current = true;
+    let sent!: (signal: AbortSignal) => void;
+    const started = new Promise<AbortSignal>(resolve => { sent = resolve; });
+    const runner = createP4AtomicRunner({ review: f.review, isCurrent: () => current, execP4: async (args, options) => {
+      if (args[0] !== 'change' || args[1] !== '-i') return f.exec(args, options);
+      const signal = options.signal!;
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        sent(signal);
+      });
+    } });
+    const attempt = expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix' })).rejects.toThrow('expired');
+    const signal = await started;
+    current = false;
+    await vi.advanceTimersByTimeAsync(50);
+    await attempt;
+    expect(signal.aborted).toBe(true);
+    expect(await f.readJournal()).toMatchObject({ pending: { step: 'create review CL' } });
+    await expect(f.prepare()).rejects.toThrow('Unresolved P4 command');
+    expect(f.calls.some(c => c[0] === 'change' && c[1] === '-i')).toBe(false);
+  });
+  it.each(['../other', 'folder/../other', '//other/depot', '...', 'bad*'])('rejects unsafe filespec %s before a write', async name => {
+    const f = await fixture();
+    await expect(f.prepare([name])).rejects.toThrow('Invalid workspace-relative file');
+    expect(f.calls.some(c => c[0] === 'change')).toBe(false);
+  });
+  it('detects directory replacement and refuses a junction prior to reading its file', async () => {
+    const folder = path.join(directory, 'folder'), outside = path.join(root, 'outside');
+    await mkdir(folder);
+    await mkdir(outside);
+    await writeFile(path.join(folder, 'file'), 'authorized');
+    await writeFile(path.join(outside, 'file'), 'external');
+    const fs = await bindWorkspace(directory);
+    expect(await fs.digest('folder/file')).toBe(hash('authorized'));
+    await rename(folder, path.join(directory, 'old'));
+    await symlink(outside, folder, 'junction');
+    await expect(fs.digest('folder/file')).rejects.toThrow('Unsafe workspace path');
+    await rename(directory, path.join(root, 'original'));
+    await mkdir(directory);
+    await expect(fs.assertRoot()).rejects.toThrow('Workspace directory changed');
+    expect(containsPath(directory, path.join(root, 'Client', 'file'))).toBe(false);
+  });
+  it('rejects a file whose bytes change while its descriptor is open', async () => {
+    const f = await fixture();
+    const workspace = await bindWorkspace(directory);
+    await expect(workspace.withFile('a.txt', async handle => {
+      expect(await handle.readFile('utf8')).toBe('review');
+      await writeFile(f.states.get('//depot/a.txt')!.clientFile, 'edit during read');
+    })).rejects.toThrow('Workspace file changed during read');
+  });
+  it('pins an executable digest and rejects an executable anywhere in the larger authorized workspace', async () => {
+    const leaf = path.join(directory, 'leaf'), local = path.join(directory, 'p4.exe');
+    await mkdir(leaf);
+    await writeFile(local, 'fake', { mode: 0o700 });
+    const profile = { executable: local, sha256: hash('fake'), env: {}, writableRoots: [directory] };
+    await expect(trustedExecutable(profile, leaf)).rejects.toThrow('inside writable workspace');
+    const executable = path.join(root, 'p4.exe');
+    await writeFile(executable, 'fake', { mode: 0o700 });
+    expect(await trustedExecutable({ ...profile, executable }, leaf)).toBe(executable);
+    await writeFile(executable, 'modified');
+    await expect(trustedExecutable({ ...profile, executable }, leaf)).rejects.toThrow('identity mismatch');
+  });
+  it('only shelves a host-prepared CL and never overwrites an existing shelf', async () => {
+    const f = await fixture();
+    expect(await f.runner.shelveForReview({ directory, changelist: 7 })).toMatchObject({ status: 'blocked' });
+    const { changelist } = await f.prepare();
+    f.shelves.set(changelist, [{ ...f.states.get('//depot/a.txt')! }]);
+    expect(await f.runner.shelveForReview({ directory, changelist })).toMatchObject({ status: 'blocked', blocker: 'Changelist already has a shelf' });
+    expect(f.calls.some(c => c[0] === 'shelve')).toBe(false);
+  });
+  it('returns the verified immutable snapshot once and blocks byte changes without reshelving', async () => {
+    const f = await fixture();
+    const { changelist } = await f.ready();
+    expect(await f.runner.shelveForReview({ directory, changelist })).toMatchObject({ status: 'shelved',
+      diffStats: { fileCount: 1, addedLines: 0, deletedLines: 0 } });
+    f.base.set('//depot/a.txt', 'other shelf');
+    expect(await f.runner.shelveForReview({ directory, changelist })).toMatchObject({ status: 'blocked', blocker: 'Shelf bytes differ: a.txt' });
+    expect(f.calls.filter(c => c[0] === 'shelve')).toHaveLength(1);
+  });
+  it('blocks foreign server, mismatched submission receipt and unrelated empty CLs', async () => {
+    const f = await fixture();
+    const input = await f.ready();
+    expect(await f.runner.cleanupAfterSubmit({ ...input, changelist: 7 })).toMatchObject({ status: 'blocked' });
+    expect(await f.runner.cleanupAfterSubmit({ ...input, submittedChangelist: 21 })).toMatchObject({ status: 'blocked', submittedChangelist: 20 });
+    f.who.serverAddress = 'other:1666';
+    expect(await f.runner.cleanupAfterSubmit(input)).toMatchObject({ status: 'blocked' });
+    expect(f.shelves.has(input.changelist)).toBe(true);
+    expect(f.calls.some(c => ['revert', 'sync'].includes(c[0]) || c[1] === '-d')).toBe(false);
+  });
+  it('records the move pair and blocks before clearing any member', async () => {
+    const f = await fixture(['a.txt', 'b.txt', 'c.txt']);
+    Object.assign(f.states.get('//depot/a.txt')!, { movedFile: '//depot/b.txt' });
+    const input = await f.ready();
+    const result = await f.runner.cleanupAfterSubmit(input);
+    expect(result).toMatchObject({ status: 'blocked', blocker: [{ file: 'a.txt' }] });
+    expect(await f.readJournal()).toMatchObject({ cleanup: expect.arrayContaining([{ path: 'a.txt', originalMovedFile: '//depot/b.txt',
+      originalAction: 'edit', depotFile: '//depot/a.txt', digest: hash('review'), have: 1, target: 2 }]) });
+    expect(f.calls.some(c => c[0] === 'revert')).toBe(false);
+  });
+  it('backs up and opens drift first, ignores spoofed continuation descriptions and retains the shelf without atomic disposal', async () => {
+    const f = await fixture(['a.txt', 'b.txt']);
+    const input = await f.ready();
+    f.changes.set(10, 'Meka continuation for review CL 31');
+    await writeFile(path.join(directory, 'b.txt'), 'new work');
+    const receipt = await f.runner.cleanupAfterSubmit(input);
+    expect(receipt).toMatchObject({ status: 'completed', shelfRetained: true, submittedChangelist: 20, preservedFiles: ['b.txt'], continuationCl: 32 });
+    const backup = (await readdir(receipt.backupDir!))[0];
+    expect(await readFile(path.join(receipt.backupDir!, backup), 'utf8')).toBe('new work');
+    expect(await readFile(path.join(directory, 'b.txt'), 'utf8')).toBe('new work');
+    expect(f.calls.find(c => c[0] === 'revert')?.at(-1)).toBe(path.join(directory, 'b.txt'));
+    expect(f.shelves.has(input.changelist)).toBe(true);
+    expect(f.changes.has(10)).toBe(true);
+    expect(await f.runner.cleanupAfterSubmit(input)).toMatchObject({ status: 'completed', shelfRetained: true, continuationCl: 32 });
+    expect(f.calls.filter(c => c[0] === 'change' && c[1] === '-i')).toHaveLength(2);
+    expect(f.calls.some(c => c[1] === '-d')).toBe(false);
+  });
+  it('reconciles a lost continuation acknowledgment without replay and stops untouched files on unknown outcome', async () => {
+    const f = await fixture(['a.txt', 'b.txt']);
+    const input = await f.ready();
+    await writeFile(path.join(directory, 'b.txt'), 'after review');
+    const runner = createP4AtomicRunner({ review: f.review, execP4: async (args, options) => {
+      const value = await f.exec(args, options);
+      if (args[0] === 'edit') throw new Error('Lost response after server applied edit');
+      return value;
+    } });
+    expect(await runner.cleanupAfterSubmit(input)).toMatchObject({ status: 'blocked', continuationCl: 32, blocker: [{ file: 'b.txt' }] });
+    expect(f.states.get('//depot/a.txt')!.change).toBe('31');
+    expect(await f.readJournal()).toMatchObject({ pending: { step: 'open continuation b.txt' } });
+    expect(await f.runner.cleanupAfterSubmit(input)).toMatchObject({ status: 'completed', shelfRetained: true, preservedFiles: ['b.txt'] });
+    expect(f.calls.filter(c => c[0] === 'edit')).toHaveLength(1);
+  });
+  it('takes over a dead-process lock and reconciles its journal before any resend', async () => {
+    const f = await fixture();
+    const runner = createP4AtomicRunner({ review: f.review, execP4: async (args, options) => {
+      const result = await f.exec(args, options);
+      if (args[0] === 'reopen') throw new Error('Crash after sending');
+      return result;
+    } });
+    await expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix' })).rejects.toThrow('Crash');
+    const file = (await readdir(f.review.journalDirectory)).find(name => name.endsWith('.json'))!;
+    await writeFile(path.join(f.review.journalDirectory, file + '.lock'), JSON.stringify({ pid: 543210, createdAt: Date.now() - 1000 }));
+    const kill = vi.spyOn(process, 'kill').mockImplementationOnce(() => { throw Object.assign(new Error('dead'), { code: 'ESRCH' }); });
+    try { expect(await f.prepare()).toMatchObject({ changelist: 31 }); }
+    finally { kill.mockRestore(); }
+    expect(f.calls.filter(c => c[0] === 'reopen')).toHaveLength(1);
+    expect(await f.readJournal()).toMatchObject({ last: { step: 'reopen review files', outcome: 'reconciled' } });
+  });
+
+  it.each([
+    { liveStart: 2_000, recovered: true },
+    { liveStart: 1_000, recovered: false },
+    { liveStart: undefined, recovered: false },
+  ])('recovers a lock only when the live PID is known to have been reused ($liveStart)', async ({ liveStart, recovered }) => {
+    const f = await fixture();
+    const pid = 543210;
+    await f.prepare();
+    const journal = (await readdir(f.review.journalDirectory)).find(name => name.endsWith('.json'))!;
+    const lock = path.join(f.review.journalDirectory, journal + '.lock');
+    const recorded = { pid, createdAt: 1_500, startedAtMs: 1_000 };
+    await writeFile(lock, JSON.stringify(recorded));
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    const ps = vi.mocked(execFile);
+    if (process.platform === 'win32') {
+      vi.mocked(readProcessStartTimes).mockResolvedValueOnce(new Map(liveStart === undefined ? [] : [[pid, liveStart]]));
+    } else {
+      ps.mockClear();
+      ps.mockImplementation((...args) => {
+        const callback = args.at(-1) as (error: null, stdout: string) => void;
+        callback(null, liveStart === undefined ? '' : new Date(liveStart).toUTCString().replace(/ GMT$/, ''));
+        return {} as ReturnType<typeof execFile>;
+      });
+    }
+    try {
+      if (recovered) await expect(f.prepare()).resolves.toMatchObject({ changelist: 31 });
+      else await expect(f.prepare()).rejects.toThrow('P4 review journal is in use');
+      expect(kill).toHaveBeenCalledWith(pid, 0);
+      if (process.platform !== 'win32') {
+        expect(ps).toHaveBeenCalledWith(expect.stringMatching(/^\/(?:usr\/)?bin\/ps$/),
+          ['-p', String(pid), '-o', 'lstart='], expect.objectContaining({ env: { LC_ALL: 'C', TZ: 'UTC' } }), expect.any(Function));
+      }
+      expect(JSON.parse(await readFile(lock, 'utf8'))).toEqual(recorded);
+      expect(f.calls.filter(args => args[0] === 'change' && args[1] === '-i')).toHaveLength(1);
+    } finally {
+      kill.mockRestore();
+      if (process.platform !== 'win32') ps.mockReset();
+    }
+  });
+
+  it('rejects a journal in a sibling writable root before creating the directory', async () => {
+    const f = await fixture();
+    const sibling = path.join(root, 'sibling');
+    await mkdir(sibling);
+    const journalDirectory = path.join(sibling, 'private', 'journal');
+    const runner = createP4AtomicRunner({
+      execP4: f.exec,
+      cli: { executable: '', sha256: '', env: {}, writableRoots: [sibling] },
+      review: { ...f.review, journalDirectory },
+    });
+    await expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix' }))
+      .rejects.toThrow('P4 review data inside writable workspace');
+    expect(await readdir(sibling)).toEqual([]);
+    expect(f.calls.some(args => args[0] === 'change' && args[1] === '-i')).toBe(false);
+  });
+  it('rejects a journal beneath an uncreated registered workspace resolved via its existing ancestor', async () => {
+    const f = await fixture();
+    const actual = path.join(root, 'projects');
+    const alias = path.join(root, 'alias');
+    await mkdir(actual);
+    await symlink(actual, alias, 'junction');
+    const runner = createP4AtomicRunner({
+      execP4: f.exec,
+      cli: { executable: '', sha256: '', env: {}, writableRoots: [path.join(alias, 'future', 'sibling')] },
+      review: { ...f.review, journalDirectory: path.join(actual, 'future', 'sibling', 'journal') },
+    });
+    await expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix' }))
+      .rejects.toThrow('P4 review data inside writable workspace');
+    expect(await readdir(actual)).toEqual([]);
+    expect(f.calls.some(args => args[0] === 'change' && args[1] === '-i')).toBe(false);
+  });
+  it.each(['journal', 'backups'])('refuses to create %s when a junction replaces the parent after preflight', async name => {
+    const writableRoots = await snapshotWritableRoots([directory]);
+    const parent = path.join(root, 'private');
+    await mkdir(parent);
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    let checks = 0;
+    const stat = vi.mocked(lstat);
+    stat.mockImplementation((async (target, options) => {
+      const info = await fs.lstat(target, options);
+      if (target === parent && ++checks === 2) {
+        await rename(parent, path.join(root, 'original'));
+        await symlink(directory, parent, 'junction');
+      }
+      return info;
+    }) as typeof lstat);
+    const work = vi.fn(async () => undefined);
+    try {
+      await expect(withPrivateReviewDirectory(path.join(parent, name), writableRoots, true, work)).rejects.toThrow();
+    } finally { stat.mockReset(); }
+    expect(checks).toBeGreaterThanOrEqual(2);
+    expect(work).not.toHaveBeenCalled();
+    expect(await readdir(directory)).toEqual([]);
+  });
+  it('keeps creation on the anchored directory if an ancestor is replaced during a write', async () => {
+    const parent = path.join(root, 'private');
+    const anchored = path.join(parent, 'journal');
+    const writableRoots = await snapshotWritableRoots([directory]);
+    const write = withPrivateReviewDirectory(anchored, writableRoots, true, async files => {
+      const moved = path.join(root, 'original');
+      if (process.platform === 'win32') {
+        await expect(rename(parent, moved)).rejects.toThrow();
+      } else {
+        await rename(parent, moved);
+        await symlink(directory, parent, 'junction');
+      }
+      await files.write('review.json', send => send(Buffer.from('private')));
+    });
+    if (process.platform === 'win32') {
+      await write;
+      expect(await readFile(path.join(anchored, 'review.json'), 'utf8')).toBe('private');
+    } else {
+      await expect(write).rejects.toThrow();
+    }
+    expect(await readdir(directory)).toEqual([]);
+  });
+  it('rejects modified shelf versions before any cleanup and passes the pinned version to atomic disposal', async () => {
+    const f = await fixture();
+    let shelfVersion = 'server-version';
+    const dispose = vi.fn<NonNullable<P4ReviewBinding['shelfVersions']>['disposeAtomically']>(async ({ receipt, expectedServerVersion }) => {
+      expect(receipt).toMatchObject({ changelist: 31, submittedChangelist: 20, identity: { server: 'p4-1|p4.example:1666', client: 'dev', owner: 'user' } });
+      expect(receipt.shelf?.version).toBe(f.review.submitted?.shelfRevision);
+      expect(expectedServerVersion).toBe('server-version');
+      f.shelves.delete(31);
+      f.changes.delete(31);
+    });
+    f.review.shelfVersions = { readVersion: async () => shelfVersion, disposeAtomically: dispose };
+    const input = await f.ready();
+    shelfVersion = 'newer-version';
+    expect(await f.runner.cleanupAfterSubmit(input)).toMatchObject({ status: 'blocked', blocker: [{ reason: 'Shelved version differs from review receipt' }] });
+    expect(f.calls.some(c => c[0] === 'revert')).toBe(false);
+    expect(dispose).not.toHaveBeenCalled();
+    shelfVersion = 'server-version';
+    expect(await f.runner.cleanupAfterSubmit(input)).toMatchObject({ status: 'completed' });
+    expect(await f.runner.cleanupAfterSubmit(input)).toMatchObject({ status: 'completed' });
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
+  it('retains the newer shelf when the server rejects the atomic version check after final validation', async () => {
+    const f = await fixture();
+    f.review.shelfVersions = {
+      readVersion: async () => 'saved-version',
+      disposeAtomically: async () => { throw new P4WriteRejected('Shelf version changed during disposal'); },
+    };
+    const input = await f.ready();
+    expect(await f.runner.cleanupAfterSubmit(input)).toMatchObject({ status: 'blocked', blocker: [{ reason: 'Shelf version changed during disposal' }] });
+    expect(f.shelves.has(input.changelist)).toBe(true);
+    expect(f.changes.has(input.changelist)).toBe(true);
+  });
+  it('keeps a verified local backup when submitted bytes do not match the snapshot', async () => {
+    const f = await fixture();
+    const input = await f.ready();
+    await writeFile(path.join(directory, 'a.txt'), 'local edit');
+    const runner = createP4AtomicRunner({ review: f.review, execP4: async (args, options) => {
+      if (args[0] === 'print' && args.at(-1)?.endsWith('@=20')) {
+        await writeFile(args[3], 'different submitted bytes');
+        return [];
+      }
+      return f.exec(args, options);
+    } });
+    expect(await runner.cleanupAfterSubmit(input)).toMatchObject({ status: 'blocked', blocker: [{ file: 'a.txt', reason: 'Submitted bytes differ from review snapshot' }] });
+    const backup = (await f.readJournal()).backups[0];
+    expect(await readFile(backup.path, 'utf8')).toBe('local edit');
+    expect(f.calls.some(c => c[0] === 'revert')).toBe(false);
+  });
+});

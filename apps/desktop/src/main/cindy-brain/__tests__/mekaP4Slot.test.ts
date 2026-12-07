@@ -1,0 +1,115 @@
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ExecP4 } from '../../meka-p4-host';
+import { handleMekaP4HostRequest, type MekaP4Authorization, type MekaP4CheckBinding } from '../mekaP4Slot';
+
+let tmp: string, directory: string;
+beforeEach(async () => { tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'meka-slot-test-'))); directory = path.join(tmp, 'project'); await mkdir(directory); });
+afterEach(async () => { await rm(tmp, { recursive: true, force: true }); });
+function binding(extra: Partial<MekaP4Authorization> = {}) {
+  return { pluginId: 'meka-workspace', workspaceRoot: directory, isCurrent: () => true, ...extra };
+}
+const inspect = () => ({ action: 'inspect_workspace', directory, callId: 'call' });
+describe('Meka P4 host capability', () => {
+  it.each(['meka-workspace', 'meka-p4'])('dispatches for an authorized %s installation', async pluginId => {
+    const authorize = vi.fn(async () => binding({ pluginId }));
+    const execP4: ExecP4 = async ([cmd]) => cmd === 'info' ? [{ clientName: 'dev', userName: 'user' }] : [];
+    expect(await handleMekaP4HostRequest({ authorize, execP4 }, 'installation', inspect())).toMatchObject({ ok: true, result: { opened: [], pendingChangelists: [], fileDigests: {} } });
+    expect(authorize).toHaveBeenCalledWith('installation', 'call', inspect());
+  });
+  it('rejects a spoofed identity and an unapproved installation', async () => {
+    const execP4 = vi.fn();
+    for (const auth of [null, binding({ pluginId: 'unrelated' })]) {
+      expect(await handleMekaP4HostRequest({ authorize: async () => auth, execP4 }, 'meka-p4', inspect())).toMatchObject({ code: 'PERMISSION_DENIED' });
+    }
+    expect(execP4).not.toHaveBeenCalled();
+  });
+  it('blocks alias crossings to a sibling and relative roots', async () => {
+    const sibling = path.join(tmp, 'project-other'); await mkdir(sibling);
+    const link = path.join(directory, 'link'); await symlink(sibling, link, 'junction'); const execP4 = vi.fn();
+    for (const dir of [sibling, link, '..']) {
+      expect(await handleMekaP4HostRequest({ authorize: async () => binding(), execP4 }, 'ghost', { ...inspect(), directory: dir })).toMatchObject({ ok: false });
+    }
+    expect(execP4).not.toHaveBeenCalled();
+  });
+  it('revalidates the account generation between P4 commands', async () => {
+    let current = true;
+    const execP4 = vi.fn(async () => { current = false; return []; });
+    expect(await handleMekaP4HostRequest({ authorize: async () => binding({ isCurrent: () => current }), execP4 }, 'ghost', inspect())).toMatchObject({ code: 'CANCELLED' });
+    expect(execP4).toHaveBeenCalledTimes(1);
+  });
+  it('rejects unsupported actions, arbitrary backup roots, path syntax and command-bearing policy', async () => {
+    const deps = { authorize: vi.fn(async () => binding()) };
+    for (const request of [{ action: 'submit' }, { ...inspect(), paths: ['../a'] }, { action: 'cleanup_after_submit', changelist: 1, submittedChangelist: 2, expectedDigests: {}, backupDir: tmp },
+      { action: 'local_check', files: [], policy: { policyRevision: '1', shell: 'unsafe' } }]) {
+      expect(await handleMekaP4HostRequest(deps, 'ghost', { directory, ...request })).toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+    expect(deps.authorize).not.toHaveBeenCalled();
+  });
+  const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+  const file = { path: 'a.ts', filetype: 'text', action: 'edit', isBinary: false, isExclusiveLock: false };
+  async function checkFixture() {
+    await writeFile(path.join(directory, 'a.ts'), 'after');
+    const checker = vi.fn(async () => []);
+    const checks: MekaP4CheckBinding = {
+      baseline: { files: [file], fileDigests: { 'a.ts': hash('before') } },
+      policy: { policyRevision: 'v1', checkerIds: ['required'] },
+      projectCheckers: new Map([['required', checker]]),
+      captureChanges: async () => ({ files: [file], fileDigests: { 'a.ts': hash('after') }, diffText: '' }),
+    };
+    return { authorize: async () => binding({ checks }), checks, checker };
+  }
+  it('requires host-bound evidence and runs required checks even when plugin omits files and checker IDs', async () => {
+    expect(await handleMekaP4HostRequest({ authorize: async () => binding() }, 'ghost', { action: 'local_check', directory })).toMatchObject({ code: 'P4_FAILED' });
+    const deps = await checkFixture();
+    expect(await handleMekaP4HostRequest(deps, 'ghost', { action: 'local_check', directory, files: [], policy: { policyRevision: 'v1', checkerIds: [] } }))
+      .toMatchObject({ ok: true, result: { passed: true, checkRevision: 'v1' } });
+    expect(deps.checker).toHaveBeenCalledWith(expect.objectContaining({ files: [file], policy: expect.objectContaining({ checkerIds: ['required'] }) }));
+  });
+  it('blocks absent required diff even if the plugin supplies a fabricated passing diff', async () => {
+    const deps = await checkFixture();
+    expect(await handleMekaP4HostRequest(deps, 'ghost', { action: 'evaluate_guards', directory,
+      diffText: 'diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-before\n+after' }))
+      .toMatchObject({ ok: true, result: { passed: false, blockedFiles: ['a.ts'] } });
+  });
+  it('uses host metadata and inventory when a request hides a protected or untracked file', async () => {
+    const deps = await checkFixture();
+    await writeFile(path.join(directory, 'eslint.config.js'), 'unsafe');
+    deps.checks.captureChanges = async () => ({ files: [file, { ...file, path: 'eslint.config.js', action: 'add' }],
+      fileDigests: { 'a.ts': hash('after'), 'eslint.config.js': hash('unsafe') },
+      diffText: 'diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-before\n+after' });
+    expect(await handleMekaP4HostRequest(deps, 'ghost', { action: 'evaluate_guards', directory, authorizedPaths: ['eslint.config.js'], currentFiles: [] }))
+      .toMatchObject({ ok: true, result: { passed: false, policyTampered: true, blockedFiles: ['eslint.config.js'] } });
+  });
+  it('fails closed for an empty inventory and evidence whose hashes differ from actual disk bytes', async () => {
+    const deps = await checkFixture();
+    for (const evidence of [
+      { files: [], fileDigests: {}, diffText: '' },
+      { files: [file], fileDigests: { 'a.ts': hash('before') }, diffText: '' },
+    ]) {
+      deps.checks.captureChanges = async () => evidence;
+      expect(await handleMekaP4HostRequest(deps, 'ghost', { action: 'local_check', directory })).toMatchObject({ code: 'P4_FAILED' });
+    }
+    expect(deps.checker).not.toHaveBeenCalled();
+  });
+  it('fails closed for a host diff whose hunk is truncated', async () => {
+    const deps = await checkFixture();
+    deps.checks.captureChanges = async () => ({ files: [file], fileDigests: { 'a.ts': hash('after') },
+      diffText: 'diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-before' });
+    expect(await handleMekaP4HostRequest(deps, 'ghost', { action: 'evaluate_guards', directory }))
+      .toMatchObject({ ok: true, result: { passed: false, blockedFiles: ['a.ts'] } });
+  });
+  it('enforces host checks at the shelf entry, even when the plugin skips local_check', async () => {
+    const deps = await checkFixture();
+    const execP4 = vi.fn();
+    deps.checks.projectCheckers = new Map([['required', async () => [
+      { file: 'a.ts', rule: 'required', severity: 'error', message: 'blocked by mandatory check', autoFixable: false },
+    ]]]);
+    expect(await handleMekaP4HostRequest({ ...deps, execP4 }, 'ghost', { action: 'shelve_for_review', directory, changelist: 1 }))
+      .toMatchObject({ ok: true, result: { status: 'blocked', blocker: 'Host project checks did not pass' } });
+    expect(execP4).not.toHaveBeenCalled();
+  });
+});

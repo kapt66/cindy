@@ -1,4 +1,14 @@
 {
+  "discussion": {
+    "switchToAgent": "Switch to AI Conversation",
+    "switchToGroup": "Switch to Team Chat",
+    "switchedToAgent": "Switched to AI Conversation",
+    "switchedToGroup": "Switched to Team Chat",
+    "unknownAuthor": "Unknown sender",
+    "modeUnavailable": "Couldn’t check the chat mode. Try sending again.",
+    "postUnconfirmed": "This message may already be in Team Chat. Check the conversation, then tap Send to check its delivery again.",
+    "textOnly": "Team Chat supports text messages. Keep your attachments in the draft or switch to AI Conversation."
+  },
   "officialRelayNote": "Agent-Net shares use the relay specified in the invitation; legacy shares still use the {{appName}} relay.",
   "selfJoin": "You started this shared task, so you don’t need to join. Open it from “Shared by Me”.",
   "waitingHost": "Waiting for the host to respond. You can continue sending messages.",

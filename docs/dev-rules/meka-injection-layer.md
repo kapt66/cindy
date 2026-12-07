@@ -71,7 +71,7 @@ MCP／技能落地、技能快照挂载、`vendorOptions` 的 Meka 键，或进�
 
 | 层 | 文件 | 职责 | 禁止 |
 | --- | --- | --- | --- |
-| 0 文本常量 | `meka-injection/mekaPrompts.ts` | 平台注入段文本的**唯一来源**：`roleContextPrompt:23-32`（段 60）、`MEKA_SUBMIT_INTENT_MARKER` + `mekaSubmitIntentPrompt`（段 55，2026-12-05 切换宿主原生提交，见 §3.3）、marker `MEKA_PROJECT_REFERENCES_MARKER:68`、根作用范围显示常量 `MEKA_PROJECT_REFERENCES_ROOT_SCOPE_LABEL:71`、`mekaProjectReferencesPrompt:88-106`（段 65）、`MEKA_SESSION_PROMPT_MARKER` + `mekaSessionPrompt`（段 75，2026-12-01 新增，见 §3.4）。原文件 `mekaCombatPrompts.ts` 里的战斗段产出器、战斗 ID 解析（`parseCombatSkillIdFromUserPrompt` 等）、范围审批判定与 `removeCombatStartupGate` 已随 workflow 机制整体删除（2026-09-29） | 不做 I/O、不碰 opts、不读 deps |
+| 0 文本常量 | `meka-injection/mekaPrompts.ts` | 平台注入段文本的**唯一来源**：`roleContextPrompt:23-32`（段 60）、marker `MEKA_PROJECT_REFERENCES_MARKER:68`、根作用范围显示常量 `MEKA_PROJECT_REFERENCES_ROOT_SCOPE_LABEL:71`、`mekaProjectReferencesPrompt:88-106`（段 65）、`MEKA_SESSION_PROMPT_MARKER` + `mekaSessionPrompt`（段 75，2026-12-01 新增，见 §3.4）。原文件 `mekaCombatPrompts.ts` 里的战斗段产出器、战斗 ID 解析（`parseCombatSkillIdFromUserPrompt` 等）、范围审批判定与 `removeCombatStartupGate` 已随 workflow 机制整体删除（2026-09-29） | 不做 I/O、不碰 opts、不读 deps |
 | 1 计划类型 + order 表 | `meka-injection/mekaInjectionTypes.ts` | `MekaPromptSegmentId`（**5 个 id**）、`MEKA_PROMPT_SEGMENT_ORDER`、`MekaPromptSegment`、段落工厂 `createMekaPromptSegment`、计划契约 `MekaInjectionPlan`（含 `frozen`、空诊断容器） | 不含业务分支 |
 | 2 解析 | `meka-injection/mekaResolvePlan.ts` | 把 create opts + 外部依赖（持久化绑定、运行期配置、平台技能、技能快照、MCP）解析成结构化 plan。**全部 I/O 都在这一层**（入口 `resolveMekaInjection:414`、resume 短路 `resolveFrozenInjection:195`、常规创建 `resolveBootstrapInjection:240`；2026-11-20 起 `resolveBootstrapInjection` 对任意有会话 id 的 create opts 读持久行，**只有旧 `kind='meka'` 或成对绑定**才回填；2026-11-23 起 `deps.readPersistedSession` 的生产实现换成下面「数据源」里的 `ensurePersistedMekaSessionBinding`） | 不写 `opts`、不改注入文本 |
 | 数据源 | `meka-injection/persistedBinding.ts` | **两个函数，都不是入口**：① `readPersistedMekaSessionBinding`：从 `sessions` 行只读投影 `workspaceKind` / `mekaProjectId` / `mekaRoleId` / `mekaRole`（2026-11-20 新增；2026-11-23 后**已无生产调用方**，仅测试与将来只需要读的场景使用）；② `ensurePersistedMekaSessionBinding`（2026-11-23 新增，**生产形态 A 的唯一数据源**）：读行 + 「行未绑定且工作区是本机 Meka 项目目录」时按路径补一次成对绑定并写回同一行（`IS NULL` 条件 UPDATE；半绑定 / 远端行不修；已绑定行零写入；账号切换中途抛错）。桌面 bootstrap、IM / 官方 hook 冷启动、Goal 恢复的 `deps.readPersistedSession` 统一用它 | 不判定身份（判定仍走 `shared/mekaAssistantSession.ts`）、不做第二套会话投影 |
@@ -165,13 +165,10 @@ MCP／技能落地、技能快照挂载、`vendorOptions` 的 Meka 键，或进�
 ## 3. `MEKA_PROMPT_SEGMENT_ORDER`：段落 id → order → 注入段
 
 `mekaInjectionTypes.ts:71-76`。order 升序 = 最终 prompt 里自上而下的先后（`mekaApplyPlan.ts:68-72`
-排序后拼接）。`order` 是**契约而不是实现细节**：60 / 65 / 70 是 2026-09-23 冻结发布的原值，
-**从未重排**；2026-11-19 新增的提交意图段插在空档 **55**（既有三档的数值与文本一个字符未动，
-见 §3.3），逐字节基线用例（见 §6）直接断言。
+排序后拼接）。`order` 是**契约而不是实现细节**：60 / 65 / 70 是 2026-09-23 冻结发布的原值。
 
 | order | segment id | 对应注入段 | 现状序号 | 出处 |
 | --- | --- | --- | --- | --- |
-| 55 | `meka.submit-intent` | `[MEKA_SUBMIT_INTENT]`（直接调用 `meka_submit_open`，交由用户在宿主提交卡确认。按需用 `meka_submit_status` 查状态，用户交棒后用 `meka_submit_update` 提建议并交回。2026-12-05 切换宿主入口，见 §3.3） | 1 | `mekaPrompts.ts`（`mekaSubmitIntentPrompt`）；推入 `mekaResolvePlan.ts` |
 | 60 | `meka.role-context` | `[MEKA_ROLE_CONTEXT]`（`projectId` / `roleId` / 展示名 + 「不得替换当前角色」） | 2 | `mekaPrompts.ts:23-32`（`roleContextPrompt`）；推入 `mekaResolvePlan.ts:363` |
 | 65 | `meka.project-references` | `[MEKA_PROJECT_REFERENCES]`（角色的 `agents-md`／`rule` 的「**作用范围 \| 绝对路径 \| 描述**」清单；**正文一律不内联**，集合为空 ⇒ **整段不渲染**） | 3 | `mekaPrompts.ts:88-106`（`mekaProjectReferencesPrompt`，marker `:68`、根作用范围显示常量 `:71`）；推入 `mekaResolvePlan.ts:357-362` |
 | 70 | `meka.role-prompt` | 角色 `promptText`（`runtimeConfig.ts` 产出的 `promptText`，当前在 `runtimeConfig.ts:1033`：角色 `prompt` + `rules[].text` + `promptFragments` 逐条并入；fragment 读盘遇 ENOENT 会跳过并告警，见 §8 的 T4） | 4 | `mekaResolvePlan.ts:353-356` |
@@ -183,35 +180,29 @@ MCP／技能落地、技能快照挂载、`vendorOptions` 的 Meka 键，或进�
 **稀疏的**，可插入的空档为 **5 / 15 / 25 / 35 / 40 / 45 / 50 / 55 / 75 / 80 / 85 及以后**——
 其中 35 / 40 / 50 / 80 正是被删掉的战斗段原来占用的数值，**已释放、可复用**（复用它们不会
 与任何存活段冲突，但会与历史文档里的旧号码重名，新增段时要在本表注明取代关系）。
-**2026-11-19 追加**：空档 **55** 已被 `meka.submit-intent`（§3.3）占用，当前可用空档收敛为
-**5 / 15 / 25 / 35 / 40 / 45 / 50 / 75 / 80 / 85 及以后**；该段同样**没有重排**任何既有档。
 **2026-12-01 追加**：空档 **75** 已被 `meka.session-prompt`（§3.4）占用（角色段之后的追加段），
-当前可用空档收敛为 **5 / 15 / 25 / 35 / 40 / 45 / 50 / 80 / 85 及以后**；同样**未重排**任何既有档。
+当前可用空档收敛为 **5 / 15 / 25 / 35 / 40 / 45 / 50 / 55 / 80 / 85 及以后**；同样**未重排**任何既有档。
 
 **规则**：
 
-- **新增段落只能插空档（当前可用：5 / 15 / 25 / 35 / 40 / 45 / 50 / 80 / 85+；55 已于 2026-11-19
-  被 `meka.submit-intent` 占用、75 已于 2026-12-01 被 `meka.session-prompt` 占用），不得重排既有段落。**
+- **新增段落只能插空档（当前可用：5 / 15 / 25 / 35 / 40 / 45 / 50 / 55 / 80 / 85+），不得重排既有段落。**
   order 数值一经发布即冻结；改既有段的 order = 改注入顺序 = 破坏 system prompt 前缀稳定性与
   `maker-core-and-agent-behavior.md` §3.1/§4 的门禁，属于必须 owner 确认的改动。
   `meka.project-references`（2026-09-23 新增）占 **65**：那是 60 与 70 之间当时**唯一**的空档
-  （它落在角色上下文与角色 prompt 之间，因为它是角色级内容、必须与角色段同进同出），本轮
-  **未动**。`meka.submit-intent`（2026-11-19 新增）占 **55**：它必须排在角色上下文之前
-  （先给顺序、再给角色），见 §3.3；**60 / 65 / 70 的数值与文本一个字符未改**。
+  （它落在角色上下文与角色 prompt 之间，因为它是角色级内容、必须与角色段同进同出）。
 - 段落工厂是 `createMekaPromptSegment`（`mekaInjectionTypes.ts:86-88`）：调用方**不得手写 order**，
   避免静默重排。
 - `meka.role-prompt` 在正文为空时不入 plan（`mekaResolvePlan.ts:353-356`，`text.trim()` 为空即跳过）；
   `meka.project-references` 在参考集合为空时不入 plan（`mekaPrompts.ts:91` 返回 null）；
-  `meka.submit-intent` 是**固定常量、无条件注入**（bootstrap 路径，§3.3）。
   段落的**相对集合**因此是逐字节基线的一部分。
 - 解析层按**现状的执行次序** push 段落（当前次序是 `role-prompt` → `project-references` →
-  `role-context` → `submit-intent`，与最终 order 相反），`mekaApplyPlan` 只按 order 渲染；
+  `role-context`，与最终 order 相反），`mekaApplyPlan` 只按 order 渲染；
   「执行次序」不再是语义，只有 order 是语义。
 
-`plan.frozen === true`（resume 短路，§5 I4）时，提交意图段 **55 与角色段 60 / 65 / 70 都不注入**，
+`plan.frozen === true`（resume 短路，§5 I4）时，**角色段 60 / 65 / 70 都不注入**，
 且**本路径现在注入零个段落**：`resolveFrozenInjection`（`mekaResolvePlan.ts:195-232`）不再 push
 任何段（它原来 push 的都是战斗契约段），只保留机制本身 —— 参数校验、快照物化、原生技能挂载、
-早返回、**不落到 bootstrap**。55 / 65 与角色段同进同出，不得为了 resume 注入它们而在 frozen
+早返回、**不落到 bootstrap**。65 与角色段同进同出，不得为了 resume 注入它们而在 frozen
 路径上新增 `resolveRuntimeConfig` 调用（I4：resume 不重解析项目/角色）。
 
 ### 3.1 项目参考路径注入、vendorOptions 新键与精确路径白名单（2026-09-22）
@@ -466,34 +457,6 @@ live / Electron 端到端实跑；`renderer → RESOLVE_INTERACTION → resolveP
 
 **—— 历史原文结束（以上为 §3.2 的历史正文）——**
 
-### 3.3 提交意图段（order 55，2026-12-05 切换宿主原生提交）
-
-`meka.submit-intent` 由 `mekaPrompts.ts` 的 `mekaSubmitIntentPrompt` 产出，
-`resolveMekaInjection` 的 Meka bootstrap 路径推入。七行固定文本继续使用
-`[MEKA_SUBMIT_INTENT]`，排在角色上下文（60）之前。段 60 / 65 / 70 / 75 的文本、顺序与分隔符保持原样。
-
-1. 用户表达提交、发评审、发 MR、推送或入库意图时，Agent 直接调用 `meka_submit_open`。
-   `touchedFiles` 提供本轮实际修改的路径，也可传工单、审核人、摘要和分析等语义提示。
-   宿主负责采集工作区事实。Agent 不先跑 `p4_status` / `git_status` 搬运原始 JSON，
-   不使用 `ask_user_question` 代替提交卡，也不调用 CLI、`p4_submit` 或 `git.submit` 执行提交。
-2. 打开工具返回后，Agent 停下，由用户在宿主原生一屏提交卡核对和确认。需要查看进度或回执时，
-   调用 `meka_submit_status` 读取现有快照。提交卡和执行流程可跨 Agent 轮次继续。
-3. 用户点击「让 Agent 帮忙」后，Agent 用当前 `runId` 和 `revision` 调用 `meka_submit_update`
-   填写建议，完成后以 `resumeToUser: true` 交回控制。确认与执行从宿主的用户动作进入。
-
-**生效边界**：段 55 与 60 / 65 / 70 一同进入 Meka bootstrap 前缀，frozen resume 仍跳过这些段。
-Claude Code、Codex、Pi 共享 `meka_submit` provider。Codex 和 Pi 在进程级 bridge 注册工厂，
-工具发现与调用按请求会话核验。工具可供 Meka 会话及真实 `psb:` 远程工作区使用，普通会话无法发现或调用。
-宿主状态和动作见 [Meka 宿主提交流程](meka-host-submit.md)。
-
-**变更记录**：2026-11-19 加入 order 55，解决 Pi 已知提交入口却先进行多次 CLI 与全仓搜索的问题。
-2026-11-30 改为读取清单后调用插件单入口，2026-12-01 的插件流程卡兼容多仓和等待。
-2026-12-05 切换到宿主 MCP，工作区事实和执行由 Main 承接，Agent 工具调用随受理或当前快照返回。
-
-**验证**：`mcpRegistration.test.ts` 校验三端注册、order 55 文本与段间顺序。
-`meka-runtime-mcp.test.ts` 覆盖 Codex/Pi bridge 接线，`mekaSubmitMcpProvider.test.ts` 通过 SDK 协议
-验证会话隔离、工具严格入参、非阻塞返回和只读回执。真实模型行动与前缀缓存命中率尚未测量。
-
 ### 3.4 PSB 会话提示词段（order 75；2026-12-01 新增）
 
 **来源**：PSB 的「提示词注入」配置（0.1.149 前的页面名是「CindyMeka · 会话管理」，URL/API 不变），
@@ -540,7 +503,7 @@ Claude Code、Codex、Pi 共享 `meka_submit` provider。Codex 和 Pi 在进程�
 `prompts` 形状、条目类型、`id`、字段超长、控制字符 / C1 / 双向控制符 / Unicode 行分隔符、
 带换行的标题、反射 Bearer token）整包丢弃；只有空白正文的单条跳过该条。注入层在渲染前把
 正文与标题里的**平台 marker token**（`[MEKA_SESSION_PROMPT]` / `[MEKA_ROLE_CONTEXT]` /
-`[MEKA_PROJECT_REFERENCES]` / `[MEKA_SUBMIT_INTENT]` 及闭合形式，含大小写 / 全角括号 /
+`[MEKA_PROJECT_REFERENCES]` 及闭合形式，含大小写 / 全角括号 /
 内部空白变体）删掉并保留其余文本——只挡朴素伪造，**不是**语义注入防线。这与「本地配置解析
 失败 fail-closed（INVALID_PARAMS）」是有意的不同性质：本段是可选的远端内容，不是会话成立的
 前提。日志只记阶段 / 原因 / 状态码 / 条数 / 字符数 / 工作区类型，**不记正文与标题**。
@@ -632,10 +595,10 @@ Bearer、空列表、400 与畸形 fail-open、401 只失效精确 audience 且�
 
 | # | 不变量 | 代码锚点 | 自动化兜底 |
 | --- | --- | --- | --- |
-| I1 | **存活注入文本逐字节不变**：仍存在的 prompt 段（`roleContextPrompt` / `mekaProjectReferencesPrompt` / 角色 `promptText`）的文本、相对顺序、分隔符（段间 `\n\n`、段内 `\n`）与收敛前完全一致 —— 两个构建器随文件改名**原样搬迁**，不参与本次对照的只有被删除的 7 个战斗段。**2026-11-19 新增的 `meka.submit-intent`（order 55）是新段，与 order 65 一样不参与该对照**：既有三段的文本、相对顺序与数值一个字符未改（**2026-11-30 重写的是该新段自己的正文**，行数仍为 7，仍不参与对照）。**2026-12-01 新增的 `meka.session-prompt`（order 75）同样不参与该对照**；数据源未注册 / 非首次启动 / 数据为空时**不渲染**，因此既有 Meka 会话（与所有非 Meka 且非 `psb:` 会话）的 `opts.userPrompt` 逐字节不变 | 文本唯一来源 `mekaPrompts.ts`（**全文件**：`roleContextPrompt:23-32`、`mekaSubmitIntentPrompt:55-65`、`mekaProjectReferencesPrompt:88-106`、`mekaSessionPrompt`；2026-09-29 前同名内容在 `mekaCombatPrompts.ts` 里）；渲染 `mekaApplyPlan.ts:51-75` | 基线用例断言 `opts.userPrompt` **全文**（收敛后文件为 14 个逐个 `it` + 2 组 `it.each`，战斗基线整组删除；**2026-11-19 定向实跑 19 例通过**，见 §6） |
+| I1 | **存活注入文本逐字节不变**：仍存在的 prompt 段（`roleContextPrompt` / `mekaProjectReferencesPrompt` / 角色 `promptText`）的文本、相对顺序、分隔符（段间 `\n\n`、段内 `\n`）与收敛前完全一致 —— 两个构建器随文件改名**原样搬迁**，不参与本次对照的只有被删除的 7 个战斗段。| 文本唯一来源 `mekaPrompts.ts`（**全文件**：`roleContextPrompt:23-32`、`mekaProjectReferencesPrompt:88-106`、`mekaSessionPrompt`；2026-09-29 前同名内容在 `mekaCombatPrompts.ts` 里）；渲染 `mekaApplyPlan.ts:51-75` | 基线用例断言 `opts.userPrompt` **全文**（收敛后文件为 14 个逐个 `it` + 2 组 `it.each`，战斗基线整组删除；**2026-11-19 定向实跑 19 例通过**，见 §6） |
 | I2 | **存活 `vendorOptions` 键名、取值、写入时机不变**：`source` / `mekaRuntimeResolved` / `mekaProjectId` / `mekaRoleId` / `mekaMcpProviderIds` / `mekaMcpInlineConfigs` / `mekaPolicyProviderRefs` 这 7 个键的键名、取值与写入时机不变；**`opts.vendorOptions` 自己的**键插入顺序也是契约。注意范围：契约只到 `vendorOptions` 内部，**`opts` 整体的键插入顺序不是契约**（无消费者，见 §7 D2.2）。被删除的战斗键（`mekaCombat*` / `mekaWorkflow` / `codexNativeSubagentsDisabled`）不在本不变量范围 | patch 构造 `mekaResolvePlan.ts:368-383`（bootstrap；resume 短路**不再产出任何 patch**，`vendorOptionsPatch` 为空 ⇒ 保持对象引用不写，`mekaApplyPlan.ts:84-87`）；写入 `mekaApplyPlan.ts:86` | 基线用例断言 `Object.keys(opts.vendorOptions)` 顺序；`mekaRuntimeInjection.test.ts` |
 | I3 | **技能快照冻结语义不变**：首次 materialize 固定 revision，resume 复用同一 revision；远端会话不暴露本地快照路径 | `mekaResolvePlan.ts:156-162`（`nativeSkillMount`：`opts.remoteHostId` ⇒ null）；物化 bootstrap `:351`、resume 短路 `:220`；`meka-projects/skillSnapshot.ts` 的 `materializeMekaSkillSnapshot:361`（`readBoundRevision:338` 复用） | WL-11.6；`mekaRuntimeInjection.test.ts` |
-| I4 | **`mekaRuntimeResolved === true` 短路分支行为不变**：resume 不重解析项目/角色、不重算 MCP、**不注入提交意图段与角色段（55 / 60 / 65 / 70 一并缺席）**；55 / 65 与角色段同进同出，frozen 路径**不得**新增 `resolveRuntimeConfig` 调用。**2026-09-29 起该路径 push 零个注入段**（它原先补的都是战斗契约段，那些段已随 workflow 机制删除），2026-11-19 新增的 order 55 也不改变这一点；校验 / 快照物化 / 原生技能挂载 / 早返回这些**机制仍在** | `mekaResolvePlan.ts:195-232`（`resolveFrozenInjection`）、`:421-428`（分流） | 基线用例（resume 短路 + 项目参考段/提交意图段都不注入） |
+| I4 | **`mekaRuntimeResolved === true` 短路分支行为不变**：resume 不重解析项目/角色、不重算 MCP、**不注入角色段（60 / 65 / 70 一并缺席）**；65 与角色段同进同出，frozen 路径**不得**新增 `resolveRuntimeConfig` 调用。**2026-09-29 起该路径 push 零个注入段**（它原先补的都是战斗契约段，那些段已随 workflow 机制删除）；校验 / 快照物化 / 原生技能挂载 / 早返回这些**机制仍在** | `mekaResolvePlan.ts:195-232`（`resolveFrozenInjection`）、`:421-428`（分流） | 基线用例（resume 短路 + 项目参考段不注入） |
 | I5 | ~~**WL-15**：战斗总控 Skill 只注入冻结正文的绝对路径…~~ **已退役（2026-09-29）**：`[SAGA2_COMBAT_CONTROLLER_SKILL]` 段与冻结的 `combat-skill-configuration/SKILL.md` 随内容删除一并消失，本不变量当前**没有载体**（行号保留以维持 I1–I8 编号与 WL 交叉引用） | ~~`mekaCombatPrompts.ts:55-91`~~ **原实现已删除**；技能侧「只给地址不内联正文」的存活形态是 `meka.project-references`（order 65）与 harness 原生 catalog | 原文：`mekaRuntimeInjection.test.ts` 的正向 + **反向**断言（正文不得出现）；战斗段删除后该断言随战斗基线一并移除 |
 | I6 | **非 Meka 会话零影响**：`workspaceKind !== 'meka'` 且无成对绑定、**且不是 PSB 远程工作区会话（`psb:`）** 时 `didApply=false`、不注入任何 prompt 段、不写任何 Meka 键；唯一写入是**持久化绑定回填**（`:253-271` 读持久绑定，`:272-288` 只回填绑定后早返回），该副作用是现状。`psb:` 会话是 2026-12-01 起的**窄例外**：只允许追加 `meka.session-prompt`（首启、fail-soft），仍不写绑定 / vendorOptions / 技能 / MCP（见 §3.4） | `mekaResolvePlan.ts:272-288`；`index.ts:51`（plan 为 null ⇒ 空结果，零写入）；psb transport 分支（`mekaResolvePlan.ts` 的 `resolveBootstrapInjection` 内、早于绑定回填判定） | 基线用例 `writes nothing for a non-Meka session`（含 `not.toContain(MEKA_SESSION_PROMPT_MARKER)`） |
 | I7 | **注入不进入 maker-core**：Meka 注入只落在 `apps/desktop/src/main/`；maker-core 只以 `opts.nativeSkillPluginPath` / `vendorOptions` 消费者身份出现 | `packages/maker-core/src/agents/base-agent.ts:1893`（类型）、`claude-code/index.ts:3529-3530`、`codex/index.ts:5224` | 见 `architecture-invariants.md` §1 |
@@ -869,33 +832,6 @@ Session。用模块级 `getMakerIfReady()?.getSession(...)` 而不是 `maker`：
 
 ## 6. 验证方式
 
-> **2026-12-05**：order 55 已切到宿主 MCP。当前文本与验证入口见 §3.3，下面保留插件时期的验证记录。
->
-> **2026-11-30 口径（只替换当时 order 55 段的正文期望，不改任何用例条数）**：
-> `meka-submit` 重设计为单入口 `submit` 后，`mekaSubmitIntentPrompt()` 的正文重写（7 行不变：
-> marker + 5 条正文 + 闭合 marker），因此 §3.3 / `mekaRuntimeInjectionBaseline.test.ts` 第 17 组的
-> **散文期望逐行替换**为「先取改动清单 → `submit`（`changes` / `hint`）→ 按 `need_facts` /
-> `awaiting_user` / `need_execution` 继续」；该用例的断言强度**未降低**：仍逐行字面量钉散文、
-> 仍钉段内先后（改为 `p4_status` < `git_status` < `meka-submit` 的 `submit`、`changes` < `hint`、
-> `need_facts` < `awaiting_user` < `need_execution`）、仍钉插件缺失兜底、段只出现一次且在
-> `[MEKA_ROLE_CONTEXT]` 之前，并**新增**「旧 13 步入口名（`list_tools` / `call_tool` /
-> `submit_start` / `submit_check` / `submit_confirm`）不在段内」的负向断言。**用例分组数、order 表
-> （`'meka.submit-intent': 55`）与 60 / 65 / 70 三段的逐字节期望一个字符未改**；下方 2026-11-23 与
-> 2026-11-19 两块的**计数**仍然成立，但 2026-11-19 块里「段内工具名先后 `cindy_mcp_list_tools <
-> ghost_info < meka-submit`」与「工具发现优先」的描述**只描述当时**，已被本块取代。**本轮定向实跑**
-> （命令见下方「定向门禁」）：`mekaRuntimeInjectionBaseline.test.ts` + `mekaRuntimeInjection.test.ts`
-> = **2 文件 / 44 例通过**（baseline 19 + injection 25）。**未跑**：`desktop:session-smoke`、
-> 全量 `test:unit:related`、真机行为观察（prompt 规则的实际效果只能在实机确认）。
-
-> **2026-12-02 本批验证现状（order 55 字面量同步、`ghost_call` 信封透传、等待/取消语义）**：
-> 本批新增 / 更新的用例已实跑通过：`mekaRuntimeInjectionBaseline.test.ts`（19 例；段 55 的七行
-> 字面量已随 `mekaPrompts.ts` 正文同步，用例条数与结构未变）、`ghostWorkdirGate.test.ts` 的
-> 「`changes` 信封经 `ghost_call` 透传」用例、`pipeDispatcher.test.ts` 的等待 / 取消语义用例；
-> 3 个文件合计 **403 例通过、1 skipped**（共 404 例：baseline 19 + ghostWorkdirGate 299（含 1
-> skipped）+ pipeDispatcher 86，本机实跑）。**未覆盖**：真实会话中模型是否按段 55 的顺序行动、
-> 真实 P4 / Git 写入与提交结果、`desktop:session-smoke` 均未验证；本轮只重跑这三个文件，未跑
-> 全量 `pnpm test:unit:related`。
-
 > **2026-11-23 口径（优先于下面所有历史计数）**：本批**没有改注入层的段落 / 文本 / 能力
 > 矩阵 / 落地顺序**，改的是「谁在什么时机、按哪一行注入」：`deps.readPersistedSession`
 > 生产实现换成 `ensurePersistedMekaSessionBinding`、桌面 bootstrap 增加 row-first、Goal /
@@ -906,18 +842,6 @@ Session。用模块级 `getMakerIfReady()?.getSession(...)` 而不是 `maker`：
 > 2026-11-23 追加块；定向命令仍是本节末尾「定向门禁」那一条，另加
 > `apps/desktop/src/main/localDb/__tests__/sessionIdentity.test.ts`。
 
-> **2026-11-19 提交意图段批次的实跑口径（优先于下面所有历史计数）**：
-> `mekaRuntimeInjectionBaseline.test.ts` 现为 **14 个逐个 `it` + 2 组 `it.each` ⇒ 展开后 19 条**
-> （2026-09-29 的 18 条 + 新增的第 17 组 1 条）。新增组断言 order 55 段的注入、逐行散文契约、
-> 段内工具名先后、以及它在角色上下文之前的实际下标；非 Meka 零写入用例追加了
-> `not.toContain(MEKA_SUBMIT_INTENT_MARKER)`，order 表用例加入 `'meka.submit-intent': 55`。
-> **既有 60 / 65 / 70 三段的期望文本与数值一个字符未改**；`opts.userPrompt` 全文期望只多了
-> 该段（三处 `expectedPrompt` 各加一行，取自共享构建器）。**实跑结果**（本机，命令见下方
-> 「定向门禁」）：`mekaRuntimeInjectionBaseline.test.ts` + `mekaRuntimeInjection.test.ts`
-> = **2 文件 / 39 例通过**（baseline 19 + injection 20）；`tsc --noEmit -p tsconfig.main.json`
-> exit 0；`pnpm check:test-hygiene` PASS。**未跑**：`desktop:session-smoke`、全量
-> `test:unit:related`、真机 Pi 会话行为观察（prompt 规则的实际效果只能在实机确认）。
->
 > **2026-09-29 收敛后的实际口径（先读这一段，下面所有计数都是历史）**：本层收敛后
 > `mekaRuntimeInjectionBaseline.test.ts` **删除了整组战斗注入基线**（战斗 resume、战斗
 > vendorOptions 键序、服务器 Worker 分支等），只保留机制面基线。按 `it(` / `it.each(` 字面计数
@@ -929,8 +853,6 @@ Session。用模块级 `getMakerIfReady()?.getSession(...)` 而不是 `maker`：
 > 「当前该文件共 28 条用例（10 + 8 + 10）」的全部数字描述的是 **2026-09-23 及更早**的文件形态，
 > **不再适用于当前工作树**，仅作历史保留。战斗段的删除同时移除了对应的逐字节期望；
 > **60 / 65 / 70 三段与 7 个存活 vendorOptions 键的期望文本未改**（I1 / I2）。
-> （**2026-11-19 追加**：新增 order 55 段后，「未改」的范围仍只指 60 / 65 / 70 三段的既有文本；
-> `opts.userPrompt` 的全文期望因为多了新段而更新，见本节顶部。）
 
 **—— 历史原文开始（2026-09-23 及更早的用例清单与计数）：本标记以下的用例编号、条数与期望描述
 都不适用于当前工作树，只作历史；本小节末尾的「定向门禁」命令仍然有效 ——**
@@ -1167,7 +1089,7 @@ pnpm --filter desktop exec vitest run src/main/meka-injection src/main/meka-psb/
 | Pi 能力缺口（D1）**已闭环（2026-09-22）** | 两列补齐为 `true`：Pi 用既有显式 `--skill` 挂宿主技能快照，bridge 工厂阶段豁免泛化到 `pi` | 剩余边界不是缺口而是平台事实：远端（SSH / MCPRouter worker）会话**不挂**本地快照，Meka 远端技能投递仍只有 codex 通道；登记见 WL-18 与 §6.54 |
 | ~~`table-scope` 无法派发服务器 Worker~~ **已随机制删除（2026-09-29）** | 原事实：服务器路由键只在存在唯一合法 `mekaCombatTargetSkillId` 时注入，而 `authorizeCombatServerDispatch` 要求 `remote_host_id` 与注入值全等 ⇒ 表范围的 `create_worker` 恒被拒。`combatWorkflowPolicy.ts` / `combatServerCapabilityState.ts` 与 `validate_server_capability_report` 现已**整文件／整工具删除** | 不再是「已知缺口」：承载它的 workflow、范围分类与服务器核查工具都不存在了；条目保留仅为历史与锚点（`meka-skills.md` §8 同口径退役） |
 | 规范类条目的**描述可能在存量项目上退化**（2026-09-23） | `agents-md` / `rule` 的描述由**发现流程**在扫描期落盘（frontmatter → title → 首个 ATX 标题 → 首段首句）。**存量项目若从未重跑「发现」**，其元数据可能只有文件名或相对路径、没有描述，于是 order 65 段里这一条只剩「作用范围 + 路径 + 文件名」，召回价值降低（`mergeDiscoveredMekaProjectMetadata` 会保留旧描述，因此不会自愈） | **刻意不**在项目打开时自动跑发现：`metadata: discovered.map(...)` 是整体替换，会让文件已消失的条目连同人工维护的 `displayName` / `notes` / `disciplines` / `domains` 一起丢失 = 静默数据丢失。用户重新触发一次发现即可补齐描述 |
-| resume 的旧会话**拿不到项目参考清单**（2026-09-23） | order 65 只在 bootstrap 注入（与 60 / 70 同进同出，I4）。`mekaRuntimeResolved === true` 的 resume 短路复用冻结注入，不重解析项目/角色 ⇒ 旧会话的 system 前缀里没有该段 | 与既有「角色修改只影响新任务」同源，属**预期语义**而非缺陷；新任务即可获得。**不得**为它给 resume 加解析。**2026-11-19 的提交意图段（order 55）同口径**：它也是 bootstrap-only，旧会话要等下一次新建任务才拿到该规则（见 §3.3） |
+| resume 的旧会话**拿不到项目参考清单**（2026-09-23） | order 65 只在 bootstrap 注入（与 60 / 70 同进同出，I4）。`mekaRuntimeResolved === true` 的 resume 短路复用冻结注入，不重解析项目/角色 ⇒ 旧会话的 system 前缀里没有该段 | 与既有「角色修改只影响新任务」同源，属**预期语义**而非缺陷；新任务即可获得。**不得**为它给 resume 加解析。 |
 | 本批（2026-09-23）**门禁尚未实跑、smoke 尚未实跑** | 用例期望**已同步**（注入层基线只给 `runtime()` 夹具补了 `projectReferences: []` ⇒ 前 10 条逐字节期望一个字符未改；新增 9 条见 §6 第 16 组（**W25 终核：现为 10 条，本文件合计 28 条**）；`mekaRuntimeInjection.test.ts` 另补一条走真实 `resolveMekaRuntimeConfig` 的历史四角色兜底用例；生产侧 `projectReferences` 断言另有一份 unit 层新文件 `meka-projects/__tests__/runtimeConfig.projectReferences.test.ts`，16 条（**W25 终核：19 条**）；`scripts/meka-session-smoke.mjs` 也已按新契约更新）。**但本批没有执行任何门禁，也没有实跑 smoke**：`pnpm test:unit:related` / `pnpm test:unit`、各 package `typecheck`、`pnpm test:db`、`pnpm check:i18n-glossary`、白名单实跑与 `pnpm desktop:session-smoke`（含 `-- --role 默认角色`）**全部未跑**。同样**未做 Light／Dark 实机目检**（只读面板与三个来源徽标只有渲染层单测的期望值，没有目检证据）。**「期望已同步」是代码改动方的声明，文档同步者没有运行任何用例去验证它成立** | 交付时**一次性**跑完定向门禁（§6 的命令）与 `pnpm desktop:session-smoke`，并注意退役迁移与重绑守卫的断言只在 `db` 层（`builtinMekaSeed.test.ts` 被 `unit` 层 exclude）⇒ `pnpm test:unit` / `test:unit:related` 不执行它，本地要跑必须显式 `pnpm test:db`（**W25 终核更正：CI 会跑它**——`.github/workflows/ci.yml` 两处「Run companion database regressions」步骤的写死路径清单已含 `src/main/localDb/__tests__/builtinMekaSeed.test.ts`，linux shard 1 与 windows shard 1 各一处）。在那之前本层的新行为只有代码与文档证据，**没有任何实跑证据**；凡「新期望」一律按「待实跑」读 |
 | `scope` 对 **`additionalPaths` 条目**的参照系限制（2026-09-23） | `MekaProjectReference.scope` 的参照系是**该条目自己的 root**：未写 `rootPath` 的主项目元数据以 `projectRoot` 为原点，来自 `basic.additionalPaths` 的条目（写有 `rootPath`）以**该附加根**为原点。注入文本里那一列**只写相对位置、不写原点**，所以读清单的人（与模型）必须知道「这一条的目录是相对它自己的根」。`subProjectPath` 为绝对路径 / 盘符 / UNC / 含 `..` 段时**不采用**，`log.warn` 后回落到文档自身所在目录 | **刻意保留**（附加根本来就在项目根之外，若把 scope 强行改成相对 `projectRoot` 会产出 `../` 形态的越界路径）。登记为**已知限制**：文本里没有显式标出条目 root，只有产品规则（本层 §7 D2.4 边界⑤、WL-11.17 第 4b 条）与 unit 层用例钉住「按条目自己的 root 计算」 |
 | `meka-role:read-manifest` **现在是配置 IO 路径**（2026-09-23 反转） | 面板读清单会对带开关的角色走 `expandRoleManifest`（`localDb/ipc/mekaRoles.ts:315-356`）：flag 门（`useProjectDefaults` / `includeAllProjectMetadata` / `includeAllBundledSkills` **任一为 true**）不命中 ⇒ **零额外 IO**直接返回；命中则读项目配置，**复用运行期的既有纯函数**（`mergeMekaProjectRoleDefaults` → `resolveRoleProjectMetadataSelections` → `resolveBundledSkillSelections`，**无第二套展开逻辑**）。**失败时三层回退、不抛错**：① flag 门不命中（零 IO）；② 项目配置文件不可用（取不到 ⇒ 返回角色自身 manifest）；③ 展开过程抛错（⇒ `log.warn` + 返回角色自身 manifest）。**注意它不读 skill 正文**（只要 id 清单）。⇒ 上一轮登记的「只读角色没有可写一致要求，展开会把 IO 拉进 IPC 读路径、制造第二套真相」**已作废**：IO 被 flag 门限制在 opt-in 角色，且展开复用同一批纯函数 | 这是刻意的设计（面板必须显示**有效清单**，否则出厂全量的默认角色在只读面板里看起来「什么都没配」）；`read-manifest` 的展开结果**只服务面板呈现**，不写库、不落盘、不参与运行期解析。**2026-09-29 注**：原登记的「它不跑 `upgradeLegacyBundledWorkflowRole` / `migrateSAGA2CombatRoleSkills` 而运行期会跑 ⇒ 显示与运行期不一致」**已失效** —— 那两个内存迁移随 workflow 机制一起删除，两条路径现在共用 `readBuiltinRoleManifestOrProjectDefault` 的同一回落（见下条 T2） |

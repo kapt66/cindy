@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ghostTaskEventApproved, validateGhostManifest, type InstalledGhost } from '../../../shared/ghost';
+import { declaredSessionHeaderActions, getApprovedGhostHostUi, ghostTaskEventApproved, validateGhostManifest, type InstalledGhost } from '../../../shared/ghost';
 import { hasPluginHostToolGroupApproval } from '../taskCapability';
 import { handlePluginHostToolRequest } from '../hostToolSlot';
 import { getPluginHostToolCaller } from '../../mcp-integrations/hostToolCaller';
@@ -198,6 +198,26 @@ describe('GhostInstallReceiptStore cleanup', () => {
       skillContentSha256: {},
     });
   }
+
+  it('preserves local behavior for a pre-feature receipt and persists an exact new header grant', async () => {
+    const base = createSetupReceipt();
+    const manifest = { schemaVersion: 3 as const, minCindyVersion: '0.1.61', id: 'hello', name: 'Hello',
+      version: '1.0.0', kind: 'chip' as const, entry: 'main.js', tools: [{ name: 'run', description: 'Run' }],
+      mcpApps: { host: { contributions: [{ id: 'run', position: 'session.header', title: 'Run', tool: 'run',
+        contexts: ['shared-guest'] }] } } };
+    const read = () => {
+      const result = store.read('hello');
+      if (result.state !== 'approved') throw new Error('Expected approved fixture');
+      return getApprovedGhostHostUi({ ...result.receipt, dir: workDir,
+        approval: { state: 'approved', revision: result.receipt.revision } });
+    };
+    await store.write(createGhostInstallReceipt({ ...base, manifest }));
+    expect(read()?.contributions?.[0].contexts).toBeUndefined();
+    const stamps = declaredSessionHeaderActions(manifest).map(item => item.stamp);
+    expect(stamps).toHaveLength(1);
+    await store.write(createGhostInstallReceipt({ ...base, manifest, approvedSessionHeaderActions: stamps }));
+    expect(read()?.contributions?.[0].contexts).toEqual(['shared-guest']);
+  });
 
   // Regression: disabling through Host used to await a fresh snapshot worker before
   // publishing the receipt, outlasting the remote operation poll. Unit: the receipt

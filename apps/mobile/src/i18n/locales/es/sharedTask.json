@@ -1,4 +1,14 @@
 {
+  "discussion": {
+    "switchToAgent": "Cambiar a conversación con IA",
+    "switchToGroup": "Cambiar a chat de equipo",
+    "switchedToAgent": "Se cambió a conversación con IA",
+    "switchedToGroup": "Se cambió a chat de equipo",
+    "unknownAuthor": "Remitente desconocido",
+    "modeUnavailable": "No se pudo comprobar el modo de chat. Intenta enviar el mensaje de nuevo.",
+    "postUnconfirmed": "Es posible que el mensaje ya esté en el chat de equipo. Revisa la conversación y vuelve a tocar Enviar para comprobar la entrega.",
+    "textOnly": "El chat de equipo admite mensajes de texto. Conserva los adjuntos en el borrador o cambia a conversación con IA."
+  },
   "officialRelayNote": "Los recursos compartidos de Agent-Net usan el relé indicado en la invitación; los recursos compartidos antiguos siguen usando el relé de {{appName}}.",
   "selfJoin": "Iniciaste esta tarea compartida, así que no necesitas unirte. Ábrela desde “Compartido por mí”.",
   "waitingHost": "Esperando que el anfitrión responda. Puedes seguir enviando mensajes.",

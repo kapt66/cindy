@@ -60,7 +60,7 @@ export async function searchSessionsWithBotScopeCore(
     FROM ${TABLE}
     JOIN messages m ON m.id = ${TABLE}.message_id
     WHERE ${TABLE} MATCH ?
-      AND m.rewind_at IS NULL
+      AND m.rewind_at IS NULL AND m.role <> 'human_chat'
   `;
   const params: unknown[] = [SNIPPET_SOURCE_MAX_CHARS, escapedQuery];
   if (opts.sessionId) {

@@ -25,18 +25,7 @@ Meka Skill 分为两层：
 `roleDefaults`、角色 Skill/MCP 选择或旧任务中的角色配置来决定是否启用。项目和角色不能排除
 这组平台基线。专用 MCPR 远端 Worker 继续使用窄能力包，不继承普通 Meka 平台 Skill/provider。
 
-**「短的自动路由契约」的现状要说准（2026-09-29 订正；2026-11-19 补段；2026-11-30 段正文重写）**：本节此前承诺平台基线里带一段
-「短的自动路由契约」。**代码里从来没有这样一个注入段**——注入层的 prompt 段现为四段
-（`meka.submit-intent` 55 / `meka.role-context` 60 / `meka.project-references` 65 /
-`meka.role-prompt` 70，见
-[`../dev-rules/meka-injection-layer.md`](../dev-rules/meka-injection-layer.md) §3），
-平台基线**不产生任何 prompt 段**。其中 2026-11-19 新增、2026-11-30 重写的 order 55 段是
-**提交意图的顺序规则**（用户要「提交 / 推送建 MR」时先用一次只读调用取改动清单——P4 用
-`p4_status`、远程 Git 用 `git_status`，取清单前禁止 CLI 探测与全仓 find/grep；清单取到后调用
-`meka-submit` 的 `submit`（`changes` = 清单原文、`hint` = 用户原话），此后选 Jira 单／新提交或
-追加评审／评审人由插件自己的聊天卡片向用户提问，模型只按 `need_facts` / `awaiting_user` /
-`need_execution` 继续），**不是**本节的自动路由契约，也不选能力。原承诺实际由
-**两个非 prompt 载体**满足：
+平台基线通过以下两处提供路由指引。
 
 1. **`platform-capabilities` Skill 正文**（36 行）—— 能力阶梯、配置层级、恢复与降级、
    结果归属，经 **harness 原生 skill catalog** 交付（只暴露 name / description，正文按需读取）；
@@ -44,11 +33,6 @@ Meka Skill 分为两层：
    「Host 自动解析和确保远程项目，不要先调用 Router 管理或 Worker 工具」「不需要实例 ID」这类
    路由指令（`mcp-integrations/meka-runtime-mcp.ts` 的 `list_remote_directory` / `read_remote_file` /
    `search_remote_files` 注册处）。
-
-> **等待口径补充（2026-12-01）**：0.20 新宿主上等待改为「每次独立、工具调用保持挂起」，
-> `submit` 在用户点卡片期间不返回中间 `awaiting_user`；模型只在交棒 `paused_for_agent` 或
-> 终态/失败时拿到工具结果。上面的返回分支仍适用于旧宿主。两态流程卡与等待契约见
-> [`../dev-rules/meka-submit-flow-card.md`](../dev-rules/meka-submit-flow-card.md) §5。
 
 > **与 [`meka-skills.md`](meka-skills.md) §5 的口径对齐**：该文件写的是「Desktop Host 在每个普通
 > Meka 任务启动时动态加入 `mcp-router` 能力引用与 `platform-capabilities` Skill，但只有明确的

@@ -9127,8 +9127,7 @@ Meka 模型供应文档。
   不遮挡草稿或底部操作。360×360、390×480 亮／暗原生夹具均通过。
 - 合并请求创建不等于已合并；当前远端接口不能证明所选子仓引用可以精确更新，依赖它的父仓仍等待。
   不自动合并、不扩大权限、不改远端协议或服务器。宿主接口见
-  [Meka 提交流程卡](../dev-rules/meka-submit-flow-card.md)、
-  [Meka 提交卡位（旧卡兼容）](../design-rules/meka-submit-composer-card.md)和插件仓提交流程。
+  `Meka 提交流程卡`、`Meka 提交卡位（旧卡兼容）`和插件仓提交流程。
 - 夹具验证涵盖原生范围、卡片复用、批准链与未知结果；未安装、未做真实 P4/Git 写入，
   未验证真实会话等待及亮／暗模式实机效果。
 - 交棒后本机确认锁定原卡上的精确世代，拒绝旧按钮、并发重复批准及未认证的旧供片；旧
@@ -9178,7 +9177,7 @@ Meka 模型供应文档。
     `design-rules/meka-submit-composer-card.md` 收口为「旧 HTML 卡兼容段」；白名单新增
     WL-33；本迁移总账补本条；`i18n/glossary.json` 为 Submission flow / Submission receipt
     登记 `proposed` 条目；设计证据见
-    [2026-12-01 流程卡证据](../design-evidence/2026-12-01-meka-submit-flow-card.md)。
+    `2026-12-01 流程卡证据`。
 - **兼容边界**：旧插件 / 旧宿主 / 升级前已落库的卡继续走旧 HTML 卡位、旧 `wait-request`
   与 180s 累计等待、旧确认链；不新增 manifest 权限槽、不改跨端协议、不要求重装或重新
   授权。手机 / IM / 远端观看端不渲染流程卡 footer，也不新增跨端字段。
@@ -9193,7 +9192,7 @@ Meka 模型供应文档。
   P4 / Git 写入、`/kv` 64KB 修复后的真实 Host 复验、重启与历史回放、11 语言目检、
   macOS/Linux、手机/IM/远端观看端；PSB 结算后的卡片点击授权不覆盖声明式卡，index 侧 flow
   scope owner 接线只有单测。完整契约与未验证清单见
-  [Meka 提交流程卡](../dev-rules/meka-submit-flow-card.md) §9。
+  `Meka 提交流程卡` §9。
 
 #### 2026-12-01 迭代二：第一屏候选、固定输入槽、`/kv` P0
 
@@ -9252,7 +9251,7 @@ Meka 模型供应文档。
   **未验证**：footer/相对路径/建议预选与 Agent hints 的真实会话效果、真实插件/批准/执行器、
   `/kv` 修复后的真实 Host 复验、重启与历史回放、11 语言目检、macOS/Linux、手机/IM/远端；
   PSB 结算后点击不覆盖声明式卡、index flow-scope owner 仅单测；取消/终态回执仍留历史
-  （未改）。完整契约见 [Meka 提交流程卡](../dev-rules/meka-submit-flow-card.md) §9。
+  （未改）。完整契约见 `Meka 提交流程卡` §9。
 
 #### 2026-12-01 迭代四（第五轮 P0）：v2 active 草稿 30 分钟自动收口
 

@@ -2,7 +2,7 @@ import { pluginSourceTooltip } from '@cindy/maker-shared/mcp-apps';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/core';
 import { useTranslation } from 'react-i18next';
-import { isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUiContribution, type GhostHostUiPosition } from '@cindy/plugin-protocol';
+import { getPluginToolUi, isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUiContribution, type GhostHostUiPosition } from '@cindy/plugin-protocol';
 import { getApprovedGhostHostUi, ghostInstallApprovalToken, GHOST_PIPE_CALL_MAX_TOTAL_MS, type InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { useInstalledGhosts, readInstalledGhostsSnapshot } from './useInstalledGhosts';
@@ -11,6 +11,9 @@ import { PLUGIN_UI_INTEREST_LIMIT, type PluginUiControlItem, type PluginUiContro
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { isSharedTaskPeer } from '@cindy/device-link';
+import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace';
+import type { GhostSessionHeaderContext } from '@cindy/plugin-protocol';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -192,6 +195,8 @@ export function PluginUiProvider({ children, host: hostNode, enabled = true }: {
 
 interface Target {
   disabled?: boolean;
+  remoteHostId?: string | null;
+  deviceLinkDeviceId?: string | null;
   sessionId?: string | null;
   clientId?: string;
   role?: 'user' | 'assistant';
@@ -199,15 +204,30 @@ interface Target {
   plugin?: string;
   context?: Record<string, unknown> | (() => Record<string, unknown>);
 }
+function headerContext(target: Target, stickyDevice?: string): GhostSessionHeaderContext | null {
+  if (target.remoteHostId != null && !isPsbSessionHeaderTransport(target.remoteHostId)) return null;
+  const device = target.deviceLinkDeviceId || stickyDevice;
+  if (device) return isSharedTaskPeer(device) && (!stickyDevice || stickyDevice === device) ? 'shared-guest' : null;
+  if (target.remoteHostId) return 'psb-remote';
+  return 'local';
+}
+
 function useEntries(position: GhostHostUiPosition, target: Target): readonly PluginUiEntry[] {
   const directory = useContext(DirectoryContext);
   const entries = directory.get(position);
-  const disabled = !!target.disabled || !!target.sessionId && !!getStickySessionDeviceId(target.sessionId);
+  const stickyDevice = getStickySessionDeviceId(target.sessionId);
+  const context = position === 'session.header' ? headerContext(target, stickyDevice) : undefined;
+  const disabled = !!target.disabled || context === null || (context === undefined && !!stickyDevice);
   const { role, tool, plugin } = target;
-  return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(({ contribution: { match } }) =>
+  return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(({ ghost, contribution: { contexts, match, tool } }) =>
+    (!context || (Array.isArray(contexts) ? contexts.includes(context) : context === 'local')) &&
+    (!context || context === 'local' || !!tool && (() => {
+      const exposure = getPluginToolUi(ghost.manifest)?.tools[tool];
+      return !!exposure && (exposure.visibility === undefined || exposure.visibility.includes('app'));
+    })()) &&
     (!match?.roles || !!role && match.roles.includes(role)) &&
     (!match?.tools || !!tool && match.tools.includes(tool)) &&
-    (!match?.plugins || !!plugin && match.plugins.includes(plugin))), [entries, disabled, role, tool, plugin]);
+    (!match?.plugins || !!plugin && match.plugins.includes(plugin))), [entries, disabled, context, role, tool, plugin]);
 }
 
 export const usePluginUiMessageMenuEntries = (target: Target) => useEntries('message.menu', target);
@@ -228,14 +248,14 @@ export function PluginUiMessageMenuItem({ entry, sessionId, clientId, disabled, 
   </DropdownMenuItem>;
 }
 
-export async function runPluginUiEntry(entry: PluginUiEntry, sessionId: string | null, value?: string, workingDir?: string): Promise<void> {
+export async function runPluginUiEntry(entry: PluginUiEntry, sessionId: string | null, value?: string, workingDir?: string, sharedDeviceId?: string): Promise<void> {
   const action = entry.contribution;
   value ??= entry.item?.id;
   if (action.view) return openPluginUiView(entry.instanceId, action.view, sessionId,
     { ...action.arguments, ...(value === undefined ? {} : { value }) }, workingDir);
   if (!action.tool) return;
   const result = await window.electronAPI.maker.mcpApps(sessionId, { op: 'plugin-action',
-    instanceId: entry.instanceId, id: action.id, value });
+    instanceId: entry.instanceId, id: action.id, value, ...(sharedDeviceId ? { deviceId: sharedDeviceId } : {}) });
   if (result && typeof result === 'object' && 'isError' in result && result.isError) throw new Error('MCP_APP_ACTION_FAILED');
 }
 
@@ -508,12 +528,17 @@ export function PluginUiWorkdirButton({ sessionId, path, children, onOpenDirecto
   </Popover>;
 }
 
-function EntryControl({ entry, sessionId, clientId, active, appearance }: { entry: PluginUiEntry; sessionId: string | null; clientId?: string; active: boolean; appearance?: ControlAppearance }) {
+function EntryControl({ entry, sessionId, clientId, active, appearance, sharedDeviceId }: { entry: PluginUiEntry; sessionId: string | null; clientId?: string; active: boolean; appearance?: ControlAppearance; sharedDeviceId?: string }) {
   const { t } = useTranslation();
   const [pending, setPending] = useState(false);
   const [value, setValue] = useState('');
   const [open, setOpen] = useState(false);
   const action = entry.contribution;
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const interest = useMemo(() => ({ instanceId: entry.instanceId, id: action.id, sessionId,
     ...(clientId ? { clientId } : {}) }), [entry.instanceId, action.id, sessionId, clientId]);
   const observedState = usePluginUiControl(interest, entry.ghost, active && !entry.item);
@@ -523,9 +548,9 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   const run = async (next?: string) => {
     if (pending || state?.disabled) return;
     setPending(true);
-    try { await runPluginUiEntry(entry, sessionId, next); if (next !== undefined) setValue(next); }
-    catch { toast.error(t('pluginUi.actionFailed')); }
-    finally { setPending(false); }
+    try { await runPluginUiEntry(entry, sessionId, next, undefined, sharedDeviceId); if (mounted.current && next !== undefined) setValue(next); }
+    catch { if (mounted.current) toast.error(t('pluginUi.actionFailed')); }
+    finally { if (mounted.current) setPending(false); }
   };
   if (!visible) return null;
   const title = state?.title ?? action.title;
@@ -588,8 +613,11 @@ export function PluginUiSlot({ position, toolbarGroup, ...target }: Target & {
     : candidates.filter(entry => Boolean(entry.inlineComposerAction) === (toolbarGroup === 'inline'));
   if (!entries.length) return null;
   const appearance = position === 'composer.header' ? 'composer-header' : position === 'composer.toolbar' ? 'composer-toolbar' : undefined;
-  const props = { entries, sessionId: target.sessionId ?? null, clientId: target.clientId, appearance } as const;
-  return appearance ? <ComposerSlotControls {...props} /> : <PluginUiSlotControls {...props} />;
+  const device = position === 'session.header' ? target.deviceLinkDeviceId || getStickySessionDeviceId(target.sessionId) : undefined;
+  const props = { entries, sessionId: target.sessionId ?? null, clientId: target.clientId, appearance,
+    sharedDeviceId: device && isSharedTaskPeer(device) ? device : undefined } as const;
+  const key = position === 'session.header' ? JSON.stringify([target.sessionId, target.remoteHostId, device]) : undefined;
+  return appearance ? <ComposerSlotControls {...props} /> : <PluginUiSlotControls key={key} {...props} />;
 }
 
 function ComposerSlotControls(props: Parameters<typeof PluginUiSlotControls>[0]) {
@@ -706,16 +734,16 @@ function ComposerHeaderControls({ entries, sessionId, clientId }: Parameters<typ
   </span>;
 }
 
-export function PluginUiSlotControls({ entries, sessionId = null, clientId, appearance }: {
+export function PluginUiSlotControls({ entries, sessionId = null, clientId, appearance, sharedDeviceId }: {
   entries: readonly PluginUiEntry[]; sessionId?: string | null; clientId?: string;
-  appearance?: ControlAppearance;
+  appearance?: ControlAppearance; sharedDeviceId?: string;
 }) {
   if (appearance === 'composer-header') return <ComposerHeaderControls entries={entries} sessionId={sessionId} clientId={clientId} />;
-  return <ObservedPluginUiSlotControls entries={entries} sessionId={sessionId} clientId={clientId} appearance={appearance} />;
+  return <ObservedPluginUiSlotControls entries={entries} sessionId={sessionId} clientId={clientId} appearance={appearance} sharedDeviceId={sharedDeviceId} />;
 }
 
-function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, appearance }: {
-  entries: readonly PluginUiEntry[]; sessionId?: string | null; clientId?: string; appearance?: ControlAppearance;
+function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, appearance, sharedDeviceId }: {
+  entries: readonly PluginUiEntry[]; sessionId?: string | null; clientId?: string; appearance?: ControlAppearance; sharedDeviceId?: string;
 }) {
   const root = useRef<HTMLSpanElement>(null);
   const [active, setActive] = useState(false);
@@ -733,7 +761,7 @@ function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, app
     : appearance === 'titlebar' ? 'inline-flex min-w-0 max-w-[min(16rem,30vw)] flex-nowrap items-center gap-1 overflow-x-auto [-webkit-app-region:no-drag]'
       : `inline-flex min-w-0 flex-wrap items-center gap-1 [-webkit-app-region:no-drag] ${appearance === 'composer-toolbar' ? 'empty:hidden' : ''}`}>
     {entries.map(entry => <EntryControl key={`${entry.instanceId}:${entry.contribution.id}`} entry={entry}
-      sessionId={sessionId} clientId={clientId} active={active} appearance={appearance} />)}
+      sessionId={sessionId} clientId={clientId} active={active} appearance={appearance} sharedDeviceId={sharedDeviceId} />)}
   </span>;
 }
 

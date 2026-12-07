@@ -104,6 +104,7 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
 
 function existingHarness(args = 'target') {
   const initial = textComposerDocument(`/goal ${args}`);
+  const composerDraftSource = {};
   const release = vi.fn();
   const noop = vi.fn();
   const session = { id: 'existing-task', agentKind: 'pi', model: 'test-model', permissionMode: 'ask', workingDir: '/test-workdir' };
@@ -123,6 +124,8 @@ function existingHarness(args = 'target') {
     Keyboard: { dismiss: vi.fn() },
     composerDocumentsEqual: (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b),
     applyComposerDocument: vi.fn(), normalizeComposerDocument, humanizeRemoteError,
+    composerDraftSource, composerDraftScopeRef: { current: composerDraftSource },
+    isSharedTaskPeer: () => false, liveDiscussion: { current: { getRoute: () => 'agent' } },
     composerDraftHydrated: true, voiceState: 'idle', slashCommandsRef: { current: [] }, queueEditingRef: { current: null }, messageEditingRef: { current: null }, messageEditSubmittingRef: { current: false },
     composerDocumentProjectedText, serializeComposerDocument, reconcileComposerProjectedText, emptyComposerDocument,
     canUseComposer: true, canConfigureSessionModel: true, attachments: [] as unknown[], attachmentsRef: { current: [] as unknown[] }, pendingUploads: [],
@@ -335,7 +338,7 @@ describe('existing task /goal send boundary', () => {
     await send;
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       deviceId: 'host', item: expect.objectContaining({ sessionId: 'existing-task', text: 'final text from the IME' }),
-    }));
+    }), undefined);
     expect(h.bindings.outboxSessionAliveRef.current).toBe('task-b');
   });
 
@@ -557,7 +560,7 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.beginOutboxBackgroundSend).toHaveBeenCalledOnce();
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ sessionId: 'existing-task', text: 'ordinary follow-up' }),
-    }));
+    }), undefined);
     expect(h.bindings.composerInputRef.current.blur).toHaveBeenCalledTimes(goalDismissCount + 1);
     expect(h.bindings.setComposerVoiceHoldArmed).toHaveBeenCalledTimes(goalDismissCount + 1);
     expect(h.bindings.Keyboard.dismiss).toHaveBeenCalledTimes(goalDismissCount + 1);
@@ -582,6 +585,6 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: expect.objectContaining({ sessionId: 'existing-task', text: 'ordinary follow-up' }),
       resourceRef: { collectionId: 'companions', kind: 'bot', id: 'bot-1' },
-    }));
+    }), undefined);
   });
 });

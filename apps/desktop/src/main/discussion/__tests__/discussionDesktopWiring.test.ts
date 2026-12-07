@@ -1,0 +1,229 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { ScriptTarget, transpileModule } from 'typescript';
+import { expect, it, vi } from 'vitest';
+import { SESSION_DISCUSSION_IPC } from '../../../shared/sessionDiscussionMode.js';
+import { HOST_ONLY_AGENT_PREFIX } from '../../../shared/agentInputQueue.js';
+import type { Message } from '../../../renderer/lib/ccAgent.types.js';
+import type { SessionDiscussionIpcPorts } from '../discussionIpc.js';
+
+function fixture() {
+  const source = readFileSync(new URL('../../bootstrap-electron.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('      registerSessionDiscussionIpc({');
+  const end = source.indexOf('      const collabEvent =', start);
+  expect(start).toBeGreaterThan(0);
+  expect(end).toBeGreaterThan(start);
+  let scope!: SessionDiscussionIpcPorts;
+  const snapshot = { client: {}, userId: 'local-member' };
+  let db: typeof snapshot | undefined = snapshot;
+  let remote: unknown;
+  const send = vi.fn(), tapWindowBroadcast = vi.fn(), broadcastMessageRow = vi.fn();
+  const enqueueDiscussion = vi.fn(async (
+    _event: Parameters<SessionDiscussionIpcPorts['openSession']>[0],
+    _session: string,
+    _input: Parameters<ReturnType<SessionDiscussionIpcPorts['openSession']>['enqueue']>[0],
+    _boundary: number | null,
+    check: () => void,
+  ) => check());
+  const trusted = vi.fn();
+  const handle = vi.fn();
+  const context = {
+    readDiscussionMode: undefined,
+    registerSessionDiscussionIpc: (value: SessionDiscussionIpcPorts) => { scope = value; },
+    getDeviceLinkInvokeContext: () => remote,
+    SESSION_DISCUSSION_IPC, getCurrentDbClientSnapshot: () => db,
+    activeOwnerScopeKey: () => 'scope',
+    getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: 2 }),
+    assertOwnerScopeSettledForWrite: vi.fn(), assertTrustedAppRendererEvent: trusted,
+    authManager: { getAuthState: () => ({ user: {name:'Local'} }), getCurrentMembershipDisplayName: () => 'Lin' },
+    ownerScopedUserDataPath: () => '/owners/owner',
+    BrowserWindow: { getAllWindows: () => [{webContents:{ send }}] },
+    ipcMain: { handle },
+    collabScreenLocked: false, collabScreenEpoch: 0,
+    isCollabScreenLocked: (): boolean => context.collabScreenLocked,
+    isTrustedAppRendererWindow: () => true, t: (key: string) => key,
+    throwIpcError: (_: string, message: string) => { throw new Error(message); },
+    enqueueDiscussion, tapWindowBroadcast, broadcastMessageRow,
+  };
+  runInNewContext(transpileModule(source.slice(start, end), {
+    compilerOptions: { target: ScriptTarget.ES2022 },
+  }).outputText, context);
+  return { scope, snapshot, send, tapWindowBroadcast, broadcastMessageRow, enqueueDiscussion, trusted, handle,
+    setLocked: (locked: boolean) => { context.collabScreenLocked = locked; context.collabScreenEpoch += 1; },
+    closeDb: () => { db = undefined; }, connect: (value: unknown) => { remote = value; } };
+}
+
+it('requires the local mode write generation and keeps the Device Link argument shape', async () => {
+  const f = fixture();
+  const handler = vi.fn(async () => ({ mode: 'group' }));
+  f.scope.handle(SESSION_DISCUSSION_IPC.setMode, handler);
+  const invoke = f.handle.mock.calls[0][1];
+  const event = {};
+  await expect(invoke(event, 'task', 'group')).rejects.toThrow(/account or screen lock changed/);
+  await expect(invoke(event, 'task', 'group', 1)).rejects.toThrow(/account or screen lock changed/);
+  expect(handler).not.toHaveBeenCalled();
+  await expect(invoke(event, 'task', 'group', 2)).resolves.toEqual({ mode: 'group' });
+  expect(handler).toHaveBeenLastCalledWith(event, 'task', 'group');
+  const local = f.scope.openSession(event, 'task', 'setMode');
+  f.setLocked(true);
+  await expect(invoke(event, 'task', 'group', 2)).rejects.toThrow(/screen lock changed/);
+  f.setLocked(false);
+  expect(local.assertCurrent).toThrow(/screen lock changed/);
+  await expect(invoke(event, 'task', 'group', 2)).resolves.toEqual({ mode: 'group' });
+  f.connect({ channel: SESSION_DISCUSSION_IPC.setMode });
+  await expect(invoke(event, 'task', 'agent')).resolves.toEqual({ mode: 'group' });
+  expect(handler).toHaveBeenLastCalledWith(event, 'task', 'agent');
+});
+
+it('binds the owner DB and queue without serializing the private prompt prefix', async () => {
+  const f = fixture();
+  const event = {} as Parameters<SessionDiscussionIpcPorts['openSession']>[0];
+  const session = f.scope.openSession(event, 'task', 'post');
+  expect(f.trusted).toHaveBeenCalledWith(event);
+  expect(session.db).toBe(f.snapshot.client);
+  expect(session.author).toEqual({userId:'local-member',displayName:'Lin'});
+  expect(session.settingsDirectory).toBe('/owners/owner');
+  const input = {text:'@AI', persistedContent:'@AI',autoReviewUserText:'@AI',clientId:'test',[HOST_ONLY_AGENT_PREFIX]:'context'};
+  await session.enqueue(input, 42);
+  expect(f.enqueueDiscussion.mock.calls[0].slice(0,4)).toEqual([event, 'task', input, 42]);
+  expect(f.enqueueDiscussion.mock.calls[0][2][HOST_ONLY_AGENT_PREFIX]).toBe('context');
+  f.closeDb();
+  await expect(session.enqueue(input,42)).rejects.toThrow(/account/i);
+});
+
+it('uses verified guest identity and forwards mode and message changes through the device link tap', () => {
+  const f = fixture();
+  let current = true;
+  f.connect({channel:SESSION_DISCUSSION_IPC.post,sharedTask:{
+    author:{sessionId:'task', accountId:'guest',displayName:'Guest'},
+    isCurrent:() => current, discussionLinkCurrent: () => true,
+    authorize:() => true,
+  }});
+  const event = {} as Parameters<SessionDiscussionIpcPorts['openSession']>[0];
+  expect(() => f.scope.openSession(event,'other','post')).toThrow(/access denied/);
+  const session = f.scope.openSession(event,'task','post');
+  expect(session.author).toEqual({userId:'guest',displayName:'Guest'});
+  const mode = {sessionId:'task',mode:'group',executorRoleName:'AI'} as const;
+  session.broadcast(SESSION_DISCUSSION_IPC.modeChanged,mode);
+  const message = {sessionId:'task',role:'human_chat',id:'row'} as Message;
+  session.broadcast('local-db:messages:changed',{sessionId:'task',message});
+  expect(f.send.mock.calls.map(([channel]) => channel)).toEqual([SESSION_DISCUSSION_IPC.modeChanged,'local-db:messages:changed']);
+  expect(f.tapWindowBroadcast.mock.calls.map(([channel]) => channel)).toEqual([SESSION_DISCUSSION_IPC.modeChanged,'local-db:messages:changed']);
+  expect(f.broadcastMessageRow).toHaveBeenCalledWith('task', message, expect.anything(), {localWindowsOnly:true});
+  current = false;
+  expect(session.assertCurrent).toThrow(/access denied/);
+});
+
+it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks the lock boundary on %s', async platform => {
+  const source = readFileSync(new URL('../../bootstrap-electron.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('      const collabEvent =');
+  const end = source.indexOf('      registerMakerTitleIpc(', start);
+  expect(start).toBeGreaterThan(0);
+  expect(end).toBeGreaterThan(start);
+  let ports!: Parameters<typeof import('../../meka-psb/mekaPsbCollabIpc.js').registerMekaPsbCollabIpc>[0];
+  const handlers = new Map<string, (...args: any[]) => unknown>();
+  const unsubscribeAuth = vi.fn(), unsubscribeSession = vi.fn(), dispose = vi.fn();
+  const readDiscussionMode = vi.fn(async () => ({ mode: 'group', executorRoleName: 'AI' }));
+  const send = vi.fn();
+  const main = { webContents: { mainFrame: { send } } };
+  const powerEvents = new Map<string, () => void>();
+  const focusListeners = new Set<(event: unknown, focused: unknown) => void>();
+  let quit!: () => void;
+  let sample!: () => void;
+  let idleState: 'active' | 'idle' | 'locked' | 'unknown' = platform === 'linux' ? 'locked' : 'active';
+  const screenTimer = { unref: vi.fn() };
+  const clearInterval = vi.fn();
+  const db = {};
+  const readSession = vi.fn(async (_id: string): Promise<{ status: string; remoteHostId: string | null } | null> => null);
+  const parsePsbRemoteHostId = (await import('../../../shared/psb-remote-workspace.js')).parsePsbRemoteHostId;
+  runInNewContext(transpileModule(source.slice(start, end), {
+    compilerOptions: { target: ScriptTarget.ES2022 },
+  }).outputText, {
+    AsyncLocalStorage,
+    mainWindowRef: main,
+    isTrustedAppRendererWindow: () => true,
+    isTrustedTopLevelCindyRendererEvent: (event: { trusted: boolean }) => event.trusted,
+    collabScreenLocked: idleState === 'locked', collabScreenEpoch: 0,
+    process: { platform }, powerMonitor: { getSystemIdleState: () => idleState },
+    setInterval: (listener: () => void) => { sample = listener; return screenTimer; },
+    clearInterval,
+    onPowerMonitorEvent: (event: string, listener: () => void) => {
+      powerEvents.set(event, listener);
+      return () => powerEvents.delete(event);
+    },
+    getCurrentDbClientSnapshot: () => db, getSessionRowSnapshotStrict: readSession, parsePsbRemoteHostId,
+    throwIpcError: (code: string) => { throw new Error(code); },
+    registerMekaPsbCollabIpc: (value: typeof ports) => { ports = value; return dispose; },
+    ipcMain: { handle: (channel: string, handler: (...args: any[]) => unknown) => handlers.set(channel, handler),
+      removeHandler: (channel: string) => handlers.delete(channel) },
+    authManager: { getAuthState: vi.fn(), onAuthStateChange: () => unsubscribeAuth },
+    resolvePsbEndpoint: () => ({ origin: 'https://psb.test' }),
+    isAppSessionBoundaryPending: () => false,
+    onAppSessionInvalidated: () => unsubscribeSession,
+    app: {
+      once: (_event: string, handler: () => void) => { quit = handler; },
+      on: (_event: string, handler: (event: unknown, focused: unknown) => void) => focusListeners.add(handler),
+      removeListener: (_event: string, handler: (event: unknown, focused: unknown) => void) => focusListeners.delete(handler),
+    },
+    readDiscussionMode,
+  });
+  expect(ports.getMainWindow()).toBe(main);
+  expect(ports.getPsbOrigin()).toBe('https://psb.test');
+  const check = vi.fn();
+  ports.ipc.handle('test', (_event, id) => ports.readDiscussionState(id, check));
+  const rendererEvent = { sender: main.webContents, trusted: true };
+  expect(await handlers.get('test')!(rendererEvent, 'task')).toEqual({ mode: 'group', executorRoleName: 'AI' });
+  expect(readDiscussionMode).toHaveBeenCalledWith(rendererEvent, 'task');
+  expect(check).toHaveBeenCalledTimes(2);
+  const resolve = ports.resolvePsbSessionId!;
+  readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: 'psb:server-task' });
+  await expect(resolve('task', check)).resolves.toBe('server-task');
+  readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: null });
+  await expect(resolve('local-task', check)).resolves.toBe('local-task');
+  await expect(resolve('missing', check)).rejects.toThrow('NOT_FOUND');
+  const stale = vi.fn().mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('scope changed'); });
+  readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: 'psb:old-task' });
+  await expect(resolve('task', stale)).rejects.toThrow('scope changed');
+  const lifecycle = vi.fn(() => ports.isOwnerTransitioning());
+  const unsubscribe = ports.subscribeScopeChange(lifecycle);
+  const availability = handlers.get('meka-collab:availability')!;
+  expect(() => availability({ trusted: true, sender: {} })).toThrow('PERMISSION_DENIED');
+  expect(() => availability({ trusted: false, sender: main.webContents })).toThrow('PERMISSION_DENIED');
+  if (platform === 'linux') {
+    expect(availability(rendererEvent)).toBe(false);
+    expect(screenTimer.unref).toHaveBeenCalledOnce();
+    idleState = 'unknown';
+    sample();
+    expect(lifecycle).not.toHaveBeenCalled();
+    idleState = 'idle';
+    sample();
+    expect(lifecycle).toHaveLastReturnedWith(false);
+    expect(send).toHaveBeenLastCalledWith('meka-collab:availability-changed', true);
+    idleState = 'locked';
+    expect(ports.isOwnerTransitioning()).toBe(true);
+  } else {
+    expect(availability(rendererEvent)).toBe(true);
+    powerEvents.get('lock-screen')!();
+  }
+  expect(lifecycle).toHaveReturnedWith(true);
+  expect(availability(rendererEvent)).toBe(false);
+  expect(send).toHaveBeenLastCalledWith('meka-collab:availability-changed', false);
+  if (platform === 'linux') {
+    idleState = 'active';
+    for (const listener of focusListeners) listener({}, main);
+  } else {
+    powerEvents.get('unlock-screen')!();
+  }
+  expect(lifecycle).toHaveLastReturnedWith(false);
+  expect(availability(rendererEvent)).toBe(true);
+  expect(send).toHaveBeenLastCalledWith('meka-collab:availability-changed', true);
+  unsubscribe();
+  expect(unsubscribeAuth).toHaveBeenCalledOnce();
+  expect(unsubscribeSession).toHaveBeenCalledOnce();
+  quit();
+  expect(dispose).toHaveBeenCalledOnce();
+  expect(powerEvents.size).toBe(0);
+  expect(focusListeners.size).toBe(0);
+  if (platform === 'linux') expect(clearInterval).toHaveBeenCalledWith(screenTimer);
+});

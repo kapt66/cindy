@@ -13,6 +13,7 @@ import {
 import { BACKGROUND_STOP_GRACE_MS, createBackgroundConnection } from './backgroundConnection';
 import { invokeSendEvidence } from './invokeSendEvidence';
 import { invokeWithHistoryViewCapability } from './historyViewCapability';
+import { discussionChannels, discussionMessageChannel, receiveDiscussionMode } from '@/session/sessionDiscussion';
 import { createRecoveryDiagnostics, settleMeasuredSnapshot, type RecoveryPhase } from './recoveryDiagnostics';
 import { classifySyncErrorCode } from '@/debug/syncErrorCode';
 import { observedHostModelGroupDeviceIds } from '@/session/hostModelGroups';
@@ -36,6 +37,7 @@ import {
   isBotGroupViewTopic,
   sharedTaskTopics,
   SHARED_TASK_CAPABILITY,
+  SHARED_TASK_DISCUSSION_MODE_CAPABILITY,
   DeviceLinkError,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
@@ -86,6 +88,7 @@ import {
   isProviderAccessDeniedError,
   normalizeAgentNetReportedName,
   readWolPeerLinkIdentity,
+  isSameWolPeerLink,
   type WolPeerLinkIdentity,
 } from '@cindy/device-link';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
@@ -456,7 +459,8 @@ const SAME_ACCOUNT_CONTROLLER_CAPABILITIES = [
   ...CONTROLLER_CAPABILITIES, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
 ];
 const controllerCapabilitiesFor = (deviceId: string) =>
-  isScopedPeer(deviceId) ? CONTROLLER_CAPABILITIES : SAME_ACCOUNT_CONTROLLER_CAPABILITIES;
+  isSharedTaskPeer(deviceId) ? [...CONTROLLER_CAPABILITIES, SHARED_TASK_DISCUSSION_MODE_CAPABILITY]
+    : isScopedPeer(deviceId) ? CONTROLLER_CAPABILITIES : SAME_ACCOUNT_CONTROLLER_CAPABILITIES;
 
 // 任意目标端真实应答的独立时序证据。它不等同于 presence verdict,也不参与 IPC/DB
 // 响应性熔断;只用于判定并发返回的 unavailable 是否已被更晚目标应答推翻。
@@ -743,6 +747,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     clearPresenceWipeTimers(timers, clearTimeout);
     offlineMirrorWipeQueue.clear();
   }, [offlineMirrorWipeQueue]);
+  const sharedTaskAcceptedLinks = useRef(new WeakMap<object, WolPeerLinkIdentity | null>());
   const openLinkInFlightRef = useRef(
     new Map<string, PresenceTrackedRequest<LinkAcceptPayload>>(),
   );
@@ -1132,14 +1137,25 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         throw new DeviceLinkError(disabled ? 'REMOTE_DISABLED' : 'DEVICE_OFFLINE', 'remote device is unavailable');
       }
     };
-    const previous = refreshSettled ? openLinkInFlightRef.current.get(deviceId) : undefined;
+    const cached = openLinkInFlightRef.current.get(deviceId);
+    // A shared-task feature bit belongs to the accepted link, including peer-only reconnects.
+    if (isSharedTaskPeer(deviceId) && cached && !cached.pending &&
+      !isSameWolPeerLink(sharedTaskAcceptedLinks.current.get(cached) ?? null, readWolPeerLinkIdentity(client, deviceId))) {
+      refreshSettled = true;
+    }
+    const previous = refreshSettled ? cached : undefined;
     const tracked = getOrCreatePresenceTrackedRequest(
       openLinkInFlightRef.current,
       presenceAvailabilityEpochsRef.current,
       remoteResponseEvidenceEpochs,
       deviceId,
       () => sendOpenLinkWithAccessHandling(client, deviceId, allowProbe, checkAvailability, pendingReplyRecovery)
-        .catch((err) => {
+        .then(accepted => {
+          if (ownRequest && isSharedTaskPeer(deviceId)) {
+            sharedTaskAcceptedLinks.current.set(ownRequest, readWolPeerLinkIdentity(client, deviceId));
+          }
+          return accepted;
+        }).catch((err) => {
           noteSharedTaskPeerOffline(client, deviceId, err);
           throw err;
         }),
@@ -3457,7 +3473,12 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
     historyView?.applyWorkPatch(push.payload as HistoryWorkPatch);
     return;
   }
-  remoteSessionStore.applyRemotePush(env.src, push.channel, push.payload);
+  if (push.channel === discussionChannels.modeChanged) {
+    receiveDiscussionMode(env.src, push.payload);
+    return;
+  }
+  const messageChannel = discussionMessageChannel(push.channel, push.payload);
+  remoteSessionStore.applyRemotePush(env.src, messageChannel, push.payload);
   const patch = (push.payload as { patch?: { clearedAt?: unknown; status?: unknown } } | null)?.patch;
   if (historyView && push.channel === 'local-db:sessions:patched'
     && (patch?.status === 'deleted' || patch?.status === 'archived')) {
@@ -3469,7 +3490,7 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
     remoteSessionStore.invalidateSessionMessageWindow(historySessionId as string, env.src);
     historyView.reset();
   } else if (historyView?.getSnapshot().ready && (
-    push.channel === 'local-db:messages:created'
+    messageChannel === 'local-db:messages:created'
     || push.channel === 'maker:status-changed'
     || (push.channel === 'maker:interaction-dismissed'
       && push.payload !== null

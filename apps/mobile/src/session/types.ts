@@ -17,6 +17,7 @@ export type RemoteSessionAgentSwitchIntent = MobileSessionAgentSwitchIntent & {
   agentDeviceId?: string | null;
 };
 export type RemoteMessageRole =
+  | 'human_chat'
   | 'user'
   | 'assistant'
   | 'tool_use'

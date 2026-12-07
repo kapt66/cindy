@@ -27,10 +27,10 @@ const mekaParams: QueryStartParams = {
   sessionId: mekaId, cwd: '/repo', model: 'fake', env: {},
 };
 
-function mekaSubmitProxy() {
-  const instance = new McpServer({ name: 'meka_submit', version: '1.0.0' });
-  instance.registerTool('meka_submit_status', {}, () => ({ content: [{ type: 'text', text: 'ready' }] }));
-  return { meka_submit: { instance } };
+function testProxy() {
+  const instance = new McpServer({ name: 'test_proxy', version: '1.0.0' });
+  instance.registerTool('read_status', {}, () => ({ content: [{ type: 'text', text: 'ready' }] }));
+  return { test_proxy: { instance } };
 }
 
 async function mekaManager(legacy = false) {
@@ -135,7 +135,7 @@ async function mekaManager(legacy = false) {
     try {
       await client.hello();
       return await client.request(METHODS.MCP_TUNNEL_CALL, {
-        sessionId: mekaId, server: 'meka_submit', operation: 'callTool', name: 'meka_submit_status',
+        sessionId: mekaId, server: 'test_proxy', operation: 'callTool', name: 'read_status',
       });
     } finally {
       client.dispose();
@@ -153,14 +153,14 @@ it.each(['psb:remote', 'mcpr:worker', 'ssh'])('only mounts a shim with a working
   const session = await openCcManagerSession({
     ...(host ? { host, claudeBinaryPath: '/bin/claude' } : { stream: await daemon.openStream() }),
     transportId: transport, sessionId: mekaId,
-    startParams: { ...mekaParams, tunneledMcpServers: ['meka_submit', 'not_connected'] },
-    inProcessMcpServers: mekaSubmitProxy(),
+    startParams: { ...mekaParams, tunneledMcpServers: ['test_proxy', 'not_connected'] },
+    inProcessMcpServers: testProxy(),
   });
   cleanup.push(session.dispose);
   if (host) {
     expect(daemon.mcpChanges).toEqual([{}]);
   } else {
-    expect(Object.keys(daemon.mcpChanges[0])).toEqual(['meka_submit']);
+    expect(Object.keys(daemon.mcpChanges[0])).toEqual(['test_proxy']);
     expect(await daemon.callShim()).toMatchObject({ content: [{ text: 'ready' }] });
   }
 });
@@ -179,7 +179,7 @@ it.each(['idle', 'busy', 'legacy'])('reconnects a live PSB query and reconciles 
   await first.detach();
   const next = await openCcManagerSession({
     stream: await daemon.openStream(), transportId: 'psb:remote', sessionId: mekaId,
-    startParams: mekaParams, inProcessMcpServers: mekaSubmitProxy(),
+    startParams: mekaParams, inProcessMcpServers: testProxy(),
   });
   cleanup.push(next.dispose);
   expect(daemon.registry.get(mekaId)).toBe(original);
@@ -205,7 +205,7 @@ it.each(['idle', 'busy', 'legacy'])('reconnects a live PSB query and reconciles 
   } else {
     expect(daemon.mcpChanges).toHaveLength(2);
     expect(daemon.mekaActiveAtMcpUpdate).toEqual([undefined]);
-    expect(Object.keys(daemon.mcpChanges[1])).toEqual(['existing', 'meka_submit']);
+    expect(Object.keys(daemon.mcpChanges[1])).toEqual(['existing', 'test_proxy']);
     expect(await daemon.callShim()).toMatchObject({ content: [{ text: 'ready' }] });
   }
 });

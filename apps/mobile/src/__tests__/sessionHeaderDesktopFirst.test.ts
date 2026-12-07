@@ -242,17 +242,17 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).toContain('<ResizableComposerInputRow resize={composerResize}\n                    key={sessionId}');
     // key 重挂载前必须在 render 阶段把 composer state 归属切到 B；不能先拿 A 文档
     // 创建 B 的 WebView，再等被动 effect 才纠正。同步缓存缺失时 B 首帧为空态。
-    const draftScopeStart = source.indexOf('const activeComposerDraftScopeKey = composerDraftScopeKey(sessionId, routeDraft);');
+    const draftScopeStart = source.indexOf('const activeComposerDraftScopeKey = composerDraftScopeKey(auth.accountGeneration, deviceId, sessionId, routeDraft);');
     const draftScopeEnd = source.indexOf('// chat-text-quote:', draftScopeStart);
     const draftScope = source.slice(draftScopeStart, draftScopeEnd);
     expect(draftScopeStart).toBeGreaterThan(-1);
     expect(draftScopeEnd).toBeGreaterThan(draftScopeStart);
     expect(draftScope).toContain('if (composerDraftStateKey !== activeComposerDraftScopeKey) {');
     expect(draftScope).toContain('const nextScope = readImmediateComposerDraftScope(sessionId, routeDraft);');
-    expect(draftScope).toContain('setComposerDraftSource(createComposerDraftSource(nextScope.document));');
+    expect(draftScope).toContain('setComposerDraftSource(nextSource);');
     expect(draftScope).toContain('draftRef.current = nextDraft;');
     expect(draftScope).toContain('setComposerDraftHydrated(false);');
-    expect(draftScope).toContain('appliedRouteDraftRef.current = null;');
+    expect(draftScope).toContain('composerDraftScopeRef.current = nextSource;');
     expect(draftScope).toContain('composerDocumentRef.current = nextScope.document;');
     expect(draftScope).toContain('draftRef.current = nextDraft;');
 
@@ -264,13 +264,14 @@ describe('mobile session header desktop-first surface', () => {
     expect(immediateScope).toContain('const quotes = getQuotes(sessionId);');
     expect(immediateScope).toContain('resolveOrderedQuoteDraft(sessionId, visibleText, quotes);');
 
-    // render-phase 换代先把旧 promise 的 key 作废，但保留 null 让 B effect 继续读取
-    // 仅磁盘草稿；effect 内原有 live-ref 比对继续保证用户新输入不被迟到读取覆盖。
-    const hydrationStart = source.indexOf('useEffect(() => {\n    const key = activeComposerDraftScopeKey;');
+    // 切设备或账号也重启水合。每次换代都有独立 source，迟到的读取不能覆盖新草稿。
+    const hydrationStart = source.indexOf('const hydrationPendingUploadCountRef =');
     const hydrationEnd = source.indexOf('useEffect(() => {\n    if (!composerDraftHydrated', hydrationStart);
     const hydration = source.slice(hydrationStart, hydrationEnd);
     expect(hydration).toContain('const immediateScope = readImmediateComposerDraftScope(sessionId, routeDraft);');
-    expect(hydration).toContain('if (cancelled || appliedRouteDraftRef.current !== key) return;');
+    expect(hydration).toContain('composerDraftScopeRef.current === composerDraftSource');
+    expect(hydration).toContain('if (!hydrationCurrent()) return;');
+    expect(hydration).toContain('[applyComposerDocument, auth.accountGeneration, composerDraftSource, deviceId, routeDraft, sessionId]');
     expect(hydration).toContain('if (!composerDocumentsEqual(composerDocumentRef.current, immediateDocumentSnapshot)) {');
     const queueCleanupStart = source.indexOf('// 切会话 / 卸载时收尾上一个会话的排队编辑态');
     const queueCleanupEnd = source.indexOf(

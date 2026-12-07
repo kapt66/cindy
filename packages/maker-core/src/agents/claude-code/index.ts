@@ -529,7 +529,6 @@ const READ_ONLY_CLAUDE_TOOLS: ReadonlySet<string> = new Set([
 const REMOTE_PROJECTABLE_MCP_SERVERS: ReadonlySet<string> = new Set([
   'orca_worker_bridge',
   'lizi_orca',
-  'meka_submit',
 ]);
 
 /** canUseTool fail-closed 分支用: 判断工具是否属于已知只读工具(见上方白名单注释)。 */

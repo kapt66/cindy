@@ -139,7 +139,7 @@ export function createOutboxSessionAccess(deps: OutboxSessionAccessDeps) {
   const hidden = (record: DurableOutboxRecord) => outboxSessionIsHidden(record, deps.getSessions());
   const invokeOwned =
     (record: DurableOutboxRecord, options?: DeviceLinkInvokeOptions): RemoteInvoke =>
-    async (deviceId, channel, args) => {
+    async (deviceId, channel, args, sendOptions) => {
       const guardRecord = () => {
         deps.guard();
         options?.preSend?.();
@@ -150,7 +150,7 @@ export function createOutboxSessionAccess(deps: OutboxSessionAccessDeps) {
       guardRecord();
       const result = await deps.invoke(deviceId, channel, args, {
         ...options,
-        preSend: guardRecord,
+        preSend: () => { guardRecord(); sendOptions?.preSend?.(); },
       });
       guardRecord();
       return result as never;

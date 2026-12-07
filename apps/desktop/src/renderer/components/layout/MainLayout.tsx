@@ -80,6 +80,9 @@ import { pluginScheduleNavigationState } from '@/features/scheduler/lib/pluginSc
 import { ScheduleSessionIndexOwner } from '@/features/scheduler/components/ScheduleSessionIndexOwner';
 import { usePendingAlertAttention } from '@/hooks/usePendingAlertAttention';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
+import { SessionCollabHostProvider, useSessionCollabAvailability } from '@/features/session-collab/SessionCollabHostProvider';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
+import { get as getLocalSession } from '@/lib/sessionService';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import {
   dispatchDesktopShortcutCommand,
@@ -679,7 +682,7 @@ export function MainLayout() {
   const legalTermsGateBlocking = useLegalTermsGateBlocking();
   const navigate = useNavigate();
   const location = useLocation();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   useEffect(() => {
     syncNotificationsEnabledToMain();
@@ -703,7 +706,29 @@ export function MainLayout() {
   // (下面的 `!isSettingsRoute && <ChromeActions>`)，快捷键不能跟着一起消失——
   // hook 的语义包含「从设置等栈外页后退回最近任务」。浏览栈按数据所有者
   // (账号 + 恢复代次)隔离：切号时不能把上一个账号的任务带过来。
-  const { dataOwnerId, dataOwnerRecoveryEpoch, dataOwnerGeneration, mode: authMode, user: authUser } = useAuth();
+  const { dataOwnerId, dataOwnerRecoveryEpoch, dataOwnerGeneration, isAuthenticated, mode: authMode, user: authUser } = useAuth();
+  const collabEnabled = isAuthenticated && authMode === 'cloud' && authUser?.membershipKind === 'org'
+    && !isSecondaryWindow() && !isSidebarWindow() && !window.electronAPI?.hostClientMode;
+  const collabAvailability = useSessionCollabAvailability(collabEnabled);
+  const openAcceptedCollab = async (sessionId: string, isCurrent: () => boolean) => {
+    if (!isCurrent()) return;
+    const owner = getDataOwnerGeneration();
+    const session = await getLocalSession(sessionId, {
+      dataOwnerId: owner.dataOwnerId,
+      ownerGeneration: owner.generation,
+    }).catch(() => null);
+    if (!isCurrent() || !isDataOwnerGenerationCurrent(owner)) return;
+    const route = session?.id === sessionId && session.status !== 'deleted'
+      ? await resolveSessionRoute(sessionId, session).catch(() => null)
+      : null;
+    if (!isCurrent() || !isDataOwnerGenerationCurrent(owner)) return;
+    if (route) navigate(route);
+    else toast.success(t('sessionCollab.accepted', {
+      defaultValue: i18n.language.startsWith('zh')
+        ? '已接受邀请。请在运行该会话的电脑上打开。'
+        : 'Invitation accepted. Open the session on its host computer.',
+    }));
+  };
   // 礼品卡链接到达时的身份。只在确定不是个人身份（未登录 Cindy 账号，或当前是组织身份）时拦下；
   // 账号资料还没加载出来时照常放行，由计费页自己的可见性判断兜底。用 ref 读最新值，
   // 不让链接处理器随身份变化重建。
@@ -2381,6 +2406,7 @@ export function MainLayout() {
     // sidebar-card-mode: rail 态(拖到最窄 64px)在 slot provider 上与 collapsed 同义
     // (都表达"窄布局"),Sidebar 另收 isRail 区分"完全隐藏 vs 窄轨"。
     // peek 可见期强制展开语义:抽屉里要呈现完整展开列表(ExpandedView)。
+    <SessionCollabHostProvider availability={collabAvailability} showInbox={!legalTermsGateBlocking} onJoined={openAcceptedCollab}>
     <FeatureSidebarSlotProvider
       isCollapsed={sidebarPeek.isPeekVisible ? false : isSidebarCollapsed || isRailMode}
     >
@@ -2793,5 +2819,6 @@ export function MainLayout() {
       />
       {taskInboxIntro}
     </FeatureSidebarSlotProvider>
+    </SessionCollabHostProvider>
   );
 }

@@ -214,7 +214,7 @@ import {
   redactSessionRowForSharedGuest,
   redactSharedGuestPush,
 } from './sharedTaskMessageOrigin';
-import { isProviderSharePeer, isScopedPeer, isSharedTaskPeer, parseProviderSharePeer, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_CAPABILITY } from '@cindy/device-link';
+import { isProviderSharePeer, isScopedPeer, isSharedTaskPeer, parseProviderSharePeer, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_CAPABILITY, SHARED_TASK_DISCUSSION_MODE_CAPABILITY } from '@cindy/device-link';
 import type { captureSharedTaskPeer, captureSharedTaskPush, assertSharedTaskInvoke, sharedTaskMetadataTopic, sharedTaskAccessFailure } from './sharedTaskDispatch.js';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import type { fetchLocalMediaToOss } from './mediaFetch';
@@ -730,8 +730,8 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     projectRemoteBotPush,
     hasRemoteBotSessionLookup,
     setRemoteBotSessionLookup,
-    captureSharedTaskPeer,
-    captureSharedTaskPush,
+    captureSharedTaskPeer: readSharedTaskPeer,
+    captureSharedTaskPush: checkSharedTaskPush,
     assertSharedTaskInvoke,
     sharedTaskMetadataTopic,
     sharedTaskAccessFailure,
@@ -841,13 +841,14 @@ const offlinePushQueue = createOfflinePushQueue({ maxBytes: 2 * 1024 * 1024 });
 // match best-effort push: dropped frames recover through the Session snapshot.
 const botPushChecks = new Map<string, { tail: Promise<void>; bytes: number; count: number }>();
 function sendBotCheckedPush(
-  dst: string, channel: string, payload: unknown, send: (payload: unknown) => void,
+  dst: string, channel: string, payload: unknown, send: (payload: unknown, guard?: OutboundSendGuard) => void,
   failed: (error: unknown) => void, payloadBytes?: number,
 ): void | Promise<void> {
   const sharedTaskFence = captureSharedTaskPush(dst, channel, payload);
   if (!sharedTaskFence) return;
+  const guard = isSharedTaskPeer(dst) && isDiscussionPush(channel) ? { isAuthorized: sharedTaskFence } : undefined;
   const deliver = send;
-  send = (projected) => { if (sharedTaskFence()) deliver(projected); };
+  send = (projected) => { if (sharedTaskFence()) deliver(projected, guard); };
   if (!hasRemoteBotSessionLookup()) { send(payload); return; }
   let size: number;
   try { size = payloadBytes ?? measurePushPayloadBytes(payload); } catch (error) { failed(error); return; }
@@ -1913,6 +1914,8 @@ const acceptedLinkControllers = new Map<string, {
   background: boolean;
   catalogInvalidations: boolean;
   githubPluginOrigin: boolean;
+  discussion?: boolean;
+  discussionSubscriptionEpoch?: symbol;
   /** The same-account link-open (request id and payload) this link answered; a repeated copy does not reset it. */
   openKey?: string;
   pendingCatalog?: LatestStatePushStage;
@@ -1934,6 +1937,25 @@ function captureInboundController(peer: string): () => boolean {
     connectionOf(activeClient, peer) === link.connection &&
     link.connection.getConnectionEpoch() === link.epoch &&
     link.connection.getPeerLinkGeneration(peer) === link.generation;
+}
+
+function captureSharedTaskPeer(peer: string) {
+  const capture = readSharedTaskPeer(peer);
+  return capture && acceptedLinkControllers.get(peer)?.discussion
+    ? { ...capture, discussionLinkCurrent: captureInboundController(peer) } : capture;
+}
+
+function captureSharedTaskPush(peer: string, channel: string, payload: unknown) {
+  const link = isDiscussionPush(channel) ? acceptedLinkControllers.get(peer) : undefined;
+  if (!link?.discussion) return checkSharedTaskPush(peer, channel, payload);
+  const connectionCurrent = captureInboundController(peer);
+  const subscriptionEpoch = link.discussionSubscriptionEpoch;
+  return checkSharedTaskPush(peer, channel, payload, () =>
+    connectionCurrent() && link.discussionSubscriptionEpoch === subscriptionEpoch);
+}
+
+function isDiscussionPush(channel: string): boolean {
+  return channel === 'maker:discussion:mode-changed' || channel === 'local-db:messages:changed';
 }
 /**
  * 当前 active controller 所属的 relay connection generation。
@@ -2040,6 +2062,7 @@ function markControllerLinkActive(
   const catalogInvalidations = background && capabilities.includes(CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1);
   // Learn authority from link-open only. A generic subscribe cannot attest a Host-origin write.
   const githubPluginOrigin = capabilities.includes(GITHUB_PLUGIN_ORIGIN_CAPABILITY);
+  const discussion = isSharedTaskPeer(deviceId) && capabilities.includes(SHARED_TASK_DISCUSSION_MODE_CAPABILITY);
   const generation = connection.getPeerLinkGeneration?.(deviceId) ?? 0;
   if (sameLink && previous?.connection === connection && previous.epoch === (epoch ?? 0)) {
     previous.generation = generation;
@@ -2047,10 +2070,10 @@ function markControllerLinkActive(
   }
   if (!previous || previous.connection !== connection || previous.epoch !== (epoch ?? 0) ||
       previous.generation !== generation || previous.background !== background ||
-      previous.catalogInvalidations !== catalogInvalidations || previous.githubPluginOrigin !== githubPluginOrigin) {
+      previous.catalogInvalidations !== catalogInvalidations || previous.githubPluginOrigin !== githubPluginOrigin || previous.discussion !== discussion) {
     previous?.pendingCatalog?.dispose();
     previous?.pendingPluginCatalog?.dispose();
-    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, background, catalogInvalidations, githubPluginOrigin });
+    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, background, catalogInvalidations, githubPluginOrigin, discussion });
   }
 }
 
@@ -3361,7 +3384,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
         : {})
       : catalogSource === undefined ? payload : {};
   if (
-    channel === 'local-db:messages:created' &&
+    (channel === 'local-db:messages:created' || channel === 'local-db:messages:changed') &&
     payload &&
     typeof payload === 'object' &&
     'message' in payload
@@ -3509,7 +3532,9 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     } else {
       projected = stripGhostGrantPreviewsForPeer(dst, channel, projected);
     }
-    if (isSharedTaskPeer(dst)) projected = redactSharedGuestPush(channel, projected);
+    if (isSharedTaskPeer(dst)) projected = redactSharedGuestPush(
+      channel === 'local-db:messages:changed' ? 'local-db:messages:created' : channel, projected,
+    );
     return channel === MAKER_PUSH.EVENT ? anchorMakerSpeedSampleAge(projected) : projected;
   };
   const historySessionId = readPushSessionId(remotePayload);
@@ -3650,9 +3675,9 @@ function sendPushBestEffort(
       ? (typeof isCurrentOrGuard === 'function' ? { isAuthorized: isCurrentOrGuard } : isCurrentOrGuard)
       : undefined;
   sendBotCheckedPush(dst, channel, payload,
-    (projected) => {
+    (projected, discussionGuard) => {
       if (!isCurrent || isCurrent()) {
-        sendPushBestEffortAuthorized(dst, channel, projected, ownerStamp, sendGuard);
+        sendPushBestEffortAuthorized(dst, channel, projected, ownerStamp, discussionGuard ?? sendGuard);
       }
     },
     (error) => reportPushFailure(dst, channel, error));
@@ -3709,7 +3734,8 @@ function sendPushBestEffortAuthorized(
     }
 
     try {
-      if (ownerStamp === undefined) activeClient.sendPush(dst, channel, compactPayload);
+      if (sendGuard !== undefined) activeClient.sendPush(dst, channel, compactPayload, ownerStamp, sendGuard);
+      else if (ownerStamp === undefined) activeClient.sendPush(dst, channel, compactPayload);
       else activeClient.sendPush(dst, channel, compactPayload, ownerStamp);
       observeRemoteSendPush(channel, compactPayload);
       log.warn(`forwardPush to ${shortId(dst)} sent compact payload after oversized ${channel} frame`);
@@ -3926,6 +3952,7 @@ function deactivateControllerState(
   prevLink?.pendingCatalog?.dispose();
   prevLink?.pendingPluginCatalog?.dispose();
   changed = acceptedLinkControllers.delete(deviceId) || changed;
+  if (prevLink?.discussion) activeClient?.scrubUnauthorizedPending?.();
   stopFilePeers?.(deviceId);
   if (transientSignalingLoss) remoteDesktop?.signalingLost(deviceId);
   else {
@@ -4265,22 +4292,36 @@ function handleLinkOpen(
       client.closeLink(src, !failure.ok && failure.error.code === 'ACCESS_REVOKED' ? 'revoked' : 'transport-timeout', 'inbound');
       return;
     }
-    if (!sanitizeControllerCapabilities(payload?.capabilities).includes(SHARED_TASK_CAPABILITY)) {
+    const capabilities = sanitizeControllerCapabilities(payload?.capabilities);
+    if (!capabilities.includes(SHARED_TASK_CAPABILITY)) {
       client.closeLink(src, 'revoked', 'inbound');
       return;
     }
+    const discussion = capabilities.includes(SHARED_TASK_DISCUSSION_MODE_CAPABILITY);
+    let replayedAccept: boolean;
     try {
-      client.sendLinkAccept(src, requestId, {
+      replayedAccept = client.sendLinkAccept(src, requestId, {
         appVersion: app.getVersion(), allowlistHash: computeAllowlistHash(),
-        capabilities: [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, SHARED_TASK_CAPABILITY],
+        capabilities: [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, SHARED_TASK_CAPABILITY, ...(discussion ? [SHARED_TASK_DISCUSSION_MODE_CAPABILITY] : [])],
       });
     } catch {
       scheduleLinkAcceptRetry(client, src, requestId, payload, acceptAttempt + 1);
       return;
     }
-    markControllerLinkActive(client, src);
+    if (replayedAccept) {
+      const previous = acceptedLinkControllers.get(src);
+      const connection = connectionOf(client, src);
+      if (previous?.connection === connection && previous.epoch === (readConnectionEpoch(connection) ?? 0)) {
+        markControllerLinkActive(client, src, [], true);
+        flushRemoteInvokeResultOutbox(src);
+      }
+      return;
+    }
+    const previous = acceptedLinkControllers.get(src);
+    markControllerLinkActive(client, src, discussion ? [SHARED_TASK_DISCUSSION_MODE_CAPABILITY] : []);
+    if (previous?.discussion && acceptedLinkControllers.get(src) !== previous) client.scrubUnauthorizedPending?.();
     topicSubscriptionControllers.add(src);
-    subscriptions.updateControllerMetadata(src, sharedTask.author.displayName, sanitizeControllerCapabilities(payload?.capabilities));
+    subscriptions.updateControllerMetadata(src, sharedTask.author.displayName, capabilities);
     flushRemoteInvokeResultOutbox(src);
     return;
   }
@@ -5711,7 +5752,12 @@ function sanitizeRemoteMessage(record: Record<string, unknown>): Record<string, 
   const result: Record<string, unknown> = { ...record };
   if (hasPrivateMetadata) {
     const { recoveryCheckpoint: _, ...safeMeta } = agentMeta as Record<string, unknown>;
-    result.agentMeta = sanitizeBotAuthorizationMetaForRemote(safeMeta);
+    if (record.role === 'human_chat') {
+      delete safeMeta.botAuthorization;
+      result.agentMeta = safeMeta;
+    } else {
+      result.agentMeta = sanitizeBotAuthorizationMetaForRemote(safeMeta);
+    }
   }
   if (hasCheckpointInContent) {
     result.content = (content as string).slice(0, checkpointIdx);
@@ -5952,6 +5998,12 @@ function handleSubscriptionFrame(
     }
   } else {
     subscriptions.unsubscribe(src, topics);
+    const link = acceptedLinkControllers.get(src);
+    if (link?.discussion && topics.some(topic => topic.startsWith('session:'))) {
+      // Retire already-queued frames permanently, including after a fresh subscribe.
+      link.discussionSubscriptionEpoch = Symbol();
+      activeClient?.scrubUnauthorizedPending?.();
+    }
     // 退订 sessions 后暂存里的活动快照不应再投递(含已排期的重试)。
     if (topics.includes('sessions')) {
       clearSessionActivityStage(src);
@@ -6025,11 +6077,16 @@ async function runInvoke(
   try {
     if (!sharedTask || !payload) throw new Error('SharedTask unavailable');
     assertSharedTaskInvoke(sharedTask, payload);
+    const discussion = payload.channel.startsWith('maker:discussion:');
+    const member = discussion ? { ...sharedTask, isCurrent: () => sharedTask.isCurrent() && sharedTask.discussionLinkCurrent?.() === true } : sharedTask;
+    const request = payload.channel === 'maker:discussion:post' ? { ...payload, args: [member.author.sessionId, {
+      ...(payload.args[1] as Record<string, unknown>), author: { userId: member.author.accountId, displayName: member.author.displayName },
+    }] } : payload;
     const result = await runDeviceLinkInvokeContext(
-      { controllerDeviceId: src, channel: payload.channel, sharedTask, sharedTaskSetting: { admitted: false } },
-      () => runAuthorizedInvoke(src, payload, timing),
+      { controllerDeviceId: src, channel: payload.channel, sharedTask: member, sharedTaskSetting: { admitted: false } },
+      () => runAuthorizedInvoke(src, request, timing),
     );
-    if (!sharedTask.isCurrent()) throw new Error('SharedTask revoked');
+    if (!member.isCurrent()) throw new Error('SharedTask revoked');
     return result;
   } catch {
     return sharedTaskAccessFailure(src, sharedTask);

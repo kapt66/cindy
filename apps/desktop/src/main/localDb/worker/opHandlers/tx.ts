@@ -2684,7 +2684,7 @@ function rewindCommit(db: Database.Database, args: unknown): string[] {
     .prepare(
       `SELECT id, client_id, role, content, created_at, agent_meta, tool_use_id
        FROM messages
-      WHERE session_id = ?
+      WHERE session_id = ? AND role <> 'human_chat'
         AND rewind_at IS NULL`,
     )
     .all(sessionId) as RewindMessageRow[];
@@ -2934,7 +2934,7 @@ function sessionTreeRehydrate(
     };
   });
   const selectVisibleClientIds = db.prepare(
-    'SELECT client_id FROM messages WHERE session_id = ? AND rewind_at IS NULL',
+    "SELECT client_id FROM messages WHERE session_id = ? AND role <> 'human_chat' AND rewind_at IS NULL",
   );
   const selectUserAttachmentSources = db.prepare(
     `SELECT client_id, content, agent_meta, created_at, rewind_at
@@ -2943,7 +2943,8 @@ function sessionTreeRehydrate(
       ORDER BY created_at ASC, id ASC`,
   );
   const hideVisible = db.prepare(
-    'UPDATE messages SET rewind_at = ? WHERE session_id = ? AND rewind_at IS NULL',
+    // Tree navigation clears the session watermark. Preserve visible discussion and keep pre-clear rows hidden.
+    "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND rewind_at IS NULL AND (role <> 'human_chat' OR created_at <= (SELECT cleared_at FROM sessions WHERE id = messages.session_id))",
   );
   const upsert = db.prepare(
     `INSERT INTO messages

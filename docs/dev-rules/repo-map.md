@@ -33,5 +33,4 @@
 ## Meka 入口
 
 - **助理会话与远程工作区**：Desktop `main/remote-workspace/` 内的 `psbClient.ts`、`psbTunnel.ts` 分别承接 HTTP 和隧道，renderer 由 `features/remote-workspace/bridge.ts` 调用。身份、Host 接入与运输约定见[会话绑定](meka-assistant-session-binding.md)、[PSB 宿主接入](meka-psb-host-access.md)和[远程会话传输](psb-remote-session-transport.md)。
-- **Meka 提交卡**：Desktop `shared/mekaSubmitFlow.ts` 定义载荷，`main/cindy-brain/` 管状态机、动作与批次批准，renderer `components/chat/meka-submit/` 负责表现。见[流程卡契约](meka-submit-flow-card.md)与[卡面设计](../design-rules/meka-submit-composer-card.md)。
 - **应用与运行时发布**：安装身份见[迁移总账](../migrations/xdmaker-meka-to-cindy.md)。桌面使用 `apps/codex-package-bin` 目录分发；`apps/codex-bin` 单文件留给旧客户端与 MCPRouter Linux 发布。两种资产均由[运行时发布](agent-runtime-release.md)管理。

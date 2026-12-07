@@ -694,6 +694,10 @@
     "workspace": {
       "const": true
     },
+    "mekaP4": {
+      "description": "Request the restricted Meka P4 workspace capability.",
+      "const": true
+    },
     "iosSimulator": {
       "const": true
     },
@@ -2423,6 +2427,23 @@
         },
         "position": {
           "type": "string"
+        },
+        "contexts": {
+          "description": "Session header contexts where this entry may appear. Defaults to local.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "const": "local"
+              },
+              {
+                "const": "psb-remote"
+              },
+              {
+                "const": "shared-guest"
+              }
+            ]
+          }
         },
         "kind": {
           "anyOf": [

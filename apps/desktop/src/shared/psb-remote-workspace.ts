@@ -57,6 +57,12 @@ export function parsePsbRemoteHostId(value: string | null | undefined): string |
   return id ? id : null;
 }
 
+/** Header actions require an unambiguous transport identity. */
+export function isPsbSessionHeaderTransport(value: string): boolean {
+  const id = parsePsbRemoteHostId(value);
+  return id !== null && !/[\s\u0000-\u001f\u007f]/u.test(id);
+}
+
 /**
  * 虚拟工作目录：会话行的 `workingDir` 值。
  *

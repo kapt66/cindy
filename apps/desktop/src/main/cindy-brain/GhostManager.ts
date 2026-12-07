@@ -2446,6 +2446,7 @@ export class GhostManager {
         enabled,
         approval: { state: 'approved', revision: receipt.revision },
         packageSha256,
+        approvedSessionHeaderActions: receipt.approvedSessionHeaderActions,
         ...(receipt.uiCapabilityApproved === true && pluginHasToolUi(manifest)
           ? { uiCapabilityApproved: true as const }
           : {}),
@@ -3671,6 +3672,7 @@ export class GhostManager {
           ...(receipt.delegationCapabilityApproved === true ? { delegationCapabilityApproved: true as const } : {}),
           ...approvedControlPointsProjection(receipt),
           ...approvedAutoToolsProjection(receipt),
+          ...(receipt.approvedSessionHeaderActions ? { approvedSessionHeaderActions: receipt.approvedSessionHeaderActions } : {}),
           ...(receipt.observeCapabilityApproved === true ? { observeCapabilityApproved: true as const } : {}),
           ...(receipt.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
           ...approvedCindyModelActionsField(receipt.approvedCindyModelActions, receipt.manifest),
@@ -4668,6 +4670,7 @@ export class GhostManager {
       approvedControlPoints?: readonly string[];
       /** `approval: "auto"` tools whose permission row the user saw in this confirmation. */
       approvedAutoTools?: readonly string[];
+      approvedSessionHeaderActions?: readonly string[];
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
@@ -4709,6 +4712,7 @@ export class GhostManager {
       approvedControlPoints?: readonly string[];
       /** `approval: "auto"` tools whose permission row the user saw in this confirmation. */
       approvedAutoTools?: readonly string[];
+      approvedSessionHeaderActions?: readonly string[];
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
@@ -4902,6 +4906,7 @@ export class GhostManager {
           ...(opts?.delegationCapabilityApproved === true && approvedManifest.agent?.tasks === true && approvedManifest.agent.targets === true && approvedManifest.agent.delegation === true ? {delegationCapabilityApproved:true as const} : {}),
           ...(opts?.approvedControlPoints?.length ? { approvedControlPoints: opts.approvedControlPoints } : {}),
           ...(opts?.approvedAutoTools?.length ? { approvedAutoTools: opts.approvedAutoTools } : {}),
+          approvedSessionHeaderActions: opts?.approvedSessionHeaderActions,
           approvedCindyModelActions: opts?.approvedCindyModelActions,
           approvedHarnesses: opts?.approvedHarnesses,
           approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
@@ -5040,6 +5045,7 @@ export class GhostManager {
       approvedControlPoints?: readonly string[];
       /** `approval: "auto"` tools whose permission row the user saw in this confirmation. */
       approvedAutoTools?: readonly string[];
+      approvedSessionHeaderActions?: readonly string[];
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
@@ -5086,6 +5092,7 @@ export class GhostManager {
       approvedControlPoints?: readonly string[];
       /** `approval: "auto"` tools whose permission row the user saw in this confirmation. */
       approvedAutoTools?: readonly string[];
+      approvedSessionHeaderActions?: readonly string[];
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
@@ -5425,6 +5432,10 @@ export class GhostManager {
         approvedAutoTools: [
           ...(opts.approvedAutoTools ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedAutoTools ?? [] : []),
+        ],
+        approvedSessionHeaderActions: [
+          ...(opts.approvedSessionHeaderActions ?? []),
+          ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedSessionHeaderActions ?? [] : []),
         ],
         approvedCindyModelActions: [
           ...(opts.approvedCindyModelActions ?? []),

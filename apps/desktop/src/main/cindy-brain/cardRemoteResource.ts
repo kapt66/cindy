@@ -13,12 +13,13 @@ import { assertRemoteBotInvocationAllowed } from '../device-link/remoteBotSessio
 import { remoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../device-link/remoteResourceRegistry.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast, getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
 import { GHOST_ICON_MAX_DATA_URL_BYTES, isValidGhostId } from '../../shared/ghost.js';
-import { createPluginLogicalIdentity, findInstalledGhostByIdentity, findInstalledGhostByInstanceId, isGhostInstanceId } from '../../shared/pluginIdentity.js';
+import { createPluginLogicalIdentity, findInstalledGhostByIdentity, findInstalledGhostByInstanceId, isGhostInstanceId, isRetiredMekaSubmitCard } from '../../shared/pluginIdentity.js';
 import { compactIconDataUrlForRemote } from './ghostIconCompaction.js';
 import { parseMailAttachmentUpload, type MailAttachmentUpload } from './mailAttachmentUpload.js';
 
 const COLLECTION = 'plugin-results';
 const KIND = 'card';
+
 /**
  * Desktop controllers that declare this primitive receive the stored, already sanitized card
  * markup in the actions block (`data.card`), so a remote task shows the same card a local one
@@ -690,7 +691,8 @@ export function createGhostCardRemoteProvider(deps: {
     const [sessionId, callId] = ids as [string, string];
     await deps.authorize(sessionId);
     const card = await deps.readCard(callId);
-    if (!card || card.sessionId !== sessionId || !valid()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Card does not exist');
+    if (!card || card.sessionId !== sessionId || isRetiredMekaSubmitCard(card) || !valid())
+      throw new RemoteResourceRegistryError('NOT_FOUND', 'Card does not exist');
     await deps.authorize(sessionId);
     if (!valid()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Card does not exist');
     return { card, callId, valid, revision: createHash('sha256').update(card.html).digest('hex') };
@@ -709,14 +711,19 @@ export function createGhostCardRemoteProvider(deps: {
         throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid card cursor');
       const limit = Math.min(200, Math.max(1, Math.floor(request.limit ?? 200)));
       const ids = await deps.listSpawnCallIds(card.sessionId!, callId, card.ghostId, after, limit + 1);
+      const candidates = ids.slice(0, limit);
+      const visible = (await Promise.all(candidates.map(async (id) => {
+        const child = await deps.readCard(id);
+        return child && child.sessionId === card.sessionId && child.ghostId === card.ghostId &&
+          !isRetiredMekaSubmitCard(child) ? id : null;
+      }))).filter((id): id is string => id !== null);
       await deps.authorize(card.sessionId!);
       if (!valid()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Card does not exist');
-      const page = ids.slice(0, limit);
       return {
         collectionId: COLLECTION, revision,
-        items: page.map(id => ({ ref: { collectionId: COLLECTION, kind: KIND, id: JSON.stringify([card.sessionId, id]) },
+        items: visible.map(id => ({ ref: { collectionId: COLLECTION, kind: KIND, id: JSON.stringify([card.sessionId, id]) },
           display: { title: 'Plugin result' }, links: [], revision: id })),
-        ...(ids.length > limit ? { nextCursor: page[page.length - 1] } : {}),
+        ...(ids.length > limit ? { nextCursor: candidates[candidates.length - 1] } : {}),
       };
     },
     async get(_context, request) {

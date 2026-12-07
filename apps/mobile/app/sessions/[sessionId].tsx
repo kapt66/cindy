@@ -190,6 +190,8 @@ import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { subscribeSessionCredentialSwitchNotices } from '@/session/credentialSwitchOutcome';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useSharedTaskAccess } from '@/device-link/useSharedTaskAccess';
+import { useSessionDiscussion } from '@/session/useSessionDiscussion';
+import { completeDiscussionPost, confirmDiscussionPost, discussionPostReceiptKey, legacyDiscussionPostReceiptKey, sendDiscussionPost } from '@/session/discussionPostReceipt';
 import { useLeaveSharedTask } from '@/device-link/useLeaveSharedTask';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import {
@@ -487,6 +489,7 @@ import {
   readComposerDocumentDraftSync,
   readComposerDraft,
   readComposerDraftSync,
+  reconcileCommittedComposerDraft,
   saveComposerDocumentDraft,
   saveComposerDraft,
 } from '@/session/composerDraftStore';
@@ -1200,7 +1203,6 @@ function restoreRecoverableItemsToDraft(
 
 interface ImmediateComposerDraftScope {
   document: ComposerDocument;
-  ordered: ReturnType<typeof resolveOrderedQuoteDraft>;
   quotes: ReturnType<typeof getQuotes>;
 }
 
@@ -1223,11 +1225,11 @@ function readImmediateComposerDraftScope(
       document = appendComposerNode(document, { type: 'quote', quote });
     }
   }
-  return { document, ordered, quotes };
+  return { document, quotes };
 }
 
-function composerDraftScopeKey(sessionId: string, routeDraft: string | null): string {
-  return JSON.stringify([sessionId, routeDraft ?? '']);
+function composerDraftScopeKey(accountGeneration: number, deviceId: string, sessionId: string, routeDraft: string | null): string {
+  return JSON.stringify([accountGeneration, deviceId, sessionId, routeDraft ?? '']);
 }
 
 // Sidebar and task metadata can update independently of the conversation content.
@@ -1390,6 +1392,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     connectionEpoch,
     connectionIssue,
     getPresenceAvailability,
+    getConnectionEpoch,
+    getPeerLinkIdentity,
     getSubscriptionIdentity,
     readDeviceList,
     holdBackgroundConnection,
@@ -1484,13 +1488,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && remoteSessionRunStatus.terminalError?.message === inputProjection.error
     ? remoteSessionRunStatus.terminalError.clientId : null;
   const taskUpdates = useSessionTaskUpdates(sessionId);
-  const activeComposerDraftScopeKey = composerDraftScopeKey(sessionId, routeDraft);
+  const activeComposerDraftScopeKey = composerDraftScopeKey(auth.accountGeneration, deviceId, sessionId, routeDraft);
   const [composerDraftStateKey, setComposerDraftStateKey] = useState(activeComposerDraftScopeKey);
   const [composerDraftSource, setComposerDraftSource] = useState(() =>
     createComposerDraftSource(readImmediateComposerDraftScope(sessionId, routeDraft).document),
   );
   const [composerDraftHydrated, setComposerDraftHydrated] = useState(false);
-  const appliedRouteDraftRef = useRef<string | null>(null);
+  const composerDraftScopeRef = useRef(composerDraftSource);
+  const quoteHydrationRef = useRef(new Map<string, Promise<void>>());
   const draftRef = useRef(composerDraftSource.getSnapshot().draft);
   const composerDocumentRef = useRef<ComposerDocument>(composerDraftSource.getSnapshot().document);
   // replaceParams 复用同一 SessionScreen。任务参数变化的这次 render 仍拿着 A 的
@@ -1501,11 +1506,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const nextScope = readImmediateComposerDraftScope(sessionId, routeDraft);
     const nextDraft = composerDocumentProjectedText(nextScope.document);
     setComposerDraftStateKey(activeComposerDraftScopeKey);
-    setComposerDraftSource(createComposerDraftSource(nextScope.document));
+    const nextSource = createComposerDraftSource(nextScope.document);
+    setComposerDraftSource(nextSource);
     setComposerDraftHydrated(false);
-    // 旧 A 的 AsyncStorage promise 可能在 effect cleanup 前落定；先让它的 key 失配。
-    // 保持 null 也确保 B 的 effect 仍会继续异步 hydrate 磁盘草稿与冷启动引用。
-    appliedRouteDraftRef.current = null;
+    // A new source invalidates old async work even after returning to the same device.
+    composerDraftScopeRef.current = nextSource;
     composerDocumentRef.current = nextScope.document;
     draftRef.current = nextDraft;
   }
@@ -2763,6 +2768,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // 计时,回到 active 重新起满一轮 dwell。
   const [appStateActive, setAppStateActive] = useState(AppState.currentState === 'active');
   useSharedTaskAccess(deviceId, sessionId, appStateActive);
+  const discussion = useSessionDiscussion({
+    deviceId, sessionId, connectionEpoch, accountGeneration: auth.accountGeneration, subscriptionAck,
+    enabled: appStateActive && !isSharedTaskAccessRevoked,
+    link: { openLink, invoke, getConnectionEpoch, getPeerLinkIdentity, getSubscriptionIdentity },
+  });
+  const liveDiscussion = useRef(discussion);
+  useLayoutEffect(() => { liveDiscussion.current = discussion; });
   const sharedTaskExit = useLeaveSharedTask({
     deviceId, enabled: settingsOpen && !isSharedTaskAccessRevoked,
     onLeft: () => { setSettingsOpen(false); router.replace('/devices'); },
@@ -4016,73 +4028,76 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [sessionId, sessionOperationLayout.messageHistoryMode]);
 
 
+  const hydrationPendingUploadCountRef = useRef(getPendingUploadCount);
+  hydrationPendingUploadCountRef.current = getPendingUploadCount;
   useEffect(() => {
-    const key = activeComposerDraftScopeKey;
-    if (appliedRouteDraftRef.current === key) return;
-    appliedRouteDraftRef.current = key;
     setComposerDraftHydrated(false);
     let cancelled = false;
+    const draftOwner = getMobileAuthOwner();
+    const hydrationCurrent = () => !cancelled && composerDraftScopeRef.current === composerDraftSource
+      && deviceIdRef.current === deviceId && isMobileAuthOwnerCurrent(draftOwner);
     const immediateScope = readImmediateComposerDraftScope(sessionId, routeDraft);
-    const immediateQuotes = immediateScope.quotes;
-    const immediateDocument = immediateScope.document;
-    const immediateOrdered = immediateScope.ordered;
-    applyComposerDocument(immediateDocument, { persist: false });
-    const immediateDocumentSnapshot = immediateDocument;
-    // Synchronously consumed quote-store items are already in the first paint.
-    // Clear them before the async hydration window so a concurrent user edit
-    // cannot append the same quote a second time when Promise.all settles.
-    if (immediateQuotes.length > 0) clearQuotes(sessionId);
-    // Memory is the source of truth once quotes were synchronously consumed.
-    // Skipping storage hydration makes it explicit that hydratedQuotes below
-    // can only contain cold-start quotes or quotes arriving after this point.
-    const quoteHydration = immediateQuotes.length > 0
-      ? Promise.resolve()
-      : hydrateQuotes(sessionId);
+    const immediateDocumentSnapshot = immediateScope.document;
+    applyComposerDocument(immediateDocumentSnapshot, { persist: false });
+    // Keep the quote inbox intact until the active scope adopts it. A device
+    // switch can restart hydration while the first quote read is still pending.
+    let quoteHydration = quoteHydrationRef.current.get(sessionId);
+    if (!quoteHydration) {
+      quoteHydration = hydrateQuotes(sessionId).finally(() => quoteHydrationRef.current.delete(sessionId));
+      quoteHydrationRef.current.set(sessionId, quoteHydration);
+    }
 
     void reconcileMobileOutboxDrafts(sessionId).then(() => Promise.all([
       quoteHydration,
       readComposerDocumentDraft(sessionId),
       readComposerDraft(sessionId),
-    ])).then(([, storedDocument, storedDraft]) => {
-      if (cancelled || appliedRouteDraftRef.current !== key) return;
+    ])).then(async ([, storedDocument, storedDraft]) => {
+      if (!hydrationCurrent()) return;
+      const recoveredDraft = storedDocument ?? textComposerDocument(storedDraft ?? routeDraft ?? '');
+      const hasDraftExtras = () => getQuotes(sessionId).length > 0
+        || attachmentsRef.current.length > 0 || hydrationPendingUploadCountRef.current() > 0;
+      const canClearRecoveredDraft = () => hydrationCurrent()
+        && !hasDraftExtras() && composerDocumentsEqual(composerDocumentRef.current, immediateDocumentSnapshot);
+      if (deviceId && isSharedTaskPeer(deviceId) && composerDocumentProjectedText(recoveredDraft).trim() && canClearRecoveredDraft()) {
+        const scope = { accountKey: draftOwner.accountKey, deviceId, sessionId };
+        const receiptKey = discussionPostReceiptKey(scope, { document: recoveredDraft });
+        const legacyKey = legacyDiscussionPostReceiptKey(scope, recoveredDraft, hasDraftExtras());
+        const after = emptyComposerDocument();
+        try {
+          const guard = () => {
+            if (!canClearRecoveredDraft()) throw new Error('Discussion draft changed');
+          };
+          const clearDraft = () => reconcileCommittedComposerDraft(sessionId, { before: recoveredDraft, after }, guard);
+          const completed = await completeDiscussionPost(receiptKey, clearDraft)
+            || (legacyKey !== null && await completeDiscussionPost(legacyKey, clearDraft));
+          if (completed) {
+            storedDocument = after;
+            storedDraft = '';
+          }
+        } catch (error) {
+          if (canClearRecoveredDraft()) setError(formatRemoteError(error));
+        }
+        if (!hydrationCurrent()) return;
+      }
       const hydratedQuotes = [...getQuotes(sessionId)];
       const fallbackText = storedDraft ?? routeDraft ?? '';
       const ordered = resolveOrderedQuoteDraft(sessionId, fallbackText, hydratedQuotes);
-      let nextDocument: ComposerDocument;
-      let hydratedQuotesIncluded = false;
-      if (storedDocument) {
-        nextDocument = storedDocument;
-        for (const quote of immediateQuotes) {
-          nextDocument = appendComposerNode(nextDocument, { type: 'quote', quote });
-        }
-      } else if (immediateQuotes.length > 0) {
-        nextDocument = migrateLegacyComposerDraft(
-          fallbackText,
-          immediateQuotes,
-          immediateOrdered?.encodedBody,
-        );
-      } else {
-        nextDocument = migrateLegacyComposerDraft(fallbackText, hydratedQuotes, ordered?.encodedBody);
-        hydratedQuotesIncluded = true;
-      }
-      if (!hydratedQuotesIncluded) {
-        for (const quote of hydratedQuotes) {
-          nextDocument = appendComposerNode(nextDocument, { type: 'quote', quote });
-        }
-      }
+      let nextDocument = storedDocument ?? migrateLegacyComposerDraft(fallbackText, hydratedQuotes, ordered?.encodedBody);
+      let quotesToAppend = storedDocument ? hydratedQuotes : [];
       // User typing during AsyncStorage hydration wins. Newly arrived quote
       // inbox items are still appended to that live document before clearing.
       if (!composerDocumentsEqual(composerDocumentRef.current, immediateDocumentSnapshot)) {
         nextDocument = composerDocumentRef.current;
-        for (const quote of hydratedQuotes) {
-          nextDocument = appendComposerNode(nextDocument, { type: 'quote', quote });
-        }
+        quotesToAppend = hydratedQuotes.filter(quote => !immediateScope.quotes.includes(quote));
+      }
+      for (const quote of quotesToAppend) {
+        nextDocument = appendComposerNode(nextDocument, { type: 'quote', quote });
       }
       clearQuotes(sessionId);
       applyComposerDocument(nextDocument);
       setComposerDraftHydrated(true);
     }).catch((error) => {
-      if (cancelled || appliedRouteDraftRef.current !== key) return;
+      if (!hydrationCurrent()) return;
       const message = error instanceof Error ? error.message : String(error);
       // A failed draft handoff must keep send() gated: the composer may still
       // show a message the outbox already owns. Storage failures are different
@@ -4101,7 +4116,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       cancelled = true;
       void flushComposerDraftWrites(sessionId);
     };
-  }, [activeComposerDraftScopeKey, applyComposerDocument, routeDraft, sessionId]);
+  }, [applyComposerDocument, auth.accountGeneration, composerDraftSource, deviceId, routeDraft, sessionId]);
 
   useEffect(() => {
     if (!composerDraftHydrated || quotes.length === 0) return;
@@ -7499,11 +7514,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const clickedAt = Date.now();
     const independent = options.independentText !== undefined;
     let messageAccepted = false;
+    const ownerAtSend = getMobileAuthOwner();
+    const current = () => isMobileAuthOwnerCurrent(ownerAtSend)
+      && outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId
+      && composerDraftScopeRef.current === composerDraftSource;
     // 编辑提交进行中(回退 → 重发 → 恢复),拒绝其它发送,避免重复发送。
     if (messageEditSubmittingRef.current && !options.messageEditResend) return;
     // A committed outbox item may still own the draft shown during hydration.
     // Do not submit that snapshot before its durable handoff is reconciled.
-    if (!composerDraftHydrated) return;
+    if (!composerDraftHydrated || !current()) return;
     if (
       !independent && voiceState === 'listening' &&
       options.draftOverride === undefined &&
@@ -7524,7 +7543,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     sendInFlightRef.current = true;
     setSending(true);
     const messageWorkLease = remoteSessionStore.acquireSessionMessageWork(sessionId, true);
-    const ownerAtSend = getMobileAuthOwner();
     let finishHandoff = !independent && !options.messageEditResend ? beginSendHandoff() : undefined;
     let keepScreenForFeedback = false;
     try {
@@ -7537,8 +7555,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     if (!independent && options.documentOverride === undefined && options.draftOverride === undefined && inputAtSend?.flushDocument) {
       const queueEditAtFlush = queueEditingRef.current;
-      const flushScopeAlive = () => isMobileAuthOwnerCurrent(ownerAtSend)
-        && outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId
+      const flushScopeAlive = () => current()
         && composerInputRef.current === inputAtSend && queueEditingRef.current === queueEditAtFlush;
       try {
         visibleDocument = await inputAtSend.flushDocument(flushScopeAlive);
@@ -7593,6 +7610,112 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       composerInputRef.current?.blur();
       Keyboard.dismiss();
     };
+    const sharedDiscussion = isSharedTaskPeer(deviceId);
+    const ownsDraft = sharedDiscussion && !independent && composerDocumentsEqual(composerDocumentRef.current, documentAtSend);
+    const finishDiscussionSend = async (key: string): Promise<boolean> => {
+      if (!current()) return false;
+      setError(null);
+      const after = emptyComposerDocument();
+      try {
+        await completeDiscussionPost(key, async () => {
+          if (!current()) throw new Error('Discussion draft scope changed');
+          if (ownsDraft) {
+            await reconcileCommittedComposerDraft(sessionId, { before: documentAtSend, after }, () => {
+              if (!current()) throw new Error('Discussion draft scope changed');
+            });
+            if (current() && composerDocumentsEqual(composerDocumentRef.current, documentAtSend)) {
+              applyComposerDocument(after, { persist: false });
+            }
+          }
+        });
+      } catch (error) {
+        if (current()) setError(formatRemoteError(error));
+        return false;
+      }
+      if (!current()) return false;
+      requestMessageListFollowLatest();
+      void requestSync({ reason: 'manual', replaceMessages: false }).catch(() => undefined);
+      return true;
+    };
+    const scope = { accountKey: ownerAtSend.accountKey, deviceId, sessionId };
+    const hasDiscussionDraftExtras = () => attachmentsRef.current.length > 0 || getPendingUploadCount() > 0
+      || getQuotes(sessionId).length > 0 || hasPastePlaceholders() || queueEditAtSendStart !== null;
+    const receiptKey = sharedDiscussion && body ? discussionPostReceiptKey(scope, ownsDraft
+      ? { document: documentAtSend } : { standaloneText: body }) : null;
+    if (receiptKey && current()) {
+      let receipt;
+      let matchedKey = receiptKey;
+      try {
+        const readRows = (clientId: string) =>
+          current() ? maker.aroundMessagesByClientId(sessionId, clientId, { radius: 0 }) : Promise.resolve([]);
+        receipt = await confirmDiscussionPost(receiptKey, readRows);
+        if (receipt === 'none' && current() && ownsDraft
+          && composerDocumentsEqual(composerDocumentRef.current, documentAtSend)) {
+          const legacyKey = legacyDiscussionPostReceiptKey(scope, documentAtSend, hasDiscussionDraftExtras());
+          if (legacyKey) {
+            matchedKey = legacyKey;
+            receipt = await confirmDiscussionPost(legacyKey, readRows);
+          }
+        }
+      } catch (err) {
+        keepScreenForFeedback = true;
+        if (current()) setError(formatRemoteError(err));
+        return false;
+      }
+      if (!current()) { keepScreenForFeedback = true; return false; }
+      if (receipt !== 'none') {
+        keepScreenForFeedback = true;
+        if (receipt === 'confirmed') {
+          // The old receipt has no snapshot proof for an evolving draft.
+          if (matchedKey !== receiptKey && (hasDiscussionDraftExtras()
+            || !composerDocumentsEqual(composerDocumentRef.current, documentAtSend))) return false;
+          return await finishDiscussionSend(matchedKey);
+        }
+        setError(t('sharedTask.discussion.postUnconfirmed'));
+        return false;
+      }
+    }
+    // The draft flush and receipt read can outlive the render that initiated the send.
+    const route = liveDiscussion.current.getRoute();
+    if (!current() || route === 'blocked') {
+      keepScreenForFeedback = true;
+      if (current()) {
+        liveDiscussion.current.refresh();
+        setError(t('sharedTask.discussion.modeUnavailable'));
+      }
+      return;
+    }
+    const assertAgentDiscussionRoute = sharedDiscussion ? () => {
+      if (!current() || liveDiscussion.current.getRoute() !== 'agent') {
+        throw new Error(t('sharedTask.discussion.modeUnavailable'));
+      }
+    } : undefined;
+    if (route === 'group') {
+      keepScreenForFeedback = true;
+      if (!receiptKey || (!independent && (hasDiscussionDraftExtras() || quotesEncodedAtSend))
+        || options.messageEditResend) {
+        setError(t('sharedTask.discussion.textOnly'));
+        return;
+      }
+      setError(null);
+      collapseComposerAfterSend();
+      try {
+        const clientId = createOutboxClientId();
+        const result = await sendDiscussionPost(receiptKey, clientId, onNotSent => {
+          if (!current()) { onNotSent(); throw new Error(t('sharedTask.discussion.modeUnavailable')); }
+          return liveDiscussion.current.post(clientId, body, onNotSent);
+        });
+        if (result.kind === 'not-sent') throw result.error;
+        if (result.kind === 'unknown') {
+          if (current()) setError(t('sharedTask.discussion.postUnconfirmed'));
+          return false;
+        }
+      } catch (err) {
+        if (current()) setError(formatRemoteError(err));
+        return false;
+      }
+      return await finishDiscussionSend(receiptKey);
+    }
     const connectionDispatchBlockedAtSend = outboxConnectionBlockedNow();
     invalidateHistoryRecoveryNavigation();
     // 自动恢复中的 error 也是 outbox 的派发门；先清掉会让刚入队的消息在下一帧
@@ -7971,6 +8094,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const clearedAt = currentSession.clearedAt ? Date.parse(currentSession.clearedAt) : null;
           record = {
             version: 1, accountId: ownerAtSend.accountKey, deviceId, item, createdAt: clickedAt,
+            ...(sharedDiscussion ? { requireDiscussionAgentMode: true } : {}),
             ...(readRouteParam(params.resourceKind) === 'bot' && readRouteParam(params.resourceCollectionId) && readRouteParam(params.resourceId)
               ? { resourceRef: { collectionId: readRouteParam(params.resourceCollectionId)!, kind: 'bot', id: readRouteParam(params.resourceId)! } } : {}),
             ...(!independent ? { draftHandoff: { before: documentBeforeSend, after: documentAfterOptimisticClear } } : {}),
@@ -7992,7 +8116,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             && isPendingPlainText(record)
             ? beginOutboxBackgroundSend(record, holdBackgroundConnection, beginBackgroundWork) : undefined;
           try {
-            await mobileDurableOutbox.add(record);
+            await mobileDurableOutbox.add(record, assertAgentDiscussionRoute);
           } catch (error) {
             finishBackgroundSend?.();
             throw error;
@@ -8388,7 +8512,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         let projection: InputProjection | undefined;
         for (let attempt = 0; ; attempt++) {
           try {
-            projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() });
+            projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() }, assertAgentDiscussionRoute);
             break;
           } catch (err) {
             if (
@@ -12983,6 +13107,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             onCloseSideChat={canCloseCurrentSideChat ? closeCurrentSideChat : undefined}
             sideChatClosing={sideChatClosing}
             tagDeviceId={deviceId}
+            discussionMode={discussion.state ? {
+              mode: discussion.state.mode, switching: discussion.switching || sending,
+              toggle: () => {
+                const next = discussion.state?.mode === 'group' ? 'agent' : 'group';
+                void discussion.setMode(next).catch(err => Alert.alert(t('session.screen.operationFailed'), formatRemoteError(err)));
+              },
+            } : undefined}
             onLeaveSharing={() => void sharedTaskExit.leave()}
             leavingSharing={sharedTaskExit.busy}
             onOpenSharing={() => {

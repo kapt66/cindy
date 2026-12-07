@@ -1,4 +1,14 @@
 {
+  "discussion": {
+    "switchToAgent": "切換至 AI 對話",
+    "switchToGroup": "切換至團隊群聊",
+    "switchedToAgent": "已切換至 AI 對話",
+    "switchedToGroup": "已切換至團隊群聊",
+    "unknownAuthor": "發者未詳",
+    "modeUnavailable": "對話模式未明，請重發。",
+    "postUnconfirmed": "此訊或已送達團隊群聊。請查聊天記錄，再點傳送以核驗。",
+    "textOnly": "團隊群聊可發文字。附件可存於草稿，亦可切換至 AI 對話。"
+  },
   "officialRelayNote": "Agent-Net 分享循邀請所定中轉；舊版分享仍經 {{appName}} 官方中轉。",
   "selfJoin": "此乃君所發起之共事，無須加入。請自「吾所發」開啟",
   "waitingHost": "候房主處置；君且續遣訊無妨。",

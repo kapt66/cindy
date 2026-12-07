@@ -13,6 +13,7 @@
 import { getPluginHostUi, getPluginToolUi, isInlineComposerAction, pluginHasToolUi } from '@cindy/plugin-protocol';
 import {
   declaredAutoApproveTools,
+  declaredSessionHeaderActions,
   declaredGhostCindyModelActions,
   type GhostCindyModelsAction,
   declaredGhostControlPoints,
@@ -467,6 +468,9 @@ export function verifyGhostPackageApproval(
   packageSha256: string,
 ) {
   assertGhostInstallConsent(decision, receiver, manifest, packageSha256);
+  const facts = decision.mode === 'confirmed' && decision.uiCapabilityUnsupported !== true
+    ? evaluateGhostInstallConsent(consentBaseline(decision, receiver), manifest) : null;
+  const shown = new Set((facts?.kind === 'install' ? facts.permissions : facts?.added ?? []).map(item => item.key));
   return {
     expectedPackageSha256: packageSha256,
     taskCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest),
@@ -475,6 +479,7 @@ export function verifyGhostPackageApproval(
     delegationCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'delegation'),
     approvedControlPoints: confirmedControlPoints(decision, receiver, manifest),
     approvedAutoTools: confirmedAutoTools(decision, receiver, manifest),
+    approvedSessionHeaderActions: declaredSessionHeaderActions(manifest).filter(item => shown.has(item.key)).map(item => item.stamp),
     approvedCindyModelActions: confirmedCindyModelActions(decision, receiver, manifest),
     approvedHarnesses: confirmedHarnesses(decision, receiver, manifest),
     approvedRuntimeDefaultOn: confirmedRuntimeDefaultOn(decision, receiver, manifest),

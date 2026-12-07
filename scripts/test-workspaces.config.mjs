@@ -73,7 +73,6 @@ export function unitTestShardArgs(value = process.env[UNIT_TEST_SHARD_ENV]) {
 const unitVitestCommand = (workers = 1, pool = UNIT_POOL_DEFAULT) =>
   vitestBin('run', `--pool=${pool}`, `--maxWorkers=${workers}`, ...unitTestShardArgs());
 const noCollectableTestsReason = 'No collectable tests yet. Add tests and mark a tier required when this workspace gains testable logic.';
-const desktopMekaSubmitStoreTest = 'src/main/meka-submit/__tests__/mekaSubmitStore.test.ts';
 const desktopDbInclude = [
   'src/main/localDb/**/__tests__/*.test.ts',
   'src/main/scheduler-host/__tests__/*.db.test.ts',
@@ -436,7 +435,6 @@ export default {
             '**/*.integration.test.ts',
             '**/*.e2e.test.ts',
             desktopCredentialCompatibilityTest,
-            desktopMekaSubmitStoreTest,
             'src/main/localDb/**',
             'src/main/__tests__/*Migration.test.ts',
             'src/main/__tests__/schemaDriftRepair.test.ts',
@@ -509,7 +507,6 @@ export default {
           include: [
             'src/main/localDb/__tests__/migrationReplay.test.ts',
             'src/main/__tests__/*Migration.test.ts',
-            desktopMekaSubmitStoreTest,
           ],
         },
         'db-perf': {

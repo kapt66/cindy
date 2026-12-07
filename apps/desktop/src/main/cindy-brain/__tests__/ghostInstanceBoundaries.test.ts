@@ -56,7 +56,7 @@ function harness() {
     resolveGhostWebviewPartitionClaim, ownerScopedGhostPartitionForInstalledGhost, ghostWebviewEntryPaths,
     getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: 'owner', generation: 1 }),
     GHOST_SCHEME: 'cindy-ghost', ensureGhostProtocolRegistered: vi.fn(), GhostCardActionDispatcher,
-    getGhostCardService: () => ({ callInfoOf: () => null, reopenForAction: vi.fn(), mekaFlowRunId: () => undefined }),
+    getGhostCardService: () => ({ callInfoOf: () => null, reopenForAction: vi.fn() }),
     getGhostCard: async () => ({ ghostId: storedId, sessionId: 'old-user-task' }),
     getGhostRuntime: () => ({ stateOf: () => 'running', spawn: vi.fn(async () => ({ ok: true })), stop }),
     sendToGhostLogic: send, getGhostAgentSlot: () => ({ issueUserActionToken: () => null, clearGhost: vi.fn() }),

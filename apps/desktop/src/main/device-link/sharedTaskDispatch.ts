@@ -5,9 +5,10 @@ import { GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
 import type { SharedTaskHost } from './sharedTaskHost.js';
 import * as subscriptions from './subscriptions.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import { readSessionDiscussionMode } from '../../shared/sessionDiscussionMode.js';
 import { OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES } from '../agent-app-update/constants.js';
 
-export type SharedTaskPeerCapture = NonNullable<ReturnType<SharedTaskHost['capturePeer']>>;
+export type SharedTaskPeerCapture = NonNullable<ReturnType<SharedTaskHost['capturePeer']>> & { discussionLinkCurrent?: () => boolean };
 export interface SharedTaskInteractionCapture {
   sessionId: string;
   kind: 'permission' | 'ask_user_question' | 'plan_review';
@@ -253,6 +254,8 @@ export function assertSharedTaskReferences(value: unknown, sessionId: string, de
 export function assertSharedTaskPluginPageInvoke(
   capture: SharedTaskPeerCapture, args: unknown[], phase: 'invoke' | 'result' = 'invoke',
 ): void {
+  if (args.length === 2 && args[0] === capture.author.sessionId && readSharedTaskPluginAction(args[1]) &&
+      capture.isCurrent() && capture.authorize('input.send')) return;
   const parsed = mcpAppOperationSchema.safeParse(args[1]);
   if (!capture.isCurrent() || args.length !== 2 || args[0] !== capture.author.sessionId ||
       !parsed.success || !['open-session', 'cancel-open', 'message', 'poll', 'context', 'teardown',
@@ -265,6 +268,16 @@ export function assertSharedTaskPluginPageInvoke(
   }
 }
 
+export function readSharedTaskPluginAction(value: unknown) {
+  const input = record(value);
+  if (!input || input.op !== 'plugin-action' || !Object.keys(input).every(key => ['op', 'instanceId', 'id', 'value'].includes(key)) ||
+      typeof input.instanceId !== 'string' || !input.instanceId || input.instanceId.length > 256 ||
+      typeof input.id !== 'string' || !input.id || input.id.length > 64 ||
+      (input.value !== undefined && (typeof input.value !== 'string' || input.value.length > 256))) return null;
+  return { op: 'plugin-action' as const, instanceId: input.instanceId, id: input.id,
+    ...(typeof input.value === 'string' ? { value: input.value } : {}) };
+}
+
 export function assertSharedTaskInvoke(
   capture: SharedTaskPeerCapture, payload: InvokePayload, queueItem?: SharedTaskQueueItem,
   phase: 'invoke' | 'result' = 'invoke', verifiedFsWatchTopics: ReadonlySet<string> = new Set(),
@@ -275,6 +288,23 @@ export function assertSharedTaskInvoke(
   if (!Array.isArray(args)) deny();
   const sessionId = capture.author.sessionId;
   if (channel === MCP_APPS_INVOKE) return assertSharedTaskPluginPageInvoke(capture, args, phase);
+  if (channel.startsWith('maker:discussion:')) {
+    if (!capture.discussionLinkCurrent?.() || args[0] !== sessionId) deny();
+    if (channel === 'maker:discussion:get-mode' && args.length === 1 && capture.authorize('history.read')) return;
+    if (channel === 'maker:discussion:set-mode' && args.length === 2 &&
+        (args[1] === 'agent' || args[1] === 'group') && capture.authorize('discussion.set-mode')) return;
+    if (channel === 'maker:discussion:post' && args.length === 2 && capture.authorize('discussion.post')) {
+      const post = record(args[1]);
+      if (!post || Object.keys(post).some(key => !['clientId', 'text', 'forwardMessageId', 'author', 'expectedMode'].includes(key)) ||
+          typeof post.clientId !== 'string' || !post.clientId || post.clientId.length > 256 ||
+          (post.text !== undefined && (typeof post.text !== 'string' || post.text.length > 128000)) ||
+          (post.forwardMessageId !== undefined && (typeof post.forwardMessageId !== 'string' || !post.forwardMessageId || post.forwardMessageId.length > 512)) ||
+          (post.expectedMode !== undefined && readSessionDiscussionMode(post.expectedMode) === undefined) ||
+          (!post.text && !post.forwardMessageId)) deny();
+      return;
+    }
+    deny();
+  }
   if (['local-db:subagent-runs:list', 'local-db:subagent-runs:detail', 'local-db:subagent-runs:transcript'].includes(channel)) {
     const request = record(args[0]);
     if (args.length !== 1 || !request || request.sessionId !== sessionId ||
@@ -357,8 +387,9 @@ export function assertSharedTaskInvoke(
 }
 
 /** Synchronous last-mile gate, including batches, delayed pushes and offline replay. */
-export function captureSharedTaskPush(source: string, channel: string, payload: unknown): (() => boolean) | null {
-  if (!isSharedTaskPeer(source)) return () => true;
+export function captureSharedTaskPush(source: string, channel: string, payload: unknown, discussionLinkCurrent?: () => boolean): (() => boolean) | null {
+  const discussionMessage = channel === 'local-db:messages:changed';
+  if (!isSharedTaskPeer(source)) return discussionMessage ? null : () => true;
   // Turn-change reads/actions are same-account only; do not expose an unusable guest card.
   if (channel === 'maker:turn-change-set:updated') return null;
   const capture = captureSharedTaskPeer(source);
@@ -374,6 +405,16 @@ export function captureSharedTaskPush(source: string, channel: string, payload: 
     return () => capture.isCurrent() && capture.authorize('file.read');
   }
   if (row?.sessionId !== sessionId) return null;
+  if (discussionMessage || channel.startsWith('maker:discussion:')) {
+    if (!discussionLinkCurrent || (!discussionMessage && channel !== 'maker:discussion:mode-changed')) return null;
+    if (discussionMessage) {
+      const message = record(row.message);
+      if (message?.role !== 'human_chat' || message.sessionId !== sessionId || typeof message.id !== 'string' || !message.id) return null;
+    }
+    const current = () => discussionLinkCurrent() && capture.isCurrent() && capture.authorize('events.subscribe') &&
+      subscriptions.controllerHasTopic(source, `session:${sessionId}`);
+    return current() ? current : null;
+  }
   // Never forward a device/account projection just because it has a sessionId.
   if (!(channel.startsWith('maker:') || channel.startsWith('local-db:messages:') ||
       sharedTaskMetadataTopic(channel, payload) !== null ||

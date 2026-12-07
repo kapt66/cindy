@@ -17,6 +17,7 @@ export function isSharedTaskAttachment(value: string, sharedTaskId: string): boo
 }
 
 export const SHARED_TASK_CAPABILITY = 'shared-task-v2';
+export const SHARED_TASK_DISCUSSION_MODE_CAPABILITY = 'discussion-mode-v1';
 export const SHARED_TASK_MAX_GUESTS = 2;
 /** Read existing development snapshots without revoking already joined guests.
  * Admission limits are enforced by the server, not by rejecting stored history. */
@@ -53,7 +54,7 @@ export interface SharedTaskSnapshot extends SharedTaskIdentity {
 export type SharedTaskOperation =
   | 'history.read' | 'events.subscribe' | 'attachment.read' | 'attachment.upload'
   | 'file.read' | 'file.write' | 'input.send' | 'input.edit' | 'input.withdraw' | 'agent.stop'
-  | 'agent.configure' | 'approval.resolve' | 'permission.configure'
+  | 'discussion.set-mode' | 'discussion.post' | 'agent.configure' | 'approval.resolve' | 'permission.configure'
   | 'workdir.configure' | 'plugins.configure' | 'history.delete'
   | 'session.archive' | 'session.export' | 'session.fork'
   | 'background.create' | 'schedule.create' | 'sharedTask.manage';
@@ -84,6 +85,7 @@ const sharedOperations: ReadonlySet<string> = new Set<SharedTaskOperation>([
   'history.read', 'events.subscribe', 'attachment.read', 'attachment.upload',
   // Task workdir files follow the owner's read/write access (2026-10-10 product decision).
   'file.read', 'file.write', 'input.send', 'agent.stop', 'approval.resolve',
+  'discussion.set-mode', 'discussion.post',
 ]);
 const ownerOperations: ReadonlySet<string> = new Set<SharedTaskOperation>([
   'agent.configure', 'permission.configure', 'workdir.configure', 'plugins.configure',

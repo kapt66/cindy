@@ -3,6 +3,7 @@ import { HistoryViewController, historyWorkSummaries, projectHistoryView, type H
 import { afterEach, describe, expect, it } from 'vitest';
 import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, assertSharedTaskReferences, captureSharedTaskPush, setSharedTaskDispatchHost, setSharedTaskInteractionReader, setSharedTaskQueueReader, type SharedTaskInteractionCapture, type SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
 import type { SharedTaskHost } from '../sharedTaskHost.js';
+import * as subscriptions from '../subscriptions.js';
 
 function capture(): SharedTaskPeerCapture {
   return {
@@ -17,6 +18,35 @@ function capture(): SharedTaskPeerCapture {
 }
 afterEach(() => { setSharedTaskQueueReader(null); setSharedTaskInteractionReader(null); setSharedTaskDispatchHost(null); });
 describe('sharedTask dispatch scope', () => {
+  it('shares only the three scoped discussion operations and the subscribed mode notification', () => {
+    const member = { ...capture(), discussionLinkCurrent: () => true };
+    const capabilities = ['maker:discussion:get-mode', 'maker:discussion:set-mode', 'maker:discussion:post'];
+    const bodies = [[], ['group'], [{ text: 'hello', clientId: 'msg' }]];
+    capabilities.forEach((channel, index) => {
+      const payload = { channel, args: ['task', ...bodies[index]] };
+      expect(() => assertSharedTaskInvoke(member, payload)).not.toThrow();
+      expect(() => assertSharedTaskInvoke(capture(), payload)).toThrow('PERMISSION_DENIED');
+      expect(() => assertSharedTaskInvoke({ ...member, authorize: () => false }, payload)).toThrow('PERMISSION_DENIED');
+      expect(() => assertSharedTaskInvoke(member, { ...payload, args: ['other', ...bodies[index]] })).toThrow('PERMISSION_DENIED');
+    });
+    for (const args of [['task', 'system'], ['task', 'group', 'other']]) {
+      expect(() => assertSharedTaskInvoke(member, { channel: capabilities[1], args })).toThrow('PERMISSION_DENIED');
+    }
+    expect(() => assertSharedTaskInvoke(member, { channel: capabilities[2], args: ['task', { ...bodies[2][0] as object, sessionId: 'other' }] })).toThrow();
+    setSharedTaskDispatchHost({ capturePeer: () => member } as unknown as SharedTaskHost);
+    const peer = sharedTaskGuestPeer('sharedTask', 'member', 'phone');
+    const push = (sessionId: string, negotiated = true) => captureSharedTaskPush(peer, 'maker:discussion:mode-changed', { sessionId }, () => negotiated);
+    try {
+      expect(push('task')).toBeNull();
+      subscriptions.subscribe(peer, ['session:task']);
+      expect(push('other')).toBeNull();
+      expect(push('task', false)).toBeNull();
+      const fence = push('task');
+      expect(fence?.()).toBe(true);
+      subscriptions.unsubscribe(peer, ['session:task']);
+      expect(fence?.()).toBe(false);
+    } finally { subscriptions.forgetKnownController(peer); }
+  });
   it('admits only current repository differences for the active shared task', () => {
     const invoke = (op: string, sessionId: string, source?: string) =>
       assertSharedTaskInvoke(capture(), { channel: 'git-review:remote-op', args: [{ op, payload: { sessionId, source } }] });

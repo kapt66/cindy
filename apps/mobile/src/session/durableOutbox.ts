@@ -57,6 +57,8 @@ export interface DurableOutboxRecord {
     /** Server cursor; `after` above is only the local displayed row position. */
     afterServerSequence?: string;
   };
+  /** Composer send selected the legacy Agent path of a shared conversation. */
+  requireDiscussionAgentMode?: true;
   /** Permanent resource identity for sends queued from a companion, including after page exit/restart. */
   resourceRef?: import('@cindy/device-link').RemoteResourceRef;
   /** Stable disk/file identity when a cancelled creation is retried with a fresh session ID. */
@@ -228,6 +230,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
     change: DurableOutboxRecord | null | ((current: DurableOutboxRecord) => DurableOutboxRecord | null),
     adding = false,
     expectedRecords: readonly DurableOutboxRecord[] = [],
+    beforeWrite?: () => void,
   ): Promise<DurableOutboxRecord | null> => {
     const epoch = generation;
     await store.ready();
@@ -249,6 +252,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         && (!record.creation?.cancelled || !next.creation || record.prepared)) {
         throw new Error('OUTBOX_CREATION_OWNERSHIP_UNRESOLVED');
       }
+      beforeWrite?.();
       if (next) await storage.setItem(keyFor(record), JSON.stringify(next));
       else await storage.removeItem(keyFor(record));
       // The disk write is already committed, even if logout raced its completion.
@@ -338,13 +342,13 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       });
       return ready;
     },
-    async add(record: DurableOutboxRecord) {
+    async add(record: DurableOutboxRecord, beforeWrite?: () => void) {
       if (!record.accountId || (!record.deviceId && !validChatDestination(record)))
         throw new Error("OUTBOX_OWNER_REQUIRED");
       await store.ready();
       if (records.some((r) => keyFor(r) === keyFor(record)))
         throw new Error("OUTBOX_DUPLICATE_ID");
-      await mutate(record, record, true);
+      await mutate(record, record, true, [], beforeWrite);
     },
     update: (
       record: DurableOutboxRecord,

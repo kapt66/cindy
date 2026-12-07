@@ -1349,6 +1349,18 @@ describe('Ghost manifest contract', () => {
     });
   });
 
+  it('normalizes explicit Meka P4 declarations while keeping older manifests without it', () => {
+    expect(validateGhostManifest({ ...validManifest, slots: [...validManifest.slots, 'meka-p4'] }))
+      .toMatchObject({ ok: true, manifest: { mekaP4: true } });
+    const legacy = validateGhostManifest(validManifest);
+    expect(legacy.ok).toBe(true);
+    if (legacy.ok) expect(legacy.manifest.mekaP4).toBeUndefined();
+    const v3 = { schemaVersion: GHOST_MANIFEST_SCHEMA_VERSION, minCindyVersion: '0.1.61', id: 'meka-workspace',
+      name: 'Meka Workspace', version: '2.0.0', author: 'Cindy', icon: 'assets/icon.png', entry: 'main.js' };
+    expect(validateGhostManifest({ ...v3, mekaP4: true })).toMatchObject({ ok: true, manifest: { mekaP4: true } });
+    expect(validateGhostManifest({ ...v3, mekaP4: false }).ok).toBe(false);
+  });
+
   it('accepts the taptap-maker style manifest with node/session-context/pick/preview slots', () => {
     const result = validateGhostManifest({
       schemaVersion: GHOST_MANIFEST_SCHEMA_VERSION,

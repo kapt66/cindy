@@ -11,6 +11,15 @@ export const HOST_UI_POSITIONS = [
   'turn.footer', 'message.body', 'tool.body', ...EXTENDED_HOST_UI_POSITIONS,
 ] as const;
 export type GhostHostUiPosition = typeof HOST_UI_POSITIONS[number];
+export type GhostSessionHeaderContext = 'local' | 'psb-remote' | 'shared-guest';
+export function sessionHeaderRemoteApproval(item: GhostHostUiContribution) {
+  if (item.position !== 'session.header' || !item.tool || !Array.isArray(item.contexts)) return;
+  const contexts = [...new Set(item.contexts.filter(context => context === 'psb-remote' || context === 'shared-guest'))].sort();
+  if (!contexts.length) return;
+  return { key: `contribution:${item.id}:remote`, detail: JSON.stringify({
+    tool: item.tool, arguments: item.arguments, options: item.options?.map(option => option.value), contexts,
+  }) };
+}
 export const HOST_UI_CAPABILITIES = ['context', 'draft', 'appearance', 'visibility'] as const;
 export type GhostHostUiCapability = typeof HOST_UI_CAPABILITIES[number];
 
@@ -38,6 +47,8 @@ export interface GhostHostUiContribution extends GhostHostUiAction {
   id: string;
   title: string;
   position: string;
+  /** Session header contexts where this entry may appear. Defaults to local. */
+  contexts?: GhostSessionHeaderContext[];
   kind?: 'button' | 'select' | 'status';
   presentation?: 'sidebar' | 'popover';
   /** Opt-in native presentation for an existing task-scoped composer button. */
@@ -158,6 +169,8 @@ export function parseGhostHostUi(
           (item.concurrency !== undefined && typeof item.concurrency !== 'string') ||
           (item.kind !== undefined && !['button', 'select', 'status'].includes(item.kind as string))) return null;
       ids.add(item.id);
+      if (source === 'package' && item.position === 'session.header' && item.contexts !== undefined &&
+          (!Array.isArray(item.contexts) || item.contexts.some(value => !['local', 'psb-remote', 'shared-guest'].includes(value)))) return null;
       if (item.kind === 'status') {
         if (item.view !== undefined || item.tool !== undefined) return null;
       } else if (!action(item)) return null;
@@ -282,6 +295,8 @@ export function hostUiApprovalSubjects(host: GhostHostUi): { key: string; detail
       ...(item.position === 'composer.attachment' && item.accept ? { accept: { extensions: item.accept.extensions && [...item.accept.extensions].sort(),
         mimeTypes: item.accept.mimeTypes && [...item.accept.mimeTypes].sort() } } : {}),
       options: item.options?.map(option => option.value) }) });
+    const remote = sessionHeaderRemoteApproval(item);
+    if (remote) result.push(remote);
   }
   for (const command of host.commands ?? []) result.push({ key: `command:${command.id}`,
     detail: JSON.stringify({ ...action(command), shortcut: command.shortcut }) });

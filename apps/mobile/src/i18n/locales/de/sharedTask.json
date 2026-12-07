@@ -1,4 +1,14 @@
 {
+  "discussion": {
+    "switchToAgent": "Zum KI-Gespräch wechseln",
+    "switchToGroup": "Zum Teamchat wechseln",
+    "switchedToAgent": "Zum KI-Gespräch gewechselt",
+    "switchedToGroup": "Zum Teamchat gewechselt",
+    "unknownAuthor": "Unbekannter Absender",
+    "modeUnavailable": "Der Chatmodus konnte nicht geprüft werden. Versuche erneut, die Nachricht zu senden.",
+    "postUnconfirmed": "Diese Nachricht ist möglicherweise bereits im Teamchat. Prüfe den Verlauf und tippe erneut auf Senden, um die Zustellung zu prüfen.",
+    "textOnly": "Der Teamchat unterstützt Textnachrichten. Belasse Anhänge im Entwurf oder wechsle zum KI-Gespräch."
+  },
   "officialRelayNote": "Agent-Net-Freigaben verwenden das Relay der Einladung; ältere Freigaben verwenden weiterhin das {{appName}}-Relay.",
   "selfJoin": "Du hast diese geteilte Aufgabe gestartet und musst daher nicht beitreten. Öffne sie unter „Von mir geteilt“.",
   "waitingHost": "Warten auf die Antwort des Hosts. Du kannst weiterhin Nachrichten senden.",

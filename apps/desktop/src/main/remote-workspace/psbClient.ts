@@ -236,6 +236,8 @@ type MekaVcsBranchAttempt = {
  * 读完后按字节数拒绝（仍会先分配一次，但不会进入解析与下发）。
  */
 export const PSB_HTTP_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+/** Main-process-only authority carried through the workspace server adapter. */
+export const PSB_WORKSPACE_SERVER_START_GUARD = Symbol('psb-workspace-server-start-guard');
 
 /** 响应体超限：不是网络失败，调用方按 `PSB_PROTOCOL` 归因（不重试）。 */
 class PsbResponseTooLargeError extends Error {
@@ -1038,20 +1040,28 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
   }
 
   async function workspaceServerAction(
-    input: PsbWorkspaceServerActionInput,
+    input: PsbWorkspaceServerActionInput & { [PSB_WORKSPACE_SERVER_START_GUARD]?: () => boolean },
   ): Promise<PsbWorkspaceServerActionResult> {
     const request = readPsbWorkspaceServerActionInput(input);
     if (!request) throw createIpcError('INVALID_PARAMS', 'invalid workspace server action');
-    const identity = resolvePsbConnectionIdentity(deps.getAuthState());
+    const admitted = deps.getAuthState();
+    const identity = resolvePsbConnectionIdentity(admitted);
     if (identity.kind !== 'ready') {
       return { kind: 'rejected', code: PSB_FAILURE_DESCRIPTORS.PSB_AUTH_REQUIRED.psbCode, message: null };
     }
+    const guard = input[PSB_WORKSPACE_SERVER_START_GUARD];
     const canSend = () => {
-      const current = resolvePsbConnectionIdentity(deps.getAuthState());
+      const state = deps.getAuthState();
+      const current = resolvePsbConnectionIdentity(state);
       return current.kind === 'ready' &&
         current.identity.orgSlug === identity.identity.orgSlug &&
-        current.identity.membershipId === identity.identity.membershipId;
+        current.identity.membershipId === identity.identity.membershipId &&
+        (!guard || (guard() && !state.ownerBoundaryPending && state.dataOwnerId === admitted.dataOwnerId &&
+          state.ownerGeneration === admitted.ownerGeneration));
     };
+    let dispatched = false;
+    const denied = { kind: 'rejected', code: 'PRECONDITION_FAILED', message: null } as const;
+    if (guard && !canSend()) return denied;
     const evidenceKey = workspaceServerEvidenceKey(request.workspaceId);
     const known = workspaceServerEvidence.has(evidenceKey);
     try {
@@ -1067,6 +1077,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           },
           timeoutMs: PSB_WORKSPACE_SERVER_ACTION_TIMEOUT_MS,
           canSend,
+          ...(guard ? { redirect: 'error' as const, onDispatch: () => { dispatched = true; } } : {}),
           parse: (data) => {
             const operationId = readPsbWorkspaceServerAcceptedFor(data, request);
             return operationId ? { kind: 'accepted', operationId } : null;
@@ -1076,6 +1087,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       workspaceServerEvidence.add(evidenceKey);
       return result;
     } catch (error) {
+      if (guard && !dispatched && !canSend()) return denied;
       if (isPsbOldRouteForbidden(error) && !known) return { kind: 'unsupported' };
       if (isPsbRouteUnsupported(error)) return known ? { kind: 'unavailable' } : { kind: 'unsupported' };
       if (isPsbTransportFailure(error)) return { kind: 'unavailable' };

@@ -17,7 +17,7 @@
 
 ## Meka 宿主编排
 
-- 角色、工具与 system 段注入由宿主按会话绑定、项目能力和授权确定。项目元数据和长 Skill 正文按引用发现，交互工具提交后继续实际流程。提交意图、PSB 会话段落及优先级见[会话注入层](meka-injection-layer.md)、[提交流程卡](meka-submit-flow-card.md)与 [PSB 宿主接入](meka-psb-host-access.md)。
+- 角色、工具与 system 段注入由宿主按会话绑定、项目能力和授权确定。项目元数据和长 Skill 正文按引用发现，交互工具提交后继续实际流程。PSB 会话段落及优先级见[会话注入层](meka-injection-layer.md)与 [PSB 宿主接入](meka-psb-host-access.md)。
 - Orca 已有 MCPRouter 会话继续作为远端执行上下文，新建持久 Worker 需明确目标并取得授权。首次派发可就地创建 team，预检失败需回滚 team（[白名单](meka-whitelist-verification.md) WL-25）。
 - Lead 派单后结束本轮，回报由宿主下一轮推送；必须本轮取得结果时用 `wait_for_worker`，成功取走报告后不会再次投递。禁止靠 sleep 或状态轮询等待。MCPRouter Pi 无反向桥，以最终答复交给 auto-bridge。上层工作流只能消费绑定实际 Worker 的已接受 `done` 终态回报。
 - Worker 使用具体模型 ID。创建远程或跨设备 Worker 时，宿主按已解析的执行目标将团队的 `auto` 升为该 Worker 的 `bypassPermissions` 并回显实际权限和原因。团队偏好保持原值。`mekaLockWorkerPermissionMode` 只约束团队默认值，无法在远端创建路径保证只读。

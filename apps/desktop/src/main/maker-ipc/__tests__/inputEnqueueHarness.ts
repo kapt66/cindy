@@ -19,11 +19,10 @@ import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch
 // Execute the production IPC handler while injecting only its host services.
 // Shared by queue tests and the real scheduler-runner continuation regression.
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-const enqueueChannel = source.indexOf('    MAKER_INVOKE.INPUT_ENQUEUE,');
-const enqueueStart = source.lastIndexOf('  ipcMain.handle(', enqueueChannel);
-const enqueueEnd = source.indexOf('\n  );', enqueueChannel);
-if (enqueueChannel < 0 || enqueueStart < 0 || enqueueEnd < enqueueChannel) throw new Error('INPUT_ENQUEUE registration not found');
-const compiled = transpileModule(source.slice(enqueueStart, enqueueEnd + '\n  );'.length), {
+const enqueueStart = source.indexOf('  const enqueueInputRequest = async (');
+const enqueueEnd = source.indexOf('  options.bindDiscussionEnqueue?.(', enqueueStart);
+if (enqueueStart < 0 || enqueueEnd < enqueueStart) throw new Error('INPUT_ENQUEUE registration not found');
+const compiled = transpileModule(source.slice(enqueueStart, enqueueEnd), {
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;
 

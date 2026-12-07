@@ -9,6 +9,7 @@ import { PluginAppFiles } from '../pluginFiles.js';
 import { createPluginAppTransport, PLUGIN_PAGE_TICKET } from '../pluginServer.js';
 import {
   createPageProgressRelay,
+  resolvePluginPageTask,
   withPluginPageTicket,
   type PluginPageCall,
 } from '../pluginPageCall.js';
@@ -35,7 +36,7 @@ const ui = {
         }],
     tools: { open: { resourceUri: "ui://planner" }, save: { visibility: ['app' as const] } }
 };
-async function fixture() {
+async function fixture(run?: (grant: PluginPageCall) => Promise<void>) {
   let current = true;
   let finish: (() => void) | undefined;
   let called: (() => void) | undefined;
@@ -62,6 +63,7 @@ async function fixture() {
       assertCurrent,
       readHtml: (html) => `<html>${html}</html>`,
       call: async (grant, args) => {
+        await run?.(grant);
         events.push(grant.sessionId);
         grants.push(grant);
         called?.();
@@ -147,6 +149,34 @@ describe('plugin virtual App server', () => {
     expect(grants[0]).toMatchObject({ sessionId, attachmentBytes: new Uint8Array(5) });
     expect(authorizeTool).not.toHaveBeenCalled();
     await host.reset();
+  });
+  it('resolves only a PSB header ticket for the active remote task through the virtual server runner', async () => {
+    let hostId = 'psb:workspace';
+    const readSession = vi.fn(async () => ({ status: 'active', remoteHostId: hostId }));
+    const restoreSession = vi.fn(async (id: string) => ({ id, remoteHostId: hostId }));
+    const { client, events } = await fixture(async grant => {
+      await resolvePluginPageTask(grant, { readSession, restoreSession, assertOwner() {} });
+    });
+    const owner = {};
+    const config: AppServerConfig = { id: 'plugin-source', url: '', transport: 'in-process',
+      plugin: { instance: 'demo', revision: 'v1' } as AppServerConfig['plugin'] };
+    const host = new McpAppsHost({ owner: () => owner, config: () => undefined,
+      connection: () => ({ tools: async () => (await client.listTools()).tools, getClient: async () => client }) as AppConnection,
+      authorizeTool: vi.fn(), readCard: vi.fn(), writeCard: vi.fn(), sendMessage: vi.fn() });
+    const source = { config, id: 'review', title: 'Review', assertCurrent() {} };
+    const invoke = (remoteHostId?: string) => host.callPluginAction('renderer:1', 'task', {
+      ...source, ...(remoteHostId ? { psbHeader: { remoteHostId } } : {}),
+    }, 'save', {}, new AbortController().signal);
+    try {
+      await expect(invoke('psb:workspace')).resolves.toEqual({ content: [{ type: 'text', text: '{}' }] });
+      expect(readSession).toHaveBeenCalledWith('task');
+      expect(restoreSession).not.toHaveBeenCalled();
+      await expect(invoke()).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+      hostId = 'ssh:workspace';
+      await expect(invoke('psb:workspace')).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+      await expect(invoke('ssh:workspace')).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+      expect(events).toEqual(['task']);
+    } finally { await host.reset(); }
   });
   it('projects shared pages and visibility into standard MCP tools and resource metadata', async () => {
     const { client } = await fixture();

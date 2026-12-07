@@ -16,7 +16,6 @@ const VALID_MANIFEST = {
   schemaVersion: 1,
   plugins: [
     { ghostId: 'mcpr-project-manager', name: 'Meka 服务器管理' },
-    { ghostId: 'meka-submit', name: 'Meka 提交' },
     { ghostId: 'meka-unity', name: 'Meka Unity' },
     { ghostId: 'meka-p4', name: 'Meka P4' },
   ],
@@ -30,8 +29,8 @@ function writeTempManifest(content: string): string {
 }
 
 describe('Meka bundled default plugins manifest', () => {
-  it('reads the four shipped default plugin ids from the packaged path', () => {
-    // 随包清单的事实源：resources/meka/default-plugins.json 必须能解析出这四个 id。
+  it('reads the shipped default plugin ids from the packaged path', () => {
+    // 随包清单的事实源：resources/meka/default-plugins.json 必须能解析出这些 id。
     const repoManifest = fileURLToPath(new URL(
       '../../../../resources/meka/default-plugins.json',
       import.meta.url,
@@ -41,7 +40,6 @@ describe('Meka bundled default plugins manifest', () => {
     if (parsed.ok) {
       expect(parsed.ghostIds).toEqual([
         'mcpr-project-manager',
-        'meka-submit',
         'meka-unity',
         'meka-p4',
       ]);

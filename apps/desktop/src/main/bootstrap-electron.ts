@@ -24,6 +24,7 @@ import { onUsagePricingChanged } from './usage/pricingChanges.js';
 import { registerAccessibilitySupportIpc } from './accessibility-support-ipc.js';
 import { registerWorkerPrefsOwnerScopeIpc } from './workerPrefsOwnerScopeIpc.js';
 import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { mcpAppSchemePrivilege, registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
 import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/recycleControls';
 import { registerFilePeerIpc } from './device-link/filePeer';
@@ -87,6 +88,7 @@ import { requestWorktreeRecycle } from './worktree/managedRecycle';
 import {
   broadcastWorktreeChanged,
   getSessionRowSnapshot,
+  getSessionRowSnapshotStrict,
   listActiveRemoteSessions,
   patchSessionMetaInDb,
   recycleSessionWorktreeForStatusChange,
@@ -116,6 +118,7 @@ import {
   shell,
   Tray,
   webContents,
+  type IpcMainInvokeEvent,
 } from 'electron';
 import { AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL } from '../shared/agentIsland.js';
 import {
@@ -893,6 +896,14 @@ import { configureSharedImageAccess } from './cindy-media/sharedImageCatalog.js'
 import { closeSharedTasksBeforeLogout } from './device-link/sharedTaskRuntime.js';
 import { closeSharedTasksBeforeAccountHandover } from './device-link/sharedTaskAccountBoundary.js';
 import { registerSharedTaskIpc } from './device-link/sharedTaskIpc.js';
+import { getDeviceLinkInvokeContext } from './device-link/invoke-context.js';
+import { getCurrentDbClientSnapshot } from './localDb/client/current.js';
+import { broadcastMessageRow } from './localDb/ipc/messages.js';
+import { registerSessionDiscussionIpc } from './discussion/discussionIpc.js';
+import { SESSION_DISCUSSION_IPC, type SessionDiscussionState } from '../shared/sessionDiscussionMode.js';
+import { registerMekaPsbCollabIpc } from './meka-psb/mekaPsbCollabIpc.js';
+import { resolvePsbEndpoint } from './remote-workspace/psbEndpoint.js';
+import { parsePsbRemoteHostId } from '../shared/psb-remote-workspace.js';
 import { registerProviderShareIpc } from './device-link/providerShareRuntime.js';
 import { agentNetSwitchRemoteHandler, registerSelfHostedRelayIpc, setLocalPeerAppUpdateHandler } from './device-link/selfHostedRelayRuntime.js';
 import { getDesktopPeerAppUpdateHandler } from './device-link/peerAppUpdate.desktop.js';
@@ -969,7 +980,6 @@ import { registerMekaSettingsIpc } from './meka-settings/ipc';
 // PSB 远程工作区（`psb:` transport）的 IPC 面；服务是懒单例，注册期不取 token、不发请求。
 import { registerPsbRemoteIpc } from './remote-workspace/ipc';
 import { registerMekaWorkspaceGitReviewIpc } from './meka-psb/mekaWorkspaceGitReview.js';
-import { registerMekaHostSubmitIpc, startMekaHostSubmitRecovery } from './meka-submit/index.js';
 import { registerMekaWorkspaceReviewIpc } from './meka-psb/mekaWorkspaceReviewIpc.js';
 import { registerMekaLocalWorkspaceVcsIpc } from './remote-workspace/mekaLocalWorkspaceVcsIpc.js';
 import { registerMekaWorkspaceServerStartIpc } from './remote-workspace/mekaWorkspaceServerStartIpc.js';
@@ -1494,6 +1504,7 @@ import {
   getActiveAppSession,
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
+  onAppSessionInvalidated,
   ownerScopedUserDataPath,
   setAppSessionCommitBoundaryHook,
 } from './appSessionState.js';
@@ -1532,6 +1543,7 @@ import {
   suspendAllGhosts,
   waitForGhostMutations,
   getGhostBrowserExtensionSlot,
+  getConnectionTokenProvider,
   screenGhostControlPoint,
   recordAcceptedPluginUsage,
   resolveGhostControlPointPlugin,
@@ -8689,7 +8701,9 @@ const registerIpcHandlers = () => {
         }
         return getMakerCore();
       });
+      let enqueueDiscussion: Parameters<NonNullable<Parameters<typeof registerMakerCoreIpc>[1]['bindDiscussionEnqueue']>>[0] | undefined;
       registerMakerCoreIpc(ipcMaker, {
+        bindDiscussionEnqueue: enqueue => { enqueueDiscussion = enqueue; },
         builtinApiKeyDeps,
         // Keep aligned with maker-host/index.ts historyRemote injection. That provider fact wires
         // sendToRemoteSession into cindy_helper; the shared register option carries the same fact
@@ -8704,6 +8718,188 @@ const registerIpcHandlers = () => {
         onMekaSupplyNetworkRestored: reconcileMekaSupplyOnNetworkRestored,
         waitForAccountProviderModelsReady: waitForCurrentAccountProviderModelsReady,
         onProviderModelAutoRefreshConfigured: markMakerProviderRefreshConfigured,
+      });
+      let readDiscussionMode: ((event: IpcMainInvokeEvent, sessionId: string) => Promise<unknown>) | undefined;
+      let collabScreenLocked = false;
+      try {
+        collabScreenLocked = powerMonitor.getSystemIdleState(1) === 'locked';
+      } catch (error) {
+        authBoundaryLog.debug('Could not read initial collaboration screen state', { error: String(error) });
+      }
+      let collabScreenEpoch = 0;
+      registerSessionDiscussionIpc({
+        handle(channel, handler) {
+          if (channel === SESSION_DISCUSSION_IPC.getMode) readDiscussionMode = handler;
+          if (channel !== SESSION_DISCUSSION_IPC.setMode) {
+            ipcMain.handle(channel, handler);
+            return;
+          }
+          ipcMain.handle(channel, async (event, sessionId, mode, expectedOwnerGeneration) => {
+            if (!getDeviceLinkInvokeContext()) {
+              assertTrustedAppRendererEvent(event);
+              if (isCollabScreenLocked() || expectedOwnerGeneration !== getActiveDataOwnerPushStamp().ownerGeneration) {
+                throwIpcError('PRECONDITION_FAILED', 'Discussion account or screen lock changed');
+              }
+            }
+            return handler(event, sessionId, mode);
+          });
+        },
+        openSession(event, sessionId, operation) {
+          const remote = getDeviceLinkInvokeContext();
+          const member = remote?.sharedTask;
+          const channel = SESSION_DISCUSSION_IPC[operation];
+          const permission = operation === 'getMode' ? 'history.read'
+            : operation === 'setMode' ? 'discussion.set-mode' : 'discussion.post';
+          const db = getCurrentDbClientSnapshot();
+          const owner = activeOwnerScopeKey();
+          const stamp = getActiveDataOwnerPushStamp();
+          const screenEpoch = collabScreenEpoch;
+          const assertCurrent = () => {
+            assertOwnerScopeSettledForWrite(owner);
+            if (!db || !stamp.dataOwnerId || getCurrentDbClientSnapshot() !== db) {
+              throwIpcError('PRECONDITION_FAILED', 'Discussion account changed or unavailable');
+            }
+            if (remote) {
+              if (remote.channel !== channel || member?.author.sessionId !== sessionId ||
+                  !member.isCurrent() || !member.discussionLinkCurrent?.() || !member.authorize(permission)) {
+                throwIpcError('PERMISSION_DENIED', 'Discussion access denied');
+              }
+            } else {
+              assertTrustedAppRendererEvent(event);
+              if (operation === 'setMode' && (isCollabScreenLocked() || screenEpoch !== collabScreenEpoch)) {
+                throwIpcError('PRECONDITION_FAILED', 'Discussion screen lock changed');
+              }
+            }
+          };
+          assertCurrent();
+          if (!db) throwIpcError('PRECONDITION_FAILED', 'Discussion database is unavailable');
+          const localUser = authManager.getAuthState().user;
+          const author = member
+            ? { userId: member.author.accountId, displayName: member.author.displayName }
+            : { userId: db.userId,
+                displayName: authManager.getCurrentMembershipDisplayName() ?? localUser?.name ?? t('common.you'),
+                ...(localUser?.avatar ? { avatarUrl: localUser.avatar } : {}) };
+          return {
+            db: db.client,
+            settingsDirectory: ownerScopedUserDataPath(),
+            author,
+            assertCurrent,
+            enqueue: async (input, expectedClearBoundaryMs) => {
+              const assertInput = () => {
+                assertCurrent();
+                if (member && !member.authorize('input.send')) {
+                  throwIpcError('PERMISSION_DENIED', 'Agent input access denied');
+                }
+              };
+              assertInput();
+              if (!enqueueDiscussion) throwIpcError('PRECONDITION_FAILED', 'Discussion queue is unavailable');
+              await enqueueDiscussion(event, sessionId, input, expectedClearBoundaryMs, assertInput);
+            },
+            broadcast(channel, payload) {
+              assertCurrent();
+              for (const win of BrowserWindow.getAllWindows()) {
+                if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, payload, stamp);
+              }
+              // Shared peers already consume message upserts through the negotiated history route.
+              if ('message' in payload) {
+                broadcastMessageRow(sessionId, payload.message, { ownerScopeKey: owner, ownerStamp: stamp }, { localWindowsOnly: true });
+              }
+              tapWindowBroadcast(channel, payload, stamp);
+            },
+          };
+        },
+      });
+      const collabEvent = new AsyncLocalStorage<IpcMainInvokeEvent>();
+      const collabScreenListeners = new Set<() => void>();
+      const sampleCollabScreen = process.platform !== 'darwin' && process.platform !== 'win32';
+      function updateCollabScreenLock(locked: boolean) {
+        if (collabScreenLocked === locked) return;
+        collabScreenLocked = locked;
+        collabScreenEpoch += 1;
+        for (const listener of [...collabScreenListeners]) listener();
+        if (mainWindowRef && isTrustedAppRendererWindow(mainWindowRef)) {
+          mainWindowRef.webContents.mainFrame.send('meka-collab:availability-changed', !locked);
+        }
+      }
+      function isCollabScreenLocked() {
+        if (sampleCollabScreen) {
+          let state: ReturnType<typeof powerMonitor.getSystemIdleState> = 'unknown';
+          try {
+            state = powerMonitor.getSystemIdleState(1);
+          } catch {
+            // Preserve the last known lock state when the desktop cannot report it.
+          }
+          if (state === 'locked' || state === 'active' || state === 'idle') {
+            updateCollabScreenLock(state === 'locked');
+          }
+        }
+        return collabScreenLocked;
+      }
+      const sampleCollabOnFocus = (_event: unknown, focused: BrowserWindow) => {
+        if (focused === mainWindowRef) isCollabScreenLocked();
+      };
+      // While the poller is stopped on Linux, sample independently to observe unlock.
+      const collabScreenTimer = sampleCollabScreen ? setInterval(isCollabScreenLocked, 2_000) : undefined;
+      collabScreenTimer?.unref();
+      if (sampleCollabScreen) app.on('browser-window-focus', sampleCollabOnFocus);
+      const offCollabLock = onPowerMonitorEvent('lock-screen', () => updateCollabScreenLock(true));
+      const offCollabUnlock = onPowerMonitorEvent('unlock-screen', () => updateCollabScreenLock(false));
+      ipcMain.handle('meka-collab:availability', (event) => {
+        if (event.sender !== mainWindowRef?.webContents || !isTrustedTopLevelCindyRendererEvent(event)) {
+          throwIpcError('PERMISSION_DENIED', 'PSB_COLLAB_MAIN_WINDOW_REQUIRED');
+        }
+        return !isCollabScreenLocked();
+      });
+      const disposeCollabIpc = registerMekaPsbCollabIpc({
+        ipc: {
+          handle(channel, handler) {
+            ipcMain.handle(channel, (event, ...args) => collabEvent.run(event, () => handler(event, ...args)));
+          },
+          removeHandler: channel => ipcMain.removeHandler(channel),
+        },
+        getMainWindow: () => mainWindowRef,
+        getAuthState: authManager.getAuthState,
+        getPsbOrigin: () => resolvePsbEndpoint().origin,
+        isOwnerTransitioning: () => isCollabScreenLocked() || isAppSessionBoundaryPending(),
+        tokens: {
+          getToken: input => getConnectionTokenProvider().getToken(input),
+          invalidate: input => getConnectionTokenProvider().invalidate(input),
+        },
+        fetch: (url, init) => globalThis.fetch(url, init),
+        subscribeScopeChange(listener) {
+          const offAuth = authManager.onAuthStateChange(listener);
+          const offSession = onAppSessionInvalidated(listener);
+          collabScreenListeners.add(listener);
+          return () => { offAuth(); offSession(); collabScreenListeners.delete(listener); };
+        },
+        async resolvePsbSessionId(localSessionId, assertCurrent) {
+          assertCurrent();
+          const db = getCurrentDbClientSnapshot();
+          if (!db) throwIpcError('PRECONDITION_FAILED', 'Collaboration database is unavailable');
+          const row = await getSessionRowSnapshotStrict(localSessionId);
+          assertCurrent();
+          if (getCurrentDbClientSnapshot() !== db) throwIpcError('PRECONDITION_FAILED', 'Collaboration account changed');
+          if (!row || row.status === 'deleted') throwIpcError('NOT_FOUND', 'Session unavailable');
+          return parsePsbRemoteHostId(row.remoteHostId) ?? localSessionId;
+        },
+        async readDiscussionState(sessionId, assertCurrent) {
+          assertCurrent();
+          const event = collabEvent.getStore();
+          if (!event || !readDiscussionMode) throwIpcError('PRECONDITION_FAILED', 'Discussion state is unavailable');
+          const state = await readDiscussionMode(event, sessionId) as SessionDiscussionState;
+          assertCurrent();
+          return state;
+        },
+      });
+      app.once('before-quit', () => {
+        if (collabScreenTimer) {
+          clearInterval(collabScreenTimer);
+          app.removeListener('browser-window-focus', sampleCollabOnFocus);
+        }
+        offCollabLock();
+        offCollabUnlock();
+        ipcMain.removeHandler('meka-collab:availability');
+        disposeCollabIpc();
       });
       registerMakerTitleIpc({ isSessionTurnPendingCompletion });
       registerWorkingStatusIpc();
@@ -12430,8 +12626,6 @@ app.on('ready', async () => {
   registerMekaWorkspaceServerStartIpc();
   registerMekaWorkspaceReviewIpc();
   registerMekaWorkspaceGitReviewIpc();
-  registerMekaHostSubmitIpc();
-  startMekaHostSubmitRecovery();
   registerMekaModelFilterIpc();
   registerMekaModelSupplyIpc();
   registerCindyFileIpc();

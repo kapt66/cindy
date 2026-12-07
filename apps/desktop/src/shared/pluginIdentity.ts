@@ -222,6 +222,13 @@ export function isValidPluginStoragePart(value: unknown): value is string {
   return typeof value === 'string' && parsePluginStoragePart(value) !== null;
 }
 
+/** Stored cards from the retired submit flow may predate its host marker. */
+export function isRetiredMekaSubmitCard(card: { ghostId: string; html: string }): boolean {
+  const id = parsePluginStoragePart(card.ghostId)?.ghostId;
+  return id === 'meka-submit' || /^meka-dev-meka-submit-[a-f0-9]{8}$/.test(id ?? '') ||
+    card.html.includes('<!--cindy:meka-submit:');
+}
+
 /** Runtime / UI instance id: helper, _ns/acme/helper, or _ns__acme__helper. */
 export function parsePluginInstanceId(value: string): PluginLogicalIdentity | null {
   return parsePluginInstallRelId(value) ?? parsePluginStoragePart(value);

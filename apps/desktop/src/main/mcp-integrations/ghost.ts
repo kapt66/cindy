@@ -3230,11 +3230,6 @@ function getCindyGhostsMcpDeps(
         ghostId: instanceId,
         logicalGhostId: pluginStoragePart(installedGhostLogicalIdentity(target)),
         tool,
-        mekaSubmitModelCall: !pageCall && !callSessionContext?.hostCaller && tool === 'submit',
-        ...(target.manifest.id === 'meka-submit' && tool === 'submit' && mergedArgs.resume === true &&
-          typeof mergedArgs.runId === 'string' && /^run-[a-z0-9]+-[0-9a-f]{8}$/.test(mergedArgs.runId) &&
-          typeof mergedArgs.checkpoint === 'string' && /^[0-9a-f]{16}$/.test(mergedArgs.checkpoint)
-          ? { mekaSubmitResume: { runId: mergedArgs.runId, checkpoint: mergedArgs.checkpoint } } : {}),
         toolUseId: agentToolUseId ?? null,
         ...(startupTarget ? { startupToolName } : {}),
         // ALS 优先(codex 每单恢复)、闭包兜底(claude 建线期按 session 绑定)
@@ -3266,8 +3261,6 @@ function getCindyGhostsMcpDeps(
           callId,
           signal,
           sessionId: callSessionContext?.sessionId,
-          mekaPsbModelCall: !pageCall && !!callSessionContext?.sessionId && !callSessionContext.hostCaller &&
-            !callSessionContext.remoteHostId && (tool === 'submit' || tool === 'call_tool'),
           ...(startupTarget || settingsCall ? { isCurrent: grantTarget.isCurrent } : {}),
           ...(settingsCall?.timeoutMs !== undefined ? { timeoutMs: settingsCall.timeoutMs } : {}),
           onProgress: pageCall?.onProgress,

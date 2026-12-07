@@ -1,4 +1,5 @@
 import { useRemoteProjectAliases } from './remoteProjectAliases';
+import type { DiscussionMode } from './sessionDiscussion';
 import { ProjectSettingsSheet } from "./ProjectSettingsSheet";
 import { resolveProjectNotificationsMuted } from "@cindy/maker-shared/project-alias-sync";
 import { sessionProjectDirectory } from "@cindy/maker-shared/worktree-paths";
@@ -196,6 +197,7 @@ export interface SessionMenuSheetProps {
   onOpenWorkspace(): void;
   onOpenSharing?: () => void;
   onLeaveSharing?: () => void;
+  discussionMode?: { mode: DiscussionMode; switching: boolean; toggle: () => void };
   /**
    * 协同 Worker 任务的专属操作。Worker 任务的详情只保留与 Worker 相关的入口(返回 Lead、
    * 设为焦点、归档 Worker),不出现共享、重命名、置顶、标签、搜索、打开目录等普通任务功能。
@@ -248,6 +250,7 @@ export function SessionMenuSheet({
   onOpenWorkspace,
   onOpenSharing,
   onLeaveSharing,
+  discussionMode,
   worker,
   leavingSharing = false,
   onTogglePinned,
@@ -894,6 +897,14 @@ export function SessionMenuSheet({
                 onPress={() => projectMove.open(session, onClose, tagDeviceId)} testID="session.moveToProject" />
             </View>
           ) : null}
+
+          {discussionMode ? (() => {
+            const label = t(discussionMode.mode === 'group' ? 'sharedTask.discussion.switchToAgent' : 'sharedTask.discussion.switchToGroup');
+            const action = { label, disabled: discussionMode.switching, onPress: discussionMode.toggle, testID: 'session.discussionMode' };
+            return Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[action]} /> : (
+              <View style={styles.actionGroup}><MenuActionRow icon={List} {...action} /></View>
+            );
+          })() : null}
 
           {workerMode ? null : !messageOnly && isSharedTaskPeer(session.deviceLinkDeviceId) && onLeaveSharing ? (
             Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[{

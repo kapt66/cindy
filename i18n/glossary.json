@@ -4964,44 +4964,6 @@
       "note": "Agent 的派生概念，中文跟随 Agent 保留英文原词，不译「子代理」。「代理」在此条下按 whenEn=Subagent 登记：同一个中文词在 Agent / Subagent / Proxy 三处各有来源，只有按英文源区分，自动替换才知道该换成哪个词。ja / ko 沿用既有音译。"
     },
     {
-      "id": "submission-flow",
-      "status": "proposed",
-      "en": "Submission flow",
-      "translations": {
-        "zh-CN": "提交流程",
-        "zh-TW": "提交流程",
-        "ja": "提出フロー",
-        "ko": "제출 흐름",
-        "es": "Flujo de envío",
-        "fr": "Flux de soumission",
-        "de": "Einreichungsablauf",
-        "pt-PT": "Fluxo de submissão",
-        "pt-BR": "Fluxo de envio",
-        "zh-Hant-x-lzh": "提交流程",
-        "zh-Hans-x-lzh": "提交流程"
-      },
-      "note": "2026-12-01 Meka 提交流程卡新增的卡面文案（`mekaSubmitFlow.cardLabel` 等）。12 locale 现有译法一致，但尚未经用户/设计裁决，故为 proposed。只指「一次提交从开始到回执的过程」；不要与插件市场/工单的「提交」（submit / submission 作为动作或记录）混用。"
-    },
-    {
-      "id": "submission-receipt",
-      "status": "proposed",
-      "en": "Submission receipt",
-      "translations": {
-        "zh-CN": "提交回执",
-        "zh-TW": "提交回執",
-        "ja": "提出の控え",
-        "ko": "제출 확인서",
-        "es": "Recibo de envío",
-        "fr": "Reçu de soumission",
-        "de": "Einreichungsbeleg",
-        "pt-PT": "Comprovativo de submissão",
-        "pt-BR": "Comprovante de envio",
-        "zh-Hant-x-lzh": "提交回執",
-        "zh-Hans-x-lzh": "提交回执"
-      },
-      "note": "2026-12-01 Meka 提交流程卡结束后的历史静态卡标题（`mekaSubmitFlow.receiptTitle`）。12 locale 现有译法一致，尚未裁决，故为 proposed。指「本次提交的结果回执卡」，不是财务收据（invoice/receipt），也不是通知里的「已收到」（received）；不要用这两个概念替换本词。"
-    },
-    {
       "id": "task",
       "status": "decided",
       "en": "Task",

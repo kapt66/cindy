@@ -23,6 +23,7 @@ import {
   GHOST_LOCALE_MAX_BYTES,
   GHOST_SKILL_MD_MAX_BYTES,
   declaredAutoApproveTools,
+  declaredSessionHeaderActions,
   declaredGhostCindyModelActions,
   declaredGhostHarnesses,
   type GhostCindyModelsAction,
@@ -231,6 +232,7 @@ export interface GhostInstallReceipt {
    * 缺项 = 一个都没批准：旧 receipt 与旧 Host 装下的声明不会随升级静默生效。
    */
   approvedAutoTools?: string[];
+  approvedSessionHeaderActions?: string[];
   observeCapabilityApproved?: true;
   companionsCapabilityApproved?: true;
   approvedCindyModelActions?: GhostCindyModelsAction[];
@@ -1451,6 +1453,13 @@ export function readLegacyInstallTrust(dir: string): GhostTrustInfo | null {
 }
 
 /** 只保留本次批准 manifest 仍声明为 `approval: "auto"` 的工具名。空列表省略字段。 */
+function approvedSessionHeaderActionsField(raw: unknown, manifest: GhostManifest): { approvedSessionHeaderActions?: string[] } {
+  if (!Array.isArray(raw)) return {};
+  const saved = new Set(raw);
+  const approved = declaredSessionHeaderActions(manifest).map(item => item.stamp).filter(stamp => saved.has(stamp));
+  return approved.length ? { approvedSessionHeaderActions: approved } : {};
+}
+
 function approvedAutoToolsField(raw: unknown, manifest: GhostManifest): { approvedAutoTools?: string[] } {
   if (!Array.isArray(raw)) return {};
   const declared = new Set(declaredAutoApproveTools(manifest));
@@ -1515,6 +1524,7 @@ export function createGhostInstallReceipt(input: {
   delegationCapabilityApproved?: true;
   approvedControlPoints?: readonly string[];
   approvedAutoTools?: readonly string[];
+  approvedSessionHeaderActions?: readonly string[];
   observeCapabilityApproved?: true;
   companionsCapabilityApproved?: true;
   checksCapabilityApproved?: true;
@@ -1555,6 +1565,7 @@ export function createGhostInstallReceipt(input: {
     ...(input.delegationCapabilityApproved === true ? { delegationCapabilityApproved: true as const } : {}),
     ...approvedControlPointsField(input.approvedControlPoints, input.manifest),
     ...approvedAutoToolsField(input.approvedAutoTools, input.manifest),
+    ...approvedSessionHeaderActionsField(input.approvedSessionHeaderActions, input.manifest),
     ...(input.observeCapabilityApproved === true ? { observeCapabilityApproved: true as const } : {}),
     ...(input.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
     ...approvedCindyModelActionsField(input.approvedCindyModelActions, input.manifest),
@@ -1780,6 +1791,7 @@ function validateReceipt(
       ...(value.delegationCapabilityApproved === true ? { delegationCapabilityApproved: true as const } : {}),
       ...approvedControlPointsField(value.approvedControlPoints, manifestResult.manifest),
       ...approvedAutoToolsField(value.approvedAutoTools, manifestResult.manifest),
+      ...approvedSessionHeaderActionsField(value.approvedSessionHeaderActions, manifestResult.manifest),
       ...(value.observeCapabilityApproved === true ? { observeCapabilityApproved: true as const } : {}),
       ...(value.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
       ...approvedCindyModelActionsField(value.approvedCindyModelActions, manifestResult.manifest),

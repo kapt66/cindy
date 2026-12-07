@@ -1,0 +1,73 @@
+import { createContext, useCallback, useEffect, useRef, useState } from 'react';
+
+export interface CollabPerson {
+  id: string;
+  name: string;
+  email?: string;
+  disciplines?: readonly string[];
+  avatarUrl?: string;
+}
+export interface SessionCollabState {
+  mode: 'agent' | 'group';
+  aiRoleName: string;
+  members: readonly CollabPerson[];
+  sessionOwnerId?: string;
+  inviteLink: string | null;
+  inviteLinkEnabled: boolean;
+}
+export interface SessionCollabClient {
+  getSession(sessionId: string): Promise<SessionCollabState>;
+  listPeople(): Promise<readonly CollabPerson[]>;
+  invite(sessionId: string, personIds: readonly string[]): Promise<void>;
+  setInviteLink(sessionId: string, enabled: boolean): Promise<string | null>;
+  removeCollaborator(sessionId: string, personId: string): Promise<void>;
+  setMode(sessionId: string, mode: SessionCollabState['mode']): Promise<SessionCollabState>;
+}
+/** Supplied by the account-scoped shell adapter for PSB and the discussion IPC. */
+export const SessionCollabClientContext = createContext<SessionCollabClient | null>(null);
+
+/** Popovers and dialogs mount per session and read authoritative state on each open. */
+export function useCollabRead<T>(load: () => Promise<T>) {
+  const [value, setValue] = useState<T>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setValue(undefined);
+    setFailed(false);
+    void load().then(result => { if (current) setValue(result); }, () => { if (current) setFailed(true); });
+    return () => { current = false; };
+  }, [load, attempt]);
+  return { value, setValue, failed, retry: () => setAttempt(count => count + 1) };
+}
+
+export function useSessionCollabState(client: SessionCollabClient, sessionId: string) {
+  return useCollabRead(useCallback(() => client.getSession(sessionId), [client, sessionId]));
+}
+
+export function useCollabAction() {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const locked = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  async function run<T>(request: () => Promise<T>, success?: (result: T) => void) {
+    if (locked.current) return;
+    locked.current = true;
+    setBusy(true);
+    setFailed(false);
+    try {
+      const result = await request();
+      if (mounted.current) success?.(result);
+    } catch {
+      if (mounted.current) setFailed(true);
+    } finally {
+      locked.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+  return { run, busy, failed, locked };
+}

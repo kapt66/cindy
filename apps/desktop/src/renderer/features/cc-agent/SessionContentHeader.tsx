@@ -3,6 +3,7 @@ import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { SessionDeviceIndicator } from './SessionDeviceIndicator';
 import { SessionTaskMenu } from './sidebar/SessionTaskMenu';
 import { PluginUiSlot } from '@/cindy-brain/PluginUiContributions';
+import { SessionCollabHeaderActions } from '@/features/session-collab/SessionCollabHeaderActions';
 /**
  * SessionContentHeader — 会话视图注入 ContentHeader 的中部内容
  * ---------------------------------------------------------------------------
@@ -763,8 +764,8 @@ export function SessionContentHeader({
   ]);
 
   return (
-    <div className="flex min-w-0 items-center gap-0.5 pl-1">
-      <PluginUiSlot position="session.header" sessionId={session.id} disabled={!!session.remoteHostId || !!session.deviceLinkDeviceId} />
+    <div className="flex min-w-0 flex-1 items-center gap-0.5 pl-1">
+      <PluginUiSlot position="session.header" sessionId={session.id} remoteHostId={session.remoteHostId} deviceLinkDeviceId={session.deviceLinkDeviceId} />
       {!session.sideChatPromoted && session.source === 'side-chat' && session.parentSessionId && (
         <Tip text={t('chat.sideChat.returnMain')}>
           <Button variant="secondary" tone="quiet" size="sm" className="w-7 p-0" style={WINDOW_NO_DRAG_STYLE}
@@ -1014,6 +1015,7 @@ export function SessionContentHeader({
 
       {/* session-git-pr-context:当前分支 + 关联 PR 徽标(项目任务与对话一致;非 git 目录且无 PR 时自动隐藏) */}
       <GitContextBadge session={session} />
+      <SessionCollabHeaderActions key={session.id} sessionId={session.id} readOnly={readOnly} />
 
       {tagEditorOpen && <TaskTagEditor session={session} onClose={() => setTagEditorOpen(false)} />}
 

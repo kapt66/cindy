@@ -1,4 +1,14 @@
 {
+  "discussion": {
+    "switchToAgent": "Mudar para conversa com IA",
+    "switchToGroup": "Mudar para chat da equipe",
+    "switchedToAgent": "Conversa com IA ativada",
+    "switchedToGroup": "Chat da equipe ativado",
+    "unknownAuthor": "Remetente desconhecido",
+    "modeUnavailable": "Não foi possível verificar o modo de conversa. Tente enviar novamente.",
+    "postUnconfirmed": "A mensagem pode já estar no chat da equipe. Confira a conversa e toque em Enviar para verificar a entrega novamente.",
+    "textOnly": "O chat da equipe aceita mensagens de texto. Mantenha os anexos no rascunho ou mude para a conversa com IA."
+  },
   "officialRelayNote": "O Agent-Net usa o relay indicado no convite; os compartilhamentos antigos continuam usando o relay do {{appName}}.",
   "selfJoin": "Você iniciou esta tarefa compartilhada, então não precisa entrar. Abra-a em “Compartilhadas por mim”.",
   "waitingHost": "Aguardando a resposta do anfitrião. Você pode continuar enviando mensagens.",

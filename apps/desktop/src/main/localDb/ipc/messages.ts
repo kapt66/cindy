@@ -276,6 +276,7 @@ export interface EstimatedSessionValueEntry {
 export type { PriorUserRoundCost } from './localHistoryViewReader';
 export { readPriorUserRoundCost } from './localHistoryViewReader';
 
+// Discussion authors are assigned by the host through maker:discussion:post.
 const VALID_ROLES: ReadonlySet<MessageRole> = new Set([
   'user',
   'assistant',

@@ -12,7 +12,6 @@ import type { MekaRouterInstance } from '../../shared/meka-router.js';
 import { getMekaRouterService } from '../meka-settings/ipc.js';
 import type { MekaRouterLoginResult } from '../meka-settings/routerLoginWindow.js';
 import { MEKA_AGENT_CAPABILITIES, MEKA_AGENT_KINDS } from '../meka-injection/mekaAgentMatrix.js';
-import { createMekaSubmitMcpProvider, type MekaSubmitService } from './mekaSubmitMcpProvider.js';
 
 /**
  * 命中同一个 `mcp_router` server 的 provider id 集合。
@@ -1033,14 +1032,6 @@ const mekaDesignProvider: McpProvider = {
   },
 };
 
-let getMekaSubmitService: (() => MekaSubmitService) | undefined;
-
-export function setMekaRuntimeSubmitService(getService: () => MekaSubmitService): void {
-  getMekaSubmitService = getService;
-}
-
-const mekaSubmitProvider = createMekaSubmitMcpProvider(isHarnessBridgeBootstrapContext, () => getMekaSubmitService?.());
-
 class InlineMekaMcpProvider implements McpProvider {
   constructor(readonly name: string) {}
 
@@ -1145,7 +1136,6 @@ export function registerMekaRuntimeMcpArrays(...arrays: McpProvider[][]): void {
     if (!registeredArrays.includes(array)) registeredArrays.push(array);
     if (!array.includes(routerProvider)) array.push(routerProvider);
     if (!array.includes(mekaDesignProvider)) array.push(mekaDesignProvider);
-    if (!array.includes(mekaSubmitProvider)) array.push(mekaSubmitProvider);
   }
 }
 
@@ -1243,7 +1233,6 @@ export function resetMekaRuntimeMcpRegistryForTests(): void {
   registeredInlineIds.clear();
   authorizeHighRiskCall = null;
   promptRouterLogin = null;
-  getMekaSubmitService = undefined;
 }
 
 

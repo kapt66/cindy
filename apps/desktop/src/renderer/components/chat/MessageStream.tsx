@@ -1,3 +1,7 @@
+import { HumanChatBubble } from '@/features/session-collab/HumanChatBubble';
+import { useCollabText } from '@/features/session-collab/useCollabText';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { SESSION_DISCUSSION_IPC, type HumanChatContent, type SessionDiscussionPostResult } from '../../../shared/sessionDiscussionMode';
 import { appendPendingQueueItems } from './pendingQueueItems';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -69,10 +73,7 @@ import {
   type HistoryReadSource,
 } from '@/lib/makerChatStore';
 import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/lib/cindyMakeComposer';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent,
-  subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { MekaHostSubmitCard } from '@/features/meka-submit/MekaHostSubmitCard';
-import { isMekaHostSubmitRevision, isMekaHostSubmitRunId, type MekaHostSubmitRunView } from '../../../shared/mekaHostSubmit';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createPortal, flushSync } from 'react-dom';
 import { GitFork } from 'lucide-react';
 import { SelectionQuoteButton } from './SelectionQuoteButton';
@@ -92,6 +93,7 @@ import {
 export { groupWorkRuns } from './messageWorkGroups';
 export type { RenderItem, WorkChildItem } from './messageWorkGroups';
 import { useTranslation } from 'react-i18next';
+import { toast } from '@/lib/toast';
 import { richAnswerMediaSources } from '@cindy/maker-shared/rich-answer';
 import {
   findMessageTodoInsertions,
@@ -393,15 +395,9 @@ import {
   retainRemoteCardSession,
   retainLocalCardSession,
   getGhostCardSnapshot,
-  projectMekaSubmitCards,
-  projectMekaSubmitFlows,
   subscribeGhostCards,
-  type GhostCardReadyEntry,
   type GhostCardSnapshot,
 } from '@/cindy-brain/ghostCardStore';
-import { readMekaSubmitCard } from '../../../shared/mekaSubmitCard';
-import { readMekaFlowMeta, type MekaFlowView } from '../../../shared/mekaSubmitFlow';
-import { MekaSubmitFlowCard } from './meka-submit/MekaSubmitFlowCard';
 import {
   collectGhostCardGalleryImages,
   createGhostCardSpawnIndex,
@@ -495,8 +491,6 @@ interface MessageStreamProps {
   header?: ReactNode;
   /** Host forms share the measured scroll area, outside message virtualization. */
   footer?: ReactNode;
-  mekaSubmitDock?: boolean;
-  mekaHostSubmitEligible?: boolean;
   historyVisibleAfter?: number;
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   /** Active session id — used to reset scroll state on session switch. */
@@ -3454,52 +3448,6 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   );
 });
 
-export function MekaHostSubmitHistoryReceipts({ sessionId }: { sessionId: string }) {
-  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  if (!owner.dataOwnerId) return null;
-  return <MekaHostSubmitScopedReceipts key={JSON.stringify([owner.dataOwnerId, owner.generation, sessionId])}
-    sessionId={sessionId} owner={owner} />;
-}
-
-function MekaHostSubmitScopedReceipts({ sessionId, owner }: { sessionId: string; owner: DataOwnerGeneration }) {
-  const [receipts, setReceipts] = useState<readonly MekaHostSubmitRunView[]>([]);
-  useEffect(() => {
-    const bridge = window.electronAPI?.mekaHostSubmit;
-    if (!bridge) return;
-    // The keyed scope clears rows synchronously. Its cleanup rejects late reads,
-    // including a response from the first visit when switching A → B → A.
-    let active = true;
-    const apply = (runs: readonly MekaHostSubmitRunView[]) => {
-      if (!active || !isDataOwnerGenerationCurrent(owner)) return;
-      const incoming = runs.filter(run => run.sessionId === sessionId && run.receipt
-        && (run.status === 'completed' || run.status === 'cancelled')
-        && isMekaHostSubmitRunId(run.runId) && isMekaHostSubmitRevision(run.revision));
-      if (!incoming.length) return;
-      setReceipts(previous => {
-        const merged = new Map(previous.map(run => [run.runId, run]));
-        let changed = false;
-        for (const run of incoming) {
-          const current = merged.get(run.runId);
-          if (current && run.revision <= current.revision) continue;
-          merged.set(run.runId, run);
-          changed = true;
-        }
-        return changed ? [...merged.values()].sort((a, b) => a.updatedAt - b.updatedAt || a.runId.localeCompare(b.runId)) : previous;
-      });
-    };
-    const unsubscribe = bridge.onUpdated(({ run, ownerStamp }) => {
-      if (isDataOwnerPushStampCurrent(ownerStamp)) apply([run]);
-    });
-    void bridge.receipts?.({ sessionId, ownerGeneration: owner.generation }).then(result => {
-      if (result.ok) apply(result.receipts);
-    }, () => {});
-    return () => { active = false; unsubscribe(); };
-  }, [sessionId, owner]);
-
-  return receipts.map(view => <div key={view.runId} className="mt-3.5">
-    <MekaHostSubmitCard view={view} presentation="receipt" />
-  </div>);
-}
 const NOOP_HISTORY_VIEW_SUBSCRIBE = () => () => undefined;
 const NOOP_HISTORY_VIEW_SNAPSHOT = () => null;
 
@@ -3516,8 +3464,6 @@ export function MessageStream({
   agentKind,
   remoteHostId,
   ownerDeviceId,
-  mekaSubmitDock = false,
-  mekaHostSubmitEligible = false,
   errorProviderDirectory,
   sessionSource,
   canConfigureAutoReview,
@@ -3988,37 +3934,10 @@ export function MessageStream({
     () => (simplifiedBotConversation ? tailReplyClientIds(displayMessages) : undefined),
     [displayMessages, simplifiedBotConversation],
   );
-  // 旧 HTML 卡回执与新流程卡回执分属两条路径；两者都合并进时间线，但渲染组件不同。
-  const mekaSubmitLegacyReceipts = useMemo(
-    () => mekaSubmitDock ? projectMekaSubmitCards(ghostCardSnapshot, sessionId).receipts : [],
-    [ghostCardSnapshot, mekaSubmitDock, sessionId],
-  );
-  const mekaSubmitFlowReceipts = useMemo(
-    () => mekaSubmitDock ? projectMekaSubmitFlows(ghostCardSnapshot, sessionId).receipts : [],
-    [ghostCardSnapshot, mekaSubmitDock, sessionId],
-  );
-  const mekaSubmitFlowReceiptByCallId = useMemo(
-    () => new Map(mekaSubmitFlowReceipts.map(card => [card.callId, card])),
-    [mekaSubmitFlowReceipts],
-  );
-  const mekaSubmitReceiptIds = useMemo(() => new Set([
-    ...mekaSubmitLegacyReceipts.map(card => card.callId),
-    ...mekaSubmitFlowReceipts.map(card => card.callId),
-  ]), [mekaSubmitFlowReceipts, mekaSubmitLegacyReceipts]);
   const allRenderItems = useMemo(() => {
-    const receiptIds = mekaSubmitReceiptIds;
-    const timelineItems = !mekaSubmitDock ? ungroupedRenderItems : ungroupedRenderItems.filter(item => {
-      if (item.type !== 'ghost_card') return true;
-      const entry = ghostCardSnapshot.byCallId.get(item.callId);
-      if (entry?.status !== 'ready' || entry.remote || entry.sessionId !== sessionId) return true;
-      const isMekaSubmit = !!readMekaSubmitCard(entry.html) || !!entry.mekaFlow || !!readMekaFlowMeta(entry.html);
-      if (!isMekaSubmit) return true;
-      // 进行中的流程卡只出现在输入框上方卡位，不在时间线重复；回执留在这里。
-      return receiptIds.has(item.callId);
-    });
     const grouped = insertForkOriginItem(
       workGroupProjection(
-        timelineItems,
+        ungroupedRenderItems,
         isSessionStreaming,
         Boolean(historySnapshot?.ready),
       ),
@@ -4044,36 +3963,7 @@ export function MessageStream({
     pendingMessages,
     messages,
     botTailReplyIds,
-    ghostCardSnapshot,
-    mekaSubmitDock,
-    mekaSubmitReceiptIds,
-    sessionId,
   ]);
-  const detachedMekaSubmitReceipts = useMemo(() => {
-    if (!mekaSubmitLegacyReceipts.length && !mekaSubmitFlowReceipts.length) return [];
-    const rendered = new Set(allRenderItems.flatMap(item => item.type === 'ghost_card' ? [item.callId] : []));
-    // 同一 callId 若同时被两条投影命中，以新流程卡为准（旧 marker 只是宿主兼容追加）。
-    const merged = new Map<string, {
-      callId: string;
-      entry: GhostCardReadyEntry;
-      presentation: { startedAt: number };
-      flow?: MekaFlowView;
-    }>();
-    for (const card of mekaSubmitLegacyReceipts) merged.set(card.callId, card);
-    for (const card of mekaSubmitFlowReceipts) {
-      const legacy = merged.get(card.callId);
-      merged.set(card.callId, {
-        callId: card.callId,
-        entry: card.entry,
-        presentation: legacy?.presentation ?? { startedAt: card.view.cardSeq },
-        flow: card.view,
-      });
-    }
-    return [...merged.values()]
-      .filter(card => !rendered.has(card.callId))
-      .sort((left, right) => left.presentation.startedAt - right.presentation.startedAt ||
-        (left.callId < right.callId ? -1 : left.callId > right.callId ? 1 : 0));
-  }, [allRenderItems, mekaSubmitFlowReceipts, mekaSubmitLegacyReceipts]);
   const renderMetadataItems = renderMetadataProjection(allRenderItems);
   const botContinuationKeys = useMemo(
     () => simplifiedBotConversation ? botTurnContinuations(allRenderItems) : new Set<string>(),
@@ -7625,24 +7515,6 @@ export function MessageStream({
                       const entry = ghostCardSnapshot.byCallId.get(item.callId);
                       if (!entry || entry.status !== 'ready') return null;
                       if (readGhostCardSupersededBy(entry.html)) return null;
-                      const flowReceipt = mekaSubmitFlowReceiptByCallId.get(item.callId);
-                      if (flowReceipt && sessionId) {
-                        return (
-                          <div key={item.key} data-render-item-key={item.key}>
-                            <MekaSubmitFlowCard view={flowReceipt.view} html={flowReceipt.entry.html}
-                              callId={flowReceipt.callId} sessionId={sessionId} presentation="receipt" />
-                          </div>
-                        );
-                      }
-                      const mekaSubmit = mekaSubmitDock && !entry.remote && entry.sessionId === sessionId && readMekaSubmitCard(entry.html);
-                      if (mekaSubmit && sessionId) {
-                        return (
-                          <div key={item.key} data-render-item-key={item.key}>
-                            <GhostToolCard mekaSubmitPresentation="receipt" callId={item.callId} ghostId={entry.ghostId} html={entry.html}
-                              height={entry.height} sessionId={sessionId} />
-                          </div>
-                        );
-                      }
                       // 常态包一层 div(结构稳定,回锚媒体到达时卡片 iframe 不重挂);
                       // 回锚媒体(如 mivo 视频)挂卡正下方,与 tool_media 同款间距。
                       const card = (
@@ -7732,6 +7604,7 @@ export function MessageStream({
                         workingDir={workingDir}
                         sessionId={sessionId}
                         sessionTitle={sessionTitle}
+                        ownerDeviceId={msg.role === 'human_chat' ? ownerDeviceId : undefined}
                         agentKind={agentKind}
                         remoteHostId={remoteHostId}
                         errorProviderDirectory={errorProviderDirectory}
@@ -7846,15 +7719,6 @@ export function MessageStream({
                       ))}
                 </div>
                   )}</MessageViewport>
-                {sessionId && detachedMekaSubmitReceipts.map(({ callId, entry, flow }) => (
-                  <div key={callId} className="mt-3.5">
-                    {flow
-                      ? <MekaSubmitFlowCard view={flow} html={entry.html} callId={callId} sessionId={sessionId} presentation="receipt" />
-                      : <GhostToolCard mekaSubmitPresentation="receipt" callId={callId} ghostId={entry.ghostId} html={entry.html}
-                          height={entry.height} sessionId={sessionId} />}
-                  </div>
-                ))}
-                {mekaHostSubmitEligible && sessionId ? <MekaHostSubmitHistoryReceipts sessionId={sessionId} /> : null}
                 {footer ? (
                   <div className="mt-3.5" data-message-stream-footer>{footer}</div>
                 ) : null}
@@ -7957,6 +7821,68 @@ export function withAssistantAvatar(
   );
 }
 
+function DiscussionMessageRow({ message, sessionId, ownerDeviceId, readOnly }: {
+  message: ChatMessage;
+  sessionId?: string;
+  ownerDeviceId?: string | null;
+  readOnly?: boolean;
+}) {
+  const text = useCollabText();
+  const { t, i18n } = useTranslation();
+  let content: HumanChatContent;
+  try { content = JSON.parse(message.content); } catch { return null; }
+  if (content?.kind === 'mode-changed' && (content.mode === 'agent' || content.mode === 'group')) {
+    return <p className="py-1 text-center text-xs text-muted-foreground">{text(content.mode)}</p>;
+  }
+  if (content?.kind !== 'message' || typeof content.text !== 'string' ||
+      typeof content.author?.displayName !== 'string' || !message.id || !message.createdAt) return null;
+  const { displayName } = content.author;
+  let avatarUrl: string | undefined;
+  if (typeof content.author.avatarUrl === 'string') {
+    try {
+      const parsed = new URL(content.author.avatarUrl);
+      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
+        avatarUrl = parsed.href;
+      }
+    } catch { /* The sender initial is the fallback. */ }
+  }
+  if (readOnly || !sessionId) return (
+    <article className="flex items-start gap-2 py-1.5">
+      {avatarUrl ? <img src={avatarUrl} alt="" className="size-6 shrink-0 rounded-full object-cover" /> :
+        <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs">{Array.from(displayName)[0]}</span>}
+      <div className="min-w-0 space-y-1">
+        <header className="flex items-baseline gap-2 text-xs">
+          <span className="font-medium">{displayName}</span>
+          <time className="text-muted-foreground" dateTime={message.createdAt}
+            title={new Date(message.createdAt).toLocaleString(i18n.language)}>
+            {new Date(message.createdAt).toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit' })}
+          </time>
+        </header>
+        <p className="whitespace-pre-wrap break-words rounded-lg bg-muted px-2.5 py-1.5 text-sm">{content.text}</p>
+      </div>
+    </article>
+  );
+  const forward = async (forwardMessageId: string) => {
+    const payload = { clientId: crypto.randomUUID(), forwardMessageId };
+    const deviceId = ownerDeviceId ?? getStickySessionDeviceId(sessionId);
+    const receipt = deviceId
+      ? await window.electronAPI.deviceLink.invoke(deviceId, SESSION_DISCUSSION_IPC.post, [sessionId, payload]) as SessionDiscussionPostResult
+      : await window.electronAPI.sessionDiscussion.post(sessionId, payload);
+    if (receipt?.kind !== 'queued' || receipt.clientId !== payload.clientId) throw new Error('Invalid discussion forward receipt');
+    if (receipt.contextRequiresRetryAfterRestart) {
+      toast.warning(t('sessionCollab.retryAfterRestart', {
+        defaultValue: i18n.language.startsWith('zh')
+          ? '如果 Cindy 在 AI 开始处理前重启，请重新转发讨论消息。'
+          : 'If Cindy restarts before AI starts, send the discussion request again.',
+      }));
+    }
+  };
+  return <HumanChatBubble message={{
+    id: message.id, role: 'human_chat', text: content.text, createdAt: message.createdAt,
+    sender: { name: displayName, avatarUrl },
+  }} onForwardToAI={forward} />;
+}
+
 const MessageItem = memo(function MessageItem({
   pluginUi,
   message,
@@ -7989,8 +7915,10 @@ const MessageItem = memo(function MessageItem({
   askUserFollowUpEntry,
   askUserSourceTarget,
   onJumpToMessage,
+  ownerDeviceId,
 }: {
   pluginUi: PluginUiMessageCandidates;
+  ownerDeviceId?: string | null;
   message: ChatMessage;
   toolResult?: string;
   workingDir: string;
@@ -8081,6 +8009,8 @@ const MessageItem = memo(function MessageItem({
   // banner 的尾部判定不能忽视它,review P2),但不渲染任何气泡。
   if (message.isSyntheticTrigger) return null;
   switch (message.role) {
+    case 'human_chat':
+      return <DiscussionMessageRow message={message} sessionId={sessionId} ownerDeviceId={ownerDeviceId} readOnly={readOnly} />;
     case 'user':
       return (
         <>

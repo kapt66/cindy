@@ -1,8 +1,7 @@
 /**
- * Meka 注入段的**文本唯一来源**：平台五段里的四段由本文件承载。
+ * Meka 注入段的**文本唯一来源**：平台四段里的三段由本文件承载。
  *
  * 平台注入面（order 见 `mekaInjectionTypes.ts` 的 `MEKA_PROMPT_SEGMENT_ORDER`）：
- * - 55 `meka.submit-intent` —— `mekaSubmitIntentPrompt`（本文件；提交意图 → 宿主原生提交卡）
  * - 60 `meka.role-context` —— `roleContextPrompt`（本文件）
  * - 65 `meka.project-references` —— `mekaProjectReferencesPrompt`（本文件）
  * - 70 `meka.role-prompt` —— 角色 `promptText`，由 `meka-projects/runtimeConfig.ts` 产出，
@@ -31,27 +30,6 @@ export function roleContextPrompt(runtime: MekaRuntimeConfig): string {
     `displayName: ${runtime.roleDisplayName}`,
     '这是当前任务的权威角色绑定。不得根据打开的窗口、缓存文件或其它项目角色推断或替换当前角色。',
     '[/MEKA_ROLE_CONTEXT]',
-  ].join('\n');
-}
-
-/** 提交意图段的 marker（正向断言段落存在、反向断言非 Meka / frozen 路径不在场都用它）。 */
-export const MEKA_SUBMIT_INTENT_MARKER = '[MEKA_SUBMIT_INTENT]';
-
-/**
- * 提交意图段（段 id `meka.submit-intent`，order 55）。
- *
- * 文本固定为七行，与 60 / 65 / 70 同进同出。宿主采集事实并持有提交状态，
- * 用户在提交卡上确认，Agent 只在收到交棒后写入建议。
- */
-export function mekaSubmitIntentPrompt(): string {
-  return [
-    MEKA_SUBMIT_INTENT_MARKER,
-    '用户要求提交、发评审、发 MR、推送或入库时，直接调用宿主工具 meka_submit_open。按需传本轮实际修改的文件路径 touchedFiles，以及 ticketHint、reviewersHint、brief、summary 或 analysis。',
-    '宿主会读取工作区事实和预填提交卡。不要先跑 p4_status 或 git_status 搬运改动 JSON，也不要用 ask_user_question 逐项询问卡片字段。',
-    'meka_submit_open 返回后停下，交给用户在宿主原生一屏提交卡核对并确认。需要查看进度或回执时只调用 meka_submit_status，无需轮询。',
-    '用户点击「让 Agent 帮忙」交棒后，按当前 runId 和 revision 调用 meka_submit_update 写入建议。建议完成后带 resumeToUser: true 交回用户。',
-    '提交确认和执行由用户在宿主上触发。不得替用户确认或执行，不得改走 CLI、p4_submit、git.submit 或旧插件流程。宿主入口不可用时如实告知用户。',
-    '[/MEKA_SUBMIT_INTENT]',
   ].join('\n');
 }
 
@@ -122,7 +100,7 @@ const MEKA_SESSION_PROMPT_TRUNCATED_NOTE = '（会话配置过长，已截断）
  * 与 token 内部空白；只删 token 本身、保留其余文本（不做整行丢弃）。
  */
 const MEKA_PLATFORM_MARKER_TOKEN =
-  /[\[［]\s*\/?\s*MEKA_(?:SESSION_PROMPT|ROLE_CONTEXT|PROJECT_REFERENCES|SUBMIT_INTENT)\s*[\]］]/giu;
+  /[\[［]\s*\/?\s*MEKA_(?:SESSION_PROMPT|ROLE_CONTEXT|PROJECT_REFERENCES)\s*[\]］]/giu;
 
 function neutralizePlatformMarkers(value: string): string {
   return value.replace(MEKA_PLATFORM_MARKER_TOKEN, '');

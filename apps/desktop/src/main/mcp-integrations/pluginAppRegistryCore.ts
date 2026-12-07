@@ -79,6 +79,7 @@ function refreshPluginApps(
         (hasUi ? !hasGhostUiPermission(latest) : !getApprovedGhostHostUi(latest)) ||
         latest.approval.state !== 'approved' ||
         latest.approval.revision !== revision ||
+        JSON.stringify(latest.approvedSessionHeaderActions ?? []) !== JSON.stringify(ghost.approvedSessionHeaderActions ?? []) ||
         path.resolve(latest.dir) !== directory ||
         latestSha256 !== packageSha256
       )
@@ -135,7 +136,7 @@ function refreshPluginApps(
       return config;
     });
     if (host) {
-      const fingerprint = JSON.stringify([revision, packageSha256, directory, hasUi]);
+      const fingerprint = JSON.stringify([revision, packageSha256, directory, hasUi, ghost.approvedSessionHeaderActions]);
       const previous = previousHostEntries.get(instance);
       hostEntries.set(instance, previous?.owner === owner && previous.fingerprint === fingerprint
         ? previous : { ghost, host, config, owner, fingerprint });

@@ -1,4 +1,14 @@
 {
+  "discussion": {
+    "switchToAgent": "Beralih ke Percakapan AI",
+    "switchToGroup": "Beralih ke Obrolan Tim",
+    "switchedToAgent": "Beralih ke Percakapan AI",
+    "switchedToGroup": "Beralih ke Obrolan Tim",
+    "unknownAuthor": "Pengirim tidak dikenal",
+    "modeUnavailable": "Mode obrolan tidak dapat diperiksa. Coba kirim lagi.",
+    "postUnconfirmed": "Pesan ini mungkin sudah masuk ke Obrolan Tim. Lihat percakapan, lalu ketuk Kirim untuk memeriksa pengirimannya lagi.",
+    "textOnly": "Obrolan Tim mendukung pesan teks. Simpan lampiran dalam draf atau beralih ke Percakapan AI."
+  },
   "officialRelayNote": "Berbagi Agent-Net memakai relay yang ditentukan dalam undangan; berbagi versi lama tetap lewat relay resmi {{appName}}.",
   "selfJoin": "Tugas bersama ini kamu buat sendiri, jadi tidak perlu bergabung. Buka dari “Yang kamu bagikan”.",
   "waitingHost": "Menunggu host memproses; kamu tetap bisa mengirim pesan.",

@@ -115,6 +115,7 @@ export type RemoteInvoke = <T = unknown>(
   deviceId: string,
   channel: string,
   args?: unknown[],
+  opts?: { preSend?: () => void },
 ) => Promise<T>;
 
 export interface MobileMakerTransportDeps {
@@ -963,6 +964,7 @@ export interface MobileMakerTransport {
       sessionId: string,
       item: QueuedRemoteMessage,
       opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null },
+      preSend?: () => void,
     ): Promise<InputProjection>;
     compact(sessionId: string): Promise<InputProjection>;
     steer(
@@ -1798,10 +1800,11 @@ export function createMobileMakerTransport({
     input: {
       getProjection: (sessionId) =>
         call("maker:input:get-projection", [sessionId]),
-      enqueue: async (sessionId, item, opts) => {
+      enqueue: async (sessionId, item, opts, preSend) => {
         const expanded = await expandPluginItem(item);
         if (!isCurrent()) throw new Error('Message enqueue superseded');
-        return call("maker:input:enqueue", [sessionId, expanded, opts]);
+        if (!deviceId || !preSend) return call("maker:input:enqueue", [sessionId, expanded, opts]);
+        return invoke(deviceId, "maker:input:enqueue", [sessionId, expanded, opts], { preSend });
       },
       compact: (sessionId) => call("maker:input:compact", [sessionId]),
       steer: async (sessionId, item, opts) => {

@@ -447,6 +447,7 @@ export async function getMessagesForHistory(
   }
 
   const conds = [];
+  conds.push(sql`${messages.role} <> 'human_chat'`);
   if (!params.includeRewound) conds.push(isNull(messages.rewindAt));
   if (sessionIdsToFilter !== null && sessionIdsToFilter.length > 0) {
     conds.push(inArray(messages.sessionId, sessionIdsToFilter));
