@@ -16,7 +16,8 @@
     "./mcpr-plugin-capability": "./src/mcpr-plugin-capability.ts"
   },
   "scripts": {
-    "build": "tsc --noEmit",
+    "build": "tsc --noEmit && node scripts/authorManifest.mjs",
+    "build:author-manifest": "node scripts/authorManifest.mjs --write",
     "test": "vitest run"
   },
   "license": "Apache-2.0",

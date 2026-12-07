@@ -27,6 +27,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { fetchJsonWithTimeout, downloadToFileWithTimeout, createDownloadProgressLogger } from '../shared/fetch-with-timeout.mjs';
@@ -98,14 +99,32 @@ function readCachedVersion() {
   return readCache()?.version || null;
 }
 
-/** 读整份 pin 缓存（`tools/codex/latest.json`）；缺失/损坏返回 null。 */
 function readCache() {
-  if (!fs.existsSync(CACHE_FILE)) return null;
   try {
     return JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
   } catch {
     return null;
   }
+}
+
+/** Fail closed when mutable GitHub release metadata no longer matches the reviewed pin. */
+export function assertPinnedRuntimeAsset(cache, meta, version, platformKey, assetName, { requireSize = true } = {}) {
+  if (!cache || cache.version !== version) {
+    throw new Error(`Codex runtime pin missing for ${platformKey}@${version}`);
+  }
+  const pin = cache.runtimeAssets?.[platformKey];
+  const asset = (meta.assets || []).find((candidate) => candidate.name === assetName);
+  const liveSha256 = normalizeExpectedSha256(asset?.digest);
+  if (!pin || !asset || !liveSha256 || liveSha256 !== pin.sha256) {
+    throw new Error(`Codex runtime asset digest does not match pin for ${platformKey}@${version}`);
+  }
+  if (asset.browser_download_url !== pin.url) {
+    throw new Error(`Codex runtime asset URL does not match pin for ${platformKey}@${version}`);
+  }
+  if (pin.size != null && (requireSize || asset.size != null) && asset.size !== pin.size) {
+    throw new Error(`Codex runtime asset size does not match pin for ${platformKey}@${version}`);
+  }
+  return asset;
 }
 
 function runtimeAssetPins(meta, version) {
@@ -171,12 +190,20 @@ function targetsExist(version, targets) {
 async function extractTarGz(archivePath, destDir) {
   // 把 archive 通过 stdin 喂给 tar，并用 cwd 切到 destDir——避开 GNU tar 在 Windows 上
   // 把含冒号的路径（如 "C:\..."、"E:\..."）误判为远程主机的坑。tar 在 Win10+ / macOS 都自带。
-  return new Promise((resolve, reject) => {
-    const child = spawn('tar', ['-xzf', '-'], { cwd: destDir, stdio: ['pipe', 'inherit', 'inherit'] });
-    child.on('error', reject);
-    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`tar exited with code ${code}`))));
-    fs.createReadStream(archivePath).pipe(child.stdin);
+  const child = spawn('tar', ['-xzf', '-'], { cwd: destDir, stdio: ['pipe', 'inherit', 'inherit'] });
+  const exit = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code) => (code === 0 ? resolve() : reject(new Error(`tar exited with code ${code}`))));
   });
+  // tar 提前退出时 stdin 会 EPIPE；走 pipeline 让错误变成 reject，而不是打崩调用进程。
+  const input = pipeline(fs.createReadStream(archivePath), child.stdin);
+  try {
+    await Promise.all([input, exit]);
+  } catch (error) {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await Promise.allSettled([input, exit]);
+    throw error;
+  }
 }
 
 /**
@@ -333,28 +360,38 @@ export function readPinnedVersion() {
  * pin 直链（未认证 api.github.com 只有 60 次/小时/IP；内容仍由 pin 的 sha256 强制校验）。
  * 导出以便单测注入 fetchMeta。
  */
-export async function resolveCodexInstallMeta({ version, platformKey, entry, fetchMeta = fetchReleaseMeta, warn }) {
+export async function resolveCodexInstallMeta({
+  version,
+  platformKey,
+  entry,
+  fetchMeta = fetchReleaseMeta,
+  warn,
+  verifyAllPlatforms = false,
+}) {
+  const cache = readCache();
+  if (cache?.version !== version) {
+    throw new Error(`Codex runtime pin missing for ${platformKey}@${version}`);
+  }
   return resolveInstallReleaseMeta({
     fetchLiveMeta: () => fetchMeta(`rust-v${version}`),
     assertPinned: (meta) => {
-      const asset = (meta.assets || []).find((candidate) => candidate.name === entry.asset);
-      const liveSha256 = normalizeExpectedSha256(asset?.digest);
-      const pin = readCache()?.runtimeAssets?.[platformKey];
-      if (!pin || !asset || !liveSha256 || liveSha256 !== pin.sha256) {
-        throw new Error(`Codex runtime asset digest does not match pin for ${platformKey}@${version}`);
-      }
-      if (asset.browser_download_url !== pin.url) {
-        throw new Error(`Codex runtime asset URL does not match pin for ${platformKey}@${version}`);
+      if (verifyAllPlatforms) {
+        for (const { key, asset } of PLATFORMS) {
+          assertPinnedRuntimeAsset(cache, meta, version, key, asset);
+        }
+      } else {
+        assertPinnedRuntimeAsset(cache, meta, version, platformKey, entry.asset, { requireSize: false });
       }
     },
-    pinnedMeta: () => ({
-      assets: [
-        pinnedAssetDescriptor(readCache(), platformKey, {
-          assetName: entry.asset,
+    pinnedMeta: () => {
+      const platforms = verifyAllPlatforms ? PLATFORMS : [{ key: platformKey, asset: entry.asset }];
+      return {
+        assets: platforms.map(({ key, asset }) => pinnedAssetDescriptor(cache, key, {
+          assetName: asset,
           label: `codex ${version}`,
-        }),
-      ],
-    }),
+        })),
+      };
+    },
     warn,
   });
 }
@@ -362,9 +399,8 @@ export async function resolveCodexInstallMeta({ version, platformKey, entry, fet
 export async function ensurePlatform({ version, platformKey, force = false }) {
   const entry = PLATFORMS.find((p) => p.key === platformKey);
   if (!entry) throw new Error(`Unknown platform key for codex: ${platformKey}`);
-  const { meta } = await resolveCodexInstallMeta({ version, platformKey, entry });
-  // install 链路（ensure-agent-binaries）有 CDN 兜底，开启吞吐守卫尽早切换
-  await downloadAsset(meta, version, platformKey, entry.asset, entry.binFile, { force, throughputGuard: true });
+  const { meta } = await resolveCodexInstallMeta({ version, platformKey, entry, verifyAllPlatforms: true });
+  await downloadAsset(meta, version, platformKey, entry.asset, entry.binFile, { force });
   promoteOnePlatform(version, platformKey, entry.binFile);
 }
 

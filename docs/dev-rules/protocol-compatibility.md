@@ -1,150 +1,51 @@
 # 跨端协议兼容
 
-> **状态**：权威开发规则（authoritative）
-> **读取时机**：修改插件分发来源边界、device-link 协议／relay／隧道 payload／IPC
-> allowlist，或任何改动客户端与服务端之间 wire protocol 的地方之前；Device Link 改动同时读「自建中转同步维护」
+> **读取时机**：修改 `packages/{device-link*,*-protocol}/**` 或跨端 wire payload / allowlist 之前
 > **适用路径**：`packages/{device-link*,*-protocol}/**`、`apps/{desktop/src/main,mobile/src}/device-link/**`
 
-客户端与服务端分别维护本仓所需的 wire Bean、validator、parser 与 builder，不共享代码仓库
-或发布节奏。真正危险的是单端改变既有 wire 语义，或在不兼容变更中缺少协同；这类问题在
-单仓 typecheck／单测里发现不了，只有真实连接时才暴露。device-link 的运行时约束另见
-[`remote-and-mobile-adaptation.md`](remote-and-mobile-adaptation.md)。
+- 客户端与服务端独立发布、不共享代码仓。新增字段必须 append-only 且带旧端降级；不兼容变更须声明升级窗口并同步两端校验器与 fixture。
+- Ghost manifest（`packages/plugin-protocol/src/manifest.ts` 与 `apps/desktop/src/shared/ghost.ts`）必须保留未知扩展字段/能力动作不拒绝，仅校验已知结构与安全路径；客户端不含内置插件种子。
+- **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
+- **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
-> **增量适用原则**：wire protocol 兼容对所有跨端改动生效，不因是小改而豁免。
+## 本机应用使用远程 ACP 插件引擎
 
-## 本页与协议记录的分工
+- `maker:remote-agent:v1` 沿用原有版本和 `open` 请求结构。同账号控制端要同时确认 `caps.pluginEngineLocalApplication === true`，以及 `maker:list-plugin-engines` 或 `maker:model-catalog:read` 返回的对应 `providerId` 项有 `hostToolsOnly === true`。旧宿主或旧插件缺少字段时，该引擎不出现在本机应用候选项里。普通远程任务继续使用原有发现条件。
+- 以 `agentKind: 'acp'` 打开，传入精确的 `options.providerId`、`virtualWorkspace: true`、`options.localApplication: { mcpName, hostToolsOnly: true, storageKey }`，以及 `mcpServers: [mcpName]`。控制端在反向 `/mcp/<mcpName>` 提供工具。按原协议生成 `storageKey`（64 位小写十六进制字符串）。宿主按控制端、应用及引擎派生历史目录。跨账号分享、组分配与中转不支持此模式。
+- 宿主对不支持的运行方式返回 `REMOTE_AGENT_UNSUPPORTED`，对额外或不匹配的 MCP 名称返回 `REMOTE_AGENT_INVALID`，对未开放的来源或模型返回 `REMOTE_AGENT_PROVIDER_NOT_ALLOWED`。启动确认与运行中工具越界的错误分别为 `ACP_HOST_TOOLS_ONLY_UNCONFIRMED` 和 `ACP_HOST_TOOLS_ONLY_VIOLATION`。
 
-本页只放动手前必须知道、对所有跨端改动都成立的规则：事实来源、协议演进、插件来源、
-Ghost manifest、自建中转同步维护与 Review 清单。每项具体能力的协议约定（字段、channel、
-旧端降级、发布顺序、实现与回归入口）各占一个文件，放在
-[`protocol-compatibility/`](protocol-compatibility/) 目录。
+## 消息来源定位
 
-- **改动前**：读完本页，再按能力名、channel、字段或包名在目录内检索，读命中的记录：
-  `grep -rl '<关键词>' docs/dev-rules/protocol-compatibility/`。列出全部记录的标题：
-  `grep -rm1 '^# ' docs/dev-rules/protocol-compatibility/`。
-- **新增记录**：在目录内新建 `<领域>-<主题>.md`（小写英文、数字与连字符；同一领域沿用已有
-  前缀，如 `remote-desktop-`、`provider-group-`、`plugin-`），一级标题写能力名，正文沿用现有
-  记录的写法。延续已有能力时改原文件，不另起一份。
-- **不往本页追加逐项记录**：每个协议任务都要先读完本页，逐项记录写进来会把通用规则埋掉。
-  `pnpm check:dev-docs` 检查本页体积与记录文件的格式。
+- 任务来源锚点 `senderMessageClientId`、`createdBySession.messageClientId` 和群聊来源的 `messageId` / `threadRootId` 均为可选字段。宿主只选发送侧可见对话中的消息；向共享任务访客脱敏时不保留任务来源锚点。缺失或无效时仍可打开有权访问的来源任务或群聊。
+- Orca 远端 Worker 的主动回报可在既有 `…:bridge` 请求携带 `senderMessageClientId`。自动回报只从已有历史读取中取匹配的可见输入；`reportedInputClientIds` 只用于结算，不作定位兜底。旧客户端忽略新字段，不新增通道、网络往返、relay 帧或数据库迁移。
 
-## 事实来源
+## 任务重试进度
 
-| 内容                     | 权威来源                                                                                                                                                                                   |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| hook 双工任务协议        | 客户端 `packages/slack-hook-protocol`；服务端仓同名本地 package，desktop hook-control 与 slack／telegram／x hook server 分别消费本仓实现                                                   |
-| device-link relay 层定义 | 客户端 `packages/device-link-protocol`；服务端仓同名本地 package，客户端重连、IPC allowlist、隧道 payload 在 `packages/device-link`                                                        |
-| Plugin 交付与 manifest   | 客户端 `packages/plugin-protocol`；服务端仓同名本地 package，desktop、`packages/cindy-tools` 与 plugin-server 分别消费本仓实现                                                             |
-| 模型目录                 | 客户端由 `packages/model-providers/src/modelAccessBean.ts` 与 `modelAccessValidator.ts` 维护；model-access-server 在服务端仓维护对应 Bean／validator，双方只共享稳定 wire 语义，不共享实现 |
-| Skill Hub                | Desktop 的 `apps/desktop/src/main/skillhub` 与 `shared/skillhubCatalog.ts`；服务端仓 `packages/skill-hub-protocol` 与 `cindy-skill-hub-server`                                             |
-| 插件来源                 | 客户端不预装插件；一律通过 SkillHub 或用户手动安装 `.cindy` 包                                                                                                                             |
+- `autoResumePending` 和 `autoResumeInfo` 可带 `recoveryAction`（`retry`、`retry-source`、`switch-source`）。旧控制端忽略该字段，新控制端在字段缺省或未知时沿用原提示。引擎继续用非终止 `maker:event` 错误的 `willRetry` 和可选的 `retryAttempt/maxRetries`。仅用于展示的 `retryProgressOnly` 不消耗渠道外层预算。自建中转经原通道透传。
 
-## 1. 两仓本地协议演进
+## 暂停队列恢复
 
-- 两仓同名协议 package 是各自消费者的本地实现，不允许跨仓源码 import、Git submodule 或
-  运行时共享依赖。客户端重连、IPC allowlist 与隧道 payload 留在
-  `packages/device-link`，不在客户端另造一套协议。
-- append-only、带旧端降级路径的兼容变更允许客户端和服务端分阶段升级；只有实际使用新
-  字段、消息或校验能力的消费仓需要发布。
-- 不兼容 wire 变更、device-link 新增 relay kind 等必须声明升级窗口，并协调所有相关
-  消费方；不能把“两仓独立发布”误读成允许单端改变既有字段语义。
-- 改动一端协议实现时必须核对另一端同名实现和消费者。需要相同约束的 parser／validator
-  应在两仓分别落地，并用相同的有效／无效 fixture 覆盖边界。
-- 新业务域的契约优先放进所属业务仓库；不要建立新的公共协议仓来重新引入发布耦合。
+- `maker:input:resume` 沿用原通道，追加可选的 `options.resumeExecution`。Desktop 仅在显式传 `true` 且不属于共享任务协作者时解除任务暂停；Node Host 保留无参数的旧行为，传 `false` 时只恢复队列，不释放任务暂停或延迟交互。
+- 新客户端补交回答时，若入队回执已包含 `execution-pause`，不发送恢复请求，兼容忽略新选项的旧宿主；否则发送 `resumeExecution: false`，由支持该选项的宿主在提交时保留随后加上的任务暂停。不新增通道或往返。
 
-## 2. 插件来源
+## 跨电脑任务窗口与退出智能路由
 
-- 客户端不包含内建插件种子，不在安装包中预置插件，启动期也没有播种
-  （provisioning）逻辑。
-- 插件运行时保留，用户通过 SkillHub 或手动安装 `.cindy` 包；没有任何插件时启动和
-  开发不应因此失败。
-- 不要重新引入预装／播种机制或私有种子 submodule；需要推荐插件时走 SkillHub 的
-  分发与用户主动安装流程。
-- 开发或个人构建仍可在本地 `apps/desktop/resources/builtin-ghosts` 放种子测试未发布的插件
-  （安装包不带）；与同名商店安装按版本取新，规则见
-  [插件安全 §3.1](plugin-security-and-authoring.md#31-安装与自动更新)。
+- `DL_SESSION_HANDOFF_CHANNEL` 追加 `get-context-window` / `set-context-window` 动作（`window` 为 `default`、`max` 或整数 tokens），接收端在 `task-action-capability` 申报 `sessionControlContextWindow: 1`；`set-runtime` 的 `patch.modelGroup` 可为 `null`（退出智能路由，必须单独提交），接收端申报 `sessionControlModelGroupDetach: 1`。
+- 控制端先探测能力位：旧端缺位时返回 `REMOTE_UNSUPPORTED`，不发送写入、不降级成别的操作。写入在途失败返回 `REMOTE_RESULT_UNKNOWN`，不自动重发。Desktop 与 Node Host 都接入两项能力。
 
-## 3. Ghost manifest 与 Cindy 专属界面能力
+## filePeer 图片预览缩略图
 
-- [插件授权目录与文件操作](protocol-compatibility/plugin-authorized-files.md)
-- [插件宿主工具的平台服务](protocol-compatibility/plugin-host-tools-platform.md)
-- [插件宿主工具组声明与请求通道](protocol-compatibility/plugin-host-tools-declaration-and-request.md)
-- [插件历史查询与任务目录](protocol-compatibility/plugin-history-query-and-session-list.md)
-- [插件删除任务的控制工具](protocol-compatibility/plugin-control-delete-session.md)
-- [插件的任务分叉与回退](protocol-compatibility/plugin-control-fork-and-rewind.md)
-- [插件读取与设置会话运行时权限模式](protocol-compatibility/plugin-session-runtime-permission-mode.md)
-- [插件作为会话交接地发送方](protocol-compatibility/plugin-session-handoff-plugin-sender.md)
-- [插件事件订阅](protocol-compatibility/plugin-event-subscriptions.md)
-- [插件读取会话附件](protocol-compatibility/plugin-attachment-read.md)
+- `device-link:file-peer` 的 `open` 请求追加可选字段 `preview?: { maxWidth?: number; format?: 'webp' }`（`maxWidth` 限幅 `128..1600`，默认 `1024`；`format` 仅接受 `'webp'`）。未知或非法 `preview` 字段忽略并平滑降级为返回原文件，绝不拒绝请求；携带 `range` 时忽略 `preview`。
+- `open` 响应追加可选字段 `preview?: true`（仅在实际返回转码后的 WebP 预览字节时设置），其 `size` 与 `mimeType`（`image/webp`）严格匹配实际预览字节且省略原文件 `version`；静态光栅图以外（GIF / SVG / 音视频 / 普通文件）、小图（`≤ 16 KiB`）、`sharp` 不可用/失败/超时或转码结果不小于原图时自动回退原文件且不带 `preview: true`。
+- 旧被控端忽略 `open.preview` 照常返回原文件，新控制端正常解码渲染；旧控制端不发送 `preview`，新被控端行为不变。移动端仅在聊天内联图片预览路径传 `preview`，全屏原图/保存/分享/文件下载不传 `preview`，且本地预览缓存与原图缓存严格分键隔离。自建中转（`@cindy/device-link-relay`）经原通道透传，无需修改中转帧格式。
 
-- `ghost.json` 的跨消费者字段、v2 兼容映射与枚举属于 Ghost manifest 协议，客户端正本位于
-  `packages/plugin-protocol/src/manifest.ts`；Desktop 在
-  `apps/desktop/src/shared/ghost.ts` 维护运行时 validator。除明确登记的 Desktop-only
-  能力外，两份实现及相同的有效／无效 fixture 必须同步，作者契约同时写入
-  `FORGE_GUIDE`。
-- `mainView` 是通用的 Cindy Host 界面能力，不是 `xd-sites` 专用 API；v2 的 `main-view`
-  只保留输入兼容。协议中不出现 `xd-sites` 的端点、OIDC 流程或业务模型。具体插件可通过
-  其它已声明且经运行时守门的能力调用自己的服务，基座只负责声明校验、导航和沙箱承载。
-- `mainView.icon` 是主视图入口的 Host 系统图标枚举，只作用于该入口；根级 `icon` 仍是插件
-  品牌图片协议。字段白名单、默认回退与完整枚举见 `FORGE_GUIDE` §4.20，不能用图片路径或
-  未声明别名绕过枚举。
-- Plugin Market、仓库 CI 与 Desktop 不得用当前 Host 能力清单拒绝未知扩展字段、
-  能力动作或订阅事件；未知声明保留为数据，由实际运行客户端决定是否支持。
-  已知字段形状、安全路径和整体协议格式仍须校验。新增能力不要求发布入口先登记；
-  只有改变既有字段结构或安全语义时才需要协调协议升级。
-- 插件必须检测接口并处理不支持响应，局部降级或提示升级。`minCindyVersion` 不能替代
-  这些处理：手动导入、旧版或其它安装渠道仍可能将包交给不适配客户端。
+## 新建任务自定义路由默认同步
 
-## 自建中转同步维护
+- `maker:get-new-maker-defaults` 与 `maker:new-maker-draft:changed` 追加可选根字段 `selectedModelGroup?: { type: 'route'; id: string } | null`（仅本机自定义路由，排除 `src:` / `auto:` 与跨机路由；缓存就绪且未选时为 `null`，旧端缺省为 `undefined`）。
+- `maker:apply-new-maker-draft-pref` 追加可选 `modelGroup?: { type: 'route'; id: string } | null`（仅 `active: true` 且无 `taskProviderId` 时有效，支持独立写入 `{ active: true, modelGroup }` 或随内置选模一并清除 `modelGroup: null`）。旧主机忽略未知字段或以 `INVALID_PARAMS` 拒绝独立写入，手机端保留本地按设备持久化兜底；自建中转经原通道透传，无需改动。
 
-## Meka 渠道的详情 `oidc-token` scope 口径（客户端本地解析，无 wire 变更，2026-11-17）
+## Meka 兼容边界
 
-`packages/plugin-protocol` 的 `parseGetPluginResponse(value, options)` 新增**可选**
-`MekaPluginDetailParseOptions.oidcTokenScope?: 'organization-only' | 'meka-internal'`。
-缺省或 `'organization-only'` 保持今天的行为（manifest 声明 `oidc-token` 的详情只允许
-organization scope）；只有桌面 Meka 渠道的 `MekaPluginMarketApi` 显式传
-`'meka-internal'` 才放行 `scope: public | personal` 的详情——MCPRouter Meka 注册表的
-可见性只有 `private / public / shared`，投影到本协议永远到不了 organization。
-`parseListPluginsResponse` 的 summary 解析不做这项检查，也不新增检查；Cindy 渠道
-（`PluginMarketApi` / 默认 fetcher）保持严格。该选项只跳过 scope 那一条 throw，manifest
-结构、namespace 一致性和展示字段一致性照旧校验。不新增请求/响应字段、请求头、错误码
-或 `schemaVersion`，服务端与旧客户端行为不变，跨仓影响仅 Cindy 客户端解析层。
-Host 是否签发企业 JWT 是 Host 本地判定，正本见 `plugin-security-and-authoring.md` 的
-`oidc-token` 节；Meka 私有差异登记见 `migrations/xdmaker-meka-to-cindy.md` §6.69。
-
-**硬性要求：凡 Device Link 的改动会影响自建中转，必须在同一次改动中完成必要的同步适配、
-兼容处理与验证。缺少这些内容视为未完成，不得只完成官方中转路径后把自建中转留到后续。**
-
-- **触发范围**：共享客户端与协议（`packages/device-link`、`packages/device-link-protocol`）、
-  relay 的握手／帧路由／顶层字段／能力协商、鉴权与设备签名、设备／媒体／ICE 接口，以及
-  Desktop、Mobile 的连接恢复与中转路由。判断以实际行为影响为准，不以修改文件的位置为准。
-- **一起适配**：修改前核对共享客户端、自建中转内核（`packages/device-link-relay`）及两端接入代码。
-  需要调整的实现、测试和协议说明必须一起更新；能由已有通用转发或共享客户端直接支持的，
-  不要求制造无意义的服务端改动，但必须说明为何无需修改并提供验证结果。
-- **一起验证**：影响通信兼容或恢复行为时，必须运行共享客户端测试、自建中转测试，以及
-  `pnpm --filter @cindy/device-link-relay run interop`，验证当前生产客户端与真实自建中转的
-  加入、签名通信和重连。涉及设备、媒体等未被该互通场景覆盖的接口时，补充对应定向验证。
-  官方中转测试或本地 fixture 通过，不能替代自建中转互通结果。
-- **照顾已部署版本**：服务器上的自建中转不会随客户端自动更新。新增能力遵循可选字段与能力协商，
-  核对新客户端连接旧中转时的行为；需要更新中转程序时同步维护 `RELAY_VERSION`、分发构建与
-  升级入口。不兼容变化必须明确支持的版本、升级路径和旧端处理，不能只在两端同时更新时可用。
-- **交付说明**：PR／交付中写明自建中转的影响、同步修改位置及实际验证结果。若只是官方服务内部
-  扩容、数据库或监控调整，或已有通用转发足够支持本次变化，可以写明无需同步修改的具体依据；
-  不得仅写「不涉及」或假定官方与自建中转会自动保持一致。
-
-## Review 清单
-
-1. 改动是否触及跨端 wire protocol？是兼容独立升级，还是需要协调窗口的不兼容变更？
-2. 两仓本地协议实现是否保持兼容，旧端降级行为与分阶段发布顺序是否明确？
-3. 是否把本可归属业务仓的代码放进协议 package，扩大了不必要的耦合面？
-4. 客户端是否在 `packages/device-link` 之外另造了协议或绕过 relay 层定义？
-5. 插件能力是否通过 `.cindy` 包和 SkillHub／手动安装分发，而不是重新引入预装、播种或
-   绕过插件权限边界？
-6. 修改 Ghost manifest 时，协议正本、Desktop 镜像、`FORGE_GUIDE` 与相关测试是否同步？
-   若服务端严格校验该字段／枚举，发布顺序是否已协调？
-
-协议改动按 [`desktop-development.md`](desktop-development.md) 跑相关测试，并与服务端确认
-兼容。
-
-
-普通 IM 提问的增量协议见 [IM 问题卡](protocol-compatibility/im-question-cards.md)。
+- Meka 市场详情专用本地解析选项 `oidcTokenScope: 'meka-internal'` 接受 `public`／`personal` 的 `oidc-token` manifest。默认和 Cindy 市场详情维持 organization 限制，其他校验、摘要及 wire 字段不变。签发仍按[宿主凭证规则](plugin-security-and-authoring.md#meka-插件边界)独立裁决。
+- 手机和 Desktop 的已有任务选模 resolve 可带 `existingSession: true` 及 `sessionId`。新版宿主以真实任务记录确定远端主机和当前 Harness，保存前再次复核；旧宿主忽略 `sessionId` 并按已有 `sshHostId` 兼容过滤。
+- PSB 和 MCPRouter 远程任务各按现有传输类别和鉴权处理，详见 [PSB 远程任务传输](psb-remote-session-transport.md)和 [MCPRouter 任务路由](mcpr-remote-session-routing.md)。

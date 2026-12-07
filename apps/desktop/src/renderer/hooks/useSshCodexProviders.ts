@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ProviderView } from '@cindy/model-providers';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { asSshRemoteHostId, type SshRemoteHostId } from '@/lib/remoteCodexModelHost';
+import { classifySshCodexReadinessError, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
 
 const EMPTY: ProviderView[] = [];
 
@@ -24,22 +25,24 @@ export function useSshCodexProviders(hostId?: SshRemoteHostId | null) {
   const owner = getDataOwnerGeneration();
   const key = JSON.stringify([sshHostId, owner.dataOwnerId, owner.generation]);
   const sequence = useRef(0);
-  const [state, setState] = useState<{ key: string; providers: ProviderView[]; status: 'loading' | 'error' | 'ready' }>({
+  const disconnectRevision = useRef(0);
+  const [state, setState] = useState<Omit<SshCodexCatalog, 'refresh'> & { key: string }>({
     key: '', providers: EMPTY, status: 'loading',
   });
   const refresh = useCallback(async () => {
     if (!sshHostId) return false;
     const request = ++sequence.current;
     const requestOwner = getDataOwnerGeneration();
+    const revision = disconnectRevision.current;
     setState({ key, providers: EMPTY, status: 'loading' });
     return window.electronAPI.remoteSsh.listCodexModels(sshHostId).then((providers) => {
-      if (sequence.current === request && isDataOwnerGenerationCurrent(requestOwner)) {
-        setState({ key, providers, status: 'ready' });
-      }
+      if (sequence.current !== request || !isDataOwnerGenerationCurrent(requestOwner) ||
+          disconnectRevision.current !== revision) return false;
+      setState({ key, providers, status: 'ready' });
       return true;
-    }).catch(() => {
+    }).catch(error => {
       if (sequence.current === request && isDataOwnerGenerationCurrent(requestOwner)) {
-        setState({ key, providers: EMPTY, status: 'error' });
+        setState({ key, providers: EMPTY, status: 'error', readinessError: classifySshCodexReadinessError(error) });
       }
       return false;
     });
@@ -64,8 +67,11 @@ export function useSshCodexProviders(hostId?: SshRemoteHostId | null) {
       }
       else {
         wasReady = false;
-        ++sequence.current;
-        setState({ key, providers: EMPTY, status: 'error' });
+        // A transport failure can publish status before its typed IPC
+        // rejection arrives. Invalidate models and keep that rejection usable.
+        ++disconnectRevision.current;
+        setState(previous => previous.key === key && previous.status === 'error'
+          ? previous : { key, providers: EMPTY, status: 'error' });
       }
     });
     return () => { disposed = true; ++sequence.current; stop(); };
@@ -80,6 +86,7 @@ export function useSshCodexProviders(hostId?: SshRemoteHostId | null) {
   return {
     providers: state.key === key ? state.providers : EMPTY,
     status: state.key === key ? state.status : 'loading' as const,
+    readinessError: state.key === key ? state.readinessError : undefined,
     refresh: retry,
   };
 }

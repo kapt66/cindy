@@ -198,9 +198,12 @@ test('while a desktop uses the profile, reading the Codex state does not reconci
     return out;
   };
   const before = snapshot();
+  const sharedLoginBefore = fs.readFileSync(systemAuth);
   // auth-state, then status: both read the state without options.
   await auth.getState();
+  assert.deepEqual(fs.readFileSync(systemAuth), sharedLoginBefore);
   await auth.getState();
+  assert.deepEqual(fs.readFileSync(systemAuth), sharedLoginBefore);
   assert.equal(reconciles, 0, 'no reconciliation while held');
   assert.deepEqual(snapshot(), before, 'nothing under the profile changed');
   assert.equal(isNativeProviderAuthBound('openai'), false, 'the login was not bound to the account');
@@ -503,7 +506,7 @@ async function productionRuntime(t, ownerId) {
   t.after(() => config.close());
   modelAccess = createHostModelAccess({ ownerId, region: 'global', readKey: () => config.builtinStore.get('xd'),
     writeKey: value => config.builtinStore.set('xd', value), request: async () => ({ endpoint: 'http://127.0.0.1:9', apiKey: 'synthetic-gateway-key' }),
-    onKeyChanged: () => {}, publish: () => {} });
+    onKeyChanged: () => {}, publish: () => {}, isProfileHeld: () => false, profileHoldGeneration: () => 0 });
   await modelAccess.start();
   t.after(() => modelAccess.close());
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });

@@ -1,3 +1,4 @@
+import { readOrcaWorkerModelIdentity } from '@cindy/device-link';
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
@@ -12,13 +13,24 @@ import { isActiveWorkerStatus, type OrcaWorkerStatus } from '../../../../shared/
 
 const log = createLogger('workerProjectionStore');
 
+export interface WorkerBotIdentity {
+  id: string;
+  name: string;
+  avatar: string;
+  avatarColor: string;
+}
+
 export interface WorkerInfo {
   workerId: string;
   sessionId: string;
   role: string;
+  /** Companion identity when this Worker is backed by a teammate. */
+  bot?: WorkerBotIdentity;
   /** 'acp' = 插件引擎 Worker(docs/plans/acp-plugin-bridge.md)；providerId 指出是哪一个引擎。 */
   agent: 'claude-code' | 'codex' | 'pi' | 'acp';
+  /** Current provider identity; absent when the task host cannot supply it. */
   providerId?: string;
+  modelGroupRouteName?: string;
   model: string;
   effort: string | null;
   label: string | null;
@@ -192,27 +204,47 @@ function getEntry(leadSessionId: string): LeadEntry {
   return entry;
 }
 
+function mapWorkerBot(raw: unknown): WorkerBotIdentity | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.id !== 'string' || !value.id || typeof value.name !== 'string' || !value.name) {
+    return undefined;
+  }
+  return {
+    id: value.id,
+    name: value.name,
+    avatar: typeof value.avatar === 'string' ? value.avatar : '🤖',
+    avatarColor: typeof value.avatarColor === 'string' ? value.avatarColor : 'violet',
+  };
+}
+
 function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   const session = raw.session as Record<string, unknown> | undefined;
+  const identity = readOrcaWorkerModelIdentity(raw.modelIdentity);
+  const model = identity ?? session;
+  const bot = mapWorkerBot(raw.bot);
   return {
     workerId: raw.id as string,
     sessionId: raw.sessionId as string,
     role: (raw.role as string) ?? 'developer',
+    ...(bot ? { bot } : {}),
     agent:
-      session?.agentKind === 'codex' ? 'codex'
-        : session?.agentKind === 'pi' ? 'pi'
-          : session?.agentKind === 'acp' ? 'acp' : 'claude-code',
-    ...(session?.agentKind === 'acp' && typeof session.providerId === 'string'
-      ? { providerId: session.providerId }
+      model?.agentKind === 'codex' ? 'codex'
+        : model?.agentKind === 'pi' ? 'pi'
+          : model?.agentKind === 'acp' ? 'acp' : 'claude-code',
+    ...(typeof model?.providerId === 'string'
+      ? { providerId: model.providerId }
       : {}),
-    model: (session?.model as string) ?? 'claude-sonnet-4-6',
-    effort: (session?.effort as string | null) ?? null,
+    ...(typeof model?.modelGroupRouteName === 'string' && model.modelGroupRouteName
+      ? { modelGroupRouteName: model.modelGroupRouteName } : {}),
+    model: (model?.model as string) ?? 'claude-sonnet-4-6',
+    effort: (model?.effort as string | null) ?? null,
     label: (raw.label as string | null) ?? null,
     status: (raw.status as WorkerInfo['status']) ?? 'idle',
     focused: (raw.focused as boolean) ?? false,
     idleSince: (raw.idleSince as string | null) ?? null,
-    ...(typeof session?.agentDeviceId === 'string' && session.agentDeviceId
-      ? { agentDeviceId: session.agentDeviceId }
+    ...(typeof model?.agentDeviceId === 'string' && model.agentDeviceId
+      ? { agentDeviceId: model.agentDeviceId }
       : {}),
     ...(mapExecutionDevice(raw.executionDevice)
       ? { executionDevice: mapExecutionDevice(raw.executionDevice) }
@@ -553,7 +585,7 @@ export function retainWorkerProjection(leadSessionId: string | undefined): () =>
   const entry = getEntry(leadSessionId);
   entry.ownerCount += 1;
   if (entry.ownerCount === 1) {
-    entry.unsubscribe = subscribeOrcaWorkerChanged(leadSessionId, () => invalidateLead(leadSessionId));
+    entry.unsubscribe = subscribeOrcaWorkerChanged(leadSessionId, () => invalidateLead(leadSessionId), sessionId => entry.snapshot.workers.some(worker => !worker.executionDevice && worker.sessionId === sessionId));
     void requestWorkersProjection(leadSessionId);
   }
   return () => {
@@ -779,7 +811,7 @@ export function clearWorkerProjectionStore(leadSessionId?: string): void {
     emitEntry(entry);
 
     if (entry.ownerCount > 0) {
-      entry.unsubscribe = subscribeOrcaWorkerChanged(id, () => invalidateLead(id));
+      entry.unsubscribe = subscribeOrcaWorkerChanged(id, () => invalidateLead(id), sessionId => entry.snapshot.workers.some(worker => !worker.executionDevice && worker.sessionId === sessionId));
       void requestWorkersProjection(id);
     } else if (entry.listeners.size === 0) {
       entries.delete(id);

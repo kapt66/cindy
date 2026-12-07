@@ -57,6 +57,8 @@ export const COMPANION_IMPORT_ERROR_CODES = [
   'SOURCE_DATABASE_DRIVER_UNAVAILABLE',
   'SOURCE_DATABASE_TOO_LARGE',
   'SOURCE_DATABASE_INVALID',
+  'SOURCE_EXPORT_CONTAINS_SECRETS',
+  'SOURCE_EXPORT_INVALID',
   'SOURCE_FILE_TOO_LARGE',
   'SOURCE_HANDOVER_COMMAND_FAILED',
   'SOURCE_HANDOVER_NOT_CONFIRMED',
@@ -165,13 +167,19 @@ const IPC_ERROR_CODES = {
   ...ipcCodeEntries(COMPANION_IMPORT_ERROR_CODES),
   // 通用错误
   INVALID_PARAMS: true,
+  /** The Host took the request; its answer never arrived. The work may have run. */
+  RESULT_UNKNOWN: true,
+  PLUGIN_NOT_INSTALLED: true,
   NOT_FOUND: true,
   INTERNAL: true,
   ALREADY_EXISTS: true,
   PRECONDITION_FAILED: true,
+  CLOUD_COMPUTER_STATE_CHANGED: true,
   OFFICIAL_PLUGIN_GITHUB_REQUIRED: true, // 客户端提审限制，不扩展服务端 wire 错误
   VOICE_SPEECH_TIMEOUT: true, // 本机语音合成等待响应或音频读取超时
+  VOICE_REALTIME_GUIDE_OUTDATED: true,
   VOICE_CONVERSATION_BUSY: true, // 本机已有语音通话、朗读、试听或听写占用麦克风
+  VOICE_QUOTA_EXCEEDED: true, // 语音模型配额或余额耗尽
   PROVIDER_GROUP_CHANGED: true, // 编辑期间组设置已变化，拒绝覆盖，需重新读取
   SHARE_NOT_CONFIGURED: true,
   SHARE_UNAVAILABLE: true,
@@ -236,6 +244,10 @@ const IPC_ERROR_CODES = {
   REMOTE_PROVIDER_UPDATING: true,
   REMOTE_PROVIDER_UNSUPPORTED: true,
   REMOTE_CODEX_SOURCE_UNSUPPORTED: true,
+  REMOTE_CODEX_NOT_INSTALLED: true,
+  REMOTE_CODEX_INCOMPATIBLE: true,
+  REMOTE_CODEX_NOT_SIGNED_IN: true,
+  REMOTE_CODEX_DAEMON_UNAVAILABLE: true,
   REMOTE_NATIVE_OAUTH_UNAVAILABLE: true,
   // 工作区 .claude 设置会改写 Claude 订阅会话的上游 / 鉴权 / TLS 信任(workspace-settings-guard),
   // 拒绝启动订阅会话。
@@ -271,7 +283,11 @@ const IPC_ERROR_CODES = {
   ACCOUNT_REAUTH_REQUIRED: true,
   REGION_MISMATCH: true,
   CREDENTIAL_STORE_UNAVAILABLE: true,
+  SUBAGENT_BOUNDARY_BLOCKED: true,
   AUTH_FLOW_SUPERSEDED: true,
+  RUNNING_TURNS_CONFIRMATION_REQUIRED: true,
+  ACCOUNT_SWITCH_IN_PROGRESS: true,
+  CLIENT_MODE_AUTH_DELEGATED: true,
   // 新电脑设置(docs/product-rules/new-device-setup-migration.md):那台电脑版本过旧 / 现在读不到 /
   // 回包不合法 / 预览已过期(换号、超时或另一次预览)。
   SETUP_SOURCE_OUTDATED: true,
@@ -313,6 +329,7 @@ const IPC_ERROR_CODES = {
   LEARN_INVALID_STATE: true, // run 状态不允许该操作(如对非 awaiting-review 调 apply)
   // remote-ssh：连接阶段
   SSH_HOST_UNVERIFIED: true,
+  SSH_PASSPHRASE_REQUIRED: true,
   SSH_HOST_KEY_MISMATCH: true,
   SSH_CONNECT_FAILED: true,
   SSH_AUTH_FAILED: true,

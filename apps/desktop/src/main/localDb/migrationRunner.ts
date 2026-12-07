@@ -519,6 +519,31 @@ const MIGRATIONS_REQUIRING_FOREIGN_KEYS_OFF = new Set([
   '0091_meka_project_history_reference.sql',
 ]);
 
+// The spend rebuild in Meka 0092 reads messages. Scope its input to paid
+// turns inside the replay transaction. Legacy turnCost without kind still
+// participates, including approximate API prices. An already-applied 0092
+// has lost the previous daily amount, so replay cannot safely subtract from it.
+function runMigrationCompanion(
+  db: Database.Database,
+  migration: MigrationFile,
+  run: (db: Database.Database) => void,
+): void {
+  if (
+    migration.fileName !== '0092_sync_upstream_20260821.sql' ||
+    !db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'agent_meta'").get()
+  ) {
+    run(db);
+    return;
+  }
+
+  db.exec(`CREATE TEMP VIEW messages AS SELECT * FROM main.messages
+    WHERE CASE WHEN json_valid(agent_meta)
+      THEN json_extract(agent_meta, '$.turnCost.kind') IS NOT 'value-estimate'
+      ELSE 0 END`);
+  run(db);
+  db.exec('DROP VIEW temp.messages');
+}
+
 export function runMigrationReplay(
   db: Database.Database,
   options: RunMigrationReplayOptions,
@@ -554,7 +579,7 @@ export function runMigrationReplay(
         if (typeof script?.run !== 'function') {
           throw new Error(`${migration.fileName} 同名 TS 脚本未导出 run()`);
         }
-        script.run(db);
+        runMigrationCompanion(db, migration, script.run);
       }
       if (legacyRoleDeleteTriggerSql) db.exec(legacyRoleDeleteTriggerSql);
       writeSchemaVersion(db, migration.seq);

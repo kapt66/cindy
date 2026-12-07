@@ -26,6 +26,12 @@ import {
 } from 'react-native';
 import { useEffect, useState, type ReactNode } from 'react';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
+import {
+  hasBlockingQueueInteractionLock,
+  isExecutionPausedLocks,
+  isHiddenPendingQueueClientId,
+  isQueueEffectivelyPaused,
+} from '@cindy/maker-shared/queue';
 import { Text } from '@/components/AppText';
 import { Pause, Play } from 'lucide-react-native';
 import { describeAgentAuthError } from '@/device-link/remoteStatus';
@@ -87,16 +93,26 @@ export function InlineQueueSection({
   const { colors } = useTheme();
   const { t, i18n } = useTranslation();
 
+  const pendingQueue = projection.pendingQueue;
+  const hasVisiblePendingQueue = (pendingQueue ?? []).some(
+    (item) => !isHiddenPendingQueueClientId(item.clientId),
+  );
+  const onlyHiddenPendingQueue = Array.isArray(pendingQueue) && pendingQueue.length > 0 && !hasVisiblePendingQueue;
+  const executionPaused = isExecutionPausedLocks(projection.queueInteractionLocks);
+  const effectiveQueuePaused = isQueueEffectivelyPaused(projection);
+  const hasBlockingQueueLock = hasBlockingQueueInteractionLock(projection.queueInteractionLocks);
+  const showPausedBanner = (projection.queuePaused && !onlyHiddenPendingQueue)
+    || (executionPaused && hasVisiblePendingQueue);
   const showSteerUnsupportedNotice = projection.steerUnsupported === true
-    && (projection.pendingQueue?.length ?? 0) > 0
+    && hasVisiblePendingQueue
     && isRunning === true
-    && !projection.queuePaused
+    && !effectiveQueuePaused
     && !projection.queueAbortPending;
 
   const hasBanner = !!projection.error
     || !!projection.credentialSwitchWait
     || projection.queueAbortPending
-    || projection.queuePaused
+    || showPausedBanner
     || showSteerUnsupportedNotice;
   if (!hasBanner) return null;
 
@@ -219,6 +235,24 @@ export function InlineQueueSection({
                 />
               ) : null}
             </View>
+          ) : projection.networkRecoveryWait ? (
+            <View style={styles.errorActions} testID="queue.inline.networkRecoveryWait">
+              <Text style={styles.disabledHint}>
+                {projection.networkRecoveryWait.reason === 'remote-device'
+                  ? t('message.queue.networkRecoveryRemoteDeviceAutoContinue')
+                  : t('message.queue.networkRecoveryAutoContinue')}
+              </Text>
+              {onCancelUsageLimitWait ? (
+                <ActionPill
+                  busy={busy}
+                  disabled={!!errorDisabledReason}
+                  disabledReason={errorDisabledReason}
+                  label={t('message.queue.usageLimitAutoContinueCancel')}
+                  onPress={onCancelUsageLimitWait}
+                  testID="queue.inline.cancelNetworkRecoveryWaitButton"
+                />
+              ) : null}
+            </View>
           ) : null}
         </ErrorNotice>
       ) : null}
@@ -235,15 +269,15 @@ export function InlineQueueSection({
           <ActivityIndicator color={colors.textTertiary} size="small" />
           <Text style={styles.bannerText}>{t('message.queue.aborting')}</Text>
         </View>
-      ) : projection.queuePaused ? (
+      ) : showPausedBanner ? (
         <View style={styles.banner} testID="queue.inline.pausedBanner">
           <Pause color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
           <Text style={styles.bannerText}>{t('message.queue.paused')}</Text>
           <QueueTouchButton
             accessibilityLabel={t('message.queue.resumeSendQueue')}
             busy={busy}
-            disabled={controlsDisabled}
-            disabledReason={readOnlyReason}
+            disabled={controlsDisabled || hasBlockingQueueLock}
+            disabledReason={readOnlyReason ?? (hasBlockingQueueLock ? t('message.queuePresentation.row.interactionLocked') : null)}
             onPress={onResume}
             style={styles.resumePill}
             testID="queue.inline.resumeButton"

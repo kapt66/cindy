@@ -32,6 +32,7 @@ export interface ManagedMarketItem {
   description: string | null;
   author: string | null;
   /** Optional display identity of a public release; older Hosts omit it. Never a trust grant. */
+  marketCategory?: string;
   publisherKind?: 'official' | 'personal' | null;
   scope: 'public' | 'organization' | 'personal';
   organizationId: string | null;
@@ -163,6 +164,7 @@ export interface PluginManagementReceipt {
     communityMarket?: true;
     purpose?: 'task-capability' | 'ui-capability';
     trust?: 'unverified' | 'cindy-official' | 'reviewed' | 'verified-publisher';
+    runningEngineTurnCount?: number;
     facts: PluginConsentFacts;
   };
 }
@@ -223,6 +225,8 @@ function safeMarketItem<T extends ManagedMarketItem>(v: T): T {
   // This target-local icon lookup key must never resolve against the controller's filesystem.
   const safe = { ...v } as T & { customIconKey?: unknown };
   delete safe.customIconKey;
+  if (safe.scope !== 'public' || safe.sourceType !== 'server' || typeof safe.marketCategory !== 'string'
+    || !/^[a-z][a-z0-9-]{0,31}$/.test(safe.marketCategory)) delete safe.marketCategory;
   // Additive display field: an unknown value degrades to "no publisher label" instead of rejecting the page.
   if (safe.publisherKind !== undefined && safe.publisherKind !== null && !oneOf(safe.publisherKind, ['official', 'personal']))
     delete safe.publisherKind;
@@ -284,7 +288,9 @@ export function parsePluginManagementReceipt(value: unknown, operationId: string
       || !optionalString(c.originLabel) || (c.communityMarket !== undefined && c.communityMarket !== true)
       || (c.originSource !== undefined && !isPluginMarketSourceIdentity(c.originSource))
       || (c.originSourceChanged !== undefined && c.originSourceChanged !== true) || (c.purpose !== undefined && !oneOf(c.purpose, ['task-capability', 'ui-capability']))
-      || (c.trust !== undefined && !oneOf(c.trust, ['unverified', 'cindy-official', 'reviewed', 'verified-publisher'])) || !record(c.facts)) return invalid();
+      || (c.trust !== undefined && !oneOf(c.trust, ['unverified', 'cindy-official', 'reviewed', 'verified-publisher']))
+      || (c.runningEngineTurnCount !== undefined && (typeof c.runningEngineTurnCount !== 'number' || !Number.isSafeInteger(c.runningEngineTurnCount) || c.runningEngineTurnCount <= 0))
+      || !record(c.facts)) return invalid();
     const f = c.facts;
     const permissions = (v: unknown) => Array.isArray(v) && v.every(permission);
     if (!str(f.ghostId) || !str(f.name) || !str(f.version) || (f.kind === 'install' ? !permissions(f.permissions)

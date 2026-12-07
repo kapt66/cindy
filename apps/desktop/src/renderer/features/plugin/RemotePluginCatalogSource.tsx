@@ -27,6 +27,7 @@ import {
   GHOST_INSTALL_CONSENT_TEXT_CLASS,
   GhostInstallConsentContent,
   ghostInstallConsentSourceLabel,
+  validRunningEngineTurnCount,
 } from '@/cindy-brain/GhostInstallConsentHost';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
@@ -398,6 +399,7 @@ export function RemotePluginCatalogSource({
         dialog.current = abort;
         try {
           const consent = next.consent;
+          const interruptEngineTurns = validRunningEngineTurnCount(consent.runningEngineTurnCount) > 0;
           const confirmed = await confirm(
             {
               title: t('settings.ghosts.remote.confirmOn', {
@@ -411,10 +413,11 @@ export function RemotePluginCatalogSource({
                 </p>}
                 <GhostInstallConsentContent facts={consent.facts} origin={consent.origin} communityMarket={consent.communityMarket}
                   capabilityOnly={consent.purpose === 'ui-capability'} originSourceChanged={consent.originSourceChanged === true}
-                  originSource={consent.originSource} />
+                  originSource={consent.originSource} runningEngineTurnCount={consent.runningEngineTurnCount} />
               </>,
               confirmText: t(
-                consent.purpose === 'ui-capability' ? 'newChat.pluginUi.enable' : consent.facts.kind === 'install'
+                consent.purpose === 'ui-capability' ? 'newChat.pluginUi.enable' : interruptEngineTurns
+                  ? 'settings.ghosts.installConsent.confirmUpdateRunningEngine' : consent.facts.kind === 'install'
                   ? 'settings.ghosts.installConsent.confirmInstall'
                   : 'settings.ghosts.installConsent.confirmUpdate',
               ),
@@ -431,6 +434,7 @@ export function RemotePluginCatalogSource({
               operationId: next.operationId,
               requestId: consent.requestId,
               confirmed,
+              ...(confirmed && interruptEngineTurns ? { interruptEngineTurns: true } : {}),
             });
           }
         } catch {
@@ -976,6 +980,7 @@ export function RemotePluginCatalogSource({
   if (marketDetail) return (
     <PluginCatalogView overlay={overlay} notice={detailNotice} detail={{ market: {
       detail: marketDetail,
+      remote: true,
       busy,
       backLabel: relatedMarketTrail.current.length ? t('settings.back') : undefined,
       onBack: () => {

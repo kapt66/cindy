@@ -43,6 +43,7 @@ import { resolveSessionIdentityForCreate } from '../../localDb/sessionIdentity.j
 import type { MakerSessionCreateOpts } from '../../maker-ipc/sessionRequest.js';
 import { cancelPendingSessionRuntimeMutation } from '../../maker-ipc/sessionRuntimeControl';
 import { admitPluginEngineSwitchTarget } from '../../maker-ipc/pluginEngineSessionAdmission';
+import { readModelDisableOverrides } from '../../maker-host/model-disable-store';
 import {
   captureImAccountGeneration,
   isImAccountScopeClosedError,
@@ -369,6 +370,7 @@ export function createCardActionHandler(
           const admitted = admitPluginEngineSwitchTarget(
             { providerId: targetProviderId, model: modelId, effort },
             engines,
+            agentDeviceId ? undefined : readModelDisableOverrides(),
           );
           admittedPluginTarget = { model: admitted.model, effort: admitted.effort };
         } catch (error) {

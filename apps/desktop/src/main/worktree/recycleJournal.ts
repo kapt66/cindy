@@ -11,6 +11,9 @@ import type { WorktreeMeta } from './types';
 import type { WorktreeRecoveryArchive } from './recoveryArchive';
 import { createLogger } from '../logger';
 import { notifyWorktreeRecycleRecordChanged } from './recycleEvents';
+import { InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCore';
+
+export { InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCore';
 
 const log = createLogger('worktreeRecycleJournal');
 
@@ -84,6 +87,11 @@ export interface WorktreeRecycleRecord {
    * recovery snapshots preserved unresolved merge/rebase/cherry-pick conflict state natively.
    */
   conflictSnapshotRetry?: true;
+  /**
+   * The one fresh retry budget for a pause created before recycling finished directories that a
+   * temporary-folder purge had emptied down to bare folders (the missing `.git` paused them).
+   */
+  emptiedTreeRetry?: true;
   /** When deletion was first allowed to start; files written since stop a resumed removal. */
   removingSince?: number;
   /** Ignored and nested paths a snapshot left out, captured when removal began. */
@@ -106,12 +114,28 @@ async function publishJournalLocation(root: string): Promise<void> {
   await writeRecordFile(path.join(directory, `${id}.json`), { version: 1, root });
 }
 
-export function worktreeGeneration(meta: WorktreeMeta): string {
-  return meta.generation ?? `${meta.sessionId}:${meta.createdAt}`;
+function isGitObjectId(value: unknown): value is string {
+  return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+}
+
+function hasRestoredHeadPin(record: WorktreeRecycleRecord): boolean {
+  const { discardedSnapshot, snapshot } = record;
+  if (!discardedSnapshot || !snapshot || !isGitObjectId(snapshot.head)
+    || !isGitObjectId(discardedSnapshot.commit) || discardedSnapshot.commit.length !== snapshot.head.length
+    || typeof discardedSnapshot.ref !== 'string') return false;
+  const prefix = `refs/cindy/worktree-recovery/${record.id}/`;
+  return discardedSnapshot.ref.startsWith(prefix)
+    && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(discardedSnapshot.ref.slice(prefix.length))
+    && snapshot.ref === `${discardedSnapshot.ref}-head` && snapshot.commit === snapshot.head;
 }
 
 function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
-  const record = JSON.parse(raw) as WorktreeRecycleRecord;
+  let record: WorktreeRecycleRecord;
+  try {
+    record = JSON.parse(raw) as WorktreeRecycleRecord;
+  } catch {
+    throw new InvalidRecycleRecordError();
+  }
   if (!record || record.version !== 1 || record.id !== id || !record.meta
     || typeof record.generation !== 'string' || !record.generation
     || typeof record.meta.sessionId !== 'string' || !record.meta.sessionId
@@ -131,10 +155,15 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
     || (record.sparseOrSubmoduleRetry !== undefined && record.sparseOrSubmoduleRetry !== true)
     || (record.asarRmRetry !== undefined && record.asarRmRetry !== true)
     || (record.conflictSnapshotRetry !== undefined && record.conflictSnapshotRetry !== true)
+    || (record.emptiedTreeRetry !== undefined && record.emptiedTreeRetry !== true)
     || (record.snapshot?.conflictTree !== undefined
-      && (typeof record.snapshot.conflictTree !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(record.snapshot.conflictTree)))
+      && !isGitObjectId(record.snapshot.conflictTree))
     || (record.discardedSnapshot !== undefined && (
-      !record.discardedSnapshot || record.phase !== 'removed'
+      // Restore carries the old ref forward for deferred cleanup alongside the recoverable HEAD pin.
+      !record.discardedSnapshot || (record.phase !== 'removed' && !(
+        (record.phase === 'restoring' || record.phase === 'restored')
+        && typeof record.restoredGeneration === 'string' && record.restoredGeneration.length > 0
+        && hasRestoredHeadPin(record)))
       || typeof record.discardedSnapshot.ref !== 'string'
       || typeof record.discardedSnapshot.commit !== 'string'))
     || (record.multiboxRestore !== undefined && record.multiboxRestore !== true)
@@ -146,7 +175,8 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
       || !Number.isFinite(record.retryPolicy.failedWorkMs) || record.retryPolicy.failedWorkMs < 0))
     || !Number.isFinite(record.nextAttemptAt)
     || !['pending', 'snapshotted', 'removing', 'removed', 'restoring', 'restored'].includes(record.phase)) {
-    throw new Error('invalid worktree recycle record');
+    const phase = (record as { phase?: unknown } | null)?.phase;
+    throw new InvalidRecycleRecordError(typeof phase === 'string' ? phase : undefined);
   }
   return record;
 }
@@ -163,18 +193,28 @@ export async function readRecycleRecordById(id: string): Promise<WorktreeRecycle
 
 export async function readRecycleRecord(value: string, sessionId?: string): Promise<WorktreeRecycleRecord | null> {
   const id = worktreeResourceId(await physicalWorktreeKey(value));
+  return readRecycleRecordFrom(id, sessionId, {
+    read: name => fs.readFile(path.join(recycleJournalRoot(), name), 'utf8'),
+    history: () => fs.readdir(path.join(recycleJournalRoot(), 'history')),
+  });
+}
+
+export async function readRecycleRecordFrom(
+  id: string,
+  sessionId: string | undefined,
+  reads: { read(name: string): Promise<string>; history(): Promise<string[]> },
+): Promise<WorktreeRecycleRecord | null> {
   try {
-    const record = parseRecord(await fs.readFile(path.join(recycleJournalRoot(), `${id}.json`), 'utf8'), id);
+    const record = parseRecord(await reads.read(`${id}.json`), id);
     if (!sessionId || record.meta.sessionId === sessionId) return record;
-    const history = path.join(recycleJournalRoot(), 'history');
     let names: string[];
-    try { names = await fs.readdir(history); } catch (error) {
+    try { names = await reads.history(); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw error;
     }
     const matches: WorktreeRecycleRecord[] = [];
     for (const name of names.filter((name) => name.startsWith(`${id}-`) && name.endsWith('.json'))) {
-      const candidate = parseRecord(await fs.readFile(path.join(history, name), 'utf8'), id);
+      const candidate = parseRecord(await reads.read(path.join('history', name)), id);
       if (candidate.meta.sessionId === sessionId) matches.push(candidate);
     }
     return matches.sort((a, b) => b.requestedAt.localeCompare(a.requestedAt))[0] ?? null;

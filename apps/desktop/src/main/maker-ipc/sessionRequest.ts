@@ -14,6 +14,8 @@ import { requireObject, requireString, throwIpcError } from '../utils/ipcValidat
  */
 
 export interface MakerSessionCreateOpts extends CreateSessionOptions {
+  /** Optional mobile hint: persist an ordinary dialogue before its first-send bootstrap. */
+  deferRuntimeStart?: boolean;
   orcaRole?: 'lead' | 'worker' | null;
   /**
    * Meka bindings are persisted-session metadata, not caller authority.

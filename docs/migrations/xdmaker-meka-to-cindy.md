@@ -8994,7 +8994,7 @@ HEAD 已跟踪文件；旧版本按仓跳过或拒绝，不回落整仓清理。
   [`mcpr-remote-session-routing.md`](../dev-rules/mcpr-remote-session-routing.md) 合并防回归
   第 7 条 / 远端运行时版本门禁的 Codex 来源条、
   [`psb-remote-workspace-sessions.md`](../product-rules/psb-remote-workspace-sessions.md)
-  §2.3 / §7、[`model-selector-unified.md`](../product-rules/model-selector-unified.md) §4、
+  §2.3 / §7、[Meka 远程执行与模型选择](../dev-rules/remote-and-mobile-adaptation.md#meka-远程执行与模型选择)、
   [`credentials-and-local-storage.md`](../dev-rules/credentials-and-local-storage.md)（远程工作区
   模型凭据委托）、
   [`psb-remote-workspace-contract.md`](../collaboration/psb-remote-workspace-contract.md) §1.2、

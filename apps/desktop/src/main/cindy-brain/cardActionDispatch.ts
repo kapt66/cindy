@@ -58,6 +58,7 @@ export interface CardActionDispatchDeps {
   ): Promise<(() => void) | undefined>;
   /** 新声明式流程卡的点击：不铸衍生卡位（动作只经原 callId 回到插件）。 */
   isMekaFlowCall?(callId: string): boolean;
+  onDelivered?(ghostId: string, sessionId: string | null): void;
   /**
    * 为本次受信点击签发 Agent 一次性票据。插件没申请 agent 槽或卡片没有
    * session 归属时返回 null，card-action 仍照常投递。
@@ -70,7 +71,7 @@ export interface CardActionDispatchDeps {
    * (老卡无会话归属)时不上报。ghostId 只用于收口时按"会话 + 意识"归属兜底,
    * 避免误伤同会话里其它插件的活动。
    */
-  onActivityStart?(key: string, sessionId: string, ghostId?: string): void;
+  onActivityStart?(key: string, sessionId: string, ghostId: string): void;
   ownerScope?: GhostOwnerScope;
   now?(): number;
   /** 卡内模型下拉框选中的模型当前是否可用(本机按 cindy.pickModel 同一判据,远程按那里的目录)。 */
@@ -307,9 +308,11 @@ export class GhostCardActionDispatcher {
       return { ok: false, reason: 'deliver-failed' };
     }
 
+    if (!change && ownerUsable()) this.deps.onDelivered?.(ghostId, sessionId);
+
     // 呼吸起点:投递成功即亮(意识后台干活从这一刻开始;结束/兜底由
     // 活动跟踪器按 card-update state / 点击后续超时 / TTL 收口)。
-    if (sessionId && !change) this.deps.onActivityStart?.(fields ? callId : spawnCallId, sessionId, ghostId);
+    if (sessionId && !change && ownerUsable()) this.deps.onActivityStart?.(fields ? callId : spawnCallId, sessionId, ghostId);
 
     if (!change) this.deps.log?.info('card-action delivered', { ghostId, callId, actionId, spawnCallId });
     return { ok: true };

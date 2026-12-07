@@ -57,23 +57,17 @@ describe('mobile localized presentation refresh', () => {
     expect(source).toContain('[i18nInstance.language, previewLoadState]');
   });
 
-  it('rebuilds bulk-action copy when the language changes', () => {
-    const source = read('app/devices/[deviceId].tsx');
-
-    expect(source).toContain('[i18nInstance.language, selectedSessions]');
-  });
-
   it('rebuilds remote notices when the language changes', () => {
     const source = read('app/sessions/[sessionId].tsx');
 
-    expect(source).toContain('[connectionError, i18nInstance.language]');
+    expect(source).toContain('[visibleConnectionError, i18nInstance.language]');
   });
 
   it('rebuilds localized session sections when the language changes', () => {
     const source = read('app/devices/[deviceId].tsx');
     const sectionProjection = source.slice(
       source.indexOf('const sections = useMemo'),
-      source.indexOf('const listContext = useMemo'),
+      source.indexOf('const displaySections = useMemo'),
     );
 
     expect(sectionProjection).toContain('i18nInstance.language');

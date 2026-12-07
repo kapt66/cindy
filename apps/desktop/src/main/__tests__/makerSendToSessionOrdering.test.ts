@@ -311,7 +311,7 @@ describe('sendToSession ordering', () => {
       'onAcceptedRollback?: () => void | Promise<void>;',
     );
     expect(dispatchBlock).toContain('let acceptedDidRun = false;');
-    expect(dispatchBlock).toContain('const runAccepted = async (): Promise<void> => {');
+    expect(dispatchBlock).toContain('const runAccepted = async (liveDirect = false): Promise<void> => {');
     expect(dispatchBlock).toContain('acceptedDidRun = true;');
     expect(dispatchBlock).toMatch(
       /const failureResult = async \(\s*dispatchOutcome: CollabDispatchFailureOutcome, reportRejected = false\): Promise<DispatchOrcaInterAgentMessageResult> => \{/,
@@ -319,8 +319,8 @@ describe('sendToSession ordering', () => {
     expect(dispatchBlock).toContain('await runAcceptedRollback(params.onAcceptedRollback, params.targetSessionId, clientId, log);');
     expect(dispatchBlock).toContain('onAccepted: runAccepted,');
     expect(dispatchBlock).toContain('return failureResult(result.dispatchOutcome, result.reportRejected);');
-    expectOrder(dispatchBlock, 'const runAccepted = async (): Promise<void> => {', 'sendPersistedUserMessageToSession(deps, {');
-    expect(dispatchBlock).toContain('onAccepted: runAccepted,');
+    expectOrder(dispatchBlock, 'const runAccepted = async (liveDirect = false): Promise<void> => {', 'sendPersistedUserMessageToSession(deps, {');
+    expect(dispatchBlock).toContain('onAccepted: () => runAccepted(true),');
     expect(dispatchBlock).toContain('return failureResult(result.dispatchOutcome, result.reportRejected);');
     expectOrder(
       dispatchBlock,
@@ -1235,7 +1235,7 @@ describe('sendToSession ordering', () => {
     expectOrder(
       serviceDispatchBlock,
       'const wasLiveBeforeDispatch = deps.getLiveSession(target.sessionId) !== null;',
-      'if (!wasLiveBeforeDispatch && !deps.hasPendingAgentSwitch?.(target.sessionId)) {',
+      'if (!params.hostContinuation && !wasLiveBeforeDispatch && !deps.hasPendingAgentSwitch?.(target.sessionId)) {',
     );
     expect(serviceDispatchBlock).not.toContain(
       "target.status === 'idle' || target.status === 'done'",

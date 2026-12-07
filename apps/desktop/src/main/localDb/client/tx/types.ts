@@ -80,6 +80,7 @@ export type DbTxName =
   | 'im.rotateSession'
   | 'wechatActivateBindingEpoch'
   | 'wechatCommitPollBatch'
+  | 'wechatExpirePendingTasks'
   | 'wechatLeaseNextTask'
   | 'wechatReleaseDispatch'
   | 'wechatMarkAccepted'
@@ -886,7 +887,7 @@ export interface BotsCreateChannelLaneArgs {
 }
 
 /**
- * 主人私聊里的话题(`role = 'thread'`)。根消息必须是这位伙伴当前主任务里可见的
+ * 本人私聊里的话题(`role = 'thread'`)。根消息必须是这位伙伴当前主任务里可见的
  * user / assistant 消息;`routeKey` 由调用方按 `botDmThreadRouteKey` 生成。
  */
 export interface BotsCreateThreadLaneArgs {
@@ -1162,6 +1163,8 @@ export interface WechatPollFileAttachmentInput {
 }
 
 export interface WechatCommitPollBatchArgs {
+  /** Set for a nonempty poll, including batches containing only interaction replies. */
+  expiryNotice?: string;
   bindingEpoch: string;
   expectedCursor: string;
   nextCursor: string;
@@ -1179,6 +1182,7 @@ export type WechatCommitPollBatchResult =
       insertedTaskIds: string[];
       duplicateTaskIds: string[];
       rejectedTaskIds: string[];
+      history?: WechatExpiryHistoryRow[];
     }
   | {
       committed: false;
@@ -1299,6 +1303,7 @@ export interface WechatRecordOutboxFailureResult {
 }
 
 export interface WechatStopAllArgs {
+  expiryNotice: string;
   bindingEpoch: string;
   now: number;
   errorCode: string;
@@ -1306,7 +1311,21 @@ export interface WechatStopAllArgs {
   cancelPending?: boolean;
 }
 
+export interface WechatExpiryHistoryRow {
+  id: string;
+  sessionId: string;
+  text: string;
+  createdAt: number;
+  rowid: number;
+}
+
+export interface WechatExpiryScanResult {
+  nextExpiryAt: number | null;
+  history: WechatExpiryHistoryRow[];
+}
+
 export interface WechatStopAllResult {
+  history: WechatExpiryHistoryRow[];
   requeued: number;
   cancelled: number;
   interrupted: number;
@@ -1335,6 +1354,9 @@ export interface WechatPromoteTaskAttachmentsResult {
   promotedMediaRefs: number;
   promotedFiles: number;
 }
+
+export const WECHAT_CONTEXT_BATCH_SIZE = 100;
+export const WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL = "('pending', 'sending')";
 
 export interface WechatRefreshOutboxContextsArgs {
   bindingEpoch: string;
@@ -1488,6 +1510,7 @@ export type DbTxArgsByName = {
   'im.rotateSession': ImRotateSessionArgs;
   wechatActivateBindingEpoch: WechatActivateBindingEpochArgs;
   wechatCommitPollBatch: WechatCommitPollBatchArgs;
+  wechatExpirePendingTasks: { bindingEpoch: string; now: number; expiryNotice: string };
   wechatLeaseNextTask: WechatLeaseNextTaskArgs;
   wechatReleaseDispatch: WechatReleaseDispatchArgs;
   wechatMarkAccepted: WechatMarkAcceptedArgs;
@@ -1594,6 +1617,7 @@ export type DbTxResultByName = {
   'im.rotateSession': ImRotateSessionResult;
   wechatActivateBindingEpoch: WechatActivateBindingEpochResult;
   wechatCommitPollBatch: WechatCommitPollBatchResult;
+  wechatExpirePendingTasks: WechatExpiryScanResult;
   wechatLeaseNextTask: WechatLeasedTask | null;
   wechatReleaseDispatch: boolean;
   wechatMarkAccepted: boolean;
@@ -1635,7 +1659,7 @@ export type SessionImportTransactionArgs =
         status: 'active' | 'archived';
         tokensUsed: number;
         userSendAt: number;
-        agentKind: 'cc' | 'codex' | 'pi';
+        agentKind: 'cc' | 'codex' | 'pi' | 'acp';
         createdAt: number;
         updatedAt: number;
       };

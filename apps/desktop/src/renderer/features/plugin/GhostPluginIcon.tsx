@@ -78,6 +78,7 @@ export function GhostPluginIcon({
   onIconLoadError,
   development = false,
   size = 'md',
+  className,
 }: {
   iconDataUrl?: string;
   iconId: string;
@@ -89,6 +90,7 @@ export function GhostPluginIcon({
   onIconLoadError?: () => void;
   development?: boolean;
   size?: GhostPluginIconSize;
+  className?: string;
 }) {
   const { t } = useTranslation();
   const [imageState, setImageState] = useState({ source: iconDataUrl, failed: false });
@@ -112,6 +114,7 @@ export function GhostPluginIcon({
           ? 'bg-[var(--plugin-icon-surface)]'
           : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)]',
         CONTAINER_CLASSES[size],
+        className,
       )}
     >
       {antigravity ? (

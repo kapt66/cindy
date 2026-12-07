@@ -6,8 +6,8 @@
 HTML 画布；main 校验、审批、持久化与真实插件不在本页证据内（**例外**：文末「迭代五补充」
 记录了一次真实 dev 会话 E2E 与真实批次批准/执行器结果，其边界在该节单列）。
 规则依据：[Meka 提交流程卡](../dev-rules/meka-submit-flow-card.md)、
-[Meka 提交卡位](../design-rules/meka-submit-composer-card.md)、
-[设计治理 §6 两级证据](../design-rules/design-governance.md#6-证据合同)。
+[Meka 提交卡位](../design-rules/meka-submit-composer-card.md)与 [Cindy 设计规范](../design-rules/DESIGN.md)。
+本次采用的两级证据见[证据等级与命令](#证据等级与命令)。
 
 ## 本次改了什么
 
@@ -26,7 +26,7 @@ HTML 画布；main 校验、审批、持久化与真实插件不在本页证据�
 
 ## 证据等级与命令
 
-本批属于**有意可见变化**，按治理 §6 需要 Level 1 静态守卫 + Level 2 真实运行截图。
+本批属于**有意可见变化**，按当时的设计治理要求记录 Level 1 静态守卫与 Level 2 真实运行截图。
 本次交付的分工与边界：
 
 - Level 1（静态守卫）：本批未新增 Token 或硬编码颜色；`pnpm check:design-colors` 由集成

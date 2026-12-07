@@ -34,17 +34,17 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { isEmptyDraftSession } from '../lib/sessionDisplayTitle';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
-import {
-  TaskMoveSubmenu,
-  moveRemoteTaskProject,
-  type TaskMoveDestination,
-} from './TaskMoveSubmenu';
+import { TaskMoveSubmenu, moveRemoteTaskProject } from './TaskMoveSubmenu';
 import { SessionSnoozeCustomDialog, SessionSnoozeSubmenu, type SnoozeAction } from './SessionSnoozeAction';
-import { TaskMigrationDialog } from './TaskMigrationDialog';
+import { TaskMoveDialog } from './TaskMoveDialog';
+import { canContinueElsewhere } from './taskMoveClient';
 import { TaskRuntimePluginsDialog } from './TaskRuntimePluginsDialog';
 import { setSessionNotificationsMuted } from './sessionNotificationMute';
+import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
+import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { readPluginUiEntries, PluginUiSessionMenuItems } from '@/cindy-brain/PluginUiContributions';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 
 // Native window dragging ignores portal stacking. Leave 8px below the 50px drag
 // strip so the first item remains clickable when a tall menu flips upward.
@@ -55,6 +55,12 @@ interface Props {
   open: boolean;
   writeBlocked: boolean;
   snoozeAction?: SnoozeAction;
+  /** 收件箱离线待同步队列允许对断线的同账号远端任务执行「稍后处理 / 取回」。 */
+  allowSnoozeWhenWriteBlocked?: boolean;
+  /** 离线待同步队列允许撤销本机暂存的离线「完成」或「归档」（取消归档）。 */
+  allowUnarchiveWhenWriteBlocked?: boolean;
+  /** 所属电脑离线时，「归档」记成离线待同步意图，上线后补做。 */
+  allowArchiveWhenWriteBlocked?: boolean;
   sideOffset?: number;
   returnFocus: () => void;
   onRename: () => void;
@@ -67,9 +73,16 @@ interface Props {
   shortcuts?: Partial<
     Record<'pin' | 'snooze' | 'rename' | 'mute' | 'archive' | 'delete' | 'openInNewWindow', string>
   >;
+  /**
+   * 仅在菜单实际展开后订阅当前激活任务的快捷键，避免侧栏大量闲置任务行各自持有订阅。
+   * 仅应对当前激活任务开启（键盘快捷键作用于当前打开的任务，非激活侧栏行不得误标）。
+   */
+  showActiveTaskShortcuts?: boolean;
+  /** 为 false 时（如收件箱模式下 ⌘E 语义为「完成」而非「归档」）不在「归档」项展示该快捷键。 */
+  archiveShortcutEnabled?: boolean;
   move: ReactNode;
-  tags: ReactNode;
-  copy: ReactNode;
+  tags: ReactNode | ((shortcut: string | undefined) => ReactNode);
+  copy: ReactNode | ((shortcut: string | undefined) => ReactNode);
   exportShare: ReactNode;
   /** Optional top notice (e.g. out-of-window hydration loading/retry) rendered only when present. */
   statusNotice?: ReactNode;
@@ -78,7 +91,7 @@ interface Props {
 type TaskMenuDialog =
   | { kind: 'custom-snooze' }
   | { kind: 'manage' }
-  | { kind: 'migration'; destination?: TaskMoveDestination }
+  | { kind: 'migration'; deviceId?: string }
   | { kind: 'browse-project' }
   | { kind: 'runtime-plugins' }
   | SharedTaskExitTarget;
@@ -96,6 +109,9 @@ function ActiveSessionTaskMenu({
   open,
   writeBlocked,
   snoozeAction,
+  allowSnoozeWhenWriteBlocked = false,
+  allowUnarchiveWhenWriteBlocked = false,
+  allowArchiveWhenWriteBlocked = false,
   sideOffset = 4,
   returnFocus,
   onRename,
@@ -106,6 +122,8 @@ function ActiveSessionTaskMenu({
   onOpenInNewWindow,
   openInNewWindowShortcut,
   shortcuts,
+  showActiveTaskShortcuts = false,
+  archiveShortcutEnabled = true,
   move,
   tags,
   copy,
@@ -118,6 +136,12 @@ function ActiveSessionTaskMenu({
   setDialog: (dialog: TaskMenuDialog | null) => void;
 }) {
   const { t } = useTranslation();
+  const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
+  const projectNotificationsMuted = isSessionProjectNotificationsMuted(
+    session,
+    remoteProjectInfo,
+    { localSnapshot: localProjectInfo },
+  );
   const { dataOwnerId } = useAuth();
   const ownerGeneration = getDataOwnerGeneration().generation;
   const peer = parseSharedTaskPeer(session.deviceLinkDeviceId ?? '');
@@ -229,7 +253,8 @@ function ActiveSessionTaskMenu({
   const pinned = session.pinnedAt != null;
   const pluginPage = session.source === 'plugin-page';
   const ownerActionsBlocked = writeBlocked || guest;
-  const canSnooze = snoozeAction && !archived && !ownerActionsBlocked;
+  const canSnooze =
+    snoozeAction && !archived && (!ownerActionsBlocked || (allowSnoozeWhenWriteBlocked && !guest));
   useEffect(() => {
     if (!canSnooze && dialog?.kind === 'custom-snooze') setDialog(null);
   }, [canSnooze, dialog, setDialog]);
@@ -238,19 +263,43 @@ function ActiveSessionTaskMenu({
       declaredGhostControlPoints(ghost.manifest).some(isRuntimePluginPoint))
   );
   const pluginActions = !pluginPage && !guest && !session.deviceLinkDeviceId ? readPluginUiEntries('session.menu') : [];
+  const pinShortcut = useAppShortcutDisplay('toggle-task-pin');
+  const snoozeShortcut = useAppShortcutDisplay('snooze-task');
+  const renameShortcut = useAppShortcutDisplay('rename-task');
+  const muteShortcut = useAppShortcutDisplay('toggle-task-mute');
+  const tagsShortcut = useAppShortcutDisplay('edit-task-tags');
+  const copyShortcut = useAppShortcutDisplay('copy-session-link');
+  const archiveShortcut = useAppShortcutDisplay('archive-or-complete-task');
+  const deleteShortcut = useAppShortcutDisplay('delete-task');
+  const openNewWindowKeyShortcut = useAppShortcutDisplay('open-task-new-window');
+  const effectiveShortcuts = showActiveTaskShortcuts
+    ? {
+        pin: shortcuts?.pin ?? (pinShortcut || undefined),
+        snooze: shortcuts?.snooze ?? (snoozeShortcut || undefined),
+        rename: shortcuts?.rename ?? (renameShortcut || undefined),
+        mute: shortcuts?.mute ?? (muteShortcut || undefined),
+        archive:
+          shortcuts?.archive ??
+          (archiveShortcutEnabled ? archiveShortcut || undefined : undefined),
+        delete: shortcuts?.delete ?? (deleteShortcut || undefined),
+        openInNewWindow: shortcuts?.openInNewWindow ?? (openNewWindowKeyShortcut || undefined),
+      }
+    : shortcuts;
+  const effectiveTagsShortcut = showActiveTaskShortcuts ? tagsShortcut || undefined : undefined;
+  const effectiveCopyShortcut = showActiveTaskShortcuts ? copyShortcut || undefined : undefined;
   const shortcutForKey = (key: string): string | undefined => {
     switch (key) {
       case 'pin':
       case 'unpin':
-        return shortcuts?.pin;
+        return effectiveShortcuts?.pin;
       case 'rename':
-        return shortcuts?.rename;
+        return effectiveShortcuts?.rename;
       case 'archived':
-        return shortcuts?.archive;
+        return effectiveShortcuts?.archive;
       case 'delete':
-        return shortcuts?.delete;
+        return effectiveShortcuts?.delete;
       case 'openInNewWindow':
-        return openInNewWindowShortcut ?? shortcuts?.openInNewWindow;
+        return openInNewWindowShortcut ?? effectiveShortcuts?.openInNewWindow;
       default:
         return undefined;
     }
@@ -282,7 +331,10 @@ function ActiveSessionTaskMenu({
           if (dialog) event.preventDefault();
         }}
       >
-        <div className="min-h-0 overflow-y-auto" data-task-menu-scroll>
+        {/* -mx-1 px-1 + overflow-x-hidden: 下拉面板有 p-1，里面的 DropdownMenuSeparator
+            用 -mx-1 贴边；只写 overflow-y-auto 会被 CSS 推成 overflow-x:auto，触发 16px
+            透明横向滚动条把末项下方撑出空隙，且截断滚动区内分隔线两端。 */}
+        <div className="-mx-1 min-h-0 overflow-x-hidden overflow-y-auto px-1" data-task-menu-scroll>
           {statusNotice}
           {!guest && (
             <>
@@ -292,7 +344,7 @@ function ActiveSessionTaskMenu({
                 <SessionSnoozeSubmenu
                   session={session}
                   action={snoozeAction}
-                  shortcut={shortcuts?.snooze}
+                  shortcut={effectiveShortcuts?.snooze}
                   onCustom={() => setDialog({ kind: 'custom-snooze' })}
                 />
               )}
@@ -301,8 +353,9 @@ function ActiveSessionTaskMenu({
               {!archived && !empty && !session.deviceLinkDeviceId && (
                 <DropdownMenuItem
                   className={MENU_ITEM_CLASS}
-                  disabled={ownerActionsBlocked}
+                  disabled={ownerActionsBlocked || projectNotificationsMuted}
                   onSelect={() => {
+                    if (projectNotificationsMuted) return;
                     void setSessionNotificationsMuted(
                       session,
                       session.notificationsMuted !== true,
@@ -310,16 +363,22 @@ function ActiveSessionTaskMenu({
                   }}
                 >
                   {t(
-                    session.notificationsMuted
-                      ? 'ccAgent.sidebar.sessionMenu.unmuteNotifications'
-                      : 'ccAgent.sidebar.sessionMenu.muteNotifications',
+                    projectNotificationsMuted
+                      ? 'ccAgent.sidebar.sessionMenu.muteNotifications'
+                      : session.notificationsMuted
+                        ? 'ccAgent.sidebar.sessionMenu.unmuteNotifications'
+                        : 'ccAgent.sidebar.sessionMenu.muteNotifications',
                   )}
-                  {shortcuts?.mute ? (
-                    <DropdownMenuShortcut aria-hidden>{shortcuts.mute}</DropdownMenuShortcut>
+                  {projectNotificationsMuted ? (
+                    <span className="ml-auto text-12 text-[var(--text-tertiary)]">
+                      {t('ccAgent.sidebar.sessionMenu.mutedByProject')}
+                    </span>
+                  ) : effectiveShortcuts?.mute ? (
+                    <DropdownMenuShortcut aria-hidden>{effectiveShortcuts.mute}</DropdownMenuShortcut>
                   ) : null}
                 </DropdownMenuItem>
               )}
-              {tags}
+              {typeof tags === 'function' ? tags(effectiveTagsShortcut) : tags}
               {showRuntimePlugins && <DropdownMenuItem className={MENU_ITEM_CLASS}
                 disabled={ownerActionsBlocked} onSelect={() => setDialog({ kind: 'runtime-plugins' })}>
                 {t('runtimePlugins.title')}
@@ -333,7 +392,7 @@ function ActiveSessionTaskMenu({
               {t('agentIsland.native.markRead')}
             </DropdownMenuItem>
           )}
-          {copy}
+          {typeof copy === 'function' ? copy(effectiveCopyShortcut) : copy}
           {session.status === 'active' &&
             (hosted && !guest ? (
               <DropdownMenuSub>
@@ -383,14 +442,27 @@ function ActiveSessionTaskMenu({
             ))}
           {!guest && (
             <>
-              {!pluginPage && !archived && !empty && !session.remoteHostId && (
+              {!pluginPage && !archived && !empty && !session.remoteHostId && !session.taskMove && (
                 <TaskMoveSubmenu
                   session={session}
                   disabled={ownerActionsBlocked}
                   localProjects={move}
-                  onMigration={(destination) => setDialog({ kind: 'migration', destination })}
                   onBrowseRemote={() => setDialog({ kind: 'browse-project' })}
+                  onContinueElsewhere={
+                    canContinueElsewhere(session)
+                      ? (deviceId) => setDialog({ kind: 'migration', deviceId })
+                      : undefined
+                  }
                 />
+              )}
+              {!pluginPage && !empty && canContinueElsewhere(session) && (
+                <DropdownMenuItem
+                  className={MENU_ITEM_CLASS}
+                  disabled={ownerActionsBlocked}
+                  onSelect={() => setDialog({ kind: 'migration' })}
+                >
+                  {t('taskMove.menuItem')}
+                </DropdownMenuItem>
               )}
               {!pluginPage && exportShare}
               {(!archived || pluginPage) && !empty && (
@@ -408,8 +480,8 @@ function ActiveSessionTaskMenu({
           <div className="shrink-0" data-task-menu-footer>
             {separator}
             {archived
-              ? item('unarchive', onUnarchive, ownerActionsBlocked)
-              : !empty && item('archived', onArchive, ownerActionsBlocked)}
+              ? item('unarchive', onUnarchive, ownerActionsBlocked && !allowUnarchiveWhenWriteBlocked)
+              : !empty && item('archived', onArchive, ownerActionsBlocked && !(allowArchiveWhenWriteBlocked && !guest))}
             {item('delete', onDelete, ownerActionsBlocked)}
           </div>
         )}
@@ -428,9 +500,9 @@ function ActiveSessionTaskMenu({
       )}
       {dialog?.kind === 'runtime-plugins' && <TaskRuntimePluginsDialog session={session} onDismiss={dismissDialog} />}
       {dialog?.kind === 'migration' && (
-        <TaskMigrationDialog
+        <TaskMoveDialog
           session={session}
-          destination={dialog.destination}
+          initialDeviceId={dialog.deviceId}
           onDismiss={dismissDialog}
         />
       )}

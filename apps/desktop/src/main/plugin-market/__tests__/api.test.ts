@@ -1,5 +1,6 @@
 import { CINDY_PLUGIN_SPACE_HEADER } from '@cindy/plugin-protocol';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 
 const sources = vi.hoisted(() => ({
   cindyBaseUrl: 'https://cindy-plugin.test.invalid' as string | null,
@@ -29,6 +30,38 @@ vi.mock('../../serverApiClient.desktop.js', () => ({
 
 import { MekaPluginMarketApi, PluginMarketApi, PluginMarketEndpointUnsupportedError } from '../api';
 import { pluginClientVersionReader } from '../clientIdentity';
+import { createDesktopPluginMarketApi } from '../api.desktop';
+import { getMekaRouterService } from '../../meka-settings/ipc.js';
+import { pluginObjectUrlOptions } from '../objectUrlPolicy.js';
+
+function mekaApi(version = pluginClientVersionReader('meka'), space?: 'meka') {
+  return new MekaPluginMarketApi(version, {
+    getAccess: () => getMekaRouterService().getPluginRegistryAccess(),
+    fetch: sources.serverApiFetch,
+    objectUrlOptions: pluginObjectUrlOptions,
+    getSpaceHeader: () => space,
+  });
+}
+
+const reviewFixture = JSON.parse(readFileSync(new URL('../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-review-contract-v1.json', import.meta.url), 'utf8'));
+
+describe('Plugin review HTTP contract', () => {
+  it('uses explicit identity, parses overwrite responses and never falls back on 404', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(reviewFixture.unrated).mockResolvedValueOnce(reviewFixture.created)
+      .mockResolvedValueOnce(reviewFixture.replaced).mockResolvedValueOnce(undefined);
+    const context = { token: 'test-token', assertCurrent: vi.fn() };
+    const api = new PluginMarketApi(fetcher);
+    expect((await api.myReview(PLUGIN_A, context)).review).toBeNull();
+    expect((await api.putMyReview(PLUGIN_A, { anonymous: true, stars: 5, text: '', installedVersion: '1.0.0' }, context)).summary.count).toBe(5);
+    expect((await api.putMyReview(PLUGIN_A, { anonymous: false, stars: 4, text: 'Useful', installedVersion: '1.1.0' }, context)).summary.count).toBe(5);
+    await api.deleteMyReview(PLUGIN_A, context);
+    expect(fetcher.mock.calls.map(call => call[1].method)).toEqual(['GET', 'PUT', 'PUT', 'DELETE']);
+    for (const [, options] of fetcher.mock.calls) expect(options).toMatchObject({ token: 'test-token', skipAutoRefresh: true, skipSessionInvalidation: true });
+    fetcher.mockRejectedValueOnce({ statusCode: 404 });
+    await expect(api.myReview(PLUGIN_A, context)).rejects.toEqual({ statusCode: 404 });
+    expect(fetcher).toHaveBeenCalledTimes(5);
+  });
+});
 
 const logger = vi.hoisted(() => ({
   warn: vi.fn(),
@@ -58,6 +91,9 @@ it('reports only the bounded event contract with explicit auth and rechecks befo
 const buckets = [{ eventId: 'event-1', releaseId: 'release-1', bucketStart: '2026-10-12T00:10:00.000Z', count: 42 }];
 const acceptedBucket = { eventId: 'event-1', count: 42 };
 const bucketAck = { format: 'usage-buckets-v1', accepted: [acceptedBucket], duplicate: [], rejected: [] };
+const usageFixture = JSON.parse(readFileSync(
+  new URL('../../../../../../docs/fixtures/plugin-usage-v2.json', import.meta.url), 'utf8',
+));
 
 it('sends exact bucket v1 wire with per-hop guards and no implicit sends', async () => {
   const assertCurrent = vi.fn();
@@ -76,6 +112,39 @@ it('sends exact bucket v1 wire with per-hop guards and no implicit sends', async
   expect(result).toEqual({ accepted: [acceptedBucket], duplicate: [], rejected: [] });
   expect(fetcher.mock.calls[0][0]).toBe('/api/plugins/plugin%2Fid/usage-buckets');
   expect(assertCurrent).toHaveBeenCalledTimes(3);
+});
+
+it('sends only the six approved v2 bucket fields even when a caller holds task context', async () => {
+  const { request, accepted } = usageFixture.bucketV2;
+  const fetcher = vi.fn(async (_path, options) => {
+    expect(options.bodyFactory()).toEqual(request);
+    return accepted;
+  });
+  const privateFields = usageFixture.bucketV2.invalidPrivacyFields.request.buckets[0];
+  const api = new PluginMarketApi(fetcher);
+  await api.reportUsageBuckets('plugin', request.buckets.map((row: { eventId: string }) =>
+    ({ taskId: privateFields.taskId, url: privateFields.url, filename: 'local.txt', args: {}, ...row })),
+  { token: 'test-token', serverRoot: 'https://market.example', assertCurrent: () => {} }, request.format);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it('probes once per owner, hides an unauthorized author read and leaves old servers on legacy usage', async () => {
+  const { supported, oldServer } = usageFixture.handshake;
+  const { authorized, notAnAuthor } = usageFixture.authorUsage;
+  const rejection = (statusCode: number) => Object.assign(new Error('unavailable'), { statusCode });
+  const fetcher = vi.fn().mockResolvedValueOnce(supported.body)
+    .mockResolvedValueOnce(authorized.body)
+    .mockRejectedValueOnce(rejection(notAnAuthor.status))
+    .mockRejectedValueOnce(rejection(oldServer.status));
+  const api = new PluginMarketApi(fetcher);
+  const context = { token: 'test-token', serverRoot: 'https://market.example', ownerScope: 'author', assertCurrent: () => {} };
+  await expect(api.authorUsage(PLUGIN_A, context)).resolves.toEqual(authorized.body);
+  await expect(api.authorUsage(PLUGIN_B, context)).resolves.toBeNull();
+  await expect(api.authorUsage(PLUGIN_A, { ...context, ownerScope: 'different-account' })).resolves.toBeNull();
+  expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
+    '/api/plugins/usage/capabilities', `/api/plugins/${PLUGIN_A}/author-usage`,
+    `/api/plugins/${PLUGIN_B}/author-usage`, '/api/plugins/usage/capabilities',
+  ]);
 });
 
 it.each([
@@ -137,7 +206,7 @@ describe('PluginMarketApi 默认 fetcher 的日志隐私', () => {
     // 2026-08-06 review：plugin 的 path 带用户装的插件 ID,4xx/5xx 日志不得外泄它。
     sources.serverApiFetch.mockReset();
     sources.serverApiFetch.mockRejectedValueOnce(new Error('nope'));
-    await expect(new PluginMarketApi().detail('cindy-github')).rejects.toBeTruthy();
+    await expect(createDesktopPluginMarketApi().detail('cindy-github')).rejects.toBeTruthy();
     const opts = sources.serverApiFetch.mock.calls[0]?.[1] ?? {};
     expect(opts.redactErrorDetails).toBe(true);
     expect(opts.logLabel).toBe('/api/plugins');
@@ -186,6 +255,17 @@ describe('PluginMarketApi 旧服务端兼容', () => {
     // 记住旧服务端后不再逐个撞 404 / 400。
     expect(fetcher.mock.calls.map(call => String(call[0])).filter(path => !path.startsWith('/api/plugins?')))
       .toEqual(['/api/plugins/defaults?limit=100&usage=none']);
+  });
+
+  // Unit: a rollback during paging must signal a restart before using the local offset format.
+  it.each([404, 405])('restarts filtered paging after HTTP %i confirms a legacy endpoint', async status => {
+    const fetcher = legacyServer([summary(PLUGIN_A, 'alpha')], () => { throw httpError(status); });
+    const api = new PluginMarketApi(fetcher);
+    const options = { scope: 'public', filter: 'official-model-engines' } as const;
+    await expect(api.catalog({ ...options, cursor: 'server-cursor' })).rejects.toMatchObject({ code: 'PLUGIN_LIST_CHANGED' });
+    await expect(api.catalog({ ...options, cursor: 'server-cursor' })).rejects.toMatchObject({ code: 'PLUGIN_LIST_CHANGED' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await expect(api.catalog(options)).resolves.toMatchObject({ plugins: [{ id: PLUGIN_A }], nextCursor: null });
   });
 
   it('falls back when only resolve is missing (404) and probes again after the memo expires', async () => {
@@ -276,6 +356,26 @@ describe('PluginMarketApi', () => {
     expect(result.nextCursor).toBe('next-page');
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher.mock.calls[0]![0]).toContain('/api/plugins/catalog?');
+  });
+
+  // Unit: the optional filter acknowledgement is the compatibility boundary. An ignored query must remain distinguishable.
+  it.each([undefined, 'official-model-engines'] as const)('preserves filter acknowledgement %s', async filterApplied => {
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' }],
+      nextCursor: null, counts: null, ...(filterApplied ? { filterApplied } : {}) });
+    const result = await new PluginMarketApi(fetcher).catalog({ scope: 'public', filter: 'official-model-engines' });
+    expect(result.filterApplied).toBe(filterApplied);
+    expect(result.plugins).toHaveLength(1);
+    expect(fetcher.mock.calls[0]![0]).toContain('filter=official-model-engines');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  // Response capabilities must match the originating request, including ordinary market sorts.
+  it.each([undefined, 'updated'])('rejects a filter acknowledgement for an unfiltered %s request', async sort => {
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' }],
+      nextCursor: null, counts: null, filterApplied: 'official-model-engines' });
+    await expect(new PluginMarketApi(fetcher).catalog({ scope: 'public', ...(sort ? { sort } : {}) }))
+      .rejects.toThrow(/filter/i);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   // Unit: the HTTP catalog adapter must preserve the new optional wire value
@@ -488,14 +588,6 @@ describe('PluginMarketApi', () => {
     await expect(api.listAll()).rejects.toThrow('schemaVersion');
   });
 
-  it('treats injected sources as configured unless a checker says otherwise', async () => {
-    const fetcher = vi.fn();
-    await expect(new PluginMarketApi(fetcher).isConfigured()).resolves.toBe(true);
-    await expect(new PluginMarketApi(fetcher, async () => false).isConfigured()).resolves.toBe(
-      false,
-    );
-  });
-
   it('keeps Cindy and MCPRouter requests on independent endpoints and credentials', async () => {
     sources.serverApiFetch.mockResolvedValue({
       schemaVersion: 2,
@@ -503,8 +595,8 @@ describe('PluginMarketApi', () => {
       nextCursor: null,
     });
 
-    await new PluginMarketApi().listAll();
-    await new MekaPluginMarketApi(pluginClientVersionReader('meka')).listAll();
+    await createDesktopPluginMarketApi().listAll();
+    await mekaApi().listAll();
 
     const cindyOptions = sources.serverApiFetch.mock.calls[0]?.[1];
     expect(cindyOptions).toMatchObject({
@@ -531,8 +623,8 @@ describe('PluginMarketApi', () => {
       nextCursor: null,
     });
 
-    await new PluginMarketApi(undefined, () => '1.2.3').listAll();
-    await new MekaPluginMarketApi(() => '2.4.1').listAll();
+    await new PluginMarketApi(sources.serverApiFetch, () => '1.2.3').listAll();
+    await mekaApi(() => '2.4.1').listAll();
 
     const cindyHeaders = sources.serverApiFetch.mock.calls[0]?.[1]?.headers;
     const mekaHeaders = sources.serverApiFetch.mock.calls[1]?.[1]?.headers;
@@ -550,43 +642,30 @@ describe('PluginMarketApi', () => {
     }
   });
 
-  // 开关是模块常量、默认 false，生产语义**不支持运行期翻转**；要证明"打开后会带空间头"只能在
-  // 模块图层面做替身：resetModules + doMock 出 enabled=true 的 clientIdentity，再动态 import
-  // 真实的 api 模块。它验证的是"开启后两个渠道各带自己 edition 的空间名"，不改生产常量、
-  // 也不给生产路径加任何运行期开关。
-  it('开关打开时两条渠道各带自己 edition 的空间名（cindy / meka）', async () => {
-    // reset-modules: clientIdentity 的开关是模块常量（默认 false），只能靠重新加载验证开启后的空间头
-    vi.resetModules();
-    vi.doMock('../clientIdentity.js', async (importOriginal) => {
-      const actual = await importOriginal<typeof import('../clientIdentity.js')>();
-      return { ...actual, PLUGIN_SPACE_HEADER_ENABLED: true };
+  it('sends the edition supplied by each channel when a space header is present', async () => {
+    sources.serverApiFetch.mockResolvedValue({
+      schemaVersion: 2,
+      plugins: [],
+      nextCursor: null,
     });
-    try {
-      const enabledApi = await import('../api');
-      sources.serverApiFetch.mockResolvedValue({
-        schemaVersion: 2,
-        plugins: [],
-        nextCursor: null,
-      });
+    const cindy = new PluginMarketApi(
+      sources.serverApiFetch, () => '1.2.3', undefined, undefined, undefined, undefined, () => 'cindy',
+    );
+    await cindy.listAll();
+    await mekaApi(() => '2.4.1', 'meka').listAll();
 
-      await new enabledApi.PluginMarketApi(undefined, () => '1.2.3').listAll();
-      await new enabledApi.MekaPluginMarketApi(() => '2.4.1').listAll();
-
-      expect(sources.serverApiFetch.mock.calls[0]?.[1]?.headers).toEqual({
+    expect(sources.serverApiFetch.mock.calls.map(([, options]) => options.headers)).toEqual([
+      {
         'x-cindy-version': '1.2.3',
         'x-cindy-plugin-migrations': 'simulator-id-v1',
         [CINDY_PLUGIN_SPACE_HEADER]: 'cindy',
-      });
-      expect(sources.serverApiFetch.mock.calls[1]?.[1]?.headers).toEqual({
+      },
+      {
         'x-cindy-version': '2.4.1',
         'x-cindy-plugin-migrations': 'simulator-id-v1',
         [CINDY_PLUGIN_SPACE_HEADER]: 'meka',
-      });
-    } finally {
-      vi.doUnmock('../clientIdentity.js');
-      // reset-modules: 撤掉 doMock 后重新加载，避免开启态的模块图泄漏给后续用例
-      vi.resetModules();
-    }
+      },
+    ]);
   });
 
   // Meka 渠道的版本兼容下限在 Meka 自己的版本空间里表达。恒发 `0.0.0` 时协议把它当
@@ -602,13 +681,13 @@ describe('PluginMarketApi', () => {
         sizeBytes: 42,
       })
       .mockResolvedValueOnce({ schemaVersion: 2, plugins: [], nextCursor: null });
-    const api = new MekaPluginMarketApi(() => '2.4.1');
+    const api = mekaApi(() => '2.4.1');
 
     await api.listAll();
     await api.download(PLUGIN_A, 'release-1');
     // 同一轮里跑一遍 Cindy 渠道:证明版本头由各渠道**各自的**读取器决定,
     // Meka 的改动没有牵动上游渠道。
-    await new PluginMarketApi(undefined, () => '9.9.9').listAll();
+    await new PluginMarketApi(sources.serverApiFetch, () => '9.9.9').listAll();
 
     const mekaVersions = sources.serverApiFetch.mock.calls
       .slice(0, 2)
@@ -624,10 +703,10 @@ describe('PluginMarketApi', () => {
   // MCPRouter 绑定状态(mekaConfigured() 覆写)。
   it('keeps the Meka configured check on the Router binding, not on the version reader', async () => {
     sources.mekaRegistryFails = true;
-    await expect(new MekaPluginMarketApi(() => '2.4.1').isConfigured()).resolves.toBe(false);
+    await expect(mekaApi(() => '2.4.1').isConfigured()).resolves.toBe(false);
 
     sources.mekaRegistryFails = false;
-    await expect(new MekaPluginMarketApi(() => '2.4.1').isConfigured()).resolves.toBe(true);
+    await expect(mekaApi(() => '2.4.1').isConfigured()).resolves.toBe(true);
   });
 
   it('accepts Meka Plugin details that declare the Host confirm slot', async () => {
@@ -653,7 +732,7 @@ describe('PluginMarketApi', () => {
     });
 
     await expect(
-      new MekaPluginMarketApi(pluginClientVersionReader('meka')).detail(PLUGIN_A),
+      mekaApi().detail(PLUGIN_A),
     ).resolves.toMatchObject({
       currentRelease: { manifest: { slots: ['tool', 'confirm'] } },
     });
@@ -698,7 +777,7 @@ describe('PluginMarketApi', () => {
     sources.serverApiFetch.mockResolvedValue(response);
 
     await expect(
-      new MekaPluginMarketApi(pluginClientVersionReader('meka')).detail(PLUGIN_A),
+      mekaApi().detail(PLUGIN_A),
     ).resolves.toMatchObject({
       scope: 'public',
       currentRelease: { manifest: { network: { secrets: [{ source: 'oidc-token' }] } } },
@@ -724,7 +803,7 @@ describe('PluginMarketApi', () => {
         sha256: 'a'.repeat(64),
         sizeBytes: 42,
       });
-    const api = new MekaPluginMarketApi(pluginClientVersionReader('meka'));
+    const api = mekaApi();
 
     await expect(api.isConfigured()).resolves.toBe(true);
     await api.listAll();
@@ -740,7 +819,7 @@ describe('PluginMarketApi', () => {
         skipAutoRefresh: true,
         redactErrorDetails: true,
       });
-      expect(options).not.toHaveProperty('token');
+      expect(options).toMatchObject({ token: null, skipSessionInvalidation: true });
     }
   });
 
@@ -750,7 +829,7 @@ describe('PluginMarketApi', () => {
       plugins: [],
       nextCursor: null,
     });
-    const api = new MekaPluginMarketApi(pluginClientVersionReader('meka'));
+    const api = mekaApi();
 
     await api.listAll();
     sources.mekaAccess.clientKey = null;
@@ -761,7 +840,7 @@ describe('PluginMarketApi', () => {
       expect.stringContaining('/api/public/plugins?'),
     ]);
     expect(sources.serverApiFetch.mock.calls[0]?.[1]).toHaveProperty('token', 'meka-client-key');
-    expect(sources.serverApiFetch.mock.calls[1]?.[1]).not.toHaveProperty('token');
+    expect(sources.serverApiFetch.mock.calls[1]?.[1]).toMatchObject({ token: null, skipSessionInvalidation: true });
   });
 
   it('keeps MCPRouter package downloads on the shared HTTPS-only contract', async () => {
@@ -772,7 +851,7 @@ describe('PluginMarketApi', () => {
       sha256: 'a'.repeat(64),
       sizeBytes: 42,
     });
-    const api = new MekaPluginMarketApi(pluginClientVersionReader('meka'));
+    const api = mekaApi();
 
     await expect(api.download(PLUGIN_A, 'release-1')).resolves.toMatchObject({
       url: 'https://mcpr.meka.pawdy.fun/api/plugin-assets/release-1?expires=1&sig=test',

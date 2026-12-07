@@ -179,8 +179,9 @@ function makeDeps(
   overrides: Partial<
     Pick<LegacyUserDataMigrationDeps, 'legacyDirNames' | 'ui' | 'currentUserEmail' | 'copyDatabase'>
   > = {},
-): { deps: LegacyUserDataMigrationDeps; phases: LegacyMigrationPhase[] } {
+): { deps: LegacyUserDataMigrationDeps; phases: LegacyMigrationPhase[]; stages: string[] } {
   const phases: LegacyMigrationPhase[] = [];
+  const stages: string[] = [];
   const deps: LegacyUserDataMigrationDeps = {
     userDataDir: USER_DATA,
     legacyDirNames: overrides.legacyDirNames ?? ['xdmaker-meka'],
@@ -193,10 +194,11 @@ function makeDeps(
     log: { info: vi.fn(), warn: vi.fn() },
     ui: overrides.ui ?? {
       publish: (p) => phases.push(p),
+      publishStage: (s) => stages.push(s),
       waitForConfirm: async () => {},
     },
   };
-  return { deps, phases };
+  return { deps, phases, stages };
 }
 
 const markerPath = path.join(USER_DATA, LEGACY_MIGRATION_MARKER_FILENAME);
@@ -250,7 +252,7 @@ describe('runLegacyUserDataMigration', () => {
     memfs.addDir(USER_DATA);
     memfs.addFile(path.join(LEGACY, 'xdt-maker-u1.db'), 'db-u1', 100);
     memfs.addFile(path.join(LEGACY, 'xdt-maker-other.db'), 'db-other', 9999);
-    const { deps, phases } = makeDeps(memfs);
+    const { deps, phases, stages } = makeDeps(memfs);
 
     const result = await runLegacyUserDataMigration('u1', deps);
 
@@ -265,6 +267,7 @@ describe('runLegacyUserDataMigration', () => {
     });
     expect(memfs.read(path.join(USER_DATA, 'cindy-meka-u1.db'))).toBe('db-u1');
     expect(phases).toEqual(['confirm', 'running', 'done']);
+    expect(stages).toEqual(['db']);
     expect(readMarker(memfs)).toMatchObject({ sourceDb: 'xdt-maker-u1.db', mediaCopied: false });
     // 全程只读老目录:源库仍在。
     expect(memfs.read(path.join(LEGACY, 'xdt-maker-u1.db'))).toBe('db-u1');
@@ -284,6 +287,27 @@ describe('runLegacyUserDataMigration', () => {
     expect(result).toMatchObject({ status: 'migrated', sourceDb: 'xdt-maker-u1.db' });
     expect(memfs.read(path.join(USER_DATA, 'cindy-meka-u1.db'))).toBe('older-db');
     expect(memfs.read(path.join(olderLegacy, 'xdt-maker-u1.db'))).toBe('older-db');
+  });
+
+  it('全目录存在时按阶段顺序上报 db → media → dialogues → browser', async () => {
+    const memfs = createMemFs();
+    memfs.addDir(USER_DATA);
+    memfs.addFile(path.join(LEGACY, 'xdt-maker-u1.db'), 'db-u1', 100);
+    memfs.addFile(path.join(LEGACY, 'cindy-media', 'a.png'), 'img');
+    memfs.addFile(path.join(LEGACY, 'dialogues', 'd1', 'note.txt'), 'hi');
+    memfs.addFile(path.join(LEGACY, 'browser-runtime', 'browser', 'XDMaker', 'Cookies'), 'ck');
+    const { deps, phases, stages } = makeDeps(memfs);
+
+    const result = await runLegacyUserDataMigration('u1', deps);
+
+    expect(result).toMatchObject({
+      status: 'migrated',
+      mediaCopied: true,
+      dialoguesCopied: true,
+      browserProfileCopied: true,
+    });
+    expect(phases).toEqual(['confirm', 'running', 'done']);
+    expect(stages).toEqual(['db', 'media', 'dialogues', 'browser']);
   });
 
   it('无身份锚且存在多个真实库 → fail closed，不按 mtime 猜测', async () => {

@@ -10,11 +10,25 @@ import {
 	findElectronBinaryIssue,
 } from "./ensure-deps.mjs";
 import { resolvePnpmInvocation } from "./shared/pnpm-invocation.mjs";
+import { extractFlakyRetriedLines } from "./shared/vitest-flaky-reporter.mjs";
+import { isVitestCiEnvironment } from "./shared/vitest-local-workers.mjs";
 import {
 	acquireTestGateLock,
 	shouldUseTestGateLock,
+	TEST_GATE_LOCK_ENV,
 } from "./test-gate-lock.mjs";
 import { createRelatedUnitPlan } from "./test-related.mjs";
+
+export { extractFlakyRetriedLines };
+
+export const VITEST_RETRY_ENV = "XDT_VITEST_RETRY";
+export const DEFAULT_CI_VITEST_UNIT_RETRY = 3;
+const DESKTOP_FILE_TIMINGS_ENV = "XDT_VITEST_FILE_TIMINGS";
+const VITEST_FLAKY_REPORTER_REL_PATH = path.join(
+	"scripts",
+	"shared",
+	"vitest-flaky-reporter.mjs",
+);
 
 const ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const require = createRequire(import.meta.url);
@@ -177,9 +191,18 @@ export function parseWorkspaceSelectorValue(value) {
 
 export function expandWorkspacePatterns(root = ROOT, patterns) {
 	const workspaces = [];
+	const excluded = new Set();
 	for (const pattern of patterns) {
 		const normalizedPattern = normalizeRelPath(pattern);
-		if (!normalizedPattern.endsWith("/*") || normalizedPattern.slice(0, -2).includes("*"))
+		if (/^![^!*?{}\[\]]+$/.test(normalizedPattern)) {
+			excluded.add(normalizedPattern.slice(1));
+			continue;
+		}
+		if (
+			normalizedPattern.startsWith("!") ||
+			!normalizedPattern.endsWith("/*") ||
+			normalizedPattern.slice(0, -2).includes("*")
+		)
 			throw new Error(`Unsupported workspace pattern: ${pattern}`);
 		const base = normalizedPattern.slice(0, -2);
 		const absBase = path.join(root, ...base.split("/"));
@@ -191,7 +214,7 @@ export function expandWorkspacePatterns(root = ROOT, patterns) {
 				workspaces.push(cwd);
 		}
 	}
-	return workspaces.sort();
+	return workspaces.filter((workspace) => !excluded.has(workspace)).sort();
 }
 
 export function isIgnoredFile(file) {
@@ -534,6 +557,62 @@ function vitestRelatedArgs(commandSpec) {
 	return ["related", "--run", ...rest];
 }
 
+/**
+ * Resolves Vitest retry count for a tier.
+ * Only applies to the `unit` tier: defaults to 3 in CI (`CI` / `GITHUB_ACTIONS`),
+ * 0 locally, and honors `XDT_VITEST_RETRY` (`0` disables retries even in CI;
+ * non-integer or negative values fail fast to avoid silent misconfiguration).
+ */
+export function resolveVitestRetryCount({ tier, env = process.env } = {}) {
+	if (tier !== "unit") return 0;
+	const raw = env?.[VITEST_RETRY_ENV];
+	if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+		const normalized = String(raw).trim();
+		if (!/^(?:0|[1-9]\d*)$/.test(normalized)) {
+			throw new Error(`${VITEST_RETRY_ENV} must be a non-negative integer`);
+		}
+		const parsed = Number(normalized);
+		if (!Number.isSafeInteger(parsed)) {
+			throw new Error(`${VITEST_RETRY_ENV} must be a non-negative integer`);
+		}
+		return parsed;
+	}
+	return isVitestCiEnvironment(env) ? DEFAULT_CI_VITEST_UNIT_RETRY : 0;
+}
+
+export function vitestRetryArgs({
+	root = ROOT,
+	workspace,
+	commandSpec,
+	tier,
+	env = process.env,
+} = {}) {
+	if (commandSpec?.type !== "packageBin" || commandSpec?.bin !== "vitest") {
+		return [];
+	}
+	const retryCount = resolveVitestRetryCount({ tier, env });
+	if (retryCount <= 0) return [];
+	const existingArgs = commandSpec.args ?? [];
+	const hasExplicitRetry = existingArgs.some(
+		(arg) => arg === "--retry" || arg.startsWith("--retry="),
+	);
+	const args = hasExplicitRetry ? [] : [`--retry=${retryCount}`];
+	const hasExplicitReporter = existingArgs.some(
+		(arg) => arg === "--reporter" || arg.startsWith("--reporter="),
+	);
+	// Desktop wires FileTimingReporter + VitestFlakyReporter in vitest.config.ts when
+	// XDT_VITEST_FILE_TIMINGS is set; passing CLI --reporter would override config reporters.
+	const desktopUsesConfigReporters =
+		normalizeRelPath(workspace?.cwd ?? "") === "apps/desktop" &&
+		Boolean(env?.[DESKTOP_FILE_TIMINGS_ENV]);
+	if (!hasExplicitReporter && !desktopUsesConfigReporters) {
+		args.push("--reporter=default");
+		if (env?.GITHUB_ACTIONS === "true") args.push("--reporter=github-actions");
+		args.push(`--reporter=${path.join(root, VITEST_FLAKY_REPORTER_REL_PATH)}`);
+	}
+	return args;
+}
+
 function hasVitestShardArg(commandSpec) {
 	return (commandSpec.args ?? []).some((arg) =>
 		String(arg).startsWith("--shard"),
@@ -553,6 +632,7 @@ function buildPnpmArgParts(
 	tierConfig = {},
 	selectedFiles = [],
 	relatedFiles,
+	options = {},
 ) {
 	const workspaceAbs = path.join(root, workspace.cwd);
 	if (commandSpec.type === "packageScript") {
@@ -581,6 +661,7 @@ function buildPnpmArgParts(
 		"exec",
 		commandSpec.bin,
 		...binArgs,
+		...vitestRetryArgs({ root, workspace, commandSpec, tier: options.tier, env: options.env }),
 		// 上游口径:related 模式只出现一次 --passWithNoTests;undersized shard 的兼容旗标与它二选一,
 		// 不能同时展开(否则 related + shard 会重复两次,见上游用例 `related Vitest shards include passWithNoTests exactly once`)。
 		...(useRelated ? ["--passWithNoTests"] : undersizedVitestShardArgs(commandSpec, selectedFiles)),
@@ -610,6 +691,7 @@ export function buildPnpmArgs(
 	tierConfig = {},
 	selectedFiles = [],
 	relatedFiles,
+	options = {},
 ) {
 	const parts = buildPnpmArgParts(
 		root,
@@ -618,6 +700,7 @@ export function buildPnpmArgs(
 		tierConfig,
 		selectedFiles,
 		relatedFiles,
+		options,
 	);
 	return [...parts.prefix, ...parts.fileArgs, ...parts.suffix];
 }
@@ -663,6 +746,7 @@ export function planPnpmArgBatches(
 		tierConfig,
 		selectedFiles,
 		relatedFiles,
+		options,
 	);
 	const toBatch = (fileArgs) => {
 		const args = [...parts.prefix, ...fileArgs, ...parts.suffix];
@@ -973,9 +1057,17 @@ export function createWorkspaceRunReporter({
 		},
 		onCommandComplete({ run, stage, commandResult, chunk }) {
 			// Successful Vitest workspaces can contain thousands of per-file lines.
-			// The elapsed PASS line is sufficient; retain full output only when a
-			// command fails so diagnostics stay available without flooding CI logs.
-			if (commandResult.exitCode === 0 || !commandResult.output) return;
+			// Keep passing output concise, except for tests that only passed on retry:
+			// surface their [flaky-retried] summary lines without failing the run.
+			if (commandResult.exitCode === 0) {
+				const flakyLines = extractFlakyRetriedLines(commandResult.output);
+				if (flakyLines.length === 0) return;
+				stdout.write(
+					`\n[${run.workspace.cwd} ${run.tier} ${stage} flaky-retried (${flakyLines.length})]\n${flakyLines.join("\n")}\n`,
+				);
+				return;
+			}
+			if (!commandResult.output) return;
 			const output = commandResult.output.endsWith("\n")
 				? commandResult.output
 				: `${commandResult.output}\n`;
@@ -1046,6 +1138,7 @@ export async function runPlannedTests({
 	workspaceConcurrency,
 	relatedFilesByWorkspace,
 	reporter,
+	env = process.env,
 	now = Date.now,
 }) {
 	const manifestWorkspaces = manifest.workspaces;
@@ -1110,7 +1203,7 @@ export async function runPlannedTests({
 					invocation.args,
 					{
 						cwd,
-						env: invocation.env ? { ...process.env, ...invocation.env } : undefined,
+						env: createChildTestEnv(invocation.env, env),
 						shell: invocation.shell,
 						windowsVerbatimArguments: invocation.windowsVerbatimArguments,
 						stdout: reporter ? null : undefined,
@@ -1155,13 +1248,14 @@ export async function runPlannedTests({
 				run.tierConfig,
 				fileCheck.selected,
 				Array.isArray(relatedFiles) ? relatedFiles : undefined,
+				{ tier: currentTier, env },
 			);
 			const chunkResults = [];
 			let invocation;
 			for (const [index, batch] of batches.entries()) {
 				// 每个批次都走上游的入口解析：Windows 上直接起 vitest 的 JS 入口，
 				// 其余平台仍由 resolvePnpmInvocation 代理（Meka 分批 + 上游解析的并集）。
-				invocation = resolveTestInvocation(batch.args);
+				invocation = resolveTestInvocation(batch.args, { env });
 				if (batches.length > 1) {
 					reporter?.onChunkStart?.({
 						run,
@@ -1177,7 +1271,7 @@ export async function runPlannedTests({
 					invocation.args,
 					{
 						cwd,
-						env: invocation.env ? { ...process.env, ...invocation.env } : undefined,
+						env: createChildTestEnv(invocation.env, env),
 						shell: invocation.shell,
 						windowsVerbatimArguments: invocation.windowsVerbatimArguments,
 						stdout: reporter ? null : undefined,
@@ -1202,6 +1296,7 @@ export async function runPlannedTests({
 				// the whole picture instead of stopping at the first broken file.
 			}
 			const aggregated = aggregateChunkResults(chunkResults);
+			const flakyRetried = chunkResults.flatMap((chunk) => extractFlakyRetriedLines(chunk.output));
 			const result = {
 				workspace: run.workspace.cwd,
 				tier: currentTier,
@@ -1215,6 +1310,7 @@ export async function runPlannedTests({
 					currentTier,
 					chunkResults,
 				),
+				...(flakyRetried.length > 0 ? { flakyRetried } : {}),
 				failure: aggregated.failure,
 				durationMs: Math.max(0, now() - startedAt),
 			};
@@ -1243,6 +1339,9 @@ export function printSummary(results, manifest) {
 			console.log(
 				`  chunks: ${result.chunks} sequential invocations (explicit file list split to fit the ${maxInlineCommandLength()} character command-line budget)`,
 			);
+		for (const flakyLine of result.flakyRetried ?? []) {
+			console.log(`  ${flakyLine}`);
+		}
 	}
 	for (const workspace of manifest.workspaces) {
 		if (workspace.status !== "required")
@@ -1263,6 +1362,14 @@ export function createRepoGitRunner(root = ROOT) {
 		});
 }
 
+export function createChildTestEnv(extraEnv, baseEnv = process.env) {
+	const env = { ...baseEnv, ...extraEnv };
+	for (const key of Object.keys(env)) {
+		if (key.toUpperCase() === TEST_GATE_LOCK_ENV) delete env[key];
+	}
+	return env;
+}
+
 export async function runRootTestRunner({
 	root = ROOT,
 	runCommandImpl = runCommand,
@@ -1276,7 +1383,7 @@ export async function runRootTestRunner({
 		invocation.args,
 		{
 			cwd: root,
-			env: invocation.env ? { ...process.env, ...invocation.env } : undefined,
+			env: createChildTestEnv(invocation.env),
 			shell: invocation.shell,
 			windowsVerbatimArguments: invocation.windowsVerbatimArguments,
 		},

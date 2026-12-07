@@ -167,6 +167,7 @@ vi.mock('@/state/deviceLinkModelMirror', () => ({
 }));
 
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
+import { useSshCodexProviders } from '@/hooks/useSshCodexProviders';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { addModelFavorite, removeModelFavorite } from '@/state/modelFavorites';
 
@@ -227,6 +228,46 @@ describe('ModelSelector codex/ key gate scope (#1568)', () => {
     const gatewayRow = options.find((row) => within(row).queryByText('GPT-5.5'));
     expect(gatewayRow).toBeTruthy();
     expect(gatewayRow?.getAttribute('aria-disabled')).toBe('true');
+  });
+
+  // 回归: 自定义/组织供应商目录里带 codex/ 或 openai-codex/ 前缀的模型不得套用 XD 网关
+  // 折扣路由的七色彩虹渐变(--model-budget-gradient), 仅 XD 网关折扣模型与无来源兼容态保留。
+  // 生产入口: ModelSelector 触发器标签样式; 规则: DESIGN.md Model-budget spectrum; tier: unit (jsdom)。
+  it.each([
+    ['XD gateway codex/ model keeps budget gradient', 'xd', 'codex/gpt-5.5', 'GPT-5.5', true],
+    ['custom user provider codex/ model uses normal text', 'custom-litellm', 'codex/gpt-5.6-sol', 'codex/gpt-5.6-sol', false],
+    ['organization provider openai-codex/ model uses normal text', 'org-relay', 'openai-codex/gpt-6.1-terra', 'GPT-6.1 Terra · ChatGPT', false],
+  ] as const)('%s', (_label, currentProviderId, modelId, expectedText, expectGradient) => {
+    providersRef.providers = [
+      ...providersRef.DEFAULT_PROVIDERS,
+      {
+        id: 'org-relay',
+        name: 'T-Relay',
+        source: 'organization',
+        agents: ['codex'],
+        auth: { method: 'api-key' },
+        routing: { codex: {} },
+        connected: true,
+        models: {
+          codex: [{
+            id: 'openai-codex/gpt-6.1-terra',
+            name: 'GPT-6.1 Terra · ChatGPT',
+            contextWindow: 200000,
+            efforts: ['medium'],
+            defaultEffort: 'medium',
+          }],
+        },
+      },
+    ];
+    try {
+      renderSelector({ currentProviderId, modelId });
+      const trigger = screen.getByRole('button', { name: /Select model/ });
+      const labelSpan = within(trigger).getByText(expectedText);
+      const hasGradient = labelSpan.getAttribute('style')?.includes('--model-budget-gradient') ?? false;
+      expect(hasGradient).toBe(expectGradient);
+    } finally {
+      cleanup();
+    }
   });
 });
 
@@ -447,3 +488,38 @@ it.each(['https://apply.example.test/22', undefined])(
     }
   },
 );
+
+
+// Production hook and picker, with the preload request substituted. A daemon or
+// connection refusal must tell the user what to fix on the SSH host. Tier: unit (jsdom).
+describe.each([true, false])('SSH model picker hints (unified = %s)', (unifiedPanel) => {
+  it.each([
+    ['REMOTE_CODEX_NOT_INSTALLED', 'codexNotInstalled'],
+    ['REMOTE_CODEX_INCOMPATIBLE', 'codexIncompatible'],
+    ['REMOTE_CODEX_NOT_SIGNED_IN', 'codexNotSignedIn'],
+    ['REMOTE_CODEX_DAEMON_UNAVAILABLE', 'codexDaemonUnavailable'],
+    ['SSH_HOST_UNVERIFIED', 'sshTrustRequired'],
+    ['SSH_HOST_KEY_MISMATCH', 'sshTrustRequired'],
+    ['SSH_PASSPHRASE_REQUIRED', 'sshPassphraseRequired'],
+  ])('shows the translated next step for %s', async (code, messageKey) => {
+    const listCodexModels = vi.fn().mockRejectedValue(new Error(`[${code}] Remote failure`));
+    Object.assign(window.electronAPI, { remoteSsh: { listCodexModels, onStatusChanged: () => () => {} } });
+    function SshPicker() {
+      const sshCodex = useSshCodexProviders('fixture');
+      return (
+        <ModelSelector purpose="chat" remoteAgent={undefined} modelId="codex/gpt-5.5" vendorKey="codex" effort="high"
+          onModelChange={vi.fn()} onEffortChange={vi.fn()} sshCodex={sshCodex} unifiedPanel={unifiedPanel} />
+      );
+    }
+    try {
+      render(<SshPicker />);
+      await openDropdown();
+      const notice = within(screen.getByTestId('model-options-popover')).getByRole('alert');
+      expect(notice.textContent).toContain(`settings.remote.startSession.${messageKey}`);
+      expect(within(notice).getByRole('button', { name: 'newChat.modelSelector.retryRemoteModels' })).toBeTruthy();
+      expect(listCodexModels).toHaveBeenCalledWith('fixture');
+    } finally {
+      cleanup();
+    }
+  });
+});

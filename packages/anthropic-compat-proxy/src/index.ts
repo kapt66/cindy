@@ -33,6 +33,7 @@ export {
   countInlineRequestImages,
   hasRequestMediaMarkers,
   mergeRequestSizeBudgets,
+  readInlineImageBase64Hint,
   requestSizeBudgetAfterRejection,
   requestSizeModelFamily,
   hashImageBytes,
@@ -44,6 +45,7 @@ export {
 } from './request-size-control.js';
 export type {
   ImageRouteInfo,
+  InlineImagePrepareInput,
   InlineImagePreprocessor,
   PreparedImage,
   RequestSizePolicy,
@@ -54,11 +56,13 @@ export type {
 export { classifyRequestSizeError } from './request-size-errors.js';
 export type { RequestSizeError, RequestSizeErrorKind } from './request-size-errors.js';
 export {
+  CINDY_CLI_PROXY_BRIDGE_ENV_KEY,
   createEnvOutboundProxyResolver,
   hasProxyEnvConfig,
   isLoopbackHostname,
   parseOutboundProxyUrl,
   redactProxyUrlForLog,
+  stripInheritedCliProxyBridgeEnv,
   stripIpv6Brackets,
   TunnelingHttpsAgent,
 } from './outbound-proxy.js';

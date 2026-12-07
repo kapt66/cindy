@@ -212,12 +212,20 @@ export class GhostSessionActivityTracker {
     }
   }
 
+  hasActivityForRuntime(runtimeId: string): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.ghostId === runtimeId) return true;
+    }
+    return false;
+  }
+
   /**
    * 活动开始(card-action 派发成功时调;key = 衍生卡位 spawnCallId,兜底原
    * callId)。同 key 重复 begin 只续 TTL,不重复计数;绝对终点不因续期后移。
    * 手势起(卡片按钮点击)传 `gesture: true`,额外交警"点击后没有后续"的超时。
    */
-  begin(key: string, sessionId: string, options?: GhostSessionActivityStartOptions): void {
+  begin(key: string, sessionId: string, start?: GhostSessionActivityStartOptions | string): void {
+    const options = typeof start === 'string' ? { ghostId: start } : start;
     const existing = this.entries.get(key);
     if (existing) {
       this.cancel(existing.timer);

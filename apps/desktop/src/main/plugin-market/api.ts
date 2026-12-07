@@ -13,20 +13,35 @@ import {
   type PluginDownloadResponse,
   parsePluginUsageAck,
   parsePluginUsageBucketAck,
+  parsePluginUsageCapabilities,
+  parsePluginAuthorUsage,
   PLUGIN_USAGE_BUCKET_FORMAT,
+  PLUGIN_USAGE_BUCKET_FORMAT_V2,
+  PLUGIN_USAGE_KINDS,
+  PLUGIN_USAGE_SOURCES,
   type PluginUsageBucket,
+  type PluginUsageBucketFormat,
+  type PluginUsageBucketV2,
+  type PluginUsageCapabilities,
   type PluginUsageEventInput,
   type PluginUsageAck,
   parsePluginCatalogPage,
+  PluginProtocolError,
   pluginCatalogPublisherGroup,
   parsePluginReadPage,
   parsePluginRecommendations,
   parsePluginResolveRequest,
   parsePluginResolveResponse,
+  parseMyPluginReview,
+  parsePluginReviewsPage,
+  parsePutMyPluginReviewResponse,
+  parsePutMyPluginReview,
+  type PutMyPluginReview,
   type PluginCatalogPage,
   type PluginRecommendationPublishers,
   type PluginResolveResponse,
   type PluginResolveTarget,
+  type PluginObjectUrlOptions,
   type PluginScope,
   type VisiblePluginSummary,
 } from '@cindy/plugin-protocol';
@@ -35,21 +50,17 @@ import {
   parsePluginMarketSortFields, parsePluginMarketSortValue, type PluginMarketItem, type PluginMarketSortFields,
   type PluginMarketUpdate,
 } from '../../shared/pluginMarket.js';
-import { getClientEndpoint } from '../clientEndpointsService.js';
-import { getMekaRouterService } from '../meka-settings/ipc.js';
 import { createLogger } from '../logger.js';
-import { serverApiFetch, type ApiFetchOptions } from '../serverApiClient.desktop.js';
-import {
-  PLUGIN_SPACE_HEADER_ENABLED,
-  pluginSpaceHeaderValue,
-  type PluginEdition,
-} from './clientIdentity.js';
-import { pluginObjectUrlOptions } from './objectUrlPolicy.js';
+import type { ApiFetchOptions } from '../serverApiClient.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
+import type { PluginEdition } from './clientIdentity.js';
 import {
   extractPluginMarketRateLimitInfo,
   getActivePluginMarketRateLimitHooks,
   type PluginMarketRateLimitHooks,
 } from './rateLimit.js';
+
+export interface PluginReviewRequestContext { token: string | null; assertCurrent(): void }
 
 const log = createLogger('plugin-market-api');
 const PLUGIN_MARKET_API_TIMEOUT_MS = 15_000;
@@ -102,10 +113,21 @@ function httpStatus(error: unknown): number | null {
   return typeof status === 'number' ? status : null;
 }
 
-type Fetcher = <T>(
+export type Fetcher = <T>(
   apiPath: string,
   options: Omit<ApiFetchOptions, 'baseUrl'>,
 ) => Promise<T>;
+
+interface UsageRequestContext {
+  token: string;
+  serverRoot: string;
+  signal?: AbortSignal;
+  assertCurrent(): void;
+}
+
+interface UsageCapabilityContext extends UsageRequestContext {
+  ownerScope: string;
+}
 
 type PluginCatalogRead = Omit<PluginCatalogPage, 'plugins'> & PluginMarketSortFields & {
   plugins: Array<VisiblePluginSummary & Pick<PluginMarketItem, 'sortValue'>>;
@@ -113,88 +135,36 @@ type PluginCatalogRead = Omit<PluginCatalogPage, 'plugins'> & PluginMarketSortFi
   legacyQueryPlugins?: VisiblePluginSummary[];
 };
 
-const defaultFetcher: Fetcher = (apiPath, options) =>
-  serverApiFetch(apiPath, {
-    ...options,
-    baseUrl: () => getClientEndpoint('pluginApiBaseUrl'),
-    // 插件市场的 path 都带用户装的插件 ID(`/api/plugins/<pluginId>[/releases/<id>/download]`),
-    // 4xx/5xx 落进 serverApiClient 的日志会外泄第三方插件身份。redactErrorDetails 压掉响应
-    // 详情,logLabel 用不含 ID 的路由模板代替真实 path(2026-08-06 review)。
-    redactErrorDetails: true,
-    logLabel: '/api/plugins',
-    allowedRedactedErrorCodes: options.allowedRedactedErrorCodes ?? PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES,
-  });
-
 function mekaDeliveryPath(apiPath: string, authenticated: boolean): string {
   const prefix = '/api/plugins';
   if (!apiPath.startsWith(prefix)) throw new Error('Unexpected MCPRouter plugin delivery path');
   return authenticated ? apiPath : `/api/public/plugins${apiPath.slice(prefix.length)}`;
 }
 
-const mekaFetcher: Fetcher = async (apiPath, options) => {
-  const { baseUrl, clientKey } = await getMekaRouterService().getPluginRegistryAccess();
-  return serverApiFetch(mekaDeliveryPath(apiPath, clientKey !== null), {
-    ...options,
-    baseUrl,
-    ...(clientKey ? { token: clientKey } : {}),
-    skipAutoRefresh: true,
-    redactErrorDetails: true,
-  });
-};
-
-async function mekaConfigured(): Promise<boolean> {
-  try {
-    await getMekaRouterService().getPluginRegistryAccess();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** plugin-server 普通客户端 API；每个响应都经过共享 v2 parser fail-closed。 */
 export class PluginMarketApi {
   /** 按市场地址记住旧服务端，值为到期时间。 */
   private readonly legacyServerUntil = new Map<string, number>();
-  private readonly configured: () => Promise<boolean>;
-  private readonly versionReader: () => string;
+  private usageProbe?: {
+    key: string;
+    expiresAt: number;
+    pending: Promise<PluginUsageCapabilities | undefined>;
+    /** 共享探针自己的取消信号：调用方各自退出，最后一个离开才中止物理请求。 */
+    controller: AbortController;
+    waiters: Set<symbol>;
+    settled: boolean;
+  };
+
   constructor(
-    private readonly fetcher: Fetcher = defaultFetcher,
-    // 第二参有两种合法形态（合并后仍并存）：
-    // - `() => string`：版本读取器，正式渠道用 `pluginClientVersionReader(edition)` 提供；
-    //   默认值只为兼容既有构造签名（单测与"注入 fetcher 的假渠道"会走到它），不代表调用点
-    //   可以省略版本：落到 `0.0.0` 等于把该渠道的版本兼容门整体关掉。
-    // - `() => Promise<boolean>`：旧的服务端配置探测（Meka 渠道历史上用它判断 Router 是否
-    //   已配置），不得被误当成版本读取器。
-    getClientVersionOrConfigured: (() => string) | (() => Promise<boolean>) = () => '0.0.0',
-    private readonly getBaseUrl: () => string = () => getClientEndpoint('pluginApiBaseUrl'),
+    private readonly fetcher: Fetcher,
+    private readonly getClientVersion: () => string = () => '0.0.0',
+    private readonly getBaseUrl: () => string = () => '',
     private readonly now: () => number = Date.now,
     private readonly rateLimitHooks?: PluginMarketRateLimitHooks,
-  ) {
-    this.versionReader = () => {
-      const value = getClientVersionOrConfigured();
-      return typeof value === 'string' ? value : '0.0.0';
-    };
-    this.configured = async () => {
-      const value = getClientVersionOrConfigured();
-      return typeof value === 'string' ? true : await value;
-    };
-  }
-
-  isConfigured(): Promise<boolean> {
-    return this.configured();
-  }
-
-  /**
-   * 该渠道所属的 edition（`cindy` | `meka`）：**空间头取值的唯一来源**，不由请求内容或
-   * 服务端自报渠道推断（设计文档 §3.6）。基类默认 `cindy`（上游线），Meka 渠道覆写成 `meka`。
-   *
-   * 做成覆写点而不是构造参数，是因为两条正式渠道的构造形态由 P1 门禁钉住
-   * （`__tests__/pluginDistributionContract.test.ts` 断言 `service.ts` / `registerIpc.ts` 的
-   * 构造调用逐字不变），空间头不该去动那两个已落地的构造点。
-   */
-  protected pluginEdition(): PluginEdition {
-    return 'cindy';
-  }
+    /** Local Plugin object-URL policy of the hosting process (desktop dev HTTP origins only). */
+    protected readonly objectUrlOptions: () => PluginObjectUrlOptions | undefined = () => undefined,
+    private readonly getSpaceHeader: () => PluginEdition | undefined = () => undefined,
+  ) {}
 
   private activeRateLimitHooks(): PluginMarketRateLimitHooks | undefined {
     const scoped = getActivePluginMarketRateLimitHooks();
@@ -276,7 +246,7 @@ export class PluginMarketApi {
     const search = new URLSearchParams({ limit: '100', usage: 'none' });
     if (cursor) search.set('cursor', cursor);
     try {
-      return parsePluginReadPage(await this.fetchWithRateLimit<unknown>(`/api/plugins/defaults?${search}`, this.requestOptions()), pluginObjectUrlOptions());
+      return parsePluginReadPage(await this.fetchWithRateLimit<unknown>(`/api/plugins/defaults?${search}`, this.requestOptions()), this.objectUrlOptions());
     } catch (error) {
       const status = httpStatus(error);
       if (status === 404 || status === 405 || (status === 400 && cursor === null)) {
@@ -312,19 +282,18 @@ export class PluginMarketApi {
    * `docs/dev-rules/plugin-security-and-authoring.md` 的 `oidc-token` 一节。
    */
   protected mekaDetailParseOptions(): MekaPluginDetailParseOptions | undefined {
-    return pluginObjectUrlOptions();
+    return this.objectUrlOptions();
   }
 
   private requestOptions(): Omit<ApiFetchOptions, 'baseUrl'> {
     const headers: Record<string, string> = {
-      [CINDY_CLIENT_VERSION_HEADER]: this.versionReader(),
+      [CINDY_CLIENT_VERSION_HEADER]: this.getClientVersion(),
     };
     // 默认关闭：`PLUGIN_SPACE_HEADER_ENABLED === false` 时这一支不执行，请求与今天逐字节相同
     // （不新增任何头）。只有服务端按该头分区投影之后才允许打开——开关与门槛写在
     // `plugin-market/clientIdentity.ts`，与声明工件 `identity.spaceHeader` 双向绑定。
-    if (PLUGIN_SPACE_HEADER_ENABLED) {
-      headers[CINDY_PLUGIN_SPACE_HEADER] = pluginSpaceHeaderValue(this.pluginEdition());
-    }
+    const space = this.getSpaceHeader();
+    if (space !== undefined) headers[CINDY_PLUGIN_SPACE_HEADER] = space;
     // 上游新增的迁移声明头（simulator id 迁移），与版本头同一处下发；Meka 渠道照发。
     headers['x-cindy-plugin-migrations'] = 'simulator-id-v1';
     return {
@@ -334,8 +303,33 @@ export class PluginMarketApi {
     };
   }
 
+  private async reviewRequest(pluginId: string, suffix: string, method: string, context: PluginReviewRequestContext, body?: PutMyPluginReview): Promise<unknown> {
+    context.assertCurrent();
+    const response = await this.fetcher<unknown>(`/api/plugins/${encodeURIComponent(pluginId)}/reviews${suffix}`, {
+      ...this.requestOptions(), method, token: context.token, skipAutoRefresh: true, skipSessionInvalidation: true,
+      bodyFactory: () => { context.assertCurrent(); return body; },
+    });
+    context.assertCurrent();
+    return response;
+  }
+
+  async reviews(pluginId: string, cursor: string | null, context: PluginReviewRequestContext) {
+    const query = new URLSearchParams({ limit: '20' });
+    if (cursor) query.set('cursor', cursor);
+    return parsePluginReviewsPage(await this.reviewRequest(pluginId, `?${query}`, 'GET', context));
+  }
+  async myReview(pluginId: string, context: PluginReviewRequestContext) {
+    return parseMyPluginReview(await this.reviewRequest(pluginId, '/mine', 'GET', context));
+  }
+  async putMyReview(pluginId: string, input: PutMyPluginReview, context: PluginReviewRequestContext) {
+    return parsePutMyPluginReviewResponse(await this.reviewRequest(pluginId, '/mine', 'PUT', context, parsePutMyPluginReview(input)));
+  }
+  async deleteMyReview(pluginId: string, context: PluginReviewRequestContext): Promise<void> {
+    await this.reviewRequest(pluginId, '/mine', 'DELETE', context);
+  }
+
   async catalog(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;
-    cursor?: string | null; counts?: boolean; sort?: string } = {}): Promise<PluginCatalogRead> {
+    cursor?: string | null; counts?: boolean; sort?: string; filter?: PluginCatalogPage['filterApplied'] } = {}): Promise<PluginCatalogRead> {
     if (options.cursor?.startsWith(LEGACY_CURSOR_PREFIX) || this.isKnownLegacyServer()) return this.legacyCatalog(options);
     try {
       return await this.readCatalogPage(options);
@@ -346,19 +340,22 @@ export class PluginMarketApi {
   }
 
   private async readCatalogPage(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;
-    cursor?: string | null; counts?: boolean; sort?: string }): Promise<PluginCatalogRead> {
+    cursor?: string | null; counts?: boolean; sort?: string; filter?: PluginCatalogPage['filterApplied'] }): Promise<PluginCatalogRead> {
     const search = new URLSearchParams({ scope: options.scope ?? 'all', limit: String(options.limit ?? 12),
       counts: String(options.counts !== false), usage: 'none' });
     if (options.query?.trim()) search.set('query', options.query.trim());
     if (options.cursor) search.set('cursor', options.cursor);
     if (options.sort) search.set('sort', options.sort);
+    if (options.filter) search.set('filter', options.filter);
     const response = await this.fetchWithRateLimit<unknown>(`/api/plugins/catalog?${search}`, {
       ...this.requestOptions(),
-      ...(options.sort && options.cursor ? {
+      ...((options.sort || options.filter) && options.cursor ? {
         allowedRedactedErrorCodes: [...PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES, 'INVALID_PARAMS'],
       } : {}),
     });
-    const page = parsePluginCatalogPage(response, pluginObjectUrlOptions());
+    const page = parsePluginCatalogPage(response, this.objectUrlOptions());
+    if (page.filterApplied !== undefined && page.filterApplied !== options.filter)
+      throw new PluginProtocolError('Catalog filter acknowledgement does not match the request');
     if (!options.sort) return page;
     const sortFields = parsePluginMarketSortFields(response);
     const metric = sortFields.sorts?.find(option => option.key === sortFields.sort)?.metric;
@@ -374,11 +371,14 @@ export class PluginMarketApi {
 
   /** 旧服务端：读整份目录后在本地分页，游标是本地偏移量。 */
   private async legacyCatalog(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;
-    cursor?: string | null; counts?: boolean }): Promise<PluginCatalogRead> {
+    cursor?: string | null; counts?: boolean; filter?: PluginCatalogPage['filterApplied'] }): Promise<PluginCatalogRead> {
     const scope = options.scope ?? 'all';
     const limit = options.limit ?? 12;
     let offset = 0;
     if (options.cursor) {
+      if (options.filter && !options.cursor.startsWith(LEGACY_CURSOR_PREFIX)) {
+        throwIpcError('PLUGIN_LIST_CHANGED', 'Plugin catalog cursor changed');
+      }
       const raw = options.cursor.startsWith(LEGACY_CURSOR_PREFIX) ? options.cursor.slice(LEGACY_CURSOR_PREFIX.length) : '';
       offset = Number(raw);
       if (!/^\d+$/.test(raw) || !Number.isSafeInteger(offset)) throw new Error('Plugin 市场分页游标不合法');
@@ -409,7 +409,7 @@ export class PluginMarketApi {
     try {
       const query = publishers === 'public' ? '?publishers=public&usage=none' : '?usage=none';
       const response = await this.fetchWithRateLimit<unknown>(`/api/plugins/recommendations${query}`, this.requestOptions());
-      return parsePluginRecommendations(response, { ...pluginObjectUrlOptions(), publishers });
+      return parsePluginRecommendations(response, { ...this.objectUrlOptions(), publishers });
     } catch (error) {
       if (await this.confirmLegacyServer(error, true)) throw new PluginMarketEndpointUnsupportedError();
       throw error;
@@ -422,7 +422,7 @@ export class PluginMarketApi {
     try {
       return parsePluginResolveResponse(await this.fetchWithRateLimit<unknown>('/api/plugins/resolve?usage=none', {
         ...this.requestOptions(), method: 'POST', body,
-      }), targets, pluginObjectUrlOptions());
+      }), targets, this.objectUrlOptions());
     } catch (error) {
       // 旧服务端没有 POST 路由；请求体由客户端 parser 生成，400 不能当成接口缺失。
       const status = httpStatus(error);
@@ -500,7 +500,7 @@ export class PluginMarketApi {
           `/api/plugins?${search.toString()}`,
           this.requestOptions(),
         ),
-        this.mekaDetailParseOptions(),
+        this.objectUrlOptions(),
       );
       for (const plugin of response.plugins) {
         if (seen.has(plugin.id)) continue;
@@ -576,8 +576,6 @@ export class PluginMarketApi {
       `/api/plugins/${encodeURIComponent(pluginId)}${search.size ? `?${search}` : ''}`,
       this.requestOptions(),
     );
-    // Meka 渠道经 `mekaDetailParseOptions()` 放开 `oidc-token` 的内部市场 scope（WL-27）；
-    // Cindy 渠道仍取基类严格口径。解析钩子只影响解析选项，不改请求形态。
     const { plugin } = parseGetPluginResponse(response, this.mekaDetailParseOptions());
     if (!options?.includeUpdates) return plugin;
     const { updates } = response as { updates?: unknown };
@@ -593,39 +591,133 @@ export class PluginMarketApi {
         `/api/plugins/${encodeURIComponent(pluginId)}/releases/${encodeURIComponent(releaseId)}/download`,
         this.requestOptions(),
       ),
-      pluginObjectUrlOptions(),
+      this.objectUrlOptions(),
     );
+  }
+
+  private usageRequestOptions(context: UsageRequestContext): Omit<ApiFetchOptions, 'baseUrl'> {
+    return {
+      ...this.requestOptions(),
+      token: context.token,
+      signal: context.signal,
+      timeoutMs: 5_000,
+      skipAutoRefresh: true,
+      skipSessionInvalidation: true,
+      redirect: 'error',
+      beforeHop: baseUrl => {
+        if (baseUrl.replace(/\/+$/, '') !== context.serverRoot)
+          throw new Error('Plugin usage endpoint changed');
+        context.assertCurrent();
+      },
+    };
+  }
+
+  async usageCapabilities(context: UsageCapabilityContext, refresh = false): Promise<PluginUsageCapabilities | undefined> {
+    context.assertCurrent();
+    const key = JSON.stringify([context.ownerScope, context.serverRoot]);
+    let probe = this.usageProbe;
+    if (probe?.key !== key || probe.expiresAt <= this.now() || (refresh && probe.expiresAt !== Infinity)) {
+      const controller = new AbortController();
+      const entry: NonNullable<PluginMarketApi['usageProbe']> = {
+        key, expiresAt: Infinity, controller, waiters: new Set(), settled: false,
+        pending: this.fetchWithRateLimit<unknown>(
+          '/api/plugins/usage/capabilities', { ...this.usageRequestOptions(context), signal: controller.signal },
+        ).then(parsePluginUsageCapabilities).catch(error => {
+          if (httpStatus(error) === 404) return undefined;
+          if (this.usageProbe === entry) this.usageProbe = undefined;
+          throw error;
+        }).finally(() => {
+          entry.settled = true;
+          entry.expiresAt = this.now() + LEGACY_SERVER_MEMO_MS;
+        }),
+      };
+      // 每个等待者都可能先取消；共享探针的失败不能变成未处理的拒绝。
+      void entry.pending.catch(() => {});
+      probe = this.usageProbe = entry;
+    }
+    const result = await this.awaitUsageProbe(probe, context.signal);
+    context.assertCurrent();
+    return result;
+  }
+
+  /**
+   * 等待共享的 capabilities 探针，同时让每个调用方独立放弃自己的请求。
+   * 取消不会互相传染：只有最后一个等待者离开时才中止物理请求。
+   */
+  private async awaitUsageProbe(
+    entry: NonNullable<PluginMarketApi['usageProbe']>,
+    signal?: AbortSignal,
+  ): Promise<PluginUsageCapabilities | undefined> {
+    const waiter = Symbol('usage-probe-waiter');
+    entry.waiters.add(waiter);
+    let onAbort: (() => void) | undefined;
+    const leave = () => {
+      const wasWaiting = entry.waiters.delete(waiter);
+      if (onAbort) {
+        signal?.removeEventListener('abort', onAbort);
+        onAbort = undefined;
+      }
+      if (wasWaiting && entry.waiters.size === 0 && !entry.settled) {
+        entry.controller.abort();
+        if (this.usageProbe === entry) this.usageProbe = undefined;
+      }
+    };
+    try {
+      if (signal?.aborted) throw signal.reason;
+      if (!signal) return await entry.pending;
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => { leave(); reject(signal.reason); };
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      return await Promise.race([entry.pending, aborted]);
+    } finally {
+      leave();
+    }
+  }
+
+  async authorUsage(pluginId: string, context: UsageCapabilityContext) {
+    if (!(await this.usageCapabilities(context))?.authorUsageSchemaVersion) return null;
+    try {
+      const response = await this.fetchWithRateLimit<unknown>(
+        `/api/plugins/${encodeURIComponent(pluginId)}/author-usage`, this.usageRequestOptions(context),
+      );
+      context.assertCurrent();
+      return parsePluginAuthorUsage(response);
+    } catch (error) {
+      context.assertCurrent();
+      if ([401, 403, 404].includes(httpStatus(error) ?? 0)) return null;
+      throw error;
+    }
   }
 
   async reportUsageBuckets(
     pluginId: string,
     buckets: PluginUsageBucket[],
-    context: { token: string; serverRoot: string; signal: AbortSignal; assertCurrent(): void },
+    context: UsageRequestContext,
+    format: PluginUsageBucketFormat = PLUGIN_USAGE_BUCKET_FORMAT,
   ) {
+    const payload = buckets.map(bucket => {
+      const { eventId, releaseId, bucketStart, count } = bucket;
+      const base = { eventId, releaseId, bucketStart, count };
+      if (format === PLUGIN_USAGE_BUCKET_FORMAT) return base;
+      const { kind, source } = bucket as PluginUsageBucketV2;
+      if (!PLUGIN_USAGE_KINDS.includes(kind) || !PLUGIN_USAGE_SOURCES.includes(source))
+        throw new Error('Invalid plugin usage bucket dimensions');
+      return { ...base, kind, source };
+    });
     const response = await this.fetcher<unknown>(
       `/api/plugins/${encodeURIComponent(pluginId)}/usage-buckets`,
       {
-        ...this.requestOptions(),
+        ...this.usageRequestOptions(context),
         method: 'POST',
-        token: context.token,
-        signal: context.signal,
-        timeoutMs: 5_000,
-        skipAutoRefresh: true,
-        skipSessionInvalidation: true,
-        redirect: 'error',
-        beforeHop: baseUrl => {
-          if (baseUrl.replace(/\/+$/, '') !== context.serverRoot)
-            throw new Error('Plugin usage endpoint changed');
-          context.assertCurrent();
-        },
         bodyFactory: () => {
           context.assertCurrent();
-          return { format: PLUGIN_USAGE_BUCKET_FORMAT, buckets };
+          return { format, buckets: payload };
         },
       },
     );
     context.assertCurrent();
-    return parsePluginUsageBucketAck(response, buckets);
+    return parsePluginUsageBucketAck(response, buckets, format);
   }
 
   async reportUsage(
@@ -654,42 +746,41 @@ export class PluginMarketApi {
   }
 }
 
+interface MekaPluginMarketPorts {
+  getAccess(): Promise<{ baseUrl: string; clientKey: string | null }>;
+  fetch<T>(apiPath: string, options: ApiFetchOptions): Promise<T>;
+  objectUrlOptions(): PluginObjectUrlOptions | undefined;
+  getSpaceHeader(): PluginEdition | undefined;
+}
+
 /** MCPRouter-backed Meka distribution channel. */
 export class MekaPluginMarketApi extends PluginMarketApi {
-  /**
-   * 身份读取器**必填**（没有默认值）：Meka 渠道的版本兼容下限在 Meka 自己的版本空间
-   * （`cindy-meka`）里表达，恒发 `0.0.0` 会被协议判成 versionless 并无条件放行，服务端
-   * 版本兼容门整体失效、连正式包也被当成 dev 占位。构造点必须显式提供身份，
-   * 使"漏传 → 落到默认 `0.0.0`"在结构上不可能。
-   *
-   * 取值只有一个来源：`app.getVersion()` 只允许在 `plugin-market/clientIdentity.ts` 里被读，
-   * 调用点（`plugin-market/registerIpc.ts` 的 `mekaService()`）传
-   * `pluginClientVersionReader('meka')`；该形态由 `__tests__/pluginDistributionContract.test.ts`
-   * 做源码级断言，防"退回无参构造"的静默回归。
-   */
-  constructor(identityVersionReader: () => string) {
-    super(mekaFetcher, identityVersionReader);
+  constructor(identityVersionReader: () => string, private readonly ports: MekaPluginMarketPorts) {
+    super(async (apiPath, options) => {
+      const { baseUrl, clientKey } = await ports.getAccess();
+      return ports.fetch(mekaDeliveryPath(apiPath, clientKey !== null), {
+        ...options,
+        baseUrl,
+        token: clientKey,
+        skipAutoRefresh: true,
+        skipSessionInvalidation: true,
+        redactErrorDetails: true,
+      });
+    }, identityVersionReader, undefined, Date.now, undefined,
+    () => ports.objectUrlOptions(), () => ports.getSpaceHeader());
   }
 
-  /**
-   * Meka 渠道属于 `meka` edition：开启空间头后，该渠道发出的是 `x-cindy-plugin-space: meka`
-   * （上游渠道是 `cindy`）。取值只由这里的 edition 决定。
-   */
-  protected override pluginEdition(): PluginEdition {
-    return 'meka';
-  }
-
-  /**
-   * Meka 渠道的详情／列表解析声明 Meka 内部市场口径：MCPRouter Meka 注册表的可见性
-   * 只有 private / public / shared，投影到本协议的 scope 只有 personal / public，
-   * 永远到不了 organization。基座（Cindy 渠道）不受影响，仍走严格口径。
-   */
   protected override mekaDetailParseOptions(): MekaPluginDetailParseOptions {
-    return { ...pluginObjectUrlOptions(), oidcTokenScope: 'meka-internal' };
+    return { ...this.objectUrlOptions(), oidcTokenScope: 'meka-internal' };
   }
 
-  isConfigured(): Promise<boolean> {
-    return mekaConfigured();
+  async isConfigured(): Promise<boolean> {
+    try {
+      await this.ports.getAccess();
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 

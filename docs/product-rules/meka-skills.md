@@ -866,8 +866,8 @@ Lead 收到有效派发信号后必须立即结束当前回合，不输出等待
 vendorOption **`mekaLockWorkerPermissionMode`**（`packages/lizi-mcps/src/xdt-helper/start_team.ts`
 的 `READ_ONLY_WORKFLOW_LOCK_VENDOR_OPTION:45-53`，求值在 `:93-98`）；**语义未变**（Host 声明的
 只读工作流 ⇒ worker 永不因用户偏好拿到 Full access）。**该键目前没有任何仓内生产者**，
-所以这条裁决只有在宿主策略经 `vendorOptions` 声明它时才可达 —— 这是预期状态，权威表述见
-[`../dev-rules/orca-team-architecture.md`](../dev-rules/orca-team-architecture.md) Part 1「Worker 权限」。
+所以这条裁决只有在宿主策略经 `vendorOptions` 声明它时才可达。当前团队默认值与远程 Worker
+实际权限的边界见 [Meka 宿主编排](../dev-rules/maker-core-and-agent-behavior.md#meka-宿主编排)。
 只有 Worker 的 `done` 终态可进入 `report-ready`；`error` 终态即使包含结构合法的 JSON 也转为
 `retry-required`。auto-bridge 投递暂时失败时保持 pending，允许 Orca 重试同一终态投递；不得把
 尚未送达的文本提前登记成可信报告。

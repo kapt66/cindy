@@ -17,6 +17,7 @@ import { isValidPluginResourceId } from './internal/pluginResourceId.js';
 import { isSafeGhostRelativePath } from './internal/ghostPath.js';
 import { GHOST_README_MAX_BYTES, GHOST_README_MAX_IMAGES } from './readme.js';
 import { isValidPluginNamespace, parseOptionalNamespace } from './internal/namespace.js';
+import { parsePluginRatingStatistics, type PluginRatingStatistics } from './reviews.js';
 
 export {
   AUTHOR_DECLARED_NAMESPACE_REASON,
@@ -197,6 +198,7 @@ export function parsePluginUsageStatistics(value: unknown): PluginUsageStatistic
 
 /** Plugin 列表项；只含市场展示和版本对账所需的摘要。 */
 export interface VisiblePluginSummary {
+  ratingStatistics?: PluginRatingStatistics;
   /** plugin-server 生成的永久资源 ID，也是客户端管理安装实例的主键。 */
   id: string;
   /** 包内 `ghost.json.id`；跨不同来源允许重名，不能代替 `id`。 */
@@ -210,6 +212,7 @@ export interface VisiblePluginSummary {
   /** Full workflow-owned nickname; omitted by older servers. */
   displayAuthor?: string | null;
   /** Derived from the verified public authorship binding; not a new database column. */
+  marketCategory?: string;
   publisherKind?: 'official' | 'personal' | null;
   /** Plugin 的来源范围。 */
   scope: PluginScope;
@@ -226,6 +229,7 @@ export interface VisiblePluginSummary {
 
 /** Plugin 详情；展示字段必须与 `currentRelease.manifest` 保持一致。 */
 export interface VisiblePluginDetail {
+  ratingStatistics?: PluginRatingStatistics;
   /** plugin-server 生成的永久资源 ID，也是客户端管理安装实例的主键。 */
   id: string;
   /** 包内 `ghost.json.id`；跨不同来源允许重名，不能代替 `id`。 */
@@ -239,6 +243,7 @@ export interface VisiblePluginDetail {
   /** Full workflow-owned nickname; omitted by older servers. */
   displayAuthor?: string | null;
   /** Derived from the verified public authorship binding; not a new database column. */
+  marketCategory?: string;
   publisherKind?: 'official' | 'personal' | null;
   /** Plugin 的来源范围。 */
   scope: PluginScope;
@@ -482,6 +487,7 @@ function parseVisiblePluginBase(
   /** Full workflow-owned nickname; omitted by older servers. */
   displayAuthor?: string | null;
   /** Derived from the verified public authorship binding; not a new database column. */
+  marketCategory?: string;
   publisherKind?: 'official' | 'personal' | null;
   scope: PluginScope;
   namespace?: string | null;
@@ -510,6 +516,8 @@ function parseVisiblePluginBase(
       raw.description === null ? null : string(raw.description, `${path}.description`, 300),
     author: raw.author === null ? null : string(raw.author, `${path}.author`),
     ...(raw.displayAuthor === undefined ? {} : { displayAuthor: raw.displayAuthor === null ? null : string(raw.displayAuthor, `${path}.displayAuthor`, 100) }),
+    ...(scope === 'public' && typeof raw.marketCategory === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(raw.marketCategory)
+      ? { marketCategory: raw.marketCategory } : {}),
     ...(raw.publisherKind === undefined ? {} : { publisherKind: raw.publisherKind as 'official' | 'personal' | null }),
     scope,
     ...identity,
@@ -522,10 +530,12 @@ function parseVisiblePluginSummary(value: unknown, index: number, options?: Plug
   const path = `plugins[${index}]`;
   const { raw, ...base } = parseVisiblePluginBase(value, path);
   const downloadStatistics = parsePluginDownloadStatistics(raw.downloadStatistics);
+  const ratingStatistics = parsePluginRatingStatistics(raw.ratingStatistics);
   return {
     ...base,
     ...(parsePluginUsageStatistics(raw.usageStatistics) ? { usageStatistics: parsePluginUsageStatistics(raw.usageStatistics) } : {}),
     ...(downloadStatistics ? { downloadStatistics } : {}),
+    ...(ratingStatistics ? { ratingStatistics } : {}),
     currentRelease: parseReleaseSummary(raw.currentRelease, `${path}.currentRelease`, options),
   };
 }
@@ -537,6 +547,7 @@ function parseVisiblePluginDetail(
 ): VisiblePluginDetail {
   const { raw, ...parsed } = parseVisiblePluginBase(value, path);
   const downloadStatistics = parsePluginDownloadStatistics(raw.downloadStatistics);
+  const ratingStatistics = parsePluginRatingStatistics(raw.ratingStatistics);
   const currentRelease = parseReleaseDetail(
     raw.currentRelease,
     parsed.ghostId,
@@ -573,6 +584,7 @@ function parseVisiblePluginDetail(
     ...parsed,
     ...(parsePluginUsageStatistics(raw.usageStatistics) ? { usageStatistics: parsePluginUsageStatistics(raw.usageStatistics) } : {}),
     ...(downloadStatistics ? { downloadStatistics } : {}),
+    ...(ratingStatistics ? { ratingStatistics } : {}),
     currentRelease,
     ...(readme !== undefined ? { readme } : {}),
   };

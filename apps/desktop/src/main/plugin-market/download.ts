@@ -1,7 +1,10 @@
 import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
-import { download, DownloadError, type DownloadOptions } from '../downloader/index.js';
+import { createDownloader, DownloadError, type DownloadOptions } from '../downloader/index.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { pluginObjectUrlAllowed, pluginObjectUrlOptions } from './objectUrlPolicy.js';
+
+// Market installs share one slot, independent of background app updates.
+const download = createDownloader();
 
 export interface PluginDownloadOptions {
   /**
@@ -24,8 +27,6 @@ function reportProgress(
     // Progress is presentation-only; renderer teardown must not cancel install.
   }
 }
-
-/** Plugin policy only; transport, timeouts, byte limits and hashing are shared. */
 
 export type PluginDownloadProgressCallbacks = Pick<DownloadOptions, 'onProgress' | 'onRetry' | 'onVerifying'>;
 
@@ -58,7 +59,7 @@ export async function downloadVerifiedPlugin(
   progressOrOptions?: PluginDownloadProgressCallbacks | PluginDownloadOptions,
   optionsArg: PluginDownloadOptions = {},
 ): Promise<void> {
-  const legacyOptions = isLegacyDownloadOptions(progressOrOptions);
+  const legacyOptions = arguments.length < 5 && isLegacyDownloadOptions(progressOrOptions);
   const progress = legacyOptions ? undefined : progressOrOptions;
   const options = legacyOptions ? progressOrOptions : optionsArg;
   const channelMaxBytes = options.maxBytes ?? PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES;

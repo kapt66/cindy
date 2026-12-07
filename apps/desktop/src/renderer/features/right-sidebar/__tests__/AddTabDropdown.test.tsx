@@ -57,16 +57,23 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenuContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuLabel: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuSeparator: () => <hr />,
+  DropdownMenuShortcut: ({ children }: { children: ReactNode }) => (
+    <span aria-hidden="true" data-menu-shortcut="">
+      {children}
+    </span>
+  ),
   DropdownMenuItem: ({
     children,
     onSelect,
     disabled,
+    'aria-label': ariaLabel,
   }: {
     children: ReactNode;
     onSelect?: () => void;
     disabled?: boolean;
+    'aria-label'?: string;
   }) => (
-    <button type="button" disabled={disabled} onClick={onSelect}>
+    <button type="button" aria-label={ariaLabel} disabled={disabled} onClick={onSelect}>
       {children}
     </button>
   ),
@@ -102,39 +109,18 @@ function registerMenu(
   });
 }
 
-function Entries({
-  sessionId,
-  onSelect,
-  both = false,
-  subagentsAvailable = false,
-  sideChatPlacement,
-  ...selectionOptions
-}: {
-  sessionId: string;
-  onSelect: (kind: TabKindId) => void;
-  both?: boolean;
-  subagentsAvailable?: boolean;
+function Entries({ sessionId, onSelect, both = false, subagentsAvailable = false, sideChatPlacement, showCreationShortcuts, existingTabs, ...selectionOptions }: {
+  sessionId: string; onSelect: (kind: TabKindId) => void; both?: boolean; subagentsAvailable?: boolean;
   sideChatPlacement?: SideChatTabPlacement;
+  showCreationShortcuts?: boolean;
+  existingTabs?: ReadonlyArray<{ kind: TabKindId }>;
 } & TabCreationSelectionOptions) {
-  const menu = useTabCreationMenu({ sessionId, subagentsAvailable, onSelect, sideChatPlacement });
-  return (
-    <>
-      <div data-testid="menu">
-        <AddTabDropdown
-          open={false}
-          anchorRef={createRef<HTMLElement>()}
-          menu={menu}
-          onClose={vi.fn()}
-          {...selectionOptions}
-        />
-      </div>
-      {both && (
-        <div data-testid="empty">
-          <EmptyState menu={menu} selectionOptions={selectionOptions} />
-        </div>
-      )}
-    </>
-  );
+  const menu = useTabCreationMenu({ sessionId, subagentsAvailable, onSelect, sideChatPlacement, showCreationShortcuts, existingTabs });
+  return <>
+    <div data-testid="menu"><AddTabDropdown open={false} anchorRef={createRef<HTMLElement>()}
+      menu={menu} onClose={vi.fn()} {...selectionOptions} /></div>
+    {both && <div data-testid="empty"><EmptyState menu={menu} selectionOptions={selectionOptions} /></div>}
+  </>;
 }
 
 function renderMenu(
@@ -178,6 +164,36 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   _resetTabKindRegistry();
+});
+
+it('shows shortcuts only for equivalent tab creation in the host with keyboard handlers', () => {
+  registerMenu('terminal', 'Terminal', 25);
+  const onSelect = vi.fn();
+  const view = render(<Entries sessionId="task-1" onSelect={onSelect} both />);
+  const entry = (surface: string, name: string) => within(screen.getByTestId(surface)).getByRole('button', { name });
+  const review = 'rightSidebar.tabs.kinds.review';
+  const fileBrowser = 'rightSidebar.tabs.kinds.fileBrowser';
+
+  for (const surface of ['menu', 'empty']) {
+    expect(entry(surface, review).textContent).toBe(review);
+    expect(entry(surface, 'Terminal').textContent).toBe('Terminal');
+  }
+
+  view.rerender(<Entries sessionId="task-1" onSelect={onSelect} both showCreationShortcuts />);
+  for (const surface of ['menu', 'empty']) {
+    expect(entry(surface, fileBrowser).textContent).toBe(fileBrowser);
+    expect(entry(surface, review).textContent).toMatch(/(?:⌘|Ctrl[+])D$/);
+    expect(entry(surface, 'Terminal').textContent).not.toBe('Terminal');
+  }
+
+  view.rerender(<Entries sessionId="task-1" onSelect={onSelect} both showCreationShortcuts
+    existingTabs={[{ kind: 'review' }, { kind: 'terminal' }]} />);
+  for (const surface of ['menu', 'empty']) {
+    expect(entry(surface, review).textContent).toBe(review);
+    expect(entry(surface, 'Terminal').textContent).toBe('Terminal');
+    fireEvent.click(entry(surface, fileBrowser));
+  }
+  expect(onSelect.mock.calls).toEqual([['file-browser'], ['file-browser']]);
 });
 
 // Unit regression: the two entry surfaces drifted in labels, ordering and eligibility.

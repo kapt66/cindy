@@ -104,6 +104,8 @@ const BROWSER_PROFILE_SKIP_FILE_PREFIXES: readonly string[] = ['Singleton'];
 
 /** 推送给 renderer 的弹窗阶段。 */
 export type LegacyMigrationPhase = 'confirm' | 'running' | 'done' | 'failed';
+/** 复制运行期的细粒度子步骤，用于向用户反馈当前进度。 */
+export type LegacyMigrationStage = 'db' | 'media' | 'dialogues' | 'browser';
 
 /** 内存可替身的最小 fs 面;默认实现见 realFsDeps。全部异步,不碰同步 API。 */
 export interface LegacyMigrationFsDeps {
@@ -137,6 +139,8 @@ export interface LegacyMigrationFsDeps {
 /** UI 桥:main→renderer 弹窗状态推送 + 等待用户点「确定」。 */
 export interface LegacyMigrationUiDeps {
   publish(phase: LegacyMigrationPhase): void;
+  /** 可选：运行期间推送当前复制的子步骤，不改变主阶段状态机。 */
+  publishStage?(stage: LegacyMigrationStage): void;
   waitForConfirm(): Promise<void>;
 }
 
@@ -591,6 +595,7 @@ export async function runLegacyUserDataMigration(
 
     try {
       // 3a/3b. 主库 + wal/shm 附属文件。
+      deps.ui.publishStage?.('db');
       let copiedSourceDb: string | null = null;
       const sourceDb = await pickSourceDb(
         legacyDirs,
@@ -651,6 +656,7 @@ export async function runLegacyUserDataMigration(
       let mediaCopied = false;
       const legacyMediaDir = path.join(legacyDir, CINDY_MEDIA_DIR_NAME);
       if (await deps.fs.pathExists(legacyMediaDir)) {
+        deps.ui.publishStage?.('media');
         await mergeCopyDir(
           deps.fs,
           legacyMediaDir,
@@ -666,6 +672,7 @@ export async function runLegacyUserDataMigration(
       let dialoguesCopied = false;
       const legacyDialoguesDir = path.join(legacyDir, DIALOGUES_DIR_NAME);
       if (await deps.fs.pathExists(legacyDialoguesDir)) {
+        deps.ui.publishStage?.('dialogues');
         await mergeCopyDir(
           deps.fs,
           legacyDialoguesDir,
@@ -686,6 +693,7 @@ export async function runLegacyUserDataMigration(
         LEGACY_BROWSER_PROFILE_NAME,
       );
       if (await deps.fs.pathExists(legacyProfileDir)) {
+        deps.ui.publishStage?.('browser');
         await mergeCopyDir(
           deps.fs,
           legacyProfileDir,
@@ -768,6 +776,8 @@ const log = createLogger('legacyUserDataMigration');
 
 /** 当前推送给 renderer 的阶段(renderer 挂载晚于推送时经 get-state 补拉)。 */
 let currentPhase: LegacyMigrationPhase | null = null;
+/** running 态下的当前子步骤。 */
+let currentStage: LegacyMigrationStage | null = null;
 /** confirm 弹窗的 pending resolver(同一时刻至多一个迁移在等确认)。 */
 let pendingConfirmResolver: (() => void) | null = null;
 /** 并发防重入:beforeEnsureReady 可能被重复触发,共享同一个 in-flight promise。 */
@@ -780,11 +790,13 @@ export function didMigrateLegacyDataForUser(userId: string | null): boolean {
   return userId !== null && migratedUserId === userId;
 }
 
-function broadcastPhase(phase: LegacyMigrationPhase): void {
+function broadcastPhase(phase: LegacyMigrationPhase, stage?: LegacyMigrationStage): void {
   currentPhase = phase;
+  currentStage = phase === 'running' ? (stage ?? currentStage) : null;
+  const payload = currentStage ? { phase, stage: currentStage } : { phase };
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) {
-      win.webContents.send('legacy-migration:state', { phase });
+      win.webContents.send('legacy-migration:state', payload);
     }
   }
 }
@@ -900,7 +912,8 @@ export async function copyDatabaseVerified(sourcePath: string, targetPath: strin
 }
 
 const electronUiDeps: LegacyMigrationUiDeps = {
-  publish: broadcastPhase,
+  publish: (phase) => broadcastPhase(phase),
+  publishStage: (stage) => broadcastPhase('running', stage),
   waitForConfirm: () =>
     new Promise<void>((resolve) => {
       pendingConfirmResolver = resolve;
@@ -925,9 +938,12 @@ export function registerLegacyMigrationIpc(): void {
       return;
     }
     // failed 态下的「继续」:清态,防止 renderer 重挂载后经 get-state 再次弹出。
-    if (currentPhase === 'failed' || currentPhase === 'done') currentPhase = null;
+    if (currentPhase === 'failed' || currentPhase === 'done') {
+      currentPhase = null;
+      currentStage = null;
+    }
   });
-  ipcMain.handle('legacy-migration:get-state', () => ({ phase: currentPhase }));
+  ipcMain.handle('legacy-migration:get-state', () => ({ phase: currentPhase, stage: currentStage }));
 }
 
 /**

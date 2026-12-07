@@ -1440,7 +1440,7 @@ Meka 渠道请求头 `x-cindy-version` 是当前客户端真实版本（抓包�
   判定与应用内 `isModelEnabled` 逐条一致且未知路线 `undefined`（⇒ 非空）。
 
 **历史回归**：本轮同步 P0，存量用户选择器整张清空（§4.6 同上）。规则见
-[`configuration-and-overrides.md`](configuration-and-overrides.md) §2「Meka 谱系条款」。
+[Meka 命名、测试与配置](engineering-conventions.md#meka-命名测试与配置)的模型可见性条目。
 
 ### WL-10.1 独立 Cindy Meka 模型供应（2026-12-01 登记，2026-12-06 更新领取与恢复）
 
@@ -4070,7 +4070,7 @@ issue 诊断会连带失效 —— 那是本条的边界。
   `__tests__/logSink.test.ts` / `__tests__/uploadRunner.test.ts`（**已删**）；
   `main/performance-trace/upload.ts` / `artifacts.ts` / `restore.ts` / `traceRedactionWorker.ts` 与
   `apps/desktop/scripts/restore-performance-report.ts`（**已删**，`forge.config.ts` 的 worker 入口同步移除；
-  本地口径正本见 [`performance-tracing.md`](performance-tracing.md)）；
+  本地口径正本见 [Meka 本地诊断](log-upload-and-redaction.md#meka-本地诊断wl-26)）；
   `apps/desktop/scripts/package-desktop.mjs`（原 `desktopLogUploadBuildEnv` 注入，现只剩 divergence 注释）、
   `apps/desktop/vite.main.config.ts`（原 `process.env.XDT_LOG_UPLOAD_TARGET` define）、
   `apps/mobile/metro.config.js`（原 `mobileLogUploadBuildEnv` 注入）、
@@ -4112,7 +4112,7 @@ issue 诊断会连带失效 —— 那是本条的边界。
   `submitPerformanceReport` / `traceRedactionWorker` / `restore-performance-report` / `diagnosticUpload` /
   `MAX_LOGS_PER_BATCH` / **`isFormattedUploadCode`** / **`formatUploadCode`**（后两者仅允许出现在「不接」的注释里）；
   `LogUploadTarget` 只允许出现在解释「为什么删」的注释里。
-  **代码锚点与文档同批**：本地口径正本是 [`performance-tracing.md`](performance-tracing.md)
+  **代码锚点与文档同批**：本地口径正本见 [Meka 本地诊断](log-upload-and-redaction.md#meka-本地诊断wl-26)
   （命令面 `state`/`start`/`stop`/`show-local`、7 天保留期、本地报告 ID、无上传面）；该文档与本节必须一起改，
   只改一处会让下一次同步按另一处恢复上传面。
 - `pnpm check:test-hygiene`：上述守门**不得**新增「复制源码字面量/JSX/CSS」型断言；本域新增用例必须合规
