@@ -101,9 +101,47 @@ describe('opening a task on a plugin engine', () => {
     ['a shared-task peer', body({ agentDeviceId: sharedTaskGuestPeer('t1', 'm1', 'd1') }), [harness({ state: 'available' })], '无效的插件引擎运行位置'],
     ['an SSH host', body({ remoteHostId: 'host-1' }), [harness({ state: 'available' })], '不能在 SSH 工作区里运行'],
     ['a PSB workspace', body({ remoteHostId: 'psb:workspace' }), [harness({ state: 'available' })], 'PSB'],
-    ['an MCPRouter instance', body({ remoteHostId: 'mcpr:instance' }), [harness({ state: 'available' })], 'MCPRouter'],
+    ['an MCPRouter instance without remoteWorkspace capability', body({ remoteHostId: 'mcpr:instance' }), [harness({ state: 'available' })], 'MCPRouter'],
   ] as const)('refuses with a reason when %s', (_label, input, harnesses, message) => {
     expect(() => admitPluginEngineSession(input, harnesses)).toThrow(message);
+  });
+
+  it('admits remoteWorkspace-capable local and remote/shared plugin engines on MCPRouter instances', () => {
+    const remoteCapable: PluginHarness = { ...harness({ state: 'available' }), remoteWorkspace: true };
+    expect(
+      admitPluginEngineSession(body({ remoteHostId: 'mcpr:instance-1', model: 'deepseek-v4' }), [remoteCapable]),
+    ).toMatchObject({
+      agentKind: 'acp',
+      remoteHostId: 'mcpr:instance-1',
+      model: 'deepseek-v4',
+      fastMode: false,
+    });
+    expect(
+      admitPluginEngineSession(
+        body({ remoteHostId: 'mcpr:instance-1', agentDeviceId: 'share:6f1c', model: 'gemini-4-neon' }),
+        [],
+      ),
+    ).toMatchObject({
+      agentKind: 'acp',
+      remoteHostId: 'mcpr:instance-1',
+      agentDeviceId: 'share:6f1c',
+      model: 'gemini-4-neon',
+      fastMode: false,
+    });
+    const hostRouted: PluginHarness = {
+      ...remoteCapable,
+      hostModelRouting: { protocols: ['openai-chat'] },
+    };
+    expect(() =>
+      admitPluginEngineSession(
+        body({
+          remoteHostId: 'mcpr:instance-1',
+          providerId: 'acp-plugin:_ns__local__dsh-acp:dsh@openai',
+          model: 'gpt-5',
+        }),
+        [hostRouted],
+      ),
+    ).toThrow('MCPRouter');
   });
 
   // 引擎可以是自己账号另一台电脑上的，也可以是朋友分享过来的(`share:<id>`)；使用端免装插件，不按本机引擎列表拒绝

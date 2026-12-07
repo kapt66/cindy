@@ -72,6 +72,18 @@ export function parseMcprRemoteHostId(value: string | null | undefined): string 
   return id ? id : null;
 }
 
+/**
+ * 只有插件引擎（`acp`，如 Antigravity）对接 MCPRouter 远端工作区（`mcpr:`）时，才允许同时持有
+ * `agentDeviceId`（运行插件引擎的另一台电脑/分享）与 `remoteHostId`（文件与命令落地的 MCPR 实例）。
+ * 其它引擎以及 SSH / PSB 远端仍保持两者互斥。
+ */
+export function canCombineAgentDeviceWithRemoteHost(
+  agentKind: string | null | undefined,
+  remoteHostId: string | null | undefined,
+): boolean {
+  return agentKind === 'acp' && parseMcprRemoteHostId(remoteHostId) !== null;
+}
+
 export function isMekaRouterInstanceAvailable(status: string | null | undefined): boolean {
   return status === 'running' || status === 'ready' || status === 'online';
 }

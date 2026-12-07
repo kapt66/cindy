@@ -3,6 +3,7 @@ import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority'
 import { assertTaskNotBusyForArchive } from '../archiveBusyGuard.js';
 import type { ProjectArchiveGuard } from '../projectArchiveGuard.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../../shared/projectArchive.js';
+import { canCombineAgentDeviceWithRemoteHost } from '../../../shared/meka-router.js';
 import { runProjectArchive } from '../projectArchive.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict, type SessionRowSnapshot } from '../sessionDispatchSnapshot.js';
 import { commitProvisionalSession as commitSessionDraft, discardProvisionalSessionRow as discardSessionDraft } from '../sessionDraftLifecycle.js';
@@ -1845,7 +1846,10 @@ export function registerSessionIpc(
         status: row.status,
         title: row.title,
         agentKind: normalizeDbAgentKind(row.agentKind),
-        agentDeviceId: row.agentDeviceId && !row.remoteHostId ? row.agentDeviceId : null,
+        agentDeviceId:
+          row.agentDeviceId && (!row.remoteHostId || canCombineAgentDeviceWithRemoteHost(row.agentKind, row.remoteHostId))
+            ? row.agentDeviceId
+            : null,
       };
     });
   });

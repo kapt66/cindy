@@ -1293,11 +1293,6 @@ export function CreateWorkerPopover({
     });
     return availability.ok ? null : availability.reason;
   }, [agent, model, workerRemoteCodexOauthEgress, workerRemoteCodexTransport, workerRouteProvider]);
-  // 插件引擎（acp）不支持 MCPRouter/PSB 远程工作区目标：主进程会明确拒收，界面前置提示并禁点提交，
-  // 避免用户切到远程目标后静默回落本机目录或提交后报错。
-  const workerRemotePluginEngineUnavailable = Boolean(
-    selectedRemoteInstance && (activePluginEngine || pluginEngine),
-  );
 
   useEffect(() => {
     if (!supportsWorkerPermissionModeSelection && selectedWorkerPermissionMode !== 'auto') {
@@ -1956,8 +1951,7 @@ export function CreateWorkerPopover({
         : customModelGroup
           ? modelGroupsAllowed && !restoredModelGroupUnavailable && !customModelGroupLoading
           : !remoteModelListBlocked && !agentLocationUnsendable && !rememberedSourceUnavailable && !!currentModel && !providerModelMismatch)
-    && !workerRemoteCodexUnavailable
-    && !workerRemotePluginEngineUnavailable;
+    && !workerRemoteCodexUnavailable;
   const resolvedTitle = title ?? t('orca.createWorker.title');
   const resolvedSubmitLabel = submitLabel ?? t('orca.createWorker.submit');
 
@@ -2942,11 +2936,7 @@ export function CreateWorkerPopover({
           </div>
         )}
 
-        {workerRemotePluginEngineUnavailable ? (
-          <p className="mb-2 text-12 text-[var(--error-fg)]" role="alert">
-            {t('chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED')}
-          </p>
-        ) : workerRemoteCodexUnavailable ? (
+        {workerRemoteCodexUnavailable ? (
           <p className="mb-2 text-12 text-[var(--error-fg)]" role="alert">
             {workerRemoteCodexUnavailable === 'subscription-oauth' || workerRemoteCodexUnavailable === 'oauth-token'
               ? t('chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE')

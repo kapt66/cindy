@@ -2836,6 +2836,70 @@ describe('AcpAgent (the acp engine)', () => {
     await expect(createAcpAgent(() => agent.transport).startSession({ workingDir: '/w', model: '', providerId: 'acp-plugin:dsh-acp:dsh', remoteHostId: 'box' })).rejects.toThrow("'remoteSession' not supported");
   });
 
+  it('starts local plugin engine against a host-prepared remote workspace bridge (MCPRouter) and disposes it on close', async () => {
+    const connects: Array<{ key: string; options: unknown }> = [];
+    const disposed = vi.fn(async () => {});
+    const fakeAgent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: {
+        connect: async (key, options) => {
+          connects.push({ key, options });
+          return fakeAgent.transport;
+        },
+      },
+      prepareRemoteWorkspace: async ({ remoteHostId, workingDir }) =>
+        remoteHostId.startsWith('mcpr:')
+          ? {
+              localCwd: '/tmp/cindy-mcpr-local-cwd',
+              remoteWorkingDir: workingDir,
+              platform: 'linux',
+              shell: 'bash',
+              isGitRepo: true,
+              mcpServer: {
+                type: 'http',
+                name: 'cindy_exec',
+                url: 'http://127.0.0.1:43210/mcp/cindy_exec',
+                headers: [{ name: 'Authorization', value: 'Bearer secret-token' }],
+              },
+              dispose: disposed,
+            }
+          : null,
+    });
+
+    const handle = await engine.startSession({
+      workingDir: '/home/dev/saga2-server',
+      model: '',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      remoteHostId: 'mcpr:inst-1',
+    });
+    expect(connects).toEqual([
+      { key: '_root__cindy-antigravity-acp:agy', options: { remoteWorkspace: true } },
+    ]);
+    const newSessionReq = fakeAgent.sent.find((msg) => msg.method === 'session/new');
+    expect(newSessionReq?.params).toMatchObject({
+      cwd: '/tmp/cindy-mcpr-local-cwd',
+      mcpServers: [
+        expect.objectContaining({
+          name: 'cindy_exec',
+          url: 'http://127.0.0.1:43210/mcp/cindy_exec',
+        }),
+      ],
+    });
+    await handle.close();
+    expect(disposed).toHaveBeenCalledTimes(1);
+
+    // Non-mcpr remoteHostId returns null from prepareRemoteWorkspace and stays fail-closed.
+    await expect(engine.startSession({
+      workingDir: '/srv/repo',
+      model: '',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      remoteHostId: 'ssh-builder',
+    })).rejects.toThrow("'remoteSession' not supported");
+  });
+
   // 引擎账号：宿主账号池选中 Cindy 加的账号时，入口带着这个账号的目录启动；插件原有的登录照旧不带参数。
   // 拿出来的单独供应商(`…~<后缀>`)跑同一个引擎。最小失败输入：带账号能力启动；默认登录；带后缀的供应商 id。
   it('starts the engine on the account the host picked, and a taken-out provider on its engine', async () => {

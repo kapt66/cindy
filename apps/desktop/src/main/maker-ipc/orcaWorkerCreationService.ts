@@ -9,6 +9,7 @@ import path from 'node:path';
 
 import { isCredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
 import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
+import { canCombineAgentDeviceWithRemoteHost } from '../../shared/meka-router.js';
 import { remoteCodexProviderAvailability } from '../../shared/remoteCodexAvailability.js';
 import type { RemoteCodexOauthEgressSupport } from '../../shared/remoteCodexAvailability.js';
 import {
@@ -445,7 +446,7 @@ export interface OrcaWorkerCreationDeps {
   getLeadSessionRow(leadSessionId: string): Promise<OrcaLeadSessionSnapshot | null>;
   resolveWorkerTarget(input: {
     lead: OrcaLeadSessionSnapshot;
-    agent: AgentKind;
+    agent: EngineKind;
     requestedWorkingDir?: string;
     requestedRemoteHostId?: string;
   }): Promise<
@@ -528,6 +529,7 @@ export interface OrcaWorkerCreationDeps {
     effort?: unknown;
     permissionMode?: string | null;
     agentDeviceId?: string | null;
+    remoteHostId?: string | null;
   }):
     | { model: string; effort: string; permissionMode: string }
     | Promise<{ model: string; effort: string; permissionMode: string }>;
@@ -976,7 +978,7 @@ function resolveWorkerAgentDeviceId(
   const resolved = resolveRequestedAgentDeviceId({
     requested: params.agentDeviceId,
     inherited: leadAgentDeviceId(lead),
-    sourceIsSsh: Boolean(lead.remoteHostId),
+    sourceIsSsh: Boolean(lead.remoteHostId) && !canCombineAgentDeviceWithRemoteHost(params.agent, lead.remoteHostId),
     // For an execution-device Worker, an explicit id names a model computer
     // relative to that execution host; the Lead’s own id is not its local route.
     ...(params.executionDeviceId === undefined && isSelfDeviceId ? { isSelfDeviceId } : {}),
@@ -1414,18 +1416,17 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !deps.modelGroupStart) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Model groups are unavailable for this Worker location' };
     }
-    const resolveTarget = (agent: AgentKind) => deps.resolveWorkerTarget({
+    const resolveTarget = (agent: EngineKind) => deps.resolveWorkerTarget({
       lead,
       agent,
       requestedWorkingDir: workingParams.workingDir,
       requestedRemoteHostId: workingParams.remoteHostId,
     });
-    // Host remote-target admission is shared by the three built-ins. A group can
+    // Host remote-target admission is shared by built-ins and MCPRouter plugin engines. A group can
     // choose the final Harness only after Host has resolved the execution target.
     const remoteTarget = workingParams.executionDeviceId === undefined
       && (workingParams.remoteHostId !== undefined || lead.remoteHostId)
-      && (workingParams.modelGroup || workingParams.agent !== 'acp')
-      ? await resolveTarget(workingParams.agent && workingParams.agent !== 'acp' ? workingParams.agent : 'codex')
+      ? await resolveTarget(workingParams.agent ?? 'codex')
       : null;
     if (remoteTarget && !remoteTarget.ok) return remoteTarget;
     const callerExplicitModelGroupEffort = workingParams.modelGroup && workingParams.executionDeviceId === undefined
@@ -1470,7 +1471,13 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     }
     const params: OrcaWorkerCreateInTeamParams = { ...workingParams, agent: resolvedAgent };
     const locationLead = remoteTarget
-      ? { ...lead, remoteHostId: remoteTarget.remoteHostId ?? null, agentDeviceId: null }
+      ? {
+          ...lead,
+          remoteHostId: remoteTarget.remoteHostId ?? null,
+          ...(canCombineAgentDeviceWithRemoteHost(params.agent, remoteTarget.remoteHostId)
+            ? {}
+            : { agentDeviceId: null }),
+        }
       : lead;
     const workerLocation = resolveWorkerAgentDeviceId(params, locationLead, deps.isSelfDeviceId);
     if (!workerLocation.ok) {
@@ -1488,8 +1495,12 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       });
     }
     if (params.agent === 'acp') {
-      // 插件引擎 Worker(docs/plans/acp-plugin-bridge.md)：支持本机、另一台同账号电脑与分享来的插件引擎；
-      if (remoteTarget?.remoteHostId || (!remoteTarget && (params.remoteHostId !== undefined || lead.remoteHostId))) {
+      // 插件引擎 Worker(docs/plans/acp-plugin-bridge.md)：支持本机、另一台同账号电脑、分享来的插件引擎，
+      // 以及 MCPRouter 远端工作区（SSH / PSB 仍拒绝）。
+      const acpRemoteHostId = remoteTarget?.remoteHostId
+        ?? (!remoteTarget ? (params.remoteHostId ?? lead.remoteHostId ?? undefined) : undefined);
+      const acpRemoteTransport = classifyRemoteSessionTransport(acpRemoteHostId);
+      if (acpRemoteHostId && acpRemoteTransport !== 'mcpr') {
         return { ok: false, errorCode: 'INVALID_PARAMS',
           message: 'plugin engines are not supported for remote workspace Workers' };
       }
@@ -1513,20 +1524,27 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           && lead.model?.trim()
           ? lead.model.trim()
           : 'default');
+      const acpWorkerPermission = acpRemoteHostId
+        ? resolveOrcaWorkerPermissionForTarget({
+            requested: params.workerPermissionMode,
+            remote: true,
+          })
+        : undefined;
       let admitted: Awaited<ReturnType<NonNullable<typeof deps.admitPluginEngineWorker>>>;
       try {
         admitted = await deps.admitPluginEngineWorker({
           providerId: pluginProviderId,
           model: pluginModel,
           effort: params.effort,
-          permissionMode: resolveOrcaWorkerPermissionMode(params.workerPermissionMode),
+          permissionMode: acpWorkerPermission?.permissionMode ?? resolveOrcaWorkerPermissionMode(params.workerPermissionMode),
           ...(workerLocation.agentDeviceId ? { agentDeviceId: workerLocation.agentDeviceId } : {}),
+          ...(acpRemoteHostId ? { remoteHostId: acpRemoteHostId } : {}),
         });
       } catch (err) {
         return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message: err instanceof Error ? err.message : String(err) };
       }
-      let pluginWorkingDir = lead.workingDir ?? '';
-      if (params.workingDir !== undefined) {
+      let pluginWorkingDir = remoteTarget?.workingDir ?? (lead.workingDir ?? '');
+      if (!acpRemoteHostId && params.workingDir !== undefined) {
         const requested = typeof params.workingDir === 'string' ? params.workingDir : '';
         if (!requested || requested.length > 4096 || requested.includes('\0') || !path.isAbsolute(requested)) {
           return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir must be an existing absolute directory on the Worker host' };
@@ -1554,6 +1572,16 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         workingDir: pluginWorkingDir,
         ...(pluginWorktreeSource ? { worktreeSource: pluginWorktreeSource, worktreeSourceSelection: pluginWorktreeSelection } : {}),
         workerAgentDeviceId: workerLocation.agentDeviceId,
+        ...(acpRemoteHostId ? { remoteHostId: acpRemoteHostId } : {}),
+        ...(acpRemoteHostId && remoteTarget
+          ? {
+              hostResolvedTarget: {
+                workingDir: remoteTarget.workingDir,
+                ...(remoteTarget.remoteHostId ? { remoteHostId: remoteTarget.remoteHostId } : {}),
+              },
+            }
+          : {}),
+        ...(acpWorkerPermission ? { workerPermission: acpWorkerPermission } : {}),
         // Meka Lead 的 Worker（含插件引擎）同样继承成对绑定：身份由绑定承载，与引擎无关。
         ...(hasMekaAssistantBinding(lead) && lead.mekaProjectId && lead.mekaRoleId
           ? { mekaBinding: { projectId: lead.mekaProjectId, roleId: lead.mekaRoleId } }

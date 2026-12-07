@@ -260,7 +260,7 @@ import {
   resolveMcprPiBinaryPath,
   shouldSkipMcprPiMcpBridge,
 } from './pi-mcpr-remote.js';
-import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
+import { canCombineAgentDeviceWithRemoteHost, parseMcprRemoteHostId } from '../../shared/meka-router.js';
 import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import {
   classifyRemoteSessionTransport,
@@ -3151,7 +3151,10 @@ export function getMaker(): Maker {
           // Agent 在另一台电脑上运行的任务：所有入口(界面、定时任务、IM、协同等)恢复时都以任务
           // 记录为准，Agent 回到原来那台电脑。读失败按本机任务处理(本机任务的启动与原来完全一致；
           // 另一台电脑上的任务这时用的是那台的模型来源，本机没有，会在路由上明确报错)。
-          if (opts.agentDeviceId === undefined && !opts.remoteHostId) {
+          if (
+            opts.agentDeviceId === undefined
+            && (!opts.remoteHostId || canCombineAgentDeviceWithRemoteHost(opts.agentKind, opts.remoteHostId))
+          ) {
             try {
               const persisted = await desktopSessionStorage.get(sessionId);
               if (persisted?.agentDeviceId) opts.agentDeviceId = persisted.agentDeviceId;

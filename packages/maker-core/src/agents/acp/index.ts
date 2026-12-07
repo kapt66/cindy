@@ -71,6 +71,7 @@ export {
   type AcpAgentDeps,
   type AcpEndpointConnectOptions,
   type AcpEndpointLauncher,
+  type AcpRemoteWorkspaceHandle,
 } from './acp-agent.js';
 export {
   CINDY_PLUGIN_GATEWAY_MCP_SERVER,

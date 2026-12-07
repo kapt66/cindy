@@ -7,6 +7,7 @@ import type { OrcaWorkerPermissionMode } from '../../shared/orca-worker-permissi
 
 import type { DbClient } from './client/DbClient.js';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
+import { canCombineAgentDeviceWithRemoteHost } from '../../shared/meka-router.js';
 import { orcaWorkerModelSessionIds, type OrcaRemoteWorkerModelIdentity } from '@cindy/device-link';
 import { projectSessionRuntimeFields } from './mapper.js';
 import { getDbClient, getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from './client/current.js';
@@ -931,7 +932,9 @@ function projectWorkerModelIdentity(session: WorkerModelSessionRow): OrcaRemoteW
     effort: projected.runtimeEffective ? projected.runtimeEffective.effort : projected.effort ?? session.effort ?? null,
     ...(providerId ? { providerId } : {}),
     ...(projected.modelGroupBinding?.routeName ? { modelGroupRouteName: projected.modelGroupBinding.routeName } : {}),
-    ...(session.agentDeviceId && !session.remoteHostId ? { agentDeviceId: session.agentDeviceId } : {}),
+    ...(session.agentDeviceId && (!session.remoteHostId || canCombineAgentDeviceWithRemoteHost(session.agentKind, session.remoteHostId))
+      ? { agentDeviceId: session.agentDeviceId }
+      : {}),
   };
 }
 
@@ -1012,7 +1015,10 @@ function workerToRecord(
       permissionMode: session.permissionMode,
       fastMode: (session.fastMode ?? false),
       sdkSessionId: session.sdkSessionId ?? undefined,
-      agentDeviceId: session.agentDeviceId && !session.remoteHostId ? session.agentDeviceId : null,
+      agentDeviceId:
+        session.agentDeviceId && (!session.remoteHostId || canCombineAgentDeviceWithRemoteHost(session.agentKind, session.remoteHostId))
+          ? session.agentDeviceId
+          : null,
       ...(sourceId ? { providerId: sourceId } : {}),
       ...(modelGroupRouteName ? { modelGroupRouteName } : {}),
     },

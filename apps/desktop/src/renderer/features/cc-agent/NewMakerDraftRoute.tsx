@@ -1883,9 +1883,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   //     (与手机端远程建任务同一套 `maker:list-plugin-engines` / `maker:create-session` 通道；选择只留内存，
   //     不写本机 newMakerDraft)，以及被控电脑名单里同账号其他电脑与它收到的插件供应商分享开放的引擎
   //     (经被控电脑代读，与内置模型同一套名单，provider-sharing.md §5.1)。SSH、协同与共享任务访客不提供。
-  // PSB 远程工作区在首条发送前 `effectiveRemoteHostId` 仍为 null，但主进程准入明确拒绝在 PSB
-  // 上运行插件引擎（pluginEngineSessionAdmission），因此此处同步按 `isPsbChannelSelected` 排除。
-  const pluginEnginesAllowed = !isDeviceLinkDraft && !isPsbChannelSelected && !effectiveRemoteHostId;
+  // PSB 远程工作区在首条发送前 `effectiveRemoteHostId` 仍为 null，主进程准入拒绝在 PSB / SSH
+  // 上运行插件引擎；MCPRouter 实例支持通过 cindy_exec 运行本机或远程插件引擎。
+  const isMcprDraft = parseMcprRemoteHostId(effectiveRemoteHostId) !== null;
+  const pluginEnginesAllowed = !isDeviceLinkDraft && !isPsbChannelSelected && (!effectiveRemoteHostId || isMcprDraft);
   const controlledPluginEnginesAllowed =
     isDeviceLinkDraft && !isSharedTaskPeer(effectiveDeviceLinkDeviceId) && !effectiveRemoteHostId;
   const pluginEngineList = usePluginEngines(pluginEnginesAllowed);
@@ -11692,7 +11693,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           submitLabel={t('orca.createWorker.enableCollabSubmit')}
           requireWorkerPermissionModeSupport
           deviceId={effectiveDeviceLinkDeviceId ?? undefined}
-          pluginEnginesEnabled={!effectiveRemoteHostId && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '')}
+          pluginEnginesEnabled={(!effectiveRemoteHostId || isMcprDraft) && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '')}
           leadPermissionMode={activePluginEngine ? activePluginEngine.permissionMode : chatInitialPermissionMode}
           leadModel={workerLead.model}
           // SSH 远程草稿(draft.remoteHostId):worker 在远端 spawn,模型清单按 SSH

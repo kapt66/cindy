@@ -19,6 +19,7 @@ import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { PLUGIN_PAGE_ACTIVITY_PHASES, PLUGIN_PAGE_LIST_TEXT_MAX_CHARS, type PluginPageActivityPhase } from '@cindy/plugin-protocol';
 import { projectMcpAppHistory } from '../mcp-apps/history.js';
 import { markdownPreviewText } from '../../shared/markdownPreviewText.js';
+import { canCombineAgentDeviceWithRemoteHost } from '../../shared/meka-router.js';
 import {
   parseOrcaRemoteLead,
   serializeOrcaRemoteLead,
@@ -570,8 +571,12 @@ export function sessionCreateToRow(
     extraDirs: safeStringify(body?.extraDirs ?? []),
     writableDirs: safeStringify(body?.writableDirs ?? []),
     remoteHostId: normalizeRemoteHostId(body?.remoteHostId),
-    // Agent 运行在另一台电脑时与 SSH 远端互斥：两者同时给出时以 SSH 远端为准、不记录设备。
-    agentDeviceId: normalizeRemoteHostId(body?.remoteHostId) ? null : normalizeRemoteHostId(body?.agentDeviceId),
+    // Agent 运行在另一台电脑时默认与远端互斥；仅插件引擎（acp）对接 MCPRouter 实例时允许同时携带两者。
+    agentDeviceId:
+      !normalizeRemoteHostId(body?.remoteHostId)
+      || canCombineAgentDeviceWithRemoteHost(body?.agentKind, normalizeRemoteHostId(body?.remoteHostId))
+        ? normalizeRemoteHostId(body?.agentDeviceId)
+        : null,
     orcaRemoteLead: body?.orcaRemoteLead ? serializeOrcaRemoteLead(body.orcaRemoteLead) : null,
     createdBySession: body?.createdBySession ? serializeSessionCreatedBy(body.createdBySession) : null,
     // 显式来源:trim 后非空才入库,其余(undefined / null / 空串 / 纯空白)一律落 null,

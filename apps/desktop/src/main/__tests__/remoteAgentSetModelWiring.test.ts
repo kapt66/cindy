@@ -76,7 +76,7 @@ describe('agent-device model selection wiring', () => {
   it('treats a failed task lookup as a local task', () => {
     const start = source.indexOf('async function readSessionAgentDeviceId(');
     const body = source.slice(start, source.indexOf('\n  }\n', start));
-    expect(body).toContain('return row?.agentDeviceId && !row.remoteHostId ? row.agentDeviceId : null;');
+    expect(body).toContain('return row?.agentDeviceId && (!row.remoteHostId || canCombineAgentDeviceWithRemoteHost(row.agentKind, row.remoteHostId))');
     expect(body).toMatch(/catch \(error\) \{[\s\S]*treating the task as local[\s\S]*return null;/);
   });
 

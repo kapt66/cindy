@@ -366,6 +366,31 @@ describe('Maker: agent on another computer', () => {
     await expect(withStarter.createSession({
       id: 't3', agentKind: 'pi', workingDir: '/repo', model: 'm', agentDeviceId: 'dev-b', remoteHostId: 'ssh-1',
     })).rejects.toThrow();
+    await expect(withStarter.createSession({
+      id: 't4', agentKind: 'pi', workingDir: '/repo', model: 'm', agentDeviceId: 'dev-b', remoteHostId: 'mcpr:inst-1',
+    })).rejects.toThrow();
+    const mcprStarter = vi.fn(async () => handle('remote-acp-mcpr'));
+    const acpMaker = new Maker({
+      agents: {}, storage: storage(), logger, startDeviceAgentSession: mcprStarter,
+    });
+    await acpMaker.createSession({
+      id: 't5',
+      agentKind: 'acp',
+      workingDir: '/workspace/saga2',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      agentDeviceId: 'share:dev-b',
+      remoteHostId: 'mcpr:inst-1',
+    });
+    expect(mcprStarter).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp',
+      deviceId: 'share:dev-b',
+      options: expect.objectContaining({
+        remoteHostId: 'mcpr:inst-1',
+        workingDir: '/workspace/saga2',
+      }),
+    }));
+    await acpMaker.shutdown();
     await maker.shutdown();
     await withStarter.shutdown();
   });

@@ -357,6 +357,7 @@ import {
   isPluginEngineKind,
   parseOfferedPluginEngines,
   PLUGIN_ENGINES_INVOKE,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   type PluginEngineView,
@@ -1124,7 +1125,7 @@ import {
   unbindSessionRemoteCodex,
 } from '../maker-host/mcpr-codex-capability.js';
 import { buildMekaRemoteCodexBundle } from '../maker-host/meka-remote-codex-bundle.js';
-import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
+import { canCombineAgentDeviceWithRemoteHost, parseMcprRemoteHostId } from '../../shared/meka-router.js';
 import { mekaDefaultRoleId } from '../../shared/meka-projects.js';
 import { hasMekaAssistantBinding } from '../../shared/mekaAssistantSession.js';
 import { hasMekaSkillSnapshotEntries } from '../meka-projects/skillSnapshot.js';
@@ -11196,11 +11197,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function readSessionAgentDeviceId(sessionId: string): Promise<string | null> {
     try {
       const [row] = await getDbClient()
-        .drizzle.select({ agentDeviceId: sessions.agentDeviceId, remoteHostId: sessions.remoteHostId })
+        .drizzle.select({
+          agentKind: sessions.agentKind,
+          agentDeviceId: sessions.agentDeviceId,
+          remoteHostId: sessions.remoteHostId,
+        })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
-      return row?.agentDeviceId && !row.remoteHostId ? row.agentDeviceId : null;
+      return row?.agentDeviceId && (!row.remoteHostId || canCombineAgentDeviceWithRemoteHost(row.agentKind, row.remoteHostId))
+        ? row.agentDeviceId
+        : null;
     } catch (error) {
       log.warn('session agent device lookup failed; treating the task as local', {
         sessionId,
@@ -11233,11 +11240,27 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function resolveDispatchedPluginEngine(target: {
     providerId?: string | null; model?: string; effort?: unknown; permissionMode?: string | null;
-    agentDeviceId?: string | null; fastMode?: boolean | 'ultrafast';
+    agentDeviceId?: string | null; fastMode?: boolean | 'ultrafast'; remoteHostId?: string | null;
   }) {
     try {
       if (target.fastMode) throw new Error('Plugin engines do not support Fast');
       const agentDeviceId = target.agentDeviceId && target.agentDeviceId !== getSelfDeviceId() ? target.agentDeviceId : null;
+      const remoteTransport = classifyRemoteSessionTransport(target.remoteHostId);
+      if (remoteTransport !== 'local' && remoteTransport !== 'mcpr') {
+        throw new Error('Plugin engines are not supported for this remote workspace');
+      }
+      if (!agentDeviceId && remoteTransport === 'mcpr') {
+        const key = pluginEngineKeyFromProviderId(target.providerId);
+        const baseKey = key?.replace(/~[a-z0-9]{8}$/, '');
+        const harness = baseKey ? getPluginHarnessRegistry().list().find((item) => item.key === baseKey) : undefined;
+        if (!harness) throw new Error('提供这个引擎的插件已停用或卸载。请重新选择模型。');
+        if (!harness.remoteWorkspace) {
+          throw new Error(`${harness.name} 不支持在 MCPRouter 远程工作区里运行。请升级插件或改用本机工作区。`);
+        }
+        if (pluginEngineHostProviderIdFromProviderId(target.providerId)) {
+          throw new Error(`${harness.name} 在 MCPRouter 远程工作区中不支持绑定 Cindy 模型供应商。`);
+        }
+      }
       const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : listPluginEngineViews();
       const admitted = admitDispatchedPluginEngineTarget(
         target,
@@ -11709,7 +11732,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     assertAccess?.();
     // Agent 在另一台电脑上运行的任务：恢复时调用方可能没带设备，以任务记录为准。
-    if (o.id && o.agentDeviceId === undefined && !o.remoteHostId) {
+    if (
+      o.id
+      && o.agentDeviceId === undefined
+      && (!o.remoteHostId || canCombineAgentDeviceWithRemoteHost(o.agentKind, o.remoteHostId))
+    ) {
       const agentDeviceId = await readSessionAgentDeviceId(o.id);
       if (agentDeviceId) o.agentDeviceId = agentDeviceId;
     }
@@ -11922,7 +11949,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         'Meka native Skills are not available on legacy SSH sessions; use a local or MCPRouter Worker task',
       );
     }
-    if (remoteBundle && mcprInstanceId) {
+    if (remoteBundle && mcprInstanceId && o.agentKind !== 'acp') {
       try {
         const remotePluginPath = await ensureRemoteCodexCapability(mcprInstanceId, remoteBundle);
         o.nativeSkillPluginPath = remotePluginPath;

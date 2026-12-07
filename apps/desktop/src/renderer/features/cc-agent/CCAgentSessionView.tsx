@@ -20,6 +20,7 @@ import { useMessageReadAloud } from '../bots/voice/useMessageReadAloud';
 import { MessageReadAloudContext } from '@/components/chat/MessageReadAloudContext';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { canCombineAgentDeviceWithRemoteHost, parseMcprRemoteHostId } from '../../../shared/meka-router';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
 import {
   hasBlockingQueueInteractionLock,
@@ -8734,19 +8735,25 @@ function CCAgentSessionContent({
         // SSH 远程 Lead:worker 在远端 spawn,模型清单按 SSH 口径过滤(订阅直连 /
         // openai-chat 桥接 Codex 只挂在本地 proxy),与 main 侧 remote-worker
         // guard 同规则(codex review R28)。
-        sshRemote={!!session?.remoteHostId}
-        // Lead 的 Agent 位置独立于 Worker 的工作电脑；SSH Lead 仍沿用原限制。
+        sshRemote={Boolean(session?.remoteHostId) && parseMcprRemoteHostId(session?.remoteHostId) === null}
+        // Lead 的 Agent 位置独立于 Worker 的工作电脑；SSH / 远端 Lead 仍沿用原限制。
         executionDevicesEnabled={
           !remoteDeviceId && !session?.remoteHostId
         }
         // Worker 的 Agent 默认跟 Lead 的 Agent 所在电脑(远程供应商)，模型目录也先按那台读；
         // 面板里列出与输入框同一份其他电脑 / 分享的供应商，可以换到本机或别处。
         leadAgentDeviceId={agentDeviceId ?? controlledAgentDeviceId ?? null}
-        actualLeadAgentDeviceId={session ? (session.remoteHostId ? null : (session.agentDeviceId ?? null)) : 'unknown'}
+        actualLeadAgentDeviceId={
+          session
+            ? (!session.remoteHostId || canCombineAgentDeviceWithRemoteHost(session.agentKind, session.remoteHostId)
+                ? (session.agentDeviceId ?? null)
+                : null)
+            : 'unknown'
+        }
         remoteAgentDevices={remoteAgentDevices}
         catalogHostDeviceId={controlledModelRoute.catalogHostDeviceId}
-        // 本机与 Device Link 远端 Lead 的首个 Worker 均可选插件引擎；未解析、SSH 与共享访客关闭。
-        pluginEnginesEnabled={Boolean(remoteDeviceId || (session && !session.deviceLinkDeviceId)) && !session?.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')}
+        // 本机、Device Link 与 MCPRouter 远端 Lead 的首个 Worker 均可选插件引擎；未解析、SSH/PSB 与共享访客关闭。
+        pluginEnginesEnabled={Boolean(remoteDeviceId || (session && !session.deviceLinkDeviceId)) && (!session?.remoteHostId || parseMcprRemoteHostId(session.remoteHostId) !== null) && !isSharedTaskPeer(remoteDeviceId ?? '')}
         leadPermissionMode={session?.permissionMode}
         leadModel={leadModelDefaultFromSession(session)}
       />

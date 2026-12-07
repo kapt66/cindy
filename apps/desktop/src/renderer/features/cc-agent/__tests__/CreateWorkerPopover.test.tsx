@@ -1978,7 +1978,7 @@ describe('CreateWorkerPopover', () => {
     expect(screen.getByTestId('model-selector').dataset.remoteOauthEgress).toBe('true');
   });
 
-  it('forwards local Meka workingDir for plugin engines and blocks remote Meka targets with an alert', async () => {
+  it('forwards both remote MCPRouter and local Meka targets for plugin engines', async () => {
     mocks.pluginEngines = [{
       key: '_root__cindy-antigravity-acp:agy',
       providerId: 'acp-plugin:agy:agy',
@@ -2015,14 +2015,9 @@ describe('CreateWorkerPopover', () => {
     );
     fireEvent.click(screen.getByTestId('pick-remote-plugin-engine'));
 
-    // Switching WORKER target to remote MCPRouter blocks submit and explains why instead of silently dropping remoteHostId.
+    // Switching WORKER target to remote MCPRouter keeps submit enabled and forwards remoteHostId + agentDeviceId.
     fireEvent.change(target, { target: { value: 'mcpr:instance-1' } });
     const submit = screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement;
-    expect(submit.disabled).toBe(true);
-    expect(screen.getByRole('alert').textContent).toBe('chat.remoteError.REMOTE_PROVIDER_UNSUPPORTED');
-
-    // Switching back to a local Meka directory enables submit and passes the chosen workingDir.
-    fireEvent.change(target, { target: { value: 'local:C:\\P4\\saga2_pm' } });
     expect(submit.disabled).toBe(false);
     expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.click(submit);
@@ -2034,11 +2029,29 @@ describe('CreateWorkerPopover', () => {
           providerId: 'acp-plugin:agy:agy',
           model: 'gemini-4-neon',
           agentDeviceId: 'agent-pc',
+          remoteHostId: 'mcpr:instance-1',
+          workingDir: '/workspace/project',
+        }),
+      ),
+    );
+
+    // Switching to a local Meka directory passes the chosen local workingDir without remoteHostId.
+    fireEvent.change(target, { target: { value: 'local:C:\\P4\\saga2_pm' } });
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+
+    await waitFor(() =>
+      expect(onCreate).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          agent: 'acp',
+          providerId: 'acp-plugin:agy:agy',
+          model: 'gemini-4-neon',
+          agentDeviceId: 'agent-pc',
           workingDir: 'C:\\P4\\saga2_pm',
         }),
       ),
     );
-    expect(onCreate.mock.calls[0]?.[0]).not.toHaveProperty('remoteHostId');
+    expect(onCreate.mock.calls[1]?.[0]).not.toHaveProperty('remoteHostId');
   });
 
   // #10313, unit: the real form must explain a restored, unusable selection and recover

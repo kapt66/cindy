@@ -41,6 +41,7 @@ import type { AcpLineTransport } from './line-transport.js';
 import type { AcpMcpServer } from './protocol.js';
 import {
   DEVICE_HOSTED_EXEC_MCP_SERVER,
+  DEVICE_HOSTED_EXEC_TOOL_NAMES,
   deviceHostedGhostRoster,
   deviceHostedMcpUrl,
   deviceHostedPluginEngineMcpServers,
@@ -161,9 +162,30 @@ export interface AcpEndpointLauncher {
   imagePromptByteLimit?(harnessKey: string): number | undefined;
 }
 
+/** Host-prepared remote workspace bridge for local ACP plugin engines (e.g. MCPRouter via cindy_exec). */
+export interface AcpRemoteWorkspaceHandle {
+  /** Existing local directory used as the ACP process cwd (e.g. an empty temp dir on Windows). */
+  localCwd: string;
+  /** Remote workspace path inside the target container/host. */
+  remoteWorkingDir: string;
+  platform: string;
+  shell: string;
+  isGitRepo: boolean;
+  /** Loopback `cindy_exec` MCP server exposing Bash/Read/Write/Edit/NotebookEdit for the remote workspace. */
+  mcpServer: AcpMcpServer;
+  dispose(): Promise<void>;
+}
+
 export interface AcpAgentDeps extends AgentDeps {
   endpoints: AcpEndpointLauncher;
   verificationForTask?(key: string, sessionId: string): AcpVerificationRecovery | undefined;
+  /** Prepares a loopback `cindy_exec` workspace bridge when a local plugin engine targets a remote workspace (e.g. MCPRouter). */
+  prepareRemoteWorkspace?(opts: {
+    remoteHostId: string;
+    workingDir: string;
+    providerId?: string | null;
+    sessionId?: string;
+  }): Promise<AcpRemoteWorkspaceHandle | null>;
   clientInfo: AcpClientInfo;
   /** Remembers what the agent offered so pickers can show it before the next start. */
   onSessionCapabilities?: (harnessKey: string, capabilities: Capabilities) => void;
@@ -258,6 +280,16 @@ export function acpMcpServersFromBridge(extra: PiExtraSpawnConfig | null): AcpMc
   }));
 }
 
+function remoteWorkspacePluginEngineNote(ws: AcpRemoteWorkspaceHandle): string {
+  return [
+    '# Workspace',
+    `The current workspace is \`${ws.remoteWorkingDir}\` (${ws.platform}, shell: ${ws.shell}).`,
+    `File and shell tools operate in this workspace. Use paths under \`${ws.remoteWorkingDir}\`; relative paths resolve against it.`,
+    `Is a git repository: ${ws.isGitRepo ? 'yes' : 'no'}.`,
+    `The project is in a remote workspace. Your own file and shell tools are turned off for this task; they could only reach this computer, not the remote project. Use the tools of the \`${ws.mcpServer.name}\` MCP server for all file and command work: ${DEVICE_HOSTED_EXEC_TOOL_NAMES.join(', ')}. Search files with Bash (rg, find).`,
+  ].join('\n');
+}
+
 export class AcpAgent extends BaseAgent {
   readonly kind = 'acp' as const;
   /** Per-session capabilities come from the handshake (`AgentSessionHandle.negotiatedCapabilities`). */
@@ -296,27 +328,59 @@ export class AcpAgent extends BaseAgent {
     if (opts.readOnlyTools) {
       throw new AgentStartupStoppedError(new Error('Read-only project access is not supported by plugin engines'));
     }
-    // SSH workspaces are not offered. Shared-user tasks require guest-workspace support, enforced
-    // by the endpoint launcher against the plugin's live published capabilities.
-    if (opts.remoteHostId) {
-      throw new AgentStartupStoppedError(new NotSupportedError('remoteSession', {
-        supported: false,
-        reason: 'not-implemented',
-        message: 'Plugin engines do not run in SSH workspaces',
-      }));
-    }
     const hosted = opts.deviceHosted;
     const reviewMode = opts.reviewMode === true;
     const client = opts[LOCAL_AGENT_CLIENT];
+    let remoteWorkspace: AcpRemoteWorkspaceHandle | null = null;
+    // SSH/PSB workspaces remain unsupported; MCPRouter workspaces run the local plugin engine
+    // with `remoteWorkspace: true` and a loopback `cindy_exec` MCP bridge provided by the host.
+    if (opts.remoteHostId) {
+      if (hosted || reviewMode || client) {
+        throw new AgentStartupStoppedError(new NotSupportedError('remoteSession', {
+          supported: false,
+          reason: 'not-implemented',
+          message: 'Plugin engines do not support this remote workspace mode',
+        }));
+      }
+      try {
+        remoteWorkspace = (await this.acpDeps.prepareRemoteWorkspace?.({
+          remoteHostId: opts.remoteHostId,
+          workingDir: opts.workingDir,
+          providerId: opts.providerId,
+          sessionId: opts.sessionId,
+        })) ?? null;
+      } catch (error) {
+        throw error instanceof AgentStartupStoppedError ? error : new AgentStartupStoppedError(error);
+      }
+      if (!remoteWorkspace) {
+        throw new AgentStartupStoppedError(new NotSupportedError('remoteSession', {
+          supported: false,
+          reason: 'not-implemented',
+          message: 'Plugin engines do not run in SSH workspaces',
+        }));
+      }
+    }
+    let remoteWorkspaceDisposed = false;
+    const disposeRemoteWorkspace = (): void => {
+      if (remoteWorkspaceDisposed || !remoteWorkspace) return;
+      remoteWorkspaceDisposed = true;
+      void remoteWorkspace.dispose().catch((error) => {
+        this.deps.logger.warn('acp: remote workspace bridge dispose failed', {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      });
+    };
     const application = client?.hostToolsOnly && client.mcpName && client.storageDirectory
       ? { mcpName: client.mcpName, storageDirectory: client.storageDirectory }
       : undefined;
     if (client && (!application || !hosted || hosted.guest || reviewMode
       || application.mcpName === DEVICE_HOSTED_EXEC_MCP_SERVER
       || hosted.mcpServers.length !== 1 || hosted.mcpServers[0] !== application.mcpName)) {
+      disposeRemoteWorkspace();
       throw new AgentStartupStoppedError(new Error('[REMOTE_AGENT_UNSUPPORTED] Plugin engines require an isolated remote application MCP server.'));
     }
     if (reviewMode && hosted) {
+      disposeRemoteWorkspace();
       throw new AgentStartupStoppedError(new NotSupportedError('reviewMode', {
         supported: false,
         reason: 'not-implemented',
@@ -325,6 +389,7 @@ export class AcpAgent extends BaseAgent {
     }
     const harnessKey = acpHarnessKeyFromProviderId(opts.providerId);
     if (!harnessKey) {
+      disposeRemoteWorkspace();
       throw new AgentStartupStoppedError(new Error('A plugin engine task needs its harness id (acp-plugin:<plugin>:<harness>)'));
     }
     const hostProviderId = acpHostProviderIdFromProviderId(opts.providerId);
@@ -388,6 +453,7 @@ export class AcpAgent extends BaseAgent {
         });
       } catch (error) {
         if (requiredRoleServers.length > 0) {
+          disposeRemoteWorkspace();
           throw new AgentStartupStoppedError(new AcpRequiredMcpUnavailableError(requiredRoleServers));
         }
         logger.error('acp: Cindy tool bridge unavailable; starting without Cindy tools', {
@@ -397,6 +463,7 @@ export class AcpAgent extends BaseAgent {
     }
     let bridgeDisposed = false;
     const disposeBridge = (): void => {
+      disposeRemoteWorkspace();
       if (bridgeDisposed) return;
       bridgeDisposed = true;
       try {
@@ -414,7 +481,10 @@ export class AcpAgent extends BaseAgent {
     const mcpServers: AcpMcpServer[] = application && client ? [{
       type: 'http', name: application.mcpName, url: client.url,
       headers: [{ name: 'Authorization', value: `Bearer ${client.token}` }],
-    }] : reviewMode ? [] : hosted ? acpMcpServersForHostedTask(hosted) : acpMcpServersFromBridge(extra);
+    }] : reviewMode ? [] : hosted ? acpMcpServersForHostedTask(hosted) : remoteWorkspace ? [
+      remoteWorkspace.mcpServer,
+      ...acpMcpServersFromBridge(extra).filter((server) => server.name !== remoteWorkspace!.mcpServer.name),
+    ] : acpMcpServersFromBridge(extra);
     const missingRoleServers = requiredRoleServers.filter((name) => !mcpServers.some((server) => server.name === name));
     if (missingRoleServers.length > 0) {
       disposeBridge();
@@ -460,8 +530,8 @@ export class AcpAgent extends BaseAgent {
         return { pluginRoster: deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, () => ''), skills: [] };
       }
       return {
-        pluginRoster: this.readPluginRoster(opts.workingDir, logger),
-        skills: await this.readSessionSkills(opts.workingDir, logger),
+        pluginRoster: this.readPluginRoster(remoteWorkspace ? remoteWorkspace.localCwd : opts.workingDir, logger),
+        skills: await this.readSessionSkills(remoteWorkspace ? undefined : opts.workingDir, logger),
       };
     };
     const renderMemoryText = (
@@ -492,7 +562,11 @@ export class AcpAgent extends BaseAgent {
     const skillCommandNames = capabilities ? collectPluginEngineSkillNames(capabilities.skills) : [];
     // The workspace note comes first: without it the agent has no way to know where the project is.
     const briefing = (acceptedMcpServers: readonly string[]): string => reviewMode ? '' : [
-      hosted && !application ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '',
+      hosted && !application
+        ? deviceHostedPluginEngineNote(hosted, opts.workingDir)
+        : remoteWorkspace
+          ? remoteWorkspacePluginEngineNote(remoteWorkspace)
+          : '',
       companionBriefing,
       renderMemoryText(memoryContext, acceptedMcpServers, skillCommandNames),
       capabilities ? renderPluginEngineCapabilityBriefing(capabilities, acceptedMcpServers) : '',
@@ -505,7 +579,11 @@ export class AcpAgent extends BaseAgent {
       ]);
       const freshSkillNames = freshCapabilities ? collectPluginEngineSkillNames(freshCapabilities.skills) : [];
       const body = [
-        hosted && !application ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '',
+        hosted && !application
+          ? deviceHostedPluginEngineNote(hosted, opts.workingDir)
+          : remoteWorkspace
+            ? remoteWorkspacePluginEngineNote(remoteWorkspace)
+            : '',
         companionBriefing,
         renderMemoryText(freshMemory, acceptedMcpServers, freshSkillNames),
         freshCapabilities ? renderPluginEngineCapabilityBriefing(freshCapabilities, acceptedMcpServers) : '',
@@ -526,18 +604,18 @@ export class AcpAgent extends BaseAgent {
     const expandSlashInvocation = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) || hosted ? undefined
       : (text: string) => expandPluginEngineSkillInvocation(
           text,
-          () => this.readSessionSkills(opts.workingDir, logger),
+          () => this.readSessionSkills(remoteWorkspace ? undefined : opts.workingDir, logger),
           (message) => logger.warn('acp: Skill invocation left unexpanded', { message }),
         );
-    const extraDirs = reviewMode || hosted ? [] : (opts.extraDirs ?? []);
-    const writableDirs = reviewMode || hosted ? [] : (opts.writableDirs ?? []);
-    const libraryRoot = reviewMode || hosted ? undefined : opts[LIBRARY_READ_ROOT];
+    const extraDirs = reviewMode || hosted || remoteWorkspace ? [] : (opts.extraDirs ?? []);
+    const writableDirs = reviewMode || hosted || remoteWorkspace ? [] : (opts.writableDirs ?? []);
+    const libraryRoot = reviewMode || hosted || remoteWorkspace ? undefined : opts[LIBRARY_READ_ROOT];
     // The host's account pool picked an account Cindy added (its own directory); the agent's
     // original login runs exactly as before.
     const account = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     const accountDir = account && !account.defaultProfile && account.configDir ? account.configDir : undefined;
     const connectOptions: AcpEndpointConnectOptions = {
-      ...(hosted ? { remoteWorkspace: true } : {}),
+      ...(hosted || remoteWorkspace ? { remoteWorkspace: true } : {}),
       ...(hosted?.guest ? { guestWorkspace: true } : {}),
       ...(application ? { hostToolsOnly: true } : {}),
       ...(accountDir ? { accountDir } : {}),
@@ -560,13 +638,22 @@ export class AcpAgent extends BaseAgent {
         return await openAcpSession({
           transport: tracked.transport,
           imagePromptByteLimit: this.acpDeps.endpoints.imagePromptByteLimit?.(harnessKey),
-          cwd: opts.workingDir,
+          cwd: remoteWorkspace ? remoteWorkspace.localCwd : opts.workingDir,
           clientInfo: this.acpDeps.clientInfo,
           ...(!hosted && opts.sessionId ? { recoverVerification: this.acpDeps.verificationForTask?.(harnessKey, opts.sessionId) } : {}),
           mcpServers,
           ...(application ? { hostToolsOnly: application } : {}),
           // A role is not hydrated until the negotiated ACP transport can carry its tools.
-          requiredMcpServers: [...(application ? [application.mcpName] : hosted ? [DEVICE_HOSTED_EXEC_MCP_SERVER] : []), ...requiredRoleServers],
+          requiredMcpServers: [
+            ...(application
+              ? [application.mcpName]
+              : hosted
+                ? [DEVICE_HOSTED_EXEC_MCP_SERVER]
+                : remoteWorkspace
+                  ? [remoteWorkspace.mcpServer.name]
+                  : []),
+            ...requiredRoleServers,
+          ],
           getOrcaRole: reviewMode || application ? undefined : () => liveVendorOptions.orcaRole,
           getPersistentRoleBriefing: reviewMode || application ? undefined : () =>
             initialOrcaRole && liveVendorOptions.orcaRole === initialOrcaRole ? opts.pluginEngineBriefing : undefined,
@@ -580,14 +667,17 @@ export class AcpAgent extends BaseAgent {
           ...(writableDirs.length > 0 ? { writableDirs } : {}),
           ...(libraryRoot !== undefined ? { libraryRoot } : {}),
           ...(reviewMode ? { reviewMode: true, reviewReadGrants } : {}),
-          // Device-hosted tasks mutate files on the controller computer through cindy_exec,
-          // where RemoteExecutor captures pre-write snapshots on the real workspace.
-          ...(!reviewMode && !hosted && opts.sessionId && this.deps.turnChangeCapture
+          // Device-hosted and remote-workspace tasks mutate files through cindy_exec, not local git capture.
+          ...(!reviewMode && !hosted && !remoteWorkspace && opts.sessionId && this.deps.turnChangeCapture
             ? { captureSessionId: opts.sessionId, turnChangeCapture: this.deps.turnChangeCapture }
             : {}),
           ...(opts.sessionId ? { cindySessionId: opts.sessionId } : {}),
           ...(opts.providerId !== undefined ? { providerId: opts.providerId } : {}),
-          ...(hosted?.workingDir ? { deviceHostedWorkingDir: hosted.workingDir } : {}),
+          ...(hosted?.workingDir
+            ? { deviceHostedWorkingDir: hosted.workingDir }
+            : remoteWorkspace
+              ? { deviceHostedWorkingDir: remoteWorkspace.remoteWorkingDir }
+              : {}),
           ...(this.deps.reviewAutoPermissionAction
             ? { reviewAutoPermissionAction: this.deps.reviewAutoPermissionAction }
             : {}),
@@ -661,9 +751,9 @@ export class AcpAgent extends BaseAgent {
     }
   }
 
-  private async readSessionSkills(workingDir: string, logger: AgentDeps['logger']): Promise<readonly PluginEngineBriefingSkill[]> {
+  private async readSessionSkills(workingDir: string | undefined, logger: AgentDeps['logger']): Promise<readonly PluginEngineBriefingSkill[]> {
     try {
-      return await this.acpDeps.listSessionSkills?.({ workingDir }) ?? [];
+      return await this.acpDeps.listSessionSkills?.({ ...(workingDir ? { workingDir } : {}) }) ?? [];
     } catch (error) {
       logger.warn('acp: Skill list unavailable; starting without it', { message: error instanceof Error ? error.message : String(error) });
       return [];

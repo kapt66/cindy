@@ -46,8 +46,10 @@ import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contra
 import { ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 
 import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
+import { classifyRemoteSessionTransport } from '../../maker-host/remote-session-routing.js';
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
 import { RemoteExecutor, type ExecutorCaptureHooks } from '../executor/executor';
+import { McprRemoteExecutor, probeMcprGitRepo } from '../executor/mcprExecutor';
 import type { PdfTextExtractor } from '../executor/files';
 import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../executor/gate';
 import { GitCredentialHistory } from '../executor/gitCredentials';
@@ -582,21 +584,31 @@ async function prepareAndStartRemoteAgentSession(
    * (与本机的插件引擎任务同一约定)；文件与命令经 cindy_exec 在本机执行，写入前的改动抓取同样在本机执行器完成。
    */
   const pluginEngine = kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
+  const mcprRemoteHostId = pluginEngine && classifyRemoteSessionTransport(opts.remoteHostId) === 'mcpr'
+    ? opts.remoteHostId!
+    : null;
   const builtinKind: RemoteAgentKind = pluginEngine ? 'pi' : kind;
   if (pluginEngine && applicationClient && (!hostToolsOnly || applicationClient.groupAssigned || deps.groupAssigned)) {
     throw new Error('[REMOTE_AGENT_UNSUPPORTED] Plugin engines require application tools only and a direct connection.');
   }
   // 附加目录(只读引用)与可写目录分开跟踪，运行中任一侧变化都重算执行器根目录：
   // 否则新授予的目录过不了本机 shell/root 判定，撤掉的还被本机上限当可信根。
-  let extraDirs = [...new Set(opts.extraDirs ?? [])];
-  let writableDirs = [...new Set(opts.writableDirs ?? [])];
+  // MCPRouter 远端容器看不到本机目录，因此不传递本机 extraDirs / writableDirs。
+  let extraDirs = mcprRemoteHostId ? [] : [...new Set(opts.extraDirs ?? [])];
+  let writableDirs = mcprRemoteHostId ? [] : [...new Set(opts.writableDirs ?? [])];
   /**
    * 第一次打开时交给对方的目录列表。对方按它的顺序给目录起虚拟名(additional/dir-<序号>)，连回时原样再给一次，
    * 对话里出现过的虚拟路径才会指向同一个目录；之后的增减按运行中改目录的方式补发(见 reapply)。
    */
-  const openedDirs = { extraDirs: [...(opts.extraDirs ?? [])], writableDirs: [...(opts.writableDirs ?? [])] };
-  const workspace = new ExecutorWorkspace({ workingDir: opts.workingDir, extraDirs: [...extraDirs, ...writableDirs] });
-  const applyDirs = () => workspace.setExtraDirs([...new Set([...extraDirs, ...writableDirs])]);
+  const openedDirs = mcprRemoteHostId
+    ? { extraDirs: [] as string[], writableDirs: [] as string[] }
+    : { extraDirs: [...(opts.extraDirs ?? [])], writableDirs: [...(opts.writableDirs ?? [])] };
+  const workspace = mcprRemoteHostId
+    ? new ExecutorWorkspace({ workingDir: opts.workingDir, extraDirs: [], remotePosix: true })
+    : new ExecutorWorkspace({ workingDir: opts.workingDir, extraDirs: [...extraDirs, ...writableDirs] });
+  const applyDirs = () => {
+    if (!mcprRemoteHostId) workspace.setExtraDirs([...new Set([...extraDirs, ...writableDirs])]);
+  };
   let permissionMode = opts.permissionMode;
   let planMode = opts.planMode === true;
   const credentialConsent = deps.credentialConsent;
@@ -609,7 +621,7 @@ async function prepareAndStartRemoteAgentSession(
   if (grant?.restore(grantPermission())) gate.restoreCredentialsForSession();
   let controller: RemoteAgentHandleController | null = null;
   let providerId = opts.providerId;
-  const backgroundNotifier = !hostToolsOnly && opts.sessionId && deps.backgroundContinuation
+  const backgroundNotifier = !hostToolsOnly && !mcprRemoteHostId && opts.sessionId && deps.backgroundContinuation
     ? new RemoteExecBackgroundNotifier({
         sessionId: opts.sessionId,
         continuation: deps.backgroundContinuation,
@@ -624,65 +636,72 @@ async function prepareAndStartRemoteAgentSession(
     ? (workingCount: number) =>
         deps.backgroundCommandWork?.(opts.sessionId!, backgroundWorkReporterId, workingCount > 0)
     : undefined;
-  const executor = new RemoteExecutor({
-    // tools/list is stateless; use the task's current engine on each request.
-    get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
-    get allowVideoRead() { return pluginEngine && isAntigravityProviderId(providerId); },
-    workspace,
-    gate,
-    rgPath: deps.rgPath,
-    capture: deps.capture?.({ kind, opts }),
-    ...(opts.sessionId && deps.ensureWorktreeReady
-      ? { beforeWorktreeAccess: (execSignal) => deps.ensureWorktreeReady!(opts.sessionId!, execSignal) }
-      : {}),
-    ...(backgroundNotifier
-      ? {
-          backgroundNotificationEpoch: () => backgroundNotifier.currentEpoch(),
-          onBackgroundJobExit: (event, startedEpoch) => backgroundNotifier.onJobExited(event, startedEpoch),
-          onBackgroundJobObserved: (id) => backgroundNotifier.onJobObserved(id),
-          ...(reportBackgroundWork ? { onBackgroundWorkChanged: reportBackgroundWork } : {}),
-        }
-      : {}),
-    // 把本机执行器(cindy_exec)后台命令的开始/结束/停止推送到事件流，使后台任务面板与快照保持一致。
-    onBackgroundTaskUpdate: (update) => {
-      controller?.emitLocalEvent({
-        type: 'agent_task_update',
-        ...(pluginEngine ? {} : { source: builtinKind }),
-        data: {
-          provider: 'claude-code',
-          taskId: update.taskId,
-          taskType: 'local_bash',
-          backgroundCommandKind: update.backgroundCommandKind,
-          status: update.status,
-          title: update.title,
-          outputFile: update.outputFile,
+  const localExecutor = mcprRemoteHostId
+    ? null
+    : new RemoteExecutor({
+        // tools/list is stateless; use the task's current engine on each request.
+        get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
+        get allowVideoRead() { return pluginEngine && isAntigravityProviderId(providerId); },
+        workspace,
+        gate,
+        rgPath: deps.rgPath,
+        capture: deps.capture?.({ kind, opts }),
+        ...(opts.sessionId && deps.ensureWorktreeReady
+          ? { beforeWorktreeAccess: (execSignal) => deps.ensureWorktreeReady!(opts.sessionId!, execSignal) }
+          : {}),
+        ...(backgroundNotifier
+          ? {
+              backgroundNotificationEpoch: () => backgroundNotifier.currentEpoch(),
+              onBackgroundJobExit: (event, startedEpoch) => backgroundNotifier.onJobExited(event, startedEpoch),
+              onBackgroundJobObserved: (id) => backgroundNotifier.onJobObserved(id),
+              ...(reportBackgroundWork ? { onBackgroundWorkChanged: reportBackgroundWork } : {}),
+            }
+          : {}),
+        // 把本机执行器(cindy_exec)后台命令的开始/结束/停止推送到事件流，使后台任务面板与快照保持一致。
+        onBackgroundTaskUpdate: (update) => {
+          controller?.emitLocalEvent({
+            type: 'agent_task_update',
+            ...(pluginEngine ? {} : { source: builtinKind }),
+            data: {
+              provider: 'claude-code',
+              taskId: update.taskId,
+              taskType: 'local_bash',
+              backgroundCommandKind: update.backgroundCommandKind,
+              status: update.status,
+              title: update.title,
+              outputFile: update.outputFile,
+            },
+          });
         },
+        ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
+        // 只有 Claude Code 经 cindy_exec 使用这组工具。
+        ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
+        // 权限上限拦下的操作都在本机补问(凭证类用分享凭证卡)，不在没有卡的情况下拒绝。
+        confirm: async (action, signal, credential) =>
+          controller?.confirm(credentialConsent && credential
+            ? credentialConfirmation(action, credentialConsent.description)
+            : approvalConfirmation(action), signal) ?? false,
+        ...(credentialConsent
+          ? {
+              gitCredentials: sharedGitCredentials,
+              ...(grant
+                ? {
+                    credentialGrant: {
+                      remember: () => grant.remember(grantPermission()),
+                      forget: () => grant.forget(),
+                      watch: (revoke: () => void) => grant.watch(revoke),
+                    },
+                  }
+                : {}),
+            }
+          : {}),
       });
-    },
-    ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
-    // 只有 Claude Code 经 cindy_exec 使用这组工具。
-    ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
-    // 权限上限拦下的操作都在本机补问(凭证类用分享凭证卡)，不在没有卡的情况下拒绝。
-    confirm: async (action, signal, credential) =>
-      controller?.confirm(credentialConsent && credential
-        ? credentialConfirmation(action, credentialConsent.description)
-        : approvalConfirmation(action), signal) ?? false,
-    ...(credentialConsent
-      ? {
-          gitCredentials: sharedGitCredentials,
-          ...(grant
-            ? {
-                credentialGrant: {
-                  remember: () => grant.remember(grantPermission()),
-                  forget: () => grant.forget(),
-                  watch: (revoke: () => void) => grant.watch(revoke),
-                },
-              }
-            : {}),
-        }
-      : {}),
+  const executor = localExecutor ?? new McprRemoteExecutor({
+    remoteHostId: mcprRemoteHostId!,
+    workspace,
+    compactToolCatalog: () => isAntigravityProviderId(providerId),
   });
-  const attachmentRoots = !hostToolsOnly ? deps.attachmentStorageRoots?.(opts.sessionId!) : undefined;
+  const attachmentRoots = !hostToolsOnly && !mcprRemoteHostId ? deps.attachmentStorageRoots?.(opts.sessionId!) : undefined;
   const attachments = attachmentRoots && deps.attachmentPreservation
     ? createAttachmentPreservationReceiver(deps.attachmentPreservation(opts.sessionId!), async file => {
       const projected = workspace.toAgentPath(file);
@@ -783,13 +802,13 @@ async function prepareAndStartRemoteAgentSession(
   const activeNow = (): RemoteAgentRunClient | null => active;
   // Codex：对方的 Codex 把本机当作 exec-server 执行环境。
   const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
-  const relay = codexPath
+  const relay = codexPath && localExecutor
     ? new ExecServerRelay({
         codexPath,
         cwd: workspace.workingDir,
         workspace,
-        authorize: (action) => executor.check(action),
-        confirm: (...args) => executor.confirm(...args),
+        authorize: (action) => localExecutor.check(action),
+        confirm: (...args) => localExecutor.confirm(...args),
         push: async (frames) => {
           await active?.push(frames);
         },
@@ -1308,14 +1327,15 @@ async function prepareAndStartRemoteAgentSession(
     );
     requireOpen();
     const startOptions = openOptions(reconnect);
+    const skipLocalProjectFiles = hostToolsOnly || Boolean(mcprRemoteHostId);
     const projectFiles = await timing
-      .measure('project-files', () => hostToolsOnly ? Promise.resolve([]) : deps.collectProjectFiles(opts.workingDir))
+      .measure('project-files', () => skipLocalProjectFiles ? Promise.resolve([]) : deps.collectProjectFiles(opts.workingDir))
       .catch(() => []);
     requireOpen();
     const ancestorFiles = await timing
       .measure(
         'ancestor-files',
-        () => (!hostToolsOnly && deps.collectAncestorFiles?.(opts.workingDir) || Promise.resolve([])),
+        () => (!skipLocalProjectFiles && deps.collectAncestorFiles?.(opts.workingDir) || Promise.resolve([])),
       )
       .catch(() => []);
     requireOpen();
@@ -1323,7 +1343,7 @@ async function prepareAndStartRemoteAgentSession(
     const ancestorMarkers = await timing
       .measure(
         'ancestor-markers',
-        () => (!hostToolsOnly && deps.collectAncestorMarkers?.(opts.workingDir) || Promise.resolve(undefined)),
+        () => (!skipLocalProjectFiles && deps.collectAncestorMarkers?.(opts.workingDir) || Promise.resolve(undefined)),
       )
       .catch(() => undefined);
     requireOpen();
@@ -1338,7 +1358,7 @@ async function prepareAndStartRemoteAgentSession(
     personalRoots = collectedPersonal?.roots ?? [];
     const personal = collectedPersonal?.personal ?? { files: [] };
     const importFiles =
-      !hostToolsOnly && kind === 'claude-code' && deps.collectImports
+      !skipLocalProjectFiles && kind === 'claude-code' && deps.collectImports
         ? await timing
             .measure('instruction-imports', () =>
               deps.collectImports!({ workingDir: opts.workingDir, projectFiles, ancestorFiles, personal }),
@@ -1346,7 +1366,13 @@ async function prepareAndStartRemoteAgentSession(
             .catch(() => [])
         : [];
     requireOpen();
-    const gitRepo = await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
+    const gitRepo = await timing
+      .measure('git-probe', () =>
+        mcprRemoteHostId
+          ? probeMcprGitRepo(mcprRemoteHostId, opts.workingDir)
+          : deps.isGitRepo(opts.workingDir),
+      )
+      .catch(() => false);
     requireOpen();
     return {
       sessionId: opts.sessionId!,
@@ -1358,16 +1384,25 @@ async function prepareAndStartRemoteAgentSession(
       virtualWorkspace: true,
       ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
       options: encodeStartOptions(startOptions),
-      workspace: {
-        workingDir: opts.workingDir,
-        ...openedDirs,
-        platform: process.platform,
-        shell: shellName(),
-        osVersion: `${os.type()} ${os.release()}`,
-        // 仅供被控端把项目说明中的本机 Home 路径投影到虚拟工作区；不会进入 deviceHosted。
-        homeDir: os.homedir(),
-        isGitRepo: gitRepo,
-      },
+      workspace: mcprRemoteHostId
+        ? {
+            workingDir: opts.workingDir,
+            ...openedDirs,
+            platform: 'linux',
+            shell: 'bash',
+            osVersion: 'Linux',
+            isGitRepo: gitRepo,
+          }
+        : {
+            workingDir: opts.workingDir,
+            ...openedDirs,
+            platform: process.platform,
+            shell: shellName(),
+            osVersion: `${os.type()} ${os.release()}`,
+            // 仅供被控端把项目说明中的本机 Home 路径投影到虚拟工作区；不会进入 deviceHosted。
+            homeDir: os.homedir(),
+            isGitRepo: gitRepo,
+          },
       projectFiles,
       ancestorFiles,
       ...(ancestorMarkers ? { ancestorMarkers } : {}),

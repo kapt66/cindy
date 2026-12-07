@@ -21,12 +21,14 @@ export interface ExecutorPathAlias {
 }
 
 export interface ExecutorWorkspaceRoots {
-  /** 任务工作目录(本机绝对路径)。 */
+  /** 任务工作目录(本机绝对路径，或 remotePosix 时为远端容器 POSIX 绝对路径)。 */
   workingDir: string;
   /** 额外允许的目录(任务的附加目录)。 */
   extraDirs?: readonly string[];
   /** 影子目录映射。 */
   aliases?: readonly ExecutorPathAlias[];
+  /** 工作区在远端 Linux/POSIX 容器内（如 MCPRouter）：按 POSIX 语义解析路径，不访问本机文件系统。 */
+  remotePosix?: true;
 }
 
 /** 单条返回结果共用的路径视图；不用于文件访问授权。 */
@@ -575,6 +577,9 @@ const NO_PREFIXES: readonly string[] = [];
 
 export class ExecutorWorkspace {
   readonly workingDir: string;
+  readonly isRemotePosix: boolean;
+  private readonly remotePosix: boolean;
+  private readonly pathApi: typeof path.posix | typeof path;
   private roots: string[];
   private extraDirs: string[];
   private aliases: ExecutorPathAlias[];
@@ -583,8 +588,11 @@ export class ExecutorWorkspace {
   private virtualRoot?: string;
 
   constructor(roots: ExecutorWorkspaceRoots) {
-    if (!path.isAbsolute(roots.workingDir)) throw new ExecutorPathError('working directory must be absolute');
-    this.workingDir = path.resolve(roots.workingDir);
+    this.remotePosix = roots.remotePosix === true;
+    this.isRemotePosix = this.remotePosix;
+    this.pathApi = this.remotePosix ? path.posix : path;
+    if (!this.pathApi.isAbsolute(roots.workingDir)) throw new ExecutorPathError('working directory must be absolute');
+    this.workingDir = this.pathApi.resolve(roots.workingDir);
     this.extraDirs = [];
     this.roots = [];
     this.aliases = [];
@@ -596,8 +604,9 @@ export class ExecutorWorkspace {
   setAliases(aliases: readonly ExecutorPathAlias[]): void {
     const expanded: ExecutorPathAlias[] = [];
     for (const alias of aliases) {
-      if (!alias.from || !path.isAbsolute(alias.to)) continue;
+      if (!alias.from || !this.pathApi.isAbsolute(alias.to)) continue;
       expanded.push(alias);
+      if (this.remotePosix) continue;
       const canonicalPaths = [realPathOrAncestor(alias.to), realPathOrAncestorPortable(alias.to)];
       for (const canonical of canonicalPaths) {
         if (path.resolve(canonical) !== path.resolve(alias.to)) expanded.push({ from: alias.from, to: canonical });
@@ -610,7 +619,7 @@ export class ExecutorWorkspace {
     const seen = new Set<string>();
     this.aliases = expanded
       .filter((alias) => {
-        const key = alias.from + '\\0' + path.resolve(alias.to);
+        const key = alias.from + '\\0' + this.pathApi.resolve(alias.to);
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -634,7 +643,7 @@ export class ExecutorWorkspace {
    */
   setVirtualRoot(root?: string): void {
     this.virtualRoot = root;
-    if (root) this.virtualizeDirs(this.unaliasedSearchDirs());
+    if (root && !this.remotePosix) this.virtualizeDirs(this.unaliasedSearchDirs());
   }
 
   private unaliasedSearchDirs(): string[] {
@@ -656,7 +665,7 @@ export class ExecutorWorkspace {
     const native = /^[A-Za-z]:|^\\\\/.test(this.virtualRoot) ? path.win32 : path.posix;
     return dirs.map((dir) => {
       const real = this.resolve(dir);
-      const exact = this.aliases.find((alias) => path.resolve(alias.to) === real);
+      const exact = this.aliases.find((alias) => this.pathApi.resolve(alias.to) === real);
       if (exact) return exact.from;
       const virtual = native.join(this.virtualRoot!, 'additional', 'runtime-' + this.aliases.length);
       this.setAliases([...this.aliases, { from: virtual, to: real }]);
@@ -670,11 +679,11 @@ export class ExecutorWorkspace {
     const native = /^[A-Za-z]:|^\\\\/.test(this.virtualRoot) ? path.win32 : path.posix;
     for (const dir of dirs) {
       const real = this.resolve(dir);
-      if (this.aliases.some((alias) => path.resolve(alias.to) === real)) continue;
-      const canonical = await Promise.all([
+      if (this.aliases.some((alias) => this.pathApi.resolve(alias.to) === real)) continue;
+      const canonical = this.remotePosix ? [] : await Promise.all([
         realPathOrAncestorAsync(real), realPathOrAncestorAsync(real, portableRealpathAsync),
       ]);
-      if (this.aliases.some((alias) => path.resolve(alias.to) === real)) continue;
+      if (this.aliases.some((alias) => this.pathApi.resolve(alias.to) === real)) continue;
       const from = native.join(this.virtualRoot, 'additional', 'runtime-' + this.aliases.length);
       this.installAliases([...this.aliases, ...[real, ...canonical].map((to) => ({ from, to }))]);
     }
@@ -682,8 +691,8 @@ export class ExecutorWorkspace {
 
   /** 任务运行中附加目录变化时更新。 */
   setExtraDirs(extraDirs: readonly string[]): void {
-    this.extraDirs = extraDirs.filter((dir) => path.isAbsolute(dir)).map((dir) => path.resolve(dir));
-    this.roots = [this.workingDir, ...this.extraDirs].map((dir) => realPathOrAncestor(dir));
+    this.extraDirs = extraDirs.filter((dir) => this.pathApi.isAbsolute(dir)).map((dir) => this.pathApi.resolve(dir));
+    this.roots = [this.workingDir, ...this.extraDirs].map((dir) => (this.remotePosix ? dir : realPathOrAncestor(dir)));
   }
 
   /** 工作目录与附加目录(本机路径，未解析符号链接)。 */
@@ -700,7 +709,7 @@ export class ExecutorWorkspace {
   localPathFromAgent(input: string, aliases: readonly ExecutorPathAlias[] = this.aliases): string | null {
     for (const alias of aliases) {
       const rest = stripAliasPrefix(input, alias.from);
-      if (rest !== null) return rest ? path.join(alias.to, ...rest.split('/')) : alias.to;
+      if (rest !== null) return rest ? this.pathApi.join(alias.to, ...rest.split('/')) : alias.to;
     }
     return null;
   }
@@ -748,6 +757,9 @@ export class ExecutorWorkspace {
 
   private projectForAgent(text: string, context: PathTextContext, options: ProjectPathTextOptions = {}): string {
     if (!this.virtualRoot) return text;
+    if (this.remotePosix) {
+      return projectPathText(text, this.agentAliases(), context, undefined, options);
+    }
     return projectPathText(text, this.agentAliases(), context, (mapped) => fs.existsSync(this.mapAlias(mapped)),
       { ...options, continuesName: this.continuesName });
   }
@@ -755,6 +767,17 @@ export class ExecutorWorkspace {
   /** 每条结果刷新一次 canonical 目录；同一结果的所有字段复用，后续结果仍能看到 junction 的变化。 */
   async prepareAgentProjection(): Promise<ExecutorAgentProjection> {
     if (!this.virtualRoot) return { toAgentPath: (text) => text, mapTextForAgent: (text) => text, mapOutputForAgent: (data) => data };
+    if (this.remotePosix) {
+      const aliases = this.aliases;
+      const projectedAliases = this.agentAliases(aliases);
+      const project = (text: string, context: PathTextContext = 'text') =>
+        projectPathText(text, projectedAliases, context);
+      return {
+        toAgentPath: (input) => this.pathToAgent(input, aliases),
+        mapTextForAgent: project,
+        mapOutputForAgent: (data) => projectUtf8Output(data, project),
+      };
+    }
     const aliases = this.aliases;
     const targets = [...new Set(aliases.map((alias) => alias.to))];
     const canonical = new Map(await Promise.all(targets.map(async (target) => {
@@ -796,6 +819,13 @@ export class ExecutorWorkspace {
   private buildAgentAliases(aliases: readonly ExecutorPathAlias[], canonical?: ReadonlyMap<string, readonly string[]>): ExecutorPathAlias[] {
     const seen = new Set<string>();
     return aliases.flatMap((alias) => {
+      if (this.remotePosix) {
+        const real = alias.to.replace(/\\/g, '/');
+        const key = real + '\\0' + alias.from;
+        if (seen.has(key)) return [];
+        seen.add(key);
+        return [{ from: real, to: alias.from }];
+      }
       // A junction/symlink can be resolved differently by the Windows runner and by
       // the process that created the alias. Include the current canonical target at
       // projection time so both spellings still map to the same virtual directory.
@@ -865,6 +895,11 @@ export class ExecutorWorkspace {
 
   mapTextFromAgent(text: string, context: PathTextContext = 'text'): string {
     if (!this.virtualRoot) return text;
+    if (this.remotePosix) {
+      return projectPathText(text, this.agentPathsToLocal(), context, undefined, {
+        separators: 'source', escapedSeparators: true,
+      });
+    }
     return projectPathText(text, this.agentPathsToLocal(), context, (mapped) => fs.existsSync(mapped), {
       separators: 'source', continuesName: this.localContinuesName, escapedSeparators: true,
     });
@@ -948,6 +983,12 @@ export class ExecutorWorkspace {
   }
 
   private contentFromAgent(text: string, spellings?: PathSpellings, options: ProjectPathTextOptions = {}, pass?: 'A' | 'B' | 'unique'): string {
+    if (this.remotePosix) {
+      return projectPathText(text, this.agentPathsToLocal(), 'text', undefined, {
+        ...options, separators: 'source', wholeSeparators: 'source', spellings: spellings?.restorer(pass),
+        escapedSeparators: true,
+      });
+    }
     return projectPathText(text, this.agentPathsToLocal(), 'text', (mapped) => fs.existsSync(mapped), {
       ...options, separators: 'source', wholeSeparators: 'source', spellings: spellings?.restorer(pass), continuesName: this.localContinuesName,
       escapedSeparators: true,
@@ -1111,21 +1152,28 @@ export class ExecutorWorkspace {
       throw new ExecutorPathError('path is empty or invalid');
     }
     const trimmed = input.startsWith('@') ? input.slice(1) : input;
-    const expanded = trimmed === '~' || trimmed.startsWith('~/')
+    const expanded = !this.remotePosix && (trimmed === '~' || trimmed.startsWith('~/'))
       ? path.join(os.homedir(), trimmed.slice(1))
       : trimmed;
     const mapped = this.mapAlias(expanded);
     // On POSIX, Node treats an unmapped Windows absolute path as a relative string
     // (for example `C:/tmp` becomes `<workingDir>/C:/tmp`). Reject it before
     // path.resolve can turn an agent-host path into a project-local path.
-    if (process.platform !== 'win32' && UNMAPPED_WINDOWS_PATH.test(mapped)) {
+    if ((this.remotePosix || process.platform !== 'win32') && UNMAPPED_WINDOWS_PATH.test(mapped)) {
       throw new ExecutorPathError('Windows absolute paths must be mapped before use');
     }
-    return path.resolve(this.mapAlias(baseDir), mapped);
+    return this.pathApi.resolve(this.mapAlias(baseDir), mapped);
   }
 
   /** 真实路径是否落在工作目录或附加目录内(防符号链接与 `..` 借道)。 */
   contains(absolutePath: string): boolean {
+    if (this.remotePosix) {
+      const resolved = path.posix.resolve(absolutePath);
+      return this.roots.some((root) => {
+        const relative = path.posix.relative(root, resolved);
+        return relative === '' || (!relative.startsWith('..') && !path.posix.isAbsolute(relative));
+      });
+    }
     const real = realPathOrAncestor(absolutePath);
     return this.roots.some((root) => isInside(real, root));
   }
@@ -1135,6 +1183,7 @@ export class ExecutorWorkspace {
    * 执行器同样要求本机确认过才放行。
    */
   isSensitive(absolutePath: string): boolean {
+    if (this.remotePosix) return isSensitiveCredentialPath(absolutePath);
     return isSensitiveCredentialPath(absolutePath) || isSensitiveCredentialPath(realPathOrAncestor(absolutePath));
   }
 }

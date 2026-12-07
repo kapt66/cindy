@@ -239,10 +239,14 @@ export async function mcprExec(
   request: McprExecRequest,
   deps: {
     openStream?: (remoteHostId: string) => Promise<ExecStreamHandle>;
+    signal?: AbortSignal;
   } = {},
 ): Promise<McprExecResult> {
+  if (deps.signal?.aborted) {
+    throw new Error('[MCPR_EXEC_ABORTED] instance exec aborted');
+  }
   const openStream = deps.openStream
-    ?? ((hostId: string) => openMcprTunnel(hostId, { mode: 'exec' }));
+    ?? ((hostId: string) => openMcprTunnel(hostId, { mode: 'exec', signal: deps.signal }));
   const handle = await openStream(remoteHostId);
   const timeoutMs = request.timeoutMs ?? MCPR_EXEC_DEFAULT_TIMEOUT_MS;
 
@@ -264,6 +268,9 @@ export async function mcprExec(
     let stderr = '';
     let remainder = '';
     const decoder = new StringDecoder('utf8');
+    const onAbort = () => {
+      finish(new Error('[MCPR_EXEC_ABORTED] instance exec aborted'));
+    };
     const timer = timeoutMs > 0
       ? setTimeout(() => {
         finish(new Error(`[MCPR_EXEC_TIMEOUT] instance exec timed out after ${timeoutMs}ms`));
@@ -275,6 +282,7 @@ export async function mcprExec(
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      deps.signal?.removeEventListener('abort', onAbort);
       try {
         handle.kill();
       } catch {
@@ -283,6 +291,13 @@ export async function mcprExec(
       if (error) reject(error);
       else resolve(result!);
     };
+    if (deps.signal) {
+      deps.signal.addEventListener('abort', onAbort, { once: true });
+      if (deps.signal.aborted) {
+        onAbort();
+        return;
+      }
+    }
 
     const consumeLine = (line: string): void => {
       if (settled || line.trim().length === 0) return;

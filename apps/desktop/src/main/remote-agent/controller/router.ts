@@ -12,7 +12,7 @@ import { ATTACHMENT_PRESERVATION_PATH, type createAttachmentPreservationReceiver
 import { fileURLToPath } from 'node:url';
 import type { RemoteAgentReply } from '@cindy/device-link';
 
-import { CINDY_EXEC_MCP_SERVER, handleExecMcpRequest } from '../executor/ccMcp';
+import { CINDY_EXEC_MCP_SERVER, handleExecMcpRequest, type ExecMcpExecutor } from '../executor/ccMcp';
 import { ExecutorRequestError, type RemoteExecutor } from '../executor/executor';
 import { resolveExecutorShell } from '../executor/shell';
 import { pathTextContext } from '../executor/workspace';
@@ -26,11 +26,13 @@ export interface LocalMcpTarget {
   localBridge?: true;
 }
 
+export type ReverseHttpExecutor = ExecMcpExecutor & Pick<RemoteExecutor, 'workspace' | 'handle'>;
+
 export interface ReverseHttpRouterDeps {
   attachments?: Pick<ReturnType<typeof createAttachmentPreservationReceiver>, 'handle'>;
   /** The caller granted its own tools only, not access to native file/shell tools. */
   hostToolsOnly?: boolean;
-  executor: RemoteExecutor;
+  executor: ReverseHttpExecutor;
   /** 本任务可用的本机 MCP 服务，按名字查。 */
   mcpTarget(name: string): LocalMcpTarget | undefined;
   fetch?: typeof fetch;
@@ -122,7 +124,9 @@ export function createReverseHttpRouter(deps: ReverseHttpRouterDeps) {
           if (parsed && typeof parsed === 'object') return JSON.stringify(mapArguments(parsed, handoffText, '', textContent));
         } catch { /* 普通字符串参数保持原样。 */ }
       }
-      if (/^(?:cmd|command)$/.test(key)) return workspace.mapCommand(value, resolveExecutorShell().dialect);
+      if (/^(?:cmd|command)$/.test(key)) {
+        return workspace.mapCommand(value, workspace.isRemotePosix ? 'bash' : resolveExecutorShell().dialect);
+      }
       // 定时任务等的 prompt 由本机之后的任务执行，虚拟路径须换成本机路径；读回时 projectResult 再投影(#8728)。
       if (key === 'prompt' || handoffText?.has(key)) return workspace.mapTextFromAgent(value);
       const fieldContext = pathTextContext(key);

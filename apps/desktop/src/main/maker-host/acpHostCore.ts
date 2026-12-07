@@ -88,6 +88,8 @@ export interface BuildAcpAgentCoreOpts {
   registerAcpProcess?(info: { pid: number; sessionId: string | null; label: string | null }): (() => void) | void;
   /** Optional in-task account verification recovery hook (Desktop only). */
   verificationForTask?: AcpAgentDeps['verificationForTask'];
+  /** Optional remote workspace bridge (e.g. MCPRouter loopback cindy_exec MCP). */
+  prepareRemoteWorkspace?: AcpAgentDeps['prepareRemoteWorkspace'];
   /** Optional host persistence for ACP context compaction watermarks across cold resume. */
   contextWatermarkStore?: AcpAgentDeps['contextWatermarkStore'];
   /** Called on real task/turn activity for a plugin engine (used for adaptive usage refresh). */
@@ -249,6 +251,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
       },
     },
     ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
+    ...(opts.prepareRemoteWorkspace ? { prepareRemoteWorkspace: opts.prepareRemoteWorkspace } : {}),
     contextWatermarkStore: opts.contextWatermarkStore ?? createPluginEngineContextWatermarkStore(),
     onSessionCapabilities: rememberCapabilities,
     observeModelDetails: observePluginEngineModelDetails,
@@ -361,6 +364,7 @@ export interface InstallPluginEnginesCoreOpts {
   preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']>;
   openHostModelProxy?: BuildAcpAgentCoreOpts['openHostModelProxy'];
   verificationForTask?: AcpAgentDeps['verificationForTask'];
+  prepareRemoteWorkspace?: AcpAgentDeps['prepareRemoteWorkspace'];
   wrapAgent?: (agent: AcpAgent) => AcpAgent;
   onActivity?: (key: string, accountDir?: string) => void;
   observeEngineTurn?: BuildAcpAgentCoreOpts['observeEngineTurn'];
@@ -392,6 +396,7 @@ export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): ()
       preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
       ...(opts.openHostModelProxy ? { openHostModelProxy: opts.openHostModelProxy } : {}),
       ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
+      ...(opts.prepareRemoteWorkspace ? { prepareRemoteWorkspace: opts.prepareRemoteWorkspace } : {}),
       spawnHarness: (key, options) => (options ? registry.spawn(key, options) : registry.spawn(key)),
       resolveHarnessDisplayName: (key) => registry.list().find((item) => item.key === key)?.name ?? null,
       onActivity: opts.onActivity ?? ((key, accountDir) => recordPluginHarnessActivity(key, accountDir)),

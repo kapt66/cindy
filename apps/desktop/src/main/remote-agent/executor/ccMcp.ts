@@ -4,6 +4,9 @@
  */
 import type { RemoteExecutor } from './executor';
 
+/** `cindy_exec` MCP 服务所需的执行器最小接口（本机 RemoteExecutor 与 MCPRouter 执行器共用）。 */
+export type ExecMcpExecutor = Pick<RemoteExecutor, 'toolDefinitions' | 'callTool'>;
+
 export const CINDY_EXEC_MCP_SERVER = 'cindy_exec';
 export const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const MAX_BATCH = 32;
@@ -34,7 +37,7 @@ function rpcError(id: JsonRpcRequest['id'], code: number, message: string): Reco
 }
 
 async function handleOne(
-  executor: RemoteExecutor,
+  executor: ExecMcpExecutor,
   request: JsonRpcRequest,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown> | null> {
@@ -86,7 +89,7 @@ async function handleOne(
 
 /** 处理一次 MCP HTTP 请求。只支持 POST(无状态，不开 SSE 推送流)。 */
 export async function handleExecMcpRequest(
-  executor: RemoteExecutor,
+  executor: ExecMcpExecutor,
   method: string,
   body: Buffer | undefined,
   signal?: AbortSignal,

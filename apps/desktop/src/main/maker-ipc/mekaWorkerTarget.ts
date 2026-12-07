@@ -1,4 +1,4 @@
-import type { AgentKind } from '@cindy/maker-core';
+import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import path from 'node:path';
 
 import { isMekaAssistantSession } from '../../shared/mekaAssistantSession.js';
@@ -13,7 +13,7 @@ const log = createLogger('meka-worker-target');
 
 export interface MekaWorkerTargetInput {
   lead: OrcaLeadSessionSnapshot;
-  agent: AgentKind;
+  agent: EngineKind;
   requestedWorkingDir?: string;
   requestedRemoteHostId?: string;
 }
@@ -42,10 +42,11 @@ function looksLikeMekaServer(projectName: string, projectDescription: string | n
  * 外部 HTTP MCP 仍直连可用。SAGA2 战斗服务器只读核查链仍只映射 Claude/Codex
  * (`workerAgentForInstance`)，那是产品裁决，与本入口的 Worker 目标白名单无关。
  */
-const MCPR_WORKER_AGENTS: ReadonlySet<AgentKind> = new Set<AgentKind>([
+const MCPR_WORKER_AGENTS: ReadonlySet<EngineKind> = new Set<EngineKind>([
   'claude-code',
   'codex',
   'pi',
+  'acp',
 ]);
 
 export interface MekaCombatServerWorkerTarget {
@@ -126,7 +127,7 @@ export function createMekaWorkerTargetResolver(deps: {
   async function resolveRemoteWorkerTarget(
     projectId: string,
     remoteHostId: string,
-    agent: AgentKind,
+    agent: EngineKind,
   ): Promise<MekaWorkerTargetResult> {
     const transport = classifyRemoteSessionTransport(remoteHostId);
     if (transport !== 'mcpr') {
@@ -143,7 +144,7 @@ export function createMekaWorkerTargetResolver(deps: {
       return {
         ok: false,
         errorCode: 'INVALID_PARAMS',
-        message: 'MCPRouter Workers support Claude Code, Codex and Pi only',
+        message: 'MCPRouter Workers support Claude Code, Codex, Pi and plugin engines only',
       };
     }
     const instanceId = parseMcprRemoteHostId(remoteHostId);

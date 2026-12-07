@@ -947,7 +947,7 @@ export class Maker {
           : startOpts.hostStartupPreferences?.userPrompt;
       }
       if (startOpts.agentDeviceId) {
-        if (startOpts.remoteHostId) {
+        if (startOpts.remoteHostId && !(opts.agentKind === 'acp' && startOpts.remoteHostId.startsWith('mcpr:'))) {
           throw new Error('A session cannot run its agent on another computer and on an SSH host at the same time');
         }
         if (!this.startDeviceAgentSession) {

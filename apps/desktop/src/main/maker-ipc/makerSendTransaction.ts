@@ -5,6 +5,7 @@ import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './att
 import { isIndependentSchedulerOrigin, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
+import { canCombineAgentDeviceWithRemoteHost } from '../../shared/meka-router.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 import type { AutoReviewUserIntent } from '@cindy/maker-core';
@@ -1321,9 +1322,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         };
       }
       const replayScope = readStartupReplayScope(startupError);
-      const remoteAgentDeviceId = !createOpts.remoteHostId && typeof createOpts.agentDeviceId === 'string' && createOpts.agentDeviceId.length > 0
-        ? createOpts.agentDeviceId
-        : undefined;
+      const remoteAgentDeviceId =
+        (!createOpts.remoteHostId || canCombineAgentDeviceWithRemoteHost(createOpts.agentKind, createOpts.remoteHostId))
+        && typeof createOpts.agentDeviceId === 'string'
+        && createOpts.agentDeviceId.length > 0
+          ? createOpts.agentDeviceId
+          : undefined;
       return {
         kind: 'failure',
         result: toCompatibleMakerSendResult(

@@ -11,6 +11,7 @@ import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertSharedTaskQueueMutation } from './sharedTaskInput.js';
 import { acceptTaskActionRecoveryCopy, assertTaskActionCurrent, bindTaskActionInput, combineInputGuards, hasTaskActionAuthorization, taskActionRevocationCode, taskActionInputGuard, TASK_ACTION_INPUT_GUARD } from './taskActionAuthorization.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
+import { canCombineAgentDeviceWithRemoteHost } from '../../shared/meka-router.js';
 import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
 import {
   attachStartupRecoveryRemainingMs,
@@ -8908,9 +8909,11 @@ export class AgentInputCoordinator {
       return null;
     }
     const rawRemoteDeviceId = result.remoteAgentDeviceId
-      ?? (!item.createOpts?.remoteHostId && typeof item.createOpts?.agentDeviceId === 'string' && item.createOpts.agentDeviceId.length > 0
-        ? item.createOpts.agentDeviceId
-        : null);
+      ?? ((!item.createOpts?.remoteHostId || canCombineAgentDeviceWithRemoteHost(item.createOpts?.agentKind, item.createOpts?.remoteHostId))
+        && typeof item.createOpts?.agentDeviceId === 'string'
+        && item.createOpts.agentDeviceId.length > 0
+          ? item.createOpts.agentDeviceId
+          : null);
     const agentDeviceId = port.resolvePeer
       ? port.resolvePeer(sessionId, rawRemoteDeviceId)
       : rawRemoteDeviceId;

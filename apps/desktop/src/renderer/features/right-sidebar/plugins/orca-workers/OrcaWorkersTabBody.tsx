@@ -23,6 +23,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { withOrcaTabLifecycle } from '@/features/cc-agent/lib/orcaWorkersRevealRetry';
 import { closeTab } from '../../store';
 import { mergeSidebarWindowBack } from '../../lib/mergeSidebarWindowBack';
+import { parseMcprRemoteHostId } from '../../../../../shared/meka-router';
 import { SidebarHostSessionProvider } from '../../lib/sidebarHostSession';
 import type { TabKindBodyProps } from '../../types';
 import {
@@ -191,7 +192,7 @@ export function OrcaWorkersTabBody({
     agentDeviceId: leadSession ? (leadSession.agentDeviceId ?? null) : undefined,
     leadPermissionMode: leadSession?.permissionMode ?? null,
     leadModel: leadModelDefaultFromSession(leadSession),
-    sshRemote: !!ctx.remoteHostId,
+    sshRemote: Boolean(ctx.remoteHostId) && parseMcprRemoteHostId(ctx.remoteHostId) === null,
     viewVisible,
     chatRealtime,
     focusWorkerSessionId: state.focusWorkerSessionId,

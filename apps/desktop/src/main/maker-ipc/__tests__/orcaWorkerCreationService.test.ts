@@ -1053,6 +1053,84 @@ describe('plugin engine Worker', () => {
     }));
   });
 
+  it('creates both local and remote-device plugin engine Workers on MCPRouter targets and upgrades auto permission', async () => {
+    const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const admit = vi.fn(async (target: { model: string; permissionMode?: string | null }) => ({
+      model: target.model,
+      effort: 'high',
+      permissionMode: target.permissionMode ?? 'bypassPermissions',
+    }));
+    const { deps, service } = createDeps({
+      admitPluginEngineWorker: admit,
+      resolveWorkerTarget: vi.fn(async ({ requestedRemoteHostId }) => ({
+        ok: true as const,
+        workingDir: '/home/dev/saga2-server',
+        remoteHostId: requestedRemoteHostId ?? 'mcpr:instance-1',
+      })),
+    });
+
+    const remoteShared = await service.createWorker({
+      leadSessionId: 'lead-1',
+      role: 'developer',
+      label: 'dev-mcpr-shared',
+      agent: 'acp',
+      providerId: agyProvider,
+      model: 'gemini-4-neon',
+      effort: 'high',
+      agentDeviceId: 'share:agy-1',
+      remoteHostId: 'mcpr:instance-1',
+      workerPermissionMode: 'auto',
+    });
+    expect(remoteShared).toMatchObject({
+      ok: true,
+      permissionMode: 'bypassPermissions',
+      permissionModeUpgraded: true,
+      resolved: {
+        agent: 'acp',
+        providerId: agyProvider,
+        model: 'gemini-4-neon',
+        agentDeviceId: 'share:agy-1',
+        remoteHostId: 'mcpr:instance-1',
+        workingDir: '/home/dev/saga2-server',
+      },
+    });
+    expect(admit).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: agyProvider,
+      model: 'gemini-4-neon',
+      agentDeviceId: 'share:agy-1',
+      remoteHostId: 'mcpr:instance-1',
+      permissionMode: 'bypassPermissions',
+    }));
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp',
+      providerId: agyProvider,
+      agentDeviceId: 'share:agy-1',
+      remoteHostId: 'mcpr:instance-1',
+      workingDir: '/home/dev/saga2-server',
+      permissionMode: 'bypassPermissions',
+    }));
+
+    // SSH remote targets remain rejected for plugin engine Workers.
+    const { service: sshService } = createDeps({
+      admitPluginEngineWorker: admit,
+      resolveWorkerTarget: vi.fn(async () => ({
+        ok: true as const,
+        workingDir: '/srv/repo',
+        remoteHostId: 'ssh-builder',
+      })),
+    });
+    const sshResult = await sshService.createWorker({
+      leadSessionId: 'lead-1',
+      role: 'developer',
+      label: 'dev-ssh-acp',
+      agent: 'acp',
+      providerId: agyProvider,
+      model: 'gemini-4-neon',
+      remoteHostId: 'ssh-builder',
+    });
+    expect(sshResult).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+  });
+
   // 即使上游快照保留了 acp Lead 的 effort/fastMode/model/providerId，内置 Worker 也绝不能误继承。
   it.each(['claude-code', 'codex'] as const)('never leaks acp Lead model/provider/effort/fastMode onto built-in %s Worker', async (targetAgent) => {
     const agyProvider = 'acp-plugin:cindy-antigravity-acp:agy';

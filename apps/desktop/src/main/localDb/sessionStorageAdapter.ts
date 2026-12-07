@@ -8,6 +8,7 @@ import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { EngineKind, SessionMeta, SessionStorage, WorkspaceKind } from '@cindy/maker-core';
 
 import { dbToMakerEngineKind, makerToDbEngineKind, type DbEngineKind } from '../../shared/agentKindConversion.js';
+import { canCombineAgentDeviceWithRemoteHost } from '../../shared/meka-router.js';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
@@ -91,7 +92,9 @@ export class OwnerSessionStorage implements SessionStorage {
     const projectDir = normalizeWorkingDirForStorage(meta.projectDir);
     const workspaceKind = normalizeWorkspaceKind(meta.workspaceKind);
     const remoteHostId = normalizeRemoteHostId(meta.remoteHostId);
-    const agentDeviceId = remoteHostId ? null : normalizeRemoteHostId(meta.agentDeviceId);
+    const agentDeviceId = !remoteHostId || canCombineAgentDeviceWithRemoteHost(meta.agentKind, remoteHostId)
+      ? normalizeRemoteHostId(meta.agentDeviceId)
+      : null;
     // 创建侧身份唯一入口：工作区根落到已注册 Meka 项目路径时，新行写成
     // 「普通 workspaceKind + 成对绑定」，不再写 kind='meka'。这里也覆盖
     // scheduler / device-link / Orca 等由 maker storage 建行的路径；显式绑定由
