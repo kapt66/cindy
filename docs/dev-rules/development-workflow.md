@@ -345,6 +345,13 @@ pnpm audit:merge -- --merge-commit HEAD   # merge 已提交：审那个 merge co
 书面接受的「未验证 + 原因」外必须全部通过；**读过清单、只跑 `test:unit`、或凭 diff 判断
 都不算执行**，未实跑就宣告完成等同于虚报。
 
+**同步上游插件基线版本（必做）**：每次把上游 `origin/main` 同步进 `meka/main` 时，必须同步更新
+[`config/plugin-distribution.json`](../../config/plugin-distribution.json) 中
+`editions.cindy.identity.upstreamSyncBaseline`（`version` / `upstreamCommit` / `syncedAt`）与
+[`apps/desktop/src/main/plugin-market/clientIdentity.ts`](../../apps/desktop/src/main/plugin-market/clientIdentity.ts)
+里的 `MEKA_UPSTREAM_CINDY_SYNC_BASELINE`（填本次同步端点对应的真实上游 Cindy 正式版本号），
+避免 Meka 正式包因版本线在 `0.0.x` 而被上游插件市场的 `minCindyVersion` 误过滤，也避免落后于新同步的上游插件能力。
+
 同步完成后，除迁移总账外还要在 `docs/migrations/` 下当期同步报告里登记：基线 SHA、
 DROPPED／REVIEW 的逐条确认结论与豁免理由，以及白名单清单每一项的结论（通过 / 失败 /
 未验证+原因）。

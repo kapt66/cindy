@@ -21,11 +21,16 @@
       },
       "identity": {
         "header": "x-cindy-version",
-        "source": "app.getVersion()（非打包下可被 devOverride 覆盖）",
+        "source": "upstreamSyncBaseline（非打包下可被 devOverride 覆盖）",
+        "upstreamSyncBaseline": {
+          "version": "0.1.155",
+          "upstreamCommit": "a53521456bf7d9db22ee42d2bed64fc3f8cba1bc",
+          "syncedAt": "2026-12-02"
+        },
         "devOverride": {
           "env": "XDT_PLUGIN_CLIENT_VERSION",
           "appliesWhen": "!app.isPackaged",
-          "purpose": "仅开发构建生效的复现器：让 dev 上报真实版本号，从而复现发布版被兼容下限挡住的行为。打包构建一律忽略（不看值也不校验值）。"
+          "purpose": "仅开发构建生效的复现器：让 dev 上报任意合法版本号用于兼容性排查。打包构建一律忽略（不看值也不校验值）。"
         },
         "spaceHeader": {
           "name": "x-cindy-plugin-space",

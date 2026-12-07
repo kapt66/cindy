@@ -2,12 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CINDY_CLIENT_VERSION_HEADER, CINDY_PLUGIN_SPACE_HEADER } from '@cindy/plugin-protocol';
+import {
+  CINDY_CLIENT_VERSION_HEADER,
+  CINDY_PLUGIN_SPACE_HEADER,
+  isValidCindyVersion,
+  isVersionlessCindyVersion,
+} from '@cindy/plugin-protocol';
 import { app } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   applyDevPluginIdentityOverride,
+  basePluginClientVersionForEdition,
+  MEKA_UPSTREAM_CINDY_SYNC_BASELINE,
   PLUGIN_CLIENT_VERSION_OVERRIDE_ENV,
   PLUGIN_EDITIONS,
   PLUGIN_SPACE_HEADER_ENABLED,
@@ -189,7 +196,10 @@ function collectShapeErrors(doc: unknown): string[] {
       errors.push(`editions.${edition}.identity 必须是 object`);
     } else {
       const identityKeys = Object.keys(identity);
-      const declaredIdentityKeys = ['header', 'source', 'devOverride', 'spaceHeader'];
+      const declaredIdentityKeys =
+        edition === 'cindy'
+          ? ['header', 'source', 'upstreamSyncBaseline', 'devOverride', 'spaceHeader']
+          : ['header', 'source', 'devOverride', 'spaceHeader'];
       for (const key of declaredIdentityKeys) {
         if (!identityKeys.includes(key))
           errors.push(`editions.${edition}.identity 缺少字段 ${key}`);
@@ -204,7 +214,61 @@ function collectShapeErrors(doc: unknown): string[] {
           `editions.${edition}.identity.header 必须等于协议常量 ${CINDY_CLIENT_VERSION_HEADER}`,
         );
       }
-      if (typeof identity.source !== 'string' || !identity.source.startsWith('app.getVersion()')) {
+      if (edition === 'cindy') {
+        if (
+          typeof identity.source !== 'string' ||
+          !identity.source.startsWith('upstreamSyncBaseline')
+        ) {
+          errors.push(
+            `editions.cindy.identity.source 必须以 upstreamSyncBaseline 为主来源`,
+          );
+        }
+        const baseline = identity.upstreamSyncBaseline;
+        if (typeof baseline !== 'object' || baseline === null || Array.isArray(baseline)) {
+          errors.push('editions.cindy.identity.upstreamSyncBaseline 必须是 object');
+        } else {
+          const baselineRecord = baseline as Record<string, unknown>;
+          const declaredBaselineKeys = ['version', 'upstreamCommit', 'syncedAt'];
+          for (const key of declaredBaselineKeys) {
+            if (!(key in baselineRecord)) {
+              errors.push(`editions.cindy.identity.upstreamSyncBaseline 缺少字段 ${key}`);
+            }
+          }
+          for (const key of Object.keys(baselineRecord)) {
+            if (!declaredBaselineKeys.includes(key)) {
+              errors.push(`editions.cindy.identity.upstreamSyncBaseline 含未声明字段 ${key}`);
+            }
+          }
+          if (
+            typeof baselineRecord.version !== 'string' ||
+            !isValidCindyVersion(baselineRecord.version) ||
+            isVersionlessCindyVersion(baselineRecord.version)
+          ) {
+            errors.push(
+              'editions.cindy.identity.upstreamSyncBaseline.version 必须是合法非哨兵版本号',
+            );
+          }
+          if (
+            typeof baselineRecord.upstreamCommit !== 'string' ||
+            !/^[0-9a-f]{40}$/.test(baselineRecord.upstreamCommit)
+          ) {
+            errors.push(
+              'editions.cindy.identity.upstreamSyncBaseline.upstreamCommit 必须是 40 位小写 commit SHA',
+            );
+          }
+          if (
+            typeof baselineRecord.syncedAt !== 'string' ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(baselineRecord.syncedAt)
+          ) {
+            errors.push(
+              'editions.cindy.identity.upstreamSyncBaseline.syncedAt 必须是 YYYY-MM-DD 日期',
+            );
+          }
+        }
+      } else if (
+        typeof identity.source !== 'string' ||
+        !identity.source.startsWith('app.getVersion()')
+      ) {
         errors.push(`editions.${edition}.identity.source 必须以 app.getVersion() 为主来源`);
       }
 
@@ -650,6 +714,16 @@ describe('渠道构造点的身份收口（源码级断言）', () => {
     expect(spaceHeaderSources).toEqual([API_SOURCE_PATH]);
   });
 
+  it('工件 upstreamSyncBaseline 与运行期 MEKA_UPSTREAM_CINDY_SYNC_BASELINE 双向绑定', () => {
+    const artifact = loadArtifact();
+    const editions = artifact.editions as Record<
+      string,
+      { identity: { upstreamSyncBaseline?: typeof MEKA_UPSTREAM_CINDY_SYNC_BASELINE } }
+    >;
+    expect(editions.cindy.identity.upstreamSyncBaseline).toEqual(MEKA_UPSTREAM_CINDY_SYNC_BASELINE);
+    expect(editions.meka.identity.upstreamSyncBaseline).toBeUndefined();
+  });
+
   it('app.getVersion() 在 plugin-market 里只有一个身份读取处', () => {
     // 只认代码里的调用：注释用反引号提到 `app.getVersion()` 不算读取处（本仓注释习惯）。
     const appVersionCall = /(?<!`)app\.getVersion\(\)/;
@@ -667,7 +741,7 @@ describe('渠道构造点的身份收口（源码级断言）', () => {
     expect(localSharingFile).toContain("'x-cindy-version': app.getVersion()");
     // 只许出现字面量请求头，不许把渠道身份常量带进这个文件（否则等于第二套身份出口）。
     expect(localSharingFile).not.toContain('CINDY_CLIENT_VERSION_HEADER');
-    expect(identitySource).toContain('appVersion: app.getVersion()');
+    expect(identitySource).toContain('basePluginClientVersionForEdition(edition, app.getVersion())');
     expect(identitySource).toContain('readPluginClientIdentity(edition).reportedVersion');
   });
 });
@@ -744,13 +818,33 @@ describe('插件客户端身份解析（RFC §6.1：身份可复现）', () => {
     });
   });
 
-  it('渠道读取器读的是 app.getVersion()，不是任何硬编码值', () => {
-    for (const edition of PLUGIN_EDITIONS) {
-      expect(pluginClientVersionReader(edition)()).toBe(app.getVersion());
-      expect(readPluginClientIdentity(edition).versionSpace).toBe(
-        resolvePluginClientIdentity({ edition, appVersion: '1.2.3' }).versionSpace,
-      );
-    }
+  it('上游市场渠道上报已同步上游基线版本，Meka 市场渠道仍上报 app.getVersion()', () => {
+    // 真实故障回归：Meka 正式包处于 0.0.x（如 0.0.29），若原样上报给上游插件市场会被
+    // 0.1.x 的 minCindyVersion 挡掉绝大多数插件（实测从 ~140 跌至 24）；上游渠道改为上报
+    // 已同步的上游基线版本，Meka 渠道保持 app.getVersion() 不受影响。
+    expect(basePluginClientVersionForEdition('cindy', '0.0.29')).toBe(
+      MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version,
+    );
+    expect(basePluginClientVersionForEdition('cindy', '0.0.0')).toBe(
+      MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version,
+    );
+    expect(basePluginClientVersionForEdition('meka', '0.0.29')).toBe('0.0.29');
+    expect(basePluginClientVersionForEdition('meka', '0.0.0')).toBe('0.0.0');
+
+    expect(pluginClientVersionReader('cindy')()).toBe(MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version);
+    expect(readPluginClientIdentity('cindy')).toMatchObject({
+      edition: 'cindy',
+      versionSpace: 'cindy',
+      reportedVersion: MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version,
+      identityKind: 'versioned',
+    });
+
+    expect(pluginClientVersionReader('meka')()).toBe(app.getVersion());
+    expect(readPluginClientIdentity('meka')).toMatchObject({
+      edition: 'meka',
+      versionSpace: 'cindy-meka',
+      reportedVersion: app.getVersion(),
+    });
   });
 });
 

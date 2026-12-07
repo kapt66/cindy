@@ -2,10 +2,10 @@
 
 > **状态**：**提议中（proposed）**。本文件是 RFC，不是现行规则正本；获批前不构成约束，
 > 也不得据它改写既有规则正文。获批后的登记动作见 §8。
-> **实现现状**：P1 的代码已落在**未提交**工作区（工件、身份收口、门禁、dev 上报版本覆盖
-> `XDT_PLUGIN_CLIENT_VERSION`），逐项状态与相对本文的三处偏差见 §5.1.1；P2 的**客户端就绪件**
-> （协议常量 + 运行期开关，**默认不发**）也已落在同一工作区，见 §5.5.1。落地不改变本节状态，
-> §8 的索引／登记动作尚未执行。
+> **实现现状（2026-12-07 拍板落地）**：采用「**每次同步上游时记录真实上游基线版本，访问上游插件市场（`edition: 'cindy'`）上报该基线版本；访问 Meka 市场（`edition: 'meka'`）仍上报 Meka 自己的 `app.getVersion()`**」。
+> - 声明工件 `config/plugin-distribution.json`（`editions.cindy.identity.upstreamSyncBaseline`）与运行期镜像 `clientIdentity.ts`（`MEKA_UPSTREAM_CINDY_SYNC_BASELINE`）双向绑定，由 `pluginDistributionContract.test.ts` 门禁钉住；
+> - 当前第九轮上游同步（`a53521456b`，2026-12-02）记录基线 `0.1.155`（dev 与正式包对上游市场口径一致，保留对更高未同步上游版本的前向保护，彻底解决正式包 `0.0.x` 在上游市场仅见 24 个插件的问题）；
+> - P2 空间头常量与开关（`PLUGIN_SPACE_HEADER_ENABLED = false`）保持默认关闭。
 > **读取时机**：改动插件分发来源边界、插件版本兼容判定、插件 manifest 版本字段、
 > 客户端版本上报（`x-cindy-version`）、或 Cindy／Meka 两条插件市场渠道的接线之前。
 > **适用路径**：`apps/desktop/src/main/plugin-market/**`、`packages/plugin-protocol/**`、

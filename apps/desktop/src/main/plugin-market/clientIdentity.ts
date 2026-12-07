@@ -45,6 +45,40 @@ const PLUGIN_VERSION_SPACES: Record<PluginEdition, PluginVersionSpace> = {
 };
 
 /**
+ * Cindy Meka 当前已同步的上游 Cindy 宿主能力基线（与 `config/plugin-distribution.json`
+ * 中 `editions.cindy.identity.upstreamSyncBaseline` 双向绑定，见
+ * `__tests__/pluginDistributionContract.test.ts`）。
+ *
+ * 为什么访问上游插件市场（`edition === 'cindy'`）上报该基线而非 `app.getVersion()`：
+ * - Cindy Meka 正式包处于 `0.0.x` 版本线（如 `0.0.29`），而上游插件的 `minCindyVersion`
+ *   写在 `0.1.x` 上游线。直接把 `0.0.x` 发给上游 `plugin-server` 会因跨版本线比对把绝大部分
+ *   已兼容的上游插件全部过滤掉（2026-12-07 实测：dev `0.0.0` 可见 153 个、正式包 `0.0.x` 仅见 24 个）。
+ * - 每次把上游 Cindy 同步合入 `meka/main` 后，宿主真实具备该同步点对应的上游运行时能力，同时
+ *   不具备未来更高上游版本的未同步 API；因此上报真实已同步上游版本既能正确放行已兼容插件，
+ *   又保留对未来不兼容插件的前向阻断，且 dev 与正式包行为一致。
+ * - Meka 自己的插件市场（`edition === 'meka'`）、更新器与 UI 展示继续使用 `app.getVersion()`。
+ *
+ * 每次上游同步必须同一次交付里更新此常量与 `config/plugin-distribution.json`。
+ */
+export const MEKA_UPSTREAM_CINDY_SYNC_BASELINE = {
+  version: '0.1.155',
+  upstreamCommit: 'a53521456bf7d9db22ee42d2bed64fc3f8cba1bc',
+  syncedAt: '2026-12-02',
+} as const;
+
+/**
+ * 按渠道决定默认上报基线版本：
+ * - `cindy`（上游插件市场）：使用已同步的上游 Cindy 基线版本（`MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version`）；
+ * - `meka`（Meka 插件市场）：原样使用当前应用版本 `appVersion`（`0.0.x` / dev `0.0.0`）。
+ */
+export function basePluginClientVersionForEdition(
+  edition: PluginEdition,
+  appVersion: string,
+): string {
+  return edition === 'cindy' ? MEKA_UPSTREAM_CINDY_SYNC_BASELINE.version : appVersion;
+}
+
+/**
  * 版本上报头名与协议包常量同源：这里不新写 `x-cindy-version` 字面量。
  *
  * P2 的空间头（`x-cindy-plugin-space`）常量已在协议包里就位（增量导出），但**默认不发**：
@@ -228,8 +262,9 @@ export function applyDevPluginIdentityOverride({
  * 它只影响 `reportedVersion`，`app.getVersion()`、更新器、日志与 UI 版本显示都不变。
  */
 export function readPluginClientIdentity(edition: PluginEdition): PluginClientIdentity {
+  const baseVersion = basePluginClientVersionForEdition(edition, app.getVersion());
   const override = applyDevPluginIdentityOverride({
-    appVersion: app.getVersion(),
+    appVersion: baseVersion,
     isPackaged: app.isPackaged,
     overrideRaw: process.env[PLUGIN_CLIENT_VERSION_OVERRIDE_ENV],
   });
