@@ -19,6 +19,7 @@ const {
     mode: 'cloud' as 'cloud' | 'local',
     dataOwnerId: 'owner-a' as string | null,
     isCanary: false,
+    edition: undefined as 'cn' | 'global' | 'dev' | undefined,
   },
   betaChannelState: { enableBeta: false, isCustomized: false, loading: false },
   confirm: vi.fn(),
@@ -123,6 +124,7 @@ beforeEach(() => {
   authState.user = { name: 'Cindy user', avatar: null };
   authState.mode = 'cloud';
   authState.dataOwnerId = 'owner-a';
+  authState.edition = undefined;
   listAccounts.mockReset().mockResolvedValue({
     mutationAllowed: true,
     accounts: [
@@ -192,6 +194,36 @@ describe('UserInfoSection mobile download entry', () => {
   it('shows the Global startup edition in the default dev build', () => {
     render(<UserInfoSection isCollapsed={false} />);
     expect(screen.getByText('login.realmSelector.global · 1.0.0')).toBeTruthy();
+  });
+
+  it('renders Meka and upstream Cindy display versions with region prefix, tooltip detail, and truncation', () => {
+    authState.edition = 'cn';
+    Object.assign(window.electronAPI, {
+      appDisplayVersion: '0.0.40 (0.1.160)',
+      appDisplayVersionDetail: '0.0.40 (0.1.160)',
+    });
+
+    const { rerender } = render(<UserInfoSection isCollapsed={false} />);
+    const cnVersionText = screen.getByText('sidebar.user.regionCodeCn · 0.0.40 (0.1.160)');
+    expect(cnVersionText.className).toContain('truncate');
+    expect(cnVersionText.parentElement?.getAttribute('title')).toBe(
+      'sidebar.user.regionCodeCn · 0.0.40 (0.1.160)',
+    );
+
+    authState.edition = 'global';
+    Object.assign(window.electronAPI, {
+      appDisplayVersion: '0.0.0 (0.1.160) · meka/main@33be5fa',
+      appDisplayVersionDetail: '0.0.0 (0.1.160) · meka/main@33be5fa',
+    });
+    rerender(<UserInfoSection isCollapsed={false} />);
+
+    const devVersionText = screen.getByText(
+      'login.realmSelector.global · 0.0.0 (0.1.160) · meka/main@33be5fa',
+    );
+    expect(devVersionText.className).toContain('truncate');
+    expect(devVersionText.parentElement?.getAttribute('title')).toBe(
+      'login.realmSelector.global · 0.0.0 (0.1.160) · meka/main@33be5fa',
+    );
   });
 
   it('shows the Beta label beside the expanded app version when the channel is enabled', () => {

@@ -56,7 +56,8 @@ const PLUGIN_VERSION_SPACES: Record<PluginEdition, PluginVersionSpace> = {
  * - 每次把上游 Cindy 同步合入 `meka/main` 后，宿主真实具备该同步点对应的上游运行时能力，同时
  *   不具备未来更高上游版本的未同步 API；因此上报真实已同步上游版本既能正确放行已兼容插件，
  *   又保留对未来不兼容插件的前向阻断，且 dev 与正式包行为一致。
- * - Meka 自己的插件市场（`edition === 'meka'`）、更新器与 UI 展示继续使用 `app.getVersion()`。
+ * - Meka 自己的插件市场（`edition === 'meka'`）、更新器与底层 `appVersion` 继续使用 `app.getVersion()`；
+ *   桌面端展示版本号（`getAppDisplayVersionInfo()`）在 Meka 版本号后以括号附加此上游基线版本号。
  *
  * 每次上游同步必须同一次交付里更新此常量与 `config/plugin-distribution.json`。
  */
