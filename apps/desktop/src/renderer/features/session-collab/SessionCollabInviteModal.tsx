@@ -19,7 +19,12 @@ export function SessionCollabInviteModal({ client, sessionId, onClose, readOnly 
   return <Dialog.Root open onOpenChange={open => { if (!open && !action.locked.current) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
-      <Dialog.Content aria-describedby={undefined} className="modal-panel fixed inset-0 z-modal-raised m-auto flex h-fit max-h-[85vh] w-[min(28rem,calc(100vw-2rem))] flex-col gap-4 overflow-y-auto p-5 outline-none">
+      <Dialog.Content
+        aria-describedby={undefined}
+        onPointerDownOutside={event => event.preventDefault()}
+        onInteractOutside={event => event.preventDefault()}
+        className="modal-panel fixed inset-0 z-modal-raised m-auto flex h-fit max-h-[85vh] w-[min(28rem,calc(100vw-2rem))] flex-col gap-4 overflow-y-auto p-5 outline-none"
+      >
         <Dialog.Title className="text-base font-semibold">{text('invite')}</Dialog.Title>
         {client ? <InviteForm key={sessionId} client={client} sessionId={sessionId} onClose={onClose} action={action} readOnly={readOnly} /> : <>
           <p role="status">{text('unavailable')}</p>

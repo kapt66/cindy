@@ -21,6 +21,7 @@ const SIDE_DRAWERS = new Set([
   'features/bots/BotGroupSettingsDrawer.tsx',
   'features/bots/BotSettingsDrawer.tsx',
   'features/bots/ChatThreadPanel.tsx',
+  'features/session-collab/SessionCollabSettingsDrawer.tsx',
 ]);
 
 // 不经过 Radix、自己写遮罩和面板的弹窗:每个都必须同时挂着 modal-scrim 与 modal-panel,

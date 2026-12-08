@@ -19,6 +19,8 @@ const EXEMPT_FILES = new Set([
   'features/bots/BotSettingsDrawer.tsx',
   // 同一侧边抽屉例外；遮罩关闭、路由清理由 BotGroupSettingsDrawer.test.tsx 覆盖。
   'features/bots/BotGroupSettingsDrawer.tsx',
+  // 同一侧边抽屉例外；会话协作右侧设置抽屉由 sessionCollab.test.tsx 覆盖。
+  'features/session-collab/SessionCollabSettingsDrawer.tsx',
 ]);
 
 const OUTSIDE_HANDLERS = ['onPointerDownOutside', 'onInteractOutside'];
