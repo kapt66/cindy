@@ -450,6 +450,8 @@ describe('CreateWorkerPopover', () => {
             subfolders: [{ name: 'saga2_pm' }],
             extraDirs: ['C:\\P4\\saga2_pm'],
             readOnlyBecauseFutureSchema: false,
+            remoteProjectBackend: 'mcpr',
+            remoteProjectBackendSource: 'config',
           })),
           router: {
             getProjectBindings: vi.fn(async () => ['instance-1']),
@@ -1898,25 +1900,64 @@ describe('CreateWorkerPopover', () => {
     ).toBe(true);
   });
 
-  it('keeps Codex selectable for a bound MCPRouter target', async () => {
+  it('submits a reserved PSB workspace with no MCPRouter calls', async () => {
+    const { mekaSettings } = window.electronAPI;
+    const p4 = await mekaSettings.getP4();
+    vi.mocked(mekaSettings.getP4).mockResolvedValue({ ...p4, remoteProjectBackend: 'psb' });
+    const workspace = {
+      id: 'workspace-1', title: 'PSB workspace', clientOnline: true, state: 'ready', usable: true,
+      occupancy: { occupied: true, byMe: true },
+    };
+    const listWorkspaces = vi.fn().mockResolvedValue({
+      workspaces: [workspace, {
+        ...workspace, id: 'workspace-2', title: 'Unreserved workspace',
+        occupancy: { occupied: false, byMe: false },
+      }],
+    });
+    Object.assign(window.electronAPI, { psbRemote: { listWorkspaces } });
+    const leadSession = { id: 'lead-1', mekaProjectId: 'project-1', mekaRoleId: 'role-1' } as Session;
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open leadSession={leadSession} onClose={vi.fn()} onCreate={onCreate} />);
+
+    const choice = await screen.findByRole('option', { name: /PSB workspace/ });
+    expect((choice as HTMLOptionElement).value).toBe('psb-workspace:workspace-1');
+    expect((screen.getByRole('option', { name: /Unreserved workspace/ }) as HTMLOptionElement).disabled).toBe(true);
+    expect(screen.queryByRole('option', { name: 'orca.createWorker.target.remote' })).toBeNull();
+    expect(mekaSettings.router.getProjectBindings).not.toHaveBeenCalled();
+    expect(mekaSettings.router.listInstances).not.toHaveBeenCalled();
+    expect(listWorkspaces).toHaveBeenCalledOnce();
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'psb-workspace:workspace-1' } });
+    expect(screen.getByTestId('model-selector').dataset.remoteCodexTransport).toBe('psb');
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({
+      remoteHostId: 'psb-workspace:workspace-1',
+    })));
+    expect(onCreate.mock.calls[0][0]).not.toHaveProperty('workingDir');
+  });
+
+  it.each(['mcpr', 'psb'] as const)('keeps Codex selectable for a bound MCPRouter target on the %s track', async (backend) => {
     // Agent 切换在上游已并入统一模型面板(ModelSelector 的 unifiedAgents /
     // onUnifiedSelect),弹窗内不再有独立的 agent tablist —— 见上方
     // "without a competing Harness control"。本用例保留 Meka 语义:绑定 MCPRouter
     // 远程目标后 Codex 仍可选中并创建,不被收窄成 Claude-only。
     mocks.modelsByAgent.codex = [model('gpt-5.5')];
     mocks.capabilitiesByAgent.codex = { availableModels: [{ id: 'gpt-5.5' }] };
+    const settings = window.electronAPI.mekaSettings;
+    vi.mocked(settings.getP4).mockResolvedValue({ ...await settings.getP4(), remoteProjectBackend: backend });
     const onCreate = vi.fn();
     const leadSession = {
       id: 'lead-1',
       workspaceKind: 'meka',
       mekaProjectId: 'project-1',
       mekaRoleId: 'role-1',
+      ...(backend === 'psb' ? { remoteHostId: 'mcpr:instance-1' } : {}),
     } as Session;
     render(
       <CreateWorkerPopover open leadSession={leadSession} onClose={vi.fn()} onCreate={onCreate} />,
     );
 
-    const target = await screen.findByRole('combobox');
+    await screen.findByRole('option', { name: 'orca.createWorker.target.remote' });
+    const target = screen.getByRole('combobox');
     expect(target.textContent).toContain('orca.createWorker.target.p4Root');
     expect(
       (

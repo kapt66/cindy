@@ -5050,6 +5050,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('meka-settings:get-p4'),
     setP4Root: (directoryPath: string): Promise<import('../shared/meka-settings').MekaP4Settings> =>
       ipcRenderer.invoke('meka-settings:set-p4-root', directoryPath),
+    setRemoteProjectBackend: (backend: import('../shared/remoteProjectBackend').RemoteProjectBackend):
+      Promise<import('../shared/meka-settings').MekaP4Settings> =>
+      ipcRenderer.invoke('meka:settings:set-remote-project-backend', backend),
     router: {
       get: (): Promise<import('../shared/meka-router').MekaRouterSettingsView> =>
         ipcRenderer.invoke('meka-settings:router:get'),

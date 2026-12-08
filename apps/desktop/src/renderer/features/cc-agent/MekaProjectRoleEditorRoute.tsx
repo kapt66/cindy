@@ -12,6 +12,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Server,
   Trash2,
   X,
   Users,
@@ -48,6 +49,8 @@ import type {
 import { MEKA_GENERAL_DISCIPLINE, isMekaDefaultRole } from '../../../shared/meka-projects';
 import { parseJiraIssueFromLink } from '../../../shared/jira';
 import { MekaProjectRemoteInstances } from './MekaProjectRemoteInstances';
+import { openRemoteWorkspaceAdminTab } from '@/features/remote-workspace/admin/remoteWorkspaceAdminTab';
+import { useRemoteProjectBackend } from '@/hooks/useRemoteProjectBackend';
 import { MekaProjectCreateDialog, type MekaProjectCreateInput } from './MekaProjectCreateDialog';
 
 type DraftProject = {
@@ -1373,6 +1376,7 @@ function ProjectMcpEditor({
 
 export function MekaProjectRoleEditorRoute() {
   const { t } = useTranslation();
+  const { backend } = useRemoteProjectBackend();
   const { confirm } = useConfirmDialog();
   const [searchParams] = useSearchParams();
   const requestedProjectId = searchParams.get('projectId');
@@ -2597,7 +2601,21 @@ export function MekaProjectRoleEditorRoute() {
                   </div>
                 </section>
 
-                <MekaProjectRemoteInstances projectId={selectedProject.id} />
+                {backend === 'mcpr' ? <MekaProjectRemoteInstances projectId={selectedProject.id} /> : (
+                  <section className={detailSectionClass}>
+                    <DetailSectionHeader
+                      icon={<Server size={18} aria-hidden="true" />}
+                      title={t('remoteWorkspace.sidebar.title')}
+                      description={t('meka.psbProjectWorkspaceHint')}
+                      action={(
+                        <button type="button" className="text-13 font-medium text-[var(--text-primary)] hover:underline"
+                          onClick={() => openRemoteWorkspaceAdminTab()}>
+                          {t('meka.openPsbProjectWorkspaces')}
+                        </button>
+                      )}
+                    />
+                  </section>
+                )}
 
                 <section className={detailSectionClass}>
                   <DetailSectionHeader

@@ -17,6 +17,8 @@ import { extractIpcError } from '@/utils/ipcError';
 import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { Select } from '@/components/ui/select';
+import { useRemoteProjectBackend } from '@/hooks/useRemoteProjectBackend';
 import {
   buildMekaRouterClientGroups,
   getMekaRouterClientLabel,
@@ -90,6 +92,11 @@ function SettingsModal(props: { title: string; onClose: () => void; children: Re
 
 export function MekaAssistantSettingsSection() {
   const { t } = useTranslation();
+  const { backend, source, loaded: backendLoaded, setBackend } = useRemoteProjectBackend();
+  const [savingBackend, setSavingBackend] = useState(false);
+  const showRouter = backend === 'mcpr';
+  const routerVisible = useRef(showRouter);
+  routerVisible.current = showRouter;
   const routerSetting = useSettingDefinition(mekaAssistantSettings.router);
   const designSetting = useSettingDefinition(mekaAssistantSettings.design);
   const { confirm } = useConfirmDialog();
@@ -143,12 +150,14 @@ export function MekaAssistantSettingsSection() {
     try {
       const next = await window.electronAPI.mekaSettings.router.get();
       setRouter(next);
+      if (!showRouter || !routerVisible.current) return;
       if (next.configured) {
         const [listed, nextTemplates, nextInstances] = await Promise.all([
           window.electronAPI.mekaSettings.router.listTools(),
           window.electronAPI.mekaSettings.router.listTemplates().catch(() => []),
           window.electronAPI.mekaSettings.router.listInstances().catch(() => []),
         ]);
+        if (!routerVisible.current) return;
         setTools(listed.tools);
         setRoutes(listed.routes);
         setTemplates(nextTemplates);
@@ -169,22 +178,38 @@ export function MekaAssistantSettingsSection() {
             confirmText: t('settings.meka.design.conflict.replace'),
             cancelText: t('settings.meka.design.conflict.keep'),
           });
-          if (replace) {
+          if (replace && routerVisible.current) {
             await window.electronAPI.mekaSettings.router.useRouterDesign(next.mekaDesignConflictId);
             setRouter(await window.electronAPI.mekaSettings.router.get());
           }
         }
       }
     } catch (error) {
-      toast.error(extractIpcError(error)?.message ?? t('settings.meka.router.loadFailed'));
+      toast.error(showRouter
+        ? extractIpcError(error)?.message ?? t('settings.meka.router.loadFailed')
+        : t('settings.meka.remoteBackend.statusFailed'));
     } finally {
       setRouterRefreshing(false);
     }
-  }, [confirm, t]);
+  }, [confirm, showRouter, t]);
 
   useEffect(() => {
-    void refreshRouter();
-  }, [refreshRouter]);
+    if (!showRouter) setRouterModal(false);
+    if (backendLoaded) void refreshRouter();
+  }, [backendLoaded, refreshRouter, showRouter]);
+
+  const changeBackend = async (value: string) => {
+    if ((value !== 'psb' && value !== 'mcpr') || value === backend || !backendLoaded ||
+        source === 'env' || settings?.readOnlyBecauseFutureSchema || savingBackend || submitting) return;
+    setSavingBackend(true);
+    try {
+      setSettings(await setBackend(value));
+    } catch {
+      toast.error(t('settings.meka.remoteBackend.saveFailed'));
+    } finally {
+      setSavingBackend(false);
+    }
+  };
 
   const disconnectRouter = useCallback(async () => {
     const confirmed = await confirm({
@@ -287,6 +312,38 @@ export function MekaAssistantSettingsSection() {
 
   return (
     <div className="flex flex-col gap-5">
+      <div className={CARD_CLASS}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-16 font-medium text-[var(--settings-section-title)]">
+              {t('settings.meka.remoteBackend.title')}
+            </h3>
+            {source === 'env' && (
+              <p className="mt-1 text-13 text-[var(--settings-section-desc)]">
+                {t('settings.meka.remoteBackend.envLocked')}
+              </p>
+            )}
+          </div>
+          <Select
+            label={t('settings.meka.remoteBackend.title')}
+            value={backend}
+            width="md"
+            options={[
+              { value: 'psb', label: t('settings.meka.remoteBackend.psb') },
+              { value: 'mcpr', label: t('settings.meka.remoteBackend.mcpr') },
+            ]}
+            disabled={!backendLoaded || source === 'env' || settings?.readOnlyBecauseFutureSchema ||
+              savingBackend || submitting}
+            onValueChange={changeBackend}
+          />
+        </div>
+        {!showRouter && router?.configured && (
+          <button type="button" className={cn(BUTTON_CLASS, 'self-start')} disabled={submitting}
+            onClick={() => void disconnectRouter()}>
+            {t('settings.meka.remoteBackend.disconnectLegacy')}
+          </button>
+        )}
+      </div>
       <div id="settings-search-target-meka-assistant-p4" className={CARD_CLASS}>
         <div>
           <h3 className="text-16 font-medium text-[var(--settings-section-title)]">
@@ -370,6 +427,7 @@ export function MekaAssistantSettingsSection() {
         </div>
       </div>
 
+      {showRouter && <>
       <div id="settings-search-target-meka-assistant-router" className={CARD_CLASS}>
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -554,6 +612,13 @@ export function MekaAssistantSettingsSection() {
           </>
         )}
       </div>
+      <MekaRouterConnectDialog
+        open={routerModal}
+        settings={router}
+        onOpenChange={setRouterModal}
+        onConnected={refreshRouter}
+      />
+      </>}
 
       <div id="settings-search-target-meka-assistant-design" className={CARD_CLASS}>
         <div className="flex items-start justify-between gap-3">
@@ -593,13 +658,6 @@ export function MekaAssistantSettingsSection() {
           <div className="truncate text-12 text-[var(--text-tertiary)]">{router.mekaDesignUrl}</div>
         )}
       </div>
-
-      <MekaRouterConnectDialog
-        open={routerModal}
-        settings={router}
-        onOpenChange={setRouterModal}
-        onConnected={refreshRouter}
-      />
 
       {designModal && (
         <SettingsModal

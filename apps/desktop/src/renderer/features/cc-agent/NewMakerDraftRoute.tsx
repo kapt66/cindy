@@ -126,6 +126,7 @@ import {
   type FolderPickerSelectSource,
 } from '@/components/new-chat/FolderPickerPopover';
 import { DeviceSwitcherPill } from '@/components/new-chat/DeviceSwitcherPill';
+import { useRemoteProjectBackend } from '@/hooks/useRemoteProjectBackend';
 // [MEKA] MCPRouter 连接对话框(Meka 渠道)。`RightSidebarToggle` 的使用点已随上游
 // 第八轮删除(只剩 import),不再保留。上游新增 worktree 创建遮罩。
 import { MekaRouterConnectDialog } from '@/components/settings/MekaRouterConnectDialog';
@@ -1459,9 +1460,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   }, []);
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [remoteSessionDisplayLabel, setRemoteSessionDisplayLabel] = useState<string | null>(null);
-  const [mcprChannelSelected, setMcprChannelSelected] = useState(
+  const { backend: remoteProjectBackend } = useRemoteProjectBackend();
+  const restoredMcprTarget = parseMcprRemoteHostId(draft.remoteHostId) !== null;
+  const allowsNewMcprTarget = remoteProjectBackend === 'mcpr' && !isMekaDraft;
+  const [selectedMcprChannel, setMcprChannelSelected] = useState(
     () => parseMcprRemoteHostId(draft.remoteHostId) !== null,
   );
+  const mcprChannelSelected = restoredMcprTarget || (allowsNewMcprTarget && selectedMcprChannel);
   /**
    * 位置渠道 = 远程工作区（PSB）。与 `mcprChannelSelected` 同构的**渠道 UI 状态**：
    * 「已选渠道但还没选工作区」也要能显示（项目胶囊显示「选择工作区」）；一旦选到工作区，
@@ -1470,12 +1475,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const [psbChannelSelected, setPsbChannelSelected] = useState(() => draft.psbTarget != null);
   const [mcprSettings, setMcprSettings] = useState<MekaRouterSettingsView | null>(null);
   const [mcprConnectOpen, setMcprConnectOpen] = useState(false);
-  const mcprConfigured = mcprSettings?.configured ?? false;
+  const mcprConfigured = allowsNewMcprTarget ? mcprSettings?.configured ?? false : restoredMcprTarget;
   const refreshMcprSettings = useCallback(async () => {
     if (isMekaDraft) {
       setMcprSettings(null);
       setMcprChannelSelected(false);
       setPsbChannelSelected(false);
+      return;
+    }
+    if (!allowsNewMcprTarget) {
+      setMcprSettings(null);
+      setMcprConnectOpen(false);
+      setMcprChannelSelected(false);
       return;
     }
     const router = window.electronAPI?.mekaSettings?.router;
@@ -1488,7 +1499,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     } catch {
       setMcprSettings(null);
     }
-  }, [isMekaDraft]);
+  }, [allowsNewMcprTarget, isMekaDraft]);
   useEffect(() => {
     void refreshMcprSettings();
   }, [refreshMcprSettings]);
@@ -6429,12 +6440,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ],
   );
   const handleMcpRemoteSelect = useCallback(() => {
-    if (sendInFlightRef.current || isMekaDraft) return;
+    if (sendInFlightRef.current || !allowsNewMcprTarget) return;
     if (mcprChannelSelected) return;
     setMcprChannelSelected(true);
     setRemoteSessionDisplayLabel(null);
     applyDraftTarget({ deviceId: null, deviceName: null, workingDir: null });
-  }, [applyDraftTarget, isMekaDraft, mcprChannelSelected]);
+  }, [allowsNewMcprTarget, applyDraftTarget, mcprChannelSelected]);
   const handleConnectMcpr = useCallback(() => {
     setMcprConnectOpen(true);
   }, []);
@@ -11117,7 +11128,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     onChange={handleDeviceChange}
                     mcprConfigured={mcprConfigured}
                     mcprSelected={mcprChannelSelected && !isPsbChannelSelected}
-                    onMcpRemoteSelect={handleMcpRemoteSelect}
+                    onMcpRemoteSelect={allowsNewMcprTarget ? handleMcpRemoteSelect : undefined}
                     psbSelected={isPsbChannelSelected && !isMekaDraft}
                     onPsbRemoteSelect={handlePsbChannelSelect}
                     open={devicePickerOpen}
@@ -11168,7 +11179,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   deviceScope={folderPickerDeviceScope}
                   mcprRemoteOnly={mcprChannelSelected && !isPsbChannelSelected}
                   mcprConfigured={mcprConfigured}
-                  onConnectMcpr={handleConnectMcpr}
+                  onConnectMcpr={allowsNewMcprTarget ? handleConnectMcpr : undefined}
                   psbRemoteOnly={isPsbChannelSelected}
                   psbSelectedWorkspaceId={psbTarget?.workspaceId ?? null}
                   onSelectPsbWorkspace={handlePsbWorkspaceSelected}
@@ -11722,12 +11733,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           agentVendor={draft.vendor}
           onProjectAdded={handleRemoteProjectAdded}
         />
-        <MekaRouterConnectDialog
+        {allowsNewMcprTarget && <MekaRouterConnectDialog
           open={mcprConnectOpen}
           settings={mcprSettings}
           onOpenChange={setMcprConnectOpen}
           onConnected={refreshMcprSettings}
-        />
+        />}
         {/* 远程工作区渠道内的「新建」入口：复用同一个弹窗（可切回选择页签），
             成功后回调把工作区落进同一个 `psbTarget`。侧栏「新建任务」也用它，
             但侧栏自带弹窗并通过 `location.state.psbTarget` 交接（见上方交接 effect）。 */}

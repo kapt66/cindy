@@ -11789,7 +11789,16 @@
     },
     "meka": {
       "title": "Meka Assistant",
-      "description": "Manage P4 paths, MCPRouter, and MekaDesign connections.",
+      "description": "Kelola jalur P4, proyek jarak jauh, dan koneksi MekaDesign.",
+      "remoteBackend": {
+        "title": "Backend proyek jarak jauh",
+        "psb": "Ruang kerja jarak jauh PSB (disarankan)",
+        "mcpr": "MCPRouter (mode kompatibilitas)",
+        "envLocked": "Dikunci oleh variabel lingkungan.",
+        "disconnectLegacy": "Putuskan kredensial MCPRouter yang tersimpan",
+        "saveFailed": "Backend proyek jarak jauh tidak dapat disimpan.",
+        "statusFailed": "Status koneksi tidak dapat dimuat."
+      },
       "router": {
         "title": "MCPRouter connection",
         "description": "Connect MCPRouter so Meka Assistant sessions can use its aggregated MCP tools. Credentials are stored only in OS-encrypted storage.",
@@ -24146,6 +24155,10 @@
       "enableCollabSubmit": "Mulai kolaborasi",
       "target": {
         "label": "Worker target",
+        "psbNone": "Atur direktori akar P4 atau reservasi ruang kerja jarak jauh.",
+        "psbUnavailable": "Target Worker tidak dapat dimuat. Coba lagi nanti.",
+        "psbReservedByYou": "Direservasi oleh Anda",
+        "psbReserveFirst": "Reservasi dahulu di Ruang Kerja Jarak Jauh",
         "unavailable": "Tidak dapat memuat target MCPRouter. Layanan MCPRouter mungkin tidak tersedia; coba lagi nanti.",
         "none": "Configure a P4 root or bind an available MCPRouter instance",
         "p4Root": "Local · configured P4 root",
@@ -26192,6 +26205,8 @@
     "deleteFailed": "Could not delete the Skill publication"
   },
   "meka": {
+    "psbProjectWorkspaceHint": "Lihat dan reservasi ruang kerja PSB proyek ini di Ruang Kerja Jarak Jauh.",
+    "openPsbProjectWorkspaces": "Buka Ruang Kerja Jarak Jauh",
     "pluginUpdatePrompt": {
       "title": "Meka plugin updates available",
       "description": "New versions are available for: {{names}}. Update the plugins first?",

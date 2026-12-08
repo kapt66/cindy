@@ -11799,7 +11799,16 @@
     },
     "meka": {
       "title": "Meka Assistant",
-      "description": "Manage P4 paths, MCPRouter, and MekaDesign connections.",
+      "description": "Gestiona rutas de P4, proyectos remotos y conexiones de MekaDesign.",
+      "remoteBackend": {
+        "title": "Backend de proyectos remotos",
+        "psb": "Espacios de trabajo remotos de PSB (recomendado)",
+        "mcpr": "MCPRouter (modo de compatibilidad)",
+        "envLocked": "Bloqueado por la variable de entorno.",
+        "disconnectLegacy": "Desconectar las credenciales guardadas de MCPRouter",
+        "saveFailed": "No se pudo guardar el backend de proyectos remotos.",
+        "statusFailed": "No se pudo cargar el estado de la conexión."
+      },
       "router": {
         "title": "MCPRouter connection",
         "description": "Connect MCPRouter so Meka Assistant sessions can use its aggregated MCP tools. Credentials are stored only in OS-encrypted storage.",
@@ -24156,6 +24165,10 @@
       "enableCollabSubmit": "Iniciar colaboración",
       "target": {
         "label": "Worker target",
+        "psbNone": "Configura una raíz de P4 o reserva un espacio de trabajo remoto.",
+        "psbUnavailable": "No se pudieron cargar los destinos del Worker. Inténtalo más tarde.",
+        "psbReservedByYou": "Reservado por ti",
+        "psbReserveFirst": "Resérvalo primero en Espacios de trabajo remotos",
         "unavailable": "No se pudieron cargar los destinos de MCPRouter. Es posible que el servicio MCPRouter no esté disponible; inténtelo de nuevo más tarde.",
         "none": "Configure a P4 root or bind an available MCPRouter instance",
         "p4Root": "Local · configured P4 root",
@@ -26202,6 +26215,8 @@
     "deleteFailed": "Could not delete the Skill publication"
   },
   "meka": {
+    "psbProjectWorkspaceHint": "Consulta y reserva los espacios de trabajo de PSB de este proyecto en Espacios de trabajo remotos.",
+    "openPsbProjectWorkspaces": "Abrir Espacios de trabajo remotos",
     "pluginUpdatePrompt": {
       "title": "Actualizaciones de complementos de Meka disponibles",
       "description": "Hay nuevas versiones de: {{names}}. ¿Actualizar los complementos primero?",

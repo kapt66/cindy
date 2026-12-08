@@ -11799,7 +11799,16 @@
     },
     "meka": {
       "title": "Meka Assistant",
-      "description": "Manage P4 paths, MCPRouter, and MekaDesign connections.",
+      "description": "Gérez les chemins P4, les projets distants et les connexions MekaDesign.",
+      "remoteBackend": {
+        "title": "Backend des projets distants",
+        "psb": "Espaces de travail distants PSB (recommandé)",
+        "mcpr": "MCPRouter (mode de compatibilité)",
+        "envLocked": "Verrouillé par la variable d’environnement.",
+        "disconnectLegacy": "Déconnecter les identifiants MCPRouter enregistrés",
+        "saveFailed": "Impossible d’enregistrer le backend des projets distants.",
+        "statusFailed": "Impossible de charger l’état de la connexion."
+      },
       "router": {
         "title": "MCPRouter connection",
         "description": "Connect MCPRouter so Meka Assistant sessions can use its aggregated MCP tools. Credentials are stored only in OS-encrypted storage.",
@@ -24156,6 +24165,10 @@
       "enableCollabSubmit": "Démarrer la collaboration",
       "target": {
         "label": "Worker target",
+        "psbNone": "Configurez une racine P4 ou réservez un espace de travail distant.",
+        "psbUnavailable": "Impossible de charger les cibles du Worker. Réessayez plus tard.",
+        "psbReservedByYou": "Réservé par vous",
+        "psbReserveFirst": "Réservez-le d’abord dans Espaces de travail distants",
         "unavailable": "Impossible de charger les cibles MCPRouter. Le service MCPRouter est peut-être indisponible ; réessayez plus tard.",
         "none": "Configure a P4 root or bind an available MCPRouter instance",
         "p4Root": "Local · configured P4 root",
@@ -26202,6 +26215,8 @@
     "deleteFailed": "Could not delete the Skill publication"
   },
   "meka": {
+    "psbProjectWorkspaceHint": "Consultez et réservez les espaces de travail PSB de ce projet dans Espaces de travail distants.",
+    "openPsbProjectWorkspaces": "Ouvrir Espaces de travail distants",
     "pluginUpdatePrompt": {
       "title": "Mises à jour de plugins Meka disponibles",
       "description": "De nouvelles versions sont disponibles pour : {{names}}. Mettre à jour les plugins d'abord ?",

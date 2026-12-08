@@ -11871,7 +11871,16 @@
     },
     "meka": {
       "title": "Meka 助理",
-      "description": "管理 P4 路徑、MCPRouter 與 MekaDesign 連線。",
+      "description": "理 P4 路徑、遠端專案與 MekaDesign 之連線。",
+      "remoteBackend": {
+        "title": "遠端專案後端",
+        "psb": "PSB 遠端工作區（薦）",
+        "mcpr": "MCPRouter（相容）",
+        "envLocked": "環境變數已定，不可更。",
+        "disconnectLegacy": "中斷舊存 MCPRouter 憑證",
+        "saveFailed": "遠端專案後端未能存。",
+        "statusFailed": "連線之態不可讀。"
+      },
       "router": {
         "title": "MCPRouter 連線",
         "description": "連線 MCPRouter 後，Meka 助理對話可使用經路由聚合的全部 MCP 工具。憑證僅儲存到作業系統加密儲存。",
@@ -24198,6 +24207,10 @@
       },
       "target": {
         "label": "Worker 目標",
+        "psbNone": "設 P4 根目錄，或先佔遠端工作區。",
+        "psbUnavailable": "Worker 目標未能載入，稍後再試。",
+        "psbReservedByYou": "汝已佔用",
+        "psbReserveFirst": "先於「遠端工作區」佔用",
         "unavailable": "不能讀 MCPRouter 目標，其服或不可用，請稍後再試。",
         "none": "請配置 P4 根目錄或繫結一個可用的 MCPRouter 例項",
         "p4Root": "本地 · 已配置的 P4 根目錄",
@@ -26946,6 +26959,8 @@
     "deleteFailed": "無法刪除技能釋出"
   },
   "meka": {
+    "psbProjectWorkspaceHint": "於「遠端工作區」閱覽並佔用此專案之 PSB 工作區。",
+    "openPsbProjectWorkspaces": "開啟遠端工作區",
     "pluginUpdatePrompt": {
       "title": "Meka 法器可更新",
       "description": "下開 Meka 法器有新本：{{names}}。是否先更新法器？",

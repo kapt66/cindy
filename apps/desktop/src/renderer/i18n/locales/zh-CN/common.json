@@ -11802,7 +11802,16 @@
     },
     "meka": {
       "title": "Meka 助理",
-      "description": "管理 P4 路径、MCPRouter 与 MekaDesign 连接。",
+      "description": "管理 P4 路径、远程项目和 MekaDesign 连接。",
+      "remoteBackend": {
+        "title": "远程项目后端",
+        "psb": "PSB 远程工作区（推荐）",
+        "mcpr": "MCPRouter（兼容模式）",
+        "envLocked": "当前由环境变量锁定。",
+        "disconnectLegacy": "断开已保存的 MCPRouter 凭证",
+        "saveFailed": "无法保存远程项目后端。",
+        "statusFailed": "无法读取连接状态。"
+      },
       "router": {
         "title": "MCPRouter 连接",
         "description": "连接 MCPRouter 后，Meka 助理对话可使用经路由聚合的全部 MCP 工具。凭证仅保存到操作系统加密存储。",
@@ -24159,6 +24168,10 @@
       "enableCollabSubmit": "开启协同",
       "target": {
         "label": "Worker 目标",
+        "psbNone": "请配置 P4 根目录或占用远程工作区。",
+        "psbUnavailable": "无法加载 Worker 目标，请稍后重试。",
+        "psbReservedByYou": "你已占用",
+        "psbReserveFirst": "请先在「远程工作区」占用",
         "unavailable": "无法读取 MCPRouter 目标，MCPRouter 服务可能不可用，请稍后重试。",
         "none": "请配置 P4 根目录或绑定一个可用的 MCPRouter 实例",
         "p4Root": "本地 · 已配置的 P4 根目录",
@@ -26205,6 +26218,8 @@
     "deleteFailed": "无法删除技能发布"
   },
   "meka": {
+    "psbProjectWorkspaceHint": "在「远程工作区」查看和占用此项目的 PSB 工作区。",
+    "openPsbProjectWorkspaces": "打开远程工作区",
     "pluginUpdatePrompt": {
       "title": "Meka 插件有可用更新",
       "description": "以下 Meka 插件有新版本：{{names}}。是否先更新插件？",

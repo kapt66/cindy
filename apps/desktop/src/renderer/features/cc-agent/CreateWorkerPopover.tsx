@@ -103,7 +103,10 @@ import {
 import { findModelGroupRoute, isExpandedModelGroupId } from '../../../shared/modelGroups';
 import type { Effort } from '@/lib/userPreferences.types';
 import type { Session } from '@/lib/ccAgent.types';
-import type { MekaRouterInstance } from '../../../shared/meka-router';
+import { parseMcprRemoteHostId, type MekaRouterInstance } from '../../../shared/meka-router';
+import { isPsbAgentKind, parsePsbRemoteHostId, type PsbRemoteWorkspace } from '../../../shared/psb-remote-workspace';
+import { buildPsbWorkspaceHostId } from '../../../shared/remoteProjectBackend';
+import { useRemoteProjectBackend } from '@/hooks/useRemoteProjectBackend';
 import { remoteCodexProviderAvailability } from '../../../shared/remoteCodexAvailability';
 import type { RemoteCodexProviderUnavailableReason } from '../../../shared/remoteCodexAvailability';
 import { isMekaAssistantSession } from '../../../shared/mekaAssistantSession';
@@ -228,6 +231,10 @@ export function parseExecutionDevices(value: unknown): ExecutionDeviceOption[] {
 /** 运行设备的系统未知：接受 POSIX、Windows 盘符与 UNC 绝对路径，是否存在由那台检查。 */
 export function isAbsoluteRemoteDir(value: string): boolean {
   return /^(\/|[a-zA-Z]:[\\/]|\\\\)/.test(value);
+}
+
+function isSelectablePsbWorkerWorkspace(workspace: PsbRemoteWorkspace): boolean {
+  return workspace.clientOnline && workspace.state === 'ready' && workspace.usable && workspace.occupancy.byMe;
 }
 
 export { leadModelDefaultFromSession, type WorkerLeadModelDefault };
@@ -386,6 +393,7 @@ export function CreateWorkerPopover({
   const [mekaP4Root, setMekaP4Root] = useState<string | null>(null);
   const [mekaLocalDirectories, setMekaLocalDirectories] = useState<string[]>([]);
   const [mekaRemoteInstances, setMekaRemoteInstances] = useState<MekaRouterInstance[]>([]);
+  const [psbWorkspaces, setPsbWorkspaces] = useState<readonly PsbRemoteWorkspace[]>([]);
   const [mekaTargetsLoading, setMekaTargetsLoading] = useState(false);
   // MCPR 服务可用性单独分类：listInstances 502 / 断连时不能伪装成“没有可选目标”，
   // 也不能让用户把它和“来源+模型不匹配”混为一谈。
@@ -400,6 +408,10 @@ export function CreateWorkerPopover({
   // 只有非 device-link 受控 Lead 的 Meka 会话才走 Meka 目标链。Meka 身份按持久化
   // 绑定判定(isMekaAssistantSession,含旧行兼容),不再看 workspaceKind。
   const isMekaLead = !leadDeviceId && isMekaAssistantSession(leadSession);
+  const { backend, loaded: backendLoaded } = useRemoteProjectBackend();
+  const leadUsesMcpr = parseMcprRemoteHostId(leadSession?.remoteHostId) !== null;
+  const leadUsesPsb = parsePsbRemoteHostId(leadSession?.remoteHostId) !== null;
+  const usePsbWorkerTrack = leadUsesPsb || (!leadUsesMcpr && backend === 'psb');
   const [executionDevices, setExecutionDevices] = useState<ExecutionDeviceOption[]>([]);
   const [executionDeviceId, setExecutionDeviceId] = useState<string | null>(null);
   const [executionAgentDevices, setExecutionAgentDevices] = useState<{
@@ -1212,49 +1224,48 @@ export function CreateWorkerPopover({
   );
 
   useEffect(() => {
-    if (!open || !isMekaLead || !leadSession?.mekaProjectId) {
-      setWorkerTarget('');
-      setMekaP4Root(null);
-      setMekaLocalDirectories([]);
-      setMekaRemoteInstances([]);
-      setMekaTargetsLoading(false);
-      setMekaTargetsError(null);
-      return;
-    }
-    let cancelled = false;
-    setMekaTargetsLoading(true);
+    setWorkerTarget('');
+    setMekaP4Root(null);
+    setMekaLocalDirectories([]);
+    setMekaRemoteInstances([]);
+    setPsbWorkspaces([]);
     setMekaTargetsError(null);
-    void Promise.all([
+    const projectId = leadSession?.mekaProjectId;
+    const canLoadTargets = open && isMekaLead && projectId && (backendLoaded || leadUsesPsb || leadUsesMcpr);
+    setMekaTargetsLoading(Boolean(open && isMekaLead && projectId));
+    if (!canLoadTargets) return;
+    let cancelled = false;
+    const listBoundInstances = async () => {
+      const router = window.electronAPI.mekaSettings.router;
+      const bindings = await router.getProjectBindings(projectId);
+      if (cancelled || bindings.length === 0) return [];
+      const instances = await router.listInstances();
+      const allowed = new Set(bindings);
+      return instances.filter((instance) => allowed.has(instance.id) && instance.supported && instance.available);
+    };
+    const listWorkspaces = async () => (await window.electronAPI.psbRemote.listWorkspaces()).workspaces;
+    void Promise.allSettled([
       window.electronAPI.mekaSettings.getP4(),
-      window.electronAPI.mekaSettings.router
-        .getProjectBindings(leadSession.mekaProjectId)
-        .then(async (bindings) => {
-          if (bindings.length === 0) return [];
-          // 不吞错：MCPRouter 502 / 断连必须与“绑定里没有可用实例”分开显示，
-          // 否则用户只会看到目标下拉为空、以为是配置问题。
-          const instances = await window.electronAPI.mekaSettings.router.listInstances();
-          const allowed = new Set(bindings);
-          return instances.filter(
-            (instance) => allowed.has(instance.id) && instance.supported && instance.available,
-          );
-        }),
-    ])
-      .then(([p4, instances]) => {
+      usePsbWorkerTrack ? listWorkspaces() : Promise.resolve([]),
+      usePsbWorkerTrack ? Promise.resolve([]) : listBoundInstances(),
+    ] as const)
+      .then(([p4Result, workspaceResult, instanceResult]) => {
         if (cancelled) return;
-        setMekaP4Root(p4.p4RootPath);
-        setMekaLocalDirectories(p4.p4RootPath ? [p4.p4RootPath, ...p4.extraDirs] : []);
+        const p4 = p4Result.status === 'fulfilled' ? p4Result.value : null;
+        const workspaces = workspaceResult.status === 'fulfilled' ? workspaceResult.value : [];
+        const instances = instanceResult.status === 'fulfilled' ? instanceResult.value : [];
+        setMekaP4Root(p4?.p4RootPath ?? null);
+        setMekaLocalDirectories(p4?.p4RootPath ? [p4.p4RootPath, ...p4.extraDirs] : []);
         setMekaRemoteInstances(instances);
+        setPsbWorkspaces(workspaces);
+        const firstPsb = workspaces.find(isSelectablePsbWorkerWorkspace);
         setWorkerTarget(
-          p4.p4RootPath ? `local:${p4.p4RootPath}` : (instances[0]?.remoteHostId ?? ''),
+          p4?.p4RootPath ? `local:${p4.p4RootPath}` :
+            firstPsb ? buildPsbWorkspaceHostId(firstPsb.id) : instances[0]?.remoteHostId ?? '',
         );
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setMekaP4Root(null);
-        setMekaLocalDirectories([]);
-        setMekaRemoteInstances([]);
-        setWorkerTarget('');
-        setMekaTargetsError('unavailable');
+        if ([p4Result, workspaceResult, instanceResult].some((result) => result.status === 'rejected')) {
+          setMekaTargetsError('unavailable');
+        }
       })
       .finally(() => {
         if (!cancelled) setMekaTargetsLoading(false);
@@ -1262,12 +1273,16 @@ export function CreateWorkerPopover({
     return () => {
       cancelled = true;
     };
-  }, [isMekaLead, leadSession?.mekaProjectId, open]);
+  }, [backendLoaded, isMekaLead, leadSession?.mekaProjectId, leadUsesMcpr, leadUsesPsb, open, usePsbWorkerTrack]);
 
-  const selectedRemoteInstance = useMemo(
-    () => mekaRemoteInstances.find((instance) => instance.remoteHostId === workerTarget) ?? null,
-    [mekaRemoteInstances, workerTarget],
-  );
+  const selectedRemoteInstance = usePsbWorkerTrack ? undefined :
+    mekaRemoteInstances.find((instance) => instance.remoteHostId === workerTarget);
+  const selectedPsbWorkspace = usePsbWorkerTrack ? psbWorkspaces.find((workspace) =>
+    buildPsbWorkspaceHostId(workspace.id) === workerTarget && isSelectablePsbWorkerWorkspace(workspace),
+  ) : undefined;
+  const selectedRemoteHostId = selectedPsbWorkspace
+    ? buildPsbWorkspaceHostId(selectedPsbWorkspace.id)
+    : selectedRemoteInstance?.remoteHostId;
   const selectedWorkingDir = selectedRemoteInstance
     ? selectedRemoteInstance.workingDir
     : workerTarget.startsWith('local:')
@@ -1276,7 +1291,7 @@ export function CreateWorkerPopover({
   // Worker 的目标是 MCPR 实例时，模型选择器必须套用与 ChatInput 相同的远端 route 矩阵；
   // 订阅 OAuth 只有在目标 runtime 广告 host-egress 能力时才可选（否则行内置灰 + 原因，
   // 并在这里阻止提交——不能等到点“开启协同”才由 main 报 PROVIDER_ROUTE_UNAVAILABLE）。
-  const workerRemoteCodexTransport = selectedRemoteInstance ? 'mcpr' as const : undefined;
+  const workerRemoteCodexTransport = selectedPsbWorkspace ? 'psb' : selectedRemoteInstance ? 'mcpr' : undefined;
   const workerRemoteCodexOauthEgress = selectedRemoteInstance?.capabilities?.hostEgress === true;
   const workerRouteSourceId = resolveProviderForModel(providerSource, model)
     ?? effectiveSourceIdForModel(routableProviders, null, model, agent);
@@ -1296,7 +1311,7 @@ export function CreateWorkerPopover({
   // 插件引擎（acp）不支持 MCPRouter/PSB 远程工作区目标：主进程会明确拒收，界面前置提示并禁点提交，
   // 避免用户切到远程目标后静默回落本机目录或提交后报错。
   const workerRemotePluginEngineUnavailable = Boolean(
-    selectedRemoteInstance && (activePluginEngine || pluginEngine),
+    selectedRemoteHostId && (activePluginEngine || pluginEngine),
   );
 
   useEffect(() => {
@@ -1947,7 +1962,8 @@ export function CreateWorkerPopover({
     !remoteDirInvalid &&
     (!requireWorkerPermissionModeSupport || !remoteWorkerPermissionModeUnsupported) &&
     // Meka Lead(私有产品线):Worker 目标必须显式选到项目和目录。
-    (!isMekaLead || (!!leadSession?.mekaProjectId && !!selectedWorkingDir)) &&
+    (!isMekaLead || (!!leadSession?.mekaProjectId && !mekaTargetsLoading &&
+      (Boolean(selectedWorkingDir) || Boolean(selectedPsbWorkspace && isPsbAgentKind(agent))))) &&
     // 远端伙伴未显式改模型时由目标电脑按该伙伴自己的模型配置启动，不阻塞于远端通用目录。
     (usingCompanionDefaults
       ? selectedCompanion?.kind === 'local' || executionDevice?.supportsCompanionWorker === true
@@ -2185,7 +2201,7 @@ export function CreateWorkerPopover({
           model: activePluginEngine.modelId,
           ...(attachedSourceRoute && modelGroupsAllowed ? { modelGroup: attachedSourceRoute } : {}),
           ...(isMekaLead && selectedWorkingDir ? { workingDir: selectedWorkingDir } : {}),
-          ...(selectedRemoteInstance ? { remoteHostId: selectedRemoteInstance.remoteHostId } : {}),
+          ...(selectedRemoteHostId ? { remoteHostId: selectedRemoteHostId } : {}),
           ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
           providerId: activePluginEngine.engine.providerId,
           initialTask: effectiveInitialTask,
@@ -2258,9 +2274,8 @@ export function CreateWorkerPopover({
         // `workingDir: isMekaLead ? selectedWorkingDir : undefined` —— 显式 `undefined` 也是一个
         // 自有属性，会让「选了对话、没选目录」的提交仍带 `workingDir` 键（上游 93f1393143 的
         // 运行设备用例按「不带该键」钉住：切换电脑/切回本机都不得让上一台的目录形状漏出去）。
-        // 提交前置条件保证 `isMekaLead` 为真时 `selectedWorkingDir` 非空（见 canCreate）。
         ...(isMekaLead && selectedWorkingDir ? { workingDir: selectedWorkingDir } : {}),
-        ...(selectedRemoteInstance ? { remoteHostId: selectedRemoteInstance.remoteHostId } : {}),
+        ...(selectedRemoteHostId ? { remoteHostId: selectedRemoteHostId } : {}),
         effort: deferModelToCompanion ? undefined : submitEffort,
         fast: deferModelToCompanion ? undefined : (currentModelSupportsFast ? fast : undefined),
         providerId: deferModelToCompanion ? null : submitProviderId,
@@ -2311,7 +2326,7 @@ export function CreateWorkerPopover({
     currentModelSupportsFast,
     initialTask,
     isMekaLead,
-    selectedRemoteInstance,
+    selectedRemoteHostId,
     selectedWorkingDir,
     onCreate,
     routeEffortMetaFor,
@@ -2913,8 +2928,8 @@ export function CreateWorkerPopover({
               disabled={mekaTargetsLoading}
               onChange={(event) => setWorkerTarget(event.target.value)}
             >
-              {!mekaP4Root && mekaRemoteInstances.length === 0 && (
-                <option value="">{t('orca.createWorker.target.none')}</option>
+              {!workerTarget && (
+                <option value="">{t(usePsbWorkerTrack ? 'orca.createWorker.target.psbNone' : 'orca.createWorker.target.none')}</option>
               )}
               {mekaLocalDirectories.map((directory) => (
                 <option key={directory} value={`local:${directory}`}>
@@ -2925,7 +2940,15 @@ export function CreateWorkerPopover({
                       })}
                 </option>
               ))}
-              {mekaRemoteInstances.map((instance) => (
+              {usePsbWorkerTrack && psbWorkspaces.map((workspace) => (
+                <option key={workspace.id} value={buildPsbWorkspaceHostId(workspace.id)} disabled={!isSelectablePsbWorkerWorkspace(workspace)}>
+                  {workspace.title} · {t(!workspace.clientOnline ? 'remoteWorkspace.badge.offline' : 'remoteWorkspace.badge.online')} · {t(
+                    workspace.occupancy.byMe ? 'orca.createWorker.target.psbReservedByYou' :
+                      workspace.occupancy.occupied ? 'remoteWorkspace.badge.occupied' : 'orca.createWorker.target.psbReserveFirst',
+                  )}
+                </option>
+              ))}
+              {!usePsbWorkerTrack && mekaRemoteInstances.map((instance) => (
                 <option key={instance.id} value={instance.remoteHostId}>
                   {t('orca.createWorker.target.remote', {
                     project: instance.projectName,
@@ -2936,7 +2959,7 @@ export function CreateWorkerPopover({
             </select>
             {mekaTargetsError ? (
               <p className="mt-2 text-12 leading-snug text-[var(--error-fg)]" role="status">
-                {t('orca.createWorker.target.unavailable')}
+                {t(usePsbWorkerTrack ? 'orca.createWorker.target.psbUnavailable' : 'orca.createWorker.target.unavailable')}
               </p>
             ) : null}
           </div>

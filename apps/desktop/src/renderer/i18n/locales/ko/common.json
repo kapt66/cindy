@@ -11799,7 +11799,16 @@
     },
     "meka": {
       "title": "Meka 어시스턴트",
-      "description": "P4 경로, MCPRouter 및 MekaDesign 연결을 관리합니다.",
+      "description": "P4 경로, 원격 프로젝트 및 MekaDesign 연결을 관리합니다.",
+      "remoteBackend": {
+        "title": "원격 프로젝트 백엔드",
+        "psb": "PSB 원격 작업 공간(권장)",
+        "mcpr": "MCPRouter(호환 모드)",
+        "envLocked": "환경 변수로 잠겨 있습니다.",
+        "disconnectLegacy": "저장된 MCPRouter 인증 연결 해제",
+        "saveFailed": "원격 프로젝트 백엔드를 저장하지 못했습니다.",
+        "statusFailed": "연결 상태를 불러오지 못했습니다."
+      },
       "router": {
         "title": "MCPRouter 연결",
         "description": "MCPRouter를 연결하면 Meka 어시스턴트 세션에서 집계된 MCP 도구를 사용할 수 있습니다. 자격 증명은 OS 암호화 저장소에만 보관됩니다.",
@@ -24154,6 +24163,10 @@
       "initialTaskPlaceholder": "처음 맡길 일을 입력하세요. 비워 두면 대기하며 Lead가 배분합니다",
       "target": {
         "label": "Worker 대상",
+        "psbNone": "P4 루트를 설정하거나 원격 작업 공간을 예약하세요.",
+        "psbUnavailable": "Worker 대상을 불러오지 못했습니다. 나중에 다시 시도하세요.",
+        "psbReservedByYou": "내가 예약함",
+        "psbReserveFirst": "먼저 원격 작업 공간에서 예약하세요",
         "unavailable": "MCPRouter 대상을 불러오지 못했습니다. MCPRouter 서비스가 일시적으로 사용할 수 없을 수 있습니다. 잠시 후 다시 시도하세요.",
         "none": "P4 루트를 설정하거나 사용 가능한 MCPRouter 인스턴스를 연결하세요",
         "p4Root": "로컬 · 설정된 P4 루트",
@@ -26202,6 +26215,8 @@
     "deleteFailed": "스킬 게시를 삭제할 수 없습니다"
   },
   "meka": {
+    "psbProjectWorkspaceHint": "원격 작업 공간에서 이 프로젝트의 PSB 작업 공간을 확인하고 예약하세요.",
+    "openPsbProjectWorkspaces": "원격 작업 공간 열기",
     "pluginUpdatePrompt": {
       "title": "Meka 플러그인 업데이트가 있습니다",
       "description": "{{names}}의 새 버전이 있습니다. 먼저 플러그인을 업데이트할까요?",

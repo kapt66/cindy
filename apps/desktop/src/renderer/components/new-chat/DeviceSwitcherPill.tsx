@@ -207,20 +207,22 @@ export function DeviceSwitcherPill({
 
         <div className="mx-2 my-1 h-px shrink-0 bg-[var(--folder-picker-border)]" />
 
-        <DeviceRow
-          icon={<Cloud size={20} strokeWidth={2} className="shrink-0 text-[var(--folder-item-icon)]" />}
-          name={t('newChat.deviceSwitcher.mcprRemoteLabel')}
-          hint={
-            mcprConfigured
-              ? t('newChat.deviceSwitcher.mcprRemoteHint')
-              : t('newChat.deviceSwitcher.mcprRemoteDisconnectedHint')
-          }
-          selected={mcprSelected && !psbSelected}
-          onSelect={() => {
-            onMcpRemoteSelect?.();
-            onOpenChange(false);
-          }}
-        />
+        {(onMcpRemoteSelect || mcprSelected) && (
+          <DeviceRow
+            icon={<Cloud size={20} strokeWidth={2} className="shrink-0 text-[var(--folder-item-icon)]" />}
+            name={t('newChat.deviceSwitcher.mcprRemoteLabel')}
+            hint={
+              mcprConfigured
+                ? t('newChat.deviceSwitcher.mcprRemoteHint')
+                : t('newChat.deviceSwitcher.mcprRemoteDisconnectedHint')
+            }
+            selected={mcprSelected && !psbSelected}
+            onSelect={() => {
+              onMcpRemoteSelect?.();
+              onOpenChange(false);
+            }}
+          />
+        )}
 
         <DeviceRow
           icon={<Server size={20} strokeWidth={2} className="shrink-0 text-[var(--folder-item-icon)]" />}

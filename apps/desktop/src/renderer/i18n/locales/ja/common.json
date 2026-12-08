@@ -11799,7 +11799,16 @@
     },
     "meka": {
       "title": "Meka アシスタント",
-      "description": "P4 パス、MCPRouter、MekaDesign 接続を管理します。",
+      "description": "P4 パス、リモートプロジェクト、MekaDesign 接続を管理します。",
+      "remoteBackend": {
+        "title": "リモートプロジェクトのバックエンド",
+        "psb": "PSB リモートワークスペース（推奨）",
+        "mcpr": "MCPRouter（互換モード）",
+        "envLocked": "環境変数で固定されています。",
+        "disconnectLegacy": "保存済みの MCPRouter 認証を解除",
+        "saveFailed": "リモートプロジェクトのバックエンドを保存できませんでした。",
+        "statusFailed": "接続状態を読み込めませんでした。"
+      },
       "router": {
         "title": "MCPRouter 接続",
         "description": "MCPRouter に接続すると、Meka アシスタントのセッションで集約された MCP ツールを使用できます。認証情報は OS の暗号化ストレージにのみ保存されます。",
@@ -24154,6 +24163,10 @@
       "initialTaskPlaceholder": "最初に任せることを入力。空欄の場合は待機し、Lead が割り振ります",
       "target": {
         "label": "Worker ターゲット",
+        "psbNone": "P4 のルートを設定するか、リモートワークスペースを確保してください。",
+        "psbUnavailable": "Worker の実行先を読み込めませんでした。しばらくしてから再試行してください。",
+        "psbReservedByYou": "確保済み（自分）",
+        "psbReserveFirst": "先にリモートワークスペースで確保",
         "unavailable": "MCPRouter のターゲットを取得できませんでした。MCPRouter サービスが利用できない可能性があります。しばらくしてから再試行してください。",
         "none": "P4 ルートを設定するか、利用可能な MCPRouter インスタンスをバインドしてください",
         "p4Root": "ローカル · 設定済み P4 ルート",
@@ -26202,6 +26215,8 @@
     "deleteFailed": "スキルの公開を削除できませんでした"
   },
   "meka": {
+    "psbProjectWorkspaceHint": "リモートワークスペースで、このプロジェクトの PSB ワークスペースを確認して確保できます。",
+    "openPsbProjectWorkspaces": "リモートワークスペースを開く",
     "pluginUpdatePrompt": {
       "title": "Meka プラグインの更新があります",
       "description": "{{names}} に新しいバージョンがあります。先にプラグインを更新しますか？",

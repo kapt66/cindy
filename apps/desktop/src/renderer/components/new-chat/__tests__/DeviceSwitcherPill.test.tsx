@@ -25,11 +25,9 @@ afterEach(() => {
   cleanup();
 });
 
-// Meka 在位置菜单里新增了两条并列渠道行（MCPR 远程 / 远程工作区），所以所有设备行都排在
-// 这两行之后；预期文本按 DeviceRow 的 textContent（name + hint）拼接。
+// 预期文本按 DeviceRow 的 textContent（name + hint）拼接。
 const CHANNEL_ROWS = [
   'ccAgent.sidebar.machineSwitcher.localMachinenewChat.deviceSwitcher.localHint',
-  'newChat.deviceSwitcher.mcprRemoteLabelnewChat.deviceSwitcher.mcprRemoteDisconnectedHint',
   'remoteWorkspace.sidebar.titleremoteWorkspace.picker.channelHint',
 ];
 
@@ -52,12 +50,11 @@ function renderPill(overrides: Partial<Parameters<typeof DeviceSwitcherPill>[0]>
 }
 
 describe('DeviceSwitcherPill remote-workspace channel', () => {
-  it('lists 远程工作区 next to local / MCPR channels and reports selection', () => {
+  it('lists local and PSB channels without an MCPRouter callback', () => {
     const { onPsbRemoteSelect, onOpenChange } = renderPill();
 
     const rows = screen.getAllByTestId('create-agent-device-option');
-    // 本机 + MCPR远程 + 远程工作区（设备列表为空）。
-    expect(rows).toHaveLength(3);
+    expect(rows.map((row) => row.textContent)).toEqual(CHANNEL_ROWS);
     const channelRow = rows.find(
       (row) => row.textContent?.includes('remoteWorkspace.sidebar.title'),
     );
@@ -65,6 +62,17 @@ describe('DeviceSwitcherPill remote-workspace channel', () => {
     fireEvent.click(channelRow!);
     expect(onPsbRemoteSelect).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('shows MCPRouter on the compatibility track or for a restored selection', () => {
+    const onMcpRemoteSelect = vi.fn();
+    const { unmount } = render(<DeviceSwitcherPill devices={[]} value={null} onChange={vi.fn()}
+      open onOpenChange={vi.fn()} onMcpRemoteSelect={onMcpRemoteSelect} />);
+    fireEvent.click(screen.getByRole('radio', { name: /mcprRemoteLabel/ }));
+    expect(onMcpRemoteSelect).toHaveBeenCalledOnce();
+    unmount();
+    renderPill({ mcprSelected: true });
+    expect(screen.getByRole('radio', { name: /mcprRemoteLabel/ }).getAttribute('aria-checked')).toBe('true');
   });
 
   it('shows the channel as the current location when selected', () => {
@@ -85,7 +93,7 @@ describe('DeviceSwitcherPill remote-workspace channel', () => {
     const group = screen.getByRole('radiogroup');
     expect(group.getAttribute('aria-label')).toBe('newChat.deviceSwitcher.label');
     const options = screen.getAllByRole('radio');
-    expect(options).toHaveLength(4);
+    expect(options).toHaveLength(3);
     expect(options.filter((option) => option.getAttribute('aria-checked') === 'true')).toHaveLength(1);
     const selected = options.find((option) => option.getAttribute('aria-checked') === 'true');
     expect(selected?.textContent).toContain('Device A');
@@ -137,15 +145,14 @@ describe('DeviceSwitcherPill', () => {
       'cindy-dash-us-desktop-99be44newChat.deviceSwitcher.offlineHint',
       'dashflownewChat.deviceSwitcher.offlineHint',
     ]);
-    // 三个渠道行 + 两台在线设备可点；三台离线设备禁用。
+    // 两个渠道行 + 两台在线设备可点；三台离线设备禁用。
     expect((options[0] as HTMLButtonElement).disabled).toBe(false);
     expect((options[1] as HTMLButtonElement).disabled).toBe(false);
     expect((options[2] as HTMLButtonElement).disabled).toBe(false);
     expect((options[3] as HTMLButtonElement).disabled).toBe(false);
-    expect((options[4] as HTMLButtonElement).disabled).toBe(false);
+    expect((options[4] as HTMLButtonElement).disabled).toBe(true);
     expect((options[5] as HTMLButtonElement).disabled).toBe(true);
     expect((options[6] as HTMLButtonElement).disabled).toBe(true);
-    expect((options[7] as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('places newly online device ahead of offline peers without explicit recency data', () => {
@@ -185,7 +192,7 @@ describe('DeviceSwitcherPill', () => {
     );
 
     const options = screen.getAllByTestId('create-agent-device-option');
-    fireEvent.click(options[3]);
+    fireEvent.click(options[2]);
     expect(onChange).toHaveBeenCalledWith('dev-4', 'Mac mini');
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });

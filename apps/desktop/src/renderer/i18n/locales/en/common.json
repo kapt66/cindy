@@ -11802,7 +11802,16 @@
     },
     "meka": {
       "title": "Meka Assistant",
-      "description": "Manage P4 paths, MCPRouter, and MekaDesign connections.",
+      "description": "Manage P4 paths, remote projects, and MekaDesign connections.",
+      "remoteBackend": {
+        "title": "Remote project backend",
+        "psb": "PSB remote workspaces (recommended)",
+        "mcpr": "MCPRouter (compatibility mode)",
+        "envLocked": "Locked by the environment variable.",
+        "disconnectLegacy": "Disconnect saved MCPRouter credentials",
+        "saveFailed": "Could not save the remote project backend.",
+        "statusFailed": "Could not load connection status."
+      },
       "router": {
         "title": "MCPRouter connection",
         "description": "Connect MCPRouter so Meka Assistant sessions can use its aggregated MCP tools. Credentials are stored only in OS-encrypted storage.",
@@ -24159,6 +24168,10 @@
       "enableCollabSubmit": "Start Collaboration",
       "target": {
         "label": "Worker target",
+        "psbNone": "Configure a P4 root or reserve a remote workspace.",
+        "psbUnavailable": "Could not load Worker targets. Try again later.",
+        "psbReservedByYou": "Reserved by you",
+        "psbReserveFirst": "Reserve it in Remote Workspaces first",
         "unavailable": "Could not load MCPRouter targets. The MCPRouter service may be unavailable; try again later.",
         "none": "Configure a P4 root or bind an available MCPRouter instance",
         "p4Root": "Local · configured P4 root",
@@ -26205,6 +26218,8 @@
     "deleteFailed": "Could not delete the Skill publication"
   },
   "meka": {
+    "psbProjectWorkspaceHint": "Use Remote Workspaces to view and reserve PSB workspaces for this project.",
+    "openPsbProjectWorkspaces": "Open Remote Workspaces",
     "pluginUpdatePrompt": {
       "title": "Meka plugin updates available",
       "description": "New versions are available for: {{names}}. Update the plugins first?",

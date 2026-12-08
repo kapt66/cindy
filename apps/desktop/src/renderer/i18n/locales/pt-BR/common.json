@@ -11799,7 +11799,16 @@
     },
     "meka": {
       "title": "Meka Assistant",
-      "description": "Manage P4 paths, MCPRouter, and MekaDesign connections.",
+      "description": "Gerencie caminhos do P4, projetos remotos e conexões do MekaDesign.",
+      "remoteBackend": {
+        "title": "Backend de projetos remotos",
+        "psb": "Espaços de trabalho remotos do PSB (recomendado)",
+        "mcpr": "MCPRouter (modo de compatibilidade)",
+        "envLocked": "Bloqueado pela variável de ambiente.",
+        "disconnectLegacy": "Desconectar credenciais salvas do MCPRouter",
+        "saveFailed": "Não foi possível salvar o backend de projetos remotos.",
+        "statusFailed": "Não foi possível carregar o status da conexão."
+      },
       "router": {
         "title": "MCPRouter connection",
         "description": "Connect MCPRouter so Meka Assistant sessions can use its aggregated MCP tools. Credentials are stored only in OS-encrypted storage.",
@@ -24156,6 +24165,10 @@
       "enableCollabSubmit": "Iniciar colaboração",
       "target": {
         "label": "Worker target",
+        "psbNone": "Configure uma raiz do P4 ou reserve um espaço de trabalho remoto.",
+        "psbUnavailable": "Não foi possível carregar os destinos do Worker. Tente novamente mais tarde.",
+        "psbReservedByYou": "Reservado por você",
+        "psbReserveFirst": "Reserve primeiro em Espaços de trabalho remotos",
         "unavailable": "Não foi possível carregar os destinos do MCPRouter. O serviço MCPRouter pode estar indisponível; tente novamente mais tarde.",
         "none": "Configure a P4 root or bind an available MCPRouter instance",
         "p4Root": "Local · configured P4 root",
@@ -26202,6 +26215,8 @@
     "deleteFailed": "Could not delete the Skill publication"
   },
   "meka": {
+    "psbProjectWorkspaceHint": "Consulte e reserve os espaços de trabalho do PSB deste projeto em Espaços de trabalho remotos.",
+    "openPsbProjectWorkspaces": "Abrir Espaços de trabalho remotos",
     "pluginUpdatePrompt": {
       "title": "Atualizações de plugins do Meka disponíveis",
       "description": "Novas versões estão disponíveis para: {{names}}. Atualizar os plugins primeiro?",

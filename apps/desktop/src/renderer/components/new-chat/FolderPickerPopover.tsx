@@ -805,11 +805,11 @@ export function FolderPickerPopover({
           </div>
         ) : null}
 
-        {isProjectPicker && mcprRemoteOnly && !psbRemoteOnly && !mcprConfigured ? (
+        {isProjectPicker && mcprRemoteOnly && !psbRemoteOnly && !mcprConfigured && onConnectMcpr ? (
           <button
             type="button"
             onClick={() => {
-              onConnectMcpr?.();
+              onConnectMcpr();
               onOpenChange(false);
             }}
             className={cn(

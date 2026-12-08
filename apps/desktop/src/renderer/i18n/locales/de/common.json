@@ -11799,7 +11799,16 @@
     },
     "meka": {
       "title": "Meka Assistant",
-      "description": "Manage P4 paths, MCPRouter, and MekaDesign connections.",
+      "description": "P4-Pfade, Remoteprojekte und MekaDesign-Verbindungen verwalten.",
+      "remoteBackend": {
+        "title": "Backend für Remoteprojekte",
+        "psb": "PSB-Remote-Arbeitsbereiche (empfohlen)",
+        "mcpr": "MCPRouter (Kompatibilitätsmodus)",
+        "envLocked": "Durch die Umgebungsvariable gesperrt.",
+        "disconnectLegacy": "Gespeicherte MCPRouter-Anmeldedaten trennen",
+        "saveFailed": "Das Backend konnte nicht gespeichert werden.",
+        "statusFailed": "Verbindungsstatus konnte nicht geladen werden."
+      },
       "router": {
         "title": "MCPRouter connection",
         "description": "Connect MCPRouter so Meka Assistant sessions can use its aggregated MCP tools. Credentials are stored only in OS-encrypted storage.",
@@ -24156,6 +24165,10 @@
       "enableCollabSubmit": "Zusammenarbeit starten",
       "target": {
         "label": "Worker target",
+        "psbNone": "P4-Stammverzeichnis festlegen oder Remote-Arbeitsbereich reservieren.",
+        "psbUnavailable": "Worker-Ziele konnten nicht geladen werden. Versuche es später erneut.",
+        "psbReservedByYou": "Von dir reserviert",
+        "psbReserveFirst": "Zuerst unter Remote-Arbeitsbereiche reservieren",
         "unavailable": "MCPRouter-Ziele konnten nicht geladen werden. Der MCPRouter-Dienst ist möglicherweise nicht verfügbar; bitte später erneut versuchen.",
         "none": "Configure a P4 root or bind an available MCPRouter instance",
         "p4Root": "Local · configured P4 root",
@@ -26202,6 +26215,8 @@
     "deleteFailed": "Could not delete the Skill publication"
   },
   "meka": {
+    "psbProjectWorkspaceHint": "PSB-Arbeitsbereiche dieses Projekts unter Remote-Arbeitsbereiche ansehen und reservieren.",
+    "openPsbProjectWorkspaces": "Remote-Arbeitsbereiche öffnen",
     "pluginUpdatePrompt": {
       "title": "Meka-Plugin-Updates verfügbar",
       "description": "Neue Versionen sind verfügbar für: {{names}}. Plugins zuerst aktualisieren?",

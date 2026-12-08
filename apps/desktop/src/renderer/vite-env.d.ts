@@ -2120,6 +2120,8 @@ interface ElectronAPI {
   mekaSettings: {
     getP4: () => Promise<import('../shared/meka-settings').MekaP4Settings>;
     setP4Root: (directoryPath: string) => Promise<import('../shared/meka-settings').MekaP4Settings>;
+    setRemoteProjectBackend: (backend: import('../shared/remoteProjectBackend').RemoteProjectBackend) =>
+      Promise<import('../shared/meka-settings').MekaP4Settings>;
     router: {
       get: () => Promise<import('../shared/meka-router').MekaRouterSettingsView>;
       onOpenLogin: (callback: (requestId: string | null) => void) => () => void;
