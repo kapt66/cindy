@@ -34,6 +34,7 @@ export interface MekaP4CheckBinding {
 export interface MekaP4SlotDeps {
   authorize(ghostId: string, callId: string | undefined, request: MekaP4WorkspaceRequest): Promise<MekaP4Authorization | null>;
   readSessionBinding?(sessionId: string): Promise<MekaP4SessionBinding | null>;
+  readFocusedSession?(): Promise<MekaP4FocusedSession | null>;
   execP4?: ExecP4;
   cli?: P4CliProfile;
 }
@@ -42,11 +43,18 @@ export interface MekaP4SessionBinding {
   workingDir?: string;
   psbWorkspace?: GhostPsbWorkspaceBinding;
 }
+export interface MekaP4FocusedSession {
+  sessionId: string | null;
+  title?: string;
+  workingDir?: string;
+  isPsbRemote?: boolean;
+}
 const envelope = { directory: z.string().min(1), callId: z.string().min(1).max(128).optional(), runId: z.string().min(1).max(128).optional() };
 const file = z.string().max(4096).refine(value => { try { relativeFile(value); return true; } catch { return false; } });
 const paths = z.array(file).min(1).max(4096);
 const cl = z.number().int().positive();
 const requestSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('focused_session') }),
   z.strictObject({ action: z.literal('session_binding'), sessionId: z.string().min(1).max(200)
     .refine(value => !/[\s\p{Cc}]/u.test(value)) }),
   z.strictObject({ ...envelope, action: z.literal('inspect_workspace'), paths: paths.optional(), includeDiff: z.boolean().optional() }),
@@ -59,7 +67,7 @@ const requestSchema = z.discriminatedUnion('action', [
     diffText: z.string().max(8 * 1024 * 1024).optional(), policy: guardPolicySchema.optional() }),
 ]);
 export type MekaP4HostRequest = z.infer<typeof requestSchema>;
-type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, { action: 'session_binding' }>;
+type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, { action: 'session_binding' | 'focused_session' }>;
 const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED', message: string) => ({ ok: false as const, code, message });
 
 function checkInventory(files: GuardFile[], digests: FileDigests) {
@@ -111,6 +119,15 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
   if (!parsed.success) return failure('INVALID_REQUEST', 'Invalid P4 host request');
   const request = parsed.data;
   const cancelled = () => failure('CANCELLED', 'Workspace authorization expired');
+  if (request.action === 'focused_session') {
+    if (!deps.readFocusedSession) return failure('PERMISSION_DENIED', 'Plugin is not authorized to read focused session');
+    try {
+      const result = await deps.readFocusedSession();
+      return { ok: true as const, result: result ?? { sessionId: null } };
+    } catch {
+      return failure('P4_FAILED', 'Focused session lookup failed');
+    }
+  }
   if (request.action === 'session_binding') {
     if (!deps.readSessionBinding) return failure('PERMISSION_DENIED', 'Plugin is not authorized to read session bindings');
     try {

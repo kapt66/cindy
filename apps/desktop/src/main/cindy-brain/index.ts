@@ -3600,10 +3600,20 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
   const readSession = async (sessionId: string) => {
     if (!db || !current()) return null;
     const { sessions } = localDbSchema;
-    const [session] = await db.client.drizzle.select({ status: sessions.status, workingDir: sessions.workingDir,
+    const [session] = await db.client.drizzle.select({ status: sessions.status, title: sessions.title, workingDir: sessions.workingDir,
       remoteHostId: sessions.remoteHostId, mekaProjectId: sessions.mekaProjectId })
       .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-    return current() ? session ?? null : null;
+    if (!current() || !session) return null;
+    if (mekaObject(payload)?.action === 'focused_session') {
+      // Device Link views carry their origin in the route, outside the local sessions table.
+      for (const window of mainShellWindows()) {
+        if (ghostSessionFocusByWebContents.get(window.webContents.id) !== sessionId) continue;
+        const [, query] = new URL(window.webContents.getURL()).hash.split('?');
+        const deviceLinkDeviceId = new URLSearchParams(query).get('device');
+        if (deviceLinkDeviceId) return { ...session, deviceLinkDeviceId };
+      }
+    }
+    return session;
   };
   return dispatchMekaP4HostRequest({
     current, cli, journalDirectory: ownerScopedUserDataPath('meka-p4-reviews'),

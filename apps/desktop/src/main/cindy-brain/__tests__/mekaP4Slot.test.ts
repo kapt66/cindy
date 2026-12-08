@@ -14,6 +14,23 @@ function binding(extra: Partial<MekaP4Authorization> = {}) {
 }
 const inspect = () => ({ action: 'inspect_workspace', directory, callId: 'call' });
 describe('Meka P4 host capability', () => {
+  it('reads the focused session only through the dedicated host callback with no request arguments', async () => {
+    const authorize = vi.fn();
+    const request = { action: 'focused_session' };
+    const result = { sessionId: 'focused', title: 'Review', workingDir: '/workspace' };
+    const readFocusedSession = vi.fn().mockResolvedValueOnce(result).mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('private workspace details'));
+    const deps = { authorize, readFocusedSession };
+    expect(await handleMekaP4HostRequest({ authorize }, 'id', request)).toEqual({
+      ok: false, code: 'PERMISSION_DENIED', message: 'Plugin is not authorized to read focused session',
+    });
+    expect(await handleMekaP4HostRequest(deps, 'id', { ...request, sessionId: 'other' })).toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(readFocusedSession).not.toHaveBeenCalled();
+    expect(await handleMekaP4HostRequest(deps, 'id', request)).toEqual({ ok: true, result });
+    expect(await handleMekaP4HostRequest(deps, 'id', request)).toEqual({ ok: true, result: { sessionId: null } });
+    expect(await handleMekaP4HostRequest(deps, 'id', request)).toEqual({ ok: false, code: 'P4_FAILED', message: 'Focused session lookup failed' });
+    expect(authorize).not.toHaveBeenCalled();
+  });
   it('accepts only a session ID for the binding action and requires the host read capability', async () => {
     const readSessionBinding = vi.fn(async (sessionId: string) => ({ sessionId }));
     const authorize = vi.fn();

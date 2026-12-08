@@ -10,7 +10,7 @@ import { verifyInstalledMarketManifest, type InstalledMarketManifestIdentity } f
 import type { MarketInstallationLookup } from './connectionAudienceResolver.js';
 import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
 import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
-import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
+import { isPsbSessionHeaderTransport, parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 
 export function approvedMekaP4Source(input: {
   instance: string; receipt: GhostInstallReceipt; installed: InstalledMarketManifestIdentity;
@@ -64,7 +64,7 @@ export function handleMekaP4ElectronRequest(sender: { isDestroyed(): boolean; id
   return route(instance, payload, () => !sender.isDestroyed() && resolveSender(sender.id) === instance);
 }
 
-type Session = { status: string; workingDir: string | null; remoteHostId?: string | null; agentDeviceId?: string | null; deviceLinkDeviceId?: string | null };
+type Session = { status: string; workingDir: string | null; title?: string | null; remoteHostId?: string | null; agentDeviceId?: string | null; deviceLinkDeviceId?: string | null };
 export interface MekaP4Run {
   id: string; sessionId: string; targetKey: string; jiraKey: string; projectKey: string; targetType: string; pipelineStage: string;
   revision: number; policyRevision: number; clNumber?: number | null; submittedChangelist?: number | null;
@@ -164,6 +164,24 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   try {
   const result = await handleMekaP4HostRequest({
     execP4: deps.execP4,
+    readFocusedSession: approved.id === 'meka-workspace' ? async () => {
+      if (!current()) return null;
+      const focusedId = deps.focusedSession();
+      if (!focusedId) return { sessionId: null };
+      const session = await deps.session(focusedId);
+      if (!current()) return null;
+      if (!session || session.status !== 'active' || session.deviceLinkDeviceId || deps.focusedSession() !== focusedId) {
+        return { sessionId: null };
+      }
+      const isPsbRemote = session.remoteHostId ? isPsbSessionHeaderTransport(session.remoteHostId) : false;
+      if (session.remoteHostId ? !isPsbRemote : !session.workingDir) return { sessionId: null };
+      return {
+        sessionId: focusedId,
+        ...(session.title ? { title: session.title } : {}),
+        ...(session.workingDir ? { workingDir: session.workingDir } : {}),
+        ...(isPsbRemote ? { isPsbRemote: true } : {}),
+      };
+    } : undefined,
     readSessionBinding: approved.id === 'meka-workspace' ? async sessionId => {
       if (!current()) return null;
       const session = await deps.session(sessionId);

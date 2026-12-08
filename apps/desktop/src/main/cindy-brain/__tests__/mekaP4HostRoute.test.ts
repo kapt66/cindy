@@ -32,6 +32,62 @@ function fixture(overrides: Partial<MekaP4HostRouteDeps> = {}) {
   return { bridge, send, execP4, runs, session };
 }
 describe('Meka P4 cindy.request route', () => {
+  const focusedRequest = { kind: 'meka-p4', action: 'focused_session' };
+
+  it('projects only the eligible focused local task to the approved workspace plugin', async () => {
+    const session = vi.fn(async () => ({ status: 'active', workingDir: directory, title: 'Review task', agentDeviceId: 'remote-agent' }));
+    const h = fixture({ session });
+    expect(await h.bridge.request(focusedRequest)).toEqual({
+      ok: true, result: { sessionId: 'focused', title: 'Review task', workingDir: directory },
+    });
+    expect(session).toHaveBeenCalledExactlyOnceWith('focused');
+    expect(h.runs).not.toHaveBeenCalled();
+    expect(h.execP4).not.toHaveBeenCalled();
+  });
+
+  it('returns the local session ID for a focused PSB task without requiring a working directory', async () => {
+    const h = fixture({ session: async () => ({ status: 'active', workingDir: null, title: 'Remote review', remoteHostId: 'psb:upstream' }) });
+    expect(await h.bridge.request(focusedRequest)).toEqual({
+      ok: true, result: { sessionId: 'focused', title: 'Remote review', isPsbRemote: true },
+    });
+  });
+
+  it('denies the meka-p4 plugin and skips the read if no task is focused', async () => {
+    const p4 = fixture({ approvedPlugin: () => ({ id: 'meka-p4', revision: 'receipt-1' }) });
+    expect(await p4.bridge.request(focusedRequest)).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    expect(p4.session).not.toHaveBeenCalled();
+    const h = fixture({ focusedSession: () => null });
+    expect(await h.bridge.request(focusedRequest)).toEqual({ ok: true, result: { sessionId: null } });
+    expect(h.session).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    null,
+    { status: 'deleted', workingDir: '/deleted' },
+    { status: 'archived', workingDir: '/archived' },
+    { status: 'active', workingDir: '/guest', deviceLinkDeviceId: 'guest-device' },
+    { status: 'active', workingDir: '/ssh', remoteHostId: 'ssh:host' },
+    { status: 'active', workingDir: '/malformed', remoteHostId: 'psb: ' },
+    { status: 'active', workingDir: null },
+  ])('omits an ineligible focused row %o', async row => {
+    const h = fixture({ session: async () => row });
+    expect(await h.bridge.request(focusedRequest)).toEqual({ ok: true, result: { sessionId: null } });
+  });
+
+  it('drops the focused row when focus or authorization changes during the read', async () => {
+    let current = true;
+    let focus = 'initial';
+    const h = fixture({ current: () => current, focusedSession: () => focus, session: async () => {
+      focus = 'other';
+      return { status: 'active', workingDir: directory };
+    } });
+    expect(await h.bridge.request(focusedRequest)).toEqual({ ok: true, result: { sessionId: null } });
+    const revoked = fixture({ current: () => current, session: async () => {
+      current = false;
+      return { status: 'active', workingDir: directory };
+    } });
+    expect(await revoked.bridge.request(focusedRequest)).toMatchObject({ ok: false, code: 'CANCELLED' });
+  });
   it('reads an ordinary session binding without requiring focus, a review run, or P4', async () => {
     const h = fixture();
     const result = await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'ordinary-session' });
