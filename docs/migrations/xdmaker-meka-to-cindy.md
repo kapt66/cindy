@@ -9495,3 +9495,12 @@ Meka 模型供应文档。
 - **基线与提交**。将 `origin/main@52c5547b5b` 合入 `meka/main@6e4646e68f`，merge-base 为 `a53521456b`。203 个冲突路径由 8 路并行解决。双父合并为 `846652cf24`，最终代码 HEAD 为 `ed9e000b89`。
 - **保留的 Meka 边界**。Drizzle 冻结 `0000`–`0174`，上游增量 +4 追加为 `0175`–`0180`。接纳 Condition B+ 并保留 Meka 专属约束，维持 WL-26 禁用 SLS 上报，更新 Cindy 插件市场同步基线至 `0.1.160`。
 - **验证与待验收**。结构审计零 blocker，静态和类型门禁通过。最终代码完成 unit 回归定向复验，未重跑完整 unit tier。Windows 环境失败与未执行的阶段 C 验收逐项登记，记录时尚未推送 `origin/meka/main`。见[第十轮同步报告](2026-12-07-origin-main-to-meka-main.md)。
+
+### 11.54 2026-12-08 MCPRouter 远端 Codex 隧道统一纳入主机级释放生命周期
+
+- **背景**：线上排查 MCPRouter 远程会话连接冲突（`cc-manager Claude runtime changed while another tunnel is active`）发现：除 MCPRouter 服务端自身缺陷外，Cindy 客户端仅将 `psb:` Codex app-server 隧道接入 `registerRemoteHostTransport` 与 `releaseTunnelCodexControlChannel`，`mcpr:` Codex 隧道与控制通道未纳入主机级生命周期管理，导致退出/归档会话后仍长期占用远端 `codex-bridge` 隧道。
+- **变更**：
+  1. `remoteTransportRegistry.ts`：`createMekaRemoteTransportLifecycle()` 升级为按 host 引用计数（支持同 `mcpr:`/`psb:` 多 Codex 会话并发互不误伤），新增 `releaseMcprSessionTransportsIfUnused()`。
+  2. `maker-host/index.ts` 与 `mcpr-codex-capability.ts`：`mcpr:` 与 `psb:` Codex transport 统一登记 `registerRemoteHostTransport` 并在终态释放缓存的 `mode=cc-mgr` 控制通道；`onStartFailed(!runtimeMayBeAlive)` 释放残留隧道；新增 `releaseAllTunnelCodexControlChannels()`。
+  3. `localDb/ipc/sessions.ts`、`maker-ipc/register.ts` 与 `bootstrap-electron.ts`：会话归档/删除、worker 回收时按活跃 Codex 判据收口空闲 `mcpr:` 主机隧道；账号切换与退出应用时统一清空全部远端隧道与 Codex 控制通道。
+- **边界**：MCPRouter 服务端四项缺陷（`ccMgrDaemon` 启停竞态、`capability-only` 阻塞 `cc-mgr`、`proxyAgentTunnel` 缺客户端心跳、`assertCcMgrBundlePin` 拦 CDN `0.0.13`）属独立服务端仓范围，本次未跨仓改动。

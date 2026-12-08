@@ -99,6 +99,7 @@ import {
   buildTunnelRemoteCodexBridgeHeader,
   ensureRemoteCodexCapability,
   probeRemoteCodexCapability,
+  releaseAllTunnelCodexControlChannels,
   releaseSessionRemoteCodexCapability,
   releaseTunnelCodexControlChannel,
   resetMcprCodexCapabilityForTests,
@@ -577,5 +578,38 @@ describe('explicit Provider route bridge header', () => {
     });
     expect(routed.env).not.toHaveProperty('XDT_CODEX_ROUTE_API_KEY');
     expect(readKey).not.toHaveBeenCalled();
+  });
+
+  it('releases all cached mcpr and psb Codex control channels on bulk teardown', async () => {
+    const { openMcprTunnel } = await import('../mcpr-tunnel.js');
+    const mcprEnd = vi.fn();
+    const psbEnd = vi.fn();
+    const makeStream = (end: ReturnType<typeof vi.fn>) => ({
+      write: () => undefined,
+      end,
+      kill: vi.fn(),
+      onStdoutBytes: () => () => undefined,
+      onClose: () => () => undefined,
+      onError: () => () => undefined,
+    });
+    vi.mocked(openMcprTunnel).mockImplementation(async () => makeStream(mcprEnd));
+    const psbOpener = vi.fn(async () => makeStream(psbEnd));
+
+    await probeRemoteCodexCapability('instance-bulk-1');
+    await buildTunnelRemoteCodexBridgeHeader({
+      remoteHostId: 'psb:bulk-1',
+      openControlStream: psbOpener,
+    });
+    expect(openMcprTunnel).toHaveBeenCalledTimes(1);
+    expect(psbOpener).toHaveBeenCalledTimes(1);
+
+    await expect(releaseAllTunnelCodexControlChannels()).resolves.toBe(2);
+    expect(mcprEnd).toHaveBeenCalledTimes(1);
+    expect(psbEnd).toHaveBeenCalledTimes(1);
+    await expect(releaseAllTunnelCodexControlChannels()).resolves.toBe(0);
+
+    // Next probe must reopen a fresh control channel instead of reusing a closed entry.
+    await probeRemoteCodexCapability('instance-bulk-1');
+    expect(openMcprTunnel).toHaveBeenCalledTimes(2);
   });
 });

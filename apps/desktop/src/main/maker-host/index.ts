@@ -557,6 +557,22 @@ const pendingBotRuntimeSnapshots = new Map<string, BotProfileRuntimeSnapshot>();
 // Maker copies start options for every runtime, including rebuilds of one task.
 const worktreeRuntimeLeases = new WeakMap<object, WorktreeRuntimeLease>();
 const mekaRemoteTransportLifecycle = createMekaRemoteTransportLifecycle();
+
+/**
+ * 隧道托管（`mcpr:` / `psb:`）的 Codex app-server 按隧道身份复用单条 host-scoped transport；
+ * Claude / Pi 走按会话登记表（`registerRemoteTransport`），不得误归入主机级引用计数。
+ */
+function resolveMekaRemoteHostTransportScope(
+  options: { readonly agentKind?: string; readonly remoteHostId?: string },
+): string | undefined {
+  return options.agentKind === 'codex' && isTunnelRemoteSessionTransport(options.remoteHostId)
+    ? options.remoteHostId
+    : undefined;
+}
+
+export function hasActiveRemoteHostLifecycle(hostId: string): boolean {
+  return mekaRemoteTransportLifecycle.hasActiveHostLifecycle(hostId);
+}
 const projectSkillLinksPrepHandoff = createProjectSkillLinksPrepHandoff();
 const pendingProjectSkillLinksTokens = new WeakMap<object, ProjectSkillLinksPrepHandoffToken>();
 let botRuntimeResourcePreflight:
@@ -2293,6 +2309,29 @@ export function getMaker(): Maker {
               },
             )
           : undefined;
+        const registerTunnelCodexHostTransport = (
+          codexTransport: ReturnType<typeof createMcprCodexTransport>,
+          releaseReason: string,
+        ) => {
+          // 统一登记（与 cc / pi 同一张表，作用域按**隧道身份**）：会话关闭 / 归档删除 /
+          // 账号边界 / 应用退出都能释放它，避免 `codex-appserver` 与控制通道滞留占住
+          // PSB / MCPRouter 活动隧道计数。close 幂等，关闭时自行注销。
+          const registration = registerRemoteHostTransport(remoteHostId, async () => {
+            await codexTransport.close(releaseReason);
+          });
+          const unregisterOnClose = codexTransport.onClose(() => {
+            unregisterOnClose();
+            registration.unregister('transport-closed');
+          });
+          return codexTransport;
+        };
+        const releaseControlChannelWhenHostVacant = () => {
+          // The transport close subscribers run first. Keep the shared control channel
+          // if a replacement already owns this tunnel identity.
+          if (!hasRemoteHostTransport(remoteHostId)) {
+            void releaseTunnelCodexControlChannel(remoteHostId);
+          }
+        };
         if (transport === 'mcpr') {
           const mcprInstanceId = parseMcprRemoteHostId(remoteHostId);
           if (!mcprInstanceId) {
@@ -2300,19 +2339,21 @@ export function getMaker(): Maker {
               `[MCPR_INSTANCE_NOT_READY] Invalid MCPRouter Worker target: ${remoteHostId}`,
             );
           }
-          return createMcprCodexTransport({
+          const codexTransport = createMcprCodexTransport({
             instanceId: mcprInstanceId,
             buildHeader: (egressEndpoint, signal) =>
               buildRemoteCodexBridgeHeader(mcprInstanceId, routeMaterial, egressEndpoint, signal),
             openStream: (_instanceId, bundleVersion, signal) =>
               openRemoteTunnel(remoteHostId, 'codex-appserver', { bundleVersion, signal }),
-            // 内置 Cindy Meka 在 MCPR 上同样按供给租约/型号/档位逐帧校验;租约 abort 会关闭
-            // 这条 transport。PSB 的控制通道释放逻辑不适用于 MCPRouter(按实例缓存,由流
-            // 自身 close / bundleRelease 收口),所以这里只接 mekaScope。
+            // 内置 Cindy Meka 在 MCPR 上按供给租约/型号/档位逐帧校验；租约 abort 会关闭
+            // 这条 transport。数据面 transport 进入终态且无替换接管时，同步释放缓存的
+            // `mode=cc-mgr` 控制通道，防止退出会话后滞留占住 MCPRouter 活动隧道。
             mekaScope: routeMaterial?.mekaLease,
             egress,
             logger: desktopMakerLogger,
+            onClosed: releaseControlChannelWhenHostVacant,
           });
+          return registerTunnelCodexHostTransport(codexTransport, 'mcpr transport released');
         }
         if (transport === 'psb') {
           // PSB 远程工作区:同一条 Codex app-server 字节协议,隧道换成 `psb:` 的
@@ -2340,30 +2381,9 @@ export function getMaker(): Maker {
             mekaScope: routeMaterial?.mekaLease,
             egress,
             logger: desktopMakerLogger,
-            // PSB 会话退休 / 重绑 / 停止时，数据面 transport 会 close；控制通道（`mode=cc-mgr`）
-            // 在 `mcpr-codex-capability` 里按 `psb:<sessionId>` 缓存，只有流自己 close 才会被
-            // 清掉。不在这里显式释放，就会留下一条没人认领的长连接（PSB 侧按会话统计活动隧道，
-            // 后续 stop / commit 类动作会被它牵住）。关闭假设：PSB 在会话停止时也会关该会话的
-            // 隧道，所以这里是幂等「先自己关」；服务端若已关，end 只是空操作。
-            onClosed: () => {
-              // The transport close subscribers run first. Keep the shared control channel
-              // if a replacement already owns this PSB tunnel identity.
-              if (!hasRemoteHostTransport(remoteHostId)) {
-                void releaseTunnelCodexControlChannel(remoteHostId);
-              }
-            },
+            onClosed: releaseControlChannelWhenHostVacant,
           });
-          // 统一登记（与 cc 同一张表，只是作用域按**隧道身份**）：会话结束 / 应用退出 /
-          // 归档删除都能释放它，诊断里也看得见。Codex transport 的 close 是幂等的，
-          // 关闭时自己注销，释放入口只负责兜底。
-          const registration = registerRemoteHostTransport(remoteHostId, async () => {
-            await codexTransport.close('psb transport released');
-          });
-          const unregisterOnClose = codexTransport.onClose(() => {
-            unregisterOnClose();
-            registration.unregister('transport-closed');
-          });
-          return codexTransport;
+          return registerTunnelCodexHostTransport(codexTransport, 'psb transport released');
         }
         const remoteHost = getRemoteSshPool().get(remoteHostId);
         if (!remoteHost) {
@@ -3316,7 +3336,7 @@ export function getMaker(): Maker {
             getPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir),
             _mcpProviders[companionToolAgentKind(createOpts.agentKind)] ?? []);
           // Transport registration can happen during startSession, before onStartSucceeded.
-          const mekaHostId = opts.remoteHostId && remoteSessionHostOwnsCwd(opts.remoteHostId) ? opts.remoteHostId : undefined;
+          const mekaHostId = resolveMekaRemoteHostTransportScope(createOpts);
           mekaRemoteTransportLifecycle.start(sessionId, mekaHostId, opts);
           if (preparedSkillLinksDir && !ranAsyncPostLinkPrep) {
             // Offer the skip-scan token only when no slow async preparation (Bot
@@ -3395,8 +3415,14 @@ export function getMaker(): Maker {
           }
         },
         onStartFailed: async ({ sessionId, options, stage, error, runtimeMayBeAlive }) => {
-          const mekaHostId = options.remoteHostId && remoteSessionHostOwnsCwd(options.remoteHostId) ? options.remoteHostId : undefined;
-          mekaRemoteTransportLifecycle.forget(sessionId, mekaHostId, options);
+          const mekaHostId = resolveMekaRemoteHostTransportScope(options);
+          try {
+            if (!runtimeMayBeAlive) {
+              await mekaRemoteTransportLifecycle.release(sessionId, mekaHostId, options, 'start-failed');
+            }
+          } finally {
+            mekaRemoteTransportLifecycle.forget(sessionId, mekaHostId, options);
+          }
           const pendingToken = pendingProjectSkillLinksTokens.get(options);
           if (pendingToken) {
             projectSkillLinksPrepHandoff.cancelPreparedScan(pendingToken);
@@ -3446,7 +3472,7 @@ export function getMaker(): Maker {
             rehydrateCloseSuppression.isSuppressed(sessionId),
           );
           clearUsagePricing(sessionId);
-          const mekaHostId = options.remoteHostId && remoteSessionHostOwnsCwd(options.remoteHostId) ? options.remoteHostId : undefined;
+          const mekaHostId = resolveMekaRemoteHostTransportScope(options);
           try {
             // Capture this runtime's transports before any disposer or await can register a replacement.
             await mekaRemoteTransportLifecycle.release(sessionId, mekaHostId, options, 'session-close');

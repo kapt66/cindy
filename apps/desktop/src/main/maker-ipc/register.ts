@@ -1019,6 +1019,7 @@ import {
   disposeRemoteCodexHostAfterRestart,
   getMakerIfReady,
   getPluginRegistry,
+  hasActiveRemoteHostLifecycle,
   isBotToolsetAvailable,
   listBotRuntimeMcpServers,
   preflightBotRuntimeResources,
@@ -1287,7 +1288,11 @@ import {
   installPsbWorkspaceReleasePorts,
   handleMekaPsbTerminalSessionStatus,
 } from '../maker-host/psb-workspace-session-release.js';
-import { releaseRemoteHostTransport } from '../maker-host/remoteTransportRegistry.js';
+import {
+  releaseMcprSessionTransportsIfUnused,
+  releaseRemoteHostTransport,
+} from '../maker-host/remoteTransportRegistry.js';
+import { releaseTunnelCodexControlChannel } from '../maker-host/mcpr-codex-capability.js';
 import { commitRemoteSessionRebindWithPorts } from '../localDb/contextRebuildPersistence.js';
 import { normalizeSessionContextWindowBoundsRoute, type SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
 import { readWorkflowProgressForSession } from '../workflow-progress/reader.js';
@@ -21351,6 +21356,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // by session id regardless, so an MCPRouter tunnel or SSH channel cannot
       // outlive its worker and block every later submit on the instance.
       await releaseRemoteTransport(sessionId, 'worker-close').catch(() => undefined);
+      const workerRemoteHostId = await readSessionRemoteHostIdCached(sessionId).catch(() => null);
+      await releaseMcprSessionTransportsIfUnused({
+        sessionId,
+        remoteHostId: workerRemoteHostId,
+        reason: 'worker-close',
+        hasLiveCodexHostLifecycle: hasActiveRemoteHostLifecycle,
+        listActiveRemoteSessions,
+        releaseControlChannel: releaseTunnelCodexControlChannel,
+      }).catch(() => undefined);
     },
     closeWorkerSessionIfIdle: async (sessionId, sendLockHeld = false) => {
       if (!sendLockHeld && sendToSessionLocks.has(sessionId)) return false;
@@ -24655,6 +24669,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       try {
         const remoteHostId = await readSessionRemoteHostIdCached(sessionId);
         await handleMekaPsbTerminalSessionStatus({ sessionId, remoteHostId }, status);
+        await releaseMcprSessionTransportsIfUnused({
+          sessionId,
+          remoteHostId,
+          reason: status === 'deleted' ? 'session-deleted' : 'session-archived',
+          hasLiveCodexHostLifecycle: hasActiveRemoteHostLifecycle,
+          listActiveRemoteSessions,
+          releaseControlChannel: releaseTunnelCodexControlChannel,
+        });
       } catch (error) {
         log.warn('psb terminal session cleanup skipped', {
           sessionId,

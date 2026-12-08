@@ -9,6 +9,7 @@ import {
   registerRemoteHostTransport,
   registerRemoteTransport,
   releaseAllRemoteTransports,
+  releaseMcprSessionTransportsIfUnused,
   releaseRemoteHostTransport,
   releaseRemoteTransport,
   resetRemoteTransportRegistryForTests,
@@ -200,5 +201,138 @@ describe('remote transport registry (host scope)', () => {
     await lifecycle.release(sessionId, hostId, replacementOptions, 'session-close');
     expect(replacementDispose).toHaveBeenCalledOnce();
     expect(replacementSessionDispose).toHaveBeenCalledOnce();
+  });
+
+  it('ref-counts concurrent Codex sessions sharing one mcpr host and releases only on the last close', async () => {
+    const lifecycle = createMekaRemoteTransportLifecycle();
+    const hostId = 'mcpr:instance-1';
+    const firstOpts = {};
+    const secondOpts = {};
+    const hostDispose = vi.fn(async () => undefined);
+
+    lifecycle.start('codex-a', hostId, firstOpts);
+    lifecycle.start('codex-b', hostId, secondOpts);
+    registerRemoteHostTransport(hostId, hostDispose);
+    expect(lifecycle.hasActiveHostLifecycle(hostId)).toBe(true);
+
+    // Closing the second-started session first must keep the shared transport alive for codex-a.
+    await lifecycle.release('codex-b', hostId, secondOpts, 'session-close');
+    lifecycle.forget('codex-b', hostId, secondOpts);
+    expect(hostDispose).not.toHaveBeenCalled();
+    expect(hasRemoteHostTransport(hostId)).toBe(true);
+    expect(lifecycle.hasActiveHostLifecycle(hostId)).toBe(true);
+
+    // Closing the remaining session releases the shared transport.
+    await lifecycle.release('codex-a', hostId, firstOpts, 'session-close');
+    lifecycle.forget('codex-a', hostId, firstOpts);
+    expect(hostDispose).toHaveBeenCalledOnce();
+    expect(hasRemoteHostTransport(hostId)).toBe(false);
+    expect(lifecycle.hasActiveHostLifecycle(hostId)).toBe(false);
+  });
+
+  it('releases MCPR session, host transport, and control channel when no other active Codex session remains', async () => {
+    const hostId = 'mcpr:instance-1';
+    const sessionDispose = vi.fn(async () => undefined);
+    const hostDispose = vi.fn(async () => undefined);
+    const releaseControl = vi.fn(async () => undefined);
+    registerRemoteTransport('session-codex', hostId, sessionDispose);
+    registerRemoteHostTransport(hostId, hostDispose);
+
+    // An active Claude session on the same MCPR instance does not use the Codex host transport.
+    const result = await releaseMcprSessionTransportsIfUnused({
+      sessionId: 'session-codex',
+      remoteHostId: hostId,
+      reason: 'session-archived',
+      hasLiveCodexHostLifecycle: () => false,
+      listActiveRemoteSessions: async () => [
+        { sessionId: 'session-claude', remoteHostId: hostId, agentKind: 'claude' },
+      ],
+      releaseControlChannel: releaseControl,
+    });
+
+    expect(result).toEqual({ sessionReleased: true, hostReleased: true });
+    expect(sessionDispose).toHaveBeenCalledOnce();
+    expect(hostDispose).toHaveBeenCalledOnce();
+    expect(releaseControl).toHaveBeenCalledWith(hostId);
+  });
+
+  it('preserves MCPR host transport when another active Codex session exists or starts during DB lookup', async () => {
+    const hostId = 'mcpr:instance-1';
+    const sessionDispose = vi.fn(async () => undefined);
+    const hostDispose = vi.fn(async () => undefined);
+    const releaseControl = vi.fn(async () => undefined);
+    registerRemoteTransport('session-1', hostId, sessionDispose);
+    registerRemoteHostTransport(hostId, hostDispose);
+
+    // Another active Codex session in DB blocks host release.
+    const keptByDb = await releaseMcprSessionTransportsIfUnused({
+      sessionId: 'session-1',
+      remoteHostId: hostId,
+      reason: 'session-archived',
+      hasLiveCodexHostLifecycle: () => false,
+      listActiveRemoteSessions: async () => [
+        { sessionId: 'session-2', remoteHostId: hostId, agentKind: 'codex' },
+      ],
+      releaseControlChannel: releaseControl,
+    });
+    expect(keptByDb).toEqual({ sessionReleased: true, hostReleased: false });
+    expect(sessionDispose).toHaveBeenCalledOnce();
+    expect(hostDispose).not.toHaveBeenCalled();
+    expect(releaseControl).not.toHaveBeenCalled();
+
+    // A live Codex lifecycle appearing while the DB query is in flight also blocks host release.
+    let live = false;
+    const keptByRace = await releaseMcprSessionTransportsIfUnused({
+      sessionId: 'session-2',
+      remoteHostId: hostId,
+      reason: 'session-deleted',
+      hasLiveCodexHostLifecycle: () => live,
+      listActiveRemoteSessions: async () => {
+        live = true;
+        return [];
+      },
+      releaseControlChannel: releaseControl,
+    });
+    expect(keptByRace).toEqual({ sessionReleased: false, hostReleased: false });
+    expect(hostDispose).not.toHaveBeenCalled();
+    expect(releaseControl).not.toHaveBeenCalled();
+
+    // Non-mcpr targets are ignored cleanly.
+    const ignored = await releaseMcprSessionTransportsIfUnused({
+      sessionId: 'psb-session',
+      remoteHostId: 'psb:s1',
+      reason: 'session-archived',
+      hasLiveCodexHostLifecycle: () => false,
+      listActiveRemoteSessions: async () => [],
+      releaseControlChannel: releaseControl,
+    });
+    expect(ignored).toEqual({ sessionReleased: false, hostReleased: false });
+  });
+
+  it('fails safe without closing the MCPR host transport if active-session lookup throws', async () => {
+    const hostId = 'mcpr:instance-1';
+    const hostDispose = vi.fn(async () => undefined);
+    const releaseControl = vi.fn(async () => undefined);
+    const warnings: Array<{ message: string; details?: Record<string, unknown> }> = [];
+    setRemoteTransportLogger({
+      warn: (message, details) => warnings.push({ message, details }),
+    });
+    registerRemoteHostTransport(hostId, hostDispose);
+
+    const result = await releaseMcprSessionTransportsIfUnused({
+      sessionId: 'session-1',
+      remoteHostId: hostId,
+      reason: 'worker-close',
+      hasLiveCodexHostLifecycle: () => false,
+      listActiveRemoteSessions: async () => {
+        throw new Error('db unavailable');
+      },
+      releaseControlChannel: releaseControl,
+    });
+
+    expect(result).toEqual({ sessionReleased: false, hostReleased: false });
+    expect(hostDispose).not.toHaveBeenCalled();
+    expect(releaseControl).not.toHaveBeenCalled();
+    expect(warnings[0]?.message).toBe('mcpr active remote session check failed; skipping host transport release');
   });
 });

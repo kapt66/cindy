@@ -404,7 +404,11 @@ daemon 的原文是
   不再在 MCPR 命名的实现文件里写死前缀；MCPR 与 PSB 共用的客户端（pi / codex）因此不会把
   失败指向另一套系统。
 - **隧道登记**：两种作用域同表（`remoteTransportRegistry`）——cc / pi 按 Maker 会话登记，
-  `psb:` Codex app-server 按隧道身份登记；会话结束 / 应用退出 / agent close 都走单一释放入口。
+  `mcpr:` 与 `psb:` 的 Codex app-server 均按隧道身份登记（`registerRemoteHostTransport`）并按
+  活跃 Codex 运行态做主机级引用计数；当同一隧道身份上的最后一条 Codex 会话关闭 / 启动失败 /
+  归档删除 / worker 回收，以及账号边界 / 应用退出时，统一释放数据面 `codex-appserver` 隧道与
+  缓存的 `mode=cc-mgr` 控制通道（`releaseTunnelCodexControlChannel` /
+  `releaseAllTunnelCodexControlChannels`），不再让空闲 MCPR Codex 隧道长期滞留占用远端实例。
 - **cwd 判定只有一处**：`remoteSessionHostOwnsCwd`（能力表）。不要再写第二个分类器（例如
   `parsePsbRemoteHostId`）判 cwd —— 畸形 `psb:` 在分类器里仍是 psb，但在解析器里是 null，
   曾把虚拟路径下发到远端（2026-11-26 实报）。

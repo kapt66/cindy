@@ -17,6 +17,8 @@
  * worker archive) releases it through the same single-shot entry point.
  */
 
+import { classifyRemoteSessionTransport } from './remote-session-routing.js';
+
 export interface RemoteTransportEntry {
   token: number;
   hostId: string;
@@ -63,10 +65,12 @@ const transports = new Map<string, RemoteTransportEntry>();
 /**
  * 隧道身份 → transport。
  *
- * 为什么需要这一档：`psb:` 的 Codex app-server 连接按**隧道身份**（`psb:<PSB sessionId>`）
- * 复用，而不是按 Maker 会话——Maker 会话可以在同一个 PSB 会话上重建 runtime，但那条长连接
- * 只有一条。它同样会「会话退休但不经过 agent close」地泄漏，而 PSB 侧按会话统计活动隧道
- * （泄漏会让 stop / commit 类动作被牵住），所以两种作用域都必须有登记与释放入口。
+ * 为什么需要这一档：`psb:` 与 `mcpr:` 的 Codex app-server 连接都按**隧道身份**
+ * （`psb:<PSB sessionId>` / `mcpr:<instanceId>`）复用，而不是按单个 Maker 会话——同一隧道
+ * 身份上可以先后重建 runtime，也可以并发挂载多条 Codex 会话，但那条长连接只有一条。它同样会
+ * 「会话退休但不经过 agent close」地泄漏，导致服务端持续统计活动隧道（PSB 牵住 stop / commit，
+ * MCPRouter 牵住 submit 并在 runtime 切换时阻塞新的 `mode=cc-mgr` 隧道），所以两种作用域都
+ * 必须有统一登记与释放入口。
  */
 const hostTransports = new Map<string, RemoteTransportEntry>();
 let nextRegistrationToken = 0;
@@ -199,7 +203,7 @@ export function listRemoteHostTransports(): RemoteHostTransportSnapshot[] {
 }
 
 /**
- * Release the transport owned by a tunnel host identity (`psb:<sessionId>`).
+ * Release the transport owned by a tunnel host identity (`psb:<sessionId>` / `mcpr:<instanceId>`).
  *
  * 与 `releaseRemoteTransport` 同一单次语义：先移除条目再 dispose，因此 agent close、
  * 会话结束释放、应用退出三条路径都调它时只有第一条真正干活。
@@ -264,36 +268,134 @@ function detachMekaRemoteTransport(
   };
 }
 
-/** Maker reuses task IDs, but gives each runtime its own startup options object. */
+/**
+ * Maker reuses task IDs, but gives each runtime its own startup options object.
+ *
+ * Host-scoped transports (`mcpr:` / `psb:` Codex app-server) can be shared by
+ * multiple concurrent runtimes (or overlap briefly during a runtime rebuild), so
+ * host ownership is reference-counted by live runtime options rather than a
+ * single latest-writer slot: closing one Codex session keeps the shared tunnel
+ * open while another Codex runtime still uses that host, and closing the last
+ * one releases it synchronously before any await.
+ */
 export function createMekaRemoteTransportLifecycle() {
   const latestSessionLifecycleOptions = new Map<string, object>();
-  const latestHostLifecycleOptions = new Map<string, object>();
+  const activeHostLifecycleOptions = new Map<string, Set<object>>();
+  const retiredHostLifecycleOptions = new WeakSet<object>();
+
+  const removeHostOption = (hostId: string, options: object): boolean => {
+    const active = activeHostLifecycleOptions.get(hostId);
+    if (!active) return false;
+    const removed = active.delete(options);
+    if (active.size === 0) activeHostLifecycleOptions.delete(hostId);
+    return removed;
+  };
 
   return {
     start(sessionId: string, hostId: string | undefined, options: object): void {
       latestSessionLifecycleOptions.set(sessionId, options);
-      if (hostId !== undefined) latestHostLifecycleOptions.set(hostId, options);
+      if (hostId !== undefined) {
+        let active = activeHostLifecycleOptions.get(hostId);
+        if (!active) {
+          active = new Set<object>();
+          activeHostLifecycleOptions.set(hostId, active);
+        }
+        active.add(options);
+      }
+    },
+    hasActiveHostLifecycle(hostId: string): boolean {
+      const active = activeHostLifecycleOptions.get(hostId);
+      return active !== undefined && active.size > 0;
     },
     forget(sessionId: string, hostId: string | undefined, options: object): void {
       if (latestSessionLifecycleOptions.get(sessionId) === options) latestSessionLifecycleOptions.delete(sessionId);
-      if (hostId !== undefined && latestHostLifecycleOptions.get(hostId) === options) {
-        latestHostLifecycleOptions.delete(hostId);
+      if (hostId !== undefined) {
+        removeHostOption(hostId, options);
+        retiredHostLifecycleOptions.add(options);
       }
     },
     async release(sessionId: string, hostId: string | undefined, options: object, reason: string): Promise<void> {
       const sessionOptions = latestSessionLifecycleOptions.get(sessionId);
-      const hostOptions = hostId === undefined ? undefined : latestHostLifecycleOptions.get(hostId);
       const releaseSession = sessionOptions === undefined || sessionOptions === options
         ? detachMekaRemoteTransport(transports, sessionId, reason)
         : undefined;
-      const releaseHost = hostId !== undefined && (hostOptions === undefined || hostOptions === options)
-        ? detachMekaRemoteTransport(hostTransports, hostId, reason)
-        : undefined;
+      let releaseHost: (() => Promise<boolean>) | undefined;
+      if (hostId !== undefined) {
+        const active = activeHostLifecycleOptions.get(hostId);
+        if (active) {
+          if (active.has(options)) {
+            removeHostOption(hostId, options);
+            if (!activeHostLifecycleOptions.has(hostId)) {
+              releaseHost = detachMekaRemoteTransport(hostTransports, hostId, reason);
+            }
+          }
+        } else if (!retiredHostLifecycleOptions.has(options)) {
+          releaseHost = detachMekaRemoteTransport(hostTransports, hostId, reason);
+        }
+        retiredHostLifecycleOptions.add(options);
+      }
       // Capture both generations before yielding or calling a disposer that can register again.
       await releaseSession?.();
       await releaseHost?.();
     },
   };
+}
+
+/**
+ * 终端状态 / worker 回收时收口一条 MCPRouter 会话的远端隧道：
+ *  1. 总是释放按会话登记的隧道（`cc-mgr` / `pi`）；
+ *  2. 仅当同一 `mcpr:<instanceId>` 上已无其它活跃 Codex 会话（内存运行态与持久化活动会话均为空）
+ *     时，释放共享的 Codex app-server 隧道及其缓存控制通道。
+ */
+export async function releaseMcprSessionTransportsIfUnused(input: {
+  sessionId: string;
+  remoteHostId: string | null | undefined;
+  reason: string;
+  hasLiveCodexHostLifecycle: (hostId: string) => boolean;
+  listActiveRemoteSessions: () => Promise<
+    ReadonlyArray<{ sessionId: string; remoteHostId: string | null; agentKind?: string | null }>
+  >;
+  releaseControlChannel: (hostId: string) => Promise<void>;
+}): Promise<{ sessionReleased: boolean; hostReleased: boolean }> {
+  const hostId = input.remoteHostId?.trim();
+  if (!hostId || classifyRemoteSessionTransport(hostId) !== 'mcpr') {
+    return { sessionReleased: false, hostReleased: false };
+  }
+  const sessionReleased = await releaseRemoteTransport(input.sessionId, input.reason);
+  if (input.hasLiveCodexHostLifecycle(hostId)) {
+    return { sessionReleased, hostReleased: false };
+  }
+  let otherActiveCodex = false;
+  try {
+    const active = await input.listActiveRemoteSessions();
+    otherActiveCodex = active.some(
+      (row) =>
+        row.sessionId !== input.sessionId
+        && row.remoteHostId === hostId
+        && row.agentKind === 'codex',
+    );
+  } catch (error) {
+    logger?.warn('mcpr active remote session check failed; skipping host transport release', {
+      sessionId: input.sessionId,
+      hostId,
+      reason: input.reason,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { sessionReleased, hostReleased: false };
+  }
+  if (otherActiveCodex || input.hasLiveCodexHostLifecycle(hostId)) {
+    return { sessionReleased, hostReleased: false };
+  }
+  const hostReleased = await releaseRemoteHostTransport(hostId, input.reason);
+  await input.releaseControlChannel(hostId).catch((error) => {
+    logger?.warn('mcpr codex control channel release failed', {
+      sessionId: input.sessionId,
+      hostId,
+      reason: input.reason,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+  return { sessionReleased, hostReleased };
 }
 
 export function resetRemoteTransportRegistryForTests(): void {

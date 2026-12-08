@@ -243,6 +243,17 @@ export async function releaseTunnelCodexControlChannel(remoteHostId: string): Pr
 }
 
 /**
+ * 应用退出 / 账号边界：释放所有仍缓存在进程内的远端 Codex 控制通道（含仅通过
+ * capability 探针打开、尚未创建数据面 transport 的 `mcpr:` 通道）。
+ */
+export async function releaseAllTunnelCodexControlChannels(): Promise<number> {
+  const hostIds = [...channels.keys()];
+  if (hostIds.length === 0) return 0;
+  await Promise.allSettled(hostIds.map((hostId) => releaseTunnelCodexControlChannel(hostId)));
+  return hostIds.length;
+}
+
+/**
  * Verify the exact remote capability runtime before a workflow reports a tunnel-hosted Codex
  * target as ready. The hello handshake enforces protocol/bundle compatibility and capability
  * MCP presence.

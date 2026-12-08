@@ -93,6 +93,7 @@ import {
 } from './localDb/ipc/sessions';
 import { tryGetDbClient } from './localDb/client/current';
 import { releaseAllRemoteTransports } from './maker-host/remoteTransportRegistry';
+import { releaseAllTunnelCodexControlChannels } from './maker-host/mcpr-codex-capability';
 import {
   releaseActivePsbWorkspacesForQuit,
   retryPendingWorkspaceReleases,
@@ -2763,6 +2764,11 @@ onQuit('psb-workspace-session-end-release', async () => {
   } catch (error) {
     warn('release-transports', error);
   }
+  try {
+    await releaseAllTunnelCodexControlChannels();
+  } catch (error) {
+    warn('release-codex-control-channels', error);
+  }
 }, 'async');
 
 /**
@@ -3350,6 +3356,16 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
         const shutdownReport = maker
           ? await maker.shutdown({ reason: 'account-boundary' })
           : undefined;
+        try {
+          await releaseAllRemoteTransports('account-boundary');
+        } catch (err) {
+          authBoundaryLog.warn(`releaseAllRemoteTransports on ${reason} failed (non-fatal):`, err);
+        }
+        try {
+          await releaseAllTunnelCodexControlChannels();
+        } catch (err) {
+          authBoundaryLog.warn(`releaseAllTunnelCodexControlChannels on ${reason} failed (non-fatal):`, err);
+        }
         // A PI session whose detach threw may still have a live process, and that
         // process owns durable children holding BYOM credentials this account
         // cannot revoke. Recorded now, acted on after the sweep — the sweep is

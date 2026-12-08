@@ -629,16 +629,21 @@ export function setTerminalSessionStatusObserver(
  * localDb 不判前缀（与上面的终态 observer 同一分工）。
  */
 export async function listActiveRemoteSessions(): Promise<
-  Array<{ sessionId: string; remoteHostId: string | null }>
+  Array<{ sessionId: string; remoteHostId: string | null; agentKind: string | null }>
 > {
   const rows = await getDbClient()
     .drizzle
-    .select({ sessionId: sessions.id, remoteHostId: sessions.remoteHostId })
+    .select({
+      sessionId: sessions.id,
+      remoteHostId: sessions.remoteHostId,
+      agentKind: sessions.agentKind,
+    })
     .from(sessions)
     .where(and(eq(sessions.status, 'active'), isNotNull(sessions.remoteHostId)));
   return rows.map((row) => ({
     sessionId: row.sessionId,
     remoteHostId: row.remoteHostId ?? null,
+    agentKind: row.agentKind ?? null,
   }));
 }
 
