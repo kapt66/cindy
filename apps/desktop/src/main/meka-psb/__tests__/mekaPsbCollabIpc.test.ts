@@ -20,7 +20,7 @@ const localInfo = (psbSessionId: string) => ({ psbSessionId, isLocalNative: true
 const uninitialized = () => Response.json({ error: { details: { code: 'COLLAB_SESSION_UNINITIALIZED' } } }, { status: 404 });
 
 function fixture(handler?: typeof fetch, resolveLocalSessionInfo: MekaPsbCollabIpcPorts['resolveLocalSessionInfo'] =
-  async id => remoteInfo(id), stream?: typeof fetch) {
+  async id => remoteInfo(id), stream?: typeof fetch, findLocalSessionIds?: MekaPsbCollabIpcPorts['findLocalSessionIds']) {
   vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
   vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main');
   const frame = { url: 'http://localhost:5173/index.html', parent: null, send: vi.fn() };
@@ -55,6 +55,7 @@ function fixture(handler?: typeof fetch, resolveLocalSessionInfo: MekaPsbCollabI
     assertCurrent();
     return { mode: 'group', executorRoleName: 'AI' };
   });
+  const syncLocalAccessMode = vi.fn<MekaPsbCollabIpcPorts['syncLocalAccessMode']>(async (_id, _mode, assertCurrent) => assertCurrent());
   const stop = registerMekaPsbCollabIpc({
     ipc: { handle: (channel, callback) => { handlers.set(channel, callback); }, removeHandler: channel => { handlers.delete(channel); } },
     getMainWindow: () => main,
@@ -63,12 +64,12 @@ function fixture(handler?: typeof fetch, resolveLocalSessionInfo: MekaPsbCollabI
     getPsbOrigin: () => origin,
     isOwnerTransitioning: () => locked,
     subscribeScopeChange: fn => { listeners.add(fn); return () => { listeners.delete(fn); }; },
-    resolveLocalSessionInfo, readDiscussionState,
+    resolveLocalSessionInfo, readDiscussionState, syncLocalAccessMode, findLocalSessionIds,
     tokens: { getToken: async () => 'fixture-jwt', invalidate() {} }, fetch,
   });
   stopAll.push(stop);
   return { call: (channel: string, ...args: unknown[]) => handlers.get(channel)!(event, generation, ...args),
-    event, frame, listeners, handlers, fetch, stop, readDiscussionState,
+    event, frame, listeners, handlers, fetch, stop, readDiscussionState, syncLocalAccessMode,
     currentSignal: () => requestSignal, switchOwner() {
       generation++;
       for (const listener of [...listeners]) listener();
@@ -82,11 +83,11 @@ it('projects the PSB API into the renderer collaboration and inbox contracts', a
   const test = fixture();
   await expect(test.call(channels.listPeople)).resolves.toEqual([{ id: '2', name: 'Lin', email: 'lin@example.invalid' }]);
   await expect(test.call(channels.listPeople, 'lin')).resolves.toHaveLength(1);
-  const state = { collabState: 'initialized', mode: 'group', aiRoleName: 'AI', sessionOwnerId: '2', members: [{ id: '2', name: 'Lin', email: 'lin@example.invalid' }] };
-  await expect(test.call(channels.getSession, 'task')).resolves.toEqual({ ...state, inviteLink: null, inviteLinkEnabled: false });
+  const state = { collabState: 'initialized', isOwner: false, mode: 'group', aiRoleName: 'AI', sessionOwnerId: '2', members: [{ id: '2', name: 'Lin', email: 'lin@example.invalid' }] };
+  await expect(test.call(channels.getSession, 'task')).resolves.toEqual({ ...state, accessMode: 'off', inviteLink: null, inviteLinkEnabled: false });
   const inviteUrl = origin + '/collab/join#token=fixture';
   await expect(test.call(channels.setInviteLink, 'task', true)).resolves.toBe(inviteUrl);
-  await expect(test.call(channels.getSession, 'task')).resolves.toEqual({ ...state, inviteLink: inviteUrl, inviteLinkEnabled: true });
+  await expect(test.call(channels.getSession, 'task')).resolves.toEqual({ ...state, accessMode: 'exclusive', inviteLink: inviteUrl, inviteLinkEnabled: true });
   await expect(test.call(channels.setInviteLink, 'task', false)).resolves.toBeNull();
   await expect(test.call(channels.invite, 'task', ['2'])).resolves.toBeUndefined();
   await expect(test.call(channels.removeCollaborator, 'task', '2')).resolves.toBeUndefined();
@@ -104,10 +105,78 @@ it.each([true, false])('projects a native uninitialized session without mutating
   const test = fixture(async url => String(url).endsWith('/pending') ? Response.json({ data: [] }) :
     typed ? uninitialized() : new Response(null, { status: 404 }), async id => localInfo(id));
   await expect(test.call(channels.getSession, 'task')).resolves.toEqual({
-    collabState: 'uninitialized', mode: 'group', aiRoleName: 'AI', members: [], inviteLink: null, inviteLinkEnabled: false,
+    collabState: 'uninitialized', accessMode: 'off', isOwner: true, mode: 'group', aiRoleName: 'AI', members: [], inviteLink: null, inviteLinkEnabled: false,
   });
   expect(test.fetch.mock.calls.filter(([url]) => new URL(String(url)).pathname.startsWith('/api/collab/sessions/')))
     .toEqual([[new URL(origin + '/api/collab/sessions/task'), expect.objectContaining({ method: 'GET' })]]);
+});
+
+it('registers the first enabled access mode before inviting and mirrors the result', async () => {
+  const steps: string[] = [];
+  const test = fixture(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/pending')) return Response.json({ data: [] });
+    if (init?.method === 'GET') { steps.push('read'); return uninitialized(); }
+    if (path.endsWith('/register')) {
+      expect(JSON.parse(String(init?.body))).toEqual({ sessionTitle: 'Local title', accessMode: 'free' });
+      steps.push('register');
+      return Response.json({ data: { sessionId: 'task', accessMode: 'free' } });
+    }
+    expect(path).toMatch(/\/invites$/);
+    expect(JSON.parse(String(init?.body))).toEqual({ userIds: [2], sessionTitle: 'Local title' });
+    steps.push('invite');
+    return Response.json({ data: [{ ...invite, userId: 2 }] });
+  }, async id => localInfo(id));
+  test.syncLocalAccessMode.mockImplementation(async (_id, mode, assertCurrent) => {
+    assertCurrent();
+    expect(mode).toBe('free');
+    steps.push('mirror');
+  });
+  await expect(test.call(channels.invite, 'task', ['2'], { enableAccessMode: 'free' })).resolves.toBeUndefined();
+  expect(steps).toEqual(['read', 'register', 'mirror', 'invite']);
+  expect(test.frame.send).toHaveBeenCalledWith(channels.sessionUpdated, {
+    sessionId: 'task', accessMode: 'free', reason: 'access_changed', dataOwnerId: 'owner-1', ownerGeneration: 1,
+  });
+});
+
+it('projects PSB summaries onto local IDs and publishes successful access and leave changes', async () => {
+  const test = fixture(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/pending')) return Response.json({ data: [] });
+    if (path.endsWith('/summary')) {
+      expect(JSON.parse(String(init?.body))).toEqual({ sessionIds: ['psb-task'] });
+      return Response.json({ data: { items: { 'psb-task': { accessMode: 'free', memberCount: 2 } } } });
+    }
+    if (path.endsWith('/leave')) return Response.json({ data: { sessionId: 'psb-task', ok: true } });
+    if (path.endsWith('/access-mode')) {
+      expect(JSON.parse(String(init?.body))).toEqual({ accessMode: 'off' });
+      return Response.json({ data: { sessionId: 'psb-task', accessMode: 'off' } });
+    }
+    return Response.json({ data: { sessionId: 'psb-task', accessMode: 'free', isOwner: true, collaborators: [2], linkJoinEnabled: false } });
+  }, async () => remoteInfo('psb-task'));
+  await expect(test.call(channels.getSessionsSummary, ['local-task', 'local-task'])).resolves.toEqual({
+    'local-task': { accessMode: 'free', memberCount: 2 },
+  });
+  await expect(test.call(channels.setAccessMode, 'local-task', 'off')).resolves.toBeUndefined();
+  await expect(test.call(channels.leaveSession, 'local-task')).resolves.toBeUndefined();
+  expect(test.syncLocalAccessMode.mock.calls.map(([id, mode]) => [id, mode])).toEqual([['local-task', 'off'], ['local-task', 'off']]);
+  expect(test.frame.send.mock.calls.filter(([channel]) => channel === channels.sessionUpdated).map(([, data]) => data)).toEqual([
+    { sessionId: 'local-task', accessMode: 'off', reason: 'access_changed', dataOwnerId: 'owner-1', ownerGeneration: 1 },
+    { sessionId: 'local-task', reason: 'left', dataOwnerId: 'owner-1', ownerGeneration: 1 },
+  ]);
+});
+
+it('mirrors an SSE access change only for local rows still bound to the PSB session', async () => {
+  const stream = vi.fn<typeof fetch>().mockImplementationOnce(async () => new Response(
+    'event: session.access_changed\ndata: {"sessionId":"psb-task","accessMode":"off","memberCount":1}\n\n',
+    { headers: { 'Content-Type': 'text/event-stream' } },
+  ));
+  const test = fixture(undefined, async id => remoteInfo(id === 'current' ? 'psb-task' : 'rebound'), stream,
+    async () => ['current', 'stale']);
+  await vi.waitFor(() => expect(test.frame.send).toHaveBeenCalledWith(channels.sessionUpdated, {
+    sessionId: 'current', accessMode: 'off', reason: 'access_changed', memberCount: 1, dataOwnerId: 'owner-1', ownerGeneration: 1,
+  }));
+  expect(test.syncLocalAccessMode.mock.calls.map(([id, mode]) => [id, mode])).toEqual([['current', 'off']]);
 });
 
 it.each([channels.invite, channels.setInviteLink])('registers on first native write through %s and retries with DB metadata', async channel => {
@@ -256,7 +325,7 @@ it('uses the current PSB binding for collaboration and keeps discussion on the l
     ['PATCH', '/api/collab/sessions/remote-after-rebind/invite-link'],
     ['GET', '/api/collab/sessions/remote-after-rebind'],
   ]);
-  expect(resolveLocalSessionInfo).toHaveBeenCalledTimes(18);
+  expect(new Set(resolveLocalSessionInfo.mock.calls.map(([id]) => id))).toEqual(new Set(['local-task']));
   expect(resolveLocalSessionInfo).toHaveBeenLastCalledWith('local-task', expect.any(Function));
   expect(test.readDiscussionState).toHaveBeenCalledTimes(2);
   expect(test.readDiscussionState.mock.calls.map(([id]) => id)).toEqual(['local-task', 'local-task']);

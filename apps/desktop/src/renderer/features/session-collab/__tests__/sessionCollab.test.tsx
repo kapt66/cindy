@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SETTINGS_DIVIDER } from '@/components/ui/settings-rows';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { SplitPaneFocusContext } from '@/features/cc-agent/splitPaneFocus';
 import {
   SessionCollabClientContext,
@@ -13,6 +14,7 @@ import {
 import { SessionCollabHeaderActions } from '../SessionCollabHeaderActions';
 import { SessionCollabInviteInbox, type SessionCollabInvite } from '../SessionCollabInviteConfirmDialog';
 import { HumanChatBubble } from '../HumanChatBubble';
+import { useCollabViewPrefs } from '../collabViewPrefs';
 
 const locale = vi.hoisted(() => ({ language: 'en' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: locale,
@@ -45,6 +47,80 @@ function RegisterTarget({ target }: { target: SessionCollabActionTarget }) {
   useRegisterSessionCollabTarget(target);
   return null;
 }
+
+it('synchronizes layout and split ratio across components and stores them per session', () => {
+  function Preference({ id }: { id: string }) {
+    const { layout, setLayout, splitRatio, setSplitRatio } = useCollabViewPrefs(id);
+    return <button onClick={() => { setLayout('dual'); setSplitRatio(0.7); }}>{layout}:{splitRatio}</button>;
+  }
+  render(<><Preference id="prefs-one" /><Preference id="prefs-one" /><Preference id="prefs-other" /></>);
+  fireEvent.click(screen.getAllByRole('button', { name: 'single:0.62' })[0]);
+  expect(screen.getAllByRole('button', { name: 'dual:0.7' })).toHaveLength(2);
+  expect(screen.getByRole('button', { name: 'single:0.62' })).toBeTruthy();
+  expect(JSON.parse(window.localStorage.getItem('cindy.collab-view:"prefs-one"')!)).toEqual({ layout: 'dual', splitRatio: 0.7 });
+});
+
+it('requires a second confirmation before pausing collaboration and returns to a single AI pane', async () => {
+  const client = { ...clientFixture(), setAccessMode: vi.fn(async () => {}) };
+  client.getSession.mockResolvedValue({ accessMode: 'free', isOwner: true, mode: 'group', aiRoleName: 'Atlas',
+    members: people, sessionOwnerId: '1', inviteLink: null, inviteLinkEnabled: true });
+  render(<ConfirmDialogProvider><SessionCollabClientContext.Provider value={client}>
+    <SessionCollabHeaderActions sessionId="pause-test" />
+  </SessionCollabClientContext.Provider></ConfirmDialogProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Collaboration settings' }));
+  fireEvent.click(await screen.findByRole('radio', { name: 'Dual pane' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'Off' }));
+  const confirm = await screen.findByRole('alertdialog');
+  expect(confirm.textContent).toContain('revokes invitation links');
+  expect(client.setAccessMode).not.toHaveBeenCalled();
+  fireEvent.click(within(confirm).getByRole('button', { name: 'Turn off collaboration' }));
+  await screen.findByText('Turn on collaboration to use team chat and the dual-pane view');
+  expect(client.setAccessMode).toHaveBeenCalledExactlyOnceWith('pause-test', 'off');
+  expect(screen.queryByRole('radio', { name: 'Dual pane' })).toBeNull();
+  expect(screen.getByText('Lee')).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Remove collaborator Lee' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('locks discussion mode for an exclusive collaborator while allowing their local layout to change', async () => {
+  const client = clientFixture();
+  client.getSession.mockResolvedValue({ accessMode: 'exclusive', isOwner: false, mode: 'agent', aiRoleName: 'Atlas',
+    members: people, sessionOwnerId: '1', inviteLink: null, inviteLinkEnabled: false });
+  render(<SessionCollabClientContext.Provider value={client}>
+    <SessionCollabHeaderActions sessionId="exclusive-layout" />
+  </SessionCollabClientContext.Provider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Collaboration settings' }));
+  const teamChat = await screen.findByRole('radio', { name: 'Team chat' });
+  expect(teamChat.matches(':disabled')).toBe(true);
+  fireEvent.click(teamChat);
+  expect(client.setMode).not.toHaveBeenCalled();
+  const dual = screen.getByRole<HTMLInputElement>('radio', { name: 'Dual pane' });
+  expect(dual.matches(':disabled')).toBe(false);
+  fireEvent.click(dual);
+  expect(dual.checked).toBe(true);
+  expect(screen.queryByRole('radio', { name: 'Team chat' })).toBeNull();
+  fireEvent.click(screen.getByRole('radio', { name: 'Single pane' }));
+  expect(screen.getByRole('radio', { name: 'Team chat' }).matches(':disabled')).toBe(true);
+});
+
+it.each(['invite', 'link'] as const)('turns on the selected access mode when submitting an off-state %s', async kind => {
+  const client = clientFixture();
+  client.getSession.mockResolvedValue({ accessMode: 'off', isOwner: true, mode: 'agent', aiRoleName: 'Atlas',
+    members: [], inviteLink: null, inviteLinkEnabled: false });
+  render(<SessionCollabClientContext.Provider value={client}><SessionCollabHeaderActions sessionId="off-invite" /></SessionCollabClientContext.Provider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Invite people' }));
+  const selection = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Enable collaboration' });
+  expect(selection.value).toBe('exclusive');
+  if (kind === 'invite') {
+    fireEvent.change(selection, { target: { value: 'free' } });
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Cass/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Send invitations/ }));
+    await waitFor(() => expect(client.invite).toHaveBeenCalledExactlyOnceWith('off-invite', ['1'], { enableAccessMode: 'free' }));
+  } else {
+    fireEvent.click(screen.getByRole('switch', { name: 'Allow joining by link' }));
+    await screen.findByRole('button', { name: 'Copy invitation link' });
+    expect(client.setInviteLink).toHaveBeenCalledExactlyOnceWith('off-invite', true, { enableAccessMode: 'exclusive' });
+  }
+});
 
 it.each(['scrim', 'close button'] as const)('closes the settings drawer from the %s', async dismissal => {
   const { settings, drawer } = openSettingsDrawer();

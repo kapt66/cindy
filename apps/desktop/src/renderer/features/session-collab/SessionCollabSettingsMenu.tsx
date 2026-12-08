@@ -1,6 +1,7 @@
-import { useCallback, useContext } from 'react';
+import { useCallback, useContext, useId } from 'react';
 import { Bot, Link2, Sparkles, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   SETTINGS_DIVIDER,
   SETTINGS_HINT,
@@ -11,8 +12,9 @@ import {
   SettingsSection,
 } from '@/components/ui/settings-rows';
 import { cn } from '@/lib/utils';
-import { SessionCollabDiscussionContext } from './SessionCollabHostProvider';
-import { type SessionCollabClient, type SessionCollabState, useCollabAction, useCollabRead, useSessionCollabState } from './sessionCollab';
+import { SessionCollabDiscussionContext, useSessionCollabAccess } from './SessionCollabHostProvider';
+import { type CollabAccessMode, type SessionCollabClient, type SessionCollabState, useCollabAction, useCollabRead, useSessionCollabState } from './sessionCollab';
+import { useCollabViewPrefs } from './collabViewPrefs';
 import { useCollabText } from './useCollabText';
 
 export interface SessionCollabSettingsMenuProps {
@@ -34,20 +36,30 @@ export function SessionCollabSettingsMenu({
   onOpenInvite,
 }: SessionCollabSettingsMenuProps) {
   const text = useCollabText();
+  const id = useId();
+  const confirmation = useOptionalConfirmDialog();
+  const access = useSessionCollabAccess(sessionId);
+  const { layout, setLayout } = useCollabViewPrefs(sessionId);
   const discussion = useContext(SessionCollabDiscussionContext);
   const session = useSessionCollabState(client, sessionId);
   const modeRead = useCollabRead(useCallback(async () => discussion?.getMode(sessionId), [discussion, sessionId]));
   const modeWrite = useCollabAction();
   const refresh = useCollabAction();
   const remove = useCollabAction();
+  const accessWrite = useCollabAction();
   const state = session.value;
+  const accessMode = state?.accessMode === undefined && !client.setAccessMode ? undefined
+    : access.available ? access.accessMode : state?.accessMode;
+  const paused = accessMode === 'off';
+  const canManage = !readOnly && (access.isOwner ?? state?.isOwner) !== false;
+  const modeLocked = readOnly || paused || (accessMode === 'exclusive' && !canManage);
   const mode = discussion ? modeRead.value : state;
   const modeUnavailable = discussion ? modeRead.failed : session.failed;
   const detailsError = session.errorCode ?? refresh.errorCode;
   const refreshDetails = () => refresh.run(() => client.getSession(sessionId), session.setValue);
 
   function setMode(next: SessionCollabState['mode']) {
-    if (readOnly) return;
+    if (modeLocked) return;
     if (discussion) {
       void modeWrite.run(() => discussion.setMode(sessionId, next), receipt => {
         modeRead.setValue(receipt);
@@ -58,12 +70,45 @@ export function SessionCollabSettingsMenu({
     }
   }
 
+  function setAccessMode(next: CollabAccessMode) {
+    if (!canManage || !state || !client.setAccessMode || next === accessMode) return;
+    void accessWrite.run(async () => {
+      if (next === 'off' && (!confirmation || !await confirmation.confirm({
+        title: text('closeAccessTitle'), description: text('closeAccessDescription'),
+        confirmText: text('closeAccess'), cancelText: text('cancel'), confirmVariant: 'destructive',
+      }))) return false;
+      await client.setAccessMode!(sessionId, next);
+      return true;
+    }, changed => {
+      if (!changed) return;
+      if (next === 'off') setLayout('single');
+      session.setValue(current => current && { ...current, accessMode: next,
+        ...(next === 'off' && { mode: 'agent', inviteLink: null, inviteLinkEnabled: false }) });
+      access.refresh();
+    });
+  }
+
   return (
     <div className="flex flex-col gap-5">
-      {mode ? (
-        <SettingsSection title={text('mode')}>
+      {accessMode !== undefined && <SettingsSection title={text('access')}>
+        <SettingsCard>
+          {(['off', 'exclusive', 'free'] as const).map(option => <SettingsRow key={option} title={text(option)} hint={text(`${option}Hint`)}
+            trailing={<input type="radio" name={`${id}-access`} aria-label={text(option)} checked={accessMode === option}
+              disabled={!canManage || !client.setAccessMode || accessWrite.busy} onChange={() => setAccessMode(option)}
+              className="h-4 w-4 accent-[var(--accent-primary)]" />} />)}
+        </SettingsCard>
+      </SettingsSection>}
+      {accessWrite.failed && <SettingsNotice tone="error">{text('failed')}</SettingsNotice>}
+      {paused ? <SettingsSection title={text('display')}>
+        <SettingsCard><SettingsRow disabled title={text('single')} hint={text('displayOff')} /></SettingsCard>
+      </SettingsSection> : mode ? (
+        <SettingsSection title={text('display')}>
           <SettingsCard>
-            <fieldset disabled={readOnly || modeWrite.busy} className="m-0 border-0 p-0">
+            {accessMode !== undefined && (['single', 'dual'] as const).map(option => <SettingsRow key={option}
+              title={text(option)} hint={option === 'dual' ? text('dualHint') : undefined}
+              trailing={<input type="radio" name={`${id}-layout`} aria-label={text(option)} checked={layout === option}
+                disabled={readOnly} onChange={() => setLayout(option)} className="h-4 w-4 accent-[var(--accent-primary)]" />} />)}
+            {layout === 'single' && <fieldset disabled={modeLocked || modeWrite.busy} className="m-0 border-0 p-0">
               <legend className="sr-only">{text('mode')}</legend>
               {(['agent', 'group'] as const).map((option, index) => {
                 const selected = mode.mode === option;
@@ -74,7 +119,7 @@ export function SessionCollabSettingsMenu({
                     className={cn(
                       'flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left transition-colors',
                       index > 0 && SETTINGS_DIVIDER,
-                      readOnly || modeWrite.busy ? 'cursor-default opacity-60' : 'cursor-pointer hover:bg-[var(--surface-hover)]',
+                      modeLocked || modeWrite.busy ? 'cursor-default opacity-60' : 'cursor-pointer hover:bg-[var(--surface-hover)]',
                     )}
                   >
                     <SettingsRowIcon>
@@ -90,7 +135,7 @@ export function SessionCollabSettingsMenu({
                     </span>
                     <input
                       type="radio"
-                      name="discussion-mode"
+                      name={`${id}-discussion`}
                       aria-label={text(option)}
                       checked={selected}
                       onChange={() => setMode(option)}
@@ -99,8 +144,8 @@ export function SessionCollabSettingsMenu({
                   </label>
                 );
               })}
-            </fieldset>
-            {mode.mode === 'group' && (
+            </fieldset>}
+            {layout === 'single' && mode.mode === 'group' && (
               <SettingsRow
                 lead={
                   <SettingsRowIcon>
@@ -173,12 +218,12 @@ export function SessionCollabSettingsMenu({
                         tag={person.id === state.sessionOwnerId ? text('ownerTag') : undefined}
                         hint={person.email}
                         trailing={
-                          !readOnly && person.id !== state.sessionOwnerId ? (
+                          canManage && person.id !== state.sessionOwnerId ? (
                             <Button
                               variant="secondary"
                               tone="quiet"
                               size="xs"
-                              disabled={remove.busy || refresh.busy}
+                              disabled={paused || remove.busy || refresh.busy}
                               aria-label={text('removeNamedMember', { name: person.name })}
                               onClick={() =>
                                 void remove.run(
@@ -217,9 +262,9 @@ export function SessionCollabSettingsMenu({
                   </SettingsRowIcon>
                 }
                 title={text('allowLink')}
-                value={text(state.inviteLinkEnabled ? 'enabled' : 'disabled')}
-                chevron={!readOnly && !!onOpenInvite}
-                onClick={!readOnly && onOpenInvite ? onOpenInvite : undefined}
+                value={text(!paused && state.inviteLinkEnabled ? 'enabled' : 'disabled')}
+                chevron={canManage && !paused && !!onOpenInvite}
+                onClick={canManage && !paused ? onOpenInvite : undefined}
               />
             </SettingsCard>
           </SettingsSection>

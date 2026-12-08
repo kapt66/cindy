@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { IpcMainInvokeEvent } from 'electron';
 import { CHANNEL_HISTORY_MAX_MESSAGES } from '@cindy/slack-hook-protocol';
-import { DISCUSSION_EXECUTOR_ROLE_NAME, HUMAN_CHAT_ROLE, SESSION_DISCUSSION_IPC, readSessionDiscussionMode,
-  type HumanChatAuthor, type HumanChatContent, type SessionDiscussionMode,
+import { DISCUSSION_EXECUTOR_ROLE_NAME, HUMAN_CHAT_ROLE, SESSION_DISCUSSION_IPC, isCollabAccessMode, readSessionDiscussionMode,
+  type CollabAccessMode, type HumanChatAuthor, type HumanChatContent, type SessionDiscussionMode,
   type SessionDiscussionPostResult, type SessionDiscussionState } from '../../shared/sessionDiscussionMode.js';
 import type { Message } from '../../renderer/lib/ccAgent.types.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
@@ -31,21 +31,24 @@ export interface DiscussionSessionPorts {
 export interface SessionDiscussionIpcPorts {
   handle(channel: string, handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<unknown>): void;
   /** Authenticate the caller and authorize this operation on the session before returning its bound ports. */
-  openSession(event: IpcMainInvokeEvent, sessionId: string, operation: 'getMode' | 'setMode' | 'post'): DiscussionSessionPorts;
+  openSession(event: IpcMainInvokeEvent, sessionId: string, operation: 'getMode' | 'setMode' | 'setAccessMode' | 'post'): DiscussionSessionPorts;
+  onAccessModeOff?(sessionId: string): void | Promise<void>;
 }
 
 interface Settings {
   mode: SessionDiscussionMode;
+  accessMode?: CollabAccessMode;
   pendingNotice?: string;
   /** The queue may have accepted a trigger whose durable user row is still waiting for dispatch. */
   lastTrigger?: { clientId: string; throughMessageId?: string; contextRequiresRetryAfterRestart?: true };
   retryContext?: { instance: string; clientId: string; messageIds: string[] };
 }
-function readSettings(file: string): Settings {
-  const raw = readAtomicFileSync(file);
+function readSettings(file: string, repair = true): Settings {
+  const raw = readAtomicFileSync(file, { repair });
   if (raw === null) return { mode: 'agent' };
   const settings = JSON.parse(raw) as Settings;
   if (!settings || (settings.mode !== 'agent' && settings.mode !== 'group') ||
+    (settings.accessMode !== undefined && !isCollabAccessMode(settings.accessMode)) ||
     (settings.pendingNotice !== undefined && typeof settings.pendingNotice !== 'string')) throw new Error('Invalid discussion settings');
   return settings;
 }
@@ -54,6 +57,15 @@ const pendingAdmissions = new Map<string, Promise<unknown>>();
 
 function discussionSettingsFile(directory: string, sessionId: string): string {
   return path.join(directory, 'discussion', createHash('sha256').update(sessionId).digest('hex') + '.json');
+}
+
+export function readSessionCollabAccessMode(settingsDirectory: string, sessionId: string): CollabAccessMode | undefined {
+  return readSettings(discussionSettingsFile(settingsDirectory, sessionId), false).accessMode;
+}
+
+function assertSharedAgentAccess(accessMode: CollabAccessMode | undefined) {
+  if (accessMode === 'off') throwIpcError('PRECONDITION_FAILED', 'COLLAB_ACCESS_OFF');
+  if (accessMode === 'exclusive') throwIpcError('PERMISSION_DENIED', 'COLLAB_EXCLUSIVE_OWNER_ONLY');
 }
 
 function serializeDiscussionAdmission<T>(file: string, run: () => T | Promise<T>): Promise<T> {
@@ -66,11 +78,17 @@ function serializeDiscussionAdmission<T>(file: string, run: () => T | Promise<T>
 
 export function admitDiscussionAgentInput<T>(
   directory: string, sessionId: string, admit: () => T | Promise<T>, assertCurrent: () => void,
+  options?: { explicitDualAiChannel?: boolean },
 ): Promise<T> {
   const file = discussionSettingsFile(directory, sessionId);
   return serializeDiscussionAdmission(file, () => {
     assertCurrent();
-    if (readSettings(file).mode === 'group') {
+    const settings = readSettings(file);
+    if (getDeviceLinkInvokeContext()?.sharedTask) assertSharedAgentAccess(settings.accessMode);
+    const explicit = options?.explicitDualAiChannel === true;
+    if (explicit && settings.accessMode === 'off') throwIpcError('PRECONDITION_FAILED', 'COLLAB_ACCESS_OFF');
+    const dualAiAllowed = explicit && (settings.accessMode === 'exclusive' || settings.accessMode === 'free');
+    if (settings.mode === 'group' && !dualAiAllowed) {
       throwIpcError('PRECONDITION_FAILED', 'DISCUSSION_MODE_CHANGED: The session is in team chat mode');
     }
     return admit();
@@ -80,11 +98,14 @@ export function admitDiscussionAgentInput<T>(
 export function registerSessionDiscussionIpc(ports: SessionDiscussionIpcPorts): void {
   const instance = randomUUID();
   const startedAt = Date.now();
-  function handle(operation: 'getMode' | 'setMode' | 'post', run: (
+  function handle(operation: Parameters<SessionDiscussionIpcPorts['openSession']>[2], run: (
     scope: DiscussionSessionPorts, sessionId: string, file: string, arg: unknown, clearedAt: number | null,
   ) => Promise<unknown>) {
     ports.handle(ipc[operation], (event, session, arg) => {
       const sessionId = requireBoundedString(session, 'sessionId', 512);
+      if (operation === 'setAccessMode' && getDeviceLinkInvokeContext()) {
+        throwIpcError('PERMISSION_DENIED', 'Only the local session owner can change collaboration access');
+      }
       const scope = ports.openSession(event, sessionId, operation);
       const file = discussionSettingsFile(scope.settingsDirectory, sessionId);
       // Serialize admission, never the execution of an Agent turn. A rejected post cannot block its successor.
@@ -98,8 +119,9 @@ export function registerSessionDiscussionIpc(ports: SessionDiscussionIpcPorts): 
       });
     });
   }
-  function state(mode: SessionDiscussionMode): SessionDiscussionState {
-    return { mode, executorRoleName: DISCUSSION_EXECUTOR_ROLE_NAME, groupPostGuarded: true };
+  function state({ mode, accessMode }: Settings): SessionDiscussionState {
+    return { mode, executorRoleName: DISCUSSION_EXECUTOR_ROLE_NAME, groupPostGuarded: true,
+      ...(accessMode !== undefined ? { accessMode } : {}) };
   }
   async function publish(scope: DiscussionSessionPorts, sessionId: string, clientId: string, content: HumanChatContent, clearedAt: number | null) {
     const result = await writeMessageRow(scope.db, sessionId, { clientId, role: HUMAN_CHAT_ROLE, content }, {
@@ -124,22 +146,44 @@ export function registerSessionDiscussionIpc(ports: SessionDiscussionIpcPorts): 
         await publish(scope, sessionId, settings.pendingNotice, { kind: 'mode-changed', mode: settings.mode }, clearedAt);
       }
       scope.assertCurrent();
-      scope.broadcast(ipc.modeChanged, { sessionId, ...state(settings.mode) });
+      scope.broadcast(ipc.modeChanged, { sessionId, ...state(settings) });
       delete settings.pendingNotice;
       atomicWriteFileSync(file, JSON.stringify(settings));
     }
-    return state(settings.mode);
+    return state(settings);
   }
   handle('getMode', (scope, sid, file, _arg, clearedAt) => finishSwitch(scope, sid, file, readSettings(file), clearedAt));
   handle('setMode', async (scope, sid, file, mode, clearedAt) => {
     if (mode !== 'group' && mode !== 'agent') throwIpcError('INVALID_PARAMS', 'Invalid discussion mode');
     const stored = readSettings(file);
+    if (stored.accessMode === 'off' && mode === 'group') throwIpcError('PRECONDITION_FAILED', 'COLLAB_ACCESS_OFF');
+    if (getDeviceLinkInvokeContext()?.sharedTask) assertSharedAgentAccess(stored.accessMode);
     const current = await finishSwitch(scope, sid, file, stored, clearedAt);
     if (current.mode === mode) return current;
     scope.assertCurrent();
     const settings: Settings = { ...stored, mode, pendingNotice: 'discussion-mode:' + randomUUID() };
     atomicWriteFileSync(file, JSON.stringify(settings));
     return finishSwitch(scope, sid, file, settings, clearedAt);
+  });
+  handle('setAccessMode', async (scope, sid, file, accessMode, clearedAt) => {
+    if (!isCollabAccessMode(accessMode)) throwIpcError('INVALID_PARAMS', 'Invalid collaboration access mode');
+    const stored = readSettings(file);
+    await finishSwitch(scope, sid, file, stored, clearedAt);
+    scope.assertCurrent();
+    const settings: Settings = { ...stored, accessMode };
+    if (accessMode === 'off' && settings.mode === 'group') {
+      settings.mode = 'agent';
+      settings.pendingNotice = 'discussion-mode:' + randomUUID();
+    }
+    atomicWriteFileSync(file, JSON.stringify(settings));
+    try {
+      if (settings.pendingNotice) return await finishSwitch(scope, sid, file, settings, clearedAt);
+      const current = state(settings);
+      scope.broadcast(ipc.modeChanged, { sessionId: sid, ...current });
+      return current;
+    } finally {
+      if (accessMode === 'off') await ports.onAccessModeOff?.(sid);
+    }
   });
   handle('post', async (scope, sid, file, arg, clearedAt): Promise<SessionDiscussionPostResult> => {
     const body = requireObject(arg);
@@ -149,9 +193,14 @@ export function registerSessionDiscussionIpc(ports: SessionDiscussionIpcPorts): 
     const text = forwardId && (body.text === undefined || body.text === '') ? '请处理转发的这条消息。' : requireBoundedString(body.text, 'text', 128000);
     const expectedMode = readSessionDiscussionMode(body.expectedMode);
     if (body.expectedMode !== undefined && !expectedMode) throwIpcError('INVALID_PARAMS', 'Invalid expected discussion mode');
+    if (body.channel !== undefined && body.channel !== 'group') throwIpcError('INVALID_PARAMS', 'Invalid discussion channel');
+    const groupChannel = body.channel === 'group';
     // Shared-task v1 accepts the group post shape without expectedMode. Its normal Agent input has a separate IPC.
     const groupOnly = getDeviceLinkInvokeContext()?.sharedTask !== undefined;
     const stored = readSettings(file);
+    const ordinary = !forwardId && !mentionsDiscussionExecutor(text);
+    if (stored.accessMode === 'off') throwIpcError('PRECONDITION_FAILED', 'COLLAB_ACCESS_OFF');
+    if (groupOnly && !ordinary) assertSharedAgentAccess(stored.accessMode);
     const current = await finishSwitch(scope, sid, file, stored, clearedAt);
     if (stored.lastTrigger?.clientId === clientId) return {
       kind: 'queued', clientId,
@@ -164,14 +213,13 @@ export function registerSessionDiscussionIpc(ports: SessionDiscussionIpcPorts): 
     if (previous?.role === HUMAN_CHAT_ROLE) return { kind: 'human_chat', messageId: previous.id };
     if (previous?.role === 'user') return { kind: 'queued', clientId };
     if (previous) throw new Error('Discussion message identity conflict');
-    const ordinary = !forwardId && !mentionsDiscussionExecutor(text);
     const expected = expectedMode ?? (groupOnly && ordinary ? 'group' : undefined);
-    if (expected && expected !== current.mode && ordinary) return { kind:'mode_mismatch', mode:current.mode };
-    if (current.mode === 'group' && ordinary) {
+    if (!groupChannel && expected && expected !== current.mode && ordinary) return { kind:'mode_mismatch', mode:current.mode };
+    if ((groupChannel || current.mode === 'group') && ordinary) {
       const messageId = await publish(scope, sid, clientId, { kind: 'message', author: scope.author, text }, clearedAt);
       return { kind: 'human_chat', messageId };
     }
-    const groupTrigger = current.mode === 'group' || expectedMode === 'group' || groupOnly || forwardId !== undefined;
+    const groupTrigger = groupChannel || current.mode === 'group' || expectedMode === 'group' || groupOnly || forwardId !== undefined;
     const after = stored.lastTrigger?.throughMessageId;
     // Only IDs survive a restart. Re-read current visibility before using an unfinished window.
     let retryContext = stored.retryContext;

@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { isSameWolPeerLink, isSharedTaskPeer, type WolPeerLinkIdentity } from '@cindy/device-link';
+import { isInFlightDeviceLinkError, isSameWolPeerLink, isSharedTaskPeer, type WolPeerLinkIdentity } from '@cindy/device-link';
 import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
 import {
-  DiscussionModeChangedError, discussionChannels, isDiscussionPostAccepted, parseDiscussionState, subscribeDiscussionMode,
-  supportsSessionDiscussion, type DiscussionMode, type DiscussionState,
+  DiscussionModeChangedError, discussionAccessErrorCode, discussionChannels, discussionSendRefusal,
+  isDiscussionPostAccepted, parseDiscussionState, subscribeDiscussionMode, supportsSessionDiscussion,
+  type DiscussionMode, type DiscussionState,
 } from './sessionDiscussion';
 
 type DiscussionLink = Pick<DeviceLinkContextValue, 'openLink' | 'invoke' | 'getConnectionEpoch' | 'getPeerLinkIdentity' | 'getSubscriptionIdentity'>;
-export type DiscussionRoute = 'agent' | 'group' | 'blocked';
+export type DiscussionRoute = DiscussionMode | 'blocked' | NonNullable<ReturnType<typeof discussionSendRefusal>>;
 
 export function useSessionDiscussion({
   deviceId, sessionId, connectionEpoch, accountGeneration, subscriptionAck, enabled, link,
@@ -89,17 +90,30 @@ export function useSessionDiscussion({
     return () => { disposed = true; };
   }, [scope, supported, acceptedLink, deviceId, sessionId, invoke, subscriptionAck, getSubscriptionIdentity]);
 
-  const getRoute = (): DiscussionRoute => {
+  const getRoute = (text = ''): DiscussionRoute => {
     if (!shared) return 'agent';
     const value = latest.current;
     if (!matchesLink(value)) return 'blocked';
     if (!value.supported) return 'agent';
     if (!value.state || switching.current === scope || readAck() !== value.readAck || value.readAck === null) return 'blocked';
-    return value.state.mode;
+    return discussionSendRefusal(value.state, value.state.mode, text) ?? value.state.mode;
   };
+
+  function rememberAccessRefusal(error: unknown, before: Snapshot | null) {
+    const code = discussionAccessErrorCode(error);
+    if (!code || latest.current !== before || !matchesLink(before) || !before.state) return;
+    requestVersion.current += 1;
+    publish({ ...before, state: { ...before.state, accessMode: code === 'COLLAB_EXCLUSIVE_OWNER_ONLY' ? 'exclusive' : 'off' } });
+  }
 
   async function setMode(mode: DiscussionMode) {
     if (!deviceId || getRoute() === 'blocked' || !matchesLink(latest.current) || !latest.current.supported) return;
+    const before = latest.current;
+    const assertModeAccess = () => {
+      const refusal = discussionSendRefusal(latest.current?.state, 'agent');
+      if (refusal) throw new DiscussionModeChangedError(refusal);
+    };
+    assertModeAccess();
     const version = requestVersion.current;
     switching.current = scope;
     setPendingScope(scope);
@@ -107,6 +121,7 @@ export function useSessionDiscussion({
       const response = await invoke(deviceId, discussionChannels.setMode, [sessionId, mode], {
         preSend: () => {
           if (!matchesLink(latest.current) || readAck() !== latest.current.readAck) throw new Error('Discussion link changed');
+          assertModeAccess();
         },
       });
       const next = parseDiscussionState(response);
@@ -115,6 +130,9 @@ export function useSessionDiscussion({
         requestVersion.current += 1;
         publish({ ...latest.current, state: next });
       }
+    } catch (error) {
+      rememberAccessRefusal(error, before);
+      throw error;
     } finally {
       if (switching.current === scope) {
         switching.current = null;
@@ -124,18 +142,44 @@ export function useSessionDiscussion({
   }
 
   async function post(clientId: string, text: string, onNotSent: () => void) {
-    if (getRoute() !== 'group') {
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
       onNotSent();
-      throw new Error('Discussion mode changed');
-    }
-    const preSend = () => {
-      if (getRoute() !== 'group') throw new Error('Discussion mode changed');
     };
-    const response = await invoke<{ kind?: unknown; mode?: unknown } | null>(
-      deviceId!, discussionChannels.post, [sessionId, { clientId, text, expectedMode: 'group' }], { preSend, onNotSent },
-    );
+    const preSend = () => {
+      const route = getRoute(text);
+      if (route === 'group') return;
+      throw new DiscussionModeChangedError(discussionAccessErrorCode(route) ?? 'Discussion mode changed');
+    };
+    try {
+      preSend();
+    } catch (error) {
+      release();
+      throw error;
+    }
+    const before = latest.current;
+    let response: { kind?: unknown; mode?: unknown } | null;
+    try {
+      response = await invoke<{ kind?: unknown; mode?: unknown } | null>(
+        deviceId!, discussionChannels.post, [sessionId, { clientId, text, expectedMode: 'group' }], { preSend, onNotSent: release },
+      );
+      const refusal = discussionAccessErrorCode(response);
+      if (refusal) {
+        release();
+        throw new DiscussionModeChangedError(refusal);
+      }
+    } catch (error) {
+      if (discussionAccessErrorCode(error)) {
+        // A link revoked in flight may have admitted the request before closing.
+        if (!(error instanceof DiscussionModeChangedError) && !isInFlightDeviceLinkError(error)) release();
+        rememberAccessRefusal(error, before);
+      }
+      throw error;
+    }
     if (response?.kind === 'mode_mismatch' && response.mode === 'agent') {
-      onNotSent();
+      release();
       if (matchesLink(latest.current)) {
         requestVersion.current += 1;
         publish({ ...latest.current, state: null });

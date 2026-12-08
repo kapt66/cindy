@@ -3,7 +3,7 @@ import { useCallback, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
 import { Switch } from '@/components/ui/switch';
-import { type SessionCollabClient, useCollabAction, useCollabRead, useSessionCollabState } from './sessionCollab';
+import { type CollabEnableOptions, type SessionCollabClient, useCollabAction, useCollabRead, useSessionCollabState } from './sessionCollab';
 import { useCollabText } from './useCollabText';
 
 export interface SessionCollabInviteModalProps {
@@ -44,30 +44,41 @@ function InviteForm({ client, sessionId, onClose, action, readOnly = false }: Se
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
+  const [enableAccessMode, setEnableAccessMode] = useState<CollabEnableOptions['enableAccessMode']>('exclusive');
   const term = query.toLocaleLowerCase().trim();
   const results = directory.value?.filter(person => [person.name, person.email, ...(person.disciplines ?? [])]
     .some(field => field?.toLocaleLowerCase().includes(term)));
   const state = session.value;
+  const off = state?.accessMode === 'off';
+  const writable = !readOnly && !!state && state.isOwner !== false;
   const link = state?.inviteLinkEnabled ? state.inviteLink : null;
   function setLink(enabled: boolean) {
-    if (readOnly || !state) return;
+    if (!writable || !state) return;
     setCopied(false);
-    void action.run(() => client.setInviteLink(sessionId, enabled),
+    void action.run(() => enabled && off ? client.setInviteLink(sessionId, enabled, { enableAccessMode }) : client.setInviteLink(sessionId, enabled),
       inviteLink => session.setValue({
         ...state,
         ...(enabled && state.collabState === 'uninitialized' ? { collabState: 'initialized' } : {}),
+        ...(enabled && off ? { accessMode: enableAccessMode } : {}),
         inviteLink,
         inviteLinkEnabled: enabled,
       }));
   }
   return <>
+    {off && <label className="flex items-center justify-between gap-2 text-13">
+      {text('enableAccess')}
+      <select disabled={!writable || action.busy} value={enableAccessMode} className="rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-1"
+        onChange={event => setEnableAccessMode(event.currentTarget.value === 'free' ? 'free' : 'exclusive')}>
+        <option value="exclusive">{text('exclusive')}</option><option value="free">{text('free')}</option>
+      </select>
+    </label>}
     <SearchInput value={query} onChange={setQuery} aria-label={text('search')} placeholder={text('search')} />
     <div className="max-h-56 min-h-16 space-y-1 overflow-y-auto">
       {directory.errorCode ? <InviteReadError message={text(directory.errorCode)} retryLabel={text('retry')} onRetry={directory.retry} /> :
         !results ? <p role="status">{text('loading')}</p> : !results.length ? <p role="status">{text('noResults')}</p> : results.map(person => {
           const member = state?.members.some(item => item.id === person.id);
           return <label key={person.id} className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-muted">
-            <input type="checkbox" checked={member || selected.includes(person.id)} disabled={readOnly || !state || member || action.busy}
+            <input type="checkbox" checked={member || selected.includes(person.id)} disabled={!writable || member || action.busy}
               onChange={e => setSelected(e.target.checked ? [...selected, person.id] : selected.filter(id => id !== person.id))} />
             <span className="min-w-0"><span className="block truncate text-sm">{person.name}</span>
               <span className="block truncate text-xs text-muted-foreground">{[person.email, ...(person.disciplines ?? [])].filter(Boolean).join(' · ')}</span>
@@ -82,12 +93,12 @@ function InviteForm({ client, sessionId, onClose, action, readOnly = false }: Se
       </div>
     ) : (
       <label className="flex items-center justify-between gap-2 border-t pt-3 text-sm">{text('allowLink')}
-        <Switch checked={state?.inviteLinkEnabled ?? false} disabled={readOnly || !state || action.busy} onCheckedChange={setLink} />
+        <Switch checked={state?.inviteLinkEnabled ?? false} disabled={!writable || action.busy} onCheckedChange={setLink} />
       </label>
     )}
     {state?.inviteLinkEnabled && <div className="flex flex-wrap items-center gap-2">
       {!link && <p className="flex-1 text-sm text-muted-foreground">{text('missingLink')}</p>}
-      <Button variant="secondary" size="sm" disabled={readOnly || action.busy} onClick={() => setLink(true)}>{text('regenerateLink')}</Button>
+      <Button variant="secondary" size="sm" disabled={!writable || action.busy} onClick={() => setLink(true)}>{text('regenerateLink')}</Button>
     </div>}
     {link && <div className="flex items-center gap-2"><input readOnly value={link} aria-label={text('copyLink')} className="min-w-0 flex-1 select-all bg-transparent text-xs" />
       <Button variant="secondary" size="sm" disabled={action.busy} onClick={() => void action.run(() => navigator.clipboard.writeText(link), () => setCopied(true))}>
@@ -95,7 +106,9 @@ function InviteForm({ client, sessionId, onClose, action, readOnly = false }: Se
     </div>}
     {action.failed && <p role="alert" className="text-sm text-destructive">{text('failed')}</p>}
     <div className="flex justify-end gap-2"><Button variant="secondary" disabled={action.busy} onClick={onClose}>{text('cancel')}</Button>
-      <Button disabled={readOnly || action.busy || !state || !selected.length} onClick={() => { if (!readOnly) void action.run(() => client.invite(sessionId, selected), onClose); }}>
+      <Button disabled={!writable || action.busy || !selected.length} onClick={() => {
+        if (writable) void action.run(() => off ? client.invite(sessionId, selected, { enableAccessMode }) : client.invite(sessionId, selected), onClose);
+      }}>
         {text('send')}{selected.length > 0 && ' (' + selected.length + ')'}
       </Button>
     </div>

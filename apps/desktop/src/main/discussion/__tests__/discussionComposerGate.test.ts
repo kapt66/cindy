@@ -65,18 +65,23 @@ it.each(['group', 'agent', 'owner', 'device', 'session'])(
   },
 );
 
-it.each(['queue', 'steer'])('retires a reconnected %s outbox item and restores its draft on mode refusal', async (deliveryMode) => {
+it.each([
+  { deliveryMode: 'queue', marker: 'DISCUSSION_MODE_CHANGED:', explicit: undefined },
+  { deliveryMode: 'steer', marker: 'DISCUSSION_MODE_CHANGED:', explicit: false },
+  { deliveryMode: 'queue', marker: 'COLLAB_ACCESS_OFF', explicit: true },
+  { deliveryMode: 'steer', marker: 'COLLAB_EXCLUSIVE_OWNER_ONLY', explicit: true },
+])('preserves the $deliveryMode route on retry and restores its draft on $marker', async ({ deliveryMode, marker, explicit }) => {
   const path = '../../../renderer/lib/makerChatStore.ts';
   const source = readProductionCode(path, 'function isDiscussionModeConflict(', 'function isRemoteInputClearBoundaryError(') +
     readProductionCode(path, 'async function dispatchRemoteOptimisticSend(', 'function pumpRemoteOptimisticSendsAfterCurrent(');
   const restore = vi.fn();
-  const conflict = new Error('[PRECONDITION_FAILED] DISCUSSION_MODE_CHANGED: The session is in team chat mode');
+  const conflict = new Error(`[PRECONDITION_FAILED] ${marker}`);
   const send = vi.fn().mockRejectedValueOnce(new Error('LINK_NOT_OPEN')).mockRejectedValueOnce(conflict);
   const projection = vi.fn(async () => { throw new Error('Unexpected delivery reconciliation'); });
   const records = new Map([['input', {
     queued: { clientId: 'input' }, deviceId: 'device', attempt: 0, deliveryMode,
     dataOwner: {}, composerResolvedOptimistically: true, onRemoteOptimisticFailure: restore,
-    dispatching: false,
+    dispatching: false, explicitDualAiChannel: explicit, expectedClearBoundaryMs: null,
   }]]);
   const pump = evaluate<(sid: string) => Promise<void>>(source + '\npumpRemoteOptimisticSends;', {
     remoteOptimisticPumps: new Map(),
@@ -115,5 +120,29 @@ it.each(['queue', 'steer'])('retires a reconnected %s outbox item and restores i
   expect(records.size).toBe(0);
   await pump('task');
   expect(send).toHaveBeenCalledTimes(2);
+  for (const [sessionId, queued, options] of send.mock.calls) {
+    expect(sessionId).toBe('task');
+    expect(queued).toEqual({ clientId: 'input' });
+    expect(options).toMatchObject({ expectedClearBoundaryMs: null });
+    if (explicit === true) expect(options).toMatchObject({ explicitDualAiChannel: true });
+    else expect(options).not.toHaveProperty('explicitDualAiChannel');
+  }
   if (deliveryMode === 'queue') expect(projection).not.toHaveBeenCalled();
+});
+
+it('reads the explicit channel from the same validated IPC option for enqueue and steer', () => {
+  const path = '../../maker-ipc/register.ts';
+  const source = readProductionCode(path, '  function readExplicitDualAiChannel(', '  const readRemoteInputClearBoundaryPrecondition');
+  const read = evaluate<(options?: unknown) => boolean>(source + '\nreadExplicitDualAiChannel;', {
+    throwIpcError: (code: string) => { throw new Error(code); },
+  });
+  expect(read({ explicitDualAiChannel: true })).toBe(true);
+  expect(read({ explicitDualAiChannel: false })).toBe(false);
+  expect(read({ expectedClearBoundaryMs: null })).toBe(false);
+  expect(read({ item: { explicitDualAiChannel: true } })).toBe(false);
+  for (const invalid of ['true', null, 1, []]) expect(() => read({ explicitDualAiChannel: invalid })).toThrow('INVALID_PARAMS');
+  const enqueue = readProductionCode(path, '  const enqueueInputRequest =', '  ipcMain.handle(MAKER_INVOKE.INPUT_ENQUEUE');
+  const steer = readProductionCode(path, '    MAKER_INVOKE.INPUT_STEER,', '  ipcMain.handle(MAKER_INVOKE.INPUT_STOP');
+  expect(enqueue).toContain("sid, discussion ? undefined : 'composer', !discussion && readExplicitDualAiChannel(opts)");
+  expect(steer).toContain("assertReviewExternalInputAllowed(sid, 'composer', readExplicitDualAiChannel(opts))");
 });

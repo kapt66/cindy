@@ -51,6 +51,7 @@ import {
   isProviderSharePeer,
   isScopedPeer,
   parseSharedTaskPeer,
+  sharedTaskGuestPeer,
   parseProviderSharePeer,
   probeSharedTaskHost,
   PROVIDER_SHARE_RELAY_CAPABILITY,
@@ -120,7 +121,7 @@ import { ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlo
 import { sanitizeSourceName, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import * as authManager from '../authManager';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { setDirectoryThrottleOwnerSource } from './directoryThrottle.js';
 
 // 目录限流账本按 owner 分桶:登记当前账号的桶身份来源,让 deviceLinkApiFetch 的
@@ -250,7 +251,11 @@ import { onVoiceInputDictionaryChanged } from '../voice-input/VoiceInputDataStor
 import { resetAll as resetSubscriptionRefs, snapshotSubscriptions } from './subscriptionRefcount';
 import { getControllersForTopic } from './subscriptions';
 import { getKnownControllerIds } from './subscriptions';
-import { startSharedTaskRuntime, stopSharedTaskRuntime, authorizeSharedTaskTransportRequest } from './sharedTaskRuntime.js';
+import { startSharedTaskRuntime, stopSharedTaskRuntime, authorizeSharedTaskTransportRequest, tryGetSharedTaskHost } from './sharedTaskRuntime.js';
+import {
+  captureSharedTaskPeer, invalidateSharedTaskCollabAccess, setSharedTaskCollabAccessModeReader,
+} from './sharedTaskDispatch.js';
+import { readSessionCollabAccessMode } from '../discussion/discussionIpc.js';
 import { startProviderShareRuntime, stopProviderShareRuntime } from './providerShareRuntime.js';
 import { refreshProviderShareHost, ownedProviderShareGuestAccess } from './providerShareHost.js';
 import { normalizeAgentNetReportedName, providerShareGuestPeer, providerShareHostPeer, shortDeviceRef } from '@cindy/device-link';
@@ -1597,8 +1602,45 @@ export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState | null):
   }
 }
 
+function guardSharedTaskDelivery(target: PeerLinks): PeerLinks {
+  // Keep the authority check with the frame through reliable-queue replay and transport handoff.
+  const sendPush: PeerLinks['sendPush'] = (dst, channel, payload, stamp, guard, allowClosed) => {
+    if (parseSharedTaskPeer(dst)?.role !== 'guest') return target.sendPush(dst, channel, payload, stamp, guard, allowClosed);
+    const capture = captureSharedTaskPeer(dst);
+    if (!capture) return;
+    return target.sendPush(dst, channel, payload, stamp, {
+      ...guard, isAuthorized: () => capture.isCurrent() && (guard?.isAuthorized() ?? true),
+    }, allowClosed);
+  };
+  const sendInvokeResult: PeerLinks['sendInvokeResult'] = (dst, id, payload, guard, allowClosed) => {
+    if (!payload.ok || parseSharedTaskPeer(dst)?.role !== 'guest') return target.sendInvokeResult(dst, id, payload, guard, allowClosed);
+    const capture = captureSharedTaskPeer(dst);
+    return target.sendInvokeResult(dst, id, payload, {
+      ...guard, isAuthorized: () => capture?.isCurrent() === true && (guard?.isAuthorized() ?? true),
+    }, allowClosed);
+  };
+  return { ...target, sendPush, sendInvokeResult };
+}
+
+export function revokeSharedTaskPeersForSession(sessionId: string): void {
+  invalidateSharedTaskCollabAccess(sessionId);
+  const host = tryGetSharedTaskHost();
+  const sharedTaskIds = new Set(host?.activeSharedTaskIds().filter(id => host.detail(id)?.sessionId === sessionId));
+  const peerIds = new Set([...getKnownControllerIds(), ...(client?.getPeerLinkSnapshots().map(peer => peer.deviceId) ?? [])]);
+  for (const id of peerIds) {
+    const peer = parseSharedTaskPeer(id);
+    if (peer?.role !== 'guest' || !sharedTaskIds.has(peer.sharedTaskId)) continue;
+    purgeRevokedController(id);
+    forgetControllerInvokeState(id);
+    client?.closeLink(id, 'revoked', 'inbound');
+  }
+  client?.scrubUnauthorizedPending?.();
+}
+
 export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): void {
   onOnlineCallback = options.onOnline;
+  setSharedTaskCollabAccessModeReader(sessionId => isAppSessionBoundaryPending() ? 'off'
+    : readSessionCollabAccessMode(ownerScopedUserDataPath(), sessionId));
   installAgentNetMediaRouting();
   // 「保持电脑唤醒」按持久化偏好在启动时应用(与登录 / relay 无关,幂等)。
   const initialSettings = readDeviceLinkSettings();
@@ -1968,14 +2010,14 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   routedClient.onReplaced((_event, onOfficialCrossAccount) => {
     if (!onOfficialCrossAccount || !activeSelfHostedRelay()) identityConflictMonitor?.noteReplaced();
   });
-  client = routeSessionPeers(routedClient, sessionLinks, log, {
+  client = guardSharedTaskDelivery(routeSessionPeers(routedClient, sessionLinks, log, {
     onSessionHandoff: (peer) => {
       linkedShareUpgrade?.noteUpgraded(peer);
       if (isProviderSharePeer(peer) && !linkTornDown && snapshotSubscriptions(peer).length > 0) {
         replayActiveSubscriptions(`agent-net-handoff:${shortDeviceRef(peer)}`, peer);
       }
     },
-  });
+  }));
   compatibilityConnection = () => routedClient.legacyConnection();
   readPeerBusinessReceivedAgoMs = (deviceId: string): number | null => {
     const candidates = [
@@ -2645,7 +2687,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
           await refreshProviderShareHost('agent-net-transport');
           return !!ownedProviderShareGuestAccess(providerShareGuestPeer(request.resourceId, request.scope.memberId, request.guestDeviceId));
         }
-        return authorizeSharedTaskTransportRequest(request);
+        if (!await authorizeSharedTaskTransportRequest(request) || request.kind !== 'shared-task') return false;
+        const guest = sharedTaskGuestPeer(request.resourceId, request.scope.memberId, request.guestDeviceId);
+        return captureSharedTaskPeer(guest)?.isCurrent() === true;
       }, () => { if (client === primaryFacade && arbiter?.isOwner()) bindAgentNetSharing(routedClient, connectionOptions); });
       // Guest routes must start even when this account has no official V2
       // certificate/server. Waiting for the primary enrollment would couple

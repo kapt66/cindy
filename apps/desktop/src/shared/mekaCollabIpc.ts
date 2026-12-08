@@ -1,4 +1,7 @@
 import type { DataOwnerPushStamp } from './dataOwnerPush.js';
+import type { CollabAccessMode } from './sessionDiscussionMode.js';
+
+export type { CollabAccessMode } from './sessionDiscussionMode.js';
 
 export const MEKA_COLLAB_IPC = {
   getSession: 'meka-collab:get-session',
@@ -6,6 +9,10 @@ export const MEKA_COLLAB_IPC = {
   invite: 'meka-collab:invite',
   setInviteLink: 'meka-collab:set-invite-link',
   removeCollaborator: 'meka-collab:remove-collaborator',
+  setAccessMode: 'meka-collab:set-access-mode',
+  leaveSession: 'meka-collab:leave-session',
+  getSessionsSummary: 'meka-collab:get-sessions-summary',
+  sessionUpdated: 'meka-collab:session-updated',
   listPendingInvites: 'meka-collab:list-pending-invites',
   respondInvite: 'meka-collab:respond-invite',
   joinLink: 'meka-collab:join-link',
@@ -22,6 +29,8 @@ export interface MekaCollabIpcPerson {
 
 export interface MekaCollabIpcSession {
   collabState: 'initialized' | 'uninitialized';
+  accessMode: CollabAccessMode;
+  isOwner: boolean;
   mode: 'agent' | 'group';
   aiRoleName: string;
   members: readonly MekaCollabIpcPerson[];
@@ -30,6 +39,15 @@ export interface MekaCollabIpcSession {
   /** PSB can report an enabled link even when its URL is no longer recoverable. */
   inviteLinkEnabled: boolean;
 }
+
+export type MekaCollabSessionSummary = { accessMode: CollabAccessMode; memberCount: number };
+
+export type MekaCollabSessionUpdatedEvent = {
+  sessionId: string;
+  accessMode?: CollabAccessMode;
+  memberCount?: number;
+  reason: 'access_changed' | 'members_changed' | 'left';
+};
 
 export interface MekaCollabIpcInvite {
   id: string;
@@ -49,6 +67,9 @@ export interface MekaCollabInvoke {
   invite(ownerGeneration: number, sessionId: string, personIds: readonly string[], meta?: { sessionTitle?: string; jiraKey?: string }): Promise<void>;
   setInviteLink(ownerGeneration: number, sessionId: string, enabled: boolean): Promise<string | null>;
   removeCollaborator(ownerGeneration: number, sessionId: string, personId: string): Promise<void>;
+  setAccessMode(ownerGeneration: number, sessionId: string, mode: CollabAccessMode): Promise<void>;
+  leaveSession(ownerGeneration: number, sessionId: string): Promise<void>;
+  getSessionsSummary(ownerGeneration: number, sessionIds: readonly string[]): Promise<Record<string, MekaCollabSessionSummary>>;
   listPendingInvites(ownerGeneration: number): Promise<readonly MekaCollabIpcInvite[]>;
   respondInvite(ownerGeneration: number, inviteId: string, decision: 'accept' | 'decline'): Promise<{ sessionId: string } | null>;
   joinLink(ownerGeneration: number, token: string): Promise<{ sessionId: string }>;

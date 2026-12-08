@@ -858,6 +858,7 @@ import { configureProjectDirectoryProbe } from './projectDirectoryValidation.js'
 // 设备互联(跨设备远程控制): relay 连接 host + 开关/设备列表 IPC
 import {
   initDeviceLinkService,
+  revokeSharedTaskPeersForSession,
   getDeviceLinkStatus,
   getDeviceLinkConnectionIssue,
   setDeviceLinkDelegatedToDaemon,
@@ -899,8 +900,8 @@ import { registerSharedTaskIpc } from './device-link/sharedTaskIpc.js';
 import { getDeviceLinkInvokeContext } from './device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from './localDb/client/current.js';
 import { broadcastMessageRow } from './localDb/ipc/messages.js';
-import { registerSessionDiscussionIpc } from './discussion/discussionIpc.js';
-import { SESSION_DISCUSSION_IPC, type SessionDiscussionState } from '../shared/sessionDiscussionMode.js';
+import { readSessionCollabAccessMode, registerSessionDiscussionIpc } from './discussion/discussionIpc.js';
+import { SESSION_DISCUSSION_IPC, type CollabAccessMode, type SessionDiscussionState } from '../shared/sessionDiscussionMode.js';
 import { registerMekaPsbCollabIpc } from './meka-psb/mekaPsbCollabIpc.js';
 import { resolvePsbEndpoint } from './remote-workspace/psbEndpoint.js';
 import { parsePsbRemoteHostId } from '../shared/psb-remote-workspace.js';
@@ -8720,6 +8721,8 @@ const registerIpcHandlers = () => {
         onProviderModelAutoRefreshConfigured: markMakerProviderRefreshConfigured,
       });
       let readDiscussionMode: ((event: IpcMainInvokeEvent, sessionId: string) => Promise<unknown>) | undefined;
+      let syncDiscussionAccessMode: ((event: IpcMainInvokeEvent, sessionId: string, mode: CollabAccessMode) => Promise<unknown>) | undefined;
+      const collabMirrorRequests = new WeakMap<IpcMainInvokeEvent, () => void>();
       let collabScreenLocked = false;
       try {
         collabScreenLocked = powerMonitor.getSystemIdleState(1) === 'locked';
@@ -8728,8 +8731,13 @@ const registerIpcHandlers = () => {
       }
       let collabScreenEpoch = 0;
       registerSessionDiscussionIpc({
+        onAccessModeOff: sessionId => revokeSharedTaskPeersForSession(sessionId),
         handle(channel, handler) {
           if (channel === SESSION_DISCUSSION_IPC.getMode) readDiscussionMode = handler;
+          if (channel === SESSION_DISCUSSION_IPC.setAccessMode) {
+            syncDiscussionAccessMode = handler;
+            return;
+          }
           if (channel !== SESSION_DISCUSSION_IPC.setMode) {
             ipcMain.handle(channel, handler);
             return;
@@ -8745,6 +8753,8 @@ const registerIpcHandlers = () => {
           });
         },
         openSession(event, sessionId, operation) {
+          const assertMirror = operation === 'setAccessMode' ? collabMirrorRequests.get(event) : undefined;
+          if (operation === 'setAccessMode' && !assertMirror) throwIpcError('PERMISSION_DENIED', 'PSB collaboration write required');
           const remote = getDeviceLinkInvokeContext();
           const member = remote?.sharedTask;
           const channel = SESSION_DISCUSSION_IPC[operation];
@@ -8765,8 +8775,9 @@ const registerIpcHandlers = () => {
                 throwIpcError('PERMISSION_DENIED', 'Discussion access denied');
               }
             } else {
-              assertTrustedAppRendererEvent(event);
-              if (operation === 'setMode' && (isCollabScreenLocked() || screenEpoch !== collabScreenEpoch)) {
+              if (assertMirror) assertMirror();
+              else assertTrustedAppRendererEvent(event);
+              if ((operation === 'setMode' || operation === 'setAccessMode') && (isCollabScreenLocked() || screenEpoch !== collabScreenEpoch)) {
                 throwIpcError('PRECONDITION_FAILED', 'Discussion screen lock changed');
               }
             }
@@ -8893,6 +8904,29 @@ const registerIpcHandlers = () => {
           const state = await readDiscussionMode(event, sessionId) as SessionDiscussionState;
           assertCurrent();
           return state;
+        },
+        async findLocalSessionIds(psbSessionId, assertCurrent) {
+          assertCurrent();
+          const db = getCurrentDbClientSnapshot();
+          if (!db) return [];
+          const rows = await db.client.query<{ id: string }>(
+            "SELECT id FROM sessions WHERE status <> 'deleted' AND (remote_host_id = ? OR (id = ? AND remote_host_id IS NULL))",
+            [`psb:${psbSessionId}`, psbSessionId],
+          );
+          assertCurrent();
+          if (getCurrentDbClientSnapshot() !== db) throwIpcError('PRECONDITION_FAILED', 'Collaboration account changed');
+          return rows.map(row => row.id);
+        },
+        async syncLocalAccessMode(sessionId, mode, assertCurrent) {
+          assertCurrent();
+          if (!syncDiscussionAccessMode) throwIpcError('PRECONDITION_FAILED', 'Discussion access mode is unavailable');
+          if (readSessionCollabAccessMode(ownerScopedUserDataPath(), sessionId) === mode) return;
+          // This identity lives only in Main. The mirror cannot be written directly by a renderer.
+          const request = {} as IpcMainInvokeEvent;
+          collabMirrorRequests.set(request, assertCurrent);
+          try { await syncDiscussionAccessMode(request, sessionId, mode); }
+          finally { collabMirrorRequests.delete(request); }
+          assertCurrent();
         },
       });
       app.once('before-quit', () => {

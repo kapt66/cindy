@@ -1,14 +1,27 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { act, render, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { SHARED_TASK_CAPABILITY, SHARED_TASK_DISCUSSION_MODE_CAPABILITY, sharedTaskHostPeer } from '@cindy/device-link';
+import { DeviceLinkError, SHARED_TASK_CAPABILITY, SHARED_TASK_DISCUSSION_MODE_CAPABILITY, sharedTaskHostPeer } from '@cindy/device-link';
+import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import type { DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
 import {
-  discussionChannels as channels, discussionMessageChannel, guardedDiscussionAgentSend, readHumanChat, receiveDiscussionMode,
+  DiscussionModeChangedError, discussionAccessErrorCode, discussionChannels as channels, discussionMessageChannel,
+  guardedDiscussionAgentSend, parseDiscussionState, readHumanChat, receiveDiscussionMode,
 } from '../session/sessionDiscussion';
 import { useSessionDiscussion } from '../session/useSessionDiscussion';
+import { confirmDiscussionPost, sendDiscussionPost } from '../session/discussionPostReceipt';
 import { buildMobileMessageRenderItems } from '../session/messageRenderModel';
 import { HumanChatMessage } from '../session/HumanChatMessage';
+
+const receipts = vi.hoisted(() => new Map<string, string>());
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    async getItem(key: string) { return receipts.get(key) ?? null; },
+    async setItem(key: string, value: string) { receipts.set(key, value); },
+    async removeItem(key: string) { receipts.delete(key); },
+  },
+}));
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
@@ -47,7 +60,142 @@ function mount(transport: Parameters<typeof useSessionDiscussion>[0]['link'] = l
   }), { initialProps: { connectionEpoch: 1, accountGeneration: 1, subscriptionAck: initialAck } });
 }
 
+describe('shared-task permission feedback', () => {
+  // Evaluate the wired prop and delivery callback without mounting the native session shell.
+  it.each([
+    ['off', false], ['exclusive', false], ['free', true], [undefined, true],
+  ] as const)('exposes the mode menu for access %s only when switching is allowed', (accessMode, available) => {
+    const source = readFileSync('app/sessions/[sessionId].tsx', 'utf8');
+    const expression = source.match(/discussionMode=\{([\s\S]*?)\}\r?\n\s+onLeaveSharing=/)?.[1];
+    expect(expression).toBeDefined();
+    const resolveMenu = new Function('discussion', 'sending', `return (${expression});`);
+    const setMode = vi.fn(async () => {});
+    const menu = resolveMenu({ state: { ...group, accessMode }, switching: false, setMode }, false);
+    if (available) {
+      expect(menu).toMatchObject({ mode: 'group', switching: false });
+      menu.toggle();
+      expect(setMode).toHaveBeenCalledExactlyOnceWith('agent');
+    } else {
+      expect(menu).toBeUndefined();
+    }
+  });
+
+  it.each([
+    [new DiscussionModeChangedError('COLLAB_EXCLUSIVE_OWNER_ONLY'), '当前为独占模式，仅发起人可向 AI 发送消息。'],
+    [new Error('[PRECONDITION_FAILED] COLLAB_ACCESS_OFF'), 'sharedTask.unavailable'],
+    [new DeviceLinkError('ACCESS_REVOKED', 'Membership removed'), 'sharedTask.unavailable'],
+    [new DiscussionModeChangedError(), 'sharedTask.discussion.modeUnavailable'],
+    [new Error('Other delivery error'), 'Other delivery error'],
+  ])('describes outbox refusal %s', (error, expected) => {
+    const source = readFileSync('src/session/MobileOutboxBridge.tsx', 'utf8');
+    const callback = source.match(/describe: ([\s\S]*?),\r?\n\s+isEnqueueRefusal:/)?.[1];
+    expect(callback).toBeDefined();
+    const translate = (key: string, options?: { defaultValue: string }) => options?.defaultValue ?? key;
+    const describeError = new Function('discussionAccessErrorCode', 'DiscussionModeChangedError', 'formatRemoteError', 'i18n',
+      `return (${callback});`)(discussionAccessErrorCode, DiscussionModeChangedError, formatRemoteError, { t: translate, language: 'zh-CN' });
+    expect(describeError(error)).toBe(expected);
+  });
+});
+
 describe('shared task discussion mode', () => {
+  it.each(['off', 'exclusive', 'free'] as const)('preserves %s access on reads and accepts legacy state without it', accessMode => {
+    expect(parseDiscussionState({ ...agent, accessMode })).toEqual({ ...agent, accessMode });
+    expect(parseDiscussionState(agent)).toEqual(agent);
+  });
+
+  it('blocks sends and mode changes when shared access is off', async () => {
+    const transport = link();
+    vi.mocked(transport.invoke).mockResolvedValueOnce({ ...group, accessMode: 'off' });
+    const { result } = mount(transport);
+    await act(async () => {});
+    expect(result.current.state).toEqual({ ...group, accessMode: 'off' });
+    expect(result.current.getRoute('plain')).toBe('COLLAB_ACCESS_OFF');
+    await expect(result.current.setMode('agent')).rejects.toThrow('COLLAB_ACCESS_OFF');
+    const release = vi.fn();
+    await expect(result.current.post('plain', 'plain', release)).rejects.toThrow('COLLAB_ACCESS_OFF');
+    expect(release).toHaveBeenCalledOnce();
+    expect(transport.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows ordinary team discussion in exclusive mode while preserving the AI restriction across pushes', async () => {
+    const transport = link();
+    vi.mocked(transport.invoke).mockResolvedValueOnce({ ...agent, accessMode: 'exclusive' });
+    const { result } = mount(transport);
+    await act(async () => {});
+    expect(result.current.getRoute('hello')).toBe('COLLAB_EXCLUSIVE_OWNER_ONLY');
+    await act(async () => receiveDiscussionMode(peer, { sessionId: 'task', ...group, accessMode: 'exclusive' }));
+    expect(result.current.getRoute('hello @AIR')).toBe('group');
+    expect(result.current.getRoute('hello @AI')).toBe('COLLAB_EXCLUSIVE_OWNER_ONLY');
+    const released = vi.fn();
+    await result.current.post('plain', 'hello @AIR', released);
+    await expect(result.current.post('mention', 'hello @AI', released)).rejects.toThrow('COLLAB_EXCLUSIVE_OWNER_ONLY');
+    expect(released).toHaveBeenCalledOnce();
+    expect(transport.invoke).toHaveBeenCalledTimes(2);
+    await act(async () => receiveDiscussionMode(peer, { sessionId: 'task', ...group, accessMode: 'free' }));
+    expect(result.current.getRoute('@AI review this')).toBe('group');
+    await result.current.post('allowed', '@AI review this', vi.fn());
+    expect(transport.invoke).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['COLLAB_EXCLUSIVE_OWNER_ONLY', 'COLLAB_ACCESS_OFF', 'ACCESS_REVOKED'] as const)(
+    'releases the pending receipt when the host explicitly rejects admission with %s', async code => {
+      const transport = link();
+      vi.mocked(transport.invoke).mockResolvedValueOnce({ ...group, accessMode: 'free' });
+      const { result } = mount(transport);
+      await act(async () => {});
+      const refusal = code === 'ACCESS_REVOKED' ? new DeviceLinkError(code, 'access revoked') : new Error(`[PRECONDITION_FAILED] ${code}`);
+      vi.mocked(transport.invoke).mockRejectedValueOnce(refusal);
+      await act(async () => {
+        expect(await sendDiscussionPost(code, 'client-id', release =>
+          result.current.post('client-id', code === 'COLLAB_EXCLUSIVE_OWNER_ONLY' ? '@AI check this' : 'plain', release),
+        )).toEqual({ kind: 'not-sent', error: refusal });
+      });
+      expect(await confirmDiscussionPost(code, vi.fn())).toBe('none');
+      expect(result.current.state?.accessMode).toBe(code === 'COLLAB_EXCLUSIVE_OWNER_ONLY' ? 'exclusive' : 'off');
+    },
+  );
+
+  it('preserves the original receipt when revocation interrupts a possibly written post', async () => {
+    const transport = link();
+    const { result } = mount(transport);
+    await act(async () => {});
+    const revoked = new DeviceLinkError('ACCESS_REVOKED', 'link closed');
+    revoked.inFlight = true;
+    vi.mocked(transport.invoke).mockRejectedValueOnce(revoked);
+    await act(async () => {
+      expect(await sendDiscussionPost('revoked-in-flight', 'first', release => result.current.post('first', 'plain', release)))
+        .toEqual({ kind: 'unknown' });
+    });
+    const read = vi.fn(async () => []);
+    expect(await confirmDiscussionPost('revoked-in-flight', read)).toBe('unknown');
+    expect(read).toHaveBeenCalledExactlyOnceWith('first');
+    receipts.delete('revoked-in-flight');
+  });
+
+  it('removes the pending receipt if access closes before the transport writes', async () => {
+    const transport = link();
+    const { result } = mount(transport);
+    await act(async () => {});
+    const write = vi.fn();
+    vi.mocked(transport.invoke).mockImplementationOnce(async (_peer, _channel, _args, opts) => {
+      receiveDiscussionMode(peer, { sessionId: 'task', ...group, accessMode: 'off' });
+      try {
+        opts?.preSend?.();
+      } catch (error) {
+        opts?.onNotSent?.();
+        throw error;
+      }
+      write();
+      return { kind: 'human_chat', messageId: 'unexpected' } as never;
+    });
+    await act(async () => {
+      expect(await sendDiscussionPost('revoked-before-write', 'first', release => result.current.post('first', 'plain', release)))
+        .toMatchObject({ kind: 'not-sent', error: { message: 'COLLAB_ACCESS_OFF' } });
+    });
+    expect(write).not.toHaveBeenCalled();
+    expect(await confirmDiscussionPost('revoked-before-write', vi.fn())).toBe('none');
+  });
+
   it('keeps legacy input and hides mode controls when the host did not negotiate discussion', async () => {
     const transport = link([SHARED_TASK_CAPABILITY]);
     const { result } = mount(transport);
@@ -182,6 +330,18 @@ describe('shared task discussion mode', () => {
       preSend();
       write();
     })).rejects.toThrow();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each(['off', 'exclusive'] as const)('stops a queued Agent send when access changes to %s before writing', async accessMode => {
+    const transport = link();
+    vi.mocked(transport.invoke).mockResolvedValueOnce({ ...agent, accessMode: 'free' });
+    const write = vi.fn();
+    await expect(guardedDiscussionAgentSend(transport, peer, 'task', async preSend => {
+      receiveDiscussionMode(peer, { sessionId: 'task', ...agent, accessMode });
+      preSend();
+      write();
+    })).rejects.toThrow(accessMode === 'off' ? 'COLLAB_ACCESS_OFF' : 'COLLAB_EXCLUSIVE_OWNER_ONLY');
     expect(write).not.toHaveBeenCalled();
   });
 

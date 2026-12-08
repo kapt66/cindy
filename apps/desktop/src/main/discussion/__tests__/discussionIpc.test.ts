@@ -10,17 +10,18 @@ import { createDbClientForHandle } from '../../localDb/client/createDbClientForH
 import { HOST_ONLY_AGENT_PREFIX } from '../../../shared/agentInputQueue.js';
 import { SESSION_DISCUSSION_IPC as ipc, resolveSessionDiscussionMode } from '../../../shared/sessionDiscussionMode.js';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
-import { admitDiscussionAgentInput, registerSessionDiscussionIpc, type SessionDiscussionIpcPorts } from '../discussionIpc.js';
+import { admitDiscussionAgentInput, readSessionCollabAccessMode, registerSessionDiscussionIpc, type SessionDiscussionIpcPorts } from '../discussionIpc.js';
 
 let sqlite: Database.Database;
 let directory: string;
 const enqueue = vi.fn(async (_input: object) => {});
 const broadcast = vi.fn();
+const onAccessModeOff = vi.fn();
 const author = { userId: 'one', displayName: 'Lin' };
 function register() {
   const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
   const handlers = new Map<string, Parameters<SessionDiscussionIpcPorts['handle']>[1]>();
-  registerSessionDiscussionIpc({ handle: (channel, fn) => { handlers.set(channel, fn); }, openSession: () => ({
+  registerSessionDiscussionIpc({ handle: (channel, fn) => { handlers.set(channel, fn); }, onAccessModeOff, openSession: () => ({
     db, settingsDirectory: directory, author, assertCurrent: () => {}, enqueue, broadcast,
   }) });
   return (channel: string, arg?: unknown, sid = 's') => handlers.get(channel)!({} as IpcMainInvokeEvent, sid, arg);
@@ -106,6 +107,37 @@ it.each(['enqueue', 'steer'])('serializes ordinary %s admission with a mode swit
     .resolves.toBe(operation);
 });
 
+it.each(['exclusive', 'free'] as const)('admits explicit dual-pane AI input with single-column group mode and %s access', async access => {
+  await invoke(ipc.setAccessMode, access);
+  await invoke(ipc.setMode, 'group');
+  const admit = vi.fn(() => 'accepted');
+  const explicit = { explicitDualAiChannel: true };
+  await expect(admitDiscussionAgentInput(directory, 's', admit, () => {}, explicit)).resolves.toBe('accepted');
+  for (const options of [undefined, { explicitDualAiChannel: false }]) {
+    await expect(admitDiscussionAgentInput(directory, 's', admit, () => {}, options)).rejects.toThrow('DISCUSSION_MODE_CHANGED');
+  }
+  const remote = { channel: 'maker:input:enqueue', controllerDeviceId: 'peer', sharedTask: {} } as Parameters<typeof runDeviceLinkInvokeContext>[0];
+  const guest = runDeviceLinkInvokeContext(remote, () => admitDiscussionAgentInput(directory, 's', admit, () => {}, explicit));
+  if (access === 'exclusive') await expect(guest).rejects.toThrow('[PERMISSION_DENIED] COLLAB_EXCLUSIVE_OWNER_ONLY');
+  else await expect(guest).resolves.toBe('accepted');
+  expect(admit).toHaveBeenCalledTimes(access === 'exclusive' ? 1 : 2);
+});
+
+it('fails closed for explicit dual-pane input after collaboration closes and on legacy group settings', async () => {
+  const admit = vi.fn(() => true);
+  const explicit = { explicitDualAiChannel: true };
+  await invoke(ipc.setMode, 'group');
+  await expect(admitDiscussionAgentInput(directory, 's', admit, () => {}, explicit)).rejects.toThrow('DISCUSSION_MODE_CHANGED');
+  const closing = invoke(ipc.setAccessMode, 'off');
+  await expect(admitDiscussionAgentInput(directory, 's', admit, () => {}, explicit)).rejects.toThrow('COLLAB_ACCESS_OFF');
+  await expect(closing).resolves.toMatchObject({ mode: 'agent', accessMode: 'off' });
+  const remote = { channel: 'maker:input:steer', controllerDeviceId: 'peer', sharedTask: {} } as Parameters<typeof runDeviceLinkInvokeContext>[0];
+  await expect(runDeviceLinkInvokeContext(remote, () => admitDiscussionAgentInput(directory, 's', admit, () => {}, explicit)))
+    .rejects.toThrow('COLLAB_ACCESS_OFF');
+  expect(admit).not.toHaveBeenCalled();
+  await expect(admitDiscussionAgentInput(directory, 's', admit, () => {})).resolves.toBe(true);
+});
+
 it('admits a steer synchronously and releases the mode lock while its provider reply is pending', async () => {
   const provider = Promise.withResolvers<boolean>();
   const admission = admitDiscussionAgentInput(directory, 's', () => ({ pending: provider.promise }), () => {});
@@ -186,10 +218,83 @@ it('restores unfinished discussion IDs on resend after restart, using current vi
     .resolves.toEqual({ kind: 'queued', clientId: 'complete' });
 });
 
+it('persists collaboration mode, returns to agent when off, and kicks after broadcasting the switch', async () => {
+  expect(readSessionCollabAccessMode(directory, 's')).toBeUndefined();
+  await expect(invoke(ipc.setAccessMode, 'free')).resolves.toMatchObject({ accessMode: 'free', mode: 'agent' });
+  await invoke(ipc.setMode, 'group');
+  onAccessModeOff.mockImplementationOnce(sessionId => {
+    expect(readSessionCollabAccessMode(directory, sessionId)).toBe('off');
+    expect(broadcast.mock.lastCall).toEqual([ipc.modeChanged, {
+      sessionId: 's', mode: 'agent', accessMode: 'off', executorRoleName: 'AI', groupPostGuarded: true,
+    }]);
+  });
+  const switching = invoke(ipc.setAccessMode, 'off');
+  const post = invoke(ipc.post, { clientId: 'blocked', text: 'hello', channel: 'group' });
+  await expect(post).rejects.toThrow('[PRECONDITION_FAILED] COLLAB_ACCESS_OFF');
+  await expect(switching).resolves.toMatchObject({ mode: 'agent', accessMode: 'off' });
+  expect(onAccessModeOff).toHaveBeenCalledExactlyOnceWith('s');
+  expect(sqlite.prepare('SELECT content FROM messages ORDER BY rowid DESC LIMIT 1').get())
+    .toEqual({ content: '{"kind":"mode-changed","mode":"agent"}' });
+  invoke = register();
+  await expect(invoke(ipc.getMode)).resolves.toMatchObject({ mode: 'agent', accessMode: 'off' });
+  await expect(invoke(ipc.setMode, 'group')).rejects.toThrow('COLLAB_ACCESS_OFF');
+  await expect(admitDiscussionAgentInput(directory, 's', () => true, () => {})).resolves.toBe(true);
+  await invoke(ipc.setAccessMode, 'exclusive');
+  expect(readSessionCollabAccessMode(directory, 's')).toBe('exclusive');
+  expect(readSessionCollabAccessMode(directory, 'other')).toBeUndefined();
+});
+
+it('keeps the off decision and kicks peers even if the mode-change broadcast fails', async () => {
+  await invoke(ipc.setMode, 'group');
+  broadcast.mockImplementationOnce(() => { throw new Error('failed to broadcast'); });
+  await expect(invoke(ipc.setAccessMode, 'off')).rejects.toThrow('failed to broadcast');
+  expect(onAccessModeOff).toHaveBeenCalledExactlyOnceWith('s');
+  await expect(register()(ipc.getMode)).resolves.toMatchObject({ mode: 'agent', accessMode: 'off' });
+  expect(sqlite.prepare('SELECT count(*) AS n FROM messages').get()).toEqual({ n: 2 });
+});
+
+it('routes right-column text to human chat independently of the single-column mode', async () => {
+  const remote = { channel: ipc.post, controllerDeviceId: 'peer', sharedTask: {} } as Parameters<typeof runDeviceLinkInvokeContext>[0];
+  const reply = await runDeviceLinkInvokeContext(remote, () => invoke(ipc.post, {
+    channel: 'group', expectedMode: 'group', text: 'right column', clientId: 'right',
+  }));
+  expect(reply).toMatchObject({ kind: 'human_chat' });
+  expect(enqueue).not.toHaveBeenCalled();
+  await expect(invoke(ipc.getMode)).resolves.toMatchObject({ mode: 'agent' });
+  await expect(invoke(ipc.post, { clientId: 'mention', channel: 'group', text: '@AI use that' }))
+    .resolves.toMatchObject({ kind: 'queued', contextRequiresRetryAfterRestart: true });
+  const input = enqueue.mock.lastCall?.[0] as { [HOST_ONLY_AGENT_PREFIX]: string };
+  expect(input[HOST_ONLY_AGENT_PREFIX]).toContain('right column');
+});
+
+it('permits exclusive collaboration chat and reserves Agent controls for the local owner', async () => {
+  const remote = { channel: ipc.post, controllerDeviceId: 'peer', sharedTask: {} } as Parameters<typeof runDeviceLinkInvokeContext>[0];
+  const guest = (channel: string, value: unknown) => Promise.resolve().then(() => runDeviceLinkInvokeContext(remote, () => invoke(channel, value)));
+  await expect(guest(ipc.setAccessMode, 'exclusive')).rejects.toThrow('[PERMISSION_DENIED]');
+  await invoke(ipc.setAccessMode, 'exclusive');
+  await expect(guest(ipc.setMode, 'group')).rejects.toThrow('COLLAB_EXCLUSIVE_OWNER_ONLY');
+  const post = { clientId: 'guest', channel: 'group', text: 'hello' };
+  await expect(guest(ipc.post, post)).resolves.toMatchObject({ kind: 'human_chat' });
+  for (const trigger of [{ ...post, text: '@AI go' }, { ...post, forwardMessageId: 'message' }]) {
+    await expect(guest(ipc.post, trigger)).rejects.toThrow('[PERMISSION_DENIED] COLLAB_EXCLUSIVE_OWNER_ONLY');
+  }
+  const admit = vi.fn();
+  await expect(runDeviceLinkInvokeContext(remote, () => admitDiscussionAgentInput(directory, 's', admit, () => {})))
+    .rejects.toThrow('COLLAB_EXCLUSIVE_OWNER_ONLY');
+  expect(admit).not.toHaveBeenCalled();
+  expect(enqueue).not.toHaveBeenCalled();
+  await expect(invoke(ipc.post, { clientId: 'local', channel: 'group', text: '@AI go' })).resolves.toMatchObject({ kind: 'queued' });
+  await invoke(ipc.setAccessMode, 'free');
+  await expect(guest(ipc.post, { ...post, clientId: 'remote-mention', text: '@AI go' })).resolves.toMatchObject({ kind: 'queued' });
+  expect(enqueue).toHaveBeenCalledTimes(2);
+});
+
 it('rejects invalid modes, missing sessions and malformed posts', async () => {
   await expect(invoke(ipc.setMode, 'invalid')).rejects.toThrow();
   await expect(invoke(ipc.getMode, undefined, 'missing')).rejects.toThrow();
   await expect(invoke(ipc.post, { text: 'missing id' })).rejects.toThrow();
   await expect(invoke(ipc.post, { clientId: 'wrong-mode', text: 'test', expectedMode: 'other' })).rejects.toThrow(/expected discussion mode/);
+  await expect(invoke(ipc.setAccessMode, 'invalid')).rejects.toThrow(/Invalid collaboration access mode/);
+  await expect(invoke(ipc.post, { clientId: 'wrong-channel', text: 'test', channel: 'agent' })).rejects.toThrow(/Invalid discussion channel/);
   expect(enqueue).not.toHaveBeenCalled(); expect(broadcast).not.toHaveBeenCalled();
 });

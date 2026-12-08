@@ -1294,6 +1294,7 @@ interface RemoteOptimisticSendRecord {
   /** Skip the cached boundary once after a stale-token rejection. */
   forceClearBoundaryProbe: boolean;
   deliveryMode: MessageDeliveryMode;
+  explicitDualAiChannel?: boolean;
   accepted: boolean;
   currentlyQueued: boolean;
   /** Stable across consecutive snapshots reporting no queue, steer or dispatch ownership. */
@@ -1881,6 +1882,7 @@ function registerRemoteOptimisticSend(
     clearBoundaryRecoveryAttempted: false,
     forceClearBoundaryProbe: false,
     deliveryMode,
+    explicitDualAiChannel: opts?.explicitDualAiChannel,
     accepted: false,
     currentlyQueued: false,
     phase: 'preflight',
@@ -13332,6 +13334,7 @@ async function dispatchRemoteOptimisticSend(
       }
       const accepted = await operation.api.input.steer(sessionId, record.queued, {
         touchUserSend: true,
+        ...(record.explicitDualAiChannel === true ? { explicitDualAiChannel: true } : {}),
         ...(record.expectedClearBoundaryMs !== undefined
           ? { expectedClearBoundaryMs: record.expectedClearBoundaryMs }
           : {}),
@@ -13358,6 +13361,7 @@ async function dispatchRemoteOptimisticSend(
     const projection = await operation.api.input.enqueue(sessionId,
       record.retrySafe ? { ...record.queued, durableDelivery: true } : record.queued, {
       sendAtMs: Date.now(),
+      ...(record.explicitDualAiChannel === true ? { explicitDualAiChannel: true } : {}),
       ...(record.expectedClearBoundaryMs !== undefined
         ? { expectedClearBoundaryMs: record.expectedClearBoundaryMs }
         : {}),
@@ -13382,6 +13386,10 @@ async function dispatchRemoteOptimisticSend(
   } catch (error) {
     if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
     if (isDiscussionModeConflict(error)) return { kind: 'failed', error };
+    if (record.explicitDualAiChannel === true && !record.needsDeliveryProof &&
+        /\bCOLLAB_(ACCESS_OFF|EXCLUSIVE_OWNER_ONLY)\b/.test(formatRemoteError(error))) {
+      return { kind: 'failed', error };
+    }
     if (isRemoteInputPreparationSupersededError(error)) {
       // The host invalidated the input while it was being prepared (for
       // example, a remote clear advanced the coordinator generation). This
@@ -17472,6 +17480,8 @@ type SendMessageOpts = {
   replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
   /** 远程预检在乐观投影建立后执行；false 时按 clientId 精确回滚。 */
   beforeEnqueue?: () => Promise<boolean>;
+  /** Explicit send from the AI composer while the two-pane view is active. */
+  explicitDualAiChannel?: boolean;
   /** Renderer-local correlation, never serialized into a message or wire payload. */
   onInputCreated?: (clientId: string) => void;
   /** 远程乐观发送在稍后确认永久失败时恢复 composer。 */
@@ -17981,6 +17991,7 @@ async function sendMessageCore(
     try {
       const projection = await operation.api.input.enqueue(sessionId, queued, {
         sendAtMs: Date.now(),
+        ...(opts?.explicitDualAiChannel === true ? { explicitDualAiChannel: true } : {}),
       });
       if (opts?.authRetryPersistOnProjectionError) {
         setState(sessionId, (s) => ({
@@ -18108,6 +18119,7 @@ function steerMessage(
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
     beforeEnqueue?: () => Promise<boolean>;
+    explicitDualAiChannel?: boolean;
     /** Renderer-local correlation, never serialized into a message or wire payload. */
     onInputCreated?: (clientId: string) => void;
     onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
@@ -18268,6 +18280,7 @@ async function steerMessageCore(
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
     beforeEnqueue?: () => Promise<boolean>;
+    explicitDualAiChannel?: boolean;
     /** Renderer-local correlation, never serialized into a message or wire payload. */
     onInputCreated?: (clientId: string) => void;
     onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
@@ -18394,7 +18407,10 @@ async function steerMessageCore(
    */
   const attemptSteer = async (retrying: boolean): Promise<boolean> => {
     try {
-      const ok = await steerApi.input.steer(sessionId, queued, { touchUserSend: true });
+      const ok = await steerApi.input.steer(sessionId, queued, {
+        touchUserSend: true,
+        ...(opts?.explicitDualAiChannel === true ? { explicitDualAiChannel: true } : {}),
+      });
       if (ok) {
         _disposedLiveErrorIntents.delete(sessionId);
         commitAutoTitle();

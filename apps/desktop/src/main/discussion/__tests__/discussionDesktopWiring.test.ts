@@ -10,7 +10,7 @@ import type { SessionDiscussionIpcPorts } from '../discussionIpc.js';
 
 function fixture() {
   const source = readFileSync(new URL('../../bootstrap-electron.ts', import.meta.url), 'utf8');
-  const start = source.indexOf('      registerSessionDiscussionIpc({');
+  const start = source.indexOf('      let syncDiscussionAccessMode:');
   const end = source.indexOf('      const collabEvent =', start);
   expect(start).toBeGreaterThan(0);
   expect(end).toBeGreaterThan(start);
@@ -27,9 +27,10 @@ function fixture() {
     check: () => void,
   ) => check());
   const trusted = vi.fn();
+  const revokeSharedTaskPeersForSession = vi.fn();
   const handle = vi.fn();
   const context = {
-    readDiscussionMode: undefined,
+    readDiscussionMode: undefined, revokeSharedTaskPeersForSession,
     registerSessionDiscussionIpc: (value: SessionDiscussionIpcPorts) => { scope = value; },
     getDeviceLinkInvokeContext: () => remote,
     SESSION_DISCUSSION_IPC, getCurrentDbClientSnapshot: () => db,
@@ -40,19 +41,31 @@ function fixture() {
     ownerScopedUserDataPath: () => '/owners/owner',
     BrowserWindow: { getAllWindows: () => [{webContents:{ send }}] },
     ipcMain: { handle },
-    collabScreenLocked: false, collabScreenEpoch: 0,
-    isCollabScreenLocked: (): boolean => context.collabScreenLocked,
+    powerMonitor: { getSystemIdleState: () => 'active' },
+    isCollabScreenLocked: (): boolean => screenLocked,
     isTrustedAppRendererWindow: () => true, t: (key: string) => key,
     throwIpcError: (_: string, message: string) => { throw new Error(message); },
     enqueueDiscussion, tapWindowBroadcast, broadcastMessageRow,
   };
-  runInNewContext(transpileModule(source.slice(start, end), {
+  let screenLocked = false;
+  let bumpScreenEpoch!: () => void;
+  runInNewContext(transpileModule(source.slice(start, end) + '\nsetScreenEpochBump(() => { collabScreenEpoch++; });', {
     compilerOptions: { target: ScriptTarget.ES2022 },
-  }).outputText, context);
-  return { scope, snapshot, send, tapWindowBroadcast, broadcastMessageRow, enqueueDiscussion, trusted, handle,
-    setLocked: (locked: boolean) => { context.collabScreenLocked = locked; context.collabScreenEpoch += 1; },
+  }).outputText, { ...context, setScreenEpochBump: (fn: () => void) => { bumpScreenEpoch = fn; } });
+  return { scope, snapshot, send, tapWindowBroadcast, broadcastMessageRow, enqueueDiscussion, trusted, handle, revokeSharedTaskPeersForSession,
+    setLocked: (locked: boolean) => { screenLocked = locked; bumpScreenEpoch(); },
     closeDb: () => { db = undefined; }, connect: (value: unknown) => { remote = value; } };
 }
+
+it('keeps mirror writes in Main and revokes Device Link peers on off', async () => {
+  const f = fixture();
+  f.scope.handle(SESSION_DISCUSSION_IPC.setAccessMode, vi.fn());
+  expect(f.handle).not.toHaveBeenCalled();
+  const rendererEvent = {} as Parameters<SessionDiscussionIpcPorts['openSession']>[0];
+  expect(() => f.scope.openSession(rendererEvent, 'task', 'setAccessMode')).toThrow(/PSB collaboration write required/);
+  await f.scope.onAccessModeOff?.('task');
+  expect(f.revokeSharedTaskPeersForSession).toHaveBeenCalledExactlyOnceWith('task');
+});
 
 it('requires the local mode write generation and keeps the Device Link argument shape', async () => {
   const f = fixture();
@@ -140,6 +153,8 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
     status: string; remoteHostId: string | null; agentDeviceId?: string; title?: string;
   } | null> => null);
   const parsePsbRemoteHostId = (await import('../../../shared/psb-remote-workspace.js')).parsePsbRemoteHostId;
+  const syncDiscussionAccessMode = vi.fn(async () => {});
+  const collabMirrorRequests = new WeakMap();
   runInNewContext(transpileModule(source.slice(start, end), {
     compilerOptions: { target: ScriptTarget.ES2022 },
   }).outputText, {
@@ -170,10 +185,17 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
       on: (_event: string, handler: (event: unknown, focused: unknown) => void) => focusListeners.add(handler),
       removeListener: (_event: string, handler: (event: unknown, focused: unknown) => void) => focusListeners.delete(handler),
     },
-    readDiscussionMode,
+    readDiscussionMode, syncDiscussionAccessMode, collabMirrorRequests,
+    readSessionCollabAccessMode: () => 'free', ownerScopedUserDataPath: () => '/owners/owner',
   });
   expect(ports.getMainWindow()).toBe(main);
   expect(ports.getPsbOrigin()).toBe('https://psb.test');
+  const assertMirrorCurrent = vi.fn();
+  await ports.syncLocalAccessMode('local-task', 'off', assertMirrorCurrent);
+  expect(syncDiscussionAccessMode).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'local-task', 'off');
+  expect(assertMirrorCurrent).toHaveBeenCalledTimes(2);
+  await ports.syncLocalAccessMode('local-task', 'free', assertMirrorCurrent);
+  expect(syncDiscussionAccessMode).toHaveBeenCalledTimes(1);
   const check = vi.fn();
   ports.ipc.handle('test', (_event, id) => ports.readDiscussionState(id, check));
   const rendererEvent = { sender: main.webContents, trusted: true };

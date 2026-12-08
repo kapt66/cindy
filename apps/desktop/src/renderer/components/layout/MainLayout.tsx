@@ -81,6 +81,7 @@ import { ScheduleSessionIndexOwner } from '@/features/scheduler/components/Sched
 import { usePendingAlertAttention } from '@/hooks/usePendingAlertAttention';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { SessionCollabHostProvider, useSessionCollabAvailability } from '@/features/session-collab/SessionCollabHostProvider';
+import { useCollabText } from '@/features/session-collab/useCollabText';
 import { SessionCollabHeaderActions } from '@/features/session-collab/SessionCollabHeaderActions';
 import {
   SessionCollabTargetRegisterContext,
@@ -716,7 +717,21 @@ export function MainLayout() {
     && !isSecondaryWindow() && !isSidebarWindow() && !window.electronAPI?.hostClientMode;
   const collabAvailability = useSessionCollabAvailability(collabEnabled);
   const [collabActionTarget, setCollabActionTarget] = useState<SessionCollabActionTarget | null>(null);
-  const collabActionsWidth = collabActionTarget ? 64 : 0;
+  const collabText = useCollabText();
+  const [collabActionsElement, setCollabActionsElement] = useState<HTMLDivElement | null>(null);
+  const [collabActionsWidth, setCollabActionsWidth] = useState(0);
+  useLayoutEffect(() => {
+    if (!collabActionsElement) { setCollabActionsWidth(0); return; }
+    const measure = () => {
+      const width = collabActionsElement.getBoundingClientRect().width;
+      setCollabActionsWidth(width > 0 ? Math.ceil(width) + 4 : 0);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(collabActionsElement);
+    return () => observer.disconnect();
+  }, [collabActionsElement]);
   const openAcceptedCollab = async (sessionId: string, isCurrent: () => boolean) => {
     if (!isCurrent()) return;
     const owner = getDataOwnerGeneration();
@@ -2413,7 +2428,13 @@ export function MainLayout() {
     // sidebar-card-mode: rail 态(拖到最窄 64px)在 slot provider 上与 collapsed 同义
     // (都表达"窄布局"),Sidebar 另收 isRail 区分"完全隐藏 vs 窄轨"。
     // peek 可见期强制展开语义:抽屉里要呈现完整展开列表(ExpandedView)。
-    <SessionCollabHostProvider availability={collabAvailability} showInbox={!legalTermsGateBlocking} onJoined={openAcceptedCollab}>
+    <SessionCollabHostProvider availability={collabAvailability} showInbox={!legalTermsGateBlocking} onJoined={openAcceptedCollab}
+      activeSessionId={collabActionTarget?.sessionId ?? taskRightSidebarSessionId}
+      viewerEmail={authUser?.email}
+      onAccessEnded={(_sessionId, reason) => {
+        toast.info(collabText(reason === 'off' ? 'accessEnded' : 'left'));
+        navigate('/cc-agent', { replace: true });
+      }}>
     <SessionCollabTargetRegisterContext.Provider value={setCollabActionTarget}>
     <FeatureSidebarSlotProvider
       isCollapsed={sidebarPeek.isPeekVisible ? false : isSidebarCollapsed || isRailMode}
@@ -2565,6 +2586,7 @@ export function MainLayout() {
                             key={collabActionTarget.sessionId}
                             sessionId={collabActionTarget.sessionId}
                             readOnly={collabActionTarget.readOnly}
+                             containerRef={setCollabActionsElement}
                             className={rightSidebarAvailable || remoteDesktopDeviceId ? 'mr-1' : 'mr-2'}
                           />
                         )}
@@ -2621,6 +2643,7 @@ export function MainLayout() {
                           key={collabActionTarget.sessionId}
                           sessionId={collabActionTarget.sessionId}
                           readOnly={collabActionTarget.readOnly}
+                          containerRef={setCollabActionsElement}
                         />
                       )}
                       {remoteDesktopDeviceId && (

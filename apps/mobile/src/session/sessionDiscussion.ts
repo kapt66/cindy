@@ -1,4 +1,5 @@
-import { isSameWolPeerLink, SHARED_TASK_DISCUSSION_MODE_CAPABILITY } from '@cindy/device-link';
+import { isInFlightDeviceLinkError, isSameWolPeerLink, SHARED_TASK_DISCUSSION_MODE_CAPABILITY } from '@cindy/device-link';
+import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
 
 export const discussionChannels = {
@@ -9,7 +10,9 @@ export const discussionChannels = {
 } as const;
 
 export type DiscussionMode = 'agent' | 'group';
-export type DiscussionState = { mode: DiscussionMode; executorRoleName: string };
+export type DiscussionAccessMode = 'off' | 'exclusive' | 'free';
+export type DiscussionState = { mode: DiscussionMode; executorRoleName: string; accessMode?: DiscussionAccessMode };
+export type DiscussionAccessErrorCode = 'COLLAB_ACCESS_OFF' | 'COLLAB_EXCLUSIVE_OWNER_ONLY' | 'ACCESS_REVOKED';
 
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -24,7 +27,32 @@ export function parseDiscussionState(value: unknown): DiscussionState | null {
   return {
     mode: state.mode,
     executorRoleName: typeof state.executorRoleName === 'string' && state.executorRoleName.trim() ? state.executorRoleName : 'AI',
+    ...(state.accessMode === 'off' || state.accessMode === 'exclusive' || state.accessMode === 'free'
+      ? { accessMode: state.accessMode } : {}),
   };
+}
+
+export function discussionAccessErrorCode(error: unknown): DiscussionAccessErrorCode | null {
+  const value = record(error);
+  const detail = record(value?.error);
+  for (const field of [error, value?.code, value?.message, detail?.code, detail?.message]) {
+    if (typeof field !== 'string') continue;
+    const code = field.match(/\b(COLLAB_ACCESS_OFF|COLLAB_EXCLUSIVE_OWNER_ONLY|(?:DEVICE_LINK_)?ACCESS_REVOKED)\b/)?.[1];
+    if (code) return code === 'DEVICE_LINK_ACCESS_REVOKED' ? 'ACCESS_REVOKED' : code as DiscussionAccessErrorCode;
+  }
+  return null;
+}
+
+export function discussionSendRefusal(
+  state: DiscussionState | null | undefined, mode: DiscussionMode, text = '',
+): 'COLLAB_ACCESS_OFF' | 'COLLAB_EXCLUSIVE_OWNER_ONLY' | null {
+  if (state?.accessMode === 'off') return 'COLLAB_ACCESS_OFF';
+  if (state?.accessMode !== 'exclusive') return null;
+  const name = state.executorRoleName;
+  if (mode === 'agent' || resolveBotGroupMentions(text, { members: [{ botId: name, name }], allLabels: [] }).botIds.includes(name)) {
+    return 'COLLAB_EXCLUSIVE_OWNER_ONLY';
+  }
+  return null;
 }
 
 type DiscussionPush = (peer: string, sessionId: string, state: DiscussionState) => void;
@@ -79,17 +107,24 @@ export async function guardedDiscussionAgentSend<T>(
     const acceptedLink = link.getPeerLinkIdentity?.(peer) ?? null;
     const supported = supportsSessionDiscussion(accepted.capabilities);
     pushed = undefined;
-    const mode = supported
-      ? parseDiscussionState(await link.invoke(peer, discussionChannels.getMode, [sessionId], { noResultCache: true }))?.mode
-      : 'agent';
+    const state = supported
+      ? parseDiscussionState(await link.invoke(peer, discussionChannels.getMode, [sessionId], { noResultCache: true }))
+      : null;
     const preSend = () => {
-      const latestMode = supported ? (pushed?.mode ?? mode) : mode;
+      const latest = supported ? (pushed ?? state) : null;
+      const latestMode = supported ? latest?.mode : 'agent';
       if (!isSameWolPeerLink(acceptedLink, link.getPeerLinkIdentity?.(peer) ?? null) || latestMode !== 'agent') {
         throw new DiscussionModeChangedError();
       }
+      const refusal = discussionSendRefusal(latest, 'agent');
+      if (refusal) throw new DiscussionModeChangedError(refusal);
     };
     preSend();
     return await send(preSend);
+  } catch (error) {
+    const refusal = discussionAccessErrorCode(error);
+    if (refusal && !isInFlightDeviceLinkError(error)) throw new DiscussionModeChangedError(refusal);
+    throw error;
   } finally {
     off();
   }

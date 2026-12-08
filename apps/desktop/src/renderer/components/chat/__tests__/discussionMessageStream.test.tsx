@@ -43,7 +43,7 @@ it('shows human chat and the mode notice, and forwards by persisted message ID',
   }));
 });
 
-it.each([false, true])('falls back for malformed avatars and omits read-only forwarding (readOnly=%s)', (readOnly) => {
+it.each([[false, true], [true, true], [false, false]])('falls back for malformed avatars and guards forwarding (readOnly=%s, canForwardToAI=%s)', (readOnly, canForwardToAI) => {
   vi.stubGlobal('ResizeObserver', class {
     observe() {}
     unobserve() {}
@@ -51,7 +51,7 @@ it.each([false, true])('falls back for malformed avatars and omits read-only for
   });
   const post = vi.fn();
   vi.stubGlobal('electronAPI', {sessionDiscussion:{post},onSelectionContextMenuAddToChat:()=>()=>{}});
-  const {container}=render(<MessageStream historyLoaded readOnly={readOnly} sessionId="task" workingDir="/game" messages={[
+  const {container}=render(<MessageStream historyLoaded readOnly={readOnly} canForwardToAI={canForwardToAI} sessionId="task" workingDir="/game" messages={[
     row('invalid-content', null),
     row('avatar-object',{kind:'message',author:{userId:'guest',displayName:'Lin',avatarUrl:{toString:0,valueOf:0}},text:'Plain note'}),
     row('avatar-url',{kind:'message',author:{userId:'guest',displayName:'Yi',avatarUrl:'file:///tmp/local.png'},text:'Second note'}),
@@ -61,6 +61,6 @@ it.each([false, true])('falls back for malformed avatars and omits read-only for
   expect(screen.getByText('L')).toBeTruthy();
   expect(screen.getByText('Y')).toBeTruthy();
   expect(container.querySelector('article img')).toBeNull();
-  expect(screen.queryAllByRole('button',{name:'Send to AI'})).toHaveLength(readOnly ? 0 : 2);
+  expect(screen.queryAllByRole('button',{name:'Send to AI'})).toHaveLength(readOnly || !canForwardToAI ? 0 : 2);
   expect(post).not.toHaveBeenCalled();
 });

@@ -1,7 +1,6 @@
-import { HumanChatBubble } from '@/features/session-collab/HumanChatBubble';
-import { useCollabText } from '@/features/session-collab/useCollabText';
+import { SessionHumanChatRow } from '@/features/session-collab/HumanChatBubble';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
-import { SESSION_DISCUSSION_IPC, type HumanChatContent, type SessionDiscussionPostResult } from '../../../shared/sessionDiscussionMode';
+import { SESSION_DISCUSSION_IPC, type SessionDiscussionPostResult } from '../../../shared/sessionDiscussionMode';
 import { appendPendingQueueItems } from './pendingQueueItems';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -516,6 +515,8 @@ interface MessageStreamProps {
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
   readOnly?: boolean;
+  canForwardToAI?: boolean;
+  discussionGroupChannel?: boolean;
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
   /** Session working directory; passed down so MarkdownRenderer / UserMessage
    *  can resolve relative paths in markdown links and inline @-chips
@@ -3468,6 +3469,8 @@ export function MessageStream({
   sessionSource,
   canConfigureAutoReview,
   readOnly = false,
+  canForwardToAI = true,
+  discussionGroupChannel,
   onDiagnoseError,
   workingDir,
   assistantAvatar,
@@ -7634,6 +7637,8 @@ export function MessageStream({
                         sessionSource={sessionSource}
                         canConfigureAutoReview={canConfigureAutoReview}
                         readOnly={readOnly}
+                        canForwardToAI={canForwardToAI}
+                        discussionGroupChannel={discussionGroupChannel}
                         onDiagnoseError={onDiagnoseError}
                         askUserFollowUpEntry={
                           msg.role === 'ask_user' && msg.askUserRequestId
@@ -7821,49 +7826,17 @@ export function withAssistantAvatar(
   );
 }
 
-function DiscussionMessageRow({ message, sessionId, ownerDeviceId, readOnly }: {
+function DiscussionMessageRow({ message, sessionId, ownerDeviceId, canForwardToAI, groupChannel }: {
   message: ChatMessage;
   sessionId?: string;
   ownerDeviceId?: string | null;
-  readOnly?: boolean;
+  canForwardToAI: boolean;
+  groupChannel?: boolean;
 }) {
-  const text = useCollabText();
   const { t, i18n } = useTranslation();
-  let content: HumanChatContent;
-  try { content = JSON.parse(message.content); } catch { return null; }
-  if (content?.kind === 'mode-changed' && (content.mode === 'agent' || content.mode === 'group')) {
-    return <p className="py-1 text-center text-xs text-muted-foreground">{text(content.mode)}</p>;
-  }
-  if (content?.kind !== 'message' || typeof content.text !== 'string' ||
-      typeof content.author?.displayName !== 'string' || !message.id || !message.createdAt) return null;
-  const { displayName } = content.author;
-  let avatarUrl: string | undefined;
-  if (typeof content.author.avatarUrl === 'string') {
-    try {
-      const parsed = new URL(content.author.avatarUrl);
-      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
-        avatarUrl = parsed.href;
-      }
-    } catch { /* The sender initial is the fallback. */ }
-  }
-  if (readOnly || !sessionId) return (
-    <article className="flex items-start gap-2 py-1.5">
-      {avatarUrl ? <img src={avatarUrl} alt="" className="size-6 shrink-0 rounded-full object-cover" /> :
-        <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs">{Array.from(displayName)[0]}</span>}
-      <div className="min-w-0 space-y-1">
-        <header className="flex items-baseline gap-2 text-xs">
-          <span className="font-medium">{displayName}</span>
-          <time className="text-muted-foreground" dateTime={message.createdAt}
-            title={new Date(message.createdAt).toLocaleString(i18n.language)}>
-            {new Date(message.createdAt).toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit' })}
-          </time>
-        </header>
-        <p className="whitespace-pre-wrap break-words rounded-lg bg-muted px-2.5 py-1.5 text-sm">{content.text}</p>
-      </div>
-    </article>
-  );
   const forward = async (forwardMessageId: string) => {
-    const payload = { clientId: crypto.randomUUID(), forwardMessageId };
+    if (!canForwardToAI || !sessionId) return;
+    const payload = { clientId: crypto.randomUUID(), forwardMessageId, ...(groupChannel ? { channel: 'group' as const } : {}) };
     const deviceId = ownerDeviceId ?? getStickySessionDeviceId(sessionId);
     const receipt = deviceId
       ? await window.electronAPI.deviceLink.invoke(deviceId, SESSION_DISCUSSION_IPC.post, [sessionId, payload]) as SessionDiscussionPostResult
@@ -7877,10 +7850,7 @@ function DiscussionMessageRow({ message, sessionId, ownerDeviceId, readOnly }: {
       }));
     }
   };
-  return <HumanChatBubble message={{
-    id: message.id, role: 'human_chat', text: content.text, createdAt: message.createdAt,
-    sender: { name: displayName, avatarUrl },
-  }} onForwardToAI={forward} />;
+  return <SessionHumanChatRow message={message} canForwardToAI={canForwardToAI && Boolean(sessionId)} onForwardToAI={forward} />;
 }
 
 const MessageItem = memo(function MessageItem({
@@ -7911,6 +7881,8 @@ const MessageItem = memo(function MessageItem({
   sessionSource,
   canConfigureAutoReview,
   readOnly = false,
+  canForwardToAI = true,
+  discussionGroupChannel,
   onDiagnoseError,
   askUserFollowUpEntry,
   askUserSourceTarget,
@@ -7975,6 +7947,8 @@ const MessageItem = memo(function MessageItem({
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
   readOnly?: boolean;
+  canForwardToAI?: boolean;
+  discussionGroupChannel?: boolean;
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
   askUserFollowUpEntry?: AskUserFollowUpEntry | null;
   askUserSourceTarget?: AskQuestionContextTarget | null;
@@ -8010,7 +7984,7 @@ const MessageItem = memo(function MessageItem({
   if (message.isSyntheticTrigger) return null;
   switch (message.role) {
     case 'human_chat':
-      return <DiscussionMessageRow message={message} sessionId={sessionId} ownerDeviceId={ownerDeviceId} readOnly={readOnly} />;
+      return <DiscussionMessageRow message={message} sessionId={sessionId} ownerDeviceId={ownerDeviceId} canForwardToAI={canForwardToAI && !readOnly} groupChannel={discussionGroupChannel} />;
     case 'user':
       return (
         <>

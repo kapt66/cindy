@@ -40,7 +40,9 @@ import { Button } from '@/components/ui/button';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
-import { Archive, Check, ChevronRight, Crown, EllipsisVertical, MessageSquare, Play, Undo } from 'lucide-react';
+import { Archive, Check, ChevronRight, Crown, EllipsisVertical, MessageSquare, Play, Undo, Users } from 'lucide-react';
+import { useSessionCollabAccess } from '@/features/session-collab/SessionCollabHostProvider';
+import { useCollabText } from '@/features/session-collab/useCollabText';
 import { withSidebarNavigation, type SidebarNavigationProps } from './sidebarNavigation';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 
@@ -404,6 +406,8 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   sharedTaskRole,
 }: SessionItemProps & SidebarNavigationProps) {
   const { t } = useTranslation();
+  const collab = useSessionCollabAccess(session.id);
+  const collabText = useCollabText();
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const followers = useSessionFollowers(session);
   const cindyMakeActivity = useCindyMakeActivity(session);
@@ -1281,6 +1285,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           >
             {titleContent}
           </SidebarTitleMarquee>
+          {collab.accessMode !== 'off' && collab.memberCount > 1 && <Users size={12} className="shrink-0" role="img" aria-label={collabText('sharedSession')} />}
           {/* 任务标签常显、紧跟标题，不属于任务信息复选；标题过长时标题截断让位。 */}
           <TaskTagDots tags={session.tags} />
           {/* 这件任务所在的项目交给了伙伴时，显示伙伴头像（伙伴在跟进）。 */}

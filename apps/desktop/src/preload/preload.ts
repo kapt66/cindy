@@ -1,5 +1,5 @@
-import { MEKA_COLLAB_IPC, type MekaCollabInvoke } from '../shared/mekaCollabIpc';
-import { SESSION_DISCUSSION_IPC, type SessionDiscussionMode, type SessionDiscussionPost } from '../shared/sessionDiscussionMode';
+import { MEKA_COLLAB_IPC, type MekaCollabInvoke, type MekaCollabSessionUpdatedEvent } from '../shared/mekaCollabIpc';
+import { SESSION_DISCUSSION_IPC, isCollabAccessMode, type SessionDiscussionMode, type SessionDiscussionPost } from '../shared/sessionDiscussionMode';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
@@ -1230,6 +1230,7 @@ const fanOutDeviceLinkConnectionIssue = createIpcFanOut('device-link:connection-
 const fanOutDeviceLinkRemotePush = createIpcFanOut('device-link:remote-push');
 const fanOutDiscussionModeChanged = createIpcFanOut(SESSION_DISCUSSION_IPC.modeChanged);
 const fanOutMekaPendingInvites = createIpcFanOut(MEKA_COLLAB_IPC.pendingInvitesUpdated);
+const fanOutMekaSessionUpdated = createIpcFanOut(MEKA_COLLAB_IPC.sessionUpdated);
 const fanOutMekaCollabAvailability = createIpcFanOut('meka-collab:availability-changed');
 const fanOutDeviceLinkControlledState = createIpcFanOut('device-link:controlled-state');
 const fanOutDeviceLinkAccessRevoked = createIpcFanOut('device-link:access-revoked');
@@ -7316,9 +7317,37 @@ contextBridge.exposeInMainWorld('electronAPI', {
   mekaCollab: {
     getSession: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.getSession, ...args),
     listPeople: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.listPeople, ...args),
-    invite: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.invite, ...args),
-    setInviteLink: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.setInviteLink, ...args),
+    invite: (...args: [ownerGeneration: number, sessionId: string, personIds: readonly string[], options?: {
+      sessionTitle?: string; jiraKey?: string; enableAccessMode?: 'exclusive' | 'free';
+    }]) => ipcRenderer.invoke(MEKA_COLLAB_IPC.invite, ...args),
+    setInviteLink: (...args: [ownerGeneration: number, sessionId: string, enabled: boolean, options?: {
+      enableAccessMode?: 'exclusive' | 'free';
+    }]) => ipcRenderer.invoke(MEKA_COLLAB_IPC.setInviteLink, ...args),
     removeCollaborator: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.removeCollaborator, ...args),
+    setAccessMode: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.setAccessMode, ...args),
+    leaveSession: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.leaveSession, ...args),
+    getSessionsSummary: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.getSessionsSummary, ...args),
+    onSessionUpdated: (listener: (event: MekaCollabSessionUpdatedEvent & DataOwnerPushStamp) => void) => {
+      let owner: DataOwnerPushStamp | undefined;
+      const stopAuth = fanOutAuthStateChange(state => {
+        if (isDataOwnerPushStamp(state)) {
+          owner = (state as DataOwnerPushStamp & { ownerBoundaryPending?: boolean }).ownerBoundaryPending
+            ? { dataOwnerId: null, ownerGeneration: state.ownerGeneration }
+            : state;
+        }
+      });
+      const stopEvents = fanOutMekaSessionUpdated(data => {
+        if (!isDataOwnerPushStamp(data) || !data.dataOwnerId || (owner &&
+            (owner.dataOwnerId !== data.dataOwnerId || owner.ownerGeneration !== data.ownerGeneration))) return;
+        const event = data as DataOwnerPushStamp & Partial<MekaCollabSessionUpdatedEvent>;
+        if (typeof event.sessionId !== 'string' || !event.sessionId ||
+            (event.reason !== 'access_changed' && event.reason !== 'members_changed' && event.reason !== 'left') ||
+            (event.accessMode !== undefined && !isCollabAccessMode(event.accessMode)) ||
+            (event.memberCount !== undefined && (!Number.isSafeInteger(event.memberCount) || event.memberCount < 0))) return;
+        listener(event as MekaCollabSessionUpdatedEvent & DataOwnerPushStamp);
+      });
+      return () => { stopEvents(); stopAuth(); };
+    },
     listPendingInvites: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.listPendingInvites, ...args),
     respondInvite: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.respondInvite, ...args),
     joinLink: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.joinLink, ...args),
@@ -7329,6 +7358,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }),
   } satisfies MekaCollabInvoke & {
     onPendingInvitesUpdated: typeof fanOutMekaPendingInvites;
+    onSessionUpdated(listener: (event: MekaCollabSessionUpdatedEvent & DataOwnerPushStamp) => void): () => void;
     getAvailability(): Promise<boolean>;
     onAvailabilityChanged(listener: (available: boolean) => void): () => void;
   },
@@ -9834,7 +9864,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       enqueue: (
         sessionId: string,
         item: import('../shared/agentInputQueue').AgentInputQueuedMessage,
-        opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null },
+        opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null; explicitDualAiChannel?: boolean },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:enqueue', sessionId, item, opts),
       compact: (
@@ -9850,6 +9880,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
           removeFromQueue?: boolean;
           touchUserSend?: boolean;
           expectedClearBoundaryMs?: number | null;
+          explicitDualAiChannel?: boolean;
         },
       ): Promise<boolean> => ipcRenderer.invoke('maker:input:steer', sessionId, item, opts),
       stop: (

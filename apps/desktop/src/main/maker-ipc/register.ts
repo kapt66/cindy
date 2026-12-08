@@ -11102,10 +11102,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   type ComposerAdmission = <T>(admit: () => T | Promise<T>) => Promise<T>;
   function assertReviewExternalInputAllowed(sessionId: string): Promise<void>;
   function assertReviewExternalInputAllowed(
-    sessionId: string, admission: 'composer' | undefined,
+    sessionId: string, admission: 'composer' | undefined, explicitDualAiChannel?: boolean,
   ): Promise<ComposerAdmission | undefined>;
   async function assertReviewExternalInputAllowed(
-    sessionId: string, admission?: 'composer',
+    sessionId: string, admission?: 'composer', explicitDualAiChannel?: boolean,
   ): Promise<ComposerAdmission | void> {
     const composerOwner = admission ? getCurrentDbClientSnapshot() : undefined;
     const directory = admission ? ownerScopedUserDataPath() : undefined;
@@ -11123,7 +11123,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!composerOwner || composerOwner !== getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) {
         throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
       }
-    });
+    }, { explicitDualAiChannel });
   }
 
   async function assertReviewSettingsUnlocked(sessionId: string, sendLockHeld = false): Promise<void> {
@@ -27815,6 +27815,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   };
 
+  function readExplicitDualAiChannel(opts: unknown): boolean {
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts) || !Object.hasOwn(opts, 'explicitDualAiChannel')) return false;
+    const explicit = (opts as { explicitDualAiChannel?: unknown }).explicitDualAiChannel;
+    if (explicit === undefined) return false;
+    if (typeof explicit !== 'boolean') throwIpcError('INVALID_PARAMS', 'explicitDualAiChannel must be a boolean');
+    return explicit;
+  }
+
   const readRemoteInputClearBoundaryPrecondition = (
     opts: unknown,
   ): { present: false } | { present: true; expected: number | null } => {
@@ -28060,9 +28068,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     discussion?: { assertCurrent(): void; autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'] },
   ) => {
       const sid = requireSessionId(sessionId);
-      const admitComposer = await assertReviewExternalInputAllowed(sid, discussion ? undefined : 'composer');
       const deviceLinkInvoke = isDeviceLinkInvoke();
       if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
+      const admitComposer = await assertReviewExternalInputAllowed(
+        sid, discussion ? undefined : 'composer', !discussion && readExplicitDualAiChannel(opts),
+      );
       const inputOwner = getCurrentDbClientSnapshot();
       await withSessionPermissionChange(sid, async () => undefined);
       if (!inputOwner || inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
@@ -28431,9 +28441,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.INPUT_STEER,
     async (event, sessionId: unknown, item: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
-      const admitComposer = await assertReviewExternalInputAllowed(sid, 'composer');
       const deviceLinkInvoke = isDeviceLinkInvoke();
       if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
+      const admitComposer = await assertReviewExternalInputAllowed(sid, 'composer', readExplicitDualAiChannel(opts));
       const steerOpts =
         opts && typeof opts === 'object'
           ? (opts as {

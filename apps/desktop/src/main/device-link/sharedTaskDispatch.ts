@@ -5,7 +5,8 @@ import { GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
 import type { SharedTaskHost } from './sharedTaskHost.js';
 import * as subscriptions from './subscriptions.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
-import { readSessionDiscussionMode } from '../../shared/sessionDiscussionMode.js';
+import { readSessionDiscussionMode, type CollabAccessMode } from '../../shared/sessionDiscussionMode.js';
+import { mentionsDiscussionExecutor } from '../discussion/discussionContextBuilder.js';
 import { OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES } from '../agent-app-update/constants.js';
 
 export type SharedTaskPeerCapture = NonNullable<ReturnType<SharedTaskHost['capturePeer']>> & { discussionLinkCurrent?: () => boolean };
@@ -21,9 +22,51 @@ export interface SharedTaskInteractionCapture {
 let host: SharedTaskHost | null = null;
 let readQueueItem: ((sessionId: string, clientId: string) => (SharedTaskQueueItem & { attachments?: unknown }) | undefined) | null = null;
 let readInteractionSession: ((requestId: string) => SharedTaskInteractionCapture | undefined) | null = null;
+let readSessionCollabAccessMode: ((sessionId: string) => CollabAccessMode | undefined) | undefined;
+const accessGenerations = new Map<string, symbol>();
+const exclusiveDenials = new WeakSet<SharedTaskPeerCapture>();
+const agentWritePermissions = new Set(['input.send', 'input.edit', 'input.withdraw', 'agent.stop', 'approval.resolve', 'discussion.set-mode']);
+
 export function setSharedTaskQueueReader(value: typeof readQueueItem): void { readQueueItem = value; }
 export function setSharedTaskInteractionReader(value: typeof readInteractionSession): void { readInteractionSession = value; }
-export function setSharedTaskDispatchHost(value: SharedTaskHost | null): void { host = value; }
+export function setSharedTaskDispatchHost(value: SharedTaskHost | null): void {
+  if (host !== value) accessGenerations.clear();
+  host = value;
+}
+export function setSharedTaskCollabAccessModeReader(reader?: typeof readSessionCollabAccessMode): void {
+  readSessionCollabAccessMode = reader;
+}
+export function invalidateSharedTaskCollabAccess(sessionId: string): void {
+  accessGenerations.set(sessionId, Symbol());
+}
+function collabAccessMode(sessionId: string): CollabAccessMode | undefined {
+  try {
+    return readSessionCollabAccessMode?.(sessionId);
+  } catch {
+    // An unreadable policy cannot authorize remote access.
+    return 'off';
+  }
+}
+function sharedTaskSessionId(source: string): string | undefined {
+  const peer = parseSharedTaskPeer(source);
+  if (!peer || peer.role !== 'guest') return undefined;
+  try { return host?.detail(peer.sharedTaskId)?.sessionId ?? host?.capturePeer(source)?.author.sessionId; }
+  catch { return undefined; }
+}
+function accessOffForPeer(source: string): boolean {
+  const sessionId = readSessionCollabAccessMode && sharedTaskSessionId(source);
+  return sessionId !== undefined && collabAccessMode(sessionId) === 'off';
+}
+
+function assertCollabAccess(capture: SharedTaskPeerCapture, requiresAgentWrite = false): void {
+  const mode = collabAccessMode(capture.author.sessionId);
+  if (mode === 'off') throw new Error('[ACCESS_REVOKED] COLLAB_ACCESS_OFF');
+  if (mode === 'exclusive' && requiresAgentWrite) {
+    // The dispatch boundary maps a rejected admission using the same request capture.
+    exclusiveDenials.add(capture);
+    throw new Error('[PERMISSION_DENIED] COLLAB_EXCLUSIVE_OWNER_ONLY');
+  }
+}
 /** 本机当前是否在共享这个任务(共享未关闭)。宿主不可用时访客本就无法操作,按未共享处理。 */
 export function isSessionSharedTaskActive(sessionId: string): boolean {
   const current = host;
@@ -35,15 +78,31 @@ export function isSessionSharedTaskActive(sessionId: string): boolean {
   }
 }
 export function captureSharedTaskPeer(source: string): SharedTaskPeerCapture | null {
-  return host?.capturePeer(source) ?? null;
+  const currentHost = host;
+  const capture = currentHost?.capturePeer(source);
+  if (!capture || !readSessionCollabAccessMode) return capture ?? null;
+  const { sessionId } = capture.author;
+  if (collabAccessMode(sessionId) === 'off') return null;
+  const generation = accessGenerations.get(sessionId);
+  const isCurrent = () => host === currentHost && capture.isCurrent()
+    && generation === accessGenerations.get(sessionId) && collabAccessMode(sessionId) !== 'off';
+  return {
+    ...capture, isCurrent,
+    authorize: (operation, queueItem) => isCurrent()
+      && !(agentWritePermissions.has(operation) && collabAccessMode(sessionId) === 'exclusive')
+      && capture.authorize(operation, queueItem),
+  };
 }
 
 /** Only confirmed membership loss may evict a guest's shared task on the client. */
 export function sharedTaskAccessFailure(source: string, capture?: SharedTaskPeerCapture | null): InvokeResultPayload {
   const status = host?.peerStatus(source) ?? 'unavailable';
-  if (status === 'revoked') return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'Shared task access revoked' } };
+  if (status === 'revoked' || accessOffForPeer(source)) return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'Shared task access revoked' } };
   if (status === 'unavailable' || !capture?.isCurrent()) {
     return { ok: false, error: { code: 'NOT_CONNECTED', message: 'Shared task authority changed or is temporarily unavailable' } };
+  }
+  if (exclusiveDenials.delete(capture)) {
+    return { ok: false, error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] COLLAB_EXCLUSIVE_OWNER_ONLY' } };
   }
   return { ok: false, error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] Shared task request denied' } };
 }
@@ -65,6 +124,7 @@ export async function refreshSharedTaskPeer(source: string): Promise<void> {
   const peer = parseSharedTaskPeer(source);
   const capturedHost = host;
   if (!peer || peer.role !== 'guest' || !capturedHost) throw new Error('Shared task host unavailable');
+  if (accessOffForPeer(source)) return;
   await capturedHost.refresh(peer.sharedTaskId);
   if (host !== capturedHost) throw new Error('Shared task host changed');
 }
@@ -175,6 +235,7 @@ function assertSharedTaskInteractionResolve(
   capture: SharedTaskPeerCapture, args: unknown[], sessionId: string,
   phase: 'invoke' | 'result',
 ): void {
+  assertCollabAccess(capture, true);
   if (args.length !== 2 || typeof args[0] !== 'string' || !args[0]) deny();
   const interaction = phase === 'invoke' ? readInteractionSession?.(args[0]) : undefined;
   if (phase === 'invoke' && (!interaction || interaction.sessionId !== sessionId)) deny();
@@ -254,16 +315,18 @@ export function assertSharedTaskReferences(value: unknown, sessionId: string, de
 export function assertSharedTaskPluginPageInvoke(
   capture: SharedTaskPeerCapture, args: unknown[], phase: 'invoke' | 'result' = 'invoke',
 ): void {
-  if (args.length === 2 && args[0] === capture.author.sessionId && readSharedTaskPluginAction(args[1]) &&
-      capture.isCurrent() && capture.authorize('input.send')) return;
+  const action = readSharedTaskPluginAction(args[1]);
   const parsed = mcpAppOperationSchema.safeParse(args[1]);
+  const rpc = parsed.success && parsed.data.op === 'message' ? record(parsed.data.message) : null;
+  const handshake = rpc?.method === 'ui/initialize' || rpc?.method === 'ui/notifications/initialized';
+  assertCollabAccess(capture, !!action || (rpc !== null && !handshake));
+  if (args.length === 2 && args[0] === capture.author.sessionId && action &&
+      capture.isCurrent() && capture.authorize('input.send')) return;
   if (!capture.isCurrent() || args.length !== 2 || args[0] !== capture.author.sessionId ||
       !parsed.success || !['open-session', 'cancel-open', 'message', 'poll', 'context', 'teardown',
         'display-mode', 'authorize-link', 'link-result'].includes(parsed.data.op) ||
       !capture.authorize('history.read')) deny();
   if (phase === 'invoke' && parsed.data.op === 'message') {
-    const rpc = record(parsed.data.message);
-    const handshake = rpc?.method === 'ui/initialize' || rpc?.method === 'ui/notifications/initialized';
     if (!handshake && !capture.authorize('input.send')) deny();
   }
 }
@@ -282,6 +345,7 @@ export function assertSharedTaskInvoke(
   capture: SharedTaskPeerCapture, payload: InvokePayload, queueItem?: SharedTaskQueueItem,
   phase: 'invoke' | 'result' = 'invoke', verifiedFsWatchTopics: ReadonlySet<string> = new Set(),
 ): void {
+  assertCollabAccess(capture);
   if (!capture.isCurrent()) deny();
   const { channel } = payload;
   const args = payload.args ?? [];
@@ -291,16 +355,21 @@ export function assertSharedTaskInvoke(
   if (channel.startsWith('maker:discussion:')) {
     if (!capture.discussionLinkCurrent?.() || args[0] !== sessionId) deny();
     if (channel === 'maker:discussion:get-mode' && args.length === 1 && capture.authorize('history.read')) return;
-    if (channel === 'maker:discussion:set-mode' && args.length === 2 &&
-        (args[1] === 'agent' || args[1] === 'group') && capture.authorize('discussion.set-mode')) return;
+    if (channel === 'maker:discussion:set-mode' && args.length === 2 && readSessionDiscussionMode(args[1])) {
+      assertCollabAccess(capture, true);
+      if (capture.authorize('discussion.set-mode')) return;
+    }
     if (channel === 'maker:discussion:post' && args.length === 2 && capture.authorize('discussion.post')) {
       const post = record(args[1]);
-      if (!post || Object.keys(post).some(key => !['clientId', 'text', 'forwardMessageId', 'author', 'expectedMode'].includes(key)) ||
+      if (!post || Object.keys(post).some(key => !['clientId', 'text', 'forwardMessageId', 'author', 'expectedMode', 'channel'].includes(key)) ||
           typeof post.clientId !== 'string' || !post.clientId || post.clientId.length > 256 ||
           (post.text !== undefined && (typeof post.text !== 'string' || post.text.length > 128000)) ||
           (post.forwardMessageId !== undefined && (typeof post.forwardMessageId !== 'string' || !post.forwardMessageId || post.forwardMessageId.length > 512)) ||
           (post.expectedMode !== undefined && readSessionDiscussionMode(post.expectedMode) === undefined) ||
+          (post.channel !== undefined && post.channel !== 'group') ||
           (!post.text && !post.forwardMessageId)) deny();
+      assertCollabAccess(capture, post.forwardMessageId !== undefined
+        || (typeof post.text === 'string' && mentionsDiscussionExecutor(post.text)));
       return;
     }
     deny();
@@ -376,6 +445,7 @@ export function assertSharedTaskInvoke(
     : channel === 'maker:input:remove' ? 'input.withdraw'
     : inputEdits.has(channel) ? 'input.edit' : null;
   if (!operation) deny();
+  assertCollabAccess(capture, agentWritePermissions.has(operation));
   if (phase === 'result') {
     if (!capture.authorize('history.read')) deny();
   } else {

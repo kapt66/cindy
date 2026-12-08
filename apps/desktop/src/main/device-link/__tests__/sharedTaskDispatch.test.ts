@@ -33,6 +33,13 @@ describe('sharedTask dispatch scope', () => {
       expect(() => assertSharedTaskInvoke(member, { channel: capabilities[1], args })).toThrow('PERMISSION_DENIED');
     }
     expect(() => assertSharedTaskInvoke(member, { channel: capabilities[2], args: ['task', { ...bodies[2][0] as object, sessionId: 'other' }] })).toThrow();
+    const post = (channel: unknown) => assertSharedTaskInvoke(member, {
+      channel: capabilities[2], args: ['task', { text: 'hello', clientId: 'msg', channel }],
+    });
+    expect(() => post('group')).not.toThrow();
+    for (const channel of [null, 'agent', 'GROUP', ['group']]) expect(() => post(channel)).toThrow('PERMISSION_DENIED');
+    expect(() => assertSharedTaskInvoke(member, { channel: 'maker:discussion:set-access-mode', args: ['task', 'free'] }))
+      .toThrow('PERMISSION_DENIED');
     setSharedTaskDispatchHost({ capturePeer: () => member } as unknown as SharedTaskHost);
     const peer = sharedTaskGuestPeer('sharedTask', 'member', 'phone');
     const push = (sessionId: string, negotiated = true) => captureSharedTaskPush(peer, 'maker:discussion:mode-changed', { sessionId }, () => negotiated);

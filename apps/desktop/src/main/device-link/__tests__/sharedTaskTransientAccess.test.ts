@@ -1,4 +1,8 @@
 import { SHARED_TASK_DISCUSSION_MODE_CAPABILITY, sharedTaskGuestPeer } from '@cindy/device-link';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { ScriptTarget, transpileModule } from 'typescript';
+import { parseSharedTaskPeer } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext } from '../invoke-context';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PLUGIN_OAUTH_CHANNEL, PROTOCOL_VERSION, SHARED_TASK_CAPABILITY, type LinkAcceptPayload, type OutboundSendGuard, type SharedTaskDetail } from '@cindy/device-link';
@@ -12,10 +16,14 @@ vi.mock('../settings-store.desktop', () => ({
   readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
 }));
 
-import { __testing, runInvoke, wireInboundDispatch } from '../dispatch.desktop';
+import { __testing, forgetControllerInvokeState, purgeRevokedController, runInvoke, wireInboundDispatch } from '../dispatch.desktop';
 import { __testing as registry } from '../invoke-registry';
 import { SharedTaskHost } from '../sharedTaskHost';
-import { setSharedTaskDispatchHost } from '../sharedTaskDispatch';
+import {
+  captureSharedTaskPeer, invalidateSharedTaskCollabAccess, setSharedTaskCollabAccessModeReader, setSharedTaskDispatchHost,
+} from '../sharedTaskDispatch';
+import { getKnownControllerIds } from '../subscriptions';
+import type { CollabAccessMode } from '../../../shared/sessionDiscussionMode';
 import type { SharedTaskJournalEntry } from '../../localDb/sharedTasks';
 import * as pluginOauthRuntime from '../../plugin-oauth/runtime';
 import { tapWindowBroadcast } from '../broadcast-tap';
@@ -89,10 +97,94 @@ beforeEach(async () => {
   await host.refresh('sharedTask');
 });
 afterEach(() => {
-  __testing.reset(); registry.reset(); setSharedTaskDispatchHost(null);
+  __testing.reset(); registry.reset(); setSharedTaskDispatchHost(null); setSharedTaskCollabAccessModeReader();
 });
 
+function accessModeFixture(transport: ReturnType<typeof client>) {
+  let mode: CollabAccessMode = 'free';
+  setSharedTaskCollabAccessModeReader(sessionId => sessionId === 'task' ? mode : undefined);
+  const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('function guardSharedTaskDelivery(');
+  const end = source.indexOf('export function initDeviceLinkService(', start);
+  const { outputText } = transpileModule(source.slice(start, end).replace('export function', 'function'), {
+    compilerOptions: { target: ScriptTarget.ES2022 },
+  });
+  const facade = Object.assign(transport, { getPeerLinkSnapshots: () => [] });
+  const wired = runInNewContext(outputText + '\n({ revokeSharedTaskPeersForSession, guardSharedTaskDelivery });', {
+    captureSharedTaskPeer, invalidateSharedTaskCollabAccess, tryGetSharedTaskHost: () => host, getKnownControllerIds,
+    client: facade, parseSharedTaskPeer, purgeRevokedController, forgetControllerInvokeState,
+  }) as { revokeSharedTaskPeersForSession(sessionId: string): void; guardSharedTaskDelivery(target: typeof facade): typeof facade };
+  return { setMode: (value: CollabAccessMode) => { mode = value; }, ...wired, facade };
+}
+
 describe('shared task temporary authority fences preserve membership', () => {
+  it('allows ordinary group chat in exclusive mode and preserves precise Agent control refusals', async () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    const policy = accessModeFixture(transport);
+    openSharedTask(transport, 'discussion', true);
+    policy.setMode('exclusive');
+    registry.register(read.channel, () => []);
+    await expect(runInvoke(peer, read)).resolves.toEqual({ ok: true, result: [] });
+    const channel = 'maker:discussion:post';
+    const post = { clientId: 'msg', text: 'hello', channel: 'group' };
+    const publish = vi.fn(() => ({ kind: 'human_chat', messageId: 'message' }));
+    registry.register(channel, publish);
+    await expect(runInvoke(peer, { channel, args: ['task', post] })).resolves.toMatchObject({ ok: true, result: { kind: 'human_chat' } });
+    expect(publish).toHaveBeenCalledWith(expect.anything(), 'task', {
+      ...post, author: { userId: 'guest', displayName: 'guest' },
+    });
+    const deny = { ok: false, error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] COLLAB_EXCLUSIVE_OWNER_ONLY' } };
+    for (const payload of [
+      { channel, args: ['task', { ...post, text: '@AI please respond' }] },
+      { channel, args: ['task', { ...post, forwardMessageId: 'message' }] },
+      { channel: 'maker:discussion:set-mode', args: ['task', 'group'] },
+      ...['enqueue', 'steer', 'resume', 'stop'].map(op => ({ channel: 'maker:input:' + op, args: ['task'] })),
+    ]) await expect(runInvoke(peer, payload)).resolves.toEqual(deny);
+    expect(publish).toHaveBeenCalledOnce();
+    policy.setMode('free');
+    await expect(runInvoke(peer, { channel, args: ['task', { ...post, text: '@AI please respond' }] })).resolves.toMatchObject({ ok: true });
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+
+  it('kicks a single task, drops queued data, and accepts the existing guest after reopening', async () => {
+    const transport = client();
+    const policy = accessModeFixture(transport);
+    const wire = policy.guardSharedTaskDelivery(policy.facade);
+    __testing.setActiveClient(wire as never);
+    openSharedTask(wire, 'before', true);
+    expect(__testing.handleSubscriptionFrame(peer, subscribe).ok).toBe(true);
+    const oldCapture = captureSharedTaskPeer(peer);
+    const ordinaryPeer = 'owner-phone';
+    wire.sendPush(ordinaryPeer, 'maker:event', { sessionId: 'other' });
+    wire.sendPush(peer, 'maker:event', { sessionId: 'task', private: 'staged before off' });
+    expect(transport.queued).toHaveLength(2);
+    wire.sendInvokeResult(peer, 'waiting', { ok: true, result: 'staged read' });
+    const oldReplyGuard = (transport.sendInvokeResult.mock.calls as unknown[][])[0][3] as OutboundSendGuard;
+    expect(oldReplyGuard.isAuthorized()).toBe(true);
+    policy.setMode('off');
+    policy.revokeSharedTaskPeersForSession('task');
+    expect(getKnownControllerIds()).not.toContain(peer);
+    expect(transport.closeLink).toHaveBeenCalledExactlyOnceWith(peer, 'revoked', 'inbound');
+    expect(host.peerStatus(peer)).toBe('available');
+    expect(api.close).not.toHaveBeenCalled();
+    wire.sendPush(peer, 'maker:event', { sessionId: 'task', private: 'while off' });
+    expect(transport.queued.map(([id]) => id)).toEqual([ordinaryPeer]);
+    const revoked = { ok: false, error: { code: 'ACCESS_REVOKED' } };
+    await expect(runInvoke(peer, read)).resolves.toMatchObject(revoked);
+    expect(__testing.handleSubscriptionFrame(peer, subscribe)).toMatchObject(revoked);
+    openSharedTask(wire, 'off', true);
+    expect(transport.sendLinkAccept).toHaveBeenCalledTimes(1);
+    policy.setMode('free');
+    expect(oldCapture?.isCurrent()).toBe(false);
+    expect(oldReplyGuard.isAuthorized()).toBe(false);
+    openSharedTask(wire, 'reopened', true);
+    expect(__testing.handleSubscriptionFrame(peer, subscribe).ok).toBe(true);
+    expect(transport.sendLinkAccept).toHaveBeenCalledTimes(2);
+    registry.register(read.channel, () => ['fresh']);
+    await expect(runInvoke(peer, read)).resolves.toEqual({ ok: true, result: ['fresh'] });
+  });
+
   it('routes a host discussion broadcast only to negotiated subscribers of its task', async () => {
     const transport = client();
     __testing.setActiveClient(transport as never);

@@ -1,5 +1,5 @@
 import { readChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
-import { DiscussionModeChangedError, guardedDiscussionAgentSend } from "./sessionDiscussion";
+import { DiscussionModeChangedError, discussionAccessErrorCode, guardedDiscussionAgentSend } from "./sessionDiscussion";
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Alert, AppState } from "react-native";
@@ -491,8 +491,19 @@ export function MobileOutboxBridge() {
         isAutoRecoveringRemoteError(error) ||
         (error instanceof MobileSessionReferenceError &&
           error.code === "SESSION_REFERENCE_OFFLINE"),
-      describe: error => error instanceof DiscussionModeChangedError
-        ? i18n.t('sharedTask.discussion.modeUnavailable') : formatRemoteError(error),
+      describe: (error) => {
+        const refusal = discussionAccessErrorCode(error);
+        if (refusal === 'COLLAB_EXCLUSIVE_OWNER_ONLY') {
+          return i18n.t('sharedTask.discussion.exclusiveOwnerOnly', {
+            defaultValue: i18n.language.startsWith('zh')
+              ? '当前为独占模式，仅发起人可向 AI 发送消息。'
+              : 'This task is in exclusive mode. Only the host can send messages to AI.',
+          });
+        }
+        if (refusal) return i18n.t('sharedTask.unavailable');
+        return error instanceof DiscussionModeChangedError
+          ? i18n.t('sharedTask.discussion.modeUnavailable') : formatRemoteError(error);
+      },
       isEnqueueRefusal: (error) => error instanceof DiscussionModeChangedError || describeOutboxEnqueueRefusal(error) !== undefined,
       confirmationMessage: i18n.t("session.outbox.confirmationRequired"),
       clearedMessage: i18n.t("session.outbox.taskCleared"),

@@ -60,6 +60,47 @@ it('sends a bodyless same-origin DELETE and binds the receipt to the removed col
   expect(fetch).toHaveBeenCalledTimes(3);
 });
 
+it('uses the Collab V2 wire shapes and rejects a summary for an unrequested session', async () => {
+  const { client, fetch } = setup();
+  const enabled = { sessionId: 'task', accessMode: 'free' };
+  const row = { accessMode: 'free', memberCount: 2 };
+  fetch.mockResolvedValueOnce(data({ ...enabled, collaborators: [2], ownerId: 2, currentUser: 2, linkJoinEnabled: false }))
+    .mockResolvedValueOnce(data(enabled)).mockResolvedValueOnce(data(enabled))
+    .mockResolvedValueOnce(data({ sessionId: 'task', ok: true }))
+    .mockResolvedValueOnce(data({ items: { task: row } })).mockResolvedValueOnce(data({ items: { other: row } }));
+  await expect(client.getSessionCollab('task')).resolves.toMatchObject({ accessMode: 'free', isOwner: true });
+  await client.registerLocalSession('task', { accessMode: 'free' });
+  await client.setAccessMode('task', 'free');
+  await client.leaveSession('task');
+  await expect(client.getSessionsSummary(['task', 'task'])).resolves.toEqual(new Map([['task', row]]));
+  await expect(client.getSessionsSummary(['task'])).rejects.toThrow('PSB_INVALID_RESPONSE');
+  expect(fetch.mock.calls.slice(1, 5).map(([url, init]) => [new URL(String(url)).pathname, init?.method, init?.body])).toEqual([
+    ['/api/collab/sessions/task/register', 'POST', '{"accessMode":"free"}'],
+    ['/api/collab/sessions/task/access-mode', 'PATCH', '{"accessMode":"free"}'],
+    ['/api/collab/sessions/task/leave', 'POST', undefined],
+    ['/api/collab/sessions/summary', 'POST', '{"sessionIds":["task"]}'],
+  ]);
+  fetch.mockResolvedValueOnce(Response.json({ error: { details: { code: 'COLLAB_SESSION_OFF' } } }, { status: 403 }));
+  await expect(client.getSessionCollab('task')).rejects.toMatchObject({ code: 'PSB_COLLAB_SESSION_OFF' });
+});
+
+it('parses bounded access and membership SSE frames with a split delimiter', async () => {
+  const { client, fetch } = setup();
+  const encoder = new TextEncoder();
+  fetch.mockResolvedValueOnce(new Response(new ReadableStream({ start(stream) {
+    stream.enqueue(encoder.encode('event: session.access_changed\r'));
+    stream.enqueue(encoder.encode('\ndata: {"sessionId":"task","accessMode":"off","memberCount":1}\r\n\r\n'));
+    stream.enqueue(encoder.encode('event: session.members_changed\ndata: invalid\n\nevent: session.members_changed\ndata: {"sessionId":"task","accessMode":"free","memberCount":2,"personId":5}\n\n'));
+    stream.close();
+  } }), { headers: { 'Content-Type': 'text/event-stream' } }));
+  const onSession = vi.fn();
+  await client.streamInviteChanges(new AbortController().signal, vi.fn(), vi.fn(), onSession);
+  expect(onSession.mock.calls).toEqual([
+    [{ sessionId: 'task', accessMode: 'off', memberCount: 1, reason: 'access_changed' }],
+    [{ sessionId: 'task', accessMode: 'free', memberCount: 2, reason: 'members_changed' }],
+  ]);
+});
+
 it('rejects invalid paths, redirects, uncorrelated responses and off-origin links', async () => {
   const { client, fetch, tokens } = setup();
   await expect(client.getSessionCollab('..')).rejects.toThrow();

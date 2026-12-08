@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
+import type { CollabAccessMode } from '../../../shared/mekaCollabIpc';
+export type { CollabAccessMode } from '../../../shared/mekaCollabIpc';
 
 export interface SessionCollabActionTarget {
   sessionId: string;
@@ -29,6 +31,8 @@ export interface CollabPerson {
   disciplines?: readonly string[];
   avatarUrl?: string;
 }
+export type CollabEnableOptions = { enableAccessMode: Exclude<CollabAccessMode, 'off'> };
+export type SessionCollabSummaries = Readonly<Record<string, { accessMode: CollabAccessMode; memberCount: number }>>;
 export interface SessionCollabState {
   collabState?: 'initialized' | 'uninitialized';
   mode: 'agent' | 'group';
@@ -37,12 +41,18 @@ export interface SessionCollabState {
   sessionOwnerId?: string;
   inviteLink: string | null;
   inviteLinkEnabled: boolean;
+  accessMode?: CollabAccessMode;
+  isOwner?: boolean;
+  memberCount?: number;
 }
 export interface SessionCollabClient {
   getSession(sessionId: string): Promise<SessionCollabState>;
   listPeople(): Promise<readonly CollabPerson[]>;
-  invite(sessionId: string, personIds: readonly string[]): Promise<void>;
-  setInviteLink(sessionId: string, enabled: boolean): Promise<string | null>;
+  invite(sessionId: string, personIds: readonly string[], options?: CollabEnableOptions): Promise<void>;
+  setInviteLink(sessionId: string, enabled: boolean, options?: CollabEnableOptions): Promise<string | null>;
+  setAccessMode?(sessionId: string, accessMode: CollabAccessMode): Promise<unknown>;
+  leaveSession?(sessionId: string): Promise<void>;
+  getSessionsSummary?(sessionIds: readonly string[]): Promise<SessionCollabSummaries>;
   removeCollaborator(sessionId: string, personId: string): Promise<void>;
   setMode(sessionId: string, mode: SessionCollabState['mode']): Promise<SessionCollabState>;
 }

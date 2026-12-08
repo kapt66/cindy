@@ -42,7 +42,9 @@ import type {
   ReactNode,
   RefObject,
 } from 'react';
-import { Archive, Check, ChevronRight, Crown, EllipsisVertical, MessageSquare, Undo } from 'lucide-react';
+import { Archive, Check, ChevronRight, Crown, EllipsisVertical, MessageSquare, Undo, Users } from 'lucide-react';
+import { useSessionCollabAccess } from '@/features/session-collab/SessionCollabHostProvider';
+import { useCollabText } from '@/features/session-collab/useCollabText';
 import { useTranslation } from 'react-i18next';
 import { withSidebarNavigation, type SidebarNavigationProps } from './sidebarNavigation';
 
@@ -203,6 +205,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   sharedTaskRole,
 }: SessionCardProps & SidebarNavigationProps) {
   const { t } = useTranslation();
+  const collab = useSessionCollabAccess(session.id);
+  const collabText = useCollabText();
+  const sharedBadge = collab.accessMode !== 'off' && collab.memberCount > 1
+    ? <Users size={12} className="shrink-0" role="img" aria-label={collabText('sharedSession')} /> : null;
   const followers = useSessionFollowers(session);
   const cindyMakeActivity = useCindyMakeActivity(session);
   const cindyMakePreparing = cindyMakeActivity === 'building' ? undefined : cindyMakeActivity;
@@ -388,7 +394,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const listPreview = awaitingText ?? preparationText ?? runningDetail ?? bodyPreview;
   const cardPreview = awaitingText ?? preparationText ?? bodyPreview;
   // 任务信息复选(C / C' 期):卡片右下角信息槽内容,与整理菜单同源共享状态。
-  const hasTitleMarks = !!session.tags?.length || (showTeammate && followers.length > 0);
+  const hasTitleMarks = !!sharedBadge || !!session.tags?.length || (showTeammate && followers.length > 0);
   const cardPrRefs = usePrRefsForSession(session.id);
   const cardInfoPrRef = taskInfoFields.includes('pr') ? cardPrRefs[0] : undefined;
   const cardInfoWorktree = useTaskInfoWorktree(session, taskInfoFields.includes('worktree'));
@@ -1003,6 +1009,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                         })
                       : displayTitle}
                   </SidebarTitleMarquee>
+                  {sharedBadge}
                   {/* 任务标签常显、紧跟标题，不属于任务信息复选。 */}
                   <TaskTagDots tags={session.tags} />
                   {showTeammate && <BotFollowMark followers={followers} />}
@@ -1270,6 +1277,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             {/* 任务标签与「伙伴在跟进」常显、紧跟标题；标题单行截断时不被裁掉。 */}
             {!isEditing && hasTitleMarks ? (
               <span className="flex h-[1.22em] shrink-0 items-center gap-1.5 text-12">
+                {sharedBadge}
                 <TaskTagDots tags={session.tags} />
                 {showTeammate && <BotFollowMark followers={followers} />}
               </span>

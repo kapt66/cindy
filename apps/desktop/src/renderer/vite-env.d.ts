@@ -5743,7 +5743,14 @@ interface ElectronAPI {
 
   // ── chat-data-localization (M-FE2) — local SQLite IPC bridge ──
   mekaCollab: import('../shared/mekaCollabIpc').MekaCollabInvoke & {
+    invite(ownerGeneration: number, sessionId: string, personIds: readonly string[], options?: {
+      sessionTitle?: string; jiraKey?: string; enableAccessMode?: 'exclusive' | 'free';
+    }): Promise<void>;
+    setInviteLink(ownerGeneration: number, sessionId: string, enabled: boolean, options?: {
+      enableAccessMode?: 'exclusive' | 'free';
+    }): Promise<string | null>;
     onPendingInvitesUpdated(callback: (payload: import('../shared/mekaCollabIpc').MekaCollabPendingInvites) => void): () => void;
+    onSessionUpdated(callback: (payload: import('../shared/mekaCollabIpc').MekaCollabSessionUpdatedEvent & import('../shared/dataOwnerPush').DataOwnerPushStamp) => void): () => void;
     getAvailability(): Promise<boolean>;
     onAvailabilityChanged(listener: (available: boolean) => void): () => void;
   };
@@ -7590,7 +7597,7 @@ interface ElectronAPI {
       enqueue: (
         sessionId: string,
         item: import('../shared/agentInputQueue').AgentInputQueuedMessage,
-        opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null },
+        opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null; explicitDualAiChannel?: boolean },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       compact: (
         sessionId: string,
@@ -7604,6 +7611,7 @@ interface ElectronAPI {
           removeFromQueue?: boolean;
           touchUserSend?: boolean;
           expectedClearBoundaryMs?: number | null;
+          explicitDualAiChannel?: boolean;
         },
       ) => Promise<boolean>;
       stop: (

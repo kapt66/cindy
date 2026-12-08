@@ -148,6 +148,7 @@ interface UseCCAgentChatReturn {
       replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
       firstMessageIdentity?: { clientId: string; createdAt: string };
       beforeEnqueue?: () => Promise<boolean>;
+      explicitDualAiChannel?: boolean;
       onInputCreated?: (clientId: string) => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
       annotationBurnFailure?: 'abort';
@@ -176,6 +177,7 @@ interface UseCCAgentChatReturn {
       slashCommandRanges?: SlashCommandRange[];
       replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
       beforeEnqueue?: () => Promise<boolean>;
+      explicitDualAiChannel?: boolean;
       onInputCreated?: (clientId: string) => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
       annotationBurnFailure?: 'abort';
@@ -501,6 +503,7 @@ export function useCCAgentChat(
         replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
         firstMessageIdentity?: { clientId: string; createdAt: string };
         beforeEnqueue?: () => Promise<boolean>;
+        explicitDualAiChannel?: boolean;
         onInputCreated?: (clientId: string) => void;
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         annotationBurnFailure?: 'abort';
@@ -560,6 +563,7 @@ export function useCCAgentChat(
         slashCommandRanges?: SlashCommandRange[];
         replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
         beforeEnqueue?: () => Promise<boolean>;
+        explicitDualAiChannel?: boolean;
         onInputCreated?: (clientId: string) => void;
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         annotationBurnFailure?: 'abort';

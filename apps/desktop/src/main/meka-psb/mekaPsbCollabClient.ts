@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { CollabAccessMode, MekaCollabSessionSummary, MekaCollabSessionUpdatedEvent } from '../../shared/mekaCollabIpc.js';
 import {
   invalidateMekaPsbModelToken, mekaBearerHttpFailure, mekaCancelResponse, mekaReadJson, mekaToken,
   readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson, type MekaPsbModelAccessDeps,
@@ -17,10 +18,15 @@ const linkRevision = z.object({
 });
 const link = linkRevision.extend({ linkJoinEnabled: z.boolean(), inviteUrl: z.string().max(4096).nullable() });
 const collaborator = z.union([personId, z.object({ personId })]).transform(value => typeof value === 'number' ? value : value.personId);
+const accessMode = z.enum(['off', 'exclusive', 'free']);
+const summary = z.object({ accessMode, memberCount: z.number().int().nonnegative().safe() });
+const sessionEvent = summary.extend({ sessionId: id });
 const session = linkRevision.extend({
   sessionId: id, ownerId: personId.nullish(), collaborators: z.array(collaborator), linkJoinEnabled: z.boolean(),
+  accessMode: accessMode.optional(), isOwner: z.boolean().optional(), currentUser: personId.optional(),
 });
 const metadata = z.object({ sessionTitle: label.optional(), jiraKey: label.optional() }).strict();
+const registration = metadata.extend({ accessMode: accessMode.optional() });
 export type MekaCollabPerson = z.infer<typeof person>;
 export type MekaCollabInvite = z.infer<typeof invite>;
 export type MekaCollabSession = z.infer<typeof session>;
@@ -28,13 +34,14 @@ export type MekaCollabInviteMetadata = z.infer<typeof metadata>;
 export type MekaCollabLink = { enabled: boolean; inviteUrl: string | null } & z.infer<typeof linkRevision>;
 
 type CollabErrorCode = 'PSB_COLLAB_UNINITIALIZED' | 'PSB_COLLAB_NOT_FOUND' | 'PSB_COLLAB_FORBIDDEN'
-  | 'PSB_COLLAB_UNAUTHORIZED' | 'PSB_COLLAB_UNAVAILABLE' | 'PSB_COLLAB_BINDING_CHANGED';
+  | 'PSB_COLLAB_UNAUTHORIZED' | 'PSB_COLLAB_UNAVAILABLE' | 'PSB_COLLAB_BINDING_CHANGED' | 'PSB_COLLAB_SESSION_OFF';
 
 export class MekaPsbCollabError extends Error {
   constructor(readonly code: CollabErrorCode) { super(code); }
 }
 
 const uninitialized = z.object({ error: z.object({ details: z.object({ code: z.literal('COLLAB_SESSION_UNINITIALIZED') }) }) });
+const sessionOff = z.object({ error: z.object({ details: z.object({ code: z.literal('COLLAB_SESSION_OFF') }) }) });
 
 function segment(value: string): string { return encodeURIComponent(id.parse(value)); }
 function scopedLink(value: MekaCollabLink, origin: string): MekaCollabLink {
@@ -50,13 +57,15 @@ const unknownInviteFields = z.object({ error: z.object({ code: z.literal('BAD_RE
   z.string().regex(/^<query>: Unrecognized key\(s\) in object: '(?:sessionTitle|jiraKey)'(?:, '(?:sessionTitle|jiraKey)')?$/),
 ]) }) });
 
-async function readInviteEvents(body: ReadableStream<Uint8Array>, signal: AbortSignal, onChange: () => void) {
+async function readInviteEvents(body: ReadableStream<Uint8Array>, signal: AbortSignal, onChange: () => void,
+  onSessionUpdated: (event: MekaCollabSessionUpdatedEvent) => void) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const cancel = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener('abort', cancel, { once: true });
   let buffer = '';
   let event = '';
+  let data = '';
   try {
     while (!signal.aborted) {
       const { done, value } = await reader.read();
@@ -69,9 +78,20 @@ async function readInviteEvents(body: ReadableStream<Uint8Array>, signal: AbortS
         start = lines.lastIndex;
         if (line === '') {
           if (event === 'invite.created' || event === 'invite.updated') onChange();
+          if (event === 'session.access_changed' || event === 'session.members_changed') {
+            let payload: unknown;
+            try { payload = JSON.parse(data); } catch { /* Skip a malformed event. */ }
+            const parsed = sessionEvent.safeParse(payload);
+            if (parsed.success) onSessionUpdated({ ...parsed.data,
+              reason: event === 'session.access_changed' ? 'access_changed' : 'members_changed' });
+          }
           event = '';
+          data = '';
         } else if (line.startsWith('event:')) {
           event = line.slice(6).replace(/^ /, '');
+        } else if (line.startsWith('data:')) {
+          data += line.slice(5).replace(/^ /, '') + '\n';
+          if (data.length > 65_536) throw new Error('PSB_INVALID_RESPONSE');
         }
       }
       buffer = buffer.slice(start);
@@ -119,7 +139,11 @@ export function createMekaPsbCollabClient(deps: MekaPsbModelAccessDeps, expected
       invalidateMekaPsbModelToken(deps, scope, token);
       throw new MekaPsbCollabError('PSB_COLLAB_UNAUTHORIZED');
     }
-    if (failure === 'forbidden') throw new MekaPsbCollabError('PSB_COLLAB_FORBIDDEN');
+    if (failure === 'forbidden') {
+      const body = await readErrorBody(response);
+      check(signal, cancel);
+      throw new MekaPsbCollabError(sessionOff.safeParse(body).success ? 'PSB_COLLAB_SESSION_OFF' : 'PSB_COLLAB_FORBIDDEN');
+    }
     if (response.status === 404) {
       const body = await readErrorBody(response);
       check(signal, cancel);
@@ -180,12 +204,33 @@ export function createMekaPsbCollabClient(deps: MekaPsbModelAccessDeps, expected
     async getSessionCollab(sessionId: string): Promise<MekaCollabSession> {
       const data = await request('/api/collab/sessions/' + segment(sessionId), session);
       if (data.sessionId !== sessionId) throw new Error('PSB_INVALID_RESPONSE');
+      if (data.isOwner === undefined && data.currentUser !== undefined && data.ownerId != null) {
+        data.isOwner = data.ownerId === data.currentUser;
+      }
       return data;
     },
-    async registerLocalSession(sessionId: string, meta?: MekaCollabInviteMetadata): Promise<void> {
+    async registerLocalSession(sessionId: string, meta?: MekaCollabInviteMetadata & { accessMode?: CollabAccessMode }): Promise<void> {
       const result = await request('/api/collab/sessions/' + segment(sessionId) + '/register',
-        z.object({ sessionId: id }), 'POST', metadata.parse(meta ?? {}));
+        z.object({ sessionId: id, accessMode: accessMode.optional() }), 'POST', registration.parse(meta ?? {}));
       if (result.sessionId !== sessionId) throw new Error('PSB_INVALID_RESPONSE');
+      if (meta?.accessMode && result.accessMode !== undefined && result.accessMode !== meta.accessMode) throw new Error('PSB_INVALID_RESPONSE');
+    },
+    async setAccessMode(sessionId: string, mode: CollabAccessMode): Promise<void> {
+      const result = await request('/api/collab/sessions/' + segment(sessionId) + '/access-mode',
+        z.object({ sessionId: id, accessMode }), 'PATCH', { accessMode: accessMode.parse(mode) });
+      if (result.sessionId !== sessionId || result.accessMode !== mode) throw new Error('PSB_INVALID_RESPONSE');
+    },
+    async leaveSession(sessionId: string): Promise<void> {
+      const result = await request('/api/collab/sessions/' + segment(sessionId) + '/leave', z.object({ sessionId: id }), 'POST');
+      if (result.sessionId !== sessionId) throw new Error('PSB_INVALID_RESPONSE');
+    },
+    async getSessionsSummary(sessionIds: readonly string[]): Promise<Map<string, MekaCollabSessionSummary>> {
+      const ids = new Set(z.array(id.max(128)).max(200).parse(sessionIds));
+      if (!ids.size) return new Map();
+      const { items } = await request('/api/collab/sessions/summary', z.object({ items: z.record(id, summary) }), 'POST', { sessionIds: [...ids] });
+      const rows = Object.entries(items);
+      if (rows.some(([sessionId]) => !ids.has(sessionId))) throw new Error('PSB_INVALID_RESPONSE');
+      return new Map(rows);
     },
     async inviteMembers(sessionId: string, personIds: readonly number[], meta?: MekaCollabInviteMetadata): Promise<MekaCollabInvite[]> {
       const ids = [...new Set(z.array(personId).min(1).max(256).parse(personIds))];
@@ -217,7 +262,8 @@ export function createMekaPsbCollabClient(deps: MekaPsbModelAccessDeps, expected
       if (data.some(item => item.status !== 'pending')) throw new Error('PSB_INVALID_RESPONSE');
       return data;
     },
-    async streamInviteChanges(cancel: AbortSignal, onOpen: () => void, onChange: () => void): Promise<'unsupported' | 'disconnected'> {
+    async streamInviteChanges(cancel: AbortSignal, onOpen: () => void, onChange: () => void,
+      onSessionUpdated?: (event: MekaCollabSessionUpdatedEvent) => void): Promise<'unsupported' | 'disconnected'> {
       const url = new URL('/api/collab/invites/stream', origin);
       const connect = new AbortController();
       const signal = AbortSignal.any([cancel, connect.signal]);
@@ -241,6 +287,9 @@ export function createMekaPsbCollabClient(deps: MekaPsbModelAccessDeps, expected
         await readInviteEvents(response.body, signal, () => {
           check(signal, cancel);
           onChange();
+        }, event => {
+          check(signal, cancel);
+          onSessionUpdated?.(event);
         });
         return 'disconnected';
       } finally {
@@ -264,7 +313,8 @@ export type MekaPsbCollabClient = ReturnType<typeof createMekaPsbCollabClient>;
 
 /** A single owner binding owns the stream, reconciliation and event refreshes. */
 export function createCollabInviteSync(client: Pick<MekaPsbCollabClient, 'isCurrent' | 'listPendingInvites' | 'streamInviteChanges'>,
-  onPending: (invites: readonly MekaCollabInvite[]) => void): () => void {
+  onPending: (invites: readonly MekaCollabInvite[]) => void,
+  onSessionUpdated?: (event: MekaCollabSessionUpdatedEvent) => void): () => void {
   const abort = new AbortController();
   let reconcileTimer: ReturnType<typeof setTimeout> | undefined;
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -329,7 +379,7 @@ export function createCollabInviteSync(client: Pick<MekaPsbCollabClient, 'isCurr
         connectedAt = Date.now();
         // Reconcile invitations arriving between the snapshot and stream admission.
         debounceRefresh();
-      }, debounceRefresh);
+      }, debounceRefresh, event => { if (active()) onSessionUpdated?.(event); });
       if (!active()) return;
       if (result === 'unsupported') {
         reconcileMs = 15_000;

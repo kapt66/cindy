@@ -23,6 +23,7 @@ import { buildLocalSkillPathRoute } from '@/features/skillhub/lib/localRoutes';
 import { Folder, MessageSquarePlus, Plus, TriangleAlert, X } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { discussionMentionNames, discussionMentionText, discussionPasteParagraphs, hasDiscussionAttachment, isDiscussionTextDraft, type DiscussionGroupComposer } from './discussionGroupComposer';
+import { mentionsTeamExecutor } from '@/features/session-collab/SessionTeamChatPane';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
@@ -989,6 +990,7 @@ interface ChatInputProps {
    */
   hideRuntimeControls?: boolean;
   discussionGroup?: DiscussionGroupComposer | null;
+  allowMentionAI?: boolean;
   showBuddyNewHint?: boolean;
   buddy?: SlashCommandBuddy;
   /**
@@ -1399,6 +1401,7 @@ export function ChatInput({
   narrowToolbar = false,
   hideRuntimeControls = false,
   discussionGroup = null,
+  allowMentionAI = true,
   showBuddyNewHint = false,
   buddy,
   denseToolbar = false,
@@ -1495,6 +1498,8 @@ export function ChatInput({
   const isDiscussionGroup = Boolean(discussionGroup);
   const discussionGroupRef = useRef(discussionGroup);
   discussionGroupRef.current = discussionGroup;
+  const allowMentionAIRef = useRef(allowMentionAI);
+  allowMentionAIRef.current = allowMentionAI;
   const discussionTextOnly = t('sessionCollab.textOnly', { defaultValue: i18n.language.startsWith('zh')
     ? '团队群聊暂仅支持文本消息' : 'Team chat currently supports text messages only' });
   const discussionDraftHint = t('sessionCollab.groupDraftKept', { defaultValue: i18n.language.startsWith('zh')
@@ -5557,7 +5562,8 @@ export function ChatInput({
   const filteredAt = useMemo(
     () =>
       effectiveAt && discussionGroup
-        ? discussionMentionNames(discussionGroup, atQuery).map(name => ({
+        ? discussionMentionNames(discussionGroup, atQuery).filter(name => allowMentionAI ||
+            name.toLowerCase() !== discussionGroup.executorRoleName.toLowerCase()).map(name => ({
             kind: 'resource' as const,
             item: { type: 'agent' as const, name: `@${name}`, relPath: name, _nameLower: name.toLowerCase(), _relPathLower: name.toLowerCase() },
           }))
@@ -5569,7 +5575,7 @@ export function ChatInput({
             plugins: pluginSuggestions,
           })
         : [],
-    [atQuery, atResources, composerSuggestionActions, effectiveAt, pluginSuggestions, pluginAtActions, discussionGroup],
+    [atQuery, atResources, composerSuggestionActions, effectiveAt, pluginSuggestions, pluginAtActions, discussionGroup, allowMentionAI],
   );
 
   // When `@` panel opens, rescan so newly created files/agents show immediately.
@@ -5992,6 +5998,7 @@ export function ChatInput({
       if (isComposerSuggestionEntryDisabled(entry)) return;
       if (discussionGroupRef.current) {
         if (!editor || entry.kind !== 'resource' || !effectiveAt || composerMutationLocked) return;
+        if (!allowMentionAIRef.current && mentionsTeamExecutor(discussionMentionText(entry.item.relPath), discussionGroupRef.current.executorRoleName)) return;
         const range = resolveEffectiveAtRange([entry.item.relPath]);
         if (!range) return;
         editor.chain().focus().command(({ tr }) => {
@@ -10190,6 +10197,14 @@ export function ChatInput({
               {topSlot}
             </div>
           )}
+          {discussionGroup && <div className="px-3 pt-2 text-xs text-muted-foreground">
+            {allowMentionAI ? t('sessionCollab.groupComposerHint', { role: discussionGroup.executorRoleName,
+              defaultValue: i18n.language.startsWith('zh')
+                ? `团队群聊 · @${discussionGroup.executorRoleName} 通知执行`
+                : `Team chat · Mention @${discussionGroup.executorRoleName} to run a task` })
+              : t('sessionCollab.groupPaneExclusive', { defaultValue: i18n.language.startsWith('zh')
+                ? '团队群聊 · 仅发起人可 @AI' : 'Team chat · Only the session creator can mention @AI' })}
+          </div>}
           {/* biome-ignore lint/a11y/noStaticElementInteractions: this area handles drag/drop; keyboard attachment flow uses the picker controls. */}
           <ComposerCard
             framed={!showFusedWrapper}
@@ -10650,7 +10665,7 @@ export function ChatInput({
                             editor?.commands.focus();
                           }
                         }}>
-                        <DropdownMenuItem onSelect={() => {
+                        {allowMentionAI && <DropdownMenuItem onSelect={() => {
                           if (!editor || editor.isDestroyed || composerMutationLockedRef.current) return;
                           discussionMentionFocusRef.current = true;
                           editor.chain().focus().command(({ tr }) => {
@@ -10662,7 +10677,7 @@ export function ChatInput({
                         }}>
                           {t('sessionCollab.notifyExecutor', { role: discussionGroup.executorRoleName, defaultValue: i18n.language.startsWith('zh')
                             ? `@${discussionGroup.executorRoleName} 通知 AI 执行` : `@${discussionGroup.executorRoleName} to run a task` })}
-                        </DropdownMenuItem>
+                        </DropdownMenuItem>}
                         <DropdownMenuItem disabled>{t('extraDirs.addFiles')} · {discussionTextOnly}</DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>

@@ -191,6 +191,7 @@ import { subscribeSessionCredentialSwitchNotices } from '@/session/credentialSwi
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useSharedTaskAccess } from '@/device-link/useSharedTaskAccess';
 import { useSessionDiscussion } from '@/session/useSessionDiscussion';
+import { discussionAccessErrorCode } from '@/session/sessionDiscussion';
 import { completeDiscussionPost, confirmDiscussionPost, discussionPostReceiptKey, legacyDiscussionPostReceiptKey, sendDiscussionPost } from '@/session/discussionPostReceipt';
 import { useLeaveSharedTask } from '@/device-link/useLeaveSharedTask';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
@@ -7504,6 +7505,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (shareOperationSeqRef.current === operationSeq) setConversationShareBusy(false);
     }
   }, [conversationShareBusy, exportConversationSharePng, selectedShareMessages.length, shareSelectionActive, shareSelectionRevision, t]);
+  function showDiscussionAccessError(error: unknown): boolean {
+    if (!isSharedTaskPeer(deviceId)) return false;
+    const code = discussionAccessErrorCode(error);
+    if (!code) return false;
+    showTransientNotice(code === 'COLLAB_EXCLUSIVE_OWNER_ONLY'
+      ? t('sharedTask.discussion.exclusiveOwnerOnly', {
+        defaultValue: i18nInstance.language.startsWith('zh')
+          ? '当前为独占模式，仅发起人可向 AI 发送消息。'
+          : 'This task is in exclusive mode. Only the host can send messages to AI.',
+      })
+      : t('sharedTask.unavailable'));
+    return true;
+  }
+
   async function send(options: {
     draftOverride?: string;
     documentOverride?: ComposerDocument;
@@ -7676,7 +7691,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
     }
     // The draft flush and receipt read can outlive the render that initiated the send.
-    const route = liveDiscussion.current.getRoute();
+    const route = liveDiscussion.current.getRoute(body);
     if (!current() || route === 'blocked') {
       keepScreenForFeedback = true;
       if (current()) {
@@ -7685,10 +7700,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       return;
     }
+    if (route !== 'agent' && route !== 'group') {
+      keepScreenForFeedback = true;
+      showDiscussionAccessError(route);
+      return false;
+    }
     const assertAgentDiscussionRoute = sharedDiscussion ? () => {
-      if (!current() || liveDiscussion.current.getRoute() !== 'agent') {
-        throw new Error(t('sharedTask.discussion.modeUnavailable'));
-      }
+      const latestRoute = current() ? liveDiscussion.current.getRoute(body) : 'blocked';
+      if (latestRoute === 'agent') return;
+      throw new Error(discussionAccessErrorCode(latestRoute) ?? t('sharedTask.discussion.modeUnavailable'));
     } : undefined;
     if (route === 'group') {
       keepScreenForFeedback = true;
@@ -7699,11 +7719,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       setError(null);
       collapseComposerAfterSend();
+      let accessRefused = false;
       try {
         const clientId = createOutboxClientId();
-        const result = await sendDiscussionPost(receiptKey, clientId, onNotSent => {
+        const result = await sendDiscussionPost(receiptKey, clientId, async onNotSent => {
           if (!current()) { onNotSent(); throw new Error(t('sharedTask.discussion.modeUnavailable')); }
-          return liveDiscussion.current.post(clientId, body, onNotSent);
+          try {
+            await liveDiscussion.current.post(clientId, body, onNotSent);
+          } catch (error) {
+            accessRefused = current() && showDiscussionAccessError(error);
+            throw error;
+          }
         });
         if (result.kind === 'not-sent') throw result.error;
         if (result.kind === 'unknown') {
@@ -7711,7 +7737,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           return false;
         }
       } catch (err) {
-        if (current()) setError(formatRemoteError(err));
+        if (current() && !accessRefused) setError(formatRemoteError(err));
         return false;
       }
       return await finishDiscussionSend(receiptKey);
@@ -8183,7 +8209,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
       } catch (err) {
         keepScreenForFeedback = true;
-        setError(formatRemoteError(err));
+        if (current() && !showDiscussionAccessError(err)) setError(formatRemoteError(err));
       } finally {
         sendInFlightRef.current = false;
         setSending(false);
@@ -8598,7 +8624,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         composerAnnotationsRef.current?.forgetAttachment(attachmentId);
       }
     } catch (err) {
-      setError(formatRemoteError(err));
+      if (current()) {
+        if (showDiscussionAccessError(err)) keepScreenForFeedback = true;
+        else setError(formatRemoteError(err));
+      }
     }
     } finally {
       sendInFlightRef.current = false;
@@ -9545,6 +9574,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         return;
       }
       if (!stillCurrent()) return;
+    }
+    if (isSharedTaskPeer(deviceId)) {
+      const route = liveDiscussion.current.getRoute(composerDocumentProjectedText(document));
+      if (route !== 'agent') {
+        if (!showDiscussionAccessError(route)) setError(t('sharedTask.discussion.modeUnavailable'));
+        return;
+      }
     }
     // 重发用线路名文档(`/cindy-plugin-…:pr`):离场草稿、重发失败恢复也都用它,别名表不随草稿保存。
     const resendDocument = restoreComposerSlashRuntimeAliases(document, editing.slashRuntimeAliases);
@@ -13107,11 +13143,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             onCloseSideChat={canCloseCurrentSideChat ? closeCurrentSideChat : undefined}
             sideChatClosing={sideChatClosing}
             tagDeviceId={deviceId}
-            discussionMode={discussion.state ? {
+            discussionMode={discussion.state && discussion.state.accessMode !== 'off' && discussion.state.accessMode !== 'exclusive' ? {
               mode: discussion.state.mode, switching: discussion.switching || sending,
               toggle: () => {
                 const next = discussion.state?.mode === 'group' ? 'agent' : 'group';
-                void discussion.setMode(next).catch(err => Alert.alert(t('session.screen.operationFailed'), formatRemoteError(err)));
+                void discussion.setMode(next).catch(err => {
+                  if (!showDiscussionAccessError(err)) Alert.alert(t('session.screen.operationFailed'), formatRemoteError(err));
+                });
               },
             } : undefined}
             onLeaveSharing={() => void sharedTaskExit.leave()}

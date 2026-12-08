@@ -3,7 +3,7 @@ import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton';
 import { acquireQueueEditLock, releaseQueueEditLock, type QueueEditLockOwner } from '@/components/new-chat/pendingQueueLocks';
-import { DISCUSSION_EXECUTOR_ROLE_NAME, SESSION_DISCUSSION_IPC, readSessionDiscussionMode, resolveSessionDiscussionMode, type HumanChatContent, type SessionDiscussionPost, type SessionDiscussionPostResult, type SessionDiscussionMode, type SessionDiscussionState } from '../../../shared/sessionDiscussionMode';
+import { DISCUSSION_EXECUTOR_ROLE_NAME, SESSION_DISCUSSION_IPC, isCollabAccessMode, readSessionDiscussionMode, resolveSessionDiscussionMode, type CollabAccessMode, type HumanChatContent, type SessionDiscussionPost, type SessionDiscussionPostResult, type SessionDiscussionMode, type SessionDiscussionState } from '../../../shared/sessionDiscussionMode';
 import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace';
 import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatStore';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
@@ -145,6 +145,9 @@ import { isOverloadErrorMessage } from '@/utils/overloadError';
 import type { CollabWorkerKind } from '@/components/new-chat/ExtraDirsButton';
 import { ChatInput, type SessionModelPick } from '@/components/new-chat/ChatInput';
 import { hasDiscussionAttachment } from '@/components/new-chat/discussionGroupComposer';
+import { useCollabViewPrefs } from '@/features/session-collab/collabViewPrefs';
+import { useSessionCollabAccess } from '@/features/session-collab/SessionCollabHostProvider';
+import { mentionsTeamExecutor, SessionCollabPanes, SessionTeamChatPane, useSessionCollabViewAccess } from '@/features/session-collab/SessionTeamChatPane';
 import { PluginUiSlot, PluginUiWorkdirButton, usePluginUiHas } from '@/cindy-brain/PluginUiContributions';
 import {
   SessionSubscriptionAccountProvider,
@@ -994,6 +997,7 @@ type SessionMessageStreamProps = React.ComponentProps<typeof MessageStream> & {
   firstMessagePreview?: ChatMessage;
   deferredCreationOptimisticMessage?: ChatMessage;
   pendingQueueLength?: number;
+  hideHumanChat?: boolean;
 };
 
 function computeSideChatVisibleMessages(
@@ -1030,6 +1034,7 @@ function SessionMessageStream({
   firstMessagePreview,
   deferredCreationOptimisticMessage,
   pendingQueueLength = 0,
+  hideHumanChat = false,
   messages: fallbackMessages,
   taskUpdates: fallbackTaskUpdates,
   ...restProps
@@ -1046,7 +1051,8 @@ function SessionMessageStream({
       deferredCreationOptimisticMessage,
       pendingQueueLength,
     );
-    return visibleVoiceCallMessages(sideVisible, restProps.activeVoiceCallId ?? null);
+    const visible = visibleVoiceCallMessages(sideVisible, restProps.activeVoiceCallId ?? null);
+    return hideHumanChat ? visible.filter(message => message.role !== 'human_chat') : visible;
   }, [
     liveSessionId,
     fallbackMessages,
@@ -1055,6 +1061,7 @@ function SessionMessageStream({
     firstMessagePreview,
     deferredCreationOptimisticMessage,
     pendingQueueLength,
+    hideHumanChat,
     restProps.activeVoiceCallId,
   ]);
   const ready = useInitialPaint(() =>
@@ -1530,17 +1537,37 @@ function CCAgentSessionContent({
   const discussionOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const discussionScope = useMemo(() => ({
     sessionId, deviceId: discussionDeviceId, owner: discussionOwner, enabled: discussionEnabled,
+    readAiAdmission: () => collabSendState.current,
   }), [sessionId, discussionDeviceId, discussionOwner, discussionEnabled]);
   const activeDiscussionScope = useRef<typeof discussionScope | undefined>(undefined);
   useLayoutEffect(() => {
     activeDiscussionScope.current = discussionScope;
     return () => { activeDiscussionScope.current = undefined; };
   }, [discussionScope]);
-  type DiscussionSnapshot = { scope: typeof discussionScope; mode: SessionDiscussionMode | 'legacy'; executorRoleName: string };
+  type DiscussionSnapshot = {
+    scope: typeof discussionScope;
+    mode: SessionDiscussionMode | 'legacy';
+    executorRoleName: string;
+    accessMode?: CollabAccessMode;
+  };
   const discussionModeRef = useRef<DiscussionSnapshot | undefined>(undefined);
   const [discussionState, setDiscussionState] = useState<DiscussionSnapshot>();
-  const discussionGroup = discussionState?.scope === discussionScope && discussionState.mode === 'group'
-    ? { executorRoleName: discussionState.executorRoleName } : null;
+  const { layout, splitRatio, setSplitRatio } = useCollabViewPrefs(sessionId);
+  const collabAccess = useSessionCollabAccess(sessionId);
+  const currentDiscussion = discussionState?.scope === discussionScope ? discussionState : undefined;
+  const { groupChannel, hasDiscussion, aiCollabReadOnly } = useSessionCollabViewAccess(
+    discussionScope, collabAccess, currentDiscussion, isSharedTaskPeer(discussionDeviceId),
+  );
+  const dualCollab = Boolean(sessionId && discussionEnabled && currentDiscussion?.mode !== 'legacy' &&
+    groupChannel && layout === 'dual');
+  const executorRoleName = currentDiscussion?.executorRoleName ?? DISCUSSION_EXECUTOR_ROLE_NAME;
+  const discussionGroup = hasDiscussion && !dualCollab && currentDiscussion?.mode === 'group'
+    ? { executorRoleName } : null;
+  const collabSendState = useRef({ dualCollab, aiCollabReadOnly });
+  collabSendState.current = { dualCollab, aiCollabReadOnly };
+  const aiComposerLocked = aiCollabReadOnly && !discussionGroup;
+  const exclusiveAiNotice = t('sessionCollab.exclusiveAgent', { defaultValue: i18n.language.startsWith('zh')
+    ? '当前为独占模式，仅发起人可向 AI 发送消息' : 'Only the session creator can send messages to AI in exclusive mode.' });
   const isDiscussionGroup = Boolean(discussionGroup);
   const discussionReadRef = useRef<{ scope: typeof discussionScope; read(): Promise<void> } | undefined>(undefined);
   useEffect(() => {
@@ -1550,16 +1577,18 @@ function CCAgentSessionContent({
     let pending: Promise<void> | undefined;
     const current = () => active && activeDiscussionScope.current === discussionScope &&
       isDataOwnerGenerationCurrent(discussionScope.owner);
-    const publish = (mode: SessionDiscussionMode | 'legacy' | undefined, role?: unknown) => {
+    const publish = (mode: SessionDiscussionMode | 'legacy' | undefined, role?: unknown, access?: unknown) => {
       const executorRoleName = typeof role === 'string' && role.trim() ? role.trim() : DISCUSSION_EXECUTOR_ROLE_NAME;
-      const next = mode ? { scope: discussionScope, mode, executorRoleName } : undefined;
+      const accessMode = mode !== 'legacy' && isCollabAccessMode(access) ? access : undefined;
+      const next = mode ? { scope: discussionScope, mode, executorRoleName, accessMode } : undefined;
       discussionModeRef.current = next;
       setDiscussionState(next);
     };
-    const apply = (mode: SessionDiscussionMode, role?: string) => {
+    const apply = (mode: SessionDiscussionMode, role?: string, access?: CollabAccessMode) => {
       if (current() && readSessionDiscussionMode(mode)) {
         version++;
-        publish(mode, role ?? (discussionModeRef.current?.scope === discussionScope ? discussionModeRef.current.executorRoleName : undefined));
+        const previous = discussionModeRef.current?.scope === discussionScope ? discussionModeRef.current : undefined;
+        publish(mode, role ?? previous?.executorRoleName, access ?? previous?.accessMode);
       }
     };
     const onMessagesChanged = (payload: { sessionId: string; message: { role: string; content: unknown } }) => {
@@ -1572,10 +1601,12 @@ function CCAgentSessionContent({
           if (push.deviceId !== discussionDeviceId || !isDeviceLinkRemotePushCurrent(push, ownerStamp)) return;
           const payload = push.payload as { sessionId: string } & SessionDiscussionState;
           if (push.channel === SESSION_DISCUSSION_IPC.modeChanged && payload?.sessionId === sessionId &&
-              payload.groupPostGuarded === true) apply(payload.mode, payload.executorRoleName);
+              payload.groupPostGuarded === true) apply(payload.mode, payload.executorRoleName, payload.accessMode);
         })
       : discussionBridge.onModeChanged((payload, ownerStamp) => {
-          if (isDataOwnerPushCurrent(ownerStamp) && payload.sessionId === sessionId) apply(payload.mode, payload.executorRoleName);
+          if (isDataOwnerPushCurrent(ownerStamp) && payload.sessionId === sessionId) {
+            apply(payload.mode, payload.executorRoleName, payload.accessMode);
+          }
         });
     const offMessages = discussionDeviceId ? undefined : window.electronAPI.localDb.messages.onChanged?.((payload, stamp) => {
       if (isDataOwnerPushCurrent(stamp)) onMessagesChanged(payload);
@@ -1585,12 +1616,14 @@ function CCAgentSessionContent({
       const requestVersion = version;
       const link = window.electronAPI.deviceLink;
       let role: unknown;
+      let access: unknown;
       pending = resolveSessionDiscussionMode(
         async () => {
           const state = discussionDeviceId
             ? await link.invoke(discussionDeviceId, SESSION_DISCUSSION_IPC.getMode, [sessionId]) as SessionDiscussionState
             : await discussionBridge.getMode(sessionId);
           role = state?.executorRoleName;
+          access = state?.accessMode;
           return state;
         },
         discussionDeviceId ? async () => {
@@ -1599,7 +1632,7 @@ function CCAgentSessionContent({
         } : undefined,
       ).then(mode => {
         if (!current() || requestVersion !== version) return;
-        publish(mode, role);
+        publish(mode, role, access);
       }).finally(() => { pending = undefined; });
       return pending;
     };
@@ -2297,6 +2330,7 @@ function CCAgentSessionContent({
     discussion: {
       scope: typeof discussionScope;
       mode: SessionDiscussionMode | 'legacy' | undefined;
+      explicitDualAiChannel: boolean;
     };
     builtInSkillIntent?: BuiltInSkillDraftIntent;
     message: string;
@@ -5313,16 +5347,21 @@ function CCAgentSessionContent({
     if (isDiscussionCurrent(scope) && request?.scope === scope) await request.read();
     return getDiscussionMode(scope);
   }, [getDiscussionMode, isDiscussionCurrent]);
-  const confirmAgentDiscussion = useCallback(async ({ scope, mode }: NonNullable<typeof pendingSendRef.current>['discussion']) => {
-    if (!isDiscussionCurrent(scope)) return false;
-    if (!scope.enabled || !scope.sessionId) return true;
+  const confirmAgentDiscussion = useCallback(async ({
+    scope, mode, explicitDualAiChannel,
+  }: NonNullable<typeof pendingSendRef.current>['discussion']) => {
+    if (!isDiscussionCurrent(scope) || scope.readAiAdmission?.().aiCollabReadOnly) return false;
+    if (!scope.enabled || !scope.sessionId) return !explicitDualAiChannel;
     const observed = await refreshDiscussion(scope);
-    if (isDiscussionCurrent(scope) && (mode === 'agent' || mode === 'legacy') && observed === mode) return true;
-    if (isDiscussionCurrent(scope)) {
-      toast.error(t('sessionCollab.modeChangedRetry', {
-        defaultValue: 'The chat mode changed or could not be confirmed. Send the message again.',
-      }));
-    }
+    if (!isDiscussionCurrent(scope)) return false;
+    const admission = scope.readAiAdmission?.();
+    if (admission?.aiCollabReadOnly) return false;
+    if (explicitDualAiChannel
+      ? admission?.dualCollab && readSessionDiscussionMode(observed)
+      : (mode === 'agent' || mode === 'legacy') && observed === mode) return true;
+    toast.error(t('sessionCollab.modeChangedRetry', {
+      defaultValue: 'The chat mode changed or could not be confirmed. Send the message again.',
+    }));
     return false;
   }, [isDiscussionCurrent, refreshDiscussion, t]);
 
@@ -5425,6 +5464,7 @@ function CCAgentSessionContent({
             pending.files,
             pending.mentions,
             {
+              ...(pending.discussion.explicitDualAiChannel ? { explicitDualAiChannel: true } : {}),
               beforeEnqueue: () => confirmAgentDiscussion(pending.discussion),
               ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
               ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -5671,6 +5711,7 @@ function CCAgentSessionContent({
         selectedSlashCommand?: UnifiedCommand;
         firstMessageIdentity?: { clientId: string; createdAt: string };
         expectedDiscussionMode?: SessionDiscussionMode;
+        fromComposer?: true;
       },
     ) => {
       if (readOnly) return false;
@@ -5724,8 +5765,14 @@ function CCAgentSessionContent({
       }
       invalidateHistoryRecoveryNavigation();
       const discussionCurrent = () => isDiscussionCurrent(discussionScope);
-      const discussion = sessionId && discussionEnabled ? getDiscussionMode(discussionScope) ?? await refreshDiscussion(discussionScope) : undefined;
-      const capturedDiscussion = { scope: discussionScope, mode: discussion };
+      const observedDiscussion = sessionId && discussionEnabled ? getDiscussionMode(discussionScope) ?? await refreshDiscussion(discussionScope) : undefined;
+      if (!discussionCurrent()) return false;
+      const { dualCollab, aiCollabReadOnly } = collabSendState.current;
+      const explicitDualAiChannel = opts?.fromComposer === true && discussionEnabled &&
+        Boolean(readSessionDiscussionMode(observedDiscussion)) && dualCollab && !aiCollabReadOnly &&
+        opts.expectedDiscussionMode !== 'group';
+      const discussion = dualCollab && observedDiscussion === 'group' ? 'agent' : observedDiscussion;
+      const capturedDiscussion = { scope: discussionScope, mode: discussion, explicitDualAiChannel };
       const showDiscussionRetry = () => {
         toast.error(t('sessionCollab.failed', { defaultValue: 'Could not send the message. Try again.' }));
       };
@@ -5737,6 +5784,14 @@ function CCAgentSessionContent({
           (opts?.expectedDiscussionMode === 'agent' && discussion === 'group')) {
         showDiscussionRetry();
         return false;
+      }
+      if (collabSendState.current.aiCollabReadOnly) {
+        if (discussion !== 'group') { toast.error(exclusiveAiNotice); return false; }
+        if (mentionsTeamExecutor(message, executorRoleName)) {
+          toast.error(t('sessionCollab.exclusiveMention', { defaultValue: i18n.language.startsWith('zh')
+            ? '当前为独占模式，仅发起人可 @AI 执行' : 'Only the session creator can mention @AI in exclusive mode.' }));
+          return false;
+        }
       }
       const agentDiscussionStillCurrent = () => confirmAgentDiscussion(capturedDiscussion);
       if (sessionId && discussionBridge && discussion === 'group') {
@@ -6150,11 +6205,17 @@ function CCAgentSessionContent({
       }
 
       // ④ Execute send — effort + permissionMode came straight from ChatInput (fresh value)
+      if (explicitDualAiChannel && (!discussionCurrent() || !collabSendState.current.dualCollab ||
+          collabSendState.current.aiCollabReadOnly)) {
+        showDiscussionRetry();
+        return false;
+      }
       let rebalanceClientId: string | undefined;
       // 伙伴私聊引用回复:点发送时的待发引用随这条消息一起落库,送出后从输入框上方撤下。
       const replyQuote = botChatIdentity && !opts?.independent ? getPendingBotReplyQuote(sessionId) : null;
       const callerBeforeEnqueue = opts?.beforeEnqueue;
       const sendOptions = {
+        ...(explicitDualAiChannel ? { explicitDualAiChannel: true } : {}),
         ...(replyQuote ? { replyQuote } : {}),
         // 顺序:供应商检查 → 调用方钩子 → 记录换号选择(只有确定发出才记)。
         beforeEnqueue: vendorAuthBeforeEnqueue || recordRebalance || discussion === 'agent' || discussion === 'legacy' ? async () => {
@@ -6249,6 +6310,8 @@ function CCAgentSessionContent({
       discussionDeviceId,
       discussionEnabled,
       discussionScope,
+      exclusiveAiNotice,
+      executorRoleName,
       confirmAgentDiscussion,
       getDiscussionMode,
       isDiscussionCurrent,
@@ -6281,6 +6344,9 @@ function CCAgentSessionContent({
     ],
   );
 
+  const handleComposerSend = useCallback((...[message, model, effort, permissionMode, files, mentions, options]: Parameters<typeof handleSend>) =>
+    handleSend(message, model, effort, permissionMode, files, mentions, { ...options, fromComposer: true }),
+  [handleSend]);
   const handleSendRef = useRef(handleSend);
   handleSendRef.current = handleSend;
 
@@ -7650,6 +7716,7 @@ function CCAgentSessionContent({
       deferredCreationOptimisticMessage={deferredCreationSend?.optimisticMessage}
       pendingQueueLength={pendingQueue.length}
       pendingMessages={pendingMessages}
+      hideHumanChat={dualCollab}
       renderPendingMessage={renderPendingMessage}
       header={messageStreamHeader}
       footer={<>
@@ -7685,7 +7752,9 @@ function CCAgentSessionContent({
       errorProviderDirectory={providers}
       sessionSource={session?.source}
       canConfigureAutoReview={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
-      readOnly={readOnly || remoteWritesBlocked}
+      readOnly={readOnly || remoteWritesBlocked || aiComposerLocked}
+      canForwardToAI={hasDiscussion && !aiCollabReadOnly}
+      discussionGroupChannel={groupChannel}
       onDiagnoseError={canDiagnoseError ? handleDiagnoseError : undefined}
       // text-lightbox-trigger-extension F1/F2: cwd flows from session
       // owner down through MessageStream → AssistantMessage / UserMessage.
@@ -7697,7 +7766,7 @@ function CCAgentSessionContent({
       simplifiedBotConversation={Boolean(botChatIdentity)}
       botUnreadBoundaryAt={botChatIdentity ? botUnreadBoundaryAt : null}
       onBotReadThrough={viewVisible ? onBotReadThrough : undefined}
-      messages={timelineMessages}
+      messages={dualCollab ? timelineMessages.filter(message => message.role !== 'human_chat') : timelineMessages}
       activeErrorClientId={bannerErrorClientId}
       retryErrorClientId={retryErrorClientId}
       onRetryError={handleDismissedErrorRetry}
@@ -7758,8 +7827,26 @@ function CCAgentSessionContent({
     },
   }), [handleSend, session, remoteDeviceId, t]);
   const messageStreamWithQuickSend = (
-    <SessionQuickSendProvider value={readOnly || cindyMakeInputLocked || psbInputBlocked ? null : quickSend}>{messageStreamEl}</SessionQuickSendProvider>
+    <SessionQuickSendProvider value={readOnly || aiComposerLocked || cindyMakeInputLocked || psbInputBlocked ? null : quickSend}>{messageStreamEl}</SessionQuickSendProvider>
   );
+
+  async function postTeamChat(payload: SessionDiscussionPost): Promise<SessionDiscussionPostResult> {
+    if (!sessionId || !discussionBridge || !isDiscussionCurrent(discussionScope) || !collabSendState.current.dualCollab || readOnly || remoteWritesBlocked) {
+      throw new Error('Team chat unavailable');
+    }
+    if (collabSendState.current.aiCollabReadOnly && (payload.forwardMessageId || mentionsTeamExecutor(payload.text ?? '', executorRoleName))) {
+      throw new Error('COLLAB_EXCLUSIVE_OWNER_ONLY');
+    }
+    return discussionDeviceId
+      ? await window.electronAPI.deviceLink.invoke(discussionDeviceId, SESSION_DISCUSSION_IPC.post, [sessionId, payload]) as SessionDiscussionPostResult
+      : discussionBridge.post(sessionId, payload);
+  }
+
+  async function forwardTeamChat(forwardMessageId: string) {
+    const clientId = crypto.randomUUID();
+    const receipt = await postTeamChat({ clientId, forwardMessageId, channel: 'group' });
+    if (receipt?.kind !== 'queued' || receipt.clientId !== clientId) throw new Error('Invalid discussion forward receipt');
+  }
 
   const originDeviceId = rightSidebarDeviceLinkDeviceId ?? null;
   const originAccessAvailable = !readOnly && !remoteSessionUnavailable && !isSharedTaskPeer(originDeviceId ?? '');
@@ -8417,6 +8504,7 @@ function CCAgentSessionContent({
                 />
               ) : (
                 <>
+                {aiComposerLocked && <p role="status" className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">{exclusiveAiNotice}</p>}
                 {projectSettingsOpen && session && (
                   <SessionProjectSettingsDialog key={session.id} session={session}
                     onClose={() => setProjectSettingsOpen(false)} />
@@ -8450,7 +8538,8 @@ function CCAgentSessionContent({
                   showBuddyNewHint={botChatIdentity?.canonicalChat === true}
                   buddy={botChatIdentity ?? undefined}
                   discussionGroup={discussionGroup}
-                  onSend={handleSend}
+                  allowMentionAI={!aiCollabReadOnly}
+                  onSend={handleComposerSend}
                   onComposerTyping={handleComposerTyping}
                   onBeforeVoiceInputStart={handleBeforeVoiceInputStart}
                   onStartVoiceConversation={voiceModeAvailable ? startVoiceMode : undefined}
@@ -8503,21 +8592,21 @@ function CCAgentSessionContent({
                   isStreaming={isStreaming}
                   isAgentBusy={isAgentBusy}
                   manualCompacting={agentStatus.isRunning && agentStatus.manualCompact === true}
-                  onStop={handleStopSession}
+                  onStop={aiComposerLocked ? undefined : handleStopSession}
                   pendingQueue={pendingQueue}
                   // 禁用判据唯一来源（见 lib/composerDisableGate.ts）：整段远端交接期间禁用、
                   // PSB 外部阻断同样置灰。不变量有矩阵单测，不靠源码文本守卫。
                   queuePaused={queuePaused}
-                  sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend)}
+                  sendBlocked={aiComposerLocked || sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend)}
                   disabled={composerIsDisabled({
-                    readOnly,
+                    readOnly: readOnly || aiComposerLocked,
                     remoteHandoffPreparing,
                     sessionSource: session?.source ?? null,
                     psbInputBlocked,
                   })}
                   settingsLocked={
                     composerSettingsAreLocked({
-                      readOnly,
+                      readOnly: readOnly || aiComposerLocked,
                       remoteHandoffPreparing,
                       sessionSource: session?.source ?? null,
                       psbInputBlocked,
@@ -8890,7 +8979,6 @@ function CCAgentSessionContent({
     // 挂 `chat-rail-compact` 让字号与 padding 同步缩放——doc rail 外层(OrcaSplitView /
     // WorkdirBrowseRoute)本身也挂这个类,主会话内层再挂一层是冗余但无害(CSS 规则幂等)。
     <div
-      ref={containerRef}
       className={cn('relative h-full w-full', isCompact && 'chat-rail-compact')}
     >
       {/* TopRightChipStackProvider 必须包住 MessageStream(消费 slot 的后代)
@@ -8917,7 +9005,13 @@ function CCAgentSessionContent({
             nativeSessionId={session?.sdkSessionId}
             refreshKey={agentStatus.isRunning}
           >
-            <TopRightChipStackProvider>{content}</TopRightChipStackProvider>
+            <TopRightChipStackProvider>
+              <SessionCollabPanes enabled={dualCollab} sessionId={sessionId} splitRatio={splitRatio} setSplitRatio={setSplitRatio}
+                aiRef={containerRef} ai={content} team={visible => sessionId && <SessionTeamChatPane
+                  sessionId={sessionId} messages={timelineMessages.filter(message => message.role === 'human_chat')}
+                  executorRoleName={executorRoleName} canTriggerAI={!aiCollabReadOnly}
+                  readOnly={readOnly || remoteWritesBlocked} post={postTeamChat} onForwardToAI={forwardTeamChat} visible={visible} />} />
+            </TopRightChipStackProvider>
           </SessionSubscriptionAccountProvider>
         </ChatDisplaySnapshotProvider>
       </SessionNavigationModeProvider>
