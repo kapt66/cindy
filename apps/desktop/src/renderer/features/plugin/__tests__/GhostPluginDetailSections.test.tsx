@@ -6,6 +6,7 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GitBranch, Puzzle } from 'lucide-react';
 import type { ReactNode } from 'react';
 import path from 'node:path';
 import type { InstalledGhost } from '../../../../shared/ghost';
@@ -129,7 +130,9 @@ import {
   ToolsSection,
 } from '../GhostPluginDetailView';
 import { PluginDetailHero } from '../PluginDetailHero';
+import { MekaDevInstallReview } from '../MekaDevInstallReview';
 import { toGhostPluginDetail, type GhostPluginDetail } from '../lib/ghostPluginViewModel';
+import { permissionItemIcon } from '../lib/permissionItemIcon';
 import { PLUGIN_MANAGEMENT_FRAME_CLASS } from '../PluginManagementLayout';
 import { RemotePluginReadOnlyDetail } from '../RemotePluginReadOnlyDetail';
 import { GhostAccountReuseSection } from '../GhostAccountReuseSection';
@@ -1818,6 +1821,31 @@ describe('Ghost plugin detail sections', () => {
     expect(screen.getByText('Tool 6')).toBeTruthy();
     fireEvent.click(more);
     expect(within(container).getAllByRole('listitem')).toHaveLength(6);
+  });
+
+  it('renders every developer permission kind and uses the same Perforce and fallback icons', () => {
+    const kinds = {
+      cindy: true, agent: true, node: true, tool: true, command: true, panel: true,
+      'main-view': true, 'task-view': true, code: true, subscribe: true, card: true,
+      network: true, notify: true, confirm: true, fs: true, library: true, deviceSync: true,
+      'session-context': true, pick: true, preview: true, 'browser-extension': true, skill: true,
+      reveal: true, workspace: true, 'meka-p4': true, mcpr: true, 'live-screen': true, executor: true,
+      'file-opener': true,
+    } satisfies Record<GhostPermissionItem['kind'], true>;
+    const items = (Object.keys(kinds) as Array<keyof typeof kinds>).map(kind => ({
+      kind, key: kind, labelKey: kind === 'meka-p4' ? 'mekaP4' : kind,
+    }));
+    const unknown = { kind: 'future-slot', key: 'future-slot', labelKey: 'futureSlot' } as unknown as GhostPermissionItem;
+    const { container } = render(<MekaDevInstallReview meta="meka-workspace" items={[...items, unknown]} trust={{
+      level: 'unverified', publisherSigned: false, publisherVerified: false, reviewed: false,
+    }} />);
+    fireEvent.click(screen.getByRole('button', { name: /settings\.ghosts\.perm\.toolsGroup/ }));
+    expect(screen.getByText('settings.ghosts.perm.mekaP4')).toBeTruthy();
+    expect(container.querySelector('svg.lucide-git-branch')).toBeTruthy();
+    expect(container.querySelectorAll('svg.lucide-puzzle')).toHaveLength(2);
+    for (const item of items) expect(permissionItemIcon(item)).toBeTruthy();
+    expect(permissionItemIcon({ kind: 'meka-p4', key: 'meka-p4', labelKey: 'mekaP4' })).toBe(GitBranch);
+    expect(permissionItemIcon(unknown)).toBe(Puzzle);
   });
 
   it('expands the complete non-tool permission list with the host wording', () => {

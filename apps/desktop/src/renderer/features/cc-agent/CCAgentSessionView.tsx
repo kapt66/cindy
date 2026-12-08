@@ -1043,7 +1043,8 @@ function SessionMessageStream({
   const rawMessages = liveSessionId ? liveHeavy.messages : fallbackMessages;
   const liveTaskUpdates = liveSessionId ? (liveHeavy.taskUpdates ?? fallbackTaskUpdates) : fallbackTaskUpdates;
   const liveTimelineMessages = useMemo(() => {
-    if (!liveSessionId) return fallbackMessages;
+    if (!liveSessionId) return hideHumanChat
+      ? fallbackMessages.filter(message => message.role !== 'human_chat') : fallbackMessages;
     const sideVisible = computeSideChatVisibleMessages(
       rawMessages,
       sideChatCreatedAt,
@@ -1073,6 +1074,7 @@ function SessionMessageStream({
     return (
       <MessageStream
         {...restProps}
+        hideHumanChat={hideHumanChat}
         messages={liveTimelineMessages}
         taskUpdates={liveTaskUpdates}
       />
@@ -5822,13 +5824,6 @@ function CCAgentSessionContent({
               !(receipt?.kind === 'queued' && receipt.clientId === payload.clientId)) throw new Error('Invalid discussion receipt');
           // The originating composer can still settle its saved draft after navigation.
           if (!discussionCurrent()) return opts?.expectedDiscussionMode === 'group';
-          if (receipt.kind === 'queued' && receipt.contextRequiresRetryAfterRestart) {
-            toast.warning(t('sessionCollab.retryAfterRestart', {
-              defaultValue: i18n.language.startsWith('zh')
-                ? '如果 Cindy 在 AI 开始处理前重启，请重新发送讨论请求。'
-                : 'If Cindy restarts before AI starts, send the discussion request again.',
-            }));
-          }
           requestFollowLatest(sessionId, readSendFollowCancelGeneration(sessionId));
           opts?.onInputCreated?.(payload.clientId);
           opts?.onDeferredAccepted?.();
@@ -7766,7 +7761,7 @@ function CCAgentSessionContent({
       simplifiedBotConversation={Boolean(botChatIdentity)}
       botUnreadBoundaryAt={botChatIdentity ? botUnreadBoundaryAt : null}
       onBotReadThrough={viewVisible ? onBotReadThrough : undefined}
-      messages={dualCollab ? timelineMessages.filter(message => message.role !== 'human_chat') : timelineMessages}
+      messages={timelineMessages}
       activeErrorClientId={bannerErrorClientId}
       retryErrorClientId={retryErrorClientId}
       onRetryError={handleDismissedErrorRetry}

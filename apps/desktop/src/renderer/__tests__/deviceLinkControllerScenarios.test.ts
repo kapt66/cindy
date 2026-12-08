@@ -15,6 +15,7 @@
  * 本套锁「多步骤交织」的整体回路(live push 与丢帧 heal 同时发生时仍正确)。node 环境、不引 RTL。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import type { Message, Session } from '@/lib/ccAgent.types';
 import {
@@ -59,6 +60,7 @@ import { getLatestMessageTodoState } from '@cindy/maker-shared/message-render';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { readCachedMessages, clearCachedMessages } from '@/features/device-link/mirrorCacheClient';
 import { clearSystemSessionAttention, setRemoteReceiptDisplayReady } from '@/lib/sessionAttentionStore';
+import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
 
 // ─── 忠实的被控端内存替身(单一真相源)───────────────────────────────────────────
 
@@ -67,7 +69,7 @@ type RemotePush = {
   deviceId: string;
   channel: string;
   payload: unknown;
-  ownerStamp?: typeof TEST_OWNER_STAMP;
+  ownerStamp?: { dataOwnerId: string; ownerGeneration: number };
 };
 
 function emptyProjection(sessionId: string) {
@@ -82,7 +84,7 @@ function dbMessage(sessionId: string, id: string, content: string, ts: string, r
   return { id, clientId: `client-${id}`, sessionId, role, content, toolUseId: null, agentMeta: null, createdAt: ts };
 }
 
-function makeFakeHost(deviceId: string, deviceName: string) {
+function makeFakeHost(deviceId: string, deviceName: string, ownerStamp: NonNullable<RemotePush['ownerStamp']> = TEST_OWNER_STAMP) {
   const sessionsMeta = new Map<string, Record<string, unknown>>();
   const messages = new Map<string, Message[]>();
   let pushCb: ((p: RemotePush) => void) | null = null;
@@ -147,7 +149,7 @@ function makeFakeHost(deviceId: string, deviceName: string) {
     invoke,
     /** 注册控制端 onRemotePush 回调(被控端经此向控制端转发广播)。 */
     registerPush(cb: (p: RemotePush) => void): () => void {
-      pushCb = (push) => cb({ ...push, ownerStamp: push.ownerStamp ?? TEST_OWNER_STAMP });
+      pushCb = (push) => cb({ ...push, ownerStamp: push.ownerStamp ?? ownerStamp });
       return () => {
         pushCb = null;
       };
@@ -239,6 +241,74 @@ afterEach(() => {
 });
 
 describe('device-link controller mirror — end-to-end scenarios', () => {
+  it('upserts live shared discussion echoes before any timers and immediately revalidates the outline', async () => {
+    vi.useFakeTimers();
+    const s = sid();
+    const peer = sharedTaskHostPeer('shared-discussion', 'desktop');
+    const remoteOwner = { dataOwnerId: 'shared-task-creator', ownerGeneration: 4 };
+    makerChatStore.__teardownGlobalListeners();
+    host = makeFakeHost(peer, 'Shared task', remoteOwner);
+    stubElectronApi(host);
+    bindSharedTaskPushOwner(peer, remoteOwner.dataOwnerId);
+    makerChatStore.initGlobalListeners();
+    const initial = dbMessage(s, 'answer', 'Existing AI answer', '2026-06-15T00:00:00Z');
+    const note = (id: string, author: string, text: string, timestamp: string): Message => ({
+      ...dbMessage(s, id, '', timestamp, 'human_chat'),
+      content: { kind: 'message', author: { userId: author, displayName: author }, text },
+    });
+    const fromHost = note('host-note', 'Lin', 'Hi from the host', '2026-06-15T00:00:01Z');
+    const fromGuest = note('guest-note', 'Lee', 'Reply from the guest', '2026-06-15T00:00:02Z');
+    const updated = note('guest-note', 'Lee', 'Updated reply', '2026-06-15T00:00:02Z');
+    host.enableHistoryView();
+    host.seedSession(s, {}, [initial]);
+    remoteProjectsStore.setDeviceSessions(peer, 'Shared task', [{ id: s } as Session]);
+    const leave = makerChatStore.enterView(s);
+    const onMessages = vi.fn();
+    const unsubscribe = makerChatStore.subscribe(s, onMessages);
+    try {
+      makerChatStore.ensureInitialMessages(s);
+      await vi.advanceTimersByTimeAsync(0);
+      const view = getRemoteHistoryView(s)!;
+      expect(view.getSnapshot().ready).toBe(true);
+      onMessages.mockClear();
+      const reads = () => host.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:view').length;
+      const beforePush = reads();
+      const discussion = () => makerChatStore.getSnapshot(s).messages.filter(row => row.role === 'human_chat');
+      const push = (message: Message) => host.push('local-db:messages:changed', { sessionId: s, message });
+      host.seedSession(s, {}, [initial, fromHost]);
+      push(fromHost);
+      expect(makerChatStore.getLastInboundEventAt(s)).toBe(Date.now());
+      expect(discussion()).toMatchObject([{ id: fromHost.id, content: JSON.stringify(fromHost.content) }]);
+      expect(onMessages).toHaveBeenCalled();
+      expect(reads()).toBe(beforePush + 1);
+
+      host.seedSession(s, {}, [initial, fromHost, updated]);
+      push(fromGuest);
+      push(fromGuest);
+      push(updated);
+      expect(discussion()).toMatchObject([
+        { clientId: fromHost.clientId, content: JSON.stringify(fromHost.content) },
+        { clientId: fromGuest.clientId, content: JSON.stringify(updated.content) },
+      ]);
+      await vi.advanceTimersByTimeAsync(0);
+      const outlineRows = view.getSnapshot().items.flatMap(item => item.type === 'messages' ? item.messages : []);
+      expect(outlineRows.filter(row => row.role === 'human_chat').map(row => row.content))
+        .toEqual([JSON.stringify(fromHost.content), JSON.stringify(updated.content)]);
+
+      setDataOwnerGeneration('other-guest', 1);
+      const readsBeforeStalePush = reads();
+      push(note('stale', 'Lin', 'Prior account message', '2026-06-15T00:00:03Z'));
+      expect(discussion().some(row => row.id === 'stale')).toBe(false);
+      expect(reads()).toBe(readsBeforeStalePush);
+    } finally {
+      unsubscribe();
+      leave();
+      makerChatStore.purgeSession(s);
+      resetRemoteDataOwnerPushFence(peer);
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['success', 'force', 'hidden', 'page-failed', 'interaction-failed', 'replaced'])(
     'releases history-view read receipts only after visible successful reconciliation: %s',
     async (scenario) => {

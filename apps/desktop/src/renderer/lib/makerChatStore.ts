@@ -327,6 +327,10 @@ const MAX_REMOTE_AUTH_RETRIES = 2;
 /** Bound best-effort main-side /clear guard arming so local cleanup cannot hang forever. */
 const CLEAR_SESSION_GUARD_TIMEOUT_MS = 500;
 const REMOTE_CONTENT_TRUNCATED_PLACEHOLDER = '[remote content truncated: payload too large]';
+const REMOTE_MESSAGE_UPSERT_CHANNELS: ReadonlySet<string> = new Set([
+  'local-db:messages:created',
+  'local-db:messages:changed',
+]);
 
 const REMOTE_HEAVY_INBOUND_CHANNELS: ReadonlySet<string> = new Set([
   SESSION_SYNC_CHANNEL,
@@ -335,7 +339,7 @@ const REMOTE_HEAVY_INBOUND_CHANNELS: ReadonlySet<string> = new Set([
   'maker:input:projection',
   'maker:interaction-request',
   'maker:interaction-dismissed',
-  'local-db:messages:created',
+  ...REMOTE_MESSAGE_UPSERT_CHANNELS,
   'usage:message-turn-cost',
   'maker:session-model-pref:changed',
 ]);
@@ -10449,13 +10453,15 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
   );
 
   // Main 端写库的消息推送(接管路径 persistUserMessage / persistAssistantMessage),也复用给
-  // device-link 远程会话(被控端 messages:created 经 onRemotePush 转发,注入同一套 in-memory state)。
-  function handleMessageCreatedRaw(raw: unknown, ingress: LiveIngressContext = {}): void {
+  // device-link 远程会话(messages:created / messages:changed 注入同一套 in-memory state)。
+  function handleMessageCreatedRaw(raw: unknown, ingress: LiveIngressContext = {}, liveDiscussion = false): void {
     if (!isCurrentLiveIngress(ingress)) return;
     const payload = raw as { sessionId?: string; message?: Message } | null;
     if (!payload?.sessionId || !payload.message) return;
     const { sessionId, message } = payload;
-    getRemoteHistoryView(sessionId)?.invalidate();
+    const view = getRemoteHistoryView(sessionId);
+    const refreshDiscussionHistory = liveDiscussion && view?.isActive() && view.getSnapshot().ready;
+    if (!refreshDiscussionHistory) view?.invalidate();
     if (isBeforeOrAtRendererClearBoundary(sessionId, message.createdAt)) return;
     const [mapped] = mapServerMessages([message]);
     if (!mapped) return;
@@ -10496,9 +10502,8 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     // 后台会话（这个窗口从没打开过）也走批通知：它的行随后还要过一遍 MEM-OPT-3 的裁剪，
     // 裁剪本身也是一次状态写入 —— 若这里同步通知，裁剪再排一次延迟通知，
     // 同一批落库广播就会让侧栏刷新两次（两次都在用户看不见的后台会话上）。
-    const deferNotification =
-      current.agentStatus.isRunning || current.isStreaming || isLiveToolEcho
-      || _isBackgroundOnlySession(sessionId);
+    const deferNotification = _isBackgroundOnlySession(sessionId) ||
+      (!liveDiscussion && (current.agentStatus.isRunning || current.isStreaming || isLiveToolEcho));
     setState(
       sessionId,
       (s) => {
@@ -10546,6 +10551,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       },
       { deferNotification },
     );
+    // A ready single-pane outline paints durable rows from history pages.
+    // Read after this push without waiting for the usual invalidation debounce.
+    if (refreshDiscussionHistory && view) void view.refresh(false, true);
     // 这个窗口从没打开过的会话：只留最近一小段（MEM-OPT-3）。所有窗口都会收到
     // 每个会话的消息广播，不压住的话几十个后台任务的 tool 行会把渲染器堆顶到几个 GiB。
     // 放在合并之后：新行本身也要一起过预算（单行超预算的大 tool 行会被丢掉）。
@@ -10766,8 +10774,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         && (!inboundSid || remoteProjectsStore.getSessionDeviceId(inboundSid) !== push.deviceId)) return;
       const inboundHasPersistId =
         typeof (push.payload as { persistId?: unknown } | null)?.persistId === 'string';
+      const isMessageUpsert = REMOTE_MESSAGE_UPSERT_CHANNELS.has(push.channel);
       const isDurableMessagePush =
-        push.channel === 'local-db:messages:created' ||
+        isMessageUpsert ||
         (push.channel === 'maker:event' && inboundHasPersistId);
       const inboundEvent = (push.payload as { event?: unknown } | null)?.event as
         { type?: unknown; data?: { isFinal?: unknown; isFullText?: unknown } }
@@ -10790,7 +10799,8 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       if (inboundSid) {
         const view = getRemoteHistoryView(inboundSid);
         if (view && push.channel === HISTORY_WORK_PATCH_CHANNEL) view.applyWorkPatch(push.payload as HistoryWorkPatch);
-        else if (view && ['maker:history-view-changed', 'local-db:messages:created', 'maker:status-changed'].includes(push.channel)) view.invalidate();
+        // Message upserts revalidate history in their reducer.
+        else if (view && ['maker:history-view-changed', 'maker:status-changed'].includes(push.channel)) view.invalidate();
       }
       switch (push.channel) {
         case SESSION_SYNC_CHANNEL: {
@@ -10861,12 +10871,14 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         case 'maker:interaction-dismissed':
           handleLiveInteractionDismissedRaw(push.payload, remoteIngress);
           break;
-        case 'local-db:messages:created': {
+        case 'local-db:messages:created':
+        case 'local-db:messages:changed': {
           // 远程会话的持久化消息(接管路径)→ 注入 in-memory state(同本机)。
           const payload = push.payload as { sessionId?: string; message?: Message };
           const row = payload?.message && listMessage
             ? { ...payload.message, cacheReceipt: nextHistoryCacheReceipt() } : payload?.message;
-          handleMessageCreatedRaw({ ...payload, message: row }, remoteIngress);
+          const liveDiscussion = !listMessage && push.channel === 'local-db:messages:changed' && row?.role === 'human_chat';
+          handleMessageCreatedRaw({ ...payload, message: row }, remoteIngress, liveDiscussion);
           if (listMessage && options.ownsRemoteListCache !== false && push.deviceId && inboundSid) {
             if (row && !isBeforeOrAtRendererClearBoundary(inboundSid, row.createdAt)) persistListMessage(push.deviceId, inboundSid, row);
           }

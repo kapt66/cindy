@@ -1,4 +1,4 @@
-import { AppWindow, Bot, Cpu, FileCode2, FileInput, FilePen, FolderOpen, FolderPlus, Globe, GraduationCap, KeyRound, LayoutTemplate, Library, MapPin, Megaphone, MessageCircleQuestion, Network, PanelLeft, PanelRight, Puzzle, Radio, Smartphone, Sparkles, Terminal, Wrench, type LucideIcon } from 'lucide-react';
+import { AppWindow, Bot, Cpu, FileCode2, FileInput, FilePen, FolderOpen, FolderPlus, GitBranch, Globe, GraduationCap, KeyRound, LayoutTemplate, Library, MapPin, Megaphone, MessageCircleQuestion, Network, PanelLeft, PanelRight, Puzzle, Radio, Smartphone, Sparkles, Terminal, Wrench, type LucideIcon } from 'lucide-react';
 
 import type { GhostPermissionItem } from '../../../../shared/ghost';
 
@@ -28,6 +28,7 @@ const PERMISSION_ICON: Record<GhostPermissionItem['kind'], LucideIcon> = {
   skill: GraduationCap,
   reveal: FolderOpen,
   workspace: FolderPlus,
+  'meka-p4': GitBranch,
   // Meka 两条能力槽:文件揭示(reveal)与 MCPRouter route 白名单(mcpr)。
   // 上游把这个映射抽成本模块时还没有这两个 kind,但它们已在
   // shared/ghost.ts 的 GhostPermissionItem['kind'] 里,漏项会让本表类型不完整。
@@ -52,5 +53,5 @@ export function permissionItemIcon(item: GhostPermissionItem): LucideIcon {
   ) {
     return KeyRound;
   }
-  return PERMISSION_ICON[item.kind];
+  return PERMISSION_ICON[item.kind] ?? Puzzle;
 }

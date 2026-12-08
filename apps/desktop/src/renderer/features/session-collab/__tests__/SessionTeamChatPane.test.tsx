@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { SessionCollabPanes, SessionTeamChatPane, useSessionCollabViewAccess } from '../SessionTeamChatPane';
@@ -10,7 +10,21 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({
   i18n: { language: 'en' },
 }) }));
 
+const observers = new WeakMap<Element, ResizeObserverCallback>();
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(target: Element) { observers.set(target, this.callback); }
+    disconnect() {}
+  });
+});
 afterEach(() => { cleanup(); setDataOwnerGeneration(null); localStorage.clear(); vi.unstubAllGlobals(); });
+
+function resize(element: Element, width: number) {
+  const report = observers.get(element);
+  expect(report).toBeDefined();
+  act(() => report!([{ contentRect: { width } }] as ResizeObserverEntry[], {} as ResizeObserver));
+}
 
 const note: ChatMessage = { id: 'note', clientId: 'received', role: 'human_chat', createdAt: '2026-12-07T12:00:00Z',
   content: JSON.stringify({ kind: 'message', author: { userId: 'lin', displayName: 'Lin' }, text: 'Team note' }) };
@@ -81,13 +95,39 @@ it('shows only team rows and posts group-channel messages with Enter while prese
   await waitFor(() => expect(input.value).toBe(''));
 });
 
+it('uses shared composer sizing and places the privacy hint on the footer baseline', () => {
+  render(<SessionTeamChatPane sessionId="task" messages={[]} canTriggerAI />);
+  const pane = screen.getByRole('region', { name: 'Team chat' });
+  const title = within(pane).getByRole('heading', { name: 'Team chat' }).closest('header')!;
+  expect(title.classList.contains('pr-[var(--content-top-right-actions-inset,0px)]')).toBe(true);
+  expect(title.classList.contains('border-b')).toBe(false);
+  const input = within(pane).getByRole('textbox');
+  const composer = input.parentElement!;
+  expect(composer.classList.contains('min-h-[86px]')).toBe(true);
+  expect(composer.classList.contains('bg-[var(--chat-input-bg)]')).toBe(true);
+  expect(composer.classList.contains('focus-within:border-[var(--chat-input-border-focus)]')).toBe(true);
+  const mention = within(composer).getByRole('button', { name: '@AI' });
+  expect(mention.classList.contains('px-1.5')).toBe(true);
+  const send = within(pane).getByRole('button', { name: 'Send' });
+  expect(send.getAttribute('data-send-action')).toBe('send');
+  const status = within(pane).getByText(/Messages are visible to teammates/).closest('footer')!;
+  expect(status.previousElementSibling).toBe(composer);
+  expect(status.classList.contains('h-6')).toBe(true);
+  const form = composer.closest('form')!;
+  expect(form.classList.contains('pb-5')).toBe(true);
+  expect(form.classList.contains('border-t')).toBe(false);
+  resize(pane, 500);
+  expect(pane.style.getPropertyValue('--cindy-input-pad')).toBe('10px');
+  expect(pane.style.getPropertyValue('--cindy-input-width')).toBe('480px');
+});
+
 it('hides execution actions and blocks typed executor mentions while allowing teammates to chat', async () => {
   const post = vi.fn(async () => reply);
   const forward = vi.fn(async () => {});
   const view = render(<SessionTeamChatPane sessionId="task" messages={[note]} canTriggerAI={false} post={post} onForwardToAI={forward} />);
   expect(screen.queryByRole('button', { name: 'Send to AI' })).toBeNull();
   expect(screen.queryByRole('button', { name: '@AI' })).toBeNull();
-  expect(screen.getByText(/Team chat · Only the session creator/)).toBeTruthy();
+  expect(screen.getByText('Only the session creator can mention @AI').closest('footer')).not.toBeNull();
   const input = screen.getByRole('textbox');
   fireEvent.change(input, { target: { value: '@AI check this' } });
   fireEvent.keyDown(input, { key: 'Enter' });
@@ -146,31 +186,32 @@ it('switches team drafts immediately when the mounted pane observes an account c
 });
 
 it('resizes into tabs and disables collaboration without remounting the AI editor', async () => {
-  let report!: ResizeObserverCallback;
-  vi.stubGlobal('ResizeObserver', class {
-    constructor(callback: ResizeObserverCallback) { report = callback; }
-    observe() {}
-    disconnect() {}
-  });
-  const resize = (width: number) => act(() => report([{ contentRect: { width } }] as ResizeObserverEntry[], {} as ResizeObserver));
   const setSplitRatio = vi.fn();
   const panels = (enabled: boolean, ratio = 0.62) => <SessionCollabPanes enabled={enabled} sessionId="task"
     aiRef={null} splitRatio={ratio} setSplitRatio={setSplitRatio} ai={<input aria-label="AI draft" />}
     team={visible => <SessionTeamChatPane visible={visible} sessionId="task" messages={[]} canTriggerAI />} />;
   const view = render(panels(true));
-  resize(900);
+  const panes = view.container.firstElementChild!;
+  resize(panes, 900);
+  expect(screen.getByRole('heading', { name: 'Team chat' })).toBeTruthy();
   const ai = screen.getByRole<HTMLInputElement>('textbox', { name: 'AI draft' });
   fireEvent.change(ai, { target: { value: 'AI text' } });
   const team = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message the team' });
   fireEvent.change(team, { target: { value: 'team text' } });
   const separator = screen.getByRole('separator');
   expect(separator.getAttribute('aria-valuenow')).toBe('62');
+  expect(separator.classList.contains('w-2')).toBe(true);
+  const divider = separator.firstElementChild!;
+  expect(divider.classList.contains('w-px')).toBe(true);
+  expect(divider.classList.contains('h-full')).toBe(true);
+  expect(divider.classList.contains('bg-[var(--border-default)]')).toBe(true);
   fireEvent.keyDown(separator, { key: 'ArrowRight' });
   expect(setSplitRatio).toHaveBeenCalledWith(0.64);
-  resize(650);
+  resize(panes, 650);
   fireEvent.click(screen.getByRole('tab', { name: 'Team chat' }));
   expect(screen.queryByRole('textbox', { name: 'AI draft' })).toBeNull();
   expect(screen.getByRole('textbox', { name: 'Message the team' })).toBe(team);
+  expect(screen.queryByRole('heading', { name: 'Team chat' })).toBeNull();
   fireEvent.click(screen.getByRole('tab', { name: 'AI session' }));
   expect(screen.getByRole('textbox', { name: 'AI draft' })).toBe(ai);
   view.rerender(panels(false));
@@ -178,7 +219,7 @@ it('resizes into tabs and disables collaboration without remounting the AI edito
   expect(screen.queryByRole('textbox', { name: 'Message the team', hidden: true })).toBeNull();
   expect(ai.value).toBe('AI text');
   view.rerender(panels(true, 0.95));
-  resize(720);
+  resize(panes, 720);
   expect(screen.getByRole('separator').getAttribute('aria-valuenow')).toBe('75');
   expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message the team' }).value).toBe('team text');
 });

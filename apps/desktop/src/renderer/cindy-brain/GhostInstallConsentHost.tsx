@@ -66,7 +66,7 @@ const consentPermissionGroupByKind = {
   network: 'accountsAndNetwork', preview: 'accountsAndNetwork',
   fs: 'deviceAndFiles', library: 'deviceAndFiles', deviceSync: 'deviceAndFiles', pick: 'deviceAndFiles',
   workspace: 'deviceAndFiles', 'session-context': 'deviceAndFiles', 'file-opener': 'deviceAndFiles',
-  'live-screen': 'deviceAndFiles', 'browser-extension': 'deviceAndFiles',
+  'live-screen': 'deviceAndFiles', 'browser-extension': 'deviceAndFiles', 'meka-p4': 'deviceAndFiles',
   code: 'codeAndBackground', node: 'codeAndBackground', executor: 'codeAndBackground',
   reveal: 'deviceAndFiles', mcpr: 'accountsAndNetwork',
   tool: 'interfaceAndNotifications', command: 'interfaceAndNotifications', panel: 'interfaceAndNotifications',
@@ -95,7 +95,9 @@ function ConsentSection({ title, items, ui, showCount, change, fullSubjectDetail
   const byKey = new Map(items.map(item => [item.key, item.kind]));
   for (const fact of displayFacts) {
     const kind = byKey.get(fact.key);
-    const group = kind ? consentPermissionGroupByKind[kind] : 'interfaceAndNotifications';
+    const group = kind && Object.hasOwn(consentPermissionGroupByKind, kind)
+      ? consentPermissionGroupByKind[kind]
+      : 'interfaceAndNotifications';
     const list = groups.get(group);
     if (list) list.push(fact);
     else groups.set(group, [fact]);

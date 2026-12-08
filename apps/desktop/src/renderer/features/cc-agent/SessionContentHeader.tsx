@@ -768,7 +768,6 @@ export function SessionContentHeader({
 
   return (
     <div className="flex min-w-0 items-center gap-0.5 pl-1">
-      <PluginUiSlot position="session.header" sessionId={session.id} remoteHostId={session.remoteHostId} deviceLinkDeviceId={session.deviceLinkDeviceId} />
       {!session.sideChatPromoted && session.source === 'side-chat' && session.parentSessionId && (
         <Tip text={t('chat.sideChat.returnMain')}>
           <Button variant="secondary" tone="quiet" size="sm" className="w-7 p-0" style={WINDOW_NO_DRAG_STYLE}
@@ -1018,6 +1017,14 @@ export function SessionContentHeader({
 
       {/* session-git-pr-context:当前分支 + 关联 PR 徽标(项目任务与对话一致;非 git 目录且无 PR 时自动隐藏) */}
       <GitContextBadge session={session} />
+      <span className="ml-1 inline-flex shrink-0 items-center empty:hidden">
+        <PluginUiSlot
+          position="session.header"
+          sessionId={session.id}
+          remoteHostId={session.remoteHostId}
+          deviceLinkDeviceId={session.deviceLinkDeviceId}
+        />
+      </span>
 
       {tagEditorOpen && <TaskTagEditor session={session} onClose={() => setTagEditorOpen(false)} />}
 

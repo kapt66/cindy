@@ -9,7 +9,7 @@ import { HOST_UI_POSITIONS, type GhostHostUi, type GhostHostUiSetting } from '@c
 import { evaluateGhostInstallConsent, type GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent';
 import { GhostInstallConsentContent, GhostInstallConsentHost } from '../GhostInstallConsentHost';
 import { GhostConfirmDialogHost } from '../GhostConfirmDialogHost';
-import { ghostPermissionProjectionKey, ghostHostUiPermissionItems, ghostPermissionItems, type GhostManifest } from '../../../shared/ghost';
+import { ghostPermissionProjectionKey, ghostHostUiPermissionItems, ghostPermissionItems, type GhostManifest, type GhostPermissionItem } from '../../../shared/ghost';
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), confirmThree: vi.fn(), toastError: vi.fn() }));
 
@@ -443,16 +443,24 @@ describe('GhostInstallConsentHost', () => {
   it('presents mixed capabilities by what users grant and preserves exact scope', () => {
     const manifest: GhostManifest = {
       schemaVersion: 3, id: 'board', name: 'Board', version: '1', kind: 'chip', entry: 'main.js',
-      fs: true, notify: true, launch: 'resident', network: { hosts: ['api.example.test'] },
+      fs: true, mekaP4: true, notify: true, launch: 'resident', network: { hosts: ['api.example.test'] },
       systemPrompt: [{ id: 'style', text: 'Keep titles brief.', scope: 'selected-task', order: 3, agentKinds: ['codex'] }],
     };
-    const permissions = ghostPermissionItems(manifest).filter(item => item.kind !== 'tool');
+    const permissions = [
+      ...ghostPermissionItems(manifest).filter(item => item.kind !== 'tool'),
+      { key: 'future-slot', kind: 'future-slot', labelKey: 'futureSlot' } as unknown as GhostPermissionItem,
+    ];
     const snapshot = structuredClone(permissions);
     render(<GhostInstallConsentContent facts={{ kind: 'install', ghostId: 'board', name: 'Board', version: '1', permissions }} />);
     openFullPermissions();
     for (const title of ['Device and files', 'Accounts and network', 'Tasks and AI', 'Code and background activity', 'Interface and notifications']) {
       expect(screen.getByRole('heading', { name: title })).toBeTruthy();
     }
+    const devicePermissions = screen.getByRole('heading', { name: 'Device and files' }).parentElement!;
+    const perforce = within(devicePermissions).getByText('settings.ghosts.perm.mekaP4').closest('li')!;
+    expect(perforce.querySelector('svg.lucide-git-branch')).toBeTruthy();
+    const interfacePermissions = screen.getByRole('heading', { name: 'Interface and notifications' }).parentElement!;
+    expect(within(interfacePermissions).getByText('settings.ghosts.perm.futureSlot')).toBeTruthy();
     expect(screen.getByText('settings.ghosts.perm.networkHost:{"host":"api.example.test"}')).toBeTruthy();
     expect(screen.getAllByText('settings.ghosts.installConsent.taskFilesAccess').length).toBeGreaterThan(0);
     const details = screen.getAllByText(/Keep titles brief/)[0]!.closest('details')!;

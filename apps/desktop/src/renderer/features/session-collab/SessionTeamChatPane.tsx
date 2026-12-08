@@ -1,8 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { useTranslation } from 'react-i18next';
+import { ComposerCard, COMPOSER_CONTENT_CLASS } from '@/components/new-chat/ComposerCard';
+import { SendButton } from '@/components/new-chat/SendButton';
 import { Button } from '@/components/ui/button';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { DISCUSSION_EXECUTOR_ROLE_NAME, type CollabAccessMode, type SessionDiscussionMode, type SessionDiscussionPost, type SessionDiscussionPostResult } from '../../../shared/sessionDiscussionMode';
 import { SessionHumanChatRow } from './HumanChatBubble';
@@ -56,6 +59,7 @@ interface TeamChatProps {
 }
 
 const groupDraftChanges = new EventTarget();
+const TeamPaneInTabs = createContext(false);
 
 function readGroupDrafts(key: string): Record<string, string> {
   try {
@@ -88,6 +92,8 @@ function TeamChatContent({ sessionId, messages, executorRoleName = DISCUSSION_EX
   readOnly = false, visible = true, post, onForwardToAI, owner }: TeamChatProps & { owner: DataOwnerGeneration }) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith('zh');
+  const inTabs = useContext(TeamPaneInTabs);
+  const { containerRef } = useProportionalWidth(STANDARD_CHAT_MESSAGE_WIDTH);
   const key = `collab-group-draft:${sessionId}`;
   const [draft, setDraft] = useState(() => readGroupDraft(key, owner.dataOwnerId));
   const draftRef = useRef(draft);
@@ -102,6 +108,11 @@ function TeamChatContent({ sessionId, messages, executorRoleName = DISCUSSION_EX
   const mentionDenied = t('sessionCollab.exclusiveMention', { defaultValue: zh
     ? '当前为独占模式，仅发起人可 @AI 执行' : 'Only the session creator can mention @AI in exclusive mode.' });
   const inputLabel = t('sessionCollab.groupInput', { defaultValue: zh ? '发消息给同事' : 'Message the team' });
+  const title = t('sessionCollab.group', { defaultValue: zh ? '团队群聊' : 'Team chat' });
+  const statusHint = canTriggerAI ? t('sessionCollab.groupPaneHint', { role: executorRoleName, defaultValue: zh
+    ? `普通消息仅同事可见 · @${executorRoleName} 通知执行`
+    : `Messages are visible to teammates · Mention @${executorRoleName} to run a task` })
+    : t('sessionCollab.groupPaneExclusive', { defaultValue: zh ? '仅发起人可 @AI' : 'Only the session creator can mention @AI' });
   useLayoutEffect(() => {
     if (visible && transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
   }, [visible, tail, messagesInGroup.length]);
@@ -177,32 +188,40 @@ function TeamChatContent({ sessionId, messages, executorRoleName = DISCUSSION_EX
     });
   }
 
-  return <section className="flex h-full min-h-0 min-w-0 flex-col" aria-label={t('sessionCollab.group', { defaultValue: zh ? '团队群聊' : 'Team chat' })}>
-    <div className="shrink-0 border-b px-4 py-2 text-xs text-muted-foreground">
-      {canTriggerAI ? t('sessionCollab.groupPaneHint', { role: executorRoleName, defaultValue: zh
-        ? `团队群聊 · 普通消息仅同事可见，@${executorRoleName} 通知执行`
-        : `Team chat · Messages are visible to teammates. Mention @${executorRoleName} to run a task.` })
-        : t('sessionCollab.groupPaneExclusive', { defaultValue: zh ? '团队群聊 · 仅发起人可 @AI' : 'Team chat · Only the session creator can mention @AI' })}
-    </div>
-    <div ref={transcript} className="min-h-0 flex-1 overflow-y-auto px-4 py-3" role="log">
+  return <section ref={containerRef} className="flex h-full min-h-0 min-w-0 flex-col" aria-label={title}>
+    {!inTabs && <header className="flex h-10 shrink-0 items-center pl-4 pr-[var(--content-top-right-actions-inset,0px)]">
+      <h2 className="min-w-0 truncate text-12 font-medium text-[var(--text-secondary)]">{title}</h2>
+    </header>}
+    <div ref={transcript} className="min-h-0 flex-1 overflow-y-auto px-4 pb-3" role="log">
       {messagesInGroup.length ? messagesInGroup.map(message => <SessionHumanChatRow key={message.clientId} message={message}
         canForwardToAI={canTriggerAI && !readOnly} onForwardToAI={onForwardToAI} />)
-        : <p className="px-2 py-6 text-center text-sm text-muted-foreground">{t('sessionCollab.groupEmpty', { defaultValue: zh
+        : <p className="px-2 py-6 text-center text-13 text-[var(--text-secondary)]">{t('sessionCollab.groupEmpty', { defaultValue: zh
           ? '还没有群聊消息。' : 'No team messages yet.' })}</p>}
     </div>
-    <form onSubmit={event => { event.preventDefault(); void send(); }} className="shrink-0 space-y-2 border-t px-3 py-3">
-      <textarea ref={input} rows={2} value={draft} placeholder={inputLabel} aria-label={inputLabel} readOnly={readOnly}
-        className="w-full resize-none rounded-lg bg-muted px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onChange={event => { changeDraft(event.target.value); setError(undefined); }}
-        onKeyDown={event => {
-          if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
-          event.preventDefault();
-          void send();
-        }} />
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-      <div className="flex items-center justify-end gap-2">
-        {canTriggerAI && !readOnly && <Button type="button" variant="secondary" size="xs" onClick={insertExecutor}>@{executorRoleName}</Button>}
-        <Button type="submit" size="xs" disabled={readOnly || busy || !draft.trim()}>{t('newChat.sendButton.send', { defaultValue: zh ? '发送' : 'Send' })}</Button>
+    <form onSubmit={event => { event.preventDefault(); void send(); }} className="shrink-0 px-[var(--cindy-input-pad,10px)] pb-5">
+      <div className="mx-auto w-[var(--cindy-input-width,100%)] max-w-full">
+        {error && <p role="alert" className="mb-2 px-1 text-12 text-[var(--text-danger)]">{error}</p>}
+        <ComposerCard className={COMPOSER_CONTENT_CLASS}>
+          <textarea ref={input} rows={1} value={draft} placeholder={inputLabel} aria-label={inputLabel} readOnly={readOnly}
+            className="min-h-[22px] max-h-[180px] w-full resize-none overflow-y-auto bg-transparent text-13 leading-[1.692] text-[var(--chat-input-text)] outline-none [field-sizing:content] placeholder:text-[var(--chat-input-placeholder-subtle)]"
+            onChange={event => { changeDraft(event.target.value); setError(undefined); }}
+            onKeyDown={event => {
+              if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+              event.preventDefault();
+              void send();
+            }} />
+          <div className="mt-0.5 flex min-w-0 select-none items-center justify-between gap-2">
+            <div className="min-w-0">
+              {canTriggerAI && !readOnly && <Button type="button" variant="secondary" tone="quiet" size="xs" className="px-1.5" onClick={insertExecutor}>@{executorRoleName}</Button>}
+            </div>
+            <SendButton disabled={readOnly || busy || !draft.trim()} onClick={() => void send()}
+              ariaLabel={t('newChat.sendButton.send', { defaultValue: zh ? '发送' : 'Send' })} />
+          </div>
+        </ComposerCard>
+        {/* The AI composer stack leaves 10px plus the status row's 6px margin. */}
+        <footer className="mt-4 flex h-6 items-center px-1 text-12 leading-none text-[var(--text-secondary)]">
+          <span className="truncate" title={statusHint}>{statusHint}</span>
+        </footer>
       </div>
     </form>
   </section>;
@@ -254,7 +273,7 @@ export function SessionCollabPanes({ enabled, sessionId, splitRatio, setSplitRat
         style={enabled && !narrow ? { flexBasis: `${ratio * 100}%`, flexShrink: 0 } : { width: '100%' }}>{ai}</div>
       {enabled && !narrow && <div role="separator" tabIndex={0} aria-orientation="vertical"
         aria-label={zh ? '调整协作分栏宽度' : 'Resize collaboration panes'} aria-valuemin={30} aria-valuemax={75} aria-valuenow={Math.round(ratio * 100)}
-        className="w-1 shrink-0 cursor-col-resize touch-none border-l hover:bg-muted focus-visible:bg-muted"
+        className="group flex w-2 shrink-0 cursor-col-resize touch-none select-none justify-center focus-visible:outline-none"
         onPointerDown={event => {
           if (event.button !== 0) return;
           dragging.current = event.pointerId;
@@ -270,9 +289,13 @@ export function SessionCollabPanes({ enabled, sessionId, splitRatio, setSplitRat
           if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
           event.preventDefault();
           setSplitRatio(clamp(ratio + (event.key === 'ArrowLeft' ? -0.02 : 0.02)));
-        }} />}
+        }}>
+        <span aria-hidden className="pointer-events-none h-full w-px bg-[var(--border-default)] transition-colors group-hover:bg-[var(--text-tertiary)] group-focus-visible:bg-[var(--focus-ring)]" />
+      </div>}
       {enabled && <div id={`${id}-team`} hidden={!showTeam} role={narrow ? 'tabpanel' : undefined}
-        aria-labelledby={narrow ? `${id}-team-tab` : undefined} className="h-full min-w-0 flex-1">{team(showTeam)}</div>}
+        aria-labelledby={narrow ? `${id}-team-tab` : undefined} className="h-full min-w-0 flex-1">
+        <TeamPaneInTabs.Provider value={narrow}>{team(showTeam)}</TeamPaneInTabs.Provider>
+      </div>}
     </div>
   </div>;
 }

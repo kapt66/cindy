@@ -721,21 +721,8 @@ export function MainLayout() {
     && !isSecondaryWindow() && !isSidebarWindow() && !window.electronAPI?.hostClientMode;
   const collabAvailability = useSessionCollabAvailability(collabEnabled);
   const [collabActionTarget, setCollabActionTarget] = useState<SessionCollabActionTarget | null>(null);
+  const dockWindowsCollabBar = !isMac && Boolean(collabActionTarget);
   const collabText = useCollabText();
-  const [collabActionsElement, setCollabActionsElement] = useState<HTMLDivElement | null>(null);
-  const [collabActionsWidth, setCollabActionsWidth] = useState(0);
-  useLayoutEffect(() => {
-    if (!collabActionsElement) { setCollabActionsWidth(0); return; }
-    const measure = () => {
-      const width = collabActionsElement.getBoundingClientRect().width;
-      setCollabActionsWidth(width > 0 ? Math.ceil(width) + 4 : 0);
-    };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(collabActionsElement);
-    return () => observer.disconnect();
-  }, [collabActionsElement]);
   const openAcceptedCollab = async (result: MekaCollabRespondResult, isCurrent: () => boolean) => {
     if (!isCurrent()) return;
     const owner = getDataOwnerGeneration();
@@ -2598,16 +2585,15 @@ export function MainLayout() {
                   // RSB Maximize(Phase 6):主区彻底 display:none,把整个非左栏空间让给 RSB。
                   isRightSidebarMaximized && 'hidden',
                 )}
-                // Windows 浮动入口每个占 28px + 4px 间距；分屏工具条使用同一占位，
-                // 避免远程桌面 / 面板入口盖住关闭分屏等操作。mac 与左侧入口无需右端让位。
+                // Windows 浮动入口每个占 28px + 4px 间距。协作工具栏独占一行时，内容区无需避让。
                 style={{
                   ['--content-top-left-actions-inset' as string]:
-                    !isMac && rightSidebarSide === 'left'
-                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + remoteTaskEntriesWidth + collabActionsWidth}px`
+                    !isMac && !dockWindowsCollabBar && rightSidebarSide === 'left'
+                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + remoteTaskEntriesWidth}px`
                       : '0px',
                   ['--content-top-right-actions-inset' as string]:
-                    !isMac && rightSidebarSide === 'right'
-                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + remoteTaskEntriesWidth + collabActionsWidth}px`
+                    !isMac && !dockWindowsCollabBar && rightSidebarSide === 'right'
+                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + remoteTaskEntriesWidth}px`
                       : '0px',
                 }}
               >
@@ -2652,7 +2638,6 @@ export function MainLayout() {
                             key={collabActionTarget.sessionId}
                             sessionId={collabActionTarget.sessionId}
                             readOnly={collabActionTarget.readOnly}
-                             containerRef={setCollabActionsElement}
                             className={rightSidebarAvailable || remoteDesktopDeviceId ? 'mr-1' : 'mr-2'}
                           />
                         )}
@@ -2688,28 +2673,31 @@ export function MainLayout() {
                       FadeSwitcher 之外 —— 它是全局状态提示,不参与路由切换动画。 */}
                   <CredentialStoreBanner />
                   {!isSecondaryWindow() && <div ref={setPerformanceTraceStatusHost} className="shrink-0" />}
-                  {/* Windows 的显示侧栏、协作入口、远程桌面与设备画面入口始终留在聊天区同一角；
-                      「远程工作区」不在这里 —— 它跟着会话标题行走（见 SessionContentHeader）。 */}
+                  {/* Windows/Linux 协作入口与侧栏标签条等高，独占一行。无协作时保留浮动入口。 */}
                   {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId || collabActionTarget) && (
                     <div
                       data-testid="right-sidebar-fixed-trigger"
-                      className={cn(
+                      className={dockWindowsCollabBar ? cn(
+                        'relative z-float flex h-[36px] shrink-0 flex-none items-center gap-1 border-b border-[var(--border-default)] bg-[var(--panel-bg)] px-2',
+                        rightSidebarSide === 'left' ? 'justify-start flex-row-reverse' : 'justify-end',
+                      ) : cn(
                         'pointer-events-none absolute z-float flex items-center gap-1',
                         rightSidebarSide === 'left' ? 'left-2 flex-row-reverse' : 'right-2',
                       )}
                       style={
                         {
-                          top: 'calc(var(--content-header-h) + 0.25rem)',
+                          ...(dockWindowsCollabBar ? {} : { top: 'calc(var(--content-header-h) + 0.25rem)' }),
                           WebkitAppRegion: 'no-drag',
                         } as React.CSSProperties
                       }
                     >
+                      {/* 反向排列保持侧栏开关靠左，伸缩留白占据右侧。 */}
+                      {dockWindowsCollabBar && rightSidebarSide === 'left' && <span aria-hidden className="flex-1" />}
                       {collabActionTarget && (
                         <SessionCollabHeaderActions
                           key={collabActionTarget.sessionId}
                           sessionId={collabActionTarget.sessionId}
                           readOnly={collabActionTarget.readOnly}
-                          containerRef={setCollabActionsElement}
                         />
                       )}
                       {remoteDesktopDeviceId && (

@@ -92,7 +92,6 @@ import {
 export { groupWorkRuns } from './messageWorkGroups';
 export type { RenderItem, WorkChildItem } from './messageWorkGroups';
 import { useTranslation } from 'react-i18next';
-import { toast } from '@/lib/toast';
 import { richAnswerMediaSources } from '@cindy/maker-shared/rich-answer';
 import {
   findMessageTodoInsertions,
@@ -517,6 +516,7 @@ interface MessageStreamProps {
   readOnly?: boolean;
   canForwardToAI?: boolean;
   discussionGroupChannel?: boolean;
+  hideHumanChat?: boolean;
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
   /** Session working directory; passed down so MarkdownRenderer / UserMessage
    *  can resolve relative paths in markdown links and inline @-chips
@@ -2851,12 +2851,14 @@ export function buildCachedRenderItems(
 }
 
 const isEphemeralHistoryRow = (row: ChatMessage) => row.isLocalSystemCard === true;
+const isNotHumanChat = (row: ChatMessage) => row.role !== 'human_chat';
 
 /** Build the displayed remote history without evaluating the raw transcript fallback. */
 export function buildMessageStreamRenderProjection({
   historyView,
   historySnapshot,
   historyLiveMessages,
+  hideHumanChat = false,
   isSessionStreaming,
   handoff,
   taskUpdates,
@@ -2869,6 +2871,7 @@ export function buildMessageStreamRenderProjection({
   historyView: HistoryViewController<HistoryChatMessage> | null | undefined;
   historySnapshot: HistoryViewSnapshot<HistoryChatMessage> | null;
   historyLiveMessages: readonly HistoryChatMessage[];
+  hideHumanChat?: boolean;
   isSessionStreaming: boolean;
   handoff?: ReturnType<HistoryViewHandoff<HistoryChatMessage>['reconcile']> | null;
   taskUpdates?: Parameters<typeof buildRenderItems>[1];
@@ -2882,11 +2885,16 @@ export function buildMessageStreamRenderProjection({
   if (historyView && historySnapshot?.ready) {
     const buildHistory = (): RenderProjection => {
       // Build only the displayed projection; the raw fallback is lazy below.
+      const snapshot = hideHumanChat ? {
+        ...historySnapshot,
+        items: historyViewLeaves(historySnapshot.items).map(item => item.type === 'messages'
+          ? { ...item, messages: item.messages.filter(isNotHumanChat) } : item),
+      } : historySnapshot;
       const results = new Map<string, string>();
       let orderedOverlayTail: HistoryChatMessage | undefined;
       const items = renderHistoryView<HistoryChatMessage, RenderItem>({
         view: historyView,
-        snapshot: historySnapshot,
+        snapshot,
         liveMessages: historyLiveMessages,
         streaming: isSessionStreaming,
         isLive: (row) => row.isStreaming === true,
@@ -2902,7 +2910,9 @@ export function buildMessageStreamRenderProjection({
             !!row.localSendPrecedingClientIds),
         build: (rows, _streaming, historyArtifacts) => {
           // History chunks are freshly assembled arrays, not reusable source snapshots.
-          const chunk = buildRenderItems([...rows], taskUpdates, ghostCardSnapshot, {
+          // Keep the original detail ranges for matching their stored endpoints.
+          const visibleRows = hideHumanChat ? rows.filter(isNotHumanChat) : [...rows];
+          const chunk = buildRenderItems(visibleRows, taskUpdates, ghostCardSnapshot, {
             ...renderOptions,
             historyWindowIncomplete: true,
             historyArtifacts,
@@ -2946,7 +2956,7 @@ export function buildMessageStreamRenderProjection({
       return {
         items: reuseGeneratedFilesRenderItems(unique, generatedFilesItemCache),
         singleResultMap: results,
-        readingTail: resolveHistoryReadingTail(historySnapshot.items, historyLiveMessages,
+        readingTail: resolveHistoryReadingTail(snapshot.items, historyLiveMessages,
           orderedOverlayTail, isEphemeralHistoryRow),
       };
     };
@@ -2958,6 +2968,7 @@ export function buildMessageStreamRenderProjection({
         getDataOwnerGeneration(),
         historyView,
         historySnapshot,
+        hideHumanChat,
         isSessionStreaming,
         taskUpdates,
         ghostCardSnapshot,
@@ -3471,13 +3482,14 @@ export function MessageStream({
   readOnly = false,
   canForwardToAI = true,
   discussionGroupChannel,
+  hideHumanChat = false,
   onDiagnoseError,
   workingDir,
   assistantAvatar,
   simplifiedBotConversation = false,
   botUnreadBoundaryAt = null,
   onBotReadThrough,
-  messages,
+  messages: sourceMessages,
   activeErrorClientId = null,
   retryErrorClientId = null,
   onRetryError,
@@ -3511,6 +3523,8 @@ export function MessageStream({
   onInlinePlanVisibilityChange,
 }: MessageStreamProps) {
   const { i18n, t } = useTranslation();
+  const messages = useMemo(() => hideHumanChat ? sourceMessages.filter(isNotHumanChat) : sourceMessages,
+    [hideHumanChat, sourceMessages]);
   const pluginUi = usePluginUiMessageCandidates(sessionId);
   const historyView = sessionId ? getRemoteHistoryView(sessionId) : undefined;
   const fullHistorySnapshot = useSyncExternalStore(
@@ -3828,7 +3842,7 @@ export function MessageStream({
   );
   const sharedGuest = Boolean(ownerDeviceId && isSharedTaskPeer(ownerDeviceId));
   const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
-    historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff,
+    historyView, historySnapshot, historyLiveMessages, hideHumanChat, isSessionStreaming, handoff,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
     generatedFilesItemCache,
@@ -3886,6 +3900,7 @@ export function MessageStream({
     historyView,
     historySnapshot,
     historyLiveMessages,
+    hideHumanChat,
     handoff,
     isSessionStreaming,
     taskUpdates,
@@ -3952,7 +3967,7 @@ export function MessageStream({
           ? botProcessItems(grouped, isSessionStreaming, botTailReplyIds)
           : grouped,
       ),
-      pendingMessages ?? [],
+      (hideHumanChat ? pendingMessages?.filter(isNotHumanChat) : pendingMessages) ?? [],
       messages,
     );
   }, [
@@ -3964,6 +3979,7 @@ export function MessageStream({
     visibleGeneratedFileKeys,
     workGroupProjection,
     pendingMessages,
+    hideHumanChat,
     messages,
     botTailReplyIds,
   ]);
@@ -5287,13 +5303,14 @@ export function MessageStream({
       firstMessageClientId: messages[0]?.clientId ?? null,
     },
   );
+  const canPageEmptyStream = hideHumanChat && historyLoaded;
   // MessageStream 只按 sessionId remount。逻辑窗口在同一 mount 内被 reload / reconcile /
   // truncate 时,hook 会同步归零两套本地预算；不能只用 messages identity,正常
   // push/prepend 同样会换引用。
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    if (visibleRenderItems.length === 0) return; // first-paint 之前不判
+    if (visibleRenderItems.length === 0 && !canPageEmptyStream) return;
 
     // hasMoreMessages / isLoadingMore 是 props 上的可选 boolean, 统一规整成 boolean
     // 再喂给 helper (否则 TS narrow 跨 OR 短路失效).
@@ -5338,6 +5355,7 @@ export function MessageStream({
     }
   }, [
     visibleRenderItems.length,
+    canPageEmptyStream,
     bottomPadding,
     hasMoreMessages,
     isLoadingMore,
@@ -5621,7 +5639,7 @@ export function MessageStream({
   const triggerUserIntentFill = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    if (visibleRenderItems.length === 0) return; // first-paint 之前不判
+    if (visibleRenderItems.length === 0 && !canPageEmptyStream) return;
     if (chipJumpInProgressRef.current) return;
 
     const action = decideUserIntentFillAction({
@@ -5661,6 +5679,7 @@ export function MessageStream({
     }
   }, [
     visibleRenderItems.length,
+    canPageEmptyStream,
     windowAtTop,
     hasMoreMessages,
     isLoadingMore,
@@ -7833,7 +7852,6 @@ function DiscussionMessageRow({ message, sessionId, ownerDeviceId, canForwardToA
   canForwardToAI: boolean;
   groupChannel?: boolean;
 }) {
-  const { t, i18n } = useTranslation();
   const forward = async (forwardMessageId: string) => {
     if (!canForwardToAI || !sessionId) return;
     const payload = { clientId: crypto.randomUUID(), forwardMessageId, ...(groupChannel ? { channel: 'group' as const } : {}) };
@@ -7842,13 +7860,6 @@ function DiscussionMessageRow({ message, sessionId, ownerDeviceId, canForwardToA
       ? await window.electronAPI.deviceLink.invoke(deviceId, SESSION_DISCUSSION_IPC.post, [sessionId, payload]) as SessionDiscussionPostResult
       : await window.electronAPI.sessionDiscussion.post(sessionId, payload);
     if (receipt?.kind !== 'queued' || receipt.clientId !== payload.clientId) throw new Error('Invalid discussion forward receipt');
-    if (receipt.contextRequiresRetryAfterRestart) {
-      toast.warning(t('sessionCollab.retryAfterRestart', {
-        defaultValue: i18n.language.startsWith('zh')
-          ? '如果 Cindy 在 AI 开始处理前重启，请重新转发讨论消息。'
-          : 'If Cindy restarts before AI starts, send the discussion request again.',
-      }));
-    }
   };
   return <SessionHumanChatRow message={message} canForwardToAI={canForwardToAI && Boolean(sessionId)} onForwardToAI={forward} />;
 }

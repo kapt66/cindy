@@ -23,6 +23,7 @@ import {
   FilePen,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   Globe,
   GraduationCap,
   KeyRound,
@@ -73,6 +74,7 @@ const KIND_ICON: Record<GhostPermissionItem['kind'], LucideIcon> = {
   skill: GraduationCap,
   reveal: FolderOpen,
   workspace: FolderPlus,
+  'meka-p4': GitBranch,
   mcpr: Network,
   // 第七轮同步:上游新增的四个能力 kind。映射与 `lib/permissionItemIcon.ts` 同源,
   // 两处不得分叉(漏项会让本表类型不完整)。
@@ -97,7 +99,7 @@ function itemIcon(item: GhostPermissionItem): LucideIcon {
     item.labelKey === 'nodeSecret'
   )
     return KeyRound;
-  return KIND_ICON[item.kind];
+  return KIND_ICON[item.kind] ?? Puzzle;
 }
 
 function DevPermRow({ item }: { item: GhostPermissionItem }) {
