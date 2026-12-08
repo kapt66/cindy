@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
-  createP4AtomicRunner, pathListed, P4WriteRejected, relativeFile, workspaceDirectory,
+  bindWorkspace, createP4AtomicRunner, pathListed, P4WriteRejected, relativeFile, workspaceDirectory,
   type P4CliProfile, type P4ReviewBinding, type LocalPolicy, type ProjectCheckers, type ExecP4,
 } from '../meka-p4-host/index.js';
-import { handleMekaP4HostRequest, type MekaP4CheckBinding } from './mekaP4Slot.js';
+import { handleMekaP4HostRequest, type MekaP4CandidateChanges, type MekaP4CandidateWorkspaces, type MekaP4CheckBinding } from './mekaP4Slot.js';
 import { parsePluginInstanceId } from '../../shared/pluginIdentity.js';
 import { verifyInstalledMarketManifest, type InstalledMarketManifestIdentity } from '../plugin-market/installedManifestIdentity.js';
 import type { MarketInstallationLookup } from './connectionAudienceResolver.js';
@@ -65,6 +65,11 @@ export function handleMekaP4ElectronRequest(sender: { isDestroyed(): boolean; id
 }
 
 type Session = { status: string; workingDir: string | null; title?: string | null; remoteHostId?: string | null; agentDeviceId?: string | null; deviceLinkDeviceId?: string | null };
+interface OrcaCandidateMember {
+  sessionId: string;
+  workerLabel?: string | null;
+  executionDeviceId?: string | null;
+}
 export interface MekaP4Run {
   id: string; sessionId: string; targetKey: string; jiraKey: string; projectKey: string; targetType: string; pipelineStage: string;
   revision: number; policyRevision: number; clNumber?: number | null; submittedChangelist?: number | null;
@@ -84,6 +89,8 @@ export interface MekaP4HostRouteDeps {
   focusedSession(): string | null;
   session(id: string): Promise<Session | null>;
   psbWorkspace?(sessionId: string, psbSessionId: string): Promise<GhostPsbWorkspaceBinding | undefined>;
+  deviceId(): string;
+  orcaCandidateMembers(originSessionId: string): Promise<OrcaCandidateMember[]>;
   runs(input: { sessionId?: string; runId?: string }, signal: AbortSignal): Promise<MekaP4Run[]>;
   policy(projectKey: string, signal: AbortSignal): Promise<unknown>;
   journalDirectory: string;
@@ -144,6 +151,125 @@ function sameScope(run: MekaP4Run, latest: MekaP4Run) {
     JSON.stringify(scopeOf(run)) === JSON.stringify(scopeOf(latest));
 }
 
+function directoryKey(directory: string) {
+  const normalized = path.resolve(directory);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function mergeCandidate<T extends { sessionId: string; sourceSessionIds: string[] }>(candidates: Map<string, T>, key: string, source: T) {
+  const existing = candidates.get(key);
+  if (existing) existing.sourceSessionIds.push(source.sessionId);
+  else candidates.set(key, source);
+}
+
+async function collectCandidateWorkspaces(deps: MekaP4HostRouteDeps, originSessionId: string, assertCurrent: () => void,
+  includeRemote: boolean): Promise<MekaP4CandidateWorkspaces | null> {
+  assertCurrent();
+  const origin = await deps.session(originSessionId);
+  assertCurrent();
+  if (!origin || origin.status === 'deleted' || origin.deviceLinkDeviceId) return null;
+
+  const members = await deps.orcaCandidateMembers(originSessionId);
+  assertCurrent();
+  // Prefer the selected session even when multiple members use the same checkout.
+  const sources = new Map(members.map(member => [member.sessionId, member]));
+  const originMember = sources.get(originSessionId) ?? { sessionId: originSessionId };
+  sources.delete(originSessionId);
+  const local = new Map<string, MekaP4CandidateWorkspaces['localCandidates'][number]>();
+  const remote = new Map<string, MekaP4CandidateWorkspaces['linkedRemoteWorkspaces'][number]>();
+  for (const { sessionId, workerLabel, executionDeviceId } of [originMember, ...sources.values()]) {
+    const isOrigin = sessionId === originSessionId;
+    assertCurrent();
+    const session = isOrigin ? origin : await deps.session(sessionId);
+    assertCurrent();
+    if (!session || session.status === 'deleted' || session.deviceLinkDeviceId) continue;
+    const source = {
+      sourceKind: isOrigin ? 'main_session' as const : 'orca_worker' as const,
+      sessionId,
+      sourceSessionIds: [sessionId],
+      ...(session.title ? { title: session.title } : {}),
+      ...(workerLabel ? { workerLabel } : {}),
+    };
+    if (session.remoteHostId) {
+      const psbSessionId = includeRemote && parsePsbRemoteHostId(session.remoteHostId);
+      if (!psbSessionId) continue;
+      const binding = await deps.psbWorkspace?.(sessionId, psbSessionId);
+      assertCurrent();
+      if (binding?.sessionId === psbSessionId && binding.workspaceId) {
+        mergeCandidate(remote, binding.workspaceId, { ...source, psbSessionId, workspaceId: binding.workspaceId });
+      }
+    } else if (!executionDeviceId && session.workingDir) {
+      const canonicalDir = await workspaceDirectory(session.workingDir).catch(() => undefined);
+      assertCurrent();
+      if (canonicalDir) mergeCandidate(local, directoryKey(canonicalDir), { ...source, canonicalDir });
+    }
+  }
+  return {
+    originSessionId, deviceId: deps.deviceId(),
+    localCandidates: [...local.values()], linkedRemoteWorkspaces: [...remote.values()],
+  };
+}
+
+function candidateFileAction(action: string): 'add' | 'edit' | 'delete' {
+  switch (action) {
+    case 'add':
+    case 'branch':
+    case 'move/add': return 'add';
+    case 'delete':
+    case 'move/delete': return 'delete';
+    case 'edit':
+    case 'integrate':
+    case 'import': return 'edit';
+    default: throw new Error('Unsupported P4 file action');
+  }
+}
+
+async function scanCandidateChanges(deps: MekaP4HostRouteDeps, sessionId: string, directories: string[],
+  isCurrent: () => boolean, assertCurrent: () => void, signal: AbortSignal): Promise<MekaP4CandidateChanges | null> {
+  const candidates = await collectCandidateWorkspaces(deps, sessionId, assertCurrent, false);
+  assertCurrent();
+  if (!candidates) return null;
+  const allowed = new Map(candidates.localCandidates.map(({ canonicalDir }) => [directoryKey(canonicalDir), canonicalDir]));
+  const roots: string[] = [];
+  for (const directory of directories) {
+    // Compare against canonical spellings before touching the filesystem.
+    const root = path.isAbsolute(directory) && allowed.get(directoryKey(directory));
+    if (!root) return null;
+    roots.push(root);
+  }
+  const results: MekaP4CandidateChanges['results'] = [];
+  if (!roots.length) return { originSessionId: sessionId, results };
+  const cli = typeof deps.cli === 'function' ? await deps.cli() : deps.cli;
+  assertCurrent();
+  const scans = new Map<string, MekaP4CandidateChanges['results'][number]>();
+  for (const [index, root] of roots.entries()) {
+    const directory = directories[index];
+    assertCurrent();
+    let scan = scans.get(root);
+    if (!scan) {
+      try {
+        const workspace = await bindWorkspace(root, root);
+        assertCurrent();
+        if (workspace.root !== root) throw new Error('Candidate workspace root changed');
+        const runner = createP4AtomicRunner({ execP4: deps.execP4, cli, authorizedRoot: root, workspace, isCurrent, signal });
+        const { opened } = await runner.inspectWorkspace({ directory: root, includeDiff: false });
+        assertCurrent();
+        const files = opened.map(file => ({
+          path: file.path, action: candidateFileAction(file.action), isBinary: file.isBinary,
+          ...(file.changelist === 'default' ? {} : { changelist: file.changelist }),
+        }));
+        scan = { directory, hasChanges: files.length > 0, files };
+      } catch {
+        assertCurrent();
+        scan = { directory, hasChanges: false, files: [], error: 'Unable to scan P4 workspace' };
+      }
+      scans.set(root, scan);
+    }
+    results.push({ ...scan, directory });
+  }
+  return { originSessionId: sessionId, results };
+}
+
 /** Entry used by the Electron IPC and exercised with the same ghostPageBridge envelope in tests. */
 export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, instance: string, payload: unknown) {
   if (typeof payload !== 'object' || !payload || Array.isArray(payload)) return undefined;
@@ -157,6 +283,10 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   };
   const controller = new AbortController();
   const signal = controller.signal;
+  const candidateCurrent = () => !signal.aborted && current();
+  const assertCandidateCurrent = () => {
+    if (!candidateCurrent()) throw new Error('Workspace authorization expired');
+  };
   const timer = setInterval(() => {
     try { if (current()) return; } catch { /* Authorization can disappear while its receipt is being read. */ }
     controller.abort();
@@ -164,6 +294,10 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   try {
   const result = await handleMekaP4HostRequest({
     execP4: deps.execP4,
+    collectCandidateWorkspaces: approved.id === 'meka-workspace' ? sessionId =>
+      collectCandidateWorkspaces(deps, sessionId, assertCandidateCurrent, true) : undefined,
+    scanCandidateChanges: approved.id === 'meka-workspace' ? (sessionId, directories) =>
+      scanCandidateChanges(deps, sessionId, directories, candidateCurrent, assertCandidateCurrent, signal) : undefined,
     readFocusedSession: approved.id === 'meka-workspace' ? async () => {
       if (!current()) return null;
       const focusedId = deps.focusedSession();

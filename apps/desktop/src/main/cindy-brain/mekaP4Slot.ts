@@ -35,6 +35,8 @@ export interface MekaP4SlotDeps {
   authorize(ghostId: string, callId: string | undefined, request: MekaP4WorkspaceRequest): Promise<MekaP4Authorization | null>;
   readSessionBinding?(sessionId: string): Promise<MekaP4SessionBinding | null>;
   readFocusedSession?(): Promise<MekaP4FocusedSession | null>;
+  collectCandidateWorkspaces?(sessionId: string): Promise<MekaP4CandidateWorkspaces | null>;
+  scanCandidateChanges?(sessionId: string, directories: string[]): Promise<MekaP4CandidateChanges | null>;
   execP4?: ExecP4;
   cli?: P4CliProfile;
 }
@@ -49,14 +51,41 @@ export interface MekaP4FocusedSession {
   workingDir?: string;
   isPsbRemote?: boolean;
 }
+interface MekaP4CandidateSource {
+  sourceKind: 'main_session' | 'orca_worker';
+  sessionId: string;
+  sourceSessionIds: string[];
+  title?: string;
+  workerLabel?: string;
+}
+export interface MekaP4CandidateWorkspaces {
+  originSessionId: string;
+  deviceId: string;
+  localCandidates: Array<MekaP4CandidateSource & { canonicalDir: string }>;
+  linkedRemoteWorkspaces: Array<MekaP4CandidateSource & { psbSessionId: string; workspaceId: string }>;
+}
+export interface MekaP4CandidateChanges {
+  originSessionId: string;
+  results: Array<{
+    directory: string;
+    hasChanges: boolean;
+    p4Client?: string;
+    p4DepotRoot?: string;
+    files: Array<{ path: string; action: 'add' | 'edit' | 'delete'; isBinary: boolean; changelist?: number }>;
+    error?: string;
+  }>;
+}
 const envelope = { directory: z.string().min(1), callId: z.string().min(1).max(128).optional(), runId: z.string().min(1).max(128).optional() };
 const file = z.string().max(4096).refine(value => { try { relativeFile(value); return true; } catch { return false; } });
 const paths = z.array(file).min(1).max(4096);
 const cl = z.number().int().positive();
+const sessionId = z.string().min(1).max(200).refine(value => !/[\s\p{Cc}]/u.test(value));
 const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('focused_session') }),
-  z.strictObject({ action: z.literal('session_binding'), sessionId: z.string().min(1).max(200)
-    .refine(value => !/[\s\p{Cc}]/u.test(value)) }),
+  z.strictObject({ action: z.literal('session_binding'), sessionId }),
+  z.strictObject({ action: z.literal('collect_candidate_workspaces'), sessionId }),
+  z.strictObject({ action: z.literal('scan_candidate_changes'), sessionId,
+    directories: z.array(z.string().min(1).max(4096).refine(value => !/\p{Cc}/u.test(value))).max(16) }),
   z.strictObject({ ...envelope, action: z.literal('inspect_workspace'), paths: paths.optional(), includeDiff: z.boolean().optional() }),
   z.strictObject({ ...envelope, action: z.literal('prepare_cl'), jiraKey: z.string(), description: z.string().max(16384), paths }),
   z.strictObject({ ...envelope, action: z.literal('shelve_for_review'), changelist: cl }),
@@ -67,7 +96,9 @@ const requestSchema = z.discriminatedUnion('action', [
     diffText: z.string().max(8 * 1024 * 1024).optional(), policy: guardPolicySchema.optional() }),
 ]);
 export type MekaP4HostRequest = z.infer<typeof requestSchema>;
-type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, { action: 'session_binding' | 'focused_session' }>;
+type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, {
+  action: 'session_binding' | 'focused_session' | 'collect_candidate_workspaces' | 'scan_candidate_changes';
+}>;
 const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED', message: string) => ({ ok: false as const, code, message });
 
 function checkInventory(files: GuardFile[], digests: FileDigests) {
@@ -119,6 +150,19 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
   if (!parsed.success) return failure('INVALID_REQUEST', 'Invalid P4 host request');
   const request = parsed.data;
   const cancelled = () => failure('CANCELLED', 'Workspace authorization expired');
+  if (request.action === 'collect_candidate_workspaces' || request.action === 'scan_candidate_changes') {
+    const { collectCandidateWorkspaces, scanCandidateChanges } = deps;
+    const read = request.action === 'collect_candidate_workspaces'
+      ? collectCandidateWorkspaces && (() => collectCandidateWorkspaces(request.sessionId))
+      : scanCandidateChanges && (() => scanCandidateChanges(request.sessionId, request.directories));
+    if (!read) return failure('PERMISSION_DENIED', 'Plugin is not authorized to inspect candidate workspaces');
+    try {
+      const result = await read();
+      return result ? { ok: true as const, result } : failure('PERMISSION_DENIED', 'Candidate workspace request is outside the authorized scope');
+    } catch {
+      return failure('P4_FAILED', 'Candidate workspace lookup failed');
+    }
+  }
   if (request.action === 'focused_session') {
     if (!deps.readFocusedSession) return failure('PERMISSION_DENIED', 'Plugin is not authorized to read focused session');
     try {

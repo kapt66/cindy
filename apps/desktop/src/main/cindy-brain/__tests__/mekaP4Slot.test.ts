@@ -14,6 +14,41 @@ function binding(extra: Partial<MekaP4Authorization> = {}) {
 }
 const inspect = () => ({ action: 'inspect_workspace', directory, callId: 'call' });
 describe('Meka P4 host capability', () => {
+  it('validates candidate requests before dispatching their dedicated read callbacks', async () => {
+    const candidates = { originSessionId: 'session', deviceId: 'device', localCandidates: [], linkedRemoteWorkspaces: [] };
+    const changes = { originSessionId: 'session', results: [] };
+    const deps = {
+      authorize: vi.fn(),
+      collectCandidateWorkspaces: vi.fn().mockResolvedValue(candidates),
+      scanCandidateChanges: vi.fn().mockResolvedValue(changes),
+    };
+    const collect = { action: 'collect_candidate_workspaces', sessionId: 'session' };
+    const scan = { action: 'scan_candidate_changes', sessionId: 'session', directories: Array<string>(16).fill(directory) };
+    for (const bad of [
+      { ...collect, sessionId: 'session\n' },
+      { ...collect, deviceId: 'spoofed' },
+      { ...collect, directories: [directory] },
+      { ...scan, directories: [...scan.directories, directory] },
+      { ...scan, directories: [''] },
+      { ...scan, directories: ['workspace\u0000'] },
+      { ...scan, directories: [123] },
+      { ...scan, callId: 'spoofed' },
+    ]) {
+      expect(await handleMekaP4HostRequest(deps, 'id', bad)).toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+    expect(deps.collectCandidateWorkspaces).not.toHaveBeenCalled();
+    expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
+    for (const request of [collect, scan]) {
+      expect(await handleMekaP4HostRequest({ authorize: deps.authorize }, 'id', request))
+        .toMatchObject({ code: 'PERMISSION_DENIED' });
+    }
+    expect(await handleMekaP4HostRequest(deps, 'id', collect)).toEqual({ ok: true, result: candidates });
+    expect(await handleMekaP4HostRequest(deps, 'id', scan)).toEqual({ ok: true, result: changes });
+    expect(deps.collectCandidateWorkspaces).toHaveBeenCalledExactlyOnceWith('session');
+    expect(deps.scanCandidateChanges).toHaveBeenCalledExactlyOnceWith('session', scan.directories);
+    expect(deps.authorize).not.toHaveBeenCalled();
+  });
+
   it('reads the focused session only through the dedicated host callback with no request arguments', async () => {
     const authorize = vi.fn();
     const request = { action: 'focused_session' };

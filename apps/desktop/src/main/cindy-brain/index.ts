@@ -3604,12 +3604,15 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
       remoteHostId: sessions.remoteHostId, mekaProjectId: sessions.mekaProjectId })
       .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     if (!current() || !session) return null;
-    if (mekaObject(payload)?.action === 'focused_session') {
+    const action = mekaObject(payload)?.action;
+    if (action === 'focused_session' || action === 'collect_candidate_workspaces' || action === 'scan_candidate_changes') {
       // Device Link views carry their origin in the route, outside the local sessions table.
       for (const window of mainShellWindows()) {
         if (ghostSessionFocusByWebContents.get(window.webContents.id) !== sessionId) continue;
-        const [, query] = new URL(window.webContents.getURL()).hash.split('?');
-        const deviceLinkDeviceId = new URLSearchParams(query).get('device');
+        const url = new URL(window.webContents.getURL());
+        const [, query] = url.hash.split('?');
+        const deviceLinkDeviceId = new URLSearchParams(query).get('device') ??
+          (url.searchParams.get('bootSession') === sessionId ? url.searchParams.get('bootDevice') : null);
         if (deviceLinkDeviceId) return { ...session, deviceLinkDeviceId };
       }
     }
@@ -3631,6 +3634,30 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     callSession: getPluginTaskSourceSessionId,
     focusedSession: () => ghostSessionFocusTracker.current(),
     session: readSession,
+    deviceId: getDeviceId,
+    orcaCandidateMembers: async originSessionId => {
+      if (!db || !current()) return [];
+      const { orcaTeams, orcaWorkers } = localDbSchema;
+      const drizzle = db.client.drizzle;
+      const [workerTeam] = await drizzle.select({ id: orcaTeams.id, leadSessionId: orcaTeams.leadSessionId })
+        .from(orcaWorkers).innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
+        .where(eq(orcaWorkers.sessionId, originSessionId)).limit(1);
+      if (!current()) return [];
+      let team = workerTeam;
+      if (!team) {
+        const teams = await drizzle.select({ id: orcaTeams.id, leadSessionId: orcaTeams.leadSessionId,
+          status: orcaTeams.status, updatedAt: orcaTeams.updatedAt })
+          .from(orcaTeams).where(eq(orcaTeams.leadSessionId, originSessionId));
+        if (!current()) return [];
+        team = teams.sort((a, b) => Number(b.status === 'active') - Number(a.status === 'active') || b.updatedAt - a.updatedAt)[0];
+      }
+      if (!team) return [];
+      const workers = await drizzle.select({ sessionId: orcaWorkers.sessionId, workerLabel: orcaWorkers.label,
+        executionDeviceId: orcaWorkers.executionDeviceId })
+        .from(orcaWorkers).where(eq(orcaWorkers.teamId, team.id)).orderBy(orcaWorkers.createdAt, orcaWorkers.id);
+      if (!current()) return [];
+      return [{ sessionId: team.leadSessionId }, ...workers];
+    },
     psbWorkspace: async (sessionId, psbSessionId) => {
       const remoteHostId = `psb:${psbSessionId}`;
       const row = await readSession(sessionId);

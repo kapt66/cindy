@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,12 +25,166 @@ function fixture(overrides: Partial<MekaP4HostRouteDeps> = {}) {
   const deps: MekaP4HostRouteDeps = {
     current: () => true, approvedPlugin: () => ({ id: 'meka-workspace', revision: 'receipt-1' }),
     focusedSession: () => 'focused', callSession: (instance, callId) => instance === 'verified-instance' && callId === 'live' ? 'task-1' : undefined,
-    session, runs, policy: vi.fn(), journalDirectory: path.join(directory, 'unused'), execP4, ...overrides,
+    session, runs, policy: vi.fn(), journalDirectory: path.join(directory, 'unused'), execP4,
+    deviceId: () => 'desktop-device', orcaCandidateMembers: async () => [], ...overrides,
   };
   const send = vi.fn(async payload => dispatchMekaP4HostRequest(deps, 'verified-instance', payload));
   const bridge = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'verified-instance' }), send }).api;
   return { bridge, send, execP4, runs, session };
 }
+describe('Meka workspace candidate discovery and scan', () => {
+  const collect = (sessionId: string) => ({ kind: 'meka-p4', action: 'collect_candidate_workspaces', sessionId });
+  const scan = (sessionId: string, directories: string[]) => ({ kind: 'meka-p4', action: 'scan_candidate_changes', sessionId, directories });
+  type Session = Awaited<ReturnType<MekaP4HostRouteDeps['session']>>;
+  const local = (workingDir: string, title?: string): Session => ({ status: 'active', workingDir, title });
+
+  it.each(['meka-p4', 'unrelated'])('denies candidate actions to %s before reading account data', async id => {
+    const orcaCandidateMembers = vi.fn();
+    const h = fixture({ approvedPlugin: () => ({ id, revision: 'receipt' }), orcaCandidateMembers });
+    for (const request of [collect('lead'), scan('lead', [directory])]) {
+      expect(await h.bridge.request(request)).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    }
+    expect(h.session).not.toHaveBeenCalled();
+    expect(orcaCandidateMembers).not.toHaveBeenCalled();
+    expect(h.execP4).not.toHaveBeenCalled();
+  });
+
+  it('merges same-team local and PSB candidates from either the Lead or a Worker', async () => {
+    const siblingDir = path.join(directory, 'second project');
+    await mkdir(siblingDir);
+    const originAlias = process.platform === 'win32' ? directory.toUpperCase() : path.join(directory, '.');
+    const referrals = new Map<string, Session>([
+      ['lead', local(directory, 'Lead task')],
+      ['worker', local(originAlias, 'Worker task')],
+      ['sibling', { ...local(siblingDir), status: 'archived', workingDir: siblingDir }],
+      ['psb', { status: 'active', workingDir: null, remoteHostId: 'psb:remote-1' }],
+      ['psb-peer', { status: 'active', workingDir: directory, remoteHostId: 'psb:remote-2' }],
+      ['shared', { status: 'active', workingDir: siblingDir, remoteHostId: 'psb:shared-remote', deviceLinkDeviceId: 'shared-peer' }],
+      ['ssh', { status: 'active', workingDir: siblingDir, remoteHostId: 'ssh:other' }],
+      ['device-worker', local(siblingDir)],
+      ['deleted', { status: 'deleted', workingDir: siblingDir }],
+      ['unrelated', local(directory)],
+    ]);
+    const session = vi.fn(async id => referrals.get(id) ?? null);
+    const orcaCandidateMembers = vi.fn(async () => [
+      { sessionId: 'lead' },
+      { sessionId: 'worker', workerLabel: 'Developer' },
+      { sessionId: 'sibling' },
+      { sessionId: 'psb', workerLabel: 'Remote' },
+      { sessionId: 'psb-peer', executionDeviceId: 'other-device' },
+      { sessionId: 'shared' }, { sessionId: 'ssh' }, { sessionId: 'deleted' }, { sessionId: 'missing' },
+      { sessionId: 'device-worker', executionDeviceId: 'other-device' },
+    ]);
+    const psbWorkspace = vi.fn(async (_sessionId, psbSessionId) => ({ sessionId: psbSessionId, workspaceId: 'workspace' }));
+    const h = fixture({ session, orcaCandidateMembers, psbWorkspace });
+    const sibling = { sourceKind: 'orca_worker', sessionId: 'sibling', sourceSessionIds: ['sibling'], canonicalDir: siblingDir };
+    const remote = { sourceKind: 'orca_worker', sessionId: 'psb', sourceSessionIds: ['psb', 'psb-peer'],
+      psbSessionId: 'remote-1', workspaceId: 'workspace', workerLabel: 'Remote' };
+    expect(await h.bridge.request(collect('lead'))).toEqual({ ok: true, result: {
+      originSessionId: 'lead', deviceId: 'desktop-device',
+      localCandidates: [{ sourceKind: 'main_session', sessionId: 'lead', sourceSessionIds: ['lead', 'worker'],
+        canonicalDir: directory, title: 'Lead task' }, sibling],
+      linkedRemoteWorkspaces: [remote],
+    } });
+    expect(await h.bridge.request(collect('worker'))).toEqual({ ok: true, result: {
+      originSessionId: 'worker', deviceId: 'desktop-device',
+      localCandidates: [{ sourceKind: 'main_session', sessionId: 'worker', sourceSessionIds: ['worker', 'lead'],
+        canonicalDir: directory, title: 'Worker task', workerLabel: 'Developer' }, sibling],
+      linkedRemoteWorkspaces: [remote],
+    } });
+    expect(orcaCandidateMembers.mock.calls).toEqual([['lead'], ['worker']]);
+    expect(psbWorkspace.mock.calls).toEqual([
+      ['psb', 'remote-1'], ['psb-peer', 'remote-2'], ['psb', 'remote-1'], ['psb-peer', 'remote-2'],
+    ]);
+    expect(session).not.toHaveBeenCalledWith('unrelated');
+    expect(h.execP4).not.toHaveBeenCalled();
+  });
+
+  it('does not expand an absent, deleted, or Device Link origin into a team', async () => {
+    const orcaCandidateMembers = vi.fn();
+    const h = fixture({ orcaCandidateMembers, session: async id => {
+      if (id === 'shared') return { status: 'active', workingDir: directory, deviceLinkDeviceId: 'shared-peer' };
+      if (id === 'deleted') return { status: 'deleted', workingDir: directory };
+      return null;
+    } });
+    for (const id of ['missing', 'shared', 'deleted']) {
+      expect(await h.bridge.request(collect(id))).toMatchObject({ code: 'PERMISSION_DENIED' });
+      expect(await h.bridge.request(scan(id, [directory]))).toMatchObject({ code: 'PERMISSION_DENIED' });
+    }
+    expect(orcaCandidateMembers).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds the directory allowlist and rejects the entire batch before launching P4', async () => {
+    const project = path.join(directory, 'project');
+    const worker = path.join(directory, 'worker');
+    const outside = path.join(directory, 'outside');
+    await Promise.all([mkdir(project), mkdir(worker), mkdir(outside)]);
+    const link = path.join(project, 'junction');
+    await symlink(outside, link, 'junction');
+    const orcaCandidateMembers = vi.fn().mockResolvedValueOnce([{ sessionId: 'worker' }]).mockResolvedValue([]);
+    const h = fixture({ orcaCandidateMembers, session: async id => local(id === 'worker' ? worker : project) });
+    expect(await h.bridge.request(collect('lead'))).toMatchObject({ ok: true, result: {
+      localCandidates: [{ canonicalDir: project }, { canonicalDir: worker }],
+    } });
+    for (const forbidden of [worker, outside, link, 'project']) {
+      expect(await h.bridge.request(scan('lead', [project, forbidden]))).toMatchObject({ code: 'PERMISSION_DENIED' });
+    }
+    expect(orcaCandidateMembers).toHaveBeenCalledTimes(5);
+    expect(h.execP4).not.toHaveBeenCalled();
+  });
+
+  it('reports dirty, clean and failed roots independently using only read commands', async () => {
+    const clean = path.join(directory, 'clean');
+    const failed = path.join(directory, 'unmapped');
+    const dirty = path.join(directory, 'dirty');
+    await Promise.all([mkdir(clean), mkdir(failed), mkdir(dirty)]);
+    await writeFile(path.join(dirty, 'new.uasset'), 'asset');
+    await writeFile(path.join(dirty, 'note.txt'), 'changed');
+    const execP4 = vi.fn<ExecP4>(async ([command], { directory: root }) => {
+      if (root === failed) throw new Error('Private diagnostics');
+      if (command === 'info') return [{ clientName: 'client', userName: 'user', clientRoot: root }];
+      if (command === 'fstat' && root === dirty) return [
+        { clientFile: path.join(root, 'new.uasset'), depotFile: '//depot/new.uasset', action: 'move/add', type: 'binary', change: '42' },
+        { clientFile: path.join(root, 'gone.uasset'), depotFile: '//depot/gone.uasset', action: 'move/delete', type: 'binary', change: '42' },
+        { clientFile: path.join(root, 'note.txt'), depotFile: '//depot/note.txt', action: 'edit', type: 'text', change: 'default' },
+      ];
+      if (command === 'fstat' || command === 'changes') return [];
+      throw new Error('Unexpected P4 command');
+    });
+    const h = fixture({ execP4, session: async id => local(id === 'lead' ? dirty : id === 'clean' ? clean : failed),
+      orcaCandidateMembers: async () => [{ sessionId: 'clean' }, { sessionId: 'failed' }] });
+    const dirtyRequest = process.platform === 'win32' ? dirty.toUpperCase() : dirty;
+    expect(await h.bridge.request(scan('lead', [failed, dirtyRequest, clean]))).toEqual({ ok: true, result: {
+      originSessionId: 'lead', results: [
+        { directory: failed, hasChanges: false, files: [], error: 'Unable to scan P4 workspace' },
+        { directory: dirtyRequest, hasChanges: true, files: [
+          { path: 'new.uasset', action: 'add', isBinary: true, changelist: 42 },
+          { path: 'gone.uasset', action: 'delete', isBinary: true, changelist: 42 },
+          { path: 'note.txt', action: 'edit', isBinary: false },
+        ] },
+        { directory: clean, hasChanges: false, files: [] },
+      ],
+    } });
+    expect(execP4.mock.calls.map(([[command]]) => command)).toEqual(['fstat', 'fstat', 'info', 'changes', 'fstat', 'info', 'changes']);
+    expect(h.runs).not.toHaveBeenCalled();
+  });
+
+  it('returns CANCELLED when approval is revoked during collection or a scan', async () => {
+    let approved = true;
+    const approvedPlugin = () => approved ? { id: 'meka-workspace', revision: 'receipt' } : null;
+    const revoke = async () => { approved = false; return []; };
+    const reader = fixture({ approvedPlugin, orcaCandidateMembers: revoke });
+    expect(await reader.bridge.request(collect('lead'))).toMatchObject({ code: 'CANCELLED' });
+    expect(reader.execP4).not.toHaveBeenCalled();
+
+    approved = true;
+    const execP4 = vi.fn<ExecP4>(revoke);
+    const scanner = fixture({ approvedPlugin, execP4 });
+    expect(await scanner.bridge.request(scan('lead', [directory]))).toMatchObject({ code: 'CANCELLED' });
+    expect(execP4).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Meka P4 cindy.request route', () => {
   const focusedRequest = { kind: 'meka-p4', action: 'focused_session' };
 
@@ -259,7 +413,7 @@ async function reviewFixture() {
     callSession: () => 'task-1', focusedSession: () => 'task-1', session: async () => ({ status: 'active', workingDir: root }),
     runs: async () => [structuredClone(run)], policy: async () => ({ policyRevision: 0,
       localChecks: { allowedPathPrefixes: [], namePatterns: [], maxFileBytes: 1024, protectedPaths: [], checkerIds: [] }, risk: { pathPrefixes: [] } }),
-    journalDirectory: path.join(directory, 'journal'), execP4,
+    journalDirectory: path.join(directory, 'journal'), execP4, deviceId: () => 'desktop-device', orcaCandidateMembers: async () => [],
   };
   const invoke = (action: string, fields: object) => dispatchMekaP4HostRequest(deps, 'installed',
     { type: 'host-request', kind: 'meka-p4', action, directory: root, runId: run.id, ...fields });
@@ -400,7 +554,7 @@ it.each([
           resolveConnectionPlugin: id => connection.resolve(id, { membershipId: 'member', membershipKind: 'org', orgId: 'org', orgSlug: 'org' })?.audience.split(':').at(-1) ?? null,
         }),
         callSession: () => undefined, focusedSession: () => 'task-1', session: async () => ({ status: 'active', workingDir: directory }),
-        runs: async () => [], policy: async () => null,
+        runs: async () => [], policy: async () => null, deviceId: () => 'desktop-device', orcaCandidateMembers: async () => [],
       }, source, body)),
   }).api;
   expect(await bridge.request({ kind: 'meka-p4', action: 'inspect_workspace', directory, includeDiff: false }))
