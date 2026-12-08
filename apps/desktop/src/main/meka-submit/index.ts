@@ -4,6 +4,7 @@ import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getAuthState } from '../authManager.js';
 import { findGhostForInstanceId, getConnectionTokenProvider } from '../cindy-brain/index.js';
+import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { getCurrentDbClientSnapshot, onCurrentDbClientInstalled } from '../localDb/client/current.js';
 import { retainDbClient } from '../localDb/client/pendingOperations.js';
 import { sessions } from '../localDb/schema.js';
@@ -144,6 +145,7 @@ export function registerMekaHostSubmitIpc(): void {
         latest.ownerGeneration === stamp.ownerGeneration;
     },
     windows: () => BrowserWindow.getAllWindows().filter(isTrustedCindyRendererWindow),
+    broadcastRemote: (channel, payload) => tapWindowBroadcast(channel, payload),
     service: getMekaHostSubmitService(),
   });
 }

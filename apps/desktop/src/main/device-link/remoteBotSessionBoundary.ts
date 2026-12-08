@@ -167,6 +167,16 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
     }
     return;
   }
+  if (channel === 'meka-host-submit:remote-read') {
+    const id = record(args[0])?.sessionId;
+    if (typeof id !== 'string' || !id.trim() || id.length > 256) {
+      throw new Error('[INVALID_PARAMS] Invalid submit session ID');
+    }
+    if (lookup && await lookup(id, 'session') === 'hidden') {
+      throw new Error('[NOT_FOUND] Session does not exist');
+    }
+    return;
+  }
   if (channel === 'local-db:task-tags:execute') {
     const request = record(args[0]);
     const targets = request?.sessionIds;

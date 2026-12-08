@@ -21,6 +21,11 @@ describe('topicForPush', () => {
     expect(topicForPush('maker:turn-change-set:updated', { sessionId: 's1' })).toBe('session:s1');
     expect(topicForPush('maker:turn-change-set:updated', {})).toBeNull();
   });
+  it('routes Meka host submit state and log updates to the owning task', () => {
+    expect(topicForPush('meka-host-submit:updated', { sessionId: 's1', run: { sessionId: 's1' } })).toBe('session:s1');
+    expect(topicForPush('meka-host-submit:updated', { run: { sessionId: 's1' } })).toBeNull();
+    expect(topicForPush('meka-host-submit:log', { sessionId: 's1', runId: 'r1' })).toBe('session:s1');
+  });
   it('routes delayed model-provider outcomes to the owning task', () => {
     expect(topicForPush('maker:session-credential-switch-applied', {
       sessionId: 's1', model: 'model', providerId: 'xd',

@@ -429,4 +429,59 @@ describe('sharedTask dispatch scope', () => {
       })?.(),
     ).toBe(true);
   });
+
+  it('allows shared-task guests read-only Meka host submit queries and scoped pushes while rejecting writes and cross-session access', () => {
+    const guest = sharedTaskGuestPeer('sharedTask', 'member', 'desktop');
+    setSharedTaskDispatchHost({
+      peerStatus: (source: string) => (source === guest ? 'available' : 'revoked'),
+      capturePeer: (source: string) => (source === guest ? capture() : null),
+    } as unknown as SharedTaskHost);
+
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'meka-host-submit:remote-read',
+      args: [{ op: 'get', sessionId: 'task' }],
+    })).not.toThrow();
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'meka-host-submit:remote-read',
+      args: [{ op: 'get', sessionId: 'task', runId: 'run-123' }],
+    })).not.toThrow();
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'meka-host-submit:remote-read',
+      args: [{ op: 'receipts', sessionId: 'task' }],
+    })).not.toThrow();
+
+    // Reject cross-session, extra keys, write channels, and missing history.read permission.
+    for (const bad of [
+      { channel: 'meka-host-submit:remote-read', args: [{ op: 'get', sessionId: 'other' }] },
+      { channel: 'meka-host-submit:remote-read', args: [{ op: 'receipts', sessionId: 'task', runId: 'run-123' }] },
+      { channel: 'meka-host-submit:remote-read', args: [{ op: 'get', sessionId: 'task', runId: '../bad' }] },
+      { channel: 'meka-host-submit:remote-read', args: [{ op: 'confirm_execute', sessionId: 'task' }] },
+      { channel: 'meka-host-submit:action', args: [{ sessionId: 'task', runId: 'run-123', revision: 1, action: { type: 'confirm_execute' } }] },
+    ]) {
+      expect(() => assertSharedTaskInvoke(capture(), bad)).toThrow('PERMISSION_DENIED');
+    }
+    const noHistory = { ...capture(), authorize: (op: string) => op !== 'history.read' };
+    expect(() => assertSharedTaskInvoke(noHistory, {
+      channel: 'meka-host-submit:remote-read',
+      args: [{ op: 'get', sessionId: 'task' }],
+    })).toThrow('PERMISSION_DENIED');
+
+    // Push forwarding enforces both outer sessionId and inner run.sessionId.
+    expect(captureSharedTaskPush(guest, 'meka-host-submit:updated', {
+      sessionId: 'task',
+      run: { sessionId: 'task', runId: 'run-1' },
+    })?.()).toBe(true);
+    expect(captureSharedTaskPush(guest, 'meka-host-submit:updated', {
+      sessionId: 'task',
+      run: { sessionId: 'other', runId: 'run-1' },
+    })).toBeNull();
+    expect(captureSharedTaskPush(guest, 'meka-host-submit:log', {
+      sessionId: 'task',
+      runId: 'run-1',
+    })?.()).toBe(true);
+    expect(captureSharedTaskPush(guest, 'meka-host-submit:log', {
+      sessionId: 'other',
+      runId: 'run-1',
+    })).toBeNull();
+  });
 });

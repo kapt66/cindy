@@ -31,6 +31,9 @@ vi.mock('../../localDb/schema.js', () => ({ sessions: {} }));
 vi.mock('../../localDb/client/current.js', () => ({
   getDbClient: () => ({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: mekaReadSession }) }) }) } }),
 }));
+vi.mock('../../localDb/ipc/mekaProjects.js', () => ({
+  getMekaProjectById: async (id: string) => id === 'project' ? { id, name: 'project', path: mekaLocalRoot, configUnavailable: false } : null,
+}));
 vi.mock('../../cindy-brain/index.js', () => ({
   findGhostForInstanceId: () => ({
     enabled: true, instanceKey: 'meka-p4', approval: { state: 'approved', revision: 'revision' },
@@ -276,6 +279,36 @@ describe('Meka submit Desktop Router adapter', () => {
     expect(facts).toMatchObject({ workspace: { projectId: 'project', instances: [] }, git: [], error: expect.stringContaining('绑定') });
     expect(mekaRouter.listProjectBindings).not.toHaveBeenCalled();
     expect(mekaRouter.callProjectCapability).not.toHaveBeenCalled();
+  });
+
+  // Basis: sessions.agentDeviceId only routes Agent execution (e.g. share:<id> provider);
+  // local P4 workspace and MCPRouter project bindings still belong to this desktop.
+  it('resolves both local P4 directory and MCPRouter project bindings when agentDeviceId is set', async () => {
+    mekaReadSession.mockResolvedValue([{
+      workspaceKind: 'project', workingDir: mekaLocalRoot, remoteHostId: null,
+      mekaProjectId: 'project', mekaRoleId: 'role', agentDeviceId: 'share:5da7da8c-e1be-4e2a-ad56-14d7bfbcc2dc',
+    }]);
+    mekaRouter.listProjectBindings.mockReset().mockResolvedValue(['remote-1']);
+    mekaRouter.getConnectionStatus.mockReset().mockResolvedValue({ configured: true });
+    mekaRouter.listInstances.mockReset().mockResolvedValue([mekaInstance]);
+    mekaRouter.callProjectCapability.mockReset().mockImplementation(async (_project, route) =>
+      route === 'git.preview' ? mekaPreview('.', [{ path: 'internal/battle/battle/battle_main_formation.go' }])
+        : { ok: true, route, output: {} });
+    mekaP4Call.mockReset().mockResolvedValue({
+      ok: true, result: { mekaWorkspaceDirectory: mekaLocalRoot, openedFiles: [] },
+    });
+
+    const facts = await collectMekaSubmitWorkspaceFacts(createMekaSubmitDesktopWorkspacePorts({
+      consumeWriteAuthorization: vi.fn(),
+    }), 'task');
+    expect(facts.error).toBeUndefined();
+    expect(facts.workspace).toMatchObject({
+      directory: mekaLocalRoot,
+      projectId: 'project',
+      instances: [mekaInstance],
+    });
+    expect(facts.git.map(git => git.instanceId)).toEqual(['remote-1']);
+    expect(mekaP4Call).toHaveBeenCalledTimes(1);
   });
 
   it('reads the exact registered Git scopes and requires one approval before writing the bound project', async () => {

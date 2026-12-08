@@ -4,7 +4,8 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { isMekaHostSubmitRelativePath, isMekaHostSubmitRunId, isMekaJiraKey, MEKA_HOST_SUBMIT_ACTION_CHANNEL,
   MEKA_HOST_SUBMIT_GET_CHANNEL, MEKA_HOST_SUBMIT_LOG_EVENT, MEKA_HOST_SUBMIT_OPEN_CHANNEL,
-  MEKA_HOST_SUBMIT_RECEIPTS_CHANNEL, MEKA_HOST_SUBMIT_UPDATED_EVENT,
+  MEKA_HOST_SUBMIT_RECEIPTS_CHANNEL, MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL, MEKA_HOST_SUBMIT_UPDATED_EVENT,
+  projectMekaHostSubmitRunForRemote,
   type MekaHostSubmitReceiptsInput, type MekaHostSubmitReceiptsResult } from '../../shared/mekaHostSubmit.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import type { MekaHostSubmitService } from './mekaSubmitEngine.js';
@@ -20,6 +21,10 @@ const mekaAnalysis = z.object({
 }).strict();
 const mekaGet = z.object({ sessionId: mekaId, runId: mekaId.optional(), ...mekaOwner }).strict();
 const mekaReceipts: z.ZodType<MekaHostSubmitReceiptsInput> = z.object({ sessionId: mekaId, ...mekaOwner }).strict();
+const mekaRemoteRead = z.union([
+  z.object({ op: z.literal('get'), sessionId: mekaId, runId: mekaId.optional() }).strict(),
+  z.object({ op: z.literal('receipts'), sessionId: mekaId }).strict(),
+]);
 const mekaOpen = z.object({
   sessionId: mekaId, jiraKey: mekaJira.optional(), hint: mekaText(2000).optional(), ...mekaSummary,
   summary: mekaSummary.summary.optional(), analysis: mekaAnalysis.optional(), ownerGeneration: mekaOwner.ownerGeneration.optional(),
@@ -49,6 +54,7 @@ export interface MekaSubmitIpcPorts {
   ownerStamp(): DataOwnerPushStamp;
   isCurrent(stamp: DataOwnerPushStamp): boolean;
   windows(): readonly Pick<BrowserWindow, 'isDestroyed' | 'webContents'>[];
+  broadcastRemote?(channel: string, payload: unknown): void;
   service: Pick<MekaHostSubmitService, 'getSessionSnapshot' | 'listReceiptsForSession' | 'openRun' | 'updateDraft' | 'subscribe'>;
 }
 
@@ -83,6 +89,32 @@ export function registerMekaSubmitIpcHandlers(ports: MekaSubmitIpcPorts) {
   mekaHandle(MEKA_HOST_SUBMIT_OPEN_CHANNEL, mekaOpen, ({ sessionId, ownerGeneration: _owner, ...hints }) => ports.service.openRun(sessionId, hints));
   mekaHandle(MEKA_HOST_SUBMIT_ACTION_CHANNEL, mekaAction, ({ sessionId, runId, revision, action }) =>
     ports.service.updateDraft({ runId, revision, action }, sessionId));
+  // Read-only channel invoked by device-link dispatch via invoke-registry's synthetic event
+  // (sender === undefined, frameId === -1). Local untrusted frames are rejected fail-closed.
+  ports.handle(MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL, async (event, input) => {
+    const isSyntheticRemoteInvoke = Boolean(event) && event.sender === undefined && event.frameId === -1;
+    if (!isSyntheticRemoteInvoke && !ports.trusted(event)) {
+      throwIpcError('PERMISSION_DENIED', '提交只读视图仅限授权设备或 Cindy 主窗口访问');
+    }
+    const stamp = ports.ownerStamp();
+    const parsed = mekaRemoteRead.safeParse(input);
+    if (!parsed.success) throwIpcError('INVALID_PARAMS', '提交请求参数无效');
+    if (!ports.isCurrent(stamp)) throwIpcError('PERMISSION_DENIED', '提交账号已变化');
+    const response = parsed.data.op === 'get'
+      ? await ports.service.getSessionSnapshot(parsed.data.sessionId, parsed.data.runId)
+        .then(result => result.ok && result.run
+          ? { ...result, run: projectMekaHostSubmitRunForRemote(result.run) }
+          : result)
+        .catch(() => throwIpcError('INTERNAL', '提交请求无法完成'))
+      : await ports.service.listReceiptsForSession(parsed.data.sessionId)
+        .then((receipts): MekaHostSubmitReceiptsResult => ({
+          ok: true,
+          receipts: receipts.map(projectMekaHostSubmitRunForRemote),
+        }))
+        .catch(() => throwIpcError('INTERNAL', '提交请求无法完成'));
+    if (!ports.isCurrent(stamp)) throwIpcError('PERMISSION_DENIED', '提交账号已变化');
+    return response;
+  });
   return ports.service.subscribe(({ type, payload }) => {
     const stamp = ports.ownerStamp();
     if (!ports.isCurrent(stamp)) return;
@@ -91,6 +123,12 @@ export function registerMekaSubmitIpcHandlers(ports: MekaSubmitIpcPorts) {
       if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
         try { win.webContents.send(channel, { ...payload, ownerStamp: stamp }); } catch { /* window closed */ }
       }
+    }
+    if (ports.broadcastRemote) {
+      const remotePayload = type === 'updated'
+        ? { sessionId: payload.run.sessionId, run: projectMekaHostSubmitRunForRemote(payload.run) }
+        : payload;
+      ports.broadcastRemote(channel, remotePayload);
     }
   });
 }

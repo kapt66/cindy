@@ -243,7 +243,8 @@
     "mergeRequest": "合併請求",
     "artifact": "提交結果",
     "tracking": "查看 PSB 台帳",
-    "registration": "登記狀態：{{status}}"
+    "registration": "登記狀態：{{status}}",
+    "readOnlyNotice": "唯讀檢視：僅任務所屬電腦可編輯或確認提交。"
   },
   "mekaSubmitFlow": {
     "step": "第 {{index}}/{{total}} 步",

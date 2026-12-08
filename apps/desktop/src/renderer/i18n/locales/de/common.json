@@ -243,7 +243,8 @@
     "mergeRequest": "Merge-Request",
     "artifact": "Einreichungsergebnis",
     "tracking": "In PSB verfolgen",
-    "registration": "Registrierungsstatus: {{status}}"
+    "registration": "Registrierungsstatus: {{status}}",
+    "readOnlyNotice": "Schreibgeschützte Ansicht. Nur der Aufgaben-Host kann die Einreichung bearbeiten oder bestätigen."
   },
   "mekaSubmitFlow": {
     "step": "Schritt {{index}} von {{total}}",

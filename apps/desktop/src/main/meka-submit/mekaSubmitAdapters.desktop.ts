@@ -58,7 +58,9 @@ async function mekaSubmitSession(sessionId: string) {
 
 async function mekaLocalSubmitDirectory(row: Awaited<ReturnType<typeof mekaSubmitSession>>): Promise<string | undefined> {
   const workingDir = row?.workingDir;
-  if (row?.remoteHostId || row?.agentDeviceId || !workingDir || !path.isAbsolute(workingDir) ||
+  // agentDeviceId only moves Agent execution to another computer or shared provider;
+  // the session, local workspace files, P4 checkout and MCPRouter bindings stay on this desktop.
+  if (row?.remoteHostId || !workingDir || !path.isAbsolute(workingDir) ||
       !mekaAbsolutePath(workingDir, true) || /^\/(?:psb-remote|mcpr)(?:\/|$)/.test(workingDir)) return;
   if (!row.mekaProjectId && row.workspaceKind !== 'project') return;
   let registeredRoot = workingDir;
@@ -216,7 +218,7 @@ export function createMekaSubmitDesktopWorkspacePorts(options: MekaSubmitDesktop
       const directory = mekaLocalSubmitDirectory(row).catch(() => undefined);
       const psbSessionId = parsePsbRemoteHostId(row.remoteHostId);
       const mcprInstanceId = parseMcprRemoteHostId(row.remoteHostId);
-      const projectId = row.mekaRoleId && (!row.remoteHostId || mcprInstanceId || psbSessionId) && !row.agentDeviceId
+      const projectId = row.mekaRoleId && (!row.remoteHostId || mcprInstanceId || psbSessionId)
         ? row.mekaProjectId ?? undefined : undefined;
       if (!projectId) {
         const local = await directory;

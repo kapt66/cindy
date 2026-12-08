@@ -71,8 +71,13 @@ import {
 import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/lib/cindyMakeComposer';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent,
   subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { MekaHostSubmitCard } from '@/features/meka-submit/MekaHostSubmitCard';
-import { isMekaHostSubmitRevision, isMekaHostSubmitRunId, type MekaHostSubmitRunView } from '../../../shared/mekaHostSubmit';
+import {
+  isMekaHostSubmitRevision, isMekaHostSubmitRunId,
+  MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL, MEKA_HOST_SUBMIT_UPDATED_EVENT,
+  type MekaHostSubmitReceiptsResult, type MekaHostSubmitRunView, type MekaHostSubmitUpdatedPayload,
+} from '../../../shared/mekaHostSubmit';
 import { createPortal, flushSync } from 'react-dom';
 import { GitFork } from 'lucide-react';
 import { SelectionQuoteButton } from './SelectionQuoteButton';
@@ -3454,18 +3459,23 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   );
 });
 
-export function MekaHostSubmitHistoryReceipts({ sessionId }: { sessionId: string }) {
+export function MekaHostSubmitHistoryReceipts({ sessionId, remoteDeviceId = null }: {
+  sessionId: string;
+  remoteDeviceId?: string | null;
+}) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   if (!owner.dataOwnerId) return null;
-  return <MekaHostSubmitScopedReceipts key={JSON.stringify([owner.dataOwnerId, owner.generation, sessionId])}
-    sessionId={sessionId} owner={owner} />;
+  return <MekaHostSubmitScopedReceipts key={JSON.stringify([owner.dataOwnerId, owner.generation, remoteDeviceId ?? null, sessionId])}
+    sessionId={sessionId} remoteDeviceId={remoteDeviceId} owner={owner} />;
 }
 
-function MekaHostSubmitScopedReceipts({ sessionId, owner }: { sessionId: string; owner: DataOwnerGeneration }) {
+function MekaHostSubmitScopedReceipts({ sessionId, remoteDeviceId, owner }: {
+  sessionId: string;
+  remoteDeviceId: string | null;
+  owner: DataOwnerGeneration;
+}) {
   const [receipts, setReceipts] = useState<readonly MekaHostSubmitRunView[]>([]);
   useEffect(() => {
-    const bridge = window.electronAPI?.mekaHostSubmit;
-    if (!bridge) return;
     // The keyed scope clears rows synchronously. Its cleanup rejects late reads,
     // including a response from the first visit when switching A → B → A.
     let active = true;
@@ -3487,6 +3497,25 @@ function MekaHostSubmitScopedReceipts({ sessionId, owner }: { sessionId: string;
         return changed ? [...merged.values()].sort((a, b) => a.updatedAt - b.updatedAt || a.runId.localeCompare(b.runId)) : previous;
       });
     };
+    if (remoteDeviceId) {
+      const deviceLink = window.electronAPI?.deviceLink;
+      if (typeof deviceLink?.invoke !== 'function' || typeof deviceLink?.onRemotePush !== 'function') return;
+      const unsubscribe = deviceLink.onRemotePush((push, localOwnerStamp) => {
+        if (push.deviceId !== remoteDeviceId || push.channel !== MEKA_HOST_SUBMIT_UPDATED_EVENT) return;
+        if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
+        const payload = push.payload as Partial<MekaHostSubmitUpdatedPayload> | null;
+        if (payload?.run) apply([payload.run]);
+      });
+      void deviceLink.invoke(remoteDeviceId, MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL, [
+        { op: 'receipts', sessionId },
+      ]).then(result => {
+        const typed = result as MekaHostSubmitReceiptsResult | undefined;
+        if (typed?.ok && Array.isArray(typed.receipts)) apply(typed.receipts);
+      }, () => {});
+      return () => { active = false; unsubscribe(); };
+    }
+    const bridge = window.electronAPI?.mekaHostSubmit;
+    if (!bridge) return;
     const unsubscribe = bridge.onUpdated(({ run, ownerStamp }) => {
       if (isDataOwnerPushStampCurrent(ownerStamp)) apply([run]);
     });
@@ -3494,7 +3523,7 @@ function MekaHostSubmitScopedReceipts({ sessionId, owner }: { sessionId: string;
       if (result.ok) apply(result.receipts);
     }, () => {});
     return () => { active = false; unsubscribe(); };
-  }, [sessionId, owner]);
+  }, [sessionId, remoteDeviceId, owner]);
 
   return receipts.map(view => <div key={view.runId} className="mt-3.5">
     <MekaHostSubmitCard view={view} presentation="receipt" />
@@ -7854,7 +7883,7 @@ export function MessageStream({
                           height={entry.height} sessionId={sessionId} />}
                   </div>
                 ))}
-                {mekaHostSubmitEligible && sessionId ? <MekaHostSubmitHistoryReceipts sessionId={sessionId} /> : null}
+                {mekaHostSubmitEligible && sessionId ? <MekaHostSubmitHistoryReceipts sessionId={sessionId} remoteDeviceId={ownerDeviceId ?? null} /> : null}
                 {footer ? (
                   <div className="mt-3.5" data-message-stream-footer>{footer}</div>
                 ) : null}

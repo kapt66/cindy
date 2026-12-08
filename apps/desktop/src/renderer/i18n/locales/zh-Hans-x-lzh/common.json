@@ -243,7 +243,8 @@
     "mergeRequest": "合并之请",
     "artifact": "呈交之果",
     "tracking": "观 PSB 台账",
-    "registration": "登簿之状：{{status}}"
+    "registration": "登簿之状：{{status}}",
+    "readOnlyNotice": "仅可览视：惟任务所在本机可改定或准呈。"
   },
   "mekaSubmitFlow": {
     "step": "第 {{index}}/{{total}} 步",

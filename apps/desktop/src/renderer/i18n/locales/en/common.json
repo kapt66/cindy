@@ -243,7 +243,8 @@
     "mergeRequest": "Merge request",
     "artifact": "Submission result",
     "tracking": "Track in PSB",
-    "registration": "Registration: {{status}}"
+    "registration": "Registration: {{status}}",
+    "readOnlyNotice": "Read-only view. Only the task host can edit or confirm submission."
   },
   "mekaSubmitFlow": {
     "step": "Step {{index}} of {{total}}",

@@ -19,19 +19,26 @@ import { GhostToolCard } from './GhostToolCard';
 import { MekaSubmitScopeChooser } from './MekaSubmitScopeChooser';
 import { MekaSubmitFlowCard } from './meka-submit/MekaSubmitFlowCard';
 
-export function getMekaSubmitMounts({ session, sessionId, readOnly, remoteDeviceId, mekaHasHostBridge }: {
+export function getMekaSubmitMounts({ session, sessionId, readOnly, remoteDeviceId, mekaHasHostBridge, mekaHasRemoteBridge = false }: {
   session?: { id: string; mekaProjectId?: string | null; remoteHostId?: string | null; agentDeviceId?: string | null } | null;
   sessionId?: string | null;
   readOnly: boolean;
   remoteDeviceId?: string | null;
   mekaHasHostBridge: boolean;
+  mekaHasRemoteBridge?: boolean;
 }) {
-  const mekaSubmitDock = Boolean(session && !readOnly && !remoteDeviceId && !session.remoteHostId && !session.agentDeviceId);
-  // A PSB/MCPR agent may run remotely while its session and submit service belong to this desktop.
-  const mekaHostSubmitEligible = Boolean(session && session.id === sessionId && isMekaHostSubmitRunId(sessionId)
-    && !readOnly && !remoteDeviceId && !session.agentDeviceId && mekaHasHostBridge
-    && (session.mekaProjectId?.trim() || parsePsbRemoteHostId(session.remoteHostId)));
-  return { mekaSubmitDock, mekaHostSubmitEligible };
+  // agentDeviceId only runs the Agent remotely (e.g. a shared provider); the session,
+  // local workspace files and host submission service still belong to this desktop.
+  const mekaSubmitDock = Boolean(session && !readOnly && !remoteDeviceId && !session.remoteHostId);
+  const mekaProjectOrPsb = Boolean(session && (session.mekaProjectId?.trim() || parsePsbRemoteHostId(session.remoteHostId)));
+  const mekaValidSession = Boolean(session && session.id === sessionId && isMekaHostSubmitRunId(sessionId) && mekaProjectOrPsb);
+  // A remote/shared viewer observes host submission progress & receipts read-only over device-link;
+  // mutations and execution confirmations stay strictly on the owner's desktop.
+  const mekaHostSubmitReadOnly = Boolean(remoteDeviceId && mekaValidSession && mekaHasRemoteBridge);
+  const mekaHostSubmitEligible = mekaHostSubmitReadOnly || Boolean(
+    mekaValidSession && !readOnly && !remoteDeviceId && mekaHasHostBridge,
+  );
+  return { mekaSubmitDock, mekaHostSubmitEligible, mekaHostSubmitReadOnly };
 }
 
 /**
@@ -40,14 +47,26 @@ export function getMekaSubmitMounts({ session, sessionId, readOnly, remoteDevice
  * 活跃的宿主提交优先占用卡位。旧插件的声明式卡和 HTML 卡作为迁移期回退。
  * 终态回执由 MessageStream 渲染。
  */
-export function MekaSubmitComposerCard({ sessionId, mekaHostSubmitEligible = true, allowLegacyFallback = true }: {
+export function MekaSubmitComposerCard({
+  sessionId,
+  mekaHostSubmitEligible = true,
+  allowLegacyFallback = true,
+  remoteDeviceId = null,
+  mekaHostSubmitReadOnly = false,
+}: {
   sessionId: string;
   mekaHostSubmitEligible?: boolean;
   allowLegacyFallback?: boolean;
+  remoteDeviceId?: string | null;
+  mekaHostSubmitReadOnly?: boolean;
 }) {
-  const { view, dispatch, settled } = useMekaHostSubmitBridge(mekaHostSubmitEligible ? sessionId : '');
+  const readOnly = mekaHostSubmitReadOnly || Boolean(remoteDeviceId);
+  const { view, dispatch, settled } = useMekaHostSubmitBridge(
+    mekaHostSubmitEligible ? sessionId : '',
+    { remoteDeviceId, readOnly },
+  );
   if (view && view.status !== 'completed' && view.status !== 'cancelled') {
-    return <MekaHostSubmitCard view={view} onAction={dispatch} />;
+    return <MekaHostSubmitCard view={view} onAction={readOnly ? undefined : dispatch} readOnly={readOnly} />;
   }
   if (!allowLegacyFallback || (mekaHostSubmitEligible && (!settled || view))) return null;
   return <MekaSubmitPluginComposerCard sessionId={sessionId} />;

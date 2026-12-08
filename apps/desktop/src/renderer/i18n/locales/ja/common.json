@@ -243,7 +243,8 @@
     "mergeRequest": "マージリクエスト",
     "artifact": "送信結果",
     "tracking": "PSB で追跡",
-    "registration": "登録状態: {{status}}"
+    "registration": "登録状態: {{status}}",
+    "readOnlyNotice": "読み取り専用ビューです。送信の編集や確定はタスクのホスト側でのみ行えます。"
   },
   "mekaSubmitFlow": {
     "step": "ステップ {{index}}/{{total}}",

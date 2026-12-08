@@ -243,7 +243,8 @@
     "mergeRequest": "合并请求",
     "artifact": "提交结果",
     "tracking": "查看 PSB 台账",
-    "registration": "登记状态：{{status}}"
+    "registration": "登记状态：{{status}}",
+    "readOnlyNotice": "只读视图：仅任务所属电脑可编辑或确认提交。"
   },
   "mekaSubmitFlow": {
     "step": "第 {{index}}/{{total}} 步",

@@ -68,6 +68,9 @@ import {
   SESSION_SYNC_CHANNEL,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL,
+  MEKA_HOST_SUBMIT_UPDATED_CHANNEL,
+  MEKA_HOST_SUBMIT_LOG_CHANNEL,
 } from './topics.js';
 import { REMOTE_DESKTOP_INVOKE_MS } from './remoteDesktopIce.js';
 import {
@@ -828,6 +831,12 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   //  - 响应超帧限前被控端预判:先 gzip,仍超回结构化 OVERSIZE,不裸炸 FRAME_TOO_LARGE。
   //  - 老被控端无此 channel → CHANNEL_NOT_ALLOWED,控制端渲染"设备版本过旧"占位。
   'git-review:remote-op',
+  // —— Meka 宿主提交只读视图（跨设备与共享会话协作者只读观察）——
+  // 单聚合只读 channel：仅支持 op=get/receipts 按 sessionId 读取当前提交草稿/执行态与
+  // 历史回执，并在宿主出口剥离宿主机绝对路径（absPath/rootPath）。不暴露任何写/确认/
+  // 执行动作，确认与写入仍严格限于房主桌面本机可信窗口。老被控端无此 channel →
+  // CHANNEL_NOT_ALLOWED，控制端静默降级不渲染卡片。
+  MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL,
   // —— 窄口径文本预览(消息附件 / tool 文件引用只读查看)——
   // 不是裸文件读:handler 要求绝对路径,复用系统目录 blocklist,10MB 上限,
   // 并用 reason 明确 oversize / not_found / forbidden。见 bootstrap-electron text-file:read-preview。
@@ -967,6 +976,10 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   'maker:goal:status-changed',
   // Bounded historical-turn summary only; full patches are fetched through git-review:remote-op.
   'maker:turn-change-set:updated',
+  // Meka 宿主提交只读状态与执行日志（payload 含顶层 sessionId → session:<id> topic，
+  // 宿主在发出前已剥离本机绝对路径；仅用于远端与共享会话只读实时镜像）。
+  MEKA_HOST_SUBMIT_UPDATED_CHANNEL,
+  MEKA_HOST_SUBMIT_LOG_CHANNEL,
   'usage:message-turn-cost',
   // 本轮模型降级标记(payload 顶层 sessionId → 默认路由到 session:<id> topic):
   // 控制端把 agent_meta.modelMismatch 实时 patch 进已打开的远程会话消息流。
@@ -1122,6 +1135,7 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   'local-db:sessions:get': 12_000,
   [SESSION_DELETE_STATUS_CHANNEL]: 12_000,
   'local-db:sessions:get-many': 12_000,
+  [MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL]: 12_000,
 };
 
 /**

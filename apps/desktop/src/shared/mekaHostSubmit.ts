@@ -2,6 +2,7 @@ import type { IpcError } from './ipc-errors.js';
 
 export const MEKA_HOST_SUBMIT_GET_CHANNEL = 'meka-host-submit:get';
 export const MEKA_HOST_SUBMIT_RECEIPTS_CHANNEL = 'meka-host-submit:receipts';
+export const MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL = 'meka-host-submit:remote-read';
 export const MEKA_HOST_SUBMIT_OPEN_CHANNEL = 'meka-host-submit:open';
 export const MEKA_HOST_SUBMIT_ACTION_CHANNEL = 'meka-host-submit:action';
 export const MEKA_HOST_SUBMIT_UPDATED_EVENT = 'meka-host-submit:updated';
@@ -223,7 +224,13 @@ export interface MekaHostSubmitActionInput {
   action: MekaHostSubmitUiAction;
 }
 
+export type MekaHostSubmitRemoteReadInput =
+  | { op: 'get'; sessionId: string; runId?: string }
+  | { op: 'receipts'; sessionId: string };
+
 export interface MekaHostSubmitUpdatedPayload {
+  /** Top-level sessionId for device-link `session:<id>` topic routing (append-only). */
+  sessionId?: string;
   run: MekaHostSubmitRunView;
 }
 
@@ -296,4 +303,18 @@ export function isMekaHostSubmitRelativePath(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 2_000
     && !/^[A-Za-z]:|[\\\u0000-\u001f\u007f]/u.test(value)
     && value.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+}
+
+/** Strip host-local filesystem paths before forwarding a read-only snapshot across device-link. */
+export function projectMekaHostSubmitRunForRemote(run: MekaHostSubmitRunView): MekaHostSubmitRunView {
+  return {
+    ...run,
+    targets: run.targets.map((target) => {
+      const { rootPath: _rootPath, files, ...restTarget } = target;
+      return {
+        ...restTarget,
+        files: files.map(({ absPath: _absPath, ...restFile }) => restFile),
+      };
+    }),
+  };
 }

@@ -243,7 +243,8 @@
     "mergeRequest": "Demande de fusion",
     "artifact": "Résultat de la soumission",
     "tracking": "Suivre dans PSB",
-    "registration": "État de l’enregistrement : {{status}}"
+    "registration": "État de l’enregistrement : {{status}}",
+    "readOnlyNotice": "Vue en lecture seule. Seul l'hôte de la tâche peut modifier ou confirmer la soumission."
   },
   "mekaSubmitFlow": {
     "step": "Étape {{index}} sur {{total}}",

@@ -192,7 +192,7 @@ import { resolveLearnDesktopCommandFeedback } from '@/features/learn/desktopComm
 import { openSideChatTab, sideChatUnavailableKey, watchSideChatTabs } from '@/features/right-sidebar/lib/openSideChatTab';
 import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 import { getMekaSubmitMounts, MekaSubmitComposerCard } from '@/components/chat/MekaSubmitComposerCard';
-import { getMekaHostSubmitBridge } from '@/features/meka-submit/mekaHostSubmitBridge';
+import { getMekaHostSubmitBridge, getMekaHostSubmitRemoteBridge } from '@/features/meka-submit/mekaHostSubmitBridge';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
@@ -7438,8 +7438,13 @@ function CCAgentSessionContent({
   );
   const providersContextValue = useMemo(() => ({ providers }), [providers]);
   const pendingMcpSetup = useMcpSetupRequest(sessionId ?? null, !remoteDeviceId && !readOnly);
-  const { mekaSubmitDock, mekaHostSubmitEligible } = getMekaSubmitMounts({
-    session, sessionId, readOnly, remoteDeviceId, mekaHasHostBridge: Boolean(getMekaHostSubmitBridge()),
+  const { mekaSubmitDock, mekaHostSubmitEligible, mekaHostSubmitReadOnly } = getMekaSubmitMounts({
+    session,
+    sessionId,
+    readOnly,
+    remoteDeviceId: rightSidebarDeviceLinkDeviceId ?? null,
+    mekaHasHostBridge: Boolean(getMekaHostSubmitBridge()),
+    mekaHasRemoteBridge: Boolean(getMekaHostSubmitRemoteBridge()),
   });
   const messageStreamEl = (
     <BotChatQuoteProvider value={botChatQuote}>
@@ -7993,8 +7998,14 @@ function CCAgentSessionContent({
               data-chat-composer-stack
             >
               {(mekaHostSubmitEligible || mekaSubmitDock) && sessionId ? (
-                <MekaSubmitComposerCard key={sessionId} sessionId={sessionId} mekaHostSubmitEligible={mekaHostSubmitEligible}
-                  allowLegacyFallback={mekaSubmitDock} />
+                <MekaSubmitComposerCard
+                  key={JSON.stringify([rightSidebarDeviceLinkDeviceId ?? null, sessionId])}
+                  sessionId={sessionId}
+                  mekaHostSubmitEligible={mekaHostSubmitEligible}
+                  allowLegacyFallback={mekaSubmitDock}
+                  remoteDeviceId={rightSidebarDeviceLinkDeviceId ?? null}
+                  mekaHostSubmitReadOnly={mekaHostSubmitReadOnly}
+                />
               ) : null}
               {!readOnly && sessionId && <McpAppPermissionPrompt sessionId={sessionId} floating />}
               {/* 远程工作区：远程会话被透明重建后的**轻提示**（会话已换新、本轮上下文可能不

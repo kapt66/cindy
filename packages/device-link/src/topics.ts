@@ -52,6 +52,13 @@ export const FILE_BROWSER_REMOTE_OP_CHANNEL = 'file-browser:remote-op';
 /** 远程 git 审查(只读)的聚合 invoke channel(单 channel:老被控端 CHANNEL_NOT_ALLOWED 即全无能力)。 */
 export const GIT_REVIEW_REMOTE_OP_CHANNEL = 'git-review:remote-op';
 
+/** 远程/共享会话只读查询 Meka 宿主提交状态与历史回执的聚合 invoke channel。 */
+export const MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL = 'meka-host-submit:remote-read';
+/** Meka 宿主提交状态变更 push channel(payload 带顶层 sessionId → session:<id> topic)。 */
+export const MEKA_HOST_SUBMIT_UPDATED_CHANNEL = 'meka-host-submit:updated';
+/** Meka 宿主提交执行日志 push channel(payload 带顶层 sessionId → session:<id> topic)。 */
+export const MEKA_HOST_SUBMIT_LOG_CHANNEL = 'meka-host-submit:log';
+
 const FS_WATCH_TOPIC_PREFIX = 'fs-watch:';
 
 export function fsWatchTopic(workdir: string): Topic {

@@ -17,12 +17,14 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { markMekaSubmitCard } from '../../../../shared/mekaSubmitCard';
 import {
   MEKA_HOST_SUBMIT_ACTION_CHANNEL, MEKA_HOST_SUBMIT_GET_CHANNEL, MEKA_HOST_SUBMIT_LOG_EVENT,
-  MEKA_HOST_SUBMIT_RECEIPTS_CHANNEL, MEKA_HOST_SUBMIT_UPDATED_EVENT,
+  MEKA_HOST_SUBMIT_RECEIPTS_CHANNEL, MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL, MEKA_HOST_SUBMIT_UPDATED_EVENT,
   type MekaHostSubmitReceiptsResult, type MekaHostSubmitRunView, type MekaSubmitStatusResult,
 } from '../../../../shared/mekaHostSubmit';
 import { getMekaSubmitMounts, MekaSubmitComposerCard } from '../MekaSubmitComposerCard';
 import { MekaHostSubmitHistoryReceipts, MessageStream } from '../MessageStream';
 import { getMekaHostSubmitBridge } from '@/features/meka-submit/mekaHostSubmitBridge';
+import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 
 const mekaIpc = vi.hoisted(() => ({
   listeners: new Map<string, Set<(...args: unknown[]) => void>>(),
@@ -293,6 +295,118 @@ describe('Meka submit host integration', () => {
     expect(screen.getByText('Live after read failure')).toBeTruthy();
   });
 
+  it('allows agentDeviceId (shared/remote execution provider) on local host and enables read-only remote mounts', () => {
+    const localSharedProvider = getMekaSubmitMounts({
+      session: { id: mekaSession, mekaProjectId: 'saga2', remoteHostId: null, agentDeviceId: 'share:5da7da8c' },
+      sessionId: mekaSession,
+      readOnly: false,
+      remoteDeviceId: null,
+      mekaHasHostBridge: true,
+      mekaHasRemoteBridge: true,
+    });
+    expect(localSharedProvider).toEqual({
+      mekaSubmitDock: true,
+      mekaHostSubmitEligible: true,
+      mekaHostSubmitReadOnly: false,
+    });
+
+    const sharedGuest = getMekaSubmitMounts({
+      session: { id: mekaSession, mekaProjectId: 'saga2', remoteHostId: null, agentDeviceId: 'share:5da7da8c' },
+      sessionId: mekaSession,
+      readOnly: false,
+      remoteDeviceId: sharedTaskHostPeer('share-1', 'host-device'),
+      mekaHasHostBridge: true,
+      mekaHasRemoteBridge: true,
+    });
+    expect(sharedGuest).toEqual({
+      mekaSubmitDock: false,
+      mekaHostSubmitEligible: true,
+      mekaHostSubmitReadOnly: true,
+    });
+  });
+
+  it('renders read-only active drafts, live remote updates, and receipts over device-link without exposing write actions', async () => {
+    resetRemoteDataOwnerPushFence();
+    setDataOwnerGeneration(mekaOwner.dataOwnerId, mekaOwner.ownerGeneration);
+    const remotePeer = sharedTaskHostPeer('share-1', 'host-device');
+    const remoteHostStamp = { dataOwnerId: 'remote-owner', ownerGeneration: 1 };
+    bindSharedTaskPushOwner(remotePeer, remoteHostStamp.dataOwnerId);
+    const remoteListeners = new Set<(push: { deviceId: string; channel: string; payload: unknown; ownerStamp?: unknown }, localOwnerStamp?: unknown) => void>();
+    const remoteInvoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      const req = args[0] as { op: string };
+      if (channel === MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL && req.op === 'get') {
+        return { ok: true, run: mekaRun({ drilldown: 'ticket', summary: 'Remote draft summary' }) };
+      }
+      if (channel === MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL && req.op === 'receipts') {
+        return { ok: true, receipts: [mekaReceipt('Remote persisted receipt')] };
+      }
+      throw new Error('Unexpected channel');
+    });
+    vi.stubGlobal('electronAPI', {
+      deviceLink: {
+        invoke: remoteInvoke,
+        onRemotePush: (cb: (push: { deviceId: string; channel: string; payload: unknown; ownerStamp?: unknown }, localOwnerStamp?: unknown) => void) => {
+          remoteListeners.add(cb);
+          return () => remoteListeners.delete(cb);
+        },
+      },
+    });
+
+    await act(async () => {
+      render(<>
+        <MekaSubmitComposerCard sessionId={mekaSession} mekaHostSubmitEligible allowLegacyFallback={false}
+          remoteDeviceId={remotePeer} mekaHostSubmitReadOnly />
+        <MekaHostSubmitHistoryReceipts sessionId={mekaSession} remoteDeviceId={remotePeer} />
+      </>);
+    });
+
+    expect(remoteInvoke).toHaveBeenCalledWith(remotePeer, MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL, [{ op: 'get', sessionId: mekaSession }]);
+    expect(remoteInvoke).toHaveBeenCalledWith(remotePeer, MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL, [{ op: 'receipts', sessionId: mekaSession }]);
+    expect(screen.getByText('Remote draft summary')).toBeTruthy();
+    expect(screen.getByText('Remote persisted receipt')).toBeTruthy();
+    expect(screen.getByText('Read-only view. Only the task host can edit or confirm submission.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Confirm and submit' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel submission' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+
+    // Live remote push updates the active draft and appends a new receipt.
+    const liveReceipt = mekaReceipt('Live remote receipt', { runId: 'run-live-2', revision: 12, createdAt: 90, updatedAt: 200 });
+    act(() => {
+      for (const listener of remoteListeners) {
+        listener({
+          deviceId: remotePeer,
+          channel: MEKA_HOST_SUBMIT_UPDATED_EVENT,
+          payload: { sessionId: mekaSession, run: mekaRun({ revision: 5, summary: 'Updated remote summary' }) },
+          ownerStamp: remoteHostStamp,
+        }, mekaOwner);
+        listener({
+          deviceId: remotePeer,
+          channel: MEKA_HOST_SUBMIT_UPDATED_EVENT,
+          payload: { sessionId: mekaSession, run: liveReceipt },
+          ownerStamp: remoteHostStamp,
+        }, mekaOwner);
+      }
+    });
+    expect(screen.getByText('Updated remote summary')).toBeTruthy();
+    expect(screen.getByText('Live remote receipt')).toBeTruthy();
+  });
+
+  it('degrades silently when an older host rejects meka-host-submit:remote-read', async () => {
+    const remotePeer = sharedTaskHostPeer('share-old', 'old-host');
+    vi.stubGlobal('electronAPI', {
+      deviceLink: {
+        invoke: vi.fn(async () => { throw new Error('[CHANNEL_NOT_ALLOWED] unsupported'); }),
+        onRemotePush: () => () => undefined,
+      },
+    });
+    setDataOwnerGeneration(mekaOwner.dataOwnerId, mekaOwner.ownerGeneration);
+    await act(async () => {
+      render(<MekaSubmitComposerCard sessionId={mekaSession} mekaHostSubmitEligible allowLegacyFallback={false}
+        remoteDeviceId={remotePeer} mekaHostSubmitReadOnly />);
+    });
+    expect(screen.queryByRole('region', { name: 'Submission flow' })).toBeNull();
+  });
+
   it('loads all 13 common catalogs with the same host submit keys and interpolation tokens', () => {
     const localeIds = ['de', 'en', 'es', 'fr', 'id', 'ja', 'ko', 'pt-BR', 'pt-PT', 'zh-CN', 'zh-Hans-x-lzh', 'zh-Hant-x-lzh', 'zh-TW'];
     const localeRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../i18n/locales');
@@ -300,7 +414,7 @@ describe('Meka submit host integration', () => {
       JSON.parse(readFileSync(resolve(localeRoot, locale, 'common.json'), 'utf8')).mekaHostSubmit;
     const en = readCatalog('en');
     const keys = Object.keys(en).sort();
-    expect(keys).toHaveLength(61);
+    expect(keys).toHaveLength(62);
     const tokens = (copy: string) => [...copy.matchAll(/{{\s*(\w+)\s*}}/g)].map(match => match[1]).sort();
     for (const locale of localeIds) {
       const catalog = readCatalog(locale);

@@ -243,7 +243,8 @@
     "mergeRequest": "Solicitud de fusión",
     "artifact": "Resultado del envío",
     "tracking": "Consultar en PSB",
-    "registration": "Estado del registro: {{status}}"
+    "registration": "Estado del registro: {{status}}",
+    "readOnlyNotice": "Vista de solo lectura. Solo el equipo anfitrión de la tarea puede editar o confirmar el envío."
   },
   "mekaSubmitFlow": {
     "step": "Paso {{index}} de {{total}}",

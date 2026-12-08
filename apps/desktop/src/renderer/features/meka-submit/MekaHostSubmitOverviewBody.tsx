@@ -77,6 +77,7 @@ const mekaHostSubmitCopy = {
   artifact: ['mekaHostSubmit.artifact', 'Submission result', '提交结果'],
   tracking: ['mekaHostSubmit.tracking', 'Track in PSB', '台账追踪'],
   registration: ['mekaHostSubmit.registration', 'Registration: {{status}}', '登记状态：{{status}}'],
+  readOnlyNotice: ['mekaHostSubmit.readOnlyNotice', 'Read-only view. Only the task host can edit or confirm submission.', '只读视图：仅任务所属电脑可编辑或确认提交。'],
 } as const;
 
 export function useMekaHostSubmitText() {
@@ -108,10 +109,11 @@ export function MekaHostSubmitDependency({ target }: { target: MekaHostSubmitTar
   </span>;
 }
 
-export function MekaHostSubmitOverviewBody({ view, onEdit, disabled }: {
+export function MekaHostSubmitOverviewBody({ view, onEdit, disabled, readOnly = false }: {
   view: MekaHostSubmitRunView;
   onEdit: (field: MekaHostSubmitEdit) => void;
   disabled: boolean;
+  readOnly?: boolean;
 }) {
   const text = useMekaHostSubmitText();
   const row = (field: MekaHostSubmitEdit, value: ReactNode) => {
@@ -126,7 +128,7 @@ export function MekaHostSubmitOverviewBody({ view, onEdit, disabled }: {
           {item.reason}
         </span>)}
       </>}
-      trailing={<Button size="sm" compact variant="secondary" tone="quiet" disabled={disabled}
+      trailing={readOnly ? undefined : <Button size="sm" compact variant="secondary" tone="quiet" disabled={disabled}
         aria-label={text('editField', { field: text(field) })} onClick={() => onEdit(field)}>{text('edit')}</Button>}
     />;
   };

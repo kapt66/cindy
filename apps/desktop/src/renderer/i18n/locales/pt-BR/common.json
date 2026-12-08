@@ -243,7 +243,8 @@
     "mergeRequest": "Solicitação de merge",
     "artifact": "Resultado do envio",
     "tracking": "Acompanhar no PSB",
-    "registration": "Status do registro: {{status}}"
+    "registration": "Status do registro: {{status}}",
+    "readOnlyNotice": "Visualização somente leitura. Apenas o host da tarefa pode editar ou confirmar o envio."
   },
   "mekaSubmitFlow": {
     "step": "Etapa {{index}} de {{total}}",

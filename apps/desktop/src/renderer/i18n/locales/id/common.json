@@ -233,7 +233,8 @@
     "mergeRequest": "Permintaan penggabungan",
     "artifact": "Hasil pengajuan",
     "tracking": "Lacak di PSB",
-    "registration": "Status pendaftaran: {{status}}"
+    "registration": "Status pendaftaran: {{status}}",
+    "readOnlyNotice": "Tampilan baca-saja. Hanya host tugas yang dapat mengedit atau mengonfirmasi pengiriman."
   },
   "mekaSubmitFlow": {
     "step": "Step {{index}} of {{total}}",

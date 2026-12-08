@@ -28,6 +28,7 @@ export interface MekaHostSubmitCardProps {
   view: MekaHostSubmitRunView;
   onAction?: MekaHostSubmitDispatch;
   presentation?: 'dock' | 'receipt';
+  readOnly?: boolean;
 }
 
 /** Mounted by the composer integration for the active session. */
@@ -65,7 +66,7 @@ interface MekaHostSubmitScopeDelta {
   removed: ReadonlySet<string>;
 }
 
-function MekaHostSubmitRunCard({ view, onAction, presentation }: MekaHostSubmitCardProps) {
+function MekaHostSubmitRunCard({ view, onAction, presentation, readOnly = false }: MekaHostSubmitCardProps) {
   const text = useMekaHostSubmitText();
   const textOptions = {
     create: text('create'), touched: text('touched'),
@@ -88,15 +89,16 @@ function MekaHostSubmitRunCard({ view, onAction, presentation }: MekaHostSubmitC
   const scopeBody = useRef<MekaSubmitScopeBodyHandle>(null);
   const pending = useRef(false);
   const receipt = presentation === 'receipt' || view.status === 'completed' || view.status === 'cancelled';
+  const isReadOnly = readOnly && !receipt;
   const agent = !receipt && view.status === 'agent_assist';
   const outcomeUnknown = isMekaHostSubmitOutcomeUnknown(view);
   const draft = !receipt && !outcomeUnknown && (view.status === 'ready' || view.status === 'needs_input');
   const editor = view.drilldown === 'review' && gitTypeEditor ? 'git_type' : view.drilldown;
-  const editing = (draft || view.status === 'failed_recoverable') && editor !== 'none' && !receipt && !outcomeUnknown;
+  const editing = !isReadOnly && (draft || view.status === 'failed_recoverable') && editor !== 'none' && !receipt && !outcomeUnknown;
   const manualOpen = editing && editor === 'ticket' && manualTicket;
   const awaitingExecution = () => !outcomeUnknown && submittedRevision.current === view.revision;
   const busy = sending || awaitingExecution();
-  const blocked = busy || !onAction;
+  const blocked = busy || !onAction || isReadOnly;
   const ticketText = ticketDraft ?? view.ticket?.key ?? '';
   const validJiraKey = ticketText.trim().toUpperCase();
   const targets = editor === 'review' ? view.targets.filter(target => !target.skipped) : view.targets;
@@ -320,53 +322,55 @@ function MekaHostSubmitRunCard({ view, onAction, presentation }: MekaHostSubmitC
   const partialNumberedCl = editor === 'scope' && typeof target?.changelist === 'number' && !target.skipped &&
     selectedPaths.length > 0 && selectedPaths.length < (scope?.files.length ?? 0);
   const canConfirm = view.canConfirm && !view.missingItems.some(item => item.blocking);
-  if (!receipt && !agent && view.status !== 'executing' && outcomeUnknown) {
-    cancel();
-    verify();
-  } else if (draft || editing) {
-    if (draft || view.failure?.nextActions.includes('cancel')) cancel();
-    if (draft || view.failure?.nextActions.includes('request_agent_assist')) assist();
-    if (editor === 'none') {
-      add('refresh_facts', text('refresh'), 'secondary', () => void send({ type: 'refresh_facts' }));
-      add('confirm_execute', text('confirm'), 'primary', () => void send({ type: 'confirm_execute' }), !canConfirm);
-      if (!canConfirm) actions[actions.length - 1]!.title = view.missingItems.find(item => item.blocking)?.reason ?? text('missingRequired');
-    } else {
-      if (editor === 'ticket') add('manual_ticket', text('manualTicket'), 'secondary', () => setManualTicket(true));
-      if (editor === 'scope' && target) {
-        add('skip_target', text(target.skipped ? 'unskip' : 'skip'), 'secondary',
-          () => void send({ type: 'skip_target', targetKey: target.targetKey, skipped: !target.skipped }));
-      }
-      add('back', text('back'), 'back', back);
-      add('confirm_edit', text('done'), 'primary', confirmEdit,
-        editor === 'scope' ? selectedPaths.length === 0 || !!target?.skipped || partialNumberedCl
-          : editor !== 'summary' && (choiceCount === 0 || (editor === 'reviewers' && choiceCount > 3)));
-    }
-  } else if (!receipt) {
-    if (view.status === 'collecting') cancel();
-    if (view.status === 'waiting_dependency') {
+  if (!isReadOnly) {
+    if (!receipt && !agent && view.status !== 'executing' && outcomeUnknown) {
       cancel();
-      add('recheck_dependency', text('recheck'), 'primary', () => void send({ type: 'recheck_dependency' }));
-    }
-    if (view.status === 'failed_recoverable') {
-      for (const action of new Set(view.failure?.nextActions ?? [])) {
-        switch (action) {
-          case 'cancel': cancel(); break;
-          case 'request_agent_assist': assist(); break;
-          case 'verify_remote': verify(); break;
-          case 'refresh_facts':
-            add(action, text('refresh'), 'secondary', () => void send({ type: 'refresh_facts' }));
-            break;
-          case 'set_drilldown': {
-            const field = view.missingItems.find(item => item.blocking)?.field ?? (view.failure?.targetKey ? 'scope' : 'summary');
-            add(action, text('edit'), 'secondary', () => {
-              if (view.failure?.targetKey) setTargetKey(view.failure.targetKey);
-              edit(field);
-            });
-            break;
+      verify();
+    } else if (draft || editing) {
+      if (draft || view.failure?.nextActions.includes('cancel')) cancel();
+      if (draft || view.failure?.nextActions.includes('request_agent_assist')) assist();
+      if (editor === 'none') {
+        add('refresh_facts', text('refresh'), 'secondary', () => void send({ type: 'refresh_facts' }));
+        add('confirm_execute', text('confirm'), 'primary', () => void send({ type: 'confirm_execute' }), !canConfirm);
+        if (!canConfirm) actions[actions.length - 1]!.title = view.missingItems.find(item => item.blocking)?.reason ?? text('missingRequired');
+      } else {
+        if (editor === 'ticket') add('manual_ticket', text('manualTicket'), 'secondary', () => setManualTicket(true));
+        if (editor === 'scope' && target) {
+          add('skip_target', text(target.skipped ? 'unskip' : 'skip'), 'secondary',
+            () => void send({ type: 'skip_target', targetKey: target.targetKey, skipped: !target.skipped }));
+        }
+        add('back', text('back'), 'back', back);
+        add('confirm_edit', text('done'), 'primary', confirmEdit,
+          editor === 'scope' ? selectedPaths.length === 0 || !!target?.skipped || partialNumberedCl
+            : editor !== 'summary' && (choiceCount === 0 || (editor === 'reviewers' && choiceCount > 3)));
+      }
+    } else if (!receipt) {
+      if (view.status === 'collecting') cancel();
+      if (view.status === 'waiting_dependency') {
+        cancel();
+        add('recheck_dependency', text('recheck'), 'primary', () => void send({ type: 'recheck_dependency' }));
+      }
+      if (view.status === 'failed_recoverable') {
+        for (const action of new Set(view.failure?.nextActions ?? [])) {
+          switch (action) {
+            case 'cancel': cancel(); break;
+            case 'request_agent_assist': assist(); break;
+            case 'verify_remote': verify(); break;
+            case 'refresh_facts':
+              add(action, text('refresh'), 'secondary', () => void send({ type: 'refresh_facts' }));
+              break;
+            case 'set_drilldown': {
+              const field = view.missingItems.find(item => item.blocking)?.field ?? (view.failure?.targetKey ? 'scope' : 'summary');
+              add(action, text('edit'), 'secondary', () => {
+                if (view.failure?.targetKey) setTargetKey(view.failure.targetKey);
+                edit(field);
+              });
+              break;
+            }
+            case 'retry_failed':
+              add(action, text('retry'), 'primary', () => void send({ type: 'retry_failed' }));
+              break;
           }
-          case 'retry_failed':
-            add(action, text('retry'), 'primary', () => void send({ type: 'retry_failed' }));
-            break;
         }
       }
     }
@@ -386,7 +390,7 @@ function MekaHostSubmitRunCard({ view, onAction, presentation }: MekaHostSubmitC
       {!agent && <h2 className="min-w-0 truncate text-13 font-medium">{text(receipt ? 'receipt' : editing ? editor as MekaHostSubmitEdit : 'title')}</h2>}
       {(view.status === 'executing' || view.status === 'collecting' || agent) && <Spinner size={12} aria-hidden="true" />}
       <span role="status" className="min-w-0 truncate text-12 text-[var(--text-secondary)]">{text(outcomeUnknown && !receipt && !agent ? 'outcome_unknown' : view.status)}</span>
-      {agent && <div className="ml-auto flex shrink-0 items-center gap-1.5">
+      {agent && !isReadOnly && <div className="ml-auto flex shrink-0 items-center gap-1.5">
         <Button size="sm" compact variant="secondary" tone="quiet" disabled={blocked} onClick={back}>{text('back')}</Button>
         <Button size="sm" compact variant="secondary" tone="quiet" disabled={blocked} onClick={() => void send({ type: 'cancel' })}>{text('cancel')}</Button>
       </div>}
@@ -394,7 +398,8 @@ function MekaHostSubmitRunCard({ view, onAction, presentation }: MekaHostSubmitC
     </>}
     bodyScroll={!(editing && scope)} actions={actions} actionBusy={blocked}
     actionDisabled={() => manualOpen} onAction={action => handlers.get(action.id)?.()}
-    footerNote={failed ? <span role="alert">{text('actionFailed')}</span>
+    footerNote={isReadOnly ? <span role="status">{text('readOnlyNotice')}</span>
+      : failed ? <span role="alert">{text('actionFailed')}</span>
       : busy ? <span role="status">{text('dispatching')}</span>
       : partialNumberedCl ? (view.missingItems.find(item => item.field === 'scope')?.reason ?? text('missingRequired'))
       : draft && editor === 'none' && !canConfirm ? text('missingRequired')
@@ -435,7 +440,7 @@ function MekaHostSubmitRunCard({ view, onAction, presentation }: MekaHostSubmitC
       <label className="grid gap-1 text-13">{text('summary')}
         <Textarea maxLength={500} value={summary} disabled={blocked} onChange={value => setSummaryDraft(value === view.summary ? null : value)} />
       </label>
-    </div> : draft ? <MekaHostSubmitOverviewBody view={view} onEdit={edit} disabled={blocked} />
+    </div> : draft ? <MekaHostSubmitOverviewBody view={view} onEdit={edit} disabled={blocked} readOnly={isReadOnly} />
       : !agent ? <MekaHostSubmitExecutionBody view={view} /> : null}
   </MekaFlowCardShell>;
 }

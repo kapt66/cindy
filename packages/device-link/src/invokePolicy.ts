@@ -358,6 +358,7 @@ const PEER_RESET_RETRYABLE_READ_CHANNELS = new Set([
   'local-db:orca-workflows:get-by-lead',
   'local-db:orca-workflows:get-by-worker-session',
   'local-db:orca-workflows:list-workers-by-lead',
+  'meka-host-submit:remote-read',
 ]);
 
 /** Safe to retry after a peer reset; this does not grant permission or allow coalescing. */
@@ -397,6 +398,7 @@ const COMPLETED_INVOKE_RETRYABLE_READ_CHANNELS: ReadonlySet<string> = new Set([
   'local-db:sessions:get-many',
   'local-db:sessions:interrupted-pending',
   'maker:list-active',
+  'meka-host-submit:remote-read',
 ]);
 
 export function isCompletedInvokeRetryableReadChannel(channel: string | undefined): boolean {

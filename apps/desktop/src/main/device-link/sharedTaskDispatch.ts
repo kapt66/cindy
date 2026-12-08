@@ -1,10 +1,25 @@
-import { FILE_BROWSER_EVENT_CHANNEL, FILE_BROWSER_REMOTE_OP_CHANNEL, fsWatchTopic, isSharedTaskPeer, parseFsWatchTopic, parseSharedTaskPeer, isSharedTaskAttachment, type InvokePayload, type InvokeResultPayload, type SharedTaskQueueItem } from '@cindy/device-link';
+import {
+  FILE_BROWSER_EVENT_CHANNEL,
+  FILE_BROWSER_REMOTE_OP_CHANNEL,
+  GIT_REVIEW_REMOTE_OP_CHANNEL,
+  MEKA_HOST_SUBMIT_LOG_CHANNEL,
+  MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL,
+  MEKA_HOST_SUBMIT_UPDATED_CHANNEL,
+  fsWatchTopic,
+  isSharedTaskPeer,
+  parseFsWatchTopic,
+  parseSharedTaskPeer,
+  isSharedTaskAttachment,
+  type InvokePayload,
+  type InvokeResultPayload,
+  type SharedTaskQueueItem,
+} from '@cindy/device-link';
 import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
 import { mcpAppOperationSchema } from '../mcp-apps/operations.js';
-import { GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
 import type { SharedTaskHost } from './sharedTaskHost.js';
 import * as subscriptions from './subscriptions.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import { isMekaHostSubmitRunId } from '../../shared/mekaHostSubmit.js';
 import { OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES } from '../agent-app-update/constants.js';
 
 export type SharedTaskPeerCapture = NonNullable<ReturnType<SharedTaskHost['capturePeer']>>;
@@ -327,6 +342,20 @@ export function assertSharedTaskInvoke(
     if (request?.op === 'file-diff' && (query.source === 'staged' || query.source === 'unstaged')) return;
     deny();
   }
+  if (channel === MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL) {
+    const request = record(args[0]);
+    if (args.length !== 1 || !request || request.sessionId !== sessionId || !capture.authorize('history.read')) deny();
+    if (request.op === 'get') {
+      if (Object.keys(request).some((key) => key !== 'op' && key !== 'sessionId' && key !== 'runId')) deny();
+      if (request.runId !== undefined && !isMekaHostSubmitRunId(request.runId)) deny();
+      return;
+    }
+    if (request.op === 'receipts') {
+      if (Object.keys(request).some((key) => key !== 'op' && key !== 'sessionId')) deny();
+      return;
+    }
+    deny();
+  }
   if (channel === FILE_BROWSER_REMOTE_OP_CHANNEL) {
     // Workdir ownership needs the host DB; device-op binds it before any file access.
     const request = record(args[0]);
@@ -372,6 +401,12 @@ export function captureSharedTaskPush(source: string, channel: string, payload: 
     if (typeof workdir !== 'string' || !capture.authorize('file.read') ||
         !subscriptions.controllerHasTopic(source, fsWatchTopic(workdir))) return null;
     return () => capture.isCurrent() && capture.authorize('file.read');
+  }
+  if (channel === MEKA_HOST_SUBMIT_UPDATED_CHANNEL || channel === MEKA_HOST_SUBMIT_LOG_CHANNEL) {
+    if (row?.sessionId !== sessionId) return null;
+    if (channel === MEKA_HOST_SUBMIT_UPDATED_CHANNEL && record(row.run)?.sessionId !== sessionId) return null;
+    if (!capture.authorize('history.read')) return null;
+    return () => capture.isCurrent() && capture.authorize('history.read');
   }
   if (row?.sessionId !== sessionId) return null;
   // Never forward a device/account projection just because it has a sessionId.
