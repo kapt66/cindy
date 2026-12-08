@@ -69,7 +69,7 @@ beforeEach(() => {
 it('filters session header contributions by approved context, including sticky device origins', async () => {
   const base = { id: 'legacy', title: 'Legacy', position: 'session.header', tool: 'run' };
   const remote = { ...base, id: 'remote', title: 'Remote', contexts: ['psb-remote'] } satisfies GhostHostUiContribution;
-  const guest = { ...base, id: 'guest', title: 'Guest', contexts: ['shared-guest'] } satisfies GhostHostUiContribution;
+  const guest = { ...base, id: 'guest', title: 'Guest', icon: 'workflow', contexts: ['shared-guest'] } satisfies GhostHostUiContribution;
   expect(hostUiApprovalSubjects({ contributions: [base] })).toEqual(hostUiApprovalSubjects({ contributions: [{ ...base, contexts: ['local'] }] }));
   expect(hostUiApprovalSubjects({ contributions: [{ ...base, contexts: ['local', 'shared-guest'] }] })).not.toEqual(hostUiApprovalSubjects({ contributions: [base] }));
   const old: InstalledGhost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
@@ -88,9 +88,14 @@ it('filters session header contributions by approved context, including sticky d
   const view = render(scene());
   const titles = () => screen.queryAllByRole('button').map(button => button.textContent);
   expect(titles()).toEqual(['Legacy']);
+  expect(screen.getByRole('button', { name: 'Legacy' }).querySelector('svg')).toBeNull();
   view.rerender(scene('psb:workspace')); expect(titles()).toEqual(['Remote']);
   view.rerender(scene('psb:workspace', peer)); expect(titles()).toEqual(['Guest']);
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Guest' })); });
+  const guestButton = screen.getByRole('button', { name: 'Guest' });
+  expect([...guestButton.classList]).toEqual(expect.arrayContaining(['h-7', 'px-3', 'shrink-0', 'gap-1.5', '[--button-face-bg:transparent]']));
+  expect((guestButton.style as CSSStyleDeclaration & { WebkitAppRegion?: string }).WebkitAppRegion).toBe('no-drag');
+  expect(guestButton.querySelector('svg.lucide-workflow[width="13"][height="13"][aria-hidden="true"]')).toBeTruthy();
+  await act(async () => { fireEvent.click(guestButton); });
   expect(invoke).toHaveBeenCalledWith('current', expect.objectContaining({ op: 'plugin-action', id: 'guest', deviceId: peer }));
   for (const invalid of ['psb:', 'psb:   ', 'psb:workspace ', 'ssh:host']) {
     for (const explicit of [undefined, peer]) {
@@ -111,10 +116,14 @@ it('closes a session header popover when its task changes', async () => {
     manifest: { schemaVersion: 3, id: 'planner', name: 'Planner', kind: 'chip', entry: 'main.js', version: '1', tools: [],
       mcpApps: { ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: {} },
         host: { views: [{ id: 'view', title: 'View', resourceUri: 'ui://view', scope: 'task' }],
-          contributions: [{ id: 'view', title: 'Open', position: 'session.header', view: 'view', presentation: 'popover' }] } } } }];
+          contributions: [{ id: 'view', title: 'Open', position: 'session.header', icon: 'sparkles', view: 'view', presentation: 'popover' }] } } } }];
   const scene = (sessionId: string) => <PluginUiProvider><PluginUiSlot position="session.header" sessionId={sessionId} /></PluginUiProvider>;
   const view = render(scene('first'));
-  fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+  const trigger = screen.getByRole('button', { name: 'Open' });
+  expect(trigger.classList.contains('px-3')).toBe(true);
+  expect((trigger.style as CSSStyleDeclaration & { WebkitAppRegion?: string }).WebkitAppRegion).toBe('no-drag');
+  expect(trigger.querySelector('svg.lucide-sparkles[width="13"][aria-hidden="true"]')).toBeTruthy();
+  fireEvent.click(trigger);
   await screen.findByText('Local page');
   view.rerender(scene('second'));
   expect(screen.queryByText('Local page')).toBeNull();

@@ -1017,7 +1017,7 @@ export function SessionContentHeader({
 
       {/* session-git-pr-context:当前分支 + 关联 PR 徽标(项目任务与对话一致;非 git 目录且无 PR 时自动隐藏) */}
       <GitContextBadge session={session} />
-      <span className="ml-1 inline-flex shrink-0 items-center empty:hidden">
+      <span className="ml-0.5 inline-flex shrink-0 items-center empty:hidden">
         <PluginUiSlot
           position="session.header"
           sessionId={session.id}

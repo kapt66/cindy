@@ -21,6 +21,7 @@ import { Select } from '@/components/ui/select';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from '@/lib/toast';
+import { cn } from '@/lib/utils';
 import { ChevronDown, ChevronRight, FolderOpen, Puzzle, Sparkles } from 'lucide-react';
 import { SidebarIconButton } from '@/components/sidebar/SidebarIconButton';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
@@ -534,6 +535,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance, sharedDe
   const [value, setValue] = useState('');
   const [open, setOpen] = useState(false);
   const action = entry.contribution;
+  const sessionHeader = action.position === 'session.header';
   const mounted = useRef(true);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -560,8 +562,11 @@ function EntryControl({ entry, sessionId, clientId, active, appearance, sharedDe
   const controlTitle = header ? `${title} · ${sourceTitle}` : sourceTitle;
   const buttonClass = header ? (iconOnly ? HEADER_ICON_BUTTON : HEADER_BUTTON) : action.position === 'statusbar'
     ? (action.fontSize === 14 ? 'text-14' : action.fontSize === 13 ? 'text-13' : 'text-12') : undefined;
-  const label = header ? <ComposerHeaderLabel title={title} icon={action.icon} /> : title;
-  const Icon = MAIN_VIEW_ICONS[action.icon as keyof typeof MAIN_VIEW_ICONS] ?? Puzzle;
+  const Icon = sessionHeader && action.icon === 'sparkles' ? Sparkles : MAIN_VIEW_ICONS[action.icon as keyof typeof MAIN_VIEW_ICONS] ?? Puzzle;
+  const label = header ? <ComposerHeaderLabel title={title} icon={action.icon} />
+    : sessionHeader && action.icon ? <><Icon size={13} aria-hidden />{title}</> : title;
+  const controlClass = sessionHeader ? cn('shrink-0 gap-1.5', buttonClass) : buttonClass;
+  const controlStyle = sessionHeader ? WINDOW_NO_DRAG_STYLE : undefined;
   if (entry.inlineComposerAction) {
     return <InlineComposerActionButton entry={entry} active={active} disabled={state?.disabled === true}
       title={title} controlTitle={controlTitle} />;
@@ -588,8 +593,8 @@ function EntryControl({ entry, sessionId, clientId, active, appearance, sharedDe
     className="max-w-48 text-12" />;
   if (action.presentation === 'popover' && action.view) return <Popover open={open && active} onOpenChange={setOpen}>
     <PopoverTrigger asChild><Tip text={header ? controlTitle : null} contentClassName={HEADER_TOOLTIP_CLASS}>
-      <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'} compact={header} disabled={state?.disabled}
-        className={buttonClass} aria-label={iconOnly ? title : undefined} title={header ? undefined : controlTitle}>{label}</Button>
+      <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'} compact={header || sessionHeader} disabled={state?.disabled}
+        className={controlClass} style={controlStyle} aria-label={iconOnly ? title : undefined} title={header ? undefined : controlTitle}>{label}</Button>
     </Tip></PopoverTrigger>
     <PopoverContent align="start" side={action.position === 'composer.header' || action.position === 'composer.toolbar' || action.position === 'statusbar' ? 'top' : 'bottom'}
       aria-label={title} className="w-[min(26rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2">
@@ -598,9 +603,9 @@ function EntryControl({ entry, sessionId, clientId, active, appearance, sharedDe
         input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }} onUnavailable={() => setOpen(false)} /></Suspense>}
     </PopoverContent>
   </Popover>;
-  const button = <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'} compact={header}
+  const button = <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'} compact={header || sessionHeader}
     disabled={pending || state?.disabled} title={header ? undefined : controlTitle} aria-label={iconOnly ? title : undefined}
-    className={buttonClass} onClick={() => void run()}>{pending && iconOnly ? <Spinner size={14} /> : label}</Button>;
+    className={controlClass} style={controlStyle} onClick={() => void run()}>{pending && iconOnly ? <Spinner size={14} /> : label}</Button>;
   return header ? <Tip text={controlTitle} contentClassName={HEADER_TOOLTIP_CLASS}>{button}</Tip> : button;
 }
 
