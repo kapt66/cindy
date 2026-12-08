@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { clearSharedTaskHostRemoteDisabled } from '../sharedTaskVisibility';
+import { clearSharedTaskHostRemoteDisabled, isCollabSessionHidden, markCollabSessionHidden, unmarkCollabSessionHidden } from '../sharedTaskVisibility';
 import { notifySharedTaskMembershipChanged, useSharedTaskTasks } from '../useSharedTaskTasks';
 import { acknowledgeSharedTaskCompletion, applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity } from '../remoteSessionActivityStore';
 
@@ -22,6 +22,7 @@ vi.mock('@/lib/sessionService', () => ({ get: vi.fn() }));
 vi.mock('../remoteProjectsStore', () => ({ remoteProjectsStore: {
   getAllDeviceIds: () => [], getDeviceSessions: state.rawSessions, setDeviceSessions: state.setSessions,
   removeDevice: state.removeDevice, markDeviceDisconnected: state.disconnected,
+  wasDeviceExplicitlyRemoved: () => false,
 } }));
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ bindSharedTaskPushOwner: state.bind, resetRemoteDataOwnerPushFence: state.reset }));
 
@@ -66,6 +67,50 @@ it('keeps ordinary shared task restoration unchanged', async () => {
   expect(state.setSessions).toHaveBeenCalledExactlyOnceWith(peer, task.title, [session]);
   expect(state.account).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'leave' }));
   expect(state.closeLink).not.toHaveBeenCalled();
+});
+
+it('skips paused collaboration while preserving a native shared task and reconnects on reopen', async () => {
+  const nativeTask = { ...task, sharedTaskId: 'native-share', sessionId: 'native' };
+  const nativePeer = sharedTaskHostPeer(nativeTask.sharedTaskId, nativeTask.hostDeviceId);
+  state.account.mockImplementation(async command => command.action === 'list' ? [task, nativeTask] : {});
+  state.invoke.mockImplementation(async (_peer, _channel, [id]) => ({ id, source: 'desktop' }));
+  markCollabSessionHidden(task.sessionId);
+  await render();
+  expect(state.openLink).toHaveBeenCalledExactlyOnceWith(nativePeer);
+  expect(state.setSessions).toHaveBeenCalledExactlyOnceWith(nativePeer, task.title, [{ id: nativeTask.sessionId, source: 'desktop' }]);
+  await act(async () => {
+    unmarkCollabSessionHidden(task.sessionId);
+    notifySharedTaskMembershipChanged();
+  });
+  expect(state.account).toHaveBeenLastCalledWith({ action: 'list', fresh: true });
+  expect(state.openLink).toHaveBeenCalledWith(peer);
+  expect(state.setSessions).toHaveBeenCalledWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+});
+
+it('ignores a session response still in flight when access is paused', async () => {
+  const oldRead = Promise.withResolvers<{ id: string }>();
+  state.invoke.mockReturnValueOnce(oldRead.promise);
+  await render();
+  expect(state.invoke).toHaveBeenCalledOnce();
+  await act(async () => {
+    markCollabSessionHidden(task.sessionId);
+    notifySharedTaskMembershipChanged();
+    oldRead.resolve({ id: task.sessionId });
+  });
+  expect(state.setSessions).not.toHaveBeenCalled();
+  expect(state.disconnected).not.toHaveBeenCalled();
+  expect(state.removeDevice).toHaveBeenCalledExactlyOnceWith(peer);
+  expect(state.closeLink).toHaveBeenCalledExactlyOnceWith(peer);
+});
+
+it('clears hidden collaboration on an account generation change', () => {
+  markCollabSessionHidden(task.sessionId);
+  expect(isCollabSessionHidden(task.sessionId)).toBe(true);
+  setDataOwnerGeneration('guest');
+  expect(isCollabSessionHidden(task.sessionId)).toBe(false);
+  markCollabSessionHidden(task.sessionId);
+  setDataOwnerGeneration('other');
+  expect(isCollabSessionHidden(task.sessionId)).toBe(false);
 });
 
 // Unit regression for #11120: prior tests never replayed an indistinguishable

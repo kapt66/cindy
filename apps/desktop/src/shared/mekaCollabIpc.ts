@@ -16,6 +16,7 @@ export const MEKA_COLLAB_IPC = {
   listPendingInvites: 'meka-collab:list-pending-invites',
   respondInvite: 'meka-collab:respond-invite',
   joinLink: 'meka-collab:join-link',
+  retryJoinSharedTask: 'meka-collab:retry-join-shared-task',
   pendingInvitesUpdated: 'meka-collab:pending-invites-updated',
 } as const;
 
@@ -60,6 +61,15 @@ export interface MekaCollabPendingInvites extends DataOwnerPushStamp {
   invites: readonly MekaCollabIpcInvite[];
 }
 
+export type MekaCollabJoinStatus = 'local_only' | 'joined' | 'self_owner' | 'join_failed' | 'needs_direct_invite';
+export interface MekaCollabRespondResult {
+  sessionId: string;
+  sharedTaskId?: string;
+  hostDeviceId?: string;
+  joinStatus: MekaCollabJoinStatus;
+  joinErrorCode?: string;
+}
+
 /** Invoke arguments begin with the renderer's current owner generation. */
 export interface MekaCollabInvoke {
   getSession(ownerGeneration: number, sessionId: string): Promise<MekaCollabIpcSession>;
@@ -71,6 +81,7 @@ export interface MekaCollabInvoke {
   leaveSession(ownerGeneration: number, sessionId: string): Promise<void>;
   getSessionsSummary(ownerGeneration: number, sessionIds: readonly string[]): Promise<Record<string, MekaCollabSessionSummary>>;
   listPendingInvites(ownerGeneration: number): Promise<readonly MekaCollabIpcInvite[]>;
-  respondInvite(ownerGeneration: number, inviteId: string, decision: 'accept' | 'decline'): Promise<{ sessionId: string } | null>;
-  joinLink(ownerGeneration: number, token: string): Promise<{ sessionId: string }>;
+  respondInvite(ownerGeneration: number, inviteId: string, decision: 'accept' | 'decline'): Promise<MekaCollabRespondResult | null>;
+  joinLink(ownerGeneration: number, token: string): Promise<MekaCollabRespondResult>;
+  retryJoinSharedTask(ownerGeneration: number, sessionId: string): Promise<MekaCollabRespondResult>;
 }

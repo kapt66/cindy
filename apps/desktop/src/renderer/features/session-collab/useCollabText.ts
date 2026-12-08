@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { extractIpcError } from '@/utils/ipcError';
 
 // Feature-local fallback copy also works on hosts that have not shipped these keys yet.
 const copy = {
@@ -15,6 +16,17 @@ const copy = {
   unauthorized: ['身份凭证已失效，请重新登录', 'Your credentials have expired. Sign in again'],
   not_found: ['未找到该会话的协作记录', 'Collaboration details for this session were not found'],
   failed: ['操作失败，请重试', 'Could not complete the request. Try again.'],
+  inviteOffline: ['当前设备未连接设备中继，暂时无法分享此本地会话。', 'This device is offline from the relay. Reconnect it to share the local session.'],
+  joinOffline: ['当前无法连接共享会话的设备中继，请检查连接后重试。', 'The device relay for this session is offline. Check the connection and try again.'],
+  guestLimit: ['此会话的共享人数已达上限。', 'This session has reached its collaborator limit.'],
+  hostLimit: ['你分享的会话数量已达上限。关闭一个已分享的会话后再试。', 'You’ve reached the limit for sessions you can share. Stop sharing a session and try again.'],
+  joinLimit: ['你加入的共享会话数量已达上限。退出一个共享会话后再试。', 'You’ve reached the limit for sessions you can join. Leave a shared session and try again.'],
+  upgradeClient: ['当前客户端版本不支持此协作操作，请升级客户端。', 'Update Cindy to use this collaboration action.'],
+  joinExpired: ['加入凭证已过期，请发起人发送新邀请。', 'The join ticket expired. Ask the session creator for a new invitation.'],
+  joinFailed: ['已加入协作名单，但未能建立设备连接。', 'You’re on the collaborator list, but the device connection could not be established.'],
+  retryJoin: ['重试加入', 'Retry joining'],
+  joinedOpenLater: ['已加入协作。连接恢复后，可从侧栏打开该会话。', 'You joined the shared session. Open it from the sidebar once the connection is restored.'],
+  needsDirectInvite: ['已加入协作名单。此本地会话需要发起人在线，通过「邀请用户」或分享码建立直连。', 'You’re on the collaborator list. To connect to this local session, ask the creator to come online and use Invite people or send a share code.'],
   retry: ['重试', 'Retry'], loading: ['正在加载…', 'Loading…'],
   mode: ['会话模式', 'Session mode'], agent: ['AI 会话模式', 'AI session'], group: ['团队群聊模式', 'Team chat'],
   agentHint: ['发送消息直接由 AI 响应', 'Messages go directly to AI'],
@@ -44,6 +56,20 @@ const copy = {
   issue: ['关联需求单', 'Related issue'], join: ['加入协作', 'Join session'], decline: ['暂不加入', 'Decline'],
   forward: ['转给 AI 执行', 'Send to AI'],
 } as const;
+
+export function collabShareErrorKey(error: unknown, context: 'invite' | 'join'): keyof typeof copy | undefined {
+  const message = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+  const code = extractIpcError(error)?.code;
+  if (code === 'DEVICE_LINK_NOT_CONNECTED' || /\bDEVICE_LINK_NOT_CONNECTED\b/.test(message)) {
+    return context === 'invite' ? 'inviteOffline' : 'joinOffline';
+  }
+  if (code === 'SHARED_TASK_GUEST_LIMIT' || /\bSHARED_TASK_GUEST_LIMIT\b/.test(message)) return 'guestLimit';
+  if (code === 'SHARED_TASK_HOST_LIMIT' || /\bSHARED_TASK_HOST_LIMIT\b/.test(message)) return 'hostLimit';
+  if (code === 'SHARED_TASK_JOIN_LIMIT' || /\bSHARED_TASK_JOIN_LIMIT\b/.test(message)) return 'joinLimit';
+  if (code === 'UNSUPPORTED_CAPABILITY' || /\bUNSUPPORTED_CAPABILITY\b/.test(message)) return 'upgradeClient';
+  if (context === 'join' && /\b(?:[A-Z0-9_]+_)?(?:TICKET|INVITATION)_EXPIRED\b/.test(message)) return 'joinExpired';
+  return undefined;
+}
 
 export function useCollabText() {
   const { t, i18n } = useTranslation();

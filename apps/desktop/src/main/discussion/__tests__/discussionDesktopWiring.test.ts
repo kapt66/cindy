@@ -147,7 +147,8 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
   let idleState: 'active' | 'idle' | 'locked' | 'unknown' = platform === 'linux' ? 'locked' : 'active';
   const screenTimer = { unref: vi.fn() };
   const clearInterval = vi.fn();
-  const db = {};
+  const query = vi.fn(async () => [{ id: 'local-task' }, { id: 'guest-task' }]);
+  const db = { client: { query } };
   let guest = false;
   const readSession = vi.fn(async (_id: string): Promise<{
     status: string; remoteHostId: string | null; agentDeviceId?: string; title?: string;
@@ -155,6 +156,18 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
   const parsePsbRemoteHostId = (await import('../../../shared/psb-remote-workspace.js')).parsePsbRemoteHostId;
   const syncDiscussionAccessMode = vi.fn(async () => {});
   const collabMirrorRequests = new WeakMap();
+  const joined = { sessionId: 'guest-task', sharedTaskId: 'share', hostDeviceId: 'other-device', title: 'Guest task' };
+  const bridge = {
+    resolveJoinedSharedTask: vi.fn(async (id: string) => id === joined.sessionId ? joined : null),
+    findJoinedSharedTaskSessionIds: vi.fn(async () => ['guest-task', 'another-guest-task']),
+    readRemoteDiscussionState: vi.fn(async () => ({ mode: 'agent', executorRoleName: 'AI' })),
+  };
+  const readAccessMode = vi.fn(() => 'free');
+  const remoteInvoke = vi.fn();
+  const createSharedTaskCollabBridge = vi.fn((deps: Parameters<typeof import('../../device-link/sharedTaskCollabBridge.js').createSharedTaskCollabBridge>[0]) => {
+    expect(deps.getDisplayName()).toBe('member@example.invalid');
+    return bridge;
+  });
   runInNewContext(transpileModule(source.slice(start, end), {
     compilerOptions: { target: ScriptTarget.ES2022 },
   }).outputText, {
@@ -176,7 +189,11 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
     registerMekaPsbCollabIpc: (value: typeof ports) => { ports = value; return dispose; },
     ipcMain: { handle: (channel: string, handler: (...args: any[]) => unknown) => handlers.set(channel, handler),
       removeHandler: (channel: string) => handlers.delete(channel) },
-    authManager: { getAuthState: vi.fn(), onAuthStateChange: () => unsubscribeAuth },
+    authManager: { getAuthState: () => ({ user: { email: 'member@example.invalid' } }),
+      getCurrentUserId: () => 'account', onAuthStateChange: () => unsubscribeAuth },
+    createSharedTaskCollabBridge, remoteInvoke,
+    waitForSharedTaskRelay: vi.fn(), isSharedTaskRelayOnline: vi.fn(), isSharedTaskAvailable: vi.fn(),
+    requireSharedTaskHost: vi.fn(), sharedTaskApi: {}, forgetSharedTaskList: vi.fn(), runWithSharedTaskCallerGuard: vi.fn(),
     resolvePsbEndpoint: () => ({ origin: 'https://psb.test' }),
     isAppSessionBoundaryPending: () => false,
     onAppSessionInvalidated: () => unsubscribeSession,
@@ -186,22 +203,35 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
       removeListener: (_event: string, handler: (event: unknown, focused: unknown) => void) => focusListeners.delete(handler),
     },
     readDiscussionMode, syncDiscussionAccessMode, collabMirrorRequests,
-    readSessionCollabAccessMode: () => 'free', ownerScopedUserDataPath: () => '/owners/owner',
+    readSessionCollabAccessMode: readAccessMode, ownerScopedUserDataPath: () => '/owners/owner',
   });
   expect(ports.getMainWindow()).toBe(main);
   expect(ports.getPsbOrigin()).toBe('https://psb.test');
+  expect(ports.sharedTaskBridge).toBe(bridge);
+  const [bridgeDeps] = createSharedTaskCollabBridge.mock.calls[0];
+  const preSend = vi.fn();
+  await bridgeDeps.invoke('peer', SESSION_DISCUSSION_IPC.getMode, ['guest-task'], preSend);
+  expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith('peer', SESSION_DISCUSSION_IPC.getMode, ['guest-task'], {
+    preSend, noResultCache: true, diagnosticSource: 'main',
+  });
   const assertMirrorCurrent = vi.fn();
+  readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: null });
   await ports.syncLocalAccessMode('local-task', 'off', assertMirrorCurrent);
   expect(syncDiscussionAccessMode).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'local-task', 'off');
-  expect(assertMirrorCurrent).toHaveBeenCalledTimes(2);
+  expect(assertMirrorCurrent).toHaveBeenCalledTimes(4);
+  readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: null });
   await ports.syncLocalAccessMode('local-task', 'free', assertMirrorCurrent);
+  await ports.syncLocalAccessMode('guest-task', 'off', assertMirrorCurrent);
   expect(syncDiscussionAccessMode).toHaveBeenCalledTimes(1);
+  expect(readAccessMode).toHaveBeenCalledTimes(2);
   const check = vi.fn();
   ports.ipc.handle('test', (_event, id) => ports.readDiscussionState(id, check));
   const rendererEvent = { sender: main.webContents, trusted: true };
+  readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: null });
   expect(await handlers.get('test')!(rendererEvent, 'task')).toEqual({ mode: 'group', executorRoleName: 'AI' });
   expect(readDiscussionMode).toHaveBeenCalledWith(rendererEvent, 'task');
-  expect(check).toHaveBeenCalledTimes(2);
+  expect(check).toHaveBeenCalledTimes(4);
+  expect(bridge.resolveJoinedSharedTask).not.toHaveBeenCalled();
   const resolve = ports.resolveLocalSessionInfo;
   readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: 'psb:server-task' });
   await expect(resolve('task', check)).resolves.toEqual({ psbSessionId: 'server-task', isLocalNative: false });
@@ -217,6 +247,17 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
   guest = false;
   readSession.mockResolvedValueOnce({ status: 'deleted', remoteHostId: null });
   await expect(resolve('deleted', check)).rejects.toThrow('NOT_FOUND');
+  expect(bridge.resolveJoinedSharedTask).not.toHaveBeenCalled();
+  await expect(resolve('guest-task', check)).resolves.toEqual({
+    psbSessionId: 'guest-task', isRemoteSharedTask: true, isLocalNative: false,
+    sharedTaskId: 'share', sharedTaskHostDeviceId: 'other-device', title: 'Guest task',
+  });
+  expect(await handlers.get('test')!(rendererEvent, 'guest-task')).toEqual({ mode: 'agent', executorRoleName: 'AI' });
+  expect(readDiscussionMode).toHaveBeenCalledTimes(1);
+  expect(bridge.readRemoteDiscussionState).toHaveBeenCalledExactlyOnceWith('share', 'other-device', 'guest-task', check);
+  await expect(ports.findLocalSessionIds!('guest-task', check)).resolves.toEqual(['local-task', 'guest-task', 'another-guest-task']);
+  expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('remote_host_id'), ['psb:guest-task', 'guest-task']);
+  expect(bridge.findJoinedSharedTaskSessionIds).toHaveBeenCalledExactlyOnceWith('guest-task', check);
   await expect(resolve('missing', check)).rejects.toThrow('NOT_FOUND');
   const stale = vi.fn().mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('scope changed'); });
   readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: 'psb:old-task' });

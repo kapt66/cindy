@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, expect, it, vi } from 'vitest';
 import { SETTINGS_DIVIDER } from '@/components/ui/settings-rows';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { SplitPaneFocusContext } from '@/features/cc-agent/splitPaneFocus';
 import {
   SessionCollabClientContext,
@@ -12,15 +13,17 @@ import {
   type SessionCollabState,
 } from '../sessionCollab';
 import { SessionCollabHeaderActions } from '../SessionCollabHeaderActions';
+import { SessionCollabHostProvider } from '../SessionCollabHostProvider';
 import { SessionCollabInviteInbox, type SessionCollabInvite } from '../SessionCollabInviteConfirmDialog';
 import { HumanChatBubble } from '../HumanChatBubble';
 import { useCollabViewPrefs } from '../collabViewPrefs';
 
 const locale = vi.hoisted(() => ({ language: 'en' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: locale,
-  t: (key: string, options?: { defaultValue?: string; name?: string }) => options?.defaultValue?.replace('{{name}}', options.name ?? '') ?? key,
+  t: (key: string, options?: { defaultValue?: string; name?: string; count?: string }) =>
+    options?.defaultValue?.replace('{{name}}', options.name ?? '').replace('{{count}}', options.count ?? '') ?? key,
 }) }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); locale.language = 'en'; });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); locale.language = 'en'; setDataOwnerGeneration(null, 0); });
 const people = [
   { id: '1', name: 'Cass', email: 'alpha@example.test', disciplines: ['Design'] },
   { id: '2', name: 'Lee', email: 'beta@example.test', disciplines: ['Art'] },
@@ -42,6 +45,60 @@ function openSettingsDrawer(client = clientFixture()) {
   fireEvent.click(settings);
   return { settings, drawer: screen.getByRole('dialog', { name: 'Settings' }) };
 }
+
+async function openParticipants({ isOwner, accessMode = 'exclusive', viewerEmail }: {
+  isOwner: boolean;
+  accessMode?: SessionCollabState['accessMode'];
+  viewerEmail?: string;
+}) {
+  setDataOwnerGeneration('participants-test', 4);
+  const state: SessionCollabState = { mode: 'agent', aiRoleName: 'AI', accessMode, isOwner,
+    members: people, sessionOwnerId: '1', inviteLink: null, inviteLinkEnabled: false };
+  const getSession = vi.fn(async () => state);
+  const removeCollaborator = vi.fn(async () => {});
+  const leaveSession = vi.fn(async () => {});
+  vi.stubGlobal('electronAPI', { mekaCollab: { getSession, removeCollaborator, leaveSession }, sessionDiscussion: {} });
+  render(<SessionCollabHostProvider availability={{ signal: new AbortController().signal, epoch: 1 }} showInbox={false}
+    onJoined={() => {}} activeSessionId="participants" viewerEmail={viewerEmail}>
+    <SessionCollabHeaderActions sessionId="participants" />
+  </SessionCollabHostProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Participants (2)' }));
+  const popover = await screen.findByRole('dialog', { name: 'Participants' });
+  return { popover, removeCollaborator, leaveSession };
+}
+
+it('shows member details and lets the initiator remove a collaborator directly from their row', async () => {
+  const { popover, removeCollaborator } = await openParticipants({ isOwner: true });
+  const roster = within(popover);
+  expect(roster.getByRole('heading', { name: 'Participants' })).toBeTruthy();
+  expect(roster.getByText('2')).toBeTruthy();
+  const [initiator, collaborator] = roster.getAllByRole('listitem');
+  expect(within(initiator).getByText('C').getAttribute('aria-hidden')).toBe('true');
+  expect(within(initiator).getByText('Owner')).toBeTruthy();
+  expect(within(initiator).getByText('alpha@example.test')).toBeTruthy();
+  expect(within(initiator).queryByRole('button')).toBeNull();
+  expect(within(collaborator).getByText('beta@example.test')).toBeTruthy();
+  expect(within(collaborator).queryByRole('button', { name: 'Lee' })).toBeNull();
+  fireEvent.click(within(collaborator).getByRole('button', { name: 'Remove collaborator Lee' }));
+  await waitFor(() => expect(removeCollaborator).toHaveBeenCalledExactlyOnceWith(4, 'participants', '2'));
+});
+
+it.each(['row', 'footer'] as const)('lets the collaborator leave directly from the %s', async location => {
+  const { popover, leaveSession } = await openParticipants({ isOwner: false,
+    viewerEmail: location === 'row' ? 'beta@example.test' : undefined });
+  const button = within(popover).getByRole('button', { name: 'Leave collaboration' });
+  expect(button.closest(location === 'row' ? 'li' : 'footer')).not.toBeNull();
+  expect(within(popover).queryByRole('button', { name: /Remove collaborator/ })).toBeNull();
+  fireEvent.click(button);
+  await waitFor(() => expect(leaveSession).toHaveBeenCalledExactlyOnceWith(4, 'participants'));
+});
+
+it('keeps the paused roster visible and omits member actions', async () => {
+  const { popover } = await openParticipants({ isOwner: true, accessMode: 'off' });
+  expect(within(popover).getByText('Collaboration paused')).toBeTruthy();
+  expect(within(popover).getAllByRole('listitem')).toHaveLength(2);
+  expect(within(popover).queryByRole('button')).toBeNull();
+});
 
 function RegisterTarget({ target }: { target: SessionCollabActionTarget }) {
   useRegisterSessionCollabTarget(target);

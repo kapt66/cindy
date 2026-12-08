@@ -12,6 +12,9 @@ const person = z.object({ id: personId, name: label, email: z.string().max(320),
   disciplines: z.array(label).max(64).optional(), avatarUrl: z.string().max(2048).nullish() });
 const invite = z.object({ id, sessionId: id, inviterId: personId, userId: personId,
   status: z.enum(['pending', 'accepted', 'declined']), inviterName: label.optional(), sessionTitle: label.optional(), jiraKey: label.nullish() });
+const sharedTaskIdentifier = z.string().min(1).max(256).refine(value => value.trim().length > 0);
+const sharedTaskInvitation = z.string().min(1).max(8_192).refine(value => value.trim().length > 0);
+const joinBinding = z.object({ sharedTaskId: sharedTaskIdentifier.nullish(), sharedTaskInvitation: sharedTaskInvitation.nullish() });
 const linkRevision = z.object({
   linkVersion: z.union([label, z.number().int().nonnegative().safe()]).nullish(),
   linkUpdatedAt: z.union([label, z.number().int().nonnegative().safe()]).nullish(),
@@ -27,6 +30,8 @@ const session = linkRevision.extend({
 });
 const metadata = z.object({ sessionTitle: label.optional(), jiraKey: label.optional() }).strict();
 const registration = metadata.extend({ accessMode: accessMode.optional() });
+const inviteOptions = metadata.extend({ sharedTaskId: sharedTaskIdentifier.optional(),
+  sharedTaskInvitations: z.record(z.string().regex(/^[1-9][0-9]{0,15}$/), sharedTaskInvitation).optional() });
 export type MekaCollabPerson = z.infer<typeof person>;
 export type MekaCollabInvite = z.infer<typeof invite>;
 export type MekaCollabSession = z.infer<typeof session>;
@@ -232,11 +237,15 @@ export function createMekaPsbCollabClient(deps: MekaPsbModelAccessDeps, expected
       if (rows.some(([sessionId]) => !ids.has(sessionId))) throw new Error('PSB_INVALID_RESPONSE');
       return new Map(rows);
     },
-    async inviteMembers(sessionId: string, personIds: readonly number[], meta?: MekaCollabInviteMetadata): Promise<MekaCollabInvite[]> {
+    async inviteMembers(sessionId: string, personIds: readonly number[], options?: MekaCollabInviteMetadata & {
+      sharedTaskId?: string; sharedTaskInvitations?: Record<string, string>;
+    }): Promise<MekaCollabInvite[]> {
       const ids = [...new Set(z.array(personId).min(1).max(256).parse(personIds))];
-      const hints = metadata.parse(meta ?? {});
+      const parsed = inviteOptions.safeParse(options ?? {});
+      if (!parsed.success) throw new Error('PSB_INVALID_INVITE_OPTIONS');
+      const { sharedTaskId, sharedTaskInvitations, ...hints } = parsed.data;
       const path = '/api/collab/sessions/' + segment(sessionId) + '/invites';
-      const payload = { userIds: ids };
+      const payload = { userIds: ids, sharedTaskId, sharedTaskInvitations };
       const data = await request(path, z.array(invite), 'POST', { ...payload, ...hints }, undefined, !!Object.keys(hints).length).catch(error => {
         // The older PSB route reports the strict schema error before invitation admission.
         if (error !== unsupportedMetadata) throw error;
@@ -245,17 +254,28 @@ export function createMekaPsbCollabClient(deps: MekaPsbModelAccessDeps, expected
       if (data.some(item => item.sessionId !== sessionId || !ids.includes(item.userId))) throw new Error('PSB_INVALID_RESPONSE');
       return data;
     },
-    async setInviteLink(sessionId: string, enabled: boolean): Promise<MekaCollabLink> {
-      const { linkJoinEnabled, ...wire } = await request('/api/collab/sessions/' + segment(sessionId) + '/invite-link', link, 'PATCH', { linkJoinEnabled: z.boolean().parse(enabled) });
+    async setInviteLink(sessionId: string, enabled: boolean, options?: { sharedTaskId?: string }): Promise<MekaCollabLink> {
+      const { linkJoinEnabled, ...wire } = await request('/api/collab/sessions/' + segment(sessionId) + '/invite-link', link, 'PATCH', {
+        linkJoinEnabled: z.boolean().parse(enabled), sharedTaskId: sharedTaskIdentifier.optional().parse(options?.sharedTaskId),
+      });
       const data = scopedLink({ enabled: linkJoinEnabled, ...wire }, origin);
       if (data.enabled !== enabled || (enabled && !data.inviteUrl)) throw new Error('PSB_INVALID_RESPONSE');
       return data;
     },
-    async removeCollaborator(sessionId: string, collaboratorId: number): Promise<void> {
+    async bindSharedTaskMember(sessionId: string, sharedTaskId: string, memberId: string): Promise<void> {
+      const result = await request('/api/collab/sessions/' + segment(sessionId) + '/shared-task-member',
+        z.object({ ok: z.literal(true), sessionId: id, sharedTaskId: sharedTaskIdentifier, memberId: sharedTaskIdentifier }), 'POST', {
+          sharedTaskId: sharedTaskIdentifier.parse(sharedTaskId), memberId: sharedTaskIdentifier.parse(memberId),
+        });
+      if (result.sessionId !== sessionId || result.sharedTaskId !== sharedTaskId || result.memberId !== memberId) throw new Error('PSB_INVALID_RESPONSE');
+    },
+    async removeCollaborator(sessionId: string, collaboratorId: number): Promise<{ sharedTaskId?: string; sharedTaskMemberId?: string }> {
       const member = personId.parse(collaboratorId);
       const removed = await request('/api/collab/sessions/' + segment(sessionId) + '/collaborators/' + member,
-        z.object({ sessionId: id, personId }), 'DELETE');
+        z.object({ sessionId: id, personId, sharedTaskId: sharedTaskIdentifier.nullish(), sharedTaskMemberId: sharedTaskIdentifier.nullish() }), 'DELETE');
       if (removed.sessionId !== sessionId || removed.personId !== member) throw new Error('PSB_INVALID_RESPONSE');
+      return { ...(removed.sharedTaskId ? { sharedTaskId: removed.sharedTaskId } : {}),
+        ...(removed.sharedTaskMemberId ? { sharedTaskMemberId: removed.sharedTaskMemberId } : {}) };
     },
     async listPendingInvites(signal?: AbortSignal): Promise<MekaCollabInvite[]> {
       const data = await request('/api/collab/invites/pending', z.array(invite), 'GET', undefined, signal);
@@ -297,14 +317,14 @@ export function createMekaPsbCollabClient(deps: MekaPsbModelAccessDeps, expected
         if (response) mekaCancelResponse(response);
       }
     },
-    async respondInvite(inviteId: string, decision: 'accept' | 'decline'): Promise<MekaCollabInvite> {
-      const result = await request('/api/collab/invites/' + segment(inviteId) + '/respond', invite, 'POST', { response: z.enum(['accept', 'decline']).parse(decision) });
+    async respondInvite(inviteId: string, decision: 'accept' | 'decline') {
+      const result = await request('/api/collab/invites/' + segment(inviteId) + '/respond', invite.extend(joinBinding.shape), 'POST', { response: z.enum(['accept', 'decline']).parse(decision) });
       if (result.id !== inviteId || result.status !== (decision === 'accept' ? 'accepted' : 'declined')) throw new Error('PSB_INVALID_RESPONSE');
       return result;
     },
-    async joinByInviteLink(token: string): Promise<{ sessionId: string; userId: number }> {
+    async joinByInviteLink(token: string) {
       if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{1,512}$/.test(token)) throw new Error('PSB_INVALID_INVITE_LINK');
-      return request('/api/collab/invite-links/' + token + '/join', z.object({ sessionId: id, userId: personId }), 'POST');
+      return request('/api/collab/invite-links/' + token + '/join', joinBinding.extend({ sessionId: id, userId: personId }), 'POST');
     },
   };
 }

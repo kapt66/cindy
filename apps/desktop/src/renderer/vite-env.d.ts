@@ -5742,6 +5742,7 @@ interface ElectronAPI {
   };
 
   // ── chat-data-localization (M-FE2) — local SQLite IPC bridge ──
+  /** Shared-task join receipts use the shared contract and expose only status and routing IDs. */
   mekaCollab: import('../shared/mekaCollabIpc').MekaCollabInvoke & {
     invite(ownerGeneration: number, sessionId: string, personIds: readonly string[], options?: {
       sessionTitle?: string; jiraKey?: string; enableAccessMode?: 'exclusive' | 'free';

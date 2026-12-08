@@ -46,7 +46,7 @@ it('uses the PSB routes and response envelopes', async () => {
 it('sends a bodyless same-origin DELETE and binds the receipt to the removed collaborator', async () => {
   const { client, fetch } = setup();
   fetch.mockResolvedValueOnce(data({ sessionId: 'task', personId: 2 }));
-  await expect(client.removeCollaborator('task', 2)).resolves.toBeUndefined();
+  await expect(client.removeCollaborator('task', 2)).resolves.toEqual({});
   const [url, init] = fetch.mock.calls[0];
   expect(String(url)).toBe(origin + '/api/collab/sessions/task/collaborators/2');
   expect(init).toMatchObject({ method: 'DELETE', redirect: 'manual', credentials: 'omit' });
@@ -58,6 +58,29 @@ it('sends a bodyless same-origin DELETE and binds the receipt to the removed col
   await expect(client.removeCollaborator('task', 2)).rejects.toThrow('PSB_INVALID_RESPONSE');
   await expect(client.removeCollaborator('task', -1)).rejects.toThrow();
   expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it('sends bridge data only on the matching PSB request and checks the member binding receipt', async () => {
+  const { client, fetch } = setup();
+  fetch.mockResolvedValueOnce(data([pending]))
+    .mockResolvedValueOnce(data({ linkJoinEnabled: true, inviteUrl }))
+    .mockResolvedValueOnce(data({ ...pending, status: 'accepted', sharedTaskId: 'shared', sharedTaskInvitation: 'fixture-ticket' }))
+    .mockResolvedValueOnce(data({ ok: true, sessionId: 'task', sharedTaskId: 'shared', memberId: 'member' }))
+    .mockResolvedValueOnce(data({ sessionId: 'task', personId: 2, sharedTaskId: 'shared', sharedTaskMemberId: 'member' }));
+  await client.inviteMembers('task', [2], { sharedTaskId: 'shared', sharedTaskInvitations: { '2': 'fixture-ticket' } });
+  await client.setInviteLink('task', true, { sharedTaskId: 'shared' });
+  await expect(client.respondInvite('invite-1', 'accept')).resolves.toMatchObject({ sharedTaskId: 'shared', sharedTaskInvitation: 'fixture-ticket' });
+  await client.bindSharedTaskMember('task', 'shared', 'member');
+  await expect(client.removeCollaborator('task', 2)).resolves.toEqual({ sharedTaskId: 'shared', sharedTaskMemberId: 'member' });
+  expect(fetch.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.body && JSON.parse(String(init.body))])).toEqual([
+    ['/api/collab/sessions/task/invites', { userIds: [2], sharedTaskId: 'shared', sharedTaskInvitations: { '2': 'fixture-ticket' } }],
+    ['/api/collab/sessions/task/invite-link', { linkJoinEnabled: true, sharedTaskId: 'shared' }],
+    ['/api/collab/invites/invite-1/respond', { response: 'accept' }],
+    ['/api/collab/sessions/task/shared-task-member', { sharedTaskId: 'shared', memberId: 'member' }],
+    ['/api/collab/sessions/task/collaborators/2', undefined],
+  ]);
+  fetch.mockResolvedValueOnce(data({ ...pending, status: 'accepted', sharedTaskInvitation: 's'.repeat(8193) }));
+  await expect(client.respondInvite('invite-1', 'accept')).rejects.toThrow(/^PSB_INVALID_RESPONSE$/);
 });
 
 it('uses the Collab V2 wire shapes and rejects a summary for an unrequested session', async () => {

@@ -1,7 +1,20 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import type { MekaCollabIpcInvite, MekaCollabSessionUpdatedEvent } from '../../../shared/mekaCollabIpc';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import {
+  clearSharedTaskPeerRemoteDisabled,
+  getRememberedSharedTaskPeer,
+  isCollabSessionHidden,
+  markCollabSessionHidden,
+  notifySharedTaskMembershipChanged,
+  rememberSharedTaskPeer,
+  unmarkCollabSessionHidden,
+} from '@/features/device-link/sharedTaskVisibilityState';
+import { isDeviceLinkRemotePushCurrent, resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
+import type { MekaCollabIpcInvite, MekaCollabRespondResult, MekaCollabSessionUpdatedEvent } from '../../../shared/mekaCollabIpc';
 import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush';
+import { isCollabAccessMode, readSessionDiscussionMode, SESSION_DISCUSSION_IPC, type SessionDiscussionState } from '../../../shared/sessionDiscussionMode';
 import { SessionCollabInviteInbox, type RespondToInvite } from './SessionCollabInviteConfirmDialog';
 import { resetCollabViewLayout } from './collabViewPrefs';
 import { SessionCollabClientContext, type CollabAccessMode, type CollabEnableOptions, type CollabPerson, type SessionCollabClient, type SessionCollabState, type SessionCollabSummaries } from './sessionCollab';
@@ -37,14 +50,34 @@ function useAccessSnapshot(sessionId?: string): AccessSnapshot {
 export function useSessionCollabAccess(sessionId?: string): SessionCollabAccess { return useAccessSnapshot(sessionId); }
 export function useSessionCollabMode(sessionId?: string) { return useAccessSnapshot(sessionId).mode; }
 
-type ExtendedBridge = Omit<NonNullable<Window['electronAPI']>['mekaCollab'], 'invite' | 'setInviteLink'> & {
+type CollabSessionUpdate = Omit<MekaCollabSessionUpdatedEvent, 'reason'> & {
+  reason: MekaCollabSessionUpdatedEvent['reason'] | 'off';
+};
+type ExtendedBridge = Omit<NonNullable<Window['electronAPI']>['mekaCollab'], 'invite' | 'setInviteLink' | 'respondInvite' | 'onSessionUpdated'> & {
   invite(generation: number, id: string, people: readonly string[], options?: CollabEnableOptions): Promise<void>;
   setInviteLink(generation: number, id: string, enabled: boolean, options?: CollabEnableOptions): Promise<string | null>;
   setAccessMode?(generation: number, id: string, access: CollabAccessMode): Promise<unknown>;
   leaveSession?(generation: number, id: string): Promise<unknown>;
   getSessionsSummary?(generation: number, ids: readonly string[]): Promise<SessionCollabSummaries>;
-  onSessionUpdated?(listener: (event: MekaCollabSessionUpdatedEvent & DataOwnerPushStamp) => void): () => void;
+  onSessionUpdated?(listener: (event: CollabSessionUpdate & DataOwnerPushStamp) => void): () => void;
+  respondInvite(generation: number, inviteId: string, decision: 'accept' | 'decline'): Promise<MekaCollabRespondResult | { sessionId: string } | null>;
 };
+
+function findVisibleSharedPeer(sessionId: string): string | undefined {
+  return remoteProjectsStore.getVisibleMergedRemoteSessions().find(session =>
+    session.id === sessionId && isSharedTaskPeer(session.deviceLinkDeviceId))?.deviceLinkDeviceId ?? undefined;
+}
+
+function disconnectSharedSession(sessionId: string): boolean {
+  const visiblePeer = findVisibleSharedPeer(sessionId);
+  const peer = visiblePeer ?? getRememberedSharedTaskPeer(sessionId);
+  if (!peer) return false;
+  if (visiblePeer) rememberSharedTaskPeer(sessionId, visiblePeer);
+  remoteProjectsStore.removeDevice(peer);
+  resetRemoteDataOwnerPushFence(peer);
+  void window.electronAPI.deviceLink.closeLink(peer).catch(() => undefined);
+  return true;
+}
 
 function createAccessStore(isCurrent: () => boolean, getSession: (id: string) => Promise<SessionCollabState>,
   getSummaries?: (ids: readonly string[]) => Promise<SessionCollabSummaries>) {
@@ -188,7 +221,7 @@ export function useSessionCollabAvailability(enabled: boolean): CollabAvailabili
 interface Props {
   availability: CollabAvailability | null;
   showInbox: boolean;
-  onJoined(sessionId: string, isCurrent: () => boolean): void | Promise<void>;
+  onJoined(result: MekaCollabRespondResult, isCurrent: () => boolean): void | Promise<void>;
   activeSessionId?: string | null;
   onAccessEnded?(sessionId: string, reason: 'off' | 'left'): void;
   viewerEmail?: string;
@@ -212,13 +245,33 @@ export function SessionCollabHostProvider({ availability, showInbox, onJoined, a
       assertCurrent();
       return result;
     }
+    function discussionPeer(id: string): string | undefined {
+      const peer = findVisibleSharedPeer(id);
+      if (peer || getRememberedSharedTaskPeer(id)) {
+        if (isCollabSessionHidden(id)) throw new Error('COLLAB_ACCESS_OFF');
+        if (!peer) throw new Error('DEVICE_LINK_NOT_CONNECTED');
+      }
+      return peer;
+    }
     const mode = {
       async getMode(id: string): Promise<DiscussionModeState> {
-        const result = await scoped(() => discussion.getMode(id));
+        const result = await scoped(() => {
+          const peer = discussionPeer(id);
+          return peer
+            ? window.electronAPI.deviceLink.invoke(peer, SESSION_DISCUSSION_IPC.getMode, [id]) as Promise<SessionDiscussionState>
+            : discussion.getMode(id);
+        });
         return { mode: result.mode, aiRoleName: result.executorRoleName };
       },
       async setMode(id: string, next: DiscussionModeState['mode']): Promise<DiscussionModeState> {
-        const receipt = await scoped(() => discussion.setMode(id, next, generation));
+        let remotePeer: string | undefined;
+        const receipt = await scoped(() => {
+          remotePeer = discussionPeer(id);
+          if (!remotePeer) return discussion.setMode(id, next, generation);
+          if (store.read(id).accessMode === 'exclusive') throw new Error('COLLAB_EXCLUSIVE_OWNER_ONLY');
+          return window.electronAPI.deviceLink.invoke(remotePeer, SESSION_DISCUSSION_IPC.setMode, [id, next]) as Promise<SessionDiscussionState>;
+        });
+        if (remotePeer && discussionPeer(id) !== remotePeer) throw new Error('DEVICE_LINK_NOT_CONNECTED');
         store.setMode(id, receipt.mode, receipt.accessMode);
         return { mode: receipt.mode, aiRoleName: receipt.executorRoleName };
       },
@@ -260,6 +313,8 @@ export function SessionCollabHostProvider({ availability, showInbox, onJoined, a
       } }),
       ...(bridge.leaveSession && { leaveSession: async (id: string) => {
         await scoped(() => bridge.leaveSession!(generation, id));
+        disconnectSharedSession(id);
+        notifySharedTaskMembershipChanged();
         store.invalidate(id, { sessionId: id, reason: 'left' });
       } }),
       ...(getSummaries && { getSessionsSummary: getSummaries }),
@@ -275,24 +330,57 @@ export function SessionCollabHostProvider({ availability, showInbox, onJoined, a
   }, [activeSessionId, services]);
   useEffect(() => {
     if (!services) return;
-    return discussion?.onModeChanged?.(({ sessionId, mode, accessMode }, ownerStamp) => {
+    const offLocal = discussion?.onModeChanged?.(({ sessionId, mode, accessMode }, ownerStamp) => {
       if (services.isCurrent() && isDataOwnerPushCurrent(ownerStamp)) services.store.setMode(sessionId, mode, accessMode);
     });
+    const offRemote = window.electronAPI.deviceLink?.onRemotePush?.((push, stamp) => {
+      if (push.channel !== SESSION_DISCUSSION_IPC.modeChanged || !services.isCurrent() ||
+          !isSharedTaskPeer(push.deviceId) || !isDeviceLinkRemotePushCurrent(push, stamp)) return;
+      const state = push.payload as Partial<SessionDiscussionState & { sessionId: string }> | null;
+      const mode = readSessionDiscussionMode(state?.mode);
+      if (!mode || typeof state?.sessionId !== 'string' || isCollabSessionHidden(state.sessionId) ||
+          findVisibleSharedPeer(state.sessionId) !== push.deviceId) return;
+      services.store.setMode(state.sessionId, mode, isCollabAccessMode(state.accessMode) ? state.accessMode : undefined);
+    });
+    return () => { offLocal?.(); offRemote?.(); };
   }, [discussion, services]);
   useEffect(() => {
     if (!services || !api) return;
-    return (api as ExtendedBridge).onSessionUpdated?.(event => {
-      if (!services.isCurrent() || event.dataOwnerId !== owner.dataOwnerId || event.ownerGeneration !== owner.generation) return;
+    return (api as ExtendedBridge).onSessionUpdated?.(update => {
+      if (!services.isCurrent() || update.dataOwnerId !== owner.dataOwnerId || update.ownerGeneration !== owner.generation) return;
+      const event: MekaCollabSessionUpdatedEvent = update.reason === 'off'
+        ? { ...update, reason: 'access_changed', accessMode: 'off' }
+        : { ...update, reason: update.reason };
       const { sessionId } = event;
       const knownDetails = services.store.details.get(sessionId);
+      const peer = findVisibleSharedPeer(sessionId) ?? getRememberedSharedTaskPeer(sessionId);
+      const wasHidden = isCollabSessionHidden(sessionId);
+      const paused = event.accessMode === 'off' && event.reason !== 'left';
+      if (event.reason === 'left') {
+        disconnectSharedSession(sessionId);
+        notifySharedTaskMembershipChanged();
+      } else if (paused) {
+        resetCollabViewLayout(sessionId);
+        if (peer || knownDetails?.isOwner !== true) {
+          markCollabSessionHidden(sessionId);
+          if (!wasHidden) {
+            disconnectSharedSession(sessionId);
+            notifySharedTaskMembershipChanged();
+          }
+        }
+      } else if (wasHidden && (event.accessMode === 'exclusive' || event.accessMode === 'free')) {
+        unmarkCollabSessionHidden(sessionId);
+        if (peer) clearSharedTaskPeerRemoteDisabled(peer);
+        notifySharedTaskMembershipChanged();
+      }
       services.store.invalidate(sessionId, event);
-      if (event.accessMode === 'off') resetCollabViewLayout(sessionId);
       if (sessionId !== activeSessionId) {
         if (event.reason !== 'left' && (event.accessMode === undefined || event.memberCount === undefined)) services.store.refreshSummary(sessionId);
         return;
       }
-      if (event.reason === 'left' || (event.reason === 'access_changed' && event.accessMode === 'off' && knownDetails?.isOwner === false)) {
-        onAccessEnded?.(sessionId, event.reason === 'left' ? 'left' : 'off');
+      if (event.reason === 'left') onAccessEnded?.(sessionId, 'left');
+      else if (paused && (peer || knownDetails?.isOwner === false)) {
+        if (!wasHidden) onAccessEnded?.(sessionId, 'off');
       } else services.store.refresh(sessionId);
     });
   }, [activeSessionId, api, onAccessEnded, owner, services]);
@@ -305,12 +393,12 @@ export function SessionCollabHostProvider({ availability, showInbox, onJoined, a
       </SessionCollabViewerContext.Provider>
     </SessionCollabAccessContext.Provider>
     {availability && owner.dataOwnerId !== null && showInbox && api && <CollabInbox
-      key={JSON.stringify([owner, availability.epoch])} api={api} owner={owner} onJoined={onJoined} availability={availability.signal} />}
+      key={JSON.stringify([owner, availability.epoch])} api={api as ExtendedBridge} owner={owner} onJoined={onJoined} availability={availability.signal} />}
   </SessionCollabClientContext.Provider>;
 }
 
 function CollabInbox({ api, owner, onJoined, availability }: {
-  api: NonNullable<Window['electronAPI']>['mekaCollab'];
+  api: ExtendedBridge;
   owner: ReturnType<typeof getDataOwnerGeneration>;
   onJoined: Props['onJoined'];
   availability: AbortSignal;
@@ -348,7 +436,9 @@ function CollabInbox({ api, owner, onJoined, availability }: {
     const result = await api.respondInvite(owner.generation, inviteId, decision);
     if (!isCurrent()) return;
     setAnswered(previous => new Set(previous).add(inviteId));
-    if (decision === 'accept' && result?.sessionId) await onJoined(result.sessionId, isCurrent);
+    if (decision === 'accept' && result?.sessionId) {
+      await onJoined('joinStatus' in result ? result : { ...result, joinStatus: 'local_only' }, isCurrent);
+    }
   };
   return current ? <SessionCollabInviteInbox key={current.id} subscribe={subscribe} onRespond={respond} /> : null;
 }

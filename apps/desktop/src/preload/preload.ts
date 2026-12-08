@@ -7351,6 +7351,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     listPendingInvites: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.listPendingInvites, ...args),
     respondInvite: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.respondInvite, ...args),
     joinLink: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.joinLink, ...args),
+    retryJoinSharedTask: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.retryJoinSharedTask, ...args),
     onPendingInvitesUpdated: fanOutMekaPendingInvites,
     getAvailability: (): Promise<boolean> => ipcRenderer.invoke('meka-collab:availability'),
     onAvailabilityChanged: (listener: (available: boolean) => void) => fanOutMekaCollabAvailability(available => {

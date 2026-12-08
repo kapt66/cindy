@@ -13,8 +13,9 @@ import { drainPendingDeepLinks } from '@/lib/pendingDeepLinks';
 import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '@/features/bots/ChatInviteHost';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStableCallback } from '@/hooks/useStableCallback';
-import { buildSharedTaskInvitationLink, isSharedTaskPeer } from '@cindy/device-link';
+import { buildSharedTaskInvitationLink, isSharedTaskPeer, sharedTaskHostPeer, type SharedTaskDetail } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '@/features/device-link/JoinSharedTaskDialog';
+import { clearSharedTaskPeerRemoteDisabled, isCollabSessionHidden, notifySharedTaskMembershipChanged, rememberSharedTaskPeer, unmarkCollabSessionHidden } from '@/features/device-link/sharedTaskVisibilityState';
 import { matchPath, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { setPendingGiftCardCode } from '@/features/billing/giftCardIntent';
 import { useRememberMainEntry } from './MainEntryRedirect';
@@ -81,7 +82,10 @@ import { ScheduleSessionIndexOwner } from '@/features/scheduler/components/Sched
 import { usePendingAlertAttention } from '@/hooks/usePendingAlertAttention';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { SessionCollabHostProvider, useSessionCollabAvailability } from '@/features/session-collab/SessionCollabHostProvider';
-import { useCollabText } from '@/features/session-collab/useCollabText';
+import { collabShareErrorKey, useCollabText } from '@/features/session-collab/useCollabText';
+import type { MekaCollabRespondResult } from '../../../shared/mekaCollabIpc';
+import type { Session } from '@/lib/ccAgent.types';
+import { bindSharedTaskPushOwner } from '@/lib/remoteDataOwnerPushFence';
 import { SessionCollabHeaderActions } from '@/features/session-collab/SessionCollabHeaderActions';
 import {
   SessionCollabTargetRegisterContext,
@@ -732,18 +736,80 @@ export function MainLayout() {
     observer.observe(collabActionsElement);
     return () => observer.disconnect();
   }, [collabActionsElement]);
-  const openAcceptedCollab = async (sessionId: string, isCurrent: () => boolean) => {
+  const openAcceptedCollab = async (result: MekaCollabRespondResult, isCurrent: () => boolean) => {
     if (!isCurrent()) return;
     const owner = getDataOwnerGeneration();
+    const current = () => isCurrent() && isDataOwnerGenerationCurrent(owner);
+    const { sessionId } = result;
+    const showJoinFailure = (error: unknown) => {
+      const bridge = window.electronAPI.mekaCollab;
+      const retry = bridge?.retryJoinSharedTask;
+      let retrying = false;
+      toast.error(collabText(collabShareErrorKey(error, 'join') ?? 'joinFailed'), retry ? { action: {
+        label: collabText('retryJoin'),
+        onClick: () => {
+          if (!current() || retrying) return;
+          retrying = true;
+          void retry(owner.generation, sessionId).then(next => openAcceptedCollab(next, current)).catch(cause => {
+            if (current()) showJoinFailure(cause);
+          });
+        },
+      } } : undefined);
+    };
+    if (result.joinStatus === 'join_failed') {
+      showJoinFailure(result.joinErrorCode);
+      return;
+    }
+    if (result.joinStatus === 'needs_direct_invite') {
+      toast.info(collabText('needsDirectInvite'), { duration: 8000 });
+      return;
+    }
+    if (result.joinStatus === 'joined') {
+      if (!result.sharedTaskId) {
+        showJoinFailure(result.joinErrorCode);
+        return;
+      }
+      const wasHidden = isCollabSessionHidden(sessionId);
+      notifySharedTaskMembershipChanged();
+      try {
+        const item = await window.electronAPI.sharedTask.account({
+          action: 'get', sharedTaskId: result.sharedTaskId,
+        }) as SharedTaskDetail;
+        if (!current()) return;
+        if (item.sharedTaskId !== result.sharedTaskId || (result.hostDeviceId && item.hostDeviceId !== result.hostDeviceId)) {
+          throw new Error('Shared task identity mismatch');
+        }
+        const peer = sharedTaskHostPeer(item.sharedTaskId, item.hostDeviceId);
+        if (!wasHidden && sessionId === item.sessionId && isCollabSessionHidden(item.sessionId)) return;
+        const refreshAfterUnhide = isCollabSessionHidden(item.sessionId);
+        unmarkCollabSessionHidden(item.sessionId);
+        rememberSharedTaskPeer(item.sessionId, peer);
+        clearSharedTaskPeerRemoteDisabled(peer);
+        bindSharedTaskPushOwner(peer, item.ownerAccountId);
+        if (refreshAfterUnhide) notifySharedTaskMembershipChanged();
+        const canOpen = () => current() && !isCollabSessionHidden(item.sessionId);
+        await window.electronAPI.deviceLink.openLink(peer);
+        if (!canOpen()) return;
+        const remoteSession = await window.electronAPI.deviceLink.invoke(peer, 'local-db:sessions:get', [item.sessionId]) as Session;
+        if (!canOpen()) return;
+        if (remoteSession?.id !== item.sessionId || remoteSession.status === 'deleted') throw new Error('Shared session unavailable');
+        remoteProjectsStore.setDeviceSessions(peer, item.title, [remoteSession]);
+        const route = await resolveSessionRoute(item.sessionId, remoteSession, { remote: true });
+        if (canOpen()) navigate(route);
+      } catch {
+        if (current()) toast.info(collabText('joinedOpenLater'), { duration: 8000 });
+      }
+      return;
+    }
     const session = await getLocalSession(sessionId, {
       dataOwnerId: owner.dataOwnerId,
       ownerGeneration: owner.generation,
     }).catch(() => null);
-    if (!isCurrent() || !isDataOwnerGenerationCurrent(owner)) return;
+    if (!current()) return;
     const route = session?.id === sessionId && session.status !== 'deleted'
       ? await resolveSessionRoute(sessionId, session).catch(() => null)
       : null;
-    if (!isCurrent() || !isDataOwnerGenerationCurrent(owner)) return;
+    if (!current()) return;
     if (route) navigate(route);
     else toast.success(t('sessionCollab.accepted', {
       defaultValue: i18n.language.startsWith('zh')
@@ -2430,7 +2496,7 @@ export function MainLayout() {
     // peek 可见期强制展开语义:抽屉里要呈现完整展开列表(ExpandedView)。
     <SessionCollabHostProvider availability={collabAvailability} showInbox={!legalTermsGateBlocking} onJoined={openAcceptedCollab}
       activeSessionId={collabActionTarget?.sessionId ?? taskRightSidebarSessionId}
-      viewerEmail={authUser?.email}
+      viewerEmail={authUser?.email ?? undefined}
       onAccessEnded={(_sessionId, reason) => {
         toast.info(collabText(reason === 'off' ? 'accessEnded' : 'left'));
         navigate('/cc-agent', { replace: true });

@@ -1,9 +1,10 @@
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MEKA_COLLAB_IPC as channels } from '../../../shared/mekaCollabIpc.js';
+import { createIpcError } from '../../../shared/ipc-errors.js';
 import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace.js';
 import type { AuthState } from '../../authManager.js';
-import { registerMekaPsbCollabIpc, type MekaPsbCollabIpcPorts } from '../mekaPsbCollabIpc.js';
+import { registerMekaPsbCollabIpc, type MekaPsbCollabIpcPorts, type MekaPsbSharedTaskBridge } from '../mekaPsbCollabIpc.js';
 
 const origin = 'https://psb.example.invalid';
 const invite = { id: 'invite', sessionId: 'task', inviterId: 2, userId: 1, status: 'pending' };
@@ -20,7 +21,8 @@ const localInfo = (psbSessionId: string) => ({ psbSessionId, isLocalNative: true
 const uninitialized = () => Response.json({ error: { details: { code: 'COLLAB_SESSION_UNINITIALIZED' } } }, { status: 404 });
 
 function fixture(handler?: typeof fetch, resolveLocalSessionInfo: MekaPsbCollabIpcPorts['resolveLocalSessionInfo'] =
-  async id => remoteInfo(id), stream?: typeof fetch, findLocalSessionIds?: MekaPsbCollabIpcPorts['findLocalSessionIds']) {
+  async id => remoteInfo(id), stream?: typeof fetch, findLocalSessionIds?: MekaPsbCollabIpcPorts['findLocalSessionIds'],
+  sharedTaskBridge?: MekaPsbSharedTaskBridge) {
   vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
   vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main');
   const frame = { url: 'http://localhost:5173/index.html', parent: null, send: vi.fn() };
@@ -64,7 +66,7 @@ function fixture(handler?: typeof fetch, resolveLocalSessionInfo: MekaPsbCollabI
     getPsbOrigin: () => origin,
     isOwnerTransitioning: () => locked,
     subscribeScopeChange: fn => { listeners.add(fn); return () => { listeners.delete(fn); }; },
-    resolveLocalSessionInfo, readDiscussionState, syncLocalAccessMode, findLocalSessionIds,
+    resolveLocalSessionInfo, readDiscussionState, syncLocalAccessMode, findLocalSessionIds, sharedTaskBridge,
     tokens: { getToken: async () => 'fixture-jwt', invalidate() {} }, fetch,
   });
   stopAll.push(stop);
@@ -96,9 +98,158 @@ it('projects the PSB API into the renderer collaboration and inbox contracts', a
   const invites = [{ id: 'invite', inviterName: 'Lin', sessionTitle: 'task' }];
   await expect(test.call(channels.listPendingInvites)).resolves.toEqual(invites);
   expect(test.frame.send).toHaveBeenCalledWith(channels.pendingInvitesUpdated, { dataOwnerId: 'owner-1', ownerGeneration: 1, invites });
-  await expect(test.call(channels.respondInvite, 'invite', 'accept')).resolves.toEqual({ sessionId: 'task' });
+  await expect(test.call(channels.respondInvite, 'invite', 'accept')).resolves.toEqual({ sessionId: 'task', joinStatus: 'local_only' });
   await expect(test.call(channels.respondInvite, 'invite', 'decline')).resolves.toBeNull();
-  await expect(test.call(channels.joinLink, 'fixture')).resolves.toEqual({ sessionId: 'task' });
+  await expect(test.call(channels.joinLink, 'fixture')).resolves.toEqual({ sessionId: 'task', joinStatus: 'local_only' });
+});
+
+function sharedTaskFixture(): { [K in keyof MekaPsbSharedTaskBridge]: ReturnType<typeof vi.fn<MekaPsbSharedTaskBridge[K]>> } {
+  const joined = { sharedTaskId: 'shared', memberId: 'member', hostDeviceId: 'host' };
+  return {
+    prepareInvitations: vi.fn<MekaPsbSharedTaskBridge['prepareInvitations']>(async (_id, ids) => ({
+      sharedTaskId: 'shared', invitations: Object.fromEntries(ids.map(id => [id, `ticket-${id}`])),
+    })),
+    ensureSharedTaskOpen: vi.fn<MekaPsbSharedTaskBridge['ensureSharedTaskOpen']>(async () => 'shared'),
+    joinInvitation: vi.fn<MekaPsbSharedTaskBridge['joinInvitation']>(async () => joined),
+    removeMember: vi.fn<MekaPsbSharedTaskBridge['removeMember']>(async () => {}),
+    leaveSharedTask: vi.fn<MekaPsbSharedTaskBridge['leaveSharedTask']>(async () => {}),
+    resolveJoinedSharedTask: vi.fn<MekaPsbSharedTaskBridge['resolveJoinedSharedTask']>(async () => null),
+    findJoinedSharedTaskSessionIds: vi.fn<MekaPsbSharedTaskBridge['findJoinedSharedTaskSessionIds']>(async () => []),
+    readRemoteDiscussionState: vi.fn<MekaPsbSharedTaskBridge['readRemoteDiscussionState']>(async () => ({ mode: 'group', executorRoleName: 'Remote AI' })),
+  };
+}
+
+it('uses a host ticket per invited person and fails before PSB mutations if the relay is unavailable', async () => {
+  const bridge = sharedTaskFixture();
+  const test = fixture(undefined, async id => localInfo(id), undefined, undefined, bridge);
+  bridge.prepareInvitations.mockRejectedValueOnce(createIpcError('SHARED_TASK_GUEST_LIMIT', 'private ticket detail'));
+  await expect(test.call(channels.invite, 'task', ['2'], { enableAccessMode: 'free' }))
+    .rejects.toThrow(/^\[SHARED_TASK_GUEST_LIMIT\] PSB_COLLAB_SHARED_TASK_OPERATION_FAILED$/);
+  bridge.ensureSharedTaskOpen.mockRejectedValueOnce(createIpcError('DEVICE_LINK_NOT_CONNECTED', 'private detail'));
+  await expect(test.call(channels.setInviteLink, 'task', true)).rejects.toMatchObject({ code: 'DEVICE_LINK_NOT_CONNECTED' });
+  expect(test.fetch.mock.calls.filter(([url]) => String(url).includes('/sessions/'))).toHaveLength(0);
+  await test.call(channels.invite, 'task', ['2', '2']);
+  expect(bridge.prepareInvitations).toHaveBeenLastCalledWith('task', [2], expect.any(Function));
+  expect(test.fetch).toHaveBeenCalledWith(new URL(origin + '/api/collab/sessions/task/invites'), expect.objectContaining({
+    body: '{"userIds":[2],"sharedTaskId":"shared","sharedTaskInvitations":{"2":"ticket-2"},"sessionTitle":"Local title"}',
+  }));
+  await test.call(channels.setInviteLink, 'task', true);
+  expect(test.fetch).toHaveBeenCalledWith(new URL(origin + '/api/collab/sessions/task/invite-link'), expect.objectContaining({
+    body: '{"linkJoinEnabled":true,"sharedTaskId":"shared"}',
+  }));
+});
+
+function acceptWithTicket(bridge: MekaPsbSharedTaskBridge) {
+  return fixture(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/pending')) return Response.json({ data: [] });
+    if (path.endsWith('/respond')) return Response.json({ data: { ...invite, status: 'accepted',
+      sharedTaskId: 'shared', sharedTaskInvitation: 'private-fixture-ticket' } });
+    if (path.endsWith('/shared-task-member')) return new Response(null, { status: 503 });
+    throw new Error('Unexpected PSB request');
+  }, undefined, undefined, undefined, bridge);
+}
+
+it('retries an accepted ticket in Main, clears it on success and tolerates a failed PSB member writeback', async () => {
+  const bridge = sharedTaskFixture();
+  bridge.joinInvitation.mockRejectedValueOnce(createIpcError('DEVICE_LINK_NOT_CONNECTED', 'private-fixture-ticket'));
+  const test = acceptWithTicket(bridge);
+  await expect(test.call(channels.respondInvite, 'invite', 'accept')).resolves.toEqual({
+    sessionId: 'task', sharedTaskId: 'shared', joinStatus: 'join_failed', joinErrorCode: 'DEVICE_LINK_NOT_CONNECTED',
+  });
+  await expect(test.call(channels.retryJoinSharedTask, 'task')).resolves.toEqual({
+    sessionId: 'task', sharedTaskId: 'shared', hostDeviceId: 'host', joinStatus: 'joined',
+  });
+  expect(bridge.joinInvitation).toHaveBeenLastCalledWith('private-fixture-ticket', expect.any(Function));
+  expect(test.fetch).toHaveBeenCalledWith(new URL(origin + '/api/collab/sessions/task/shared-task-member'), expect.objectContaining({
+    body: '{"sharedTaskId":"shared","memberId":"member"}',
+  }));
+  await expect(test.call(channels.retryJoinSharedTask, 'task')).resolves.toEqual({
+    sessionId: 'task', joinStatus: 'join_failed', joinErrorCode: 'INVITATION_EXPIRED',
+  });
+  expect(bridge.joinInvitation).toHaveBeenCalledTimes(2);
+});
+
+it('reports self ownership without sending a member receipt', async () => {
+  const bridge = sharedTaskFixture();
+  bridge.joinInvitation.mockResolvedValueOnce({ selfOwner: true });
+  const test = acceptWithTicket(bridge);
+  await expect(test.call(channels.respondInvite, 'invite', 'accept')).resolves.toEqual({ sessionId: 'task', joinStatus: 'self_owner' });
+  expect(test.fetch.mock.calls.some(([url]) => String(url).endsWith('/shared-task-member'))).toBe(false);
+});
+
+it('forwards the PSB removal receipt to Device Link and tolerates an already absent member', async () => {
+  const bridge = sharedTaskFixture();
+  bridge.removeMember.mockRejectedValueOnce(createIpcError('NOT_FOUND', 'Already gone'));
+  const test = fixture(async url => String(url).endsWith('/pending') ? Response.json({ data: [] }) :
+    Response.json({ data: { sessionId: 'task', personId: 2, sharedTaskId: 'shared', sharedTaskMemberId: 'member' } }),
+  async id => localInfo(id), undefined, undefined, bridge);
+  await expect(test.call(channels.removeCollaborator, 'task', '2')).resolves.toBeUndefined();
+  expect(bridge.removeMember).toHaveBeenCalledExactlyOnceWith('shared', 'member', expect.any(Function));
+});
+
+it.each(['expired', 'owner', 'lock'] as const)('erases cached tickets when %s', async reason => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const bridge = sharedTaskFixture();
+  bridge.joinInvitation.mockRejectedValueOnce(new Error('private-fixture-ticket'));
+  const test = acceptWithTicket(bridge);
+  await expect(test.call(channels.respondInvite, 'invite', 'accept')).resolves.toMatchObject({ joinStatus: 'join_failed' });
+  if (reason === 'expired') await vi.advanceTimersByTimeAsync(300_000);
+  if (reason === 'owner') test.switchOwner();
+  if (reason === 'lock') { test.setLocked(true); test.setLocked(false); }
+  await expect(test.call(channels.retryJoinSharedTask, 'task')).resolves.toMatchObject({ joinErrorCode: 'INVITATION_EXPIRED' });
+  expect(bridge.joinInvitation).toHaveBeenCalledTimes(1);
+});
+
+it('distinguishes a shared-task link without a direct ticket from an already local task', async () => {
+  let present = false;
+  const test = fixture(async url => String(url).endsWith('/pending') ? Response.json({ data: [] })
+    : Response.json({ data: { sessionId: 'task', userId: 1, sharedTaskId: 'shared' } }), async id => {
+    if (!present) throw createIpcError('NOT_FOUND', 'Not found');
+    return localInfo(id);
+  });
+  await expect(test.call(channels.joinLink, 'fixture')).resolves.toEqual({ sessionId: 'task', joinStatus: 'needs_direct_invite' });
+  present = true;
+  await expect(test.call(channels.joinLink, 'fixture')).resolves.toEqual({ sessionId: 'task', joinStatus: 'local_only' });
+});
+
+it('uses a joined guest binding for PSB, remote discussion and leave without writing a local mirror', async () => {
+  const bridge = sharedTaskFixture();
+  const joined = { sessionId: 'task', sharedTaskId: 'shared', hostDeviceId: 'host', title: 'Task' };
+  bridge.resolveJoinedSharedTask.mockResolvedValue(joined);
+  bridge.leaveSharedTask.mockRejectedValueOnce(createIpcError('NOT_FOUND', 'Already left'));
+  const test = fixture(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/pending')) return Response.json({ data: [] });
+    if (path.endsWith('/people')) return Response.json({ data: { items: [] } });
+    if (path.endsWith('/leave')) return Response.json({ data: { sessionId: 'task' } });
+    if (path.endsWith('/summary')) return Response.json({ data: { items: { task: { accessMode: 'free', memberCount: 2 } } } });
+    expect(path).toBe('/api/collab/sessions/task');
+    return Response.json({ data: { sessionId: 'task', accessMode: 'free', isOwner: false, collaborators: [2], linkJoinEnabled: false } });
+  }, async () => { throw createIpcError('NOT_FOUND', 'No native row'); }, undefined, undefined, bridge);
+  await expect(test.call(channels.getSession, 'guest')).resolves.toMatchObject({ mode: 'group', aiRoleName: 'Remote AI', isOwner: false });
+  expect(bridge.readRemoteDiscussionState).toHaveBeenCalledWith('shared', 'host', 'task', expect.any(Function));
+  await expect(test.call(channels.getSessionsSummary, ['guest'])).resolves.toEqual({ guest: { accessMode: 'free', memberCount: 2 } });
+  await test.call(channels.leaveSession, 'guest');
+  expect(bridge.leaveSharedTask).toHaveBeenCalledWith('shared', expect.any(Function));
+  expect(test.syncLocalAccessMode).not.toHaveBeenCalled();
+  expect(test.frame.send).toHaveBeenCalledWith(channels.sessionUpdated, expect.objectContaining({ sessionId: 'guest', reason: 'left' }));
+});
+
+it('projects PSB events to a joined guest without modifying discussion settings', async () => {
+  const bridge = sharedTaskFixture();
+  bridge.findJoinedSharedTaskSessionIds.mockResolvedValue(['guest']);
+  bridge.resolveJoinedSharedTask.mockImplementation(async id => id === 'guest'
+    ? { sessionId: 'task', sharedTaskId: 'shared', hostDeviceId: 'host', title: 'Task' } : null);
+  const stream = vi.fn<typeof fetch>().mockImplementationOnce(async () => new Response(
+    'event: session.access_changed\ndata: {"sessionId":"task","accessMode":"off","memberCount":1}\n\n',
+    { headers: { 'Content-Type': 'text/event-stream' } },
+  ));
+  const test = fixture(undefined, async () => { throw createIpcError('NOT_FOUND', 'No native row'); }, stream, async () => [], bridge);
+  await vi.waitFor(() => expect(test.frame.send).toHaveBeenCalledWith(channels.sessionUpdated, expect.objectContaining({
+    sessionId: 'guest', reason: 'access_changed', accessMode: 'off', ownerGeneration: 1,
+  })));
+  expect(test.syncLocalAccessMode).not.toHaveBeenCalled();
 });
 
 it.each([true, false])('projects a native uninitialized session without mutating PSB (typed 404=%s)', async typed => {

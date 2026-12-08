@@ -1,15 +1,25 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { URL as FileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { useContext } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { ScriptTarget, transpileModule } from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import type { MekaCollabPendingInvites, MekaCollabSessionUpdatedEvent } from '../../../../shared/mekaCollabIpc';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { isCollabSessionHidden, isSharedTaskPeerRemoteDisabledCoolingDown, recordSharedTaskPeerRemoteDisabled } from '@/features/device-link/sharedTaskVisibilityState';
+import type { Session } from '@/lib/ccAgent.types';
+import type { MekaCollabPendingInvites, MekaCollabRespondResult, MekaCollabSessionUpdatedEvent } from '../../../../shared/mekaCollabIpc';
 import type { DataOwnerPushStamp } from '../../../../shared/dataOwnerPush';
 import type { SessionDiscussionState } from '../../../../shared/sessionDiscussionMode';
 import { SessionCollabClientContext, type SessionCollabClient, type SessionCollabState } from '../sessionCollab';
-import { SessionCollabHostProvider, useSessionCollabAccess, useSessionCollabAvailability } from '../SessionCollabHostProvider';
+import { SessionCollabDiscussionContext, SessionCollabHostProvider, useSessionCollabAccess, useSessionCollabAvailability } from '../SessionCollabHostProvider';
 import { SessionCollabSettingsMenu } from '../SessionCollabSettingsMenu';
 import { SessionCollabHeaderActions } from '../SessionCollabHeaderActions';
+import { SessionCollabInviteModal } from '../SessionCollabInviteModal';
+import { collabShareErrorKey } from '../useCollabText';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -47,7 +57,7 @@ function setup() {
       return () => { updates.delete(receive); };
     },
     listPendingInvites: vi.fn<(generation: number) => Promise<readonly typeof invite[]>>(async () => []),
-    respondInvite: vi.fn<() => Promise<{ sessionId: string }>>(async () => ({ sessionId: 'psb-session' })),
+    respondInvite: vi.fn<() => Promise<{ sessionId: string } | MekaCollabRespondResult>>(async () => ({ sessionId: 'psb-session' })),
     onPendingInvitesUpdated: vi.fn((callback: (value: MekaCollabPendingInvites) => void) => {
       listeners.add(callback);
       return () => { listeners.delete(callback); };
@@ -64,11 +74,12 @@ function setup() {
     modeUpdates.add(receive);
     return () => { modeUpdates.delete(receive); };
   });
-  const onJoined = vi.fn<(sessionId: string, isCurrent: () => boolean) => void | Promise<void>>();
+  const onJoined = vi.fn<(result: MekaCollabRespondResult, isCurrent: () => boolean) => void | Promise<void>>();
   const onAccessEnded = vi.fn();
-  const context = { client: null as SessionCollabClient | null };
+  const context = { client: null as SessionCollabClient | null, mode: null as React.ContextType<typeof SessionCollabDiscussionContext> };
   function ReadClient({ settings }: { settings: boolean }) {
     context.client = useContext(SessionCollabClientContext);
+    context.mode = useContext(SessionCollabDiscussionContext);
     return settings && context.client ? <SessionCollabSettingsMenu client={context.client} sessionId="task" /> : null;
   }
   function Access({ id }: { id: string }) {
@@ -83,8 +94,9 @@ function setup() {
     </SessionCollabHostProvider>;
   }
   setDataOwnerGeneration('initial-owner', 4);
-  vi.stubGlobal('electronAPI', { mekaCollab: bridge, sessionDiscussion: { getMode, setMode, onModeChanged } });
-  return { bridge, getMode, setMode, onModeChanged, onJoined, onAccessEnded, context,
+  const deviceLink = { invoke: vi.fn(), closeLink: vi.fn(async (_peer: string) => undefined) };
+  vi.stubGlobal('electronAPI', { mekaCollab: bridge, sessionDiscussion: { getMode, setMode, onModeChanged }, deviceLink });
+  return { bridge, deviceLink, getMode, setMode, onModeChanged, onJoined, onAccessEnded, context,
     pushSession: (event: MekaCollabSessionUpdatedEvent, stamp = currentStamp) =>
       act(() => { for (const update of updates) update({ ...event, ...stamp }); }),
     pushMode: (event: DiscussionPush, stamp = currentStamp) => act(() => { for (const update of modeUpdates) update(event, stamp); }),
@@ -97,7 +109,7 @@ function setup() {
   };
 }
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); setDataOwnerGeneration(null, 0); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); setDataOwnerGeneration(null, 0); });
 
 it('provides owner-scoped collaboration and preserves the PSB snapshot for the combined client', async () => {
   const f = setup();
@@ -210,7 +222,7 @@ it('shows the mode capsule and offers a collaborator’s own leave action withou
   fireEvent.click(screen.getByRole('button', { name: 'Participants (2)' }));
   expect(await screen.findByText('Owner')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Lin' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Lee' }));
+  expect(screen.queryByRole('button', { name: 'Lee' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Leave collaboration' }));
   await waitFor(() => expect(f.bridge.leaveSession).toHaveBeenCalledExactlyOnceWith(4, 'task'));
   expect(f.bridge.removeCollaborator).not.toHaveBeenCalled();
@@ -237,11 +249,168 @@ it('rehydrates the inbox and hands over an accepted session only after the host 
   f.mount();
   expect(await screen.findByText('Lin invited you to collaborate')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Join session' }));
-  await waitFor(() => expect(f.onJoined).toHaveBeenCalledWith('psb-session', expect.any(Function)));
+  await waitFor(() => expect(f.onJoined).toHaveBeenCalledWith(
+    { sessionId: 'psb-session', joinStatus: 'local_only' }, expect.any(Function),
+  ));
   expect(f.bridge.respondInvite).toHaveBeenCalledWith(4, 'i1', 'accept');
   await waitFor(() => expect(screen.queryByText('Game review')).toBeNull());
   f.push({ dataOwnerId: 'initial-owner', ownerGeneration: 4, invites: [invite] });
   expect(screen.queryByText('Game review')).toBeNull();
+});
+
+it('passes the full joined SharedTask receipt to the navigation handler', async () => {
+  const f = setup();
+  const receipt = { sessionId: 'psb-session', sharedTaskId: 'share', hostDeviceId: 'desktop', joinStatus: 'joined' } as const;
+  f.bridge.listPendingInvites.mockResolvedValueOnce([invite]);
+  f.bridge.respondInvite.mockResolvedValueOnce(receipt);
+  f.mount();
+  fireEvent.click(await screen.findByRole('button', { name: 'Join session' }));
+  await waitFor(() => expect(f.onJoined).toHaveBeenCalledExactlyOnceWith(receipt, expect.any(Function)));
+});
+
+it('routes shared guest mode changes through Device Link and retains exclusive host control', async () => {
+  const f = setup();
+  const peer = sharedTaskHostPeer('share', 'desktop');
+  vi.spyOn(remoteProjectsStore, 'getVisibleMergedRemoteSessions').mockReturnValue([
+    { id: 'guest-task', deviceLinkDeviceId: peer } as Session,
+  ]);
+  f.deviceLink.invoke.mockResolvedValue({ mode: 'group', executorRoleName: 'AI', accessMode: 'free' });
+  f.mount(false, false);
+  await waitFor(() => expect(f.context.mode).not.toBeNull());
+  await expect(f.context.mode!.getMode('guest-task')).resolves.toEqual({ mode: 'group', aiRoleName: 'AI' });
+  await expect(f.context.mode!.setMode('guest-task', 'group')).resolves.toEqual({ mode: 'group', aiRoleName: 'AI' });
+  expect(f.deviceLink.invoke).toHaveBeenNthCalledWith(1, peer, 'maker:discussion:get-mode', ['guest-task']);
+  expect(f.deviceLink.invoke).toHaveBeenNthCalledWith(2, peer, 'maker:discussion:set-mode', ['guest-task', 'group']);
+  expect(f.setMode).not.toHaveBeenCalled();
+  f.pushSession({ sessionId: 'guest-task', reason: 'access_changed', accessMode: 'exclusive' });
+  await expect(f.context.mode!.setMode('guest-task', 'agent')).rejects.toThrow('COLLAB_EXCLUSIVE_OWNER_ONLY');
+  expect(f.deviceLink.invoke).toHaveBeenCalledTimes(2);
+});
+
+it.each(['push', 'request'])('hides a paused shared task, clears its cooldown on reopen, and detaches after a leave %s', async source => {
+  const f = setup();
+  const id = 'shared-task';
+  const peer = sharedTaskHostPeer('share', 'desktop');
+  const visible = vi.spyOn(remoteProjectsStore, 'getVisibleMergedRemoteSessions').mockReturnValue([
+    { id, deviceLinkDeviceId: peer } as Session,
+  ]);
+  const remove = vi.spyOn(remoteProjectsStore, 'removeDevice').mockImplementation(() => { visible.mockReturnValue([]); });
+  const membership = vi.fn();
+  window.addEventListener('cindy:shared-task-membership-changed', membership);
+  try {
+    f.mount(false, false, id);
+    await waitFor(() => expect(f.context.client).not.toBeNull());
+    f.pushSession({ sessionId: id, reason: 'access_changed', accessMode: 'off' });
+    expect(isCollabSessionHidden(id)).toBe(true);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(peer);
+    expect(f.deviceLink.closeLink).toHaveBeenCalledExactlyOnceWith(peer);
+    expect(f.onAccessEnded).toHaveBeenCalledExactlyOnceWith(id, 'off');
+    expect(membership).toHaveBeenCalledTimes(1);
+    recordSharedTaskPeerRemoteDisabled(peer);
+    expect(isSharedTaskPeerRemoteDisabledCoolingDown(peer)).toBe(true);
+    await act(async () => { f.pushSession({ sessionId: id, reason: 'access_changed', accessMode: 'free' }); });
+    expect(isCollabSessionHidden(id)).toBe(false);
+    expect(isSharedTaskPeerRemoteDisabledCoolingDown(peer)).toBe(false);
+    expect(membership).toHaveBeenCalledTimes(2);
+    if (source === 'push') {
+      f.pushSession({ sessionId: id, reason: 'left' });
+      expect(f.onAccessEnded).toHaveBeenLastCalledWith(id, 'left');
+    } else {
+      await act(async () => { await f.context.client!.leaveSession!(id); });
+      expect(f.bridge.leaveSession).toHaveBeenCalledWith(4, id);
+    }
+    expect(f.deviceLink.closeLink).toHaveBeenLastCalledWith(peer);
+    expect(f.deviceLink.closeLink).toHaveBeenCalledTimes(2);
+    expect(membership).toHaveBeenCalledTimes(3);
+  } finally {
+    window.removeEventListener('cindy:shared-task-membership-changed', membership);
+  }
+});
+
+it.each([
+  ['DEVICE_LINK_NOT_CONNECTED', /This device is offline from the relay/],
+  ['SHARED_TASK_GUEST_LIMIT', /reached its collaborator limit/],
+  ['SHARED_TASK_HOST_LIMIT', /limit for sessions you can share/],
+  ['SHARED_TASK_JOIN_LIMIT', /limit for sessions you can join/],
+  ['UNSUPPORTED_CAPABILITY', /Update Cindy/],
+  ['UNKNOWN', /Could not complete the request/],
+])('shows the invitation failure for %s', async (code, message) => {
+  const f = setup();
+  f.bridge.getSession.mockResolvedValue({ ...state, members: [], isOwner: true });
+  f.bridge.invite.mockRejectedValue(new Error(`Error invoking remote method 'meka-collab:invite': Error: [${code}] rejected`));
+  f.mount(false);
+  await waitFor(() => expect(f.context.client).not.toBeNull());
+  render(<SessionCollabInviteModal client={f.context.client} sessionId="task" onClose={vi.fn()} />);
+  const person = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Lin' });
+  await waitFor(() => expect(person.disabled).toBe(false));
+  fireEvent.click(person);
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitations (1)' }));
+  expect((await screen.findByRole('alert')).textContent).toMatch(message);
+});
+
+function acceptedInviteNavigation() {
+  // Run the layout callback with its IPC and routing ports, without mounting the workspace shell.
+  const layout = readFileSync(new FileURL('../../../components/layout/MainLayout.tsx', import.meta.url), 'utf8');
+  const callbackStart = layout.indexOf('  const openAcceptedCollab =');
+  const callbackEnd = layout.indexOf('  // 礼品卡链接', callbackStart);
+  const callback = transpileModule(`${layout.slice(callbackStart, callbackEnd)}\nopenAcceptedCollab;`, {
+    compilerOptions: { target: ScriptTarget.ES2022 },
+  }).outputText;
+  const item = { sharedTaskId: 'share', sessionId: 'host-session', hostDeviceId: 'desktop', title: 'Review', ownerAccountId: 'creator' };
+  const session = { id: item.sessionId, status: 'active' };
+  const joined = { sessionId: 'psb-session', sharedTaskId: item.sharedTaskId, hostDeviceId: item.hostDeviceId, joinStatus: 'joined' } as const;
+  const account = vi.fn(async () => item);
+  const openLink = vi.fn(async () => undefined);
+  const invoke = vi.fn(async () => session);
+  const retryJoinSharedTask = vi.fn(async () => joined);
+  const notifySharedTaskMembershipChanged = vi.fn();
+  const bindSharedTaskPushOwner = vi.fn();
+  const setDeviceSessions = vi.fn();
+  const getLocalSession = vi.fn(async () => null);
+  const resolveSessionRoute = vi.fn(async () => '/cc-agent/host-session');
+  const navigate = vi.fn();
+  const toast = { info: vi.fn(), success: vi.fn(), error: vi.fn() };
+  const open: (result: MekaCollabRespondResult, isCurrent: () => boolean) => Promise<void> = runInNewContext(callback, {
+    getDataOwnerGeneration: () => ({ dataOwnerId: 'guest', generation: 4 }), isDataOwnerGenerationCurrent: () => true,
+    window: { electronAPI: { sharedTask: { account }, deviceLink: { openLink, invoke }, mekaCollab: { retryJoinSharedTask } } },
+    collabShareErrorKey, collabText: (key: string) => key, sharedTaskHostPeer, notifySharedTaskMembershipChanged,
+    isCollabSessionHidden: () => false, unmarkCollabSessionHidden: vi.fn(), rememberSharedTaskPeer: vi.fn(),
+    clearSharedTaskPeerRemoteDisabled: vi.fn(), bindSharedTaskPushOwner, remoteProjectsStore: { setDeviceSessions },
+    getLocalSession, resolveSessionRoute, navigate, toast,
+    t: (key: string) => key, i18n: { language: 'en' },
+  });
+  return { open, item, session, joined, account, openLink, invoke, retryJoinSharedTask, notifySharedTaskMembershipChanged,
+    bindSharedTaskPushOwner, setDeviceSessions, getLocalSession, resolveSessionRoute, navigate, toast };
+}
+
+it('connects an accepted invite by SharedTask ID and navigates using the remote session', async () => {
+  const f = acceptedInviteNavigation();
+  const peer = sharedTaskHostPeer(f.item.sharedTaskId, f.item.hostDeviceId);
+  await f.open(f.joined, () => true);
+  expect(f.notifySharedTaskMembershipChanged).toHaveBeenCalledOnce();
+  expect(f.account).toHaveBeenCalledExactlyOnceWith({ action: 'get', sharedTaskId: f.item.sharedTaskId });
+  expect(f.bindSharedTaskPushOwner).toHaveBeenCalledExactlyOnceWith(peer, f.item.ownerAccountId);
+  expect(f.openLink).toHaveBeenCalledExactlyOnceWith(peer);
+  expect(f.invoke).toHaveBeenCalledExactlyOnceWith(peer, 'local-db:sessions:get', [f.item.sessionId]);
+  expect(f.setDeviceSessions).toHaveBeenCalledExactlyOnceWith(peer, f.item.title, [f.session]);
+  expect(f.resolveSessionRoute).toHaveBeenCalledExactlyOnceWith(f.item.sessionId, f.session, { remote: true });
+  expect(f.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/host-session');
+  expect(f.getLocalSession).not.toHaveBeenCalled();
+});
+
+it('retries a failed join and handles an offline remote read without navigating', async () => {
+  const f = acceptedInviteNavigation();
+  const result = { sessionId: f.joined.sessionId, joinStatus: 'join_failed', joinErrorCode: 'DEVICE_LINK_NOT_CONNECTED' } as const;
+  await f.open(result, () => true);
+  const [message, { action }] = f.toast.error.mock.calls[0];
+  expect(message).toBe('joinOffline');
+  expect(action.label).toBe('retryJoin');
+  f.openLink.mockRejectedValueOnce(new Error('Offline'));
+  action.onClick();
+  await waitFor(() => expect(f.toast.info).toHaveBeenCalledWith('joinedOpenLater', expect.any(Object)));
+  expect(f.retryJoinSharedTask).toHaveBeenCalledExactlyOnceWith(4, result.sessionId);
+  expect(f.notifySharedTaskMembershipChanged).toHaveBeenCalledOnce();
+  expect(f.navigate).not.toHaveBeenCalled();
 });
 
 it('filters stale pushes and discards a previous account’s pending invite responses', async () => {

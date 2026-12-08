@@ -881,6 +881,7 @@ import {
   notifyRemoteDesktopEnabledChanged,
   notifyRemoteDesktopSessionChanged,
   remoteBackgroundInvoke,
+  remoteInvoke,
   revokeController,
 } from './device-link';
 import { findReceivedShare, getReceivedShares } from './device-link/providerShareGuest.js';
@@ -894,7 +895,9 @@ import {
 } from './remote-daemon-bridge/index.desktop.js';
 import { createViewerUpgradeResumeAttempt } from './remote-daemon-bridge/viewerUpgradeResume.js';
 import { configureSharedImageAccess } from './cindy-media/sharedImageCatalog.js';
-import { closeSharedTasksBeforeLogout } from './device-link/sharedTaskRuntime.js';
+import { closeSharedTasksBeforeLogout, requireSharedTaskHost } from './device-link/sharedTaskRuntime.js';
+import { forgetSharedTaskList, runWithSharedTaskCallerGuard, sharedTaskApi } from './device-link/sharedTaskApi.js';
+import { createSharedTaskCollabBridge } from './device-link/sharedTaskCollabBridge.js';
 import { closeSharedTasksBeforeAccountHandover } from './device-link/sharedTaskAccountBoundary.js';
 import { registerSharedTaskIpc } from './device-link/sharedTaskIpc.js';
 import { getDeviceLinkInvokeContext } from './device-link/invoke-context.js';
@@ -8861,7 +8864,53 @@ const registerIpcHandlers = () => {
         }
         return !isCollabScreenLocked();
       });
+      const sharedTaskBridge = createSharedTaskCollabBridge({
+        waitForRelay: waitForSharedTaskRelay,
+        relayOnline: isSharedTaskRelayOnline,
+        available: isSharedTaskAvailable,
+        host: requireSharedTaskHost,
+        api: sharedTaskApi,
+        forgetSharedTaskList,
+        getCurrentUserId: authManager.getCurrentUserId,
+        getDisplayName: () => {
+          const user = authManager.getAuthState().user;
+          return user?.name || user?.email;
+        },
+        runScoped: runWithSharedTaskCallerGuard,
+        invoke: (peer, channel, args, preSend) => remoteInvoke(peer, channel, args, {
+          preSend, noResultCache: true, diagnosticSource: 'main',
+        }),
+      });
+      async function readLocalCollabSession(sessionId: string, assertCurrent: () => void) {
+        assertCurrent();
+        const db = getCurrentDbClientSnapshot();
+        if (!db) throwIpcError('PRECONDITION_FAILED', 'Collaboration database is unavailable');
+        const row = await getSessionRowSnapshotStrict(sessionId);
+        assertCurrent();
+        if (getCurrentDbClientSnapshot() !== db) throwIpcError('PRECONDITION_FAILED', 'Collaboration account changed');
+        return { db, row };
+      }
+      async function resolveLocalCollabSessionInfo(localSessionId: string, assertCurrent: () => void) {
+        const { db, row } = await readLocalCollabSession(localSessionId, assertCurrent);
+        if (!row) {
+          const joined = await sharedTaskBridge.resolveJoinedSharedTask(localSessionId, assertCurrent);
+          assertCurrent();
+          if (getCurrentDbClientSnapshot() !== db) throwIpcError('PRECONDITION_FAILED', 'Collaboration account changed');
+          if (!joined) throwIpcError('NOT_FOUND', 'Session unavailable');
+          return {
+            psbSessionId: localSessionId, isLocalNative: false, isRemoteSharedTask: true as const,
+            sharedTaskId: joined.sharedTaskId, sharedTaskHostDeviceId: joined.hostDeviceId, title: joined.title,
+          };
+        }
+        if (row.status === 'deleted') throwIpcError('NOT_FOUND', 'Session unavailable');
+        const psbSessionId = parsePsbRemoteHostId(row.remoteHostId) ?? localSessionId;
+        const isLocalNative = row.remoteHostId == null
+          && !localSessionId.startsWith('psb:') && !getDeviceLinkInvokeContext()?.sharedTask;
+        const title = row.title?.trim().slice(0, 200);
+        return { psbSessionId, isLocalNative, ...(title ? { title } : {}) };
+      }
       const disposeCollabIpc = registerMekaPsbCollabIpc({
+        sharedTaskBridge,
         ipc: {
           handle(channel, handler) {
             ipcMain.handle(channel, (event, ...args) => collabEvent.run(event, () => handler(event, ...args)));
@@ -8883,22 +8932,13 @@ const registerIpcHandlers = () => {
           collabScreenListeners.add(listener);
           return () => { offAuth(); offSession(); collabScreenListeners.delete(listener); };
         },
-        async resolveLocalSessionInfo(localSessionId, assertCurrent) {
-          assertCurrent();
-          const db = getCurrentDbClientSnapshot();
-          if (!db) throwIpcError('PRECONDITION_FAILED', 'Collaboration database is unavailable');
-          const row = await getSessionRowSnapshotStrict(localSessionId);
-          assertCurrent();
-          if (getCurrentDbClientSnapshot() !== db) throwIpcError('PRECONDITION_FAILED', 'Collaboration account changed');
-          if (!row || row.status === 'deleted') throwIpcError('NOT_FOUND', 'Session unavailable');
-          const psbSessionId = parsePsbRemoteHostId(row.remoteHostId) ?? localSessionId;
-          const isLocalNative = row.remoteHostId == null
-            && !localSessionId.startsWith('psb:') && !getDeviceLinkInvokeContext()?.sharedTask;
-          const title = row.title?.trim().slice(0, 200);
-          return { psbSessionId, isLocalNative, ...(title ? { title } : {}) };
-        },
+        resolveLocalSessionInfo: resolveLocalCollabSessionInfo,
         async readDiscussionState(sessionId, assertCurrent) {
           assertCurrent();
+          const info = await resolveLocalCollabSessionInfo(sessionId, assertCurrent);
+          if (info.isRemoteSharedTask) {
+            return sharedTaskBridge.readRemoteDiscussionState(info.sharedTaskId, info.sharedTaskHostDeviceId, sessionId, assertCurrent);
+          }
           const event = collabEvent.getStore();
           if (!event || !readDiscussionMode) throwIpcError('PRECONDITION_FAILED', 'Discussion state is unavailable');
           const state = await readDiscussionMode(event, sessionId) as SessionDiscussionState;
@@ -8915,10 +8955,16 @@ const registerIpcHandlers = () => {
           );
           assertCurrent();
           if (getCurrentDbClientSnapshot() !== db) throwIpcError('PRECONDITION_FAILED', 'Collaboration account changed');
-          return rows.map(row => row.id);
+          const joined = await sharedTaskBridge.findJoinedSharedTaskSessionIds(psbSessionId, assertCurrent);
+          assertCurrent();
+          if (getCurrentDbClientSnapshot() !== db) throwIpcError('PRECONDITION_FAILED', 'Collaboration account changed');
+          return [...new Set([...rows.map(row => row.id), ...joined])];
         },
         async syncLocalAccessMode(sessionId, mode, assertCurrent) {
           assertCurrent();
+          const { row } = await readLocalCollabSession(sessionId, assertCurrent);
+          // A joined share lives on its execution host, even while the relay directory is offline.
+          if (!row || row.status === 'deleted') return;
           if (!syncDiscussionAccessMode) throwIpcError('PRECONDITION_FAILED', 'Discussion access mode is unavailable');
           if (readSessionCollabAccessMode(ownerScopedUserDataPath(), sessionId) === mode) return;
           // This identity lives only in Main. The mirror cannot be written directly by a renderer.

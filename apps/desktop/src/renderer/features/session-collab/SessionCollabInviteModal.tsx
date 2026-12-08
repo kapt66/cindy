@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
 import { Switch } from '@/components/ui/switch';
 import { type CollabEnableOptions, type SessionCollabClient, useCollabAction, useCollabRead, useSessionCollabState } from './sessionCollab';
-import { useCollabText } from './useCollabText';
+import { collabShareErrorKey, useCollabText } from './useCollabText';
 
 export interface SessionCollabInviteModalProps {
   sessionId: string;
@@ -44,6 +44,7 @@ function InviteForm({ client, sessionId, onClose, action, readOnly = false }: Se
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
+  const [shareError, setShareError] = useState<ReturnType<typeof collabShareErrorKey>>();
   const [enableAccessMode, setEnableAccessMode] = useState<CollabEnableOptions['enableAccessMode']>('exclusive');
   const term = query.toLocaleLowerCase().trim();
   const results = directory.value?.filter(person => [person.name, person.email, ...(person.disciplines ?? [])]
@@ -52,10 +53,21 @@ function InviteForm({ client, sessionId, onClose, action, readOnly = false }: Se
   const off = state?.accessMode === 'off';
   const writable = !readOnly && !!state && state.isOwner !== false;
   const link = state?.inviteLinkEnabled ? state.inviteLink : null;
+  function runShareAction<T>(request: () => Promise<T>, success: (result: T) => void) {
+    return action.run(async () => {
+      setShareError(undefined);
+      try {
+        return await request();
+      } catch (error) {
+        setShareError(collabShareErrorKey(error, 'invite'));
+        throw error;
+      }
+    }, success);
+  }
   function setLink(enabled: boolean) {
     if (!writable || !state) return;
     setCopied(false);
-    void action.run(() => enabled && off ? client.setInviteLink(sessionId, enabled, { enableAccessMode }) : client.setInviteLink(sessionId, enabled),
+    void runShareAction(() => enabled && off ? client.setInviteLink(sessionId, enabled, { enableAccessMode }) : client.setInviteLink(sessionId, enabled),
       inviteLink => session.setValue({
         ...state,
         ...(enabled && state.collabState === 'uninitialized' ? { collabState: 'initialized' } : {}),
@@ -101,13 +113,16 @@ function InviteForm({ client, sessionId, onClose, action, readOnly = false }: Se
       <Button variant="secondary" size="sm" disabled={!writable || action.busy} onClick={() => setLink(true)}>{text('regenerateLink')}</Button>
     </div>}
     {link && <div className="flex items-center gap-2"><input readOnly value={link} aria-label={text('copyLink')} className="min-w-0 flex-1 select-all bg-transparent text-xs" />
-      <Button variant="secondary" size="sm" disabled={action.busy} onClick={() => void action.run(() => navigator.clipboard.writeText(link), () => setCopied(true))}>
+      <Button variant="secondary" size="sm" disabled={action.busy} onClick={() => {
+        setShareError(undefined);
+        void action.run(() => navigator.clipboard.writeText(link), () => setCopied(true));
+      }}>
         {text(copied ? 'copied' : 'copyLink')}</Button>
     </div>}
-    {action.failed && <p role="alert" className="text-sm text-destructive">{text('failed')}</p>}
+    {action.failed && <p role="alert" className="text-sm text-destructive">{text(shareError ?? 'failed')}</p>}
     <div className="flex justify-end gap-2"><Button variant="secondary" disabled={action.busy} onClick={onClose}>{text('cancel')}</Button>
       <Button disabled={!writable || action.busy || !selected.length} onClick={() => {
-        if (writable) void action.run(() => off ? client.invite(sessionId, selected, { enableAccessMode }) : client.invite(sessionId, selected), onClose);
+        if (writable) void runShareAction(() => off ? client.invite(sessionId, selected, { enableAccessMode }) : client.invite(sessionId, selected), onClose);
       }}>
         {text('send')}{selected.length > 0 && ' (' + selected.length + ')'}
       </Button>
