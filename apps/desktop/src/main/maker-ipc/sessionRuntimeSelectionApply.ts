@@ -25,6 +25,7 @@ import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, set
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, isPluginEngineEffort } from '../../shared/pluginEngines.js';
+import { canCombineAgentDeviceWithRemoteHost } from '../../shared/meka-router.js';
 import { getSessionFastMode, getSessionEffort, setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { customProviderExists } from '../maker-host/custom-provider-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -492,7 +493,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         // 引擎在自己的另一台电脑上(第三期)：这台不必装这个插件，没有本机的引擎列表可核对。可选的模型与思考深度
         // 来自那台握手给出的选项，是否仍然开放、取值认不认识都由那台在 setModel 时裁决，被拒就原样报错。
-        const engineElsewhere = !!runtimeStatus.agentDeviceId && !runtimeStatus.remoteHostId;
+        const engineElsewhere = Boolean(runtimeStatus.agentDeviceId)
+          && (!runtimeStatus.remoteHostId || canCombineAgentDeviceWithRemoteHost(runtimeStatus.agentKind, runtimeStatus.remoteHostId));
         if (!engineElsewhere && !agentSwitchDeps.admitPluginEngineTarget) {
           throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
         }

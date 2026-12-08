@@ -46,10 +46,17 @@ import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contra
 import { ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 
 import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
-import { classifyRemoteSessionTransport } from '../../maker-host/remote-session-routing.js';
+import {
+  isTunnelRemoteSessionTransport,
+  remoteSessionHostOwnsCwd,
+} from '../../maker-host/remote-session-routing.js';
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
 import { RemoteExecutor, type ExecutorCaptureHooks } from '../executor/executor';
-import { McprRemoteExecutor, probeMcprGitRepo } from '../executor/mcprExecutor';
+import {
+  McprRemoteExecutor,
+  probeMcprGitRepo,
+  probeRemoteTunnelWorkspace,
+} from '../executor/mcprExecutor';
 import type { PdfTextExtractor } from '../executor/files';
 import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../executor/gate';
 import { GitCredentialHistory } from '../executor/gitCredentials';
@@ -584,30 +591,34 @@ async function prepareAndStartRemoteAgentSession(
    * (与本机的插件引擎任务同一约定)；文件与命令经 cindy_exec 在本机执行，写入前的改动抓取同样在本机执行器完成。
    */
   const pluginEngine = kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
-  const mcprRemoteHostId = pluginEngine && classifyRemoteSessionTransport(opts.remoteHostId) === 'mcpr'
+  const tunnelRemoteHostId = pluginEngine && isTunnelRemoteSessionTransport(opts.remoteHostId)
     ? opts.remoteHostId!
     : null;
+  const probedTunnelWorkspace = tunnelRemoteHostId && remoteSessionHostOwnsCwd(tunnelRemoteHostId)
+    ? await probeRemoteTunnelWorkspace(tunnelRemoteHostId, { workingDir: opts.workingDir, signal })
+    : null;
+  const effectiveWorkingDir = probedTunnelWorkspace?.workingDir ?? opts.workingDir;
   const builtinKind: RemoteAgentKind = pluginEngine ? 'pi' : kind;
   if (pluginEngine && applicationClient && (!hostToolsOnly || applicationClient.groupAssigned || deps.groupAssigned)) {
     throw new Error('[REMOTE_AGENT_UNSUPPORTED] Plugin engines require application tools only and a direct connection.');
   }
   // 附加目录(只读引用)与可写目录分开跟踪，运行中任一侧变化都重算执行器根目录：
   // 否则新授予的目录过不了本机 shell/root 判定，撤掉的还被本机上限当可信根。
-  // MCPRouter 远端容器看不到本机目录，因此不传递本机 extraDirs / writableDirs。
-  let extraDirs = mcprRemoteHostId ? [] : [...new Set(opts.extraDirs ?? [])];
-  let writableDirs = mcprRemoteHostId ? [] : [...new Set(opts.writableDirs ?? [])];
+  // MCPRouter / PSB 远端工作区看不到本机目录，因此不传递本机 extraDirs / writableDirs。
+  let extraDirs = tunnelRemoteHostId ? [] : [...new Set(opts.extraDirs ?? [])];
+  let writableDirs = tunnelRemoteHostId ? [] : [...new Set(opts.writableDirs ?? [])];
   /**
    * 第一次打开时交给对方的目录列表。对方按它的顺序给目录起虚拟名(additional/dir-<序号>)，连回时原样再给一次，
    * 对话里出现过的虚拟路径才会指向同一个目录；之后的增减按运行中改目录的方式补发(见 reapply)。
    */
-  const openedDirs = mcprRemoteHostId
+  const openedDirs = tunnelRemoteHostId
     ? { extraDirs: [] as string[], writableDirs: [] as string[] }
     : { extraDirs: [...(opts.extraDirs ?? [])], writableDirs: [...(opts.writableDirs ?? [])] };
-  const workspace = mcprRemoteHostId
-    ? new ExecutorWorkspace({ workingDir: opts.workingDir, extraDirs: [], remotePosix: true })
+  const workspace = tunnelRemoteHostId
+    ? new ExecutorWorkspace({ workingDir: effectiveWorkingDir, extraDirs: [], remotePosix: true })
     : new ExecutorWorkspace({ workingDir: opts.workingDir, extraDirs: [...extraDirs, ...writableDirs] });
   const applyDirs = () => {
-    if (!mcprRemoteHostId) workspace.setExtraDirs([...new Set([...extraDirs, ...writableDirs])]);
+    if (!tunnelRemoteHostId) workspace.setExtraDirs([...new Set([...extraDirs, ...writableDirs])]);
   };
   let permissionMode = opts.permissionMode;
   let planMode = opts.planMode === true;
@@ -621,7 +632,7 @@ async function prepareAndStartRemoteAgentSession(
   if (grant?.restore(grantPermission())) gate.restoreCredentialsForSession();
   let controller: RemoteAgentHandleController | null = null;
   let providerId = opts.providerId;
-  const backgroundNotifier = !hostToolsOnly && !mcprRemoteHostId && opts.sessionId && deps.backgroundContinuation
+  const backgroundNotifier = !hostToolsOnly && !tunnelRemoteHostId && opts.sessionId && deps.backgroundContinuation
     ? new RemoteExecBackgroundNotifier({
         sessionId: opts.sessionId,
         continuation: deps.backgroundContinuation,
@@ -636,7 +647,7 @@ async function prepareAndStartRemoteAgentSession(
     ? (workingCount: number) =>
         deps.backgroundCommandWork?.(opts.sessionId!, backgroundWorkReporterId, workingCount > 0)
     : undefined;
-  const localExecutor = mcprRemoteHostId
+  const localExecutor = tunnelRemoteHostId
     ? null
     : new RemoteExecutor({
         // tools/list is stateless; use the task's current engine on each request.
@@ -697,11 +708,11 @@ async function prepareAndStartRemoteAgentSession(
           : {}),
       });
   const executor = localExecutor ?? new McprRemoteExecutor({
-    remoteHostId: mcprRemoteHostId!,
+    remoteHostId: tunnelRemoteHostId!,
     workspace,
     compactToolCatalog: () => isAntigravityProviderId(providerId),
   });
-  const attachmentRoots = !hostToolsOnly && !mcprRemoteHostId ? deps.attachmentStorageRoots?.(opts.sessionId!) : undefined;
+  const attachmentRoots = !hostToolsOnly && !tunnelRemoteHostId ? deps.attachmentStorageRoots?.(opts.sessionId!) : undefined;
   const attachments = attachmentRoots && deps.attachmentPreservation
     ? createAttachmentPreservationReceiver(deps.attachmentPreservation(opts.sessionId!), async file => {
       const projected = workspace.toAgentPath(file);
@@ -1327,7 +1338,7 @@ async function prepareAndStartRemoteAgentSession(
     );
     requireOpen();
     const startOptions = openOptions(reconnect);
-    const skipLocalProjectFiles = hostToolsOnly || Boolean(mcprRemoteHostId);
+    const skipLocalProjectFiles = hostToolsOnly || Boolean(tunnelRemoteHostId);
     const projectFiles = await timing
       .measure('project-files', () => skipLocalProjectFiles ? Promise.resolve([]) : deps.collectProjectFiles(opts.workingDir))
       .catch(() => []);
@@ -1368,8 +1379,10 @@ async function prepareAndStartRemoteAgentSession(
     requireOpen();
     const gitRepo = await timing
       .measure('git-probe', () =>
-        mcprRemoteHostId
-          ? probeMcprGitRepo(mcprRemoteHostId, opts.workingDir)
+        tunnelRemoteHostId
+          ? (!reconnect && probedTunnelWorkspace
+              ? Promise.resolve(probedTunnelWorkspace.isGitRepo)
+              : probeMcprGitRepo(tunnelRemoteHostId, effectiveWorkingDir, undefined, signal))
           : deps.isGitRepo(opts.workingDir),
       )
       .catch(() => false);
@@ -1384,9 +1397,9 @@ async function prepareAndStartRemoteAgentSession(
       virtualWorkspace: true,
       ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
       options: encodeStartOptions(startOptions),
-      workspace: mcprRemoteHostId
+      workspace: tunnelRemoteHostId
         ? {
-            workingDir: opts.workingDir,
+            workingDir: effectiveWorkingDir,
             ...openedDirs,
             platform: 'linux',
             shell: 'bash',

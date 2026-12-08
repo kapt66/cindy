@@ -16,11 +16,15 @@ import path from 'node:path';
 
 import type { BackgroundTaskSnapshot } from '@cindy/maker-core';
 
-import {
-  mcprExec,
-  type McprExecRequest,
-  type McprExecResult,
+import type {
+  McprExecRequest,
+  McprExecResult,
 } from '../../maker-host/mcpr-tunnel.js';
+import {
+  remoteSessionHostOwnsCwd,
+  remoteTransportErrorCode,
+} from '../../maker-host/remote-session-routing.js';
+import { remoteTunnelExec } from '../../maker-host/remote-tunnel-dispatch.js';
 import type { ExecMcpExecutor } from './ccMcp.js';
 import {
   ExecutorRequestError,
@@ -216,11 +220,11 @@ function countOccurrences(haystack: string, needle: string): number {
   return count;
 }
 
-/** 探测 MCPRouter 实例工作目录是否处于 Git 仓库内（best-effort，失败一律返回 false）。 */
+/** 探测隧道远端工作目录（`mcpr:` / `psb:`）是否处于 Git 仓库内（best-effort，失败一律返回 false）。 */
 export async function probeMcprGitRepo(
   remoteHostId: string,
   workingDir: string,
-  exec: McprExecRunner = mcprExec,
+  exec: McprExecRunner = remoteTunnelExec,
   signal?: AbortSignal,
 ): Promise<boolean> {
   try {
@@ -240,6 +244,79 @@ export async function probeMcprGitRepo(
   }
 }
 
+export interface ProbedRemoteTunnelWorkspace {
+  /** 远端宿主机上的真实绝对 POSIX 工作目录（`psb:` 由 `pwd -P` 探测，不再使用虚拟 `/psb-remote/...`）。 */
+  workingDir: string;
+  isGitRepo: boolean;
+}
+
+/**
+ * 解析隧道远端工作区（`mcpr:` / `psb:`）的真实 POSIX 路径与 Git 状态：
+ *  - `psb:`（`ownsCwd = true`）：Cindy 持有的 `/psb-remote/<目录>` 是虚拟引用，不能作为远端 `cwd`；
+ *    这里在单次 `mode=exec`（不传 `cwd`，沿用 PSB 宿主会话工作区）里同时读取 `pwd -P` 与
+ *    `git rev-parse --is-inside-work-tree`，探测不到真实 POSIX 绝对路径则 fail-closed。
+ *  - `mcpr:`（`ownsCwd = false`）：`workingDir` 即容器内真实 POSIX 绝对路径，校验后仅探测 Git 状态。
+ */
+export async function probeRemoteTunnelWorkspace(
+  remoteHostId: string,
+  opts: {
+    workingDir: string;
+    exec?: McprExecRunner;
+    signal?: AbortSignal;
+  },
+): Promise<ProbedRemoteTunnelWorkspace> {
+  const exec = opts.exec ?? remoteTunnelExec;
+  if (!remoteSessionHostOwnsCwd(remoteHostId)) {
+    const remoteWorkingDir = opts.workingDir.trim();
+    if (!remoteWorkingDir.startsWith('/')) {
+      throw new Error(
+        `${remoteTransportErrorCode(remoteHostId, 'WORKSPACE_INVALID')} remote workingDir must be an absolute POSIX path: ${opts.workingDir}`,
+      );
+    }
+    const isGitRepo = await probeMcprGitRepo(remoteHostId, remoteWorkingDir, exec, opts.signal);
+    return { workingDir: path.posix.resolve(remoteWorkingDir), isGitRepo };
+  }
+
+  const script = [
+    'CINDY_PWD="$(pwd -P 2>/dev/null || pwd)"',
+    'CINDY_GIT="$(git rev-parse --is-inside-work-tree 2>/dev/null || echo false)"',
+    'printf "PWD:%s\\nGIT:%s\\n" "$CINDY_PWD" "$CINDY_GIT"',
+  ].join('\n');
+  const result = await exec(
+    remoteHostId,
+    {
+      cmd: 'bash',
+      args: ['-c', script],
+      timeoutMs: 10_000,
+    },
+    { signal: opts.signal },
+  );
+  if (result.exitCode !== 0) {
+    const detail = result.stderr.trim() || `exitCode=${result.exitCode ?? 'null'}`;
+    throw new Error(
+      `${remoteTransportErrorCode(remoteHostId, 'WORKSPACE_INVALID')} failed to probe remote workspace directory (${detail})`,
+    );
+  }
+  let resolvedDir = '';
+  let isGitRepo = false;
+  for (const rawLine of result.stdout.split(/\r?\n/)) {
+    if (rawLine.startsWith('PWD:')) {
+      resolvedDir = rawLine.slice('PWD:'.length).trim();
+    } else if (rawLine.startsWith('GIT:')) {
+      isGitRepo = rawLine.slice('GIT:'.length).trim() === 'true';
+    }
+  }
+  if (!resolvedDir.startsWith('/')) {
+    throw new Error(
+      `${remoteTransportErrorCode(remoteHostId, 'WORKSPACE_INVALID')} remote workspace did not return an absolute POSIX path: ${resolvedDir || '(empty)'}`,
+    );
+  }
+  return {
+    workingDir: path.posix.resolve(resolvedDir),
+    isGitRepo,
+  };
+}
+
 export class McprRemoteExecutor implements ExecMcpExecutor {
   readonly workspace: ExecutorWorkspace;
   private readonly remoteHostId: string;
@@ -255,7 +332,7 @@ export class McprRemoteExecutor implements ExecMcpExecutor {
   constructor(opts: McprRemoteExecutorOptions) {
     this.remoteHostId = opts.remoteHostId;
     this.workspace = opts.workspace;
-    this.exec = opts.exec ?? mcprExec;
+    this.exec = opts.exec ?? remoteTunnelExec;
     const compact = opts.compactToolCatalog;
     this.compactToolCatalog = typeof compact === 'function' ? compact : () => compact === true;
     this.currentCwd = opts.workspace.workingDir;

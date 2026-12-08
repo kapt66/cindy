@@ -1496,11 +1496,11 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     }
     if (params.agent === 'acp') {
       // 插件引擎 Worker(docs/plans/acp-plugin-bridge.md)：支持本机、另一台同账号电脑、分享来的插件引擎，
-      // 以及 MCPRouter 远端工作区（SSH / PSB 仍拒绝）。
+      // 以及 MCPRouter / PSB 远端工作区（SSH 仍拒绝）。
       const acpRemoteHostId = remoteTarget?.remoteHostId
         ?? (!remoteTarget ? (params.remoteHostId ?? lead.remoteHostId ?? undefined) : undefined);
       const acpRemoteTransport = classifyRemoteSessionTransport(acpRemoteHostId);
-      if (acpRemoteHostId && acpRemoteTransport !== 'mcpr') {
+      if (acpRemoteHostId && acpRemoteTransport !== 'mcpr' && acpRemoteTransport !== 'psb') {
         return { ok: false, errorCode: 'INVALID_PARAMS',
           message: 'plugin engines are not supported for remote workspace Workers' };
       }

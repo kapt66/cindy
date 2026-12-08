@@ -332,8 +332,8 @@ export class AcpAgent extends BaseAgent {
     const reviewMode = opts.reviewMode === true;
     const client = opts[LOCAL_AGENT_CLIENT];
     let remoteWorkspace: AcpRemoteWorkspaceHandle | null = null;
-    // SSH/PSB workspaces remain unsupported; MCPRouter workspaces run the local plugin engine
-    // with `remoteWorkspace: true` and a loopback `cindy_exec` MCP bridge provided by the host.
+    // SSH workspaces remain unsupported; MCPRouter and PSB remote workspaces run the local plugin
+    // engine with `remoteWorkspace: true` and a loopback `cindy_exec` MCP bridge provided by the host.
     if (opts.remoteHostId) {
       if (hosted || reviewMode || client) {
         throw new AgentStartupStoppedError(new NotSupportedError('remoteSession', {

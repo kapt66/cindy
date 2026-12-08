@@ -11246,19 +11246,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (target.fastMode) throw new Error('Plugin engines do not support Fast');
       const agentDeviceId = target.agentDeviceId && target.agentDeviceId !== getSelfDeviceId() ? target.agentDeviceId : null;
       const remoteTransport = classifyRemoteSessionTransport(target.remoteHostId);
-      if (remoteTransport !== 'local' && remoteTransport !== 'mcpr') {
+      const isTunnelRemote = remoteTransport === 'mcpr' || remoteTransport === 'psb';
+      if (remoteTransport !== 'local' && !isTunnelRemote) {
         throw new Error('Plugin engines are not supported for this remote workspace');
       }
-      if (!agentDeviceId && remoteTransport === 'mcpr') {
+      if (!agentDeviceId && isTunnelRemote) {
         const key = pluginEngineKeyFromProviderId(target.providerId);
         const baseKey = key?.replace(/~[a-z0-9]{8}$/, '');
         const harness = baseKey ? getPluginHarnessRegistry().list().find((item) => item.key === baseKey) : undefined;
+        const workspaceLabel = remoteTransport === 'psb' ? 'PSB 远程工作区' : 'MCPRouter 远程工作区';
         if (!harness) throw new Error('提供这个引擎的插件已停用或卸载。请重新选择模型。');
         if (!harness.remoteWorkspace) {
-          throw new Error(`${harness.name} 不支持在 MCPRouter 远程工作区里运行。请升级插件或改用本机工作区。`);
+          throw new Error(`${harness.name} 不支持在 ${workspaceLabel}里运行。请升级插件或改用本机工作区。`);
         }
         if (pluginEngineHostProviderIdFromProviderId(target.providerId)) {
-          throw new Error(`${harness.name} 在 MCPRouter 远程工作区中不支持绑定 Cindy 模型供应商。`);
+          throw new Error(`${harness.name} 在 ${workspaceLabel}中不支持绑定 Cindy 模型供应商。`);
         }
       }
       const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : listPluginEngineViews();

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { McprExecRequest, McprExecResult } from '../../../maker-host/mcpr-tunnel.js';
-import { McprRemoteExecutor, probeMcprGitRepo } from '../mcprExecutor.js';
+import { McprRemoteExecutor, probeMcprGitRepo, probeRemoteTunnelWorkspace } from '../mcprExecutor.js';
 import { ExecutorWorkspace } from '../workspace.js';
 
 interface FakeFsEntry {
@@ -273,5 +273,57 @@ describe('McprRemoteExecutor', () => {
   it('probes git repo status via mcprExec', async () => {
     const fake = createFakeMcprContainer();
     await expect(probeMcprGitRepo('mcpr:inst-1', '/workspace', fake.exec)).resolves.toBe(true);
+  });
+
+  it('probes real POSIX workingDir and git status on psb: without passing virtual cwd', async () => {
+    const exec = vi.fn(async (_hostId: string, request: McprExecRequest) => {
+      expect(request.cwd).toBeUndefined();
+      return {
+        stdout: 'PWD:/home/dev/workspaces/saga2_project-3\nGIT:true\n',
+        stderr: '',
+        exitCode: 0,
+        signal: null,
+      };
+    });
+    const probed = await probeRemoteTunnelWorkspace('psb:session-1', {
+      workingDir: '/psb-remote/saga2_project-3',
+      exec,
+    });
+    expect(probed).toEqual({
+      workingDir: '/home/dev/workspaces/saga2_project-3',
+      isGitRepo: true,
+    });
+
+    const badExec = vi.fn(async () => ({
+      stdout: 'PWD:not-a-posix-path\nGIT:false\n',
+      stderr: '',
+      exitCode: 0,
+      signal: null,
+    }));
+    await expect(
+      probeRemoteTunnelWorkspace('psb:session-1', {
+        workingDir: '/psb-remote/saga2_project-3',
+        exec: badExec,
+      }),
+    ).rejects.toThrow('[PSB_WORKSPACE_INVALID]');
+  });
+
+  it('forwards AbortSignal to the underlying tunnel exec runner on psb: tool calls', async () => {
+    const ac = new AbortController();
+    const seenSignals: Array<AbortSignal | undefined> = [];
+    const exec = vi.fn(async (_hostId: string, _request: McprExecRequest, deps?: { signal?: AbortSignal }) => {
+      seenSignals.push(deps?.signal);
+      throw new Error('[PSB_EXEC_ABORTED] instance exec aborted');
+    });
+    const ws = new ExecutorWorkspace({ workingDir: '/home/dev/workspaces/saga2', remotePosix: true });
+    const executor = new McprRemoteExecutor({
+      remoteHostId: 'psb:session-1',
+      workspace: ws,
+      exec,
+    });
+    const result = await executor.callTool('Bash', { command: 'sleep 10' }, ac.signal);
+    expect(result.isError).toBe(true);
+    expect((result.content[0] as { text: string }).text).toContain('[PSB_EXEC_ABORTED]');
+    expect(seenSignals).toEqual([ac.signal]);
   });
 });

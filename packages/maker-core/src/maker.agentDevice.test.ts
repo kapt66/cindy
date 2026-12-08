@@ -369,10 +369,22 @@ describe('Maker: agent on another computer', () => {
     await expect(withStarter.createSession({
       id: 't4', agentKind: 'pi', workingDir: '/repo', model: 'm', agentDeviceId: 'dev-b', remoteHostId: 'mcpr:inst-1',
     })).rejects.toThrow();
+    await expect(withStarter.createSession({
+      id: 't4-psb', agentKind: 'pi', workingDir: '/psb-remote/repo', model: 'm', agentDeviceId: 'dev-b', remoteHostId: 'psb:session-1',
+    })).rejects.toThrow();
     const mcprStarter = vi.fn(async () => handle('remote-acp-mcpr'));
     const acpMaker = new Maker({
       agents: {}, storage: storage(), logger, startDeviceAgentSession: mcprStarter,
     });
+    await expect(acpMaker.createSession({
+      id: 't5-malformed-psb',
+      agentKind: 'acp',
+      workingDir: '/psb-remote/saga2',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      agentDeviceId: 'share:dev-b',
+      remoteHostId: 'psb:',
+    })).rejects.toThrow();
     await acpMaker.createSession({
       id: 't5',
       agentKind: 'acp',
@@ -382,12 +394,29 @@ describe('Maker: agent on another computer', () => {
       agentDeviceId: 'share:dev-b',
       remoteHostId: 'mcpr:inst-1',
     });
+    await acpMaker.createSession({
+      id: 't5-psb',
+      agentKind: 'acp',
+      workingDir: '/psb-remote/saga2',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      agentDeviceId: 'share:dev-b',
+      remoteHostId: 'psb:session-1',
+    });
     expect(mcprStarter).toHaveBeenCalledWith(expect.objectContaining({
       agentKind: 'acp',
       deviceId: 'share:dev-b',
       options: expect.objectContaining({
         remoteHostId: 'mcpr:inst-1',
         workingDir: '/workspace/saga2',
+      }),
+    }));
+    expect(mcprStarter).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp',
+      deviceId: 'share:dev-b',
+      options: expect.objectContaining({
+        remoteHostId: 'psb:session-1',
+        workingDir: '/psb-remote/saga2',
       }),
     }));
     await acpMaker.shutdown();

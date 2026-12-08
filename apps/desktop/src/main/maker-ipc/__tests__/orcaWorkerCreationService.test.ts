@@ -1110,6 +1110,49 @@ describe('plugin engine Worker', () => {
       permissionMode: 'bypassPermissions',
     }));
 
+    // PSB remote workspace targets also support local and shared plugin engine Workers.
+    const { deps: psbDeps, service: psbService } = createDeps({
+      admitPluginEngineWorker: admit,
+      resolveWorkerTarget: vi.fn(async ({ requestedRemoteHostId }) => ({
+        ok: true as const,
+        workingDir: '/psb-remote/saga2',
+        remoteHostId: requestedRemoteHostId ?? 'psb:session-1',
+      })),
+    });
+    const psbShared = await psbService.createWorker({
+      leadSessionId: 'lead-1',
+      role: 'developer',
+      label: 'dev-psb-shared',
+      agent: 'acp',
+      providerId: agyProvider,
+      model: 'gemini-4-neon',
+      effort: 'high',
+      agentDeviceId: 'share:agy-1',
+      remoteHostId: 'psb:session-1',
+      workerPermissionMode: 'auto',
+    });
+    expect(psbShared).toMatchObject({
+      ok: true,
+      permissionMode: 'bypassPermissions',
+      permissionModeUpgraded: true,
+      resolved: {
+        agent: 'acp',
+        providerId: agyProvider,
+        model: 'gemini-4-neon',
+        agentDeviceId: 'share:agy-1',
+        remoteHostId: 'psb:session-1',
+        workingDir: '/psb-remote/saga2',
+      },
+    });
+    expect(psbDeps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp',
+      providerId: agyProvider,
+      agentDeviceId: 'share:agy-1',
+      remoteHostId: 'psb:session-1',
+      workingDir: '/psb-remote/saga2',
+      permissionMode: 'bypassPermissions',
+    }));
+
     // SSH remote targets remain rejected for plugin engine Workers.
     const { service: sshService } = createDeps({
       admitPluginEngineWorker: admit,

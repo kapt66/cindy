@@ -20,7 +20,7 @@ import { useMessageReadAloud } from '../bots/voice/useMessageReadAloud';
 import { MessageReadAloudContext } from '@/components/chat/MessageReadAloudContext';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
-import { canCombineAgentDeviceWithRemoteHost, parseMcprRemoteHostId } from '../../../shared/meka-router';
+import { canCombineAgentDeviceWithRemoteHost, isPluginEngineRemoteHostId } from '../../../shared/meka-router';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
 import {
   hasBlockingQueueInteractionLock,
@@ -8735,7 +8735,7 @@ function CCAgentSessionContent({
         // SSH 远程 Lead:worker 在远端 spawn,模型清单按 SSH 口径过滤(订阅直连 /
         // openai-chat 桥接 Codex 只挂在本地 proxy),与 main 侧 remote-worker
         // guard 同规则(codex review R28)。
-        sshRemote={Boolean(session?.remoteHostId) && parseMcprRemoteHostId(session?.remoteHostId) === null}
+        sshRemote={Boolean(session?.remoteHostId) && !isPluginEngineRemoteHostId(session?.remoteHostId)}
         // Lead 的 Agent 位置独立于 Worker 的工作电脑；SSH / 远端 Lead 仍沿用原限制。
         executionDevicesEnabled={
           !remoteDeviceId && !session?.remoteHostId
@@ -8752,8 +8752,8 @@ function CCAgentSessionContent({
         }
         remoteAgentDevices={remoteAgentDevices}
         catalogHostDeviceId={controlledModelRoute.catalogHostDeviceId}
-        // 本机、Device Link 与 MCPRouter 远端 Lead 的首个 Worker 均可选插件引擎；未解析、SSH/PSB 与共享访客关闭。
-        pluginEnginesEnabled={Boolean(remoteDeviceId || (session && !session.deviceLinkDeviceId)) && (!session?.remoteHostId || parseMcprRemoteHostId(session.remoteHostId) !== null) && !isSharedTaskPeer(remoteDeviceId ?? '')}
+        // 本机、Device Link 与 MCPRouter / PSB 远端 Lead 的首个 Worker 均可选插件引擎；未解析、SSH 与共享访客关闭。
+        pluginEnginesEnabled={Boolean(remoteDeviceId || (session && !session.deviceLinkDeviceId)) && (!session?.remoteHostId || isPluginEngineRemoteHostId(session.remoteHostId)) && !isSharedTaskPeer(remoteDeviceId ?? '')}
         leadPermissionMode={session?.permissionMode}
         leadModel={leadModelDefaultFromSession(session)}
       />

@@ -12,6 +12,7 @@ import {
   type PsbWebSocketLike,
 } from '../remote-workspace/wsFrames.js';
 import { getMekaRouterService } from '../meka-settings/ipc.js';
+import { remoteTransportErrorCode } from './remote-session-routing.js';
 
 /**
  * MCPRouter 隧道的 WS 面 = 共享字节工具的结构类型 + 它自己的握手事件。
@@ -234,6 +235,13 @@ interface McprExecStreamFrame extends McprExecFinalFrame {
 /** 默认执行预算（与 SSH file ops 的 10s/15s/30s 分级一致：调用方按需覆盖）。 */
 const MCPR_EXEC_DEFAULT_TIMEOUT_MS = 30_000;
 
+function classifyExecError(remoteHostId: string, error: Error): Error {
+  if (/^\[(MCPR|PSB|REMOTE)_[A-Z_]+\]/.test(error.message)) {
+    return error;
+  }
+  return new Error(`${remoteTransportErrorCode(remoteHostId, 'TUNNEL_UNREACHABLE')} ${error.message}`);
+}
+
 export async function mcprExec(
   remoteHostId: string,
   request: McprExecRequest,
@@ -242,8 +250,9 @@ export async function mcprExec(
     signal?: AbortSignal;
   } = {},
 ): Promise<McprExecResult> {
+  const execCode = (code: string): string => remoteTransportErrorCode(remoteHostId, code);
   if (deps.signal?.aborted) {
-    throw new Error('[MCPR_EXEC_ABORTED] instance exec aborted');
+    throw new Error(`${execCode('EXEC_ABORTED')} instance exec aborted`);
   }
   const openStream = deps.openStream
     ?? ((hostId: string) => openMcprTunnel(hostId, { mode: 'exec', signal: deps.signal }));
@@ -269,11 +278,11 @@ export async function mcprExec(
     let remainder = '';
     const decoder = new StringDecoder('utf8');
     const onAbort = () => {
-      finish(new Error('[MCPR_EXEC_ABORTED] instance exec aborted'));
+      finish(new Error(`${execCode('EXEC_ABORTED')} instance exec aborted`));
     };
     const timer = timeoutMs > 0
       ? setTimeout(() => {
-        finish(new Error(`[MCPR_EXEC_TIMEOUT] instance exec timed out after ${timeoutMs}ms`));
+        finish(new Error(`${execCode('EXEC_TIMEOUT')} instance exec timed out after ${timeoutMs}ms`));
       }, timeoutMs)
       : undefined;
     timer?.unref?.();
@@ -305,13 +314,13 @@ export async function mcprExec(
       try {
         frame = JSON.parse(line) as McprExecStreamFrame;
       } catch {
-        finish(new Error('[MCPR_EXEC_PROTOCOL] instance exec returned a non-JSON frame'));
+        finish(new Error(`${execCode('EXEC_PROTOCOL')} instance exec returned a non-JSON frame`));
         return;
       }
       if (frame.error) {
-        const code = typeof frame.error.code === 'string' ? frame.error.code : 'MCPR_EXEC_FAILED';
+        const code = typeof frame.error.code === 'string' ? `[${frame.error.code}]` : execCode('EXEC_FAILED');
         const message = typeof frame.error.message === 'string' ? frame.error.message : 'instance exec failed';
-        finish(new Error(`[${code}] ${message}`));
+        finish(new Error(`${code} ${message}`));
         return;
       }
       if (typeof frame.dataBase64 === 'string') {
@@ -327,7 +336,7 @@ export async function mcprExec(
         // 极难回溯。因此这里按失败处理，缺省（字段缺失或非 true）= 未截断。
         if (frame.truncated === true) {
           finish(new Error(
-            '[MCPR_EXEC_TRUNCATED] instance exec output hit the runtime limit and was truncated'
+            `${execCode('EXEC_TRUNCATED')} instance exec output hit the runtime limit and was truncated`
               + ` (exitCode=${typeof frame.exitCode === 'number' ? frame.exitCode : 'null'})`,
           ));
           return;
@@ -353,15 +362,15 @@ export async function mcprExec(
         newline = remainder.indexOf('\n');
       }
     });
-    handle.onError((error: Error) => finish(classifyError(error)));
+    handle.onError((error: Error) => finish(classifyExecError(remoteHostId, error)));
     handle.onClose((info: { code: number | null; signal: string | null }) => {
       // 末帧之前关闭 = 执行未收敛（与 SSH 的「channel 中途关闭」同语义，不伪造 exitCode 0）。
       const tail = remainder.trim();
       if (tail) consumeLine(tail);
       finish(new Error(
         info.signal
-          ? `[MCPR_EXEC_ABORTED] instance exec connection closed (signal=${info.signal})`
-          : `[MCPR_EXEC_ABORTED] instance exec connection closed before a result frame (exit code=${info.code ?? 'null'})`,
+          ? `${execCode('EXEC_ABORTED')} instance exec connection closed (signal=${info.signal})`
+          : `${execCode('EXEC_ABORTED')} instance exec connection closed before a result frame (exit code=${info.code ?? 'null'})`,
       ));
     });
 

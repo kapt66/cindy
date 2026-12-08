@@ -1,12 +1,15 @@
 /**
- * 本机 ACP 插件引擎（如 Antigravity）连接 MCPRouter 远端工作区的回环 `cindy_exec` MCP 桥。
+ * 本机 ACP 插件引擎（如 Antigravity）连接 MCPRouter（`mcpr:`）与 PSB（`psb:`）远端工作区的
+ * 回环 `cindy_exec` MCP 桥。
  *
- * MCPRouter 实例容器内没有安装 Cindy 插件运行时与 Antigravity CLI；当用户在本机运行
- * Antigravity 且把任务 / Worker 目标指向 `mcpr:<instanceId>` 时：
+ * MCPRouter 容器与 PSB 远端客户端机器内没有安装 Cindy 插件运行时与 Antigravity CLI；当用户在本机运行
+ * Antigravity 且把任务 / Worker 目标指向 `mcpr:<instanceId>` 或 `psb:<sessionId>` 时：
  *  1. 插件引擎以 `remoteWorkspace: true` 启动（关闭其自带的本机文件与命令工具）；
  *  2. 本模块在 `127.0.0.1` 临时端口上起一个仅认随机 Bearer token 的无状态 HTTP MCP 服务
- *     `/mcp/cindy_exec`，底层交给 `McprRemoteExecutor`（经 `mcprExec` 落到 MCPRouter 容器）；
- *  3. 同时创建一个临时空目录作为 ACP `session/new` 的本机 `cwd`（Windows 本机没有远端 Linux 路径），
+ *     `/mcp/cindy_exec`，底层交给 `McprRemoteExecutor`（经统一隧道 `remoteTunnelExec` 落到远端工作区）；
+ *  3. 对于 `psb:`（`ownsCwd = true`），Cindy 持有的 `/psb-remote/<目录>` 只是虚拟路径，本模块先经
+ *     `probeRemoteTunnelWorkspace`（不带 `cwd`）探测远端真实工作目录与 Git 状态；
+ *  4. 同时创建一个临时空目录作为 ACP `session/new` 的本机 `cwd`（Windows 本机没有远端 Linux 路径），
  *     并在会话首条提示前注入远端工作区说明，让引擎所有文件与命令均通过 `cindy_exec` 执行。
  */
 import crypto from 'node:crypto';
@@ -22,10 +25,15 @@ import { CINDY_EXEC_MCP_SERVER, handleExecMcpRequest } from '../remote-agent/exe
 import {
   McprRemoteExecutor,
   probeMcprGitRepo,
+  probeRemoteTunnelWorkspace,
   type McprExecRunner,
 } from '../remote-agent/executor/mcprExecutor.js';
 import { ExecutorWorkspace } from '../remote-agent/executor/workspace.js';
-import { classifyRemoteSessionTransport } from './remote-session-routing.js';
+import {
+  isTunnelRemoteSessionTransport,
+  remoteSessionHostOwnsCwd,
+  remoteTransportErrorCode,
+} from './remote-session-routing.js';
 
 const MAX_MCP_BODY_BYTES = 16 * 1024 * 1024;
 
@@ -65,18 +73,32 @@ export interface PrepareMcprAcpWorkspaceOptions {
 }
 
 /**
- * 为 `mcpr:` 远端会话准备本机 ACP 插件引擎的 `cindy_exec` 回环 MCP 桥。
- * 非 `mcpr:` transport 一律返回 `null`，保持 SSH / PSB 的 fail-closed 行为。
+ * 为 `mcpr:` 与 `psb:` 隧道远端会话准备本机 ACP 插件引擎的 `cindy_exec` 回环 MCP 桥。
+ * 非隧道 transport（本地 / SSH）一律返回 `null`，保持 SSH 的 fail-closed 行为。
  */
 export async function prepareMcprAcpWorkspace(
   opts: PrepareMcprAcpWorkspaceOptions,
 ): Promise<AcpRemoteWorkspaceHandle | null> {
-  if (classifyRemoteSessionTransport(opts.remoteHostId) !== 'mcpr') {
+  if (!isTunnelRemoteSessionTransport(opts.remoteHostId)) {
     return null;
   }
-  const remoteWorkingDir = opts.workingDir.trim();
-  if (!remoteWorkingDir.startsWith('/')) {
-    throw new Error(`[MCPR_WORKSPACE_INVALID] MCPRouter workingDir must be an absolute POSIX path: ${opts.workingDir}`);
+  const hostOwnsCwd = remoteSessionHostOwnsCwd(opts.remoteHostId);
+  let remoteWorkingDir: string;
+  let probedGitRepo: boolean | undefined;
+  if (hostOwnsCwd) {
+    const probed = await probeRemoteTunnelWorkspace(opts.remoteHostId, {
+      workingDir: opts.workingDir,
+      ...(opts.exec ? { exec: opts.exec } : {}),
+    });
+    remoteWorkingDir = probed.workingDir;
+    probedGitRepo = probed.isGitRepo;
+  } else {
+    remoteWorkingDir = opts.workingDir.trim();
+    if (!remoteWorkingDir.startsWith('/')) {
+      throw new Error(
+        `${remoteTransportErrorCode(opts.remoteHostId, 'WORKSPACE_INVALID')} remote workingDir must be an absolute POSIX path: ${opts.workingDir}`,
+      );
+    }
   }
 
   const workspace = new ExecutorWorkspace({
@@ -153,7 +175,7 @@ export async function prepareMcprAcpWorkspace(
 
   const address = server.address() as AddressInfo;
   const url = `http://127.0.0.1:${address.port}${mcpPath}`;
-  const isGitRepo = await probeMcprGitRepo(opts.remoteHostId, remoteWorkingDir, opts.exec);
+  const isGitRepo = probedGitRepo ?? await probeMcprGitRepo(opts.remoteHostId, remoteWorkingDir, opts.exec);
 
   let disposed = false;
   const dispose = async (): Promise<void> => {

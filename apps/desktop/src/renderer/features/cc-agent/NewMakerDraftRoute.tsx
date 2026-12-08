@@ -1883,10 +1883,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   //     (与手机端远程建任务同一套 `maker:list-plugin-engines` / `maker:create-session` 通道；选择只留内存，
   //     不写本机 newMakerDraft)，以及被控电脑名单里同账号其他电脑与它收到的插件供应商分享开放的引擎
   //     (经被控电脑代读，与内置模型同一套名单，provider-sharing.md §5.1)。SSH、协同与共享任务访客不提供。
-  // PSB 远程工作区在首条发送前 `effectiveRemoteHostId` 仍为 null，主进程准入拒绝在 PSB / SSH
-  // 上运行插件引擎；MCPRouter 实例支持通过 cindy_exec 运行本机或远程插件引擎。
+  // MCPRouter（`mcpr:`）与 PSB 远程工作区（`psb:`，首条发送前 `effectiveRemoteHostId` 仍为 null）
+  // 均支持通过 `cindy_exec` 隧道运行本机或远程/分享插件引擎；SSH 工作区继续关闭。
   const isMcprDraft = parseMcprRemoteHostId(effectiveRemoteHostId) !== null;
-  const pluginEnginesAllowed = !isDeviceLinkDraft && !isPsbChannelSelected && (!effectiveRemoteHostId || isMcprDraft);
+  const isPluginEngineRemoteDraft = isMcprDraft || isPsbChannelSelected || psbSessionHostId !== null;
+  const pluginEnginesAllowed = !isDeviceLinkDraft && (!effectiveRemoteHostId || isPluginEngineRemoteDraft);
   const controlledPluginEnginesAllowed =
     isDeviceLinkDraft && !isSharedTaskPeer(effectiveDeviceLinkDeviceId) && !effectiveRemoteHostId;
   const pluginEngineList = usePluginEngines(pluginEnginesAllowed);
@@ -7829,9 +7830,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
           : null,
       });
-      // 协同首发与 Meka / PSB 草稿复用下方已有的完整创建链路（含 ACP `keptPluginRoute`、
-      // Meka 身份绑定 / 正式流程 / 配置门禁与 PSB 懒建）；独立普通插件首发才走精简路径。
-      if (activePluginEngine && !pluginSourceRoute && !effectiveCollab.enabled && !isMekaDraft && !isPsbDraft) {
+      // 协同首发与 Meka / PSB / MCPR 草稿复用下方已有的完整创建链路（含 ACP `keptPluginRoute`、
+      // Meka 身份绑定 / 正式流程 / 配置门禁、PSB 懒建与远端 `remoteHostId` 透传）；独立普通插件首发才走精简路径。
+      if (activePluginEngine && !pluginSourceRoute && !effectiveCollab.enabled && !isMekaDraft && !isPsbDraft && !isMcprDraft) {
         return sendWithPluginEngine(activePluginEngine, message, permissionMode, files, mentions, opts);
       }
       if (!activePluginEngine && !pluginSourceRoute && (rememberedPluginEngineDeviceId || dlPluginEngine)) {
@@ -9126,9 +9127,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               workspaceKind: (workingDir ? 'project' : 'dialogue') as 'project' | 'dialogue',
               model,
               effort: submittedEffort as Effort | '',
-              permissionMode,
+              permissionMode: submittedPermissionMode,
               fastMode: effectiveFastMode,
-              ...(effectivePlanMode ? { planMode: true } : {}),
+              ...(submittedPlanMode ? { planMode: true } : {}),
               ...(effectiveExtraDirs.length > 0 ? { extraDirs: effectiveExtraDirs } : {}),
               ...(providerId ? { providerId } : {}),
               ...(routeAgentDeviceId ? { agentDeviceId: routeAgentDeviceId } : {}),
@@ -9233,9 +9234,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               agentKind: persistedAgentKind,
               model,
               effort: submittedEffort,
-              permissionMode,
+              permissionMode: submittedPermissionMode,
               fastMode: effectiveFastMode,
-              planModeEnabled: effectivePlanMode,
+              planModeEnabled: submittedPlanMode,
               workingDir: workingDir ?? undefined,
               workspaceKind: workingDir ? 'project' : 'dialogue',
               remoteHostId: workingDir ? (sendRemoteHostId ?? undefined) : undefined,
@@ -9266,13 +9267,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
             rememberCreatedWorkspace();
             carryLocalFavoriteAnchor(newSession.id);
-            if (effectivePlanMode) patchActivePrefs({ planMode: false });
+            if (submittedPlanMode) patchActivePrefs({ planMode: false });
             makerChatStore.setSessionRuntime(newSession.id, {
               ...(isRoutedPluginEngine
                 ? { sessionProviderId: providerId ?? null }
                 : { agentKind: capabilityAgentKind }),
               fastMode: effectiveFastMode,
-              planModeEnabled: effectivePlanMode,
+              planModeEnabled: submittedPlanMode,
               remoteHostId: workingDir ? (sendRemoteHostId ?? null) : null,
             });
             sessionsStore.patchLocal(newSession.id, { userSendAt: nowIso, updatedAt: nowIso });
@@ -9317,7 +9318,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               dispatchedMessage,
               model,
               submittedEffort,
-              permissionMode,
+              submittedPermissionMode,
               sendWorkingDir,
               rehydratedFiles,
               mentions,
@@ -9666,6 +9667,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       deviceProvidersUnsupported,
       effectiveWorkingDir,
       effectiveRemoteHostId,
+      isMcprDraft,
       isRemoteProjectDraft,
       isDeviceLinkDraft,
       usesDeviceCatalog,
@@ -11693,7 +11695,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           submitLabel={t('orca.createWorker.enableCollabSubmit')}
           requireWorkerPermissionModeSupport
           deviceId={effectiveDeviceLinkDeviceId ?? undefined}
-          pluginEnginesEnabled={(!effectiveRemoteHostId || isMcprDraft) && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '')}
+          pluginEnginesEnabled={(!effectiveRemoteHostId || isPluginEngineRemoteDraft) && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '')}
           leadPermissionMode={activePluginEngine ? activePluginEngine.permissionMode : chatInitialPermissionMode}
           leadModel={workerLead.model}
           // SSH 远程草稿(draft.remoteHostId):worker 在远端 spawn,模型清单按 SSH

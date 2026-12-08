@@ -103,10 +103,11 @@ export function admitPluginEngineSession(
   const key = pluginEngineKeyFromProviderId(body.providerId);
   if (!key) throw new Error('插件引擎任务缺少引擎标识。请在新建任务时重新选择插件引擎。');
   const transport = classifyRemoteSessionTransport(body.remoteHostId);
-  if (transport !== 'local' && transport !== 'mcpr') {
-    const workspace = transport === 'ssh' ? 'SSH 工作区' : 'PSB 远程工作区';
-    throw new Error(`插件引擎不能在 ${workspace}里运行。请在新建任务时选择本机、MCPRouter 实例或你的另一台电脑。`);
+  const isTunnelRemote = transport === 'mcpr' || transport === 'psb';
+  if (transport !== 'local' && !isTunnelRemote) {
+    throw new Error('插件引擎不能在 SSH 工作区里运行。请在新建任务时选择本机、MCPRouter 实例、PSB 远程工作区或你的另一台电脑。');
   }
+  const remoteWorkspaceLabel = transport === 'psb' ? 'PSB 远程工作区' : 'MCPRouter 远程工作区';
   if (typeof body.agentDeviceId === 'string' && body.agentDeviceId.trim()) {
     return admitPluginEngineSessionElsewhere(body, isRemoteDisabled);
   }
@@ -117,8 +118,8 @@ export function admitPluginEngineSession(
   if (!harness) {
     throw new SessionModelUnavailableError('提供这个引擎的插件已停用或卸载。请在新建任务时重新选择模型。');
   }
-  if (transport === 'mcpr' && !harness.remoteWorkspace) {
-    throw new SessionModelUnavailableError(`${harness.name} 不支持在 MCPRouter 远程工作区里运行。请升级插件或改用本机工作区。`);
+  if (isTunnelRemote && !harness.remoteWorkspace) {
+    throw new SessionModelUnavailableError(`${harness.name} 不支持在 ${remoteWorkspaceLabel}里运行。请升级插件或改用本机工作区。`);
   }
   const settings = settingsOf?.({ key });
   const pureHostRouted = isPureHostRoutedPluginEngine({
@@ -137,8 +138,8 @@ export function admitPluginEngineSession(
   }
   const hostProviderId = pluginEngineHostProviderIdFromProviderId(body.providerId);
   if (hostProviderId) {
-    if (transport === 'mcpr') {
-      throw new SessionModelUnavailableError(`${harness.name} 在 MCPRouter 远程工作区中不支持绑定 Cindy 模型供应商。`);
+    if (isTunnelRemote) {
+      throw new SessionModelUnavailableError(`${harness.name} 在 ${remoteWorkspaceLabel}中不支持绑定 Cindy 模型供应商。`);
     }
     if (!harness.hostModelRouting?.protocols.length) {
       throw new SessionModelUnavailableError(`${harness.name} 不支持绑定 Cindy 模型供应商，请重新选择模型或引擎。`);
