@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { SessionCollabClientContext, type SessionCollabState } from '../sessionCollab';
+import { SETTINGS_DIVIDER } from '@/components/ui/settings-rows';
+import { SplitPaneFocusContext } from '@/features/cc-agent/splitPaneFocus';
+import {
+  SessionCollabClientContext,
+  SessionCollabTargetRegisterContext,
+  useRegisterSessionCollabTarget,
+  type SessionCollabActionTarget,
+  type SessionCollabState,
+} from '../sessionCollab';
 import { SessionCollabHeaderActions } from '../SessionCollabHeaderActions';
 import { SessionCollabInviteInbox, type SessionCollabInvite } from '../SessionCollabInviteConfirmDialog';
 import { HumanChatBubble } from '../HumanChatBubble';
@@ -24,6 +32,103 @@ function clientFixture() {
     setMode: vi.fn(async (_id: string, mode: SessionCollabState['mode']) => ({ ...state, mode })),
   };
 }
+
+function openSettingsDrawer() {
+  const client = clientFixture();
+  render(<SessionCollabClientContext.Provider value={client}><SessionCollabHeaderActions sessionId="task" /></SessionCollabClientContext.Provider>);
+  const settings = screen.getByRole('button', { name: 'Collaboration settings' });
+  fireEvent.click(settings);
+  return { settings, drawer: screen.getByRole('dialog', { name: 'Settings' }) };
+}
+
+function RegisterTarget({ target }: { target: SessionCollabActionTarget }) {
+  useRegisterSessionCollabTarget(target);
+  return null;
+}
+
+it.each(['scrim', 'close button'] as const)('closes the settings drawer from the %s', async dismissal => {
+  const { settings, drawer } = openSettingsDrawer();
+  await screen.findByRole('radio', { name: 'AI session' });
+  if (dismissal === 'scrim') {
+    const scrim = drawer.closest('.modal-scrim')!;
+    fireEvent.pointerDown(drawer, { pointerType: 'mouse', button: 0 });
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBe(drawer);
+    fireEvent.pointerDown(scrim, { pointerType: 'mouse', button: 0 });
+    fireEvent.click(scrim);
+  } else {
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }));
+  }
+  expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull();
+  expect(settings.getAttribute('aria-expanded')).toBe('false');
+});
+
+it('keeps IME Escape in the settings drawer and closes on ordinary Escape', async () => {
+  const { drawer } = openSettingsDrawer();
+  await screen.findByRole('radio', { name: 'AI session' });
+  for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+    expect(fireEvent.keyDown(drawer, { key: 'Escape', ...composing })).toBe(false);
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBe(drawer);
+  }
+  fireEvent.keyDown(drawer, { key: 'Escape' });
+  expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull();
+});
+
+it('keeps the settings drawer clickable and closes it on Escape while the close tip is visible', async () => {
+  const { drawer } = openSettingsDrawer();
+  expect((drawer.style as CSSStyleDeclaration & { WebkitAppRegion?: string }).WebkitAppRegion).toBe('no-drag');
+  const close = within(drawer).getByRole('button', { name: 'Close' });
+  expect(close.hasAttribute('title')).toBe(false);
+  fireEvent.pointerMove(close, { pointerType: 'mouse' });
+  await screen.findByRole('tooltip', { name: 'Close' });
+  fireEvent.keyDown(close, { key: 'Escape', isComposing: true });
+  expect(screen.getByRole('dialog', { name: 'Settings' })).toBe(drawer);
+  fireEvent.keyDown(close, { key: 'Escape' });
+  expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull();
+});
+
+it('opens the invitation modal from link settings and closes the drawer', async () => {
+  const { drawer, settings } = openSettingsDrawer();
+  fireEvent.click(await within(drawer).findByRole('button', { name: /Allow joining by link/ }));
+  expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull();
+  expect(settings.getAttribute('aria-expanded')).toBe('false');
+  const invite = await screen.findByRole('dialog', { name: 'Invite people' });
+  expect(within(invite).getByRole('switch', { name: 'Allow joining by link' })).toBeTruthy();
+});
+
+it('clears the registered collaboration target on unmount', () => {
+  const register = vi.fn();
+  const target = { sessionId: 'task', readOnly: false };
+  const view = render(
+    <SessionCollabTargetRegisterContext.Provider value={register}>
+      <RegisterTarget target={target} />
+    </SessionCollabTargetRegisterContext.Provider>,
+  );
+  expect(register).toHaveBeenCalledExactlyOnceWith(target);
+  view.unmount();
+  expect(register.mock.calls).toEqual([[target], [null]]);
+});
+
+it('registers only the focused split pane and updates the target when focus switches', () => {
+  const register = vi.fn();
+  const left = { sessionId: 'left', readOnly: false };
+  const right = { sessionId: 'right', readOnly: false };
+  const nextRight = { sessionId: 'next-right', readOnly: true };
+  const panes = (leftFocused: boolean, rightTarget: SessionCollabActionTarget) => (
+    <SessionCollabTargetRegisterContext.Provider value={register}>
+      <SplitPaneFocusContext.Provider value={leftFocused}>
+        <RegisterTarget target={left} />
+      </SplitPaneFocusContext.Provider>
+      <SplitPaneFocusContext.Provider value={!leftFocused}>
+        <RegisterTarget target={rightTarget} />
+      </SplitPaneFocusContext.Provider>
+    </SessionCollabTargetRegisterContext.Provider>
+  );
+  const view = render(panes(true, right));
+  view.rerender(panes(true, nextRight));
+  expect(register).toHaveBeenCalledExactlyOnceWith(left);
+  view.rerender(panes(false, nextRight));
+  expect(register.mock.calls).toEqual([[left], [null], [nextRight]]);
+});
 
 // Exercise the actual titlebar actions and portalled forms, replacing only the PSB adapter.
 it('keeps a multiselection across name, email and discipline searches and retries a failed invitation', async () => {
@@ -116,8 +221,15 @@ it('shows members and link state and switches modes using the returned role', as
   fireEvent.click(screen.getByRole('button', { name: 'Collaboration settings' }));
   expect(await screen.findByText('Cass')).toBeTruthy();
   expect(screen.getByText('On')).toBeTruthy();
-  fireEvent.click(screen.getByRole('radio', { name: 'Team chat' }));
-  await screen.findByText(/Assigned AI role.*Atlas/);
+  const agent = screen.getByRole('radio', { name: 'AI session' });
+  const group = screen.getByRole('radio', { name: 'Team chat' });
+  expect(agent.closest('label')?.className).not.toContain(SETTINGS_DIVIDER);
+  expect(group.closest('label')?.className).toContain(SETTINGS_DIVIDER);
+  fireEvent.click(group);
+  const role = await screen.findByText(/Assigned AI role.*Atlas/);
+  const roleRow = group.closest('fieldset')?.nextElementSibling;
+  expect(roleRow?.contains(role)).toBe(true);
+  expect(roleRow?.className).toContain(SETTINGS_DIVIDER);
   expect(screen.getByText(/mention @AI/)).toBeTruthy();
   fireEvent.click(screen.getByRole('radio', { name: 'AI session' }));
   await waitFor(() => expect(screen.queryByText(/Assigned AI role/)).toBeNull());

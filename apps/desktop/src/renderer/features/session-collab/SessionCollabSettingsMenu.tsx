@@ -64,7 +64,7 @@ export function SessionCollabSettingsMenu({
           <SettingsCard>
             <fieldset disabled={readOnly || modeWrite.busy} className="m-0 border-0 p-0">
               <legend className="sr-only">{text('mode')}</legend>
-              {(['agent', 'group'] as const).map(option => {
+              {(['agent', 'group'] as const).map((option, index) => {
                 const selected = mode.mode === option;
                 const Icon = option === 'agent' ? Bot : Users;
                 return (
@@ -72,7 +72,7 @@ export function SessionCollabSettingsMenu({
                     key={option}
                     className={cn(
                       'flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left transition-colors',
-                      SETTINGS_DIVIDER,
+                      index > 0 && SETTINGS_DIVIDER,
                       readOnly || modeWrite.busy ? 'cursor-default opacity-60' : 'cursor-pointer hover:bg-[var(--surface-hover)]',
                     )}
                   >
