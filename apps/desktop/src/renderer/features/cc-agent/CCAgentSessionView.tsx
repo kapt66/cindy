@@ -7907,7 +7907,13 @@ function CCAgentSessionContent({
           />
         )}
         {showOrcaLeadIdentityBar && (
-          <div className="flex h-8 shrink-0 select-none items-center justify-between gap-2 border-b border-border/40 px-3 text-11 font-medium leading-none text-muted-foreground">
+          <div
+            className="flex h-8 shrink-0 select-none items-center justify-between gap-2 border-b border-border/40 text-11 font-medium leading-none text-muted-foreground"
+            style={{
+              paddingLeft: 'calc(0.75rem + var(--content-top-left-actions-inset, 0px))',
+              paddingRight: 'calc(0.75rem + var(--content-top-right-actions-inset, 0px))',
+            }}
+          >
             <span className="min-w-0 flex flex-1 items-center gap-1.5 truncate">
               {leadCompanion ? (
                 <BotAvatar bot={leadCompanion} size="xs" className="h-[18px] w-[18px] text-10" />

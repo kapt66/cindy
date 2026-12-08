@@ -81,6 +81,11 @@ import { ScheduleSessionIndexOwner } from '@/features/scheduler/components/Sched
 import { usePendingAlertAttention } from '@/hooks/usePendingAlertAttention';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { SessionCollabHostProvider, useSessionCollabAvailability } from '@/features/session-collab/SessionCollabHostProvider';
+import { SessionCollabHeaderActions } from '@/features/session-collab/SessionCollabHeaderActions';
+import {
+  SessionCollabTargetRegisterContext,
+  type SessionCollabActionTarget,
+} from '@/features/session-collab/sessionCollab';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { get as getLocalSession } from '@/lib/sessionService';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
@@ -710,6 +715,8 @@ export function MainLayout() {
   const collabEnabled = isAuthenticated && authMode === 'cloud' && authUser?.membershipKind === 'org'
     && !isSecondaryWindow() && !isSidebarWindow() && !window.electronAPI?.hostClientMode;
   const collabAvailability = useSessionCollabAvailability(collabEnabled);
+  const [collabActionTarget, setCollabActionTarget] = useState<SessionCollabActionTarget | null>(null);
+  const collabActionsWidth = collabActionTarget ? 64 : 0;
   const openAcceptedCollab = async (sessionId: string, isCurrent: () => boolean) => {
     if (!isCurrent()) return;
     const owner = getDataOwnerGeneration();
@@ -2407,6 +2414,7 @@ export function MainLayout() {
     // (都表达"窄布局"),Sidebar 另收 isRail 区分"完全隐藏 vs 窄轨"。
     // peek 可见期强制展开语义:抽屉里要呈现完整展开列表(ExpandedView)。
     <SessionCollabHostProvider availability={collabAvailability} showInbox={!legalTermsGateBlocking} onJoined={openAcceptedCollab}>
+    <SessionCollabTargetRegisterContext.Provider value={setCollabActionTarget}>
     <FeatureSidebarSlotProvider
       isCollapsed={sidebarPeek.isPeekVisible ? false : isSidebarCollapsed || isRailMode}
     >
@@ -2508,11 +2516,11 @@ export function MainLayout() {
                 style={{
                   ['--content-top-left-actions-inset' as string]:
                     !isMac && rightSidebarSide === 'left'
-                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + remoteTaskEntriesWidth}px`
+                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + remoteTaskEntriesWidth + collabActionsWidth}px`
                       : '0px',
                   ['--content-top-right-actions-inset' as string]:
                     !isMac && rightSidebarSide === 'right'
-                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + remoteTaskEntriesWidth}px`
+                      ? `${(showWindowsRightSidebarTrigger ? 32 : 0) + remoteTaskEntriesWidth + collabActionsWidth}px`
                       : '0px',
                 }}
               >
@@ -2539,7 +2547,7 @@ export function MainLayout() {
                   // Windows 的远程桌面 / 设备画面 / 右栏开关仍走下方内容区 chip 栈。
                   trailing={
                     pluginTitlebarEntries.length > 0 ||
-                    (isMac && remoteDesktopDeviceId) ||
+                    (isMac && (remoteDesktopDeviceId || collabActionTarget)) ||
                     (!isSettingsRoute && isSidebarCollapsed) ? (
                       <>
                         {pluginTitlebarEntries.length > 0 && (
@@ -2551,6 +2559,14 @@ export function MainLayout() {
                         )}
                         {!isSettingsRoute && isSidebarCollapsed && (
                           <DeviceConnectionIndicator variant="header" className="mr-1" />
+                        )}
+                        {isMac && collabActionTarget && (
+                          <SessionCollabHeaderActions
+                            key={collabActionTarget.sessionId}
+                            sessionId={collabActionTarget.sessionId}
+                            readOnly={collabActionTarget.readOnly}
+                            className={rightSidebarAvailable || remoteDesktopDeviceId ? 'mr-1' : 'mr-2'}
+                          />
                         )}
                         {isMac && remoteDesktopDeviceId && (
                           <>
@@ -2584,9 +2600,9 @@ export function MainLayout() {
                       FadeSwitcher 之外 —— 它是全局状态提示,不参与路由切换动画。 */}
                   <CredentialStoreBanner />
                   {!isSecondaryWindow() && <div ref={setPerformanceTraceStatusHost} className="shrink-0" />}
-                  {/* Windows 的显示侧栏、远程桌面与设备画面入口始终留在聊天区同一角；
+                  {/* Windows 的显示侧栏、协作入口、远程桌面与设备画面入口始终留在聊天区同一角；
                       「远程工作区」不在这里 —— 它跟着会话标题行走（见 SessionContentHeader）。 */}
-                  {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId) && (
+                  {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId || collabActionTarget) && (
                     <div
                       data-testid="right-sidebar-fixed-trigger"
                       className={cn(
@@ -2600,6 +2616,13 @@ export function MainLayout() {
                         } as React.CSSProperties
                       }
                     >
+                      {collabActionTarget && (
+                        <SessionCollabHeaderActions
+                          key={collabActionTarget.sessionId}
+                          sessionId={collabActionTarget.sessionId}
+                          readOnly={collabActionTarget.readOnly}
+                        />
+                      )}
                       {remoteDesktopDeviceId && (
                         <>
                           {rightSidebarSessionId && (
@@ -2819,6 +2842,7 @@ export function MainLayout() {
       />
       {taskInboxIntro}
     </FeatureSidebarSlotProvider>
+    </SessionCollabTargetRegisterContext.Provider>
     </SessionCollabHostProvider>
   );
 }

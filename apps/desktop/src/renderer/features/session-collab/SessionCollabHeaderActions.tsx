@@ -8,15 +8,24 @@ import { SessionCollabInviteModal } from './SessionCollabInviteModal';
 import { SessionCollabSettingsMenu } from './SessionCollabSettingsMenu';
 import { useCollabText } from './useCollabText';
 
-export function SessionCollabHeaderActions({ sessionId, readOnly = false }: { sessionId: string; readOnly?: boolean }) {
+export function SessionCollabHeaderActions({
+  sessionId,
+  readOnly = false,
+  className,
+}: {
+  sessionId: string;
+  readOnly?: boolean;
+  className?: string;
+}) {
   const client = useContext(SessionCollabClientContext);
   const text = useCollabText();
   const [invite, setInvite] = useState(false);
-  return <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-1" style={WINDOW_NO_DRAG_STYLE}>
-    <Button variant="secondary" size="sm" tone="quiet" className="size-7 p-0" aria-label={text('invite')} title={text('invite')} disabled={readOnly} onClick={() => setInvite(true)}>
+  const btnClass = 'pointer-events-auto size-7 rounded-full p-0 text-titlebar-icon hover:bg-titlebar-button-hover';
+  return <div data-testid="session-collab-actions" className={className ? `pointer-events-auto flex shrink-0 items-center gap-1 ${className}` : 'pointer-events-auto flex shrink-0 items-center gap-1'} style={WINDOW_NO_DRAG_STYLE}>
+    <Button variant="secondary" size="sm" tone="quiet" className={btnClass} aria-label={text('invite')} title={text('invite')} disabled={readOnly} onClick={() => setInvite(true)}>
       <UserRoundPlus size={15} aria-hidden />
     </Button>
-    <Popover><PopoverTrigger asChild><Button variant="secondary" size="sm" tone="quiet" className="size-7 p-0" aria-label={text('settings')} title={text('settings')}>
+    <Popover><PopoverTrigger asChild><Button variant="secondary" size="sm" tone="quiet" className={btnClass} aria-label={text('settings')} title={text('settings')}>
       <Settings2 size={15} aria-hidden />
     </Button></PopoverTrigger>
       <PopoverContent align="end" aria-label={text('settings')}>{client ? <SessionCollabSettingsMenu sessionId={sessionId} client={client} readOnly={readOnly} /> : <p role="status">{text('unavailable')}</p>}</PopoverContent>

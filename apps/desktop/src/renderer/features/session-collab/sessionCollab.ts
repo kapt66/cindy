@@ -1,4 +1,26 @@
-import { createContext, useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
+
+export interface SessionCollabActionTarget {
+  sessionId: string;
+  readOnly: boolean;
+}
+
+export const SessionCollabTargetRegisterContext = createContext<
+  ((target: SessionCollabActionTarget | null) => void) | null
+>(null);
+
+export function useRegisterSessionCollabTarget(target: SessionCollabActionTarget | null): void {
+  const register = useContext(SessionCollabTargetRegisterContext);
+  const focused = useSplitPaneFocus();
+  useLayoutEffect(() => {
+    if (!register || !focused) return;
+    register(target);
+    return () => {
+      register(null);
+    };
+  }, [focused, register, target]);
+}
 
 export interface CollabPerson {
   id: string;
