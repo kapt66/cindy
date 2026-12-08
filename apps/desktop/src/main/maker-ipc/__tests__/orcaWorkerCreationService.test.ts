@@ -24,6 +24,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import { resolveSessionGitDir, resolveWorkerInheritedDirectory } from '../../git-context/sessionDirResolver';
 import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
 import type { PluginEngineView } from '../../../shared/pluginEngines';
+import { createMekaWorkerTargetResolver, type PsbWorkerTargetPort } from '../mekaWorkerTarget';
 
 vi.mock('electron-store', () => ({ default: class {} }));
 
@@ -636,6 +637,84 @@ it('uses the explicit route effort for a local Worker even with a fallback agent
   });
   expect(prepare).toHaveBeenCalledWith('coding', expect.objectContaining({ context: { effort: 'medium', taskEffort: true } }));
   expect(result).toMatchObject({ ok: true, resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'medium' } });
+});
+
+describe('PSB Worker creation from a model group', () => {
+  async function createPsbDeps(leadHostId: string | null = null) {
+    const workspace = { id: 'ws-1', directoryName: 'repo' } as Awaited<ReturnType<PsbWorkerTargetPort['createSession']>>['workspace'];
+    const psb: PsbWorkerTargetPort = {
+      sessionStatus: vi.fn(async id => ({
+        workspace,
+        session: { id, workspaceId: workspace.id, agentKind: 'codex' } as Awaited<ReturnType<PsbWorkerTargetPort['sessionStatus']>>['session'],
+      })),
+      listWorkspaces: vi.fn(async () => [workspace]),
+      ensureWorkspaceLocked: vi.fn(async () => undefined),
+      createSession: vi.fn(async input => ({
+        workspace,
+        session: { id: 'worker-psb', workspaceId: input.workspaceId, agentKind: input.agentKind } as Awaited<ReturnType<PsbWorkerTargetPort['createSession']>>['session'],
+      })),
+    };
+    const prepare = vi.fn<NonNullable<OrcaWorkerCreationDeps['modelGroupStart']>['prepare']>().mockResolvedValue({
+      token: 'group-pick',
+      route: { agentKind: 'cc', providerId: 'xd', model: 'claude-sonnet-4-6', agentDeviceId: null },
+    });
+    const resolveWorkerTarget = vi.fn(createMekaWorkerTargetResolver({
+      psb,
+      p4: { get: vi.fn(async () => ({ p4RootPath: null, extraDirs: [] })) },
+      router: { listProjectBindings: vi.fn(async () => []), listInstances: vi.fn(async () => []) },
+    }));
+    const { deps, service } = createDeps({ modelGroupStart: { prepare }, resolveWorkerTarget });
+    const lead = (await deps.getLeadSessionRow('lead-1'))!;
+    vi.mocked(deps.getLeadSessionRow).mockResolvedValue({
+      ...lead,
+      remoteHostId: leadHostId,
+      ...(leadHostId === null ? { mekaProjectId: 'project-1', mekaRoleId: 'role-1' } : {}),
+    });
+    return { deps, service, psb, prepare, resolveWorkerTarget };
+  }
+
+  const request = {
+    leadSessionId: 'lead-1', role: 'developer', label: 'developer-1', agent: 'codex', modelGroup: 'coding',
+  } as const;
+
+  it.each([
+    { remoteHostId: 'psb-workspace:ws-1', leadHostId: null, routeHostId: 'psb:' },
+    { remoteHostId: 'psb:explicit-session', leadHostId: null, routeHostId: 'psb:explicit-session' },
+    { remoteHostId: undefined, leadHostId: 'psb:lead-session', routeHostId: 'psb:lead-session' },
+  ])('allocates one session with the chosen engine for remote target $routeHostId', async ({ remoteHostId, leadHostId, routeHostId }) => {
+    const { deps, service, psb, prepare, resolveWorkerTarget } = await createPsbDeps(leadHostId);
+    const result = await service.createWorker({ ...request, remoteHostId });
+
+    expect(prepare).toHaveBeenCalledExactlyOnceWith('coding', expect.objectContaining({ remoteHostId: routeHostId }));
+    expect(prepare).toHaveBeenCalledBefore(resolveWorkerTarget);
+    expect(resolveWorkerTarget).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agent: 'claude-code' }));
+    expect(result, result.ok ? undefined : result.message)
+      .toMatchObject({ ok: true, resolved: { agent: 'claude-code', remoteHostId: 'psb:worker-psb' } });
+    expect(psb.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceId: 'ws-1', agentKind: 'claude-code' }));
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'claude-code', remoteHostId: 'psb:worker-psb' }));
+  });
+
+  it.each([{ token: 'group-unavailable' }, null])('leaves PSB untouched when routing returns %j', async selection => {
+    const { service, psb, prepare, resolveWorkerTarget } = await createPsbDeps();
+    prepare.mockResolvedValueOnce(selection);
+
+    await expect(service.createWorker({ ...request, remoteHostId: 'psb-workspace:ws-1' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+    expect(resolveWorkerTarget).not.toHaveBeenCalled();
+    expect(psb.createSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects plugin engines before allocating a PSB session', async () => {
+    const { service, psb, prepare, resolveWorkerTarget } = await createPsbDeps('psb:lead-session');
+    prepare.mockResolvedValueOnce({
+      token: 'plugin-engine-pick',
+      route: { agentKind: 'acp', providerId: 'plugin', model: 'plugin-model', agentDeviceId: null },
+    });
+
+    await expect(service.createWorker(request)).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect(resolveWorkerTarget).not.toHaveBeenCalled();
+    expect(psb.createSession).not.toHaveBeenCalled();
+  });
 });
 
 function createDeps(overrides: Partial<OrcaWorkerCreationDeps> = {}) {

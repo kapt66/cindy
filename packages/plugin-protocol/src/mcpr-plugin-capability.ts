@@ -36,7 +36,27 @@ export interface McprStatus {
   configured: boolean;
   remote: McprRemoteStatus;
   checkedAt: string;
+  backend?: 'psb' | 'mcpr';
+  psb?: { available: boolean; authenticated: boolean; endpoint: string; error?: string };
 }
+
+export const PSB_REMOTE_PROJECT_ACTIONS = [
+  'workspaces.list', 'templates.list', 'workspaces.create', 'workspaces.occupy',
+  'vcs.directory', 'vcs.repository', 'vcs.revisions', 'vcs.file_action',
+  'vcs.repository_action', 'vcs.branch_switch', 'vcs.operation',
+  'server.status', 'server.action', 'server.operation', 'server.logs', 'worker.target',
+] as const;
+
+export type PsbRemoteProjectAction = (typeof PSB_REMOTE_PROJECT_ACTIONS)[number];
+
+export interface PsbRemoteProjectRequest {
+  action: PsbRemoteProjectAction;
+  input?: Record<string, unknown>;
+}
+
+export type PsbRemoteProjectResponse =
+  | { ok: true; contractVersion: 1; action: PsbRemoteProjectAction; output: unknown }
+  | { ok: false; contractVersion: 1; code: string; message: string; details?: Record<string, unknown> };
 
 export const MCPR_CONFIGURE_LOGIN_OUTCOMES = ['connected', 'cancelled', 'failed'] as const;
 export type McprConfigureLoginOutcome = (typeof MCPR_CONFIGURE_LOGIN_OUTCOMES)[number];
@@ -94,12 +114,14 @@ export type McprCallResponse = McprCallSuccess | McprCallFailure;
 export type McprPluginRequest =
   | { operation: 'status' }
   | { operation: 'configure-login' }
-  | { operation: 'call'; request: McprCallRequest };
+  | { operation: 'call'; request: McprCallRequest }
+  | { operation: 'psb'; input: PsbRemoteProjectRequest };
 
 export type McprPluginResponse =
   | { operation: 'status'; status: McprStatus }
   | { operation: 'configure-login'; result: McprConfigureLoginResult }
-  | { operation: 'call'; result: McprCallResponse };
+  | { operation: 'call'; result: McprCallResponse }
+  | { operation: 'psb'; result: PsbRemoteProjectResponse };
 
 export function isMcprRoutePattern(value: unknown): value is McprRoutePattern {
   return (

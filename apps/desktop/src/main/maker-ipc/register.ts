@@ -21562,6 +21562,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const resolveMekaWorkerTarget = createMekaWorkerTargetResolver({
     p4: getMekaP4SettingsService(),
     router: getMekaRouterService(),
+    getBackend: () => getMekaP4SettingsService().getRemoteProjectBackend(),
+    captureScope: () => {
+      const { dataOwnerId, ownerGeneration } = getActiveDataOwnerPushStamp();
+      return () => {
+        const current = getActiveDataOwnerPushStamp();
+        return !isAppSessionBoundaryPending() && current.dataOwnerId === dataOwnerId &&
+          current.ownerGeneration === ownerGeneration;
+      };
+    },
+    psb: {
+      sessionStatus: id => getPsbRemoteService().sessionStatus(id),
+      listWorkspaces: () => getPsbRemoteService().listWorkspaces(),
+      ensureWorkspaceLocked: (id, options) => getPsbRemoteService().ensureWorkspaceLocked(id, options),
+      createSession: input => getPsbRemoteService().createSession(input),
+    },
   });
   const getProviderRoutingContext = () =>
     readOrcaWorkerProviderRoutingContext({

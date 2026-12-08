@@ -15,6 +15,8 @@ import {
   hasMekaAssistantBinding,
   isMekaAssistantSession,
 } from '../../shared/mekaAssistantSession.js';
+import { PSB_REMOTE_HOST_PREFIX } from '../../shared/psb-remote-workspace.js';
+import { PSB_WORKSPACE_HOST_PREFIX } from '../../shared/remoteProjectBackend.js';
 import { isSubscriptionDirectModel } from '../../shared/subscriptionModels.js';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission.js';
 import type { DispatchWorkerTaskResult, OrcaWorkerEffort, OrcaWorkerStatus } from './orcaTeamService.js';
@@ -1420,9 +1422,23 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       requestedWorkingDir: workingParams.workingDir,
       requestedRemoteHostId: workingParams.remoteHostId,
     });
-    // Host remote-target admission is shared by the three built-ins. A group can
-    // choose the final Harness only after Host has resolved the execution target.
-    const remoteTarget = workingParams.executionDeviceId === undefined
+    let psbGroupHostId: string | undefined;
+    if (workingParams.modelGroup && workingParams.executionDeviceId === undefined) {
+      const requestedHost = workingParams.remoteHostId?.trim();
+      const requestedTransport = classifyRemoteSessionTransport(requestedHost);
+      const leadHost = lead.remoteHostId?.trim();
+      if (requestedTransport === 'psb') {
+        psbGroupHostId = requestedHost;
+      } else if (requestedHost?.startsWith(PSB_WORKSPACE_HOST_PREFIX)) {
+        // Model routing needs the PSB transport filter even before a session ID exists.
+        psbGroupHostId = PSB_REMOTE_HOST_PREFIX;
+      } else if (requestedTransport !== 'mcpr' && classifyRemoteSessionTransport(leadHost) === 'psb') {
+        psbGroupHostId = leadHost;
+      }
+    }
+    // PSB target resolution allocates a session for the selected engine. The
+    // other transports still resolve their canonical host before group routing.
+    const remoteTarget = !psbGroupHostId && workingParams.executionDeviceId === undefined
       && (workingParams.remoteHostId !== undefined || lead.remoteHostId)
       && (workingParams.modelGroup || workingParams.agent !== 'acp')
       ? await resolveTarget(workingParams.agent && workingParams.agent !== 'acp' ? workingParams.agent : 'codex')
@@ -1431,13 +1447,14 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     const callerExplicitModelGroupEffort = workingParams.modelGroup && workingParams.executionDeviceId === undefined
       && workingParams.effort !== undefined && (!hasExplicitFallbackAgent || (!workingParams.model && !workingParams.providerId))
       ? workingParams.effort : undefined;
+    const groupHostId = psbGroupHostId ?? remoteTarget?.remoteHostId;
     const modelGroup = workingParams.modelGroup && workingParams.executionDeviceId === undefined ? await deps.modelGroupStart!.prepare(workingParams.modelGroup, {
       keptModelName: workingParams.model || (lead.agentKind === 'acp' ? '' : lead.model),
       ...(callerExplicitModelGroupEffort ? { context: { effort: callerExplicitModelGroupEffort, taskEffort: true } } : {}),
-      ...(remoteTarget?.remoteHostId ? { remoteHostId: remoteTarget.remoteHostId } : {}),
+      ...(groupHostId ? { remoteHostId: groupHostId } : {}),
     }) : null;
     const groupRoute = modelGroup?.route;
-    if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !groupRoute && !hasExplicitFallbackAgent) {
+    if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !groupRoute && (psbGroupHostId || !hasExplicitFallbackAgent)) {
       return {
         ok: false,
         errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
@@ -1469,8 +1486,8 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       }
     }
     const params: OrcaWorkerCreateInTeamParams = { ...workingParams, agent: resolvedAgent };
-    const locationLead = remoteTarget
-      ? { ...lead, remoteHostId: remoteTarget.remoteHostId ?? null, agentDeviceId: null }
+    const locationLead = psbGroupHostId || remoteTarget
+      ? { ...lead, remoteHostId: groupHostId ?? null, agentDeviceId: null }
       : lead;
     const workerLocation = resolveWorkerAgentDeviceId(params, locationLead, deps.isSelfDeviceId);
     if (!workerLocation.ok) {
@@ -1570,6 +1587,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     // 标准面板显式选定的来源(非空 string)直接生效,由下方精确 preflight 把关「已连接且
     // 提供该模型」;空串/null/undefined 一律按未显式处理(与 IPC 边界同口径,service 作为
     // 共用内核自防调用方漏归一)。
+    if (psbGroupHostId) await assertCurrent?.();
     const target = remoteTarget ?? await resolveTarget(params.agent);
     if (!target.ok) return target;
     const catalogRemoteHostId = target.remoteHostId ?? null;

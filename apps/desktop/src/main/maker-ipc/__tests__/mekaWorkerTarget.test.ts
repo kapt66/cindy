@@ -19,6 +19,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createMekaWorkerTargetResolver,
   resolveUniqueBoundMekaServerTarget,
+  type PsbWorkerTargetPort,
 } from '../mekaWorkerTarget';
 
 const mekaLead = {
@@ -42,6 +43,21 @@ const remoteMcprLead = {
   remoteHostId: 'mcpr:instance-1',
 };
 
+function psbPort() {
+  const workspace = { id: 'ws1', directoryName: 'real-workdir', title: 'Meka server', templateTitle: null,
+    clientOnline: true, state: 'ready', occupancy: { byMe: true } } as Awaited<ReturnType<PsbWorkerTargetPort['listWorkspaces']>>[number];
+  const sessionStatus = vi.fn<PsbWorkerTargetPort['sessionStatus']>(async id => ({
+    workspace, session: { id, workspaceId: workspace.id, agentKind: 'claude-code' } as Awaited<ReturnType<PsbWorkerTargetPort['sessionStatus']>>['session'],
+  }));
+  const createSession = vi.fn<PsbWorkerTargetPort['createSession']>(async input => ({
+    workspace, session: { id: 'worker-psb', workspaceId: input.workspaceId, agentKind: input.agentKind } as Awaited<ReturnType<PsbWorkerTargetPort['createSession']>>['session'],
+  }));
+  return { sessionStatus, createSession, workspace,
+    listWorkspaces: vi.fn<PsbWorkerTargetPort['listWorkspaces']>(async () => [workspace]),
+    ensureWorkspaceLocked: vi.fn<PsbWorkerTargetPort['ensureWorkspaceLocked']>(async () => undefined),
+  };
+}
+
 function createResolver(
   overrides: {
     p4RootPath?: string | null;
@@ -51,10 +67,14 @@ function createResolver(
     available?: boolean;
     supported?: boolean;
     routerError?: string;
+    backend?: 'psb' | 'mcpr';
+    psb?: PsbWorkerTargetPort;
   } = {},
 ) {
   const instanceIds = overrides.instanceIds ?? ['instance-1'];
   return createMekaWorkerTargetResolver({
+    getBackend: () => overrides.backend ?? 'mcpr',
+    psb: overrides.psb,
     p4: {
       get: vi.fn(async () => ({
         p4RootPath: overrides.p4RootPath === undefined ? 'C:\\P4' : overrides.p4RootPath,
@@ -91,6 +111,58 @@ function createResolver(
 }
 
 describe('Meka Worker target resolver', () => {
+  it.each(['claude-code', 'codex', 'pi'] as const)('allocates an occupied PSB workspace for %s', async agent => {
+    const psb = psbPort();
+    const resolve = createResolver({ backend: 'psb', psb });
+    await expect(resolve({ lead: mekaLead, agent, requestedRemoteHostId: 'psb-workspace:ws1' }))
+      .resolves.toEqual({ ok: true, remoteHostId: 'psb:worker-psb', workingDir: '/psb-remote/real-workdir' });
+    expect(psb.ensureWorkspaceLocked).toHaveBeenCalledExactlyOnceWith('ws1', { allowAutoOccupy: false });
+    expect(psb.createSession).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: 'ws1', agentKind: agent, title: 'Orca Worker', clientRequestId: expect.any(String),
+    });
+    expect(psb.ensureWorkspaceLocked).toHaveBeenCalledBefore(psb.createSession);
+  });
+
+  it('inherits a PSB Lead after switching tracks and never reuses its session', async () => {
+    const psb = psbPort();
+    const resolve = createResolver({ backend: 'mcpr', psb });
+    const lead = { ...mekaLead, remoteHostId: 'psb:lead-psb' };
+    await expect(resolve({ lead, agent: 'codex' })).resolves.toMatchObject({ ok: true, remoteHostId: 'psb:worker-psb' });
+    expect(psb.sessionStatus).toHaveBeenCalledExactlyOnceWith('lead-psb');
+    await expect(resolve({ lead: mekaLead, agent: 'codex', requestedRemoteHostId: 'psb-workspace:ws1' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect(psb.createSession).toHaveBeenCalledOnce();
+    psb.createSession.mockResolvedValueOnce(await psb.sessionStatus('lead-psb'));
+    await expect(resolve({ lead, agent: 'claude-code' })).resolves.toMatchObject({ ok: false });
+  });
+
+  it.each(['WORKSPACE_NOT_OCCUPIED', 'WORKSPACE_OCCUPIED_BY_OTHER'])('keeps the PSB lock refusal %s ahead of allocation', async code => {
+    const psb = psbPort();
+    psb.ensureWorkspaceLocked.mockRejectedValueOnce(Object.assign(new Error(), { failure: { code } }));
+    const resolve = createResolver({ backend: 'psb', psb });
+    await expect(resolve({ lead: mekaLead, agent: 'pi', requestedRemoteHostId: 'psb-workspace:ws1' }))
+      .resolves.toMatchObject({ ok: false, message: `PSB_${code}` });
+    expect(psb.createSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps inherited MCPRouter targets after switching to PSB', async () => {
+    const resolve = createResolver({ backend: 'psb' });
+    await expect(resolve({ lead: remoteMcprLead, agent: 'pi' }))
+      .resolves.toMatchObject({ ok: true, remoteHostId: 'mcpr:instance-1' });
+    await expect(resolve({ lead: mekaLead, agent: 'pi', requestedRemoteHostId: 'mcpr:instance-1' }))
+      .resolves.toMatchObject({ ok: false });
+  });
+
+  it('discovers only an occupied online PSB server workspace on the PSB track', async () => {
+    const psb = psbPort();
+    psb.listWorkspaces.mockResolvedValueOnce([psb.workspace, { ...psb.workspace, id: 'offline', clientOnline: false }]);
+    const router = { listInstances: vi.fn(), listProjectBindings: vi.fn() };
+    await expect(resolveUniqueBoundMekaServerTarget({
+      router, projectId: 'project', psb, probeClaudeCapability: vi.fn(), probeCodexCapability: vi.fn(),
+    })).resolves.toEqual({ remoteHostId: 'psb-workspace:ws1', workerAgent: 'claude-code' });
+    expect(router.listInstances).not.toHaveBeenCalled();
+  });
+
   it('resolves only one bound, available, capability-ready server target', async () => {
     const router = {
       listProjectBindings: vi.fn(async () => ['server-1', 'client-1', 'server-2']),
@@ -149,6 +221,7 @@ describe('Meka Worker target resolver', () => {
 
     await expect(
       resolveUniqueBoundMekaServerTarget({
+        getBackend: () => 'mcpr',
         router,
         projectId: 'saga2',
         probeCodexCapability,
@@ -186,6 +259,7 @@ describe('Meka Worker target resolver', () => {
 
     await expect(
       resolveUniqueBoundMekaServerTarget({
+        getBackend: () => 'mcpr',
         router,
         projectId: 'saga2',
         probeCodexCapability,
@@ -218,6 +292,7 @@ describe('Meka Worker target resolver', () => {
 
     await expect(
       resolveUniqueBoundMekaServerTarget({
+        getBackend: () => 'mcpr',
         router: {
           listProjectBindings: vi.fn(async () => instances.map((instance) => instance.id)),
           listInstances: vi.fn(async () => instances),

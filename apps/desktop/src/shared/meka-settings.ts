@@ -1,3 +1,5 @@
+import type { RemoteProjectBackend } from './remoteProjectBackend.js';
+
 export const MEKA_P4_SUBFOLDERS = [
   { name: 'saga2_design', descriptionKey: 'settings.meka.p4.subfolders.design' },
   { name: 'saga2_json', descriptionKey: 'settings.meka.p4.subfolders.json' },
@@ -14,4 +16,6 @@ export interface MekaP4Settings {
   subfolders: MekaP4Subfolder[];
   extraDirs: string[];
   readOnlyBecauseFutureSchema: boolean;
+  readonly remoteProjectBackend: RemoteProjectBackend;
+  readonly remoteProjectBackendSource: 'env' | 'config' | 'default';
 }

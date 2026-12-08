@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-import type { InstalledGhost } from '../../shared/ghost.js';
+import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
+import type { PsbRemoteProjectBridge } from './psbRemoteProjectBridge.js';
 import { createLogger } from '../logger.js';
 import {
   isMcprScope,
@@ -40,7 +41,10 @@ export interface McprSlotDeps {
   getLocalServerService?: () => McprLocalServerService | null;
   openLoginWindow?: () => void;
   getToolCallSessionId?: (ghostId: string, callId: string) => string | null;
+  getPsbBridge?: () => Promise<PsbRemoteProjectBridge>;
 }
+
+const PSB_PROJECT_PLUGIN = 'mcpr-project-manager';
 
 function failure(code: McprCallFailure['code'], message: string): McprCallFailure {
   return { ok: false, contractVersion: MCPR_CAPABILITY_CONTRACT_VERSION, code, message };
@@ -93,6 +97,12 @@ export class GhostMcprSlot {
 
   constructor(private readonly deps: McprSlotDeps) {}
 
+  private async psbBridge(): Promise<PsbRemoteProjectBridge> {
+    if (this.deps.getPsbBridge) return this.deps.getPsbBridge();
+    const { loadPsbRemoteProjectBridge } = await import('./psbRemoteProjectBridge.js');
+    return loadPsbRemoteProjectBridge();
+  }
+
   private logCapabilityResult(ghostId: string, route: string, result: McprCallResponse): void {
     if (!result.ok) {
       log.warn('MCPRouter plugin capability call failed', { ghostId, route, code: result.code });
@@ -109,6 +119,25 @@ export class GhostMcprSlot {
 
   async handleRequest(ghostId: string, payload: unknown): Promise<McprPluginResponse> {
     const ghost = this.deps.getGhost(ghostId);
+    const psbAllowed = ghost?.enabled && ghost.manifest.mcpr && ghost.manifest.id === PSB_PROJECT_PLUGIN &&
+      ghost.approval?.state === 'approved';
+    const approval = psbAllowed ? ghostInstallApprovalToken(ghost.approval) : null;
+    const isPsbCurrent = () => {
+      const latest = this.deps.getGhost(ghostId);
+      return approval !== null && latest?.enabled === true && latest.manifest.id === PSB_PROJECT_PLUGIN &&
+        !!latest.manifest.mcpr && latest.approval?.state === 'approved' && ghostInstallApprovalToken(latest.approval) === approval;
+    };
+    if (isRecord(payload) && payload.operation === 'psb') {
+      const denied = { ok: false, contractVersion: 1, code: 'PERMISSION_DENIED', message: 'Remote Project permission is required' } as const;
+      if (!psbAllowed) return { operation: 'psb', result: denied };
+      try {
+        const bridge = await this.psbBridge();
+        if (!isPsbCurrent()) return { operation: 'psb', result: denied };
+        return { operation: 'psb', result: await bridge.run(payload.input, isPsbCurrent, ghostId) };
+      } catch {
+        return { operation: 'psb', result: { ok: false, contractVersion: 1, code: 'PSB_UNAVAILABLE', message: 'PSB remote projects are unavailable' } };
+      }
+    }
     if (!ghost?.enabled || !ghost.manifest.mcpr) {
       return {
         operation: 'call',
@@ -123,9 +152,21 @@ export class GhostMcprSlot {
     }
 
     if (payload.operation === 'status') {
+      const status = await this.deps.getService().getPluginCapabilityStatus();
+      if (psbAllowed && isPsbCurrent()) {
+        try {
+          const bridge = await this.psbBridge();
+          if (isPsbCurrent()) {
+            const remoteProjectStatus = await bridge.status();
+            if (isPsbCurrent()) return { operation: 'status', status: { ...status, ...remoteProjectStatus } };
+          }
+        } catch {
+          // Keep the MCPRouter status usable if the optional PSB service is unavailable.
+        }
+      }
       return {
         operation: 'status',
-        status: await this.deps.getService().getPluginCapabilityStatus(),
+        status,
       };
     }
     if (payload.operation === 'configure-login') {

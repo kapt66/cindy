@@ -6,6 +6,8 @@ import {
   type MekaP4Settings,
   type MekaP4Subfolder,
 } from '../../shared/meka-settings.js';
+import type { RemoteProjectBackend } from '../../shared/remoteProjectBackend.js';
+import { isRemoteProjectBackend, resolveRemoteProjectBackend } from './remoteProjectBackend.js';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -72,6 +74,7 @@ export function createMekaP4SettingsService(deps: MekaP4SettingsServiceDeps) {
     });
   const readdir = deps.readdir ?? ((directoryPath) => fs.readdir(directoryPath));
   let tempSequence = 0;
+  let writeTail: Promise<unknown> = Promise.resolve();
 
   async function loadRaw(): Promise<JsonRecord> {
     const content = await readFile(deps.configPath);
@@ -88,6 +91,7 @@ export function createMekaP4SettingsService(deps: MekaP4SettingsServiceDeps) {
       subfolders,
       extraDirs: p4RootPath ? subfolders.map(({ name }) => path.join(p4RootPath, name)) : [],
       readOnlyBecauseFutureSchema: typeof raw.schemaVersion === 'number' && raw.schemaVersion > 1,
+      ...resolveRemoteProjectBackend(raw.remoteProjectBackend),
     };
   }
 
@@ -121,37 +125,50 @@ export function createMekaP4SettingsService(deps: MekaP4SettingsServiceDeps) {
       throw new Error('P4 root must be an existing absolute directory');
     }
 
-    const raw = await loadRaw();
-    if (typeof raw.schemaVersion === 'number' && raw.schemaVersion > 1) {
-      throw new Error(
-        `Meka settings schemaVersion ${raw.schemaVersion} is newer than this app and is read-only`,
-      );
-    }
-
     const entries = new Set(await readdir(normalizedPath));
     const matched = MEKA_P4_SUBFOLDERS.filter(({ name }) => entries.has(name));
-    const next: JsonRecord = {
-      ...raw,
-      schemaVersion: typeof raw.schemaVersion === 'number' ? raw.schemaVersion : 1,
+    return update({
       p4RootPath: normalizedPath,
       // Keep the original Meka file shape. Values are compatibility placeholders;
       // current behavior treats every matched folder as available.
       subfolders: Object.fromEntries(matched.map(({ name }) => [name, true])),
-    };
-
-    await mkdir(path.dirname(deps.configPath));
-    const tempPath = `${deps.configPath}.tmp-${process.pid}-${++tempSequence}`;
-    await writeFile(tempPath, `${JSON.stringify(next, null, 2)}\n`);
-    try {
-      await rename(tempPath, deps.configPath);
-    } catch (error) {
-      await unlink(tempPath);
-      throw error;
-    }
-    return toView(next);
+    });
   }
 
-  return { get, setP4RootPath };
+  function update(patch: JsonRecord): Promise<MekaP4Settings> {
+    const result = writeTail.then(async () => {
+      const raw = await loadRaw();
+      if (typeof raw.schemaVersion === 'number' && raw.schemaVersion > 1) {
+        throw new Error(`Meka settings schemaVersion ${raw.schemaVersion} is newer than this app and is read-only`);
+      }
+      const next = { ...raw, schemaVersion: typeof raw.schemaVersion === 'number' ? raw.schemaVersion : 1, ...patch };
+      await mkdir(path.dirname(deps.configPath));
+      const tempPath = `${deps.configPath}.tmp-${process.pid}-${++tempSequence}`;
+      try {
+        await writeFile(tempPath, `${JSON.stringify(next, null, 2)}\n`);
+        await rename(tempPath, deps.configPath);
+      } catch (error) {
+        await unlink(tempPath);
+        throw error;
+      }
+      return toView(next);
+    });
+    writeTail = result.catch(() => undefined);
+    return result;
+  }
+
+  async function getRemoteProjectBackend() {
+    const override = resolveRemoteProjectBackend(undefined);
+    if (override.remoteProjectBackendSource === 'env') return override.remoteProjectBackend;
+    return resolveRemoteProjectBackend((await loadRaw()).remoteProjectBackend).remoteProjectBackend;
+  }
+
+  async function setRemoteProjectBackend(backend: RemoteProjectBackend): Promise<MekaP4Settings> {
+    if (!isRemoteProjectBackend(backend)) throw new Error('Invalid remote project backend');
+    return update({ remoteProjectBackend: backend });
+  }
+
+  return { get, setP4RootPath, getRemoteProjectBackend, setRemoteProjectBackend };
 }
 
 export type MekaP4SettingsService = ReturnType<typeof createMekaP4SettingsService>;

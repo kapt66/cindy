@@ -46,6 +46,40 @@ function makeSlot(overrides: Partial<McprSlotDeps> = {}) {
 }
 
 describe('GhostMcprSlot', () => {
+  it('requires the approved Remote Project installation for the PSB operation', async () => {
+    const getPsbBridge = vi.fn();
+    const wrongId = makeSlot({ getPsbBridge });
+    const unapproved = makeSlot({ getPsbBridge, getGhost: () => {
+      const ghost = mcprGhost();
+      return { ...ghost, manifest: { ...ghost.manifest, id: 'mcpr-project-manager' } };
+    } });
+    for (const { slot } of [wrongId, unapproved]) {
+      await expect(slot.handleRequest('physical-id', { operation: 'psb', input: { action: 'workspaces.list' } }))
+        .resolves.toMatchObject({ operation: 'psb', result: { ok: false, code: 'PERMISSION_DENIED' } });
+    }
+    expect(getPsbBridge).not.toHaveBeenCalled();
+  });
+
+  it('routes requests from the approved plugin and appends backend status to its existing fields', async () => {
+    const ghost = mcprGhost();
+    ghost.manifest.id = 'mcpr-project-manager';
+    ghost.approval = { state: 'approved' } as NonNullable<InstalledGhost['approval']>;
+    const psb = { available: true, authenticated: true, endpoint: 'https://psb.example.invalid' };
+    const run = vi.fn(async () => ({ ok: true, contractVersion: 1, action: 'workspaces.list', output: [] } as const));
+    const { slot } = makeSlot({ getGhost: () => ghost,
+      getPsbBridge: async () => ({ status: async () => ({ backend: 'psb', psb }), run }) });
+    await expect(slot.handleRequest('physical-id', { operation: 'status' }))
+      .resolves.toMatchObject({ operation: 'status', status: { configured: true, remote: 'authenticated', backend: 'psb', psb } });
+    const input = { action: 'workspaces.list' };
+    await expect(slot.handleRequest('physical-id', { operation: 'psb', input }))
+      .resolves.toMatchObject({ operation: 'psb', result: { ok: true, output: [] } });
+    expect(run).toHaveBeenCalledWith(input, expect.any(Function), 'physical-id');
+    const authorize = (run.mock.calls as unknown[][])[0]?.[1] as () => boolean;
+    expect(authorize()).toBe(true);
+    ghost.enabled = false;
+    expect(authorize()).toBe(false);
+  });
+
   it('summarizes preview response shapes without logging repository paths or commit text', () => {
     const summary = summarizeMcprPreviewOutput({
       changes: [{ path: 'private/runtime-output/', indexStatus: '?', worktreeStatus: '?', kind: 'untracked' }],

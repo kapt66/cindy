@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { createGhostPageBridge } from '../shared/ghostPageBridge';
+import type { PsbRemoteProjectRequest } from '../shared/mcpr-plugin-capability';
 
 /**
  * 意识电子脑的最小管子桥(脑机接口;docs/dev-rules/plugin-security-and-authoring.md)。
@@ -54,6 +55,8 @@ const mekaPipe = {
         operation: 'local',
         input,
       }),
+    psb: (input: PsbRemoteProjectRequest): Promise<unknown> =>
+      ipcRenderer.invoke('ghost-pipe:send', { type: 'mcpr-request', operation: 'psb', input }),
   },
 };
 

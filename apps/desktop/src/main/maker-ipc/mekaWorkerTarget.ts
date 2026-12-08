@@ -1,8 +1,12 @@
 import type { AgentKind } from '@cindy/maker-core';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import { isMekaAssistantSession } from '../../shared/mekaAssistantSession.js';
 import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
+import { buildPsbRemoteHostId, buildPsbVirtualWorkingDir, isPsbAgentKind, isPsbSessionHeaderTransport, parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
+import { buildPsbWorkspaceHostId, DEFAULT_REMOTE_PROJECT_BACKEND, parsePsbWorkspaceHostId, PSB_WORKSPACE_HOST_PREFIX, type RemoteProjectBackend } from '../../shared/remoteProjectBackend.js';
+import type { PsbRemoteService } from '../remote-workspace/index.js';
 import type { MekaP4SettingsService } from '../meka-settings/service.js';
 import type { MekaRouterService } from '../meka-settings/routerService.js';
 import { classifyRemoteSessionTransport } from '../maker-host/remote-session-routing.js';
@@ -10,6 +14,9 @@ import { createLogger } from '../logger.js';
 import type { OrcaLeadSessionSnapshot } from './orcaWorkerCreationService.js';
 
 const log = createLogger('meka-worker-target');
+
+export type PsbWorkerTargetPort = Pick<PsbRemoteService, 'sessionStatus' | 'listWorkspaces' | 'ensureWorkspaceLocked' | 'createSession'>;
+type GetBackend = () => RemoteProjectBackend | Promise<RemoteProjectBackend>;
 
 export interface MekaWorkerTargetInput {
   lead: OrcaLeadSessionSnapshot;
@@ -66,7 +73,22 @@ export async function resolveUniqueBoundMekaServerTarget(deps: {
   projectId: string;
   probeCodexCapability: (instanceId: string) => Promise<void>;
   probeClaudeCapability: (instanceId: string) => Promise<void>;
+  psb?: Pick<PsbWorkerTargetPort, 'listWorkspaces'>;
+  getBackend?: GetBackend;
 }): Promise<MekaCombatServerWorkerTarget | null> {
+  if ((await deps.getBackend?.() ?? DEFAULT_REMOTE_PROJECT_BACKEND) === 'psb') {
+    try {
+      const workspaces = await deps.psb?.listWorkspaces() ?? [];
+      const candidates = workspaces.filter(workspace => workspace.clientOnline && workspace.occupancy.byMe &&
+        workspace.state === 'ready' && looksLikeMekaServer(workspace.title, workspace.templateTitle));
+      const workspace = candidates.length === 1 ? candidates[0] : undefined;
+      return workspace && parsePsbWorkspaceHostId(buildPsbWorkspaceHostId(workspace.id))
+        ? { remoteHostId: buildPsbWorkspaceHostId(workspace.id), workerAgent: 'claude-code' }
+        : null;
+    } catch {
+      return null;
+    }
+  }
   const [bindings, instances] = await Promise.all([
     deps.router.listProjectBindings(deps.projectId),
     deps.router.listInstances(),
@@ -103,8 +125,11 @@ export async function resolveUniqueBoundMekaServerTarget(deps: {
 }
 
 export function createMekaWorkerTargetResolver(deps: {
-  p4: Pick<MekaP4SettingsService, 'get'>;
+  p4: { get(): Promise<Pick<Awaited<ReturnType<MekaP4SettingsService['get']>>, 'p4RootPath' | 'extraDirs'>> };
   router: Pick<MekaRouterService, 'listProjectBindings' | 'listInstances'>;
+  psb?: PsbWorkerTargetPort;
+  getBackend?: GetBackend;
+  captureScope?: () => () => boolean;
 }) {
   const normalizeLocalPath = (value: string) => {
     const normalized = path.resolve(value);
@@ -112,12 +137,7 @@ export function createMekaWorkerTargetResolver(deps: {
   };
 
   /**
-   * 远端 Worker 目标的唯一校验路径（显式目标与 Lead 继承共用）。
-   *
-   * `remoteHostId` 是 transport 身份而不是主机名：先走全进程唯一的
-   * `classifyRemoteSessionTransport`，只接受 MCPRouter（`mcpr:`）。非 MCPR 的远端身份
-   * （SSH / PSB / 畸形值）必须明确失败，绝不回退成本地 P4 Worker —— 否则 Lead 在远端、
-   * Worker 却在本机 P4 目录跑，任务与回报都会错位。
+   * MCPRouter binding checks for explicit and inherited targets.
    *
    * 实例合法性不在这里另起一套查找：稳定 id 用 `parseMcprRemoteHostId` 解析，绑定、
    * 实例与在线状态复用 router 的 `listProjectBindings` / `listInstances` 结果。绑定或可用性
@@ -195,10 +215,60 @@ export function createMekaWorkerTargetResolver(deps: {
     }
   }
 
+  async function resolvePsbWorkerTarget(remoteHostId: string, agent: AgentKind, isCurrent: () => boolean, leadPsbId?: string): Promise<MekaWorkerTargetResult> {
+    const psb = deps.psb;
+    if (!psb || !isPsbAgentKind(agent)) return {
+      ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB Workers require a PSB connection and Claude Code, Codex or Pi',
+    };
+    const sessionId = isPsbSessionHeaderTransport(remoteHostId) ? parsePsbRemoteHostId(remoteHostId) : null;
+    let workspaceId = parsePsbWorkspaceHostId(remoteHostId);
+    try {
+      const assertCurrent = () => {
+        if (!isCurrent()) throw new Error('PSB_WORKER_SCOPE_CHANGED');
+      };
+      assertCurrent();
+      if (sessionId) {
+        const { session, workspace } = await psb.sessionStatus(sessionId);
+        assertCurrent();
+        if (session.id !== sessionId || session.workspaceId !== workspace.id) {
+          return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB session workspace does not match the target' };
+        }
+        workspaceId = workspace.id;
+      }
+      if (!workspaceId || !parsePsbWorkspaceHostId(buildPsbWorkspaceHostId(workspaceId))) {
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Invalid PSB Worker target' };
+      }
+      await psb.ensureWorkspaceLocked(workspaceId, { allowAutoOccupy: false });
+      assertCurrent();
+      const { session, workspace } = await psb.createSession({
+        workspaceId, agentKind: agent, title: 'Orca Worker', clientRequestId: randomUUID(),
+      });
+      assertCurrent();
+      const workerHost = buildPsbRemoteHostId(session.id);
+      if (!isPsbSessionHeaderTransport(workerHost) || session.id === sessionId || session.id === leadPsbId ||
+          session.workspaceId !== workspaceId || workspace.id !== workspaceId || session.agentKind !== agent) {
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB did not allocate an independent Worker session' };
+      }
+      return { ok: true, remoteHostId: workerHost,
+        workingDir: buildPsbVirtualWorkingDir({ workspaceId, directoryName: workspace.directoryName }) };
+    } catch (error) {
+      const failure = error as { code?: unknown; detailsCode?: unknown; failure?: { code?: unknown } } | null;
+      const reported = failure?.detailsCode ?? failure?.failure?.code ?? failure?.code;
+      const code = reported === 'WORKSPACE_NOT_OCCUPIED' || reported === 'WORKSPACE_OCCUPIED_BY_OTHER' ? `PSB_${reported}`
+        : typeof reported === 'string' && /^PSB_[A-Z_]+$/u.test(reported) ? reported
+          : !isCurrent() ? 'PSB_WORKER_SCOPE_CHANGED' : 'PSB_WORKER_TARGET_UNAVAILABLE';
+      return { ok: false, errorCode: 'INVALID_PARAMS', message: code };
+    }
+  }
+
   return async function resolveMekaWorkerTarget(
     input: MekaWorkerTargetInput,
   ): Promise<MekaWorkerTargetResult> {
     const { lead, agent, requestedWorkingDir, requestedRemoteHostId } = input;
+    const isCurrent = deps.captureScope?.() ?? (() => true);
+    const inheritedRemoteHostId = lead.remoteHostId?.trim() || null;
+    const leadTransport = classifyRemoteSessionTransport(inheritedRemoteHostId);
+    const leadPsbId = parsePsbRemoteHostId(inheritedRemoteHostId) ?? undefined;
     // 身份判定走 shared helper（成对绑定 / 旧 kind='meka' / 旧角色标记）：新 Meka 会话是
     // 普通 workspaceKind + 绑定，kind 只作展示，不能再用它决定是否走 Meka 目标解析。
     if (!isMekaAssistantSession(lead)) {
@@ -208,6 +278,9 @@ export function createMekaWorkerTargetResolver(deps: {
           errorCode: 'INVALID_PARAMS',
           message: 'custom Worker targets are only supported for Meka sessions',
         };
+      }
+      if (leadTransport === 'psb' && inheritedRemoteHostId) {
+        return resolvePsbWorkerTarget(inheritedRemoteHostId, agent, isCurrent, leadPsbId);
       }
       return {
         ok: true,
@@ -223,18 +296,17 @@ export function createMekaWorkerTargetResolver(deps: {
       };
     }
 
-    // Worker 目标的唯一来源裁决：
-    //   1. 显式目标（MCP `create_worker` 的 `remote_host_id`，或首个 Worker 弹窗的
-    //      MCPRouter 选择）优先；
-    //   2. 否则 Meka Lead 继承自己的远端 host —— 远程 MCPR Lead 的 Worker 必须落在
-    //      同一实例，不能因为缺显式目标就退回本地 P4 校验；
-    //   3. 两者都没有 = 本地 Meka Lead，只有这时才校验 P4 root。
-    // 继承到的远端身份若不是 MCPR（SSH / PSB），由 resolveRemoteWorkerTarget 明确失败，
-    // 不静默当成本地 Worker。
-    const inheritedRemoteHostId = lead.remoteHostId?.trim() || null;
+    // A remote Lead keeps its transport even after the setting changes.
     const explicitRemoteHostId = requestedRemoteHostId?.trim() || null;
     const remoteHostId = explicitRemoteHostId ?? inheritedRemoteHostId;
     if (remoteHostId) {
+      const targetTransport = remoteHostId.startsWith(PSB_WORKSPACE_HOST_PREFIX)
+        ? 'psb' : classifyRemoteSessionTransport(remoteHostId);
+      if ((targetTransport === 'psb' || targetTransport === 'mcpr') &&
+          targetTransport !== (leadTransport === 'local' ? await deps.getBackend?.() ?? DEFAULT_REMOTE_PROJECT_BACKEND : leadTransport)) {
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker target does not match the PSB/MCPRouter backend for this Lead' };
+      }
+      if (targetTransport === 'psb') return resolvePsbWorkerTarget(remoteHostId, agent, isCurrent, leadPsbId);
       return resolveRemoteWorkerTarget(lead.mekaProjectId, remoteHostId, agent);
     }
 

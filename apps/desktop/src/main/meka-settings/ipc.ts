@@ -12,12 +12,14 @@ import {
   markMekaRouterLoginPresented,
 } from './routerLoginWindow.js';
 import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
-import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
+import { isTrustedAppRendererWindow, assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { isRemoteProjectBackend } from './remoteProjectBackend.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 
 export const MEKA_SETTINGS_CHANNELS = {
   GET_P4: 'meka-settings:get-p4',
   SET_P4_ROOT: 'meka-settings:set-p4-root',
+  SET_REMOTE_PROJECT_BACKEND: 'meka:settings:set-remote-project-backend',
   ROUTER_GET: 'meka-settings:router:get',
   ROUTER_CONNECT: 'meka-settings:router:connect',
   ROUTER_REGISTER: 'meka-settings:router:register',
@@ -120,6 +122,11 @@ export function registerMekaSettingsIpc(
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_P4_ROOT, (_event, directoryPath: unknown) =>
     service.setP4RootPath(requireString(directoryPath, 'directoryPath')),
   );
+  ipcMain.handle(MEKA_SETTINGS_CHANNELS.SET_REMOTE_PROJECT_BACKEND, (event, backend: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (!isRemoteProjectBackend(backend)) throwIpcError('INVALID_PARAMS', 'Invalid remote project backend');
+    return service.setRemoteProjectBackend(backend);
+  });
 
   const router = getMekaRouterService();
   ipcMain.handle(MEKA_SETTINGS_CHANNELS.ROUTER_GET, () => router.getSettings());
