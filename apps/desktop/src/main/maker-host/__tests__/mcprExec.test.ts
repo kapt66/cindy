@@ -197,4 +197,20 @@ describe('mcprExec（mode=exec 客户端）', () => {
       mcprExec('mcpr:i1', { cmd: 'bash', args: ['-c', 'x'] }, { openStream }),
     ).rejects.toThrow(/\[MCPR_TUNNEL_UNREACHABLE\]/);
   });
+
+  it('psb: transport uses [PSB_EXEC_*] attribution, preserves [PSB_*] stream errors, and honors AbortSignal', async () => {
+    const { stream: abortStream, openStream: openAbort } = singleStream();
+    const ac = new AbortController();
+    const pendingAbort = mcprExec('psb:s1', { cmd: 'bash', args: ['-c', 'sleep 60'] }, { openStream: openAbort, signal: ac.signal });
+    await abortStream.ready();
+    ac.abort();
+    await expect(pendingAbort).rejects.toThrow(/\[PSB_EXEC_ABORTED\]/);
+    expect(abortStream.killed).toBe(true);
+
+    const { stream: errStream, openStream: openErr } = singleStream();
+    const pendingErr = mcprExec('psb:s1', { cmd: 'bash', args: ['-c', 'x'] }, { openStream: openErr });
+    await errStream.ready();
+    errStream.emitError(new Error('[PSB_SESSION_STOPPED] session runtime stopped'));
+    await expect(pendingErr).rejects.toThrow('[PSB_SESSION_STOPPED] session runtime stopped');
+  });
 });

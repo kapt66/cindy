@@ -245,4 +245,79 @@ describe('createUserSession explicit Meka binding (2026-11-20)', () => {
 
     expect(h.inserted).toHaveLength(0);
   });
+
+  it('persists local and remote/shared acp tasks on PSB and MCPR workspaces while keeping SSH rejected and built-ins mutually exclusive', async () => {
+    const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    await createUserSession(
+      {
+        id: 'acp-psb-shared',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: agyProvider,
+        workingDir: '/psb-remote/saga2',
+        remoteHostId: 'psb:session-1',
+        agentDeviceId: 'share:agy-1',
+      },
+      ports(),
+    );
+    expect(h.inserted.at(-1)).toMatchObject({
+      id: 'acp-psb-shared',
+      agentKind: 'acp',
+      remoteHostId: 'psb:session-1',
+      agentDeviceId: 'share:agy-1',
+    });
+
+    await createUserSession(
+      {
+        id: 'acp-mcpr-local',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: agyProvider,
+        workingDir: '/workspace/saga2',
+        remoteHostId: 'mcpr:inst-1',
+      },
+      ports(),
+    );
+    expect(h.inserted.at(-1)).toMatchObject({
+      id: 'acp-mcpr-local',
+      agentKind: 'acp',
+      remoteHostId: 'mcpr:inst-1',
+      agentDeviceId: null,
+    });
+
+    // Built-in engines on PSB still strip agentDeviceId (mutually exclusive).
+    await createUserSession(
+      {
+        id: 'codex-psb-strip-device',
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        workingDir: '/psb-remote/saga2',
+        remoteHostId: 'psb:session-1',
+        agentDeviceId: 'device-b',
+      },
+      ports(),
+    );
+    expect(h.inserted.at(-1)).toMatchObject({
+      id: 'codex-psb-strip-device',
+      remoteHostId: 'psb:session-1',
+      agentDeviceId: null,
+    });
+
+    // SSH and malformed tunnel prefixes remain rejected for acp.
+    for (const remoteHostId of ['ssh-builder', 'psb:', 'mcpr:']) {
+      await expect(
+        createUserSession(
+          {
+            id: `acp-bad-${remoteHostId}`,
+            agentKind: 'acp',
+            model: 'gemini-4-neon',
+            providerId: agyProvider,
+            workingDir: '/repo',
+            remoteHostId,
+          },
+          ports(),
+        ),
+      ).rejects.toThrow('SSH workspaces');
+    }
+  });
 });

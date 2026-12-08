@@ -4,6 +4,7 @@ import { isLibraryExtraDirSlot } from './extraDirsValidator.js';
 import { acpHarnessKeyFromProviderId, type CreateSessionOptions, type EngineKind, type WorkspaceKind } from '@cindy/maker-core';
 
 import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
+import { canCombineAgentDeviceWithRemoteHost, isPluginEngineRemoteHostId } from '../../shared/meka-router.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 
 /**
@@ -154,22 +155,32 @@ export function readCreateSessionOpts(
         deps.now ? deps.now() : Date.now(),
       )
     : requireString(body.workingDir, 'workingDir');
-  // Agent 运行在同账号另一台电脑上：只接受设备 id 形态的值，且不能与 SSH 远端同时使用。
+  // Agent 运行在同账号另一台电脑上：只接受设备 id 形态的值，默认不能与远端同时使用
+  // （仅插件引擎 acp 对接 MCPRouter / PSB 远端工作区时允许同时携带两者）。
   if (body.agentDeviceId !== undefined && body.agentDeviceId !== null) {
     if (typeof body.agentDeviceId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(body.agentDeviceId)) {
       throwIpcError('INVALID_PARAMS', 'agentDeviceId must be a device id');
     }
-    if (typeof body.remoteHostId === 'string' && body.remoteHostId.trim()) {
+    if (
+      typeof body.remoteHostId === 'string'
+      && body.remoteHostId.trim()
+      && !canCombineAgentDeviceWithRemoteHost(agentKind, body.remoteHostId.trim())
+    ) {
       throwIpcError('INVALID_PARAMS', 'agentDeviceId cannot be combined with remoteHostId');
     }
   }
   if (agentKind === 'acp') {
     // Plugin engines are chosen through their harness id. They run on this computer, on another
-    // computer of the same account, or on a direct provider share (never SSH or invalid peer ids).
+    // computer of the same account, or on a direct provider share, targeting local, MCPRouter, or PSB
+    // workspaces (never SSH or invalid peer ids).
     if (!acpHarnessKeyFromProviderId(typeof body.providerId === 'string' ? body.providerId : null)) {
       throwIpcError('INVALID_PARAMS', 'a plugin engine task needs providerId acp-plugin:<plugin>:<harness>');
     }
-    if (typeof body.remoteHostId === 'string' && body.remoteHostId.trim()) {
+    if (
+      typeof body.remoteHostId === 'string'
+      && body.remoteHostId.trim()
+      && !isPluginEngineRemoteHostId(body.remoteHostId.trim())
+    ) {
       throwIpcError('INVALID_PARAMS', 'plugin engine tasks do not run in SSH workspaces');
     }
     if (typeof body.agentDeviceId === 'string' && (isSharedTaskPeer(body.agentDeviceId) || parseProviderSharePeer(body.agentDeviceId))) {

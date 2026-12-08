@@ -221,6 +221,46 @@ describe('session IPC request parsing', () => {
     })).toMatchObject({ agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', model: 'deepseek-v4-pro' });
   });
 
+  it.each([
+    { remoteHostId: 'psb:session-1', workingDir: '/psb-remote/saga2' },
+    { remoteHostId: 'mcpr:instance-1', workingDir: '/workspace/saga2' },
+  ])('accepts local and remote/shared plugin engine tasks targeting $remoteHostId while rejecting malformed prefixes and built-ins', ({ remoteHostId, workingDir }) => {
+    expect(readCreateSessionOpts({
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir,
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      remoteHostId,
+    })).toMatchObject({ agentKind: 'acp', remoteHostId });
+
+    expect(readCreateSessionOpts({
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir,
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      remoteHostId,
+      agentDeviceId: 'share:agy-1',
+    })).toMatchObject({ agentKind: 'acp', remoteHostId, agentDeviceId: 'share:agy-1' });
+
+    expect(() => readCreateSessionOpts({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      workingDir,
+      remoteHostId,
+      agentDeviceId: 'device-1',
+    })).toThrow('agentDeviceId cannot be combined with remoteHostId');
+  });
+
+  it.each(['psb:', 'mcpr:'])('rejects malformed tunnel remoteHostId %s for plugin engines', (remoteHostId) => {
+    expect(() => readCreateSessionOpts({
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir: '/psb-remote/saga2',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      remoteHostId,
+    })).toThrow('SSH workspaces');
+  });
+
   it('adds a default stderr logger without replacing caller-provided hook', () => {
     const warn = vi.fn();
     const opts = withCreateSessionStderr(

@@ -19,7 +19,12 @@ import type { ExecStreamHandle } from '@cindy/maker-remote-ssh';
 
 import type { PsbTunnelMode } from '../../shared/psb-remote-workspace.js';
 import { getNegotiatedTunnelBundleVersion } from './cc-mgr-bundle-negotiation.js';
-import { openMcprTunnel } from './mcpr-tunnel.js';
+import {
+  mcprExec,
+  openMcprTunnel,
+  type McprExecRequest,
+  type McprExecResult,
+} from './mcpr-tunnel.js';
 import { openPsbAgentTunnel } from './psb-agent-tunnel.js';
 import {
   classifyRemoteSessionTransport,
@@ -89,4 +94,24 @@ export async function openRemoteTunnel(
         `[REMOTE_TUNNEL_INVALID] ${JSON.stringify(remoteHostId)} is not a tunnel transport (mode=${mode})`,
       );
   }
+}
+
+/**
+ * 经统一隧道分派（`mcpr:` / `psb:`）执行一次 `mode=exec` 命令，并透传 `AbortSignal`。
+ * 非隧道 transport（本地 / SSH）仍经 `openRemoteTunnel` 明确失败，绝不回落 SSH。
+ */
+export async function remoteTunnelExec(
+  remoteHostId: string,
+  request: McprExecRequest,
+  deps: {
+    openStream?: (remoteHostId: string) => Promise<ExecStreamHandle>;
+    signal?: AbortSignal;
+  } = {},
+): Promise<McprExecResult> {
+  return mcprExec(remoteHostId, request, {
+    ...deps,
+    openStream:
+      deps.openStream
+      ?? ((hostId: string) => openRemoteTunnel(hostId, 'exec', deps.signal ? { signal: deps.signal } : undefined)),
+  });
 }

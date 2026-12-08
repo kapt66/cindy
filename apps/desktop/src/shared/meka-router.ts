@@ -1,3 +1,5 @@
+import { parsePsbRemoteHostId } from './psb-remote-workspace.js';
+
 export interface MekaRouterSettingsView {
   configured: boolean;
   routerUrl: string | null;
@@ -73,15 +75,23 @@ export function parseMcprRemoteHostId(value: string | null | undefined): string 
 }
 
 /**
- * 只有插件引擎（`acp`，如 Antigravity）对接 MCPRouter 远端工作区（`mcpr:`）时，才允许同时持有
- * `agentDeviceId`（运行插件引擎的另一台电脑/分享）与 `remoteHostId`（文件与命令落地的 MCPR 实例）。
- * 其它引擎以及 SSH / PSB 远端仍保持两者互斥。
+ * 该远端身份是否属于支持插件引擎（`acp`，经 `cindy_exec` 隧道落地）的远端工作区（`mcpr:` 或 `psb:`）。
+ * SSH 主机以及畸形的空前缀值一律返回 `false`。
+ */
+export function isPluginEngineRemoteHostId(remoteHostId: string | null | undefined): boolean {
+  return parseMcprRemoteHostId(remoteHostId) !== null || parsePsbRemoteHostId(remoteHostId) !== null;
+}
+
+/**
+ * 只有插件引擎（`acp`，如 Antigravity）对接 MCPRouter（`mcpr:`）或 PSB（`psb:`）远端工作区时，
+ * 才允许同时持有 `agentDeviceId`（运行插件引擎的另一台电脑/分享）与 `remoteHostId`（文件与命令落地的远端工作区）。
+ * 其它引擎以及 SSH 远端仍保持两者互斥。
  */
 export function canCombineAgentDeviceWithRemoteHost(
   agentKind: string | null | undefined,
   remoteHostId: string | null | undefined,
 ): boolean {
-  return agentKind === 'acp' && parseMcprRemoteHostId(remoteHostId) !== null;
+  return agentKind === 'acp' && isPluginEngineRemoteHostId(remoteHostId);
 }
 
 export function isMekaRouterInstanceAvailable(status: string | null | undefined): boolean {

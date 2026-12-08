@@ -18,6 +18,7 @@ import { isRetainableProjectSession } from '../../../shared/sessionSource.js';
 import { requireObject, requireString, throwIpcError } from '../../utils/ipcValidate.js';
 import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
 import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
+import { isPluginEngineRemoteHostId } from '../../../shared/meka-router.js';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines.js';
 import { assertRendererSessionSourceAllowed } from './sessionSourceGuard.js';
 import { consumeWritableDirectoryPickerGrants, WritableDirectoryPickerGrantError } from '../../maker-ipc/writableDirectoryPickerGrant.js';
@@ -121,7 +122,10 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       if (!pluginEngineKeyFromProviderId(typeof bodyObj.providerId === 'string' ? bodyObj.providerId : null)) {
         throwIpcError('INVALID_PARAMS', 'a plugin engine task needs providerId acp-plugin:<plugin>:<harness>');
       }
-      if (bodyObj.remoteHostId) {
+      if (
+        bodyObj.remoteHostId
+        && !isPluginEngineRemoteHostId(typeof bodyObj.remoteHostId === 'string' ? bodyObj.remoteHostId.trim() : null)
+      ) {
         throwIpcError('INVALID_PARAMS', 'plugin engine tasks do not run in SSH workspaces');
       }
       if (bodyObj.agentDeviceId !== undefined && bodyObj.agentDeviceId !== null

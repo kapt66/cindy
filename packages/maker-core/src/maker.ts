@@ -947,7 +947,13 @@ export class Maker {
           : startOpts.hostStartupPreferences?.userPrompt;
       }
       if (startOpts.agentDeviceId) {
-        if (startOpts.remoteHostId && !(opts.agentKind === 'acp' && startOpts.remoteHostId.startsWith('mcpr:'))) {
+        const supportsCombinedRemoteWorkspace = opts.agentKind === 'acp'
+          && typeof startOpts.remoteHostId === 'string'
+          && (
+            (startOpts.remoteHostId.startsWith('mcpr:') && startOpts.remoteHostId.length > 'mcpr:'.length)
+            || (startOpts.remoteHostId.startsWith('psb:') && startOpts.remoteHostId.length > 'psb:'.length)
+          );
+        if (startOpts.remoteHostId && !supportsCombinedRemoteWorkspace) {
           throw new Error('A session cannot run its agent on another computer and on an SSH host at the same time');
         }
         if (!this.startDeviceAgentSession) {

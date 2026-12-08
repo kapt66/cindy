@@ -28,12 +28,18 @@ const { psbOpen, mcprOpen } = vi.hoisted(() => ({
 }));
 
 vi.mock('../psb-agent-tunnel.js', () => ({ openPsbAgentTunnel: psbOpen }));
-vi.mock('../mcpr-tunnel.js', () => ({ openMcprTunnel: mcprOpen }));
+vi.mock('../mcpr-tunnel.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../mcpr-tunnel.js')>();
+  return {
+    ...actual,
+    openMcprTunnel: mcprOpen,
+  };
+});
 
 import { CC_MGR_BUNDLE_VERSION } from '@cindy/maker-cc-manager';
 
 import { buildPsbTunnelUrl } from '../../remote-workspace/psbTunnel.js';
-import { openRemoteTunnel } from '../remote-tunnel-dispatch.js';
+import { openRemoteTunnel, remoteTunnelExec } from '../remote-tunnel-dispatch.js';
 
 describe('openRemoteTunnel：按 transport 选隧道来源，不回落 SSH', () => {
   beforeEach(() => {
@@ -69,6 +75,27 @@ describe('openRemoteTunnel：按 transport 选隧道来源，不回落 SSH', () 
     }
     expect(psbOpen).not.toHaveBeenCalled();
     expect(mcprOpen).not.toHaveBeenCalled();
+  });
+
+  it('remoteTunnelExec routes psb: to openPsbAgentTunnel(mode=exec) with AbortSignal and rejects SSH', async () => {
+    const ac = new AbortController();
+    ac.abort();
+    await expect(
+      remoteTunnelExec('psb:session-1', { cmd: 'bash', args: ['-c', 'pwd'] }, { signal: ac.signal }),
+    ).rejects.toThrow(/\[PSB_EXEC_ABORTED\]/);
+    expect(psbOpen).not.toHaveBeenCalled();
+
+    const pendingSignal = new AbortController().signal;
+    psbOpen.mockRejectedValueOnce(new Error('[PSB_SESSION_NOT_READY] not ready'));
+    await expect(
+      remoteTunnelExec('psb:session-1', { cmd: 'bash', args: ['-c', 'pwd'] }, { signal: pendingSignal }),
+    ).rejects.toThrow('[PSB_SESSION_NOT_READY]');
+    expect(psbOpen).toHaveBeenCalledWith('psb:session-1', 'exec', { signal: pendingSignal });
+    expect(mcprOpen).not.toHaveBeenCalled();
+
+    await expect(
+      remoteTunnelExec('ssh-host-1', { cmd: 'bash', args: ['-c', 'pwd'] }),
+    ).rejects.toThrow(/\[REMOTE_TUNNEL_INVALID\]/);
   });
 });
 
