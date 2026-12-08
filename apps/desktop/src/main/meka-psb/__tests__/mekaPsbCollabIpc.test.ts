@@ -15,7 +15,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function fixture(handler?: typeof fetch, resolvePsbSessionId?: MekaPsbCollabIpcPorts['resolvePsbSessionId']) {
+const remoteInfo = (psbSessionId: string) => ({ psbSessionId, isLocalNative: false });
+const localInfo = (psbSessionId: string) => ({ psbSessionId, isLocalNative: true, title: 'Local title' });
+const uninitialized = () => Response.json({ error: { details: { code: 'COLLAB_SESSION_UNINITIALIZED' } } }, { status: 404 });
+
+function fixture(handler?: typeof fetch, resolveLocalSessionInfo: MekaPsbCollabIpcPorts['resolveLocalSessionInfo'] =
+  async id => remoteInfo(id), stream?: typeof fetch) {
   vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
   vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main');
   const frame = { url: 'http://localhost:5173/index.html', parent: null, send: vi.fn() };
@@ -25,11 +30,14 @@ function fixture(handler?: typeof fetch, resolvePsbSessionId?: MekaPsbCollabIpcP
   const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<unknown>>();
   const listeners = new Set<() => void>();
   let generation = 1;
+  let locked = false;
   let activeLink = false;
   let requestSignal: AbortSignal | null | undefined;
-  const fetch = vi.fn<typeof globalThis.fetch>(handler ?? (async (url, init) => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
     let body: unknown;
     const path = new URL(String(url)).pathname;
+    if (path.endsWith('/stream')) return stream ? stream(url, init) : new Response(null, { status: 404 });
+    if (handler) return handler(url, init);
     if (path.endsWith('/pending')) { requestSignal = init?.signal; return pendingResponse(); }
     if (path === '/api/people') body = { items: [{ id: 2, name: 'Lin', email: 'lin@example.invalid' }] };
     if (path === '/api/collab/sessions/task') body = { sessionId: 'task', collaborators: [2], linkJoinEnabled: activeLink };
@@ -42,7 +50,7 @@ function fixture(handler?: typeof fetch, resolvePsbSessionId?: MekaPsbCollabIpcP
     if (path.endsWith('/respond')) body = { ...invite, status: JSON.parse(String(init?.body)).response === 'accept' ? 'accepted' : 'declined' };
     if (path.endsWith('/fixture/join')) body = { sessionId: 'task', userId: 1 };
     return Response.json({ data: body });
-  }));
+  });
   const readDiscussionState = vi.fn<MekaPsbCollabIpcPorts['readDiscussionState']>(async (_id, assertCurrent) => {
     assertCurrent();
     return { mode: 'group', executorRoleName: 'AI' };
@@ -53,9 +61,9 @@ function fixture(handler?: typeof fetch, resolvePsbSessionId?: MekaPsbCollabIpcP
     getAuthState: () => ({ mode: 'cloud', isAuthenticated: true, dataOwnerId: 'owner-' + generation, ownerGeneration: generation,
       user: { id: 'member', orgSlug: 'org', membershipKind: 'org' } }) as AuthState,
     getPsbOrigin: () => origin,
-    isOwnerTransitioning: () => false,
+    isOwnerTransitioning: () => locked,
     subscribeScopeChange: fn => { listeners.add(fn); return () => { listeners.delete(fn); }; },
-    ...(resolvePsbSessionId ? { resolvePsbSessionId } : {}), readDiscussionState,
+    resolveLocalSessionInfo, readDiscussionState,
     tokens: { getToken: async () => 'fixture-jwt', invalidate() {} }, fetch,
   });
   stopAll.push(stop);
@@ -64,6 +72,9 @@ function fixture(handler?: typeof fetch, resolvePsbSessionId?: MekaPsbCollabIpcP
     currentSignal: () => requestSignal, switchOwner() {
       generation++;
       for (const listener of [...listeners]) listener();
+    }, setLocked(value: boolean) {
+      locked = value;
+      for (const listener of [...listeners]) listener();
     } };
 }
 
@@ -71,7 +82,7 @@ it('projects the PSB API into the renderer collaboration and inbox contracts', a
   const test = fixture();
   await expect(test.call(channels.listPeople)).resolves.toEqual([{ id: '2', name: 'Lin', email: 'lin@example.invalid' }]);
   await expect(test.call(channels.listPeople, 'lin')).resolves.toHaveLength(1);
-  const state = { mode: 'group', aiRoleName: 'AI', sessionOwnerId: '2', members: [{ id: '2', name: 'Lin', email: 'lin@example.invalid' }] };
+  const state = { collabState: 'initialized', mode: 'group', aiRoleName: 'AI', sessionOwnerId: '2', members: [{ id: '2', name: 'Lin', email: 'lin@example.invalid' }] };
   await expect(test.call(channels.getSession, 'task')).resolves.toEqual({ ...state, inviteLink: null, inviteLinkEnabled: false });
   const inviteUrl = origin + '/collab/join#token=fixture';
   await expect(test.call(channels.setInviteLink, 'task', true)).resolves.toBe(inviteUrl);
@@ -89,12 +100,129 @@ it('projects the PSB API into the renderer collaboration and inbox contracts', a
   await expect(test.call(channels.joinLink, 'fixture')).resolves.toEqual({ sessionId: 'task' });
 });
 
+it.each([true, false])('projects a native uninitialized session without mutating PSB (typed 404=%s)', async typed => {
+  const test = fixture(async url => String(url).endsWith('/pending') ? Response.json({ data: [] }) :
+    typed ? uninitialized() : new Response(null, { status: 404 }), async id => localInfo(id));
+  await expect(test.call(channels.getSession, 'task')).resolves.toEqual({
+    collabState: 'uninitialized', mode: 'group', aiRoleName: 'AI', members: [], inviteLink: null, inviteLinkEnabled: false,
+  });
+  expect(test.fetch.mock.calls.filter(([url]) => new URL(String(url)).pathname.startsWith('/api/collab/sessions/')))
+    .toEqual([[new URL(origin + '/api/collab/sessions/task'), expect.objectContaining({ method: 'GET' })]]);
+});
+
+it.each([channels.invite, channels.setInviteLink])('registers on first native write through %s and retries with DB metadata', async channel => {
+  let registered = false;
+  const writes: { path: string; body: unknown }[] = [];
+  const test = fixture(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/pending')) return Response.json({ data: [] });
+    const body = JSON.parse(String(init?.body));
+    writes.push({ path, body });
+    if (path.endsWith('/register')) {
+      registered = true;
+      return Response.json({ data: { sessionId: 'task' } }, { status: 201 });
+    }
+    if (!registered) return uninitialized();
+    return path.endsWith('/invites')
+      ? Response.json({ data: [{ ...invite, userId: 2 }] })
+      : Response.json({ data: { inviteUrl: origin + '/collab/join#token=fixture', linkJoinEnabled: true } });
+  }, async id => localInfo(id));
+  const isInvite = channel === channels.invite;
+  if (isInvite) await test.call(channel, 'task', ['2'], { sessionTitle: 'Stale title', jiraKey: 'ABC-1' });
+  else await test.call(channel, 'task', true);
+  const path = '/api/collab/sessions/task/' + (isInvite ? 'invites' : 'invite-link');
+  const body = isInvite ? { userIds: [2], sessionTitle: 'Local title', jiraKey: 'ABC-1' } : { linkJoinEnabled: true };
+  expect(writes).toEqual([
+    { path, body },
+    { path: '/api/collab/sessions/task/register', body: { sessionTitle: 'Local title', ...(isInvite ? { jiraKey: 'ABC-1' } : {}) } },
+    { path, body },
+  ]);
+});
+
+it('keeps a plain invitee 404 distinct when the local session is already registered', async () => {
+  const test = fixture(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/pending')) return Response.json({ data: [] });
+    if (path.endsWith('/task')) return Response.json({ data: { sessionId: 'task', collaborators: [], linkJoinEnabled: false } });
+    return new Response(null, { status: 404 });
+  }, async id => localInfo(id));
+  await expect(test.call(channels.invite, 'task', ['2'])).rejects.toThrow('PSB_COLLAB_NOT_FOUND');
+  expect(test.fetch.mock.calls.map(([url]) => String(url))).not.toContain(origin + '/api/collab/sessions/task/register');
+});
+
+it('confirms a legacy write 404 against the session before registration', async () => {
+  const misses = new Set(['/api/collab/sessions/task/invite-link', '/api/collab/sessions/task']);
+  const test = fixture(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/pending')) return Response.json({ data: [] });
+    if (misses.delete(path)) return new Response(null, { status: 404 });
+    if (path.endsWith('/register')) return Response.json({ data: { sessionId: 'task' } });
+    return Response.json({ data: { inviteUrl: null, linkJoinEnabled: false } });
+  }, async id => localInfo(id));
+  await expect(test.call(channels.setInviteLink, 'task', false)).resolves.toBeNull();
+  expect(test.fetch.mock.calls.map(([url]) => new URL(String(url)).pathname).filter(path => path.includes('/sessions/'))).toEqual([
+    '/api/collab/sessions/task/invite-link', '/api/collab/sessions/task',
+    '/api/collab/sessions/task/register', '/api/collab/sessions/task/invite-link',
+  ]);
+});
+
+it.each([
+  [403, 'PSB_COLLAB_FORBIDDEN'], [401, 'PSB_COLLAB_UNAUTHORIZED'], [503, 'PSB_COLLAB_UNAVAILABLE'],
+] as const)('preserves collaboration errors across IPC for HTTP %s without attempting registration', async (status, code) => {
+  const test = fixture(async url => String(url).endsWith('/pending') ? Response.json({ data: [] }) :
+    new Response(null, { status }), async id => localInfo(id));
+  await expect(test.call(channels.getSession, 'task')).rejects.toThrow(code);
+  await expect(test.call(channels.invite, 'task', ['2'])).rejects.toThrow(code);
+  await expect(test.call(channels.setInviteLink, 'task', true)).rejects.toThrow(code);
+  const paths = test.fetch.mock.calls.map(([url]) => new URL(String(url)).pathname).filter(path => path.includes('/sessions/'));
+  expect(paths).toHaveLength(3);
+  expect(paths.some(path => path.endsWith('/register'))).toBe(false);
+});
+
+it('exposes missing external sessions and gives explicit ownerId precedence over legacy list order', async () => {
+  let available = false;
+  const test = fixture(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/pending')) return Response.json({ data: [] });
+    if (path === '/api/people') return Response.json({ data: { items: [] } });
+    if (available) return Response.json({ data: { sessionId: 'task', ownerId: 9, collaborators: [{ personId: 2 }], linkJoinEnabled: false } });
+    return uninitialized();
+  });
+  await expect(test.call(channels.getSession, 'task')).rejects.toThrow('PSB_COLLAB_NOT_FOUND');
+  await expect(test.call(channels.invite, 'task', ['2'])).rejects.toThrow('PSB_COLLAB_NOT_FOUND');
+  await expect(test.call(channels.setInviteLink, 'task', true)).rejects.toThrow('PSB_COLLAB_NOT_FOUND');
+  expect(test.fetch.mock.calls.map(([url]) => String(url))).not.toContain(origin + '/api/collab/sessions/task/register');
+  available = true;
+  await expect(test.call(channels.getSession, 'task')).resolves.toMatchObject({ collabState: 'initialized', sessionOwnerId: '9' });
+});
+
+it.each(['lock', 'rebind'] as const)('fences the retry after registration when the session scope changes by %s', async change => {
+  let info = localInfo('task');
+  let finishRegister!: (response: Response) => void;
+  const test = fixture(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/pending')) return Response.json({ data: [] });
+    if (path.endsWith('/register')) return new Promise(resolve => { finishRegister = resolve; });
+    return uninitialized();
+  }, async () => info);
+  const result = test.call(channels.invite, 'task', ['2']);
+  const rejected = expect(result).rejects.toThrow(change === 'lock' ? 'PSB_COLLAB_SCOPE_CHANGED' : 'PSB_COLLAB_BINDING_CHANGED');
+  await vi.waitFor(() => expect(finishRegister).toBeTypeOf('function'));
+  if (change === 'lock') {
+    test.setLocked(true);
+    test.setLocked(false);
+  } else info = { ...info, isLocalNative: false };
+  finishRegister(Response.json({ data: { sessionId: 'task' } }));
+  await rejected;
+  expect(test.fetch.mock.calls.filter(([url]) => String(url).endsWith('/task/invites'))).toHaveLength(1);
+});
+
 it('uses the current PSB binding for collaboration and keeps discussion on the local task', async () => {
   let remoteHostId = 'psb:remote-before-rebind';
-  const resolvePsbSessionId = vi.fn<NonNullable<MekaPsbCollabIpcPorts['resolvePsbSessionId']>>(
+  const resolveLocalSessionInfo = vi.fn<MekaPsbCollabIpcPorts['resolveLocalSessionInfo']>(
     async (localId, assertCurrent) => {
       assertCurrent();
-      return parsePsbRemoteHostId(remoteHostId) ?? localId;
+      return remoteInfo(parsePsbRemoteHostId(remoteHostId) ?? localId);
     },
   );
   const test = fixture(async url => {
@@ -108,7 +236,7 @@ it('uses the current PSB binding for collaboration and keeps discussion on the l
     if (action === 'invites') return Response.json({ data: [{ ...invite, sessionId, userId: 2 }] });
     if (action === 'collaborators') return Response.json({ data: { sessionId, personId: 2 } });
     return Response.json({ data: { sessionId, collaborators: [2], linkJoinEnabled: true } });
-  }, resolvePsbSessionId);
+  }, resolveLocalSessionInfo);
   await test.call(channels.setInviteLink, 'local-task', true);
   remoteHostId = 'psb:remote-after-rebind';
   await expect(test.call(channels.getSession, 'local-task')).resolves.toMatchObject({ inviteLink: null, inviteLinkEnabled: true });
@@ -128,8 +256,8 @@ it('uses the current PSB binding for collaboration and keeps discussion on the l
     ['PATCH', '/api/collab/sessions/remote-after-rebind/invite-link'],
     ['GET', '/api/collab/sessions/remote-after-rebind'],
   ]);
-  expect(resolvePsbSessionId).toHaveBeenCalledTimes(18);
-  expect(resolvePsbSessionId).toHaveBeenLastCalledWith('local-task', expect.any(Function));
+  expect(resolveLocalSessionInfo).toHaveBeenCalledTimes(18);
+  expect(resolveLocalSessionInfo).toHaveBeenLastCalledWith('local-task', expect.any(Function));
   expect(test.readDiscussionState).toHaveBeenCalledTimes(2);
   expect(test.readDiscussionState.mock.calls.map(([id]) => id)).toEqual(['local-task', 'local-task']);
 });
@@ -144,10 +272,10 @@ it('rejects an in-flight session read that completes after the same local task r
     if (path === '/api/people') return Response.json({ data: { items: [] } });
     if (path.endsWith('/old')) return new Promise(resolve => { finishOldRead = resolve; });
     return Response.json({ data: { sessionId: 'new', collaborators: [3], linkJoinEnabled: false } });
-  }, async () => psbId);
+  }, async () => remoteInfo(psbId));
 
   const oldRead = test.call(channels.getSession, 'local-task');
-  const rejected = expect(oldRead).rejects.toThrow('PSB_COLLAB_REQUEST_FAILED');
+  const rejected = expect(oldRead).rejects.toThrow('PSB_COLLAB_BINDING_CHANGED');
   await vi.waitFor(() => expect(finishOldRead).toBeTypeOf('function'));
   psbId = 'new';
   await expect(test.call(channels.getSession, 'local-task')).resolves.toMatchObject({ sessionOwnerId: '3' });
@@ -166,10 +294,10 @@ it('rejects an old link receipt after rebind and preserves the new binding’s c
     if (path.endsWith('/old/invite-link')) return new Promise(resolve => { finishOldWrite = resolve; });
     if (path.endsWith('/new/invite-link')) return Response.json({ data: { linkJoinEnabled: true, inviteUrl: newLink } });
     return Response.json({ data: { sessionId: 'new', collaborators: [2], linkJoinEnabled: true } });
-  }, async () => psbId);
+  }, async () => remoteInfo(psbId));
 
   const oldWrite = test.call(channels.setInviteLink, 'local-task', true);
-  const rejected = expect(oldWrite).rejects.toThrow('PSB_COLLAB_REQUEST_FAILED');
+  const rejected = expect(oldWrite).rejects.toThrow('PSB_COLLAB_BINDING_CHANGED');
   await vi.waitFor(() => expect(finishOldWrite).toBeTypeOf('function'));
   psbId = 'new';
   await expect(test.call(channels.setInviteLink, 'local-task', true)).resolves.toBe(newLink);
@@ -203,7 +331,7 @@ it.each([true, false])('serializes a slow PATCH and a fast PATCH, with version f
     } });
   }, async localId => {
     if (localId === 'second-local-task') enteredSecondBinding();
-    return 'task';
+    return remoteInfo('task');
   });
 
   const first = test.call(channels.setInviteLink, 'first-local-task', true);
@@ -234,16 +362,16 @@ it('rechecks a queued link write before sending when its local task rebinds', as
     writes++;
     return new Promise(resolve => { firstWrite = resolve; });
   }, async localId => {
-    if (localId !== 'second-local-task') return 'old';
+    if (localId !== 'second-local-task') return remoteInfo('old');
     const capturedId = secondPsbId;
     capturedSecond();
-    return capturedId;
+    return remoteInfo(capturedId);
   });
 
   const first = test.call(channels.setInviteLink, 'first-local-task', true);
   await vi.waitFor(() => expect(firstWrite).toBeTypeOf('function'));
   const second = test.call(channels.setInviteLink, 'second-local-task', false);
-  const rejected = expect(second).rejects.toThrow('PSB_COLLAB_REQUEST_FAILED');
+  const rejected = expect(second).rejects.toThrow('PSB_COLLAB_BINDING_CHANGED');
   await secondBound;
   secondPsbId = 'new';
   firstWrite(Response.json({ data: { linkJoinEnabled: true, inviteUrl: firstLink } }));
@@ -331,6 +459,54 @@ it('cancels the old inbox poll and drops its late reply on owner switch', async 
   test.stop();
   expect(test.listeners.size).toBe(0);
   expect(test.handlers.size).toBe(0);
+});
+
+it('aborts live streams on lock, owner switch and dispose, dropping a late event refresh', async () => {
+  vi.useFakeTimers();
+  const streams: { signal: AbortSignal; controller: ReadableStreamDefaultController<Uint8Array>; cancel: ReturnType<typeof vi.fn> }[] = [];
+  let nextPending: (() => Promise<Response>) | undefined;
+  const test = fixture(async url => {
+    expect(String(url)).toBe(origin + '/api/collab/invites/pending');
+    const read = nextPending;
+    nextPending = undefined;
+    return read ? read() : Response.json({ data: [] });
+  }, undefined, async (_url, init) => {
+    const cancel = vi.fn();
+    return new Response(new ReadableStream({
+      start(controller) { streams.push({ signal: init!.signal!, controller, cancel }); }, cancel,
+    }), { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(streams).toHaveLength(1);
+  test.setLocked(true);
+  expect(streams[0].signal.aborted).toBe(true);
+  expect(streams[0].cancel).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(streams).toHaveLength(1);
+  test.setLocked(false);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(streams).toHaveLength(2);
+
+  let finishStaleRead: ((response: Response) => void) | undefined;
+  nextPending = () => new Promise(resolve => { finishStaleRead = resolve; });
+  streams[1].controller.enqueue(new TextEncoder().encode('event: invite.created\ndata: {}\n\n'));
+  await vi.advanceTimersByTimeAsync(200);
+  expect(finishStaleRead).toBeTypeOf('function');
+  test.frame.send.mockClear();
+  test.switchOwner();
+  expect(streams[1].signal.aborted).toBe(true);
+  expect(streams[1].cancel).toHaveBeenCalledOnce();
+  finishStaleRead!(pendingResponse());
+  await vi.advanceTimersByTimeAsync(200);
+  expect(streams).toHaveLength(3);
+  expect(test.frame.send).toHaveBeenCalledExactlyOnceWith(channels.pendingInvitesUpdated, {
+    dataOwnerId: 'owner-2', ownerGeneration: 2, invites: [],
+  });
+  test.stop();
+  expect(streams[2].signal.aborted).toBe(true);
+  expect(streams[2].cancel).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(streams).toHaveLength(3);
 });
 
 it('drops a PSB response after the initiating frame navigates away', async () => {

@@ -135,7 +135,10 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
   const screenTimer = { unref: vi.fn() };
   const clearInterval = vi.fn();
   const db = {};
-  const readSession = vi.fn(async (_id: string): Promise<{ status: string; remoteHostId: string | null } | null> => null);
+  let guest = false;
+  const readSession = vi.fn(async (_id: string): Promise<{
+    status: string; remoteHostId: string | null; agentDeviceId?: string; title?: string;
+  } | null> => null);
   const parsePsbRemoteHostId = (await import('../../../shared/psb-remote-workspace.js')).parsePsbRemoteHostId;
   runInNewContext(transpileModule(source.slice(start, end), {
     compilerOptions: { target: ScriptTarget.ES2022 },
@@ -153,6 +156,7 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
       return () => powerEvents.delete(event);
     },
     getCurrentDbClientSnapshot: () => db, getSessionRowSnapshotStrict: readSession, parsePsbRemoteHostId,
+    getDeviceLinkInvokeContext: () => guest ? { sharedTask: {} } : null,
     throwIpcError: (code: string) => { throw new Error(code); },
     registerMekaPsbCollabIpc: (value: typeof ports) => { ports = value; return dispose; },
     ipcMain: { handle: (channel: string, handler: (...args: any[]) => unknown) => handlers.set(channel, handler),
@@ -176,11 +180,21 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
   expect(await handlers.get('test')!(rendererEvent, 'task')).toEqual({ mode: 'group', executorRoleName: 'AI' });
   expect(readDiscussionMode).toHaveBeenCalledWith(rendererEvent, 'task');
   expect(check).toHaveBeenCalledTimes(2);
-  const resolve = ports.resolvePsbSessionId!;
+  const resolve = ports.resolveLocalSessionInfo;
   readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: 'psb:server-task' });
-  await expect(resolve('task', check)).resolves.toBe('server-task');
+  await expect(resolve('task', check)).resolves.toEqual({ psbSessionId: 'server-task', isLocalNative: false });
+  readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: null, title: ' Local title ' });
+  await expect(resolve('local-task', check)).resolves.toEqual({ psbSessionId: 'local-task', isLocalNative: true, title: 'Local title' });
+  readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: null, agentDeviceId: 'remote' });
+  await expect(resolve('local-task-with-remote-agent', check)).resolves.toMatchObject({ isLocalNative: true });
   readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: null });
-  await expect(resolve('local-task', check)).resolves.toBe('local-task');
+  await expect(resolve('psb:remote', check)).resolves.toMatchObject({ isLocalNative: false });
+  guest = true;
+  readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: null });
+  await expect(resolve('guest-task', check)).resolves.toMatchObject({ isLocalNative: false });
+  guest = false;
+  readSession.mockResolvedValueOnce({ status: 'deleted', remoteHostId: null });
+  await expect(resolve('deleted', check)).rejects.toThrow('NOT_FOUND');
   await expect(resolve('missing', check)).rejects.toThrow('NOT_FOUND');
   const stale = vi.fn().mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('scope changed'); });
   readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: 'psb:old-task' });

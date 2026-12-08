@@ -92,6 +92,21 @@ it('provides owner-scoped collaboration and preserves the PSB snapshot for the c
   expect(f.bridge.listPendingInvites).not.toHaveBeenCalled();
 });
 
+it('passes the uninitialized PSB state through and still reads the local discussion mode', async () => {
+  const f = setup();
+  const uninitialized: SessionCollabState = {
+    collabState: 'uninitialized', mode: 'agent', aiRoleName: 'AI', members: [], inviteLink: null, inviteLinkEnabled: false,
+  };
+  f.bridge.getSession.mockResolvedValue(uninitialized);
+  f.mount(false, true);
+  expect(await screen.findByText('No collaborators yet')).toBeTruthy();
+  expect(screen.getByText('Off')).toBeTruthy();
+  const group = screen.getByRole<HTMLInputElement>('radio', { name: 'Team chat' });
+  expect(group.checked).toBe(true);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(await f.context.client!.getSession('task')).toEqual(uninitialized);
+});
+
 it('rehydrates the inbox and hands over an accepted session only after the host replies', async () => {
   const f = setup();
   f.bridge.listPendingInvites.mockResolvedValueOnce([invite]);
@@ -127,7 +142,10 @@ it('filters stale pushes and discards a previous account’s pending invite resp
   expect(f.bridge.listPendingInvites).toHaveBeenLastCalledWith(5);
 });
 
-it('uses the committed mode while the PSB refresh is pending or fails', async () => {
+it.each([
+  ['PSB_COLLAB_UNAVAILABLE', 'PSB collaboration is unavailable', true],
+  ['PSB_COLLAB_FORBIDDEN', 'You don’t have permission to view or manage collaboration for this session', false],
+] as const)('uses the committed mode while the PSB refresh is pending or fails with %s', async (code, message, retryable) => {
   const f = setup();
   f.mount(false, true);
   expect((await screen.findByRole<HTMLInputElement>('radio', { name: 'Team chat' })).checked).toBe(true);
@@ -137,9 +155,10 @@ it('uses the committed mode while the PSB refresh is pending or fails', async ()
   fireEvent.click(screen.getByRole('radio', { name: 'AI session' }));
   await waitFor(() => expect(screen.getByRole<HTMLInputElement>('radio', { name: 'AI session' }).checked).toBe(true));
   expect(screen.getByText('On')).toBeTruthy();
-  await act(async () => { rejectRefresh(new Error('PSB unavailable')); });
+  await act(async () => { rejectRefresh(new Error(code)); });
   expect(screen.getByRole<HTMLInputElement>('radio', { name: 'AI session' }).checked).toBe(true);
-  expect(screen.getByRole('alert').textContent).toContain('PSB collaboration is unavailable');
+  expect(screen.getByRole('alert').textContent).toContain(message);
+  expect(Boolean(screen.queryByRole('button', { name: 'Retry' }))).toBe(retryable);
   expect(screen.queryByText('Lin')).toBeNull();
 });
 

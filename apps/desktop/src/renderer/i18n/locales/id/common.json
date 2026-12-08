@@ -28544,6 +28544,7 @@
     "untracked": "Issue ini tidak dilacak di PSB."
   },
   "mekaWorkspaceServerStart": {
+    "selectInstance": "Pilih instans server",
     "action": "Mulai server",
     "ambiguous-binding": "Beberapa instance terikat ke proyek ini",
     "busy": "Build atau startup sedang berjalan",

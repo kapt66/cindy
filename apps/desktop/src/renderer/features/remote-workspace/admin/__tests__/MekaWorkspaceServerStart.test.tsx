@@ -41,6 +41,7 @@ it('reads silently and reopens the same bound startup until its confirmed succes
   vi.stubGlobal('electronAPI', { mekaWorkspaceServerStart: call });
   render(<MekaWorkspaceServerStart target={target} visible />);
   const button = await mekaStartButton();
+  expect(screen.queryByRole('combobox')).toBeNull();
   expect(screen.queryByRole('dialog')).toBeNull();
   act(() => { button.click(); button.click(); });
   const dialog = await screen.findByRole('dialog', { name: mekaAction });
@@ -57,6 +58,41 @@ it('reads silently and reopens the same bound startup until its confirmed succes
   await act(async () => pending.resolve({ status: 'running', instanceId: 'instance-one' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(button.disabled).toBe(true);
+});
+
+it('refreshes the selected instance, starts only that instance and remembers selection by project', async () => {
+  const candidates = [
+    { id: 'instance-A', label: 'SAGA2 · team/main-server', available: true },
+    { id: 'instance-B', label: 'SAGA2 · team/test-server', available: true },
+  ];
+  const selectedRead = mekaDeferred<MekaWorkspaceServerStartView>();
+  const call = vi.fn(async (request: MekaWorkspaceServerStartRequest): Promise<MekaWorkspaceServerStartView> => {
+    const instanceId = request.targetInstanceId ?? 'instance-A';
+    if (request.action === 'read' && instanceId === 'instance-B') return selectedRead.promise;
+    return { status: request.action === 'read' ? 'ready' : 'running', instanceId, selectedInstanceId: instanceId, candidates };
+  });
+  vi.stubGlobal('electronAPI', { mekaWorkspaceServerStart: call });
+  const multiTarget = { ...target, projectId: 'multi-instance-project' };
+  const original = render(<MekaWorkspaceServerStart target={multiTarget} visible />);
+  const button = await mekaStartButton();
+  const choice = screen.getByRole('combobox', { name: 'mekaWorkspaceServerStart.selectInstance' }) as HTMLSelectElement;
+  expect(choice.value).toBe('instance-A');
+  expect(within(choice).getByRole('option', { name: candidates[1].label })).toBeTruthy();
+  fireEvent.change(choice, { target: { value: 'instance-B' } });
+  await waitFor(() => expect(button.disabled).toBe(true));
+  expect(call).toHaveBeenLastCalledWith({ sessionId: target.sessionId, projectId: multiTarget.projectId, action: 'read', targetInstanceId: 'instance-B' });
+  await act(async () => selectedRead.resolve({ status: 'ready', instanceId: 'instance-B', selectedInstanceId: 'instance-B', candidates }));
+  await mekaStartButton();
+  expect(choice.value).toBe('instance-B');
+  fireEvent.click(button);
+  await waitFor(() => expect(call).toHaveBeenLastCalledWith({
+    sessionId: target.sessionId, projectId: multiTarget.projectId, action: 'start',
+    targetInstanceId: 'instance-B', expectedInstanceId: 'instance-B',
+  }));
+  original.unmount();
+  render(<MekaWorkspaceServerStart target={{ ...multiTarget, sessionId: 'another-task' }} visible />);
+  await mekaStartButton();
+  expect(call).toHaveBeenLastCalledWith({ sessionId: 'another-task', projectId: multiTarget.projectId, action: 'read', targetInstanceId: 'instance-B' });
 });
 
 it.each([

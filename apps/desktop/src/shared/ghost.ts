@@ -4353,12 +4353,14 @@ export function ghostAppContextUser(
 export function buildGhostAppContext(input: {
   region: GhostAppRegion;
   locale: SupportedLocale;
+  psbBaseUrl?: string;
   user?: { displayName?: string | null; email?: string | null };
 }): GhostAppContextResult['context'] {
   const user = ghostAppContextUser(input.user?.displayName, input.user?.email);
   return {
     region: input.region,
     ...ghostAppContextLanguages(input.locale),
+    ...(input.psbBaseUrl ? { psbBaseUrl: input.psbBaseUrl } : {}),
     ...(user ? { user } : {}),
   };
 }
@@ -8704,6 +8706,8 @@ export interface GhostAppContextResult {
     locale: ReturnType<typeof ghostAppContextLocale>;
     /** Modern UI language for authored plugin resources; optional for older hosts. */
     uiLocale?: SupportedLocale;
+    /** Effective PSB origin selected by the desktop host. */
+    readonly psbBaseUrl?: string;
     /**
      * 当前登录用户（只读展示信息）；未登录时省略。
      * 插件用它填提交信息的「提交人」，不是凭证，也不含 token / 账号 id。

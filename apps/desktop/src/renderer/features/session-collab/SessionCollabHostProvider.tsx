@@ -82,7 +82,7 @@ export function SessionCollabHostProvider({ availability, showInbox, onJoined, c
         return { mode: receipt.mode, aiRoleName: receipt.executorRoleName };
       },
     };
-    const getSession = (id: string) => scoped(() => api.getSession(generation, id));
+    const getSession = (id: string): Promise<SessionCollabState> => scoped(() => api.getSession(generation, id));
     const client: SessionCollabClient = {
       getSession,
       listPeople: () => scoped(() => api.listPeople(generation)),

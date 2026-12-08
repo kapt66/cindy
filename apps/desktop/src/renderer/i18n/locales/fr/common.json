@@ -28106,6 +28106,7 @@
     "confirmApply": "Confirmer l’application"
   },
   "mekaWorkspaceServerStart": {
+    "selectInstance": "Choisir une instance du serveur",
     "action": "Démarrer le serveur",
     "ready": "Prêt à démarrer",
     "busy": "Compilation ou démarrage en cours",

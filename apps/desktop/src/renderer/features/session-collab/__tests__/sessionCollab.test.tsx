@@ -14,10 +14,11 @@ import { SessionCollabHeaderActions } from '../SessionCollabHeaderActions';
 import { SessionCollabInviteInbox, type SessionCollabInvite } from '../SessionCollabInviteConfirmDialog';
 import { HumanChatBubble } from '../HumanChatBubble';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' },
+const locale = vi.hoisted(() => ({ language: 'en' }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: locale,
   t: (key: string, options?: { defaultValue?: string; name?: string }) => options?.defaultValue?.replace('{{name}}', options.name ?? '') ?? key,
 }) }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); locale.language = 'en'; });
 const people = [
   { id: '1', name: 'Cass', email: 'alpha@example.test', disciplines: ['Design'] },
   { id: '2', name: 'Lee', email: 'beta@example.test', disciplines: ['Art'] },
@@ -33,8 +34,7 @@ function clientFixture() {
   };
 }
 
-function openSettingsDrawer() {
-  const client = clientFixture();
+function openSettingsDrawer(client = clientFixture()) {
   render(<SessionCollabClientContext.Provider value={client}><SessionCollabHeaderActions sessionId="task" /></SessionCollabClientContext.Provider>);
   const settings = screen.getByRole('button', { name: 'Collaboration settings' });
   fireEvent.click(settings);
@@ -93,6 +93,74 @@ it('opens the invitation modal from link settings and closes the drawer', async 
   expect(settings.getAttribute('aria-expanded')).toBe('false');
   const invite = await screen.findByRole('dialog', { name: 'Invite people' });
   expect(within(invite).getByRole('switch', { name: 'Allow joining by link' })).toBeTruthy();
+});
+
+it('allows the first invite and invite link in an uninitialized local session', async () => {
+  const client = clientFixture();
+  client.getSession.mockResolvedValue({
+    collabState: 'uninitialized', mode: 'agent', aiRoleName: 'AI', members: [], inviteLink: null, inviteLinkEnabled: false,
+  });
+  const { drawer } = openSettingsDrawer(client);
+  expect((await within(drawer).findByRole('heading', { name: /Collaborators\s*0/ })).textContent).toContain('0');
+  expect(within(drawer).getByText('No collaborators yet')).toBeTruthy();
+  expect(within(drawer).getByText('Off')).toBeTruthy();
+  expect(within(drawer).queryByRole('alert')).toBeNull();
+  fireEvent.click(within(drawer).getByRole('button', { name: /Allow joining by link/ }));
+  const invite = within(await screen.findByRole('dialog', { name: 'Invite people' }));
+  const checkbox = await invite.findByRole<HTMLInputElement>('checkbox', { name: /Cass/ });
+  const toggle = invite.getByRole<HTMLButtonElement>('switch', { name: 'Allow joining by link' });
+  expect(invite.queryByRole('button', { name: 'Retry' })).toBeNull();
+  expect(checkbox.disabled).toBe(false);
+  expect(toggle.disabled).toBe(false);
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(checkbox);
+  fireEvent.click(toggle);
+  await invite.findByDisplayValue('https://psb.test/join/example');
+  const send = invite.getByRole<HTMLButtonElement>('button', { name: 'Send invitations (1)' });
+  expect(send.disabled).toBe(false);
+  fireEvent.click(send);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(client.setInviteLink).toHaveBeenCalledExactlyOnceWith('task', true);
+  expect(client.invite).toHaveBeenCalledExactlyOnceWith('task', ['1']);
+});
+
+it.each([
+  ['FORBIDDEN', '无权查看或管理此会话的协作信息'],
+  ['UNAUTHORIZED', '身份凭证已失效，请重新登录'],
+  ['NOT_FOUND', '未找到该会话的协作记录'],
+  ['UNAVAILABLE', '当前无法连接 PSB 协作服务'],
+])('shows the %s message in the settings drawer and invitation modal', async (code, message) => {
+  locale.language = 'zh-CN';
+  const client = clientFixture();
+  client.getSession.mockRejectedValue(new Error(`Error invoking remote method: [PRECONDITION_FAILED] PSB_COLLAB_${code}`));
+  render(<SessionCollabClientContext.Provider value={client}><SessionCollabHeaderActions sessionId="task" /></SessionCollabClientContext.Provider>);
+  fireEvent.click(screen.getByRole('button', { name: '协作设置' }));
+  const drawer = within(screen.getByRole('dialog', { name: '设置' }));
+  expect((await drawer.findByRole('alert')).textContent).toContain(message);
+  expect(Boolean(drawer.queryByRole('button', { name: '重试' }))).toBe(code === 'UNAVAILABLE');
+  fireEvent.click(drawer.getByRole('button', { name: '关闭' }));
+  fireEvent.click(screen.getByRole('button', { name: '邀请用户' }));
+  const invite = within(screen.getByRole('dialog', { name: '邀请用户' }));
+  const notice = await invite.findByRole('alert');
+  const retry = invite.getByRole('button', { name: '重试' });
+  expect(notice.textContent).toBe(message);
+  expect(notice.parentElement?.contains(retry)).toBe(true);
+  expect((await invite.findByRole<HTMLInputElement>('checkbox', { name: /Cass/ })).disabled).toBe(true);
+  expect(invite.getByText('允许链接加入')).toBeTruthy();
+  expect(invite.queryByRole('switch')).toBeNull();
+});
+
+it('retries the link status without reloading the available directory', async () => {
+  const client = clientFixture();
+  client.getSession.mockRejectedValueOnce(new Error('PSB_COLLAB_UNAVAILABLE'));
+  render(<SessionCollabClientContext.Provider value={client}><SessionCollabHeaderActions sessionId="task" /></SessionCollabClientContext.Provider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Invite people' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('PSB collaboration is unavailable');
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  const toggle = await screen.findByRole<HTMLButtonElement>('switch', { name: 'Allow joining by link' });
+  expect(toggle.disabled).toBe(false);
+  expect(client.getSession).toHaveBeenCalledTimes(2);
+  expect(client.listPeople).toHaveBeenCalledTimes(1);
 });
 
 it('clears the registered collaboration target on unmount', () => {
@@ -207,8 +275,10 @@ it('can regenerate a link while a cached URL is visible', async () => {
   render(<SessionCollabClientContext.Provider value={client}><SessionCollabHeaderActions sessionId="task" /></SessionCollabClientContext.Provider>);
   fireEvent.click(screen.getByRole('button', { name: 'Invite people' }));
   await screen.findByDisplayValue(cached);
+  expect(screen.queryByText(/Regenerating the link revokes/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Regenerate link' }));
   await screen.findByDisplayValue('https://psb.test/join/example');
+  expect(screen.queryByText(/Regenerating the link revokes/)).toBeNull();
   expect(screen.queryByDisplayValue(cached)).toBeNull();
   expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
   expect(client.setInviteLink.mock.calls).toEqual([['task', true]]);

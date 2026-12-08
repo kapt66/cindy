@@ -21,6 +21,7 @@ export interface MekaCollabIpcPerson {
 }
 
 export interface MekaCollabIpcSession {
+  collabState: 'initialized' | 'uninitialized';
   mode: 'agent' | 'group';
   aiRoleName: string;
   members: readonly MekaCollabIpcPerson[];

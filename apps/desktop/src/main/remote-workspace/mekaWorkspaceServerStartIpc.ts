@@ -34,7 +34,7 @@ function isCurrentServerBinding(projectId: string, instanceId: string): boolean 
     const values = settings?.projectRemoteInstanceIds?.[projectId];
     if (!Array.isArray(values)) return false;
     const ids = new Set(values.flatMap(value => typeof value === 'string' && value.trim() ? [value.trim()] : []));
-    return ids.size === 1 && ids.has(instanceId);
+    return ids.has(instanceId);
   } catch {
     return false;
   }
@@ -43,12 +43,13 @@ function isCurrentServerBinding(projectId: string, instanceId: string): boolean 
 function readMekaServerStartRequest(raw: unknown): MekaWorkspaceServerStartRequest | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const value = raw as Record<string, unknown>;
-  const { sessionId, projectId, expectedInstanceId, action } = value;
+  const { sessionId, projectId, targetInstanceId, expectedInstanceId, action } = value;
   const validId = (id: unknown): id is string =>
     typeof id === 'string' && id === id.trim() && id.length > 0 && id.length <= 128;
-  if (!validId(sessionId) || !validId(projectId)) return null;
-  if (action === 'read') return { sessionId, projectId, action };
-  if (action === 'start' && validId(expectedInstanceId)) return { sessionId, projectId, action, expectedInstanceId };
+  if (!validId(sessionId) || !validId(projectId) || (targetInstanceId !== undefined && !validId(targetInstanceId))) return null;
+  const target = { sessionId, projectId, ...(targetInstanceId !== undefined && { targetInstanceId }) };
+  if (action === 'read') return { ...target, action };
+  if (action === 'start' && validId(expectedInstanceId)) return { ...target, action, expectedInstanceId };
   return null;
 }
 
@@ -81,7 +82,7 @@ export function registerMekaWorkspaceServerStartIpc(): void {
       const row = await readSession(sessionId);
       if (!isCurrent() || !row || row.status === 'deleted') return 'unavailable';
       if (classifyRemoteSessionTransport(row.remoteHostId) !== 'psb') {
-        return row.mekaProjectId === projectId && hasMekaAssistantBinding(row) ? null : 'unavailable';
+        return !row.remoteHostId && row.mekaProjectId === projectId ? null : 'unavailable';
       }
       const psbSessionId = parsePsbRemoteHostId(row.remoteHostId);
       if (!psbSessionId || row.agentDeviceId || (row.mekaProjectId && row.mekaProjectId !== projectId)) {
@@ -97,19 +98,27 @@ export function registerMekaWorkspaceServerStartIpc(): void {
     },
     async resolve({ sessionId, projectId }, isCurrent) {
       const row = await readSession(sessionId);
-      if (!isCurrent() || row?.status === 'deleted' || row?.mekaProjectId !== projectId ||
-          !hasMekaAssistantBinding(row) || row.agentDeviceId) return null;
+      if (!isCurrent() || !row || row.status === 'deleted' || row.mekaProjectId !== projectId) return null;
       const transport = classifyRemoteSessionTransport(row.remoteHostId);
       if (transport !== 'local' && transport !== 'psb') return null;
-      const project = await getMekaProjectById(projectId);
-      if (!project?.path || project.configUnavailable || !isCurrent()) return null;
-      const workdir = transport === 'psb' ? project.path : row.workingDir;
+      let workdir = row.workingDir;
+      if (transport === 'psb') {
+        if (!hasMekaAssistantBinding(row) || row.agentDeviceId) return null;
+        const project = await getMekaProjectById(projectId);
+        if (!project?.path || project.configUnavailable || !isCurrent()) return null;
+        workdir = project.path;
+      }
       if (!workdir || !/^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\])/.test(workdir) ||
           /^\/(?:psb-remote|mcpr)(?:\/|$)/.test(workdir)) return null;
       const router = getMekaRouterService();
+      const boundIds = await router.listProjectBindings(projectId);
       const bindings = await readMekaWorkspaceBindings({
-        getProjectBindings: router.listProjectBindings, get: router.getConnectionStatus, listInstances: router.listInstances,
-      }, projectId, isCurrent);
+        getProjectBindings: async () => boundIds, get: router.getConnectionStatus, listInstances: router.listInstances,
+      }, projectId, isCurrent).catch(() => ({ status: 'unavailable' } as const));
+      if (!isCurrent()) return null;
+      if (bindings.status === 'unavailable' && boundIds.length) {
+        return { bindings: { status: 'bound', ids: new Set(boundIds), instances: [] } };
+      }
       if (bindings.status !== 'bound') return { bindings };
       const ghost = findGhostForInstanceId(MEKA_SERVER_PLUGIN);
       if (!ghost) return { bindings, plugin: 'plugin-missing' };
@@ -138,8 +147,9 @@ export function registerMekaWorkspaceServerStartIpc(): void {
             if (starting) {
               const latest = await readSession(sessionId).catch(() => undefined);
               if (!latest || latest.status === 'deleted' || latest.mekaProjectId !== projectId ||
-                  latest.mekaRoleId !== row.mekaRoleId || latest.remoteHostId !== row.remoteHostId ||
-                  latest.agentDeviceId || latest.workingDir !== row.workingDir) return MEKA_SERVER_START_NOT_DISPATCHED;
+                  latest.remoteHostId !== row.remoteHostId ||
+                  (transport === 'psb' && (latest.agentDeviceId || latest.mekaRoleId !== row.mekaRoleId)) ||
+                  latest.workingDir !== row.workingDir) return MEKA_SERVER_START_NOT_DISPATCHED;
             }
             if (!canDispatch()) return starting ? MEKA_SERVER_START_NOT_DISPATCHED : null;
             let dispatchDenied = false;

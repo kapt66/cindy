@@ -32,6 +32,66 @@ function fixture(overrides: Partial<MekaP4HostRouteDeps> = {}) {
   return { bridge, send, execP4, runs, session };
 }
 describe('Meka P4 cindy.request route', () => {
+  it('reads an ordinary session binding without requiring focus, a review run, or P4', async () => {
+    const h = fixture();
+    const result = await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'ordinary-session' });
+    expect(result).toEqual({ ok: true, result: { sessionId: 'ordinary-session', workingDir: directory } });
+    expect(h.session).toHaveBeenCalledExactlyOnceWith('ordinary-session');
+    expect(h.runs).not.toHaveBeenCalled();
+    expect(h.execP4).not.toHaveBeenCalled();
+  });
+  it('requires the approved workspace plugin before reading any session data', async () => {
+    const h = fixture({ approvedPlugin: () => ({ id: 'meka-p4', revision: 'receipt-1' }) });
+    expect(await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'session' }))
+      .toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    expect(h.session).not.toHaveBeenCalled();
+  });
+  it.each([null, { status: 'deleted', workingDir: '/deleted' }])('returns SESSION_NOT_FOUND for %o', async row => {
+    const h = fixture({ session: async () => row });
+    expect(await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'missing' }))
+      .toEqual({ ok: false, error: { code: 'SESSION_NOT_FOUND', message: 'Session not found' } });
+  });
+  it('takes the PSB ID from the host row and projects only the bound workspace', async () => {
+    const psbWorkspace = vi.fn(async () => ({ sessionId: 'psb-session', workspaceId: 'psb-workspace', repoKey: 'gitlab:group/repo', title: 'excluded' }));
+    const h = fixture({ psbWorkspace, session: async () => ({ status: 'active', workingDir: '/psb-remote/game', remoteHostId: 'psb:psb-session' }) });
+    expect(await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'desktop-session' })).toEqual({
+      ok: true, result: { sessionId: 'desktop-session', workingDir: '/psb-remote/game',
+        psbWorkspace: { sessionId: 'psb-session', workspaceId: 'psb-workspace', repoKey: 'gitlab:group/repo' } },
+    });
+    expect(psbWorkspace).toHaveBeenCalledExactlyOnceWith('desktop-session', 'psb-session');
+    expect(h.execP4).not.toHaveBeenCalled();
+  });
+  it('withholds a PSB binding when the local row is rebound during lookup', async () => {
+    let remoteHostId = 'psb:previous';
+    const h = fixture({
+      session: async () => ({ status: 'active', workingDir: '/psb-remote/game', remoteHostId }),
+      psbWorkspace: async () => {
+        remoteHostId = 'psb:current';
+        return { sessionId: 'previous', workspaceId: 'old-workspace' };
+      },
+    });
+    expect(await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'desktop-session' }))
+      .toEqual({ ok: true, result: { sessionId: 'desktop-session' } });
+  });
+  it('drops a binding read when account scope changes', async () => {
+    let current = true;
+    const h = fixture({ current: () => current, session: async () => {
+      current = false;
+      return { status: 'active', workingDir: directory };
+    } });
+    expect(await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'desktop-session' }))
+      .toMatchObject({ ok: false, code: 'CANCELLED' });
+  });
+  it('uses a local workspace with a remote Agent and rejects a device-link workspace', async () => {
+    let deviceLinkDeviceId: string | null = null;
+    const h = fixture({ session: async () => ({ status: 'active', workingDir: directory, agentDeviceId: 'remote-agent', deviceLinkDeviceId }) });
+    const request = { kind: 'meka-p4', action: 'inspect_workspace', directory };
+    expect(await h.bridge.request(request)).toMatchObject({ ok: true });
+    deviceLinkDeviceId = 'remote-workspace';
+    expect(await h.bridge.request(request)).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    expect(await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'desktop-session' }))
+      .toEqual({ ok: true, result: { sessionId: 'desktop-session' } });
+  });
   it.each(['meka-workspace', 'meka-p4'])('dispatches the existing host-request envelope for approved %s', async id => {
     const h = fixture({ approvedPlugin: () => ({ id, revision: 'receipt-1' }) });
     await writeFile(path.join(directory, 'a.txt'), 'file');

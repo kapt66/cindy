@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AuthState } from '../../authManager.js';
-import { createCollabInvitePoller, createMekaPsbCollabClient } from '../mekaPsbCollabClient.js';
+import { createCollabInviteSync, createMekaPsbCollabClient } from '../mekaPsbCollabClient.js';
 
 const origin = 'https://psb.example.invalid';
 const pending = { id: 'invite-1', sessionId: 'task', inviterId: 1, userId: 2, status: 'pending' as const };
@@ -15,7 +15,7 @@ function setup() {
     isOwnerTransitioning: () => false, tokens, fetch };
   return { deps, client: createMekaPsbCollabClient(deps), fetch, tokens, switchOwner: () => { generation++; } };
 }
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 it('uses the PSB routes and response envelopes', async () => {
   const { fetch, client, tokens } = setup();
@@ -72,7 +72,7 @@ it('rejects invalid paths, redirects, uncorrelated responses and off-origin link
   fetch.mockResolvedValueOnce(data({ linkJoinEnabled: true, inviteUrl: 'https://other.example.invalid/token' }));
   await expect(client.setInviteLink('task', true)).rejects.toThrow('PSB_INVALID_RESPONSE');
   fetch.mockResolvedValueOnce(new Response('', { status: 401 }));
-  await expect(client.listPeople()).rejects.toThrow('PSB_UNAUTHORIZED');
+  await expect(client.listPeople()).rejects.toMatchObject({ code: 'PSB_COLLAB_UNAUTHORIZED' });
   expect(tokens.invalidate).toHaveBeenCalledWith(expect.objectContaining({ expectedToken: 'fixture-bearer' }));
 });
 
@@ -86,7 +86,7 @@ it('falls back only when PSB explicitly rejects optional invitation metadata bef
     { userIds: [2], sessionTitle: 'Review', jiraKey: 'ABC-1' }, { userIds: [2] },
   ]);
   fetch.mockResolvedValueOnce(Response.json({ error: { code: 'BAD_REQUEST' } }, { status: 400 }));
-  await expect(client.inviteMembers('task', [2], { jiraKey: 'ABC-1' })).rejects.toThrow('PSB_UNAVAILABLE');
+  await expect(client.inviteMembers('task', [2], { jiraKey: 'ABC-1' })).rejects.toThrow('PSB_COLLAB_UNAVAILABLE');
   expect(fetch).toHaveBeenCalledTimes(3);
 });
 
@@ -108,28 +108,114 @@ it('fences signing and delivery across account changes and supports cancellation
   await expect(second.client.listPendingInvites()).rejects.toThrow('PSB_SCOPE_CHANGED');
 });
 
-it('backs off, collapses unchanged polls and aborts on account change', async () => {
+it.each([
+  [404, { error: { details: { code: 'COLLAB_SESSION_UNINITIALIZED' } } }, 'PSB_COLLAB_UNINITIALIZED'],
+  [404, { error: { code: 'COLLAB_SESSION_UNINITIALIZED' } }, 'PSB_COLLAB_NOT_FOUND'],
+  [403, {}, 'PSB_COLLAB_FORBIDDEN'],
+  [401, {}, 'PSB_COLLAB_UNAUTHORIZED'],
+  [503, {}, 'PSB_COLLAB_UNAVAILABLE'],
+] as const)('maps a collaboration HTTP %s response to its safe structured error', async (status, body, code) => {
+  const { client, fetch } = setup();
+  fetch.mockResolvedValueOnce(Response.json(body, { status }));
+  await expect(client.getSessionCollab('task')).rejects.toMatchObject({ code });
+});
+
+it('classifies network and timeout failures as unavailable', async () => {
+  const { client, fetch } = setup();
+  fetch.mockRejectedValueOnce(new TypeError('network error'));
+  await expect(client.getSessionCollab('task')).rejects.toMatchObject({ code: 'PSB_COLLAB_UNAVAILABLE' });
+  const expired = AbortSignal.abort();
+  vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(expired);
+  await expect(client.getSessionCollab('task')).rejects.toMatchObject({ code: 'PSB_COLLAB_UNAVAILABLE' });
+});
+
+it('decodes an explicit owner, accepts legacy collaborator entries and correlates registration receipts', async () => {
+  const { client, fetch } = setup();
+  fetch.mockResolvedValueOnce(data({ sessionId: 'task', ownerId: 2, collaborators: [1, { personId: 2 }], linkJoinEnabled: false }));
+  await expect(client.getSessionCollab('task')).resolves.toMatchObject({ ownerId: 2, collaborators: [1, 2] });
+  fetch.mockResolvedValueOnce(data({ sessionId: 'task' }));
+  await expect(client.registerLocalSession('task', { sessionTitle: 'Review', jiraKey: 'ABC-1' })).resolves.toBeUndefined();
+  expect(fetch).toHaveBeenLastCalledWith(new URL(origin + '/api/collab/sessions/task/register'), expect.objectContaining({
+    method: 'POST', body: '{"sessionTitle":"Review","jiraKey":"ABC-1"}',
+  }));
+  fetch.mockResolvedValueOnce(data({ sessionId: 'other' }));
+  await expect(client.registerLocalSession('task')).rejects.toThrow('PSB_INVALID_RESPONSE');
+});
+
+it('starts with a snapshot, coalesces SSE invalidations and reconciles at 60 seconds', async () => {
   vi.useFakeTimers();
-  let ready = true;
-  let changed!: () => void;
-  const unsubscribe = vi.fn();
+  const { client, fetch } = setup();
+  let pipe!: ReadableStreamDefaultController<Uint8Array>;
+  const cancelled = vi.fn();
+  const stream = new ReadableStream<Uint8Array>({ start: controller => { pipe = controller; }, cancel: cancelled });
+  let rows: unknown[] = [];
+  fetch.mockImplementation(async url => String(url).endsWith('/pending') ? data(rows) :
+    new Response(stream, { headers: { 'content-type': 'text/event-stream; charset=utf-8' } }));
   const receive = vi.fn();
-  let active: AbortSignal | undefined;
-  const list = vi.fn<(signal?: AbortSignal) => Promise<typeof pending[]>>()
-    .mockRejectedValueOnce(new Error()).mockResolvedValueOnce([pending]).mockResolvedValueOnce([pending])
-    .mockImplementation(signal => { active = signal; return new Promise(() => {}); });
-  const stop = createCollabInvitePoller({ isCurrent: () => ready, listPendingInvites: list }, receive,
-    listener => { changed = listener; return unsubscribe; });
-  await vi.advanceTimersByTimeAsync(9999);
-  expect(list).toHaveBeenCalledTimes(1);
-  await vi.advanceTimersByTimeAsync(10001);
-  expect(list).toHaveBeenCalledTimes(4);
-  expect(receive).toHaveBeenCalledExactlyOnceWith([pending]);
-  ready = false;
-  changed();
-  expect(active?.aborted).toBe(true);
+  const stop = createCollabInviteSync(client, receive);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+    '/api/collab/invites/pending', '/api/collab/invites/stream',
+  ]);
+  const init = fetch.mock.calls[1][1];
+  expect(init).toMatchObject({ method: 'GET', redirect: 'manual', credentials: 'omit' });
+  expect(new Headers(init?.headers).get('Accept')).toBe('text/event-stream');
+  expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fixture-bearer');
+  await vi.advanceTimersByTimeAsync(200);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(receive).toHaveBeenCalledExactlyOnceWith([]);
+  const write = (text: string) => pipe.enqueue(new TextEncoder().encode(text));
+  rows = [pending];
+  write(': ready\r\nevent: invite.cre');
+  write('ated\r\ndata: {}\r\n\r');
+  write('\nevent: invite.updated\ndata: {}\n\n: heartbeat\n\n');
+  await vi.advanceTimersByTimeAsync(200);
+  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(receive.mock.calls).toEqual([[[]], [[pending]]]);
+  rows = [];
+  await vi.advanceTimersByTimeAsync(59_599);
+  expect(fetch).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(5);
+  expect(receive).toHaveBeenLastCalledWith([]);
   stop();
-  await vi.advanceTimersByTimeAsync(60000);
-  expect(unsubscribe).toHaveBeenCalledTimes(1);
-  expect(list).toHaveBeenCalledTimes(4);
+  expect(init?.signal?.aborted).toBe(true);
+  expect(cancelled).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(fetch).toHaveBeenCalledTimes(5);
+});
+
+it.each([404, 405, 200])('falls back to a 15 second reconciliation when SSE is unsupported (%s)', async status => {
+  vi.useFakeTimers();
+  const { client, fetch } = setup();
+  fetch.mockImplementation(async url => String(url).endsWith('/pending') ? data([]) :
+    new Response('old server', { status, headers: { 'content-type': 'text/plain' } }));
+  const receive = vi.fn();
+  const stop = createCollabInviteSync(client, receive);
+  await vi.advanceTimersByTimeAsync(14_999);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(15_001);
+  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(receive).toHaveBeenCalledExactlyOnceWith([]);
+  stop();
+});
+
+it('reconnects transient disconnections with exponential backoff and jitter', async () => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, 'random').mockReturnValue(0.75);
+  const streamInviteChanges = vi.fn()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce('disconnected')
+    .mockResolvedValue('unsupported');
+  const stop = createCollabInviteSync({ isCurrent: () => true, listPendingInvites: async () => [],
+    streamInviteChanges }, vi.fn());
+  await vi.advanceTimersByTimeAsync(1_124);
+  expect(streamInviteChanges).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(streamInviteChanges).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(2_249);
+  expect(streamInviteChanges).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(streamInviteChanges).toHaveBeenCalledTimes(3);
+  stop();
 });

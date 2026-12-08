@@ -30,6 +30,7 @@ export interface CollabPerson {
   avatarUrl?: string;
 }
 export interface SessionCollabState {
+  collabState?: 'initialized' | 'uninitialized';
   mode: 'agent' | 'group';
   aiRoleName: string;
   members: readonly CollabPerson[];
@@ -48,19 +49,34 @@ export interface SessionCollabClient {
 /** Supplied by the account-scoped shell adapter for PSB and the discussion IPC. */
 export const SessionCollabClientContext = createContext<SessionCollabClient | null>(null);
 
+export type SessionCollabErrorCode = 'unauthorized' | 'forbidden' | 'not_found' | 'unavailable';
+
+function readCollabErrorCode(error: unknown): SessionCollabErrorCode {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  switch (/\bPSB_COLLAB_(UNAUTHORIZED|FORBIDDEN|NOT_FOUND|UNAVAILABLE)\b/.exec(message)?.[1]) {
+    case 'UNAUTHORIZED': return 'unauthorized';
+    case 'FORBIDDEN': return 'forbidden';
+    case 'NOT_FOUND': return 'not_found';
+    default: return 'unavailable';
+  }
+}
+
 /** Popovers and dialogs mount per session and read authoritative state on each open. */
 export function useCollabRead<T>(load: () => Promise<T>) {
   const [value, setValue] = useState<T>();
-  const [failed, setFailed] = useState(false);
+  const [errorCode, setErrorCode] = useState<SessionCollabErrorCode>();
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let current = true;
     setValue(undefined);
-    setFailed(false);
-    void load().then(result => { if (current) setValue(result); }, () => { if (current) setFailed(true); });
+    setErrorCode(undefined);
+    void load().then(
+      result => { if (current) setValue(result); },
+      error => { if (current) setErrorCode(readCollabErrorCode(error)); },
+    );
     return () => { current = false; };
   }, [load, attempt]);
-  return { value, setValue, failed, retry: () => setAttempt(count => count + 1) };
+  return { value, setValue, errorCode, failed: errorCode !== undefined, retry: () => setAttempt(count => count + 1) };
 }
 
 export function useSessionCollabState(client: SessionCollabClient, sessionId: string) {
@@ -69,7 +85,7 @@ export function useSessionCollabState(client: SessionCollabClient, sessionId: st
 
 export function useCollabAction() {
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [errorCode, setErrorCode] = useState<SessionCollabErrorCode>();
   const locked = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -80,16 +96,16 @@ export function useCollabAction() {
     if (locked.current) return;
     locked.current = true;
     setBusy(true);
-    setFailed(false);
+    setErrorCode(undefined);
     try {
       const result = await request();
       if (mounted.current) success?.(result);
-    } catch {
-      if (mounted.current) setFailed(true);
+    } catch (error) {
+      if (mounted.current) setErrorCode(readCollabErrorCode(error));
     } finally {
       locked.current = false;
       if (mounted.current) setBusy(false);
     }
   }
-  return { run, busy, failed, locked };
+  return { run, busy, errorCode, failed: errorCode !== undefined, locked };
 }

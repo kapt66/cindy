@@ -8,6 +8,20 @@ import {
 } from '../hostCapabilities.js';
 
 describe('hostCapabilities protocol contracts', () => {
+  it('projects only a host-supplied PSB binding that matches the session transport', () => {
+    const snapshot = { workingDir: '/psb-remote/game', workdirIsReadOnly: false, remoteHostId: 'psb:remote-session',
+      psbWorkspace: { sessionId: 'remote-session', workspaceId: 'workspace', repoKey: 'gitlab:group/game', ignored: 'private' } };
+    expect(deriveGhostSessionContext('local-session', null, snapshot)).toMatchObject({
+      session_id: 'local-session', workdir_is_local: false,
+      psb_workspace: { sessionId: 'remote-session', workspaceId: 'workspace', repoKey: 'gitlab:group/game' },
+    });
+    expect(deriveGhostSessionContext('local-session', null, snapshot).psb_workspace).toEqual({
+      sessionId: 'remote-session', workspaceId: 'workspace', repoKey: 'gitlab:group/game',
+    });
+    for (const remoteHostId of [null, 'ssh-host', 'psb:different-session']) {
+      expect(deriveGhostSessionContext('local-session', null, { ...snapshot, remoteHostId })).not.toHaveProperty('psb_workspace');
+    }
+  });
   it('classifies task kinds from session source, orca role, and companion link', () => {
     expect(deriveGhostSessionTaskKind({ source: 'desktop' })).toBe('chat');
     expect(deriveGhostSessionTaskKind({ source: 'feishu' })).toBe('im');

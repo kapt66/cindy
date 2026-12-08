@@ -1,17 +1,25 @@
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { MEKA_COLLAB_IPC, type MekaCollabInvoke, type MekaCollabIpcInvite, type MekaCollabIpcPerson } from '../../shared/mekaCollabIpc.js';
 import { isTrustedCindyRendererWindow, isTrustedTopLevelCindyRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { readMekaPsbModelScope, type MekaPsbModelAccessDeps } from './mekaPsbModelAccess.js';
-import { createCollabInvitePoller, createMekaPsbCollabClient, type MekaCollabInvite, type MekaCollabLink, type MekaCollabPerson } from './mekaPsbCollabClient.js';
+import {
+  createCollabInviteSync, createMekaPsbCollabClient, MekaPsbCollabError,
+  type MekaCollabInvite, type MekaCollabInviteMetadata, type MekaCollabLink, type MekaCollabPerson, type MekaPsbCollabClient,
+} from './mekaPsbCollabClient.js';
 
+interface LocalSessionInfo {
+  psbSessionId: string;
+  isLocalNative: boolean;
+  title?: string;
+}
 export interface MekaPsbCollabIpcPorts extends MekaPsbModelAccessDeps {
   ipc: Pick<IpcMain, 'handle' | 'removeHandler'>;
   getMainWindow(): BrowserWindow | null;
   subscribeScopeChange(listener: () => void): () => void;
-  /** Resolve the current PSB identity from the local session's persisted binding. */
-  resolvePsbSessionId?(localSessionId: string, assertCurrent: () => void): Promise<string>;
+  resolveLocalSessionInfo(localSessionId: string, assertCurrent: () => void): Promise<LocalSessionInfo>;
   /** Read the discussion state from the session's execution host. */
   readDiscussionState(sessionId: string, assertCurrent: () => void): Promise<{ mode: 'agent' | 'group'; executorRoleName: string }>;
 }
@@ -22,6 +30,16 @@ const personIds = z.array(personId).min(1).max(256);
 const meta = z.object({ sessionTitle: z.string().trim().min(1).max(512).optional(),
   jiraKey: z.string().trim().min(1).max(512).optional() }).strict();
 const pairingToken = z.string().regex(/^[A-Za-z0-9_-]{1,512}$/);
+
+interface BoundSession extends LocalSessionInfo {
+  client: MekaPsbCollabClient;
+  assertBindingCurrent(): Promise<void>;
+}
+
+function isUninitialized(error: unknown): boolean {
+  return error instanceof MekaPsbCollabError
+    && (error.code === 'PSB_COLLAB_UNINITIALIZED' || error.code === 'PSB_COLLAB_NOT_FOUND');
+}
 
 function person(row: MekaCollabPerson): MekaCollabIpcPerson {
   const { id, name, email, disciplines, avatarUrl } = row;
@@ -36,6 +54,7 @@ export function registerMekaPsbCollabIpc(ports: MekaPsbCollabIpcPorts): () => vo
     const client = createMekaPsbCollabClient(ports, key);
     const links = new Map<string, MekaCollabLink>();
     const linkWrites = new Map<string, Promise<string | null>>();
+    const registrations = new Map<string, Promise<void>>();
     let directory: { expiry: number; pending: Promise<MekaCollabPerson[]> } | undefined;
     function listPeople() {
       if (directory && directory.expiry > Date.now()) return directory.pending;
@@ -52,7 +71,33 @@ export function registerMekaPsbCollabIpc(ports: MekaPsbCollabIpcPorts): () => vo
       return rows.map(row => ({ id: row.id, inviterName: row.inviterName ?? names.get(row.inviterId) ?? String(row.inviterId),
         sessionTitle: row.sessionTitle ?? row.sessionId, ...(row.jiraKey ? { jiraKey: row.jiraKey } : {}) }));
     }
-    return { key, client, links, linkWrites, listPeople, presentInvites, stop: () => {} };
+    async function writeWithRegistration<T>(session: BoundSession, details: MekaCollabInviteMetadata, write: () => Promise<T>) {
+      const { client, psbSessionId, isLocalNative, assertBindingCurrent } = session;
+      try {
+        return await write();
+      } catch (error) {
+        if (!isLocalNative || !isUninitialized(error)) throw error;
+        // Legacy 404s may also identify an unknown invitee. Check the session in that case.
+        if (error instanceof MekaPsbCollabError && error.code === 'PSB_COLLAB_NOT_FOUND') {
+          const existing = await client.getSessionCollab(psbSessionId).catch(readError => {
+            if (isUninitialized(readError)) return null;
+            throw readError;
+          });
+          if (existing) throw error;
+        }
+      }
+      await assertBindingCurrent();
+      let pending = registrations.get(psbSessionId);
+      if (!pending) {
+        pending = client.registerLocalSession(psbSessionId, details)
+          .finally(() => registrations.delete(psbSessionId));
+        registrations.set(psbSessionId, pending);
+      }
+      await pending;
+      await assertBindingCurrent();
+      return write();
+    }
+    return { key, client, links, linkWrites, listPeople, presentInvites, writeWithRegistration, stop: () => {} };
   }
 
   function syncScope() {
@@ -65,13 +110,14 @@ export function registerMekaPsbCollabIpc(ports: MekaPsbCollabIpcPorts): () => vo
     const next = bind(key);
     const { dataOwnerId, ownerGeneration } = scope.auth;
     binding = next;
-    // Enrich within the poll read so a late directory lookup cannot publish an earlier inbox snapshot.
+    // Enrich within the reconciled read so a late directory lookup cannot publish an earlier inbox snapshot.
     let presented: MekaCollabIpcInvite[] = [];
-    next.stop = createCollabInvitePoller({
+    next.stop = createCollabInviteSync({
       isCurrent: () => !disposed && binding === next && next.client.isCurrent(),
+      streamInviteChanges: next.client.streamInviteChanges,
       listPendingInvites: async signal => {
         const rows = await next.client.listPendingInvites(signal);
-        presented = await next.presentInvites(rows);
+        if (!signal?.aborted) presented = await next.presentInvites(rows);
         return rows;
       },
     }, () => {
@@ -79,16 +125,12 @@ export function registerMekaPsbCollabIpc(ports: MekaPsbCollabIpcPorts): () => vo
       if (binding === next && next.client.isCurrent() && main && isTrustedCindyRendererWindow(main)) {
         main.webContents.mainFrame.send(MEKA_COLLAB_IPC.pendingInvitesUpdated, { dataOwnerId, ownerGeneration, invites: presented });
       }
-    }, ports.subscribeScopeChange);
+    });
   }
 
   type Operation = Exclude<keyof typeof MEKA_COLLAB_IPC, 'pendingInvitesUpdated'>;
   type RequestScope = NonNullable<typeof binding> & {
-    bindSession(localId: string): Promise<{
-      psbId: string;
-      client: ReturnType<typeof createMekaPsbCollabClient>;
-      assertBindingCurrent(): Promise<void>;
-    }>;
+    bindSession(localId: string): Promise<BoundSession>;
   };
   const registered: string[] = [];
   function trusted(event: IpcMainInvokeEvent) {
@@ -129,40 +171,55 @@ export function registerMekaPsbCollabIpc(ports: MekaPsbCollabIpcPorts): () => vo
           ...scope!,
           client: makeClient(),
           async bindSession(localId) {
-            const psbId = await resolvePsbSessionId(localId, assertCurrent);
+            const info = await resolveLocalSessionInfo(localId, assertCurrent);
             const assertBindingCurrent = async () => {
-              if (await resolvePsbSessionId(localId, assertCurrent) !== psbId) {
-                throwIpcError('PRECONDITION_FAILED', 'PSB_COLLAB_BINDING_CHANGED');
+              const current = await resolveLocalSessionInfo(localId, assertCurrent).catch(error => {
+                if (isIpcError(error) && error.code === 'NOT_FOUND') return null;
+                throw error;
+              });
+              if (!current || current.psbSessionId !== info.psbSessionId || current.isLocalNative !== info.isLocalNative) {
+                throw new MekaPsbCollabError('PSB_COLLAB_BINDING_CHANGED');
               }
             };
-            return { psbId, client: makeClient(assertBindingCurrent), assertBindingCurrent };
+            return { ...info, client: makeClient(assertBindingCurrent), assertBindingCurrent };
           },
         }, assertCurrent, ...parsed.data);
         assertCurrent();
         return result;
-      } catch {
+      } catch (error) {
         assertCurrent();
-        throwIpcError('PRECONDITION_FAILED', 'PSB_COLLAB_REQUEST_FAILED');
+        if (error instanceof MekaPsbCollabError) {
+          const code = error.code === 'PSB_COLLAB_FORBIDDEN' || error.code === 'PSB_COLLAB_UNAUTHORIZED' ? 'PERMISSION_DENIED'
+            : isUninitialized(error) ? 'NOT_FOUND' : 'PRECONDITION_FAILED';
+          throwIpcError(code, error.code === 'PSB_COLLAB_UNINITIALIZED' ? 'PSB_COLLAB_NOT_FOUND' : error.code);
+        }
+        if (isIpcError(error) && error.code === 'NOT_FOUND') throwIpcError('NOT_FOUND', 'PSB_COLLAB_NOT_FOUND');
+        throwIpcError('PRECONDITION_FAILED', 'PSB_COLLAB_UNAVAILABLE');
       }
     });
     registered.push(channel);
   }
 
-  async function resolvePsbSessionId(localId: string, assertCurrent: () => void) {
+  async function resolveLocalSessionInfo(localId: string, assertCurrent: () => void) {
     assertCurrent();
-    const psbId = await (ports.resolvePsbSessionId?.(localId, assertCurrent) ?? localId);
+    const info = await ports.resolveLocalSessionInfo(localId, assertCurrent);
     assertCurrent();
-    return psbId;
+    return info;
   }
 
   register('getSession', z.tuple([sessionId]), async (scope, assertCurrent, localId) => {
-    const { psbId, client, assertBindingCurrent } = await scope.bindSession(localId);
+    const { psbSessionId: psbId, client, isLocalNative, assertBindingCurrent } = await scope.bindSession(localId);
     const linkBeforeRead = scope.links.get(psbId);
-    const state = await client.getSessionCollab(psbId);
+    const state = await client.getSessionCollab(psbId).catch(error => {
+      if (isLocalNative && isUninitialized(error)) return null;
+      throw error;
+    });
     assertCurrent();
-    const [discussion, people] = await Promise.all([ports.readDiscussionState(localId, assertCurrent), scope.listPeople()]);
+    const [discussion, people] = await Promise.all([ports.readDiscussionState(localId, assertCurrent), state ? scope.listPeople() : []]);
     await assertBindingCurrent();
     assertCurrent();
+    if (!state) return { collabState: 'uninitialized', mode: discussion.mode, aiRoleName: discussion.executorRoleName,
+      members: [], inviteLink: null, inviteLinkEnabled: false };
     const cachedLink = scope.links.get(psbId);
     const linkMatches = state.linkJoinEnabled &&
       (state.linkVersion == null || state.linkVersion === cachedLink?.linkVersion) &&
@@ -172,10 +229,10 @@ export function registerMekaPsbCollabIpc(ports: MekaPsbCollabIpcPorts): () => vo
       scope.links.delete(psbId);
     }
     const byId = new Map(people.map(row => [row.id, person(row)]));
-    return { mode: discussion.mode, aiRoleName: discussion.executorRoleName,
+    const ownerId = state.ownerId ?? state.collaborators[0];
+    return { collabState: 'initialized', mode: discussion.mode, aiRoleName: discussion.executorRoleName,
       members: state.collaborators.map(id => byId.get(id) ?? { id: String(id), name: String(id) }),
-      // PSB's sessionDetails puts the session owner first.
-      ...(state.collaborators.length ? { sessionOwnerId: String(state.collaborators[0]) } : {}),
+      ...(ownerId !== undefined ? { sessionOwnerId: String(ownerId) } : {}),
       inviteLink: linkMatches ? cachedLink?.inviteUrl ?? null : null,
       inviteLinkEnabled: state.linkJoinEnabled };
   });
@@ -183,15 +240,17 @@ export function registerMekaPsbCollabIpc(ports: MekaPsbCollabIpcPorts): () => vo
     async (scope, _assertCurrent, query) => (await (query ? scope.client.listPeople(query) : scope.listPeople())).map(person));
   register('invite', z.union([z.tuple([sessionId, personIds]), z.tuple([sessionId, personIds, meta.optional()])]),
     async (scope, _assertCurrent, localId, people, details) => {
-      const { psbId, client, assertBindingCurrent } = await scope.bindSession(localId);
-      await client.inviteMembers(psbId, people, details);
-      await assertBindingCurrent();
+      const session = await scope.bindSession(localId);
+      const hints = { ...details, ...(session.isLocalNative && session.title ? { sessionTitle: session.title } : {}) };
+      await scope.writeWithRegistration(session, hints, () => session.client.inviteMembers(session.psbSessionId, people, hints));
+      await session.assertBindingCurrent();
     });
   register('setInviteLink', z.tuple([sessionId, z.boolean()]), async (scope, assertCurrent, localId, enabled) => {
-    const { psbId, client, assertBindingCurrent } = await scope.bindSession(localId);
+    const session = await scope.bindSession(localId);
+    const { psbSessionId: psbId, client, title, assertBindingCurrent } = session;
     const write = async () => {
       assertCurrent();
-      const link = await client.setInviteLink(psbId, enabled);
+      const link = await scope.writeWithRegistration(session, { sessionTitle: title }, () => client.setInviteLink(psbId, enabled));
       await assertBindingCurrent();
       assertCurrent();
       scope.links.delete(psbId);
@@ -214,7 +273,7 @@ export function registerMekaPsbCollabIpc(ports: MekaPsbCollabIpcPorts): () => vo
     }
   });
   register('removeCollaborator', z.tuple([sessionId, personId]), async (scope, _assertCurrent, localId, member) => {
-    const { psbId, client, assertBindingCurrent } = await scope.bindSession(localId);
+    const { psbSessionId: psbId, client, assertBindingCurrent } = await scope.bindSession(localId);
     await client.removeCollaborator(psbId, member);
     await assertBindingCurrent();
   });

@@ -53,12 +53,17 @@ function InviteForm({ client, sessionId, onClose, action, readOnly = false }: Se
     if (readOnly || !state) return;
     setCopied(false);
     void action.run(() => client.setInviteLink(sessionId, enabled),
-      inviteLink => session.setValue({ ...state, inviteLink, inviteLinkEnabled: enabled }));
+      inviteLink => session.setValue({
+        ...state,
+        ...(enabled && state.collabState === 'uninitialized' ? { collabState: 'initialized' } : {}),
+        inviteLink,
+        inviteLinkEnabled: enabled,
+      }));
   }
   return <>
     <SearchInput value={query} onChange={setQuery} aria-label={text('search')} placeholder={text('search')} />
     <div className="max-h-56 min-h-16 space-y-1 overflow-y-auto">
-      {directory.failed ? <Button variant="secondary" onClick={directory.retry}>{text('retry')}</Button> :
+      {directory.errorCode ? <InviteReadError message={text(directory.errorCode)} retryLabel={text('retry')} onRetry={directory.retry} /> :
         !results ? <p role="status">{text('loading')}</p> : !results.length ? <p role="status">{text('noResults')}</p> : results.map(person => {
           const member = state?.members.some(item => item.id === person.id);
           return <label key={person.id} className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-muted">
@@ -70,12 +75,18 @@ function InviteForm({ client, sessionId, onClose, action, readOnly = false }: Se
           </label>;
         })}
     </div>
-    {session.failed ? <Button variant="secondary" onClick={session.retry}>{text('retry')}</Button> :
+    {session.errorCode ? (
+      <div className="space-y-2 border-t pt-3">
+        <p className="text-sm">{text('allowLink')}</p>
+        <InviteReadError message={text(session.errorCode)} retryLabel={text('retry')} onRetry={session.retry} />
+      </div>
+    ) : (
       <label className="flex items-center justify-between gap-2 border-t pt-3 text-sm">{text('allowLink')}
         <Switch checked={state?.inviteLinkEnabled ?? false} disabled={readOnly || !state || action.busy} onCheckedChange={setLink} />
-      </label>}
+      </label>
+    )}
     {state?.inviteLinkEnabled && <div className="flex flex-wrap items-center gap-2">
-      <p className="flex-1 text-sm text-muted-foreground">{text('missingLink')}</p>
+      {!link && <p className="flex-1 text-sm text-muted-foreground">{text('missingLink')}</p>}
       <Button variant="secondary" size="sm" disabled={readOnly || action.busy} onClick={() => setLink(true)}>{text('regenerateLink')}</Button>
     </div>}
     {link && <div className="flex items-center gap-2"><input readOnly value={link} aria-label={text('copyLink')} className="min-w-0 flex-1 select-all bg-transparent text-xs" />
@@ -89,4 +100,11 @@ function InviteForm({ client, sessionId, onClose, action, readOnly = false }: Se
       </Button>
     </div>
   </>;
+}
+
+function InviteReadError({ message, retryLabel, onRetry }: { message: string; retryLabel: string; onRetry(): void }) {
+  return <div className="flex flex-wrap items-center gap-2">
+    <p role="alert" className="min-w-0 flex-1 text-sm text-destructive">{message}</p>
+    <Button variant="secondary" size="xs" onClick={onRetry}>{retryLabel}</Button>
+  </div>;
 }

@@ -8872,7 +8872,7 @@ const registerIpcHandlers = () => {
           collabScreenListeners.add(listener);
           return () => { offAuth(); offSession(); collabScreenListeners.delete(listener); };
         },
-        async resolvePsbSessionId(localSessionId, assertCurrent) {
+        async resolveLocalSessionInfo(localSessionId, assertCurrent) {
           assertCurrent();
           const db = getCurrentDbClientSnapshot();
           if (!db) throwIpcError('PRECONDITION_FAILED', 'Collaboration database is unavailable');
@@ -8880,7 +8880,11 @@ const registerIpcHandlers = () => {
           assertCurrent();
           if (getCurrentDbClientSnapshot() !== db) throwIpcError('PRECONDITION_FAILED', 'Collaboration account changed');
           if (!row || row.status === 'deleted') throwIpcError('NOT_FOUND', 'Session unavailable');
-          return parsePsbRemoteHostId(row.remoteHostId) ?? localSessionId;
+          const psbSessionId = parsePsbRemoteHostId(row.remoteHostId) ?? localSessionId;
+          const isLocalNative = row.remoteHostId == null
+            && !localSessionId.startsWith('psb:') && !getDeviceLinkInvokeContext()?.sharedTask;
+          const title = row.title?.trim().slice(0, 200);
+          return { psbSessionId, isLocalNative, ...(title ? { title } : {}) };
         },
         async readDiscussionState(sessionId, assertCurrent) {
           assertCurrent();

@@ -7,9 +7,12 @@ export type MekaWorkspaceServerStartStatus =
 export type MekaWorkspaceServerStartRequest = {
   readonly sessionId: string;
   readonly projectId: string;
+  readonly targetInstanceId?: string;
 } & ({ readonly action: 'read' } | { readonly action: 'start'; readonly expectedInstanceId: string });
 
 export interface MekaWorkspaceServerStartView {
   readonly status: MekaWorkspaceServerStartStatus;
   readonly instanceId?: string;
+  readonly candidates?: readonly { readonly id: string; readonly label: string; readonly available: boolean }[];
+  readonly selectedInstanceId?: string;
 }

@@ -687,7 +687,8 @@ import { GhostScheduleSlot, isMainShellWindowUrl } from './scheduleSlot.js';
 import { GhostWorkspaceSlot, type WorkspaceSessionService } from './workspaceSlot.js';
 import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, readApprovedMekaP4Plugin, type MekaP4Run } from './mekaP4HostRoute.js';
 import type { P4CliProfile } from '../meka-p4-host/index.js';
-import { listMekaProjectsForRuntime } from '../localDb/ipc/mekaProjects.js';
+import { getMekaProjectById, listMekaProjectsForRuntime } from '../localDb/ipc/mekaProjects.js';
+import { parseGitlabProjectUrl } from '../../shared/gitlab.js';
 import {
   mekaBearerHttpFailure, mekaCancelResponse, mekaObject, mekaReadJson, mekaToken,
   readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson,
@@ -1200,6 +1201,7 @@ function currentGhostAppContext() {
     context: buildGhostAppContext({
       region,
       locale: getResolvedMainLocale(),
+      psbBaseUrl: resolvePsbEndpoint().origin,
       user: {
         // 显示名优先用 auth membership 的原始 displayName(与公开问题归属同口径),
         // 老账号没有 membership 字段时退回 AuthState 投影出来的 name。
@@ -3258,7 +3260,33 @@ export function getGhostPipeDispatcher(): GhostPipeDispatcher {
         runtime.stop(installedGhostStoragePart(ghost));
         return runtime.spawnForTool(ghost);
       },
-      sendToGhost: (ghostId, payload) => sendToGhostLogic(ghostId, payload),
+      sendToGhost: (ghostId, payload) => {
+        const context = mekaObject(payload.args.session_context);
+        if (!context || context.workdir_is_local === true ||
+            findGhostForInstanceId(ghostId)?.manifest.sessionContext !== true ||
+            resolveConnectionAudienceForGhost(ghostId)?.audience.split(':').at(-1) !== 'meka-workspace') {
+          return sendToGhostLogic(ghostId, payload);
+        }
+        const sessionId = dispatcherSingleton?.pendingCallSessionIdFor(ghostId, payload.callId);
+        if (!sessionId || context.session_id !== sessionId) return sendToGhostLogic(ghostId, payload);
+        const current = () => dispatcherSingleton?.pendingCallSessionIdFor(ghostId, payload.callId) === sessionId;
+        return routeMekaP4PluginRequest(ghostId, {
+          type: 'host-request', kind: 'meka-p4', action: 'session_binding', sessionId,
+        }, current).then(reply => {
+          if (!current()) return false;
+          const result = reply?.ok ? reply.result : null;
+          if (!result || !('psbWorkspace' in result) || !result.psbWorkspace) return sendToGhostLogic(ghostId, payload);
+          const snapshot = deriveGhostSessionContext(sessionId, null, {
+            workingDir: result.workingDir ?? null,
+            remoteHostId: `psb:${result.psbWorkspace.sessionId}`,
+            workdirIsReadOnly: context.workdir_is_read_only !== false,
+            psbWorkspace: result.psbWorkspace,
+          });
+          return sendToGhostLogic(ghostId, { ...payload, args: { ...payload.args, session_context: { ...context,
+            workdir: snapshot.workdir, workdir_is_local: snapshot.workdir_is_local, psb_workspace: snapshot.psb_workspace,
+          } } });
+        });
+      },
       onActivity: noteGhostInteractiveActivity,
       prepareUsage: (ghost, callId, toolName, sessionId) => {
         const invocation = pluginInvocations.begin(installedGhostStoragePart(ghost), 'tool',
@@ -3523,8 +3551,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
   const owner = ghostOwnerScope.capture();
   const db = getCurrentDbClientSnapshot();
   const ownerId = getActiveAppSession().dataOwnerId;
-  const ownerCurrent = () => !!ownerId && getCurrentDbClientUserId() === ownerId &&
-    getCurrentDbClientSnapshot()?.clientEpoch === db?.clientEpoch &&
+  const ownerCurrent = () => !!ownerId && db?.userId === ownerId && getCurrentDbClientSnapshot() === db &&
     ghostOwnerScope.isStable(owner) && senderCurrent() && isGhostAvailableForActiveSession(id);
   const psb = {
     getAuthState, getPsbOrigin: () => resolvePsbEndpoint().origin,
@@ -3570,6 +3597,14 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     if (!current()) throw new Error('P4 account authorization changed');
     return { executable: mekaP4Executable, sha256: mekaP4ExecutableSha256, env: mekaP4ClientEnv, writableRoots };
   };
+  const readSession = async (sessionId: string) => {
+    if (!db || !current()) return null;
+    const { sessions } = localDbSchema;
+    const [session] = await db.client.drizzle.select({ status: sessions.status, workingDir: sessions.workingDir,
+      remoteHostId: sessions.remoteHostId, mekaProjectId: sessions.mekaProjectId })
+      .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+    return current() ? session ?? null : null;
+  };
   return dispatchMekaP4HostRequest({
     current, cli, journalDirectory: ownerScopedUserDataPath('meka-p4-reviews'),
     approvedPlugin: instance => current() ? readApprovedMekaP4Plugin(instance, {
@@ -3585,7 +3620,25 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     }) : null,
     callSession: getPluginTaskSourceSessionId,
     focusedSession: () => ghostSessionFocusTracker.current(),
-    session: getSessionRowSnapshot,
+    session: readSession,
+    psbWorkspace: async (sessionId, psbSessionId) => {
+      const remoteHostId = `psb:${psbSessionId}`;
+      const row = await readSession(sessionId);
+      if (!row || row.status === 'deleted' || row.remoteHostId !== remoteHostId) return undefined;
+      const { getPsbRemoteService } = await import('../remote-workspace/index.js');
+      if (!current()) return undefined;
+      const [binding, project] = await Promise.all([
+        getPsbRemoteService().sessionStatus(psbSessionId).catch(() => null),
+        row.mekaProjectId ? getMekaProjectById(row.mekaProjectId).catch(() => null) : null,
+      ]);
+      const fresh = await readSession(sessionId);
+      if (!fresh || fresh.status === 'deleted' || fresh.remoteHostId !== remoteHostId ||
+          binding?.session.id !== psbSessionId || !binding.workspace.id || binding.session.workspaceId !== binding.workspace.id) return undefined;
+      const gitlab = fresh.mekaProjectId === row.mekaProjectId && project?.gitlabProjectUrl
+        ? parseGitlabProjectUrl(project.gitlabProjectUrl) : null;
+      return { sessionId: psbSessionId, workspaceId: binding.workspace.id,
+        ...(gitlab ? { repoKey: `gitlab:${gitlab.projectPath}` } : {}) };
+    },
     runs: async ({ sessionId, runId }, signal) => {
       const data = await readPsb(runId ? '/runs/' + encodeURIComponent(runId) : '/runs?' + new URLSearchParams({ sessionId: sessionId! }), signal);
       return (runId ? (data?.run ? [data.run] : []) : Array.isArray(data?.items) ? data.items : []) as MekaP4Run[];

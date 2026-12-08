@@ -28106,6 +28106,7 @@
     "confirmApply": "적용 확인"
   },
   "mekaWorkspaceServerStart": {
+    "selectInstance": "서버 인스턴스 선택",
     "action": "서버 시작",
     "ready": "시작 가능",
     "busy": "빌드 또는 시작 중",

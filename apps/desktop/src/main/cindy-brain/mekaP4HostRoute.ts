@@ -9,6 +9,8 @@ import { parsePluginInstanceId } from '../../shared/pluginIdentity.js';
 import { verifyInstalledMarketManifest, type InstalledMarketManifestIdentity } from '../plugin-market/installedManifestIdentity.js';
 import type { MarketInstallationLookup } from './connectionAudienceResolver.js';
 import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
+import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
+import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 
 export function approvedMekaP4Source(input: {
   instance: string; receipt: GhostInstallReceipt; installed: InstalledMarketManifestIdentity;
@@ -62,7 +64,7 @@ export function handleMekaP4ElectronRequest(sender: { isDestroyed(): boolean; id
   return route(instance, payload, () => !sender.isDestroyed() && resolveSender(sender.id) === instance);
 }
 
-type Session = { status: string; workingDir: string | null; remoteHostId?: string | null; agentDeviceId?: string | null };
+type Session = { status: string; workingDir: string | null; remoteHostId?: string | null; agentDeviceId?: string | null; deviceLinkDeviceId?: string | null };
 export interface MekaP4Run {
   id: string; sessionId: string; targetKey: string; jiraKey: string; projectKey: string; targetType: string; pipelineStage: string;
   revision: number; policyRevision: number; clNumber?: number | null; submittedChangelist?: number | null;
@@ -81,6 +83,7 @@ export interface MekaP4HostRouteDeps {
   callSession(instance: string, callId: string): string | undefined;
   focusedSession(): string | null;
   session(id: string): Promise<Session | null>;
+  psbWorkspace?(sessionId: string, psbSessionId: string): Promise<GhostPsbWorkspaceBinding | undefined>;
   runs(input: { sessionId?: string; runId?: string }, signal: AbortSignal): Promise<MekaP4Run[]>;
   policy(projectKey: string, signal: AbortSignal): Promise<unknown>;
   journalDirectory: string;
@@ -161,6 +164,28 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   try {
   const result = await handleMekaP4HostRequest({
     execP4: deps.execP4,
+    readSessionBinding: approved.id === 'meka-workspace' ? async sessionId => {
+      if (!current()) return null;
+      const session = await deps.session(sessionId);
+      if (!current() || !session || session.status === 'deleted') return null;
+      if (session.deviceLinkDeviceId) return { sessionId };
+      if (!session.remoteHostId) return { sessionId, ...(session.workingDir ? { workingDir: session.workingDir } : {}) };
+      const psbSessionId = parsePsbRemoteHostId(session.remoteHostId);
+      if (!psbSessionId) return { sessionId };
+      const psbWorkspace = await deps.psbWorkspace?.(sessionId, psbSessionId);
+      if (!current()) return null;
+      const fresh = await deps.session(sessionId);
+      if (!current() || !fresh || fresh.status === 'deleted') return null;
+      if (fresh.remoteHostId !== session.remoteHostId || fresh.deviceLinkDeviceId || psbWorkspace?.sessionId !== psbSessionId) {
+        return { sessionId };
+      }
+      return {
+        sessionId,
+        ...(fresh.workingDir ? { workingDir: fresh.workingDir } : {}),
+        psbWorkspace: { sessionId: psbSessionId, workspaceId: psbWorkspace.workspaceId,
+          ...(psbWorkspace.repoKey ? { repoKey: psbWorkspace.repoKey } : {}) },
+      };
+    } : undefined,
     authorize: async (_instance, callId, input) => {
       const callSession = callId ? deps.callSession(instance, callId) : undefined;
       if (callId && !callSession) return null;
@@ -184,14 +209,14 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       if (!sessionId || !isCurrent()) return null;
       const pinnedSession = sessionId;
       const session = await deps.session(pinnedSession);
-      if (!isCurrent() || session?.status !== 'active' || session.remoteHostId || session.agentDeviceId || !session.workingDir) return null;
+      if (!isCurrent() || session?.status !== 'active' || session.remoteHostId || session.deviceLinkDeviceId || !session.workingDir) return null;
       const root = await workspaceDirectory(session.workingDir);
       if (run && (!path.isAbsolute(run.targetKey) || await workspaceDirectory(run.targetKey) !== root)) return null;
       if (input.action !== 'inspect_workspace' && await workspaceDirectory(input.directory) !== root) return null;
       if (!isCurrent()) return null;
       const revalidate = async () => {
         const fresh = await deps.session(pinnedSession);
-        if (!isCurrent() || fresh?.status !== 'active' || fresh.remoteHostId || fresh.agentDeviceId ||
+        if (!isCurrent() || fresh?.status !== 'active' || fresh.remoteHostId || fresh.deviceLinkDeviceId ||
           fresh.workingDir !== session.workingDir) throw new Error('Task workspace authorization changed');
       };
       const cli = typeof deps.cli === 'function' ? await deps.cli() : deps.cli;

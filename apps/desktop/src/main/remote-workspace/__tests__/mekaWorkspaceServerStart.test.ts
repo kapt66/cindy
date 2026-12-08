@@ -39,7 +39,6 @@ it('uses the stable binding ID, not a display name or the renderer precondition,
 
 it.each([
   { ids: [], instances: [boundInstance], status: 'unbound' },
-  { ids: [boundInstance.id, 'second-instance'], instances: [boundInstance], status: 'ambiguous-binding' },
   { ids: [boundInstance.id], instances: [{ ...boundInstance, available: false }], status: 'unavailable' },
 ])('does not dispatch any plugin operation for $status bindings', async ({ ids, instances, status }) => {
   const call = vi.fn();
@@ -50,6 +49,70 @@ it.each([
   expect(await run({ ...request, action: 'read' })).toEqual({ status });
   expect(await run(startRequest)).toEqual({ status });
   expect(call).not.toHaveBeenCalled();
+});
+
+it('distinguishes an unavailable project context from an empty binding list', async () => {
+  const run = createMekaWorkspaceServerStart({
+    resolve: async () => null,
+    captureOwner: () => 'owner', ownerScope: () => 'owner', isOwnerCurrent: () => true,
+  });
+  await expect(run(startRequest)).resolves.toEqual({ status: 'unavailable' });
+});
+
+it('lists every binding and keeps an explicit unavailable choice instead of starting another instance', async () => {
+  const second = { ...boundInstance, id: 'second-instance', instanceId: 'Second', available: false };
+  const ids = [second.id, boundInstance.id, 'missing-instance'];
+  const read = { ...request, action: 'read' } as const;
+  const call = vi.fn(async () => result('ready'));
+  const resolve = vi.fn(async () => ({ bindings: await readBindings(ids, [second, boundInstance]), plugin: { key: 'approved', call } }));
+  const run = createMekaWorkspaceServerStart({ resolve, captureOwner: () => 'owner', ownerScope: () => 'owner', isOwnerCurrent: () => true });
+  const candidates = [
+    { id: second.id, label: 'Router · Second', available: false },
+    { id: boundInstance.id, label: 'Router · Backend', available: true },
+    { id: 'missing-instance', label: 'missing-instance', available: false },
+  ];
+  await expect(run(read)).resolves.toMatchObject({ status: 'ready', selectedInstanceId: boundInstance.id, candidates });
+  await expect(run({ ...read, targetInstanceId: 'foreign' })).resolves.toMatchObject({ selectedInstanceId: boundInstance.id });
+  await expect(run({ ...read, targetInstanceId: second.id })).resolves.toMatchObject({ status: 'unavailable', selectedInstanceId: second.id });
+  await expect(run({ ...startRequest, targetInstanceId: 'foreign' })).resolves.toEqual({ status: 'unavailable' });
+  resolve.mockResolvedValueOnce({ bindings: await readBindings(ids, [second]), plugin: { key: 'approved', call } });
+  await expect(run(read)).resolves.toMatchObject({ status: 'unavailable', selectedInstanceId: second.id });
+  expect(call.mock.calls).toEqual([['meka_server_start_status', boundInstance.id], ['meka_server_start_status', boundInstance.id]]);
+});
+
+it.each(['local', 'PSB fallback'])('reserves independent MCPR instances for the same project and session (%s)', async route => {
+  const firstEntered = Promise.withResolvers<void>();
+  const firstReceipt = Promise.withResolvers<void>();
+  const other = { ...boundInstance, id: 'other-instance', instanceId: 'Other' };
+  const bindings = await readBindings([boundInstance.id, other.id], [boundInstance, other]);
+  const started = new Set<string>();
+  const call = vi.fn(async (operation: string, instanceId: string) => {
+    if (operation === 'start_servers') {
+      if (instanceId === boundInstance.id) {
+        firstEntered.resolve();
+        await firstReceipt.promise;
+      }
+      started.add(instanceId);
+    }
+    return { result: { instanceId, status: started.has(instanceId) ? 'running' : 'ready' } };
+  });
+  const psb = psbFixture();
+  psb.workspaceServerStatus.mockResolvedValue({ kind: 'ready', status: psbStatus('unsupported') });
+  const run = createMekaWorkspaceServerStart({
+    resolve: async () => ({ bindings, plugin: { key: 'approved', call } }),
+    resolvePsb: async () => route === 'local' ? null : psb.target,
+    captureOwner: () => 'owner', ownerScope: () => 'owner', isOwnerCurrent: () => true,
+  });
+  const first = run({ ...startRequest, targetInstanceId: boundInstance.id });
+  await firstEntered.promise;
+  await expect(run({ ...startRequest, targetInstanceId: boundInstance.id })).resolves.toMatchObject({ status: 'busy' });
+  await expect(run({ ...startRequest, targetInstanceId: other.id, expectedInstanceId: other.id }))
+    .resolves.toMatchObject({ status: 'running', selectedInstanceId: other.id });
+  firstReceipt.resolve();
+  await expect(first).resolves.toMatchObject({ status: 'running', selectedInstanceId: boundInstance.id });
+  expect(call.mock.calls.filter(([operation]) => operation === 'start_servers')).toEqual([
+    ['start_servers', boundInstance.id], ['start_servers', other.id],
+  ]);
 });
 
 it('rechecks MCPR bindings before dispatch', async () => {

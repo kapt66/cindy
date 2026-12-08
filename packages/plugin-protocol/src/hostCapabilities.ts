@@ -53,11 +53,19 @@ export function deriveGhostSessionTaskKind(input: {
  * - `workdir_is_local` and `workdir_is_read_only` always fail closed (`false` / `true`)
  *   when the host cannot prove local ownership or writability.
  */
+export interface GhostPsbWorkspaceBinding {
+  readonly sessionId: string;
+  readonly workspaceId: string;
+  readonly repoKey?: string;
+}
+
 export interface GhostSessionContextInjected {
   session_id: string | null;
   workdir: string | null;
   workdir_is_local: boolean;
   workdir_is_read_only: boolean;
+  /** Host-verified binding for this PSB remote session. */
+  readonly psb_workspace?: GhostPsbWorkspaceBinding;
   /** True only when the host proves an active `/goal` on this session; omitted otherwise. */
   goal_active?: boolean;
   /** Session workspace classification (`project` vs `dialogue`). */
@@ -82,6 +90,7 @@ export interface GhostSessionContextSnapshotInput {
   workingDir: string | null;
   remoteHostId: string | null;
   workdirIsReadOnly: boolean;
+  psbWorkspace?: GhostPsbWorkspaceBinding;
   goalActive?: boolean;
   workspaceKind?: 'project' | 'dialogue' | null;
   taskKind?: GhostSessionTaskKind | null;
@@ -185,11 +194,16 @@ export function deriveGhostSessionContext(
       workdir_is_read_only: true,
     };
   }
+  const binding = snapshot.psbWorkspace;
   return {
     session_id: sessionId,
     workdir: snapshot.workingDir,
     workdir_is_local: snapshot.remoteHostId === null && snapshot.workingDir !== null,
     workdir_is_read_only: snapshot.workdirIsReadOnly,
+    ...(binding?.sessionId && binding.workspaceId && snapshot.remoteHostId === `psb:${binding.sessionId}`
+      ? { psb_workspace: { sessionId: binding.sessionId, workspaceId: binding.workspaceId,
+          ...(binding.repoKey ? { repoKey: binding.repoKey } : {}) } }
+      : {}),
     ...(snapshot.goalActive === true ? { goal_active: true } : {}),
     ...(snapshot.workspaceKind === 'project' || snapshot.workspaceKind === 'dialogue'
       ? { workspace_kind: snapshot.workspaceKind }

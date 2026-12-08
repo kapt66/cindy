@@ -28034,6 +28034,7 @@
     }
   },
   "mekaWorkspaceServerStart": {
+    "selectInstance": "Select server instance",
     "action": "Start server",
     "ready": "Ready to start",
     "busy": "Build or startup in progress",

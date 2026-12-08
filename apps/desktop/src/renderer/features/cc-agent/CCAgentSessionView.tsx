@@ -3,7 +3,8 @@ import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton';
 import { acquireQueueEditLock, releaseQueueEditLock, type QueueEditLockOwner } from '@/components/new-chat/pendingQueueLocks';
-import { SESSION_DISCUSSION_IPC, readSessionDiscussionMode, resolveSessionDiscussionMode, type HumanChatContent, type SessionDiscussionPost, type SessionDiscussionPostResult, type SessionDiscussionMode, type SessionDiscussionState } from '../../../shared/sessionDiscussionMode';
+import { DISCUSSION_EXECUTOR_ROLE_NAME, SESSION_DISCUSSION_IPC, readSessionDiscussionMode, resolveSessionDiscussionMode, type HumanChatContent, type SessionDiscussionPost, type SessionDiscussionPostResult, type SessionDiscussionMode, type SessionDiscussionState } from '../../../shared/sessionDiscussionMode';
+import { parsePsbRemoteHostId } from '../../../shared/psb-remote-workspace';
 import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatStore';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { findDismissedErrorTailMessage, findErrorTailMessage } from '@/lib/errorTailMessage';
@@ -143,6 +144,7 @@ import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
 import { isOverloadErrorMessage } from '@/utils/overloadError';
 import type { CollabWorkerKind } from '@/components/new-chat/ExtraDirsButton';
 import { ChatInput, type SessionModelPick } from '@/components/new-chat/ChatInput';
+import { hasDiscussionAttachment } from '@/components/new-chat/discussionGroupComposer';
 import { PluginUiSlot, PluginUiWorkdirButton, usePluginUiHas } from '@/cindy-brain/PluginUiContributions';
 import {
   SessionSubscriptionAccountProvider,
@@ -472,6 +474,8 @@ import {
 } from '@/lib/composerDraftStore';
 import { setLastWorkingDir } from '@/state/lastWorkingDir';
 import { consumeComposerMentionDrop, isComposerAttachmentDrag } from '@/lib/composerDrop';
+import { COMPOSER_MENTION_MIME } from '@/lib/composerMentionDrag';
+import { SESSION_LINK_DROP_MIME } from '@/lib/sessionLinkDrop';
 import { hasSplitGroupSessionType } from './splitGroupDnd';
 import { splitGroupStore } from './splitGroupStore';
 import {
@@ -1521,7 +1525,7 @@ function CCAgentSessionContent({
   const discussionDeviceId = remoteDeviceId ?? session?.deviceLinkDeviceId;
   const discussionBridge = window.electronAPI?.sessionDiscussion;
   const discussionEnabled = Boolean(discussionBridge) && !window.electronAPI?.hostClientMode && (
-    discussionDeviceId ? isSharedTaskPeer(discussionDeviceId) : !session?.remoteHostId
+    discussionDeviceId ? isSharedTaskPeer(discussionDeviceId) : !session?.remoteHostId || Boolean(parsePsbRemoteHostId(session.remoteHostId))
   );
   const discussionOwner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const discussionScope = useMemo(() => ({
@@ -1532,7 +1536,12 @@ function CCAgentSessionContent({
     activeDiscussionScope.current = discussionScope;
     return () => { activeDiscussionScope.current = undefined; };
   }, [discussionScope]);
-  const discussionModeRef = useRef<{ scope: typeof discussionScope; mode: SessionDiscussionMode | 'legacy' } | undefined>(undefined);
+  type DiscussionSnapshot = { scope: typeof discussionScope; mode: SessionDiscussionMode | 'legacy'; executorRoleName: string };
+  const discussionModeRef = useRef<DiscussionSnapshot | undefined>(undefined);
+  const [discussionState, setDiscussionState] = useState<DiscussionSnapshot>();
+  const discussionGroup = discussionState?.scope === discussionScope && discussionState.mode === 'group'
+    ? { executorRoleName: discussionState.executorRoleName } : null;
+  const isDiscussionGroup = Boolean(discussionGroup);
   const discussionReadRef = useRef<{ scope: typeof discussionScope; read(): Promise<void> } | undefined>(undefined);
   useEffect(() => {
     if (!sessionId || !discussionBridge || !discussionEnabled) return;
@@ -1541,10 +1550,16 @@ function CCAgentSessionContent({
     let pending: Promise<void> | undefined;
     const current = () => active && activeDiscussionScope.current === discussionScope &&
       isDataOwnerGenerationCurrent(discussionScope.owner);
-    const apply = (mode: SessionDiscussionMode) => {
+    const publish = (mode: SessionDiscussionMode | 'legacy' | undefined, role?: unknown) => {
+      const executorRoleName = typeof role === 'string' && role.trim() ? role.trim() : DISCUSSION_EXECUTOR_ROLE_NAME;
+      const next = mode ? { scope: discussionScope, mode, executorRoleName } : undefined;
+      discussionModeRef.current = next;
+      setDiscussionState(next);
+    };
+    const apply = (mode: SessionDiscussionMode, role?: string) => {
       if (current() && readSessionDiscussionMode(mode)) {
         version++;
-        discussionModeRef.current = { scope: discussionScope, mode };
+        publish(mode, role ?? (discussionModeRef.current?.scope === discussionScope ? discussionModeRef.current.executorRoleName : undefined));
       }
     };
     const onMessagesChanged = (payload: { sessionId: string; message: { role: string; content: unknown } }) => {
@@ -1557,10 +1572,10 @@ function CCAgentSessionContent({
           if (push.deviceId !== discussionDeviceId || !isDeviceLinkRemotePushCurrent(push, ownerStamp)) return;
           const payload = push.payload as { sessionId: string } & SessionDiscussionState;
           if (push.channel === SESSION_DISCUSSION_IPC.modeChanged && payload?.sessionId === sessionId &&
-              payload.groupPostGuarded === true) apply(payload.mode);
+              payload.groupPostGuarded === true) apply(payload.mode, payload.executorRoleName);
         })
       : discussionBridge.onModeChanged((payload, ownerStamp) => {
-          if (isDataOwnerPushCurrent(ownerStamp) && payload.sessionId === sessionId) apply(payload.mode);
+          if (isDataOwnerPushCurrent(ownerStamp) && payload.sessionId === sessionId) apply(payload.mode, payload.executorRoleName);
         });
     const offMessages = discussionDeviceId ? undefined : window.electronAPI.localDb.messages.onChanged?.((payload, stamp) => {
       if (isDataOwnerPushCurrent(stamp)) onMessagesChanged(payload);
@@ -1569,17 +1584,22 @@ function CCAgentSessionContent({
       if (pending) return pending;
       const requestVersion = version;
       const link = window.electronAPI.deviceLink;
+      let role: unknown;
       pending = resolveSessionDiscussionMode(
-        () => discussionDeviceId
-          ? link.invoke(discussionDeviceId, SESSION_DISCUSSION_IPC.getMode, [sessionId])
-          : discussionBridge.getMode(sessionId),
+        async () => {
+          const state = discussionDeviceId
+            ? await link.invoke(discussionDeviceId, SESSION_DISCUSSION_IPC.getMode, [sessionId]) as SessionDiscussionState
+            : await discussionBridge.getMode(sessionId);
+          role = state?.executorRoleName;
+          return state;
+        },
         discussionDeviceId ? async () => {
           const accepted = await link.openLink(discussionDeviceId) as { capabilities?: unknown };
           return Array.isArray(accepted.capabilities) && accepted.capabilities.includes(SHARED_TASK_DISCUSSION_MODE_CAPABILITY);
         } : undefined,
       ).then(mode => {
         if (!current() || requestVersion !== version) return;
-        discussionModeRef.current = mode ? { scope: discussionScope, mode } : undefined;
+        publish(mode, role);
       }).finally(() => { pending = undefined; });
       return pending;
     };
@@ -1590,6 +1610,7 @@ function CCAgentSessionContent({
       offMode?.();
       offMessages?.();
       if (discussionModeRef.current?.scope === discussionScope) discussionModeRef.current = undefined;
+      setDiscussionState(previous => previous?.scope === discussionScope ? undefined : previous);
       if (discussionReadRef.current?.scope === discussionScope) discussionReadRef.current = undefined;
     };
   }, [discussionBridge, discussionDeviceId, discussionEnabled, discussionScope, sessionId]);
@@ -2060,6 +2081,9 @@ function CCAgentSessionContent({
     dragCounterRef.current = 0;
     setIsDragOver(false);
   }, []);
+  useEffect(() => {
+    if (isDiscussionGroup) resetFullAreaDragState();
+  }, [isDiscussionGroup, resetFullAreaDragState]);
 
   // ── Dynamic overlay height for MessageStream bottom padding ──
   // Callback ref: defensive against overlay DOM swap (e.g. Plan Viewer expand
@@ -5646,12 +5670,14 @@ function CCAgentSessionContent({
         annotationBurnFailure?: 'abort';
         selectedSlashCommand?: UnifiedCommand;
         firstMessageIdentity?: { clientId: string; createdAt: string };
+        expectedDiscussionMode?: SessionDiscussionMode;
       },
     ) => {
       if (readOnly) return false;
       if (sessionHandoffPreparing) return false;
       if (cindyMakeInputLocked) return false;
       if (creationFailed) return false;
+      if (opts?.expectedDiscussionMode === 'group' && (!sessionId || awaitingSessionCreation)) return false;
       if (awaitingSessionCreation) {
         if (deferredCreationSendRef.current || onPendingSendStateChange?.(true) === false) return false;
         const owner = getDataOwnerGeneration();
@@ -5707,6 +5733,11 @@ function CCAgentSessionContent({
         showDiscussionRetry();
         return false;
       }
+      if ((opts?.expectedDiscussionMode === 'group' && discussion !== 'group') ||
+          (opts?.expectedDiscussionMode === 'agent' && discussion === 'group')) {
+        showDiscussionRetry();
+        return false;
+      }
       const agentDiscussionStillCurrent = () => confirmAgentDiscussion(capturedDiscussion);
       if (sessionId && discussionBridge && discussion === 'group') {
         if (!message.trim() || files?.length || mentions?.length || opts?.agentReferences?.length) {
@@ -5725,14 +5756,17 @@ function CCAgentSessionContent({
           const receipt = discussionDeviceId
             ? await window.electronAPI.deviceLink.invoke(discussionDeviceId, SESSION_DISCUSSION_IPC.post, [sessionId, payload]) as SessionDiscussionPostResult
             : await discussionBridge.post(sessionId, { ...payload, expectedMode: 'group' });
-          if (!discussionCurrent()) return false;
           if (receipt?.kind === 'mode_mismatch') {
-            await refreshDiscussion(discussionScope);
-            if (discussionCurrent()) showDiscussionRetry();
+            if (discussionCurrent()) {
+              await refreshDiscussion(discussionScope);
+              if (discussionCurrent()) showDiscussionRetry();
+            }
             return false;
           }
           if (!(receipt?.kind === 'human_chat' && typeof receipt.messageId === 'string' && receipt.messageId) &&
               !(receipt?.kind === 'queued' && receipt.clientId === payload.clientId)) throw new Error('Invalid discussion receipt');
+          // The originating composer can still settle its saved draft after navigation.
+          if (!discussionCurrent()) return opts?.expectedDiscussionMode === 'group';
           if (receipt.kind === 'queued' && receipt.contextRequiresRetryAfterRestart) {
             toast.warning(t('sessionCollab.retryAfterRestart', {
               defaultValue: i18n.language.startsWith('zh')
@@ -7729,7 +7763,7 @@ function CCAgentSessionContent({
 
   const originDeviceId = rightSidebarDeviceLinkDeviceId ?? null;
   const originAccessAvailable = !readOnly && !remoteSessionUnavailable && !isSharedTaskPeer(originDeviceId ?? '');
-  const showComposerHeader = hasComposerHeader && !session?.remoteHostId && !originDeviceId;
+  const showComposerHeader = !discussionGroup && hasComposerHeader && !session?.remoteHostId && !originDeviceId;
   const composerCenter = (
     <>
       <PinnedPlanPanel
@@ -7811,36 +7845,46 @@ function CCAgentSessionContent({
         data-plugin-ui-task={!session?.remoteHostId && !session?.deviceLinkDeviceId ? sessionId : undefined}
         aria-label={t('ccAgent.layout.chatDropAreaAria')}
         onDragEnter={(e) => {
-          if (isComposerAttachmentDrag(e.dataTransfer) || hasSplitGroupSessionType(e.dataTransfer.types)) return;
+          if (hasSplitGroupSessionType(e.dataTransfer.types) || (!discussionGroup && isComposerAttachmentDrag(e.dataTransfer))) return;
           e.preventDefault();
           e.stopPropagation();
-          if (cindyMakeInputLocked) return;
+          if (discussionGroup || cindyMakeInputLocked) return;
           dragCounterRef.current += 1;
           if (dragCounterRef.current === 1) setIsDragOver(true);
         }}
         onDragOver={(e) => {
-          if (isComposerAttachmentDrag(e.dataTransfer) || hasSplitGroupSessionType(e.dataTransfer.types)) return;
+          if (hasSplitGroupSessionType(e.dataTransfer.types) || (!discussionGroup && isComposerAttachmentDrag(e.dataTransfer))) return;
           e.preventDefault();
           e.stopPropagation();
-          e.dataTransfer.dropEffect = cindyMakeInputLocked ? 'none' : 'copy';
+          e.dataTransfer.dropEffect = discussionGroup || cindyMakeInputLocked ? 'none' : 'copy';
         }}
         onDragLeave={(e) => {
-          if (isComposerAttachmentDrag(e.dataTransfer) || hasSplitGroupSessionType(e.dataTransfer.types)) return;
+          if (discussionGroup || isComposerAttachmentDrag(e.dataTransfer) || hasSplitGroupSessionType(e.dataTransfer.types)) return;
           e.preventDefault();
           e.stopPropagation();
           dragCounterRef.current -= 1;
           if (dragCounterRef.current === 0) setIsDragOver(false);
         }}
         onDrop={(e) => {
-          if (isComposerAttachmentDrag(e.dataTransfer) || hasSplitGroupSessionType(e.dataTransfer.types)) return;
+          const attachmentTicket = isComposerAttachmentDrag(e.dataTransfer);
+          if (hasSplitGroupSessionType(e.dataTransfer.types) || (!discussionGroup && attachmentTicket)) return;
           e.preventDefault();
           e.stopPropagation();
           dragCounterRef.current = 0;
           setIsDragOver(false);
-          if (cindyMakeInputLocked) return;
           // .cindy / .cshare 已被窗口级 capture 接管(装入 / 导入链路),
           // 只清理拖拽 UI 状态,不当附件消费。
           if (isGlobalDropIntercepted(e.nativeEvent)) return;
+          if (discussionGroup) {
+            const { dataTransfer } = e;
+            if (attachmentTicket || hasDiscussionAttachment(dataTransfer) || dataTransfer.types.includes(COMPOSER_MENTION_MIME) ||
+                dataTransfer.types.includes(SESSION_LINK_DROP_MIME) || getGhostMediaHandoverFromDataTransfer(dataTransfer)) {
+              toast.error(t('sessionCollab.textOnly', { defaultValue: i18n.language.startsWith('zh')
+                ? '团队群聊暂仅支持文本消息' : 'Team chat currently supports text messages only' }));
+            }
+            return;
+          }
+          if (cindyMakeInputLocked) return;
           if (
             consumeComposerMentionDrop(e.dataTransfer, {
               addFileMention: attachmentState.addFileMention,
@@ -7988,7 +8032,7 @@ function CCAgentSessionContent({
           Keep the event-capture surface for the whole chat area, but leave the
           actual hint UI to ChatInput so the copy sits inside the composer card
           instead of floating over old messages. */}
-        {isDragOver && (
+        {!discussionGroup && isDragOver && (
           <div
             className="pointer-events-none absolute inset-0 z-float"
             style={{
@@ -8405,6 +8449,7 @@ function CCAgentSessionContent({
                   focusRequest={pendingReplyQuote}
                   showBuddyNewHint={botChatIdentity?.canonicalChat === true}
                   buddy={botChatIdentity ?? undefined}
+                  discussionGroup={discussionGroup}
                   onSend={handleSend}
                   onComposerTyping={handleComposerTyping}
                   onBeforeVoiceInputStart={handleBeforeVoiceInputStart}
@@ -8413,7 +8458,7 @@ function CCAgentSessionContent({
                   voiceConversationDisabledReason={voiceCall.open && !voiceModeOpen && voiceCall.botName ? t('bots.voiceMode.inCallWith', { name: voiceCall.botName }) : undefined}
                   voiceConversationActive={voiceModeOpen}
                   sessionId={sessionId}
-                  composerHeaderTarget={showComposerHeader && !(voiceModeOpen && voiceSurfaceAvailable) ? composerHeaderTarget : null}
+                  composerHeaderTarget={!discussionGroup && showComposerHeader && !(voiceModeOpen && voiceSurfaceAvailable) ? composerHeaderTarget : null}
                   ownsHardwareComposerActions={ownsHardwareTaskActions}
                   // session=null 是冷启动 / 直链 GET 尚未回流的合法首帧；显式传 null，
                   // 让 ChatInput 暂不显示 Agent 身份，不能跟随 displayAgentKind 的 cc 回退。
@@ -8495,7 +8540,14 @@ function CCAgentSessionContent({
                     ? session.lastTurnEndedAt : null}
                   messages={sideChatMessages}
                   placeholder={
-                    botChatIdentity
+                    discussionGroup
+                      ? t('sessionCollab.groupComposerPlaceholder', {
+                          role: discussionGroup.executorRoleName,
+                          defaultValue: i18n.language.startsWith('zh')
+                            ? `在群里说点什么，@${discussionGroup.executorRoleName} 通知执行…`
+                            : `Message the team, or @${discussionGroup.executorRoleName} to run a task…`,
+                        })
+                      : botChatIdentity
                       ? t(botChatIdentity.deviceId ? 'bots.devicePicker.remotePlaceholder' : botComposerPlaceholderKey(botChatIdentity.name), {
                           name: botChatIdentity.name,
                           device: deviceDisplayName(botChatIdentity.deviceId ?? '', botChatIdentity.deviceName),
@@ -8603,7 +8655,7 @@ function CCAgentSessionContent({
                 自动 clear,UI 回到正常显示。设计参考用户反馈"把这部分的体验逻辑放到
                 chatinput 底部 显示 work dir 的地方"——不再在 chat stream 插 SystemCard。 */}
               {!botChatIdentity ? (
-                <div
+                discussionGroup ? null : <div
                   className={cn(
                     'mt-1.5 flex w-full items-center justify-between gap-3 px-1',
                     !showCreationStatusFooter && !session?.workingDir && !worktreeCreation && !hasPluginStatusbar && 'invisible',
@@ -8811,7 +8863,7 @@ function CCAgentSessionContent({
                     />
                   </div>
                 </div>
-              ) : (
+              ) : discussionGroup ? null : (
                 <PluginUiSlot position="statusbar" sessionId={sessionId} disabled={!!session?.remoteHostId || !!session?.deviceLinkDeviceId} />
               )}
             </div>

@@ -175,3 +175,49 @@ it.each(['binding changed', 'owner generation changed'])('fences MCPR delivery a
   expect(sendStart).not.toHaveBeenCalled();
   expect(ports.workspaceServerAction).not.toHaveBeenCalled();
 });
+
+it('selects and starts a local project instance with no project config and a cloud agent', async () => {
+  ports.readSession.mockResolvedValue([{
+    remoteHostId: null, mekaProjectId: input.projectId, mekaRoleId: null,
+    agentDeviceId: 'cloud-agent', workingDir: '/checkout', status: 'active',
+  }]);
+  ports.project.mockResolvedValue({ path: '/checkout', configUnavailable: true });
+  ports.findGhost.mockReturnValue({
+    instanceKey: 'mcpr-project-manager', enabled: true, approval: { state: 'approved', revision: 'revision' },
+    manifest: { version: '1.0.0', tools: [{ name: 'call_tool' }], mcpr: { routes: [
+      'server-runtime.build.status', 'server-runtime.build.start', 'server-runtime.build.artifact',
+    ] } },
+  });
+  const ids = ['instance-A', 'instance-B'];
+  const instances = [
+    { id: ids[0], available: false, projectName: 'SAGA2', instanceId: 'team/main-server' },
+    { id: ids[1], available: true, projectName: 'SAGA2', instanceId: 'team/test-server' },
+  ];
+  ports.router.mockReturnValue({
+    listProjectBindings: async () => ids, getConnectionStatus: async () => ({ configured: true }),
+    listInstances: async () => instances,
+  });
+  ports.readSettings.mockReturnValue(JSON.stringify({ projectRemoteInstanceIds: { [input.projectId]: ids } }));
+  const started = new Set<string>();
+  ports.callGhostTool.mockImplementation(async ({ args, isCurrent }) => {
+    if (!isCurrent()) return { ok: false, errorCode: 'PERMISSION_DENIED' };
+    const { instanceId } = args.args;
+    if (args.name === 'start_servers') started.add(instanceId);
+    return { ok: true, result: { result: { instanceId, status: started.has(instanceId) ? 'running' : 'ready' } } };
+  });
+
+  await expect(invoke({ ...input, action: 'read' })).resolves.toEqual({
+    status: 'ready', instanceId: 'instance-B', selectedInstanceId: 'instance-B', candidates: [
+      { id: 'instance-A', available: false, label: 'SAGA2 · team/main-server' },
+      { id: 'instance-B', available: true, label: 'SAGA2 · team/test-server' },
+    ],
+  });
+  instances[0].available = true;
+  await expect(invoke({ ...input, action: 'read', targetInstanceId: 'instance-A' }))
+    .resolves.toMatchObject({ status: 'ready', selectedInstanceId: 'instance-A' });
+  await expect(invoke({ ...input, action: 'start', targetInstanceId: 'instance-A', expectedInstanceId: 'instance-A' }))
+    .resolves.toMatchObject({ status: 'running', selectedInstanceId: 'instance-A' });
+  expect([...started]).toEqual(['instance-A']);
+  expect(ports.project).not.toHaveBeenCalled();
+  expect(ports.workspaceServerAction).not.toHaveBeenCalled();
+});

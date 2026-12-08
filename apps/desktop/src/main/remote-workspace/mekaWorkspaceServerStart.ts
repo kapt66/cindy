@@ -31,13 +31,20 @@ export interface MekaWorkspaceServerStartDeps<Owner = unknown> {
   ownerScope(owner: Owner): string | null;
 }
 
-function resolveMekaWorkspaceServerInstance(bindings: MekaWorkspaceBindings) {
+function resolveMekaWorkspaceServerInstance(bindings: MekaWorkspaceBindings, targetInstanceId?: string) {
   if (bindings.status !== 'bound') return { status: bindings.status } as const;
-  if (bindings.ids.size > 1 || bindings.instances.length > 1) return { status: 'ambiguous-binding' } as const;
-  const instance = bindings.instances[0];
-  return instance?.available
-    ? { status: 'resolved', instanceId: instance.id } as const
-    : { status: 'unavailable' } as const;
+  const instances = new Map(bindings.instances.map(instance => [instance.id, instance]));
+  const candidates = [...bindings.ids].map(id => {
+    const instance = instances.get(id);
+    const name = instance?.instanceId || id;
+    const project = instance?.projectName;
+    return { id, label: project && project !== name ? `${project} · ${name}` : name, available: instance?.available === true };
+  });
+  const selected = candidates.find(candidate => candidate.id === targetInstanceId)
+    ?? candidates.find(candidate => candidate.available) ?? candidates[0];
+  if (!selected) return { status: 'unbound' } as const;
+  const selection = candidates.length > 1 ? { candidates, selectedInstanceId: selected.id } : {};
+  return { status: 'resolved', instanceId: selected.id, available: selected.available, selection } as const;
 }
 
 function mekaServerResult(value: unknown, instanceId: string) {
@@ -50,20 +57,21 @@ function mekaServerResult(value: unknown, instanceId: string) {
 }
 
 export function createMekaWorkspaceServerStart<Owner>(deps: MekaWorkspaceServerStartDeps<Owner>) {
-  const starting = new Set<string>();
   const attempts = new Set<Attempt>();
   const writeRevisions = new Map<string, number>();
   let writeRevision = 0;
   const unavailable = { status: 'unavailable' } as const;
 
-  function findAttempt(scope: string, request: MekaWorkspaceServerStartRequest, workspaceId?: string, mcprId?: string) {
+  function findAttempt(scope: string, request: MekaWorkspaceServerStartRequest, workspaceId?: string, mcprId?: string, psbOnly = false) {
     for (const attempt of attempts) {
-      if (attempt.scope === scope && (
-        attempt.sessionId === request.sessionId || (workspaceId !== undefined && attempt.workspaceId === workspaceId) ||
-        (mcprId !== undefined && attempt.backend === 'mcpr' && attempt.instanceId === mcprId) ||
-        (attempt.projectId === request.projectId && (attempt.workspaceId === undefined ||
-          (workspaceId === undefined && mcprId !== undefined)))
-      )) return attempt;
+      if (attempt.scope !== scope || (psbOnly && attempt.backend !== 'psb')) continue;
+      if (attempt.backend === 'mcpr' && mcprId !== undefined) {
+        if (attempt.instanceId === mcprId) return attempt;
+        continue;
+      }
+      if (attempt.sessionId === request.sessionId || (workspaceId !== undefined && attempt.workspaceId === workspaceId)) return attempt;
+      if ((attempt.backend === 'mcpr' || mcprId !== undefined) && attempt.projectId === request.projectId &&
+          (attempt.workspaceId === undefined || workspaceId === undefined)) return attempt;
     }
     return undefined;
   }
@@ -72,12 +80,13 @@ export function createMekaWorkspaceServerStart<Owner>(deps: MekaWorkspaceServerS
     scope: string, request: MekaWorkspaceServerStartRequest, workspaceId: string | undefined,
     mcprId: string | undefined, recording: boolean,
   ) {
-    const targets = [['session', request.sessionId]];
-    if (workspaceId !== undefined) targets.push(['psb', workspaceId]);
-    if (mcprId !== undefined) targets.push(['mcpr', mcprId]);
-    // A project is the common identity only if one route lacks a PSB workspace ID.
-    if (recording || workspaceId === undefined) targets.push(['project', request.projectId]);
-    if (!recording || workspaceId === undefined) targets.push(['project-without-psb', request.projectId]);
+    const targets = mcprId === undefined ? [['psb-session', request.sessionId], ['psb-workspace', workspaceId]] : [['mcpr-instance', mcprId]];
+    // Cross-backend guards share workspace identity, or project identity if either side lacks a workspace.
+    const backend = recording ? (mcprId === undefined ? 'psb' : 'mcpr') : (mcprId === undefined ? 'mcpr' : 'psb');
+    targets.push([`${backend}-cross-session`, request.sessionId]);
+    if (workspaceId !== undefined) targets.push([`${backend}-cross-workspace`, workspaceId]);
+    if (recording || workspaceId === undefined) targets.push([`${backend}-cross-project`, request.projectId]);
+    if (!recording || workspaceId === undefined) targets.push([`${backend}-cross-project-without-workspace`, request.projectId]);
     return targets.map(([kind, id]) => JSON.stringify([scope, kind, id]));
   }
 
@@ -113,6 +122,7 @@ export function createMekaWorkspaceServerStart<Owner>(deps: MekaWorkspaceServerS
     if (attempt.dispatching) return { status: 'busy', instanceId };
     try {
       let status: Status = 'unconfirmed';
+      let selection: Pick<MekaWorkspaceServerStartView, 'candidates' | 'selectedInstanceId'> = {};
       if (attempt.backend === 'psb') {
         if (attempt.operationId) {
           status = await readPsbReceipt(attempt, attempt.operationId, current);
@@ -128,16 +138,19 @@ export function createMekaWorkspaceServerStart<Owner>(deps: MekaWorkspaceServerS
         const latest = await deps.resolve(request, current);
         if (!current()) return unavailable;
         if (latest?.plugin && typeof latest.plugin !== 'string') {
-          const binding = resolveMekaWorkspaceServerInstance(latest.bindings);
+          const binding = resolveMekaWorkspaceServerInstance(latest.bindings, instanceId);
           if (binding.status === 'resolved' && binding.instanceId === instanceId) {
-            const observed = mekaServerResult(await latest.plugin.call('meka_server_start_status', instanceId), instanceId);
-            if (observed === 'running' || observed === 'busy') status = observed;
+            selection = binding.selection;
+            if (binding.available) {
+              const observed = mekaServerResult(await latest.plugin.call('meka_server_start_status', instanceId), instanceId);
+              if (observed === 'running' || observed === 'busy') status = observed;
+            }
           }
         }
       }
       if (!current()) return unavailable;
       if (status === 'running' || status === 'unavailable') attempts.delete(attempt);
-      return { status, instanceId };
+      return { status, instanceId, ...selection };
     } catch {
       return current() ? { status: 'unconfirmed', instanceId } : unavailable;
     }
@@ -146,20 +159,23 @@ export function createMekaWorkspaceServerStart<Owner>(deps: MekaWorkspaceServerS
   async function readPreferred(request: MekaWorkspaceServerStartRequest, scope: string, current: () => boolean, revision: number) {
     const target = await deps.resolvePsb?.(request, current) ?? null;
     if (!current() || target === 'unavailable') return { kind: 'blocked' } as const;
-    let attempt = findAttempt(scope, request, target?.workspaceId);
+    const expectsPsb = request.action === 'start' && request.expectedInstanceId.startsWith(PSB_WORKSPACE_TARGET_PREFIX);
+    let attempt = findAttempt(scope, request, target?.workspaceId, undefined, !expectsPsb);
     if (attempt) return { kind: 'observed', view: await observe(attempt, request, target, current) } as const;
     if (!target) return { kind: 'fallback', target } as const;
 
     const result = await target.service.workspaceServerStatus(target.workspaceId);
     if (!current()) return { kind: 'blocked' } as const;
-    attempt = findAttempt(scope, request, target.workspaceId);
+    attempt = findAttempt(scope, request, target.workspaceId, undefined, true);
     if (attempt) return { kind: 'observed', view: await observe(attempt, request, target, current) } as const;
-    // Even an already settled write can make the earlier status sample stale.
-    if (hasNewerWrite(revision, scope, request, target.workspaceId)) return { kind: 'blocked' } as const;
     const state = result.kind === 'ready' ? result.status : null;
     // An ambiguous 403/404 is top-level unsupported. Only a successful,
     // authorized status response may approve use of the backup backend.
     if (state && !state.supported && state.state === 'unsupported') return { kind: 'fallback', target } as const;
+    attempt = findAttempt(scope, request, target.workspaceId);
+    if (attempt) return { kind: 'observed', view: await observe(attempt, request, target, current) } as const;
+    // Even an already settled write can make the earlier status sample stale.
+    if (hasNewerWrite(revision, scope, request, target.workspaceId)) return { kind: 'blocked' } as const;
     const status: Status = !state?.supported ? 'unavailable'
       : state.state === 'not-configured' ? 'ready'
         : state.reasonZh !== null ? 'unavailable'
@@ -195,15 +211,12 @@ export function createMekaWorkspaceServerStart<Owner>(deps: MekaWorkspaceServerS
     const scope = deps.ownerScope(owner);
     const current = () => deps.isOwnerCurrent(owner);
     if (scope === null || !current()) return unavailable;
-    const sessionKey = JSON.stringify([scope, request.sessionId]);
-    if (starting.has(sessionKey)) return request.action === 'start'
-      ? { status: 'busy', instanceId: request.expectedInstanceId } : { status: 'busy' };
-    if (request.action === 'start') starting.add(sessionKey);
     try {
       const revision = writeRevision;
-      const original = findAttempt(scope, request);
-      if (original?.sessionId === request.sessionId && original.projectId === request.projectId &&
-          (original.backend === 'mcpr' || original.operationId !== undefined)) {
+      const intended = request.targetInstanceId ?? (request.action === 'start' ? request.expectedInstanceId : undefined);
+      const original = [...attempts].find(attempt => attempt.scope === scope && attempt.sessionId === request.sessionId &&
+        attempt.projectId === request.projectId && (attempt.backend === 'psb' ? attempt.operationId !== undefined : attempt.instanceId === intended));
+      if (original) {
         return await observe(original, request, null, current);
       }
       const preferred = await readPreferred(request, scope, current, revision);
@@ -227,31 +240,36 @@ export function createMekaWorkspaceServerStart<Owner>(deps: MekaWorkspaceServerS
       if (request.action === 'start' && request.expectedInstanceId.startsWith(PSB_WORKSPACE_TARGET_PREFIX)) return unavailable;
       const fallback = await deps.resolve(request, current);
       if (!current()) return unavailable;
-      if (!fallback) return { status: 'unbound' };
-      const resolved = resolveMekaWorkspaceServerInstance(fallback.bindings);
+      if (!fallback) return unavailable;
+      const resolved = resolveMekaWorkspaceServerInstance(fallback.bindings, request.targetInstanceId);
       if (resolved.status !== 'resolved') return resolved;
-      const { instanceId } = resolved;
+      const { instanceId, selection } = resolved;
+      const withSelection = (view: MekaWorkspaceServerStartView): MekaWorkspaceServerStartView =>
+        view.instanceId === undefined || view.instanceId === instanceId ? { ...view, ...selection } : view;
       const prior = findAttempt(scope, request, target?.workspaceId, instanceId);
-      if (prior) return await observe(prior, request, target, current);
-      if (request.action === 'start' && request.expectedInstanceId !== instanceId) return unavailable;
+      if (prior) return withSelection(await observe(prior, request, target, current));
+      if (request.action === 'start' && (request.expectedInstanceId !== instanceId ||
+          (request.targetInstanceId !== undefined && request.targetInstanceId !== instanceId))) return unavailable;
+      if (!resolved.available) return withSelection(unavailable);
       const { plugin } = fallback;
-      if (!plugin || typeof plugin === 'string') return { status: plugin ?? 'plugin-unsupported' };
+      if (!plugin || typeof plugin === 'string') return withSelection({ status: plugin ?? 'plugin-unsupported' });
       const status = mekaServerResult(await plugin.call('meka_server_start_status', instanceId), instanceId);
       if (!current()) return unavailable;
       const pending = findAttempt(scope, request, target?.workspaceId, instanceId);
-      if (pending) return await observe(pending, request, target, current);
-      if (request.action === 'read' || status !== 'ready') return { status, instanceId };
+      if (pending) return withSelection(await observe(pending, request, target, current));
+      if (request.action === 'read' || status !== 'ready') return { status, instanceId, ...selection };
       if (deps.resolvePsb) {
         const verified = await readPreferred(request, scope, current, revision);
         if (!current() || verified.kind !== 'fallback' || verified.target?.workspaceId !== target?.workspaceId) return unavailable;
       }
+      if (hasNewerWrite(revision, scope, request, target?.workspaceId, instanceId)) return unavailable;
       const latest = await deps.resolve(request, current);
       if (!current() || !latest?.plugin || typeof latest.plugin === 'string' || latest.plugin.key !== plugin.key) return unavailable;
-      const verifiedBinding = resolveMekaWorkspaceServerInstance(latest.bindings);
-      if (verifiedBinding.status !== 'resolved' || verifiedBinding.instanceId !== instanceId) return unavailable;
+      const verifiedBinding = resolveMekaWorkspaceServerInstance(latest.bindings, request.targetInstanceId);
+      if (verifiedBinding.status !== 'resolved' || !verifiedBinding.available || verifiedBinding.instanceId !== instanceId) return unavailable;
       const attempt = { backend: 'mcpr' as const, scope, sessionId: request.sessionId, projectId: request.projectId,
         workspaceId: target?.workspaceId, instanceId, dispatching: true };
-      if (!reserve(attempt, request, revision)) return { status: 'busy', instanceId };
+      if (!reserve(attempt, request, revision)) return { status: 'busy', instanceId, ...verifiedBinding.selection };
       try {
         const result = await latest.plugin.call('start_servers', instanceId);
         if (result === MEKA_SERVER_START_NOT_DISPATCHED) {
@@ -261,20 +279,18 @@ export function createMekaWorkspaceServerStart<Owner>(deps: MekaWorkspaceServerS
         if (!current()) return unavailable;
         const receipt = result as { result?: { instanceId?: unknown; status?: unknown } } | null;
         if (receipt?.result?.instanceId !== instanceId ||
-            !['running', 'already-running'].includes(String(receipt.result.status))) return { status: 'unconfirmed', instanceId };
+            !['running', 'already-running'].includes(String(receipt.result.status))) return { status: 'unconfirmed', instanceId, ...verifiedBinding.selection };
         const verified = mekaServerResult(await latest.plugin.call('meka_server_start_status', instanceId), instanceId);
         if (!current()) return unavailable;
         if (verified === 'running') attempts.delete(attempt);
-        return { status: verified === 'running' || verified === 'busy' ? verified : 'unconfirmed', instanceId };
+        return { status: verified === 'running' || verified === 'busy' ? verified : 'unconfirmed', instanceId, ...verifiedBinding.selection };
       } catch {
-        return current() ? { status: 'unconfirmed', instanceId } : unavailable;
+        return current() ? { status: 'unconfirmed', instanceId, ...verifiedBinding.selection } : unavailable;
       } finally {
         attempt.dispatching = false;
       }
     } catch {
       return unavailable;
-    } finally {
-      if (request.action === 'start') starting.delete(sessionKey);
     }
   };
 }

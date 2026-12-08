@@ -28106,6 +28106,7 @@
     "confirmApply": "确认应用"
   },
   "mekaWorkspaceServerStart": {
+    "selectInstance": "择服务器实例",
     "action": "启动服务器",
     "ready": "可以启动",
     "busy": "正在构建或启动",

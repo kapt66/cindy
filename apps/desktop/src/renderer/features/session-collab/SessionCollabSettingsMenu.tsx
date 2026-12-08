@@ -43,6 +43,7 @@ export function SessionCollabSettingsMenu({
   const state = session.value;
   const mode = discussion ? modeRead.value : state;
   const modeUnavailable = discussion ? modeRead.failed : session.failed;
+  const detailsError = session.errorCode ?? refresh.errorCode;
   const refreshDetails = () => refresh.run(() => client.getSession(sessionId), session.setValue);
 
   function setMode(next: SessionCollabState['mode']) {
@@ -132,16 +133,18 @@ export function SessionCollabSettingsMenu({
 
       {modeWrite.failed && <SettingsNotice tone="error">{text('failed')}</SettingsNotice>}
 
-      {session.failed || refresh.failed ? (
+      {detailsError ? (
         <SettingsNotice
           tone="error"
           action={
-            <Button variant="secondary" size="xs" onClick={session.failed ? session.retry : refreshDetails}>
-              {text('retry')}
-            </Button>
+            detailsError === 'unavailable' ? (
+              <Button variant="secondary" size="xs" onClick={session.failed ? session.retry : refreshDetails}>
+                {text('retry')}
+              </Button>
+            ) : undefined
           }
         >
-          {text('unavailable')}
+          {text(detailsError)}
         </SettingsNotice>
       ) : !state ? (
         <SettingsSection title={text('members')}>

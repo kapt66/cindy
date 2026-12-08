@@ -14,6 +14,23 @@ function binding(extra: Partial<MekaP4Authorization> = {}) {
 }
 const inspect = () => ({ action: 'inspect_workspace', directory, callId: 'call' });
 describe('Meka P4 host capability', () => {
+  it('accepts only a session ID for the binding action and requires the host read capability', async () => {
+    const readSessionBinding = vi.fn(async (sessionId: string) => ({ sessionId }));
+    const authorize = vi.fn();
+    const request = { action: 'session_binding', sessionId: 'session' };
+    for (const bad of [{ ...request, sessionId: '  ' }, { ...request, sessionId: 'session\n' }, { ...request, directory: '/spoofed' },
+      { ...request, psbWorkspace: { sessionId: 'spoofed', workspaceId: 'spoofed' } }]) {
+      expect(await handleMekaP4HostRequest({ authorize, readSessionBinding }, 'id', bad))
+        .toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
+    }
+    expect(await handleMekaP4HostRequest({ authorize }, 'id', request))
+      .toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    expect(readSessionBinding).not.toHaveBeenCalled();
+    expect(await handleMekaP4HostRequest({ authorize, readSessionBinding }, 'id', request))
+      .toEqual({ ok: true, result: { sessionId: 'session' } });
+    expect(readSessionBinding).toHaveBeenCalledExactlyOnceWith('session');
+    expect(authorize).not.toHaveBeenCalled();
+  });
   it.each(['meka-workspace', 'meka-p4'])('dispatches for an authorized %s installation', async pluginId => {
     const authorize = vi.fn(async () => binding({ pluginId }));
     const execP4: ExecP4 = async ([cmd]) => cmd === 'info' ? [{ clientName: 'dev', userName: 'user' }] : [];
