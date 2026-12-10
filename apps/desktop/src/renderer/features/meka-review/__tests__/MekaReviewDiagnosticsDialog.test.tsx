@@ -30,7 +30,7 @@ const report: MekaReviewDiagnosticsReport = {
     sessionAndRepos: healthy,
     p4Cli: { status: 'timeout', durationMs: 180, data: null, error: 'P4 响应超时' },
     recentEvents: healthy,
-    hostLogs: { status: 'unavailable', durationMs: 0, data: null },
+    hostLogs: { status: 'ok', durationMs: 3, data: { lines: ['[info] Repository scan started'], truncated: false } },
     pluginRuntime: healthy,
     psbRuns: healthy,
     guestLocal: { ...healthy, data: { connected: false } },
@@ -74,7 +74,11 @@ describe('MekaReviewDiagnosticsDialog', () => {
     expect(within(section).getByText('P4 响应超时')).toBeTruthy();
     expect(screen.getByText('共享访客本地状态')).toBeTruthy();
     expect(screen.getByText('部分检查超时，已保留收集到的信息。')).toBeTruthy();
-    expect(bridge.diagnose).toHaveBeenCalledExactlyOnceWith({ sessionId: 'task-1', deviceId: 'device-1', requestId: expect.any(String) });
+    const hostLogs = screen.getByText('宿主日志').closest('details')!;
+    expect(within(hostLogs).getByText('3 毫秒')).toBeTruthy();
+    await user.click(screen.getByText('宿主日志'));
+    expect(within(hostLogs).getByText('[info] Repository scan started')).toBeTruthy();
+    expect(bridge.diagnose).toHaveBeenCalledExactlyOnceWith({ sessionId: 'task-1', deviceId: 'device-1', requestId: expect.any(String), includeLogs: true });
   });
 
   it('copies the report in both formats and saves Markdown through the bridge', async () => {

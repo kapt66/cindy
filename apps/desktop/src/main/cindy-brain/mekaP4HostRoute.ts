@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { getActiveAppSession } from '../appSessionState.js';
+import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import {
   bindWorkspace, createP4AtomicRunner, pathListed, P4WriteRejected, relativeFile, workspaceDirectory,
   type P4CliProfile, type P4ReviewBinding, type LocalCheckInput, type LocalPolicy, type ProjectCheckers, type ExecP4,
@@ -12,7 +14,7 @@ import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
 import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
 import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import { isMekaAssistantSession, type MekaAssistantSessionLike } from '../../shared/mekaAssistantSession.js';
-import { p4ScanDiagnostic } from '../meka-p4-host/p4AtomicRunner.js';
+import { p4ScanDiagnostic, p4ScanDiagnosticCode, P4CliDiagnostic, type P4ScanOptions, type P4ScanResult } from '../meka-p4-host/p4AtomicRunner.js';
 import { recordMekaReviewEvent } from '../meka-psb/mekaReviewEventRing.js';
 import type { MekaP4SlotDeps } from './mekaP4Slot.js';
 
@@ -282,9 +284,14 @@ function candidateFileAction(action: string): 'add' | 'edit' | 'delete' {
   }
 }
 
+type CandidateScanEntry = MekaP4CandidateChanges['results'][number] &
+  Pick<P4ScanResult, 'vcsState'> & { errorCode?: string };
+type CandidateScanResult = Omit<MekaP4CandidateChanges, 'results'> & { results: CandidateScanEntry[] };
+
 export async function scanCandidateChanges(deps: CandidateDeps, sessionId: string, directories: string[],
   isCurrent: () => boolean, assertCurrent: () => void, revalidateOrigin: () => Promise<void>,
-  signal: AbortSignal, nativeOrigin = false): Promise<MekaP4CandidateChanges | null> {
+  signal: AbortSignal, nativeOrigin = false, scanOptions: P4ScanOptions = {}): Promise<CandidateScanResult | null> {
+  const account = getActiveAppSession();
   const candidates = await collectCandidateWorkspaces(deps, sessionId, assertCurrent, false, nativeOrigin);
   assertCurrent();
   if (!candidates) return null;
@@ -296,42 +303,49 @@ export async function scanCandidateChanges(deps: CandidateDeps, sessionId: strin
     if (!root) return null;
     roots.push(root);
   }
-  const results: MekaP4CandidateChanges['results'] = [];
-  if (!roots.length) return { originSessionId: sessionId, results };
+  if (!roots.length) return { originSessionId: sessionId, results: [] };
   await revalidateOrigin();
   const getCli = async () => typeof deps.cli === 'function' ? deps.cli() : deps.cli;
   let cli: ReturnType<typeof getCli> | undefined;
-  const scans = new Map<string, MekaP4CandidateChanges['results'][number]>();
-  for (const [index, root] of roots.entries()) {
-    const directory = directories[index];
+  const distinctRoots = [...new Set(roots)];
+  const scanned = await mapWithConcurrency(distinctRoots, 3, async (root): Promise<CandidateScanEntry> => {
     assertCurrent();
-    let scan = scans.get(root);
-    if (!scan) {
-      try {
-        const workspace = await bindWorkspace(root, root);
-        assertCurrent();
-        if (workspace.root !== root) throw new Error('Candidate workspace root changed');
-        const profile = await (cli ??= getCli());
-        assertCurrent();
-        const runner = createP4AtomicRunner({ execP4: deps.execP4, cli: profile, authorizedRoot: root, workspace, isCurrent,
-          signal, revalidate: revalidateOrigin });
-        const { files: changed, p4Client, warnings } = await runner.scanWorkspaceChanges({ directory: root, includeClient: nativeOrigin });
-        assertCurrent();
-        const files = changed.map(({ path, action, isBinary, changelist, shelved, conflict, lockedBy, movedFile }) => ({
-          path, action: candidateFileAction(action), isBinary, shelved, conflict, lockedBy, movedFile,
-          // Installed plugins historically receive a numeric CL when the file is open in a numbered CL.
-          ...(nativeOrigin ? { changelist } : changelist && changelist !== 'default' ? { changelist: Number(changelist) } : {}),
-        }));
-        scan = { directory, hasChanges: files.length > 0, files, ...(p4Client ? { p4Client } : {}),
-          ...(warnings?.length ? { warnings } : {}) };
-      } catch (error) {
-        assertCurrent();
-        scan = { directory, hasChanges: false, files: [], error: p4ScanDiagnostic(error) };
-      }
-      scans.set(root, scan);
+    try {
+      const [workspace, profile] = await Promise.all([bindWorkspace(root, root), cli ??= getCli()]);
+      assertCurrent();
+      if (directoryKey(workspace.root) !== directoryKey(root)) throw new Error('Candidate workspace directory changed');
+      const accountCurrent = () => isCurrent() && getActiveAppSession().generation === account.generation &&
+        getActiveAppSession().dataOwnerId === account.dataOwnerId;
+      const runner = createP4AtomicRunner({ execP4: deps.execP4, cli: profile, authorizedRoot: root, workspace, isCurrent: accountCurrent,
+        signal, revalidate: revalidateOrigin,
+        onScanPhase: (action, durationMs, outcome) => {
+          if (!accountCurrent()) return;
+          const error = outcome instanceof P4CliDiagnostic ? outcome : null;
+          recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'meka-p4', action, sessionId, durationMs, ok: !error,
+            timedOut: error?.code === 'P4_TIMEOUT', errorCode: error?.code,
+            message: 'Workspace ' + createHash('sha256').update(directoryKey(root)).digest('hex').slice(0, 10) + ' ' +
+              ('files' in outcome ? 'files=' + outcome.files : outcome.message) });
+        } });
+      const { files: changed, p4Client, warnings, vcsState } = await runner.scanWorkspaceChanges({
+        directory: root, includeClient: nativeOrigin, ...scanOptions,
+      });
+      assertCurrent();
+      const files = changed.map(({ path, action, isBinary, changelist, shelved, conflict, lockedBy, movedFile }) => ({
+        path, action: candidateFileAction(action), isBinary, shelved, conflict, lockedBy, movedFile,
+        // Installed plugins historically receive a numeric CL when the file is open in a numbered CL.
+        ...(nativeOrigin ? { changelist } : changelist && changelist !== 'default' ? { changelist: Number(changelist) } : {}),
+      }));
+      return { directory: root, hasChanges: files.length > 0, files, ...(p4Client ? { p4Client } : {}),
+        ...(warnings.length ? { warnings } : {}), vcsState };
+    } catch (error) {
+      assertCurrent();
+      return { directory: root, hasChanges: false, files: [], vcsState: 'ready',
+        error: p4ScanDiagnostic(error), errorCode: p4ScanDiagnosticCode(error) };
     }
-    results.push({ ...scan, directory });
-  }
+  });
+  assertCurrent();
+  const scans = new Map(distinctRoots.map((root, index) => [root, scanned[index]]));
+  const results = roots.map((root, index) => ({ ...scans.get(root)!, directory: directories[index] }));
   return { originSessionId: sessionId, results };
 }
 

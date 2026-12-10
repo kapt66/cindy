@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: IpcMainInvokeEvent, raw: unknown) => Promise<unknown>>(),
   assertTrusted: vi.fn(), showSaveDialog: vi.fn(), writeFile: vi.fn(), remoteInvoke: vi.fn(),
   access: vi.fn(), getLogTail: vi.fn(), requestSnapshot: vi.fn(), setDiagnosticsCollector: vi.fn(), owner: { userId: 'owner' },
+  auth: vi.fn(), readOrigin: vi.fn(), capability: vi.fn(), workspaces: vi.fn(), scan: vi.fn(),
 }));
 
 vi.mock('electron', () => ({ app: { getVersion: () => '1.2.3' }, BrowserWindow: { fromWebContents: () => null },
@@ -17,16 +18,19 @@ vi.mock('electron', () => ({ app: { getVersion: () => '1.2.3' }, BrowserWindow: 
 vi.mock('node:fs/promises', async importOriginal => ({ ...(await importOriginal<typeof import('node:fs/promises')>()), writeFile: mocks.writeFile }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: mocks.assertTrusted }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseDeviceLink: true }) }));
-vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ isAuthenticated: false }) }));
+vi.mock('../../authManager.js', () => ({ getAuthState: mocks.auth }));
 vi.mock('../../appSessionState.js', () => ({ getActiveAppSession: () => ({ dataOwnerId: 'owner', generation: 1 }),
   isAppSessionBoundaryPending: () => false, ownerScopedUserDataPath: () => '/owner' }));
 vi.mock('../../cindy-brain/index.js', () => ({
-  createMekaReviewWorkspaceHost: () => ({ cli: async () => undefined, readOrigin: async () => null }),
+  createMekaReviewWorkspaceHost: (current: () => boolean) => ({ current, cli: async () => undefined, readOrigin: mocks.readOrigin }),
   getGhostManager: () => ({ list: () => [] }), getGhostNodeRuntimeBroker: () => ({ getDiagnosticsSnapshot: () => null }),
-  getGhostRuntimeStates: () => ({}), getConnectionTokenProvider: vi.fn(), notifyMekaWorkspaceReviewSubmitted: vi.fn(),
-  readMekaWorkspaceReviewCapability: vi.fn(), requestMekaWorkspaceDiagnosticsSnapshot: mocks.requestSnapshot,
+  getGhostRuntimeStates: () => ({}), getConnectionTokenProvider: () => ({ getToken: async () => 'test-token' }),
+  notifyMekaWorkspaceReviewSubmitted: vi.fn(), readMekaWorkspaceReviewCapability: mocks.capability,
+  requestMekaWorkspaceDiagnosticsSnapshot: mocks.requestSnapshot,
   setMekaReviewDiagnosticsCollector: mocks.setDiagnosticsCollector,
 }));
+vi.mock('../../cindy-brain/mekaP4HostRoute.js', () => ({ collectCandidateWorkspaces: mocks.workspaces,
+  scanCandidateChanges: mocks.scan, readCandidateP4FileDiff: vi.fn() }));
 vi.mock('../../device-link/index.js', () => ({ getRemoteLinkCloseEpoch: () => 1, remoteInvoke: mocks.remoteInvoke,
   getDeviceLinkStatus: () => 'online', getPeerControlState: () => ({ online: true, available: true, disabled: false }) }));
 vi.mock('../../diagnostics/hostDiagnosticsCore.js', () => ({ readHostMainLogTail: mocks.getLogTail,
@@ -51,6 +55,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.handlers.clear();
   mocks.access.mockReturnValue('free');
+  mocks.auth.mockReturnValue({ isAuthenticated: false });
+  mocks.readOrigin.mockResolvedValue(null);
   mocks.requestSnapshot.mockResolvedValue(null);
   mocks.getLogTail.mockResolvedValue({ ok: true, entries: [{ msg: 'Bearer fixture-secret' }], truncated: false });
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ version: 'fixture' })));
@@ -67,6 +73,37 @@ it('registers trusted diagnostics, validates run identifiers, and collects with 
     environment: { status: 'ok', data: { psb: { reachable: true } } },
   } });
   expect(mocks.requestSnapshot).toHaveBeenCalledOnce();
+});
+
+it('returns the fast diagnostic snapshot while a capability probe and PSB resolution are still pending', async () => {
+  vi.useFakeTimers();
+  try {
+    const sessionId = 'session-fast';
+    const canonicalDir = '/workspace/game';
+    mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner',
+      user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+    mocks.readOrigin.mockResolvedValue({});
+    mocks.capability.mockImplementation(() => new Promise(() => {}));
+    mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, localCandidates: [
+      { canonicalDir, sourceKind: 'main_session', sessionId, sourceSessionIds: [sessionId] },
+    ], linkedRemoteWorkspaces: [] });
+    mocks.scan.mockResolvedValue({ originSessionId: sessionId, results: [{ directory: canonicalDir, hasChanges: false, files: [] }] });
+    vi.stubGlobal('fetch', vi.fn(async (url: URL | string) => String(url).includes('/api/auto-review/candidates/resolve')
+      ? new Promise<Response>(() => {}) : Response.json({ version: 'fixture' })));
+
+    const pending = invoke('diagnose', { sessionId, jiraKey: 'SAGA-101' });
+    await vi.advanceTimersByTimeAsync(1_500);
+    await expect(pending).resolves.toMatchObject({ timedOut: false, sections: { sessionAndRepos: { status: 'partial', data: {
+      eligible: true, candidates: [expect.objectContaining({ repoKind: 'p4' })],
+      warnings: ['[psb_resolve] PSB 仓库查询超时，请重试。'],
+    } }, recentEvents: { data: expect.arrayContaining([
+      expect.objectContaining({ action: 'collect_workspaces', ok: true }),
+      expect.objectContaining({ action: 'p4_scan', ok: true }),
+      expect.objectContaining({ action: 'psb_resolve', timedOut: true }),
+    ]) } } });
+    expect(mocks.scan).toHaveBeenCalledWith(expect.anything(), sessionId, [canonicalDir], expect.any(Function),
+      expect.any(Function), expect.any(Function), expect.any(AbortSignal), true, { mode: 'fast', forceRefresh: false });
+  } finally { vi.useRealTimers(); }
 });
 
 it('requires free-mode authority, keys the host report to the shared task, and appends redacted guest diagnostics', async () => {

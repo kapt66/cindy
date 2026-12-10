@@ -158,6 +158,8 @@ function projectSession(value: unknown, sessionId: string | null | undefined, gu
     !guest || repo.sessionId === sessionId ||
     (Array.isArray(repo.sourceSessionIds) && repo.sourceSessionIds.includes(sessionId)));
   return { ...fields(session, sessionFields, homeDir), ...fields(session, guest ? ['reasonCode'] : ['reasonCode', 'reason'], homeDir),
+    ...(!guest && Array.isArray(input.warnings) && input.warnings.length
+      ? { warnings: input.warnings.slice(0, 12).map(item => safeText(item, homeDir)).filter(Boolean) } : {}),
     ...(guest ? { sessionId } : {}), candidates: repos.map(repo => {
       const files = rows(repo.changedFiles, 400);
       return {
@@ -360,15 +362,17 @@ export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnostic
   const collect = <T>(name: keyof Sections, collector: Collector | undefined, project: (value: unknown) => T) =>
     collectSection(name, collector, project, request, overallSignal, guest, homeDir);
   const skipped = { status: 'skipped' as const, durationMs: 0, data: null };
+  const sessionSnapshot = collect('sessionAndRepos', deps.sessionAndRepos, value => projectSession(value, request.sessionId, guest, homeDir));
+  const recentEventSnapshot = () => collect('recentEvents', deps.recentEvents ?? (() => listMekaReviewEvents({ sessionId: request.sessionId })),
+    value => projectEvents(value, request.sessionId, guest, homeDir));
   const [environment, sessionAndRepos, p4Cli, recentEvents, hostLogs, pluginRuntime, psbRuns, guestLocal] = await Promise.allSettled([
     collect('environment', deps.environment, value => projectEnvironment(value, guest, homeDir)),
-    collect('sessionAndRepos', deps.sessionAndRepos, value => projectSession(value, request.sessionId, guest, homeDir)),
+    sessionSnapshot,
     collect('p4Cli', deps.p4Cli, value => fields(value, [
       'found', 'installed', 'configured', 'configValid', 'ok', 'errorCode',
       ...(!guest ? ['executable', 'executablePath', 'source', 'version', 'P4PORT', 'P4CLIENT', 'P4USER', 'P4IGNORE', 'ignoreSource', 'error'] : []),
     ], homeDir)),
-    collect('recentEvents', deps.recentEvents ?? (() => listMekaReviewEvents({ sessionId: request.sessionId })),
-      value => projectEvents(value, request.sessionId, guest, homeDir)),
+    deps.recentEvents ? recentEventSnapshot() : sessionSnapshot.then(recentEventSnapshot, recentEventSnapshot),
     guest || !request.includeLogs ? Promise.resolve(skipped) : collect('hostLogs', deps.hostLogs ?? (host &&
       ((_, sectionSignal) => collectHostLogs(host, sectionSignal))),
       value => projectLogs(value, homeDir)),

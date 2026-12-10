@@ -73,7 +73,7 @@ const saveDiagnostics = z.strictObject({ format: z.enum(['markdown', 'json']), c
   suggestedFileName: z.string().max(160).optional() });
 const batch = z.strictObject({
   originSessionId: id, jiraKey: key, jiraTitle: z.string().max(1000).optional(), submitSummary: z.string().max(1000).optional(), requestId,
-  reviewers: z.array(z.email().max(254)).max(20).optional(), autoMerge: z.boolean().optional(),
+  reviewers: z.array(z.string().max(254)).max(20).optional(), autoMerge: z.boolean().optional(),
   items: z.array(z.strictObject({ ...repository, sessionId: id, sourceKind, displayName: key.optional(),
     rootCheckout: z.boolean().optional(), selectedPaths: z.array(filePath).min(1).max(4096),
     description: z.string().max(1000).optional(), allowReopenFromChangelists: z.array(z.number().int().positive()).max(4096).optional(),
@@ -230,11 +230,11 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
       return { projectKey: project?.jiraProjectKey };
     },
     collectCandidateWorkspaces: (sessionId, ctx) => collectCandidateWorkspaces(host(ctx), sessionId, ctx.beforeDispatch, true, true),
-    scanCandidateChanges: (sessionId, directories, ctx) => {
+    scanCandidateChanges: (sessionId, directories, ctx, options) => {
       const workspace = host(ctx);
       return scanCandidateChanges(workspace, sessionId, directories, workspace.current, ctx.beforeDispatch, async () => {
         if (!await workspace.readOrigin(sessionId)) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
-      }, ctx.signal, true);
+      }, ctx.signal, true, options);
     },
     async readCandidateDiff(originSessionId, candidate, filePath, ctx) {
       if (candidate.targetType === 'local_p4' && candidate.canonicalDir) {
@@ -362,20 +362,24 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
       async sessionAndRepos(_, signal) {
         const sessionId = request.sessionId;
         if (!sessionId) return { eligible: false, reasonCode: 'NO_SESSION' };
-        const [origin, availability] = await Promise.all([host.readOrigin(sessionId), review.availability({ sessionId })]);
-        signal.throwIfAborted();
-        assertCurrent();
-        const session = { sessionId, eligible: !!origin, canStartReview: availability.available, collabAccessMode: access() };
-        if (!origin) return { session, candidates: [] };
-        const requestId = randomUUID();
-        const cancel = () => { void review.cancel({ requestId }); };
-        signal.addEventListener('abort', cancel, { once: true });
+        let eligible: boolean | undefined;
+        let canStartReview: boolean | undefined;
+        // Report either probe if it settles during the fast snapshot.
+        void host.readOrigin(sessionId).then(origin => { eligible = Boolean(origin); }, () => undefined);
+        void review.availability({ sessionId }).then(result => { canStartReview = result.available; });
+        const snapshot = () => ({ sessionId, eligible, canStartReview, collabAccessMode: access() });
         try {
-          const result = await review.listCandidates({ sessionId, jiraKey: request.jiraKey ?? undefined, refreshRemoteVcs: false, requestId });
-          return { session, candidates: result.candidates };
+          const result = await review.listCandidatesForDiagnostics({ sessionId, jiraKey: request.jiraKey ?? undefined }, signal);
+          signal.throwIfAborted();
+          assertCurrent();
+          const data = { session: { ...snapshot(), eligible: true }, candidates: result.candidates, warnings: result.warnings };
+          return result.warnings?.length || result.candidates.some(candidate => candidate.scanError) ? { status: 'partial', data } : data;
         } catch (error) {
-          return { status: 'partial', data: { session, candidates: [] }, error: error instanceof Error ? error.message : undefined };
-        } finally { signal.removeEventListener('abort', cancel); }
+          signal.throwIfAborted();
+          assertCurrent();
+          const data = { session: snapshot(), candidates: [] };
+          return eligible === false ? data : { status: 'partial', data, error: error instanceof Error ? error.message : undefined };
+        }
       },
       p4Cli: options.shared ? undefined : async (_, signal) => {
         try {

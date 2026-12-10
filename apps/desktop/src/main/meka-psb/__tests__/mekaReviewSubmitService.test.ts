@@ -4,6 +4,7 @@ import { createMekaReviewSubmitService, type MekaReviewSubmitServiceDeps } from 
 
 const originSessionId = 'session-1';
 const jiraKey = 'SAGA-101';
+const reviewers = ['kai@example.invalid'];
 const local = { sourceKind: 'main_session' as const, sessionId: originSessionId, sourceSessionIds: [originSessionId],
   canonicalDir: '/workspace/game' };
 const localCandidate = { ...local, targetType: 'local_p4' as const, repoKey: 'p4:saga', targetKey: local.canonicalDir,
@@ -86,8 +87,11 @@ describe('Meka review submission', () => {
       { repoKind: 'git_submodule', remoteProjectId: 'proj-2', repositoryId: 'git:tools' },
     ]);
     expect(deps.request).toHaveBeenCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
-      jiraKey: undefined, projectKey: 'SAGA', refreshRemoteVcs: true, localCandidates: [expect.objectContaining({ p4Client: 'game-client' })],
+      jiraKey: undefined, projectKey: 'SAGA', refreshRemoteVcs: true,
+      localCandidates: [expect.objectContaining({ canonicalDir: local.canonicalDir, p4Client: undefined })],
     }));
+    expect(deps.scanCandidateChanges).toHaveBeenCalledExactlyOnceWith(originSessionId, [local.canonicalDir], expect.anything(),
+      { mode: 'fast', forceRefresh: true });
     const localRequest = { ...candidates[0], canonicalDir: '/spoofed', filePath: 'game.ts' };
     await expect(service.readFileDiff(localRequest)).resolves.toEqual({ diff: '+changed' });
     expect(deps.readCandidateDiff).toHaveBeenCalledWith(originSessionId, expect.objectContaining({ canonicalDir: local.canonicalDir }),
@@ -115,13 +119,13 @@ describe('Meka review submission', () => {
     const localFile = { path: 'game.ts', action: 'delete' as const, changelist: '42', shelved: true,
       conflict: true, lockedBy: 'reviewer@client', movedFile: 'new-game.ts' };
     const remoteMetadata = { branch: 'feature/game', detachedHead: true, headSha: '0123456789', targetBranch: 'main',
-      truncated: true, scanError: 'Remote scan pending', scanWarnings: ['Remote status is stale'],
+      truncated: true, scanError: '[psb_resolve] 远程仓库扫描失败。 Remote scan pending', scanWarnings: ['Remote status is stale'],
       changedFiles: [{ path: 'game.ts', action: 'add', conflict: true, movedFile: 'old-game.ts' }],
       existingActiveRun: { runId: 'run-3', pipelineStage: 'collecting', revision: 3, autoMerge: true } };
     deps.scanCandidateChanges.mockResolvedValueOnce({ originSessionId, results: [{ directory: local.canonicalDir,
       hasChanges: true, files: [{ ...localFile, isBinary: false }], warnings: ['P4 entry skipped'] }] });
     deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null,
-      candidates: [localCandidate, { ...remote, ...remoteMetadata, vcsState: 'scanning' }] });
+      candidates: [localCandidate, { ...remote, ...remoteMetadata, scanError: 'Remote scan pending', vcsState: 'scanning' }] });
 
     await expect(service.listCandidates({ sessionId: originSessionId })).resolves.toMatchObject({ remoteScanPending: true, candidates: [
       { changedFiles: [{ ...localFile, binary: false }], scanWarnings: ['P4 entry skipped'] }, remoteMetadata,
@@ -148,7 +152,41 @@ describe('Meka review submission', () => {
 
     const { candidates } = await service.listCandidates({ sessionId: originSessionId });
     expect(candidates).toContainEqual(expect.objectContaining({ targetKey: local.canonicalDir,
-      scanError: 'P4 client is unavailable', vcsState: 'local_pending', changedFiles: [] }));
+      scanError: '[p4_scan] 本地 P4 扫描失败，请重试。', vcsState: 'local_pending', changedFiles: [] }));
+  });
+
+  it('starts PSB and each local scan together and preserves other rows when one workspace times out', async () => {
+    const { service, deps } = fixture();
+    const slow = { ...local, canonicalDir: '/workspace/slow' };
+    const scan = deps.scanCandidateChanges.getMockImplementation()!;
+    deps.collectCandidateWorkspaces.mockResolvedValueOnce({ originSessionId, deviceId: 'device-1',
+      localCandidates: [slow, local], linkedRemoteWorkspaces: [] });
+    deps.scanCandidateChanges.mockImplementation((...args) => args[1][0] === slow.canonicalDir ? new Promise(() => {}) : scan(...args));
+    deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null, candidates: [localCandidate, { targetType: 'broken' }, remote] });
+    vi.useFakeTimers();
+    try {
+      const pending = service.listCandidates({ sessionId: originSessionId });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(deps.scanCandidateChanges).toHaveBeenCalledTimes(2);
+      expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/auto-review/candidates/resolve', expect.anything(), expect.anything());
+      await vi.advanceTimersByTimeAsync(4_499);
+      await expect(pending).resolves.toMatchObject({ warnings: ['[psb_resolve] 部分远程仓库返回的数据无法读取。'], candidates: [
+        { targetType: 'local_p4', vcsState: 'ready', changedFiles: [{ path: 'game.ts' }] }, { targetType: 'psb_remote_git' },
+        { targetKey: slow.canonicalDir, scanError: '[p4_scan] 本地 P4 扫描超时，请重试。' },
+      ] });
+      expect(deps.scanCandidateChanges.mock.calls[0][2].signal.aborted).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('flags local background scans for polling and runs diagnostics with the fast scan', async () => {
+    const { service, deps } = fixture();
+    deps.scanCandidateChanges.mockResolvedValueOnce({ originSessionId, results: [{ directory: local.canonicalDir,
+      hasChanges: false, files: [], vcsState: 'scanning' }] });
+    await expect(service.listCandidates({ sessionId: originSessionId })).resolves.toMatchObject({ remoteScanPending: true,
+      candidates: [expect.objectContaining({ vcsState: 'scanning' }), expect.anything(), expect.anything()] });
+    await service.listCandidatesForDiagnostics({ sessionId: originSessionId }, new AbortController().signal);
+    expect(deps.scanCandidateChanges).toHaveBeenLastCalledWith(originSessionId, [local.canonicalDir], expect.anything(),
+      { mode: 'fast', forceRefresh: false });
   });
 
   it('keeps host paths private and maps the same shared repository back to its scan and PSB receipt', async () => {
@@ -159,7 +197,7 @@ describe('Meka review submission', () => {
     expect(candidate).not.toHaveProperty('canonicalDir');
     expect(candidate.targetKey).toMatch(/^p4:[a-f0-9]{64}$/u);
     await expect(service.readFileDiff({ ...candidate, filePath: 'game.ts' })).resolves.toEqual({ diff: '+changed' });
-    await expect(service.submitBatch({ originSessionId, jiraKey, items: [{ ...candidate, selectedPaths: ['game.ts'] }] }))
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...candidate, selectedPaths: ['game.ts'] }] }))
       .resolves.toMatchObject({ runs: [{ targetKey: candidate.targetKey }] });
     expect(deps.request).toHaveBeenCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
       autoMerge: false, items: [expect.objectContaining({ targetKey: local.canonicalDir })],
@@ -169,12 +207,15 @@ describe('Meka review submission', () => {
   it('resolves a fresh batch, sends the title and review scope, and notifies the board once', async () => {
     const { service, deps } = fixture();
     await expect(service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game startup', submitSummary: 'Fix initialization',
-      reviewers: ['kai@example.invalid'], autoMerge: true, items: [{ ...item, allowReopenFromChangelists: [42] }] })).resolves.toEqual({ batchId: 'batch-1',
+      reviewers: [' KAI@example.invalid ', ...reviewers], autoMerge: true, items: [{ ...item, allowReopenFromChangelists: [42] }] })).resolves.toEqual({ batchId: 'batch-1',
       submitTitle: 'SAGA-101 Game startup - Fix initialization', runs: [{ runId: 'run-1', repoKey: localCandidate.repoKey,
         targetKey: localCandidate.targetKey, attached: false, pipelineStage: 'collecting' }],
     });
-    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/auto-review/candidates/resolve', '/api/auto-review/runs/batch']);
-    expect(deps.request.mock.calls[1][2]).toMatchObject({ batchId: 'batch-1', jiraTitle: 'Game startup',
+    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program', '/api/auto-review/candidates/resolve', '/api/auto-review/runs/batch']);
+    expect(deps.scanCandidateChanges).toHaveBeenCalledExactlyOnceWith(originSessionId, [local.canonicalDir], expect.anything(),
+      { mode: 'fast', forceRefresh: false });
+    expect(deps.request.mock.calls[1][2]).toMatchObject({ localCandidates: [{ p4Client: 'game-client' }] });
+    expect(deps.request.mock.calls[2][2]).toMatchObject({ batchId: 'batch-1', jiraTitle: 'Game startup',
       submitSummary: 'Fix initialization', submitTitle: 'SAGA-101 Game startup - Fix initialization', reviewers: ['kai@example.invalid'],
       autoMerge: true, sourceDeviceId: 'device-1', items: [{ bindLocalSession: true, selectedPaths: ['game.ts'],
         description: 'SAGA-101 Game startup - Fix initialization', allowReopenFromChangelists: [42] }] });
@@ -183,12 +224,28 @@ describe('Meka review submission', () => {
 
   it('rejects a missing batch ID and an out-of-scope file before posting runs', async () => {
     const { service, deps } = fixture();
-    deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null, jiraKey, candidates: [] });
-    await expect(service.submitBatch({ originSessionId, jiraKey, items: [item] })).rejects.toThrow('batch ID');
-    await expect(service.submitBatch({ originSessionId, jiraKey, items: [{ ...item, selectedPaths: ['other.ts'] }] }))
+    deps.request.mockImplementationOnce(deps.request.getMockImplementation()!)
+      .mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null, jiraKey, candidates: [] });
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] })).rejects.toThrow('batch ID');
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...item, selectedPaths: ['other.ts'] }] }))
       .rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
-    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(Array(2).fill('/api/auto-review/candidates/resolve'));
+    expect(deps.request.mock.calls.map(([route]) => route)).not.toContain('/api/auto-review/runs/batch');
     expect(deps.notifySubmitted).not.toHaveBeenCalled();
+  });
+
+  it('requires valid program reviewers before resolving a submission', async () => {
+    const { service, deps } = fixture();
+    const batch = { originSessionId, jiraKey, items: [item] };
+    for (const selection of [undefined, [], ['invalid']]) {
+      await expect(service.submitBatch({ ...batch, reviewers: selection })).rejects.toMatchObject({
+        code: 'MEKA_REVIEW_INVALID_INPUT', message: expect.stringContaining('请选择至少 1 位程序评审人'),
+      });
+    }
+    expect(deps.request).not.toHaveBeenCalled();
+    await expect(service.submitBatch({ ...batch, reviewers: [...reviewers, 'bo@example.invalid'] })).rejects.toMatchObject({
+      code: 'MEKA_REVIEW_INVALID_INPUT',
+    });
+    expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/people?discipline=program', expect.anything());
   });
 
   it('cancels an in-flight search by request ID and fences a batch after account changes', async () => {
@@ -201,24 +258,25 @@ describe('Meka review submission', () => {
     await expect(service.cancel({ requestId: 'search-2' })).resolves.toEqual({ cancelled: false });
     await expect(service.cancel({ requestId: 'search-1' })).resolves.toEqual({ cancelled: true });
     await rejected;
-    deps.request.mockImplementationOnce(async () => {
+    deps.request.mockImplementationOnce(deps.request.getMockImplementation()!).mockImplementationOnce(async () => {
       changeAccount();
       return { projectKey: 'SAGA', batchId: 'batch-1', jiraKey, candidates: [] };
     });
-    await expect(service.submitBatch({ originSessionId, jiraKey, items: [item] })).rejects.toMatchObject({ name: 'AbortError' });
-    expect(deps.request).toHaveBeenCalledTimes(2);
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(deps.request).toHaveBeenCalledTimes(3);
     expect(deps.notifySubmitted).not.toHaveBeenCalled();
   });
 
-  it('enforces the candidate timeout even if a dependency ignores its AbortSignal', async () => {
+  it('keeps local files if PSB ignores cancellation and misses its own deadline', async () => {
     const { service, deps } = fixture();
     vi.useFakeTimers();
     try {
       deps.request.mockImplementationOnce(async () => new Promise(() => {}));
       const pending = service.listCandidates({ sessionId: originSessionId, requestId: 'candidate-scan' });
-      const rejected = expect(pending).rejects.toMatchObject({ code: 'MEKA_REVIEW_TIMEOUT' });
-      await vi.advanceTimersByTimeAsync(20_000);
-      await rejected;
+      await vi.advanceTimersByTimeAsync(8_000);
+      await expect(pending).resolves.toMatchObject({ warnings: ['[psb_resolve] PSB 仓库查询超时，请重试。'], candidates: [
+        { targetType: 'local_p4', changedFiles: [{ path: 'game.ts' }] },
+      ] });
       expect(deps.request.mock.calls[0][1].signal.aborted).toBe(true);
       await expect(service.cancel({ requestId: 'candidate-scan' })).resolves.toEqual({ cancelled: false });
     } finally { vi.useRealTimers(); }
@@ -230,15 +288,16 @@ describe('Meka review submission', () => {
     const waiting = new Promise(resolve => { resolveCandidates = resolve; });
     let markStarted!: () => void;
     const started = new Promise<void>(resolve => { markStarted = resolve; });
-    deps.request.mockImplementationOnce(async () => { markStarted(); return waiting; });
-    const pending = service.submitBatch({ requestId: 'batch', originSessionId, jiraKey, items: [item] });
+    deps.request.mockImplementationOnce(deps.request.getMockImplementation()!)
+      .mockImplementationOnce(async () => { markStarted(); return waiting; });
+    const pending = service.submitBatch({ requestId: 'batch', originSessionId, jiraKey, reviewers, items: [item] });
     const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     await started;
     await expect(service.cancel({ requestId: 'batch' })).resolves.toEqual({ cancelled: true });
     await rejected;
     resolveCandidates({ projectKey: 'SAGA', batchId: 'batch-1', jiraKey, candidates: [localCandidate] });
     await waiting;
-    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/auto-review/candidates/resolve']);
+    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program', '/api/auto-review/candidates/resolve']);
     expect(deps.notifySubmitted).not.toHaveBeenCalled();
   });
 

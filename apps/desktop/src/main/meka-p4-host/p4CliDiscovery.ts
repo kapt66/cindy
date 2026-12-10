@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
-import { access, lstat, realpath } from 'node:fs/promises';
+import { access, lstat, mkdtemp, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { P4CliProfile } from './p4AtomicRunner.js';
@@ -118,7 +118,7 @@ async function readSettingsFile(filename: string, keys: RegExp): Promise<NodeJS.
 }
 
 async function readBoundedSettings(filename: string, keys: RegExp): Promise<NodeJS.ProcessEnv> {
-  try { await lstat(filename); }
+  try { await lstat(filename, { bigint: true }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}; throw error; }
   const directory = await bindWorkspace(path.dirname(filename));
   return await directory.withFile(path.basename(filename), async (file, info) => {
@@ -153,11 +153,11 @@ export async function readP4ClientEnvironment(profile: NodeJS.ProcessEnv, direct
   }
   Object.assign(env, settings);
   if (!env.P4IGNORE) {
-    const ignore = await lstat(path.join(directory, '.p4ignore')).catch(error => {
+    const ignore = await lstat(path.join(directory, '.p4ignore'), { bigint: true }).catch(error => {
       if (error.code !== 'ENOENT') throw new P4CliDiagnostic('P4 ignore file could not be checked', { cause: error }, 'P4_WORKSPACE_PATH_INVALID');
       return null;
     });
-    if (ignore?.isFile() && ignore.nlink === 1 && ignore.size <= 64 * 1024) env.P4IGNORE = '.p4ignore';
+    if (ignore?.isFile() && ignore.nlink === 1n && ignore.size <= 64n * 1024n) env.P4IGNORE = '.p4ignore';
   }
   const port = env.P4PORT || 'perforce:1666';
   if (!/^(?:(?:ssl|tcp)(?:4|6|46|64)?:)?(?:(?:[\w.-]+|\[[0-9a-f:.%]+\]):)?\d{1,5}$/iu.test(port)) {
@@ -167,4 +167,22 @@ export async function readP4ClientEnvironment(profile: NodeJS.ProcessEnv, direct
     P4ALIASES: os.devNull, P4ALTSYNC: os.devNull, P4LOGINSSO: os.devNull, P4EDITOR: os.devNull,
     P4DIFF: os.devNull, P4DIFFUNICODE: os.devNull, P4MERGE: os.devNull, P4MERGEUNICODE: os.devNull,
     P4PAGER: os.devNull, P4EXTENSIONS: os.devNull };
+}
+
+/** Overlay only the command's ignore rules, leaving the workspace and existing ignores intact. */
+export async function withP4ScanIgnore<T>(directories: readonly string[], work: (ignoreFile?: string) => Promise<T>): Promise<T> {
+  const rules = directories.filter(directory => !/[\p{Cc}*?\[\]]/u.test(directory))
+    .map(directory => directory.split(path.sep).join('/') + '/**');
+  if (!rules.length) return work();
+  const scratch = await mkdtemp(path.join(await realpath(os.tmpdir()), 'meka-p4-ignore-'));
+  const ignoreFile = path.join(scratch, 'ignore');
+  try {
+    // An absolute P4IGNORE entry takes precedence over later ignore files.
+    if (/[;\p{Cc}]/u.test(ignoreFile)) return await work();
+    await writeFile(ignoreFile, rules.join('\n') + '\n', { flag: 'wx', mode: 0o600 });
+    return await work(ignoreFile);
+  } finally {
+    await rm(ignoreFile, { force: true });
+    await rmdir(scratch);
+  }
 }

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { formatMekaReviewDiagnosticsForAgent } from '../../../shared/meka-review-diagnostics.js';
 import type { HostDiagnosticsCoreDeps } from '../../diagnostics/hostDiagnosticsCore.js';
 import { collectMekaReviewDiagnostics } from '../mekaReviewDiagnosticsService.js';
+import { recordMekaReviewEvent } from '../mekaReviewEventRing.js';
 
 const event = { ts: '2026-12-10T08:00:00Z', source: 'shared-proxy', action: 'scan', ok: false, timedOut: true };
 
@@ -41,7 +42,7 @@ describe('Meka review diagnostics', () => {
     const hostLogs = vi.fn(() => ({ lines: ['private log'], truncated: false }));
     const report = await collectMekaReviewDiagnostics({ sessionId: 'current', includeLogs: true }, {
       environment: () => ({ collabAccessMode: 'view', accountEmail: 'hidden-email@example.org' }),
-      sessionAndRepos: () => ({ sessionId: 'current', reason: 'private reason', candidates: [
+      sessionAndRepos: () => ({ sessionId: 'current', reason: 'private reason', warnings: ['private warning'], candidates: [
         { sessionId: 'current', repoKind: 'p4', canonicalDir: 'C:\\private\\work', displayName: 'private repo', changedFiles: [
           { path: 'private path', content: 'private content', conflict: true, lockedBy: 'private owner', changelist: '123' },
         ] }, { sessionId: 'other', repoKind: 'git_root' }, { repoKind: 'git_submodule' },
@@ -60,6 +61,22 @@ describe('Meka review diagnostics', () => {
     expect(report.sections.psbRuns.data?.runs).toEqual([{ runId: 'current-run', paused: true }]);
     expect(JSON.stringify(report)).not.toMatch(/hidden-email|private|other-run|unscoped-run/u);
     expect(report.bottlenecks.map(item => item.code)).toContain('SHARED_REVIEW_NOT_FREE');
+  });
+
+  it('includes warnings and stage timings from the same diagnostic snapshot', async () => {
+    const sessionId = 'scan-timings';
+    const warning = '[psb_resolve] PSB 仓库查询超时，请重试。';
+    const report = await collectMekaReviewDiagnostics({ sessionId }, {
+      sessionAndRepos: async () => {
+        await Promise.resolve();
+        recordMekaReviewEvent({ ts: event.ts, source: 'ipc', action: 'psb_resolve', sessionId, durationMs: 1_500,
+          ok: false, errorCode: 'MEKA_REVIEW_TIMEOUT', message: warning });
+        return { status: 'partial', data: { sessionId, warnings: [warning] } };
+      },
+    });
+    expect(report.sections.sessionAndRepos).toMatchObject({ status: 'partial', data: { warnings: [warning] } });
+    expect(report.sections.recentEvents.data).toContainEqual(expect.objectContaining({ action: 'psb_resolve', durationMs: 1_500,
+      errorCode: 'MEKA_REVIEW_TIMEOUT' }));
   });
 
   it('ranks actionable bottlenecks and identifies the real manual approval stage', async () => {

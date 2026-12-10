@@ -188,9 +188,9 @@ describe('P4 CLI discovery and settings', () => {
       return { pid: 1 } as ReturnType<typeof execFile>;
     });
     try {
-      await expect(runner.scanWorkspaceChanges({ directory })).resolves.toEqual({ files: [], warnings: [] });
+      await expect(runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).resolves.toEqual({ files: [], p4Client: 'dev', warnings: [], vcsState: 'ready' });
       mapped = false;
-      await expect(runner.scanWorkspaceChanges({ directory })).rejects.toThrow('P4 reconcile: workspace does not match the P4 client view');
+      await expect(runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).rejects.toThrow('P4 reconcile: workspace does not match the P4 client view');
     } finally {
       run.mockReset();
     }
@@ -222,7 +222,7 @@ describe('P4 CLI discovery and settings', () => {
       return { pid: 1 } as ReturnType<typeof execFile>;
     });
     try {
-      const { files } = await runner.scanWorkspaceChanges({ directory });
+      const { files } = await runner.scanWorkspaceChanges({ directory, includeUnopened: true });
       expect(files.map(file => [file.path, file.action])).toEqual([['Library/opened.txt', 'edit'], ['asset.txt', 'add']]);
     } finally {
       run.mockReset();
@@ -234,6 +234,70 @@ describe('P4 CLI discovery and settings', () => {
   });
 });
 describe('controlled P4 operations', () => {
+  it.each([{}, { mode: 'fast' as const, forceRefresh: true }])('lists only opened files for lightweight scan %j', async options => {
+    const f = await fixture();
+    await addUnopenedFiles(f);
+    const result = await f.runner.scanWorkspaceChanges({ directory, ...options });
+    expect(result).toMatchObject({ vcsState: 'ready', p4Client: 'dev', files: [{ path: 'a.txt' }] });
+    expect(f.calls.map(([command]) => command)).toEqual(['info', 'fstat', 'fstat']);
+  });
+
+  it('shares verified ancestors across all paths in one scan', async () => {
+    const f = await fixture([]);
+    const parent = path.join(directory, 'assets');
+    const child = path.join(parent, 'textures');
+    await mkdir(child, { recursive: true });
+    const fileNames = Array.from({ length: 24 }, (_, index) => 'file-' + index + '.txt');
+    await Promise.all(fileNames.map(async name => {
+      await writeFile(path.join(child, name), 'local');
+      const localFile = 'assets/textures/' + name;
+      f.unopened.set(localFile, { localFile, action: 'add', type: 'text' });
+    }));
+    vi.mocked(lstat).mockClear();
+    const { files } = await f.runner.scanWorkspaceChanges({ directory, mode: 'reconcile' });
+    expect(files).toHaveLength(fileNames.length);
+    // Git marker discovery, the initial directory check and its final identity recheck.
+    for (const folder of [parent, child]) {
+      expect(vi.mocked(lstat).mock.calls.filter(([filename]) => filename === folder)).toHaveLength(3);
+    }
+  });
+
+  it('excludes nested Git repos at two levels from preview and keeps opened files', async () => {
+    const f = await fixture([]);
+    const nested = ['server', 'tools/worktree'];
+    await mkdir(path.join(directory, 'server', '.git'), { recursive: true });
+    await mkdir(path.join(directory, 'tools', 'worktree'), { recursive: true });
+    await writeFile(path.join(directory, 'tools', 'worktree', '.git'), 'gitdir: elsewhere');
+    for (const folder of nested) {
+      const name = folder + '/unopened.txt';
+      f.unopened.set(name, { localFile: name, action: 'add', type: 'text' });
+    }
+    const depotFile = '//depot/server/opened.txt';
+    f.states.set(depotFile, { depotFile, clientFile: path.join(directory, 'server', 'opened.txt'), action: 'edit', type: 'text', change: 'default' });
+    f.unopened.set('tools/keep.txt', { localFile: 'tools/keep.txt', action: 'add', type: 'text' });
+    const result = await f.runner.scanWorkspaceChanges({ directory, includeUnopened: true });
+    expect(result.files.map(file => file.path)).toEqual(['server/opened.txt', 'tools/keep.txt']);
+    expect(result.warnings).toEqual(nested.map(folder => '已自动跳过嵌套 Git 仓：' + folder));
+  });
+
+  it('aborts a stalled reconciliation and reports a structured timeout after 15 seconds', async () => {
+    const ready = Promise.withResolvers<AbortSignal>();
+    const onScanPhase = vi.fn();
+    const runner = createP4AtomicRunner({ onScanPhase, execP4: async ([command], { signal }) => {
+      if (command === 'info') return [{ clientName: 'dev', userName: 'user' }];
+      if (command === 'fstat') return [];
+      ready.resolve(signal!);
+      return new Promise<P4Record[]>(() => {});
+    } });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const error = expect(runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).rejects.toMatchObject({ code: 'P4_TIMEOUT' });
+    const signal = await ready.promise;
+    await vi.advanceTimersByTimeAsync(15_000);
+    await error;
+    expect(signal.aborted).toBe(true);
+    expect(onScanPhase).toHaveBeenLastCalledWith('p4_deep_scan', expect.any(Number), expect.objectContaining({ code: 'P4_TIMEOUT' }));
+  });
+
   it.skipIf(process.platform !== 'win32')('scans tagged client paths with differing case and slash styles on Windows', async () => {
     const f = await fixture(['Game.txt']);
     f.states.get('//depot/Game.txt')!.clientFile = path.join(directory.toUpperCase(), 'game.txt').split(path.sep).join('/');
@@ -250,7 +314,7 @@ describe('controlled P4 operations', () => {
     f.states.set('//depot/external/external.txt', { depotFile: '//depot/external/external.txt', action: 'edit', type: 'text',
       change: '7', clientFile: path.join(directory, 'external', 'external.txt') });
     f.unopened.set('external/extra.txt', { localFile: 'external/extra.txt', action: 'add', type: 'text' });
-    const scan = await f.runner.scanWorkspaceChanges({ directory });
+    const scan = await f.runner.scanWorkspaceChanges({ directory, mode: 'reconcile' });
     expect(scan.files.map(file => file.path)).toEqual(['a.txt']);
     expect(scan.warnings).toHaveLength(3);
     expect(scan.warnings.join(' ')).not.toContain(root);
@@ -361,7 +425,7 @@ describe('controlled P4 operations', () => {
   it('scans and diffs unopened adds, edits and deletes without changing the workspace', async () => {
     const f = await fixture();
     await addUnopenedFiles(f);
-    const scan = await f.runner.scanWorkspaceChanges({ directory, includeClient: true });
+    const scan = await f.runner.scanWorkspaceChanges({ directory, mode: 'reconcile', includeClient: true });
     expect(scan.p4Client).toBe('dev');
     expect(scan.files.map(file => [file.path, file.action, file.changelist])).toEqual([
       ['a.txt', 'edit', '7'], ['new.txt', 'add', null], ['edit.txt', 'edit', null],

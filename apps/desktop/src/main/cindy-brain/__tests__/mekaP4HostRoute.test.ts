@@ -5,9 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
-import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
+import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, scanCandidateChanges, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
 import type { ExecP4, P4Record } from '../../meka-p4-host/index.js';
 import { P4CliDiagnostic } from '../../meka-p4-host/p4CliDiscovery.js';
+import { listMekaReviewEvents } from '../../meka-psb/mekaReviewEventRing.js';
 import { createGhostInstallReceipt, GhostInstallReceiptStore } from '../ghostInstallReceipt.js';
 import { validateGhostManifest } from '../../../shared/ghost.js';
 import { installedMarketManifestIdentity } from '../../plugin-market/installedManifestIdentity.js';
@@ -200,7 +201,17 @@ describe('Meka workspace candidate discovery and scan', () => {
     const h = fixture({ execP4, focusedSession: () => 'lead', session: async id => local(id === 'lead' ? dirty : id === 'clean' ? clean : failed),
       orcaCandidateMembers: async () => [{ sessionId: 'clean' }, { sessionId: 'failed' }] });
     const dirtyRequest = process.platform === 'win32' ? dirty.toUpperCase() : dirty;
-    expect(await h.bridge.request(scan('lead', [failed, dirtyRequest, clean]))).toMatchObject({ ok: true, result: {
+    const directories = [failed, dirtyRequest, clean];
+    expect(await h.bridge.request(scan('lead', directories))).toMatchObject({ ok: true, result: { results: [
+      { directory: failed, vcsState: 'ready', error: expect.any(String) },
+      { directory: dirtyRequest, vcsState: 'ready', files: [{ path: 'new.uasset' }, { path: 'gone.uasset' }] },
+      { directory: clean, vcsState: 'ready', files: [] },
+    ] } });
+    expect(execP4.mock.calls.some(([[command]]) => command === 'reconcile')).toBe(false);
+    execP4.mockClear();
+    const reconciled = await scanCandidateChanges(h.deps, 'lead', directories, () => true, () => {}, async () => {},
+      new AbortController().signal, false, { mode: 'reconcile' });
+    expect(reconciled).toMatchObject({
       originSessionId: 'lead', results: [
         { directory: failed, hasChanges: false, files: [], error: 'P4 fstat: workspace does not match the P4 client view' },
         { directory: dirtyRequest, hasChanges: true, files: [
@@ -213,11 +224,45 @@ describe('Meka workspace candidate discovery and scan', () => {
         ] },
         { directory: clean, hasChanges: false, files: [] },
       ],
-    } });
-    expect(execP4.mock.calls.map(([[command]]) => command)).toEqual(['fstat', 'fstat', 'reconcile', 'info', 'fstat', 'fstat', 'reconcile', 'info']);
+    });
+    const commandsFor = (root: string) => execP4.mock.calls.filter(([, context]) => context.directory === root).map(([[command]]) => command);
+    expect(commandsFor(failed)).toEqual(['info']);
+    expect(commandsFor(dirty)).toEqual(['info', 'fstat', 'fstat', 'reconcile']);
+    expect(commandsFor(clean)).toEqual(['info', 'fstat', 'reconcile']);
     expect(execP4.mock.calls.filter(([[command]]) => command === 'reconcile').map(([args]) => args.slice(0, -1)))
       .toEqual(Array.from({ length: 2 }, () => ['reconcile', '-n', '-l', '-e', '-a', '-d', '-m', '-f']));
+    expect(listMekaReviewEvents({ sessionId: 'lead' })).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: 'p4_fast_scan', ok: true, durationMs: expect.any(Number), message: expect.stringContaining('files=2') }),
+      expect.objectContaining({ action: 'p4_deep_scan', ok: true, durationMs: expect.any(Number), message: expect.stringContaining('files=5') }),
+    ]));
     expect(h.runs).not.toHaveBeenCalled();
+  });
+
+  it('limits concurrent scans to three distinct workspaces and keeps request order', async () => {
+    const ids = ['lead', 'one', 'two', 'three', 'four'];
+    const roots = new Map(ids.map(id => [id, path.join(directory, id)]));
+    await Promise.all([...roots.values()].map(root => mkdir(root)));
+    const firstWave = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let active = 0;
+    let peak = 0;
+    const execP4 = vi.fn<ExecP4>(async ([command]) => {
+      if (command !== 'info') return [];
+      peak = Math.max(peak, ++active);
+      if (active === 3) firstWave.resolve();
+      await release.promise;
+      active--;
+      return [{ clientName: 'client', userName: 'user' }];
+    });
+    const h = fixture({ execP4, focusedSession: () => 'lead', session: async id => local(roots.get(id)!),
+      orcaCandidateMembers: async () => ids.slice(1).map(sessionId => ({ sessionId })) });
+    const directories = [...roots.values(), roots.get('lead')!].reverse();
+    const response = h.bridge.request(scan('lead', directories));
+    await firstWave.promise;
+    release.resolve();
+    expect(await response).toMatchObject({ ok: true, result: { results: directories.map(directory => ({ directory, vcsState: 'ready' })) } });
+    expect(peak).toBe(3);
+    expect(execP4.mock.calls.filter(([[command]]) => command === 'info')).toHaveLength(ids.length);
   });
 
   it('returns CANCELLED when approval is revoked during collection or a scan', async () => {

@@ -75,7 +75,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     void Promise.resolve().then(() => {
       controller.signal.throwIfAborted();
       dispatched = true;
-      return diagnose({ sessionId, deviceId, requestId });
+      return diagnose({ sessionId, deviceId, requestId, includeLogs: true });
     }).then((report) => {
       if (pending) setCollection({ status: 'success', report });
     }, (cause: unknown) => {

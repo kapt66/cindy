@@ -13,6 +13,23 @@ export function formatMekaReviewDetail(message: string): string {
   return message.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 600);
 }
 
+function formatScanStage(t: TFunction, detail: string): string | undefined {
+  const stage = /^\[(collect_workspaces|p4_scan|psb_resolve)\]\s*/.exec(detail);
+  if (!stage) return undefined;
+  const label = stage[1] === 'collect_workspaces'
+    ? t('mekaReviewSubmit.scanStageCollectWorkspaces', '收集工作区')
+    : stage[1] === 'p4_scan'
+      ? t('mekaReviewSubmit.scanStageP4', '扫描本地 P4')
+      : t('mekaReviewSubmit.scanStagePsb', '查询 PSB 仓库');
+  const reason = detail.slice(stage[0].length);
+  return reason ? label + ' · ' + reason : label;
+}
+
+export function formatMekaReviewScanDetail(t: TFunction, message: string): string {
+  const detail = formatMekaReviewDetail(message);
+  return formatScanStage(t, detail) ?? detail;
+}
+
 function timeoutText(t: TFunction, slot: TaskSlot, remotePoll: boolean): string {
   switch (slot) {
     case 'repos': return remotePoll
@@ -26,8 +43,9 @@ function timeoutText(t: TFunction, slot: TaskSlot, remotePoll: boolean): string 
   }
 }
 
-export function formatMekaReviewError(t: TFunction, slot: TaskSlot, failure: TaskFailure): string {
-  if (failure.status === 'timeout') return timeoutText(t, slot, failure.phase === 'remote_vcs_poll');
+export function formatMekaReviewError(t: TFunction, slot: TaskSlot, failure: TaskFailure, options?: { scanningLocal?: boolean }): string {
+  const remotePoll = failure.phase === 'remote_vcs_poll' && !options?.scanningLocal;
+  if (failure.status === 'timeout') return timeoutText(t, slot, remotePoll);
   const { error } = failure;
   if (error instanceof MekaReviewAnalysisError) {
     if (error.reason === 'TIMEOUT') return timeoutText(t, slot, false);
@@ -36,14 +54,16 @@ export function formatMekaReviewError(t: TFunction, slot: TaskSlot, failure: Tas
   }
   const normalized = typeof error === 'string' ? new Error(error) : error;
   const ipcError = extractIpcError(normalized);
+  const message = ipcError && ipcError.code !== 'INTERNAL'
+    ? formatMekaReviewDetail(ipcError.message.replace(/^\[[A-Z_0-9]+\]\s*/, '')) : '';
+  const stageDetail = slot === 'repos' && message ? formatScanStage(t, message) : undefined;
+  if (ipcError?.code === 'MEKA_REVIEW_TIMEOUT' && stageDetail) return stageDetail;
   if (ipcError?.code === 'DEVICE_LINK_TIMEOUT' || ipcError?.code === 'MEKA_REVIEW_TIMEOUT') {
-    return timeoutText(t, slot, failure.phase === 'remote_vcs_poll');
+    return timeoutText(t, slot, remotePoll);
   }
   if (ipcError?.code.startsWith('DEVICE_LINK_') || ipcError?.code === 'PERMISSION_DENIED') {
     const key = mapIpcErrorToI18nKey(normalized);
     return t(key, t('ipcError.INTERNAL'));
   }
-  const message = ipcError && ipcError.code !== 'INTERNAL'
-    ? formatMekaReviewDetail(ipcError.message.replace(/^\[[A-Z_0-9]+\]\s*/, '')) : '';
-  return message || t('ipcError.INTERNAL');
+  return stageDetail ?? (message || t('ipcError.INTERNAL'));
 }

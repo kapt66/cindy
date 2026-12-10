@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
-import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
+import { lstat, open, readdir, realpath, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import { relativeFile, type FileDigests } from './p4Guards.js';
 
 export function pathKey(value: string) {
@@ -64,6 +65,51 @@ export async function bindWorkspace(directory: string, authorizedRoot?: string) 
     return { disk, parts, leaf: parts.at(-1)!.info };
   }
 
+  // A read-only inventory never opens a file. Its directory cache must stay out of diff and mutation paths.
+  function createScanPathVerifier() {
+    const directories = new Map<string, Promise<{ disk: string; info: BigIntStats | null }>>();
+    let rootChecked: Promise<void> | undefined;
+    const checkRoot = () => rootChecked ??= assertRoot();
+    function directory(disk: string): Promise<{ disk: string; info: BigIntStats | null }> {
+      if (pathKey(disk) === pathKey(root)) return checkRoot().then(() => ({ disk, info: expectedRoot }));
+      const key = pathKey(disk);
+      let checked = directories.get(key);
+      if (!checked) {
+        checked = directory(path.dirname(disk)).then(async () => {
+          const info = await identity(disk);
+          if (info && (!info.ino || !info.isDirectory() || pathKey(await realpath(disk)) !== key)) {
+            throw new Error('Unsafe workspace path');
+          }
+          return { disk, info };
+        });
+        directories.set(key, checked);
+      }
+      return checked;
+    }
+    return {
+      async pathFor(file: string) {
+        const disk = path.join(root, relativeFile(file));
+        await directory(path.dirname(disk));
+        const info = await identity(disk);
+        if (info && (!info.ino || !info.isFile() || info.nlink !== 1n || pathKey(await realpath(disk)) !== pathKey(disk))) {
+          throw new Error('Unsafe workspace path');
+        }
+        return disk;
+      },
+      async assertUnchanged() {
+        await assertRoot();
+        await mapWithConcurrency([...directories.values()], 8, async checked => {
+          const entry = await checked.catch(() => null);
+          if (!entry) return; // Files below an unsafe directory were excluded individually.
+          const actual = await identity(entry.disk);
+          if (entry.info && actual ? !sameObject(entry.info, actual) : entry.info !== actual) {
+            throw new Error('Workspace directory changed during scan');
+          }
+        });
+      },
+    };
+  }
+
   async function withFile<T>(file: string, read: (handle: FileHandle, info: BigIntStats) => Promise<T>): Promise<T | null> {
     const before = await snapshot(file);
     async function verify() {
@@ -104,9 +150,44 @@ export async function bindWorkspace(directory: string, authorizedRoot?: string) 
     });
   }
 
-  return { root, assertRoot, withFile, digest, async pathFor(file: string) { return (await snapshot(file)).disk; } };
+  return { root, assertRoot,
+    createScanPathVerifier, withFile, digest, async pathFor(file: string) { return (await snapshot(file)).disk; } };
 }
 export type WorkspaceFiles = Awaited<ReturnType<typeof bindWorkspace>>;
+
+export async function nestedGitDirectories(workspace: WorkspaceFiles, signal?: AbortSignal): Promise<string[]> {
+  async function children(directory: string) {
+    const entries = await readdir(directory, { withFileTypes: true });
+    return entries.flatMap(entry => {
+      if (!entry.isDirectory() || entry.name === '.git') return [];
+      try { return [path.join(directory, relativeFile(entry.name))]; } catch { return []; }
+    });
+  }
+  async function inspect(directory: string, depth: number): Promise<string[]> {
+    signal?.throwIfAborted();
+    // Never read a nested directory through a symlink or junction.
+    const info = await identity(directory);
+    if (!info?.isDirectory() || !info.ino || pathKey(await realpath(directory)) !== pathKey(directory)) return [];
+    const marker = await identity(path.join(directory, '.git'));
+    if (marker?.isDirectory() || marker?.isFile()) return [directory];
+    if (depth === 2) return [];
+    const nested: string[] = [];
+    for (const child of await children(directory)) nested.push(...await inspect(child, 2));
+    return nested;
+  }
+  await workspace.assertRoot();
+  const entries = await children(workspace.root);
+  const results = await mapWithConcurrency(entries, 8, async directory => {
+    try { return await inspect(directory, 1); }
+    catch (error) {
+      signal?.throwIfAborted();
+      if (['ENOENT', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return [];
+      throw error;
+    }
+  });
+  await workspace.assertRoot();
+  return results.flat().sort();
+}
 
 export async function readBounded(handle: FileHandle, info: BigIntStats, consume: (bytes: Buffer) => void | Promise<void>) {
   const buffer = Buffer.alloc(64 * 1024);
