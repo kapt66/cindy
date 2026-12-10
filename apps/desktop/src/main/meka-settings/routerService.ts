@@ -54,16 +54,6 @@ function publishError(code: string, message: string): Error {
   return error;
 }
 
-/**
- * 发布链(上传不可覆盖 Release)的失败映射。
- *
- * MCPRouter 的 Release 不可覆盖:同一版本再发就是 409 `already published`。
- * 这里把它变成稳定 IPC 码,message 只保留 HTTP 状态码与服务端的 `error` 文本,
- * **不把响应体 JSON 原样拼进去**——否则 toast 会把
- * `{"error":"This plugin version is already published"}` 直接抛给用户
- * (2026-11-18 用户实测)。返回 null 表示不是可识别的发布冲突,调用方原样抛出
- * (登录失效、网络错误等仍走各自既有的处理)。
- */
 function toMekaPluginPublishError(error: unknown, version: string): Error | null {
   if (!(error instanceof MekaRouterRequestError) || error.status !== 409) return null;
   const errorText = error.errorText?.trim() || null;
@@ -103,10 +93,7 @@ export interface MekaSecretVault {
 export interface MekaRouterServiceDeps {
   configPath: string;
   vault: MekaSecretVault;
-  /** Transport override (Desktop injects Chromium's `net.fetch`). */
   fetchImpl?: FetchLike;
-  /** Fully built client, for tests. Production must use `fetchImpl` so the
-   *  service can attach its session refresher to the client it owns. */
   client?: MekaRouterClient;
   readFile?: (filePath: string) => Promise<string | null>;
   writeFile?: (filePath: string, content: string) => Promise<void>;
@@ -160,8 +147,6 @@ function findMekaDesignEndpoint(
   if (namedEndpoints.length > 0) return namedEndpoints[0];
   if (!legacyConfigured) return null;
   if (preferredEndpoint && allEndpoints.includes(preferredEndpoint)) return preferredEndpoint;
-  // XDMaker registered routes before MCPRouter accepted clientName metadata, while its encrypted
-  // endpoint cannot migrate into Cindy Meka. Only recover the unique legacy MekaDesign key shape.
   const legacyEndpoints = allEndpoints.filter(hasLegacyMekaDesignKey);
   return legacyEndpoints.length === 1 ? legacyEndpoints[0] : null;
 }
@@ -191,13 +176,7 @@ function normalizeInstance(raw: JsonRecord): MekaRouterInstance {
   const workspaceRef = text(raw.workspaceRef);
   const agentType = text(raw.agentType) ?? '';
   const status = text(raw.status);
-  // MCPRouter project-agent-instances supports both agent backends. `id` is
-  // the stable instance identity used by bindings and `remoteHostId`; the
-  // human-facing `instanceId` may be a different name.
   const supported = (agentType === 'claude' || agentType === 'codex') && !!id;
-  // Additive capability from the MCPRouter server (runtime `/health` projection).
-  // An older server omits it: keep the field absent (= unknown/unsupported), never
-  // infer support from the client version.
   const capabilitiesRaw = isRecord(raw.capabilities) ? raw.capabilities : null;
   const capabilities = capabilitiesRaw
     ? { hostEgress: capabilitiesRaw.hostEgress === true }
@@ -246,7 +225,6 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
       try {
         await fs.unlink(filePath);
       } catch {
-        /* best effort */
       }
     });
   const mkdir =
@@ -369,7 +347,6 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
         raw.mekadesignConfigured === true,
       );
     } catch {
-      // Authentication remains valid when optional MekaDesign route discovery is unavailable.
     }
     const effectiveMekaDesignUrl =
       existingMekaDesignUrl ?? (raw.mekaDesignRouterSyncSuppressed === true ? null : mekaDesignUrl);
@@ -426,19 +403,8 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
     }
   }
 
-  /**
-   * Re-login from the encrypted credentials after the Router rejects the stored
-   * session cookie (401). The client then replays the rejected request once with
-   * the fresh cookie, so a replaced Router database or an expired session does
-   * not surface as "cannot load remote projects" in the UI.
-   */
   async function refreshStoredSession(): Promise<{ baseUrl: string; token: string } | null> {
-    // A 401 raised by the re-login's own follow-up calls must not wait on the
-    // refresh that is already running (that would await itself forever). The
-    // client also short-circuits that case; this stays as a second guard.
     if (reconnectInFlight) return null;
-    // Login failures propagate so the caller can say *why* the session could not
-    // be restored (for example "Invalid credentials" after a password change).
     const reconnected = await reconnectStoredCredentials();
     if (!reconnected) return null;
     try {
@@ -530,7 +496,6 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
       });
     },
 
-    /** Main-only binary channel. The caller owns bounded streaming and digest verification. */
     async downloadBuildArtifact(
       instanceId: string,
       taskId: string,
@@ -582,7 +547,6 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
               : null;
           mekaDesignConfigured = designUrl !== null;
         } catch {
-          // Settings remain usable with the last local state while MCPRouter is unavailable.
         }
       }
       return {
@@ -606,7 +570,6 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
       return { configured: !!routerUrl && !!token && !!clientKey };
     },
 
-    /** Re-establish the Router session from Host-owned encrypted credentials. */
     async reconnectStored(): Promise<boolean> {
       return reconnectStoredCredentials();
     },
@@ -916,17 +879,10 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
             : null,
         };
       } catch (error) {
-        // 打包弹窗要按原因给出不同下一步(重新连接／升级 MCPRouter／检查网络／重试),
-        // 所以这里只交出固定的分类码与可公开的补充信息,不让原始报文继续往下走。
         throw toMekaRouterFailureError(error, endpoint);
       }
     },
 
-    /**
-     * Publish one immutable .cindy Release and then synchronize its access
-     * settings through MCPRouter's owner-management API. Retrying a release
-     * whose version is already current only retries access synchronization.
-     */
     async uploadMekaPlugin(
       bytes: Uint8Array,
       pluginId: string,
@@ -951,9 +907,6 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
           'The MCPRouter Plugin changed after the upload preview was loaded.',
         );
       }
-      // Release 不可覆盖:目标版本低于线上当前发布版本时,服务端一定以 409 拒绝,
-      // 而本地版本回退时预览里仍会显示成「更新」。这里在**发起上传请求之前**拦住,
-      // 并说明当前线上版本与目标版本(只要求「必须更高」,不替用户编造下一个版本号)。
       const currentVersion = existing?.currentRelease.version ?? null;
       if (
         currentVersion !== null &&
@@ -1150,11 +1103,6 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
       };
     },
 
-    /**
-     * Resolve the registry origin independently from Router authentication.
-     * A complete binding adds its persistent client key; session tokens and
-     * saved passwords never enter plugin delivery.
-     */
     async getPluginRegistryAccess(): Promise<{
       baseUrl: string;
       clientKey: string | null;
@@ -1166,9 +1114,6 @@ export function createMekaRouterService(deps: MekaRouterServiceDeps) {
       const clientKey = deps.vault.read(SECRET_KEYS.clientKey);
       return {
         baseUrl,
-        // connect() stores secrets before atomically saving their matching
-        // origin. Never send a newly provisioned key to the default origin
-        // during that short persistence window.
         clientKey: configuredBaseUrl && token && clientKey ? clientKey : null,
       };
     },

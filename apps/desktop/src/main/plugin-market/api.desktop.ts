@@ -1,11 +1,3 @@
-/**
- * Desktop wiring for the shared (Electron-free) plugin market client.
- *
- * The client itself lives in api.ts so the Node Host can reuse the same request
- * shaping and parsers. This module supplies the desktop-only pieces: the
- * authenticated fetch with its redacted log label, the distribution version header, the
- * endpoint from the client endpoint manifest, and the local dev object-URL policy.
- */
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import {
@@ -24,7 +16,6 @@ export function createDesktopPluginMarketApi(): PluginMarketApi {
     (apiPath, options) => serverApiFetch(apiPath, {
       ...options,
       baseUrl: () => getClientEndpoint('pluginApiBaseUrl'),
-      // Plugin market paths carry the user's Plugin IDs; keep them out of local logs.
       redactErrorDetails: true,
       logLabel: '/api/plugins',
       allowedRedactedErrorCodes: options.allowedRedactedErrorCodes ?? PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES,

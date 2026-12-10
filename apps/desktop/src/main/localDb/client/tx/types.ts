@@ -1,3 +1,4 @@
+import type { ReviewStartReceipt, ReviewStartTransaction } from '../../worker/opHandlers/reviewStartReceiptTx.js';
 import type { ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import type { PluginUsageTransaction, PluginUsageHandle } from '../../../../shared/pluginUsage.js';
 import type { TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
@@ -41,11 +42,14 @@ export type DbTxName =
   | 'session.agentSwitchFallback'
   | 'session.remoteRebind'
   | 'context.rebuild'
+  | 'goal.edit'
   | 'message.insert'
   | 'message.updateContent'
+  | 'reviewStart.receipt'
   | 'message.leaseMutate'
   | 'message.rewindUserAfterClear'
   | 'message.purgeRewoundSchedulerPrompts'
+  | 'message.deleteTarget'
   | 'message.delete'
   | 'im.deleteBindings'
   | 'im.replaceBinding'
@@ -102,31 +106,13 @@ export type DbTxName =
 export interface RewindCommitArgs {
   sessionId: string;
   targetCreatedAt: number;
-  /** Exact DB message id for ordering ties at the same createdAt millisecond. */
   targetMessageId?: string;
-  /** Exact DB client_id for the user message that starts the rewind branch. */
   targetClientId?: string;
-  /** SDK uuid for the target user message, when available. */
   targetMessageUuid?: string;
-  /** SDK uuid for the prior assistant anchor that must remain visible. */
   preserveMessageUuid?: string;
-  /** Replacement SDK session/thread id to persist atomically with rewind. */
   sdkSessionId?: string;
-  /**
-   * Codex thread/rollback 或分页 fork 换出新 thread 时,把保留消息 agent_meta 里
-   * `nativeForkAnchor.sdkSessionId` 从旧 thread 重映射到新 thread(pairs,语义同
-   * fork.session 的同名字段),否则后续回退/fork 会把这些锚点当异线程丢弃。
-   */
   nativeForkAnchorSessionMap?: Array<[string, string]>;
-  /**
-   * 读历史时看到的 sessions.cleared_at。提交时必须仍相同，否则 /clear 竞态整单回滚。
-   * 省略或 null 表示当时会话未被清空。
-   */
   expectedClearedAt?: number | null;
-  /**
-   * Claude 目标之前没有可续接的回复：与软删同一事务清掉 sdk_session_id，并追加隐藏
-   * context_rebuild 标记(内容含交接文本)，下次发送开全新原生会话并注入保留下来的历史。
-   */
   nativeContextReset?: {
     markerId: string;
     markerClientId: string;
@@ -153,25 +139,19 @@ export interface SessionTreeRehydrateArgs {
 }
 
 export interface ForkSessionArgs {
-  /** Optional v1 request fence: selected message must still be visible at commit. */
   sourceAnchorClientId?: string;
-  /** Reject edits to the ordered history selected before the native fork awaited. */
   sourceMessagesDigest?: string;
   sourceSessionId: string;
-  /** /clear 之前的行不属于当前可见/原生上下文，fork 时不得重新带回。 */
   sourceClearedAt?: number | null;
   targetCreatedAt: number;
-  /** 与 targetCreatedAt 同毫秒时按 SQLite 插入顺序截断；null/缺省表示整毫秒前缀。 */
   targetRowid?: number | null;
   newSession: {
     source?: string;
     id: string;
     title: string;
     workingDir: string | null;
-    /** 源行未绑定、但工作目录命中本机 Meka 项目时创建侧解析出的项目根；缺省复制源行。 */
     projectDir?: string | null;
     model: string;
-    /** 凭证形态来源。fork 必须继承 source 的值(null = 跟随系统默认),否则新会话首发会触发共享 codex 进程重启。 */
     providerId: string | null;
     effort: string;
     permissionMode: string;
@@ -188,15 +168,8 @@ export interface ForkSessionArgs {
     userSendAt: number | null;
     agentKind: string;
     workspaceKind: string;
-    /**
-     * Meka 归属身份（`workspaceKind === 'meka'` 时必须与 workspace_kind 同时写）。
-     * fork 必须继承源会话的 (mekaProjectId, mekaRoleId)：只继承 workspace_kind 会落出
-     * 半绑定行 —— 侧栏 Meka 段只按 mekaProjectId 建桶（NULL ⇒「旧版 Meka 对话」孤儿桶），
-     * 运行期 bootstrap 也会以「Meka session requires a project and role」拒绝它。
-     */
     mekaProjectId?: string | null;
     mekaRoleId?: string | null;
-    /** 无 project/role 绑定的历史行才带的内置角色标记（meka_role），原样继承。 */
     mekaRole?: string | null;
     codexHistoryHasProductPrompt: boolean | null;
     parentSessionId: string | null;
@@ -205,34 +178,17 @@ export interface ForkSessionArgs {
     updatedAt: number;
   };
   uuidMap: Array<[string, string]> | Record<string, string>;
-  /** Rebind copied provider-native fork anchors to the child vendor session. */
   nativeForkAnchorSessionMap?: Array<[string, string]> | Record<string, string>;
-  /** Legacy Claude imports may have stored transcript parentage in parentUuid. */
   legacyTranscriptParentUuids?: string[];
-  /** Imported Claude assistant rows may retain an external tool-use parent id. */
   toolParentUuids?: string[];
-  /**
-   * 复制的 agent_switch 只保留展示/交接信息，不继承父会话的停泊原生 session。
-   * 否则父子分支稍后切回旧引擎时会共同续写同一个 vendor session。
-   */
   detachAgentSwitchSessions?: boolean;
-  /**
-   * user 目标恰好是切换后的首条消息时，该消息不会被复制；把对应边界恢复为
-   * consumed=false，使新分支首次发送时重新注入同一份 handoff。
-   */
   resetHandoffBoundaryClientId?: string | null;
-  /**
-   * main 侧预生成的新 message id 列表,顺序对应 source 消息按 created_at ASC 的遍历顺序。
-   * 长度必须等于 source message 数。
-   */
   newMessageIds: Array<{ id: string; clientId: string }>;
-  /** Persist a native-history recovery handoff atomically with the child and copied history. */
   recoveryMarker?: {
     id: string;
     clientId: string;
     content: string;
     createdAt: number;
-    /** Digest of the raw ordered prefix used to prepare content; checked inside the transaction. */
     sourceMessagesDigest: string;
   };
 }
@@ -253,7 +209,6 @@ export interface EmbeddingRecordFailuresArgs {
   jobs: Array<{ rowid: number; attempts: number }>;
   errMsg: string;
   now: number;
-  /** #3416:确定性失败(INVALID_MODEL 等)整批直接进 'failed' 终态,不走退避。 */
   terminal?: boolean;
 }
 
@@ -268,11 +223,6 @@ export interface EmbeddingEnqueueArgs {
   }>;
 }
 
-/**
- * F-COLLAB: orca worker 的 upsert(含 focus 互斥清理)。事务体在 worker 内复刻
- * orcaTeamStore.addOrUpdateWorker 原同步事务逻辑。可选字段值为 undefined 表示
- * "保留 existing 行的当前值",与原 drizzle 写法语义一致。
- */
 export interface OrcaRemoteWorkerProxySessionSeed {
   title: string;
   agentKind: string;
@@ -297,7 +247,6 @@ export interface OrcaUpsertWorkerArgs {
   remoteExecution?: {
     deviceId: string;
     remoteSessionId: string;
-    /** 新建代理与 Worker 路由一起提交；已有代理的更新可省略。 */
     proxySession?: OrcaRemoteWorkerProxySessionSeed;
   };
   now: number;
@@ -329,38 +278,29 @@ export interface OrcaRenewWorkerCreationReservationArgs {
   expiresAt: number;
 }
 
-/** F-COLLAB: 原子切换 team 内 focused worker(清旧 + set 新)。 */
 export interface OrcaSetWorkerFocusArgs {
   teamId: string;
   workerId: string;
   now: number;
 }
 
-/** F-COLLAB: create_worker 派发失败时移除 worker link，并归档对应 session。 */
 export interface OrcaRemoveWorkerArgs {
   workerId: string;
   now: number;
 }
 
-/**
- * F-COLLAB: 取消同一 lead 下除 keepTeamId 外的所有 active team(partial unique 约束
- * 缺失时的 read-time dedup 兜底)。用 `id != keepTeamId` 而非显式 staleIds,避免
- * read(main 侧 async select) 与 cancel(本事务) 之间的 TOCTOU 窗口误伤新写入。
- */
 export interface OrcaCancelStaleTeamsArgs {
   leadSessionId: string;
   keepTeamId: string;
   now: number;
 }
 
-/** Archive every still-active worker session linked to one team. */
 export interface OrcaArchiveWorkersByTeamArgs {
   teamId: string;
   sessionIds: string[];
   now: number;
 }
 
-/** Repair active worker sessions left behind under a lead's inactive teams. */
 export interface OrcaReconcileInactiveTeamWorkersForLeadArgs {
   leadSessionId: string;
   sessionIds: string[];
@@ -398,11 +338,8 @@ export interface SessionsSetTerminalStatusArgs {
   sessionId: string;
   status: 'archived' | 'deleted';
   deleteTarget?: 'side-chat' | 'task';
-  /** Trusted host request only, recorded in the same transaction as the archive. */
   sideChatCloseParentId?: string;
-  /** Internal automatic housekeeping only; never accepted as renderer metadata. */
   idleArchiveCutoff?: number;
-  /** Internal automatic housekeeping only: null leaves archived_at unset; a finite unix-ms number restores a prior value. */
   archivedAt?: number | null;
   unusedOnly?: boolean;
 }
@@ -412,7 +349,6 @@ export interface SessionsSetTerminalStatusResult extends Omit<SessionsSetStatusR
   deletedSideChats: Array<Omit<SessionsSetStatusResultItem, 'status'>>;
 }
 
-/** resume 停泊失败后的原子回落:清失效绑定并把边界改成全量交接。 */
 export interface SessionAgentSwitchFallbackArgs {
   sessionId: string;
   boundaryClientId: string;
@@ -420,30 +356,12 @@ export interface SessionAgentSwitchFallbackArgs {
   updatedAt: number;
 }
 
-/**
- * 远端会话透明重建（`psb:`）后的本地身份与上下文交接：**同一事务**里
- *  1. 用 CAS 把 `remote_host_id` 换到重建出来的新远端会话；
- *  2. 清掉旧原生会话绑定（新远端会话里不存在那个 vendor session）；
- *  3. 追加隐藏的 `context_rebuild` 交接标记（下一次发送注入旧任务的上下文）。
- *
- * 三步必须原子：只改身份不交上下文时，UI 看起来「透明重连成功」而模型已经失忆
- * （2026-11-26 审查 r7 P1）；只写交接不改身份时，交接会喂给旧的终态远端会话。
- * 冲突（期间别的写入者先改了这行）时不写任何东西，调用方按库里现值继续。
- */
 export interface SessionRemoteRebindArgs {
   sessionId: string;
-  /** CAS：本地行此刻的远端身份必须仍是它（`null` = 本地会话）才写。 */
   expectedRemoteHostId: string | null;
-  /** 重建出来的新远端身份（`psb:<PSB sessionId>`）。 */
   remoteHostId: string;
-  /** 新远端会话所属工作区（PSB 权威来源；只作为诊断/交接备注，不落列）。 */
   workspaceId: string;
-  /** `true` = 与身份一起清空 `sdk_session_id`（新远端会话不会认出旧 vendor session）。 */
   clearNativeSession: boolean;
-  /**
-   * 与身份同事务写入的隐藏上下文重建标记；缺省 = 不写交接（例如只是换身份、
-   * 上层明确要求保留原生会话）。
-   */
   marker?: {
     id: string;
     clientId: string;
@@ -457,7 +375,6 @@ export interface SessionRemoteRebindResult {
   status: 'persisted' | 'conflict';
 }
 
-/** 上下文超限后同一任务换干净原生会话：清 sdk 绑定并追加隐藏 context_rebuild。 */
 export interface ContextRebuildArgs {
   sessionId: string;
   markerId: string;
@@ -465,11 +382,8 @@ export interface ContextRebuildArgs {
   markerContent: string;
   markerCreatedAt: number;
   updatedAt: number;
-  /** 读历史时看到的 sessions.cleared_at；提交时必须仍相同，否则 /clear 竞态整单回滚。 */
   expectedClearedAt?: number | null;
-  /** Resume recovery clears only this rejected native ID; it never rewrites route settings. */
   expectedSdkSessionId?: string;
-  /** Same transaction as the durable handoff; source SDK ownership must still match. */
   replacementRoute?: {
     expectedSdkSessionId: string;
     model: string;
@@ -477,6 +391,11 @@ export interface ContextRebuildArgs {
     effort: string | null;
     fastMode: boolean | 'ultrafast';
   };
+}
+
+export interface MessagePublicationGuard {
+  sdkSessionId: string | null;
+  clearedAt: number | null;
 }
 
 export interface MessageInsertArgs {
@@ -491,10 +410,9 @@ export interface MessageInsertArgs {
   createdAt: number;
   guarded: boolean;
   expectedClearBoundaryMs?: number | null;
-  /** Host-only opening guard, evaluated atomically with the insert. */
   requireNoUserMessage?: boolean;
-  /** Host-only publication; stages belong to a connection-local TEMP table. */
   publication?: 'stage' | 'publish' | 'discard' | 'rollback';
+  publicationGuard?: MessagePublicationGuard;
 }
 
 export interface MessageUpdateContentArgs {
@@ -522,31 +440,19 @@ export interface MessageRewindUserAfterClearArgs {
 
 export interface MessagePurgeRewoundSchedulerPromptsArgs {
   limit: number;
-  /** 上一批返回的 cursor（窗口末尾 rewind_at）；省略从头扫。 */
   cursor?: number;
 }
 
 export interface MessagePurgeRewoundSchedulerPromptsResult {
   deleted: number;
   sessionIds: string[];
-  /** 下一批的起点；null 表示所有隐藏行已扫完。 */
   cursor: number | null;
 }
 
-/**
- * 一次消息删除动作涉及的全部本地记录。删除 assistant 时，这里会包含同一真实
- * 用户轮中的 thinking / tool / 自动续跑 / 多段 assistant；删除 user 时只有目标行。
- * 正文/元数据清空为最小 tombstone、清原生会话绑定、写入隐藏的上下文重建标记
- * 必须在同一事务内提交，避免崩溃后继续 resume 含被删消息的旧 transcript。
- */
 export interface MessageDeleteArgs {
+  requestedClientId?: string;
   sessionId: string;
   clientIds: string[];
-  /**
-   * Parentless Claude observations cannot be joined to a tool message. For an
-   * assistant-round deletion, the caller supplies the surrounding real-user
-   * time boundaries so the same transaction can retire those durable copies.
-   */
   subagentTurnWindow?: {
     startedAtInclusive: number;
     startedAtExclusive?: number;
@@ -606,18 +512,15 @@ export interface CompactSessionToolResultsResult {
   originalBytes: number;
 }
 
-/** session.importShare 的单条 session 行(lead 与协同 Worker 共用形状)。 */
 export interface SessionImportShareSessionRow {
   id: string;
   title: string;
   workingDir: string | null;
   workspaceKind: string;
-  /** 导入时勾选"在 worktree 中创建"产出的 worktree 路径快照;null = 未用 worktree。 */
   worktreePath: string | null;
   model: string;
   effort: string;
   permissionMode: string;
-  /** 来源(供应商)显式选择;null = 跟随该 agent 默认路由。与 sessions.provider_id 同语义。 */
   providerId: string | null;
   status: string;
   sdkSessionId: string | null;
@@ -628,12 +531,10 @@ export interface SessionImportShareSessionRow {
   fastMode: boolean | 'ultrafast';
   planModeEnabled: boolean;
   agentKind: string;
-  /** Orca 角色标记:协同包导入时 lead='lead'、Worker='worker';普通导入缺省(NULL)。 */
   orcaRole?: 'lead' | 'worker' | null;
   source: string;
   extraDirs: string;
   codexHistoryHasProductPrompt: boolean | null;
-  /** /clear 边界(unix ms):不携带会让导入端把 pre-clear 历史重新显示出来。 */
   clearedAt: number | null;
   userSendAt: number | null;
   createdAt: number;
@@ -647,27 +548,14 @@ export interface SessionImportShareMessageRow {
   content: string;
   toolUseId: string | null;
   agentMeta: string | null;
-  /** 产出该行的 agent；旧分享包缺失时导入为 NULL。 */
   agentKind?: string | null;
   createdAt: number;
   rewindAt: number | null;
 }
 
-/**
- * 会话分享(.xdtshare)导入落库:单事务插入 session 行 + 全量 messages。
- * session id / message id 均由 main 侧预生成(message id 重新生成防 PK 撞库);
- * content / agentMeta 传已完成媒体 URL 重写的 JSON 字符串,事务体不再加工。
- * 任一行非法或 PK/UNIQUE 冲突 → 整体回滚,零写入。
- * 协同包经可选 orca 段把 Worker 会话 + orca_teams/orca_workers 关系图放进
- * 同一事务:任一子会话失败整包回滚,不留半截协同。
- */
 export interface SessionImportShareArgs {
   session: SessionImportShareSessionRow;
   messages: SessionImportShareMessageRow[];
-  /**
-   * 覆盖导入命中的完整旧会话图（冲突会话 + 若其为 Orca lead，则含 team Workers）。
-   * 与新会话/消息/Orca 关系在同一事务先标 deleted；事务失败时旧状态自动回滚。
-   */
   replaceSessions?: Array<{ id: string; status: 'active' | 'archived' }>;
   orca?: {
     team: {
@@ -696,10 +584,6 @@ export interface SessionImportShareArgs {
   };
 }
 
-/**
- * Atomically replace every persisted owner of a desktop session with one IM
- * identity. The same identity may already point at another session.
- */
 export interface ImReplaceBindingArgs {
   channel: string;
   botContextId: string;
@@ -721,7 +605,6 @@ export interface ImDeleteBindingsArgs {
 
 export interface BotsCreateProfileArgs {
   id: string;
-  /** Main-owned, already shadowed copies that do not run on this computer; not a public input. */
   inactiveCindyIds?: string[];
   displayName: string;
   description: string;
@@ -740,11 +623,8 @@ export interface BotsCreateProfileArgs {
 
 export interface BotsUpdateProfileArgs {
   id: string;
-  /** Cloud restore only: recheck the effective Cindy singleton atomically with the profile write. */
   inactiveCindyIds?: string[];
-  /** A saved model choice supersedes automation restores in the same commit. */
   clearScheduledModelBaseline?: boolean;
-  /** Explicit settings changes also update the permanent chat in this transaction. */
   canonicalPermissionMode?: 'ask' | 'auto' | 'bypassPermissions';
   displayName?: string;
   description?: string;
@@ -757,11 +637,8 @@ export interface BotsUpdateProfileArgs {
   capabilitiesJson: string;
   profileContentChanged: boolean;
   expectedCurrentVersion: number;
-  /** Avatar-only edits do not advance the profile version; migrations also compare the address. */
   expectedAvatar?: string;
-  /** Storage-only compatibility changes must not reorder the teammate list. */
   preserveUpdatedAt?: boolean;
-  /** Inserted and made authoritative in the same tx as the avatar address. */
   botAvatarRef?: { id: string; hash: string; createdAt: number };
   clearBotAvatarRefs?: boolean;
   now: number;
@@ -769,7 +646,6 @@ export interface BotsUpdateProfileArgs {
 
 export interface BotsUpdateAttentionArgs {
   botId: string;
-  /** Null means a successful observation is clearing prior attention. */
   reason: string | null;
   observedAt: number;
 }
@@ -777,7 +653,6 @@ export interface BotsUpdateAttentionArgs {
 export interface BotsReplaceCanonicalSessionArgs {
   botId: string;
   expectedCanonicalSessionId: string | null;
-  /** One-time compatibility evidence already validated by reconcileCanonicalLink. */
   compatibilityMissingCanonicalSessionId?: string | null;
   expectedProfileVersion: number;
   session: {
@@ -785,11 +660,6 @@ export interface BotsReplaceCanonicalSessionArgs {
     title: string;
     workingDir: string | null;
     projectDir?: string | null;
-    /**
-     * 创建侧已解析好的 Meka 成对绑定（见 `sessionIdentity.resolveSessionIdentityForCreate`）。
-     * 伙伴群 lane 可能直接工作在群项目目录，若该目录是本机已注册的 Meka 项目，行必须与
-     * 绑定同一次 INSERT 写入；有绑定时 `workspaceKind` 必须是普通 `project`。
-     */
     mekaProjectId?: string | null;
     mekaRoleId?: string | null;
     workspaceKind: string;
@@ -866,30 +736,22 @@ export interface BotGroupsCreateLaneArgs {
   groupId: string;
   routeKey: string;
   session: BotsReplaceCanonicalSessionArgs['session'];
-  /** Only archive the lane the caller inspected, even when requests arrive concurrently. */
   replaceSessionId?: string;
 }
 
 export interface BotGroupsCreateLaneResult {
   sessionId: string;
   created: boolean;
-  /** The lane archived because it worked in another folder. */
   replacedSessionId?: string;
-  /** Existing runtimes must follow a canonical permission repaired during creation. */
   permissionRepairCanonicalSessionId?: string;
 }
 
-/** 伙伴接管的个人 IM 群 / 话题专线(`role = 'channel'`)。 */
 export interface BotsCreateChannelLaneArgs {
   botId: string;
   routeKey: string;
   session: BotsReplaceCanonicalSessionArgs['session'];
 }
 
-/**
- * 本人私聊里的话题(`role = 'thread'`)。根消息必须是这位伙伴当前主任务里可见的
- * user / assistant 消息;`routeKey` 由调用方按 `botDmThreadRouteKey` 生成。
- */
 export interface BotsCreateThreadLaneArgs {
   botId: string;
   routeKey: string;
@@ -898,10 +760,6 @@ export interface BotsCreateThreadLaneArgs {
   session: BotsReplaceCanonicalSessionArgs['session'];
 }
 
-/**
- * 归档 IM 连接的伙伴专线: 精确 routeKey 或 routeKey 前缀(整条连接)二选一;
- * exceptBotId 非空时保留该伙伴的专线(改绑时只收旧伙伴的)。
- */
 export interface BotsArchiveChannelLanesArgs {
   botId?: string;
   routeKey: string | null;
@@ -921,7 +779,6 @@ export interface BotGroupsSetMembersArgs {
   groupId: string;
   botIds: string[];
   routeKey: string;
-  /** 分工 Sessions (`<prefix><planId>`) of removed members are archived with their lanes. */
   planRouteKeyPrefix?: string;
   now: number;
 }
@@ -939,7 +796,6 @@ export interface BotGroupsDeleteArgs {
 
 export interface BotGroupsArchiveLanesArgs {
   routeKey: string;
-  /** null archives every member's lane in the group. */
   botIds: string[] | null;
   now: number;
 }
@@ -965,13 +821,11 @@ export interface BotGroupsMessageRow {
   createdAt: number;
 }
 
-/** Posts a 安排卡: supersedes the group's other proposed plans in the same transaction. */
 export interface BotGroupsCreatePlanArgs {
   plan: {
     id: string;
     groupId: string;
     requestText: string;
-    /** The request's attachments, handed to every step. */
     attachmentsJson?: string;
     organizerBotId: string;
     organizerName: string;
@@ -987,10 +841,6 @@ export interface BotGroupsCreatePlanResult {
   supersededPlanIds: string[];
 }
 
-/**
- * Settles one step and the plan together, optionally posting the step's hand-off or a
- * notice. Guarded by the expected plan status so a stopped plan never flips back.
- */
 export interface BotGroupsSettleStepArgs {
   planId: string;
   position: number;
@@ -998,7 +848,6 @@ export interface BotGroupsSettleStepArgs {
   stepStatus: 'done' | 'failed';
   planStatus: 'waiting' | 'done';
   message: BotGroupsMessageRow | null;
-  /** Appended after `message` when the last step finishes. */
   endMessage: BotGroupsMessageRow | null;
   now: number;
 }
@@ -1035,7 +884,6 @@ export interface BotsDeleteProfileArgs {
   sessionIds: string[];
   keepTaskHistory: boolean;
   at: number;
-  /** Tasks in the teammate's own project (automation runs, tasks it opened there); kept or deleted like its own. */
   projectSessionIds?: string[];
 }
 export interface ImRotateSessionArgs {
@@ -1060,14 +908,11 @@ export interface ImRotateSessionArgs {
     source: string;
     providerId: string | null;
     agentDeviceId?: string | null;
-    /** 跟随渠道默认的记录(JSON, 见 im/shared/channelDefaultRoute.ts)。 */
     imDefaultRoute?: string | null;
-    imBotContextId: string;
-    imUserId: string;
-    /**
-     * Meka 助理会话身份：`/new` 轮换继承上一行的成对绑定。旧调用方不传 = 普通任务；
-     * 传了就与行同一次 INSERT 写入，不会出现「先建普通行再补绑定」的半绑定窗口。
-     */
+    imBotContextId?: string | null;
+    imUserId?: string | null;
+    feishuBotAppId?: string | null;
+    feishuOpenId?: string | null;
     projectDir?: string | null;
     mekaProjectId?: string | null;
     mekaRoleId?: string | null;
@@ -1163,7 +1008,6 @@ export interface WechatPollFileAttachmentInput {
 }
 
 export interface WechatCommitPollBatchArgs {
-  /** Set for a nonempty poll, including batches containing only interaction replies. */
   expiryNotice?: string;
   bindingEpoch: string;
   expectedCursor: string;
@@ -1307,7 +1151,6 @@ export interface WechatStopAllArgs {
   bindingEpoch: string;
   now: number;
   errorCode: string;
-  /** Permanent companion deletion cancels pre-accepted work instead of replaying it. */
   cancelPending?: boolean;
 }
 
@@ -1471,11 +1314,14 @@ export type DbTxArgsByName = {
   'session.agentSwitchFallback': SessionAgentSwitchFallbackArgs;
   'session.remoteRebind': SessionRemoteRebindArgs;
   'context.rebuild': ContextRebuildArgs;
+  'goal.edit': import('../../worker/opHandlers/goalEditTx.js').GoalEditArgs;
   'message.insert': MessageInsertArgs;
   'message.updateContent': MessageUpdateContentArgs;
+  'reviewStart.receipt': ReviewStartTransaction;
   'message.leaseMutate': MessageLeaseMutateArgs;
   'message.rewindUserAfterClear': MessageRewindUserAfterClearArgs;
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsArgs;
+  'message.deleteTarget': { sessionId: string; clientId: string };
   'message.delete': MessageDeleteArgs;
   'im.deleteBindings': ImDeleteBindingsArgs;
   'im.replaceBinding': ImReplaceBindingArgs;
@@ -1530,6 +1376,18 @@ export type DbTxArgsByName = {
   'session.importShare': SessionImportShareArgs;
 };
 
+export type BotProfileDeletionSessionState = {
+  id: string;
+  status: 'archived' | 'deleted';
+  source: string;
+};
+
+export type BotsDeleteProfileResult = {
+  sessionIds: string[];
+  status: 'archived' | 'deleted';
+  sessionStates: BotProfileDeletionSessionState[];
+};
+
 export type DbTxResultByName = {
   'pluginTasks.createPage': void;
   'pluginTasks.updatePage': ReturnType<typeof import('../../worker/opHandlers/pluginPageRegistration.js').updatePluginPage>;
@@ -1578,11 +1436,14 @@ export type DbTxResultByName = {
   'session.agentSwitchFallback': undefined;
   'session.remoteRebind': SessionRemoteRebindResult;
   'context.rebuild': undefined;
+  'goal.edit': import('../../../goal-host/goalEditCore.js').CommittedGoalEdit;
   'message.insert': { changes: number };
   'message.updateContent': { changes: number };
+  'reviewStart.receipt': ReviewStartReceipt | null;
   'message.leaseMutate': { changes: number };
   'message.rewindUserAfterClear': { changes: number };
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsResult;
+  'message.deleteTarget': { role: 'user' | 'assistant'; deletedClientIds: string[] } | null;
   'message.delete': MessageDeleteResult;
   'im.deleteBindings': undefined;
   'im.replaceBinding': undefined;
@@ -1597,7 +1458,7 @@ export type DbTxResultByName = {
   'bots.resumeLifecycle': undefined;
   'bots.archiveLifecycle': { sessions: number };
   'bots.retireCloudCopy': { changed: boolean };
-  'bots.deleteProfile': { sessionIds: string[]; status: 'archived' | 'deleted' };
+  'bots.deleteProfile': BotsDeleteProfileResult;
   'bots.prepareProfileDeletion': undefined;
   'bots.reconcileLanePermission': { mode: string | null; changed: boolean; canonicalSessionId?: string };
   'bots.persistSessionPermission': { updated: boolean };
@@ -1637,7 +1498,6 @@ export type DbTxResultByName = {
   'session.importShare': { messageCount: number };
 };
 
-/** session-import 事务（实现见 worker/opHandlers/sessionImportTx.ts）。 */
 export type SessionImportTransactionArgs =
   | {
       action: 'begin';
@@ -1647,9 +1507,7 @@ export type SessionImportTransactionArgs =
         title: string;
         workingDir: string | null;
         workspaceKind: 'project' | 'dialogue';
-        /** 创建侧（main）按本机工作区解析出的 Meka 项目根；仅导入命中时带。 */
         projectDir?: string | null;
-        /** 创建侧解析出的成对绑定；worker 只落库，不做路径解析。 */
         mekaProjectId?: string | null;
         mekaRoleId?: string | null;
         model: string;
@@ -1699,7 +1557,6 @@ export type SessionImportTransactionArgs =
       sessionPatch?: {
         sdkSessionId?: string | null;
         workingDir?: string;
-        /** relocate 时 main 按新目录解析出的成对绑定/项目根；只允许成对出现。 */
         projectDir?: string | null;
         mekaProjectId?: string | null;
         mekaRoleId?: string | null;

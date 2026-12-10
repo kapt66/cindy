@@ -1,29 +1,9 @@
-/**
- * `projectReferences`「地址 + 描述」投递形态的**生产侧**契约，**落在 unit 层**。
- *
- * 为什么本文件与 `runtimeConfigProjectFiles.test.ts` 分开：后者原名
- * `runtimeConfig.integration.test.ts`，而 `scripts/test-workspaces.config.mjs` 把 desktop `unit`
- * 层的 exclude 写成 `**\/*.integration.test.ts`（`test-workspaces.mjs` 会把它透传成 vitest 的
- * `--exclude`），desktop **没有** integration tier（`tiers` 只有 unit / git-integration / e2e /
- * db / migration / db-perf / guard），`--all` 也只是纳入 manual tier ⇒ 该后缀在本仓
- * `test:unit`、`test:unit:related`、`test:db`、`test:all` 与 CI 里**都不会被执行**。那批断言因此
- * 搬到本文件（unit 层）；原文件已于 2026-09-23 改名为 `runtimeConfigProjectFiles.test.ts` 一并纳入
- * unit 层，本文件不再依赖它的存在。
- *
- * 所以本文件用**真实** `resolveMekaRuntimeConfig` + 临时目录夹具，承接那批断言并追加本批修复的
- * 能力：多条目精确形状、`scope` 归一化、描述四级回落与 300 码点截断、ENOENT 跳过、disabled
- * 排除、确定性排序、`rootPath` 作用范围、容错边界（坏 `SKILL.md` / 坏 `.mcp.json` 只 warn 跳过，
- * 而作者显式选择仍然 fail-closed）、`includeAllBundledSkills` 展开、
- * 「root 白名单失配按来源分流」（全量展开项 warn + 跳过，作者显式选择仍抛错）、「`..` 逃逸对
- * 任何来源都抛错」，以及「规范正文与描述都不得进 promptText」的负向断言。
- */
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-/** `apps/desktop`：包内资源（`resources/meka/**`）就在它下面，与调用方 cwd 无关。 */
 const desktopRoot = path.resolve(__dirname, '../../../..');
 
 const environment = vi.hoisted(() => ({
@@ -36,28 +16,10 @@ const environment = vi.hoisted(() => ({
   >,
 }));
 
-/**
- * 单条用例可覆盖「项目文件」本身。只有**归一化层已不可达**的输入（例如非规范 `subProjectPath`
- * 与 `..` 逃逸的 `sourcePath`）才走它；所有主断言都读真实 `.meka/project.json`。
- */
 const projectConfigOverride = vi.hoisted(() => ({ file: null as unknown }));
 
-/** 运行期 warn 的取证窗口：F1 的降级路径必须留下可观察的 warn，而不只是「没抛错」。 */
 const logging = vi.hoisted(() => ({ warnings: [] as Array<{ message: string; meta?: unknown }> }));
 
-/**
- * 包内资源根（`bundledMekaRolesRoot()` / `bundledMekaSkillsRoot()`）的取样点，默认仍是**真实**
- * 资源目录，形态与 `projectConfig.test.ts` 的 `useBundledRoleCatalog` 一致。
- *
- * 两处接缝各有一个不可替代的用途（T1 / T4 的回归用例专属）：
- * - `seamRolesRoot`：fragment 根对内置角色就是 `bundledMekaRolesRoot()`，而真实
- *   `resources/meka/roles/` 整个目录都已随包删除 ⇒ 只有把根指向临时目录，才能造出「一部分
- *   fragment 已删（ENOENT）、另一部分仍在」这件 T4 唯一要区分的事实。
- * - `seamSkillsRoot`：T1 的平台例外要求「catalog **查不到** `platform-capabilities`」，而真实
- *   catalog 里它必然存在（C1 就是它必须随包）⇒ 只有把扫描根指向空目录才能驱动那条硬失败。
- *
- * 两个默认值都是 `null` ⇒ 回落到真实资源根，既有用例的行为逐字不变。
- */
 const resource = vi.hoisted(() => ({
   seamRolesRoot: null as string | null,
   seamSkillsRoot: null as string | null,
@@ -187,7 +149,6 @@ async function writeText(root: string, relativePath: string, content: string): P
   return absolute;
 }
 
-/** 注册内置 SAGA2 项目：`path: 'saga2'` ⇒ 项目根由 P4 设置给出（工作目录实际根）。 */
 function useSaga2(): void {
   environment.projects = { saga2: { id: 'saga2', path: 'saga2', is_builtin: 1 } };
   environment.roles = {
@@ -200,7 +161,6 @@ function useSaga2(): void {
   };
 }
 
-/** 无包内清单的自定义项目：项目文件走 `.meka/project.json`，且**没有** bundled 兜底。 */
 function useCustomProject(root: string, projectId = 'demo'): void {
   environment.projects = { [projectId]: { id: projectId, path: root, is_builtin: 0 } };
   environment.roles = {
@@ -213,7 +173,6 @@ function useCustomProject(root: string, projectId = 'demo'): void {
   };
 }
 
-/** 写一个**自定义角色**清单（`is_builtin = 0` ⇒ 只读 `<userData>/meka-roles/<id>.json`）。 */
 async function useCustomRole(
   root: string,
   role: Record<string, unknown> & { id: string },
@@ -254,7 +213,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     useSaga2();
     environment.p4RootPath = root;
 
-    // 正文标志串只用于负向断言：参考文件的正文绝不能进 promptText。
     await writeText(
       root,
       'saga2_design/AGENTS.md',
@@ -268,7 +226,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
       root,
       projectFile(root, {
         metadata: [
-          // 1. `description` 优先，`subProjectPath` 决定作用范围。
           metadataEntry({
             sourcePath: 'saga2_design/AGENTS.md',
             name: 'AGENTS.md',
@@ -276,28 +233,23 @@ describe('Meka runtime project references (progressive disclosure)', () => {
             description: '策划知识库 Agent 入口。',
             subProjectPath: 'saga2_design',
           }),
-          // 2. 没有 `description` 时退到 `displayName`；同一作用范围内按路径排序。
           metadataEntry({
             sourcePath: 'saga2_design/planning/AGENTS.md',
             name: 'AGENTS.md',
             displayName: '策划库规划入口',
             subProjectPath: 'saga2_design',
           }),
-          // 3. 再退到 `name`。
           metadataEntry({
             sourcePath: 'docs/.cursorrules',
             itemType: 'rule',
             name: 'docs-rules',
           }),
-          // 4. 都没有时用 `sourcePath`；作用范围回落到文档所在目录。
           metadataEntry({ sourcePath: 'tools/AGENTS.md' }),
-          // 5. 项目侧 `enabled: false` 优先于 `includeAllProjectMetadata`。
           metadataEntry({
             sourcePath: 'saga2_design/CLAUDE.md',
             name: 'CLAUDE.md',
             enabled: false,
           }),
-          // 6. 选中的文件不存在：必须整条跳过，不产出悬空引用。
           metadataEntry({ sourcePath: 'saga2_unity/AGENTS.md', name: 'AGENTS.md' }),
         ],
         roleDefaults: {
@@ -311,7 +263,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
 
     const resolved = await resolveMekaRuntimeConfig('saga2', 'saga2-default-role');
 
-    // 精确形状：scope 来自 `subProjectPath`（缺失时回落文档目录），描述走四级链。
     expect(resolved.projectReferences).toEqual([
       {
         scope: 'docs',
@@ -339,7 +290,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
       },
     ]);
 
-    // `path` 是绝对路径且**真实可读**：引用必须是可被 `read` 打开的地址。
     for (const reference of resolved.projectReferences) {
       expect(path.isAbsolute(reference.path)).toBe(true);
       expect(typeof (await readFile(reference.path, 'utf8'))).toBe('string');
@@ -348,7 +298,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     expect(referencePaths).not.toContain(path.join(root, 'saga2_design', 'CLAUDE.md'));
     expect(referencePaths).not.toContain(path.join(root, 'saga2_unity', 'AGENTS.md'));
 
-    // 负向：规范正文**与描述**都不得出现在 promptText（描述只属于 order 65 清单段）。
     expect(resolved.promptText).toContain('# Project framework');
     expect(resolved.promptText).not.toContain('AI 初次接入治理规则');
     expect(resolved.promptText).not.toContain('不得凭记忆改写规范正文');
@@ -369,7 +318,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     await writeText(root, 'design/a/AGENTS.md', '尾随斜杠。\n');
     await writeText(root, 'docs/AGENTS.md', '无声明。\n');
 
-    // 归一化层拦得住的值（`.` 与尾随 `/`）走真实项目文件。
     await writeProject(
       root,
       projectFile(root, {
@@ -387,16 +335,11 @@ describe('Meka runtime project references (progressive disclosure)', () => {
       resolved.projectReferences.map((reference) => [reference.path, reference.scope]),
     );
 
-    // `'.'` ⇒ 项目根（''），而不是文档所在目录 `design`。
     expect(byPath.get(path.join(root, 'design', 'AGENTS.md'))).toBe('');
-    // `'a/'` ⇒ `a`，而不是 `design/a`。
     expect(byPath.get(path.join(root, 'design', 'a', 'AGENTS.md'))).toBe('a');
-    // 空声明不采用 ⇒ 回落到文档自身目录。
     expect(byPath.get(path.join(root, 'design', 'nested', 'AGENTS.md'))).toBe('design/nested');
     expect(byPath.get(path.join(root, 'docs', 'AGENTS.md'))).toBe('docs');
 
-    // `./x` 与 `a\b` 在项目配置边界就被 `canonicalRelativePath` 拒绝（真实文件路径下不可达），
-    // 归一化函数仍必须对它们成立 —— 用不可信项目文件直接驱动运行期，防止将来某个写入方绕过校验。
     projectConfigOverride.file = {
       schemaVersion: 1,
       projectId: 'saga2',
@@ -439,7 +382,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     await writeText(root, 'docs/AGENTS.md', '正文。\n');
     await writeText(root, 'docs/RULES.md', '正文。\n');
 
-    // 320 个星号面字符（每个占 2 个 UTF-16 码元）：按码元截断会切出半个字符。
     const longDescription = '🙂'.repeat(320);
     await writeProject(
       root,
@@ -467,10 +409,8 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     const characters = Array.from(bounded!.description);
     expect(characters).toHaveLength(300);
     expect(bounded!.description.endsWith('...')).toBe(true);
-    // 码点级截断：收尾的省略号之外，整串仍是完整的星号面字符（没有任何半个代理对）。
     expect(characters.slice(0, -3).every((character) => character === '🙂')).toBe(true);
 
-    // 描述先折叠空白再 trim：多行/制表符都收敛成单个空格。
     expect(collapsed!.description).toBe('多行 描述 被折叠');
   });
 
@@ -499,8 +439,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
       ['', 'AGENTS.md'],
       ['docs', 'docs/.cursorrules'],
       ['saga2_design', 'saga2_design/AGENTS.md'],
-      // 没有 `subProjectPath` 的条目按 scope → path 排在**它自己所在目录**那一档，且路径升序
-      // 让 `saga2_design/AGENTS.md` 排在 `saga2_design/planning/AGENTS.md` 之前。
       ['saga2_design/planning', 'saga2_design/planning/AGENTS.md'],
     ];
     const shape = (references: readonly { scope: string; path: string }[]) =>
@@ -509,10 +447,8 @@ describe('Meka runtime project references (progressive disclosure)', () => {
         path.relative(root, reference.path).split(path.sep).join('/'),
       ]);
     expect(shape(forward.projectReferences)).toEqual(expected);
-    // 输入顺序完全反转后结果逐条不变 ⇒ 排序只依赖内容，不依赖扫描/写入顺序。
     expect(shape(reversed.projectReferences)).toEqual(expected);
     expect(reversed.projectReferences).toEqual(forward.projectReferences);
-    // 作用范围为空条目排在最前：`'' < 'docs'`。
     expect(forward.projectReferences[0]!.scope).toBe('');
   });
 
@@ -543,7 +479,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     );
 
     const resolved = await resolveMekaRuntimeConfig('saga2', 'saga2-default-role');
-    // 参照系是该条目自己的 `rootPath`（附加根），不是 projectRoot：`sub/RULES.md` 的 scope 是 `sub`。
     expect(resolved.projectReferences).toEqual([
       {
         scope: 'docs',
@@ -567,7 +502,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     const root = await makeRoot('cindy-meka-tolerant-');
     useSaga2();
     environment.p4RootPath = root;
-    // 坏 frontmatter（未闭合引号 + 未闭合流式序列）⇒ `gray-matter` 抛错。
     await writeText(
       root,
       'broken/SKILL.md',
@@ -593,10 +527,8 @@ describe('Meka runtime project references (progressive disclosure)', () => {
       }),
     );
 
-    // 会话配置**不抛错**：一个坏文件不得把该项目的所有新建会话顶成 INVALID_PARAMS。
     const resolved = await resolveMekaRuntimeConfig('saga2', 'saga2-default-role');
 
-    // 其余项仍解析成功（同一个漏斗里坏项被 warn + 跳过，好项照常生效）。
     expect(resolved.skills.map((skill) => skill.id)).toContain('good-skill');
     expect(resolved.skills.map((skill) => skill.id)).not.toContain('broken-skill');
     expect(resolved.mcp.map((entry) => entry.id)).toContain('good-router');
@@ -610,7 +542,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     await writeText(root, 'broken/SKILL.md', '---\nname: "unterminated\nbroken: [1, 2\n---\n# B\n');
     await writeText(root, 'good/SKILL.md', '# Good skill\n');
 
-    // 同一份坏文件，但这次由作者**显式勾选**（`roleDefaults.projectMetadataSelection`）。
     await writeProject(
       root,
       projectFile(root, {
@@ -624,34 +555,22 @@ describe('Meka runtime project references (progressive disclosure)', () => {
       }),
     );
 
-    // 显式选择是作者意图：解析失败仍然上抛，绝不静默降级为「配置生效了但什么都没有」。
     await expect(resolveMekaRuntimeConfig('saga2', 'saga2-default-role')).rejects.toThrow(
       /invalid Meka Skill frontmatter for broken/,
     );
   });
 
-  /**
-   * 缺陷 1（P1）的核心回归：root 白名单失配**按来源分流**。
-   *
-   * 触发路径：用户给项目配了 `additionalPaths` → 跑「发现」把元数据项连同该附加根作为 `rootPath`
-   * 写进项目文件 → 之后把该附加路径从项目配置里删掉并保存。那个元数据项仍是 enabled、仍带旧
-   * `rootPath`；共享默认角色（`includeAllProjectMetadata: true`）全量选中它。改动前默认角色零注入，
-   * 同一状态不会失败；改动后它会在元数据循环里抛错 ⇒ 该项目**所有新建会话**一起失败。
-   */
   it('skips a metadata root that is no longer configured when the selection is only expanded', async () => {
     const root = await makeRoot('cindy-meka-root-guard-');
     const foreign = await makeRoot('cindy-meka-root-foreign-');
     useSaga2();
     environment.p4RootPath = root;
-    // 外来根里的文件**真实存在**：跳过必须发生在读盘之前。若这里只是「读不到才跳过」，本用例会
-    // 读成功并产出一个允许根之外的引用，下面的断言就会失败。
     await writeText(foreign, 'AGENTS.md', '外来根。\n');
     await writeText(root, 'docs/AGENTS.md', '允许根内的项。\n');
 
     await writeProject(
       root,
       projectFile(root, {
-        // `additionalPaths` 已删：`rootPath` 合法（绝对路径）但**不在**允许根集合里。
         metadata: [
           metadataEntry({ rootPath: foreign, sourcePath: 'AGENTS.md' }),
           metadataEntry({ sourcePath: 'docs/AGENTS.md' }),
@@ -661,7 +580,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
 
     const resolved = await resolveMekaRuntimeConfig('saga2', 'saga2-default-role');
 
-    // 不抛错：坏项被跳过，其余项照常生效（与 ENOENT / 解析失败同口径）。
     expect(resolved.projectReferences).toEqual([
       {
         scope: 'docs',
@@ -673,7 +591,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     expect(resolved.projectReferences.map((reference) => reference.path)).not.toContain(
       path.join(foreign, 'AGENTS.md'),
     );
-    // 降级必须留下 warn，否则「配置里的 rootPath 已经失效」这件事对用户完全不可见。
     expect(
       logging.warnings.some((warning) => warning.message.includes('root is no longer configured')),
     ).toBe(true);
@@ -690,8 +607,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
       root,
       projectFile(root, {
         metadata: [metadataEntry({ rootPath: foreign, sourcePath: 'AGENTS.md' })],
-        // 同一条失配，但这次由作者**显式选择**（项目 `roleDefaults.projectMetadataSelection`，
-        // 与角色清单里的显式条目同一口径 —— 快照取自 `mergeMekaProjectRoleDefaults` 之后）。
         roleDefaults: {
           projectMetadataSelection: [
             { rootPath: foreign, sourcePath: 'AGENTS.md', itemType: 'agents-md' },
@@ -700,8 +615,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
       }),
     );
 
-    // 显式选择是作者意图：静默跳过会把「配置写错了」变成「配置生效了但什么都没有」，因此仍然
-    // 上抛，且错误文案逐字不变。
     await expect(resolveMekaRuntimeConfig('saga2', 'saga2-default-role')).rejects.toThrow(
       /Meka project metadata root is not configured/,
     );
@@ -710,11 +623,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     ).toBe(false);
   });
 
-  /**
-   * `..` 逃逸是安全红线，**任何来源都不放宽**（与 root 白名单失配不同口径）。这里特意让该条目的
-   * `rootPath` 本身是允许根（附加根），使白名单校验必然通过 —— 于是「抛错」只能来自逃逸校验，
-   * 证明两条口径确实彼此独立。
-   */
   it('still rejects a .. escape for an expanded selection even when the item own root is allowed', async () => {
     const root = await makeRoot('cindy-meka-escape-derived-');
     const extra = path.join(root, 'extra');
@@ -733,7 +641,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
         domains: [],
         additionalPaths: [extra],
       },
-      // 附加根在允许根集合里（白名单这一关能过），逃逸的是**该条目自己的 root**。
       metadata: [metadataEntry({ rootPath: extra, sourcePath: '../escaped.md' })],
     } satisfies MekaProjectFile;
 
@@ -756,12 +663,10 @@ describe('Meka runtime project references (progressive disclosure)', () => {
       }),
     );
 
-    // 真实项目文件路径：配边界即拒绝（`canonicalRelativePath`），会话根本起不来。
     await expect(resolveMekaRuntimeConfig('demo', 'demo-role')).rejects.toThrow(
       /sourcePath must be a canonical relative POSIX path/,
     );
 
-    // 运行期自己的 `..` 逃逸校验同样不得对「全量展开」来源放宽。
     const sagaRoot = await makeRoot('cindy-meka-escape-runtime-');
     useSaga2();
     environment.p4RootPath = sagaRoot;
@@ -780,7 +685,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
   it('rejects an unknown itemType whether it comes from the project scan or from a role manifest', async () => {
     const root = await makeRoot('cindy-meka-itemtype-');
     useCustomProject(root);
-    // 项目扫描出来的元数据类型不合法 ⇒ 项目配置边界拒绝（不会进入"全量展开"再被跳过）。
     await writeProject(
       root,
       projectFile(root, {
@@ -797,7 +701,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
       /unsupported project metadata item type/,
     );
 
-    // 角色清单里的选择类型不合法 ⇒ 运行期穷尽性校验抛错，绝不因为"不是作者显式选择"就跳过。
     const sagaRoot = await makeRoot('cindy-meka-itemtype-role-');
     useSaga2();
     environment.p4RootPath = sagaRoot;
@@ -824,7 +727,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     const root = await makeRoot('cindy-meka-catalog-');
     useSaga2();
     const catalog = await catalogIds();
-    // 包内 catalog 收敛后只剩平台 skill：这条用例的「全量展开」因此是严格的一个 id。
     expect(catalog).toEqual(['platform-capabilities']);
 
     await useCustomRole(root, {
@@ -842,7 +744,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     const expanded = await resolveMekaRuntimeConfig('saga2', 'catalog-role');
     expect(expanded.skills.map((skill) => skill.id).sort()).toEqual(catalog);
 
-    // 显式 `{ skillId, enabled: false }` 精确排除单个：其余一个不少。
     const excludedId = 'platform-capabilities';
     expect(catalog).toContain(excludedId);
     await useCustomRole(root, {
@@ -887,7 +788,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
       displayName: 'Defaults role',
       prompt: 'defaults role prompt',
       rules: [],
-      // 与 `roleDefaults.skills` 同 id 的显式 false：角色显式项覆盖 defaults（也覆盖 catalog 铺底）。
       skills: [{ skillId: 'platform-capabilities', enabled: false }],
       promptFragments: [],
       mcp: [],
@@ -896,7 +796,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     });
 
     const resolved = await resolveMekaRuntimeConfig('saga2', 'defaults-role');
-    // 合并关系：defaults 的 promptFramework / MCP 生效，defaults 的 skill 被角色显式项否决。
     expect(resolved.promptText).toContain('# Project framework');
     expect(resolved.promptText).toContain('defaults role prompt');
     expect(resolved.mcp.map((entry) => entry.id)).toEqual(['project-agent']);
@@ -906,11 +805,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     );
   });
 
-  /**
-   * `derivedOnly` 的**真实设置点**：只由三个全量开关派生出来的 skill 才带该标记，作者显式选择
-   * （角色清单 + 项目 `roleDefaults`）一律不带。`skillSnapshot` 的「跳过还是抛错」完全依赖这个
-   * 区分，所以这里在**生产实现**上钉住它，而不是只在快照测试里手工构造 `derivedOnly`。
-   */
   it('marks only switch-derived Skills as derivedOnly and keeps author selections fail-closed', async () => {
     const root = await makeRoot('cindy-meka-derived-flag-');
     useSaga2();
@@ -921,7 +815,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
       metadataEntry({ sourcePath: 'vendor/SKILL.md', itemType: 'skill', name: 'vendor-skill' }),
     ];
 
-    // A：全部由 `includeAllProjectMetadata` / `includeAllBundledSkills` 展开。
     await writeProject(
       root,
       projectFile(root, { metadata, roleDefaults: { skills: ['platform-capabilities'] } }),
@@ -930,13 +823,9 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     const expandedById = new Map(expanded.skills.map((skill) => [skill.id, skill]));
 
     expect(expandedById.get('vendor-skill')?.derivedOnly).toBe(true);
-    // 作者显式声明的那一条覆盖 catalog 铺底的同 id：id 集合不因它多出一条。
     expect(expanded.skills.map((skill) => skill.id).sort()).toEqual([...catalog, 'vendor-skill'].sort());
-    // `roleDefaults.skills` 是**作者显式声明**（与 `explicitMetadataKeys` 同一落位口径）⇒ 不带标记。
     expect(expandedById.get('platform-capabilities')?.derivedOnly).toBeUndefined();
 
-    // 反向证据：同一项目去掉作者声明后，catalog 铺底的同 id 就是派生项。包内 catalog 收敛到只剩
-    // 一个 id，所以这条对照只能在「两次运行之间」做，不能靠「catalog 里除它以外还有别的 id」。
     await writeProject(root, projectFile(root, { metadata }));
     const switchedOnly = await resolveMekaRuntimeConfig('saga2', 'saga2-default-role');
     expect(
@@ -947,7 +836,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
       'vendor-skill',
     ]);
 
-    // B：同一条项目 skill，改由作者显式勾选 ⇒ 不再是派生（收集失败时必须仍然抛错）。
     await writeProject(
       root,
       projectFile(root, {
@@ -983,7 +871,6 @@ describe('Meka runtime project references (progressive disclosure)', () => {
     const catalog = await listBundledSkills();
     expect(resolved.skills.map((skill) => skill.id).sort()).toEqual([...catalog.keys()].sort());
     expect(resolved.promptText).toContain('prompt role body');
-    // 开关本身不是注入文本，技能走 harness 原生 catalog，**正文**绝不内联。
     expect(resolved.promptText).not.toContain('includeAllBundledSkills');
     for (const [id, entryPath] of catalog) {
       const body = (await readFile(entryPath, 'utf8')).trim();
@@ -995,28 +882,7 @@ describe('Meka runtime project references (progressive disclosure)', () => {
   });
 });
 
-/**
- * T1 / T4 容错的回归：**随包角色清单与 9 个随包 skill 被删除**之后新增的两条读时容忍
- * （`runtimeConfig.ts` 的 fragment 循环 `~:809-834` 与 skill 循环 `~:849-880`，2026-09-29）。
- *
- * 为什么这批用例必须走**项目文件的 `builtinRoles` 快照**：`resolveRoleFile` 里项目快照
- * **优先于** `readBuiltinRoleManifestOrProjectDefault` 的 T2 回落，而旧版角色编辑器 /
- * `mergeBundledRoleFallbacks` 会把随包角色（含 `skills` 选择与 `promptFragments` 路径）整份写进
- * 用户项目文件。清单已删除、随包 catalog 也只剩 `platform-capabilities`，于是快照里的残留引用就是
- * T1/T4 **唯一**的真实输入 —— 自定义角色或手工造的内置清单都重现不了这条优先级（后者还会被
- * `mergeBundledRoleFallbacks` 当成包内清单参与合并）。
- *
- * 快照夹具形状见 `combatDevelopmentSnapshot()`：`{ schemaVersion: 1, id: 'combat-development',
- * projectId: 'saga2', name, displayName: '战斗开发', policyProviderRefs: [], prompt, rules,
- * skills: [{ skillId, enabled }], promptFragments: [{ id, path }], mcp: [],
- * projectMetadataSelection: [], useProjectDefaults: false, ... }`，经项目文件的 `builtinRoles`
- * 通道落进 `<projectRoot>/.meka/project.json`，由 `normalizeMekaProjectFile` 归一化
- * （`displayName` 非空、`skills` / `mcp` 必须是数组是它的最小可接受集）。另一半是 `useSaga2()` 里
- * 追加的**内置**角色行（`is_builtin = 1`）：只有内置行才会把快照与 fragment 根都按「随包角色目录」
- * 解析。
- */
 describe('Meka runtime tolerance for retired bundled role assets (T1/T4)', () => {
-  /** 旧版写进项目文件的内置角色快照（`MekaRoleManifestFile` 的最小可接受形状）。 */
   function combatDevelopmentSnapshot(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     return {
       schemaVersion: 1,
@@ -1038,10 +904,6 @@ describe('Meka runtime tolerance for retired bundled role assets (T1/T4)', () =>
     };
   }
 
-  /**
-   * 注册 `combat-development` 的内置角色行。存量库里必然留着它（seed 只 upsert、从不删除不在注册表
-   * 里的行），这正是快照会被读到的前提。
-   */
   function useCombatDevelopmentRow(): void {
     environment.roles['combat-development'] = {
       id: 'combat-development',
@@ -1051,20 +913,12 @@ describe('Meka runtime tolerance for retired bundled role assets (T1/T4)', () =>
     };
   }
 
-  /**
-   * T1：快照里显式选择的 **已删、非平台** skill ⇒ 跳过 + 告警，会话照常解析。
-   *
-   * 失败模式（T1 被移除）：`readBundledRuntimeSkill` 抛 `unknown bundled Meka skill:
-   * combat-skill-configuration` ⇒ 整个 `resolveMekaRuntimeConfig` reject，本用例的 `await` 直接抛
-   * （等价于用户那边「会话建不出也打不开、INVALID_PARAMS」）。
-   */
   it('skips a deleted non-platform skill selected by a project snapshot and keeps the rest (T1)', async () => {
     const root = await makeRoot('cindy-meka-t1-snapshot-');
     useSaga2();
     useCombatDevelopmentRow();
     environment.p4RootPath = root;
 
-    // 夹具自检：这个 id 确实已不随包（否则本用例什么都没证），随包 catalog 只剩平台基线 skill。
     expect([...(await listBundledSkills()).keys()]).not.toContain('combat-skill-configuration');
     const platformSkills = await resolveMekaPlatformRuntimeSkills();
     expect(platformSkills.map((skill) => skill.id)).toEqual(['platform-capabilities']);
@@ -1085,13 +939,9 @@ describe('Meka runtime tolerance for retired bundled role assets (T1/T4)', () =>
 
     const resolved = await resolveMekaRuntimeConfig('saga2', 'combat-development');
 
-    // 先证明走的是**快照**而不是 T2 回落（回落会给出「默认角色」）⇒ 下面的选择集确实来自快照。
     expect(resolved).toMatchObject({ roleId: 'combat-development', roleDisplayName: '战斗开发' });
-    // 不抛错：未知项被跳过，其余照常解析。
     expect(resolved.skills.map((skill) => skill.id)).toEqual(['platform-capabilities']);
-    // 存活项逐字未受影响：同一份随包正文/地址，且仍是作者显式选择（不带 derivedOnly 标记）。
     expect(resolved.skills).toEqual(platformSkills);
-    // 静默跳过不可接受：跳过的 id 必须留下可观察的 warn。
     expect(
       logging.warnings.some(
         (warning) =>
@@ -1101,16 +951,6 @@ describe('Meka runtime tolerance for retired bundled role assets (T1/T4)', () =>
     ).toBe(true);
   });
 
-  /**
-   * T1 的**平台例外**：catalog 取不到 `platform-capabilities` 时必须仍然硬失败。
-   *
-   * 真实 catalog 里这个 id 必然存在（C1），所以只有把扫描根指向空目录才能驱动这条路径；同一条用例
-   * 里先用**非平台** id 做对照，证明「同一份 catalog 下非平台 id 只是跳过」——
-   * 于是后面那句抛错只能来自平台例外本身，而不是「catalog 空了就一律抛错」。
-   *
-   * 失败模式（`!isMekaPlatformSkillId(...)` 这半个条件被删）：平台 id 会退化成跳过 + 告警，
-   * `rejects.toThrow` 与「不得出现跳过告警」两条断言同时失败。
-   */
   it('still fails closed when the platform baseline skill cannot be resolved (T1 platform exception)', async () => {
     const root = await makeRoot('cindy-meka-t1-platform-');
     const emptyCatalog = await makeRoot('cindy-meka-t1-empty-catalog-');
@@ -1118,10 +958,8 @@ describe('Meka runtime tolerance for retired bundled role assets (T1/T4)', () =>
     useCombatDevelopmentRow();
     environment.p4RootPath = root;
     resource.seamSkillsRoot = emptyCatalog;
-    // 夹具自检：catalog 真的查不到任何 id（否则下面的硬失败证明不了任何事）。
     expect([...(await listBundledSkills()).keys()]).toEqual([]);
 
-    // 对照：非平台 id 在同一份空 catalog 下仍然按 T1 跳过。
     await writeProject(
       root,
       projectFile(root, {
@@ -1142,7 +980,6 @@ describe('Meka runtime tolerance for retired bundled role assets (T1/T4)', () =>
       ),
     ).toBe(true);
 
-    // 平台基线取不到 = 包损坏（不是历史残留）⇒ 必须硬失败，且**不得**降级成跳过 + 告警。
     logging.warnings.length = 0;
     await writeProject(
       root,
@@ -1162,26 +999,16 @@ describe('Meka runtime tolerance for retired bundled role assets (T1/T4)', () =>
     ).toBe(false);
   });
 
-  /**
-   * T4：快照里的 fragment 指向**已删文件**（ENOENT）⇒ 跳过该 fragment，其余 prompt / rules /
-   * fragment 逐字按声明顺序保留。
-   *
-   * 失败模式（T4 被移除）：`readRoleRelativeFile` 的 ENOENT 直接上抛 ⇒ `resolveMekaRuntimeConfig`
-   * reject（会话打不开），本用例的 `await` 抛错。
-   */
   it('skips a prompt fragment whose role-relative file is gone and keeps the rest in order (T4)', async () => {
     const root = await makeRoot('cindy-meka-t4-missing-');
     const rolesRoot = path.join(root, 'bundled-roles');
     useSaga2();
     useCombatDevelopmentRow();
     environment.p4RootPath = root;
-    // fragment 根对内置角色就是 `bundledMekaRolesRoot()`：指向临时目录后，只有**存活**的 fragment
-    // 真存在，已随包删除的 `combat-*.md` 读取必然 ENOENT —— 这正是 T4 要区分的事实。
     resource.seamRolesRoot = rolesRoot;
     await writeText(root, 'bundled-roles/prompts/combat-kept.md', '# kept fragment body\n');
     await writeText(root, 'bundled-roles/prompts/combat-tail.md', '# tail fragment body\n');
 
-    // 夹具自检：被断言「省略」的两个 fragment 文件真的不存在 ⇒ 跳过只能来自 ENOENT。
     await expect(
       readFile(path.join(rolesRoot, 'prompts', 'combat-skill-id-contract.md'), 'utf8'),
     ).rejects.toThrow(/ENOENT/);
@@ -1208,25 +1035,15 @@ describe('Meka runtime tolerance for retired bundled role assets (T1/T4)', () =>
     const resolved = await resolveMekaRuntimeConfig('saga2', 'combat-development');
 
     expect(resolved).toMatchObject({ roleId: 'combat-development', roleDisplayName: '战斗开发' });
-    // 逐字顺序：`prompt` → `rules` → 存活的 fragment（按声明顺序）。缺失的两个既不占位、也不留空段，
-    // 其余一项不少不变。
     expect(resolved.promptText).toBe(
       ['# snapshot prompt', '# snapshot rule', '# kept fragment body', '# tail fragment body'].join(
         '\n\n',
       ),
     );
-    // 缺失 fragment 的 id / 路径不得以任何形式残留在结果文本里。
     expect(resolved.promptText).not.toContain('combat-skill-id-contract');
     expect(resolved.promptText).not.toContain('combat-evidence-budget');
   });
 
-  /**
-   * T4 的告警取证：每一个被跳过的 fragment 都要留下 warn（含角色、fragment id 与原路径），
-   * 存活的 fragment 不得留下「跳过」告警。
-   *
-   * 失败模式（跳过分支里删掉 `log.warn`）：解析结果不变，但本用例的告警断言失败 —— 这正是不允许
-   * 「静默跳过」的地方（用户必须能看出角色引用的 fragment 已经不存在了）。
-   */
   it('warns for every skipped missing fragment instead of skipping silently (T4)', async () => {
     const root = await makeRoot('cindy-meka-t4-warn-');
     const rolesRoot = path.join(root, 'bundled-roles');
@@ -1257,7 +1074,6 @@ describe('Meka runtime tolerance for retired bundled role assets (T1/T4)', () =>
     const skipped = logging.warnings.filter((warning) =>
       warning.message.includes('missing Meka role prompt fragment'),
     );
-    // 逐条、按声明顺序：两个缺失项各一条，存活项零条。
     expect(skipped.map((warning) => (warning.meta as { fragmentId?: string }).fragmentId)).toEqual([
       'combat-skill-id-contract',
       'combat-evidence-budget',
@@ -1272,15 +1088,6 @@ describe('Meka runtime tolerance for retired bundled role assets (T1/T4)', () =>
     ).not.toContain('combat-kept');
   });
 
-  /**
-   * T4 的负向控制（关键）：**只有 ENOENT 被容忍**。fragment 路径逃出角色目录必须照旧抛错。
-   *
-   * 逃逸目标刻意是**真实存在**的文件：只要 T4 被放宽成「凡读取失败/任何错误都跳过」，甚至「读到了就
-   * 注入」，本用例就会 resolves，并可能把角色目录之外的正文注入 promptText。
-   *
-   * 失败模式：把 `if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;` 改成无条件
-   * `continue`（catch-all），`rejects.toThrow` 直接失败。
-   */
   it('still rejects a fragment path that escapes the role directory, even though it exists (T4 negative control)', async () => {
     const root = await makeRoot('cindy-meka-t4-escape-');
     const rolesRoot = path.join(root, 'bundled-roles');
@@ -1305,19 +1112,11 @@ describe('Meka runtime tolerance for retired bundled role assets (T1/T4)', () =>
     await expect(resolveMekaRuntimeConfig('saga2', 'combat-development')).rejects.toThrow(
       /Meka role resource escapes the role directory: \.\.\/escape-target\.md/,
     );
-    // 逃逸是安全红线：绝不允许被降级成「跳过 + 告警」。
     expect(
       logging.warnings.some((warning) => warning.message.includes('missing Meka role prompt fragment')),
     ).toBe(false);
   });
 
-  /**
-   * T4 的负向控制：空 `path` 仍在读盘之前抛自己的错误。
-   *
-   * 注意这条断言钉的是**循环入口的契约校验**（`~:810-812`），它结构上位于 T4 的 try/catch **之外**
-   * ⇒ 它不会被「删掉 T4」打破，只会在「有人把这条校验也改成容忍」时失败（例如把空 path 当 ENOENT
-   * 跳过、或让它退化成读取角色目录本身）。
-   */
   it('still rejects a fragment with an empty path before any tolerance applies (T4 negative control)', async () => {
     const root = await makeRoot('cindy-meka-t4-empty-path-');
     useSaga2();

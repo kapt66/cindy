@@ -1,10 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 头像行火焰与 UpdateBanner 折叠火焰互斥:rail 的 UserInfoSection 不渲染火焰,
- * 展开态才在 banner 被藏起时用这颗涂黑入口。钉住 Greptile 说的「busy 时两颗火焰」。
- */
-
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UpdateBanner } from '@/components/sidebar/UpdateBanner';
@@ -39,8 +34,6 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 
 vi.mock('@/hooks/useUpdateStatus', () => ({
-  // Meka 保留可变 harness：下面按用例切换 status / errorCode（exhausted vs 其它错误）。
-  // 版本也走 harness —— 只有一份可变状态，renderUpdate 改它才会真的喂给组件。
   useUpdateStatus: () => harness.updateStatus,
 }));
 
@@ -70,9 +63,6 @@ import { UserInfoSection } from '@/components/sidebar/UserInfoSection';
 
 beforeEach(() => {
   harness.updateStatus = { status: 'ready', version: '1.2.3', errorCode: null };
-  // 全部走真实 dismiss store：busy 让路后的火焰按钮本身由 store 的
-  // dismissed + reason:'busy' 决定，不能再用 hook 替身伪造状态（上游本文件
-  // 已改为真实 store 初始化；替身还会漏掉新增导出）。
   resetUpdateBannerDismissStoreForTests();
   deferUpdateBannerBecauseBusy('ready', harness.updateStatus.version);
   Object.defineProperty(window, 'electronAPI', {
@@ -89,13 +79,6 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-/**
- * 生产入口：真实火焰按钮 → dismiss store → UpdateBanner → release-notes 缓存 → IPC。
- * Bug：公告首次 404 后，关闭提示再点火焰不会重试，公告恢复后仍没有入口。
- * 现有覆盖只检查火焰是否显示，未覆盖重新展开及公告缓存；最小输入为 null → 有效公告。
- * tier: unit，公告读取只在 IPC 边界用内存替身；另覆盖成功缓存及未完成请求，避免重复联网。
- * 单文件实测：vitest run src/renderer/__tests__/userInfoSectionUpdateFlame.test.tsx，1.55 秒。
- */
 describe('UserInfoSection reopens update notes', () => {
   beforeEach(() => resetUpdateBannerDismissStoreForTests());
 
@@ -186,18 +169,13 @@ describe('UserInfoSection update flame vs rail', () => {
   });
 
   it('offers the reopen flame for a version whose auto-apply budget is spent', () => {
-    // The exhausted dialog is one-shot and `isErrorOnly` renders nothing else, so
-    // this flame is the only way back to the manual-install guidance after "later".
     harness.updateStatus = { status: 'error', version: '1.2.3', errorCode: 'update_apply_exhausted' };
     const onOpenUpdateNotice = vi.fn();
     render(<UserInfoSection isCollapsed={false} onOpenUpdateNotice={onOpenUpdateNotice} />);
 
     const flame = screen.getByRole('button', { name: 'sidebar.user.reopenUpdateBanner' });
     fireEvent.click(flame);
-    // 真实 store：火焰是「唤回 banner」= restore，并钉住当前版本（busy 不再藏）。
     expect(getUpdateBannerDismissState()).toMatchObject({ dismissed: false, reason: null, pinnedByUser: true });
-    // Not the release-notes entry: reaching update history instead of the
-    // manual-install dialog would strand the user on a version they cannot apply.
     expect(onOpenUpdateNotice).not.toHaveBeenCalled();
   });
 
@@ -210,9 +188,6 @@ describe('UserInfoSection update flame vs rail', () => {
   });
 
   it('has no flame at all in the rail layout, so the dialog can only be reclaimed by expanding', () => {
-    // Registered boundary (docs/dev-rules/cindy-updater.md): in the collapsed rail
-    // `UserInfoSection` renders the avatar only. A remount does NOT reopen the dialog
-    // once the user dismissed it, so expanding the sidebar is the only way back.
     harness.updateStatus = { status: 'error', version: '1.2.3', errorCode: 'update_apply_exhausted' };
     render(<UserInfoSection isCollapsed onOpenUpdateNotice={() => {}} />);
 
@@ -222,9 +197,6 @@ describe('UserInfoSection update flame vs rail', () => {
   it('keeps the regular app version label for the personal build', () => {
     render(<UserInfoSection isCollapsed={false} />);
 
-    // Meka divergence(WL-5.5/5.6):版本行前缀走**运行期 edition**,dev 构建显示
-    // `Global · <版本>` —— 同目录 userInfoSectionMobileDownload.test.tsx 按同一取值断言。
-    // 上游本用例断言裸 '1.0.0'(上游 global 构建不标前缀、也没有 edition 解构),在 Meka 下不成立。
     expect(screen.getByText('login.realmSelector.global · 1.0.0')).toBeTruthy();
     expect(screen.queryByText('cindyMake.versions.personal')).toBeNull();
   });

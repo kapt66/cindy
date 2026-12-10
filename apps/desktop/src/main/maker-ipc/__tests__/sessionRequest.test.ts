@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
@@ -31,8 +32,6 @@ describe('session IPC request parsing', () => {
     });
   });
 
-  // model-groups/sessionStart.ts: the mode token is handed over only inside main. A renderer or another device
-  // passing one could settle someone else's pick on its own task. Minimal input: an IPC body carrying the field.
   it('drops a model group token supplied by the caller', () => {
     const opts = readCreateSessionOpts({ agentKind: 'codex', model: 'gpt-5.4', workingDir: '/workspace', modelGroupStart: 'tok' });
     expect('modelGroupStart' in opts).toBe(false);
@@ -127,8 +126,6 @@ describe('session IPC request parsing', () => {
   });
 
   it('rejects path-traversal ids for project sessions with an explicit workingDir (codex review)', () => {
-    // 项目会话此前直接用 body.id 未校验;device-link 传 `../../..` 会经下游 path.join
-    // 逃出 runtimeDir(如 Pi perm-<id>.json)覆盖任意文件。边界统一按安全单段值拒绝。
     for (const id of ['../../../../tmp/x', '..', 'a/b', 'a\\b', '.', 'foo/../bar']) {
       expect(() =>
         readCreateSessionOpts({
@@ -197,9 +194,6 @@ describe('session IPC request parsing', () => {
     expect(allocateDialogueWorkspace).not.toHaveBeenCalled();
   });
 
-  // Plugin ACP engines (docs/plans/acp-plugin-bridge.md): a task names its harness. It runs here,
-  // on another computer of the same account, or on a direct provider share; never in an SSH
-  // workspace or on an invalid peer target.
   it.each([
     { name: 'without a harness id', body: {}, error: 'providerId acp-plugin' },
     { name: 'with a catalog provider', body: { providerId: 'anthropic' }, error: 'providerId acp-plugin' },
@@ -221,6 +215,46 @@ describe('session IPC request parsing', () => {
     })).toMatchObject({ agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', model: 'deepseek-v4-pro' });
   });
 
+  it.each([
+    { remoteHostId: 'psb:session-1', workingDir: '/psb-remote/saga2' },
+    { remoteHostId: 'mcpr:instance-1', workingDir: '/workspace/saga2' },
+  ])('accepts local and remote/shared plugin engine tasks targeting $remoteHostId while rejecting malformed prefixes and built-ins', ({ remoteHostId, workingDir }) => {
+    expect(readCreateSessionOpts({
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir,
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      remoteHostId,
+    })).toMatchObject({ agentKind: 'acp', remoteHostId });
+
+    expect(readCreateSessionOpts({
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir,
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      remoteHostId,
+      agentDeviceId: 'share:agy-1',
+    })).toMatchObject({ agentKind: 'acp', remoteHostId, agentDeviceId: 'share:agy-1' });
+
+    expect(() => readCreateSessionOpts({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      workingDir,
+      remoteHostId,
+      agentDeviceId: 'device-1',
+    })).toThrow('agentDeviceId cannot be combined with remoteHostId');
+  });
+
+  it.each(['psb:', 'mcpr:'])('rejects malformed tunnel remoteHostId %s for plugin engines', (remoteHostId) => {
+    expect(() => readCreateSessionOpts({
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir: '/psb-remote/saga2',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      remoteHostId,
+    })).toThrow('SSH workspaces');
+  });
+
   it('adds a default stderr logger without replacing caller-provided hook', () => {
     const warn = vi.fn();
     const opts = withCreateSessionStderr(
@@ -235,7 +269,7 @@ describe('session IPC request parsing', () => {
     (opts.vendorOptions?.onStderrLine as (line: string) => void)(' failed ');
     (opts.vendorOptions?.onStderrLine as (line: string) => void)('   ');
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith('claude-code', ' failed ');
+    expect(warn).toHaveBeenCalledWith('claude-code', 'Received 8 bytes on stderr');
 
     const customHook = vi.fn();
     const withCustomHook = withCreateSessionStderr(
@@ -249,5 +283,28 @@ describe('session IPC request parsing', () => {
     );
 
     expect(withCustomHook.vendorOptions?.onStderrLine).toBe(customHook);
+  });
+
+  it('expands leading tilde workingDir for local sessions and preserves it for SSH sessions', () => {
+    const localOpts = readCreateSessionOpts(
+      {
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        workingDir: '~/.dotfiles',
+      },
+      { homeDir: '/Users/alice' },
+    );
+    expect(localOpts.workingDir).toBe(path.resolve('/Users/alice', '.dotfiles'));
+
+    const sshOpts = readCreateSessionOpts(
+      {
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        workingDir: '~/.dotfiles',
+        remoteHostId: 'ssh-box',
+      },
+      { homeDir: '/Users/alice' },
+    );
+    expect(sshOpts.workingDir).toBe('~/.dotfiles');
   });
 });

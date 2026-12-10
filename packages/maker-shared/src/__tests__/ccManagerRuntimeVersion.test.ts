@@ -8,7 +8,6 @@ import {
   readProjectedCcMgrRuntimeVersions,
 } from '../ccManagerRuntimeVersion.js';
 
-/** 现场原文（2026-09-28 实机日志：main-2026-09-28.log 的 LAZY_CREATE_FAILED message）。 */
 const INCIDENT =
   '[INVALID_BUNDLE_VERSION] client bundle 0.0.10 does not match server bundle 0.0.9';
 
@@ -60,7 +59,6 @@ describe('cc-mgr 运行时版本不匹配的线协议', () => {
       'lazy create failed',
       'remote SSH host "mcpr:x" not found in pool — connect it first under Settings → Remote',
       '[INVALID_PROTOCOL_VERSION] client protocol 6 is not supported',
-      // 形状像但版本号非法（超长 / 含空格）→ 不认，避免把自由文本当版本渲染。
       'client bundle 0.0.10; rm -rf / does not match server bundle 0.0.9',
     ]) {
       expect(isCcMgrRuntimeVersionMismatchError(other)).toBe(false);

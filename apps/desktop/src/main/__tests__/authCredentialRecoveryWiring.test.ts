@@ -57,7 +57,7 @@ describe('production credential recovery wiring', () => {
       /const authCredentialRecovery = createAuthCredentialRecovery\(\{([\s\S]*?)\n\}\);/,
     )?.[1];
     expect(wiring).toBeDefined();
-    expect(wiring).toContain("enabled: process.platform === 'darwin' && app.isPackaged");
+    expect(wiring).toContain("enabled: (process.platform === 'darwin' || process.platform === 'win32') && app.isPackaged");
     expect(wiring).toContain('authManager.needsCredentialProcessRecovery()');
     expect(wiring).not.toContain('safeStorage');
     expect(wiring).toContain('authManager.isAuthFlowBusy()');
@@ -130,6 +130,44 @@ describe('production credential recovery wiring', () => {
       }
     },
   );
+
+  it('handles a rejected cold-start completion without rejecting startup IPC', async () => {
+    const start = bootstrap.indexOf("ipcMain.handle('auth:initialize',");
+    const end = bootstrap.indexOf("ipcMain.handle('auth:get-login-state',", start);
+    const compiled = transpileModule(bootstrap.slice(start, end), {
+      compilerOptions: { target: ScriptTarget.ES2022 },
+    }).outputText;
+    let handler!: () => Promise<unknown>;
+    const outcome = { isAuthenticated: false };
+    const pendingCompletion = Promise.reject(new Error('cold-start owner failed'));
+    const deps = {
+      hostClientMode: false,
+      syncHostMirrorOwner: null,
+      companyReporting: null,
+      ipcMain: {
+        handle: (_channel: string, callback: typeof handler) => {
+          handler = callback;
+        },
+      },
+      authManager: {
+        initialize: (options: { onColdStartPending?: (completion: Promise<unknown>) => void }) => {
+          options.onColdStartPending?.(pendingCompletion);
+          return Promise.resolve(outcome);
+        },
+        requestStableOwnerPostCommit: vi.fn(),
+        getAuthState: () => outcome,
+      },
+      authCredentialRecovery: { request: vi.fn() },
+      app: { isPackaged: true },
+      isCindyVersionLaunchPending: vi.fn(() => false),
+      recordDesktopDevAuthStartupResult: vi.fn(),
+      noteAuthColdStartState: vi.fn(),
+    };
+    new Function(...Object.keys(deps), compiled)(...Object.values(deps));
+    await expect(handler()).resolves.toBe(outcome);
+    expect(deps.noteAuthColdStartState).toHaveBeenCalledExactlyOnceWith(outcome, pendingCompletion);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  });
 
   it('requests recovery after resume, and removes screen listeners on quit', () => {
     expect(bootstrap).toMatch(

@@ -1,18 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：真实渲染 `DeviceSwitcherPill`（创建页位置渠道菜单），断言「远程工作区」
- *   作为与「本机 / MCPR远程 / 设备…」并列的渠道出现、可被选中，且选中态反映在 pill 文案上；
- *   同时锁住上游的设备排序（在线优先 + 最近使用倒序）。
- * - Bug／规则依据：产品口径 2026-11-25（远程工作区是位置渠道，不再自绘目标头）。
- * - 现有覆盖缺口：草稿页路由不可挂载；设备 pill 的渠道行是用户进入远程工作区（并看到工作区
- *   下拉）的唯一入口，缺这一行整个功能在界面上不可达。
- * - 最小失败输入：若渠道行没接上 `onPsbRemoteSelect`，点它只会关闭菜单而不切换渠道，
- *   项目胶囊仍列本机项目 —— 用户无法进入远程工作区。
- * - tier：unit（jsdom + 受控 Popover，无网络/进程）。
- */
-
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,7 +12,6 @@ afterEach(() => {
   cleanup();
 });
 
-// 预期文本按 DeviceRow 的 textContent（name + hint）拼接。
 const CHANNEL_ROWS = [
   'ccAgent.sidebar.machineSwitcher.localMachinenewChat.deviceSwitcher.localHint',
   'remoteWorkspace.sidebar.titleremoteWorkspace.picker.channelHint',
@@ -87,15 +73,12 @@ describe('DeviceSwitcherPill remote-workspace channel', () => {
 
   it('shows the channel as the current location when selected', () => {
     renderPill({ psbSelected: true });
-    // pill 文案从「本机」切换成渠道名（aria-label 同时带上当前值）。
     expect(screen.getByTestId('create-agent-device-pill').getAttribute('aria-label')).toContain(
       'remoteWorkspace.sidebar.title',
     );
   });
 
   it('exposes the position channels as a single-choice radiogroup with a checked option', () => {
-    // 位置是互斥单选：读屏需要「一组里当前选的是哪一项」，而不是一串独立按钮。
-    // 最小失败输入：行上没有 role/aria-checked 时，用户（读屏）无法知道当前跑在哪台设备上。
     renderPill({
       devices: [{ deviceId: 'device-a', name: 'Device A', platform: null, online: true }],
       value: 'device-a',
@@ -135,9 +118,9 @@ describe('DeviceSwitcherPill', () => {
       <DeviceSwitcherPill
         devices={PEERS}
         lastUsedAtByDeviceId={{
-          'dev-3': 9000, // offline but recently used → top of offline group, never above online
-          'dev-5': 5000, // online & most recently used → first peer
-          'dev-4': 2000, // online & older → second peer
+          'dev-3': 9000,
+          'dev-5': 5000,
+          'dev-4': 2000,
         }}
         value={null}
         onChange={vi.fn()}
@@ -155,7 +138,6 @@ describe('DeviceSwitcherPill', () => {
       'cindy-dash-us-desktop-99be44newChat.deviceSwitcher.offlineHint',
       'dashflownewChat.deviceSwitcher.offlineHint',
     ]);
-    // 两个渠道行 + 两台在线设备可点；三台离线设备禁用。
     expect((options[0] as HTMLButtonElement).disabled).toBe(false);
     expect((options[1] as HTMLButtonElement).disabled).toBe(false);
     expect((options[2] as HTMLButtonElement).disabled).toBe(false);

@@ -1,4 +1,3 @@
-/** Host-owned risk classification for project-scoped MCPRouter calls. */
 export type MekaToolRisk = 'unknown' | 'low' | 'medium' | 'high';
 
 const HIGH_RISK_ACTIONS = new Set([

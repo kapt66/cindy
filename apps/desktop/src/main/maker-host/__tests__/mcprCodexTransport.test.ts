@@ -148,19 +148,6 @@ describe('createMcprCodexTransport', () => {
     await expect(transport.writeLine('{}')).rejects.toThrow('after close');
   });
 
-  // 测试价值（engineering-conventions §3.2）
-  // - 生产入口与可观察结果：`createMcprCodexTransport({ mekaScope })`；被 scope 拒绝的行
-  //   必须 reject 且字节流一个字节都不写；credential lease abort 时 onClose 恰好一次并进入
-  //   终态，之后 writeLine 全失败。
-  // - Bug／规则依据：`docs/dev-rules/remote-model-route.md` §3.3/§7.2 —— PSB Meka 的
-  //   租约/模型/会话变化后必须 fail-closed，不能继续往已经失效的 tunnel 写请求。
-  // - 现有覆盖缺口：本文件只覆盖 spawn header、UTF-8 分片、bootstrap 失败与主动 close；
-  //   transport 内的 mekaScope 接线（每次 writeLine 前的 assertWrite、abort→fireClose）无断言，
-  //   删掉这些分支不会变红。
-  // - 最小失败输入：assertWrite 对目标行抛错；AbortSignal abort。旧实现会照常写字节且不关流。
-  // - tier：unit（进程内 fake ExecStreamHandle，不建真实隧道）。
-  // - 实测耗时：`pnpm exec vitest run src/main/maker-host/__tests__/mcprCodexTransport.test.ts`
-  //   → 6 tests 全过，Duration 3.15s（tests 377ms），未做任何真实等待。
   it('re-checks the Meka scope before every wire write and sends nothing when it rejects', async () => {
     const stream = fakeStream();
     const assertWrite = vi.fn((line?: string) => {
@@ -175,14 +162,12 @@ describe('createMcprCodexTransport', () => {
       openStream: async () => stream,
       mekaScope: { signal: new AbortController().signal, assertWrite },
     });
-    await vi.waitFor(() => expect(stream.written).toHaveLength(1)); // spawn header only
+    await vi.waitFor(() => expect(stream.written).toHaveLength(1));
 
     await expect(transport.writeLine('{"id":2,"method":"thread/start"}')).rejects.toThrow(
       '[REMOTE_PROVIDER_UPDATING]',
     );
-    // assertWrite 在 stream.write 之前：被拒的行不能漏到 tunnel 上。
     expect(stream.written).toHaveLength(1);
-    // 其它行仍可写 —— scope 是逐行判定的，一次拒绝不等于关闭 transport。
     await transport.writeLine('{"id":3,"method":"initialize"}');
     expect(stream.written).toHaveLength(2);
     expect(stream.written[1]).toBe('{"id":3,"method":"initialize"}\n');
@@ -204,7 +189,6 @@ describe('createMcprCodexTransport', () => {
 
     controller.abort();
     expect(closeReasons).toEqual(['Meka model connection changed']);
-    // abort 已进入终态：显式 close 不再重复通知订阅者（close 幂等）。
     await transport.close();
     expect(closeReasons).toHaveLength(1);
     await expect(transport.writeLine('{}')).rejects.toThrow('after close');
@@ -260,12 +244,9 @@ describe('createMcprCodexTransport', () => {
     transport.onClose((info) => reasons.push(info.reason));
     await vi.waitFor(() => expect(reasons).toHaveLength(1));
     expect(reasons[0]).toContain('REMOTE_CODEX_OAUTH_EGRESS_UNAVAILABLE');
-    // No codex-appserver tunnel is opened when egress negotiation fails.
     expect(openStream).not.toHaveBeenCalled();
   });
 
-  // F1/B2, unit: the prior startup and parent-close cases missed the reverse signal.
-  // An egress-only disconnect on an open transport must invalidate the old endpoint and reject writes.
   it('closes an open transport when its egress disconnects independently', async () => {
     const stream = fakeStream();
     const egressCloseHandlers = new Set<(reason: string) => void>();
@@ -298,7 +279,6 @@ describe('createMcprCodexTransport', () => {
     expect(stream.written).toHaveLength(2);
   });
 
-  // R1 P2, unit: an open in flight can still return a live stream after egress is gone.
   it('kills a late app-server stream after egress closes during bootstrap', async () => {
     const stream = fakeStream();
     const opening = Promise.withResolvers<FakeStream>();
@@ -328,7 +308,6 @@ describe('createMcprCodexTransport', () => {
     expect(openStream).toHaveBeenCalledOnce();
   });
 
-  // R4 unit: a delayed app-server open must never receive another control generation's token.
   it('kills a data stream if its control channel changes before the spawn frame', async () => {
     const stream = fakeStream();
     const opening = Promise.withResolvers<FakeStream>();

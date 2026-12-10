@@ -1,19 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：`createMekaWorkerTargetResolver` 是 `maker:session:enable-orca` /
- *   `maker:worker:create` / MCP `create_worker` 共用的 Host 侧 Worker 目标唯一裁决点，结果决定
- *   Worker 在哪个 transport、哪个目录启动，以及失败时返回给调用方的 IPC 错误码与文案。
- * - Bug／规则依据：Meka 项目绑定远程 MCPR 实例后开启协同，首个 Worker 没有显式目标时按本地
- *   P4 校验并报 `INVALID_PARAMS`（远程 Lead 的 `mcpr:` 身份没有传给 worker target）。规则见
- *   docs/dev-rules/orca-team-architecture.md「MCPRouter（`mcpr:`）远端 Worker」与
- *   docs/dev-rules/meka-whitelist-verification.md WL-4.2.1。
- * - 现有覆盖缺口：原用例只覆盖显式 `requestedRemoteHostId`，没有覆盖远程 MCPR Lead 的继承、
- *   非 MCPR 远端身份的明确拒绝，以及绑定/可用性失败不得回退本地 P4。
- * - 最小失败输入：`lead.remoteHostId='mcpr:instance-1'` 且不带 `requestedRemoteHostId`；旧实现
- *   直接进 P4 分支，对远端目标目录报 `Meka local Workers must use ...`。
- * - tier：unit（纯依赖注入，无 fs / 网络）。
- * - 实测耗时：单文件 vitest 内部 0.76s / 命令行墙钟约 1.9s。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -36,7 +20,6 @@ const mekaLead = {
   remoteHostId: null,
 };
 
-/** 远程 MCPR Lead：Worker 目标应继承同一绑定实例，而不是回退本地 P4。 */
 const remoteMcprLead = {
   ...mekaLead,
   workingDir: '/workspace/project',
@@ -419,8 +402,6 @@ describe('Meka Worker target resolver', () => {
   });
 
   it('inherits a remote MCPR Lead host when no explicit Worker target is requested', async () => {
-    // 首个 Worker 弹窗仍会带 Meka 目标目录提示；远端目标必须用注册表解析结果，不采信提示，
-    // 也不能因为提示不是 P4 目录就退回本地校验。
     await expect(
       createResolver()({
         lead: remoteMcprLead,
@@ -481,8 +462,6 @@ describe('Meka Worker target resolver', () => {
       remoteHostId: 'mcpr:instance-1',
     });
 
-    // Pi 与 Claude/Codex 在 `mcpr:` 上走同一条已实现的远端 transport
-    // (`pi-mcpr-remote.ts` 的 mode=pi/mode=exec)，入口不再单独拒绝 pi。
     await expect(
       resolve({
         lead: { ...mekaLead, agentKind: 'pi', model: 'deepseek/deepseek-v4.1-flash', providerId: 'xd' },
@@ -515,7 +494,6 @@ describe('Meka Worker target resolver', () => {
   });
 
   it('rejects a non-MCPRouter remote host instead of treating it as local', async () => {
-    // 远程 MCPR Lead 的继承目标若是 SSH host，不得回退本机 P4（即使请求目录就是 P4 root）。
     const sshLead = { ...mekaLead, workingDir: '/srv/repo', remoteHostId: 'build-box-1' };
     const inherited = await createResolver()({
       lead: sshLead,
@@ -525,7 +503,6 @@ describe('Meka Worker target resolver', () => {
     expect(inherited).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
     expect((inherited as { message: string }).message).toContain('MCPRouter');
 
-    // 显式传入 PSB 远端身份同样明确失败，不能被当成「未知字符串 = 本机」。
     const explicitPsb = await createResolver()({
       lead: mekaLead,
       agent: 'claude-code',

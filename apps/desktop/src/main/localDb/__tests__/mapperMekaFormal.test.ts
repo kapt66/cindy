@@ -7,9 +7,6 @@ import {
   sessionToCamel,
 } from '../mapper';
 
-// 2026-11-20 起新会话不再写 `workspace_kind='meka'`：显式 Meka 创建的绑定列照写，行是普通
-// kind（有项目目录 → project，兜底目录 → dialogue）。规则见
-// docs/dev-rules/meka-assistant-session-binding.md §1/§5。
 describe('Meka session mapper', () => {
   it('freezes the project, role and provider-neutral formal requirement on create', () => {
     const content = { title: 'Fix login', description: 'Windows fails' };
@@ -59,7 +56,6 @@ describe('Meka session mapper', () => {
 
   it('derives the formal workflow only from a complete binding', () => {
     const formal = { type: 'jira', link: 'https://example.atlassian.net/browse/APP-7', ref: 'APP-7', content: null };
-    // 旧 kind 但没有绑定：身份不再是 'meka'，正式流程快照不得凭空派生。
     expect(sessionCreateToRow('legacy', {
       workspaceKind: 'meka',
       isFormal: true,

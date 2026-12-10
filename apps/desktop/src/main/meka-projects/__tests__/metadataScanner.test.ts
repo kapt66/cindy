@@ -10,7 +10,6 @@ const fileBrowser = vi.hoisted(() => ({
 
 vi.mock('@cindy/file-browser-core', () => fileBrowser);
 
-/** 别名漂移告警的取证窗口：每个漂移的 `CLAUDE.md` 都必须在这里留下**恰好一条** warn。 */
 const logging = vi.hoisted(() => ({ warnings: [] as Array<{ message: string; meta?: unknown }> }));
 
 vi.mock('../../logger.js', () => ({
@@ -145,11 +144,6 @@ describe('inferMekaSubProjectPath', () => {
   });
 });
 
-/**
- * `agents-md` / `rule` items are delivered to the runtime as address + bounded description
- * references (`MekaProjectReference`), so the description has to be produced deterministically at
- * scan time. `skill` / `mcp` keep their pre-existing `describe()` behavior untouched.
- */
 describe('Meka project reference descriptions', () => {
   const primaryRoot = path.resolve('meka-description-root');
 
@@ -250,8 +244,6 @@ describe('Meka project reference descriptions', () => {
     const item = await discoverSingle('AGENTS.md', content);
 
     expect(item.description).toBe('有描述');
-    // The description is derived metadata, not content: folding it into the fingerprint would
-    // make the runtime reference list unstable whenever prose changes.
     expect(item.contentFingerprint).toBe(
       createHash('sha256').update(content, 'utf8').digest('hex'),
     );
@@ -275,8 +267,6 @@ describe('Meka project reference descriptions', () => {
       description: '远程技能说明',
     });
 
-    // Without frontmatter the skill keeps its directory-derived name, and the agents-md/rule
-    // description probe (heading / first paragraph) must NOT be applied to it.
     const withoutFrontmatter = await discoverSingle(
       'skills/writer/SKILL.md',
       '# 写作技能标题\n\n正文首段。\n',
@@ -286,24 +276,14 @@ describe('Meka project reference descriptions', () => {
   });
 });
 
-/**
- * 扫描期的 `CLAUDE.md` / `AGENTS.md` 别名漂移**检测**：这是「内容副本已经落后」唯一能被看见的
- * 地方（真实事故见 `docs/product-rules/meka-project-metadata-governance.md` §6）。检测只告警、
- * 不改任何 manifest 字段 —— 用例同时钉住「两者都没被改写」这件事。
- */
 describe('Meka project CLAUDE.md alias drift', () => {
   const primaryRoot = path.resolve('meka-alias-root');
 
-  /**
-   * 复用扫描器的 `listAllFiles` / `readFile` mock：`files` 决定同目录是否存在 `AGENTS.md`。
-   * 没有提供正文的路径按真实 `readFile` 的口径抛错（扫描不该靠读不到的文件继续）。
-   */
   async function discoverFiles(
     files: readonly string[],
     contents: Readonly<Record<string, string>>,
   ): Promise<Awaited<ReturnType<typeof discoverLocalMekaProjectMetadata>>> {
     logging.warnings.length = 0;
-    // 读盘次数按**本次**扫描计账：spy 在文件里是共享的，不清就只剩累计值。
     fileBrowser.readFile.mockClear();
     fileBrowser.listAllFiles.mockResolvedValue({ files: [...files] });
     fileBrowser.readFile.mockImplementation(async (_root: string, sourcePath: string) => {
@@ -372,14 +352,10 @@ describe('Meka project CLAUDE.md alias drift', () => {
       claudeBytes: Buffer.byteLength(claude, 'utf8'),
       agentsBytes: Buffer.byteLength(agents, 'utf8'),
     });
-    // 大小必须来自各自的实际正文，否则告警会把读者引向错误的方向感（谁落后）。
     expect(Buffer.byteLength(agents, 'utf8')).not.toBe(Buffer.byteLength(claude, 'utf8'));
 
-    // 两个候选项各读一次：别名检测复用扫描期已读到的正文，没有为比对再读一遍盘。
     expect(fileBrowser.readFile).toHaveBeenCalledTimes(2);
 
-    // 只检测：两侧条目照旧携带**自己**的指纹与描述。把副本改成权威副本的指纹，等于让
-    // 运行期再也看不出这一条是另一份文件。
     const alias = discovered.find((item) => item.sourcePath === 'design/CLAUDE.md')!;
     const authority = discovered.find((item) => item.sourcePath === 'design/AGENTS.md')!;
     expect(alias.contentFingerprint).toBe(createHash('sha256').update(claude, 'utf8').digest('hex'));
@@ -390,7 +366,6 @@ describe('Meka project CLAUDE.md alias drift', () => {
   });
 
   it('still warns when the include line carries extra content', async () => {
-    // 「几乎是指针」= 内容副本：多写一句说明就不再等价，之后必然各自漂移。
     await discoverFiles(['AGENTS.md', 'CLAUDE.md'], {
       'AGENTS.md': '# 项目规则\n',
       'CLAUDE.md': '@AGENTS.md\n\n补充说明。\n',
@@ -400,14 +375,12 @@ describe('Meka project CLAUDE.md alias drift', () => {
   });
 
   it('never compares against an AGENTS.md outside the same directory', async () => {
-    // 根目录有 AGENTS.md、子目录的 CLAUDE.md 与它不同：不同目录不是别名关系。
     await discoverFiles(['AGENTS.md', 'design/CLAUDE.md'], {
       'AGENTS.md': '# 根规则\n',
       'design/CLAUDE.md': '# 设计规则\n\n完全不同的正文。\n',
     });
     expect(logging.warnings).toHaveLength(0);
 
-    // 同目录没有 AGENTS.md 时，CLAUDE.md 是合法独立条目。
     await discoverFiles(['solo/CLAUDE.md', 'solo/SKILL.md'], {
       'solo/CLAUDE.md': '# 独立规则\n',
       'solo/SKILL.md': '# 技能\n',
@@ -416,14 +389,12 @@ describe('Meka project CLAUDE.md alias drift', () => {
   });
 
   it('never triggers on an agents-md item whose basename is not exactly CLAUDE.md', async () => {
-    // AGENTS.md 自己永不充当被检查的别名侧，即使同目录另有内容不同的规则文件。
     await discoverFiles(['AGENTS.md', 'rules.md'], {
       'AGENTS.md': '# 规则正本\n',
       'rules.md': '# 规则副本\n',
     });
     expect(logging.warnings).toHaveLength(0);
 
-    // 大小写不同的 `claude.md` 根本不是被发现清单里的条目（也不该为它读盘）。
     const discovered = await discoverFiles(['AGENTS.md', 'claude.md'], {
       'AGENTS.md': '# 规则正本\n',
       'claude.md': '# 另一份副本\n',

@@ -14,13 +14,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 
-/**
- * Add-plugin menu shared by local and remote catalogs.
- *
- * [MEKA] `meka` 只切换「新建」文案（Meka 渠道引导语），`onInstallDevelopment` 只多出
- * 「装入开发目录」一项；两者都缺省关闭，上游面（含远端目录）行为不变。这样 Meka 与上游
- * 共用同一个菜单实现，不再各维护一份。
- */
 export function PluginCatalogPublishButton({
   onClick,
   unreadTone,
@@ -78,9 +71,7 @@ export function GhostPluginActions({
   onAddMarketplace?: () => void;
   disabled?: boolean;
   installTarget?: string;
-  /** [MEKA] Meka 渠道面：沿用 Meka 的「用 Cindy 创建」文案。 */
   meka?: boolean;
-  /** [MEKA] 开发目录装入入口（只在本机 Meka 面提供）。 */
   onInstallDevelopment?: () => void;
 }) {
   const { t } = useTranslation();

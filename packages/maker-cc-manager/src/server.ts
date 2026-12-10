@@ -1,22 +1,3 @@
-/**
- * Manager server skeleton — Phase 1 only does protocol handshake + UNKNOWN_METHOD
- * for everything else. Phase 2 wires SDK Query dispatch on top of this.
- *
- * Lifecycle:
- *   const server = new ManagerServer({ socketPath: '...' });
- *   await server.start();
- *   ...
- *   await server.stop();
- *
- * Single-process daemon; multiple clients can connect to the same socket
- * (e.g. one for query/start, another for session/list). Each connection
- * is independent — no shared session affinity at the connection level.
- *
- * Phase 1 limitation: dispatch table is mostly empty (only PROTOCOL_HELLO
- * is real). All other methods return UNKNOWN_METHOD error. Phase 2 fills in
- * QUERY_START / QUERY_SEND / etc.
- */
-
 import * as net from "node:net";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -39,13 +20,9 @@ import {
 } from "./protocol.js";
 
 export interface ManagerServerOptions {
-  /** Absolute path to the unix socket. Parent dir is created if missing. */
   socketPath: string;
-  /** Manager build / git SHA, returned in hello result. */
   managerVersion?: string;
-  /** Remote Codex loopback capability bridge advertised during v3 hello. */
   capabilityMcp?: { url: string; token: string };
-  /** Optional logger. Defaults to console. */
   logger?: ManagerLogger;
 }
 
@@ -66,18 +43,11 @@ const defaultLogger: ManagerLogger = {
 export interface ClientCtx {
   socket: net.Socket;
   decoder: NDJSONDecoder;
-  /** Set true after a successful PROTOCOL_HELLO. */
   initialized: boolean;
-  /** Protocol version negotiated by protocol/hello. */
   protocolVersion?: number;
-  /** Optional client identifier from hello — for log correlation. */
   clientId?: string;
 }
 
-/**
- * Handler signature. Must return either a result payload (any JSON-serializable
- * value) or throw with .code matching RpcErrorCode for typed error responses.
- */
 export type MethodHandler = (
   params: unknown,
   ctx: ClientCtx,
@@ -115,16 +85,10 @@ export class ManagerServer {
     this.registerBuiltinHandlers();
   }
 
-  /** Register or override a method handler. Used by Phase 2+ to plug in SDK dispatch. */
   setHandler(method: string, handler: MethodHandler): void {
     this.handlers.set(method, handler);
   }
 
-  /**
-   * Send a request FROM server TO client and await the client's response.
-   * Uses negative IDs to avoid collision with client→server request IDs.
-   * Rejects on timeout or if the client disconnects before responding.
-   */
   async sendRequest<R = unknown>(
     ctx: ClientCtx,
     method: string,
@@ -164,11 +128,8 @@ export class ManagerServer {
 
   async start(): Promise<void> {
     if (this.started) return;
-    // Windows named pipes (\\.\pipe\xxx) are kernel objects — no parent dir to mkdir,
-    // no file to rm. Only do filesystem prep for true unix sockets.
     if (!isWindowsNamedPipe(this.socketPath)) {
       await fs.mkdir(path.dirname(this.socketPath), { recursive: true });
-      // Clean stale socket if any (typical Unix pattern — server's prior crash leaves the file).
       await fs.rm(this.socketPath, { force: true });
     }
     await new Promise<void>((resolve, reject) => {
@@ -188,7 +149,6 @@ export class ManagerServer {
     this.logger.info("manager started", { socketPath: this.socketPath });
   }
 
-  /** Register a listener called when a client socket closes. */
   onClientClose(listener: (ctx: ClientCtx) => void): void {
     this.clientCloseListeners.push(listener);
   }
@@ -199,7 +159,6 @@ export class ManagerServer {
       try {
         ctx.socket.destroy();
       } catch {
-        /* ignore */
       }
     }
     this.clients.clear();
@@ -283,7 +242,6 @@ export class ManagerServer {
         try {
           listener(ctx);
         } catch {
-          /* */
         }
       }
       this.logger.debug("client disconnected", {
@@ -301,7 +259,6 @@ export class ManagerServer {
       return;
     }
     if (!isRpcRequest(msg)) {
-      // Notifications from client — ignored for now.
       return;
     }
     const request = msg as RpcRequest;
@@ -417,10 +374,6 @@ function isValidErrorCode(code: string): code is RpcErrorCode {
   return ERROR_CODES.has(code as RpcErrorCode);
 }
 
-/**
- * Windows named pipes use \\.\pipe\<name> or \\?\pipe\<name> — kernel objects,
- * not filesystem paths. Detect to skip mkdir/rm.
- */
 function isWindowsNamedPipe(p: string): boolean {
   return /^\\\\[.?]\\pipe\\/.test(p);
 }

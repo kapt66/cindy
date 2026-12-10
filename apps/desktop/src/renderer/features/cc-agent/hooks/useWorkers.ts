@@ -14,8 +14,6 @@ import {
   type WorkersRefreshResult,
 } from './workerProjectionStore';
 
-// 单一事实源在 workerProjectionStore：本模块只再导出，避免出现第二份 WorkerInfo
-// （Meka 侧额外需要的 workingDir / remoteHostId 已并入那份定义）。
 export type {
   WorkerCreationRefreshResult,
   WorkerInfo,
@@ -131,8 +129,6 @@ async function refreshWorkersSnapshot(leadSessionId: string): Promise<WorkersRef
     })
     .then(async (result): Promise<WorkersRefreshResult> => {
       if (result) return result;
-      // 本请求已被同 Lead 的更新请求 supersede。等待当前最新请求收敛后返回其明确
-      // 结果，让调用方不会把 stale 完成误当成“最新列表确认不含目标 worker”。
       const latest = latestWorkersRequest.get(leadSessionId);
       if (latest && latest !== request) return latest;
       return (
@@ -165,7 +161,6 @@ async function refreshSettingsSnapshot(leadSessionId: string): Promise<void> {
     if (typeof s.workerHardLimit === 'number') patch.hardLimit = s.workerHardLimit;
     if (Object.keys(patch).length > 0) writeCachedSnapshot(leadSessionId, patch);
   } catch {
-    // 设置读取失败沿用缓存 / 默认限额，不影响 worker 主视图。
   }
 }
 

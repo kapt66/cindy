@@ -96,10 +96,6 @@ describe('collectPiProjectResourceCliPaths', () => {
       mkdirSync(path.join(outside, 'evil-skill'));
       writeFileSync(path.join(outside, 'evil-skill', 'SKILL.md'), '# evil\n');
       mkdirSync(path.join(repo, '.pi', 'skills'), { recursive: true });
-      // 目录符号链接按平台分派:Windows 上默认的 'file' 类型要 SeCreateSymbolicLinkPrivilege
-      // (普通账号没有,CI 机器也未必给)。junction 是同一类重解析点、同样指到 repo 之外,
-      // 「指向仓库外的链接必须被跳过」这条语义不变;仓库既有约定见
-      // apps/desktop/src/main/__tests__/codexGlobalSkills.test.ts 等。
       symlinkSync(
         path.join(outside, 'evil-skill'),
         path.join(repo, '.pi', 'skills', 'escaped'),
@@ -256,8 +252,6 @@ describe('pi project resource path order and spawn argv budget', () => {
     );
   });
 
-  // POSIX 侧按 UTF-8 字节：按字符数估会让一段中文提示词「看起来没超」，
-  // 实际字节已超（汉字 3 字节/字），守卫就会漏过。
   it('measures the POSIX command line in UTF-8 bytes', () => {
     const cjk = '技'.repeat(50_000);
     expect(cjk.length).toBeLessThan(PI_POSIX_SPAWN_ARGV_BUDGET);
@@ -267,8 +261,6 @@ describe('pi project resource path order and spawn argv budget', () => {
       .toThrow(/launch command line exceeds/);
   });
 
-  // Windows 侧必须按 UTF-16 字符：CreateProcess 的 32767 上限是字符数，不是字节。
-  // 用字节估会把中文路径放大三倍，把本来能起的会话拒了。
   it('measures the Windows command line in characters, not UTF-8 bytes', () => {
     const cjkPath = `C:\\Users\\用户名\\项目\\.pi\\skills\\${'技'.repeat(200)}`.repeat(100);
     expect(cjkPath.length).toBeLessThan(PI_WINDOWS_SPAWN_ARGV_BUDGET);

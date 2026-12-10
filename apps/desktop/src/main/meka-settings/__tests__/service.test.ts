@@ -6,18 +6,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { createMekaP4SettingsService } from '../service';
 
-/**
- * Real, self-built P4 root fixture.
- *
- * `setP4RootPath` validates with `path.isAbsolute` plus a directory stat, i.e.
- * with the *host* platform semantics. A hard-coded literal such as `C:\P4` is
- * only absolute on Windows (on POSIX `\` is an ordinary character), so these
- * cases failed on the Linux CI runner before the root became a real directory
- * created here. The temp dir is also guaranteed not to exist beforehand, so the
- * suite can never pick up a developer's actual SAGA2 P4 checkout.
- */
 const p4Root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-meka-p4-settings-'));
-/** Mirrors a checked-out SAGA2 P4 root; `unrelated` proves unrelated dirs are ignored. */
 const P4_ROOT_SUBFOLDERS = ['saga2_design', 'saga2_unity', 'saga2_pm', 'unrelated'];
 for (const name of P4_ROOT_SUBFOLDERS) fs.mkdirSync(path.join(p4Root, name));
 
@@ -27,8 +16,6 @@ afterAll(() => {
 
 function createHarness(initial?: Record<string, unknown>) {
   const files = new Map<string, string>();
-  // The settings file is purely in-memory: every file operation is injected, so
-  // this path is never touched on disk.
   const configPath = path.join(
     os.tmpdir(),
     'cindy-meka-settings-user-data',
@@ -51,10 +38,6 @@ function createHarness(initial?: Record<string, unknown>) {
     unlink: vi.fn(async (filePath) => {
       files.delete(filePath);
     }),
-    // `statDirectory` and `readdir` deliberately use the production defaults:
-    // the fixture root is a real directory under the OS temp dir, so the
-    // "existing absolute directory" validation and the subfolder discovery stay
-    // under test instead of being stubbed into always-true.
   });
   return { service, files, configPath };
 }

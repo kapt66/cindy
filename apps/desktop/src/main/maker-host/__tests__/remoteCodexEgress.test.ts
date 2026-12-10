@@ -14,31 +14,6 @@ import {
 
 vi.mock('../../meka-settings/ipc.js', () => ({ getMekaRouterService: vi.fn() }));
 
-/**
- * Host-side egress contract for remote subscription OAuth.
- *
- * The important safety properties are asserted here against a **fake tunnel and a fake
- * upstream** (no real network, no real credential):
- *   - the subscription token stays in this process: it is sent to the pinned HTTPS
- *     upstream only, and never appears in any tunnel frame, audit event or log line;
- *   - the upstream origin/path/method are pinned; a redirect or a model switch is
- *     rejected instead of being forwarded;
- *   - streaming, ack window, cancellation, owner/session boundary and old-remote
- *     degradation behave as the contract in `shared/hostEgressProtocol.ts` says.
- *
- * 测试价值（engineering-conventions §3.2）
- * - 生产入口与可观察结果：`createRemoteCodexEgress` 的 `start()` / 帧处理；可观察结果是
- *   发往注入 `fetchImpl` 的 URL/header、回写隧道的帧、审计事件与日志。
- * - Bug／规则依据：§6.1 安全边界（token 不出 Host、固定上游、不跟 3xx、型号钉死、owner
- *   失效即中止）。删掉任一分支都会让对应断言变红：token 泄进帧 / 3xx 被跟随 / 远端切型号 /
- *   旧端无 ready 时静默继续。
- * - 覆盖缺口：不覆盖真实 WS（`openRemoteTunnel`）与真实 undici/系统代理；真实 ChatGPT
- *   2xx 需账号验收（§7.4 登记）。
- * - 最小失败输入：把 `authorization` 塞进隧道帧、把 redirect 设 follow、跳过 model 校验、
- *   ready 超时不报错。
- * - tier：unit（fake ExecStreamHandle + fake upstream，无真实网络/凭证）。
- */
-
 const HANDLE = '0123456789abcdef0123456789abcdef';
 const TOKEN = 'sk-subscription-token-must-never-leave-the-host';
 const ACCOUNT = 'account-fixture';
@@ -193,8 +168,6 @@ function harness(overrides: Partial<RemoteCodexEgressDeps> = {}): Harness {
 
 async function startReady(harnessed: Harness, egress = createRemoteCodexEgress(route(), harnessed.deps)): Promise<string> {
   const started = egress.start();
-  // The injected openStream resolves in the next microtask. Observe the actual wire
-  // open before sending ready, with either real or fake timers.
   await Promise.resolve();
   expect(harnessed.stream.frames()[0]).toMatchObject({ v: HOST_EGRESS_PROTOCOL_VERSION, t: 'open', handle: HANDLE });
   harnessed.stream.push({
@@ -236,8 +209,6 @@ function requestFrame(id: string, extra: Record<string, unknown> = {}): Record<s
 }
 
 describe('remote codex host egress', () => {
-  // R4-signal-final, unit: existing ready coverage injects an already open stream.
-  // Exercise the actual opener with a socket whose Upgrade never completes.
   it('terminates a pending host-egress Upgrade immediately when closed', async () => {
     const constructed = deferred<void>();
     const terminate = vi.fn();
@@ -271,8 +242,6 @@ describe('remote codex host egress', () => {
     await expect(started).rejects.toThrow('session ended during Upgrade');
   });
 
-  // R3-final P2-1 / unit: the bound catalog model remains the authorization
-  // identity, while the same valid request reaches ChatGPT with a native ID.
   it('strips the bound catalog prefix only after exact model validation', async () => {
     const h = harness();
     const model = `chatgpt/${MODEL}`;
@@ -404,7 +373,6 @@ describe('remote codex host egress', () => {
       fetchImpl: vi.fn(async (_url: string, init: RequestInit) => {
         abortSignal.resolve(init.signal!);
         return new Promise<Response>(() => {
-          // Never resolves: cancellation is what the test is about.
         });
       }) as unknown as typeof fetch,
     });
@@ -433,8 +401,6 @@ describe('remote codex host egress', () => {
     egress.close('test done');
   });
 
-  // F1/B5, unit: an upstream fetch still pending at either deadline must receive an
-  // abort as well as the peer receiving a single 504. Remote cancel covered neither timer.
   it.each([
     { deadline: 'first-byte', requestTimeoutMs: 180_000, elapsedMs: 120_000 },
     { deadline: 'total', requestTimeoutMs: 30_000, elapsedMs: 30_000 },
@@ -454,7 +420,6 @@ describe('remote codex host egress', () => {
       await startReady(h, egress);
       h.stream.push(requestFrame('1'));
       const signal = await abortSignal.promise;
-      // Keep the peer alive beyond its silence deadline so the first-byte timer owns the failure.
       const halfway = elapsedMs / 2;
       await vi.advanceTimersByTimeAsync(halfway);
       h.stream.push({ v: HOST_EGRESS_PROTOCOL_VERSION, t: 'pong' });
@@ -503,8 +468,6 @@ describe('remote codex host egress', () => {
     }
   });
 
-  // F1/B2, unit: prior startup coverage observed close before ready only. A peer
-  // that drops after ready must notify its dependent app-server exactly once.
   it('notifies close subscribers when a ready egress stream ends', async () => {
     const h = harness();
     const egress = createRemoteCodexEgress(route(), h.deps);
@@ -557,8 +520,6 @@ describe('remote codex host egress', () => {
     const egress = createRemoteCodexEgress(route(), h.deps);
     const started = egress.start();
     await waitFor(() => h.stream.frames().find(frame => frame.t === 'open'), 'open frame');
-    // No ready frame: an old remote simply closes / never answers. The host must
-    // surface a typed error, never fall back to the gateway identity.
     await expect(started).rejects.toThrow('[REMOTE_CODEX_OAUTH_EGRESS_UNAVAILABLE]');
   });
 });

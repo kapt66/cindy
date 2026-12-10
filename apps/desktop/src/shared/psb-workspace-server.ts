@@ -1,31 +1,3 @@
-/**
- * PSB「项目服务器管理」的跨进程契约（Cindy 侧）。
- *
- * ## 与 PSB 契约的关系
- *
- * 字段级正本在 PSB `packages/shared/src/remote-workspace-server.ts`（2026-12-03）：
- * `RemoteWorkspaceServerStatus` / `RemoteWorkspaceServerConfig` / 动作闭集与 HTTP 路由。
- * Cindy 不 import PSB 包（两个仓独立发布），这里只镜像**页面与 main 需要的那一份形状**，
- * 并做同一口径的强校验：未知形状返回 `null`，不把坏报文渲染成半张状态卡。
- *
- * ## 三层形状
- *
- * - **原始状态**（{@link PsbWorkspaceServerStatus}）：PSB 下发、页面只读；
- * - **请求/结果**（{@link PsbWorkspaceServerActionInput} / {@link PsbWorkspaceServerActionResult}）：
- *   renderer → main 的动作与 main → renderer 的受理/拒绝；
- * - **操作轮询**（{@link PsbWorkspaceServerOperation}）：长动作（构建/启停/配置）的进度与终态。
- *
- * `read*` 函数是**唯一**的解析入口：main 用它校验 PSB 响应与 IPC 入参，渲染层用它把旧 preload /
- * 旧 main 的缺省值归一化。所有文本都有上限；状态词是闭集，未知值不猜。
- */
-
-/* ============================== 1. 动作与状态闭集 ============================== */
-
-/**
- * renderer 能发起的服务器动作（**不含 `read`**：读状态走独立只读接口）。
- *
- * `workspace.server` B payload 另有 `read`，那是客户端内部动作；Cindy 不需要把它暴露成写按钮。
- */
 export const PSB_WORKSPACE_SERVER_ACTIONS = [
   'build',
   'start',
@@ -37,7 +9,6 @@ export const PSB_WORKSPACE_SERVER_ACTIONS = [
 
 export type PsbWorkspaceServerAction = (typeof PSB_WORKSPACE_SERVER_ACTIONS)[number];
 
-/** 服务器现场状态（与 PSB `REMOTE_WORKSPACE_SERVER_STATES` 同词）。 */
 export const PSB_WORKSPACE_SERVER_STATES = [
   'not-configured',
   'stopped',
@@ -64,12 +35,10 @@ export const PSB_WORKSPACE_SERVER_SERVICE_STATES = ['running', 'stopped', 'unkno
 
 export type PsbWorkspaceServerServiceState = (typeof PSB_WORKSPACE_SERVER_SERVICE_STATES)[number];
 
-/** Unity 实际生效的服务器地址模式（与 PSB `REMOTE_WORKSPACE_SERVER_UNITY_MODES` 同词）。 */
 export const PSB_WORKSPACE_SERVER_UNITY_MODES = ['local', 'intranet', 'custom'] as const;
 
 export type PsbWorkspaceServerUnityMode = (typeof PSB_WORKSPACE_SERVER_UNITY_MODES)[number];
 
-/** Unity 地址事实来源（与 PSB `REMOTE_WORKSPACE_SERVER_UNITY_SOURCES` 同词）。 */
 export const PSB_WORKSPACE_SERVER_UNITY_SOURCES = ['playerPrefs', 'config', 'default'] as const;
 
 export type PsbWorkspaceServerUnitySource = (typeof PSB_WORKSPACE_SERVER_UNITY_SOURCES)[number];
@@ -84,19 +53,13 @@ export const PSB_WORKSPACE_SERVER_LIMITS = Object.freeze({
   maxLogLineLength: 512,
   maxServices: 64,
   maxProgressEvents: 200,
-  /** PSB `REMOTE_OPERATION_LIMITS.maxOperationIdLength`（当前 64）；UUID 36 不触发。 */
   maxOperationIdLength: 64,
-  /** PSB `REMOTE_OPERATION_LIMITS.maxErrorMessageLength`（2026-12-04 对齐）。 */
   maxOperationErrorLength: 4_096,
-  /** PSB `REMOTE_OPERATION_LIMITS.maxProgressTextLength`；客户端自己还会 clamp 到 128。 */
   maxProgressStepLength: 256,
 });
 
-/** 与 PSB 同一条地址规则：Unity 与服务器在同一台远程机器上。 */
 const PSB_WORKSPACE_SERVER_ADDRESS_PATTERN =
   /^127\.0\.0\.1:([1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5])$/u;
-
-/* ============================== 2. 原始状态 ============================== */
 
 export interface PsbWorkspaceServerRedisConfig {
   readonly host: string;
@@ -111,13 +74,6 @@ export interface PsbWorkspaceServerConfig {
   readonly group: string;
 }
 
-/**
- * 写入配置时的形状。
- *
- * `group` 是**服务端派生**的（按工作区唯一，避免多个工作区共用 Redis 时 key 互相覆盖）；
- * 渲染层只展示、不编辑，新工作区还没有配置时这里为空。main 只在 group 非空时下发它，
- * 其余交给 PSB 按工作区派生——不要用空串冒充一个合法的 Redis 分组。
- */
 export interface PsbWorkspaceServerConfigInput {
   readonly agentPort: number;
   readonly redis: PsbWorkspaceServerRedisConfig;
@@ -154,13 +110,6 @@ export interface PsbWorkspaceServerRuntimeStatus {
   readonly services: readonly PsbWorkspaceServerServiceStatus[];
 }
 
-/**
- * Unity 工程里服务器地址的**实际生效值**。
- *
- * 0.1.169 起的 PSB 在 `value` 之外下发 `mode` / `source`，页面据此显示「本机 / 内网 / 自定义」
- * 与地址来自哪里，而不是只显示一个文件值；旧 PSB 响应可不带这两个键（可选字段），缺省时
- * 页面降级按 `value` 展示。
- */
 export interface PsbWorkspaceServerUnityStatus {
   readonly projectPath: string;
   readonly configPath: string;
@@ -180,14 +129,6 @@ export interface PsbWorkspaceServerStatus {
   readonly reasonZh: string | null;
 }
 
-/* ============================== 3. 请求 / 结果 ============================== */
-
-/**
- * renderer → main 的一条服务器动作。
- *
- * 必填字段与 PSB HTTP body 同一张表：`configure` 必须带 `config`，`set-unity-address` 必须带
- * `address`；其余动作带 `config`/`address` 是矛盾请求（main 在产生副作用前拒绝）。
- */
 export type PsbWorkspaceServerActionInput = {
   readonly workspaceId: string;
   readonly action: PsbWorkspaceServerAction;
@@ -197,33 +138,17 @@ export type PsbWorkspaceServerActionInput = {
   | { readonly config?: never; readonly address?: never }
 );
 
-/**
- * 读状态的结果。
- *
- * `unsupported` = 旧 PSB 没有这条路由（404/405/UNIMPLEMENTED），页面应把服务器分类降级成
- * 「此 PSB 版本不支持」；`unavailable` = 这次没读到（网络 / 协议 / 客户端离线），保留上次状态。
- */
 export type PsbWorkspaceServerStatusResult =
   | { readonly kind: 'ready'; readonly status: PsbWorkspaceServerStatus }
   | { readonly kind: 'unsupported' }
   | { readonly kind: 'unavailable' };
 
-/**
- * 动作受理结果。
- *
- * - `accepted`：PSB 202，`operationId` 用于轮询进度；
- * - `rejected`：可行动的业务拒绝（未占用 / 被他人占用 / 客户端离线 / BUSY / 400），
- *   `code` 是 PSB 机器码，`message` 是可读原文；
- * - `unsupported`：旧 PSB 或旧客户端不支持服务器管理；
- * - `unavailable`：本次没发出去或回包不可信（**不重放写**）。
- */
 export type PsbWorkspaceServerActionResult =
   | { readonly kind: 'accepted'; readonly operationId: string }
   | { readonly kind: 'rejected'; readonly code: string; readonly message: string | null }
   | { readonly kind: 'unsupported' }
   | { readonly kind: 'unavailable' };
 
-/** 一次服务器动作的进度/终态（PSB 操作记录的安全投影）。 */
 export interface PsbWorkspaceServerOperation {
   readonly operationId: string;
   readonly state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -238,7 +163,6 @@ export interface PsbWorkspaceServerOperation {
     readonly percent?: number;
     readonly text?: string;
   }[];
-  /** 原样保留（服务端按 kind 校验过）；调用方用对应的 `read*OperationResult` 再解析。 */
   readonly result: unknown | null;
   readonly errorCode: string | null;
   readonly errorZh: string | null;
@@ -249,15 +173,12 @@ export type PsbWorkspaceServerOperationViewResult =
   | { readonly kind: 'unsupported' }
   | { readonly kind: 'unavailable' };
 
-/** `workspace.server` 的 done result（PSB 原样下发，Cindy 只读）。 */
 export interface PsbWorkspaceServerOperationResult {
   readonly action: PsbWorkspaceServerAction | 'read';
   readonly status: PsbWorkspaceServerStatus;
   readonly resultZh: string;
   readonly errorZh: string | null;
 }
-
-/* ============================== 4. 校验工具 ============================== */
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -307,7 +228,6 @@ function readRedisConfig(value: unknown): PsbWorkspaceServerRedisConfig | null {
   return { host: value.host, port: value.port, password: value.password };
 }
 
-/** 读服务器配置；`null` = 形状不合法。 */
 export function readPsbWorkspaceServerConfig(value: unknown): PsbWorkspaceServerConfig | null {
   if (!isRecord(value) || !hasOnlyKeys(value, ['agentPort', 'redis', 'datapath', 'group']))
     return null;
@@ -334,12 +254,6 @@ export function readPsbWorkspaceServerConfig(value: unknown): PsbWorkspaceServer
   };
 }
 
-/**
- * 读「写入配置」形状：`group` 可为空（= 让 PSB 派生），其余与状态配置同一口径。
- *
- * 空 group 归一成「不下发这个键」；非空时必须通过状态配置同一条正则，避免把任意字符串
- * 塞进 Redis 分组。
- */
 export function readPsbWorkspaceServerConfigInput(
   value: unknown,
 ): PsbWorkspaceServerConfigInput | null {
@@ -512,7 +426,6 @@ function readUnityStatus(value: unknown): PsbWorkspaceServerUnityStatus | null {
   };
 }
 
-/** 读 PSB 回报的服务器现场；`null` = 形状不合法。 */
 export function readPsbWorkspaceServerStatus(value: unknown): PsbWorkspaceServerStatus | null {
   if (
     !isRecord(value) ||
@@ -564,9 +477,6 @@ export function readPsbWorkspaceServerStatus(value: unknown): PsbWorkspaceServer
   };
 }
 
-/* ============================== 5. 动作入参 ============================== */
-
-/** 读 renderer → main 的服务器动作；`null` = 形状不合法（main 一条请求都不发）。 */
 export function readPsbWorkspaceServerActionInput(
   value: unknown,
 ): PsbWorkspaceServerActionInput | null {
@@ -605,7 +515,6 @@ export function readPsbWorkspaceServerActionInput(
   return { workspaceId: value.workspaceId, action };
 }
 
-/** 工作区 id 的形状（IPC 三条服务器通道共用；与 PSB 路由参数同一口径）。 */
 const PSB_WORKSPACE_SERVER_WORKSPACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 
 export function readPsbWorkspaceServerWorkspaceId(value: unknown): string | null {
@@ -679,12 +588,10 @@ export function readMekaWorkspaceServerLogsResult(
   };
 }
 
-/** operationId 的形状（IPC 与 PSB 轮询共用；实现见 {@link readOperationId}）。 */
 export function readPsbWorkspaceServerOperationId(value: unknown): string | null {
   return readOperationId(value);
 }
 
-/** `POST …/server/actions` 的 202 受理形状；`null` = 不合法。 */
 export function readPsbWorkspaceServerAccepted(value: unknown): string | null {
   if (!isRecord(value)) return null;
   const direct = value.operationId;
@@ -699,11 +606,6 @@ export function readPsbWorkspaceServerAccepted(value: unknown): string | null {
   return null;
 }
 
-/**
- * 受理回执的 echo 校验：PSB 202 会带 `workspaceId/action`。
- *
- * 旧服务端可能不带 echo；带了就必须与本请求一致，否则把别的操作当成这次的成功。
- */
 export function readPsbWorkspaceServerAcceptedFor(
   value: unknown,
   expected: { readonly workspaceId: string; readonly action: PsbWorkspaceServerAction },
@@ -714,8 +616,6 @@ export function readPsbWorkspaceServerAcceptedFor(
   if (value.action !== undefined && value.action !== expected.action) return null;
   return operationId;
 }
-
-/* ============================== 6. 操作轮询 ============================== */
 
 const PSB_OPERATION_STATES = ['queued', 'running', 'succeeded', 'failed', 'cancelled'] as const;
 
@@ -776,12 +676,6 @@ function readOperationId(value: unknown): string | null {
     : null;
 }
 
-/**
- * 读一次服务器动作的操作记录（PSB `RemoteOperationRecord` 的安全投影）。
- *
- * 只接受页面需要的字段；`payload` / `logChunkCount` 等原样字段不跨 IPC。`null` = 形状不合法。
- * `result` 原样保留，由 {@link readPsbWorkspaceServerOperationResult} 按 kind 再解析。
- */
 export function readPsbWorkspaceServerOperation(
   value: unknown,
 ): PsbWorkspaceServerOperation | null {
@@ -817,7 +711,6 @@ export function readPsbWorkspaceServerOperation(
   };
 }
 
-/** 读 `workspace.server` 的 done result；`null` = 形状不合法。 */
 export function readPsbWorkspaceServerOperationResult(
   value: unknown,
 ): PsbWorkspaceServerOperationResult | null {
@@ -844,16 +737,6 @@ export function readPsbWorkspaceServerOperationResult(
   };
 }
 
-/* ============================== 7. preload 桥扩展 ============================== */
-
-/**
- * 服务器管理的 preload 桥方法（**不并回 `PsbRemoteBridge`**）。
- *
- * 为什么单独一层：`renderer/features/remote-workspace/bridge.ts` 的 `PsbRemoteBridge` 是共享
- * 类型；本轮服务器面板由另一条改动线负责，先在这里给出可运行、可降级的扩展签名，避免两个
- * 并行改动在同一个接口上互相阻塞。preload 返回对象带这些方法；旧的 preload 没有它们时，
- * 渲染层用 `typeof === 'function'` 探测后降级。
- */
 export interface PsbAdminWorkspaceServerBridge {
   workspaceServerStatus(input: { workspaceId: string }): Promise<PsbWorkspaceServerStatusResult>;
   mekaWorkspaceServerLogs(input: MekaWorkspaceServerLogsRequest): Promise<MekaWorkspaceServerLogsResult>;

@@ -1,10 +1,3 @@
-/**
- * Desktop wiring for plugin-provided ACP engines (docs/plans/acp-plugin-bridge.md).
- *
- * Delegates platform-neutral AcpAgent assembly to acpHostCore.ts and binds
- * Desktop's Electron-backed Pi MCP bridge environment (`getPiExtraSpawnConfig`).
- */
-
 import type { AcpAgent, AcpAgentDeps } from '@cindy/maker-core';
 import { getPiExtraSpawnConfig } from '../mcp-integrations/piEnvironment.desktop.js';
 import {
@@ -14,6 +7,7 @@ import {
   type InstallPluginEnginesCoreOpts,
 } from './acpHostCore.js';
 import { openDesktopPluginHarnessModelProxy } from './pluginHarnessModelProxy.desktop.js';
+import { prepareMcprAcpWorkspace } from './mcprAcpWorkspace.js';
 
 export { createAcpProcessTransport } from './acp-transport.js';
 export {
@@ -40,7 +34,9 @@ export function buildAcpAgent(opts: BuildAcpAgentOpts): AcpAgent {
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig
       ?? ((providers, ctx) => getPiExtraSpawnConfig(providers, logger, ctx)),
     openHostModelProxy: opts.openHostModelProxy ?? openDesktopPluginHarnessModelProxy,
+    supportsByokModelRelay: true,
     verificationForTask: opts.verificationForTask ?? desktopVerificationForTask,
+    prepareRemoteWorkspace: opts.prepareRemoteWorkspace ?? prepareMcprAcpWorkspace,
   });
 }
 
@@ -55,6 +51,8 @@ export function installPluginEngines(opts: InstallPluginEnginesOpts): () => void
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig
       ?? ((providers, ctx) => getPiExtraSpawnConfig(providers, logger, ctx)),
     openHostModelProxy: opts.openHostModelProxy ?? openDesktopPluginHarnessModelProxy,
+    supportsByokModelRelay: true,
     verificationForTask: opts.verificationForTask ?? desktopVerificationForTask,
+    prepareRemoteWorkspace: opts.prepareRemoteWorkspace ?? prepareMcprAcpWorkspace,
   });
 }

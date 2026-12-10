@@ -31,7 +31,13 @@ export function getMekaModelSupplyService(): MekaModelSupplyService {
     mekaSupply = createMekaModelSupplyService({
       ...mekaPsbModelDeps, deriveModelsUrl: baseUrl => deriveModelsDiscoveryUrl(baseUrl),
       readMekaProviderGate, onMekaChanged: notifyMekaManagedProviderChanged,
-      onMekaDiagnostic: diagnostic => mekaSupplyLog.debug('Meka model supply', diagnostic),
+      onMekaDiagnostic: diagnostic => {
+        if (diagnostic.event === 'failed') {
+          mekaSupplyLog.warn('Meka model supply failed', diagnostic);
+        } else {
+          mekaSupplyLog.debug('Meka model supply', diagnostic);
+        }
+      },
     });
   }
   return mekaSupply;
@@ -70,7 +76,6 @@ export function stopMekaSupplyLifecycle(): void {
   disposeMekaSupplyLifecycle = undefined;
 }
 
-/** 窗口聚焦节流间隔（对齐 Cindy AI 网关的 5 分钟聚焦刷新）。 */
 export const MEKA_MODELS_FOREGROUND_REFRESH_INTERVAL_MS = 5 * 60_000;
 
 export function reconcileMekaSupplyAfterResume(): void {

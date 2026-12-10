@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   owner: 'owner',
   root: 'https://one/',
   token: 'test-token',
+  orgId: 'org',
   report: vi.fn(),
   capabilities: vi.fn(),
 }));
@@ -21,6 +22,7 @@ vi.mock('../../authManager', () => ({
   getActiveAuthRealm: () => 'global',
   getAccessToken: () => state.token,
   getCurrentUserId: () => state.owner,
+  getAuthState: () => ({ user: { orgId: state.orgId } }),
   isLocalMode: () => state.local,
 }));
 vi.mock('../../analytics-settings-store', () => ({ isAnalyticsAllowed: () => state.allowed }));
@@ -112,11 +114,13 @@ it('rechecks consent before negotiation and probes after a v2 replica rejects a 
   const target = reporting.target(identity)!;
   const signal = new AbortController().signal;
   state.allowed = false;
-  await expect(reporting.resolveFormat?.(target, signal, vi.fn())).rejects.toThrow('source changed');
+  await expect(reporting.resolveEncoding?.(target, signal, vi.fn())).rejects.toThrow('source changed');
   expect(state.capabilities).not.toHaveBeenCalled();
   state.allowed = true;
   state.capabilities.mockResolvedValue({ schemaVersion: 1, bucketFormat: 'usage-buckets-v2' });
-  await expect(reporting.resolveFormat?.(target, signal, vi.fn())).resolves.toBe('usage-buckets-v2');
+  await expect(reporting.resolveEncoding?.(target, signal, vi.fn())).resolves.toEqual({
+    format: 'usage-buckets-v2', failedCount: false,
+  });
   state.report.mockRejectedValueOnce({ statusCode: 400 });
   await expect(reporting.send(target, [], signal, vi.fn(), 'usage-buckets-v2')).rejects.toMatchObject({ statusCode: 400 });
   expect(state.report).toHaveBeenCalledTimes(1);
@@ -126,8 +130,6 @@ it('rechecks consent before negotiation and probes after a v2 replica rejects a 
 it('keeps all sources in the local ledger and posts only verified public and organization calls', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
   const db = new Database(':memory:');
-  // Meka 谱系按自己的编号建同一批表：0131 建 plugin_usage_subjects/events（等价上游 0128），
-  // 0135 的 entry_kind ALTER 等价上游 0132。夹具按「表由谁创建」取 Meka 的编号。
   for (const migration of ['0131_demonic_odin', '0135_abnormal_dazzler']) {
     db.exec(readFileSync(new URL(`../../../../drizzle/${migration}.sql`, import.meta.url), 'utf8'));
   }

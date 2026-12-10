@@ -23,6 +23,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { withOrcaTabLifecycle } from '@/features/cc-agent/lib/orcaWorkersRevealRetry';
 import { closeTab } from '../../store';
 import { mergeSidebarWindowBack } from '../../lib/mergeSidebarWindowBack';
+import { isPluginEngineRemoteHostId } from '../../../../../shared/meka-router';
 import { SidebarHostSessionProvider } from '../../lib/sidebarHostSession';
 import type { TabKindBodyProps } from '../../types';
 import {
@@ -68,8 +69,6 @@ export function OrcaWorkersTabBody({
       (candidate) => candidate.id === ctx.sessionId,
     ) ?? null;
   const closeDecision = getOrcaWorkersCloseDecision({ isLoading, leadSession });
-  // A restored tab can outlive the team without this window ever seeing a role transition.
-  // The list may also predate a new team. Confirm the role before closing this exact tab.
   const { sessionId, tabId, deviceLinkDeviceId } = ctx;
   useEffect(() => {
     if (isLoading || closeDecision === 'stop-team' || deviceLinkDeviceId === undefined) return;
@@ -99,12 +98,9 @@ export function OrcaWorkersTabBody({
       if (closeDecision === 'stop-team') return requestStop();
       if (closing || !canReadLocalBuddy || getStickySessionDeviceId(ctx.sessionId) !== undefined) return false;
 
-      // Buddy chats can own a team without appearing in the ordinary task list.
       const owner = getDataOwnerGeneration();
       closing = true;
       try {
-        // Wait until first Worker creation settles before reading the role. An optimistic tab can
-        // be visible before the lead role has been saved.
         const result: { decision?: ReturnType<typeof getOrcaWorkersCloseDecision> } = {};
         await withOrcaTabLifecycle(ctx.sessionId, 'close', async () => {
           const session = await getLocalSession(ctx.sessionId);
@@ -131,8 +127,6 @@ export function OrcaWorkersTabBody({
     void revalidateActiveWorkerSettings(ctx.sessionId);
   }, [active, ctx.sessionId, shellVisible, windowVisible]);
 
-  // 分离窗合并回主窗期间，本窗不消费刚写入的 Worker 意图：消费会把意图清掉并落库，
-  // 主窗重新水合时就读不到要选中的 Worker 了。
   const mergingBackRef = useRef(false);
   const handleFocusWorkerSessionIdConsumed = useCallback(
     (revision: number) => {
@@ -150,14 +144,11 @@ export function OrcaWorkersTabBody({
       void (async () => {
         let revision: number | null = null;
         try {
-          // 先等意图写完(可持久化会话落库)，再交接；主窗收回后据此选中该 Worker。
           revision = await writeOrcaWorkersFocusIntent(ctx.sessionId, ctx.tabId, workerSessionId);
           await mergeSidebarWindowBack(ctx.sessionId);
         } catch (err) {
           mergingBackRef.current = false;
           log.warn('view worker in main window failed', err);
-          // 本窗的选择 hook 对同一 revision 只回调一次消费，合并期间那次被跳过了；
-          // 合并失败时补消费，免得这条意图留在 tab 状态里，下次挂载又被重放。
           if (revision !== null) handleFocusWorkerSessionIdConsumed(revision);
         }
       })();
@@ -184,14 +175,12 @@ export function OrcaWorkersTabBody({
 
   const workerPanelProps = {
     leadSessionId: ctx.sessionId,
-    // device-link 归属三态：string = 被控设备，null = 已确认本机，undefined = 尚未解析。
-    // 不得用 `?? undefined` 把「已确认本机」折成「未解析」，否则本地协同设置入口 fail closed。
     leadBotId: leadSession?.companion?.id ?? null,
     deviceId: ctx.deviceLinkDeviceId,
     agentDeviceId: leadSession ? (leadSession.agentDeviceId ?? null) : undefined,
     leadPermissionMode: leadSession?.permissionMode ?? null,
     leadModel: leadModelDefaultFromSession(leadSession),
-    sshRemote: !!ctx.remoteHostId,
+    sshRemote: Boolean(ctx.remoteHostId) && !isPluginEngineRemoteHostId(ctx.remoteHostId),
     viewVisible,
     chatRealtime,
     focusWorkerSessionId: state.focusWorkerSessionId,

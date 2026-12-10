@@ -261,7 +261,6 @@ describe('MekaDevPluginPackageDialog', () => {
     expect(
       screen.getByText('settings.ghosts.meka.dev.publishInfoFailures.sessionExpired'),
     ).toBeTruthy();
-    // 补充信息只展示可公开的 HTTP 状态码与端点。
     expect(screen.getByText(/HTTP 401/)).toBeTruthy();
     expect(
       screen.getByRole('button', { name: 'settings.ghosts.meka.dev.configureRouter' }),
@@ -269,17 +268,6 @@ describe('MekaDevPluginPackageDialog', () => {
     expect(screen.queryByText('settings.ghosts.meka.dev.publishInfoFailed')).toBeNull();
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果:渲染 `MekaDevPluginPackageDialog`,打开即静默预读
-   *   `meka-dev-plugins:upload-info`;失败时按 Main 的分类码渲染不同中文引导。
-   * - Bug／规则依据:2026-11-18 用户报告——除 PERMISSION_DENIED 外所有失败都渲染同一句
-   *   「无法读取 MCPRouter 中的版本和权限」,上传按钮不可用且没有重试入口。
-   * - 现有覆盖缺口:原用例只覆盖 401 与成功路径,没有网络／接口不支持／回包非法三类。
-   * - 最小失败输入:upload-info 分别以 MEKA_ROUTER_UNREACHABLE /
-   *   MEKA_ROUTER_ENDPOINT_UNSUPPORTED / MEKA_ROUTER_RESPONSE_INVALID 拒绝。
-   * - tier:unit(jsdom + mocked preload bridge)。
-   */
   it.each([
     {
       code: 'MEKA_ROUTER_UNREACHABLE',
@@ -318,7 +306,6 @@ describe('MekaDevPluginPackageDialog', () => {
 
       await screen.findByText(copyKey);
       expect(screen.getByText(detail)).toBeTruthy();
-      // 本地打包不读线上信息,失败时也必须可用。
       const packageButton = screen.getByRole('button', {
         name: 'settings.ghosts.meka.dev.packageLocal',
       }) as HTMLButtonElement;
@@ -332,7 +319,6 @@ describe('MekaDevPluginPackageDialog', () => {
           }) as HTMLButtonElement
         ).disabled,
       ).toBe(true);
-      // 非凭证类失败不给「配置登录」,给重试。
       expect(
         screen.queryByRole('button', { name: 'settings.ghosts.meka.dev.configureRouter' }),
       ).toBeNull();
@@ -401,7 +387,6 @@ describe('MekaDevPluginPackageDialog', () => {
       />,
     );
 
-    // 上传版本来自源码打包结果,不是已装开发副本的版本。
     await screen.findByText('v0.11.1');
     expect(screen.getByText('settings.ghosts.meka.dev.uploadVersionLabel')).toBeTruthy();
     expect(screen.getByText('settings.ghosts.meka.dev.versionChanged')).toBeTruthy();
@@ -510,21 +495,6 @@ describe('MekaDevPluginPackageDialog', () => {
     );
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果:线上已发布 v1.0.66、本地源码 v1.0.65 时,渲染
-   *   `MekaDevPluginPackageDialog` 把「上传到 MCPRouter」按钮置为 disabled,渲染
-   *   「当前线上版本更高、必须提升版本号」的可操作文案,并**不再**显示
-   *   「MCPRouter 当前为 v1.0.66，将发布 v1.0.65」这种自相矛盾的更新提示;
-   *   「打包到本地」不读线上状态,回退时仍然可用。
-   * - Bug／规则依据:2026-11-18 用户实测——本地版本低于线上已发布版本时仍被当成
-   *   「更新」上传,MCPRouter 的 Release 不可覆盖,必然 409,toast 原样抛出
-   *   `{"error":"This plugin version is already published"}`。
-   * - 现有覆盖缺口:原用例只有「更高 = 更新」与「相等 = 仅同步权限」两态,
-   *   没有「更低 = 禁止上传」。
-   * - 最小失败输入:upload-info 返回 version 1.0.65 + existing.currentVersion 1.0.66。
-   * - tier:unit(jsdom + mocked preload bridge)。
-   */
   it('blocks publishing a lower version and explains what to change', async () => {
     getRouter.mockResolvedValue({ configured: true });
     getUploadInfo.mockResolvedValue({
@@ -551,7 +521,6 @@ describe('MekaDevPluginPackageDialog', () => {
 
     await screen.findByText('settings.ghosts.meka.dev.publishVersionTooOld');
     expect(screen.getByTestId('meka-dev-plugin-version-too-old')).toBeTruthy();
-    // 回退状态下不能出现「将发布更低版本」这种自相矛盾但看似可执行的表述。
     expect(screen.queryByText('settings.ghosts.meka.dev.versionUpdate')).toBeNull();
     const upload = screen.getByRole('button', {
       name: 'settings.ghosts.meka.dev.upload',
@@ -568,17 +537,6 @@ describe('MekaDevPluginPackageDialog', () => {
     ).toBe(false);
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果:上传被 `MEKA_ROUTER_VERSION_ALREADY_PUBLISHED` 拒绝时,
-   *   toast 显示可操作的本地化文案,而不是 Main 的英文诊断句或响应体 JSON。
-   * - Bug／规则依据:2026-11-18 用户实测 toast 原文是
-   *   `MCPRouter upload Meka Plugin failed (409): {"error":"This plugin version is already published"}`。
-   * - 现有覆盖缺口:原用例只断言「Router 原因」被透传,没有覆盖版本类稳定码的文案映射。
-   * - 最小失败输入:upload 以 `[MEKA_ROUTER_VERSION_ALREADY_PUBLISHED]` 拒绝(版本已被
-   *   另一处发布的并发窗口)。
-   * - tier:unit(jsdom + mocked preload bridge)。
-   */
   it('shows actionable copy instead of the raw Router conflict body', async () => {
     getRouter.mockResolvedValue({ configured: true });
     getUploadInfo.mockResolvedValue({

@@ -40,8 +40,6 @@ const IGNORED_PARTS = new Set([
 	"coverage",
 	".git",
 	".cache",
-	// 会话工具临时产物（.gitignore 明确忽略 tmp/）。不忽略的话 readAllFiles
-	// 会递归进去，遇到沙箱/工具遗留的不可读子目录抛 EPERM 让整个门禁失败（#3353）。
 	"tmp",
 ]);
 const NESTED_NON_WORKSPACES = ["apps/desktop/cindy-updater", "tools"];
@@ -56,16 +54,7 @@ const VALID_COVERAGE_MODES = new Set(["workspace", "allowlist"]);
 const VALID_EXECUTION_MODES = new Set(["normal", "exclusive"]);
 const MAX_DEFAULT_WORKSPACE_CONCURRENCY = 4;
 const DEFAULT_CAPTURED_OUTPUT_LIMIT = 2 * 1024 * 1024;
-// cmd.exe refuses a command line past 8191 characters with "The command line is
-// too long." — on a zh-CN host that message comes back in the console codepage,
-// so the gate log shows GBK mojibake and `COMMAND_FAILED` instead of anything
-// readable. A tier that passes one explicit path per selected test file grows
-// with the suite, and desktop db reached 7.5k characters: vitest never started.
-// pnpm resolves that tier's `vitest` through one more .cmd shim, which spends
-// part of the budget on quoting, so keep the assembled line well below it.
 const MAX_WINDOWS_COMMAND_LENGTH = 6_000;
-// POSIX hosts cap argv at ARG_MAX (hundreds of KB) instead, so the same guard
-// keeps a far wider budget there and only splits a genuinely oversized list.
 const MAX_POSIX_COMMAND_LENGTH = 120_000;
 
 export function normalizeRelPath(value) {
@@ -81,8 +70,6 @@ export function parseWorkspacePatterns(text) {
 			continue;
 		}
 		if (!line.trim() || /^\s*#/.test(line)) continue;
-		// Only the packages block defines workspaces; other pnpm settings also
-		// contain YAML sequences (for example supportedArchitectures.os).
 		if (/^\S/.test(line) && !/^-\s/.test(line)) break;
 		const pattern = line.trim().match(/^-\s+["']?([^"']+)["']?$/)?.[1];
 		if (pattern) patterns.push(pattern);
@@ -423,7 +410,6 @@ export function planRuns(manifestWorkspaces, options) {
 		)
 			continue;
 		if (
-			// desktop 的 package test 包含 DB/Electron 相关用例；unit tier 需要走显式 vitest exclude，避免 root unit 入口拖入重型测试。
 			workspace.cwd === "apps/desktop" &&
 			tier === "unit" &&
 			tierConfig.command?.type === "packageScript" &&
@@ -531,10 +517,6 @@ function undersizedVitestShardArgs(commandSpec, selectedFiles) {
 	)
 		return [];
 
-	// Vitest rejects every shard when there are fewer files than shards, before
-	// it assigns the files. Otherwise it slices ceil(files / count) files per
-	// shard, so trailing shards can still be empty (6 files over 4 shards gives
-	// 2, 2, 2, 0). Limit the compatibility flag to those two known cases.
 	const fileCount = selectedFiles.length;
 	if (fileCount < count) return ["--passWithNoTests"];
 	const shardStart = Math.ceil(fileCount / count) * (index - 1);
@@ -557,12 +539,6 @@ function vitestRelatedArgs(commandSpec) {
 	return ["related", "--run", ...rest];
 }
 
-/**
- * Resolves Vitest retry count for a tier.
- * Only applies to the `unit` tier: defaults to 3 in CI (`CI` / `GITHUB_ACTIONS`),
- * 0 locally, and honors `XDT_VITEST_RETRY` (`0` disables retries even in CI;
- * non-integer or negative values fail fast to avoid silent misconfiguration).
- */
 export function resolveVitestRetryCount({ tier, env = process.env } = {}) {
 	if (tier !== "unit") return 0;
 	const raw = env?.[VITEST_RETRY_ENV];
@@ -600,8 +576,6 @@ export function vitestRetryArgs({
 	const hasExplicitReporter = existingArgs.some(
 		(arg) => arg === "--reporter" || arg.startsWith("--reporter="),
 	);
-	// Desktop wires FileTimingReporter + VitestFlakyReporter in vitest.config.ts when
-	// XDT_VITEST_FILE_TIMINGS is set; passing CLI --reporter would override config reporters.
 	const desktopUsesConfigReporters =
 		normalizeRelPath(workspace?.cwd ?? "") === "apps/desktop" &&
 		Boolean(env?.[DESKTOP_FILE_TIMINGS_ENV]);
@@ -619,12 +593,6 @@ function hasVitestShardArg(commandSpec) {
 	);
 }
 
-/**
- * Splits the pnpm argument vector into the part that has to be repeated on every
- * invocation (workspace dir, bin, pool/shard flags, `--exclude` patterns) and the
- * explicit test-file list, which is the only part that can be spread over several
- * invocations when it outgrows the platform's command-line budget.
- */
 function buildPnpmArgParts(
 	root,
 	workspace,
@@ -662,8 +630,6 @@ function buildPnpmArgParts(
 		commandSpec.bin,
 		...binArgs,
 		...vitestRetryArgs({ root, workspace, commandSpec, tier: options.tier, env: options.env }),
-		// 上游口径:related 模式只出现一次 --passWithNoTests;undersized shard 的兼容旗标与它二选一,
-		// 不能同时展开(否则 related + shard 会重复两次,见上游用例 `related Vitest shards include passWithNoTests exactly once`)。
 		...(useRelated ? ["--passWithNoTests"] : undersizedVitestShardArgs(commandSpec, selectedFiles)),
 	];
 	const suffix = [];
@@ -674,9 +640,6 @@ function buildPnpmArgParts(
 		prefix,
 		fileArgs: selectedArgs,
 		suffix,
-		// `--shard=i/n` partitions the file list itself. Repeating it on every
-		// batch would shard each batch independently and run a different subset
-		// than the requested shard, so a sharded tier stays on one invocation.
 		splittable:
 			commandSpec.bin === "vitest" &&
 			selectedArgs.length > 0 &&
@@ -705,11 +668,6 @@ export function buildPnpmArgs(
 	return [...parts.prefix, ...parts.fileArgs, ...parts.suffix];
 }
 
-/**
- * Length of the command line the OS receives once the argument vector is joined
- * with single spaces. Quoting only ever makes a line longer, so this is a lower
- * bound and the budget below keeps headroom for the quoting.
- */
 export function commandLineLength(args) {
 	let total = 0;
 	for (const arg of args) total += String(arg).length + 1;
@@ -722,14 +680,6 @@ export function maxInlineCommandLength(platform = process.platform) {
 		: MAX_POSIX_COMMAND_LENGTH;
 }
 
-/**
- * Returns the pnpm invocation plans to run, in order: `{ args, fileCount,
- * commandLength }`. A tier whose explicit file list fits the platform's
- * command-line budget yields exactly one plan, so the behaviour of everything
- * that runs today is unchanged; an oversized one is split into sequential batches
- * that each keep the shared prefix and every `--exclude` pattern, and whose file
- * lists concatenate back to exactly the original selection.
- */
 export function planPnpmArgBatches(
 	root,
 	workspace,
@@ -764,9 +714,6 @@ export function planPnpmArgBatches(
 		...parts.suffix,
 	]);
 	if (!parts.splittable || wholeLength <= limit) return [toBatch(parts.fileArgs)];
-	// Greedy fill: every batch carries the shared prefix and suffix, so a file is
-	// always packed together with them. A single file that cannot fit even alone
-	// still gets its own batch and fails loudly rather than being dropped.
 	const sharedLength = commandLineLength([...parts.prefix, ...parts.suffix]);
 	const batches = [];
 	let current = [];
@@ -785,11 +732,6 @@ export function planPnpmArgBatches(
 	return batches;
 }
 
-/**
- * Folds the per-batch command results into the single verdict a tier has always
- * reported: the first failing batch decides the exit code and the failure class,
- * so one broken file in any batch still fails the tier.
- */
 function aggregateChunkResults(chunkResults) {
 	let exitCode = 0;
 	let failure = null;
@@ -805,11 +747,6 @@ function aggregateChunkResults(chunkResults) {
 	return { exitCode, failure };
 }
 
-/**
- * A single-batch tier keeps its output byte for byte. A batched tier gets one
- * delimited block per batch so the failing batch is identifiable in the captured
- * result, not just in the streamed log.
- */
 function combineChunkOutput(workspaceCwd, tier, chunkResults) {
 	if (chunkResults.length === 1) return chunkResults[0].output;
 	return chunkResults
@@ -834,9 +771,6 @@ export function resolveTestInvocation(pnpmArgs, options = {}) {
 	if (platform !== "win32" || pnpmArgs[2] !== "exec" || pnpmArgs[3] !== "vitest") {
 		return resolvePnpmInvocation(pnpmArgs, options);
 	}
-	// pnpm exec resolves vitest.cmd on Windows, which crosses cmd.exe's 8191
-	// character limit once the required guard exclusions grow. Start the same
-	// installed JS entry directly; preserve every selection/shard/exclusion arg.
 	const execPath = options.execPath ?? process.execPath;
 	const vitestEntry = options.vitestEntry ?? require.resolve("vitest/vitest.mjs");
 	const env = { ...(options.env ?? process.env) };
@@ -971,11 +905,6 @@ export function runCommand(command, args, options = {}) {
 	});
 }
 
-/**
- * Runs independent tasks with a fixed upper bound while preserving result order.
- * Workers pull the next task as soon as they finish, so one slow workspace does
- * not hold an entire batch open.
- */
 export async function mapWithConcurrency(items, concurrency, runItem) {
 	const limit = parseWorkspaceConcurrency(concurrency);
 	const results = new Array(items.length);
@@ -995,11 +924,6 @@ export async function mapWithConcurrency(items, concurrency, runItem) {
 	return results;
 }
 
-/**
- * Exclusive runs form barriers around normal runs. This keeps a heavyweight
- * workspace such as Desktop from multiplying its internal worker pool with the
- * outer workspace concurrency.
- */
 export async function runWithExclusiveBarriers(
 	runs,
 	concurrency,
@@ -1031,10 +955,6 @@ function formatElapsed(durationMs) {
 	return `${(durationMs / 1_000).toFixed(1)}s`;
 }
 
-/**
- * Buffers each child command and flushes it as one block on completion. Parallel
- * workspaces remain observable without interleaving Vitest output line-by-line.
- */
 export function createWorkspaceRunReporter({
 	stdout = process.stdout,
 	now = Date.now,
@@ -1046,19 +966,12 @@ export function createWorkspaceRunReporter({
 			startedAt.set(key, now());
 			stdout.write(`START ${run.workspace.cwd} ${run.tier}\n`);
 		},
-		// Emitted once per invocation only when a tier's explicit file list had to
-		// be batched. It marks the boundary between two blocks of output and
-		// reports the size of each one, which is what makes a failure in the
-		// middle of a long batched tier locatable.
 		onChunkStart({ run, stage, index, total, fileCount, commandLength }) {
 			stdout.write(
 				`CHUNK ${index}/${total} ${run.workspace.cwd} ${run.tier} ${stage} (${fileCount} files, ${commandLength} chars)\n`,
 			);
 		},
 		onCommandComplete({ run, stage, commandResult, chunk }) {
-			// Successful Vitest workspaces can contain thousands of per-file lines.
-			// Keep passing output concise, except for tests that only passed on retry:
-			// surface their [flaky-retried] summary lines without failing the run.
 			if (commandResult.exitCode === 0) {
 				const flakyLines = extractFlakyRetriedLines(commandResult.output);
 				if (flakyLines.length === 0) return;
@@ -1102,9 +1015,6 @@ export function readAllFiles(root) {
 		try {
 			entries = fs.readdirSync(absDir, { withFileTypes: true });
 		} catch (error) {
-			// 不可读目录（沙箱/本地工具遗留的受限临时目录在 Windows 上抛 EPERM，
-			// 见 #3353）不应让整个测试门禁在收集阶段失败：忽略该子树，继续扫描
-			// 其余可读目录。已跟踪文件与未被忽略的源码不会落在这种目录里。
 			if (error && (error.code === "EPERM" || error.code === "EACCES" || error.code === "ENOENT")) {
 				return;
 			}
@@ -1237,10 +1147,6 @@ export async function runPlannedTests({
 			}
 			const relatedFiles =
 				relatedFilesByWorkspace?.[normalizeRelPath(run.workspace.cwd)];
-			// A tier carrying one explicit path per selected test file can outgrow the
-			// Windows command-line limit. Such a tier runs as several sequential
-			// batches over the same file list; every other tier yields exactly one
-			// batch and keeps its single-invocation behaviour.
 			const batches = planPnpmArgBatches(
 				root,
 				run.workspace,
@@ -1253,8 +1159,6 @@ export async function runPlannedTests({
 			const chunkResults = [];
 			let invocation;
 			for (const [index, batch] of batches.entries()) {
-				// 每个批次都走上游的入口解析：Windows 上直接起 vitest 的 JS 入口，
-				// 其余平台仍由 resolvePnpmInvocation 代理（Meka 分批 + 上游解析的并集）。
 				invocation = resolveTestInvocation(batch.args, { env });
 				if (batches.length > 1) {
 					reporter?.onChunkStart?.({
@@ -1292,8 +1196,6 @@ export async function runPlannedTests({
 							? { index: index + 1, total: batches.length }
 							: undefined,
 				});
-				// A failing batch does not stop the remaining ones: the log then carries
-				// the whole picture instead of stopping at the first broken file.
 			}
 			const aggregated = aggregateChunkResults(chunkResults);
 			const flakyRetried = chunkResults.flatMap((chunk) => extractFlakyRetriedLines(chunk.output));
@@ -1408,7 +1310,6 @@ function intersectRelatedRuns(runs, requested, manifestWorkspaces) {
 	});
 }
 
-// 只有选中 Desktop 时才需要 Electron；只跑其他 workspace 不应被桌面依赖拦住。
 export function selectionNeedsElectron(
 	manifestWorkspaces,
 	{ workspaces = [], excludeWorkspaces = [] } = {},
@@ -1424,15 +1325,6 @@ export function selectionNeedsElectron(
 	);
 }
 
-// 新 worktree 没装依赖、或 Electron 没解出 dist 时，vitest 会让几十个文件各自报错，
-// 极易被当成被测代码或「环境问题」放过。开跑前只读检查一次，直接给出处置命令。
-/**
- * Variables an Agent's shell may carry that change test results without being part of the code
- * under test. Each caused a false failure when the suite ran inside an agent session:
- * NODE_ENV / NODE_DEBUG (production or debug branches), CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL
- * (maker-core harness tests) and CINDY_INPUT_HANDOFF_ROUTE (a remotely controlled Cindy task's
- * route token; device-hosted guest tests assert it is absent). CI never sets them.
- */
 export const AGENT_ENV_TEST_POLLUTANTS = Object.freeze([
 	"NODE_ENV",
 	"NODE_DEBUG",
@@ -1440,7 +1332,6 @@ export const AGENT_ENV_TEST_POLLUTANTS = Object.freeze([
 	"CINDY_INPUT_HANDOFF_ROUTE",
 ]);
 
-/** Remove those variables before any test child starts; returns the names that were removed. */
 export function stripAgentEnvPollutants(env = process.env) {
 	const removed = AGENT_ENV_TEST_POLLUTANTS.filter((name) => env[name] !== undefined);
 	for (const name of removed) delete env[name];
@@ -1571,9 +1462,6 @@ async function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-	// A supervising terminal/tool may close its output pipe while the workspace
-	// child keeps running. Keep later summary writes from crashing on EPIPE;
-	// unexpected stream failures remain fatal.
 	for (const stream of [process.stdout, process.stderr]) {
 		stream.on("error", (error) => {
 			if (error?.code !== "EPIPE") throw error;

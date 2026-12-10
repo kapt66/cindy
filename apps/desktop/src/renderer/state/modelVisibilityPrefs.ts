@@ -1,34 +1,3 @@
-/**
- * modelVisibilityPrefs —— 按「(agent, 来源/provider, model) → 是否在模型选择器显示」的
- * **用户本地 override**,按 dataOwnerId 隔离后写入 localStorage,跨会话 / 跨重启在本机生效。
- *
- * 背景:
- *   每个来源(provider)在某个 agent 下可能提供很多模型(XD 网关 Claude Code 有 20 个),
- *   用户本地全列出来会很长。设置 → 模型供应商 展开来源后,用户可逐个开关哪些模型显示。
- *   显式开关与目录 defaultEnabled 分开：没拨过的跟当前下发默认，拨过的升级也不清。
- *   目录新增的默认开模型会显示出来；客户端不得把「没开关记录」做成全关。
- *
- * 为什么 key 必须带 agent:
- *   同一来源可同时服务多个 agent(XD = claude-code + codex),且两个 agent 下模型集不同、
- *   同名模型元数据也不同(gpt-5.5 cc=1M / codex=272k)。开关必须 per-agent 独立,否则
- *   在 Claude Code 下关掉 gpt-5.5 会连带影响 Codex。key = `${agent}:${providerId}:${modelId}`。
- *
- * 与系统默认值的关系（configuration-and-overrides.md 模型可见性例外）:
- *   - 原 key 只记显式 override(布尔)，独立 owner key 保存一次性的初始化清单。
- *   - 没拨过的路线跟随当前目录 defaultEnabled；手动开/关作为 override 跨升级保留。
- *   - 收藏、历史选择不能改变开关；恢复默认只授权点名路线跟随当前/未来目录。
- *   - 「全部开启 / 全部关闭」是显式批量动作 → 为当前 agent 该来源的每个模型写显式 override。
- *
- * 谁读谁写:
- *   - 写:ProvidersSection 的模型开关 / 批量按钮(setModelVisibility / setModelVisibilities)。
- *   - 读:ModelSelector 的右栏过滤(isModelEnabled);ProvidersSection 的计数与开关态。
- *
- * 持久化频率低(仅用户点开关触发)。同 owner 的所有窗口共用 Web Lock，在锁内重读并同步
- * 写 localStorage；调用方等待落盘结果后再报告成功，不做乐观整表覆盖或事后重放。
- * 另外维护一个递增 version + 订阅者集合,供 useSyncExternalStore 让消费组件在开关变更后
- * 实时重算(设置页与聊天页可能同时挂载:设置里改完、返回聊天,ModelSelector 不重挂也能刷新)。
- */
-
 import { useSyncExternalStore } from 'react';
 
 import { isModelVisible, type ProviderView } from '@cindy/model-providers';
@@ -54,7 +23,6 @@ export type ModelVisibilityInitializationFailure =
 
 let initializationFailure: ModelVisibilityInitializationFailure | null = null;
 
-/** Keep diagnostics owner-scoped and never log preference contents or storage error messages. */
 function recordInitializationFailure(reason: ModelVisibilityInitializationFailure): void {
   if (initializationFailure !== reason) {
     log.warn('model visibility initialization blocked', { reason });
@@ -62,7 +30,6 @@ function recordInitializationFailure(reason: ModelVisibilityInitializationFailur
   initializationFailure = reason;
 }
 
-/** Startup profile classification is pending, rather than a storage or lock failure. */
 class ProfilePendingError extends Error {}
 
 function initializationErrorReason(
@@ -88,38 +55,15 @@ const INITIALIZATION_KEY_PREFIX = `${LEGACY_STORAGE_KEY}.initialization.owner`;
 const DEFAULTS_MIGRATION_KEY_PREFIX = `${LEGACY_STORAGE_KEY}.defaults-migration.v1.owner`;
 const MIGRATION_COMPLETE_KEY_PREFIX = `${LEGACY_STORAGE_KEY}.migration-complete.owner`;
 const LOCAL_ADOPTION_KEY_PREFIX = `${LEGACY_STORAGE_KEY}.local-adoption.owner`;
-/**
- * Meka 谱系一次性补种标记(2026 上游同步,见 `migrateModelVisibilityDefaults`)。
- *
- * 合并前 Meka 的可见性口径是「显式 override 优先,否则跟随当前目录的 `defaultEnabled`」
- * —— 老用户不需要任何初始化记录就能看到模型。上游 2026-09-05 起逐版引入的
- * 「初始化清单」机制把没有清单的路线一律当作**关闭**(见本文件 `isModelEnabled`),
- * 而该清单只发给 Main 判定为 `profileOrigin === 'new'` 的全新配置。
- *
- * Meka 之所以被整群命中,是**机制的到达时间**而非库名前缀:`ownerDatabasePath` 用同一个
- * `dbFilePrefix` 拼出路径再查同名文件,前缀两端互相抵消,上游同形态的老配置同样会被判成
- * `existing`。真正的原因是 Meka 谱系在本轮同步之前完全没有这套机制
- * (`eligibleForDefaults` / `INITIALIZATION_KEY_PREFIX` / `profileOrigin` 在合并前的
- * `meka/main` 中出现 0 次),**没有任何既有 Meka 配置可能持有清单** ⇒ 整个存量用户群
- * 同时落到「无清单、也没有任何显式 override」⇒ 模型选择器整张列表为空。
- *
- * 这个标记把「升级那一刻的有效可见性」冻结一次(与目录 `defaultEnabled !== false` 逐条一致,
- * 也就是合并前的实际可见集合),之后不再随目录变化 —— 与上游「新用户初始化一次」同一语义,
- * 只是把 Meka 老用户也纳入这次初始化。
- */
 const MEKA_UPGRADE_SEED_KEY_PREFIX = `${LEGACY_STORAGE_KEY}.meka-upgrade-seed.v1.owner`;
 const LOCAL_OWNER_ID = 'local-v1';
 
-/** override 表:key=`${agent}:${providerId}:${modelId}` → 用户显式设定的可见性。 */
 type VisibilityMap = Record<string, boolean>;
 
 function keyOf(agent: AgentKind, providerId: string, modelId: string): string {
   return `${agent}:${providerId}:${modelId}`;
 }
 
-/**
- * 严格校验:只保留 value 为 boolean 的条目。老版本 / 手改 localStorage 损坏时静默回退空表。
- */
 function sanitize(raw: unknown): VisibilityMap {
   if (!raw || typeof raw !== 'object') return {};
   const out: VisibilityMap = {};
@@ -129,15 +73,10 @@ function sanitize(raw: unknown): VisibilityMap {
   return out;
 }
 
-// 进程内缓存(惰性加载)。读多写少,避免每次读都 parse localStorage。
 let cache: VisibilityMap | null = null;
-/** Owner/legacy JSON 无法解析时 fail-closed：不能当成「从没拨过」去跟目录默认。 */
 let mapCorrupt = false;
-/** adopt-local 源损坏时保持 latch，不因目标 map 合法而提前清掉。 */
 let adoptionSourceCorrupt = false;
-/** Initialization corruption is scoped to the owner generation that observed it. */
 let initializationCorruptOwner: { ownerId: string; ownerGeneration: number } | null = null;
-/** A corrupt local initialization must block cloud adoption until the source is repaired. */
 let adoptionInitializationSourceCorrupt = false;
 let activeOwnerId: string | null = null;
 let activeOwnerGeneration = 0;
@@ -146,7 +85,6 @@ let activeOwnerMigrationPending = false;
 let activeOwnerMode: 'signed-out' | 'local' | 'cloud' = 'signed-out';
 let mayInitializeDefaults = false;
 interface InitializationState {
-  /** Persisted before migration/override writes; scopes records completion independently. */
   eligibleForDefaults: boolean;
   defaults: VisibilityMap;
   scopes: string[];
@@ -186,8 +124,6 @@ function initializationKey(ownerId: string): string {
 function readInitialization(ownerId: string): InitializationReadResult {
   const raw = window.localStorage.getItem(initializationKey(ownerId));
   if (raw === null) {
-    // A deleted record is a successful read of current storage, not evidence of
-    // the previously observed corrupt bytes. Reloading must be able to recover.
     clearInitializationCorruption(ownerId);
     return { state: null, corrupt: false };
   }
@@ -221,7 +157,6 @@ function saveInitialization(next: InitializationState, allowCorruptRecovery = fa
   }
 }
 
-/** Called while both owner locks are held. Target choices win; the local source stays intact. */
 function adoptLocalModelVisibility(ownerId: string): void {
   if (ownerId === LOCAL_OWNER_ID || activeOwnerMode !== 'cloud') return;
   const completed = `${LOCAL_ADOPTION_KEY_PREFIX}.${encodeURIComponent(ownerId)}`;
@@ -261,27 +196,21 @@ function adoptLocalModelVisibility(ownerId: string): void {
   const sourceParsed = parseStoredMap(window.localStorage.getItem(ownerStorageKey(LOCAL_OWNER_ID)));
   const targetParsed = parseStoredMap(window.localStorage.getItem(ownerStorageKey(ownerId)));
   if (sourceParsed.corrupt || targetParsed.corrupt) {
-    // Don't copy an empty sanitization of a broken local map, and don't mark adoption
-    // complete — the source can still be retried after it is repaired.
     mapCorrupt = true;
     adoptionSourceCorrupt = sourceParsed.corrupt;
     return;
   }
   adoptionSourceCorrupt = false;
   const overrides = {
-    // Restore defaults is an explicit target choice even though it has no override.
     ...Object.fromEntries(Object.entries(sourceParsed.map).filter(([key]) => !targetFollowCatalogKeys.has(key))),
     ...targetParsed.map,
   };
-  // A failed write leaves the handoff pending. Re-reading and merging under the locks
-  // makes retry/restart safe without overwriting intervening target choices.
   window.localStorage.setItem(ownerStorageKey(ownerId), JSON.stringify(overrides));
   window.localStorage.setItem(initializationKey(ownerId), JSON.stringify(next));
   window.localStorage.setItem(ownerMigrationCompleteKey(ownerId), '1');
   window.localStorage.setItem(completed, '1');
 }
 
-/** Adopt the latest owner state only after all storage reads succeed. */
 function readOwnerState(ownerId: string): void {
   const nextInitializationResult = readInitialization(ownerId);
   const nextInitialization = nextInitializationResult.state;
@@ -290,8 +219,6 @@ function readOwnerState(ownerId: string): void {
   if (!nextInitialization && !nextInitializationResult.corrupt) {
     const claim = window.electronAPI?.maker?.claimLegacyModelVisibilityOwner?.();
     if (claim?.dataOwnerId === ownerId && claim.ownerGeneration === activeOwnerGeneration) {
-      // Auth can precede DB creation. Do not consume eligibility by writing migration
-      // artifacts until Main has classified this profile. Old Main versions fail closed.
       if (claim.profileOrigin === 'pending') throw new ProfilePendingError('Model defaults profile is not ready');
       newProfile = claim.profileOrigin === 'new';
     }
@@ -306,12 +233,6 @@ function readOwnerState(ownerId: string): void {
   cache = readStoredMap(raw);
 }
 
-/**
- * Serialize the complete read/modify/write, including migration and explicit overrides.
- * Unlike replayable favorites, a frozen first catalog must never be optimistically lost
- * and then reconstructed from a newer catalog. No persistence happens outside this lock.
- * Chromium supplies Web Locks; older single-window hosts/test environments run inline.
- */
 async function withOwnerLock(
   ownerId: string | null,
   ownerGeneration: number,
@@ -340,9 +261,6 @@ async function withOwnerLock(
       recordInitializationFailure(initializationErrorReason(error));
       throw error;
     } finally {
-      // A no-op catalog/owner refresh must still deliver the effective table:
-      // Main may have cleared its mirror at startup while this persisted table
-      // was already current. Main deduplicates unchanged snapshots.
       if (completed || snapshot() !== before) mirrorToMain(cache ?? {});
       if (snapshot() !== before) {
         version += 1;
@@ -353,15 +271,11 @@ async function withOwnerLock(
   try {
     const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
     return locks?.request ? await locks.request(initializationKey(ownerId), () => {
-      // Cloud operations may read local-v1 only during the one-time adoption. The
-      // local writer never acquires a cloud lock, so this order cannot form a cycle.
       const needsLocalLock = activeOwnerMode === 'cloud' && ownerId !== LOCAL_OWNER_ID
         && window.localStorage.getItem(`${LOCAL_ADOPTION_KEY_PREFIX}.${encodeURIComponent(ownerId)}`) !== '1';
       return needsLocalLock ? locks.request(initializationKey(LOCAL_OWNER_ID), run) : run();
     }) : run();
   } catch (error) {
-    // Errors from the operation were classified above; a rejected Web Lock has
-    // no storage operation and must remain distinguishable from disk/quota errors.
     if (!operationFailed && ownerId === activeOwnerId && ownerGeneration === activeOwnerGeneration) {
       recordInitializationFailure(initializationErrorReason(error, 'lock-unavailable'));
     }
@@ -397,10 +311,6 @@ function readStoredMap(raw: string | null): VisibilityMap {
   return parsed.map;
 }
 
-/**
- * 把旧版唯一全局 key 的快照交给 Main 已原子认领的 owner。旧 key 故意保留给并发运行的
- * 旧版本；新版本只认 owner-scoped key，所以其它账号不会再次导入这份数据。
- */
 interface MigrationState {
   readyForWrites: boolean;
   migrationPending: boolean;
@@ -424,8 +334,6 @@ function migrateLegacyVisibility(
       return { readyForWrites: true, migrationPending: false };
     }
 
-    // Main 用模型可见性专属 marker 把旧 key 原子归属给升级时的当前稳定 local/cloud owner；
-    // canInitialize 还保证此刻没有另一个共享 userData 的旧进程在并发改写迁移输入。
     const claim = window.electronAPI?.maker?.claimLegacyModelVisibilityOwner?.();
     if (
       claim?.dataOwnerId !== ownerId
@@ -435,9 +343,6 @@ function migrateLegacyVisibility(
       recordInitializationFailure('owner-pending');
       return BLOCKED_MIGRATION;
     }
-    // Preserve first-run eligibility before writing any migration artifacts or allowing
-    // manual overrides. An empty scopes list is pending; each nonempty catalog records
-    // its own completion later. Failed persistence leaves migration retryable.
     const storedResult = readInitialization(ownerId);
     if (storedResult.corrupt && !allowInitializationRecovery) return BLOCKED_MIGRATION;
     const stored = storedResult.state;
@@ -453,7 +358,6 @@ function migrateLegacyVisibility(
         : emptyInitialization(true), allowInitializationRecovery)) return BLOCKED_MIGRATION;
     }
     if (claim.claimedByOtherOwner === true) {
-      // 旧快照永久属于另一账号；写入本 owner 的完成标记，后续无需依赖全局 marker 继续读写。
       window.localStorage.setItem(migrationCompleteKey, '1');
       return {
         readyForWrites: window.localStorage.getItem(migrationCompleteKey) === '1',
@@ -461,20 +365,13 @@ function migrateLegacyVisibility(
       };
     }
     if (!claim.canInitialize && window.localStorage.getItem(LEGACY_STORAGE_KEY) === null) {
-      // A fresh renderer origin (for example a parallel dev port) has no legacy
-      // preferences to import. Publish its owner-scoped catalog without claiming
-      // migration completion; another window may still create the legacy key.
       return { readyForWrites: true, migrationPending: false };
     }
     if (claim.claimed !== true) {
-      // A missing/blocked legacy marker only defers importing the pre-account snapshot. The
-      // stable current owner can still write its isolated key; a later import merges scoped
-      // values last, so these new settings win without mutating the legacy input.
       recordInitializationFailure('legacy-owner-unavailable');
       return { readyForWrites: true, migrationPending: true };
     }
     if (claim.canInitialize !== true) {
-      // 归属已经明确时，新设置可以安全写进 owner namespace；只把旧全局快照的导入推迟到独占时。
       recordInitializationFailure('legacy-busy');
       return { readyForWrites: true, migrationPending: true };
     }
@@ -487,24 +384,19 @@ function migrateLegacyVisibility(
       return BLOCKED_MIGRATION;
     }
     if (legacyParsed.corrupt) {
-      // Don't import a broken snapshot as empty, and don't mark complete just because
-      // the scoped key already has incremental writes from the deferred-import window.
       mapCorrupt = true;
       recordInitializationFailure('preferences-corrupt');
       return { readyForWrites: true, migrationPending: true };
     }
     const legacy = legacyParsed.map;
     const scoped = scopedParsed.map;
-    // 非独占期间可能已经有新设置；完成迁移时由新设置覆盖同槽旧值，其余历史值仍被保留。
     window.localStorage.setItem(scopedKey, JSON.stringify({ ...legacy, ...scoped }));
-    // 快照先落盘再标完成；任一步失败都会在下次写入/登录时幂等重试。
     window.localStorage.setItem(migrationCompleteKey, '1');
     return {
       readyForWrites: window.localStorage.getItem(migrationCompleteKey) === '1',
       migrationPending: false,
     };
   } catch (error) {
-    // localStorage / 同步 owner 仲裁不可用时 fail closed：不读取未归属的旧数据。
     recordInitializationFailure(initializationErrorReason(error));
     return BLOCKED_MIGRATION;
   }
@@ -521,7 +413,6 @@ function ensureActiveOwnerReadyForWrites(allowInitializationRecovery = false): b
   activeOwnerMigrationPending = migration.migrationPending;
   if (!activeOwnerReadyForWrites) return false;
   if (!activeOwnerMigrationPending) {
-    // A deferred migration may have imported the legacy map after this owner was first loaded.
     cache = readStoredMap(window.localStorage.getItem(ownerStorageKey(activeOwnerId)));
   }
   return true;
@@ -538,18 +429,10 @@ function load(): VisibilityMap {
       cache = {};
     }
   }
-  // 首次加载后把整张快照镜像给 main —— 让 IM /model 在 main 侧拿到用户的可见性 override
-  // (override 真源仍是本地 localStorage,main 只缓存副本)。覆盖「用户从不打开模型选择器、
-  // 但用 IM /model」的场景:任意 isModelEnabled 读取都会触发本次首推。
   mirrorToMain(cache);
   return cache;
 }
 
-/**
- * 单向把整张 override 快照推给 main(fire-and-forget)。main 缓存后供 IM `/model` 派生模型
- * 列表时复用同一套可见性过滤,保证 IM 与应用内列表逐模型一致。失败静默(非 electron / preload
- * 未就绪 / 测试环境),不影响本地读写。
- */
 let mirrorRevision = 0;
 let mirrorRetryTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -584,7 +467,6 @@ function mirrorToMain(map: VisibilityMap): void {
   send(0);
 }
 
-// ── 订阅 / 版本(供 useSyncExternalStore)──────────────────────────────────
 let version = 0;
 const listeners = new Set<() => void>();
 
@@ -622,7 +504,6 @@ function persist(map: VisibilityMap, context: VisibilityWriteContext): boolean {
     });
     return false;
   }
-  // 先确认落盘成功，再更新受控开关状态，避免界面显示成功但重启后设置丢失。
   cache = map;
   if (!adoptionSourceCorrupt) mapCorrupt = false;
   retryPendingLocalAdoption();
@@ -648,7 +529,6 @@ export function getModelVisibilityVersion(): number {
   return version;
 }
 
-/** Select the owner namespace used by this renderer's model visibility overrides. */
 export async function setModelVisibilityOwner(
   ownerId: string | null,
   ownerGeneration: number,
@@ -675,53 +555,27 @@ export async function setModelVisibilityOwner(
   if (ownerId && mode !== 'signed-out') {
     try {
       readOwnerState(ownerId);
-    } catch { /* Storage unavailable: never infer permission to initialize an existing profile. */ }
+    } catch { }
   }
   version += 1;
   for (const listener of listeners) listener();
   await withOwnerLock(ownerId, ownerGeneration, ensureActiveOwnerReadyForWrites);
-  // Reloading a renderer is not evidence that the current owner's valid Main
-  // mirror became stale. Publish pending only after checking under the owner lock.
   if (activeOwnerId === ownerId && activeOwnerGeneration === ownerGeneration
     && activeOwnerMode === mode) mirrorToMain(cache ?? {});
 }
 
-/**
- * 这份配置是不是在「模型可见性初始化清单」机制到达本仓之前就存在(Main 侧的定性)。
- *
- * Main 按该 owner 的库文件与迁移标记是否存在给出 `profileOrigin`
- * (见 main/localDb/modelDefaultsProfile.ts;与库名前缀无关,拼路径与查文件用同一个
- * `dbFilePrefix`):
- *   - `existing` / `adopted-local` = 早就存在的配置 —— Meka 谱系从来没有过这套机制,
- *     所以**全部**既有 Meka 配置都落在这两支;
- *   - `new` = Main 亲手新建的配置(走既有初始化,不需要补种);
- *   - `pending` = 还没定性 —— 等它,不要猜。
- *
- * 归属或代次对不上(切账号 / 换代)一律不补种:补种是给「已经确定的这份配置」做的一次性迁移。
- */
 function profilePrecedesVisibilityInitialization(ownerId: string, ownerGeneration: number): boolean {
   const claim = window.electronAPI?.maker?.claimLegacyModelVisibilityOwner?.();
   if (claim?.dataOwnerId !== ownerId || claim.ownerGeneration !== ownerGeneration) return false;
   return claim.profileOrigin === 'existing' || claim.profileOrigin === 'adopted-local';
 }
 
-/**
- * Record first-seen provider/agent catalogs for restore-default and alias mapping.
- * Visibility itself is override ?? current catalog defaultEnabled; this snapshot no longer
- * hides models the catalog says should be on. History/favorites never write an on switch.
- * Existing profiles keep their explicit switches; missing routes remain off. Baselines are
- * separate from user overrides so customization and Restore defaults retain their meaning.
- * No remote catalog enters this path.
- *
- * 例外:Meka 谱系的老配置在 2026 上游同步时补种一次(见 MEKA_UPGRADE_SEED_KEY_PREFIX)。
- */
 export async function migrateModelVisibilityDefaults(
   ownerId: string | null,
   ownerGeneration: number,
   providers: readonly ProviderView[],
   isCurrent: () => boolean = () => true,
 ): Promise<boolean> {
-  // Signed-out catalogs have no owner preferences to initialize.
   if (!ownerId) return true;
   const initialized = await withOwnerLock(ownerId, ownerGeneration, () => {
     if (!isCurrent() || !ensureActiveOwnerReadyForWrites() || activeOwnerMigrationPending) return false;
@@ -737,32 +591,7 @@ export async function migrateModelVisibilityDefaults(
       const storedResult = readInitialization(ownerId);
       if (storedResult.corrupt) return false;
       const stored = storedResult.state;
-      // Re-read other windows' completed scopes and overrides before adding anything.
       const base = stored ?? initialization ?? emptyInitialization();
-      /**
-       * Meka 谱系一次性补种(2026 上游同步,见 `MEKA_UPGRADE_SEED_KEY_PREFIX`)。
-       *
-       * 命中条件:
-       *   1. 这份配置**从来没有写过初始化记录**(`stored === null`)。合并前的 Meka 配置正是
-       *      这一支:初始化清单机制在本轮同步之前不存在,所以既有的 Meka 配置不可能持有记录;
-       *   2. Main 把这份配置定性为「早就存在」(`existing` / `adopted-local`)—— 与库名前缀无关,
-       *      见 `profilePrecedesVisibilityInitialization`,拿不到新用户资格;
-       *   3. 资格位不为真、默认值表为空(条件 1 成立时二者必然成立,留作防御性复核)。
-       *
-       * 不命中:已经有初始化记录的配置 —— **一律以记录为权威**,不改写它的
-       * `eligibleForDefaults` / `defaults` / `scopes` / `followCatalogKeys`。这里包含
-       * `{eligibleForDefaults:false, defaults:{}}` 这种空清单记录:2026-09-18 用户裁决 A
-       * 接纳上游语义后,可见性恒为 `override ?? 当前目录 defaultEnabled`(见 `isModelEnabled`),
-       * **空清单不再把任何路线判成关闭**,所以它不需要、也不应该被补种「修复」;反过来,
-       * 把外部修好的记录(上游用例「外部修好损坏 initialization 后…」)重新提升成补种资格,
-       * 会覆盖外部对这份配置的明确判定 —— 那是必须避免的。
-       * 其余不命中面:全新配置(`new`,走既有初始化)、`pending`(等 Main 定性)、已补种过的
-       * 配置(标记)。`followCatalogKeys` 不参与判定:它只管具名路线的动态跟随
-       * (`isModelEnabled` 里优先于 defaults),补种既不会覆盖它也不会关掉它。
-       *
-       * 补种只影响 defaults 基线,**显式 override 永远优先**,所以用户自己关掉的模型不会
-       * 被重新打开。
-       */
       const seedKey = `${MEKA_UPGRADE_SEED_KEY_PREFIX}.${encodeURIComponent(ownerId)}`;
       const needsMekaSeed = stored === null
         && window.localStorage.getItem(seedKey) === null
@@ -770,7 +599,6 @@ export async function migrateModelVisibilityDefaults(
         && Object.keys(base.defaults).length === 0
         && profilePrecedesVisibilityInitialization(ownerId, ownerGeneration);
       const state: InitializationState = needsMekaSeed
-        // 命中时记录必然不存在,`base` 只会是内存态或空清单,这里显式清空 scopes 保持补种的不变量。
         ? { ...base, eligibleForDefaults: true, defaults: {}, scopes: [] }
         : base;
       const next: InitializationState = { ...state, defaults: { ...state.defaults }, scopes: [...state.scopes], followCatalogKeys: [...state.followCatalogKeys] };
@@ -785,8 +613,6 @@ export async function migrateModelVisibilityDefaults(
           for (const model of models) {
             const key = keyOf(agent, provider.id, model.id);
             if (initializeScope) next.defaults[key] = model.defaultEnabled !== false;
-            // Only a declared same-engine bridge alias may carry an actual old switch.
-            // Never propagate another engine's choice or infer an on switch from favorites.
             if (Object.hasOwn(map, key) || next.followCatalogKeys.includes(key)) continue;
             for (const prefix of provider.routing[agent]?.modelPrefixes ?? []) {
               if (!model.id.startsWith(prefix)) continue;
@@ -805,21 +631,14 @@ export async function migrateModelVisibilityDefaults(
         return true;
       }
       if (!saveInitialization(next)) return false;
-      // 只有真的观察到了目录(至少一个 scope)才落补种标记:目录还没到就落标记,等于把这次
-      // 补种永久作废(与既有「目录到达前退出不消耗资格」同一条)。
       if (needsMekaSeed && next.scopes.length > 0) {
         try {
           window.localStorage.setItem(seedKey, '1');
         } catch (error) {
-          // 标记写失败 = 下次再补种一次;defaults 已经写好,重放是幂等的。
           log.warn('model visibility upgrade seed marker write failed', error);
         }
       }
       cache = aliases;
-      // 初始化清单变了就必须重新镜像给 main:main 侧的可见性快照由 `effectiveMap` 从
-      // `initialization.defaults` 派生,而 `load()` 在本函数把 cache 置非空后不会再走镜像分支
-      // ——只落盘不重推,IM `/model` 会继续按旧(空)快照把所有模型判成不显示,与应用内列表
-      // 不一致(本文件头注承诺两侧同一套可见性)。补种与首次初始化都要覆盖。
       mirrorToMain(cache ?? {});
       return true;
     } catch (error) {
@@ -833,11 +652,6 @@ export async function migrateModelVisibilityDefaults(
   return initialized;
 }
 
-/**
- * 该 (agent, 来源, 模型) 当前是否应显示:显式开关优先，否则跟随当前目录 defaultEnabled。
- * 偏好 JSON 无法解析、或旧开关尚未迁入 owner namespace 时 fail-closed（不当成从没拨过）。
- * model 至少需带 id + 可选 defaultEnabled(直接传 CatalogModel 即可)。
- */
 export function isModelEnabled(
   agent: AgentKind,
   providerId: string,
@@ -847,12 +661,10 @@ export function isModelEnabled(
   const override = load()[key];
   if (override !== undefined) return override;
   if (isActiveInitializationCorrupt() || adoptionInitializationSourceCorrupt) return false;
-  // Restore defaults 记在独立 initialization 里：偏好 map 损坏时仍跟随目录。
   if (initialization?.followCatalogKeys.includes(key)) {
     return isModelVisible(undefined, model.defaultEnabled);
   }
   if (mapCorrupt) return false;
-  // 旧全局开关还在等独占导入：不能用目录默认把用户关过的模型暂时打开。
   if (activeOwnerMigrationPending && !mayInitializeDefaults) return false;
   return isModelVisible(undefined, model.defaultEnabled);
 }
@@ -903,7 +715,6 @@ async function setVisibilityTargets(
   });
 }
 
-/** 写单个 (agent, 来源, 模型) 的可见性 override。同值短路,避免无意义落盘 / 通知。 */
 export function setModelVisibility(
   agent: AgentKind,
   providerId: string,
@@ -920,11 +731,6 @@ export function setModelVisibility(
   return setVisibilityTargets(providerId, [{ agent, modelId }], enabled, context);
 }
 
-/**
- * 批量写某 (agent, 来源) 下一组模型的可见性 override(「全部开启 / 全部关闭」用)。
- * 写显式 override(而非清除)——保证即便某模型目录默认是关,「全部开启」后它也显示。
- * 单次落盘 + 单次通知。无变化则短路。
- */
 export function setManyVisibility(
   agent: AgentKind,
   providerId: string,
@@ -946,10 +752,6 @@ export function setManyVisibility(
   );
 }
 
-/**
- * 跨 agent 原子写一组模型可见性。统一列表的一次用户操作必须只落盘一次，避免前一
- * agent 成功、后一 agent 失败后界面进入部分提交状态，导致重试方向反转。
- */
 export function setModelVisibilities(
   providerId: string,
   targets: readonly { agent: AgentKind; modelId: string }[],
@@ -964,14 +766,11 @@ export function setModelVisibilities(
   });
 }
 
-/** Remove explicit choices so subsequent local/online defaults apply again. */
 export async function resetModelVisibilities(
   providerId: string,
   targets: readonly { agent: AgentKind; modelId: string }[],
 ): Promise<boolean> {
   return withOwnerLock(activeOwnerId, activeOwnerGeneration, () => {
-    // Restore defaults is the explicit action that may replace a corrupt
-    // initialization record after owner readiness has been established.
     const hadCorruptInitialization = isActiveInitializationCorrupt();
     if (!ensureActiveOwnerReadyForWrites(hadCorruptInitialization)) return false;
     const map = load();
@@ -994,8 +793,6 @@ export async function resetModelVisibilities(
       delete next[key];
       follows.add(key);
     }
-    // Write permission to follow defaults first; the old explicit value keeps winning until
-    // its removal succeeds. A failed override write can be retried without losing the choice.
     if (!saveInitialization({ ...state, followCatalogKeys: [...follows] }, recoveringInitialization)) return false;
     const persisted = persist(next, { operation: 'bulk', providerId, enabled: false, modelCount: targets.length });
     if (persisted && recoveringInitialization && !isActiveInitializationCorrupt()
@@ -1006,8 +803,6 @@ export async function resetModelVisibilities(
   });
 }
 
-// Other windows publish only durable state. Re-read under the same owner lock instead of
-// trusting event.newValue, which may already be stale when the event is delivered.
 const removeStorageListener = (() => {
   if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
   const watchesPendingSource = (key: string): boolean => {
@@ -1041,15 +836,10 @@ export function isModelVisibilityCustomized(agent: AgentKind, providerId: string
   return Object.hasOwn(load(), keyOf(agent, providerId, modelId));
 }
 
-/**
- * useSyncExternalStore 包装 —— 返回递增 version。组件把它作为 useMemo 依赖,
- * 开关变更后自动重算(计数 / 过滤后的模型列表)。
- */
 export function useModelVisibilityVersion(): number {
   return useSyncExternalStore(subscribe, getModelVisibilityVersion, getModelVisibilityVersion);
 }
 
-/** 测试用 —— 重置缓存 + 清 localStorage(其它代码不应调用)。 */
 export function __resetForTest(): void {
   initializationFailure = null;
   initializationCorruptOwner = null;
@@ -1077,7 +867,6 @@ export function __resetForTest(): void {
       if (currentScopedKey) window.localStorage.removeItem(currentScopedKey);
       if (currentMigrationKey) window.localStorage.removeItem(currentMigrationKey);
     } catch {
-      // ignore
     }
   }
 }

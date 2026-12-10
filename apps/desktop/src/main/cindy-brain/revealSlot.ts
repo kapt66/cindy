@@ -1,11 +1,3 @@
-/**
- * revealSlot.ts — 在系统文件管理器中定位插件已知的本机文件。
- *
- * 插件只能提交路径字符串，不能直接拿 Electron shell 或宿主文件系统。
- * Host 重新解析 realpath、确认目标是现存普通文件或目录后才执行 reveal；返回值
- * 不包含路径，避免把主机路径变成新的沙箱数据出口。
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -18,8 +10,6 @@ import {
 
 function isNativeAbsoluteLocalPath(value: string): boolean {
   if (process.platform === 'win32') {
-    // Drive-qualified paths only. UNC, device namespaces, and root-relative
-    // paths may refer to a remote or non-filesystem target and are rejected.
     return /^[A-Za-z]:[\\/]/.test(value) && !value.startsWith('\\\\?\\') && !value.startsWith('\\\\.\\');
   }
   return path.posix.isAbsolute(value) && !/^[A-Za-z]:[\\/]/.test(value) && !value.startsWith('\\\\');
@@ -42,7 +32,6 @@ function fail(
   return { ok: false, errorCode, message };
 }
 
-/** reveal 槽:资格审 → 路径解析/文件类型校验 → 限速 → OS reveal。 */
 export class GhostRevealSlot {
   private readonly lastAttemptAt = new Map<string, number>();
 

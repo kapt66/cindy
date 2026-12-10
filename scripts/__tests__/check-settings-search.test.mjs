@@ -8,10 +8,6 @@ import {
   resolveSettingsSearchBase,
 } from "../check-settings-search.mjs";
 
-// Guard runner behavior: an unregistered new switch previously passed every catalog
-// check. In-memory TSX inputs exercise the real checker, including trusted-base
-// allowances; no filesystem/Git fixtures or source-string assertions (unit tier).
-// configuration-and-overrides.md §6; standalone local node:test run: 0.19s.
 const registered = new Set(["./Page.settings-search#settings"]);
 const imports = `import { useSettingDefinition } from './useSettingDefinition';
 import { settings } from './Page.settings-search';`;
@@ -31,9 +27,6 @@ describe("settings search coverage gate", () => {
       assert.deepEqual(inspectSettingsControls(page + forwarded, '', registered), []);
     }
   });
-  // PR #8481: role-based selectors escaped the migrated-file contract. Exercise
-  // the real checker with the smallest unbound role control (unit tier).
-  // PR #8481: a two-hop adapter must not hide a dropped ID in its leaf control.
   it("checks the complete picker forwarding chain", () => {
     const page = imports + '\nimport { OneshotModelPinPicker } from "./Picker"; const page = <OneshotModelPinPicker data-setting-id={settings.enabled.id} />;';
     const adapter = 'import { ModelSelector } from "./Selector"; export function OneshotModelPinPicker({ "data-setting-id": id }) { return <ModelSelector data-setting-id={id} />; }';
@@ -110,8 +103,6 @@ describe("settings search coverage gate", () => {
     );
   });
   it("checks direct bindings and reusable rows with conditional registered definitions", () => {
-    // Large pages retain their existing t() interpolation; their controls still need
-    // a catalog-backed definition. A same-named unregistered import must not pass.
     const direct = `${imports}\nconst row = <Select.Trigger data-setting-id={settings.enabled.id} />;`;
     assert.deepEqual(inspectSettingsControls(direct, "", registered), []);
     assert.equal(inspectSettingsControls(direct).length, 1);
@@ -133,8 +124,6 @@ describe("settings search coverage gate", () => {
     const extra = direct + "\nconst unbound = <VoiceInputSelect />;";
     assert.equal(inspectSettingsControls(extra, extra, registered).length, 1);
   });
-  // Guard regression (#8481): generated shortcut maps must remain tied to a
-  // registered catalog; computed access is not permission to use an arbitrary ID.
   it("validates indexed definitions only from registered collections", () => {
     const source = `${imports}\nconst setting = settings[row.id]; const control = <button data-setting-id={setting.id} />;`;
     assert.deepEqual(inspectSettingsControls(source, "", registered), []);
@@ -237,10 +226,6 @@ describe("settings search coverage gate", () => {
   });
 });
 
-// The push step runs against `event.before` (the pre-merge branch tip); an upstream sync
-// merge must use its upstream parent, while ordinary pushes, feature merges that land on
-// main, and PR/merge_group must not. configuration-and-overrides.md §6; in-memory Git
-// fakes only (unit tier).
 describe("settings search CI base resolution", () => {
   const upstreamRef = "refs/remotes/origin/main";
   const gitWith = (answers) => (args) => {
@@ -291,7 +276,6 @@ describe("settings search CI base resolution", () => {
     const git = gitWith({
       "rev-list --parents -n 1 HEAD": "meka-head meka-parent\n",
       "rev-parse --verify MERGE_HEAD^{commit}": "upstream-parent\n",
-      // An older merge exists; picking it would verify the wrong boundary.
       "rev-list --first-parent --merges -n 1 HEAD": "old-merge\n",
       ...notAncestor("HEAD"),
       ...ancestor("upstream-parent"),
@@ -316,8 +300,6 @@ describe("settings search CI base resolution", () => {
   });
 
   it("keeps the event base for a feature merge that lands on main", () => {
-    // After the push, origin/main is the merge commit itself: both parents are ancestors,
-    // so switching to HEAD^2 would silently exclude the feature's settings additions.
     const git = gitWith({
       "rev-list --parents -n 1 HEAD": "merge-commit old-main feature-tip\n",
       ...ancestor("old-main"),

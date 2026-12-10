@@ -188,9 +188,6 @@ beforeEach(() => {
 });
 
 describe('Cindy Make task runtime', () => {
-  // Cindy Make 任务在应用托管的 worktree 里工作，正常不会命中 Meka 项目目录；但创建侧
-  // 统一身份入口仍必须生效：一旦该路径被注册为 Meka 项目，新行必须与成对绑定同一次
-  // INSERT 写入，且 kind 归一为普通 project（docs/dev-rules/meka-assistant-session-binding.md §2）。
   it('writes the paired Meka binding when the task worktree is a registered Meka project directory', async () => {
     const start = input();
     initialReads();

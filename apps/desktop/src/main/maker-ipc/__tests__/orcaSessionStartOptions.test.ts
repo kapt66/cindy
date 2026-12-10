@@ -32,8 +32,6 @@ describe('persisted Orca session start options', () => {
     knownNonOrcaSessionIds.clear();
   });
 
-  // ACP harness §5, unit: the handoff used by the old and rebuilt runtimes
-  // shares delivery, but neither a new owner nor an old team can reuse it.
   it.each(['undelivered', 'already sent', 'revoked', 'team replaced', 'owner changed'] as const)(
     'only gives the replacement runtime the current undelivered promotion (%s)', async state => {
       let owner = 'owner-1';
@@ -59,8 +57,6 @@ describe('persisted Orca session start options', () => {
     },
   );
 
-  // Unit: the account boundary must prevent ACP promotion from staging an old
-  // owner's briefing without changing the existing built-in handle update.
   it.each(['claude-code', 'codex', 'pi', 'acp live', 'acp cold'] as const)(
     'preserves built-in updates but blocks ACP promotion during an account switch (%s)', async (engine) => {
       const acp = engine.startsWith('acp');
@@ -93,8 +89,6 @@ describe('persisted Orca session start options', () => {
     },
   );
 
-  // The execution device has no local team/role row. Its persisted origin must enable
-  // the bridge across fresh/resumed starts without turning it into a nested local Worker.
   it.each(['codex', 'claude-code', 'pi'] as const)('enables the remote bridge for %s without a local role', async agentKind => {
     const lead = { leadDeviceId: 'pc', leadDeviceName: 'PC', leadSessionId: 'lead-1', leadTitle: 'Lead', workerLabel: 'tester' };
     const opts = { ...baseOpts('remote-session'), agentKind };
@@ -108,8 +102,6 @@ describe('persisted Orca session start options', () => {
     expect(knownNonOrcaSessionIds.has('remote-session')).toBe(false);
   });
 
-  // Unit through the persisted startup entry used after initial open and
-  // runtime release. A local ACP Worker needs the tool caller attestation.
   it.each(['fresh', 'resumed', 'released', 'review', 'remote-agent', 'unbound'] as const)(
     'only attests the active local ACP Worker (%s)', async state => {
       const opts: MakerSessionCreateOpts = { ...baseOpts('remote-session'), agentKind: 'acp',
@@ -151,8 +143,6 @@ describe('persisted Orca session start options', () => {
     expect(getWorkerLink).not.toHaveBeenCalled();
   });
 
-  // A cold Lead used to discover even its sole visible Worker through model calls. Give it a route
-  // only when the active team justifies it, including when a saved initial Worker has gone away.
   it('falls back to discovery for ambiguous or stale routes and keeps custom role text out of instructions', async () => {
     const reviewer = { id: 'worker-1', sessionId: 'review-session', role: 'reviewer', teamId: 'team-1' };
     const other = { ...reviewer, id: 'worker-2', sessionId: 'other-session' };
@@ -250,8 +240,6 @@ describe('persisted Orca session start options', () => {
 });
 
 describe('ordinary Orca discovery at session startup', () => {
-  // Unit: exercise the production startup injection. The existing role tests
-  // cannot catch advertising unavailable tools to ordinary sessions.
   const row: SessionRowSnapshot = {
     status: 'idle', title: null, userSendAt: null, providerId: null,
     workingDir: '/repo', workspaceKind: 'project', source: 'desktop',
@@ -333,9 +321,6 @@ describe('ordinary Orca discovery at session startup', () => {
     expect(opts.userPrompt).toBe('My preferences');
   });
 
-  // Unit (2026-11-27 discovery decision and review): production Desktop startup
-  // policy -> AcpAgent.startSession -> wire prompts. Inspect the native ID and
-  // actual writes across handle replacement, not just opts or send acceptance.
   it.each([
     'queued first composer message', 'native CLI slash', 'global disabled', 'project disabled', 'no HTTP', 'no bridge',
     'lead', 'worker', 'promoted before first prompt', 'isolated companion', 'native resume', 'remote hosted', 'review',
@@ -353,8 +338,6 @@ describe('ordinary Orca discovery at session startup', () => {
     }
     if (scenario === 'native resume') opts.resumeSessionId = 'old-acp';
     if (scenario === 'review') {
-      // Main now permits read-only ACP review when the transport supports the
-      // per-turn permission gate. Verify that a real review prompt stays bare.
       const root = mkdtempSync(join(tmpdir(), 'orca-discovery-review-'));
       onTestFinished(() => rmSync(root, { recursive: true, force: true }));
       opts.workingDir = root;
@@ -433,8 +416,6 @@ describe('ordinary Orca discovery at session startup', () => {
       },
     });
     if (scenario === 'queued first composer message') {
-      // Unit, sixth review: real enqueue touches the same task row the startup
-      // policy reads. A static userSendAt:null fixture missed this dispatch order.
       const db = new DatabaseSync(':memory:');
       let handle: Awaited<ReturnType<AcpAgent['startSession']>> | undefined;
       const sessionId = opts.id!;
@@ -487,8 +468,6 @@ describe('ordinary Orca discovery at session startup', () => {
           model: '', effort: 'medium', permissionMode: 'default',
           chatMessage: { clientId: 'first-input', role: 'user', content: text, isStreaming: false,
             createdAt: '2026-11-27T00:00:00.000Z' },
-          // The persisted queue's old TS type still lists only the built-in
-          // kinds; preserve the real ACP discriminator at the runtime boundary.
           createOpts: { agentKind: 'acp', workingDir: '/repo', model: '' } as unknown as AgentInputCreateOpts,
         }, { wasFirst: true, sendAtMs: 1234 });
         await completion;
@@ -542,7 +521,6 @@ describe('ordinary Orca discovery at session startup', () => {
         expect(startedNativeIds).toEqual([undefined, nativeId]);
         expect(mcpNames.includes('cindy_orca')).toBe(canUseHttp);
         if (scenario === 'rebuild with failed row lookup') {
-          // An undefined row is what the real startup hook passes after a read error.
           await session.send({ type: 'user', content: 'first write while row unavailable' });
           expect(prompts[0]).toEqual([{ type: 'text', text: 'first write while row unavailable' }]);
           await session.close();
@@ -573,9 +551,6 @@ describe('ordinary Orca discovery at session startup', () => {
   it('injects the explicit-bridge worker instructions for every Orca worker', async () => {
     const opts = {
       ...baseOpts('worker-session'),
-      // `reportDelivery` 现在只由**传输能力**决定（MCPRouter 远端 Pi 例外，见下一条用例）。
-      // 这里刻意留着已失效的 workflow 残留键作为反向证据：同名 vendorOptions 值回来，
-      // 也不得再改变投递形态。
       vendorOptions: {
         orcaRole: 'worker' as const,
         orcaWorkflowId: 'team-1',
@@ -586,14 +561,10 @@ describe('ordinary Orca discovery at session startup', () => {
       },
     };
 
-    // 上游本轮把注入入口改成 async；Meka 的 auto-bridge 语义不变。
     expect(await applyOrcaInstructions(opts)).toBe(true);
-    // 显式桥接形态：Worker 必须自己调 send_to_lead 回报。
     expect(opts.userPrompt).toContain('ALWAYS call send_to_lead');
-    // 反向：旧的 workflow 触发式自动桥接分支仍然不存在（连同它的两条独有文案）。
     expect(opts.userPrompt).not.toContain('terminal auto-bridge delivery');
     expect(opts.userPrompt).not.toContain('Do NOT call send_to_lead');
-    // 身份行仍由 vendorOptions 原样渲染（这一层的机制未动）。
     expect(opts.userPrompt).toContain(
       'worker_id=worker-1, session_id=worker-session, workflow_id=team-1, lead_session_id=lead-session',
     );
@@ -616,15 +587,12 @@ describe('ordinary Orca discovery at session startup', () => {
     };
     expect(orcaWorkerReportDeliveryForSession(remotePi)).toBe('auto-bridge');
     expect(await applyOrcaInstructions(remotePi)).toBe(true);
-    // 远端 Pi 没有 in-process MCP bridge：提示词不得再承诺 send_to_lead。
     expect(remotePi.userPrompt).toContain('NO Orca bridge tools');
     expect(remotePi.userPrompt).not.toContain('ALWAYS call send_to_lead');
     expect(remotePi.userPrompt).toContain('the host relays your final answer text');
 
-    // 同一台远端机器上的 Claude/Codex worker 走 cc-mgr 隧道，仍有桥接工具。
     expect(orcaWorkerReportDeliveryForSession({ agentKind: 'claude-code', remoteHostId: 'mcpr:x' }))
       .toBe('explicit-bridge');
-    // 远端 Pi 以外的 Pi（本机 / SSH）保留显式桥接。
     expect(orcaWorkerReportDeliveryForSession({ agentKind: 'pi', remoteHostId: 'ssh-host-1' }))
       .toBe('explicit-bridge');
     expect(orcaWorkerReportDeliveryForSession({ agentKind: 'pi' })).toBe('explicit-bridge');

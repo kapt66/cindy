@@ -52,8 +52,6 @@ export function MekaRemoteSessionPicker({ open, onSelect }: Props) {
       setInstances(nextInstances);
       setTemplates(nextTemplates);
     } catch (error) {
-      // Keep the failure visible: an empty list with no message reads as "MCPR
-      // remote has no projects", which hides expired sessions and outages.
       setInstances([]);
       setTemplates([]);
       setLoadError(extractIpcError(error)?.message ?? String(error));

@@ -245,9 +245,6 @@ async function toProject(row: ProjectRow): Promise<MekaProject> {
     tags: parseTags(row.tags),
     isBuiltin: row.is_builtin === 1,
     configSource: state.source,
-    // `readProjectConfigState` degrades to a null file when the project-owned config is gone;
-    // that is the same condition under which MEKA_PROJECT_LOAD fails, so surface it explicitly
-    // instead of letting the row's stale name/description pose as a loaded project.
     configUnavailable: file === null,
     sortOrder: row.sort_order,
     createdAt: row.created_at,
@@ -275,8 +272,6 @@ function fallbackProject(
     tags: parseTags(row.tags),
     isBuiltin: row.is_builtin === 1,
     configSource: row.is_builtin === 1 ? 'builtin' : 'project',
-    // Reached only when reading the project configuration threw; the registration is kept so
-    // database-owned roles and existing sessions stay addressable, but it is not editable.
     configUnavailable: true,
     sortOrder: row.sort_order,
     createdAt: row.created_at,
@@ -291,11 +286,8 @@ async function fallbackForRow(row: ProjectRow): Promise<MekaProject> {
     try {
       builtinRoot = (await getMekaP4SettingsService().get()).p4RootPath;
     } catch {
-      // The registered row is still useful when settings are temporarily unavailable.
     }
   }
-  // The project file may be unreadable, but database-owned role rows are still
-  // valid and are needed to keep existing sessions addressable.
   const roles = await rolesFor(row.id);
   return fallbackProject(row, builtinRoot, roles);
 }
@@ -320,8 +312,6 @@ async function listProjects(): Promise<MekaProject[]> {
       try {
         return await toProject(row);
       } catch (error) {
-        // One malformed project must not hide the builtin catalog or history
-        // belonging to other projects.
         log.warn('failed to load Meka project; using registered row fallback', {
           projectId: row.id,
           error: error instanceof Error ? error.message : String(error),
@@ -347,18 +337,10 @@ async function getProject(idInput: unknown): Promise<MekaProject | null> {
   }
 }
 
-/** Trusted Main-side lookup used by formal workflow providers. */
 export async function getMekaProjectById(id: string): Promise<MekaProject | null> {
   return getProject(id);
 }
 
-/**
- * Main-side runtime project list (no IPC).
- *
- * Used by the implicit workspace → Meka assistant binding resolver. `toProject` already
- * resolves built-in project tokens to their workspace path, so callers never need to know
- * business-specific path rules.
- */
 export async function listMekaProjectsForRuntime(): Promise<MekaProject[]> {
   return listProjects();
 }
@@ -385,8 +367,6 @@ async function createProject(input: unknown): Promise<MekaProject> {
     }
 
     const id = safeId(createId(), 'generated project id');
-    // Read once with the source identity so a bundled SAGA2 project file can
-    // recover its role catalog before the imported copy is reidentified.
     const sourceFile = await readProjectConfigAtRoot(root);
     const existingFile = sourceFile ? await readProjectConfigAtRoot(root, id) : null;
     if (await projectRow(id)) {
@@ -405,8 +385,6 @@ async function createProject(input: unknown): Promise<MekaProject> {
             try {
               return await toProject(registeredRow);
             } catch (error) {
-              // Import naming must remain available even when an older
-              // registration has a malformed project-owned configuration.
               log.warn('failed to inspect registered project during import', {
                 projectId: registeredRow.id,
                 error: error instanceof Error ? error.message : String(error),
@@ -484,13 +462,6 @@ async function createProject(input: unknown): Promise<MekaProject> {
             sortOrder,
           });
           createdRoleIds.push(createdRole.id);
-          // 写进新项目文件的那份快照必须与 `createMekaRole` 落盘的用户数据副本同口径：
-          // `createMekaRole` 走自己的 IO 包装 `stripSelectAllDerivedForSave` 已经把 switch 派生项剥掉，
-          // 若这里仍用未剥的 `sourceRole` 克隆，新项目的 `builtinRoles` 就成了第二份未剥离副本。
-          // 这里**不能**复用那个包装：它需要读盘（而此刻新项目配置尚不可读），只用同一个纯函数，
-          // 并以**当前作用域的 `file`**（循环之后会被 `{...file, builtinRoles: clonedRoles}` 覆盖、
-          // 并原样落盘成新项目配置的那份）作为 projectFile —— 它的 `roleDefaults` / `metadata`
-          // 正是新项目将继承的项目默认值。
           const catalog =
             sourceRole.includeAllBundledSkills === true
               ? await listBundledSkills()
@@ -505,15 +476,8 @@ async function createProject(input: unknown): Promise<MekaProject> {
         }
         file = { ...file, builtinRoles: clonedRoles };
       }
-      // The shared default role is a built-in row without a user-owned manifest file, so it
-      // is inserted directly and needs no cleanup on rollback beyond the project-row delete.
-      // It is also what guarantees a project is never left without a role: a project created
-      // from a directory without role snapshots used to get a second, empty editable "通用"
-      // role here, which now duplicates this one and is deliberately not created.
       await ensureMekaDefaultRoleRow(id);
       if (existingFile) {
-        // Persist the current checkout location so the shared file is portable
-        // for the next machine or checkout that imports it.
         await saveProjectConfig(target, file);
       }
     } catch (error) {
@@ -582,8 +546,6 @@ async function updateProject(input: unknown): Promise<MekaProject> {
     }
     const currentFile = await readEffectiveProjectConfig(projectLocator);
     if (!currentFile) throwIpcError('INTERNAL', 'project.json is missing');
-    // Moving a registered project would require a two-root transactional copy.
-    // Keep update safe and explicit; path migration can be added as a separate operation.
     if (
       patch.path !== undefined &&
       absoluteProjectPath(patch.path) !== projectLocator.projectRoot
@@ -635,8 +597,6 @@ async function deleteProject(idInput: unknown): Promise<void> {
     if (!row) throwIpcError('MEKA_PROJECT_NOT_FOUND', `Meka project ${id} not found`);
     if (row.is_builtin === 1)
       throwIpcError('MEKA_BUILTIN_READ_ONLY', 'builtin project is read-only');
-    // Portable .meka/project.json is intentionally retained. Deleting the app
-    // registry must not delete project-owned source or metadata.
     await getDbClient().exec('BEGIN IMMEDIATE');
     try {
       await getDbClient().exec('DELETE FROM meka_roles WHERE project_id = ?', [id]);

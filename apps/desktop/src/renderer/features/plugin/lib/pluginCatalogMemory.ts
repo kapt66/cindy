@@ -8,16 +8,10 @@ import type { PluginMarketItem, PluginMarketSnapshot } from '../../../../shared/
 import type { PluginManagementSnapshot } from '../../../../shared/pluginManagement';
 import type { PluginCatalogFilter } from './pluginMarketPresentation';
 
-/**
- * 目录缓存按 surface 分槽：Cindy 与 Meka 页各有一份目录与在途请求。
- * surface 同时决定快照读哪条市场渠道，缓存槽与渠道不会再错配。
- */
 function emptyCatalogMemory(surface: PluginMarketSurface) {
   return {
     surface,
     query: '', catalogTab: 'installed' as 'installed' | 'market',
-    // 来源筛选档位是渲染层分类的回显槽：除协议 scope（`personal` 等）外也承接
-    // `PluginPresentationOrigin` 的渠道专用分类（`personal-meka`，见 §6.75）。
     originFilter: 'all' as 'all' | 'official' | 'community' | 'organization' | 'personal' | 'public' | 'custom' | 'local' | 'personal-meka',
     searchScope: 'all' as PluginCatalogFilter,
     installedLimit: 10, marketTotal: null as number | null,
@@ -48,14 +42,11 @@ export function pluginCatalogPartitionKey(ownerKey: string, locale: string, gene
   return JSON.stringify([ownerKey, generation, resolveSystemLocale(locale)]);
 }
 
-/** View state only, for this renderer lifetime. Never restores actions or authority. */
 export function pluginCatalogMemory(
   ownerKey: string,
   target: string,
   surface: PluginMarketSurface = 'plugins',
 ): CatalogMemory {
-  // 同一 target（本机或某台远端电脑）下，两个 surface 的目录缓存必须是两份：
-  // 否则先打开的页面会把 snapshot、在途 flight 与刷新时间留给另一个页面。
   const slot = JSON.stringify([target, surface]);
   const entry = catalogs.get(slot);
   if (entry?.ownerKey === ownerKey) return entry.memory;
@@ -64,7 +55,6 @@ export function pluginCatalogMemory(
   return memory;
 }
 
-/** A new page visit starts at Installed; data stays warm across route changes. */
 export function usePluginCatalogMemory(
   ownerKey: string,
   target: string,
@@ -80,8 +70,6 @@ export function usePluginCatalogMemory(
     memory.searchScope = 'all';
     memory.installedLimit = 10;
     memory.scroll = { offset: 0, anchor: null };
-    // Keep page contents and measurements, but never scroll a fresh visit to
-    // an anchor belonging to the page that was closed.
     for (const grid of [memory.installedGrid, memory.browser.current.grid,
       ...[...(memory.browser.current.variants?.values() ?? [])].map(cache => cache.grid)]) {
       delete grid.offset;
@@ -118,7 +106,6 @@ export function pluginInstalledGrid(memory: CatalogMemory, query: string) {
 }
 
 export function mergePluginSnapshot(previous: PluginMarketSnapshot | null, next: PluginMarketSnapshot, renewIcons = false) {
-  // Main reports failures per source, alongside successful custom results.
   const received = new Set(next.items.map(item => item.pluginId));
   const unavailable = new Set(next.unavailableCustomSourceNames);
   const retained = previous?.items.filter(item => !received.has(item.pluginId) && (item.sourceType === 'server'
@@ -130,10 +117,7 @@ export function mergePluginSnapshot(previous: PluginMarketSnapshot | null, next:
 export function readLocalPluginSnapshot(memory: CatalogMemory, force = false, renewIcons = false): Promise<PluginMarketSnapshot> {
   if (memory.snapshotFlight) return memory.snapshotFlight;
   if (!force && memory.snapshot && Date.now() - memory.snapshotAt < PLUGIN_CATALOG_REFRESH_MS) return Promise.resolve(memory.snapshot);
-  // 目录快照跟随本缓存的 surface：Meka 页读 Meka 独立渠道，plugins 页读 Cindy 渠道。
   const flight = pluginMarketApiForSurface(memory.surface, window.electronAPI).snapshot().then(next => {
-    // Publish data and freshness together in the initiating partition. A locale
-    // refresh joining immediately after settlement must not reuse the old data.
     memory.snapshot = mergePluginSnapshot(memory.snapshot, next, renewIcons);
     memory.snapshotAt = Date.now();
     return memory.snapshot;
@@ -151,7 +135,6 @@ async function renewRecommendationIcons(memory: CatalogMemory, visible: readonly
     const iconsById = new Map(result.map(({ pluginId, releaseId, icon }) => [pluginId, { releaseId, icon }]));
     for (const item of missing) {
       const current = iconsById.get(item.pluginId);
-      // The recommendation snapshot owns the card. Use a renewed URL only for its release.
       const icon = current?.releaseId === item.releaseId ? current.icon : null;
       renewed.set(item, reuseMarketIcon(memory.marketIcons, readReusedMarketIcon(memory.marketIcons, { ...item, icon }, true)));
     }
@@ -160,11 +143,9 @@ async function renewRecommendationIcons(memory: CatalogMemory, visible: readonly
 }
 
 export function readPluginRecommendations(memory: CatalogMemory, renewItems?: readonly PluginMarketItem[]): Promise<PluginMarketItem[]> {
-  // Renew the visible identities without drawing a new recommendation pool.
   if (renewItems) return renewRecommendationIcons(memory, renewItems);
   if (memory.recommendationsFlight) return memory.recommendationsFlight;
   if (memory.todayLoaded && Date.now() - memory.recommendationsAt < PLUGIN_CATALOG_REFRESH_MS) return Promise.resolve(memory.todayPool);
-  // Meka 渠道没有 recommendations 端点，推荐位只在 plugins 面渲染；这里固定读 Cindy 渠道。
   const flight = window.electronAPI.pluginMarket.recommendations().then(next => {
     memory.recommendationsAt = Date.now();
     return mergePluginItems(memory.todayPool, next, false, memory.marketIcons);

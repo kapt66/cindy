@@ -21,7 +21,6 @@ const groupKey = (directory: string) => projectKeyComparisonKey(`local:${directo
 const projectId = (project: Pick<BotLinkedProject, 'path' | 'deviceId'>) => createHash('sha256')
   .update(JSON.stringify([project.deviceId ?? null, project.deviceId ? project.path : linkedProjectDirectoryKey(project.path)])).digest('hex');
 
-/** One account-bound service for local settings, remote settings and the teammate tools. */
 export async function botLinkedProjectAccess(botId: string) {
   const owner = activeOwnerScopeKey();
   const root = ownerScopedUserDataPath();
@@ -36,8 +35,6 @@ export async function botLinkedProjectAccess(botId: string) {
     assertCurrent();
     const [linked, registered, aliases, mekaEntries] = await Promise.all([
       readBotLinkedProjects(root, botId), listRecentWorkdirs(), listProjectAliases(),
-      // Meka 项目目录同样是可关联的普通项目目录（meka-assistant-session-binding §4）；
-      // 关联后建出的任务由创建/更新侧的隐式绑定变成 Meka 助理会话。
       listMekaProjectWorkspaceEntries(),
     ]);
     assertCurrent();
@@ -64,7 +61,6 @@ export async function botLinkedProjectAccess(botId: string) {
       const id = projectId({ path: entry.path });
       mekaNames.set(id, entry.name);
       if (options.has(id)) continue;
-      // 与 registered 的 exists 同口径：目录真的在才算可用候选。
       const available = await stat(entry.path).then(value => value.isDirectory(), () => false);
       assertCurrent();
       options.set(id, { id, path: entry.path, linked: false, available });
@@ -96,7 +92,6 @@ export async function botLinkedProjectAccess(botId: string) {
   };
 }
 
-/** list_teammate_projects / set_teammate_project: the teammate is derived from the caller's main chat. */
 export async function runBotProjectsTool(params: {
   callerSessionId: string; projectId?: string; linked?: boolean; includeAvailable?: boolean;
 }) {
@@ -117,7 +112,6 @@ export async function runBotProjectsTool(params: {
     return { ok: true as const, projects: projects.filter(project => project.linked || params.includeAvailable).map(project => ({
       project_id: project.id, name: project.name, working_dir: project.path,
       device_id: project.deviceId ?? null, linked: project.linked, available_locally: project.available,
-      // These are locations to check on demand, not promises that the files exist.
       ...(!project.deviceId && project.available ? { context_locations: ['AGENTS.md', 'CLAUDE.md', 'README.md', '.cindy/project-knowledge/TOC.md'] } : {}),
     })) };
   } catch {

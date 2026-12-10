@@ -6,7 +6,6 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import type { MekaVcsFileDiff } from '../../../../shared/meka-workspace-vcs';
 
-/** 右侧差异面板的状态：父组件负责取数，本组件只渲染与解析。 */
 export type MekaVcsDiffPaneState =
   | { readonly kind: 'loading' }
   | { readonly kind: 'ready'; readonly diff: MekaVcsFileDiff }
@@ -31,20 +30,10 @@ export interface MekaVcsDiffRendered {
   readonly rowsTruncated: boolean;
 }
 
-/** 差异最多渲染多少行（防御：整本文件或畸形输入不应把 DOM 撑爆）。 */
 export const MEKA_VCS_DIFF_MAX_ROWS = 2_000;
 
 const HUNK_PATTERN = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/u;
 
-/**
- * 把统一 diff 解析成**并排**行：左旧文件、右新文件，各自带行号。
- *
- * 只做展示所需的解析，不改写 diff 文本：
- * - 文件头（`diff --git` / `index` / `---` / `+++` / mode 行）不进入正文，路径已在面板标题显示；
- * - `@@` 变成 hunk 分隔行；
- * - 删除行只有左格、增加行只有右格，上下文行两侧都有；
- * - `\ No newline at end of file` 保留为 note 行。
- */
 export function parseMekaUnifiedDiff(text: string): MekaVcsDiffRendered {
   const lines = text.split(/\r?\n/u);
   const rows: MekaVcsDiffRow[] = [];
@@ -107,14 +96,12 @@ export function parseMekaUnifiedDiff(text: string): MekaVcsDiffRendered {
       newLine += 1;
       continue;
     }
-    // `diff --git` / `index` / mode / rename 等文件元数据不进入正文；路径由标题承担。
     if (raw === '' || raw.startsWith('diff ') || raw.startsWith('index ') || raw.startsWith('new file mode ') ||
       raw.startsWith('deleted file mode ') || raw.startsWith('old mode ') || raw.startsWith('new mode ') ||
       raw.startsWith('similarity index ') || raw.startsWith('rename from ') || raw.startsWith('rename to ') ||
       raw.startsWith('Binary files ')) {
       continue;
     }
-    // 未知行按上下文展示，不丢内容。
     rows.push({
       type: 'line', key, tone: 'context',
       left: { lineNumber: oldLine, text: raw, tone: 'context' },

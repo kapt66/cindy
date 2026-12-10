@@ -31,7 +31,6 @@ describe('pluginEngineModelPrice & sharedAcpTurnValue', () => {
       outputPerMtok: 10,
       cacheReadPerMtok: 0.2,
     });
-    // Taken-out account provider uses its own price first, and falls back to the base engine's price.
     expect(resolvePluginEngineModelPrice('acp-plugin:antigravity:agy~sub12345', 'gemini-4-hydrogen', read)).toMatchObject({
       currency: 'CNY',
       inputPerMtok: 5,
@@ -42,7 +41,6 @@ describe('pluginEngineModelPrice & sharedAcpTurnValue', () => {
       inputPerMtok: 2,
       outputPerMtok: 10,
     });
-    // Host-routed plugin engines defer to the host provider's pricing.
     expect(resolvePluginEngineModelPrice('acp-plugin:antigravity:agy@openai', 'gemini-4-neon', read)).toBeUndefined();
     expect(resolvePluginEngineModelPrice('openai', 'gemini-4-neon', read)).toBeUndefined();
   });
@@ -68,7 +66,6 @@ describe('pluginEngineModelPrice & sharedAcpTurnValue', () => {
       currency: 'USD',
     });
 
-    // Multi-part continuation sums all parts when currencies match, and refuses mixed currencies.
     const multiPart: AgentEvent = {
       type: 'done',
       data: {
@@ -114,7 +111,6 @@ describe('pluginEngineModelPrice & sharedAcpTurnValue', () => {
     };
     expect(sharedAcpTurnValue('acp-plugin:antigravity:agy', mixedCurrency, read)).toBeUndefined();
 
-    // Background turns are never priced as user-visible shared turn values.
     expect(
       sharedAcpTurnValue('acp-plugin:antigravity:agy', { ...doneEvent, turnScope: 'background' }, read),
     ).toBeUndefined();

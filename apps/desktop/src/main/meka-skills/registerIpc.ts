@@ -133,7 +133,6 @@ async function invoke<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Exposes a narrow renderer bridge; all network, files, and provenance stay in Main. */
 export function registerMekaSkillIpc(): void {
   if (registered) return;
   registered = true;

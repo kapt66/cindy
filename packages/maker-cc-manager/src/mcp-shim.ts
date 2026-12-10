@@ -1,9 +1,3 @@
-/**
- * Stdio MCP server spawned on a remote host. It forwards tools/list and
- * tools/call to the desktop-owned in-process MCP instance through cc-mgr.
- * stdout is the MCP transport and must never be used for logging.
- */
-
 import net from 'node:net';
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';

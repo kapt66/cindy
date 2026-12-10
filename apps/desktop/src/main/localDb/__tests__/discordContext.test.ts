@@ -16,16 +16,6 @@ vi.mock('../../appSessionState', () => ({
   getActiveAppSession: () => ({ dataOwnerId: ownerScope.key.split(':')[0] }),
 }));
 
-// Existing group-window tables and real SQL exercise restart persistence, not a mocked cursor map.
-// Meka 谱系：`hook_group_messages` 由 `0089_upstream_wechat_and_group_messages` 创建，
-// `hook_group_context_cursors` / `hook_group_message_stats` 及其 stats 触发器由
-// `0092_sync_upstream_20260821`（SQL + TS 脚本）补齐；上游按 `0083_`/`0086_`/`0087_`/`0088_`
-// 前缀取文件，但在 meka/main 里这些是 `SELECT 1;` 谱系占位（0082 是 meka_product_schema），
-// 照搬会拿不到群表 ⇒ 按「表由谁创建」改指 Meka 真实创建者（与 telegram/groupHistorySearch
-// 的 R8 夹具同法）。
-// 注意 `0139_`（= 上游 `0136_bizarre_pet_avengers` 的同内容槽位）会先 DROP 再重建
-// `hook_group_message_stats_*` 三颗触发器，而那三颗只在 0092 的 TS 脚本里建 ⇒ 它必须在
-// `runSyncUpstreamMigration()` 之后单独 exec。
 const { run: runSyncUpstreamMigration } = require(
   '../../../../drizzle/scripts/0092_sync_upstream_20260821.ts',
 ) as { run: (db: InstanceType<typeof Database>) => void };
@@ -48,8 +38,6 @@ beforeEach(() => {
 });
 afterEach(() => sqlite.close());
 
-// db tier: real prepare/commit projection and SQLite migrations. Old adapter tests covered only the speaker line, not recent unmentioned
-// history, exact quotes, attachment budgets or acceptance cursor. Minimal inputs exercise those separate results.
 const message = (id: string, text = `message ${id}`): DiscordHistoryMessage => ({ id, text, channelId: '30', timestamp: 1794268800000, author: { id: '4', name: 'Member', bot: false }, attachments: [], contentUnavailable: false });
 const event = (id = '10'): IMMessageEvent => ({ channelName: 'discord', contextId: '2', senderId: 'g/1/20/30', chatId: '30', messageId: `30|${id}`, text: 'summarize', speaker: { id: '1', name: 'Owner', isOwner: true }, attachments: [], unsupported: [], raw: {} });
 function setup(messages: DiscordHistoryMessage[]) {

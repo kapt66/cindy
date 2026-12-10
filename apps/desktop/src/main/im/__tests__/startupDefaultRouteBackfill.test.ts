@@ -1,11 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// PR #5155: an upgraded user who never saves channel settings still needs
-// legacy-route backfill at startImConnection. The existing SQLite tests cover
-// backfill persistence, but never call this startup entry. Use pending backfill
-// and lifecycle ports to observe ordering without loading real transports/DBs.
-// A separate unit file keeps the index singleton and channel mocks isolated
-// from the existing pure lifecycle tests. The module is imported only once.
 const h = vi.hoisted(() => ({
   events: [] as string[],
   started: false,
@@ -67,8 +61,6 @@ vi.mock('../accountBoundary', () => ({
 vi.mock('../accountScopeBridge', () => ({ configureImAccountScope: vi.fn() }));
 vi.mock('../binding', () => ({ bindingStore: { preload: h.preload } }));
 vi.mock('../../authManager', () => ({
-  // The desktop provider service also loads the Meka model supply module, which reads the
-  // auth state and subscribes to auth changes at module scope.
   getAuthState: () => ({ authenticated: false }),
   onAuthStateChange: () => () => {},
 }));
@@ -121,7 +113,6 @@ describe('IM startup legacy route backfill', () => {
     startImConnection();
     expect(h.events).toEqual(['backfill', 'connect']);
     expect(h.backfill).toHaveBeenCalledWith([{ source: 'feishu', config: h.config }], h.db);
-    // A repeated ready signal must not launch another backfill or connection.
     startImConnection();
     expect(h.backfill).toHaveBeenCalledOnce();
     expect(h.events).toEqual(['backfill', 'connect']);

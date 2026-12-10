@@ -19,7 +19,6 @@ function errorStatus(error) {
   return error?.$metadata?.httpStatusCode ?? error?.statusCode;
 }
 
-/** Object keys are always relative to the configured Cindy Meka prefix. */
 export function normalizeReleaseObjectKey(prefix, relativeKey) {
   const cleanPrefix = String(prefix ?? '').replace(/^\/+|\/+$/g, '');
   const cleanRelative = String(relativeKey ?? '').replace(/^\/+/, '');
@@ -42,18 +41,12 @@ export function contentTypeForReleaseFile(fileName) {
   return 'application/octet-stream';
 }
 
-/**
- * RustFS-compatible S3 storage adapter used only by Cindy Meka desktop release
- * tooling. Credentials remain inside the AWS SDK client and are never logged.
- */
 export class MekaReleaseStorage {
   constructor(
     config,
     client = new S3Client({
       endpoint: config.endpoint,
       region: config.region,
-      // AWS SDK annotates static credentials with internal feature metadata.
-      // Release config is intentionally frozen, so hand the SDK a private copy.
       credentials: { ...config.credentials },
       forcePathStyle: config.forcePathStyle,
     }),

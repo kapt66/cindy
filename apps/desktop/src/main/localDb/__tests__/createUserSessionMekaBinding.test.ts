@@ -1,18 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：`createUserSession` 是 `local-db:sessions:create` 与 Host 共用创建
- *   服务，也是桌面显式 Meka 创建（左侧 Meka 助理 → Meka 项目）的唯一入口。2026-11-20 起它
- *   必须把显式绑定归一成普通 kind：有项目目录 → `project`，只有兜底目录 → `dialogue`，同时
- *   写 `project_dir` 与成对绑定；绝不能再写 `workspace_kind='meka'` 或半绑定行。
- * - Bug／规则依据：`docs/dev-rules/meka-assistant-session-binding.md` §1/§3（新会话不再写第三
- *   态；写入侧拒绝半绑定）。
- * - 现有覆盖缺口：本仓没有任何 createUserSession 行为测试（既有测试只做源码字符串接线断言），
- *   显式创建的 kind / projectDir / 无法解析路径时的兜底没有任何回归保护。
- * - 最小失败输入：`{ workspaceKind: 'meka', mekaProjectId, mekaRoleId }` 旧实现落
- *   `workspace_kind='meka'` 且没有 `project_dir`；`{ workspaceKind: 'project', 绑定 }` 旧实现会
- *   在 mapper 里把绑定清空。
- * - tier：unit（进程内 fake DB / 项目注册表 / 目录服务，无真实 I/O）。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -23,8 +8,6 @@ const h = vi.hoisted(() => ({
   resolveProjectWorkspacePath: vi.fn(),
   ensureMekaWorkspaceDir: vi.fn((id: string) => `/meka-assistants/${id}`),
   notifyPluginSessionCreated: vi.fn(),
-  // Upstream renamed the create-time recent-workdir write from upsertRecentWorkdir to
-  // touchRecentWorkdir; createUserSession imports the latter (2026-12 sync).
   touchRecentWorkdir: vi.fn(async () => true),
   upsertRecentWorkdir: vi.fn(async () => true),
 }));
@@ -91,8 +74,6 @@ const ports = () => ({
   senderId: 7,
   userDataDir: '/user-data',
   notifyPluginSessionCreated: h.notifyPluginSessionCreated,
-  // Desktop supplies the Meka services as a port; the shared create service no longer imports
-  // the desktop-only meka-projects / mekaWorkspace / meka-settings / meka-formal chain.
   meka: {
     getProjectById: h.getProjectById,
     resolveProjectWorkspacePath: h.resolveProjectWorkspacePath,
@@ -104,9 +85,11 @@ const ports = () => ({
 function installCreateSeams() {
   const drizzle = {
     insert: () => ({
-      values: async (row: Record<string, unknown>) => {
-        h.inserted.push(row);
-      },
+      values: (row: Record<string, unknown>) => ({
+        run: () => {
+          h.inserted.push(row);
+        },
+      }),
     }),
     select: () => ({
       from: () => ({
@@ -155,7 +138,6 @@ describe('createUserSession explicit Meka binding (2026-11-20)', () => {
       mekaRoleId: 'project-a-default-role',
       mekaRole: null,
     });
-    // 返回值与落库行必须一致：不是只把返回对象投影成普通 kind。
     expect(h.inserted.at(-1)).toMatchObject({
       workspaceKind: 'project',
       workingDir: 'C:/P4/project-a',
@@ -244,5 +226,78 @@ describe('createUserSession explicit Meka binding (2026-11-20)', () => {
     ).rejects.toThrow('Meka role does not belong to the selected project');
 
     expect(h.inserted).toHaveLength(0);
+  });
+
+  it('persists local and remote/shared acp tasks on PSB and MCPR workspaces while keeping SSH rejected and built-ins mutually exclusive', async () => {
+    const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    await createUserSession(
+      {
+        id: 'acp-psb-shared',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: agyProvider,
+        workingDir: '/psb-remote/saga2',
+        remoteHostId: 'psb:session-1',
+        agentDeviceId: 'share:agy-1',
+      },
+      ports(),
+    );
+    expect(h.inserted.at(-1)).toMatchObject({
+      id: 'acp-psb-shared',
+      agentKind: 'acp',
+      remoteHostId: 'psb:session-1',
+      agentDeviceId: 'share:agy-1',
+    });
+
+    await createUserSession(
+      {
+        id: 'acp-mcpr-local',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: agyProvider,
+        workingDir: '/workspace/saga2',
+        remoteHostId: 'mcpr:inst-1',
+      },
+      ports(),
+    );
+    expect(h.inserted.at(-1)).toMatchObject({
+      id: 'acp-mcpr-local',
+      agentKind: 'acp',
+      remoteHostId: 'mcpr:inst-1',
+      agentDeviceId: null,
+    });
+
+    await createUserSession(
+      {
+        id: 'codex-psb-strip-device',
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        workingDir: '/psb-remote/saga2',
+        remoteHostId: 'psb:session-1',
+        agentDeviceId: 'device-b',
+      },
+      ports(),
+    );
+    expect(h.inserted.at(-1)).toMatchObject({
+      id: 'codex-psb-strip-device',
+      remoteHostId: 'psb:session-1',
+      agentDeviceId: null,
+    });
+
+    for (const remoteHostId of ['ssh-builder', 'psb:', 'mcpr:']) {
+      await expect(
+        createUserSession(
+          {
+            id: `acp-bad-${remoteHostId}`,
+            agentKind: 'acp',
+            model: 'gemini-4-neon',
+            providerId: agyProvider,
+            workingDir: '/repo',
+            remoteHostId,
+          },
+          ports(),
+        ),
+      ).rejects.toThrow('SSH workspaces');
+    }
   });
 });

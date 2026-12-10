@@ -150,8 +150,6 @@ describe('useComposerSendFocusRestore', () => {
       voiceLocked: false,
     });
     act(() => editor.view.dom.blur());
-    // dispatchSend captures a second time after the lock stole focus; this must
-    // not overwrite the intent captured while the composer was still focused.
     act(() => {
       hook.result.current();
     });
@@ -180,7 +178,6 @@ describe('useComposerSendFocusRestore', () => {
     });
     act(() => editor.view.dom.blur());
 
-    // The send lock has settled, but voice input still owns the typing lock.
     hook.rerender({
       sendDispatchInFlight: false,
       allowTypeDuringSend: false,
@@ -330,8 +327,6 @@ describe('useComposerSendFocusRestore', () => {
     expect(editor.state.selection.to).toBe(6);
   });
 
-  // 2026-11-27 复测：PSB 发送前占用预检会在发送途中异步弹确认框。解锁那一拍焦点在确认框里，
-  // 不能当成「用户已经去了别处」把待恢复的意图丢掉；确认框彻底关闭后焦点要回到 composer。
   it('defers the restore while a confirm dialog opened by the send owns focus', () => {
     const editor = createEditor();
     const hook = renderRestoreHook(editor);

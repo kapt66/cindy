@@ -1,9 +1,3 @@
-/**
- * pipeDispatcher.test.ts — 管子工具派发器单测(纯 DI,无 Electron)。
- * 覆盖:资格审错误分类、按需拉起、callId 配对交卷、交卷验身(不能替别人
- * 交卷)、超时作废、崩溃/熄灯收卷。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -94,9 +88,6 @@ function makeHarness(opts: {
 
 const CALL = { ghostId: 'art', tool: 'gen_image', args: { prompt: '一只猫' } };
 
-// Unit regression: Workforce cold startup lost concurrent calls before the listener was ready.
-// Existing dispatcher fakes resolved spawn immediately; these use the real runtime entry
-// with a deferred load and assert delivery/results through callGhostTool (no real waits).
 describe('tool dispatch while a real sandbox is starting', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
@@ -127,7 +118,7 @@ describe('tool dispatch while a real sandbox is starting', () => {
     h.loads[0].resolve(); await startup; await vi.advanceTimersByTimeAsync(0);
     expect(h.sent).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(329999);
-    expect(h.dispatcher.pendingCount()).toBe(2); // Execution budget starts after readiness.
+    expect(h.dispatcher.pendingCount()).toBe(2);
     for (const payload of h.sent) h.dispatcher.handleToolResult('art', { callId: payload.callId, ok: true, result: 'done' });
     expect(await Promise.all(calls)).toEqual([{ ok: true, result: 'done' }, { ok: true, result: 'done' }]);
     await vi.advanceTimersByTimeAsync(330000);
@@ -150,7 +141,6 @@ describe('tool dispatch while a real sandbox is starting', () => {
       if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(30000);
       expect(await call).toMatchObject({ ok: false, errorCode: 'GHOST_CRASHED' });
       expect(h.sent).toHaveLength(0);
-      // Late load completion must not revive the rejected call or affect its replacement.
       h.loads[0].resolve();
       if (replacement) { h.loads[1].resolve(); await replacement; expect(h.runtime.stateOf('art')).toBe('running'); }
       await vi.advanceTimersByTimeAsync(0);
@@ -160,9 +150,6 @@ describe('tool dispatch while a real sandbox is starting', () => {
     });
 });
 
-// Regression (2026-11-18): 内容更新提交后，运行中的旧沙箱代次可能仍报 running，
-// 但它的 receipt 分区已被 cindy-ghost:// 目标守卫判过期。派发前必须按当前安装记录
-// 对齐沙箱代次（spawn 幂等），否则调用会落进旧页面，`/kv` 等端点持续 403。
 describe('tool dispatch after the installed generation changes', () => {
   it('restarts the stale sandbox and waits for the new one before sending', async () => {
     const loads: Array<{ resolve(): void }> = [];
@@ -192,7 +179,6 @@ describe('tool dispatch after the installed generation changes', () => {
     await first;
     expect(runtime.stateOf('art')).toBe('running');
 
-    // 内容更新：同实例目录，但 receipt/版本变了；旧沙箱仍是上一代。
     currentGhost = fakeGhost({
       manifest: { ...currentGhost.manifest, version: '1.0.1' },
       approval: { state: 'approved', revision: '22222222-2222-4222-8222-222222222222' },
@@ -200,7 +186,7 @@ describe('tool dispatch after the installed generation changes', () => {
     const pending = dispatcher.callGhostTool(CALL);
     await vi.waitFor(() => expect(loads).toHaveLength(2));
     expect(destroyed).toEqual([0]);
-    expect(sent).toHaveLength(0); // 新代次就绪前不得派发。
+    expect(sent).toHaveLength(0);
     loads[1].resolve();
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     dispatcher.handleToolResult('art', { callId: sent[0].callId, ok: true, result: 'done' });
@@ -209,8 +195,6 @@ describe('tool dispatch after the installed generation changes', () => {
   });
 });
 
-// #6404: wrapper-only tests did not exercise ordinary ghost_call arguments.
-// Unit: dispatch real tool payloads; only Host opening + literal opt-in may mark read.
 describe('mail reader opening intent', () => {
   it.each([
     { opened: undefined, optIn: true, tool: 'read_mail', expected: false },
@@ -229,7 +213,7 @@ describe('mail reader opening intent', () => {
     expect(h.sent[0].args).toEqual(tool === 'set_read' ? args : {
       url: args.url, mailReaderOpened: true, ...(opened ? { openDraft: true } : {}), ...(expected ? { markRead: true } : {}),
     });
-    expect(args.markRead).toBe(!opened); // Never mutate the caller's data.
+    expect(args.markRead).toBe(!opened);
     h.dispatcher.handleToolResult('art', { callId: h.sent[0].callId, ok: true, result: 'mail' });
     expect(await pending).toEqual({ ok: true, result: 'mail' });
   });
@@ -325,7 +309,6 @@ describe('caller cancellation', () => {
     expect(h.dispatcher.getPendingCallSignal('art', 'stopped-before-binding')).toBeNull();
     await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'CANCELLED', message: 'Plugin tool call cancelled' });
 
-    // Stop belongs to that invocation, not future turns reusing the session.
     h.deps.runtimeStateOf.mockReturnValue('running');
     const next = h.dispatcher.callGhostTool({ ...CALL, callId: 'new-turn', sessionId: 'stopped' });
     expect(h.dispatcher.getPendingCallSignal('art', 'new-turn')?.aborted).toBe(false);
@@ -340,6 +323,61 @@ describe('caller cancellation', () => {
     expect(h.dispatcher.getPendingCallSignal('art', 'late-bind')).toBeNull();
     expect(await pending).toMatchObject({ ok: false, errorCode: 'CANCELLED', message: 'Plugin tool call cancelled' });
     expect(h.dispatcher.pendingCount()).toBe(0);
+  });
+});
+
+describe('Meka model-call authorization signal', () => {
+  const PSB_GHOST = fakeGhost({
+    manifest: {
+      ...fakeGhost().manifest,
+      id: 'meka-psb-tools',
+      tools: [{ name: 'call_tool', description: '分派' }],
+    },
+    dir: '/fake/brain/meka-psb-tools',
+  });
+  const MODEL_CALL = { ghostId: 'meka-psb-tools', tool: 'call_tool', args: {} };
+
+  it('authorizes only while the flagged, session-bound call is in flight, then revokes it', async () => {
+    const h = makeHarness({ ghost: PSB_GHOST });
+    const pending = h.dispatcher.callGhostTool({
+      ...MODEL_CALL, callId: 'psb-call', sessionId: 'task-1', mekaPsbModelCall: true,
+    });
+    const signal = h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call');
+    expect(signal).not.toBeNull();
+    expect(signal).toBe(h.dispatcher.getPendingCallSignal('meka-psb-tools', 'psb-call'));
+    h.dispatcher.cancelSessionCalls('task-1');
+    await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(signal!.aborted).toBe(true);
+    expect(h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call')).toBeNull();
+  });
+
+  it('does not authorize the same call for another plugin id', async () => {
+    const h = makeHarness({ ghost: PSB_GHOST });
+    const pending = h.dispatcher.callGhostTool({
+      ...MODEL_CALL, callId: 'psb-call', sessionId: 'task-1', mekaPsbModelCall: true,
+    });
+    expect(h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call')).not.toBeNull();
+    expect(h.dispatcher.getMekaPsbModelCallSignal('other-plugin', 'psb-call')).toBeNull();
+    h.dispatcher.handleToolResult('meka-psb-tools', { callId: 'psb-call', ok: true, result: 'ok' });
+    await expect(pending).resolves.toEqual({ ok: true, result: 'ok' });
+  });
+
+  it('does not authorize an in-flight call dispatched without the model-call flag', async () => {
+    const h = makeHarness({ ghost: PSB_GHOST });
+    const pending = h.dispatcher.callGhostTool({ ...MODEL_CALL, callId: 'psb-call', sessionId: 'task-1' });
+    expect(h.dispatcher.getPendingCallSignal('meka-psb-tools', 'psb-call')).not.toBeNull();
+    expect(h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call')).toBeNull();
+    h.dispatcher.handleToolResult('meka-psb-tools', { callId: 'psb-call', ok: true, result: 'ok' });
+    await expect(pending).resolves.toEqual({ ok: true, result: 'ok' });
+  });
+
+  it('does not authorize a flagged call that has no owning session', async () => {
+    const h = makeHarness({ ghost: PSB_GHOST });
+    const pending = h.dispatcher.callGhostTool({ ...MODEL_CALL, callId: 'psb-call', mekaPsbModelCall: true });
+    expect(h.dispatcher.getPendingCallSignal('meka-psb-tools', 'psb-call')).not.toBeNull();
+    expect(h.dispatcher.getMekaPsbModelCallSignal('meka-psb-tools', 'psb-call')).toBeNull();
+    h.dispatcher.handleToolResult('meka-psb-tools', { callId: 'psb-call', ok: true, result: 'ok' });
+    await expect(pending).resolves.toEqual({ ok: true, result: 'ok' });
   });
 });
 
@@ -410,8 +448,6 @@ describe('toolNotFoundMessage(纯函数直测)', () => {
     expect(msg).not.toContain('tool:"call_tool"');
   });
 
-  // Validate opener selection independently of the ghost_call setup mocks.
-  // The old formatter only knew a filtered tool list. Unit; minimal visibility map.
   it.each([true, false])('页面工具优先提示开页面入口，无入口时只列模型工具（opener=%s）', opener => {
     const manifest = { tools: ['read_page', 'open_view', 'call_tool', 'list_tools'].map(name => ({ name, description: name })),
       mcpApps: { ui: { resources: [{ uri: 'ui://records', file: 'ui/page.html' }], tools: {
@@ -425,7 +461,6 @@ describe('toolNotFoundMessage(纯函数直测)', () => {
     expect(message).not.toContain('二级分派');
     expect(message).not.toContain('没有工具');
     expect(toolNotFoundMessage('records', 'missing', manifest, 'model')).not.toContain('call_tool');
-    // A page calling a model-only tool must not get the opposite audience's hint.
     expect(toolNotFoundMessage('records', 'list_tools', manifest, 'app')).not.toContain('只供插件页面调用');
   });
   it('分派型插件:回填 agent 想调的名字并给出 call_tool 形态', () => {
@@ -536,8 +571,6 @@ describe('按需拉起', () => {
     expect(invalidated).toHaveBeenCalledWith('art');
   });
 
-  // Unit: the owner can stay active while a pinned tool's own authorization
-  // expires during cold startup. No tool-call may reach the ready worker.
   it('rechecks pinned call authority after the sandbox is ready', async () => {
     const h = makeHarness({ state: 'off' });
     const ready = deferred();
@@ -558,10 +591,6 @@ describe('按需拉起', () => {
   });
 });
 
-// 2026-11-19 用户实测:插件 confirm 框 90s 超时后,ghost_call 挂满 330s 超时;
-// 随后沙箱永久处于"电子脑离线"——后续每个 ghost_call 都回 GHOST_CRASHED
-// "电子脑离线,派发失败",用户只能重开会话。修复要求:派发前发现 crashed /
-// 投递发现逻辑页离线时,先做**一次**受控重启(单飞),成功继续、失败保持原语义。
 describe('沙箱崩溃/离线的自动恢复', () => {
   function harnessWithRestart(
     state: GhostRuntimeState,
@@ -642,8 +671,6 @@ describe('沙箱崩溃/离线的自动恢复', () => {
   it('恢复期间 runtime 的 stop/crashed 状态变化不提前结算正在等重投的那一单', async () => {
     let h: Harness;
     const restart = vi.fn(async () => {
-      // 生产里 restart = stop + spawnForTool,状态机必然发 stopping/off/starting;
-      // 派发器自己的 onRuntimeState 若把它当"插件被停用",重投就永远没机会发生。
       h.dispatcher.onRuntimeState('art', 'stopping');
       h.dispatcher.onRuntimeState('art', 'off');
       h.deps.runtimeStateOf.mockReturnValue('running');
@@ -666,8 +693,6 @@ describe('沙箱崩溃/离线的自动恢复', () => {
   it('恢复期间同一实例的其它在途卷按崩溃收卷,不谎报成"用户停用"', async () => {
     let h: Harness;
     const restart = vi.fn(async () => {
-      // 真实 runtime 的状态事件是异步派发的;让出一次微任务,保证"另一单已在途"
-      // 这个前提与生产一致(重启触发的 stop 事件发生时,旧页面上的其它卷仍在等)。
       await Promise.resolve();
       h.dispatcher.onRuntimeState('art', 'stopping');
       h.deps.runtimeStateOf.mockReturnValue('running');
@@ -677,15 +702,13 @@ describe('沙箱崩溃/离线的自动恢复', () => {
     let attempts = 0;
     h.deps.sendToGhost.mockImplementation((_id: string, payload: GhostPipeToolCall) => {
       attempts += 1;
-      if (attempts === 1) return false; // 第一单触发恢复
+      if (attempts === 1) return false;
       h.sent.push(payload);
-      return true; // 第二单先正常投递在途;重投也走这里
+      return true;
     });
     const first = h.dispatcher.callGhostTool(CALL);
     const second = h.dispatcher.callGhostTool({ ...CALL, callId: 'second-call' });
-    // h.sent[0] = 第二单的首次投递;h.sent[1] = 第一单在重启后的重投。
     await vi.waitFor(() => expect(h.sent).toHaveLength(2));
-    // 第一单在重启后重投成功,继续等交卷;第二单被 stop 状态收卷,但语义是崩溃。
     await expect(second).resolves.toMatchObject({ ok: false, errorCode: 'GHOST_CRASHED' });
     h.dispatcher.handleToolResult('art', { callId: h.sent[1].callId, ok: true, result: 'ok' });
     await expect(first).resolves.toEqual({ ok: true, result: 'ok' });
@@ -814,8 +837,6 @@ describe('配对交卷', () => {
     await expect(p).resolves.toMatchObject({ ok: false, errorCode: 'PLUGIN_TOOL_ERROR', message: '画布爆炸' });
   });
 
-  // A plugin's own code is an agent-visible contract: a self-correctable failure
-  // (missing args, need confirmation) must not be flattened into a host fault.
   it('插件给了自己的业务错误码 → 原样透传', async () => {
     const h = makeHarness();
     const p = h.dispatcher.callGhostTool(CALL);
@@ -853,8 +874,6 @@ describe('配对交卷', () => {
     expect(JSON.stringify(h.deps.log.info.mock.calls)).not.toContain(secretMessage);
   });
 
-  // PR #6434: a plugin has already executed when it submits its result, so it
-  // cannot claim the host's pre-dispatch namespace failure and trigger a retry.
   it.each(['GHOST_CRASHED', 'GHOST_NAMESPACE_MISMATCH', 'INTERNAL'])('插件冒用主机保留码 %s → 记插件侧失败,不变成主机码', async (hostErrorCode) => {
     const h = makeHarness();
     const business = h.dispatcher.callGhostTool(CALL);
@@ -891,7 +910,6 @@ describe('配对交卷', () => {
       result: { hijacked: true },
     });
     expect(outcome.accepted).toBe(false);
-    // 原调用仍在等真用户交卷。
     expect(h.dispatcher.pendingCount()).toBe(1);
     h.dispatcher.handleToolResult('art', {
       type: 'tool-result',
@@ -1080,7 +1098,7 @@ describe('长任务续命(hold / release / tool-progress)', () => {
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
     const callId = h.sent[0].callId;
 
-    h.dispatcher.holdCall('art', callId, 5_000); // deadline = 5000 + 60_000 余量
+    h.dispatcher.holdCall('art', callId, 5_000);
     vi.advanceTimersByTime(64_999);
     expect(h.dispatcher.pendingCount()).toBe(1);
     vi.advanceTimersByTime(1);
@@ -1097,11 +1115,11 @@ describe('长任务续命(hold / release / tool-progress)', () => {
     h.dispatcher.holdCall('art', callId, 600_000);
     vi.advanceTimersByTime(10_000);
 
-    h.dispatcher.releaseCall('art', callId); // 还有一单在途:不收
-    vi.advanceTimersByTime(120_000); // t=130_000,若已收(70_000 到点)早超了
+    h.dispatcher.releaseCall('art', callId);
+    vi.advanceTimersByTime(120_000);
     expect(h.dispatcher.pendingCount()).toBe(1);
 
-    h.dispatcher.releaseCall('art', callId); // 全部收工:收到 now + 60_000 余量
+    h.dispatcher.releaseCall('art', callId);
     vi.advanceTimersByTime(59_999);
     expect(h.dispatcher.pendingCount()).toBe(1);
     vi.advanceTimersByTime(1);
@@ -1115,13 +1133,11 @@ describe('长任务续命(hold / release / tool-progress)', () => {
     const callId = h.sent[0].callId;
 
     vi.advanceTimersByTime(800);
-    // 冒名心跳:拒,且不影响窗口。
     expect(h.dispatcher.handleToolProgress('evil-ghost', { callId }).accepted).toBe(false);
-    // 载荷非法 / 查无 callId:拒不炸。
     expect(h.dispatcher.handleToolProgress('art', {}).accepted).toBe(false);
     expect(h.dispatcher.handleToolProgress('art', { callId: 'ghost-town' }).accepted).toBe(false);
 
-    expect(h.dispatcher.handleToolProgress('art', { callId }).accepted).toBe(true); // t=800 → 续到 1800
+    expect(h.dispatcher.handleToolProgress('art', { callId }).accepted).toBe(true);
     vi.advanceTimersByTime(999);
     expect(h.dispatcher.pendingCount()).toBe(1);
     vi.advanceTimersByTime(1);
@@ -1131,18 +1147,15 @@ describe('长任务续命(hold / release / tool-progress)', () => {
   it('续命从派发起算不越过 30 分钟天花板;超时后 hold/心跳皆无效', async () => {
     const h = makeHarness({ timeoutMs: 1000 });
     const p = h.dispatcher.callGhostTool(CALL);
-    // 天花板从派发时刻起算:这里不用 vi.waitFor(fake timers 下它会偷偷
-    // advance 虚拟时钟,把绝对边界打偏);running 态派发是同步完成的。
     expect(h.sent).toHaveLength(1);
     const callId = h.sent[0].callId;
 
-    h.dispatcher.holdCall('art', callId, 10 * 3600_000); // 10 小时预算 → 钳到 30 分钟
+    h.dispatcher.holdCall('art', callId, 10 * 3600_000);
     vi.advanceTimersByTime(30 * 60_000 - 1);
     expect(h.dispatcher.pendingCount()).toBe(1);
     vi.advanceTimersByTime(1);
     await expect(p).resolves.toMatchObject({ ok: false, errorCode: 'TIMEOUT' });
 
-    // 已收卷:心跳拒;hold 静默无害。
     expect(h.dispatcher.handleToolProgress('art', { callId }).accepted).toBe(false);
     h.dispatcher.holdCall('art', callId, 1000);
     expect(h.dispatcher.pendingCount()).toBe(0);
@@ -1172,12 +1185,10 @@ describe('长任务续命(hold / release / tool-progress)', () => {
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
     const callId = h.sent[0].callId;
 
-    // 冒名 hold:不生效,窗口仍按基础档到点。
     h.dispatcher.holdCall('evil-ghost', callId, 600_000);
-    // 真用户 hold 后,冒名 release 也收不走(计数未被污染)。
     h.dispatcher.holdCall('art', callId, 600_000);
     h.dispatcher.releaseCall('evil-ghost', callId);
-    vi.advanceTimersByTime(200_000); // 若冒名 release 生效,60s 余量早已到点
+    vi.advanceTimersByTime(200_000);
     expect(h.dispatcher.pendingCount()).toBe(1);
 
     h.dispatcher.releaseCall('art', callId);
@@ -1186,7 +1197,7 @@ describe('长任务续命(hold / release / tool-progress)', () => {
   });
 
   it('注入超大 timeoutMs 被钳到天花板,初始窗口不越界', async () => {
-    const h = makeHarness({ timeoutMs: 2 * 3600_000 }); // 2 小时 → 钳到 30 分钟
+    const h = makeHarness({ timeoutMs: 2 * 3600_000 });
     const p = h.dispatcher.callGhostTool(CALL);
     expect(h.sent).toHaveLength(1);
     vi.advanceTimersByTime(30 * 60_000 - 1);
@@ -1270,9 +1281,6 @@ describe('dispatch usage observation', () => {
     expect(await pending).toMatchObject({ok:true,result:'done'});
   });
 
-  // 2026-11-19 审查:受控重启的 stop 会触发 PluginInvocations.invalidate,旧 volume 的
-  // 观测随后 accepted/settled 都抛 INVALID_INVOCATION(被 observeUsage 吞成 warn)。
-  // 重投成功后必须按同一 callId 重建观测,否则一次**成功了**的恢复调用反而不进用量统计。
   it('rebuilds the usage observation after a controlled restart so a recovered call is counted once', async () => {
     let invalidated = false;
     const staleAccepted = vi.fn(() => { if (invalidated) throw new Error('INVALID_INVOCATION'); });
@@ -1284,7 +1292,7 @@ describe('dispatch usage observation', () => {
       .mockReturnValueOnce({ accepted: freshAccepted, settled: freshSettled });
     let h: Harness;
     const restart = vi.fn(async () => {
-      invalidated = true; // 生产:restart 的 stop → onStateChanged → invalidate 旧观测
+      invalidated = true;
       h.dispatcher.onRuntimeState('art', 'stopping');
       h.deps.runtimeStateOf.mockReturnValue('running');
       return { ok: true as const };
@@ -1300,14 +1308,12 @@ describe('dispatch usage observation', () => {
     const pending = h.dispatcher.callGhostTool({ ...CALL, callId: 'recovered-usage' });
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
     expect(prepare).toHaveBeenCalledTimes(2);
-    // 旧 volume 的观测不再被使用(否则每次都会留一条 INVALID_INVOCATION warn)。
     expect(staleAccepted).not.toHaveBeenCalled();
     expect(staleSettled).not.toHaveBeenCalled();
     h.dispatcher.handleToolResult('art', { callId: 'recovered-usage', ok: true, result: 'ok' });
     await expect(pending).resolves.toEqual({ ok: true, result: 'ok' });
     expect(freshAccepted).toHaveBeenCalledTimes(1);
     expect(freshSettled).toHaveBeenCalledExactlyOnceWith('succeeded');
-    // 旧 volume 迟到的第二份交卷被配对表丢弃,不重复计量。
     expect(h.dispatcher.handleToolResult('art', { callId: 'recovered-usage', ok: true, result: 'late' }).accepted).toBe(false);
     expect(prepare).toHaveBeenCalledTimes(2);
     expect(freshAccepted).toHaveBeenCalledTimes(1);
@@ -1315,8 +1321,6 @@ describe('dispatch usage observation', () => {
   });
 });
 
-// A1: production dispatch observation must accept numeric progress only for the
-// live owning call. Existing heartbeat cases do not cover forwarding. Unit tier.
 it('forwards validated progress only within the owning call, retaining heartbeat compatibility', async () => {
   const h = makeHarness(), onProgress = vi.fn();
   const pending = h.dispatcher.callGhostTool({ ...CALL, onProgress });
@@ -1328,7 +1332,6 @@ it('forwards validated progress only within the owning call, retaining heartbeat
   expect(h.dispatcher.handleToolProgress('other', { callId, progress: 1 }).accepted).toBe(false);
   expect(h.dispatcher.handleToolProgress('art', { callId, progress: 1, total: 3, message: 'Importing' }).accepted).toBe(true);
   expect(onProgress).toHaveBeenCalledExactlyOnceWith({ progress: 1, total: 3, message: 'Importing' });
-  // B6: a Host read phase followed by network sending cannot repeat or decrease MCP progress.
   const transfer = h.dispatcher.createHostProgress('art', callId);
   transfer(3, 3, 'Reading');
   expect(onProgress).toHaveBeenLastCalledWith({ progress: 4, total: 4, message: 'Reading (3 / 3 bytes)' });
@@ -1341,9 +1344,6 @@ it('forwards validated progress only within the owning call, retaining heartbeat
   expect(h.dispatcher.handleToolProgress('art', { callId, progress: 3 }).accepted).toBe(false);
 });
 
-// Integration adapter boundary, unit tier: headless delivery has an async ACK.
-// Existing fake/IPC transports return a boolean; they cannot reveal a rejected
-// Promise being mistaken for successful dispatch, or owner changes before ACK.
 describe('asynchronous sandbox delivery', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
@@ -1429,12 +1429,10 @@ describe('asynchronous sandbox delivery', () => {
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[1]!)).toBe('sess-2');
     expect(h.dispatcher.pendingCallSessionIdFor('other', sent[0]!)).toBeNull();
 
-    // 已 abort 的调用不得再出现在豁免列表或单条查询里
     cancelledAbort.abort();
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1']);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[1]!)).toBeNull();
 
-    // owner 切换后立即失效
     ownerCurrent = false;
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual([]);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBeNull();
@@ -1449,16 +1447,6 @@ describe('asynchronous sandbox delivery', () => {
   });
 });
 
-/* 测试价值（GLOBAL-54SD-M26R：callGhostTool 用量观测热路径零多余完整实例投影/市场账本读盘，且停用/撤权/revision/owner 切换仍严格拦截）
- * - 生产入口与可观察结果：经真实 GhostManager + GhostPipeDispatcher + index.ts 生产接线（pluginInvocations / prepareUsage /
- *   preparePluginInvocation / acceptPluginInvocation / recordAcceptedPluginUsage）连续执行工具调用并验证失败关闭边界。
- * - Bug／规则依据：线上性能报告 GLOBAL-54SD-M26R（prepareUsage → pluginInvocations.begin → scope 触发 O(K) 次 findInstalledInstance +
- *   sourcesForInstance 市场账本读盘）；docs/dev-rules/plugin-security-and-authoring.md §3/§5。
- * - 现有覆盖缺口：pipeDispatcher.test.ts 原仅使用 stub prepareUsage，未接真实 pluginInvocations 与 GhostManager 校验热路径读盘与安全边界。
- * - 最小失败输入：安装目标插件并连续派发 20 次 callGhostTool；改前 20 次调用触发 270 次 findInstalledInstance / sourcesForInstance。
- * - tier：unit（临时目录、真实 GhostManager 与生产回调提取）。
- * - 实测耗时：~0.9s（整文件 ~1.2s）。
- */
 describe('production callGhostTool usage hot path and fail-closed boundaries', () => {
   it('avoids full instance projection and ledger scans during usage observation while preserving fail-closed checks', async () => {
     const workDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pipe-usage-')));
@@ -1587,8 +1575,6 @@ describe('production callGhostTool usage hot path and fail-closed boundaries', (
 
       const dispatcher = prod.getGhostPipeDispatcher();
 
-      // 1) 20 consecutive tool calls: zero full projections or ledger/seed reads inside usage observation,
-      //    and constant O(1) lightweight target checks per call (never O(K)).
       findSpy.mockClear();
       targetSpy.mockClear();
       sourceCalls = 0;
@@ -1600,26 +1586,21 @@ describe('production callGhostTool usage hot path and fail-closed boundaries', (
       }
       expect(acceptedCalls).toHaveLength(callCount);
       expect(settledCalls).toHaveLength(callCount);
-      // Only pipeDispatcher.getGhost calls findInstalledInstance (1 per call); usage adds 0.
       expect(findSpy).toHaveBeenCalledTimes(callCount);
       expect(sourceCalls).toBe(callCount);
       expect(seedCalls).toBe(0);
-      // begin + accept = 2 lightweight target checks per call, independent of active entry count.
       expect(targetSpy).toHaveBeenCalledTimes(callCount * 2);
 
-      // 1b) Cold unbound callGhostTool: still zero extra findInstalledInstance / sourcesForInstance inside usage.
       usageBound = false;
       findSpy.mockClear();
       targetSpy.mockClear();
       sourceCalls = 0;
       const unboundRes = await dispatcher.callGhostTool({ ghostId: key, tool: 'ping', args: {}, callId: 'unbound-1' });
       expect(unboundRes).toEqual({ ok: true, result: 'ok' });
-      expect(findSpy).toHaveBeenCalledTimes(1); // Only pipeDispatcher.getGhost
+      expect(findSpy).toHaveBeenCalledTimes(1);
       expect(sourceCalls).toBe(1);
       usageBound = true;
 
-      // 2) preparePluginInvocation + acceptPluginInvocation + recordAcceptedPluginUsage + observePluginEngineTurn:
-      //    zero full projections or market ledger scans.
       findSpy.mockClear();
       targetSpy.mockClear();
       sourceCalls = 0;
@@ -1631,9 +1612,8 @@ describe('production callGhostTool usage hot path and fail-closed boundaries', (
       observeTurn!('user');
       expect(findSpy).not.toHaveBeenCalled();
       expect(sourceCalls).toBe(0);
-      expect(targetSpy).toHaveBeenCalledTimes(6); // begin(1) + acceptIdentity(1) + recordAccepted(1) + observeEngineTurn(3)
+      expect(targetSpy).toHaveBeenCalledTimes(6);
 
-      // 3) Mid-flight .disabled marker blocks acceptance (fail closed).
       const markerPath = path.join(installed.ghost.dir, '.disabled');
       deliveryMode = 'deferred';
       const disabledCall = dispatcher.callGhostTool({ ghostId: key, tool: 'ping', args: {}, callId: 'mid-disabled' });
@@ -1645,7 +1625,6 @@ describe('production callGhostTool usage hot path and fail-closed boundaries', (
       expect(acceptedCalls).not.toContain('mid-disabled');
       fs.unlinkSync(markerPath);
 
-      // 4) receipt.enabled=false even if .disabled is deleted blocks acceptance.
       expect(await manager.setEnabled(relId, false)).toEqual({ ok: true });
       if (fs.existsSync(markerPath)) fs.unlinkSync(markerPath);
       const beforeReceiptDisabled = acceptedCalls.length;
@@ -1653,7 +1632,6 @@ describe('production callGhostTool usage hot path and fail-closed boundaries', (
       expect(acceptedCalls).toHaveLength(beforeReceiptDisabled);
       expect(await manager.setEnabled(relId, true)).toEqual({ ok: true });
 
-      // 5) Session boundary pending, logged-out account gate, clientEpoch change, and owner switch fail closed.
       boundaryPending = true;
       const beforeBoundary = acceptedCalls.length;
       prod.recordAcceptedPluginUsage(key, 'card-action', 'user', 'sess-1');
@@ -1676,7 +1654,6 @@ describe('production callGhostTool usage hot path and fail-closed boundaries', (
       prod.acceptPluginInvocation(key, ownerExec);
       expect(acceptedCalls).not.toContain('owner-exec');
 
-      // 6) Mid-flight revision change (update) invalidates prior invocation before accept.
       const revExec = prod.preparePluginInvocation(key, 'rev-exec', undefined, 'exec', 'sess-1');
       const pkgV2 = await writeTestCindyPackage(path.join(workDir, 'demo-v2.cindy'), {
         schemaVersion: 3,
@@ -1702,7 +1679,6 @@ describe('production callGhostTool usage hot path and fail-closed boundaries', (
       prod.acceptPluginInvocation(key, revExec);
       expect(acceptedCalls).not.toContain('rev-exec');
 
-      // 7) Same-length receipt tamper immediately fails closed.
       const receiptPath = path.join(workDir, 'ghosts-install-state', '_ns', 'acme', 'demo.json');
       const rawReceipt = fs.readFileSync(receiptPath, 'utf8');
       const flipped = `${activeRevision.slice(0, -1)}${activeRevision.endsWith('a') ? 'b' : 'a'}`;

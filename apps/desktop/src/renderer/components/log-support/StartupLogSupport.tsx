@@ -7,21 +7,14 @@ import { useAppShellCover } from '@/contexts/AppShellCoverContext';
 import { useEnvCheck } from '@/contexts/EnvCheckContext';
 import { useLoginHandoff } from '@/contexts/LoginHandoffContext';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-import { OpenLogsRow } from './LogSupportActions';
+import { OpenLogsRow, OpenOfficialLogSupportGroupButton } from './LogSupportActions';
 import { useStartupGateStallReport } from './useStartupGateStallReport';
 
-/**
- * Outside startup/auth/database gates so the failure being diagnosed cannot hide the entry.
- *
- * Meka divergence (WL-26): upstream also renders `UploadLogsActionRow` (manual SLS upload) inside
- * this dialog. Cindy Meka does not enable client log upload, so the dialog keeps only the local-log
- * action. Keep the removal on the next upstream sync.
- */
 export function StartupLogSupport() {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const { canEnterApp, isInitializing, isAuthenticated, mode } = useAuth();
-  const { localDbGateStatus, coverHeld } = useAppShellCover();
+  const { localDbGateStatus, coverHeld, startupTarget } = useAppShellCover();
   const { status } = useEnvCheck();
   const { brandStageMounted, phase, branch, panelRevealed, startSignals } = useLoginHandoff();
   const visible =
@@ -30,10 +23,10 @@ export function StartupLogSupport() {
     status !== 'passed' ||
     localDbGateStatus !== 'ready' ||
     brandStageMounted;
-  // 登录面板已显示 = 等用户登录,不是卡住。只看挂载不够:未登录冷启动时登录页会先挂在开屏
-  // 底下,此时开屏若卡住,用户看到的仍是开屏。
   const awaitingUserLogin = startSignals.loginPanelMounted && panelRevealed;
-  useStartupGateStallReport(visible && !awaitingUserLogin, {
+  const showingFullscreenRouteError =
+    startupTarget === 'route-error' && !coverHeld && !brandStageMounted;
+  useStartupGateStallReport(visible && !awaitingUserLogin && !showingFullscreenRouteError, {
     authInitializing: isInitializing,
     authMode: mode,
     authenticated: isAuthenticated,
@@ -54,7 +47,6 @@ export function StartupLogSupport() {
           className="pointer-events-none fixed inset-x-0 bottom-2 z-fullscreen flex justify-center"
           style={WINDOW_NO_DRAG_STYLE}
         >
-          {/* Login's bare-text action treatment; only the label's padded hit area is interactive. */}
           <button
             type="button"
             aria-haspopup="dialog"
@@ -66,7 +58,6 @@ export function StartupLogSupport() {
           </button>
         </div>
       )}
-      {/* Only the entry follows startup readiness; an opened dialog stays until explicitly dismissed. */}
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}
@@ -76,6 +67,9 @@ export function StartupLogSupport() {
           open ? (
             <div className="flex flex-col gap-5">
               <OpenLogsRow presentation="dialog" />
+              {isAuthenticated && (
+                <OpenOfficialLogSupportGroupButton inAppAvailable={startupTarget === 'app' && !brandStageMounted} />
+              )}
             </div>
           ) : undefined
         }

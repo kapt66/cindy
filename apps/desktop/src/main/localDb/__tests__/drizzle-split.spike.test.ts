@@ -136,9 +136,6 @@ async function runMigrationStatement(target: DbClient, statement: string): Promi
   }
 }
 
-/** `drizzle/scripts/0092_sync_upstream_20260821.ts` 在 `hook_group_messages` 存在时挂的
- * 三颗 stats 触发器。0139（上游 0136）先 DROP TRIGGER 再按 image_refs 重建，模拟链里必须
- * 真实存在这三个对象，否则整条迁移链在 DROP 处报 `no such trigger`。 */
 const GROUP_STATS_TRIGGER_STATEMENTS = [
   `CREATE TRIGGER IF NOT EXISTS hook_group_message_stats_insert
 AFTER INSERT ON hook_group_messages BEGIN
@@ -239,8 +236,6 @@ function applyMigrationScriptSync(db: Sqlite, fileName: string): void {
     ensureColumnSync(db, 'sessions', 'summary', 'text');
     return;
   }
-  // 占位 SQL + 配套脚本型迁移(加列真身在 drizzle/scripts/*.ts),此处按
-  // 文件名等价模拟;漏登记 = 查询 schema 全列时 no such column。
   if (fileName === '0060_orange_penance.sql') {
     ensureColumnSync(db, 'sessions', 'plan_mode_enabled', 'integer DEFAULT false NOT NULL');
     return;
@@ -312,13 +307,10 @@ function applyMigrationScriptSync(db: Sqlite, fileName: string): void {
   }
   if (fileName === '0092_sync_upstream_20260821.sql') {
     ensureColumnSync(db, 'sessions', 'codex_plan_json', 'text');
-    // 触发器真身在同名 companion；只在表已存在时挂（与 companion 守卫一致）。
     if (tableExistsSync(db, 'hook_group_messages')) {
       for (const statement of GROUP_STATS_TRIGGER_STATEMENTS) db.exec(statement);
     }
   }
-  // 上游 2026-09 同步新增的占位 SQL + 配套脚本迁移(加列真身在
-  // drizzle/scripts/0100|0102|0107_*.ts),此处同样按文件名等价模拟。
   if (fileName === '0100_fresh_stryfe.sql') {
     ensureColumnSync(db, 'sessions', 'list_preview', 'text');
     ensureColumnSync(db, 'sessions', 'list_preview_role', 'text');
@@ -513,7 +505,6 @@ async function applyMigrationScript(target: DbClient, fileName: string): Promise
   }
   if (fileName === '0092_sync_upstream_20260821.sql') {
     await ensureColumn(target, 'sessions', 'codex_plan_json', 'text');
-    // 触发器真身在同名 companion；只在表已存在时挂（与 companion 守卫一致）。
     if (await tableExists(target, 'hook_group_messages')) {
       for (const statement of GROUP_STATS_TRIGGER_STATEMENTS) await target.exec(statement);
     }

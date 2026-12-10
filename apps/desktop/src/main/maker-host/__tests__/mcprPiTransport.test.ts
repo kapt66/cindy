@@ -1,30 +1,3 @@
-/**
- * Pi/Claude 远端钩子的 transport 分类回归（2026-09-29 缺口 → 2026-10-09 `mode=pi` 隧道落地
- * → 2026-11-25 第三种 transport `psb:` 接入）。
- *
- * 现场（2026-09-29）：用户在 MCPR 位置下切到 Pi 引擎建任务，第一条消息报
- * ```
- * LAZY_CREATE_FAILED: remote SSH host "mcpr:f235de4c-…" not found in pool
- *   — connect it first under Settings → Remote
- * ```
- * 根因不是 SSH 主机没连，而是 **`mcpr:<instance.id>` 被喂进了 SSH pool**：
- * `packages/maker-core/src/agents/pi/index.ts` 的 startSession 对任何 `remoteHostId`
- * 都先调 `getRemotePiTransport`，而当时 Pi 的远端钩子一个都没走 transport 分类。
- *
- * 2026-10-09 起 MCPRouter 有了两条隧道（`mode=pi` 数据面 / `mode=exec` 执行面），
- * 2026-11-25 起 PSB 远程工作区用**同一份** mode 与客户端实现接入（`psb:` transport）。
- * 因此本文件守的是**新契约**：
- *   1. 每个 Pi 远端钩子在隧道身份（`mcpr:` / `psb:`）上都必须走**隧道实现**
- *      （零次触碰 SSH pool），SSH 分支的行为一字不变；
- *   2. 钩子只认共享判据 `isTunnelRemoteSessionTransport` 与共享分派 `openRemoteTunnel`，
- *      不得出现第三处 `startsWith('psb:')` / `startsWith('mcpr:')`；
- *   3. 源码级不变量：`index.ts` 里每个 `getRemoteSshPool().get(remoteHostId)` 所在的
- *      钩子体内都必须先出现共享判据 —— 这条能抓住**将来新增**的未分类钩子。
- *
- * 提取而不是 import：`maker-host/index.ts` 是巨型组装函数，import 会拉起整个 Electron
- * main 依赖树；与 `mcprRemoteFileOps.test.ts` / `remoteCcQueryFactory.test.ts` 同一模式。
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -35,7 +8,6 @@ import { classifyRemoteSessionTransport, isTunnelRemoteSessionTransport } from '
 
 const source = readFileSync(resolve(__dirname, '..', 'index.ts'), 'utf8').replace(/\r\n?/g, '\n');
 
-/** Pi deps 里的 6 个远端钩子 + 伙伴 Skill 的两个远端读取钩子。 */
 const PI_REMOTE_HOOKS = [
   'getRemotePiTransport',
   'getRemotePiFileOps',
@@ -49,17 +21,6 @@ const PI_REMOTE_HOOKS = [
 
 type PiRemoteHook = (typeof PI_REMOTE_HOOKS)[number];
 
-/**
- * 按属性名逐字提取钩子体。
- *
- * 箭头体从 `=>` 之后第一个 `{` 起算，而不是属性名之后第一个 `{` ——
- * `getRemotePiTransport` 的参数是解构对象（`{ remoteBinaryPath, args, … }`），
- * 取错会把参数当函数体，平衡括号后得到一段无法执行的源码。
- *
- * `after` 用于重名钩子：`getRemoteAgentFileOps` 在 Claude / Codex / Pi 三处各有一份，
- * Pi 那份以 `getRemotePiFileOps` 为前驱锚点选取（错误串无法区分三者，
- * 见 `mcprRemoteFileOps.test.ts` 的同类注释）。
- */
 function extractHookProperty(name: string, after?: string): string {
   const anchor = `\n      ${name}: `;
   const occurrences: number[] = [];
@@ -85,7 +46,6 @@ function extractHookProperty(name: string, after?: string): string {
   throw new Error(`未能闭合 ${name} 的钩子体`);
 }
 
-/** 去掉 TS 语法（提取出的是对象字面量的属性片段，在 TS 里是合法的箭头函数表达式）。 */
 function stripTypeScriptSyntax(code: string): string {
   return ts
     .transpileModule(code, {
@@ -95,7 +55,6 @@ function stripTypeScriptSyntax(code: string): string {
     .replace(/;\s*$/, '');
 }
 
-/** Pi 侧重名钩子的前驱锚点（三份 `getRemoteAgentFileOps` 里只有 Pi 那份紧跟本属性）。 */
 function piHookSource(name: string): string {
   return name === 'getRemoteAgentFileOps'
     ? extractHookProperty(name, 'getRemotePiFileOps: (remoteHostId) => {')
@@ -120,17 +79,9 @@ interface PiHookDeps {
   mcprBridgeUnavailable: ReturnType<typeof vi.fn>;
   mcprProxyEnv: ReturnType<typeof vi.fn>;
   sshProxyEnv: ReturnType<typeof vi.fn>;
-  /** 共享隧道分派（`remote-tunnel-dispatch.openRemoteTunnel`）：钩子只把它**传下去**。 */
   openRemoteTunnel: ReturnType<typeof vi.fn>;
 }
 
-/**
- * 用真实钩子源码 + 注入依赖构造可调用函数。
- *
- * 注入的符号必须覆盖钩子体里出现的**每一个标识符**（`new Function` 只认参数），因此
- * 本地分支用到的 `fs` / `fsSync` / `createHash` 也一并给桩 —— 它们在本用例的
- * `mcpr:` / SSH 远端分支里不会被求值。
- */
 function buildPiHook(
   name: PiRemoteHook,
   deps: PiHookDeps,
@@ -159,13 +110,11 @@ function buildPiHook(
       releaseAll: async () => undefined,
     }),
     createSshPiDaemonTransport: () => ({ close: async () => undefined }),
-    // 隧道 transport 的统一登记 / 释放（`remoteTransportRegistry`）：钩子在隧道分支里
-    // 登记 pi 隧道，会话结束 / 应用退出时由同一张表兜底释放。这里只桩掉。
     registerRemoteTransport: () => undefined,
     releaseRemoteTransport: async () => false,
     desktopMakerLogger: { child: () => ({ info: () => undefined, warn: () => undefined }) },
     fs: { readFile: async () => 'local' },
-    fsSync: { createReadStream: () => ({ [Symbol.asyncIterator]: async function* () { /* empty */ } }) },
+    fsSync: { createReadStream: () => ({ [Symbol.asyncIterator]: async function* () { } }) },
     createHash: () => ({ update: () => ({ digest: () => 'local-hash' }) }),
     ...extra,
   };
@@ -193,7 +142,6 @@ function deps(): PiHookDeps {
   };
 }
 
-/** 每个钩子的最小实参表（分类在第一句，后面的实参不参与分类判断）。 */
 const HOOK_ARGS: Record<PiRemoteHook, unknown[]> = {
   getRemotePiTransport: ['', {
     args: ['--mode', 'rpc'],
@@ -211,7 +159,6 @@ const HOOK_ARGS: Record<PiRemoteHook, unknown[]> = {
   fingerprintSkillSource: [{ path: '/inst/skills/x/SKILL.md', remoteHostId: '' }],
 };
 
-/** 只替换 remoteHostId 的实参构造（两个 Skill 钩子把 id 放在对象里）。 */
 function hookArgs(name: PiRemoteHook, remoteHostId: string): unknown[] {
   const args = [...HOOK_ARGS[name]];
   if (name === 'readSkillSource' || name === 'fingerprintSkillSource') {
@@ -230,12 +177,6 @@ function callHook(
   return buildPiHook(name, d)(...hookArgs(name, remoteHostId));
 }
 
-/**
- * 两种隧道 transport 的身份样本。
- *
- * 用**同一批用例**跑两边,是因为契约本身就是「同一份字节流 + 不同隧道来源」:只测 mcpr 会让
- * `psb:` 重新掉进 SSH pool 时没人发现(2026-09-29 的 LAZY_CREATE_FAILED 就是这样漏出来的)。
- */
 const TUNNEL_HOST_IDS = ['mcpr:instance-1', 'psb:session-1'] as const;
 const TRANSPORT_MATRIX = TUNNEL_HOST_IDS.flatMap((remoteHostId) =>
   PI_REMOTE_HOOKS.map((name) => [remoteHostId, name] as const),
@@ -262,7 +203,6 @@ describe('Pi 远端钩子：隧道身份(`mcpr:` / `psb:`)必须走隧道实现�
         remoteBinaryPath: '$HOME/.xdt-server/v1/pi/pi',
         cwd: '/inst/wd',
         sessionId: 's1',
-        // 钩子必须把**共享**隧道分派传下去,不能自己按前缀选实现。
         openTunnel: d.openRemoteTunnel,
       });
       expect(d.poolGet).not.toHaveBeenCalled();
@@ -301,8 +241,6 @@ describe('Pi 远端钩子：隧道身份(`mcpr:` / `psb:`)必须走隧道实现�
     'rewriteRemotePiMcpBridgeUrl(%s) 显式失败（绝不把 loopback URL 交给实例）',
     async (remoteHostId) => {
       const d = deps();
-      // 该钩子是 async：抛错表现为 rejected promise，必须用 rejects 断言（否则既漏断言
-      // 又留下 unhandled rejection）。
       await expect(
         Promise.resolve().then(() => callHook('rewriteRemotePiMcpBridgeUrl', remoteHostId, d)),
       ).rejects.toThrow(/\[MCPR_PI_MCP_BRIDGE_UNAVAILABLE\]/);
@@ -391,8 +329,6 @@ describe('Pi 远端钩子：SSH 分支的既有行为不变', () => {
     const d = deps();
     d.poolGet.mockReturnValue({ id: 'ssh-host-1', getStatus: () => 'ready' });
 
-    // SSH 分支后面要组装 daemon transport，本用例只断言「分类器放行、走到了 pool」；
-    // 之后的失败（缺 host 方法等）与本轮改动无关，不吞也不断言其类型。
     await Promise.resolve()
       .then(() => callHook('getRemotePiTransport', 'ssh-host-1', d))
       .catch(() => undefined);
@@ -410,18 +346,6 @@ describe('Pi 远端钩子：SSH 分支的既有行为不变', () => {
 });
 
 describe('源码级不变量：index.ts 里每个 SSH pool 查询所在的钩子都必须先分类', () => {
-  /**
-   * 扫描所有 `getRemoteSshPool().get(remoteHostId)`，回溯到最近的 6 空格缩进属性声明
-   * （`      name: `），取出该属性体，要求体内出现共享判据
-   * （`isTunnelRemoteSessionTransport(` 或 `classifyRemoteSessionTransport(`）。
-   *
-   * 缩进必须精确匹配 6 空格：钩子体内是 8 空格，用 `lastIndexOf('\n      ')` 之类的
-   * 前缀匹配会落到体内任意一行上，取到的就不是属性声明。
-   *
-   * 只覆盖形参名恰好是 `remoteHostId`（远端 transport 钩子的统一命名）的查询；
-   * 用 `hostId` 的几处是 codex bridge 恢复类查询，未命中时只当作「host 未就绪」跳过、
-   * 不产生误导错误，未纳入本不变量（见交付说明的存量清单）。
-   */
   it('没有未分类的 remoteHostId 型 SSH pool 查询', () => {
     const needle = 'getRemoteSshPool().get(remoteHostId)';
     const declarationRe = /^ {6}([A-Za-z_$][\w$]*): /gm;
@@ -451,9 +375,6 @@ describe('源码级不变量：index.ts 里每个 SSH pool 查询所在的钩子
           }
         }
       }
-      // 两条共享判据任一即可:`isTunnelRemoteSessionTransport`(新写法)或
-      // `classifyRemoteSessionTransport(...)` 显式比较(需要区分两条隧道时的写法)。
-      // 两者都是唯一分类入口的产物,禁止的是「不分类就查 SSH pool」。
       if (
         !body.includes('isTunnelRemoteSessionTransport(')
         && !body.includes('classifyRemoteSessionTransport(')
@@ -470,7 +391,6 @@ describe('源码级不变量：index.ts 里每个 SSH pool 查询所在的钩子
     const declaration = '\n      remotePiSkipMcpBridge: ';
     expect(source.split(declaration).length - 1, 'remotePiSkipMcpBridge 应唯一').toBe(1);
     const start = source.indexOf(declaration);
-    // 条件是跨行的，取一个有界窗口（只看一行会漏）。
     const body = source.slice(start, start + 400);
     expect(body).toContain('isTunnelRemoteSessionTransport(remoteHostId)');
     expect(body).toContain('shouldSkipMcprPiMcpBridge()');

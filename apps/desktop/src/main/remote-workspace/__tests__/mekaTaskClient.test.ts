@@ -2,8 +2,6 @@ import { expect, it, vi } from 'vitest';
 import { getMekaRemoteCommandSpec, type MekaRemoteTaskRecord } from '../../../shared/meka-remote-tasks';
 import { createMekaTaskClient } from '../mekaTaskClient';
 
-// 测试价值（unit，Electron 边界 §5 与 PSB transport §3）：公开 HTTP 客户端负责命令、作用域和错误边界。
-// 相邻的 psbClient 用例没有任务路由。最小失败输入为未知命令、路径段或返回另一个任务的回执。
 function mekaClientFixture() {
   const getScope = vi.fn((): string | null => 'owner');
   const invalidateToken = vi.fn();

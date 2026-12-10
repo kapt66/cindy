@@ -94,7 +94,6 @@ describe('Meka plugin update prompt before a new session', () => {
     await waitFor(() => expect(screen.getByTestId('result').textContent).toBe('stopped'));
     expect(screen.getByTestId('location').textContent).toBe('/cc-agent/meka/plugins');
 
-    // 「去更新」会先作废答案：下次新建必须重新问市场，不能拿旧结果再弹一次。
     expect(pendingUpdates).toHaveBeenCalledTimes(1);
     await readMekaPluginPendingUpdates();
     expect(pendingUpdates).toHaveBeenCalledTimes(2);

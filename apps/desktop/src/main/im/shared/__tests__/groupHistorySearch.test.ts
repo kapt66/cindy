@@ -56,16 +56,9 @@ function installClient(): void {
 let postScriptMigrationsApplied = false;
 
 function installGroupHistoryMigrations(): void {
-  // Meka 谱系：群消息表由 0089_upstream_wechat_and_group_messages 建，随后由
-  // `0092_sync_upstream_20260821` 的 TS 脚本补齐上游同期的表/列与 `hook_group_message_stats_*`
-  // 触发器。上游在本用例里逐个 exec `0087_` / `0088_` / `0136_`，但在 meka/main 的 drizzle 里
-  // 0087/0088 是 `SELECT 1;` 的谱系占位、0136 是 Meka 自己的 chat_history_cache —— 按上游前缀
-  // 列表取文件会拿不到群表。谱系最终由数据库子代理裁定，此处跟随 meka/main 现存文件（见 wp7 报告）。
   runSyncUpstreamMigration(sqlite);
   if (postScriptMigrationsApplied) return;
   postScriptMigrationsApplied = true;
-  // 0139 = 上游 `0136_bizarre_pet_avengers` 在 meka 谱系的同内容槽位：加 `image_refs` 并重建
-  // 上面那三颗 stats 触发器（先 DROP 再建）⇒ 只能排在 0092 脚本之后，且每个 DB 只应用一次。
   sqlite.exec(readMigration('0139_'));
 }
 
@@ -122,7 +115,6 @@ beforeEach(() => {
 afterEach(() => sqlite.close());
 
 describe('group history FTS', () => {
-  // DB tier: real receipt index -> exact message lookup; previous fixtures only covered Telegram.
   it.each(['wecom', 'dingtalk', 'discord', 'wechat', 'feishu', 'lark'])(
     'indexes received %s images without indexing arbitrary paths or crossing bots',
     async (channel) => {
@@ -147,8 +139,6 @@ describe('group history FTS', () => {
       expect(
         await getGroupHistoryImages({ lane: scope.lane!, messageId: 'non-numeric-id' }),
       ).toEqual({ imageRefs: [{ fileId: url, name: 'screen.png', mimeType: 'image/png' }] });
-      // #7756 mixed attachment regression: early image indexing wins the INSERT
-      // conflict, so it must keep the non-image filename searchable too. Unit, in-memory SQLite.
       expect(await searchGroupHistory({ lane: scope.lane!, query: 'requirements.pdf' }))
         .toEqual([expect.objectContaining({ fileNames: expect.arrayContaining(['requirements.pdf']) })]);
       expect(
@@ -253,9 +243,6 @@ describe('group history FTS', () => {
 });
 
 describe('group window storage guardrails', () => {
-  // Production entry: shared group-context assembly used by Host and hook
-  // adapters. Minimal failure input: persisted image refs without the desktop
-  // MCP bridge. Tier: unit with in-memory SQLite.
   it('does not advertise desktop image history tools when the host has no tool bridge', async () => {
     installGroupHistoryMigrations();
     const window = createChannelGroupWindow({
@@ -290,9 +277,6 @@ describe('group window storage guardrails', () => {
     });
   });
 
-  // #7756 review: the existing aggregate tests contain text only. Unit: public
-  // writer/stats and real SQLite triggers must charge UTF-8 image metadata on
-  // insert, image/provider update, clearing refs and delete, without cross-lane totals.
   it('accounts image metadata through insert, update, namespace move and delete', async () => {
     installGroupHistoryMigrations();
     const refs = [{ fileId: 'photo', name: '图.png', mimeType: 'image/png', downloadToken: '签'.repeat(100) }];
@@ -418,8 +402,6 @@ describe('group window storage guardrails', () => {
   });
 });
 
-// Test value: exact message retrieval used to have no durable image locator. Unit/DB fixture:
-// one photo, same message ID in another topic, then recreate the client (no media pool).
 describe('durable group image lookup', () => {
   it('reads persisted references after client recreation and requires all lane fields', async () => {
     installGroupHistoryMigrations();

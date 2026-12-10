@@ -80,9 +80,6 @@ describe('xAI account model discovery', () => {
   });
 
   it('降序 payload 归一为规范升序(Grok 4.5 滑轴反向回归,Chris 2026-08-19)', () => {
-    // x.ai /v1/models 实测下发降序(['high','medium','low']);消费端(滑杆按下标画轴、
-    // efforts[0]=最低 / at(-1)=最高)契约都是升序,原序透传会让整条轴反向。
-    // declaredDefault 缺席于列表时的追加分支同样必须重排,不能 push 在尾部。
     expect(
       parseXaiAccountModels({
         data: [
@@ -100,7 +97,6 @@ describe('xAI account model discovery', () => {
       }),
     ).toEqual([
       { id: 'xai/grok-4.5', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
-      // declaredDefault('low') 不在列表里 → 追加后仍是规范升序。
       { id: 'xai/grok-4.6', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'low' },
     ]);
   });
@@ -152,11 +148,6 @@ describe('xAI account model discovery', () => {
         throw new Error('xAI 未登录:请先在「设置 → 模型供应商」登录 xAI(SuperGrok)');
       },
       peekAccessToken: () => null,
-      // Meka 分歧(有意保留):prepareSignedOut 之前有 `!deps.hasLogin()` 短路
-      // (xai.ts),signed-out 启动预热会连 token 都不读、也不 warn——那条路径由
-      // 'treats a signed-out startup prewarm as a normal no-op' 覆盖。本用例锁的是
-      // 仍可达的「hasLogin 乐观为真 / 缓存无 token,但取 token 抛错」路径:
-      // 干净跳过 + 一条 warn,不得发请求或落 snapshot。
       hasLogin: () => true,
       getConnectionSource: () => 'explicit-provider-oauth' as const,
       getScopeKey: () => 'owner-a:1',
@@ -436,7 +427,6 @@ describe('xAI account model discovery', () => {
           403,
         );
       }
-      // Should never reach here because second getAccessToken fails
       throw new Error('unexpected fetch after token failure');
     });
     const warn = vi.fn();

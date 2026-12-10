@@ -98,8 +98,6 @@ export function useWorkspaceServer(input: UseWorkspaceServerInput): WorkspaceSer
     };
   }, []);
 
-  // 切换工作区或账号时，清空旧状态，从 loading 重读。
-  // 父级另有 key 重挂兜底，这里保证直接复用 hook 的入口也不会串台。
   useEffect(() => {
     generation.current += 1;
     statusRef.current = null;

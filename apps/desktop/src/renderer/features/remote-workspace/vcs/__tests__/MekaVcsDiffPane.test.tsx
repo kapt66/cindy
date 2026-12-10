@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：真实 MekaVcsDiffPane 的 unified diff 解析、并排行号/红绿行与状态文案。
- * - 依据与缺口：VCS 面板只验证了「宽度够时出现右栏」，这里单独钉住解析与渲染；
- *   样式 token 的最终视觉仍由 ui:check 截图确认。
- * - 最小失败输入：两行 hunk 中一删一增、二进制、截断、加载失败。
- * - tier：unit（jsdom，零网络、零计时等待）。
- */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 

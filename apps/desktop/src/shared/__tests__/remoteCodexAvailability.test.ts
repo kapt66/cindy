@@ -37,7 +37,6 @@ function input(
   };
 }
 
-/** The built-in managed supply publishes an empty upstream + `managed` auth. */
 function mekaProvider(overrides: Record<string, unknown> = {}) {
   return {
     id: MEKA_MANAGED_MODEL_PROVIDER_ID,
@@ -161,7 +160,6 @@ describe('remoteCodexProviderAvailability', () => {
       transport: 'mcpr',
       oauthEgress: 'supported',
     }))).toEqual({ ok: true, kind: 'host-egress' });
-    // A runtime capability cannot turn a non-passthrough OAuth route into one.
     expect(remoteCodexProviderAvailability(input({
       providerId: 'openai',
       provider: provider({

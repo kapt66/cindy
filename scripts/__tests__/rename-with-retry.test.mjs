@@ -1,9 +1,3 @@
-// renameWithRetry 的单测。
-//
-// 背景：Windows 上刚写入的 `.exe` 会被安全扫描/预读组件短暂持有句柄，rename 一个包含它的
-// 目录会返回 EPERM（2026-09-16 Windows canary 发布失败的真因）。这里用注入的 rename/sleep
-// 固定住「重试语义 + 预算 + 错误保真」，不依赖机器上真的存在占用，也不会真的等待。
-// node 内置 test runner，无 vitest 依赖：`node --test scripts/__tests__/rename-with-retry.test.mjs`。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -90,7 +84,6 @@ test('retry budgets match the contract: placement >= 3s total, swap deliberately
     PLACEMENT_RENAME_RETRY_DELAYS_MS.reduce((sum, ms) => sum + ms, 0) >= 3000,
     'placement retry budget must cover the measured ~1s lock window with margin',
   );
-  // 备份改名面对的是"应用没关"这种真锁，不能把 dev 启动拖成十几秒。
   assert.ok(SWAP_RENAME_RETRY_DELAYS_MS.reduce((sum, ms) => sum + ms, 0) <= 2000);
 });
 
@@ -105,7 +98,7 @@ test('renameWithRetry: really moves a directory once the injected lock clears', 
   let calls = 0;
   const rename = (source, destination) => {
     calls += 1;
-    if (calls === 1) throw lockedError(); // 第一次模拟"目录里有刚写入的 .exe 被占用"
+    if (calls === 1) throw lockedError();
     fs.renameSync(source, destination);
   };
   const result = renameWithRetry(from, to, { rename, sleep: () => {} });

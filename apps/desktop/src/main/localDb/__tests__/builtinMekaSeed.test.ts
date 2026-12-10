@@ -63,10 +63,6 @@ describe('builtin Meka project registry', () => {
       projectId: 'saga2',
       displayName: '默认角色',
       policyProviderRefs: ['meka-host-risk-policy', 'meka-p4-boundary-policy'],
-      // All three opt-in flags: project role defaults, every enabled project metadata item and every
-      // skill the bundled catalog scans. The explicit lists below stay empty so those flags remain
-      // the single source — except `mcp`, which the manifest declares because the pinned
-      // `meka-design` entry cannot be re-derived from the project.
       useProjectDefaults: true,
       includeAllProjectMetadata: true,
       includeAllBundledSkills: true,
@@ -76,11 +72,8 @@ describe('builtin Meka project registry', () => {
       mcp: [{ id: 'meka-design', providerId: 'meka-design', enabled: true }],
       projectMetadataSelection: [],
     });
-    // The prompt keeps the capability contracts ...
     expect(manifest.prompt).toContain('Establish the relevant contracts first');
     expect(manifest.prompt).toContain('When a concrete dependency call fails');
-    // ... and carries no SAGA2 business escalation paragraph: its bundled skills and its legacy
-    // module-editor instructions are gone from the package, so no token of them may come back.
     expect(manifest.prompt).not.toContain('legacy_module_export_json');
     expect(manifest.prompt).not.toContain('saga2-entry-model');
   });
@@ -100,23 +93,14 @@ describe('builtin Meka project registry', () => {
     const bundledRoleIds = BUILTIN_MEKA_PROJECTS.flatMap((project) =>
       project.roles.map((role) => role.id),
     );
-    // Only the shared default role is still a bundled row. A bundled `general-development` row must
-    // not come back either: its manifest file is gone, so any session bound to it would hard-fail in
-    // `readBuiltinRoleManifest`.
     expect(bundledRoleIds).toEqual(['saga2-default-role']);
 
     const mappedIds = RETIRED_BUILTIN_MEKA_ROLE_MAPPINGS.map(([roleId]) => roleId);
     const retiredIds = new Set<string>([...mappedIds, ...RETIRED_BUILTIN_MEKA_DEFAULT_ROLE_ALIASES]);
     for (const roleId of bundledRoleIds) expect(retiredIds.has(roleId)).toBe(false);
-    // A fixed replacement is no longer a bundled row (the package ships no business role at all),
-    // so the invariant that keeps `migrateRetiredSessionRole` from dangling is the one the seed
-    // actually controls: the retirement sweep must never delete the replacement row itself. Any row
-    // still pointing at the retired id in a user database therefore survives the sweep unchanged.
     for (const [, replacementRoleId] of RETIRED_BUILTIN_MEKA_ROLE_MAPPINGS) {
       expect(retiredIds.has(replacementRoleId)).toBe(false);
     }
-    // Aliases are rebound to `<projectId>-default-role` by a dedicated statement, so no alias may
-    // also carry a fixed replacement — the two tables must stay disjoint.
     for (const alias of RETIRED_BUILTIN_MEKA_DEFAULT_ROLE_ALIASES) {
       expect(mappedIds).not.toContain(alias);
     }
@@ -133,9 +117,6 @@ describe('builtin Meka project registry', () => {
     expect(db.prepare('SELECT id, path, is_builtin FROM meka_projects').all()).toEqual([
       { id: 'saga2', path: 'saga2', is_builtin: 1 },
     ]);
-    // One row only: the shared default role (always first, `sort_order` -1, so a new draft starts on
-    // it in every project). The retired `general-development` row is never seeded back, and the
-    // removed gameplay role is not a bundled row any more either.
     expect(
       db
         .prepare(
@@ -183,7 +164,6 @@ describe('builtin Meka project registry', () => {
       { id: 'custom-default-role', is_builtin: 1 },
       { id: 'custom-role', is_builtin: 0 },
     ]);
-    // Idempotent: a second pass must not duplicate or re-own the row.
     seedBuiltinMekaProjects(db, 200);
     expect(
       db
@@ -202,9 +182,6 @@ describe('builtin Meka project registry', () => {
         (id, name, path, tags, is_builtin, sort_order)
        VALUES ('custom', 'custom', 'C:/custom', '[]', 0, 1)`,
     ).run();
-    // A user-owned role occupying the id the seed derives. This is the branch the
-    // `WHERE ... AND meka_roles.is_builtin = 1` guard exists for: without the guard the
-    // DO UPDATE would rewrite the user's role into a read-only built-in one.
     db.prepare(
       `INSERT INTO meka_roles
         (id, project_id, name, display_name, description, tags, file_path,
@@ -229,8 +206,6 @@ describe('builtin Meka project registry', () => {
       is_builtin: 0,
       sort_order: 7,
     });
-    // The guard skipping the update is a silent no-op, not an error: seeding still succeeds
-    // and the project's own roles are untouched (no duplicate built-in row was added for it).
     expect(
       db.prepare('SELECT id, is_builtin FROM meka_roles WHERE project_id = ?').all('custom'),
     ).toEqual([{ id: 'custom-default-role', is_builtin: 0 }]);
@@ -256,8 +231,6 @@ describe('builtin Meka project registry', () => {
       is_builtin: 0,
       sort_order: 4,
     });
-    // The bundled SAGA2 gameplay roles must not be injected into a user-owned project. The
-    // shared default role is the one exception: it belongs to every project by contract.
     expect(db.prepare('SELECT id, is_builtin FROM meka_roles ORDER BY id').all()).toEqual([
       { id: 'saga2-default-role', is_builtin: 1 },
     ]);
@@ -283,10 +256,6 @@ describe('builtin Meka project registry', () => {
       'combat-config',
       'combat-debug',
     ];
-    // 退役映射的替换值必须真的有一行，否则 `migrateRetiredSessionRole` 会把 `meka_role_id` 改成一个
-    // 不存在的 id —— 直接撞 `sessions.meka_role_id` 外键、整个 seed 事务失败。真实升级库里这一行
-    // 一定还在：旧版本把它作为随包角色插过，而 `seedBuiltinMekaProjects` 从不删除不在注册表里的行
-    // （现在随包不再附带这份清单，所以新库不会再有它；下面的断言按升级库的真实形状写）。
     insertRole.run(
       'combat-development',
       'saga2',
@@ -304,12 +273,8 @@ describe('builtin Meka project registry', () => {
        VALUES (?, ?, ?, ?)`,
     );
     for (const id of saga2RetiredIds) insertSession.run(`saga2-${id}`, 'meka', 'saga2', id);
-    // Sessions whose project was never persisted must be backfilled to saga2 *before* the rebind:
-    // with the rebind first, the deleted rows would clear the binding through ON DELETE SET NULL.
     insertSession.run('unbound-alias-session', 'meka', null, 'system-debug');
     insertSession.run('unbound-combat-session', 'meka', null, 'combat-config');
-    // A non-Meka workspace is never rebound, so its binding is lost with the deleted row instead of
-    // being moved onto the session's project default role.
     insertSession.run('chat-saga2-session', 'chat', 'saga2', 'combat-config');
 
     seedBuiltinMekaProjects(db, 100);
@@ -349,8 +314,6 @@ describe('builtin Meka project registry', () => {
         meka_role_id: 'combat-development',
       },
     ]);
-    // No Meka session may end up bound to a role of a *different* project: the replacement is
-    // derived from the session's own `meka_project_id`.
     expect(
       db
         .prepare(
@@ -374,8 +337,6 @@ describe('builtin Meka project registry', () => {
         (id, project_id, name, display_name, file_path, is_builtin, sort_order)
        VALUES (?, 'saga2', ?, ?, ?, 1, ?)`,
     );
-    // 替换值 `combat-development` 的行必须存在（见上一条用例的说明）：升级库里它还在，重绑才不会
-    // 撞外键。随包已不再附带它的清单文件，所以它在这份夹具里正是一个"清单已消失的孤儿内置行"。
     insertRole.run('combat-development', 'combat-development', '战斗开发', 'meka/roles/combat-development.json', 0);
     insertRole.run('general-development', 'general-development', '通用开发', 'meka/roles/general-development.json', 1);
     insertRole.run('combat-config', 'combat-config', '战斗配置', 'meka/roles/combat-config.json', 2);
@@ -384,39 +345,26 @@ describe('builtin Meka project registry', () => {
       `INSERT INTO sessions (id, workspace_kind, meka_project_id, meka_role_id)
        VALUES (?, 'meka', ?, ?)`,
     );
-    // 已登记项目：重绑目标真的存在，必须逐条照旧。
     insertSession.run('saga2-alias-session', 'saga2', 'general-development');
     insertSession.run('saga2-combat-session', 'saga2', 'combat-config');
-    // 未登记项目：`sessions.meka_project_id` 在生产 schema 里**没有**外键
-    // (`localDb/schema.ts` 只给 `meka_role_id` 加了 `ON DELETE SET NULL`)，项目登记可以被删除
-    // 而 Meka 会话历史保留。夹具里那个外键是为别的用例加的，这里临时关掉它以构造该真实状态；
-    // 重绑语句自己的 `meka_role_id` 外键仍然生效，这正是原实现失败的地方。
     db.pragma('foreign_keys = OFF');
     insertSession.run('orphan-alias-session', 'ghost-project', 'general-development');
     insertSession.run('orphan-combat-session', 'ghost-project', 'combat-config');
     db.pragma('foreign_keys = ON');
 
-    // 原实现会把这两行重绑到 `ghost-project-default-role`（该行不存在）⇒ `meka_role_id` 外键违约
-    // ⇒ 整个 `seedBuiltinMekaProjects` 事务失败 ⇒ 应用启动失败。守卫（`meka_project_id IN
-    // (SELECT id FROM meka_projects)`）必须让它们原样穿过，且不抛错。
     expect(() => seedBuiltinMekaProjects(db, 100)).not.toThrow();
 
-    // 未登记项目不会长出默认角色行：这正是"目标不存在"的证据。
     expect(
       db.prepare("SELECT id FROM meka_roles WHERE id = 'ghost-project-default-role'").all(),
     ).toEqual([]);
     expect(
       db.prepare('SELECT id, meka_project_id, meka_role_id FROM sessions ORDER BY id').all(),
     ).toEqual([
-      // 未登记项目的会话：重绑被守卫跳过，随后退役行被删时由 `ON DELETE SET NULL` 清空角色列
-      // （与删除项目/角色时的既有语义一致），绝不产生悬空引用。
       { id: 'orphan-alias-session', meka_project_id: 'ghost-project', meka_role_id: null },
       { id: 'orphan-combat-session', meka_project_id: 'ghost-project', meka_role_id: null },
-      // 已登记项目的会话：重绑结果逐条与改动前一致。
       { id: 'saga2-alias-session', meka_project_id: 'saga2', meka_role_id: 'saga2-default-role' },
       { id: 'saga2-combat-session', meka_project_id: 'saga2', meka_role_id: 'combat-development' },
     ]);
-    // 幂等：第二次播种不会因为那两行孤儿会话而改写任何东西。
     seedBuiltinMekaProjects(db, 200);
     expect(
       db.prepare('SELECT id, meka_project_id, meka_role_id FROM sessions ORDER BY id').all(),
@@ -440,10 +388,6 @@ describe('builtin Meka project registry', () => {
         (id, project_id, name, display_name, file_path, is_builtin, sort_order)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     );
-    // `meka_roles.id` is globally unique, so the alias rows of this test can only live here — they
-    // are legacy builtin rows no build ever seeded into a user project. `deleteRetiredBuiltinRole`
-    // is scoped to `project_id = 'saga2'`, so surviving them is the accepted boundary rather than
-    // an oversight; a user-owned row must obviously survive too.
     const aliasIds = [...RETIRED_BUILTIN_MEKA_DEFAULT_ROLE_ALIASES];
     aliasIds.forEach((id) => {
       insertRole.run(id, 'custom', id, id, `meka/roles/${id}.json`, 1, 0);
@@ -456,8 +400,6 @@ describe('builtin Meka project registry', () => {
     );
     for (const id of aliasIds) insertSession.run(`custom-${id}`, 'meka', 'custom', id);
     insertSession.run('custom-owned-role-session', 'meka', 'custom', 'custom-role');
-    // Load-bearing probe for the `workspace_kind = 'meka'` guard: this row survives the seed, so a
-    // guard-less statement would silently move the chat session onto custom-default-role.
     insertSession.run('chat-retired-role-session', 'chat', 'custom', 'system-development');
 
     seedBuiltinMekaProjects(db, 100);
@@ -544,8 +486,6 @@ describe('builtin Meka project registry', () => {
        VALUES ('unbound-session', 'meka', 'general-development')`,
     ).run();
 
-    // `updated_at` is bumped on every converging pass by design, so it is excluded; everything
-    // else — including `created_at`, which the upserts must preserve — has to be stable.
     const snapshot = () =>
       JSON.stringify({
         projects: db
@@ -572,8 +512,6 @@ describe('builtin Meka project registry', () => {
     seedBuiltinMekaProjects(db, 200);
     expect(snapshot()).toBe(afterFirstPass);
 
-    // Prove the second pass really converged the rows (rather than skipping the migration) and did
-    // not re-create what it just deleted.
     expect(
       db.prepare("SELECT updated_at FROM meka_roles WHERE id = 'saga2-default-role'").get(),
     ).toEqual({ updated_at: 200 });
@@ -582,7 +520,6 @@ describe('builtin Meka project registry', () => {
         .prepare("SELECT COUNT(*) AS rows FROM meka_roles WHERE project_id = 'saga2'")
         .get(),
     ).toEqual({ rows: 1 });
-    // The saga2 alias row is gone while the identically-retired custom row survives.
     expect(
       db.prepare("SELECT project_id FROM meka_roles WHERE id = 'system-overview'").all(),
     ).toEqual([{ project_id: 'custom' }]);

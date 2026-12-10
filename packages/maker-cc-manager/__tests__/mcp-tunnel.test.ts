@@ -39,7 +39,6 @@ function fakeFactory(captured: Array<Record<string, unknown>>): SdkQueryFactory 
     async function* messages(): AsyncGenerator<unknown> {
       yield { type: 'system', subtype: 'init', session_id: 'fake-sdk-id' };
       for await (const _message of options.inputStream) {
-        // Keep the fake SDK session alive.
       }
     }
     const iterator = messages();

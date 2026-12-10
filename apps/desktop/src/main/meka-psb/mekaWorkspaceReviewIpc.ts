@@ -20,10 +20,9 @@ async function resolveMekaWorkspaceReviewProject(sessionId: string): Promise<str
     mekaProjectId: sessions.mekaProjectId,
     mekaRoleId: sessions.mekaRoleId,
     remoteHostId: sessions.remoteHostId,
-    agentDeviceId: sessions.agentDeviceId,
     workingDir: sessions.workingDir,
   }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-  if (!row?.mekaProjectId || !row.mekaRoleId || !row.workingDir || row.remoteHostId || row.agentDeviceId) return null;
+  if (!row?.mekaProjectId || !row.mekaRoleId || !row.workingDir || row.remoteHostId) return null;
   const project = await getMekaProjectById(row.mekaProjectId);
   return project?.path && !project.configUnavailable ? project.jiraProjectKey?.trim().toUpperCase() ?? null : null;
 }

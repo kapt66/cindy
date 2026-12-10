@@ -1,12 +1,3 @@
-/**
- * `contextRebuildPersistence` 的远端重绑持久化入口。
- *
- * 规则依据：审查 r7 P1 —— 重绑必须同时落「新远端身份 / 清旧原生绑定 / 旧任务上下文交接」。
- * 这层负责把交接文本包成隐藏 `context_rebuild` 标记并交给**同一个**事务；本用例锁的是
- * 「reason / consumed / handoff 的形状」与「请求字段原样进事务」，事务体本身由
- * `worker/opHandlers/__tests__/sessionRemoteRebindTx.test.ts` 覆盖。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {

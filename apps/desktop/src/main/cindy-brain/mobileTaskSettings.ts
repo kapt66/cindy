@@ -16,7 +16,6 @@ import {
 } from './pluginTaskPrefsStore.js';
 import type { PluginTaskPreferences } from '@cindy/device-link';
 
-/** Host-owned task overrides. Never called from a plugin page's generic fetch/relay. */
 export class MobileTaskSettings {
   constructor(
     private readonly deps: {
@@ -36,7 +35,6 @@ export class MobileTaskSettings {
       config,
       permissionModes: [...PLUGIN_TASK_PERMISSION_MODES],
       defaultPermissionMode: 'ask',
-      // Controllers list other computers and shares only when this Host saves the location.
       remoteRoutes: true,
     };
   }
@@ -88,9 +86,6 @@ export class MobileTaskSettings {
         (typeof v.fastMode !== 'boolean' && v.fastMode !== 'ultrafast')
       )
         throw new Error('PLUGIN_SETTINGS_INVALID');
-      // Older Desktop controllers echo the model even when only permissions or tuning
-      // changed. Preserve its source when the model identity is unchanged; newer
-      // controllers send null to explicitly choose the Host's same-named model.
       const sameModel = v.agentKind === current.agentKind && v.providerId === current.providerId && v.model === current.model;
       const agentDeviceId = normalizePluginTaskAgentDeviceId(
         v.agentDeviceId === undefined && sameModel ? current.agentDeviceId : v.agentDeviceId,
@@ -103,8 +98,6 @@ export class MobileTaskSettings {
         next.modelGroup = (v.modelGroup as string).trim();
       }
       if (agentDeviceId) {
-        // Another computer or a share: its own catalog is checked by deps.validate below,
-        // never this Host's catalog or installed engines.
         next.agentDeviceId = agentDeviceId;
         next.providerId = v.providerId;
         next.model = v.model;
@@ -139,14 +132,12 @@ export class MobileTaskSettings {
           (v.fastMode && (model.supportsFastMode !== true || (v.fastMode === 'ultrafast' && (agent !== 'codex' || model.supportsUltrafastMode !== true))))
         )
           throw new Error('PLUGIN_MODEL_UNAVAILABLE');
-        // Null explicitly selects this Host; a different legacy model also selects it.
         if (agentDeviceId === null) next.agentDeviceId = null;
         else delete next.agentDeviceId;
         next.providerId = provider.id;
         next.model = model.id;
       }
       next.agentKind = v.agentKind as PluginTaskConfig['agentKind'];
-      // The store owns its supported effort vocabulary. Empty effort means no explicit override.
       if (v.effort === undefined) delete next.effort;
       else next.effort = v.effort as PluginTaskConfig['effort'];
       next.fastMode = v.fastMode;

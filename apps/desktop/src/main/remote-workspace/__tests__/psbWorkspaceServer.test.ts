@@ -1,18 +1,3 @@
-/**
- * psbClient 的服务器管理与 VCS 新动作桥接测试。
- *
- * 测试价值
- * - 生产入口与可观察结果：`createPsbApi(deps)` 是 main 访问 PSB 的唯一出口。这里验证
- *   `workspaceServerStatus/Action/Operation` 与 VCS `fetch/push/readFileDiff` 经真实解析器后
- *   返回给 IPC 的形状；失败可观察结果是 `rejected` / `unsupported` / `unavailable`。
- * - Bug／规则依据：`docs/dev-rules/psb-remote-session-transport.md` §4（旧端 404/405 降级、
- *   写不重放、token 只重签一次）；PSB `remote-workspace-server.ts` / `remote-workspace-vcs.ts`
- *   的动作闭集与 confirm 规则。
- * - 最小失败输入：旧 PSB 404、403 未占用、push 未确认、diff 操作 failed。
- * - 日志覆盖缺口：此前没有读口。验证无选择只取清单、选中读取、越界响应拒绝、账号变化不交付旧正文。
- * - tier：unit（假 fetch，无真实网络/Electron）。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AuthState } from '../../authManager';
@@ -30,14 +15,6 @@ const AUTH_STATE = {
 
 const LOGGER = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
 
-/**
- * 每个用例都从干净的计时器/全局桩开始。
- *
- * 2026-12-03 全量 `test:unit:related`（8 worker）下这个文件偶发把旧 PSB 404 判成
- * `readFailed`：同文件单跑必过，只有满载时出现。这里的阻塞/退避/轮询都由计时器驱动，
- * 相邻用例或同 worker 的其他文件一旦留下 fake timer / 全局 fetch 桩，404 分支就可能
- * 走到另一条 catch。显式恢复而不是依赖 Vitest 的默认隔离，保证顺序无关。
- */
 beforeEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -440,7 +417,6 @@ describe('psbClient VCS fetch/push/diff', () => {
         operationId: 'op-' + action, state: ok ? 'succeeded' : 'failed', progress: null, progressEvents: [],
         result: ok ? {
           action,
-          // 真实 PSB 形状：repositoryId/ok/affected 在嵌套 outcome，顶层没有 repositoryId。
           outcome: {
             repositoryId: 'git:saga2_server', kind: 'git', action, ok: true,
             affected: 2, resultZh: '获取完成',
@@ -680,7 +656,6 @@ describe('psbClient VCS fetch/push/diff', () => {
     expect(one.result).toMatchObject({ kind: 'accepted', operationId: 'op-rescan', affected: 7 });
     expect(one.bodies).toEqual([{ action: 'rescan', repositoryId: 'git:saga2_server' }]);
 
-    // 兼容代理/旧网关把 202 折成 200 的情况；只要回执带 operationId 仍轮询到终态。
     const http200 = await run({}, { submitStatus: 200 });
     expect(http200.result).toMatchObject({ kind: 'accepted', operationId: 'op-rescan', affected: 7 });
 
@@ -872,7 +847,6 @@ describe('psbClient VCS fetch/push/diff', () => {
         workspaceId: 'ws-1', action: 'readFileDiff', repositoryId: 'git:saga2_server', path: 'src/a.ts',
       });
       await vi.advanceTimersByTimeAsync(1_000);
-      // 202 受理已证明 operations 读口存在；之后的 404 = 操作过期/PSB 重启，不是「旧端不支持」。
       await expect(pending).resolves.toEqual({ kind: 'readFailed' });
     } finally {
       vi.useRealTimers();

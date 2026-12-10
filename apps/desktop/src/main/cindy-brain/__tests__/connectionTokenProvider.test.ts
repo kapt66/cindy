@@ -47,7 +47,6 @@ describe('ConnectionTokenProvider', () => {
     expect(await provider.getToken(b)).toBe('token-5');
   });
 
-  // F2 unit: a 401 for the previous token must not discard the new shared session.
   it('only conditionally invalidates the token a caller actually used', async () => {
     let serial = 0;
     const provider = new ConnectionTokenProvider({

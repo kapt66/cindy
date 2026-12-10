@@ -198,13 +198,6 @@ describe('new maker dialogue route target request', () => {
     ).toBeNull();
   });
 
-  // 测试价值:
-  // - 生产入口与可观察结果: readNewMakerDialogueTargetRequest；验证远程目标携带的 workingDir 或
-  //   explicitNoProject 会完整透传给新建页消费，且不允许把远程目录或冲突标记绑定到本机目标。
-  // - Bug／规则依据: PR #13368 review (P1)，跨窗口打开通用新建时需要保留源窗口远程草稿的项目与仅对话选择。
-  // - 现有覆盖缺口: 此前仅校验 deviceId / deviceName / preserveWorkspaceIfSameDevice，未覆盖远程草稿工作区透传字段。
-  // - 最小失败输入: 带 workingDir 或 explicitNoProject 的远程 dialogueTargetRequest。
-  // - tier: unit（纯函数）。
   it('preserves validated remote workingDir and explicitNoProject hints on dialogueTargetRequest', () => {
     expect(
       readNewMakerDialogueTargetRequest({
@@ -314,7 +307,6 @@ describe('new maker navigation intent union', () => {
       clientName: '设计机',
       workspaceTitle: 'SAGA2',
     });
-    // 每次交接都是新意图（同一工作区可以被再次交接，不能被 workspaceId 去重吞掉）。
     const second = readNewMakerNavigationIntent(makePsbTargetNewMakerRouteState({
       workspaceId: 'ws-1', clientId: 'client-1', clientName: '设计机',
       workspaceTitle: 'SAGA2', directoryName: 'saga2_design',
@@ -333,11 +325,9 @@ describe('new maker navigation intent union', () => {
       preserved: true,
     };
     const intent = readNewMakerNavigationIntent(state);
-    // 优先级：对话意图先应用（同一 entry 里历史版本可能叠了多个旧字段）。
     expect(intent?.kind).toBe('dialogue');
     const consumed = consumeNewMakerNavigationIntent(state, intent!);
     expect(readNewMakerDialogueTargetRequest(consumed)).toBeNull();
-    // 远程工作区载荷仍在，等它自己被消费；不会因为应用了对话意图被一起吞掉。
     expect(readNewMakerNavigationIntent(consumed)).toMatchObject({ kind: 'psbTarget' });
     expect((consumed as Record<string, unknown>).preserved).toBe(true);
   });

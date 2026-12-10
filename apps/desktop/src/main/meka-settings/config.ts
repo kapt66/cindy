@@ -1,8 +1,3 @@
-/**
- * MCPRouter production default for the Caddy-terminated intranet endpoint.
- * Development and staging builds can override it with another credential-free
- * HTTPS origin without changing user settings.
- */
 export const PRODUCTION_MEKA_MCPROUTER_URL = 'https://mcpr.meka.pawdy.fun/';
 
 function readHttpsOverride(value: string | undefined): string | null {

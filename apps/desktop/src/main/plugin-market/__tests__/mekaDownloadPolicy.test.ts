@@ -10,8 +10,6 @@ import {
 
 describe('Meka plugin download policy', () => {
   it('pins ordinary Meka plugins to the basic package ceiling', () => {
-    // 显式注入而不是落到共享下载器的缺省值：上游把缺省提到 128 MiB 后，返回 undefined
-    // 会让普通 Meka 插件的下载上限静默放宽。
     expect(resolveMekaPluginMaxDownloadBytes({} as GhostManifest))
       .toBe(MEKA_PLUGIN_MAX_DOWNLOAD_BYTES);
   });

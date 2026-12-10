@@ -97,7 +97,6 @@ export function summarizeMcprPreviewOutput(output: unknown): Record<string, unkn
   };
 }
 
-/** mcpr slot: installed manifest gate -> shape/size gate -> authenticated Router call. */
 export class GhostMcprSlot {
   private readonly diagnosticSignatures = new Map<string, string>();
 
@@ -284,8 +283,6 @@ export class GhostMcprSlot {
         route,
         input: request.input,
         ...(request.scope !== undefined ? { scope: request.scope } : {}),
-        // Router audit identifiers are Host-minted; plugin callId is only
-        // shape-checked above and never trusted as a backend identity.
         callId: randomUUID(),
       });
       this.logCapabilityResult(ghostId, route, result);

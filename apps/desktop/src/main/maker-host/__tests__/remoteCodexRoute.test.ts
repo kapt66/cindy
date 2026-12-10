@@ -1,8 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// remote-codex-route 只做「catalog / provider route → 远端 spawn 素材」的纯翻译,带副作用
-// 的依赖全部 mock(其中 auth-adapters 触 electron,必须 mock)。真实的 transport 分类器
-// (`remote-session-routing`) 保留,因为它就是“只对 psb/mcpr 生效”这条规则的守护对象。
 const GATEWAY_ENDPOINT = 'https://gateway.cindy.test/v1';
 const GATEWAY_KEY = 'gateway-fixture-key';
 const BYOK_ENDPOINT = 'https://byok.example.test/v1';
@@ -18,12 +15,9 @@ const inferProviderIdForModel = vi.fn<(...args: unknown[]) => string | null>(() 
 const isProviderRouteMutationInProgress = vi.fn<(...args: unknown[]) => boolean>(() => false);
 const hasCustomProviderKey = vi.fn<(...args: unknown[]) => boolean>(() => true);
 const getProviderRouteCredentialRevision = vi.fn<(...args: unknown[]) => number>(() => 0);
-// Meka(内置托管供给)的依赖:供给 / PSB 会话状态 / device-link 来源都是进程级单例或注入点,
-// 单测里换成可逐例重置的 fixture。
 const getMekaManagedSupply = vi.fn();
 const getPsbSessionStatusStore = vi.fn<() => unknown>(() => null);
 const isDeviceLinkInvoke = vi.fn<() => boolean>(() => false);
-// owner/app-session 租约是进程级事实;单测里换成一个可逐例改写的 holder。
 const ownerSession = vi.hoisted(() => ({ scopeKey: 'cloud:owner-a:1', boundaryPending: false }));
 const readMcprInstanceState = vi.fn<
   (instanceId: string) => Promise<'available' | 'unavailable' | 'unknown'>
@@ -59,8 +53,6 @@ vi.mock('../codex-gateway-config.desktop.js', () => ({
   buildCodexGatewayBaseUrl: () => GATEWAY_ENDPOINT,
   CODEX_OAUTH_UPSTREAM: 'https://chatgpt.com/backend-api/codex',
 }));
-// 只替换供给单例;buildMekaManagedProvider / isMekaManagedProvider 保留真实现,
-// 让目录里的 Meka provider 走真实 WeakMap 归属判定。
 vi.mock('../meka-model-provider.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../meka-model-provider.js')>(),
   getMekaManagedSupply: () => getMekaManagedSupply(),
@@ -71,7 +63,6 @@ vi.mock('../psb-session-status.js', () => ({
 vi.mock('../../device-link/invoke-context.js', () => ({
   isDeviceLinkInvoke: () => isDeviceLinkInvoke(),
 }));
-// 真实 store 读 owner 作用域的偏好文件,单测里没有装配 owner context。
 vi.mock('../model-disable-store.js', () => ({
   readModelDisableOverrides: () => ({ disabledModels: {}, disabledProviders: {} }),
 }));
@@ -144,8 +135,6 @@ async function resolveMaterial(input: Parameters<typeof resolveRemoteCodexRoute>
   return { handle: handle!, material: readRemoteCodexRouteMaterial(handle!) };
 }
 
-/* ===================== 内置 Cindy Meka 的 PSB 准入 fixture ===================== */
-
 const MEKA_MODEL = 'meka-fixture-model';
 const MEKA_KEY = 'meka-fixture-key';
 const MEKA_ENDPOINT = 'https://responses.meka.example.test/v1';
@@ -184,7 +173,6 @@ function mekaSupplyFixture(overrides: {
 
 type MekaSupplyFixture = ReturnType<typeof mekaSupplyFixture>;
 
-/** 把 Meka provider 发布进活动目录(真实 WeakMap 归属判定)。 */
 function publishMekaProvider(supply: MekaSupplyFixture) {
   const provider = buildMekaManagedProvider(supply as never);
   getActiveCatalog.mockReturnValue({ providers: [provider] });
@@ -259,7 +247,6 @@ function installPsbStatus(result: PsbSessionStatusResult) {
   return store;
 }
 
-/** 目录里发布 Meka + 当前供给可用 + PSB 会话归本人占用:成功路径的基线。 */
 function installReadyMeka(options: { supply?: MekaSupplyFixture } = {}) {
   const supply = options.supply ?? mekaSupplyFixture();
   publishMekaProvider(supply);
@@ -318,7 +305,6 @@ describe('resolveRemoteCodexRoute — 网关 route', () => {
       expect(material.routeKey).not.toContain(GATEWAY_KEY);
       expect(JSON.stringify(handle)).not.toContain(GATEWAY_KEY);
     }
-    // 网关 route 不经过 Provider 路由解析。
     expect(resolveProviderRouteDecision).not.toHaveBeenCalled();
   });
 
@@ -372,7 +358,6 @@ describe('resolveRemoteCodexRoute — 显式 Provider(组织 BYOK / 用户 key)'
     expect(material.envHeaders).toBeUndefined();
     expect(material.routeKey).not.toContain(BYOK_KEY);
     expect(JSON.stringify(handle)).not.toContain(BYOK_KEY);
-    // BYOK 不靠 gateway key:resolver 收到的就是 null。
     expect(resolveProviderRouteDecision).toHaveBeenCalledWith(
       'byok-openai-codex',
       'codex',
@@ -400,7 +385,6 @@ describe('resolveRemoteCodexRoute — 显式 Provider(组织 BYOK / 用户 key)'
       httpHeaders: { originator: 'cindy' },
     });
     expect(JSON.stringify(handle)).not.toContain(BYOK_KEY);
-    // MCPR 不借用 Meka 的实例/租约检查,也不要求 Meka supply。
     expect(readMcprInstanceState).not.toHaveBeenCalled();
     expect(getMekaManagedSupply).not.toHaveBeenCalled();
   });
@@ -437,7 +421,6 @@ describe('resolveRemoteCodexRoute — 显式 Provider(组织 BYOK / 用户 key)'
     expect(material.apiKey).toBe(BYOK_KEY);
     expect(material.httpHeaders).toBeUndefined();
     expect(material.envHeaders).toEqual({ 'x-tenant-secret': 'XDT_CODEX_HDR_0' });
-    // CR/LF 被压成单行,远端不能借 header 值注入额外 header / TOML 结构。
     expect(material.envValues).toEqual({
       XDT_CODEX_HDR_0: 'tenant-fixture-value injected: bad',
     });
@@ -490,8 +473,6 @@ describe('resolveRemoteCodexRoute — 远端不可表达的来源 → 类型化�
     expect(resolveProviderRouteDecision).not.toHaveBeenCalled();
   });
 
-  // F3/B4 (unit): the independent login's provider ID must reach the egress
-  // credential lookup. The built-in case alone cannot catch an account rewrite.
   it.each(['openai', 'openai-independent'])('materializes a credential-free host-egress route for %s', async (providerId) => {
     getActiveCatalog.mockReturnValue({
       providers: [
@@ -525,16 +506,12 @@ describe('resolveRemoteCodexRoute — 远端不可表达的来源 → 类型化�
         ownerScope: 'cloud:owner-a:1',
       },
     });
-    // No credential material of any kind in the handle / egress descriptor.
     const serialized = JSON.stringify({ handle, egress: material.egress });
     expect(serialized).not.toMatch(/authorization|bearer|accessToken|apiKey/i);
     expect(material.apiKey).toBeUndefined();
     expect(resolveProviderRouteDecision).not.toHaveBeenCalled();
   });
 
-  // F5/B6 (unit): start through the production egress-capability reader.
-  // The prior status-only stub could not catch omission of the capability
-  // on a successful instance-list response.
   it.each([
     { name: 'old runtime', capabilities: undefined, error: 'REMOTE_CODEX_OAUTH_EGRESS_UNSUPPORTED' },
     { name: 'explicitly unsupported runtime', capabilities: { hostEgress: false }, error: 'REMOTE_CODEX_OAUTH_EGRESS_UNSUPPORTED' },
@@ -585,9 +562,6 @@ describe('resolveRemoteCodexRoute — 远端不可表达的来源 → 类型化�
     ).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
   });
 
-  // R3 P1-1 / unit: launch admission uses the selected descriptor supplied by the
-  // route resolver. A single model overriding its provider's protocol or path used
-  // to be rejected or accepted based on the provider default alone.
   it.each([
     ['openai-chat', 'openai-responses', undefined, true],
     ['openai-responses', 'openai-chat', undefined, false],
@@ -701,7 +675,6 @@ describe('resolveRemoteCodexRoute — 远端不可表达的来源 → 类型化�
       '[REMOTE_PROVIDER_UNSUPPORTED]',
     );
 
-    // TOCTOU:前置检查通过(false),resolver 返回 null,兜底检查命中(true)。
     isProviderRouteMutationInProgress.mockReturnValueOnce(false).mockReturnValue(true);
     await expect(resolveRemoteCodexRoute(tunnelInput)).rejects.toThrow(
       '[REMOTE_PROVIDER_UPDATING]',
@@ -750,7 +723,6 @@ describe('readRemoteCodexRouteMaterial', () => {
 describe('resolveRemoteCodexRoute — 内置 Cindy Meka 仅限本人占用的 PSB Codex 会话', () => {
   it('成功路径:handle 只含 routeKey / credentialMode / mekaExactModel,秘密只留在 material', async () => {
     const { supply, store } = installReadyMeka();
-    // 来源前后带空白也必须命中同一个归一化后的 id(旧实现会先命中再误拒)。
     const handle = await resolveRemoteCodexRoute(
       mekaRouteInput({ providerId: ` ${MEKA_MANAGED_MODEL_PROVIDER_ID} ` }),
     );
@@ -765,7 +737,6 @@ describe('resolveRemoteCodexRoute — 内置 Cindy Meka 仅限本人占用的 PS
     expect(serialized).not.toContain('responses.meka.example.test');
     expect(serialized).not.toContain('apiKey');
     expect(serialized).not.toContain('endpoint');
-    // 状态读口就是「这次远端身份」的 PSB 会话,且只读一次。
     expect(store.readMekaSessionForCredential).toHaveBeenCalledWith(PSB_SESSION_ID);
     expect(store.readMekaSessionForCredential).toHaveBeenCalledTimes(1);
 
@@ -803,7 +774,6 @@ describe('resolveRemoteCodexRoute — 内置 Cindy Meka 仅限本人占用的 PS
       assertWrite(JSON.stringify({ method: 'turn/start', params: { model: MEKA_MODEL } })),
     ).not.toThrow();
 
-    // 租约被换掉 = 供给正在重领:不是永久不可用,按可重试分类。
     supply.lease.abort();
     expect(() =>
       assertWrite(JSON.stringify({ method: 'turn/start', params: { model: MEKA_MODEL } })),
@@ -906,7 +876,6 @@ describe('resolveRemoteCodexRoute — 内置 Cindy Meka 仅限本人占用的 PS
     expect(store.readMekaSessionForCredential).not.toHaveBeenCalled();
     expect(supply.readCredentials).not.toHaveBeenCalled();
     expect(readMcprInstanceState).not.toHaveBeenCalled();
-    // 也不静默回落到本机网关 route。
     expect(readClaudeApiKey).not.toHaveBeenCalled();
   });
 
@@ -941,8 +910,6 @@ describe('resolveRemoteCodexRoute — 内置 Cindy Meka 仅限本人占用的 PS
       '[REMOTE_PROVIDER_UNSUPPORTED]',
     );
 
-    // 共享契约明确 null 按「未知」处理(psbSessionNeedsRebind(null) === false),
-    // 不能把「PSB 下发了新状态词」当成终态拒绝。
     installPsbStatus(mekaPsbStatus({ session: { status: null } }));
     const handle = await resolveRemoteCodexRoute(mekaRouteInput());
     expect(handle?.mekaExactModel).toBe(true);
@@ -988,8 +955,6 @@ describe('resolveRemoteCodexRoute — 内置 Cindy Meka 仅限本人占用的 PS
   });
 
   it('带全部尾点的 loopback 主机 → 永久拒绝(不物化可用 material)', async () => {
-    // URL 的 hostname 保留尾点(`https://localhost../v1` → `localhost..`):归一化只去一个
-    // 尾点会残留 `localhost.`/`127.0.0.1.`，绕过本地 host 判定与共享 loopback 判据。
     for (const baseUrl of ['https://localhost../v1', 'https://127.0.0.1../v1']) {
       resetRemoteCodexRouteCacheForTests();
       const supply = mekaSupplyFixture({ credentials: { baseUrl, apiKey: MEKA_KEY } });
@@ -1004,8 +969,6 @@ describe('resolveRemoteCodexRoute — 内置 Cindy Meka 仅限本人占用的 PS
   });
 });
 
-/* ===================== 内置 Cindy Meka 的 MCPR 准入 ===================== */
-
 function mcprRouteInput(
   overrides: Partial<Parameters<typeof resolveRemoteCodexRoute>[0]> = {},
 ): Parameters<typeof resolveRemoteCodexRoute>[0] {
@@ -1018,7 +981,6 @@ function mcprRouteInput(
   };
 }
 
-/** 目录 + 供给 + 实例可用:不带 PSB 会话状态的 MCPR 成功基线。 */
 function installReadyMekaMcpr(options: { supply?: MekaSupplyFixture } = {}) {
   const supply = options.supply ?? mekaSupplyFixture();
   publishMekaProvider(supply);
@@ -1040,7 +1002,6 @@ describe('resolveRemoteCodexRoute — 内置 Cindy Meka 在 MCPR 上用 owner/�
     expect(serialized).not.toContain(MEKA_KEY);
     expect(serialized).not.toContain('responses.meka.example.test');
     expect(serialized).not.toContain('endpoint');
-    // MCPR 没有 PSB 会话记录可读;成功路径只确认了实例与供给。
     expect(readMcprInstanceState).toHaveBeenCalledWith('instance-fixture');
     expect(getPsbSessionStatusStore()).toBeNull();
 
@@ -1069,7 +1030,6 @@ describe('resolveRemoteCodexRoute — 内置 Cindy Meka 在 MCPR 上用 owner/�
     expect(otherSession?.routeKey).not.toBe(first.routeKey);
     expect(readRemoteCodexRouteMaterial(first, MCPR_REMOTE_HOST_ID).apiKey).toBe(MEKA_KEY);
 
-    // 新租约 = 新 revision:旧 handle 的远端任务必须重建,不能静默复用旧 key。
     const renewed = mekaSupplyFixture();
     publishMekaProvider(renewed);
     getMekaManagedSupply.mockReturnValue(renewed);

@@ -89,7 +89,7 @@ describe('xdtshare header', () => {
     expect(() => decodeXdtshareHeader(header.subarray(0, 30))).toThrowError(XdtshareError);
 
     const evil = Buffer.from(header);
-    evil.writeUInt8(31, 12); // logN=31 → 128GB 内存放大
+    evil.writeUInt8(31, 12);
     try {
       decodeXdtshareHeader(evil);
       expect.unreachable();
@@ -164,7 +164,6 @@ describe('validateManifest', () => {
       agentKind: 'acp',
       providerId: 'acp-plugin:demo:helper',
     });
-    // Non-ACP manifest without providerId leaves providerId absent.
     expect('providerId' in validateManifest(validManifest())).toBe(false);
   });
 
@@ -242,9 +241,6 @@ describe('validateManifest', () => {
       ...validManifest(),
       meka: {
         projectId: 'saga2',
-        // 本文件只校验 xdtshare **格式**，不碰数据库。这个 id 在真实导入流程里由本项目角色的
-        // **播种行**提供（`seedBuiltinMekaProjects` 写入 `meka_roles`）；该行是否存在、能否解析，
-        // 由导入端另行判断，与格式校验无关。
         roleId: 'saga2-default-role',
         legacyRole: null,
         target: { channel: 'preview' },
@@ -271,7 +267,6 @@ describe('validateManifest', () => {
   });
 
   it('normalizes absent/null meka identity fields and drops the section for old packages', () => {
-    // 旧包(导出端还没有 meka 段)照旧解析,字段缺席而不是报错。
     expect('meka' in validateManifest(validManifest())).toBe(false);
 
     const legacy = validateManifest({

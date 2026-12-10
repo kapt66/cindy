@@ -21,7 +21,6 @@ type MekaTreeRow = {
   change?: MekaVcsChange;
 };
 
-/** 变更列表的两种呈现：默认树状；平铺按完整相对路径排成单层。 */
 export type MekaVcsChangeListMode = 'tree' | 'flat';
 
 function mekaBuildTree(changes: readonly MekaVcsChange[]) {
@@ -75,12 +74,6 @@ function mekaBuildTree(changes: readonly MekaVcsChange[]) {
   return roots;
 }
 
-/**
- * 平铺模式：每个文件一行、不带目录层级，显示完整仓库相对路径。
- *
- * 与树状共用同一套行渲染与键盘导航；这里只把路径直接摊平。重复路径（如 move 的两条记录）
- * 仍按出现顺序保留，id 与树状一致，避免键冲突。
- */
 function mekaBuildFlatRows(changes: readonly MekaVcsChange[]): MekaTreeRow[] {
   const occurrences = new Map<string, number>();
   const rows = changes.map((change) => {
@@ -106,13 +99,11 @@ export interface MekaVcsFileAction {
   readonly label: string;
   readonly variant?: 'default' | 'danger';
   readonly disabled?: boolean;
-  /** 禁用原因的完整文案；菜单里直接显示，不只放在 title。 */
   readonly reason?: string;
   readonly run?: () => void;
 }
 
 interface MekaVcsFileActions {
-  /** 旧调用方仍可用 canRevert/revert；新调用方优先用 actions 按文件动作分派。 */
   readonly canRevert?: (file: MekaVcsChange) => boolean;
   readonly revert?: (file: MekaVcsChange) => void;
   readonly actions?: (file: MekaVcsChange) => readonly MekaVcsFileAction[];
@@ -143,7 +134,6 @@ export function MekaVcsChangeTree({
   readonly changes: readonly MekaVcsChange[];
   readonly fileActions?: MekaVcsFileActions;
   readonly mode?: MekaVcsChangeListMode;
-  /** `undefined` = 当前没有选中文件（例如只选中了目录行）。 */
   readonly onSelectFile?: (file: MekaVcsChange | undefined) => void;
 }) {
   const { t } = useTranslation();
@@ -222,7 +212,6 @@ export function MekaVcsChangeTree({
       selectItem(next);
     }
     previous.current = visible;
-    // `visible` 由 roots/collapsed 派生；回调走 ref，避免父组件内联函数每次渲染都重跑本效果。
   }, [focused, items.all, selected, tabStop, visible]);
 
   function toggle(id: string) {
@@ -238,9 +227,6 @@ export function MekaVcsChangeTree({
     const file = item.change;
     const row = rows.current.get(item.id);
     if (!file || !row) return false;
-    // 鼠标右键任何变更文件都先弹出菜单（动作不可用时显示原因，不静默吞掉右键）；
-    // 键盘 Shift+F10 对新 actions API 只在本文件至少有一个可执行动作时打开；旧 canRevert API
-    // 保持原来的「没有可执行动作就不打断键盘」行为。
     const actions = mekaFileActionsFor(fileActions, file, t);
     const keyboardOpen = fileActions?.actions
       ? actions.some((action) => !action.disabled && !!action.run)
@@ -322,7 +308,6 @@ export function MekaVcsChangeTree({
           if (node) rows.current.set(item.id, node);
           else rows.current.delete(item.id);
         }}
-        // 方向键移动不画 focus-visible 外框（用户明确要求去掉蓝色框）；焦点/选择由行背景表达。
         className="min-w-0 outline-none"
         onFocus={(event) => {
           if (event.currentTarget !== event.target) return;

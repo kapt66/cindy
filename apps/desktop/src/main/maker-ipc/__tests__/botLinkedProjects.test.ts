@@ -1,11 +1,3 @@
-/**
- * Regression: PR #6813 review found stale saves resurrecting deleted profile folders and
- * repository grouping conflating independently linked worktrees; duplicate basenames in settings. Existing storage tests
- * do not exercise access IDs, availability, or lifecycle locking. Minimum inputs: an
- * accessor created before deletion; a base repo plus its missing worktree in an old file.
- * Single-file run: 356ms (5 tests); tier: unit. Production access/storage/profile lock, real temporary files; only account,
- * DB projections and renderer notifications are stubbed. No real-time waits or app launch.
- */
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,8 +9,6 @@ const h = vi.hoisted(() => ({
   mekaEntries: [] as Array<{ projectId: string; name: string; path: string; lastUsedAtMs: number }>,
 }));
 vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }));
-// Meka 项目目录投影（meka-assistant-session-binding §4）由 meka-projects/workspaceCatalog 提供，
-// 真模块会把 Meka 设置/项目注册表（electron app/ipcMain）拉进本文件；这里用固定清单替身。
 vi.mock('../../meka-projects/workspaceCatalog.js', () => ({
   listMekaProjectWorkspaceEntries: async () => h.mekaEntries,
 }));

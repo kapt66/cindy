@@ -8,7 +8,6 @@ export interface LocalSessionDirectorySnapshot {
 
 const SAFE_RELATIVE_DIRECTORY = /^[^\\/\0]{1,128}$/;
 
-/** Resolve one direct child of a Host-owned local task directory without exposing arbitrary paths to a plugin. */
 export async function resolveLocalServerProjectDirectory(
   sessionId: string,
   relativeDirectory: string,

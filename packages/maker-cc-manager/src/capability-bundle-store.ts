@@ -20,7 +20,6 @@ const noopLogger: ManagerLogger = {
   error: () => undefined,
 };
 
-/** Structured fail-closed error returned for invalid or failed materialization. */
 export class BundleMaterializeError extends Error {
   readonly code = 'BUNDLE_MATERIALIZE_FAILED' as const;
 
@@ -30,20 +29,16 @@ export class BundleMaterializeError extends Error {
   }
 }
 export interface CapabilityBundleStoreOptions {
-  /** Time a zero-reference revision remains reusable before sweep removes it. */
   retentionMs?: number;
-  /** Injectable wall clock for deterministic retention tests. */
   now?: () => number;
 }
 
-/** True when child is parent itself or is lexically nested below it. */
 function isInside(parent: string, child: string): boolean {
   if (parent === child) return true;
   const relative = path.relative(parent, child);
   return relative.length > 0 && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
-/** Resolve the deepest existing ancestor so not-yet-created write targets remain checkable. */
 async function realpathNearestExisting(inputPath: string): Promise<string> {
   let current = inputPath;
   for (;;) {
@@ -59,11 +54,6 @@ async function realpathNearestExisting(inputPath: string): Promise<string> {
   }
 }
 
-/**
- * Resolve a path beneath an existing root with lexical and realpath containment.
- * This mirrors the snapshot path guard: a symlinked existing ancestor may not
- * redirect a future write outside the root.
- */
 export async function resolvePathInsideRoot(root: string, inputPath: string): Promise<string> {
   if (typeof root !== 'string' || root.trim().length === 0) {
     throw new BundleMaterializeError('bundle cache root is empty');
@@ -93,13 +83,10 @@ export async function resolvePathInsideRoot(root: string, inputPath: string): Pr
   return targetAbs;
 }
 
-/** Validate a caller-supplied plugin-relative path before touching the filesystem. */
 function validateRelPath(relPath: unknown): asserts relPath is string {
   if (typeof relPath !== 'string' || relPath.length === 0 || relPath.includes('\0')) {
     throw new BundleMaterializeError('bundle file relPath must be a non-empty string');
   }
-  // The projection contract uses POSIX paths on every platform. Rejecting a
-  // backslash avoids it becoming a separator only after reaching Windows.
   if (relPath.includes('\\') || path.posix.isAbsolute(relPath)) {
     throw new BundleMaterializeError('bundle file relPath must be a relative POSIX path');
   }
@@ -109,7 +96,6 @@ function validateRelPath(relPath: unknown): asserts relPath is string {
   }
 }
 
-/** Validate all immutable bundle bytes before creating a staging directory. */
 function validateFiles(files: unknown): asserts files is BundleFile[] {
   if (!Array.isArray(files) || files.length === 0) {
     throw new BundleMaterializeError('bundle files must be a non-empty array');
@@ -149,7 +135,6 @@ function validateFiles(files: unknown): asserts files is BundleFile[] {
   }
 }
 
-/** Return true only for a real directory; missing and non-directory paths are false. */
 async function isDirectory(directory: string): Promise<boolean> {
   try {
     return (await fs.stat(directory)).isDirectory();
@@ -158,7 +143,6 @@ async function isDirectory(directory: string): Promise<boolean> {
   }
 }
 
-/** Return true only for a real file; missing and non-file paths are false. */
 async function isFile(filePath: string): Promise<boolean> {
   try {
     return (await fs.stat(filePath)).isFile();
@@ -167,11 +151,6 @@ async function isFile(filePath: string): Promise<boolean> {
   }
 }
 
-/**
- * Daemon-local immutable capability bundle cache with in-process reference counts.
- * Operations are serialized so concurrent ensure/release calls cannot race the
- * filesystem rename against a to-zero removal.
- */
 export class CapabilityBundleStore {
   readonly cacheRoot: string;
   private readonly logger: ManagerLogger;
@@ -194,22 +173,18 @@ export class CapabilityBundleStore {
     }
   }
 
-  /** Validate, atomically materialize/deduplicate, and retain one revision. */
   async ensure(params: BundleEnsureParams): Promise<BundleEnsureResult> {
     return await this.runExclusive(async () => await this.ensureExclusive(params));
   }
 
-  /** Release one revision reference and best-effort delete it at zero. */
   async release(revisionHash: string): Promise<BundleReleaseResult> {
     return await this.runExclusive(async () => await this.releaseExclusive(revisionHash));
   }
 
-  /** Remove zero-reference revisions whose persisted retention timestamp expired. */
   async sweepExpired(): Promise<string[]> {
     return await this.runExclusive(async () => await this.sweepExpiredExclusive());
   }
 
-  /** Resolve a complete retained bundle root for daemon-side capability hosting. */
   async resolveExistingBundleRoot(revisionHash: string): Promise<string> {
     return await this.runExclusive(async () => {
       if (!SHA256_RE.test(revisionHash)) {
@@ -228,7 +203,6 @@ export class CapabilityBundleStore {
     });
   }
 
-  /** Serialize operations while preserving each caller's typed result. */
   private async runExclusive<T>(operation: () => Promise<T>): Promise<T> {
     const previous = this.operationQueue;
     let unlock!: () => void;
@@ -243,7 +217,6 @@ export class CapabilityBundleStore {
     }
   }
 
-  /** Materialize one bundle while holding the store operation lock. */
   private async ensureExclusive(params: BundleEnsureParams): Promise<BundleEnsureResult> {
     try {
       if (!SHA256_RE.test(params.revisionHash)) {
@@ -286,14 +259,8 @@ export class CapabilityBundleStore {
         try {
           await fs.rename(stagingDirectory, revisionDirectory);
         } catch (error) {
-          // Another serialized process cannot race us, but a second daemon may
-          // share the same cache root. Reuse only a complete winning target.
           if (await this.isCompleteExistingRevision(revisionDirectory, pluginPath)) {
-            // complete target won the race; fall through to the ref-count below
           } else {
-            // 不完整/陈旧目标挡路（0.0.4 时代 projection-only 缓存、或上次
-            // 物化中途崩溃的残目）。rename 不能覆盖非空目录（Windows EPERM /
-            // POSIX ENOTEMPTY）——缓存条目可弃,删掉重试一次。
             await fs.rm(revisionDirectory, { recursive: true, force: true });
             try {
               await fs.rename(stagingDirectory, revisionDirectory);
@@ -324,7 +291,6 @@ export class CapabilityBundleStore {
     }
   }
 
-  /** Release one bundle while holding the store operation lock. */
   private async releaseExclusive(revisionHash: string): Promise<BundleReleaseResult> {
     if (!SHA256_RE.test(revisionHash)) {
       throw new BundleMaterializeError('bundle revisionHash must be a SHA-256 hex digest');
@@ -362,7 +328,6 @@ export class CapabilityBundleStore {
     }
   }
 
-  /** Sweep while holding the store operation lock. Directory mtime is the persisted zero-time. */
   private async sweepExpiredExclusive(now = this.now()): Promise<string[]> {
     await fs.mkdir(this.cacheRoot, { recursive: true });
     const removed: string[] = [];
@@ -392,26 +357,16 @@ export class CapabilityBundleStore {
     return removed;
   }
 
-  /** Confirm an existing revision is a contained directory with a plugin directory. */
   private async isCompleteExistingRevision(
     revisionDirectory: string,
     pluginPath: string,
   ): Promise<boolean> {
     if (!(await isDirectory(revisionDirectory))) return false;
-    // Re-run the realpath containment check after discovering the path. This
-    // rejects a pre-existing revision symlink that redirects outside cacheRoot.
     await resolvePathInsideRoot(this.cacheRoot, pluginPath);
     if (!(await isDirectory(pluginPath))) return false;
-    // Phase 4 union invariant: bundle/ensure 自 0.0.5 起要求文件集同时覆盖
-    // Claude projection 与 Codex catalog（catalog.json 在 bundle root）。
-    // 0.0.4 时代物化的 projection-only 缓存不再视为完整——判 miss 走重新物化,
-    // 否则 Codex 的 registerRevisionFromBundle 会读不到 catalog.json 而 ENOENT。
-    // 安全前提: hello 的 bundle pin 保证只有同版本 desktop 能对话本 daemon,
-    // 而 0.0.5 desktop 总是发送 union 文件集。
     return await isFile(path.join(pluginPath, 'catalog.json'));
   }
 
-  /** Increment and return the retained reference count for a revision. */
   private incrementRefCount(revisionHash: string): number {
     const next = (this.refCounts.get(revisionHash) ?? 0) + 1;
     this.refCounts.set(revisionHash, next);

@@ -47,7 +47,6 @@ beforeEach(() => {
   });
 });
 afterEach(() => setWorkspaceBindingResolver(null));
-// Unit: the opening boundary must persist membership independently of cwd.
 it('persists the selected project while initializing Git only in the execution directory', async () => {
   const opened = await openSession({ id: 'task', body: { ...body,
     workspaceKind: 'project', projectDir: '/product', workingDir: '/temporary/checkout' } });
@@ -61,8 +60,6 @@ it.each(['desktop', 'plugin'] as const)('opens the same normal Session for %s wi
     effort: '', permissionMode: 'ask', source, workingDir: '/dialogue/session' });
   expect(h.run).toHaveBeenCalledOnce();
 });
-// User decision (2026-11-27): opening a pure page does not need execution settings.
-// Unit regression: exercise the real Session writer with a model service that rejects all requests.
 it('persists a page Session without an Agent, model or directory', async () => {
   const admit = vi.fn(async () => { throw new Error('No models'); });
   setSessionOpeningModelAdmission(admit);
@@ -109,7 +106,6 @@ it('lets a queued commit recheck the account before its actual insert', async ()
 });
 
 it("leaves model admission to the computer running the agent when the task's agent runs elsewhere", async () => {
-  // 那台的模型(如内网 Spark)本机目录里没有：本机不校验，由那台启动时按它的目录裁决。
   const opened = await openSession({ id: 'device-task', body: { ...body, model: 'spark/qwen', providerId: 'spark', agentDeviceId: 'device-b' } });
   expect(opened.row).toMatchObject({ model: 'spark/qwen', providerId: 'spark', agentDeviceId: 'device-b' });
   expect(h.run).toHaveBeenCalledOnce();
@@ -240,7 +236,6 @@ it('keeps a persisted remote Worker recognizable after startup fails or the host
   };
   await expect(createOrcaRemoteWorkerHost(deps).open(remoteRequest)).rejects.toThrow('startup interrupted');
   expect(broadcastSessionCreated).not.toHaveBeenCalled();
-  // 重建 Host，仅使用已 INSERT 的任务身份；同 ID 重试可对账，无 ALREADY_EXISTS。
   await expect(createOrcaRemoteWorkerHost(deps).open(remoteRequest)).resolves.toMatchObject({ sessionId: 'remote-worker', model: 'model', effort: '' });
   expect(h.run).toHaveBeenCalledOnce();
   expect(start).toHaveBeenCalledOnce();
@@ -257,21 +252,6 @@ it('does not start a persisted remote Worker in a replacement account', async ()
   expect(broadcastSessionCreated).not.toHaveBeenCalled();
 });
 
-// ————————————————————————————————————————————————————————————————
-// 创建时的隐式 Meka 助理绑定（2026-11-20；规则见
-// docs/dev-rules/meka-assistant-session-binding.md §2）。
-//
-// 测试价值
-// - 生产入口与可观察结果：`openSession` 是所有创建通道共用的落库缝。工作区根命中已注册
-//   Meka 项目路径时，会话行必须带成对 `meka_project_id/meka_role_id`、普通
-//   `workspace_kind='project'` 与 `project_dir`；未命中/显式绑定/远程会话不得被改写。
-// - Bug／规则依据：本轮的隐式绑定裁决（§2「新建会话时」、显式优先、远程不参与）。
-// - 现有覆盖缺口：本文件此前只覆盖 model / permission / 目录分配，没有任何绑定用例；
-//   端口未安装时的普通行为已被其它用例共享，但没人断言「命中后落什么」。
-// - 最小失败输入：`projectDir` 指向已注册 Meka 项目的工作区；旧实现行里绑定与
-//   project_dir 全是 null（普通任务会绕过 Meka 项目目录的保留语义）。
-// - tier：unit（组合根端口 fake + 内存 DB 替身，无真实 I/O）。
-// ————————————————————————————————————————————————————————————————
 const mekaResolution = {
   projectId: 'project-a',
   roleId: 'project-a-default-role',
@@ -355,7 +335,6 @@ it('does not resolve a Meka binding for a remote workspace', async () => {
     body: { ...body, workspaceKind: 'project', workingDir: '/meka/project-a', remoteHostId: 'ssh-host' },
   });
 
-  // 远端路径属于执行电脑，本机项目表不能据此推断身份。
   expect(opened.row).toMatchObject({ mekaProjectId: null, mekaRoleId: null });
   expect(resolver).not.toHaveBeenCalled();
 });
@@ -369,7 +348,6 @@ it('still resolves the local workspace for a task whose Agent runs on another co
     body: { ...body, workspaceKind: 'project', workingDir: '/meka/project-a', agentDeviceId: 'device-b' },
   });
 
-  // agentDeviceId 只改变 Agent 执行位置；任务文件/工作区仍在本机，身份按本机目录解析。
   expect(opened.row).toMatchObject({
     mekaProjectId: 'project-a',
     mekaRoleId: 'project-a-default-role',

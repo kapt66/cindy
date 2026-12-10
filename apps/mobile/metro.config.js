@@ -2,10 +2,10 @@ const path = require('path');
 const { getDefaultConfig } = require('expo/metro-config');
 
 const config = getDefaultConfig(__dirname);
+if (!config.resolver.assetExts.includes('cgz')) {
+  config.resolver.assetExts.push('cgz');
+}
 config.transformer.babelTransformerPath = require.resolve('./babel-transformer');
-// Delay top-level evaluation of heavy/infrequently used modules (such as the
-// ~14 MiB offline PDF/Drawio/3D/Mermaid/KaTeX preview bundles and cold screens)
-// until first access, reducing cold-start JS evaluation time and baseline RAM.
 const defaultGetTransformOptions = config.transformer.getTransformOptions;
 config.transformer.getTransformOptions = async (...args) => {
   const base = defaultGetTransformOptions ? await defaultGetTransformOptions(...args) : {};
@@ -18,17 +18,11 @@ config.transformer.getTransformOptions = async (...args) => {
   };
 };
 const workspaceRoot = path.resolve(__dirname, '../..');
-// Shared endpoint discovery bundles the public manifests from the repository config directory.
 config.watchFolders = [...config.watchFolders, path.join(workspaceRoot, 'config')];
-// 客户端日志上报（SLS）在 meka/main 上**已移除**：不再从 config/log-upload.json 注入
-// EXPO_PUBLIC_CINDY_LOG_UPLOAD_TARGET，也不再要求 EAS 发行 profile 必须带该配置。
-// **（Meka divergence，第 5 轮同步后移除）**下次同步若此处冲突，保留「移除」而非恢复注入。
-// 口径见 docs/dev-rules/log-upload-and-redaction.md。
 const workspaceNodeModules = path.join(workspaceRoot, 'node_modules');
 const appNodeModules = path.join(__dirname, 'node_modules');
 const sharedArrayBufferPolyfill = path.join(__dirname, 'src/polyfills/sharedArrayBuffer.js');
 
-// mobile 直接吃 TS 源码的 workspace 包(见下方 .js→.ts resolveRequest 分流)。
 const workspaceTsSourcePackages = [
   'agent-net',
   'agent-net-protocol',
@@ -42,14 +36,6 @@ const workspaceTsSourcePackages = [
 ];
 
 config.resolver.disableHierarchicalLookup = true;
-// 关掉层级查找后,Metro 只查显式列出的 node_modules。pnpm hoisted 布局(根 .npmrc
-// node-linker=hoisted)下,workspace:* 依赖**不会**提升到根 node_modules,只链接在消费方包
-// 自己的 node_modules 下(如 packages/device-link/node_modules/@cindy/device-link-protocol →
-// packages/device-link-protocol)——不把这些目录列进来,TS 源码包引用的任何 workspace 依赖在
-// 打 bundle 时都会 Unable to resolve(2026-07-16 iOS 冷更实踩)。
-// 追加在末尾:常规依赖仍按 app → 根的原顺序命中,行为不变,只补此前查不到的路径。
-// 边界:只覆盖这一层——若这些包的 workspace 依赖自己再新增 workspace 依赖(或新的 TS 源码包
-// 未进上面的列表),同类问题会复发,需同步扩这里。
 config.resolver.nodeModulesPaths = [
   appNodeModules,
   workspaceNodeModules,
@@ -83,11 +69,6 @@ function isWorkspaceTsSourcePackage(originModulePath) {
   ));
 }
 
-// 登录 scenario fixtures 的生产空 stub(implementation-plan Step 0 WHAT4 生产
-// 排除双保险之 build-time 层;仅此一条 fixtures 排除条件)。expo export(release)
-// 以 NODE_ENV=production 跑 Metro → 整模块替换为 stub;dev(metro dev server /
-// expo export --dev)保留真模块。check-login-production-guard.mjs 以 sentinel
-// 双断言校验本条生效。
 const loginFixturesModule = '@cindy/auth-client/fixtures';
 const loginFixturesStub = path.join(
   workspaceRoot,
@@ -97,10 +78,6 @@ const loginFixturesStub = path.join(
 const devEndpointManifest = path.join(workspaceRoot, 'config/endpoint.dev.json');
 
 config.resolver.resolveRequest = (context, moduleName, platform) => {
-  // Metro collects static requires even in inactive env.ts branches. This private,
-  // gitignored manifest is only an input to explicitly selected CindyDev builds;
-  // Global/CN must work without it and must not bundle it when it happens to exist.
-  // Dev uses normal resolution, so a missing manifest still fails explicitly.
   if (
     process.env.EXPO_PUBLIC_CINDY_AUTH_REGION?.trim() !== 'dev' &&
     path.resolve(path.dirname(context.originModulePath), moduleName) === devEndpointManifest
@@ -121,7 +98,6 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     try {
       return context.resolveRequest(context, `${moduleName.slice(0, -3)}.ts`, platform);
     } catch {
-      // Fall through to Metro's normal resolver so genuine .js files still work.
     }
   }
 

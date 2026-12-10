@@ -11,10 +11,6 @@ import { SessionRegistry } from '../../../../../../packages/maker-cc-manager/src
 import { wireSdkHandlers } from '../../../../../../packages/maker-cc-manager/src/sdk-handlers.js';
 import { openCcManagerSession, type CcManagerByteStream } from '../cc-manager-client.js';
 
-// Integration tier. The production Desktop open/reattach client and daemon
-// exchange real RPCs over a loopback socket. A fake SDK records MCP config and
-// makes the running turn observable. Core-only tests cannot see orphan shims,
-// live SDK updates, or legacy hello/attach behavior.
 vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({ drainPersistQueue: async () => {} }));
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -90,7 +86,6 @@ async function mekaManager(legacy = false) {
       ctx.protocolVersion = protocolVersion;
       return { bundleVersion, protocolVersion };
     });
-    // The old handler ignores additional attach fields.
     server.setHandler(METHODS.SESSION_ATTACH, async () => ({
       sessionId: mekaId, alive: true, replayLossy: false, currentSeq: registry.get(mekaId).lastSeq,
     }));
@@ -184,7 +179,6 @@ it.each(['idle', 'busy', 'legacy'])('reconnects a live PSB query and reconciles 
   cleanup.push(next.dispose);
   expect(daemon.registry.get(mekaId)).toBe(original);
   if (mode === 'busy') {
-    // 复现上一轮的 result 到达后，已入队的下一轮正在运行的窗口。
     const mekaEvents = next.remoteQuery[Symbol.asyncIterator]();
     expect(daemon.mcpChanges).toHaveLength(1);
     await next.remoteQuery.send('second');

@@ -27,9 +27,7 @@ export interface GhostExecutorCallRequest {
 export interface GhostExecutorSlotPorts {
   /** 调用方 manifest 声明的执行器目标（空数组 = 没申请这项能力）。 */
   declared(callerGhostId: string): GhostExecutorDeclaration[];
-  /** 目标在当前会话是否可用（已装 + 启用 + 可见）。 */
   available(ghostId: string): boolean;
-  /** 走与模型 `ghost_call` 相同的完整授权链。 */
   run(
     callerGhostId: string,
     request: GhostExecutorCallRequest,
@@ -54,7 +52,6 @@ function deny(errorCode: string, message: string): Record<string, unknown> {
 }
 
 export function createGhostExecutorSlot(ports: GhostExecutorSlotPorts): GhostExecutorSlot {
-  /** 正在作为执行器目标跑着的插件：用来把调用深度锁在 1。 */
   const executingTargets = new Set<string>();
 
   return {

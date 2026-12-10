@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Incremental settings discovery contract: new/changed controls need a registered
-// definition. Once a file adopts useSettingDefinition, all its controls are checked.
-// No editable baseline: legacy allowances come from the trusted Git base in CI.
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -39,8 +36,6 @@ const controls = new Set([
   "BehaviorRow",
   "OneshotModelPinPicker",
 ]);
-// These application controls do not spread DOM props by contract. Check their
-// implementation as well as every caller, including aliases and same-file controls.
 const customControls = new Set([
   "SegmentedControl", "FontFamilyPicker", "BotModelChainEditor", "VoiceInputSelect", "PillSelect", "Select", "BehaviorRow", "OneshotModelPinPicker", "ModelSelector",
 ]);
@@ -69,7 +64,9 @@ const walk = (node, visit) => {
   visit(node);
   ts.forEachChild(node, (child) => walk(child, visit));
 };
-const canonical = (node, source) => node.getText(source).replace(/\s+/g, " ");
+const printer = ts.createPrinter({ removeComments: true });
+const canonical = (node, source) =>
+  printer.printNode(ts.EmitHint.Unspecified, node, source).replace(/\s+/g, " ");
 
 function forwardedIdParameter(owner) {
   return owner.parameters.flatMap(({ name }) => ts.isObjectBindingPattern(name) ? name.elements : [])
@@ -102,7 +99,6 @@ function forwardsIdToDom(source, name, controlSources = new Map(), visited = new
     walk(owner.body, node => {
       if (!ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) return;
       const tag = node.tagName.getText(file);
-      // Intrinsic elements and the existing DOM-prop-forwarding UI primitives.
       if (!/^[a-z]/.test(tag) && tag !== "Button" && tag !== "Switch" && tag !== "Select.Trigger") {
         const nested = nestedControls.get(tag);
         if (!nested?.source || !forwardsIdToDom(nested.source, nested.name, controlSources, nextVisited)) return;
@@ -118,7 +114,6 @@ function forwardsIdToDom(source, name, controlSources = new Map(), visited = new
   return forwarded;
 }
 
-/** Pure checker; registry keys are module-specifier#named-export, supplied by the CLI. */
 export function inspectSettingsControls(
   source,
   previous = "",
@@ -237,8 +232,6 @@ export function inspectSettingsControls(
     hooks.size > 0 ||
     definitionImports.size > 0 ||
     /\buseSettingDefinition\b|\.settings-search['"]/.test(previous);
-  // Reusable controls may forward the caller's ID. Only accept a destructured
-  // data-setting-id in controls whose call sites this checker already validates.
   const forwardsSettingId = (node, value) => {
     if (!value || !ts.isIdentifier(value)) return false;
     for (let owner = node.parent; owner; owner = owner.parent) {
@@ -266,7 +259,6 @@ export function inspectSettingsControls(
           bindings.has(attribute.expression.expression.text)
         );
       }
-      // Ordinary actions (cancel, retry, navigation) may be excluded with a specific reason.
       if (
         ts.isJsxAttribute(attribute) &&
         attribute.name.getText(file) === "data-setting-id" &&
@@ -308,7 +300,6 @@ export function inspectSettingsControls(
   return errors;
 }
 
-/** A named definition collection must actually feed the discovered default catalog. */
 export function registeredDefinitionExports(source) {
   const file = parse(source);
   const defined = new Set();
@@ -367,9 +358,6 @@ export function indexedSettingsTextKeys(source) {
         });
         return;
       }
-      // Context-dependent copy renders in only one mode, but it is still a
-      // registered search definition. Index every display key it can return so
-      // a mode-specific hint does not have to be globally searchable.
       if (
         property === "descriptionKeyForContext" &&
         (ts.isArrowFunction(node.initializer) ||
@@ -399,7 +387,6 @@ export function indexedSettingsTextKeys(source) {
   return keys;
 }
 
-/** Trusted Git access for the incremental base and file comparisons. */
 function createGitRunner() {
   return (args) =>
     execFileSync("git", args, {
@@ -410,13 +397,6 @@ function createGitRunner() {
     });
 }
 
-/**
- * Pure base choice for `--merge-parent`. A merge may use its second parent only when it is
- * an upstream sync: the second parent is already contained in origin/main while the first
- * parent (the branch being synced) is not. A feature merge into origin/main itself has both
- * parents contained after the push, so it keeps the event base and still checks its own
- * additions. Ordinary commits, pull requests and merge_group also keep the event base.
- */
 export function chooseSettingsSearchBase(
   eventBaseRef,
   { mergeParent, mergeParentRef, mergeParentOnUpstream, firstParentOnUpstream },
@@ -431,10 +411,6 @@ export function chooseSettingsSearchBase(
   return mergeParentRef;
 }
 
-/**
- * Resolve the CI push base. `mergeParent` is passed only by the push step; the merge
- * parent is HEAD^2, or MERGE_HEAD while a sync merge is still uncommitted locally.
- */
 export function resolveSettingsSearchBase(
   eventBaseRef = "HEAD",
   { mergeParent = false, git = createGitRunner(), upstreamRef = "refs/remotes/origin/main" } = {},
@@ -450,25 +426,16 @@ export function resolveSettingsSearchBase(
     mergeCommit = parents.length > 1;
     if (mergeCommit) [firstParentRef, mergeParentRef] = parents;
   } catch {
-    // A missing HEAD cannot be trusted; keep the event base and let the check report it.
     return eventBaseRef;
   }
   if (!mergeCommit) {
-    // In-progress merge takes priority over any historical merge: HEAD is still
-    // the first parent and MERGE_HEAD is the future HEAD^2. Keeping the same rule
-    // lets the push path be verified before the merge is committed.
     try {
       mergeParentRef = git(["rev-parse", "--verify", "MERGE_HEAD^{commit}"]).trim();
       mergeCommit = true;
     } catch {
-      // No merge in progress; try the committed first-parent merge below.
     }
   }
   if (!mergeCommit) {
-    // A sync merge may already be committed and followed by ordinary fixes (the
-    // push then lands on the follow-up tip). Walk the first-parent merge chain
-    // once; the most recent merge is the sync boundary we must evaluate. This is
-    // only a fallback: HEAD being a merge keeps the existing fast path above.
     try {
       const latestMerge = git(["rev-list", "--first-parent", "--merges", "-n", "1", "HEAD"]).trim();
       if (latestMerge) {
@@ -481,7 +448,6 @@ export function resolveSettingsSearchBase(
         }
       }
     } catch {
-      // No merge on the first-parent chain: use the event base.
     }
   }
   if (!mergeCommit) return eventBaseRef;
@@ -575,7 +541,6 @@ export function checkSettingsSearch(baseRef = "HEAD") {
     )
       continue;
     let previous = "";
-    // A missing path at a verified base is a new file; other Git failures remain errors.
     if (baseFiles.has(file)) previous = git(["show", `${baseRef}:${file}`]);
     const registered = new Set();
     const controlSources = new Map();
@@ -618,7 +583,6 @@ export function checkSettingsSearch(baseRef = "HEAD") {
       const resolved = from.startsWith("@/")
         ? path.join(root, "apps/desktop/src/renderer", from.slice(2) + ".ts")
         : path.resolve(root, path.dirname(file), from + ".ts");
-      // Only glob-discovered metadata counts; importing an arbitrary file cannot pass.
       const relative = path.relative(path.join(root, settingsDir), resolved);
       if (
         relative.startsWith("..") ||

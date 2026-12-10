@@ -1,3 +1,4 @@
+import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
 import type { SessionSendResult } from '@cindy/maker-core';
 import {
   assertSendDispatched,
@@ -18,12 +19,6 @@ export const HOST_SEND_FAILURE_CODES = [
   'SESSION_NOT_FOUND',
   'HOST_NOT_READY',
   'SESSION_RUNNING',
-  /**
-   * 共享 codex 进程要切凭证形态,但有其它本地 Codex 会话在忙。
-   * 与 SESSION_RUNNING 分开:后者是本会话的 µs 级竞态,协调器静默退回队首重试即可;
-   * 前者可能要等别的会话跑完几十分钟,静默重试=用户看到"永远排队"(2026-07-03 实报),
-   * 必须走可见错误 + Retry。
-   */
   'CREDENTIAL_SWITCH_BUSY',
   'SEND_FAILED',
   'PLUGIN_TURN_SKIPPED',
@@ -32,20 +27,20 @@ export const HOST_SEND_FAILURE_CODES = [
 
 export type HostSendFailureCode = (typeof HOST_SEND_FAILURE_CODES)[number];
 
+export const HOST_STARTUP_ERROR_REASON = Symbol('hostStartupErrorReason');
+export const LOCAL_ACP_STARTUP_RETRY_GENERATION = Symbol('localAcpStartupRetryGeneration');
+
 export type HostSendOutcome = {
   kind: 'host-send';
   accepted: false;
   code: HostSendFailureCode;
   message: string;
-  /** CREDENTIAL_SWITCH_BUSY 专用:挡路的本地会话 ids(coordinator 用于事件驱动唤醒 + renderer 展示)。 */
+  [HOST_STARTUP_ERROR_REASON]?: typeof ACP_BYOK_MODEL_RELAY_REVOKED_REASON;
+  [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   busySessionIds?: string[];
-  /** Main-only proof of stopped subscription admission, not an opaque adapter failure. */
   startupAdmission?: 'subscription-account-limited' | 'subscription-account-unavailable';
-  /** Main-only structured replayability verdict from startup bootstrap (never replays uncertain non-idempotent writes). */
   startupReplayScope?: 'full-bootstrap' | 'none';
-  /** Main-only reconciled remote agentDeviceId for a failed non-SSH startup (replaces parallel session->device maps). */
   remoteAgentDeviceId?: string;
-  /** Local Codex admission stopped before dispatch. Shared account snapshot expiry. */
   accountReadRetryAt?: number;
 };
 
@@ -91,16 +86,6 @@ export interface SanitizedSendOutcomeError {
   safeMessage?: string;
 }
 
-/**
- * host-send 失败的**唯一构造出口**。
- *
- * 这里顺手把「远端 cc-mgr 运行时版本不匹配」的 daemon 原文规约成带 marker 的线消息
- * （`packages/maker-shared/src/ccManagerRuntimeVersion.ts`）：该报文的原始形态是
- * `[INVALID_BUNDLE_VERSION] client bundle 0.0.10 does not match server bundle 0.0.9`，
- * 被包装成 `LAZY_CREATE_FAILED` 后渲染层无法据它给出可操作提示。放在这里而不是每个
- * catch 点，是因为所有 host-send 失败（lazy create / rehydrate / send）都经过本函数，
- * 一处规约即可覆盖全部路径；规约是幂等的，且认不出形状时原样透传。
- */
 export function createHostSendFailure(
   code: HostSendFailureCode,
   message: string,
@@ -162,9 +147,7 @@ const SAFE_ERROR_NAME_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 const HOST_SEND_FAILURE_CODE_SET: ReadonlySet<string> = new Set([
   ...HOST_SEND_FAILURE_CODES,
   ...SESSION_UNAVAILABLE_CODES,
-  // Stable IPC category only; the associated free text is never exposed.
   'PRECONDITION_FAILED',
-  // Maker has not confirmed release of the previous runtime's resources.
   'SESSION_CLEANUP_PENDING',
 ]);
 

@@ -1,45 +1,13 @@
-/**
- * Meka 实机验收脚本（`scripts/meka-session-smoke.mjs` / `scripts/meka-ui-smoke.mjs`）共用的
- * 「实例 / userData / owner 数据库」定位逻辑。
- *
- * 为什么需要它：2026-12-02 第九轮同步阶段 C 的现场证据表明，同一个 dev 沙箱里会同时存在
- * **多个历史 owner 的本地库**（`cindy-meka-<ownerId>.db`）——切换账号、旧轮次验收留下的库都会
- * 留在磁盘上。`meka-session-smoke.mjs` 原来用 `readdir().filter(...).sort().pop()` 取字典序最后
- * 一个，结果在沙箱里取到了**旧库**（4 sessions / 1 role），而运行中的实例实际用的是新库
- * （226 sessions / 2 roles）⇒ WL-11.2 选项数与库对不上、WL-11.3 轮询错库超时。这不是产品回归，
- * 是验收脚本的证据链缺陷；本模块把「选哪个库」变成**有来源、可诊断、可显式覆盖**的确定性结果。
- *
- * 解析顺序（collectMekaSmokeDatabase）：
- *   0. `--db <path>`（显式指定，最高优先级；不存在直接报前置错误，不静默回落）；
- *   1. 本 checkout 的 main 日志（`apps/desktop/logs/main-<date>.log`）里**最近一次**
- *      `"event":"localDb.ensureReady.open"` 的 `dbPath`——这是运行中实例自己写下的真实库路径，
- *      也是唯一「谁在用」的直接证据；有活动实例注册记录（`.dev-instances/<pid>.json`）时还会
- *      要求该日志时间不早于实例启动时间，避免读到上一个实例的行；
- *   2. 同一 userData 目录里「最近有写入」的库：`max(mtime(db), mtime(db-wal))`。**刻意不把
- *      `-shm` 计入**——只读打开（例如人工核对）也会刷新 `-shm`，实测沙箱里旧库的 `-shm` 比
- *      活跃库还新；
- *   3. 兜底才退回旧的字典序 `.sort().pop()` 行为，并显式标记 `lexicographic-fallback`，
- *      让维护者一眼看出「这次不是按证据选的」。
- *
- * 本模块只读文件系统（不启动/重启 dev、不写任何文件）；`--print-db` 就是它的诊断出口。
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
-/** dev 默认隔离沙箱名（与 `scripts/restart-desktop-remote.mjs` 的 `defaultIsolatedUserDataDir` 同构）。 */
 export const DEFAULT_DEV_SANDBOX_DIR = 'CindyMeka-dev2-dev';
-/** 正式版 profile 目录名（非隔离 dev 与正式版共用）。 */
 export const PRODUCTION_SANDBOX_DIR = 'CindyMeka';
-/** owner 本地库文件名；`.bak.*` / `-wal` / `-shm` 都不匹配。 */
 const DB_FILE_PATTERN = /^cindy-meka-.*\.db$/;
 const ENSURE_READY_EVENT = '"localDb.ensureReady.open"';
-/** 日志尾部读取上限。main 日志按天切分，单日几 MB；只关心最后的 ensureReady 行。 */
 const LOG_TAIL_BYTES = 1_500_000;
-/** 日志行允许早于实例启动时间的抖动（启动瞬间写入时钟差）。 */
 const INSTANCE_START_SKEW_MS = 120_000;
 
-/** 路径规范化后的比较键（Windows 大小写/斜杠不敏感）；空值返回空串。 */
 export function normalizePathKey(value) {
   if (typeof value !== 'string' || !value.trim()) return '';
   const resolved = path.resolve(value);
@@ -47,7 +15,6 @@ export function normalizePathKey(value) {
   return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
 }
 
-/** 与 `scripts/restart-desktop-remote.mjs` 的 `isProcessAlive` 同义：ESRCH 才算不在。 */
 function isProcessAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -81,14 +48,6 @@ function statSafe(file) {
   }
 }
 
-/**
- * 发现**本 checkout 当前活动**的 dev 实例（`<userData>/.dev-instances/<pid>.json`）。
- *
- * 只看 `rootDir === rootDir`、`state === 'ready'`、pid 仍存活的记录，按启动时间倒序。注册表目录
- * 可能散落在多个 profile（`%APPDATA%/CindyMeka*`：正式版 / dev / 各隔离沙箱），因此逐个扫描。
- * 注册表缺失（例如没有 dev 在跑）时返回空数组——调用方必须继续用默认沙箱 / 显式参数兜底，
- * 不能把「没实例」当成「没库」。
- */
 export function findActiveDevInstances(rootDir, { appDataRoot = process.env.APPDATA } = {}) {
   const wantedRoot = normalizePathKey(rootDir);
   if (!wantedRoot || !appDataRoot) return [];
@@ -122,11 +81,6 @@ export function findActiveDevInstances(rootDir, { appDataRoot = process.env.APPD
   return [...byPid.values()].sort((a, b) => b.startedAtMs - a.startedAtMs);
 }
 
-/**
- * userData 目录候选（有序、去重）：`--user-data-dir` > `XDT_USER_DATA_DIR` > 活动实例自己的
- * userDataDir > dev 默认隔离沙箱 > 正式版 profile。`--user-data-dir` 显式给定时仍然排在第一位，
- * 保证「用户点名哪个沙箱就用哪个」；后面的候选只在它里面找不到库时才用。
- */
 export function candidateUserDataDirs({
   rootDir,
   explicitUserDataDir = null,
@@ -152,7 +106,6 @@ export function candidateUserDataDirs({
   return dirs;
 }
 
-/** 从文件尾部读至多 maxBytes 字节（日志可能很大，只关心最近的行）。 */
 function readFileTail(file, maxBytes) {
   let fd;
   try {
@@ -170,13 +123,11 @@ function readFileTail(file, maxBytes) {
       try {
         fs.closeSync(fd);
       } catch {
-        /* 忽略关闭期错误 */
       }
     }
   }
 }
 
-/** 该目录下 main 日志文件（新→旧）；只取最近 3 个，覆盖跨零点的运行实例。 */
 function recentMainLogFiles(logDir) {
   const files = [];
   for (const entry of readDirSafe(logDir)) {
@@ -212,11 +163,6 @@ function parseEnsureReadyLine(line) {
   return { dbPath: path.resolve(dbPath), userId, timestampMs, line: line.trim() };
 }
 
-/**
- * 从 main 日志里找「最近一次打开的 owner 库」。返回 `{ dbPath, logFile, timestampMs, userId }`
- * 或 `null`。实例注册记录存在时要求日志时间不早于该实例启动时间（允许 INSTANCE_START_SKEW_MS
- * 抖动），否则视为上一个实例留下的行、继续向前找。
- */
 function dbPathFromMainLog({ logDir, instances, explicitUserDataDir }) {
   const wantedExplicit = explicitUserDataDir ? normalizePathKey(explicitUserDataDir) : '';
   for (const { file } of recentMainLogFiles(logDir)) {
@@ -234,8 +180,6 @@ function dbPathFromMainLog({ logDir, instances, explicitUserDataDir }) {
           .sort((a, b) => b.startedAtMs - a.startedAtMs)[0];
         if (sameDirInstance && sameDirInstance.startedAtMs > 0
           && parsed.timestampMs + INSTANCE_START_SKEW_MS < sameDirInstance.startedAtMs) {
-          // 这一行是同一 checkout 更早的实例写的，换下一个更早的候选没有意义——日志是倒序读的，
-          // 再往前只会更旧，所以直接看下一个日志文件。
           break;
         }
       }
@@ -246,7 +190,6 @@ function dbPathFromMainLog({ logDir, instances, explicitUserDataDir }) {
   return null;
 }
 
-/** 目录里的 owner 库及其「最近写入时间」。`-wal` 计入、`-shm` 刻意不计入（见文件头注释）。 */
 function scanDatabaseFiles(dir) {
   const out = [];
   for (const entry of readDirSafe(dir)) {
@@ -289,11 +232,6 @@ function describeCandidate(candidate, chosen = false) {
   return parts.join(' ');
 }
 
-/**
- * 解析本次实跑应读的 owner 库。返回结构（全部字段都可直接打印/进 JSON）：
- * `{ ok, dbPath, source, sourceDetail, notes, instances, userDataDirs, candidates }`。
- * `source` ∈ `'--db' | 'main-log' | 'mtime' | 'lexicographic-fallback' | null`。
- */
 export function collectMekaSmokeDatabase({
   rootDir,
   logDir,
@@ -328,7 +266,6 @@ export function collectMekaSmokeDatabase({
     };
   }
 
-  // 1) main 日志：运行中实例自己写下的 dbPath。
   const fromLog = dbPathFromMainLog({ logDir, instances, explicitUserDataDir });
   if (fromLog) {
     const dbDir = path.dirname(fromLog.dbPath);
@@ -348,7 +285,6 @@ export function collectMekaSmokeDatabase({
     };
   }
 
-  // 2) 同目录「最近有写入」的库。
   for (const dir of userDataDirs) {
     const candidates = scanDatabaseFiles(dir);
     if (!candidates.length) continue;
@@ -365,7 +301,6 @@ export function collectMekaSmokeDatabase({
     };
   }
 
-  // 3) 兜底：保持旧行为（字典序最后一个），但显式标注来源，便于识别「没按证据选」。
   for (const dir of userDataDirs) {
     const candidates = scanDatabaseFiles(dir);
     if (!candidates.length) continue;
@@ -388,7 +323,6 @@ export function collectMekaSmokeDatabase({
   return { ...base, sourceDetail: '在任何候选 userData 目录里都没有找到 cindy-meka-*.db' };
 }
 
-/** 把 `collectMekaSmokeDatabase()` 的结果格式化成多行 stderr 诊断（不吞掉任何候选）。 */
 export function formatDatabaseDiagnostics(result) {
   const lines = [];
   lines.push(result.ok ? `DB=${result.dbPath}` : 'DB=<未解析>');

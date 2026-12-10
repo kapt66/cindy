@@ -1,18 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：`readPsbDraftRouteTarget` / `consumePsbDraftRouteTarget` /
- *   `buildPsbDraftTarget` 是「侧栏弹窗 → 草稿页」一次性交接的**唯一入口**
- *   （`NewMakerDraftRoute` 读 history state 调它们）。可观察结果：脏 history state 被丢弃后
- *   得到什么目标、目标头显示什么、交接标记是否被消费。
- * - Bug／规则依据：`draft/psbDraftTarget.ts` 文件头（路由 state 会进浏览器历史，可能被旧版本
- *   写入或手改；校验不过就整块丢弃）+ 产品 §2.3（虚拟工作目录 `/psb-remote/<name>` 只是引用）。
- *   2026-11-26 独立审查：`directoryName` 直接拼进虚拟工作目录，**没有校验** —— `/`、`\`、
- *   `..` 会让虚拟目录出现多余层级或越过前缀语义（且脏值会被侧栏反查匹配逻辑误用）。
- * - 现有覆盖缺口：此前没有任何针对 route state 脏值的测试。
- * - 最小失败输入：`psbTarget.directoryName = '../etc'` / `'a/b'` / `'a\\b'` / 含控制字符。
- * - tier：unit（纯函数，node 环境）。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -71,7 +56,6 @@ describe('readPsbDraftRouteTarget', () => {
     });
     expect(target).not.toBeNull();
     expect(target?.workspaceId).toBe('ws-1');
-    // 丢弃一个展示字段不影响目标本身；虚拟目录会退回工作区 id（`buildPsbVirtualWorkingDir`）。
     expect(target?.directoryName).toBeNull();
   });
 
@@ -85,7 +69,6 @@ describe('consumePsbDraftRouteTarget', () => {
   it('只消费 psbTarget，其它 route state 原样保留（一次性导航指令）', () => {
     const state = { ...BASE_STATE, workspacePrompt: { text: 'hi' } };
     expect(consumePsbDraftRouteTarget(state)).toEqual({ workspacePrompt: { text: 'hi' } });
-    // 没有交接标记时返回原对象（调用方据此决定是否 replace 导航）。
     expect(consumePsbDraftRouteTarget({ workspacePrompt: 1 })).toEqual({ workspacePrompt: 1 });
     expect(consumePsbDraftRouteTarget(null)).toBeNull();
   });

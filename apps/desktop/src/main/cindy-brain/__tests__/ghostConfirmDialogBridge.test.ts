@@ -1,18 +1,3 @@
-/** ghostConfirmDialogBridge.test — confirm 槽 main↔renderer 往返桥的单测。
- *
- * 测试价值
- * - 生产入口与可观察结果:`createGhostConfirmWindowSender` 的广播投递与
- *   `GhostConfirmDialogBridge.request/acknowledge/resolve` 的结算/收卡/ack 诊断。
- *   用户可见结果:所有可承载窗口都弹框、只结算第一个答案、其余窗口的框被收起、
- *   ack 缺失时只把主窗口带到前台而不结算。
- * - Bug／规则依据:2026-11-19 用户复测(会话 8f94e843)第一次 `submit_confirm` 90s
- *   超时——单窗口投递落到用户没在看的窗口,且当时没有 ack 兜底与诊断日志。
- * - 现有覆盖缺口:原用例只锁单窗口投递 + 8s 改投,没有广播、首答收卡与 ack 缺失兜底。
- * - 最小失败输入:两个可承载窗口但用户只点了其中一个;或 8s 内 0 个 ack。
- * - tier:unit(纯依赖注入,无 Electron、无真实等待)。
- * - 实测耗时:本机单独运行约 7.7s,其中 runner setup 约 7.0s、用例执行约 20ms。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -134,14 +119,13 @@ describe('ghostConfirmDialogBridge · fail closed', () => {
     expect(bridge.resolve('not-a-real-id', true)).toBe(false);
     const pending = bridge.request(ASK);
     expect(bridge.resolve(sent[0].requestId, true)).toBe(true);
-    expect(bridge.resolve(sent[0].requestId, false)).toBe(false); // 二次回包无效
+    expect(bridge.resolve(sent[0].requestId, false)).toBe(false);
     expect(await pending).toBe(true);
   });
 
   it('cancelAll 清在途:全清 / 只清某个插件', async () => {
     const { bridge } = makeBridge({ timeoutMs: 60_000 });
     const a = bridge.request(ASK);
-    // 第一单还在场时桥本身不拦(单飞在 confirmSlot),这里直接再投一单验证按 ghostId 清
     const b = bridge.request({ ...ASK, ghostId: 'g2' });
     expect(bridge.pendingCount).toBe(2);
 
@@ -153,12 +137,50 @@ describe('ghostConfirmDialogBridge · fail closed', () => {
     expect(await b).toBe(false);
     expect(bridge.pendingCount).toBe(0);
   });
+
+  it('forwards custom title, target window id, dismiss callbacks, and window close cancellation', async () => {
+    const dismiss = vi.fn();
+    let onClose: (() => void) | undefined;
+    const stopWatching = vi.fn();
+    const sendToWindow = vi.fn((_payload: GhostConfirmPush, _targetId?: number) => ({
+      windowId: 42,
+      dismiss,
+      onClosed: (callback: () => void) => {
+        onClose = callback;
+        return stopWatching;
+      },
+    }));
+    const bridge = new GhostConfirmDialogBridge({ sendToWindow, timeoutMs: 60_000 });
+
+    const first = bridge.request({ ...ASK, title: '接回以前的作品数据？' }, 42);
+    expect(sendToWindow).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '接回以前的作品数据？', body: ASK.body }),
+      42,
+    );
+    const firstId = sendToWindow.mock.calls[0][0].requestId;
+    expect(bridge.resolve(firstId, true, 99)).toBe(false);
+    expect(bridge.pendingCount).toBe(1);
+    expect(bridge.resolve(firstId, true, 42)).toBe(true);
+    expect(await first).toBe(true);
+    expect(stopWatching).toHaveBeenCalledTimes(1);
+    expect(dismiss).not.toHaveBeenCalled();
+
+    const second = bridge.request({ ...ASK, title: '删除作品数据？' }, 42);
+    const secondId = sendToWindow.mock.calls[1][0].requestId;
+    bridge.cancelAll();
+    expect(await second).toBe(false);
+    expect(dismiss).toHaveBeenCalledWith(secondId);
+
+    const third = bridge.request(ASK, 42);
+    onClose?.();
+    expect(await third).toBe(false);
+    expect(bridge.pendingCount).toBe(0);
+  });
 });
 
 interface FakeConfirmWindow extends GhostConfirmTargetWindow {
   label: string;
   id: number;
-  /** 可见性动作与推送的调用顺序(锁「只对置前窗口 bring to front,再 send」)。 */
   calls: string[];
 }
 
@@ -199,7 +221,6 @@ interface SenderHarnessOptions {
   focused?: FakeConfirmWindow | null;
   main?: FakeConfirmWindow | null;
   all?: FakeConfirmWindow[];
-  /** 哪些窗口「能承载确认框」;判据在生产是 isModalConfirmHostWindow。 */
   hostable?: (window: FakeConfirmWindow) => boolean;
   throwOnSend?: (window: FakeConfirmWindow) => boolean;
   deliveryTarget?: (window: FakeConfirmWindow) => GhostConfirmDeliveredTarget | undefined;
@@ -248,11 +269,8 @@ describe('createGhostConfirmWindowSender · 本地模式广播(2026-11-19 复测
     expect(result.delivered).toBe(true);
     expect(result.targets?.map((target) => target.id)).toEqual([3, 2]);
     expect(h.sentTo).toEqual([session, main]);
-    // 侧栏窗不可承载:既不 push,也不做任何可见性动作。
     expect(sidebar.calls).toEqual([]);
-    // 置前窗口(聚焦的侧栏不可承载 → 主窗口)先带到前台,再推送。
     expect(main.calls).toEqual(['restore', 'show', 'focus', 'moveTop', 'flash', 'send']);
-    // 其余可承载窗口只 push,不抢焦点。
     expect(session.calls).toEqual(['send']);
 
     expect(h.info).toHaveBeenCalledWith('ghost confirm: delivered', {
@@ -262,11 +280,9 @@ describe('createGhostConfirmWindowSender · 本地模式广播(2026-11-19 复测
       primary: 2,
       windows: [
         { id: 3, isMain: false, visible: true, focused: false, minimized: false, delivered: true },
-        // 置前窗口被 focus 后日志如实记 focused:true(它已经被带到最前)。
         { id: 2, isMain: true, visible: false, focused: true, minimized: true, delivered: true },
       ],
     });
-    // 诊断日志不带插件正文。
     expect(JSON.stringify(h.info.mock.calls)).not.toContain('要切分支吗?');
   });
 
@@ -447,7 +463,6 @@ describe('ghostConfirmDialogBridge · 广播后的首答结算与收卡', () => 
       confirmed: true,
       dismissed: 1,
     });
-    // 迟到的第二个答案一律 handled:false,不改变已结算的 true。
     expect(bridge.resolve(requestId, false, 2)).toBe(false);
     expect(bridge.pendingCount).toBe(0);
   });
@@ -494,7 +509,6 @@ describe('ghostConfirmDialogBridge · ack 观测(只做诊断,不改投)', () =>
         'ghost confirm: ack missing; forcing main window to front',
         expect.objectContaining({ requestId, targetCount: 2 }),
       );
-      // 兜底只影响可见性:不结算、不收卡,用户仍可从任一窗口作答。
       expect(bridge.pendingCount).toBe(1);
       expect(targets[0].dismiss).not.toHaveBeenCalled();
 

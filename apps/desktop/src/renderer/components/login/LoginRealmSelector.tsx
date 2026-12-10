@@ -4,7 +4,6 @@ import { REGION_SELECTOR } from './loginDesignTokens';
 
 export type LoginRealm = 'cn' | 'global';
 
-/** Meka single-install service realm selector. */
 export function LoginRealmSelector({
   value,
   cnLabel,

@@ -42,13 +42,6 @@ export interface CapabilityMcpRouterOptions {
   token?: string;
 }
 
-/**
- * Daemon-owned capability MCP facade for remote Codex app-server processes.
- *
- * The HTTP surface is process-global and stable, while tool calls are routed
- * by Codex's trusted `_meta.threadId` to one immutable revision registration.
- * Revision bytes remain in the daemon-local capability bundle cache.
- */
 export class CapabilityMcpRouter {
   private readonly logger: ManagerLogger;
   private readonly requestedPort: number;
@@ -129,8 +122,6 @@ export class CapabilityMcpRouter {
         entries: frozenEntries,
       }),
     };
-    // Construct once now so duplicate ids and malformed metadata fail closed
-    // at registration rather than during a later model tool call.
     registration.createServer();
     this.registrations.set(revisionHash, registration);
   }

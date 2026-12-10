@@ -13,9 +13,10 @@ import {
 } from './meka-model-supply.js';
 
 type MekaProviderSupply = Pick<MekaModelSupplyService, 'readSnapshot' | 'readCredentials' | 'readCredentialSignal' | 'rejectMekaCredential'>;
+export type MekaManagedUnavailableReason = 'identity-not-linked' | 'forbidden' | 'unauthorized' | 'unavailable';
 
 let mekaSupplyReader: (() => MekaProviderSupply) | undefined;
-const mekaManagedProviders = new WeakMap<Provider, boolean>();
+const mekaManagedProviders = new WeakMap<Provider, { connected: boolean; unavailableReason?: MekaManagedUnavailableReason }>();
 
 export function setMekaManagedSupplyReader(reader: (() => MekaProviderSupply) | undefined): void {
   mekaSupplyReader = reader;
@@ -30,7 +31,11 @@ export function isMekaManagedProvider(provider: Provider | undefined): boolean {
 }
 
 export function isMekaManagedProviderConnected(provider: Provider): boolean {
-  return mekaManagedProviders.get(provider) === true;
+  return mekaManagedProviders.get(provider)?.connected === true;
+}
+
+export function getMekaManagedProviderUnavailableReason(provider: Provider): MekaManagedUnavailableReason | undefined {
+  return mekaManagedProviders.get(provider)?.unavailableReason;
 }
 
 export function mekaEffortMetadata(model: DiscoveredModel, registry: ModelRegistry | undefined) {
@@ -72,7 +77,13 @@ export function buildMekaManagedProvider(supply: MekaProviderSupply, registry?: 
     routing: { codex: { upstream: '', authStrategy: 'api-key-header', wireProtocol: MEKA_MODEL_SUPPLY_WIRE_PROTOCOL } },
     models: { codex: models },
   };
-  mekaManagedProviders.set(provider, snapshot.state === 'ready' || snapshot.state === 'empty');
+  const connected = snapshot.state === 'ready' || snapshot.state === 'empty';
+  const unavailableReason: MekaManagedUnavailableReason | undefined = snapshot.state !== 'unavailable'
+    ? undefined
+    : snapshot.reason === 'identity-not-linked' || snapshot.reason === 'forbidden' || snapshot.reason === 'unauthorized'
+      ? snapshot.reason
+      : 'unavailable';
+  mekaManagedProviders.set(provider, { connected, ...(unavailableReason ? { unavailableReason } : {}) });
   return provider;
 }
 

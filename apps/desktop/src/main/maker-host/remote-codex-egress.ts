@@ -1,29 +1,3 @@
-/**
- * remote-codex-egress —— 远端 Codex 订阅 OAuth 的**控制端出口**。
- *
- * 远端 codex app-server 只把 `base_url` 指向本机 loopback 上的一个极小 Responses 代理
- * （由远端 runtime 的 `mode=host-egress` 启动），代理通过已鉴权的 agent-tunnel 把请求
- * 按 {@link HOST_EGRESS_PROTOCOL_VERSION} 帧送到这里。本模块用**本进程内存里的订阅
- * OAuth 凭证**向固定上游发出 HTTPS 请求，并把响应流原样回传。
- *
- * ## 安全边界（改代码前先读）
- *
- * 1. **token 不出本进程**：`readCredential()` 的结果只在闭包里拼 Authorization 头；
- *    不写日志、不进帧、不进错误串、不放进 route material / handle。
- * 2. **不是通用正向代理**：上游 origin 在路由物化时冻结为 HTTPS 且非 loopback；路径只
- *    允许 `/responses`；方法只允许 POST；请求头白名单；不跟随 3xx（避免 token 被带去
- *    Location 指向的主机）。
- * 3. **模型钉死**：请求体里的 `model` 必须等于本 route 选择的模型，否则 403。远端不能借
- *    这口隧道用同一订阅去跑用户没选的模型。
- * 4. **归属/撤销**：owner 作用域或 app session 代次变化（切号 / 登出 / 重新登录）时，
- *    下一次 dispatch 前就会失败，全部在途请求 abort；隧道关闭。凭证失效（上游 401/403）
- *    交给注入的 `onUpstreamAuthFailure`，与本地订阅 bridge 同一套失效口径。
- * 5. **审计**：只记录 remoteHostId / sessionId / providerId / model / status / 字节数 /
- *    耗时；不记录请求体、响应体、header 值。
- * 6. **资源上限**：并发、请求体、响应体、响应窗口、总时长、静默时长都在两端各判一次；
- *    控制端只信任远端发来的**上限内**的窗口值。
- */
-
 import { randomBytes } from 'node:crypto';
 import { CHATGPT_MODEL_PREFIX } from '@cindy/model-providers';
 
@@ -40,7 +14,6 @@ import {
   type HostEgressLimits,
 } from '../../shared/hostEgressProtocol.js';
 
-/** 本 route 的凭据读取结果；`canDispatch` 是 owner/账号代次的现势证明。 */
 export interface HostEgressCredential {
   accessToken: string;
   accountId: string | null;
@@ -76,37 +49,27 @@ export interface RemoteCodexEgressRoute {
   remoteHostId: string;
   sessionId: string;
   providerId: string;
-  /** 用户为本 route 选择的 Codex model；请求体里的 model 必须逐字相等。 */
   model: string;
-  /** 订阅上游基址（route 物化时冻结）。必须是 HTTPS、非 loopback。 */
   upstream: string;
-  /** 凭据 revision，进入 routeKey；仅用于日志/诊断。 */
   credentialRevision?: number;
 }
 
 export interface RemoteCodexEgressDeps {
-  /** 打开 `mode=host-egress` 的隧道字节流（生产由 remote-tunnel-dispatch 注入）。 */
   openStream(signal?: AbortSignal): Promise<ExecStreamHandle>;
-  /** 读本机订阅凭证；实现必须是 getChatgptBridgeAuthForDispatch 这类带 dispatch 证明的读取。 */
   readCredential(): Promise<HostEgressCredential>;
   fetchImpl: typeof fetch;
-  /** 上游明确判定凭证失效时调用（与本地订阅 bridge 同口径）；不得抛出影响响应。 */
   onUpstreamAuthFailure?(failure: HostEgressUpstreamAuthFailure): Promise<void> | void;
-  /** owner/会话边界现势判据；返回 false 表示必须立即中止。 */
   isDispatchAllowed(): boolean;
   onAudit?(event: HostEgressAuditEvent): void;
   logger: RemoteCodexEgressLogger;
-  /** 测试注入；生产用随机 16 字节 hex。 */
   handle?: string;
   limits?: Partial<HostEgressLimits>;
   readyTimeoutMs?: number;
 }
 
 export interface RemoteCodexEgress {
-  /** 启动并等远端 `ready`；返回 codex 的 base_url（`http://127.0.0.1:<port>/<handle>/v1`）。 */
   start(): Promise<{ endpoint: string }>;
   close(reason?: string): void;
-  /** Late subscribers receive the terminal reason on the next microtask unless unsubscribed. */
   onClose(handler: (reason: string) => void): () => void;
   readonly lastActivityAt: number;
   readonly closed: boolean;
@@ -150,7 +113,6 @@ function byteLengthBase64(b64: string): number {
   return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
 }
 
-/** 上游必须是 HTTPS、非 loopback、无 userinfo；否则 token 会被发到错误的主机。 */
 function assertEgressUpstream(upstream: string): string {
   let url: URL;
   try {
@@ -192,9 +154,6 @@ function sanitizeResponseHeaders(raw: unknown): Record<string, string> {
   return headers;
 }
 
-/**
- * 创建控制端出口。`start()` 之前不会打开隧道；`close()` 幂等。
- */
 export function createRemoteCodexEgress(
   route: RemoteCodexEgressRoute,
   deps: RemoteCodexEgressDeps,
@@ -265,7 +224,6 @@ export function createRemoteCodexEgress(
         cancelled,
       });
     } catch {
-      // Audit must never break the response.
     }
   };
 
@@ -275,8 +233,6 @@ export function createRemoteCodexEgress(
 
   const abortRequest = (entry: PendingRequest, reason: string): void => {
     if (entry.ended) return;
-    // 499 is the audit-only marker for "cancelled before the upstream produced a
-    // status"; it is never written on the wire.
     if (!entry.status) entry.status = 499;
     finishRequest(entry, true);
     abortUpstream(entry, reason);
@@ -286,7 +242,6 @@ export function createRemoteCodexEgress(
     try {
       handler(closeReason);
     } catch {
-      // One subscriber must not prevent the other dependents from closing.
     }
   };
 
@@ -299,12 +254,9 @@ export function createRemoteCodexEgress(
     closeHandlers.clear();
     ready = false;
     if (stream) {
-      // Best-effort close frame: the remote tears down the
-      // loopback proxy and aborts in-flight upstream requests on socket close.
       try {
         stream.write(`${JSON.stringify({ v: HOST_EGRESS_PROTOCOL_VERSION, t: 'close' })}\n`);
       } catch {
-        // Peer gone.
       }
     }
     if (pingTimer) clearInterval(pingTimer);
@@ -315,7 +267,6 @@ export function createRemoteCodexEgress(
     try {
       stream?.kill();
     } catch {
-      // Peer gone.
     }
     stream = null;
     rejectStart?.(new Error(`[REMOTE_CODEX_OAUTH_EGRESS_UNAVAILABLE] ${reason}`));
@@ -362,7 +313,6 @@ export function createRemoteCodexEgress(
     if (abortReason !== undefined) abortUpstream(entry, abortReason);
   };
 
-  /** 等远端 ack 把未确认窗口降下来；窗口内直接返回。 */
   const waitForWindow = async (entry: PendingRequest): Promise<void> => {
     if (entry.ended) throw new Error('request ended');
     if (entry.unackedBytes < entry.windowBytes) return;
@@ -417,7 +367,6 @@ export function createRemoteCodexEgress(
       const parsed: unknown = JSON.parse(body);
       if (isRecord(parsed)) parsedBody = parsed;
     } catch {
-      // Non-JSON bodies are allowed through only to let upstream's 4xx reach codex.
     }
     if (model && model !== route.model) {
       const entry = createPlaceholder(id);
@@ -431,8 +380,6 @@ export function createRemoteCodexEgress(
       sendTerminalFailure(entry, 403, 'HOST_EGRESS_MODEL', 'model is not allowed on this route');
       return;
     }
-    // The tunnel binds the catalog model exactly. ChatGPT's upstream expects
-    // its native model ID, so drop the catalog prefix only after authorization.
     if (parsedBody && typeof parsedBody.model === 'string' && parsedBody.model.startsWith(CHATGPT_MODEL_PREFIX)) {
       body = JSON.stringify({ ...parsedBody, model: parsedBody.model.slice(CHATGPT_MODEL_PREFIX.length) });
     }
@@ -517,14 +464,10 @@ export function createRemoteCodexEgress(
       session_id: route.sessionId,
     };
     if (credential.accountId) headers['chatgpt-account-id'] = credential.accountId;
-    // Only a tiny, explicit request-header allowlist crosses the tunnel. Values that
-    // codex sent for authorization or arbitrary headers are never trusted here.
     for (const name of FORWARDED_REQUEST_HEADERS) {
       const value = rawHeaders[name];
       if (typeof value === 'string' && value.length <= 1024) headers[name] = value;
     }
-    // The upstream body is codex's Responses request; never let the caller smuggle
-    // a different content type than the one we validate.
     headers['content-type'] = 'application/json';
 
     let response: Response;
@@ -552,21 +495,16 @@ export function createRemoteCodexEgress(
       return;
     }
     if (entry.ended) {
-      // The remote cancelled while the fetch was in flight.
       try {
         await response.body?.cancel();
       } catch {
-        // ignore
       }
       return;
     }
     if (response.status >= 300 && response.status < 400) {
-      // Never follow a redirect: the subscription token must not be sent to a host
-      // chosen by the upstream's Location header.
       try {
         await response.body?.cancel();
       } catch {
-        // ignore
       }
       sendTerminalFailure(entry, 502, 'HOST_EGRESS_REDIRECT', 'upstream redirects are not allowed');
       return;
@@ -588,7 +526,6 @@ export function createRemoteCodexEgress(
     if (!response.body) {
       send({ v: HOST_EGRESS_PROTOCOL_VERSION, t: 'end', id });
       finishRequest(entry, false);
-      // 4xx/5xx still invalidate a rejected token exactly like the local bridge.
       if (response.status === 401 || response.status === 403) {
         void reportAuthFailure(credential, response.status, '');
       }
@@ -623,7 +560,6 @@ export function createRemoteCodexEgress(
           finishRequest(entry, true);
           return;
         }
-        // Send in bounded frames so a single WS message stays small.
         for (let offset = 0; offset < chunk.length; offset += RESPONSE_CHUNK_BYTES) {
           await waitForWindow(entry);
           const slice = chunk.subarray(offset, offset + RESPONSE_CHUNK_BYTES);
@@ -660,7 +596,6 @@ export function createRemoteCodexEgress(
       try {
         await reader.cancel();
       } catch {
-        // ignore
       }
     }
   };
@@ -750,11 +685,9 @@ export function createRemoteCodexEgress(
       case 'ping':
         return;
       case 'end': {
-        // The controller never receives `end` from the remote; ignore additively.
         return;
       }
       default:
-        // Unknown frame types are additive protocol evolution.
         return;
     }
   };
@@ -797,7 +730,6 @@ export function createRemoteCodexEgress(
           try {
             opened.kill();
           } catch {
-            // already gone
           }
           throw new Error('[REMOTE_CODEX_OAUTH_EGRESS_UNAVAILABLE] egress was closed before it started');
         }
@@ -858,7 +790,6 @@ export function createRemoteCodexEgress(
           remoteHostId: route.remoteHostId,
           sessionId: route.sessionId,
           providerId: route.providerId,
-          // Never log the full handle: it is not secret, but it is an opaque route id.
           handlePrefix: handle.slice(0, 8),
         });
         return { endpoint: `${hostEgressBaseUrl(port, pathPrefix)}` };

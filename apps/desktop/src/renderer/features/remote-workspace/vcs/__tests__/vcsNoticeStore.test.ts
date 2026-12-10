@@ -1,22 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 版本控制通知 store 单测（CINDY-RW-10）。
- *
- * 测试价值
- * - 生产入口与可观察结果：`ingestWorkspaceVcsNoticeEvent` / `ensureWorkspaceVcsNoticeBridge` /
- *   `hydrateWorkspaceVcsNotice` 是渲染层拿到 notice 的三条真实入口（推送 / 订阅安装 / 兜底读）。
- *   用户可观察结果：占用后是否出现提示、横幅显示的是否是**最近一条**、清理成功后提示是否消失。
- * - Bug／规则依据（独立审查 r4 P1）：
- *   ① 多条通知并存时「最近一条」必须按最近更新时间，不是 Map 的旧插入序；
- *   ② 兜底读与推送并发时，迟到的 `notice:null` 不能抹掉刚到的处置入口；
- *   ③ 推送订阅是共享的：首个组件卸载不能让其余组件断掉推送（引用计数）。
- * - 现有覆盖缺口：上述三条并发 / 生命周期语义此前没有任何运行期断言。
- * - 最小失败输入：先写 ws-1、再写 ws-2、再更新 ws-1（横幅应显示 ws-1）；hydrate 请求在途时
- *   推送新通知（响应里的 null 不得清掉它）；两个组件安装后卸载第一个（推送仍到）。
- * - tier：unit（jsdom + 内存 fake bridge）。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { PsbRemoteBridge } from '../../bridge';
@@ -98,10 +81,7 @@ describe('版本控制通知 store', () => {
   it('「最近一条」按最近更新时间，而不是首次插入顺序', () => {
     push('ws-1', makeNotice());
     push('ws-2', makeNotice({ messageZh: '第二个工作区' }));
-    // 先写 ws-1 再写 ws-2：最新是 ws-2。
     expect(readLatestWorkspaceVcsNoticeState()?.workspaceId).toBe('ws-2');
-    // 更新已有工作区 ws-1：它必须重新排到「最近一条」（旧实现 Map 原地更新不改插入序，
-    // 多工作区并存时横幅会一直显示错的那条）。
     push('ws-1', makeNotice({ messageZh: '第一个工作区更新了' }));
     expect(readLatestWorkspaceVcsNoticeState()?.workspaceId).toBe('ws-1');
     expect(readLatestWorkspaceVcsNoticeState()?.revision).toBeGreaterThan(
@@ -112,7 +92,6 @@ describe('版本控制通知 store', () => {
   it('工作区显示名进入快照，且只在有通知时触发订阅者', () => {
     const listener = vi.fn();
     subscribeWorkspaceVcsNotices(listener);
-    // 没有通知：只记名字不应让订阅者重渲染（横幅不存在）。
     rememberWorkspaceVcsNoticeWorkspaceLabel('ws-1', '打包机 · saga2');
     expect(listener).not.toHaveBeenCalled();
     expect(readWorkspaceVcsNoticeState('ws-1')).toBeNull();
@@ -138,13 +117,11 @@ describe('版本控制通知 store', () => {
     const releaseSecond = ensureWorkspaceVcsNoticeBridge(bridge);
     expect(bridge.onWorkspaceVcsNotice).toHaveBeenCalledTimes(1);
 
-    // 第一个组件卸载：底层订阅必须保留给仍在挂载的组件（旧实现这里已经变成 no-op）。
     releaseFirst();
     expect(calls[0]!.unsubscribe).not.toHaveBeenCalled();
     calls[0]!.handler({ workspaceId: 'ws-1', operation: 'occupy', notice: makeNotice() });
     expect(readWorkspaceVcsNoticeState('ws-1')).not.toBeNull();
 
-    // 最后一个卸载：真正退订；再安装会重新挂一条。
     releaseSecond();
     expect(calls[0]!.unsubscribe).toHaveBeenCalledTimes(1);
     ensureWorkspaceVcsNoticeBridge(bridge);
@@ -180,9 +157,7 @@ describe('版本控制通知 store', () => {
     });
 
     const pending = hydrateWorkspaceVcsNotice('ws-1', bridge);
-    // 请求在途时 main 推送了新的 advisory（占用成功）：用户已经能看到处置按钮。
     push('ws-1', makeNotice({ messageZh: '刚推送的' }));
-    // 兜底读随后返回 null（它拿到的是推送之前的缓存快照）：不能把按钮抹掉。
     resolveRead({ workspaceId: 'ws-1', notice: null });
     await expect(pending).resolves.toMatchObject({ messageZh: '刚推送的' });
     expect(readWorkspaceVcsNoticeState('ws-1')?.notice.messageZh).toBe('刚推送的');
@@ -235,7 +210,6 @@ describe('版本控制通知 store', () => {
     clearWorkspaceVcsNoticeState('ws-1');
     resolveRead({ workspaceId: 'ws-1', notice: makeNotice() });
     await pending;
-    // 本地已清除（用户点了继续）：迟到的兜底读不再把它写回来。
     expect(readWorkspaceVcsNoticeState('ws-1')).toBeNull();
   });
 });

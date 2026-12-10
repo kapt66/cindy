@@ -11,15 +11,6 @@ import path from 'node:path';
 import { cleanupTraceReports, startTraceRetention, TRACE_RETENTION_MS } from '../retention';
 import { generateTraceReportId, TRACE_REPORT_ID_PATTERN } from '../reportId';
 
-/** Test value: production recording lifecycle and local-only retention.
- * WL-26（Meka 不启用客户端日志上报）把性能跟踪收敛为本地录制：录制 → 本地保存 → 查看目录 →
- * 7 天保留期，上传动作/命令/界面均已移除。这些用例锁住 start/stop/60s 自动停止、账号代次隔离、
- * reveal 与保留期清理，并守住「命令面不得重新出现 upload」这条 WL-26 边界。
- * 现有覆盖缺口：原生采集（Chromium contentTracing / CPU profiler）只在隔离 Electron 冒烟里验证，
- * 本文件用注入的 capture 替身；渲染层走 MenuButton.test.tsx 与 ui:check fixture。
- * 最小失败输入：并发 start/stop、保存期间换账号、销毁源窗口后从主窗口接管、过期目录含活动报告。
- * Tier: unit，注入时钟/采集器，文件固定在一个 OS 临时目录，无真实等待。
- */
 function fixture() {
   let now = 1000,
     owner = 'alice:1';
@@ -78,7 +69,6 @@ describe('performance recording', () => {
       f.owner('bob:2');
       finish();
       expect((await stopping).phase).toBe('idle');
-      // A discarded result must not merely be hidden by snapshot's owner filter.
       f.owner('alice:1');
       expect(f.controller.snapshot()).toMatchObject({ phase: 'idle', reportId: null });
       await expect(f.controller.reveal()).rejects.toThrow('PRECONDITION_FAILED');
@@ -116,8 +106,6 @@ describe('performance recording', () => {
     await f.controller.start();
     destroyed = true;
     current = replacement;
-    // Native capture calls close on source destruction. The new renderer can
-    // mount while it is saving; it needs a later push without another IPC command.
     const closing = f.controller.close();
     expect(f.controller.snapshot().phase).toBe('saving');
     expect(replacementSend).toHaveBeenLastCalledWith(
@@ -130,12 +118,12 @@ describe('performance recording', () => {
       PERFORMANCE_TRACE_STATE_CHANNEL,
       expect.objectContaining({ phase: 'ready', reportId: 'ABCD-EFGH', partial: true }),
     );
-    expect(originalSend).toHaveBeenCalledTimes(2); // starting, recording only
+    expect(originalSend).toHaveBeenCalledTimes(2);
     expect(f.deps.begin).toHaveBeenCalledOnce();
     replacementSend.mockClear();
     trusted = false;
     publish(f.controller.snapshot());
-    current = original; // destroyed windows are never recipients
+    current = original;
     trusted = true;
     publish(f.controller.snapshot());
     current = null;
@@ -143,8 +131,6 @@ describe('performance recording', () => {
     expect(replacementSend).not.toHaveBeenCalled();
     expect(originalSend).toHaveBeenCalledTimes(2);
   });
-  // Session invalidation fires before the new generation is committed. The callback passed
-  // to native startup must already reject this old operation at that boundary.
   it('invalidates pending startup and discards the capture without saving across accounts', async () => {
     const f = fixture();
     let finish!: () => void;
@@ -167,8 +153,6 @@ describe('performance recording', () => {
     expect(f.reports).toEqual([]);
     expect(f.controller.snapshot().phase).toBe('idle');
   });
-  // Review: a close during pending begin used to return before capture.stop/save.
-  // Unit: deferred native start (success and failure), no real waits or profiler.
   it.each([false, true])(
     'waits for pending startup before closing (start fails: %s)',
     async (fails) => {
@@ -195,7 +179,6 @@ describe('performance recording', () => {
       expect(f.controller.snapshot().phase).toBe(fails ? 'idle' : 'ready');
     },
   );
-  // Retention must not delete an active capture or resurrect an expired in-memory report.
   it('releases completed reports for retention while protecting captures and reveal', async () => {
     const f = fixture();
     await f.controller.start();
@@ -285,8 +268,6 @@ describe('performance recording', () => {
     await expect(f.controller.reveal()).rejects.toThrow('PRECONDITION_FAILED');
     expect(f.deps.reveal).not.toHaveBeenCalled();
   });
-  // Review regression: reveal must not open the old owner's files after an awaited save.
-  // The preceding owner test only switches before invocation; this unit suspends the save.
   it('rejects revealing old-owner files when the account changes during saving', async () => {
     const f = fixture();
     await f.controller.start();
@@ -329,13 +310,9 @@ describe('performance recording', () => {
 });
 
 describe('local report id', () => {
-  // WL-26：录制编号不再复用 log-upload 的上传编号；但目录名形状是 retention 的清理判据，
-  // 两者必须同时成立，否则升级后旧报告永远不会被清理。
-  // Minimal regression: 生成器改用 `%` 取模或改了字符集 ⇒ retention 不再识别新目录。
   it('generates the directory shape retention uses, without an upload-code dependency', () => {
     const id = generateTraceReportId((size) => Uint8Array.from({ length: size }, (_, i) => i));
     expect(TRACE_REPORT_ID_PATTERN.test(id)).toBe(true);
-    // rejection sampling：>= limit（240）的字节被丢弃，不直接取模。
     const rejected = generateTraceReportId(() =>
       Uint8Array.from([240, ...Array.from({ length: 15 }, () => 0)]),
     );
@@ -344,11 +321,6 @@ describe('local report id', () => {
 });
 
 describe('performance report retention', () => {
-  // Review: expired raw profiles survived indefinitely without another recording.
-  // Real cleanup entry, bounded OS temp fixtures; the former tests covered no retention.
-  // Meka（WL-26）：录制编号是本模块自己的**本地** ID（`<4>-<4>`，无区域前缀），保留期判据是
-  // `TRACE_REPORT_ID_PATTERN`。上游把编号换成带区域前缀的上传编号后，同一用例变成了
-  // 「CN-/GLOBAL-/DEV- 前缀目录也要被清理」——本仓不适用，这里只锁本功能自己产出的目录形状。
   it('removes only expired generated directories and preserves active/new/exported files', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'cindy-trace-retention-'));
     const now = Date.now();
@@ -480,7 +452,6 @@ describe('report boundary', () => {
       });
       await handler(original, 'start');
       await handler(original, 'stop');
-      // Reloading the same WebContents already works without transferring ownership.
       await handler(original, 'show-local');
       destroyed = true;
       main = replacement;
@@ -531,12 +502,9 @@ describe('report boundary', () => {
     trusted = true;
     f.owner('bob:2');
     expect((await handler(replacement, 'state')).phase).toBe('idle');
-    // 新账号只能看到「没有报告」，打不开上一个账号的文件。
     expect((await handler(replacement, 'show-local')).phase).toBe('idle');
     expect(f.deps.reveal).not.toHaveBeenCalled();
   });
-  // WL-26 反回归门：Meka 不启用客户端日志上报，录制结果只留在本机。
-  // 若有人把上传命令/接线带回来，这条会先失败（而不是靠人工 review）。
   it('rejects the removed upload command on the local-only IPC surface', async () => {
     const f = fixture();
     let source = false;
@@ -639,8 +607,6 @@ describe('report boundary', () => {
     await expect(
       measureTraceOperation('maker:list-agent-skills', () => Promise.reject(error)),
     ).rejects.toBe(error);
-    // Skill subphases distinguish preparation from scan time without recording
-    // workdirs, skill contents or results in the diagnostic report.
     await expect(measureTraceOperation('maker:list-agent-skills:identity',
       () => Promise.resolve('private-skill-result'))).resolves.toBe('private-skill-result');
     measureTraceOperation('private-channel-name', () => 0);

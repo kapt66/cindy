@@ -1,11 +1,3 @@
-// 单文件 codex runtime（tools/codex/update.mjs）的 pin 降级与发布链路线性。
-//
-// 背景：2026-09-16 Windows canary 打包全部成功后在发布校验阶段 ENOENT——
-// publish-desktop.mjs → collectLocalRuntimeAssets 需要 apps/codex-bin/<platform>（单文件
-// codex runtime），而 2026-09-03 的 codex-package 迁移把 KINDS.codex 换成了
-// codex-package-bin，没人再安装 codex-bin。补齐安装路径时同一条链也会撞上
-// api.github.com 的 60 次/小时配额，所以单文件 codex 的 ensurePlatform 同样要支持 pin 降级。
-// node 内置 test runner：`node --test scripts/__tests__/codex-single-pin-fallback.test.mjs`。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

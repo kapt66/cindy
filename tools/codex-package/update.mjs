@@ -1,18 +1,5 @@
 #!/usr/bin/env node
 
-/**
- * update.mjs — 下载 openai/codex GitHub Release 的完整 codex-package 运行时。
- *
- * 用法：
- *   node tools/codex-package/update.mjs            # 拉最新版
- *   node tools/codex-package/update.mjs 0.145.0    # 固定版本
- *   node tools/codex-package/update.mjs --platform=win32-x64
- *
- * 与 tools/codex/update.mjs 的单二进制形态不同，官方 codex-package 是完整目录：
- * codex-package.json + bin/ + codex-path/ + codex-resources/。本脚本完整保留该
- * 布局，并校验官方 package manifest、入口文件、旁侧资产与目录清单。
- */
-
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -159,7 +146,6 @@ function saveCache(meta, version) {
   fs.writeFileSync(CACHE_FILE, JSON.stringify(cache, null, 2) + '\n');
 }
 
-/** Fail closed when mutable GitHub release metadata no longer matches the reviewed pin. */
 export function assertPinnedRuntimeAsset(cache, meta, version, platform) {
   if (!cache || cache.version !== version) {
     throw new Error(`Codex package runtime pin missing for ${platform.key}@${version}`);
@@ -288,14 +274,14 @@ export function validateCodexPackageDirectory(packageDir, { version, target, ent
 function chmodPackageExecutables(validated) {
   if (process.platform === 'win32') return;
   for (const filePath of [validated.entrypointPath, validated.codeModeHostPath, validated.ripgrepPath]) {
-    try { fs.chmodSync(filePath, 0o755); } catch { /* ignore */ }
+    try { fs.chmodSync(filePath, 0o755); } catch { }
   }
   const chmodResources = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const absolutePath = path.join(dir, entry.name);
       if (entry.isDirectory()) chmodResources(absolutePath);
       else if (entry.isFile()) {
-        try { fs.chmodSync(absolutePath, 0o755); } catch { /* ignore */ }
+        try { fs.chmodSync(absolutePath, 0o755); } catch { }
       }
     }
   };
@@ -339,7 +325,6 @@ function targetsMatchUpstreamDigest(meta, version, targets) {
   });
 }
 
-/** 用系统 tar 从 stdin 解压，避免 Windows 盘符被 tar 误判成远程主机。 */
 export async function extractArchive(archivePath, destDir) {
   const child = spawn('tar', ['-xzf', '-'], { cwd: destDir, stdio: ['pipe', 'inherit', 'inherit'] });
   const exit = new Promise((resolve, reject) => {
@@ -381,7 +366,6 @@ export function replaceDirectory(stagingDir, destinationDir, deps = {}) {
   let backedUp = false;
   try {
     if (fs.existsSync(destinationDir)) {
-      // 旧目录里可能有正在运行的镜像：那不是会自动消失的锁，预算刻意短（见 rename-with-retry）。
       renameWithRetry(destinationDir, backupDir, {
         delaysMs: SWAP_RENAME_RETRY_DELAYS_MS,
         rename: renameSync,
@@ -396,9 +380,8 @@ export function replaceDirectory(stagingDir, destinationDir, deps = {}) {
         sleep,
       });
     } catch (error) {
-      // 新运行时没落位就还原旧目录，保持"要么新、要么旧"的不变量。
       if (!fs.existsSync(destinationDir) && backedUp && fs.existsSync(backupDir)) {
-        try { renameSync(backupDir, destinationDir); } catch { /* 保留原始错误 */ }
+        try { renameSync(backupDir, destinationDir); } catch { }
       }
       throw error;
     }
@@ -410,9 +393,9 @@ export function replaceDirectory(stagingDir, destinationDir, deps = {}) {
       }
     }
   } finally {
-    try { remove(stagingDir); } catch { /* ignore */ }
+    try { remove(stagingDir); } catch { }
     if (backedUp && fs.existsSync(destinationDir)) {
-      try { remove(backupDir); } catch { /* ignore */ }
+      try { remove(backupDir); } catch { }
     }
   }
 }
@@ -483,8 +466,8 @@ async function downloadAsset(meta, version, platform, { force = false, throughpu
     const finalEntrypoint = path.join(destinationDir, ...platform.entrypoint.split('/'));
     console.log(`    → ${finalEntrypoint} (${formatMB(fs.statSync(finalEntrypoint).size)})`);
   } finally {
-    try { fs.rmSync(tempArchive, { force: true }); } catch { /* ignore */ }
-    try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(tempArchive, { force: true }); } catch { }
+    try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch { }
   }
 }
 
@@ -514,8 +497,6 @@ function promoteOnePlatform(version, platform) {
     }
     replaceDirectory(stagingDir, destinationDir);
   } catch (error) {
-    // 落位是本地动作：这里失败与下载无关，必须带上阶段标签，避免上层误报成
-    // "Failed to download ... from upstream" 并去走无用的 CDN 兜底。
     const lockHint = isTargetLockError(error)
       ? ' 目标目录（或其中刚写入的 runtime 文件）仍被占用——应用正在运行就关掉它再重试。'
       : '';
@@ -526,7 +507,7 @@ function promoteOnePlatform(version, platform) {
       { cause: error },
     );
   } finally {
-    try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch { }
   }
 
   const entrypointPath = path.join(destinationDir, ...platform.entrypoint.split('/'));
@@ -547,11 +528,6 @@ export function readPinnedVersion() {
   return readCachedVersion();
 }
 
-/**
- * 解析本次安装要用的 release 元数据：优先上游 API + pin 交叉校验，仅在上游限流时降级为
- * pin 直链（未认证 api.github.com 只有 60 次/小时，是与开发机共用出口 IP 的 runner 上的真实
- * 阻断点；内容仍由 pin 的 sha256 强制校验）。导出以便单测注入 fetchMeta。
- */
 export async function resolveCodexPackageInstallMeta({ version, platform, fetchMeta = fetchReleaseMeta, warn }) {
   return resolveInstallReleaseMeta({
     fetchLiveMeta: () => fetchMeta(`rust-v${version}`),
@@ -575,7 +551,6 @@ export async function ensurePlatform({ version, platformKey, force = false }) {
   if (!platform) throw new Error(`Unknown platform key for codex-package: ${platformKey}`);
   const { meta } = await resolveCodexPackageInstallMeta({ version, platform });
   try {
-    // 下载 / 解压 / 校验 / 缓存落位：只有这一段失败才可能值得走网络侧兜底。
     await downloadAsset(meta, version, platform, { force, throughputGuard: true });
   } catch (error) {
     throw asRuntimeInstallError('download', error);

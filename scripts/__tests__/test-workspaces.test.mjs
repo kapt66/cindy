@@ -94,9 +94,6 @@ import {
 	fullCiChanges,
 } from "../ci-changes.mjs";
 
-// Runner tier: the experimental Host must not allocate three OS jobs for a
-// mobile/docs-only change, or silently skip shared inputs/deletions/unknown
-// event ranges. Existing DB selection tests do not cover this new CI entry.
 test("Host CI selects shared runtime and infrastructure but skips unrelated changes", () => {
 	for (const file of [
 		"apps/host/src/main.ts", "apps/web/shim.js",
@@ -111,16 +108,6 @@ test("Host CI selects shared runtime and infrastructure but skips unrelated chan
 	assert.equal(needsHostTests([]), false);
 });
 
-// 测试价值
-// - 生产入口与可观察结果：scripts/ci-changes.mjs（classifyCiChanges / detectCiChanges），
-//   决定每类 PR 与回退事件触发哪些 CI job 及 Desktop 执行模式（none/targeted/scoped/full）。
-// - Bug／规则依据：旧版只有 client/host 两个粗粒度开关，导致纯 Mobile PR 跑 16 片 Desktop、
-//   单包单测修复（如 #15578）跑全部 38 个 runner；升级后必须在安全前提下精细分流并保留全量兜底。
-// - 现有覆盖缺口：此前仅断言 { client, host } 两字段，未覆盖跨端真实引用、单包单测隔离、
-//   Desktop targeted/scoped 分流、单调性及删除/重命名回退 full。
-// - 最小失败输入：纯 Mobile 误触 Desktop；跨端 Mobile->Desktop 或 Desktop->Mobile 漏触对方；
-//   多文件输入顺序导致 pi_manager_integration 被覆盖；删除文件误走 targeted/scoped。
-// - tier：runner（纯函数分类与 GitHub Compare API 桩测试）。
 test("CI classifies docs, mobile, desktop, packages, cross-app references, and root infra accurately", () => {
 	for (const file of [
 		"CONTRIBUTING.md", "CONTRIBUTING.en.md", "docs/dev-rules/repo-map.md",
@@ -128,7 +115,6 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		".github/workflows/dependency-download-check.yml",
 	]) assert.deepEqual(classifyCiChanges([file]), docsOnlyCiChanges(), file);
 
-	// Pure Mobile UI skips Desktop, Packages, Host, and Windows runner checks.
 	const mobileUi = classifyCiChanges(["apps/mobile/app/settings.tsx"]);
 	assert.equal(mobileUi.client, true);
 	assert.equal(mobileUi.mobile_unit, true);
@@ -144,20 +130,23 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(mobileUi.verify_deep_history, false);
 	assert.equal(mobileUi.runner_full, false);
 
-	// Mobile -> Desktop cross-app paths trigger Desktop full while keeping Host skipped.
-	const mobileCross = classifyCiChanges(["apps/mobile/src/plugins/pluginOauthCrypto.ts"]);
-	assert.equal(mobileCross.client, true);
-	assert.equal(mobileCross.mobile_unit, true);
-	assert.equal(mobileCross.desktop_unit_mode, "full");
-	assert.equal(mobileCross.desktop_main_typecheck, true);
-	assert.equal(mobileCross.desktop_renderer_typecheck, true);
-	assert.equal(mobileCross.host, false);
+	for (const file of [
+		"apps/mobile/src/plugins/pluginOauthCrypto.ts",
+		"apps/mobile/src/session/sessionRightStatus.ts",
+	]) {
+		const mobileCross = classifyCiChanges([file]);
+		assert.equal(mobileCross.client, true, file);
+		assert.equal(mobileCross.mobile_unit, true, file);
+		assert.equal(mobileCross.desktop_unit_mode, "full", file);
+		assert.equal(mobileCross.desktop_main_typecheck, true, file);
+		assert.equal(mobileCross.desktop_renderer_typecheck, true, file);
+		assert.equal(mobileCross.host, false, file);
+	}
 
 	const mobileDeviceLink = classifyCiChanges(["apps/mobile/src/device-link/rehydrate.ts"]);
 	assert.equal(mobileDeviceLink.desktop_unit_mode, "full");
 	assert.equal(mobileDeviceLink.device_link_smoke, true);
 
-	// Mobile modules loaded by Host tests (e.g. durableOutbox) must trigger Host regressions.
 	for (const file of [
 		"apps/mobile/src/session/durableOutbox.ts",
 		"apps/mobile/src/session/durableOutboxDelivery.ts",
@@ -167,7 +156,6 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		assert.equal(mobileToHost.host, true, file);
 	}
 
-	// Pure Desktop unit test runs targeted single-runner mode on Linux & Windows.
 	const desktopMainTest = classifyCiChanges(["apps/desktop/src/main/__tests__/agentToolPath.test.ts"]);
 	assert.equal(desktopMainTest.desktop_unit_mode, "targeted");
 	assert.equal(desktopMainTest.desktop_files_json, JSON.stringify(["apps/desktop/src/main/__tests__/agentToolPath.test.ts"]));
@@ -179,7 +167,6 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(desktopMainTest.verify_guards, false);
 	assert.equal(desktopMainTest.windows_runner_checks, false);
 
-	// Pure Desktop renderer feature runs scoped Desktop shards and skips Mobile, Packages, Host, Git integration.
 	const desktopRenderer = classifyCiChanges(["apps/desktop/src/renderer/lib/imageRef.ts"]);
 	assert.equal(desktopRenderer.desktop_unit_mode, "scoped");
 	assert.equal(desktopRenderer.desktop_main_typecheck, true);
@@ -192,14 +179,12 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(desktopRenderer.verify_deep_history, false);
 	assert.equal(desktopRenderer.runner_full, false);
 
-	// Desktop -> Mobile cross-app path triggers Mobile alongside Desktop.
 	const desktopToMobile = classifyCiChanges(["apps/desktop/src/renderer/components/sidebar/VendorIcon.tsx"]);
 	assert.equal(desktopToMobile.desktop_unit_mode, "scoped");
 	assert.equal(desktopToMobile.mobile_unit, true);
 	assert.equal(desktopToMobile.mobile_typecheck, true);
 	assert.equal(desktopToMobile.host, false);
 
-	// Desktop main device-link triggers Desktop, Mobile, Host, and device_link_smoke.
 	const desktopDeviceLink = classifyCiChanges(["apps/desktop/src/main/device-link/mobileToolProjection.ts"]);
 	assert.equal(desktopDeviceLink.desktop_unit_mode, "scoped");
 	assert.equal(desktopDeviceLink.mobile_unit, true);
@@ -207,13 +192,11 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(desktopDeviceLink.device_link_smoke, true);
 	assert.equal(desktopDeviceLink.git_integration, true);
 
-	// Desktop renderer type consumed by main/Host triggers Host regressions.
 	const rendererToHost = classifyCiChanges(["apps/desktop/src/renderer/lib/userPreferences.types.ts"]);
 	assert.equal(rendererToHost.desktop_unit_mode, "scoped");
 	assert.equal(rendererToHost.host, true);
 	assert.equal(rendererToHost.mobile_unit, false);
 
-	// Desktop remote-desktop module and its transitive deps consumed by apps/remote-daemon trigger remote-daemon tests.
 	for (const file of [
 		"apps/desktop/src/main/remote-desktop/controller.ts",
 		"apps/desktop/src/shared/remoteDesktopDiagnostics.ts",
@@ -224,7 +207,6 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		assert.ok(desktopToRemoteDaemon.packages_workspaces.split(",").includes("apps/remote-daemon"), file);
 	}
 
-	// Reverse Desktop -> package test fixtures/locales trigger those package suites.
 	const forgeFixture = classifyCiChanges([
 		"apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/ghost.json",
 	]);
@@ -241,9 +223,9 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(desktopThemeColors.packages_unit, true);
 	assert.ok(desktopThemeColors.packages_workspaces.split(",").includes("packages/design-tokens"));
 
-	// Business files directly loaded by root scripts/__tests__/* suites trigger full Linux + Windows test:runner.
 	for (const file of [
 		"packages/lizi-mcps/src/browser/result-cache.ts",
+		"apps/host/scripts/host-package-inputs.ts",
 		"apps/desktop/scripts/dev-remote-env.mjs",
 		"apps/desktop/scripts/lib/migration-freeze.mjs",
 		"apps/desktop/scripts/typecheck-shard.mjs",
@@ -253,7 +235,6 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		assert.equal(runnerImpact.windows_runner_checks, true, file);
 	}
 
-	// Built-in skills & drizzle migrations require deep git history.
 	const skillsChange = classifyCiChanges(["apps/desktop/resources/system-skills/_versions/100.md"]);
 	assert.equal(skillsChange.built_in_skills, true);
 	assert.equal(skillsChange.verify_deep_history, true);
@@ -265,7 +246,6 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(migrationChange.database_maybe, true);
 	assert.equal(migrationChange.desktop_unit_mode, "full");
 
-	// Pure single-package unit test (like PR #15578) runs ONLY that package on Linux & Windows.
 	const pkgUnitTest = classifyCiChanges(["packages/cindy-tools/src/__tests__/ghostCall.test.ts"]);
 	assert.equal(pkgUnitTest.client, true);
 	assert.equal(pkgUnitTest.packages_unit, true);
@@ -277,8 +257,6 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(pkgUnitTest.pi_manager_integration, false);
 	assert.equal(pkgUnitTest.windows_runner_checks, false);
 
-	// Desktop-depended package production source triggers Desktop + Host (which shares
-	// apps/desktop/src/main/**) while skipping Mobile and unrelated packages.
 	const desktopOnlyPkg = classifyCiChanges(["packages/maker-cc-manager/src/index.ts"]);
 	assert.equal(desktopOnlyPkg.packages_unit, true);
 	assert.equal(desktopOnlyPkg.packages_workspaces, "packages/maker-cc-manager");
@@ -296,8 +274,6 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		assert.equal(pkgForHost.mobile_unit, false, file);
 	}
 
-	// Remote Daemon production source triggers Remote Daemon, Desktop full + typechecks, and Host
-	// (Desktop main and Host import apps/remote-daemon/src/** directly), while skipping Mobile.
 	const remoteDaemonSrc = classifyCiChanges(["apps/remote-daemon/src/bridgeClient.ts"]);
 	assert.equal(remoteDaemonSrc.packages_unit, true);
 	assert.equal(remoteDaemonSrc.packages_workspaces, "apps/remote-daemon");
@@ -307,7 +283,6 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(remoteDaemonSrc.host, true);
 	assert.equal(remoteDaemonSrc.mobile_unit, false);
 
-	// Pure unit test inside Remote Daemon runs ONLY Remote Daemon unit tests.
 	const remoteDaemonTest = classifyCiChanges(["apps/remote-daemon/src/__tests__/upgradeController.test.ts"]);
 	assert.equal(remoteDaemonTest.packages_unit, true);
 	assert.equal(remoteDaemonTest.packages_workspaces, "apps/remote-daemon");
@@ -315,10 +290,16 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(remoteDaemonTest.host, false);
 	assert.equal(remoteDaemonTest.mobile_unit, false);
 
-	// Host build script triggers Desktop full; Host e2e script triggers Desktop guards (hostImportGraph).
 	const hostBuild = classifyCiChanges(["apps/host/scripts/build.mjs"]);
 	assert.equal(hostBuild.host, true);
 	assert.equal(hostBuild.desktop_unit_mode, "full");
+
+	for (const file of [
+		"apps/host/scripts/host-package-background.ts",
+		"apps/host/scripts/host-package-ci.ts",
+		"apps/host/scripts/host-package-inputs.ts",
+		"apps/host/scripts/host-package-launch.ts",
+	]) assert.equal(classifyCiChanges([file]).host, true, file);
 
 	const hostE2eScript = classifyCiChanges(["apps/host/scripts/scheduler-runtime.e2e.mjs"]);
 	assert.equal(hostE2eScript.host, true);
@@ -326,7 +307,6 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(hostE2eScript.verify_guards, true);
 	assert.equal(hostE2eScript.guard_workspaces, "apps/desktop");
 
-	// Shared package production source propagates to Desktop, Mobile, Host, and dependent packages.
 	const sharedPkg = classifyCiChanges(["packages/model-providers/src/index.ts"]);
 	assert.equal(sharedPkg.desktop_unit_mode, "full");
 	assert.equal(sharedPkg.mobile_unit, true);
@@ -334,7 +314,6 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(sharedPkg.packages_unit, true);
 	assert.ok(sharedPkg.packages_workspaces.includes("packages/model-providers"));
 
-	// Multi-file monotonicity: a subsequent unit test in maker-pi-manager must not clear pi_manager_integration.
 	const piMulti = classifyCiChanges([
 		"packages/maker-pi-manager/src/index.ts",
 		"packages/maker-pi-manager/src/__tests__/smoke.test.ts",
@@ -342,12 +321,10 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(piMulti.pi_manager_integration, true);
 	assert.equal(piMulti.desktop_unit_mode, "full");
 
-	// Root infrastructure and unknown top-level directories always run full CI.
 	for (const file of [
 		".github/workflows/ci.yml", "pnpm-lock.yaml", "scripts/ci-changes.mjs", "unknown-top-level-dir/file.ts",
 	]) assert.deepEqual(classifyCiChanges([file]), fullCiChanges(), file);
 
-	// Missing workspace manifests safely fall back to full CI.
 	assert.deepEqual(
 		classifyCiChanges(["apps/mobile/app/settings.tsx"], { workspaces: manifest.workspaces, packageJsonByCwd: {} }),
 		fullCiChanges(),
@@ -381,7 +358,6 @@ test("CI compares the event's checked-out candidate, including rename/delete fal
 	assert.equal(renamed.changes.desktop_unit_mode, "none");
 	assert.equal(renamed.changes.host, false);
 
-	// Deleting a Desktop unit test forces full Desktop unit suite rather than targeted/scoped.
 	const deletedDesktopTest = await detectCiChanges({
 		...pr,
 		fetchImpl: async () => ({
@@ -445,10 +421,6 @@ test("Host CI runs manual or unknown ranges and never treats Git errors as unrel
 
 const ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
-// Runner tier regression: db:validate is static and Linux silently skips replay.
-// The CI entry must select real DB tests for sensitive changes, preserve event
-// boundaries, and reject missing/skipped replay evidence. Existing runner tests
-// only covered manual tier selection; these minimal inputs cover the CI gap.
 test("database CI distinguishes database/runtime inputs from unrelated PRs", () => {
 	for (const file of [
 		"apps/desktop/drizzle/0145_example.sql",
@@ -482,7 +454,6 @@ test("database CI gates sources outside localDb that DB-tier tests import direct
 	const runs = databaseTestRuns(ROOT, files, os.tmpdir(), [changed]);
 	assert.deepEqual(runs.map(run => run.tier), ["migration", "db", "db-related"]);
 	assert.ok(runs[2].pnpmArgs.includes("src/main/git-context/prRefsStore.ts"));
-	// Discord cursor persistence executes real SQL; keep it out of unit and in the same CI DB graph.
 	const desktop = manifest.workspaces.find(workspace => workspace.cwd === "apps/desktop");
 	const discordTest = "apps/desktop/src/main/localDb/__tests__/discordContext.test.ts";
 	const discordSource = "apps/desktop/src/main/im/discord/context.ts";
@@ -647,8 +618,6 @@ test("parseWorkspacePatterns reads pnpm-workspace.yaml package globs", () => {
 		parseWorkspacePatterns('packages:\n  - "apps/*"\n  - "packages/*"\n'),
 		["apps/*", "packages/*"],
 	);
-	// pnpm 11 keeps architecture/build settings in this same YAML file. Their
-	// sequences are not workspace selectors and must never enter the test plan.
 	assert.deepEqual(
 		parseWorkspacePatterns('minimumReleaseAgeExclude:\n  - linux\npackages:\n  - "apps/*"\n  - "packages/*"\nnodeLinker: hoisted\nsupportedArchitectures:\n  os:\n    - win32\n  cpu:\n    - x64\n'),
 		["apps/*", "packages/*"],
@@ -657,7 +626,6 @@ test("parseWorkspacePatterns reads pnpm-workspace.yaml package globs", () => {
 
 test("root unit and all scripts run runner self-tests before workspace sweep", () => {
 	const scripts = readRootScripts();
-	// CI uses the package lifecycle to propagate npm_execpath without duplicating self-tests.
 	assert.equal(scripts["test:workspaces"], "node scripts/test-workspaces.mjs");
 	assert.match(
 		scripts["test:unit"],
@@ -776,8 +744,6 @@ test("unit workspace concurrency reserves the full worker budget for heavy works
 	assert.equal(desktop.tiers.unit.execution, "exclusive");
 	assert.deepEqual(desktop.tiers.unit.command.args, [
 		"run",
-		// win32 pins forks: threads segfaults the desktop suite there, and the
-		// LaunchServices churn that threads exists to avoid is macOS-only.
 		`--pool=${desktopUnitPool()}`,
 		`--maxWorkers=${desktopUnitWorkerCount()}`,
 		...unitTestShardArgs(),
@@ -801,8 +767,6 @@ test("unit workspace concurrency reserves the full worker budget for heavy works
 		"--maxWorkers=4",
 		...unitTestShardArgs(),
 	]);
-	// maker-core scales linearly with workers, so it must not overlap the
-	// one-worker package pool where it used to finish last in every shard.
 	assert.equal(makerCore.tiers.unit.execution, "exclusive");
 	assert.deepEqual(makerCore.tiers.unit.exclude, [
 		"**/*.integration.test.ts",
@@ -876,17 +840,6 @@ test("Pi RPC lifecycle stays in unit while binary resource discovery stays in in
 });
 
 test("unit tier pins an explicit vitest pool, forks only by documented exception", () => {
-	// The default forks pool recycles one child process per test file, which on
-	// 2026-07-30 sustained ~21 LaunchServices check-ins/second and took down
-	// macOS 27.0 beta's launchservicesd mid-gate (empty running-application
-	// registry -> no frontmost app -> dead keyboard, no menu bar, vanishing Dock
-	// tiles). A workspace added later must not silently inherit that churn, and
-	// opting back into forks must be a deliberate edit to this list.
-	// Desktop's entry is conditional: it stays on forks on a Node whose
-	// webstorage globals force the execArgv that worker threads cannot take,
-	// and on win32, where threads segfaults the suite outright (native addon
-	// finalizers crashing in isolate teardown) and no launchservicesd exists
-	// for the churn to hurt.
 	const forksByException = [
 		...(desktopUnitPool() === "forks" ? ["apps/desktop"] : []),
 		"packages/maker-core",
@@ -911,8 +864,6 @@ test("nodeWebstorageEnabled detects the globals that force the webstorage flag",
 	assert.equal(nodeWebstorageEnabled({}), false);
 	assert.equal(nodeWebstorageEnabled({ localStorage: undefined }), false);
 	assert.equal(nodeWebstorageEnabled({ localStorage: {} }), true);
-	// Node 25's stub is an object whose methods are all missing; presence is what
-	// matters here, because that alone displaces jsdom's implementation.
 	assert.equal(
 		nodeWebstorageEnabled({ localStorage: Object.create(null) }),
 		true,
@@ -962,24 +913,18 @@ test("discoverTestFiles ignores generated and nested non-workspace directories",
 });
 
 test("isIgnoredFile ignores the git-ignored tmp/ product directory", () => {
-	// .gitignore 忽略 tmp/（会话工具临时产物）。readAllFiles 若递归进去，
-	// 遇到沙箱/工具遗留的不可读子目录会 EPERM 让整个门禁失败（#3353）。
 	assert.equal(isIgnoredFile("tmp/blocked"), true);
 	assert.equal(isIgnoredFile("tmp/nested/deep/file.ts"), true);
 	assert.equal(isIgnoredFile("packages/orca-workflow/tmp/x.test.ts"), true);
-	// 含 "tmp" 的合法包名/文件名不应被误杀（按路径段精确匹配）。
 	assert.equal(isIgnoredFile("packages/tmp-adapter/src/index.ts"), false);
 });
 
 test("readAllFiles tolerates an unreadable directory instead of crashing the gate", () => {
-	// 平台不支持把目录 chmod 成不可读时（Windows）跳过：EPERM 容错分支在
-	// POSIX 上由 chmod 0o000 覆盖，逻辑本身是平台无关的 try/catch。
 	if (process.platform === "win32") return;
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "read-all-files-"));
 	try {
 		fs.mkdirSync(path.join(root, "src"), { recursive: true });
 		fs.writeFileSync(path.join(root, "src", "a.test.ts"), "// ok\n");
-		// 一个当前进程无权 scandir 的目录（模拟沙箱遗留物）。
 		const locked = path.join(root, "tmp", "locked");
 		fs.mkdirSync(locked, { recursive: true });
 		fs.writeFileSync(path.join(locked, "secret.txt"), "x");
@@ -988,7 +933,6 @@ test("readAllFiles tolerates an unreadable directory instead of crashing the gat
 			const files = readAllFiles(root);
 			assert.deepEqual(files.map(normalizeRelPath).sort(), ["src/a.test.ts"]);
 		} finally {
-			// 必须先恢复权限才能在 Windows/POSIX 清理临时目录。
 			fs.chmodSync(path.join(root, "tmp", "locked"), 0o700);
 		}
 	} finally {
@@ -1167,8 +1111,6 @@ test("desktop real-Git coverage is an explicit coordinated tier outside default 
 		"apps/desktop/src/main/git-review/__tests__/gitReviewSmoke.test.ts",
 	]);
 	assert.deepEqual(selectFilesForTier(desktop, tier, files), files.slice(0, 3));
-	// #13540: the real Desktop/Host chain must leave the unit pool without
-	// disappearing from CI. Discover its actual filename so a rename back fails.
 	const chainDir = "apps/desktop/src/main/maker-host/__tests__";
 	const chainFiles = fs.readdirSync(path.join(ROOT, chainDir))
 		.filter((file) => file.startsWith("hostGitSnapshotChain.") && file.endsWith(".test.ts"))
@@ -1178,9 +1120,6 @@ test("desktop real-Git coverage is an explicit coordinated tier outside default 
 	assert.deepEqual(selectFilesForTier(desktop, tier, chainFiles), chainFiles);
 });
 
-// Regression for #13540's Windows Git timeouts: use Vitest's real config and
-// collection entry, not source-text matching. The default smoke must be collected
-// exactly once and drain the parallel pool; full commits belong to the Git tier.
 test("Desktop collects its Git smoke once in a drained worker pool and preserves shards", async () => {
 	const { createVitest } = await import("vitest/node");
 	const ctx = await createVitest("test", {
@@ -1252,10 +1191,7 @@ test("default desktop unit keeps real Git subprocess coverage to one smoke", () 
 
 	assert.deepEqual(files, [
 		"apps/desktop/src/main/git-review/__tests__/gitReviewSmoke.test.ts",
-		// This file mocks child_process.spawn and tests the adapter itself.
 		"apps/desktop/src/main/git-review/__tests__/gitRunner.test.ts",
-		// This file mocks child_process.execFile and tests gitExec's timeout
-		// process-tree termination itself; no real Git subprocess is spawned.
 		"apps/desktop/src/main/worktree/__tests__/gitExec.test.ts",
 	]);
 });
@@ -1341,9 +1277,6 @@ test("desktop guard selects source-contract tests only", () => {
 	const tier = workspace.tiers.guard;
 	assert.equal(tier.status, "required");
 	assert.equal(tier.coverage, "allowlist");
-	// Allowlist entries are exact paths: a renamed or deleted guard file would
-	// otherwise drop out of the gate silently, and one not excluded from unit
-	// would run twice in CI.
 	for (const file of tier.include) {
 		assert.ok(
 			fs.existsSync(path.join(ROOT, workspace.cwd, file)),
@@ -1601,10 +1534,6 @@ test("planRuns keeps required guard tiers from competing with the typed-send sca
 			["packages/maker-core", "guard"],
 		],
 	);
-	// PR #6196: CI ran both default CPU-sized pools beside the 1 GiB TS
-	// Program and twice hit its existing 15s limit. Use the real manifest and
-	// scheduler: two guard runs plus one microtask must never overlap Desktop.
-	// This observes scheduling, not source text or host-dependent timings.
 	let active = 0;
 	await runWithExclusiveBarriers(runs, 2, async (run) => {
 		assert.equal(active, 0, "Desktop's runtime guard must have the workspace budget");
@@ -1758,7 +1687,6 @@ test("cross-worktree locking is opt-in via --lock or CINDY_TEST_GATE_LOCK, with 
 		assert.equal(isTestGateLockEnvEnabled(env), false, `disabledValue=${String(disabledValue)}`);
 		assert.equal(shouldUseTestGateLock({ tier: "unit", env }), false);
 		assert.equal(shouldUseTestGateLock({ all: true, env }), false);
-		// Explicit CLI --lock still enables locking even if env is explicitly disabled.
 		assert.equal(shouldUseTestGateLock({ tier: "unit", lock: true, env }), true);
 	}
 	for (const enabledValue of ["1", " 1 ", "true", "TRUE", "yes"]) {
@@ -1935,16 +1863,8 @@ test("test gate lock reports the holder, waits, and acquires after release", asy
 	}
 });
 
-// A real probe round connects to every candidate port, and a port that accepts
-// the connection without answering only resolves once the probe socket times
-// out. So the window that waits for the WAIT report has to be far wider than a
-// single probe round, otherwise a slow round loses the race and the assertion
-// fails for reasons unrelated to the lock protocol.
 const REAL_LOCK_WAIT_WINDOW_MS = 30_000;
 const REAL_LOCK_ACQUIRE_TIMEOUT_MS = 60_000;
-// Windows assigns 49152+ as its default dynamic client-port range. Keep this
-// real socket test outside that range so unrelated CI network traffic cannot
-// occupy all deterministic candidates while preserving the production range.
 const REAL_LOCK_TEST_PORT_START = 10_000;
 const REAL_LOCK_TEST_PORT_COUNT = 30_000;
 const REAL_LOCK_TEST_PORT_STRIDE = 997;
@@ -1976,10 +1896,6 @@ test("two real test gate lock holders serialize after a probe resets its connect
 			lockPortStride: REAL_LOCK_TEST_PORT_STRIDE,
 			output: () => {},
 		});
-		// Regression: an early-disconnecting probe emitted an unhandled ECONNRESET
-		// on the holder's accepted socket, terminating the gate before tests finished.
-		// Existing serialization coverage only exercised graceful probes. One real
-		// loopback RST now verifies the public lock entry stays available (runner tier).
 		await new Promise((resolve, reject) => {
 			const probe = net.createConnection({ host: "127.0.0.1", port: firstLock.port });
 			probe.once("error", reject);
@@ -1996,11 +1912,6 @@ test("two real test gate lock holders serialize after a probe resets its connect
 			retryDelayMs: 10,
 			output: reportWaiting,
 		});
-		// A failing assertion below jumps straight to `finally` while this
-		// acquisition is still running. Attach a no-op handler so an eventual
-		// rejection is never unhandled; the real await and release happen in
-		// `finally`, otherwise a lock bound after the failure keeps its listener
-		// open and `node --test` never exits.
 		secondLockPromise.catch(() => {});
 
 		const outcome = await raceWithDeadline(
@@ -2018,8 +1929,6 @@ test("two real test gate lock holders serialize after a probe resets its connect
 			secondLock.port < REAL_LOCK_TEST_PORT_START + REAL_LOCK_TEST_PORT_COUNT,
 		);
 	} finally {
-		// Order matters: releasing the first lock lets the second acquisition
-		// settle immediately instead of waiting out its own timeout.
 		await firstLock?.release();
 		await secondLockPromise?.then(
 			(lock) => lock.release(),
@@ -2130,8 +2039,6 @@ test("resolvePnpmInvocation uses current pnpm through node when npm_execpath poi
 });
 
 test("resolvePnpmInvocation runs a native pnpm binary directly instead of feeding it to node", () => {
-	// pnpm 的原生二进制发行版（standalone 安装）把 npm_execpath 指向可执行文件本身；
-	// 交给 node 会抛 SyntaxError: Invalid or unexpected token，把整轮测试变成假失败。
 	assert.deepEqual(
 		resolvePnpmInvocation(["--dir", "/repo/apps/server", "run", "test"], {
 			execPath: "/usr/local/bin/node",
@@ -2173,7 +2080,6 @@ test("resolvePnpmInvocation runs a native pnpm binary directly instead of feedin
 });
 
 test("resolvePnpmInvocation invokes Windows command wrappers through cmd.exe", () => {
-	// .cmd／.bat 通过 cmd.exe 执行，同时逐字传递 /c 命令串。
 	for (const npmExecPath of [
 		"C:/Program Files/nodejs/pnpm.cmd",
 		"C:/Program Files/nodejs/pnpm.bat",
@@ -2269,9 +2175,7 @@ test("usablePnpmExecPath rejects paths that are not a present pnpm entry", () =>
 	const present = () => true;
 	assert.equal(usablePnpmExecPath(undefined, present), undefined);
 	assert.equal(usablePnpmExecPath("", present), undefined);
-	// 名字不是 pnpm：npm_execpath 可能残留自 npm／yarn 的生命周期脚本。
 	assert.equal(usablePnpmExecPath("/usr/local/bin/npm-cli.js", present), undefined);
-	// 路径不存在：Windows 的 restart 管线新开 cmd.exe 时见过残留的旧路径。
 	assert.equal(usablePnpmExecPath("/gone/pnpm.cjs", () => false), undefined);
 	assert.equal(
 		usablePnpmExecPath("/home/dev/.local/share/pnpm/pnpm", present),
@@ -2797,8 +2701,6 @@ test("runPlannedTests passes selected include files to packageBin commands", asy
 			return { exitCode: 0, output: "PASS" };
 		},
 	});
-	// Non-Vitest wrappers may carry arguments through cmd environment slots;
-	// directly launched Vitest keeps them in the argv array on every platform.
 	const call = calls[0];
 	const cmdEnvKeys = Object.keys(call.options?.env ?? {})
 		.filter((k) => k.startsWith("CINDY_PNPM_CMD_ARG_"))
@@ -2826,10 +2728,6 @@ test("buildPnpmArgs rejects selected files outside the workspace", () => {
 	);
 });
 
-// PR #6196: the guard exclusion list crossed cmd.exe's 8191-character limit
-// inside pnpm exec on Windows. Exercise the real runner and a small existing
-// suite; nonmatching exclusions reproduce the launch failure without changing
-// test selection or creating another Vitest harness.
 test("Windows long Vitest arguments reach the test process without cmd truncation", async () => {
 	const values = ["a space", "中文", 'a"quote', "%TEMP%", "a&b", "a^b", "long-".repeat(1800)];
 	const echoArgs = ["--dir", ROOT, "exec", "vitest", "process.stdout.write(JSON.stringify(process.argv.slice(1)))", "--", ...values];
@@ -2941,8 +2839,6 @@ test("buildPnpmArgs only loosens Vitest sharding for undersized workspaces", () 
 		false,
 	);
 
-	// Vitest slices ceil(6 / 4) = 2 files per shard, leaving shard 4 empty even
-	// though the workspace has more files than shards.
 	const sixFiles = Array.from(
 		{ length: 6 },
 		(_, i) => `packages/example/src/case-${i}.test.ts`,
@@ -3055,14 +2951,6 @@ test("printSummary includes complete command line and skipped workspaces", () =>
 	);
 });
 
-// ---------------------------------------------------------------------------
-// Windows command-line budget: tier batching (scripts/test-workspaces.mjs).
-// 事实、机制与不变量见 docs/dev-rules/desktop-unit-test-performance.md
-// 的「Windows 命令行长度预算与 tier 分块」一节。
-// ---------------------------------------------------------------------------
-
-// cmd.exe 拒绝超过 8191 字符的命令行；runner 的 win32 预算是 6000，留出的差额
-// 要覆盖 node + pnpm.cjs 前缀与 .cmd shim 的引号开销。
 const CMD_EXE_COMMAND_LINE_LIMIT = 8_191;
 
 let repoTestFilesCache;
@@ -3099,10 +2987,6 @@ function planRealTier(cwd, tier, options) {
 	};
 }
 
-/**
- * 把一批 args 拆回 buildPnpmArgParts 组装的三段：共享前缀、显式文件列表
- * （`fileCount` 项）与 `--exclude` 后缀（每个 pattern 固定两个参数）。
- */
 function batchArgParts(batch, tierConfig = {}) {
 	const suffixStart = batch.args.length - (tierConfig.exclude?.length ?? 0) * 2;
 	return {
@@ -3146,7 +3030,6 @@ function batchFixtureRelativeFiles(count) {
 
 test("commandLineLength measures the joined argument vector and the budget is per platform", () => {
 	assert.equal(commandLineLength([]), 0);
-	// 每个参数各占一个分隔符：`pnpm a bb` 就是 OS 看到的长度。
 	assert.equal(commandLineLength(["a"]), 2);
 	assert.equal(commandLineLength(["aa", "bbb"]), 3 + 4);
 	assert.equal(commandLineLength(["--exclude", "**/*.bench.ts"]), 10 + 14);
@@ -3162,17 +3045,12 @@ test("commandLineLength measures the joined argument vector and the budget is pe
 });
 
 test("planPnpmArgBatches keeps single-invocation behaviour byte for byte on real tiers", () => {
-	// POSIX 预算（120k）下清单里每个 tier 今天都装得下，因此都必须恰好 1 批，
-	// 且 args 与 buildPnpmArgs 的输出逐字节相同 —— 零行为变化。
 	const realTiers = [
-		// 125 个显式文件的 tier：本修复的触发点。
 		["apps/desktop", "db"],
 		["apps/desktop", "guard"],
-		// 无显式 include 的 tier：不带任何文件列表。
 		["apps/desktop", "unit"],
 		["packages/maker-core", "unit"],
 		["apps/mobile", "unit"],
-		// packageScript tier：连文件列表口径都不存在。
 		["apps/desktop", "db-perf"],
 	];
 	for (const [cwd, tier] of realTiers) {
@@ -3187,7 +3065,6 @@ test("planPnpmArgBatches keeps single-invocation behaviour byte for byte on real
 			JSON.stringify(planned.args),
 			`${cwd} ${tier} batched args must be byte-identical to buildPnpmArgs`,
 		);
-		// 只有 packageBin + 显式 include 的 tier 才把逐文件列表追加到命令上。
 		assert.equal(
 			planned.batches[0].fileCount,
 			planned.tierConfig.command.type === "packageBin" &&
@@ -3199,7 +3076,6 @@ test("planPnpmArgBatches keeps single-invocation behaviour byte for byte on real
 		assert.equal(planned.batches[0].commandLength, commandLineLength(planned.args));
 	}
 
-	// 无显式 include 的 tier 传的是裸命令：一个文件参数都不追加。
 	const noInclude = planRealTier("packages/maker-core", "unit", {
 		platform: "linux",
 	});
@@ -3208,7 +3084,6 @@ test("planPnpmArgBatches keeps single-invocation behaviour byte for byte on real
 	assert.equal(noInclude.batches[0].fileCount, 0);
 	assert.deepEqual(noInclude.batches[0].args, noInclude.args);
 
-	// packageScript tier 同理：args 只有 `--dir <abs> run <script>`。
 	const scripted = planRealTier("apps/desktop", "db-perf", { platform: "linux" });
 	assert.equal(scripted.tierConfig.command.type, "packageScript");
 	assert.equal(scripted.batches[0].fileCount, 0);
@@ -3219,8 +3094,6 @@ test("planPnpmArgBatches splits the real desktop db tier only past the win32 bud
 	const win32 = planRealTier("apps/desktop", "db", { platform: "win32" });
 	const posix = planRealTier("apps/desktop", "db", { platform: "linux" });
 
-	// 2026-09-24 第三轮上游同步实测：apps/desktop db 有 125 个显式文件、整串约
-	// 7.4k 字符。先钉住「确实越过 win32 预算」，否则文件数缩水会让本测试静默失效。
 	assert.ok(
 		win32.selected.length >= 100,
 		"desktop db is the tier with one explicit path per selected file",
@@ -3246,7 +3119,6 @@ test("planPnpmArgBatches splits the real desktop db tier only past the win32 bud
 	const parts = win32.batches.map((batch) =>
 		batchArgParts(batch, win32.tierConfig),
 	);
-	// (a) 各批文件列表的并集与顺序等于原始选择：不重、不漏、顺序不变。
 	assert.deepEqual(parts.flatMap((part) => part.fileArgs), expected);
 	assert.equal(new Set(expected).size, expected.length);
 	assert.equal(new Set(parts.flatMap((part) => part.fileArgs)).size, expected.length);
@@ -3255,7 +3127,6 @@ test("planPnpmArgBatches splits the real desktop db tier only past the win32 bud
 		expected.length,
 	);
 
-	// (b) 每批都带全部 --exclude；(d) 共享前缀逐字节相同。
 	assert.ok(win32.tierConfig.exclude.length >= 1);
 	const suffix = win32.tierConfig.exclude.flatMap((pattern) => [
 		"--exclude",
@@ -3263,7 +3134,6 @@ test("planPnpmArgBatches splits the real desktop db tier only past the win32 bud
 	]);
 	const prefix = parts[0].prefix;
 	for (const [index, batch] of win32.batches.entries()) {
-		// (c) 每批都在 win32 预算内（本 tier 每个文件都远小于预算，不存在退化批）。
 		assert.ok(
 			batch.commandLength <= maxInlineCommandLength("win32"),
 			`batch ${index + 1} must fit the win32 budget`,
@@ -3272,7 +3142,6 @@ test("planPnpmArgBatches splits the real desktop db tier only past the win32 bud
 		assert.deepEqual(parts[index].prefix, prefix);
 		assert.deepEqual(parts[index].suffix, suffix);
 	}
-	// 贪心装填的紧致性：下一批的首个文件塞不进上一批。
 	for (let index = 1; index < win32.batches.length; index += 1) {
 		const nextFile = parts[index].fileArgs[0];
 		assert.ok(
@@ -3282,8 +3151,6 @@ test("planPnpmArgBatches splits the real desktop db tier only past the win32 bud
 		);
 	}
 
-	// 6000 是「pnpm 参数口径」：resolvePnpmInvocation 追加的 node + pnpm.cjs
-	// 前缀仍要落在 cmd.exe 的 8191 字符硬上限内。
 	const invocation = resolvePnpmInvocation(win32.batches[0].args, {
 		execPath: "C:/Program Files/nodejs/node.exe",
 		npmExecPath: "C:/Users/dev/AppData/Local/pnpm/pnpm.cjs",
@@ -3326,16 +3193,13 @@ test("planPnpmArgBatches packs an oversized file list into budget-sized batches"
 
 	const expected = batchFixtureRelativeFiles(24);
 	const parts = batches.map((batch) => batchArgParts(batch, BATCH_TIER));
-	// (a) 并集与顺序等于原始选择：不重、不漏、顺序不变。
 	assert.deepEqual(parts.flatMap((part) => part.fileArgs), expected);
 	assert.equal(new Set(parts.flatMap((part) => part.fileArgs)).size, expected.length);
 	assert.equal(
 		batches.reduce((total, batch) => total + batch.fileCount, 0),
 		selected.length,
 	);
-	// (d) 每批的共享前缀逐字节相同。
 	for (const part of parts) assert.deepEqual(part.prefix, parts[0].prefix);
-	// (b) 每批都带全部 --exclude，且位置不变。
 	assert.deepEqual(parts[0].suffix, [
 		"--exclude",
 		"**/*.integration.test.ts",
@@ -3344,13 +3208,11 @@ test("planPnpmArgBatches packs an oversized file list into budget-sized batches"
 	]);
 	for (const part of parts) assert.deepEqual(part.suffix, parts[0].suffix);
 	for (const [index, batch] of batches.entries()) {
-		// (c) 每批的 commandLength ≤ 注入阈值（本用例每批至少装得下一个文件）。
 		assert.ok(batch.commandLength <= limit, `batch ${index + 1} must fit ${limit}`);
 		assert.equal(batch.commandLength, commandLineLength(batch.args));
 		assert.ok(batch.fileCount > 0);
 		assert.equal(batch.fileCount, parts[index].fileArgs.length);
 	}
-	// 贪心装填的紧致性：下一批的首个文件塞不进上一批。
 	for (let index = 1; index < batches.length; index += 1) {
 		const nextFile = parts[index].fileArgs[0];
 		assert.ok(
@@ -3362,8 +3224,6 @@ test("planPnpmArgBatches packs an oversized file list into budget-sized batches"
 
 test("planPnpmArgBatches runs a file that cannot fit alone instead of dropping it", () => {
 	const selected = batchFixtureFiles(3);
-	// 空文件列表的长度就是共享前缀 + 全部 --exclude 的成本；把阈值设成它，
-	// 任何一个文件单独都超限（退化情形）。
 	const emptyLength = commandLineLength(
 		buildPnpmArgs(BATCH_ROOT, { cwd: BATCH_CWD }, BATCH_COMMAND, BATCH_TIER, []),
 	);
@@ -3377,8 +3237,6 @@ test("planPnpmArgBatches runs a file that cannot fit alone instead of dropping i
 		{ maxCommandLength: emptyLength },
 	);
 
-	// 显式断言退化行为：每个文件各占一批、都超预算、都仍然被跑（宁可大声失败
-	// 也不静默丢文件）。
 	assert.equal(batches.length, 3);
 	assert.deepEqual(
 		batches.map((batch) => batch.fileCount),
@@ -3395,8 +3253,6 @@ test("planPnpmArgBatches never splits a sharded or scripted tier", () => {
 	const selected = batchFixtureFiles(24);
 	const partial = { cwd: BATCH_CWD };
 
-	// `--shard=i/n` 自己就切分文件列表：逐批重复会跑到与请求不同的子集，
-	// 因此带 --shard 的 tier 即使超限也必须恰好 1 批。
 	const sharded = {
 		type: "packageBin",
 		bin: "vitest",
@@ -3424,7 +3280,6 @@ test("planPnpmArgBatches never splits a sharded or scripted tier", () => {
 	);
 	assert.equal(batches[0].args.includes("--shard=1/2"), true);
 
-	// undersized shard 的 `--passWithNoTests` 兼容标志不改变「不分块」。
 	const undersized = planPnpmArgBatches(
 		BATCH_ROOT,
 		partial,
@@ -3437,7 +3292,6 @@ test("planPnpmArgBatches never splits a sharded or scripted tier", () => {
 	assert.equal(undersized.length, 1);
 	assert.equal(undersized[0].args.includes("--passWithNoTests"), true);
 
-	// packageScript tier 没有逐文件列表，永远 1 批。
 	const scripted = { type: "packageScript", script: "test" };
 	const scriptedBatches = planPnpmArgBatches(
 		BATCH_ROOT,
@@ -3485,7 +3339,6 @@ test("planPnpmArgBatches batches the related-mode source list the same way", () 
 	assert.ok(batches.length > 1);
 
 	const parts = batches.map((batch) => batchArgParts(batch, BATCH_TIER));
-	// related 模式切分的是相关源码列表，而不是逐文件 include 的测试文件列表。
 	const relatedRelative = relatedFiles.map((file) =>
 		file.slice(`${BATCH_CWD}/`.length),
 	);
@@ -3496,7 +3349,6 @@ test("planPnpmArgBatches batches the related-mode source list the same way", () 
 		assert.deepEqual(parts[index].prefix, parts[0].prefix);
 		assert.deepEqual(parts[index].suffix, parts[0].suffix);
 	}
-	// `related --run` 与 `--passWithNoTests` 属于共享前缀，每批各出现一次。
 	assert.equal(parts[0].prefix.filter((arg) => arg === "related").length, 1);
 	assert.equal(parts[0].prefix.includes("--run"), true);
 	assert.equal(
@@ -3511,8 +3363,6 @@ test("planPnpmArgBatches batches the related-mode source list the same way", () 
 	);
 });
 
-// 足够多的显式路径，连 POSIX 预算（120k）都能越过：每个相对路径
-// `src/__tests__/batch-0000.test.ts` 加分隔符只花 33 字符。
 function oversizedBatchFixtureFiles() {
 	const count = Math.ceil((maxInlineCommandLength() * 2) / 32) + 4;
 	return batchFixtureFiles(count);
@@ -3545,7 +3395,6 @@ test("runPlannedTests keeps running batches after one fails and aggregates the t
 		runCommandImpl: async (command, args) => {
 			const ordinal = calls.length + 1;
 			calls.push({ command, args, ordinal });
-			// 第 2 批失败、第 1 批成功：失败批不能中断后面的批次。
 			return ordinal === 2
 				? { exitCode: 2, output: "FAIL expected 2 != 1\n" }
 				: { exitCode: 0, output: `PASS batch ${ordinal}\n` };
@@ -3562,11 +3411,9 @@ test("runPlannedTests keeps running batches after one fails and aggregates the t
 	);
 	assert.equal(result.length, 1);
 	assert.equal(result[0].chunks, planned.length);
-	// 任一失败 ⇒ tier 失败，分类沿用单批时的同一套规则。
 	assert.equal(result[0].exitCode, 2);
 	assert.equal(result[0].failure, "TEST_ASSERTION_FAILED");
 
-	// 聚合输出的每块都带 chunk i/n 表头与块长度，失败块可定位。
 	for (const [index, batch] of planned.entries()) {
 		const exit = index === 1 ? 2 : 0;
 		assert.ok(
@@ -3578,7 +3425,6 @@ test("runPlannedTests keeps running batches after one fails and aggregates the t
 		);
 	}
 
-	// reporter 在多批时逐块打印 CHUNK i/n（块间分隔 + 块长度）。
 	const log = writes.join("");
 	for (const [index, batch] of planned.entries()) {
 		assert.ok(
@@ -3591,7 +3437,6 @@ test("runPlannedTests keeps running batches after one fails and aggregates the t
 	}
 	assert.match(log, /FAIL TEST_ASSERTION_FAILED packages\/batch unit \(/);
 
-	// printSummary 在多批时打印 chunks: N。
 	const logs = [];
 	const originalLog = console.log;
 	console.log = (message) => logs.push(message);
@@ -3625,7 +3470,6 @@ test("runPlannedTests leaves a single batch output byte for byte", async () => {
 
 	assert.equal(result.length, 1);
 	assert.equal(result[0].chunks, 1);
-	// 单批时聚合 output 与命令原始 output 逐字节相同（含空白、制表符与行尾）。
 	assert.equal(result[0].output, rawOutput);
 	assert.equal(writes.join("").includes("CHUNK "), false);
 
@@ -3658,8 +3502,6 @@ test("CLI runs independently while another worktree budget is held, and waits wi
 		]) {
 			fs.copyFileSync(path.join(ROOT, "scripts", file), path.join(root, "scripts", file));
 		}
-		// Both the holder and the real CLI child must use the same dispersed test
-		// ports. The production dynamic-port range can be unavailable on Windows CI.
 		const lockPorts = {
 			lockPortStart: REAL_LOCK_TEST_PORT_START,
 			lockPortCount: REAL_LOCK_TEST_PORT_COUNT,
@@ -3790,9 +3632,6 @@ test("only selections that include Desktop need the Electron binary", () => {
 	assert.equal(selectionNeedsElectron([{ name: "sample", cwd: "packages/sample" }]), false);
 });
 
-// Unit: suites run inside an agent session failed on variables the agent shell carried (#880:
-// CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL; a remotely controlled Cindy task's CINDY_INPUT_HANDOFF_ROUTE),
-// though nothing in the code under test changed. Children inherit the runner's env.
 test("the runner drops agent-shell variables that change test results, and nothing else", () => {
 	const env = { NODE_ENV: "production", CINDY_INPUT_HANDOFF_ROUTE: "route-1", CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: "1", PATH: "/bin", CI: "true" };
 	assert.deepEqual(stripAgentEnvPollutants(env), ["NODE_ENV", "CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "CINDY_INPUT_HANDOFF_ROUTE"]);
@@ -3810,12 +3649,9 @@ test("createChildTestEnv strips CINDY_TEST_GATE_LOCK case-insensitively while pr
 		PATH: "/bin",
 		EXTRA_FLAG: "yes",
 	});
-	// Must not mutate the caller's baseEnv object.
 	assert.equal(baseEnv[TEST_GATE_LOCK_ENV], "1");
 });
 
-// Runner tier: protects CI unit retry defaults (--retry=3), local no-retry default,
-// XDT_VITEST_RETRY override / 0-disable / fail-fast invalid parsing, and non-unit isolation.
 test("resolveVitestRetryCount enables CI unit retries by default, supports XDT_VITEST_RETRY overrides, and rejects invalid values", () => {
 	assert.equal(DEFAULT_CI_VITEST_UNIT_RETRY, 3);
 	assert.equal(resolveVitestRetryCount({ tier: "unit", env: {} }), 0);
@@ -3842,9 +3678,6 @@ test("resolveVitestRetryCount enables CI unit retries by default, supports XDT_V
 	}
 });
 
-// Runner tier: protects buildPnpmArgs / vitestRetryArgs CLI assembly for CI unit runs,
-// including preserving Desktop FileTimingReporter when XDT_VITEST_FILE_TIMINGS is set,
-// GitHub Actions reporter parity, and non-duplication of explicit CLI flags.
 test("buildPnpmArgs attaches --retry and flaky reporter for CI unit Vitest runs without clobbering Desktop file timings", () => {
 	const root = path.resolve("repo-root");
 	const expectedReporter = `--reporter=${path.join(root, "scripts", "shared", "vitest-flaky-reporter.mjs")}`;
@@ -3852,12 +3685,10 @@ test("buildPnpmArgs attaches --retry and flaky reporter for CI unit Vitest runs 
 	const sampleWs = { cwd: "packages/sample" };
 	const desktopWs = { cwd: "apps/desktop" };
 
-	// Local non-CI unit run keeps default args unchanged (no retry, no extra reporters).
 	const localArgs = buildPnpmArgs(root, sampleWs, vitestCmd, {}, [], undefined, { tier: "unit", env: {} });
 	assert.equal(localArgs.some((arg) => arg.startsWith("--retry")), false);
 	assert.equal(localArgs.some((arg) => arg.startsWith("--reporter")), false);
 
-	// CI unit run appends --retry=3 and flaky reporter; GITHUB_ACTIONS keeps github-actions reporter.
 	const ciArgs = buildPnpmArgs(
 		root,
 		sampleWs,
@@ -3878,7 +3709,6 @@ test("buildPnpmArgs attaches --retry and flaky reporter for CI unit Vitest runs 
 		"src/a.test.ts",
 	]);
 
-	// Non-GHA CI omits github-actions reporter while keeping default + flaky reporter.
 	const nonGhaCiArgs = vitestRetryArgs({
 		root,
 		workspace: sampleWs,
@@ -3888,7 +3718,6 @@ test("buildPnpmArgs attaches --retry and flaky reporter for CI unit Vitest runs 
 	});
 	assert.deepEqual(nonGhaCiArgs, ["--retry=3", "--reporter=default", expectedReporter]);
 
-	// XDT_VITEST_RETRY=0 disables retry and flaky reporter even in CI.
 	assert.deepEqual(
 		vitestRetryArgs({
 			root,
@@ -3900,7 +3729,6 @@ test("buildPnpmArgs attaches --retry and flaky reporter for CI unit Vitest runs 
 		[],
 	);
 
-	// Desktop with XDT_VITEST_FILE_TIMINGS passes --retry but leaves reporters to vitest.config.ts.
 	assert.deepEqual(
 		vitestRetryArgs({
 			root,
@@ -3911,7 +3739,6 @@ test("buildPnpmArgs attaches --retry and flaky reporter for CI unit Vitest runs 
 		}),
 		["--retry=3"],
 	);
-	// Desktop without XDT_VITEST_FILE_TIMINGS still attaches CLI reporters.
 	assert.deepEqual(
 		vitestRetryArgs({
 			root,
@@ -3923,7 +3750,6 @@ test("buildPnpmArgs attaches --retry and flaky reporter for CI unit Vitest runs 
 		["--retry=3", "--reporter=default", expectedReporter],
 	);
 
-	// Explicit --retry / --reporter, non-unit tiers, and non-Vitest commands are not overwritten.
 	assert.deepEqual(
 		vitestRetryArgs({
 			root,
@@ -3949,7 +3775,6 @@ test("buildPnpmArgs attaches --retry and flaky reporter for CI unit Vitest runs 
 		[],
 	);
 
-	// Related mode places retry/reporter flags before --passWithNoTests and related file paths.
 	const relatedCiArgs = buildPnpmArgs(
 		root,
 		sampleWs,
@@ -3972,8 +3797,6 @@ test("buildPnpmArgs attaches --retry and flaky reporter for CI unit Vitest runs 
 	]);
 });
 
-// Runner tier: protects VitestFlakyReporter formatting and extractFlakyRetriedLines parsing
-// so only tests that failed and then passed on retry are surfaced cleanly.
 test("VitestFlakyReporter and extractFlakyRetriedLines surface only passed-after-retry tests", () => {
 	const workspaceRoot = path.resolve("workspace-root");
 	const testModulePath = path.join(workspaceRoot, "src", "feature", "race.test.ts");
@@ -4054,8 +3877,6 @@ test("VitestFlakyReporter and extractFlakyRetriedLines surface only passed-after
 	);
 });
 
-// Runner tier: verifies onCommandComplete surfaces retried flakes on exitCode=0 without
-// dumping normal passing output, and printSummary lists them while keeping PASS status.
 test("createWorkspaceRunReporter and runPlannedTests surface retried flakes on passing runs without failing", async () => {
 	let timestamp = 1_000;
 	const writes = [];
@@ -4125,9 +3946,6 @@ test("createWorkspaceRunReporter and runPlannedTests surface retried flakes on p
 	assert.ok(summaryOutput.includes(`  ${flakyLine}`));
 });
 
-// Runner tier: end-to-end Vitest 3.x verification that (1) a test failing on attempt 1 and passing
-// on retry #1 exits 0 and surfaces [flaky-retried] through createWorkspaceRunReporter, and (2)
-// Desktop CI with XDT_VITEST_FILE_TIMINGS keeps FileTimingReporter working alongside --retry=3.
 test("real Vitest retry run surfaces flaky test via VitestFlakyReporter and preserves Desktop FileTimingReporter", async () => {
 	const req = createRequire(import.meta.url);
 	const vitestEntry = req.resolve("vitest/vitest.mjs");
@@ -4195,7 +4013,6 @@ test("real Vitest retry run surfaces flaky test via VitestFlakyReporter and pres
 			`\n[packages/sample unit test flaky-retried (1)]\n${flakyLines[0]}\n`,
 		);
 
-		// Desktop with XDT_VITEST_FILE_TIMINGS must pass --retry=3 AND still write file timings JSON.
 		const timingsFile = path.join(tmpDir, "desktop-timings.json");
 		const file = "src/main/agent-island/__tests__/nativeContracts.test.ts";
 		const desktopWorkspace = {

@@ -7,8 +7,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { brandExecutableName } from '@cindy/maker-shared/brand-identity';
 import { CINDY_VERSION_PROTOCOL } from '../../../shared/cindyVersions';
-// These checkpoints include real filesystem I/O, not a one-second performance contract.
-// Use the existing platform test budget; vi.waitFor otherwise defaults to only 1000 ms.
 let ioTimeout: number;
 function waitForIo(assertion: () => unknown) {
   return vi.waitFor(assertion, { timeout: ioTimeout });
@@ -17,7 +15,6 @@ function waitForIo(assertion: () => unknown) {
 const h = vi.hoisted(() => ({
   profile: '',
   appPath: '',
-  // 身份名由 beforeEach 从身份正本注入(vi.hoisted 阶段还引用不到导入绑定)。
   name: '',
   packaged: false,
   makeEnabled: true,
@@ -89,7 +86,6 @@ beforeEach(async ({ task }) => {
   h.profile = path.join(root, 'profile');
   h.appPath = path.join(root, 'checkout', 'apps', 'desktop');
   Object.defineProperty(process, 'resourcesPath', { value: h.appPath, configurable: true });
-  // app 名来自身份正本:上游写死 'Cindy' 的 fixture 会在 Meka 身份下掩盖身份回归。
   h.name = brandExecutableName('global');
   h.packaged = false;
   h.makeEnabled = true;
@@ -140,7 +136,6 @@ beforeEach(async ({ task }) => {
   startup = await import('../versionStartup');
   original = {
     protocol: 1,
-    // 记录的 profile 镜像运行中的 app 名(身份正本派生),不是上游字面量。
     profile: { userData: h.profile, appName: h.name, region: 'global', passive: false },
     executable,
     appPath: h.appPath,
@@ -169,9 +164,6 @@ afterEach(async () => {
     await rm(root, {
       recursive: true,
       force: true,
-      // Windows may briefly retain a lock/reclaim entry while the async
-      // version-store cleanup has just completed. Match the production
-      // cleanup retry policy so test teardown does not race that release.
       maxRetries: 3,
       retryDelay: 100,
     });
@@ -179,7 +171,6 @@ afterEach(async () => {
 function saveOriginal() {
   store.writeVersionJson(path.join(store.versionsRoot(h.profile), 'original.json'), original);
 }
-/** A retained personal version whose recorded digests match its files unless `corrupt`. */
 async function savePersonalVersion(options: { corrupt?: boolean } = {}) {
   const id = randomUUID();
   const directory = store.versionDirectory(h.profile, id);
@@ -213,10 +204,6 @@ async function savePersonalVersion(options: { corrupt?: boolean } = {}) {
   });
   return { id, executable: path.join(directory, 'Cindy.exe') };
 }
-/**
- * Electron emits 'ready' from the first event-loop turn after the main script; anything the
- * dispatcher awaits that is real I/O lets that turn run before bootstrap-electron loads.
- */
 function armReadyOnNextTurn() {
   const fired = vi.fn(() => {
     h.ready = true;
@@ -364,29 +351,23 @@ describe('one original version type for Dev and installed Cindy', () => {
         '--cindy-version-launch=' + request.id,
       ];
     };
-    // (a) 当前 Meka 默认身份(正本派生,不写字面量)无 marker 也接受:它就是这个包的默认身份。
     argvFor(launchRequest({ profile: { ...original.profile, appName: current } }));
     startup.prepareCindyVersionStartup();
     expect(h.name).toBe(current);
-    // 正本派生的 dev 身份在被 marker 认领后接受(与 devKeychainName 的认领词表同源)。
     await writeFile(marker, currentDev + '\n');
     argvFor(launchRequest({ profile: { ...original.profile, appName: currentDev } }));
     startup.prepareCindyVersionStartup();
     expect(h.name).toBe(currentDev);
-    // (b) 上游 legacy 名只读兼容不回归:legacy dev 的 marker + profile 一致时仍接受。
     await writeFile(marker, 'CindyDev\n');
     argvFor(launchRequest({ profile: { ...original.profile, appName: 'CindyDev' } }));
     startup.prepareCindyVersionStartup();
     expect(h.name).toBe('CindyDev');
-    // legacy 默认名在无 marker 时按默认身份接受(上游 profile 的真实形态)。
     await rm(marker);
     argvFor(launchRequest({ profile: { ...original.profile, appName: 'Cindy' } }));
     startup.prepareCindyVersionStartup();
     expect(h.name).toBe('Cindy');
-    // 闭集:词表外的名字仍被拒绝 —— 没有放宽成「任何名字都接受」。
     argvFor(launchRequest({ profile: { ...original.profile, appName: 'CindyMekaImpostor' } }));
     expect(() => startup.prepareCindyVersionStartup()).toThrow();
-    // dev 身份没有 marker 认领时同样拒绝(与上游语义一致,不扩大未认领身份面)。
     argvFor(launchRequest({ profile: { ...original.profile, appName: currentDev } }));
     expect(() => startup.prepareCindyVersionStartup()).toThrow();
   });
@@ -540,10 +521,6 @@ describe('one original version type for Dev and installed Cindy', () => {
   });
 });
 
-// bootstrap-electron is loaded right after the dispatcher returns false and registers
-// privileged schemes plus the 'ready' listener at module top level. Any real I/O awaited on a
-// path that keeps this process running lets Electron become ready first (the 2026-09-20 Dev
-// startup failure with a recorded original.json).
 describe('startup dispatch stays ahead of Electron ready', () => {
   it.each([false, true])('ignores a compatible retained personal selection while Make is disabled (packaged=%s)', async packaged => {
     h.packaged = packaged;

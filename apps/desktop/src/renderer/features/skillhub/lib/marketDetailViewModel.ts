@@ -135,8 +135,6 @@ export function filterAvailableMarketItems<
     cardState: MarketCardState;
   },
 >(items: T[]): T[] {
-  // 「可获取」= 本地未装,不分作者。
-  // 我发的但本地没有(换机器 / 卸载后)也应入选,能重新下载。
   return items.filter((item) => item.cardState === 'not-installed');
 }
 

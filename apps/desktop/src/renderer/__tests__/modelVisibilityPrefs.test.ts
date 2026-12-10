@@ -1,30 +1,3 @@
-/**
- * modelVisibilityPrefs.test.ts
- * ---------------------------------------------------------------------------
- * 回归 state/modelVisibilityPrefs.ts 的核心约定:
- *   1. 新配置首次目录初始化；已初始化或既有配置不因目录默认改变
- *   1b. Meka 谱系一次性补种(2026-09-18 同步「用户裁决 A」后的最终口径):没有任何有效初始化
- *       清单的既有配置(含被新机制写成空清单的)**补种一次基线留痕** —— 写一次性标记、把
- *       「升级那一刻的目录基线」冻结进 `initialization.defaults`,并把整表重新镜像给 main。
- *       补种**不是可见性冻结**:可见性恒为「显式 override ?? 当前目录 defaultEnabled」
- *       (上游本轮语义,逐字等于 Meka 上一轮同步前的原生口径),所以存量 Meka 用户升级后
- *       看到的集合由目录原生满足,上一轮那起「选择器整张清空」的 P0 不会复现。
- *       依据:用户裁决 A(接纳上游语义);边界见
- *       docs/dev-rules/meka-whitelist-verification.md WL-10 与
- *       docs/dev-rules/configuration-and-overrides.md §2「Meka 谱系条款」。
- *   2. set override 覆盖目录默认(把默认开的关掉 / 把默认关的打开)
- *   3. set/get 往返 + owner-scoped localStorage 持久化(模拟 app 重启)
- *   4. 按 (agent, providerId, modelId) 分槽:同名模型在 cc / codex 互不覆盖
- *   5. setManyVisibility 批量(全部关 / 全部开)写显式 override
- *   6. 跨 agent 的一次用户操作原子落盘，失败不留下部分状态
- *   7. 同值写入短路(不抛)
- *   8. 旧全局 key 只由 Main 仲裁出的首个 owner 认领,新账号默认隔离
- *   9. schema 损坏 / 脏数据 → 不猜测开启未知模型
- *  10. main 镜像同步异步失败时不产生未处理 rejection
- *
- * 项目 vitest env=node,无 window。沿用 providerModelMemory.test.ts 的最小 localStorage stub。
- */
-
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   buildUserProvider, isModelVisible, unifiedModelEntries, type ProviderView,
@@ -52,8 +25,6 @@ class MemLocalStorage {
   }
 }
 
-// Model Chromium's Web Locks explicitly. The Node test runner may also expose
-// navigator.locks; that native implementation is not the renderer environment.
 class Locks {
   chains = new Map<string, Promise<unknown>>();
   request<T>(key: string, run: () => T | Promise<T>): Promise<T> {
@@ -76,7 +47,6 @@ class Locks {
 }
 
 let memStorage: MemLocalStorage;
-// 显式声明参数,便于按真实推给 main 的 (snapshot, policy) 做端到端断言。
 const syncModelVisibility = vi.fn(async (
   _ownerId: string | null,
   _generation: number,
@@ -398,7 +368,6 @@ describe('local profile visibility adoption', () => {
       eligibleForDefaults: false, defaults: {}, scopes: [],
       followCatalogKeys: ['pi:xd:off', 'pi:xd:on', 'pi:xd:manual'],
     }));
-    // A subsequent explicit target switch still outranks its earlier Restore defaults.
     memStorage.setItem(mapKey('owner-a'), JSON.stringify({ 'pi:xd:manual': false }));
     let prefs = await import('../state/modelVisibilityPrefs');
     if (interrupted) {
@@ -533,8 +502,6 @@ describe('model visibility across renderer windows', () => {
     auth: { method: 'apiKey' }, routing: {}, models: { [agent]: [model(agent, defaultEnabled)] },
   } as ProviderView);
 
-  // Shared queue models Chromium's cross-renderer Web Locks. Separate module instances
-  // share storage and the lock manager, but each retains its own owner/cache state.
   let locks: Locks;
   let handlers: Array<(event: StorageEvent) => void>;
 
@@ -742,20 +709,15 @@ async function loadModuleForOwner(
 describe('modelVisibilityPrefs store', () => {
   it('无 override:跟随目录默认值(缺省=开 / false=关 / true=开)', async () => {
     const { isModelEnabled } = await loadModuleForOwner();
-    // defaultEnabled 缺省 → 开
     expect(isModelEnabled('claude-code', 'xd', { id: 'claude-opus-4-8' })).toBe(true);
-    // defaultEnabled: true → 开
     expect(isModelEnabled('claude-code', 'xd', { id: 'a', defaultEnabled: true })).toBe(true);
-    // defaultEnabled: false → 默认关(目录把它标成默认隐藏)
     expect(isModelEnabled('claude-code', 'xd', { id: 'b', defaultEnabled: false })).toBe(false);
   });
 
   it('set override 覆盖目录默认:默认开的关掉、默认关的打开', async () => {
     const { isModelEnabled, setModelVisibility } = await loadModuleForOwner();
-    // 默认开 → 用户关
     await setModelVisibility('claude-code', 'xd', 'claude-opus-4-8', false);
     expect(isModelEnabled('claude-code', 'xd', { id: 'claude-opus-4-8' })).toBe(false);
-    // 默认关(defaultEnabled:false)→ 用户开
     await setModelVisibility('claude-code', 'xd', 'b', true);
     expect(isModelEnabled('claude-code', 'xd', { id: 'b', defaultEnabled: false })).toBe(true);
   });
@@ -773,8 +735,7 @@ describe('modelVisibilityPrefs store', () => {
   it('按 (agent, providerId, modelId) 分槽:同名 gpt-5.5 在 cc / codex 互不覆盖', async () => {
     const { isModelEnabled, setModelVisibility } = await loadModuleForOwner();
     await setModelVisibility('codex', 'xd', 'gpt-5.5', true);
-    await setModelVisibility('claude-code', 'xd', 'gpt-5.5', false); // cc 下关掉
-    // codex 已开启的配置不受影响
+    await setModelVisibility('claude-code', 'xd', 'gpt-5.5', false);
     expect(isModelEnabled('claude-code', 'xd', { id: 'gpt-5.5' })).toBe(false);
     expect(isModelEnabled('codex', 'xd', { id: 'gpt-5.5' })).toBe(true);
   });
@@ -795,7 +756,6 @@ describe('modelVisibilityPrefs store', () => {
       expect(isModelEnabled('claude-code', 'xd', { id })).toBe(false);
     }
     await setManyVisibility('claude-code', 'xd', ids, true);
-    // 即便 'b' 目录默认是关,「全部开启」也把它显式打开
     expect(isModelEnabled('claude-code', 'xd', { id: 'b', defaultEnabled: false })).toBe(true);
     expect(isModelEnabled('claude-code', 'xd', { id: 'claude-opus-4-8' })).toBe(true);
   });
@@ -859,7 +819,6 @@ describe('modelVisibilityPrefs store', () => {
     const { isModelEnabled, setModelVisibility } = await loadModuleForOwner();
     await setModelVisibility('claude-code', '', 'x', false);
     await setModelVisibility('claude-code', 'xd', '', false);
-    // 都没写进去 → 仍跟随默认(开)
     expect(isModelEnabled('claude-code', 'xd', { id: 'x' })).toBe(true);
   });
 
@@ -1121,13 +1080,13 @@ describe('modelVisibilityPrefs store', () => {
     memStorage.setItem(
       'xdt:modelVisibilityPrefs:v1',
       JSON.stringify({
-        'claude-code:xd:claude-opus-4-8': false, // 合法
-        'claude-code:xd:claude-sonnet-4-6': 'nope', // 非 boolean → 丢弃
-        'codex:xd:gpt-5.5': 1, // 非 boolean → 丢弃
+        'claude-code:xd:claude-opus-4-8': false,
+        'claude-code:xd:claude-sonnet-4-6': 'nope',
+        'codex:xd:gpt-5.5': 1,
       }),
     );
     const { isModelEnabled } = await loadModuleForOwner();
-    expect(isModelEnabled('claude-code', 'xd', { id: 'claude-opus-4-8' })).toBe(false); // 合法 override 生效
+    expect(isModelEnabled('claude-code', 'xd', { id: 'claude-opus-4-8' })).toBe(false);
     expect(isModelEnabled('claude-code', 'xd', { id: 'claude-sonnet-4-6' })).toBe(true);
     expect(isModelEnabled('codex', 'xd', { id: 'gpt-5.5' })).toBe(true);
   });
@@ -1234,13 +1193,7 @@ describe('compact model defaults upgrade', () => {
     expect(prefs.isModelEnabled('pi', 'xd', { id: 'gemini', defaultEnabled: true })).toBe(true);
   });
 
-  // 上游本轮把本条从「无清单 ⇒ 一律关闭」改写成「无开关 ⇒ 跟随目录 defaultEnabled」,
-  // 断言随之翻转(gemini 由 false 改 true)。Meka 侧原用例名 `does not initialize an existing
-  // owner even when its override map is empty` 保留其事实:harness 默认 profileOrigin 'new'
-  // 且 override 表非 null(不是补种命中面),所以既不补种也不写初始化清单 —— 与上游口径一致。
   it('follows catalog defaults when an existing owner has no switches', async () => {
-    // Main 还没把这份配置定性(harness 默认 profileOrigin 'new' 且 override 表非 null):
-    // 不补种、不初始化,与上游口径一致。
     memStorage.setItem(scopedKey, '{}');
     const prefs = await upgrade();
     expect(prefs.isModelEnabled('pi', 'xd', { id: 'gemini', defaultEnabled: true })).toBe(true);
@@ -1248,16 +1201,9 @@ describe('compact model defaults upgrade', () => {
   });
 
   it('seeds an upgrade baseline snapshot for a pre-merge Meka profile without freezing visibility', async () => {
-    // `existing` = Main 定性「数据库早于可见性初始化机制就存在」= Meka 老配置。
-    // 用户裁决 A(接纳上游语义)后补种的定位是**基线留痕**,不是可见性冻结:标记与
-    // `initialization.defaults` 落盘记录「升级那一刻看到的目录基线」,可见性本身恒为
-    // 「显式 override ?? 当前目录 defaultEnabled」。依据 WL-10 + 配置文档 §2「Meka 谱系条款」。
     ownerClaim.profileOrigin = 'existing';
     const prefs = await upgrade();
-    // 补种副作用 1:P0 修复的实质 —— 一次性标记落盘。
     expect(memStorage.getItem('xdt:modelVisibilityPrefs:v1.meka-upgrade-seed.v1.owner.owner-a')).toBe('1');
-    // 补种副作用 2:基线快照逐条写进 initialization.defaults,值 = 升级那一刻的目录默认值
-    // (即合并前的实际可见集合)。
     const baseline = Object.fromEntries(provider.agents.flatMap((agent) =>
       provider.models[agent]!.map((model) => [
         `${agent}:${provider.id}:${model.id}`, model.defaultEnabled !== false,
@@ -1266,15 +1212,12 @@ describe('compact model defaults upgrade', () => {
     expect(seeded).toMatchObject({ eligibleForDefaults: true });
     expect(seeded.scopes).toEqual(provider.agents.map((agent) => JSON.stringify([provider.id, agent])));
     expect(seeded.defaults).toEqual(baseline);
-    // 补种副作用 3:整表重新镜像给 main(不是只落盘)。
     expect(syncModelVisibility).toHaveBeenCalledWith('owner-a', 1, expect.anything(), expect.anything());
-    // 可见性:与目录逐条一致(存量 Meka 用户因此仍看得到合并前的集合)。
     for (const agent of provider.agents) {
       for (const model of provider.models[agent]!) {
         expect(prefs.isModelEnabled(agent, 'xd', model)).toBe(model.defaultEnabled !== false);
       }
     }
-    // 目录后来新增的模型跟随目录 defaultEnabled ⇒ 可见(不再被补种冻结;接纳上游的确定性后果)。
     await prefs.migrateModelVisibilityDefaults('owner-a', 1, [{
       ...provider,
       models: { ...provider.models, pi: [...provider.models.pi!, {
@@ -1282,15 +1225,12 @@ describe('compact model defaults upgrade', () => {
       }] },
     }]);
     expect(prefs.isModelEnabled('pi', 'xd', { id: 'brand-new', defaultEnabled: true })).toBe(true);
-    // 而冻结快照本身不再变化:brand-new 不写进 defaults(补种只记录升级那一刻的基线)。
     expect(JSON.parse(memStorage.getItem(markerKey)!).defaults).toEqual(baseline);
-    // 显式开关照旧最高优先并跨重启保留。
     await prefs.setModelVisibility('pi', 'xd', 'gemini', true);
     vi.resetModules();
     const restarted = await upgrade();
     expect(restarted.isModelEnabled('pi', 'xd', { id: 'gemini' })).toBe(true);
     expect(restarted.isModelEnabled('pi', 'xd', { id: 'fable-5', defaultEnabled: false })).toBe(false);
-    // 目录默认关的路线在补种后仍关闭:补种没有把目录默认关的模型打开。
     expect(restarted.isModelEnabled('pi', 'xd', { id: 'fable-5-1', defaultEnabled: false })).toBe(false);
   });
 
@@ -1309,25 +1249,16 @@ describe('compact model defaults upgrade', () => {
   });
 
   it('mirrors the seeded owner snapshot to main so IM /model is not left empty', async () => {
-    // 本轮同步用户裁决 A(接纳上游语义)后,IM `/model` 不为空**不再靠把补种出的 defaults
-    // 塞进镜像载荷**:`effectiveMap(map) => ({ ...map })` 只推 override 表,main 侧对未知
-    // 路线返回 `undefined` 从而跟随目录,靠的是 renderer 不请求 `fallback: false`。所以本条
-    // 既断言「补种确实重新镜像了」,也把 renderer 真正推出去的 (snapshot, policy) 喂进
-    // **真实 main 侧镜像模块**,端到端证明 IM 侧判定与应用内 `isModelEnabled` 逐条一致。
     ownerClaim.profileOrigin = 'existing';
     const prefs = await upgrade();
     expect(syncModelVisibility).toHaveBeenCalled();
     const [, , snapshot, policy] = syncModelVisibility.mock.calls[
       syncModelVisibility.mock.calls.length - 1]!;
-    // 镜像载荷是 override 表(补种不写 override),冻结的 defaults 不注入。
     expect(snapshot).toEqual({});
     expect(policy).toMatchObject({ followCatalogKeys: [] });
-    // 关键:不请求 fallback:false —— 请求了就会让 main 把未知路线判成关闭 ⇒ 选择器/`/model`
-    // 整张清空(上一轮 P0 的形态)。
     expect(policy).not.toHaveProperty('fallback');
     __resetModelVisibilityMirrorForTest();
     setModelVisibilityMirror(snapshot, policy);
-    // 目录默认开的路线在 main 侧拿到 `undefined` ⇒ 由共享 `isModelVisible` 回落目录。
     expect(getModelVisibilityOverride('pi', 'xd', 'gemini')).toBeUndefined();
     for (const agent of provider.agents) {
       for (const model of provider.models[agent]!) {
@@ -1335,33 +1266,22 @@ describe('compact model defaults upgrade', () => {
           .toBe(prefs.isModelEnabled(agent, 'xd', model));
       }
     }
-    // 目录后来新增的默认开模型同样不为空。
     expect(isModelVisible(getModelVisibilityOverride('pi', 'xd', 'brand-new'), true)).toBe(true);
     __resetModelVisibilityMirrorForTest();
   });
 
   it('keeps unknown profile provenance fail-closed (no seed, no fabricated eligibility)', async () => {
-    // profileOrigin 缺失 = 旧 Main / preload 不提供定性。失败关闭的实质是:不写补种标记、
-    // 不伪造资格位、不伪造基线快照 —— 本仓 Main 与 renderer 同版本发布,该分支实际不可达,
-    // 但仍必须与上游同口径(用户在裁决 A 中要求的正是这一点)。
     ownerClaim = { ...ownerClaim, profileOrigin: undefined };
     const prefs = await upgrade();
     expect(memStorage.getItem('xdt:modelVisibilityPrefs:v1.meka-upgrade-seed.v1.owner.owner-a')).toBeNull();
     expect(JSON.parse(memStorage.getItem(markerKey)!)).toMatchObject({
       eligibleForDefaults: false, defaults: {},
     });
-    // 可见性本身仍按上游语义跟随目录(defaultEnabled 缺省=开 / false=关),不是本仓新开的门。
     expect(prefs.isModelEnabled('pi', 'xd', { id: 'gemini', defaultEnabled: true })).toBe(true);
     expect(prefs.isModelEnabled('pi', 'xd', { id: 'fable-5', defaultEnabled: false })).toBe(false);
   });
 
   it('treats an existing empty initialization record as authoritative instead of re-seeding it', async () => {
-    // 合并后的版本已经跑过一遍时写下的空清单(eligibleForDefaults:false + 空 defaults +
-    // 已记录 scopes)。**本轮起不再补种**:2026-09-18 用户裁决 A 接纳上游语义后可见性恒为
-    // `override ?? 当前目录 defaultEnabled`,空清单不会把任何路线判成关闭,所以它不需要
-    // 「修复」;而上游本轮新增用例(外部修好损坏 initialization)要求既有记录为权威 ——
-    // 补种会把外部明确写下的 eligibleForDefaults:false 提升成 true,故补种只对
-    // 「从来没有写过初始化记录」的配置生效(见 modelVisibilityPrefs.ts 的 needsMekaSeed)。
     ownerClaim.profileOrigin = 'existing';
     const record = JSON.stringify({
       eligibleForDefaults: false,
@@ -1373,10 +1293,7 @@ describe('compact model defaults upgrade', () => {
     memStorage.setItem(scopedKey, JSON.stringify({ 'pi:xd:fable-5': true }));
     const prefs = await upgrade();
     expect(prefs.isModelEnabled('pi', 'xd', { id: 'gemini', defaultEnabled: true })).toBe(true);
-    // 显式 override 仍然最高优先:用户自己打开的冷门版本不会被覆盖掉。
     expect(prefs.isModelEnabled('pi', 'xd', { id: 'fable-5', defaultEnabled: false })).toBe(true);
-    // 资格位与冻结基线都不被改写:补种没有命中(followCatalogKeys 同样原样保留)。
-    // 既有 scope 不被清空;`scopes` 仍按上游口径追加本次观察到的目录,它与资格位无关。
     const after = JSON.parse(memStorage.getItem(markerKey)!);
     expect(after).toMatchObject({ eligibleForDefaults: false, defaults: {}, followCatalogKeys: [] });
     expect(after.scopes).toEqual(expect.arrayContaining([JSON.stringify(['xd', 'pi'])]));
@@ -1392,10 +1309,8 @@ describe('compact model defaults upgrade', () => {
       followCatalogKeys: ['pi:xd:gemini'],
     }));
     const prefs = await upgrade();
-    // 具名「恢复推荐」路线继续动态跟随目录默认值。
     expect(prefs.isModelEnabled('pi', 'xd', { id: 'gemini', defaultEnabled: true })).toBe(true);
     expect(prefs.isModelEnabled('pi', 'xd', { id: 'gemini', defaultEnabled: false })).toBe(false);
-    // 其余路线同样跟随目录(记录存在 ⇒ 不补种 ⇒ 没有冻结基线参与判定)。
     expect(prefs.isModelEnabled('pi', 'xd', { id: 'fable-5-1', defaultEnabled: true })).toBe(true);
     expect(prefs.isModelEnabled('pi', 'xd', { id: 'fable-5', defaultEnabled: false })).toBe(false);
     expect(memStorage.getItem('xdt:modelVisibilityPrefs:v1.meka-upgrade-seed.v1.owner.owner-a')).toBeNull();
@@ -1438,7 +1353,6 @@ describe('compact model defaults upgrade', () => {
     try {
       if (prefs) {
         await prefs.migrateModelVisibilityDefaults('owner-a', 1, [provider]);
-        // A user action during the failed baseline write still wins on recovery.
         expect(await prefs.setModelVisibility('pi', 'xd', 'gemini', false)).toBe(true);
       } else {
         await upgrade();

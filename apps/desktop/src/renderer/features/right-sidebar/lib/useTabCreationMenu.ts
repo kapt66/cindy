@@ -46,12 +46,11 @@ export interface TabCreationSelectionOptions {
 
 export interface TabCreationMenu {
   items: Array<TabKindMenuMeta & {
-    disabled: boolean; busy: boolean; group?: 'plugins'; alreadyOpen?: boolean; shortcut?: string;
+    navIconDataUrl?: string; navIconStaticDataUrl?: string; disabled: boolean; busy: boolean; group?: 'plugins'; alreadyOpen?: boolean; shortcut?: string;
   }>;
   select: (kind: TabKindId, options?: TabCreationSelectionOptions) => void;
 }
 
-/** Both entry surfaces share the registry, eligibility, pending state and open actions. */
 export function useTabCreationMenu({
   sessionId,
   subagentsAvailable,
@@ -146,11 +145,6 @@ export function useTabCreationMenu({
       }
       return;
     }
-    // 「远程工作区」是**全局页签**：打开/聚焦只有 `openRemoteWorkspaceAdminTab` 一个入口
-    // （标题栏按钮、管理页、这里的「+」菜单都走它）。这里只把「+」菜单独有的语义交给它：
-    // **落点 = 点 + 的那排标签栏所在的组**（在插件窗口那排点 +，就落在同一排）。组只由单入口
-    // 写一次，且它给出的 dock 展开判定也按这个最终组执行；调用方不得事后再 `setTabGroup`
-    // 覆盖 —— 那会让展开判定用旧组（左排点 + 却弹出右侧 dock）。
     if (isRemoteWorkspaceAdminKind(kind)) {
       const existed = findRemoteWorkspaceAdminTab() !== null;
       openRemoteWorkspaceAdminTab({
@@ -159,7 +153,6 @@ export function useTabCreationMenu({
         ...(options?.groupId ? { targetGroup: options.groupId } : {}),
       });
       const adminTab = findRemoteWorkspaceAdminTab();
-      // 激活位已由单入口设置；这里只把「此前是否已打开」交给宿主（弹出窗口据此聚焦）。
       if (adminTab) options?.onGlobalTabSelected?.(adminTab.id, existed);
       return;
     }
@@ -180,7 +173,6 @@ export function useTabCreationMenu({
     onSelect(kind);
   };
 
-  // Keep unavailable future entries last on both surfaces.
   return {
     items: [
       ...items.filter((item) => item.enabled),
@@ -190,6 +182,8 @@ export function useTabCreationMenu({
         labelText: entry.title,
         descriptionKey: 'rightSidebar.tabs.menu.pluginsLabel',
         icon: entry.icon,
+        navIconDataUrl: entry.ghost.navIconDataUrl,
+        navIconStaticDataUrl: entry.ghost.navIconStaticDataUrl,
         order: 0,
         enabled: true,
         disabled: false,

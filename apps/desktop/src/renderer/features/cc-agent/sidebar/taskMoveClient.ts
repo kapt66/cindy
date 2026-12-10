@@ -6,12 +6,11 @@ import type {
   TaskMoveBinding,
 } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
+import { isDeviceLinkDirectoryStopped } from '@/features/device-link/deviceLinkDirectoryGuard';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { isMekaAssistantSession } from '../../../../shared/mekaAssistantSession';
 
-/** Last choice of "continue automatically when it arrives"; on unless the user turned it off. */
 const AUTO_CONTINUE_KEY = 'cindy.taskMove.autoContinue';
-/** Failed or kept-here moves the user dismissed, by the move's target task id. */
 const DISMISSED_KEY = 'cindy.taskMove.dismissed';
 const MAX_DISMISSED = 50;
 
@@ -26,7 +25,6 @@ export function writeTaskMoveAutoContinue(value: boolean): void {
   try {
     window.localStorage.setItem(AUTO_CONTINUE_KEY, String(value));
   } catch {
-    /* A preference only; the dialog still uses the current choice. */
   }
 }
 
@@ -46,7 +44,6 @@ export function dismissTaskMove(targetSessionId: string): void {
     const next = [...readDismissed().filter((id) => id !== targetSessionId), targetSessionId];
     window.localStorage.setItem(DISMISSED_KEY, JSON.stringify(next.slice(-MAX_DISMISSED)));
   } catch {
-    /* Shown again next time; nothing else depends on it. */
   }
 }
 
@@ -56,7 +53,6 @@ export const formatTaskMoveBytes = (value: number) => {
   return `${(Math.max(0, value) / 1024).toFixed(1)} KB`;
 };
 
-/** An automation by its name, the goal, a link…; with why it stays, when it usually goes along. */
 export function taskMoveBindingLabel(t: TFunction, binding: TaskMoveBinding): string {
   const label =
     binding.kind === 'schedule' && binding.name
@@ -74,10 +70,8 @@ export const taskMoveErrorCode = (error: unknown): string =>
   /\bMIGRATION_[A-Z_]+\b/.exec(error instanceof Error ? error.message : String(error))?.[0] ??
   'MIGRATION_FAILED';
 
-/** A move was started, retried or cancelled here; `detail` is the task id. */
 export const TASK_MOVE_CHANGED_EVENT = 'cindy:task-move-changed';
 
-/** Every move request goes to the computer the task is on. */
 export async function requestTaskMove(
   session: Pick<Session, 'deviceLinkDeviceId'>,
   command: TaskMigrationRequest,
@@ -86,18 +80,17 @@ export async function requestTaskMove(
     session.deviceLinkDeviceId ?? null,
     command,
   );
-  // A move waiting for the running turn has no pushed state yet; let a shown banner read it now.
   if (command.action === 'start' || command.action === 'retry' || command.action === 'cancel')
     window.dispatchEvent(new CustomEvent(TASK_MOVE_CHANGED_EVENT, { detail: command.sessionId }));
   return view;
 }
 
-/** Opens the task where it continues now: this computer, or another one through remote control. */
 export async function openMovedTask(
   navigate: NavigateFunction,
   deviceId: string,
   sessionId: string,
 ): Promise<void> {
+  if (await isDeviceLinkDirectoryStopped()) throw new Error('MIGRATION_TARGET_NOT_READY');
   const { devices } = await window.electronAPI.deviceLink.listDevices();
   const device = devices.find((entry) => entry.deviceId === deviceId);
   if (!device?.isSelf) {
@@ -114,7 +107,6 @@ export async function openMovedTask(
   navigate('/cc-agent/' + encodeURIComponent(sessionId));
 }
 
-/** Tasks that can continue on another computer, as far as the row tells (the host decides). */
 export function canContinueElsewhere(session: Session): boolean {
   return (
     ['desktop', 'shared'].includes(session.source ?? 'desktop') &&

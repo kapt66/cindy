@@ -1,11 +1,3 @@
-/**
- * Cindy <-> MCPRouter plugin capability contract.
- *
- * This module contains only the logical route declaration rules. The Host owns
- * transport and authentication; MCPRouter owns the route registry. Plugins may
- * only send routes declared in their manifest.
- */
-
 export const MCPR_CAPABILITY_CONTRACT_VERSION = 1 as const;
 
 export const MCPR_ROUTE_PATTERN_RE = /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*(?:\.\*)?$/;

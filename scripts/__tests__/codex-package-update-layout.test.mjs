@@ -168,7 +168,6 @@ test('standalone Codex CLI install keeps the committed pin when live release ass
   const pinFile = new URL('../../tools/codex/latest.json', import.meta.url);
   const committed = fs.readFileSync(pinFile, 'utf8');
   const pin = JSON.parse(committed);
-  // The gate installs linux-x64; a wrong record for it or for a platform the gate never runs must both fail.
   for (const changedPlatform of ['linux-x64', 'linux-arm64']) {
     const downloads = [];
     t.mock.method(globalThis, 'fetch', async (url) => {
@@ -211,11 +210,6 @@ test('Codex package updater treats locked promotion targets as failures', () => 
   }
   assert.equal(isTargetLockError(Object.assign(new Error('missing'), { code: 'ENOENT' })), false);
 });
-
-// ── GitHub API 限流不得阻断已 pin 的安装（2026-09-16 canary 第二次失败）──────────
-// 未认证 api.github.com 只有 60 次/小时，runner 与开发机共用出口 IP；配额耗尽后取元数据
-// 直接 403，codex-package 装不上、发布被阻断。降级只放弃"与上游元数据交叉比对"，
-// "下载物必须等于 pin 的 sha256"这条硬门禁必须保留。
 
 test('resolveCodexPackageInstallMeta: 上游限流 → 用真实 pin 的直链与 sha256（不再阻断发布）', async () => {
   const platform = WINDOWS_PLATFORM;
@@ -262,7 +256,6 @@ test('resolveCodexPackageInstallMeta: 上游正常时仍走 API 并做 pin 交�
 test('resolveCodexPackageInstallMeta: 上游元数据与 pin 不一致（或 pin 失效）仍然 fail closed', async () => {
   const platform = WINDOWS_PLATFORM;
   const pin = JSON.parse(fs.readFileSync(new URL('../../tools/codex-package/latest.json', import.meta.url), 'utf8'));
-  // digest 漂移：API 可用但内容与 pin 不符 → 必须报错，不能降级
   await assert.rejects(
     resolveCodexPackageInstallMeta({
       version: pin.version,
@@ -277,7 +270,6 @@ test('resolveCodexPackageInstallMeta: 上游元数据与 pin 不一致（或 pin
     }),
     /digest does not match pin/,
   );
-  // 404：pin 指向的 release 不存在 → 不得当作限流降级
   await assert.rejects(
     resolveCodexPackageInstallMeta({
       version: pin.version,
@@ -289,11 +281,6 @@ test('resolveCodexPackageInstallMeta: 上游元数据与 pin 不一致（或 pin
     /HTTP 404/,
   );
 });
-
-// ── 目录落位（replaceDirectory）───────────────────────────────────────────────
-// 回归：Windows 上刚写入的 .exe 被安全扫描/预读短暂占用时，rename 含它的目录返回 EPERM，
-// 曾让 Windows canary 发布失败并被误报成"应用在运行"。以下固定住重试、回滚与
-// "落位成功后旧备份删不掉不算失败"这三条语义。
 
 function makeStagingDir(root, marker) {
   const stagingDir = path.join(root, 'win32-x64.staging-1-1');
@@ -353,7 +340,7 @@ test('replaceDirectory: retries a transient lock on the placement rename', (t) =
   replaceDirectory(stagingDir, destinationDir, { renameSync, sleep: (ms) => slept.push(ms) });
 
   assert.equal(placementAttempts, 3);
-  assert.deepEqual(slept, [250, 500]); // PLACEMENT 退避预算的前两档
+  assert.deepEqual(slept, [250, 500]);
   assert.equal(fs.readFileSync(path.join(destinationDir, 'bin', 'codex.exe'), 'utf8'), 'new');
 });
 
@@ -375,10 +362,8 @@ test('replaceDirectory: a permanently locked destination keeps the current runti
     },
   );
 
-  // 旧 runtime 必须原样可用：这是"应用正在运行"时唯一可接受的结果。
   assert.equal(fs.readFileSync(path.join(destinationDir, 'bin', 'codex.exe'), 'utf8'), 'old');
   assert.deepEqual(leftoverEntries(root), []);
-  // 备份改名（SWAP 预算）先失败，不会再走到落位改名。
   assert.deepEqual(slept, [250, 750]);
 });
 
@@ -392,7 +377,6 @@ test('replaceDirectory: rolls back to the previous runtime when placement keeps 
 
   const slept = [];
   const renameSync = (source, destination) => {
-    // staging（刚写入的 .exe 被扫描占用）改名持续失败；旧目录改名正常。
     if (source === stagingDir) throw Object.assign(new Error('EPERM: locked'), { code: 'EPERM' });
     fs.renameSync(source, destination);
   };
@@ -403,7 +387,7 @@ test('replaceDirectory: rolls back to the previous runtime when placement keeps 
 
   assert.equal(fs.readFileSync(path.join(destinationDir, 'bin', 'codex.exe'), 'utf8'), 'old');
   assert.deepEqual(leftoverEntries(root), []);
-  assert.deepEqual(slept, [250, 500, 1000, 2000, 4000]); // PLACEMENT 预算用满后回滚
+  assert.deepEqual(slept, [250, 500, 1000, 2000, 4000]);
 });
 
 test('replaceDirectory: an undeletable backup does not turn a successful placement into a failure', (t) => {

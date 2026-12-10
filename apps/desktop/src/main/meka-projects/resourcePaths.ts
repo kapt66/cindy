@@ -8,12 +8,6 @@ export interface MekaResourceEnvironment {
   resourcesPath: string;
 }
 
-/**
- * Resolve the single bundled Meka resource root.
- *
- * Packaged builds always read process.resourcesPath/meka. Development reads
- * <appPath>/resources/meka, which is the same tree before Electron Forge copies it.
- */
 export function resolveMekaResourcesRoot(environment: MekaResourceEnvironment): string {
   const resourcesRoot = environment.appIsPackaged
     ? environment.resourcesPath

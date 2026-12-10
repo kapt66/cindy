@@ -1,12 +1,3 @@
-// cc-mgr bundle 的**按版本交付**（L2）生产端：对象路径、pin 解析、不可覆盖上传、
-// 产物自证探针，以及 `ccMgr` 段对老 manifest 的兼容性。
-//
-// 为什么这块要有测试：cc-mgr 的版本闸门是**精确字符串相等**，而这次事故（2026-09-28
-// `[INVALID_BUNDLE_VERSION] client bundle 0.0.10 does not match server bundle 0.0.9`）
-// 的根因就是两端各自手写版本、没有自动化比对。发布端一旦发出「源码常量新、字节旧」的
-// 对象，分叉就从 CDN 开始了 —— 所以这里既锁形状，也锁「产物必须自报 pin」这条纪律。
-//
-// node 内置 test runner：`node --test scripts/__tests__/cc-mgr-cdn-release.test.mjs`
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -26,10 +17,6 @@ import { sha256Hex } from '../../tools/shared/verify-sha256.mjs';
 const PLATFORM_KEY = 'linux-x64';
 const BUNDLE_BYTES = Buffer.from('// fixture cc-mgr bundle\nexport const x = 1;\n');
 
-/**
- * 临时目录 + 可靠清理。**必须 await run**：早先只写 `return run(root)` 时，async 回调返回
- * 的是 promise，`finally` 会在它 resolve 之前就删掉目录，于是用例以 ENOENT 假红。
- */
 async function withTempDir(run) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-cc-mgr-release-'));
   try {
@@ -82,7 +69,6 @@ function agentAssets() {
 
 test('cc-mgr 的对象路径是平台无关的，且拒绝非法版本号', () => {
   assert.equal(ccMgrBundleObjectPath('0.0.10'), 'cc-mgr/0.0.10/cc-mgr.mjs');
-  // 平台无关：路径里**不得**出现 platformKey（与 claude/codex 的 gz 资产相反）。
   assert.ok(!ccMgrBundleObjectPath('0.0.10').includes(PLATFORM_KEY));
   assert.throws(() => ccMgrBundleObjectPath('nightly'), /非法 cc-mgr managerVersion/);
   assert.throws(() => ccMgrBundleObjectPath('../etc/passwd'), /非法 cc-mgr managerVersion/);
@@ -122,7 +108,6 @@ test('产物探针：自报版本与 pin 一致才放行，不一致必须失败
       { managerVersion: '0.0.10', protocolVersion: 5 },
     );
 
-    // 「源码常量新、产物旧」正是本轮事故的入口：必须在这里失败。
     const stale = path.join(root, 'stale.mjs');
     fs.writeFileSync(
       stale,
@@ -219,7 +204,6 @@ test('manifest：带 ccMgr 时写入该段，且 schemaVersion 仍为 1（消费
   const manifest = buildAgentRuntimeManifest(PLATFORM_KEY, agentAssets(), ccMgr);
   assert.equal(manifest.schemaVersion, 1);
   assert.deepEqual(manifest.ccMgr, ccMgr);
-  // 深拷贝：调用方后续改动 manifest 不得回头改到发布脚本手里的资产对象。
   manifest.ccMgr.size = 1;
   assert.equal(ccMgr.size, BUNDLE_BYTES.length);
 });

@@ -24,9 +24,6 @@ let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), 'tag-migration-'));
   mkdirSync(path.join(dir, 'drizzle'));
-  // Meka 号（上游 0110..0112 按 D4「冻结已发布号、上游顺移追加」重编号到这里）。
-  // seq 取自文件名前 4 位，所以下面的 schema_version / migration_history 断言与这三个
-  // 文件名是同一件事：再重编号时必须一起改，不能只改文件名。
   for (const file of [
     '0113_abandoned_scarlet_witch.sql',
     '0114_messy_newton_destine.sql',
@@ -40,8 +37,6 @@ beforeEach(() => {
   configureMigrationRuntime({ drizzleDir: path.join(dir, 'drizzle'), isPackaged: true });
   db = createBetterSqliteDatabase(':memory:');
   db.exec(
-    // 109 是有意的：migrate.ts 用 `currentVersion < 110` 决定是否在同一事务里
-    // 初始化 tag preset。改成 112 之类会让 test 1 的 seed 失败路径不再被触发。
     "CREATE TABLE sessions(id TEXT PRIMARY KEY); CREATE TABLE migration_meta(key TEXT PRIMARY KEY,value TEXT); INSERT INTO migration_meta VALUES('schema_version','109');",
   );
   db.exec(
@@ -53,7 +48,6 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 it('rolls back schema and catalog if first preset initialization fails, then retries', async () => {
-  // Fail during preset insertion, after every pending migration has executed.
   const prepare = db.prepare.bind(db);
   const spy = vi.spyOn(db, 'prepare').mockImplementation((sql: string) => {
     if (sql === 'INSERT INTO task_tags(id,name,color,favorite_order,sort_order) VALUES(?,?,?,?,?)')
@@ -92,8 +86,6 @@ it('rolls back schema and catalog if first preset initialization fails, then ret
 it('preserves an existing tag catalog when upgrading from the tag schema', async () => {
   runMigrationReplay(db, { drizzleDir: path.join(dir, 'drizzle'), currentVersion: 109 });
   db.exec(
-    // 114 = 三件套里的第二条，等价于重编号前的 111：模拟只剩 backfill(0115) 待执行的库，
-    // 用来验证既有自定义目录不会被重新 seed 覆盖。
     "UPDATE migration_meta SET value='114' WHERE key='schema_version'; UPDATE task_tags SET name='Custom',revision=2 WHERE id='default:red';",
   );
   await runMigrations(db, path.join(dir, 'test.db'));

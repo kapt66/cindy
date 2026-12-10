@@ -23,9 +23,9 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 async function resolveMekaGitReviewSession(sessionId: string) {
   const [row] = await getDbClient().drizzle.select({
     projectId: sessions.mekaProjectId, roleId: sessions.mekaRoleId, status: sessions.status,
-    remoteHostId: sessions.remoteHostId, agentDeviceId: sessions.agentDeviceId, workingDir: sessions.workingDir,
+    remoteHostId: sessions.remoteHostId, workingDir: sessions.workingDir,
   }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-  if (!row?.projectId || !row.roleId || row.status !== 'active' || !row.workingDir || row.remoteHostId || row.agentDeviceId) return null;
+  if (!row?.projectId || !row.roleId || row.status !== 'active' || !row.workingDir || row.remoteHostId) return null;
   const project = await getMekaProjectById(row.projectId);
   const projectKey = project?.jiraProjectKey?.trim().toUpperCase();
   return project?.path && !project.configUnavailable && projectKey ? { projectKey, projectId: row.projectId } : null;

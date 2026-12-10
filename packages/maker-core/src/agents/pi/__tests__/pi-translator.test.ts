@@ -1,8 +1,3 @@
-/**
- * pi translator 单测 —— 纯函数,验证事件映射正确性(不 spawn pi / 不连网关)。
- * 重点:compaction 边界事件、turn 级 usage 累计与 done 上报、reset 时机。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { verifyPiResponsesCompletion } from '../responses-completion.js';
@@ -39,7 +34,6 @@ const noopLogger: Logger = {
 
 function makeQueue(): { queue: AsyncQueue<AgentEvent>; events: AgentEvent[] } {
   const events: AgentEvent[] = [];
-  // translatePiEvent 只调 queue.push;其余 AsyncQueue 接口在此不需要。
   const queue = { push: (e: AgentEvent) => { events.push(e); }, end: () => {} } as unknown as AsyncQueue<AgentEvent>;
   return { queue, events };
 }
@@ -47,8 +41,6 @@ function makeQueue(): { queue: AsyncQueue<AgentEvent>; events: AgentEvent[] } {
 const ev = (e: Record<string, unknown>): PiRpcEvent => e as unknown as PiRpcEvent;
 
 describe('pi translator', () => {
-  // Unit: the actual projected terminal is the one Desktop observes. Attaching
-  // proof to the earlier, unprojected event lost recovery even on a valid reply.
   it.each([true, false])('only exposes proof on the usable projected terminal (aborted: %s)', aborted => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -67,8 +59,6 @@ describe('pi translator', () => {
     disposePiTranslateContext(ctx);
   });
 
-  // #8887: prior retry tests omitted the second native agent_start. Each
-  // completed request must be observable before settlement (unit, no I/O).
   it.each(['success', 'exhausted', 'stop'] as const)('accounts before settlement and preserves retry usage (%s)', outcome => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -85,8 +75,6 @@ describe('pi translator', () => {
     translatePiEvent(request(20), queue, ctx);
     if (outcome === 'stop') markPiHostAbortRequested(ctx);
     translatePiEvent(ev({ type: 'auto_retry_end', success: outcome === 'success', finalError: 'quota exceeded' }), queue, ctx);
-    // #10277: exhausted retry must release admission without a native settled
-    // frame; successful retry still waits for the remaining automatic work.
     expect(ctx.isStreaming).toBe(outcome === 'success');
     expect(ctx.turnSettled).toBe(outcome !== 'success');
     expect(events.filter(e => e.type === 'done')).toHaveLength(outcome === 'success' ? 0 : 1);
@@ -145,7 +133,6 @@ describe('pi translator', () => {
       queue,
       ctx,
     );
-    // #11339: a user extension named subagent is not a Cindy durable run.
     translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 'native-1', toolName: 'subagent', args: {} }), queue, ctx);
     translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 'native-1', result: 'native result' }), queue, ctx);
     expect(events.find(event => event.type === 'tool_use' && (event.data as { toolUseId?: string }).toolUseId === 'sa-1')?.data)
@@ -514,7 +501,6 @@ describe('pi translator', () => {
     expect(events.filter((event) => event.type === 'text')).toEqual([]);
   });
 
-  // #9836: exercise the native assistant envelope and settlement, not a fabricated terminal event.
   it('preserves provider 403 on the settled terminal error without leaking credentials', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -656,7 +642,6 @@ describe('pi translator', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
-    // Earlier tool round must contribute to billing but not the final-request warning.
     translatePiEvent(ev({ type: 'message_end', message: {
       role: 'assistant', stopReason: 'toolUse', content: [],
       usage: { input: 10, output: 100, reasoning: 50 },
@@ -679,7 +664,6 @@ describe('pi translator', () => {
     } else {
       expect(ctx.turnUsageSegments.at(-1)).toHaveProperty('reasoningTokens', reasoning);
     }
-    // Next turn must not reuse either the warning or the reasoning subtotal.
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
     expect(ctx.turnReasoning).toBeUndefined();
     expect(ctx.finalAssistantUsage).toBeUndefined();
@@ -882,7 +866,6 @@ describe('pi translator', () => {
     ]);
   });
 
-  // Unit: the SDK's 401 envelope needs to survive translation for group failover.
   it('preserves the HTTP 401 from the OpenAI SDK error at terminal settlement', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -1108,7 +1091,7 @@ describe('pi translator', () => {
 
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
     markPiHostAbortRequested(ctx);
-    markPiHostTurnStartPending(ctx); // A new Host prompt, not a native retry.
+    markPiHostTurnStartPending(ctx);
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
     translatePiEvent(
       ev({
@@ -1160,7 +1143,6 @@ describe('pi translator', () => {
       result: '',
       status: 'cancelled',
     });
-    // 已有可见正文的取消不是"空回合":不得附 silentStop,行为保持原样。
     expect(events.find((event) => event.type === 'done')?.data).not.toHaveProperty('silentStop');
   });
 
@@ -1169,9 +1151,6 @@ describe('pi translator', () => {
     const { queue, events } = makeQueue();
 
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
-    // 事故形态:整轮只有 thinking(且被截在句子中间),Pi 自己 abort,没有 errorMessage。
-    // 此前它落成 outcome='cancelled' + silentStop=false:既无终态 error,也不触发宿主自愈,
-    // 用户看到的是一个"什么都没发生"的 turn。
     translatePiEvent(
       ev({
         type: 'message_end',
@@ -1192,8 +1171,6 @@ describe('pi translator', () => {
     expect(events.find((event) => event.type === 'done')?.data).toMatchObject({
       result: '',
       status: 'cancelled',
-      // 自愈入口:host 的 silentStopAutoResume 守卫据此补发「继续」;额度耗尽时由 host
-      // 合成 `silent-stop-exhausted` 终态 error(reason 已在 renderer 白名单内)。
       silentStop: true,
     });
     disposePiTranslateContext(ctx);
@@ -1233,9 +1210,6 @@ describe('pi translator', () => {
     const { queue, events } = makeQueue();
 
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
-    // 用户自己点了 Stop(或 45 分钟 stall watchdog 走了同一条 abort 通道):同样是
-    // "cancelled + 无正文",但这是用户/宿主自己的动作,不是静默失败 —— 必须保持原样,
-    // 不补发「继续」(watchdog 另有 turn_no_event_timeout 终态与其自己的续跑通道)。
     markPiHostAbortRequested(ctx);
     translatePiEvent(
       ev({
@@ -1264,11 +1238,6 @@ describe('pi translator', () => {
     const { queue, events } = makeQueue();
 
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
-    // 流式中点 Stop:先登记 abort 请求,再发 abort RPC。RPC 被拒/抛错时
-    // agents/pi/index.ts 会调用 rollbackPiHostAbortRequest——这是刻意的回退(旧标记不能
-    // 吞掉后续真实断流),但回退后若只看 abort 标记,这次"用户按过 Stop、Pi 仍回了一条
-    // 无 errorMessage 的 aborted 空消息"就会落成 cancelled + silentStop,被宿主补发
-    // 「继续」,把用户明确停掉的 turn 重新跑起来。seen 锁存必须活过这次回退。
     const hostAbortToken = markPiHostAbortRequested(ctx);
     rollbackPiHostAbortRequest(ctx, hostAbortToken);
     translatePiEvent(
@@ -1297,15 +1266,10 @@ describe('pi translator', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
-    // Stop 抢在 agent_start 之前:markPiHostAbortRequested 记的是 `turnGeneration + 1`,
-    // agent_start 前滚一代后正好等于新代际,所以这次停止仍然覆盖即将开始的这个 turn。
     markPiHostTurnStartPending(ctx);
     const hostAbortToken = markPiHostAbortRequested(ctx);
     rollbackPiHostAbortRequest(ctx, hostAbortToken);
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
-    // 不再断言 isCurrentTurnHostStopSeen(ctx):该 helper 已不是 export(F5),而它在这里也
-    // 只是"锁存仍然生效"的同义反复 —— 承重的是下面 done 上没有 silentStop(cancelled 分支
-    // 若拿不到锁存,这个空 cancelled 会被附上 silentStop 而变红)。
     translatePiEvent(
       ev({
         type: 'message_end',
@@ -1330,15 +1294,6 @@ describe('pi translator', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
-    // 回归形态(本批次引入):
-    //   agent_start → 流式中登记 Host Stop → abort RPC 失败/抛错 →
-    //   agents/pi/index.ts 调 rollbackPiHostAbortRequest 回滚 abort 标记 →
-    //   Pi 仍以正常的 stopReason:'stop' 空 assistant 消息收尾 → agent_settled
-    // 此刻 outcome='completed' 且 hostAbortRequested=false,但 seen 锁存仍在(它刻意不随
-    // abort 回滚清除,见 hostStopSeenGeneration)。锁存若对整个谓词生效,这个"上游正常收尾
-    // 却一个字都没有"的空回合就既没有 silentStop、也没有终态 error,用户侧零输出 ——
-    // 而这正是 pre-batch 的 outcome==='completed' 分支覆盖的形态。
-    // 锁存的唯一用途是"不要自动重跑用户明确停掉的 turn",该关切只存在于 cancelled 分支。
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
     const hostAbortToken = markPiHostAbortRequested(ctx);
     rollbackPiHostAbortRequest(ctx, hostAbortToken);
@@ -1360,8 +1315,6 @@ describe('pi translator', () => {
 
     const done = events.find((event) => event.type === 'done');
     expect(done?.data).toMatchObject({ result: '', status: 'completed' });
-    // 用户必须拿到可见结果:宿主据此补发「继续」。只断言"某个字段是 undefined"挡不住
-    // 零输出回归,这里直接钉 silentStop。
     expect(done?.data).toMatchObject({ silentStop: true });
     disposePiTranslateContext(ctx);
   });
@@ -1370,11 +1323,6 @@ describe('pi translator', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
-    // markPiHostTurnStartPending → markPiHostAbortRequested(锁存 = 本代际 + 1)→
-    // rollbackPiHostTurnStart(prompt 被拒:那一代从未存在)。
-    // 锁存必须跟着回退。否则下一个真实 prompt 恰好落在被拒代际(= G+1)时,锁存会匹配一个
-    // 用户从没停过的 turn,把这个 turn 的合法空 cancelled(上游断流)静默掉 —— 那正是
-    // silent-stop 自愈要覆盖的形态。
     const rejectedPrompt = markPiHostTurnStartPending(ctx);
     markPiHostAbortRequested(ctx);
     rollbackPiHostTurnStart(ctx, rejectedPrompt);
@@ -1397,9 +1345,6 @@ describe('pi translator', () => {
 
     const done = events.find((event) => event.type === 'done');
     expect(done?.data).toMatchObject({ result: '', status: 'cancelled' });
-    // 承重断言:删掉 rollbackPiHostTurnStart 里的锁存清理时,这条会变 undefined。
-    // 不能改断言 isCurrentTurnHostStopSeen(ctx) === false —— 该 helper 已不再是 export
-    // (F5),而且"锁存没清时旧值 1 ≠ 新代际 2"也会让布尔是 false,布尔本身证明不了清理发生过。
     expect(done?.data).toMatchObject({ silentStop: true });
     expect(events.filter((event) => event.type === 'error')).toHaveLength(0);
     disposePiTranslateContext(ctx);
@@ -1409,9 +1354,6 @@ describe('pi translator', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
-    // F2 的另一半:被拒 prompt 回滚后的下一个空 completed turn 仍必须可见。
-    // 这条单独抓不到锁存泄漏(completed 分支按 F1 的收敛不再看锁存),它钉的是 completed
-    // 空回合的可见性;锁存清理由上面那条空 cancelled 用例承重。
     const rejectedPrompt = markPiHostTurnStartPending(ctx);
     markPiHostAbortRequested(ctx);
     rollbackPiHostTurnStart(ctx, rejectedPrompt);
@@ -1441,7 +1383,6 @@ describe('pi translator', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
-    // 第 1 代:用户 Stop(abort RPC 回滚),空 cancelled → 不续跑。
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
     const hostAbortToken = markPiHostAbortRequested(ctx);
     rollbackPiHostAbortRequest(ctx, hostAbortToken);
@@ -1459,12 +1400,7 @@ describe('pi translator', () => {
     );
     translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
 
-    // 第 2 代:用户没点任何东西,Pi 自己断流 → 锁存必须已经随代际前滚失效,
-    // silent-stop 自愈照常生效(否则一次 Stop 会永久关掉后续自愈)。
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
-    // 这里故意不再探 isCurrentTurnHostStopSeen(ctx):该 helper 已不再是 export(F5),
-    // 而且布尔断言本身不承重 —— 锁存没被前滚清理时旧值 1 ≠ 新代际 2,布尔同样是 false。
-    // 承重的是下面 dones[1] 的 silentStop:true。
     translatePiEvent(
       ev({
         type: 'message_end',
@@ -1504,7 +1440,6 @@ describe('pi translator', () => {
       queue,
       ctx,
     );
-    // Pi closes an aborted request with an all-zero usage message (Stop mid-turn).
     translatePiEvent(
       ev({
         type: 'message_end',
@@ -1572,7 +1507,6 @@ describe('pi translator', () => {
     });
   });
 
-  // #10948, unit: replay the terminal sequences from Pi's Responses endpoint.
   it.each([
     ['1302: 并发超限，请稍后重试', 'agent_settled', 'upstream-overload'],
     ['1302: 并发超限，请稍后重试', 'auto_retry_end', undefined],
@@ -1922,7 +1856,6 @@ describe('pi translator', () => {
   it('#1933 review:manual compaction 事件闭环 —— 收口 running 并把新 contextTokens 送回 renderer', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
-    // compaction_start 先把 running 置 true(与 pi 事件流一致)。
     translatePiEvent(ev({ type: 'compaction_start' }), queue, ctx);
     const startStatus = events.find(
       (e) => e.type === 'status' && (e.data as { isRunning?: boolean }).isRunning === true,
@@ -1935,8 +1868,6 @@ describe('pi translator', () => {
       queue,
       ctx,
     );
-    // 闭环:manual compaction_end 必须补发 status(isRunning=false, Done),
-    // 携带压缩后的 contextTokens —— 否则 renderer 圆环永久卡 running、token 不刷新。
     const endStatus = events.find(
       (e) => e.type === 'status' && (e.data as { isRunning?: boolean }).isRunning === false,
     );
@@ -1948,8 +1879,6 @@ describe('pi translator', () => {
   });
 
   it('records Pi compaction_end result.usage for both idle manual and mid-turn auto compaction', () => {
-    // Manual idle compaction: standalone background pi/request_usage receipt without
-    // leaking into the next foreground turn or overwriting post-compact contextTokens.
     const manualCtx = createPiTranslateContext(noopLogger, { model: 'claude-sonnet-4-6' });
     const manualOut = makeQueue();
     translatePiEvent(ev({ type: 'compaction_start' }), manualOut.queue, manualCtx);
@@ -2015,8 +1944,6 @@ describe('pi translator', () => {
       }),
     ]);
 
-    // Mid-turn auto compaction: included in active turn receipts and done.data.usage
-    // while keeping contextTokens at estimatedTokensAfter.
     const autoCtx = createPiTranslateContext(noopLogger, { model: 'claude-sonnet-4-6' });
     const autoOut = makeQueue();
     translatePiEvent(ev({ type: 'agent_start' }), autoOut.queue, autoCtx);
@@ -2116,7 +2043,6 @@ describe('pi translator', () => {
     expect(boundary?.turnScope).toBe('background');
     expect(ctx.contextTokens).toBe(50_000);
     expect(boundary?.data).not.toHaveProperty('postTokens');
-    // PR #14194 (unit): only the standalone receipt owns the delayed usage.
     expect(events.filter((e) => e.type === 'account_usage')).toMatchObject([{
       turnScope: 'background',
       data: {
@@ -2161,19 +2087,17 @@ describe('pi translator', () => {
 
   it('#1933 review:auto compaction 在活跃 turn 内不补发 status(false)(不得误收口 turn)', () => {
     const ctx = createPiTranslateContext(noopLogger);
-    ctx.isStreaming = true; // auto compaction 发生在活跃 turn 内
+    ctx.isStreaming = true;
     const { queue, events } = makeQueue();
     translatePiEvent(
       ev({ type: 'compaction_end', reason: 'threshold', result: { tokensBefore: 150000, estimatedTokensAfter: 32000 } }),
       queue,
       ctx,
     );
-    // #10198: publish the lower watermark immediately without settling the turn.
     expect(events.filter((e) => e.type === 'status')).toEqual([
       expect.objectContaining({ data: expect.objectContaining({ isRunning: true, contextTokens: 32000 }) }),
     ]);
     expect(events.some((e) => e.type === 'compact_boundary')).toBe(true);
-    // 即便 manual 压缩期间用户已开始新 turn(isStreaming),也不收口。
     const ctx2 = createPiTranslateContext(noopLogger);
     ctx2.isStreaming = true;
     const { queue: q2, events: ev2 } = makeQueue();
@@ -2187,8 +2111,6 @@ describe('pi translator', () => {
     ]);
   });
 
-  // #10198 (unit): existing compaction tests only checked the translator's memory.
-  // A running task must receive the new snapshot before its next tool or terminal.
   it('publishes successful mid-turn compaction without interrupting subsequent tools', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -2291,14 +2213,11 @@ describe('pi translator', () => {
     ]);
     expect(usage.durationMs).toBeGreaterThanOrEqual(1_200);
     expect(usage.turnDurationMs).toBeGreaterThanOrEqual(0);
-    // 快照累计 input+output。
     expect(usageSnapshotOf(ctx).tokenUsage).toBe(120);
     expect(usageSnapshotOf(ctx).outputTokens).toBe(20);
     expect(usageSnapshotOf(ctx).generationReliable).toBe(true);
     expect(usageSnapshotOf(ctx).generationDurationMs).toBe(1_200);
     expect(usageSnapshotOf(ctx).generationActive).toBe(false);
-    // done.data.result 带上最终回复文本 —— register.ts 的 will-assistant-message 出口钩子
-    // 与 Orca worker 终态 finalText 都读它,不带上就对 Pi 静默跳过(codex review P1)。
     expect((done!.data as { result?: unknown }).result).toBe('hi');
     expect(events).toContainEqual(expect.objectContaining({
       type: 'status',
@@ -2417,13 +2336,10 @@ describe('pi translator', () => {
     }
   });
 
-  // 三个 harness 共用同一份 turn-start 短语池。pi 这条接线要保证文案粘住整轮
-  // (流式恢复推送读 lastRunningStatus), 并在轮次被明确拒收时收回状态条。
   it('sticks the turn-start text as the running status until a rejected dispatch retracts it', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
     try {
-      // 上一轮已经跑完, ctx 里留着上一轮的用量; turn-start 状态不能把它透出去。
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }],
         stopReason: 'stop', usage: { input: 10, output: 5, cacheRead: 100 } } }), queue, ctx);
@@ -2441,7 +2357,6 @@ describe('pi translator', () => {
         type: 'status',
         data: { status: 'Done', isRunning: false },
       });
-      // 收回后任何一次恢复推送都必须回到 pi 的默认文案, 不能复活已作废的短语。
       expect(ctx.lastRunningStatus).toBe(PI_DEFAULT_RUNNING_STATUS);
     } finally {
       disposePiTranslateContext(ctx);
@@ -2501,14 +2416,12 @@ describe('pi translator', () => {
     const { queue } = makeQueue();
     try {
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
-      // Pi starts the prompt and each tool result as messages too.
       translatePiEvent(ev({ type: 'message_start', message: { role: 'user', content: 'hi' } }), queue, ctx);
       translatePiEvent(ev({ type: 'message_start', message: { role: 'toolResult', content: [] } }), queue, ctx);
       expect(ctx.pendingPriceVariants).toHaveLength(0);
       translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', content: [] } }), queue, ctx);
       expect(ctx.pendingPriceVariants).toHaveLength(1);
     } finally {
-      // The assistant start arms the generation heartbeat.
       disposePiTranslateContext(ctx);
     }
   });
@@ -2536,7 +2449,6 @@ describe('pi translator', () => {
       translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
       const usage = (events.find((e) => e.type === 'done')!.data as { usage: Record<string, unknown> }).usage;
       expect(usage).not.toHaveProperty('durationMs');
-      // The suspended wall clock would dilute the live speed too: the host withdraws it.
       const lastStatus = events.filter((e) => e.type === 'status').at(-1)?.data as Record<string, unknown>;
       expect(lastStatus).toMatchObject({ generationReliable: false });
       expect(lastStatus).not.toHaveProperty('tokenSpeed');
@@ -2576,7 +2488,6 @@ describe('pi translator', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
-    // 文本 → 纯 tool_call(无文本)→ 最终文本:result 应取最后一条有文本的回复。
     translatePiEvent(
       ev({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'thinking…' }], usage: { input: 10, output: 2 } } }),
       queue,
@@ -2597,7 +2508,6 @@ describe('pi translator', () => {
     expect(done!.data).toMatchObject({ result: 'final answer', status: 'completed' });
     expect(done!.data).not.toHaveProperty('silentStop');
 
-    // 新 turn:result 归零,不带上一 turn 的回复。
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
     expect(ctx.finalAssistantText).toBe('');
     const events2 = makeQueue();
@@ -2614,7 +2524,6 @@ describe('pi translator', () => {
     ['queued', false, true],
     ['unknown', true, true],
   ])('settles a worker send with wake kind %s and ok=%s', (wakeKind, ok, expectedSilentStop) => {
-    // #13114, unit: a confirmed dispatch followed by an empty reply must not wake the Lead.
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
     const tool = { toolCallId: 'dispatch', toolName: 'cindy_mcp_call_tool' };
@@ -2652,7 +2561,6 @@ describe('pi translator', () => {
     translatePiEvent(ev({ type: 'message_end', message: {
       role: 'assistant', stopReason: 'stop', content, usage: { input: 20, output: 0 },
     } }), queue, ctx);
-    // Native agent_end alone must not terminate a run that may still recover.
     translatePiEvent(ev({ type: 'agent_end' }), queue, ctx);
     expect(events.filter((event) => event.type === 'done')).toHaveLength(0);
     translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
@@ -2660,7 +2568,6 @@ describe('pi translator', () => {
       result: '', status: 'completed', silentStop: true,
       usage: { inputTokens: 30, outputTokens: 2 },
     });
-    // Preserve the already-delivered progress and tool events; only the terminal latch changes.
     expect(events.filter((event) => event.type === 'text').some((event) =>
       (event.data as { text?: string }).text === 'I will inspect the files.')).toBe(true);
     expect(events.filter((event) => event.type === 'tool_use')).toHaveLength(1);
@@ -2680,7 +2587,7 @@ describe('pi translator', () => {
     translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
     expect(ctx.turnInput).toBe(50);
 
-    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx); // 新 turn 重置
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
     expect(ctx.turnInput).toBe(0);
     expect(ctx.turnOutput).toBe(0);
     expect(ctx.turnCacheRead).toBe(0);
@@ -2958,8 +2865,6 @@ describe('pi translator', () => {
       });
 
     it('folds subagent usage into the turn totals and done.data.usage', () => {
-      // 子代理是独立 pi 进程,它的请求不经过父进程的 usage 流。不显式并进来,done.data.usage
-      // 与 register.ts 持久化的 session token/cost 会漏掉全部委派花费(review)。
       const ctx = createPiTranslateContext(noopLogger);
       const { queue, events } = makeQueue();
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
@@ -2975,7 +2880,6 @@ describe('pi translator', () => {
       expect(ctx.turnCacheWrite).toBe(2);
       expect(ctx.turnTokens).toBe(120);
       expect(ctx.costUsd).toBeCloseTo(0.01, 10);
-      // 卡片帧照旧发出(用量记账是附加行为,不替代卡片)。
       expect(events.some((e) => e.type === 'agent_task_update')).toBe(true);
 
       translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
@@ -3015,8 +2919,6 @@ describe('pi translator', () => {
     });
 
     it('only counts the increment — progress frames report cumulative totals', () => {
-      // 进度帧报累计值(丢一帧不该让那段用量永久消失),所以父侧必须按 taskId 作差。
-      // 直接累加会让同一批 token 被反复计入,一次多帧的委派就能把 turn 用量翻好几倍。
       const ctx = createPiTranslateContext(noopLogger);
       const { queue } = makeQueue();
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
@@ -3120,9 +3022,7 @@ describe('pi translator', () => {
 
       translatePiEvent(progressEvent('sa-1', { input: 100, output: 10, cost: 0.01 }), queue, ctx);
       translatePiEvent(progressEvent('sa-2', { input: 200, output: 30, cost: 0.02 }), queue, ctx);
-      // 回退的累计值(理论上不该出现)不得产生负增量。
       translatePiEvent(progressEvent('sa-2', { input: 5, output: 1, cost: 0 }), queue, ctx);
-      // An old frame followed by the latest snapshot must not bill its delta again.
       translatePiEvent(progressEvent('sa-2', { input: 200, output: 30, cost: 0.02 }), queue, ctx);
 
       expect(ctx.turnInput).toBe(300);
@@ -3149,8 +3049,6 @@ describe('pi translator', () => {
     );
 
     it('does not pollute contextTokens with the subagent context', () => {
-      // contextTokens = "最后一次 API 调用占了多少上下文"。子代理有自己独立的上下文窗口,
-      // 混进来会让父会话的上下文占用条虚高。
       const ctx = createPiTranslateContext(noopLogger);
       const { queue } = makeQueue();
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
@@ -3170,8 +3068,6 @@ describe('pi translator', () => {
     });
 
     it('resets the delegated cumulative bookkeeping at the turn boundary', () => {
-      // 新 turn 的累计值不该跟上一 turn 作差(否则新 turn 的委派用量被吃掉);
-      // 也避免长会话里 taskId 条目无界堆积。
       const ctx = createPiTranslateContext(noopLogger);
       const { queue } = makeQueue();
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
@@ -3227,7 +3123,6 @@ describe('pi translator live token speed', () => {
       const live = speedOf(events.filter((e) => e.type === 'status').at(-1));
       expect(live).toMatchObject({ streaming: true, tokens: 6, elapsedMs: 500 });
 
-      // A bash call: count generated arguments, exclude execution time.
       update({ type: 'toolcall_start', contentIndex: 1, toolCall: { name: 'bash' } }, 1_600);
       update({ type: 'toolcall_delta', contentIndex: 1, delta: '{"command":"ls -la"}', toolCall: { name: 'bash' } }, 1_700);
       update({ type: 'toolcall_end', contentIndex: 1, toolCall: { name: 'bash' } }, 2_000);
@@ -3242,7 +3137,6 @@ describe('pi translator live token speed', () => {
       } }), queue, ctx);
       translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
       const final = speedOf(events.filter((e) => e.type === 'status').at(-1));
-      // 11.5s wall clock minus the 10s tool pause; estimate replaced by the real 30 tokens.
       expect(final).toMatchObject({ streaming: false, tokens: 30, elapsedMs: 1_500, average: 20, rate: 20 });
     } finally {
       vi.useRealTimers();
@@ -3264,7 +3158,6 @@ describe('pi translator live token speed', () => {
       update({ type: 'text_delta', contentIndex: 0, delta: 'one two three four five' }, 1_500);
       vi.setSystemTime(1_500);
       translatePiEvent(ev({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, errorMessage: 'HTTP status 529: overloaded' }), queue, ctx);
-      // 10s backoff, then the retried request streams again.
       update({ type: 'text_start', contentIndex: 0 }, 11_500);
       update({ type: 'text_delta', contentIndex: 0, delta: 'six seven eight nine ten' }, 12_000);
       vi.setSystemTime(12_000);
@@ -3302,8 +3195,6 @@ describe('pi translator live token speed', () => {
     }
   });
 
-  // Also: the finished turn keeps the parent's speed chart. Child output makes the usage
-  // counters incomparable and clears their timing, which used to drop the chart as well.
   it('keeps delegated subagent output out of the parent generation meter', () => {
     vi.useFakeTimers();
     try {
@@ -3318,7 +3209,6 @@ describe('pi translator live token speed', () => {
         type: 'text_delta', contentIndex: 0, delta: 'one two three four five six',
       } }), queue, ctx);
 
-      // A subagent runs during the tool window and reports its own output.
       vi.setSystemTime(2_000);
       translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: {
         type: 'toolcall_end', toolCall: { name: 'cindy_subagent' },
@@ -3331,18 +3221,14 @@ describe('pi translator live token speed', () => {
       }), queue, ctx);
       vi.setSystemTime(12_000);
       expect(ctx.turnOutput).toBe(900);
-      // The child ran inside the tool pause: its tokens do not join the meter, and
-      // the 10s tool window is still excluded from the parent's generation time.
       expect(ctx.tokenSpeed.snapshot()).toMatchObject({ tokens: 6, elapsedMs: 1_000 });
 
-      // The parent's own message_end calibrates the meter to its own output only.
       vi.setSystemTime(12_500);
       translatePiEvent(ev({ type: 'message_end', message: {
         role: 'assistant', content: [{ type: 'text', text: 'one two three four five six' }],
         stopReason: 'stop', usage: { input: 10, output: 4 },
       } }), queue, ctx);
       expect(ctx.turnOutput).toBe(904);
-      // Downwards calibration: the parent billed 4 output tokens, not the 6 estimated.
       expect(ctx.tokenSpeed.snapshot()).toMatchObject({ tokens: 4 });
       translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
       expect(ctx.tokenSpeed.snapshot()?.tokens).toBe(4);
@@ -3355,8 +3241,6 @@ describe('pi translator live token speed', () => {
     }
   });
 
-  // Recorded Pi sessions with Grok: the streamed thinking was a third of the real
-  // reasoning, so a reply in flight showed 45% of its output. Unit tier through translatePiEvent.
   it('counts streamed thinking for what the last reply showed it to stand for', () => {
     vi.useFakeTimers();
     try {
@@ -3376,13 +3260,11 @@ describe('pi translator live token speed', () => {
       };
       send({ type: 'agent_start' }, 1_000);
       think(1_000);
-      // 100 estimated tokens of thinking so far, as streamed.
       expect(ctx.tokenSpeed.snapshot()).toMatchObject({ tokens: 100 });
       send({ type: 'message_end', message: {
         role: 'assistant', content: [], stopReason: 'toolUse', usage: { input: 10, output: 400, reasoning: 400 },
       } }, 2_000);
       expect(ctx.tokenSpeed.snapshot()).toMatchObject({ tokens: 400 });
-      // The same stream now counts for more than it shows: it stood for four times as much.
       think(5_000);
       expect(ctx.tokenSpeed.snapshot()!.tokens).toBeGreaterThan(400 + 150);
       disposePiTranslateContext(ctx);
@@ -3391,8 +3273,6 @@ describe('pi translator live token speed', () => {
     }
   });
 
-  // The clock used to start when the request was sent, so the wait for the first byte read
-  // as slow generation; starting at the first byte must not turn hidden reasoning into speed.
   it('times a reply from its first byte and gives reasoning that never streamed the wait it took', () => {
     vi.useFakeTimers();
     try {
@@ -3406,7 +3286,6 @@ describe('pi translator live token speed', () => {
         type: 'text_delta', contentIndex: 0, delta: 'w '.repeat(words),
       } }, at);
       send({ type: 'agent_start' }, 1_000);
-      // 5s until the first byte, then 200 tokens over 2s.
       send({ type: 'message_start', message: { role: 'assistant', timestamp: 1_000 } }, 1_000);
       send({ type: 'message_update', assistantMessageEvent: { type: 'text_start', contentIndex: 0 } }, 6_000);
       text(100, 7_000);
@@ -3415,7 +3294,6 @@ describe('pi translator live token speed', () => {
         role: 'assistant', content: [], stopReason: 'toolUse', timestamp: 1_000, usage: { input: 10, output: 200 },
       } }, 8_000);
       expect(ctx.tokenSpeed.snapshot()).toMatchObject({ tokens: 200, elapsedMs: 2_000, average: 100 });
-      // 20s of reasoning that streams nothing, then 200 visible tokens over 2s.
       send({ type: 'message_start', message: { role: 'assistant', timestamp: 10_000 } }, 10_000);
       send({ type: 'message_update', assistantMessageEvent: { type: 'text_start', contentIndex: 0 } }, 30_000);
       text(100, 31_000);
@@ -3424,7 +3302,6 @@ describe('pi translator live token speed', () => {
         role: 'assistant', content: [], stopReason: 'stop', timestamp: 10_000,
         usage: { input: 10, output: 2_200, reasoning: 2_000 },
       } }, 32_000);
-      // 2 400 tokens over 2s + 20s + 2s, not the 2 200 tokens over the 2s that streamed.
       expect(ctx.tokenSpeed.snapshot()).toMatchObject({ tokens: 2_400, elapsedMs: 24_000, average: 100 });
       disposePiTranslateContext(ctx);
     } finally {
@@ -3432,8 +3309,6 @@ describe('pi translator live token speed', () => {
     }
   });
 
-  // Greptile review of PR 9597: a reply that streamed and then reported zero output left its
-  // estimate in the turn's total, and in the next try's calibration.
   it('drops the streamed estimate when message_end explicitly reports zero output', () => {
     vi.useFakeTimers();
     try {
@@ -3475,8 +3350,6 @@ describe('pi translator live token speed', () => {
       } }), queue, ctx);
       expect(ctx.tokenSpeed.snapshot()!.tokens).toBe(6);
 
-      // An error/billed-nothing response carries no usage: the estimate must survive
-      // instead of being erased by a turnMainOutput of 0.
       vi.setSystemTime(2_000);
       translatePiEvent(ev({ type: 'message_end', message: {
         role: 'assistant', content: [{ type: 'text', text: 'one two three four five six' }],
@@ -3484,7 +3357,6 @@ describe('pi translator live token speed', () => {
       } }), queue, ctx);
       expect(ctx.tokenSpeed.snapshot()).toMatchObject({ tokens: 6, streaming: false });
 
-      // A usage object without a numeric output is not a report either.
       vi.setSystemTime(2_500);
       translatePiEvent(ev({ type: 'message_end', message: {
         role: 'assistant', content: [{ type: 'text', text: 'one two three four five six' }],
@@ -3507,7 +3379,6 @@ describe('pi translator live token speed', () => {
         translatePiEvent(ev({ type: 'message_update', assistantMessageEvent }), queue, ctx);
       };
 
-      // First call reports its own usage (output 4), calibrating the meter to 4.
       vi.setSystemTime(1_000);
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
@@ -3522,8 +3393,6 @@ describe('pi translator live token speed', () => {
       expect(ctx.tokenSpeed.snapshot()).toMatchObject({ tokens: 4 });
       expect(ctx.turnMainOutputUsageComplete).toBe(true);
 
-      // A tool runs, then the second call streams 6 more tokens but ends with an
-      // error and no usage: only the estimate accounts for them.
       vi.setSystemTime(3_000);
       translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 'bash-1', toolName: 'bash', args: { command: 'ls' } }), queue, ctx);
       vi.setSystemTime(8_000);
@@ -3540,12 +3409,10 @@ describe('pi translator live token speed', () => {
       expect(ctx.turnMainOutputUsageComplete).toBe(false);
       expect(ctx.tokenSpeed.snapshot()).toMatchObject({ tokens: 10, streaming: false });
 
-      // Settlement must not overwrite the estimate with the incomplete total (4).
       vi.setSystemTime(9_500);
       translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
       const settled = ctx.tokenSpeed.snapshot()!;
       expect(settled.tokens).toBe(10);
-      // The paused window (2s→8s) stays out of generation time: 1s + 1s of generation.
       expect(settled.elapsedMs).toBe(2_000);
       expect(settled.average).toBe(5);
       disposePiTranslateContext(ctx);
@@ -3564,7 +3431,6 @@ describe('pi translator live token speed', () => {
         translatePiEvent(ev({ type: 'message_update', assistantMessageEvent }), queue, ctx);
       };
 
-      // First call reports output 4: the meter calibrates down from the 6 estimated.
       vi.setSystemTime(1_000);
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
@@ -3579,8 +3445,6 @@ describe('pi translator live token speed', () => {
       expect(ctx.unreportedEstimatedOutput).toBe(0);
       expect(ctx.tokenSpeed.snapshot()).toMatchObject({ tokens: 4 });
 
-      // Second call streams 6 tokens but reports no usage at all: its estimate is
-      // parked as real generation the provider did not bill.
       vi.setSystemTime(3_000);
       translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 'bash-1', toolName: 'bash', args: { command: 'ls' } }), queue, ctx);
       vi.setSystemTime(8_000);
@@ -3598,9 +3462,6 @@ describe('pi translator live token speed', () => {
       expect(ctx.unreportedEstimatedOutput).toBe(6);
       expect(ctx.tokenSpeed.snapshot()).toMatchObject({ tokens: 10, streaming: false });
 
-      // Third attempt succeeds and reports output 8. The calibration is the whole
-      // turn (4 reported + 6 estimated + 8 reported = 18), not 4 + 8 = 12: the
-      // usage-less call's tokens must not be overwritten by the retry.
       vi.setSystemTime(9_500);
       translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
       update({ type: 'text_start', contentIndex: 0 }, 9_500);
@@ -3614,17 +3475,12 @@ describe('pi translator live token speed', () => {
       expect(ctx.unreportedEstimatedOutput).toBe(6);
       expect(ctx.tokenSpeed.snapshot()).toMatchObject({ tokens: 18, streaming: false });
 
-      // Settlement keeps the same 18 instead of falling back to 12.
       vi.setSystemTime(10_500);
       translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
       const settled = ctx.tokenSpeed.snapshot()!;
       expect(settled.tokens).toBe(18);
-      // Generation time excludes the tool window and inter-message gaps: 1s, 1s and 0.5s of generation.
       expect(settled.elapsedMs).toBe(2_500);
-      // 18 tokens over 2.5s of generation.
       expect(settled.average).toBeCloseTo(18_000 / 2_500, 6);
-      // The middle request had no report and the following retry lasted only 500 ms.
-      // Combining them would produce a spurious calibrated average.
       expect(settled.measurement?.average).toBeNull();
       expect(settled.rate).toBe(settled.average);
       disposePiTranslateContext(ctx);
@@ -3646,13 +3502,11 @@ describe('pi translator live token speed', () => {
         send({ type: 'message_update', assistantMessageEvent }, at);
 
       send({ type: 'agent_start' }, 1_000);
-      // 5s TTFT wait before first byte arrives.
       send({ type: 'message_start', message: { role: 'assistant', timestamp: 1_000 } }, 1_000);
       update({ type: 'thinking_start', contentIndex: 0 }, 6_000);
       for (let t = 6_250; t <= 8_500; t += 250) {
         update({ type: 'thinking_delta', contentIndex: 0, delta: 'a '.repeat(25) }, t);
       }
-      // Verbatim thinking should already produce a live reading well before 10s.
       const thinkingSnap = ctx.tokenSpeed.snapshot(8_500);
       expect(thinkingSnap?.streaming).toBe(true);
       expect(thinkingSnap?.rate).toBeGreaterThan(80);
@@ -3662,7 +3516,6 @@ describe('pi translator live token speed', () => {
         usage: { input: 10, output: 250, reasoning: 250 },
       } }, 8_500);
 
-      // Next request after >500ms pause must not leak the previous request's rate while warming up.
       send({ type: 'message_start', message: { role: 'assistant', timestamp: 15_000 } }, 15_000);
       update({ type: 'text_start', contentIndex: 0 }, 15_000);
       update({ type: 'text_delta', contentIndex: 0, delta: 'hello world' }, 15_100);
@@ -3677,7 +3530,6 @@ describe('pi translator live token speed', () => {
 
       const done = events.find((e) => e.type === 'done')!;
       const usage = (done.data as { usage: Record<string, unknown> }).usage;
-      // Excludes the 5s TTFT wait and 6.5s tool gap; matches the calibrated clock.
       const calibratedMs = Math.round(ctx.tokenSpeed.snapshot(16_000)!.elapsedMs);
       expect(usage.durationMs).toBe(calibratedMs);
       expect(usage.durationMs).toBeLessThan(5_000);
@@ -3687,10 +3539,6 @@ describe('pi translator live token speed', () => {
     }
   });
 
-  // Codex review P2 (#discussion_r4561674374): Pi summary models (e.g. Claude)
-  // stream bursts >5s apart; without explicit summarizedThinking mode on
-  // message_start, the 5s verbatim window resets on every burst and leaves the
-  // live rate stuck at an inflated initial reading instead of ~28.6 tok/s.
   it('retains summary window sampling for Claude/summary models in Pi and switches back for verbatim models', () => {
     vi.useFakeTimers();
     try {
@@ -3706,10 +3554,8 @@ describe('pi translator live token speed', () => {
       send({ type: 'agent_start' }, 1_000);
       send({ type: 'message_start', message: { role: 'assistant', model: 'anthropic/claude-sonnet-4-5', timestamp: 1_000 } }, 1_000);
       update({ type: 'thinking_start', contentIndex: 0 }, 1_000);
-      // Initial small burst that would read 100 tok/s if subsequent 7s bursts kept resetting a 5s window.
       update({ type: 'thinking_delta', contentIndex: 0, delta: 'w '.repeat(10) }, 1_050);
       update({ type: 'thinking_delta', contentIndex: 0, delta: 'w '.repeat(90) }, 1_950);
-      // 7s intervals with 200-word summaries (~28.6 tok/s).
       update({ type: 'thinking_delta', contentIndex: 0, delta: 'w '.repeat(200) }, 8_950);
       update({ type: 'thinking_delta', contentIndex: 0, delta: 'w '.repeat(200) }, 15_950);
       const summarySnap = ctx.tokenSpeed.snapshot(15_950);
@@ -3720,7 +3566,6 @@ describe('pi translator live token speed', () => {
       send({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'stop', timestamp: 1_000, usage: { input: 10, output: 500 } } }, 16_000);
       send({ type: 'agent_settled' }, 16_000);
 
-      // Switching to a verbatim-thinking model on the next turn restores the 5s/2s live window.
       send({ type: 'agent_start' }, 20_000);
       send({ type: 'message_start', message: { role: 'assistant', model: 'google/gemini-3.8-flash', timestamp: 20_000 } }, 20_000);
       update({ type: 'thinking_start', contentIndex: 0 }, 20_000);
@@ -3754,7 +3599,6 @@ it.each(['none', 'thinking', 'tool'])('reports a route receipt and blocks recove
   disposePiTranslateContext(ctx);
 });
 
-// Regression: [image] retained text but lost the actual media. Unit, native RPC entry.
 it('retains tool image bytes and a video resource alongside text', () => {
   const ctx = createPiTranslateContext(noopLogger);
   const { queue, events } = makeQueue();
@@ -3772,7 +3616,6 @@ it('retains tool image bytes and a video resource alongside text', () => {
   disposePiTranslateContext(ctx);
 });
 
-// A second 400 must remain terminal; Desktop may not add the old process replay.
 it('projects native cache recovery ownership onto the terminal error', () => {
   const ctx = createPiTranslateContext(noopLogger);
   const { queue, events } = makeQueue();
@@ -3785,8 +3628,6 @@ it('projects native cache recovery ownership onto the terminal error', () => {
   disposePiTranslateContext(ctx);
 });
 
-// #10651 unit: production RPC translation previously leaked complete DSML and
-// reported completed with no tool/error. Existing tests only cover native calls.
 describe('#10651 DSML output', () => {
   const command = `echo '===中文开始==='; printf '%s\\n' "nested 'quotes'" | cat; echo '===中文结束==='`;
   const markup = (bar: string) => `<${bar}DSML${bar} calls><${bar}DSML${bar} invoke name="ssh"><${bar}DSML${bar} parameter name="args" string="true">${command}</${bar}DSML${bar} parameter></${bar}DSML${bar} invoke></${bar}DSML${bar} calls>`;
@@ -3837,8 +3678,6 @@ describe('#10651 DSML output', () => {
         const invalid = ['retry', 'previous-call', 'other-session', 'thinking-and-text', 'batch-shortfall'].includes(mode);
         expect(done.status).toBe(mode === 'stop' ? 'cancelled' : invalid || mode === 'length' || mode === 'error' ? 'failed' : 'completed');
         expect(events.filter(e => e.type === 'error' && (e.data as { reason?: string }).reason === 'unexecuted-tool-markup')).toHaveLength(invalid ? 1 : 0);
-        // #10651 review: speculative thinking is not an attempted action. Unit tier,
-        // production translator; previous coverage incorrectly required failed.
         if (mode.startsWith('thinking')) {
           expect(events.find(e => e.type === 'thinking' && (e.data as { stage?: string }).stage === 'final')?.data).toMatchObject({ text: raw });
           expect(events.filter(e => e.type === 'tool_use')).toHaveLength(0);
@@ -3870,9 +3709,6 @@ describe('#10651 DSML output', () => {
     } finally { disposePiTranslateContext(ctx); }
   });
 
-  // 测试价值：依据供应商安全拦截保留决定、不触发 silentStop 自动续跑或限流标记的契约；此前 Pi assistant 以 stopReason='refusal'/'content_filter'
-  // 零正文结束时会落入 silentStop:true 自动补发继续，errorMessage 安全拦截也缺少稳定 reason；生产入口 translatePiEvent；
-  // 最小失败输入为 stopReason='refusal'/'content_filter' 空正文与安全拦截 errorMessage；tier: unit。
   it.each(['refusal', 'content_filter'] as const)(
     'settles an empty %s stopReason as provider-safety-refusal instead of silentStop',
     (stopReason) => {

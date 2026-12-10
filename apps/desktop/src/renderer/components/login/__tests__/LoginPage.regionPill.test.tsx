@@ -6,10 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CindyAuthClient, reduceAuthFlow, type AuthFlowState } from '@cindy/auth-client';
 import { createScenarioFetch } from '@cindy/auth-client/fixtures';
 
-/**
- * Cindy Meka 单安装模式的登录服务区选择器回归。
- */
-
 const loginHook = vi.hoisted(() => ({
   value: {
     isLoading: false,
@@ -29,7 +25,6 @@ vi.mock('@/components/title-bar/WindowControls', () => ({ WindowControls: () => 
 
 import { LoginPage } from '../LoginPage';
 
-/** 构造指定服务区的 identifier 屏状态。 */
 async function identifierState(realm: 'cn' | 'global' = 'global'): Promise<AuthFlowState> {
   const client = new CindyAuthClient({
     baseUrl: 'https://auth.scenario.invalid',

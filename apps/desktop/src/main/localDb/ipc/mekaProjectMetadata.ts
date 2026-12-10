@@ -128,9 +128,6 @@ async function saveProject(input: unknown): Promise<MekaProjectFile> {
     }
     const saved = await saveProjectConfig(locator, body.project as MekaProjectFile);
     await getDbClient().exec('UPDATE meka_projects SET name = ?, updated_at = ? WHERE id = ?', [
-      // Keep the registration name aligned with the create path: this column is the display
-      // fallback used when the project file later becomes unreadable, so it must stay the
-      // user-visible name instead of drifting back to the generated project id.
       mekaProjectRegistrationName(saved, row.name),
       Date.now(),
       saved.projectId,

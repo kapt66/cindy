@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,8 +10,6 @@ import {
   artifactBaseName,
   buildBuildInfo,
 } from '../../apps/desktop/scripts/ci/package-lib.mjs';
-// package-desktop.mjs 是「import 即打包」的入口脚本;它只在本文件被测试加载时
-// 跳过 main()(判据见该文件末尾注释),所以这里 import 是安全的。
 import {
   assertPackagedAppVersion,
   isVersionlessSentinelVersion,
@@ -21,12 +20,6 @@ import {
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-/**
- * 按 asar 归档布局在内存里拼一个最小归档(不落盘),用来覆盖头部偏移解析:
- *   [0..3]=4 / [4..7]=头部 pickle 整段长度 / [8..11]=JSON 字节长度 / JSON / 数据段。
- * 布局取自 @electron/asar 的 readArchiveHeaderSync + createFilesystemWriteStream;
- * 与官方实现的交叉校验见下方单独一条用例。
- */
 function buildAsarBuffer(files) {
   const align4 = (n) => n + ((4 - (n % 4)) % 4);
   const headerTree = { files: {} };
@@ -149,6 +142,157 @@ test('Windows release keeps the old Meka signing service without exposing its to
   assert.match(signer, /range\(SIGNING_POLL_ATTEMPTS\)/);
 });
 
+test('Windows sign.py stages .dll and .node PE binaries as .exe for NPKG and fails closed if unsigned', () => {
+  const pythonBin = ['python3', 'python'].find(
+    (cmd) => spawnSync(cmd, ['--version'], { stdio: 'ignore' }).status === 0,
+  );
+  assert.ok(pythonBin, 'python3 or python must be available to test apps/desktop/scripts/sign.py');
+
+  const signScriptPath = path.join(ROOT, 'apps', 'desktop', 'scripts', 'sign.py');
+  const signedRuntimeDll = path.join(
+    ROOT,
+    'apps',
+    'desktop',
+    'resources',
+    'cindy-updater-runtime',
+    'vcruntime140.dll',
+  );
+
+  const pythonTest = `
+import importlib.util
+import io
+import os
+import struct
+import sys
+import tempfile
+import types
+import zipfile
+
+spec = importlib.util.spec_from_file_location("cindy_sign", sys.argv[1])
+sign_mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sign_mod)
+
+def make_pe(pe64=True, signed=False):
+    pe_offset = 0x80
+    buf = bytearray(pe_offset)
+    buf[0:2] = b"MZ"
+    struct.pack_into("<I", buf, 0x3C, pe_offset)
+    opt_size = 240 if pe64 else 224
+    coff = bytearray(24)
+    coff[0:4] = b"PE\\x00\\x00"
+    struct.pack_into("<H", coff, 20, opt_size)
+    opt = bytearray(opt_size)
+    magic = 0x20B if pe64 else 0x10B
+    struct.pack_into("<H", opt, 0, magic)
+    num_rva_off = 108 if pe64 else 92
+    data_dir_off = 112 if pe64 else 96
+    struct.pack_into("<I", opt, num_rva_off, 16)
+    out = buf + coff + opt
+    if signed:
+        cert_blob = b"\\x30\\x82\\x00\\x10" + b"S" * 16
+        cert_offset = len(out)
+        struct.pack_into("<II", out, pe_offset + 24 + data_dir_off + 4 * 8, cert_offset, len(cert_blob))
+        out.extend(cert_blob)
+    return bytes(out)
+
+assert sign_mod.archive_entry_name("CindyMeka.exe") == "CindyMeka.exe"
+assert sign_mod.archive_entry_name("cindy-agent-net.node") == "cindy-agent-net.node.exe"
+assert sign_mod.archive_entry_name("vec0.dll") == "vec0.dll.exe"
+assert sign_mod.archive_entry_name("UPPERCASE.DLL") == "UPPERCASE.DLL.exe"
+assert sign_mod.archive_entry_name("ADDON.NODE") == "ADDON.NODE.exe"
+
+runtime_dll = sys.argv[2]
+if os.path.isfile(runtime_dll):
+    assert sign_mod.has_pe_authenticode_signature(runtime_dll) is True
+
+class FakeResponse:
+    def __init__(self, status_code=200, json_data=None, content=b""):
+        self.status_code = status_code
+        self._json = json_data
+        self._content = content
+    def json(self):
+        return self._json
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+    def iter_content(self, chunk_size=65536):
+        yield self._content
+
+class FakeRequestException(Exception):
+    pass
+
+def make_fake_requests(sign_only_exe=True, actually_sign=True):
+    state = {"uploaded_entries": [], "signed_zip": b""}
+    mod = types.SimpleNamespace(RequestException=FakeRequestException)
+    def post(url, headers=None, data=None, files=None, timeout=None):
+        raw_zip = files[0][1][1].read()
+        out_buf = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zin, zipfile.ZipFile(out_buf, "w") as zout:
+            names = zin.namelist()
+            state["uploaded_entries"].append(names)
+            for name in names:
+                payload = zin.read(name)
+                if actually_sign and (not sign_only_exe or name.lower().endswith(".exe")):
+                    is_pe64 = struct.unpack_from("<H", payload, 0x80 + 24)[0] == 0x20B
+                    payload = make_pe(pe64=is_pe64, signed=True)
+                zout.writestr(f"signed/{name}", payload)
+        state["signed_zip"] = out_buf.getvalue()
+        return FakeResponse(201, {"id": 42})
+    def get(url, headers=None, stream=False, timeout=None):
+        if url.endswith("/api/v1/packages/42/"):
+            return FakeResponse(200, {"sign_status": "completed", "sign_file": "/download/42.zip"})
+        if url.endswith("/download/42.zip"):
+            return FakeResponse(200, content=state["signed_zip"])
+        raise AssertionError(f"unexpected URL: {url}")
+    mod.post = post
+    mod.get = get
+    return mod, state
+
+with tempfile.TemporaryDirectory(prefix="cindy-sign-test-") as tmp:
+    # 1. .exe, .node, .dll (both PE32 and PE32+, including uppercase) all sign and preserve original filename
+    for filename, pe64, expected_entry in [
+        ("CindyMeka.exe", True, "CindyMeka.exe"),
+        ("cindy-agent-net.node", True, "cindy-agent-net.node.exe"),
+        ("vec0.dll", False, "vec0.dll.exe"),
+        ("UPPERCASE.DLL", True, "UPPERCASE.DLL.exe"),
+    ]:
+        target = os.path.join(tmp, filename)
+        with open(target, "wb") as f:
+            f.write(make_pe(pe64=pe64, signed=False))
+        assert sign_mod.has_pe_authenticode_signature(target) is False
+        fake_req, state = make_fake_requests(sign_only_exe=True, actually_sign=True)
+        sign_mod.requests = fake_req
+        sign_mod.sign_file(target, "test-token")
+        assert state["uploaded_entries"] == [[expected_entry]], (filename, state["uploaded_entries"])
+        assert sign_mod.has_pe_authenticode_signature(target) is True, filename
+
+    # 2. If NPKG returns an unsigned binary, sign_file must fail closed and leave original untouched
+    unsigned_target = os.path.join(tmp, "better_sqlite3.node")
+    original_bytes = make_pe(pe64=True, signed=False)
+    with open(unsigned_target, "wb") as f:
+        f.write(original_bytes)
+    fake_req, _ = make_fake_requests(sign_only_exe=True, actually_sign=False)
+    sign_mod.requests = fake_req
+    try:
+        sign_mod.sign_file(unsigned_target, "test-token")
+    except SystemExit as exc:
+        assert exc.code == 1
+    else:
+        raise AssertionError("expected sign_file to fail closed when returned PE is unsigned")
+    with open(unsigned_target, "rb") as f:
+        assert f.read() == original_bytes
+`;
+
+  const result = spawnSync(pythonBin, ['-c', pythonTest, signScriptPath, signedRuntimeDll], {
+    encoding: 'utf8',
+  });
+  assert.equal(
+    result.status,
+    0,
+    `sign.py test failed (status=${result.status}):\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+  );
+});
+
 test('macOS release accepts the existing Meka certificate without requiring notarization credentials', () => {
   const packager = read('apps/desktop/scripts/package-desktop.mjs');
   const ciLib = read('apps/desktop/scripts/ci/lib.mjs');
@@ -164,12 +308,6 @@ test('macOS release accepts the existing Meka certificate without requiring nota
   assert.match(envExample, /MAC_SIGNING_MODE=developer-id/);
 });
 
-// ── 产物级版本断言 ───────────────────────────────────────────────────────────
-// 残余旁路:绕过 package-desktop.mjs 直接 `electron-forge make`(或仓外发布流水线
-// 自带打包逻辑)时,asar 内会带着仓内占位的 0.0.0 出门,而发布侧 validateBuildInfo
-// 只读 build-info.json(它复述本脚本自己写的版本),拦不住仓外产物。下面两组用例
-// 分别锁定「判定语义」和「产物内真实版本确实被读出来」。
-
 test('packaged version assertion reads the version out of the asar archive', () => {
   const archive = buildAsarBuffer({
     'package.json': JSON.stringify({ name: 'cindy-meka', version: '1.2.3' }),
@@ -181,7 +319,6 @@ test('packaged version assertion reads the version out of the asar archive', () 
     JSON.parse(readAsarEntry(slice, 'package.json').toString('utf8')).version,
     '1.2.3',
   );
-  // 条目不存在 / 头部被截断都要 fail closed,而不是读出一段错位的内容。
   assert.throws(() => readAsarEntry(slice, 'missing.json'), /没有 missing\.json/);
   assert.throws(
     () => readAsarEntry((offset, length) => slice(offset, Math.min(length, 4)), 'package.json'),
@@ -194,8 +331,6 @@ test('asar reader agrees with an archive written by the official @electron/asar'
   try {
     asar = await import('@electron/asar');
   } catch {
-    // 官方实现只是 forge 的传递依赖;不可用时上面那条合成归档用例仍然覆盖同一段
-    // 偏移解析逻辑,这里如实标 skip,不静默放过。
     t.skip('@electron/asar is not installed (transitive forge dependency); skipping real-archive cross-check');
     return;
   }
@@ -228,23 +363,17 @@ test('packaged version assertion matrix', () => {
       ...overrides,
     });
 
-  // 版本化 × 相等 → 通过
   assert.doesNotThrow(() => assertVersion({}));
-  // 版本化 × 不等 → 失败
   assert.throws(
     () => assertVersion({ packagedVersion: '1.2.4' }),
     /不一致:期望 1\.2\.3,实得 1\.2\.4/,
   );
-  // 版本化 × 哨兵(含 0.0.0-* 历史形态)→ 失败,消息要指出占位值不可发布
   assert.throws(() => assertVersion({ packagedVersion: '0.0.0' }), /占位哨兵 0\.0\.0/);
   assert.throws(() => assertVersion({ packagedVersion: '0.0.0-dev' }), /占位哨兵 0\.0\.0-dev/);
-  // 版本化 × 读不到版本 → 失败
   assert.throws(() => assertVersion({ packagedVersion: undefined }), /读不到版本号/);
-  // versionless × 哨兵 → 通过(这是预期例外,不得误报)
   assert.doesNotThrow(() =>
     assertVersion({ packagedVersion: '0.0.0', requestedVersion: '0.0.0', versionless: true }),
   );
-  // versionless × 真实版本 → 失败(版本无关包不该带着真实版本流出去)
   assert.throws(
     () => assertVersion({ packagedVersion: '1.2.3', requestedVersion: '0.0.0', versionless: true }),
     /版本无关构建/,
@@ -258,9 +387,6 @@ test('packaged version assertion matrix', () => {
 
 test('packaging asserts the artifact version after make and before collecting artifacts', () => {
   const packager = read('apps/desktop/scripts/package-desktop.mjs').replace(/\r\n/g, '\n');
-  // 上游把调用改成多行对象字面量（并新增 webAuthnAppleTeamId / deferMacSigning 参数）：
-  // 按「行首 runForgeMake({ ... });」定位调用，而不是写死单行参数表；同时仍要求
-  // make 收到 version，保持旧锚点的强度。
   const makeMatch = /\n[ \t]*runForgeMake\(\{\n([\s\S]*?)\n[ \t]*\}\);/.exec(packager);
   assert.ok(makeMatch, 'runForgeMake 调用点必须存在');
   assert.match(makeMatch[1], /^[ \t]*version,$/m, 'runForgeMake 必须收到 version');

@@ -38,7 +38,6 @@ import { isRemoteWorkspaceSession } from '../../../remote-workspace/sidebar/isRe
 import { RemoteWorkspaceSection } from '../../../remote-workspace/sidebar/RemoteWorkspaceSection';
 import type { RemoteWorkspacePickerCreated } from '../../../remote-workspace/dialog/RemoteWorkspacePickerDialog';
 
-/** 没有远程工作区会话时的稳定空数组（保持下游 memo 依赖稳定）。 */
 const NO_REMOTE_WORKSPACE_SESSIONS: readonly Session[] = [];
 
 function MekaTreeAction({ label, onClick }: { label: string; onClick: () => void }) {
@@ -128,20 +127,10 @@ export interface MekaProjectSessionGroup {
   regularSessions: Session[];
 }
 
-/**
- * 项目分组的折叠 key:已删除/未配置项目的孤儿桶(projectId 为 null)共用一个 key。
- * 渲染与段头「收起所有分组」必须走同一个函数,否则批量收起会漏掉孤儿桶。
- */
 export function mekaProjectGroupKey(projectId: string | null): string {
   return projectId ?? '__legacy__';
 }
 
-/**
- * 段头「收起所有分组」按钮的状态(null = 不渲染):
- *   - 项目分组层就是 Meka 的分组层 → 收起项目行即连带隐藏其下全部会话;
- *   - 没有项目分组时无分组可收,退场;
- *   - 整段已收起(标题旁箭头)时也退场:此时一个分组都看不见,按钮点了看不出变化。
- */
 export function resolveMekaFoldState({
   groupKeys,
   collapsedProjectKeys,
@@ -159,9 +148,6 @@ export function buildMekaProjectSessionGroups(
   projects: readonly MekaProject[],
   sessions: readonly Session[],
 ): MekaProjectSessionGroup[] {
-  // 远程工作区（`psb:`）会话不是 Meka 项目会话：它归侧栏「远程工作区」节点（产品正本
-  // `docs/product-rules/psb-remote-workspace-sessions.md` §2.1「同一个会话只有一个归属位置」）。
-  // 上游 `visibleMekaSessions` 已排除，这里再兜一次 —— 本函数是导出的纯函数，别处也可能直接调。
   const sessionsByProject = new Map<string, Session[]>();
   for (const session of sessions) {
     if (isRemoteWorkspaceSession(session)) continue;
@@ -216,28 +202,11 @@ interface MekaAssistantSectionProps {
   onCreateRegular: (projectId: string) => void;
   onCreateFormal: (project: MekaProject) => void;
   onManage: () => void;
-  /**
-   * 段头右侧的「侧边栏显示设置」入口(2026-09-15 用户裁决:与「全部任务」段头同一份
-   * 全局菜单,不是 Meka 专属菜单)。Meka 段本就消费其中的 Agent 筛选、最近活跃、
-   * 显示形态与任务信息复选,所以这里传的仍是主列表那套 filter。
-   */
   filter: UseSidebarFilterReturn;
-  /** 供显示设置菜单里的项目筛选列表(与「全部任务」段头同源,不含 Meka 项目)。 */
   allKnownProjects: ProjectNodeData[];
-  /** 当前范围内无项目任务数,用于菜单里的「对话」选项。 */
   dialogueCount?: number;
-  /** 是否有远程设备连接:「按设备分组」选项的出现条件。 */
   hasRemoteDevices?: boolean;
-  /**
-   * 远程工作区（`psb:`）会话 —— 与 Meka 项目无关的独立节点，**排在 Meka 分类最上面**
-   * （在项目分组之前；用户裁决）。由父层按筛选条件算出（`CCAgentSidebarUpper` 的
-   * `visibleRemoteWorkspaceSessions`）。
-   */
   remoteWorkspaceSessions?: readonly Session[];
-  /**
-   * 远程工作区弹窗选定工作区（工作区级载荷，不含会话 id / 引擎）。父层负责导航到草稿页
-   * （`/cc-agent/new` + `psbTarget`）；本段不写草稿字段（草稿归属 `NewMakerDraftRoute`）。
-   */
   onRemoteWorkspaceTargetSelected?: (target: RemoteWorkspacePickerCreated) => void;
 }
 
@@ -265,7 +234,6 @@ export function MekaAssistantSection({
   onRemoteWorkspaceTargetSelected,
 }: MekaAssistantSectionProps) {
   const { t } = useTranslation();
-  // Meka 保留自己的项目 / 正式流程分组树,但会话行复用主列表的显示偏好。
   const { mode: mainViewMode } = useSidebarMainViewMode();
   const mainSessionVariant: 'text' | 'list' = mainViewMode === 'list' ? 'list' : 'text';
   const [collapsed, setCollapsed] = useState(false);
@@ -286,7 +254,6 @@ export function MekaAssistantSection({
           if (!cancelled) setProjects(next);
         })
         .catch(() => {
-          // Session rows remain available under their frozen project ids.
         });
     };
     refresh();
@@ -303,9 +270,6 @@ export function MekaAssistantSection({
   );
   const ToggleIcon = collapsed ? ChevronRight : ChevronDown;
 
-  // 段头「收起所有分组」(2026-09-15 用户裁决:与「全部任务」段头同款按钮)。分组层
-  // 就是项目行,批量收起用渲染同一份 key(含孤儿桶)。整段收起仍由标题旁箭头负责,
-  // 不在这里重复。
   const groupKeys = useMemo(
     () => groups.map((group) => mekaProjectGroupKey(group.projectId)),
     [groups],
@@ -323,7 +287,6 @@ export function MekaAssistantSection({
   );
   const handleFoldAll = useCallback(() => {
     if (foldState === 'expand') {
-      // 展开所有:项目行与「正式流程 / 普通会话」子分组一起复位。
       setCollapsedProjects(new Set());
       setCollapsedFormalGroups(new Set());
       setCollapsedRegularGroups(new Set());
@@ -332,8 +295,6 @@ export function MekaAssistantSection({
     setCollapsedProjects(new Set(groupKeys));
   }, [foldState, groupKeys]);
 
-  // 远程工作区弹窗选定工作区后只上抛：导航与草稿落地由 CCAgentSidebarUpper /
-  // NewMakerDraftRoute 负责（见 dialog 任务的交接契约 workspacePrompt:'generic' + psbTarget）。
   const handleRemoteWorkspaceTargetSelected = useCallback(
     (target: RemoteWorkspacePickerCreated) => {
       onRemoteWorkspaceTargetSelected?.(target);
@@ -372,10 +333,6 @@ export function MekaAssistantSection({
             type="button"
             onClick={() => setCollapsed((value) => !value)}
             aria-expanded={!collapsed}
-            // min-w-0 + truncate = 与「全部任务」段头标题同款(那边是 span 上的 truncate):
-            // 段头右侧现在有三个 28px 动作钮,窄侧栏(下限 180px)下标题必须能缩到省略号,
-            // 否则 14px 文案会在 h-6 的行里折行、盖住下面的项目树。窄到装不下时截断,
-            // 完整文案仍在 DOM 里(读屏与搜索不受影响)。
             className="min-w-0 truncate text-sm font-medium text-[var(--sidebar-list-muted)] transition-colors hover:text-[var(--sidebar-nav-text)]"
           >
             {t('meka.sessionListTitle')}
@@ -426,12 +383,6 @@ export function MekaAssistantSection({
 
       <SectionCollapse collapsed={collapsed}>
         <div className="flex flex-col gap-1 pt-1 pr-0 pl-3">
-          {/*
-            「远程工作区」固定在 Meka 分类**最上面**（用户裁决：先于 Meka 项目分组，空态/有会话
-            都不变）。它是与项目行同级、但不属于任何 Meka 项目的节点：即使一条会话都没有也常驻，
-            因为「＋ 新建会话」是这个能力的唯一入口。`psb:` 会话不进下面的项目分组，也已被普通
-            项目/对话段排除，所以这里不会重复出现。
-          */}
           <RemoteWorkspaceSection
             sessions={remoteWorkspaceSessions}
             activeSessionId={activeSessionId}

@@ -1,10 +1,3 @@
-/**
- * provider-access-policy — runtime gates for user-selectable model providers.
- *
- * Routing keeps consuming the full active catalog. This projection only controls the
- * providers and models exposed as selectable capabilities to product surfaces.
- */
-
 import {
   classifyModel,
   type Catalog,
@@ -14,7 +7,6 @@ import {
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 
 export interface ProviderAccessContext {
-  /** False for account-free local sessions, in every build flavor. */
   canUseCindyGateway?: boolean;
 }
 
@@ -42,7 +34,6 @@ function projectVideoDefaults(
   };
 }
 
-/** Project only unverified Cindy-owned fallback media for regional builds. */
 export function projectUnverifiedCatalogFallbackForBuildRegion(
   catalog: Catalog,
   region: CindyRegion,
@@ -90,17 +81,6 @@ export function projectUnverifiedCatalogFallbackForBuildRegion(
   return changed ? { ...catalog, providers } : catalog;
 }
 
-/**
- * Build-region projection for Cindy-managed media capabilities. Global keeps
- * the catalog source verbatim; Mainland China and dev expose only the media
- * capabilities that the regional Cindy service supports.
- *
- * Region is a build-time choice for Cindy-owned services, not a restriction on
- * providers the user connected locally. OpenAI/Codex OAuth, xAI OAuth, Gemini
- * API keys and custom providers therefore keep their image catalog in every
- * build. Video dispatch is not provider-aware yet, so non-XD video capabilities
- * stay hidden outside Global until the runtime can route them by provider.
- */
 export function projectProviderCatalogForBuildRegion(
   catalog: Catalog,
   region: CindyRegion,
@@ -164,12 +144,10 @@ export function projectProviderCatalogForBuildRegion(
   return changed ? { ...catalog, providers } : catalog;
 }
 
-/** Cindy AI requires a Cindy account session; every membership kind may select it. */
 export function isProviderSelectable(providerId: string, context: ProviderAccessContext): boolean {
   return !(providerId === CINDY_AI_PROVIDER_ID && context.canUseCindyGateway === false);
 }
 
-/** Whether the projected account catalog can route a Cindy-managed embedding model. */
 export function isCindyEmbeddingModelAvailable(catalog: Catalog, modelId: string): boolean {
   return (
     catalog.providers
@@ -178,11 +156,6 @@ export function isCindyEmbeddingModelAvailable(catalog: Catalog, modelId: string
   );
 }
 
-/**
- * Return the catalog projection exposed to provider lists and availableModels.
- * Preserve the original object when no gate applies so gated sessions are the
- * only ones paying for a re-allocation.
- */
 export function filterProviderCatalogForAccount(
   catalog: Catalog,
   context: ProviderAccessContext,

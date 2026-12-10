@@ -1,3 +1,5 @@
+import { parsePsbRemoteHostId } from './psb-remote-workspace.js';
+
 export interface MekaRouterSettingsView {
   configured: boolean;
   routerUrl: string | null;
@@ -30,9 +32,7 @@ export interface MekaRouterTemplate {
 }
 
 export interface MekaRouterInstance {
-  /** Stable API record id; the only value allowed inside `mcpr:<id>`. */
   id: string;
-  /** MCPRouter agent instance/display name; never use as transport identity. */
   instanceId: string;
   projectId: string | null;
   projectName: string;
@@ -45,14 +45,6 @@ export interface MekaRouterInstance {
   available: boolean;
   remoteHostId: string;
   workingDir: string;
-  /**
-   * Remote-runtime capability advertisement (additive, 2026-12-04).
-   *
-   * `hostEgress` means the MCPRouter runtime can carry `mode=host-egress`, which is
-   * required for a **remote Codex subscription-OAuth** route (the token stays on the
-   * controlling desktop). Missing / `false` = unsupported; the model picker must not
-   * offer OAuth sources there. Older servers omit the field entirely.
-   */
   capabilities?: {
     hostEgress?: boolean;
   };
@@ -70,6 +62,17 @@ export function parseMcprRemoteHostId(value: string | null | undefined): string 
   if (!value?.startsWith(MCPR_REMOTE_HOST_PREFIX)) return null;
   const id = value.slice(MCPR_REMOTE_HOST_PREFIX.length);
   return id ? id : null;
+}
+
+export function isPluginEngineRemoteHostId(remoteHostId: string | null | undefined): boolean {
+  return parseMcprRemoteHostId(remoteHostId) !== null || parsePsbRemoteHostId(remoteHostId) !== null;
+}
+
+export function canCombineAgentDeviceWithRemoteHost(
+  agentKind: string | null | undefined,
+  remoteHostId: string | null | undefined,
+): boolean {
+  return agentKind === 'acp' && isPluginEngineRemoteHostId(remoteHostId);
 }
 
 export function isMekaRouterInstanceAvailable(status: string | null | undefined): boolean {

@@ -17,7 +17,6 @@ export interface PluginModelPickerActiveRoute {
   agentDeviceId?: string | null;
 }
 
-/** Adapts a plugin surface's saved route and callbacks to the shared picker catalogue. */
 export function usePluginModelPickerEngines({
   enabled,
   allowRemote,
@@ -28,7 +27,6 @@ export function usePluginModelPickerEngines({
 }: {
   enabled: boolean;
   allowRemote: boolean;
-  /** Plugin execution computer when editing remotely; omitted for this computer. */
   hostDeviceId?: string;
   active: PluginModelPickerActiveRoute | null | undefined;
   onSelect(selection: PluginEngineSelection): void | boolean | Promise<boolean>;

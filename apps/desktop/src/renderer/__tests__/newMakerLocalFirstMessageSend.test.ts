@@ -20,7 +20,8 @@ const sessionViewSource = readFileSync(
 
 describe('NewMakerDraftRoute local first-message send', () => {
   const localFence = source.indexOf(
-    '本机首条消息在草稿路由发出,不把发送绑在 SessionView hydrate 上。',
+    'if (!sendWorkingDir) {',
+    source.indexOf('const handOffDraftToSession = () => {'),
   );
 
   it('sends the local first message from the draft route before navigating', () => {
@@ -36,8 +37,6 @@ describe('NewMakerDraftRoute local first-message send', () => {
   });
 
   it('seeds remoteHostId into chat store before the draft-route first send', () => {
-    // Meka 有意的分歧:Meka 草稿多一个 workspaceKind('meka') 分支,所以锚点只认
-    // 上游表达式里那段 `workingDir ? 'project' : 'dialogue'`(本机/SSH 草稿)。
     const seed = source.indexOf(
       'makerChatStore.setSessionRuntime(newSession.id, {',
       source.indexOf("workingDir ? 'project' : 'dialogue'"),
@@ -46,17 +45,20 @@ describe('NewMakerDraftRoute local first-message send', () => {
 
     expect(seed).toBeGreaterThan(-1);
     expect(seed).toBeLessThan(localFence);
-    // 远端身份取这次发送真正解析出的值：PSB 会话懒建成功时是 psb:<id>，否则沿用草稿身份。
     expect(seedBlock).toContain('remoteHostId: workingDir ? (sendRemoteHostId ?? null) : null');
   });
 
   it('does not register a memory-only pending payload for ordinary local text', () => {
     const localSend = source.indexOf('const sendPromise = makerChatStore.sendMessage(', localFence);
+    const slashHandoff = source.indexOf('if (needsSlashHandoff) {', localFence);
+    const pendingBeforeSend = source.indexOf('setPending(newSession.id', localFence);
     const pendingAfterSend = source.indexOf('setPending(newSession.id', localSend);
     expect(source).toContain('setPending(remoteSessionId, {');
-    expect(pendingSource).toContain(
-      '本机新建的普通文本不走这里:草稿路由 createSession 后直接 sendMessage',
-    );
+    expect(slashHandoff).toBeGreaterThan(localFence);
+    expect(pendingBeforeSend).toBeGreaterThan(slashHandoff);
+    expect(pendingBeforeSend).toBeLessThan(localSend);
+    expect(pendingSource).toContain('export function setPending(');
+    expect(pendingSource).toContain('export function consumePending(');
     expect(pendingAfterSend).toBe(-1);
   });
 
@@ -82,9 +84,6 @@ describe('NewMakerDraftRoute local first-message send', () => {
       'const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;',
     );
     expect(source.slice(fifoRestore, catchRestore)).toContain(
-      // Meka 有意的分歧:正式任务(formal draft)的首条正文是 messageToSend,不是
-      // 输入框里的 message;恢复草稿必须还原真正发出去的那条。
-      // 同时保留上游 W28 的 built-in skill 分支(命中 intent 时还原 builtInSkillDraftMessage)。
       'text: preNavDraftDoc ?? plainTextToTiptapDoc(builtInSkillIntent ? builtInSkillDraftMessage : messageToSend)',
     );
     expect(source.slice(localSend, fifoRestore)).toContain(
@@ -129,9 +128,10 @@ describe('NewMakerDraftRoute local first-message send', () => {
     const classificationSource = source.slice(classification, optimisticBranch);
     expect(classificationSource).toContain('.test(messageToSend)');
     expect(classificationSource).toContain("capabilityAgentKind === 'pi' && !!leadingSlashInvocation(messageToSend)");
+    expect(sessionViewSource).toContain('const pendingConsumedRef = useRef(false);');
+    expect(sessionViewSource).toContain('if (pendingConsumedRef.current) return;');
     expect(sessionViewSource).toContain('const pending = consumePending(sessionId);');
     expect(sessionViewSource).toContain('maybeDispatchDesktopSlashCommand');
     expect(sessionViewSource).toContain('leadingSlashInvocation(message)');
-    expect(sessionViewSource).toContain('本机与远程的普通文本已在草稿路由发出');
   });
 });

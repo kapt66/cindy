@@ -1,11 +1,3 @@
-/**
- * Side-effect-free watcher-host singleton.
- *
- * Keeping lifecycle registration out of this module lets main-process modules
- * import the singleton under partial Electron test mocks. bootstrap-electron
- * owns disposal from the real app before-quit lifecycle.
- */
-
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { utilityProcess } from 'electron';
@@ -40,7 +32,6 @@ function forkWatcherHost(): ReturnType<typeof utilityProcess.fork> {
   return child;
 }
 
-/** main 进程全局唯一的 watcher host client。 */
 export const watcherHostClient = new WatcherHostClient({
   fork: forkWatcherHost,
   log,

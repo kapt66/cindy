@@ -39,8 +39,6 @@ describe('newMakerDraft remote host identity', () => {
     m1.patchDraft({
       workingDir: '/srv/app',
       remoteHostId: 'mcpr:instance-a',
-      // 2026-11-23：远程项目的展示名必须跟目标一起跨重启保留 —— 只存 `mcpr:<stable-id>`
-      // 时，下次新建会话的项目胶囊会显示稳定 id 而不是项目名。
       remoteProjectName: 'SAGA2服务器',
       remoteInstanceName: 'zhouwenkang/saga2-server',
     });
@@ -73,7 +71,6 @@ describe('newMakerDraft remote host identity', () => {
     patchDraft({ workingDir: '/local/app' });
     expect(getDraft().workingDir).toBe('/local/app');
     expect(getDraft().remoteHostId).toBeNull();
-    // 展示名跟目标同生共死,不能留在本地项目上。
     expect(getDraft().remoteProjectName).toBeNull();
     expect(getDraft().remoteInstanceName).toBeNull();
 
@@ -85,17 +82,13 @@ describe('newMakerDraft remote host identity', () => {
 
   it('keeps collab available for remote project drafts (worker inherits remoteHostId)', async () => {
     const { getDraft, patchDraft, patchCollab } = await loadModule();
-    // 本地项目可以开协同
     patchDraft({ workingDir: '/local/app', collab: { enabled: true, worker: 'codex' } });
     expect(getDraft().collab.enabled).toBe(true);
 
-    // 切到 remote 项目 → 协同保持可用 (worker 创建继承 remoteHostId, 在同一台
-    // 远端主机 spawn; 两端 MCP 注入已接通, 不再按 remote/vendor 强制关闭)。
     patchDraft({ workingDir: '/srv/app', remoteHostId: 'remote-host-a' });
     expect(getDraft().remoteHostId).toBe('remote-host-a');
     expect(getDraft().collab.enabled).toBe(true);
 
-    // remote draft 下开启协同同样有效。
     patchDraft({ collab: { enabled: false, worker: 'codex' } });
     patchCollab({ enabled: true });
     expect(getDraft().collab.enabled).toBe(true);
@@ -145,13 +138,11 @@ describe('newMakerDraft remote host identity', () => {
 
   it('keeps collab on for remote project drafts regardless of vendor', async () => {
     const { getDraft, patchDraft, patchCollab } = await loadModule();
-    // remote + codex draft:协同允许。
     patchDraft({ vendor: 'codex', workingDir: '/srv/app', remoteHostId: 'remote-host-a' });
     patchCollab({ enabled: true });
     expect(getDraft().remoteHostId).toBe('remote-host-a');
     expect(getDraft().collab.enabled).toBe(true);
 
-    // 切到 cc vendor → 协同保持 (cc 远端 MCP 注入已落地, 不再按 vendor 区分)。
     patchDraft({ vendor: 'cc' });
     expect(getDraft().collab.enabled).toBe(true);
   });

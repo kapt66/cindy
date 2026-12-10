@@ -8,9 +8,6 @@
     "nonBigintInode"
   ],
   "files": {
-    "apps/desktop/scripts/__tests__/native-unpack-verify.test.mjs": {
-      "sourceReads": 2
-    },
     "apps/desktop/scripts/nsis-include-paths.test.mjs": {
       "sourceReads": 1
     },
@@ -68,9 +65,6 @@
     "apps/desktop/src/main/__tests__/dialogueWorkspace.test.ts": {
       "resetModules": 3
     },
-    "apps/desktop/src/main/__tests__/forgeMekaResources.test.ts": {
-      "sourceReads": 1
-    },
     "apps/desktop/src/main/__tests__/ghostAccountBoundaryOrdering.test.ts": {
       "sourceReads": 2
     },
@@ -86,13 +80,13 @@
     "apps/desktop/src/main/__tests__/hostDelegation.test.ts": {
       "shortRealWaits": 1
     },
-    "apps/desktop/src/main/__tests__/imDefaultSettingsIpcSecurity.test.ts": {
-      "sourceReads": 1
-    },
     "apps/desktop/src/main/__tests__/imageCacheStartupSweepDisabled.test.ts": {
       "sourceReads": 7
     },
     "apps/desktop/src/main/__tests__/imageCacheStoreLifecycle.test.ts": {
+      "sourceReads": 1
+    },
+    "apps/desktop/src/main/__tests__/imDefaultSettingsIpcSecurity.test.ts": {
       "sourceReads": 1
     },
     "apps/desktop/src/main/__tests__/interruptedContinuationContract.test.ts": {
@@ -115,26 +109,17 @@
     "apps/desktop/src/main/__tests__/makerOrcaRoleMarking.test.ts": {
       "sourceReads": 2
     },
-    "apps/desktop/src/main/__tests__/mekaDeviceIdentity.test.ts": {
-      "sourceReads": 1
-    },
     "apps/desktop/src/main/__tests__/modelPricingPrewarmOrdering.test.ts": {
       "sourceReads": 1
     },
     "apps/desktop/src/main/__tests__/notificationService.test.ts": {
       "resetModules": 1
     },
-    "apps/desktop/src/main/__tests__/packagedResourceDeclarations.test.ts": {
-      "sourceReads": 1
-    },
     "apps/desktop/src/main/__tests__/projectOrderStore.test.ts": {
       "resetModules": 1
     },
     "apps/desktop/src/main/__tests__/releaseNotesService.test.ts": {
       "resetModules": 1
-    },
-    "apps/desktop/src/main/__tests__/remoteSshIpcStartupOrdering.test.ts": {
-      "sourceReads": 1
     },
     "apps/desktop/src/main/__tests__/resolved-app-theme.test.ts": {
       "resetModules": 1
@@ -164,11 +149,11 @@
     "apps/desktop/src/main/__tests__/updateChannelStore.test.ts": {
       "resetModules": 1
     },
-    "apps/desktop/src/main/__tests__/updateService.test.ts": {
-      "resetModules": 1
-    },
     "apps/desktop/src/main/__tests__/updaterUi.test.ts": {
       "sourceReads": 1
+    },
+    "apps/desktop/src/main/__tests__/updateService.test.ts": {
+      "resetModules": 1
     },
     "apps/desktop/src/main/__tests__/usageBroadcasterXaiSubscription.test.ts": {
       "resetModules": 1
@@ -209,9 +194,6 @@
     "apps/desktop/src/main/bot-import/__tests__/openclawCronWorker.test.ts": {
       "sourceReads": 3
     },
-    "apps/desktop/src/main/cindy-brain/__tests__/GhostManager.test.ts": {
-      "realWaits": 1
-    },
     "apps/desktop/src/main/cindy-brain/__tests__/browserExtensionSlot.test.ts": {
       "shortRealWaits": 4
     },
@@ -221,11 +203,11 @@
     "apps/desktop/src/main/cindy-brain/__tests__/byokImageChannel.test.ts": {
       "sourceReads": 1
     },
-    "apps/desktop/src/main/cindy-brain/__tests__/cindyMediaCatalogEditionWiring.test.ts": {
-      "sourceReads": 1
-    },
     "apps/desktop/src/main/cindy-brain/__tests__/downloadLifecycle.test.ts": {
       "sourceReads": 1
+    },
+    "apps/desktop/src/main/cindy-brain/__tests__/GhostManager.test.ts": {
+      "realWaits": 1
     },
     "apps/desktop/src/main/cindy-brain/__tests__/ghostOauthAccounts.test.ts": {
       "shortRealWaits": 2
@@ -267,10 +249,10 @@
     "apps/desktop/src/main/companion-cloud/__tests__/twoDevices.harness.test.ts": {
       "realWaits": 1
     },
-    "apps/desktop/src/main/computer-permission-guide/__tests__/MacComputerPermissionGuideNativeHost.test.ts": {
+    "apps/desktop/src/main/computer-permission-guide/__tests__/electron-window.test.ts": {
       "resetModules": 1
     },
-    "apps/desktop/src/main/computer-permission-guide/__tests__/electron-window.test.ts": {
+    "apps/desktop/src/main/computer-permission-guide/__tests__/MacComputerPermissionGuideNativeHost.test.ts": {
       "resetModules": 1
     },
     "apps/desktop/src/main/computer-permission-guide/__tests__/switch-target.test.ts": {
@@ -427,12 +409,6 @@
     "apps/desktop/src/main/maker-host/__tests__/hostCodexSystemLoginParity.test.ts": {
       "nonBigintInode": 6
     },
-    "apps/desktop/src/main/maker-host/__tests__/mcprPiTransport.test.ts": {
-      "sourceReads": 1
-    },
-    "apps/desktop/src/main/maker-host/__tests__/mcprRemoteFileOps.test.ts": {
-      "sourceReads": 1
-    },
     "apps/desktop/src/main/maker-host/__tests__/memorySettingsStore.test.ts": {
       "resetModules": 1
     },
@@ -488,12 +464,6 @@
     "apps/desktop/src/main/maker-ipc/__tests__/makerSendTransaction.test.ts": {
       "sourceReads": 1
     },
-    "apps/desktop/src/main/maker-ipc/__tests__/mekaOrcaLeadRoleFallback.test.ts": {
-      "sourceReads": 1
-    },
-    "apps/desktop/src/main/maker-ipc/__tests__/mekaRuntimeInjection.test.ts": {
-      "sourceReads": 1
-    },
     "apps/desktop/src/main/maker-ipc/__tests__/orcaInterAgentDispatcher.test.ts": {
       "sourceReads": 1
     },
@@ -540,9 +510,6 @@
       "shortRealWaits": 1
     },
     "apps/desktop/src/main/mcp-integrations/browser-real-profile/__tests__/snapshot.test.ts": {
-      "sourceReads": 1
-    },
-    "apps/desktop/src/main/meka-injection/__tests__/mcpRegistration.test.ts": {
       "sourceReads": 1
     },
     "apps/desktop/src/main/plugin-market/__tests__/install-manifest-read.test.ts": {
@@ -605,12 +572,6 @@
       "shortRealWaits": 4
     },
     "apps/desktop/src/main/remote-desktop/__tests__/viewerDisplaySupport.test.ts": {
-      "resetModules": 1
-    },
-    "apps/desktop/src/main/remote-ssh/__tests__/agentProxy.test.ts": {
-      "resetModules": 2
-    },
-    "apps/desktop/src/main/remote-ssh/__tests__/agentProxyPrefsLog.test.ts": {
       "resetModules": 1
     },
     "apps/desktop/src/main/remote-ssh/__tests__/agentProxyTunnel.test.ts": {
@@ -684,12 +645,18 @@
     "apps/desktop/src/main/voice-conversation/__tests__/realtimeService.test.ts": {
       "shortRealWaits": 5
     },
+    "apps/desktop/src/main/voice-input/__tests__/dictionarySyncStore.test.ts": {
+      "sourceReads": 2
+    },
     "apps/desktop/src/main/voice-input/__tests__/ElevenLabsScribeProvider.test.ts": {
       "realWaits": 2,
       "shortRealWaits": 2
     },
     "apps/desktop/src/main/voice-input/__tests__/FallbackAsrProvider.test.ts": {
       "shortRealWaits": 3
+    },
+    "apps/desktop/src/main/voice-input/__tests__/globalShortcut.test.ts": {
+      "resetModules": 1
     },
     "apps/desktop/src/main/voice-input/__tests__/RealtimeAsrWebSocketProvider.test.ts": {
       "realWaits": 3,
@@ -705,23 +672,14 @@
     "apps/desktop/src/main/voice-input/__tests__/WindowsFunctionKeyShortcutListener.test.ts": {
       "resetModules": 1
     },
-    "apps/desktop/src/main/voice-input/__tests__/dictionarySyncStore.test.ts": {
-      "sourceReads": 2
-    },
-    "apps/desktop/src/main/voice-input/__tests__/globalShortcut.test.ts": {
-      "resetModules": 1
-    },
-    "apps/desktop/src/main/worklouder-codex/__tests__/WorkLouderCodexHostClient.test.ts": {
-      "sourceReads": 2
-    },
     "apps/desktop/src/main/worklouder-codex/__tests__/codexMicroGuardHook.test.ts": {
       "sourceReads": 1
     },
     "apps/desktop/src/main/worklouder-codex/__tests__/settingsIpc.test.ts": {
       "sourceReads": 1
     },
-    "apps/desktop/src/main/worktree/__tests__/freshBase.test.ts": {
-      "shortRealWaits": 2
+    "apps/desktop/src/main/worklouder-codex/__tests__/WorkLouderCodexHostClient.test.ts": {
+      "sourceReads": 2
     },
     "apps/desktop/src/main/worktree/__tests__/precreatedCancellation.test.ts": {
       "resetModules": 1
@@ -733,9 +691,6 @@
       "resetModules": 1
     },
     "apps/desktop/src/preload/__tests__/ghostPanelMedia.test.ts": {
-      "sourceReads": 1
-    },
-    "apps/desktop/src/preload/__tests__/mekaLocalDbBridge.test.ts": {
       "sourceReads": 1
     },
     "apps/desktop/src/preload/__tests__/skillhubFanOut.test.ts": {
@@ -772,7 +727,7 @@
       "sourceReads": 1
     },
     "apps/desktop/src/renderer/__tests__/chatAttachmentSave.test.ts": {
-      "sourceReads": 2
+      "sourceReads": 1
     },
     "apps/desktop/src/renderer/__tests__/chatInputGhostSnapshot.test.ts": {
       "sourceReads": 1
@@ -782,9 +737,6 @@
     },
     "apps/desktop/src/renderer/__tests__/cindyMakeInlineEntry.test.ts": {
       "sourceReads": 2
-    },
-    "apps/desktop/src/renderer/__tests__/collabEntryPolicy.test.ts": {
-      "sourceReads": 1
     },
     "apps/desktop/src/renderer/__tests__/composerChipPresentation.test.tsx": {
       "sourceReads": 1
@@ -849,11 +801,11 @@
     "apps/desktop/src/renderer/__tests__/ghostUnreadStore.test.tsx": {
       "resetModules": 1
     },
-    "apps/desktop/src/renderer/__tests__/gitReviewTransport.test.ts": {
-      "resetModules": 1
-    },
     "apps/desktop/src/renderer/__tests__/githubSetup.test.tsx": {
       "shortRealWaits": 1
+    },
+    "apps/desktop/src/renderer/__tests__/gitReviewTransport.test.ts": {
+      "resetModules": 1
     },
     "apps/desktop/src/renderer/__tests__/globalTextSelectionColor.test.ts": {
       "sourceReads": 2
@@ -893,9 +845,6 @@
       "sourceReads": 1
     },
     "apps/desktop/src/renderer/__tests__/markdownStrikethrough.test.ts": {
-      "sourceReads": 1
-    },
-    "apps/desktop/src/renderer/__tests__/mekaSidebarOrder.test.ts": {
       "sourceReads": 1
     },
     "apps/desktop/src/renderer/__tests__/memorySettingsStore.test.ts": {
@@ -1063,11 +1012,11 @@
     "apps/desktop/src/renderer/components/ui/__tests__/tipControlledOpen.test.tsx": {
       "shortRealWaits": 3
     },
-    "apps/desktop/src/renderer/features/bots/__tests__/BotGroupChatView.test.tsx": {
-      "realWaits": 1
-    },
     "apps/desktop/src/renderer/features/bots/__tests__/botChannelsPage.test.tsx": {
       "shortRealWaits": 1
+    },
+    "apps/desktop/src/renderer/features/bots/__tests__/BotGroupChatView.test.tsx": {
+      "realWaits": 1
     },
     "apps/desktop/src/renderer/features/bots/__tests__/botGroupListRemoval.test.ts": {
       "resetModules": 1
@@ -1089,9 +1038,6 @@
     },
     "apps/desktop/src/renderer/features/cc-agent/__tests__/agentDeviceDraftMemory.test.ts": {
       "resetModules": 1
-    },
-    "apps/desktop/src/renderer/features/cc-agent/__tests__/mekaSessionPresentation.test.ts": {
-      "sourceReads": 2
     },
     "apps/desktop/src/renderer/features/cc-agent/__tests__/modelWindowConfirmation.test.ts": {
       "sourceReads": 1
@@ -1122,9 +1068,6 @@
     },
     "apps/desktop/src/renderer/features/plugin/__tests__/RemotePluginPage.test.tsx": {
       "shortRealWaits": 1
-    },
-    "apps/desktop/src/renderer/features/plugin/__tests__/pluginMarketSurface.test.ts": {
-      "sourceReads": 1
     },
     "apps/desktop/src/renderer/features/remote-desktop/__tests__/viewerInput.test.ts": {
       "sourceReads": 1
@@ -1183,9 +1126,6 @@
     "apps/desktop/src/renderer/state/__tests__/agentIslandActivity.test.ts": {
       "resetModules": 1
     },
-    "apps/desktop/src/renderer/voice-input/__tests__/VoiceInputSection.recordingGate.test.ts": {
-      "sourceReads": 9
-    },
     "apps/desktop/src/renderer/voice-input/__tests__/dictionaryLearningSettings.test.ts": {
       "resetModules": 1
     },
@@ -1197,6 +1137,9 @@
     },
     "apps/desktop/src/renderer/voice-input/__tests__/voiceInputHistory.test.ts": {
       "resetModules": 1
+    },
+    "apps/desktop/src/renderer/voice-input/__tests__/VoiceInputSection.recordingGate.test.ts": {
+      "sourceReads": 9
     },
     "apps/host/src/agent/auto-review.test.mjs": {
       "shortRealWaits": 1
@@ -1249,9 +1192,6 @@
     "apps/host/src/telegram.test.mjs": {
       "shortRealWaits": 5
     },
-    "apps/mobile/src/__tests__/CompanionMemoryPage.test.tsx": {
-      "realWaits": 2
-    },
     "apps/mobile/src/__tests__/cacheWriteNotice.test.ts": {
       "resetModules": 1
     },
@@ -1264,17 +1204,20 @@
     "apps/mobile/src/__tests__/clientEndpointStartup.test.ts": {
       "resetModules": 12
     },
+    "apps/mobile/src/__tests__/CompanionMemoryPage.test.tsx": {
+      "realWaits": 2
+    },
     "apps/mobile/src/__tests__/composerPlugins.test.ts": {
       "sourceReads": 1
     },
     "apps/mobile/src/__tests__/devCacheMenu.test.ts": {
       "resetModules": 1
     },
-    "apps/mobile/src/__tests__/devServerEnvironment.test.ts": {
-      "resetModules": 2
-    },
     "apps/mobile/src/__tests__/deviceCatalogRefresh.test.ts": {
       "resetModules": 1
+    },
+    "apps/mobile/src/__tests__/devServerEnvironment.test.ts": {
+      "resetModules": 2
     },
     "apps/mobile/src/__tests__/durableOutboxFiles.test.ts": {
       "resetModules": 1
@@ -1494,9 +1437,6 @@
     "scripts/__tests__/fetch-with-timeout.test.mjs": {
       "shortRealWaits": 1
     },
-    "scripts/__tests__/meka-release-identity.test.mjs": {
-      "sourceReads": 13
-    },
     "scripts/__tests__/personal-build-native.test.mjs": {
       "nonBigintInode": 2
     },
@@ -1505,6 +1445,57 @@
     },
     "scripts/__tests__/terminate-test-process.test.mjs": {
       "shortRealWaits": 1
+    },
+    "apps/desktop/scripts/__tests__/native-unpack-verify.test.mjs": {
+      "sourceReads": 2
+    },
+    "apps/desktop/src/main/__tests__/forgeMekaResources.test.ts": {
+      "sourceReads": 1
+    },
+    "apps/desktop/src/main/__tests__/mekaDeviceIdentity.test.ts": {
+      "sourceReads": 1
+    },
+    "apps/desktop/src/main/__tests__/packagedResourceDeclarations.test.ts": {
+      "sourceReads": 1
+    },
+    "apps/desktop/src/main/__tests__/remoteSshIpcStartupOrdering.test.ts": {
+      "sourceReads": 1
+    },
+    "apps/desktop/src/main/cindy-brain/__tests__/cindyMediaCatalogEditionWiring.test.ts": {
+      "sourceReads": 1
+    },
+    "apps/desktop/src/main/maker-host/__tests__/mcprPiTransport.test.ts": {
+      "sourceReads": 1
+    },
+    "apps/desktop/src/main/maker-host/__tests__/mcprRemoteFileOps.test.ts": {
+      "sourceReads": 1
+    },
+    "apps/desktop/src/main/maker-ipc/__tests__/mekaOrcaLeadRoleFallback.test.ts": {
+      "sourceReads": 1
+    },
+    "apps/desktop/src/main/maker-ipc/__tests__/mekaRuntimeInjection.test.ts": {
+      "sourceReads": 1
+    },
+    "apps/desktop/src/main/meka-injection/__tests__/mcpRegistration.test.ts": {
+      "sourceReads": 1
+    },
+    "apps/desktop/src/preload/__tests__/mekaLocalDbBridge.test.ts": {
+      "sourceReads": 1
+    },
+    "apps/desktop/src/renderer/__tests__/collabEntryPolicy.test.ts": {
+      "sourceReads": 1
+    },
+    "apps/desktop/src/renderer/__tests__/mekaSidebarOrder.test.ts": {
+      "sourceReads": 1
+    },
+    "apps/desktop/src/renderer/features/cc-agent/__tests__/mekaSessionPresentation.test.ts": {
+      "sourceReads": 2
+    },
+    "apps/desktop/src/renderer/features/plugin/__tests__/pluginMarketSurface.test.ts": {
+      "sourceReads": 1
+    },
+    "scripts/__tests__/meka-release-identity.test.mjs": {
+      "sourceReads": 13
     }
   }
 }

@@ -1,7 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 
-/** 统一风格的空态：图标 + 标题 + 一句说明，居中；不摆假按钮。 */
 export function AdminEmptyState({
   icon: Icon,
   title,

@@ -1,37 +1,3 @@
-/**
- * 草稿页「位置渠道 = 远程工作区」时，项目胶囊里列出的工作区下拉内容。
- *
- * 产品口径（2026-11-25 用户实机反馈后确定）：远程工作区是**位置渠道**，和「本机 / MCPR远程 /
- * 设备…」并列；选中该渠道后，右侧项目胶囊变成工作区下拉。所以这里不新造顶部信息头，
- * 只把「列出 PSB 工作区 + 新建远程工作区」接进既有的项目胶囊（`FolderPickerPopover`）。
- *
- * 与弹窗 `RemoteWorkspacePickerDialog` 的分工：
- *   · 弹窗负责「完整选择/新建工作区（两页签）」；侧栏「新建任务」入口用它；
- *   · 本下拉负责「已经决定用远程工作区渠道后，换/选一个工作区」；
- *   · 行 UI、状态徽标、键盘/ARIA、占用链路与失败文案和弹窗**共用同一份实现**
- *     （`PsbWorkspaceRow` / `WorkspaceStatusBadge` / `usePsbWorkspaceListKeyboard` /
- *     `usePsbWorkspaceSelection`），两个容器只留壳；不再有第二套逐行同构的代码。
- *   · 选中即占用（与弹窗一致）：无人占用时**先弹确认框**（占用会让别人用不了），确认并占用
- *     成功才回调上层；已是 mine 的行直接选中、不弹确认；占用失败给出可读原因且**不选中**
- *     （不能带着一个注定发不出消息的工作区进草稿）。
- *
- * 新建入口不在这里重复实现表单：直接回调上层打开弹窗的「新建工作区」页签（同一份客户端 /
- * 模板表单），成功后弹窗回调把新工作区落进同一个 `psbTarget`。
- *
- * ## 归还（2026-11-27）
- *
- * 下拉里确认占用成功后立刻 `onSelect` 交接（交接后由草稿 / 任务负责释放）；如果确认占用成功
- * 却在交接前被卸载 / 关闭（父层收不到结果），hook 会把这次新占用的工作区归还并记账。
- *
- * ## 版本控制检查通知（CINDY-RW-10）
- *
- * 选中即占用，因此占用被旧版 409 `WORKSPACE_VCS_*` 拒绝（或 0.1.180 成功响应带 advisory）时
- * main 会缓存并广播通知。下拉在失败后兜底读一次，并在行列表下方以内联形态
- * （`WorkspaceVcsNoticeView variant="inline"`）展示「查看详情 / 一键清理 / 继续」或旧版
- * 「重试 / 还原」；成功占用后的 advisory 由全局宿主 / 管理页展示。渲染层不解析 method/path/body。
- * 有内联通知时不再叠加通用错误条（同一事实）。
- */
-
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, RefreshCw } from 'lucide-react';
@@ -56,15 +22,10 @@ import { usePsbWorkspaceListKeyboard } from '../dialog/usePsbWorkspaceListKeyboa
 import { usePsbWorkspaceSelection } from '../dialog/usePsbWorkspaceSelection';
 
 export interface PsbWorkspacePickerProps {
-  /** 下拉是否打开（打开时拉一次列表，不轮询）。 */
   open: boolean;
-  /** 当前草稿已选中的工作区 id；null = 渠道已选但还没选工作区。 */
   selectedWorkspaceId: string | null;
-  /** 占用成功后的工作区级载荷（调用方只写草稿目标，PSB 会话在首条消息才建）。 */
   onSelect: (created: RemoteWorkspacePickerCreated) => void;
-  /** 「新建远程工作区」入口：上层打开已实现的弹窗新建页签。 */
   onCreate: () => void;
-  /** 发送在途 / worktree 创建中等在途锁。 */
   disabled?: boolean;
 }
 
@@ -93,17 +54,11 @@ export function PsbWorkspacePicker({
       return !!workspace && psbWorkspaceHealth(workspace).canStartSession;
     },
     selectedIndex,
-    // 下拉里方向键只移动焦点：选中 = 占用，不能顺手把工作区占了。
     onMoveFocus: () => undefined,
   });
 
-  /**
-   * 激活一个工作区行：mine → 直接交接；无人占用 → 先确认，确认并占用成功才交接；
-   * 取消 / 占用失败 → 不选中、不回调（失败文案由 hook 的 actionError / VCS 通知展示）。
-   */
   const handleActivate = useCallback(
     async (workspace: PsbRemoteWorkspace) => {
-      // 待确认 / 忙时不再叠第二个确认框（双击行、回车连发都走这里）。
       if (disabled || selection.pendingOccupy) return;
       const outcome = selection.requestSelect(workspace);
       if (outcome.kind === 'blocked') return;
@@ -125,7 +80,6 @@ export function PsbWorkspacePicker({
       }
       const created = await selection.confirmOccupy(confirmation.note);
       if (!created) return;
-      // 交接成功 = 释放责任交给草稿 / 任务；父层会随之关闭下拉。
       const handoff = selection.handoffSelection();
       if (handoff) onSelect(handoff);
     },
@@ -247,8 +201,6 @@ export function PsbWorkspacePicker({
         )}
       >
         <Plus size={16} className="shrink-0 text-[var(--folder-item-icon)]" />
-        {/* 1px 是图标与文字的**光学**基线对齐：Plus 图标视觉重心略高于文字中线，
-            负/正 1px 让「新建工作区」与上方行标题落在同一条阅读线上。 */}
         <span className="relative top-px text-sm font-medium text-[var(--folder-item-name)]">
           {t('remoteWorkspace.dialog.createWorkspace')}
         </span>

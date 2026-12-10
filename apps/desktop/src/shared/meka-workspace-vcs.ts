@@ -6,7 +6,6 @@ const MEKA_VCS_ACTIONS = [
   'add', 'edit', 'delete', 'move', 'untracked', 'modified', 'deleted', 'staged', 'conflicted',
 ] as const;
 
-/** 删除请求里可回传的「用户看到的那一行」动作闭集（不含 UI 内部动作）。 */
 export type MekaVcsDeleteExpectedAction = (typeof MEKA_VCS_ACTIONS)[number];
 
 export interface MekaVcsRepository {
@@ -16,12 +15,7 @@ export interface MekaVcsRepository {
   readonly relPath: string;
   readonly rootCheckout: boolean;
   readonly available: boolean;
-  /**
-   * 与 upstream 的提交数之差（2026-12-03 加性；Git 才有）。`null` = 没有 upstream / 不知道；
-   * 缺省 = 旧 PSB 没给。页面不把缺省画成 0。
-   */
   readonly ahead?: number | null;
-  /** 落后 upstream 的提交数（Git）/ `p4 sync -n` 会拉的文件数（P4）；未知为 `null`。 */
   readonly behind?: number | null;
   readonly upstream?: string | null;
 }
@@ -46,7 +40,6 @@ export interface MekaVcsView {
   readonly filesSupported: boolean;
   readonly verifiedGitRevert?: boolean;
   readonly mekaGitRevertContentProof?: boolean;
-  /** 仓库快照的 ahead/behind/upstream（2026-12-03 加性）。 */
   readonly ahead?: number | null;
   readonly behind?: number | null;
   readonly upstream?: string | null;
@@ -70,21 +63,11 @@ export type MekaVcsRequest = { readonly workspaceId: string } & (
   | { readonly action: 'read'; readonly repositoryId?: never }
   | { readonly action: 'readCatalogue'; readonly repositoryId?: never }
   | { readonly action: 'readRepository'; readonly repositoryId: string }
-  /** 重新发现并扫描改动（PSB `POST …/vcs/actions` 的 `rescan`）；省略仓库 = 全部仓库。 */
   | { readonly action: 'rescan'; readonly repositoryId?: string }
   | { readonly action: 'pull'; readonly repositoryId: string }
-  /** `git fetch --prune`（P4 不支持；PSB 400，main 映射成 rejected）。 */
   | { readonly action: 'fetch'; readonly repositoryId: string }
-  /** `git push`；必须显式确认（外部不可逆）。 */
   | { readonly action: 'push'; readonly repositoryId: string; readonly confirm: true }
-  /** 看一个文件的差异（只读；PSB 走 `workspace.vcs.files` 的 `diff` + 操作轮询）。 */
   | { readonly action: 'readFileDiff'; readonly repositoryId: string; readonly path: string }
-  /**
-   * 移除一个新增/未跟踪文件（PSB `POST …/vcs/files` 的 `delete`；会删工作区文件，必须确认）。
-   *
-   * `expectedAction/expectedCode` 是用户确认时看到的那一行的事实；main 原样放进 PSB 的
-   * `expected[]`，让客户端执行前靶向复核。
-   */
   | { readonly action: 'deleteFile'; readonly repositoryId: string; readonly path: string;
       readonly expectedAction: MekaVcsDeleteExpectedAction; readonly expectedCode?: string }
   | { readonly action: 'prepareRevert'; readonly repositoryId: string; readonly snapshot: MekaVcsSnapshot; readonly managed?: true }
@@ -124,11 +107,9 @@ export interface MekaVcsGitBranch {
   readonly name: string;
   readonly ref: string;
   readonly oid: string;
-  /** 缺省 = local；remote 的 name/ref 形如 origin/feature、refs/remotes/origin/feature。 */
   readonly kind?: 'local' | 'remote';
 }
 
-/** 一个文件的统一 diff（PSB `workspace.vcs.files` 的 `done.result.diff`）。 */
 export interface MekaVcsFileDiff {
   readonly path: string;
   readonly text: string;
@@ -137,7 +118,6 @@ export interface MekaVcsFileDiff {
   readonly lines: number;
 }
 
-/** 仓库同步动作的能力闭集（与 PSB `REMOTE_WORKSPACE_VCS_REPOSITORY_SYNC_ACTIONS` 同词）。 */
 export const MEKA_VCS_REPOSITORY_SYNC_ACTIONS = ['fetch', 'pull', 'push'] as const;
 
 export type MekaVcsRepositorySyncAction = (typeof MEKA_VCS_REPOSITORY_SYNC_ACTIONS)[number];
@@ -167,11 +147,8 @@ export type MekaVcsResult =
       readonly repositoryRevisions?: true; readonly verifiedGitBranchSwitch?: true; readonly mekaVcsExecutions?: true;
       readonly mekaVcsBatchExecutionActions?: readonly MekaVcsBatchExecutionAction[];
       readonly mekaVcsExecutionActions?: readonly MekaVcsExecutionAction[];
-      /** 这台客户端真正支持的同步动作（缺省 = 旧 PSB/旧客户端，不显示按钮）。 */
       readonly repositorySyncActions?: readonly MekaVcsRepositorySyncAction[];
-      /** 文件级 diff 可用（缺省 = 不显示右侧 Diff 面板）。 */
       readonly fileDiff?: true;
-      /** 仓库快照带 ahead/behind/upstream（缺省 = 计数不带数字）。 */
       readonly aheadBehind?: true }
   | MekaVcsExecutionResult
   | MekaVcsRevisionResult
@@ -180,12 +157,10 @@ export type MekaVcsResult =
   | { readonly kind: 'fileDiff'; readonly workspaceId: string; readonly repositoryId: string;
       readonly path: string; readonly diff: MekaVcsFileDiff }
   | { readonly kind: 'accepted'; readonly operationId: string;
-      /** 动作终态的一句话（PSB `outcome.resultZh`）；旧服务端可能缺省。 */
       readonly resultZh?: string;
       readonly errorZh?: string | null;
       readonly affected?: number }
   | { readonly kind: 'rejected';
-      /** 用户级失败原因（PSB `outcome.resultZh` / 操作记录 `errorZh`）。 */
       readonly resultZh?: string;
       readonly errorZh?: string | null;
       readonly affected?: number }
@@ -366,8 +341,6 @@ export function parseMekaVcsRevisionResult(
         }
         const kind = candidate.kind ?? 'local';
         if (kind === 'remote') {
-          // remote 短名必须形如 origin/feature，ref 必须严格对应 refs/remotes/<name>；
-          // origin/HEAD 这类远端符号引用不进入可切换候选。
           const parts = candidate.name.split('/');
           if (parts.length < 2 || parts[parts.length - 1] === 'HEAD' ||
             candidate.ref !== 'refs/remotes/' + candidate.name) return null;
@@ -401,10 +374,6 @@ function readMekaVcsChange(value: unknown): MekaVcsChange | null {
   };
 }
 
-/**
- * 读 ahead/behind：`undefined` = 旧 PSB 没给；`null` = 明确「不知道」（没有 upstream）；
- * 数字 = 真实计数。坏值整条快照判不合法，不把字符串塞进按钮。
- */
 function readMekaVcsCountField(value: unknown): { readonly ok: boolean; readonly value?: number | null } {
   if (value === undefined) return { ok: true };
   if (value === null) return { ok: true, value: null };
@@ -414,7 +383,6 @@ function readMekaVcsCountField(value: unknown): { readonly ok: boolean; readonly
   return { ok: false };
 }
 
-/** 读 Git upstream 短名：`undefined` = 旧 PSB 没给；`null`/空串 = 没有 upstream。 */
 function readMekaVcsUpstreamField(
   value: unknown,
 ): { readonly ok: boolean; readonly value?: string | null } {
@@ -447,10 +415,6 @@ function readMekaVcsRepository(value: unknown): MekaVcsRepository | null {
   };
 }
 
-/**
- * 读客户端上报的同步能力数组：`undefined` = 旧 PSB 没给；`null` = 形状不合法（整条目录判不合法）。
- * 服务端与页面只认闭集里的三个词，且不允许重复。
- */
 function readMekaVcsRepositorySyncActions(
   value: unknown,
 ): readonly MekaVcsRepositorySyncAction[] | null | undefined {
@@ -498,14 +462,6 @@ export function parseMekaVcsCatalogue(value: unknown, workspaceId: string): Meka
     ? (readMekaVcsExecutionActions(body.mekaVcsExecutionActions) ?? []).filter((action) => action === 'restore-file') : undefined;
   const batchActions = mekaStrict && body.partial !== true && isMekaVcsBatchInventory(repositories)
     ? readMekaVcsBatchExecutionActions(body.mekaVcsBatchExecutionActions) : null;
-  /**
-   * 能力标志在 `partial:true` 时也必须保留。
-   *
-   * `partial` 只描述**仓库/改动清单被截断**；`repositoryRevisions` / `verifiedGitBranchSwitch` /
-   * `repositorySyncActions` / `fileDiff` / `aheadBehind` 是客户端能力事实，PSB 的目录响应在
-   * partial 时同样会带它们。此前把它们一起丢掉，会让大工作区（partial）里的 Git 版本/分支/历史
-   * 全部显示「不可用」，而 PSB 实际支持。
-   */
   const syncActions = mekaStrict ? readMekaVcsRepositorySyncActions(body.repositorySyncActions) : undefined;
   if (syncActions === null) return null;
   return { kind: 'catalogue', repositories, singleRepositorySnapshot: mekaStrict,
@@ -534,11 +490,6 @@ export function parseMekaVcsRepositorySnapshot(value: unknown, workspaceId: stri
   if (body.status !== 'ready') return mekaVcsReadStatus(body.status);
   const row = mekaVcsRecord(body.snapshot);
   if (!row || row.repositoryId !== repositoryId) return null;
-  /**
-   * `coverage` 与 `ahead/behind` 是**互相独立**的加性事实：P4 的 opened-only 扫描可以同时给出
-   * 「这次只读了已打开文件」（coverage）和「落后多少文件」（behind）。旧实现把 coverage 只当作
-   * 调用方传进来的期望值，导致「响应里明明有 coverage:'opened-only'、却因为期望值缺省被丢弃」。
-   */
   const coverage =
     row.coverage === undefined ? undefined
       : row.coverage === 'opened-only' ? ('opened-only' as const) : null;
@@ -568,12 +519,6 @@ export function parseMekaVcsRepositorySnapshot(value: unknown, workspaceId: stri
   };
 }
 
-/**
- * 读 `workspace.vcs.files` 的 `diff` 结果；`null` = 形状不合法 / 不是这个文件的差异。
- *
- * 文本上限比 PSB 的 8 KiB 更宽（PSB 已截断）；这里只防「一整本文件穿越 IPC」的意外，
- * 不把正常大的 diff 判坏。
- */
 export function parseMekaVcsFileDiffOperationResult(
   value: unknown,
   input: { readonly workspaceId: string; readonly repositoryId: string; readonly path: string },
@@ -672,13 +617,6 @@ export function mekaVcsRepositoryView(
   workspace: Pick<MekaVcsWorkspaceSnapshot, 'repositories' | 'filesSupported' | 'verifiedGitRevert' | 'mekaGitRevertContentProof'>,
   snapshot: MekaVcsRepositorySnapshot,
 ): MekaVcsView {
-  /**
-   * 单仓快照里的 ahead/behind 也要落到**仓库行**上。
-   *
-   * P4 的 opened-only 扫描不会出现在 `snapshots[]`，页面「拉取（落后条数）」读的是当前视图；
-   * 但仓库选择器/其它消费方拿的是 `repositories[]` 行。两处都从同一份 `snapshot` 透出，
-   * 避免「视图有数字、行上没有」取决于调用方读了哪个字段。
-   */
   const repositories = workspace.repositories.map((repository) =>
     repository.id === snapshot.repositoryId
       ? {
@@ -695,12 +633,6 @@ export function mekaVcsRepositoryView(
   };
 }
 
-/**
- * 仓库相对路径（diff 的目标）：非空、≤4096、正斜杠、不是绝对路径、不含 `.`/`..` 段。
- *
- * 这里**不**沿用 {@link mekaVcsLiteralPath}：那个是「还原/提交」对 P4 特殊字符的更严规则；
- * diff 只读，Git 文件名里的 `#`/`@` 是合法的，不能因为看不了差异就拒掉。
- */
 function mekaVcsRelativePath(value: unknown, repositoryId: string): value is string {
   if (!mekaVcsText(value, 4_096) || value.includes('\\')) return false;
   if (value.startsWith('/') || /^[A-Za-z]:[\\/]/u.test(value)) return false;
@@ -709,14 +641,12 @@ function mekaVcsRelativePath(value: unknown, repositoryId: string): value is str
   if (parts.some((part) => part === '' || part === '.' || part === '..')) return false;
   const p4 = repositoryId.startsWith('p4:');
   return parts.every((part) => {
-    // 内部目录 / Windows 保留名 / 尾点尾空格 / ADS 冒号：PSB 服务端也会拒绝，Cindy 先挡一层。
     const lower = part.toLowerCase();
     if (lower === '.git' || lower === '.psb' || lower === 'psb-share') return false;
     if (part !== part.trimEnd() || part.endsWith('.')) return false;
     if (part.includes(':')) return false;
     const base = part.split('.')[0]!.toUpperCase();
     if (/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/u.test(base)) return false;
-    // P4 的仓库相对路径还有 `# @ % *` 与 `...` 的额外限制；Git 文件名允许它们。
     return !(p4 && (/[#@%*]/u.test(part) || part === '...'));
   });
 }

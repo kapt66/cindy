@@ -1,14 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：真实 MekaVcsChangeTree 按键后的 DOM 焦点、单选、展开及文件菜单。
- * - 依据与缺口：嵌套目录和后代曾一起高亮；面板测试只在空格后检查选中，未覆盖方向键同步、
- *   焦点行消失和 Tab 离开后的保鲜。
- * - 最小失败输入：两层目录、同名文件和一次删除当前行的刷新。
- * - tier：unit（jsdom，零网络、零计时等待）；浏览器单独验证实际焦点描边。
- * - 实测：4 条用例 1.18s。
- */
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -107,7 +98,6 @@ it('keeps mouse selection and gates the context menu on the exact file', async (
   const fileRows = screen.getAllByText('level.txt', { exact: true });
   await user.click(fileRows[1]!);
   mekaExpectCurrent('proto/level.txt · change.edit', true);
-  // 鼠标右键先弹菜单，但安全门禁不通过时还原项置灰（不再静默吞掉右键）。
   await user.pointer({ target: fileRows[1], keys: '[MouseRight]' });
   expect(screen.getByRole('menu')).toBeTruthy();
   expect(screen.getByRole('menuitem', { name: 'revert' }).hasAttribute('data-disabled')).toBe(true);

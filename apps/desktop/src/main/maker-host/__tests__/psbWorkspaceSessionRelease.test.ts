@@ -1,13 +1,3 @@
-/**
- * PSB 工作区占用的**会话结束释放**（`maker-host/psb-workspace-session-release.ts`）。
- *
- * 规则依据：归档保留工作区锁；删除 / 退出应用保留原有释放语义。
- * Unit（注入 PSB 端口）：单条由我占用的任务以 archived 进入生产终态处理器，原逻辑会读取并释放锁；
- * 现在必须只收隧道，且旧版补投不得误断连或生成待释放条目。
- *
- * 口径：幂等（重复/并发/已被释放都是 no-op）、可重试（失败进账本，不吞）、不阻断主流程。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -183,7 +173,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     expect(first.failureCode).toBe('TUNNEL_UNREACHABLE');
     const pending = listPendingWorkspaceReleases();
     expect(pending).toHaveLength(1);
-    // 读会话行成功过 → 账本记下 workspaceId，重试可直接按工作区释放（不再读 PSB 会话行）。
     expect(pending[0]).toMatchObject({
       reason: 'session-deleted',
       attempt: 1,
@@ -193,7 +182,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     expect(hasPendingWorkspaceRelease(pending[0]!.key)).toBe(true);
     expect(deps.log.warn).toHaveBeenCalled();
 
-    // 账本重试使用同一条幂等入口：成功后条目消失。
     await expect(retryPendingWorkspaceReleases()).resolves.toEqual({
       attempted: 1,
       released: 1,
@@ -201,8 +189,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     });
     expect(listPendingWorkspaceReleases()).toEqual([]);
   });
-
-  /* ---------------- 同一工作区还有别的活动任务：不提前解锁（二轮审查 s2 P1） ---------------- */
 
   it('does not unlock the workspace while another active task still uses it', async () => {
     const siblingWorkspaceId = 'ws-1';
@@ -224,9 +210,7 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
 
     expect(outcome).toEqual({ ok: true, released: false, reason: 'workspace-in-use' });
     expect(releaseWorkspace).not.toHaveBeenCalled();
-    // 本会话已终态：它的隧道照常收掉，锁不受影响。
     expect(releaseTransports).toHaveBeenCalledWith({ sessionId: 'local-1', remoteHostId: 'psb:psb-session' });
-    // 「有别的任务在用」不是失败：不入账（不入账 = 不会被当成待释放项反复重试）。
     expect(listPendingWorkspaceReleases()).toEqual([]);
     expect(deps.log.info).toHaveBeenCalledWith(
       'psb workspace release skipped: another active task still uses the workspace',
@@ -272,7 +256,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
   });
 
   it('applies the same in-use check to ledger retries', async () => {
-    // 先让释放失败入账（拿到 workspaceId）；此时还没有别的活动任务在用这个工作区。
     let siblings: Array<{ sessionId: string; psbSessionId: string }> = [];
     const releaseWorkspace = vi.fn(async () => {
       throw Object.assign(new Error('[PSB_TUNNEL_UNREACHABLE] tunnel closed'), {
@@ -296,7 +279,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     expect(listPendingWorkspaceReleases()).toHaveLength(1);
     releaseWorkspace.mockClear();
 
-    // 重试前出现另一条活动任务（同一工作区）：账本重试同样不能提前解锁。
     siblings = [{ sessionId: 'local-2', psbSessionId: 'psb-sibling' }];
     await expect(retryPendingWorkspaceReleases()).resolves.toEqual({
       attempted: 1,
@@ -308,10 +290,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
   });
 
   it('keeps a ledger entry when the in-use check cannot be confirmed (unknown is not another task)', async () => {
-    // Bug／规则依据（2026-11-27 终局复审 P1）：重试时 `workspaceInUseByOtherActiveSession` 返回
-    // `{inUse:true, checked:'unknown'}`（兄弟会话的归属读不到），旧实现只看 `use.inUse` 就
-    // dropPending —— 待释放义务与常驻提示条一起被静默丢弃，锁却还挂在自己名下。
-    // 可观察结果：重试失败计数 +1、条目仍在、没有发出 releaseWorkspace；证据恢复后才出账。
     const releaseWorkspace = vi.fn(async () => {
       throw Object.assign(new Error('[PSB_TUNNEL_UNREACHABLE] tunnel closed'), {
         failure: {
@@ -338,7 +316,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     const { releaseTransports } = ports({
       releaseWorkspace,
       readSessionStatus,
-      // 本机没有兄弟会话的「会话→工作区」映射，只能读 PSB 会话行确认归属。
       workspaceIdForPsbSession: () => null,
       listActivePsbSessions: async () => siblings,
     });
@@ -351,7 +328,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     releaseWorkspace.mockClear();
     releaseTransports.mockClear();
 
-    // 重试时出现一条归属未知的活动任务，读它的 PSB 会话行又失败：证据不足（unknown）。
     siblings = [{ sessionId: 'local-2', psbSessionId: 'psb-sibling' }];
     siblingLookupFails = true;
     await expect(retryPendingWorkspaceReleases()).resolves.toEqual({
@@ -360,10 +336,8 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
       failed: 1,
     });
     expect(releaseWorkspace).not.toHaveBeenCalled();
-    // 不能当成「别人在用」出账：义务与提示条都要留着，下一次还能重试。
     expect(listPendingWorkspaceReleases()).toHaveLength(1);
 
-    // 证据恢复（读到兄弟会话就在同一工作区）：这时才是确证的「别人在用」→ 出账且不释放。
     siblingLookupFails = false;
     await expect(retryPendingWorkspaceReleases()).resolves.toEqual({
       attempted: 1,
@@ -375,11 +349,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
   });
 
   it('does not release the workspace when the archived session has been restored and is active again', async () => {
-    // Bug／规则依据（2026-11-27 终局复审 P1）：归档时释放失败入账 → 用户恢复该任务（会话重新
-    // active，重新占着同一把锁）→ 点提示条重试。旧实现按 workspaceId 直连 releaseWorkspace，
-    // 直接解掉一条正在使用的工作区的锁；渲染层的恢复任务不负责清账本，只能在重试入口复核。
-    // 可观察结果：重试后条目出账，但没有 releaseWorkspace，也没有按「任务结束」收掉恢复任务
-    // 正在用的隧道。
     const releaseWorkspace = vi.fn(async () => {
       throw Object.assign(new Error('[PSB_TUNNEL_UNREACHABLE] tunnel closed'), {
         failure: {
@@ -409,7 +378,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
       released: 1,
       failed: 0,
     });
-    // 关键：不能解掉正在使用的工作区锁，也不能用「任务结束」路径收掉它的隧道。
     expect(releaseWorkspace).not.toHaveBeenCalled();
     expect(releaseTransports).not.toHaveBeenCalled();
     expect(listPendingWorkspaceReleases()).toEqual([]);
@@ -418,8 +386,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
       expect.objectContaining({ sessionId: 'local-1' }),
     );
   });
-
-  /* ---------------- 重试按 workspaceId 直接释放（二轮审查 s2 P1） ---------------- */
 
   it('retries by workspaceId without reading the PSB session row again', async () => {
     let releaseAttempts = 0;
@@ -447,7 +413,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
       released: 1,
       failed: 0,
     });
-    // 关键：重试没有再打一次 sessionStatus，直接按账本里的 workspaceId 释放。
     expect(readSessionStatus).toHaveBeenCalledTimes(1);
     expect(releaseWorkspace).toHaveBeenCalledTimes(2);
     expect(invalidateSessionStatus).toHaveBeenCalledWith('psb-session');
@@ -465,7 +430,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     );
     ports({ releaseWorkspace, readSessionStatus });
 
-    // 第一次：读会话行就 404 → 账本没有 workspaceId。
     await releasePsbWorkspaceForSession({
       sessionId: 'local-1',
       remoteHostId: 'psb:psb-session',
@@ -474,7 +438,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     const entry = listPendingWorkspaceReleases()[0]!;
     expect(entry.workspaceId).toBeNull();
 
-    // 让账本拿到 workspaceId（这次读到了工作区，但释放本身失败）。
     readSessionStatus.mockImplementation(async (id: string) => status({ sessionId: id }));
     releaseWorkspace.mockImplementationOnce(async () => {
       throw Object.assign(new Error('[PSB_UNREACHABLE] timeout'), {
@@ -485,7 +448,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     const withWorkspace = listPendingWorkspaceReleases().find((item) => item.key === entry.key);
     expect(withWorkspace?.workspaceId).toBe('ws-1');
 
-    // PSB 会话此时 404（已终态）—— 重试仍按 workspaceId 释放成功，不再读会话行。
     readSessionStatus.mockImplementation(async () => {
       throw Object.assign(new Error('[NOT_FOUND] session is gone'), {
         failure: { code: 'NOT_FOUND', messageKey: 'remoteWorkspace.error.notFound', message: null },
@@ -514,7 +476,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
     ports({
       readSessionStatus,
       releaseWorkspace,
-      // 本机持久化的「会话→工作区」映射（PSB 会话行读不到也能定位这把锁）。
       workspaceIdForPsbSession: () => 'ws-mapped',
     });
 
@@ -529,7 +490,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
       failureCode: 'NOT_FOUND',
     });
 
-    // 重试：直接按工作区释放，不再读 PSB 会话行。
     await expect(retryPendingWorkspaceReleases()).resolves.toEqual({
       attempted: 1,
       released: 1,
@@ -659,7 +619,6 @@ function ports(overrides: Partial<PsbWorkspaceReleasePorts> = {}) {
       reason: 'session-deleted',
     })).resolves.toMatchObject({ ok: false });
     expect(listPendingWorkspaceReleases()).toHaveLength(1);
-    // PSB 恢复后会话行已不存在 / 已不再由我占用。
     (deps.readSessionStatus as ReturnType<typeof vi.fn>).mockImplementation(
       async (id: string) => status({ sessionId: id, occupied: false, byMe: false }),
     );

@@ -1,21 +1,4 @@
-/**
- * Remote agent-transport lifecycle registry.
- *
- * Every remote session (SSH host or `mcpr:<instanceId>`) opens its own transport
- * (an SSH exec channel or an MCPRouter WebSocket) inside
- * `remoteCcQueryFactory`. The agent's `close()` normally disposes it, but a
- * session can leave Maker's active set on a path that never reaches the agent's
- * close (a worker session that finished its turn and was archived, an event loop
- * that ended, a failed abort). When that happens the transport stays open, the
- * MCPRouter runtime keeps counting an active tunnel, and every commit/push/submit
- * on that instance is rejected with `blocked / session-open` until the whole app
- * restarts. It reproduced 2026-10-30: `activeTurnCount` 0 → create worker →
- * archive worker → 1, still 1 twelve hours later.
- *
- * So the transport itself is the source of truth: registration happens when the
- * factory opens it, and any retirement path (agent close, session close hook,
- * worker archive) releases it through the same single-shot entry point.
- */
+import { classifyRemoteSessionTransport } from './remote-session-routing.js';
 
 export interface RemoteTransportEntry {
   token: number;
@@ -26,9 +9,7 @@ export interface RemoteTransportEntry {
 
 export interface RemoteTransportRegistration {
   isCurrent(): boolean;
-  /** Remove this generation without disposing the transport again. */
   unregister(reason?: string): boolean;
-  /** Remove and dispose this generation if it still owns the entry. */
   release(reason: string): Promise<boolean>;
 }
 
@@ -38,7 +19,6 @@ export interface RemoteTransportSnapshot {
   openedAt: number;
 }
 
-/** 按**隧道身份**登记的 transport 快照（`psb:` 的 Codex app-server 连接等）。 */
 export interface RemoteHostTransportSnapshot {
   hostId: string;
   openedAt: number;
@@ -60,20 +40,11 @@ export interface RemoteTransportEvent {
 }
 
 const transports = new Map<string, RemoteTransportEntry>();
-/**
- * 隧道身份 → transport。
- *
- * 为什么需要这一档：`psb:` 的 Codex app-server 连接按**隧道身份**（`psb:<PSB sessionId>`）
- * 复用，而不是按 Maker 会话——Maker 会话可以在同一个 PSB 会话上重建 runtime，但那条长连接
- * 只有一条。它同样会「会话退休但不经过 agent close」地泄漏，而 PSB 侧按会话统计活动隧道
- * （泄漏会让 stop / commit 类动作被牵住），所以两种作用域都必须有登记与释放入口。
- */
 const hostTransports = new Map<string, RemoteTransportEntry>();
 let nextRegistrationToken = 0;
 const events: RemoteTransportEvent[] = [];
 const MAX_EVENTS = 200;
 
-/** Dev diagnostics: why a transport was opened/released and how far disposal got. */
 export function recordRemoteTransportEvent(
   type: RemoteTransportEvent['type'],
   sessionId: string,
@@ -91,7 +62,6 @@ let logger: {
   warn(message: string, details?: Record<string, unknown>): void;
 } | null = null;
 
-/** Route registry warnings into the desktop maker logger once it exists. */
 export function setRemoteTransportLogger(
   next: { warn(message: string, details?: Record<string, unknown>): void } | null,
 ): void {
@@ -126,9 +96,6 @@ export function registerRemoteTransport(
   dispose: () => Promise<void>,
   now: number = Date.now(),
 ): RemoteTransportRegistration {
-  // A replaced session (runtime refresh / agent switch) may reuse the business
-  // id. The old entry is dead weight once the new transport is registered, but we
-  // cannot `await` here — fire-and-forget so the stale socket still gets closed.
   const previous = transports.get(sessionId);
   const token = ++nextRegistrationToken;
   transports.set(sessionId, { token, hostId, openedAt: now, dispose });
@@ -159,12 +126,6 @@ export function listRemoteTransports(): RemoteTransportSnapshot[] {
   }));
 }
 
-/**
- * 登记一条按**隧道身份**持有的 transport（`psb:` 的 Codex app-server 连接）。
- *
- * 与按会话登记同一纪律：被复用/替换的旧条目必须关掉（fire-and-forget，旧连接不能挂在
- * 一张没人认领的表里），释放入口单一（`releaseRemoteHostTransport`）。
- */
 export function registerRemoteHostTransport(
   hostId: string,
   dispose: () => Promise<void>,
@@ -198,27 +159,15 @@ export function listRemoteHostTransports(): RemoteHostTransportSnapshot[] {
   }));
 }
 
-/**
- * Release the transport owned by a tunnel host identity (`psb:<sessionId>`).
- *
- * 与 `releaseRemoteTransport` 同一单次语义：先移除条目再 dispose，因此 agent close、
- * 会话结束释放、应用退出三条路径都调它时只有第一条真正干活。
- */
 export async function releaseRemoteHostTransport(hostId: string, reason: string): Promise<boolean> {
   return detachMekaRemoteTransport(hostTransports, hostId, reason)?.() ?? false;
 }
 
-/**
- * 应用退出 / 账号边界：把两种作用域里登记的长连接全部释放。
- *
- * 退出路径不该逐会话推理「哪条还可能活着」——登记表本身就是唯一真源。
- */
 export async function releaseAllRemoteTransports(
   reason: string,
 ): Promise<{ sessions: number; hosts: number }> {
   const sessions = [...transports.keys()].map((id) => detachMekaRemoteTransport(transports, id, reason));
   const hosts = [...hostTransports.keys()].map((id) => detachMekaRemoteTransport(hostTransports, id, reason));
-  // Both registries are detached before the first disposer can re-enter either one.
   await Promise.allSettled([
     ...sessions.map((dispose) => dispose?.()),
     ...hosts.map((dispose) => dispose?.()),
@@ -226,11 +175,6 @@ export async function releaseAllRemoteTransports(
   return { sessions: sessions.length, hosts: hosts.length };
 }
 
-/**
- * Release the transport owned by `sessionId`, if any. Single-shot: the entry is
- * removed before disposal, so agent close, session close and worker archive can
- * all call this and only the first one does the work.
- */
 export async function releaseRemoteTransport(sessionId: string, reason: string): Promise<boolean> {
   return detachMekaRemoteTransport(transports, sessionId, reason)?.() ?? false;
 }
@@ -264,36 +208,117 @@ function detachMekaRemoteTransport(
   };
 }
 
-/** Maker reuses task IDs, but gives each runtime its own startup options object. */
 export function createMekaRemoteTransportLifecycle() {
   const latestSessionLifecycleOptions = new Map<string, object>();
-  const latestHostLifecycleOptions = new Map<string, object>();
+  const activeHostLifecycleOptions = new Map<string, Set<object>>();
+  const retiredHostLifecycleOptions = new WeakSet<object>();
+
+  const removeHostOption = (hostId: string, options: object): boolean => {
+    const active = activeHostLifecycleOptions.get(hostId);
+    if (!active) return false;
+    const removed = active.delete(options);
+    if (active.size === 0) activeHostLifecycleOptions.delete(hostId);
+    return removed;
+  };
 
   return {
     start(sessionId: string, hostId: string | undefined, options: object): void {
       latestSessionLifecycleOptions.set(sessionId, options);
-      if (hostId !== undefined) latestHostLifecycleOptions.set(hostId, options);
+      if (hostId !== undefined) {
+        let active = activeHostLifecycleOptions.get(hostId);
+        if (!active) {
+          active = new Set<object>();
+          activeHostLifecycleOptions.set(hostId, active);
+        }
+        active.add(options);
+      }
+    },
+    hasActiveHostLifecycle(hostId: string): boolean {
+      const active = activeHostLifecycleOptions.get(hostId);
+      return active !== undefined && active.size > 0;
     },
     forget(sessionId: string, hostId: string | undefined, options: object): void {
       if (latestSessionLifecycleOptions.get(sessionId) === options) latestSessionLifecycleOptions.delete(sessionId);
-      if (hostId !== undefined && latestHostLifecycleOptions.get(hostId) === options) {
-        latestHostLifecycleOptions.delete(hostId);
+      if (hostId !== undefined) {
+        removeHostOption(hostId, options);
+        retiredHostLifecycleOptions.add(options);
       }
     },
     async release(sessionId: string, hostId: string | undefined, options: object, reason: string): Promise<void> {
       const sessionOptions = latestSessionLifecycleOptions.get(sessionId);
-      const hostOptions = hostId === undefined ? undefined : latestHostLifecycleOptions.get(hostId);
       const releaseSession = sessionOptions === undefined || sessionOptions === options
         ? detachMekaRemoteTransport(transports, sessionId, reason)
         : undefined;
-      const releaseHost = hostId !== undefined && (hostOptions === undefined || hostOptions === options)
-        ? detachMekaRemoteTransport(hostTransports, hostId, reason)
-        : undefined;
-      // Capture both generations before yielding or calling a disposer that can register again.
+      let releaseHost: (() => Promise<boolean>) | undefined;
+      if (hostId !== undefined) {
+        const active = activeHostLifecycleOptions.get(hostId);
+        if (active) {
+          if (active.has(options)) {
+            removeHostOption(hostId, options);
+            if (!activeHostLifecycleOptions.has(hostId)) {
+              releaseHost = detachMekaRemoteTransport(hostTransports, hostId, reason);
+            }
+          }
+        } else if (!retiredHostLifecycleOptions.has(options)) {
+          releaseHost = detachMekaRemoteTransport(hostTransports, hostId, reason);
+        }
+        retiredHostLifecycleOptions.add(options);
+      }
       await releaseSession?.();
       await releaseHost?.();
     },
   };
+}
+
+export async function releaseMcprSessionTransportsIfUnused(input: {
+  sessionId: string;
+  remoteHostId: string | null | undefined;
+  reason: string;
+  hasLiveCodexHostLifecycle: (hostId: string) => boolean;
+  listActiveRemoteSessions: () => Promise<
+    ReadonlyArray<{ sessionId: string; remoteHostId: string | null; agentKind?: string | null }>
+  >;
+  releaseControlChannel: (hostId: string) => Promise<void>;
+}): Promise<{ sessionReleased: boolean; hostReleased: boolean }> {
+  const hostId = input.remoteHostId?.trim();
+  if (!hostId || classifyRemoteSessionTransport(hostId) !== 'mcpr') {
+    return { sessionReleased: false, hostReleased: false };
+  }
+  const sessionReleased = await releaseRemoteTransport(input.sessionId, input.reason);
+  if (input.hasLiveCodexHostLifecycle(hostId)) {
+    return { sessionReleased, hostReleased: false };
+  }
+  let otherActiveCodex = false;
+  try {
+    const active = await input.listActiveRemoteSessions();
+    otherActiveCodex = active.some(
+      (row) =>
+        row.sessionId !== input.sessionId
+        && row.remoteHostId === hostId
+        && row.agentKind === 'codex',
+    );
+  } catch (error) {
+    logger?.warn('mcpr active remote session check failed; skipping host transport release', {
+      sessionId: input.sessionId,
+      hostId,
+      reason: input.reason,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { sessionReleased, hostReleased: false };
+  }
+  if (otherActiveCodex || input.hasLiveCodexHostLifecycle(hostId)) {
+    return { sessionReleased, hostReleased: false };
+  }
+  const hostReleased = await releaseRemoteHostTransport(hostId, input.reason);
+  await input.releaseControlChannel(hostId).catch((error) => {
+    logger?.warn('mcpr codex control channel release failed', {
+      sessionId: input.sessionId,
+      hostId,
+      reason: input.reason,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+  return { sessionReleased, hostReleased };
 }
 
 export function resetRemoteTransportRegistryForTests(): void {

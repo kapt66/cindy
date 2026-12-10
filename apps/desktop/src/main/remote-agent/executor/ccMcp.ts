@@ -1,8 +1,6 @@
-/**
- * `cindy_exec` MCP 服务(控制端)：把执行器的 Claude Code 风格工具以 MCP(Streamable HTTP，
- * 无状态、请求-响应)提供给另一台电脑上的 Claude Code。请求经设备互联隧道到达这里。
- */
 import type { RemoteExecutor } from './executor';
+
+export type ExecMcpExecutor = Pick<RemoteExecutor, 'toolDefinitions' | 'callTool'>;
 
 export const CINDY_EXEC_MCP_SERVER = 'cindy_exec';
 export const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -34,7 +32,7 @@ function rpcError(id: JsonRpcRequest['id'], code: number, message: string): Reco
 }
 
 async function handleOne(
-  executor: RemoteExecutor,
+  executor: ExecMcpExecutor,
   request: JsonRpcRequest,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown> | null> {
@@ -84,9 +82,8 @@ async function handleOne(
   }
 }
 
-/** 处理一次 MCP HTTP 请求。只支持 POST(无状态，不开 SSE 推送流)。 */
 export async function handleExecMcpRequest(
-  executor: RemoteExecutor,
+  executor: ExecMcpExecutor,
   method: string,
   body: Buffer | undefined,
   signal?: AbortSignal,

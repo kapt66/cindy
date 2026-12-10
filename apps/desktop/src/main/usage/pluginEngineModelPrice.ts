@@ -1,10 +1,3 @@
-/**
- * Local per-model price lookup for plugin-provided ACP engines (`acp-plugin:*`).
- *
- * Prices live in `plugin-engine-prefs.json` alongside each engine's other Settings choices
- * (display name, hidden/suspended, disabled models, reasoning defaults) so ordinary provider
- * price overrides and cross-device catalogues remain untouched.
- */
 import { acpHarnessKeyFromProviderId } from '@cindy/maker-core';
 import {
   pluginEngineHostProviderIdFromProviderId,
@@ -39,12 +32,6 @@ function safeReadPrefs(
   }
 }
 
-/**
- * Resolves the user's configured local price quote for a plugin engine model.
- * Taken-out account providers (`acp-plugin:<key>~<suffix>`) check their own saved prices first
- * and fall back to the base engine's saved prices. Host-routed plugin engines (`…@<hostProvider>`)
- * defer to the host provider's pricing instead.
- */
 export function resolvePluginEngineModelPrice(
   providerId: string | null | undefined,
   modelId: string,

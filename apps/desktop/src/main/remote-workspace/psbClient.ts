@@ -1,23 +1,4 @@
-/**
- * PSB HTTP 客户端（main 进程）—— Cindy「远程工作区」的唯一出口。
- *
- * 契约正本在 PSB 仓根目录 `协作需求.md`（§4 接口附录）；本文件是它在 Cindy 侧的**唯一实现**：
- * 路径、外壳、错误码、重试策略都在这里收敛一次，renderer 只消费 `PsbRemoteFailure`（可翻译的键 + 原始码）。
- *
- * ## 三条不变式
- *
- * 1. **Bearer 只进请求头**：token 不进 URL、不进日志、不进 IPC 返回值。日志里最多出现
- *    "audience 已解析" 这类不含凭据的字段。
- * 2. **401 只重签一次**：`AUTH_INVALID` / `AUTH_EXPIRED` 说明内存缓存里那条 token 不能用了（时钟漂移、
- *    组织切换、云端轮换）。失效缓存 + 重新签发一次；再失败就是真的不能用了，不再循环
- *    （否则 401 会变成对云端签发接口的放大攻击）。
- * 3. **网络失败与业务失败分开**：`PSB_UNREACHABLE`（连不上 / 超时）与 PSB 返回的 `{error:{code}}`
- *    是两类事实——前者让用户查网络，后者让用户看工作区。混成一个码会让"为什么不能开会话"
- *    永远只有一句"操作失败"。
- */
-
-import { createHash, randomUUID } from 'node:crypto';
-import { isPsbProjectErrorCode, readPsbSessionProjectId, readUnverifiedPsbProjectRepos } from '../../shared/psb-remote-project.js';
+import { randomUUID } from 'node:crypto';
 import { buildMekaVcsFileCommandTargetKey, type MekaRemoteTaskDispatchInput } from '../../shared/meka-remote-tasks.js';
 import type { AuthState } from '../authManager.js';
 import type {
@@ -124,7 +105,6 @@ import type { MekaWorkspaceReleaseBridge } from '../../shared/meka-workspace-rel
 import { createMekaWorkspaceRelease, readMekaWorkspaceReleaseConfirmation } from './mekaWorkspaceRelease.js';
 import { retryAfterDelayMs } from '../host-settings/retryAfter.js';
 
-/** 单次 HTTP 调用的默认预算。列表类接口都不该更久；超时按网络失败处理。 */
 const DEFAULT_HTTP_TIMEOUT_MS = 20_000;
 // The PSB waits up to 30s for the first node chunk before sending HTTP headers.
 const PROJECT_ARTIFACT_HEADER_TIMEOUT_MS = 45_000;
@@ -146,45 +126,24 @@ const MEKA_VCS_EXECUTION_OBSERVE_MS = 15 * 60_000;
 const MEKA_VCS_EXECUTION_READ_MS = 18_000;
 const MEKA_VCS_EXECUTION_CHECK_LIMIT = 180;
 const MEKA_VCS_EXECUTION_INTERVAL_MS = 1_000;
-/** 服务器管理的只读/短动作预算；构建/启停的进度靠操作轮询，不占这条预算。 */
-/**
- * PSB `GET …/server` 是长读口：服务端无缓存时最多等 `read` 20s，外加 5s 兜底。
- * 客户端预算必须覆盖 25s，否则服务端正要返回 `reasonZh` 时先被本地 abort。
- */
 const PSB_WORKSPACE_SERVER_STATUS_TIMEOUT_MS = 30_000;
 const MEKA_WORKSPACE_SERVER_LOGS_TIMEOUT_MS = 12_000;
 const MEKA_WORKSPACE_SERVER_LOGS_DEFAULT_RATE_LIMIT_MS = 30_000;
 const PSB_WORKSPACE_SERVER_ACTION_TIMEOUT_MS = 30_000;
 const PSB_WORKSPACE_SERVER_OPERATION_TIMEOUT_MS = 20_000;
-/**
- * 仓库同步（fetch/pull/push）202 后的终态观察预算。
- *
- * PSB `WORKSPACE_VCS_LIMITS.repositoryActionWaitMs = 300_000`（P4 大 sync、Git hook 都吃这个窗口）。
- * 客户端必须覆盖它再加 margin，否则服务端仍在执行、页面先冻结写入。前 5s 用 500ms 保住小动作
- * 的手感，之后 1s，避免为一条慢 pull 打上千次轮询。
- */
 const MEKA_VCS_REPOSITORY_SYNC_OBSERVE_MS = 320_000;
 const MEKA_VCS_REPOSITORY_SYNC_FAST_POLL_MS = 500;
 const MEKA_VCS_REPOSITORY_SYNC_SLOW_POLL_MS = 1_000;
 const MEKA_VCS_REPOSITORY_SYNC_FAST_WINDOW_MS = 5_000;
 const MEKA_VCS_REPOSITORY_SYNC_OP_TIMEOUT_MS = 5_000;
-/** rescan 只读扫描；PSB `repositoryScanWaitMs = 180_000`，留 margin。 */
 const MEKA_VCS_RESCAN_OBSERVE_MS = 200_000;
 const MEKA_VCS_RESCAN_POLL_MS = 500;
 const MEKA_VCS_RESCAN_OP_TIMEOUT_MS = 5_000;
-/**
- * diff 只读操作：提交后轮询到终态的总预算与节奏。
- *
- * PSB `WORKSPACE_VCS_LIMITS.fileDiffWaitMs = 60s`（P4 大文件 `diff -f` 可能接近这个窗口）。
- * 预算必须覆盖它，否则服务端仍在生成、页面先报「暂时读不到」；前 5s 用 250ms 保住小 diff 的
- * 手感，之后降到 1s，避免为一次大 diff 打 240 次轮询。
- */
 const MEKA_VCS_FILE_DIFF_OBSERVE_MS = 65_000;
 const MEKA_VCS_FILE_DIFF_POLL_MS = 250;
 const MEKA_VCS_FILE_DIFF_SLOW_POLL_MS = 1_000;
 const MEKA_VCS_FILE_DIFF_FAST_POLL_WINDOW_MS = 5_000;
 const MEKA_VCS_FILE_DIFF_OP_TIMEOUT_MS = 5_000;
-/** 文件级 delete：PSB `fileActionWaitMs = 120_000`，留 margin。 */
 const MEKA_VCS_FILE_DELETE_OBSERVE_MS = 140_000;
 const MEKA_VCS_FILE_DELETE_POLL_MS = 500;
 const MEKA_VCS_FILE_DELETE_OP_TIMEOUT_MS = 5_000;
@@ -231,18 +190,10 @@ type MekaVcsBranchAttempt = {
   receipt?: { after: number; result: Promise<MekaVcsResult> };
 };
 
-/**
- * 单次 HTTP 响应体的读取上限（4 MiB）。
- *
- * PSB 的 Cindy 入口都是列表/单行 DTO，正常响应远小于它；无上限时一个畸形/异常大的响应会被
- * 整段读进 main 内存再进 JSON 解析。有 `content-length` 时在读取前就拒绝；chunked 响应只能
- * 读完后按字节数拒绝（仍会先分配一次，但不会进入解析与下发）。
- */
 export const PSB_HTTP_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 /** Main-process-only authority carried through the workspace server adapter. */
 export const PSB_WORKSPACE_SERVER_START_GUARD = Symbol('psb-workspace-server-start-guard');
 
-/** 响应体超限：不是网络失败，调用方按 `PSB_PROTOCOL` 归因（不重试）。 */
 class PsbResponseTooLargeError extends Error {
   constructor(readonly bytes: number) {
     super(`PSB response is too large (${bytes} bytes, limit ${PSB_HTTP_MAX_RESPONSE_BYTES})`);
@@ -265,34 +216,22 @@ export type MekaTransferAttempts = Map<string, MekaTransferAttempt>;
 
 export interface PsbApiDeps {
   mekaTransferAttempts?: MekaTransferAttempts;
-  /** 出网实现（生产 = `outboundFetch`，走系统代理；单测注入假实现）。 */
   fetch(input: string, init: RequestInit): Promise<Response>;
   getAuthState(): AuthState;
   tokens: PsbConnectionTokenPort;
   logger: Logger;
   timeoutMs?: number;
-  /**
-   * `ensureWorkspaceAccess` 轮询 `GET …/access` 到 `running` 的预算（CINDY-RW-17）。
-   *
-   * **总预算是 deadline 语义**（`totalMs`），不是「次数 × 单次超时」：每次请求的超时会被压到
-   * 「剩余预算」以内，所以最坏等待时间恒为 `totalMs`。生产默认
-   * {@link PSB_ACCESS_POLL_DEFAULT}（90s，覆盖 Unity / 虚拟桌面的冷启动）；单测注入
-   * `intervalMs: 0` 与短 `totalMs` 避免真实等待（测试卫生要求不做 ≥100ms 真实等待）。
-   */
   accessPoll?: { attempts?: number; intervalMs?: number; totalMs?: number };
 }
 
-/** 失败：`failure.messageKey` 是 i18n 键，`failure.message` 是 PSB 原文（兜底显示，不含凭据）。 */
 export class PsbClientError extends Error {
   constructor(
     readonly failure: PsbRemoteFailure,
     readonly status: number | null,
-    /** PSB 业务细码（`error.details.code`）；外层 code 常是泛化的 CONFLICT，不能覆盖它。 */
     readonly detailsCode: string | null = null,
     readonly retryAfterMs?: number,
     details?: unknown,
   ) {
-    // `message` 允许为 null（例如只给 i18n 键的失败）；Error.message 需要字符串，空串即"没有可读原文"。
     super(failure.message ?? '');
     this.name = 'PsbClientError';
     this.details = safeFailureDetails(details);
@@ -331,16 +270,10 @@ function isSafeProjectDetailLabel(label: string): boolean {
     !/\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/u.test(label);
 }
 
-/**
- * 把 PSB 原始错误码翻成本地化文案键（§4b 失败单表的投影；客户端不手写 switch / 字面键）。
- *
- * 未知码落到通用文案，但原始码仍留在 `failure.code`（诊断用）。
- */
 export function psbMessageKeyForErrorCode(code: string): string {
   return psbFailureMessageKeyForPsbCode(code) ?? PSB_FAILURE_UNKNOWN_MESSAGE_KEY;
 }
 
-/** 被他人占用时，`details.name`（或 `occupiedByName`）里带占用人名，用于文案插值。 */
 export function readOccupiedByName(details: unknown): string | null {
   if (typeof details !== 'object' || details === null) return null;
   const record = details as Record<string, unknown>;
@@ -355,12 +288,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** `details.code` 的业务细码；外层 `code` 可能是泛化的 CONFLICT/FORBIDDEN。 */
 function readFailureDetailsCode(details: unknown): string | null {
   return isRecord(details) && typeof details['code'] === 'string' ? details['code'] : null;
 }
 
-/** `details` 里给用户看的中文原话（PSB 两种拼写都见过：`messageZh` / `message`）。 */
 function readDetailsMessageZh(details: unknown): string | null {
   if (!isRecord(details)) return null;
   const messageZh = details['messageZh'];
@@ -370,16 +301,6 @@ function readDetailsMessageZh(details: unknown): string | null {
   return null;
 }
 
-/**
- * 把「订阅串流时没有 running 桌面访问」的 409 收敛成 Cindy 的结构化失败。
- *
- * PSB 0.1.180 的形态（`packages/server/src/http/routes/cindy-remote-access.ts`）：
- * `409 { error: { code, message?, details: { code:'NO_RUNNING_SESSION', workspaceId, state } } }`
- * ——`details.state ∈ none/starting/stopping/stopped/failed`，`message` 是可行动中文。
- *
- * 这里只认这一个机器码；其它 409 仍走通用失败映射（不能让别的冲突被误标成「去网页启动」）。
- * `state` 未知时归一成 `null`（渲染层落「去网页启动」那一档），**不猜**。
- */
 export function readNoRunningSessionFailure(input: {
   code: string;
   message: string;
@@ -407,20 +328,12 @@ function psbFailureFromResponse(input: {
   code: string;
   message: string;
   details: unknown;
-  /**
-   * 这是**订阅串流**的失败：把 409「没有 running 桌面访问」解析成结构化失败。
-   *
-   * 只在订阅那条调用上开启：其它端点的 409 有不同的含义（占用冲突等），不能让它们被
-   * 误标成「去 PSB 网页启动访问」。
-   */
   mapNoRunningSession?: boolean;
 }): PsbRemoteFailure {
   if (input.status === 409 && input.mapNoRunningSession === true) {
     const noRunning = readNoRunningSessionFailure(input);
     if (noRunning) return noRunning;
   }
-  // CINDY-RW-17：业务码可能只出现在 `details.code`（外层是泛化的 FORBIDDEN / CONFLICT）。
-  // 提升判据在共享契约（命中失败单表才算），两边只读这一份。
   const code = resolvePsbFailureCode(input) ?? input.code;
   const occupiedName = readOccupiedByName(input.details);
   const messageKey = psbMessageKeyForErrorCode(code);
@@ -428,13 +341,6 @@ function psbFailureFromResponse(input: {
   return {
     code,
     messageKey,
-    // 占用失败的 `message` **只放占用人名**（拿不到就空串）：IPC 只能跨进程带 code+message，
-    // 渲染层据此回填 `{{name}}`；混进 PSB 的中文原文会让「人名」变成一整句话。
-    //
-    // 版本控制检查失败相反：`details.vcs.messageZh` 才是给用户看的事实（「工作区有未提交
-    // 修改：2 个检出」），PSB 的 `error.message` 常常是空的，所以这里用它兜底。
-    // 其它可行动失败（如 WORKSPACE_NOT_OCCUPIED / TOO_MANY_TUNNELS）的 `error.message` 是
-    // PSB 的可读中文原话，保留为兜底 / 诊断行。
     message:
       messageKey === PSB_FAILURE_DESCRIPTORS.PSB_WORKSPACE_OCCUPIED_BY_OTHER.messageKey
         ? (occupiedName ?? '')
@@ -445,12 +351,6 @@ function psbFailureFromResponse(input: {
   };
 }
 
-/**
- * 从 PSB 错误 `details` 里读 `vcs`（CINDY-RW-10）。
- *
- * 只做形状解析；「路径是否属于同一工作区 / body 是否合法」由 `vcsNotice.ts` 在缓存与执行前
- * 校验（那需要 workspaceId）。这里返回 `undefined` 表示这次失败与版本控制检查无关。
- */
 function readWorkspaceVcsNotice(details: unknown) {
   if (typeof details !== 'object' || details === null) return undefined;
   const raw = (details as Record<string, unknown>)['vcs'];
@@ -466,20 +366,11 @@ function unreachableFailure(detail: string): PsbRemoteFailure {
   };
 }
 
-/** 处置动作允许的方法（与共享契约 `WORKSPACE_VCS_ACTION_METHODS` 同口径；这里独立兜底）。 */
 const REMOTE_ACTION_METHODS: readonly string[] = ['GET', 'POST', 'DELETE'];
 
-/**
- * 服务端给的 action 路径在**发请求前**的本地校验（第二道，第一道在 `vcsNotice.ts`）。
- *
- * 只允许 Cindy 命名空间的相对路径：绝对 URL / 协议 / 反斜杠 / `..` / `#` / 控制字符全部拒绝，
- * 且**按 URL 归一化后的结果**判定（`%2e%2e` 会被 URL 解析器当作 `..`，只查字面 `..` 会漏）。
- * 这条判断必须与 workspaceId 无关地生效——即使上层漏了工作区绑定校验，也不能被指去任意主机。
- */
 export function isAllowedPsbRemoteActionPath(path: string): boolean {
   if (typeof path !== 'string' || path.length === 0 || path.length > 2_048) return false;
   if (!path.startsWith(`${PSB_CINDY_API_PREFIX}/`)) return false;
-  // 归一化判据唯一来源：`resolvePsbUrl`（origin / 归一化 pathname / 命名空间三道）。
   try {
     resolvePsbUrl(path);
     return true;
@@ -497,11 +388,6 @@ function assertRemoteAction(input: { method: string; path: string }): void {
   }
 }
 
-/**
- * 占用 / 释放响应解析：工作区行 + 建议性 VCS 通知（0.1.180）。
- *
- * 外壳兼容 `{ workspace, vcs }` 与「工作区行内嵌 `vcs`」；`vcs` 只在 `dirty:true` 时返回。
- */
 function parseWorkspaceOperation(data: unknown): PsbWorkspaceOperationOutcome | null {
   if (typeof data !== 'object' || data === null) return null;
   const row = data as Record<string, unknown>;
@@ -510,12 +396,6 @@ function parseWorkspaceOperation(data: unknown): PsbWorkspaceOperationOutcome | 
   return { workspace, vcs: readAdvisoryWorkspaceVcs(row) };
 }
 
-/**
- * 从处置动作的响应体里取**异步执行 id**（0.1.180 `clean-workspace` 返回 202 + operationId）。
- *
- * 形状宽松（`operationId` / `operation.id` / `id`）：PSB 只需给出稳定标记，Cindy 不解析它，
- * 只用来说明「清理已开始」；**不猜轮询端点**（见 `shared/psb-workspace-vcs.ts`）。
- */
 export function readWorkspaceVcsOperationId(data: unknown): string | null {
   if (typeof data !== 'object' || data === null) return null;
   const record = data as Record<string, unknown>;
@@ -540,22 +420,11 @@ function mekaTransferRecord(input: unknown): Record<string, unknown> | null {
 interface ResponseEnvelope {
   readonly data?: unknown;
   readonly error?: { readonly code?: unknown; readonly message?: unknown; readonly details?: unknown };
-  /**
-   * 平铺失败外壳：`{ code, message?, details? }`（PSB 0.1.180 的 409 在 Cindy 入口上可能这样
-   * 直接给，契约摘要写的是 `{ code/error, … }`）。只作为 `error` 缺席时的兜底，不猜第三种形状。
-   */
   readonly code?: unknown;
   readonly message?: unknown;
   readonly details?: unknown;
 }
 
-/**
- * 从失败外壳取 `code` / `message` / `details`：**唯一实现在共享契约**
- * （`readPsbFailureFields`，`streamViewer` 的 WS 升级失败也用它）。
- *
- * 两种外壳都是 PSB 侧真实存在过的形状（Cindy 入口统一 `{error}`；0.1.180 的 access 路由
- * 在网页命名空间上见过平铺），所以两种都读——但**只读这两种**，不递归猜。
- */
 function readFailureFields(envelope: ResponseEnvelope | null): PsbFailureFields {
   return readPsbFailureFields(envelope);
 }
@@ -619,60 +488,25 @@ export interface PsbApi {
   createWorkspace(input: PsbCreateWorkspaceRequest): Promise<PsbRemoteWorkspace>;
   getWorkspace(workspaceId: string): Promise<PsbRemoteWorkspace>;
   mekaWorkspaceVcs(input: MekaVcsRequest): Promise<MekaVcsResult>;
-  /**
-   * 读某工作区的服务器现场（`GET …/workspaces/:id/server`）。
-   *
-   * 返回值区分 `unsupported`（旧 PSB 没有路由）/ `unavailable`（这次没读到）——页面据此决定
-   * 是「降级成不支持」还是「保留上一次状态」，不把网络抖动画成「没有服务器」。
-   */
   workspaceServerStatus(workspaceId: string): Promise<PsbWorkspaceServerStatusResult>;
   mekaWorkspaceServerLogs(input: MekaWorkspaceServerLogsRequest, signal?: AbortSignal): Promise<MekaWorkspaceServerLogsResult>;
-  /**
-   * 发起一条服务器动作（`POST …/server/actions`）。
-   *
-   * 受理返回 `{kind:'accepted', operationId}`；**写失败不重放**，非 2xx 只映射成
-   * rejected/unsupported/unavailable（未占用 / 被他人占用 / BUSY / 旧端）。
-   */
   workspaceServerAction(input: PsbWorkspaceServerActionInput): Promise<PsbWorkspaceServerActionResult>;
-  /** 轮询一次服务器动作的进度/终态（只读，不重发动作）。 */
   workspaceServerOperation(input: {
     workspaceId: string;
     operationId: string;
   }): Promise<PsbWorkspaceServerOperationViewResult>;
-  /**
-   * 占用工作区（PSB 侧幂等）。
-   *
-   * 0.1.180 起占用**恒成功**（除权限 / 被他人占用 / 不存在等原有错误）；成功响应里可能带
-   * 一份**建议性**版本控制通知（`data.vcs`，`advisory:true`）。旧版 PSB 仍可能用
-   * `409 WORKSPACE_VCS_*` 拒绝，那条兼容路径由 `PsbClientError.failure.vcs` 承载。
-   */
   occupyWorkspace(workspaceId: string, note?: string): Promise<PsbWorkspaceOperationOutcome>;
   releaseWorkspace(workspaceId: string): Promise<PsbWorkspaceOperationOutcome>;
   updateWorkspaceNote(input: PsbWorkspaceNoteUpdateRequest): Promise<PsbWorkspaceNoteUpdateResult>;
   unityPlaymode(input: PsbWorkspaceUnityPlaymodeRequest): Promise<PsbWorkspaceUnityPlaymodeResult>;
   readMekaWorkspaceRelease: MekaWorkspaceReleaseBridge['readMekaWorkspaceRelease'];
   releaseMekaWorkspaceWithTeardown: MekaWorkspaceReleaseBridge['releaseMekaWorkspaceWithTeardown'];
-  /**
-   * 执行 PSB 下发的一条处置动作（CINDY-RW-10 版本控制 notice 的 `actions[]`）。
-   *
-   * 这是**唯一**按「服务端给的 method/path」发请求的入口：调用方（`index.ts`）已用
-   * `vcsNotice.ts` 校验过路径属于同一个工作区、body 在白名单内；这里再兜一次形状校验，
-   * 绝不放行绝对 URL / 跨域 / 非 Cindy 命名空间。Bearer、401 单次重签、20s 超时与 4MiB
-   * 响应上限与其它调用同一口径。
-   *
-   * 返回 `data` 原值（`inspect-vcs` 是详情对象，其余通常是 `null`）；业务失败照常抛
-   * `PsbClientError`（带 `vcs` 时由调用方重新缓存）。
-   */
   runRemoteAction(input: {
     method: 'GET' | 'POST' | 'DELETE';
     path: string;
     body?: Readonly<Record<string, unknown>>;
   }): Promise<unknown>;
   listSessions(workspaceId: string): Promise<PsbRemoteSession[]>;
-  /**
-   * 新建会话。返回里的 `workspace` 是**创建前读到的**那一行：读工作区失败会发生在创建之前，
-   * 绝不会「会话建好了却拿不到工作区，于是把 sessionId 丢掉」（见实现注释）。
-   */
   createSession(input: PsbCreateSessionRequest): Promise<{
     session: PsbRemoteSession;
     workspace: PsbRemoteWorkspace;
@@ -694,58 +528,14 @@ export interface PsbApi {
    * 起拉起访问是启动串流的**必经步骤**，由调用方先调 `ensureWorkspaceAccess`（失败带码）。
    */
   subscribeWorkspaceStream(workspaceId: string): Promise<PsbWorkspaceStreamSubscription>;
-  /**
-   * **幂等 ensure** 该工作区的桌面访问（CINDY-RW-17，PSB 0.1.183）。
-   *
-   * `POST /api/cindy/remote/workspaces/:id/access/start`：工作区空闲未占用 → 403
-   * `WORKSPACE_NOT_OCCUPIED`（用户确认占用后重试）；被他人占用 → 409
-   * `WORKSPACE_OCCUPIED_BY_OTHER`；成功 202（开始启动）/ 200（已在 starting 或 running，
-   * `attached:true`）。解析见 {@link PsbWorkspaceAccessStartResult}。
-   */
   startWorkspaceAccess(workspaceId: string): Promise<PsbWorkspaceAccessStartResult>;
-  /**
-   * 读该工作区桌面访问的当前状态（`GET …/access` 的 `data.access.state`）。
-   *
-   * `null` = PSB 没给 / 给了 Cindy 不认识的词（不猜成某个已知状态）。
-   */
   readWorkspaceAccess(workspaceId: string): Promise<PsbWorkspaceAccessState | null>;
   readMekaWorkspaceViewerCount(workspaceId: string): Promise<number | null>;
-  /**
-   * **网页同款状态机**确保桌面访问到 `running`：读 access → 终态（none/stopped/failed）
-   * 才 `POST access/start` → 轮询 `GET access` 到 running。
-   *
-   * - `running` → 直接返回，**不 POST**；
-   * - `starting` → 只轮询（不重复 POST，重复 POST 在 PSB 是幂等 attach，但没必要）；
-   * - `stopping` → 先等它落定，再 POST start，再轮询；
-   * - `none` / `stopped` / `failed` / 未知词 → POST start（幂等）→ 轮询到 running。
-   *
-   * ## fatal 语义（调用方决定是否致命）
-   *
-   * 本函数**不抛异常**，把失败收敛成可行动的失败码：403 `WORKSPACE_NOT_OCCUPIED` →
-   * `reason:'not-occupied'`；409 `WORKSPACE_OCCUPIED_BY_OTHER` → `reason:'occupied-by-other'`；
-   * 404/405/`UNIMPLEMENTED`（旧 PSB）→ `reason:'unsupported'`（调用方退回直接订阅）；
-   * 预算用尽 → `reason:'timeout'`（`failure` 带 `PSB_STREAM_ACCESS_STARTING` 等可行动码）。
-   * 调用方（`adminService.streamStart`）在启动串流这条路径上把它当**闸门**：除 `unsupported`
-   * 外一律带码抛出。
-   *
-   * 轮询预算默认 {@link PSB_ACCESS_POLL_DEFAULT}（90s，覆盖 Unity / 虚拟桌面冷启动），
-   * 单次请求超时被压到剩余预算内（总预算 = deadline）。
-   */
   ensureWorkspaceAccess(workspaceId: string): Promise<PsbWorkspaceAccessEnsureOutcome>;
   stopSession(sessionId: string): Promise<void>;
   getStreamStatus(sessionId: string): Promise<PsbSessionStreamStatus>;
 }
 
-/**
- * `ensureWorkspaceAccess` 失败时的可归因分类（**调用方决定是否致命**）。
- *
- * - `unsupported`：旧 PSB 没有这条路由（404/405/`UNIMPLEMENTED`）→ **不致命**，退回直接订阅
- *   （订阅的 409 会给出可行动文案）；
- * - `not-occupied`：工作区空闲未占用（403 `WORKSPACE_NOT_OCCUPIED`）→ 由用户确认占用后重试；
- * - `occupied-by-other`：被他人占用（409）→ 等待 / 换工作区；
- * - `timeout`：预算内没到 `running`（`failure` 带按最后观察状态的 wait 文案码）；
- * - `failed`：其它业务 / 网络 / 协议失败（`failure` 为可归因形状或本地诊断码）。
- */
 export type PsbWorkspaceAccessEnsureReason =
   | 'unsupported'
   | 'not-occupied'
@@ -757,45 +547,25 @@ export type PsbWorkspaceAccessEnsureOutcome =
   | {
       readonly ok: true;
       readonly state: 'running';
-      /** `true` = 是这次调用把它从非 running 拉到 running（发出了 start 或等待它落定）。 */
       readonly startedByThisCall: boolean;
     }
   | {
       readonly ok: false;
       readonly reason: PsbWorkspaceAccessEnsureReason;
-      /** `unsupported` 时为 `null`；其余原因带可归因失败（跨 IPC 前由调用方 `PsbClientError` 抛出）。 */
       readonly failure: PsbRemoteFailure | null;
     };
 
-/**
- * 占用 / 释放的返回值：工作区行 + （0.1.180）建议性版本控制通知。
- *
- * `vcs` 只在服务端说「检出脏」时是非空；`dirty:false` / 字段缺省都是 `null`（不提示）。
- */
 export interface PsbWorkspaceOperationOutcome {
   readonly workspace: PsbRemoteWorkspace;
   readonly vcs: WorkspaceVcsNotice | null;
 }
 
-/**
- * `ensureWorkspaceAccess` 的**总预算**（生产默认，CINDY-RW-17）。
- *
- * `totalMs` 是硬 deadline：无论轮询次数与单次请求超时怎么配，整条「启动访问」最多占用这么久。
- * 90s 覆盖 Unity / 虚拟桌面的冷启动（旧值 5s 在真机上几乎必然超时，那时它还只是可选增强）；
- * `attempts` / `intervalMs` 只是节奏上限（短预算时提前结束）。
- */
 export const PSB_ACCESS_POLL_DEFAULT = {
   attempts: 180,
   intervalMs: 500,
   totalMs: 90_000,
 } as const;
 
-/**
- * 「拉起访问」失败的归因：哪些算「旧 PSB 没有这条路由」（非致命、退回直接订阅）。
- *
- * 只有 404 / 405 与它们的等价业务码。**403 不再算**：CINDY-RW-17 起 Cindy Bearer 已放行，
- * 403 是 PSB 的业务守卫（`WORKSPACE_NOT_OCCUPIED`）或真实鉴权失败，必须原样交给上层。
- */
 function isAccessEnsureRouteUnavailable(error: unknown): boolean {
   if (!(error instanceof PsbClientError)) return false;
   if (error.status === 404 || error.status === 405) return true;
@@ -812,7 +582,6 @@ function isAccessEnsureRouteUnavailable(error: unknown): boolean {
   }
 }
 
-/** 预算用尽 / access 落回非 running 时的可行动失败（复用「没有 running 访问」三档单表）。 */
 function accessStateFailure(state: PsbWorkspaceAccessState | null): PsbRemoteFailure {
   return {
     code: psbNoRunningSessionIpcCode(state),
@@ -822,7 +591,6 @@ function accessStateFailure(state: PsbWorkspaceAccessState | null): PsbRemoteFai
   };
 }
 
-/** 轮询间隔（尊重 `unref`：主进程退出时不该被一条等待拖住）。 */
 function waitForAccessPoll(ms: number): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, ms);
@@ -844,28 +612,17 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
   const mekaVcsExecutionAttempts = new Map<string, MekaVcsExecutionAttempt>();
   const mekaVcsRestoreSnapshots = new Map<string, MekaVcsRestoreSnapshot>();
   const mekaVcsRestoreProofs = new Map<string, MekaVcsRestoreProof>();
-  /** 同一身份/仓库/快照/文件的 diff 读取去重：选中抖动只保留一条 POST。 */
   const mekaVcsFileDiffReads = new Map<string, Promise<MekaVcsResult>>();
-  /** 每个 workspace 只保留一条 diff 轮询；选中新文件时取消上一条的后续 PSB 请求。 */
   const mekaVcsFileDiffControllers = new Map<
     string,
     { readonly key: string; readonly controller: AbortController }
   >();
-  /** 服务器管理路由能力证据：成功读过状态/动作/操作后才把后续 404 视为「已过期」。 */
   const workspaceServerEvidence = new Set<string>();
   const mekaWorkspaceLogReads = new Map<string, Promise<MekaWorkspaceServerLogsResult>>();
   const mekaWorkspaceLogRetryAt = new Map<string, number>();
-  /** 文件 diff 提交已被 202 受理过的 workspace：轮询 404 是过期，不是旧端。 */
   const mekaVcsFileDiffEvidence = new Set<string>();
   const mekaVcsCatalogues = new Map<string, {
     verifiedGitRevert: boolean; filesSupported: boolean; expiresAt: number;
-    /**
-     * 客户端上报的同步能力；`undefined` = 旧客户端没上报（**能力未知**），不能当成空数组。
-     *
-     * 未知时让 PSB server 决定（它会按平台/版本拒绝不支持的写）；只有服务端明确给出
-     * 不含该动作的列表时才在本地拦下。把未知当成 `[]` 会让 UI 降级后按钮可见但点击
-     * 永远 rejected，请求根本到不了已修好的服务端。
-     */
     syncActions: readonly ('fetch' | 'pull' | 'push')[] | undefined;
     fileDiff: boolean;
     aheadBehind: boolean;
@@ -905,12 +662,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     return mekaVcsRestoreSnapshots.get(key) === proof.snapshot && proof.snapshot.expiresAt > Date.now();
   }
 
-  /**
-   * 旧 PSB 没有这条路由：404/405 与它们的等价业务码。
-   *
-   * 这是 `psbClient` 内**跨能力**的降级判据：服务器管理把整个分类降成「不支持」，文件 diff
-   * 把面板降成「这版客户端看不了差异」；两者都不该被画成「读取失败 / 文件坏了」。
-   */
   function isPsbRouteUnsupported(error: unknown): boolean {
     if (!(error instanceof PsbClientError)) return false;
     if (error.status === 404 || error.status === 405) return true;
@@ -927,11 +678,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     }
   }
 
-  /**
-   * 旧 PSB 的 `onRequest` 白名单在路由匹配前就拒绝未注册的 Cindy 路径：403 + `FORBIDDEN`。
-   * 它不是业务权限（业务权限走 WORKSPACE_NOT_OCCUPIED 等 details.code），只在**没有成功证据**时
-   * 当作「这版 PSB 没有该接口」。
-   */
   function isPsbOldRouteForbidden(error: unknown): boolean {
     return error instanceof PsbClientError && error.status === 403 &&
       error.failure.code === PSB_ERROR_CODES.forbidden;
@@ -949,14 +695,12 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     ]);
   }
 
-  /** 网络 / 协议失败：保留上次状态或给「暂时读不到」，不当作业务拒绝。 */
   function isPsbTransportFailure(error: unknown): boolean {
     return error instanceof PsbClientError &&
       (error.failure.code === PSB_FAILURE_DESCRIPTORS.PSB_UNREACHABLE.psbCode ||
         error.failure.code === PSB_LOCAL_DIAGNOSTIC_CODES.protocol);
   }
 
-  /** 服务器动作里可行动的拒绝码：未占用 / 被他人占用 / 客户端离线 / BUSY / 参数错。 */
   function workspaceServerRejectedResult(error: PsbClientError): PsbWorkspaceServerActionResult {
     return {
       kind: 'rejected',
@@ -965,13 +709,11 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     };
   }
 
-  /** 读 `{data:{status}}` 或 `{data: status}`（旧/新服务端两种外壳都见过）。 */
   function readWorkspaceServerStatusPayload(data: unknown) {
     if (isRecord(data) && 'status' in data) return readPsbWorkspaceServerStatus(data['status']);
     return readPsbWorkspaceServerStatus(data);
   }
 
-  /** 读操作记录：PSB Cindy 入口可能包一层 `{operation}`；两种都认。 */
   function readWorkspaceOperationPayload(data: unknown): PsbWorkspaceServerOperation | null {
     if (isRecord(data) && isRecord(data['operation'])) {
       return readPsbWorkspaceServerOperation(data['operation']);
@@ -997,17 +739,14 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       if (result.kind === 'ready') workspaceServerEvidence.add(evidenceKey);
       return result;
     } catch (error) {
-      // 旧 PSB 没有这条路由时通常是 403（Bearer 白名单）+ FORBIDDEN；有成功证据后才是真权限失败。
       if (isPsbOldRouteForbidden(error)) {
         if (!known) return { kind: 'unsupported' };
         throw error;
       }
       if (isPsbRouteUnsupported(error)) {
-        // 曾成功过说明路由存在：这次 404 更像是工作区已删除/操作过期，保留上次现场。
         return known ? { kind: 'unavailable' } : { kind: 'unsupported' };
       }
       if (isPsbTransportFailure(error)) return { kind: 'unavailable' };
-      // 鉴权 / 权限 / 未知业务失败照常抛给 IPC：轮询钩子保留上次状态，不把账号问题画成「没服务器」。
       throw error;
     }
   }
@@ -1046,7 +785,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
               (error.code === 'BAD_REQUEST' && error.message === '未知的服务器进程。'))) {
           return { kind: 'failed', reason: 'unknown-service' };
         }
-        // PSB's old Cindy route allowlist runs after identity verification and before routing.
         if (status === 403 && isRecord(error) && error.code === PSB_ERROR_CODES.forbidden &&
             error.message === '这个 Cindy 身份不能访问该接口。' && error.details === undefined) {
           return { kind: 'unsupported' };
@@ -1163,7 +901,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           timeoutMs: PSB_WORKSPACE_SERVER_OPERATION_TIMEOUT_MS,
           parse: (data) => {
             const view = readWorkspaceOperationPayload(data);
-            // 回执必须还是本次请求的那条操作；坏代理/错路由不能把别的终态画到这次动作上。
             if (!view || view.operationId !== input.operationId) return null;
             return { kind: 'operation', view };
           },
@@ -1174,7 +911,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     } catch (error) {
       if (isPsbOldRouteForbidden(error)) return known ? { kind: 'unavailable' } : { kind: 'unsupported' };
       if (isPsbRouteUnsupported(error)) {
-        // 曾成功读过 server 说明路由存在；404 是操作过期/PSB 重启，不是「版本不支持」。
         return known ? { kind: 'unavailable' } : { kind: 'unsupported' };
       }
       if (isPsbTransportFailure(error)) return { kind: 'unavailable' };
@@ -1182,13 +918,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     }
   }
 
-  /**
-   * 读仓库同步动作的终态；`null` = 形状不认识（不能猜成功）。
-   *
-   * PSB 真实 `done.result` 形如 `{action, outcome:{repositoryId,kind,action,ok,affected,
-   * resultZh}, errorZh}`：`repositoryId/ok/affected` 在嵌套 `outcome`，**顶层不必有**。
-   * 顶层字段只作为旧服务端的兼容回退，不能因此把真实成功判成 unknown。
-   */
   function mekaRepositorySyncOutcome(
     value: unknown,
     input: Extract<MekaVcsRequest, { action: 'fetch' | 'pull' | 'push' }>,
@@ -1218,7 +947,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     return { ok: outcome.ok, ...(resultZh ? { resultZh } : {}), errorZh, ...(affected === undefined ? {} : { affected }) };
   }
 
-  /** rescan 终态里的改动数：PSB 扫描结果 `{action:'scan', scan:{total,...}}`。 */
   function mekaRescanAffected(value: unknown): number | undefined {
     const row = mekaVcsRecord(value);
     if (!row || row.action !== 'scan') return undefined;
@@ -1229,12 +957,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       : undefined;
   }
 
-  /**
-   * 重新发现 + 扫描改动（PSB `POST …/vcs/actions {action:'rescan'}`，只读）。
-   *
-   * 不自己实现 p4 reconcile / git status；只接 PSB 已有动作并轮询终态。省略 repositoryId
-   * 表示全仓重新发现，成功后清掉本地 catalogue，让下一次读取重新拿仓库列表。
-   */
   async function mekaWorkspaceRescan(
     input: Extract<MekaVcsRequest, { action: 'rescan' }>,
   ): Promise<MekaVcsResult> {
@@ -1296,7 +1018,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           },
         );
       } catch (error) {
-        // 旧端没有 operations 读口：动作可能已执行，给 unknown 让用户刷新确认，不谎报「不支持」。
         if (isPsbOldRouteForbidden(error) || isPsbRouteUnsupported(error)) return { kind: 'unknown' };
         view = null;
       }
@@ -1304,7 +1025,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         if (view.operationId !== operationId) return { kind: 'unknown' };
         if (view.state === 'succeeded') {
           const affected = mekaRescanAffected(view.result);
-          // 扫描结果会改变仓库列表/改动清单：清掉本地目录缓存，下一次读取重新发现。
           const scope = mekaVcsReadKey(input.workspaceId);
           if (scope) mekaVcsCatalogues.delete(scope);
           return {
@@ -1323,12 +1043,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     return { kind: 'unknown' };
   }
 
-  /**
-   * 仓库同步动作（fetch / pull / push）：`POST …/vcs/actions`。
-   *
-   * 与服务端同一张闭集：`fetch`/`push` 只给 Git；`push` 必须 `confirm:true`。P4 的 `fetch`/`push`
-   * 在这里就按已读到的 catalogue 拒绝，不把一条注定 400 的请求发出去。
-   */
   async function mekaWorkspaceRepositorySync(
     input: Extract<MekaVcsRequest, { action: 'fetch' | 'pull' | 'push' }>,
   ): Promise<MekaVcsResult> {
@@ -1343,18 +1057,14 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     const scope = mekaVcsReadKey(input.workspaceId);
     const capability = scope ? mekaVcsCatalogues.get(scope) : undefined;
     if (!scope || !capability || capability.expiresAt <= Date.now()) {
-      // 没有当前目录 = 页面还没读到这台客户端能做什么：不发一条注定被服务端拒绝的写。
       return { kind: 'rejected' };
     }
     const repository = capability.repositories.get(input.repositoryId);
     if (!repository) return { kind: 'rejected' };
     if (capability.syncActions !== undefined && !capability.syncActions.includes(input.action)) {
-      // 服务端**明确**上报了不含这个动作的列表：按钮不该出现，本地再挡一次。
-      // 只有 `undefined`（旧客户端没有这个字段）才放行给 PSB server 判定。
       return { kind: 'rejected' };
     }
     if (input.action !== 'pull' && repository.kind !== 'git') {
-      // P4 没有独立的「获取」概念，也没有「推送」；服务端 400，页面按钮本就不该出现。
       return { kind: 'rejected' };
     }
     const body = {
@@ -1363,8 +1073,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       ...(input.action === 'push' ? { confirm: true as const } : {}),
     };
     let operationId: string;
-    // `call<string>` 的失败回调必须回字符串；用一个不会成为合法 operationId 的哨兵把「旧端不支持」
-    // 从 callback 带到 try 之后，避免把对象当 operationId 去拼 URL。
     const unsupportedSentinel = '\u0000unsupported';
     const rejectedSentinel = '\u0000rejected';
     const unknownSentinel = '\u0000unknown';
@@ -1377,8 +1085,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           body,
           canSend,
           mekaVcsFailure: (status, envelope) => {
-            // 旧 PSB 在路由匹配前用 403 FORBIDDEN 拒绝新路径；能力未知时按「不支持」处理。
-            // 能力已明确上报的客户端/service 不会被本地降级，业务 403 仍能照常显示。
             if ((status === 404 || status === 405 || status === 403) &&
               capability.syncActions === undefined) {
               return { result: unsupportedSentinel, invalidateToken: false };
@@ -1413,11 +1119,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     if (operationId === rejectedSentinel) return { kind: 'rejected' };
     if (operationId === unknownSentinel) return { kind: 'unknown' };
 
-    /**
-     * 202 只代表「已受理」，不是成功：pull 会改工作区，push 是外部不可逆动作。
-     * 轮询同一条 `/vcs/operations/:id` 到终态；失败/取消给 rejected（UI 的 warning 路径），
-     * 超时/结果丢失给 unknown（用户可重试），绝不把 202 当成功。
-     */
     const startedAt = Date.now();
     const deadline = startedAt + MEKA_VCS_REPOSITORY_SYNC_OBSERVE_MS;
     while (Date.now() < deadline) {
@@ -1435,7 +1136,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           },
         );
       } catch (error) {
-        // 老服务端没有 operations 读口：动作可能已执行，不能谎报「不支持」；给 unknown 让用户确认。
         if (isPsbOldRouteForbidden(error) || isPsbRouteUnsupported(error)) return { kind: 'unknown' };
         view = null;
       }
@@ -1469,31 +1169,19 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     return { kind: 'unknown' };
   }
 
-  /**
-   * 文件差异：`POST …/vcs/files {action:'diff'}` → 202 + operationId → 轮询
-   * `GET …/vcs/operations/:id` 到终态，再解析 `done.result.diff`。
-   *
-   * 去重按 (workspace, repository, path)：用户快速点选多个文件时，同一文件只发一条 POST；
-   * 轮询只读、不重放；总预算覆盖 PSB 的 60s 生成窗口，超时给 `unavailable`（页面可重试，
-   * 不当作空 diff）。旧 PSB 没有 `diff` / operations 路由时给 `mekaReadUnsupported`，不画成
-   * 「文件读失败」。
-   */
   async function mekaWorkspaceFileDiff(
     input: Extract<MekaVcsRequest, { action: 'readFileDiff' }>,
   ): Promise<MekaVcsResult> {
     const scope = mekaVcsReadKey(input.workspaceId);
     if (!scope) return { kind: 'rejected' };
     const capability = mekaVcsCatalogues.get(scope);
-    // 目录明确说没有 diff 就不发：旧客户端/旧 PSB 的按钮本就不该出现，main 再挡一层。
     if (capability && capability.expiresAt > Date.now() && capability.fileDiff !== true) {
       return { kind: 'mekaReadUnsupported' };
     }
-    // key 带身份/仓库快照代次：换账号或刷新扫描后不能复用旧 in-flight 结果。
     const repoVersion = capability?.repositories.get(input.repositoryId)?.version;
     const key = JSON.stringify([scope, input.repositoryId, input.path, repoVersion ?? null]);
     const existing = mekaVcsFileDiffReads.get(key);
     if (existing) return existing;
-    // 同一 workspace 只保留最新一条 diff 轮询；选中新文件时取消上一条的后续请求。
     const previous = mekaVcsFileDiffControllers.get(scope);
     if (previous && previous.key !== key) previous.controller.abort();
     const controller = new AbortController();
@@ -1535,7 +1223,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         );
       } catch (error) {
         if (controller.signal.aborted) return { kind: 'unavailable' };
-        // 旧 PSB 没有 `/vcs/files` 的 diff 受理口（404/405 或白名单 403）：这是「不支持」。
         return isPsbRouteUnsupported(error) || isPsbOldRouteForbidden(error)
           ? { kind: 'mekaReadUnsupported' }
           : { kind: 'readFailed' };
@@ -1559,17 +1246,13 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           );
         } catch (error) {
           if (controller.signal.aborted) return { kind: 'unavailable' };
-          // 旧服务端没有 operations 读口（白名单 403）：目录明确支持 diff 时才是权限/过期，
-          // 否则快速降级「不支持」，不重试到预算耗尽。
           if (isPsbOldRouteForbidden(error)) {
             return capability?.fileDiff === true ? { kind: 'readFailed' } : { kind: 'mekaReadUnsupported' };
           }
-          // 受理已成功说明路由存在：404 只可能是操作过期/重启，不是「这版看不了 diff」。
           if (isPsbRouteUnsupported(error) && mekaVcsFileDiffEvidence.has(scope)) {
             return { kind: 'readFailed' };
           }
           if (isPsbRouteUnsupported(error)) return { kind: 'mekaReadUnsupported' };
-          // 其它单次轮询失败（网络抖动 / 坏回包）不重发 POST，按节奏再试到预算耗尽。
           view = null;
         }
         if (view) {
@@ -1597,10 +1280,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     return pending;
   }
 
-  /**
-   * 移除一个新增/未跟踪文件：`POST …/vcs/files {action:'delete'}` + `expected[]` + confirm，
-   * 202 后轮询终态。PSB 的 `outcomes[]` 是逐路径证词：只有目标路径 `ok:true` 才算成功。
-   */
   async function mekaWorkspaceDeleteFile(
     input: Extract<MekaVcsRequest, { action: 'deleteFile' }>,
   ): Promise<MekaVcsResult> {
@@ -1648,7 +1327,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     } catch (error) {
       if (isPsbRouteUnsupported(error)) return { kind: 'mekaReadUnsupported' };
       if (isPsbOldRouteForbidden(error)) {
-        // 403 外层可能是旧 PSB 白名单，也可能是业务占用码被提升到 failure.code：后者要可行动。
         const code = error instanceof PsbClientError ? error.failure.code : null;
         return code === PSB_ERROR_CODES.workspaceNotOccupied ||
           code === PSB_ERROR_CODES.occupiedByOther ||
@@ -1893,7 +1571,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     if (declaredHeader !== null) {
       const declared = Number(declaredHeader);
       if (Number.isFinite(declared) && declared > PSB_HTTP_MAX_RESPONSE_BYTES) {
-        // 不读 body（读就等于先把攻击面分配出来）；best-effort 取消流，避免连接停在半读状态。
         void response.body?.cancel?.().catch(() => undefined);
         throw new PsbResponseTooLargeError(declared);
       }
@@ -1948,9 +1625,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     },
   });
 
-  /**
-   * 带一次重签的请求。`parse` 决定成功响应的形状；`parse` 返回 `null` 视为协议错。
-   */
   async function call<T>(
     label: string,
     path: string,
@@ -1959,7 +1633,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       body?: unknown;
       parse: (data: unknown, status: number) => T | null;
       allowEmptyResult?: boolean;
-      /** 订阅串流专用：把 409「没有 running 桌面访问」解析成结构化失败（见 `call` 的调用点）。 */
       mapNoRunningSession?: boolean;
       canSend?: () => boolean;
       onDispatch?: () => void;
@@ -1988,8 +1661,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         throw createIpcError('PRECONDITION_FAILED', 'PSB identity changed');
       }
       if (!auth.ok) {
-        // 取 token 失败的归因只有一份（`psbAuthFailure`）：未登录 / 非企业组织 → AUTH_REQUIRED，
-        // 签发通道抖动 → PSB_UNREACHABLE。**不失效缓存**（见 psbAuth 的说明）。
         throw new PsbClientError(psbAuthFailure(auth), null);
       }
       let outcome: Awaited<ReturnType<typeof requestOnce>>;
@@ -2010,7 +1681,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         // 已经是可归因失败（例如 URL 越界被判协议违约）：原样上抛，不再包成网络失败。
         if (error instanceof PsbClientError || isIpcError(error)) throw error;
         if (error instanceof PsbResponseTooLargeError) {
-          // 超限不是网络失败：用户查网络没有意义，按契约违约归因，也不重试。
           deps.logger.warn('psb response exceeded the size limit', {
             label,
             bytes: error.bytes,
@@ -2054,7 +1724,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       if (status === 401 || status === 403) {
         const code =
           fields.code ?? (status === 401 ? PSB_ERROR_CODES.authRequired : PSB_ERROR_CODES.forbidden);
-        // 403 `IDENTITY_NOT_LINKED` 不是"token 坏了"，重签没有意义 —— 只有鉴权类 401 才重试。
         const retriable =
           attempt === 0 &&
           status === 401 &&
@@ -2107,10 +1776,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       if (options.allowEmptyResult === true && outcome.artifact === undefined && outcome.text.trim().length === 0) {
         return undefined as T;
       }
-      // 外壳缺失 = 契约违约，必须响亮失败：PSB 的 Cindy 入口统一是 `{ data: … }`。
-      // 2026-11-26 的联调就撞过这个坑——`stream/status` 少包一层 `data` 时，宽松的解析器把
-      // `undefined` 静默回落成默认值（`capability:false` + 空错误），HTTP 200 却看不出任何异常，
-      // 只能靠人肉比对 `/clients` 才发现。这里把「没有 data 键」当协议错抛出，同类问题不再被掩盖。
       if (envelope === null || !('data' in envelope)) {
         deps.logger.warn('psb response is missing the data envelope', { label, status });
         throw new PsbClientError(
@@ -2136,7 +1801,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       }
       return parsed;
     }
-    // 循环只有两轮且第二轮不会 continue；走到这里说明重签后仍被判 401 却没有抛错，属实现错误。
     throw new PsbClientError(
       {
         code: PSB_LOCAL_DIAGNOSTIC_CODES.authLoop,
@@ -2147,14 +1811,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     );
   }
 
-  /**
-   * 列表外壳解析：`{ data: { <key>: [...] } }`。
-   *
-   * **返回 `null` = 协议错**（外壳 / 键不是数组），由 `call` 统一抛 `PSB_PROTOCOL`：旧实现把
-   * 缺键 / 畸形外壳静默变成 `[]`，界面显示「没有工作区」，而真实原因是服务端契约违约——
-   * 这正是 2026-11-26 联调里「列表永远空」类问题的温床。单行格式不对（缺 id）仍按行丢弃，
-   * 但会记一条 warn（行级容错与整表契约违约是两类事实）。
-   */
   const readArray = <T,>(
     key: string,
     parseItem: (value: unknown) => T | null,
@@ -2181,29 +1837,12 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     };
   };
 
-  /**
-   * 会话行解析：兼容两种外壳。
-   *
-   * PSB 的 Cindy 入口（`/api/cindy/remote/sessions…`）回答的是**单条会话行** `{ data: <row> }`
-   * （见 PSB 仓 `packages/shared/src/cindy-remote.ts` 的 `CindyRemoteAgentSessionRow`），
-   * 不夹带工作区。早期契约草稿写的是 `{ session, workspace }`，所以这里两种都认：
-   * 先取 `data.session ?? data`，工作区统一按 `session.workspaceId` 从列表补（见
-   * `requireWorkspaceById`）——**不要**让渲染层去处理"有时有工作区、有时没有"。
-   */
   function parseSessionRow(data: unknown): PsbRemoteSession | null {
     if (typeof data !== 'object' || data === null) return null;
     const row = data as Record<string, unknown>;
     return parsePsbRemoteSession(row['session'] ?? row);
   }
 
-  /**
-   * 会话所属工作区：PSB 没有「读单个工作区」路由（只有列表），所以从列表里按 id 取。
-   *
-   * **真实请求数 = 1 次列表 HTTP**（调用方自己的会话请求另算）：`getSession` 实际是
-   * 2 次请求（会话行 + 工作区列表），`createSession` 是 2 次（工作区列表 + 建会话，见该方法）。
-   * `unusableReason` / 占用是**列表的视角**，与创建/读会话时同一时刻的数据可能差几十毫秒；
-   * 这一点可以接受（渲染层本来也在轮询），不允许的是"拿不到工作区就静默返回半个结果"。
-   */
   async function requireWorkspaceById(
     workspaceId: string,
     label: string,
@@ -3080,7 +2719,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
             error.status >= 400 && error.status < 500 && error.status !== 408) {
           const code = error.detailsCode ?? error.failure.code;
           if (input.force === true) {
-            // task-79：force 的 409 各有可行动阶段，不能一律画成 busy。
             const forceReason =
               code === 'FORCE_TRANSFER_UNAVAILABLE' ? 'unsupported' as const
                 : code === 'FORCE_TRANSFER_TEARDOWN_FAILED' ? 'release-failed' as const
@@ -3403,18 +3041,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         parse: readArray('sessions', parsePsbRemoteSession),
       });
     },
-    /**
-     * 新建会话。
-     *
-     * **先读工作区快照、再建会话**：PSB 的会话响应只有单行（不带工作区），而工作区行是
-     * createSession 返回值的一部分。旧实现「先建、后补列表」在列表请求失败时会把**已经建好
-     * 的 PSB 会话丢掉**（抛错 → 调用方认为没建成 → 远端留下一条没人认领的会话，本地也不落
-     * `remoteHostId`）。现在查询失败发生在创建**之前**：读不到工作区就一个请求都不发；
-     * 读到了就带着快照建，创建失败照常抛（不产生任何本地副作用）。
-     *
-     * 请求数：新建会话固定 2 次 HTTP（列表 + 创建）。会话创建是用户点一次的动作，不是热路径；
-     * 用一次额外读换「绝不产生孤儿会话」是划算的。
-     */
     async createSession(input) {
       const workspace = await requireWorkspaceById(input.workspaceId, 'create-session-preflight');
       const session = await call('create-session', PSB_CINDY_ROUTES.sessions(input.workspaceId), {
@@ -3423,15 +3049,11 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           agentKind: input.agentKind satisfies PsbAgentKind,
           ...(input.title === undefined ? {} : { title: input.title }),
           clientRequestId: input.clientRequestId,
-          // 省略 = `agent`（用户任务）。只有过渡兜底的内部串流会话传 `internal`：PSB 默认
-          // 不把它列进会话列表、不增加 `sessionCount`。其它值 PSB 会 400，所以这里不做猜测。
           ...(input.purpose === undefined ? {} : { purpose: input.purpose }),
         },
         parse: parseSessionRow,
       });
       if (session.workspaceId !== workspace.id) {
-        // 服务端把会话建到了别的工作区：契约违约，但会话已经存在——不能在这里抛错把它变成
-        // 「没建成」（否则又回到「丢 sessionId」）。保留创建前读到的工作区行并留诊断。
         deps.logger.warn('psb returned a session for a workspace other than requested', {
           requestedWorkspaceId: workspace.id,
           sessionWorkspaceId: session.workspaceId,
@@ -3441,12 +3063,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       return { session, workspace };
     },
     async subscribeWorkspaceStream(workspaceId) {
-      // 工作区级服务接口：解析当前 running 桌面访问会话，返回 `{ sessionId, streamPath?, … }`。
-      // 不传订阅参数（`subscriberId` 由观看端实例自己稳定生成并拼到 WS URL，见 `streamViewer`；
-      // `errors=frame` 等参数本轮不加，保持与旧版逐字节一致）。
-      //
-      // `mapNoRunningSession`：没有 running 访问会话是 PSB 这里唯一的 409 形状（details.code
-      // ='NO_RUNNING_SESSION' + details.state），要解析成可行动失败，而不是落回「操作失败」。
       return call(
         'stream-subscribe',
         PSB_CINDY_ROUTES.streamSubscribe(workspaceId),
@@ -3458,9 +3074,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       );
     },
     async startWorkspaceAccess(workspaceId) {
-      // CINDY-RW-17 幂等 ensure 的写入口（Cindy 命名空间，Bearer 已放行）。
-      // 202 = 开始启动；200 = 已 starting / running（`attached:true`）。业务失败
-      // （403 WORKSPACE_NOT_OCCUPIED / 409 WORKSPACE_OCCUPIED_BY_OTHER）由调用方按可行动失败处理。
       return call('workspace-access-start', PSB_CINDY_ROUTES.accessStart(workspaceId), {
         method: 'POST',
         parse: parsePsbWorkspaceAccessStartResult,
@@ -3474,17 +3087,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       const read = await readMekaWorkspaceAccess(workspaceId, { reuseSnapshot: true });
       return read.subscribers;
     },
-    /**
-     * 网页同款「启动访问」状态机（CINDY-RW-17）。**永不抛异常**，失败收敛成可行动结果。
-     *
-     * 顺序刻意固定（与 Cindy 网页接入口径一致）：
-     *   读 `GET …/access` → `running` 直接返回（不 POST）；`starting` 只轮询（不重复 POST）；
-     *   `stopping` 等落定再 POST；`none` / `stopped` / `failed` / 未知词 POST `access/start`
-     *   （幂等 ensure）→ 轮询到 `running`。
-     *
-     * 请求数：running / starting 只读；终态 = 1 次 POST + N 次读。所有请求的超时都被压到
-     * 「剩余总预算」以内（见 {@link PSB_ACCESS_POLL_DEFAULT}，生产 90s 覆盖 Unity 冷启动）。
-     */
     async ensureWorkspaceAccess(workspaceId) {
       const pollAttempts = Math.max(
         1,
@@ -3496,12 +3098,9 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       );
       const totalMs = Math.max(1, deps.accessPoll?.totalMs ?? PSB_ACCESS_POLL_DEFAULT.totalMs);
       const deadline = Date.now() + totalMs;
-      /** 剩余预算；每次请求的超时都压到它以内，保证整条流程不越过 deadline。 */
       const remainingBudgetMs = (): number => Math.max(1, deadline - Date.now());
-      /** 最后一次观察到的状态（预算用尽时据它选「等启动 / 等结束」文案）。 */
       let lastState: PsbWorkspaceAccessState | null = null;
 
-      /** 一次 access 相关请求的结果。 */
       type AccessStep =
         | { readonly kind: 'state'; readonly state: PsbWorkspaceAccessState | null }
         | { readonly kind: 'unsupported' }
@@ -3522,7 +3121,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           status: error instanceof PsbClientError ? error.status : null,
         });
         if (unavailable) return { kind: 'unsupported' };
-        // PSB 的守卫契约：空闲未占用 / 被他人占用是两个不同下一步（确认占用 / 等对方释放）。
         if (failure.code === PSB_ERROR_CODES.workspaceNotOccupied) {
           return { kind: 'blocked', reason: 'not-occupied', failure };
         }
@@ -3532,7 +3130,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         return { kind: 'error', failure };
       }
 
-      /** 非 state 步骤 → 最终结果（state 步骤返回 `null`，由调用方继续状态机）。 */
       function settle(step: AccessStep): PsbWorkspaceAccessEnsureOutcome | null {
         if (step.kind === 'unsupported') return { ok: false, reason: 'unsupported', failure: null };
         if (step.kind === 'blocked') {
@@ -3585,7 +3182,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         }
       }
 
-      /** 在预算内按节奏等待；返回 `false` = 预算已用尽。 */
       async function sleepWithinBudget(): Promise<boolean> {
         if (Date.now() >= deadline) return false;
         if (pollIntervalMs > 0) {
@@ -3594,7 +3190,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         return Date.now() < deadline;
       }
 
-      /** 轮询到 running；终态 / 超时给可行动失败（不会在终态上继续空转到预算用尽）。 */
       async function pollToRunning(
         startedByThisCall: boolean,
       ): Promise<PsbWorkspaceAccessEnsureOutcome> {
@@ -3614,7 +3209,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           if (step.state === 'starting' || step.state === 'stopping' || step.state === null) {
             continue;
           }
-          // none / stopped / failed：start 没有生效（访问被回收 / 启动失败），继续等不会变好。
           deps.logger.info('psb workspace access left the running path while polling', {
             workspaceId,
             state: step.state,
@@ -3629,10 +3223,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         return { ok: false, reason: 'timeout', failure: accessStateFailure(lastState) };
       }
 
-      /**
-       * 等 `stopping` 落定：running → 直接可用；落定到终态 → `null`（由调用方 POST start）；
-       * 预算内没落定 → 可行动「正在结束」失败（不笼统报失败，也不重复 POST）。
-       */
       async function waitUntilSettled(): Promise<PsbWorkspaceAccessEnsureOutcome | null> {
         for (let attempt = 0; attempt < pollAttempts; attempt += 1) {
           if (!(await sleepWithinBudget())) break;
@@ -3653,7 +3243,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         return { ok: false, reason: 'timeout', failure: accessStateFailure(lastState ?? 'stopping') };
       }
 
-      // ── 1) 先读 access（Cindy 口径：只有终态才 POST start）──
       const initial = await readState();
       const initialSettled = settle(initial);
       if (initialSettled) return initialSettled;
@@ -3668,7 +3257,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         }
       }
 
-      // ── 2) 终态 / 未知状态词：幂等 start，再轮询到 running ──
       const started = await startAccess();
       const startedSettled = settle(started);
       if (startedSettled) return startedSettled;
@@ -3677,7 +3265,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         return { ok: true, state: 'running', startedByThisCall: true };
       }
       if (startedState === 'stopping') {
-        // start 撞上另一条正在停止的访问（PSB 幂等 ensure 只调用一次，不在这里重试 start）。
         const waited = await waitUntilSettled();
         if (waited) return waited;
       }
@@ -3715,7 +3302,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
   };
 }
 
-/** 交给渲染层的失败形状（IPC 错误里只出现在 `message` 与 payload，不抛异常对象本身）。 */
 export function toPsbRemoteFailure(error: unknown): PsbRemoteFailure {
   if (error instanceof PsbClientError) return { ...error.failure, ...(error.details === undefined ? {} : { details: error.details }) };
   return {
@@ -3725,44 +3311,18 @@ export function toPsbRemoteFailure(error: unknown): PsbRemoteFailure {
   };
 }
 
-/* ============================== 工作区网页地址 ============================== */
-
-/**
- * 「在网页打开」要用的工作区网页地址；**列表口优先**，单行口只作兜底。
- *
- * ## 为什么不能先读单行（2026-11-26 真机事故）
- *
- * PSB 的 Cindy 命名空间**只承诺列表路由**（PSB 仓 `协作需求.md` §4；他们文档也写明没有
- * 「读单个工作区」路由）。Cindy JWT 白名单里同样没有放行单行 GET，于是 `GET /workspaces/:id`
- * 恒返回 **403**（PSB 侧 `app.ts` 的 Cindy 白名单 → `这个 Cindy 身份不能访问该接口`）。
- * 旧实现把 404/405 当「单行路由不存在」兜底到列表、却把 403 当真实失败抛出，结果用户点
- * 「在网页打开」只看到一句误导的「找不到/操作失败」——**而列表里明明带着完整 `webUrl`**。
- *
- * 所以顺序固定为：**列表快照 → 单行兜底（旧服务端也许实现过）→ `null`**。
- *
- * ## 失败口径（不静默、也不误报）
- *
- * - 列表**鉴权 / 组织 / 网络**失败 → 原样抛：用户要看到真实原因（未登录、非企业组织、连不上），
- *   不能换成「找不到工作区」；
- * - 列表里没有这个工作区 → 再试单行；单行 **403 / 404 / 405** 都表示「单行路由不可用或工作区
- *   不可见」→ 返回 `null`，由调用方给「找不到工作区」的可行动错误；
- * - 其它失败（协议错等）→ 原样抛，交给上层当契约违约处理。
- */
 export async function readWorkspaceWebUrl(
   api: PsbApi,
   workspaceId: string,
 ): Promise<string | null> {
-  // ── 1) 列表口优先：这是 Cindy 命名空间**唯一承诺**的工作区读口 ──
   try {
     const workspaces = await api.listWorkspaces();
     const found = workspaces.find((entry) => entry.id === workspaceId);
     if (found) return found.webUrl ?? null;
   } catch (error) {
     if (isUserActionablePsbFailure(error)) throw error;
-    // 列表读不了（协议错等）：单行口也许还能答，别在这里把整件事判死。
   }
 
-  // ── 2) 单行 GET 兜底；403 与 404/405 同义（Cindy 白名单不放行这条路由） ──
   try {
     const workspace = await api.getWorkspace(workspaceId);
     return workspace.webUrl ?? null;
@@ -3772,7 +3332,6 @@ export async function readWorkspaceWebUrl(
   }
 }
 
-/** 鉴权 / 组织 / 网络失败：这些必须让用户看到真实原因，不能兜底成「找不到工作区」。 */
 function isUserActionablePsbFailure(error: unknown): boolean {
   if (!(error instanceof PsbClientError)) return false;
   switch (error.failure.code) {
@@ -3787,10 +3346,6 @@ function isUserActionablePsbFailure(error: unknown): boolean {
   }
 }
 
-/**
- * 单行工作区路由「不可用」的形态：403 = Cindy 白名单不放行（真机事实）、404/405 = 路由不存在
- * 或工作区不可见。三种都按「这条读口没有答案」处理，不当作需要展示给用户的失败。
- */
 function isSingleWorkspaceRouteUnavailable(error: unknown): boolean {
   if (!(error instanceof PsbClientError)) return false;
   if (error.status === 403 || error.status === 404 || error.status === 405) return true;
@@ -3800,7 +3355,6 @@ function isSingleWorkspaceRouteUnavailable(error: unknown): boolean {
   );
 }
 
-/** 隧道/串流 WS 地址（供 main 侧隧道与串流观看端使用，避免两处各拼一次）。 */
 export function psbAgentTunnelPath(sessionId: string): string {
   return PSB_CINDY_WS.agentTunnel(sessionId);
 }

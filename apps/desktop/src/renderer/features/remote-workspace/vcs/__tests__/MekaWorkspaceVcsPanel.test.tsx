@@ -29,7 +29,6 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm }),
   useOptionalConfirmDialog: () => ({ confirm }),
 }));
-/** 新 UI 文案走 en 真值（需要验证 {{count}}/{{upstream}} 插值）；旧断言继续用 key 名。 */
 const mekaVcsLabeledKeys = new Set([
   'fetch',
   'push',
@@ -152,7 +151,6 @@ const mekaStrictCatalogue = {
   filesSupported: true,
   verifiedGitRevert: true,
   p4OpenedOnly: true,
-  // 显式不支持 revision 的旧 catalogue；回归用例 mekaNoFlagsCatalogue 走缺省降级。
   repositoryRevisions: false as unknown as true,
 } as const;
 
@@ -1832,8 +1830,6 @@ it('confirms then deletes an untracked file through the deleteFile action', asyn
   await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
   expect(mekaTasks.bridge.mekaTaskDispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     commandId: 'workspace.vcs.fileDelete', workspaceId: 'ws-untracked-menu', confirm: true,
-    // Key from PSB's file route for this exact expected snapshot. A mismatched key
-    // cannot attach to the active task received from PSB after reopening the workspace.
     targetKey: '["git:sync",["new.txt"],null,"5d47639b7964f1a39695472d4756160cc4683dee6728e3bb1d45e56c10684a5f"]',
     payload: { repositoryId: mekaSyncRepository.id, paths: ['new.txt'],
       expected: [{ path: 'new.txt', action: 'untracked' }] },

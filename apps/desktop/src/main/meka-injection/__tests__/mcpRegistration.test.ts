@@ -83,7 +83,6 @@ interface RuntimeArraysFixture {
   registry: { get(agentKind: AgentKind): McpProvider[] | undefined };
 }
 
-/** 复刻 maker-host 的 `_mcpProviders`：三个数组各自独立、但 provider 实例同一批。 */
 function makeRuntimeArrays(): RuntimeArraysFixture {
   const shared = [provider('lizi'), provider('orca-worker-bridge'), provider('cindy-make')];
   const arrays: Record<AgentKind, McpProvider[]> = {
@@ -130,7 +129,6 @@ describe('registerMekaCapabilities', () => {
         vendorOptions: { source: 'meka', mekaProjectId: 'saga2', mekaMcpProviderIds: providerIds },
       });
 
-      // 角色配置用 id `mcp-router` / `project-agent`，SDK 侧 provider name 是 `mcp_router`。
       expect(router?.isEnabled?.(mekaContext(['mcp-router']))).toBe(true);
       expect(router?.isEnabled?.(mekaContext(['project-agent']))).toBe(true);
       expect(router?.isEnabled?.(mekaContext([]))).toBe(false);
@@ -144,7 +142,6 @@ describe('registerMekaCapabilities', () => {
     registerMekaCapabilities(registry);
 
     expect(names(arrays.pi)).toEqual([...BASE_PROVIDER_NAMES, ...MEKA_PROVIDER_NAMES]);
-    // 同一批 provider 实例：三个数组共享对象，不是各建一份。
     expect(arrays.pi.find((candidate) => candidate.name === 'mcp_router')).toBe(
       arrays['claude-code'].find((candidate) => candidate.name === 'mcp_router'),
     );
@@ -164,7 +161,6 @@ describe('registerMekaCapabilities', () => {
     for (const agentKind of ALL_AGENT_KINDS) {
       expect(names(arrays[agentKind])).toContain('meka-inline-probe');
     }
-    // 幂等：第二次 prepare 不重复 push。
     prepareMekaRuntimeMcp([
       { id: 'meka-inline-probe', transport: 'stdio', command: 'probe', args: [] },
     ]);
@@ -225,7 +221,6 @@ describe('declareMekaRuntimeMcpAgents 完整性断言', () => {
   it('矩阵说支持却不给数组时抛错（三个 agent 现在都必须给数组）', () => {
     const { arrays } = makeRuntimeArrays();
 
-    // 三列都是 runtimeMcp: true，所以「全部给数组」是唯一合法形态。
     expect(() =>
       declareMekaRuntimeMcpAgents([
         { agentKind: 'claude-code', providers: arrays['claude-code'] },
@@ -233,7 +228,6 @@ describe('declareMekaRuntimeMcpAgents 完整性断言', () => {
         { agentKind: 'pi', providers: arrays.pi },
       ]),
     ).not.toThrow();
-    // 任一 agent 漏给数组 = 矩阵说支持却拿不到 → 抛（pi 曾经的真实形态）。
     for (const missing of ['claude-code', 'codex', 'pi'] as const) {
       expect(() =>
         declareMekaRuntimeMcpAgents([
@@ -259,22 +253,8 @@ describe('declareMekaRuntimeMcpAgents 完整性断言', () => {
   });
 });
 
-/**
- * maker-host 侧的接线契约：注册必须由**完整 registry**驱动。源码级断言是为了拦住
- * 「又改回手工枚举数组」——那是 Pi 静默缺失的成因，光靠行为测试抓不到回归（漏传
- * claude/codex 之外的数组时行为测试仍然全绿）。
- *
- * 断言的写法刻意避开精确字面量（原版 `toContain('registerMekaCapabilities({ get: (agentKind) => _mcpProviders[agentKind] })')`
- * 只要调用点换行、加一个逗号或改个局部名就误红，而**真正的回归**——枚举数组——它并不比
- * 正则更早发现）：注释先剥掉，再把空白归一化，然后匹配调用形状；`_mcpProviders` 的三个
- * 赋值全部要求出现在注册点之前，而不是只查 `pi` 那一行。
- *
- * 它仍然是**源码级、非行为级**判据（WL-16 已登记）；行为面由上面的
- * `registerMekaCapabilities` 单测覆盖。
- */
 describe('maker-host 接线契约（源码级）', () => {
   const hostSource = readFileSync(resolve(process.cwd(), 'src/main/maker-host/index.ts'), 'utf8');
-  /** 去掉块注释与整行 `//` 注释：注释里出现 `registerMekaRuntimeMcpArrays(` 不算调用。 */
   const hostCode = hostSource
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/^[ \t]*\/\/.*$/gm, '')
@@ -284,13 +264,10 @@ describe('maker-host 接线契约（源码级）', () => {
     expect(hostCode).toMatch(
       /registerMekaCapabilities\(\{ ?get: ?\(agentKind\) => ?_mcpProviders\[agentKind\],? ?\}\)/,
     );
-    // 低层原语只认数组、不认归属（少传一个发现不了）——生产路径不得出现它的调用。
     expect(hostCode).not.toMatch(/\bregisterMekaRuntimeMcpArrays ?\(/);
   });
 
   it('注册发生在三个 _mcpProviders[*] 赋值之后', () => {
-    // 必须定位**调用**而不是标识符：文件顶部有 `import { registerMekaCapabilities }`，
-    // 用裸标识符定位会命中 import 段，让「顺序」断言退化成恒真（本用例加严时实测踩到）。
     const registration = hostSource.indexOf('registerMekaCapabilities({');
     expect(registration).toBeGreaterThan(-1);
     for (const assignment of [

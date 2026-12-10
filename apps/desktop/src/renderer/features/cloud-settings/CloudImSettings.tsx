@@ -35,8 +35,6 @@ import { createCloudImCaller } from './cloudImTarget';
 import { CloudDesktopFallback } from './CloudDesktopFallback';
 import { CloudRequestError } from './CloudRequestError';
 
-// Instance bots run on the instance. The cloud page reads only its catalog and cannot see the
-// computers paired with it, so agents on other computers are unavailable here.
 const INSTANCE_ONLY_AGENTS: RemoteAgentSelectorOptions | undefined = undefined;
 
 const channels = {
@@ -54,7 +52,6 @@ type Props = {
   itemId: string;
   section?: 'defaults' | 'telegram';
   deviceId: string;
-  /** The instance's display name. */
   name: string;
   states: Partial<Record<CloudSettingsDomain, CloudSettingsState>>;
   disabled: boolean;
@@ -63,7 +60,6 @@ type Props = {
   supportedDomains?: readonly CloudSettingsDomain[];
   retry?(): void;
   retryDisabled?: boolean;
-  /** The instance's own display of the channel defaults (resolved automatic route), when reported. */
   display?: ImDefaultSettingsState | null;
   save(
     state: CloudSettingsState,
@@ -71,7 +67,6 @@ type Props = {
     clear?: string[],
   ): Promise<CloudSettingsState>;
 };
-/** All reads/writes target the selected cloud Host. Official hooks never use personal bot scopes. */
 export function CloudImSettings({
   itemId,
   section = 'defaults',
@@ -135,8 +130,6 @@ export function CloudImSettings({
     effort: unknown,
   ) => {
     if (!state || !value || !agents.includes(agent)) return false;
-    // The DeviceLink picker uses the target catalog. The settings snapshot is the
-    // additional allowlist; a route disappearing between reads is never guessed.
     const options = state.choices?.[routeKey(agent)] ?? [];
     const option = options.find((choice) => {
       const route = choice.value;
@@ -194,10 +187,8 @@ export function CloudImSettings({
       .filter((choice) => typeof choice.value === 'string')
       .map((choice) => [String(choice.value), choice.label]),
   );
-  // Retain explicitly configured groups absent from the current discovery page.
   for (const id of always) if (!knownGroups.has(id)) knownGroups.set(id, id);
   const available = !loading && !readFailed && supported && state && value && active;
-  // Like the local picker, the automatic route shows the model it resolves to ("Auto · 高").
   const shown =
     display &&
     value &&
@@ -228,10 +219,8 @@ export function CloudImSettings({
               {t('settings.imBot.defaults.loading')}
             </p>
           ) : !readFailed && (!supported || state?.status === 'unavailable') ? (
-            // Not offered by this instance.
             <CloudRequestError message={t('bots.remoteSettings.unsupported')} />
           ) : (
-            // One line and 「重新读取」, as the client's settings read failure.
             <CloudRequestError
               message={t(
                 state?.readErrorCode === 'SETTINGS_RESPONSE_TOO_LARGE' ||
@@ -312,7 +301,6 @@ export function CloudImSettings({
             modelPicker={
               <ModelSelector
                 purpose="im-config"
-                // 列表首行「自动选择」，与本机 IM 新对话默认同一种做法(§1.2)。
                 fallbackOption={{
                   active: !active.modelId && !value.modelGroup,
                   label: t('newChat.modelSelector.follow.automatic'),
@@ -358,8 +346,6 @@ export function CloudImSettings({
                     },
                   },
                 } : {})}
-                // 推理强度照常可调：云端实例按存下的档位建任务(与本机 IM 同一条 resolveImSessionDefaults)。
-                // IM 不存速度，fastModeConfigurable 保持 false。
                 recordRecentUsage={false}
                 currentProviderId={active.providerId}
                 vendorKey={vendorOf(shown?.agentKind ?? value.agentKind)}
@@ -421,7 +407,6 @@ export function CloudImSettings({
   );
 }
 
-/** Collapsed native card summary comes only from the selected Host snapshot. */
 export function cloudImSettingsSummary(
   itemId: string,
   states: Props['states'],
@@ -430,7 +415,6 @@ export function cloudImSettingsSummary(
 ): ImDefaultSettingsSummary | null {
   const domain = channels[itemId.replace(/^bot:/, '') as keyof typeof channels];
   if (!domain) return null;
-  // The instance's display wire is what the local collapsed row shows ("Pi · auto").
   if (display?.automaticModel)
     return {
       agentKind: display.agentKind,
@@ -456,14 +440,6 @@ export function cloudImSettingsSummary(
   };
 }
 
-/**
- * The instance's display of each personal channel's defaults over its IM channel. Older
- * runtimes return nothing and the cards keep the stored snapshot.
- *
- * Each read resolves the model catalog on the instance (about half a second, one call at a
- * time), so a channel is read once per visit and again only when its own settings revision
- * changes, not on every settings change of the page.
- */
 export function useCloudImDisplays(
   deviceId: string,
   enabled: boolean,

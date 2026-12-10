@@ -82,7 +82,6 @@ describe('Meka bundled default plugins manifest', () => {
   });
 
   it('reports a missing manifest as absent instead of throwing', () => {
-    // 旧安装/裁剪包没有清单是正常状态：不能因此阻塞启动，也不能装任何默认插件。
     const read = readMekaDefaultPlugins(path.join(os.tmpdir(), 'meka-default-plugins-missing.json'));
     expect(read).toMatchObject({ ok: false, reason: 'missing' });
   });

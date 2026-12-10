@@ -4,7 +4,6 @@ import { AuthApiError, reduceAuthFlow, type ProviderConfig } from '@cindy/auth-c
 import { describe, expect, it, vi } from 'vitest';
 import { loginPreparingErrorState, parseDesktopLoginAction } from '../../shared/authIpc';
 
-// Exercise production flow functions without initializing Electron or credentials.
 const source = readFileSync(new URL('../authManager.ts', import.meta.url), 'utf8');
 const instanceHostSource = readFileSync(new URL('../instance-runtime/host.ts', import.meta.url), 'utf8');
 const identityGuardSource = instanceHostSource.slice(
@@ -18,10 +17,6 @@ function functionSource(start: string, end: string): string {
     .replaceAll('export async function', 'async function');
 }
 
-// Meka 运行期切区（WL-5.6）在 `loadLoginProviders` 的默认形参里加了
-// `authRealmForEdition(activeProductEdition)`；上游这份 harness 只截取若干函数体，
-// 因此必须按**源码切片**把该依赖补进前言（照 authCredentialLoginRecovery.test.ts 的先例：
-// 不手抄实现，切片结束锚点用下一个函数名，避免 CRLF 敏感的 `\n}\n` 匹配）。
 const realmForEditionStart = source.indexOf('function authRealmForEdition(');
 const realmForEditionSource = source.slice(
   realmForEditionStart,
@@ -54,18 +49,18 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     reduceAuthFlow,
     parseDesktopLoginAction,
     loginPreparingErrorState,
-    // These Back cases exercise a local client, while retaining the real cloud-identity guard.
     getInstanceConfig: () => null,
     createAuthClient: () => ({ getProviders }),
     awaitLoginProvidersWithPreparingGate: (promise: Promise<ProviderConfig>) => promise,
     browserAuthorizationSlot: { cancelActive },
     isLoginFlowCommitSealed: () => sealed,
     isOwnerChangeShellPending: () => false,
-    // Not client mode: the refusal while a Host did not start is covered by authColdStartRecovery.test.ts.
     hostNotStartedInClientMode: () => false,
     stopColdStartRecovery: () => {},
     coldStartAuthInFlight: null,
     readPersistedAuthSession: () => null,
+    hasPotentiallyPersistedAuthCredentials: () => false,
+    notifyRenderer: () => {},
     credentialStoreUnavailable,
     log: { warn: vi.fn() },
     cachedProviders: cached ? providers : null,

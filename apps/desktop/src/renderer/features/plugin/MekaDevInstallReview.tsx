@@ -1,15 +1,3 @@
-/**
- * Meka 开发模式装载确认框的内容区(docs/product-rules/meka-skills.md)。
- *
- * 上游 D3 之后,市场/文件安装不再在客户端做权限二次确认,
- * `cindy-brain/GhostPermissionList.tsx` 整文件随之上移删除。开发模式装载是
- * Meka 独有入口(上游没有 `mekaDevPlugins`):它监控并长期信任一个源码目录,
- * 目录随时可被改写,所以装载前仍要把这个目录将获得的能力逐项摆出来。
- *
- * 因此这里保留那份能力展示的最小实现(来源/信任摘要 + 逐项权限清单),但以
- * Meka 自己的组件名与文件承载,不复用已删除的上游确认框组件。数据仍取自
- * `shared/ghost.ts` 的 `ghostPermissionItems`(纯展示投影,不是安全判据)。
- */
 import {
   AppWindow,
   BadgeCheck,
@@ -76,8 +64,6 @@ const KIND_ICON: Record<GhostPermissionItem['kind'], LucideIcon> = {
   workspace: FolderPlus,
   'meka-p4': GitBranch,
   mcpr: Network,
-  // 第七轮同步:上游新增的四个能力 kind。映射与 `lib/permissionItemIcon.ts` 同源,
-  // 两处不得分叉(漏项会让本表类型不完整)。
   'task-view': PanelRight,
   'live-screen': Smartphone,
   deviceSync: Radio,
@@ -87,10 +73,7 @@ const KIND_ICON: Record<GhostPermissionItem['kind'], LucideIcon> = {
 
 function itemIcon(item: GhostPermissionItem): LucideIcon {
   if (item.labelKey === 'panelLeft') return PanelLeft;
-  // 未读角标与一次性提示同属 notify kind,但一个是常驻注意力入口、一个是弹完就走,
-  // 同时出现时同图标读起来像重复项,给角标换一枚带点的铃铛以示区分。
   if (item.labelKey === 'badge') return BellDot;
-  // 凭证类条目换钥匙图标,与域名条目区分:一个是"去哪",一个是"带什么"。
   if (
     item.labelKey === 'networkSecret' ||
     item.labelKey === 'networkSecretOauth' ||
@@ -105,7 +88,6 @@ function itemIcon(item: GhostPermissionItem): LucideIcon {
 function DevPermRow({ item }: { item: GhostPermissionItem }) {
   const { t } = useTranslation();
   const Icon = itemIcon(item);
-  // 主机固定说明(detailKey)与作者自由文本(detail)可以并存,都在时两行都渲染。
   const hostDetail = item.detailKey
     ? t(`settings.ghosts.perm.${item.detailKey}`, item.detailArgs)
     : undefined;
@@ -134,7 +116,6 @@ function DevPermRow({ item }: { item: GhostPermissionItem }) {
   );
 }
 
-/** 逐项权限清单。工具说明常是整段接口文档,默认折叠只报数量。 */
 function DevPermissionList({ items }: { items: GhostPermissionItem[] }) {
   const { t } = useTranslation();
   const [toolsExpanded, setToolsExpanded] = useState(false);
@@ -185,7 +166,6 @@ function DevPermissionList({ items }: { items: GhostPermissionItem[] }) {
   );
 }
 
-/** 主机验出的包来源/签名摘要;不读取作者可伪造的 ghost.json 文案。 */
 function DevTrustSummary({ trust }: { trust: GhostTrustInfo }) {
   const { t } = useTranslation();
   const trusted = trust.level !== 'unverified';
@@ -221,10 +201,6 @@ function DevTrustSummary({ trust }: { trust: GhostTrustInfo }) {
   );
 }
 
-/**
- * 开发模式装载确认的内容区:简介可折叠,来源目录单列,随后是信任摘要与逐项权限。
- * 限高与滚动交给共享 ConfirmDialog,这里不自带滚动容器。
- */
 export function MekaDevInstallReview({
   description,
   meta,

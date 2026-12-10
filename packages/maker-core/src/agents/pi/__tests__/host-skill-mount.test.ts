@@ -5,14 +5,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { resolvePiHostSkillMount } from '../host-skill-mount.js';
 
-/**
- * Host-owned Skill root (`opts.nativeSkillPluginPath`) → Pi `--skill` directories.
- *
- * Claude, Codex and Pi consume the same opt in their own native form. If Pi cannot
- * consume it, a task's role Skills silently disappear from Pi tasks — so the layout
- * translation, ordering, skip rules and the sessions that must NOT get local paths are
- * pinned here instead of living in a comment.
- */
 describe('resolvePiHostSkillMount', () => {
   let root = '';
 
@@ -25,8 +17,6 @@ describe('resolvePiHostSkillMount', () => {
     root = mkdtempSync(path.join(tmpdir(), 'pi-host-skill-'));
     const pluginPath = path.join(root, 'revisions', 'a'.repeat(64), 'claude-plugin');
     mkdirSync(path.join(pluginPath, 'skills'), { recursive: true });
-    // The snapshot also carries a manifest, a catalog and a plugin descriptor. They are
-    // not Skill directories and must be ignored.
     writeFileSync(path.join(pluginPath, 'snapshot.json'), '{}\n');
     writeFileSync(path.join(pluginPath, 'catalog.json'), '[]\n');
     mkdirSync(path.join(pluginPath, '.claude-plugin'), { recursive: true });
@@ -98,7 +88,6 @@ describe('resolvePiHostSkillMount', () => {
   });
 
   it('degrades to unavailable instead of throwing when the root is unusable', () => {
-    // Missing root: readdir throws ENOENT.
     expect(
       resolvePiHostSkillMount({ pluginPath: path.join(tmpdir(), 'pi-host-skill-missing') }),
     ).toEqual({ skillDirs: [], status: 'unavailable' });
@@ -109,7 +98,6 @@ describe('resolvePiHostSkillMount', () => {
       status: 'unavailable',
     });
 
-    // `skills` is a file rather than a directory: same degradation, no throw.
     const notADirectory = mkdtempSync(path.join(tmpdir(), 'pi-host-skill-file-'));
     writeFileSync(path.join(notADirectory, 'skills'), 'not a directory\n');
     expect(resolvePiHostSkillMount({ pluginPath: notADirectory })).toEqual({

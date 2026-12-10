@@ -51,6 +51,31 @@ crash dumps stay local. Cindy Meka has no manual or automatic client log upload
 to SLS on Desktop or Mobile. When you report a problem on Desktop, you can choose
 to include related, redacted logs with that report.
 
+**Automatic structured diagnostics (Desktop and Mobile).** The **Send crash and
+error diagnostics automatically** switch covers crash log backfill and redacted
+structured error events. It is off by default in stable releases and on by default
+in pre-release builds such as Beta, Canary, and TestFlight, where it can be turned
+off at any time. An explicit choice always wins, and privacy consent is always
+required.
+
+- Collected: error code and category, level, error type, the app route with IDs
+  removed, a redacted error summary and stack, app version, platform and OS version,
+  device identifier, the account ID once signed in (as with log uploads), and
+  allowlisted counts, durations, status codes, and size buckets. The local queue is
+  keyed by an irreversible account digest, so events never carry over to another
+  account.
+- Never collected: chats, prompts, file names or contents, working-directory paths,
+  URLs, email addresses, credentials, or tokens. Content Security Policy violations
+  record only the directive, never the blocked address.
+- Structured events use a dedicated `cindy-diag-event` topic, kept apart from the
+  `cindy-client-log` topic used by crash backfill and manual log uploads. Queued
+  events are cleared immediately when you turn the switch off, sign out, or switch
+  accounts.
+- Settings → About shows the pending count and the last batch ID, and the upload
+  preview has a **Structured events** tab listing what would be sent. When a view
+  crashes, users with the switch off can send a one-time error summary without
+  changing the switch.
+
 **Building from source?** You are not required to keep analytics:
 
 - Desktop development builds do not initialize TapDB by default. Explicitly setting
@@ -63,3 +88,16 @@ to include related, redacted logs with that report.
   development permits empty values. See the
   `package.json` mobile scripts (`pnpm mobile:*`).
 
+
+**Companions and the cloud.** When you are signed in, each companion keeps a copy of
+its visible conversation, profile, memories and skills on the Cindy chat server, so it
+can continue on another computer or be read while its computer is offline. A
+self-hosted relay does not change this: it only carries traffic between your devices.
+To keep a companion off the server, turn off **Cloud sync** in its settings on the
+computer it runs on. It then runs on that computer only, uploads nothing, and your
+other devices reach it through device link (including a self-hosted relay); it cannot
+join group chats or move to another computer while sync is off. You can also delete
+what the server already kept; files attached to messages are fully removed only once
+the server supports deleting them. Turning sync back on uploads the profile again and
+syncs only conversations from then on. Node Host companions do not offer the switch.
+See `apps/desktop/src/shared/companionCloudSync.ts`.

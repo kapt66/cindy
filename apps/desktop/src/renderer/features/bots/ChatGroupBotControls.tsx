@@ -62,12 +62,6 @@ export interface ChatGroupBotProfileFallback {
   effort?: string | null;
 }
 
-/**
- * Per-group × companion execution controls (host-local settings + server guestAccess sync).
- * Gives the companion's owner full WeChat-plugin-grade control over project binding, model,
- * group system prompt, read-only companion memory, allowed askers, guest permission ceiling,
- * and idle guest reply rate limiting.
- */
 export function ChatGroupBotControls({
   group,
   member,
@@ -280,8 +274,6 @@ export function ChatGroupBotControls({
     )) return;
     void withBusy(async () => {
       if (nextPermission === 'same-as-owner' || nextPermission === 'auto') {
-        // The dialog outlives an account switch (its provider sits outside the owner boundary):
-        // a confirmation given to the previous account must not save into the next one.
         const owner = getDataOwnerGeneration();
         const confirmed = await confirm({
           title: t(`${K}.permissionConfirm.${nextPermission}.title`, { name: member.name }),
@@ -328,7 +320,6 @@ export function ChatGroupBotControls({
     });
   };
 
-  // Project selector options
   const projectValue = settings.projectMode === 'none'
     ? PROJECT_NONE
     : settings.projectMode === 'project' && settings.projectDir
@@ -355,7 +346,6 @@ export function ChatGroupBotControls({
     return list;
   }, [effectiveProjectName, settings.projectDir, settings.projectMode, t, view?.availableProjects]);
 
-  // Effective model route displayed in ModelSelector
   const fallbackRoute: GroupBotModelRouteOverride = botProfile ?? {
     agentKind: 'codex',
     model: '',
@@ -387,7 +377,6 @@ export function ChatGroupBotControls({
 
       <SettingsSection title={t(`${K}.runtimeSectionTitle`)}>
         <SettingsCard className="flex flex-col gap-3.5 px-4 py-3.5">
-          {/* Project & Model */}
           <div className="grid grid-cols-1 gap-3">
             <div className="flex flex-col gap-1.5">
               <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.project.label`)}</span>
@@ -481,7 +470,6 @@ export function ChatGroupBotControls({
             </div>
           </div>
 
-          {/* Group System Prompt */}
           <div className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-hover-soft)]/50 px-3 py-2.5">
             <div className="flex items-start justify-between gap-2.5">
               <div className="min-w-0 flex-1">
@@ -539,7 +527,6 @@ export function ChatGroupBotControls({
             </Collapse>
           </div>
 
-          {/* Allow guest read-only memory */}
           <label className="grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5 pt-0.5">
             <Checkbox
               className="mt-0.5"
@@ -564,7 +551,6 @@ export function ChatGroupBotControls({
         caption={t(`${K}.scopeCaption`)}
       >
         <SettingsCard className="flex flex-col gap-4 px-4 py-3.5">
-          {/* Master guest toggle */}
           <label className="grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5">
             <Checkbox
               className="mt-0.5"
@@ -584,7 +570,6 @@ export function ChatGroupBotControls({
 
           <Collapse open={guestEnabled}>
             <div className="flex flex-col gap-4 border-t border-[var(--border-default)] pt-3.5">
-              {/* Who can ask */}
               <div className="flex flex-col gap-2" role="radiogroup" aria-label={t(`${K}.whoCanAsk.label`)}>
                 <span className="text-12 font-medium leading-[1.45] text-[var(--text-secondary)]">
                   {t(`${K}.whoCanAsk.label`)}
@@ -668,7 +653,6 @@ export function ChatGroupBotControls({
                 </Collapse>
               </div>
 
-              {/* Guest permission tier */}
               <div className="flex flex-col gap-2" role="radiogroup" aria-label={t(`${K}.guestPerm.label`)}>
                 <span className="text-12 font-medium leading-[1.45] text-[var(--text-secondary)]">
                   {t(`${K}.guestPerm.label`)}
@@ -722,7 +706,6 @@ export function ChatGroupBotControls({
                 )}
               </div>
 
-              {/* Idle guest reply limit */}
               <div className="flex flex-col gap-2 border-t border-[var(--border-default)] pt-3">
                 <label className="grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5">
                   <Checkbox

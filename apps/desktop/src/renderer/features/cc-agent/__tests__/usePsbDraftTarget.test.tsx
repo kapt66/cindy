@@ -1,20 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：真实挂载 `usePsbDraftTarget`（草稿页远程工作区目标的资源生命周期），
- *   注入 mock bridge，走「懒建会话成功 / 失败 / 已被本地会话接手 / 放弃草稿」四条主路径，
- *   断言草稿 store 与 bridge 调用顺序。
- * - Bug／规则依据：2026-11-26 独立审查 r6 P1——成功发出首条消息后占用无释放路径（归档 / 删除 /
- *   退出都不还，PSB 占用无 TTL 会永久锁住远端工作区）；以及懒建失败绝不能留下半截目标。
- *   2026-11-27 s5 复审 P1——一次性交接意图的 layout effect 只依赖稳定回调：草稿页内再次导航到
- *   `/cc-agent/new`（只换 history state、不 remount）时新意图既不落地也不被消费，弹窗那侧刚
- *   占用成功的工作区因此没有任何释放路径。本文件用「重渲染同一路径」复现该时序。
- * - 现有覆盖缺口：原 `newMakerDraftTargetCatalog.test.ts` 用 TS AST + `new Function` 执行路由源码
- *   文本来断言 PSB 守卫，hook 抽取后那些断言既脆弱又不再对应生产入口；这里改为行为测试。
- * - 最小失败输入：同路径导航只换 state；`ensure` 失败仍继续建本地会话；或 `commit()` 后仍释放
- *   占用（抢走别人正在用的锁）。
- * - tier：unit（jsdom + 受控 bridge，无网络/进程）。
- */
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -55,7 +39,6 @@ function makeBridge(
 
 type Bridge = ReturnType<typeof makeBridge>;
 
-/** 一次「远程工作区」交接意图（与 `makePsbTargetNewMakerRouteState` 同形）。 */
 function handoverIntent(
   workspaceId: string,
   overrides: Partial<NewMakerDraftPsbTarget> = {},
@@ -72,7 +55,6 @@ function handoverIntent(
   };
 }
 
-/** route state 里带着同一个意图（应用后它应该被消费掉）。 */
 function routeStateFor(intent: Extract<NewMakerNavigationIntent, { kind: 'psbTarget' }>) {
   return { workspacePrompt: 'generic', newMakerIntent: intent };
 }
@@ -123,7 +105,6 @@ function renderPsb(options: {
       }),
     { initialProps: props },
   );
-  /** 模拟「同一路径、只有 history state / location 变化」的再次导航（组件不 remount）。 */
   const rerender = (patch: Partial<HookProps> = {}) => {
     props = { ...props, ...patch };
     hook.rerender(props);
@@ -156,7 +137,6 @@ describe('usePsbDraftTarget lazy session creation', () => {
         title: '首条消息',
       }),
     );
-    // 回写进草稿：重试 / 重发复用同一条，不会建第二条 PSB 会话。
     expect(getDraft().psbTarget?.sessionId).toBe('psb-session-1');
 
     await act(async () => {
@@ -180,7 +160,6 @@ describe('usePsbDraftTarget lazy session creation', () => {
       result = await hook.result.current.ensureSessionForSend('codex');
     });
     expect(result).toMatchObject({ ok: false, reason: 'failed' });
-    // 调用方据此停留在草稿：目标不被改写、不落 applyTarget。
     expect(getDraft().psbTarget?.sessionId ?? null).toBeNull();
     expect(applyTarget).not.toHaveBeenCalled();
   });
@@ -205,7 +184,6 @@ describe('usePsbDraftTarget occupancy release', () => {
       expect(bridge.stopSession).toHaveBeenCalledWith({ sessionId: 'psb-session-1' });
       expect(bridge.releaseWorkspace).toHaveBeenCalledWith({ workspaceId: 'ws-1' });
     });
-    // 目标已失效：不把「已释放的工作区」留给下一次进入草稿页。
     expect(getDraft().psbTarget).toBeNull();
   });
 
@@ -262,7 +240,6 @@ describe('usePsbDraftTarget occupancy release', () => {
       });
     });
     expect(accepted).toBe(false);
-    // 占用没有 TTL：这次选择进不了草稿就必须立刻还回去。
     expect(bridge.releaseWorkspace).toHaveBeenCalledWith({ workspaceId: 'ws-new' });
     expect(applyTarget).not.toHaveBeenCalled();
     expect(toastWarning).toHaveBeenCalledWith('remoteWorkspace.draft.actionBusy');
@@ -279,15 +256,12 @@ describe('usePsbDraftTarget one-shot handover intent', () => {
       intent,
       locationState: routeStateFor(intent),
     });
-    // 首帧前由 layout effect 自动应用：调用方不需要手动调 controller。
-    // 回到同一个工作区：沿用已懒建的 sessionId，不把旧 PSB 会话变成孤儿。
     expect(applyTarget).toHaveBeenCalledWith(
       expect.objectContaining({
         workspaceId: 'ws-1',
         sessionId: 'psb-session-1',
       }),
     );
-    // 一次性指令：应用后从 history state 移除，后退不会重放。
     expect(navigate).toHaveBeenCalledWith(
       '/cc-agent/new',
       expect.objectContaining({
@@ -298,8 +272,6 @@ describe('usePsbDraftTarget one-shot handover intent', () => {
   });
 
   it('applies and consumes a handover that arrives by same-path navigation, without remounting', () => {
-    // 用户已经停在 `/cc-agent/new`（本次草稿占着 ws-1）；侧栏此时选定另一个远程工作区，
-    // 路由只 replace/push 同一路径的 history state —— 组件不 remount，intent 只能来自重渲染。
     patchDraft({ psbTarget: { ...target, sessionId: 'psb-session-1' } });
     const bridge = makeBridge();
     const { applyTarget, navigate, rerender } = renderPsb({ bridge });
@@ -314,10 +286,8 @@ describe('usePsbDraftTarget one-shot handover intent', () => {
       });
     });
 
-    // 新工作区在首帧前落到草稿；否则弹窗刚占用的 ws-2 永远不会有人释放。
     expect(applyTarget).toHaveBeenCalledTimes(1);
     expect(applyTarget).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'ws-2' }));
-    // 一次性语义不因同路径导航退化：应用后仍消费掉 history state。
     expect(navigate).toHaveBeenCalledWith(
       '/cc-agent/new',
       expect.objectContaining({
@@ -335,8 +305,6 @@ describe('usePsbDraftTarget one-shot handover intent', () => {
       rerender({ intent: first, locationState: routeStateFor(first), locationKey: 'loc-2' });
     });
     expect(applyTarget).toHaveBeenCalledTimes(1);
-    // 同一意图再次到达（新的对象身份、同一 requestId）：去重键挡住第二次应用，
-    // 已占用的工作区不会因此被重复写进草稿。
     const repeat = { ...handoverIntent('ws-2') };
     act(() => {
       rerender({ intent: repeat, locationState: routeStateFor(repeat), locationKey: 'loc-2' });
@@ -345,7 +313,6 @@ describe('usePsbDraftTarget one-shot handover intent', () => {
   });
 
   it('releases the previous occupancy when a same-path handover replaces the target', async () => {
-    // 端到端形状：同路径交接把草稿从 ws-1 换到 ws-3，页面没有卸载，旧占用仍必须释放。
     patchDraft({ psbTarget: { ...target, sessionId: 'psb-session-1' } });
     const bridge = makeBridge();
     const { rerender } = renderPsb({
@@ -357,7 +324,6 @@ describe('usePsbDraftTarget one-shot handover intent', () => {
       rerender({ intent, locationState: routeStateFor(intent), locationKey: 'loc-3' });
     });
     expect(getDraft().psbTarget?.workspaceId).toBe('ws-3');
-    // 目标变更后 hook 的「换目标 = 放弃上一处占用」effect 生效（弹窗占用没有 TTL）。
     act(() => {
       rerender();
     });

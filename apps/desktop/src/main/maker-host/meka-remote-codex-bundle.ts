@@ -7,9 +7,6 @@ export interface MekaRemoteCodexBundle {
   files: readonly BundleFile[];
 }
 
-/**
- * Reuse the exact immutable local snapshot bytes for remote Worker delivery.
- */
 export function buildMekaRemoteCodexBundle(
   snapshot: MekaSkillSnapshot,
 ): MekaRemoteCodexBundle {

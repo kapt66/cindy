@@ -186,8 +186,6 @@ describe('desktop send outcome helper', () => {
   });
 
   it('规约远端 cc-mgr 运行时版本不匹配，其余报文透传（L1.3）', async () => {
-    // 现场原文（2026-09-28 实机 `INVALID_BUNDLE_VERSION`）在这里变成可操作的线消息；
-    // 渲染层 ErrorBanner 只认 marker，不再解析 daemon 的自由文本。
     expect(
       createHostSendFailure(
         'LAZY_CREATE_FAILED',
@@ -199,10 +197,8 @@ describe('desktop send outcome helper', () => {
       code: 'LAZY_CREATE_FAILED',
       message: '[REMOTE_CC_MGR_VERSION_MISMATCH] client=0.0.10 server=0.0.9',
     });
-    // 认不出形状的错误一个字都不许改（这条构造器覆盖全部 host-send 失败路径）。
     expect(createHostSendFailure('LAZY_CREATE_FAILED', 'remote SSH host "mcpr:x" not found in pool').message)
       .toBe('remote SSH host "mcpr:x" not found in pool');
-    // 幂等：已经被规约过的消息再规约一次不变。
     expect(
       createHostSendFailure(
         'LAZY_CREATE_FAILED',
@@ -211,8 +207,6 @@ describe('desktop send outcome helper', () => {
     ).toBe('[REMOTE_CC_MGR_VERSION_MISMATCH] client=0.0.10 server=0.0.9');
   });
 
-  // #9636 / engineering-conventions §3.2: production sanitizer must keep known
-  // runtime categories but reject even identifier-shaped secrets. Unit, no I/O.
   it('retains explicit runtime codes without exposing message or arbitrary code text', () => {
     for (const code of ['SESSION_CLOSED', 'SESSION_CLOSING', 'SESSION_ERROR', 'SESSION_CLEANUP_PENDING', 'PRECONDITION_FAILED']) {
       expect(sanitizeSendOutcomeError(Object.assign(new Error('PROMPT_SECRET /private/file'), { code })))
@@ -224,8 +218,6 @@ describe('desktop send outcome helper', () => {
     }
   });
 
-  // Protocol contract: selected-plugin skip/block failures must survive the
-  // same sanitizer as other host failures, without exposing their raw message.
   it('exports the host failure code list used for sanitizer allow-listing', async () => {
     expect(HOST_SEND_FAILURE_CODES).toEqual([
       'WORKDIR_MISSING',
@@ -347,9 +339,6 @@ function collectTypeDiagnostics(source: string): string[] {
   const loggerPath = path.resolve(__dirname, '..', 'logger.fixture.d.ts').replace(/\\/g, '/');
   const files = new Map<string, string>([
     [testPath, source],
-    // 这里的 maker-core fixture 只为类型互斥测试提供最小边界。
-    // 如果 packages/maker-core/src/session.ts 的 SessionSendResult 新增分支，
-    // 需要同步评估这里是否也要扩展，否则测试会比生产类型更窄。
     [makerCorePath, `
       export type SessionSendResult =
         | { accepted: true }
@@ -395,8 +384,6 @@ function collectTypeDiagnostics(source: string): string[] {
     }
     return originalGetSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile);
   };
-  // 类型互斥测试只关心 send-outcome.ts 的公开类型，不需要解析 maker-core/logger
-  // 的真实源码图；用虚拟声明把 Program 限到最小边界，避免全量并发时超时。
   host.resolveModuleNames = (moduleNames) =>
     moduleNames.map((moduleName) => {
       if (moduleName === '../send-outcome.js') {

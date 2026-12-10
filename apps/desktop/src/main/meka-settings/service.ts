@@ -60,7 +60,6 @@ export function createMekaP4SettingsService(deps: MekaP4SettingsServiceDeps) {
       try {
         await fs.unlink(filePath);
       } catch {
-        // Best-effort cleanup of a failed atomic-write temp file.
       }
     });
   const statDirectory =
@@ -114,7 +113,6 @@ export function createMekaP4SettingsService(deps: MekaP4SettingsServiceDeps) {
         extraDirs: subfolders.map(({ name }) => path.join(view.p4RootPath!, name)),
       };
     } catch {
-      // Keep the persisted compatibility snapshot when the P4 root is temporarily unavailable.
       return view;
     }
   }
@@ -129,8 +127,6 @@ export function createMekaP4SettingsService(deps: MekaP4SettingsServiceDeps) {
     const matched = MEKA_P4_SUBFOLDERS.filter(({ name }) => entries.has(name));
     return update({
       p4RootPath: normalizedPath,
-      // Keep the original Meka file shape. Values are compatibility placeholders;
-      // current behavior treats every matched folder as available.
       subfolders: Object.fromEntries(matched.map(({ name }) => [name, true])),
     });
   }

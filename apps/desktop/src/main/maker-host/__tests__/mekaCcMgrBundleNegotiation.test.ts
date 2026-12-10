@@ -44,9 +44,6 @@ import {
 import { openRemoteTunnel } from '../remote-tunnel-dispatch.js';
 import { classifyPsbClose, classifyPsbHandshakeStatus, openPsbTunnel, resetPsbTunnelReadyFrameProbeForTest } from '../../remote-workspace/psbTunnel.js';
 
-// Unit boundary: real Desktop entrypoints and cc-mgr RPC codec, with only the remote
-// transport faked. The Dec 5 PSB incident closes the first stream after Upgrade;
-// existing URL and live-daemon attach tests do not exercise that phase.
 const remote = 'psb:bundle-negotiation';
 const mcprRemote = 'mcpr:bundle-negotiation';
 const fallback = CC_MGR_COMPATIBLE_FALLBACK_BUNDLE_VERSIONS[0];
@@ -169,7 +166,6 @@ describe('cc-mgr bundle negotiation', () => {
     expect(getNegotiatedTunnelBundleVersion(remote)).toBeUndefined();
   });
 
-  // R4 unit: fallback bundles must confirm protocol v5, even though primary Codex uses v3.
   it('rejects a Codex fallback that reports only protocol v3', async () => {
     const refused = psbRejectedStream(mismatch);
     const control = rpcStream(fallback, { protocolVersion: 3 });
@@ -215,7 +211,6 @@ describe('cc-mgr bundle negotiation', () => {
     expect(refused.stream.kill).toHaveBeenCalled();
   });
 
-  // R4 unit: a transport timeout can abandon one pending open, or leave it to another waiter.
   it.each([false, true])('expires a stalled fallback startup (another waiter: %s)', async (shared) => {
     vi.useFakeTimers();
     const refused = psbRejectedStream(mismatch);
@@ -264,8 +259,6 @@ describe('cc-mgr bundle negotiation', () => {
     }
   });
 
-  // Unit regression: shared Codex prewarm has no caller cancellation. A socket
-  // that never finishes Upgrade must time out and release the shared opening.
   it('ends a stalled shared Codex prewarm at the open deadline and lets the next prewarm connect', async () => {
     const { openMcprTunnel } = await vi.importActual<typeof import('../mcpr-tunnel.js')>('../mcpr-tunnel.js');
     const constructed = Promise.withResolvers<void>();
@@ -375,8 +368,6 @@ describe('cc-mgr bundle negotiation', () => {
     expect(control.stream.kill).toHaveBeenCalled();
   });
 
-  // Unit regression: rejecting the shared negotiation alone left the opener's
-  // real Upgrade pending. Only the socket is faked, so both Promises must settle.
   it.each(['PSB Upgrade', 'PSB ready', 'MCPRouter Upgrade'])(
     'cancels the actual opener while waiting for %s',
     async stage => {

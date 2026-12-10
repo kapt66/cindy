@@ -35,11 +35,9 @@ const SAFE_SKILL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SAFE_DISCOVERED_SKILL_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const KNOWN_POLICY_PROVIDER_REFS = new Set(['meka-host-risk-policy', 'meka-p4-boundary-policy']);
 const MEKA_PLATFORM_SKILL_IDS = ['platform-capabilities'] as const;
-/** 平台基线 skill id 的判定：见下面的 T1 容错 —— 只有它们取不到时仍然硬失败。 */
 function isMekaPlatformSkillId(skillId: string): boolean {
   return (MEKA_PLATFORM_SKILL_IDS as readonly string[]).includes(skillId);
 }
-/** 参考条目描述的上限：有界且确定性，system 前缀才不会随项目内容漂移。 */
 const PROJECT_REFERENCE_DESCRIPTION_MAX = 300;
 
 interface ProjectRow {
@@ -62,16 +60,6 @@ export interface MekaRuntimeSkill {
   content: string;
   sourceDirectory: string;
   sourceEntryPath: string;
-  /**
-   * 这个 skill **只由全量开关派生**（`includeAllBundledSkills` 铺进来的内置 catalog 技能，或
-   * `includeAllProjectMetadata` 全量展开出来的项目 `SKILL.md`），不是作者显式选择。
-   *
-   * 用途只有一处：`materializeMekaSkillSnapshot` 收集文件失败时，派生 skill 按「warn + 跳过该
-   * skill」处理（一个坏目录不得把该项目所有新建会话顶成 `INVALID_PARAMS`），而作者显式选择的
-   * skill 仍然原样抛出（fail-closed 不放宽）。字段缺省 = 作者显式选择。
-   *
-   * 它**不参与**技能 id / 内容 / 去重 / 顺序的任何口径：只影响「收集失败时跳过还是抛错」。
-   */
   derivedOnly?: boolean;
 }
 
@@ -83,7 +71,6 @@ export interface MekaRuntimeConfig {
   skills: MekaRuntimeSkill[];
   mcp: MekaRoleMcpEntry[];
   policyProviderRefs: string[];
-  /** 项目参考文件（渐进披露：只给地址 + 描述，正文由 Agent 按需读取）。 */
   projectReferences: readonly MekaProjectReference[];
 }
 
@@ -103,7 +90,6 @@ function isLegacySkill(
   return 'path' in value;
 }
 
-/** Project defaults are part of the project/role contract, not a separate capability state. */
 export function mergeMekaProjectRoleDefaults(
   role: MekaRoleFile,
   defaults: MekaProjectRoleDefaults,
@@ -225,12 +211,6 @@ function normalizeDiscoveredSkillId(
   return candidate;
 }
 
-/**
- * 包内 skill catalog：扫描 `resources/meka/skills/**` 下的 `SKILL.md`，返回 `skillId → 绝对路径`。
- *
- * 导出供 IPC 读清单路径复用同一份扫描结果（那里只要 id，不读正文）；**不要**在任何地方复制
- * 这份扫描逻辑，否则面板与运行期会各自漂移。
- */
 export async function listBundledSkills(): Promise<Map<string, string>> {
   const root = bundledMekaSkillsRoot();
   const result = new Map<string, string>();
@@ -284,7 +264,6 @@ async function readBundledRuntimeSkill(
   };
 }
 
-/** Host-owned capabilities that every ordinary Meka session receives. */
 export async function resolveMekaPlatformRuntimeSkills(): Promise<MekaRuntimeSkill[]> {
   const catalog = await listBundledSkills();
   return Promise.all(MEKA_PLATFORM_SKILL_IDS.map((id) => readBundledRuntimeSkill(catalog, id)));
@@ -299,30 +278,10 @@ async function resolveProjectWorkspace(project: ProjectRow): Promise<string | nu
   return path.isAbsolute(configuredPath) ? path.resolve(configuredPath) : null;
 }
 
-/**
- * {@link resolveProjectMetadataAbsolutePath} 的可判别结果。
- *
- * 为什么 root 白名单失配被做成可判别结果、而不是当场抛错：这条解析位于元数据循环里、**在**
- * F1 容错 try/catch **之外**（见 `readProjectMetadataContent`）。对 `includeAllProjectMetadata`
- * 全量展开出来的项（共享默认角色出厂即全量）而言，root 失配只是「项目配置后来被改过」留下的历史
- * 残影 —— 用户先配了 `additionalPaths`、跑过「发现」把元数据项写进项目文件，之后又把这个
- * 附加路径删掉并保存；那个元数据项仍是 enabled 且带着旧 `rootPath`。把这类项升级成抛错，等于
- * **该项目的所有新建会话一起失败**。因此失败的种类与文案要交给调用点，由它按来源分流。
- *
- * 注意 `message` 逐字保留既有文案：它们是既有断言与用户可见错误文本的一部分。
- */
 type MekaProjectMetadataPathResolution =
   | { path: string }
   | { failure: 'root-not-configured' | 'escapes-root'; message: string };
 
-/**
- * 解析一条项目元数据的绝对路径。合法根只有 `[resolve(projectRoot), ...additionalRoots]`；
- * 候选路径逃出**该条目自己的 root** 同样非法。两类失败都不在这里抛错，而是返回带既有文案的
- * 可判别结果，由调用点按来源分流（`..` 逃逸对任何来源都不放宽，root 白名单失配仅对作者显式
- * 选择 fail-closed —— 见 `resolveMekaRuntimeConfig` 的元数据循环）。
- *
- * `null` 不是失败：项目根本没有可用的根（`path` 未配置/非绝对），调用方照旧跳过。
- */
 function resolveProjectMetadataAbsolutePath(
   projectRoot: string | null,
   additionalRoots: readonly string[],
@@ -352,20 +311,6 @@ function resolveProjectMetadataAbsolutePath(
   return { path: candidate };
 }
 
-/**
- * 读取一条项目元数据，并同时返回它的绝对路径 —— 「地址 + 描述」的投递形态需要地址。
- * 内容不可用（ENOENT）时返回 null，调用方据此跳过，绝不产出悬空引用。
- *
- * 路径解析刻意**不在这里**：{@link resolveProjectMetadataAbsolutePath} 的契约校验留在"全量
- * 展开项可以跳过"的容错边界之外，由调用点按来源分流。准确口径是：
- * - `..` 逃逸与未知 `itemType`：**对任何来源都不放宽**（前者是安全红线，后者在项目配置归一化
- *   边界就被拦，运行期只是兜底的穷尽性校验）；
- * - **root 白名单失配**：仅对作者显式选择 fail-closed；仅由 `includeAllProjectMetadata`
- *   全量展开而来的项降级为 warn + 跳过。
- *
- * 为什么「跳过」在这里不是放宽：跳过的项**根本不读盘**，因此不可能读出允许根之外的内容 ——
- * 在安全上严格优于抛错（抛错只是把「配置历史残影」升级成该项目所有新建会话一起失败）。
- */
 async function readProjectMetadataContent(
   absolutePath: string,
   selection: MekaProjectMetadataSelection,
@@ -386,11 +331,6 @@ async function readProjectMetadataContent(
 
 type ConfiguredProjectMetadata = MekaProjectFile['metadata'][number];
 
-/**
- * `subProjectPath` 是否可以作为作用范围采用：必须是**相对路径且不逃逸**。
- * 反斜杠一律先当分隔符看，因此 `C:\x`、`\\srv\share`、`/x` 与任何 `..` 段（含 `a/../b`）
- * 都判不安全；空值不算可用值（回落由调用方处理）。
- */
 function isUsableScopePath(value: string): boolean {
   const slashed = value.replace(/\\/g, '/').trim();
   if (!slashed) return false;
@@ -400,17 +340,6 @@ function isUsableScopePath(value: string): boolean {
   return !slashed.split('/').includes('..');
 }
 
-/**
- * 参考条目的作用范围：该文档治理的目录（posix 路径，`''` 表示该项 root 本身）。
- * 优先取扫描期记录的 `subProjectPath`，否则回落到文档自身所在目录；一律转 posix 并去掉
- * 首尾 `/`，只依赖配置本身 ⇒ 同一份配置每次得到同一个字符串。
- *
- * `subProjectPath` 只在它是根内相对路径时才采用（{@link isUsableScopePath}）：该字符串会被
- * 逐字写进注入文本并当作"从项目根可解析的目录"使用，绝对路径或含 `..` 段的值既无法定位，
- * 也可能把作用范围指向项目/附加根之外。`selection.sourcePath` 在项目配置边界上有
- * `canonicalRelativePath` 校验，`subProjectPath` 在**运行期读取侧**没有同等校验，所以这里
- * 兜住最后一道：越界值一律不采用，回落到文档所在目录，绝不原样输出。
- */
 function projectReferenceScope(
   selection: MekaProjectMetadataSelection,
   configuredMetadata: ConfiguredProjectMetadata | undefined,
@@ -434,11 +363,6 @@ function projectReferenceScope(
   return normalize(path.posix.dirname(selection.sourcePath));
 }
 
-/**
- * 参考条目的描述**只来自项目配置，绝不由模型生成**：`description` → `displayName` →
- * `name` → 相对 `sourcePath` 取第一个非空值，折叠空白并 trim 后有界化到 ≤300 字符。
- * 截断按码点做（与扫描期口径一致），保证不会把一个代理对切成半个字符。
- */
 function projectReferenceDescription(
   selection: MekaProjectMetadataSelection,
   configuredMetadata: ConfiguredProjectMetadata | undefined,
@@ -460,7 +384,6 @@ function projectReferenceDescription(
   return `${head}...`;
 }
 
-/** 参考清单的确定性排序：先 scope 升序、再绝对路径升序（system 前缀稳定 ⇒ 缓存率不退化）。 */
 function compareProjectReferences(
   left: MekaProjectReference,
   right: MekaProjectReference,
@@ -481,9 +404,6 @@ function parseDiscoveredMcp(content: string, fallbackId: string): MekaRoleMcpEnt
   return Object.entries(container).map(([id, raw]) => {
     if (!isRecord(raw)) throw new Error(`Meka MCP metadata ${id} must be an object`);
     if (!SAFE_SKILL_ID_RE.test(id)) throw new Error(`Meka MCP metadata has an invalid id: ${id}`);
-    // Unity is driven exclusively through the Meka Unity official CLI
-    // (`unity_inspect` / `unity_execute`). Rejecting a Unity entry here is what keeps a
-    // project-owned metadata file from routing Unity work back over MCP.
     if (/unity/i.test(id)) {
       throw new Error(
         `Unity is CLI-only; a Unity MCP metadata entry is not supported: ${id}`,
@@ -573,19 +493,6 @@ function mergeSkills(
   return [...merged.values()];
 }
 
-/**
- * 「包内 catalog 全量」的展开点（`includeAllBundledSkills`）：开关为 true 时，把 catalog 里
- * **每一个** skill id 以 `{ skillId, enabled: true }` 铺进选择集合，再由角色清单里的显式条目
- * 按同 key 覆盖 —— 与 `mergeMekaProjectRoleDefaults` 的「defaults 先铺、角色同 id 覆盖」完全同
- * 一口径，因此显式 `enabled: false` 可以精确排除单个 skill。开关为 false 时原样返回
- * `role.skills`，不改变任何既有语义。
- *
- * 展开来源就是调用方传入的 catalog 本身（`listBundledSkills()` 的扫描结果），所以
- * `readBundledRuntimeSkill` 不可能收到未知 id；这里也刻意不枚举任何 skill id —— 以后应用新增内置
- * skill 时，开关自动覆盖它，不会漂移。
- *
- * 运行期与面板读清单（`localDb/ipc/mekaRoles.ts`）共用这一个函数，禁止第二套展开逻辑。
- */
 export function resolveBundledSkillSelections(
   role: Pick<MekaRoleFile, 'skills' | 'includeAllBundledSkills'>,
   catalog: ReadonlyMap<string, string>,
@@ -597,15 +504,10 @@ export function resolveBundledSkillSelections(
   );
 }
 
-/** skills 的既有 key 口径，与 `mergeSkills` / `mergeMekaProjectRoleDefaults` 逐字一致。 */
 function skillSelectionKey(entry: MekaRoleSkillSelection | MekaRoleSkillEntry): string {
   return isLegacySkill(entry) ? entry.id : entry.skillId;
 }
 
-/**
- * 只保留「在 `derived` 里没有同 key 等价条目」的项；等价 = `isDeepStrictEqual`（含字段与值，
- * 与对象字面量的键序无关）。见 {@link stripSelectAllDerivedEntries}。
- */
 function withoutDerivedEntries<T>(
   current: readonly T[],
   derived: readonly T[],
@@ -618,35 +520,6 @@ function withoutDerivedEntries<T>(
   });
 }
 
-/**
- * {@link resolveBundledSkillSelections} 的落盘侧反向操作：把**完全由三个 select-all 开关派生**
- * 出来的条目从清单里剥掉，只留开关本身，维持「开关即真相、不枚举 id」的契约。
- *
- * 为什么必须剥：面板拿到的是**展开态**（`localDb/ipc/mekaRoles.ts` 的 `expandRoleManifest` 在
- * `read-manifest` 时已把开关展开成显式清单），保存时若原样写回，那些条目就从"派生"变成磁盘上的
- * 静态副本。其中 `projectMetadataSelection` 的后果是 P1：运行期
- * （`resolveMekaRuntimeConfig` 的 `explicitMetadataKeys` 快照）只对**作者显式选择** fail-closed，
- * 一旦全量展开项被物化，项目里任何一个无法解析的第三方 `SKILL.md` / `.mcp.json` 都会把该角色的
- * 新建会话顶成 `INVALID_PARAMS`。这条路径还是被官方文案引导的：
- * `MEKA_BUILTIN_READ_ONLY` 让用户「copy it to a project role instead」，而复制的正是三个开关
- * 全 true 的默认角色。
- *
- * 判据刻意取"完全等价"：作者把某个派生项改成 `enabled: false`（或改动其它任何字段）后它不再与
- * derived 相等 ⇒ 必须保留，那是精确的排除意图；派生集合里没有的 key ⇒ 也保留（作者新增项）。
- *
- * 派生集合来自与运行期**同一条**展开漏斗：以「开关不变、四个列表清空」的清单为输入，依次走
- * `mergeMekaProjectRoleDefaults` → `resolveRoleProjectMetadataSelections` →
- * `resolveBundledSkillSelections`。**除这四个列表之外，`prompt` 上由项目 `roleDefaults.promptFramework`
- * 派生的前缀也要剥**（判据见函数体内的 `prompt` 段），其余字段（`policyProviderRefs` /
- * `displayName` / 三个开关本身 …）一律不动。
- *
- * 纯函数：不读磁盘、不打日志。（**不承诺对畸形输入不抛错**：`manifest.skills` / `manifest.mcp`
- * 缺失时 `withoutDerivedEntries(undefined, …)` 会抛 `TypeError`。调用方的包装层
- * `localDb/ipc/mekaRoles.ts` 的 `stripSelectAllDerivedForSave` 会捕获并降级为「原样落盘」，
- * 于是这类输入最终落到既有的 `role skills/mcp must be arrays` 校验失败上，**不会留下半残缺的
- * 落盘**。）项目文件里没有的项在 derived 里本就不存在，因此自然不会被剥掉（取不到项目文件时
- * 调用方跳过剥离即可）。
- */
 export function stripSelectAllDerivedEntries(
   manifest: MekaRoleManifestFile,
   projectFile: MekaProjectFile,
@@ -659,7 +532,6 @@ export function stripSelectAllDerivedEntries(
   ) {
     return manifest;
   }
-  // 开关保持原样、四个列表清空 ⇒ 下面这条漏斗里只可能剩下「开关自己派生出来的东西」。
   const switchesOnly: MekaRoleFile = {
     ...manifest,
     rules: [],
@@ -673,28 +545,6 @@ export function stripSelectAllDerivedEntries(
     projectMetadataSelection: resolveRoleProjectMetadataSelections(merged, projectFile.metadata),
     skills: resolveBundledSkillSelections(merged, catalog),
   };
-  // `prompt` 的派生前缀：`mergeMekaProjectRoleDefaults` 在 `roleDefaults.promptFramework` 非空时把
-  // framework 前置进 `prompt`（own 为空 ⇒ prompt 恰为 framework，否则为 `framework\n\n own`）。展开态
-  // 草稿带着这段前缀回传，若原样落盘，运行期再前置一次就变成 `framework\n\nframework\n\n own`，且每次
-  // 「打开面板 → 保存」再叠一份。
-  //
-  // 为什么用「前缀剥离」而不是「与 `derived.prompt` 相等就还原」：那个判据要拿作者的 **own** 文本
-  // 才算得出（`derived.prompt` 是 `framework + own`），而这里只拿得到展开值、拿不到 own，故只能按
-  // 前缀剥。代价是「作者 own 恰好以 framework 开头」也会被剥——但剥掉后运行期会**再前置一次**，
-  // 有效 prompt 逐字不变，因此对任何场景都不改变行为。
-  //
-  // 为什么 `prompt === framework` 只能来自「own 为空」：own 为空时合并结果就是 framework；若 own 也
-  // 恰好等于 framework，合并结果会是 `framework\n\nframework`（恒不等于 framework）。故这条推断是
-  // **确定的**，可以放心写回空串（写 `''` 而不是删字段，与 `normalizeMekaRoleManifest` 的字符串字段
-  // 契约一致——它随后会把空串规范成「无 prompt」）。
-  //
-  // 幂等（语义等价）：剥掉后运行期 `resolveMekaRuntimeConfig` 再走一次
-  // `mergeMekaProjectRoleDefaults`，得到的正是第一次的展开值 ⇒ 无论保存多少次，运行期 prompt 恒定，
-  // 磁盘上的 prompt 回到作者 own。
-  //
-  // 门控：只有 `useProjectDefaults === true` 才可能被合并改动 `prompt`（该函数对其它角色直接早退），
-  // 且 framework 为空/纯空白时不处理；不满足「恰等于」或「以 `framework\n\n` 开头」的 prompt
-  // （含作者改写过前缀、空串）一律原样保留。
   const framework =
     manifest.useProjectDefaults === true ? projectFile.roleDefaults?.promptFramework?.trim() : '';
   const prompt = manifest.prompt ?? '';
@@ -728,14 +578,9 @@ export function stripSelectAllDerivedEntries(
 
 async function resolveRoleFile(row: RoleRow, projectFile: MekaProjectFile): Promise<MekaRoleFile> {
   if (row.is_builtin === 1 && row.id === mekaDefaultRoleId(row.project_id)) {
-    // 默认角色没有磁盘清单文件（`readBuiltinRoleManifest` 对它必然抛错），出厂清单由内存函数
-    // 提供。这里**不是**「零注入」短路：返回后调用方依旧会对它做 `mergeMekaProjectRoleDefaults`
-    // 与 `resolveRoleProjectMetadataSelections`，与其它角色走同一条展开漏斗。
     return mekaDefaultRoleManifest(row.project_id);
   }
   if (row.is_builtin === 1) {
-    // 项目文件里的角色快照（用户可编辑、可导入的副本）优先；快照不在时才读随包清单，读不到
-    // 随包清单时由 `readBuiltinRoleManifestOrProjectDefault` 回落到该项目默认角色（T2 容错）。
     const snapshot = projectFile.builtinRoles?.find((role) => role.id === row.id);
     return snapshot ?? (await readBuiltinRoleManifestOrProjectDefault(row.id, row.project_id));
   }
@@ -744,10 +589,6 @@ async function resolveRoleFile(row: RoleRow, projectFile: MekaProjectFile): Prom
   return manifest;
 }
 
-/**
- * Resolve the current project and role files directly into runtime inputs.
- * There is deliberately no capability-status, whitelist, activation, or snapshot layer here.
- */
 export async function resolveMekaRuntimeConfig(
   projectId: string,
   roleId: string,
@@ -781,13 +622,6 @@ export async function resolveMekaRuntimeConfig(
     await resolveRoleFile(role, projectFile),
     projectFile.roleDefaults ?? {},
   );
-  // 作者侧「显式选择」的 key 快照。落位有两个约束，缺一个这份快照就没意义：
-  // - 必须在 `resolveRoleProjectMetadataSelections` **之前**：那个函数会把
-  //   `includeAllProjectMetadata` 全量展开出的项并进同一个 `roleFile.projectMetadataSelection`，
-  //   合并之后就再也分不清"作者勾选的项"与"扫描自动展开的项"了。
-  // - 必须在 `mergeMekaProjectRoleDefaults` **之后**：项目 `roleDefaults.projectMetadataSelection`
-  //   同样是作者侧的显式声明，要和角色清单里的选择同等 fail-closed。
-  // 用途见下方元数据循环：显式选择的项解析失败仍然上抛，只有全量展开项才允许跳过。
   const explicitMetadataKeys = new Set(
     (roleFile.projectMetadataSelection ?? []).map((selection) => metadataKey(selection)),
   );
@@ -810,13 +644,6 @@ export async function resolveMekaRuntimeConfig(
     if (!fragment.path.trim()) {
       throw new Error(`Meka role prompt fragment ${fragment.id} has an empty path`);
     }
-    // T4 容错（2026-09-29）：fragment 路径解析到**已不再随包**的角色相对文件时跳过 + 告警，
-    // 而不是让整个会话打不开。触发路径是真实存在的：`resolveRoleFile` 里**用户项目文件的
-    // `builtinRoles` 快照优先于 T2 回落**，而旧版角色编辑器 / `mergeBundledRoleFallbacks` 会把
-    // 随包角色（含其 `promptFragments`，如已删除的 `prompts/combat-*.md` ×5）整份写进该快照；
-    // 快照按「内置行」解析，fragment 根仍是 `resources/meka/roles/`，文件已随包删除 ⇒ ENOENT。
-    // 与 T1/T2/T3 同属「用户数据里残留对已删随包资产的引用」，不是机制改动。
-    // **只容忍 ENOENT**：路径逃逸、非法编码等真实配置错误照旧上抛。
     let content: string;
     try {
       content = await readRoleRelativeFile(role, fragment.path);
@@ -833,16 +660,6 @@ export async function resolveMekaRuntimeConfig(
     prompts.push(content.trim());
   }
 
-  // 「包内 catalog 全量」铺底（`includeAllBundledSkills`）：展开来源就是上面 `listBundledSkills()`
-  // 的扫描结果本身，因此不会引入 catalog 之外的 id；随后 `roleFile.skills` 里的显式条目按同 key
-  // 覆盖（`enabled: false` 精确排除单个）。展开只改 harness 原生 catalog 的选择集 —— 技能 id 清单与
-  // 正文都**不**写进 `prompts`。
-  //
-  // 作者侧「显式选择」的 skill key 快照。落位约束与 `explicitMetadataKeys` 完全一致：必须在
-  // `mergeMekaProjectRoleDefaults` **之后**（项目 `roleDefaults.skills` 同样是作者侧的显式声明）、
-  // 在 `resolveBundledSkillSelections` 全量展开 **之前**（展开之后 catalog 铺进来的 id 与作者自己
-  // 写的 id 就再也分不清了）。用途只有一处：`derivedOnly` —— 快照之外的 skill 都是「只由全量开关
-  // 派生」，快照里没有它就不是作者显式选择。
   const explicitSkillKeys = new Set(roleFile.skills.map(skillSelectionKey));
   const skillSelections = resolveBundledSkillSelections(roleFile, catalog);
 
@@ -865,11 +682,6 @@ export async function resolveMekaRuntimeConfig(
       continue;
     }
     if (!selected.enabled) continue;
-    // T1 容错（2026-09-29）：角色清单里显式选择的 skill id 可能指向**已不再随包**的清单 ——
-    // 来源是用户自己项目文件里的 `builtinRoles` 快照（旧版角色编辑器会把编辑结果写进那里，
-    // 而它在 `resolveRoleFile` 里**优先于** T2 回落）或早期 `.meka/project.json`。这类残留引用
-    // 不该让整个会话打不开，所以跳过它并告警。**平台 skill 例外**：`MEKA_PLATFORM_SKILL_IDS`
-    // 取不到必须硬失败（见 spec C1）—— 平台基线消失是包损坏，不是历史残留。
     if (!catalog.has(selected.skillId) && !isMekaPlatformSkillId(selected.skillId)) {
       log.warn('skipping an unknown bundled Meka skill selected by the role', {
         projectId,
@@ -878,8 +690,6 @@ export async function resolveMekaRuntimeConfig(
       });
       continue;
     }
-    // catalog 全量铺底而来的 id 不在快照里 ⇒ 标为 derivedOnly（同 id 的作者显式条目在
-    // `resolveBundledSkillSelections` 里按同 key 覆盖，因此这里读到的 id 命中快照就不是派生的）。
     const runtimeSkill = await readBundledRuntimeSkill(catalog, selected.skillId);
     skills.set(
       selected.skillId,
@@ -888,8 +698,6 @@ export async function resolveMekaRuntimeConfig(
   }
 
   for (const entry of roleFile.mcp) {
-    // Same CLI-only boundary as the metadata path above: a role must not declare a Unity MCP
-    // server. Unity access goes through the Meka Unity official CLI.
     if (/unity/i.test(entry.id)) {
       throw new Error(`Unity is CLI-only; a Unity MCP role entry is not supported: ${entry.id}`);
     }
@@ -901,14 +709,9 @@ export async function resolveMekaRuntimeConfig(
   for (const selection of roleFile.projectMetadataSelection ?? []) {
     if (!selection.enabled) continue;
     const selectionKey = metadataKey(selection);
-    // 该 key 是否来自作者侧显式选择（角色清单 + 项目 roleDefaults）。全量展开项不在快照里。
     const isExplicitSelection = explicitMetadataKeys.has(selectionKey);
     const configuredMetadata = projectMetadata.get(selectionKey);
     if (configuredMetadata?.enabled === false) continue;
-    // 类型穷尽性校验前置在容错边界之外：`itemType` 不合法说明这条选择本身不可信，因此
-    // **任何来源都不跳过**，全量展开项也不例外。这与 root 白名单失配是**刻意的不同口径**：
-    // root 失配是「配置被改过」的历史残影（被删掉的 `additionalPath` 留下的旧 `rootPath`），
-    // 而未知 `itemType` 是配置本身被改坏，两者不能同口径降级。
     const itemType = selection.itemType;
     if (
       itemType !== 'agents-md' &&
@@ -919,11 +722,6 @@ export async function resolveMekaRuntimeConfig(
       const exhaustive: never = itemType;
       throw new Error(`unsupported Meka project metadata type: ${String(exhaustive)}`);
     }
-    // 路径契约校验同样留在容错边界之外，但**按来源分流**（见 readProjectMetadataContent）：
-    // - `escapes-root`（`..` 逃逸）：任何来源都抛错，红线不放宽；
-    // - `root-not-configured`：作者显式选择仍 fail-closed；仅由 `includeAllProjectMetadata`
-    //   全量展开而来的项按与 ENOENT / 解析失败相同的容忍口径 warn + 跳过。
-    //   跳过在安全上**严格优于**抛错：它根本不访问那个根，因此不可能读出允许根之外的内容。
     const resolution = resolveProjectMetadataAbsolutePath(projectRoot, additionalRoots, selection);
     if (resolution === null) continue;
     if ('failure' in resolution) {
@@ -941,14 +739,10 @@ export async function resolveMekaRuntimeConfig(
     const absolutePath = resolution.path;
     try {
       const resolvedMetadata = await readProjectMetadataContent(absolutePath, selection);
-      // 内容不可用（ENOENT）时一并跳过：绝不产出指向不存在文件的悬空引用。
       if (resolvedMetadata === null) continue;
       switch (itemType) {
         case 'agents-md':
         case 'rule':
-          // 规范类元数据只投递「地址 + 描述」，正文由 Agent 按需读取（渐进披露）。
-          // 内联正文会把 system 前缀推到 Pi 的 argv 预算之外（win32 30,000 字符 ⇒ 新建会话直接失败），
-          // 所以这里刻意不再把正文 push 进 prompts。同一 metadataKey 去重，保持既有 map 语义。
           projectReferences.set(selectionKey, {
             scope: projectReferenceScope(selection, configuredMetadata),
             path: resolvedMetadata.absolutePath,
@@ -970,8 +764,6 @@ export async function resolveMekaRuntimeConfig(
             description:
               configuredMetadata?.description ?? metadata.description ?? selection.sourcePath,
             content: resolvedMetadata.content,
-            // 只由 `includeAllProjectMetadata` 全量展开而来的 skill：它的源目录可能整个是项目根
-            // 或一个第三方目录，快照收集失败时必须只跳过它自己（见 MekaRuntimeSkill.derivedOnly）。
             ...(isExplicitSelection ? {} : { derivedOnly: true }),
             sourceDirectory: path.dirname(
               path.resolve(
@@ -991,7 +783,6 @@ export async function resolveMekaRuntimeConfig(
             resolvedMetadata.content,
             configuredMetadata?.name ?? path.posix.basename(selection.sourcePath),
           );
-          // 撞名在写入前一次性判定：全量展开项可能整项被跳过，不得留下"半个文件"的残留。
           for (const entry of discovered) {
             if (mcp.has(entry.id)) {
               throw new Error(`duplicate discovered Meka MCP id: ${entry.id}`);
@@ -1002,14 +793,7 @@ export async function resolveMekaRuntimeConfig(
         }
       }
     } catch (error) {
-      // 作者显式选择的项：解析失败**仍然上抛**，不放宽作者配置的 fail-closed 契约。
       if (isExplicitSelection) throw error;
-      // 仅由 `includeAllProjectMetadata` 全量展开而来的项：这类项由项目扫描自动产生，可能包含
-      // 无法解析的第三方文件（frontmatter 非法的 `SKILL.md`、声明不全的 `.mcp.json`…）。
-      // 让其中一个坏文件把该项目的**所有新建会话**顶成 `INVALID_PARAMS` 不可接受，因此按与
-      // ENOENT 相同的容忍口径跳过，只 warn 记录。
-      // 之所以不能对显式选择照做：显式选择是作者意图，静默跳过会把"配置写错了"变成
-      // "配置生效了但什么都没有"，掩盖真正的配置错误。
       log.warn('skipping unparsable Meka project metadata from includeAllProjectMetadata', {
         metadataKey: selectionKey,
         sourcePath: selection.sourcePath,

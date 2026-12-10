@@ -48,7 +48,6 @@ export function mekaTaskIdentifier(value: unknown): string {
       encodeURIComponent(value);
       return value;
     } catch {
-      // Report a fixed message at the boundary.
     }
   }
   throw createIpcError('INVALID_PARAMS', 'MEKA_TASK_INVALID_PARAMS');

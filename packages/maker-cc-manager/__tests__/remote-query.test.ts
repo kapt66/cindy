@@ -1,15 +1,3 @@
-/**
- * End-to-end test: spin up a real ManagerServer + fake SDK + connect via
- * RpcClient + drive RemoteQuery exactly as ClaudeCodeAgent would in production.
- *
- * Verifies the "fake Query" actually fulfils the Query-like interface:
- *   - AsyncIterable yields SDK events in arrival order
- *   - send() pushes user messages and triggers echo events
- *   - setModel / interrupt / etc. resolve
- *   - close() ends iteration cleanly
- *   - SESSION_CLOSED notification ends iteration too (manager-side close)
- */
-
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -38,15 +26,11 @@ function makeIpcPath(): string {
   return path.join(os.tmpdir(), `${uniq}.sock`);
 }
 
-/** 记录 daemon 侧 SDK stopTask 被调到的 taskId(round-trip 断言用)。 */
 const stopTaskCalls: string[] = [];
 
 function buildFakeFactory(): SdkQueryFactory {
   return (opts): SdkQueryLike => {
     async function* gen(): AsyncGenerator<unknown> {
-      // 复现「远端 query 在首个 turn 之前就死掉」：cwd 不存在时 SDK spawn 立即失败，
-      // daemon 的 consume loop 因此抛错（session-registry 的
-      // `session consume loop threw` → `session/closed(reason:'error', detail)`）。
       if (opts.cwd === '/no-such-cwd') {
         throw new Error('spawn claude ENOENT: no such file or directory (cwd=/no-such-cwd)');
       }
@@ -141,7 +125,6 @@ describe('RemoteQuery', () => {
         env: {},
       },
     });
-    // Pull events.
     const events = await collect(remote, 1);
     expect(events[0]).toMatchObject({ type: 'system', subtype: 'init' });
     await remote.close();
@@ -153,10 +136,8 @@ describe('RemoteQuery', () => {
       sessionId: 's2',
       startParams: { cwd: '/w', model: 'm', env: {} },
     });
-    // Drain init
     await collect(remote, 1);
     await remote.send({ type: 'user', text: 'hello' });
-    // echo + result
     const more = await collect(remote, 2);
     expect((more[0] as { type: string }).type).toBe('assistant');
     expect((more[1] as { type: string }).type).toBe('result');
@@ -278,15 +259,12 @@ describe('RemoteQuery', () => {
   });
 
   it('attach mode resumes an existing session (via second client)', async () => {
-    // Client A: creates the session (auto-attached as part of query/start).
     await ctx!.client.request('query/start', {
       sessionId: 's-attach',
       cwd: '/w',
       model: 'm',
       env: {},
     });
-    // Client B: brand-new RpcClient on a brand-new socket. Attaching from
-    // this client replaces client A's attach (single-attach policy).
     const socketB = net.connect(ctx!.socketPath);
     await new Promise<void>((resolve, reject) => {
       socketB.once('connect', () => resolve());
@@ -299,7 +277,6 @@ describe('RemoteQuery', () => {
       sessionId: 's-attach',
       attach: {},
     });
-    // Push a user message and assert we see echo (new events).
     await remote.send({ type: 'user', text: 'after-attach' });
     const events = await collect(remote, 2);
     expect((events[0] as { type: string }).type).toBe('assistant');
@@ -329,10 +306,6 @@ describe('RemoteQuery', () => {
     ).rejects.toThrow(/must specify either/);
   });
 
-  // U4: daemon-side abrupt death (force-upgrade pkill / SIGKILL / network blip).
-  // SESSION_CLOSED notification may not flush; RemoteQuery must still end its
-  // iterator on stream close so ClaudeCodeAgent's for-await exits and U2
-  // fallback fires (emits error + done → maker session lifecycle cleanup).
   it('iterator ends when underlying RPC stream closes (peer killed)', async () => {
     const remote = await createRemoteQuery({
       client: ctx!.client,
@@ -341,16 +314,10 @@ describe('RemoteQuery', () => {
     });
     await collect(remote, 1);
     const doneP = drainToDone(remote);
-    // Simulate peer death: destroy the socket from underneath. Server-side
-    // SESSION_CLOSED would normally also race here, but we're testing the
-    // **stream-close** path explicitly.
     ctx!.socket.destroy();
     await doneP;
   });
 
-  // Verifies RpcClient.dispose() also ends the iterator (our own teardown,
-  // not peer-driven). Mirrors what cc-manager-client.openCcManagerSession's
-  // dispose() does when forceUpgrade soft-closes the cc session.
   it('iterator ends when RpcClient.dispose() runs', async () => {
     const remote = await createRemoteQuery({
       client: ctx!.client,
@@ -363,16 +330,6 @@ describe('RemoteQuery', () => {
     await doneP;
   });
 
-  // 远端 query 在首个 turn 之前就死掉时（典型：daemon 侧 SDK 用不存在的 cwd spawn
-  // `claude` 失败），daemon 的 `session/closed.reason/detail` 是**唯一**根因证据。
-  // 此前 remote-query 只 end 队列、把 reason/detail 丢掉，上层只剩通用
-  // `[REMOTE_DAEMON_CLOSED]`，本地 UI 只显示 `Session <id> is closed`，需要跨仓
-  // 对 journal 才能排障（2026-11-26 PSB cc-mgr 远端会话实报）。
-  //
-  // 契约（上游不变）：error 型 closed 在 drain 完缓冲事件后由 iterator **抛出** daemon
-  // 原文（见上方 `drains buffered SDK events before surfacing the bounded, redacted
-  // daemon error`）。本用例守住的是同一事件上 Meka 新增的诊断回调：`onSessionClosed`
-  // 必须在抛出前收到 reason/detail，否则调用方拿不到 daemon 的根因。
   it('surfaces the daemon session/closed reason and detail', async () => {
     const closed: Array<{ reason: string; detail?: string }> = [];
     const remote = await createRemoteQuery({
@@ -389,8 +346,6 @@ describe('RemoteQuery', () => {
     expect(closed[0]!.detail).toContain('ENOENT');
   });
 });
-
-/* ============================== helpers ============================== */
 
 async function collect(remote: RemoteQuery, count: number, timeoutMs = 2000): Promise<unknown[]> {
   const out: unknown[] = [];

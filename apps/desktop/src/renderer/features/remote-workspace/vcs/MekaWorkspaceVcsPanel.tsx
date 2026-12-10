@@ -64,16 +64,8 @@ type MekaVcsPendingRead = {
 const MEKA_VCS_REVERT_FRESH_MS = 60_000;
 const MEKA_VCS_REFRESH_DELAYS = [30_000, 60_000, 120_000] as const;
 const MEKA_VCS_CATALOGUE_RENEW_MS = 5 * 60_000;
-/** 右侧 Diff 的最小可用宽度（面板自身宽度，不是窗口宽度）。 */
 export const MEKA_VCS_DIFF_MIN_WIDTH = 720;
 
-/**
- * catalogue 能力标志缺失时的降级推断。
- *
- * 只允许用于 `catalogue.partial === true` 的现代响应：目录被截断时能力字段可能没带，
- * 但随后的 `readRepository` 已经带回 `ahead/behind`。字段缺省本身不是“超时”证据——
- * 旧 PSB/旧客户端同样缺字段，必须隐藏写按钮，不能按缺省猜能力。
- */
 function inferMekaSyncActions(
   kind: 'p4' | 'git' | undefined,
   snapshot: Pick<MekaVcsRepository, 'ahead' | 'behind' | 'upstream'> | undefined,
@@ -198,7 +190,6 @@ export interface MekaWorkspaceVcsDisplayProps {
     call: (request: MekaVcsRequest) => Promise<MekaVcsResult>;
   };
   readonly mekaReadFileDiff?: (repositoryId: string, path: string) => Promise<MekaVcsResult>;
-  /** 本地/测试入口可直接声明文件差异能力；远程入口以 catalogue.fileDiff 为准。 */
   readonly mekaFileDiff?: boolean;
   readonly mekaExecutionSource?: MekaVcsExecutionSource;
   readonly mekaRequireTrackedWrites?: boolean;
@@ -352,7 +343,6 @@ function MekaWorkspaceVcsContent({
   const [mekaRevisionEpoch, setMekaRevisionEpoch] = useState(0);
   const [mekaInvalidated, setMekaInvalidated] = useState(false);
   const [busy, setBusy] = useState(false);
-  /** 变更列表：默认树状；平铺显示完整相对路径。 */
   const [mekaChangeMode, setMekaChangeMode] = useState<MekaVcsChangeListMode>('tree');
   const [mekaSelectedPath, setMekaSelectedPath] = useState<string | undefined>();
   const [mekaDiff, setMekaDiff] = useState<{ key: string; state: MekaVcsDiffPaneState }>();
@@ -418,10 +408,6 @@ function MekaWorkspaceVcsContent({
       mounted.current = false;
     };
   }, []);
-  /**
-   * 宽度门槛：Diff 只在**面板自身**够宽时显示（不是窗口宽度）。
-   * 720px 以下卸载右栏、不发起差异读取；窄于 520px 时还原入口收进溢出菜单。
-   */
   useEffect(() => {
     const node = mekaContentRef.current;
     if (!node) return;
@@ -686,11 +672,6 @@ function MekaWorkspaceVcsContent({
     mekaSelectedPath === undefined
       ? undefined
       : current?.changes.find((change) => change.path === mekaSelectedPath);
-  /**
-   * 只有显式能力才开 Diff：本地/测试入口的 `mekaFileDiff`，或 catalogue 的 `fileDiff === true`。
-   * `fileDiff` 缺省既可能来自 partial 目录，也可能是旧 PSB/旧客户端；后者不能开右栏，
-   * 否则选中文件后只会得到 `mekaReadUnsupported` 或 65s 空转。
-   */
   const mekaDiffSupported = mekaFileDiff === true || mekaCatalogue?.fileDiff === true;
   const visible = () => mounted.current && access.current.enabled && isWindowShown();
   const mekaWriteUnknown = useSyncExternalStore(subscribeMekaVcsWriteBlocks, () =>
@@ -703,7 +684,6 @@ function MekaWorkspaceVcsContent({
   }, [repositoryId]);
   useEffect(() => {
     if (!mekaInvalidated) return;
-    // 写操作后不再信任旧文件差异缓存；选中文件仍在时由 diff 效果按新 scannedAt 重取。
     mekaDiffCache.current.clear();
     mekaDiffInFlight.current.clear();
     setMekaDiff(undefined);
@@ -729,19 +709,9 @@ function MekaWorkspaceVcsContent({
       : repos.some((repo) => repo.available && !!snapshots.get(repo.id)?.scannedAt));
   const mekaRepositoryWritable =
     canOperate && !mekaInvalidated && selected?.available && current?.scanState === 'ok';
-  /**
-   * 同步动作能力优先取 PSB catalogue 的显式声明；只有 `partial === true`（现代响应被截断）
-   * 且当前仓库快照已证明 ahead/behind 时才推断。旧 PSB/旧客户端的 `undefined` 必须保持隐藏。
-   * 计数同样来自当前仓库快照；未知时按钮不带数字，不把未知画成 0。
-   */
   const mekaSyncActions =
     mekaCatalogue?.repositorySyncActions ??
     (mekaCatalogue?.partial === true ? inferMekaSyncActions(selected?.kind, current) : undefined);
-  /**
-   * 仓库级同步按钮（获取/拉取/推送）使用 PSB 新增的 repository actions，不经过托管批量执行；
-   * 因此即使远程面板带 `mekaExecutionSource`，只要 catalogue 显式声明或快照能推断出同步能力就展示。
-   * 旧 PSB 没有 `repositorySyncActions` 且没有 ahead/behind → 保持原「更新/还原」按钮路径。
-   */
   const mekaShowSyncWrites = !!writeAccess && canWrite && mekaSyncActions !== undefined;
   const mekaBehind = current?.behind ?? null;
   const mekaAhead = current?.ahead ?? null;
@@ -756,11 +726,6 @@ function MekaWorkspaceVcsContent({
       : t('mekaWorkspaceVcs.push');
   const mekaReadOnly =
     readOnlyLabel ?? (writeAccess && !canWrite ? t('mekaWorkspaceVcs.readOnly') : undefined);
-  /**
-   * 大仓 catalogue 超时/旧服务可能不返回 `repositoryRevisions`；但 readRepository 已成功时，
-   * revision summary/history 接口通常仍可用。缺字段时按当前仓库快照降级启用，避免 HEAD 行和
-   * 「变更列表 / 提交历史」两个 tab 被整个吞掉；明确 true 优先，显式缺省才降级。
-   */
   const mekaRevisionExplicitlyDisabled =
     (mekaCatalogue as { repositoryRevisions?: boolean } | undefined)?.repositoryRevisions === false;
   const mekaSupportsRevision =
@@ -975,14 +940,6 @@ function MekaWorkspaceVcsContent({
     requestMekaRefresh((value) => value + 1);
     setMekaRevisionEpoch((value) => value + 1);
   };
-  /**
-   * 选中文件的差异（只读）：面板宽 ≥720px 且当前仓库有完整快照时才请求。
-   *
-   * - 150ms 去抖：方向键/连续点击只取最后一个文件；
-   * - key 含 `scannedAt`：刷新或写操作后旧差异自然失效并重取；
-   * - 缓存 + in-flight 去重：同一文件在同一快照上重复选中不重复打 IPC；
-   * - 宽度不足 / 切到历史 / 选中目录时不请求，也不渲染右栏。
-   */
   const mekaShowDiff =
     mekaDiffSupported &&
     mekaWide &&
@@ -1060,13 +1017,6 @@ function MekaWorkspaceVcsContent({
       window.clearTimeout(timer);
     };
   }, [mekaShowDiff, mekaReadFileDiff, selected, mekaSelectedPath, current?.scannedAt]);
-  /**
-   * 选中仓库的定期保鲜：成功后 **30s** 再读一次；临时失败按 **60/120s** 退避。
-   *
-   * 只在窗口前台可见、在线、没有在途读/写/分支/执行时排计时器；切仓 / 隐藏 / 失焦 / 离线时
-   * 依赖变化会清掉计时器，恢复后 read 效果依赖 `mekaForeground` 立即补读一次。
-   * 计时器触发时再核一次前台条件（窗口可能在 30s 内失焦）。
-   */
   useEffect(() => {
     if (
       !enabled ||
@@ -1137,10 +1087,6 @@ function MekaWorkspaceVcsContent({
     });
   }
 
-  /**
-   * P4「扫描改动」：调用 PSB `rescan`，重新发现未检出/未添加的改动。
-   * main 由 task-66 接线；这里只发现有 bridge action 并刷新，不重复扫描逻辑。
-   */
   async function runRescan() {
     if (!writeAccess || !selected || selected.kind !== 'p4' || !mekaSyncWritable || mekaWriteUnknown) return;
     await mekaVcsTasks?.mekaRun({ commandId: 'workspace.vcs.scan' }, {
@@ -1154,7 +1100,6 @@ function MekaWorkspaceVcsContent({
     const paths = [file.path];
     const action = file.action === 'mekaStagedModified' ? 'modified' : file.action;
     const expected = [{ path: file.path, action, ...(file.code === undefined ? {} : { code: file.code }) }];
-    // PSB hashes [commit message, sorted expected tuples]. Delete has one tuple and no message.
     const basis = new TextEncoder().encode(JSON.stringify([null, [[file.path, action, file.code]]]));
     const digest = await crypto.subtle?.digest('SHA-256', basis).catch(() => null);
     if (!mekaCurrentScope()) return;
@@ -1236,13 +1181,6 @@ function MekaWorkspaceVcsContent({
               : 'mekaWorkspaceVcs.unsupported',
           )
         : '';
-  /**
-   * 右键菜单按文件动作分派；不可用的动作保留并显示原因，避免整菜单只剩一个 disabled「还原」。
-   *
-   * PSB 侧有文件级 `POST …/vcs/files {action:'delete'}`，但 Cindy main 目前只接了 diff 与
-   * managed restore，没有按文件删除入口；所以新增/未跟踪文件先显示禁用的「移除文件」+ 可行动
-   * 原因。等 main 接线后把 disabled/reason 换成真实调用即可。
-   */
   const mekaFileActionItems = (
     file: MekaVcsSnapshot['changes'][number],
   ): readonly MekaVcsFileAction[] => {
@@ -1463,7 +1401,6 @@ function MekaWorkspaceVcsContent({
           </div>
         </div>
       )}
-      {/* 状态/只读/范围说明只做浮层，不进入 flex 文档流，避免顶部提示占行推移列表。 */}
       {(mekaReadOnly || mekaStatus || mekaWriteStatus || !!mekaScopeNotes?.length) && (
         <div className="pointer-events-none absolute inset-x-2 bottom-2 z-20 flex min-w-0 flex-col items-start gap-1">
           {mekaReadOnly && (
@@ -1583,7 +1520,6 @@ function MekaWorkspaceVcsContent({
   );
 }
 
-/** 首帧固定壳：仓库 tabs/操作行与 HEAD/tabs 占位，避免数据到达时整块布局跳动。 */
 function MekaVcsPanelShell() {
   return (
     <div

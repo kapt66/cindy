@@ -1,22 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：`WorkspaceVcsNoticeHost` 是版本控制检查通知的**全局接线点**（挂在
- *   App 的 `ConfirmDialogProvider` 内、只挂主窗）。它负责把 main 的 `onWorkspaceVcsNotice`
- *   广播变成一条非阻塞横幅；横幅必须写清「哪个工作区」（多个工作区同时有提示时不能只说一句
- *   「工作区有未提交修改」），并且只显示**最近被更新**的那一条。
- * - Bug／规则依据（独立审查 r4 P1）：
- *   ① 「最近一条」按最近更新时间（更新已有工作区也要排到最前），不是 Map 插入序；
- *   ② 横幅带工作区名；
- *   ③ 不可逆清理的二次确认走宿主确认框，并列出入确认范围的检出与修改数；
- *   ④ 关闭语义：advisory 直接关；非 advisory 先清 main 缓存再关（否则换窗口 / hydrate 复现）。
- * - 现有覆盖缺口：宿主此前没有「多工作区取最近一条」「工作区名」「非 advisory 关闭」的用例。
- * - 最小失败输入：先推 ws-1 再推 ws-2 后更新 ws-1（横幅应回到 ws-1）；非 advisory 关闭不调
- *   main（下次 hydrate 复现已关闭的提示）。
- * - tier：unit（jsdom + 内存 fake bridge，无真实 PSB / Electron）。
- */
-
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -30,7 +13,6 @@ import {
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    // 伪造 key（带插值值）：断言落在「用哪个 key」上，不复制任何语言的文案。
     t: (key: string, options?: Record<string, string>) => {
       const values = options ? Object.values(options).join(',') : '';
       return values ? `${key}#${values}` : key;
@@ -84,7 +66,6 @@ const NON_ADVISORY: WorkspaceVcsNotice = {
   ],
 };
 
-/** main → renderer 的推送处理器（Host 的 effect 里通过 `onWorkspaceVcsNotice` 注册）。 */
 const noticeHandlers = new Set<(event: unknown) => void>();
 
 function pushNotice(
@@ -190,7 +171,6 @@ describe('WorkspaceVcsNoticeHost', () => {
       pushNotice(ADVISORY, 'ws-1');
       pushNotice({ ...ADVISORY, messageZh: '第二个工作区的提示' }, 'ws-2');
     });
-    // 先写 ws-1 再写 ws-2：最近一条是 ws-2。
     expect(screen.getByTestId('workspace-vcs-notice').textContent).toContain(
       '第二个工作区的提示',
     );
@@ -198,7 +178,6 @@ describe('WorkspaceVcsNoticeHost', () => {
       '渲染机 · saga2',
     );
 
-    // 更新已有工作区 ws-1：它必须重新成为「最近一条」（旧实现按插入序会仍然显示 ws-2）。
     await act(async () => {
       pushNotice({ ...ADVISORY, messageZh: '第一个工作区更新了' }, 'ws-1');
     });
@@ -233,11 +212,9 @@ describe('WorkspaceVcsNoticeHost', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'remoteWorkspace.vcs.dismiss' }));
     });
-    // advisory 是「操作已成功后的建议」：关掉就够，不必打 main。
     expect(bridge.runWorkspaceVcsAction).not.toHaveBeenCalled();
     expect(screen.queryByTestId('workspace-vcs-notice-host')).toBeNull();
 
-    // 非 advisory（旧版 409）关闭：先让 main 清缓存，否则换窗口 / hydrate 会把已关闭的提示复现。
     await act(async () => {
       pushNotice(NON_ADVISORY);
     });

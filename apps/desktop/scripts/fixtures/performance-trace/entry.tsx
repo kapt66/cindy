@@ -21,7 +21,6 @@ let state: PerformanceTraceState = {
   partial: false,
   durationMs: 0,
 };
-// WL-26：本地录制没有提交动作，fixture 也不再模拟 uploading/uploaded 状态。
 if (ctx.case !== 'default')
   state = {
     phase: ctx.case === 'recording' ? 'recording' : 'ready',
@@ -35,7 +34,6 @@ function Entry() {
     if (ctx.case === 'recording' || ctx.case.endsWith('-menu')) return;
     if (ctx.case === 'default' || ctx.case.startsWith('reopened')) openPerformanceTrace();
     else {
-      // A completed capture pushes ready; merely reading a previous result does not.
       for (const listener of listeners) listener(state);
     }
   }, []);

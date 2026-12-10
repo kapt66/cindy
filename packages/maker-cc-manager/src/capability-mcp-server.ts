@@ -8,13 +8,11 @@ import {
   resolvePathInsideRoot,
 } from './capability-bundle-store.js';
 
-/** A Skill exposed by one immutable Cindy Meka runtime bundle. */
 export interface CapabilityMcpSkillEntry {
   packId: string;
   skillId: string;
   name: string;
   description: string;
-  /** Path to SKILL.md relative to snapshotRoot. */
   relPath: string;
 }
 export interface CapabilityMcpServerOptions {
@@ -55,19 +53,9 @@ function textResult(value: unknown, isError = false) {
   };
 }
 
-/**
- * Create the session-scoped managed-runtime skill reader.
- *
- * The host passes a materialized snapshot root and its entries. Tool callers
- * choose only the opaque (packId, skillId) pair; they never supply a path.
- * Before reading, the resolved entry path is constrained to snapshotRoot with
- * lexical and symlink-aware checks.
- */
 export function createCapabilityMcpServer(
   options: CapabilityMcpServerOptions,
 ): McpServer {
-  // Capture the host-owned array and objects at construction time so a later
-  // mutation cannot make list_skills and read_skill observe different views.
   const entries = options.entries
     .map((item) => ({ ...item }))
     .sort(compareEntries);
@@ -166,15 +154,6 @@ export function createCapabilityMcpServer(
   return server;
 }
 
-/**
- * Create the process-global Codex bridge facade.
- *
- * The facade advertises the stable capability tool surface during MCP
- * initialization. The desktop bridge intercepts both calls and forwards them
- * to the exact revision server selected by the Codex thread context. These
- * fallback handlers are fail-closed in case a call reaches the facade without
- * revision routing.
- */
 export function createCapabilityBridgeMcpServer(): McpServer {
   const server = new McpServer({
     name: "lizi_capabilities",

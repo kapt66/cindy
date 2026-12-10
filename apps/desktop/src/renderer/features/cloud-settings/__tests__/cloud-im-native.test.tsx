@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// The local Telegram, WeChat directory and prompt editors on the cloud page talk only to the
-// instance: every read and write is a DeviceLink call, never this computer's own API.
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -26,8 +24,6 @@ vi.mock('@/lib/toast', () => ({ toast: toasts }));
 const DEVICE = 'cloud-device-1';
 type Handler = (args: unknown[]) => unknown;
 let im: Record<string, Handler>;
-// 变量名避开裸 `prompt`:unsupportedBrowserPrompt 守卫用 AST 判定「直接调用 prompt(...)」,
-// 无法区分同名局部 mock,会把本文件当成浏览器 prompt 调用(测试里的 API 仍是 mock)。
 let promptHandler: (request: Record<string, unknown>) => unknown;
 const invoke = vi.fn(async (device: string, channel: string, args: unknown[]) => {
   expect(device).toBe(DEVICE);
@@ -42,7 +38,6 @@ const invoke = vi.fn(async (device: string, channel: string, args: unknown[]) =>
 
 beforeEach(() => {
   im = {};
-  // Any use of this computer's API other than DeviceLink fails the test.
   Object.assign(window, {
     electronAPI: new Proxy(
       { deviceLink: { invoke } },
@@ -68,8 +63,6 @@ const target = (pickDirectory = vi.fn(async () => '/home/cindy/wechat')) =>
   });
 
 describe('cloud IM native sections', () => {
-  // Unit/jsdom: communications authorization must use the target's connect ticket, not
-  // the same workspace's authorize/rebind ticket (which would take over its bot).
   it('selects the declared Slack communications ticket instead of the rebind action', async () => {
     im['maker:hook-control:get'] = () => ({ hook: { enabled: true } });
     const actions = ['authorize', 'connect'].map((intent, i) => ({

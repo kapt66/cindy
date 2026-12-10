@@ -1,3 +1,5 @@
+import { getGhostGrantConfirmBridge } from '../ghostGrantConfirmBridge.js';
+import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import fs from 'node:fs';
 import ts from 'typescript';
 import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
@@ -34,6 +36,8 @@ import {
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
+  isHostClientMode: () => false,
+  notifyHostRosterChanged: () => {},
   ghostInstallApprovalToken,
   isReusableSavedSecret,
   withPluginSchedulerApproval,
@@ -56,7 +60,6 @@ const productionIdentityDeps = {
   installedGhostStoragePart,
   isPluginInstanceKey,
   resolvePluginInstanceQuery,
-  // The lookups index.ts delegates to (ghostAvailability.ts).
   availableGhostsIn,
   findGhostForInstanceIdIn,
   findGhostTargetForInstanceIdIn,
@@ -69,17 +72,14 @@ const productionIdentityDeps = {
   getPluginSessionCleanupKey: (): string | undefined => undefined,
   getPluginSessionInstallationKey: (): string | undefined => undefined,
   pluginPageActivityCleaner: null as ((pluginId: string, sourceKey: string) => Promise<void>) | null,
-  // Meka 渠道账本只读入口：测试 harness 的进程内替身按「无记录」处理。真实账本读取在
-  // 生产模块里，harness 不承载文件 IO；没有这两个绑定，生产源码切片会 ReferenceError，
-  // 被 prepareListingSources 的 catch 吞成「账本不可读」→ 来源 unavailable。
   createMekaLedgerListingLookup: (): { lookup(facts: { ghostId: string; namespace: string | null }): PluginMarketAuthorizationLookup; isCurrent(): boolean } => ({
     lookup: () => ({ kind: 'absent' }),
     isCurrent: () => true,
   }),
   readMekaMarketInstallation: (): PluginMarketAuthorizationLookup => ({ kind: 'absent' }),
-  // Broadcast refreshes the default-on snapshot the request path reads.
   setRuntimePluginDefaultsFrom: (): void => {},
-  // Host-tool poll guard and idle-reaper hooks added to runtime & host-tool entrypoints.
+  invalidatePluginUsageEnabledSample: (): void => {},
+  captureManagedPluginOperation: () => undefined,
   inFlightHostToolCalls: new Map<string, number>(),
   hostToolPollGuardSingleton: null as { clearPlugin: (id: string) => void; clear: () => void } | null,
   getHostToolPollGuard: () => ({
@@ -95,14 +95,16 @@ const productionIdentityDeps = {
   noteGhostRuntimeActivity: (): void => {},
   noteGhostAutonomousActivity: (): void => {},
   noteGhostInteractiveActivity: (): void => {},
+  getGhostConfirmDialogBridge: () => null,
+  getGhostGrantConfirmBridge,
+  mobilePluginPages: null,
 };
 
-/**
- * findGhostForInstanceId reads an exact instance key straight from the
- * manager. Tests that inject availableGhosts get the same answer from it.
- */
 function instanceLookupDeps(deps: Record<string, unknown>): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
+  const owner = deps.getActiveDataOwnerPushStamp as (() => unknown) | undefined;
+  const gate = new PluginRetirement({ identity: () => ({ owner: JSON.stringify(owner?.() ?? 'fixture'), revision: 'fixture' }),
+    invalidate() {}, revoke: async () => {} });
+  const result: Record<string, unknown> = { pluginRetirement: gate, retirement: gate, PluginLifecycleInvalidated };
   if (deps.findGhostForInstanceId && !deps.findGhostHostToolTargetForInstanceId) {
     result.findGhostHostToolTargetForInstanceId = deps.findGhostForInstanceId;
   }

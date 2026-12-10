@@ -13,21 +13,8 @@ import { getMekaRouterService } from '../meka-settings/ipc.js';
 import type { MekaRouterLoginResult } from '../meka-settings/routerLoginWindow.js';
 import { MEKA_AGENT_CAPABILITIES, MEKA_AGENT_KINDS } from '../meka-injection/mekaAgentMatrix.js';
 
-/**
- * 命中同一个 `mcp_router` server 的 provider id 集合。
- *
- * `project-agent` 是**兼容别名**，不是独立能力：两者同源、同一套工具（本文件的 `routerProvider`
- * 只有一种形态），没有独立语义。保留它的唯一原因是存量角色/项目仍在 `roleDefaults.mcp` 里声明它
- * —— 从本集合移除会让 `prepareMekaRuntimeMcp` 抛 `unknown Meka MCP provider`，经
- * `mekaResolvePlan` 包装成 `INVALID_PARAMS`，那些项目的新会话将全部打不开。
- *
- * **新增配置不要再声明它**：平台基线 `MEKA_PLATFORM_MCP`（`meka-injection/mekaResolvePlan.ts`）
- * 已保证 `mcp_router` 始终挂载，声明别名不会带来任何额外能力。若日后要真正的路由最小权限，
- * 落点是 `call_tool` 的 route 白名单，不是这里的 provider id。
- */
 const ROUTER_PROVIDER_IDS = new Set(['mcp-router', 'project-agent']);
 const MEKA_DESIGN_PROVIDER_ID = 'meka-design';
-/** 进程级已注册的 provider 数组；inline Meka MCP 靠它扇出（见 prepareMekaRuntimeMcp）。 */
 const registeredArrays: McpProvider[][] = [];
 const registeredInlineIds = new Set<string>();
 let authorizeHighRiskCall:
@@ -71,21 +58,6 @@ function activeSessionId(context: McpProviderContext): string | undefined {
   return context.getSessionContext?.()?.sessionId ?? context.sessionId;
 }
 
-/**
- * 进程级 bridge 的**工厂阶段** ctx：codex app-server 与 pi MCP bridge 都在「一个 session
- * 都还没有」时一次性冻结 provider 集合（`codexEnvironment.doStart` / `piEnvironment.doStart`
- * 用空 vendorOptions 调 `isEnabled`），per-session 判定只能留到 tool-call 时经
- * `getSessionContext()` 解析。
- *
- * 两个 ctx 的形状**完全同构**：`agentKind` 是 harness 自己、没有 `sessionId`、带
- * `getSessionContext`。Meka 的 mcp_router / meka_design / inline provider 因此必须在这两个
- * agent 的工厂阶段就返回 true，否则 provider 连 bridge 的 server 工厂表都进不去 —— 之后
- * 会话无论怎么声明 `mekaMcpProviderIds` 都拿不到（这正是 Pi 之前静默缺失的机制）。
- *
- * 「这个会话到底能不能用」不是这里决定的：tool-call 时 `getSessionContext()` 给出真实
- * vendorOptions，再由 `isMekaRouterSelected` / `isMekaDesignSelected` / `inlineConfig`
- * 按会话裁决（与 codex 同一形态：facade 恒在，按会话 ctx 判定）。
- */
 function isHarnessBridgeBootstrapContext(context: McpProviderContext): boolean {
   if (context.sessionId || typeof context.getSessionContext !== 'function') return false;
   return context.agentKind === 'codex' || context.agentKind === 'pi';
@@ -126,13 +98,6 @@ function jsonResult(payload: unknown, isError = false) {
   };
 }
 
-/**
- * The `mcp_router` facade is mounted in every session so a project session can
- * reach it, but the tools only work when the session carries a Meka project. The
- * old bare "not enabled" string left Agents guessing: a plain dialogue session
- * burned minutes poking userData and even the Cindy source looking for another
- * way in. Say what the session is, what is unavailable, and what to do instead.
- */
 function mekaProjectRequiredResult() {
   return jsonResult(
     {
@@ -206,8 +171,6 @@ function classifyMcprFailure(reason: string, configured: boolean | null): McprRe
   if (/project binding|项目绑定|未找到可用.*远程项目|bound=0/i.test(reason)) {
     return 'MCPR_PROJECT_NOT_BOUND';
   }
-  // A rejected parameter is not a connection problem: telling the Agent to check
-  // the network or log in again sends it into a loop it cannot leave by retrying.
   if (
     /\[INVALID_INPUT\]|invalid (?:tool )?input|input was rejected|route schema|参数不合法|参数无效/i.test(
       reason,
@@ -283,13 +246,6 @@ function compactIdentity(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '');
 }
 
-/**
- * `git.tree` takes a repository-relative path, or no path at all. Models routinely
- * spell the root as "", ".", "./" or "/" and sometimes pass an absolute path; those
- * spellings used to reach the route validator, whose INVALID_INPUT rejection was
- * then reported as a connection problem. Collapse the harmless shorthands here and
- * answer the impossible ones locally with an actionable message.
- */
 export function normalizeRemoteDirectoryPath(value: unknown): { path?: string; error?: string } {
   if (value === undefined || value === null) return {};
   if (typeof value !== 'string') return { error: 'path 必须是字符串' };
@@ -510,7 +466,6 @@ function createRouterServer(context: McpProviderContext): McpServer {
     try {
       configured = (await service.getConnectionStatus()).configured;
     } catch {
-      // The original dependency error remains authoritative if local settings cannot be read.
     }
     const reasonCode = classifyMcprFailure(reason, configured);
     const loginPrompt = completedLoginPrompt ?? (await promptForRouterLogin(reasonCode));
@@ -555,7 +510,6 @@ function createRouterServer(context: McpProviderContext): McpServer {
       try {
         configured = (await service.getConnectionStatus()).configured;
       } catch {
-        // Preserve the dependency failure when local connection state is unavailable.
       }
       const reason = initialError instanceof Error ? initialError.message : String(initialError);
       const reasonCode = classifyMcprFailure(reason, configured);
@@ -953,11 +907,6 @@ function createRouterServer(context: McpProviderContext): McpServer {
 const routerProvider: McpProvider = {
   name: 'mcp_router',
   isEnabled(context) {
-    // Codex and Pi each own one process-global HTTP bridge. Their server
-    // factories are collected before any thread/session exists, so keep the
-    // Meka facade registered at that bootstrap boundary and resolve the real
-    // session context inside each tool call. Claude still uses the ordinary
-    // per-session gate.
     return isHarnessBridgeBootstrapContext(context) || isMekaRouterSelected(context);
   },
   toClaudeSdkConfig(context) {
@@ -1014,8 +963,6 @@ function createMekaDesignProxyServer(context: McpProviderContext): McpServer {
 const mekaDesignProvider: McpProvider = {
   name: 'meka_design',
   isEnabled(context) {
-    // Keep the session-gated proxy in Codex's and Pi's frozen process-global provider set
-    // even when MekaDesign is configured later. Claude still evaluates the endpoint per session.
     if (isHarnessBridgeBootstrapContext(context)) return true;
     return getMekaRouterService().getMekaDesignEndpoint() !== null && isMekaDesignSelected(context);
   },
@@ -1058,10 +1005,6 @@ class InlineMekaMcpProvider implements McpProvider {
         await client.close().catch(() => undefined);
       }
     };
-    /**
-     * 通用依赖降级口径（平台）：工具调用失败，但**不冻结任务**；原因脱敏后透出，独立工作可继续。
-     * 这里只报告「哪个 MCP 依赖断了」，不再按具体依赖分派解决方案。
-     */
     const dependencyFailureMessage = (error: unknown): string => {
       const reason = redactSensitiveText(error instanceof Error ? error.message : String(error));
       return `本次工具调用实际依赖 ${this.name}，当前调用失败，但任务不会被冻结。原因：${reason}。不依赖 ${this.name} 的工作可以继续。`;
@@ -1115,22 +1058,11 @@ class InlineMekaMcpProvider implements McpProvider {
   }
 }
 
-/**
- * 形态 B 的**显式声明**：每个 `AgentKind` 都必须出现（不支持者用 `providers` 省略表示），
- * 因为数组本身不携带归属信息 —— 「谁是谁的数组」只能由调用方说出来。
- */
 export interface MekaRuntimeMcpAgentDeclaration {
   agentKind: AgentKind;
-  /** 该 agent 实际持有的 provider 数组；矩阵声明 `runtimeMcp: false` 时必须省略。 */
   providers?: McpProvider[];
 }
 
-/**
- * 低层原语：把 Meka 运行时 provider 注入传入的数组（原地 push，数组顺序不变）。
- * **不要在生产路径直接调**（生产走 `meka-injection/mekaMcpRegistration.ts` 的
- * `registerMekaCapabilities`）——本函数只认数组、不认归属，调用方少传一个数组时
- * 它是发现不了任何问题的，这正是 Pi 静默缺失的由来。
- */
 export function registerMekaRuntimeMcpArrays(...arrays: McpProvider[][]): void {
   for (const array of arrays) {
     if (!registeredArrays.includes(array)) registeredArrays.push(array);
@@ -1139,18 +1071,6 @@ export function registerMekaRuntimeMcpArrays(...arrays: McpProvider[][]): void {
   }
 }
 
-/**
- * 形态 B 的收口入口：按**能力矩阵**注册每个 `AgentKind` 的 Meka 运行时 MCP。
- *
- * 与旧签名的区别就是把「漏传」变成不可静默的失效形态：
- * 1. 声明必须覆盖矩阵全量 `AgentKind`（漏一个直接抛，而不是少注册一个 agent）；
- * 2. 声明与矩阵必须一致（矩阵说支持却不给数组 / 矩阵说不支持却塞了数组，都抛）；
- * 3. 通过 `registerMekaRuntimeMcpArrays` 注入，保持**每个数组内的 push 顺序与集合**不变。
- *
- * 保留旧原语的签名（而非改签名为「带 agentKind 的参数」）：现有 22 处测试调用都只是
- * 「往这个数组注入 Meka provider」，没有归属语义；改签名只会把噪音铺到测试里，而真实
- * 漏传发生在**调用方枚举数组**的那一行 —— 拦住它的只能是这里的全量断言。
- */
 export function declareMekaRuntimeMcpAgents(
   declarations: readonly MekaRuntimeMcpAgentDeclaration[],
 ): void {
@@ -1201,8 +1121,6 @@ export function prepareMekaRuntimeMcp(entries: readonly MekaRoleMcpEntry[]): {
   const inlineConfigs: Array<Extract<MekaRoleMcpEntry, { transport: unknown }>> = [];
   for (const entry of entries) {
     if (entry.enabled === false) continue;
-    // Last line of defence for the CLI-only boundary: an inline (transport) entry for Unity
-    // would actually spawn a Unity MCP server, so it is refused before it is ever prepared.
     if ('transport' in entry && /unity/i.test(entry.id)) {
       throw new Error(`Unity is CLI-only; a Unity MCP transport is not supported: ${entry.id}`);
     }

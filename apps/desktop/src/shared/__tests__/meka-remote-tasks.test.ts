@@ -7,8 +7,6 @@ import {
   shouldAutoCloseMekaTaskDialog, type MekaRemoteTaskRecord, type MekaRemoteTaskState,
 } from '../meka-remote-tasks';
 
-// 测试价值（unit，PSB transport §3–4）：公开 parser/reducer 消费实际线缆 DTO。
-// 旧观看端与 VCS 分支测试未覆盖统一状态。最小失败输入为重复点击、断线、迟到受理或非法帧。
 function mekaTask(executionClass: 'long' | 'short', state: MekaRemoteTaskState = 'running'): MekaRemoteTaskRecord {
   const commandId = executionClass === 'long' ? 'session.start' : 'workspace.vcs.fetch';
   return {
@@ -24,8 +22,6 @@ function mekaTask(executionClass: 'long' | 'short', state: MekaRemoteTaskState =
 
 describe('Meka workspace task wire and state', () => {
   it('serializes the same UTF-8 catalog response as PSB', () => {
-    // Wave 4C: Digest of the actual PSB listRemoteCommandSpecs() catalog envelope.
-    // The command count alone misses policy, field ordering, and UTF-8 drift.
     const bytes = Buffer.from(JSON.stringify({ data: { commands: listMekaRemoteCommandSpecs() } }), 'utf8');
     expect(bytes.byteLength).toBe(25_167);
     expect(createHash('sha256').update(bytes).digest('hex'))

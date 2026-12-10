@@ -11,10 +11,6 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true });
 });
 
-// #10863 follow-up: listDir previously exposed ancestor links and aliases into
-// .git, and started every entry's I/O at once. Existing doc-mode cycle coverage
-// did not cover ordinary expansion or resource pressure. Unit tier: real small
-// junction fixtures; the concurrency probe observes in-flight production I/O.
 it('filters canonical ancestor links while preserving sibling aliases', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'complete-dir-'));
   roots.push(root);
@@ -26,15 +22,9 @@ it('filters canonical ancestor links while preserving sibling aliases', async ()
   const matcher = { ignores: () => false };
   expect((await listDir(root, 'a', matcher)).map(e => e.name)).toEqual(['child', 'to-b']);
   expect(await listDir(root, 'a/child', matcher)).toEqual([]);
-  // The logical ancestor a is not a filesystem parent of b. Resolve the whole
-  // expansion route, not just the current directory's canonical parents.
   expect((await listDir(root, 'a/to-b', matcher)).map(e => e.name)).toEqual(['also-ok', 'ok']);
 });
 
-// #10882 discussion_r4599574866: realpath preserves on-disk .GIT/.Git casing.
-// The existing lowercase fixture missed aliases bypassing the logical matcher.
-// Unit: real directory/junction inputs through listDir, including doc probes and
-// a retargeted expansion; .github stays visible and unfiltered transfers stay complete.
 it.each(['.git', '.GIT', '.Git'])('hides aliases into %s metadata and rechecks their target when expanding', async (metadata) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'complete-dir-'));
   roots.push(root);
@@ -54,7 +44,6 @@ it.each(['.git', '.GIT', '.Git'])('hides aliases into %s metadata and rechecks t
   await fs.unlink(path.join(root, 'changing'));
   await fs.symlink(path.join(root, 'repo', metadata, 'objects'), path.join(root, 'changing'), 'junction');
   await expect(listDir(root, 'changing', matcher)).rejects.toThrow(/\.git/);
-  // Complete enumeration's existing transfer semantics are not presentation rules.
   expect((await listDir(root, `repo/${metadata}/objects`)).map(e => e.name)).toEqual(['note.md']);
 });
 
@@ -86,9 +75,6 @@ it('bounds directory entry scans and still returns every link across batches', a
   }
 });
 
-// Review regression: doc probes must use the same visible paths as expansion.
-// Unit: a root document plus empty/back -> root used to expose an empty folder;
-// existing loop tests only checked that recursion terminates.
 it('does not count documents reachable only through hidden ancestor links', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'complete-dir-'));
   roots.push(root);
@@ -107,9 +93,6 @@ it('does not count documents reachable only through hidden ancestor links', asyn
   expect((await listDir(root, 'alias', matcher, { docMode: true })).map(e => e.name)).toEqual(['note.md']);
 });
 
-// Review/engineering §8.4: top-level batching did not bound nested fan-out.
-// Unit: multiple roots with >64 descendants; a late document also proves the
-// bounded traversal does not truncate or stop at the first empty branch.
 it('bounds nested document scans across sibling probes without losing late documents', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'complete-dir-'));
   roots.push(root);
@@ -154,18 +137,11 @@ it('retains realpath boundaries when listing without presentation filters', asyn
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'complete-dir-'));
   const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'complete-outside-'));
   roots.push(root, outside);
-  // 目录符号链接按平台分派:Windows 上默认的 'file' 类型需要
-  // SeCreateSymbolicLinkPrivilege(普通账号没有,CI 机器也未必给),而 junction 是同一类
-  // 重解析点、同样指到 root 之外,逃生语义完全一致。仓库既有约定见
-  // apps/desktop/src/main/__tests__/codexGlobalSkills.test.ts 等。
   await fs.symlink(outside, path.join(root, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
   expect(await listDir(root, '')).toEqual([]);
   await expect(listDir(root, 'link')).rejects.toThrow('escapes');
 });
 
-// #10863: existing coverage only rejects external links. Exercise the real
-// presentation/expansion/read entries with one internal directory junction.
-// Unit tier, isolated small filesystem fixtures; relPath is a POSIX API path.
 it('presents internal directory links and expands them using their logical paths', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'complete-dir-'));
   roots.push(root);
@@ -183,7 +159,6 @@ it('presents internal directory links and expands them using their logical paths
   ]);
   expect(await readFile(root, 'alias/note.md')).toMatchObject({ content: 'linked document' });
   expect(await statEntry(root, 'alias')).toMatchObject({ type: 'directory' });
-  // Complete enumeration serves recursive transfers and keeps its no-follow contract.
   expect((await listDir(root, '')).map(entry => entry.name)).toEqual(['documents']);
 });
 
@@ -200,7 +175,6 @@ it('applies directory ignores to aliases and hides invalid or external directory
   expect((await listDir(root, '', matcher)).map(entry => entry.name)).toEqual(['documents', '.gitignore']);
   await expect(listDir(root, 'outside', matcher)).rejects.toThrow('escapes');
 
-  // A previously visible alias may be retargeted between listing and expansion.
   await fs.unlink(path.join(root, 'alias'));
   await fs.symlink(outside, path.join(root, 'alias'), 'junction');
   await expect(listDir(root, 'alias', matcher)).rejects.toThrow('escapes');
@@ -217,7 +191,6 @@ it('finds documents through directory links without following cycles or sharing 
   await fs.writeFile(path.join(root, '.gitignore'), 'documents/\ncontainer/docs/note.md\n');
   const matcher = await loadIgnoreMatcher(root);
   expect(await listDir(root, '', matcher, { docMode: true })).toEqual([]);
-  // A second alias has a different logical ignore rule despite the same target.
   await fs.symlink(path.join(root, 'documents'), path.join(root, 'container/visible'), 'junction');
   expect((await listDir(root, '', matcher, { docMode: true })).map(entry => entry.name))
     .toEqual(['container']);
@@ -232,9 +205,6 @@ it('finds documents through directory links without following cycles or sharing 
     .toContain('note.md');
 });
 
-// #7064: exercise listDir's returned order, not a copied comparator. Existing
-// fixtures only cover alphabetic names; 3.md / 10.md is the minimal failure.
-// Unit tier: small real directories, no subprocess or external service.
 it('orders numeric filename segments naturally with directories first', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'complete-dir-'));
   roots.push(root);
@@ -248,9 +218,6 @@ it('orders numeric filename segments naturally with directories first', async ()
   ]);
 });
 
-// #7064 compatibility: numeric ties and nonnumeric names must retain legacy
-// locale ordering. Reverse enumeration exposes lost distinctions (1 / 01 and
-// a / full-width A) that ordinary readdir order could accidentally conceal.
 it.each([
   ['equal numeric values', ['1.md', '001.md', '01.md']],
   ['text, accents and character width', ['README.md', 'apple.md', 'a.md', 'Ａ.md', 'á.md', 'zebra.md']],

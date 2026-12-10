@@ -232,11 +232,6 @@ describe('snapshotRealProfile', () => {
     expect(fs.readFileSync(unrelatedCache, 'utf8')).toBe('keep');
   });
 
-  // Regression: a copied Google cookie jar plus Chrome identity metadata can
-  // activate DICE without matching refresh tokens, causing a network logout.
-  // The public snapshot must preserve website cookies/autofill while excluding
-  // browser identity and server-revocable OAuth tokens, including on refresh.
-  // Existing fixtures only covered anonymous profiles. Unit tier, fake data.
   it('preserves website logins without cloning Chrome identity or OAuth tokens', async () => {
     const root = makeTempDir();
     const source = seedSource(root);
@@ -271,8 +266,6 @@ describe('snapshotRealProfile', () => {
     const sourceBefore = [sourceLocalState, sourcePrefs, webData].map((file) => fs.readFileSync(file));
     const destDir = realProfileDestDir(path.join(root, 'runtime'));
 
-    // Both an initial snapshot and a refresh of an existing signed-in copy
-    // must be safe before the next Chrome launch.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       await snapshotRealProfile({ source, destDir, platform: 'darwin' });
       const copiedState = JSON.parse(fs.readFileSync(path.join(destDir, 'Local State'), 'utf8'));
@@ -291,7 +284,6 @@ describe('snapshotRealProfile', () => {
       expect(copiedDb.prepare('SELECT COUNT(*) AS count FROM token_service').get()?.count).toBe(0);
       copiedDb.close();
 
-      // Simulate identity left by an older Cindy build, never by a real login.
       fs.writeFileSync(path.join(destDir, 'Default', 'Preferences'), fs.readFileSync(sourcePrefs));
     }
     for (const [index, file] of [sourceLocalState, sourcePrefs, webData].entries()) {
@@ -615,8 +607,6 @@ describe('snapshotRealProfile', () => {
     fs.mkdirSync(path.join(destDir, 'Default'), { recursive: true });
     writeSqlite(path.join(destDir, 'Default', 'Cookies'), 'cookies', 'stale-cookie');
     writeSqlite(path.join(destDir, 'Default', 'Login Data'), 'logins', 'stale-login');
-    // The first cookie DB copies; failure of another required cookie DB must
-    // still leave the previous complete snapshot untouched.
     fs.writeFileSync(
       path.join(source.userDataDir, 'Profile 6', 'Network', 'Cookies'),
       'not-a-sqlite-db',
@@ -633,8 +623,6 @@ describe('snapshotRealProfile', () => {
     expect(leftoverStagingNames(destDir)).toEqual([]);
   });
 
-  // 显式超时,不吃全局 20s(win32)/5s(其他):用例每次真实建 3 个 profile、各开一个
-  // SQLite 排他锁,空载本机约 1.4s,CI 负载机器实测慢 14x ⇒ 20s 会翻。
   it.each(['darwin', 'win32', 'linux'] as const)(
     'copies cookies while optional stores have exclusive SQLite locks (%s)',
     async (platform) => {
@@ -657,7 +645,6 @@ describe('snapshotRealProfile', () => {
           'session-cookie',
         );
         for (const name of names) {
-          // Never leave an old password store from a previous snapshot behind.
           expect(fs.existsSync(path.join(destDir, 'Default', name))).toBe(false);
           expect(result.filesCopied).not.toContain(path.join('Default', name));
         }
@@ -715,8 +702,6 @@ describe('snapshotRealProfile', () => {
     const db = new DatabaseSync(path.join(source.userDataDir, 'Profile 6', 'Cookies'));
     db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;');
     const realExec = DatabaseSync.prototype.exec;
-    // Keep the real exclusive-lock conflict, but do not spend the production
-    // busy timeout waiting for a lock this test only releases in finally.
     const exec = vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql) {
       if (sql === 'BEGIN') realExec.call(this, 'PRAGMA busy_timeout = 0');
       return realExec.call(this, sql);
@@ -731,7 +716,6 @@ describe('snapshotRealProfile', () => {
       exec.mockRestore();
       db.close();
     }
-    // 10s 只剩 25% 余量(本机实测 7.5s,其中 5s 是 SQLite busy timeout),CI 上必翻。
   }, 30_000);
 
   it('uses sqlite backup so dest has no WAL sidecar from the source', async () => {
@@ -819,7 +803,6 @@ describe('snapshotRealProfile', () => {
     const cookies = path.join(profileDir, 'Cookies');
     fs.writeFileSync(cookies, 'x');
     fs.chmodSync(cookies, 0);
-    // chmod 0 is not a Windows share lock; the helper only flags win32 EPERM/EBUSY.
     expect(profileIsLocked({ profileDir, platform: 'darwin' })).toBe(false);
     expect(profileIsLocked({ profileDir, platform: 'linux' })).toBe(false);
   });

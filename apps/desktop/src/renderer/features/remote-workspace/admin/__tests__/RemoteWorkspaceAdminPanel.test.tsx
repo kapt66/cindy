@@ -1,74 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：`RemoteWorkspaceAdminPanel`（「远程工作区」全局页签的真实页面主体）。
- *   可观察的是「页面围绕**工作区**工作，不围绕当前任务」这件事：
- *     ① 页头是**单行 ≤40px**：**工作区实例名（目录名）最显眼**（13px + 中粗）→ 模板名 · 机器名
- *        → 占用，三块**靠左紧凑**、固定 16px 间距依次紧挨（不撑开），逐段截断、不换行；
- *        目录名就是主标题，**不再单独显示目录段**；右侧通用操作（占用 / 解除占用 / 在网页打开）
- *        靠右且不被窄窗口挤压；
- *     ② 分类导航左对齐紧凑排列（inline 轨道、不拉伸铺满、不参与 space-between）；
- *     ③ 三个分类（概览 / 版本控制 / 远程连接）可切换；远程连接内是上下分栏
- *        （顶部服务器管理 + 客户端/串流控制，底部画面），服务器管理细节由
- *        `RemoteWorkspaceAdminServer.test.tsx` 单独覆盖；
- *     ④ 远程连接横条控制区（启动 / 停止是同一个按钮切换、详情浮层、串流信息、全屏 + 状态文案）
- *        与占满剩余高度的画面；
- *        详情是 Popover 浮层，**开合不改变任何布局**（控制条高度/子节点、画面容器 class 都不变）；
- *     ⑤ 全屏是极简模式（对齐 PSB 网页）：全屏画面里不再渲染控制条，只剩右下角一个图标切换按钮，
- *        已开启的「串流信息」HUD 仍在右上角；Esc / 按钮都能退出；
- *     ⑥ 数据只来自 `adminContext`，**从不读当前任务的 PSB 会话状态**（mock 里放了一个
- *        会话级 `sessionStatus`，本页不得调用）；Agent 任务结束与否不影响启动 / 停止；
- *     ⑦ 跟随主进程推送的**工作区变化**（`onAdminContextChanged`）：换工作区即换信息条、
- *        旧工作区的观看名额被释放；
- *     ⑧ 没有可用工作区 / preload 缺管理桥 / 读取失败时，都有对应空态，且页头与分类导航仍保留；
- *     ⑨ **串流生命周期**（2026-11-26 改口）：进入页面**不自动开播**（远端 running / active 也
- *        不触发），点「启动」才订阅；离开页签仍自动 `adminStreamStop` 释放名额，回来需要用户
- *        再点「启动」；
- *     ⑩ **可交互观看**（2026-11-26）：订阅后指针 / 键盘 / 滚轮经工作区级 `adminStreamInput`
- *        转发，坐标是远端屏幕像素；全屏时普通键转发并拦宿主默认行为、F5 留给宿主；失焦补发
- *        release-all；输入通道缺失时降级为「只读观看」标签且不转发；
- *     ⑪ **串流信息 HUD / 停止清屏**（2026-11-26）：HUD 显示最近 1s FPS、码率、解码耗时、丢帧、
- *        队列等真实统计（缺字段「—」），全屏保留；停止 / closed 后画面立即清空；「在网页打开」
- *        遇到工作区已不存在时给专门的可行动文案。
- *     ⑫ **宿主光标形状同步**（2026-11-26，同日改口径）：订阅建立后 `stream.cursor` 的
- *        `name` 映射成**宿主风格 CSS 关键字**、且**只在鼠标停在画面区域（canvas）时**写到
- *        `canvas.style.cursor`；移出画面立即恢复宿主默认、重新进入用缓存形状；旧 serial 不丢弃
- *        （真机日志证明 PSB serial 不严格单调）、别的观看端的形状被忽略；停止 / closed / 错误 /
- *        卸载后恢复宿主默认光标；HUD 与全屏退出按钮显式 `cursor-default` / `cursor-pointer`，
- *        不继承远端形状；全屏时 canvas 仍在 stage 里，样式继续生效。不再生成 PNG data URL。
- *        （这一条由文档复审 2026-11-26 补充：旧实现写 stage + 位图自定义光标，口径已作废。）
- *     ⑬ **「串流中」只认首帧 / 停止失败也清屏 / 边沿保序**（2026-11-26 独立审查修复）：
- *        `streaming` 只由 `frame` 事件置 true（`status.active` 既不能提前点亮，也不能在帧仍在到
- *        时把它切回未启动，启动后到首帧之间显示「已连接，等待画面…」）；`adminStreamStop` reject
- *        时同样清空画面并复位成未启动（手动停止与页签隐藏的自动停止都覆盖），失败只留一条中性
- *        可行动提示；`capability:false` 时点「启动」给原因而不是静默；同一帧里「移动 → 按下」按
- *        这个顺序发出（移动经 rAF 合并、边沿经 `pump.sendEdge` 先冲刷）。
- *     ⑭ **版本控制检查通知的页面接线**（2026-11-26，CINDY-RW-10）：main 广播 advisory 后，版本
- *        控制分类从统一占位空态切换为 `variant="inline"` 的内联提示条（查看详情 / 一键清理 /
- *        继续）；「一键清理」先二次确认、确认后才按 kind + `confirm:true` 调
- *        `runWorkspaceVcsAction`（202 后出现「清理已开始」）；「继续」关提示并调
- *        `runWorkspaceVcsAction({kind:'continue'})` 清 main 缓存（否则换窗口 / hydrate 复现已忽略
- *        的提示，VCS 现行口径）；页头占用 / 解除占用成功后兜底 `hydrateWorkspaceVcsNotice`
- *        （推送已覆盖时幂等）。
- *     ⑮ **多窗口 owner 语义**（2026-11-27 复审 P1）：`closed(superseded)` 是**非终态**（同会话新
- *        连接继续送帧：保留相位 / 画面、不提示、不释放 owner）；事件驱动的结束（PSB 关闭 /
- *        错误断开）必须向 main 发一次「仅释放 owner」（否则 owner 计数泄漏、最后一个窗口停止时
- *        流不停）；`starting` 相位卸载也要发 stop（旧实现只在 connected 发，启动落定后成僵尸
- *        订阅）。
- * - Bug / 规则依据：用户 2026-11-26 两轮口径（入口与页面改为「远程工作区」；页头右侧通用操作、
- *   分类左对齐、详情改浮层、新增全屏；串流可交互 + 进入页面不自动开播）；产品正本
- *   `docs/product-rules/psb-remote-workspace-sessions.md` §2.4 / §2.7 / §6；工程契约
- *   `docs/dev-rules/psb-remote-session-transport.md` §13.5；契约正本
- *   `apps/desktop/src/shared/psb-workspace-admin.ts`、`shared/psb-remote-workspace.ts` 与
- *   `shared/psb-workspace-vcs.ts`。
- * - 现有覆盖缺口：旧页面测试锁的是「跟随当前任务 + 会话终态文案」，与工作区级语义相反；
- *   本文件覆盖工作区级跟随、页头操作、分类对齐、浮层不改布局、全屏、空态与解耦，以及本轮的
- *   串流生命周期（手动启动 / 离开释放）/ 输入转发 / 释放策略。
- * - 最小失败输入：页面重新调用 `sessionStatus`；信息行换行把布局推高；分类控件被拉伸铺满；
- *   详情插进布局把画面顶下去；切工作区不释放旧观看名额；缺桥时崩溃或整页空白；打开页面必须
- *   手动点启动；页签不可见仍占观看名额；黑边坐标发成 0,0；失焦不补 keyup。
- * - tier：unit（jsdom + RTL，无真实 PSB / Electron）。
- */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -90,7 +20,6 @@ import { createMekaRemoteTaskFixture, mekaTaskRecord } from '../../operations/__
 import { RemoteWorkspaceAdminPanel } from '../RemoteWorkspaceAdminPanel';
 import { PSB_STREAM_FRAME_FLAG_KEYFRAME, PSB_STREAM_FRAME_TYPE } from '../../stream/psbStreamFrame';
 
-// 保留生产播放器，只替换 jsdom 缺失的 WebCodecs 和 canvas；HUD 的设备统计独立注入。
 const playerMock = vi.hoisted(() => ({
   drawImage: vi.fn(),
   dispose: vi.fn(),
@@ -157,8 +86,6 @@ class MekaFixtureVideoDecoder {
   }
 }
 
-// 详情浮层用受控的轻量替身：模拟 Popover 的开合语义，避免 Radix 在 jsdom 里依赖
-// ResizeObserver / 浮层定位；生产代码仍使用仓库共享 Popover 组件。
 vi.mock('@/components/ui/popover', async () => {
   const React = await import('react');
   const ReactDOM = await import('react-dom');
@@ -186,8 +113,6 @@ vi.mock('@/components/ui/popover', async () => {
         },
       });
     },
-    // 真实 Popover 的内容 portal 到 body：替身保持同样的「不占宿主布局」语义，才能验证
-    // 「打开详情不改变控制条 / 画面的布局」。
     PopoverContent: ({ children }: { children: React.ReactNode; portalContainer?: unknown }) => {
       const state = React.useContext(PopoverState);
       if (!state.open) return null;
@@ -210,13 +135,6 @@ vi.mock('@/lib/toast', () => ({
   },
 }));
 
-/**
- * 「需要先占用」确认框的替身。
- *
- * 页面本身不用 `useConfirmDialog`（VCS 清理走内联确认），但串流的占用待确认路径经
- * `useOptionalConfirmDialog` 取全局确认框；裸渲染没有 Provider 时它会返回 null（降级成普通失败）。
- * 这里给一个可断言的替身，钉住「确认 → 占用 → 重试」与「取消 → 不占用不重试」两条路径。
- */
 const confirmDialogMock = vi.hoisted(() => ({ confirm: vi.fn(async () => true) }));
 vi.mock('@/components/ui/confirm-dialog-provider', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/components/ui/confirm-dialog-provider')>()),
@@ -236,7 +154,6 @@ const STREAM_ACTIVE: PsbWorkspaceAdminStreamStatus = {
   reasonCode: null,
 };
 
-/** 一条宿主光标形状（PSB `stream.cursor` 解包后的形状；尺寸 / 热点都取合法值）。 */
 const CURSOR_SHAPE: PsbStreamCursorShape = {
   serial: 2,
   width: 32,
@@ -272,7 +189,6 @@ function context(patch: Partial<PsbWorkspaceAdminContext> = {}): PsbWorkspaceAdm
   };
 }
 
-/** stale（固定信息来自本机快照）上下文：页头照旧，状态类信息未知。 */
 function staleContext(patch: Partial<PsbWorkspaceAdminContext> = {}): PsbWorkspaceAdminContext {
   return context({
     stale: true,
@@ -288,10 +204,6 @@ function staleContext(patch: Partial<PsbWorkspaceAdminContext> = {}): PsbWorkspa
   });
 }
 
-/**
- * 旧会话级桥方法（`sessionStatus`）故意也放进 mock：本页不得调用它 —— 那是「页面还依赖
- * 当前任务」的直接证据。它存在但零调用，是解耦断言的对照物。
- */
 const mekaTasks = createMekaRemoteTaskFixture();
 const bridge = {
   ...mekaTasks.bridge,
@@ -306,16 +218,12 @@ const bridge = {
   readMekaWorkspaceRelease: vi.fn(),
   releaseMekaWorkspaceWithTeardown: vi.fn(),
   openWebWorkspace: vi.fn(),
-  /** 工作区级输入通道（可交互观看）；缺方法的降级路径由专门用例覆盖。 */
   adminStreamInput: vi.fn(),
-  /** 画面捕获态开关（全屏时让 main 抑制宿主快捷键）。 */
   setAdminStreamCaptureActive: vi.fn(),
   sessionStatus: vi.fn(),
-  /** 版本控制检查通知（CINDY-RW-10）：main 广播 → store → 版本控制分类的内联提示条。 */
   workspaceVcsNotice: vi.fn(),
   onWorkspaceVcsNotice: vi.fn(),
   runWorkspaceVcsAction: vi.fn(),
-  /** 服务器管理（task-5 的 IPC 面；本文件只钉远程连接上下分栏接线）。 */
   workspaceServerStatus: vi.fn(),
   workspaceServerAction: vi.fn(),
   workspaceServerOperation: vi.fn(),
@@ -326,33 +234,20 @@ const bridge = {
 let pushContext:
   | ((event: { context: PsbWorkspaceAdminContext | null; localSessionId?: string | null }) => void)
   | null = null;
-/**
- * 串流事件监听者集合。
- *
- * 生产 preload 的 `onAdminStreamEvent` 是 fan-out（`createIpcFanOut`），同一条广播可以有多个
- * 监听者：画面事件归连接区、宿主光标形状归 `usePsbStreamCursor`。测试替身必须保留这个语义，
- * 否则「多个 hook 各订阅一次」会互相顶掉。
- */
 const streamEventHandlers = new Set<(event: unknown) => void>();
 
 function pushStreamEvent(event: unknown): void {
   for (const handler of [...streamEventHandlers]) handler(event);
 }
 
-/** main → renderer 的版本控制通知处理器（页面 hook 通过 `onWorkspaceVcsNotice` 订阅）。 */
 const vcsNoticeHandlers = new Set<(event: unknown) => void>();
 
-/** 模拟 main 的广播（与占用 / 释放成功后 `emitWorkspaceVcsNotice` 同形）。 */
 function pushVcsNotice(notice: WorkspaceVcsNotice | null, workspaceId = 'ws-a'): void {
   for (const handler of [...vcsNoticeHandlers]) {
     handler({ workspaceId, operation: 'occupy', notice });
   }
 }
 
-/**
- * 0.1.180 advisory 样例（成功占用 / 释放后附带的建议）：「查看详情 / 一键清理 / 继续」。
- * 文案来自 PSB（`messageZh` / `descriptionZh`），Cindy 只展示。
- */
 const VCS_ADVISORY: WorkspaceVcsNotice = {
   code: 'WORKSPACE_VCS_DIRTY',
   advisory: true,
@@ -377,9 +272,7 @@ const VCS_ADVISORY: WorkspaceVcsNotice = {
   ],
 };
 
-/** Fullscreen API 替身（jsdom 没有）：记录调用并模拟浏览器切换全屏元素。 */
 let fullscreenElement: Element | null = null;
-/** 通过参数传 `this`，避免 `no-this-alias` 把「模拟器里记住全屏元素」当成别名。 */
 function rememberFullscreenElement(element: Element | null): void {
   fullscreenElement = element;
 }
@@ -416,7 +309,6 @@ beforeEach(async () => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
     drawImage: playerMock.drawImage,
   } as unknown as CanvasRenderingContext2D);
-  // 占用确认框替身每个用例复位（`clearAllMocks` 不清实现）：默认「用户点了确认」。
   confirmDialogMock.confirm.mockReset();
   confirmDialogMock.confirm.mockResolvedValue(true);
   pushContext = null;
@@ -433,8 +325,6 @@ beforeEach(async () => {
     decodeLatencyP95Ms: null,
   };
   bridge.adminContext.mockResolvedValue({ context: context() });
-  // 默认「远端没在采集 / 桌面会话不知道」：老用例走手动「启动」路径；自动恢复由专门用例显式给
-  // `desktopSession: 'running'` / `active: true` 触发。
   bridge.adminStreamStatus.mockResolvedValue({
     status: { ...STREAM_ACTIVE, active: false, desktopSession: null },
   });
@@ -449,7 +339,6 @@ beforeEach(async () => {
   bridge.occupyWorkspace.mockResolvedValue({ workspace: {} });
   bridge.releaseWorkspace.mockResolvedValue({ workspace: {} });
   bridge.openWebWorkspace.mockResolvedValue(undefined);
-  // 默认没有版本控制通知：既有用例看的就是「没有通知时保留占位空态」。
   bridge.workspaceVcsNotice.mockResolvedValue({ workspaceId: 'ws-a', notice: null });
   bridge.onWorkspaceVcsNotice.mockImplementation((handler: (event: unknown) => void) => {
     vcsNoticeHandlers.add(handler);
@@ -464,9 +353,6 @@ beforeEach(async () => {
     operationId: 'op-1',
     data: null,
   });
-  // 分类拆分用例只要求「点得开、有面板」；服务器面板的完整状态/门禁在
-  // RemoteWorkspaceAdminServer.test.tsx 覆盖。默认给一个 unsupported 状态，避免
-  // 面板把测试环境当成「真的在跑服务器」。
   bridge.workspaceServerStatus.mockResolvedValue({
     kind: 'ready',
     status: {
@@ -568,7 +454,6 @@ function pushMekaDecodedFrame(size = 64) {
   decoder?.paint();
 }
 
-/** 渲染并等首次 `adminContext` 返回。 */
 async function renderPanel(input?: {
   sessionId?: string;
   active?: boolean;
@@ -594,16 +479,12 @@ async function renderPanel(input?: {
   return view;
 }
 
-/** 输入事件经串行发送器的 promise 链排队：等微任务落定后再断言 IPC 调用。 */
 async function flushInput(): Promise<void> {
   await act(async () => {
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
   });
 }
 
-/**
- * 给 canvas 补上「远端 1920×1080 画面显示在 960×540 区域」的几何（jsdom 不做真实布局）。
- */
 function stubCanvasGeometry(
   canvas: HTMLCanvasElement,
   size: { width: number; height: number; displayWidth: number; displayHeight: number },
@@ -629,8 +510,6 @@ function stubCanvasGeometry(
 it('renders the workspace header as one compact left-aligned line with right-aligned actions', async () => {
   await renderPanel();
   const line = screen.getByTestId('remote-workspace-admin-workspace-line');
-  // 结构契约（可见布局本身交给 `pnpm ui:check`）：信息组在左、名称 / 模板 · 机器 / 占用三段
-  // 按顺序紧挨，右侧操作同在这条页头行里。
   const info = screen.getByTestId('remote-workspace-admin-workspace-info');
   const name = screen.getByTestId('remote-workspace-admin-workspace-name');
   const meta = screen.getByTestId('remote-workspace-admin-workspace-meta');
@@ -638,12 +517,9 @@ it('renders the workspace header as one compact left-aligned line with right-ali
   expect(info.children[0]).toBe(name);
   expect(info.children[1]).toBe(meta);
   expect(info.children[2]).toBe(occupancy);
-  // 不再有独立目录段：目录名就是主标题，页头里只出现一次（`proj-a`）。
   expect(screen.queryByTestId('remote-workspace-admin-workspace-directory')).toBeNull();
-  // 页头行同时包含信息组与右侧操作（同一行，不是内容区里的独立浮层）。
   const actions = screen.getByTestId('remote-workspace-admin-actions');
   expect(within(line).getByTestId('remote-workspace-admin-actions')).toBe(actions);
-  // 内容 = 实例名（目录名）/ 模板名 · 机器名 / 占用（自己占用时显示 PSB 回的名字并追加「（你）」）。
   expect(name.textContent).toBe('proj-a');
   expect(meta.textContent).toBe('Saga2 · Machine A');
   expect(occupancy.textContent).toBe(
@@ -662,7 +538,6 @@ it('renders the workspace header as one compact left-aligned line with right-ali
 it('omits the template segment from the header when PSB has no template title', async () => {
   bridge.adminContext.mockResolvedValue({ context: context({ templateTitle: null }) });
   await renderPanel();
-  // 模板为空时只显示机器，不会留下「· 打包机」或空占位。
   expect(screen.getByTestId('remote-workspace-admin-workspace-meta').textContent).toBe('Machine A');
   expect(screen.getByTestId('remote-workspace-admin-workspace-name').textContent).toBe('proj-a');
 });
@@ -671,8 +546,6 @@ it('keeps the category navigation as one tablist inside a dedicated nav row', as
   await renderPanel();
   const nav = screen.getByTestId('remote-workspace-admin-categories');
   const track = screen.getByRole('tablist');
-  // 结构契约（左对齐 / 不拉伸的视觉本身交给 `pnpm ui:check`）：页面里只有一个分类 tablist，
-  // 且它就在分类导航行里，不和页头操作混在一起。
   expect(within(nav).getByRole('tablist')).toBe(track);
   expect(within(nav).getAllByRole('tab')).toHaveLength(3);
 });
@@ -956,7 +829,6 @@ it('occupy / release / open-web actions call the bridge and refresh the workspac
     canRetry: false,
   });
   await renderPanel();
-  // 自己占着 → 显示「解除占用」。
   const release = screen.getByRole('button', {
     name: i18n.t('remoteWorkspace.admin.actionRelease'),
   });
@@ -975,10 +847,8 @@ it('occupy / release / open-web actions call the bridge and refresh the workspac
   const releaseDialog = screen.queryByRole('dialog');
   if (releaseDialog) fireEvent.click(within(releaseDialog).getByRole('button', { name: /Close/ }));
   const callsAfterRelease = bridge.adminContext.mock.calls.length;
-  // 成功 → 刷新工作区上下文（占用者 / 状态以主进程事实为准）。
   expect(callsAfterRelease).toBeGreaterThan(1);
 
-  // 推送一个「未占用」的工作区：按钮切换成「占用」，点击后调 occupyWorkspace。
   await act(async () => {
     pushContext?.({
       context: context({ occupancy: { occupied: false, byMe: false, personName: '' } }),
@@ -1073,7 +943,6 @@ it('shows the version-control advisory inline without legacy cleanup', async () 
     i18n.t('mekaWorkspaceVcs.unavailable'),
   );
 
-  // main 广播 advisory（与占用成功后的推送同一路径）：不刷新页面就出现内联提示条。
   await act(async () => {
     pushVcsNotice(VCS_ADVISORY);
   });
@@ -1104,8 +973,6 @@ it('dismisses the inline version-control advisory when the user keeps using the 
   });
   expect(screen.getByTestId('workspace-vcs-notice')).toBeTruthy();
 
-  // 「继续」= 关闭提示 + 调 main 清缓存（VCS 现行口径：只清本地通知的话，换窗口 /
-  // hydrate 会复现已忽略的提示，所以必须发 `kind:'continue'`）。
   await act(async () => {
     fireEvent.click(screen.getByText('忽略提示，继续使用工作区'));
   });
@@ -1114,7 +981,6 @@ it('dismisses the inline version-control advisory when the user keeps using the 
     kind: 'continue',
   });
   expect(screen.queryByTestId('workspace-vcs-notice')).toBeNull();
-  // 关掉提示不会改变仓库面板。
   expect(screen.getByTestId('remote-workspace-admin-version-control').textContent).toContain(
     i18n.t('mekaWorkspaceVcs.unavailable'),
   );
@@ -1197,12 +1063,9 @@ it('shows the person’s name when occupying is rejected because someone else to
 });
 
 it('works from the workspace context alone: no task/session state is read, and the viewer works after the Agent ends', async () => {
-  // 工作区上下文来自 main 的兜底解析（source=last-used 表示不是从某个任务解析的）：
-  // 页面没有任何「任务是否结束」的输入，启动 / 停止照常可用。
   bridge.adminContext.mockResolvedValue({ context: context({ source: 'last-used' }) });
   await renderPanel();
   expect(bridge.adminContext).toHaveBeenCalledWith({ localSessionId: 'local-a' });
-  // 旧会话级接口一次都不该被调用。
   expect(bridge.sessionStatus).not.toHaveBeenCalled();
 
   const start = screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') });
@@ -1216,7 +1079,6 @@ it('works from the workspace context alone: no task/session state is read, and t
     pushMekaDecodedFrame();
   });
   expect(playerMock.drawImage).toHaveBeenCalled();
-  // 画面可用后同一个按钮变成可用的「停止」。
   const stop = screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.stop') });
   expect((stop as HTMLButtonElement).disabled).toBe(false);
   expect(
@@ -1334,7 +1196,6 @@ it('shows the PlayMode failure reason instead of a success', async () => {
 
 it('uses one start/stop button that switches label with the stream state', async () => {
   await renderPanel();
-  // 未在播：控制条左侧只有一个「启动」按钮，不并排「停止」。
   expect(
     screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }),
   ).toBeTruthy();
@@ -1347,7 +1208,6 @@ it('uses one start/stop button that switches label with the stream state', async
   expect(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.stop') })).toBeTruthy();
   expect(screen.queryByRole('button', { name: i18n.t('remoteWorkspace.session.start') })).toBeNull();
 
-  // 再点「停止」：执行现有停止逻辑并清画面，按钮切回「启动」。
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.stop') }));
   });
@@ -1361,13 +1221,11 @@ it('uses one start/stop button that switches label with the stream state', async
 
 it('starts, stops and streams in a full-height stage', async () => {
   await renderPanel();
-  // 未启动：状态文案 + 画面区空态（两处都写「串流未启动」）。
   expect(screen.getAllByText(i18n.t('remoteWorkspace.session.streamIdle')).length).toBeGreaterThan(
     0,
   );
   expect(screen.getByText(i18n.t('remoteWorkspace.admin.streamStartHint'))).toBeTruthy();
   const canvas = document.querySelector('canvas') as HTMLCanvasElement;
-  // 画面在占满剩余高度的 stage 里（具体几何 / 不产生第二层滚动条由 `pnpm ui:check` 目检）。
   const stage = screen.getByTestId('remote-workspace-admin-stream-stage');
   expect(stage.contains(canvas)).toBe(true);
 
@@ -1375,13 +1233,11 @@ it('starts, stops and streams in a full-height stage', async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
   expect(bridge.adminStreamStart).toHaveBeenCalledWith({ workspaceId: 'ws-a', mekaViewerOnly: true });
-  // 订阅成功 ≠ 有画面：先显示「已连接，等待画面…」，不显示「串流中」。
   expect(screen.getByTestId('remote-workspace-admin-stream-status').textContent).toBe(
     i18n.t('remoteWorkspace.session.streamWaiting'),
   );
   expect(screen.queryByText(i18n.t('remoteWorkspace.session.streamIdle'))).toBeNull();
 
-  // PSB 的 `active` 不是本端「有画面」的判据：status.active:true 也不切「串流中」。
   await act(async () => {
     pushStreamEvent({
       type: 'status',
@@ -1406,7 +1262,6 @@ it('starts, stops and streams in a full-height stage', async () => {
   });
   expect(playerMock.drawImage).not.toHaveBeenCalled();
   expect(canvas.getAttribute('data-has-picture')).toBe('false');
-  // 解码器画出首帧才进入「串流中」并自动收窗。
   await act(async () => {
     pushMekaDecodedFrame(1024);
   });
@@ -1417,7 +1272,6 @@ it('starts, stops and streams in a full-height stage', async () => {
   expect(playerMock.drawImage).toHaveBeenCalledOnce();
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
-  // 帧仍在到但 PSB 回推 active:false：不能把已经在播的画面切回未启动。
   await act(async () => {
     pushStreamEvent({
       type: 'status',
@@ -1486,7 +1340,6 @@ it('turns full screen into a minimal picture-only view with one corner toggle', 
   });
   expect(requestFullscreen).toHaveBeenCalledTimes(1);
   expect(stage.getAttribute('data-fullscreen')).toBe('true');
-  // 极简全屏（对齐 PSB 网页）：画面里不再挂控制条 / 启动停止按钮，只剩右下角一个图标按钮。
   expect(within(stage).queryByTestId('remote-workspace-admin-stream-controls')).toBeNull();
   expect(
     within(stage).queryByRole('button', { name: i18n.t('remoteWorkspace.session.start') }),
@@ -1495,7 +1348,6 @@ it('turns full screen into a minimal picture-only view with one corner toggle', 
     name: i18n.t('remoteWorkspace.admin.exitFullscreen'),
   });
   expect(exit.textContent).toBe('');
-  // 全屏画面里只有一个本地控件（右下角退出按钮），位置本身交给 ui:check。
   expect(within(stage).getAllByRole('button')).toEqual([exit]);
 
   await act(async () => {
@@ -1504,17 +1356,12 @@ it('turns full screen into a minimal picture-only view with one corner toggle', 
   });
   expect(exitFullscreen).toHaveBeenCalledTimes(1);
   expect(stage.getAttribute('data-fullscreen')).toBeNull();
-  // 退出后非全屏控制条仍在：启动 / 停止 / 详情 / 串流信息 / 全屏。
   expect(screen.getByTestId('remote-workspace-admin-stream-controls')).toBeTruthy();
   expect(
     screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.streamInfo') }),
   ).toBeTruthy();
 });
 
-/**
- * 观看中切换界面语言不能重建播放器（2026-11-26 独立审查 P2）：旧实现播放器 effect 依赖 `[t]`，
- * 语言一变就 dispose 当前实例；新实例没有上一次的 config，画面白掉、只能手动停 / 再启动。
- */
 it('keeps the player instance when the UI language changes mid-stream', async () => {
   await renderPanel();
   expect(playerMock.createCount).toBe(1);
@@ -1527,7 +1374,6 @@ it('keeps the player instance when the UI language changes mid-stream', async ()
   await act(async () => {
     await i18n.changeLanguage('de');
   });
-  // 不重建、不 dispose：同一个播放器实例继续收帧，画面仍在。
   expect(playerMock.createCount).toBe(1);
   expect(playerMock.dispose).not.toHaveBeenCalled();
   const canvas = document.querySelector('canvas') as HTMLCanvasElement;
@@ -1540,13 +1386,11 @@ it('clears the frozen picture when stopping or when PSB closes the viewer', asyn
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
   const canvas = document.querySelector('canvas') as HTMLCanvasElement;
-  // 收到帧 = 有画面：canvas 可见。
   await act(async () => {
     pushMekaDecodedFrame(1024);
   });
   expect(canvas.getAttribute('data-has-picture')).toBe('true');
 
-  // 手动停止：立刻清空画面，不能留下冻结的上一帧。
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.stop') }));
   });
@@ -1556,7 +1400,6 @@ it('clears the frozen picture when stopping or when PSB closes the viewer', asyn
     0,
   );
 
-  // PSB 主动关闭观看（closed 事件）：同样立刻清空。
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
@@ -1582,11 +1425,9 @@ it('syncs the remote cursor shape onto the picture only while the pointer is ove
   await renderPanel();
   const stage = screen.getByTestId('remote-workspace-admin-stream-stage') as HTMLDivElement;
   const canvas = screen.getByTestId('remote-workspace-admin-stream-canvas') as HTMLCanvasElement;
-  // 共享映射把远端 `name` 变成宿主风格关键字（2026-11-26 口径：不用位图 data URL）。
   expect(psbStreamCursorKeyword(CURSOR_SHAPE)).toBe('text');
   expect(psbStreamCursorKeyword({ ...CURSOR_SHAPE, name: 'left_side' })).toBe('ew-resize');
 
-  // 未启动：不订阅 cursor；指针也不在画面上，收到形状不该写任何样式。
   await act(async () => {
     pushStreamEvent({ type: 'cursor', sessionId: 'viewer-a', cursor: CURSOR_SHAPE });
   });
@@ -1596,7 +1437,6 @@ it('syncs the remote cursor shape onto the picture only while the pointer is ove
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
-  // 有画面后再进入画面：此刻还没有形状缓存 → 保持宿主默认（不伪造光标）。
   await act(async () => {
     pushMekaDecodedFrame(1024);
   });
@@ -1605,7 +1445,6 @@ it('syncs the remote cursor shape onto the picture only while the pointer is ove
   });
   expect(canvas.style.cursor).toBe('');
 
-  // 形状到达且指针在画面里：立刻写 CSS 关键字；只写 canvas，不写 stage（stage 含黑边 / HUD）。
   await act(async () => {
     pushStreamEvent({ type: 'cursor', sessionId: 'viewer-a', cursor: CURSOR_SHAPE });
   });
@@ -1613,13 +1452,9 @@ it('syncs the remote cursor shape onto the picture only while the pointer is ove
   expect(canvas.getAttribute('data-stream-cursor-keyword')).toBe('text');
   expect(canvas.getAttribute('data-stream-cursor-name')).toBe('text');
   expect(stage.style.cursor).toBe('');
-  // 永远宿主风格：画面样式里没有远端位图。
   expect(canvas.style.cursor).not.toContain('url(');
   expect(canvas.style.cursor).not.toContain('data:image/png');
 
-  // 拖拽时指针被捕获到 stage（`usePsbStreamInteraction` 在 pointerdown 捕获）：canvas 会收到
-  // 一次「伪造的」pointerleave，但不能因此把 resize / grabbing 形状清掉。命中判定按 canvas 矩形
-  // 几何校正，捕获前后一致。
   stubCanvasGeometry(canvas, {
     width: 1920,
     height: 1080,
@@ -1632,14 +1467,12 @@ it('syncs the remote cursor shape onto the picture only while the pointer is ove
   });
   expect(canvas.style.cursor).toBe('text');
 
-  // 指针移到画面外（黑边外 / 容器内但不在 canvas 上）：立即恢复宿主默认，缓存保留。
   await act(async () => {
     fireEvent.pointerMove(stage, { clientX: 2000, clientY: 2000, pointerId: 1 });
   });
   expect(canvas.style.cursor).toBe('');
   expect(canvas.getAttribute('data-stream-cursor-keyword')).toBeNull();
 
-  // 指针不在画面时收到新形状：只缓存、不写样式（离开画面后不保持远端形状）。
   await act(async () => {
     pushStreamEvent({
       type: 'cursor',
@@ -1649,14 +1482,12 @@ it('syncs the remote cursor shape onto the picture only while the pointer is ove
   });
   expect(canvas.style.cursor).toBe('');
 
-  // 重新进入画面：立刻用缓存形状恢复，不必等下一帧 cursor 事件。
   await act(async () => {
     fireEvent.pointerEnter(canvas);
   });
   expect(canvas.style.cursor).toBe('ew-resize');
   expect(canvas.getAttribute('data-stream-cursor-name')).toBe('left_side');
 
-  // serial 回退不是「旧形状」：新形态照常生效（真机日志证明 PSB 的 serial 不严格单调）。
   await act(async () => {
     pushStreamEvent({
       type: 'cursor',
@@ -1666,7 +1497,6 @@ it('syncs the remote cursor shape onto the picture only while the pointer is ove
   });
   expect(canvas.style.cursor).toBe('wait');
 
-  // 别的观看端 / 旧会话收尾：按 viewerSessionId 过滤，多观看端不串味。
   await act(async () => {
     pushStreamEvent({
       type: 'cursor',
@@ -1676,23 +1506,19 @@ it('syncs the remote cursor shape onto the picture only while the pointer is ove
   });
   expect(canvas.style.cursor).toBe('wait');
 
-  // 离开整个画面容器（切到控制条 / 页签外）：同样立即恢复宿主默认。
   await act(async () => {
     fireEvent.pointerLeave(stage);
   });
   expect(canvas.style.cursor).toBe('');
 
-  // 停止观看：立刻回宿主默认光标（远端形状不能留在宿主画面上），缓存也清掉。
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.stop') }));
   });
   expect(canvas.style.cursor).toBe('');
-  // 停止后再收到形状也不再写（订阅已结束 / 缓存已清）。
   await act(async () => {
     pushStreamEvent({ type: 'cursor', sessionId: 'viewer-a', cursor: CURSOR_SHAPE });
   });
   expect(canvas.style.cursor).toBe('');
-  // 重新「启动」不会恢复停止前的形状：缓存随订阅归零，等新形状到达。
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
@@ -1718,8 +1544,6 @@ it('restores the host cursor on closed / error / unmount and keeps local overlay
   });
   expect(canvas.style.cursor).toBe('text');
 
-  // 画面里的本地浮层（串流信息 HUD 及其关闭按钮）显式声明宿主光标：不继承远端形状。
-  // 关键字只写在 canvas 上（HUD 是它的兄弟节点，stage 也不写），所以浮层拿不到远端光标。
   await act(async () => {
     fireEvent.click(screen.getByTestId('remote-workspace-admin-stream-info-toggle'));
   });
@@ -1727,12 +1551,10 @@ it('restores the host cursor on closed / error / unmount and keeps local overlay
   const hudClose = within(hud).getByRole('button', {
     name: i18n.t('remoteWorkspace.admin.streamInfoClose'),
   });
-  // 关闭按钮自身不写远端光标样式（cursor 外观由本地 chrome 决定，不由远端形状泄漏进来）。
   expect(hudClose.style.cursor).toBe('');
   expect(stage.style.cursor).toBe('');
   expect((hud as HTMLElement).style.cursor).toBe('');
 
-  // 全屏时 canvas 仍在 stage 里：同一份关键字继续生效；退出按钮不继承远端形状。
   await act(async () => {
     fireEvent.click(
       screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.enterFullscreen') }),
@@ -1746,7 +1568,6 @@ it('restores the host cursor on closed / error / unmount and keeps local overlay
   });
   expect(exit.style.cursor).toBe('');
 
-  // PSB 主动关闭观看：光标随订阅一起恢复宿主默认（不能把远端形状留在画面上）。
   await act(async () => {
     pushStreamEvent({
       type: 'closed',
@@ -1762,7 +1583,6 @@ it('restores the host cursor on closed / error / unmount and keeps local overlay
   expect(canvas.style.cursor).toBe('');
   expect(canvas.getAttribute('data-stream-cursor-keyword')).toBeNull();
 
-  // 错误断开（`error` 不一定会重置「已订阅」状态）：光标必须由事件本身清掉。
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
@@ -1788,8 +1608,6 @@ it('restores the host cursor on closed / error / unmount and keeps local overlay
   }));
   if (screen.queryByRole('dialog')) await closeMekaStreamDialog();
 
-  // `error` 是**本轮失败**：状态机回到 error、画面与远端形状一起清掉；用户重新点「启动」才是
-  // 新的订阅（旧实现 error 后仍把 subscribed 当 true，界面停在不可解释的「串流中」）。
   expect(
     screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }),
   ).toBeTruthy();
@@ -1801,7 +1619,6 @@ it('restores the host cursor on closed / error / unmount and keeps local overlay
     pushStreamEvent({ type: 'cursor', sessionId: 'viewer-a', cursor: CURSOR_SHAPE });
   });
 
-  // 卸载（关页签 / 切工作区由页面按 workspaceId 重挂）：清掉画面上的远端形状。
   expect(canvas.style.cursor).toBe('text');
   view.unmount();
   expect(canvas.style.cursor).toBe('');
@@ -1820,17 +1637,13 @@ it('shows a live stream-info HUD with real frame statistics and closes it', asyn
   };
   await renderPanel();
   const stage = screen.getByTestId('remote-workspace-admin-stream-stage');
-  // 进入页面不自动开播：先由用户点「启动」（本批改口）。
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
   if (screen.queryByRole('dialog')) await closeMekaStreamDialog();
   expect(bridge.adminStreamStop).not.toHaveBeenCalled();
-  // 打开 HUD 前没有任何浮层。
   expect(screen.queryByTestId('remote-workspace-admin-stream-info')).toBeNull();
   fireEvent.click(screen.getByTestId('remote-workspace-admin-stream-info-toggle'));
-  // 打开 HUD 后推入最近 1s 的帧，再走一个采样周期：FPS / 码率来自真实帧数与字节数。
-  // 帧与采样分两个 act：`streaming` 由帧事件置位后要先落一次渲染，采样读到的才是「在播」。
   await act(async () => {
     for (let index = 0; index < 30; index += 1) {
       pushMekaDecodedFrame(100_000);
@@ -1840,9 +1653,7 @@ it('shows a live stream-info HUD with real frame statistics and closes it', asyn
     vi.advanceTimersByTime(1100);
   });
   const hud = screen.getByTestId('remote-workspace-admin-stream-info');
-  // HUD 是画面上的浮层（在 stage 内，不进入文档流；具体定位 / 层级由 ui:check 目检）。
   expect(stage.contains(hud)).toBe(true);
-  // 开关与浮层用 aria 关联：读屏能知道这个按钮控制哪块内容。
   expect(
     screen.getByTestId('remote-workspace-admin-stream-info-toggle').getAttribute('aria-controls'),
   ).toBe('remote-workspace-admin-stream-info');
@@ -1861,13 +1672,11 @@ it('shows a live stream-info HUD with real frame statistics and closes it', asyn
   expect(screen.getByTestId('remote-workspace-admin-stream-info-queue').textContent).toBe('2');
   expect(hud.textContent).toContain(i18n.t('remoteWorkspace.admin.streamInfoConnection'));
 
-  // 可关闭。
   fireEvent.click(
     screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.streamInfoClose') }),
   );
   expect(screen.queryByTestId('remote-workspace-admin-stream-info')).toBeNull();
 
-  // 全屏下 HUD 仍在右上角（不因极简全屏被隐藏）。
   fireEvent.click(screen.getByTestId('remote-workspace-admin-stream-info-toggle'));
   await act(async () => {
     fireEvent.click(
@@ -1926,10 +1735,8 @@ it('follows the pushed workspace change and releases the previous workspace view
       }),
     });
   });
-  // 旧工作区的观看名额随连接区卸载释放；播放器实例被 dispose（也清掉旧画面）。
   expect(bridge.adminStreamStop).toHaveBeenCalledWith({ workspaceId: 'ws-a' });
   expect(playerMock.dispose).toHaveBeenCalled();
-  // 页头跟随新工作区：主标题是目录名（实例名），模板名 · 机器名在名称之后。
   expect(screen.getByTestId('remote-workspace-admin-workspace-name').textContent).toBe('proj-b');
   expect(screen.getByTestId('remote-workspace-admin-workspace-meta').textContent).toBe(
     'Saga2 · Machine B',
@@ -1939,7 +1746,6 @@ it('follows the pushed workspace change and releases the previous workspace view
       value: i18n.t('remoteWorkspace.admin.occupancyFree'),
     }),
   );
-  // 新工作区是全新的观看端：可以重新启动。
   expect(
     (
       screen.getByRole('button', {
@@ -1955,7 +1761,6 @@ it('explains why there is no picture using PSB reason codes, not a dead end', as
   });
   await renderPanel();
   expect(screen.getByText(i18n.t('remoteWorkspace.admin.streamReasonNoDesktop'))).toBeTruthy();
-  // 空态里仍然可以点「启动」（PSB 状态未知时不预判失败）。
   expect(
     (
       screen.getByRole('button', {
@@ -1963,7 +1768,6 @@ it('explains why there is no picture using PSB reason codes, not a dead end', as
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(false);
-  // 远端没有 running 桌面会话也不自动发 start（本页一律手动启动）。
   expect(bridge.adminStreamStart).not.toHaveBeenCalled();
 });
 
@@ -1973,7 +1777,6 @@ it('keeps the page structure with a no-workspace hint when main resolves no work
   expect(screen.getByTestId('remote-workspace-admin-no-workspace').textContent).toContain(
     i18n.t('remoteWorkspace.admin.emptyNoWorkspaceTitle'),
   );
-  // 结构保留：页头 + 三个分类都在，只是没有观看端与通用操作。
   expect(screen.getByTestId('remote-workspace-admin-workspace-line').textContent).toContain('—');
   expect(screen.getAllByRole('tab')).toHaveLength(3);
   expect(screen.queryByTestId('remote-workspace-admin-actions')).toBeNull();
@@ -2011,7 +1814,6 @@ it('does not start on entry, starts only on demand, and still releases the viewe
     status: { ...STREAM_ACTIVE, active: false, desktopSession: 'running' },
   });
   const view = await renderPanel();
-  // 改口后的口径：进入页面**不**自动开播（即便远端 desktopSession:running / active 也不触发）。
   expect(bridge.adminStreamStart).not.toHaveBeenCalled();
   expect(
     screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }),
@@ -2020,7 +1822,6 @@ it('does not start on entry, starts only on demand, and still releases the viewe
     i18n.t('remoteWorkspace.session.streamIdle'),
   );
 
-  // 用户点「启动」才订阅；首帧之前是「已连接，等待画面…」。
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
@@ -2029,7 +1830,6 @@ it('does not start on entry, starts only on demand, and still releases the viewe
   expect(screen.getByTestId('remote-workspace-admin-stream-status').textContent).toBe(
     i18n.t('remoteWorkspace.session.streamWaiting'),
   );
-  // 这一轮里 PSB 状态本身写完 `active:false` 也不影响（`streaming` 只认 frame）。
   await act(async () => {
     pushMekaDecodedFrame(64);
   });
@@ -2037,7 +1837,6 @@ it('does not start on entry, starts only on demand, and still releases the viewe
     i18n.t('remoteWorkspace.session.streamLive'),
   );
 
-  // 离开页签：仍然自动停止，释放 PSB 的观看名额。
   view.rerender(
     <RemoteWorkspaceAdminPanel
       state={{}}
@@ -2049,7 +1848,6 @@ it('does not start on entry, starts only on demand, and still releases the viewe
   await act(async () => {});
   expect(bridge.adminStreamStop).toHaveBeenCalledWith({ workspaceId: 'ws-a' });
 
-  // 再回来：**未启动态**，需要用户再点「启动」（不会自动开播）。
   view.rerender(
     <RemoteWorkspaceAdminPanel state={{}} ctx={ctx('local-a', 'psb:psb-a')} active shellVisible />,
   );
@@ -2093,15 +1891,12 @@ it('forwards pointer, keyboard and wheel input as remote screen pixels', async (
   });
   await renderPanel();
   const stage = screen.getByTestId('remote-workspace-admin-stream-stage');
-  // 进入页面不自动开播：先由用户点「启动」，之后画面才接收输入；输入在首帧之后才可用。
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
   await act(async () => {
     pushMekaDecodedFrame(64);
   });
-  // 启动执行窗在成功后自动关闭，关闭时会把焦点还给触发按钮；stage 的 focusout 会补发
-  // 已按下的指针释放。等它完全卸载再按画面，否则下面「move → down」序列里会混入这次释放。
   await waitFor(() =>
     expect(
       screen.queryByRole('dialog', { name: i18n.t('remoteWorkspace.session.start') }),
@@ -2114,7 +1909,6 @@ it('forwards pointer, keyboard and wheel input as remote screen pixels', async (
   const canvas = document.querySelector('canvas') as HTMLCanvasElement;
   stubCanvasGeometry(canvas, { width: 1920, height: 1080, displayWidth: 960, displayHeight: 540 });
 
-  // 画面中心 → 远端 (960, 540)：远端像素 = 浏览器坐标 × 2。
   fireEvent.pointerDown(canvas, { clientX: 480, clientY: 270, button: 0, pointerId: 1 });
   await flushInput();
   expect(bridge.adminStreamInput).toHaveBeenCalledWith({
@@ -2122,9 +1916,6 @@ it('forwards pointer, keyboard and wheel input as remote screen pixels', async (
     event: { kind: 'pointerdown', x: 960, y: 540, button: 0 },
   });
 
-  // 同一帧内「移动到 (x,y) → 按下」必须按这个顺序发出：移动经 rAF 合并，边沿事件经
-  // `pump.sendEdge` 先冲刷待发移动。直接 sender.send 会让 pointerdown 抢在还没发出的
-  // pointermove 前面，远端就在旧位置按下（独立审查 P1）。
   bridge.adminStreamInput.mockClear();
   fireEvent.pointerMove(canvas, { clientX: 300, clientY: 200, pointerId: 1 });
   fireEvent.pointerDown(canvas, { clientX: 480, clientY: 270, button: 0, pointerId: 1 });
@@ -2139,7 +1930,6 @@ it('forwards pointer, keyboard and wheel input as remote screen pixels', async (
     event: { kind: 'pointermove', x: 600, y: 400 },
   });
 
-  // 点画面后焦点在画面上：被动态键盘事件才转发给远端。
   expect(document.activeElement).toBe(stage);
   await act(async () => {
     fireEvent.keyDown(stage, { key: 'a', code: 'KeyA' });
@@ -2150,7 +1940,6 @@ it('forwards pointer, keyboard and wheel input as remote screen pixels', async (
     event: { kind: 'keydown', key: 'a', code: 'KeyA' },
   });
 
-  // 滚轮：位置同上，delta 是 CSS 像素。
   await act(async () => {
     fireEvent.wheel(canvas, {
       clientX: 480,
@@ -2166,7 +1955,6 @@ it('forwards pointer, keyboard and wheel input as remote screen pixels', async (
     event: { kind: 'wheel', x: 960, y: 540, deltaX: 0, deltaY: 120 },
   });
 
-  // 右键菜单被拦在本地：右键属于远端，宿主不弹菜单。
   const contextMenu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
   canvas.dispatchEvent(contextMenu);
   expect(contextMenu.defaultPrevented).toBe(true);
@@ -2178,7 +1966,6 @@ it('captures every key in full screen, leaves host rescue shortcuts, and release
     status: { ...STREAM_ACTIVE, active: false, desktopSession: 'running' },
   });
   await renderPanel();
-  // 进入页面不自动开播：先由用户点「启动」，键鼠才有远端可发；首帧之后输入才可用。
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
@@ -2192,20 +1979,16 @@ it('captures every key in full screen, leaves host rescue shortcuts, and release
     fireEvent.click(enter);
     document.dispatchEvent(new Event('fullscreenchange'));
   });
-  // 键鼠进入捕获态（标签在控制条上，全屏时控制条本身隐藏，但输入语义不变）。
   expect(
     screen
       .getByTestId('remote-workspace-admin-stream-input-state')
       .getAttribute('data-input-state'),
   ).toBe('captured');
-  // 同时通知 main：本窗口进入捕获态（宿主菜单快捷键让路 —— Electron accelerator 在 main 侧，
-  // 渲染层 preventDefault 拦不住）。
   expect(bridge.setAdminStreamCaptureActive).toHaveBeenCalledWith({
     active: true,
     workspaceId: 'ws-a',
   });
 
-  // 普通键：拦住宿主默认行为并转发给远端。
   let ctrlSPrevented = false;
   await act(async () => {
     const event = new KeyboardEvent('keydown', {
@@ -2225,7 +2008,6 @@ it('captures every key in full screen, leaves host rescue shortcuts, and release
     event: { kind: 'keydown', key: 's', code: 'KeyS' },
   });
 
-  // F5 留给宿主自救：不拦、不转发。
   const f5 = new KeyboardEvent('keydown', {
     key: 'F5',
     code: 'F5',
@@ -2234,7 +2016,6 @@ it('captures every key in full screen, leaves host rescue shortcuts, and release
   });
   document.body.dispatchEvent(f5);
   expect(f5.defaultPrevented).toBe(false);
-  // Escape 也留给宿主（全屏下它的语义是退出全屏，转发给远端反而让用户出不去）。
   const escape = new KeyboardEvent('keydown', {
     key: 'Escape',
     code: 'Escape',
@@ -2246,7 +2027,6 @@ it('captures every key in full screen, leaves host rescue shortcuts, and release
   await flushInput();
   expect(bridge.adminStreamInput).toHaveBeenCalledTimes(1);
 
-  // 窗口失焦：补发 keyup，远端不会停在「S 一直按着」。
   await act(async () => {
     window.dispatchEvent(new Event('blur'));
   });
@@ -2257,14 +2037,12 @@ it('captures every key in full screen, leaves host rescue shortcuts, and release
   });
 
   await act(async () => {
-    // 极简全屏下退出按钮在画面右下角（控制条随全屏隐藏）。
     const stage = screen.getByTestId('remote-workspace-admin-stream-stage');
     fireEvent.click(
       within(stage).getByRole('button', { name: i18n.t('remoteWorkspace.admin.exitFullscreen') }),
     );
     document.dispatchEvent(new Event('fullscreenchange'));
   });
-  // 退出全屏：通知 main 恢复宿主快捷键。
   expect(bridge.setAdminStreamCaptureActive).toHaveBeenLastCalledWith({
     active: false,
     workspaceId: 'ws-a',
@@ -2272,7 +2050,6 @@ it('captures every key in full screen, leaves host rescue shortcuts, and release
 });
 
 it('degrades to view-only when the workspace input channel is not available yet', async () => {
-  // 旧 preload / 主进程通道尚未落地：没有 `adminStreamInput` → 只读观看，但仍可自动看画面。
   const readOnlyBridge: Record<string, unknown> = { ...bridge };
   delete readOnlyBridge.adminStreamInput;
   Object.assign(window, { electronAPI: { psbRemote: readOnlyBridge } });
@@ -2281,7 +2058,6 @@ it('degrades to view-only when the workspace input channel is not available yet'
     status: { ...STREAM_ACTIVE, active: false, desktopSession: 'running' },
   });
   await renderPanel();
-  // 进入页面不自动开播：先由用户点「启动」（只读降级只影响输入，不影响手动启动）。
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
@@ -2291,15 +2067,9 @@ it('degrades to view-only when the workspace input channel is not available yet'
   expect(
     screen.getByTestId('remote-workspace-admin-stream-stage').getAttribute('tabindex'),
   ).toBeNull();
-  // 只读不影响观看：手动启动照旧（且只触发了这一次）。
   expect(bridge.adminStreamStart).toHaveBeenCalledTimes(1);
 });
 
-/**
- * 停止失败也必须清屏并复位（独立审查 P1）：`adminStreamStop` reject 时旧实现只记错，
- * `subscribed/streaming` 仍是 true、画面留上一帧 —— 页签切走自动停止失败后再回来，
- * 面板还显示「串流中 / 停止」+ 冻结画面，违反「停止 / closed / 错误立即清空画面」。
- */
 it('clears the picture and resets to not-started even when stopping is rejected', async () => {
   await renderPanel();
   await act(async () => {
@@ -2318,7 +2088,6 @@ it('clears the picture and resets to not-started even when stopping is rejected'
   });
 
   expect(bridge.adminStreamStop).toHaveBeenCalledWith({ workspaceId: 'ws-a' });
-  // 画面清空、回到未启动态：不留冻结帧，也不留「串流中 / 停止」。
   expect(playerMock.clear).toHaveBeenCalled();
   expect(canvas.getAttribute('data-has-picture')).toBe('false');
   expect(screen.getByTestId('remote-workspace-admin-stream-status').textContent).toBe(
@@ -2328,7 +2097,6 @@ it('clears the picture and resets to not-started even when stopping is rejected'
     screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }),
   ).toBeTruthy();
   expect(screen.queryByRole('button', { name: i18n.t('remoteWorkspace.session.stop') })).toBeNull();
-  // 失败给的是中性、可行动的一句（toast，不占布局），而不是沉默或把原始报错甩给用户。
   expect(toast.error).toHaveBeenCalledWith(i18n.t('remoteWorkspace.session.stopFailed'));
   expect(screen.queryByTestId('remote-workspace-admin-stream-failure')).toBeNull();
 });
@@ -2360,10 +2128,6 @@ it('clears the picture when the automatic stop on hide is rejected', async () =>
   expect(toast.error).toHaveBeenCalledWith(i18n.t('remoteWorkspace.session.stopFailed'));
 });
 
-/**
- * 点「启动」时 PSB 刚回推 `capability:false`（按钮禁用态来自上一次渲染）：旧实现静默 return，
- * 用户点了没反应；现在给一条能照做的原因。
- */
 it('does not dispatch when the workspace reports that streaming is unsupported', async () => {
   bridge.adminStreamStatus.mockResolvedValue({ status: { ...STREAM_ACTIVE, capability: false } });
   await renderPanel();
@@ -2377,8 +2141,6 @@ it('does not dispatch when the workspace reports that streaming is unsupported',
 it('ignores context pushes resolved for another window’s task', async () => {
   await renderPanel();
   expect(screen.getByTestId('remote-workspace-admin-workspace-name').textContent).toBe('proj-a');
-  // 广播是发给所有受信窗口的：`localSessionId` 不匹配 = 这条是别的窗口（主窗 / 独立页签窗口）
-  // 的读取结果，丢弃，不能把本页换成另一个任务的工作区（否则写操作会落到别人的工作区上）。
   await act(async () => {
     pushContext?.({
       context: context({ workspaceId: 'ws-other', title: 'Other task workspace' }),
@@ -2386,7 +2148,6 @@ it('ignores context pushes resolved for another window’s task', async () => {
     });
   });
   expect(screen.getByTestId('remote-workspace-admin-workspace-name').textContent).toBe('proj-a');
-  // 本窗口任务 id 的推送照常生效（换目录名 = 换实例）。
   await act(async () => {
     pushContext?.({
       context: context({ workspaceId: 'ws-b', title: 'Workspace B', directoryName: 'proj-b' }),
@@ -2397,23 +2158,18 @@ it('ignores context pushes resolved for another window’s task', async () => {
 });
 
 it('keeps showing the fixed workspace details when the workspace is stale, instead of the empty state', async () => {
-  // 2026-11-26 真机事故：PSB 读不到时旧页面变成「页头只有 — + 还没有远程工作区」。
-  // 新口径：名称 / 模板 · 机器是固定信息，来自本机快照，必须照常显示；状态未知要有降级说明。
   bridge.adminContext.mockResolvedValue({ context: staleContext() });
   await renderPanel();
 
-  // 固定信息全在：实例名（目录名）、模板名 · 机器名。
   expect(screen.getByTestId('remote-workspace-admin-workspace-name').textContent).toBe('proj-a');
   expect(screen.getByTestId('remote-workspace-admin-workspace-meta').textContent).toBe(
     'Saga2 · Machine A',
   );
-  // 占用是状态信息：未知时显示「无法获取」，不沿用快照里过期的占用人。
   expect(screen.getByTestId('remote-workspace-admin-workspace-occupancy').textContent).toBe(
     i18n.t('remoteWorkspace.admin.occupancyValue', {
       value: i18n.t('remoteWorkspace.admin.staleOccupancy'),
     }),
   );
-  // 降级说明 + PSB 原文诊断行；空态「还没有远程工作区」**不出现**。
   const notice = screen.getByTestId('remote-workspace-admin-stale-notice');
   expect(notice.getAttribute('data-stale-availability')).toBe('unavailable');
   expect(
@@ -2424,11 +2180,8 @@ it('keeps showing the fixed workspace details when the workspace is stale, inste
   ).toBeTruthy();
   expect(screen.getByTestId('remote-workspace-admin-stale-detail').textContent).toBe('连不上 PSB');
   expect(screen.queryByTestId('remote-workspace-admin-no-workspace')).toBeNull();
-  // stale 时连「读串流状态」都不发：main 没有可信绑定可读，白打一次只会多等一次超时。
   expect(bridge.adminStreamStatus).not.toHaveBeenCalled();
-  // 页头操作仍在（占用语义未知，但点下去要给可行动原因，不是消失）。
   expect(screen.getByTestId('remote-workspace-admin-actions')).toBeTruthy();
-  // 页头标记 stale（供样式 / 联调定位）。
   expect(
     screen.getByTestId('remote-workspace-admin-workspace-line').getAttribute('data-stale'),
   ).toBe('true');
@@ -2446,19 +2199,16 @@ it('distinguishes a deleted workspace from a temporary read failure', async () =
   const notice = screen.getByTestId('remote-workspace-admin-stale-notice');
   expect(notice.getAttribute('data-stale-availability')).toBe('missing');
   expect(within(notice).getByText(i18n.t('remoteWorkspace.admin.staleMissingTitle'))).toBeTruthy();
-  // 名称 / 模板 / 机器照旧（主标题是目录名）。
   expect(screen.getByTestId('remote-workspace-admin-workspace-name').textContent).toBe('proj-a');
   expect(screen.getByTestId('remote-workspace-admin-workspace-meta').textContent).toBe(
     'Saga2 · Machine A',
   );
-  // 没有 PSB 原文时不渲染空诊断行。
   expect(screen.queryByTestId('remote-workspace-admin-stale-detail')).toBeNull();
 });
 
 it('keeps the directory name as the instance name for historical sessions without template or machine', async () => {
   bridge.adminContext.mockResolvedValue({
     context: staleContext({
-      // 历史会话种子：本机只有目录名这一条能确认「哪个工作区」的线索；任务标题不得冒充工作区名。
       title: '修一下检出脚本',
       templateTitle: null,
       clientName: '',
@@ -2467,11 +2217,9 @@ it('keeps the directory name as the instance name for historical sessions withou
     }),
   });
   await renderPanel();
-  // 主标题 = 目录名（实例名），不是任务标题、也不是模板名。
   expect(screen.getByTestId('remote-workspace-admin-workspace-name').textContent).toBe(
     'saga2_project-9',
   );
-  // 模板 / 机器都拿不到：次要不留空行也不重复目录名，显示占位「—」。
   expect(screen.getByTestId('remote-workspace-admin-workspace-meta').textContent).toBe('—');
   expect(screen.queryByTestId('remote-workspace-admin-no-workspace')).toBeNull();
 });
@@ -2482,7 +2230,6 @@ it('gives an actionable reason instead of a generic failure when starting a stal
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
-  // 不再发一次注定失败的 PSB 写请求；可行动原因留在执行窗口（不占布局），不是内联错误条。
   expect(bridge.adminStreamStart).not.toHaveBeenCalled();
   expect(bridge.mekaTaskDispatch).not.toHaveBeenCalled();
   expect(screen.queryByTestId('remote-workspace-admin-stream-failure')).toBeNull();
@@ -2496,12 +2243,9 @@ it('gives an actionable reason instead of a generic failure when occupying a sta
       screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.actionOccupy') }),
     );
   });
-  // 占用是工作区写操作：stale 时直接 toast 可行动原因，不调用 IPC、不弹通用「操作失败」。
   expect(bridge.occupyWorkspace).not.toHaveBeenCalled();
   expect(toast.error).toHaveBeenCalledWith(i18n.t('remoteWorkspace.admin.staleUnavailableAction'));
 });
-
-/* ==================== 2026-11-26 独立审查 r4：状态机 / 保活 / 只读 ==================== */
 
 it('does not turn the historical lastError into an error bar on entry (only this round fails)', async () => {
   bridge.adminStreamStatus.mockResolvedValue({
@@ -2512,8 +2256,6 @@ it('does not turn the historical lastError into an error bar on entry (only this
     },
   });
   await renderPanel();
-  // 进页读到的历史错误只进空态提示：这一轮用户还没做任何动作，红条会误导成「刚失败」。
-  // 串流详情已移除，历史错误不再通过详情浮层重复展示。
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.getByText('上次会话的错误')).toBeTruthy();
 });
@@ -2530,8 +2272,6 @@ it('returns to idle when the viewer is closed by another window (closed 补发)'
   expect(canvas.getAttribute('data-has-picture')).toBe('true');
   playerMock.clear.mockClear();
 
-  // 另一个窗口停止串流：main 广播同一条绑定的 closed（补发）。本窗口必须静默回未启动，
-  // 不留「串流中 / 停止」按钮，也不把画面冻在上一帧。
   await act(async () => {
     pushStreamEvent({
       type: 'closed',
@@ -2548,7 +2288,6 @@ it('returns to idle when the viewer is closed by another window (closed 补发)'
   expect(
     screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }),
   ).toBeTruthy();
-  // 中性关闭说明也不占布局：走 info toast（没有内联条）。
   expect(screen.queryByTestId('remote-workspace-admin-stream-closed-note')).toBeNull();
   expect(toast.info).toHaveBeenCalledWith('已在别处停止');
 });
@@ -2567,8 +2306,6 @@ it('keeps the picture when the viewer connection is superseded (replaced, same s
   playerMock.clear.mockClear();
   bridge.adminStreamStop.mockClear();
 
-  // main 的观看端被**同会话**新连接替换：新 socket 继续往同一个 sessionId 送帧，所以这是
-  // 非终态提示。旧实现把它当"关闭"：清屏回 idle、面板显示一次「已终止」，用户被判观看结束。
   await act(async () => {
     pushStreamEvent({
       type: 'closed',
@@ -2584,16 +2321,12 @@ it('keeps the picture when the viewer connection is superseded (replaced, same s
   expect(screen.getByTestId('remote-workspace-admin-stream-status').textContent).toBe(
     i18n.t('remoteWorkspace.session.streamLive'),
   );
-  // 仍然是「停止」按钮（没有回到未启动），也没有被关闭的中性说明。
   expect(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.stop') })).toBeTruthy();
   expect(toast.info).not.toHaveBeenCalled();
-  // 这是同一条观看的延续，不是本端离开：不能顺手把 owner 释放掉。
   expect(bridge.adminStreamStop).not.toHaveBeenCalled();
 });
 
 it('releases the main-process owner when the stream ends without the user stopping', async () => {
-  // 事件驱动的结束（PSB 关闭 / 错误断开）也必须发一次「仅释放 owner」：否则本端回到 idle 后
-  // 停止路径提前 return，main 的 owner 计数永不归零，最后一个窗口停止时流不停（复审 P1）。
   await renderPanel();
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
@@ -2621,7 +2354,6 @@ it('releases the main-process owner when the stream ends without the user stoppi
   expect(bridge.adminStreamStop).toHaveBeenCalledTimes(1);
   expect(bridge.adminStreamStop).toHaveBeenCalledWith({ workspaceId: 'ws-a' });
 
-  // 错误断开同样释放（画面已经不可用，不能让本端继续占着观看名额）。
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: i18n.t('remoteWorkspace.session.start') }));
   });
@@ -2634,7 +2366,6 @@ it('releases the main-process owner when the stream ends without the user stoppi
     });
   });
   expect(bridge.adminStreamStop).toHaveBeenCalledTimes(1);
-  // 尚未出首帧的异常进入本次执行窗口；原始诊断不外泄。
   expect(toast.error).toHaveBeenCalledWith(i18n.t('remoteWorkspace.session.streamFailed', {
     message: i18n.t('remoteWorkspace.error.unreachable'),
   }));
@@ -2643,9 +2374,6 @@ it('releases the main-process owner when the stream ends without the user stoppi
 });
 
 it('releases the viewer when the panel unmounts while starting (start still in flight)', async () => {
-  // starting 相位卸载是「僵尸订阅」的来源：旧实现只在 connected 相位发 stop，启动落定后
-  // main 才登记 owner，而渲染层已经卸载 → 没人再来释放。现在卸载时就发 stop，main 把它记成
-  // 「启动在途的停止请求」，在启动落定时直接收尾。
   const view = await renderPanel();
   let resolveStart: (value: unknown) => void = () => {};
   bridge.adminStreamStart.mockImplementationOnce(
@@ -2663,7 +2391,6 @@ it('releases the viewer when the panel unmounts while starting (start still in f
   view.unmount();
   expect(bridge.adminStreamStop).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'ws-a' });
 
-  // 启动在卸载后才落定：不能再打开窗口或发送第二次释放。
   await act(async () => {
     resolveStart({ status: STREAM_ACTIVE, workspaceId: 'ws-a', viewerSessionId: 'viewer-a' });
   });
@@ -2683,7 +2410,6 @@ it('returns to idle when the workspace viewer binding disappears (watchdog / bin
     i18n.t('remoteWorkspace.session.streamLive'),
   );
 
-  // main 推送的上下文里观看端绑定没了（另一个窗口停止 / 绑定被释放）：本端不再拥有画面。
   await act(async () => {
     pushContext?.({ context: context({ viewerSessionId: null }) });
   });
@@ -2706,7 +2432,6 @@ it('keeps the stream alive when switching categories (only a hidden tab releases
     i18n.t('remoteWorkspace.session.streamLive'),
   );
 
-  // 切到版本控制：连接面板只隐藏、不卸载，也不释放观看名额（回来还是同一场串流）。
   await act(async () => {
     fireEvent.click(
       screen.getByRole('tab', { name: i18n.t('remoteWorkspace.admin.categories.versionControl') }),
@@ -2716,7 +2441,6 @@ it('keeps the stream alive when switching categories (only a hidden tab releases
   expect(panel.getAttribute('aria-hidden')).toBe('true');
   expect(bridge.adminStreamStop).not.toHaveBeenCalled();
 
-  // 概览同样只是切走：连接面板继续 hidden 保活，不释放观看名额。
   await act(async () => {
     fireEvent.click(
       screen.getByRole('tab', { name: i18n.t('remoteWorkspace.admin.categories.mekaOverview') }),
@@ -2948,7 +2672,6 @@ it('lays out remote connection as bounded controls above the stream stage', asyn
   const client = screen.getByTestId('remote-workspace-admin-client-column');
   const streamControls = screen.getByTestId('remote-workspace-admin-stream-controls-row');
   const stage = screen.getByTestId('remote-workspace-admin-stream-stage');
-  // 675px 左右分栏靠 flex-nowrap 保持单行；两侧顶栏明确同高，信息从同一 y 开始。
   const clientControls = screen.getByTestId('remote-workspace-admin-client-controls');
   expect(clientControls.className).toContain('flex-nowrap');
   expect(clientControls.parentElement?.className).toContain('h-9');
@@ -2957,9 +2680,7 @@ it('lays out remote connection as bounded controls above the stream stage', asyn
   );
   expect(controls.contains(client)).toBe(true);
   expect(controls.contains(server)).toBe(true);
-  // 参考布局：客户端控制菜单在左，服务器控制菜单在右。
   expect(client.compareDocumentPosition(server) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  // 第二行是整行串流控制菜单，第三行才是画面。
   expect(controls.contains(stage)).toBe(false);
   expect(
     streamControls.contains(screen.getByTestId('remote-workspace-admin-stream-controls')),
@@ -3008,7 +2729,6 @@ it('releases the viewer exactly once after unmount and ignores late writes', asy
   });
   view.unmount();
   expect(bridge.adminStreamStop).toHaveBeenCalledTimes(1);
-  // 卸载后迟到的帧 / 错误不能触发任何 state 写入或第二次释放（旧实现多处 setState 无守护）。
   pushStreamEvent({ type: 'frame', sessionId: 'viewer-a', payload: new ArrayBuffer(64) });
   pushStreamEvent({
     type: 'error',
@@ -3030,7 +2750,6 @@ it('shows the VCS notice instead of a generic error when both would appear (one 
       screen.getByRole('button', { name: i18n.t('remoteWorkspace.admin.actionOccupy') }),
     );
   });
-  // 旧版 409 的可执行处置动作已经在 VCS 通知里：不再叠一条通用错误 toast。
   expect(toast.error).not.toHaveBeenCalled();
   await act(async () => {
     fireEvent.click(
@@ -3067,21 +2786,17 @@ it('does not read the workspace context while the tab is hidden, and loads as so
     />,
   );
   await act(async () => {});
-  // 页签不可见：不发 IPC（旧实现挂载时就先读一次、隐藏时仍每 30s 一次）。
   expect(bridge.adminContext).not.toHaveBeenCalled();
 
   view.rerender(
     <RemoteWorkspaceAdminPanel state={{}} ctx={ctx('local-a', 'psb:psb-a')} active shellVisible />,
   );
   await act(async () => {});
-  // 重新可见：立即补读，不等下一档轮询。
   expect(bridge.adminContext).toHaveBeenCalledTimes(1);
   expect(screen.getByTestId('remote-workspace-admin-workspace-name').textContent).toBe('proj-a');
 });
 
 it('ships localized copy for the new page actions and details fields', () => {
-  // 12 locale 的 key 完整性由 `pnpm check:i18n` 负责；这里锁住页面真正用到的 key 都能解析，
-  // 不是把 i18n key 原样渲染到界面上。
   for (const key of [
     'remoteWorkspace.admin.actionOccupy',
     'remoteWorkspace.admin.actionRelease',

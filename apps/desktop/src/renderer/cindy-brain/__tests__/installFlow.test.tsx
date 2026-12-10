@@ -1,5 +1,3 @@
-/** installFlow.test — 用户明确选择本地包后直接安装／更新，不追加权限确认。 */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { toast } from '@/lib/toast';
@@ -186,9 +184,6 @@ describe('installFlow · 本地包安装', () => {
               },
             })),
             listSync: vi.fn(() => ({
-              // 上游 93f1393143 起「拖入/双击」的原位更新只认**同名 local 副本**
-              // (findInstalledLocalGhostForFileImport: namespace==='local' 且 namespaceState 已确认)。
-              // root / 企业实例不得被本地包静默覆盖,它们走 install 新装路径。
               ghosts: [
                 {
                   manifest: baseManifest,
@@ -215,7 +210,6 @@ describe('installFlow · 本地包安装', () => {
     expect(update).toHaveBeenCalledWith('/tmp/node-update.cindy', {
       expectedPackageSha256: 'b'.repeat(64),
       expectedInstalledApproval: 'legacy-unapproved',
-      // 更新事务必须交出受体实例键(物理实例键,不是逻辑插件 id)。
       expectedInstalledInstanceId: '_ns__local__node-ghost',
     });
     expect(onInstalled).toHaveBeenCalledWith(updatedGhost);

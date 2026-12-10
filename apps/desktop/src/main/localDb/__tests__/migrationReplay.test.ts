@@ -16,6 +16,7 @@ import { listAllPrRefs, listPrRefs, managePrRefs } from '../../git-context/prRef
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
+import { runMigrations } from '../migrate';
 import {
   listMigrations,
   migrationRuntimeManifestPath,
@@ -23,15 +24,13 @@ import {
   readSchemaVersion,
   runMigrationReplay,
 } from '../migrationRunner';
+import { configureMigrationRuntime } from '../migrationRuntime';
 import { reconcileStrandedOrcaLeads } from '../orcaStrandedLeadReconcile';
-import { initializeTaskTagPresets } from '../taskTagPresets';
 import { tx as runDbTransaction } from '../worker/opHandlers/tx';
 
 const canRunMigrationReplay = process.platform === 'win32' || process.platform === 'darwin';
 const describeMigrationReplay = canRunMigrationReplay ? describe : describe.skip;
 
-// Let Vitest receive result acknowledgements between synchronous SQLite replays.
-// A long sequence otherwise starves worker RPC even when every assertion passes.
 afterEach(async () => { await setImmediate(); });
 
 function desktopRoot(): string {
@@ -92,11 +91,7 @@ function maxMigrationSeq(): number {
   return Math.max(...listMigrations(drizzleDir()).map((migration) => migration.seq));
 }
 
-// Migration tier: exercise the production terminal transaction and its search indexes
-// against the full schema, including an older deleted task with surviving messages.
 describeMigrationReplay('deleted task history', () => {
-  // Real migrated SQLite. Newer picks survive stale cleanup, and the applied
-  // receipt survives reopening before the route binding projection is written.
   it('commits the model choice receipt with the runtime row and clears terminal choices', async () => {
     const { db, cleanup } = createTempDb();
     const connection = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
@@ -153,7 +148,7 @@ describeMigrationReplay('deleted task history', () => {
           copyFileSync(item.sqlPath, path.join(staged, item.fileName));
           if (item.tsScriptPath) copyFileSync(item.tsScriptPath, path.join(staged, 'scripts', path.basename(item.tsScriptPath)));
         }
-        db.transaction(() => runMigrationReplay(db, { drizzleDir: staged }))();
+        runMigrationReplay(db, { drizzleDir: staged });
       } finally { rmSync(staged, { recursive: true, force: true }); }
       db.transaction(() => {
         for (const id of ['old', 'new', 'offline', 'archive']) {
@@ -204,8 +199,6 @@ describeMigrationReplay('deleted task history', () => {
   });
 });
 
-// Migration tier: identical CNY estimates may come from a native tariff or from fixed FX.
-// Replay through the production loader with an exact opt-in, a stale opt-in and a real charge.
 describe('native usage currency upgrade', () => {
   it('repairs only supported estimates and reconciles the matching model bucket once', () => {
     const { db, cleanup } = createTempDb();
@@ -259,8 +252,6 @@ describe('native usage currency upgrade', () => {
   });
 });
 
-// Migration tier: a follow-up that already has an Orca worker becomes visible after upgrading.
-// A team with no worker stays attached, and replay after reopening must not touch native IDs.
 describeMigrationReplay('existing side-chat teams', () => {
   it('rejects a development database that already ran the unpublished migration at 0156', () => {
     const { db, cleanup } = createTempDb();
@@ -340,6 +331,7 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0178_spicy_secret_warriors.sql',
         '0179_yummy_ozymandias.sql',
         '0180_schedule_group_delivery.sql',
+        '0181_review_start_receipts.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
@@ -348,8 +340,6 @@ describeMigrationReplay('existing side-chat teams', () => {
       const reopened = createBetterSqliteDatabase(db.name);
       try {
         expect(reopened.prepare("SELECT side_chat_promoted FROM sessions WHERE id = 'live'").pluck().get()).toBe(1);
-        // DB recovery tier: a second worker committed after migration, before the
-        // process could publish its lead. Reopening must repair only that lead.
         reopened.exec(`
           ALTER TABLE orca_teams ADD completed_at INTEGER;
           ALTER TABLE orca_teams ADD updated_at INTEGER;
@@ -378,10 +368,6 @@ describeMigrationReplay('existing side-chat teams', () => {
     }
   });
 
-  // Migration tier: ordinary archives and confirmed tab closures write the same
-  // archived session status. Restart after the host commit but before cleanup.
-  // A failure clearing the intent must roll back the stop and allow the next
-  // startup to retry. The unit logger fixture cannot assert durable state.
   it('stops only the confirmed follow-up team after restarting against the archived rows', () => {
     const { db, cleanup } = createTempDb();
     try {
@@ -460,9 +446,6 @@ describeMigrationReplay('existing side-chat teams', () => {
   });
 });
 
-// Migration tier: 0.1.122 hid every automatic association on a real upgraded profile.
-// The previous fixture asserted row retention but accepted disappearance from UI reads.
-// Exercise direct and already-upgraded databases through the runner and production store.
 describeMigrationReplay('explicit PR association upgrade', () => {
   it.each([143, 146])('keeps existing links visible from schema %i across upgrade and reopen', async (version) => {
     const root = mkdtempSync(path.join(tmpdir(), 'cindy-pr-upgrade-'));
@@ -478,10 +461,7 @@ describeMigrationReplay('explicit PR association upgrade', () => {
           copyFileSync(migration.tsScriptPath, path.join(staged, 'scripts', path.basename(migration.tsScriptPath)));
         }
       }
-      // Historical fixture setup need not fsync every old migration separately.
-      // CI #10413 spent >40s here, starving Vitest's worker RPC. Keep the actual
-      // upgrade and reopen below unwrapped so their commit boundaries stay real.
-      db.transaction(() => runMigrationReplay(db, { drizzleDir: staged }))();
+      runMigrationReplay(db, { drizzleDir: staged });
       db.prepare('INSERT INTO sessions (id,created_at,updated_at) VALUES (?,1,1)').run('fixture');
       const insert = db.prepare(`INSERT INTO session_pr_refs
         (id,session_id,owner,repo,pr_number,url,first_seen_at,last_seen_at,pinned,priority,manually_added,removed_at)
@@ -528,10 +508,6 @@ function seedFixture(db: Database.Database, name: string): void {
   db.exec(readFileSync(path.join(__dirname, 'fixtures', name), 'utf-8'));
 }
 
-// Reduced historical fixtures still need the hook group tables present since schema 83.
-// Meka lineage builds them in 0089 (hook_group_messages) and 0092 (hook_group_message_stats);
-// the 0092 companion installs the three stats triggers that 0139 (upstream 0136) rewrites, so
-// the pre-image has to come from those real artifacts rather than hand-copied DDL.
 const legacySyncMigration0092 = require('../../../../drizzle/scripts/0092_sync_upstream_20260821.ts') as {
   run(db: Database.Database): void;
 };
@@ -575,19 +551,17 @@ describeMigrationReplay('migration replay', () => {
     (shape) => {
       const { db, cleanup } = createTempDb();
       try {
-        // Later migrations need the sessions and task tables these Worker fixtures omit.
         db.exec("CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL); CREATE TABLE sessions (id TEXT PRIMARY KEY)");
         if (shape !== 'missing') db.exec(`CREATE TABLE orca_workers (id TEXT PRIMARY KEY${shape === 'partial' ? ', pending_remote_report TEXT' : ''}); INSERT INTO orca_workers (id) VALUES ('worker-1');`);
         db.exec("CREATE TABLE bot_delegations (id TEXT PRIMARY KEY)");
         db.exec("INSERT INTO sessions (id) VALUES ('legacy-session')");
-        // These reduced historical fixtures still need the group table present since schema 83.
         seedGroupMessageFixtures(db);
         db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
         const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 127 });
         expect(result.applied.map((migration) => migration.seq)).toEqual([
           128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145,
           146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163,
-          164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180,
+          164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181,
         ]);
         expect(columnNames(db, 'chat_cache_rooms')).toEqual(['namespace', 'room_id', 'state', 'version']);
         expect(columnNames(db, 'sessions')).toContain('scheduled_model_baseline');
@@ -610,11 +584,6 @@ describeMigrationReplay('migration replay', () => {
       }
     },
   );
-  // DB tier: a populated pre-141 PR row must survive the append-only migration.
-  // Fresh replay cannot catch losing an existing association or defaulting it hidden.
-  // Migration tier regression: replay 0141 through the production runner when
-  // a pre-141 database already has some/all columns; the old ALTER SQL failed.
-  // The existing fresh-schema test did not cover interrupted/replayed schemas.
   it.each(['none', 'partial', 'all'])(
     'preserves PR associations when %s management/provider columns already exist',
     (existing) => {
@@ -680,7 +649,6 @@ describeMigrationReplay('migration replay', () => {
         .run('subject', 'manual', 'plugin', 'Plugin', 100);
       db.prepare('INSERT INTO plugin_usage_events (call_id,subject_id,history_generation,occurred_at,tool_name) VALUES (?,?,?,?,?)')
         .run('legacy-tool', 'subject', 0, 100, 'run');
-      // These reduced historical fixtures still need the group table present since schema 83.
       seedGroupMessageFixtures(db);
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
       runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 134 });
@@ -739,7 +707,6 @@ describeMigrationReplay('migration replay', () => {
       db.exec("CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL)");
       db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL, pinned_at INTEGER, updated_at INTEGER NOT NULL); INSERT INTO sessions VALUES ('a', 'Visible', 'active', NULL, 1), ('b', 'Pinned', 'archived', 5, 2);");
       db.exec("CREATE TABLE bot_delegations (id TEXT PRIMARY KEY)");
-      // These reduced historical fixtures still need the group tables present since schema 83.
       seedGroupMessageFixtures(db);
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
       const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 128 });
@@ -759,17 +726,15 @@ describeMigrationReplay('migration replay', () => {
       db.exec("CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL)");
       db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL, updated_at INTEGER NOT NULL); INSERT INTO sessions VALUES ('a', 'Loud', 'active', 1), ('b', 'Archived', 'archived', 2);");
       db.exec("CREATE TABLE plugin_usage_events (call_id TEXT PRIMARY KEY)");
-      // These reduced historical fixtures still need the group table present since schema 83.
       seedGroupMessageFixtures(db);
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
       const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 132 });
       expect(result.applied.map((migration) => migration.seq)).toEqual([
           133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150,
           151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168,
-          169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180,
+          169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181,
       ]);
       expect(columnNames(db, 'sessions')).toContain('notifications_muted');
-      // 存量任务全部回填为「未静音」：升级不能替用户少发提醒。
       expect(db.prepare('SELECT id, notifications_muted FROM sessions ORDER BY id').all()).toEqual([
         { id: 'a', notifications_muted: 0 },
         { id: 'b', notifications_muted: 0 },
@@ -778,13 +743,14 @@ describeMigrationReplay('migration replay', () => {
       expect(db.prepare('SELECT id FROM sessions WHERE notifications_muted = 0').all()).toEqual([{ id: 'b' }]);
     } finally { cleanup(); }
   });
-  it('commits the complete fresh schema and task presets in one outer transaction', () => {
+  it('commits the complete fresh schema and task presets in one outer transaction', async () => {
     const { db, cleanup } = createTempDb();
     try {
-      db.transaction(() => {
-        runMigrationReplay(db, { drizzleDir: drizzleDir() });
-        initializeTaskTagPresets(db);
-      })();
+      db.pragma('foreign_keys = ON');
+      configureMigrationRuntime({ drizzleDir: drizzleDir(), isPackaged: false });
+      await runMigrations(db, db.name);
+      expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
+      expect(db.pragma('foreign_key_check')).toEqual([]);
       expect(
         db.prepare("SELECT value FROM migration_meta WHERE key='schema_version'").pluck().get(),
       ).toBe(String(maxMigrationSeq()));
@@ -854,8 +820,6 @@ describeMigrationReplay('migration replay', () => {
     },
   );
 
-  // Migration tier: upgrading an existing automation must preserve its content
-  // and legacy inheritance; partial fixtures and an already-added column are safe.
   it.each(['missing table', 'legacy table', 'existing column'])(
     'replays the scheduled Agent location migration with %s', (state) => {
       const { db, cleanup } = createTempDb();
@@ -1068,11 +1032,13 @@ describeMigrationReplay('migration replay', () => {
           UPDATE sessions SET meka_role_id = NULL WHERE meka_role_id = OLD.id;
         END;`);
 
-      // 0139（上游 0136）会 DROP/重建 hook_group_message_stats 三颗触发器，
-      // 0141–0148 会改 session_pr_refs；这条 reduced fixture 从 90 回放整条链，
-      // 必须先备好 0089/0092 与 0045 的真实前置对象。
       seedGroupMessageFixtures(db);
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
+
+      expect(() => db.transaction(() => {
+        runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 90 });
+      }).immediate()).toThrow('foreign_keys must be disabled');
+      expect(db.prepare('SELECT count(*) AS count FROM messages').get()).toEqual({ count: 1 });
 
       const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 90 });
       expect(result.applied.map((migration) => migration.seq)).toEqual(
@@ -1135,7 +1101,6 @@ describeMigrationReplay('migration replay', () => {
 
   it('converts legacy permission_mode=plan sessions into plan_mode_enabled via 0060', () => {
     const { db, cleanup } = createTempDb();
-    // 复刻 0060 之前的库:拷贝 drizzle 目录并剔除 0060,重放到 0059 后再 seed。
     const stagedDir = mkdtempSync(path.join(tmpdir(), 'xdmaker-drizzle-pre0060-'));
     const replay0060Dir = mkdtempSync(path.join(tmpdir(), 'xdmaker-drizzle-only0060-'));
     try {
@@ -1175,8 +1140,6 @@ describeMigrationReplay('migration replay', () => {
         { id: 'plain-session', permission_mode: 'acceptEdits', plan_mode_enabled: 0 },
       ]);
 
-      // 只重放本测试要证明幂等的 0060。把 schema_version 人为倒退后重放所有
-      // 后续 DDL 并不是受支持的恢复路径；新表 migration 也不应被迫做成可重复 CREATE。
       const migration0060 = listMigrations(drizzleDir()).find((migration) => migration.seq === 60);
       expect(migration0060).toBeDefined();
       copyFileSync(migration0060!.sqlPath, path.join(replay0060Dir, migration0060!.fileName));
@@ -1264,8 +1227,6 @@ describeMigrationReplay('migration replay', () => {
           'cost_attribution',
         ]),
       );
-      // fixture 故意不建 schedules(最小库 + 各迁移自带守卫的设计):0084 的
-      // 裸 ALTER 靠 runner 的冻结缺陷守卫跳过,迁移链必须能走完而不是中途炸掉。
       expect(tableExists(db, 'schedules')).toBe(false);
       expect(tableExists(db, 'project_aliases')).toBe(true);
       expect(tableExists(db, 'device_link_ownership')).toBe(true);
@@ -1382,11 +1343,6 @@ describeMigrationReplay('migration replay', () => {
     }
   });
 
-  // Migration tier: verify 0168 adds nullable sessions.archived_at without mutating
-  // existing archived rows (legacy rows must fall back to activity time rather than
-  // receiving an artificial archive timestamp) and stays idempotent when already present.
-  // 0171 follows the token harness migration. An old usage row must keep both tokens and spend,
-  // and an existing missing-price marker must survive idempotent replay as well.
   it.each([false, true])('upgrades archive timestamps and ACP pricing markers without changing existing rows (present=%s)', (alreadyPresent) => {
     const { db, cleanup } = createTempDb();
     try {
@@ -1403,7 +1359,7 @@ describeMigrationReplay('migration replay', () => {
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 167 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181]);
       expect(columnNames(db, 'sessions')).toContain('title_source');
       expect(columnNames(db, 'session_goals')).toContain('network_first_failed_at');
       expect(columnNames(db, 'session_goals')).toContain('network_online_attempts');
@@ -1458,12 +1414,10 @@ describeMigrationReplay('migration replay', () => {
       expect(db.prepare('SELECT receipt_id, harness FROM auxiliary_usage_receipts').all()).toEqual([
         { receipt_id: 'aux-1', harness: 'unknown' },
       ]);
-      // Composite PK must allow the same (day, provider, billing, model) under a distinct harness.
       db.prepare('INSERT INTO daily_token_attribution VALUES(?,?,?,?,?,?,?,?,?)').run(
         '2026-11-27', 'xd', 'cindy-ai', 'gpt-5.4', 'codex', 40, 8, 12, 0,
       );
       expect(db.prepare('SELECT COUNT(*) FROM daily_token_attribution').pluck().get()).toBe(2);
-      // Idempotent replay after already migrated.
       runMigrationReplay(db, { drizzleDir: drizzleDir() });
       expect(db.prepare('SELECT COUNT(*) FROM daily_token_attribution').pluck().get()).toBe(2);
     } finally {
@@ -1471,10 +1425,6 @@ describeMigrationReplay('migration replay', () => {
     }
   });
 
-  // Migration tier: replays 0177_session_im_channel.sql and its companion after the title source and network recovery migrations.
-  // Verifies existing official Slack (desktop + first user message hookSource.im) and IM plugin
-  // tasks (relay.platform / imProject) are backfilled into sessions.im_channel, while desktop
-  // takeovers and deleted tombstones remain untouched, and replaying is idempotent.
   it('backfills sessions.im_channel in migration 0177 without misclassifying desktop takeovers or tombstones', () => {
     const { db, cleanup } = createTempDb();
     try {
@@ -1521,7 +1471,7 @@ describeMigrationReplay('migration replay', () => {
       insertMsg.run('m5', 'deleted-slack', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
 
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 175 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([176, 177, 178, 179, 180]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([176, 177, 178, 179, 180, 181]);
       expect(columnNames(db, 'sessions')).toContain('im_channel');
 
       const readChannels = () =>
@@ -1538,7 +1488,6 @@ describeMigrationReplay('migration replay', () => {
         'slack-active': 'slack',
       });
 
-      // Idempotent replay after already at HEAD
       runMigrationReplay(db, { drizzleDir: drizzleDir() });
       expect(readChannels()).toEqual({
         'deleted-slack': null,
@@ -1552,11 +1501,6 @@ describeMigrationReplay('migration replay', () => {
     }
   });
 
-  // Migration tier: 0179 + companion backfill (2026-12-05 user decision: reading never settles a
-  // task, only inbox Done does). Without the backfill every open task bound to an automation, and
-  // every read pin, would flood Pending right after upgrading. Active tasks count as handled up to
-  // what they last showed; deleted/archived rows stay NULL; a reduced schema without the activity
-  // columns still upgrades (minimal failing input: the plain SQL backfill on such a database).
   it('backfills sessions.inbox_handled_at in migration 0179 so upgrading leaves Pending as it was', () => {
     for (const full of [true, false]) {
       const { db, cleanup } = createTempDb();
@@ -1574,7 +1518,7 @@ describeMigrationReplay('migration replay', () => {
           db.exec("INSERT INTO sessions VALUES ('followed', 'active')");
         }
         const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 178 });
-        expect(replay.applied.map((migration) => migration.seq)).toEqual([179, 180]);
+        expect(replay.applied.map((migration) => migration.seq)).toEqual([179, 180, 181]);
         expect(Object.fromEntries((db.prepare('SELECT id, inbox_handled_at FROM sessions ORDER BY id').all() as
           Array<{ id: string; inbox_handled_at: number | null }>).map(row => [row.id, row.inbox_handled_at])))
           .toEqual(full
@@ -1590,6 +1534,7 @@ describeMigrationReplay('migration replay', () => {
     try {
       db.exec(`CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER);
         CREATE TABLE schedules (id TEXT PRIMARY KEY, prompt TEXT${alreadyPresent ? ', group_delivery TEXT' : ''});
         INSERT INTO schedules (id, prompt) VALUES ('saved', 'retain this prompt');`);
       if (alreadyPresent) db.prepare('UPDATE schedules SET group_delivery = ?').run('{"sender":"assistant"}');

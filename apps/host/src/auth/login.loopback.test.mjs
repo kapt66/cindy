@@ -7,14 +7,7 @@ import { CindyAuthClient, parseAuthSessionRecord } from '@cindy/auth-client';
 
 import { runHostLogin } from './login.mjs';
 
-/**
- * The real account authorization needs the user; this drives the same code path
- * with a stub identity provider that redirects back to the host's loopback
- * listener, so PKCE, the callback parse, the code exchange and the credential
- * write are all exercised for real.
- */
 test('completes the loopback login against a stub provider and stores the session', async () => {
-  /** Redirects to the host callback exactly like the authorize endpoint would. */
   const provider = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     const redirect = url.searchParams.get('redirect_uri') ?? '';
@@ -51,10 +44,8 @@ test('completes the loopback login against a stub provider and stores the sessio
       region: 'global',
       openBrowser: async (url) => {
         openedUrl = url;
-        // Follow the provider redirect into the host's own callback listener.
         await fetch(url, { redirect: 'follow' });
       },
-      // A removed Host registers again only with this sign-in's own token (auth/device-link-registration.mjs).
       onSignedIn: async (token) => { signedIn.push({ token, saved: written.size }); },
     });
 
@@ -63,7 +54,6 @@ test('completes the loopback login against a stub provider and stores the sessio
     assert.equal(exchanged.length, 1);
     assert.equal(exchanged[0].code, 'stub-authorization-code');
     assert.ok(exchanged[0].verifier.length >= 43, 'PKCE verifier is sent with the exchange');
-    // The challenge the provider received is S256 of the verifier used later.
     const challenge = new URL(openedUrl).searchParams.get('code_challenge');
     assert.equal(
       challenge,
@@ -144,16 +134,6 @@ test('refuses a callback whose state does not match the request', async () => {
   }
 });
 
-/*
- * H-1 (release table; user decision 2026-11-17 “和桌面版一致”): `cindy-host login` applies the
- * Desktop's cross-region rule (`canRestoreAuthSessionForMembership`) to the package region, the
- * `--region` realm and the account kind returned by the exchange.
- * Production entry: runHostLogin with the real CindyAuthClient against two fake auth servers on
- * loopback (one per region, each reporting its own region), as the region inventory did.
- * Gap: the tests above use client stubs without a membership and never cross regions.
- * Minimal failure: package global, --region=cn, personal account → must not be stored.
- * Tier: unit (loopback HTTP only).
- */
 async function fakeAuthServers(kind, logout = 'ok') {
   const hits = [];
   const servers = {};
@@ -183,8 +163,6 @@ async function fakeAuthServers(kind, logout = 'ok') {
   return { hits, servers, close };
 }
 
-// Meka accepts both service realms. Exercise CLI admission and the persisted
-// realm, including personal login when the selected realm differs from the build.
 test('Meka login keeps the selected realm for personal and organization accounts', async () => {
   for (const [packageRegion, region, kind] of [
     ['global', 'cn', 'personal'],
@@ -217,9 +195,6 @@ test('Meka login keeps the selected realm for personal and organization accounts
   }
 });
 
-// The Host addition after a refusal: ending the issued session is best effort. A failing or hanging
-// sign-in service must not change the refusal or keep the command waiting, and the warning carries
-// neither the token nor the account. Minimal failure: logout answers 500, or never answers.
 test('a refused login ends its session at most best effort and stays refused', async () => {
   const refused = new Error('Another account is using the Host profile');
   for (const logout of ['fail', 'hang']) {
@@ -246,8 +221,6 @@ test('a refused login ends its session at most best effort and stays refused', a
   }
 });
 
-// The baked release region stays cn with a clean environment. Meka's regional
-// admission is independent of this setting, including for personal accounts.
 test('a cn Meka release reports its build region and admits both service realms', async () => {
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');

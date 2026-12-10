@@ -12,14 +12,11 @@ export interface PluginPageCall {
   instance: string;
   revision: string;
   sessionId: string | null;
-  /** Provider-owned page Session, with no live Agent or filesystem authority. */
   pluginSession?: true;
   /** Main-only native header grant bound to the exact PSB transport on the task row. */
   psbHeader?: { remoteHostId: string };
   clientId: string;
   tool: string;
-  /** Tool visibility checked at dispatch: pages use `app` (default); answer components
-   * may reach only tools the task's Agent can call (`model`). */
   audience?: 'app' | 'model';
   /** Explicitly minted by the shared native review handler. Never decoded from tool args. */
   sharedReview?: { isCurrent(): boolean; psbSessionId?: string; jiraKey: string };
@@ -111,7 +108,6 @@ export async function restorePluginPageSession<Session extends { id: string }, M
   return session;
 }
 const calls = new Map<string, PluginPageCall>();
-/** Main-only, one-use capability, minted after View and tool authorization. Never sent to the iframe. */
 export async function withPluginPageTicket<T>(
   grant: PluginPageCall,
   execute: (ticket: string) => Promise<T>,
@@ -137,14 +133,11 @@ export async function consumePluginPageTicket<T>(
     throw new Error('MCP_APP_CALL_NOT_AUTHORIZED');
   calls.delete(ticket as string);
   await grant.assertCurrent();
-  // Authority is an explicit argument, never ambient context: execute may cold-
-  // bootstrap an Agent and create shared connections, listeners or async resources.
   const result = await execute(grant);
   await grant.assertCurrent();
   return result;
 }
 
-/** Latest-value coalescing, scoped to one View call. Completion never leaves a timer behind. */
 export function createPageProgressRelay(
   send: (value: PluginPageProgress, signal: AbortSignal) => Promise<void>,
 ) {

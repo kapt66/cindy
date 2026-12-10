@@ -1,13 +1,3 @@
-/**
- * PSB 远程工作区渲染层测试的共享夹具（弹窗 / 草稿页下拉 / 侧栏共用）。
- *
- * 2026-11-26 独立审查：`RemoteWorkspacePickerDialog.test.tsx` 与 `PsbWorkspacePicker.test.tsx`
- * 各自复制了一份 `makeWorkspace` / `FakeBridge`，两份在字段集合上已经漂移（旧桥里还留着
- * 会话级串流的死方法）。夹具统一放这里，测试只断言行为。
- *
- * 这里**只放数据与假实现**，不放 `vi.mock` 工厂：mock 由各测试文件按自己的翻译桩声明。
- */
-
 import { vi } from 'vitest';
 
 import type {
@@ -23,7 +13,6 @@ import type {
 } from '../../../../shared/psb-remote-workspace';
 import type { WorkspaceVcsNotice } from '../../../../shared/psb-workspace-vcs';
 
-/** 一次可手动落地的异步结果（测「在途」行为用）。 */
 export interface Deferred<T> {
   readonly promise: Promise<T>;
   resolve(value: T): void;
@@ -40,7 +29,6 @@ export function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-/** 一个可用的 PSB 工作区行（默认 ready / 在线 / 未占用）。 */
 export function makePsbWorkspace(overrides: Partial<PsbRemoteWorkspace> = {}): PsbRemoteWorkspace {
   return {
     id: 'workspace-1',
@@ -71,7 +59,6 @@ export function makePsbWorkspace(overrides: Partial<PsbRemoteWorkspace> = {}): P
   };
 }
 
-/** 被「张三」占用（不可用）的工作区行。 */
 export function makeOccupiedByOtherWorkspace(
   overrides: Partial<PsbRemoteWorkspace> = {},
 ): PsbRemoteWorkspace {
@@ -91,7 +78,6 @@ export function makeOccupiedByOtherWorkspace(
   });
 }
 
-/** 已被「我」占用、可以直接使用（不弹占用确认）的工作区行。 */
 export function makeOccupiedByMeWorkspace(
   overrides: Partial<PsbRemoteWorkspace> = {},
 ): PsbRemoteWorkspace {
@@ -131,7 +117,6 @@ export function makePsbTemplate(overrides: Partial<PsbProjectTemplate> = {}): Ps
   };
 }
 
-/** 旧版 PSB（<0.1.180）409 携带的版本控制检查通知：`advisory:false` = 操作被拒。 */
 export function makeLegacyVcsNotice(workspaceId = 'workspace-1'): WorkspaceVcsNotice {
   return {
     code: 'WORKSPACE_VCS_DIRTY',
@@ -156,7 +141,6 @@ export function makeLegacyVcsNotice(workspaceId = 'workspace-1'): WorkspaceVcsNo
   };
 }
 
-/** 测试用的 PSB 桥：只包含渲染层真实消费的方法（会话级串流五通道已死，不在这里出现）。 */
 export interface FakePsbBridge {
   status: ReturnType<typeof vi.fn>;
   listWorkspaces: ReturnType<typeof vi.fn>;
@@ -176,7 +160,6 @@ export interface FakePsbBridge {
   runWorkspaceVcsAction: ReturnType<typeof vi.fn>;
 }
 
-/** 安装一个假 PSB 桥到 `window.electronAPI.psbRemote`，返回可继续断言/覆盖的句柄。 */
 export function installPsbBridge(overrides: Partial<FakePsbBridge> = {}): FakePsbBridge {
   const bridge: FakePsbBridge = {
     status: vi.fn(async () => ({
@@ -195,7 +178,6 @@ export function installPsbBridge(overrides: Partial<FakePsbBridge> = {}): FakePs
     releaseWorkspace: vi.fn(async (): Promise<PsbOccupyWorkspaceResult> => ({
       workspace: makePsbWorkspace(),
     })),
-    // 选择器**不应**调用：PSB 会话在草稿页首条消息发送时才懒建。留 spy 用于断言零调用。
     createSession: vi.fn(),
     refreshWorkspaces: vi.fn(async (): Promise<PsbListWorkspacesResult> => ({ workspaces: [] })),
     sessionStatus: vi.fn(async () => ({}) as PsbSessionStatusResult),
@@ -213,12 +195,10 @@ export function installPsbBridge(overrides: Partial<FakePsbBridge> = {}): FakePs
   return bridge;
 }
 
-/** 卸载假桥（`afterEach`）。 */
 export function uninstallPsbBridge(): void {
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 }
 
-/** 占用成功的返回值（占用人 = 自己）。 */
 export function occupiedByMeResult(workspace: PsbRemoteWorkspace): PsbOccupyWorkspaceResult {
   return {
     workspace: {
@@ -234,7 +214,6 @@ export function occupiedByMeResult(workspace: PsbRemoteWorkspace): PsbOccupyWork
   };
 }
 
-/** 新建工作区成功的返回值。 */
 export function createdWorkspaceResult(workspace: PsbRemoteWorkspace): PsbCreateWorkspaceResult {
   return { workspace };
 }
