@@ -60,7 +60,10 @@ const availability = z.strictObject({ sessionId: id });
 const requestId = id.optional();
 const search = z.strictObject({ query: z.string().max(512).optional(), projectKey: jiraProject.optional(), requestId, sessionId: id.nullish() });
 const reviewers = z.strictObject({ sessionId: id.nullish(), requestId });
-const candidates = z.strictObject({ sessionId: id, jiraKey: key.optional(), refreshRemoteVcs: z.boolean().optional(), requestId });
+const candidates = z.strictObject({ sessionId: id, jiraKey: key.optional(), refreshRemoteVcs: z.boolean().optional(), requestId,
+  scope: z.enum(['all', 'local', 'remote']).optional() });
+const scanRepo = z.strictObject({ ...repository, sessionId: id, canonicalDir: z.string().max(4096).nullish(), requestId,
+  mode: z.enum(['default', 'reconcile']).optional() });
 const diff = z.strictObject({ ...repository, sessionId: id, filePath, canonicalDir: z.string().max(4096).nullish(), requestId });
 const analyze = z.strictObject({ requestId, sessionId: id, jira: z.object({
   key, summary: z.string().max(4096), status: z.string().max(512), issueType: z.string().max(512).nullish(),
@@ -229,7 +232,8 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
       ctx.beforeDispatch();
       return { projectKey: project?.jiraProjectKey };
     },
-    collectCandidateWorkspaces: (sessionId, ctx) => collectCandidateWorkspaces(host(ctx), sessionId, ctx.beforeDispatch, true, true),
+    collectCandidateWorkspaces: (sessionId, ctx, scope) =>
+      collectCandidateWorkspaces(host(ctx), sessionId, ctx.beforeDispatch, scope !== 'local', true, scope !== 'remote'),
     scanCandidateChanges: (sessionId, directories, ctx, options) => {
       const workspace = host(ctx);
       return scanCandidateChanges(workspace, sessionId, directories, workspace.current, ctx.beforeDispatch, async () => {
@@ -464,6 +468,7 @@ const operations = {
   'search-jira': operation(search, (service, input) => service.searchJira(input)),
   'list-reviewers': operation(reviewers, (service, input) => service.listReviewers(input)),
   'list-candidates': operation(candidates, (service, input) => service.listCandidates(input)),
+  'scan-repo': operation(scanRepo, (service, input) => service.scanRepo(input)),
   'read-file-diff': operation(diff, (service, input) => service.readFileDiff(input)),
   'analyze-scope': operation(analyze, (service, input) => service.analyzeScope(input)),
   cancel: operation(cancel, (service, input) => service.cancel(input)),
@@ -614,7 +619,8 @@ export function registerMekaReviewSubmitIpc(): void {
     event.sender.once('destroyed', onDestroyed);
     try {
       const args = action === 'availability' ? input : { ...input, requestId };
-      return await runMekaReviewRequest(action, controller, controller.signal, () => send(action, sessionId, args, controller.signal));
+      return await runMekaReviewRequest(action, controller, controller.signal, () => send(action, sessionId, args, controller.signal),
+        action === 'scan-repo' && input.mode === 'reconcile' ? 'reconcile' : undefined);
     } catch (error) {
       if (controller.signal.aborted && action !== 'availability') {
         const cancellation = new AbortController();

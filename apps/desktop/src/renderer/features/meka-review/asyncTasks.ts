@@ -1,25 +1,26 @@
 import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 
 export const TASK_TIMEOUT_MS = {
-  repos: 25_000, reviewers: 15_000, jiraSearch: 15_000, fileDiff: 15_000, aiAnalyze: 60_000, submit: 60_000,
+  reposLocal: 25_000, reposRemote: 25_000, reviewers: 15_000, jiraSearch: 15_000, fileDiff: 15_000, aiAnalyze: 60_000, submit: 60_000,
 } as const;
-export const REMOTE_SCAN_BUDGET_MS = 40_000;
-export const REMOTE_SCAN_DELAYS_MS = [1_500, 2_000, 3_000] as const;
+export const REPO_SCAN_TIMEOUT_MS = 15_000;
+export const REPO_RECONCILE_TIMEOUT_MS = 20_000;
+export const REPO_SCAN_DELAYS_MS = [1_500, 2_000, 3_000] as const;
 
-export type TaskSlot = keyof typeof TASK_TIMEOUT_MS;
-type TaskPhase = 'remote_vcs_poll';
-export type TaskFailure = { status: 'error'; error: unknown; phase?: TaskPhase } | { status: 'timeout'; phase?: TaskPhase };
-export type TaskState = { status: 'idle' | 'success' } | { status: 'loading'; phase?: TaskPhase } | TaskFailure;
-type TaskStates = Record<TaskSlot, TaskState>;
+type FixedSlot = keyof typeof TASK_TIMEOUT_MS;
+type RepoSlot = `repoScan:${string}` | `repoReconcile:${string}`;
+export type TaskSlot = FixedSlot | RepoSlot;
+export type TaskFailure = { status: 'error'; error: unknown } | { status: 'timeout' };
+export type TaskState = { status: 'idle' | 'success' } | { status: 'loading'; previousFailure?: TaskFailure } | TaskFailure;
+type TaskStates = Record<FixedSlot, TaskState> & Partial<Record<RepoSlot, TaskState>>;
 
 const idle: TaskState = { status: 'idle' };
 const initialStates: TaskStates = {
-  repos: idle, reviewers: idle, jiraSearch: idle, fileDiff: idle, aiAnalyze: idle, submit: idle,
+  reposLocal: idle, reposRemote: idle, reviewers: idle, jiraSearch: idle, fileDiff: idle, aiAnalyze: idle, submit: idle,
 };
 
 interface TaskContext {
   signal: AbortSignal;
-  setPhase: (phase: TaskPhase) => void;
   delay: (ms: number) => Promise<void>;
   request: <T>(send: (requestId: string) => Promise<T>) => Promise<T>;
 }
@@ -39,19 +40,22 @@ function abortable<T>(signal: AbortSignal, execute: (resolve: (result: T) => voi
   });
 }
 
-export function isTaskFailure(state: TaskState): state is TaskFailure {
-  return state.status === 'error' || state.status === 'timeout';
+export function isTaskFailure(state: TaskState | undefined): state is TaskFailure {
+  return state?.status === 'error' || state?.status === 'timeout';
+}
+
+function timeoutFor(slot: TaskSlot): number {
+  if (slot.startsWith('repoScan:')) return REPO_SCAN_TIMEOUT_MS;
+  if (slot.startsWith('repoReconcile:')) return REPO_RECONCILE_TIMEOUT_MS;
+  return TASK_TIMEOUT_MS[slot as FixedSlot];
 }
 
 export function createMekaReviewAsyncTasks(cancelRequest?: (requestId: string) => Promise<unknown>) {
   let states = initialStates;
-  let generation = 0;
   type Execution = {
-    generation: number;
     controller: AbortController;
     timer: ReturnType<typeof setTimeout>;
     requestId?: string;
-    phase?: TaskPhase;
   };
   const listeners = new Set<() => void>();
   const running = new Map<TaskSlot, Execution>();
@@ -59,7 +63,7 @@ export function createMekaReviewAsyncTasks(cancelRequest?: (requestId: string) =
     states = { ...states, [slot]: state };
     for (const listener of listeners) listener();
   };
-  const current = (slot: TaskSlot, execution: Execution) => running.get(slot)?.generation === execution.generation;
+  const current = (slot: TaskSlot, execution: Execution) => running.get(slot) === execution;
   const finish = (slot: TaskSlot, execution: Execution, state: TaskState) => {
     if (!current(slot, execution)) return false;
     running.delete(slot);
@@ -79,7 +83,7 @@ export function createMekaReviewAsyncTasks(cancelRequest?: (requestId: string) =
   const cancel = (slot: TaskSlot) => {
     const execution = running.get(slot);
     if (execution) stop(slot, execution, idle);
-    else if (states[slot] !== idle) publish(slot, idle);
+    else if (states[slot] && states[slot] !== idle) publish(slot, idle);
   };
 
   return {
@@ -90,26 +94,20 @@ export function createMekaReviewAsyncTasks(cancelRequest?: (requestId: string) =
     },
     hasAnyLoading: () => running.size > 0,
     cancel,
-    cancelAll: () => { for (const slot of Object.keys(initialStates) as TaskSlot[]) cancel(slot); },
+    cancelAll: () => { for (const slot of Object.keys(states) as TaskSlot[]) cancel(slot); },
     async run<T>(slot: TaskSlot, work: (context: TaskContext) => Promise<T>, onSuccess?: (result: T) => void): Promise<void> {
+      const previous = states[slot];
       cancel(slot);
       const controller = new AbortController();
-      const timeout = () => stop(slot, execution, { status: 'timeout', phase: execution.phase });
+      const timeout = () => stop(slot, execution, { status: 'timeout' });
       const execution: Execution = {
-        generation: ++generation, controller,
-        timer: setTimeout(timeout, slot === 'repos' ? REMOTE_SCAN_BUDGET_MS : TASK_TIMEOUT_MS[slot]),
+        controller, timer: setTimeout(timeout, timeoutFor(slot)),
       };
       const { signal } = controller;
       running.set(slot, execution);
-      publish(slot, { status: 'loading' });
+      publish(slot, { status: 'loading', ...(isTaskFailure(previous) && { previousFailure: previous }) });
       const context: TaskContext = {
         signal,
-        setPhase: (phase) => {
-          if (current(slot, execution)) {
-            execution.phase = phase;
-            publish(slot, { status: 'loading', phase });
-          }
-        },
         delay: (ms) => abortable(signal, (resolve, reject) => {
           const abort = () => { clearTimeout(timer); reject(signal.reason); };
           const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, ms);
@@ -119,11 +117,9 @@ export function createMekaReviewAsyncTasks(cancelRequest?: (requestId: string) =
           signal.throwIfAborted();
           const requestId = crypto.randomUUID();
           execution.requestId = requestId;
-          const timer = slot === 'repos' ? setTimeout(timeout, TASK_TIMEOUT_MS.repos) : undefined;
           try {
             return await abortable(signal, (resolve, reject) => { void send(requestId).then(resolve, reject); });
           } finally {
-            clearTimeout(timer);
             execution.requestId = undefined;
           }
         },
@@ -135,7 +131,7 @@ export function createMekaReviewAsyncTasks(cancelRequest?: (requestId: string) =
           finish(slot, execution, { status: 'success' });
         }
       } catch (error) {
-        finish(slot, execution, { status: 'error', error, phase: execution.phase });
+        finish(slot, execution, { status: 'error', error });
       }
     },
   };

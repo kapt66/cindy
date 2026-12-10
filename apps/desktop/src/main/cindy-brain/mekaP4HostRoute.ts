@@ -223,7 +223,7 @@ function mergeCandidate<T extends { sessionId: string; sourceSessionIds: string[
 type CandidateDeps = Pick<MekaP4HostRouteDeps, 'session' | 'orcaCandidateMembers' | 'psbWorkspace' | 'deviceId' | 'cli' | 'execP4'>;
 
 export async function collectCandidateWorkspaces(deps: CandidateDeps, originSessionId: string, assertCurrent: () => void,
-  includeRemote: boolean, nativeOrigin = false): Promise<MekaP4CandidateWorkspaces | null> {
+  includeRemote: boolean, nativeOrigin = false, includeLocal = true): Promise<MekaP4CandidateWorkspaces | null> {
   assertCurrent();
   const origin = await deps.session(originSessionId);
   assertCurrent();
@@ -258,7 +258,7 @@ export async function collectCandidateWorkspaces(deps: CandidateDeps, originSess
       if (binding?.sessionId === psbSessionId && binding.workspaceId) {
         mergeCandidate(remote, binding.workspaceId, { ...source, psbSessionId, workspaceId: binding.workspaceId });
       }
-    } else if (!executionDeviceId && session.workingDir) {
+    } else if (includeLocal && !executionDeviceId && session.workingDir) {
       const canonicalDir = await workspaceDirectory(session.workingDir).catch(() => undefined);
       assertCurrent();
       if (canonicalDir) mergeCandidate(local, directoryKey(canonicalDir), { ...source, canonicalDir });
@@ -330,8 +330,9 @@ export async function scanCandidateChanges(deps: CandidateDeps, sessionId: strin
         directory: root, includeClient: nativeOrigin, ...scanOptions,
       });
       assertCurrent();
-      const files = changed.map(({ path, action, isBinary, changelist, shelved, conflict, lockedBy, movedFile }) => ({
+      const files = changed.map(({ path, action, isBinary, changelist, shelved, conflict, lockedBy, movedFile, unopened }) => ({
         path, action: candidateFileAction(action), isBinary, shelved, conflict, lockedBy, movedFile,
+        ...(unopened ? { unopened: true } : {}),
         // Installed plugins historically receive a numeric CL when the file is open in a numbered CL.
         ...(nativeOrigin ? { changelist } : changelist && changelist !== 'default' ? { changelist: Number(changelist) } : {}),
       }));

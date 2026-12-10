@@ -6,6 +6,7 @@ import {
   formatMekaReviewTitle, resolveMekaReviewRepoKind,
   type MekaReviewCandidateRepo, type MekaReviewCandidatesResponse, type MekaReviewFileDiffRequest, type MekaReviewFileDiffResponse,
   type MekaReviewScopeAnalyzeRequest, type MekaReviewScopeAnalyzeResult, type MekaReviewSubmitBridge,
+  type MekaReviewScanRepoRequest,
 } from '../../shared/meka-review-submit.js';
 import type { MekaP4CandidateChanges, MekaP4CandidateWorkspaces } from '../cindy-brain/mekaP4Slot.js';
 import type { MekaReviewAction } from '../mcp-apps/sharedMekaReview.js';
@@ -27,6 +28,19 @@ type CandidateRequest = Parameters<MekaReviewSubmitBridge['listCandidates']>[0];
 type CandidateStage = 'collect_workspaces' | 'p4_scan' | 'psb_resolve';
 type StageResult = { message: string; errorCode?: string };
 const stageLabels = { collect_workspaces: '工作区发现', p4_scan: '本地 P4 扫描', psb_resolve: 'PSB 仓库查询' };
+
+function localScanError(row: CandidateScanRow | undefined) {
+  return !row ? '[p4_scan] 本地 P4 扫描未返回结果，请重试。'
+    : row.errorCode === 'P4_TIMEOUT' ? '[p4_scan] 本地 P4 扫描超时，请重试。'
+    : row.errorCode === 'P4_AUTH_REQUIRED' ? '[p4_scan] 请先登录 P4，再重试扫描。'
+    : row.error ? '[p4_scan] 本地 P4 扫描失败，请重试。' : undefined;
+}
+
+function localFiles(scan: CandidateScanRow | undefined) {
+  return scan?.files.map(({ isBinary, changelist, ...file }) => ({
+    ...file, binary: isBinary, ...(changelist !== undefined ? { changelist: changelist === null ? null : String(changelist) } : {}),
+  })) ?? [];
+}
 
 function candidateFailure(stage: CandidateStage, error: unknown) {
   const code = isIpcError(error) ? error.code : 'MEKA_REVIEW_INTERNAL';
@@ -72,7 +86,7 @@ export interface MekaReviewSubmitServiceDeps {
   request(route: string, context: RequestContext, body?: unknown): Promise<unknown>;
   readOrigin(sessionId: string, context: RequestContext): Promise<{ projectKey?: string | null }>;
   checkAvailability?(sessionId: string, context: RequestContext): Promise<boolean>;
-  collectCandidateWorkspaces(sessionId: string, context: RequestContext): Promise<MekaP4CandidateWorkspaces | null>;
+  collectCandidateWorkspaces(sessionId: string, context: RequestContext, scope: 'all' | 'local' | 'remote'): Promise<MekaP4CandidateWorkspaces | null>;
   scanCandidateChanges(sessionId: string, directories: string[], context: RequestContext, options: P4ScanOptions): Promise<CandidateScan | null>;
   readCandidateDiff(originSessionId: string, candidate: MekaReviewCandidateRepo, filePath: string,
     context: RequestContext): Promise<MekaReviewFileDiffResponse>;
@@ -130,6 +144,7 @@ const directoryKey = (value: string) => process.platform === 'win32' ? wireDirec
 
 const reviewTimeouts = {
   'list-candidates': 20_000,
+  'scan-repo': 15_000,
   'list-reviewers': 12_000,
   'search-jira': 12_000,
   'read-file-diff': 12_000,
@@ -140,9 +155,10 @@ const reviewTimeouts = {
 } satisfies Record<MekaReviewAction, number>;
 
 export async function runMekaReviewRequest<T>(action: MekaReviewAction, controller: AbortController, signal: AbortSignal,
-  operation: () => Promise<T>): Promise<T> {
+  operation: () => Promise<T>, mode?: MekaReviewScanRepoRequest['mode']): Promise<T> {
   signal.throwIfAborted();
-  const timeout = setTimeout(() => controller.abort(createIpcError('MEKA_REVIEW_TIMEOUT', '提审请求超时，请重试。')), reviewTimeouts[action]);
+  const limit = action === 'scan-repo' && mode === 'reconcile' ? 20_000 : reviewTimeouts[action];
+  const timeout = setTimeout(() => controller.abort(createIpcError('MEKA_REVIEW_TIMEOUT', '提审请求超时，请重试。')), limit);
   let onAbort!: () => void;
   const aborted = new Promise<never>((_, reject) => {
     onAbort = () => reject(signal.reason);
@@ -172,7 +188,8 @@ function boundedDiff(result: MekaReviewFileDiffResponse): MekaReviewFileDiffResp
 export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps, options?: { shared?: boolean }): ReviewOperations & { dispose(): void } {
   const requests = new Map<string, AbortController>();
   const lifecycle = new AbortController();
-  const discovered = new Map<string, { scope: string; candidates: MekaReviewCandidateRepo[] }>();
+  type CandidateSnapshot = { candidate: MekaReviewCandidateRepo; projectKey: string; jiraKey?: string };
+  const discovered = new Map<string, { scope: string; candidates: Map<string, CandidateSnapshot> }>();
   const visibleTarget = (row: RepoIdentity) => options?.shared && row.targetType === 'local_p4'
     ? 'p4:' + createHash('sha256').update(repoIdentity({ ...row, targetKey: directoryKey(row.targetKey) })).digest('hex') : row.targetKey;
   const selectionIdentity = (row: RepoIdentity) => repoIdentity({ ...row, targetKey: visibleTarget(row) });
@@ -192,7 +209,17 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     } };
   }
 
-  async function withRequest<T>(action: MekaReviewAction, id: string | undefined, operation: (ctx: ReturnType<typeof context>) => Promise<T>) {
+  function remember(sessionId: string, scope: string, projectKey: string, candidates: readonly MekaReviewCandidateRepo[], jiraKey?: string) {
+    const previous = discovered.get(sessionId);
+    const merged = previous?.scope === scope ? previous.candidates : new Map<string, CandidateSnapshot>();
+    for (const candidate of candidates) merged.set(selectionIdentity(candidate), { candidate, projectKey, jiraKey });
+    discovered.delete(sessionId);
+    discovered.set(sessionId, { scope, candidates: merged });
+    if (discovered.size > 32) discovered.delete(discovered.keys().next().value!);
+  }
+
+  async function withRequest<T>(action: MekaReviewAction, id: string | undefined, operation: (ctx: ReturnType<typeof context>) => Promise<T>,
+    mode?: MekaReviewScanRepoRequest['mode']) {
     const controller = new AbortController();
     if (id) {
       requests.get(id)?.abort();
@@ -200,17 +227,19 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     }
     try {
       const ctx = context(controller);
-      return await runMekaReviewRequest(action, controller, ctx.signal, () => operation(ctx));
+      return await runMekaReviewRequest(action, controller, ctx.signal, () => operation(ctx), mode);
     } finally { if (id && requests.get(id) === controller) requests.delete(id); }
   }
 
   async function resolveCandidates(params: CandidateRequest, ctx: RequestContext, mode: 'list' | 'diagnostics' | 'submit',
-    selected: readonly RepoIdentity[] = []) {
+    selected: readonly RepoIdentity[] = [], filter?: { workspaceId?: string; remoteProjectId?: string; projectKey: string },
+    previouslyScanned: readonly MekaReviewCandidateRepo[] = []) {
     const { sessionId } = params;
     const jiraKey = params.jiraKey?.trim().toUpperCase() || undefined;
     if (jiraKey && !jiraKeyPattern.test(jiraKey)) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', 'Jira Issue 编号无效。');
     const diagnostics = mode === 'diagnostics';
     const submitting = mode === 'submit';
+    const candidateScope = params.scope ?? 'all';
     const warnings: string[] = [];
     const stage = <T>(name: CandidateStage, limit: number, work: (stageCtx: RequestContext) => Promise<T>,
       summarize: (value: T) => StageResult) => candidateStage(name, sessionId, ctx, limit, work, summarize);
@@ -218,7 +247,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       stage('collect_workspaces', diagnostics ? 650 : 2_000, stageCtx => deps.readOrigin(sessionId, stageCtx),
         () => ({ message: '已核验提审任务。' })),
       stage('collect_workspaces', diagnostics ? 650 : 2_000, async stageCtx => {
-        const source = await deps.collectCandidateWorkspaces(sessionId, stageCtx);
+        const source = await deps.collectCandidateWorkspaces(sessionId, stageCtx, candidateScope);
         if (!source || source.originSessionId !== sessionId) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '当前任务无法发起提审。');
         return source;
       }, source => ({ message: '本地仓库 ' + source.localCandidates.length + ' 个，关联远程工作区 ' + source.linkedRemoteWorkspaces.length + ' 个。' })),
@@ -231,18 +260,20 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     }
     const source = workspaces.status === 'fulfilled' ? workspaces.value : undefined;
     const linked = source?.linkedRemoteWorkspaces ?? [];
-    const originProject = jiraKey?.slice(0, jiraKey.lastIndexOf('-')) || origin.value.projectKey?.trim().toUpperCase();
-    const locals = (source?.localCandidates ?? []).slice(0, 32).filter(local => !submitting || selected.some(row =>
+    const originProject = filter?.projectKey || jiraKey?.slice(0, jiraKey.lastIndexOf('-')) || origin.value.projectKey?.trim().toUpperCase();
+    const locals = (candidateScope === 'remote' ? [] : source?.localCandidates ?? []).slice(0, 32).filter(local => !submitting || selected.some(row =>
       row.targetType === 'local_p4' && directoryKey(row.targetKey) === directoryKey(visibleTarget({ ...row, targetKey: wireDirectory(local.canonicalDir) }))));
     const localsByDir = new Map(locals.map(row => [directoryKey(row.canonicalDir), row]));
     const scans = new Map<string, CandidateScanRow>();
     const scanFailures = new Map<string, string>();
     const scanning = (row: CandidateScanRow | undefined) => row?.vcsState === 'scanning';
     const scanLocal = async () => {
-      const results = await Promise.allSettled(locals.map(local => stage('p4_scan', diagnostics ? 1_500 : 4_500,
+      const results = await Promise.allSettled(locals.map(local => {
+        const reconcile = submitting && previouslyScanned.some(candidate => candidate.canonicalDir === local.canonicalDir);
+        return stage('p4_scan', diagnostics ? 1_500 : reconcile ? 20_000 : 4_500,
         async stageCtx => {
           const result = await deps.scanCandidateChanges(sessionId, [local.canonicalDir], stageCtx, {
-            mode: 'fast', forceRefresh: Boolean(params.refreshRemoteVcs),
+            mode: reconcile ? 'reconcile' : 'fast', forceRefresh: Boolean(params.refreshRemoteVcs),
           });
           const row = result?.originSessionId === sessionId &&
             result.results.find(row => directoryKey(row.directory) === directoryKey(local.canonicalDir));
@@ -251,7 +282,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         }, row => ({
           errorCode: row.error ? row.errorCode ?? 'MEKA_REVIEW_P4_DIAGNOSTIC' : undefined,
           message: '仓库 1 个，' + (row.error ? '扫描失败。' : scanning(row) ? '后台扫描中。' : '已发现 ' + row.files.length + ' 个变更。'),
-        }))));
+        }));
+      }));
       results.forEach((result, index) => {
         const key = directoryKey(locals[index].canonicalDir);
         if (result.status === 'fulfilled') scans.set(key, result.value);
@@ -261,7 +293,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     const scan = scanLocal();
     // Submission retains the verified depot check. Preview can resolve identities while P4 is scanning.
     if (submitting) await scan;
-    const psb = stage('psb_resolve', diagnostics ? 1_500 : 8_000, async stageCtx => {
+    const psb = candidateScope === 'local' ? undefined : stage('psb_resolve', diagnostics ? 1_500 : filter ? 13_000 : 8_000, async stageCtx => {
       const projectKey = originProject || jiraSearchSchema.parse(await deps.request('/api/submissions/jira/issues', stageCtx)).projectKey;
       if (!projectKey) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '当前任务没有可用的 Jira 项目。');
       const result = candidatesSchema.parse(await deps.request('/api/auto-review/candidates/resolve', stageCtx, {
@@ -274,6 +306,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         linkedRemoteWorkspaces: linked.slice(0, 32).map(({ sourceKind, sessionId, psbSessionId, workspaceId }) =>
           ({ sourceKind, sessionId, psbSessionId, workspaceId })),
         includeAccountRemoteWorkspaces: !options?.shared, refreshRemoteVcs: Boolean(params.refreshRemoteVcs),
+        ...(filter?.workspaceId ? { filterWorkspaceId: filter.workspaceId } : {}),
+        ...(filter?.remoteProjectId ? { filterRemoteProjectId: filter.remoteProjectId } : {}),
       }));
       if (result.projectKey !== projectKey || (jiraKey && result.jiraKey !== jiraKey)) throw new Error('Invalid PSB review candidates');
       const rows = result.candidates.map(row => candidateSchema.safeParse(row));
@@ -283,19 +317,12 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       result.candidates.filter(row => row.vcsState === 'scanning').length + ' 个，无效结果 ' + result.invalidCount + ' 个。' }));
     const [, remoteResult] = await Promise.allSettled([scan, psb]);
     ctx.beforeDispatch();
-    if (submitting && remoteResult.status === 'rejected') throw remoteResult.reason;
+    if ((submitting || filter) && remoteResult.status === 'rejected') throw remoteResult.reason;
     const psbFailure = remoteResult.status === 'rejected' ? candidateFailure('psb_resolve', remoteResult.reason).message : undefined;
     const resolved = remoteResult.status === 'fulfilled' ? remoteResult.value : undefined;
-    warnings.push(...(resolved?.warnings ?? []));
+    warnings.push(...(resolved?.warnings ?? []).filter(warning => warning !== 'Unable to scan a local P4 workspace'));
     if (psbFailure) warnings.push(psbFailure);
     if (resolved?.invalidCount) warnings.push('[psb_resolve] 部分远程仓库返回的数据无法读取。');
-    const localScanError = (key: string, row: CandidateScanRow | undefined) => scanFailures.get(key) ??
-      (!row ? '[p4_scan] 本地 P4 扫描未返回结果，请重试。' : row.errorCode === 'P4_TIMEOUT' ? '[p4_scan] 本地 P4 扫描超时，请重试。'
-        : row.errorCode === 'P4_AUTH_REQUIRED' ? '[p4_scan] 请先登录 P4，再重试扫描。'
-        : row.error ? '[p4_scan] 本地 P4 扫描失败，请重试。' : undefined);
-    const localFiles = (scan: CandidateScanRow | undefined) => scan?.files.map(({ isBinary, changelist, ...file }) => ({
-      ...file, binary: isBinary, ...(changelist !== undefined ? { changelist: changelist === null ? null : String(changelist) } : {}),
-    })) ?? [];
     const candidates = new Map<string, MekaReviewCandidateRepo>();
     const returnedLocalDirectories = new Set<string>();
     for (const row of resolved?.candidates ?? []) {
@@ -311,7 +338,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         const scan = scans.get(key);
         const normalizeDepot = (depot: string) => depot.trim().replace(/\/+$/u, '').toLowerCase();
         const mismatch = scan?.p4DepotRoot && row.depotRoot && normalizeDepot(scan.p4DepotRoot) !== normalizeDepot(row.depotRoot);
-        const scanError = localScanError(key, scan) ?? (mismatch ? '[p4_scan] 本地 P4 仓库与 Jira 项目不匹配。' : row.scanError);
+        const scanError = scanFailures.get(key) ?? localScanError(scan) ?? (mismatch ? '[p4_scan] 本地 P4 仓库与 Jira 项目不匹配。' : row.scanError);
         const changedFiles = localFiles(scan);
         candidate = { ...candidate, ...local, p4Client: scan?.p4Client ?? row.p4Client,
           depotRoot: row.depotRoot ?? scan?.p4DepotRoot, displayName: path.basename(local.canonicalDir) || row.displayName,
@@ -329,12 +356,14 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       if (returnedLocalDirectories.has(key)) continue;
       const scan = scans.get(key);
       const changedFiles = localFiles(scan);
+      const scanError = scanFailures.get(key) ?? localScanError(scan) ?? psbFailure ??
+        (candidateScope === 'local' ? undefined : '[psb_resolve] PSB 未确认此仓库，请重试。');
       const candidate: MekaReviewCandidateRepo = {
-        ...local, targetType: 'local_p4', repoKind: 'p4', targetKey: local.canonicalDir,
-        repoKey: 'p4:unresolved:' + createHash('sha256').update(key).digest('hex'),
+        ...local, targetType: 'local_p4', repoKind: 'p4', targetKey: wireDirectory(local.canonicalDir),
+        repoKey: candidateScope === 'local' && originProject ? 'p4:' + originProject : 'p4:unresolved:' + createHash('sha256').update(key).digest('hex'),
         displayName: path.basename(local.canonicalDir) || 'P4', p4Client: scan?.p4Client, depotRoot: scan?.p4DepotRoot,
-        scanError: localScanError(key, scan) ?? psbFailure ?? '[psb_resolve] PSB 未确认此仓库，请重试。', scanWarnings: scan?.warnings,
-        vcsState: scanning(scan) ? 'scanning' : 'local_pending', hasChanges: changedFiles.length > 0, changedFiles,
+        scanError, scanWarnings: scan?.warnings,
+        vcsState: scanning(scan) ? 'scanning' : scanError ? 'local_pending' : 'ready', hasChanges: changedFiles.length > 0, changedFiles,
       };
       candidates.set(repoIdentity(candidate), candidate);
     }
@@ -357,10 +386,9 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
   function lookupDiff(params: MekaReviewFileDiffRequest, scope: string) {
     for (const [originSessionId, list] of discovered) {
       if (list.scope !== scope) continue;
-      const candidate = list.candidates.find(row => selectionIdentity(row) === repoIdentity(params) &&
-        (params.sessionId === originSessionId || (!options?.shared && row.sourceSessionIds.includes(params.sessionId))) &&
-        row.changedFiles.some(file => file.path === params.filePath));
-      if (candidate) return { originSessionId, candidate };
+      const candidate = list.candidates.get(repoIdentity(params))?.candidate;
+      if (candidate && (params.sessionId === originSessionId || (!options?.shared && candidate.sourceSessionIds.includes(params.sessionId))) &&
+          candidate.changedFiles.some(file => file.path === params.filePath)) return { originSessionId, candidate };
     }
     throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '文件已不在当前提审范围内，请重新扫描。');
   }
@@ -399,11 +427,46 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     listCandidates: params => withRequest('list-candidates', params.requestId, async ctx => {
       const result = await resolveCandidates(params, ctx, 'list');
       ctx.beforeDispatch();
-      discovered.delete(params.sessionId);
-      discovered.set(params.sessionId, { scope: ctx.scope, candidates: result.candidates });
-      if (discovered.size > 32) discovered.delete(discovered.keys().next().value!);
+      remember(params.sessionId, ctx.scope, result.projectKey, result.candidates, params.jiraKey);
       return candidateResponse(result);
     }),
+    scanRepo: params => withRequest('scan-repo', params.requestId, async ctx => {
+      const list = discovered.get(params.sessionId);
+      const identity = repoIdentity(params);
+      const known = list?.scope === ctx.scope ? list.candidates.get(identity) : undefined;
+      if (!known) throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '提审仓库已变化，请重新发现仓库。');
+      const previous = known.candidate;
+      let candidate: MekaReviewCandidateRepo;
+      if (previous.targetType === 'local_p4' && previous.canonicalDir) {
+        await deps.readOrigin(params.sessionId, ctx);
+        ctx.beforeDispatch();
+        const result = await deps.scanCandidateChanges(params.sessionId, [previous.canonicalDir], ctx, {
+          mode: params.mode === 'reconcile' ? 'reconcile' : 'fast',
+        });
+        const row = result?.originSessionId === params.sessionId &&
+          result.results.find(row => directoryKey(row.directory) === directoryKey(previous.canonicalDir!));
+        if (!row) throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '提审仓库已变化，请重新发现仓库。');
+        const scanError = localScanError(row);
+        const changedFiles = localFiles(row);
+        candidate = { ...previous, p4Client: row.p4Client, depotRoot: previous.depotRoot ?? row.p4DepotRoot,
+          scanError, scanWarnings: row.warnings, vcsState: scanError ? 'local_pending' : 'ready', hasChanges: changedFiles.length > 0, changedFiles };
+      } else {
+        const remoteProjectId = previous.remoteProjectId ?? undefined;
+        const workspaceId = remoteProjectId ? undefined : previous.workspaceId ?? undefined;
+        if (previous.targetType !== 'psb_remote_git' || (!remoteProjectId && !workspaceId))
+          throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '远程仓库已变化，请重新发现仓库。');
+        const result = await resolveCandidates({ sessionId: params.sessionId, jiraKey: known.jiraKey, scope: 'remote', refreshRemoteVcs: true }, ctx, 'list', [], {
+          remoteProjectId, workspaceId, projectKey: known.projectKey,
+        });
+        const refreshed = result.candidates.find(row => repoIdentity(row) === identity && row.repositoryId === previous.repositoryId &&
+          row.remoteProjectId === previous.remoteProjectId && row.workspaceId === previous.workspaceId);
+        if (!refreshed) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '远程仓库扫描失败，请重试。');
+        candidate = refreshed;
+      }
+      ctx.beforeDispatch();
+      remember(params.sessionId, ctx.scope, known.projectKey, [candidate], known.jiraKey);
+      return { candidate: visibleCandidate(candidate) };
+    }, params.mode),
     async listCandidatesForDiagnostics(params, signal) {
       const ctx = context();
       const diagnosticContext = { signal: AbortSignal.any([ctx.signal, signal]), beforeDispatch() {
@@ -420,7 +483,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       await deps.readOrigin(params.sessionId, ctx);
       ctx.beforeDispatch();
       const list = discovered.get(params.sessionId);
-      const allowed = list?.scope === ctx.scope ? list.candidates : [];
+      const allowed = list?.scope === ctx.scope ? [...list.candidates.values()].map(row => row.candidate) : [];
       const selected = new Set(params.candidates.map(repoIdentity));
       const candidates = allowed.filter(row => selected.has(selectionIdentity(row)));
       const result = await analyzeMekaReviewScope({ ...params, candidates }, {
@@ -449,14 +512,23 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       }
       const allowed = new Set((await programReviewers(ctx)).map(person => person.email.trim().toLowerCase()));
       if (emails.some(email => !allowed.has(email))) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择程序评审人。');
-      const { projectKey, batchId, candidates, deviceId } = await resolveCandidates({ sessionId: params.originSessionId, jiraKey }, ctx, 'submit', params.items);
+      const cached = discovered.get(params.originSessionId);
+      const known = (item: RepoIdentity) => cached?.scope === ctx.scope ? cached.candidates.get(repoIdentity(item))?.candidate : undefined;
+      const previouslyScanned = params.items.flatMap(item => {
+        const row = known(item);
+        return row?.targetType === 'local_p4' && row.changedFiles.some(file => file.unopened && item.selectedPaths.includes(file.path)) ? [row] : [];
+      });
+      const { projectKey, batchId, candidates, deviceId } = await resolveCandidates({ sessionId: params.originSessionId, jiraKey }, ctx, 'submit', params.items,
+        undefined, previouslyScanned);
       if (!batchId || !batchId.trim()) throw new Error('PSB did not issue a review batch ID');
       const byIdentity = new Map(candidates.map(row => [selectionIdentity(row), row]));
       const submitted = new Set<string>();
       const submitTitle = formatMekaReviewTitle({ ...params, jiraKey, description: params.items[0]?.description });
       const items = params.items.map(item => {
-        const identity = repoIdentity(item);
-        const candidate = byIdentity.get(identity);
+        const cached = known(item);
+        const candidate = byIdentity.get(repoIdentity(item)) ?? (cached?.targetType === 'local_p4'
+          ? candidates.find(row => row.targetType === 'local_p4' && row.canonicalDir === cached.canonicalDir) : undefined);
+        const identity = candidate ? selectionIdentity(candidate) : repoIdentity(item);
         if (!candidate || submitted.has(identity) || candidate.sessionId !== item.sessionId || candidate.sourceKind !== item.sourceKind ||
             (candidate.targetType === 'local_p4' && candidate.vcsState !== 'ready')) {
           throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '提审仓库已变化，请重新扫描。');

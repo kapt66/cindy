@@ -104,6 +104,65 @@ describe('Meka review submission', () => {
     await expect(service.readFileDiff({ ...candidates[2], filePath: 'game.ts' })).resolves.toEqual({ diff: '', binary: true });
   });
 
+  it('discovers local and remote repos independently and retains both for subsequent actions', async () => {
+    const { service, deps } = fixture();
+    const localResult = await service.listCandidates({ sessionId: originSessionId, scope: 'local' });
+    expect(localResult.candidates).toMatchObject([{ targetType: 'local_p4', repoKey: 'p4:SAGA', vcsState: 'ready' }]);
+    expect(deps.request).not.toHaveBeenCalled();
+    expect(deps.collectCandidateWorkspaces).toHaveBeenLastCalledWith(originSessionId, expect.anything(), 'local');
+    deps.scanCandidateChanges.mockClear();
+    const remoteResult = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
+    expect(remoteResult.candidates.map(row => row.targetType)).toEqual(['psb_remote_git', 'psb_remote_git']);
+    expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
+    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({ localCandidates: [] }));
+    await expect(service.readFileDiff({ ...localResult.candidates[0], filePath: 'game.ts' })).resolves.toEqual({ diff: '+changed' });
+    await expect(service.readFileDiff({ ...remoteResult.candidates[0], filePath: 'game.ts' })).resolves.toEqual({ diff: '+changed' });
+  });
+
+  it('scans just the authorized local repo, marks unopened files, and validates them when submitting', async () => {
+    const { service, deps } = fixture();
+    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'local' });
+    const files = [{ path: 'unopened.txt', action: 'add' as const, isBinary: false, unopened: true }];
+    deps.scanCandidateChanges.mockResolvedValue({ originSessionId, results: [{ directory: local.canonicalDir, hasChanges: true, files }] });
+    await expect(service.scanRepo({ ...candidate, canonicalDir: '/spoofed', mode: 'reconcile' })).resolves.toMatchObject({
+      candidate: { canonicalDir: local.canonicalDir, changedFiles: [{ unopened: true, path: 'unopened.txt' }] },
+    });
+    expect(deps.scanCandidateChanges).toHaveBeenLastCalledWith(originSessionId, [local.canonicalDir], expect.anything(), { mode: 'reconcile' });
+    await expect(service.scanRepo({ ...candidate, targetKey: '/unauthorized' })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...candidate, selectedPaths: ['unopened.txt'] }] }))
+      .resolves.toMatchObject({ runs: [{ runId: 'run-1' }] });
+    expect(deps.scanCandidateChanges).toHaveBeenLastCalledWith(originSessionId, [local.canonicalDir], expect.anything(), { mode: 'reconcile', forceRefresh: false });
+  });
+
+  it('refreshes the selected remote workspace or personal project using its stored filter', async () => {
+    const { service, deps } = fixture();
+    const { candidates } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
+    await expect(service.scanRepo({ ...candidates[0], workspaceId: 'spoofed' })).resolves.toMatchObject({ candidate: { workspaceId: 'work-1' } });
+    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
+      filterWorkspaceId: 'work-1', refreshRemoteVcs: true,
+    }));
+    await expect(service.scanRepo(candidates[1])).resolves.toMatchObject({ candidate: { remoteProjectId: 'proj-2' } });
+    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
+      filterRemoteProjectId: 'proj-2', refreshRemoteVcs: true,
+    }));
+    expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
+  });
+
+  it('cancels a single-repo scan via requestId and passes cancellation to P4', async () => {
+    const { service, deps } = fixture();
+    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'local' });
+    const started = Promise.withResolvers<AbortSignal>();
+    deps.scanCandidateChanges.mockImplementationOnce(async (_id, _directories, ctx) => {
+      started.resolve(ctx.signal);
+      return await new Promise(() => {});
+    });
+    const scan = expect(service.scanRepo({ ...candidate, requestId: 'scan', mode: 'reconcile' })).rejects.toMatchObject({ name: 'AbortError' });
+    const signal = await started.promise;
+    await expect(service.cancel({ requestId: 'scan' })).resolves.toEqual({ cancelled: true });
+    await scan;
+    expect(signal.aborted).toBe(true);
+  });
+
   it('loads Jira and reviewers with the shared response types', async () => {
     const { service, deps } = fixture();
     await expect(service.searchJira({ query: 'game boot', projectKey: 'saga' })).resolves.toEqual({ projectKey: 'SAGA', source: 'cache', items: [] });

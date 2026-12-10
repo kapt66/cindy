@@ -31,25 +31,27 @@ const repo: MekaReviewCandidateRepo = {
   ],
 };
 
-function setup() {
+function setup(deviceId?: string) {
   const bridge = {
     availability: vi.fn<MekaReviewSubmitBridge['availability']>(),
     searchJira: vi.fn<MekaReviewSubmitBridge['searchJira']>(),
     listReviewers: vi.fn<MekaReviewSubmitBridge['listReviewers']>(),
     listCandidates: vi.fn<MekaReviewSubmitBridge['listCandidates']>(),
+    scanRepo: vi.fn<MekaReviewSubmitBridge['scanRepo']>(),
     readFileDiff: vi.fn<MekaReviewSubmitBridge['readFileDiff']>(),
     analyzeScope: vi.fn<MekaReviewSubmitBridge['analyzeScope']>(),
     cancel: vi.fn<MekaReviewSubmitBridge['cancel']>(async () => ({ cancelled: true })),
     submitBatch: vi.fn<MekaReviewSubmitBridge['submitBatch']>(),
     onOpenRequested: vi.fn<MekaReviewSubmitBridge['onOpenRequested']>(),
   } satisfies MekaReviewSubmitBridge;
-  const tasks = createMekaReviewAsyncTasks((requestId) => bridge.cancel({ requestId }));
+  const tasks = createMekaReviewAsyncTasks((requestId) => bridge.cancel({ requestId, ...(deviceId && { deviceId }) }));
   const props = { bridge, tasks, onClose: vi.fn(), onCloseAutoFocus: vi.fn() };
   return { bridge, tasks, props };
 }
 
 afterEach(() => {
   cleanup();
+  localStorage.removeItem('mekaReviewSubmit.fileView');
   vi.useRealTimers();
 });
 
@@ -93,16 +95,111 @@ describe('Meka review pickers', () => {
   });
 
   it('keeps diff errors local and retries without discarding the selected files', async () => {
-    const { bridge, props } = setup();
+    const { bridge, props } = setup('guest-device');
     bridge.readFileDiff.mockRejectedValueOnce(createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '请重新扫描文件。'));
     bridge.readFileDiff.mockResolvedValueOnce({ diff: '+ a change' });
-    render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={repo} selectedPaths={['default.ts']} onConfirm={vi.fn()} />);
+    render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={repo} deviceId="guest-device" selectedPaths={['default.ts']} onConfirm={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: '查看变更' }));
     expect(screen.getByText('正在读取变更…')).toBeTruthy();
     expect((await screen.findByRole('alert')).textContent).toBe('请重新扫描文件。');
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(await screen.findByText('+ a change')).toBeTruthy();
+    expect(bridge.readFileDiff).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: 'guest-device', filePath: 'default.ts' }));
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'default.ts' }).checked).toBe(true);
+  });
+
+  it('keeps selection and diff across views and expands filtered paths in their CL group', async () => {
+    const { bridge, props } = setup();
+    bridge.readFileDiff.mockResolvedValue({ diff: '+ content' });
+    const nested: MekaReviewCandidateRepo = { ...repo, changedFiles: [
+      { path: 'src/shared/a.ts', action: 'edit' },
+      { path: 'src/shared/b.ts', action: 'edit', binary: true },
+      { path: 'src/shared/c.ts', action: 'edit', conflict: true, binary: true },
+      { path: 'src/shared/d.ts', action: 'edit', changelist: '42', binary: true },
+    ] };
+    const dialog = (selectedPaths: string[]) => <MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={nested} selectedPaths={selectedPaths} onConfirm={vi.fn()} />;
+    const { unmount } = render(dialog(['src/shared/a.ts']));
+    fireEvent.click(screen.getByRole('button', { name: '查看变更' }));
+    await screen.findByText('+ content');
+    fireEvent.click(screen.getByRole('radio', { name: '树状' }));
+    expect(screen.getByText('+ content')).toBeTruthy();
+    expect(bridge.readFileDiff).toHaveBeenCalledOnce();
+    const defaultGroup = within(screen.getByText('未入 CL / 默认 CL').closest('section')!);
+    const directory = defaultGroup.getByRole<HTMLInputElement>('checkbox', { name: '选择目录 src/shared' });
+    expect(directory.indeterminate).toBe(true);
+    fireEvent.click(directory);
+    expect(directory.checked).toBe(true);
+    expect(defaultGroup.getByText('已选 2 / 共 3')).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'src/shared/d.ts' }).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'src/shared/c.ts' }).checked).toBe(false);
+    fireEvent.click(defaultGroup.getByRole('button', { name: 'src/shared' }));
+    expect(defaultGroup.queryByText('a.ts')).toBeNull();
+    const filter = screen.getByLabelText('筛选文件路径…');
+    fireEvent.change(filter, { target: { value: 'a.ts' } });
+    expect(defaultGroup.getByText('a.ts')).toBeTruthy();
+    fireEvent.change(filter, { target: { value: '' } });
+    expect(defaultGroup.queryByText('a.ts')).toBeNull();
+    unmount();
+    render(dialog([]));
+    expect(screen.getByRole('radio', { name: '树状' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('renders a fixed scroll pane and reconciles only local P4 while preserving existing checks', async () => {
+    const { bridge, tasks, props } = setup('guest-device');
+    const updated: MekaReviewCandidateRepo = { ...repo, changedFiles: [
+      repo.changedFiles[0], { path: 'found.ts', action: 'add', unopened: true },
+    ] };
+    let resolve!: (result: { candidate: MekaReviewCandidateRepo }) => void;
+    bridge.scanRepo.mockReturnValue(new Promise((done) => { resolve = done; }));
+    const onRepoUpdated = vi.fn();
+    const onConfirm = vi.fn();
+    const { unmount } = render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={repo} deviceId="guest-device"
+      selectedPaths={['default.ts', 'numbered.ts']} onConfirm={onConfirm} onRepoUpdated={onRepoUpdated} />);
+    const modal = screen.getByRole('dialog');
+    expect(modal.classList.contains('w-[min(760px,calc(100vw-48px))]')).toBe(true);
+    expect(modal.classList.contains('h-[min(640px,calc(100vh-64px))]')).toBe(true);
+    expect(modal.querySelector('.flex-1.overflow-y-auto')).toBeTruthy();
+    const reconcile = screen.getByRole('button', { name: '扫描未检出文件 (Reconcile)' });
+    fireEvent.click(reconcile);
+    expect(screen.getByRole('button', { name: '正在扫描未检出文件…' })).toBe(reconcile);
+    expect(tasks.hasAnyLoading()).toBe(true);
+    expect(bridge.scanRepo).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      deviceId: 'guest-device', sessionId: 'session-1', targetKey: repo.targetKey, mode: 'reconcile', requestId: expect.any(String),
+    }));
+    await act(async () => resolve({ candidate: updated }));
+    expect(onRepoUpdated).toHaveBeenCalledExactlyOnceWith(updated);
+    expect(screen.getByText('未检出')).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'found.ts' }).checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '确认选择（1 / 2）' }));
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(['default.ts']);
+    unmount();
+    render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={{ ...repo, targetType: 'psb_remote_git', repoKind: 'git_root' }} selectedPaths={[]} onConfirm={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: '扫描未检出文件 (Reconcile)' })).toBeNull();
+  });
+
+  it('cancels reconcile on demand, after 20 seconds, on close, and on unmount', async () => {
+    vi.useFakeTimers();
+    const { bridge, props } = setup('guest-device');
+    bridge.scanRepo.mockImplementation(() => new Promise(() => undefined));
+    const onRepoUpdated = vi.fn();
+    const { unmount } = render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={{ ...repo, changedFiles: [] }} deviceId="guest-device"
+      selectedPaths={[]} onConfirm={vi.fn()} onRepoUpdated={onRepoUpdated} />);
+    const clickReconcile = () => fireEvent.click(screen.getByRole('button', { name: '扫描未检出文件 (Reconcile)' }));
+    clickReconcile();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '取消扫描' })); });
+    clickReconcile();
+    await act(() => vi.advanceTimersByTimeAsync(19_999));
+    expect(bridge.cancel).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.getByRole('alert').textContent).toBe('未检出文件扫描超时');
+    clickReconcile();
+    await act(async () => { fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' }); });
+    expect(props.onClose).toHaveBeenCalledOnce();
+    clickReconcile();
+    await act(async () => unmount());
+    expect(bridge.cancel.mock.calls.map(([payload]) => payload)).toEqual(bridge.scanRepo.mock.calls.map(([{ requestId }]) => ({ requestId, deviceId: 'guest-device' })));
+    expect(bridge.cancel).toHaveBeenCalledTimes(4);
+    expect(onRepoUpdated).not.toHaveBeenCalled();
   });
 
   it('shows the reviewers task state and delegates retry to the main dialog', async () => {

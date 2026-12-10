@@ -5129,6 +5129,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     searchJira: (input) => ipcRenderer.invoke('meka-review-submit:search-jira', input),
     listReviewers: (input) => ipcRenderer.invoke('meka-review-submit:list-reviewers', input),
     listCandidates: (input) => ipcRenderer.invoke('meka-review-submit:list-candidates', input),
+    scanRepo: (input) => ipcRenderer.invoke('meka-review-submit:scan-repo', input),
     readFileDiff: (input) => ipcRenderer.invoke('meka-review-submit:read-file-diff', input),
     analyzeScope: (input) => ipcRenderer.invoke('meka-review-submit:analyze-scope', input),
     cancel: (input) => ipcRenderer.invoke('meka-review-submit:cancel', input),

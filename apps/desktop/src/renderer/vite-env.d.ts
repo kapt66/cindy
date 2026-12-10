@@ -13,6 +13,7 @@ interface ImportMeta {
 }
 
 type BotToolsetContext = import('../shared/botRemoteCapabilities').BotToolsetContext;
+type MekaReviewDesktopSubmitBridge = import('../shared/meka-review-submit.js').MekaReviewDesktopSubmitBridge;
 type AgentProxyPrefPayload = import('../shared/agentProxyConfig').SshHostAgentProxyPref;
 type AgentProxyTunnelStatePayload = import('../shared/agentProxyConfig').AgentProxyTunnelState;
 type ModelAccessStatusPayload = import('../shared/modelAccess').ModelAccessStatus;
@@ -2155,7 +2156,7 @@ interface ElectronAPI {
    */
   psbRemote: import('./features/remote-workspace/bridge').PsbRemoteBridge &
     import('../shared/psb-remote-project').PsbRemoteProjectBridge;
-  mekaReviewSubmit?: import('../shared/meka-review-submit.js').MekaReviewDesktopSubmitBridge;
+  mekaReviewSubmit?: MekaReviewDesktopSubmitBridge;
   mekaWorkspaceServerStart?: (
     input: import('../shared/meka-workspace-server-start').MekaWorkspaceServerStartRequest,
   ) => Promise<import('../shared/meka-workspace-server-start').MekaWorkspaceServerStartView>;

@@ -32,6 +32,7 @@ export interface MekaReviewReviewerOption {
 }
 
 export interface MekaReviewChangedFile {
+  unopened?: boolean;
   path: string;
   action: 'add' | 'edit' | 'delete';
   binary?: boolean;
@@ -171,11 +172,30 @@ export interface MekaReviewAvailabilityResult {
   reason?: string;
 }
 
+export interface MekaReviewScanRepoRequest {
+  sessionId: string;
+  targetType: 'local_p4' | 'psb_remote_git';
+  repoKey: string;
+  targetKey: string;
+  canonicalDir?: string | null;
+  workspaceId?: string | null;
+  repositoryId?: string | null;
+  remoteProjectId?: string | null;
+  mode?: 'default' | 'reconcile';
+  requestId?: string;
+  deviceId?: string | null;
+}
+
+export interface MekaReviewScanRepoResponse {
+  candidate: MekaReviewCandidateRepo;
+}
+
 export interface MekaReviewSubmitBridge {
   availability: (params: { sessionId: string; deviceId?: string | null }) => Promise<MekaReviewAvailabilityResult>;
   searchJira: (params: { query?: string; projectKey?: string; requestId?: string; deviceId?: string | null; sessionId?: string | null }) => Promise<MekaReviewJiraSearchResponse>;
   listReviewers: (params?: { requestId?: string; deviceId?: string | null; sessionId?: string | null }) => Promise<{ items: MekaReviewReviewerOption[] }>;
-  listCandidates: (params: { sessionId: string; jiraKey?: string; refreshRemoteVcs?: boolean; requestId?: string; deviceId?: string | null }) => Promise<MekaReviewCandidatesResponse>;
+  listCandidates: (params: { sessionId: string; jiraKey?: string; refreshRemoteVcs?: boolean; requestId?: string; deviceId?: string | null; scope?: 'all' | 'local' | 'remote' }) => Promise<MekaReviewCandidatesResponse>;
+  scanRepo: (params: MekaReviewScanRepoRequest) => Promise<MekaReviewScanRepoResponse>;
   readFileDiff: (params: MekaReviewFileDiffRequest & { deviceId?: string | null }) => Promise<MekaReviewFileDiffResponse>;
   analyzeScope: (params: MekaReviewScopeAnalyzeRequest & { deviceId?: string | null }) => Promise<MekaReviewScopeAnalyzeResult>;
   cancel: (params: { requestId: string; deviceId?: string | null }) => Promise<{ cancelled: boolean }>;

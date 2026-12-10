@@ -18,6 +18,7 @@ const VALID_MANIFEST = {
     { ghostId: 'mcpr-project-manager', name: 'Meka 服务器管理' },
     { ghostId: 'meka-unity', name: 'Meka Unity' },
     { ghostId: 'meka-p4', name: 'Meka P4' },
+    { ghostId: 'meka-workspace', name: 'Meka 工作区' },
   ],
 };
 
@@ -42,6 +43,7 @@ describe('Meka bundled default plugins manifest', () => {
         'mcpr-project-manager',
         'meka-unity',
         'meka-p4',
+        'meka-workspace',
       ]);
     }
     const read = readMekaDefaultPlugins(repoManifest);

@@ -38,7 +38,7 @@ const copy = {
   left: ['已退出协作', 'You left the shared session'],
   access: ['协作权限', 'Collaboration access'], off: ['关', 'Off'], exclusive: ['独占模式', 'Exclusive'], free: ['自由模式', 'Free'],
   offHint: ['暂停共享并保留成员名单。', 'Pause sharing and retain the list of members.'],
-  exclusiveHint: ['一次由一位参与人发起 AI 执行。', 'One participant directs AI execution at a time.'],
+  exclusiveHint: ['仅房主可发起 AI 执行，其他参与人可查看并参与群聊。', 'Only the host can trigger AI execution; other participants can view and join team chat.'],
   freeHint: ['参与人都可以发起 AI 执行。', 'Participants can each request AI execution.'],
   exclusiveShort: ['独占', 'Exclusive'], freeShort: ['自由', 'Free'],
   enableAccess: ['开启协作模式', 'Enable collaboration'],

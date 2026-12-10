@@ -2,7 +2,7 @@ import type { createMekaReviewSubmitService } from '../meka-psb/mekaReviewSubmit
 
 export const SHARED_MEKA_REVIEW_PROXY_OP = 'meka-workspace-review-v2';
 export const mekaReviewActions = [
-  'availability', 'search-jira', 'list-reviewers', 'list-candidates', 'read-file-diff', 'analyze-scope', 'cancel', 'submit-batch',
+  'availability', 'search-jira', 'list-reviewers', 'list-candidates', 'scan-repo', 'read-file-diff', 'analyze-scope', 'cancel', 'submit-batch',
 ] as const;
 export type MekaReviewAction = typeof mekaReviewActions[number];
 export type MekaReviewProxyAction = MekaReviewAction | 'diagnose';

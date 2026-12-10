@@ -16,7 +16,7 @@ baseline shell, and the bundled default plugin manifest:
   treats a missing bundled-role directory as an empty catalog, and the generated
   `<project-id>-default-role` is synthesized in memory, so nothing is lost by its absence.
 - `default-plugins.json`: the Meka **bundled default plugin manifest** (2026-11-20). It lists only
-  plugin **ghostIds** and display names (Meka 服务器管理 / Meka 提交 / Meka Unity / Meka P4);
+  plugin **ghostIds** and display names (Meka 服务器管理 / Meka Unity / Meka P4 / Meka 工作区);
   package bytes and URLs never live here. On startup/login/foreground/periodic reconciliation the
   Meka plugin market resolves each ghostId to its market resource id, then installs missing entries
   and permission-neutral updates through the normal verified download/install transaction. First

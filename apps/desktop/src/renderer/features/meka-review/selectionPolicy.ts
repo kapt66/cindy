@@ -4,6 +4,14 @@ export function isFileBlocked(file: MekaReviewChangedFile): boolean {
   return Boolean(file.conflict || file.lockedBy);
 }
 
+export function selectablePaths(files: readonly MekaReviewChangedFile[]): string[] {
+  return files.filter((file) => !isFileBlocked(file)).map(({ path }) => path);
+}
+
+export function mergeReconcileSelection(prevSelected: ReadonlySet<string>, updatedFiles: readonly MekaReviewChangedFile[]): Set<string> {
+  return new Set(selectablePaths(updatedFiles).filter((path) => prevSelected.has(path)));
+}
+
 export function numberedChangelist(file: MekaReviewChangedFile): string | undefined {
   const id = file.changelist;
   return id && /^[1-9]\d*$/.test(id) ? id : undefined;
@@ -23,10 +31,8 @@ export function resolveFileSelection(repo: MekaReviewCandidateRepo, selection?: 
   }).map(({ path }) => path);
 }
 
-export function defaultSelectedPaths(repo: MekaReviewCandidateRepo): string[] {
-  return repo.changedFiles.filter((file) => !isFileBlocked(file) && (
-    repo.repoKind !== 'p4' || file.changelist == null || file.changelist === 'default'
-  )).map(({ path }) => path);
+export function defaultSelectedPaths(_repo: MekaReviewCandidateRepo): string[] {
+  return [];
 }
 
 export function groupRepoFilesByChangelist(files: readonly MekaReviewChangedFile[]) {

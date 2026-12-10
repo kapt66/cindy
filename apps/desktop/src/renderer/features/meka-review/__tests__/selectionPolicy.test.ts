@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { MekaReviewCandidateRepo, MekaReviewChangedFile } from '../../../../shared/meka-review-submit';
-import { captureFileSelection, defaultSelectedPaths, groupRepoFilesByChangelist, resolveFileSelection, selectedReopenChangelists } from '../selectionPolicy';
+import { captureFileSelection, defaultSelectedPaths, groupRepoFilesByChangelist, mergeReconcileSelection, resolveFileSelection, selectedReopenChangelists } from '../selectionPolicy';
 
 const files: MekaReviewChangedFile[] = [
   { path: 'unassigned.ts', action: 'add', changelist: null },
@@ -19,11 +19,14 @@ const repo: MekaReviewCandidateRepo = {
 };
 
 describe('Meka review file selection', () => {
-  it('defaults to eligible unassigned and default P4 files, and eligible Git changes', () => {
-    expect(defaultSelectedPaths(repo)).toEqual(['unassigned.ts', 'default.ts']);
-    expect(defaultSelectedPaths({ ...repo, repoKind: 'git_submodule' })).toEqual([
-      'unassigned.ts', 'default.ts', 'shelved.ts', 'numbered.ts', 'earlier.ts',
-    ]);
+  it('defaults to no files for both P4 and Git', () => {
+    expect(defaultSelectedPaths(repo)).toEqual([]);
+    expect(resolveFileSelection({ ...repo, targetType: 'psb_remote_git', repoKind: 'git_submodule' })).toEqual([]);
+  });
+
+  it('retains only eligible existing selections after reconcile', () => {
+    const previous = new Set(['default.ts', 'missing.ts', 'conflict.ts', 'locked.ts']);
+    expect(mergeReconcileSelection(previous, [...files, { path: 'discovered.ts', action: 'add', unopened: true }])).toEqual(new Set(['default.ts']));
   });
 
   it('groups the default CL first and sorts numbered CLs numerically with shelved metadata', () => {

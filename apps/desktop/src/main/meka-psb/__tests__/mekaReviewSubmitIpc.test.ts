@@ -47,7 +47,7 @@ vi.mock('../../mcp-integrations/plugin-app-registry.js', () => ({ readPluginHost
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ agentSupportsOneShot: vi.fn() }));
 
 const deviceId = sharedTaskHostPeer('shared-task-1', 'host-device');
-const sender = { isDestroyed: () => false };
+const sender = { isDestroyed: () => false, once: vi.fn(), removeListener: vi.fn() };
 const event = { sender } as unknown as IpcMainInvokeEvent;
 const invoke = (action: string, data?: unknown) => mocks.handlers.get('meka-review-submit:' + action)!(event, data);
 
@@ -63,6 +63,19 @@ beforeEach(() => {
   registerMekaReviewSubmitIpc();
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it('guards single-repo scans and proxies valid requests through the shared session', async () => {
+  const input = { sessionId: 'shared-session', targetType: 'local_p4', repoKey: 'p4:SAGA', targetKey: 'opaque', mode: 'reconcile' };
+  mocks.assertTrusted.mockImplementationOnce(() => { throw new Error('untrusted'); });
+  await expect(invoke('scan-repo', input)).rejects.toThrow('untrusted');
+  await expect(invoke('scan-repo', { ...input, mode: 'deep' })).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  const response = { candidate: { targetKey: 'opaque' } };
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: true, result: response });
+  await expect(invoke('scan-repo', { ...input, deviceId })).resolves.toEqual(response);
+  expect(mocks.remoteInvoke).toHaveBeenCalledExactlyOnceWith(deviceId, MCP_APPS_INVOKE, ['shared-session', {
+    op: SHARED_MEKA_REVIEW_PROXY_OP, action: 'scan-repo', input: { ...input, requestId: expect.any(String) },
+  }], expect.anything());
+});
 
 it('registers trusted diagnostics, validates run identifiers, and collects with no request payload', async () => {
   expect(mocks.setDiagnosticsCollector).toHaveBeenCalledOnce();
