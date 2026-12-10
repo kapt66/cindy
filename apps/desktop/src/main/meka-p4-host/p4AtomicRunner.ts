@@ -568,7 +568,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
     const reportPhase = (result: { files: number } | P4CliDiagnostic) =>
       options.onScanPhase?.(phase, Math.round(performance.now() - started), result);
     try {
-      const result = await withinScanDeadline(reconcile ? 15_000 : 4_000, options.signal, async deadline => {
+      const result = await withinScanDeadline(reconcile ? 85_000 : 4_000, options.signal, async deadline => {
         const workspace = options.workspace ?? await bindWorkspace(input.directory, options.authorizedRoot).catch(error => {
           throw new P4CliDiagnostic('P4 workspace directory could not be verified', { cause: error }, 'P4_WORKSPACE_PATH_INVALID');
         });

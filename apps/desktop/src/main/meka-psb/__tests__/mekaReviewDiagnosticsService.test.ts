@@ -10,6 +10,16 @@ import { recordMekaReviewEvent } from '../mekaReviewEventRing.js';
 const event = { ts: '2026-12-10T08:00:00Z', source: 'shared-proxy', action: 'scan', ok: false, timedOut: true };
 
 describe('Meka review diagnostics', () => {
+  it.each(['remote_workspace', 'remote_project'] as const)('keeps %s in the session summary without diagnosing local P4', async reviewScope => {
+    const report = await collectMekaReviewDiagnostics({ sessionId: 'remote-session' }, {
+      sessionAndRepos: () => ({ session: { sessionId: 'remote-session', eligible: true, reviewScope },
+        candidates: [{ sessionId: 'remote-session', targetType: 'psb_remote_git' }] }),
+      p4Cli: () => ({ found: false }),
+    });
+    expect(report.sections.sessionAndRepos.data).toMatchObject({ reviewScope });
+    expect(report.bottlenecks.map(item => item.code)).not.toContain('P4_CLI_NOT_FOUND');
+  });
+
   it('collects in parallel and returns other sections when a collector throws or ignores cancellation', async () => {
     vi.useFakeTimers();
     try {
@@ -95,10 +105,20 @@ describe('Meka review diagnostics', () => {
     expect(JSON.stringify(report)).not.toMatch(/test-token|test-diff/u);
   });
 
+  it('shows the PSB origin without credentials in the rendered diagnostics', async () => {
+    const report = await collectMekaReviewDiagnostics({}, {
+      environment: () => ({ psb: { host: 'https://secret-user:secret-pass@mekabot-test.meka.pawdy.fun?token=secret-token' } }),
+    });
+    expect(report.sections.environment.data?.psb).toMatchObject({ host: expect.stringContaining('https://mekabot-test.meka.pawdy.fun') });
+    expect(report.markdown).not.toMatch(/secret-|http<path>/u);
+  });
+
   it('reads dated host logs with a format sentinel and projects only review metadata', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'meka-review-diagnostics-'));
     try {
-      const header = '[2026-12-10T08:00:00.000+08:00] [WARN ] ';
+      const time = '2026-12-10T08:00:00.000+08:00';
+      const header = '[' + time + '] [WARN ] ';
+      const info = '[' + time + '] [INFO ] ';
       const core: HostDiagnosticsCoreDeps = {
         runtime: 'desktop', getAppVersion: () => 'test', getLogDir: () => directory, getCurrentMainLogPath: () => '',
         getMainLogHealth: () => { throw new Error('unexpected log health lookup'); }, listInstalledGhosts: () => [], getNodeDiagnostics: () => null,
@@ -106,13 +126,26 @@ describe('Meka review diagnostics', () => {
       await mkdir(path.join(directory, 'sessions'));
       await writeFile(path.join(directory, 'agent-2026-12-10.ndjson'), 'private agent log');
       await writeFile(path.join(directory, 'main-2026-12-10.log'), [
-        header + '[logger] #cindy-log-format:2', header + '[meka-p4] scan timed out in private workspace',
+        header + '[logger] #cindy-log-format:2',
+        header + '[meka-p4] scan timed out stage=p4_scan errorCode=P4_TIMEOUT HTTP 503 durationMs=102 path: [\'localCandidates\', 0, \'targetKey\'] in private workspace',
+        info + '[brain] Meka PSB test host override enabled for local testing',
+        header + '[brain] operation failed Cookie: secret-cookie',
+        info + '[device-link:ipc-diagnostics] transport summary {',
+        '   code: \'LINK_NOT_OPEN\',', '   elapsedMs: 52,', '   payload: \'private chat\',', ' }',
+        header + '[meka-review-submit] review request failed token=secret-token D:\\Projects\\private-file',
         ' ' + header + '[meka-p4] private continuation', header + '[renderer-console] private console',
+        ...Array.from({ length: 100 }, () => info + '[brain] idle state refreshed'),
         'invalid record boundary', header + '[meka-p4] failed after violation', '',
       ].join('\n'));
       const result = await collectMekaReviewDiagnostics({ includeLogs: true }, { hostDiagnostics: core, pluginRuntime: () => ({}) });
-      expect(result.sections.hostLogs.data).toEqual({ lines: ['2026-12-10T08:00:00.000+08:00 WARN meka-p4 timeout'], truncated: true });
-      expect(result.markdown).not.toContain('private');
+      expect(result.sections.hostLogs.data).toEqual({ lines: [
+        time + ' WARN meka-p4 scan timed out stage=p4_scan errorCode=P4_TIMEOUT HTTP 503 durationMs=102 path=localCandidates.0.targetKey',
+        time + ' INFO brain Meka PSB test host override enabled for local testing',
+        time + ' WARN brain failed',
+        time + ' INFO device-link:ipc-diagnostics transport summary code=LINK_NOT_OPEN elapsedMs=52',
+        time + ' WARN meka-review-submit review request failed',
+      ], truncated: true });
+      expect(result.markdown).not.toMatch(/private|secret-|idle state refreshed|after violation/u);
       await writeFile(path.join(directory, 'main-2026-12-10.log'), header + '[meka-p4] scan timed out\n');
       const legacy = await collectMekaReviewDiagnostics({ includeLogs: true }, { hostDiagnostics: core, pluginRuntime: () => ({}) });
       expect(legacy.sections.hostLogs.status).toBe('unavailable');

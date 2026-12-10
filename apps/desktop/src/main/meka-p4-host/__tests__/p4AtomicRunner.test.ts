@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
@@ -11,13 +11,14 @@ import { createP4AtomicRunner, P4WriteRejected, spec, trustedExecutable, type Ex
 import { bindWorkspace, containsPath } from '../p4WorkspaceFiles';
 import { snapshotWritableRoots, withPrivateReviewDirectory } from '../p4ReviewJournal';
 import { discoverP4Cli, readP4ClientEnvironment } from '../p4CliDiscovery';
+import { abortAllActiveP4Processes, runP4Process, withP4WorkspaceScan } from '../p4ProcessControl';
 
 vi.mock('../../processIdentity.js', () => ({
   readProcessStartTimes: vi.fn(async (pids: readonly number[]) => new Map(pids.map(pid => [pid, 1_000]))),
 }));
 vi.mock('node:child_process', async importOriginal => {
   const childProcess = await importOriginal<typeof import('node:child_process')>();
-  return { ...childProcess, execFile: vi.fn(childProcess.execFile), spawn: vi.fn(childProcess.spawn) };
+  return { ...childProcess, execFile: vi.fn(childProcess.execFile), execFileSync: vi.fn(childProcess.execFileSync), spawn: vi.fn(childProcess.spawn) };
 });
 vi.mock('node:fs/promises', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
@@ -35,9 +36,9 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-function p4Child(stdout?: string) {
+function p4Child(stdout?: string, pid = 99_999) {
   const child = Object.assign(new EventEmitter(), {
-    pid: 99_999, exitCode: null, signalCode: null,
+    pid, exitCode: null, signalCode: null,
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => true),
   });
   if (stdout !== undefined) queueMicrotask(() => {
@@ -289,7 +290,7 @@ describe('controlled P4 operations', () => {
     expect(result.warnings).toEqual(nested.map(folder => '已自动跳过嵌套 Git 仓：' + folder));
   });
 
-  it('aborts a stalled reconciliation and reports a structured timeout after 15 seconds', async () => {
+  it('gives explicit reconciliation 85 seconds before reporting a structured timeout', async () => {
     const ready = Promise.withResolvers<AbortSignal>();
     const onScanPhase = vi.fn();
     const runner = createP4AtomicRunner({ onScanPhase, execP4: async ([command], { signal }) => {
@@ -302,6 +303,10 @@ describe('controlled P4 operations', () => {
     const error = expect(runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).rejects.toMatchObject({ code: 'P4_TIMEOUT' });
     const signal = await ready.promise;
     await vi.advanceTimersByTimeAsync(15_000);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(69_999);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
     await error;
     expect(signal.aborted).toBe(true);
     expect(onScanPhase).toHaveBeenLastCalledWith('p4_deep_scan', expect.any(Number), expect.objectContaining({ code: 'P4_TIMEOUT' }));
@@ -320,7 +325,7 @@ describe('controlled P4 operations', () => {
       return p4Child();
     });
     const group = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
-      if (signal === 'SIGTERM') killing.resolve();
+      if (signal === 'SIGKILL') killing.resolve();
       return true;
     });
     const launch = vi.mocked(spawn).mockImplementationOnce(() => {
@@ -334,13 +339,71 @@ describe('controlled P4 operations', () => {
       await killing.promise;
       expect(launch).toHaveBeenCalledTimes(1);
       if (process.platform === 'win32') expect(taskkill).toHaveBeenCalledWith(expect.stringMatching(/taskkill.exe$/iu),
-        ['/PID', '99999', '/T', '/F'], expect.objectContaining({ windowsHide: true, shell: false }), expect.any(Function));
-      else expect(group).toHaveBeenCalledWith(-99_999, 'SIGTERM');
-      child.emit('close', null, 'SIGTERM');
+        ['/PID', '99999', '/T', '/F'], expect.objectContaining({ windowsHide: true, shell: false, timeout: 3_000 }), expect.any(Function));
+      else expect(group).toHaveBeenCalledWith(-99_999, 'SIGKILL');
+      child.emit('close', null, 'SIGKILL');
       await first;
       await expect(second).resolves.toMatchObject({ vcsState: 'ready' });
       expect(launch).toHaveBeenCalledTimes(3);
     } finally {
+      launch.mockReset();
+      taskkill.mockReset();
+      group.mockRestore();
+    }
+  });
+
+  it('waits three seconds for the superseded workspace scan before returning P4_TIMEOUT', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    const previous = Promise.withResolvers<void>();
+    const first = withP4WorkspaceScan(directory, undefined, () => previous.promise);
+    const next = vi.fn(async () => {});
+    try {
+      let settled = false;
+      const second = withP4WorkspaceScan(directory, undefined, next).finally(() => { settled = true; });
+      const rejected = expect(second).rejects.toMatchObject({ code: 'P4_TIMEOUT' });
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(settled).toBe(false);
+      expect(next).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await rejected;
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      previous.resolve();
+      await first;
+      timeout.mockRestore();
+    }
+  });
+
+  it('force-kills every active P4 process at shutdown and unregisters exited children', async () => {
+    const exited = p4Child(undefined, 99_997);
+    const first = p4Child(undefined, 99_998);
+    const second = p4Child();
+    const launch = vi.mocked(spawn).mockReturnValueOnce(exited).mockReturnValueOnce(first).mockReturnValueOnce(second);
+    const taskkill = vi.mocked(execFileSync).mockImplementation(() => { throw new Error('taskkill failed'); });
+    const group = vi.spyOn(process, 'kill').mockReturnValue(true);
+    const results = [exited, first, second].map(() => runP4Process('p4', [], { cwd: directory, env: {}, timeout: 60_000, maxBuffer: 1_024 }));
+    try {
+      exited.emit('exit', 0, null);
+      abortAllActiveP4Processes();
+      if (process.platform === 'win32') {
+        expect(taskkill).toHaveBeenCalledTimes(2);
+        for (const child of [first, second]) {
+          expect(taskkill).toHaveBeenCalledWith(expect.stringMatching(/taskkill.exe$/iu),
+            ['/PID', String(child.pid), '/T', '/F'], expect.objectContaining({ timeout: 3_000 }));
+          expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+        }
+      } else {
+        expect(group.mock.calls).toEqual([[-99_998, 'SIGKILL'], [-99_999, 'SIGKILL']]);
+      }
+      expect(exited.kill).not.toHaveBeenCalled();
+    } finally {
+      for (const child of [exited, first, second]) child.emit('close', 0, null);
+      await Promise.all(results);
       launch.mockReset();
       taskkill.mockReset();
       group.mockRestore();

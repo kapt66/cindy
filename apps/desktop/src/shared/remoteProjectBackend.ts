@@ -1,7 +1,7 @@
 import { isPsbProjectId } from './psb-remote-project.js';
 
 export type RemoteProjectBackend = 'psb' | 'mcpr';
-export const DEFAULT_REMOTE_PROJECT_BACKEND: RemoteProjectBackend = 'psb';
+export const DEFAULT_REMOTE_PROJECT_BACKEND: RemoteProjectBackend = 'mcpr';
 export const REMOTE_PROJECT_BACKEND_ENV = 'CINDY_MEKA_REMOTE_PROJECT_BACKEND';
 export const PSB_WORKSPACE_HOST_PREFIX = 'psb-workspace:';
 export const PSB_PROJECT_HOST_PREFIX = 'psb-project:';

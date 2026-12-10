@@ -1,19 +1,21 @@
+import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { IpcMainInvokeEvent } from 'electron';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MCP_APPS_INVOKE } from '../../../shared/mcpApps.js';
 import { SHARED_MEKA_REVIEW_PROXY_OP } from '../../mcp-apps/sharedMekaReview.js';
+import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
 import { createReviewService, invokeMekaReviewService, registerMekaReviewSubmitIpc } from '../mekaReviewSubmitIpc.js';
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: IpcMainInvokeEvent, raw: unknown) => Promise<unknown>>(),
-  assertTrusted: vi.fn(), showSaveDialog: vi.fn(), writeFile: vi.fn(), remoteInvoke: vi.fn(),
+  appOnce: vi.fn(), abortP4: vi.fn(), assertTrusted: vi.fn(), showSaveDialog: vi.fn(), writeFile: vi.fn(), remoteInvoke: vi.fn(),
   access: vi.fn(), getLogTail: vi.fn(), requestSnapshot: vi.fn(), setDiagnosticsCollector: vi.fn(), owner: { userId: 'owner' },
-  auth: vi.fn(), readOrigin: vi.fn(), capability: vi.fn(), workspaces: vi.fn(), scan: vi.fn(),
+  auth: vi.fn(), readOrigin: vi.fn(), capability: vi.fn(), workspaces: vi.fn(), scan: vi.fn(), remoteService: vi.fn(),
 }));
 
-vi.mock('electron', () => ({ app: { getVersion: () => '1.2.3' }, BrowserWindow: { fromWebContents: () => null },
+vi.mock('electron', () => ({ app: { once: mocks.appOnce, getVersion: () => '1.2.3' }, BrowserWindow: { fromWebContents: () => null },
   dialog: { showSaveDialog: mocks.showSaveDialog }, ipcMain: { handle: (channel: string, fn: never) => mocks.handlers.set(channel, fn) } }));
 vi.mock('node:fs/promises', async importOriginal => ({ ...(await importOriginal<typeof import('node:fs/promises')>()), writeFile: mocks.writeFile }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: mocks.assertTrusted }));
@@ -40,19 +42,22 @@ vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: 
 vi.mock('../../localDb/latestMessageText.js', () => ({ regenerateTitleMaterial: vi.fn() }));
 vi.mock('../../localDb/ipc/mekaProjects.js', () => ({ getMekaProjectById: vi.fn() }));
 vi.mock('../../maker-host/auxiliary-title-one-shot.js', () => ({ requestAuxiliaryText: vi.fn() }));
+vi.mock('../../meka-p4-host/p4ProcessControl.js', () => ({ abortAllActiveP4Processes: mocks.abortP4 }));
 vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: vi.fn() }));
 vi.mock('../../maker-host/model-route-guard-live.js', () => ({ isAgentOneShotRouteDisabled: vi.fn() }));
-vi.mock('../../remote-workspace/index.js', () => ({ getPsbRemoteService: vi.fn() }));
+vi.mock('../../remote-workspace/index.js', () => ({ getPsbRemoteService: mocks.remoteService }));
 vi.mock('../../mcp-integrations/plugin-app-registry.js', () => ({ readPluginHostUi: vi.fn() }));
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ agentSupportsOneShot: vi.fn() }));
 
 const deviceId = sharedTaskHostPeer('shared-task-1', 'host-device');
-const sender = { isDestroyed: () => false, once: vi.fn(), removeListener: vi.fn() };
+const sender = Object.assign(new EventEmitter(), { isDestroyed: vi.fn(() => false) });
 const event = { sender } as unknown as IpcMainInvokeEvent;
 const invoke = (action: string, data?: unknown) => mocks.handlers.get('meka-review-submit:' + action)!(event, data);
 
 beforeEach(() => {
   vi.resetAllMocks();
+  sender.removeAllListeners();
+  sender.isDestroyed.mockReturnValue(false);
   mocks.handlers.clear();
   mocks.access.mockReturnValue('free');
   mocks.auth.mockReturnValue({ isAuthenticated: false });
@@ -63,6 +68,52 @@ beforeEach(() => {
   registerMekaReviewSubmitIpc();
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it('retains PSB business codes and safe Chinese details through the shared review proxy', async () => {
+  const input = { sessionId: 'shared-session', targetType: 'psb_remote_git', repoKey: 'gitlab:game', targetKey: 'psb:game', deviceId };
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'CONFLICT', message: 'Bearer fixture-secret',
+    details: { code: 'WORKSPACE_OCCUPIED_BY_OTHER', messageZh: '工作区正被其他用户占用。' } } });
+  await expect(invoke('scan-repo', input)).rejects.toMatchObject({
+    code: 'MEKA_REVIEW_WORKSPACE_OCCUPIED', message: '[MEKA_REVIEW_WORKSPACE_OCCUPIED] 工作区正被其他用户占用。',
+    psbCode: 'CONFLICT', detailsCode: 'WORKSPACE_OCCUPIED_BY_OTHER',
+  });
+  expect(JSON.stringify(listMekaReviewEvents({ sessionId: input.sessionId }))).not.toContain('fixture-secret');
+});
+
+it('reads both remote VCS diff shapes despite nullable flags and a dirty project catalogue row', async () => {
+  const sessionId = 'diff-session';
+  const workspace = { targetType: 'psb_remote_git', sourceKind: 'account_remote_workspace', workspaceId: 'workspace', repositoryId: 'git',
+    repoKey: 'gitlab:one', targetKey: 'psb:one', displayName: 'Workspace', sessionId, changedFiles: [{ path: 'game.ts', action: 'edit' }] };
+  const project = { ...workspace, sourceKind: 'account_remote_project', workspaceId: null, remoteProjectId: 'project',
+    repoKey: 'gitlab:two', targetKey: 'psb-proj:two' };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  const originScope = { kind: 'remote_workspace', workspaceId: 'workspace', psbSessionId: 'psb-session' };
+  mocks.readOrigin.mockResolvedValue({ originScope });
+  mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [], linkedRemoteWorkspaces: [
+    { workspaceId: 'workspace', psbSessionId: 'psb-session', sessionId, sourceKind: 'main_session', sourceSessionIds: [sessionId] },
+  ] });
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: { batchId: 'batch', projectKey: 'SAGA', jiraKey: 'SAGA-101', candidates: [workspace, project] } })));
+  const projectVcsRepository = vi.fn(async () => ({ diff: '+project', truncated: null, binary: null, futureField: true }));
+  const workspaceDiff = vi.fn(async () => ({ kind: 'fileDiff', diff: { text: '+workspace', binary: null }, truncated: true }));
+  mocks.remoteService.mockReturnValue({ mekaWorkspaceVcs: workspaceDiff, remoteProjects: {
+    projectVcs: async () => ({ repositories: [null, { id: 'git', relPath: 'submodule' }] }), projectVcsRepository,
+  } });
+  await expect(invoke('list-candidates', { sessionId, jiraKey: 'SAGA-101', scope: 'remote' })).resolves.toMatchObject({ candidates: [
+    expect.objectContaining({ repoKey: workspace.repoKey }),
+  ] });
+  const diffRequest = { sessionId, targetType: 'psb_remote_git', filePath: 'game.ts' };
+  await expect(invoke('read-file-diff', { ...diffRequest, repoKey: workspace.repoKey, targetKey: workspace.targetKey }))
+    .resolves.toMatchObject({ diff: '+workspace', truncated: true });
+  mocks.readOrigin.mockResolvedValue({ originScope: { kind: 'remote_project', psbSessionId: 'next-session', remoteProjectId: 'project' } });
+  await expect(invoke('list-candidates', { sessionId, jiraKey: 'SAGA-101', scope: 'remote' })).resolves.toMatchObject({ candidates: [
+    expect.objectContaining({ repoKey: project.repoKey }),
+  ] });
+  await expect(invoke('read-file-diff', { ...diffRequest, repoKey: project.repoKey, targetKey: project.targetKey }))
+    .resolves.toMatchObject({ diff: '+project' });
+  expect(projectVcsRepository).toHaveBeenCalledExactlyOnceWith('project', { action: 'diff', path: 'game.ts', submodulePath: 'submodule' });
+  expect(listMekaReviewEvents({ sessionId }).find(event => event.action === 'psb_project_repositories')?.message)
+    .toContain('repositories.0:invalid_type');
+});
 
 it('guards single-repo scans and proxies valid requests through the shared session', async () => {
   const input = { sessionId: 'shared-session', targetType: 'local_p4', repoKey: 'p4:SAGA', targetKey: 'opaque', mode: 'reconcile' };
@@ -77,6 +128,76 @@ it('guards single-repo scans and proxies valid requests through the shared sessi
   }], expect.anything());
 });
 
+it.each(['did-start-navigation', 'render-process-gone', 'destroyed', 'before-quit'] as const)(
+  'aborts a shared Reconcile and releases its listeners on %s', async trigger => {
+    const input = { sessionId: 'shared-session', targetType: 'local_p4', repoKey: 'p4:SAGA', targetKey: 'opaque', mode: 'reconcile', deviceId };
+    const started = Promise.withResolvers<string>();
+    const canceled = Promise.withResolvers<string>();
+    mocks.remoteInvoke.mockImplementation(async (_device, _channel, [, request], options) => {
+      options.beforeDispatch();
+      if (request.action === 'cancel') {
+        canceled.resolve(request.input.requestId);
+        return { ok: true, result: { cancelled: true } };
+      }
+      started.resolve(request.input.requestId);
+      return await new Promise(() => {});
+    });
+    const failure = expect(invoke('scan-repo', input)).rejects.toBeDefined();
+    const remoteRequestId = await started.promise;
+    if (trigger === 'before-quit') {
+      const quit = mocks.appOnce.mock.calls.find(([name]) => name === 'before-quit')?.[1];
+      expect(quit).toBeTypeOf('function');
+      quit();
+      expect(mocks.abortP4).toHaveBeenCalledOnce();
+    } else if (trigger === 'did-start-navigation') {
+      sender.emit(trigger, {}, 'file:///app#next', true, true);
+      sender.emit(trigger, {}, 'file:///frame', false, false);
+      expect(sender.listenerCount(trigger)).toBe(1);
+      sender.emit(trigger, {}, 'file:///app', false, true);
+    } else {
+      if (trigger === 'destroyed') sender.isDestroyed.mockReturnValue(true);
+      sender.emit(trigger);
+    }
+    await failure;
+    await expect(canceled.promise).resolves.toBe(remoteRequestId);
+    expect(sender.eventNames()).toEqual([]);
+  },
+);
+
+it.each(['did-start-navigation', 'render-process-gone', 'before-quit'] as const)(
+  'disposes a local scan on %s and clears its discovery cache', async trigger => {
+    const sessionId = 'local-scan';
+    const canonicalDir = path.resolve('game');
+    const originScope = { kind: 'local_session' };
+    mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner',
+      user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+    mocks.readOrigin.mockResolvedValue({ originScope });
+    mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [
+      { canonicalDir, sourceKind: 'main_session', sessionId, sourceSessionIds: [sessionId] },
+    ], linkedRemoteWorkspaces: [] });
+    mocks.scan.mockResolvedValueOnce({ originSessionId: sessionId, results: [{ directory: canonicalDir, hasChanges: false, files: [] }] });
+    const result = await invoke('list-candidates', { sessionId, scope: 'local', jiraKey: 'SAGA-101' }) as { candidates: Record<string, unknown>[] };
+    const [candidate] = result.candidates;
+    const started = Promise.withResolvers<AbortSignal>();
+    mocks.scan.mockImplementationOnce(async (...args) => {
+      started.resolve(args[6]);
+      return await new Promise(() => {});
+    });
+    const request = { sessionId, targetType: candidate.targetType, targetKey: candidate.targetKey, repoKey: candidate.repoKey, mode: 'reconcile' };
+    const failure = expect(invoke('scan-repo', request)).rejects.toBeDefined();
+    const signal = await started.promise;
+    if (trigger === 'before-quit') mocks.appOnce.mock.calls.find(([name]) => name === 'before-quit')?.[1]();
+    else if (trigger === 'did-start-navigation') sender.emit(trigger, { isMainFrame: true, isSameDocument: false });
+    else sender.emit(trigger);
+    await failure;
+    expect(signal.aborted).toBe(true);
+    expect(sender.eventNames()).toEqual([]);
+    await expect(invoke('scan-repo', request)).rejects.toMatchObject({
+      code: trigger === 'before-quit' ? 'MEKA_REVIEW_UNAVAILABLE' : 'MEKA_REVIEW_SELECTION_CHANGED',
+    });
+  },
+);
+
 it('registers trusted diagnostics, validates run identifiers, and collects with no request payload', async () => {
   expect(mocks.setDiagnosticsCollector).toHaveBeenCalledOnce();
   mocks.assertTrusted.mockImplementationOnce(() => { throw new Error('untrusted'); });
@@ -88,6 +209,21 @@ it('registers trusted diagnostics, validates run identifiers, and collects with 
   expect(mocks.requestSnapshot).toHaveBeenCalledOnce();
 });
 
+it('uses the bound remote project for diagnostics and skips the local CLI', async () => {
+  const sessionId = 'project-diagnostics';
+  const originScope = { kind: 'remote_project', psbSessionId: 'psb-session', remoteProjectId: 'personal' };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner',
+    user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ originScope });
+  mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [], linkedRemoteWorkspaces: [] });
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: { projectKey: 'SAGA', jiraKey: 'SAGA-101', candidates: [] } })));
+  await expect(invoke('diagnose', { sessionId, jiraKey: 'SAGA-101' })).resolves.toMatchObject({ sections: {
+    sessionAndRepos: { status: 'ok', data: { reviewScope: 'remote_project', eligible: true } },
+    p4Cli: { status: 'skipped' },
+  } });
+  expect(mocks.scan).not.toHaveBeenCalled();
+});
+
 it('returns the fast diagnostic snapshot while a capability probe and PSB resolution are still pending', async () => {
   vi.useFakeTimers();
   try {
@@ -95,7 +231,7 @@ it('returns the fast diagnostic snapshot while a capability probe and PSB resolu
     const canonicalDir = '/workspace/game';
     mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner',
       user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
-    mocks.readOrigin.mockResolvedValue({});
+    mocks.readOrigin.mockResolvedValue({ originScope: { kind: 'local_session' } });
     mocks.capability.mockImplementation(() => new Promise(() => {}));
     mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, localCandidates: [
       { canonicalDir, sourceKind: 'main_session', sessionId, sourceSessionIds: [sessionId] },

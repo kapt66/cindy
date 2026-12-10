@@ -74,8 +74,9 @@ function createResolver(
   } = {},
 ) {
   const instanceIds = overrides.instanceIds ?? ['instance-1'];
+  const { backend } = overrides;
   return createMekaWorkerTargetResolver({
-    getBackend: () => overrides.backend ?? 'mcpr',
+    getBackend: backend ? () => backend : undefined,
     psb: overrides.psb,
     captureScope: overrides.captureScope,
     project: overrides.project,
@@ -187,6 +188,7 @@ describe('Meka Worker target resolver', () => {
     'finds a ready online project from PSB metadata %j', async metadata => {
       const psb = psbPort();
       const target = await resolveUniqueBoundMekaServerTarget({
+        getBackend: () => 'psb',
         router: { listInstances: vi.fn(), listProjectBindings: vi.fn() },
         projectId: 'project-1', psb, probeClaudeCapability: vi.fn(), probeCodexCapability: vi.fn(),
         project: { listProjects: async () => [{ id: 'project-1', name: 'dev', state: 'ready', clientOnline: true, ...metadata }] },
@@ -232,12 +234,13 @@ describe('Meka Worker target resolver', () => {
     psb.listWorkspaces.mockResolvedValueOnce([psb.workspace, { ...psb.workspace, id: 'offline', clientOnline: false }]);
     const router = { listInstances: vi.fn(), listProjectBindings: vi.fn() };
     await expect(resolveUniqueBoundMekaServerTarget({
+      getBackend: () => 'psb',
       router, projectId: 'project', psb, probeClaudeCapability: vi.fn(), probeCodexCapability: vi.fn(),
     })).resolves.toEqual({ remoteHostId: 'psb-workspace:ws1', workerAgent: 'claude-code' });
     expect(router.listInstances).not.toHaveBeenCalled();
   });
 
-  it('resolves only one bound, available, capability-ready server target', async () => {
+  it('defaults to MCPRouter and resolves only one bound, available, capability-ready server target', async () => {
     const router = {
       listProjectBindings: vi.fn(async () => ['server-1', 'client-1', 'server-2']),
       listInstances: vi.fn(async () => [
@@ -295,7 +298,6 @@ describe('Meka Worker target resolver', () => {
 
     await expect(
       resolveUniqueBoundMekaServerTarget({
-        getBackend: () => 'mcpr',
         router,
         projectId: 'saga2',
         probeCodexCapability,

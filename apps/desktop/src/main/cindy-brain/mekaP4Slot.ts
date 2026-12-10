@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
 import type { MekaReviewChangedFile } from '../../shared/meka-review-submit.js';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
-import type { MekaReviewErrorCode } from '../../shared/ipc-errors.js';
+import { isIpcError, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
 import {
   bindWorkspace, containsPath, createP4AtomicRunner, detectDigestDrift, evaluateAutoFixGuards, guardFileSchema, guardPolicySchema,
@@ -76,8 +76,14 @@ interface MekaP4CandidateSource {
   title?: string;
   workerLabel?: string;
 }
+export type MekaReviewOriginScope =
+  | { kind: 'local_session' }
+  | { kind: 'remote_workspace'; psbSessionId: string; workspaceId: string }
+  | { kind: 'remote_project'; psbSessionId: string; remoteProjectId: string };
+
 export interface MekaP4CandidateWorkspaces {
   originSessionId: string;
+  originScope: MekaReviewOriginScope;
   deviceId: string;
   localCandidates: Array<MekaP4CandidateSource & { canonicalDir: string }>;
   linkedRemoteWorkspaces: Array<MekaP4CandidateSource & { psbSessionId: string; workspaceId: string }>;
@@ -151,7 +157,10 @@ type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, {
   action: 'session_binding' | 'focused_session' | 'review_origin_capability' | 'review_run_binding' | 'collect_candidate_workspaces' | 'scan_candidate_changes' | 'open_review_dialog' |
     'diagnose_review' | 'open_review_diagnostics' | 'diagnostics_snapshot_reply';
 }>;
-const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED', message: string) => ({ ok: false as const, code, message });
+const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED' | 'MEKA_REVIEW_UNAVAILABLE', message: string) => ({ ok: false as const, code, message });
+
+const originFailure = (error: unknown, message: string) => isIpcError(error) && error.code === 'MEKA_REVIEW_UNAVAILABLE'
+  ? failure(error.code, error.message) : failure('P4_FAILED', message);
 
 export function mekaReviewP4ErrorCode(error: P4CliDiagnostic): MekaReviewErrorCode {
   switch (error.code) {
@@ -238,8 +247,8 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
       return await deps.openReviewDialog(request.sessionId)
         ? { ok: true as const, result: { opened: true as const } }
         : failure('PERMISSION_DENIED', 'Review origin is outside the authorized scope');
-    } catch {
-      return failure('P4_FAILED', 'Unable to open the review dialog');
+    } catch (error) {
+      return originFailure(error, 'Unable to open the review dialog');
     }
   }
   if (request.action === 'review_run_binding') {
@@ -256,8 +265,8 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     try {
       const result = await deps.readReviewOriginCapability(request.sessionId, request.callId);
       return result ? { ok: true as const, result } : failure('PERMISSION_DENIED', 'Review origin is outside the active tool call');
-    } catch {
-      return failure('P4_FAILED', 'Review capability lookup failed');
+    } catch (error) {
+      return originFailure(error, 'Review capability lookup failed');
     }
   }
   if (request.action === 'collect_candidate_workspaces' || request.action === 'scan_candidate_changes') {
@@ -269,8 +278,8 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     try {
       const result = await read();
       return result ? { ok: true as const, result } : failure('PERMISSION_DENIED', 'Candidate workspace request is outside the authorized scope');
-    } catch {
-      return failure('P4_FAILED', 'Candidate workspace lookup failed');
+    } catch (error) {
+      return originFailure(error, 'Candidate workspace lookup failed');
     }
   }
   if (request.action === 'focused_session') {

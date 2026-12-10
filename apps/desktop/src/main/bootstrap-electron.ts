@@ -906,6 +906,7 @@ import { broadcastMessageRow } from './localDb/ipc/messages.js';
 import { readSessionCollabAccessMode, registerSessionDiscussionIpc } from './discussion/discussionIpc.js';
 import { SESSION_DISCUSSION_IPC, type CollabAccessMode, type SessionDiscussionState } from '../shared/sessionDiscussionMode.js';
 import { registerMekaPsbCollabIpc } from './meka-psb/mekaPsbCollabIpc.js';
+import { disposeSharedMekaReviewServices } from './mcp-apps/sharedMekaReview.js';
 import { resolvePsbEndpoint } from './remote-workspace/psbEndpoint.js';
 import { parsePsbRemoteHostId } from '../shared/psb-remote-workspace.js';
 import { registerProviderShareIpc } from './device-link/providerShareRuntime.js';
@@ -8974,6 +8975,7 @@ const registerIpcHandlers = () => {
           try { await syncDiscussionAccessMode(request, sessionId, mode); }
           finally { collabMirrorRequests.delete(request); }
           assertCurrent();
+          if (mode === 'off' || mode === 'exclusive') disposeSharedMekaReviewServices({ sessionId });
         },
       });
       app.once('before-quit', () => {

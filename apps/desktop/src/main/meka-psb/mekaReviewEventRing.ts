@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import type { MekaReviewDiagnosticEventEntry } from '../../shared/meka-review-diagnostics.js';
-import { maskEmail, maskPath } from '../logger.js';
+import { maskEmail } from '../logger.js';
 import { redact } from '../log-upload/redact.js';
 
 const MAX_EVENTS = 100;
@@ -8,21 +8,35 @@ const MAX_BYTES = 64_000;
 const entries: { event: MekaReviewDiagnosticEventEntry; bytes: number }[] = [];
 let totalBytes = 0;
 
+const diagnosticUrlPaths = [
+  '/api/auto-review/candidates/resolve', '/api/auto-review/runs/batch', '/api/auto-review/runs',
+  '/api/submissions/jira/issues', '/api/people', '/api/health', '/health',
+];
+
+function redactHttpUrl(value: string): string {
+  // Keep delimiters used by prose outside the parsed URL.
+  const punctuation = /['),.;}]+$/u.exec(value)?.[0] ?? '';
+  const url = URL.parse(value.slice(0, value.length - punctuation.length));
+  if (!url || !/^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])$/iu.test(url.hostname)) return '<redacted:url>' + punctuation;
+  const route = diagnosticUrlPaths.find(path => url.pathname === path || url.pathname.startsWith(path + '/')) ?? '';
+  return url.origin + route + (url.pathname !== '/' && url.pathname !== route ? ' <redacted:url-path>' : '') +
+    (url.username || url.password ? ' <redacted:url-userinfo>' : '') +
+    (url.search ? ' <redacted:url-query>' : '') + (url.hash ? ' <redacted:url-fragment>' : '') + punctuation;
+}
+
 export function redactMekaReviewDiagnosticText(value: string, home = homedir(), limit = 1024): string {
   if (value.length > 64 * 1024) return '<redacted:oversized>';
   if (/(?:^|[\r\n])\s*(?:diff --git |@@ |[+-]{3} )|\b(?:prompt|transcript|conversation|messages|changedFiles|fileContent|patch|diff)[\\"'\s]*[:=]/iu.test(value)) {
     return '<redacted:content>';
   }
   const text = value.replace(/-----BEGIN[^\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END[^\r\n]*PRIVATE KEY-----|$)/giu, '<redacted:private-key>')
-    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s\/?#"'<>]*@/giu, '$1<redacted:credential>@')
+    .replace(/\b([a-z][a-z0-9+.-]*):\/\/[^\s"<>]+/giu, (url, scheme: string) =>
+      /^https?$/iu.test(scheme) ? redactHttpUrl(url) : '<redacted:url>')
     .replace(/\b(?:authorization|set-cookie|cookie|p4passwd|p4tickets|p4loginsso|lease[ _-]?token)[\\"'\s]*[:=][^\r\n]*/giu, '<redacted:credential>')
     .replace(/\b(?:Bearer|Basic)\s+[^\s"',;]+/giu, '<redacted:authorization>')
     .replace(/\beyJ[A-Za-z0-9_=-]+(?:\.[A-Za-z0-9_=-]+){0,2}/gu, '<redacted:jwt>')
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu, email => maskEmail(email))
-    .replace(/(?:[A-Z]:[\\/]|\\{2}|(?<![\w.:/])\/(?!\*))[^\r\n"'<>|,;}\])]+/giu, absolute => {
-      const masked = maskPath(absolute.trimEnd());
-      return masked === absolute.trimEnd() ? '<path>' : masked;
-    });
+    .replace(/(?:(?<![A-Za-z0-9_.:/-])[A-Z]:(?!\/{2})[\\/]|\\{2}|(?<![\w.:/])\/(?!\*))[^\r\n"'<>|,;}\])]+/giu, '<path>');
   const clean = redact(text, home).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim();
   return clean.slice(0, (clean.codePointAt(limit - 1) ?? 0) > 0xffff ? limit - 1 : limit);
 }

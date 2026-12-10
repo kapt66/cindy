@@ -4,14 +4,14 @@ export const TASK_TIMEOUT_MS = {
   reposLocal: 25_000, reposRemote: 25_000, reviewers: 15_000, jiraSearch: 15_000, fileDiff: 15_000, aiAnalyze: 60_000, submit: 60_000,
 } as const;
 export const REPO_SCAN_TIMEOUT_MS = 15_000;
-export const REPO_RECONCILE_TIMEOUT_MS = 20_000;
+export const REPO_RECONCILE_TIMEOUT_MS = 90_000;
 export const REPO_SCAN_DELAYS_MS = [1_500, 2_000, 3_000] as const;
 
 type FixedSlot = keyof typeof TASK_TIMEOUT_MS;
 type RepoSlot = `repoScan:${string}` | `repoReconcile:${string}`;
 export type TaskSlot = FixedSlot | RepoSlot;
 export type TaskFailure = { status: 'error'; error: unknown } | { status: 'timeout' };
-export type TaskState = { status: 'idle' | 'success' } | { status: 'loading'; previousFailure?: TaskFailure } | TaskFailure;
+export type TaskState = { status: 'idle' | 'success' } | { status: 'loading'; startedAt: number; previousFailure?: TaskFailure } | TaskFailure;
 type TaskStates = Record<FixedSlot, TaskState> & Partial<Record<RepoSlot, TaskState>>;
 
 const idle: TaskState = { status: 'idle' };
@@ -105,7 +105,7 @@ export function createMekaReviewAsyncTasks(cancelRequest?: (requestId: string) =
       };
       const { signal } = controller;
       running.set(slot, execution);
-      publish(slot, { status: 'loading', ...(isTaskFailure(previous) && { previousFailure: previous }) });
+      publish(slot, { status: 'loading', startedAt: Date.now(), ...(isTaskFailure(previous) && { previousFailure: previous }) });
       const context: TaskContext = {
         signal,
         delay: (ms) => abortable(signal, (resolve, reject) => {

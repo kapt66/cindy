@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -42,6 +42,18 @@ function readFileView(): FileView {
   } catch {
     return 'flat';
   }
+}
+
+function ReconcileElapsedTime({ startedAt }: { startedAt?: number }) {
+  const [sampledAt, setSampledAt] = useState(0);
+  useEffect(() => {
+    if (startedAt === undefined) return;
+    const timer = setInterval(() => setSampledAt(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+
+  const elapsedSec = startedAt === undefined ? 0 : Math.floor((sampledAt - startedAt) / 1_000);
+  return <span className="w-[5ch] shrink-0 text-left tabular-nums">{elapsedSec >= 10 ? '(' + elapsedSec + 's)' : null}</span>;
 }
 
 export function MekaReviewRepoFilesDialog({
@@ -208,7 +220,14 @@ export function MekaReviewRepoFilesDialog({
           onCloseAutoFocus={onCloseAutoFocus}
         >
           <header className="shrink-0 space-y-2 px-5 pt-5 pb-3">
-            <Dialog.Title className={PICKER_TITLE}>{t('mekaReviewSubmit.filesPickerTitle', '文件修改列表')}</Dialog.Title>
+            <div className="flex items-center justify-between gap-2">
+              <Dialog.Title className={PICKER_TITLE}>{t('mekaReviewSubmit.filesPickerTitle', '文件修改列表')}</Dialog.Title>
+              <Dialog.Close asChild>
+                <Button tone="quiet" size="xs" compact className="w-6 px-0" aria-label={t('mekaReviewSubmit.diagClose', '关闭')}>
+                  <X size={14} aria-hidden="true" />
+                </Button>
+              </Dialog.Close>
+            </div>
             <Dialog.Description className="flex items-center gap-2 text-13 text-[var(--text-secondary)]">
               <span className="truncate" title={currentRepo.canonicalDir ?? currentRepo.depotRoot ?? currentRepo.repoKey}>{currentRepo.displayName}</span>
               <Badge>{repoKindLabel(t, currentRepo.repoKind)}</Badge>
@@ -250,6 +269,7 @@ export function MekaReviewRepoFilesDialog({
                       <span className={cn('col-start-1 row-start-1', reconciling && 'invisible')} aria-hidden={reconciling}>{reconcileLabel}</span>
                       <span className={cn('col-start-1 row-start-1 flex items-center justify-center gap-1.5', !reconciling && 'invisible')} aria-hidden={!reconciling}>
                         <Spinner size={12} />{reconcileLoading}
+                        <ReconcileElapsedTime startedAt={reconcileTask?.status === 'loading' ? reconcileTask.startedAt : undefined} />
                       </span>
                     </span>
                   </Button>

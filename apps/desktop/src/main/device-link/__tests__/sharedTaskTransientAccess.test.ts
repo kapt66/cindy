@@ -16,7 +16,7 @@ vi.mock('../settings-store.desktop', () => ({
   readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
 }));
 
-import { __testing, forgetControllerInvokeState, purgeRevokedController, runInvoke, wireInboundDispatch } from '../dispatch.desktop';
+import { __testing, forgetControllerInvokeState, handleControllerOffline, purgeRevokedController, runInvoke, wireInboundDispatch } from '../dispatch.desktop';
 import { __testing as registry } from '../invoke-registry';
 import { SharedTaskHost } from '../sharedTaskHost';
 import {
@@ -129,6 +129,8 @@ describe('shared task temporary authority fences preserve membership', () => {
     openSharedTask(transport, 'native-review', true);
     const workspace = { sourceKind: 'main_session' as const, sessionId: 'task', sourceSessionIds: ['task'],
       psbSessionId: 'psb-task', workspaceId: 'workspace' };
+    const originScope = { kind: 'remote_workspace' as const, psbSessionId: workspace.psbSessionId, workspaceId: workspace.workspaceId };
+    const reviewer = { id: 'program-reviewer', name: 'Program Reviewer', email: 'reviewer@example.invalid', disciplines: ['program'] };
     const candidate = { ...workspace, targetType: 'psb_remote_git', targetKey: 'psb:workspace',
       repoKey: 'gitlab:example/repo', displayName: 'Repo', repositoryId: 'repo',
       changedFiles: [{ path: 'src/feature.ts', action: 'edit' }] };
@@ -140,14 +142,15 @@ describe('shared task temporary authority fences preserve membership', () => {
       authorize: async (_id, current) => current() ? current : null,
       create: async (current, assertCanSubmit) => createMekaReviewSubmitService({
         scopeKey: () => current() ? 'owner' : null,
-        readOrigin: async () => ({ projectKey: 'PSBQA' }),
-        collectCandidateWorkspaces: async () => ({ originSessionId: 'task', deviceId: 'desktop',
+        readOrigin: async () => ({ projectKey: 'PSBQA', originScope }),
+        collectCandidateWorkspaces: async () => ({ originSessionId: 'task', originScope, deviceId: 'desktop',
           localCandidates: [], linkedRemoteWorkspaces: [workspace] }),
         scanCandidateChanges: async () => null,
         readCandidateDiff: async () => ({ diff: '' }),
         scopeAnalyzerDeps: () => ({ loadRecentSessionSummary: async () => '', requestAuxiliaryText: async () => null }),
         notifySubmitted: () => {},
         async request(route) {
+          if (route === '/api/people?discipline=program') return { items: [reviewer] };
           if (route === '/api/auto-review/candidates/resolve') {
             return { batchId: 'batch-1', projectKey: 'PSBQA', jiraKey: 'PSBQA-1', candidates: [candidate] };
           }
@@ -160,7 +163,7 @@ describe('shared task temporary authority fences preserve membership', () => {
       invoke(service, action) {
         if (action === 'availability') return service.availability({ sessionId: 'task' });
         expect(action).toBe('submit-batch');
-        return service.submitBatch({ originSessionId: 'task', jiraKey: 'PSBQA-1', items: [{
+        return service.submitBatch({ originSessionId: 'task', jiraKey: 'PSBQA-1', reviewers: [reviewer.email], items: [{
           ...candidate, targetType: 'psb_remote_git', selectedPaths: ['src/feature.ts'],
         }] });
       },
@@ -194,6 +197,50 @@ describe('shared task temporary authority fences preserve membership', () => {
     await expect(invoke('availability', { sessionId: 'task' })).resolves.toEqual({ ok: true, result: { available: false } });
     expect(post).toHaveBeenCalledOnce();
   });
+
+  it('aborts an active shared review on current peer disconnect and ignores stale offline events', async () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    openSharedTask(transport, 'old-review-link', true);
+    const oldGeneration = transport.getPeerLinkGeneration();
+    openSharedTask(transport, 'current-review-link', true);
+    const started = Promise.withResolvers<void>();
+    let requestSignal: AbortSignal | undefined;
+    const review = createSharedMekaReview({
+      authorize: async (_id, current) => current,
+      create: async current => createMekaReviewSubmitService({
+        scopeKey: () => current() ? 'owner' : null,
+        readOrigin: async () => ({ projectKey: 'PSBQA', originScope: { kind: 'local_session' } }),
+        collectCandidateWorkspaces: async () => null,
+        scanCandidateChanges: async () => null,
+        readCandidateDiff: async () => ({ diff: '' }),
+        scopeAnalyzerDeps: () => ({ loadRecentSessionSummary: async () => '', requestAuxiliaryText: async () => null }),
+        notifySubmitted: () => {},
+        request: async (_route, { signal }) => new Promise<never>((_resolve, reject) => {
+          requestSignal = signal;
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          started.resolve();
+        }),
+      }, { shared: true }),
+      invoke: service => service.searchJira({ requestId: 'review-search' }),
+      audit: vi.fn(),
+    });
+    const shared = captureSharedTaskPeer(peer)!;
+    const request = readSharedMekaReviewProxy({ op: SHARED_MEKA_REVIEW_PROXY_OP, action: 'search-jira', input: { sessionId: 'task' } })!;
+    const rejected = expect(review({ ...shared.author, peer, isCurrent: () => canUseSharedTaskMekaReview(shared, 'task') }, request))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    await started.promise;
+    const offline = { deviceId: peer, state: 'offline' as const, connectionEpoch: transport.getConnectionEpoch() };
+    try {
+      handleControllerOffline(peer, { ...offline, linkGeneration: oldGeneration });
+      expect(requestSignal?.aborted).toBe(false);
+    } finally {
+      handleControllerOffline(peer, { ...offline, linkGeneration: transport.getPeerLinkGeneration() });
+    }
+    expect(requestSignal?.aborted).toBe(true);
+    await rejected;
+  });
+
   it('allows ordinary group chat in exclusive mode and preserves precise Agent control refusals', async () => {
     const transport = client();
     __testing.setActiveClient(transport as never);

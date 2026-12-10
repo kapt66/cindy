@@ -27,6 +27,16 @@ interface ReviewScope {
   isCurrent(): boolean;
 }
 
+type ActiveReviewScope = Pick<ReviewScope, 'peer' | 'sessionId'> & { dispose(): void };
+const activeReviewScopes = new Set<ActiveReviewScope>();
+
+/** Call after the host invalidates an inbound peer link or revokes shared review access to a session. */
+export function disposeSharedMekaReviewServices(scope: { peer: string } | { sessionId: string }): void {
+  for (const entry of activeReviewScopes) {
+    if ('peer' in scope ? entry.peer === scope.peer : entry.sessionId === scope.sessionId) entry.dispose();
+  }
+}
+
 export function readSharedMekaReviewProxy(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const { op, action, input } = value as Record<string, unknown>;
@@ -46,7 +56,7 @@ export function createSharedMekaReview(ports: {
   invoke(service: ReviewService, action: MekaReviewProxyAction, input: unknown): Promise<unknown>;
   audit(message: string, fields: Record<string, unknown>): void;
 }) {
-  const instances = new Map<string, { current: () => boolean; service: Promise<ReviewService> }>();
+  const instances = new Map<string, ActiveReviewScope & { current(): boolean; service: Promise<ReviewService> }>();
   const denied = () => new Error('MCP_APP_SOURCE_UNAVAILABLE');
 
   return async (scope: ReviewScope, request: NonNullable<ReturnType<typeof readSharedMekaReviewProxy>>): Promise<unknown> => {
@@ -56,37 +66,49 @@ export function createSharedMekaReview(ports: {
       throw denied();
     };
     if (!scope.isCurrent() || (action !== 'cancel' && mekaReviewActionSessionId(action, input) !== scope.sessionId)) return unavailable();
-    const approvalCurrent = await ports.authorize(scope.sessionId, scope.isCurrent);
-    if (!scope.isCurrent() || !approvalCurrent?.()) return unavailable();
+    let revoked = false;
+    const requestCurrent = () => !revoked && scope.isCurrent();
+    const admission = { peer: scope.peer, sessionId: scope.sessionId, dispose: () => { revoked = true; } };
+    activeReviewScopes.add(admission);
+    let approvalCurrent: (() => boolean) | null;
+    try { approvalCurrent = await ports.authorize(scope.sessionId, requestCurrent); }
+    finally { activeReviewScopes.delete(admission); }
+    if (!requestCurrent() || !approvalCurrent?.()) return unavailable();
     const actor = { sharedTaskId: scope.sharedTaskId, memberId: scope.memberId, accountId: scope.accountId, sessionId: scope.sessionId };
     const key = JSON.stringify([scope.peer, actor]);
-    for (const [id, entry] of instances) {
-      if (entry.current()) continue;
-      instances.delete(id);
-      void entry.service.then(service => service.dispose(), () => {});
-    }
+    for (const entry of instances.values()) if (!entry.current()) entry.dispose();
     let entry = instances.get(key);
     if (!entry) {
       if (action === 'cancel') return { cancelled: false };
-      if (instances.size >= 128) {
-        const oldest = instances.keys().next().value!;
-        void instances.get(oldest)!.service.then(service => service.dispose(), () => {});
-        instances.delete(oldest);
-      }
-      const current = () => scope.isCurrent() && approvalCurrent();
-      const service = ports.create(current, async () => {
+      if (instances.size >= 128) instances.values().next().value?.dispose();
+      const current = (): boolean => instances.get(key) === created && requestCurrent() && approvalCurrent();
+      let ready: ReviewService | undefined;
+      const service = Promise.resolve().then(() => {
         if (!current()) throw denied();
-        const latest = await ports.authorize(scope.sessionId, current);
-        if (!latest?.() || !current()) throw denied();
+        return ports.create(current, async () => {
+          if (!current()) throw denied();
+          const latest = await ports.authorize(scope.sessionId, current);
+          if (!latest?.() || !current()) throw denied();
+        });
+      }).then(value => {
+        if (instances.get(key) === created) ready = value;
+        else value.dispose();
+        return value;
       });
-      entry = { current, service };
-      instances.set(key, entry);
-      const created = entry;
-      void service.catch(() => { if (instances.get(key) === created) instances.delete(key); });
+      const created = { peer: scope.peer, sessionId: scope.sessionId, current, service, dispose() {
+        if (instances.get(key) !== created) return;
+        instances.delete(key);
+        activeReviewScopes.delete(created);
+        ready?.dispose();
+      } };
+      entry = created;
+      instances.set(key, created);
+      activeReviewScopes.add(created);
+      void service.catch(created.dispose);
     }
     const service = await entry.service;
     const assertCurrent = () => {
-      if (!scope.isCurrent() || !approvalCurrent() || !entry.current()) throw denied();
+      if (!requestCurrent() || !approvalCurrent() || !entry.current()) throw denied();
     };
     assertCurrent();
     if (action === 'submit-batch') ports.audit('shared review submission requested', actor);

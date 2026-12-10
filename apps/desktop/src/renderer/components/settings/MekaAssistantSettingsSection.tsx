@@ -329,8 +329,8 @@ export function MekaAssistantSettingsSection() {
             value={backend}
             width="md"
             options={[
-              { value: 'psb', label: t('settings.meka.remoteBackend.psb') },
               { value: 'mcpr', label: t('settings.meka.remoteBackend.mcpr') },
+              { value: 'psb', label: t('settings.meka.remoteBackend.psb') },
             ]}
             disabled={!backendLoaded || source === 'env' || settings?.readOnlyBecauseFutureSchema ||
               savingBackend || submitting}

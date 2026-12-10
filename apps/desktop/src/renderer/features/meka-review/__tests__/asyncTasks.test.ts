@@ -14,22 +14,25 @@ describe('Meka review request lifecycle', () => {
     const request = vi.fn(pending);
     const task = createMekaReviewAsyncTasks(cancel);
     let signal: AbortSignal | undefined;
+    const startedAt = Date.now();
     const run = task.run(slot, (context) => {
       signal = context.signal;
       return context.request(request);
     });
-    expect(task.getSnapshot()[slot].status).toBe('loading');
+    expect(task.getSnapshot()[slot]).toEqual({ status: 'loading', startedAt });
     await vi.advanceTimersByTimeAsync(timeout - 1);
     expect(task.hasAnyLoading()).toBe(true);
     await vi.advanceTimersByTimeAsync(1);
     await run;
     expect(signal?.aborted).toBe(true);
     expect(cancel).toHaveBeenCalledExactlyOnceWith(request.mock.calls[0][0]);
-    expect(task.getSnapshot()[slot].status).toBe('timeout');
+    expect(task.getSnapshot()[slot]).toEqual({ status: 'timeout' });
     expect(task.hasAnyLoading()).toBe(false);
   });
 
   it('keeps scan, reconcile, and retry independent across repositories', async () => {
+    expect(REPO_SCAN_TIMEOUT_MS).toBe(15_000);
+    expect(REPO_RECONCILE_TIMEOUT_MS).toBe(90_000);
     const cancel = vi.fn(async (_requestId: string) => undefined);
     const task = createMekaReviewAsyncTasks(cancel);
     const scan = vi.fn(pending);
@@ -44,9 +47,14 @@ describe('Meka review request lifecycle', () => {
     expect(cancel).toHaveBeenCalledExactlyOnceWith(scan.mock.calls[0][0]);
     expect(task.getSnapshot()['repoScan:game']?.status).toBe('timeout');
     expect(task.hasAnyLoading()).toBe(true);
-    await task.run('repoScan:game', ({ request }) => request(async () => 'ready'));
-    expect(task.getSnapshot()['repoScan:game']?.status).toBe('success');
-    await vi.advanceTimersByTimeAsync(REPO_RECONCILE_TIMEOUT_MS - REPO_SCAN_TIMEOUT_MS);
+    const retryStartedAt = Date.now();
+    const retry = task.run('repoScan:game', ({ request }) => request(async () => 'ready'));
+    expect(task.getSnapshot()['repoScan:game']).toEqual({ status: 'loading', startedAt: retryStartedAt, previousFailure: { status: 'timeout' } });
+    await retry;
+    expect(task.getSnapshot()['repoScan:game']).toEqual({ status: 'success' });
+    await vi.advanceTimersByTimeAsync(REPO_RECONCILE_TIMEOUT_MS - REPO_SCAN_TIMEOUT_MS - 1);
+    expect(task.getSnapshot()['repoReconcile:tools']?.status).toBe('loading');
+    await vi.advanceTimersByTimeAsync(1);
     await reconcileRun;
     expect(task.getSnapshot()['repoReconcile:tools']?.status).toBe('timeout');
     expect(cancel).toHaveBeenLastCalledWith(reconcile.mock.calls[0][0]);
@@ -77,7 +85,7 @@ describe('Meka review request lifecycle', () => {
     task.cancelAll();
     await Promise.all(active);
     expect(cancel.mock.calls.flat()).toEqual([oldRequest.mock.calls[0][0], reviewers.mock.calls[0][0], diff.mock.calls[0][0], scan.mock.calls[0][0]]);
-    expect(Object.values(task.getSnapshot()).every((state) => state?.status === 'idle')).toBe(true);
+    expect(Object.values(task.getSnapshot()).every((state) => state?.status === 'idle' && !('startedAt' in state))).toBe(true);
     expect(task.hasAnyLoading()).toBe(false);
   });
 });

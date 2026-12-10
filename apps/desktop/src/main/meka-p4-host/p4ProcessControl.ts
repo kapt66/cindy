@@ -1,10 +1,17 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { P4CliDiagnostic } from './p4CliDiscovery.js';
 import { pathKey } from './p4WorkspaceFiles.js';
 
-export async function killProcessTree(child: ChildProcess): Promise<void> {
+const taskkillTimeoutMs = 3_000;
+const workspaceScanExitTimeoutMs = 3_000;
+const activeProcesses = new Set<ChildProcess>();
+
+export function abortAllActiveP4Processes(): void {
+  for (const child of activeProcesses) void killProcessTree(child, true).catch(() => {});
+}
+
+export async function killProcessTree(child: ChildProcess, atShutdown = false): Promise<void> {
   const pid = child.pid;
   if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) return;
   if (process.platform === 'win32') {
@@ -12,25 +19,22 @@ export async function killProcessTree(child: ChildProcess): Promise<void> {
     // Terminating the parent first detaches its descendants from Windows taskkill's tree lookup.
     const systemRoot = process.env.SystemRoot;
     const taskkill = path.win32.join(systemRoot && path.win32.isAbsolute(systemRoot) ? systemRoot : 'C:\\Windows', 'System32', 'taskkill.exe');
-    const killed = await new Promise<boolean>(resolve => {
-      try {
-        execFile(taskkill, ['/PID', String(pid), '/T', '/F'], { shell: false, windowsHide: true, timeout: 1_000 },
-          error => resolve(!error));
-      } catch { resolve(false); }
-    });
-    if (!killed && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    const args = ['/PID', String(pid), '/T', '/F'];
+    const options = { shell: false, windowsHide: true, timeout: taskkillTimeoutMs };
+    try {
+      // Let taskkill complete even when Electron is about to exit.
+      if (atShutdown) execFileSync(taskkill, args, { ...options, stdio: 'ignore' });
+      else await new Promise<void>((resolve, reject) => {
+        execFile(taskkill, args, options, error => error ? reject(error) : resolve());
+      });
+    } catch {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
     return;
   }
-  child.kill('SIGTERM');
-  const signalGroup = (signal: NodeJS.Signals) => {
-    try { process.kill(-pid, signal); return true; }
-    catch { return false; }
-  };
-  if (signalGroup('SIGTERM')) {
-    await delay(200);
-    signalGroup('SIGKILL');
-  } else if (child.exitCode === null && child.signalCode === null) {
-    child.kill('SIGKILL');
+  try { process.kill(-pid, 'SIGKILL'); }
+  catch {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   }
 }
 
@@ -44,6 +48,12 @@ export function runP4Process(executable: string, args: string[], options: Proces
     const child = spawn(executable, args, { cwd: options.cwd, env: options.env, shell: false, windowsHide: true,
       detached: process.platform !== 'win32', stdio: 'pipe' });
     const launched = child.pid !== undefined;
+    if (launched) {
+      activeProcesses.add(child);
+      const unregister = () => { activeProcesses.delete(child); };
+      child.once('exit', unregister);
+      child.once('close', unregister);
+    }
     let error: ProcessError | undefined;
     let stopping: Promise<void> | undefined;
     function stop() {
@@ -90,7 +100,7 @@ const workspaceScanGate = new Map<string, { controller: AbortController; exited:
 export async function withP4WorkspaceScan<T>(canonicalDir: string, signal: AbortSignal | undefined,
   run: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const key = pathKey(canonicalDir);
-  const fence = AbortSignal.timeout(1_500);
+  const fence = AbortSignal.timeout(workspaceScanExitTimeoutMs);
   while (workspaceScanGate.has(key)) {
     signal?.throwIfAborted();
     const previous = workspaceScanGate.get(key)!;

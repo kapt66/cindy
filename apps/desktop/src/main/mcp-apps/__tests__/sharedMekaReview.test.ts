@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createSharedMekaReview, readSharedMekaReviewProxy, SHARED_MEKA_REVIEW_PROXY_OP, type MekaReviewAction } from '../sharedMekaReview';
+import { createSharedMekaReview, disposeSharedMekaReviewServices, readSharedMekaReviewProxy, SHARED_MEKA_REVIEW_PROXY_OP, type MekaReviewAction } from '../sharedMekaReview';
 import { createMekaReviewSubmitService } from '../../meka-psb/mekaReviewSubmitService';
 import { authorizeSharedReviewRegistration, readSharedReviewCall, withSharedReviewCall, type PluginPageCall } from '../pluginPageCall';
 
@@ -10,23 +10,27 @@ const request = (action: MekaReviewAction, input: object) => {
   return parsed;
 };
 
+function activeSearchService(current: () => boolean, started: () => void, aborted = () => {}) {
+  return createMekaReviewSubmitService({
+    scopeKey: () => current() ? 'owner' : null,
+    readOrigin: async () => ({ projectKey: 'PSBQA', originScope: { kind: 'local_session' } }),
+    collectCandidateWorkspaces: async () => null,
+    scanCandidateChanges: async () => null,
+    readCandidateDiff: async () => ({ diff: '' }),
+    scopeAnalyzerDeps: () => ({ loadRecentSessionSummary: async () => '', requestAuxiliaryText: async () => null }),
+    notifySubmitted: () => {},
+    request: async (_route, { signal }) => new Promise<never>((_resolve, reject) => {
+      signal.addEventListener('abort', () => { aborted(); reject(signal.reason); }, { once: true });
+      started();
+    }),
+  });
+}
+
 describe('shared native workspace review', () => {
   it('isolates active requests by verified peer and invalidates the concurrent operation after approval changes', async () => {
     let started = Promise.withResolvers<void>();
     let revision = 1;
-    const create = vi.fn(async (current: () => boolean) => createMekaReviewSubmitService({
-      scopeKey: () => current() ? 'owner' : null,
-      readOrigin: async () => ({ projectKey: 'PSBQA' }),
-      collectCandidateWorkspaces: async () => null,
-      scanCandidateChanges: async () => null,
-      readCandidateDiff: async () => ({ diff: '' }),
-      scopeAnalyzerDeps: () => ({ loadRecentSessionSummary: async () => '', requestAuxiliaryText: async () => null }),
-      notifySubmitted: () => {},
-      request: async (_route, { signal }) => new Promise<never>((_resolve, reject) => {
-        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-        started.resolve();
-      }),
-    }));
+    const create = vi.fn(async (current: () => boolean) => activeSearchService(current, () => started.resolve()));
     const review = createSharedMekaReview({
       authorize: async (_sessionId, current) => {
         const approved = revision;
@@ -61,6 +65,79 @@ describe('shared native workspace review', () => {
     await expect(review(requester, availability)).resolves.toEqual({ available: true });
     await denied;
     expect(create).toHaveBeenCalledTimes(2);
+    disposeSharedMekaReviewServices({ peer: first.peer });
+  });
+
+  it.each(['peer disconnect', 'session access revoke'])('disposes only the matching active service immediately on %s', async event => {
+    const requester = { ...first, isCurrent: () => true };
+    const other = { ...requester, peer: 'guest-b:device', accountId: 'guest-b', memberId: 'b',
+      sessionId: event === 'peer disconnect' ? requester.sessionId : 'other-task' };
+    const started = Promise.withResolvers<void>();
+    const otherStarted = Promise.withResolvers<void>();
+    const aborted = vi.fn();
+    const otherAborted = vi.fn();
+    const create = vi.fn<(current: () => boolean) => Promise<ReturnType<typeof activeSearchService>>>()
+      .mockImplementationOnce(async current => activeSearchService(current, started.resolve, aborted))
+      .mockImplementationOnce(async current => activeSearchService(current, otherStarted.resolve, otherAborted));
+    const review = createSharedMekaReview({
+      authorize: async (_sessionId, current) => current,
+      create,
+      invoke: service => service.searchJira({ requestId: 'active' }),
+      audit: vi.fn(),
+    });
+    const search = (sessionId: string) => request('search-jira', { requestId: 'active', sessionId });
+    const pending = expect(review(requester, search(requester.sessionId))).rejects.toMatchObject({ name: 'AbortError' });
+    await started.promise;
+    const otherPending = expect(review(other, search(other.sessionId))).rejects.toMatchObject({ name: 'AbortError' });
+    await otherStarted.promise;
+    try {
+      disposeSharedMekaReviewServices(event === 'peer disconnect' ? { peer: requester.peer } : { sessionId: requester.sessionId });
+      expect(aborted).toHaveBeenCalledOnce();
+      expect(otherAborted).not.toHaveBeenCalled();
+      await pending;
+    } finally {
+      disposeSharedMekaReviewServices({ peer: requester.peer });
+      disposeSharedMekaReviewServices({ peer: other.peer });
+      await otherPending;
+    }
+  });
+
+  it('disposes a service that finishes creating after the peer disconnects', async () => {
+    const creating = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<ReturnType<typeof activeSearchService>>();
+    const service = activeSearchService(() => true, () => {});
+    const dispose = vi.spyOn(service, 'dispose');
+    const invoke = vi.fn();
+    const review = createSharedMekaReview({
+      authorize: async (_sessionId, current) => current,
+      create: () => { creating.resolve(); return ready.promise; },
+      invoke,
+      audit: vi.fn(),
+    });
+    const rejected = expect(review({ ...first, isCurrent: () => true }, request('search-jira', { sessionId: 'task' })))
+      .rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+    await creating.promise;
+    disposeSharedMekaReviewServices({ peer: first.peer });
+    ready.resolve(service);
+    await rejected;
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('rejects review admission when the peer disconnects during authorization', async () => {
+    const authorized = Promise.withResolvers<void>();
+    const create = vi.fn();
+    const review = createSharedMekaReview({
+      authorize: async (_sessionId, current) => { await authorized.promise; return current; },
+      create,
+      invoke: vi.fn(),
+      audit: vi.fn(),
+    });
+    const result = review({ ...first, isCurrent: () => true }, request('availability', { sessionId: 'task' }));
+    disposeSharedMekaReviewServices({ peer: first.peer });
+    authorized.resolve();
+    await expect(result).resolves.toEqual({ available: false });
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('rejects attempts to supply a peer, an installation, or a mismatched task', async () => {

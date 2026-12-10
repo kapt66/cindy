@@ -3,12 +3,12 @@ import path from 'node:path';
 import { z } from 'zod';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import {
-  formatMekaReviewTitle, resolveMekaReviewRepoKind,
+  formatMekaReviewTitle, MEKA_REVIEW_VCS_STATES, resolveMekaReviewRepoKind,
   type MekaReviewCandidateRepo, type MekaReviewCandidatesResponse, type MekaReviewFileDiffRequest, type MekaReviewFileDiffResponse,
   type MekaReviewScopeAnalyzeRequest, type MekaReviewScopeAnalyzeResult, type MekaReviewSubmitBridge,
   type MekaReviewScanRepoRequest,
 } from '../../shared/meka-review-submit.js';
-import type { MekaP4CandidateChanges, MekaP4CandidateWorkspaces } from '../cindy-brain/mekaP4Slot.js';
+import type { MekaP4CandidateChanges, MekaP4CandidateWorkspaces, MekaReviewOriginScope } from '../cindy-brain/mekaP4Slot.js';
 import type { MekaReviewAction } from '../mcp-apps/sharedMekaReview.js';
 import type { P4ScanOptions } from '../meka-p4-host/p4AtomicRunner.js';
 import { recordMekaReviewEvent } from './mekaReviewEventRing.js';
@@ -84,9 +84,10 @@ async function candidateStage<T>(stage: CandidateStage, sessionId: string, paren
 export interface MekaReviewSubmitServiceDeps {
   scopeKey(): string | null;
   request(route: string, context: RequestContext, body?: unknown): Promise<unknown>;
-  readOrigin(sessionId: string, context: RequestContext): Promise<{ projectKey?: string | null }>;
+  readOrigin(sessionId: string, context: RequestContext): Promise<{ projectKey?: string | null; originScope: MekaReviewOriginScope }>;
   checkAvailability?(sessionId: string, context: RequestContext): Promise<boolean>;
-  collectCandidateWorkspaces(sessionId: string, context: RequestContext, scope: 'all' | 'local' | 'remote'): Promise<MekaP4CandidateWorkspaces | null>;
+  collectCandidateWorkspaces(sessionId: string, context: RequestContext, scope: 'all' | 'local' | 'remote',
+    originScope: MekaReviewOriginScope): Promise<MekaP4CandidateWorkspaces | null>;
   scanCandidateChanges(sessionId: string, directories: string[], context: RequestContext, options: P4ScanOptions): Promise<CandidateScan | null>;
   readCandidateDiff(originSessionId: string, candidate: MekaReviewCandidateRepo, filePath: string,
     context: RequestContext): Promise<MekaReviewFileDiffResponse>;
@@ -94,44 +95,150 @@ export interface MekaReviewSubmitServiceDeps {
   notifySubmitted(context: RequestContext): void;
 }
 
-const jiraSearchSchema = z.object({
-  projectKey: z.string(), source: z.enum(['live', 'cache']),
-  items: z.array(z.object({
-    key: z.string(), summary: z.string(), status: z.string(), statusCategory: z.string().nullish(),
-    issueType: z.string().nullish(), assignee: z.string().nullish(), url: z.string().nullish(),
-    tracked: z.boolean().optional(), stale: z.boolean().optional(), description: z.string().nullish(),
-  })),
+const responseList = z.array(z.unknown());
+const responseId = z.string().min(1).regex(/^[^\p{Cc}]+$/u);
+const optionalBoolean = z.boolean().nullish().transform(value => value ?? undefined);
+
+export function readPsbReviewResponse<T>(action: string, sessionId: string | null | undefined,
+  parse: (reader: PsbReviewReader) => T): T {
+  const fields = new Set<string>();
+  let issueCount = 0;
+  function report(prefix: string, issues: readonly { path: readonly PropertyKey[]; code: string }[]) {
+    issueCount += issues.length;
+    for (const issue of issues) {
+      if (fields.size >= 6) break;
+      const path = [prefix, ...issue.path.map(part => typeof part === 'number' ||
+        (typeof part === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,47}$/u.test(part)) ? String(part) : '<field>')].filter(Boolean).join('.');
+      // Distinguish these schema labels from the raw payload labels stripped by the event ring.
+      const label = path.replace(/\b(?:prompt|transcript|conversation|messages|changedFiles|fileContent|patch|diff)$/iu, '<$&>');
+      fields.add((label || '<root>') + ':' + issue.code);
+    }
+  }
+  function value<S extends z.ZodType>(schema: S, raw: unknown, prefix = ''): z.output<S> | undefined {
+    const result = schema.safeParse(raw);
+    if (result.success) return result.data;
+    report(prefix, result.error.issues);
+  }
+  const reader = {
+    value,
+    require<S extends z.ZodType>(schema: S, raw: unknown, prefix = ''): z.output<S> {
+      const result = value(schema, raw, prefix);
+      if (result !== undefined) return result;
+      throw createIpcError('MEKA_REVIEW_UNAVAILABLE', 'PSB 返回的数据无法读取，请重试。');
+    },
+    optionalFields<S extends z.ZodRawShape>(schema: z.ZodObject<S>, raw: Record<string, unknown>, prefix = '') {
+      const result = schema.safeParse(raw);
+      if (result.success) return result.data;
+      report(prefix, result.error.issues);
+      const remaining = { ...raw };
+      for (const issue of result.error.issues) {
+        if (typeof issue.path[0] === 'string') delete remaining[issue.path[0]];
+      }
+      return value(schema, remaining, prefix);
+    },
+    items<U>(raw: readonly unknown[] | null | undefined, prefix: string, read: (item: unknown, field: string) => U | undefined): U[] {
+      return (raw ?? []).flatMap((item, index) => {
+        const value = read(item, prefix + '.' + index);
+        return value === undefined ? [] : [value];
+      });
+    },
+  };
+  try { return parse(reader); }
+  finally {
+    if (issueCount) recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'ipc', action, sessionId,
+      ok: false, errorCode: 'PSB_RESPONSE_SCHEMA', message: [...fields].join(', ') + (issueCount > fields.size ? ' (+' + (issueCount - fields.size) + ')' : '') });
+  }
+}
+
+type PsbReviewReader = {
+  value<S extends z.ZodType>(schema: S, raw: unknown, prefix?: string): z.output<S> | undefined;
+  require<S extends z.ZodType>(schema: S, raw: unknown, prefix?: string): z.output<S>;
+  optionalFields<S extends z.ZodRawShape>(schema: z.ZodObject<S>, raw: Record<string, unknown>, prefix?: string): z.output<z.ZodObject<S>> | undefined;
+  items<T>(raw: readonly unknown[] | null | undefined, prefix: string, read: (row: unknown, field: string) => T | undefined): T[];
+};
+
+const jiraSearchSchema = z.object({ projectKey: responseId, source: z.unknown(), items: responseList.nullish() });
+const jiraSourceSchema = z.enum(['live', 'cache']).nullish();
+const jiraIssueSchema = z.object({ key: responseId, summary: z.string(), status: z.string() });
+const jiraIssueMetadata = z.object({
+  statusCategory: z.string().nullish(), issueType: z.string().nullish(), assignee: z.string().nullish(),
+  url: z.string().nullish(), tracked: optionalBoolean, stale: optionalBoolean, description: z.string().nullish(),
 });
-const peopleSchema = z.object({ items: z.array(z.object({
-  id: z.union([z.string(), z.number()]).transform(String), name: z.string(), email: z.string(),
-  assignee: z.string().nullish(), disciplines: z.array(z.string()).nullish().transform(value => value ?? undefined),
-})) });
+function readJiraSearch(raw: unknown, sessionId?: string | null) {
+  return readPsbReviewResponse('psb_jira_search', sessionId, reader => {
+    const { projectKey, source, items } = reader.require(jiraSearchSchema, raw);
+    return { projectKey, source: reader.value(jiraSourceSchema, source, 'source') ?? 'cache',
+      items: reader.items(items, 'items', (item, field) => {
+        const issue = reader.value(jiraIssueSchema, item, field);
+        if (issue) return { ...issue, ...reader.optionalFields(jiraIssueMetadata, item as Record<string, unknown>, field) };
+      }) };
+  });
+}
+
+const peopleSchema = z.object({ items: responseList.nullish() });
+const personSchema = z.object({ id: z.union([responseId, z.number()]).transform(String), name: responseId, email: z.email() });
+const personMetadata = z.object({ assignee: z.string().nullish(), disciplines: responseList.nullish() });
+
+const vcsStateSchema = z.enum(MEKA_REVIEW_VCS_STATES).nullish();
 const candidateSchema = z.object({
-  targetType: z.enum(['local_p4', 'psb_remote_git']), repoKey: z.string(), targetKey: z.string(), displayName: z.string(),
-  depotRoot: z.string().nullish(), p4Client: z.string().nullish(), workspaceId: z.string().nullish(),
-  repositoryId: z.string().nullish(), remoteProjectId: z.string().nullish(), rootCheckout: z.boolean().optional(),
-  sourceKind: z.enum(['main_session', 'orca_worker', 'account_remote_workspace', 'account_remote_project']),
-  sessionId: z.string(), sourceSessionIds: z.array(z.string()),
-  vcsState: z.enum(['ready', 'stale', 'never_checked', 'scanning', 'local_pending']).optional(),
-  scanError: z.string().nullish(),
-  branch: z.string().nullish(), detachedHead: z.boolean().optional(), headSha: z.string().nullish(),
-  targetBranch: z.string().nullish(), truncated: z.boolean().optional(), scanWarnings: z.array(z.string()).optional(),
-  hasChanges: z.boolean().optional(),
-  changedFiles: z.array(z.object({ path: z.string(), action: z.enum(['add', 'edit', 'delete']), binary: z.boolean().optional(),
-    changelist: z.union([z.literal('default'), z.string().regex(/^[1-9]\d*$/u), z.number().int().positive().transform(String)]).nullish(),
-    shelved: z.boolean().optional(), conflict: z.boolean().optional(), lockedBy: z.string().nullish(), movedFile: z.string().nullish(),
-  })).default([]),
-  existingActiveRun: z.object({ runId: z.string(), pipelineStage: z.string(), revision: z.number().int(), autoMerge: z.boolean().optional() }).nullish(),
+  targetType: z.enum(['local_p4', 'psb_remote_git']), repoKey: responseId, targetKey: responseId, displayName: responseId,
+  sourceKind: z.enum(['main_session', 'orca_worker', 'account_remote_workspace', 'account_remote_project']), sessionId: responseId,
+}).loose();
+const candidateMetadata = z.object({
+  depotRoot: z.string().nullish(), p4Client: z.string().nullish(), workspaceId: responseId.nullish(), repositoryId: responseId.nullish(),
+  remoteProjectId: responseId.nullish(), rootCheckout: optionalBoolean, behindCount: z.number().int().nonnegative().nullish(),
+  scanError: z.string().nullish(), branch: z.string().nullish(), detachedHead: optionalBoolean, headSha: z.string().nullish(),
+  targetBranch: z.string().nullish(), truncated: optionalBoolean, hasChanges: optionalBoolean,
+  sourceSessionIds: responseList.nullish(), scanWarnings: responseList.nullish(), changedFiles: responseList.nullish(),
 });
-const candidatesSchema = z.object({
-  batchId: z.string().min(1).nullable(), projectKey: z.string(), jiraKey: z.string().nullish(),
-  candidates: z.array(z.unknown()), warnings: z.array(z.string()).optional(), remoteScanPending: z.boolean().optional(),
+const changedFilePath = z.string().min(1).max(4096).refine(value => !/^[A-Za-z]:|[\\\p{Cc}]/u.test(value) &&
+  value.split('/').every(part => part && part !== '.' && part !== '..'));
+const changedFileSchema = z.object({ path: changedFilePath }).loose();
+const changedFileAction = z.enum(['add', 'edit', 'delete']);
+const changedFileMetadata = z.object({
+  binary: optionalBoolean, unopened: optionalBoolean, shelved: optionalBoolean, conflict: optionalBoolean,
+  lockedBy: z.string().nullish(), movedFile: changedFilePath.nullish(),
+  changelist: z.union([z.literal('default'), z.string().regex(/^[1-9]\d*$/u), z.number().int().positive().transform(String)]).nullish(),
 });
-const batchSchema = z.object({
-  batchId: z.string(), submitTitle: z.string().optional(),
-  runs: z.array(z.object({
-    run: z.object({ id: z.string(), repoKey: z.string(), targetKey: z.string(), pipelineStage: z.string() }), attached: z.boolean(),
-  })),
+const activeRunSchema = z.object({ runId: responseId, pipelineStage: responseId, revision: z.number().int() }).loose().nullish();
+const candidatesSchema = z.object({ batchId: responseId.nullish(), projectKey: responseId, jiraKey: z.string().nullish(),
+  candidates: responseList, warnings: z.unknown(), remoteScanPending: z.unknown() });
+function readCandidates(raw: unknown, sessionId: string) {
+  return readPsbReviewResponse('psb_candidate_schema', sessionId, reader => {
+    const { candidates, warnings, remoteScanPending, ...result } = reader.require(candidatesSchema, raw);
+    const parsed = reader.items(candidates, 'candidates', (item, field) => {
+      const value = reader.value(candidateSchema, item, field);
+      if (!value) return;
+      const { targetType, repoKey, targetKey, displayName, sourceKind, sessionId } = value;
+      const { sourceSessionIds, scanWarnings, changedFiles, ...metadata } = reader.optionalFields(candidateMetadata, value, field) ?? {};
+      const vcsState = reader.value(vcsStateSchema, value.vcsState, field + '.vcsState');
+      const unknownState = vcsState === undefined && value.vcsState != null;
+      const warnings = reader.items(scanWarnings, field + '.scanWarnings', (raw, key) => reader.value(z.string(), raw, key));
+      if (unknownState) warnings.push('PSB 返回了当前客户端无法识别的仓库状态。');
+      const run = reader.value(activeRunSchema, value.existingActiveRun, field + '.existingActiveRun');
+      const existingActiveRun = run ? { runId: run.runId, pipelineStage: run.pipelineStage, revision: run.revision,
+        autoMerge: reader.value(optionalBoolean, run.autoMerge, field + '.existingActiveRun.autoMerge') } : run;
+      return { ...metadata, targetType, repoKey, targetKey, displayName, sourceKind, sessionId,
+        sourceSessionIds: [...new Set([sessionId, ...reader.items(sourceSessionIds, field + '.sourceSessionIds', (raw, key) => reader.value(responseId, raw, key))])],
+        vcsState: unknownState ? 'unknown' as const : vcsState ?? undefined, scanWarnings: warnings.length ? warnings : undefined, existingActiveRun,
+        changedFiles: reader.items(changedFiles, field + '.changedFiles', (raw, key) => {
+          const file = reader.value(changedFileSchema, raw, key);
+          if (!file) return;
+          const action = reader.value(changedFileAction, file.action, key + '.action');
+          const metadata = reader.optionalFields(changedFileMetadata, file, key);
+          return { ...metadata, path: file.path, action: action ?? 'edit', ...(!action ? { conflict: true } : {}) };
+        }),
+      };
+    });
+    return { ...result, batchId: result.batchId ?? null, candidates: parsed, invalidCount: candidates.length - parsed.length,
+      warnings: reader.items(reader.value(responseList.nullish(), warnings, 'warnings'), 'warnings', (raw, key) => reader.value(z.string(), raw, key)),
+      remoteScanPending: reader.value(optionalBoolean, remoteScanPending, 'remoteScanPending') };
+  });
+}
+
+const batchSchema = z.object({ batchId: responseId, submitTitle: z.unknown(), runs: responseList });
+const runReceiptSchema = z.object({
+  run: z.object({ id: responseId, repoKey: responseId, targetKey: responseId, pipelineStage: responseId }), attached: z.boolean(),
 });
 
 const jiraKeyPattern = /^[A-Z][A-Z0-9_]*-[1-9]\d*$/u;
@@ -157,7 +264,7 @@ const reviewTimeouts = {
 export async function runMekaReviewRequest<T>(action: MekaReviewAction, controller: AbortController, signal: AbortSignal,
   operation: () => Promise<T>, mode?: MekaReviewScanRepoRequest['mode']): Promise<T> {
   signal.throwIfAborted();
-  const limit = action === 'scan-repo' && mode === 'reconcile' ? 20_000 : reviewTimeouts[action];
+  const limit = action === 'scan-repo' && mode === 'reconcile' ? 85_000 : reviewTimeouts[action];
   const timeout = setTimeout(() => controller.abort(createIpcError('MEKA_REVIEW_TIMEOUT', '提审请求超时，请重试。')), limit);
   let onAbort!: () => void;
   const aborted = new Promise<never>((_, reject) => {
@@ -199,6 +306,17 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     return { ...visible, targetKey: visibleTarget(candidate) };
   }
 
+  function inOriginScope(candidate: MekaReviewCandidateRepo, scope: MekaReviewOriginScope): boolean {
+    if (candidate.targetType === 'local_p4') return scope.kind === 'local_session';
+    if (scope.kind === 'remote_workspace') return !candidate.remoteProjectId && candidate.workspaceId === scope.workspaceId;
+    if (scope.kind === 'remote_project') return !options?.shared && candidate.remoteProjectId === scope.remoteProjectId;
+    return !options?.shared && candidate.sourceKind === 'account_remote_project' && Boolean(candidate.remoteProjectId);
+  }
+
+  function assertInOriginScope(candidate: MekaReviewCandidateRepo, scope: MekaReviewOriginScope) {
+    if (!inOriginScope(candidate, scope)) throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '提审仓库已超出当前任务范围，请重新发现仓库。');
+  }
+
   function context(controller?: AbortController) {
     const scope = deps.scopeKey();
     if (!scope) throw createIpcError('MEKA_REVIEW_AUTH_REQUIRED', '请先登录并授权 Meka 提审。');
@@ -232,8 +350,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
   }
 
   async function resolveCandidates(params: CandidateRequest, ctx: RequestContext, mode: 'list' | 'diagnostics' | 'submit',
-    selected: readonly RepoIdentity[] = [], filter?: { workspaceId?: string; remoteProjectId?: string; projectKey: string },
-    previouslyScanned: readonly MekaReviewCandidateRepo[] = []) {
+    selected: readonly RepoIdentity[] = [], filter?: { remoteProjectId?: string; projectKey: string },
+    previouslyScanned: readonly MekaReviewCandidateRepo[] = [], verifiedOrigin?: Awaited<ReturnType<MekaReviewSubmitServiceDeps['readOrigin']>>) {
     const { sessionId } = params;
     const jiraKey = params.jiraKey?.trim().toUpperCase() || undefined;
     if (jiraKey && !jiraKeyPattern.test(jiraKey)) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', 'Jira Issue 编号无效。');
@@ -243,25 +361,34 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     const warnings: string[] = [];
     const stage = <T>(name: CandidateStage, limit: number, work: (stageCtx: RequestContext) => Promise<T>,
       summarize: (value: T) => StageResult) => candidateStage(name, sessionId, ctx, limit, work, summarize);
-    const [origin, workspaces] = await Promise.allSettled([
-      stage('collect_workspaces', diagnostics ? 650 : 2_000, stageCtx => deps.readOrigin(sessionId, stageCtx),
-        () => ({ message: '已核验提审任务。' })),
-      stage('collect_workspaces', diagnostics ? 650 : 2_000, async stageCtx => {
-        const source = await deps.collectCandidateWorkspaces(sessionId, stageCtx, candidateScope);
-        if (!source || source.originSessionId !== sessionId) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '当前任务无法发起提审。');
-        return source;
-      }, source => ({ message: '本地仓库 ' + source.localCandidates.length + ' 个，关联远程工作区 ' + source.linkedRemoteWorkspaces.length + ' 个。' })),
-    ]);
-    ctx.beforeDispatch();
-    if (origin.status === 'rejected') throw origin.reason;
-    if (workspaces.status === 'rejected') {
-      if (submitting) throw workspaces.reason;
-      warnings.push(candidateFailure('collect_workspaces', workspaces.reason).message);
+    const origin = verifiedOrigin ?? await stage('collect_workspaces', diagnostics ? 650 : 2_000,
+      stageCtx => deps.readOrigin(sessionId, stageCtx), () => ({ message: '已核验提审任务。' }));
+    const { originScope } = origin;
+    const originProject = filter?.projectKey || jiraKey?.slice(0, jiraKey.lastIndexOf('-')) || origin.projectKey?.trim().toUpperCase();
+    if (candidateScope === 'local' && originScope.kind !== 'local_session') {
+      return { deviceId: undefined, projectKey: originProject ?? '', batchId: null, candidates: [], warnings };
     }
-    const source = workspaces.status === 'fulfilled' ? workspaces.value : undefined;
-    const linked = source?.linkedRemoteWorkspaces ?? [];
-    const originProject = filter?.projectKey || jiraKey?.slice(0, jiraKey.lastIndexOf('-')) || origin.value.projectKey?.trim().toUpperCase();
-    const locals = (candidateScope === 'remote' ? [] : source?.localCandidates ?? []).slice(0, 32).filter(local => !submitting || selected.some(row =>
+    if (originScope.kind === 'remote_project' && options?.shared) {
+      throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '个人远程项目无法通过共享任务提审。');
+    }
+    const source = await stage('collect_workspaces', diagnostics ? 650 : 2_000, async stageCtx => {
+      const source = await deps.collectCandidateWorkspaces(sessionId, stageCtx, candidateScope, originScope);
+      if (!source || source.originSessionId !== sessionId) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '当前任务无法发起提审。');
+      return source;
+    }, source => ({ message: '本地仓库 ' + source.localCandidates.length + ' 个，关联远程工作区 ' + source.linkedRemoteWorkspaces.length + ' 个。' }))
+      .catch(error => {
+        if (submitting || filter || originScope.kind !== 'local_session' || (isIpcError(error) && error.code === 'MEKA_REVIEW_UNAVAILABLE')) throw error;
+        warnings.push(candidateFailure('collect_workspaces', error).message);
+      });
+    ctx.beforeDispatch();
+    const linked = originScope.kind === 'remote_workspace' ? (source?.linkedRemoteWorkspaces ?? []).filter(link =>
+      link.workspaceId === originScope.workspaceId && link.psbSessionId === originScope.psbSessionId && link.sessionId === sessionId).slice(0, 1) : [];
+    if (originScope.kind === 'remote_workspace' && !linked.length) {
+      throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '当前任务的 PSB 仓库绑定不可用。');
+    }
+    const filterWorkspaceId = originScope.kind === 'remote_workspace' ? originScope.workspaceId : undefined;
+    const filterRemoteProjectId = originScope.kind === 'remote_project' ? originScope.remoteProjectId : filter?.remoteProjectId;
+    const locals = (originScope.kind !== 'local_session' || candidateScope === 'remote' ? [] : source?.localCandidates ?? []).slice(0, 32).filter(local => !submitting || selected.some(row =>
       row.targetType === 'local_p4' && directoryKey(row.targetKey) === directoryKey(visibleTarget({ ...row, targetKey: wireDirectory(local.canonicalDir) }))));
     const localsByDir = new Map(locals.map(row => [directoryKey(row.canonicalDir), row]));
     const scans = new Map<string, CandidateScanRow>();
@@ -294,9 +421,9 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     // Submission retains the verified depot check. Preview can resolve identities while P4 is scanning.
     if (submitting) await scan;
     const psb = candidateScope === 'local' ? undefined : stage('psb_resolve', diagnostics ? 1_500 : filter ? 13_000 : 8_000, async stageCtx => {
-      const projectKey = originProject || jiraSearchSchema.parse(await deps.request('/api/submissions/jira/issues', stageCtx)).projectKey;
+      const projectKey = originProject || readJiraSearch(await deps.request('/api/submissions/jira/issues', stageCtx), sessionId).projectKey;
       if (!projectKey) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '当前任务没有可用的 Jira 项目。');
-      const result = candidatesSchema.parse(await deps.request('/api/auto-review/candidates/resolve', stageCtx, {
+      const result = readCandidates(await deps.request('/api/auto-review/candidates/resolve', stageCtx, {
         projectKey, jiraKey, originSessionId: sessionId,
         localCandidates: locals.map(({ sourceKind, sessionId: sourceSessionId, canonicalDir }) => {
           const scan = submitting ? scans.get(directoryKey(canonicalDir)) : undefined;
@@ -305,16 +432,13 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         }),
         linkedRemoteWorkspaces: linked.slice(0, 32).map(({ sourceKind, sessionId, psbSessionId, workspaceId }) =>
           ({ sourceKind, sessionId, psbSessionId, workspaceId })),
-        includeAccountRemoteWorkspaces: !options?.shared, refreshRemoteVcs: Boolean(params.refreshRemoteVcs),
-        ...(filter?.workspaceId ? { filterWorkspaceId: filter.workspaceId } : {}),
-        ...(filter?.remoteProjectId ? { filterRemoteProjectId: filter.remoteProjectId } : {}),
-      }));
+        includeAccountRemoteWorkspaces: false, includeAccountRemoteProjects: originScope.kind === 'local_session' && !options?.shared && !filter,
+        refreshRemoteVcs: Boolean(params.refreshRemoteVcs), filterWorkspaceId, filterRemoteProjectId,
+      }), sessionId);
       if (result.projectKey !== projectKey || (jiraKey && result.jiraKey !== jiraKey)) throw new Error('Invalid PSB review candidates');
-      const rows = result.candidates.map(row => candidateSchema.safeParse(row));
-      const candidates = rows.flatMap(row => row.success ? [row.data] : []);
-      return { ...result, candidates, invalidCount: rows.length - candidates.length };
+      return result;
     }, result => ({ errorCode: result.invalidCount ? 'MEKA_REVIEW_UNAVAILABLE' : undefined, message: '仓库 ' + result.candidates.length + ' 个，扫描中 ' +
-      result.candidates.filter(row => row.vcsState === 'scanning').length + ' 个，无效结果 ' + result.invalidCount + ' 个。' }));
+      result.candidates.filter(row => row.vcsState === 'scanning').length + ' 个。' }));
     const [, remoteResult] = await Promise.allSettled([scan, psb]);
     ctx.beforeDispatch();
     if ((submitting || filter) && remoteResult.status === 'rejected') throw remoteResult.reason;
@@ -326,10 +450,10 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     const candidates = new Map<string, MekaReviewCandidateRepo>();
     const returnedLocalDirectories = new Set<string>();
     for (const row of resolved?.candidates ?? []) {
-      if (options?.shared && (row.sourceKind === 'account_remote_project' ||
-          (row.targetType === 'psb_remote_git' && !linked.some(link => link.workspaceId === row.workspaceId)))) continue;
       const kind = resolveMekaReviewRepoKind(row.targetType, row.rootCheckout);
       let candidate: MekaReviewCandidateRepo = { ...row, repoKind: kind, hasChanges: row.hasChanges ?? row.changedFiles.length > 0 };
+      if (row.sourceKind === 'account_remote_project') candidate.remoteProjectId = row.remoteProjectId ?? /^psb-proj:(.+)$/u.exec(row.targetKey)?.[1];
+      if (!inOriginScope(candidate, originScope) || (filterRemoteProjectId && candidate.remoteProjectId !== filterRemoteProjectId)) continue;
       if (row.targetType === 'local_p4') {
         const key = directoryKey(row.targetKey);
         const local = localsByDir.get(key);
@@ -346,9 +470,9 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           vcsState: scanning(scan) ? 'scanning' : scanError ? 'local_pending' : 'ready', hasChanges: changedFiles.length > 0, changedFiles };
       } else {
         if (row.scanError && !row.scanError.startsWith('[psb_resolve]')) candidate.scanError = '[psb_resolve] 远程仓库扫描失败。 ' + row.scanError;
-        if (row.sourceKind === 'account_remote_project') candidate.remoteProjectId = row.remoteProjectId ?? /^psb-proj:(.+)$/u.exec(row.targetKey)?.[1];
         const binding = linked.find(entry => entry.workspaceId === row.workspaceId);
-        if (binding) candidate.sourceSessionIds = [...new Set([...row.sourceSessionIds, ...binding.sourceSessionIds])];
+        if (binding) candidate = { ...candidate, sourceKind: binding.sourceKind, sessionId, sourceSessionIds: binding.sourceSessionIds };
+        else candidate = { ...candidate, sessionId, sourceSessionIds: [sessionId] };
       }
       candidates.set(repoIdentity(candidate), candidate);
     }
@@ -377,10 +501,19 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     return { ...result, candidates: candidates.map(visibleCandidate) };
   }
 
-  async function programReviewers(ctx: RequestContext) {
-    const result = peopleSchema.parse(await deps.request('/api/people?discipline=program', ctx));
+  async function programReviewers(ctx: RequestContext, sessionId?: string | null) {
+    const raw = await deps.request('/api/people?discipline=program', ctx);
     ctx.beforeDispatch();
-    return result.items.filter(person => person.disciplines?.includes('program'));
+    return readPsbReviewResponse('psb_review_people', sessionId, reader => {
+      const { items } = reader.require(peopleSchema, raw);
+      return reader.items(items, 'items', (item, field) => {
+        const person = reader.value(personSchema, item, field);
+        if (!person) return;
+        const metadata = reader.optionalFields(personMetadata, item as Record<string, unknown>, field);
+        const disciplines = reader.items(metadata?.disciplines, field + '.disciplines', (raw, key) => reader.value(z.string(), raw, key));
+        if (disciplines.includes('program')) return { ...person, assignee: metadata?.assignee, disciplines };
+      });
+    });
   }
 
   function lookupDiff(params: MekaReviewFileDiffRequest, scope: string) {
@@ -398,7 +531,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     const file = candidate.changedFiles.find(file => file.path === filePath);
     if (!file) throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '文件已不在当前提审范围内，请重新扫描。');
     if (file.binary) return { diff: '', binary: true };
-    await deps.readOrigin(originSessionId, ctx);
+    assertInOriginScope(candidate, (await deps.readOrigin(originSessionId, ctx)).originScope);
     ctx.beforeDispatch();
     const result = await deps.readCandidateDiff(originSessionId, candidate, filePath, ctx);
     ctx.beforeDispatch();
@@ -419,11 +552,11 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       const query = new URLSearchParams();
       if (params.query?.trim()) query.set('q', params.query.trim());
       if (params.projectKey?.trim()) query.set('projectKey', params.projectKey.trim().toUpperCase());
-      const result = jiraSearchSchema.parse(await deps.request('/api/submissions/jira/issues?' + query, ctx));
+      const result = readJiraSearch(await deps.request('/api/submissions/jira/issues?' + query, ctx), params.sessionId);
       ctx.beforeDispatch();
       return result;
     }),
-    listReviewers: params => withRequest('list-reviewers', params?.requestId, async ctx => ({ items: await programReviewers(ctx) })),
+    listReviewers: params => withRequest('list-reviewers', params?.requestId, async ctx => ({ items: await programReviewers(ctx, params?.sessionId) })),
     listCandidates: params => withRequest('list-candidates', params.requestId, async ctx => {
       const result = await resolveCandidates(params, ctx, 'list');
       ctx.beforeDispatch();
@@ -436,10 +569,11 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       const known = list?.scope === ctx.scope ? list.candidates.get(identity) : undefined;
       if (!known) throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '提审仓库已变化，请重新发现仓库。');
       const previous = known.candidate;
+      const origin = await deps.readOrigin(params.sessionId, ctx);
+      ctx.beforeDispatch();
+      assertInOriginScope(previous, origin.originScope);
       let candidate: MekaReviewCandidateRepo;
       if (previous.targetType === 'local_p4' && previous.canonicalDir) {
-        await deps.readOrigin(params.sessionId, ctx);
-        ctx.beforeDispatch();
         const result = await deps.scanCandidateChanges(params.sessionId, [previous.canonicalDir], ctx, {
           mode: params.mode === 'reconcile' ? 'reconcile' : 'fast',
         });
@@ -456,10 +590,10 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         if (previous.targetType !== 'psb_remote_git' || (!remoteProjectId && !workspaceId))
           throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '远程仓库已变化，请重新发现仓库。');
         const result = await resolveCandidates({ sessionId: params.sessionId, jiraKey: known.jiraKey, scope: 'remote', refreshRemoteVcs: true }, ctx, 'list', [], {
-          remoteProjectId, workspaceId, projectKey: known.projectKey,
-        });
-        const refreshed = result.candidates.find(row => repoIdentity(row) === identity && row.repositoryId === previous.repositoryId &&
-          row.remoteProjectId === previous.remoteProjectId && row.workspaceId === previous.workspaceId);
+          remoteProjectId, projectKey: known.projectKey,
+        }, [], origin);
+        const refreshed = result.candidates.find(row => repoIdentity(row) === identity && (row.repositoryId ?? null) === (previous.repositoryId ?? null) &&
+          (row.remoteProjectId ?? null) === (previous.remoteProjectId ?? null) && (row.workspaceId ?? null) === (previous.workspaceId ?? null));
         if (!refreshed) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '远程仓库扫描失败，请重试。');
         candidate = refreshed;
       }
@@ -480,12 +614,12 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       return readDiff(originSessionId, candidate, params.filePath, ctx);
     }),
     analyzeScope: params => withRequest('analyze-scope', params.requestId, async ctx => {
-      await deps.readOrigin(params.sessionId, ctx);
+      const { originScope } = await deps.readOrigin(params.sessionId, ctx);
       ctx.beforeDispatch();
       const list = discovered.get(params.sessionId);
       const allowed = list?.scope === ctx.scope ? [...list.candidates.values()].map(row => row.candidate) : [];
       const selected = new Set(params.candidates.map(repoIdentity));
-      const candidates = allowed.filter(row => selected.has(selectionIdentity(row)));
+      const candidates = allowed.filter(row => inOriginScope(row, originScope) && selected.has(selectionIdentity(row)));
       const result = await analyzeMekaReviewScope({ ...params, candidates }, {
         ...deps.scopeAnalyzerDeps(params.sessionId, ctx),
         readCandidateFileDiff: async (candidate, filePath) => (await readDiff(params.sessionId, candidate, filePath, ctx)).diff,
@@ -510,7 +644,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       if (!emails.length || emails.some(email => !z.email().max(254).safeParse(email).success)) {
         throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择至少 1 位程序评审人');
       }
-      const allowed = new Set((await programReviewers(ctx)).map(person => person.email.trim().toLowerCase()));
+      const allowed = new Set((await programReviewers(ctx, params.originSessionId)).map(person => person.email.trim().toLowerCase()));
       if (emails.some(email => !allowed.has(email))) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择程序评审人。');
       const cached = discovered.get(params.originSessionId);
       const known = (item: RepoIdentity) => cached?.scope === ctx.scope ? cached.candidates.get(repoIdentity(item))?.candidate : undefined;
@@ -548,18 +682,27 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         };
       });
       ctx.beforeDispatch();
-      const result = batchSchema.parse(await deps.request('/api/auto-review/runs/batch', ctx, {
+      const raw = await deps.request('/api/auto-review/runs/batch', ctx, {
         batchId, projectKey, jiraKey, jiraTitle: params.jiraTitle, submitSummary: params.submitSummary, submitTitle,
         reviewers: emails, autoMerge: Boolean(params.autoMerge), originSessionId: params.originSessionId, sourceDeviceId: deviceId || undefined, items,
-      }));
+      });
       ctx.beforeDispatch();
-      if (result.batchId !== batchId || result.runs.length !== items.length) throw new Error('Invalid PSB review batch receipt');
+      const result = readPsbReviewResponse('psb_batch_receipt', params.originSessionId, reader => {
+        const result = reader.require(batchSchema, raw);
+        if (result.batchId !== batchId || result.runs.length !== items.length) throw new Error('Invalid PSB review batch receipt');
+        return { submitTitle: reader.value(z.string().nullish(), result.submitTitle, 'submitTitle'),
+          runs: reader.items(result.runs, 'runs', (row, field) => reader.value(runReceiptSchema, row, field)) };
+      });
       // The server already accepted the batch. A transient plugin failure cannot turn it into a failed submission.
       try { deps.notifySubmitted(ctx); } catch { /* The plugin's regular polling will reconcile the board. */ }
+      const seenIds = new Set<string>();
+      const seenTargets = new Set<(typeof items)[number]>();
       const runs = result.runs.map(({ run, attached }) => {
         const item = items.find(row => row.repoKey === run.repoKey && row.targetKey === run.targetKey);
-        if (options?.shared && !item) throw new Error('Invalid PSB review batch receipt');
-        return { runId: run.id, repoKey: run.repoKey, targetKey: item ? visibleTarget(item) : run.targetKey,
+        if (!item || seenIds.has(run.id) || seenTargets.has(item)) throw new Error('Invalid PSB review batch receipt');
+        seenIds.add(run.id);
+        seenTargets.add(item);
+        return { runId: run.id, repoKey: run.repoKey, targetKey: visibleTarget(item),
           attached, pipelineStage: run.pipelineStage };
       });
       return { batchId, submitTitle: result.submitTitle ?? submitTitle, runs };

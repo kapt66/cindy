@@ -70,14 +70,45 @@ function fields(value: unknown, keys: readonly string[], homeDir?: string): Snap
   }));
 }
 
-const sessionFields = ['eligible', 'canStartReview', 'active', 'shared', 'collabAccessMode', 'accessMode', 'authorized', 'sessionId'] as const;
+const sessionFields = ['eligible', 'canStartReview', 'active', 'shared', 'collabAccessMode', 'accessMode', 'authorized', 'sessionId', 'reviewScope'] as const;
 const repoFields = ['targetType', 'repoKind', 'sourceKind', 'vcsState', 'changeCount', 'changedFileCount', 'fileCount', 'conflictCount',
   'lockedCount', 'lockCount', 'shelvedCount', 'numberedCount', 'defaultCount', 'unopenedCount', 'hasChanges', 'detachedHead', 'truncated'] as const;
 const runFields = ['id', 'runId', 'jiraKey', 'pipelineStage', 'riskLevel', 'autoMerge', 'manualApprovalReason', 'paused', 'revision', 'status', 'updatedAt'] as const;
 const logScopes = new Set(['brain', 'cindy-brain', 'device-link', 'device-link:ipc-diagnostics',
   'device-link:execution-diagnostics', 'meka-p4', 'meka-review-submit', 'meka-workspace', 'ghosts:meka-workspace', 'psb-remote', 'psb-tunnel']);
 
-async function collectHostLogs(deps: HostDiagnosticsCoreDeps, signal: AbortSignal) {
+const reviewLogTopic = /(?:^|[^a-z0-9])(?:meka|review|psb|p4)(?![a-z0-9])/iu;
+const hostLogEvents = [
+  /^(?:Meka PSB test host override enabled for local testing|Meka development Plugin (?:IPC|operation) failed)\b/iu,
+  /^psb (?:workspace vcs (?:advisory received|notice failed validation|action succeeded but the workspace refresh failed)|tunnel dropped pre-ready frames beyond the buffer budget)\b/iu,
+  /^(?:transport (?:first failure|summary(?: ok| overflow)?)|ghost harness spawn rejected|tunnel disconnected|stopAndWait timed out)\b/iu,
+  /^(?:PSB (?:candidates resolve|request)|P4 scan|scan|review (?:request|submit)|collect_workspaces|p4_scan|psb_resolve|scan-repo)(?: timed out| failed| completed| started)?\b/iu,
+];
+const hostLogMetadata = [
+  /\b(?:stage|pipelineStage)["']?\s*[:=]\s*["']?(?:collect_workspaces|p4_scan|p4_fast_scan|p4_deep_scan|psb_resolve|collecting|waiting_human_approval|scanning|resolving|submitting|reconcile)\b/giu,
+  /\b(?:code|errorCode)["']?\s*[:=]\s*["']?(?:(?:MEKA_REVIEW|P4|DEVICE_LINK|PSB)_[A-Z0-9_]{1,64}|LINK_NOT_OPEN|ETIMEDOUT|ECONNREFUSED|OK)\b/gu,
+  /\b(?:(?:status|statusCode|httpStatus)["']?\s*[:=]\s*["']?|HTTP(?:\/\d(?:\.\d)?)?\s+)[1-5]\d{2}\b/giu,
+  /\b(?:(?:durationMs|elapsedMs|latencyMs)["']?\s*[:=]\s*\d{1,10}(?:\.\d{1,3})?|\d{1,10}(?:\.\d{1,3})?\s*ms)\b/giu,
+];
+const hostLogFieldPath = /\b(?:fieldPath|path)["']?\s*[:=]\s*\[([^\]]{1,96})\]/iu;
+const fieldPathSegment = /^(?:\d{1,5}|input|body|data|candidates|localCandidates|linkedRemoteWorkspaces|projectKey|jiraKey|workspaceId|repoKey|targetKey|p4Client|p4DepotRoot|items|action|files|scope|mode|reviewers|selectedPaths)$/u;
+
+function summarizeHostLog(message: string, homeDir?: string) {
+  // Apply the shared credential redaction before projecting any log metadata.
+  const clean = safeText(message, homeDir, 280) ?? '';
+  const event = hostLogEvents.map(pattern => pattern.exec(clean)?.[0]).find(Boolean) ?? (/\b(?:timed out|timeout)\b/iu.test(clean) ? 'timeout'
+    : /\b(?:unauthorized|unauthenticated)\b/iu.test(clean) ? 'auth-required'
+      : /\b(?:failed|failure|error)\b/iu.test(clean) ? 'failed' : '');
+  // Log arguments may include chat, provider payloads and file contents. Keep only known event names and scalar diagnostics.
+  const metadata = new Set(hostLogMetadata.flatMap(pattern => clean.match(pattern) ?? [])
+    .map(part => part.replace(/["']?\s*[:=]\s*["']?/u, '=')));
+  const detail = (hostLogFieldPath.exec(clean)?.[1] ?? '').split(',').map(segment => segment.trim().replace(/^["']|["']$/gu, ''));
+  return [event, ...metadata,
+    detail.every(segment => fieldPathSegment.test(segment)) ? 'path=' + detail.join('.') : '',
+  ].filter(Boolean).join(' ');
+}
+
+async function collectHostLogs(deps: HostDiagnosticsCoreDeps, signal: AbortSignal, homeDir?: string) {
   const logDir = deps.getLogDir();
   if (!logDir) return null;
   const files = await fsp.readdir(logDir, { withFileTypes: true });
@@ -112,22 +143,34 @@ async function collectHostLogs(deps: HostDiagnosticsCoreDeps, signal: AbortSigna
     const lines: string[] = [];
     const records = tail.subarray(start ? newline + 1 : 0).toString('utf8').split('\n');
     let truncated = start > 0;
+    let current: { ts: string; level: string; scope: string; message: string } | undefined;
+    const finishRecord = () => {
+      if (!current) return;
+      const { ts, level, scope, message } = current;
+      const summary = summarizeHostLog(message, homeDir);
+      lines.push([ts, level.trim(), scope, summary].filter(Boolean).join(' '));
+      current = undefined;
+    };
     for (const [index, record] of records.entries()) {
       const head = MAIN_LOG_RECORD_HEAD_RE.exec(record);
       if (!head) {
-        if (record.startsWith(' ') || (!record && index === records.length - 1)) continue;
+        if (record.startsWith(' ')) {
+          if (current && current.message.length < 4096) current.message = (current.message + '\n' + record).slice(0, 4096);
+          continue;
+        }
+        if (!record && index === records.length - 1) continue;
         truncated = true;
         break;
       }
+      finishRecord();
       const [, ts, level, scope] = head;
       if (!logScopes.has(scope)) continue;
-      // Main-log bodies can contain user content. Use fixed labels derived from the first line.
-      const message = record.slice(head[0].length);
-      const outcome = /\b(?:timed out|timeout)\b/iu.test(message) ? 'timeout'
-        : /\b(?:unauthorized|unauthenticated)\b/iu.test(message) ? 'auth-required'
-          : /\b(?:failed|failure|error)\b/iu.test(message) ? 'failed' : '';
-      lines.push([ts, level.trim(), scope, outcome].filter(Boolean).join(' '));
+      const message = record.slice(head[0].length, head[0].length + 4096);
+      if ((scope === 'brain' || scope === 'cindy-brain') &&
+          level !== 'WARN ' && level !== 'ERROR' && level !== 'FATAL' && !reviewLogTopic.test(message)) continue;
+      current = { ts, level, scope, message };
     }
+    finishRecord();
     return { lines: lines.slice(-80), truncated: truncated || lines.length > 80 };
   } finally {
     await handle.close();
@@ -287,11 +330,12 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
     add('warning', 'PLUGIN_NOT_READY', 'Meka 工作区插件未就绪', '插件启用、批准或运行态探测未通过。', '检查插件是否已启用和批准，并刷新工作区。');
   }
   const needsP4 = candidates.some(repo => repo.repoKind === 'p4' || repo.targetType === 'local_p4');
-  if (p4.found === false || p4.installed === false || p4.errorCode === 'P4_CLI_NOT_FOUND') {
+  const canUseLocalP4 = session.reviewScope !== 'remote_workspace' && session.reviewScope !== 'remote_project';
+  if (canUseLocalP4 && (p4.found === false || p4.installed === false || p4.errorCode === 'P4_CLI_NOT_FOUND')) {
     add(needsP4 ? 'critical' : 'warning', 'P4_CLI_NOT_FOUND', '未找到 Perforce CLI', 'P4 CLI 探测未找到可用的安装。', '检查受信任的 P4 安装路径与启动环境。');
-  } else if (p4.configValid === false || p4.configured === false || p4.ok === false ||
+  } else if (canUseLocalP4 && (p4.configValid === false || p4.configured === false || p4.ok === false ||
     ['P4_CLIENT_UNCONFIGURED', 'P4_NOT_IN_CLIENT_VIEW', 'P4_AUTH_REQUIRED', 'P4_CONNECT_FAILED', 'P4_TIMEOUT'].includes(String(p4.errorCode)) ||
-    ['error', 'timeout'].includes(sections.p4Cli.status)) {
+    ['error', 'timeout'].includes(sections.p4Cli.status))) {
     add(needsP4 ? 'critical' : 'warning', 'P4_CONFIGURATION_INVALID', 'Perforce 配置或连接异常', 'P4 健康探测未通过。', '检查工作区的客户端绑定、服务器地址和登录状态。');
   }
   const failed = candidates.filter(repo => repo.scanError || repo.vcsState === 'error' || repo.vcsState === 'offline').length;
@@ -374,7 +418,7 @@ export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnostic
     ], homeDir)),
     deps.recentEvents ? recentEventSnapshot() : sessionSnapshot.then(recentEventSnapshot, recentEventSnapshot),
     guest || !request.includeLogs ? Promise.resolve(skipped) : collect('hostLogs', deps.hostLogs ?? (host &&
-      ((_, sectionSignal) => collectHostLogs(host, sectionSignal))),
+      ((_, sectionSignal) => collectHostLogs(host, sectionSignal, homeDir))),
       value => projectLogs(value, homeDir)),
     collect('pluginRuntime', deps.pluginRuntime ?? (host && (() => readPluginRuntimeDiagnostics(host, 'meka-workspace'))),
       value => projectPlugin(value, guest, homeDir)),

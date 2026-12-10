@@ -3,6 +3,9 @@ import type {
 } from './meka-review-diagnostics.js';
 
 export type MekaReviewRepoKind = 'p4' | 'git_root' | 'git_submodule';
+export const MEKA_REVIEW_VCS_STATES = ['ready', 'stale', 'never_checked', 'scanning', 'local_pending',
+  'error', 'offline', 'uninitialized', 'unknown'] as const;
+export type MekaReviewVcsState = typeof MEKA_REVIEW_VCS_STATES[number];
 
 export interface MekaReviewJiraIssue {
   key: string;
@@ -59,7 +62,8 @@ export interface MekaReviewCandidateRepo {
   sourceKind: 'main_session' | 'orca_worker' | 'account_remote_workspace' | 'account_remote_project';
   sessionId: string;
   sourceSessionIds: string[];
-  vcsState?: 'ready' | 'stale' | 'never_checked' | 'scanning' | 'local_pending';
+  vcsState?: MekaReviewVcsState;
+  behindCount?: number | null;
   scanError?: string | null;
   branch?: string | null;
   detachedHead?: boolean;

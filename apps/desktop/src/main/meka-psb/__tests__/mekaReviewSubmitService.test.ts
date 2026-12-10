@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { formatMekaReviewTitle, type MekaReviewCandidateRepo } from '../../../shared/meka-review-submit.js';
-import { createMekaReviewSubmitService, type MekaReviewSubmitServiceDeps } from '../mekaReviewSubmitService.js';
+import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
+import { createMekaReviewSubmitService, runMekaReviewRequest, type MekaReviewSubmitServiceDeps } from '../mekaReviewSubmitService.js';
 
 const originSessionId = 'session-1';
 const jiraKey = 'SAGA-101';
@@ -15,7 +16,12 @@ const remote = { targetType: 'psb_remote_git' as const, repoKey: 'gitlab:team/ga
 const personal = { ...remote, repoKey: 'gitlab:team/tools', sourceKind: 'account_remote_project', targetKey: 'psb-proj:proj-2',
   workspaceId: 'proj:proj-2', repositoryId: 'git:tools', rootCheckout: false };
 
-function fixture(shared = false) {
+type OriginScope = Awaited<ReturnType<MekaReviewSubmitServiceDeps['readOrigin']>>['originScope'];
+const localScope = { kind: 'local_session' } as const;
+const workspaceScope = { kind: 'remote_workspace', workspaceId: 'work-1', psbSessionId: 'psb-session' } as const;
+const projectScope = { kind: 'remote_project', remoteProjectId: 'proj-2', psbSessionId: 'project-session' } as const;
+
+function fixture(shared = false, originScope: OriginScope = localScope) {
   let account = 'owner:1';
   const request = vi.fn<MekaReviewSubmitServiceDeps['request']>(async (route, context, body) => {
     context.beforeDispatch();
@@ -36,8 +42,11 @@ function fixture(shared = false) {
   const deps = {
     scopeKey: () => account,
     request,
-    readOrigin: vi.fn(async () => ({ projectKey: 'SAGA' })),
-    collectCandidateWorkspaces: vi.fn(async () => ({ originSessionId, deviceId: 'device-1', localCandidates: [local], linkedRemoteWorkspaces: [] })),
+    readOrigin: vi.fn<MekaReviewSubmitServiceDeps['readOrigin']>(async () => ({ projectKey: 'SAGA', originScope })),
+    collectCandidateWorkspaces: vi.fn<MekaReviewSubmitServiceDeps['collectCandidateWorkspaces']>(async (_id, _ctx, _scope, originScope) => ({
+      originSessionId, originScope, deviceId: 'device-1', localCandidates: [local],
+      linkedRemoteWorkspaces: originScope.kind === 'remote_workspace' ? [{ ...local, psbSessionId: originScope.psbSessionId, workspaceId: originScope.workspaceId }] : [],
+    })),
     scanCandidateChanges: vi.fn<MekaReviewSubmitServiceDeps['scanCandidateChanges']>(async () => ({ originSessionId, results: [{ directory: local.canonicalDir, p4Client: 'game-client',
       hasChanges: true, files: [{ path: 'game.ts', action: 'edit' as const, isBinary: false }] }] })),
     readCandidateDiff: vi.fn<MekaReviewSubmitServiceDeps['readCandidateDiff']>(async () => ({ diff: '+changed' })),
@@ -83,7 +92,6 @@ describe('Meka review submission', () => {
     expect(candidates).toMatchObject([
       { repoKind: 'p4', canonicalDir: local.canonicalDir, p4Client: 'game-client', depotRoot: '//depot/game',
         changedFiles: [{ path: 'game.ts', action: 'edit', binary: false }] },
-      { repoKind: 'git_root', workspaceId: 'work-1', repositoryId: 'git:game' },
       { repoKind: 'git_submodule', remoteProjectId: 'proj-2', repositoryId: 'git:tools' },
     ]);
     expect(deps.request).toHaveBeenCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
@@ -101,7 +109,7 @@ describe('Meka review submission', () => {
     expect(result.truncated).toBe(true);
     expect(Buffer.byteLength(result.diff)).toBe(128 * 1024);
     deps.readCandidateDiff.mockResolvedValueOnce({ diff: 'Binary files a/game.ts and b/game.ts differ\n' });
-    await expect(service.readFileDiff({ ...candidates[2], filePath: 'game.ts' })).resolves.toEqual({ diff: '', binary: true });
+    await expect(service.readFileDiff({ ...candidates[1], filePath: 'game.ts' })).resolves.toEqual({ diff: '', binary: true });
   });
 
   it('discovers local and remote repos independently and retains both for subsequent actions', async () => {
@@ -109,10 +117,10 @@ describe('Meka review submission', () => {
     const localResult = await service.listCandidates({ sessionId: originSessionId, scope: 'local' });
     expect(localResult.candidates).toMatchObject([{ targetType: 'local_p4', repoKey: 'p4:SAGA', vcsState: 'ready' }]);
     expect(deps.request).not.toHaveBeenCalled();
-    expect(deps.collectCandidateWorkspaces).toHaveBeenLastCalledWith(originSessionId, expect.anything(), 'local');
+    expect(deps.collectCandidateWorkspaces).toHaveBeenLastCalledWith(originSessionId, expect.anything(), 'local', localScope);
     deps.scanCandidateChanges.mockClear();
     const remoteResult = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
-    expect(remoteResult.candidates.map(row => row.targetType)).toEqual(['psb_remote_git', 'psb_remote_git']);
+    expect(remoteResult.candidates.map(row => row.targetType)).toEqual(['psb_remote_git']);
     expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
     expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({ localCandidates: [] }));
     await expect(service.readFileDiff({ ...localResult.candidates[0], filePath: 'game.ts' })).resolves.toEqual({ diff: '+changed' });
@@ -135,14 +143,16 @@ describe('Meka review submission', () => {
   });
 
   it('refreshes the selected remote workspace or personal project using its stored filter', async () => {
-    const { service, deps } = fixture();
+    const { service, deps } = fixture(false, workspaceScope);
     const { candidates } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
     await expect(service.scanRepo({ ...candidates[0], workspaceId: 'spoofed' })).resolves.toMatchObject({ candidate: { workspaceId: 'work-1' } });
     expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
       filterWorkspaceId: 'work-1', refreshRemoteVcs: true,
     }));
-    await expect(service.scanRepo(candidates[1])).resolves.toMatchObject({ candidate: { remoteProjectId: 'proj-2' } });
-    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
+    const project = fixture(false, projectScope);
+    const projectRows = await project.service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
+    await expect(project.service.scanRepo(projectRows.candidates[0])).resolves.toMatchObject({ candidate: { remoteProjectId: 'proj-2' } });
+    expect(project.deps.request).toHaveBeenLastCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
       filterRemoteProjectId: 'proj-2', refreshRemoteVcs: true,
     }));
     expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
@@ -163,6 +173,53 @@ describe('Meka review submission', () => {
     expect(signal.aborted).toBe(true);
   });
 
+  it.each([['default', 15_000], ['reconcile', 85_000]] as const)('aborts a %s scan at %i ms', async (mode, deadline) => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const failure = expect(runMekaReviewRequest('scan-repo', controller, controller.signal, () => new Promise(() => {}), mode))
+        .rejects.toMatchObject({ code: 'MEKA_REVIEW_TIMEOUT' });
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      expect(controller.signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await failure;
+      expect(controller.signal.aborted).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([workspaceScope, projectScope])('skips the entire local path for $kind', async originScope => {
+    const { service, deps } = fixture(false, originScope);
+    await expect(service.listCandidates({ sessionId: originSessionId, scope: 'local' })).resolves.toMatchObject({ candidates: [] });
+    expect(deps.collectCandidateWorkspaces).not.toHaveBeenCalled();
+    expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
+    expect(deps.request).not.toHaveBeenCalled();
+  });
+
+  it('passes only the bound workspace link for a shared session', async () => {
+    const { service, deps } = fixture(true, workspaceScope);
+    await expect(service.listCandidates({ sessionId: originSessionId })).resolves.toMatchObject({
+      candidates: [{ workspaceId: 'work-1', sourceKind: 'main_session' }],
+    });
+    expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
+      includeAccountRemoteWorkspaces: false, includeAccountRemoteProjects: false, filterWorkspaceId: 'work-1', localCandidates: [],
+      linkedRemoteWorkspaces: [{ sourceKind: 'main_session', sessionId: originSessionId, psbSessionId: 'psb-session', workspaceId: 'work-1' }],
+    }));
+    expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
+  });
+
+  it('rejects cached and forged targets after the origin changes', async () => {
+    const { service, deps } = fixture(false, workspaceScope);
+    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId });
+    deps.readOrigin.mockResolvedValue({ projectKey: 'SAGA', originScope: projectScope });
+    deps.request.mockClear();
+    await expect(service.scanRepo(candidate)).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+    await expect(service.readFileDiff({ ...candidate, filePath: 'game.ts' })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+    expect(deps.request).not.toHaveBeenCalled();
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...candidate, selectedPaths: ['game.ts'] }] }))
+      .rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+    expect(deps.request.mock.calls.map(([route]) => route)).not.toContain('/api/auto-review/runs/batch');
+  });
+
   it('loads Jira and reviewers with the shared response types', async () => {
     const { service, deps } = fixture();
     await expect(service.searchJira({ query: 'game boot', projectKey: 'saga' })).resolves.toEqual({ projectKey: 'SAGA', source: 'cache', items: [] });
@@ -171,6 +228,86 @@ describe('Meka review submission', () => {
       { id: '40', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program', 'other'] },
     ] });
     expect(deps.request).toHaveBeenCalledWith('/api/people?discipline=program', expect.anything());
+  });
+
+  it('preserves PSB states, nullable metadata, and healthy files alongside future response fields', async () => {
+    const { service, deps } = fixture(false, workspaceScope);
+    const states = ['error', 'offline', 'uninitialized', 'ready', 'stale', 'scanning', 'never_checked', 'local_pending', 'unknown'];
+    const stateRows = states.map((vcsState, i) => ({ ...remote, targetKey: 'psb:work-' + i, vcsState, scanError: null,
+      branch: null, detachedHead: null, headSha: null, rootCheckout: null, hasChanges: null, truncated: null, behindCount: null,
+      scanWarnings: null, changedFiles: null, sourceSessionIds: null, existingActiveRun: null, futureMetadata: { ignored: true } }));
+    const future = { ...remote, targetKey: 'psb:future', vcsState: 'fixture-future-value', behindCount: 4,
+      scanError: '远程仓库需要重新扫描。', sourceSessionIds: [originSessionId, null],
+      scanWarnings: ['已有提示。'], existingActiveRun: { runId: 'r-2', pipelineStage: 'reviewing', revision: 7, autoMerge: null },
+      changedFiles: [
+        { path: 'future.txt', action: 'fixture-future-action', binary: null, shelved: null, conflict: null },
+        { path: null, action: 'add' },
+        { path: 'ok.txt', action: 'add', binary: 'bad', shelved: true },
+      ] };
+    deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null, warnings: null, remoteScanPending: null,
+      candidates: [...stateRows, future] });
+    const result = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
+    expect(result.candidates.map(row => row.vcsState)).toEqual([...states, 'unknown']);
+    expect(result.candidates[0]).toMatchObject({ behindCount: null, sourceSessionIds: [originSessionId], hasChanges: false, changedFiles: [] });
+    expect(result.candidates.at(-1)).toMatchObject({ behindCount: 4, scanError: expect.stringContaining('远程仓库需要重新扫描。'),
+      scanWarnings: ['已有提示。', expect.stringContaining('无法识别')],
+      existingActiveRun: { runId: 'r-2', pipelineStage: 'reviewing', revision: 7 },
+      changedFiles: [{ path: 'future.txt', action: 'edit', conflict: true }, { path: 'ok.txt', action: 'add', shelved: true }],
+    });
+    const event = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'psb_candidate_schema');
+    expect(event).toMatchObject({ ok: false, errorCode: 'PSB_RESPONSE_SCHEMA' });
+    for (const field of ['candidates.9.vcsState:invalid_value', 'candidates.9.changedFiles.0.action:invalid_value',
+      'candidates.9.changedFiles.1.path:invalid_type', 'candidates.9.changedFiles.2.binary:invalid_type']) expect(event?.message).toContain(field);
+    expect(event?.message).not.toContain('fixture-future');
+  });
+
+  it('keeps valid Jira issues and reviewers when other entries have missing fields', async () => {
+    const { service, deps } = fixture();
+    deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', source: 'future-source', items: [
+      { key: 'SAGA-101', summary: 'Test', status: 'Open', tracked: null, stale: null },
+      { key: null, summary: 'Bad', status: 'Open' },
+      { key: 'SAGA-102', summary: 'Another', status: 'Open', tracked: 1 },
+    ] }).mockResolvedValueOnce({ items: [
+      { id: 1, name: 'Review', email: null, disciplines: ['program'] },
+      { id: 2, name: 'Valid', email: 'valid@example.invalid', disciplines: [null, 'program'], assignee: null },
+    ] });
+    await expect(service.searchJira({ sessionId: originSessionId })).resolves.toMatchObject({ source: 'cache', items: [
+      { key: 'SAGA-101', status: 'Open' }, { key: 'SAGA-102', status: 'Open' },
+    ] });
+    await expect(service.listReviewers({ sessionId: originSessionId })).resolves.toEqual({ items: [
+      { id: '2', name: 'Valid', email: 'valid@example.invalid', disciplines: ['program'], assignee: null },
+    ] });
+    const events = listMekaReviewEvents({ sessionId: originSessionId });
+    expect(events.find(event => event.action === 'psb_jira_search')?.message).toContain('items.1.key:invalid_type');
+    expect(events.find(event => event.action === 'psb_review_people')?.message).toContain('items.0.email:invalid_type');
+  });
+
+  it('matches refreshed repositories across equivalent missing and null IDs', async () => {
+    const { service, deps } = fixture(false, workspaceScope);
+    deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null, candidates: [
+      { ...remote, repositoryId: undefined, remoteProjectId: null },
+    ] }).mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null, candidates: [
+      { ...remote, repositoryId: null, vcsState: 'offline', scanError: '远程节点离线。' },
+    ] });
+    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
+    await expect(service.scanRepo(candidate)).resolves.toMatchObject({ candidate: { vcsState: 'offline', scanError: expect.stringContaining('远程节点离线。') } });
+  });
+
+  it('returns the valid runs from a verified batch receipt with a malformed sibling', async () => {
+    const { service, deps } = fixture();
+    const request = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (...args) => args[0] === '/api/auto-review/runs/batch' ? {
+      batchId: 'batch-1', submitTitle: null, runs: [
+        { run: { id: 'run-1', repoKey: localCandidate.repoKey, targetKey: localCandidate.targetKey, pipelineStage: 'collecting' }, attached: false },
+        { run: { id: null, repoKey: personal.repoKey, targetKey: personal.targetKey, pipelineStage: 'collecting' }, attached: null },
+      ],
+    } : request(...args));
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item,
+      { ...personal, sourceKind: 'account_remote_project', selectedPaths: ['game.ts'] },
+    ] })).resolves.toMatchObject({ batchId: 'batch-1', submitTitle: jiraKey, runs: [{ runId: 'run-1' }] });
+    expect(deps.notifySubmitted).toHaveBeenCalledOnce();
+    expect(listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'psb_batch_receipt')?.message)
+      .toContain('runs.1.run.id:invalid_type');
   });
 
   it('keeps P4 and Git review metadata intact while a remote scan is pending', async () => {
@@ -184,7 +321,7 @@ describe('Meka review submission', () => {
     deps.scanCandidateChanges.mockResolvedValueOnce({ originSessionId, results: [{ directory: local.canonicalDir,
       hasChanges: true, files: [{ ...localFile, isBinary: false }], warnings: ['P4 entry skipped'] }] });
     deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null,
-      candidates: [localCandidate, { ...remote, ...remoteMetadata, scanError: 'Remote scan pending', vcsState: 'scanning' }] });
+      candidates: [localCandidate, { ...personal, ...remoteMetadata, scanError: 'Remote scan pending', vcsState: 'scanning' }] });
 
     await expect(service.listCandidates({ sessionId: originSessionId })).resolves.toMatchObject({ remoteScanPending: true, candidates: [
       { changedFiles: [{ ...localFile, binary: false }], scanWarnings: ['P4 entry skipped'] }, remoteMetadata,
@@ -218,10 +355,10 @@ describe('Meka review submission', () => {
     const { service, deps } = fixture();
     const slow = { ...local, canonicalDir: '/workspace/slow' };
     const scan = deps.scanCandidateChanges.getMockImplementation()!;
-    deps.collectCandidateWorkspaces.mockResolvedValueOnce({ originSessionId, deviceId: 'device-1',
+    deps.collectCandidateWorkspaces.mockResolvedValueOnce({ originSessionId, deviceId: 'device-1', originScope: localScope,
       localCandidates: [slow, local], linkedRemoteWorkspaces: [] });
     deps.scanCandidateChanges.mockImplementation((...args) => args[1][0] === slow.canonicalDir ? new Promise(() => {}) : scan(...args));
-    deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null, candidates: [localCandidate, { targetType: 'broken' }, remote] });
+    deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null, candidates: [localCandidate, { targetType: 'broken' }, personal] });
     vi.useFakeTimers();
     try {
       const pending = service.listCandidates({ sessionId: originSessionId });
@@ -242,7 +379,7 @@ describe('Meka review submission', () => {
     deps.scanCandidateChanges.mockResolvedValueOnce({ originSessionId, results: [{ directory: local.canonicalDir,
       hasChanges: false, files: [], vcsState: 'scanning' }] });
     await expect(service.listCandidates({ sessionId: originSessionId })).resolves.toMatchObject({ remoteScanPending: true,
-      candidates: [expect.objectContaining({ vcsState: 'scanning' }), expect.anything(), expect.anything()] });
+      candidates: [expect.objectContaining({ vcsState: 'scanning' }), expect.anything()] });
     await service.listCandidatesForDiagnostics({ sessionId: originSessionId }, new AbortController().signal);
     expect(deps.scanCandidateChanges).toHaveBeenLastCalledWith(originSessionId, [local.canonicalDir], expect.anything(),
       { mode: 'fast', forceRefresh: false });

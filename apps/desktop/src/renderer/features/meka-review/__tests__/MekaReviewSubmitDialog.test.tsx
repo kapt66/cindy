@@ -175,6 +175,31 @@ describe('MekaReviewSubmitDialog', () => {
     expect(screen.queryByText('可选')).toBeNull();
   });
 
+  it('labels remote workspace and remote project repositories separately', async () => {
+    const project: MekaReviewCandidateRepo = {
+      ...root,
+      repoKey: 'git:tools',
+      targetKey: 'psb-proj:personal-tools',
+      displayName: 'PersonalTools',
+      sourceKind: 'account_remote_project',
+      workspaceId: undefined,
+      remoteProjectId: 'personal-tools',
+    };
+    bridge.listCandidates.mockImplementation(async ({ scope }) => ({
+      ...candidates, candidates: scope === 'local' ? [local] : [root, project],
+    }));
+    renderDialog();
+    await screen.findByText(project.displayName);
+
+    const workspaceRow = within(repoRow(root.displayName));
+    expect(workspaceRow.getByText('远程工作区')).toBeTruthy();
+    expect(workspaceRow.queryByText('远程项目')).toBeNull();
+    const projectRow = within(repoRow(project.displayName));
+    expect(projectRow.getByText('远程项目')).toBeTruthy();
+    expect(projectRow.queryByText('远程工作区')).toBeNull();
+    expect(within(repoRow(local.displayName)).queryByText(/^远程(?:工作区|项目)$/)).toBeNull();
+  });
+
   it('requires a program reviewer and submits only the explicitly selected file', async () => {
     const { user, onClose, onSubmitted } = renderDialog();
     await screen.findByText('GameDepot');
@@ -302,9 +327,60 @@ describe('MekaReviewSubmitDialog', () => {
     expect(submit.disabled).toBe(false);
   });
 
+  it('refreshes both scopes and rescans each repository independently with an in-place loading button', async () => {
+    const { user } = renderDialog();
+    await screen.findByText('GameDepot');
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    await user.click(screen.getByRole('button', { name: '无修改的仓库（1）' }));
+    const refresh = screen.getByRole('button', { name: '刷新仓库' });
+    const analyze = screen.getByRole<HTMLButtonElement>('button', { name: 'AI 自动分析关联文件' });
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' });
+    const repoList = repoRow('GameDepot').parentElement;
+    expect(refresh.compareDocumentPosition(analyze) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(submit.disabled).toBe(false);
+    expect(analyze.disabled).toBe(false);
+
+    let discoverRemote!: (result: MekaReviewCandidatesResponse) => void;
+    let scanLocal!: (result: MekaReviewScanRepoResponse) => void;
+    const discover = bridge.listCandidates.getMockImplementation()!;
+    bridge.listCandidates.mockImplementation(({ scope, ...params }) => scope === 'remote'
+      ? new Promise((resolve) => { discoverRemote = resolve; })
+      : discover({ scope, ...params }));
+    bridge.scanRepo.mockImplementation(({ targetKey }) => {
+      if (targetKey === local.targetKey) return new Promise((resolve) => { scanLocal = resolve; });
+      if (targetKey === root.targetKey) return Promise.reject(createIpcError('MEKA_REVIEW_UNAVAILABLE', '远程仓库暂时无法连接。'));
+      return Promise.resolve({ candidate: submodule });
+    });
+
+    await user.click(refresh);
+    expect(screen.getByRole('button', { name: '刷新仓库' })).toBe(refresh);
+    expect(refresh.getAttribute('aria-busy')).toBe('true');
+    expect(repoRow('GameDepot').parentElement).toBe(repoList);
+    expect(screen.queryByText('正在扫描关联仓库…')).toBeNull();
+    expect(submit.disabled).toBe(true);
+    expect(analyze.disabled).toBe(true);
+    expect(bridge.listCandidates.mock.calls.slice(2).map(([input]) => input.scope)).toEqual(['local', 'remote']);
+    expect(bridge.scanRepo).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetKey: local.targetKey, mode: 'default' }));
+
+    await act(async () => discoverRemote({ ...candidates, candidates: [root, submodule] }));
+    expect(bridge.scanRepo.mock.calls.map(([input]) => [input.targetKey, input.mode])).toEqual([
+      [local.targetKey, 'default'], [root.targetKey, 'default'], [submodule.targetKey, 'default'],
+    ]);
+    expect(within(repoRow('App')).getByRole('alert').textContent).toContain('远程仓库暂时无法连接。');
+    expect(refresh.getAttribute('aria-busy')).toBe('true');
+    expect(submit.disabled).toBe(true);
+    await act(async () => scanLocal({ candidate: local }));
+    expect(refresh.getAttribute('aria-busy')).toBeNull();
+    expect(within(repoRow('GameDepot')).getByText('已选 1 / 共 2 个文件')).toBeTruthy();
+    expect(submit.disabled).toBe(false);
+    expect(analyze.disabled).toBe(false);
+  });
+
   it('starts an independent scan for a pending repository and retries its own timeout', async () => {
     vi.useFakeTimers();
-    bridge.listCandidates.mockResolvedValueOnce({ ...candidates, candidates: [{ ...local, vcsState: 'scanning' }] });
+    bridge.listCandidates.mockResolvedValueOnce({ ...candidates, candidates: [{ ...local, vcsState: 'scanning', changedFiles: [] }] });
     bridge.scanRepo.mockReturnValueOnce(new Promise(() => undefined));
     renderDialog();
     await act(() => vi.advanceTimersByTimeAsync(0));
@@ -312,9 +388,11 @@ describe('MekaReviewSubmitDialog', () => {
     const refresh = row.getByRole('button', { name: '刷新该仓库修改文件' });
     expect(refresh.getAttribute('aria-busy')).toBe('true');
     expect(bridge.scanRepo).toHaveBeenCalledOnce();
+    expect(row.queryByText('0 个修改')).toBeNull();
     expect(within(repoRow('App')).getByRole<HTMLButtonElement>('button', { name: '选择文件' }).disabled).toBe(false);
     await act(() => vi.advanceTimersByTimeAsync(15_000));
     expect(row.getByRole('alert').textContent).toContain('仓库扫描超时');
+    expect(row.queryByText('0 个修改')).toBeNull();
     expect(bridge.cancel).toHaveBeenCalledWith({ requestId: bridge.scanRepo.mock.calls[0][0].requestId });
     await act(async () => { fireEvent.click(refresh); });
     expect(row.getByText('已选 0 / 共 2 个文件')).toBeTruthy();
@@ -457,7 +535,7 @@ describe('MekaReviewSubmitDialog', () => {
     bridge.analyzeScope.mockReturnValueOnce(new Promise((resolve) => { resolveAnalysis = resolve; }));
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
     expect(within(repoRow('GameDepot')).getByRole<HTMLButtonElement>('button', { name: '选择文件' }).disabled).toBe(true);
-    expect(screen.queryByRole('button', { name: '刷新仓库' })).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '刷新仓库' }).disabled).toBe(true);
     expect(within(repoRow('GameDepot')).getByRole<HTMLButtonElement>('button', { name: '刷新该仓库修改文件' }).disabled).toBe(true);
     const pending = screen.getByRole('button', { name: '正在分析关联文件…' });
     expect(pending.getAttribute('aria-busy')).toBe('true');
@@ -555,11 +633,34 @@ describe('MekaReviewSubmitDialog', () => {
     await screen.findByText('GameDepot');
     const failed = within(repoRow('GameDepot'));
     expect(failed.getByRole('alert').textContent).toContain('扫描失败 · 扫描本地 P4 · P4 CLI unavailable');
+    expect(failed.queryByText('0 个修改')).toBeNull();
     expect(screen.queryByText('Unable to scan a local P4 workspace')).toBeNull();
     expect(screen.getByText('收集工作区 · 未能获取所有工作区。')).toBeTruthy();
     await user.click(failed.getByRole('button', { name: '刷新该仓库修改文件' }));
     expect(bridge.scanRepo).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'session-1', targetKey: local.targetKey, requestId: expect.any(String) }));
     await waitFor(() => expect(within(repoRow('GameDepot')).getByText('已选 0 / 共 2 个文件')).toBeTruthy());
+  });
+
+  it('displays failed remote statuses outside the unchanged group and keeps the Chinese reason', async () => {
+    const discover = bridge.listCandidates.getMockImplementation()!;
+    bridge.listCandidates.mockImplementation((input) => input.scope === 'local' ? discover(input) : Promise.resolve({
+      ...candidates, candidates: [
+        { ...submodule, vcsState: 'error', scanError: '读取远程 Git 状态超时。' },
+        { ...root, hasChanges: false, changedFiles: [], vcsState: 'offline', scanError: '远程设备已离线。' },
+        { ...submodule, displayName: 'Tools', repoKey: 'git:tools', targetKey: 'git:tools', vcsState: 'uninitialized' },
+      ],
+    }));
+    renderDialog();
+    await screen.findByText('Lib');
+    for (const [name, message] of [
+      ['Lib', '扫描失败 · 读取远程 Git 状态超时。'], ['App', '扫描失败 · 远程设备已离线。'], ['Tools', '扫描失败'],
+    ]) {
+      const row = within(repoRow(name));
+      expect(row.getByRole('alert').textContent).toBe(message);
+      expect(row.queryByText('0 个修改')).toBeNull();
+      expect(row.getByRole<HTMLButtonElement>('button', { name: '选择文件' }).disabled).toBe(true);
+    }
+    expect(screen.queryByRole('button', { name: /无修改的仓库/ })).toBeNull();
   });
 
   it('sends autoMerge when checked and resets the checkbox on the next open', async () => {

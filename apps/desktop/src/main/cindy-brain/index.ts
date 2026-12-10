@@ -690,14 +690,13 @@ import { LiveScreenHost } from './liveScreenHost.js';
 import { PluginLiveScreenViews } from '../remote-desktop-viewer/pluginViews.js';
 import { GhostScheduleSlot, isMainShellWindowUrl } from './scheduleSlot.js';
 import { GhostWorkspaceSlot, type WorkspaceSessionService } from './workspaceSlot.js';
-import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, isMekaNativeReviewOrigin, mekaReviewStartSession, readApprovedMekaP4Plugin, type MekaP4HostRouteDeps, type MekaP4Run } from './mekaP4HostRoute.js';
-import type { MekaReviewPluginSnapshot } from './mekaP4Slot.js';
+import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, isMekaNativeReviewOrigin, mekaReviewStartSession, readApprovedMekaP4Plugin, resolveMekaReviewOriginScope, type MekaP4HostRouteDeps, type MekaP4Run } from './mekaP4HostRoute.js';
+import type { MekaReviewOriginScope, MekaReviewPluginSnapshot } from './mekaP4Slot.js';
 import { formatMekaReviewDiagnosticsForAgent, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
 import { authorizeSharedReviewRegistration, readSharedReviewCall } from '../mcp-apps/pluginPageCall.js';
 import type { P4CliProfile } from '../meka-p4-host/index.js';
 import { discoverP4Cli } from '../meka-p4-host/p4CliDiscovery.js';
 import { getMekaProjectById, listMekaProjectsForRuntime } from '../localDb/ipc/mekaProjects.js';
-import { parseGitlabProjectUrl } from '../../shared/gitlab.js';
 import {
   mekaBearerHttpFailure, mekaCancelResponse, mekaObject, mekaReadJson, mekaToken,
   readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson,
@@ -3758,13 +3757,19 @@ export function createMekaReviewWorkspaceHost(isCurrent: () => boolean, db = get
     }
     return session;
   };
+  const psbSessionStatus = async (id: string) => current() && psbRemoteServiceProvider
+    ? psbRemoteServiceProvider().sessionStatus(id) : null;
   return {
-    current, cli, journalDirectory: ownerScopedUserDataPath('meka-p4-reviews'),
+    current, cli, psbSessionStatus, journalDirectory: ownerScopedUserDataPath('meka-p4-reviews'),
     session: readSession,
     deviceId: getDeviceId,
     async readOrigin(sessionId: string) {
       const session = await readSession(sessionId);
-      return isMekaNativeReviewOrigin(session) ? session : null;
+      if (!isMekaNativeReviewOrigin(session)) return null;
+      const originScope = await resolveMekaReviewOriginScope(session.remoteHostId, psbSessionStatus);
+      if (originScope.kind === 'local_session') return current() ? { ...session, originScope } : null;
+      const fresh = await readSession(sessionId);
+      return isMekaNativeReviewOrigin(fresh) && fresh.remoteHostId === session.remoteHostId ? { ...fresh, originScope } : null;
     },
     orcaCandidateMembers: async (originSessionId, workSessionId) => {
       if (!db || !current()) return [];
@@ -3794,25 +3799,8 @@ export function createMekaReviewWorkspaceHost(isCurrent: () => boolean, db = get
       if (!current()) return [];
       return [{ sessionId: team.leadSessionId }, ...workers];
     },
-    psbWorkspace: async (sessionId, psbSessionId) => {
-      const remoteHostId = `psb:${psbSessionId}`;
-      const row = await readSession(sessionId);
-      if (!row || row.status === 'deleted' || row.remoteHostId !== remoteHostId) return undefined;
-      if (!current() || !psbRemoteServiceProvider) return undefined;
-      const [binding, project] = await Promise.all([
-        psbRemoteServiceProvider().sessionStatus(psbSessionId).catch(() => null),
-        row.mekaProjectId ? getMekaProjectById(row.mekaProjectId).catch(() => null) : null,
-      ]);
-      const fresh = await readSession(sessionId);
-      if (!fresh || fresh.status === 'deleted' || fresh.remoteHostId !== remoteHostId ||
-          binding?.session.id !== psbSessionId || !binding.workspace.id || binding.session.workspaceId !== binding.workspace.id) return undefined;
-      const gitlab = fresh.mekaProjectId === row.mekaProjectId && project?.gitlabProjectUrl
-        ? parseGitlabProjectUrl(project.gitlabProjectUrl) : null;
-      return { sessionId: psbSessionId, workspaceId: binding.workspace.id,
-        ...(gitlab ? { repoKey: `gitlab:${gitlab.projectPath}` } : {}) };
-    },
-  } satisfies Pick<MekaP4HostRouteDeps, 'current' | 'cli' | 'journalDirectory' | 'session' | 'deviceId' | 'orcaCandidateMembers' | 'psbWorkspace'> & {
-    readOrigin(sessionId: string): Promise<Awaited<ReturnType<typeof readSession>>>;
+  } satisfies Pick<MekaP4HostRouteDeps, 'current' | 'cli' | 'journalDirectory' | 'session' | 'deviceId' | 'orcaCandidateMembers' | 'psbSessionStatus'> & {
+    readOrigin(sessionId: string): Promise<(NonNullable<Awaited<ReturnType<typeof readSession>>> & { originScope: MekaReviewOriginScope }) | null>;
   };
 }
 

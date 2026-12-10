@@ -155,6 +155,7 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
   } | null> => null);
   const parsePsbRemoteHostId = (await import('../../../shared/psb-remote-workspace.js')).parsePsbRemoteHostId;
   const syncDiscussionAccessMode = vi.fn(async () => {});
+  const disposeSharedMekaReviewServices = vi.fn();
   const collabMirrorRequests = new WeakMap();
   const joined = { sessionId: 'guest-task', sharedTaskId: 'share', hostDeviceId: 'other-device', title: 'Guest task' };
   const bridge = {
@@ -202,7 +203,7 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
       on: (_event: string, handler: (event: unknown, focused: unknown) => void) => focusListeners.add(handler),
       removeListener: (_event: string, handler: (event: unknown, focused: unknown) => void) => focusListeners.delete(handler),
     },
-    readDiscussionMode, syncDiscussionAccessMode, collabMirrorRequests,
+    readDiscussionMode, syncDiscussionAccessMode, collabMirrorRequests, disposeSharedMekaReviewServices,
     readSessionCollabAccessMode: readAccessMode, ownerScopedUserDataPath: () => '/owners/owner',
   });
   expect(ports.getMainWindow()).toBe(main);
@@ -218,12 +219,24 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
   readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: null });
   await ports.syncLocalAccessMode('local-task', 'off', assertMirrorCurrent);
   expect(syncDiscussionAccessMode).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'local-task', 'off');
+  expect(disposeSharedMekaReviewServices).toHaveBeenCalledExactlyOnceWith({ sessionId: 'local-task' });
   expect(assertMirrorCurrent).toHaveBeenCalledTimes(4);
   readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: null });
   await ports.syncLocalAccessMode('local-task', 'free', assertMirrorCurrent);
   await ports.syncLocalAccessMode('guest-task', 'off', assertMirrorCurrent);
   expect(syncDiscussionAccessMode).toHaveBeenCalledTimes(1);
   expect(readAccessMode).toHaveBeenCalledTimes(2);
+  expect(disposeSharedMekaReviewServices).toHaveBeenCalledTimes(1);
+  readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: null });
+  await ports.syncLocalAccessMode('another-local-task', 'exclusive', assertMirrorCurrent);
+  expect(disposeSharedMekaReviewServices).toHaveBeenLastCalledWith({ sessionId: 'another-local-task' });
+  readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: null });
+  syncDiscussionAccessMode.mockRejectedValueOnce(new Error('mirror write failed'));
+  await expect(ports.syncLocalAccessMode('failed-task', 'exclusive', assertMirrorCurrent)).rejects.toThrow('mirror write failed');
+  readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: null });
+  readAccessMode.mockReturnValueOnce('exclusive');
+  await ports.syncLocalAccessMode('local-task', 'free', assertMirrorCurrent);
+  expect(disposeSharedMekaReviewServices).toHaveBeenCalledTimes(2);
   const check = vi.fn();
   ports.ipc.handle('test', (_event, id) => ports.readDiscussionState(id, check));
   const rendererEvent = { sender: main.webContents, trusted: true };

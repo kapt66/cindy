@@ -53,4 +53,24 @@ describe('Meka review event ring', () => {
     expect(result).toContain('example.com');
     expect(result).toContain('<redacted:content>');
   });
+
+  it('preserves HTTP origins and known routes while masking URL secrets and filesystem paths', async () => {
+    const { redactMekaReviewDiagnosticText } = await freshRing();
+    const clean = (value: string) => redactMekaReviewDiagnosticText(value, 'C:\\Users\\person');
+    const origin = 'https://mekabot-test.meka.pawdy.fun';
+    expect(clean(origin)).toBe(origin);
+    expect(clean('PSB ' + origin + ':8443/api/health')).toBe('PSB ' + origin + ':8443/api/health');
+    const signed = clean('https://hidden-user:hidden-pass@mekabot-test.meka.pawdy.fun/api/health?token=hidden-token#hidden-fragment');
+    expect(signed).toContain(origin + '/api/health');
+    expect(signed).toContain('<redacted:url-userinfo>');
+    expect(signed).toContain('<redacted:url-query>');
+    expect(signed).toContain('<redacted:url-fragment>');
+    expect(clean(signed)).toBe(signed);
+    expect(signed).not.toContain('hidden-');
+    expect(clean("https://hidden-user:p'hidden-suffix@localhost")).toBe('https://localhost <redacted:url-userinfo>');
+    expect(clean(origin + '/api/auto-review/runs/hidden-run')).toBe(origin + '/api/auto-review/runs <redacted:url-path>');
+    expect(clean('http://localhost:3000/path/hidden-id?hidden-query')).toBe('http://localhost:3000 <redacted:url-path> <redacted:url-query>');
+    expect(clean('read D:\\Projects\\foo')).toBe('read <path>');
+    expect(clean('read d:/Projects/foo')).toBe('read <path>');
+  });
 });

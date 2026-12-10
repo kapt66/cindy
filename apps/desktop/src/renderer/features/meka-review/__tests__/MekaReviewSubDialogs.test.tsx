@@ -177,7 +177,31 @@ describe('Meka review pickers', () => {
     expect(screen.queryByRole('button', { name: '扫描未检出文件 (Reconcile)' })).toBeNull();
   });
 
-  it('cancels reconcile on demand, after 20 seconds, on close, and on unmount', async () => {
+  it('shows the elapsed seconds in the reconcile button from 10 seconds and clears them on cancel', async () => {
+    vi.useFakeTimers();
+    const { bridge, props } = setup();
+    bridge.scanRepo.mockImplementation(() => new Promise(() => undefined));
+    render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={repo} selectedPaths={[]} onConfirm={vi.fn()} />);
+    const reconcile = screen.getByRole('button', { name: '扫描未检出文件 (Reconcile)' });
+    fireEvent.click(reconcile);
+    const cancel = screen.getByRole<HTMLButtonElement>('button', { name: '取消扫描' });
+    await act(() => vi.advanceTimersByTimeAsync(9_999));
+    expect(within(reconcile).queryByText(/^\(\d+s\)$/)).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    const elapsed = within(reconcile).getByText('(10s)');
+    expect(elapsed.classList.contains('tabular-nums')).toBe(true);
+    expect(screen.getByRole('button', { name: /正在扫描未检出文件/ })).toBe(reconcile);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(within(reconcile).getByText('(11s)')).toBe(elapsed);
+    expect(cancel.disabled).toBe(false);
+    await act(async () => { fireEvent.click(cancel); });
+    expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ requestId: bridge.scanRepo.mock.calls[0][0].requestId });
+    expect(elapsed.textContent).toBe('');
+    fireEvent.click(reconcile);
+    expect(within(reconcile).queryByText(/^\(\d+s\)$/)).toBeNull();
+  });
+
+  it('cancels reconcile after 90 seconds, on all close controls, and on unmount', async () => {
     vi.useFakeTimers();
     const { bridge, props } = setup('guest-device');
     bridge.scanRepo.mockImplementation(() => new Promise(() => undefined));
@@ -186,19 +210,22 @@ describe('Meka review pickers', () => {
       selectedPaths={[]} onConfirm={vi.fn()} onRepoUpdated={onRepoUpdated} />);
     const clickReconcile = () => fireEvent.click(screen.getByRole('button', { name: '扫描未检出文件 (Reconcile)' }));
     clickReconcile();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '取消扫描' })); });
-    clickReconcile();
-    await act(() => vi.advanceTimersByTimeAsync(19_999));
-    expect(bridge.cancel).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(89_999));
+    expect(bridge.cancel).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(screen.getByRole('alert').textContent).toBe('未检出文件扫描超时');
+    expect(screen.queryByText('(89s)')).toBeNull();
     clickReconcile();
     await act(async () => { fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' }); });
-    expect(props.onClose).toHaveBeenCalledOnce();
+    clickReconcile();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '关闭' })); });
+    clickReconcile();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '取消' })); });
+    expect(props.onClose).toHaveBeenCalledTimes(3);
     clickReconcile();
     await act(async () => unmount());
     expect(bridge.cancel.mock.calls.map(([payload]) => payload)).toEqual(bridge.scanRepo.mock.calls.map(([{ requestId }]) => ({ requestId, deviceId: 'guest-device' })));
-    expect(bridge.cancel).toHaveBeenCalledTimes(4);
+    expect(bridge.cancel).toHaveBeenCalledTimes(5);
     expect(onRepoUpdated).not.toHaveBeenCalled();
   });
 
