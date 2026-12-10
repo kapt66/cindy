@@ -1,0 +1,116 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { formatMekaReviewDiagnosticsForAgent } from '../../../shared/meka-review-diagnostics.js';
+import type { HostDiagnosticsCoreDeps } from '../../diagnostics/hostDiagnosticsCore.js';
+import { collectMekaReviewDiagnostics } from '../mekaReviewDiagnosticsService.js';
+
+const event = { ts: '2026-12-10T08:00:00Z', source: 'shared-proxy', action: 'scan', ok: false, timedOut: true };
+
+describe('Meka review diagnostics', () => {
+  it('collects in parallel and returns other sections when a collector throws or ignores cancellation', async () => {
+    vi.useFakeTimers();
+    try {
+      const pluginRuntime = vi.fn(() => ({ installed: true }));
+      let p4Signal: AbortSignal | undefined;
+      const pending = collectMekaReviewDiagnostics({}, {
+        environment: () => { throw new Error('P4PASSWD=test-secret'); },
+        p4Cli: (_, signal) => { p4Signal = signal; return new Promise(() => undefined); },
+        pluginRuntime,
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pluginRuntime).toHaveBeenCalledOnce();
+      expect(p4Signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_999);
+      const report = await pending;
+      expect(p4Signal?.aborted).toBe(true);
+      expect(report.totalDurationMs).toBe(3000);
+      expect(report.timedOut).toBe(true);
+      expect(report.sections.environment).toMatchObject({ status: 'error', error: '<redacted:credential>' });
+      expect(report.sections.p4Cli.status).toBe('timeout');
+      expect(report.sections.pluginRuntime.status).toBe('ok');
+      expect(report.sections.hostLogs.status).toBe('skipped');
+      expect(report.markdown).not.toContain('test-secret');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps only requested-session guest metadata and never calls the host-log collector', async () => {
+    const hostLogs = vi.fn(() => ({ lines: ['private log'], truncated: false }));
+    const report = await collectMekaReviewDiagnostics({ sessionId: 'current', includeLogs: true }, {
+      environment: () => ({ collabAccessMode: 'view', accountEmail: 'hidden-email@example.org' }),
+      sessionAndRepos: () => ({ sessionId: 'current', reason: 'private reason', candidates: [
+        { sessionId: 'current', repoKind: 'p4', canonicalDir: 'C:\\private\\work', displayName: 'private repo', changedFiles: [
+          { path: 'private path', content: 'private content', conflict: true, lockedBy: 'private owner', changelist: '123' },
+        ] }, { sessionId: 'other', repoKind: 'git_root' }, { repoKind: 'git_submodule' },
+      ] }),
+      p4Cli: () => ({ found: true, executablePath: 'C:\\private\\p4.exe', P4USER: 'private user', P4CLIENT: 'private client' }),
+      recentEvents: () => [{ ...event, sessionId: 'current', message: 'private detail' }, { ...event, sessionId: 'other' }],
+      hostLogs,
+      pluginRuntime: () => ({ installed: true, snapshot: { activeRuns: [{ runId: 'private plugin run' }] } }),
+      psbRuns: () => ({ runs: [{ runId: 'current-run', originSessionId: 'current', paused: true, pauseReason: 'private pause' },
+        { runId: 'other-run', originSessionId: 'other' }, { runId: 'unscoped-run' }] }),
+    }, { scope: 'shared_guest' });
+    expect(hostLogs).not.toHaveBeenCalled();
+    expect(report.sections.p4Cli.data).toEqual({ found: true });
+    expect(report.sections.sessionAndRepos.data?.candidates).toEqual([expect.objectContaining({ repoKind: 'p4', conflictCount: 1, lockedCount: 1 })]);
+    expect(report.sections.recentEvents.data).toHaveLength(1);
+    expect(report.sections.psbRuns.data?.runs).toEqual([{ runId: 'current-run', paused: true }]);
+    expect(JSON.stringify(report)).not.toMatch(/hidden-email|private|other-run|unscoped-run/u);
+    expect(report.bottlenecks.map(item => item.code)).toContain('SHARED_REVIEW_NOT_FREE');
+  });
+
+  it('ranks actionable bottlenecks and identifies the real manual approval stage', async () => {
+    const report = await collectMekaReviewDiagnostics({}, {
+      environment: () => ({ psb: { authenticated: false, reachable: false } }),
+      sessionAndRepos: () => ({ candidates: [{ targetType: 'local_p4', vcsState: 'scanning' }] }),
+      p4Cli: () => ({ found: false }),
+      recentEvents: () => [event],
+      psbRuns: () => ({ runs: [{ pipelineStage: 'waiting_human_approval', riskLevel: 'low', autoMerge: false,
+        leaseToken: 'test-token', activeLease: { kind: 'repair', leaseToken: 'test-token' }, diff: 'test-diff' }] }),
+    });
+    expect(report.bottlenecks.map(item => [item.severity, item.code])).toEqual([
+      ['critical', 'PSB_AUTH_REQUIRED'], ['critical', 'P4_CLI_NOT_FOUND'],
+      ['warning', 'REPO_SCANNING'], ['warning', 'IPC_TIMEOUT'], ['info', 'RUN_AWAITING_MANUAL_REVIEW'],
+    ]);
+    expect(JSON.stringify(report)).not.toMatch(/test-token|test-diff/u);
+  });
+
+  it('reads dated host logs with a format sentinel and projects only review metadata', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'meka-review-diagnostics-'));
+    try {
+      const header = '[2026-12-10T08:00:00.000+08:00] [WARN ] ';
+      const core: HostDiagnosticsCoreDeps = {
+        runtime: 'desktop', getAppVersion: () => 'test', getLogDir: () => directory, getCurrentMainLogPath: () => '',
+        getMainLogHealth: () => { throw new Error('unexpected log health lookup'); }, listInstalledGhosts: () => [], getNodeDiagnostics: () => null,
+      };
+      await mkdir(path.join(directory, 'sessions'));
+      await writeFile(path.join(directory, 'agent-2026-12-10.ndjson'), 'private agent log');
+      await writeFile(path.join(directory, 'main-2026-12-10.log'), [
+        header + '[logger] #cindy-log-format:2', header + '[meka-p4] scan timed out in private workspace',
+        ' ' + header + '[meka-p4] private continuation', header + '[renderer-console] private console',
+        'invalid record boundary', header + '[meka-p4] failed after violation', '',
+      ].join('\n'));
+      const result = await collectMekaReviewDiagnostics({ includeLogs: true }, { hostDiagnostics: core, pluginRuntime: () => ({}) });
+      expect(result.sections.hostLogs.data).toEqual({ lines: ['2026-12-10T08:00:00.000+08:00 WARN meka-p4 timeout'], truncated: true });
+      expect(result.markdown).not.toContain('private');
+      await writeFile(path.join(directory, 'main-2026-12-10.log'), header + '[meka-p4] scan timed out\n');
+      const legacy = await collectMekaReviewDiagnostics({ includeLogs: true }, { hostDiagnostics: core, pluginRuntime: () => ({}) });
+      expect(legacy.sections.hostLogs.status).toBe('unavailable');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the agent result under 48 KB without splitting Unicode characters', async () => {
+    const report = await collectMekaReviewDiagnostics({}, {});
+    report.sections.hostLogs.data = { lines: ['诊断🛠"'.repeat(40_000)], truncated: false };
+    const markdown = formatMekaReviewDiagnosticsForAgent(report);
+    const { schemaVersion, scope, timedOut, bottlenecks } = report;
+    expect(Buffer.byteLength(JSON.stringify({ schemaVersion, scope, timedOut, bottlenecks, markdown }))).toBeLessThanOrEqual(48_000);
+    expect(markdown).toContain('诊断内容已截断');
+    expect(markdown).not.toContain('\ufffd');
+  });
+});

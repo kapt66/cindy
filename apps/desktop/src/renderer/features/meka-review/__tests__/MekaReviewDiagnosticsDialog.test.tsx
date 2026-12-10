@@ -1,0 +1,126 @@
+/** @vitest-environment jsdom */
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { MekaReviewDiagnosticsReport } from '../../../../shared/meka-review-diagnostics';
+import type { MekaReviewSubmitBridge } from '../../../../shared/meka-review-submit';
+import { MekaReviewDiagnosticsDialog } from '../MekaReviewDiagnosticsDialog';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, fallback?: string, values?: Record<string, unknown>) =>
+      (fallback ?? key).replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')),
+  }),
+}));
+
+const healthy = { status: 'ok', durationMs: 2, data: null } as const;
+const report: MekaReviewDiagnosticsReport = {
+  schemaVersion: 1,
+  scope: 'shared_guest',
+  generatedAt: '2026-12-10T12:00:00.000Z',
+  totalDurationMs: 180,
+  timedOut: true,
+  bottlenecks: [
+    { severity: 'info', code: 'WAITING', title: '等待程序评审', evidence: '风险较低', suggestion: '查看评审队列' },
+    { severity: 'critical', code: 'OFFLINE', title: '远程设备离线', evidence: '无法获取状态', suggestion: '重新连接设备' },
+  ],
+  sections: {
+    environment: { ...healthy, data: { reachable: true } },
+    sessionAndRepos: healthy,
+    p4Cli: { status: 'timeout', durationMs: 180, data: null, error: 'P4 响应超时' },
+    recentEvents: healthy,
+    hostLogs: { status: 'unavailable', durationMs: 0, data: null },
+    pluginRuntime: healthy,
+    psbRuns: healthy,
+    guestLocal: { ...healthy, data: { connected: false } },
+  },
+  markdown: '# 提审诊断\n\n远程设备离线',
+};
+
+function setup() {
+  const bridge = {
+    diagnose: vi.fn<NonNullable<MekaReviewSubmitBridge['diagnose']>>().mockResolvedValue(report),
+    cancel: vi.fn<MekaReviewSubmitBridge['cancel']>().mockResolvedValue({ cancelled: true }),
+    saveDiagnostics: vi.fn<NonNullable<MekaReviewSubmitBridge['saveDiagnostics']>>().mockResolvedValue({ saved: true }),
+  };
+  vi.stubGlobal('electronAPI', { mekaReviewSubmit: bridge });
+  return bridge;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('MekaReviewDiagnosticsDialog', () => {
+  it('collects the report on open and shows severity, status, duration and optional guest details', async () => {
+    const bridge = setup();
+    const user = userEvent.setup();
+    render(<MekaReviewDiagnosticsDialog nested sessionId="task-1" deviceId="device-1" onClose={vi.fn()} />);
+    expect(screen.getByRole('status').textContent).toBe('正在收集诊断信息…');
+    const summary = (await screen.findByRole('heading', { name: '最可能卡点摘要' })).closest('section')!;
+    expect(within(summary).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      '严重远程设备离线证据无法获取状态建议重新连接设备',
+      '提示等待程序评审证据风险较低建议查看评审队列',
+    ]);
+    const section = screen.getByText('P4 CLI').closest('details')!;
+    expect(section.open).toBe(false);
+    expect(within(section).getByText('超时')).toBeTruthy();
+    expect(within(section).getByText('180 毫秒').classList.contains('tabular-nums')).toBe(true);
+    await user.click(screen.getByText('P4 CLI'));
+    expect(section.open).toBe(true);
+    expect(within(section).getByText('P4 响应超时')).toBeTruthy();
+    expect(screen.getByText('共享访客本地状态')).toBeTruthy();
+    expect(screen.getByText('部分检查超时，已保留收集到的信息。')).toBeTruthy();
+    expect(bridge.diagnose).toHaveBeenCalledExactlyOnceWith({ sessionId: 'task-1', deviceId: 'device-1', requestId: expect.any(String) });
+  });
+
+  it('copies the report in both formats and saves Markdown through the bridge', async () => {
+    const bridge = setup();
+    const user = userEvent.setup();
+    const local: MekaReviewDiagnosticsReport = { ...report, scope: 'local', bottlenecks: [], sections: { ...report.sections, guestLocal: undefined } };
+    bridge.diagnose.mockResolvedValueOnce(local);
+    render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={vi.fn()} />);
+    await screen.findByText('未发现明显阻塞卡点');
+    expect(screen.queryByText('共享访客本地状态')).toBeNull();
+    await user.click(screen.getByRole('button', { name: '复制 Markdown' }));
+    expect(await navigator.clipboard.readText()).toBe(report.markdown);
+    await user.click(screen.getByRole('button', { name: '复制 JSON' }));
+    expect(JSON.parse(await navigator.clipboard.readText())).toEqual(JSON.parse(JSON.stringify(local)));
+    await user.click(screen.getByRole('button', { name: '保存文件' }));
+    expect(bridge.saveDiagnostics).toHaveBeenCalledExactlyOnceWith({ format: 'markdown', content: report.markdown });
+    expect(await screen.findByText('已保存诊断文件')).toBeTruthy();
+  });
+
+  it('stops the 18-second request, retries with a fresh ID and ignores the old response', async () => {
+    vi.useFakeTimers();
+    const bridge = setup();
+    let respond!: (result: MekaReviewDiagnosticsReport) => void;
+    bridge.diagnose.mockImplementationOnce(() => new Promise((resolve) => { respond = resolve; }));
+    render(<MekaReviewDiagnosticsDialog nested={false} sessionId="task-1" deviceId="device-1" onClose={vi.fn()} />);
+    await act(() => vi.advanceTimersByTimeAsync(17_999));
+    expect(screen.getByText('正在收集诊断信息…')).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    const first = bridge.diagnose.mock.calls[0][0]?.requestId;
+    expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ deviceId: 'device-1', requestId: first });
+    expect(screen.getByRole('alert').textContent).toBe('诊断超时，可重新诊断');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重新诊断' })); });
+    expect(bridge.diagnose.mock.calls[1][0]?.requestId).not.toBe(first);
+    await act(async () => respond({ ...report, bottlenecks: [] }));
+    expect(screen.getByText('远程设备离线')).toBeTruthy();
+    expect(screen.queryByText('未发现明显阻塞卡点')).toBeNull();
+  });
+
+  it('cancels manually without a second cancel on unmount', async () => {
+    const bridge = setup();
+    bridge.diagnose.mockImplementationOnce(() => new Promise(() => undefined));
+    const user = userEvent.setup();
+    const { unmount } = render(<MekaReviewDiagnosticsDialog nested={false} sessionId="task-1" onClose={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: '取消收集' }));
+    expect(screen.getByRole('status').textContent).toBe('诊断已取消');
+    unmount();
+    expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ requestId: bridge.diagnose.mock.calls[0][0]?.requestId });
+  });
+});

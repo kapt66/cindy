@@ -13,6 +13,8 @@ import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
 import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import { isMekaAssistantSession, type MekaAssistantSessionLike } from '../../shared/mekaAssistantSession.js';
 import { p4ScanDiagnostic } from '../meka-p4-host/p4AtomicRunner.js';
+import { recordMekaReviewEvent } from '../meka-psb/mekaReviewEventRing.js';
+import type { MekaP4SlotDeps } from './mekaP4Slot.js';
 
 export function approvedMekaP4Source(input: {
   instance: string; receipt: GhostInstallReceipt; installed: InstalledMarketManifestIdentity;
@@ -118,6 +120,9 @@ export interface MekaP4HostRouteDeps {
   reviewCallSession?(instance: string, callId: string, approvalRevision: string): string | null;
   focusedSession(): string | null;
   openReviewDialog?(sessionId: string): boolean;
+  diagnoseReview?: MekaP4SlotDeps['diagnoseReview'];
+  openReviewDiagnostics?(sessionId: string | null): boolean;
+  acceptDiagnosticsSnapshot?: MekaP4SlotDeps['acceptDiagnosticsSnapshot'];
   /** Only supplied by the host after binding an invocation to a specific session. */
   authorizedReviewSessionId?: string;
   nativeReviewCapability?: true;
@@ -397,10 +402,13 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   const isReviewSource = (id: string, callId?: string) => id === (callId !== undefined
     ? deps.reviewCallSession?.(instance, callId, approved.revision)
     : deps.authorizedReviewSessionId ?? deps.focusedSession());
+  let eventSessionId: string | null = null;
   const readReviewOrigin = async (id: string, callId?: string, native = false) => {
     if (!candidateCurrent() || !isReviewSource(id, callId)) return null;
     const row = await deps.session(id);
-    return candidateCurrent() && isReviewSource(id, callId) && (native ? isMekaNativeReviewOrigin(row) : isMekaP4ReviewOrigin(row)) ? row : null;
+    if (!candidateCurrent() || !isReviewSource(id, callId) || !(native ? isMekaNativeReviewOrigin(row) : isMekaP4ReviewOrigin(row))) return null;
+    eventSessionId = id;
+    return row;
   };
   const reviewScopeCurrent = (id: string) => candidateCurrent() && isReviewSource(id);
   const assertReviewScope = (id: string) => {
@@ -410,9 +418,35 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
     try { if (current()) return; } catch { /* Authorization can disappear while its receipt is being read. */ }
     controller.abort();
   }, 50);
+  const started = performance.now();
+  const targetDiagnosticsSession = (requested?: string | null) => {
+    const bound = deps.authorizedReviewSessionId ?? deps.focusedSession();
+    if (!candidateCurrent() || (requested != null && requested !== bound)) return undefined;
+    eventSessionId = bound;
+    return bound;
+  };
+  const record = (ok: boolean, errorCode?: string, message?: string) => {
+    if (typeof request.action !== 'string') return;
+    recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'meka-p4', action: request.action,
+      sessionId: eventSessionId,
+      durationMs: Math.round(performance.now() - started), ok, errorCode, message,
+      timedOut: errorCode === 'P4_TIMEOUT' || errorCode === 'MEKA_REVIEW_TIMEOUT' });
+  };
   try {
   const result = await handleMekaP4HostRequest({
     execP4: deps.execP4,
+    diagnoseReview: approved.id === 'meka-workspace' && deps.diagnoseReview ? async (input, snapshot) => {
+      const sessionId = targetDiagnosticsSession(input.sessionId);
+      if (sessionId === undefined) return null;
+      const reply = await deps.diagnoseReview!({ ...input, sessionId }, snapshot);
+      return candidateCurrent() && (sessionId == null || reviewScopeCurrent(sessionId)) ? reply : null;
+    } : undefined,
+    openReviewDiagnostics: approved.id === 'meka-workspace' ? async requested => {
+      const sessionId = targetDiagnosticsSession(requested);
+      return sessionId !== undefined && deps.openReviewDiagnostics?.(sessionId) === true;
+    } : undefined,
+    acceptDiagnosticsSnapshot: approved.id === 'meka-workspace' ? (requestId, snapshot) =>
+      candidateCurrent() && deps.acceptDiagnosticsSnapshot?.(requestId, snapshot) === true : undefined,
     openReviewDialog: approved.id === 'meka-workspace' ? async requestedSessionId => {
       const sessionId = requestedSessionId ?? deps.authorizedReviewSessionId ?? deps.focusedSession();
       return !!sessionId && await readReviewOrigin(sessionId, undefined, true) !== null &&
@@ -514,6 +548,7 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         if (input.action !== 'inspect_workspace' && await workspaceDirectory(input.directory) !== root) return null;
       }
       if (!isCurrent()) return null;
+      eventSessionId = pinnedSession;
       const pinned = run;
       const authoritativePaths = run && (boundRun || input.action !== 'inspect_workspace') ? scopeOf(run) : [];
       const revalidate = async () => {
@@ -610,10 +645,23 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       return { ...auth, review, checks, revalidateWrite };
     },
   }, instance, request);
-  if (signal.aborted || !current()) return { ok: false as const, code: 'CANCELLED', message: 'Workspace authorization expired' };
+  if (signal.aborted || !current()) {
+    record(false, 'CANCELLED');
+    return { ok: false as const, code: 'CANCELLED', message: 'Workspace authorization expired' };
+  }
+  if (result.ok) {
+    const timedOut = 'timedOut' in result.result && result.result.timedOut === true;
+    record(!timedOut, timedOut ? 'MEKA_REVIEW_TIMEOUT' : undefined);
+  } else if ('code' in result) {
+    record(false, 'details' in result ? result.details?.code ?? result.code : result.code, result.message);
+  } else record(false, result.error?.code, result.error?.message);
   return result;
   } catch (error) {
-    if (signal.aborted || !current()) return { ok: false as const, code: 'CANCELLED', message: 'Workspace authorization expired' };
+    if (signal.aborted || !current()) {
+      record(false, 'CANCELLED');
+      return { ok: false as const, code: 'CANCELLED', message: 'Workspace authorization expired' };
+    }
+    record(false, 'P4_FAILED');
     throw error;
   } finally { clearInterval(timer); }
 }

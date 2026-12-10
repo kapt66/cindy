@@ -1,3 +1,7 @@
+import type {
+  MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest, MekaReviewSaveDiagnosticsRequest, MekaReviewSaveDiagnosticsResponse,
+} from './meka-review-diagnostics.js';
+
 export type MekaReviewRepoKind = 'p4' | 'git_root' | 'git_submodule';
 
 export interface MekaReviewJiraIssue {
@@ -156,6 +160,12 @@ export interface MekaReviewOpenRequestedPayload {
   source?: 'plugin_panel' | 'header' | string;
 }
 
+export interface MekaReviewDiagnosticsRequestedPayload {
+  sessionId?: string | null;
+  deviceId?: string | null;
+  source?: string;
+}
+
 export interface MekaReviewAvailabilityResult {
   available: boolean;
   reason?: string;
@@ -171,7 +181,13 @@ export interface MekaReviewSubmitBridge {
   cancel: (params: { requestId: string; deviceId?: string | null }) => Promise<{ cancelled: boolean }>;
   submitBatch: (params: MekaReviewSubmitBatchRequest & { deviceId?: string | null }) => Promise<MekaReviewSubmitBatchResponse>;
   onOpenRequested: (callback: (payload: MekaReviewOpenRequestedPayload) => void) => () => void;
+  diagnose?: (params?: MekaReviewDiagnosticsRequest) => Promise<MekaReviewDiagnosticsReport>;
+  saveDiagnostics?: (params: MekaReviewSaveDiagnosticsRequest) => Promise<MekaReviewSaveDiagnosticsResponse>;
+  onDiagnosticsRequested?: (callback: (payload: MekaReviewDiagnosticsRequestedPayload) => void) => () => void;
 }
+
+type DiagnosticsMethods = 'diagnose' | 'saveDiagnostics' | 'onDiagnosticsRequested';
+export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pick<MekaReviewSubmitBridge, DiagnosticsMethods>>;
 
 export function resolveMekaReviewRepoKind(
   targetType: 'local_p4' | 'psb_remote_git',

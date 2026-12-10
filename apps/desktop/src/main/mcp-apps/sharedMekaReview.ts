@@ -5,6 +5,7 @@ export const mekaReviewActions = [
   'availability', 'search-jira', 'list-reviewers', 'list-candidates', 'read-file-diff', 'analyze-scope', 'cancel', 'submit-batch',
 ] as const;
 export type MekaReviewAction = typeof mekaReviewActions[number];
+export type MekaReviewProxyAction = MekaReviewAction | 'diagnose';
 
 type ReviewService = ReturnType<typeof createMekaReviewSubmitService>;
 interface ReviewScope {
@@ -19,12 +20,12 @@ interface ReviewScope {
 export function readSharedMekaReviewProxy(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const { op, action, input } = value as Record<string, unknown>;
-  if (op !== SHARED_MEKA_REVIEW_PROXY_OP || !mekaReviewActions.some(item => item === action) ||
+  if (op !== SHARED_MEKA_REVIEW_PROXY_OP || (action !== 'diagnose' && !mekaReviewActions.some(item => item === action)) ||
       Object.keys(value).length !== 3 || !input || typeof input !== 'object' || Array.isArray(input) || 'deviceId' in input) return null;
-  return { action: action as MekaReviewAction, input: input as Record<string, unknown> };
+  return { action: action as MekaReviewProxyAction, input: input as Record<string, unknown> };
 }
 
-export function mekaReviewActionSessionId(action: MekaReviewAction, input: Record<string, unknown>): unknown {
+export function mekaReviewActionSessionId(action: MekaReviewProxyAction, input: Record<string, unknown>): unknown {
   if (action === 'submit-batch') return input.originSessionId;
   return input.sessionId;
 }
@@ -32,7 +33,7 @@ export function mekaReviewActionSessionId(action: MekaReviewAction, input: Recor
 export function createSharedMekaReview(ports: {
   authorize(sessionId: string, current: () => boolean): Promise<(() => boolean) | null>;
   create(current: () => boolean, assertCanSubmit: () => Promise<void>): Promise<ReviewService>;
-  invoke(service: ReviewService, action: MekaReviewAction, input: unknown): Promise<unknown>;
+  invoke(service: ReviewService, action: MekaReviewProxyAction, input: unknown): Promise<unknown>;
   audit(message: string, fields: Record<string, unknown>): void;
 }) {
   const instances = new Map<string, { current: () => boolean; service: Promise<ReviewService> }>();

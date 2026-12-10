@@ -1,23 +1,32 @@
-import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { parseSharedTaskPeer } from '@cindy/device-link';
 import { z } from 'zod';
 import { isMekaReviewErrorCode, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import { isMekaWorkspaceGhostId } from '../../shared/pluginIdentity.js';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
+import { renderMekaReviewDiagnosticsMarkdown, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { getAuthState } from '../authManager.js';
-import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import {
-  createMekaReviewWorkspaceHost, getConnectionTokenProvider, notifyMekaWorkspaceReviewSubmitted, readMekaWorkspaceReviewCapability,
+  createMekaReviewWorkspaceHost, getConnectionTokenProvider, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates,
+  notifyMekaWorkspaceReviewSubmitted, readMekaWorkspaceReviewCapability, requestMekaWorkspaceDiagnosticsSnapshot,
 } from '../cindy-brain/index.js';
-import { getRemoteLinkCloseEpoch, remoteInvoke } from '../device-link/index.js';
+import { getDeviceLinkStatus, getPeerControlState, getRemoteLinkCloseEpoch, remoteInvoke } from '../device-link/index.js';
+import { readHostMainLogTail, readPluginRuntimeDiagnostics, type HostDiagnosticsCoreDeps } from '../diagnostics/hostDiagnosticsCore.js';
+import { readSessionCollabAccessMode } from '../discussion/discussionIpc.js';
+import { getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { mekaReviewActions, mekaReviewActionSessionId, SHARED_MEKA_REVIEW_PROXY_OP, type MekaReviewAction } from '../mcp-apps/sharedMekaReview.js';
+import { mekaReviewActions, mekaReviewActionSessionId, SHARED_MEKA_REVIEW_PROXY_OP, type MekaReviewAction, type MekaReviewProxyAction } from '../mcp-apps/sharedMekaReview.js';
 import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { collectCandidateWorkspaces, readCandidateP4FileDiff, scanCandidateChanges } from '../cindy-brain/mekaP4HostRoute.js';
-import { mekaReviewP4ErrorCode } from '../cindy-brain/mekaP4Slot.js';
-import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
+import { mekaReviewP4ErrorCode, type MekaReviewPluginSnapshot } from '../cindy-brain/mekaP4Slot.js';
+import { P4CliDiagnostic, readP4ClientEnvironment } from '../meka-p4-host/p4CliDiscovery.js';
+import { trustedExecutable } from '../meka-p4-host/p4AtomicRunner.js';
 import { regenerateTitleMaterial } from '../localDb/latestMessageText.js';
 import { getMekaProjectById } from '../localDb/ipc/mekaProjects.js';
 import { requestAuxiliaryText } from '../maker-host/auxiliary-title-one-shot.js';
@@ -33,6 +42,8 @@ import {
   readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson, type MekaPsbModelAccessDeps,
 } from './mekaPsbModelAccess.js';
 import { createMekaReviewSubmitService, runMekaReviewRequest, type MekaReviewSubmitServiceDeps } from './mekaReviewSubmitService.js';
+import { createMekaReviewDiagnosticsService } from './mekaReviewDiagnosticsService.js';
+import { recordMekaReviewEvent, redactMekaReviewDiagnosticText } from './mekaReviewEventRing.js';
 
 const id = z.string().min(1).max(200).regex(/^[^\s\p{Cc}]+$/u);
 const key = z.string().min(1).max(512).regex(/^[^\p{Cc}]+$/u);
@@ -55,6 +66,10 @@ const analyze = z.strictObject({ requestId, sessionId: id, jira: z.object({
   description: z.string().max(65_536).nullish(),
 }), candidates: z.array(z.object(repository)).max(256) });
 const cancel = z.strictObject({ requestId: id });
+const diagnostics = z.strictObject({ sessionId: id.nullish(), runId: z.string().max(128).regex(/^[A-Za-z0-9_:-]+$/u).nullish(), jiraKey: z.string().max(80)
+  .regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/iu).nullish(), includeLogs: z.boolean().optional(), requestId });
+const saveDiagnostics = z.strictObject({ format: z.enum(['markdown', 'json']), content: z.string().min(1).max(1_000_000),
+  suggestedFileName: z.string().max(160).optional() });
 const batch = z.strictObject({
   originSessionId: id, jiraKey: key, jiraTitle: z.string().max(1000).optional(), submitSummary: z.string().max(1000).optional(), requestId,
   reviewers: z.array(z.email().max(254)).max(20).optional(), autoMerge: z.boolean().optional(),
@@ -131,8 +146,8 @@ function rethrowReviewError(error: unknown, fromDeviceLink = false): never {
   throwReviewError('MEKA_REVIEW_INTERNAL');
 }
 
-export function createReviewService(sharedCurrent?: () => boolean, assertCanSubmit?: () => Promise<void>) {
-  const psb: MekaPsbModelAccessDeps = {
+function reviewPsbAccess(): MekaPsbModelAccessDeps {
+  return {
     getAuthState, getPsbOrigin: () => resolvePsbEndpoint().origin, isOwnerTransitioning: isAppSessionBoundaryPending,
     tokens: {
       getToken: input => getConnectionTokenProvider().getToken(input),
@@ -140,6 +155,10 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
     },
     fetch: (input, init) => globalThis.fetch(input, init),
   };
+}
+
+export function createReviewService(sharedCurrent?: () => boolean, assertCanSubmit?: () => Promise<void>) {
+  const psb = reviewPsbAccess();
   const scopeKey = () => {
     if (sharedCurrent && !sharedCurrent()) return null;
     const scope = readMekaPsbModelScope(psb);
@@ -188,7 +207,7 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
   const host = (ctx: Parameters<MekaReviewSubmitServiceDeps['readOrigin']>[1]) => createMekaReviewWorkspaceHost(() => {
     try { ctx.beforeDispatch(); return true; } catch { return false; }
   });
-  return createMekaReviewSubmitService({
+  const service = createMekaReviewSubmitService({
     scopeKey, request,
     async checkAvailability(sessionId, ctx) {
       const current = () => {
@@ -285,9 +304,148 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
     }),
     notifySubmitted: ctx => notifyMekaWorkspaceReviewSubmitted(() => { ctx.beforeDispatch(); return true; }),
   }, { shared: sharedCurrent !== undefined });
+  service.diagnose = input => collectMekaReviewDiagnostics(input ?? {}, sharedCurrent ?? (() => true), { shared: sharedCurrent !== undefined });
+  return service;
 }
 
 type ReviewService = ReturnType<typeof createReviewService>;
+
+const hostDiagnostics: HostDiagnosticsCoreDeps = {
+  runtime: 'desktop', getAppVersion: () => app.getVersion(), getLogDir, getCurrentMainLogPath,
+  getMainLogHealth: () => getLogStreamHealth().main,
+  listInstalledGhosts: () => getGhostManager().list(),
+  getNodeDiagnostics: () => getGhostNodeRuntimeBroker().getDiagnosticsSnapshot(),
+  getRuntimeStates: () => getGhostRuntimeStates(),
+};
+
+export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsRequest, authorized: () => boolean, options: {
+  shared?: boolean; pluginSnapshot?: MekaReviewPluginSnapshot; signal?: AbortSignal;
+} = {}) {
+  const owner = getCurrentDbClientSnapshot();
+  const account = getActiveAppSession();
+  const request = options.shared ? { sessionId: input.sessionId } : input;
+  const access = () => request.sessionId && owner ? readSessionCollabAccessMode(ownerScopedUserDataPath(), request.sessionId) : undefined;
+  const current = () => authorized() && !isAppSessionBoundaryPending() && getCurrentDbClientSnapshot() === owner &&
+    getActiveAppSession().generation === account.generation && getActiveAppSession().dataOwnerId === account.dataOwnerId &&
+    (!options.shared || access() === 'free');
+  const assertCurrent = () => { if (!current()) throwReviewError('MEKA_REVIEW_UNAVAILABLE'); };
+  assertCurrent();
+  const review = createReviewService(options.shared ? current : undefined);
+  const host = createMekaReviewWorkspaceHost(current, owner);
+  const psb = reviewPsbAccess();
+  const psbScope = readMekaPsbModelScope(psb);
+  const endpoint = resolvePsbEndpoint();
+  try {
+    const engine = createMekaReviewDiagnosticsService({
+      hostDiagnostics: options.shared ? undefined : hostDiagnostics,
+      async environment(_, signal) {
+        const start = performance.now();
+        const auth = getAuthState();
+        const [health, token] = await Promise.allSettled([
+          (async () => {
+            const response = await fetch(endpoint.origin + '/api/health', { credentials: 'omit', redirect: 'manual', signal, cache: 'no-store' });
+            try {
+              const version = response.ok ? mekaObject(await mekaReadJson(response, 4096))?.version : undefined;
+              return { reachable: response.ok, statusCode: response.status, version };
+            } finally { mekaCancelResponse(response); }
+          })(),
+          'key' in psbScope ? readMekaPsbModelToken(psb, psbScope) : undefined,
+        ]);
+        assertCurrent();
+        return { appVersion: app.getVersion(), platform: process.platform, runtime: 'desktop', loggedIn: auth.isAuthenticated,
+          email: auth.user?.email, authorized: options.shared ? true : undefined, collabAccessMode: access(),
+          oidcReady: token.status === 'fulfilled' && token.value?.ok === true,
+          psb: { host: endpoint.host, env: endpoint.testHost ? 'test' : 'production', latencyMs: Math.round(performance.now() - start),
+            ...(health.status === 'fulfilled' ? health.value : { reachable: false }) } };
+      },
+      async sessionAndRepos(_, signal) {
+        const sessionId = request.sessionId;
+        if (!sessionId) return { eligible: false, reasonCode: 'NO_SESSION' };
+        const [origin, availability] = await Promise.all([host.readOrigin(sessionId), review.availability({ sessionId })]);
+        signal.throwIfAborted();
+        assertCurrent();
+        const session = { sessionId, eligible: !!origin, canStartReview: availability.available, collabAccessMode: access() };
+        if (!origin) return { session, candidates: [] };
+        const requestId = randomUUID();
+        const cancel = () => { void review.cancel({ requestId }); };
+        signal.addEventListener('abort', cancel, { once: true });
+        try {
+          const result = await review.listCandidates({ sessionId, jiraKey: request.jiraKey ?? undefined, refreshRemoteVcs: false, requestId });
+          return { session, candidates: result.candidates };
+        } catch (error) {
+          return { status: 'partial', data: { session, candidates: [] }, error: error instanceof Error ? error.message : undefined };
+        } finally { signal.removeEventListener('abort', cancel); }
+      },
+      p4Cli: options.shared ? undefined : async (_, signal) => {
+        try {
+          const profile = await host.cli();
+          if (!profile) return { found: false };
+          const session = request.sessionId ? await host.readOrigin(request.sessionId) : null;
+          const workspace = session?.remoteHostId ? null : session?.workingDir;
+          const executable = await trustedExecutable(profile, workspace ?? host.journalDirectory);
+          const settings = workspace ? await readP4ClientEnvironment(profile.env, workspace) : profile.env;
+          signal.throwIfAborted();
+          assertCurrent();
+          const version = await new Promise<string>((resolve, reject) => {
+            execFile(executable, ['-V'], { cwd: path.dirname(executable), env: profile.env, signal, windowsHide: true, maxBuffer: 8192 },
+              (error, output) => error ? reject(new Error('P4 version probe failed')) : resolve(output.match(/Rev\. [^\r\n]+/u)?.[0] ?? 'unknown'));
+          });
+          return { found: true, executable, version, configured: Boolean(settings.P4PORT && settings.P4CLIENT),
+            P4PORT: settings.P4PORT, P4CLIENT: settings.P4CLIENT, P4USER: settings.P4USER, P4IGNORE: settings.P4IGNORE };
+        } catch (error) {
+          if (error instanceof P4CliDiagnostic) return { status: 'partial', data: { found: error.code !== 'P4_CLI_NOT_FOUND', errorCode: error.code }, error: error.message };
+          throw error;
+        }
+      },
+      pluginRuntime: options.shared ? undefined : async (_, signal) => {
+        const snapshotSignal = AbortSignal.any([signal, AbortSignal.timeout(1_450)]);
+        const [runtime, snapshot] = await Promise.all([readPluginRuntimeDiagnostics(hostDiagnostics),
+          options.pluginSnapshot ?? requestMekaWorkspaceDiagnosticsSnapshot(current, snapshotSignal)]);
+        const plugins = runtime.plugins.filter(plugin => isMekaWorkspaceGhostId(plugin.id));
+        assertCurrent();
+        return { ...runtime, plugins, duplicateInstall: plugins.length > 1, installed: plugins.length > 0,
+          snapshot: snapshot ? { ...snapshot, ready: true, polling: snapshot.polling?.active, lastPollAt: snapshot.polling?.lastTickAt,
+            lastError: snapshot.polling?.lastError, consecutiveFailures: snapshot.polling?.consecutiveFailures,
+            events: snapshot.recentEvents?.map(event => ({ ...event, action: event.kind })),
+            ownedRuns: snapshot.activeRuns?.map(run => ({ ...run, journalStep: run.localJournalStage })),
+          } : { ready: false } };
+      },
+      async psbRuns(_, signal) {
+        if (!request.sessionId && !request.runId && !request.jiraKey) return null;
+        if (!('key' in psbScope)) return { authenticated: false };
+        const token = await readMekaPsbModelToken(psb, psbScope);
+        if (!token.ok || !mekaToken(token.token)) return { authenticated: false };
+        const credential = token.token;
+        async function read(route: string) {
+          signal.throwIfAborted();
+          assertCurrent();
+          const url = new URL(route, endpoint.origin);
+          const response = await requestMekaBearerJson(psb.fetch, url, 'GET', credential, signal);
+          try {
+            if (mekaBearerHttpFailure(response, url)) throw new Error('PSB review diagnostics HTTP ' + response.status);
+            return mekaObject(mekaObject(await mekaReadJson(response, 512 * 1024))?.data);
+          } finally { mekaCancelResponse(response); }
+        }
+        const detail = async (runId: string) => {
+          const data = await read('/api/auto-review/runs/' + encodeURIComponent(runId));
+          const run = mekaObject(data?.run);
+          return run ? { ...run, auditEvents: Array.isArray(data?.history) ? data.history.slice(-10) : [] } : null;
+        };
+        if (request.runId) return { reachable: true, authenticated: true, runs: [await detail(request.runId)].filter(Boolean) };
+        const query = new URLSearchParams({ limit: '3' });
+        if (request.sessionId) query.set('sessionId', request.sessionId);
+        if (request.jiraKey) query.set('jiraKey', request.jiraKey);
+        const data = await read('/api/auto-review/runs?' + query);
+        const runs = Array.isArray(data?.items) ? data.items.slice(0, 3) : [];
+        return { reachable: true, authenticated: true, runs: options.shared ? runs : await Promise.all(runs.map(async run =>
+          typeof run?.id === 'string' ? await detail(run.id).catch(() => run) : run)) };
+      },
+    });
+    const report = await engine.collect(request, { scope: options.shared ? 'shared_guest' : 'local', signal: options.signal });
+    assertCurrent();
+    return report;
+  } finally { review.dispose(); }
+}
 const operation = <T>(schema: z.ZodType<T>, invoke: (service: ReviewService, input: T) => Promise<unknown>) => ({
   parse(raw: unknown): T {
     const parsed = schema.safeParse(raw);
@@ -305,11 +463,64 @@ const operations = {
   'analyze-scope': operation(analyze, (service, input) => service.analyzeScope(input)),
   cancel: operation(cancel, (service, input) => service.cancel(input)),
   'submit-batch': operation(batch, (service, input) => service.submitBatch(input)),
-} satisfies Record<MekaReviewAction, { call(service: ReviewService, raw: unknown): Promise<unknown> }>;
+  diagnose: operation(diagnostics, async (service, input) => {
+    if (!service.diagnose) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
+    return service.diagnose(input);
+  }),
+} satisfies Record<MekaReviewProxyAction, { call(service: ReviewService, raw: unknown): Promise<unknown> }>;
 
-export async function invokeMekaReviewService(service: ReviewService, action: MekaReviewAction, input: unknown) {
-  try { return await operations[action].call(service, input); }
-  catch (error) { rethrowReviewError(error); }
+async function observeReviewCall<T>(source: 'ipc' | 'shared-proxy', action: string, sessionId: unknown, call: () => Promise<T>) {
+  const start = performance.now();
+  const record = (ok: boolean, errorCode?: string, message?: string, timedOut = false) => recordMekaReviewEvent({
+    ts: new Date().toISOString(), source, action, durationMs: Math.round(performance.now() - start), ok, errorCode, message, timedOut,
+    sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+  });
+  try {
+    const result = await call();
+    const status = mekaObject(result);
+    const timedOut = status?.timedOut === true;
+    const errorCode = typeof status?.errorCode === 'string' ? status.errorCode : undefined;
+    record(status?.ok !== false && status?.available !== false && !timedOut, errorCode, undefined, timedOut);
+    return result;
+  } catch (error) {
+    const row = mekaObject(error);
+    const code = reviewErrorCode(row?.code);
+    record(false, code ?? 'MEKA_REVIEW_INTERNAL', code && typeof row?.message === 'string' ? row.message : undefined,
+      code === 'MEKA_REVIEW_TIMEOUT' || row?.name === 'TimeoutError');
+    throw error;
+  }
+}
+
+async function guestDiagnostics(deviceId: string) {
+  const start = performance.now();
+  const peer = getPeerControlState(deviceId);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const logTail = await Promise.race([
+      readHostMainLogTail(hostDiagnostics, { scope: 'device-link:ipc-diagnostics', lines: 18 }).catch(() => null),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 1_500); }),
+    ]);
+    const diagnosticLines = logTail?.ok ? logTail.entries.map(entry => redactMekaReviewDiagnosticText(entry.msg, undefined, 256)) : [];
+    return { durationMs: Math.round(performance.now() - start), data: {
+      appVersion: app.getVersion(), platform: process.platform, deviceLinkStatus: getDeviceLinkStatus(),
+      online: peer.online, available: peer.available, disabled: peer.disabled, diagnosticLines,
+    } };
+  } finally { clearTimeout(timer); }
+}
+
+function addGuestDiagnostics(local: Awaited<ReturnType<typeof guestDiagnostics>>, report: MekaReviewDiagnosticsReport, errorCode?: MekaReviewErrorCode) {
+  const guestLocal = { ...local, status: errorCode ? 'partial' as const : 'ok' as const,
+    data: { ...local.data, connected: !errorCode, errorCode } };
+  const result = { ...report, timedOut: report.timedOut || errorCode === 'MEKA_REVIEW_TIMEOUT', sections: { ...report.sections, guestLocal } };
+  return { ...result, markdown: renderMekaReviewDiagnosticsMarkdown(result) };
+}
+
+export async function invokeMekaReviewService(service: ReviewService, action: MekaReviewProxyAction, input: unknown) {
+  const sessionId = mekaReviewActionSessionId(action, mekaObject(input) ?? {});
+  return observeReviewCall('shared-proxy', action, sessionId, async () => {
+    try { return await operations[action].call(service, input); }
+    catch (error) { rethrowReviewError(error); }
+  });
 }
 
 export function registerMekaReviewSubmitIpc(): void {
@@ -326,7 +537,7 @@ export function registerMekaReviewSubmitIpc(): void {
     }
     return instance;
   }
-  async function proxy(event: IpcMainInvokeEvent, deviceId: string, action: MekaReviewAction, input: Record<string, unknown>) {
+  async function proxy(event: IpcMainInvokeEvent, deviceId: string, action: MekaReviewProxyAction, input: Record<string, unknown>) {
     if (parseSharedTaskPeer(deviceId)?.role !== 'host' || !getAppCapabilities().canUseDeviceLink)
       throwReviewError('MEKA_REVIEW_INVALID_INPUT');
     const owner = getCurrentDbClientSnapshot();
@@ -335,7 +546,7 @@ export function registerMekaReviewSubmitIpc(): void {
       if (!owner || getCurrentDbClientSnapshot() !== owner || event.sender.isDestroyed() || getRemoteLinkCloseEpoch(deviceId) !== epoch)
         throwReviewError('MEKA_REVIEW_UNAVAILABLE');
     };
-    const send = async (remoteAction: MekaReviewAction, sessionId: string, args: Record<string, unknown>, signal: AbortSignal) => {
+    const send = async (remoteAction: MekaReviewProxyAction, sessionId: string, args: Record<string, unknown>, signal: AbortSignal) => {
       const assertDispatch = () => { signal.throwIfAborted(); assertCurrent(); };
       assertDispatch();
       const result = await remoteInvoke(deviceId, MCP_APPS_INVOKE, [sessionId, { op: SHARED_MEKA_REVIEW_PROXY_OP, action: remoteAction, input: args }],
@@ -355,6 +566,33 @@ export function registerMekaReviewSubmitIpc(): void {
     }
     const sessionId = mekaReviewActionSessionId(action, input);
     if (typeof sessionId !== 'string') throwReviewError('MEKA_REVIEW_INVALID_INPUT', '共享提审需要指定任务。');
+    if (action === 'diagnose') {
+      assertCurrent();
+      const signal = AbortSignal.timeout(14_000);
+      const local = guestDiagnostics(deviceId);
+      const collect = async () => {
+        const report = await send('diagnose', sessionId, { sessionId }, signal) as MekaReviewDiagnosticsReport;
+        if (report?.schemaVersion !== 1 || report.scope !== 'shared_guest') throwReviewError('MEKA_REVIEW_UNAVAILABLE');
+        return report;
+      };
+      let errorCode: MekaReviewErrorCode | undefined;
+      const report = await observeReviewCall('shared-proxy', 'diagnose', sessionId, async () => {
+        let onAbort!: () => void;
+        const aborted = new Promise<never>((_, reject) => {
+          onAbort = () => reject(signal.reason);
+          signal.addEventListener('abort', onAbort, { once: true });
+        });
+        try { return await Promise.race([collect(), aborted]); }
+        finally { signal.removeEventListener('abort', onAbort); }
+      }).catch(async error => {
+        assertCurrent();
+        errorCode = signal.aborted ? 'MEKA_REVIEW_TIMEOUT' : reviewErrorCode(mekaObject(error)?.code) ?? 'MEKA_REVIEW_UNAVAILABLE';
+        return createMekaReviewDiagnosticsService({}).collect({}, { scope: 'shared_guest' });
+      });
+      const result = addGuestDiagnostics(await local, report, errorCode);
+      assertCurrent();
+      return result;
+    }
     const controller = new AbortController();
     if (key) {
       if (!requests) { requests = new Map(); pending.set(event.sender, requests); }
@@ -383,22 +621,52 @@ export function registerMekaReviewSubmitIpc(): void {
     }
   }
 
-  for (const action of mekaReviewActions) {
+  for (const action of [...mekaReviewActions, 'diagnose'] as const) {
     ipcMain.handle('meka-review-submit:' + action, async (event, raw: unknown) => {
       assertTrustedAppRendererEvent(event);
-      const value = raw === undefined && action === 'list-reviewers' ? {} : raw;
+      const value = raw === undefined && (action === 'list-reviewers' || action === 'diagnose') ? {} : raw;
       if (!value || typeof value !== 'object' || Array.isArray(value)) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
       const { deviceId, ...body } = value as Record<string, unknown>;
       if (deviceId != null && (typeof deviceId !== 'string' || deviceId.length > 512))
         throwReviewError('MEKA_REVIEW_INVALID_INPUT');
       const input = operations[action].parse(body);
-      try {
-        return typeof deviceId === 'string' ? await proxy(event, deviceId, action, input)
-          : await invokeMekaReviewService(service(event), action, input);
-      } catch (error) {
-        if (action === 'availability') return { available: false };
-        rethrowReviewError(error);
-      }
+      return observeReviewCall('ipc', action, mekaReviewActionSessionId(action, input), async () => {
+        try {
+          if (typeof deviceId === 'string') {
+            if (action === 'diagnose') return await proxy(event, deviceId, action, input);
+            return await observeReviewCall('shared-proxy', action, mekaReviewActionSessionId(action, input),
+              () => proxy(event, deviceId, action, input));
+          }
+          if (action === 'diagnose') return await collectMekaReviewDiagnostics(input, () => !event.sender.isDestroyed());
+          return await operations[action].call(service(event), input);
+        } catch (error) {
+          if (action === 'availability') return { available: false };
+          rethrowReviewError(error);
+        }
+      });
     });
   }
+  ipcMain.handle('meka-review-submit:save-diagnostics', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const parsed = saveDiagnostics.safeParse(raw);
+    if (!parsed.success || Buffer.byteLength(parsed.data.content) > 1_000_000) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
+    return observeReviewCall('ipc', 'save-diagnostics', undefined, async () => {
+      const { format, content, suggestedFileName } = parsed.data;
+      const extension = format === 'markdown' ? 'md' : 'json';
+      const safeName = suggestedFileName && /^[\p{L}\p{N}_ -]+(?:\.(?:md|json))?$/iu.test(suggestedFileName)
+        ? suggestedFileName.replace(/\.(?:md|json)$/iu, '') : 'meka-review-diagnostics';
+      const options = { defaultPath: safeName + '.' + extension, filters: [{ name: format === 'markdown' ? 'Markdown' : 'JSON', extensions: [extension] }] };
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      const account = getActiveAppSession();
+      try {
+        const picked = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
+        if (picked.canceled || !picked.filePath) return { saved: false, cancelled: true };
+        assertTrustedAppRendererEvent(event);
+        if (isAppSessionBoundaryPending() || account.generation !== getActiveAppSession().generation || !path.isAbsolute(picked.filePath) ||
+            path.extname(picked.filePath).toLowerCase() !== '.' + extension) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
+        await writeFile(picked.filePath, content, 'utf8');
+        return { saved: true };
+      } catch (error) { rethrowReviewError(error); }
+    });
+  });
 }

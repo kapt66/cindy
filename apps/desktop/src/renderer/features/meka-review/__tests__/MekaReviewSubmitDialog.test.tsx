@@ -82,6 +82,8 @@ function setupBridge() {
     cancel: vi.fn<MekaReviewSubmitBridge['cancel']>(async () => ({ cancelled: true })),
     submitBatch: vi.fn<MekaReviewSubmitBridge['submitBatch']>(async () => submitted),
     onOpenRequested: vi.fn<MekaReviewSubmitBridge['onOpenRequested']>(() => vi.fn()),
+    diagnose: vi.fn<NonNullable<MekaReviewSubmitBridge['diagnose']>>(() => new Promise(() => undefined)),
+    onDiagnosticsRequested: vi.fn<NonNullable<MekaReviewSubmitBridge['onDiagnosticsRequested']>>(() => vi.fn()),
   } satisfies MekaReviewSubmitBridge;
 }
 
@@ -522,6 +524,40 @@ describe('MekaReviewSubmitDialog', () => {
     expect(bridge.listCandidates).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'session-2', requestId: expect.any(String) }));
     expect(screen.getAllByRole('dialog', { name: '提审' })).toHaveLength(1);
     const stop = bridge.onOpenRequested.mock.results.at(-1)?.value;
+    unmount();
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it('opens diagnostics while repository scanning and closes only the top dialog on Escape', async () => {
+    bridge.listCandidates.mockImplementationOnce(() => new Promise(() => undefined));
+    render(<MekaReviewSubmitDialogHost />);
+    const user = userEvent.setup();
+    act(() => openMekaReviewDialog({ sessionId: 'session-1', deviceId: 'device-1' }));
+    const trigger = await screen.findByRole<HTMLButtonElement>('button', { name: '诊断' });
+    expect(screen.getByText('正在扫描关联仓库…')).toBeTruthy();
+    expect(trigger.disabled).toBe(false);
+    await user.click(trigger);
+    expect(screen.getByRole('dialog', { name: '提审诊断' }).classList.contains('z-modal-nested')).toBe(true);
+    expect(bridge.diagnose).toHaveBeenCalledExactlyOnceWith({ sessionId: 'session-1', deviceId: 'device-1', requestId: expect.any(String) });
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: '提审诊断' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: '提审' })).toBeTruthy();
+    expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ deviceId: 'device-1', requestId: bridge.diagnose.mock.calls[0][0]?.requestId });
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: '提审' })).toBeNull();
+  });
+
+  it('opens one standalone diagnostics dialog for repeated board events', async () => {
+    const { unmount } = render(<MekaReviewSubmitDialogHost />);
+    const handler = bridge.onDiagnosticsRequested.mock.lastCall![0];
+    act(() => handler({ sessionId: 'board-1', source: 'plugin_panel' }));
+    await waitFor(() => expect(bridge.diagnose).toHaveBeenCalledOnce());
+    act(() => handler({ sessionId: 'board-1', source: 'plugin_panel' }));
+    expect(screen.getAllByRole('dialog', { name: '提审诊断' })).toHaveLength(1);
+    expect(screen.queryByRole('dialog', { name: '提审' })).toBeNull();
+    expect(bridge.diagnose).toHaveBeenCalledExactlyOnceWith({ sessionId: 'board-1', deviceId: undefined, requestId: expect.any(String) });
+    const stop = bridge.onDiagnosticsRequested.mock.results.at(-1)?.value;
     unmount();
     expect(stop).toHaveBeenCalledOnce();
   });

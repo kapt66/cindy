@@ -2,6 +2,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
 import type { MekaReviewChangedFile } from '../../shared/meka-review-submit.js';
+import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
 import type { MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
 import {
@@ -45,6 +46,9 @@ export interface MekaP4SlotDeps {
   collectCandidateWorkspaces?(sessionId: string): Promise<MekaP4CandidateWorkspaces | null>;
   scanCandidateChanges?(sessionId: string, directories: string[]): Promise<MekaP4CandidateChanges | null>;
   openReviewDialog?(sessionId?: string): Promise<boolean>;
+  diagnoseReview?(input: MekaReviewDiagnosticsRequest, pluginSnapshot?: MekaReviewPluginSnapshot): Promise<MekaReviewAgentDiagnostics | null>;
+  openReviewDiagnostics?(sessionId?: string): Promise<boolean>;
+  acceptDiagnosticsSnapshot?(requestId: string, snapshot: MekaReviewPluginSnapshot): boolean;
   execP4?: ExecP4;
   cli?: P4CliProfile;
 }
@@ -98,6 +102,26 @@ const paths = z.array(file).min(1).max(4096);
 const cl = z.number().int().positive();
 const reopenChangelists = z.array(cl).max(4096);
 const sessionId = z.string().min(1).max(200).refine(value => !/[\s\p{Cc}]/u.test(value));
+const diagnosticText = z.string().max(512).nullish();
+const pluginSnapshot = z.object({
+  collectedAt: diagnosticText, pluginVersion: diagnosticText, endpoint: diagnosticText,
+  polling: z.object({ active: z.boolean().optional(), lastTickAt: diagnosticText, lastError: diagnosticText,
+    consecutiveFailures: z.number().int().nonnegative().optional(),
+  }).optional(),
+  ownedRunsCount: z.number().int().nonnegative().optional(),
+  activeRuns: z.array(z.object({ runId: diagnosticText, jiraKey: diagnosticText, repoKey: diagnosticText,
+    pipelineStage: diagnosticText, riskLevel: diagnosticText, autoMerge: z.boolean().optional(), pauseReason: diagnosticText,
+    activeLeaseOwner: diagnosticText, localJournalStage: diagnosticText,
+  })).max(256).optional(),
+  recentEvents: z.array(z.object({ ts: diagnosticText, kind: diagnosticText, ok: z.boolean(), message: diagnosticText,
+    runId: diagnosticText, jiraKey: diagnosticText, stage: diagnosticText,
+  })).max(60).optional(),
+});
+export type MekaReviewPluginSnapshot = z.infer<typeof pluginSnapshot>;
+type MekaReviewAgentDiagnostics = Pick<MekaReviewDiagnosticsReport, 'schemaVersion' | 'scope' | 'timedOut' | 'bottlenecks' | 'markdown'> & {
+  sections: Partial<Record<keyof MekaReviewDiagnosticsReport['sections'], { status: string; durationMs: number }>>;
+};
+
 const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('focused_session') }),
   z.strictObject({ action: z.literal('review_origin_capability'), sessionId, callId }),
@@ -105,6 +129,11 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('session_binding'), sessionId, callId }),
   z.strictObject({ action: z.literal('collect_candidate_workspaces'), sessionId }),
   z.strictObject({ action: z.literal('open_review_dialog'), sessionId: sessionId.optional() }),
+  z.strictObject({ action: z.literal('diagnose_review'), sessionId: sessionId.optional(),
+    runId: z.string().max(128).regex(/^[A-Za-z0-9_:-]+$/u).optional(),
+    jiraKey: z.string().max(80).regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/iu).optional(), includeLogs: z.boolean().optional(), pluginSnapshot: pluginSnapshot.optional() }),
+  z.strictObject({ action: z.literal('open_review_diagnostics'), sessionId: sessionId.optional() }),
+  z.strictObject({ action: z.literal('diagnostics_snapshot_reply'), requestId: z.uuid(), pluginSnapshot }),
   z.strictObject({ action: z.literal('scan_candidate_changes'), sessionId,
     directories: z.array(z.string().min(1).max(4096).refine(value => !/\p{Cc}/u.test(value))).max(16) }),
   z.strictObject({ ...envelope, action: z.literal('inspect_workspace'), paths: paths.optional(), includeDiff: z.boolean().optional() }),
@@ -119,7 +148,8 @@ const requestSchema = z.discriminatedUnion('action', [
 ]);
 export type MekaP4HostRequest = z.infer<typeof requestSchema>;
 type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, {
-  action: 'session_binding' | 'focused_session' | 'review_origin_capability' | 'review_run_binding' | 'collect_candidate_workspaces' | 'scan_candidate_changes' | 'open_review_dialog';
+  action: 'session_binding' | 'focused_session' | 'review_origin_capability' | 'review_run_binding' | 'collect_candidate_workspaces' | 'scan_candidate_changes' | 'open_review_dialog' |
+    'diagnose_review' | 'open_review_diagnostics' | 'diagnostics_snapshot_reply';
 }>;
 const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED', message: string) => ({ ok: false as const, code, message });
 
@@ -184,6 +214,24 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
   if (!parsed.success) return failure('INVALID_REQUEST', 'Invalid P4 host request');
   const request = parsed.data;
   const cancelled = () => failure('CANCELLED', 'Workspace authorization expired');
+  if (request.action === 'diagnose_review' || request.action === 'open_review_diagnostics' || request.action === 'diagnostics_snapshot_reply') {
+    try {
+      if (request.action === 'diagnose_review' && deps.diagnoseReview) {
+        const { action: _action, pluginSnapshot, ...input } = request;
+        const result = await deps.diagnoseReview(input, pluginSnapshot);
+        if (result) return { ok: true as const, result };
+      }
+      if (request.action === 'open_review_diagnostics' && await deps.openReviewDiagnostics?.(request.sessionId)) {
+        return { ok: true as const, result: { opened: true as const } };
+      }
+      if (request.action === 'diagnostics_snapshot_reply' && deps.acceptDiagnosticsSnapshot?.(request.requestId, request.pluginSnapshot)) {
+        return { ok: true as const, result: { accepted: true as const } };
+      }
+      return failure('PERMISSION_DENIED', 'Review diagnostics request is outside the authorized scope');
+    } catch {
+      return failure('P4_FAILED', 'Unable to collect review diagnostics');
+    }
+  }
   if (request.action === 'open_review_dialog') {
     if (!deps.openReviewDialog) return failure('PERMISSION_DENIED', 'Plugin is not authorized to open the review dialog');
     try {

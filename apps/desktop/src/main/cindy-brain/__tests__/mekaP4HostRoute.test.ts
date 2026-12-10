@@ -35,6 +35,36 @@ function fixture(overrides: Partial<MekaP4HostRouteDeps> = {}) {
   const bridge = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'verified-instance' }), send }).api;
   return { bridge, send, execP4, runs, session, deps };
 }
+describe('Meka workspace diagnostics routing', () => {
+  it('uses the focused task and forwards a projected plugin snapshot to the host collector', async () => {
+    const result = { schemaVersion: 1 as const, scope: 'local' as const, timedOut: false, bottlenecks: [], sections: {}, markdown: 'diagnostics' };
+    const diagnoseReview = vi.fn(async () => result);
+    const h = fixture({ diagnoseReview });
+    const request = { kind: 'meka-p4', action: 'diagnose_review', runId: 'run-1', includeLogs: true,
+      pluginSnapshot: { polling: { active: true, lastTickAt: '2026-12-10T00:00:00Z' }, leaseToken: 'private' } };
+    expect(await h.bridge.request(request)).toEqual({ ok: true, result });
+    expect(diagnoseReview).toHaveBeenCalledExactlyOnceWith({ sessionId: 'focused', runId: 'run-1', includeLogs: true },
+      { polling: { active: true, lastTickAt: '2026-12-10T00:00:00Z' } });
+    expect(await h.bridge.request({ ...request, sessionId: 'other-session' })).toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(diagnoseReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the diagnostics dialog and acknowledges only a pending plugin snapshot reply', async () => {
+    const requestId = '37c963f8-450b-4264-8e4a-82493f0de2fc';
+    const openReviewDiagnostics = vi.fn(() => true);
+    const acceptDiagnosticsSnapshot = vi.fn((id: string) => id === requestId);
+    const h = fixture({ openReviewDiagnostics, acceptDiagnosticsSnapshot });
+    expect(await h.bridge.request({ kind: 'meka-p4', action: 'open_review_diagnostics' })).toEqual({ ok: true, result: { opened: true } });
+    expect(openReviewDiagnostics).toHaveBeenCalledExactlyOnceWith('focused');
+    const response = { kind: 'meka-p4', action: 'diagnostics_snapshot_reply', requestId, pluginSnapshot: { pluginVersion: '1.2' } };
+    expect(await h.bridge.request(response)).toEqual({ ok: true, result: { accepted: true } });
+    expect(await h.bridge.request({ ...response, requestId: 'cf269eeb-43ba-4a42-8c68-10af5f0767dd' })).toMatchObject({ code: 'PERMISSION_DENIED' });
+    h.deps.approvedPlugin = () => ({ id: 'meka-p4', revision: 'receipt-1' });
+    expect(await h.bridge.request(response)).toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(acceptDiagnosticsSnapshot).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('Meka workspace candidate discovery and scan', () => {
   const collect = (sessionId: string) => ({ kind: 'meka-p4', action: 'collect_candidate_workspaces', sessionId });
   const scan = (sessionId: string, directories: string[]) => ({ kind: 'meka-p4', action: 'scan_candidate_changes', sessionId, directories });

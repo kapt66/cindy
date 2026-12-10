@@ -1,0 +1,392 @@
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import {
+  renderMekaReviewDiagnosticsMarkdown,
+  type MekaReviewDiagnosticBottleneck,
+  type MekaReviewDiagnosticEventEntry,
+  type MekaReviewDiagnosticsReport,
+  type MekaReviewDiagnosticsRequest,
+  type MekaReviewDiagnosticSection,
+} from '../../shared/meka-review-diagnostics.js';
+import { MAIN_LOG_RECORD_HEAD_RE } from '../../shared/mainLogRecordFormat.js';
+import { readPluginRuntimeDiagnostics, type HostDiagnosticsCoreDeps } from '../diagnostics/hostDiagnosticsCore.js';
+import { MAX_BYTES_PER_FILE } from '../log-upload/limits.js';
+import { startsWithFormatSentinel, validateMainLogPrefix, type RandomAccessFile } from '../log-upload/mainLogReader.js';
+import { listMekaReviewEvents, redactMekaReviewDiagnosticText } from './mekaReviewEventRing.js';
+
+type Snapshot = Record<string, unknown>;
+type Sections = MekaReviewDiagnosticsReport['sections'];
+type Scope = MekaReviewDiagnosticsReport['scope'];
+type Collector<T = unknown> = (request: MekaReviewDiagnosticsRequest, signal: AbortSignal) => T | Promise<T>;
+
+export interface MekaReviewDiagnosticsDeps {
+  environment?: Collector;
+  sessionAndRepos?: Collector;
+  p4Cli?: Collector;
+  recentEvents?: Collector;
+  hostLogs?: Collector;
+  pluginRuntime?: Collector;
+  psbRuns?: Collector;
+  guestLocal?: Collector;
+  hostDiagnostics?: HostDiagnosticsCoreDeps;
+  homeDir?: string;
+}
+
+export interface MekaReviewDiagnosticsOptions { scope?: Scope; signal?: AbortSignal }
+
+export const MEKA_REVIEW_DIAGNOSTICS_TIMEOUT_MS = 15_000;
+const sectionTimeouts = {
+  environment: 3000, sessionAndRepos: 4000, p4Cli: 3000, recentEvents: 1000,
+  hostLogs: 2000, pluginRuntime: 1500, psbRuns: 3500, guestLocal: 2000,
+} satisfies Record<keyof Sections, number>;
+
+function object(value: unknown): Snapshot {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Snapshot : {};
+}
+
+function rows(value: unknown, limit: number): Snapshot[] {
+  return Array.isArray(value) ? value.slice(0, limit).map(object) : [];
+}
+
+function failureText(value: unknown, homeDir?: string) {
+  const text = value instanceof Error ? value.message : typeof value === 'string' ? value : '';
+  return safeText(text, homeDir) || '诊断采集失败';
+}
+
+function safeText(value: unknown, homeDir?: string, limit = 320): string | undefined {
+  if (typeof value !== 'string') return;
+  const result = redactMekaReviewDiagnosticText(value, homeDir, limit);
+  return result || undefined;
+}
+
+// Only diagnostic scalars and the explicitly projected collections below enter the report.
+function fields(value: unknown, keys: readonly string[], homeDir?: string): Snapshot {
+  const input = object(value);
+  return Object.fromEntries(keys.flatMap(key => {
+    const property = input[key];
+    const safe = typeof property === 'string' ? safeText(property, homeDir) : property;
+    return typeof safe === 'string' || typeof safe === 'boolean' || safe === null ||
+      (typeof safe === 'number' && Number.isFinite(safe)) ? [[key, safe]] : [];
+  }));
+}
+
+const sessionFields = ['eligible', 'canStartReview', 'active', 'shared', 'collabAccessMode', 'accessMode', 'authorized', 'sessionId'] as const;
+const repoFields = ['targetType', 'repoKind', 'sourceKind', 'vcsState', 'changeCount', 'changedFileCount', 'fileCount', 'conflictCount',
+  'lockedCount', 'lockCount', 'shelvedCount', 'numberedCount', 'defaultCount', 'unopenedCount', 'hasChanges', 'detachedHead', 'truncated'] as const;
+const runFields = ['id', 'runId', 'jiraKey', 'pipelineStage', 'riskLevel', 'autoMerge', 'manualApprovalReason', 'paused', 'revision', 'status', 'updatedAt'] as const;
+const logScopes = new Set(['brain', 'cindy-brain', 'device-link', 'device-link:ipc-diagnostics',
+  'device-link:execution-diagnostics', 'meka-p4', 'meka-review-submit', 'meka-workspace', 'ghosts:meka-workspace', 'psb-remote', 'psb-tunnel']);
+
+async function collectHostLogs(deps: HostDiagnosticsCoreDeps, signal: AbortSignal) {
+  const logDir = deps.getLogDir();
+  if (!logDir) return null;
+  const files = await fsp.readdir(logDir, { withFileTypes: true });
+  const name = files.filter(file => file.isFile() && /^main-\d{4}-\d{2}-\d{2}\.log$/u.test(file.name))
+    .map(file => file.name).sort().at(-1);
+  if (!name) return null;
+  signal.throwIfAborted();
+  const target = path.join(logDir, name);
+  const entry = await fsp.lstat(target);
+  if (!entry.isFile() || entry.nlink !== 1) return null;
+  const handle = await fsp.open(target, 'r');
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== entry.dev || stat.ino !== entry.ino) return null;
+    if (stat.size > MAX_BYTES_PER_FILE) return { status: 'partial', data: { lines: [], truncated: true }, error: '宿主日志超出读取上限' };
+    const file: RandomAccessFile = {
+      size: async () => stat.size,
+      read: async (offset, length) => {
+        signal.throwIfAborted();
+        const bytes = Buffer.alloc(length);
+        const { bytesRead } = await handle.read(bytes, 0, length, offset);
+        return bytes.subarray(0, bytesRead);
+      },
+    };
+    if (!await startsWithFormatSentinel(file)) return null;
+    const start = Math.max(0, stat.size - 512 * 1024);
+    const tail = await file.read(start, stat.size - start);
+    const newline = tail.indexOf(10);
+    if (tail.length !== stat.size - start || (start > 0 &&
+      (newline < 0 || !await validateMainLogPrefix(file, start + newline + 1)))) return null;
+    const lines: string[] = [];
+    const records = tail.subarray(start ? newline + 1 : 0).toString('utf8').split('\n');
+    let truncated = start > 0;
+    for (const [index, record] of records.entries()) {
+      const head = MAIN_LOG_RECORD_HEAD_RE.exec(record);
+      if (!head) {
+        if (record.startsWith(' ') || (!record && index === records.length - 1)) continue;
+        truncated = true;
+        break;
+      }
+      const [, ts, level, scope] = head;
+      if (!logScopes.has(scope)) continue;
+      // Main-log bodies can contain user content. Use fixed labels derived from the first line.
+      const message = record.slice(head[0].length);
+      const outcome = /\b(?:timed out|timeout)\b/iu.test(message) ? 'timeout'
+        : /\b(?:unauthorized|unauthenticated)\b/iu.test(message) ? 'auth-required'
+          : /\b(?:failed|failure|error)\b/iu.test(message) ? 'failed' : '';
+      lines.push([ts, level.trim(), scope, outcome].filter(Boolean).join(' '));
+    }
+    return { lines: lines.slice(-80), truncated: truncated || lines.length > 80 };
+  } finally {
+    await handle.close();
+  }
+}
+
+function projectLogs(value: unknown, homeDir?: string) {
+  const input = object(value);
+  const lines = Array.isArray(input.lines) ? input.lines : [];
+  const safe: string[] = [];
+  let bytes = 0;
+  for (const line of lines.slice(-80).reverse()) {
+    const clean = safeText(line, homeDir, 768);
+    if (!clean) continue;
+    const size = Buffer.byteLength(clean) + 1;
+    if (bytes + size > 16_000) break;
+    safe.push(clean);
+    bytes += size;
+  }
+  return { lines: safe.reverse(), truncated: input.truncated === true || safe.length < lines.length };
+}
+
+function projectSession(value: unknown, sessionId: string | null | undefined, guest: boolean, homeDir?: string) {
+  const input = object(value);
+  const session = Object.keys(object(input.session)).length ? object(input.session) : input;
+  if (guest && (!sessionId || (session.sessionId != null && session.sessionId !== sessionId))) return {};
+  const repos = rows(input.candidates ?? input.repos ?? input.repositories, 48).filter(repo =>
+    !guest || repo.sessionId === sessionId ||
+    (Array.isArray(repo.sourceSessionIds) && repo.sourceSessionIds.includes(sessionId)));
+  return { ...fields(session, sessionFields, homeDir), ...fields(session, guest ? ['reasonCode'] : ['reasonCode', 'reason'], homeDir),
+    ...(guest ? { sessionId } : {}), candidates: repos.map(repo => {
+      const files = rows(repo.changedFiles, 400);
+      return {
+        ...fields(repo, guest ? repoFields : ['displayName', ...repoFields], homeDir),
+        ...fields(repo, guest ? ['errorCode'] : ['repoKey', 'branch', 'canonicalDir', 'scanError', 'errorCode'], homeDir),
+        ...(guest && repo.scanError ? { scanError: '仓库扫描失败' } : {}),
+        ...(Array.isArray(repo.changedFiles) ? { changedFileCount: repo.changedFiles.length,
+          conflictCount: files.filter(file => file.conflict === true).length,
+          lockedCount: files.filter(file => typeof file.lockedBy === 'string' && file.lockedBy.length > 0).length,
+          shelvedCount: files.filter(file => file.shelved === true).length,
+          numberedCount: files.filter(file => typeof file.changelist === 'number' || /^\d+$/u.test(String(file.changelist))).length,
+          defaultCount: files.filter(file => file.changelist === 'default').length,
+          unopenedCount: files.filter(file => file.changelist === null).length } : {}),
+        ...(repo.existingActiveRun ? { existingActiveRun: fields(repo.existingActiveRun, runFields, homeDir) } : {}),
+        ...(!guest && Array.isArray(repo.scanWarnings) ? { scanWarnings: repo.scanWarnings.slice(0, 8).map(item => safeText(item, homeDir)).filter(Boolean) } : {}),
+      };
+    }) };
+}
+
+function projectRuns(value: unknown, sessionId: string | null | undefined, guest: boolean, homeDir?: string) {
+  const input = object(value);
+  return { ...fields(input, guest ? ['reachable', 'authenticated', 'errorCode', 'statusCode'] : ['reachable', 'authenticated', 'errorCode', 'statusCode', 'error'], homeDir),
+    runs: rows(input.runs ?? input.items ?? value, 100).filter(run => !guest || !!sessionId &&
+      (run.originSessionId ?? run.sessionId) === sessionId).slice(0, 3).map(run => ({
+      ...fields(run, [...runFields, ...(guest ? [] : ['sessionId', 'originSessionId', 'pauseReason'])], homeDir),
+      ...(run.pauseReason && (guest || typeof run.pauseReason !== 'string') ? { paused: true } : {}),
+      ...(run.activeLease ? { activeLease: fields(run.activeLease, ['kind', 'status', 'expiresAt'], homeDir) } : {}),
+      ...(run.cloudReviewRecovery ? { cloudReviewRecovery: fields(run.cloudReviewRecovery, ['status', 'updatedAt', 'attempts'], homeDir) } : {}),
+      ...(!guest && Array.isArray(run.auditEvents) ? { auditEvents: rows(run.auditEvents, 10).map(event =>
+        fields(event, ['ts', 'createdAt', 'type', 'action', 'status', 'pipelineStage', 'errorCode'], homeDir)) } : {}),
+    })) };
+}
+
+function projectPlugin(value: unknown, guest: boolean, homeDir?: string) {
+  const input = object(value);
+  const snapshot = object(input.snapshot ?? input.pluginSnapshot ?? value);
+  const polling = object(snapshot.polling);
+  const plugins = rows(input.plugins ?? input.instances, 10);
+  const installed = typeof input.installed === 'boolean' ? input.installed
+    : Array.isArray(input.plugins ?? input.instances) ? plugins.length > 0 : undefined;
+  return {
+    ...fields(input, ['ready', 'installed', 'enabled', 'approved', 'brokerDestroyed', 'duplicateInstall', 'marketInstalled', 'devInstalled'], homeDir),
+    ...(installed !== undefined ? { installed } : {}),
+    plugins: plugins.map(plugin => ({
+      ...fields(plugin, ['id', 'instanceId', 'version', 'enabled', 'approved', 'hasNode', 'approvalState', 'pageState', 'source'], homeDir),
+      runtime: fields(plugin.runtime, ['harnessProcessCount', 'harnessSpawnBlocked', 'stopped', 'liveProcessCount'], homeDir),
+    })),
+    ...(!guest ? { snapshot: {
+      ...fields(snapshot, ['collectedAt', 'pluginVersion', 'endpoint', 'ownedRunsCount', 'ready', 'polling', 'pollInFlight', 'lastPollAt', 'lastPollStartedAt', 'lastPollFinishedAt', 'lastPollOkAt',
+        'consecutiveFailures', 'lastError', 'heartbeatAt'], homeDir),
+      ...fields(polling, ['active', 'lastTickAt', 'consecutiveFailures', 'lastError'], homeDir),
+      events: rows(snapshot.events ?? snapshot.recentEvents, 60).map(event => fields(event,
+        ['ts', 'source', 'kind', 'action', 'ok', 'durationMs', 'timedOut', 'errorCode', 'message', 'runId', 'jiraKey', 'stage'], homeDir)),
+      ownedRuns: rows(snapshot.ownedRuns ?? snapshot.activeRuns ?? snapshot.runs, 10).map(run => fields(run,
+        [...runFields, 'repoKey', 'pauseReason', 'journalStep', 'localJournalStage', 'activeLeaseOwner'], homeDir)),
+    } } : {}),
+  };
+}
+
+function projectEnvironment(value: unknown, guest: boolean, homeDir?: string) {
+  const input = object(value);
+  const psb = object(input.psb ?? input.psbHealth ?? input.health);
+  return {
+    ...fields(input, ['appVersion', 'version', 'platform', 'os', 'runtime', 'collabAccessMode', 'accessMode', 'authorized', 'loggedIn', 'signedIn', 'oidcReady', 'psbReachable', 'psbStatus'], homeDir),
+    psb: fields(psb, [...(guest ? [] : ['host']), 'env', 'environment', 'ok', 'reachable', 'authenticated', 'status', 'statusCode', 'version', 'latencyMs', 'errorCode'], homeDir),
+    ...(!guest ? fields(input, ['email', 'accountEmail', 'psbHost', 'psbEnvironment'], homeDir) : {}),
+  };
+}
+
+function projectEvents(value: unknown, sessionId: string | null | undefined, guest: boolean, homeDir?: string): NonNullable<Sections['recentEvents']['data']> {
+  if (guest && !sessionId) return [];
+  return rows(value, 100).flatMap(event => {
+    if (guest && event.sessionId !== sessionId) return [];
+    const { ts, source, action, ok, durationMs, timedOut, errorCode } = event;
+    if ((source !== 'ipc' && source !== 'meka-p4' && source !== 'shared-proxy' && source !== 'plugin') ||
+      typeof ts !== 'string' || typeof action !== 'string' || !/^[a-z0-9_./:-]{1,128}$/iu.test(action) || typeof ok !== 'boolean') return [];
+    const timestamp = Date.parse(ts);
+    if (!Number.isFinite(timestamp)) return [];
+    const item: MekaReviewDiagnosticEventEntry = { ts: new Date(timestamp).toISOString(), source, action, ok };
+    if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) item.durationMs = durationMs;
+    if (typeof timedOut === 'boolean') item.timedOut = timedOut;
+    if (typeof errorCode === 'string' && /^[a-z0-9_.:-]{1,96}$/iu.test(errorCode)) item.errorCode = errorCode;
+    if (typeof event.sessionId === 'string' && /^[a-z0-9_.:-]{1,128}$/iu.test(event.sessionId)) item.sessionId = event.sessionId;
+    if (!guest) item.message = safeText(event.message, homeDir);
+    return [item];
+  });
+}
+
+export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsReport, 'sections' | 'scope'>): MekaReviewDiagnosticBottleneck[] {
+  const sections = 'sections' in input ? input.sections : input;
+  const guest = 'scope' in input && input.scope === 'shared_guest';
+  const findings: MekaReviewDiagnosticBottleneck[] = [];
+  const add = (severity: MekaReviewDiagnosticBottleneck['severity'], code: string, title: string, evidence: string, suggestion: string) => {
+    findings.push({ severity, code, title, evidence, suggestion });
+  };
+  const env = object(sections.environment.data);
+  const health = object(env.psb);
+  const session = object(sections.sessionAndRepos.data);
+  const runs = object(sections.psbRuns.data);
+  const p4 = object(sections.p4Cli.data);
+  const plugin = object(sections.pluginRuntime.data);
+  const candidates = rows(session.candidates, 48);
+  const instances = rows(plugin.plugins, 10);
+  const activeRuns = rows(runs.runs, 3);
+  const psbAuthFailed = env.loggedIn === false || env.signedIn === false || env.oidcReady === false || health.authenticated === false ||
+    runs.authenticated === false || [health.statusCode, health.status, env.psbStatus, runs.statusCode].includes(401);
+  if (psbAuthFailed) add('critical', 'PSB_AUTH_REQUIRED', 'PSB 登录或授权未就绪', '登录状态或 PSB 响应显示当前授权不可用。', '重新登录 Cindy 并检查企业连接授权后重试。');
+  else if (env.psbReachable === false || health.reachable === false || health.ok === false || runs.reachable === false ||
+    ['error', 'timeout'].includes(sections.environment.status)) {
+    add('critical', 'PSB_UNREACHABLE', 'PSB 连接异常', '健康探测失败或超时。', '确认网络与当前 PSB 端点可用后重试。');
+  }
+  const mode = env.collabAccessMode ?? env.accessMode ?? session.collabAccessMode ?? session.accessMode;
+  if ((guest || session.shared === true) && ((typeof mode === 'string' && mode !== 'free') || env.authorized === false || session.authorized === false)) {
+    add('critical', 'SHARED_REVIEW_NOT_FREE', '共享会话缺少提审权限', '会话权限检查未通过或当前为只读共享。', '请房主确认访客权限并将该会话切换到自由模式。');
+  } else if (session.eligible === false || session.canStartReview === false) {
+    add('critical', 'SESSION_NOT_ELIGIBLE', '当前会话无法提审', '会话资格检查未通过。', '检查会话状态、项目绑定及工作区归属。');
+  }
+  if (plugin.duplicateInstall === true || (plugin.devInstalled === true && plugin.marketInstalled === true) ||
+    (instances.some(row => String(row.instanceId ?? row.id).startsWith('meka-dev-') || row.source === 'dev') &&
+      instances.some(row => (row.instanceId ?? row.id) === 'meka-workspace' || row.source === 'market'))) {
+    add('warning', 'PLUGIN_DUPLICATE_INSTALL', '开发版和市场版同时安装', '宿主发现两个来源的 Meka 工作区插件。', '确认当前任务使用的插件实例并检查启用状态。');
+  } else if (plugin.ready === false || plugin.enabled === false || plugin.approved === false || plugin.installed === false ||
+    plugin.brokerDestroyed === true || (instances.length > 0 && instances.every(row => row.enabled === false ||
+      (typeof row.approvalState === 'string' && row.approvalState !== 'approved'))) || ['timeout', 'error'].includes(sections.pluginRuntime.status)) {
+    add('warning', 'PLUGIN_NOT_READY', 'Meka 工作区插件未就绪', '插件启用、批准或运行态探测未通过。', '检查插件是否已启用和批准，并刷新工作区。');
+  }
+  const needsP4 = candidates.some(repo => repo.repoKind === 'p4' || repo.targetType === 'local_p4');
+  if (p4.found === false || p4.installed === false || p4.errorCode === 'P4_CLI_NOT_FOUND') {
+    add(needsP4 ? 'critical' : 'warning', 'P4_CLI_NOT_FOUND', '未找到 Perforce CLI', 'P4 CLI 探测未找到可用的安装。', '检查受信任的 P4 安装路径与启动环境。');
+  } else if (p4.configValid === false || p4.configured === false || p4.ok === false ||
+    ['P4_CLIENT_UNCONFIGURED', 'P4_NOT_IN_CLIENT_VIEW', 'P4_AUTH_REQUIRED', 'P4_CONNECT_FAILED', 'P4_TIMEOUT'].includes(String(p4.errorCode)) ||
+    ['error', 'timeout'].includes(sections.p4Cli.status)) {
+    add(needsP4 ? 'critical' : 'warning', 'P4_CONFIGURATION_INVALID', 'Perforce 配置或连接异常', 'P4 健康探测未通过。', '检查工作区的客户端绑定、服务器地址和登录状态。');
+  }
+  const failed = candidates.filter(repo => repo.scanError || repo.vcsState === 'error' || repo.vcsState === 'offline').length;
+  if (failed || (session.eligible === true && ['error', 'partial'].includes(sections.sessionAndRepos.status))) {
+    add('critical', 'REPO_SCAN_FAILED', '仓库扫描失败', failed ? String(failed) + ' 个候选仓库报告错误或离线。' : '候选仓库快照未能完整采集。',
+      '检查对应工作区是否在线、映射是否正确，并刷新候选仓库。');
+  }
+  const scanning = candidates.filter(repo => repo.vcsState === 'scanning').length;
+  if (scanning) add('warning', 'REPO_SCANNING', '候选仓库仍在扫描', String(scanning) + ' 个候选仓库处于扫描中。', '刷新扫描状态，确认工作区和版本控制服务有响应。');
+  const blocked = candidates.filter(repo => Number(repo.conflictCount ?? 0) > 0 || Number(repo.lockedCount ?? repo.lockCount ?? 0) > 0).length;
+  if (blocked) add('critical', 'REPO_FILES_BLOCKED', '仓库中存在冲突或被锁定文件', String(blocked) + ' 个候选仓库含冲突或锁。', '解决文件冲突，或联系锁持有人后重新扫描。');
+  const ipcTimeouts = sections.recentEvents.data?.filter(event => event.timedOut || /TIMED?_?OUT|TIMEOUT/iu.test(event.errorCode ?? '')).length ?? 0;
+  if (ipcTimeouts) add('warning', 'IPC_TIMEOUT', '近期提审调用超时', String(ipcTimeouts) + ' 条调用事件报告超时。', '检查主进程、共享连接与仓库扫描状态后重试。');
+  if (activeRuns.some(run => run.paused === true || run.pauseReason || run.status === 'paused' || /^paused(?:_|$)/u.test(String(run.pipelineStage)))) {
+    add('warning', 'RUN_PAUSED', '提审单已暂停', 'PSB 返回当前提审单处于暂停状态。', '查看提审单的暂停原因，处理后恢复流程。');
+  }
+  if (activeRuns.some(run => run.riskLevel === 'low' && (run.autoMerge === false || run.manualApprovalReason === 'auto_merge_disabled') &&
+    run.pipelineStage === 'waiting_human_approval')) {
+    add('info', 'RUN_AWAITING_MANUAL_REVIEW', '低风险提审单等待人工终审', '该单未启用自动合并。', '由有权限的评审人在提审单完成终审。');
+  }
+  if (!findings.length) {
+    const incomplete = Object.values(sections).some(section => section && ['error', 'timeout', 'partial', 'unavailable'].includes(section.status));
+    add('info', incomplete ? 'DIAGNOSTICS_PARTIAL' : 'NO_KNOWN_BOTTLENECK', '暂未定位到明确卡点',
+      incomplete ? '部分诊断信息不可用。' : '可用的诊断项中未发现已知异常。', '如问题仍可复现，可在相关操作后重新采集。');
+  }
+  const rank = { critical: 0, warning: 1, info: 2 };
+  return findings.sort((a, b) => rank[a.severity] - rank[b.severity]).slice(0, 5);
+}
+
+function collectSection<T>(name: keyof Sections, collector: Collector | undefined, project: (value: unknown) => T,
+  request: MekaReviewDiagnosticsRequest, signal: AbortSignal, guest: boolean, homeDir?: string): Promise<MekaReviewDiagnosticSection<T>> {
+  if (!collector) return Promise.resolve({ status: 'unavailable', durationMs: 0, data: null });
+  const started = Date.now();
+  const controller = new AbortController();
+  const localSignal = AbortSignal.any([signal, controller.signal]);
+  return new Promise(resolve => {
+    const finish = (section: Omit<MekaReviewDiagnosticSection<T>, 'durationMs'>) => {
+      clearTimeout(timer);
+      localSignal.removeEventListener('abort', onAbort);
+      resolve({ ...section, durationMs: Math.max(0, Date.now() - started) });
+    };
+    const onAbort = () => finish({ status: 'timeout', data: null, error: '诊断采集超时或已取消' });
+    const timer = setTimeout(() => controller.abort(), sectionTimeouts[name]);
+    localSignal.addEventListener('abort', onAbort, { once: true });
+    if (localSignal.aborted) { onAbort(); return; }
+    void Promise.resolve().then(() => collector(request, localSignal)).then(value => {
+      if (localSignal.aborted) return;
+      const envelope = object(value);
+      const status = envelope.status;
+      if (Object.hasOwn(envelope, 'data') && ['ok', 'partial', 'error', 'timeout', 'skipped', 'unavailable'].includes(String(status))) {
+        const error = envelope.error == null ? undefined : guest ? '诊断采集未完成' : failureText(envelope.error, homeDir);
+        finish({ status: status as MekaReviewDiagnosticSection<T>['status'], data: envelope.data == null ? null : project(envelope.data), ...(error ? { error } : {}) });
+      } else finish(value == null ? { status: 'unavailable', data: null } : { status: 'ok', data: project(value) });
+    }).catch(error => {
+      if (!localSignal.aborted) finish({ status: 'error', data: null, error: guest ? '诊断采集失败' : failureText(error, homeDir) });
+    });
+  });
+}
+
+export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnosticsRequest, deps: MekaReviewDiagnosticsDeps,
+  { scope = 'local', signal }: MekaReviewDiagnosticsOptions = {}): Promise<MekaReviewDiagnosticsReport> {
+  const started = Date.now();
+  const overallTimeout = AbortSignal.timeout(MEKA_REVIEW_DIAGNOSTICS_TIMEOUT_MS);
+  const overallSignal = signal ? AbortSignal.any([overallTimeout, signal]) : overallTimeout;
+  const guest = scope === 'shared_guest';
+  const homeDir = deps.homeDir ?? deps.hostDiagnostics?.homeDir;
+  const host = deps.hostDiagnostics;
+  const collect = <T>(name: keyof Sections, collector: Collector | undefined, project: (value: unknown) => T) =>
+    collectSection(name, collector, project, request, overallSignal, guest, homeDir);
+  const skipped = { status: 'skipped' as const, durationMs: 0, data: null };
+  const [environment, sessionAndRepos, p4Cli, recentEvents, hostLogs, pluginRuntime, psbRuns, guestLocal] = await Promise.allSettled([
+    collect('environment', deps.environment, value => projectEnvironment(value, guest, homeDir)),
+    collect('sessionAndRepos', deps.sessionAndRepos, value => projectSession(value, request.sessionId, guest, homeDir)),
+    collect('p4Cli', deps.p4Cli, value => fields(value, [
+      'found', 'installed', 'configured', 'configValid', 'ok', 'errorCode',
+      ...(!guest ? ['executable', 'executablePath', 'source', 'version', 'P4PORT', 'P4CLIENT', 'P4USER', 'P4IGNORE', 'ignoreSource', 'error'] : []),
+    ], homeDir)),
+    collect('recentEvents', deps.recentEvents ?? (() => listMekaReviewEvents({ sessionId: request.sessionId })),
+      value => projectEvents(value, request.sessionId, guest, homeDir)),
+    guest || !request.includeLogs ? Promise.resolve(skipped) : collect('hostLogs', deps.hostLogs ?? (host &&
+      ((_, sectionSignal) => collectHostLogs(host, sectionSignal))),
+      value => projectLogs(value, homeDir)),
+    collect('pluginRuntime', deps.pluginRuntime ?? (host && (() => readPluginRuntimeDiagnostics(host, 'meka-workspace'))),
+      value => projectPlugin(value, guest, homeDir)),
+    collect('psbRuns', deps.psbRuns, value => projectRuns(value, request.sessionId, guest, homeDir)),
+    guest && deps.guestLocal ? collect('guestLocal', deps.guestLocal, value => fields(value, ['appVersion', 'platform', 'connected', 'deviceLinkConnected', 'errorCode'], homeDir)) : Promise.resolve(skipped),
+  ] as const);
+  const settled = <T>(result: PromiseSettledResult<MekaReviewDiagnosticSection<T>>): MekaReviewDiagnosticSection<T> => result.status === 'fulfilled'
+    ? result.value : { status: 'error', durationMs: 0, data: null, error: '诊断采集失败' };
+  const sections: Sections = { environment: settled(environment), sessionAndRepos: settled(sessionAndRepos), p4Cli: settled(p4Cli),
+    recentEvents: settled(recentEvents), hostLogs: settled(hostLogs), pluginRuntime: settled(pluginRuntime), psbRuns: settled(psbRuns),
+    ...(guest && deps.guestLocal ? { guestLocal: settled(guestLocal) } : {}) };
+  const report: MekaReviewDiagnosticsReport = { schemaVersion: 1, generatedAt: new Date().toISOString(), scope,
+    totalDurationMs: Math.max(0, Date.now() - started), timedOut: overallTimeout.aborted || Object.values(sections).some(section => section?.status === 'timeout'),
+    bottlenecks: inferBottlenecks({ sections, scope }), sections, markdown: '' };
+  return { ...report, markdown: renderMekaReviewDiagnosticsMarkdown(report) };
+}
+
+export function createMekaReviewDiagnosticsService(deps: MekaReviewDiagnosticsDeps) {
+  return { collect: (request: MekaReviewDiagnosticsRequest = {}, options?: MekaReviewDiagnosticsOptions) => collectMekaReviewDiagnostics(request, deps, options) };
+}

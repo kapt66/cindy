@@ -691,6 +691,9 @@ import { PluginLiveScreenViews } from '../remote-desktop-viewer/pluginViews.js';
 import { GhostScheduleSlot, isMainShellWindowUrl } from './scheduleSlot.js';
 import { GhostWorkspaceSlot, type WorkspaceSessionService } from './workspaceSlot.js';
 import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, isMekaNativeReviewOrigin, mekaReviewStartSession, readApprovedMekaP4Plugin, type MekaP4HostRouteDeps, type MekaP4Run } from './mekaP4HostRoute.js';
+import type { MekaReviewPluginSnapshot } from './mekaP4Slot.js';
+import { collectMekaReviewDiagnostics } from '../meka-psb/mekaReviewSubmitIpc.js';
+import { formatMekaReviewDiagnosticsForAgent } from '../../shared/meka-review-diagnostics.js';
 import { authorizeSharedReviewRegistration, readSharedReviewCall } from '../mcp-apps/pluginPageCall.js';
 import type { P4CliProfile } from '../meka-p4-host/index.js';
 import { getMekaProjectById, listMekaProjectsForRuntime } from '../localDb/ipc/mekaProjects.js';
@@ -3602,10 +3605,13 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     fetch: globalThis.fetch,
   };
   const scope = readMekaPsbModelScope(psb);
+  const action = mekaObject(payload)?.action;
+  const diagnostic = action === 'diagnose_review' || action === 'open_review_diagnostics' || action === 'diagnostics_snapshot_reply';
   const current = () => {
     if (!ownerCurrent()) return false;
     const latest = readMekaPsbModelScope(psb);
-    return 'key' in scope && 'key' in latest && latest.key === scope.key;
+    if ('key' in scope) return 'key' in latest && latest.key === scope.key;
+    return diagnostic && !('key' in latest);
   };
   async function readPsb(route: string, signal: AbortSignal) {
     if (!current() || !('key' in scope)) throw new Error('PSB account authorization unavailable');
@@ -3623,6 +3629,14 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     if (!current() || !('key' in latest) || latest.key !== scope.key) throw new Error('PSB account changed');
     return mekaObject(json?.data);
   }
+  const openDialog = (channel: string, sessionId: string | null) => {
+    const windows = mainShellWindows();
+    const target = windows.find(window => sessionId != null && ghostSessionFocusByWebContents.get(window.webContents.id) === sessionId)
+      ?? windows.find(window => window.isFocused()) ?? windows[0];
+    if (!target || !current()) return false;
+    target.webContents.send(channel, { sessionId, source: 'plugin_panel' });
+    return true;
+  };
   return dispatchMekaP4HostRequest({
     ...createMekaReviewWorkspaceHost(current, db), authorizedReviewSessionId, nativeReviewCapability,
     approvedPlugin: instance => current() ? readMekaP4InstalledApproval(instance) : null,
@@ -3630,14 +3644,25 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     reviewCallSession: (instance, callId, revision) =>
       dispatcherSingleton?.pendingCallSessionIdFor(instance, callId, revision) ?? null,
     focusedSession: () => ghostSessionFocusTracker.current(),
-    openReviewDialog: sessionId => {
-      const windows = mainShellWindows();
-      const target = windows.find(window => ghostSessionFocusByWebContents.get(window.webContents.id) === sessionId)
-        ?? windows.find(window => window.isFocused()) ?? windows[0];
-      if (!target || !current()) return false;
-      target.webContents.send('meka-review-submit:open-requested', { sessionId, source: 'plugin_panel' });
-      return true;
+    openReviewDialog: sessionId => openDialog('meka-review-submit:open-requested', sessionId),
+    openReviewDiagnostics: sessionId => openDialog('meka-review-submit:diagnostics-requested', sessionId),
+    diagnoseReview: async (input, snapshot) => {
+      const report = await collectMekaReviewDiagnostics(input, current, { pluginSnapshot: snapshot });
+      const markdown = formatMekaReviewDiagnosticsForAgent(report);
+      const sections = Object.fromEntries(Object.entries(report.sections).map(([name, section]) =>
+        [name, { status: section.status, durationMs: section.durationMs }]));
+      const result = { schemaVersion: report.schemaVersion, scope: report.scope, timedOut: report.timedOut,
+        bottlenecks: report.bottlenecks, sections, markdown };
+      if (Buffer.byteLength(JSON.stringify(result)) <= 48_000) return result;
+      const points = [...markdown];
+      const suffix = '\n\n（诊断内容已截断）';
+      let end = Math.min(points.length, 48_000 - Buffer.byteLength(JSON.stringify({ ...result, markdown: suffix })));
+      while (end > 0 && Buffer.byteLength(JSON.stringify({ ...result, markdown: points.slice(0, end).join('') + suffix })) > 48_000) {
+        end = Math.floor(end * 0.9);
+      }
+      return { ...result, markdown: points.slice(0, Math.max(0, end)).join('') + suffix };
     },
+    acceptDiagnosticsSnapshot: (requestId, snapshot) => pendingReviewSnapshots.get(requestId)?.(id, snapshot) === true,
     reviewAccountEmail: () => getAuthState().user?.email ?? null,
     runs: async ({ sessionId, runId }, signal) => {
       const data = await readPsb(runId ? '/runs/' + encodeURIComponent(runId) : '/runs?' + new URLSearchParams({ sessionId: sessionId! }), signal);
@@ -3645,6 +3670,41 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     },
     policy: (key, signal) => readPsb('/policies/' + encodeURIComponent(key), signal),
   }, id, payload);
+}
+
+const pendingReviewSnapshots = new Map<string, (instance: string, snapshot: MekaReviewPluginSnapshot) => boolean>();
+
+export function requestMekaWorkspaceDiagnosticsSnapshot(isCurrent: () => boolean, signal: AbortSignal) {
+  if (signal.aborted || pendingReviewSnapshots.size >= 32 || !isCurrent()) return Promise.resolve(null);
+  const requestId = randomUUID();
+  return new Promise<MekaReviewPluginSnapshot | null>(resolve => {
+    let selected: { instance: string; revision: string } | undefined;
+    const finish = (snapshot: MekaReviewPluginSnapshot | null) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      pendingReviewSnapshots.delete(requestId);
+      resolve(snapshot);
+    };
+    const abort = () => finish(null);
+    const timer = setTimeout(abort, 1_500);
+    pendingReviewSnapshots.set(requestId, (instance, snapshot) => {
+      if (signal.aborted || !isCurrent() || selected?.instance !== instance ||
+          readMekaP4InstalledApproval(instance)?.revision !== selected.revision) return false;
+      finish(snapshot);
+      return true;
+    });
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      for (const ghost of getGhostManager().list()) {
+        const instance = installedGhostStoragePart(ghost);
+        const approved = readMekaP4InstalledApproval(instance);
+        if (approved?.id !== 'meka-workspace' || !isGhostAvailableForActiveSession(instance)) continue;
+        selected = { instance, revision: approved.revision };
+        if (sendToGhostLogic(instance, { type: 'meka-review-diagnostics-snapshot', requestId })) return;
+      }
+    } catch { /* Collection can proceed while the installed plugin runtime is unavailable. */ }
+    finish(null);
+  });
 }
 
 export function createMekaReviewWorkspaceHost(isCurrent: () => boolean, db = getCurrentDbClientSnapshot()) {

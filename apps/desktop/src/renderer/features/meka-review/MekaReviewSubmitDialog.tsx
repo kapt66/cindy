@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { Sparkles, X } from 'lucide-react';
+import { Activity, Sparkles, X } from 'lucide-react';
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type JSX } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -38,6 +38,7 @@ export interface MekaReviewSubmitDialogProps {
   deviceId?: string | null;
   onClose: () => void;
   onSubmitted?: (result: MekaReviewSubmitBatchResponse) => void;
+  onOpenDiagnostics?: () => void;
 }
 
 type Picker = { type: 'jira' | 'reviewers' } | { type: 'files'; repoKey: string };
@@ -92,7 +93,7 @@ export function MekaReviewSubmitDialog(props: MekaReviewSubmitDialogProps): JSX.
   return <OpenMekaReviewSubmitDialog key={JSON.stringify([props.sessionId, props.deviceId ?? null])} {...props} />;
 }
 
-function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted }: MekaReviewSubmitDialogProps): JSX.Element {
+function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted, onOpenDiagnostics }: MekaReviewSubmitDialogProps): JSX.Element {
   const { t } = useTranslation();
   const api = window.electronAPI?.mekaReviewSubmit;
   const bridge = useMemo<MekaReviewSubmitBridge | undefined>(() => {
@@ -312,11 +313,18 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted 
           }}
           onPointerDownOutside={(event) => event.preventDefault()}
         >
-          <header className="shrink-0 border-b border-[var(--border-default)] px-5 py-4">
-            <Dialog.Title className="text-18 font-medium text-[var(--text-primary)]">{t('mekaReviewSubmit.title', '提审')}</Dialog.Title>
-            <Dialog.Description className="mt-1 text-12 text-[var(--text-secondary)]">
-              {t('mekaReviewSubmit.brandLabel', 'Meka 工作区')}
-            </Dialog.Description>
+          <header className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-default)] px-5 py-4">
+            <div>
+              <Dialog.Title className="text-18 font-medium text-[var(--text-primary)]">{t('mekaReviewSubmit.title', '提审')}</Dialog.Title>
+              <Dialog.Description className="mt-1 text-12 text-[var(--text-secondary)]">
+                {t('mekaReviewSubmit.brandLabel', 'Meka 工作区')}
+              </Dialog.Description>
+            </div>
+            {onOpenDiagnostics && (
+              <Button variant="secondary" size="sm" compact onClick={onOpenDiagnostics}>
+                <Activity size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagOpen', '诊断')}
+              </Button>
+            )}
           </header>
           <div className="min-h-0 divide-y divide-[var(--border-default)] overflow-y-auto px-5" aria-busy={submitting}>
             <div className={FORM_ROW}>

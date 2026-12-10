@@ -94,7 +94,7 @@ import type { PsbRemoteBridge } from '../renderer/features/remote-workspace/brid
 import type { MekaRemoteTaskBridge, MekaRemoteTaskEvent } from '../shared/meka-remote-tasks';
 import { MEKA_WORKSPACE_RELEASE_CHANNELS } from '../shared/meka-workspace-release';
 import { MEKA_WORKSPACE_REVIEW_CHANNELS, type MekaWorkspaceReviewReadBridge } from '../shared/meka-workspace-review';
-import type { MekaReviewOpenRequestedPayload, MekaReviewSubmitBridge } from '../shared/meka-review-submit';
+import type { MekaReviewDesktopSubmitBridge, MekaReviewDiagnosticsRequestedPayload, MekaReviewOpenRequestedPayload } from '../shared/meka-review-submit';
 import { MEKA_WORKSPACE_SERVER_START_CHANNEL, type MekaWorkspaceServerStartRequest, type MekaWorkspaceServerStartView } from '../shared/meka-workspace-server-start';
 import { MEKA_LOCAL_WORKSPACE_VCS_CANCEL_CHANNEL, MEKA_LOCAL_WORKSPACE_VCS_CHANNEL, type MekaLocalWorkspaceVcsResult } from '../shared/meka-local-workspace-vcs';
 import {
@@ -5133,12 +5133,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
     analyzeScope: (input) => ipcRenderer.invoke('meka-review-submit:analyze-scope', input),
     cancel: (input) => ipcRenderer.invoke('meka-review-submit:cancel', input),
     submitBatch: (input) => ipcRenderer.invoke('meka-review-submit:submit-batch', input),
+    diagnose: (input) => ipcRenderer.invoke('meka-review-submit:diagnose', input),
+    saveDiagnostics: (input) => ipcRenderer.invoke('meka-review-submit:save-diagnostics', input),
+    onDiagnosticsRequested: (callback) => {
+      const receive = (_event: Electron.IpcRendererEvent, payload: MekaReviewDiagnosticsRequestedPayload) => callback(payload);
+      ipcRenderer.on('meka-review-submit:diagnostics-requested', receive);
+      return () => { ipcRenderer.removeListener('meka-review-submit:diagnostics-requested', receive); };
+    },
     onOpenRequested: (callback) => {
       const receive = (_event: Electron.IpcRendererEvent, payload: MekaReviewOpenRequestedPayload) => callback(payload);
       ipcRenderer.on('meka-review-submit:open-requested', receive);
       return () => { ipcRenderer.removeListener('meka-review-submit:open-requested', receive); };
     },
-  } satisfies MekaReviewSubmitBridge,
+  } satisfies MekaReviewDesktopSubmitBridge,
   mekaWorkspaceServerStart: (input: MekaWorkspaceServerStartRequest): Promise<MekaWorkspaceServerStartView> =>
     ipcRenderer.invoke(MEKA_WORKSPACE_SERVER_START_CHANNEL, input),
   readMekaLocalWorkspaceVcs: (sessionId: string, readId: string): Promise<MekaLocalWorkspaceVcsResult> =>

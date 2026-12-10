@@ -1,0 +1,56 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { MekaReviewDiagnosticEventEntry } from '../../../shared/meka-review-diagnostics.js';
+
+async function freshRing() {
+  vi.resetModules();
+  return import('../mekaReviewEventRing.js');
+}
+
+const entry: MekaReviewDiagnosticEventEntry = {
+  ts: '2026-12-10T08:00:00.000Z', source: 'ipc', action: 'list-candidates', sessionId: 'session-a', ok: false,
+};
+
+describe('Meka review event ring', () => {
+  it('keeps the newest 100 entries and filters before applying the limit', async () => {
+    const { recordMekaReviewEvent, listMekaReviewEvents } = await freshRing();
+    for (let index = 0; index < 105; index++) {
+      recordMekaReviewEvent({ ...entry, action: 'request-' + index, sessionId: index % 2 ? 'session-a' : 'session-b' });
+    }
+    const events = listMekaReviewEvents();
+    expect(events).toHaveLength(100);
+    expect(events[0].action).toBe('request-104');
+    expect(events.at(-1)?.action).toBe('request-5');
+    const scoped = listMekaReviewEvents({ sessionId: 'session-a', limit: 1 });
+    expect(scoped.map(event => event.action)).toEqual(['request-103']);
+    scoped[0].action = 'mutated';
+    expect(listMekaReviewEvents({ sessionId: 'session-a', limit: 1 })[0].action).toBe('request-103');
+  });
+
+  it('evicts by UTF-8 bytes, including JSON escaping overhead', async () => {
+    const { recordMekaReviewEvent, listMekaReviewEvents } = await freshRing();
+    for (let index = 0; index < 100; index++) {
+      recordMekaReviewEvent({ ...entry, action: 'request-' + index, message: '诊断🛠"'.repeat(220) });
+    }
+    const events = listMekaReviewEvents();
+    expect(events.length).toBeLessThan(100);
+    expect(events[0].action).toBe('request-99');
+    expect(Buffer.byteLength(JSON.stringify(events))).toBeLessThanOrEqual(64_000);
+    expect(events.every(event => !/[\uD800-\uDBFF]$/u.test(event.message ?? ''))).toBe(true);
+  });
+
+  it('redacts credentials and content before recording a message', async () => {
+    const { recordMekaReviewEvent, listMekaReviewEvents } = await freshRing();
+    const values = [
+      'Bearer hidden-bearer', 'eyJhidden.jwt.secret', 'Cookie: hidden-cookie', 'P4PASSWD=hidden-pass',
+      'P4TICKETS=/home/hidden-user/hidden-tickets', '{\\"leaseToken\\":\\"hidden-lease\\"}',
+      '-----BEGIN OPENSSH PRIVATE KEY-----\nhidden-key\n-----END OPENSSH PRIVATE KEY-----',
+      'https://hidden-user:hidden-password@example.com/health', 'hidden-email@example.com',
+      'failed opening C:\\hidden-user\\Workspace\\game', 'messages: hidden-chat', 'diff --git hidden-patch',
+    ];
+    for (const message of values) recordMekaReviewEvent({ ...entry, message });
+    const result = JSON.stringify(listMekaReviewEvents());
+    expect(result).not.toContain('hidden-');
+    expect(result).toContain('example.com');
+    expect(result).toContain('<redacted:content>');
+  });
+});
