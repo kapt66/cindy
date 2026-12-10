@@ -255,6 +255,7 @@ vi.mock('react-router-dom', async (importOriginal) => ({
 vi.mock('@/components/new-chat/ModelSelector', () => ({
   ModelSelector: (props: {
     modelId: string;
+    openRequest?: number;
     onUnifiedSelect?: (selection: { engine: 'cc' | 'codex'; modelId: string; providerId: string; effort: string; fast: boolean; favoriteUid: null }) => void;
     effort?: string;
     currentProviderId?: string | null;
@@ -288,6 +289,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       data-remote-selected={props.remoteAgent ? String(props.remoteAgent.selectedDeviceId) : 'none'}
       data-remote-home={props.remoteAgent?.homeDeviceId ?? ''}
       data-agent-device={props.agentDevice?.deviceId ?? ''}
+      data-open-request={String(props.openRequest ?? 0)}
       // onProviderChange 是「供应商分段模式」的开关(面板内部 sourcesEnabled 判据),
       // fastMode/onFastModeChange 是行级配置列的 Fast 开关(替代外置 FastModeToggle)。
       data-sources-enabled={String(props.onProviderChange !== undefined)}
@@ -2140,6 +2142,69 @@ describe('CreateWorkerPopover', () => {
       expect(onCreate.mock.calls[0][0]).not.toHaveProperty('agentDeviceId');
     },
   );
+
+  it('returns an unavailable remembered remote plugin route to this computer before reopening the model picker', async () => {
+    const scope = JSON.stringify([null, 'local']);
+    writeWorkerCreationPrefs({
+      ...DEFAULT_WORKER_CREATION_PREFS,
+      lastAgent: 'codex',
+      codex: { model: 'fallback-local', effort: 'high', fast: false, providerId: null },
+      modelSelectionByHost: {
+        [scope]: {
+          agent: 'acp',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          model: 'gemini-4-neon',
+          agentDeviceId: 'agent-pc',
+        },
+      },
+    });
+    const persistedBeforeReselect = JSON.stringify(readWorkerCreationPrefs());
+    mocks.pluginEngines = [];
+    mocks.modelsByAgent.codex = [model('lead-local'), model('gpt-5.5')];
+    mocks.localProviders = [{
+      id: 'xd', name: 'XD', connected: true, agents: ['codex'],
+      models: { codex: [model('lead-local'), model('gpt-5.5')] },
+    }];
+    const onCreate = vi.fn();
+    render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        onClose={vi.fn()}
+        onCreate={onCreate}
+        leadModel={{ agent: 'codex', model: 'lead-local', effort: 'high', providerId: null }}
+      />,
+    );
+
+    expect(screen.getByRole('status').textContent).toContain('orca.createWorker.savedModelUnavailable');
+    expect(screen.getByTestId('model-selector').dataset.agentDevice).toBe('agent-pc');
+    expect(mocks.deviceProvidersFor).toBe('agent-pc');
+
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.reselectModel' }));
+
+    const selector = screen.getByTestId('model-selector');
+    expect(selector.dataset.agentDevice).toBe('');
+    expect(selector.dataset.openRequest).toBe('1');
+    expect(selector.textContent).toBe('lead-local');
+    expect(mocks.deviceProvidersFor).toBeUndefined();
+    expect(screen.getByRole('status').textContent).toContain('orca.createWorker.savedModelUnavailable');
+    const submit = screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    expect(JSON.stringify(readWorkerCreationPrefs())).toBe(persistedBeforeReselect);
+
+    fireEvent.click(screen.getByTestId('pick-codex-config'));
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({
+      agent: 'codex', model: 'gpt-5.5', providerId: 'xd',
+    })));
+    expect(onCreate.mock.calls[0]?.[0]).not.toHaveProperty('agentDeviceId');
+    expect(Object.values(readWorkerCreationPrefs().modelSelectionByHost ?? {})).toContainEqual(
+      expect.objectContaining({
+        agent: 'codex', agentDeviceId: null, model: 'gpt-5.5', providerId: 'xd',
+      }),
+    );
+  });
 
   it('mounts the standard panel with provider sections for local creation', async () => {
     render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()} />);

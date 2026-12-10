@@ -357,6 +357,7 @@ export function CreateWorkerPopover({
   const [agent, setAgent] = useState<'claude-code' | 'codex' | 'pi'>('codex');
   const [model, setModel] = useState(DEFAULT_WORKER_CREATION_PREFS.codex.model);
   const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState(0);
+  const [modelReselectionPending, setModelReselectionPending] = useState(false);
   const modelPickerRequestSequence = useRef(0);
   const [effort, setEffort] = useState<Effort>(DEFAULT_WORKER_CREATION_PREFS.codex.effort);
   const [fast, setFast] = useState(DEFAULT_WORKER_CREATION_PREFS.codex.fast);
@@ -671,6 +672,7 @@ export function CreateWorkerPopover({
             interactedRef.current = true;
             modelSelectionChosenRef.current = true;
             restoredModelSelectionRef.current = false;
+            setModelReselectionPending(false);
             setModelGroup(null);
             setModelGroupOrigin(null);
             setPluginEngineOrigin('picked');
@@ -705,6 +707,7 @@ export function CreateWorkerPopover({
           interactedRef.current = true;
           modelSelectionChosenRef.current = true;
           restoredModelSelectionRef.current = false;
+          setModelReselectionPending(false);
           setPluginEngine(null);
           setPluginEngineOrigin(null);
           setAgentDeviceId(null);
@@ -933,6 +936,7 @@ export function CreateWorkerPopover({
   const interactedRef = useRef(false);
 
   const applySavedModelRoute = useCallback((selection: WorkerSavedModelRoute) => {
+    setModelReselectionPending(false);
     modelSelectionChosenRef.current = true;
     restoredModelSelectionRef.current = true;
     appliedLeadModelKeyRef.current = null;
@@ -1107,6 +1111,7 @@ export function CreateWorkerPopover({
       restoreFormRef.current(stored, readWorkerRolePrefs(stored, getDataOwnerGeneration().dataOwnerId), true);
     }
     setMoreSettingsOpen(false);
+    setModelReselectionPending(false);
     setExecutionDeviceId(null);
     setRemoteDirMode('dialogue');
     setRemoteDir('');
@@ -1521,6 +1526,7 @@ export function CreateWorkerPopover({
       interactedRef.current = true;
       modelSelectionChosenRef.current = true;
       restoredModelSelectionRef.current = false;
+      setModelReselectionPending(false);
       setModel(nextModel);
       // flat 面板换模型(device-link 退化路径):effort 同样按路由来源档位表收敛,
       // 与收敛 effect / 提交同口径,不留显示与派发不一致的窗口。
@@ -1549,6 +1555,7 @@ export function CreateWorkerPopover({
       interactedRef.current = true;
       modelSelectionChosenRef.current = true;
       restoredModelSelectionRef.current = false;
+      setModelReselectionPending(false);
       const nextModel = modelId ?? model;
       const narrowed = resolveProviderForModel(providerId, nextModel);
       // 「钉/重选当前生效来源」与「切到恰好提供同一模型的另一来源」必须区分
@@ -1943,6 +1950,37 @@ export function CreateWorkerPopover({
       && (rememberedSourceUnavailable || !currentModel || agentLocationUnsendable)
     )
   );
+  const beginSavedModelReselection = useCallback(() => {
+    interactedRef.current = true;
+    if (selectedAgentDeviceId !== null) {
+      // A remembered route on another computer can no longer load its catalogue. Opening the
+      // same broken catalogue gives the user no way out, so this explicit action first returns
+      // the form to this computer. Persistence still changes only after a successful submit.
+      restoredModelSelectionRef.current = false;
+      modelSelectionChosenRef.current = false;
+      const currentLeadModel = leadModelRef.current;
+      if (currentLeadModel) {
+        applyLeadModelDefaultRef.current(currentLeadModel, null);
+        appliedLeadModelKeyRef.current = leadModelKeyRef.current;
+      } else {
+        const localAgent = prefs.lastAgent;
+        const localDefault = prefs[localAgent];
+        setPluginEngine(null);
+        setPluginEngineOrigin(null);
+        setModelGroup(null);
+        setModelGroupOrigin(null);
+        setAgentDeviceId(null);
+        setAgent(localAgent);
+        setModel(localDefault.model);
+        setEffort(localDefault.effort);
+        setFast(localDefault.fast);
+        setProviderSource(localDefault.providerId ?? null);
+      }
+      setModelReselectionPending(true);
+    }
+    setModelPickerOpenRequest(++modelPickerRequestSequence.current);
+  }, [prefs, selectedAgentDeviceId]);
+  const modelSelectionNeedsReselection = savedModelUnavailable || modelReselectionPending;
   const companionHasContext = Boolean(companionLaunchContext && companionLaunchContext.messageCount > 0);
   const companionGoalSatisfied =
     !companionLaunchContext
@@ -1971,6 +2009,7 @@ export function CreateWorkerPopover({
     submitProviderId === null;
   const canCreate =
     !resettingPermission &&
+    !modelReselectionPending &&
     (!selectedBotKey || !!selectedCompanion) &&
     (!localProjectEnabled || project.ready) &&
     !isSubmitting &&
@@ -2732,14 +2771,14 @@ export function CreateWorkerPopover({
               {deviceId && remoteProviders.unsupported && currentModelSupportsFast && (
                 <FastModeToggle enabled={!!fast} onToggle={() => setFast((v) => !v)} />
               )}
-              {savedModelUnavailable ? (
+              {modelSelectionNeedsReselection ? (
                 <CircleAlert size={14} className="shrink-0 text-[var(--error-fg)]" aria-hidden />
               ) : null}
               <ModelSelector
                 purpose="task-config"
                 openRequest={modelPickerOpenRequest}
                 onOpenRequestConsumed={(request) => setModelPickerOpenRequest((pending) => pending === request ? 0 : pending)}
-                ariaContext={savedModelUnavailable ? t('orca.createWorker.savedModelUnavailable') : undefined}
+                ariaContext={modelSelectionNeedsReselection ? t('orca.createWorker.savedModelUnavailable') : undefined}
                 fastModeConfigurable={['codex', 'pi']}
                 unifiedAgents={pickerAgents}
                 modelGroups={workerModelGroups}
@@ -2747,6 +2786,7 @@ export function CreateWorkerPopover({
                 onUnifiedSelect={deviceId && remoteProviders.unsupported ? undefined : (selection) => {
                   if (selection.agentDevice !== undefined && executionDeviceId && !agentLocationSelectable) return;
                   interactedRef.current = true;
+                  setModelReselectionPending(false);
                   setPluginEngine(null);
                   setPluginEngineOrigin(null);
                   setModelGroup(null);
@@ -2861,13 +2901,13 @@ export function CreateWorkerPopover({
               </Button>
             )}
           />
-        ) : savedModelUnavailable ? (
+        ) : modelSelectionNeedsReselection ? (
           <ErrorNotice
             className="-mt-2 mb-4"
             role="status"
             message={t('orca.createWorker.savedModelUnavailable')}
             actions={(
-              <Button type="button" size="sm" onClick={() => setModelPickerOpenRequest(++modelPickerRequestSequence.current)}>
+              <Button type="button" size="sm" onClick={beginSavedModelReselection}>
                 {t('orca.createWorker.reselectModel')}
               </Button>
             )}
