@@ -7,11 +7,6 @@ import { XdtHelperToolRegistry } from '../../../../../../packages/lizi-mcps/src/
 import { registerSessionShareTools } from '../../../../../../packages/lizi-mcps/src/xdt-helper/session_share.js';
 import { createSessionShareToolCallbacks, writeExportFileExclusive } from '../sessionShareTools.js';
 
-// Unit, capability list #10/#15 and plugin authoring §4: a native export must
-// stay in its caller's existing handoff storage. Existing package roundtrips
-// do not cover the Agent/plugin caller boundary or pending native UI results.
-// Minimum inputs: one local task and one instance-bound reference. No engines,
-// Electron, network or real account data are loaded.
 describe('native package Host tools', () => {
   let directory: string;
   let current = true;
@@ -19,8 +14,6 @@ describe('native package Host tools', () => {
     kind: 'plugin' as const, pluginId: 'installed', dataOwnerId: 'owner', ownerGeneration: 1,
   } };
   const ref = 'handoff:00000000-0000-4000-8000-000000000000';
-  // [MEKA] `SharePreview` 多了 `meka` 段（Meka 任务包的绑定预览，WL-17）。
-  // 非 Meka 包的形态 = present:false + reason:'none'，与 `NO_SHARE_MEKA_PREVIEW` 一致。
   const preview = { title: 'Task', agentKind: 'codex' as const, workspaceKind: 'dialogue' as const,
     originalWorkingDir: null, exportedAt: '', appVersion: '', fidelity: 'full' as const,
     messageCount: 1, mediaCount: 0, orcaWorkerCount: 0,
@@ -68,9 +61,6 @@ describe('native package Host tools', () => {
       .toMatchObject({ ok: true, status: 'imported', session_id: 'imported' });
     expect(f.ports.inspectShare).toHaveBeenCalledWith(path.join(directory, 'source.cshare'), Buffer.from('package'));
   });
-  // Unit regression for #9979: the public schema must reject caller-selected
-  // export paths; only a location chosen through the native dialog reaches the
-  // packer. Existing native roundtrips do not cover this MCP-to-Host boundary.
   it('rejects an Agent-provided export path and uses the native save dialog', async () => {
     const f = fixture(), context = { agentKind: 'codex', sessionId: 'caller', workingDir: directory };
     const registry = new XdtHelperToolRegistry();
@@ -148,11 +138,6 @@ describe('native package Host tools', () => {
     expect(f.ports.exportShare).not.toHaveBeenCalled();
     expect(f.ports.inspectShare).not.toHaveBeenCalled();
   });
-  // Unit, #11480: with an owner-chosen Settings folder, repeated Agent exports
-  // finish unattended and return paths, never overwrite an existing package,
-  // and the packer never writes into that folder directly (#9979). The dialog
-  // test above does not cover this branch. Minimum input: one existing
-  // same-named file and two exports.
   it('saves Agent exports into the Settings folder without the dialog or overwriting', async () => {
     const f = fixture(), context = { agentKind: 'codex', sessionId: 'caller', workingDir: directory };
     await fs.mkdir(path.join(directory, 'exports'));
@@ -176,8 +161,6 @@ describe('native package Host tools', () => {
       await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
     }
   });
-  // Unit, #11480: a set but missing folder must fail clearly instead of
-  // silently falling back to a dialog nobody is there to answer.
   it('reports an unavailable Settings folder without packing or opening the dialog', async () => {
     const f = fixture();
     f.ports.presetExportDestination.mockRejectedValueOnce(new Error('EXPORT_DIRECTORY_UNAVAILABLE'));
@@ -186,9 +169,6 @@ describe('native package Host tools', () => {
     expect(f.ports.exportShare).not.toHaveBeenCalled();
     expect(f.ports.chooseExportPath).not.toHaveBeenCalled();
   });
-  // Unit, #12461 review: an approved folder (or an ancestor) later replaced by a
-  // symlink / Windows junction must not redirect the export to the new target.
-  // Minimum input: approve a real folder, then swap that path for a link.
   it('refuses a Settings folder that now resolves somewhere else', async () => {
     const f = fixture(), context = { agentKind: 'codex', sessionId: 'caller', workingDir: directory };
     await fs.mkdir(path.join(directory, 'approved'));
@@ -203,11 +183,6 @@ describe('native package Host tools', () => {
     expect(f.ports.exportShare).not.toHaveBeenCalled();
     expect(await fs.readdir(elsewhere)).toEqual([]);
   });
-  // Unit, #12461 review: losing the caller (sign-out, account switch, revoked task
-  // action) at any point of the Settings-folder write — including after the handle is
-  // closed — must not report success or leave the new package behind, and must never
-  // touch an existing same-named file. Property over every authorization check of the
-  // real writer: revoke at check k for each k, then also let it succeed.
   it('writes the Settings-folder package only when the caller stays current through close', async () => {
     await fs.mkdir(path.join(directory, 'exports'));
     const exports = await fs.realpath(path.join(directory, 'exports'));
@@ -225,8 +200,6 @@ describe('native package Host tools', () => {
     expect(await writeExportFileExclusive(exports, 'Task.cshare', source, () => { checks++; order.push('check'); }))
       .toBe('Task (1).cshare');
     open.mockRestore();
-    // The last authorization check happens after the handle is closed (a revocation during
-    // close must still be seen before success is reported).
     expect(order.slice(-2)).toEqual(['close', 'check']);
     await fs.rm(path.join(exports, 'Task (1).cshare'));
     expect(checks).toBeGreaterThanOrEqual(4);
@@ -240,8 +213,6 @@ describe('native package Host tools', () => {
     expect(await fs.readFile(path.join(exports, 'Task.cshare'), 'utf8')).toBe('earlier');
     await source.close();
   });
-  // Unit, #12461 review (P2): the preset branch streams the temporary package in bounded
-  // chunks instead of reading it back whole; the copy must stay byte-exact across chunks.
   it('streams a package larger than one copy chunk into the Settings folder byte for byte', async () => {
     await fs.mkdir(path.join(directory, 'exports'));
     const exports = await fs.realpath(path.join(directory, 'exports'));
@@ -253,10 +224,6 @@ describe('native package Host tools', () => {
     await source.close();
     expect((await fs.readFile(path.join(exports, 'Task.cshare'))).equals(payload)).toBe(true);
   });
-  // Unit, #12461 review: the approved folder (or an ancestor) moved after open() carries the
-  // created file with it; the failure path must still empty that file through the open handle
-  // instead of leaving the package in the moved folder. Also: a volume reporting dev/ino 0
-  // cannot prove identity, so the write fails closed and leaves nothing behind.
   it.each(['moved', 'zero-identity'] as const)('leaves no package bytes when the write cannot be verified (%s)', async (mode) => {
     await fs.mkdir(path.join(directory, 'exports'));
     const exports = await fs.realpath(path.join(directory, 'exports'));
@@ -274,7 +241,6 @@ describe('native package Host tools', () => {
         handle.write = (async (...args: unknown[]) => { wrote = true; return (realWrite as (...a: unknown[]) => unknown)(...args); }) as typeof handle.write;
       } else {
         const realWrite = handle.write.bind(handle);
-        // Windows refuses to rename a folder holding an open file, so the race exists only elsewhere.
         handle.write = (async (...args: unknown[]) => {
           const result = await (realWrite as (...a: unknown[]) => Promise<unknown>)(...args);
           if (!movedAway) movedAway = await fs.rename(exports, moved).then(() => true, () => false);

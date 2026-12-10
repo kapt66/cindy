@@ -28,19 +28,12 @@ import { probeBetaChannel } from '@/update/fetchLatestRelease';
 import { useBetaChannel } from '@/update/useBetaChannel';
 import { goBackGuarded } from '@/utils/backGuard';
 
-/**
- * 设置的二级页「开发者」:原先折叠在设置页底部的调试 / 开发者分组。
- *
- * 按用途分组,每组一段 footer 说明(iOS Section footer):Debug 日志、Beta 测试渠道、
- * 服务器环境(仅 CindyDev)、标识信息、更新信息。卡片里不放成句说明。
- */
 export default function DeveloperSettingsScreen() {
   const router = useRouter();
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
   const auth = useAuth();
 
-  // —— Debug 日志 ——
   const [localLogsEnabled, setLocalLogsEnabled] = useState(false);
   const [localLogsReady, setLocalLogsReady] = useState(false);
   const [localLogsBusy, setLocalLogsBusy] = useState(false);
@@ -87,8 +80,6 @@ export default function DeveloperSettingsScreen() {
     ]);
   };
 
-  // —— Beta 测试渠道 ——
-  // 落盘后通知通道订阅,根部会按有效通道重新检查整包更新。
   const { enabled: betaEnabled, ready: betaReady, setEnabled: setBetaEnabled } = useBetaChannel();
   const [betaBusy, setBetaBusy] = useState(false);
   const toggleBeta = useCallback(async () => {
@@ -97,26 +88,22 @@ export default function DeveloperSettingsScreen() {
     const next = !betaEnabled;
     try {
       if (next) {
-        // 打开 beta 前预检(与桌面端 probeBetaManifest 对称):探测 /latest?channel=beta
-        // 是否可达。服务端未部署 beta 时拒绝开启,避免设备静默收不到 OTA/整包/强更记录。
         const available = await probeBetaChannel(
           Platform.OS === 'android' ? 'android' : 'ios',
         );
         if (!available) {
           Alert.alert(t('settings.betaChannel.title'), t('settings.betaChannel.unavailable'));
-          return; // 不落盘,开关保持关闭
+          return;
         }
       }
       await setBetaEnabled(next);
     } catch {
-      // 只可能是本机存储异常;store 会回推真值,这里仅提示未保存成功。
       Alert.alert(t('settings.betaChannel.title'), t('settings.betaChannel.saveFailed'));
     } finally {
       setBetaBusy(false);
     }
   }, [betaBusy, betaEnabled, setBetaEnabled, t]);
 
-  // —— 服务器环境(仅 CindyDev) ——
   const {
     environment: devServerEnvironment,
     ready: devServerEnvironmentReady,
@@ -147,7 +134,6 @@ export default function DeveloperSettingsScreen() {
       }
       setDevServerEnvironmentBusy(true);
       try {
-        // 旧环境的 push 注销、token 与账号缓存必须先在旧端点仍生效时清理。
         await auth.logout();
         await switchDevServerEnvironmentAndReload({
           current: devServerEnvironment,
@@ -205,8 +191,6 @@ export default function DeveloperSettingsScreen() {
     t,
   ]);
 
-  // —— 标识信息 / 更新信息 ——
-  // t 依赖:行构造走 i18n.t,语言切换时重算。
   const identityRows = useMemo(
     () => buildMobileDebugRows({
       authBaseUrl: AUTH_API_BASE_URL,
@@ -222,7 +206,6 @@ export default function DeveloperSettingsScreen() {
     await Clipboard.setStringAsync(row.copyValue);
     setCopiedRowId(row.id);
   }, []);
-  // 当前运行的 OTA bundle 信息(只读),用于核验热更是否生效。
   const { currentlyRunning } = useUpdates();
   const updateInfoRows = useMemo(() => buildMobileUpdateInfoRows(currentlyRunning), [currentlyRunning, t]);
   const otaVersion = useMemo(() => currentMobileOtaVersion(currentlyRunning), [currentlyRunning, t]);
@@ -265,7 +248,6 @@ export default function DeveloperSettingsScreen() {
             testID="settings.localLogs.export"
             value={localLogsBusy ? t('settings.localLogs.busy') : ''}
           />
-          {/* 上传日志行已移除（Meka divergence，WL-26）：上游此处为 key="local-logs-upload" 的上传入口。 */}
           <ActionInfoRow
             accessibilityLabel={t('settings.localLogs.clear')}
             chevron={false}
@@ -337,7 +319,6 @@ export default function DeveloperSettingsScreen() {
   );
 }
 
-/** 可复制行(长 ID / URL):标签 + 值堆叠在左,复制按钮在右。 */
 function CopyRow({
   copied,
   onCopy,
@@ -356,7 +337,6 @@ function CopyRow({
         <Text selectable style={styles.copyValue} numberOfLines={2}>{row.value}</Text>
       </View>
       {row.copyValue ? (
-        // 自守卫:没有 copyValue 就不渲染复制按钮,避免出现"按了没反应"的死按钮。
         <MainWindowActionButton
           action={{
             accessibilityLabel: t('settings.copyRow.accessibility', { label: row.label }),

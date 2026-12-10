@@ -35,7 +35,6 @@ function finishPendingLogin(outcome: MekaRouterLoginOutcome): boolean {
   return true;
 }
 
-/** Bring the trusted Cindy window forward and open the existing MCPRouter login dialog. */
 export function openMekaRouterLoginWindow(requestId?: string): boolean {
   const isLoginTarget = (candidate: BrowserWindow | null | undefined): candidate is BrowserWindow =>
     Boolean(
@@ -57,10 +56,6 @@ export function openMekaRouterLoginWindow(requestId?: string): boolean {
   return true;
 }
 
-/**
- * Open one shared login flow and wait for the renderer to connect or cancel.
- * Concurrent Router calls share the same request so credentials are requested once.
- */
 export function requestMekaRouterLogin(
   timeoutMs: number = LOGIN_WAIT_TIMEOUT_MS,
 ): Promise<MekaRouterLoginResult> {
@@ -80,20 +75,17 @@ export function requestMekaRouterLogin(
   return promise;
 }
 
-/** Record that the main renderer actually committed the login dialog. */
 export function markMekaRouterLoginPresented(requestId: string): boolean {
   if (!pendingLoginRequest || pendingLoginRequest.id !== requestId) return false;
   pendingLoginRequest.opened = true;
   return true;
 }
 
-/** Complete a matching renderer-owned login request after cancellation. */
 export function cancelMekaRouterLogin(requestId: string): boolean {
   if (!pendingLoginRequest || pendingLoginRequest.id !== requestId) return false;
   return finishPendingLogin('cancelled');
 }
 
-/** A successful Router connect/register completes the shared flow regardless of its UI origin. */
 export function completeMekaRouterLogin(): boolean {
   return finishPendingLogin('connected');
 }

@@ -31,7 +31,6 @@ export interface MekaHostSubmitCardProps {
   readOnly?: boolean;
 }
 
-/** Mounted by the composer integration for the active session. */
 export function MekaHostSubmitSessionCard({ sessionId }: { sessionId: string }) {
   const { view, dispatch } = useMekaHostSubmitBridge(sessionId);
   return view ? <MekaHostSubmitCard view={view} onAction={dispatch} /> : null;
@@ -43,8 +42,6 @@ export function MekaHostSubmitCard(props: MekaHostSubmitCardProps) {
 }
 
 function MekaHostSubmitScopePicker({ scope, ...props }: MekaSubmitScopeBodyProps & { ref: Ref<MekaSubmitScopeBodyHandle> }) {
-  // The legacy picker preselects suggested files at mount. Seed it from the host's
-  // explicit selection, then expose the real suggestions before the first paint.
   const [showSuggestions, setShowSuggestions] = useState(false);
   useLayoutEffect(() => setShowSuggestions(true), []);
   return <MekaSubmitScopeBody {...props} scope={showSuggestions ? scope : {
@@ -53,8 +50,6 @@ function MekaHostSubmitScopePicker({ scope, ...props }: MekaSubmitScopeBodyProps
 }
 
 function MekaHostSubmitChoicePicker({ choices, ...props }: MekaSubmitChoicesBodyProps) {
-  // A sole candidate is auto-selected by the legacy picker at mount. An empty
-  // host selection is intentional here, even when there's only one candidate.
   const [showOptions, setShowOptions] = useState(false);
   useLayoutEffect(() => setShowOptions(true), []);
   const seedEmpty = !showOptions && choices.mode === 'single' && choices.options.length === 1 && !choices.options[0]?.selected;
@@ -116,7 +111,6 @@ function MekaHostSubmitRunCard({ view, onAction, presentation, readOnly = false 
     try {
       applied = await onAction({ runId: view.runId, revision: view.revision, action });
     } catch {
-      // The host's authoritative view stays visible after a rejected action.
     }
     setFailed(!applied);
     if (applied) {
@@ -135,7 +129,6 @@ function MekaHostSubmitRunCard({ view, onAction, presentation, readOnly = false 
         case 'select_ticket':
           setTicketDraft(null);
           setManualTicket(false);
-          // Both manual and candidate selection save the same Jira field.
           clearChoiceDraft();
           break;
         case 'select_review':
@@ -202,8 +195,6 @@ function MekaHostSubmitRunCard({ view, onAction, presentation, readOnly = false 
     };
   }, [editor, target, scopeDrafts, textOptions.touched]);
 
-  // Reconcile the picker's internal selection only when the available paths or
-  // host selection changes. Metadata-only pushes leave its search and selection mounted.
   const scopeKey = scope && target ? JSON.stringify([target.targetKey, scopeSaveCount,
     scope.files.map(file => file.path).sort(), [...target.selectedPaths].sort()]) : undefined;
 
@@ -284,8 +275,6 @@ function MekaHostSubmitRunCard({ view, onAction, presentation, readOnly = false 
   }, [scope, target]);
 
   const onChoicesSelection = useCallback((selected: readonly string[]) => {
-    // The shared picker also reports its initial selection on mount. Only a
-    // change relative to the displayed seed establishes a local draft.
     if (selected.length === selectedIds.length && selected.every(id => selectedIds.includes(id))) return;
     const hostSelected = hostChoices?.options.filter(option => option.selected).map(option => option.id) ?? [];
     setChoiceDrafts(previous => {

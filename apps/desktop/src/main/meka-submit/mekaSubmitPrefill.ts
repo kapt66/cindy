@@ -135,8 +135,6 @@ function mekaReviewPolicy(target: MekaSubmitTarget, repoKey: string | undefined,
   if (artifacts.length || (applicable && decision.mode !== 'create' && decision.mode !== 'none')) {
     return { mode: null, candidates };
   }
-  // Without a repository identity, an unrelated active artifact cannot safely
-  // be assumed to belong to this target or ignored when inferring a new review.
   if (!repoKey && submission?.artifacts.some(item => item.provider === provider && item.active)) {
     return { mode: null, candidates };
   }

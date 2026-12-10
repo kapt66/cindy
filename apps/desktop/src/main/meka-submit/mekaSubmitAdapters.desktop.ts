@@ -28,14 +28,11 @@ export type MekaSubmitWrite =
   | { kind: 'git'; projectId: string; input: MekaGitSubmitInput };
 
 export interface MekaSubmitDesktopWorkspaceOptions {
-  /** Main-owned one-shot approval for this exact write and its current owner/session. */
   consumeWriteAuthorization(write: MekaSubmitWrite): boolean;
-  /** Runs only the single approved P4 executor write call inside Main's executor confirmation scope. */
   runApprovedP4Dispatch?<T>(
     write: Extract<MekaSubmitWrite, { kind: 'p4' }>,
     dispatch: () => Promise<T>,
   ): Promise<T>;
-  /** Resolves the authoritative PSB session → Router instance association in the current owner's scope. */
   resolveMekaPsbRouterInstance?(input: { sessionId: string; psbSessionId: string; projectId: string }): Promise<string | null>;
 }
 
@@ -58,8 +55,6 @@ async function mekaSubmitSession(sessionId: string) {
 
 async function mekaLocalSubmitDirectory(row: Awaited<ReturnType<typeof mekaSubmitSession>>): Promise<string | undefined> {
   const workingDir = row?.workingDir;
-  // agentDeviceId only moves Agent execution to another computer or shared provider;
-  // the session, local workspace files, P4 checkout and MCPRouter bindings stay on this desktop.
   if (row?.remoteHostId || !workingDir || !path.isAbsolute(workingDir) ||
       !mekaAbsolutePath(workingDir, true) || /^\/(?:psb-remote|mcpr)(?:\/|$)/.test(workingDir)) return;
   if (!row.mekaProjectId && row.workspaceKind !== 'project') return;
@@ -128,8 +123,6 @@ function mekaP4WriteScopeProblem(
 async function mekaRealP4File(directory: string, file: string): Promise<boolean> {
   const relative = mekaP4Relative(directory, file);
   if (!relative || /\.\.\.|[*@#%]/.test(relative)) return false;
-  // Deleted files may not resolve themselves. Verify their nearest existing
-  // parent and reject a dangling symlink rather than following a guessed path.
   let candidate = file;
   for (;;) {
     try {
@@ -198,7 +191,6 @@ export function createMekaSubmitDesktopWorkspacePorts(options: MekaSubmitDesktop
       : [...mekaArray(payload?.staged), ...mekaArray(payload?.unstaged)];
     if (!includeMetadata || !payload || Array.isArray(payload.changelists) ||
         !scopedFiles.some(file => mekaNumber(mekaRecord(file)?.change) !== undefined)) return reply;
-    // The second reply supplies exact numbered CL counts and descriptions only.
     const metadata = mekaReadPayload(await call({}).catch(() => undefined));
     if (!current()) return mekaReadFailure('提交会话已变化');
     const metadataRoot = mekaText(metadata?.p4RootPath);
@@ -303,8 +295,6 @@ export function createMekaSubmitDesktopWorkspacePorts(options: MekaSubmitDesktop
       const isCurrent = () => current() && executor.isCurrent();
       if (!isCurrent() || !options.consumeWriteAuthorization(write)) return denied();
       const { changelist: _scope, ...wire } = approvedArgs;
-      // Numbered CLs can consume all members. Carry the confirmed exact member
-      // snapshot in a dedicated wire field when meka-p4 supports checking it under its write lock.
       const dispatchP4 = () => executor.dispatcher.callGhostTool({
         ghostId: executor.id, sessionId, tool: 'p4_submit',
         args: { ...wire, ...(typeof changelist === 'number' ? { changelist } : {}) }, isCurrent,
@@ -376,8 +366,6 @@ export function createMekaSubmitDesktopWorkspacePorts(options: MekaSubmitDesktop
       if (!options.consumeWriteAuthorization({ kind: 'git', projectId, input: approvedInput })) {
         return denied();
       }
-      // The Router rejects this field on older builds. Never retry by dropping
-      // the append expectation, as that could turn an append into a new MR.
       const reply = await router.callProjectCapability(projectId, 'git.submit', { ...approvedInput })
         .catch(() => mekaSubmitFault('GIT_EXECUTION_UNKNOWN', '未收到远端提交回执', false));
       const mekaScopeCurrent = current();

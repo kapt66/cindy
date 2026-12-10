@@ -190,9 +190,7 @@ describe('MekaRouterService', () => {
 
     const instances = await fixture.service.listInstances();
     expect(instances[0]?.capabilities).toEqual({ hostEgress: true });
-    // Missing capability = unknown/unsupported, never inferred.
     expect(instances[1]?.capabilities).toBeUndefined();
-    // Only a literal `true` counts.
     expect(instances[2]?.capabilities).toEqual({ hostEgress: false });
   });
 
@@ -813,21 +811,6 @@ describe('MekaRouterService', () => {
     );
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果:`MekaRouterService.uploadMekaPlugin()` 在本地版本低于
-   *   线上当前发布版本时,于**发起上传请求之前**抛 `MEKA_ROUTER_VERSION_NOT_NEWER`,
-   *   message 同时给出当前线上版本与目标版本;`uploadMekaPlugin` 与
-   *   `setMekaPluginAccess` 都没有被调用。
-   * - Bug／规则依据:2026-11-18 用户实测——MCPRouter 的 Release 不可覆盖,本地版本
-   *   回退时仍被 Renderer 当成「更新」上传,服务端 409,toast 原样抛出
-   *   `{"error":"This plugin version is already published"}`。
-   * - 现有覆盖缺口:既有用例只覆盖「更高版本发布」与「相同版本仅同步权限」,
-   *   没有「更低版本必须被前置拒绝」。
-   * - 最小失败输入:existing.currentRelease.version = 1.0.66、目标版本 1.0.65,且
-   *   expectedCurrentReleaseId 与预览一致(证明拦截来自版本判定,不是并发前置)。
-   * - tier:unit(注入 client fake,无网络)。
-   */
   it('refuses to publish a lower version before contacting MCPRouter', async () => {
     const fixture = setup({ routerUrl: 'https://router.example' });
     fixture.secrets.set('meka.router.sessionToken', 'session-token');
@@ -871,19 +854,6 @@ describe('MekaRouterService', () => {
     expect(fixture.client.setMekaPluginAccess).not.toHaveBeenCalled();
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果:上传被 MCPRouter 以 409 拒绝时,Release 版本冲突映射成
-   *   稳定码 `MEKA_ROUTER_VERSION_ALREADY_PUBLISHED`,其余 409 仍是 `ALREADY_EXISTS`;
-   *   两者的 message 只含 HTTP 状态码与服务端 error 文本,**不含**响应体 JSON 包装。
-   * - Bug／规则依据:2026-11-18 用户实测 toast 原文为
-   *   `MCPRouter upload Meka Plugin failed (409): {"error":"This plugin version is already published"}`,
-   *   用户看到的是 JSON 而不是该做什么。
-   * - 现有覆盖缺口:既有用例没有上传失败的映射断言(只有 routerClient 层断言 code)。
-   * - 最小失败输入:`client.uploadMekaPlugin` 分别以「该版本已发布」与「插件归属他人」
-   *   两种 409 拒绝。
-   * - tier:unit(注入 client fake,无网络)。
-   */
   it.each([
     {
       conflict: 'the same version already published',
@@ -948,18 +918,6 @@ describe('MekaRouterService', () => {
     },
   );
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果:`MekaRouterService.getMekaPluginUploadInfo()` 把读取链上的
-   *   失败映射成可区分的 code(未配置 / session 过期 / 不支持接口 / 网络不可达 / 回包非法),
-   *   补充信息只有 HTTP 状态码与端点路径。
-   * - Bug／规则依据:2026-11-18 用户报告——打包弹窗除 PERMISSION_DENIED 外所有原因都渲染
-   *   同一句泛化文案,用户无法判断该重新连接、升级 MCPRouter 还是检查网络。
-   * - 现有覆盖缺口:既有用例只覆盖成功预览与发布,没有任何失败映射断言。
-   * - 最小失败输入:`listOwnedMekaPlugins` 分别抛 401／404／网络错误／非法回包,以及本地
-   *   没有任何 MCPRouter 秘密。
-   * - tier:unit(注入 client fake,无网络)。
-   */
   it('maps each MCPRouter read failure to a distinct reason without leaking credentials', async () => {
     const cases = [
       {
@@ -1023,7 +981,6 @@ describe('MekaRouterService', () => {
         code: testCase.code,
         message: testCase.detail,
       });
-      // 原始报文里的 session cookie / 响应体不得透传成用户可见的补充信息。
       expect(error.message).not.toContain('secret');
       expect(error.message).not.toContain('cookie');
     }
@@ -1328,8 +1285,6 @@ describe('MekaRouterService', () => {
   });
 
   it('attaches the 401 re-login hook to the client the production path builds', async () => {
-    // Desktop passes `fetchImpl` (Chromium net.fetch) and lets the service build
-    // the client; a test that injects `client` would never exercise the hook.
     let persisted = `${JSON.stringify({
       schemaVersion: 1,
       routerUrl: 'https://router.example',

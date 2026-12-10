@@ -61,7 +61,6 @@ async function readManifest(runDir: string): Promise<Record<string, unknown>> {
   return parsed;
 }
 
-/** Main-only artifact preparation; paths never cross the plugin bridge. */
 export class LocalServerRuntime {
   constructor(private readonly deps: LocalServerRuntimeDeps) {}
 

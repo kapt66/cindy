@@ -1,11 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Production Provider, command hook and execution window. Wave 3B requires a close to
- * leave the task running, and a reopened task to resume its own log and termination.
- * Shared reducer tests cannot catch a lost preload listener or an extra IPC from a button.
- * Minimal inputs: one active snapshot, one reconnect, and one late terminal reply.
- * Tier: unit (jsdom, in-process preload fixture).
- */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 

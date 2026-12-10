@@ -58,7 +58,6 @@ export default {
     assert.ok(
       await page.getByText(await ui.t('performanceTrace.localScope'), { exact: true }).isVisible(),
     );
-    // WL-26：任何状态都不再有提交按钮或说明输入框。
     assert.equal(
       await page
         .getByRole('button', { name: await ui.t('performanceTrace.submit'), exact: true })

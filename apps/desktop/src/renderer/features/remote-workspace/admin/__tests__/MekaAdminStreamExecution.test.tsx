@@ -85,7 +85,6 @@ function mekaFindDialog() {
   return screen.getByRole('dialog', { name: i18n.t('remoteWorkspace.session.start') });
 }
 
-// Unit: real admin connection, task, player and dialog; only the preload and browser video primitives are replaced.
 describe('Meka admin stream execution', () => {
   beforeEach(async () => {
     await i18nReady;

@@ -5,12 +5,6 @@ import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
 import type { MekaPsbModelAccessDeps } from '../meka-psb/mekaPsbModelAccess.js';
 import { createMekaModelFilterReader } from './meka-model-filter-reader.js';
 
-/**
- * Meka 会话模型过滤的 Desktop 装配。
- *
- * 只负责 PSB 身份/端点/token/fetch 的注入与 reader 单例；不依赖模型供应、
- * 目录或 ProviderLogo 等其它 Meka 功能，保证过滤可以独立提交和测试。
- */
 const mekaFilterDeps: MekaPsbModelAccessDeps = {
   getAuthState,
   getPsbOrigin: () => resolvePsbEndpoint().origin,

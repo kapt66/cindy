@@ -1,13 +1,5 @@
 import assert from 'node:assert/strict';
 
-/**
- * 新版 Meka 提交流程卡的浏览器检查。
- *
- * 全部断言都打在宿主真实组件上（MekaSubmitComposerCard / MekaSubmitFlowCard /
- * MekaSubmitScopeBody 与真实净化 HTML iframe）；插件载荷由 fixture 构造，
- * 不覆盖 main 的载荷校验、动作门禁与持久化。
- */
-
 function mekaFlowCard(page, state) {
   return page.locator(`[data-meka-flow-state="${state}"]`).first();
 }
@@ -153,7 +145,6 @@ async function mekaCheckUserScope(page, ui, editor) {
     'the legacy fourth row must not appear in the flow card');
   assert.equal(await card.locator('[data-meka-flow-footer-actions] button').count(), 4,
     'footer must render the four declared scope actions directly');
-  // 固定位顺序与相对路径展示：取消最左；扁平列表显示仓内路径 + 完整路径 title。
   const footerButtons = await card.locator('[data-meka-flow-footer-actions] button').evaluateAll(nodes =>
     nodes.map(node => node.textContent));
   assert.deepEqual(footerButtons, ['暂不提交', '跳过此仓库', '上一步', '确定'],
@@ -161,7 +152,6 @@ async function mekaCheckUserScope(page, ui, editor) {
   assert.ok(layout.text.includes('Source/Preview.uasset'), 'flat scope rows must show the workspace-relative path');
   assert.equal(await card.getByTitle(await ui.t('mekaSubmitScope.repoPath', { path: 'Source/Preview.uasset' })).count(), 1,
     'scope row title must carry the full repository path');
-  // 建议文件默认勾选 → 继续可用；手动取消后按本地选择禁用，再选一个后恢复。
   const continueButton = card.getByRole('button', { name: '确定', exact: true });
   const readme = card.getByRole('checkbox', { name: 'README.md', exact: true });
   assert.equal(await readme.isChecked(), true, 'suggested files must start selected');

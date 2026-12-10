@@ -235,7 +235,6 @@ export function useMekaVcsRevision(options: MekaVcsRevisionOptions): {
   };
   const readLabel = (kind?: MekaVcsRevisionRead<never>['kind']) => t('mekaWorkspaceVcs.revision.' +
     (kind === 'timeout' ? 'timeout' : kind === 'failed' ? 'failed' : kind ? 'unavailable' : 'loading'));
-  // main/PSB 返回的具体失败原因优先展示，不能退化成笼统的「版本信息不可用」。
   const readText = (read?: { kind: MekaVcsRevisionRead<never>['kind']; reason?: string }) =>
     read?.reason || readLabel(read?.kind);
   const readReason = (read?: { kind: string; reason?: string }) =>

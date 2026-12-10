@@ -1,22 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：`psbSessionInputAllowed()`（共享判据，会话页输入框置灰的**唯一**
- *   依据）、`shouldShowRemoteWorkspaceAdminEntry()`（`features/remote-workspace/stream/
- *   psbStreamSession.ts`，决定「远程工作区」入口在哪些会话出现）与
- *   `remoteWorkspacePsbSessionId()`（`sidebar/isRemoteWorkspaceSession.ts`，页面访问哪个
- *   PSB 会话的唯一身份解析；`psbStreamSessionId` 别名已删）。
- * - Bug / 规则依据：产品正本 `docs/product-rules/psb-remote-workspace-sessions.md` §2.4
- *   （**只有**他人占用 / 客户端离线 / 工作区未就绪三种情况置灰；PSB 会话终态不锁输入，
- *   发送时透明重建）与验收第 7 条、§6（`psb:` 前缀是唯一判据）；共享契约
- *   `shared/psb-remote-workspace.ts` 的 `psbSessionInputAllowed` 注释。
- * - 现有覆盖缺口：用户可见回归是「远程任务终态时输入框锁死、橙条说任务已结束」——旧判据
- *   把终态也当阻断原因，本文件钉住它不再阻断。
- * - 最小失败输入：把 `stopped` / `failed` 会话重新加回阻断分支（终态又锁死一个没结束的任务）、
- *   把 `mcpr:` / SSH 会话也当远程工作区（界面出现打不开的按钮）、把 `psb:` 畸形值（空 id）
- *   当真、优先级写反（离线先于他人占用 → 显示错误原因）。
- * - tier：unit（纯函数，node 环境）。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -70,7 +51,6 @@ describe('psbSessionInputAllowed', () => {
         workspace: { state: 'ready', clientOnline: true, usable: true, unusableReason: null, occupancy: NO_OCCUPANCY },
       }),
     ).toEqual({ allowed: true, reason: null });
-    // 自己占用 = 允许输入（自己占的工作区可以继续开第二条会话）。
     expect(
       psbSessionInputAllowed({
         session: session({ status: 'idle' }),
@@ -88,7 +68,6 @@ describe('psbSessionInputAllowed', () => {
   it.each(['stopped', 'failed'] as const)(
     'does not block input for a terminal PSB session (%s): the next send rebuilds it',
     (status) => {
-      // 「这个任务已经结束」不是真实状态：本地任务还在，主进程会透明重建 PSB 会话。
       expect(
         psbSessionInputAllowed({
           session: session({ status }),
@@ -139,14 +118,13 @@ describe('psbSessionInputAllowed', () => {
     ).toEqual({ allowed: false, reason: 'remoteWorkspace.error.clientOffline' });
   });
 
-  it('reports the first blocking cause in a stable order (occupied → offline → pending)', () => {    // 被他人占用优先于离线：用户要先看到"谁在占"。
+  it('reports the first blocking cause in a stable order (occupied → offline → pending)', () => {
     expect(
       psbSessionInputAllowed({
         session: session(),
         workspace: { state: 'ready', clientOnline: false, usable: true, unusableReason: null, occupancy: OCCUPIED_BY_OTHER },
       }).reason,
     ).toBe('remoteWorkspace.error.workspaceOccupied');
-    // 离线优先于未就绪：离线时"未就绪"没有信息量。
     expect(
       psbSessionInputAllowed({
         session: session(),

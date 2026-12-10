@@ -1,41 +1,4 @@
 #!/usr/bin/env node
-/**
- * Meka UI 冒烟：用 Chrome DevTools Protocol **程序化驱动**正在运行的 Desktop dev 实例，
- * 把 `docs/dev-rules/meka-whitelist-verification.md` 里依赖「人眼+手点」的实机项变成
- * 可重复执行、可逐项报结论的检查。
- *
- * 为什么需要它：白名单规范要求「合并后必须实际运行检查，全部通过才能宣告完成」，而其中
- * WL-1/WL-2/WL-3/WL-6/WL-10/WL-13 的实机验证原本只能靠人工点击——不可重复、无法留证。
- * 本脚本通过 CDP 读取真实 DOM 并用 **真实鼠标事件**（`Input.dispatchMouseEvent`）点击，
- * 与人工点击走同一条链路（React 合成事件、路由、持久化都会真实发生）。
- *
- * 前置：
- *   1. 应用已通过 `pnpm restart:desktop:remote` 起来（dev 模式默认开 remote debugging）；
- *   2. 端口来自该实例 userData 下的 `DevToolsActivePort`（或用 `--port` 显式指定）
- *      —— 端口解析会优先认本 checkout 活动实例注册表里的 userData，多 profile 并存时不会串台。
- *
- * ⚠️ **2026-12-02（第九轮上游同步阶段 C 验收脚本修复）**：每次重启 dev（尤其异常退出后）应用会弹
- * 「继续上次中断的任务」`alertdialog`，全屏遮罩**吞掉所有 CDP 真实鼠标点击**（DOM 读取不受影响），
- * 阶段 C 现场因此出现 WL-2.1 超时 / WL-2.3 hash 未变 / WL-2.5 未翻转 / WL-13 语言菜单 0 项这类
- * 假红。脚本启动后与每个检查前都会做一次确定性处置（点「暂不继续」；先真实鼠标、必要时页面内
- * click 兜底），处置证据进 stderr 与 `--json`；未能关闭则按前置不满足退出码 2，不让它伪装成检查
- * FAIL。实现与契约见 `scripts/shared/meka-smoke-dialogs.mjs`。
- *
- * **2026-12-02 第二轮加固（复跑反馈）**：复跑中本脚本有一次在候选列表仍异步加载时连续 7 次点击
- * 未关掉弹窗 → 误报前置失败。现在改为「只读候选预判 + 120s 时间盒 + 递增轮询 + 每次尝试证据」：
- * `interruptedResumeCandidates()` 为 0 立即返回（正常场景零等待），> 0 才等出现/关闭，最长各
- * 120s；每次尝试（cdp-mouse / js-click 与耗时）都记进证据，关不掉仍 exit 2。
- *
- * 用法：
- *   pnpm desktop:ui-smoke                      # 自动解析端口
- *   pnpm desktop:ui-smoke -- --port 9222 --json
- *   pnpm desktop:ui-smoke -- --user-data-dir "<userData>"
- *
- * 退出码：0 = 无 FAIL（UNVERIFIED 不阻断但会列出）；1 = 有 FAIL；2 = 前置不满足（连不上等）。
- *
- * 只读边界：不改仓库文件、不改应用数据；唯一副作用是驱动 UI 导航与临时展开/收起菜单，
- * 结束时把路由还原到 `#/cc-agent/new`。
- */
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -55,18 +18,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_PORT = 9222;
 const READY_TIMEOUT_MS = 30_000;
 const STEP_TIMEOUT_MS = 10_000;
-/**
- * 启动期恢复弹窗的时间盒（2026-12-02 复跑后加固）：候选预判为 0 时立即返回；候选 > 0 时
- * 最长等 120s 让它出现（复跑中遇到过候选列表仍在异步加载、连续 7 次点击未关掉），出现后
- * 再最长试 120s 关闭。等待/每次尝试都记进证据（stderr 与 `--json`）。
- */
 const STARTUP_DIALOG_APPEAR_WAIT_MS = 120_000;
-/**
- * 每个检查前的快速复检：正常情况下本 window 已处置过（helper 在成功关闭后打标记）⇒ 立即返回；
- * 只有渲染器重挂清掉标记后才需要等弹窗重新出现，给 15s（候选为 0 时仍然立即返回）。
- */
 const CHECK_DIALOG_APPEAR_WAIT_MS = 15_000;
-/** 每个检查前复检的关闭时间盒（可见才尝试关闭）。 */
 const CHECK_DIALOG_CLOSE_TIMEOUT_MS = 20_000;
 
 function parseArgs(argv) {
@@ -84,13 +37,12 @@ function parseArgs(argv) {
     else if (arg === '--filter') options.filter = next();
     else if (arg === '--json') options.json = true;
     else if (arg === '--help' || arg === '-h') options.help = true;
-    else if (arg === '--') continue; // pnpm 透传的分隔符
+    else if (arg === '--') continue;
     else throw new Error(`unknown argument: ${arg}`);
   }
   return options;
 }
 
-/** 从 userData 的 DevToolsActivePort 读端口（首行），dev 实例默认写这个文件。 */
 function portFromUserData(userDataDir) {
   const file = path.join(userDataDir, 'DevToolsActivePort');
   if (!fs.existsSync(file)) return null;
@@ -100,8 +52,6 @@ function portFromUserData(userDataDir) {
 
 function resolvePort(options) {
   if (options.port) return options.port;
-  // 候选顺序与 meka-session-smoke 共用同一实现：`--user-data-dir` > `XDT_USER_DATA_DIR` >
-  // 本 checkout 活动实例注册表里的 userDataDir > dev 默认隔离沙箱 > 正式版 profile。
   const candidates = candidateUserDataDirs({
     rootDir: ROOT,
     explicitUserDataDir: options.userDataDir,
@@ -122,7 +72,6 @@ function gitShortHead() {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** 极简 CDP 客户端：只需 Runtime.evaluate 与 Input.dispatch*。 */
 class CdpSession {
   constructor(ws) {
     this.ws = ws;
@@ -169,7 +118,6 @@ class CdpSession {
     });
   }
 
-  /** 在页面里求值并以值返回；异常直接抛出，避免把失败读成 undefined。 */
   async evaluate(expression) {
     const result = await this.send('Runtime.evaluate', {
       expression,
@@ -194,7 +142,6 @@ class CdpSession {
     throw new Error(`timed out waiting for: ${label}`);
   }
 
-  /** 用真实鼠标事件点击（与人工点击同链路）。 */
   async clickSelector(selector, nth = 0) {
     const box = await this.evaluate(`(() => {
       const el = [...document.querySelectorAll(${JSON.stringify(selector)})][${nth}];
@@ -228,47 +175,18 @@ class CdpSession {
     try {
       this.ws.close();
     } catch {
-      /* 忽略关闭期错误 */
     }
   }
 }
 
-/** 侧栏顶部导航的按钮文本序列（用于顺序不变量）。 */
 const SIDEBAR_NAV_LABELS = `[...document.querySelectorAll('button')]
   .map((b) => (b.textContent || '').trim())
   .filter((t) => ['新建', '自动化', 'Meka', '插件', '伙伴', '站点', '搜索'].includes(t))`;
 
-/**
- * 语言选择器是 Radix `Select.Trigger`：`aria-label` 会被本地化（「显示语言选择」/「Show
- * language selector」），没有 testid，所以**只能用 `role=combobox` 这个与语言无关的钩子**。
- * 本工具因此假定运行在简体中文下，并在启动时把语言归一到 zh-CN、结束时还原（见 `main`）。
- *
- * ⚠️ **2026-09-24 第三轮上游同步修正（`role=combobox` 不再唯一）**：上游 `cae5f1796b`
- * （#4973「扩展设置搜索索引与导航」）在**通用设置页顶部**新增了一个设置搜索框，它是
- * `<input type="text" role="combobox" aria-label="搜索设置">`，并且**在 DOM 顺序上排在语言
- * 选择器之前**。于是原来的 `'[role=combobox]'` 会命中搜索输入框，点击它不会打开语言列表
- * ⇒ WL-13 的五语横切报「语言菜单只列出 0 项：null」，且 `main` 里的语言归一也一并失效。
- * 判别方式由实测确定：语言触发器是 `<button type="button" role="combobox">`（触发
- * `aria-haspopup=listbox` 并展开 6 个 `[role=option]`），而搜索框是 `<input>`；
- * 因此用 `:not(input)` 收敛回唯一命中。**不要**改回纯 `'[role=combobox]'`。
- */
 const LANGUAGE_TRIGGER = '[role=combobox]:not(input)';
 const LANGUAGE_OPTION = '[role=option]';
 const LANGUAGE_TAB = '#/settings?tab=general';
 
-/**
- * 语言目录里的**真实 key 集合**（含各级祖先路径），用于把「裸 i18n key」与「只是长得像 key
- * 的正常文案」区分开。
- *
- * ⚠️ **2026-09-24 第三轮上游同步修正（WL-13 误报）**：裸 key 检测的正则
- * `(settings|meka|sidebar)\.[a-zA-Z][a-zA-Z0-9_.]{3,}` 会命中**域名/主机名**——实测 Meka
- * 助理面板里正常渲染的 MCPRouter 地址 `https://mcpr.meka.pawdy.fun/` 会命中出
- * `meka.pawdy.fun`，被当成裸 key 报 FAIL。而该字符串**并不是**任何语言目录里的 key。
- * 因此把候选与真实 key 集合求交：只有**确实存在于目录中的 key 被打印出来**才算裸 key。
- * 这比放宽正则更精确，也**不会削弱**检测能力（真实裸 key 必然在目录里）。
- * 注：该误报此前一直存在，只是被语言选择器漂移（见 LANGUAGE_TRIGGER 注释）掩盖——
- * WL-13 在漂移下提前 `unverified` 返回，整段五语横切根本没跑。
- */
 const CATALOG_KEYS = (() => {
   const keys = new Set();
   const walk = (value, prefix) => {
@@ -287,7 +205,6 @@ const CATALOG_KEYS = (() => {
       try {
         walk(JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')), '');
       } catch {
-        // 目录文件读不出来不该让烟雾测试崩；此时集合少一些，检测只会更宽松。
       }
     }
   }
@@ -312,7 +229,7 @@ async function selectLanguageByIndex(session, index) {
   if (!(await session.clickSelector(LANGUAGE_TRIGGER))) return false;
   await sleep(700);
   const ok = await session.clickSelector(LANGUAGE_OPTION, index);
-  await sleep(1100); // 切语言会整树重渲染
+  await sleep(1100);
   return ok;
 }
 
@@ -335,7 +252,6 @@ const CHECKS = [
       const clicked = await ctx.session.clickSelector('button[aria-label="Meka"]');
       if (!clicked) return ctx.fail('未找到可点击的 Meka 入口按钮');
       await ctx.session.waitFor(`location.hash.startsWith('#/cc-agent/meka')`, { label: '导航到 Meka 管理页' });
-      // 激活态在导航后的重渲染里落定，必须轮询而不是立刻读。
       let active = null;
       try {
         active = await ctx.session.waitFor(
@@ -365,7 +281,6 @@ const CHECKS = [
       const railMeka = await ctx.session.evaluate(
         `[...document.querySelectorAll('button')].some((b) => (b.getAttribute('aria-label') || '').trim() === 'Meka')`,
       );
-      // 还原展开态，避免影响后续检查。
       await ctx.session.clickSelector('button[aria-label="展开侧边栏"]').catch(() => false);
       await sleep(400);
       return railMeka
@@ -419,9 +334,6 @@ const CHECKS = [
     async run(ctx) {
       await ctx.goto('#/settings?tab=meka-assistant');
       await ctx.goto('#/settings?tab=meka-assistant');
-      // 设置分区是 lazy 组件：先等面板与 MCPRouter 卡片真正渲染，再读按钮文案。
-      // （2026-11-17 第八轮同步：上游把设置分区改成 lazy + 卡片搜索锚点，缺等待会把
-      //  「已连接」误报成「找不到「配置」」。）
       await ctx.session
         .waitFor(`document.querySelector('#settings-search-target-meka-assistant-router') ? 1 : null`, {
           label: 'MCPRouter 卡片渲染',
@@ -469,7 +381,6 @@ const CHECKS = [
     name: 'MekaDesign「配置」可打开独立连接对话框',
     async run(ctx) {
       await ctx.goto('#/settings?tab=meka-assistant');
-      // 同 WL-1.2：lazy 分区 + 搜索锚点卡片，先等渲染再断言。
       await ctx.session
         .waitFor(`document.querySelector('#settings-search-target-meka-assistant-design') ? 1 : null`, {
           label: 'MekaDesign 卡片渲染',
@@ -511,9 +422,6 @@ const CHECKS = [
     name: '侧栏「Meka 助理」段头存在且可折叠',
     async run(ctx) {
       await ctx.goto('#/cc-agent/new');
-      // 段头标题按钮与 hover 才显示的折叠按钮共享同一个 collapsed 状态，两者都带
-      // aria-expanded。这里点**始终可见**的标题（hover 容器里的按钮会被 pointer-events
-      // 拦掉真实鼠标事件），断言 aria-expanded 翻转 —— 即真实收起/展开生效。
       const readExpanded = `(() => {
         const title = [...document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'Meka 助理');
         const toggle = [...document.querySelectorAll('button')].find((b) => /Meka 对话/.test(b.getAttribute('aria-label') || ''));
@@ -544,7 +452,7 @@ const CHECKS = [
         await ctx.session.evaluate(
           `[...document.querySelectorAll('button')].findIndex((b) => (b.textContent || '').trim() === 'Meka 助理')`,
         ),
-      ).catch(() => false); // 还原展开态
+      ).catch(() => false);
       await sleep(400);
       return ctx.pass(
         `段头存在；aria-expanded ${before.expanded}→${after.expanded}（折叠控件 label=${JSON.stringify(before.toggleLabel)}）`,
@@ -635,7 +543,6 @@ const CHECKS = [
     name: '草稿模型选择器非空且可展开（P0 回归点）',
     async run(ctx) {
       await ctx.goto('#/cc-agent/new');
-      // 草稿里有多个 listbox 触发器（权限模式、模型…），必须按 aria-label 精确定位模型那个。
       const triggerSel = 'button[aria-haspopup="listbox"][aria-label^="选择模型"]';
       const label = await ctx.session.waitFor(
         `(() => { const b = document.querySelector(${JSON.stringify(triggerSel)}); return b ? (b.getAttribute('aria-label') || b.textContent || '').trim() : null; })()`,
@@ -643,7 +550,6 @@ const CHECKS = [
       );
       const clicked = await ctx.session.clickSelector(triggerSel);
       if (!clicked) return ctx.fail('模型选择器触发器不可点击');
-      // 首次打开要等模型目录读取 + 可见性计算，900ms 在冷启动下不够（会误报 P0）。
       let options = 0;
       for (let attempt = 0; attempt < 12 && !options; attempt += 1) {
         await sleep(500);
@@ -678,12 +584,8 @@ const CHECKS = [
 
       const evidence = [];
       try {
-        // 索引 0 是「跟随系统」，其余为具体语言。注意选项文案本身也会被本地化，
-        // 所以 language 名取自**切换前**读到的标签，切换一律按索引点击。
         for (let index = 1; index < labels.length; index += 1) {
           const language = labels[index];
-          // 语言选择器只存在于 general tab（meka-assistant tab 下由面板自己的头部替代），
-          // 每轮都必须先回到 general 才能点到它。
           await ctx.goto(LANGUAGE_TAB);
           if (!(await selectLanguageByIndex(ctx.session, index))) {
             return ctx.fail(`语言选项索引 ${index}（${language}）不可点击`);
@@ -698,7 +600,6 @@ const CHECKS = [
           evidence.push(`${language}→「${state.tabLabel}」`);
         }
       } finally {
-        // 无论成败都切回「跟随系统」，不让检查留下语言副作用（main 还会再还原一次原值）。
         await ctx.goto(LANGUAGE_TAB).catch(() => {});
         await selectLanguageByIndex(ctx.session, 0).catch(() => false);
       }
@@ -722,13 +623,6 @@ async function main() {
     console.error(`desktop:ui-smoke: 连不上 CDP 端口 ${port}（先跑 pnpm restart:desktop:remote）：${error.message}`);
     return 2;
   }
-  // 只留**主窗口**：排除独立辅助窗口（侧栏 / 资源占用 / 远程桌面查看器 / 带 `?view=` 的分离窗口）。
-  // ⚠️ 2026-09-24 第三轮上游同步修正：原先只排除 `sidebarWindow|resourceUsageWindow|view=`，
-  // 而 dev 启动会额外开出 `?remoteDesktopViewer=1#/remote-desktop-viewer` 窗口；当它排在主窗口
-  // 之前（或主窗口尚未加载完成）时，脚本会连到查看器页面 ⇒ 所有以主窗口 DOM 为前提的断言整片假红
-  // （实测表现为 WL-1.2/WL-1.3「面板里找不到「配置」按钮」这种误导性结论）。
-  // 因此补充排除 `remoteDesktopViewer`，并**优先选择不带查询串的页面目标**（主窗口 URL 形如
-  // `http://localhost:5174/#/...`，辅助窗口都带 `?`）。
   const auxiliaryWindowPattern = /\?(sidebarWindow|resourceUsageWindow|remoteDesktopViewer|view=)/;
   const pageTargets = targets.filter(
     (t) => t.type === 'page' && !auxiliaryWindowPattern.test(t.url ?? ''),
@@ -757,15 +651,11 @@ async function main() {
   };
 
   try {
-    // 等待渲染进程就绪（dev 冷启动可能还在编译）。
     await session.waitFor(`!!document.querySelector('#root, #app') || document.body.children.length > 0`, {
       timeoutMs: READY_TIMEOUT_MS,
       label: 'renderer ready',
     });
 
-    // 启动期「继续上次中断的任务」恢复弹窗：全屏遮罩会吞掉所有 CDP 真实鼠标事件，阶段 C 现场因此
-    // 出现过 WL-2.x / WL-13 假红（see header 2026-12-02）。关不掉就按前置不满足退出，不让环境问题
-    // 伪装成检查 FAIL。处置契约见 `scripts/shared/meka-smoke-dialogs.mjs`。
     resumeDialog = mergeResumeDialogEvidence(
       resumeDialog,
       await dismissStartupResumeDialog(session, {
@@ -781,9 +671,6 @@ async function main() {
       return 2;
     }
 
-    // 多数断言依赖中文文案（侧栏「Meka」「插件」、面板卡片名等），而语言选择器的
-    // aria-label 会被本地化、没有稳定 testid。因此先把语言归一到简体中文，跑完再还原：
-    // 这样检查结果与用户当前语言无关，也不会把语言偏好留在被改过的状态。
     let originalLanguageIndex = null;
     let languageOptions = null;
     try {
@@ -799,14 +686,11 @@ async function main() {
         }
       }
     } catch {
-      // 归一失败不阻断：检查自身会在语言不符时给出 FAIL/UNVERIFIED。
     }
 
     try {
       for (const check of CHECKS) {
         if (options.filter && !check.id.includes(options.filter) && !check.name.includes(options.filter)) continue;
-        // 渲染器重载/设置页 long-task 期间恢复弹窗可能重新出现；每个检查前快速复检
-        // （已处置过或候选为 0 时立即返回；只有标记被重挂清掉时才等 15s 让它重新出现）。
         const dialogBeforeCheck = await dismissStartupResumeDialog(session, {
           appearWaitMs: CHECK_DIALOG_APPEAR_WAIT_MS,
           closeTimeoutMs: CHECK_DIALOG_CLOSE_TIMEOUT_MS,

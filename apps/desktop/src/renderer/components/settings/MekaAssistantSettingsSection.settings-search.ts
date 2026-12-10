@@ -3,16 +3,6 @@ import {
   type SettingsSearchModule,
 } from './settingsSearchTypes';
 
-/**
- * Static search metadata owned by this settings module; no component mounting or IPC.
- *
- * The Meka assistant tab declares its own catalog entries so it stays inside the upstream
- * per-tab completeness guard (`TAB_IDS` × `TAB_LABEL_KEY`) while its three cards
- * (P4 root, MCPRouter, MekaDesign) remain individually searchable.
- *
- * `keywordKeys` carry the confirmation-dialog copy and sub-card headings that belong to the
- * same setting, so those strings stay searchable even though they are not the row title.
- */
 export const mekaAssistantSettings = defineSettings({
   tab: {
     id: 'mekaAssistant',
@@ -69,8 +59,6 @@ export const mekaAssistantSettings = defineSettings({
 
 export default {
   id: 'meka-assistant',
-  // Appended after the upstream 0–17 sequence: Meka's tab sits between providers and billing
-  // in the sidebar, but order only sequences declarations and must not renumber upstream modules.
   order: 18,
   entries: Object.values(mekaAssistantSettings),
 } satisfies SettingsSearchModule;

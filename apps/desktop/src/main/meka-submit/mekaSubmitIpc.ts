@@ -89,8 +89,6 @@ export function registerMekaSubmitIpcHandlers(ports: MekaSubmitIpcPorts) {
   mekaHandle(MEKA_HOST_SUBMIT_OPEN_CHANNEL, mekaOpen, ({ sessionId, ownerGeneration: _owner, ...hints }) => ports.service.openRun(sessionId, hints));
   mekaHandle(MEKA_HOST_SUBMIT_ACTION_CHANNEL, mekaAction, ({ sessionId, runId, revision, action }) =>
     ports.service.updateDraft({ runId, revision, action }, sessionId));
-  // Read-only channel invoked by device-link dispatch via invoke-registry's synthetic event
-  // (sender === undefined, frameId === -1). Local untrusted frames are rejected fail-closed.
   ports.handle(MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL, async (event, input) => {
     const isSyntheticRemoteInvoke = Boolean(event) && event.sender === undefined && event.frameId === -1;
     if (!isSyntheticRemoteInvoke && !ports.trusted(event)) {
@@ -121,7 +119,7 @@ export function registerMekaSubmitIpcHandlers(ports: MekaSubmitIpcPorts) {
     const channel = type === 'updated' ? MEKA_HOST_SUBMIT_UPDATED_EVENT : MEKA_HOST_SUBMIT_LOG_EVENT;
     for (const win of ports.windows()) {
       if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
-        try { win.webContents.send(channel, { ...payload, ownerStamp: stamp }); } catch { /* window closed */ }
+        try { win.webContents.send(channel, { ...payload, ownerStamp: stamp }); } catch { }
       }
     }
     if (ports.broadcastRemote) {

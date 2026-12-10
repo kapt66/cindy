@@ -1,22 +1,3 @@
-/**
- * Remote agent-transport lifecycle registry.
- *
- * Every remote session (SSH host or `mcpr:<instanceId>`) opens its own transport
- * (an SSH exec channel or an MCPRouter WebSocket) inside
- * `remoteCcQueryFactory`. The agent's `close()` normally disposes it, but a
- * session can leave Maker's active set on a path that never reaches the agent's
- * close (a worker session that finished its turn and was archived, an event loop
- * that ended, a failed abort). When that happens the transport stays open, the
- * MCPRouter runtime keeps counting an active tunnel, and every commit/push/submit
- * on that instance is rejected with `blocked / session-open` until the whole app
- * restarts. It reproduced 2026-10-30: `activeTurnCount` 0 → create worker →
- * archive worker → 1, still 1 twelve hours later.
- *
- * So the transport itself is the source of truth: registration happens when the
- * factory opens it, and any retirement path (agent close, session close hook,
- * worker archive) releases it through the same single-shot entry point.
- */
-
 import { classifyRemoteSessionTransport } from './remote-session-routing.js';
 
 export interface RemoteTransportEntry {
@@ -28,9 +9,7 @@ export interface RemoteTransportEntry {
 
 export interface RemoteTransportRegistration {
   isCurrent(): boolean;
-  /** Remove this generation without disposing the transport again. */
   unregister(reason?: string): boolean;
-  /** Remove and dispose this generation if it still owns the entry. */
   release(reason: string): Promise<boolean>;
 }
 
@@ -40,7 +19,6 @@ export interface RemoteTransportSnapshot {
   openedAt: number;
 }
 
-/** 按**隧道身份**登记的 transport 快照（`psb:` 的 Codex app-server 连接等）。 */
 export interface RemoteHostTransportSnapshot {
   hostId: string;
   openedAt: number;
@@ -62,22 +40,11 @@ export interface RemoteTransportEvent {
 }
 
 const transports = new Map<string, RemoteTransportEntry>();
-/**
- * 隧道身份 → transport。
- *
- * 为什么需要这一档：`psb:` 与 `mcpr:` 的 Codex app-server 连接都按**隧道身份**
- * （`psb:<PSB sessionId>` / `mcpr:<instanceId>`）复用，而不是按单个 Maker 会话——同一隧道
- * 身份上可以先后重建 runtime，也可以并发挂载多条 Codex 会话，但那条长连接只有一条。它同样会
- * 「会话退休但不经过 agent close」地泄漏，导致服务端持续统计活动隧道（PSB 牵住 stop / commit，
- * MCPRouter 牵住 submit 并在 runtime 切换时阻塞新的 `mode=cc-mgr` 隧道），所以两种作用域都
- * 必须有统一登记与释放入口。
- */
 const hostTransports = new Map<string, RemoteTransportEntry>();
 let nextRegistrationToken = 0;
 const events: RemoteTransportEvent[] = [];
 const MAX_EVENTS = 200;
 
-/** Dev diagnostics: why a transport was opened/released and how far disposal got. */
 export function recordRemoteTransportEvent(
   type: RemoteTransportEvent['type'],
   sessionId: string,
@@ -95,7 +62,6 @@ let logger: {
   warn(message: string, details?: Record<string, unknown>): void;
 } | null = null;
 
-/** Route registry warnings into the desktop maker logger once it exists. */
 export function setRemoteTransportLogger(
   next: { warn(message: string, details?: Record<string, unknown>): void } | null,
 ): void {
@@ -130,9 +96,6 @@ export function registerRemoteTransport(
   dispose: () => Promise<void>,
   now: number = Date.now(),
 ): RemoteTransportRegistration {
-  // A replaced session (runtime refresh / agent switch) may reuse the business
-  // id. The old entry is dead weight once the new transport is registered, but we
-  // cannot `await` here — fire-and-forget so the stale socket still gets closed.
   const previous = transports.get(sessionId);
   const token = ++nextRegistrationToken;
   transports.set(sessionId, { token, hostId, openedAt: now, dispose });
@@ -163,12 +126,6 @@ export function listRemoteTransports(): RemoteTransportSnapshot[] {
   }));
 }
 
-/**
- * 登记一条按**隧道身份**持有的 transport（`psb:` 的 Codex app-server 连接）。
- *
- * 与按会话登记同一纪律：被复用/替换的旧条目必须关掉（fire-and-forget，旧连接不能挂在
- * 一张没人认领的表里），释放入口单一（`releaseRemoteHostTransport`）。
- */
 export function registerRemoteHostTransport(
   hostId: string,
   dispose: () => Promise<void>,
@@ -202,27 +159,15 @@ export function listRemoteHostTransports(): RemoteHostTransportSnapshot[] {
   }));
 }
 
-/**
- * Release the transport owned by a tunnel host identity (`psb:<sessionId>` / `mcpr:<instanceId>`).
- *
- * 与 `releaseRemoteTransport` 同一单次语义：先移除条目再 dispose，因此 agent close、
- * 会话结束释放、应用退出三条路径都调它时只有第一条真正干活。
- */
 export async function releaseRemoteHostTransport(hostId: string, reason: string): Promise<boolean> {
   return detachMekaRemoteTransport(hostTransports, hostId, reason)?.() ?? false;
 }
 
-/**
- * 应用退出 / 账号边界：把两种作用域里登记的长连接全部释放。
- *
- * 退出路径不该逐会话推理「哪条还可能活着」——登记表本身就是唯一真源。
- */
 export async function releaseAllRemoteTransports(
   reason: string,
 ): Promise<{ sessions: number; hosts: number }> {
   const sessions = [...transports.keys()].map((id) => detachMekaRemoteTransport(transports, id, reason));
   const hosts = [...hostTransports.keys()].map((id) => detachMekaRemoteTransport(hostTransports, id, reason));
-  // Both registries are detached before the first disposer can re-enter either one.
   await Promise.allSettled([
     ...sessions.map((dispose) => dispose?.()),
     ...hosts.map((dispose) => dispose?.()),
@@ -230,11 +175,6 @@ export async function releaseAllRemoteTransports(
   return { sessions: sessions.length, hosts: hosts.length };
 }
 
-/**
- * Release the transport owned by `sessionId`, if any. Single-shot: the entry is
- * removed before disposal, so agent close, session close and worker archive can
- * all call this and only the first one does the work.
- */
 export async function releaseRemoteTransport(sessionId: string, reason: string): Promise<boolean> {
   return detachMekaRemoteTransport(transports, sessionId, reason)?.() ?? false;
 }
@@ -268,16 +208,6 @@ function detachMekaRemoteTransport(
   };
 }
 
-/**
- * Maker reuses task IDs, but gives each runtime its own startup options object.
- *
- * Host-scoped transports (`mcpr:` / `psb:` Codex app-server) can be shared by
- * multiple concurrent runtimes (or overlap briefly during a runtime rebuild), so
- * host ownership is reference-counted by live runtime options rather than a
- * single latest-writer slot: closing one Codex session keeps the shared tunnel
- * open while another Codex runtime still uses that host, and closing the last
- * one releases it synchronously before any await.
- */
 export function createMekaRemoteTransportLifecycle() {
   const latestSessionLifecycleOptions = new Map<string, object>();
   const activeHostLifecycleOptions = new Map<string, Set<object>>();
@@ -334,19 +264,12 @@ export function createMekaRemoteTransportLifecycle() {
         }
         retiredHostLifecycleOptions.add(options);
       }
-      // Capture both generations before yielding or calling a disposer that can register again.
       await releaseSession?.();
       await releaseHost?.();
     },
   };
 }
 
-/**
- * 终端状态 / worker 回收时收口一条 MCPRouter 会话的远端隧道：
- *  1. 总是释放按会话登记的隧道（`cc-mgr` / `pi`）；
- *  2. 仅当同一 `mcpr:<instanceId>` 上已无其它活跃 Codex 会话（内存运行态与持久化活动会话均为空）
- *     时，释放共享的 Codex app-server 隧道及其缓存控制通道。
- */
 export async function releaseMcprSessionTransportsIfUnused(input: {
   sessionId: string;
   remoteHostId: string | null | undefined;

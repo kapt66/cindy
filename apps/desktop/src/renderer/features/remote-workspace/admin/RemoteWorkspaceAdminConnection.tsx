@@ -1,82 +1,3 @@
-/**
- * 「远程工作区 › 远程连接」分类的页面主体：上下分栏（顶部服务器管理 + 客户端/串流控制，底部串流画面）。
- *
- * 数据全部来自**工作区级**桥（`psbWorkspaceAdminBridge.ts`，契约正本
- * `shared/psb-workspace-admin.ts`）：
- *   - 工作区信息（客户端 / 工作区 / 目录 / 占用 / 桌面会话）来自 `adminContext` 的宿主；
- *   - 启动 / 停止 / 状态按 `workspaceId` 操作；主进程走 PSB 的**工作区级服务接口**
- *     `stream/subscribe` 拿**桌面访问会话** id 订阅串流（**不建 Agent 会话**；旧 PSB 才过渡
- *     回退到内部会话），用户任务是否结束、是否还存在都不影响这里的按钮。
- *
- * ## 结构（2026-11-26 独立审查 r4 收口）
- *
- * 组件只负责**渲染与接线**，状态机 / HUD / 全屏分别由三个 hook 持有：
- *
- *   - `useAdminStreamSession`：显式联合状态（idle / starting / connecting / waiting-frame /
- *     streaming / stopping / error）、事件订阅、启动 / 停止、自动重试、可见性释放、跨窗口
- *     收敛与卸载令牌；
- *   - `useStreamHud`：「串流信息」HUD 的开关与最近 1s 采样；
- *   - `useFullscreen`：全屏状态与切换（浏览器是唯一事实）。
- *
- * 画面里的本地 UI（详情浮层 / HUD / 全屏退出按钮）与输入 / 光标两个既有 hook 不变。
- *
- * ## 布局
- *
- * 1. 上下分栏：顶部左半是客户端控制菜单（客户端/工作区信息 + 启动/停止/详情），右半由页面
- *    注入 `leading`（服务器控制菜单）；顶部下面单独一整行是串流控制菜单（串流信息 / 只读状态 /
- *    状态文案 / 全屏）；底部是占满剩余高度的画面。
- * 2. 画面：`flex-1 min-h-0` 的 canvas 容器，等比铺满、容器自己 `overflow-hidden`，不产生第二层
- *    滚动条；未启动 / 等待时在画面上叠可聚焦的空态说明。
- *
- * **临时提示一律不占布局**（2026-11-27 用户口径：「不要有临时提示信息固定存在并影响布局」）：
- * 启动过程和失败原因在执行窗口内；观看中的串流错误 / 停止失败 / 被 PSB 关闭的原因经全局 toast（
- * `@/lib/toast`，`ToastContainer` 绝对定位、自动消失）呈现，**不再**在控制条下方渲染
- * `border-b` + `shrink-0` 的内联条。布局里只保留**持久状态**：控制条上的「串流未启动 /
- * 正在启动桌面访问… / 已连接等待画面 / 串流中」、详情浮层字段与画面本身。
- *
- * **详情是浮层，不占布局**：点「详情」在按钮下方弹 Popover（分辨率 / 编码 / 帧率 / 最近
- * 错误 / `reasonCode` / `desktopSession`），Esc、点外部或再点按钮关闭；打开与关闭都不改变
- * 控制条高度、不让画面位移。
- *
- * **串流信息**：控制条里的「串流信息」开关打开后，画面右上角浮出性能 HUD（半透明深色
- * chrome，可关闭）：分辨率、编码/解码器、最近 1s FPS、最近 1s 码率、解码耗时 avg/p95、丢帧、
- * 解码队列、连接状态。数据来自本端收到的帧数/字节数 + `psbStreamPlayer` 的解码统计；没有 /
- * 读不到的字段显示「—」，不编造。HUD 是浮层，不改变布局。
- *
- * **全屏是极简模式**：进入全屏后页面 chrome 全部由原生全屏隐藏，画面里只保留右下角一个全屏
- * 切换图标按钮（带 Tip / Esc 提示），Esc 或按钮退出；控制条只存在于非全屏。已开启的「串流
- * 信息」HUD 在全屏下仍显示在右上角。全屏与工作区可用性绑定，不依赖会话状态。
- *
- * **进入页面不自动启动**（2026-11-26 用户口径）：不再因为远端 `desktopSession:running` /
- * `status.active` 自动 `adminStreamStart`，一律由用户点「启动」明确开始；页面进入时保持
- * 「串流未启动」空占位（HUD 字段为「—」）。**只有页签不可见 / 关闭 / 切工作区时才自动释放**
- * 观看名额（先补释放键鼠；PSB 每工作区观看名额有限，见产品正本 §2.4、工程契约 §5）；切到
- * 版本控制 / 设置分类**不释放**（面板保活，回来仍是同一场串流）。
- *
- * 桌面启动、停止和修复通过统一任务触发。启动成功后建立工作区观看端，首帧绘制后显示串流中。
- *
- * **「已连接」与「有画面」是两个状态**：`connecting` 只表示本端订阅已建立（「启动」成功、
- * 按钮切「停止」），`streaming` **只由本端收到的 `frame` 事件**进入。PSB 的 `active` 表示
- * 「那台机器此刻有没有采集」，既不是「本端有画面」，也不能反过来把已经在播的画面切回未启动；
- * 它只留在 `status` 里供提示 / 详情使用。启动成功到首帧之间面板显示「已连接，等待画面…」。
- *
- * **停止 / 关闭 / 错误立即清空画面（含停止失败）**：`adminStreamStop` reject 时同样无条件
- * 复位「未订阅 / 未流式」并 `clearPicture()`，只留一条中性可行动 toast（停止失败不留冻结帧、
- * 不留「串流中 / 停止」按钮）；`closed` / 错误断开 / 切工作区 / 卸载路径一致。成功路径不留
- * 上一轮的提示，避免旧原因挂在新状态上。
- *
- * **可交互观看**：画面在订阅建立后接受键鼠 / 滚轮输入，指针进入画面即由远端接管（位置同步
- * 到远端机器）；全屏时键鼠全部转发到远端并拦住宿主默认行为（只留 F5 / F11 / F12、
- * Ctrl+Shift+I/J/C 给宿主自救）。输入经**工作区级** `adminStreamInput` 发到同一条串流 WS；
- * 该通道缺失（旧 preload）时降级成「只读观看」并如实标注；上行失败经节流提示后回到未启动。
- *
- * **宿主光标形状同步**：PSB 把客户端上报的宿主光标作为 `stream.cursor` 文本帧转发，main
- * 校验后推 `PsbStreamEvent{type:'cursor'}`；本组件交给 `usePsbStreamCursor` 把形状（`name`）
- * 映射成 **CSS 关键字**写到 **canvas（画面区域）**，外观永远是宿主本机指针风格。只有鼠标停在
- * 画面区域时才同步；离开画面立即恢复宿主默认，HUD / 全屏退出按钮 / 控制条这些本地 UI 不受
- * 影响。停止 / closed / 错误 / 切工作区 / 卸载恢复宿主默认光标。
- */
-
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Cast, Eye, Link2, Minimize2, MousePointerClick, Play, Square, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -125,7 +46,6 @@ import { tryGetPsbWorkspaceAdminBridge } from './psbWorkspaceAdminBridge';
 import { usePsbStreamCursor } from './usePsbStreamCursor';
 import { usePsbStreamInteraction } from './usePsbStreamInteraction';
 
-/** 详情里没有值时的占位（不编造数据）。 */
 const EMPTY_VALUE = '—';
 
 function mekaObserveStreamCanvas(
@@ -157,13 +77,6 @@ function mekaObserveStreamCanvas(
   });
 }
 
-/**
- * 「为什么现在没有画面」的引导文案。
- *
- * 机器判断按 PSB 的 `reasonCode` / `desktopSession`（结构化字段），不解析中文；中文原话
- * （`lastErrorZh`）只在没有结构化归因时兜底显示。`null` 一律当「未知」，不显示
- * 「没有桌面会话」这种会把网络抖动说成事实的句子。
- */
 function streamReasonHintKey(
   context: PsbWorkspaceAdminContext,
   status: PsbWorkspaceAdminStreamStatus | null,
@@ -182,7 +95,6 @@ function streamReasonHintKey(
   return null;
 }
 
-/** 桌面会话三态 → 本地化短词；`null` = 未知（显示占位，不猜 `none`）。 */
 function desktopSessionLabel(
   t: ReturnType<typeof useTranslation>['t'],
   state: PsbWorkspaceAdminContext['desktopSession'],
@@ -218,16 +130,10 @@ function MekaAdminStreamConnection({
   const bridge = tryGetPsbWorkspaceAdminBridge();
   const workspaceId = context.workspaceId;
   const panelVisible = active !== false && shellVisible !== false;
-  // 服务器状态只读一份：顶部右栏服务器面板与左栏「切换服务器」共用。
   const server = useWorkspaceServer({
     context,
     visible: panelVisible && !psbAdminContextIsStale(context),
   });
-  /**
-   * stale（固定信息来自本机快照 / 工作区已不可见）：串流是工作区写操作，启动前先给可行动
-   * 原因，而不是把一次注定失败的 PSB 请求变成一条不可读的错误。画面区照旧渲染 —— 页头与
-   * 降级原因由 panel 负责，这里只负责「点启动时说清楚为什么不行」。
-   */
   const stale = psbAdminContextIsStale(context);
   const blockedActionKey = stale ? psbAdminContextActionBlockedKey(context) : null;
 
@@ -263,20 +169,12 @@ function MekaAdminStreamConnection({
     if (result.status === 'failed') toast.error(psbFailureText(t, result.error));
     return result.status === 'occupied';
   }
-  /**
-   * `t` 的最新引用：订阅 / 定时器里的文案按当下语言取，但**不因语言切换重订阅 / 重开播**
-   * （旧实现把 `t` 放进事件订阅依赖，切语言就重挂监听）。
-   */
   const translateRef = useRef(t);
   translateRef.current = t;
   const translate = useCallback(() => translateRef.current, []);
 
   const hudRef = useRef<ReturnType<typeof useStreamHud> | null>(null);
 
-  /**
-   * 串流会话状态机。首帧到达时：送进播放器 + 计入 HUD 的 1s 窗口（HUD hook 在下面创建，
-   * 通过 ref 取，避免 hook 间循环依赖）。
-   */
   const session = useAdminStreamSession({
     bridge,
     workspaceId,
@@ -308,10 +206,6 @@ function MekaAdminStreamConnection({
   hudRef.current = hud;
   const fullscreen = useFullscreen(stageRef);
 
-  // 播放器：canvas 挂载后创建；WebCodecs 缺席时 playerUnavailable → 空态里说明不支持。
-  //
-  // 依赖刻意留空、`t` 走 `translateRef`：否则观看中切换界面语言会让 effect 重跑并 dispose 当前
-  // 播放器，新实例再也拿不到上一次的 config（画面空白，必须手动停 / 再启动才恢复）。
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return undefined;
@@ -344,8 +238,6 @@ function MekaAdminStreamConnection({
     };
   }, [session.reportFailure, session.reportMekaFramePainted]);
 
-  // 键鼠交互（可交互观看）：输入归一 / 全屏捕获 / 释放策略都在 hook 里，这里只消费状态。
-  // 上行失败 → 会话 hook 节流提示并回 idle（旧实现静默吞掉，「鼠标不动了」无任何反馈）。
   const interaction = usePsbStreamInteraction({
     workspaceId,
     stageRef,
@@ -356,8 +248,6 @@ function MekaAdminStreamConnection({
     onSendError: session.reportInputError,
   });
 
-  // 宿主光标形状：订阅建立后跟随远端**形状**，但只把 CSS 关键字写到 canvas（画面区域）、由
-  // 本机主题渲染外观；指针离开画面立即恢复宿主默认。停止 / closed / 错误 / 切工作区 / 卸载回默认。
   usePsbStreamCursor({
     bridge,
     canvasRef,
@@ -373,17 +263,12 @@ function MekaAdminStreamConnection({
     };
   }, []);
 
-  /**
-   * 全屏切换：进入成功后把焦点放回画面并尽力申请 Keyboard Lock（不支持则降级，不影响事件级
-   * 捕获）；`fullscreenchange` 里 `usePsbStreamInteraction` 还会幂等重试一次。
-   */
   const toggleFullscreen = useCallback(async () => {
     const entered = await fullscreen.toggle();
     if (!entered) return;
     try {
       stageRef.current?.focus({ preventScroll: true });
     } catch {
-      // 元素已移除：焦点留在原处不影响事件级捕获（document 监听）。
     }
     interaction.requestKeyboardLock();
   }, [fullscreen, interaction]);
@@ -397,8 +282,6 @@ function MekaAdminStreamConnection({
     phase,
   });
   const stopDisabled = adminStreamStopDisabled({ bridgeReady: Boolean(bridge), phase });
-
-  /* ------------------------------ 展示字段 ------------------------------ */
 
   const reasonHintKey = streamReasonHintKey(context, status);
   const psbHint = status?.lastErrorZh?.trim() || context.lastErrorZh?.trim() || null;
@@ -437,7 +320,6 @@ function MekaAdminStreamConnection({
       : inputState === 'interactive'
         ? t('remoteWorkspace.admin.inputInteractive')
         : t('remoteWorkspace.admin.inputReadOnly');
-  // 全屏接管时键鼠自救组合随平台不同：Windows/Linux 是 Ctrl+Shift，macOS 是 Cmd+Alt。
   const capturedHintKey =
     window.electronAPI?.platform === 'darwin'
       ? 'remoteWorkspace.admin.inputCapturedHintMac'
@@ -449,8 +331,6 @@ function MekaAdminStreamConnection({
         ? t('remoteWorkspace.admin.inputInteractiveHint')
         : t('remoteWorkspace.admin.inputReadOnlyHint');
   const inputHintId = `remote-workspace-admin-stream-input-hint-${workspaceId}`;
-
-  /* ------------------------------ 串流信息 HUD ------------------------------ */
 
   const hudPlayerStats: PsbStreamPlayerStats | null = hud.snapshot?.playerStats ?? null;
   const hudCodec =
@@ -469,8 +349,6 @@ function MekaAdminStreamConnection({
       : EMPTY_VALUE;
   const hudDropped = hudPlayerStats ? String(hudPlayerStats.droppedFrames) : EMPTY_VALUE;
   const hudQueue = hudPlayerStats ? String(hudPlayerStats.queueDepth) : EMPTY_VALUE;
-
-  /* -------------------------------- 控制条 -------------------------------- */
 
   type UnityMode = 'local' | 'intranet' | 'custom';
   const unityStatus = server.status?.unity as
@@ -502,7 +380,6 @@ function MekaAdminStreamConnection({
         : await server.runAction('clear-unity-address');
     if (result?.outcome === 'succeeded') {
       toast.success(t('remoteWorkspace.admin.switchServerDone'));
-      // 地址只认最新远端 read；动作回执里的 status 不作为展示事实。
       await server.refresh();
     } else if (result?.outcome) {
       toast.warning(t('remoteWorkspace.admin.switchServerFailed'));
@@ -608,7 +485,6 @@ function MekaAdminStreamConnection({
       aria-label={t('remoteWorkspace.admin.streamInfo')}
       className="flex w-full flex-nowrap items-center gap-1 overflow-hidden"
     >
-      {/* 启停串流放在串流画面顶部的控制行；客户端管理只保留 Unity PlayMode 与服务器切换。 */}
       {!mekaStartTask.loading && (playing || phase === 'stopping') ? (
         <Button
           ref={mekaStreamButtonRef}
@@ -643,7 +519,6 @@ function MekaAdminStreamConnection({
         allowWhileLoading loading={mekaRepairTask.loading} onClick={() => void mekaRepairTask.run()}>
         {t('mekaRemoteTask.desktopRepair')}
       </Button>
-      {/* 串流信息：右上角性能 HUD 的开关（HUD 是浮层，开合不改变控制条 / 画面布局）。 */}
       <Button
         type="button"
         size="xs"
@@ -658,9 +533,6 @@ function MekaAdminStreamConnection({
         {t('remoteWorkspace.admin.streamInfo')}
       </Button>
       <div className="ml-auto flex w-full min-w-0 flex-nowrap items-center justify-end gap-1 [@container(min-width:561px)]:w-auto">
-        {/* 可交互 / 只读：让用户知道「现在鼠标键盘属于远端」而不是本地。
-            键盘焦点也能到它（span 挂 tabIndex + Tip 在 focus 时打开），小屏 / 读屏用户
-            不会因为它是纯文本就拿不到这条说明。 */}
         <Tip text={inputHint} side="bottom">
           <span
             tabIndex={0}
@@ -706,8 +578,6 @@ function MekaAdminStreamConnection({
             aria-pressed={fullscreen.isFullscreen}
             onClick={() => void toggleFullscreen()}
           >
-            {/* 用户口径：控制条上要能直接读到「全屏 / 退出全屏」，不做纯图标按钮；
-                尺寸与同排的启动 / 停止 / 详情一致（xs = 24px）。 */}
             {fullscreenLabel}
           </Button>
         </Tip>
@@ -717,8 +587,6 @@ function MekaAdminStreamConnection({
 
   return (
     <div className="flex h-full min-h-0 flex-col [container-type:inline-size]">
-      {/* 上下分栏：上面是服务器管理 + 客户端/串流控制（高度有限，内部各自滚动），下面是串流画面。
-          页面本身不滚动；更多配置走按钮弹窗，提示走 toast，都不改变这里的高度。 */}
       <div
         data-testid="remote-workspace-admin-connection-controls"
         className="flex shrink-0 flex-row overflow-hidden border-b border-[var(--border-default)] [@container(max-width:560px)]:flex-col"
@@ -774,23 +642,17 @@ function MekaAdminStreamConnection({
         {controls}
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
-        {/* 临时提示（失败 / 被关闭）一律走全局 toast（绝对定位、自动消失、不参与布局）：
-          用户明确要求「不要有临时提示信息固定存在并影响布局」。这里只保留**持久状态**：
-          控制条上的串流未启动 / 等待画面文案、详情浮层与画面本身。 */}
         <div
           ref={stageRef}
           data-testid="remote-workspace-admin-stream-stage"
           data-fullscreen={fullscreen.isFullscreen ? 'true' : undefined}
           data-interactive={interaction.interactive ? 'true' : undefined}
           data-stream-keyboard-lock={interaction.keyboardLock}
-          // 画面可操作时可聚焦：被动态的键盘转发只认「画面自身持有焦点」；键盘焦点进来时画一圈
-          // 焦点环（旧实现 `outline-none` 后没有任何可见焦点，键盘用户找不到画面）。
           tabIndex={interaction.interactive ? 0 : undefined}
           aria-label={interaction.interactive ? inputLabel : undefined}
           className={cn(
             'relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[hsl(var(--surface-hsl))] outline-none',
             'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
-            // 全屏时浏览器把本容器铺满屏幕。
             fullscreen.isFullscreen && 'h-full w-full',
           )}
         >
@@ -799,15 +661,8 @@ function MekaAdminStreamConnection({
             aria-hidden
             data-testid="remote-workspace-admin-stream-canvas"
             data-has-picture={phase === 'streaming' ? 'true' : 'false'}
-            // 画面「铺满可用区域并按比例缩放」：`w-full h-full` 让 canvas 的 CSS 盒子等于舞台，
-            // `object-contain` 负责留黑边；不能用 `max-w/max-h` 的原生尺寸盒——远端分辨率不是
-            // 屏幕分辨率时，盒子会按帧尺寸落成（大于舞台就被 `overflow-hidden` 裁掉，小于舞台就
-            // 不放大），两端都表现为「显示不全」。指针映射仍按 `object-contain` 的实际内容矩形
-            // 计算（`fitContentIntoRect`），坐标不受黑边影响。
             className={cn('h-full w-full object-contain', phase !== 'streaming' && 'hidden')}
           />
-          {/* 串流信息 HUD：右上角浮层（半透明深色 chrome，复用 lightbox-toolbar 语义 token），
-            不参与布局；全屏下同样显示。 */}
           {hud.open ? (
             <div
               id="remote-workspace-admin-stream-info"
@@ -882,7 +737,6 @@ function MekaAdminStreamConnection({
             </div>
           ) : null}
           {phase !== 'streaming' ? (
-            // 空态说明可聚焦：键盘 / 读屏用户能停在画面上读到「为什么没有画面」与下一步。
             <div
               data-testid="remote-workspace-admin-stream-overlay"
               tabIndex={0}
@@ -903,8 +757,6 @@ function MekaAdminStreamConnection({
               ) : null}
             </div>
           ) : null}
-          {/* 全屏极简：页面 chrome / 控制条都由原生全屏隐藏，只留右下角一个退出按钮
-            （PSB 网页同款；Esc 也能退出）。 */}
           {fullscreen.isFullscreen ? (
             <Tip text={t('remoteWorkspace.admin.exitFullscreenEsc')} side="left">
               <Button

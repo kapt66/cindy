@@ -65,7 +65,6 @@ describe('Meka native scope in the composer', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'NESTED/' } });
     expect(screen.queryByRole('checkbox', { name: 'different/Hidden.cpp' })).toBeNull();
     expect(screen.getByTitle('mekaSubmitScope.repoPath:nested/Shown.cpp').textContent).toContain('Shown.cpp');
-    // 「建议」文件进入卡片时默认勾选；手动取消后保持取消。
     expect((screen.getByRole('checkbox', { name: 'nested/Shown.cpp' }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole('checkbox', { name: 'nested/Shown.cpp' }));
     fireEvent.click(screen.getByRole('button', { name: 'mekaSubmitScope.folders' }));

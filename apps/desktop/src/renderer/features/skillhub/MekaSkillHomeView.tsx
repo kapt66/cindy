@@ -1,11 +1,3 @@
-/**
- * Meka Skill home.
- *
- * This page deliberately uses the Cindy Skill home presentation and
- * interaction components. The only product boundary here is the remote
- * adapter: catalog, preview files and installation are served by MCPRouter.
- */
-
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -369,11 +361,6 @@ export function MekaSkillHomeView() {
                 />
               ) : (
                 <div className="flex flex-col gap-6">
-                  {/* LocalGroup.active 的语义是「本 Skill home 当前可见」:上游由
-                      SkillhubLocalLayout 的隐藏保活下发(不可见时不再把登录用户认作
-                      已发布作者)。Meka Skill home 是 /cc-agent/meka/skills 的路由元素
-                      (router.tsx),没有隐藏保活层——/meka/skills/market 是同级路由,
-                      离开即卸载,所以挂载期恒为可见。 */}
                   {globalSkills.length > 0 ? (
                     <LocalGroup
                       active

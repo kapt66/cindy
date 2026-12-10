@@ -76,7 +76,6 @@ export function stopMekaSupplyLifecycle(): void {
   disposeMekaSupplyLifecycle = undefined;
 }
 
-/** 窗口聚焦节流间隔（对齐 Cindy AI 网关的 5 分钟聚焦刷新）。 */
 export const MEKA_MODELS_FOREGROUND_REFRESH_INTERVAL_MS = 5 * 60_000;
 
 export function reconcileMekaSupplyAfterResume(): void {

@@ -3,8 +3,6 @@ import { expect, it, vi } from 'vitest';
 import { getMekaRemoteCommandSpec, type MekaRemoteTaskRecord } from '../../../shared/meka-remote-tasks';
 import { createMekaTaskStream } from '../mekaTaskStream';
 
-// 测试价值（unit，PSB transport §6、服务器通道审查）：公开订阅接口验证共享连接、恢复和销毁。
-// 观看端的现有用例不覆盖任务游标。最小失败时序为 seq 1 后断线，seq 2 回补与 seq 3 直播交错。
 class MekaFixtureSocket extends EventEmitter {
   terminate = vi.fn();
   receive(value: unknown) {

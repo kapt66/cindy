@@ -30,8 +30,6 @@ describe('checkForUpdateWithToast', () => {
     expect(mocks.toast.success).toHaveBeenCalledWith('titleBar.updateCheckToast.alreadyLatest');
   });
 
-  // 回归护栏:清单里广告了更高版本、只是本平台这一轮没有可安装资产时,主进程曾返回
-  // 'idle',于是弹「已经是最新版本了」——在明明有新版本时对用户说反话。
   it('no_asset 如实告知有新版但没有可用安装包,不复用「已是最新」', async () => {
     mocks.checkForUpdate.mockResolvedValue({ result: 'no_asset' });
 
@@ -41,8 +39,6 @@ describe('checkForUpdateWithToast', () => {
     expect(mocks.toast.success).not.toHaveBeenCalled();
   });
 
-  // 版本无关(占位 0.0.0)包被有意排除在自动更新之外,那不是「已是最新」,而是
-  // 「这个包不参与更新」;两者对用户的下一步完全不同。
   it('versionless 如实告知本地构建不参与自动更新,不复用「已是最新」', async () => {
     mocks.checkForUpdate.mockResolvedValue({ result: 'versionless' });
 

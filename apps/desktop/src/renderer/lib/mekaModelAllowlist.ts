@@ -26,9 +26,6 @@ const MEKA_CODEX_PROVIDER_IDS = new Set(['openai', 'openai-codex', 'byok-openai-
 
 function mekaAddIdVariants(ids: Set<string>, id: string): void {
   ids.add(id);
-  // PSB 的 openai-codex 快照来自 Pi 原生目录（裸 id，如 `gpt-5.6-sol`）；
-  // 桌面 OpenAI 订阅的 Pi / Claude Code 目录行带 `chatgpt/` 前缀，XD BYOK 行带
-  // `byok-openai-codex/` 前缀；同一型号按带/不带前缀两种 id 比较。
   if (id.startsWith('chatgpt/')) ids.add(id.slice('chatgpt/'.length));
   if (id.startsWith(MEKA_CODEX_BYOK_PREFIX)) ids.add(id.slice(MEKA_CODEX_BYOK_PREFIX.length));
 }
@@ -43,8 +40,6 @@ function mekaModelIdentity(model: MekaPickerCandidate): {
   const matching = new Set<string>();
   if (wire) {
     mekaAddIdVariants(governance, wire);
-    // 有接口声明时只按真实 wire id 匹配，避免“目录别名在名单里、实际发出的
-    // 型号不在名单里”被放行；没有接口时退回目录 id。
     mekaAddIdVariants(matching, wire);
   } else {
     mekaAddIdVariants(matching, model.id);
@@ -65,15 +60,10 @@ function mekaGovernedCategory(
   governanceIds: readonly string[],
 ): MekaFilterCategory | null {
   if (provider.id === MEKA_MANAGED_PROVIDER_ID) return null;
-  // 组织 BYOK 行可能出现在聚合 provider 下（不一定是 byok-openai-codex 本身）；
-  // 只要模型/接口 id 带该前缀，就消费 openai-codex 名单。
   if (governanceIds.some((id) => id.startsWith(MEKA_CODEX_BYOK_PREFIX))) {
     return 'openai-codex';
   }
   if (provider.id === 'xd') return 'xd';
-  // 桌面内置 openai、Pi 原生 openai-codex、组织 BYOK byok-openai-codex，以及
-  // 多账号 ChatGPT 订阅来源（auth.native='codex' / subscriptionPool='openai'）
-  // 都消费 PSB 的同一份 openai-codex 选中集。
   return mekaIsCodexSubscriptionProvider(provider) ? 'openai-codex' : null;
 }
 
@@ -90,8 +80,6 @@ export function resolveMekaPickerAllowlist(
     isHiddenProvider?: (providerId: string) => boolean;
   },
 ): MekaPickerContains | null {
-  // 空数组表示该供应商这一路没有可用名单（拉取失败、响应为空或全部未选中），
-  // 按产品规则只放开该供应商，不牵连另一路。
   const allowed: Record<MekaFilterCategory, Set<string> | null> = {
     xd: selection?.xd?.length ? mekaAllowedIds(selection.xd) : null,
     'openai-codex': selection?.['openai-codex']?.length
@@ -138,8 +126,6 @@ export function resolveMekaPickerAllowlist(
   if (!matched.xd.size && !matched['openai-codex'].size) return null;
   const contains: MekaPickerContains = (providerId, model) => {
     const provider = providers.get(providerId);
-    // 远端电脑/分享来源的 encoded provider id 不在本机目录里：不把它当作
-    // 受约束来源，交给原有远端目录解析。
     if (!provider) return true;
     const identity = mekaModelIdentity(model);
     const category = mekaGovernedCategory(provider, identity.governance);

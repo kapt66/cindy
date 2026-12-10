@@ -1,8 +1,3 @@
-/**
- * Owner-database session metadata mapping, shared by the Desktop host and the
- * Node `cindy-host`. The client is injected; this module imports no Electron.
- */
-
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 
 import type { EngineKind, SessionMeta, SessionStorage, WorkspaceKind } from '@cindy/maker-core';
@@ -16,7 +11,6 @@ import { normalizeRemoteHostId } from '../localDb/mapper.js';
 import { sessions } from '../localDb/schema.js';
 import { resolveSessionIdentityForCreate } from './sessionIdentity.js';
 
-// Task lifecycle path: plugin-engine rows ('acp') round-trip unchanged; built-in rows map as before.
 function toDbKind(k: EngineKind): DbEngineKind {
   return makerToDbEngineKind(k);
 }
@@ -26,9 +20,6 @@ function fromDbKind(k: string): EngineKind {
 }
 
 function normalizeWorkspaceKind(value: unknown): WorkspaceKind {
-  // WL-3.6：`'meka'` 是与 project／dialogue 同级的一级分类，必须在跨层写入路径上
-  // 原样保留，不能收敛成 `'project'`（否则 DB 里出现「有 meka 身份、无 workspace_kind」
-  // 的行，侧栏 Meka 段会整段丢失）。
   if (value === 'dialogue' || value === 'meka') return value;
   return 'project';
 }
@@ -68,16 +59,8 @@ function rowToMeta(row: SessionRow): SessionMeta {
   };
 }
 
-/**
- * Session metadata persistence over the owner database client.
- *
- * The client is injected so the Node `cindy-host` reuses this exact mapping
- * against its own connection instead of growing a second sessions adapter.
- */
 export interface SessionStorageDeps {
-  /** Current owner-bound client; the host swaps it at account boundaries. */
   db(): DbClient;
-  /** Optional per-owner preference cleanup when a task row is hard-deleted. */
   pruneSessionContextBudget?(sessionId: string): void;
 }
 
@@ -95,25 +78,15 @@ export class OwnerSessionStorage implements SessionStorage {
     const agentDeviceId = !remoteHostId || canCombineAgentDeviceWithRemoteHost(meta.agentKind, remoteHostId)
       ? normalizeRemoteHostId(meta.agentDeviceId)
       : null;
-    // 创建侧身份唯一入口：工作区根落到已注册 Meka 项目路径时，新行写成
-    // 「普通 workspaceKind + 成对绑定」，不再写 kind='meka'。这里也覆盖
-    // scheduler / device-link / Orca 等由 maker storage 建行的路径；显式绑定由
-    // 调用方先 provision 行（bootstrap 收口），storage 只负责路径推断。
-    // 本适配器也被不装端口的 apps/host 复用，端口未安装时解析返回 null。
-    // 规则见 docs/dev-rules/meka-assistant-session-binding.md §2。
     const identity = await resolveSessionIdentityForCreate({
       workspaceKind,
       workingDir,
       projectDir,
       remoteHostId,
       agentDeviceId,
-      // SessionMeta 不携带显式绑定：显式身份必须先由 host 创建缝落行
-      // （bootstrap / openSession），storage 只做路径兜底。
       mekaProjectId: null,
       mekaRoleId: null,
     });
-    // 解析读的是当前账号的 Meka 项目注册表；写库用的是进入 create 时捕获的 client。
-    // 中途换账号时不能把另一个账号的项目/角色绑定写进旧账号的行（与其它两条创建缝同口径）。
     if (this.deps.db() !== capturedClient) {
       throw new Error('Account changed while opening the session');
     }
@@ -140,17 +113,12 @@ export class OwnerSessionStorage implements SessionStorage {
       sdkSessionId: meta.sdkSessionId ?? null,
       agentKind: toDbKind(meta.agentKind),
       parentSessionId: meta.parentSessionId ?? null,
-      // null = 本地 session (老 row 也是 null, 兼容); 非空 = 远端 host alias。
-      // 与 localDb sessions:create 同一规范化:trim 后非空才算 remote,空串/空白落 null,
-      // 避免 maker.createSession (maker:create-session / scheduler / Feishu / Orca 等入口)
-      // 把空白 host 原样入库,导致 renderer 按 local 分组、maker 按 remote-like 处理的分裂。
       remoteHostId,
       agentDeviceId,
       source: meta.reviewMode === true ? 'review' : 'desktop',
       createdAt: now,
       updatedAt: now,
     });
-    // 返回值与落库行保持一致：调用方的运行态看到的就是「移动后的 projectDir + 普通 kind」。
     const resolvedMeta: Omit<SessionMeta, 'createdAt' | 'updatedAt'> = binding
       ? { ...meta, workspaceKind: 'project', projectDir: binding.workspacePath }
       : meta;
@@ -163,7 +131,6 @@ export class OwnerSessionStorage implements SessionStorage {
     return rows[0] ? rowToMeta(rows[0]) : null;
   }
 
-  /** Read the product lifecycle status without widening maker-core SessionMeta. */
   async getStatus(id: string): Promise<'active' | 'archived' | 'deleted' | null> {
     const db = this.deps.db().drizzle;
     const rows = await db
@@ -190,13 +157,9 @@ export class OwnerSessionStorage implements SessionStorage {
     if (patch.title !== undefined) updateFields.title = patch.title;
     if (patch.model !== undefined) updateFields.model = patch.model;
     if (patch.sdkSessionId !== undefined) updateFields.sdkSessionId = patch.sdkSessionId;
-    // DB 的 status 列 ('active'|'archived'|'deleted') 是产品归档语义, 走 IPC local-db:sessions:update,
-    // 不在这里写 —— maker-core 接口已经移除了 status 字段。
     const result = await db.update(sessions).set(updateFields)
       .where(and(eq(sessions.id, id), nativeSessionOwnerMatches(expected))).run();
     if (expected && !result.changes) throw new Error('Native session ownership changed during persistence');
-    // The write and its readback belong to the same captured database, even
-    // when the active account changes while the write is settling.
     const rows = await db.select().from(sessions).where(eq(sessions.id, id)).limit(1);
     if (!rows[0]) throw new Error(`Session ${id} not found after update`);
     return rowToMeta(rows[0]);
@@ -219,7 +182,6 @@ export class OwnerSessionStorage implements SessionStorage {
   async delete(id: string): Promise<void> {
     const db = this.deps.db().drizzle;
     await db.delete(sessions).where(eq(sessions.id, id));
-    // 任务行已消失，偏好文件里的档位条目也就没有意义了（软删除保留行，故不在这里清理）。
     try {
       this.deps.pruneSessionContextBudget?.(id);
     } catch (error) {

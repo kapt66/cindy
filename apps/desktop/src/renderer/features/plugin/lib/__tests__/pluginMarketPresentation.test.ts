@@ -8,6 +8,7 @@ import {
   marketItemForInstalledGhost,
   marketItemMatchesInstalledGhost,
   orderPluginCatalogItems,
+  isOrganizationAdoptedPlugin,
   pluginPresentationOrigin,
   pluginUpdateForInstalledVersion,
 } from '../pluginMarketPresentation';
@@ -76,9 +77,20 @@ describe('ghostReapprovalRoute', () => {
   it('asks for a local package when the market cannot supply the bytes', () => {
     expect(ghostReapprovalRoute(null)).toBe('local-package');
     expect(ghostReapprovalRoute(undefined)).toBe('local-package');
-    // conflict = 同 id 归属不清,不能拿市场包顶上去当恢复来源。
     expect(ghostReapprovalRoute(marketItem('p', 'g', 'conflict'))).toBe('local-package');
     expect(ghostReapprovalRoute(marketItem('p', 'g', 'not-installed'))).toBe('local-package');
+  });
+});
+
+describe('isOrganizationAdoptedPlugin', () => {
+  it('recognizes the mark only on a public plugin from the plugin server and leaves its origin public', () => {
+    const adopted = { scope: 'public', sourceType: 'server', organizationAdopted: true } as const;
+    expect(isOrganizationAdoptedPlugin(adopted)).toBe(true);
+    expect(pluginPresentationOrigin(adopted)).toBe('public');
+    expect(isOrganizationAdoptedPlugin({ scope: 'public', sourceType: 'server' })).toBe(false);
+    expect(isOrganizationAdoptedPlugin({ scope: 'organization', sourceType: 'server', organizationAdopted: true })).toBe(false);
+    expect(isOrganizationAdoptedPlugin({ scope: 'public', sourceType: 'git-market', organizationAdopted: true })).toBe(false);
+    expect(isOrganizationAdoptedPlugin(null)).toBe(false);
   });
 });
 
@@ -97,9 +109,6 @@ describe('pluginPresentationOrigin', () => {
     expect(pluginPresentationOrigin({ scope: 'personal', sourceType: 'server' })).toBe('local');
   });
 
-  // Bug／规则依据（2026-11-18 用户实测，迁移总账 §6.75）：MCPRouter 的 private/shared 被协议
-  // 投影成 personal scope，Meka 页曾把它显示成「本地」；两条渠道必须按 surface 分开。
-  // 覆盖缺口：本用例是唯一区分两条渠道同一 scope 的断言。
   it('distinguishes the Meka channel personal scope from a local install', () => {
     const personal = { scope: 'personal', sourceType: 'server' } as const;
 

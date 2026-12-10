@@ -46,7 +46,6 @@ export type MekaP4Changelist = number | 'default' | 'unassigned';
 type MekaSource = { available: boolean; error?: string; warnings: string[] };
 
 export interface MekaSubmitFile {
-  /** Exact executor path, absolute for P4 and repository-relative for Git. */
   path: string;
   relativePath: string;
   action?: string;
@@ -135,8 +134,6 @@ function mekaSubmitTimestamp(value: unknown): number | string | undefined {
   const text = mekaText(value, 64);
   if (!text || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?$/.test(text) ||
       !Number.isFinite(Date.parse(text))) return;
-  // Round-trip the calendar date without the timestamp's offset. Date.parse
-  // alone accepts some nonexistent dates and normalizes them into the next month.
   const date = text.slice(0, 10);
   const midnight = new Date(`${date}T00:00:00Z`);
   if (Number.isFinite(midnight.getTime()) && midnight.toISOString().slice(0, 10) === date) return text;
@@ -151,8 +148,6 @@ function mekaRelativePath(value: unknown): string | undefined {
 
 export function mekaGitPath(value: unknown): string | undefined {
   const relative = mekaRelativePath(value);
-  // The submit runtime normalizes whitespace and uses Git pathspecs. Only
-  // values that remain one exact path through both layers enter an approval.
   return relative && relative === relative.trim() && !relative.startsWith(':') &&
     !/[*?\[\]]/.test(relative) ? relative : undefined;
 }
@@ -365,7 +360,6 @@ export async function collectMekaSubmitWorkspaceFacts(
   const p4 = workspace.directory
     ? ports.readP4Status(sessionId, workspace.directory).catch(() => mekaReadFailure('无法读取本地 P4 工作区'))
     : undefined;
-  // Keep the server-side fan-out bounded; each instance has two parallel root reads.
   const git: MekaGitFacts[] = [];
   const projectId = workspace.projectId;
   const instances = [...new Map(workspace.instances.map(instance => [instance.id, instance])).values()];
@@ -476,8 +470,6 @@ export function buildMekaSubmitTargets(
   }
   const hinted = new Set<MekaSubmitFile>();
   if (options.hintText) {
-    // Require a whole file token or a quoted path. Directory names, substrings and
-    // ambiguous repository-relative paths don't identify a file.
     const tokens = mekaPathKey(options.hintText).matchAll(/"([^"]+)"|'([^']+)'|`([^`]+)`|[^\s,;，。；()\[\]{}"'`]+/g);
     for (const token of tokens) {
       const key = (token[1] ?? token[2] ?? token[3] ?? token[0]).replace(/[。.,，:：]+$/, '');
@@ -511,7 +503,6 @@ export function buildMekaSubmitTargets(
   return detectMekaGitlinkWaitingTargets(ordered);
 }
 
-/** Recompute after every selection change. A registered gitlink blocks the whole parent repository. */
 export function detectMekaGitlinkWaitingTargets(targets: readonly MekaSubmitTarget[]): MekaSubmitTarget[] {
   return targets.map(target => {
     if (target.kind !== 'git' || target.completed || target.skipped) return target;
@@ -572,7 +563,6 @@ export function mekaVerifiedMrUrl(value: unknown): string | undefined {
 }
 
 export function mekaIsManagedSubmitBranch(branch: unknown): branch is string {
-  // Keep the branch shape and length aligned with MCPRouter's isSubmitBranch.
   return typeof branch === 'string' && branch.length <= 120 &&
     /^cindy-meka\/([a-z0-9][a-z0-9._-]{0,31})\/([a-z0-9][a-z0-9._-]{0,63})$/.test(branch) && isSafeBranchBaseRef(branch) &&
     branch.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'));
@@ -636,8 +626,6 @@ export function normalizeMekaExecutorOutcome(
       if (options !== undefined) {
         const expectedUrl = mekaVerifiedMrUrl(options?.expectedMergeRequestUrl);
         const expectedBranch = options?.expectedBranch;
-        // Validate supplied URLs before projecting receipt facts. Malformed URLs
-        // are dropped from facts and would otherwise look like an omitted URL.
         const reportedUrls = [mergeRequest?.url, reply.mergeRequestUrl].filter(url => url !== undefined);
         if (!expectedUrl || !mekaIsManagedSubmitBranch(expectedBranch) || facts.branch !== expectedBranch || created === true ||
             (reportedUrls.length === 0 && created !== false) || reportedUrls.some(url => {

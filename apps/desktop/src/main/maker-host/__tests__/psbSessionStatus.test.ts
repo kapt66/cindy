@@ -1,13 +1,3 @@
-/**
- * PSB 会话状态快照 store（`maker-host/psb-session-status.ts`）。
- *
- * 规则依据：审查 r7 P1 —— 发送前判定此前每次打 `sessionStatus`（GET + 全量列表），
- * 控制面抖动就把健康会话判成发送失败。修正后的口径三条：**TTL 复用**、**事件失效**、
- * **读不到 fail-open**（真终态由建隧道时的 `PSB_*` 报出）。
- *
- * 覆盖缺口：原实现没有这一层，所以没有既有用例可合并；这里放在新文件（单文件 <5s）。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -49,7 +39,6 @@ function sessionStatus(
   } as unknown as PsbSessionStatusResult;
 }
 
-/** PSB 失败错误形状（`PsbClientError` 的稳定字段，见 shared 契约）。 */
 function psbError(code: string, status?: number): Error {
   return Object.assign(new Error(`[${code}] boom`), {
     failure: { code, messageKey: 'remoteWorkspace.error.clientOffline', message: null },
@@ -77,7 +66,6 @@ describe('PSB session status snapshot store', () => {
     await store.read('s1');
     expect(read).toHaveBeenCalledTimes(2);
 
-    // 强制刷新（重绑决策必须看最新事实）。
     await store.read('s1', { maxAgeMs: 0 });
     expect(read).toHaveBeenCalledTimes(3);
   });
@@ -108,7 +96,6 @@ describe('PSB session status snapshot store', () => {
     if (lookup.ok) throw new Error('expected a failed lookup');
     expect(lookup.kind).toBe('unavailable');
     if (lookup.kind !== 'unavailable') throw new Error('unreachable');
-    // 旧快照随失败一起交回：调用方能按「上次看到的事实」继续，而不是完全失明。
     expect(lookup.stale?.status.session.status).toBe('running');
     expect(lookup.failure?.code).toBe('NETWORK');
   });

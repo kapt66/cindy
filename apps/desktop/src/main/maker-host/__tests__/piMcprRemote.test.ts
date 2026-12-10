@@ -1,17 +1,3 @@
-/**
- * `pi-mcpr-remote.ts` —— MCPRouter 上 Pi 远端能力的**唯一接缝**回归。
- *
- * 覆盖三件事：
- *   1. **file ops 复用**:`mcpr:` 的 Pi/Claude file ops 走 `mode=exec` 隧道，跑的
- *      是**与 SSH 同一份** `createRemotePiFileOps` bash 脚本（不是第二份实现）；
- *      文件内容只经 stdinBase64，不进命令行。
- *   2. **启动身份**:`createMcprPiTransport` 在 `mode=pi` 隧道上先发 pi-manager 既有的
- *      `protocol/hello` + `pi/ensure(cmd,env,envHash)`（与 SSH 同形），ensure 响应之后的
- *      字节就是 pi JSONL —— 包括「响应行之后已缓冲的字节」必须一并交给 Pi 协议核心。
- *   3. **二进制路径**:优先读 runtime 注入的 `CINDY_PI_AGENT_BIN`，缺失才退 PATH/布局约定；
- *      都不可执行时给类型化 marker，不静默回落本机路径。
- */
-
 import { PROTOCOL_VERSION } from '@cindy/maker-pi-manager';
 import type { ExecStreamHandle } from '@cindy/maker-remote-ssh';
 import { describe, expect, it, vi } from 'vitest';
@@ -27,7 +13,6 @@ import {
   type McprTunnelOpener,
 } from '../pi-mcpr-remote';
 
-/** 最小假通道（与 `mcprExec.test.ts` 同形，按需注入 stdout / close / error）。 */
 function fakeStream() {
   const writes: string[] = [];
   const stdoutListeners = new Set<(chunk: Buffer) => void>();
@@ -39,7 +24,7 @@ function fakeStream() {
       writes.push(typeof data === 'string' ? data : data.toString('utf8'));
       return true;
     },
-    end() { /* no-op */ },
+    end() { },
     kill() { killed = true; },
     onStdout() { return () => undefined; },
     onStdoutBytes(cb) { stdoutListeners.add(cb); return () => stdoutListeners.delete(cb); },
@@ -53,7 +38,6 @@ function fakeStream() {
     writes,
     get killed() { return killed; },
     lines(): string[] { return writes.join('').split('\n').filter((line) => line.trim().length > 0); },
-    /** 等请求行写出（= 客户端已注册好 stdout 监听，此前的 emit 会丢帧）。 */
     async ready(minLines = 1): Promise<void> {
       await vi.waitFor(() => expect(this.lines().length).toBeGreaterThanOrEqual(minLines));
     },
@@ -71,7 +55,6 @@ const logger = {
   child: () => logger,
 };
 
-/** 记录每条通道的 mode,便于断言「每次都新开一条 exec 隧道」。 */
 function recordingOpener() {
   const streams: ReturnType<typeof fakeStream>[] = [];
   const modes: string[] = [];
@@ -84,14 +67,12 @@ function recordingOpener() {
   return { opener, streams, modes };
 }
 
-/** 读某条通道的请求行。 */
 function execRequest(stream: ReturnType<typeof fakeStream>): Record<string, unknown> {
   const line = stream.lines()[0];
   expect(line, '隧道上应写出请求行').toBeTruthy();
   return JSON.parse(line) as Record<string, unknown>;
 }
 
-/** 结束一条 exec 通道（否则调用方会等末帧超时）。 */
 function finishExec(stream: ReturnType<typeof fakeStream>, exitCode = 0, stdout = ''): void {
   if (stdout) {
     stream.emit(`${JSON.stringify({ stream: 'stdout', dataBase64: Buffer.from(stdout).toString('base64') })}\n`);
@@ -161,7 +142,6 @@ describe('Pi 远端 file ops：走 mode=exec，复用 SSH 那批脚本', () => {
     finishExec(streams[7], 0, 'a\nb\n');
     await expect(list).resolves.toEqual(['a', 'b']);
 
-    // 每次都走 exec 模式、每次都新开一条(单连接单次执行),不复用隧道。
     expect(modes).toEqual(Array(8).fill('exec'));
   });
 
@@ -247,7 +227,6 @@ describe('mode=pi 数据面：hello + pi/ensure 之后同一条隧道就是 JSON
       openTunnel: opener,
     });
 
-    // 首帧必须是 pi-manager 既有的 protocol/hello。
     await stream.ready(1);
     const hello = JSON.parse(stream.lines()[0]) as Record<string, unknown>;
     expect(hello).toMatchObject({ type: 'request', id: 1, method: 'protocol/hello' });
@@ -264,7 +243,6 @@ describe('mode=pi 数据面：hello + pi/ensure 之后同一条隧道就是 JSON
       restart: true,
     });
 
-    // ensure 响应与首个 pi 事件**同一批字节**到达：响应行之后的部分必须原样交接。
     stream.emit(
       `${JSON.stringify({ type: 'response', id: 2, result: { sessionId: 's1', sockPath: '/inst/socks/s1.pi.sock', isReattach: true } })}\n`
       + `${JSON.stringify({ type: 'event', event: 'ready' })}\n`,
@@ -274,9 +252,7 @@ describe('mode=pi 数据面：hello + pi/ensure 之后同一条隧道就是 JSON
     expect(channel).toMatchObject({ sockPath: '/inst/socks/s1.pi.sock', isReattach: true });
     const lines: string[] = [];
     channel.handle.onStdoutBytes((chunk) => lines.push(chunk.toString('utf8')));
-    // 已缓冲的那行(与 ensure 响应同一批字节到达)必须先被交出去,不能被丢掉。
     await vi.waitFor(() => expect(lines.join('')).toContain('"event":"ready"'));
-    // 后续帧继续直通同一条连接。
     stream.emit(`${JSON.stringify({ type: 'event', event: 'later' })}\n`);
     await vi.waitFor(() => expect(lines.join('')).toContain('"event":"later"'));
   });
@@ -331,7 +307,6 @@ describe('createMcprPiTransport：启动身份与 SSH 一致（envHash 覆盖 cm
       + 'exec "$HOME/.xdt-server/v1/pi/pi" \'--mode\' \'rpc\' \'--session-dir\' "$HOME/.xdt-server/v1/pi-agent-home/sessions"',
     );
     expect(ensure.params.env).toEqual({ CINDY_PI_API_KEY: 'k' });
-    // 收到 ensure 响应后,该隧道即 pi JSONL:一行事件必须经共享核心冒泡到 onLine。
     const lines: string[] = [];
     transport.onLine((line) => lines.push(line));
     streams[0].emit(`${JSON.stringify({ type: 'response', id: 2, result: { sessionId: 's1', sockPath: '/s', isReattach: false } })}\n`);
@@ -340,10 +315,6 @@ describe('createMcprPiTransport：启动身份与 SSH 一致（envHash 覆盖 cm
   });
 
   it('psb: 宿主拥有 cwd —— cmd/env 里不得出现 cd 或虚拟路径（真机 Agent cwd=/ 回归）', async () => {
-    // Bug／规则依据：PSB 远程工作区的 cwd 由宿主（PSB 会话记录里的工作区）决定，Cindy 的
-    // `/psb-remote/<目录>` 是**本机虚拟路径**，远端不存在。把它送进 `pi/ensure` 的 cmd 会让
-    // `bash -c` 立即 exit 1；只作为哈希输入也会让 attach 身份漂移。最小失败输入：
-    // `cwd = '/psb-remote/saga2_project-2'` 且 `remoteHostId` 以 `psb:` 开头。
     const { opener, streams } = recordingOpener();
     const transport = createMcprPiTransport({
       remoteHostId: 'psb:c79aa2b2-8a35-4c3f-9784-8a74abb9c2c9',
@@ -374,7 +345,6 @@ describe('createMcprPiTransport：启动身份与 SSH 一致（envHash 覆盖 cm
       streams[0].emit(`${JSON.stringify({ type: 'response', id: 1, result: { protocolVersion: PROTOCOL_VERSION } })}\n`);
       await streams[0].ready(2);
       hashes.push(String((JSON.parse(streams[0].lines()[1]) as { params: { envHash: string } }).params.envHash));
-      // 放 ensure 响应让 open() 收敛,再关掉 transport(不留半开的 pending promise)。
       streams[0].emit(`${JSON.stringify({ type: 'response', id: 2, result: { sessionId: 's1', sockPath: '/s', isReattach: true } })}\n`);
       await transport.close('test');
     }

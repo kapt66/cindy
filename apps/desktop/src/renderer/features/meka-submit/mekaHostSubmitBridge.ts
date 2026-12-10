@@ -25,7 +25,6 @@ import {
 type MekaHostSubmitOwnerRequest = { ownerGeneration: number };
 type MekaHostSubmitOwnerEvent<T> = T & { ownerStamp: DataOwnerPushStamp };
 
-/** Narrow preload contract, usable while the host bridge is absent on older clients. */
 export interface MekaHostSubmitRendererBridge {
   get(input: MekaHostSubmitGetInput & MekaHostSubmitOwnerRequest): Promise<MekaSubmitStatusResult>;
   action(input: MekaHostSubmitActionInput & MekaHostSubmitOwnerRequest & { sessionId: string }): Promise<MekaHostSubmitActionResult>;
@@ -134,7 +133,6 @@ export function useMekaHostSubmitBridge(sessionId: string, options?: UseMekaHost
         if (result?.ok && result.run) apply(result.run);
         else if (!receivedUpdate) setSnapshot({ subscription, view: null });
       }).catch(() => {
-        // Older hosts without meka-host-submit:remote-read degrade silently to no card.
         if (isCurrent() && !receivedUpdate) setSnapshot({ subscription, view: null });
       });
       return () => {

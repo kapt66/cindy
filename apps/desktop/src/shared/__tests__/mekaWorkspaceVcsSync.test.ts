@@ -1,16 +1,3 @@
-/**
- * VCS 同步与文件差异的共享契约测试（2026-12-03）。
- *
- * 测试价值
- * - 生产入口与可观察结果：main 的 `readMekaVcsRequest` 决定 fetch/push/readFileDiff 是否被受理；
- *   `parseMekaVcsRepositorySnapshot` 决定「落后条数」是否有真实数字；`parseMekaVcsFileDiffOperationResult`
- *   决定右侧 Diff 面板是否拿到内容。错一处就是「按钮点了没反应 / 计数编 0 / 面板空白」。
- * - Bug／规则依据：PSB `remote-workspace-vcs.ts` 的 action 闭集、push 必须 confirm、ahead/behind
- *   缺省不补 0、diff 只接受单个安全相对路径。
- * - 最小失败输入：push 缺 confirm、diff 路径 `../x`、ahead 为字符串、diff 结果路径不一致。
- * - tier：unit（纯函数）。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -96,7 +83,6 @@ describe('VCS 请求闭集（fetch/push/readFileDiff）', () => {
         workspaceId: 'ws-1', repositoryId: 'git:repo', action: 'readFileDiff', path,
       })).toBeNull();
     }
-    // P4 特有的 # @ % * / ... 额外拒绝；Git 文件名允许它们。
     expect(readMekaVcsRequest({
       workspaceId: 'ws-1', repositoryId: 'p4:repo', action: 'readFileDiff', path: 'src/a#b.ts',
     })).toBeNull();
@@ -207,8 +193,6 @@ describe('VCS 能力标志与 ahead/behind', () => {
       filesSupported: true,
       verifiedGitRevert: true,
     }, parsed.snapshot);
-    // 页面按钮读的是当前视图（不是 snapshots[]），所以字段必须在这里透出来；
-    // 仓库行也要能读到同一份判断，避免「视图有数字、行上没有」。
     expect(view.behind).toBe(7);
     expect(view.ahead).toBeNull();
     expect(view.upstream).toBeNull();
@@ -229,7 +213,6 @@ describe('VCS 能力标志与 ahead/behind', () => {
     if (parsed?.kind !== 'repository') throw new Error('expected repository');
     expect(parsed.snapshot).not.toHaveProperty('behind');
     expect(parsed.snapshot).not.toHaveProperty('ahead');
-    // 同一份响应里 coverage 与 behind 可以共存；旧服务端两者都缺省时也合法。
     const openedOnly = parseMekaVcsRepositorySnapshot({
       workspaceId: 'ws-1',
       repositoryId: 'git:saga2_server',

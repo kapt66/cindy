@@ -28,20 +28,11 @@ const PERMISSION_ICON: Record<GhostPermissionItem['kind'], LucideIcon> = {
   skill: GraduationCap,
   reveal: FolderOpen,
   workspace: FolderPlus,
-  // Meka 两条能力槽:文件揭示(reveal)与 MCPRouter route 白名单(mcpr)。
-  // 上游把这个映射抽成本模块时还没有这两个 kind,但它们已在
-  // shared/ghost.ts 的 GhostPermissionItem['kind'] 里,漏项会让本表类型不完整。
-  // 映射与 MekaDevInstallReview.tsx 的 KIND_ICON 保持一致(reveal→FolderOpen,
-  // mcpr→Network),两处不得分叉。
   mcpr: Network,
   'live-screen': Smartphone,
   'file-opener': FileInput,
 };
 
-/**
- * Chooses a visual affordance without changing the host-owned permission title or meaning.
- * Shared by the plugin detail page and the install confirmation dialog.
- */
 export function permissionItemIcon(item: GhostPermissionItem): LucideIcon {
   if (item.labelKey === 'panelLeft') return PanelLeft;
   if (

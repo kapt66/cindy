@@ -20,7 +20,6 @@ describe('listMekaSkillCatalog', () => {
 
   it('lists three-level bundled skills and reads their frontmatter', async () => {
     const root = await createTempDir('meka-skill-catalog-');
-    // 夹具沿用随包唯一幸存的那条 skill 的三级形态（`通用/<子类>/<id>/SKILL.md`）。
     const skillRoot = path.join(root, '通用', 'platform', 'platform-capabilities');
     await mkdir(skillRoot, { recursive: true });
     await writeFile(

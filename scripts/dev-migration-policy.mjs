@@ -17,10 +17,6 @@ function git(repoRoot, args, { allowFailure = false } = {}) {
 }
 
 export function resolveMigrationBaseRef(repoRoot) {
-  // Private Cindy Meka keeps its canonical release history on meka/main while
-  // origin/main remains the upstream Cindy synchronization branch. Prefer the
-  // product branch when present; upstream checkouts do not have this ref and
-  // retain the original origin/main behavior.
   for (const baseRef of ['meka/main', 'origin/main']) {
     if (
       git(repoRoot, ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], {
@@ -35,7 +31,6 @@ export function resolveMigrationBaseRef(repoRoot) {
   );
 }
 
-/** Find committed branch-only and uncommitted migration artifacts. */
 export function findUnmergedMigrationArtifacts(repoRoot) {
   const baseRef = resolveMigrationBaseRef(repoRoot);
   const committed = git(repoRoot, [
@@ -67,8 +62,6 @@ const journalPath = DRIZZLE_PATH + '/meta/_journal.json';
 const pinKey = 'cindy.reviewedMigrationPrefix';
 const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-// A local operator pins the deployed personal layout and the upstream layout
-// reviewed alongside it. Neither a branch name nor a file supplied by the branch is an approval.
 function matchesReviewedMigrationPrefix(repoRoot, baseRef) {
   const config = git(repoRoot, ['config', '--local', '--no-includes', '--null', '--get-all', pinKey], {
     allowFailure: true,
@@ -108,7 +101,6 @@ function matchesReviewedMigrationPrefix(repoRoot, baseRef) {
     allowedAdds.add(DRIZZLE_PATH + '/meta/' + number + '_snapshot.json');
   }
 
-  // With renames disabled, deleting or moving a historical file always leaves a deletion.
   const changes = run(
     'diff', '--raw', '-z', '--no-renames', '--ignore-submodules=none', anchor, upstream, '--', DRIZZLE_PATH,
   ).split('\0');
@@ -126,11 +118,6 @@ export function usesIsolatedUserData(argv) {
   return argv.some((arg) => arg === '--isolated' || arg.startsWith('--isolated='));
 }
 
-/**
- * Shared userData requires canonical migrations or an explicitly pinned, previously deployed layout.
- * In Cindy Meka the canonical product branch is meka/main (origin/main remains the upstream sync base).
- * Run this before the restart pipeline stops any existing Cindy instance.
- */
 export function assertSharedDevMigrationPolicy(repoRoot, argv) {
   if (usesIsolatedUserData(argv)) return;
   const artifacts = findUnmergedMigrationArtifacts(repoRoot);

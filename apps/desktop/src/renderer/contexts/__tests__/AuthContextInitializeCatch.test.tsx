@@ -6,15 +6,6 @@ import type { AuthState, DesktopLoginActionResult } from '@/lib/authService';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-/**
- * AuthContext initialize 链 .catch 回归(implementation-plan Step 3b WHAT2 v6.3)。
- *
- * 现网该链仅 then/finally,真实 reject 会产生 unhandled rejection 且 auth 快照悬空;
- * PR2b 补显式 .catch:统一 logger 记录 + 清为 unauthenticated snapshot,再 .finally,
- * 不新增视觉分支。本单测**必须真实 mock service.initialize reject**(与集成层
- * resolved-unauthenticated 口径分层并存,互不取代)。
- */
-
 const mocks = vi.hoisted(() => ({
   service: {
     initialize: vi.fn<() => Promise<unknown>>(),
@@ -95,8 +86,6 @@ afterEach(() => {
 });
 
 describe('initial auth decision', () => {
-  // #10601, unit: real Provider + useLogin. Existing failures only exercise
-  // desktop; browser identity must remove the action through both public hooks.
   it.each([undefined, 'desktop', 'browser'] as const)('projects local entry for client %s', async (client) => {
     Object.assign(window.electronAPI, { hostConnection: client ? { client } : undefined });
     mocks.service.initialize.mockResolvedValue({ isAuthenticated: false, isCanary: false });
@@ -118,12 +107,8 @@ describe('initial auth decision', () => {
     ownerBoundaryPending: false, canEnterApp: false, isAuthenticated: false,
     isCanary: false, deviceId: 'device', hasAccountDeletionReceipt: false,
     accountDeletionRestored: false, credentialStoreUnavailable: false,
-    // [MEKA] 运行期版别是 Meka 的跨层身份字段（WL-5.6）：AuthState 必填。
     edition: CURRENT_CINDY_REGION,
   };
-  // #15145 r4781495016, unit: a global picker outside AuthProvider must see the
-  // same live device identity as its descendants. Existing auth tests only read
-  // inside the Provider; initialize + one identity change is the minimal gap.
   it('publishes the real provider device identity to readers outside AuthProvider', async () => {
     setCurrentAuthDeviceId(null);
     let push!: (state: AuthState) => void;
@@ -142,8 +127,6 @@ describe('initial auth decision', () => {
     act(() => push({ ...signedOut, deviceId: 'self-b' }));
     expect(outside.result.current).toBe('self-b');
   });
-  // unit, real Provider (甲 2026-11-17): the Host's start-failure reason reaches the login page through this
-  // context; a later Host state without one clears it.
   it('passes the Host start-failure reason through and clears it with the next state', async () => {
     let push!: (state: AuthState) => void;
     mocks.service.onAuthStateChange.mockImplementation((listener) => {
@@ -158,7 +141,6 @@ describe('initial auth decision', () => {
     expect(hook.result.current.hostUnavailableReason).toBeNull();
   });
 
-  // unit：真实 Provider；旧 finally 把 boundary pending 判成完成，已有 reject 用例覆盖不到。
   it.each(['cloud', 'local', 'signed-out'] as const)('waits for stable %s after a pending initialize response', async (mode) => {
     let push!: (state: AuthState) => void;
     mocks.service.onAuthStateChange.mockImplementation((listener) => {
@@ -175,7 +157,6 @@ describe('initial auth decision', () => {
     act(() => push(stable));
     expect(hook.result.current.isInitializing).toBe(false);
     expect(hook.result.current.ownerBoundaryPending).toBe(false);
-    // 运行期边界继续安全等待，但不重播首次初始化。
     act(() => push({ ...signedOut, ownerGeneration: 2, ownerBoundaryPending: true }));
     expect(hook.result.current.ownerBoundaryPending).toBe(true);
     expect(hook.result.current.isInitializing).toBe(false);
@@ -209,8 +190,6 @@ describe('initial auth decision', () => {
 });
 
 describe('login recovery ignores abandoned IPC results', () => {
-  // 2026-10-20 黑盒验收：同一分享在换账号后残留上一成员的模型。
-  // 缓存测试未覆盖真实 AuthProvider 边界及已挂载的选择器；tier: unit。
   it('clears mounted remote model lists at the logout boundary', async () => {
     mocks.service.initialize.mockResolvedValue({
       isAuthenticated: true, isCanary: false, dataOwnerId: 'member-a', ownerGeneration: 1,
@@ -232,8 +211,6 @@ describe('login recovery ignores abandoned IPC results', () => {
     }));
     expect(catalog.result.current.providers.providers).toHaveLength(1);
     expect(catalog.result.current.capabilities.capabilities?.availableModels[0].id).toBe('member-a');
-    // PR #9997: a parked guide must not survive the real AuthProvider logout boundary.
-    // Existing tests only covered model snapshots, not the guide's module-local state.
     act(() => {
       openFirstRunGuide({ manual: true, migration: true, legacyMigrated: true });
       parkFirstRunGuide();
@@ -448,8 +425,6 @@ describe('AuthContext initialize .catch 归一未登录', () => {
         await invoke();
       });
       expect(result.result.current.login.retryAt).toBe(failure.retryAt);
-      // A renderer reload receives main's already-cached screen as success,
-      // with no top-level error envelope. It must preserve the original deadline.
       mocks.service.getLoginState.mockResolvedValue({
         success: true,
         state: { ...failure.state!, retryAt: failure.retryAt },
@@ -458,7 +433,6 @@ describe('AuthContext initialize .catch 归一未登录', () => {
         await result.result.current.auth.loadLoginState();
       });
       expect(result.result.current.login.retryAt).toBe(failure.retryAt);
-      // A later response with no header must not inherit the earlier deadline.
       service.mockResolvedValue({ ...failure, retryAt: undefined });
       await act(async () => {
         await invoke();
@@ -519,21 +493,17 @@ describe('AuthContext initialize .catch 归一未登录', () => {
         <AuthProbe />
       </AuthProvider>,
     );
-    // 冲刷 initialize reject → catch → finally 微任务链 + 潜在的延迟 unhandled 通知
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    // 归一未登录:isInitializing=false(finally 仍执行)、未登录、无用户、loginState 清空
     expect(screen.getByTestId('auth-probe').textContent).toBe(
       'init=false;authed=false;user=null;login=null',
     );
-    // 统一 logger 记录(不新增视觉分支)
     expect(mocks.logError).toHaveBeenCalled();
     expect(mocks.logError.mock.calls[0].some((arg) => arg === boom)).toBe(true);
-    // 无 unhandled rejection
     expect(mocks.unhandled).toEqual([]);
   });
 

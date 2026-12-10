@@ -82,10 +82,7 @@ export function PluginModelAdvancedDialog({
   const imageInput = reported?.imageInput;
   const isHydrogen = antigravity && model.id === 'gemini-4-hydrogen';
   const isNeon = antigravity && model.id === 'gemini-4-neon';
-  // The Antigravity model guide declares 512K for Neon, not for Hydrogen.
-  // https://antigravity.google/docs/models#gemini-4-neon
   const brand = isHydrogen || isNeon ? modelBrand(model) : undefined;
-  // Antigravity's model guide publishes "up to 512K" for Neon only. Keep its unit.
   const officialContextWindow = isNeon ? '512K' : undefined;
   const [saving, setSaving] = useState(false);
   const [priceSaving, setPriceSaving] = useState(false);
@@ -324,6 +321,7 @@ export function PluginModelAdvancedDialog({
                   <div className="mt-2 flex items-center justify-between gap-4 text-12 text-[var(--text-secondary)]">
                     {t('settings.providers.models.priceOverride.currency')}
                     <Select
+                      data-settings-search-action="Choose the currency for this model's price override"
                       label={t('settings.providers.models.priceOverride.currency')}
                       size="compact"
                       value={priceForm.currency}

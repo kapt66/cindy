@@ -297,7 +297,6 @@ describe('Meka PSB model supply (unit)', () => {
     },
   );
 
-  // 供应合同：单次签发、领取、发现共用 40 秒预算。超时不能重放领钥 POST。
   it('times out the whole claim at the 40-second budget without a second PSB request', async () => {
     vi.useFakeTimers();
     try {
@@ -335,7 +334,6 @@ describe('Meka PSB model supply (unit)', () => {
     }
   });
 
-  // F2 unit：旧 Connection JWT 被 PSB 拒绝时，首次连接应在一轮内恢复。超时用例覆盖的是未确认结果。
   it.each([true, false])('makes one PSB 401 replay with a newly issued JWT (accepted: %s)', async (accepted) => {
     const meka = mekaFixture();
     const mekaFreshConnection = 'synthetic-fresh-connection-token';
@@ -361,7 +359,6 @@ describe('Meka PSB model supply (unit)', () => {
     ]);
   });
 
-  // F2 unit: model supply and another caller share the production JWT cache.
   it('replays a late PSB 401 using the JWT another caller already replaced', async () => {
     let serial = 0;
     const tokens = new ConnectionTokenProvider({
@@ -385,8 +382,6 @@ describe('Meka PSB model supply (unit)', () => {
     expect(serial).toBe(2);
   });
 
-  // F2 unit: the old timeout test stalls before the 401. Stalling issuance of the
-  // replacement must preserve the original deadline and stop further POST on owner change.
   it.each(['timeout', 'scope-changed'])('ignores a second JWT that arrives after %s', async reason => {
     vi.useFakeTimers();
     const meka = mekaFixture();
@@ -425,7 +420,6 @@ describe('Meka PSB model supply (unit)', () => {
     }
   });
 
-  // `expiresAt` 只接受 number 或 null；字段缺失与整个 config 缺失都必须 fail-closed。
   it.each([
     [
       'config without expiresAt',
@@ -628,7 +622,6 @@ describe('Meka background model supply (unit)', () => {
     }
   });
 
-  // F2 unit：自动预算耗尽且最后一轮带 Retry-After 时，恢复入口只在冷却后重启一轮。
   it('caps automatic retries and allows one recovery after the final Retry-After', async () => {
     vi.useFakeTimers();
     try {
@@ -655,7 +648,6 @@ describe('Meka background model supply (unit)', () => {
       meka.supply.recoverIfUnavailable();
       expect(meka.fetch).toHaveBeenCalledTimes(4);
       meka.fetch.mockResolvedValueOnce(mekaCredential()).mockResolvedValueOnce(mekaResponsesCatalog());
-      // The resume that arrived during cooldown is sufficient to restart once it elapses.
       await vi.advanceTimersByTimeAsync(1);
       expect(meka.supply.readSnapshot().state).toBe('ready');
       expect(meka.fetch).toHaveBeenCalledTimes(6);
@@ -696,8 +688,6 @@ describe('Meka background model supply (unit)', () => {
     }
   });
 
-  // F2 unit: hit the actual cooldown bookkeeping with two in-flight completions
-  // for the last slot. Service rate limits make preloading 31 live entries impractical.
   it('keeps the 32-key cooldown circuit breaker bounded when two rejections arrive at capacity', () => {
     const rejected = new Map<string, number>();
     const start = 10_000;
@@ -714,7 +704,6 @@ describe('Meka background model supply (unit)', () => {
     expect(rejected.size).toBe(31);
   });
 
-  // F2 unit：Responses 的过期 lease 与当前 lease 都可能返回 401。只撤销当前，且同一 Key 冷却后可恢复。
   it('revokes only the matching Responses lease and reuses a recovered Key after its 401 cooldown', async () => {
     vi.useFakeTimers();
     try {
@@ -770,7 +759,7 @@ describe('Meka background model supply (unit)', () => {
         .mockResolvedValueOnce(mekaCredential(MEKA_MOCK_GATEWAY, mekaRotatedKey))
         .mockResolvedValueOnce(mekaResponsesCatalog());
       await vi.advanceTimersByTimeAsync(1);
-      expect(meka.fetch).toHaveBeenCalledTimes(9); // PSB only during the rejected Key's cooldown.
+      expect(meka.fetch).toHaveBeenCalledTimes(9);
       expect(meka.supply.readCredentials()).toBeNull();
       await vi.advanceTimersByTimeAsync(6 * minute);
       expect(meka.supply.readCredentials()?.apiKey).toBe(mekaRotatedKey);
@@ -1281,7 +1270,6 @@ describe('Meka managed Codex provider (unit)', () => {
     ]);
     expect(onMekaChanged).toHaveBeenCalledTimes(1);
 
-    // Transient /models failure reports failure to caller while preserving the healthy LKG catalog.
     meka.fetch.mockResolvedValueOnce(new Response('busy', { status: 503 }));
     expect(await meka.supply.refreshModels()).toMatchObject({
       state: 'unavailable',
@@ -1300,7 +1288,6 @@ describe('Meka managed Codex provider (unit)', () => {
     try {
       vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
       const meka = mekaFixture();
-      // Disconnected: stale focus refresh is a no-op and never claims from PSB.
       expect(await meka.supply.refreshModelsIfStale(5 * 60_000)).toBeNull();
       expect(meka.fetch).not.toHaveBeenCalled();
 
@@ -1310,12 +1297,10 @@ describe('Meka managed Codex provider (unit)', () => {
       expect(await meka.supply.connect()).toMatchObject({ state: 'ready' });
       expect(meka.fetch).toHaveBeenCalledTimes(2);
 
-      // Within the 5-minute window: stale focus refresh is skipped.
       vi.advanceTimersByTime(5 * 60_000 - 1);
       expect(await meka.supply.refreshModelsIfStale(5 * 60_000)).toBeNull();
       expect(meka.fetch).toHaveBeenCalledTimes(2);
 
-      // At 5 minutes: refreshes /models directly without re-claiming PSB.
       vi.advanceTimersByTime(1);
       meka.fetch.mockResolvedValueOnce(
         Response.json({ data: [{ id: 'initial-model' }, { id: 'focus-model' }] }),
@@ -1327,7 +1312,6 @@ describe('Meka managed Codex provider (unit)', () => {
       expect(meka.fetch).toHaveBeenCalledTimes(3);
       expect(meka.tokens.getToken).toHaveBeenCalledTimes(1);
 
-      // If /models returns 401 after PSB cooldown has passed, revokes the old lease and re-claims.
       meka.fetch
         .mockResolvedValueOnce(new Response('unauthorized', { status: 401 }))
         .mockResolvedValueOnce(mekaCredential(MEKA_MOCK_GATEWAY, 'synthetic-rotated-token'))
@@ -1351,12 +1335,11 @@ describe('Meka managed Codex provider (unit)', () => {
         .mockResolvedValueOnce(new Response('down', { status: 503 }))
         .mockResolvedValueOnce(new Response('down', { status: 503 }));
       meka.supply.setMekaBackgroundEnabled(true);
-      await vi.advanceTimersByTimeAsync(1); // initial attempt -> 1m backoff
+      await vi.advanceTimersByTimeAsync(1);
       expect(meka.fetch).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(60_000); // retry #1 -> 5m backoff
+      await vi.advanceTimersByTimeAsync(60_000);
       expect(meka.fetch).toHaveBeenCalledTimes(2);
 
-      // Inside the 5-minute backoff: manual refreshModels bypasses local backoff and recovers immediately.
       meka.fetch
         .mockResolvedValueOnce(mekaCredential())
         .mockResolvedValueOnce(Response.json({ data: [{ id: 'recovered-manual' }] }));
@@ -1366,13 +1349,10 @@ describe('Meka managed Codex provider (unit)', () => {
       });
       expect(meka.fetch).toHaveBeenCalledTimes(4);
 
-      // Healthy connection: recoverOnNetworkRestored is a no-op (never re-claims PSB key).
       meka.supply.recoverOnNetworkRestored();
       await vi.advanceTimersByTimeAsync(1);
       expect(meka.fetch).toHaveBeenCalledTimes(4);
 
-      // Fresh unavailable fixture: network-restored breaks out of 5m backoff immediately,
-      // unless server explicitly returned Retry-After.
       const netMeka = mekaFixture();
       netMeka.fetch
         .mockResolvedValueOnce(new Response('down', { status: 503 }))
@@ -1392,7 +1372,6 @@ describe('Meka managed Codex provider (unit)', () => {
         models: [{ id: 'recovered-online' }],
       });
 
-      // Server Retry-After is still honored by both manual refreshModels and network-restored.
       const rateLimitedMeka = mekaFixture();
       rateLimitedMeka.fetch.mockResolvedValueOnce(
         new Response('slow down', { status: 429, headers: { 'retry-after': '120' } }),

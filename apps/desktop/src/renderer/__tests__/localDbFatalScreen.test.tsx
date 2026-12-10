@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * LocalDbFatalScreen 的视图接线（不是纯函数映射）：本地库被更高版本升级后，
- * 「自动更新已放弃该版本」与「无补丁可装」必须给不同的主按钮动作 ——
- * 前者点「检查更新」只会拿到同一结论（主进程不再下载），结果又被 `.catch` 吞掉，
- * 于是按钮永远没反应、页面没有任何手动安装入口。这里钉住这层接线。
- */
-
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -58,7 +51,6 @@ describe('LocalDbFatalScreen update recovery wiring', () => {
       );
 
       expect(openSpy).toHaveBeenCalledWith('https://cindy.ai', '_blank');
-      // The gate would answer `apply_exhausted` again and the screen would stay put.
       expect(checkForUpdate).not.toHaveBeenCalled();
     } finally {
       openSpy.mockRestore();

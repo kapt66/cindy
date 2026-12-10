@@ -12,8 +12,6 @@ import { mergeSshCodexCatalog } from '@/lib/sshCodexCatalog';
 import { sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 
 const list = vi.fn();
-// 探针入口是品牌类型 `SshRemoteHostId`（见 lib/remoteCodexModelHost.ts）：用例必须和真实调用点
-// 一样先过唯一判据，不能直接用裸字符串。
 const sshHost = (id: string): SshRemoteHostId => asSshRemoteHostId(id) as SshRemoteHostId;
 let statusChanged: (snapshot: RemoteHostSnapshot) => void;
 beforeEach(() => {
@@ -27,9 +25,6 @@ beforeEach(() => {
 afterEach(cleanup);
 const providers = (model: string) => [sshNativeCodexProvider([sshModel(model)])];
 
-// PR #8444, unit: the mixed catalog's real route resolver must keep a local
-// suspension effective without suspending remote Codex. Discovery tests lacked
-// a same-ID local/remote provider with different suspension states.
 it.each(['claude-code', 'pi'] as const)('does not re-enable suspended local %s routes when merging remote Codex', (agent) => {
   const local = { ...sshProvider('openai', [sshModel('local-model')], agent), suspended: true };
   const merged = mergeSshCodexCatalog([local], providers('remote-model'));
@@ -37,9 +32,6 @@ it.each(['claude-code', 'pi'] as const)('does not re-enable suspended local %s r
   expect(connectedProvidersForAgent(merged, 'codex')[0].models.codex?.[0].id).toBe('remote-model');
 });
 
-// #8413 review regression, unit: discovery tests did not exercise editable draft preferences.
-// The production draft hook feeds both the composer and submission. A same-name local
-// preset must not override remote defaults/edits, and selecting a Fast favorite must retain Fast.
 describe('SSH Codex draft selection', () => {
   const catalog = [sshNativeCodexProvider([
     sshModel('remote-default', { supportsFastMode: true }),
@@ -57,7 +49,6 @@ describe('SSH Codex draft selection', () => {
     expect(view.result.current.selection?.effort).toBe('low');
     act(() => view.result.current.patch({ fastMode: true }));
     expect(view.result.current.selection?.fastMode).toBe(true);
-    // Full unified selection, including the favorite's Fast setting.
     act(() => view.result.current.patch({ model: 'other-model', effort: 'high', fastMode: 'ultrafast' }));
     expect(view.result.current.selection).toMatchObject({
       model: 'other-model', effort: 'high', fastMode: 'ultrafast',
@@ -181,10 +172,6 @@ describe('SSH Codex model discovery', () => {
       preferred: { model: 'controller-native', effort: 'low', fastMode: false },
     })).toEqual({ ok: false, reason: 'catalog-error' });
   });
-  // 2026-10-08 实机：MCPRouter 的 Codex 会话被当成 SSH 执行主机，SSH-only 的清单探针把
-  // 「这不是 SSH 主机」折叠成 `SSH_EXEC_FAILED: Unable to read remote Codex models`，
-  // 渲染层据此提示「无法读取远程设备上的模型」并用空清单当模型面。mcpr 的模型面来自本机
-  // AI Gateway 目录（远端 bridge 只带本机 key），所以这里必须走本机目录、零次触碰探针。
   it('never probes the SSH host for an MCPRouter identity; the local gateway catalog is authoritative', async () => {
     list.mockResolvedValue(providers('remote-native'));
     const selection = await loadSshSessionModelSelection('mcpr:f235de4c-bed5-4486-a83e-71baa3f22a46', {
@@ -200,11 +187,6 @@ describe('SSH Codex model discovery', () => {
     expect(list).not.toHaveBeenCalled();
     expect(selection).toEqual({ ok: false, reason: 'catalog-error' });
   });
-  // 2026-11-23 实机：新建任务草稿把 `mcpr:<id>` 当成 SSH 主机喂进这条探针，主进程
-  // `LIST_CODEX_MODELS` 按 transport 分类抛 `INVALID_PARAMS`，模型选择器顶部因此弹出
-  // 「无法读取远程设备上的模型」假告警（远端请求从未发出）。品牌类型已让裸 `string`
-  // 编译不过；这条用例锁住钩子里的运行时保险：非 SSH 身份连 `refresh()` 都零次 IPC，
-  // 也不进入 error 态 —— 否则选择器又会把它渲染成「连接失败，重试」。
   it('never probes for a non-SSH identity even through an untyped caller', async () => {
     list.mockResolvedValue(providers('remote-native'));
     const mcprHost = 'mcpr:f235de4c-bed5-4486-a83e-71baa3f22a46' as unknown as SshRemoteHostId;

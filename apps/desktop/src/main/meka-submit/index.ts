@@ -81,10 +81,6 @@ export function getMekaHostSubmitService(): MekaHostSubmitService {
   const workspace = createMekaSubmitDesktopWorkspacePorts({
     consumeWriteAuthorization: write => mekaApprovalGate.consumeWriteAuthorization(write),
     runApprovedP4Dispatch: (write, dispatch) => mekaApprovalGate.runApprovedP4Dispatch(write, dispatch),
-    // The workspace adapter parses mcpr:<instanceId> directly and checks local
-    // project bindings. PsbRemoteSession exposes a PSB workspaceId/clientId;
-    // neither identifies a Router instance. Without an authoritative mapping
-    // for psb:<sessionId>, the adapter reports the missing binding before Router I/O.
     resolveMekaPsbRouterInstance: async () => null,
   });
   mekaSubmitService = createMekaSubmitEngine({
@@ -155,7 +151,6 @@ export function startMekaHostSubmitRecovery(): void {
   if (mekaRecoveryRegistered) return;
   mekaRecoveryRegistered = true;
   const recover = () => {
-    // The DB readiness event can fire within account installation.
     setImmediate(() => { void mekaRecoverOnReady(); });
   };
   onCurrentDbClientInstalled(recover);

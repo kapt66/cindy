@@ -129,7 +129,6 @@ export function MekaRouterConnectDialog({
           )}
           style={WINDOW_NO_DRAG_STYLE}
           onKeyDown={(event) => {
-            // App.tsx disables Tab globally; keep native/Radix focus traversal inside this form.
             if (event.key === 'Tab') event.stopPropagation();
           }}
         >

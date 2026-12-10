@@ -51,10 +51,6 @@ function MekaWorkspaceTransferControl({ context, onRefresh }: MekaWorkspaceTrans
   const attempt = useRef<{ snapshot: MekaWorkspaceTransferSnapshot; owner: ReturnType<typeof getDataOwnerGeneration> } | null>(null);
   const mekaPendingSnapshot = useRef<MekaWorkspaceTransferSnapshot | null>(null);
   const [mekaHasPendingExecution, setMekaHasPendingExecution] = useState(false);
-  /**
-   * busy 的转移不能只报错：用执行窗口内的内联二次确认走 PSB 的原子强制转移。
-   * 不能用全局 confirm：它会落在 z-10001 执行窗口下面，键盘/焦点也不可控。
-   */
   const [forcePrompt, setForcePrompt] = useState<{
     readonly request: MekaWorkspaceTransferRequest;
     readonly snapshot: MekaWorkspaceTransferSnapshot;
@@ -123,11 +119,6 @@ function MekaWorkspaceTransferControl({ context, onRefresh }: MekaWorkspaceTrans
   }, [forcePrompt]);
   useEffect(() => {
     if (!forcePrompt) return;
-    /**
-     * 执行窗口的 Radix DismissableLayer 在 `document` 的 capture 阶段处理 Escape，
-     * 内联确认区的普通冒泡 stopPropagation 拦不住（会把整个执行窗口关掉）。
-     * 在 `window` capture 更早一步拦下，只取消强制确认，不关闭执行窗口。
-     */
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing) return;
       const alert = forceConfirmButton.current?.closest('[role="alertdialog"]');
@@ -220,10 +211,6 @@ function MekaWorkspaceTransferControl({ context, onRefresh }: MekaWorkspaceTrans
     });
   }
 
-  /**
-   * task-79 的强制转移可能返回更细的拒绝码（不支持/无权限/释放失败/CAS）。
-   * 这里按语义归到用户能行动的四类；未知码仍给通用的「不可用」，不伪装成功。
-   */
   function forceFailureKey(reason: string): string {
     if (reason === 'busy' || reason === 'force-in-progress' || reason === 'teardown-failed') {
       return 'forceBusy';
@@ -255,7 +242,6 @@ function MekaWorkspaceTransferControl({ context, onRefresh }: MekaWorkspaceTrans
       }
       const submitting = t('mekaWorkspaceTransfer.forceSubmitting');
       report({ message: submitting, log: submitting });
-      // 只调 PSB 的原子强制转移；不在前端先 release，避免「已释放但没转成」的空窗。
       const result = await transfer({ ...prompt.request, force: true }).catch(() => ({ kind: 'pending' as const }));
       if (result.kind === 'transferred') {
         void mekaRefresh(prompt.owner);
@@ -270,7 +256,6 @@ function MekaWorkspaceTransferControl({ context, onRefresh }: MekaWorkspaceTrans
         }
         if (reason === 'changed') void mekaRefresh(prompt.owner);
       }
-      // 强制转移失败也要如实显示；busy 单独措辞，避免复用普通路径的「先结束远程控制」。
       const message = t('mekaWorkspaceTransfer.' + forceFailureKey(String(reason)));
       report({ log: message });
       return { outcome: reason === 'pending' ? 'unknown' : 'failed', message };
@@ -322,7 +307,6 @@ function MekaWorkspaceTransferControl({ context, onRefresh }: MekaWorkspaceTrans
         }
         if (reason === 'changed') void mekaRefresh(current.owner);
         if (reason === 'busy' && selected) {
-          // 普通转移被 busy 挡下：执行窗口内提供原子强制转移的二次确认。
           setForcePrompt({
             request,
             snapshot: current.snapshot,

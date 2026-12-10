@@ -1,18 +1,15 @@
 // @vitest-environment jsdom
-//
-// Meka divergence (WL-26): Cindy Meka does not enable client log upload, so the upstream
-// manual-upload cases (`uploadLogsNow` / `LOG_UPLOAD_*` / privacy consent) have no production
-// surface to assert and were removed together with `useManualLogUpload`. What remains here is the
-// retained surface: the startup entry's visibility rules and the local-log action.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
+import { officialCommunityGroupAddress, officialCommunityGroupShareUrl } from '@cindy/maker-shared/official-community-group';
+import { CURRENT_CINDY_REGION } from '../../../../shared/brandRegion';
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 
 const mocks = vi.hoisted(() => ({
   auth: { canEnterApp: false, isInitializing: false, isAuthenticated: false, mode: 'signed-out' },
-  db: { localDbGateStatus: 'pending', coverHeld: false },
+  db: { localDbGateStatus: 'pending', coverHeld: false, startupTarget: 'splash' as string },
   env: { status: 'passed' },
   handoff: {
     brandStageMounted: false,
@@ -30,8 +27,13 @@ const mocks = vi.hoisted(() => ({
   error: vi.fn(),
   success: vi.fn(),
   openLogsDir: vi.fn(),
+  openExternal: vi.fn(),
+  requestPublicGroup: vi.fn(),
+  isSecondaryWindow: vi.fn(),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => mocks.auth }));
+vi.mock('@/features/bots/chatInviteQueue', () => ({ requestPublicGroup: mocks.requestPublicGroup }));
+vi.mock('@/lib/secondaryWindow', () => ({ isSecondaryWindow: mocks.isSecondaryWindow }));
 vi.mock('@/contexts/AppShellCoverContext', () => ({ useAppShellCover: () => mocks.db }));
 vi.mock('@/contexts/EnvCheckContext', () => ({ useEnvCheck: () => mocks.env }));
 vi.mock('@/contexts/LoginHandoffContext', () => ({ useLoginHandoff: () => mocks.handoff }));
@@ -55,6 +57,7 @@ beforeEach(() => {
   mocks.auth.mode = 'signed-out';
   mocks.db.localDbGateStatus = 'pending';
   mocks.db.coverHeld = false;
+  mocks.db.startupTarget = 'splash';
   mocks.env.status = 'passed';
   mocks.handoff.brandStageMounted = false;
   mocks.handoff.phase = 'done';
@@ -62,12 +65,13 @@ beforeEach(() => {
   mocks.handoff.panelRevealed = true;
   mocks.handoff.startSignals.loginPanelMounted = false;
   mocks.openLogsDir.mockResolvedValue({ success: true });
+  mocks.openExternal.mockResolvedValue({ success: true });
+  mocks.isSecondaryWindow.mockReturnValue(false);
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
       openLogsDir: mocks.openLogsDir,
-      // WL-26：Meka 不提供任何上报入口，这里也不 stub 上传 API；
-      // 启动门卡住诊断只经 main 写本地日志，仍需要这条桥。
+      openExternal: mocks.openExternal,
       reportStartupGateStall: mocks.reportStartupGateStall,
     },
   });
@@ -96,9 +100,7 @@ describe('startup log support', () => {
     );
   });
 
-  // Meka divergence (WL-26) guard: the dialog exposes only the local-log action. The upload rows
-  // (and their `settings.about.logUpload.*` i18n keys) were removed together with the feature.
-  it('offers only the local log action in the dialog', () => {
+  it('offers only the local log action when signed out', () => {
     openSupport();
     const dialog = screen.getByRole('alertdialog');
     expect(
@@ -107,6 +109,38 @@ describe('startup log support', () => {
         .map((button) => button.textContent),
     ).toEqual([zhCN.settings.about.openLogsDir, zhCN.logSupport.close]);
     expect((window.electronAPI as unknown as Record<string, unknown>).uploadLogsNow).toBeUndefined();
+  });
+
+  it('opens the regional group in a browser when startup keeps the app unavailable', async () => {
+    mocks.auth.isAuthenticated = true;
+    openSupport();
+    const dialog = screen.getByRole('alertdialog');
+    expect(within(dialog).getAllByRole('button').map((button) => button.textContent)).toEqual([
+      zhCN.settings.about.openLogsDir, zhCN.logSupport.openOfficialGroup, zhCN.logSupport.close,
+    ]);
+    fireEvent.click(within(dialog).getByRole('button', { name: zhCN.logSupport.openOfficialGroup }));
+    await waitFor(() => expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith(officialCommunityGroupShareUrl(CURRENT_CINDY_REGION)));
+    expect(mocks.requestPublicGroup).not.toHaveBeenCalled();
+    expect((window.electronAPI as unknown as Record<string, unknown>).uploadLogsNow).toBeUndefined();
+  });
+
+  it.each([false, true])('routes the group shortcut once the app is ready (secondary window: %s)', (secondaryWindow) => {
+    mocks.auth.isAuthenticated = true;
+    mocks.isSecondaryWindow.mockReturnValue(secondaryWindow);
+    const view = render(<StartupLogSupport />);
+    fireEvent.click(screen.getByRole('button', { name: zhCN.logSupport.title }));
+    mocks.auth.canEnterApp = true;
+    mocks.db.localDbGateStatus = 'ready';
+    mocks.db.startupTarget = 'app';
+    view.rerender(<StartupLogSupport />);
+    fireEvent.click(screen.getByRole('button', { name: zhCN.logSupport.openOfficialGroup }));
+    if (secondaryWindow) {
+      expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith(officialCommunityGroupShareUrl(CURRENT_CINDY_REGION));
+      expect(mocks.requestPublicGroup).not.toHaveBeenCalled();
+    } else {
+      expect(mocks.requestPublicGroup).toHaveBeenCalledExactlyOnceWith(officialCommunityGroupAddress(CURRENT_CINDY_REGION));
+      expect(mocks.openExternal).not.toHaveBeenCalled();
+    }
   });
 
   it('hides the startup entry but preserves a user-opened dialog when startup completes', () => {
@@ -156,8 +190,6 @@ describe('startup log support', () => {
   });
 });
 
-// 用户卡在开屏、主进程日志却显示已登录且数据库就绪时,原先无从判断是哪个门没放行;
-// renderer 日志又不进上传。超时后经 main 记一份启动门快照。
 describe('startup gate stall report', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
@@ -201,6 +233,17 @@ describe('startup gate stall report', () => {
         mocks.handoff.startSignals.loginPanelMounted = true;
       },
     ],
+    [
+      'a fullscreen route crash screen is already visible without splash cover',
+      () => {
+        mocks.auth.canEnterApp = true;
+        mocks.auth.isAuthenticated = true;
+        mocks.db.localDbGateStatus = 'pending';
+        mocks.db.coverHeld = false;
+        mocks.db.startupTarget = 'route-error';
+        mocks.handoff.brandStageMounted = false;
+      },
+    ],
     ['startup finishes before the threshold', null],
   ])('does not report when %s', (_label, arrange) => {
     if (arrange) {
@@ -219,7 +262,6 @@ describe('startup gate stall report', () => {
     expect(mocks.reportStartupGateStall).not.toHaveBeenCalled();
   });
 
-  // 未登录冷启动:登录页先挂在开屏底下,面板还没显示;开屏卡住时用户看到的仍是开屏。
   it('reports a stuck splash even while the login page is mounted underneath', () => {
     mocks.handoff.brandStageMounted = true;
     mocks.handoff.phase = 'boot';
@@ -235,7 +277,6 @@ describe('startup gate stall report', () => {
     });
   });
 
-  // 在登录页停留超过阈值后再登录:数据库准备的那一小段不能立刻被算成卡住。
   it('times the threshold from when waiting begins, not from page load', () => {
     mocks.handoff.brandStageMounted = true;
     mocks.handoff.startSignals.loginPanelMounted = true;
@@ -258,8 +299,6 @@ describe('startup gate stall report', () => {
     });
   });
 
-  // 登录页停留(或休眠)跨过一天后再卡住:时长超出 main 的白名单上限会让整份快照被拒,
-  // 而每次加载只报一次,诊断就此丢失。
   it('keeps a report from a day-long session within what main accepts', () => {
     mocks.handoff.brandStageMounted = true;
     mocks.handoff.startSignals.loginPanelMounted = true;

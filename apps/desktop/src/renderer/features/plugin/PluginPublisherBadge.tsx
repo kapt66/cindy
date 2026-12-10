@@ -6,30 +6,22 @@ import type { PluginPresentationOrigin } from './lib/pluginMarketPresentation';
 type PluginPublisherProps = {
   kind?: PluginMarketItem['publisherKind'];
   origin?: PluginPresentationOrigin;
+  organizationAdopted?: boolean;
 };
 
-function publisherIdentity({ kind, origin }: PluginPublisherProps) {
+type PublisherIdentity = 'official' | 'community' | 'team' | 'custom' | 'local' | 'personal-meka';
+
+function publisherIdentity({ kind, origin }: PluginPublisherProps): PublisherIdentity | null {
   return origin === 'organization' ? 'team'
     : origin === 'custom' ? 'custom'
-      // Meka 渠道的个人发布：MCPRouter 的 private/shared 都被投影成 personal，中性标识。
       : origin === 'personal-meka' ? 'personal-meka'
         : origin === 'local' ? 'local'
           : kind === 'official' ? 'official'
             : origin === 'public' && kind === 'personal' ? 'community' : null;
 }
 
-/** Display provenance only; package trust and runtime privileges remain separate. */
-export function PluginPublisherBadge({ sourceLabel, ...props }: PluginPublisherProps & { sourceLabel?: string }) {
+function IdentityBadge({ identity }: { identity: PublisherIdentity }) {
   const { t } = useTranslation();
-  if (sourceLabel) {
-    return (
-      <span className="inline-flex h-5 max-w-full shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 text-11 font-medium leading-none text-[var(--text-secondary)]">
-        <span className="truncate">{sourceLabel}</span>
-      </span>
-    );
-  }
-  const identity = publisherIdentity(props);
-  if (!identity) return null;
   const Icon = {
     official: BadgeCheck,
     community: Users,
@@ -41,7 +33,6 @@ export function PluginPublisherBadge({ sourceLabel, ...props }: PluginPublisherP
   const label = identity === 'official' || identity === 'community'
     ? t(`settings.ghosts.market.publisherKind.${identity}`)
     : t(`settings.ghosts.page.origin.${identity === 'team' ? 'organization' : identity}`);
-  // Meka 渠道的个人发布没有专属 design token：与 local 共用中性 chip 底色，双模式自动适配。
   const neutral = identity === 'local' || identity === 'personal-meka';
   return (
     <span
@@ -56,10 +47,33 @@ export function PluginPublisherBadge({ sourceLabel, ...props }: PluginPublisherP
   );
 }
 
-export function PluginPublisherDescription(props: PluginPublisherProps) {
+export function PluginPublisherBadge({ sourceLabel, organizationAdopted, ...props }: PluginPublisherProps & { sourceLabel?: string }) {
+  const identity = publisherIdentity(props);
+  const adopted = organizationAdopted === true && identity !== 'team' ? <IdentityBadge identity="team" /> : null;
+  if (sourceLabel) {
+    return (
+      <>
+        <span className="inline-flex h-5 max-w-full shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 text-11 font-medium leading-none text-[var(--text-secondary)]">
+          <span className="truncate">{sourceLabel}</span>
+        </span>
+        {adopted}
+      </>
+    );
+  }
+  if (!identity) return adopted;
+  return <><IdentityBadge identity={identity} />{adopted}</>;
+}
+
+export function PluginPublisherDescription({ organizationAdopted, hidePublisher, ...props }: PluginPublisherProps & { hidePublisher?: boolean }) {
   const { t } = useTranslation();
   const identity = publisherIdentity(props);
-  return identity ? <p className="mt-3 text-12 leading-5 text-[var(--text-tertiary)]">
-    {t(`settings.ghosts.market.publisherDescription.${identity}`)}
-  </p> : null;
+  const lines = [
+    hidePublisher ? null : identity,
+    organizationAdopted === true && identity !== 'team' ? 'team' as const : null,
+  ].filter((value): value is PublisherIdentity => value !== null);
+  return lines.length ? <>{lines.map(line => (
+    <p key={line} className="mt-3 text-12 leading-5 text-[var(--text-tertiary)]">
+      {t(`settings.ghosts.market.publisherDescription.${line}`)}
+    </p>
+  ))}</> : null;
 }

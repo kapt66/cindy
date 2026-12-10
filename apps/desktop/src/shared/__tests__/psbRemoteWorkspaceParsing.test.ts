@@ -1,25 +1,3 @@
-/**
- * psbRemoteWorkspaceParsing.test.ts — PSB 响应解析的**安全默认**与失败单表契约。
- *
- * ## 测试价值
- *
- * - 生产入口与可观察结果：`parsePsbRemoteWorkspace` / `parsePsbRemoteSession` /
- *   `parsePsbSessionStreamStatus` 是 main 与渲染层共用的唯一 PSB 解析入口；它们的返回值直接
- *   决定「这条会话要不要发送前重建（远端写）」「用哪条隧道」「界面显示什么」。失败单表
- *   （`PSB_FAILURE_DESCRIPTORS`）决定跨 IPC 的码与文案键。
- * - Bug／规则依据（2026-11-26 审查 r3）：未知 `agentKind` 曾回落 `'claude-code'`（决定隧道
- *   mode）、未知 `status` 曾回落 `'failed'`（终态 ⇒ 触发透明重建 = 一次远端写）、未知
- *   `state` 曾回落 `'failed'`（把新状态显示成失败）；PSB 字符串字段无长度上限直通 IPC / 落盘；
- *   `stream.cursor` 的 X11 名查表走对象原型链（`constructor` 会命中 `Object.prototype` 并返回
- *   函数当 CSS 关键字）。
- * - 现有覆盖缺口：main 的 `psbClient.test.ts` 只覆盖 HTTP 客户端行为，不覆盖共享解析器的
- *   未知枚举/长度边界；渲染层测试用现成夹具，不会传入畸形 PSB 行。
- * - 最小失败输入：`{ id:'s1', workspaceId:'w1', agentKind:'future-agent', status:'paused' }`
- *   以前会解析成 `claude-code` + `failed`（错误隧道 + 错误重建）；一个 1 万字符的 `title`
- *   以前会原样进入 IPC 与本机快照。
- * - tier：unit（纯函数；不启动 Electron）。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { isIpcErrorCode, type IpcErrorCode } from '../ipc-errors';
@@ -110,7 +88,6 @@ describe('未知 PSB 枚举不落可写默认', () => {
       agentKind: 'future-agent',
       status: 'paused',
     });
-    // 回落 'claude-code' 会用错隧道；回落 'failed' 会在下次发送时触发远端重建。
     expect(session?.agentKind).toBeNull();
     expect(session?.status).toBeNull();
   });
@@ -118,7 +95,6 @@ describe('未知 PSB 枚举不落可写默认', () => {
   it('未知工作区状态解析成 null，界面不把它伪装成 failed', () => {
     const workspace = parsePsbRemoteWorkspace({ ...READY_WORKSPACE, state: 'hibernating' });
     expect(workspace?.state).toBeNull();
-    // 未知状态按「未就绪」处理：不可开会话，徽标不显示 failed。
     const health = psbWorkspaceHealth(workspace!);
     expect(health.canStartSession).toBe(false);
     expect(health.badgeKey).not.toBe('remoteWorkspace.badge.failed');
@@ -180,8 +156,6 @@ describe('失败单表：PSB 码 / 通知码 / IPC 码 / 文案键 / 状态只�
   });
 
   it('PSB 码 → 文案键与 IPC 码 → 文案键一致（按钮失败与错误横幅同一句话）', () => {
-    // VCS 家族：PSB 原始码（main 的 failure.code）与 IPC 码（跨进程后渲染层拿到的）两条路
-    // 都必须给出同一个键，否则会出现「main 说 A、界面显示 B」。
     for (const descriptor of Object.values(PSB_FAILURE_DESCRIPTORS)) {
       if (descriptor.noticeCode === null) continue;
       expect(psbFailureMessageKeyForPsbCode(descriptor.psbCode)).toBe(descriptor.messageKey);
@@ -196,7 +170,6 @@ describe('失败单表：PSB 码 / 通知码 / IPC 码 / 文案键 / 状态只�
     expect(psbFailureDescriptorForIpcCode('PSB_WORKSPACE_VCS_DIRTY')?.messageKey).toBe(
       dirty.messageKey,
     );
-    // 错误横幅只是「占用人名可省略」的覆盖，未覆盖的码与普通文案一致。
     expect(psbBannerMessageKeyForIpcCode('PSB_WORKSPACE_VCS_DIRTY')).toBe(
       psbFailureMessageKeyForIpcCode('PSB_WORKSPACE_VCS_DIRTY'),
     );
@@ -209,7 +182,6 @@ describe('失败单表：PSB 码 / 通知码 / IPC 码 / 文案键 / 状态只�
     expect(psbNoRunningSessionIpcCode('none')).toBe('PSB_STREAM_NO_RUNNING_SESSION');
     expect(psbNoRunningSessionIpcCode('starting')).toBe('PSB_STREAM_ACCESS_STARTING');
     expect(psbNoRunningSessionIpcCode('stopping')).toBe('PSB_STREAM_ACCESS_STOPPING');
-    // running / 未知一律落到「去网页启动」档（安全默认：不进自动重试循环）。
     expect(psbNoRunningSessionIpcCode('running')).toBe('PSB_STREAM_NO_RUNNING_SESSION');
     expect(psbNoRunningSessionIpcCode(null)).toBe('PSB_STREAM_NO_RUNNING_SESSION');
 
@@ -230,7 +202,6 @@ describe('失败单表：PSB 码 / 通知码 / IPC 码 / 文案键 / 状态只�
   });
 
   it('每个 PSB 码都有描述符与文案键（单表穷尽；漏登记没有运行期兜底）', () => {
-    // 运行期：表内每一项都有可翻译文案键，IPC 码反查与投影表一致。
     for (const [ipcCode, descriptor] of Object.entries(PSB_FAILURE_DESCRIPTORS)) {
       expect(descriptor.messageKey, `${ipcCode} 缺文案键`).toMatch(/^remoteWorkspace\./);
       expect(psbFailureMessageKeyForIpcCode(ipcCode)).toBe(descriptor.messageKey);
@@ -238,8 +209,6 @@ describe('失败单表：PSB 码 / 通知码 / IPC 码 / 文案键 / 状态只�
         descriptor.messageKey,
       );
     }
-    // 编译期穷尽：`ipc-errors.ts` 里每个 `PSB_*` 码都必须在单表里有一行。
-    // 新增 IPC 码却漏加描述符时，下面这一行的类型不是 `true`，typecheck 直接失败。
     type GlobalPsbCode = Extract<IpcErrorCode, `PSB_${string}`>;
     const everyGlobalPsbCodeIsDescribed: [
       Exclude<GlobalPsbCode, PsbDescribedIpcCode>,
@@ -248,7 +217,6 @@ describe('失败单表：PSB 码 / 通知码 / IPC 码 / 文案键 / 状态只�
       : false = true;
     expect(everyGlobalPsbCodeIsDescribed).toBe(true);
 
-    // 反向：表里每个 PSB 原始码（含历史别名）都能反查回 IPC 码与文案键。
     const ipcCodesByPsbCode = new Map<string, string[]>();
     for (const [ipcCode, rawDescriptor] of Object.entries(PSB_FAILURE_DESCRIPTORS)) {
       const descriptor = rawDescriptor as PsbFailureDescriptor;
@@ -263,7 +231,6 @@ describe('失败单表：PSB 码 / 通知码 / IPC 码 / 文案键 / 状态只�
         (ipcCode) =>
           PSB_FAILURE_DESCRIPTORS[ipcCode as PsbDescribedIpcCode] as PsbFailureDescriptor,
       );
-      // 同码多行只允许「一条无鉴别默认 + 其余都有 state/messageKey 鉴别」；否则反查会静默选错下一步。
       const defaults = rows.filter(
         (row) => row.state === null && row.whenMessageKey === undefined,
       );
@@ -356,9 +323,7 @@ describe('stream.cursor 的 X11 名查表也不命中原型链', () => {
     for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
       expect(psbStreamCursorKeyword({ ...base, name })).toBe('default');
     }
-    // 合法别名仍按表映射（同一形状两端同一 CSS 值）。
     expect(psbStreamCursorKeyword({ ...base, name: 'xterm' })).toBe('text');
-    // 超长 name 仍截断到诊断上限（与 cursor 同口径）。
     expect(PSB_STREAM_CURSOR_MAX_NAME_LENGTH).toBe(64);
   });
 });
@@ -368,7 +333,6 @@ describe('管理页串流状态只保留一个归一化强度', () => {
     expect(readPsbAdminStreamStatus(undefined)).toBeNull();
     expect(readPsbAdminStreamStatus({})).toBeNull();
     expect(readPsbAdminStreamStatus({ capability: 'yes', active: true })).toBeNull();
-    // 原型链上的键不能冒充状态字段。
     expect(readPsbAdminStreamStatus({ constructor: true })).toBeNull();
   });
 
@@ -407,13 +371,6 @@ describe('管理页串流状态只保留一个归一化强度', () => {
   });
 });
 
-/* ============ 启动访问（CINDY-RW-17）：202/200 外壳与业务码提升 ============ */
-
-/**
- * PSB-RW-17（0.1.183）：`access/start` 的 202/200 外壳、`details.code` 的业务码提升，
- * 以及 agent-tunnel Upgrade 拒绝体的守卫提升。解析错一层的后果是「界面显示泛泛失败 / 又去
- * 网页点启动」，所以逐字段钉住真实序列化形状。
- */
 describe('启动访问：访问状态 / 202-200 外壳 / details.code 业务码提升', () => {
   it('readPsbWorkspaceAccessState 只认 state 与 access.state，未知词归 null', () => {
     expect(readPsbWorkspaceAccessState({ state: 'running' })).toBe('running');
@@ -452,7 +409,6 @@ describe('启动访问：访问状态 / 202-200 外壳 / details.code 业务码�
       access: { state: 'running' },
     });
 
-    // 不是对象 = 协议违约（调用方按 PSB_PROTOCOL 处理，不伪造一个成功）。
     expect(parsePsbWorkspaceAccessStartResult('nope')).toBeNull();
   });
 
@@ -464,7 +420,6 @@ describe('启动访问：访问状态 / 202-200 外壳 / details.code 业务码�
     });
     expect(promote).toBe('WORKSPACE_NOT_OCCUPIED');
 
-    // 顶层已经是具体业务码：保留它（REST 契约里 error.code 是权威位置）。
     expect(
       resolvePsbFailureCode({
         code: 'WORKSPACE_OCCUPIED_BY_OTHER',
@@ -473,7 +428,6 @@ describe('启动访问：访问状态 / 202-200 外壳 / details.code 业务码�
       }),
     ).toBe('WORKSPACE_OCCUPIED_BY_OTHER');
 
-    // details.code 不在单表（不认识的新码）：不提升，保留外层。
     expect(
       resolvePsbFailureCode({ code: 'FORBIDDEN', message: '', details: { code: 'FUTURE_CODE' } }),
     ).toBe('FORBIDDEN');
@@ -495,7 +449,6 @@ describe('启动访问：访问状态 / 202-200 外壳 / details.code 业务码�
       expect(promoted?.ipcCode, item.detailsCode).toBe(item.ipcCode);
       expect(promoted?.failure.code).toBe(item.detailsCode);
       expect(promoted?.failure.message).toBe('可读中文原因。');
-      // 提升后的 IPC 码必须能在单表里查到文案（否则渲染层会落通用失败）。
       expect(psbFailureMessageKeyForIpcCode(item.ipcCode)).not.toBeNull();
     }
 

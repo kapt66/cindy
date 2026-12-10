@@ -1,5 +1,3 @@
-// Mirrors PSB packages/shared/src/remote-commands. Keep wire shapes and command policies in sync.
-
 const MEKA_UNITY_PREFLIGHT_OPERATION_KIND = 'unity.preflight' as const
 const MEKA_UNITY_LOGIN_OPERATION_KIND = 'unity.login' as const
 const MEKA_UNITY_LICENSE_OPERATION_KIND = 'unity.license' as const
@@ -220,7 +218,6 @@ const mekaUnity = { concurrency: MEKA_CLIENT, requiredCapability: 'unity' } as c
 const mekaDesktop = { concurrency: MEKA_WORKSPACE, requiredCapability: 'windows' } as const
 const mekaConfirm = { confirmMode: 'confirm' } as const
 
-// null 用于服务端编排、没有单一 B 通道 kind 的动作。
 const mekaDefinitions = {
   'session.start': mekaLong('session.start', '启动桌面会话', '准备并启动远程桌面和串流', {
     ...mekaDesktop,
@@ -410,7 +407,6 @@ const mekaDefinitions = {
     ...mekaConfirm,
   }),
   'workspace.files.download': mekaShort(MEKA_FILES_KIND, '下载共享文件', '读取选中的共享文件', {
-    // 每次下载生成一张仅供发起人领取的一次性票据。
     concurrency: { ...MEKA_ADVISORY, dedupeScope: 'none' },
   }),
   'workspace.files.upload': mekaShort(MEKA_FILES_KIND, '上传共享文件', '将文件写入选中的共享目录', {
@@ -445,7 +441,6 @@ export function listMekaRemoteCommandSpecs(): readonly MekaRemoteCommandSpec[] {
   return mekaSpecs
 }
 
-/** Mirrors PSB buildVcsFileCommandTargetKey. Nonempty paths take precedence over path. */
 export function buildMekaVcsFileCommandTargetKey(input: {
   readonly repositoryId: string
   readonly paths?: readonly string[]
@@ -474,7 +469,6 @@ export function buildMekaRemoteTaskSlotKey(input: {
 }): string {
   const { workspaceId, clientId, commandId, targetKey } = input
   const { dedupeScope } = getMekaRemoteCommandSpec(commandId).concurrency
-  // 固定元组保留字段边界，仓库名、路径与 ID 内的分隔符无法导致串槽。
   return JSON.stringify([
     clientId,
     workspaceId ?? null,
@@ -710,7 +704,6 @@ export function isMekaRemoteCommandSpec(value: unknown): value is MekaRemoteComm
     isMekaNonNegativeInteger(value.logPolicy.maxBufferBytes) && isMekaNonNegativeInteger(value.logPolicy.maxLines)
 }
 
-/** 同一校验入口读取 WebSocket 文本帧或已解码的 JSON。 */
 export function parseMekaRemoteTaskStreamMessage(raw: unknown): MekaRemoteTaskStreamMessage | null {
   let value: unknown = raw
   if (typeof raw === 'string') {
@@ -785,7 +778,6 @@ export interface MekaRemoteTaskBridge {
 
 export interface MekaWorkspaceTaskLogs {
   readonly entries: readonly MekaRemoteTaskLogEntry[]
-  /** 本地已收到的最大序号，和任务快照上的服务端序号独立推进。 */
   readonly lastSeq: number
   readonly truncated: boolean
 }
@@ -872,7 +864,6 @@ function mekaMergeTask(
   next: MekaRemoteTaskRecord,
 ): MekaRemoteTaskRecord {
   if (previous === undefined) return next
-  // HTTP 派发结果与 WS 推送可能交错。迟到的 active 状态不能让终态或取消中的任务复活。
   const staleState =
     isMekaRemoteTaskTerminal(previous.state) ||
     (!isMekaRemoteTaskTerminal(next.state) &&
@@ -916,7 +907,6 @@ function mekaApplySnapshot(
   )
   const dialogId = state.openDialogTaskId
   const mekaUnavailableTaskIds = state.mekaUnavailableTaskIds.filter((id) => id === dialogId && !byId.has(id))
-  // A bounded server snapshot can omit a task we are still waiting for or displaying.
   for (const task of Object.values(state.tasksById)) {
     if (task && !byId.has(task.taskId) && (task.taskId === dialogId ||
       (isMekaRemoteTaskActive(task.state) && !state.mekaUnavailableTaskIds.includes(task.taskId)))) {
@@ -969,7 +959,6 @@ function mekaAppendLogs(
   for (const entry of event.entries) {
     if (!bySeq.has(entry.seq)) bySeq.set(entry.seq, entry)
   }
-  // HTTP 回补和 WS 片段可重叠，也可乱序到达。服务端水位不能代替本地已收到的日志。
   const sorted = [...bySeq.values()].sort((a, b) => a.seq - b.seq)
   const retained = mekaRetainLogTail(sorted, getMekaRemoteCommandSpec(task.commandId).logPolicy)
   const log = {

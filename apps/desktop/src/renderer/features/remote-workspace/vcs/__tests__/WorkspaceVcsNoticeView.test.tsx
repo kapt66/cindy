@@ -10,7 +10,6 @@ import { resetWorkspaceVcsNoticeStoreForTest } from '../vcsNoticeStore';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    // 伪造 key（带插值值）：断言落在「用哪个 key」上，不复制任何语言的文案。
     t: (key: string, options?: Record<string, string>) => {
       const values = options ? Object.values(options).join(',') : '';
       return values ? `${key}#${values}` : key;
@@ -108,11 +107,9 @@ describe('advisory 展示（0.1.180）', () => {
     expect(screen.queryByRole('button', { name: '一键清理' })).toBeNull();
     expect(screen.getByRole('button', { name: 'remoteWorkspace.vcs.detailsShow' })).toBeTruthy();
     expect(root.textContent).toContain('忽略提示，继续使用工作区');
-    // 横幅写清是哪个工作区。
     expect(screen.getByTestId('workspace-vcs-workspace-label').textContent).toBe(
       '打包机 · saga2',
     );
-    // projects 摘要来自检出数与修改数（i18n 插值）。
     expect(screen.getByTestId('workspace-vcs-projects-summary').textContent).toContain(
       'remoteWorkspace.vcs.projectsSummary#1,3',
     );
@@ -160,7 +157,6 @@ describe('advisory 展示（0.1.180）', () => {
     await waitFor(() =>
       expect(onResolved).toHaveBeenCalledWith({ kind: 'continue', accepted: false, operationId: null }),
     );
-    // 让 main 清掉有界缓存：否则换窗口 / hydrate 会把已忽略的提示复现（main 该分支不发 HTTP）。
     expect(bridge.runWorkspaceVcsAction).toHaveBeenCalledWith({
       workspaceId: 'ws-1',
       kind: 'continue',
@@ -186,7 +182,6 @@ describe('advisory 展示（0.1.180）', () => {
     expect((screen.getByText('忽略提示，继续使用工作区') as HTMLButtonElement).disabled).toBe(
       true,
     );
-    // 详情也不在 stale 时去拉（同一条不可达的 PSB）。
     expect(screen.queryByText('remoteWorkspace.vcs.detailsShow')).toBeNull();
   });
 });
@@ -267,7 +262,6 @@ describe('详情', () => {
     const details = screen.getByTestId('workspace-vcs-details');
     expect(details.textContent).toContain('branch: main');
     expect(details.textContent).toContain('changes: 3');
-    // 详情块不再重复列检出范围（正文已经列过一次；旧实现三处重复）。
     expect(details.textContent).not.toContain('remoteWorkspace.vcs.projectLine');
   });
 });

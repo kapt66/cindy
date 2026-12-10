@@ -27,13 +27,9 @@ export function getMekaSubmitMounts({ session, sessionId, readOnly, remoteDevice
   mekaHasHostBridge: boolean;
   mekaHasRemoteBridge?: boolean;
 }) {
-  // agentDeviceId only runs the Agent remotely (e.g. a shared provider); the session,
-  // local workspace files and host submission service still belong to this desktop.
   const mekaSubmitDock = Boolean(session && !readOnly && !remoteDeviceId && !session.remoteHostId);
   const mekaProjectOrPsb = Boolean(session && (session.mekaProjectId?.trim() || parsePsbRemoteHostId(session.remoteHostId)));
   const mekaValidSession = Boolean(session && session.id === sessionId && isMekaHostSubmitRunId(sessionId) && mekaProjectOrPsb);
-  // A remote/shared viewer observes host submission progress & receipts read-only over device-link;
-  // mutations and execution confirmations stay strictly on the owner's desktop.
   const mekaHostSubmitReadOnly = Boolean(remoteDeviceId && mekaValidSession && mekaHasRemoteBridge);
   const mekaHostSubmitEligible = mekaHostSubmitReadOnly || Boolean(
     mekaValidSession && !readOnly && !remoteDeviceId && mekaHasHostBridge,
@@ -41,12 +37,6 @@ export function getMekaSubmitMounts({ session, sessionId, readOnly, remoteDevice
   return { mekaSubmitDock, mekaHostSubmitEligible, mekaHostSubmitReadOnly };
 }
 
-/**
- * 输入框上方的 Meka 提交卡位。
- *
- * 活跃的宿主提交优先占用卡位。旧插件的声明式卡和 HTML 卡作为迁移期回退。
- * 终态回执由 MessageStream 渲染。
- */
 export function MekaSubmitComposerCard({
   sessionId,
   mekaHostSubmitEligible = true,
@@ -91,7 +81,6 @@ function MekaSubmitPluginComposerCard({ sessionId }: { sessionId: string }) {
   return <MekaSubmitLegacyComposerCard sessionId={sessionId} />;
 }
 
-/** 隐患:旧卡的 HTML 卡路径原样保留（旧插件/新宿主不产生 mekaFlow 时走这里）。 */
 function MekaSubmitLegacyComposerCard({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation();
   const snapshot = useSyncExternalStore(subscribeGhostCards, getGhostCardSnapshot);

@@ -1,11 +1,8 @@
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import type { StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
-/**
- * 模型组统一请求处理器(纯 Node，零 Electron 依赖，Desktop 与 Node Host 共用，见 architecture-invariants §5)。
- * 覆盖：get / set / resolve / commit / bind-session / unbind-session / get-session-binding / switch-offer / route-note / decisions。
- */
 import {
   MODEL_GROUP_LIMITS,
+  SOURCE_ROUTE_METADATA_FIELDS,
   modelGroupAccountId,
   modelGroupAgentDeviceId,
   modelGroupCandidateKey,
@@ -16,6 +13,7 @@ import {
   normalizeModelGroupsConfig,
   sanitizeModelGroupRouteNote,
   sanitizeModelGroupSelection,
+  type ModelGroupAgentKind,
   type ModelGroupGetOptions,
   type ModelGroupResolveRequest,
   type ModelGroupSelection,
@@ -47,12 +45,10 @@ export interface ModelGroupHandlersPorts {
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
   markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
-  /** Desktop commits an explicit deferred route under the same lock as a model pick and send. */
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
   readSessionModelChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   saveDeferredRouteChoice?(sessionId: string, selection: ModelGroupSelection, options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>): Promise<void>;
   cancelDeferredRouteChoice?(sessionId: string, beforeMutation?: () => Promise<void>): Promise<boolean>;
-  /** 绑定本机来源时固定到选中的账号槽位，并解除同供应商的旧电脑组二次选路。 */
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   routeNotePorts: ModelGroupRouteNotePorts;
 }
@@ -67,7 +63,7 @@ function sessionIdOf(value: Record<string, unknown>): string {
   return sessionId;
 }
 
-export function mekaRemoteSessionHarness(target: ModelGroupSessionTarget | null) {
+export function mekaRemoteSessionHarness(target: ModelGroupSessionTarget | null): ModelGroupAgentKind | undefined {
   if (!target?.remoteHostId) return undefined;
   const kind = target.agentKind;
   if (kind === 'cc' || kind === 'codex' || kind === 'pi' || kind === 'acp') return kind;
@@ -105,7 +101,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     if (!target?.remoteHostId) return;
     const result = await ports.runtime().resolver.resolve({
       selection, remoteHostId: target.remoteHostId, dryRun: true, cachedQuota: true, context,
-    }, mekaRemoteSessionHarness(target));
+    }, { mekaRemoteHarness: mekaRemoteSessionHarness(target) });
     assertCurrent();
     if (result.outcome !== 'routed') {
       throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route has no source for the current remote Harness');
@@ -132,7 +128,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const opts = rawOptions && typeof rawOptions === 'object' ? rawOptions as Record<string, unknown> : null;
       const includeSourceRoutes = opts?.includeSourceRoutes === true;
       const getOptions: ModelGroupGetOptions = includeSourceRoutes ? { includeSourceRoutes: true } : {};
-      // 远端旧控制端不要求 sourceRoutes，无需白等 2 秒远程目录读取；新控制端显式请求 includeSourceRoutes 时补齐。
       const runtime = ports.runtime();
       await runtime.refreshAutoModelGroupRoutes({ waitRemote: !remoteCaller || includeSourceRoutes });
       if (remoteCaller) return modelGroupsConfigForRemote(readModelGroupsConfig(), getOptions);
@@ -144,8 +139,16 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     set(raw: unknown, assertLocal?: () => void) {
       assertLocalOnly(assertLocal);
       if (!raw || typeof raw !== 'object') throwIpcError('INVALID_PARAMS', 'model groups config must be an object');
+      const edits = 'sourceRouteEdits' in raw ? raw.sourceRouteEdits : undefined;
+      if (edits !== undefined && (!Array.isArray(edits) || !edits.every(edit =>
+        edit && typeof edit.id === 'string' && (['metadata', 'members', 'remove', 'order'].includes(edit.change)
+          || (edit.change === 'setting' && typeof edit.key === 'string' && ['off', 'weight', 'tier'].includes(edit.field)))
+        && (edit.metadataFields === undefined || (Array.isArray(edit.metadataFields)
+          && edit.metadataFields.every((key: unknown) => SOURCE_ROUTE_METADATA_FIELDS.some(field => field === key))))))) {
+        throwIpcError('INVALID_PARAMS', 'invalid source route edits');
+      }
       const keep = MODEL_GROUPS_KEPT_FIELDS.filter((key) => !Object.hasOwn(raw, key));
-      return writeModelGroupsConfig(normalizeModelGroupsConfig(raw), keep);
+      return writeModelGroupsConfig(normalizeModelGroupsConfig(raw), keep, edits);
     },
 
     async resolve(raw: unknown, assertLocal?: () => void) {
@@ -162,7 +165,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         throwIpcError('INVALID_PARAMS', 'model group location is invalid');
       }
       const hostId = value.remoteHostId ?? value.sshHostId;
-      // 在 await 之前读：调用来源只在同步段里可靠。
       const remote = ports.isDeviceLink();
       const target = value.sessionId !== undefined ? await ports.readSessionTarget(sessionIdOf(value)) : null;
       if (value.sessionId !== undefined && (!target || target.status === 'deleted' || target.status === 'archived')) {
@@ -188,10 +190,11 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       };
       const runtime = ports.runtime();
       const harness = mekaRemoteSessionHarness(target);
-      let result = await runtime.resolver.resolve(request, harness);
+      const limits = harness ? { mekaRemoteHarness: harness } : undefined;
+      let result = await runtime.resolver.resolve(request, limits);
       if (result.outcome === 'missing') {
         await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
-        result = await runtime.resolver.resolve(request, harness);
+        result = await runtime.resolver.resolve(request, limits);
       }
       if (value.existingSession === true && ports.saveDeferredRouteChoice) result.supportsDeferredSessionSelection = true;
       return remote ? modelGroupResolveResultForRemote(result) : result;
@@ -220,7 +223,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         return withSelectionLock(sessionId, async (assertCurrent) => {
           const current = await ports.readSessionTarget(sessionId);
           assertCurrent();
-          // An archived task keeps the route for its next send, which restores the task first.
           if (!current || current.status === 'deleted') {
             throwIpcError('NOT_FOUND', 'Task not found');
           }
@@ -240,7 +242,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           await ports.saveDeferredRouteChoice!(sessionId, selection, deferredChoice);
           return { deferred: true as const };
         }).catch((err: unknown) => {
-          // Electron's own handler error line names no task; this one ties the refusal to it.
           log.warn('deferred route choice refused', { sessionId, code: isIpcError(err) ? err.code : undefined });
           throw err;
         });
@@ -273,10 +274,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
                 : {}),
             }
           : {};
-        // A same-engine ACP picker writes its concrete model before binding.
-        // Retire a previously staged route only after verifying that model on
-        // the owning host; a deferred cross-engine/location pick still uses
-        // the pending registry, and must not lose its intent here.
         const current = await ports.readSessionTarget(sessionId);
         assertCurrent();
         if (current?.remoteHostId && (agentDeviceId || agentKind !== mekaRemoteSessionHarness(current))) {
@@ -330,7 +327,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     async switchOffer(raw: unknown, assertLocal?: () => void) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-      // providerGroupExhausted：新版控制端附带的只读事实(append-only，旧主机忽略)，只会让提议更保守。
       return ports.runtime().readModelGroupRecoveryOffer(sessionIdOf(value), undefined,
         value.providerGroupExhausted === true ? { providerGroupExhausted: true } : undefined);
     },

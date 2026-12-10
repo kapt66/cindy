@@ -25,8 +25,6 @@ describe("start_team tool", () => {
       "注:start_team 开启的是 session 级、持久、UI 可见的多 worker 协同。若用户要的是一个 subagent(一次性、用完即弃的子任务执行体),请用你自己的原生 subagent 机制(如 Codex 的 spawn_agent、Claude Code 的 Task 工具),不要为此 start_team 开协同。" +
         "Orca 协同永远不是 subagent 的替代品;你没有原生 subagent 机制时,如实告知用户并请他决定,不要拿 Orca 顶替,也不要自己起进程冒充。",
     );
-    // 2026-11-19：Auto 需要 userIntent/delegatedTask，远程 Worker 会被主机强制升级。
-    // 描述必须写清授权前提，否则 Lead 会在没有用户参与时引导用户选 auto 并被拦写。
     expect(registry.get("start_team")?.description).toContain("远程 Worker");
     expect(registry.get("start_team")?.description).toContain("permission_mode_upgraded=true");
   });
@@ -200,9 +198,6 @@ describe("start_team tool", () => {
     });
   });
 
-  // 2026-11-19 终审 P2-1：结果必须区分「团队默认偏好」与「首 Worker 实际权限」。
-  // Host 的 start_team 不创建 Worker（通常不带 first_worker_*，首 Worker 的实际权限在
-  // create_worker 结果里回显）；若宿主在同一结果里报告了首 Worker，此处不能吞掉升级标记。
   it("echoes the first Worker permission and forced upgrade reported by the host", async () => {
     const startTeam = vi.fn(async () => ({
       ok: true as const,
@@ -223,7 +218,6 @@ describe("start_team tool", () => {
       worker_permission_mode: "auto",
     }));
 
-    // 团队偏好仍是 auto；首 Worker 实际已被远程目标升级。
     expect(body).toMatchObject({
       ok: true,
       worker_permission_mode: "auto",

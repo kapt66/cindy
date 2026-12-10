@@ -1,21 +1,3 @@
-/**
- * `main/remote-workspace/sessionRebind.ts` —— PSB 会话「发送前透明重建」的决策矩阵。
- *
- * 测试价值
- * - 生产入口与可观察结果：`createPsbSessionRebindCoordinator().prepareForSend()`。
- *   用户看到的是：远程任务里上一条 PSB 会话终态后，**下一条消息照常发出并拿到回复**
- *   （用户不需要重试，输入框也不再永久锁死）。
- * - Bug／规则依据：`docs/dev-rules/psb-remote-session-transport.md` §6 与
- *   `docs/product-rules/psb-remote-workspace-sessions.md` §2.4。修复前：PSB 会话终态
- *   ⇒ `psbSessionInputAllowed` 永久禁止输入并显示「这个任务已经结束」。
- * - 现有覆盖缺口：`apps/desktop/src/renderer/features/remote-workspace/stream/__tests__/
- *   remoteWorkspaceStreamGates.test.ts` 只覆盖「终态 ⇒ 禁止输入」的旧纯函数口径，没有任何
- *   用例覆盖「终态 ⇒ 发送时重建一次并重绑」的主进程行为、并发去重与失败语义。
- * - 最小失败输入：`sessions.remote_host_id = 'psb:old'` + PSB 返回 `stopped`，然后发送
- *   一条消息。旧实现直接拒绝；新实现必须建一条新 PSB 会话并把本地行改成 `psb:new`。
- * - tier：unit（决策逻辑全注入、无 Electron / DB / 网络）。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -37,8 +19,6 @@ import {
   type PsbSessionRebindDeps,
   type PsbSessionRebindRow,
 } from '../sessionRebind';
-
-/* ------------------------------ fixtures ------------------------------ */
 
 const WORKSPACE_ID = 'ws-1';
 
@@ -196,8 +176,6 @@ function makeHarness(overrides: Partial<Harness> = {}): Harness {
   return h;
 }
 
-/* ------------------------------ cases ------------------------------ */
-
 describe('psb 会话发送前重建（决策矩阵）', () => {
   it('终态 ⇒ 在同一工作区新建一条会话并把本地任务重绑过去', async () => {
     const h = makeHarness({
@@ -210,21 +188,17 @@ describe('psb 会话发送前重建（决策矩阵）', () => {
 
     const outcome = await coordinator.prepareForSend('local-1');
 
-    // 用户可观察结果：这一轮可以继续（调用方拿到新身份后继续发送）。
     expect(outcome).toEqual({
       previousRemoteHostId: 'psb:old',
       remoteHostId: 'psb:new-1',
     });
-    // 新 PSB 会话沿用同一工作区 + 同一引擎 + 同一标题。
     expect(h.createCalls).toHaveLength(1);
     expect(h.createCalls[0]).toMatchObject({
       workspaceId: WORKSPACE_ID,
       agentKind: 'claude-code',
       title: '修一下登录',
     });
-    // 去重键由 (本地任务 id, 旧 PSB 会话 id) 确定性派生（不是每次随机）。
     expect(h.createCalls[0]?.clientRequestId).toMatch(/^psb-rebind-[0-9a-f]{32}$/);
-    // 本地行先落新身份（并清掉旧的原生会话 id，否则新会话会 resume 不存在的会话）。
     expect(h.persistCalls).toEqual([
       {
         sessionId: 'local-1',
@@ -234,11 +208,9 @@ describe('psb 会话发送前重建（决策矩阵）', () => {
         clearNativeSession: true,
       },
     ]);
-    // 渲染层要知道「这个任务换了一条会话」。
     expect(h.emitted).toEqual([
       { localSessionId: 'local-1', previousRemoteHostId: 'psb:old', remoteHostId: 'psb:new-1' },
     ]);
-    // 没有回收动作：新建的会话已经接管。
     expect(h.stopCalls).toEqual([]);
   });
 
@@ -256,7 +228,7 @@ describe('psb 会话发送前重建（决策矩阵）', () => {
   });
 
   it('会话还活着 ⇒ 不重建、不打扰 PSB 以外的东西', async () => {
-    const h = makeHarness(); // status = 'running'
+    const h = makeHarness();
     await expect(
       createPsbSessionRebindCoordinator(h.deps).prepareForSend('local-1'),
     ).resolves.toBeNull();
@@ -339,7 +311,6 @@ describe('psb 会话发送前重建（决策矩阵）', () => {
     await expect(coordinator.prepareForSend('local-1')).rejects.toMatchObject({
       code: expectedCode,
     });
-    // 关键：不建、不改、不广播 —— 下次发送还能再试。
     expect(h.createCalls).toEqual([]);
     expect(h.persistCalls).toEqual([]);
     expect(h.emitted).toEqual([]);
@@ -363,7 +334,6 @@ describe('psb 会话发送前重建（决策矩阵）', () => {
     });
     const coordinator = createPsbSessionRebindCoordinator(h.deps);
 
-    // 第一次失败（本地行仍是 psb:old）→ 下一次发送重试同样的旧身份。
     await expect(coordinator.prepareForSend('local-1')).rejects.toMatchObject({
       code: 'PSB_CLIENT_OFFLINE',
     });
@@ -374,7 +344,6 @@ describe('psb 会话发送前重建（决策矩阵）', () => {
 
     expect(h.createCalls).toHaveLength(2);
     expect(h.createCalls[0]?.clientRequestId).toBe(h.createCalls[1]?.clientRequestId);
-    // 不同本地任务 / 不同旧身份 → 不同键（不会把两个任务的重建去重到一起）。
     expect(h.createCalls[0]?.clientRequestId).not.toBe(
       deriveRebindRequestId('local-1', 'another-psb-session'),
     );
@@ -394,7 +363,6 @@ describe('psb 会话发送前重建（决策矩阵）', () => {
     await expect(
       createPsbSessionRebindCoordinator(h.deps).prepareForSend('local-1'),
     ).rejects.toMatchObject({ code: 'PSB_AGENT_UNSUPPORTED' });
-    // 关键：不建、不改、不广播 —— 升级客户端后下一次发送还能再试。
     expect(h.createCalls).toEqual([]);
     expect(h.persistCalls).toEqual([]);
   });
@@ -415,7 +383,6 @@ describe('psb 会话发送前重建（决策矩阵）', () => {
     expect(h.persistCalls).toEqual([]);
     expect(h.emitted).toEqual([]);
 
-    // 用户再发一条：失败没有留在 in-flight 里，这次成功重绑。
     h.createOutcome = null;
     await expect(coordinator.prepareForSend('local-1')).resolves.toEqual({
       previousRemoteHostId: 'psb:old',
@@ -441,7 +408,6 @@ describe('psb 会话发送前重建（决策矩阵）', () => {
     expect(h.stopCalls).toEqual(['new-1']);
     expect(h.emitted).toEqual([]);
 
-    // 恢复后重试：仍然按同一条旧身份发起，能成功。
     h.persistFailure = null;
     await expect(coordinator.prepareForSend('local-1')).resolves.toEqual({
       previousRemoteHostId: 'psb:old',
@@ -457,7 +423,6 @@ describe('psb 会话发送前重建（决策矩阵）', () => {
       },
       persistResult: 'conflict',
       persistSideEffect: () => {
-        // 另一实例在这中间完成了一次重绑。
         h.row = makeRow({ remoteHostId: 'psb:winner' });
       },
     });
@@ -476,7 +441,6 @@ describe('共享判据（main / renderer 同一份）', () => {
     for (const live of ['starting', 'running', 'idle'] as const) {
       expect(psbSessionNeedsRebind(live)).toBe(false);
     }
-    // 「还没读到状态」不能预告重建。
     expect(psbSessionNeedsRebind(null)).toBe(false);
     expect(psbSessionNeedsRebind(undefined)).toBe(false);
   });

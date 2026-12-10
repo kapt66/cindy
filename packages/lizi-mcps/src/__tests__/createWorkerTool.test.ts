@@ -1,8 +1,3 @@
-/**
- * create_worker 工具单测 —— schema 校验 + host 透传。
- * label 是 switch_focus 的稳定定位键，工具层要和 desktop 创建边界共用同一组约束。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -50,8 +45,19 @@ function setupWorkerSession() {
 }
 
 describe('create_worker tool', () => {
-  // PR2: the public tool must preserve a new worktree request and return actual spawn facts.
-  // Existing directory tests only cover an explicit existing path. Unit, real registry schema.
+  it('confirms the normalized Worker label while keeping the existing receipt label', async () => {
+    const confirmMembers = vi.fn();
+    const registry = new XdtHelperToolRegistry();
+    registerCreateWorkerTool(registry, {
+      sessionId: 'lead-1',
+      createWorker: async () => ({ ok: true, workerId: 'worker-1', workerSessionId: 'worker-session-1' }),
+      captureRosterReceipt: async () => ({ confirmMembers, confirmRoster: vi.fn(), confirmRemoval: vi.fn() }),
+    });
+    const result = await registry.call('create_worker', { role: 'developer', agent: 'codex', label: 'Dev' });
+    expect(parse(result)).toMatchObject({ ok: true, worker_id: 'worker-1', label: 'Dev' });
+    expect(confirmMembers).toHaveBeenCalledExactlyOnceWith([{ workerId: 'worker-1', label: 'dev', role: 'developer' }]);
+  });
+
   it.each([{}, { source_branch: 'release' }])('passes new_worktree %j and returns the actual directory and owned checkout', async (request) => {
     const registry = new XdtHelperToolRegistry();
     const createWorker = vi.fn(async () => ({ ok: true as const, workerId: 'worker', workerSessionId: 'session',
@@ -115,7 +121,6 @@ describe('create_worker tool', () => {
   });
 
   it('flattens a one-level-nested images array instead of failing schema validation', async () => {
-    // 模型常见误传是多套一层([[/a.png],[/b.png]]); 接口要自愈而不是报参数错。
     const { registry, createWorker } = setup();
     const result = await registry.call('create_worker', {
       role: 'developer', agent: 'codex', label: 'worker',
@@ -128,7 +133,6 @@ describe('create_worker tool', () => {
   });
 
   it('unwraps the XML-style {item:[...]} wrapper instead of failing schema validation', async () => {
-    // 实测形态: 模型/兼容层把数组参数输出成 {item:[...]}(TapTap 会话 5 连败的元凶)。
     const { registry, createWorker } = setup();
     const result = await registry.call('create_worker', {
       role: 'developer', agent: 'codex', label: 'worker',
@@ -142,7 +146,6 @@ describe('create_worker tool', () => {
   });
 
   it('wraps a single-element-collapsed {item:string} and bare string into an array', async () => {
-    // 实测形态: 单图时 <item> 单实例被兼容层折叠成标量 —— scout 单图 4 连拒的根因。
     const { registry, createWorker } = setup();
     const wrapped = await registry.call('create_worker', {
       role: 'developer', agent: 'codex', label: 'w1',
@@ -173,7 +176,6 @@ describe('create_worker tool', () => {
     expect(createWorker).not.toHaveBeenCalled();
   });
 
-  // #13619, unit: a created Worker can have either a rejected or an unconfirmed first input.
   it.each([['DELIVERY_UNKNOWN', 'unknown'], ['SEND_FAILED', 'not_delivered']])(
     'reports the first task separately from creation for %s', async (code, expected) => {
       const { registry, createWorker } = setup();
@@ -198,12 +200,8 @@ describe('create_worker tool', () => {
     expect(registry.get('create_worker')?.description).toContain(
       '用户一次要求创建 2 个及以上 Worker 时必须改用 create_workers；不要并行或连续多次调用 create_worker。',
     );
-    // The Lead must yield its turn after dispatching; otherwise the auto-bridge
-    // report stays queued and the Lead burns minutes on sleep/poll loops.
     expect(registry.get('create_worker')?.description).toContain('派单后立即结束本轮');
     expect(registry.get('create_worker')?.description).toContain('不要再 sleep');
-    // Worker 权限引导（2026-11-19）：Auto 需要 userIntent/delegatedTask，远程 Worker
-    // 会被主机强制升级为 Full access 并回显，模型不能引导用户选 auto 后静默被拦写。
     expect(registry.get('create_worker')?.description).toContain('远程 Worker');
     expect(registry.get('create_worker')?.description).toContain('permission_mode_upgraded=true');
   });
@@ -233,7 +231,6 @@ describe('create_worker tool', () => {
       },
     });
 
-    // 满载只是不能新建：面向用户的句子要说清剩余额度、既有 Worker 照常可用、下一步怎么做。
     const data = (parse(result) as { data: { user_report: string; suggestions: string[] } }).data;
     expect(data.user_report).toContain('上限 3');
     expect(data.user_report).toContain('剩余 0');
@@ -377,8 +374,6 @@ describe('create_worker tool', () => {
   });
 });
 
-// Unit/public registry: optional agent schema and actual route/default provenance are wire behavior.
-// Previous cases supplied agent and could not catch echoing request fields instead of resolved fields.
 it('accepts omitted agent and returns the resolved route and branch fallback', async () => {
   const { registry, createWorker } = setup();
   createWorker.mockResolvedValueOnce({ ok: true, workerId: 'worker', workerSessionId: 'session',
@@ -390,9 +385,6 @@ it('accepts omitted agent and returns the resolved route and branch fallback', a
     defaults: { source: 'memory' }, worktree_source: { source_branch: 'main', fallback_reason: 'saved branch missing' } });
 });
 
-// 2026-11-19 用户实测回归：Meka Lead 用 remote_host_id 创建 Worker，Auto 下 Write 被
-// 自动审核拦下，Host 强制以 Full access 创建。MCP 协议必须回显实际权限与升级原因，
-// 让 Lead 与用户看到「远程 Worker 已用完全访问创建」，而不是静默改权限。
 it('echoes the actual Worker permission and a forced remote upgrade', async () => {
   const { registry, createWorker } = setup();
   createWorker.mockResolvedValueOnce({
@@ -411,15 +403,12 @@ it('echoes the actual Worker permission and a forced remote upgrade', async () =
   });
   expect(remote.permission_mode_note).toContain('Auto');
 
-  // 本机 Worker：只回显实际模式，不把普通 auto 说成升级。
   createWorker.mockResolvedValueOnce({ ok: true, workerId: 'worker-2', workerSessionId: 'session-2', permissionMode: 'auto' });
   const local = parse(await registry.call('create_worker', { role: 'developer', agent: 'codex', label: 'local' }));
   expect(local).toMatchObject({ worker_permission_mode: 'auto' });
   expect(local).not.toHaveProperty('permission_mode_upgraded');
 });
 
-// 2026-12-01 回归：create_worker 须支持 model_group 透传与互斥校验，并在回执暴露实际绑定的 model_group。
-// 生产入口：registerCreateWorkerTool；最小输入：仅传 model_group+effort 与混传 agent/model 冲突；tier: unit。
 it('forwards model_group on create_worker, echoes resolved model_group, and rejects conflicting route overrides', async () => {
   const { registry, createWorker } = setup();
   createWorker.mockResolvedValueOnce({
@@ -460,7 +449,6 @@ it('forwards model_group on create_worker, echoes resolved model_group, and reje
   }
   expect(createWorker).toHaveBeenCalledTimes(1);
 
-  // 2026-12-02：跨电脑 Worker 允许 execution_device_id + model_group（由执行电脑解析自身路由）。
   createWorker.mockResolvedValueOnce({
     ok: true,
     workerId: 'worker-remote-mg',

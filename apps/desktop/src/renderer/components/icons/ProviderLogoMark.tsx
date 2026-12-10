@@ -1,10 +1,3 @@
-/**
- * ProviderLogoMark —— 模型供应商的品牌 Logo。
- *
- * 品牌路径与 provider id/upstream 识别由 @cindy/model-providers/branding 在 Desktop / Mobile
- * 间共享；本组件负责渲染共享品牌数据；单色 mark 跟随 currentColor，品牌彩图单独处理。
- */
-
 import {
   hasProviderLogo as hasCatalogProviderLogo,
   CONNECTION_BRANDS, isConnectionBrand,
@@ -46,13 +39,11 @@ export function hasProviderLogo(providerId: string, routing?: ProviderLogoRoutin
 interface ProviderLogoMarkProps {
   providerId: string;
   routing?: ProviderLogoRouting;
-  /** Device-link projection resolved this before stripping private routing details. */
   logoKind?: ProviderLogoKind;
   size?: number;
   className?: string;
 }
 
-/** 按稳定 provider / preset id 渲染供应商 Logo；未知 id 返回 null，由调用方决定兜底。 */
 export function ProviderLogoMark({
   providerId,
   routing,

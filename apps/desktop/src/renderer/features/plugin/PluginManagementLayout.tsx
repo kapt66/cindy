@@ -1,13 +1,3 @@
-/**
- * Shared Plugin / Skill catalog shell. Settings intercepts tab navigation via
- * `onSelectTab` to keep the embedded catalog inside Settings.
- *
- * Meka 面：同一外壳同时承载 Meka 与上游两条插件/技能管理列表
- * （`meka-plugins` / `meka-skills` / `meka-projects` 与 `plugins` / `skills`）；
- * 宽度、工具栏焦点顺序与滚动框架只有一份实现，两侧不得各画一套。
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -54,17 +44,8 @@ interface PluginManagementPageProps {
   className?: string;
 }
 
-/**
- * Meka 的 Plugin / Project 与上游的 Plugin / Skill 共用同一个管理页骨架。
- * 宽度和水平留白只能在这个 Frame 中定义,避免各页面自行调整后再次漂移。
- */
 export const PLUGIN_MANAGEMENT_FRAME_CLASS = 'mx-auto w-full max-w-[920px] px-8 lg:px-12';
 
-/**
- * Catalog cards respond to the width of their own content area rather than the
- * outer window. This matters when app sidebars leave a narrow main pane even
- * though viewport breakpoints such as `sm` / `md` still match.
- */
 export const PLUGIN_MANAGEMENT_CARD_GRID_CLASS =
   'grid grid-cols-[repeat(auto-fit,minmax(min(100%,22.5rem),1fr))] gap-3';
 
@@ -77,11 +58,6 @@ const SKILL_SEARCH_STYLE = {
   boxShadow: 'inset 0 1px 0 color-mix(in srgb, var(--surface-elevated) 24%, transparent)',
 };
 
-/**
- * Installed cards keep the two-column catalog track even when only one card is
- * present, so a lone installed plugin does not stretch across the whole page.
- * The plugin catalog container collapses this to one column at narrow widths.
- */
 export const PLUGIN_INSTALLED_CARD_GRID_CLASS = 'plugin-installed-card-grid grid grid-cols-2 gap-3';
 
 export function PluginManagementLayout({
@@ -119,7 +95,6 @@ export function PluginManagementLayout({
   );
 }
 
-/** Shared top row: primary tabs, catalog search, then page-specific actions. */
 export function PluginManagementHeader({
   activeTab,
   children,
@@ -179,9 +154,6 @@ export function PluginManagementHeader({
         : 'settings.ghosts.page.clearSearch',
     );
 
-  // Meka 的三个页签与上游的 Plugin / Skill 两个页签共用同一套胶囊 Tab
-  // (SegmentedControl),只有目标路由不同;Meka 分支必须整体挂在同一控件上,
-  // 不能退回旧的独立 TabButton 结构。
   const tabItems: ReadonlyArray<{
     id: PluginManagementTab;
     label: string;
@@ -233,9 +205,6 @@ export function PluginManagementHeader({
 
   const tools =
     searchable || children ? (
-      // 该容器 flex-1 撑满 tab 与右缘之间的整段空间;no-drag 只能标在其中的
-      // 交互元素(搜索框 / 动作按钮)上,标在容器上会把中段空白也挖出拖拽区
-      // (windowDrag.tsx:drag 区域是纯几何计算,与内容实际占位无关)。
       <div
         key="plugin-management-tools"
         className="plugin-management-tools flex min-w-0 flex-1 items-center justify-end gap-1.5"
@@ -294,7 +263,6 @@ export function PluginManagementHeader({
                 onQueryChange(event.currentTarget.value);
               }}
               onChange={(value) => {
-                // Skill search updates router state; keep IME drafts local until committed.
                 if (composingRef.current) {
                   setCompositionQuery(value);
                 } else {
@@ -304,13 +272,10 @@ export function PluginManagementHeader({
               onKeyDown={(event) => {
                 if (event.key !== 'Escape') return;
                 if (composingRef.current || event.nativeEvent.isComposing) {
-                  // Keep Settings from blurring the field; IME still handles Escape.
                   event.stopPropagation();
                   return;
                 }
-                // 认领这一下 Esc：外层（设置页）不再接着失焦或退出。
                 event.preventDefault();
-                // 按住不放的自动连发不算新的一下：清空后不能接着失焦。
                 if (event.repeat) return;
                 if (query) {
                   onQueryChange('');
@@ -362,7 +327,6 @@ export function PluginManagementHeader({
       </div>
     ) : null;
 
-  // Catalog scroll surfaces reserve a 12px gutter on both edges; mirror it here.
   return (
     <div className="plugin-management-header h-16 shrink-0 px-3" data-catalog-library={activeTab} style={WINDOW_DRAG_STYLE}>
       <div
@@ -379,7 +343,6 @@ export function PluginManagementHeader({
   );
 }
 
-/** Shared breathing room and page-enter hook for the top-level catalogs. */
 export function PluginManagementPage({ children, className }: PluginManagementPageProps) {
   return (
     <div
@@ -441,7 +404,8 @@ export function CatalogHeading({ title, target, tabs, searching = false, anchor 
   );
   return <>
     <div ref={anchor} aria-hidden="true" />
-    <header className="plugin-catalog-heading wallpaper-sticky-header" data-catalog-region="heading">
+    <header className="plugin-catalog-heading app-wallpaper-surface" data-catalog-region="heading">
+      <span aria-hidden="true" className="plugin-wallpaper-header plugin-wallpaper-scroll-mask pointer-events-none absolute inset-0 z-below" />
       {tabs ? (
         <div className="plugin-catalog-heading-navigation">
           {heading}
@@ -465,8 +429,6 @@ export function CatalogHeadingTabs({ value, onValueChange, installedCount, marke
       role="tablist"
       aria-label={t('settings.ghosts.page.secondaryTabsAria')}
       className="plugin-catalog-heading-tabs"
-      // Underline-styled heading tabs keep an explicit size so the underline covers the heading
-      // divider; density presets would lift it (DESIGN.md §4 Tabs).
       height={44}
       optionHeight={44}
       optionClassName="text-15"
@@ -489,16 +451,11 @@ function CatalogTabLabel({ title, count }: { title: string; count: number | null
   );
 }
 
-/**
- * Flat catalog source filter: every source stays visible as a text choice, with no track,
- * plate or underline. It can stand in for the section heading.
- */
 export function CatalogSourceTabs<T extends string>({ value, options, onValueChange, label, compact = false }: {
   value: T;
   options: ReadonlyArray<{ value: T; label: string; count?: number }>;
   onValueChange(value: T): void;
   label: string;
-  /** Beside a visible section title, the filter steps down a size so it does not read as a second title. */
   compact?: boolean;
 }) {
   return (
@@ -506,7 +463,6 @@ export function CatalogSourceTabs<T extends string>({ value, options, onValueCha
       aria-label={label}
       className={cn('plugin-catalog-source-tabs', compact && 'plugin-catalog-source-tabs-compact')}
       optionClassName={cn(
-        // globals.css removes outlines from focused elements, so keyboard focus is a ring (DESIGN.md §14.2).
         'focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
         compact ? 'text-14' : 'text-16',
       )}
@@ -540,7 +496,6 @@ export function CatalogSectionHeader({
   title: string;
   count?: number;
   controls?: ReactNode;
-  /** Shown in place of the title, which stays the accessible heading. */
   titleControl?: ReactNode;
 }) {
   return (

@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：真实 preload、Composer 卡位和历史回执槽；验证宿主动作、回退和回执隔离。
- * - Bug／规则依据：宿主卡片优先、回执只读、IPC 按账号代次隔离、所有目录的译文可用。
- * - 现有覆盖缺口：单独测试底卡时用假的 preload，无法覆盖通道接线及同一会话两类卡片的优先级。
- * - 最小失败输入：同时存在旧卡和宿主草稿，或旧账号的回执推送在切换后到达。
- * - tier：unit，真实 React 组件和 preload，Electron IPC 端口在内存中模拟。
- */
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -369,7 +361,6 @@ describe('Meka submit host integration', () => {
     expect(screen.queryByRole('button', { name: 'Cancel submission' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
 
-    // Live remote push updates the active draft and appends a new receipt.
     const liveReceipt = mekaReceipt('Live remote receipt', { runId: 'run-live-2', revision: 12, createdAt: 90, updatedAt: 200 });
     act(() => {
       for (const listener of remoteListeners) {

@@ -18,7 +18,6 @@ export type MekaHostSubmitTargetStatus =
 export type MekaHostSubmitRegistrationStatus = 'registered' | 'pending' | 'unregistered';
 
 export interface MekaHostSubmitFile {
-  /** Full relative path in this target, using forward slashes. */
   path: string;
   absPath?: string;
   action: string;
@@ -151,7 +150,6 @@ export interface MekaHostSubmitMissingItem {
   blocking: boolean;
 }
 
-/** Authoritative Main projection. Times are Unix milliseconds; revision is monotonically increasing per run. */
 export interface MekaHostSubmitRunView {
   runId: string;
   sessionId: string;
@@ -195,7 +193,6 @@ export type MekaHostSubmitUiAction =
   | { type: 'verify_remote' }
   | { type: 'cancel' };
 
-/** Uses the same discriminants as the UI action. The UI supplies the drilldown when opening an editor. */
 export type MekaHostSubmitFailureAction = Extract<MekaHostSubmitUiAction, {
   type: 'retry_failed' | 'refresh_facts' | 'set_drilldown' | 'request_agent_assist' | 'verify_remote' | 'cancel';
 }>['type'];
@@ -229,7 +226,6 @@ export type MekaHostSubmitRemoteReadInput =
   | { op: 'receipts'; sessionId: string };
 
 export interface MekaHostSubmitUpdatedPayload {
-  /** Top-level sessionId for device-link `session:<id>` topic routing (append-only). */
   sessionId?: string;
   run: MekaHostSubmitRunView;
 }
@@ -241,7 +237,6 @@ export interface MekaHostSubmitLogPayload {
   line: MekaHostSubmitExecutionLogLine;
 }
 
-/** Session and workspace authority come from the runtime MCP call's host context. */
 export interface MekaSubmitOpenInput {
   jiraKey?: string;
   hint?: string;
@@ -250,13 +245,11 @@ export interface MekaSubmitOpenInput {
   analysis?: MekaHostSubmitAnalysis;
 }
 
-/** Requests may name a session or run inside the MCP call's authorized scope. */
 export interface MekaSubmitStatusInput {
   sessionId?: string;
   runId?: string;
 }
 
-/** Status returns the same projection that the card and execution window consume. */
 export type MekaSubmitStatusResult =
   | { ok: true; run: MekaHostSubmitRunView | null }
   | { ok: false; failure: MekaHostSubmitFailure };
@@ -265,7 +258,6 @@ export type MekaSubmitOpenResult =
   | { ok: true; run: MekaHostSubmitRunView }
   | { ok: false; failure: MekaHostSubmitFailure };
 
-/** Suggestions and handoff only. The user confirms execution through a separate IPC action. */
 export interface MekaSubmitUpdateInput {
   runId: string;
   revision: number;
@@ -298,14 +290,12 @@ export function isMekaHostSubmitDrilldown(value: unknown): value is MekaHostSubm
     || value === 'reviewers' || value === 'summary';
 }
 
-/** Syntax only. Main must still verify target membership against the current run. */
 export function isMekaHostSubmitRelativePath(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 2_000
     && !/^[A-Za-z]:|[\\\u0000-\u001f\u007f]/u.test(value)
     && value.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 }
 
-/** Strip host-local filesystem paths before forwarding a read-only snapshot across device-link. */
 export function projectMekaHostSubmitRunForRemote(run: MekaHostSubmitRunView): MekaHostSubmitRunView {
   return {
     ...run,

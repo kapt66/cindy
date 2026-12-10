@@ -65,20 +65,6 @@ type DraftProject = {
   mcp: MekaRoleMcpEntry[];
 };
 
-/**
- * Per-list keys of the entries Main derived from a role's `useProjectDefaults` /
- * `includeAllProjectMetadata` / `includeAllBundledSkills` switches rather than from the manifest's
- * own lists, attached by `meka-role:read-manifest`.
- *
- * A derived row is laid back down by the runtime on every resolve, so removing it from the draft
- * cannot stick: the user deletes the row, the save succeeds, and the row returns. Only the row's
- * checkbox (`enabled: false`) is an exclusion the runtime honours, which is why the panel offers no
- * remove affordance for these keys and keeps the checkbox instead.
- *
- * **Display-only, never persisted.** Main attaches it to the read result and
- * `normalizeMekaRoleManifest` — a whitelist rebuild — drops it before anything reaches disk, so a
- * draft that still carries it writes the same manifest as one that does not.
- */
 interface MekaRoleDerivedEntryKeys {
   rules: string[];
   skills: string[];
@@ -86,14 +72,8 @@ interface MekaRoleDerivedEntryKeys {
   metadata: string[];
 }
 
-/**
- * A role draft that also carries {@link MekaRoleDerivedEntryKeys}. The field travels on the object
- * `read-manifest` returns (and therefore on the draft `saveRole` re-reads afterwards), so it is part
- * of the draft's *shape*, not of the persisted manifest.
- */
 type MekaRoleDraft = MekaRoleManifestFile & { derivedEntryKeys?: MekaRoleDerivedEntryKeys };
 
-/** The keys of one list, as a lookup. A draft without the field (new role, degraded read) has none. */
 function derivedKeySet(keys: readonly string[] | undefined): ReadonlySet<string> {
   return new Set(keys ?? []);
 }
@@ -144,11 +124,6 @@ function DetailSectionHeader({
   );
 }
 
-/**
- * Subtitle for a project card. An unreadable project has no trustworthy description, and its
- * registered name may be an unusable identifier — the registered path is then the only thing
- * that tells the user which directory went missing.
- */
 function projectCardSubtitle(project: MekaProject): string | null {
   if (project.configUnavailable) return project.path ?? project.name;
   return project.description || project.path || null;
@@ -205,12 +180,6 @@ function cloneValue<T>(value: T): T {
   return structuredClone(value);
 }
 
-/**
- * Key-order-insensitive comparison key for drafts. Drafts are rebuilt from several sources
- * (project file, project row, metadata list) whose key order is not guaranteed, so a plain
- * `JSON.stringify` could report a change that the user never made and would wrongly show
- * Save/Cancel.
- */
 function stableKey(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) => {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;
@@ -452,7 +421,6 @@ interface SelectableItem {
   onToggle: (enabled: boolean) => void;
 }
 
-/** Group resource chips by discipline and expose discipline/domain bulk toggles. */
 function SelectableChipList({
   items,
   disabled,
@@ -633,11 +601,6 @@ function metadataKey(
   return `${rootPath ?? ''}\0${itemType}\0${sourcePath}`;
 }
 
-/**
- * Reports one resolved source of a role manifest. This is deliberately a `<span>` and not a
- * checkbox: the fact comes from the manifest rather than from a control, and the panel offers no
- * way to change it, so there is no hit region for §5's pointer-target rules to apply to.
- */
 function InheritedRoleSourceBadge({ label }: { label: string }) {
   return (
     <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)] px-2 py-1 text-12 text-[var(--text-primary)]">
@@ -647,22 +610,6 @@ function InheritedRoleSourceBadge({ label }: { label: string }) {
   );
 }
 
-/**
- * Reports where the expanded entries of the list below come from.
- *
- * A role carrying `useProjectDefaults` absorbs the project's `roleDefaults`, a role carrying
- * `includeAllProjectMetadata` absorbs every enabled project metadata item, and a role carrying
- * `includeAllBundledSkills` absorbs every skill the bundled catalog scans; Main expands all three
- * before the panel reads the manifest, so the list below already shows the effective entries. Those
- * groups are owned outside the role: the project-owned ones follow the project as it changes and the
- * catalog-owned ones follow the package, and an expanded entry can sit next to an entry the role
- * itself declares, which is why the note points at the badges above rather than at the whole list.
- * The note states that ownership instead of explaining an empty list.
- *
- * `roleReadOnly` decides whether the note may also claim the role is read-only. These flags are
- * kept by copied and project-owned roles as well, and those roles stay fully editable, so tying the
- * read-only clause to the flags would tell the user that an editable panel cannot be saved.
- */
 function InheritedRoleSourcesNotice({
   roleReadOnly,
   useProjectDefaults,
@@ -762,7 +709,6 @@ function RoleSkillsEditor({
   catalog: readonly MekaSkillCatalogEntry[];
   projectItems: readonly MekaProjectMetadata[];
   projectSelections: readonly MekaProjectMetadataSelection[];
-  /** Keys Main derived from this role's switches; those rows are excluded by checkbox, not removed. */
   derivedSkillKeys: ReadonlySet<string>;
   onProjectMetadataChange: (next: MekaProjectMetadataSelection[]) => void;
   disabled?: boolean;
@@ -929,7 +875,6 @@ function RoleMcpEditor({
   onChange,
 }: {
   entries: MekaRoleMcpEntry[];
-  /** Keys Main derived from this role's switches; those rows are excluded by checkbox, not removed. */
   derivedEntryIds: ReadonlySet<string>;
   disabled?: boolean;
   onChange: (entries: MekaRoleMcpEntry[]) => void;
@@ -1381,13 +1326,8 @@ export function MekaProjectRoleEditorRoute() {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
   const [project, setProject] = useState<DraftProject | null>(null);
-  // Last loaded/saved project draft. Save and Cancel only exist while the draft differs
-  // from it, so "no edit in progress" is a real state and not just an equal-looking draft.
   const [projectBaseline, setProjectBaseline] = useState<DraftProject | null>(null);
   const [projectFile, setProjectFile] = useState<MekaProjectFile | null>(null);
-  // The draft (and its last-effective twin) keep the display-only `derivedEntryKeys` Main attaches
-  // to `read-manifest`: `saveRole` re-reads the manifest after writing, so the field is still there
-  // once the draft is replaced — and both sides carry it, so it never shows up as a pending edit.
   const [role, setRole] = useState<MekaRoleDraft | null>(null);
   const [roleEffective, setRoleEffective] = useState<MekaRoleDraft | null>(null);
   const [metadata, setMetadata] = useState<MekaProjectMetadata[]>([]);
@@ -1406,13 +1346,6 @@ export function MekaProjectRoleEditorRoute() {
     [projects, selectedProjectId],
   );
 
-  /**
-   * Install a freshly loaded/saved project configuration as both the draft and its
-   * baseline. Every path that *produces* a new effective value goes through here — load,
-   * save, and metadata rediscovery — so "unchanged" always means unchanged since the last
-   * real write. Cancel is the exception by design: it restores the existing baseline
-   * instead of producing a new one.
-   */
   const applyLoadedProject = useCallback((target: MekaProject, file: MekaProjectFile | null) => {
     const draft = file ? cloneValue(projectDraft(target, file)) : null;
     setProject(draft);
@@ -1647,10 +1580,6 @@ export function MekaProjectRoleEditorRoute() {
       setMetadata(cloneValue(savedMetadata));
       setMetadataEffective(cloneValue(savedMetadata));
       const nextProjects = await reload(selectedProject.id);
-      // Install the saved file as the new baseline, using the freshly reloaded row: the
-      // closure's `selectedProject` still carries the pre-save values, and `projectDraft`
-      // falls back to those for any field the file omits (e.g. `formalWorkflowEnabled`),
-      // which would briefly display the old value with no way to notice it.
       const freshProject =
         nextProjects.find((item) => item.id === selectedProject.id) ?? selectedProject;
       applyLoadedProject(freshProject, savedFile);
@@ -1672,12 +1601,6 @@ export function MekaProjectRoleEditorRoute() {
     });
   };
 
-  /**
-   * Exit for a registration whose configuration can no longer be read. The detail page cannot
-   * offer Save or Delete there (there is no project file to edit), so without this the project
-   * becomes permanently stuck in the list. Only the app's registration is removed — the
-   * project-owned files and the sessions created in it are untouched.
-   */
   const removeUnavailableProject = async () => {
     if (!selectedProject || selectedProject.isBuiltin) return;
     const target = selectedProject;
@@ -1869,9 +1792,6 @@ export function MekaProjectRoleEditorRoute() {
                               </span>
                             ) : null}
                             {item.configUnavailable ? (
-                              // `--text-secondary` on this amber alpha surface falls just under
-                              // 4.5:1 in Light. Primary stays readable in both modes while the
-                              // amber fill still carries the warning signal.
                               <span className="shrink-0 rounded-full bg-[var(--warning-bg-soft)] px-2 py-0.5 text-10 text-[var(--text-primary)]">
                                 {t('meka.configUnavailable')}
                               </span>
@@ -1979,32 +1899,17 @@ export function MekaProjectRoleEditorRoute() {
   const showingRole = creatingRole || selectedRoleId !== null;
   const selectedRoleSummary =
     selectedProject?.roles.find((item) => item.id === selectedRoleId) ?? null;
-  // Bundled SAGA2 roles are editable in place; the first save materializes
-  // their snapshot in the project-root .meka/project.json.
   const selectionReadOnly = false;
-  // The shared default role is read-only because it is a shared factory contract, not because it
-  // is empty: its content is decided by the app version, is identical for every project, and any
-  // `roleDefaults` change on the project side is absorbed by it automatically. It is factory-full
-  // rather than factory-empty — see `mekaDefaultRoleManifest` — so the panel reports its inherited
-  // sources instead of offering an edit surface that has no persistence path behind it.
   const roleReadOnly =
     selectionReadOnly || (selectedRoleSummary ? isMekaDefaultRole(selectedRoleSummary) : false);
-  // A new role is a pending change from the moment it exists; an existing one only counts as
-  // edited once its draft actually differs from the last loaded/saved manifest.
   const roleDirty = creatingRole || (role !== null && stableKey(role) !== stableKey(roleEffective));
   const projectDirty =
     (project !== null &&
       projectBaseline !== null &&
       stableKey(project) !== stableKey(projectBaseline)) ||
     stableKey(metadata) !== stableKey(metadataEffective);
-  // A read-only panel never has a draft to discard, so it offers Cancel for neither state.
-  // This also covers the commit where switching away from a new-role draft still carries
-  // that draft while the shared default role is already the selection.
   const canCancelDraft = showingRole ? roleDirty && !roleReadOnly : projectDirty;
   const canSaveDraft = showingRole ? roleDirty && !roleReadOnly : projectDirty;
-  // Switch-derived rows have no remove affordance: the runtime lays them back down from the project
-  // `roleDefaults` / the bundled catalog on every resolve, so their checkbox is the only exclusion
-  // that survives a save. Read off the draft, which is where `read-manifest` put them.
   const derivedRuleKeys = derivedKeySet(role?.derivedEntryKeys?.rules);
   const derivedSkillKeys = derivedKeySet(role?.derivedEntryKeys?.skills);
   const derivedMcpKeys = derivedKeySet(role?.derivedEntryKeys?.mcp);

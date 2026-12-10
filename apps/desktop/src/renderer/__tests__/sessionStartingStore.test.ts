@@ -51,8 +51,6 @@ describe('sessionStartingStore', () => {
     expect(getStartingSessionIds()).toBe(first);
   });
 
-  // Regression: a fast remote Done can precede the view's running render (or remount).
-  // #11113 / unit: receipt ownership must survive remounts but never cross inputs.
   it('retains a received terminal across view lifetimes and forgets it for the next send', () => {
     noteStartingTerminal('remote', 'first');
     markSessionStarting('remote', 'first');
@@ -134,9 +132,6 @@ describe('sessionStartingStore', () => {
 
   it('clears starting when enqueue only parks the message in a paused or locked queue', () => {
     const source = readFileSync(resolve(__dirname, '..', 'lib', 'makerChatStore.ts'), 'utf8');
-    // 合并后函数顺序变化：入队受理 + 暂停/输入锁判定收在 `sendMessageCore` 内，
-    // 再到 `compactSession` 结束。语义不变：enqueue 只把消息停进暂停/锁定的队列时，
-    // 不能把明确未派发的任务标成运行中。
     const start = source.indexOf('async function sendMessageCore');
     const end = source.indexOf('function compactSession', start);
     expect(start).toBeGreaterThan(-1);

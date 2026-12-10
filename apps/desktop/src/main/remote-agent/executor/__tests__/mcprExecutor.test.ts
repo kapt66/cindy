@@ -10,10 +10,6 @@ interface FakeFsEntry {
   mtimeSec: number;
 }
 
-/**
- * In-memory POSIX filesystem + command simulator for McprRemoteExecutor unit tests.
- * Exercises the exact bash/stat/base64/stdin contracts sent over mcprExec.
- */
 function createFakeMcprContainer(initialFiles: Record<string, string | Buffer> = {}) {
   const files = new Map<string, FakeFsEntry>();
   files.set('/workspace', { kind: 'dir', content: Buffer.alloc(0), mtimeSec: 100 });
@@ -32,12 +28,10 @@ function createFakeMcprContainer(initialFiles: Record<string, string | Buffer> =
       const script = request.args?.[1] ?? '';
       const env = request.env ?? {};
 
-      // git probe
       if (script.includes('git rev-parse --is-inside-work-tree')) {
         return { stdout: 'true\n', stderr: '', exitCode: 0, signal: null };
       }
 
-      // statRemote
       if (script.includes('stat -L -c "FILE|%s|%Y"') && !script.includes('cat > "$CINDY_PATH"')) {
         const target = env.CINDY_PATH ?? '';
         const entry = files.get(target);
@@ -51,14 +45,12 @@ function createFakeMcprContainer(initialFiles: Record<string, string | Buffer> =
         };
       }
 
-      // readRemoteBuffer (base64)
       if (script.startsWith('base64 -- "$CINDY_PATH"')) {
         const entry = files.get(env.CINDY_PATH ?? '');
         if (!entry) return { stdout: '', stderr: 'No such file', exitCode: 1, signal: null };
         return { stdout: entry.content.toString('base64'), stderr: '', exitCode: 0, signal: null };
       }
 
-      // large file sed range
       if (script.includes('sed -n "${CINDY_START},${CINDY_END}p"')) {
         const entry = files.get(env.CINDY_PATH ?? '');
         if (!entry) return { stdout: '', stderr: 'No such file', exitCode: 1, signal: null };
@@ -74,7 +66,6 @@ function createFakeMcprContainer(initialFiles: Record<string, string | Buffer> =
         };
       }
 
-      // writeRemoteText
       if (script.includes('cat > "$CINDY_PATH"')) {
         const target = env.CINDY_PATH ?? '';
         const buf = Buffer.from(request.stdin ?? '', 'utf8');
@@ -83,14 +74,12 @@ function createFakeMcprContainer(initialFiles: Record<string, string | Buffer> =
         return { stdout: `FILE|${buf.length}|${mtimeSec}\n`, stderr: '', exitCode: 0, signal: null };
       }
 
-      // background bash launch
       if (script.includes('nohup bash -c')) {
         const pid = ++bgPid;
         bgOutput.set(pid, { text: 'line1\nmatch-me\nline3\n', exited: false, code: 0 });
         return { stdout: `${pid}\n`, stderr: '', exitCode: 0, signal: null };
       }
 
-      // background bashOutput
       if (script.includes('CINDY_EXIT_FILE') && script.includes('tail -c +')) {
         const pid = Number(env.CINDY_PID);
         const offset = Number(env.CINDY_OFFSET ?? '0');
@@ -106,7 +95,6 @@ function createFakeMcprContainer(initialFiles: Record<string, string | Buffer> =
         };
       }
 
-      // killRemotePid / close cleanup
       if (script.includes('kill -TERM')) {
         const pid = Number(env.CINDY_PID);
         const job = bgOutput.get(pid);
@@ -117,7 +105,6 @@ function createFakeMcprContainer(initialFiles: Record<string, string | Buffer> =
         return { stdout: '', stderr: '', exitCode: 0, signal: null };
       }
 
-      // foreground bash
       if (script.includes('CINDY_CWD_SENTINEL')) {
         const cmd = env.CINDY_CMD ?? '';
         const sentinel = env.CINDY_CWD_SENTINEL ?? '';
@@ -238,7 +225,6 @@ describe('McprRemoteExecutor', () => {
       exec: fake.exec,
     });
 
-    // Editing before Read is rejected.
     const unreadEdit = await executor.callTool('Edit', {
       file_path: '/workspace/app.ts',
       old_string: 'const a = 1;',
@@ -247,12 +233,10 @@ describe('McprRemoteExecutor', () => {
     expect(unreadEdit.isError).toBe(true);
     expect((unreadEdit.content[0] as { text: string }).text).toContain('not been read');
 
-    // Read file and verify numbered lines.
     const readRes = await executor.callTool('Read', { file_path: '/workspace/app.ts' });
     expect(readRes.isError).toBeUndefined();
     expect((readRes.content[0] as { text: string }).text).toBe('1\tconst a = 1;\n2\tconst b = 2;');
 
-    // Edit preserves CRLF.
     const editRes = await executor.callTool('Edit', {
       file_path: '/workspace/app.ts',
       old_string: 'const a = 1;',
@@ -261,7 +245,6 @@ describe('McprRemoteExecutor', () => {
     expect(editRes.isError).toBeUndefined();
     expect(fake.files.get('/workspace/app.ts')?.content.toString('utf8')).toBe('const a = 42;\r\nconst b = 2;\r\n');
 
-    // Write creates a brand-new file via stdin.
     const createRes = await executor.callTool('Write', {
       file_path: '/workspace/new.txt',
       content: 'hello world\n',

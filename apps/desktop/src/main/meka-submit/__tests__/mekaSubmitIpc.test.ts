@@ -7,9 +7,6 @@ import {
 } from '../../../shared/mekaHostSubmit.js';
 import { registerMekaSubmitIpcHandlers, type MekaSubmitIpcPorts } from '../mekaSubmitIpc.js';
 
-// Unit. Runs registered invoke handlers and transports their production event
-// envelopes. Engine tests do not cover the IPC trust wall or frame delivery.
-// Minimal counterexamples are an unknown patch key and a destroyed receiver.
 const mekaSender = {} as IpcMainInvokeEvent;
 const mekaOwner = { dataOwnerId: 'owner', ownerGeneration: 2 };
 const mekaView: MekaHostSubmitRunView = {
@@ -84,8 +81,6 @@ describe('Meka submit Main IPC', () => {
     await expect(h.invoke(MEKA_HOST_SUBMIT_GET_CHANNEL, { ...input, ownerGeneration: 1 })).rejects.toThrow('[PERMISSION_DENIED]');
   });
 
-  // A request without the renderer's owner generation could otherwise cross
-  // an account switch before the engine even sees the session ID.
   it.each([
     [MEKA_HOST_SUBMIT_GET_CHANNEL, { sessionId: 'task' }],
     [MEKA_HOST_SUBMIT_ACTION_CHANNEL, { sessionId: 'task', runId: 'run-test', revision: 1, action: { type: 'cancel' } }],
@@ -98,9 +93,6 @@ describe('Meka submit Main IPC', () => {
     expect(h.ports.service.updateDraft).not.toHaveBeenCalled();
   });
 
-  // The receipts invoke backs history on first open. Store tests cover the
-  // rows, while these unit cases protect the renderer-facing reply and owner
-  // boundary, including a read that completes during an account switch.
   it('returns persisted receipt views for the authorized task', async () => {
     const h = mekaIpcHarness();
     const persisted: MekaHostSubmitRunView = {
@@ -188,13 +180,11 @@ describe('Meka submit Main IPC', () => {
     expect(receiptsRes.receipts[0]?.targets[0]).not.toHaveProperty('rootPath');
     expect(receiptsRes.receipts[0]?.targets[0]?.files[0]).not.toHaveProperty('absPath');
 
-    // Untrusted non-synthetic renderer frame and unknown ops fail closed.
     await expect(h.invoke(MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL, { op: 'get', sessionId: 'task' }, { sender: {}, frameId: 2 } as unknown as IpcMainInvokeEvent))
       .rejects.toThrow('[PERMISSION_DENIED]');
     await expect(h.invoke(MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL, { op: 'confirm_execute', sessionId: 'task' }, syntheticRemoteEvent))
       .rejects.toThrow('[INVALID_PARAMS]');
 
-    // Remote push carries top-level sessionId and strips host paths.
     h.emit({ type: 'updated', payload: { run: withPaths } });
     expect(h.broadcastRemote).toHaveBeenCalledWith(MEKA_HOST_SUBMIT_UPDATED_EVENT, {
       sessionId: 'task',

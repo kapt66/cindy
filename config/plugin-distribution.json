@@ -23,9 +23,9 @@
         "header": "x-cindy-version",
         "source": "upstreamSyncBaseline（非打包下可被 devOverride 覆盖）",
         "upstreamSyncBaseline": {
-          "version": "0.1.160",
-          "upstreamCommit": "52c5547b5ba02cb104d25c721be07d64ba4d1d1f",
-          "syncedAt": "2026-12-07"
+          "version": "0.1.172",
+          "upstreamCommit": "d84f8278c1666f9738c0b2aeb2e73b7dda4c50bf",
+          "syncedAt": "2026-12-10"
         },
         "devOverride": {
           "env": "XDT_PLUGIN_CLIENT_VERSION",

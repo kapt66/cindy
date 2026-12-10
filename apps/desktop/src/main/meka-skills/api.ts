@@ -3,8 +3,6 @@ import type {
   MekaSkillReleaseSummary,
 } from '../../shared/mekaSkillMarket.js';
 import { getMekaRouterService } from '../meka-settings/ipc.js';
-// 上游把 serverApiClient 改成工厂（`createServerApiClient`），桌面侧由
-// `serverApiClient.desktop.ts` 装配出模块级 `serverApiFetch`；这里跟着走适配器入口。
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 
 interface DeliveryAccess {
@@ -91,7 +89,6 @@ function deliveryPath(apiPath: string, authenticated: boolean): string {
   return authenticated ? apiPath : `/api/public/skills${apiPath.slice(prefix.length)}`;
 }
 
-/** Fail-closed client for the MCPRouter-owned Meka Skill delivery API. */
 export class MekaSkillMarketApi {
   async access(): Promise<DeliveryAccess> {
     return getMekaRouterService().getPluginRegistryAccess();

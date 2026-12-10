@@ -98,8 +98,6 @@ export function createMekaModelFilterReader(deps: MekaPsbModelAccessDeps) {
           token,
           signal,
         );
-        // 截止计时只作废这一路；已完成的另一路仍要参与组合。超时后到达的响应
-        // 也要 cancel，避免 socket 泄漏。
         response = await Promise.race([
           read.response.then((late) => {
             if (!signal.aborted) return late;
@@ -138,7 +136,6 @@ export function createMekaModelFilterReader(deps: MekaPsbModelAccessDeps) {
         readCategory('openai-codex', auth.token),
       ]);
       if (!isCurrent()) return null;
-      // 每一路独立回退：某一路失败 / 为空 / 超时只放开该供应商，另一路的选中集继续生效。
       if (!cindyAi && !codex) return null;
       return { xd: cindyAi ?? [], 'openai-codex': codex ?? [] };
     };

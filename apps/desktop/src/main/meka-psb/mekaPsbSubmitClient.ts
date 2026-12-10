@@ -73,7 +73,6 @@ const mekaPsbArtifactInput = z.object({
 }).refine((input) => (input.provider === 'p4') === (input.kind === 'p4_review')
   && (input.reviewSelection !== 'append' || Boolean(input.targetArtifactId)));
 
-// Keep only fields consumed by the submission domain. The PSB API may add fields independently.
 const mekaPsbPerson = z.object({
   id: mekaId,
   name: z.string(),
@@ -220,7 +219,6 @@ export type MekaPsbEnsureSubmissionInput = z.input<typeof mekaPsbEnsureInput>;
 export type MekaPsbRegisterArtifactInput = z.input<typeof mekaPsbArtifactInput>;
 export type MekaPsbSubmission = z.output<typeof mekaPsbSubmission>;
 export type MekaPsbSubmissionCapabilities = z.output<typeof mekaPsbCapabilities>;
-/** Main-only account identity captured at confirmation. Contains no signing material. */
 export interface MekaPsbSubmitScope {
   readonly dataOwnerId: string;
   readonly ownerGeneration: number;
@@ -302,7 +300,6 @@ function mekaPsbArtifactMatches(
       && artifact.externalId === String(reviewId) && requestedRepo === reportedRepo;
   }
 
-  // PSB responds with gitlab:<host>/<project>!<iid> and accepts the original project path without its host.
   const hostSeparator = reportedRepo.indexOf('/');
   if (hostSeparator <= 'gitlab:'.length || hostSeparator === reportedRepo.length - 1) return false;
   const repoAlias = 'gitlab:' + reportedRepo.slice(hostSeparator + 1);
@@ -396,7 +393,6 @@ export function createMekaPsbSubmitClient(deps: MekaPsbSubmitClientDeps) {
           return mekaPsbFailure('unauthorized', true, status);
         }
         if (httpFailure === 'forbidden') return mekaPsbFailure('forbidden', true, status);
-        // PSB can mutate before rejecting the remaining work (e.g. ensure creates the Jira row before nextAction).
         if (httpFailure === 'rate-limited') return mekaPsbFailure('rate_limited', !writeDispatched, status);
         if (status === 404) return mekaPsbFailure('not_found', !writeDispatched, status);
         if (status === 400 || status === 409 || status === 422) return mekaPsbFailure('bad_request', !writeDispatched, status);

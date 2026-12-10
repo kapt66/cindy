@@ -74,7 +74,6 @@ function isMekaSubmitPayloadObject(payload: SQLWrapper) {
 
 function mekaSubmitReceiptPredicate() {
   const { payloadJson, status } = mekaSubmitRuns;
-  // Filter inside SQLite so malformed rows never consume places in the result page.
   return sql`case when ${withinMekaSubmitPayloadLimit(payloadJson)} and ${isMekaSubmitPayloadObject(payloadJson)} then
     case when ${status} = 'completed' then 1
     when json_extract(${payloadJson}, '$.receipt.status') = 'partial'
@@ -117,7 +116,6 @@ function serializeMekaSubmitWithinHardLimit(payload: Record<string, unknown>): s
     const json = JSON.stringify(payload);
     return Buffer.byteLength(json, 'utf8') <= MAX_PAYLOAD_BYTES ? json : undefined;
   } catch (error) {
-    // A deeply nested legacy value may exceed the serializer's stack budget.
     if (error instanceof RangeError) return undefined;
     throw error;
   }
@@ -141,7 +139,6 @@ function recoverMekaSubmitPayload(payloadJson: unknown, revision: number, now: n
   const state = { status: 'outcome_unknown', failure: interruptedFailure, revision, updatedAt: now };
   if (!original) return JSON.stringify({ ...state, targets: [], receipt: null });
 
-  // Reduce draft data in stages and retain the original row if the evidence cannot fit.
   return serializeMekaSubmitWithinHardLimit({ ...original, ...state }) ?? compactMekaSubmitEvidence(original, state);
 }
 
@@ -198,7 +195,6 @@ export function createMekaSubmitStore<TPayload extends object = Record<string, u
         throw new RangeError(MEKA_SUBMIT_WRITE_LIMIT_ERROR);
       }
 
-      // SQLite serializes writers. The existence check and insert share one write statement.
       const activeGuard = isMekaSubmitTerminal(status) ? undefined : sql`
         where not exists (
           select 1 from ${mekaSubmitRuns} where ${activeForSession(sessionId)}
@@ -281,8 +277,6 @@ export function createMekaSubmitStore<TPayload extends object = Record<string, u
       const interrupted = await db.select({ id: table.id, revision: table.revision })
         .from(table).where(executing).orderBy(table.id);
       const result: MekaSubmitRecoveryResult = { recoveredCount: 0, unrecoverableRunIds: [] };
-      // Keep one payload in memory at a time. Each write independently checks
-      // the original revision so a changed run cannot be recovered over.
       for (const { id, revision } of interrupted) {
         const expected = and(eq(table.id, id), eq(table.revision, revision), executing);
         const row = await db.select({ payloadJson: table.payloadJson }).from(table).where(expected).get();

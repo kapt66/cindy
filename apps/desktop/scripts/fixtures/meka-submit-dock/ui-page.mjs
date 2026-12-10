@@ -93,8 +93,6 @@ async function mekaInspectFile(panel, file, pathTitle, basename, view) {
     const range = element.ownerDocument.createRange();
     range.selectNodeContents(element);
     const style = getComputedStyle(element);
-    // 截断元素（truncate/ellipsis）在 Chromium 里会额外返回一个裁剪后的 rect；
-    // 行数按 rect 的 y 去重计算，才代表真实换行数。
     const rects = [...range.getClientRects()];
     return {
       fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight,

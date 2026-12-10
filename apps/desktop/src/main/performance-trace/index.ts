@@ -26,16 +26,9 @@ import { cleanupTraceReports, startTraceRetention } from './retention';
 
 let registered = false;
 
-/**
- * 本地性能跟踪服务（录制 → 本地保存 → 查看目录 → 7 天保留期）。
- *
- * WL-26：Meka 不启用客户端日志上报，因此这里**没有**上传接线 —— 报告编号只作本地目录名
- * （`reportId.ts`），不再复用 log-upload 的上传编号；录制结果留在本机，由用户自行取用。
- */
 export function initPerformanceTraceService(getMainWindow: () => BrowserWindow | null): void {
   if (registered) return;
   registered = true;
-  // Capture the owner's path at start; a later account switch must not redirect the save.
   const directories = new Map<string, string>();
   const directory = (id: string) => {
     const result = directories.get(id);

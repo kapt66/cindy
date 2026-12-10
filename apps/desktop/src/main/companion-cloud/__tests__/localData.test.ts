@@ -27,7 +27,6 @@ describe('companionHasLocalData', () => {
     expect(await check({ hasTaskLink: async () => true })).toBe(true);
   });
 
-  // Windows 无 symlink 权限的环境跳过（文件链接无法用 junction 表达）；CI/Linux 与有权限的机器仍执行。
   it.skipIf(!canCreateSymlinks())('counts an empty directory and a broken symlink', async () => {
     await fs.mkdir(path.join(root, 'bot'));
     expect(await check()).toBe(true);

@@ -1,30 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：真实渲染 `RemoteWorkspacePickerDialog`（侧栏 / 草稿页共用入口），
- *   通过 `window.electronAPI.psbRemote` 注入 PSB 桥，并挂**真实的** `ConfirmDialogProvider`
- *   （占用确认复用现有确认弹窗能力，不是测试替身），断言用户能看到的结果：
- *   **无人占用行点击先弹占用确认**、取消不占用不选中、确认后只 `occupy` 一次并交接
- *   **已占用载荷**（主按钮不再第二次占用）、**mine 行直接选中且不弹确认**、他人占用 / 离线行
- *   原生 disabled 点击无效、不出现任何引擎选择控件、占用失败不回调、VCS 通知抑制通用错误。
- * - 2026-11-27 用户复测新增的归还语义：
- *   ① **选中后切换 / 关闭弹窗 → 已占用但未交接的工作区归还一次**（占用无 TTL，不能留无名锁；
- *      报表幂等：重复清理只发一次 release）；
- *   ② **交接成功后不释放**（释放责任转到草稿 / 任务生命周期）；
- *   ③ 占用失败（409 / 超时）保持未选中 + 可行动错误（复用现状）；VCS 通知与通用错误互斥。
- * - Bug／规则依据：产品口径 2026-11-27（工作区列表按占用状态区分选择流程；无人占用先确认占用、
- *   别人占用不可选、mine 直接可选）+ 产品 §2.2（占用失败不留在草稿里）、§2.5（占用无 TTL、
- *   放弃选择必须归还）、§2.7（VCS 提示与失败提示不双显）。
- * - 现有覆盖缺口：弹窗是侧栏与草稿页（「新建」入口）共用的工作区选择入口；共享选择引擎的
- *   状态机在这里按弹窗容器入口逐条钉住，草稿页下拉在 `PsbWorkspacePicker.test.tsx` 各钉一次。
- * - 最小失败输入：无人占用行不确认就占用（用户没同意独占别人的工作区）；取消后仍占用 /
- *   仍选中；主按钮第二次 occupy（重复锁请求）；选出后换行 / 关窗不归还（锁永久留在用户名下）；
- *   交接后仍归还（把草稿正在用的工作区解锁）；mine 行还弹确认（多余且会二次占用）。
- * - §2.2 的占用时长回归：既有用例只覆盖禁用与选择。两条有不同起点的占用行和一条旧数据（无起点）
- *   应显示占用人；仅有起点的行随本地时间变化，不产生额外列表请求，也不改变焦点行的可访问名称。
- * - §2.1 的只读列表用空闲、已占用行和一次手动刷新，验证没有选择或写操作，也没有 live region。
- * - tier：unit（jsdom + 内存 fake bridge，无网络/进程）。
- */
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -46,7 +20,6 @@ import { RemoteWorkspacePickerDialog } from '../RemoteWorkspacePickerDialog';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    // 只回伪造 key + 占位符值：断言落在「用哪个 key、传了什么值」上，不复制任何语言的文案。
     t: (key: string, options?: Record<string, string>) => {
       if (options?.name) return `${key}#${options.name}`;
       if (options?.directory) return `${key}#${options.directory}`;
@@ -82,7 +55,6 @@ function renderDialog(
   return { onCreated, onOpenChange, ...utils };
 }
 
-/** 点「占用」确认按钮（真实 ConfirmDialogProvider 渲染出来的主按钮）。 */
 async function acceptOccupyPrompt() {
   const dialog = await screen.findByRole('alertdialog');
   fireEvent.click(within(dialog).getByRole('button', { name: CONFIRM_CONFIRM_KEY }));
@@ -300,18 +272,13 @@ describe('RemoteWorkspacePickerDialog', () => {
     });
     renderDialog();
     fireEvent.click(await screen.findByTestId('psb-workspace-row-workspace-1'));
-    // 连点行不会叠第二个确认框。
     fireEvent.click(screen.getByTestId('psb-workspace-row-workspace-1'));
     expect(screen.getAllByRole('alertdialog')).toHaveLength(1);
-    // 占用确认是全局 ConfirmDialog（z-modal）：选择器本身若用 modal-raised，会把确认框
-    // 压在面板下面（2026-12-04 验收的层级错误）。这里钉住 DESIGN §6 的同类弹窗规则。
     const picker = screen.getByTestId('remote-workspace-picker-dialog');
     expect(picker.className).toContain('z-modal');
     expect(picker.className).not.toContain('z-[10001]');
 
-    // 确认框复用全局 ConfirmDialog，文案走 remoteWorkspace.dialog.confirmOccupy.*。
     const prompt = await screen.findByRole('alertdialog');
-    // 确认框标题带**实例名**（目录名，与行主标题同一口径），不是模板名。
     expect(within(prompt).getByText(`${CONFIRM_TITLE_KEY}#saga2_design`)).toBeTruthy();
     expect(within(prompt).getByText(CONFIRM_BODY_KEY)).toBeTruthy();
     expect(bridge.occupyWorkspace).not.toHaveBeenCalled();
@@ -322,7 +289,6 @@ describe('RemoteWorkspacePickerDialog', () => {
     expect(
       screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected'),
     ).toBeNull();
-    // 没有已占用的选择 → 不能交接。
     expect((screen.getByTestId('psb-start-session') as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -353,7 +319,6 @@ describe('RemoteWorkspacePickerDialog', () => {
       workspaceTitle: 'SAGA2 设计',
       directoryName: 'saga2_design',
     });
-    // 交接成功：不再第二次占用，也不归还（释放责任转给草稿 / 任务）。
     expect(bridge.occupyWorkspace).toHaveBeenCalledTimes(1);
     expect(bridge.releaseWorkspace).not.toHaveBeenCalled();
     expect(onOpenChange).toHaveBeenCalledWith(false);
@@ -371,7 +336,6 @@ describe('RemoteWorkspacePickerDialog', () => {
     expectNoOccupyPrompt();
     await waitFor(() => expect(row.getAttribute('data-selected')).toBe('true'));
     expect(bridge.occupyWorkspace).not.toHaveBeenCalled();
-    // mine 行保留亮锁（徽标没说「是我持有」）。
     expect(row.querySelector('[title]')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('psb-start-session'));
@@ -396,7 +360,6 @@ describe('RemoteWorkspacePickerDialog', () => {
     fireEvent.click(mineRow);
     await waitFor(() => expect(mineRow.getAttribute('data-selected')).toBe('true'));
 
-    // 换点空闲行 → 弹确认；取消后原 mine 选择仍在，且没有被 release。
     fireEvent.click(screen.getByTestId('psb-workspace-row-workspace-free'));
     const prompt = await screen.findByRole('alertdialog');
     fireEvent.click(within(prompt).getByRole('button', { name: CONFIRM_CANCEL_KEY }));
@@ -431,13 +394,11 @@ describe('RemoteWorkspacePickerDialog', () => {
     expect((otherRow as HTMLButtonElement).disabled).toBe(true);
     expect((offlineRow as HTMLButtonElement).disabled).toBe(true);
     expect(otherRow.getAttribute('data-lock-state')).toBe('other');
-    // 原因只进 tooltip（短标签是徽标），行内不再重复「徽标 + 长句 + 锁」。
     expect(otherRow.getAttribute('title')).toBe('remoteWorkspace.error.occupiedByOther#张三');
     expect(otherRow.textContent).toContain('remoteWorkspace.badge.occupied');
     expect(otherRow.textContent).not.toContain('remoteWorkspace.error.occupiedByOther');
     expect(otherRow.querySelector('[data-lock-state="other"]')).toBeNull();
     expect(offlineRow.textContent).toContain('remoteWorkspace.badge.offline');
-    // 不可用行不进入键盘序列（Tab 跳过），也不是 roving tabindex 的停点。
     expect(otherRow.getAttribute('tabindex')).toBe('-1');
     expect(offlineRow.getAttribute('tabindex')).toBe('-1');
 
@@ -463,7 +424,6 @@ describe('RemoteWorkspacePickerDialog', () => {
       ).toBe('true'),
     );
 
-    // 换到 B（无人占用）：A 已经不要了，先归还再弹 B 的确认框。
     fireEvent.click(screen.getByTestId('psb-workspace-row-workspace-b'));
     await screen.findByRole('alertdialog');
     await waitFor(() =>
@@ -474,7 +434,6 @@ describe('RemoteWorkspacePickerDialog', () => {
     expect(
       screen.getByTestId('psb-workspace-row-workspace-a').getAttribute('data-selected'),
     ).toBeNull();
-    // 取消 B 的确认：只清 pending，不再发占用、不再发第二次 release（切换时已归还）。
     fireEvent.click(
       within(screen.getByRole('alertdialog')).getByRole('button', { name: CONFIRM_CANCEL_KEY }),
     );
@@ -525,7 +484,6 @@ describe('RemoteWorkspacePickerDialog', () => {
     );
     fireEvent.click(screen.getByTestId('psb-start-session'));
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
-    // 弹窗关闭路径（交接成功后自己也走一次 cancel）不得归还。
     fireEvent.click(screen.getByRole('button', { name: 'remoteWorkspace.dialog.cancel' }));
     await act(async () => {
       await Promise.resolve();
@@ -563,7 +521,6 @@ describe('RemoteWorkspacePickerDialog', () => {
     );
     const createdRow = await screen.findByTestId('psb-workspace-row-workspace-created');
     expect(createdRow.getAttribute('data-selected')).toBe('true');
-    // 刚建出的工作区还在 provisioning：行显示「准备中」，此时不能占用 / 交接。
     expect(createdRow.textContent).toContain('remoteWorkspace.badge.pending');
     expectNoOccupyPrompt();
     expect((screen.getByTestId('psb-start-session') as HTMLButtonElement).disabled).toBe(true);
@@ -573,7 +530,6 @@ describe('RemoteWorkspacePickerDialog', () => {
     installPsbBridge({
       listWorkspaces: vi.fn(async () => ({
         workspaces: [
-          // 用户实机形状：`title` 与模板名同词（`saga2_project`），目录名才是这个实例自己的名字。
           makePsbWorkspace({
             id: '9c747178aabbccdd',
             title: 'saga2_project',
@@ -581,7 +537,6 @@ describe('RemoteWorkspacePickerDialog', () => {
             directoryName: 'saga2_project-3',
             clientName: '打包机',
           }),
-          // 旧数据没有目录名：主标题回退标题，模板名仍在次要行。
           makePsbWorkspace({
             id: 'aa11bb22cc33',
             title: '我的项目',
@@ -601,7 +556,6 @@ describe('RemoteWorkspacePickerDialog', () => {
     expect(row.querySelector('[title="saga2_project · 打包机"]')?.textContent).toBe(
       'saga2_project · 打包机',
     );
-    // 目录名已是主标题：不再渲染「目录：<同一个目录名>」（旧 i18n 前缀在本口径下退休）。
     expect(row.textContent).not.toContain('remoteWorkspace.dialog.directorySecondary');
     expect(row.textContent).not.toContain('目录：');
     const legacy = screen.getByTestId('psb-workspace-row-aa11bb22cc33');
@@ -614,8 +568,6 @@ describe('RemoteWorkspacePickerDialog', () => {
   it('新建工作区页签暂屏蔽：initialTab=create 也落在选择页签且没有页签切换', async () => {
     installPsbBridge();
     renderDialog({ initialTab: 'create' });
-    // 2026-11-27 用户要求暂时不提供新建工作区功能（CREATE_WORKSPACE_TAB_ENABLED=false）：
-    // 入口即使要求 create，也只能显示既有工作区选择，且不渲染 tablist / 新建表单。
     expect(await screen.findByTestId('psb-workspace-list')).toBeTruthy();
     expect(screen.queryByTestId('psb-workspace-create-form')).toBeNull();
     expect(screen.queryByRole('tablist')).toBeNull();
@@ -627,10 +579,8 @@ describe('RemoteWorkspacePickerDialog', () => {
     const bridge = installPsbBridge({
       listWorkspaces: vi.fn(async () => {
         listCall += 1;
-        // 第一次返回「可占用」；占用失败后的刷新返回别人的占用信息（占用人名来源）。
         return { workspaces: [listCall === 1 ? userWorkspace : makeOccupiedByOtherWorkspace()] };
       }),
-      // main 的约定：占用人名放在 IPC message 里。
       occupyWorkspace: vi.fn(async () => {
         throw Object.assign(new Error('张三'), { code: 'PSB_WORKSPACE_OCCUPIED_BY_OTHER' });
       }),
@@ -647,7 +597,6 @@ describe('RemoteWorkspacePickerDialog', () => {
     expect(
       screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected'),
     ).toBeNull();
-    // 错误可行动：文案带占用人名（i18n key#name），而不是一句「操作失败」。
     expect(
       (await screen.findAllByText('remoteWorkspace.error.occupiedByOther#张三')).length,
     ).toBeGreaterThan(0);
@@ -677,9 +626,7 @@ describe('RemoteWorkspacePickerDialog', () => {
     expect(inline.dataset['advisory']).toBe('false');
     expect(inline.textContent).toContain('工作区有未提交修改：1 个检出');
     expect(inline.textContent).toContain('重试检查');
-    // 同一事实不双显：VCS 通知在场时通用失败条被抑制。
     expect(screen.queryByText('remoteWorkspace.vcs.dirty')).toBeNull();
-    // 占用失败不回调父级（不带着未占用的工作区进草稿）。
     expect(onCreated).not.toHaveBeenCalled();
     expect(
       screen.getByTestId('psb-workspace-row-workspace-1').getAttribute('data-selected'),
@@ -699,7 +646,6 @@ describe('RemoteWorkspacePickerDialog', () => {
     const accept = within(prompt).getByRole('button', { name: CONFIRM_CONFIRM_KEY });
     fireEvent.click(accept);
     fireEvent.click(accept);
-    // 占用在途：行显示 spinner 且带「占用中」tooltip，主按钮进入忙态。
     const row = screen.getByTestId('psb-workspace-row-workspace-1');
     await waitFor(() => expect(row.getAttribute('aria-busy')).toBe('true'));
     expect(row.getAttribute('title')).toBe('remoteWorkspace.dialog.confirmOccupy.occupying');
@@ -723,13 +669,11 @@ describe('RemoteWorkspacePickerDialog', () => {
     fireEvent.click(await screen.findByTestId('psb-workspace-row-workspace-1'));
     await acceptOccupyPrompt();
     await waitFor(() => expect(bridge.occupyWorkspace).toHaveBeenCalledTimes(1));
-    // 在途时焦点仍在主按钮上（aria-disabled + loading，而不是 disabled 把焦点甩回 body）。
     const start = screen.getByTestId('psb-start-session');
     await waitFor(() => expect(start.getAttribute('aria-busy')).toBe('true'));
     expect((start as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'remoteWorkspace.dialog.cancel' }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
-    // 取消之后占用才成功：必须还回去，并且不回调父级。
     pending.resolve(occupiedByMeResult(workspace));
     await waitFor(() =>
       expect(bridge.releaseWorkspace).toHaveBeenCalledExactlyOnceWith({
@@ -785,7 +729,6 @@ describe('RemoteWorkspacePickerDialog', () => {
     expect(rowB.getAttribute('tabindex')).toBe('-1');
     rowA.focus();
     fireEvent.keyDown(rowA, { key: 'ArrowDown' });
-    // listbox 惯例：方向键只移动焦点；激活（Enter/Space）才确认 + 占用。
     await waitFor(() => expect(rowB.getAttribute('tabindex')).toBe('0'));
     expect(document.activeElement).toBe(rowB);
     expect(rowA.getAttribute('aria-selected')).toBe('false');

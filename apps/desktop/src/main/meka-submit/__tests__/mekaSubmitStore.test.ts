@@ -13,11 +13,6 @@ import { rawGet } from '../../localDb/worker/opHandlers/rawGet.js';
 import { run } from '../../localDb/worker/opHandlers/run.js';
 import { createMekaSubmitStore } from '../mekaSubmitStore.js';
 
-// Migration tier. The 0174 replay and store protect the durable draft and the
-// no-automatic-retry contract. Older replay tests do not exercise this store.
-// The review regressions use a payload one byte over budget with a landed review,
-// two interrupted sessions with different recovery outcomes, and inconsistent CAS payloads.
-// At the exact write and recovery ceilings, a valid state transition must still release the active slot.
 describe('Meka Submit store', () => {
   const migration = '0174_meka_submit_runs.sql';
   const pendingMigrations = (db: Database.Database) => runMigrationReplay(db, { drizzleDir });
@@ -40,7 +35,6 @@ describe('Meka Submit store', () => {
     `);
     expect(pendingMigrations(rawDb).applied.map(item => item.fileName)).toEqual([migration]);
 
-    // Same asynchronous query builders and SQLite operation handlers as the Desktop DB worker.
     const handlers = { rawAll, rawGet, run };
     const db = createDrizzleProxy({
       send: async <T>(op: string, args?: unknown) => {
@@ -228,7 +222,6 @@ describe('Meka Submit store', () => {
     files[0].path += 'x'.repeat(spareBytes % files.length);
     const json = JSON.stringify(payload);
     expect(Buffer.byteLength(json, 'utf8')).toBe(limit);
-    // A row written before ordinary writes began reserving recovery space.
     await store.createRun({ ...input('run-large'), status: 'executing' });
     rawDb.prepare('UPDATE meka_submit_runs SET payload_json = ? WHERE id = ?').run(json, 'run-large');
 
@@ -359,9 +352,6 @@ describe('Meka Submit store', () => {
     expect(await store.createRun(input('run-next'))).toMatchObject({ ok: true, run: { id: 'run-next' } });
   });
 
-  // Migration tier. Terminal cancellation can drop failure details, but an active
-  // run still needs its recovery actions. A revision growing by one digit is
-  // enough to force a metadata-only update of an exactly 4 MiB row to compact.
   it.each(['draft', 'receipt'] as const)('keeps the complete recovery failure when active CAS overflows in the $0', async padding => {
     const artifact = { provider: 'p4', reviewId: 17, reviewUrl: 'https://swarm.example.test/reviews/17' };
     const target = { targetKey: 'landed', label: 'P4', kind: 'p4', status: 'completed', artifact, failure: null };

@@ -110,8 +110,6 @@ describe('assertCollabProjectEnabled', () => {
         neverManagedDialogue,
       ),
     ).not.toThrow();
-    // 项目策略查询用的是 `normalizeWorkingDirForProjectSettings` 的规范形
-    // (反斜杠 → 正斜杠),不是 session 的运行时拼写;项目注册表也按该形态查询。
     expect(calls).toEqual(['C:/Workspace/saga2/saga2_project']);
   });
 
@@ -132,10 +130,7 @@ describe('assertCollabProjectEnabled', () => {
         neverManagedDialogue,
       ),
     ).not.toThrow();
-    // 两条被接纳的上游归一化行为,分开断言以便失败时能定位是哪一条漂移:
-    // (1) 反斜杠路径统一折叠为正斜杠;
     expect(calls[0]).not.toContain('\\');
-    // (2) Cindy 托管 worktree 收敛到 base repo,而不是让策略查询去读 worktree 内的配置。
     expect(calls).toEqual(['C:/Workspace/saga2']);
   });
 
@@ -256,9 +251,6 @@ describe('assertCollabProjectEnabled', () => {
   });
 
   it('allows remote project sessions for both agents without querying local fs policy', () => {
-    // 远端 workingDir 是远端机器路径, 本机 fs 的项目插件查询无意义 —— remote
-    // 跳过项目级查询 (isPluginEnabled 不带 workingDir 调用), 但用户级/全局级
-    // 开关仍生效。
     for (const agentKind of ['codex', 'claude-code'] as const) {
       const calls: Array<string | undefined> = [];
       expect(() =>
@@ -276,8 +268,6 @@ describe('assertCollabProjectEnabled', () => {
   });
 
   it('rejects remote sessions when collab is disabled at the user/global level', () => {
-    // review 回归:remote 提前 return 曾完全绕过 isPluginEnabled — 用户全局
-    // 禁用 Collab 时远端会话仍能建 Orca team, 与本地行为不一致。
     expect(() =>
       assertCollabProjectEnabled(
         { ...project, workingDir: '/remote/repo', remoteHostId: 'host-1', agentKind: 'codex' },

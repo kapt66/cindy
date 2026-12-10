@@ -12,9 +12,8 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGen
 import { useNavigate } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
-import { plainTextToTiptapDoc, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
-import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/NewMakerDraftRoute';
-import { resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
+import { clearComposerVoiceDictation, plainTextToTiptapDoc, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
+import { resolveContextualDialogueTarget } from '@/features/cc-agent/lib/newTaskEntry';
 import type { MarketSkill } from './hooks/useMarketList';
 import {
   buildPreviewTree,
@@ -39,7 +38,7 @@ import { MarketLocalSkills } from './components/MarketLocalSkills';
 import { ManageButton, ManageMenu, type MarketCardManageAction } from './components/MarketCard';
 import { ScanResultDialog } from './ScanResultDialog';
 import type { ScanResultPayload } from './PublishDialog';
-import { useSkillhubBrowseApi, type SkillhubBrowseApi } from './SkillhubTargetContext';
+import { useSkillhubBrowseApi, useSkillhubTarget, type SkillhubBrowseApi } from './SkillhubTargetContext';
 
 interface SkillhubMarketDetailViewProps {
   skill: MarketSkill | null;
@@ -49,7 +48,6 @@ interface SkillhubMarketDetailViewProps {
   onUpdate?: (skill: MarketSkill) => void;
   updating?: boolean;
   onClose: () => void;
-  /** 与卡片同口径的主操作:clone / manage / none。头部据此渲染操作按钮；省略时回落到 marketDetailActions 口径(Meka 复用同一详情页) */
   primaryAction?: MarketCardPrimaryAction;
   onClone?: (skill: MarketSkill) => void;
   onManageAction?: (skill: MarketSkill, action: MarketCardManageAction) => void;
@@ -97,14 +95,6 @@ async function readSkillhubFile(
   });
 }
 
-/**
- * Market content controller for the shared Skill detail page.
- *
- * 结构:
- *   Hero 头部 — 标题行(标题+可见性 chip | 操作按钮),元信息行,描述(满宽)
- *   正文 — 左栏(FILES 树) + 右侧 Markdown
- * Local operations are bound to the copy selected by the route.
- */
 export function SkillhubMarketDetailView({
   skill,
   open = true,
@@ -121,8 +111,6 @@ export function SkillhubMarketDetailView({
 }: SkillhubMarketDetailViewProps) {
   const { t } = useTranslation();
   const api = useSkillhubBrowseApi();
-  // Default readers go through the target Hub when one is bound; the local Skill
-  // pages keep using this computer's preload bridge via the context fallback.
   const contextLoadFiles = useCallback(
     (target: MarketSkill) => loadSkillhubFiles(api, target),
     [api],
@@ -131,13 +119,11 @@ export function SkillhubMarketDetailView({
     (target: MarketSkill, path: string) => readSkillhubFile(api, target, path),
     [api],
   );
-  // Explicit prop types keep the optional `errorCode` visible to the two
-  // consumers below; leaving these to inference narrowed the union and dropped
-  // the field even though the preload result carries it.
   const loadFiles: NonNullable<SkillhubMarketDetailViewProps['loadFiles']> =
     loadFilesOverride ?? contextLoadFiles;
   const readFile: NonNullable<SkillhubMarketDetailViewProps['readFile']> =
     readFileOverride ?? contextReadFile;
+  const skillhubTarget = useSkillhubTarget();
   const navigate = useNavigate();
   const metaResize = useMetaColumnResize();
   const { dataOwnerId } = useAuth();
@@ -150,9 +136,6 @@ export function SkillhubMarketDetailView({
     canClone: onClone !== undefined,
     canManage: onManage !== undefined || onManageAction !== undefined,
   });
-  // 上游以 primaryAction 表达主操作;Meka 复用同一详情页时省略该 prop,
-  // 回落到 marketDetailActions 口径(注入的 onManage + isMine)。
-  // 上游路径额外要求「没有可更新版本且不在更新中」才提供 clone,这条口径原样保留。
   const legacyActions = primaryAction === undefined;
   const showLearn = legacyActions ? detailActions.clone && allowLearn : primaryAction === 'clone';
   const showClone = legacyActions
@@ -166,7 +149,6 @@ export function SkillhubMarketDetailView({
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [file, setFile] = useState<HubPreviewFile | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
-  // 审核状态徽标点击 → 拉取扫描结果,复用发布完成时的 ScanResultDialog
   const [scanResult, setScanResult] = useState<ScanResultPayload | null>(null);
   const [scanDialogOpen, setScanDialogOpen] = useState(false);
   const [scanResultOwner, setScanResultOwner] = useState<DataOwnerGeneration | null>(null);
@@ -178,7 +160,6 @@ export function SkillhubMarketDetailView({
     setScanDialogOpen(false);
     setScanResult(null);
     setScanResultOwner(null);
-    // A late reply must not show another Skill/version's private review feedback.
     return () => { scanRequestId.current += 1; };
   }, [panelOpen, skillName, reviewVersion, status, skill?.catalogScope, skill?.canManage, dataOwnerId, owner]);
 
@@ -225,7 +206,6 @@ export function SkillhubMarketDetailView({
       return undefined;
     }
     let cancelled = false;
-    // 不预清空 file:切换文件时保留旧内容直到新内容到达,避免空白帧
     setFileLoading(true);
     void readFile(skill, selectedPath)
       .then((res) => {
@@ -283,7 +263,6 @@ export function SkillhubMarketDetailView({
                           .getScanStatus({
                             slug: skill.name,
                             version: reviewVersion,
-                            // Catalog reads only expose approved releases; owners read failed/rejected releases natively.
                             catalogScope: status === 'rejected' && skill.canManage ? undefined : skill.catalogScope,
                           })
                           .then((res) => {
@@ -320,21 +299,17 @@ export function SkillhubMarketDetailView({
                       disabled={!learnSkillEnabled}
                       title={learnSkillEnabled ? undefined : t('learn.hub.disabledHint')}
                       onClick={() => {
-                        // Learn = 以该 skill 为参考蒸馏本地技能(不安装原件)。
-                        // 不预创建会话:把 `/learn hub:<slug> ` 预填进系统原生的
-                        // New Maker 草稿,用户在那里用原生入口选 agent/模型/项目,
-                        // 发送时走正常建会话路径(蒸馏会话继承该会话的模型)。
-                        saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
+                        const target = resolveContextualDialogueTarget({
+                          deviceId: skillhubTarget?.deviceId ?? null,
+                          deviceName: skillhubTarget?.name ?? null,
+                        });
+                        clearComposerVoiceDictation(target.draftKey);
+                        saveComposerDraft(target.draftKey, {
                           text: plainTextToTiptapDoc(`/learn hub:${skill.catalogScope ?? 'market'}:${skill.name} `),
                           attachments: [],
                         });
-                        // 草稿目标重置为本地对话:残留的 device-link 远程草稿
-                        // (workingDir/deviceId)会让 /learn 发进远程会话 —— 那里
-                        // 该命令被剔除,会退化成普通消息(Codex review)。
-                        // /learn 是一份新草稿,统一复位工作区、远程目标和一次性协同选择。
-                        resetDraftWorkspaceTargets();
                         onClose();
-                        navigate('/cc-agent/new');
+                        navigate('/cc-agent/new', { state: target.routeState });
                       }}
                       className="gap-1.5 px-3.5"
                     >
@@ -388,8 +363,6 @@ export function SkillhubMarketDetailView({
         </SkillDetailSidebar>
         <SkillDetailContent>
           {skill.description && <p className="mb-6 text-sm text-[var(--text-secondary)]">{skill.description}</p>}
-                {/* 加载中不渲染任何中间态(空白底色保持不动),内容就绪后
-                    一次成型淡入 —— 避免滑入动画期间正文连换多个状态产生闪跳 */}
                 {filesLoading ? null : filesError && files.length === 0 ? (
                   <PanelState
                     icon={<FileText size={28} />}

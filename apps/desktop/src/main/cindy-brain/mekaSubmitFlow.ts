@@ -1,10 +1,3 @@
-/**
- * 主进程侧：Meka 提交流程卡声明式载荷的校验与宿主视图构造。
- *
- * 校验是 fail-closed 的：任一字段越界、动作 id 修订号与卡版本不一致、phase 与
- * 动作/正文自相矛盾，都返回 undefined，调用方回落到旧 HTML 卡路径（不静默改卡）。
- * 校验通过后宿主才把它当作「唯一可操作性判据」的来源。
- */
 import {
   MEKA_FLOW_MAX_ACTIONS,
   MEKA_SUBMIT_FLOW_UI_KIND,
@@ -30,7 +23,6 @@ import { parseMekaSubmitScope } from './mekaSubmitScope.js';
 export interface ParsedMekaFlow {
   ui: MekaFlowUi;
   actions: MekaFlowAction[];
-  /** footer 动作 + choices.single 的行动作（点击校验用）。 */
   allowedActionIds: ReadonlySet<string>;
   bodyKind: 'html' | 'scope' | 'choices';
   scope?: MekaSubmitScope;
@@ -45,10 +37,6 @@ function mekaFlowPhase(value: unknown): value is MekaFlowPhase {
   return value === 'user' || value === 'agent' || value === 'receipt';
 }
 
-/**
- * 解析插件 `ui` 载荷。只有 kind/version/complete 精确匹配、且 phase 与正文/动作
- * 自洽时才接受。
- */
 export function parseMekaFlowUi(value: unknown): ParsedMekaFlow | undefined {
   if (!mekaFlowObject(value)) return;
   if (value.kind !== MEKA_SUBMIT_FLOW_UI_KIND || value.complete !== true ||
@@ -86,7 +74,6 @@ export function parseMekaFlowUi(value: unknown): ParsedMekaFlow | undefined {
       ...(raw.role ? { role: raw.role } : {}),
     });
   }
-  // 可操作态必须至少有一个动作；Agent/回执态不允许残留可点击动作。
   if (phase === 'user' ? actions.length === 0 : actions.length > 0) return;
 
   const rawBody = value.body;
@@ -97,7 +84,6 @@ export function parseMekaFlowUi(value: unknown): ParsedMekaFlow | undefined {
   if (rawBody.kind === 'html') {
     body = { kind: 'html' };
   } else if (rawBody.kind === 'scope') {
-    // 只有等待用户操作的卡能带原生选择器；Agent/回执态不得推出可交互正文。
     if (phase !== 'user') return;
     scope = parseMekaSubmitScope({ ...rawBody, kind: 'meka-submit-scope', complete: true }, '', actionIds);
     if (!scope) return;
@@ -117,7 +103,6 @@ export function parseMekaFlowUi(value: unknown): ParsedMekaFlow | undefined {
       })),
     };
     if (choices.mode === 'single' && choices.options.some((option) => !option.actionId)) return;
-    // single 的行动作也算本卡动作：宿主点击校验必须放行，但不进 footer 展示。
     for (const option of choices.options) {
       if (option.actionId) actionIds.add(option.actionId);
     }

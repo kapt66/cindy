@@ -110,7 +110,6 @@ export function createMekaTaskStream(deps: MekaTaskStreamDeps) {
           continue;
         }
       } catch {
-        // The window can be destroyed between checking and sending.
       }
       mekaDropWindow(connection, id);
     }
@@ -164,7 +163,6 @@ export function createMekaTaskStream(deps: MekaTaskStreamDeps) {
       } catch (error) {
         if (!mekaCurrent(connection) || connection.socket !== socket || signal.aborted) return;
         if (isIpcError(error) && (error.code === 'PSB_NOT_FOUND' || error.code === 'PERMISSION_DENIED')) {
-          // A retired or no-longer-readable task cannot block the rest of this workspace.
           connection.repair.delete(taskId);
           continue;
         }
@@ -197,8 +195,6 @@ export function createMekaTaskStream(deps: MekaTaskStreamDeps) {
       connection.abort = abort;
       const current = () => mekaCurrent(connection) && connection.socket === socket;
       let hasSnapshot = false;
-      // Queue bounded WS traffic during a reconnect read so the HTTP cursor and live frames
-      // advance in wire order. On overflow the next connection resumes at the last delivered cursor.
       let pendingBytes = 0;
       const pending: string[] = [];
       let repairing = false;

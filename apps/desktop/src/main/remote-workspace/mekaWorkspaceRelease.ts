@@ -342,7 +342,6 @@ export function createMekaWorkspaceRelease(transport: MekaReleaseTransport) {
         canSend() {
           if (!current()) return false;
           scope.confirmation = null;
-          // A lost receipt must not authorize a second write against the same occupancy and run.
           scope.attempt = attempt;
           return true;
         },

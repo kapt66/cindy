@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：真实页头动作、执行任务和 Button，经合成宿主回执验证忙碌、无弹窗、重入及提示。
- * - 依据与缺口：占用和打开网页共用写入互斥；已有面板测试不控同一批次的重复点击或迟到回执。
- * - 最小失败输入：未完成的动作和刷新 Promise、带占用人名的拒绝、切换身份后迟到的版控通知。
- * - tier：unit（jsdom；无网络、无真实等待）。
- * - 实测：6 条用例 242ms。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';

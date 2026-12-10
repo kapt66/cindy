@@ -48,10 +48,6 @@ function createEncryptedVault(userDataPath: string) {
         const encrypted = fs.readFileSync(secretPath(key, 'enc'));
         return safeStorage.decryptString(encrypted);
       } catch {
-        // Meka 0.0.x fell back to `<key>.plain` when safeStorage was
-        // temporarily unavailable. When OS encryption is available again,
-        // consume that legacy value exactly once, encrypt it in place, and
-        // remove the plaintext. New code never creates plaintext secrets.
         try {
           const plainPath = secretPath(key, 'plain');
           const value = fs.readFileSync(plainPath, 'utf8');
@@ -75,7 +71,6 @@ function createEncryptedVault(userDataPath: string) {
       try {
         fs.unlinkSync(secretPath(key, 'plain'));
       } catch {
-        /* absent or locked */
       }
     },
     remove(key: string): void {
@@ -83,7 +78,6 @@ function createEncryptedVault(userDataPath: string) {
         try {
           fs.unlinkSync(secretPath(key, extension));
         } catch {
-          /* absent or locked */
         }
       }
     },
@@ -96,9 +90,6 @@ export function getMekaRouterService(): MekaRouterService {
   routerSingleton = createMekaRouterService({
     configPath: path.join(userDataPath, 'meka-assistant-settings.json'),
     vault: createEncryptedVault(userDataPath),
-    // Use Chromium's network stack so MCPRouter login follows the same system
-    // proxy and public certificate trust as the rest of Desktop. The service
-    // builds the client itself so it can attach the 401 re-login hook.
     fetchImpl: net.fetch as unknown as FetchLike,
   });
   return routerSingleton;
@@ -107,7 +98,6 @@ export function getMekaRouterService(): MekaRouterService {
 export function getMekaP4SettingsService(): MekaP4SettingsService {
   if (p4Singleton) return p4Singleton;
   p4Singleton = createMekaP4SettingsService({
-    // Preserve the original Meka filename inside the original Meka userData identity.
     configPath: path.join(app.getPath('userData'), 'meka-assistant-settings.json'),
   });
   return p4Singleton;

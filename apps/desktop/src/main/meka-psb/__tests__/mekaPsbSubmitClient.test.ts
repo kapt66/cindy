@@ -2,17 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AuthState } from '../../authManager.js';
 import { createMekaPsbSubmitClient } from '../mekaPsbSubmitClient.js';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：通过 createMekaPsbSubmitClient 的公开方法验证真实 PSB 请求形状、
- *   鉴权失败、响应边界和写入结果未知。只在 Connection 令牌和 fetch 端口注入内存替身。
- * - Bug／规则依据：PSB 宿主接入的固定路由和账号边界。401 只失效缓存；任何写请求重放都会
- *   使用户批准的一次登记产生第二次写入。回包反射凭证会泄露当前组织身份。
- * - 现有覆盖缺口：mekaPsbPluginAccess 只测插件侧两条只读路由，未覆盖原生提交写入。
- * - 最小失败输入：单次提交写入返回 401，或成功 JSON 的任意字段含本次 Connection 令牌。
- * - tier：unit。全部请求在进程内，无网络和计时等待。
- * - 实测耗时：Vitest 单文件 2.35 秒。
- */
 const MEKA_PSB_ORIGIN = 'https://psb.example.test';
 const MEKA_PSB_TOKEN = 'synthetic-psb-submit-connection-token';
 const MEKA_TEST_JIRA = 'SAGA-442';
@@ -184,7 +173,6 @@ describe('Meka host PSB submission client', () => {
   it('rejects runtime writes that omit the confirmation scope before signing', async () => {
     const { client, tokens, fetch } = mekaFixture(async () => Response.json({}));
     const rejected = { ok: false, code: 'identity_unavailable', outcomeKnown: true };
-    // Reflect.apply represents callers outside the TypeScript contract.
     await expect(Reflect.apply(client.ensureSubmission, client, [mekaTestEnsure])).resolves.toEqual(rejected);
     await expect(Reflect.apply(client.registerArtifact, client, [MEKA_TEST_JIRA, { ...mekaTestRegister, reviewers: [] }]))
       .resolves.toEqual(rejected);

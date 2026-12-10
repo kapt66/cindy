@@ -54,9 +54,6 @@ describe('Meka PSB Host plugin read', () => {
 
   it('reads a Meka dev install whose physical pluginSlug is the derived runtime id', async () => {
     const { access, deps } = mekaAccessFixture(mekaDevId);
-    // Dev-channel installs resolve `pluginSlug` to the physical `meka-dev-*` runtime id while
-    // the audience is still the logical `<orgSlug>:meka-submit`; the read must behave like a
-    // market install (same fixed route, same Connection audience), not be denied.
     deps.resolvePluginAuthorization.mockReturnValue({
       membershipId: 'membership-1', audience: 'test-org:meka-submit', pluginSlug: mekaDevPluginSlug,
       allowedHosts: ['psb-test.example.test'],
@@ -81,7 +78,6 @@ describe('Meka PSB Host plugin read', () => {
       membershipId: 'membership-2', audience: 'test-org:meka-submit', pluginSlug: 'meka-submit', allowedHosts: ['psb-test.example.test'],
     }));
     expect(await access.handleMekaPsbPluginRead(mekaId, mekaDetail, () => true)).toEqual(denied);
-    // The logical plugin identity is carried by the audience; any other logical slug is denied.
     deps.resolvePluginAuthorization.mockImplementationOnce(() => ({
       membershipId: 'membership-1', audience: 'test-org:other-plugin', pluginSlug: 'meka-submit', allowedHosts: ['psb-test.example.test'],
     }));

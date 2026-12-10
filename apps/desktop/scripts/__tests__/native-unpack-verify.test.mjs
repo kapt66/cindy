@@ -1,9 +1,3 @@
-// 回归锁定 2026-11-02 的 canary 事故：
-//   `packagerConfig.tmpdir` 指向 `.forge-tmp`（点开头目录）后，asar 的 unpack
-//   glob（以 `**` 开头的通配）整体失配——minimatch 的 `**` 默认不跨过点目录段——
-//   导致 sharp/libvips、node-pty、loudness、sherpa-onnx、sqlite-vec 的运行时
-//   二进制全部被留在 app.asar 里，packaged 应用启动即抛 ERR_DLOPEN_FAILED，
-//   release smoke 表现为 60s 超时且没有任何输出。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -113,8 +107,6 @@ describe('native runtime unpack assertions', () => {
 });
 
 describe('packaging staging dir invariant', () => {
-  // 这条用例直接锁事故根因：暂存目录名一旦以 `.` 开头，asar 的 unpack glob
-  // 会整体失配，而 make 本身不会报错。
   it('does not stage electron-packager output under a dot-prefixed directory', () => {
     const forgeConfig = fs.readFileSync(path.join(repoRoot, 'apps/desktop/forge.config.ts'), 'utf8');
     const tmpdirLine = forgeConfig.split('\n').find((line) => line.trim().startsWith('tmpdir:'));

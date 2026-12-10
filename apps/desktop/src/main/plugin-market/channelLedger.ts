@@ -9,11 +9,6 @@ interface PluginChannelLedgerData {
   mekaGhostIds: string[];
 }
 
-/**
- * Owner-scoped UI channel attribution for packages installed from a local
- * `.cindy` file. Remote provenance remains in each market service's ledger;
- * this file only records the user's explicit Meka/local channel choice.
- */
 export class PluginChannelLedger {
   constructor(private readonly filePathSource: string | (() => string)) {}
 

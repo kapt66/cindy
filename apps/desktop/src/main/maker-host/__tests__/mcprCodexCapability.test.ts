@@ -8,18 +8,8 @@ vi.mock('electron', () => ({
   },
 }));
 
-/**
- * `protocol/hello` 的模拟响应。
- *
- * capability 两个字段声明成**可选**：真实 daemon 在旧 bundle 上可能不声明 capability MCP，
- * 而「不声明 ⇒ fail closed」正是本模块要守的失败面（PSB / MCPR 各自的归因码）。
- */
 const hello = vi.fn(async (): Promise<{
   protocolVersion: number;
-  // **远端 daemon 自报的值**——它不参与「客户端要求什么版本」的断言,只是模拟一个老 daemon。
-  // 客户端的**要求**来自真实 pin(见下方 mock 的 `...actual` 透传),两者必须区分开:
-  // 早先这里把客户端要求的版本也写死成 '0.0.7',于是真实 pin 漂到 0.0.10 之后这个用例
-  // 依然全绿,什么都守不住(缺口记录见 `meka-whitelist-verification.md` WL-4.1.6)。
   bundleVersion: string;
   capabilityMcpUrl?: string;
   capabilityMcpToken?: string;
@@ -37,9 +27,6 @@ const bundleRelease = vi.fn(async () => ({ released: true, removed: false }));
 const rpcOptions: unknown[] = [];
 
 vi.mock('@cindy/maker-cc-manager', async (importOriginal) => {
-  // `...actual` 把 **真实的** `CC_MGR_BUNDLE_VERSION` 透传进来:客户端发送的 bundle 版本
-  // 必须等于仓库当前 pin,而不是本文件里再抄一份字面量 —— 抄一份就等于把「客户端送的是
-  // 真实 pin」这条唯一要守的事变成了自证。
   const actual = await importOriginal<typeof import('@cindy/maker-cc-manager')>();
   return {
     ...actual,
@@ -122,9 +109,6 @@ beforeEach(() => {
 
 describe('MCPRouter Codex capability control', () => {
   it('mock 透传拿到的是真实 pin（否则两侧会一起变成 undefined 而自证）', () => {
-    // 上面那条断言的守护价值依赖「测试读到的常量 = 生产代码读到的常量」。
-    // 若 `...actual` 被删掉或 importOriginal 失效,两侧会**一起**变成 undefined,
-    // 断言便会假绿 —— 这条用形状把它钉住(不复述具体版本号,避免再引入一份副本)。
     expect(CC_MGR_BUNDLE_VERSION).toMatch(/^\d+\.\d+\.\d+/);
   });
 
@@ -133,11 +117,7 @@ describe('MCPRouter Codex capability control', () => {
 
     expect(rpcOptions).toContainEqual(
       expect.objectContaining({
-        // capability 通道要求 protocol ≥ 3(服务端按 protocol 隔离能力,见 server.ts),
-        // 这是客户端**自己**的通道要求,不是远端自报值。
         protocolVersion: 3,
-        // bundle 版本必须是仓库当前真实 pin —— 这条断言是「客户端送的是真实 pin」的唯一守护,
-        // 所以它读常量,不写字面量。
         bundleVersion: CC_MGR_BUNDLE_VERSION,
         enforceBundleVersion: true,
       }),
@@ -251,14 +231,7 @@ describe('MCPRouter Codex capability control', () => {
   });
 });
 
-/**
- * PSB 远程工作区（`psb:` transport）复用同一个控制面步骤，只是控制通道从 PSB 的
- * `mode=cc-mgr` 隧道来、缓存键换成完整 `psb:<sessionId>`。它不查 MCPRouter 实例表
- * （PSB 会话不是 MCPRouter 实例），也不下发 `cwd`（PSB 的远端目录由会话决定，Cindy 侧的
- * workingDir 是虚拟路径）。
- */
 describe('PSB Codex capability control', () => {
-  /** 控制通道只需要能被 `bridgeStreamToDuplex` 接起来的字节流句柄形状（其余方法不被调用）。 */
   const psbStream = {
     write: () => true,
     end: () => undefined,
@@ -291,13 +264,11 @@ describe('PSB Codex capability control', () => {
         LIZI_MCP_TOKEN: 'daemon-token',
       },
     });
-    // 虚拟 workingDir 不得作为远端路径下发。
     expect(header.cwd).toBeUndefined();
     expect(header.extraArgs).toContain(
       'mcp_servers.lizi_capabilities.bearer_token_env_var="LIZI_MCP_TOKEN"',
     );
 
-    // 第二条 header 复用同一条控制通道（缓存键 = 完整 remoteHostId）。
     await buildTunnelRemoteCodexBridgeHeader({ remoteHostId: 'psb:session-1', openControlStream });
     expect(openControlStream).toHaveBeenCalledTimes(1);
   });
@@ -306,7 +277,6 @@ describe('PSB Codex capability control', () => {
     hello.mockResolvedValueOnce({
       protocolVersion: 3,
       bundleVersion: '0.0.7',
-      // 远端 cc-mgr 没声明 capability MCP：必须 fail closed，且归因到 PSB。
     });
 
     await expect(
@@ -322,11 +292,6 @@ describe('PSB Codex capability control', () => {
     ).rejects.toThrow('[MCPR_CAPABILITY_UNAVAILABLE]');
   });
 
-  /**
-   * 会话退休 / 重绑 / 停止：控制通道（`mode=cc-mgr`）按 `psb:<sessionId>` 缓存，只有流自己
-   * close 才会被清。不显式释放会留下一条没人认领的长连接（PSB 侧按会话统计活动隧道）。
-   * 这里钉住「释放一次 → 缓存清空 → 下一次 hello 重新打开」，以及重复释放幂等。
-   */
   it('releases the cached PSB control tunnel on retirement and reopens it next time', async () => {
     const end = vi.fn();
     const kill = vi.fn();
@@ -340,12 +305,10 @@ describe('PSB Codex capability control', () => {
 
     await releaseTunnelCodexControlChannel('psb:session-2');
     expect(end).toHaveBeenCalledTimes(1);
-    // 幂等：通道已释放，第二次释放不重复关流、也不抛错。
     await releaseTunnelCodexControlChannel('psb:session-2');
     expect(end).toHaveBeenCalledTimes(1);
     expect(kill).not.toHaveBeenCalled();
 
-    // 缓存已清：下一次 hello 必须重新打开一条干净通道。
     await buildTunnelRemoteCodexBridgeHeader({
       remoteHostId: 'psb:session-2',
       openControlStream: opener,
@@ -353,10 +316,6 @@ describe('PSB Codex capability control', () => {
     expect(opener).toHaveBeenCalledTimes(2);
   });
 
-  /**
-   * 释放与重开的时间窗：旧流 onClose 迟到时，缓存里可能已经插入了同 key 的新通道。
-   * 旧 close 若无条件 `channels.delete(key)` 会把新条目删掉，导致下一次 hello 白白重开。
-   */
   it('ignores a delayed close from a released older channel (does not evict the newer cache entry)', async () => {
     const closeHandlers: Array<() => void> = [];
     const opener = vi.fn(async () => ({
@@ -373,7 +332,6 @@ describe('PSB Codex capability control', () => {
       remoteHostId: 'psb:session-close-race',
       openControlStream: opener,
     });
-    // 触发旧流的全部 close 订阅者，覆盖握手状态、RPC 字节流与缓存退役。
     const handlersPerChannel = closeHandlers.length;
     expect(handlersPerChannel).toBeGreaterThanOrEqual(1);
     expect(old.isControlChannelCurrent?.()).toBe(true);
@@ -385,7 +343,6 @@ describe('PSB Codex capability control', () => {
     });
     expect(closeHandlers.length).toBe(handlersPerChannel * 2);
 
-    // 旧通道的 close 此刻才到：不能删掉新通道的缓存条目。
     for (const close of closeHandlers.slice(0, handlersPerChannel)) close();
     expect(old.isControlChannelCurrent?.()).toBe(false);
     expect(replacement.isControlChannelCurrent?.()).toBe(true);
@@ -396,10 +353,6 @@ describe('PSB Codex capability control', () => {
     expect(opener).toHaveBeenCalledTimes(2);
   });
 
-  /**
-   * hello / capability 校验失败时这条流没有进入缓存，不会被任何 close 事件收尸；
-   * 不 kill 就会「每次重试泄漏一条隧道」。
-   */
   it('kills the control stream when the hello handshake fails instead of leaking it', async () => {
     const kill = vi.fn();
     hello.mockRejectedValueOnce(new Error('stream closed before hello'));
@@ -416,10 +369,6 @@ describe('PSB Codex capability control', () => {
   });
 });
 
-/**
- * 显式 Provider route(组织 BYOK / 用户 API key)：同一个 `cindy_gateway` id,但 endpoint /
- * 鉴权 / header 全部来自 Host material。密钥只走 bridge `env`;`extraArgs` 里只有环境变量名。
- */
 describe('explicit Provider route bridge header', () => {
   const routeStream = {
     write: () => true,
@@ -468,7 +417,6 @@ describe('explicit Provider route bridge header', () => {
       XDT_CODEX_HDR_0: ROUTE_HEADER_VALUE,
       LIZI_MCP_TOKEN: 'daemon-token',
     });
-    // 旧网关 key 变量不再出现:否则 codex 仍会拿它打 BYOK endpoint。
     expect(header.env).not.toHaveProperty('XDT_CODEX_API_KEY');
 
     const args = header.extraArgs!;
@@ -484,15 +432,12 @@ describe('explicit Provider route bridge header', () => {
     expect(args).toContain(
       'model_providers.cindy_gateway.env_http_headers."x-tenant-secret"="XDT_CODEX_HDR_0"',
     );
-    // 只声明一个 provider 块;不能出现网关 / 订阅身份(尤其 name="OpenAI" 会触发远端压缩)。
     expect(args.join(' ')).not.toContain('model_providers.cindy_summary');
     expect(args.join(' ')).not.toContain('model_providers.cindy_codex');
     expect(args.join(' ')).not.toContain('model_providers.cindy_openai');
     expect(args.join(' ')).not.toContain('name="OpenAI"');
-    // 任何密钥 / header 值都不得进入 args(bridge 会打印完整 args,远端 ps 可见)。
     expect(args.join(' ')).not.toContain(ROUTE_API_KEY);
     expect(args.join(' ')).not.toContain(ROUTE_HEADER_VALUE);
-    // capability MCP 照旧。
     expect(args).toContain(
       'mcp_servers.lizi_capabilities.bearer_token_env_var="LIZI_MCP_TOKEN"',
     );
@@ -540,11 +485,9 @@ describe('explicit Provider route bridge header', () => {
     expect(args).toContain(`model_providers.cindy_gateway.base_url="${endpoint}"`);
     expect(args).toContain('model_providers.cindy_gateway.env_key="XDT_CODEX_EGRESS_KEY"');
     expect(args).toContain('model_providers.cindy_gateway.name="Cindy Provider"');
-    // The subscription upstream and any token must never appear in the spawn material.
     expect(args.join(' ')).not.toContain('chatgpt.com');
     expect(args.join(' ')).not.toContain('Bearer');
     expect(args.join(' ')).not.toContain('access_token');
-    // No egress endpoint yet = fail closed, never fall back to the upstream directly.
     await expect(buildTunnelRemoteCodexBridgeHeader({
       remoteHostId: 'mcpr:instance-1',
       route: egressRoute,
@@ -562,7 +505,6 @@ describe('explicit Provider route bridge header', () => {
       apiKey: 'gateway-route-fixture-key',
     };
 
-    // 没有本机网关 key 也能用 route(route 已由 Host 解析并持有 key)。
     readKey.mockReturnValue(null);
     readKey.mockClear();
     const { header: routed } = await buildTunnelRemoteCodexBridgeHeader({
@@ -585,10 +527,13 @@ describe('explicit Provider route bridge header', () => {
     const mcprEnd = vi.fn();
     const psbEnd = vi.fn();
     const makeStream = (end: ReturnType<typeof vi.fn>) => ({
-      write: () => undefined,
+      write: () => true,
       end,
       kill: vi.fn(),
       onStdoutBytes: () => () => undefined,
+      onStdout: () => () => undefined,
+      onStderr: () => () => undefined,
+      onDrain: () => () => undefined,
       onClose: () => () => undefined,
       onError: () => () => undefined,
     });
@@ -608,7 +553,6 @@ describe('explicit Provider route bridge header', () => {
     expect(psbEnd).toHaveBeenCalledTimes(1);
     await expect(releaseAllTunnelCodexControlChannels()).resolves.toBe(0);
 
-    // Next probe must reopen a fresh control channel instead of reusing a closed entry.
     await probeRemoteCodexCapability('instance-bulk-1');
     expect(openMcprTunnel).toHaveBeenCalledTimes(2);
   });

@@ -20,12 +20,6 @@ export interface ResolveAppDisplayVersionInput {
   upstreamVersion?: string | null;
 }
 
-/**
- * 格式化桌面端展示用版本信息（左下角版本行与设置关于页共用）。
- *
- * 仅用于 UI 展示；底层 `app.getVersion()`、`window.electronAPI.appVersion`、
- * 自动更新比较与埋点上报继续使用纯 Meka 版本号，不受此处格式影响。
- */
 export function formatAppDisplayVersionInfo({
   version,
   upstreamVersion,
@@ -58,10 +52,6 @@ export function formatAppDisplayVersionInfo({
   };
 }
 
-/**
- * 桌面端主进程 `get-app-display-version-info` 的生产组装入口。
- * 默认附带当前已同步的上游 Cindy 基线版本号，并在打包态跳过 git 查询。
- */
 export function resolveAppDisplayVersionInfo({
   version,
   isPackaged,

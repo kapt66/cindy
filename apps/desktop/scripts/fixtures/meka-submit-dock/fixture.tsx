@@ -42,10 +42,6 @@ const mekaDetails = Array.from({ length: 28 }, (_, index) => `<p>检查项目路
 const mekaActions = '<button data-ghost-action="m:cancel">先不提交</button> <button data-ghost-action="m:confirm">确认提交</button>';
 const mekaLegacyHtml = `<div style="padding:12px">${mekaTitle}${mekaDetails}${mekaActions}</div>`;
 
-/* ── 新版声明式流程卡（fixture 伪造宿主 mekaFlow 投影）────────────────────
- * 插件真实载荷由 main 校验后推送；这里直接构造同样的 `MekaFlowView` 与持久化
- * 标记，验证 renderer 的卡壳/两态/scope/回执，不覆盖 main 的校验与派发门禁。
- */
 const mekaFlowCallId = 'meka-flow-fixture';
 const mekaFlowRunId = 'meka-flow-run';
 const mekaFlowCardSeq = 7;
@@ -75,7 +71,6 @@ const mekaFlowReceiptHtml = `<div style="padding:12px;line-height:1.5">
   ${Array.from({ length: 14 }, (_, index) => `<p style="margin:0 0 6px">Source/Feature/Deep/Gameplay/Visuals/${index}-Preview.uasset</p>`).join('')}
 </div>`;
 
-/* ── 原生候选（choices）与 prompt 输入槽的夹具数据 ───────────────────── */
 const mekaTicketChoices: MekaFlowChoices = {
   mode: 'single',
   note: 'Agent 解读：根据“登录页偶发白屏”的描述，最接近的是 MEKA-1421；它的复现步骤与本次现象一致，最近一次改动在登录态刷新逻辑。\n如果目标是修复崩溃而不是体验问题，可以改选 MEKA-1388；两个工单的处理人不同，选错会多一次转派。',
@@ -157,7 +152,6 @@ function mekaFlowFixtureView(): { view: MekaFlowView; meta: MekaFlowMeta; html: 
       ...common,
       phase: 'user',
       status: { text: '等待你选择', tone: 'neutral', busy: true },
-      // 故意打乱数组顺序：宿主按 role 排成固定位（取消最左，右侧 secondary→advice→back→primary）。
       actions: [
         { id: 'm1a2b3c4d:advice:r7', label: '请 Agent 给建议', variant: 'quiet', role: 'advice' },
         { id: 'm1a2b3c4d:save:r7', label: '保存选择', variant: 'secondary', role: 'secondary' },
@@ -241,7 +235,6 @@ function mekaInstallFixtureCard(html: string) {
 
 function mekaInstallFlowFixtureCard() {
   const { view, meta, html } = mekaFlowFixtureView();
-  // 持久化标记顺序：正文 → meka-flow 元数据 → 旧 meka-submit 标记（与 main 落库一致）。
   ingestCardPush({
     callId: mekaFlowCallId,
     ghostId: 'meka-submit',

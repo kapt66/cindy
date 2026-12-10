@@ -8,12 +8,6 @@ import type { MekaSubmitWorkspacePorts } from '../mekaSubmitAdapters.js';
 import { createMekaSubmitEngine, type MekaSubmitEngineDeps, type MekaSubmitPayload } from '../mekaSubmitEngine.js';
 import { createMekaSubmitStore } from '../mekaSubmitStore.js';
 
-// Migration tier. The native engine drives the 0174 Store and external ports
-// together. Store-only tests cannot catch duplicate dispatch, a stale recovery
-// read after a successful VCS write, or continuing to write after owner changes.
-// The minimal switch uses two SQLite owners with the same session ID and one
-// delayed P4 receipt on a 4,128,168-byte draft accepted by the normal CAS.
-// The recovery boundary also seeds one legacy 4,180,000-byte row.
 const mekaMigration = readFileSync(new URL('../../../../drizzle/0174_meka_submit_runs.sql', import.meta.url), 'utf8');
 const mekaDatabases: Database.Database[] = [];
 afterEach(() => { for (const database of mekaDatabases.splice(0)) database.close(); });
@@ -398,7 +392,6 @@ describe('Meka submission engine', () => {
     const parent = payload.targets[2];
     payload.targets = [...payload.targets.slice(0, 2), { ...parent, files: [...parent.files, ...unselected] }];
     payload.analysis = { headline: 'Analysis', note: '', hints: [] };
-    // SQLite's json_set encodes the bound JS timestamp as 1000.0.
     payload.analysis.note = 'x'.repeat(4_128_166 - Buffer.byteLength(JSON.stringify(payload)));
     const stored = await h.store.updateRunCas(run.runId, run.revision, { payload, updatedAt: 1000 });
     if (!stored.ok) throw new Error('Near-limit draft was not accepted by the Store');
@@ -480,7 +473,6 @@ describe('Meka submission engine', () => {
     expect(opened.run.missingItems).toEqual([]);
     await h.engine.waitForMekaSubmitCollection(opened.run.runId);
 
-    // Simulate restart leaving a persisted collecting row with no active in-memory job.
     const stored = await h.store.getById(opened.run.runId);
     if (!stored) throw new Error('Missing persisted run');
     const collectingPayload = JSON.stringify({ ...stored.payload, status: 'collecting', missingItems: [] });
@@ -507,13 +499,11 @@ describe('Meka submission engine', () => {
       'retry_failed', 'refresh_facts', 'set_drilldown', 'request_agent_assist', 'cancel',
     ]);
 
-    // User can refresh workspace facts directly from failed_recoverable without cancelling.
     const refreshed = await h.engine.updateDraft({ runId: run.runId, revision: failed.run.revision, action: { type: 'refresh_facts' } });
     if (!refreshed.ok) throw new Error(refreshed.failure.code);
     expect(refreshed.run.status).toBe('ready');
     expect(refreshed.run.failure).toBeNull();
 
-    // User can reclaim control from agent_assist even if the agent never calls meka_submit_update.
     const assist = await h.engine.requestAgentAssist(run.runId, refreshed.run.revision, 'session');
     if (!assist.ok) throw new Error(assist.failure.code);
     expect(assist.run.status).toBe('agent_assist');

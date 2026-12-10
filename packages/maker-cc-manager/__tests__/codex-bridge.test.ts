@@ -1,10 +1,3 @@
-/**
- * codex-bridge 单元测试 — header 解析、env 剥离/合并、字节中继、fail-closed。
- *
- * 不 spawn 真实 codex：spawnFn 注入假 child（EventEmitter + 内存 stdio），
- * 断言 bridge 传给 spawn 的参数与双向字节流行为。
- */
-
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable, Writable } from 'node:stream';
 
@@ -118,7 +111,6 @@ describe('runCodexBridge', () => {
     expect(bin).toBe('/fake/codex');
     expect(args).toEqual(['app-server', '-c', 'model_provider="tapsvc"']);
     expect(opts.cwd).toBe('/remote/workspace');
-    // desktop 显式递来的生效；远端残留被剥离；mcp-router 注入的 CODEX_HOME 保留。
     expect(opts.env.XDT_CODEX_API_KEY).toBe('desktop-key');
     expect(opts.env.LIZI_MCP_TOKEN).toBe('tok');
     expect(opts.env.OPENAI_API_KEY).toBeUndefined();
@@ -153,7 +145,6 @@ describe('runCodexBridge', () => {
       spawnFn,
     });
 
-    // header 与首个协议帧在同一个 chunk 到达——剩余字节不得丢失。
     stdin.write(`${headerLine({ version: 1 })}{"method":"initialize","id":1}\n`);
     await vi.waitFor(() => {
       expect(childStdinBytes.toString('utf8')).toBe('{"method":"initialize","id":1}\n');
@@ -176,7 +167,6 @@ describe('runCodexBridge', () => {
     const { stderr } = makeStderrCapture();
     const stdin = new PassThrough();
     let stdinEnded = false;
-    // Writable 侧的结束事件是 'finish'（'end' 是 Readable 侧事件）。
     child.stdin.on('finish', () => {
       stdinEnded = true;
     });

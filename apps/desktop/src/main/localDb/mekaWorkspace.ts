@@ -22,7 +22,6 @@ export function buildMekaWorkspaceDir(sessionId: string, nowMs: number): string 
   return path.join(mekaWorkspaceRootDir(), mekaWorkspaceDayKey(nowMs), sessionId);
 }
 
-/** Resolve a project.path token into the actual session working directory. */
 export async function resolveMekaProjectWorkspacePath(
   projectPath: string | null | undefined,
   deps: { readP4RootPath: () => Promise<string | null> },
@@ -41,7 +40,6 @@ export async function resolveMekaProjectWorkspacePath(
   return resolved;
 }
 
-/** Create a Meka-owned workspace for historical/unscoped sessions only. */
 export function ensureMekaWorkspaceDir(sessionId: string, nowMs: number): string {
   const directory = buildMekaWorkspaceDir(sessionId, nowMs);
   fs.mkdirSync(directory, { recursive: true });

@@ -1,8 +1,3 @@
-/**
- * 导入编排集成测试:在测试内构造真实 .xdtshare 包(明文/加密),mock DB 与
- * codex/媒体依赖,走 inspect → unlock → commit 全流程,验证转录落位、URL 重写、
- * 冲突拒绝与失败回滚。
- */
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { promises as fsp } from 'node:fs';
@@ -20,7 +15,6 @@ import {
   setWorkspaceBindingResolver,
   type WorkspaceBindingResolveInput,
 } from '../../localDb/workspaceBindingResolver.js';
-// 角色行夹具由包内注册表派生（见 `bundledDefaultRoleRow`），不手抄生产里可能已不存在的角色。
 import { BUILTIN_MEKA_PROJECTS, mekaDefaultRoleId } from '../../../shared/meka-projects.js';
 
 const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'xdtshare-import-test-'));
@@ -31,17 +25,14 @@ const piSessionsRoot = path.join(tmpRoot, 'pi-agent-home', 'sessions', 'shared')
 
 const dbMock = vi.hoisted(() => ({
   conflictRow: null as { id: string; status?: string } | null,
-  /** 只对指定 resume id 命中冲突(协同包按 Worker 定向测冲突)。 */
   conflictForResumeId: null as string | null,
   conflictGraphRows: [] as Array<{ id: string; status: 'active' | 'archived' }>,
   queryCalls: [] as Array<{ sql: string; params: unknown[] }>,
   txCalls: [] as Array<{ name: string; args: unknown }>,
   txError: null as Error | null,
   afterTxResolve: null as (() => void) | null,
-  /** Meka 绑定落库走 dbClient.exec(单条 UPDATE);记录调用与可选失败注入。 */
   execCalls: [] as Array<{ sql: string; params: unknown[] }>,
   execError: null as Error | null,
-  /** 导出→导入 round-trip:导出端 readSessionRow / readMessageRows 的假数据。 */
   exportSessionRow: null as Record<string, unknown> | null,
   exportMessageRows: [] as Array<Record<string, unknown>>,
   drizzle: { scope: 'stable-import-db' },
@@ -65,16 +56,11 @@ const cindyMediaMock = vi.hoisted(() => ({
   removeSessionRefsCalls: [] as string[],
   removeSessionRefsIfDeletedCalls: [] as string[],
   removeSessionRefsErrorFor: null as string | null,
-  /** 置为 Error 让 ingest 全部失败(测回落老目录路径)。 */
   ingestError: null as Error | null,
 }));
 const legacyImageMock = vi.hoisted(() => ({
   removeSessionCalls: [] as string[],
 }));
-/**
- * Meka 绑定解析的叶子依赖:meka-share-binding 通过 getMekaProjectById 读本机项目
- * (含 additionalPaths)、通过 meka-settings 读 P4 根目录、角色行走 dbClient.queryOne。
- */
 const mekaMock = vi.hoisted(() => ({
   p4RootPath: null as string | null,
   projects: new Map<string, Record<string, unknown>>(),
@@ -82,7 +68,6 @@ const mekaMock = vi.hoisted(() => ({
 }));
 const closeSharedTaskForTask = vi.hoisted(() => vi.fn());
 vi.mock('../../device-link/sharedTaskRuntime.js', () => ({ closeSharedTaskForTask }));
-// 没有草稿偏好时按新建任务口径解析默认模型;本 harness 不搭供应商目录,按 agent 固定返回。
 const resolveNewTaskDefaultModelRoute = vi.hoisted(() =>
   vi.fn(async (agent: string) =>
     agent === 'codex'
@@ -101,8 +86,6 @@ vi.mock('../../localDb/ipc/mekaProjects.js', () => ({
 vi.mock('../../meka-settings/ipc.js', () => ({
   getMekaP4SettingsService: () => ({ get: async () => ({ p4RootPath: mekaMock.p4RootPath }) }),
 }));
-// 导出→导入 round-trip 测试要用真实 exportSessionShare:补齐它的两个外部依赖
-// (普通导入路径不碰它们,给空实现不影响其它用例)。
 vi.mock('../../localDb/orcaTeamStore.js', () => ({
   getActiveTeamByLead: async () => null,
 }));
@@ -114,11 +97,9 @@ vi.mock('../../localDb/client/current.js', () => ({
     drizzle: dbMock.drizzle,
     queryOne: async (sql: string, params: unknown[]) => {
       dbMock.queryCalls.push({ sql, params });
-      // Meka 绑定解析:角色必须存在且属于该项目。
       if (typeof sql === 'string' && sql.includes('FROM meka_roles')) {
         return mekaMock.roles.get(String(params?.[0]));
       }
-      // round-trip:导出端 readSessionRow 的会话行。
       if (typeof sql === 'string' && sql.includes('working_dir AS workingDir')) {
         return dbMock.exportSessionRow ?? undefined;
       }
@@ -131,7 +112,6 @@ vi.mock('../../localDb/client/current.js', () => ({
     },
     query: async (sql: string, params: unknown[]) => {
       dbMock.queryCalls.push({ sql, params });
-      // round-trip:导出端 readMessageRows。
       if (typeof sql === 'string' && sql.includes('FROM messages WHERE session_id')) {
         return dbMock.exportMessageRows;
       }
@@ -143,7 +123,6 @@ vi.mock('../../localDb/client/current.js', () => ({
       }
       return [];
     },
-    // Meka 绑定以单条 UPDATE 落库(workspace_kind 与身份列必须同一个语句)。
     exec: async (sql: string, params: unknown[]) => {
       dbMock.execCalls.push({ sql, params });
       if (dbMock.execError) throw dbMock.execError;
@@ -207,15 +186,10 @@ vi.mock('../../modelCacheStore.js', () => ({
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() }),
 }));
-// cindy-media:blobStore 用真实实现(纯函数 + electron 已 mock);ingest/ledger
-// 记账依赖 DbClient,这里 mock 成调用记录器,测导入编排语义(指纹前置核对、
-// mismatch 跳过、journal 回滚)而非账本本体(账本有自己的单测)。
 vi.mock('../../cindy-media/ingest.js', () => ({
   ingestMedia: async (params: { buffer: Buffer; mimeType: string; refs: Array<Record<string, unknown>> }) => {
     if (cindyMediaMock.ingestError) throw cindyMediaMock.ingestError;
     cindyMediaMock.ingestCalls.push(params);
-    // 用真实 sha256 当指纹:导入路径会经 resolveHashRef 反推仓内路径,
-    // 假指纹会被形状校验拒掉、静默落回老路径,测不到新分支。
     const { createHash: ch } = await import('node:crypto');
     const hash = ch('sha256').update(params.buffer).digest('hex');
     const ext = params.mimeType === 'audio/mpeg' ? '.mp3' : '.png';
@@ -299,7 +273,6 @@ const commitShareImport = (
   });
 const { buildLooseUrl } = await import('../mediaUrlRewrite.pure.js');
 const { buildPlainFile, sealPayload } = await import('../xdtshareCrypto.js');
-// round-trip 用例要跑真实的导出编排,验证 manifest.meka 的写出与读回同形。
 const { exportSessionShare } = await import('../sessionShareExport.js');
 const { normalizeWorkingDirForStorage } = await import('../../../shared/workingDir.js');
 
@@ -308,7 +281,6 @@ const SID = 'aaaaaaaa-1111-2222-3333-444444444444';
 const PI_SID = 'pi-0123456789abcdef0123456789abcdef.jsonl';
 const IMAGE_URL = `xdt-image://${OLD_SESSION_ID}/img-1.png`;
 
-/** 老包媒体入总仓后消息里的新地址 = 字节指纹(与 ingest mock 同算法)。 */
 function blobUrlOf(bytes: Buffer, ext = '.png'): string {
   return `cindy-media://blobs/${createHash('sha256').update(bytes).digest('hex')}${ext}`;
 }
@@ -318,22 +290,15 @@ const FILE_URL = `xdt-file://local/?path=${encodeURIComponent('/old/machine/doc.
 
 interface BundleOverrides {
   manifest?: Record<string, unknown>;
-  /** 覆盖 session.json snapshot 字段(导出方会话配置不进导入行的语义测试)。 */
   session?: Record<string, unknown>;
   omitTranscript?: boolean;
   agentKind?: 'cc' | 'codex' | 'pi' | 'acp';
   providerId?: string | null;
-  /** 伪造 media-map 里 image entry 的 filename 字段(路径穿越攻击面测试)。 */
   imageFilenameOverride?: string;
-  /** 额外加一条不同 old host 的图片 URL(fork 祖先链多 host 测试)。 */
   extraImage?: string;
-  /** 加一条 cindy-media blob 条目(媒体总仓);urlHash 可指定 URL 里声称的指纹(不给则用字节真实指纹)。 */
   blob?: { bytes: Buffer; urlHash?: string };
-  /** 加一条媒体类 loose 条目(xdt-audio mp3,测试入仓重写)。 */
   looseAudio?: { bytes: Buffer };
-  /** v1 旧包没有逐消息 agentKind。 */
   omitMessageAgentKind?: boolean;
-  /** 协同包:附带一个 Worker(cc / codex / acp),manifest 升到 v2(内置)或 v3(含 acp)。 */
   orcaWorker?: {
     agentKind: 'cc' | 'codex' | 'acp';
     providerId?: string | null;
@@ -659,13 +624,10 @@ describe('sessionShareImport', () => {
     });
     expect(result.fidelity).toBe('full');
 
-    // 转录落在新 workdir 的转码目录
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
     const jsonl = path.join(projectsRoot, key, `${SID}.jsonl`);
     expect(fs.existsSync(jsonl)).toBe(true);
 
-    // DB tx:content 里老 xdt-image 图重写为总仓 blob 地址、loose 非
-    // 媒体 url 换 shared-media 新落盘路径
     expect(dbMock.txCalls).toHaveLength(1);
     const txArgs = dbMock.txCalls[0].args as {
       session: { id: string; source: string; sdkSessionId: string; workingDir: string };
@@ -683,7 +645,6 @@ describe('sessionShareImport', () => {
     expect(content0).not.toContain('%2Fold%2Fmachine%2Fdoc.pdf');
     expect(content0).toContain('2-doc.pdf');
 
-    // 图片入总仓(挂 import 引用),不再写 cc-agent/images;pdf 非媒体维持老路径
     const imgIngest = cindyMediaMock.ingestCalls.find((c) => Buffer.from(c.buffer).equals(IMG1_BYTES));
     expect(imgIngest?.refs).toEqual([{ refKind: 'import', refId: result.sessionId, originKind: 'user' }]);
     expect(fs.existsSync(path.join(tmpRoot, 'cc-agent', 'images', result.sessionId, 'img-1.png'))).toBe(false);
@@ -746,7 +707,6 @@ describe('sessionShareImport', () => {
     const restored = agentKind === 'cc'
       ? await fsp.readFile(path.join(projectsRoot, sanitizeClaudeProjectKey(newWorkdir), `${nativeId}.jsonl`), 'utf8')
       : await (async () => {
-          // A migration streams the rollout through writeRollout instead of a buffer.
           const call = codexMock.importCalls[0] as {
             rolloutBuffer: Buffer | null;
             writeRollout: (target: string) => Promise<void>;
@@ -766,7 +726,6 @@ describe('sessionShareImport', () => {
         : agentKind === 'codex'
           ? `transcripts/codex/rollout-x-${SID}.jsonl`
           : `transcripts/pi/${PI_SID}`;
-    /** The package without its transcript entry, plus the transcript as a separate file. */
     const external = async (agentKind: 'cc' | 'codex' | 'pi', content: string) => {
       const zip = await JSZip.loadAsync(await buildBundle({ agentKind }));
       zip.remove(transcriptPathOf(agentKind));
@@ -877,14 +836,12 @@ describe('sessionShareImport', () => {
     expect(call?.mimeType).toBe('audio/mpeg');
     expect(call?.refs).toEqual([{ refKind: 'import', refId: result.sessionId, originKind: 'user' }]);
 
-    // ?path= 重写为仓内绝对路径(blobStore 真实实现按 tmpRoot userData 反推)
     const hash = createHash('sha256').update(mp3).digest('hex');
     const expectedAbs = path.join(tmpRoot, 'cindy-media', 'blobs', hash.slice(0, 2), `${hash}.mp3`);
     const txArgs = dbMock.txCalls[0].args as { messages: Array<{ content: string }> };
     const content0 = txArgs.messages[0].content;
     expect(content0).toContain(buildLooseUrl('xdt-audio', expectedAbs));
     expect(content0).not.toContain('%2Fold%2Fmachine%2Fvoice.mp3');
-    // shared-media 老目录不再收媒体散件
     expect(fs.existsSync(path.join(sharedMediaRoot, result.sessionId, '5-voice.mp3'))).toBe(false);
   });
 
@@ -937,12 +894,10 @@ describe('sessionShareImport', () => {
       projectsRootOverride: projectsRoot,
       sharedMediaRootOverride: sharedMediaRoot,
     });
-    // bundle 里的 xdt-image 老图也会 ingest,按字节找 blob 条目那次调用
     const call = cindyMediaMock.ingestCalls.find((c) => Buffer.from(c.buffer).equals(bytes));
     expect(call).toBeDefined();
     expect(call!.mimeType).toBe('image/png');
     expect(call!.refs).toEqual([{ refKind: 'import', refId: result.sessionId, originKind: 'user' }]);
-    // 内容寻址地址跨机器稳定:content 里 blob URL 原样保留,不进 urlMap 重写
     const txArgs = dbMock.txCalls[0].args as { messages: Array<{ content: string }> };
     expect(txArgs.messages[0].content).toContain(`cindy-media://blobs/${hash}.png`);
     expect(cindyMediaMock.removeSessionRefsCalls).toHaveLength(0);
@@ -961,7 +916,6 @@ describe('sessionShareImport', () => {
       sharedMediaRootOverride: sharedMediaRoot,
     });
     expect(result.sessionId).toBeTruthy();
-    // 指纹不符的 evil 字节绝不入库(img-1 老图的 ingest 是正常行为)
     expect(
       cindyMediaMock.ingestCalls.some((c) => Buffer.from(c.buffer).equals(Buffer.from('evil-bytes'))),
     ).toBe(false);
@@ -1155,7 +1109,6 @@ describe('sessionShareImport', () => {
         overwrite: true,
       }),
     ).rejects.toMatchObject({ code: 'SHARE_IMPORT_FAILED' });
-    // tx mock 在失败时不记录调用；编排层没有提前 patch/清理旧 session。
     expect(dbMock.txCalls).toHaveLength(0);
     expect(closeSharedTaskForTask).not.toHaveBeenCalled();
   });
@@ -1193,7 +1146,6 @@ describe('sessionShareImport', () => {
       projectsRootOverride: projectsRoot,
       sharedMediaRootOverride: sharedMediaRoot,
     });
-    // 复用不降档,盘上副本未被包内容覆盖
     expect(result.fidelity).toBe('full');
     expect(await fsp.readFile(jsonl, 'utf-8')).toBe('old\n');
     expect(dbMock.txCalls).toHaveLength(1);
@@ -1217,7 +1169,6 @@ describe('sessionShareImport', () => {
         sharedMediaRootOverride: sharedMediaRoot,
       }),
     ).rejects.toMatchObject({ code: 'SHARE_IMPORT_FAILED' });
-    // journal 只登记真实写入的文件:复用的既有转录必须原样留存
     expect(await fsp.readFile(jsonl, 'utf-8')).toBe('old\n');
   });
 
@@ -1251,7 +1202,6 @@ describe('sessionShareImport', () => {
         sharedMediaRootOverride: sharedMediaRoot,
       }),
     ).rejects.toMatchObject({ code: 'SHARE_IMPORT_FAILED' });
-    // codex 写入被逆序回滚
     expect(codexMock.removeCalls).toHaveLength(1);
   });
 
@@ -1312,7 +1262,6 @@ describe('sessionShareImport', () => {
     await expect(
       commitShareImport({ draftId: inspect.draftId, workingDir: newWorkdir, projectsRootOverride: projectsRoot }),
     ).rejects.toMatchObject({ code: 'SHARE_FILE_INVALID' });
-    // 零写入:转码目录不应存在任何逃逸产物
     expect(fs.existsSync(path.join(projectsRoot, '..', 'evil.jsonl'))).toBe(false);
   });
 
@@ -1342,8 +1291,6 @@ describe('sessionShareImport', () => {
       projectsRootOverride: projectsRoot,
       sharedMediaRootOverride: sharedMediaRoot,
     });
-    // 图片入总仓(不落盘 cc-agent),包内伪造的 filename 全程不参与
-    // 任何路径拼接,无逃逸文件
     expect(cindyMediaMock.ingestCalls.some((c) => Buffer.from(c.buffer).equals(IMG1_BYTES))).toBe(true);
     expect(fs.existsSync(path.join(tmpRoot, 'cc-agent', 'images', result.sessionId, 'img-1.png'))).toBe(false);
     expect(fs.existsSync(path.join(tmpRoot, 'evil.png'))).toBe(false);
@@ -1363,7 +1310,6 @@ describe('sessionShareImport', () => {
     });
     const txArgs = dbMock.txCalls[0].args as { messages: Array<{ content: string }> };
     const content0 = txArgs.messages[0].content;
-    // 多 host 的祖先链图片统一入总仓,逐 URL 重写为各自字节的指纹地址
     expect(content0).toContain(blobUrlOf(IMG1_BYTES));
     expect(content0).toContain(blobUrlOf(IMG2_BYTES));
     expect(content0).not.toContain('xdt-image://');
@@ -1382,8 +1328,6 @@ describe('sessionShareImport', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
-  // ── 导入语义:会话配置用导入端草稿默认值,agent 跟随分享包 ──
-  // 分享包 snapshot 塞满"导出方专属"的会话配置,断言它们一律不进导入行。
   const exporterSessionConfig = {
     model: 'exporter-custom-model',
     effort: 'xhigh',
@@ -1417,7 +1361,6 @@ describe('sessionShareImport', () => {
     expect(session.providerId).toBe('custom-provider-1');
     expect(session.fastMode).toBe(false);
     expect(session.planModeEnabled).toBe(false);
-    // 历史事实仍照搬 snapshot
     expect(session.createdAt).toBe(1700000000000);
     expect(session.userSendAt).toBe(1700000000100);
   });
@@ -1529,8 +1472,6 @@ describe('sessionShareImport', () => {
     expect(fs.existsSync(path.join(piSessionsRoot, PI_SID))).toBe(false);
   });
 
-  // ── useWorktree:在 worktree 中创建(与 New Maker 草稿开 worktree 同语义) ──
-
   it('useWorktree: creates worktree, session workingDir/worktreePath point at it, transcripts keyed by it', async () => {
     const wtPath = path.join(tmpRoot, 'wt', 'imported-wt');
     await fsp.mkdir(wtPath, { recursive: true });
@@ -1564,10 +1505,8 @@ describe('sessionShareImport', () => {
     const session = (dbMock.txCalls[0].args as { session: Record<string, unknown> }).session;
     expect(session.workingDir).toBe(wtPath);
     expect(session.worktreePath).toBe(wtPath);
-    // 转录转码目录按最终 workingDir(worktree 路径)计算,resume 才能找到历史
     const key = wtPath.replace(/[^a-zA-Z0-9]/g, '-');
     expect(fs.existsSync(path.join(projectsRoot, key, `${SID}.jsonl`))).toBe(true);
-    // 成功路径不回滚
     expect(worktreeMock.removeCalls).toHaveLength(0);
   });
 
@@ -1638,7 +1577,6 @@ describe('sessionShareImport', () => {
       }),
     ).rejects.toMatchObject({ code: 'SHARE_WORKTREE_FAILED' });
     expect(dbMock.txCalls).toHaveLength(0);
-    // 创建未成功,不应触发移除
     expect(worktreeMock.removeCalls).toHaveLength(0);
   });
 
@@ -1734,10 +1672,8 @@ describe('sessionShareImport', () => {
     expect(result.orcaWorkers).toBe(1);
     expect(result.fidelity).toBe('full');
 
-    // lead cc 转录照常落位
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
     expect(fs.existsSync(path.join(projectsRoot, key, `${SID}.jsonl`))).toBe(true);
-    // Worker codex thread 独立落位(threadId 是 Worker 自己的)
     const codexCall = codexMock.importCalls.find(
       (c) => (c as { threadId: string }).threadId === WORKER_SID,
     ) as { newCwd: string; title: string } | undefined;
@@ -1752,15 +1688,12 @@ describe('sessionShareImport', () => {
     expect(txArgs.orca!.team.leadSessionId).toBe(txArgs.session.id);
     expect(txArgs.orca!.team.status).toBe('active');
     const worker = txArgs.orca!.workers[0];
-    // running 归一 idle;role/label/focused 照搬
     expect(worker.record.status).toBe('idle');
     expect(worker.record.role).toBe('developer');
     expect(worker.record.label).toBe('dev-1');
     expect(worker.record.focused).toBe(true);
     expect(worker.record.sessionId).toBe(worker.session.id);
     expect(worker.record.teamId).toBe(txArgs.orca!.team.id);
-    // Worker 行:orcaRole/permissionMode/agentKind/workdir;跨 vendor 不吃 lead 的
-    // draft 模型,落 codex 内置兜底
     expect(worker.session.orcaRole).toBe('worker');
     expect(worker.session.permissionMode).toBe('auto');
     expect(worker.session.agentKind).toBe('codex');
@@ -1768,7 +1701,6 @@ describe('sessionShareImport', () => {
     expect(worker.session.sdkSessionId).toBe(WORKER_SID);
     expect(worker.session.model).not.toBe('lead-model');
     expect(txArgs.session.model).toBe('lead-model');
-    // Worker 消息同样过媒体 URL 重写(共享同一张图,重写到同一 blob 地址)
     expect(worker.messages[0].content).toContain(blobUrlOf(IMG1_BYTES));
     expect(worker.messages[0].content).not.toContain('xdt-image://');
   });
@@ -1864,7 +1796,6 @@ describe('sessionShareImport', () => {
     ).rejects.toMatchObject({ code: 'SHARE_CONFLICT' });
     expect(dbMock.txCalls).toHaveLength(0);
 
-    // 覆盖导入:命中的旧 Worker 会话 id 随整包事务原子替换
     const result = await commitShareImport({
       draftId: inspect.draftId,
       workingDir: newWorkdir,
@@ -2000,13 +1931,8 @@ describe('sessionShareImport', () => {
     expect(txArgs.orca!.workers[0].record.status).toBe('done');
   });
 
-  // ── Meka 绑定:导出包只带身份,导入端在本机重新解析 ──
-
   const MEKA_SECTION = {
     projectId: 'saga2',
-    // 「角色必须存在」的样本用共享默认角色：它**没有**磁盘清单文件，但每个项目都有一条播种出来的
-    // `meka_roles` 行，而绑定校验只查该行（`mekaShareBinding.ts`），所以生产上必然存在。
-    // 继续用「通用开发」会让这条用例通过、生产失败——播种会把它的行删掉。
     roleId: 'saga2-default-role',
     legacyRole: null,
     target: { channel: 'preview' },
@@ -2018,13 +1944,6 @@ describe('sessionShareImport', () => {
     },
   };
 
-  /**
-   * 该项目的共享默认角色在 `meka_roles` 里的**真实行**，完全由包内注册表派生：
-   * `seedBuiltinMekaProjects` 写进 `meka_roles` 的就是
-   * `BUILTIN_MEKA_PROJECTS[].roles`。注册表里查不到 ⇒ 返回 null，夹具随之**不再提供该行**，
-   * 导入端会真的走成 `role-missing` 降级分支——这正是手写字面量夹具掩盖掉的行为
-   * （角色被删/改名后，假夹具还在供应生产里不存在的角色行）。
-   */
   function bundledDefaultRoleRow(projectId: string): {
     id: string;
     projectId: string;
@@ -2072,10 +1991,6 @@ describe('sessionShareImport', () => {
     return { inspect, result };
   }
 
-  // 本组所有 Meka 绑定用例的**角色行夹具**都从包内注册表派生（`bundledDefaultRoleRow`）。注册表
-  // 收敛后只剩 1 个项目、每个项目恰好 1 条生成出来的 `<projectId>-default-role`（内置的
-  // `combat-development` 等业务角色已移出随包）。这条守卫把该派生前提写死：一旦注册表被改空或
-  // 改名，失败会直接落在夹具来源上，而不是伪装成下游的 `role-missing` 降级用例变红/变绿。
   it('derives the role fixture from a registry that still ships saga2 and its generated default role', () => {
     expect(BUILTIN_MEKA_PROJECTS.map((project) => project.id)).toEqual(['saga2']);
     expect(
@@ -2101,14 +2016,11 @@ describe('sessionShareImport', () => {
     });
     expect(result.notes).toContain('mekaBindingRestored');
 
-    // 工作目录由本机项目(P4 根目录)解析,不再要求用户选目录。
     const expectedDir = normalizeWorkingDirForStorage(p4Root);
     const txArgs = dbMock.txCalls[0].args as {
       session: { workingDir: string; workspaceKind: string; extraDirs: string };
     };
     expect(txArgs.session.workingDir).toBe(expectedDir);
-    // 事务内的 INSERT 直接写普通 'project'：2026-11-20 起 workspace_kind 只是展示分类，
-    // 身份由绑定列承载；提交后的**单条 UPDATE** 成对写绑定，不写 kind。
     expect(txArgs.session.workspaceKind).toBe('project');
 
     expect(dbMock.execCalls).toHaveLength(1);
@@ -2120,7 +2032,6 @@ describe('sessionShareImport', () => {
       'saga2',
       'saga2-default-role',
       JSON.stringify({ channel: 'preview' }),
-      // extra_dirs 取本机项目的 additionalPaths(去重,顺序保持)
       JSON.stringify(['/ref/a', '/ref/b']),
       1,
       'jira',
@@ -2147,7 +2058,6 @@ describe('sessionShareImport', () => {
   });
 
   it('meka bundle whose role is missing locally degrades and reports the loss', async () => {
-    // 这条是既有的**兼容边界**：角色在导入端不存在 ⇒ 降级为普通任务 + 明确 note，不半绑定。
     registerMekaProject(path.join(tmpRoot, 'saga2-root'));
     mekaMock.roles.clear();
 
@@ -2164,7 +2074,6 @@ describe('sessionShareImport', () => {
 
   it('meka role that belongs to another project is treated as missing', async () => {
     registerMekaProject(path.join(tmpRoot, 'saga2-root'));
-    // id 仍从注册表派生（错配状态只能手写 projectId）；若角色被删/改名，这条夹具也不复存在。
     const defaultRole = bundledDefaultRoleRow('saga2')!;
     mekaMock.roles.set(defaultRole.id, {
       projectId: 'other-project',
@@ -2178,8 +2087,6 @@ describe('sessionShareImport', () => {
   });
 
   it('meka bundle without a resolvable P4 root degrades instead of blocking the import', async () => {
-    // 内置项目路径是 'saga2' 令牌:没有 P4 根目录就解析不出工作目录,但导入本身
-    // 不该失败(降级成普通任务 + 明确提示)。
     registerMekaProject(null);
     const second = await commitBundle({ meka: MEKA_SECTION }, newWorkdir);
     expect(second.inspect.preview.meka).toMatchObject({
@@ -2207,7 +2114,6 @@ describe('sessionShareImport', () => {
     });
     expect(result.notes).toContain('mekaRoleMissing');
 
-    // 完全没有 project/role id(0.0.11 之前的行)才是遗留口径。
     const legacy = await commitBundle(
       { meka: { projectId: null, roleId: null, legacyRole: 'planner', formal: null } },
       newWorkdir,
@@ -2252,10 +2158,6 @@ describe('sessionShareImport', () => {
     expect(txArgs.session.workingDir).toBe(newWorkdir);
   });
 
-  // ── 普通分享包（无 meka 段）× 本机路径隐式绑定 ──
-  // 规则 §2：会话工作区精确等于本机已注册 Meka 项目目录时绑定该项目默认角色。
-  // 普通分享包没有 Meka 段，但导入到该目录时必须在落库时补齐成对绑定，不能等首个 turn。
-
   it('binds an ordinary bundle when its working dir is a local Meka project', async () => {
     const resolver = vi.fn(async (input: WorkspaceBindingResolveInput) =>
       input.workingDir === newWorkdir
@@ -2265,20 +2167,17 @@ describe('sessionShareImport', () => {
     setWorkspaceBindingResolver(resolver);
     try {
       const { result } = await commitBundle({}, newWorkdir);
-      // 主进程在事务前按本地工作区解析；远端路径不参与（这里根本没有远端）。
       expect(resolver).toHaveBeenCalledWith(expect.objectContaining({
         workingDir: newWorkdir,
         projectDir: null,
         remoteHostId: null,
       }));
       expect(result.sessionId).toBeTruthy();
-      // 包本身没有 Meka 身份，不产生「恢复 / 丢失」note。
       expect(result.notes.filter((note) => note.startsWith('meka'))).toEqual([]);
       const txArgs = dbMock.txCalls[0].args as {
         session: { workspaceKind: string; workingDir: string };
       };
       expect(txArgs.session.workspaceKind).toBe('project');
-      // 落库后一条 UPDATE 成对写绑定 + 项目根（与 tx 里的普通 project kind 同一事务语义）。
       expect(dbMock.execCalls).toHaveLength(1);
       const [bindingCall] = dbMock.execCalls;
       expect(bindingCall.sql).toContain('meka_project_id = ?');
@@ -2297,7 +2196,6 @@ describe('sessionShareImport', () => {
   });
 
   it('keeps the import ordinary when local Meka resolution fails', async () => {
-    // 解析失败（项目注册表 / 设置暂时不可用）不能阻断导入；包没有承诺 Meka 身份，不提示。
     setWorkspaceBindingResolver(async () => {
       throw new Error('project registry unavailable');
     });
@@ -2320,7 +2218,6 @@ describe('sessionShareImport', () => {
     dbMock.execError = new Error('db down');
     try {
       const { result } = await commitBundle({}, newWorkdir);
-      // 事务已提交（历史可恢复），绑定写入失败只降级为普通任务，不反转导入、不提示。
       expect(result.sessionId).toBeTruthy();
       expect(dbMock.execCalls).toHaveLength(1);
       expect(result.notes.filter((note) => note.startsWith('meka'))).toEqual([]);
@@ -2330,7 +2227,6 @@ describe('sessionShareImport', () => {
   });
 
   it('does not add an implicit binding during a device handoff', async () => {
-    // 交接身份由交接方决定（Meka 会话在迁移入口已被拒绝）；导入端不悄悄补新身份。
     setWorkspaceBindingResolver(async () => ({
       projectId: 'saga2',
       roleId: 'saga2-default-role',
@@ -2362,7 +2258,6 @@ describe('sessionShareImport', () => {
     registerMekaProject(p4Root);
     const exportWorkdir = path.join(tmpRoot, 'their-meka-proj');
     await fsp.mkdir(exportWorkdir, { recursive: true });
-    // 导出端:一条 Meka 会话 + 一条消息(无媒体,聚焦绑定身份的往返)。
     dbMock.exportSessionRow = {
       id: 'exported-meka-session',
       title: 'Meka 任务',
@@ -2462,8 +2357,6 @@ describe('sessionShareImport', () => {
       session: { id: string };
       orca?: { workers: Array<{ session: { workspaceKind: string } }> };
     };
-    // 绑定只落在 lead 那一行(meka 段只描述 lead);Worker 保持粗粒度 kind,
-    // 不会被写成缺角色的半绑定 Meka 会话。
     expect(dbMock.execCalls).toHaveLength(1);
     expect(dbMock.execCalls[0].params.at(-1)).toBe(txArgs.session.id);
     expect(txArgs.orca!.workers[0].session.workspaceKind).toBe('project');
@@ -2507,13 +2400,7 @@ describe('sessionShareImport', () => {
     expect(dbMock.txCalls).toHaveLength(0);
   });
 
-  // ── 交叉点:meka 绑定 × 设备交接(runtimeScope.migration) ──
-  // 这条组合是本轮同步新造出来的:meka 绑定的工作目录取**本机项目解析结果**,而交接
-  // 提供 newId 与它自己的 workingDir。两条路径必须各取所长,且非 Meka 包不受影响。
-
   it('meka bundle under a device handoff keeps the local project dir and the ordinary kind', async () => {
-    // 正例:交接的会话 id 必须留下,但工作目录必须是本机项目目录 —— `mekaResolvePlan`
-    // 从 workingDir 推导项目参考路径与只读范围,把绑定会话指到交接目录会让注入静默降级。
     const p4Root = path.join(tmpRoot, 'saga2-handoff-root');
     registerMekaProject(p4Root);
     const handoffDir = path.join(tmpRoot, 'handoff-proj');
@@ -2528,8 +2415,6 @@ describe('sessionShareImport', () => {
     const result = await commitShareImport(
       {
         draftId: inspect.draftId,
-        // 交接方与用户在两条线索上都指向 handoffDir:一旦 mekaBound 优先级失效,
-        // 下面看到的就会是 handoffDir 而不是项目目录。
         workingDir: handoffDir,
         projectsRootOverride: projectsRoot,
         sharedMediaRootOverride: sharedMediaRoot,
@@ -2546,20 +2431,16 @@ describe('sessionShareImport', () => {
     expect(args.session.id).toBe(migrationId);
     expect(args.session.workingDir).toBe(normalizeWorkingDirForStorage(p4Root));
     expect(args.session.workingDir).not.toBe(handoffDir);
-    // 事务里的 INSERT 就是最终普通种类 'project';绑定由提交后的单条 UPDATE 成对落地，
-    // 不再写 workspace_kind（新口径不产生第三态，旧行读取侧仍兼容）。
     expect(args.session.workspaceKind).toBe('project');
     expect(dbMock.execCalls).toHaveLength(1);
     expect(dbMock.execCalls[0].sql).not.toContain('workspace_kind');
     expect(dbMock.execCalls[0].sql).toContain('meka_project_id = ?');
     expect(dbMock.execCalls[0].sql).toContain('meka_role_id = ?');
     expect(dbMock.execCalls[0].params.slice(0, 2)).toEqual(['saga2', 'saga2-default-role']);
-    // 绑定 UPDATE 打在**交接给的那个 session id** 上,而不是另外新生成的 id。
     expect(dbMock.execCalls[0].params.at(-1)).toBe(migrationId);
   });
 
   it('a plain bundle under a device handoff still lands on the handoff working dir', async () => {
-    // 反例:没有 meka 段的包不吃上述优先级,普通迁移行为与上游一致。
     registerMekaProject(path.join(tmpRoot, 'saga2-handoff-root'));
     const handoffDir = path.join(tmpRoot, 'handoff-plain-proj');
     await fsp.mkdir(handoffDir, { recursive: true });
@@ -2580,7 +2461,6 @@ describe('sessionShareImport', () => {
 
     expect(result.fidelity).toBe('full');
     expect(result.sessionId).toBe(migrationId);
-    // 非 Meka 包连 DB 都不碰:`resolveShareMekaBinding` 的延迟 getDbClient 不触发。
     expect(result.notes.filter((note) => note.startsWith('meka'))).toEqual([]);
     expect(dbMock.execCalls).toHaveLength(0);
     const args = dbMock.txCalls.find((call) => call.name === 'session.importShare')!.args as {
@@ -2612,7 +2492,6 @@ describe('sessionShareImport', () => {
       fidelity: 'db-only',
     });
 
-    // Built-in draftPrefs must NOT overwrite ACP providerId/model/effort/fastMode.
     const result = await commitShareImport({
       draftId: inspect.draftId,
       workingDir: newWorkdir,
@@ -2738,7 +2617,6 @@ describe('sessionShareImport', () => {
     );
     const acpInspect = await inspectShareFile(acpFile);
     if (acpInspect.encrypted) return;
-    // Target missing required ACP plugin must fail with MIGRATION_TARGET_MODEL_UNAVAILABLE.
     await expect(
       commitShareImport(
         {
@@ -2756,7 +2634,6 @@ describe('sessionShareImport', () => {
       ),
     ).rejects.toMatchObject({ message: 'MIGRATION_TARGET_MODEL_UNAVAILABLE' });
 
-    // Target with the canonical plugin succeeds and strips machine-local ~suffix.
     const acpInspect2 = await inspectShareFile(acpFile);
     if (acpInspect2.encrypted) return;
     const acpRes = await commitShareImport(
@@ -2778,7 +2655,6 @@ describe('sessionShareImport', () => {
       'acp-plugin:demo:lead',
     );
 
-    // Orca team with ACP worker whose plugin is missing on target must be rejected before commit.
     const missingWorkerPluginFile = await writeBundleFile(
       await buildBundle({
         agentKind: 'cc',

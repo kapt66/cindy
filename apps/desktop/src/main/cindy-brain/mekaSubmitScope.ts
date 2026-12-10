@@ -10,11 +10,6 @@ function mekaScopeObject(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-/**
- * @param html 旧 HTML 卡路径：动作 id 必须出现在净化后的 HTML 里。
- * @param allowedActions 声明式流程卡路径：动作 id 由宿主从 `ui.actions` 校验，不再要求
- *   出现在 HTML（新卡面把操作交给宿主原生 footer 渲染）。
- */
 export function parseMekaSubmitScope(
   value: unknown,
   html: string,

@@ -43,7 +43,6 @@ vi.mock('node:fs', () => ({ readFileSync: mocks.forbidden, mkdirSync: mocks.forb
 
 import { inspectCoreSettingsForSnapshot } from '../readers/coreRuntime.js';
 
-// Recorded before any test resets the mocks: importing the adapter must not read anything.
 const callsDuringImport = [mocks.getContext, mocks.forbidden, ...Object.values(mocks.stores)]
   .map((spy) => spy.mock.calls.length);
 
@@ -77,7 +76,6 @@ describe('core production reader adapter', () => {
       expect(inspect, name).toHaveBeenCalledTimes(applicable ? 1 : 0);
     }
     expect(result.fields['collaboration.workerSoftLimit']).toEqual({ status: 'unreadable' });
-    // The app has no vision bridge; its frozen collection reads unsupported without a store.
     expect(result.collections?.visionBridgeTargets).toEqual({ status: 'unsupported' });
     expect(result.fields['voice.refinerChain']).toBe(result.fields['auxiliaryModel.models']);
     const context = mocks.context!;
@@ -86,7 +84,6 @@ describe('core production reader adapter', () => {
     }
     expect(result.fields['iosSimulator.autoOpenEmbeddedPanel']).toEqual({ status: 'unsupported' });
     expect(result.fields['contacts.enabled']).toEqual({ status: 'unsupported' });
-    // WL-26: no client log upload; the frozen v2 leaf reads unsupported without any store.
     expect(result.fields['logUpload.crashAutoUploadEnabled']).toEqual({ status: 'unsupported' });
     expect(mocks.stores.chatEmbedding).toHaveBeenCalledWith({
       ownerRoot: context.ownerRoot, userDataPath: context.userDataPath,

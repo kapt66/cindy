@@ -34,7 +34,6 @@ function compareIdentifier(a, b) {
   return a === b ? 0 : a < b ? -1 : 1;
 }
 
-/** Strict SemVer precedence; build metadata intentionally does not affect ordering. */
 export function compareReleaseVersions(a, b) {
   const left = parseVersion(a);
   const right = parseVersion(b);
@@ -71,10 +70,6 @@ function requireObject(value, label) {
   return value;
 }
 
-/**
- * Validates the package-stage handoff and re-hashes every artifact before any
- * remote write. Publishing never trusts stale build-info metadata by itself.
- */
 export function validateBuildInfo(buildInfoPath) {
   const absolutePath = path.resolve(buildInfoPath);
   const raw = JSON.parse(fs.readFileSync(absolutePath, 'utf8'));
@@ -193,25 +188,11 @@ export function buildCanaryManifest(baseManifest, release, options = {}) {
     manifest.claudeCode = structuredClone(options.runtimeAssets.claudeCode);
     manifest.codex = structuredClone(options.runtimeAssets.codex);
     manifest.ripgrep = structuredClone(options.runtimeAssets.ripgrep);
-    // 桌面端 ≥0.0.21 启动时读的是目录分发的 codexPackage（agent-binaries 的
-    // CONFIG.codex）；单文件 codex 保留给 MCPRouter linux runtime manifest 与
-    // ≤0.0.20 客户端。缺 codexPackage 会让客户端卡在「环境初始化失败」，见
-    // docs/dev-rules/agent-runtime-release.md。
-    //
-    // 与其它三段一样**无条件覆盖**：本函数从 baseManifest（上一版 canary）clone 而来，
-    // 若只在“本轮有值”时才写入，调用方漏传就会让上一版的陈旧 codexPackage 顶包，而
-    // assertRuntimeManifestAssets 依然会通过——守卫便无法证明本轮的该段真的发布过。
     if (options.runtimeAssets.codexPackage) {
       manifest.codexPackage = structuredClone(options.runtimeAssets.codexPackage);
     } else {
       delete manifest.codexPackage;
     }
-    // pi 同属目录分发（`agent-binaries` 的 `CONFIG.pi`：manifestField 'pi' + tar-gz-dir +
-    // optionalAsset）。它虽然可选、不阻塞启动，但**缺段就等于 Pi agent 整个不可用**：
-    // 客户端只从这一段拿 runtime（安装包不内置 resources/pi），缺了就 `asset_missing` →
-    // `pi agent disabled` → 只在 pi 路由上默认开启的模型（例如 XD 网关的
-    // deepseek-v4.1-flash）在 packaged 包里全部消失。同样无条件覆盖：只在“本轮有值”
-    // 时写入会让上一版的陈旧段顶包，而齐备断言仍然通过。
     if (options.runtimeAssets.pi) {
       manifest.pi = structuredClone(options.runtimeAssets.pi);
     } else {
@@ -221,13 +202,6 @@ export function buildCanaryManifest(baseManifest, release, options = {}) {
   return manifest;
 }
 
-/**
- * Build the public endpoint manifest for a Cindy Meka release.
- *
- * The packaged app already has the endpoint-manifest root baked in. Keeping
- * cdnBaseUrl empty makes the update service reuse that same root instead of
- * inheriting the upstream Cindy update channel from config/endpoint.json.
- */
 export function buildPublishedEndpointManifest(sourceText) {
   let source;
   try {
@@ -307,15 +281,10 @@ async function inspectRemoteObject(storage, relativeKey) {
     try {
       fs.unlinkSync(tempPath);
     } catch {
-      /* best effort */
     }
   }
 }
 
-/**
- * Versioned release objects are immutable. An idempotent re-run may reuse the
- * exact bytes; the same path with different bytes is always rejected.
- */
 export async function putImmutableArtifact(storage, relativeKey, entry) {
   const remote = await inspectRemoteObject(storage, relativeKey);
   if (remote) {

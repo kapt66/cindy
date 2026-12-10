@@ -9,8 +9,6 @@ export function isMekaPsbSupplyKeyUrl(target: URL): boolean {
     return decodeURIComponent(target.pathname).replace(/\/{2,}/g, '/').replace(/\/$/, '').toLowerCase()
       === MEKA_PSB_SUPPLY_KEY_PATH;
   } catch {
-    // 畸形百分号编码解不出来就没法证明目标不是领钥端点：按「可能是领钥端点」拦截
-    // (fail-closed)。放行等于让插件用畸形编码把请求送到 PSB 而未经过端点隔离。
     return true;
   }
 }

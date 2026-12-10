@@ -3,9 +3,6 @@ import { buildMekaSubmitPrefill } from '../mekaSubmitPrefill.js';
 import type { MekaSubmitWorkspaceFacts } from '../mekaSubmitAdapters.js';
 import type { MekaPsbSubmission } from '../../meka-psb/mekaPsbSubmitClient.js';
 
-// Unit. The native submission contract requires one-screen readiness from
-// verified facts only. Adapter tests stop before decisions about reviewers and
-// review identity. Minimal counterexamples are fabricated paths and a fourth reviewer.
 const mekaCapabilities = { jira: 'configured', p4: 'configured', gitlab: 'configured', syncEnabled: true } as const;
 const mekaPeople = ['one', 'two', 'three', 'four'].map(name => ({ name, email: name + '@test.invalid', disciplines: ['program'] }));
 const mekaP4 = {

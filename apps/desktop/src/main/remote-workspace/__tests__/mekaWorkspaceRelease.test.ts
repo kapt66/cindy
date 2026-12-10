@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：真实 `registerPsbRemoteIpc` / `createPsbApi` 经本机 HTTP 测试端点，
- *   检查哪些确认到达服务端，以及渲染端能读到的状态与业务失败。
- * - Bug／规则依据：原 DELETE 无法确认收尾；§4.2 要求同一身份、锁和释放轮次，且 202 不等于完成。
- * - 现有覆盖缺口：这些入口此前没有占用生命周期读口、确认写口，也没有 HTTP 回执对应性验证。
- * - 最小失败输入：异工作区轮次、过期的锁时刻、缺路由 404、409 业务拒绝、断开 POST 应答。
- * - tier：unit（本机临时端口、Electron 替身，不访问现有部署、没有真实等待）。
- * - 实测耗时：7 条用例 436ms；与接线 guard 同跑总计 2.12s。
- */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';

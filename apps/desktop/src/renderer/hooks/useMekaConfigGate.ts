@@ -15,10 +15,6 @@ export function isMekaP4ConfigComplete(
   return !!settings.p4RootPath?.trim() && settings.subfolders.length > 0;
 }
 
-/**
- * Preserve the original Meka send-time guard: SAGA2 sessions require a P4
- * root with at least one recognized project child directory.
- */
 export function useMekaConfigGate(): { checkAndConfirm: () => Promise<GateResult> } {
   const navigate = useNavigate();
   const { confirm } = useConfirmDialog();
@@ -31,8 +27,6 @@ export function useMekaConfigGate(): { checkAndConfirm: () => Promise<GateResult
         return { proceed: true };
       }
     } catch {
-      // Keep the original fail-open behavior. Main still validates the project
-      // path when creating the session and will return a structured error.
       return { proceed: true };
     }
 

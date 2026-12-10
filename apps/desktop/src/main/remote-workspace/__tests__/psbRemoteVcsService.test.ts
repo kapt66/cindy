@@ -1,22 +1,3 @@
-/**
- * CINDY-RW-10 main 服务层单测：advisory / 旧版 409 兼容 / 处置动作执行。
- *
- * 测试价值
- * - 生产入口与可观察结果：`createPsbRemoteService` 的 `occupyWorkspace` /
- *   `releaseWorkspace` / `readWorkspaceVcsNotice` / `runWorkspaceVcsAction` 是渲染层唯一能
- *   观察到的服务面。用户可观察结果：占用成功后是否出现「检出脏」提示（advisory 广播）、
- *   旧版 409 是否仍被当作错误处理、点「一键清理」是否真的按服务端给的 method/path/body
- *   发出请求并返回 202 operationId。
- * - Bug／规则依据：2026-11-26 20:4x 再更正（PSB 0.1.180）：占用/释放恒成功 + advisory；
- *   旧 409 是兼容路径不能删；`clean-workspace` 202 异步、不猜轮询端点。
- * - 现有覆盖缺口：此前的服务单测只覆盖占用闸门与串流，没有任何运行期断言证明
- *   `data.vcs` 真被解析、广播、缓存，也没有断言渲染层只传 kind 时 main 用的是服务端 path。
- * - 最小失败输入：占用 200 带 advisory（应广播）；释放 200 无 vcs（应清掉）；占用 409 带
- *   `details.vcs`（应广播错误形态）；`runWorkspaceVcsAction(clean-workspace)` 缺 confirm
- *   （应 INVALID_PARAMS 且不发请求）。
- * - tier：unit（进程内假 fetch / 假 token / 假 emitter，无网络与 Electron）。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AuthState } from '../../authManager';
@@ -167,7 +148,6 @@ describe('占用 / 释放的 advisory（0.1.180 主路径）', () => {
 
   it('显式允许的占用（ensureWorkspaceLocked + allowAutoOccupy）同样把 advisory 广播出去（operation=ensure）', async () => {
     const harness = createHarness([
-      // ensure 先读工作区列表：空闲 → 用户已确认的那条路径才自动占用并返回 advisory。
       () => jsonResponse(200, { data: { workspaces: [workspaceRow({ occupancy: { occupied: false, byMe: false, personId: null, personName: '', occupiedAt: null } })] } }),
       () => jsonResponse(200, { data: { workspace: workspaceRow(), vcs: ADVISORY_VCS } }),
     ]);
@@ -189,7 +169,6 @@ describe('占用 / 释放的 advisory（0.1.180 主路径）', () => {
       code: 'WORKSPACE_NOT_OCCUPIED',
       messageKey: 'remoteWorkspace.error.occupyRequired',
     });
-    // 用户没确认 = 不得发 `POST …/occupy`；只有那一次列表读取。
     expect(harness.calls).toHaveLength(1);
     expect(harness.calls.filter((call) => call.method === 'POST')).toHaveLength(0);
   });
@@ -214,7 +193,6 @@ describe('旧版 409（兼容路径）', () => {
     expect((error as PsbClientError).failure).toMatchObject({
       code: 'WORKSPACE_VCS_DIRTY',
       messageKey: 'remoteWorkspace.vcs.dirty',
-      // PSB 的 error.message 为空 → 用 details.vcs.messageZh 兜底（十字段可读）。
       message: '检测到未提交修改（2 个检出）',
     });
     expect(harness.emitted[0]).toMatchObject({
@@ -294,10 +272,8 @@ describe('runWorkspaceVcsAction：只传 kind，路径由服务端 notice 决定
     expect(result).toMatchObject({ kind: 'continue', accepted: false, operationId: null });
     expect(harness.calls).toHaveLength(callsBefore);
     expect(harness.service.readWorkspaceVcsNotice('ws-1')).toBeNull();
-    // 广播 notice:null：别的窗口 / 兜底 hydrate 不会把已忽略的提示复现。
     expect(harness.cleared).toHaveLength(1);
 
-    // 幂等：再点一次没有缓存时也不抛、不发请求、不重复广播。
     await expect(
       harness.service.runWorkspaceVcsAction({ workspaceId: 'ws-1', kind: 'continue' }),
     ).resolves.toMatchObject({ kind: 'continue' });

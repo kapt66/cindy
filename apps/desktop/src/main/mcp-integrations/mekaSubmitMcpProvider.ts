@@ -88,7 +88,6 @@ async function mekaAuthorizedSession(context: McpProviderContext, owner: NonNull
     if (owner.isCurrent() && parsePsbRemoteHostId(row?.remoteHostId)
       && (!remoteHostId || remoteHostId === row?.remoteHostId)) return sessionId;
   } catch {
-    // The original account DB can become unavailable while a request is pending.
   }
 }
 
@@ -138,7 +137,6 @@ function mekaFailureSummary(failure: MekaHostSubmitFailure | null | undefined) {
 
 function mekaSnapshot(result: MekaSubmitStatusResult) {
   if (!result.ok) {
-    // Provider responses and transport errors can include paths or credentials.
     return mekaSubmitError(result.failure.code, 'The host could not complete this draft operation. Check the native submission card.');
   }
   const run = result.run;
@@ -193,8 +191,6 @@ export function createMekaSubmitMcpProvider(
       });
       server.server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
         const activeContext = context.getSessionContext?.();
-        // The process bridge can supply a startup context for discovery. Only
-        // its live request context may authorize a call.
         const sessionContext = activeContext ?? (context.agentKind === 'claude-code' || !context.getSessionContext ? context : undefined);
         const owner = requestOwner();
         const sessionId = owner && sessionContext && await mekaAuthorizedSession(sessionContext, owner);
@@ -215,8 +211,6 @@ export function createMekaSubmitMcpProvider(
           }).catch(() => mekaSubmitError('unavailable', 'Meka Submit could not finish this draft operation. Check the native submission card.'));
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
-            // The engine owns the in-flight operation. A slow prefill or
-            // suggestion refresh can still finish after this acknowledgement.
             return await Promise.race([work, new Promise<ReturnType<typeof mekaSubmitResult>>(resolve => {
               timer = setTimeout(() => resolve(owner.isCurrent() ? mekaSubmitResult({
                 ok: true, pending: true, nextStep: 'check_status_if_needed',

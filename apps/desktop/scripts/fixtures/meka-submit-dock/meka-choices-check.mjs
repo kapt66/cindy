@@ -1,13 +1,5 @@
 import assert from 'node:assert/strict';
 
-/**
- * 原生候选（choices）与 prompt 输入槽的浏览器检查。
- *
- * 组件是真实的 MekaSubmitFlowCard / MekaSubmitChoicesBody；插件载荷由 fixture 伪造，
- * 不覆盖 main 的载荷校验、动作门禁与真实插件 dispatch。用于验证用户人工测试反馈的
- * 第一屏问题：Agent 解读留在正文里、候选不再塞进 footer、输入按需出现在固定槽位。
- */
-
 function mekaFits(bounds, box) {
   return Boolean(box) && box.width > 0 && box.height > 0 &&
     box.x >= bounds.x - 1 && box.y >= bounds.y - 1 &&
@@ -96,7 +88,6 @@ async function mekaCheckTicketChoices(page, ui) {
   }
   assert.deepEqual(layout.buttons.map(button => button.text), ['暂不提交', '确定']);
 
-  // 正文滚动不能推动卡头/卡脚。
   const card = page.locator('[data-meka-flow-state="user"]').first();
   const footerBox = await mekaUsable(card.locator('[data-meka-flow-footer]'), viewport, 'footer');
   await card.locator('[data-meka-flow-body]').evaluate(body => { body.scrollTop = body.scrollHeight; });
@@ -104,7 +95,6 @@ async function mekaCheckTicketChoices(page, ui) {
     'scrolling the candidates must not move the footer');
   await card.locator('[data-meka-flow-body]').evaluate(body => { body.scrollTop = 0; });
 
-  // single 也先选中、再点 footer 固定位的「确定」；点行不派发。
   const confirm = card.getByRole('button', { name: '确定', exact: true });
   assert.equal(await confirm.isDisabled(), true, 'confirm must be disabled before a ticket row is selected');
   const ticketRow = page.getByRole('button', { name: /MEKA-1421 登录页偶发白屏/ });

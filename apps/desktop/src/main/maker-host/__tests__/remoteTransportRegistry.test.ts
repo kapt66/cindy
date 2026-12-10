@@ -78,11 +78,6 @@ describe('remote transport registry', () => {
   });
 });
 
-/**
- * `psb:` 的 Codex app-server 连接按**隧道身份**复用（Maker 会话可以在同一 PSB 会话上重建
- * runtime），所以它有自己的作用域。两档登记都在同一张诊断表里，会话结束 / 应用退出都走
- * 同一个释放入口 —— 少了任何一档，PSB 侧会一直把这条隧道算成「活动」，牵住 stop / commit。
- */
 describe('remote transport registry (host scope)', () => {
   it('registers and releases a host-scoped transport exactly once', async () => {
     const dispose = vi.fn(async () => undefined);
@@ -96,9 +91,6 @@ describe('remote transport registry (host scope)', () => {
     expect(hasRemoteHostTransport('psb:s1')).toBe(false);
   });
 
-  // F1/B1, unit: registering a replacement calls the old disposer, which can synchronously
-  // report close. The old replacement test never re-entered the registry from that disposer.
-  // Only a vacant host entry lets the PSB transport's terminal callback release the control channel.
   it('preserves the replacement and its control channel when old disposal reports close', async () => {
     const hostId = 'psb:s1';
     const releaseControl = vi.fn();
@@ -144,7 +136,6 @@ describe('remote transport registry (host scope)', () => {
     expect(listRemoteHostTransports()).toEqual([]);
   });
 
-  // R1 P1, unit: a synchronous disposer can register another generation during a bulk close.
   it('releases only the entries present at the start of a bulk close', async () => {
     const hostId = 'psb:s1';
     const oldHostDispose = vi.fn(async () => undefined);
@@ -165,7 +156,6 @@ describe('remote transport registry (host scope)', () => {
     expect(replacementDispose).not.toHaveBeenCalled();
   });
 
-  // R1 P1, unit: a pending session disposer must not leave the host lookup until after its await.
   it('keeps a replacement registered while an older lifecycle close awaits disposal', async () => {
     const lifecycle = createMekaRemoteTransportLifecycle();
     const sessionId = 'session-1';
@@ -190,7 +180,6 @@ describe('remote transport registry (host scope)', () => {
     await closing;
     lifecycle.forget(sessionId, hostId, oldOptions);
 
-    // A duplicate late notification from the old runtime also has no ownership.
     await lifecycle.release(sessionId, hostId, oldOptions, 'late-close');
     expect(oldHostDispose).toHaveBeenCalledOnce();
     expect(replacement.isCurrent()).toBe(true);
@@ -215,14 +204,12 @@ describe('remote transport registry (host scope)', () => {
     registerRemoteHostTransport(hostId, hostDispose);
     expect(lifecycle.hasActiveHostLifecycle(hostId)).toBe(true);
 
-    // Closing the second-started session first must keep the shared transport alive for codex-a.
     await lifecycle.release('codex-b', hostId, secondOpts, 'session-close');
     lifecycle.forget('codex-b', hostId, secondOpts);
     expect(hostDispose).not.toHaveBeenCalled();
     expect(hasRemoteHostTransport(hostId)).toBe(true);
     expect(lifecycle.hasActiveHostLifecycle(hostId)).toBe(true);
 
-    // Closing the remaining session releases the shared transport.
     await lifecycle.release('codex-a', hostId, firstOpts, 'session-close');
     lifecycle.forget('codex-a', hostId, firstOpts);
     expect(hostDispose).toHaveBeenCalledOnce();
@@ -238,7 +225,6 @@ describe('remote transport registry (host scope)', () => {
     registerRemoteTransport('session-codex', hostId, sessionDispose);
     registerRemoteHostTransport(hostId, hostDispose);
 
-    // An active Claude session on the same MCPR instance does not use the Codex host transport.
     const result = await releaseMcprSessionTransportsIfUnused({
       sessionId: 'session-codex',
       remoteHostId: hostId,
@@ -264,7 +250,6 @@ describe('remote transport registry (host scope)', () => {
     registerRemoteTransport('session-1', hostId, sessionDispose);
     registerRemoteHostTransport(hostId, hostDispose);
 
-    // Another active Codex session in DB blocks host release.
     const keptByDb = await releaseMcprSessionTransportsIfUnused({
       sessionId: 'session-1',
       remoteHostId: hostId,
@@ -280,7 +265,6 @@ describe('remote transport registry (host scope)', () => {
     expect(hostDispose).not.toHaveBeenCalled();
     expect(releaseControl).not.toHaveBeenCalled();
 
-    // A live Codex lifecycle appearing while the DB query is in flight also blocks host release.
     let live = false;
     const keptByRace = await releaseMcprSessionTransportsIfUnused({
       sessionId: 'session-2',
@@ -297,7 +281,6 @@ describe('remote transport registry (host scope)', () => {
     expect(hostDispose).not.toHaveBeenCalled();
     expect(releaseControl).not.toHaveBeenCalled();
 
-    // Non-mcpr targets are ignored cleanly.
     const ignored = await releaseMcprSessionTransportsIfUnused({
       sessionId: 'psb-session',
       remoteHostId: 'psb:s1',

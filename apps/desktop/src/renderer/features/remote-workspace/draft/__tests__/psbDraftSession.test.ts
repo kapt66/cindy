@@ -1,25 +1,3 @@
-/**
- * psbDraftSession 单测 —— 「首条消息懒建 PSB 会话」的去重/孤儿与「放弃草稿归还远端资源」的顺序/记账。
- *
- * 测试价值
- * - 生产入口与可观察结果：`createPsbSessionGate()` / `releasePsbDraftTarget()` 是草稿页与
- *   离开草稿路径的唯一实现（`NewMakerDraftRoute` 调它们）。可观察结果是「调了几次
- *   `bridge.createSession`、用的哪个 clientRequestId」与「stop/release 的调用顺序、失败是否入账」
- *   ——都是 PSB 侧或用户能看到的真实副作用。
- * - Bug／规则依据：`docs/dev-rules/psb-remote-session-transport.md` §2（同一草稿只能建一条
- *   PSB 会话；重试复用 `clientRequestId`）与 §3（放弃草稿先停会话再释放协作锁，否则锁在我
- *   名下且没有 TTL）；产品 §2.5（释放失败不能静默）。
- * - 2026-11-26 独立审查修复的缺口：
- *   (a) gate 判过之后、回调拒绝采纳时，旧实现已清去重键且静默 return → 远端留下没人引用的
- *       PSB 会话，重试还会再建第二条；现在未采纳会 stopSession 且**保留**去重键；
- *   (b) `reset()` 之后旧请求的 `finally` 会清掉新请求的在途句柄 → 并发 ensure 再建一条；
- *   (c) stop 超时/失败后仍 release 的失败只 `log.warn`，用户不知道锁还留着；现在记账。
- * - 最小失败输入：`onSessionCreated` 返回 false（目标在回调这一帧被换掉）；`createSession`
- *   未落地时 `reset()` 并发起第二次 `ensure`；release 被 PSB 拒绝。
- * - tier：unit（假 bridge，无网络/Electron/真实定时器）。
- * - 实测耗时：单独运行 < 1s。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { NewMakerDraftPsbTarget } from '@/state/newMakerDraft';
@@ -109,7 +87,7 @@ describe('createPsbSessionGate', () => {
     firstPending.reject(new Error('stale request failed'));
     await expect(stale).resolves.toMatchObject({ ok: false });
 
-    expect(createSession).toHaveBeenCalledTimes(2); // 旧 1 次 + 新 1 次（并发共享）
+    expect(createSession).toHaveBeenCalledTimes(2);
     secondPending.resolve({ session: { id: 'psb-2' } as never });
     const [f, c] = await Promise.all([fresh, concurrent]);
     expect(f.ok).toBe(true);
@@ -130,7 +108,6 @@ describe('createPsbSessionGate', () => {
     expect(rejected).toEqual({ ok: false, reason: 'stale' });
     await vi.waitFor(() => expect(stopSession).toHaveBeenCalledWith({ sessionId: 'psb-1' }));
 
-    // 后一次发送（目标仍没变、用户重试）：去重键还在，PSB 会拿回同一条会话。
     const adopted = await gate.ensure(ensureInput({ bridge }));
     expect(adopted.ok).toBe(true);
     expect(createSession).toHaveBeenCalledTimes(2);
@@ -171,9 +148,6 @@ describe('createPsbSessionGate', () => {
     expect(createSession).not.toHaveBeenCalled();
   });
 
-  // 2026-11-27 用户复测：懒建会话同样受「占用必须由用户确认」约束。main 的 createSession
-  // 占用闸门在空闲时不替用户占用，返回 `PSB_WORKSPACE_NOT_OCCUPIED`；渲染层确认并显式占用
-  // 成功后才重试同一次建会话（同一 clientRequestId），取消则不建、不占用。
   it('占用待确认：用户确认后重试同一次建会话（同一去重键）；取消则不建、不静默占用', async () => {
     const { registerPsbOccupyWorkspaceConfirmationResolver } = await import(
       '../../occupyRequired'
@@ -183,7 +157,6 @@ describe('createPsbSessionGate', () => {
         "Error invoking remote method 'maker:remote-workspace:create-session': Error: [PSB_WORKSPACE_NOT_OCCUPIED] 空闲",
       );
 
-    // ① 取消：一次 createSession，失败按原样返回（不建本地会话、不占用）。
     const unregisterDeclined = registerPsbOccupyWorkspaceConfirmationResolver(
       async () => ({ status: 'declined' }),
     );
@@ -197,7 +170,6 @@ describe('createPsbSessionGate', () => {
     expect(declinedCreate).toHaveBeenCalledOnce();
     unregisterDeclined();
 
-    // ② 确认并占用成功：用同一个 clientRequestId 重试一次，成功建出会话。
     const requested: { workspaceId: string; workspaceName: string }[] = [];
     const unregisterAccepted = registerPsbOccupyWorkspaceConfirmationResolver(async (input) => {
       requested.push(input);
@@ -219,7 +191,6 @@ describe('createPsbSessionGate', () => {
       clientRequestId: string;
     };
     expect(secondRequest.clientRequestId).toBe(firstRequest.clientRequestId);
-    // 确认框拿到的是草稿目标的工作区事实（名字来自弹窗交接载荷）。
     expect(requested).toEqual([{ workspaceId: 'ws-1', workspaceName: 'saga2_project' }]);
     unregisterAccepted();
   });
@@ -242,7 +213,6 @@ describe('releasePsbDraftTarget', () => {
     });
     releasePsbDraftTarget({ workspaceId: 'ws-1', sessionId: 'psb-1' }, { getBridge: () => bridge });
     await Promise.resolve();
-    // stop 还没落地时不能 release
     expect(order).toEqual(['stop:start']);
     stopPending.resolve();
     await vi.waitFor(() => expect(order).toEqual(['stop:start', 'stop:done', 'release']));
@@ -292,7 +262,6 @@ describe('releasePsbDraftTarget', () => {
     expect(entry).toMatchObject({ workspaceId: 'ws-4', attempts: 1 });
     expect(entry?.failure.code).toBe('PSB_UNREACHABLE');
 
-    // 用户显式重试（不自动重放写操作）：成功后账本清空。
     await retryPsbPendingReleases(() => bridge);
     expect(releaseWorkspace).toHaveBeenCalledTimes(2);
     expect(listPsbPendingReleases()).toHaveLength(0);

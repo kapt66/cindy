@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-/**
- * ensure-agent-binaries — 按需下载 Desktop runtime 二进制
- * （claude / codex / ripgrep / pi）。
- *
- * 这些二进制不再进 git/LFS（见 .gitattributes / .gitignore）。本脚本在 dev 启动、
- * 打包、发版时按"当前/目标平台 + tools/<kind>/latest.json 里 pin 的版本"从上游按需
- * 下载到 apps/<kind>-bin/<platform>/，已存在合法文件则跳过。
- *
- * 下载实现复用 tools/<kind>/update.mjs 的 ensurePlatform()，本脚本只做编排：
- * 解析 pin 版本 → 校验本地是否已就位 → 先尝试从兄弟 git worktree 复用同 pin 版本
- * 的本地二进制（copy-on-write clone，秒级、不占双倍磁盘）→ 都没有才走网络下载。
- *
- * 既可 CLI 跑，也可被 import：
- *   CLI:    node scripts/ensure-agent-binaries.mjs --kinds=claude,codex,ripgrep,pi --platform=current
- *   import: import { ensureBinary } from './ensure-agent-binaries.mjs'
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -22,15 +6,13 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { downloadFromCdn } from './agent-binary-cdn-fallback.mjs';
-import { verifyDirDistManifest, writeDirDistManifest } from '../tools/shared/dir-dist-manifest.mjs';
+import { missingDirDistFile, verifyDirDistManifest, writeDirDistManifest } from '../tools/shared/dir-dist-manifest.mjs';
 import { describeErrorChain, runtimeInstallStageOf } from '../tools/shared/runtime-install-error.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const LFS_POINTER_HEADER = 'version https://git-lfs.github.com/spec/v1';
 const MIN_EXPECTED_BYTES = 1024;
 
-// kind → 本地落点 + 提供 ensurePlatform/readPinnedVersion 的下载模块
-// dirDist: 产物是"目录 + 主执行文件"，复用时必须复制并校验完整目录。
 const KINDS = {
   claude: { binDir: 'claude-code-bin', base: 'claude', module: '../tools/claude/update.mjs' },
   codex: {
@@ -53,23 +35,7 @@ const KINDS = {
     base: 'pi',
     module: '../tools/pi/update.mjs',
     dirDist: true,
-    requiredDirDistFiles: ['theme/dark.json', 'theme/light.json', 'theme/theme-schema.json'],
   },
-  /**
-   * 单文件 codex runtime（`apps/codex-bin/`）——**发布链路专用，不参与 dev/打包**。
-   *
-   * CDN 的 runtime 对象是单二进制形态（`codex/<version>/<platform>/codex[.exe].gz` +
-   * binarySha256，见 `apps/desktop/scripts/ci/runtime-release.mjs`），所以发布侧必须就位的是
-   * 这份单文件 runtime；而桌面端自身运行/打包用的是目录分发的 `codex`（`codex-package-bin`）。
-   * 两者 pin 也不同：本 kind 用 `tools/codex/latest.json`，`codex` 用
-   * `tools/codex-package/latest.json`。
-   *
-   * 2026-09-03 的 codex-package 迁移把 KINDS.codex 从 codex-bin 改成 codex-package-bin，但没有
-   * 同步发布链路：`release:windows:canary` 打包全部成功后在
-   * `publish-desktop.mjs → collectLocalRuntimeAssets` 读 `apps/codex-bin/<platform>/.version`
-   * 直接 ENOENT 失败，macOS canary 同样会中。所以这里必须有独立的 kind，且 `publicationOnly`
-   * 让它不进入 dev/postinstall 的自举集合（否则每次 dev 启动都多下 ~120MB）。
-   */
   'codex-single': {
     binDir: 'codex-bin',
     base: 'codex',
@@ -79,21 +45,10 @@ const KINDS = {
   },
 };
 
-/**
- * dev / postinstall 自举集合：桌面端开发与打包需要的 runtime。
- *
- * 注意这是 `KINDS` 的**子集**——`publicationOnly` 的 kind（单文件 codex）只在发布链路按需
- * 就位，不能进这里。追加 kind 时必须显式判断它是否属于 dev 自举。
- */
 export const SUPPORTED_BINARY_KINDS = Object.freeze(
   Object.keys(KINDS).filter((kind) => KINDS[kind].publicationOnly !== true),
 );
 
-/**
- * 发布 CDN runtime 对象所需的 kind（claude / codex 单文件 / ripgrep）。
- * 与 `RUNTIME_DEFINITIONS`（`apps/desktop/scripts/ci/runtime-release.mjs`）一一对应；
- * 改任何一边都必须同时改另一边，否则发布会在收集本地资产时失败。
- */
 export const PUBLISHED_RUNTIME_KINDS = Object.freeze(['claude', 'codex-single', 'ripgrep']);
 
 
@@ -114,7 +69,6 @@ export function currentPlatformKey() {
   return `${process.platform}-${process.arch}`;
 }
 
-/** win32 平台二进制带 .exe 后缀；其它平台用裸名。 */
 export function binFileFor(base, platformKey) {
   return platformKey.startsWith('win32') ? `${base}.exe` : base;
 }
@@ -131,7 +85,6 @@ function requiredDirDistFilesFor(cfg, platformKey) {
     : (cfg.requiredDirDistFiles ?? []);
 }
 
-/** 读 apps/<binDir>/<platform>/.version 里记录的已安装版本；缺失/读失败返回 null。 */
 export function readInstalledVersion(markerPath) {
   try {
     return fs.readFileSync(markerPath, 'utf8').trim() || null;
@@ -140,7 +93,6 @@ export function readInstalledVersion(markerPath) {
   }
 }
 
-/** 本地文件是否为已就位的合法二进制（不是 LFS pointer、不是过小的占位）。 */
 export function isValidBinary(absPath) {
   if (!fs.existsSync(absPath)) return false;
   let prefix = '';
@@ -160,30 +112,12 @@ export function isValidBinary(absPath) {
   return fs.statSync(absPath).size >= MIN_EXPECTED_BYTES;
 }
 
-/**
- * dirDist kind 的就位判定:主执行文件合法 **且** 安装清单齐全。pi 这类目录分发缺
- * theme/ 等旁侧资产时 RPC 启动即崩,只验主执行文件会把残缺目录当"已就位"跳过安装,
- * 随后被打进安装包(codex 报)。清单缺失(旧安装/半成品)按未就位处理,重新 promote 自愈。
- */
 export function isValidDirDist(binDirPath, binPath, requiredFiles = []) {
-  if (!isValidBinary(binPath) || !verifyDirDistManifest(binDirPath)) return false;
-  const root = path.resolve(binDirPath);
-  return requiredFiles.every((relativePath) => {
-    const filePath = path.resolve(root, relativePath);
-    if (filePath !== root && !filePath.startsWith(`${root}${path.sep}`)) return false;
-    try {
-      return fs.statSync(filePath).isFile();
-    } catch {
-      return false;
-    }
-  });
+  return isValidBinary(binPath)
+    && missingDirDistFile(binDirPath, requiredFiles) === undefined
+    && verifyDirDistManifest(binDirPath);
 }
 
-/**
- * 枚举当前仓库的其它 git worktree 根路径（排除 rootDir 自身；主 checkout 排最前，
- * 与 `git worktree list` 输出顺序一致）。git 不可用 / 不在 git 仓库里时返回 []，
- * 调用方直接走网络下载，不因此报错。
- */
 export function listSiblingWorktreeRoots(rootDir) {
   let out = '';
   try {
@@ -197,11 +131,8 @@ export function listSiblingWorktreeRoots(rootDir) {
   }
   let selfReal = rootDir;
   try {
-    // Windows 的 TEMP 可能是 8.3 短路径，而 git worktree 输出长路径。native
-    // realpath 会把两种表示解析到同一物理目录，避免把当前 worktree 当成兄弟项。
     selfReal = fs.realpathSync.native(rootDir);
   } catch {
-    /* keep rootDir as-is */
   }
   const roots = [];
   for (const line of out.split('\n')) {
@@ -210,7 +141,7 @@ export function listSiblingWorktreeRoots(rootDir) {
     if (!raw) continue;
     let real;
     try {
-      real = fs.realpathSync.native(raw); // stale 的 worktree 条目（目录已删）直接跳过
+      real = fs.realpathSync.native(raw);
     } catch {
       continue;
     }
@@ -220,12 +151,6 @@ export function listSiblingWorktreeRoots(rootDir) {
   return roots;
 }
 
-/**
- * 尝试从候选目录（兄弟 worktree 的 apps/<binDir>/<platform>/）复制同 pin 版本的
- * 合法二进制到 destDir。纯本地操作：优先 copy-on-write clone（APFS/ReFS，
- * COPYFILE_FICLONE，不支持的文件系统自动回退普通拷贝），先落 tmp 再 rename 保证
- * 不留半成品。成功返回来源目录路径，所有候选都不可用时返回 null（调用方走网络）。
- */
 export function tryReuseFromSiblingWorktree({ candidates, binFile, version, destDir }) {
   for (const candidateDir of candidates) {
     const srcBin = path.join(candidateDir, binFile);
@@ -241,27 +166,15 @@ export function tryReuseFromSiblingWorktree({ candidates, binFile, version, dest
       fs.writeFileSync(path.join(destDir, '.version'), `${version}\n`);
       return candidateDir;
     } catch {
-      // 目标被占用（EBUSY，app 运行中）或源被并发改动等——清理残留，试下一个候选。
       try {
         fs.rmSync(tmpBin, { force: true });
       } catch {
-        /* ignore */
       }
     }
   }
   return null;
 }
 
-/**
- * ensurePlatform 失败的处置方案。三条分支互斥，且必须按"失败发生在哪个阶段"决定：
- *
- * - `local-install-failed`：runtime 已经在本地（下载完成或命中缓存），失败在 promote。
- *   重下 / 回退 CDN 都不会改变结果，所以直接抛带真实原因的错误，不再包装成下载失败。
- *   2026-09-16 Windows canary 发布失败正是这一类被误报成 "Failed to download ... from upstream"。
- * - `fail-closed-dir-dist`：阶段未知（或明确是下载阶段）且该 kind 是目录分发时，绝不能退化成
- *   单文件 CDN 兜底——目录分发的运行时资产不止主执行文件（见 isValidDirDist）。
- * - `cdn-fallback`：阶段未知且是单文件分发（claude/ripgrep）：按上游慢/失败处理，回退公司 CDN。
- */
 export const ENSURE_FAILURE_ACTIONS = Object.freeze({
   LOCAL_INSTALL_FAILED: 'local-install-failed',
   FAIL_CLOSED_DIR_DIST: 'fail-closed-dir-dist',
@@ -276,8 +189,6 @@ export function planEnsurePlatformFailure({ kind, platformKey, version, error })
     return {
       action: ENSURE_FAILURE_ACTIONS.LOCAL_INSTALL_FAILED,
       detail,
-      // 工具侧消息已经带完整原因链（errno + 路径 + 尝试次数/耗时）与占用提示，
-      // 这里只补"不是下载问题"的定性和修复入口，避免把同一链条再抄一遍。
       error: new Error(
         `${kind} ${platformKey}@${version}: local install failed, not a download problem. ${error?.message ?? detail} ` +
           `After closing the app, re-run it, or run "pnpm update:${updateScript}" manually.`,
@@ -300,9 +211,6 @@ export function planEnsurePlatformFailure({ kind, platformKey, version, error })
   return { action: ENSURE_FAILURE_ACTIONS.CDN_FALLBACK, detail };
 }
 
-/**
- * 复用同版本的完整目录分发；源与副本均须通过清单和必需资产校验。
- */
 export function tryReuseDirDistFromSiblingWorktree({
   candidates, binaryRelativePath, requiredFiles, version, destDir,
 }) {
@@ -315,7 +223,6 @@ export function tryReuseDirDistFromSiblingWorktree({
         warn(`local directory cache invalid, skipping: ${candidateDir}`);
         continue;
       }
-      // 同一文件系统内落临时目录，完整校验后再替换；不合并旧安装残留。
       fs.mkdirSync(path.dirname(destDir), { recursive: true });
       staging = fs.mkdtempSync(`${destDir}.reuse-`);
       const next = path.join(staging, 'next');
@@ -341,21 +248,19 @@ export function tryReuseDirDistFromSiblingWorktree({
       previous = undefined;
       return candidateDir;
     } catch (err) {
-      // 回滚失败时保留旧安装，停止，不能继续下载覆盖证据。
       if (previous && fs.existsSync(previous)) {
         throw new Error(`Cannot restore previous runtime at ${previous}: ${err.message}`);
       }
       warn(`local directory reuse failed from ${candidateDir}: ${err.message}`);
     } finally {
       if (staging && !previous) {
-        try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* best effort */ }
+        try { fs.rmSync(staging, { recursive: true, force: true }); } catch { }
       }
     }
   }
   return null;
 }
 
-/** Called only after package validation: retain the strict manifest after adding our launcher. */
 export function ensureCodexPackageLauncher(packageDir, platformKey) {
   if (platformKey.startsWith('win32')) return;
   const launcher = fs.readFileSync(new URL('../tools/codex-package/codex-path-launcher.sh', import.meta.url), 'utf8');
@@ -375,7 +280,6 @@ export function ensureCodexPackageLauncher(packageDir, platformKey) {
   writeDirDistManifest(packageDir);
 }
 
-/** 确保固定版本的运行包就位，返回主执行文件路径。 */
 export async function ensureBinary(kind, platformKey = currentPlatformKey(), { force = false } = {}) {
   const cfg = KINDS[kind];
   if (!cfg) throw new Error(`Unknown kind: ${kind} (known: ${Object.keys(KINDS).join(', ')})`);
@@ -387,8 +291,8 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
   const markerPath = path.join(binDirPath, '.version');
   const updateScript = updateScriptForKind(kind);
 
-  // 先解析 pin 版本——skip 判定必须同时比对版本，否则旧的合法二进制会让 pin 升级被静默跳过。
   const mod = await import(cfg.module);
+  const requiredFiles = mod.requiredDirDistFiles ?? requiredDirDistFilesFor(cfg, platformKey);
   const version = mod.readPinnedVersion();
   if (!version) {
     throw new Error(
@@ -397,21 +301,19 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
     );
   }
 
-  // 已就位且版本标记 == pin 才跳过；标记缺失/不匹配则刷新（promoteOnePlatform 写入标记）。
-  // dirDist 的"已就位"额外要求安装清单齐全,不能只看主执行文件。
   const presentAndValid = cfg.dirDist
-    ? isValidDirDist(binDirPath, binPath, requiredDirDistFilesFor(cfg, platformKey))
+    ? isValidDirDist(binDirPath, binPath, requiredFiles)
     : isValidBinary(binPath);
   if (!force && presentAndValid && readInstalledVersion(markerPath) === version) {
     if (kind === 'codex') ensureCodexPackageLauncher(binDirPath, platformKey);
     log(`${kind} ${platformKey}: already present @ ${version}, skip`);
     return binPath;
   }
+  if (!presentAndValid && cfg.dirDist && fs.existsSync(binPath)) {
+    const missing = missingDirDistFile(binDirPath, requiredFiles);
+    if (missing) warn(`${kind} ${platformKey}: missing required file: ${path.join(binDirPath, missing)}; repairing`);
+  }
 
-  // 网络下载前先看本机其它 worktree 有没有同 pin 版本的合法二进制——多 worktree
-  // 工作流下新 checkout 十有八九能秒级 clone 复用（APFS copy-on-write，不占双倍
-  // 磁盘），弱网/断网时这是唯一不用等超时的路径。force 语义是"强制重新获取"，
-  // 保持走正宗下载不复用。
   let reusedFrom = null;
   if (!force) {
     const reuseOptions = {
@@ -426,7 +328,7 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
       ? tryReuseDirDistFromSiblingWorktree({
         ...reuseOptions,
         binaryRelativePath,
-        requiredFiles: requiredDirDistFilesFor(cfg, platformKey),
+        requiredFiles,
       })
       : tryReuseFromSiblingWorktree(reuseOptions);
     if (reusedFrom) {
@@ -443,13 +345,10 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
       if (plan.action !== ENSURE_FAILURE_ACTIONS.CDN_FALLBACK) {
         throw plan.error;
       }
-      // claude / ripgrep：上游慢/失败（含 fetch-with-timeout 的 connect/stall/total/throughput 超时）→
-      // 回退公司 CDN（国内快，.gz gunzip 后与上游裸二进制字节一致）。
       warn(`${kind} ${platformKey}: upstream failed/slow (${plan.detail}); falling back to CDN...`);
       try {
         const r = await downloadFromCdn({ kind, version, platformKey, binPath });
-        // CDN 兜底直接落 binPath（不走 updates/promote），手动写版本标记供后续 skip 判定与终检。
-        try { fs.writeFileSync(markerPath, version + '\n'); } catch { /* ignore */ }
+        try { fs.writeFileSync(markerPath, version + '\n'); } catch { }
         log(`${kind} ${platformKey}: CDN fallback ok @ ${version} (gzVerified=${r.gzVerified}, binaryVerified=${r.binaryVerified})`);
       } catch (cdnErr) {
         throw new Error(
@@ -462,12 +361,9 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
     }
   }
 
-  // 下载 / 本地复用后必须同时满足"二进制合法"且"版本标记 == pin"——promoteOnePlatform 在目标
-  // 被占用（app 运行中、EBUSY）时只 warn 不抛，会留下旧 binary + 旧标记，这里据此把静默失败
-  // 转成显式错误。本地复用路径同样受此终检兜底。
   const installed = readInstalledVersion(markerPath);
   const finalValid = cfg.dirDist
-    ? isValidDirDist(binDirPath, binPath, requiredDirDistFilesFor(cfg, platformKey))
+    ? isValidDirDist(binDirPath, binPath, requiredFiles)
     : isValidBinary(binPath);
   if (!finalValid || installed !== version) {
     throw new Error(
@@ -499,8 +395,6 @@ export async function ensurePublishedRuntimes(platformKey = currentPlatformKey()
   return paths;
 }
 
-// ── CLI ──────────────────────────────────────────────────────────────────────
-
 function parseArgs(argv) {
   const args = { kinds: null, platform: null, force: false, bestEffort: false };
   for (const a of argv) {
@@ -519,9 +413,6 @@ async function main() {
     : SUPPORTED_BINARY_KINDS;
   const platformKey = !platform || platform === 'current' ? currentPlatformKey() : platform;
 
-  // best-effort 模式（postinstall hook 用）：可被 XDT_SKIP_AGENT_BIN_INSTALL 跳过；
-  // 单 kind 失败只 warn、不阻断（典型：无网络 / GitHub 限流 / 不需要桌面端的 CI），
-  // 真正的硬门槛留在 predev 的 ensure-dev-runtime-assets。
   if (bestEffort && process.env.XDT_SKIP_AGENT_BIN_INSTALL) {
     log(`skipped via XDT_SKIP_AGENT_BIN_INSTALL (${kindList.join(', ')}).`);
     return;
@@ -546,7 +437,7 @@ async function main() {
       `${failures}/${kindList.length} agent 二进制未就位（best-effort，不阻断）。` +
         `首次桌面端 dev 启动会在 ensure-dev-runtime-assets 里重试，或手动 pnpm install:<kind>。`,
     );
-    return; // best-effort 始终 exit 0
+    return;
   }
   log(`done (${kindList.join(', ')} @ ${platformKey}).`);
 }

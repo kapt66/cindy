@@ -27,7 +27,6 @@ function includesQuery(skill: MarketSkill, query: string): boolean {
   );
 }
 
-/** Cindy Skill Hub market surface backed exclusively by MCPRouter Meka Skills. */
 export function MekaSkillMarketListView() {
   const { t } = useTranslation();
   const navigate = useNavigate();

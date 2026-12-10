@@ -467,8 +467,6 @@ test("linux runtime workflow publishes only Claude and Codex with a dedicated ma
     assert.equal(runtimeManifestKey("linux-x64"), "runtime-manifest-linux-x64.json");
     assert.equal(manifest.schemaVersion, 1);
     assert.equal(manifest.platformKey, "linux-x64");
-    // 向后兼容红线：不传目录分发资产时，形状与老契约**逐字**一致 ——
-    // 老客户端与老镜像仍在读 `claudeCode` / 单文件 `codex`，多一段少一段都会换契约。
     assert.deepEqual(Object.keys(manifest), ["schemaVersion", "platformKey", "claudeCode", "codex"]);
     assert.equal(manifest.claudeCode.version, "2.1.219");
     assert.equal(manifest.codex.version, "0.145.0");
@@ -562,16 +560,12 @@ test("canary manifest records every published runtime asset", () => {
     claudeCode: runtimeAsset("claude-code", "claude.exe"),
     codex: runtimeAsset("codex", "codex.exe"),
     ripgrep: runtimeAsset("ripgrep", "rg.exe"),
-    // 桌面端 ≥0.0.21 启动读的是这个目录分发段（单文件 codex 只留给 MCPRouter 的
-    // linux runtime manifest 与 ≤0.0.20 客户端）。漏发它会直接卡在「环境初始化失败」。
     codexPackage: {
       version: "1.2.3",
       file: "codex-package/1.2.3/win32-x64/codex-package.tar.gz",
       sha256: "c".repeat(64),
       size: 456,
     },
-    // 桌面端 Pi agent 的 runtime 只能从这一段拿（安装包不内置 resources/pi）；缺了就是
-    // `asset_missing` → pi agent 不注册 → 只在 pi 路由上默认开启的模型集体消失。
     pi: {
       version: "0.85.1",
       file: "pi/0.85.1/win32-x64/pi.dist.tar.gz",
@@ -602,8 +596,6 @@ test("canary manifest records every published runtime asset", () => {
   assert.deepEqual(manifest.codexPackage, runtimeAssets.codexPackage);
   assert.deepEqual(manifest.pi, runtimeAssets.pi);
 
-  // 发布侧守卫：canary manifest 少任何一个桌面端启动必需的 runtime 段都必须失败，
-  // 而不是发出去让用户卡在 splash。
   assertRuntimeManifestAssets(manifest, "win32-x64", {
     definitions: RELEASE_RUNTIME_DEFINITIONS,
   });

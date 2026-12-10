@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveRegionUserDataDirName } from '../regionUserData';
 
-/**
- * 单安装 Meka 的核心不变量：service realm 不得改写正式 userData，dev 身份独立。
- */
 describe('resolveRegionUserDataDirName', () => {
   const ARGV = ['CindyMeka.exe'] as const;
 
@@ -37,7 +34,6 @@ describe('resolveRegionUserDataDirName', () => {
         argv: ['CindyMeka.exe', '--smoke-test', '--user-data-dir=C:\\tmp\\xdt-smoke-x'],
       }),
     ).toBeNull();
-    // 空格分隔形态同样尊重。
     expect(
       resolveRegionUserDataDirName({
         isPackaged: true,

@@ -1,5 +1,3 @@
-/** Shared route and row shape for a teammate-owned task. The two launchers bind
- * their own database and runtime ports around this one business projection. */
 import { NEW_BOT_DEFAULT_PI_MODEL, NEW_BOT_DEFAULT_PI_PROVIDER } from '../../../shared/botDefaults.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
 import type { OpenedSessionRow } from '../sessionOpening.js';
@@ -10,8 +8,6 @@ export function botSessionPayload(row: OpenedSessionRow) {
     title: row.title,
     workingDir: row.workingDir ?? null,
     ...(row.projectDir ? { projectDir: row.projectDir } : {}),
-    // Meka 身份只认成对绑定（WL-3.9）：`openSession` 已按工作区隐式解析并归一 kind，
-    // 这里必须把成对字段随同一次 INSERT 交给 worker，否则群 lane 会落成无绑定普通行。
     ...(row.mekaProjectId && row.mekaRoleId
       ? { mekaProjectId: row.mekaProjectId, mekaRoleId: row.mekaRoleId }
       : {}),
@@ -44,7 +40,6 @@ export function botSessionPermissionMode(config: Record<string, unknown>): 'ask'
   return config.permissions === 'trusted' ? 'bypassPermissions' : config.permissions === 'auto' ? 'auto' : 'ask';
 }
 
-/** Session runtime fields every Bot-owned Chat (canonical or group lane) starts from. */
 export function botSessionRouteFields(config: Record<string, unknown>, primaryRoute: BotModelRoute | null) {
   const agentKind = botSessionAgentKind(primaryRoute ?? config);
   return {
@@ -62,7 +57,6 @@ export function botSessionRouteFields(config: Record<string, unknown>, primaryRo
           : agentKind === 'pi'
             ? NEW_BOT_DEFAULT_PI_PROVIDER
             : undefined),
-    // Local admission chooses the model default. Remote tasks skip it and persist '' for no selection.
     effort: primaryRoute?.effort || (primaryRoute?.agentDeviceId ? '' : undefined),
     fastMode: agentKind === 'acp' ? false : (primaryRoute?.fastMode ?? config.fastMode === true),
     agentDeviceId: primaryRoute?.agentDeviceId ?? null,

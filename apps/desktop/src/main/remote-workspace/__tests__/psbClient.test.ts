@@ -1,24 +1,3 @@
-/**
- * psbClient 单测 —— PSB HTTP 客户端的失败映射与外壳解析。
- *
- * 测试价值
- * - 生产入口与可观察结果：`createPsbApi(deps)` 是 main 进程访问 PSB 的唯一出口（`psbClient.ts`）。
- *   经它发出请求后，渲染层能观察到的结果是「成功 DTO」或 `PsbClientError.failure`
- *   （`code` / `messageKey` / 占用人名 message）——决定界面显示哪句可行动文案。
- * - Bug／规则依据：`docs/dev-rules/psb-remote-session-transport.md` §3
- *   （外壳 `{data}` / 401 只重签一次 / `403 IDENTITY_NOT_LINKED` 不重签 / 网络失败记
- *   `PSB_UNREACHABLE` / 409 占用人名可插值）。
- * - 现有覆盖缺口：`main/remote-workspace/` 是本轮新增的两个文件的直接单测（此前无覆盖）；
- *   2026-11-26 PSB 给 `stream/status` 加了 `desktopSession` / `reasonCode` 两个加性字段，
- *   旧用例只钉了 `capability` 外壳，没有证明这两个字段真的穿过 HTTP 解析层、也没证明旧服务端
- *   （缺字段）仍可用。
- * - 最小失败输入：假 fetch 依次返回 401 `AUTH_INVALID`、409
- *   `WORKSPACE_OCCUPIED_BY_OTHER(details.name)`、或直接 reject（对应三条失败分支）；
- *   `stream/status` 分别带/不带 `desktopSession` / `reasonCode`（加性字段透传与缺省回退）。
- * - tier：unit（进程内假 fetch / 假 token，无真实网络与 Electron）。
- * - 实测耗时：单独运行 1.95s（其中用例 11ms；其余为 vitest 启动与模块加载）。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AuthState } from '../../authManager';
@@ -364,8 +343,6 @@ describe('Meka VCS execution', () => {
     }
     await expect(api.mekaWorkspaceVcs({ ...prepare, intent: { action: 'restore-file', repositoryId, proofId: 'p'.repeat(32) } }))
       .resolves.toEqual({ kind: 'unavailable' });
-    // 用另一个没有目录缓存的 workspace：验证「无效目录不能凭空启用 pull」，又不依赖
-    // 旧 catalogue 是否被后续坏回包清掉（那是另一条缓存语义）。
     await expect(api.mekaWorkspaceVcs({ workspaceId: 'ws-without-capability', action: 'pull', repositoryId }))
       .resolves.toEqual({ kind: 'rejected' });
     expect(fetch.mock.calls.map(([url, init]) => [new URL(url).search, init.method])).toEqual([
@@ -1569,10 +1546,6 @@ describe('psbClient 请求外壳与错误映射', () => {
   });
 
   it('响应缺少 { data } 外壳时判协议错，不静默回落默认值（2026-11-26 联调事故）', async () => {
-    // 真实事故：PSB 的 `stream/status` 曾返回**裸状态对象**（少了 `{data: …}` 一层），
-    // 宽松解析器把 `undefined` 静默回落成 `{capability:false, lastErrorZh:null}`，HTTP 200 看不出
-    // 任何异常——最终表现为「客户端明明声明支持串流，Cindy 却显示不支持」，只能人肉比对 /clients
-    // 才能发现。外壳缺失是契约违约，必须响亮失败（PSB_PROTOCOL），而不是猜默认值。
     const tokens = makeTokens();
     const api = makeApi(
       async () => jsonResponse(200, { capability: true, active: false, encoder: 'h264' }),
@@ -1603,7 +1576,6 @@ describe('psbClient 请求外壳与错误映射', () => {
     const error = await api.listWorkspaces().catch((cause: unknown) => cause);
 
     expect(error).toBeInstanceOf(PsbClientError);
-    // 超限是契约违约（用户查网络没有意义），且不得按网络失败重签/重试。
     expect((error as PsbClientError).failure.code).toBe('PSB_PROTOCOL');
     expect(calls).toBe(1);
     expect(tokens.invalidated).toHaveLength(0);
@@ -1630,7 +1602,6 @@ describe('psbClient 请求外壳与错误映射', () => {
     };
     const api = makeApi(async () => jsonResponse(200, body), tokens.port);
 
-    // 2026-11-26 加性字段：渲染层靠它们区分「去启动桌面会话」与「等首帧」，不能被解析层吞掉。
     expect(await api.getStreamStatus('session-1')).toMatchObject({
       capability: true,
       active: false,
@@ -1638,7 +1609,6 @@ describe('psbClient 请求外壳与错误映射', () => {
       reasonCode: 'NO_DESKTOP_SESSION',
     });
 
-    // 0.1.158 之前的 PSB 不带这两个字段：解析成 null（未知），不猜 'none'、不报协议错。
     body = { data: { capability: true, active: true, encoder: 'h264', lastErrorZh: null } };
     expect(await api.getStreamStatus('session-2')).toMatchObject({
       capability: true,
@@ -1676,8 +1646,6 @@ describe('psbClient 请求外壳与错误映射', () => {
 
     expect(error).toBeInstanceOf(PsbClientError);
     expect((error as PsbClientError).status).toBe(401);
-    // AUTH_INVALID 与 AUTH_EXPIRED 在单表里同一个 IPC 码 / 文案键（凭证失效 → 重新登录），
-    // main 的 messageKey 必须与渲染层按 IPC 码查到的键一致，否则同一条失败会出现两套文案。
     expect((error as PsbClientError).failure).toEqual({
       code: 'AUTH_INVALID',
       messageKey: 'remoteWorkspace.error.authExpired',
@@ -1783,8 +1751,6 @@ describe('PSB 失败形状 ↔ IPC 失败码', () => {
   });
 
   it('错误横幅文案键走共享表：被他人占用用无名字兜底键，其它码与操作失败表一致', () => {
-    // 同一个事实的两个消费面：操作 / 按钮失败可插值占用人名；错误横幅只有 code+可能为空的名字。
-    // 映射必须都来自共享契约（渲染层不手写 if），否则同一条失败会出现两套文案。
     expect(psbBannerMessageKeyForIpcCode('PSB_WORKSPACE_OCCUPIED_BY_OTHER')).toBe(
       'remoteWorkspace.error.workspaceOccupied',
     );
@@ -1804,7 +1770,6 @@ describe('PSB 失败形状 ↔ IPC 失败码', () => {
   it('PSB 原始码 → 文案键由共享单表派生（客户端不再手写 switch / 字面键）', () => {
     for (const [ipcCode, rawDescriptor] of Object.entries(PSB_FAILURE_DESCRIPTORS)) {
       const descriptor = rawDescriptor as PsbFailureDescriptor;
-      // 串流访问三档与组织鉴别条目有自己的入口，跳过其原始码的默认反查。
       if (descriptor.state !== null || descriptor.whenMessageKey !== undefined) continue;
       expect(psbMessageKeyForErrorCode(descriptor.psbCode), `${ipcCode} 的 PSB 码没映射`).toBe(
         descriptor.messageKey,
@@ -1815,11 +1780,10 @@ describe('PSB 失败形状 ↔ IPC 失败码', () => {
         );
       }
     }
-    // 未知码仍回落通用文案（原始码保留在 failure.code，诊断用）。
     expect(psbMessageKeyForErrorCode('NOT_A_PSB_CODE')).toBe('remoteWorkspace.error.unknown');
   });
 
-  it('渲染层从 IPC 错误里取回失败形状；不是 PSB 码的失败返回 null', () => {    // Electron 跨进程后只保留 message：渲染层拿到的就是 `[CODE] message` 这一串。
+  it('渲染层从 IPC 错误里取回失败形状；不是 PSB 码的失败返回 null', () => {
     const fromRenderer = new Error('[PSB_WORKSPACE_OCCUPIED_BY_OTHER] 张三');
     expect(psbRemoteFailureFromIpcError(fromRenderer)).toEqual({
       code: 'PSB_WORKSPACE_OCCUPIED_BY_OTHER',
@@ -1827,7 +1791,6 @@ describe('PSB 失败形状 ↔ IPC 失败码', () => {
       message: '张三',
     });
 
-    // 参数校验等本地失败不是 PSB 失败码，调用方回落通用文案。
     const local = createIpcError('INVALID_PARAMS', 'payload must be an object');
     expect(psbRemoteFailureFromIpcError(local)).toBeNull();
     expect(psbRemoteFailureFromIpcError(new Error('boom'))).toBeNull();
@@ -1844,12 +1807,6 @@ describe('PSB 失败形状 ↔ IPC 失败码', () => {
 });
 
 describe('工作区网页地址：列表口优先、单行仅兜底（2026-11-26 真机事故）', () => {
-  /**
-   * 按路径分流假 fetch 并记录真的打了哪个口（`list` / `single`）。
-   *
-   * 事故的事实是「Cindy 身份下单行 GET 恒 403」：如果实现又退回单行，`calls` 断言会立刻红，
-   * 而不是等到真机上再看到一句误导的失败。
-   */
   function routingFetch(routes: { list?: () => Response; single?: () => Response }): {
     fetchImpl: (input: string, init: RequestInit) => Promise<Response>;
     calls: string[];
@@ -1964,10 +1921,7 @@ describe('工作区网页地址：列表口优先、单行仅兜底（2026-11-26
   });
 });
 
-/* ==================== 工作区级串流订阅与 purpose（PSB 0.1.172 新契约） ==================== */
-
 describe('工作区级串流订阅（stream/subscribe）与 purpose', () => {
-  /** 会话行（PSB 的 Cindy 入口回答单条会话行，见 `parseSessionRow`）。 */
   function sessionRowJson(): Record<string, unknown> {
     return {
       id: 'psb-session-1',
@@ -1999,14 +1953,12 @@ describe('工作区级串流订阅（stream/subscribe）与 purpose', () => {
 
     const subscription = await api.subscribeWorkspaceStream('ws-1');
 
-    // 端点形状是契约正本（`POST /workspaces/:id/stream/subscribe`）：拼错路径会静默 404。
     expect(requests).toEqual([
       {
         url: expect.stringMatching(/\/api\/cindy\/remote\/workspaces\/ws-1\/stream\/subscribe$/),
         method: 'POST',
       },
     ]);
-    // `sessionId` 是**桌面访问会话** id；其余是可选诊断字段（缺 expiresAt 归一成 null）。
     expect(subscription).toEqual({
       sessionId: 'desktop-session-1',
       streamPath: '/api/cindy/remote/sessions/desktop-session-1/stream?subscriberId=u4',
@@ -2047,10 +1999,8 @@ describe('工作区级串流订阅（stream/subscribe）与 purpose', () => {
 
     expect(error).toBeInstanceOf(PsbClientError);
     expect(error.status).toBe(409);
-    // 收敛成 Cindy 的结构化失败：PSB 原始码不足以表达「按 state 决定下一步」。
     expect(error.failure.code).toBe('PSB_STREAM_NO_RUNNING_SESSION');
     expect(error.failure.streamAccessState).toBe('none');
-    // 原文是用户唯一的可行动线索（「先去 PSB 网页启动」），不能在映射里丢掉。
     expect(error.failure.message).toContain('启动远程桌面');
   });
 
@@ -2078,9 +2028,7 @@ describe('工作区级串流订阅（stream/subscribe）与 purpose', () => {
       clientRequestId: 'req-internal',
     });
 
-    // 用户任务保持与旧服务端逐字节一致的请求体（省略 = agent）。
     expect(bodies[0]).not.toHaveProperty('purpose');
-    // 过渡兜底必须让 PSB 能把它排除在列表/计数之外（其它值 PSB 会 400）。
     expect(bodies[1]).toMatchObject({
       purpose: 'internal',
       title: 'Cindy 观看端 · 内部串流订阅',
@@ -2088,14 +2036,7 @@ describe('工作区级串流订阅（stream/subscribe）与 purpose', () => {
   });
 });
 
-/* ==================== 订阅 409：按 details.state 分档（PSB 0.1.180） ==================== */
-
-/**
- * 真机事故（2026-11-26）：访问未运行时点「启动串流」只显示「串流失败：操作失败，请稍后重试。」。
- * 根因是 409 的 `details.code` / `details.state` 没有被解析，落到了通用错误。
- */
 describe('订阅串流 409 NO_RUNNING_SESSION：state → 可行动失败码', () => {
-  /** 期望的状态映射（与 `PSB_NO_RUNNING_SESSION_IPC_CODES` 同口径）。 */
   const STATE_CASES: ReadonlyArray<{
     readonly state: string | null;
     readonly ipcCode: string;
@@ -2126,7 +2067,6 @@ describe('订阅串流 409 NO_RUNNING_SESSION：state → 可行动失败码', (
       ipcCode: 'PSB_STREAM_ACCESS_STOPPING',
       messageKey: 'remoteWorkspace.admin.streamAccessStopping',
     },
-    // PSB 给了未知 / 缺省 state：按「去网页启动访问」那一档，不猜「正在启动」。
     { state: null, ipcCode: 'PSB_STREAM_NO_RUNNING_SESSION', messageKey: 'remoteWorkspace.admin.streamAccessNone' },
     {
       state: 'weird-future-state',
@@ -2159,7 +2099,6 @@ describe('订阅串流 409 NO_RUNNING_SESSION：state → 可行动失败码', (
       expect(failure.code).toBe('PSB_STREAM_NO_RUNNING_SESSION');
       expect(failure.messageKey).toBe(messageKey);
       expect(failure.message).toContain('启动远程桌面');
-      // 状态只在 main 侧保存；跨 IPC 时由 `psbIpcCodeForFailure` 翻成三条码之一。
       expect(psbIpcCodeForFailure(failure)).toBe(ipcCode);
     },
   );
@@ -2209,16 +2148,6 @@ describe('订阅串流 409 NO_RUNNING_SESSION：state → 可行动失败码', (
   });
 });
 
-/* ==================== 「启动访问」路由与状态机（CINDY-RW-17） ==================== */
-
-/**
- * PSB-RW-17 契约（PSB 0.1.183，2026-11-27，测试环境已上线）：
- * `POST /api/cindy/remote/workspaces/:id/access/start` 幂等 ensure（202 开始启动 / 200 已
- * starting 或 running + `attached:true`）、`GET …/access` 读 `data.access.state`。
- * 验收的是**真实序列化外壳**（2026-11-26 联调事故：外壳少一层 `data` 曾被静默吞掉）。
- */
-
-/** 记录每次请求 URL / 方法（断言「先读还是先 POST」「POST 了几次」）。 */
 function recordingFetch(respond: (input: string, init: RequestInit) => Response): {
   fetchImpl: (input: string, init: RequestInit) => Promise<Response>;
   requests: Array<{ url: string; method: string }>;
@@ -2233,7 +2162,6 @@ function recordingFetch(respond: (input: string, init: RequestInit) => Response)
   };
 }
 
-/** 单测里把轮询压到 0 间隔 / 短预算（测试卫生：不做真实等待）。 */
 const ACCESS_POLL_FAST = { attempts: 6, intervalMs: 0, totalMs: 500 };
 
 describe('startWorkspaceAccess / readWorkspaceAccess：202/200 两种真实外壳', () => {
@@ -2406,8 +2334,6 @@ describe('startWorkspaceAccess / readWorkspaceAccess：202/200 两种真实外�
   });
 });
 
-/* ==================== ensureWorkspaceAccess：网页同款状态机（CINDY-RW-17） ==================== */
-
 describe('ensureWorkspaceAccess：读 access → 终态才 start → 轮询到 running', () => {
   it('reuses the access read for a real zero viewer count and does not infer missing counts', async () => {
     const tokens = makeTokens();
@@ -2464,7 +2390,6 @@ describe('ensureWorkspaceAccess：读 access → 终态才 start → 轮询到 r
       const method = String(init.method);
       const readCount = requests.filter((entry) => entry.method === 'GET').length;
       if (method === 'POST') return jsonResponse(202, { data: { access: { state: 'starting' } } });
-      // 第 1 次读 = stopping；第 2 次读 = 已落定（none）；之后 = running。
       if (readCount === 1) return jsonResponse(200, { data: { access: { state: 'stopping' } } });
       if (readCount === 2) return jsonResponse(200, { data: { access: { state: 'none' } } });
       return jsonResponse(200, { data: { access: { state: 'running' } } });
@@ -2488,7 +2413,6 @@ describe('ensureWorkspaceAccess：读 access → 终态才 start → 轮询到 r
         });
       }
       reads += 1;
-      // 第 1 次读 = 没在运行（终态）；POST 之后从 starting 走到 running。
       if (reads === 1) return jsonResponse(200, { data: { access: { state: 'none' } } });
       return jsonResponse(200, {
         data: { access: { state: reads >= 3 ? 'running' : 'starting' } },
@@ -2636,14 +2560,12 @@ describe('ensureWorkspaceAccess：读 access → 终态才 start → 轮询到 r
       },
     });
     if (outcome.ok || !outcome.failure) throw new Error('expected a timeout failure');
-    // 跨 IPC 后是一条可行动码：渲染层给「正在启动，请稍等再试」而不是通用失败。
     expect(psbIpcCodeForFailure(outcome.failure)).toBe('PSB_STREAM_ACCESS_STARTING');
   });
 
   it('总预算是 deadline：单次请求超时被压到剩余预算内（不会卡满默认 20s）', async () => {
     const tokens = makeTokens();
     const requests: string[] = [];
-    // 模拟 PSB 一直不回：只有 `AbortSignal` 结束这次请求。
     const api = makeApi(
       async (input, init) => {
         requests.push(input);
@@ -2668,8 +2590,6 @@ describe('ensureWorkspaceAccess：读 access → 终态才 start → 轮询到 r
   });
 });
 
-/* ==================== 归一化 URL 白名单 / 列表契约 / 创建-查询语义分离 ==================== */
-
 describe('resolvePsbUrl 与 readArray：外部路径与列表契约的安全边界', () => {
   it('action 路径的 encoded dot（%2e%2e）在发请求前被拒绝（INVALID_PARAMS）', async () => {
     const tokens = makeTokens();
@@ -2688,7 +2608,6 @@ describe('resolvePsbUrl 与 readArray：外部路径与列表契约的安全边�
         .catch((cause: unknown) => cause);
       expect((error as { code?: string }).code).toBe('INVALID_PARAMS');
     }
-    // 一个越界路径都不该真的发出去。
     expect(calls).toEqual([]);
   });
 
@@ -2702,7 +2621,6 @@ describe('resolvePsbUrl 与 readArray：外部路径与列表契约的安全边�
     const error = await api.listWorkspaces().catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(PsbClientError);
     expect((error as PsbClientError).failure.code).toBe('PSB_PROTOCOL');
-    // 合法空数组仍必须是「真的没有」。
     const empty = makeApi(async () => jsonResponse(200, { data: { workspaces: [] } }), tokens.port);
     await expect(empty.listWorkspaces()).resolves.toEqual([]);
   });
@@ -2712,7 +2630,6 @@ describe('resolvePsbUrl 与 readArray：外部路径与列表契约的安全边�
     const methods: string[] = [];
     const api = makeApi(async (_input, init) => {
       methods.push(String(init.method));
-      // 列表协议违约：如果实现先建会话，这里会看到 POST。
       return jsonResponse(200, { data: { items: [] } });
     }, tokens.port);
 

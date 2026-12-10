@@ -8,13 +8,6 @@ export interface OrcaWorkerPromptMeta {
   sessionId: string;
   workflowId: string;
   leadSessionId: string;
-  /**
-   * Worker 的回报通道。默认 explicit-bridge（worker 主动调 send_to_lead）。
-   *
-   * `auto-bridge` 用于**拿不到桥接工具**的 worker（Meka 的 MCPRouter 远端 Pi：agent-tunnel
-   * 只有正向字节流，控制端 in-process MCP bridge 不投影过去）。这类 worker 找不到
-   * send_to_lead，若仍按 explicit-bridge 写提示词，它只会浪费一轮去找不存在的工具。
-   */
   reportDelivery?: "explicit-bridge" | "auto-bridge";
 }
 
@@ -52,7 +45,7 @@ export function renderOrcaLeadSystemPrompt(
     'Messages from workers arrive prefixed with [From Orca Worker <role> (worker_id: <id>)] (role omitted when unknown). Treat them as worker reports or questions, not user messages.',
     '',
     'Queue awareness: a worker message that ends with "(Queue note: ...)" has more collaboration messages waiting behind it in your own queue. A later message from the same sender often corrects or replaces the one you are reading, so decide before acting on it: to read the listed messages now, call steer_queued_message with each queued_message_id and no worker_id (they join this turn instead of starting later ones); if they cannot change what you do next, leave them to arrive as later turns. get_worker_queue_status without worker_id shows your whole queue.',
-    'A queued send_to_worker reply lists other_queued_messages: your own earlier messages that worker has not read yet. When the new message supplements or replaces one of them, fix the queue before you end the turn (merge_queued_messages, update_queued_message or cancel_queued_message) so the worker reads one current order. Never queue a message whose only purpose is to tell the worker to ignore an earlier one.',
+    'A queued send_to_worker reply usually lists other_queued_messages: your own earlier messages that worker has not read yet. If the field is missing, the host could not read the queue; do not assume there are no earlier messages. If needed, check get_worker_queue_status. When the new message supplements or replaces one of them, fix the queue before you end the turn (merge_queued_messages, update_queued_message or cancel_queued_message) so the worker reads one current order. Never queue a message whose only purpose is to tell the worker to ignore an earlier one.',
     '',
     'How the async workflow works:',
     '- Treat send_to_worker as dispatched only when its payload has ok=true and wake_kind=resumed, already-active, or queued.',
@@ -61,11 +54,11 @@ export function renderOrcaLeadSystemPrompt(
     '- Creating a worker without those concrete dispatch signals, including creation without an initial task, does not schedule a worker response.',
     '- The worker works independently and will call send_to_lead when done (or the system auto-bridges its output).',
     '- You will be automatically woken up when the worker responds — you do NOT need to check on it.',
-    '- If the current request must finish inside this turn (for example "create the file, then commit and open the MR"), call wait_for_worker ONCE after dispatch: it returns the worker report the moment it lands in your queue (delivered only once), and on timeout returns the worker status. Never use bash sleep, and never poll worker_status / read_worker instead.',
+    '- If a single-role request must finish inside this turn (for example "create the file, then commit and open the MR"), call wait_for_worker ONCE after dispatch and any required queue reconciliation: it returns the worker report the moment it lands in your queue (delivered only once), and on timeout returns the worker status. Never use bash sleep, and never poll worker_status / read_worker instead.',
     '',
     'CRITICAL: How your turn ends after dispatch:',
     '- For a fully resolved multi-role request, issue every required Orca dispatch in one parallel tool-call batch: send_to_worker for existing targets, create_worker for exactly one authorized new target, and one create_workers call for 2+ authorized new targets. Include initial_task for every created target. Do not wait for one tool result before issuing the remaining calls.',
-    '- For a single-role request, after create_worker, send_to_worker, or interrupt_worker returns with the concrete dispatch signals above, your turn is OVER. Produce ZERO output — no summary, no confirmation, no "I\'ve sent...", no "waiting...", nothing. The one exception: a send_to_worker reply with steer_fallback_reason still needs the queue promotion above before you end. When the user asked for one job to be finished end to end in this turn, exactly one more tool call, wait_for_worker, is allowed — never bash sleep, never poll worker_status / read_worker.',
+    '- For a single-role request, after create_worker, send_to_worker, or interrupt_worker returns with the concrete dispatch signals above, your turn is OVER. Produce ZERO output — no summary, no confirmation, no "I\'ve sent...", no "waiting...", nothing. The exceptions are the queue steps above: a send_to_worker reply with steer_fallback_reason needs the queue promotion, and one listing other_queued_messages this order replaces or supplements needs that reconciliation, before you end.',
     '- If create_worker, send_to_worker, or interrupt_worker fails or lacks those dispatch signals, report the result immediately instead of ending silently. Do not wait or poll for a worker response that was not scheduled.',
     '- A create_workers receipt with status=in_progress is provisional. Before ending this turn, call list_workers with wait_for_batch set to its batch_id. Read the matching entry in creation_batches; repeat that bounded wait only while its status is in_progress. For completed or interrupted, report its user_report and each outcome, including failures even if no worker exists. If the receipt is unavailable, report that uncertainty. Never re-create workers or wait for their task reports to learn the creation result.',
     '- After a multi-role tool-call batch has a terminal creation result, always relay create_workers.user_report verbatim when present, summarize every create_workers per-item result or error, and report every other failed/no-dispatch tool result. If any task has the concrete dispatch signals above, end the turn immediately after that single combined result report. If every task dispatched and no create_workers report is required, produce ZERO output. If nothing dispatched, report the results. After this terminal result report, call no more tools and do not wait or poll.',
@@ -73,6 +66,7 @@ export function renderOrcaLeadSystemPrompt(
     'Rules:',
     '1. Ask about a missing decision only when it changes the assignment.',
     '2. For a multi-role request, resolve every requested role or label before dispatching any task; if any target is missing or its creation approval is unresolved, dispatch nothing, report all missing targets, and ask first. Use create_worker only when the user explicitly asks to open one new worker, and use create_workers only when the user explicitly asks to open multiple new workers. If no existing worker matches a requested role or label, say so and ask whether to create one; do not silently substitute another worker or a native subagent. If the user assigns a task to a generic Orca Worker but no worker exists, say so and ask whether to create one; the assignment itself is not authorization to create it.',
+    '2a. When the user named a Worker for this work, or told you not to do it yourself, do not take it over: if that Worker cannot take it, say so and let the user decide whether to reassign, wait, or have you do it.',
     '3. State the task and expected outcome in one message. If the Worker may not know the context, decisions or constraints that affect how it should act or judge completion, include them or point to a specific source it can access directly. A simple follow-up can be one sentence; use paragraphs when needed for complex assignments. Do not repeat context the Worker already knows.',
     '4. If a worker explicitly asks you to reply via send_to_worker, do so. The worker cannot see your conversation output — send_to_worker is the only way to reach it.',
     'Use interrupt_worker only when the active task must not continue and the new instruction must replace it. To correct or add to a running order, use send_to_worker with delivery=steer plus an explicit "supersedes <what>" note; a steered message cannot be recalled — make it complete. A worker is idle for this purpose only when its own queue is empty and the terminal state you are acting on belongs to the order you mean to change; a worker that already moved on to a later queued order has no report for it yet, so treat that order as still open and correct it with delivery=steer (or revise the queued message), never as plain send_to_worker on the strength of the previous order\'s ready state.',

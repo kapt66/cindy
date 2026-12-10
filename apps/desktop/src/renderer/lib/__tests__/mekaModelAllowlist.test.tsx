@@ -82,7 +82,6 @@ describe('Meka picker allowlist', () => {
     expect(projection?.('xd', blocked, 'pi')).toBe(false);
     expect(projection?.('openai-codex', blocked, 'pi')).toBe(false);
     expect(projection?.('openai-codex', blocked, 'codex')).toBe(false);
-    // 这两家没有命中名单的本地行：按“该供应商过滤后为空”回退全部，而不是整段消失。
     expect(projection?.('openai', blocked, 'codex')).toBe(true);
     expect(projection?.('byok-openai-codex', blocked, 'pi')).toBe(true);
     expect(projection?.('meka', blocked, 'pi')).toBe(true);
@@ -463,15 +462,6 @@ describe('Meka model read lifecycle', () => {
     expect(hook.result.current.selection).toEqual(nextSelection);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：session ↔ draft 跨路由会重挂载 hook；同一账号重挂载后
-  //   首帧就沿用上次成功名单，菜单不出现「读取返回前放开全部模型」的窗口。
-  // - Bug／规则依据：docs/dev-rules/meka-model-filter.md「同一账号换 session/项目/
-  //   角色先沿用上次成功名单」；账号切换必须从 null 重新开始，不能串用上个账号名单。
-  // - 现有覆盖缺口：其余用例都只在同一 hook 实例内换 scope，没有覆盖卸载后重挂载。
-  // - 最小失败输入：在一处读到名单后卸载，再在另一 scope 挂载且新读取未返回；
-  //   修复前 selection 为 null，修复后为上次名单。
-  // - tier：unit（jsdom + 内存 fake）。
   it('replays the last account selection on remount and keeps accounts isolated', async () => {
     const firstRead = Promise.withResolvers<typeof mekaSelection>();
     const secondRead = Promise.withResolvers<typeof mekaSelection>();
@@ -494,7 +484,6 @@ describe('Meka model read lifecycle', () => {
     expect(draft.result.current.selection).toEqual(mekaSelection);
     draft.unmount();
 
-    // 同账号换到会话路由：第一次读取还没返回，首帧已经沿用草稿轮次拉到的名单。
     const session = renderHook(() => useMekaModelAllowlist('session:meka'));
     expect(session.result.current.selection).toEqual(mekaSelection);
     await act(async () => {});
@@ -505,7 +494,6 @@ describe('Meka model read lifecycle', () => {
     expect(session.result.current.selection).toEqual(nextSelection);
     session.unmount();
 
-    // 账号切换：缓存按 dataOwnerId 隔离，新账号首帧不会回放上个账号的名单。
     await act(async () => {
       setDataOwnerGeneration('other-account');
     });

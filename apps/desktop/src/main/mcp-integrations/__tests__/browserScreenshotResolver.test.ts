@@ -79,8 +79,6 @@ describe('resolveBrowserScreenshot', () => {
     );
   });
 
-  // Windows 无 symlink 权限的环境跳过（符号链接指向文件，无法用 junction 表达）；
-  // CI/Linux 与有权限的机器仍执行。
   it.skipIf(!canCreateSymlinks())('rejects a symlink inside the media root that points outside it', async () => {
     const runtimeDir = await makeRuntimeDir();
     const mediaRoot = path.join(runtimeDir, 'media', 'browser');
@@ -156,7 +154,6 @@ describe('resolveBrowserScreenshot', () => {
       'Browser screenshot payload is invalid',
     );
 
-    // 合法 Base64,但内容既不是 PNG 也不是 JPEG 签名。
     const unknownMagic: BrowserControlResult = {
       ok: true,
       action: 'screenshot',

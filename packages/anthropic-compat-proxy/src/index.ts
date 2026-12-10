@@ -1,22 +1,3 @@
-/**
- * @cindy/anthropic-compat-proxy
- *
- * Loopback HTTP 反向代理: 让 Claude Code SDK 能通过 Anthropic-compatible gateway
- * (litellm / 自建 LLM proxy 等) 调用第三方模型 (gpt-5.4 / kimi-k2 / glm-5.1 ...) 时,
- * 自动剥掉 Anthropic-only 的请求字段 (output_config / thinking / cache_control / betas),
- * 避免后端 Azure/OpenAI 因不认识这些字段返回 400。
- *
- * 关键设计:
- *   - 仅监听 127.0.0.1,不开放任何外部接口
- *   - 响应字节级 pipe,SSE 流式延迟 ≈ 0
- *   - 默认只对 model 不以 "claude-" 开头的请求做 strip,Claude 模型字节透传
- *   - transform 链可注入自定义改写;什么都不传走默认 [stripNonAnthropicFields]
- */
-
-// `isFetchBlockedPort` / `listenOnFetchSafePort` 是 Fetch 标准 bad port 名单与 Fetch-safe
-// 端口绑定的本仓 SSoT。除本包的 loopback 绑定外，任何"把 loopback URL 交给全局 fetch 的
-// 客户端"或"用 listen(0) 起本地服务再 fetch 它"的地方都必须用同一份，不得另立第二份
-// （desktop 的 codexHttpBridge 与各单测直接 import 它）。
 export { createAnthropicCompatProxy } from './server.js';
 export { createMissingReasoningItemRecoveryRule } from './missing-reasoning-recovery.js';
 export {

@@ -7,11 +7,6 @@ export interface PersistedSessionReconciliationOptions<TRow> {
   onRequiredFailure?(error: unknown): void;
 }
 
-/**
- * Runs create-option reconciliation with different semantics for a fresh create
- * and an existing-session lazy bootstrap. Recovery must fail closed: stale queued
- * options are not safe when the authoritative row cannot be read.
- */
 export async function reconcileCreateOptsFromPersistedSession<TRow>(
   options: PersistedSessionReconciliationOptions<TRow>,
 ): Promise<void> {

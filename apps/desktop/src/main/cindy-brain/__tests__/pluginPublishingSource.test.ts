@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { PluginInstanceRecord, PluginInstanceReceiptFact } from '../pluginInstanceRegistry';
 import type { PluginMarketAuthorizationLookup, PluginMarketInstallationRecord } from '../../plugin-market/ledger';
-import { projectPluginPublishingSource } from '../pluginPublishingSource';
+import { projectPluginPublishingSource, projectPluginDefaultSidebarPlacement, projectPluginOrganizationAdopted } from '../pluginPublishingSource';
 
 const record: PluginInstanceRecord = { instanceKey: '_root__example', contentRelId: '_ns/_root/example',
   ghostId: 'example', namespace: null, namespaceState: 'confirmed', source: 'manual', pluginId: null,
@@ -12,10 +12,8 @@ const receipt: PluginInstanceReceiptFact = { ghostId: 'example', hasNamespace: t
 const market: PluginMarketInstallationRecord = { pluginId: 'public-id', ghostId: 'example', namespace: null,
   releaseId: 'release', version: '1.0.0', sha256: 'a'.repeat(64), scope: 'public', organizationId: null,
   source: 'market', installed: true, updatedAt: '2026-10-20T00:00:00.000Z' };
-// Meka 渠道（`meka-ledger.v1.json`）的同类记录：MCPR 装的插件只写这一份账本。
 const mekaMarket: PluginMarketInstallationRecord = { ...market, pluginId: 'meka-public-id' };
 
-/** 懒读取器的替身：调用即返回固定的第二渠道账本事实。 */
 const mekaLedger = (lookup: PluginMarketAuthorizationLookup) => () => lookup;
 
 describe('publishing provenance does not grant authorship', () => {
@@ -46,8 +44,6 @@ it('projects local authoring identity without treating it as an enterprise or a 
   expect(projectPluginPublishingSource(local, receipt, { kind: 'absent' }).kind).toBe('unavailable');
 });
 
-// Card/source display is separate from publishing authority. Evidence conflicts
-// must never remove the warning on a local replacement (unit / Host projection).
 it('projects display source from the current receipt and exact installation ledger', async () => {
   const { projectPluginInstallationSource: project } = await import('../pluginPublishingSource');
   const installed = { ...record, source: 'market' as const, pluginId: market.pluginId };
@@ -66,17 +62,11 @@ it('projects display source from the current receipt and exact installation ledg
   expect(project({ ...record, source: 'legacy' }, receipt, { kind: 'absent' })).toEqual({ kind: 'unknown' });
 });
 
-/**
- * Bug 依据：`publishingSource` 原先只读 Cindy 账本，MCPR（Meka 渠道）安装的插件在
- * Cindy 账本无记录 → 实例 `source:'manual'` 被判成 `local` → 详情页出现「发布插件」
- * 按钮。来源事实必须把 Meka 账本也作为一等事实，且市场安装不得再退回 local。
- */
 describe('Meka 渠道账本参与发布来源判定', () => {
   it('Cindy 账本无记录、Meka 账本有匹配的已安装记录 → 市场安装，不是 local、不是 unavailable', () => {
     expect(projectPluginPublishingSource(record, receipt, { kind: 'absent' },
       mekaLedger({ kind: 'found', record: mekaMarket })))
       .toEqual({ kind: 'public-market', pluginId: 'meka-public-id', channel: 'meka' });
-    // Meka 渠道的 personal 可见范围同样来自市场（自然人 id 不是组织身份）。
     expect(projectPluginPublishingSource(record, receipt, { kind: 'absent' },
       mekaLedger({ kind: 'found', record: { ...mekaMarket, scope: 'personal', organizationId: 'user-1' } })))
       .toEqual({ kind: 'public-market', pluginId: 'meka-public-id', channel: 'meka' });
@@ -87,7 +77,6 @@ describe('Meka 渠道账本参与发布来源判定', () => {
       mekaLedger({ kind: 'invalid' }))).toEqual({ kind: 'unavailable' });
     expect(projectPluginPublishingSource(record, receipt, { kind: 'absent' },
       () => { throw new Error('meka ledger unreadable'); })).toEqual({ kind: 'unavailable' });
-    // Cindy 账本损坏时同样不因 Meka 记录而放行。
     expect(projectPluginPublishingSource(record, receipt, { kind: 'invalid' },
       mekaLedger({ kind: 'found', record: mekaMarket }))).toEqual({ kind: 'unavailable' });
   });
@@ -110,7 +99,6 @@ describe('Meka 渠道账本参与发布来源判定', () => {
       expect(projectPluginPublishingSource(record, receipt, { kind: 'absent' },
         mekaLedger({ kind: 'found', record: mismatch })).kind).toBe('unavailable');
     }
-    // 显式 Forge 自测安装与 local namespace 的本地开发副本保持原判据，不被市场账本覆盖。
     expect(projectPluginPublishingSource({ ...record, source: 'agent-forge' }, receipt, { kind: 'absent' },
       mekaLedger({ kind: 'found', record: mekaMarket }))).toEqual({ kind: 'local', source: 'agent-forge' });
     expect(projectPluginPublishingSource({ ...record, namespace: 'local' }, { ...receipt, namespace: 'local' },
@@ -128,15 +116,47 @@ describe('Meka 渠道账本参与发布来源判定', () => {
   });
 });
 
-/**
- * Guard（跨文件契约）：两处生产投影都必须把 Meka 渠道账本作为第二来源事实。
- * 只改 `projectPluginPublishingSource` 而不接线时单测全绿、线上按钮照旧出现；
- * 列表（快照）与详情（逐实例）任意一处漏接，两边来源判定就会各说一套。
- */
 describe('生产接线把 Meka 渠道账本接进两处来源投影', () => {
   it('sourcesForInstance 与 prepareListingSources 都注入 Meka 账本事实', () => {
     const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
     expect(source).toContain('readMekaMarketInstallation(record.ghostId, record.namespace)');
     expect(source).toContain('createMekaLedgerListingLookup()');
   });
+});
+
+it('defaults only verified, subscribed organization installations to the top level', () => {
+  const org = { ...record, source: 'market' as const, namespace: 'acme', pluginId: market.pluginId };
+  const fact = { ...receipt, namespace: 'acme' };
+  const row = { ...market, namespace: 'acme', scope: 'organization' as const, organizationId: 'org', defaultInstall: true };
+  const project = (r: PluginInstanceRecord = org, f: PluginInstanceReceiptFact = fact, m: PluginMarketInstallationRecord = row, suppressed = false) =>
+    projectPluginDefaultSidebarPlacement(r, f, { kind: 'found', record: m }, () => suppressed);
+  expect(project()).toBe('top');
+  expect(project(org, fact, row, true)).toBeUndefined();
+  expect(project(org, fact, { ...row, defaultInstall: false })).toBeUndefined();
+  expect(project({ ...org, active: false })).toBeUndefined();
+  expect(project({ ...org, source: 'manual' })).toBeUndefined();
+  expect(project(org, { ...fact, packageSha256: 'other' })).toBeUndefined();
+  expect(project(org, fact, { ...row, source: 'local-market' })).toBeUndefined();
+  expect(projectPluginDefaultSidebarPlacement({ ...org, namespace: null }, receipt,
+    { kind: 'found', record: { ...market, defaultInstall: true } }, () => false)).toBeUndefined();
+});
+
+it('marks only a verified public market installation that the ledger records as added by the organization', () => {
+  const installed = { ...record, source: 'market' as const, pluginId: market.pluginId };
+  const adopted = { ...market, organizationAdopted: true as const };
+  const project = (r: PluginInstanceRecord = installed, f: PluginInstanceReceiptFact = receipt, m: PluginMarketInstallationRecord = adopted) =>
+    projectPluginOrganizationAdopted(r, f, { kind: 'found', record: m });
+  expect(project()).toBe(true);
+  expect(project(installed, receipt, market)).toBeUndefined();
+  expect(project(record)).toBeUndefined();
+  expect(project(installed, { ...receipt, packageSha256: 'b'.repeat(64) })).toBeUndefined();
+  expect(project({ ...installed, pluginId: 'other' })).toBeUndefined();
+  expect(project(installed, receipt, { ...adopted, source: 'local-market' })).toBeUndefined();
+  expect(projectPluginOrganizationAdopted(installed, receipt, { kind: 'absent' })).toBeUndefined();
+  expect(projectPluginOrganizationAdopted(installed, receipt, { kind: 'invalid' })).toBeUndefined();
+  const organization = { ...installed, namespace: 'acme' };
+  expect(project(organization, { ...receipt, namespace: 'acme' },
+    { ...adopted, namespace: 'acme', scope: 'organization', organizationId: 'org' })).toBeUndefined();
+  expect(projectPluginDefaultSidebarPlacement(installed, receipt,
+    { kind: 'found', record: { ...adopted, defaultInstall: true } }, () => false)).toBeUndefined();
 });

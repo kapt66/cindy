@@ -45,12 +45,6 @@ function summarize(paths: string[]): string {
   return paths.length > limit ? `${visible}, ... (+${paths.length - limit})` : visible;
 }
 
-/**
- * Confirm the source carrier is a readable, non-empty file tree.
- *
- * Product-level project, role, and Skill semantics are validated by the runtime
- * and its integration tests, not by the packaging layer.
- */
 export function assertMekaResourceTree(mekaRoot: string): void {
   collectResourceInventory(mekaRoot);
 }

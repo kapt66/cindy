@@ -47,10 +47,6 @@ vi.mock('../../cindy-brain/index.js', () => ({
 }));
 vi.mock('../../cindy-brain/ghostWorkdirPrefs.js', () => ({ isGhostDisabledForWorkdir: () => false }));
 
-// Unit. S2/S3 regressions through the fact/selection/execution entry points:
-// scoped CL facts and ambiguous path hints were absent from host tests, as were
-// late/unknown direct executor replies. Minimal inputs are an unrelated CL or
-// file in the same workspace, a selected registered gitlink, and a timed-out write.
 const mekaDirectory = 'C:/work/game';
 const mekaSubmodule = 'modules/gameplay';
 const mekaInstance = { id: 'remote-1', instanceId: 'Dev machine', available: true, workingDir: '/remote/game' };
@@ -281,8 +277,6 @@ describe('Meka submit Desktop Router adapter', () => {
     expect(mekaRouter.callProjectCapability).not.toHaveBeenCalled();
   });
 
-  // Basis: sessions.agentDeviceId only routes Agent execution (e.g. share:<id> provider);
-  // local P4 workspace and MCPRouter project bindings still belong to this desktop.
   it('resolves both local P4 directory and MCPRouter project bindings when agentDeviceId is set', async () => {
     mekaReadSession.mockResolvedValue([{
       workspaceKind: 'project', workingDir: mekaLocalRoot, remoteHostId: null,
@@ -368,9 +362,6 @@ describe('Meka submit Desktop Router adapter', () => {
     expect(consumeWriteAuthorization).not.toHaveBeenCalled();
   });
 
-  // Unit regression for the Runtime-15 Git append contract. A push with
-  // created:false and no URL still yields the approved MR receipt. Earlier
-  // coverage only exercised replies with a URL and missed this shape.
   it.each([
     { scenario: 'runtime push without a URL', mergeRequest: { created: false }, mismatch: false,
       expectedBranch: 'cindy-meka/feat/meka-123-2' },
@@ -584,7 +575,6 @@ describe('Meka submit Desktop P4 adapter', () => {
     const confirmedResults: Array<boolean | undefined> = [];
     mekaP4Call.mockReset().mockImplementation(async ({ tool, args: toolArgs }) => {
       const callId = 'call-' + ++callSeq;
-      // Mirrors PipeDispatcher.callGhostTool -> bindMekaExecutorDispatch before dispatching to sandbox.
       if (!bindMekaExecutorDispatch(callId, 'meka-p4', 'task', tool, toolArgs, () => true)) {
         return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Meka 提交批次授权已失效或目标已改变' };
       }
@@ -598,7 +588,6 @@ describe('Meka submit Desktop P4 adapter', () => {
           staged: [], unstaged: files.map(file => ({ path: file, change: changelist })) } };
       }
       confirmedResults.push(takeMekaExecutorConfirmation('meka-p4', callId));
-      // Second confirmation attempt on the same single-shot lease must be denied.
       confirmedResults.push(takeMekaExecutorConfirmation('meka-p4', callId));
       return { ok: true, result: { status: 'submitted', reviewId: 901, reviewUrl: 'https://p4.test/reviews/901', changelist } };
     });

@@ -14,11 +14,6 @@ type MekaApprovalScope = {
   p4Binding?: MekaExecutorBinding;
 };
 
-/**
- * Main-owned write approval gate for native Meka submissions.
- * Keeps read-only preflight checks (such as `p4_status`) outside `runMekaApprovedExecutor`
- * and activates the single-shot executor confirmation scope ONLY for the approved `p4_submit` call.
- */
 export function createMekaHostSubmitApprovalGate() {
   const scope = new AsyncLocalStorage<MekaApprovalScope>();
   return {

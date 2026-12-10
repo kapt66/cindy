@@ -1,23 +1,3 @@
-/**
- * main 侧版本控制通知的安全边界单测（CINDY-RW-10）。
- *
- * 测试价值
- * - 生产入口与可观察结果：`sanitizeWorkspaceVcsNotice` / `createWorkspaceVcsNoticeCache` /
- *   `isAllowedPsbRemoteActionPath` 决定 main 会替用户请求哪个 URL、body 带什么，以及渲染层
- *   会看到哪些可点按钮。用户可观察结果：错误路径被拒（不发出请求）vs 合法路径被执行。
- * - Bug／规则依据：更正版契约要求「直接按服务端 actions 的 method/path/body 执行、不要自己拼
- *   路径」，同时**没有 force 分支**。盲信服务端 = 可被指向任意 URL；不放行合法 action = 用户
- *   无法清理。安全边界必须由本文件钉住。
- * - 现有覆盖缺口：新增文件此前无用例；`force-release` / 跨工作区路径 / 绝对 URL / 多余 body
- *   键都没有任何运行期断言。
- * - 最小失败输入：
- *   - action.path 指向另一个 workspaceId；
- *   - path 带 `https://evil.example`、`..`、`?force=1`；
- *   - body 含白名单外的键（如 `force:true`）/ projectIds 非数组；
- *   - 33 个工作区的 notice（缓存上限 32）。
- * - tier：unit（纯函数 + 内存缓存，无网络 / Electron）。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -109,7 +89,6 @@ describe('sanitizeWorkspaceVcsNotice：把服务端 actions 收敛成可安全�
       expect(isAllowedWorkspaceVcsActionPath(WORKSPACE_ID, path), path).toBe(false);
     }
     expect(isAllowedWorkspaceVcsActionPath(WORKSPACE_ID, `/api/cindy/remote/workspaces/${WORKSPACE_ID}/vcs`)).toBe(true);
-    // 合法 query 仍允许（例如服务端用 `?project=1` 指定范围）。
     expect(
       isAllowedWorkspaceVcsActionPath(WORKSPACE_ID, `/api/cindy/remote/workspaces/${WORKSPACE_ID}/vcs/revert?retry=2`),
     ).toBe(true);
@@ -127,14 +106,10 @@ describe('sanitizeWorkspaceVcsNotice：把服务端 actions 收敛成可安全�
 
   it('kind / method 不匹配整条丢弃（服务端形状只用于确认，不用于决定目标）', () => {
     const cases: Array<{ kind: string; method: string; path: string }> = [
-      // inspect-vcs 必须是只读 GET。
       { kind: 'inspect-vcs', method: 'POST', path: `/api/cindy/remote/workspaces/${WORKSPACE_ID}/vcs` },
-      // clean-workspace 必须是 POST；GET / DELETE 一律丢弃。
       { kind: 'clean-workspace', method: 'GET', path: `/api/cindy/remote/workspaces/${WORKSPACE_ID}/vcs/revert` },
       { kind: 'clean-workspace', method: 'DELETE', path: `/api/cindy/remote/workspaces/${WORKSPACE_ID}/vcs/revert` },
-      // 旧版 revert-then-release 固定 DELETE occupy；POST 不放行。
       { kind: 'revert-then-release', method: 'POST', path: `/api/cindy/remote/workspaces/${WORKSPACE_ID}/occupy` },
-      // retry 不再接受任意 method + 任意子路径（旧实现的洞）。
       { kind: 'retry', method: 'DELETE', path: `/api/cindy/remote/workspaces/${WORKSPACE_ID}/occupy` },
       { kind: 'retry', method: 'POST', path: `/api/cindy/remote/workspaces/${WORKSPACE_ID}/vcs/check` },
     ];
@@ -171,7 +146,6 @@ describe('sanitizeWorkspaceVcsNotice：把服务端 actions 收敛成可安全�
         {
           kind: 'inspect-vcs',
           method: 'GET',
-          // 路径形状合法、也属于同一工作区，但不是 inspect-vcs 的固定目标 → 丢弃（不采信）。
           path: `/api/cindy/remote/workspaces/${WORKSPACE_ID}/sessions`,
         },
       ],
@@ -246,7 +220,6 @@ describe('createWorkspaceVcsNoticeCache：有界 + 清除', () => {
       cache.remember(`ws-${index}`, advisory(), 'ensure');
     }
     expect(cache.size()).toBe(PSB_WORKSPACE_VCS_NOTICE_LIMIT);
-    // 最早那条被淘汰；最后一条仍在。
     expect(cache.read('ws-0')).toBeNull();
     expect(cache.read(`ws-${PSB_WORKSPACE_VCS_NOTICE_LIMIT}`)).not.toBeNull();
   });

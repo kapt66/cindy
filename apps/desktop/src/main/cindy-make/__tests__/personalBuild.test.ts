@@ -536,9 +536,6 @@ describe('personal source integration and packaging', () => {
     'retains the app from personal and cleans unpublished copies (cancel: %s)',
     async (cancel) => {
       const h = await fixture();
-      // 产品名必须来自身份正本(packages/maker-shared/src/brandIdentity.ts),不得硬编码:
-      // 实现用 `brandExecutableName(region)` 定位 `out/<appName>-<platform>-<arch>`,
-      // 上游本用例曾写死 'Cindy',而 Meka 的 cn/global 落点是 'CindyMeka'。
       const appName = brandExecutableName('global');
       h.task.profile = { userData: h.userData, appName, region: 'global', passive: false };
       const id = '11111111-1111-4111-8111-111111111111';

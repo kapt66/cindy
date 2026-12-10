@@ -17,13 +17,6 @@ export interface MekaRouterSessionRefreshResult {
   token: string;
 }
 
-/**
- * Host-owned re-authentication hook. When a session-authenticated request is
- * rejected with 401, the client asks the service to re-login from the encrypted
- * credentials it already stores, then replays the request once with the fresh
- * cookie. Returning null keeps the original 401 (nothing stored to re-login
- * with); throwing keeps the reason, which the client surfaces.
- */
 export type MekaRouterSessionRefresher = () => Promise<MekaRouterSessionRefreshResult | null>;
 
 export interface RouterClientDeps {
@@ -31,16 +24,12 @@ export interface RouterClientDeps {
   refreshSession?: MekaRouterSessionRefresher;
 }
 
-/** Marks the async flow started by a refresh, so its own 401s fail fast. */
 const refreshContext = new AsyncLocalStorage<true>();
-/** Concurrent 401s share one re-login per client instance. */
 const refreshInFlight = new WeakMap<RouterClientDeps, Promise<MekaRouterSessionRefreshResult | null>>();
 
 function refreshSession(deps: RouterClientDeps): Promise<MekaRouterSessionRefreshResult | null> {
   const refresh = deps.refreshSession;
   if (!refresh) return Promise.resolve(null);
-  // A 401 raised by the re-login's own follow-up calls must not await the refresh
-  // it is part of (that would deadlock); those calls simply fail.
   if (refreshContext.getStore()) return Promise.resolve(null);
   const pending = refreshInFlight.get(deps);
   if (pending) return pending;
@@ -57,19 +46,11 @@ function errorText(error: unknown): string {
 }
 
 export class MekaRouterRequestError extends Error {
-  /** Maps HTTP statuses that the IPC layer can explain without losing detail. */
   readonly code: 'PERMISSION_DENIED' | 'ALREADY_EXISTS' | undefined;
 
   constructor(
     message: string,
     readonly status: number,
-    /**
-     * 服务端错误回包里的 `error` 文本(没有就不给)。
-     *
-     * 与 `message` 分开保存:message 是给日志／兜底诊断的完整行,可能带响应体片段;
-     * `errorText` 只有服务端自己写的错误句子,发布链可以把它加上 HTTP 状态码拼成
-     * 面向用户的说明,**不含**响应体 JSON 包装。
-     */
     readonly errorText?: string,
   ) {
     super(message);
@@ -79,13 +60,6 @@ export class MekaRouterRequestError extends Error {
   }
 }
 
-/**
- * 接口有 2xx 回包但形状不对。
- *
- * 与 HTTP 状态失败分开:这不是 MCPRouter 拒绝,而是本客户端不认识回包(通常是老版本
- * 服务端换了一种字段形状),用户能做的只有稍后重试或在 MCPRouter 侧升级,
- * 不能按「登录失效」引导重新登录。
- */
 export class MekaRouterResponseInvalidError extends Error {
   constructor(message: string) {
     super(message);
@@ -145,10 +119,6 @@ function normalizeBaseUrl(input: string): string {
     throw new Error('MCPRouter URL must use HTTPS');
   }
   if (url.username || url.password) throw new Error('MCPRouter URL must not contain credentials');
-  // MCPRouter has completed its domain + HTTPS migration. Any previously saved
-  // HTTP or raw-IP origin now resolves to the single production Router so
-  // credentials are never sent over plaintext transport or to a certificate
-  // hostname mismatch.
   const hostname = url.hostname.replace(/^\[|\]$/g, '');
   if (url.protocol === 'http:' || isIP(hostname) !== 0) {
     return new URL(PRODUCTION_MEKA_MCPROUTER_URL).toString().replace(/\/$/, '');
@@ -167,8 +137,6 @@ function normalizeMcpEndpointUrl(input: string): string {
   if (url.username || url.password) {
     throw new Error('MCP endpoint URL must not contain URL credentials');
   }
-  // Query parameters may carry endpoint-scoped authorization (for example
-  // MekaDesign's ?key=mcp_XXX), so unlike an MCPRouter base URL they must survive.
   url.hash = '';
   return url.toString();
 }
@@ -200,14 +168,8 @@ async function request(
 ): Promise<Response> {
   const response = await fetchWithTimeout(deps, `${normalizeBaseUrl(baseUrl)}${pathname}`, init, timeoutMs);
   if (response.status !== 401) return response;
-  // Only session-authenticated requests retry. Login/register/validate-key carry
-  // no session cookie, so a 401 there is a credentials failure and must surface.
   const headers = init.headers as Record<string, string> | undefined;
   if (!headers?.cookie || !deps.refreshSession) return response;
-  // The Router can forget a session without the client knowing (database
-  // replaced, session expired, account re-created). The Host still holds the
-  // encrypted password, so one silent re-login is enough to recover instead of
-  // leaking a raw 401 into every feature that needs the session.
   let refreshFailure: unknown = null;
   const refreshed = await refreshSession(deps).catch((error) => {
     refreshFailure = error;
@@ -230,13 +192,6 @@ async function request(
   );
 }
 
-/**
- * 从错误回包体里取出可公开的错误文本。
- *
- * JSON `{"error": "..."}` 只取 `error` 的字符串值(不把整包 JSON 塞进 message);
- * 不是 JSON 时退回纯文本切片(服务端常见 `Not Found`)。响应体里的其它字段
- * (调试栈、账号标识等)一律不进入这个值。
- */
 function readErrorText(text: string): string | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
@@ -247,7 +202,6 @@ function readErrorText(text: string): string | null {
       if (typeof error === 'string' && error.trim()) return error.trim();
     }
   } catch {
-    // 非 JSON 回包:按纯文本处理。
   }
   return trimmed.slice(0, 200);
 }
@@ -348,7 +302,6 @@ export function createMekaRouterClient(deps: RouterClientDeps = {}) {
       return (await response.json()) as McprCallResponse;
     },
 
-    /** Main-only artifact channel; callers must verify size and SHA-256 before use. */
     async downloadBuildArtifact(
       baseUrl: string,
       sessionToken: string,

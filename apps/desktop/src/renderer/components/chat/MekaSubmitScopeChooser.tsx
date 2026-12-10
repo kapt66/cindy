@@ -9,17 +9,6 @@ import { MekaSubmitScopeBody, type MekaSubmitScopeBodyHandle } from './meka-subm
 const mekaScopeActionRow = 'flex flex-wrap items-center gap-1 [@media(max-height:400px)]:grid [@media(max-height:400px)]:auto-cols-fr [@media(max-height:400px)]:grid-flow-col [@media(max-height:400px)]:items-stretch';
 const mekaScopeToolbarButton = '[@media(max-height:400px)]:h-auto [@media(max-height:400px)]:min-h-6 [@media(max-height:400px)]:min-w-0 [@media(max-height:400px)]:whitespace-normal [@media(max-height:400px)]:px-1 [@media(max-height:400px)]:py-0.5 [@media(max-height:400px)]:text-center [@media(max-height:400px)]:text-12 [@media(max-height:400px)]:leading-[1] [@media(max-height:400px)]:[overflow-wrap:anywhere]';
 
-/**
- * 旧 HTML 卡路径的原生文件选择器（兼容保持：卡头/卡脚/「使用原卡片」都在这里）。
- *
- * 选择/树/搜索/筛选/平铺本体已抽到 `meka-submit/MekaSubmitScopeBody`，由新流程卡
- * 与这条旧路径共用。旧卡行为逐项保留：
- * - 卡头：`选择文件` 标题 + 目标仓 + 已选计数；
- * - 卡脚：取消提交 / 跳过此仓库 / 返回 / 保存选择 / 继续；
- * - 第四行：使用原卡片 + 滚动提示 + 发送中/失败提示；
- * - 全部动作经 `onAction`（旧 composer 注入）派发，back/save/continue 仍以
- *   `batchAction` + `{scopeToken, selection, intent}` JSON 派发。
- */
 export function MekaSubmitScopeChooser({
   scope, onAction, showHtml,
 }: {

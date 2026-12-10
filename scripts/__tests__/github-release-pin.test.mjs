@@ -1,9 +1,3 @@
-// github-release-pin 的单测：GitHub API 限流不得阻断"已 pin 且校验 sha256"的安装，
-// 但其它 API 错误（404 等）与非法 pin 必须继续 fail closed。
-//
-// 背景：2026-09-16 Windows canary 第二次失败——未认证 api.github.com 每出口 IP 只有
-// 60 次/小时，runner 与开发机共用出口 IP，配额耗尽后 codex-package / pi 取元数据直接 403。
-// node 内置 test runner：`node --test scripts/__tests__/github-release-pin.test.mjs`。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -107,7 +101,6 @@ test('resolveInstallReleaseMeta: 上游限流 → 降级为 pin 直链并告警�
 });
 
 test('resolveInstallReleaseMeta: 非限流错误与"pin 不一致"都必须 fail closed', async () => {
-  // 404：pin 指向的 release 没了 → 不得降级
   await assert.rejects(
     resolveInstallReleaseMeta({
       fetchLiveMeta: async () => { throw httpError(404, 'Not Found'); },
@@ -116,7 +109,6 @@ test('resolveInstallReleaseMeta: 非限流错误与"pin 不一致"都必须 fail
     }),
     /HTTP 404/,
   );
-  // 上游元数据与 pin 不一致（digest 漂移）→ 不得降级
   await assert.rejects(
     resolveInstallReleaseMeta({
       fetchLiveMeta: async () => ({ assets: [] }),

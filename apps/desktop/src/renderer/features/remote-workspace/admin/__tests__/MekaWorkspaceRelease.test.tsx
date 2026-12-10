@@ -1,11 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 测试价值
- * - 真实页头、确认和共享任务：检查写回执、进度、确认、作用域及恢复控件。
- * - 退化输入：取消、200、202、残留、未知、权限代次改变和半途隐藏。
- * - tier：unit（jsdom，宿主回执用 Promise 控时，无真实等待）。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 

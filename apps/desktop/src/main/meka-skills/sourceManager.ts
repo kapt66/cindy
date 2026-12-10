@@ -112,7 +112,6 @@ export async function inspectMekaSkillSource(absolutePath: string): Promise<{
   };
 }
 
-/** Adds release-only metadata to package bytes without modifying the selected source folder. */
 export async function applyMekaSkillReleaseVersion(
   packageBytes: Buffer,
   version: string,
@@ -137,10 +136,6 @@ export async function applyMekaSkillReleaseVersion(
   });
 }
 
-/**
- * Grants explicit, owner-bound access to one user-selected source directory.
- * Renderer receives metadata and an opaque source id, never package bytes.
- */
 export class MekaSkillSourceManager {
   private readonly grants = new Map<string, SourceGrant>();
 

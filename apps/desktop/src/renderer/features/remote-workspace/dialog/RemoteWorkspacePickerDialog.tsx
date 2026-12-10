@@ -1,49 +1,3 @@
-/**
- * 「新建远程工作区任务」弹窗。
- *
- * 产品口径（2026-11-25 用户明确要求）：**新建时不选引擎**，只选择/新建工作区；Harness 与
- * 模型在会话草稿页按既有链路选择。所以这里只做三件事：
- *
- *   1. 列出当前身份可用工作区（不可用行显示短状态徽标并禁用，长原因进 tooltip）；
- *   2. 选中一个工作区 = 在 PSB 上把它占用为当前身份（与网页同一把协作锁）；**无人占用时先弹
- *      确认框**（2026-11-27 用户复测：占用会让别人用不了，必须先问一次），确认并占用成功才算
- *      选中；已是 mine 的行直接选中、不弹确认；占用失败给出可行动的原因并停在这里；
- *   3. 主按钮「新建任务」把**已占用**的工作区交接给父级（侧栏 → 导航草稿页；草稿页内 →
- *      换目标），**不再第二次占用**。
- *
- * **不建 PSB 会话**：会话在草稿页首条消息发送时懒创建（引擎取草稿当时的 Harness），
- * 失败不建本地会话、重试复用同一条。这样弹窗与引擎/模型解耦，草稿页完全走原有链路。
- *
- * 2026-11-26 独立审查后的结构：
- *   - 「列出 → 占用 → 刷新补人名 → hydrate VCS → 内联错误」全部在
- *     `usePsbWorkspaceSelection()` 里，草稿页下拉与本弹窗共用；
- *   - 行 UI / 徽标 / 键盘与 ARIA 在 `PsbWorkspaceRow` + `usePsbWorkspaceListKeyboard`；
- *   - 本文件只剩壳：页签、新建工作区表单、页头状态、布局与按钮。
- *
- * ## 归还（2026-11-27）
- *
- * 弹窗里确认占用成功、但用户还没点「新建任务」就换选另一个工作区 / 关闭弹窗 / 卸载时，
- * 这个工作区由 hook 归还（占用无 TTL，不能留下一把没人接着用的锁）；交接成功后（`onCreated`
- * 已回调）释放责任转到草稿 / 任务生命周期，弹窗不再归还。
- *
- * ## 忙时怎么退出
- *
- * 占用可能很慢（网络卡住）。旧实现忙时禁止关闭，用户只能等；现在可以随时取消/关闭：
- * `usePsbWorkspaceSelection().cancel()` 会作废这次尝试，而**它之后若成功落地会被立刻释放**
- * 并记账（占用无 TTL，不能留下界面不可见、无人管理的锁）。占用本身还有 20s 超时。
- *
- * ## 版本控制检查通知（CINDY-RW-10）
- *
- * 占用被旧版 409 `WORKSPACE_VCS_*` 拒绝、或 0.1.180 成功响应附带 advisory（检出脏）时，main
- * 会把通知缓存后广播。弹窗在占用失败后兜底读一次，并以内联形态（`WorkspaceVcsNoticeView
- * variant="inline"`）展示「查看详情 / 一键清理 / 继续」或旧版「重试 / 还原」；成功的 advisory
- * 在弹窗关闭后由全局宿主 / 管理页继续展示。**有内联通知时不再叠加通用错误条**（同一事实）。
- * 渲染层不解析 method/path/body，动作只按 kind 走 `runWorkspaceVcsAction`。
- *
- * 设计口径：DESIGN.md §4（Dialog & Modal / SegmentedControl / Buttons）、§5（圆角与点击目标）、
- * §10（语义 token、双模式）；文案全部走 `remoteWorkspace.dialog.*` / `remoteWorkspace.error.*`。
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useTranslation } from 'react-i18next';
@@ -97,16 +51,9 @@ export type RemoteWorkspacePickerDialogProps = {
 
 type DialogTab = 'existing' | 'create';
 
-/**
- * 「新建工作区」页签总开关（2026-11-27 用户要求：**暂时不提供新建工作区功能**）。
- *
- * 只隐藏页签切换控件与入口，保留代码与既有测试夹具；恢复时把常量改回 `true`，
- * 并同步产品文档与 `RemoteWorkspacePickerDialog.test.tsx` 的页签用例。
- */
 const CREATE_WORKSPACE_TAB_ENABLED = false;
 
 const SECTION_LABEL_CLASS = 'mb-1.5 block text-12 font-medium text-[var(--text-secondary)]';
-/** 客户端 / 模板行与工作区行同一材质（2026-11-26 审查：两个入口的「行」曾各有一套底色/圆角）。 */
 const PICK_ROW_CLASS = cn(
   'flex w-full items-center gap-2.5 rounded-lg border border-[var(--border-default)] px-3 py-1.5 text-left transition-colors outline-none',
   'focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
@@ -139,9 +86,7 @@ export function RemoteWorkspacePickerDialog({
   const [clientId, setClientId] = useState('');
   const [templateKey, setTemplateKey] = useState('');
   const [title, setTitle] = useState('');
-  /** 新建工作区在途（与占用在途分开：两者都让整弹窗进入忙态）。 */
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
-  /** 新建出来就已经 ready、待创建态落下后自动走「确认占用」的工作区。 */
   const [createdSelectTarget, setCreatedSelectTarget] = useState<PsbRemoteWorkspace | null>(null);
 
   const aliveRef = useRef(true);
@@ -183,15 +128,12 @@ export function RemoteWorkspacePickerDialog({
       if (aliveRef.current) setStatus(next);
     } catch (error) {
       if (aliveRef.current) {
-        // 状态探测失败不能把弹窗变成空白：让「列表为什么可能读不到」有一个解释。
         setStatus(null);
         setCreateDataError((previous) => previous ?? readPsbFailure(error));
       }
     }
   }, []);
 
-  // 打开时拉一次；关闭后不再发请求。每次打开按入口页签重置（上次的新建表单与错误
-  // 不跨打开保留）；在途占用由 hook 的 open/unmount 清理保证不留无名占用。
   useEffect(() => {
     if (!open) return;
     setTab(CREATE_WORKSPACE_TAB_ENABLED && !mekaReadOnly ? initialTab : 'existing');
@@ -207,7 +149,6 @@ export function RemoteWorkspacePickerDialog({
     void loadStatus();
   }, [initialTab, loadStatus, mekaReadOnly, open]);
 
-  // 新建工作区表单的客户端 / 模板只在第一次切到该页签时拉一次（不重复打 PSB）。
   useEffect(() => {
     if (
       !open ||
@@ -250,15 +191,11 @@ export function RemoteWorkspacePickerDialog({
   );
   const selectedWorkspace =
     selectedIndex >= 0 ? (selection.workspaces[selectedIndex] ?? null) : null;
-  // 主按钮只交接**已占用**的选择：行点击在确认 / 占用成功后才设 `selectedWorkspaceId`，
-  // 新建出来但还没占用的行（provisioning）即使被选中也不能交接。
   const canSelect =
     !!selectedWorkspace &&
     selection.heldWorkspaceId === selectedWorkspace.id &&
     psbWorkspaceHealth(selectedWorkspace).canStartSession;
 
-  // 弹窗是 `listbox`：激活（Enter/Space/点击）才走确认+占用；方向键只移动焦点。
-  // 不能沿用「焦点跟随选中」的 radio 惯例——那会在键盘浏览时反复弹确认框/占用工作区。
   const keyboard = usePsbWorkspaceListKeyboard({
     role: 'listbox',
     ariaLabel: t('remoteWorkspace.dialog.tabExisting'),
@@ -271,13 +208,8 @@ export function RemoteWorkspacePickerDialog({
     onMoveFocus: () => undefined,
   });
 
-  /**
-   * 激活一个工作区行：mine → 直接选中；无人占用 → 先弹确认，确认并占用成功才选中；
-   * 不可选 / 占用失败 → 保持未选中（失败事实由 hook 的 `actionError` / VCS 通知展示）。
-   */
   const beginWorkspaceSelection = useCallback(
     async (workspace: PsbRemoteWorkspace) => {
-      // 待确认 / 忙时不再叠第二个确认框（双击行、回车连发都走这里）。
       if (mekaReadOnly || busy || selection.pendingOccupy) return;
       const outcome = selection.requestSelect(workspace);
       if (outcome.kind === 'blocked') return;
@@ -294,7 +226,6 @@ export function RemoteWorkspacePickerDialog({
         initialNote: psbWorkspaceNote(workspace),
       });
       if (!confirmation.confirmed) {
-        // 取消 = 不占用、不选中；此前已释放的选择由 outcome.releasedWorkspaceId 清掉选中态。
         selection.cancelOccupy();
         return;
       }
@@ -307,18 +238,12 @@ export function RemoteWorkspacePickerDialog({
 
   const close = useCallback(
     (next: boolean) => {
-      // 关闭/取消 = 放弃这次选择：在途占用作废（它若之后成功会被立刻释放并记账），
-      // 已占用但还没交接的工作区也在 `cancel()` 里归还。
       if (!next && !mekaReadOnly) selection.cancel();
       onOpenChange(next);
     },
     [mekaReadOnly, onOpenChange, selection],
   );
 
-  /**
-   * 主按钮 = **交接**已占用的工作区（占用已在行上确认时完成，这里不再 occupy 第二次）。
-   * 占用失败**不**回调、不导航（产品验收：占用失败不留在草稿里）。
-   */
   const handleSelectWorkspace = useCallback(() => {
     if (!onCreated || busy) return;
     const created = selection.handoffSelection();
@@ -346,11 +271,8 @@ export function RemoteWorkspacePickerDialog({
       if (!aliveRef.current) return;
       const list = next ?? [];
       if (!list.some((workspace) => workspace.id === created.workspace.id)) {
-        // 列表请求失败/尚未反映刚建出的行：本地补上，保证用户看得到自己刚建的工作区。
         selection.adoptWorkspace?.(created.workspace);
       }
-      // 新建成功 → 回到列表页并选中它。**新建不等于占用**：provisioning 时行上是「准备中」
-      // （等 ready 才能占用）；已经 ready 的等本轮创建态清掉后，走与点击行相同的「确认占用」。
       setSelectedWorkspaceId(created.workspace.id);
       setTab('existing');
       if (psbWorkspaceHealth(created.workspace).canStartSession) {
@@ -364,8 +286,6 @@ export function RemoteWorkspacePickerDialog({
     }
   }, [clientId, mekaReadOnly, selection, templateKey, title]);
 
-  // 新建出来就已经 ready 的工作区：等 `creatingWorkspace` 落下后再弹确认（创建在途时禁用选择，
-  // 同步调用会被 `disabled` 挡掉）。
   useEffect(() => {
     if (!open || creatingWorkspace || !createdSelectTarget) return;
     const workspace = createdSelectTarget;
@@ -384,9 +304,6 @@ export function RemoteWorkspacePickerDialog({
       }}
     >
       <Dialog.Portal>
-        {/* 这里调用全局 `confirm()` 弹占用确认框：按 DESIGN §6，遮罩与面板都用 `z-modal`，
-            让后挂载的 ConfirmDialog 按 DOM 顺序压在上面。用 `modal-raised`（10001）会把全局
-            确认框（10000）压在面板下面 —— 2026-12-04 用户验收的占用弹窗层级错误就是这一条。 */}
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
           data-testid="remote-workspace-picker-dialog"
@@ -705,9 +622,6 @@ export function RemoteWorkspacePickerDialog({
             </div>
           ) : null}
 
-          {/* DESIGN.md §4 Dialog & Modal：Cancel 在最左、主操作在最右（视觉与 DOM 同序）。
-              忙时两个按钮都保持可聚焦（loading + allowWhileLoading + aria-disabled），
-              否则开始占用的那一刻焦点会被 disabled 甩回 body。 */}
           <div className="mt-4 flex shrink-0 justify-end gap-2.5">
             <Button type="button" size="lg" variant="secondary" onClick={() => close(false)}>
               {t(

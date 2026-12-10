@@ -1,14 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * UpdateBanner 终态弹窗的**真 store** 唤回链路。
- *
- * 另外两个文件各自 mock 了一半：`updateBannerRelaunchEntry.test.tsx` 直接改 mock 的
- * `dismissed`，`userInfoSectionUpdateFlame.test.tsx` mock 掉 store 只验火焰渲染。
- * 这里不 mock `useUpdateBannerDismiss`，跑「点『稍后』→ dismiss → 火焰 restore → 弹窗重开」
- * 的完整链路：它是该状态下用户唯一的回头路，断了就等于手动安装引导再也出不来。
- */
-
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -77,7 +68,6 @@ describe('UpdateBanner exhausted dialog reclaim path', () => {
     await waitFor(() => {
       expect(screen.queryByText('update.applyExhausted.title')).toBeNull();
     });
-    // The real store, not a mock: dismissing is what the flame later reverses.
     expect(getUpdateBannerDismissState().dismissed).toBe(true);
     expect(getUpdateBannerDismissState().reason).toBe('user');
 

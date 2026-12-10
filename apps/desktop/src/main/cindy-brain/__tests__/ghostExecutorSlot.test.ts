@@ -5,16 +5,6 @@ import {
   MekaSubmitApproval, bindMekaExecutorDispatch, runMekaApprovedExecutor, takeMekaExecutorConfirmation,
 } from '../mekaSubmitApproval';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：`executor-request` 的授权面——只有调用方 manifest 声明过的
- *   (目标, 工具) 才能被执行；自调用、未声明、目标不可用、深度 2 全部拒绝。
- * - Bug／规则依据：插件→插件代调是插件基座新增能力，授权必须窄到"声明过的目标工具"，
- *   否则任何插件都能借执行器越权写别人的东西（`submit-flow-v3-plan.md` §P3）。
- * - 现有覆盖缺口：此前没有执行器调用这一层。
- * - 最小失败输入：未声明目标 / 目标停用 / 自调用 / 目标再发起调用。
- * - tier:unit。
- */
 describe('ghostExecutorSlot', () => {
   const requested = (target: string, tool: string) => ({
     type: 'executor-request',
@@ -82,7 +72,6 @@ describe('ghostExecutorSlot', () => {
       run: slowRun,
     });
     const first = nested.handle('meka-submit', requested('meka-p4', 'p4_submit'));
-    // 目标插件正在跑：它再发起执行器调用会被深度锁拒绝。
     expect((await nested.handle('meka-p4', requested('meka-submit', 'submit'))).errorCode).toBe(
       'DEPTH_EXCEEDED',
     );

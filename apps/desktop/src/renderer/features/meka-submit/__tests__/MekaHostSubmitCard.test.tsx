@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：通过原生底卡选择、确认、交棒和恢复，并检查 Renderer 发出的带 revision 动作。
- * - Bug／规则依据：宿主提交的单一事实、只读回执、账号与会话隔离、结果未知只提供核实入口。
- * - 现有覆盖缺口：旧流程卡测试使用插件 Call ID 与动作编号，无法覆盖新宿主 run 和账号护栏。
- * - 最小失败输入：A→B→A 后空快照、推送与读取乱序、编辑期间另一端改选、未勾选的建议文件或混合 unknown/failed 目标。
- * - tier：unit。真实 React 卡架和选择器，IPC 端口用内存替身。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';

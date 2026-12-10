@@ -95,13 +95,6 @@ function roleManifest(overrides: Partial<MekaRoleManifestFile> = {}): MekaRoleMa
   };
 }
 
-/**
- * A bundled (`isBuiltin: true`) role row other than the shared default role. The package ships no
- * editable bundled role manifest any more — the only bundled row is the read-only default role, which
- * cannot stand in here because it is read-only by contract — but the row-level contract still applies
- * to bundled rows that exist in a user database (an orphan row kept from an older install), so the
- * fixture is spelled out instead of being read from `resources/meka/roles/**`.
- */
 function bundledRole(): MekaRole {
   return {
     id: 'legacy-bundled-role',
@@ -119,10 +112,6 @@ function bundledRole(): MekaRole {
   };
 }
 
-/**
- * A project-owned (therefore editable) role, used to show that the inherited-source notice comes
- * from the manifest rather than from the shared default role.
- */
 function editableRole(): MekaRole {
   return {
     id: 'role-inherited',
@@ -140,7 +129,6 @@ function editableRole(): MekaRole {
   };
 }
 
-/** The shared built-in default role of `projectId`: factory-inclusive, read-only, undeletable. */
 function defaultRole(projectId = 'saga2'): MekaRole {
   const id = `${projectId}-default-role`;
   return {
@@ -165,20 +153,13 @@ function installApi(
     metadata?: MekaProjectMetadata[];
     catalog?: MekaSkillCatalogEntry[];
     inspectFile?: MekaProjectFile | null;
-    /** Manifest Main returns for any role id; tests put the fields under assertion here. */
     roleFile?: Partial<MekaRoleManifestFile>;
-    /**
-     * The display-only keys `meka-role:read-manifest` attaches to the expanded manifest, exactly as
-     * Main computes them. Not a field of `MekaRoleManifestFile`: the panel reads it off the draft
-     * while nothing persists it, so the fixture carries it outside that type on purpose.
-     */
     derivedEntryKeys?: {
       rules: string[];
       skills: string[];
       mcp: string[];
       metadata: string[];
     };
-    /** Mirrors Main, where both reads resolve through the same project file lookup. */
     projectFileMissing?: boolean;
   } = {},
 ) {
@@ -255,7 +236,6 @@ function installApi(
         readManifest: vi.fn(async (id: string) => {
           if (!id) return null;
           const manifest = { ...roleManifest(options.roleFile), id, name: id };
-          // Mirrors Main, which attaches the display-only derived keys to the read result only.
           return options.derivedEntryKeys
             ? { ...manifest, derivedEntryKeys: options.derivedEntryKeys }
             : manifest;
@@ -296,23 +276,12 @@ function renderRoute(initialEntry = '/') {
   );
 }
 
-/**
- * The row wrapper `<div>` of one entry inside a resource list, so a query can be scoped to that row
- * instead of to the whole panel (which renders several `meka.remove` buttons at once).
- */
 function listRowOf(element: HTMLElement): HTMLElement {
   const row = element.closest('div');
   if (!row) throw new Error('resource row not found');
   return row;
 }
 
-/**
- * The read-only panel renders "inherited source" state for every resource area: the manifest may
- * carry `useProjectDefaults`, `includeAllProjectMetadata` and/or `includeAllBundledSkills`, and all
- * three are expanded at resolve time rather than spelled out in the role's own lists. The notice is
- * manifest-driven, so it also shows up on a project-owned (editable) role, and it never pretends
- * those flags are toggles.
- */
 const INHERITED_SOURCE_NOTICE_TEST_IDS = [
   'meka-role-inherited-sources-rules',
   'meka-role-inherited-sources-skills',
@@ -516,7 +485,6 @@ describe('Meka project and role create states', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Legacy bundled role' }));
     const roleName = (await screen.findByLabelText('meka.roleName')) as HTMLInputElement;
     expect(roleName.disabled).toBe(false);
-    // No edit yet: the header offers neither Save nor Cancel.
     expect(screen.queryByRole('button', { name: 'logic.confirm.cancel' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'meka.saveRole' })).toBeNull();
     fireEvent.change(roleName, { target: { value: 'Edited bundled role' } });
@@ -546,7 +514,6 @@ describe('Meka project and role create states', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'logic.confirm.cancel' }));
 
-    // Cancel drops the draft and the header returns to its no-edit state.
     await waitFor(() =>
       expect((screen.getByLabelText('meka.roleName') as HTMLInputElement).value).toBe(loadedName),
     );
@@ -569,7 +536,6 @@ describe('Meka project and role create states', () => {
     expect(await screen.findByText('meka.configurationSourceBuiltin')).toBeTruthy();
     const name = (await screen.findByLabelText('meka.projectName')) as HTMLInputElement;
     expect(name.disabled).toBe(false);
-    // Nothing changed since load, so there is no edit to save or cancel.
     expect(screen.queryByRole('button', { name: 'logic.confirm.cancel' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'meka.save' })).toBeNull();
 
@@ -578,7 +544,6 @@ describe('Meka project and role create states', () => {
     const save = screen.getByRole('button', { name: 'meka.save' });
     fireEvent.click(cancel);
     expect(name.value).toBe('Project A');
-    // Cancelling returns to the no-edit state as well.
     await waitFor(() => expect(screen.queryByRole('button', { name: 'meka.save' })).toBeNull());
 
     fireEvent.change(name, { target: { value: 'Recovered SAGA2' } });
@@ -646,8 +611,6 @@ describe('Meka project and role create states', () => {
         },
       ],
       {
-        // The real default-role manifest: a behavior prompt, all three inherited sources and empty
-        // explicit lists (the sources are expanded at resolve time, not spelled out here).
         roleFile: {
           projectId: 'saga2',
           displayName: '默认角色',
@@ -664,7 +627,6 @@ describe('Meka project and role create states', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: '默认角色' }));
 
-    // Factory-inclusive but inert: every field the panel renders is disabled.
     expect(((await screen.findByLabelText('meka.roleName')) as HTMLInputElement).disabled).toBe(
       true,
     );
@@ -676,16 +638,11 @@ describe('Meka project and role create states', () => {
       expect((field as HTMLInputElement).disabled).toBe(true);
     }
     expect(screen.getByText('meka.defaultRoleDescription')).toBeTruthy();
-    // Factory-inclusive means all three inherited sources are reported in every resource area, even
-    // though the default role's own lists stay empty.
     for (const testId of INHERITED_SOURCE_NOTICE_TEST_IDS) {
       expect(screen.getByTestId(testId)).toBeTruthy();
     }
-    // A genuinely read-only role is the only place the note may claim read-only, so this is where
-    // the wording without the editable caveat is asserted.
     expect(screen.getAllByText('meka.roleInheritedSourcesNote')).toHaveLength(3);
     expect(screen.queryAllByText('meka.roleInheritedSourcesNoteEditable')).toHaveLength(0);
-    // Every source is badged once per resource area (rules, skills, MCP) on the real default role.
     for (const label of [
       'meka.roleInheritsProjectDefaults',
       'meka.roleIncludesAllProjectMetadata',
@@ -693,10 +650,8 @@ describe('Meka project and role create states', () => {
     ]) {
       expect(screen.getAllByText(label)).toHaveLength(3);
     }
-    // No Save even after a programmatic change attempt, and no delete for a built-in role.
     expect(screen.queryByRole('button', { name: 'meka.saveRole' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'meka.deleteRole' })).toBeNull();
-    // A read-only panel has no draft to discard, so it must not offer Cancel either.
     expect(screen.queryByRole('button', { name: 'logic.confirm.cancel' })).toBeNull();
     expect(api.updateRole).not.toHaveBeenCalled();
   });
@@ -714,17 +669,12 @@ describe('Meka project and role create states', () => {
     ]);
     renderRoute('/?projectId=saga2');
 
-    // Start a new role (a genuinely pending draft), then select the read-only default role.
     fireEvent.click(await screen.findByRole('button', { name: 'meka.newRole' }));
     fireEvent.click(await screen.findByRole('button', { name: '默认角色' }));
 
     await screen.findByLabelText('meka.roleName');
     expect(screen.queryByRole('button', { name: 'meka.saveRole' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'logic.confirm.cancel' })).toBeNull();
-    // LIMIT: this asserts the settled state — the abandoned new-role draft must not leave a
-    // Cancel/Save behind. The single render frame between the click and the role effect is
-    // also covered by `canCancelDraft`'s `!roleReadOnly`, but is not observable here because
-    // testing-library flushes effects before it returns.
   });
 
   it('restores discipline and domain bulk selection for role resources', async () => {
@@ -882,12 +832,9 @@ describe('Meka role inherited-source visibility', () => {
 
     for (const testId of INHERITED_SOURCE_NOTICE_TEST_IDS) {
       const notice = await screen.findByTestId(testId);
-      // All three sources are reported as read-only state, once per resource area.
       expect(within(notice).getByText('meka.roleInheritsProjectDefaults').tagName).toBe('SPAN');
       expect(within(notice).getByText('meka.roleIncludesAllProjectMetadata').tagName).toBe('SPAN');
       expect(within(notice).getByText('meka.roleIncludesAllBundledSkills').tagName).toBe('SPAN');
-      // Declared order is the contract: project defaults, then project metadata, then the bundled
-      // catalog. The panel reads them top-to-bottom, so a reshuffle is a user-visible regression.
       expect(
         within(notice)
           .getAllByText(/^meka\.roleIncludes|^meka\.roleInherits/)
@@ -897,13 +844,7 @@ describe('Meka role inherited-source visibility', () => {
         'meka.roleIncludesAllProjectMetadata',
         'meka.roleIncludesAllBundledSkills',
       ]);
-      // The explanation has to be readable on screen, not hidden in a tooltip. This role is
-      // project-owned and therefore editable, so the note is the variant without the read-only
-      // clause; the read-only wording is asserted on the shared default role instead.
       expect(within(notice).getByText('meka.roleInheritedSourcesNoteEditable')).toBeTruthy();
-      // Read-only state, not an implied toggle: the notice itself carries no control and no
-      // pressed state even though this role is editable and the panel uses `aria-pressed` chips
-      // for its real selections elsewhere.
       expect(within(notice).queryAllByRole('checkbox')).toHaveLength(0);
       expect(within(notice).queryAllByRole('button')).toHaveLength(0);
       expect(notice.querySelectorAll('[aria-pressed]').length).toBe(0);
@@ -968,16 +909,12 @@ describe('Meka role inherited-source visibility', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Inherited role' }));
     await screen.findByLabelText('meka.roleName');
 
-    // Regression lock for the third source: the bundled catalog alone has to open every notice,
-    // exactly once per resource area. When the notice's render condition only looked at the two
-    // project-wide flags this whole case rendered nothing, so each assertion below is the guard.
     for (const testId of INHERITED_SOURCE_NOTICE_TEST_IDS) {
       const notice = await screen.findByTestId(testId);
       expect(within(notice).getAllByText('meka.roleIncludesAllBundledSkills')).toHaveLength(1);
       expect(within(notice).getByText('meka.roleIncludesAllBundledSkills').tagName).toBe('SPAN');
       expect(within(notice).queryByText('meka.roleInheritsProjectDefaults')).toBeNull();
       expect(within(notice).queryByText('meka.roleIncludesAllProjectMetadata')).toBeNull();
-      // Read-only state, not an implied toggle: same shape as the all-three case above.
       expect(within(notice).queryAllByRole('checkbox')).toHaveLength(0);
       expect(within(notice).queryAllByRole('button')).toHaveLength(0);
       expect(notice.querySelectorAll('[aria-pressed]').length).toBe(0);
@@ -1000,8 +937,6 @@ describe('Meka role inherited-source visibility', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Inherited role' }));
     await screen.findByLabelText('meka.roleName');
-    // The role is loaded and its empty resource list is on screen, so a missing notice is the
-    // manifest's answer rather than a panel that never rendered.
     expect(screen.getByText('meka.rulesEmpty')).toBeTruthy();
     for (const testId of INHERITED_SOURCE_NOTICE_TEST_IDS) {
       expect(screen.queryByTestId(testId)).toBeNull();
@@ -1010,13 +945,6 @@ describe('Meka role inherited-source visibility', () => {
   });
 });
 
-/**
- * P1: the remove button on a switch-derived row was a dead control. The panel dropped the entry from
- * the draft, the save succeeded, and the runtime laid the entry back down from the project's
- * `roleDefaults` / the bundled catalog — so the row returned. Main now reports which keys it derived
- * (`derivedEntryKeys` on the `read-manifest` result) and the panel offers no removal for them, while
- * keeping the checkbox, which is the exclusion an `enabled: false` selection really performs.
- */
 describe('Meka role switch-derived entries cannot be removed', () => {
   afterEach(() => {
     cleanup();
@@ -1055,23 +983,18 @@ describe('Meka role switch-derived entries cannot be removed', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Inherited role' }));
     await screen.findByLabelText('meka.roleName');
 
-    // Rules (`rule.id`): the derived row has no trash but keeps the checkbox that excludes it.
     const derivedRuleRow = listRowOf(screen.getByDisplayValue('Derived rule text'));
     const ownRuleRow = listRowOf(screen.getByDisplayValue('Own rule text'));
     expect(within(derivedRuleRow).queryByRole('button', { name: 'meka.remove' })).toBeNull();
     expect(within(derivedRuleRow).getByRole('checkbox')).toBeTruthy();
     expect(within(ownRuleRow).getByRole('button', { name: 'meka.remove' })).toBeTruthy();
 
-    // MCP (`entry.id`): same split. The panel has no `excludeDefaults` writer, so the checkbox is
-    // the only exclusion the runtime would have honoured for the derived row.
     const derivedMcpRow = listRowOf(screen.getByText('derived-mcp'));
     const ownMcpRow = listRowOf(screen.getByText('own-mcp'));
     expect(within(derivedMcpRow).queryByRole('button', { name: 'meka.remove' })).toBeNull();
     expect(within(derivedMcpRow).getByRole('checkbox')).toBeTruthy();
     expect(within(ownMcpRow).getByRole('button', { name: 'meka.remove' })).toBeTruthy();
 
-    // Skills (`isLegacySkill ? id : skillId`): with an empty catalog every skill id is "unknown"
-    // and renders under `meka.legacySkillReferences`, where the derived one is un-removable too.
     const derivedSkillRow = listRowOf(screen.getByText('derived-skill'));
     const ownSkillRow = listRowOf(screen.getByText('own-skill'));
     expect(within(derivedSkillRow).queryByRole('button', { name: 'meka.remove' })).toBeNull();
@@ -1080,12 +1003,6 @@ describe('Meka role switch-derived entries cannot be removed', () => {
   });
 });
 
-/**
- * The copy path the `MEKA_BUILTIN_READ_ONLY` message points users at ("copy it to a project role
- * instead"). The copy keeps all three switches, so the runtime still absorbs the same sources, but
- * it is project-owned and fully editable — which is why the notice must switch to the editable key
- * instead of inheriting the read-only one from the original.
- */
 describe('Meka role copy of the shared default role', () => {
   afterEach(() => {
     cleanup();
@@ -1107,20 +1024,16 @@ describe('Meka role copy of the shared default role', () => {
     renderRoute('/?projectId=project-a');
 
     fireEvent.click(await screen.findByRole('button', { name: '默认角色' }));
-    // The original is the read-only shared contract: no editable field and no save entry.
     const originalName = (await screen.findByLabelText('meka.roleName')) as HTMLInputElement;
     expect(originalName.disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'meka.saveRole' })).toBeNull();
 
-    // Copy is a create → reload → re-read chain, so it is settled inside `act` before asserting: the
-    // panel swaps the read-only original for the new draft only after that chain resolves.
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'meka.copyRole' }));
     });
     await act(async () => {});
 
     expect(api.createRole).toHaveBeenCalledTimes(1);
-    // Dropping a switch here would silently change what the copy mounts, so the copy keeps all three.
     expect(api.createRole.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({
         projectId: 'project-a',
@@ -1132,8 +1045,6 @@ describe('Meka role copy of the shared default role', () => {
       }),
     );
 
-    // Project-owned, therefore editable: the fields are live, the exclusion checkboxes are usable,
-    // and an edit produces the Save entry a read-only role can never offer.
     await waitFor(() =>
       expect((screen.getByLabelText('meka.roleName') as HTMLInputElement).disabled).toBe(false),
     );
@@ -1150,7 +1061,6 @@ describe('Meka role copy of the shared default role', () => {
       target: { value: 'Copy of the default role' },
     });
     expect(screen.getByRole('button', { name: 'meka.saveRole' })).toBeTruthy();
-    // The copy chain's tail (the reload that re-lists the project) settles after the assertions.
     await act(async () => {});
   });
 });

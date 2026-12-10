@@ -65,13 +65,8 @@ async function main() {
   loadDotenv(undefined, { refreshReleaseConfig: false });
   const args = parseArgs(process.argv.slice(2));
   const release = validateBuildInfo(args.buildInfo);
-  // 发布物里的 runtime 是**单文件**形态（claude / codex 单文件 / ripgrep），与桌面端打包用的
-  // codex-package 目录分发不是同一份产物。这里先确保它们就位，否则 collectLocalRuntimeAssets
-  // 会在读 apps/<dir>/<platform>/.version 时 ENOENT（2026-09-16 canary 的失败点）。
   await ensurePublishedRuntimes(release.platformKey);
   const localRuntimeAssets = collectLocalRuntimeAssets(release.platformKey);
-  // 桌面端启动真正消费的 codex 是**目录分发**（manifest.codexPackage）；它直接复用
-  // pin 记录的上游官方整包，不依赖发版机本地 apps/codex-package-bin 的落位状态。
   const dirDistAssets = collectPinnedDirDistAssets(release.platformKey);
   const endpointManifestText = buildPublishedEndpointManifest(
     fs.readFileSync(endpointManifestPath(release.region), 'utf8'),
@@ -139,7 +134,6 @@ async function main() {
   const localManifestPath = path.join(path.dirname(release.buildInfoPath), canaryKey);
   fs.writeFileSync(localManifestPath, manifestText);
 
-  // Publication order is intentional: immutable bytes first, mutable pointer last.
   const installerResult = await putImmutableArtifact(storage, installerKey, release.installer);
   const hotfixResult = await putImmutableArtifact(storage, hotfixKey, release.hotfix);
   await storage.putText('endpoint.json', endpointManifestText);

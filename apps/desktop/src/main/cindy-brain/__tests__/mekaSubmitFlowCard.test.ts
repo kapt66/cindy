@@ -1,7 +1,3 @@
-/**
- * Meka 声明式流程卡：载荷校验 + 宿主状态机（两态/动作世代/墓碑/回执）。
- * 用纯 DI 假时钟，不碰 Electron；只测新流程，旧 HTML 卡路径由 cardService.test.ts 覆盖。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { GhostCardService, type GhostCardRow, type GhostCardServiceDeps } from '../cardService';
@@ -141,7 +137,6 @@ describe('parseMekaFlowUi', () => {
     }));
     expect(parsed?.choices?.mode).toBe('multi');
     expect(parsed?.actions[0].selection).toBe(true);
-    // single 缺 actionId、重复 option id、超过上限、agent 态带 choices 一律拒。
     expect(parseMekaFlowUi(flowUi(2, 'user', [{ id: rid('x', 2) }], {
       kind: 'choices', mode: 'single', options: [{ id: 'a', label: 'A' }],
     }))).toBeUndefined();
@@ -237,7 +232,6 @@ describe('GhostCardService declarative Meka flow', () => {
     expect(broadcast.mock.calls.at(-1)![0].mekaFlow).toMatchObject({ phase: 'agent', actions: [] });
     expect(action?.isCurrent()).toBe(true);
 
-    // A newer working card does not invalidate the click that is being delivered.
     advance(1_500);
     expect(svc.handleCardUpdate(GHOST, flowUpdate(3, 'agent'), false, undefined, () => true, () => true, () => true, true).accepted).toBe(true);
     expect(action?.isCurrent()).toBe(true);
@@ -253,13 +247,11 @@ describe('GhostCardService declarative Meka flow', () => {
     expect(first?.isCurrent()).toBe(true);
     first?.record();
 
-    // 插件在同一调用上发下一张 user 卡：上一世代的 lastAction 不能把新卡动作判成 stale。
     expect(svc.handleCardUpdate(GHOST, flowUpdate(3, 'user', [{ id: rid('ok', 3) }]),
       false, undefined, () => true, () => true, () => true, true).accepted).toBe(true);
     const next = svc.prepareMekaFlowAction(GHOST, 'call', 'task', rid('ok', 3));
     expect(next?.isCurrent()).toBe(true);
 
-    // 同世代重复 prepare 仍按双击防抖拒绝。
     next?.record();
     expect(svc.prepareMekaFlowAction(GHOST, 'call', 'task', rid('ok', 3))?.isCurrent()).toBe(false);
   });
@@ -351,7 +343,6 @@ describe('GhostCardService declarative Meka flow', () => {
   it('keeps an in-flight flow actionable across the dispatcher reopen, and never revives a tombstone', () => {
     const { svc } = register();
     expect(svc.handleCardUpdate(GHOST, flowUpdate(2, 'user', [{ id: rid('ok', 2) }]), false, undefined, () => true, () => true, () => true, true).accepted).toBe(true);
-    // cardActionDispatch 在派发前无条件 reopenForAction；新流程必须保持可派发。
     svc.reopenForAction('call', { ghostId: GHOST, sessionId: 'task' });
     expect(svc.prepareMekaFlowAction(GHOST, 'call', 'task', rid('ok', 2))).not.toBeNull();
     svc.finalizeCall('call');

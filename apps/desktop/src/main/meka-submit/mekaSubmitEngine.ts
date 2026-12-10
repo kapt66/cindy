@@ -96,8 +96,6 @@ function mekaScopeMatches(a: MekaPsbSubmitScope | null | undefined, b: MekaPsbSu
 }
 
 function mekaRebindScope(saved: MekaPsbSubmitScope | undefined, live: MekaPsbSubmitScope | null) {
-  // The persisted identity authorizes this recovery. The live generation
-  // fences the new request against a switch while the PSB client is awaiting I/O.
   if (saved && live && mekaSamePsbIdentity(saved, live)) {
     return Object.freeze({ ...saved, ownerGeneration: live.ownerGeneration });
   }
@@ -146,17 +144,12 @@ function mekaCompactExecutionFiles(payload: MekaSubmitPayload): MekaSubmitPayloa
       files: (target.files ?? []).filter(file => selections.get(target.targetKey)?.has(file.path))
         .map(({ path, action, changelist }) => ({ path, action, changelist })),
     })),
-    // A retry still needs the confirmed executor path, rename and gitlink
-    // facts. Retain them for every selected file and keep all target metadata.
     mekaPlan: payload.mekaPlan?.map(target => ({
       ...target, files: target.files.filter(file => selections.get(target.id)?.has(file.relativePath)),
     })),
   };
 }
 
-// Match the Store's ordinary 4 MiB minus 64 KiB write ceiling. Reserve room
-// for one normalized VCS result (including the bounded URL copies in the
-// artifact, registration evidence and receipt) before dispatching each write.
 const mekaExecutionWriteLimit = 4 * 1024 * 1024 - 64 * 1024;
 const mekaExecutionResultReserve = 64 * 1024;
 
@@ -238,16 +231,12 @@ function mekaRecheckParent(
   for (const [scope, head] of mergedHeads) {
     const submodule = submodules.find(item => item?.path === scope);
     const preview = mekaGitReadData(read?.submodules.find(item => item.path === scope)?.reply, 'git.preview');
-    // The root inventory can omit a gitlink when both checkouts were reset.
-    // Require the committed parent pointer and the live child HEAD to agree
-    // with the independently verified MR SHA.
     if (submodule?.initialized !== true || submodule.dirty !== false || mekaGitCommitSha(submodule.gitlinkCommit) !== head ||
         mekaGitCommitSha(submodule.headCommit) !== head || mekaGitCommitSha(preview?.commitSha) !== head) {
       return { ...parent, waitingReason: '请将父仓子模块指针更新到子仓合并后的最新提交后再重试' };
     }
   }
   const selected = new Set(run.targets.find(target => target.targetKey === parent.id)?.selectedPaths);
-  // Only remove dependency paths proven absent in the fresh exact inventory.
   for (const scope of dependencies) selected.delete(scope);
   if ([...selected].some(file => !freshPaths.has(file)) ||
       root.files.some(file => file.previousPath && selected.has(file.relativePath) !== selected.has(file.previousPath))) {
@@ -273,7 +262,7 @@ export function createMekaSubmitEngine(deps: MekaSubmitEngineDeps) {
   const emit = (context: MekaSubmitEngineContext, event: MekaSubmitEvent) => {
     if (!context.isCurrent()) return;
     for (const listener of listeners) {
-      try { listener(event); } catch { /* delivery must not interrupt the committed run */ }
+      try { listener(event); } catch { }
     }
   };
   const publish = (context: MekaSubmitEngineContext, row: MekaStored) =>
@@ -308,8 +297,6 @@ export function createMekaSubmitEngine(deps: MekaSubmitEngineDeps) {
     };
     let result = preserveEvidence ? await saveWithinLimit(payload) : await save(payload);
     if (!result && (persistExecution || context.isCurrent())) {
-      // A rejected size check did not consume the CAS revision. Use the
-      // retained execution store for every attempt, even after an owner switch.
       const trimmed = mekaTrimExecutionHistory(payload);
       result = await saveWithinLimit(trimmed);
       if (!result && (persistExecution || context.isCurrent())) {
@@ -328,7 +315,6 @@ export function createMekaSubmitEngine(deps: MekaSubmitEngineDeps) {
     if (!row || !context.isCurrent() || (sessionId && row.sessionId !== sessionId)) return null;
     if (sessionId) return row;
     if (!await context.hasSession(row.sessionId) || !context.isCurrent()) return null;
-    // On first access after DB installation the readiness check may have recovered the row.
     return row.status === 'executing' ? await context.store.getById(runId) : row;
   }
 
@@ -465,8 +451,6 @@ export function createMekaSubmitEngine(deps: MekaSubmitEngineDeps) {
             artifact.targetBranch === target.destination));
       })) return mekaRejected('review_changed', '追加目标已变化，请刷新后重新确认');
     }
-    // A type-only Router request reuses the current submit branch. Refuse that
-    // path when the approved action is to create a new MR.
     const gitStatuses = new Map<string, ReturnType<typeof mekaGitReadData>>();
     for (const item of batch) {
       if (item.kind === 'p4' || previous.targets.find(target => target.targetKey === item.id)?.review?.mode !== 'create') continue;
@@ -566,8 +550,6 @@ export function createMekaSubmitEngine(deps: MekaSubmitEngineDeps) {
             mode: 'review', files: item.files.filter(file => paths.has(file.relativePath)).map(file => file.path),
             changelist: item.changelist, message,
             ...(append ? { expectedReviewId: review.reviewId } : {}),
-            // The directory certifies email identity for PSB. The P4 adapter
-            // requires separate, exact Swarm usernames for reviewer writes.
           }, current);
         } else {
           raw = await deps.executeMekaGit(item.projectId, {
@@ -739,8 +721,6 @@ export function createMekaSubmitEngine(deps: MekaSubmitEngineDeps) {
 
   async function mekaCancel(context: MekaSubmitEngineContext, row: MekaStored): Promise<MekaSubmitOpenResult> {
     if (!context.isCurrent()) return mekaIdentity();
-    // Older rows can have artifacts but no receipt. Materialize a receipt when
-    // it fits, then use the Store's hard-limit CAS for legacy oversized rows.
     if (!row.payload.receipt && mekaReceipt({ ...row.payload, ...mekaView(row) }, 'partial')) {
       try {
         const next = await mekaSave(context, row, { status: 'cancelled', canConfirm: false });

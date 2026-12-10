@@ -11,7 +11,6 @@ import { PSB_FORMAL_HOST, PSB_TEST_HOST } from '../remote-workspace/psbEndpoint.
 export const MEKA_MODEL_SUPPLY_SOURCE_ID = MEKA_MANAGED_MODEL_PROVIDER_ID;
 export const MEKA_MODEL_SUPPLY_WIRE_PROTOCOL = 'openai-responses';
 
-// One deadline for issuer, PSB's potentially paginated claim, and model discovery.
 const MEKA_SUPPLY_TIMEOUT_MS = 40_000;
 const MEKA_SUPPLY_CREDENTIAL_BYTES = 32 * 1024;
 const MEKA_SUPPLY_MODELS_BYTES = 2 * 1024 * 1024;
@@ -21,7 +20,6 @@ const MEKA_SUPPLY_BACKOFF_MINUTES = [1, 5, 15] as const;
 const MEKA_SUPPLY_MAX_REJECTED_KEYS = 32;
 const MEKA_SUPPLY_REJECTED_KEY_COOLDOWN_MS = 5 * MEKA_SUPPLY_MINUTE;
 
-/** Prune expired fingerprints and return the earliest active cooldown at capacity. */
 export function mekaRejectedKeysRetryAt(rejected: Map<string, number>, now: number): number {
   let earliest = Infinity;
   for (const [fingerprint, until] of rejected) {
@@ -31,7 +29,6 @@ export function mekaRejectedKeysRetryAt(rejected: Map<string, number>, now: numb
   return rejected.size >= MEKA_SUPPLY_MAX_REJECTED_KEYS ? earliest : 0;
 }
 
-/** Record an in-flight rejection even if another lease filled the last slot. */
 export function rememberMekaRejectedKey(rejected: Map<string, number>, fingerprint: string, now: number): void {
   const retryAt = mekaRejectedKeysRetryAt(rejected, now);
   if (retryAt && !rejected.has(fingerprint)) {
@@ -104,7 +101,6 @@ function mekaFailure(stage: MekaSupplyStage, reason: MekaSupplyFailureReason): M
 
 const MEKA_PSB_ERROR_BYTES = 4_096;
 
-/** 从 PSB 403 响应体中只提取白名单业务码（不透传原文），无法解析时回退为通用 forbidden。 */
 async function readPsbForbiddenFailureReason(
   response: Response,
 ): Promise<'identity-not-linked' | 'forbidden'> {
@@ -117,16 +113,10 @@ async function readPsbForbiddenFailureReason(
   }
 }
 
-/**
- * 归一化主机名：WHATWG URL 保留尾点（`https://psb.example.test./` 的 hostname 仍是
- * `psb.example.test.`，`%2E` 也会被归一成尾点，`..` 会原样保留成 `..`），而尾点只是
- * 同一个部署的等价写法；去掉**全部**尾点并小写后再比较（`...` 逐个去掉不能只去一个）。
- */
 function mekaHostKey(url: URL): string {
   return url.hostname.replace(/\.+$/, '').toLowerCase();
 }
 
-/** 归一化来源比较键：scheme + 归一化主机名 + 非默认端口（URL 默认端口序列化为空）。 */
 function mekaOriginKey(value: URL | string): string | null {
   let url: URL;
   try { url = typeof value === 'string' ? new URL(value) : value; } catch { return null; }
@@ -332,10 +322,6 @@ export function createMekaModelSupplyService(deps: MekaSupplyDeps): MekaModelSup
     scheduleMekaBackground();
   }
 
-  /**
-   * 网络恢复时立刻为不可用连接重排恢复（跳出 5m/15m 本地退避，仍尊重服务端 Retry-After
-   * 与被拒密钥冷却；已健康、在途或无权账号均为无操作）。
-   */
   function recoverOnNetworkRestored(): void {
     if (!mekaBackground || 'state' in readScope() || credentials || inflight ||
       last?.state !== 'unavailable') return;
@@ -540,11 +526,6 @@ export function createMekaModelSupplyService(deps: MekaSupplyDeps): MekaModelSup
     return promise;
   }
 
-  /**
-   * 仅刷新模型清单（对齐 Cindy AI 的刷新策略）：已有有效租约时直接用现有凭证请求
-   * Sub2API `/models`，不重复向 PSB 领钥；尚无有效凭证时才走 `start(true)` 领钥并发现。
-   * 临时失败保留已有健康目录（LKG），但向调用方返回本次真实失败结果以便正确退避与提示。
-   */
   function refreshModels(): Promise<MekaSupplyRefreshResult> {
     const scope = readScope();
     if ('state' in scope) {

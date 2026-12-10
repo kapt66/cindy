@@ -48,7 +48,6 @@ export function createMekaVcsRevisionOperations(
         return result?.kind === 'gitBranches' ? { ...result, canSwitch } : { kind: 'readFailed' };
       }
       case 'rejected': {
-        // 保留 main/PSB 的具体失败原因，UI 不能吞成笼统的「版本信息不可用」。
         const reason = typeof data.errorZh === 'string' && data.errorZh.trim() ? data.errorZh : undefined;
         return { kind, ...(reason ? { errorZh: reason } : {}) };
       }

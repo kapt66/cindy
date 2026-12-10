@@ -7,8 +7,6 @@ import {
   isProviderRequestPath,
 } from '../provider-url.js';
 
-// R3 P1-3 / unit: the remote route gate rejects addresses of the runner itself.
-// Local no-auth tests don't cover wildcard binds or canonicalized IPv4-mapped addresses.
 it.each([
   ['localhost', true], ['api.localhost.', true], ['127.8.9.10', true],
   ['[::1]', true], ['[::]', true], ['0.0.0.0', true],

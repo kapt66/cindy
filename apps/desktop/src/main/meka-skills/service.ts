@@ -60,7 +60,6 @@ function sameOwner(expected: { dataOwnerId: string; generation: number }): boole
   );
 }
 
-/** Main-process orchestration for MCPRouter Meka Skill browse and install. */
 export class MekaSkillMarketService {
   private previewCache: PreviewPackageCache | null = null;
 
@@ -141,7 +140,6 @@ export class MekaSkillMarketService {
     };
   }
 
-  /** Downloads and verifies one immutable release, then reuses it while its access identity matches. */
   private async previewPackage(detail: MekaSkillMarketDetail): Promise<JSZip> {
     validatePackageIndex(detail);
     const access = await this.api.access();

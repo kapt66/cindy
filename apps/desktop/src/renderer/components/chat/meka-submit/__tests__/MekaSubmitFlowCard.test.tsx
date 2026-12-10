@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 新版 Meka 提交流程卡的 renderer 契约测试。
- *
- * 覆盖宿主两态（user 展开 / agent 收起 / suspended 墓碑 / receipt 历史回执）、
- * footer 动作上限与溢出菜单、scope 选择 JSON 派发、派发失败回滚以及旧卡不出现的
- * 结构边界。真实 HTML 画布由模块替身代替；main 侧载荷校验、动作门禁与持久化不在
- * 本文件（见 ghostCardStore.test.ts 与 main 侧测试）。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -205,9 +197,7 @@ describe('MekaSubmitFlowCard', () => {
     const footerButtons = [...(mekaFooter()?.querySelectorAll('[data-meka-flow-footer-actions] button') ?? [])];
     expect(footerButtons.map(button => button.textContent))
       .toEqual(['暂不提交', '保存选择', '让 Agent 给建议', '上一步', '继续']);
-    // 取消固定红色，不依赖插件给 danger variant。
     expect(footerButtons[0]?.className).toContain('text-[var(--text-danger)]');
-    // 固定位仍按动作 id 派发。
     fireEvent.click(footerButtons[3]!);
     expect(mekaDispatch).toHaveBeenCalledWith(mekaCallId, 'm1a2b3c4d:back:r7', {});
   });
@@ -226,11 +216,9 @@ describe('MekaSubmitFlowCard', () => {
     const { container } = mekaRender(view);
     const readme = await screen.findByRole('checkbox', { name: 'README.md' });
     expect(mekaScopeRead).toHaveBeenCalledWith(mekaSessionId, mekaCallId);
-    // 扁平列表用仓内相对路径（目录 muted + 文件名），重名文件可区分。
     expect(container.textContent).toContain('Source/Preview.uasset');
     const next = screen.getByRole('button', { name: '继续' }) as HTMLButtonElement;
     expect(next.disabled).toBe(true);
-    // role 固定位：取消最左，右侧 secondary → back → primary。
     const footerButtons = [...(mekaFooter()?.querySelectorAll('[data-meka-flow-footer-actions] button') ?? [])]
       .map(button => button.textContent);
     expect(footerButtons).toEqual(['取消提交', '跳过此仓库', '返回', '继续']);
@@ -258,7 +246,6 @@ describe('MekaSubmitFlowCard', () => {
     mekaRender(mekaView({ bodyKind: 'scope' }));
     const readme = await screen.findByRole('checkbox', { name: 'README.md' });
     expect((readme as HTMLInputElement).checked).toBe(true);
-    // 用户手动取消“建议”文件后保持取消（effect 不会重新勾上）。
     fireEvent.click(readme);
     await waitFor(() => expect((readme as HTMLInputElement).checked).toBe(false));
     await act(async () => { await Promise.resolve(); });
@@ -300,7 +287,6 @@ describe('MekaSubmitFlowCard', () => {
     expect(resolveMekaSubmitScopeAction(mekaScope, { id: 'm1a2b3c4d:save:r7' })).toEqual({ kind: 'batch', intent: 'save' });
     expect(resolveMekaSubmitScopeAction(mekaScope, { id: 'm1a2b3c4d:continue:r7' })).toEqual({ kind: 'batch', intent: 'continue' });
     expect(resolveMekaSubmitScopeAction(mekaScope, { id: 'm1a2b3c4d:handoff:r7' })).toEqual({ kind: 'direct', actionId: 'm1a2b3c4d:handoff:r7' });
-    // 插件声明 intent 时优先生效（continue=fl:done / save=fl:batch / back=bk）。
     expect(resolveMekaSubmitScopeAction(mekaScope, { id: 'm1a2b3c4d:fl:done:r7', intent: 'continue' }))
       .toEqual({ kind: 'batch', intent: 'continue' });
     expect(resolveMekaSubmitScopeAction(mekaScope, { id: 'm1a2b3c4d:fl:batch:r7', intent: 'save' }))
@@ -335,7 +321,6 @@ describe('MekaSubmitFlowCard', () => {
     const { unmount } = mekaRender(mekaView({ actions: [...mekaActions, promptAction] }));
     fireEvent.click(screen.getByRole('button', { name: promptAction.label }));
     expect(mekaDispatch).not.toHaveBeenCalled();
-    // 固定输入槽出现在按钮行上方；按钮行保留但其它动作禁用。
     expect(document.querySelector('[data-meka-flow-footer-input]')).toBeTruthy();
     expect((screen.getByRole('button', { name: '保存选择' }) as HTMLButtonElement).disabled).toBe(true);
     const input = screen.getByRole('textbox', { name: '输入补充说明' });
@@ -381,7 +366,6 @@ describe('MekaSubmitFlowCard', () => {
     expect(rows[2]?.disabled).toBe(true);
     const confirm = screen.getByRole('button', { name: '确定' }) as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
-    // 点行只改本地单选态，不派发；footer 固定位：取消最左、确定最右。
     fireEvent.click(screen.getByRole('button', { name: /候选 B/ }));
     expect(mekaDispatch).not.toHaveBeenCalled();
     expect(rows[1]?.getAttribute('aria-pressed')).toBe('true');
@@ -453,7 +437,6 @@ describe('MekaSubmitFlowCard', () => {
     expect(screen.getByText('mekaSubmitFlow.selectedCount:{"count":1}')).toBeTruthy();
     const confirm = screen.getByRole('button', { name: '确认评审人' }) as HTMLButtonElement;
     expect(confirm.disabled).toBe(false);
-    // 取消全部勾选后确认动作禁用；再次勾选后恢复，并只带当前选中的 id。
     fireEvent.click(screen.getByRole('checkbox', { name: 'Alice' }));
     await waitFor(() => expect(screen.getByText('mekaSubmitFlow.selectedCount:{"count":0}')).toBeTruthy());
     expect(confirm.disabled).toBe(true);

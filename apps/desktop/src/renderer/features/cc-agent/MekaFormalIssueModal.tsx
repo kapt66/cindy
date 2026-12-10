@@ -27,13 +27,6 @@ interface MekaFormalIssueModalProps {
 
 type LoadState = 'checking' | 'connected' | 'needs-connect' | 'error';
 
-/**
- * Provider-neutral formal-workflow picker.
- *
- * The original Meka flow first freezes a Jira/GitLab issue and only then opens
- * the regular new-session draft. Main owns provider auth, link validation and
- * the frozen snapshot; renderer only selects an item and forwards the result.
- */
 export function MekaFormalIssueModal({
   project,
   onClose,

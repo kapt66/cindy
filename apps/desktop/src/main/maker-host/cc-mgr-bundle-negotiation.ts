@@ -55,7 +55,6 @@ export function pickNextCompatibleCcMgrBundleVersion(
   return nextVersion ? { nextVersion, retryOnSameStream: false } : null;
 }
 
-// Tied to the lifetime of the Codex control channel for the full transport identity.
 const negotiatedTunnelVersions = new Map<string, string>();
 
 export function recordNegotiatedTunnelBundleVersion(remoteHostId: string, bundleVersion: string): void {
@@ -74,11 +73,9 @@ export function closeCcMgrStream(stream: CcManagerByteStream): void {
   try {
     stream.kill();
   } catch {
-    // A failed handshake can report a stream that is already closed.
   }
 }
 
-/** A caller can stop waiting while the underlying opener still owes us a late stream. */
 export function waitForMekaCcMgrResult<T>(
   pending: Promise<T>,
   signal?: AbortSignal,
@@ -187,7 +184,6 @@ export async function negotiateCcMgrBundle<Stream extends CcManagerByteStream>(o
         }
       }
     } catch (error) {
-      // The opener can reject before there is a stream (PSB waiting for ready).
       tried.add(bundleVersion);
       const next = signal?.aborted || options.allowFallback === false
         ? null
@@ -209,11 +205,9 @@ export async function negotiateCcMgrBundle<Stream extends CcManagerByteStream>(o
   }
 }
 
-// Adapt the tunnel byte stream to the NDJSON RPC client.
 function bridgeStreamToDuplex(handle: CcManagerByteStream): Duplex {
   const duplex = new Duplex({
     read(): void {
-      /* push-driven, 无主动 pull 逻辑 */
     },
     write(chunk: Buffer, _enc, cb): void {
       try {
@@ -235,7 +229,6 @@ function bridgeStreamToDuplex(handle: CcManagerByteStream): Duplex {
       try {
         handle.kill();
       } catch {
-        /* channel 已死 */
       }
       cb(err);
     },

@@ -7,10 +7,6 @@ import { canCreateSymlinks } from '../../../test/vitest/symlinkSupport';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { applyPersonalPluginUpdates, personalPluginContentHash } from '../personalPluginUpdates.js';
 
-// Unit regression through bundle preparation -> actual Host reader. Before this
-// change local sources became public seeds and no local installation was updated.
-// Temp directories only; injected updater is the existing install transaction
-// boundary, not a second implementation of it. No credentials/network/Electron.
 const { prepareLocalPlugins } = await import(pathToFileURL(path.resolve(import.meta.dirname, '../../../../../../scripts/personal-build.mjs')).href);
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -58,8 +54,6 @@ describe('personal local plugin application', () => {
     expect(fs.readFileSync(path.join(f.installed, 'main.js'), 'utf8')).toBe('old implementation');
   };
   it.each(['tampered', 'duplicate', 'namespace'] as const)('rejects %s bundle before touching the installed plugin', rejectsBeforeTouch);
-  // 'link' 单独一条：它要建文件符号链接，Windows 无 symlink 权限的环境跳过；CI/Linux 与
-  // 有权限的机器仍执行（其余三种坏 bundle 不受影响，照常跑）。
   it.skipIf(!canCreateSymlinks())('rejects link bundle before touching the installed plugin', () => rejectsBeforeTouch('link'));
   it.each(['newer', 'unapproved', 'public', 'missing'] as const)('defers %s installed state without first-installing or replacing another source', async reason => {
     const f = fixture();

@@ -1,20 +1,3 @@
-/**
- * CINDY-RW-10 共享契约单测：版本控制通知的解析与 action 白名单。
- *
- * 测试价值
- * - 生产入口与可观察结果：`parseWorkspaceVcsNotice` / `parseWorkspaceVcsAction` /
- *   `readAdvisoryWorkspaceVcs` 是 main 与 renderer 共用的唯一形状入口；它们决定 UI 上出现哪些
- *   处置按钮、以及 `actions` 里哪些条目会被丢弃。
- * - Bug／规则依据：PSB 0.1.180 advisory（`data.vcs`，`advisory:true`，actions 含
- *   inspect-vcs / clean-workspace / continue）与旧版 409 兼容（revert-then-* / retry，更早
- *   revert-vcs）；`force-release` 已删除，**收到也不执行、不渲染**。
- * - 现有覆盖缺口：此前没有任何用例钉住「未知 / 已删除 action 被丢弃」与「continue 不带请求」，
- *   两者漏掉的表现分别是「按钮点了没反应」与「点了继续发出一个畸形请求」。
- * - 最小失败输入：actions 塞 `force-release`、method 与 kind 不匹配（inspect-vcs + POST）、
- *   dirty:false 的 advisory。
- * - tier：unit（纯函数）。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -54,7 +37,6 @@ const DIRTY_ADVISORY = {
   ],
 };
 
-/** 旧版 409（兼容路径）的 actions。 */
 const LEGACY_REJECTION = {
   code: 'WORKSPACE_VCS_DIRTY',
   advisory: false,
@@ -90,7 +72,6 @@ describe('parseWorkspaceVcsNotice：0.1.180 advisory 与旧版兼容形状', () 
       'clean-workspace',
       'continue',
     ]);
-    // continue 不发请求：没有 method / path。
     const continueAction = findWorkspaceVcsAction(notice, 'continue');
     expect(continueAction).toMatchObject({ kind: 'continue' });
     expect(continueAction?.method).toBeUndefined();
@@ -126,7 +107,6 @@ describe('parseWorkspaceVcsNotice：0.1.180 advisory 与旧版兼容形状', () 
     });
 
     expect(notice?.actions.map((action) => action.kind)).toEqual(['clean-workspace']);
-    // 连错误码都不认识时整份丢弃：调用方按普通失败 / 无提示处理。
     expect(parseWorkspaceVcsNotice({ ...DIRTY_ADVISORY, code: 'WORKSPACE_VCS_UNKNOWN' })).toBeNull();
   });
 
@@ -203,7 +183,6 @@ describe('远端输入的只读长度预算（进推送缓存之前）', () => {
     });
     expect(tooLong?.projects).toHaveLength(0);
 
-    // 数字 id 是 PSB 的正常形态，不受文本长度预算影响。
     const numeric = parseWorkspaceVcsNotice({
       ...DIRTY_ADVISORY,
       projects: [{ ...baseProject, projectId: 123456789 }],
@@ -231,7 +210,6 @@ describe('远端输入的只读长度预算（进推送缓存之前）', () => {
         actions: [{ ...cleanAction, body }],
       });
 
-    // 边界内仍保留（上限本身合法）。
     expect(
       withBody({
         projectIds: Array.from(
@@ -245,7 +223,6 @@ describe('远端输入的只读长度预算（进推送缓存之前）', () => {
       withBody({ projectIds: ['x'.repeat(WORKSPACE_VCS_TEXT_LIMITS.projectId)] })?.actions,
     ).toHaveLength(1);
 
-    // 数组超一条 / 单项文本超限 / 空数组 / 值为非布尔 / confirm 超长 → 整条 action 丢弃。
     expect(
       withBody({
         projectIds: Array.from(
@@ -273,8 +250,6 @@ describe('notice 的本地化兜底键覆盖全部错误码', () => {
     const { WORKSPACE_VCS_NOTICE_CODES, workspaceVcsNoticeMessageKey } = await import(
       '../psb-workspace-vcs'
     );
-    // 通知码集合由失败单表派生：这里只断言「遍历得到的码 → 文案键」没有缺口，
-    // 不再从源码里复制一份码表（复制会让「加了码但漏改映射」测不出来）。
     expect([...WORKSPACE_VCS_NOTICE_CODES].sort()).toEqual([
       'WORKSPACE_VCS_DIRTY',
       'WORKSPACE_VCS_UNAVAILABLE',
@@ -310,7 +285,6 @@ describe('PSB 码 → IPC 码 → 文案键（跨进程唯一映射，不落通�
     for (const [code, ipcCode, key] of cases) {
       const failure = { code, messageKey: key, message: 'PSB 原话' };
       expect(psbIpcCodeForFailure(failure)).toBe(ipcCode);
-      // 按钮/操作失败与错误横幅两个消费面都必须给出可行动文案（不是 error.unknown）。
       expect(psbFailureMessageKeyForIpcCode(ipcCode)).toBe(key);
       expect(psbBannerMessageKeyForIpcCode(ipcCode)).toBe(key);
     }

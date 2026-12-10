@@ -10,8 +10,6 @@ import {
   artifactBaseName,
   buildBuildInfo,
 } from '../../apps/desktop/scripts/ci/package-lib.mjs';
-// package-desktop.mjs 是「import 即打包」的入口脚本;它只在本文件被测试加载时
-// 跳过 main()(判据见该文件末尾注释),所以这里 import 是安全的。
 import {
   assertPackagedAppVersion,
   isVersionlessSentinelVersion,
@@ -22,12 +20,6 @@ import {
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-/**
- * 按 asar 归档布局在内存里拼一个最小归档(不落盘),用来覆盖头部偏移解析:
- *   [0..3]=4 / [4..7]=头部 pickle 整段长度 / [8..11]=JSON 字节长度 / JSON / 数据段。
- * 布局取自 @electron/asar 的 readArchiveHeaderSync + createFilesystemWriteStream;
- * 与官方实现的交叉校验见下方单独一条用例。
- */
 function buildAsarBuffer(files) {
   const align4 = (n) => n + ((4 - (n % 4)) % 4);
   const headerTree = { files: {} };
@@ -316,12 +308,6 @@ test('macOS release accepts the existing Meka certificate without requiring nota
   assert.match(envExample, /MAC_SIGNING_MODE=developer-id/);
 });
 
-// ── 产物级版本断言 ───────────────────────────────────────────────────────────
-// 残余旁路:绕过 package-desktop.mjs 直接 `electron-forge make`(或仓外发布流水线
-// 自带打包逻辑)时,asar 内会带着仓内占位的 0.0.0 出门,而发布侧 validateBuildInfo
-// 只读 build-info.json(它复述本脚本自己写的版本),拦不住仓外产物。下面两组用例
-// 分别锁定「判定语义」和「产物内真实版本确实被读出来」。
-
 test('packaged version assertion reads the version out of the asar archive', () => {
   const archive = buildAsarBuffer({
     'package.json': JSON.stringify({ name: 'cindy-meka', version: '1.2.3' }),
@@ -333,7 +319,6 @@ test('packaged version assertion reads the version out of the asar archive', () 
     JSON.parse(readAsarEntry(slice, 'package.json').toString('utf8')).version,
     '1.2.3',
   );
-  // 条目不存在 / 头部被截断都要 fail closed,而不是读出一段错位的内容。
   assert.throws(() => readAsarEntry(slice, 'missing.json'), /没有 missing\.json/);
   assert.throws(
     () => readAsarEntry((offset, length) => slice(offset, Math.min(length, 4)), 'package.json'),
@@ -346,8 +331,6 @@ test('asar reader agrees with an archive written by the official @electron/asar'
   try {
     asar = await import('@electron/asar');
   } catch {
-    // 官方实现只是 forge 的传递依赖;不可用时上面那条合成归档用例仍然覆盖同一段
-    // 偏移解析逻辑,这里如实标 skip,不静默放过。
     t.skip('@electron/asar is not installed (transitive forge dependency); skipping real-archive cross-check');
     return;
   }
@@ -380,23 +363,17 @@ test('packaged version assertion matrix', () => {
       ...overrides,
     });
 
-  // 版本化 × 相等 → 通过
   assert.doesNotThrow(() => assertVersion({}));
-  // 版本化 × 不等 → 失败
   assert.throws(
     () => assertVersion({ packagedVersion: '1.2.4' }),
     /不一致:期望 1\.2\.3,实得 1\.2\.4/,
   );
-  // 版本化 × 哨兵(含 0.0.0-* 历史形态)→ 失败,消息要指出占位值不可发布
   assert.throws(() => assertVersion({ packagedVersion: '0.0.0' }), /占位哨兵 0\.0\.0/);
   assert.throws(() => assertVersion({ packagedVersion: '0.0.0-dev' }), /占位哨兵 0\.0\.0-dev/);
-  // 版本化 × 读不到版本 → 失败
   assert.throws(() => assertVersion({ packagedVersion: undefined }), /读不到版本号/);
-  // versionless × 哨兵 → 通过(这是预期例外,不得误报)
   assert.doesNotThrow(() =>
     assertVersion({ packagedVersion: '0.0.0', requestedVersion: '0.0.0', versionless: true }),
   );
-  // versionless × 真实版本 → 失败(版本无关包不该带着真实版本流出去)
   assert.throws(
     () => assertVersion({ packagedVersion: '1.2.3', requestedVersion: '0.0.0', versionless: true }),
     /版本无关构建/,
@@ -410,9 +387,6 @@ test('packaged version assertion matrix', () => {
 
 test('packaging asserts the artifact version after make and before collecting artifacts', () => {
   const packager = read('apps/desktop/scripts/package-desktop.mjs').replace(/\r\n/g, '\n');
-  // 上游把调用改成多行对象字面量（并新增 webAuthnAppleTeamId / deferMacSigning 参数）：
-  // 按「行首 runForgeMake({ ... });」定位调用，而不是写死单行参数表；同时仍要求
-  // make 收到 version，保持旧锚点的强度。
   const makeMatch = /\n[ \t]*runForgeMake\(\{\n([\s\S]*?)\n[ \t]*\}\);/.exec(packager);
   assert.ok(makeMatch, 'runForgeMake 调用点必须存在');
   assert.match(makeMatch[1], /^[ \t]*version,$/m, 'runForgeMake 必须收到 version');

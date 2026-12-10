@@ -244,7 +244,7 @@ async function defaultKillProcessTree(pid: number): Promise<void> {
     });
     return;
   }
-  try { process.kill(-pid, 'SIGTERM'); } catch { try { process.kill(pid, 'SIGTERM'); } catch { /* already stopped */ } }
+  try { process.kill(-pid, 'SIGTERM'); } catch { try { process.kill(pid, 'SIGTERM'); } catch { } }
 }
 
 async function freeLoopbackPort(): Promise<number> {
@@ -368,7 +368,6 @@ export class LocalServerSupervisor {
     return this.storeConfigValue(instanceId, selectedInput, nextValue ?? '');
   }
 
-  /** Store a directory already authorized and canonicalized by the Host. */
   async configureAuthorizedDirectory(instanceId: string, inputId: string | undefined, directory: string): Promise<LocalServerDescription> {
     await this.init();
     if (!OPAQUE_ID.test(instanceId)) throw new Error('Invalid local server identity');
@@ -474,9 +473,6 @@ export class LocalServerSupervisor {
           if (!executableStat?.isFile()) throw new Error(`构建产物缺少运行程序：${executable}`);
         }
         run.port = this.contractPort(spec.run);
-        // Downloading a build is independent from local runtime inputs. Apply
-        // declared config steps opportunistically when all inputs are already
-        // configured; startup performs the mandatory validation again.
         const configView = await this.configView(instanceId, contract);
         if (configView.configConfigured) {
           const values = new Map(configView.configInputs.map(input => [input.id, input.value]));
@@ -691,15 +687,6 @@ export class LocalServerSupervisor {
     return JSON.stringify({ values: [...values.entries()].sort(([left], [right]) => left.localeCompare(right)), config: configSpec ?? null });
   }
 
-  /**
-   * 受管运行目录的规范形态(realpath 产物)。
-   *
-   * 越界判定必须两边都规范化:Windows 上同一个目录可以经 8.3 短名
-   * (`C:\Users\RUNNER~1\...`)、大小写别名或 junction 到达,而 `fs.realpath`
-   * 一律回答长名规范形态。若拿「目标 realpath 产物」去比「入参原样拼出的根」,
-   * 受管目录内的合法目标会被误判成越界。规范化根目录不放松任何判定——比较
-   * 的仍是目标物理位置是否落在受管目录物理位置内。
-   */
   private async canonicalManagedRoot(runDir: string): Promise<string> {
     return fs.realpath(path.resolve(runDir));
   }
@@ -850,7 +837,7 @@ export class LocalServerSupervisor {
       try {
         const response = await fetch(url, { signal: AbortSignal.timeout(1_000) });
         if (response.ok) return;
-      } catch { /* server is still starting */ }
+      } catch { }
       await new Promise(resolve => setTimeout(resolve, 250));
     }
     throw new Error('Local server health check timed out');

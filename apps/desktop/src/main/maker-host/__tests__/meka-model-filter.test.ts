@@ -32,7 +32,6 @@ function mekaFilterResponse(category: string, modelId: string, selected = true) 
   return Response.json({ data: { category, models: [{ modelId, selected, displayName: 'unneeded' }] } });
 }
 
-/** `?selected=1` 未选中任何模型是合法状态：category 正确、models 为空。 */
 function mekaEmptySelection(category: string) {
   return Response.json({ data: { category, models: [] } });
 }
@@ -106,7 +105,6 @@ describe('Meka PSB per-session filter (unit)', () => {
   });
 
   it('returns no restriction when both selected sets are legal but empty', async () => {
-    // 合法的空选中集等于该供应商放开全部模型；两路都空就是整张菜单回退原状。
     const meka = mekaFixture();
     meka.fetch
       .mockResolvedValueOnce(mekaEmptySelection('cindy-ai'))
@@ -155,7 +153,6 @@ describe('Meka PSB per-session filter (unit)', () => {
       xd: ['vendor/chat'],
       'openai-codex': [],
     });
-    // 403 不是凭证失效：只有 401 才 invalidate（见上一条用例），否则每次打开菜单都会重签。
     expect(meka.tokens.invalidate).not.toHaveBeenCalled();
   });
 
@@ -233,7 +230,6 @@ describe('Meka PSB per-session filter (unit)', () => {
       expect(meka.fetch).toHaveBeenCalledTimes(2);
       meka.auth.ownerGeneration += 1;
       meka.filters.syncScope();
-      // 旧请求的响应在身份切换之后才真正到达：不能落进任何一次读取。
       pending.resolve(mekaFilterResponse('cindy-ai', 'late/chat'));
       await vi.advanceTimersByTimeAsync(0);
       expect(await previous).toBeNull();

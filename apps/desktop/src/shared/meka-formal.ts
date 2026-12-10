@@ -1,4 +1,3 @@
-/** Frozen provider-neutral data persisted on a formal Meka session. */
 export interface FormalSessionData {
   type: 'jira' | 'gitlab' | (string & {});
   link: string;
@@ -6,10 +5,6 @@ export interface FormalSessionData {
   content: unknown;
 }
 
-/**
- * First user message for a formal session. It is intentionally user content,
- * not a system-prompt fragment, so the stable agent constitution is unchanged.
- */
 export function formalWorkflowFirstMessage(input: {
   providerLabel: string;
   link: string;
@@ -31,7 +26,6 @@ export function formalWorkflowFirstMessage(input: {
     .join('\n');
 }
 
-/** Backward-compatible Jira helper retained for migrated callers. */
 export function FORMAL_WORKFLOW_PROMPT(
   jiraLink: string,
   jiraContent?: { title?: string; description?: string },

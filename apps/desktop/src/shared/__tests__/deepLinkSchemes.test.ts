@@ -1,8 +1,3 @@
-/**
- * deepLinkSchemes:双 scheme(cindy 主 + 历史 xdt-maker)收敛单点的行为契约。
- * 生成一律主 scheme;解析两种 scheme 都认;切片按实际命中前缀长度。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -70,7 +65,7 @@ describe('isDeepLinkProtocol', () => {
     expect(isDeepLinkProtocol('cindy:')).toBe(true);
     expect(isDeepLinkProtocol('xdt-maker:')).toBe(true);
     expect(isDeepLinkProtocol('https:')).toBe(false);
-    expect(isDeepLinkProtocol('cindy')).toBe(false); // 必须带冒号
+    expect(isDeepLinkProtocol('cindy')).toBe(false);
   });
 });
 

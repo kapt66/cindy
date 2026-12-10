@@ -21,27 +21,11 @@ import {
   resolveMekaSubmitScopeAction,
 } from './MekaSubmitScopeBody';
 
-/**
- * Meka 提交流程卡（renderer 侧的唯一流程卡）。
- *
- * 消费宿主投影出来的 `MekaFlowView` + 持久化 HTML：
- * - `user`：展开成 `header / body / footer`；正文是净化 HTML（宿主隐藏插件自带的
- *   action 按钮）、宿主原生文件清单（scope IPC）或原生候选列表（choices）。
- * - `agent`：44px 单行状态；`suspended` 墓碑显示「流程已暂停」且没有任何可点内容。
- * - `receipt`：历史里的静态回执卡，header + 可滚动正文、无 footer。
- *
- * 动作派发完全交给宿主：footer 只发一次性 card-action。声明了 `prompt` 的动作在
- * footer 上方开固定输入行（Enter 发送 / Esc 取消），提交后才带 `prompt` 派发；
- * choices.multi 的 `selection` 动作把勾选数组 JSON 放进 prompt；scope 选择不逐行上报，
- * 点击 continue/save/back 时才把 `{scopeToken, selection, intent}` 放进 prompt 交给
- * `batchAction`；cancel/skip 直接派发原 id（与旧卡行为一致）。
- */
 export interface MekaSubmitFlowCardProps {
   view: MekaFlowView;
   html: string;
   callId: string;
   sessionId: string;
-  /** dock = 输入框上方卡位；receipt = 历史回执。 */
   presentation?: 'dock' | 'receipt';
 }
 
@@ -82,7 +66,6 @@ export function MekaSubmitFlowCard({
   }, []);
   const promptRevision = useRef(view.revision);
 
-  // 卡片换版 / 收成 agent / 回执时，旧的输入行不能继续挂在 footer 上。
   useEffect(() => {
     if (state !== 'user' || promptRevision.current !== view.revision) {
       promptRevision.current = view.revision;
@@ -94,8 +77,6 @@ export function MekaSubmitFlowCard({
     if (!wantsScope || !sessionId) return;
     const owner = getDataOwnerGeneration();
     let current = true;
-    // 同一 callId 的下一版 user 卡可能换了仓库/scopeToken：按卡片修订重新拉取，
-    // 旧请求由 cleanup 标记为失效，避免把上一版清单显示在新卡上。
     setScope(null);
     setScopeLoaded(false);
     void Promise.resolve()
@@ -113,7 +94,6 @@ export function MekaSubmitFlowCard({
     return () => { current = false; };
   }, [wantsScope, sessionId, callId, view.revision]);
 
-  /** 只接受「当前仍可操作的同一张卡」的动作：卡被替换/收成 agent 后不再派发。 */
   const flowCardCurrent = useCallback((): boolean => {
     const active = projectMekaSubmitFlows(getGhostCardSnapshot(), sessionId).active;
     return !!active && active.callId === callId && active.view.runId === view.runId &&
@@ -131,8 +111,6 @@ export function MekaSubmitFlowCard({
     } catch {
       ok = false;
     }
-    // 成功时保持 busy，等宿主把卡收成 agent/下一版（乐观收起与回滚由宿主裁决）；
-    // 失败必须恢复可操作并给出提示，否则用户会以为点击丢了。
     if (!ok) {
       setBusy(false);
       setFailed(true);
@@ -149,21 +127,17 @@ export function MekaSubmitFlowCard({
 
   const runAction = useCallback((action: MekaFlowAction): void => {
     if (busy || action.disabled) return;
-    // 声明式 prompt 动作：先在 footer 上方输入行里收文字，提交时才派发。
-    // （prompt 优先于 scope intent；插件不会给同一个 scope 批量动作同时声明两者。）
     if (action.prompt !== undefined) {
       setPromptAction(action);
       setPromptText('');
       return;
     }
-    // choices.single 的确定动作：派发当前选中的候选行 actionId，而不是 footer 动作本身。
     if (action.choice && wantsChoices && choices?.mode === 'single') {
       const optionId = choicesBodyRef.current?.selectedIds()[0];
       const option = choices.options.find(item => item.id === optionId);
       if (option?.actionId) void dispatchAction(option.actionId);
       return;
     }
-    // choices.multi 的确认动作：把当前勾选一次性放进 prompt JSON 派发，而不是发裸动作。
     if (action.selection && wantsChoices && choices?.mode === 'multi') {
       void dispatchAction(action.id, JSON.stringify({ selected: choicesBodyRef.current?.selectedIds() ?? [] }));
       return;
@@ -172,7 +146,6 @@ export function MekaSubmitFlowCard({
       void dispatchAction(action.id);
       return;
     }
-    // 原生 scope 卡在清单不可读时 fail-closed：绝不让 footer 退化成直接派发插件动作。
     if (!scope) return;
     const target = resolveMekaSubmitScopeAction(scope, action);
     if (!target) return;
@@ -198,17 +171,12 @@ export function MekaSubmitFlowCard({
   const isActionDisabled = useCallback((action: MekaFlowAction): boolean => {
     if (paused) return true;
     if (action.prompt !== undefined) return false;
-    // 取消永远不因“选择为空”禁用（只受 paused/actionBusy/插件 disabled 影响）。
     if (action.role === 'cancel') return false;
-    // single 候选：没有选中行时不能确定。
     if (action.choice && wantsChoices && choices?.mode === 'single') return choicesSelected.length === 0;
-    // multi 候选：没有任何勾选时不能确认。
     if (action.selection && wantsChoices && choices?.mode === 'multi') return choicesSelected.length === 0;
     if (!wantsChoices) {
       if (!wantsScope) return false;
       if (!scopeLoaded || !scope) return true;
-      // 宿主权威：scope 的继续只看本地选择；插件若带错 disabled 由插件侧修复，
-      // 这里不因 intent 推断失败而误禁用。
       const target = resolveMekaSubmitScopeAction(scope, action);
       const isContinue = action.intent === 'continue' || action.role === 'primary' ||
         target?.kind === 'batch' && target.intent === 'continue';
@@ -298,7 +266,6 @@ export function MekaSubmitFlowCard({
     body = <MekaFlowHtmlBody callId={callId} html={html} sessionId={sessionId} />;
   }
 
-  // multi 候选的已选数常驻 footer 左侧（底部固定位置），滚动正文时也看得到。
   const choicesSelectionNote = !receipt && wantsChoices && choices?.mode === 'multi'
     ? t('mekaSubmitFlow.selectedCount', { count: choicesSelected.length })
     : undefined;
@@ -310,7 +277,6 @@ export function MekaSubmitFlowCard({
         ? <span aria-live="polite">{choicesSelectionNote}</span>
         : undefined;
 
-  // prompt 动作的固定输入槽（footer 按钮行上方）：Enter 发送、Esc 取消；取消只关槽、不派发。
   const promptPlaceholder = promptAction?.prompt || t('chat.mivoAction.promptPlaceholder');
   const promptInput: ReactNode = state === 'user' && promptAction ? (
     <div className="flex w-full min-w-0 items-center gap-2">
@@ -344,7 +310,6 @@ export function MekaSubmitFlowCard({
     </div>
   ) : undefined;
 
-  // selection/choice 动作补一个宿主说明性 title；按钮文案仍是插件内容。
   const footerActions = useMemo(
     () => view.actions.map(action => (action.selection || action.choice) && !action.title
       ? { ...action, title: t('mekaSubmitFlow.confirmSelection') }

@@ -48,7 +48,6 @@ describe('prepareMcprAcpWorkspace', () => {
     expect(handle).not.toBeNull();
     const ws = handle!;
     try {
-      // Probe must NOT pass the virtual /psb-remote/... path as cwd.
       expect(seenRequests[0]?.remoteHostId).toBe('psb:session-1');
       expect(seenRequests[0]?.cwd).toBeUndefined();
       expect(ws.remoteWorkingDir).toBe('/home/dev/workspaces/saga2');
@@ -132,7 +131,6 @@ describe('prepareMcprAcpWorkspace', () => {
       if (!('type' in ws.mcpServer) || ws.mcpServer.type !== 'http') throw new Error('expected http mcpServer');
       const httpMcp = ws.mcpServer;
 
-      // Missing auth header must be rejected with 401.
       const unauth = await fetch(httpMcp.url, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },

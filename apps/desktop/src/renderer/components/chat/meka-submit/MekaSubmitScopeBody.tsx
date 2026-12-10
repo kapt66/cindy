@@ -25,32 +25,16 @@ import type { MekaFlowAction } from '../../../../shared/mekaSubmitFlow';
 import { getMekaSubmitScopeDefaultLayout, getMekaSubmitScopeTreeIndent } from '../mekaSubmitScopeLayout';
 import { buildMekaSubmitScopeTree, filterMekaSubmitScopeTree, type MekaSubmitScopeTreeNode } from '../mekaSubmitScopeTree';
 
-/**
- * Meka 提交流程卡的原生 scope 正文（body-only）。
- *
- * 从旧 `MekaSubmitScopeChooser` 抽出的选择 / 树 / 搜索 / 筛选 / 平铺逻辑，只保留
- * body 内容：顶部目标与计数、搜索、筛选与选择工具条、唯一滚动的文件清单。
- * 卡头、卡脚、第四行「使用原卡片」都不在这里——新的流程卡由宿主外壳渲染，
- * 旧 HTML 卡路径由 `MekaSubmitScopeChooser` 复用本组件并补回自己的卡头/卡脚。
- *
- * 选择结果通过 ref 暴露：footer 的批量动作要一次性把 `selection` 与 `intent`
- * 打包成 JSON 经 `scope.actions.batchAction` 派发（现行格式不变）。
- */
-
 export interface MekaSubmitScopeBodyHandle {
-  /** 按 `scope.files` 顺序的 `'1'/'0'` 串。 */
   selection: () => string;
   canContinue: () => boolean;
 }
 
 export interface MekaSubmitScopeBodyProps {
   scope: MekaSubmitScope;
-  /** 派发在途时禁用整个正文（与旧卡 fieldset disabled 同语义）。 */
   disabled?: boolean;
-  /** 旧卡卡头已经展示目标与计数；流程卡正文里要自己展示。 */
   showTargetCount?: boolean;
   onSelectionChange?: (state: { selected: number; total: number; canContinue: boolean }) => void;
-  /** 供旧卡第四行显示「滚动查看更多文件」提示；流程卡不使用。 */
   onOverflowChange?: (overflows: boolean) => void;
 }
 
@@ -81,21 +65,10 @@ function mekaScopeBasename(path: string): string {
   return path.split(/[\\/]/).at(-1) || path;
 }
 
-/** 一次动作在 scope 卡上的宿主语义：直接派发原 id，或打包选择结果走 batchAction。 */
 export type MekaSubmitScopeActionTarget =
   | { kind: 'direct'; actionId: string }
   | { kind: 'batch'; intent: MekaSubmitScopeIntent };
 
-/**
- * 把 footer 动作映射到 scope 的派发方式。
- *
- * - 动作声明了 `intent`（插件侧 continue=fl:done / save=fl:batch / back=bk）时，
- *   以声明为准：经 `batchAction` 一次性派发 `{scopeToken, selection, intent}`。
- * - `cancel` / `skip`：旧行为就是直接派发原 id（不携带选择）。
- * - 无 `intent` 时保留兼容推断：`back` 以及命中 `":save:r…"` / `":continue:r…"`
- *   的动作走 batchAction；`batchAction` 本身（动词不是 save/back）默认 continue。
- * - 其余插件动作（例如交给 Agent）直接派发原 id。
- */
 export function resolveMekaSubmitScopeAction(
   scope: MekaSubmitScope,
   action: Pick<MekaFlowAction, 'id' | 'intent'>,
@@ -128,7 +101,6 @@ export const MekaSubmitScopeBody = forwardRef<MekaSubmitScopeBodyHandle, MekaSub
     const [layout, setLayout] = useState(() => getMekaSubmitScopeDefaultLayout(scope.files.length));
     const [expandedFolders, setExpandedFolders] = useState<ReadonlySet<string>>(() => new Set());
     const [filteredCollapsedFolders, setFilteredCollapsedFolders] = useState<ReadonlySet<string>>(() => new Set());
-    // 「建议」文件默认勾选；用户之后手动取消只改本地 Set，不会因 effect 重新勾上。
     const [selected, setSelected] = useState(() => new Set(
       scope.files.filter(file => file.selected || file.suggested).map(file => file.id),
     ));
@@ -206,7 +178,6 @@ export const MekaSubmitScopeBody = forwardRef<MekaSubmitScopeBodyHandle, MekaSub
       const Icon = pickFileIcon(name);
       const metaClass = mekaScopeRowMetaClass(checked);
       const detail = [file.action, file.changelist, file.suggested ? t('mekaSubmitScope.suggested') : ''].filter(Boolean).join(' · ');
-      // 扁平列表显示仓内相对路径（目录 muted、文件名正常、单行截断）：重名文件靠目录区分。
       const directory = showRelativePath && file.path.length > name.length
         ? file.path.slice(0, file.path.length - name.length)
         : '';

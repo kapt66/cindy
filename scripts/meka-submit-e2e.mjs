@@ -1,115 +1,4 @@
 #!/usr/bin/env node
-/**
- * Meka 提交流程端到端驱动脚本（meka-submit 插件）。
- * ---------------------------------------------------------------------------
- * 为什么需要它（2026-11-18）：
- *   用户不想再「被通知说提交流程好了、自己一测又是基础问题」。真实会话里的提交走的是
- *   **meka-submit 插件**（`ghost.json` 的 `call_tool` 二级操作：submit_start / submit_check /
- *   submit_confirm / submit_record，以及 PSB 的 jira_issues 查单），它的行为只在**真实运行期**
- *   成立：插件是否被召回、`ghost_call` 参数形状、Jira 单能否自动推断、`submit_confirm` 的确认框
- *   是否弹得出来、回执是否落库——单测和静态检查都看不到。所以需要一个能**程序化驱动正在运行的
- *   dev 实例跑一轮真实会话**、把整条工具链与校验摘要留成 JSON 的证据工具。
- *
- * 与 `scripts/meka-session-smoke.mjs` 的分工（本脚本刻意复用它的成熟套路，不另造一套）：
- *   - smoke：验 Meka 项目/角色机制（WL-3.2、WL-11.x），断言侧栏布局、草稿绑定、运行期注入。
- *   - 本脚本：不验 UI 结构，而是**跑一轮真实的提交流程**并把每一步工具调用、结果摘要、错误码、
- *     自动作答记录、是否走到 submit_confirm / submit_record 落成报告，供交付前自测取证。
- *   复用自 smoke 的部分（逐字或近乎逐字，避免两份会漂移的实现）：
- *     · `CdpSession`（Runtime.evaluate / Input.dispatch* / waitFor / boxOf / clickAt / pressEscape）；
- *     · 主窗口 renderer 目标的挑选规则（排除 sidebarWindow / resourceUsageWindow /
- *       remoteDesktopViewer / 带 `?view=` 的分离窗口，优先不带查询串的页面）；
- *     · 侧栏 Meka 项目树的两种布局探测（扁平 = 项目级入口挂在项目行上；两子组 = 入口挂在
- *       「普通对话」子组头上）与 `createMekaDraft()` 的真实鼠标入口点击；
- *     · `sendMessage()`（contenteditable + Input.insertText + 点「发送」）；
- *     · userData 候选目录与 `DevToolsActivePort` 解析、只读打开 `cindy-meka-*.db` 的轮询方式。
- *   ⚠️ 同步义务：上面这些是**手抄副本**（本脚本不 import smoke，因为两者生命周期与失败语义不同），
- *   smoke 里的选择器/入口文案改了，这里必须一起改，否则本脚本会「建不出草稿」而不是「测试失败」。
- *
- * 用法：
- *   node scripts/meka-submit-e2e.mjs                      # 默认：项目 saga2、prompt「提交客户端仓库 P4 修改」
- *   node scripts/meka-submit-e2e.mjs --dry-run            # 只连 CDP + 探测目标页，不发消息、不改 UI 状态
- *   node scripts/meka-submit-e2e.mjs --answer "SAGA-30"   # 出现 ask_user 提问时按参数自动作答
- *   node scripts/meka-submit-e2e.mjs --self-test          # 不连实例，跑内置的解析/决策断言并打印 PASS
- *   # P4 / 真实服务器项目：只放行「移动到目标 changelist」这类**可逆前置写操作**，
- *   # 真正创建 review/MR 的确认仍被拒（流程停在「实际提交前」）
- *   node scripts/meka-submit-e2e.mjs --project-id saga2 --answer SAGA-30 \
- *        --confirm-match "移动到目标 changelist"
- *   # test-repo 远程项目：允许真实创建 MR（两个确认框都放行）
- *   node scripts/meka-submit-e2e.mjs --project-id test-repo --confirm
- *   node scripts/meka-submit-e2e.mjs --project-id saga2 --prompt "提交客户端仓库 P4 修改" \
- *        --timeout-ms 900000 --out artifacts/meka-submit-e2e/run.json
- *
- * 参数（全部命令行，不依赖交互式输入）：
- *   --cdp-port <n>         CDP 端口。默认：`XDT_CDP_PORT` → 该实例 userData 的
- *                          `DevToolsActivePort` → 9222（与 smoke 同序）。
- *   --user-data-dir <dir>  dev 实例 userData。默认：`XDT_USER_DATA_DIR` →
- *                          `%APPDATA%/CindyMeka-dev2-dev` → `%APPDATA%/CindyMeka`。
- *   --project-id <id>      Meka 项目 id（默认 `saga2`）。
- *   --prompt <text>        首条用户消息（默认 `提交客户端仓库 P4 修改`）。
- *   --answer <text>        自动作答一个 ask_user 问题；**可重复**，按出现顺序（第 1 次提问用第 1 个
- *                          --answer，第 2 次用第 2 个）。不传 = 不猜，遇到提问直接判「卡住」。
- *   --confirm             自动点插件确认框的主按钮（`confirm` 槽，meka-submit 的 submit_confirm 会弹）。
- *                         **旧语义 = 对任意插件确认框都放行**，但只在**没有传** `--confirm-match` 时生效；
- *                         只要传了 `--confirm-match`，本参数就被忽略（未命中 match 的弹窗按「取消」处理，
- *                         没有「兜底放行」）。`--deny-match` 始终优先于本参数。
- *   --confirm-match <s>   **可重复**。确认框**正文或标题**包含子串 `s` 时才点主按钮（放行这一次）。
- *                         未命中 = 按「取消」处理并判「卡住」。用于「只走前置写操作」：
- *                         P4 传 `"移动到目标 changelist"`；远程真实 MR 传 `"确认提交"`。
- *   --deny-match <s>      **可重复**。正文或标题包含子串 `s` 时**一律点取消并停下**，优先级高于
- *                         `--confirm-match` 与 `--confirm`；两者同时命中同一个弹窗时 deny 生效，
- *                         报告里写明「拒绝优先」。P4 可传 `"创建 review"` 兜住真正的提交闸门。
- *                         空值（`--confirm-match ""`）是参数错误（退出码 2）：空串等于匹配一切。
- *   --self-test           不连 CDP、不建会话，跑内置的参数解析 + 确认框决策（含
- *                         `handleConfirmDialog` 的放行/取消/非插件分支，fake CDP session）断言并打印
- *                         PASS/FAIL，供无会话时验证本脚本的选择性确认逻辑。
- *   --timeout-ms <n>      等待本轮 Agent 跑完的上限（默认 900000 = 15 分钟）。
- *   --out <path>          报告 JSON 路径（默认 `artifacts/meka-submit-e2e/e2e-<时间戳>.json`）。
- *   --dry-run             只连 CDP + 探测目标页/项目可见性，不建会话、不发消息、不点任何东西。
- *   --help
- *
- * 退出码：0 = 本轮真实跑完（业务成败见报告 verdict/checks）；1 = 卡住/超时/执行异常；
- *        2 = 前置不满足（CDP 连不上、target 找不到、项目入口建不出草稿、库找不到等）
- *            或参数错误（含 `--confirm-match` / `--deny-match` 空值）。
- *        `--dry-run` 探测成功返回 0、失败返回 2；`--self-test` 全过返回 0、有 FAIL 返回 1（不写报告）。
- *
- * 安全边界（刻意 fail closed，不猜）：
- *   1. **没有 `--answer` 就不作答**：直接把提问的题干/选项/卡在哪一步写进报告并退出，不做
- *      「选第一个」「选推荐项」这类猜测——那会把「用户必须拍板的事」静默变成脚本决定。
- *   2. **确认框按内容选择性放行，默认 fail closed**：插件确认框是提交前的真人闸门，脚本只按
- *      **正文/标题的子串**决定这一次点主按钮还是点取消（不猜弹窗语义）：
- *        · `--deny-match <s>`（可重复）命中 ⇒ 一律点「取消」并判卡住，**优先级最高**；
- *        · `--confirm-match <s>`（可重复）命中 ⇒ 点主按钮放行这一次；
- *        · `--confirm` 是旧语义「任意插件确认框都放行」，**只在没有传 `--confirm-match` 时生效**；
- *          传了 match 之后它被忽略（不是兜底）——未命中 `--confirm-match` 的弹窗一律按取消处理，
- *          否则选择性放行会被悄悄抹平；
- *        · 都不传或都没命中（且没有生效的 `--confirm`）⇒ 点「取消」并判「卡住」，报告里提示
- *          可用 `--confirm-match` 放行。
- *      两者同时命中同一弹窗时 deny 生效并在报告里写出原因。
- *   3. 只点**插件确认框**（`role=alertdialog` 且标题以「插件「」开头，见
- *      `GhostConfirmDialogHost`）；其它弹窗一律不碰，只登记并判卡住。
- *   4. 不修改仓库文件、不改应用配置、不 commit；数据库只读打开（`readonly: true`）。
- *
- * 副作用：会在真实用户库里新建一条 Meka 会话并触发**真实模型调用**（与 smoke 同性质），
- *   并把 Electron 主窗口导航到该会话。报告写到仓库 `artifacts/`（已被 .gitignore 忽略）。
- *   脚本**不删会话、不改应用数据**；判「卡住」时把提问原样留在界面上等真人回答
- *   （不按 Escape、不跳过——实测按 Escape 会把等待中的提问答成空答案并让该轮异常收尾）。
- *
- * 环境要求与已知限制（2026-11-18 在真实 dev 实例上实跑记录）：
- *   - 只连**已经跑着**的 dev 实例，自己不启动/重启实例；跑之前先 `pnpm restart:desktop:remote`。
- *   - 主窗口被最小化/隐藏时，隐藏文档里 CSS 动画不推进 ⇒ Radix 的**已关闭**弹窗会以
- *     `.modal-scrim` 形态永久留在 DOM 里盖住整个界面，侧栏入口点不到、`:hover` 也不更新。
- *     脚本连上后打开 CDP 的焦点模拟（`Emulation.setFocusEmulationEnabled`）把页面判为可见来绕开；
- *     仍不可视时以前置失败退出（退出码 2）并给出可操作诊断。
- *   - 提问按 `--answer` 的**出现顺序**逐题作答（第 1 题用第 1 个 --answer）；answer 不够用就停在
- *     那一题，**不会**拿同一个答案去应付下一题，也不会「选推荐项」。
- *   - 一次运行 = 库/侧栏里多一条真实 Meka 会话；脚本不清理它，也不清理历史会话。
- *   - 选择性放行只看**确认框正文/标题的子串**，不判断「移动文件」与「创建 review/MR」的语义差别：
- *     子串必须足够具体（例如 `"移动到目标 changelist"`，而不是 `"确认"`），否则会把真正的提交
- *     一并放行。看错不会自动回滚已发生的操作——P4 场景宁可多停一次，也不要传宽子串。
- *   - `--self-test` 覆盖参数解析、`decideConfirmDialog` 决策与 `handleConfirmDialog` 的
- *     放行／取消／未命中／非插件分支（用 fake CDP session，不碰真实 DOM）；**不**验证 DOM
- *     选择器、真实 CDP 链路与真实弹窗文案，真机一次实跑仍是必要证据。
- */
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -120,46 +9,25 @@ import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-// `better-sqlite3` 是 desktop 的依赖（根只是靠 hoisting 恰好可见），从 desktop 解析避免
-// 换 node-linker 后本工具在干净安装上直接崩（与 smoke 同一处取舍）。
 const require = createRequire(path.join(ROOT, 'apps', 'desktop', 'package.json'));
 
 const DEFAULT_CDP_PORT = 9222;
 const DEFAULT_PROJECT_ID = 'saga2';
 const DEFAULT_PROMPT = '提交客户端仓库 P4 修改';
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
-/** 轮询 DB / DOM 的间隔：提交链路一步通常 1-15s，2s 足够且不会给库造成压力。 */
 const POLL_MS = 2000;
 const READY_TIMEOUT_MS = 30_000;
 const STEP_TIMEOUT_MS = 10_000;
-/** 发送后等会话行落库的上限（同 smoke 的 SESSION_TIMEOUT_MS）。 */
 const SESSION_TIMEOUT_MS = 60_000;
-/** ask_user 卡片在 DOM 里出现的等待上限（库行先落，renderer 后画）。 */
 const CARD_WAIT_MS = 20_000;
-/** 一次答题动作（点选项/点提交）后等卡片状态变化的上限。 */
 const ANSWER_SETTLE_MS = 20_000;
-/** 插件确认框从出现到点掉的等待上限（main 侧兜底超时是 90s，别抢在它前面误判）。 */
 const CONFIRM_SETTLE_MS = 15_000;
 
-// ── 与语言无关的 i18n 文案（zh-CN 值；界面语言不同会导致本脚本找不到入口） ──────────────
 const ASK_RESTORE_ARIA = '展开问题卡片';
 const ASK_CUSTOM_ROW_TEXT = '输入其他回答';
 const ASK_SUBMIT_LABELS = ['提交', '下一题', '发送并继续', '发送补充'];
-/** meka-submit 确认框的标题前缀（`settings.ghosts.confirm.dialogTitle` = `插件「{{name}}」…`）。 */
 const GHOST_CONFIRM_TITLE_PREFIX = '插件「';
 
-/**
- * 与 `apps/desktop/src/renderer/lib/makerChatStore.ts` 里 ask_user 内容结构同步的解析口径：
- * 库行 `content` = `{ requestId, questions: [{ question, header, options: [{label, description}],
- * multiSelect?, answerConstraints? }], status: 'pending'|'answered'|'cancelled', answers }`。
- * 这里只读不猜，字段缺失一律按「读不到」处理。
- */
-
-/**
- * 确认框放行/拒绝的**子串规则值**校验：空串等于「匹配一切」，会让 `--deny-match` 变成「所有弹窗都拒」
- * 或让 `--confirm-match` 变成「所有弹窗都放行」——静默改变安全语义，所以按参数错误拒收（退出码 2）。
- * 值前后空白统一 trim（确认框正文在探测时已折叠换行，带首尾空格的子串几乎总是手滑）。
- */
 function requireSubstring(flag, value) {
   const text = typeof value === 'string' ? value.trim() : '';
   if (!text) {
@@ -205,7 +73,7 @@ function parseArgs(argv) {
     else if (arg === '--out') options.out = next();
     else if (arg === '--dry-run') options.dryRun = true;
     else if (arg === '--help' || arg === '-h') options.help = true;
-    else if (arg === '--') continue; // pnpm 透传的分隔符
+    else if (arg === '--') continue;
     else throw new Error(`未知参数：${arg}`);
   }
   if (!Number.isInteger(options.cdpPort ?? DEFAULT_CDP_PORT) || (options.cdpPort ?? 1) <= 0) {
@@ -217,15 +85,6 @@ function parseArgs(argv) {
   return options;
 }
 
-/**
- * `--self-test`：不连 CDP、不建会话、不读库，只断言**参数解析 + 确认框决策**，并用 fake
- * CDP session 驱动 `handleConfirmDialog` 的放行／取消／未命中／非插件四条分支（覆盖
- * 「决策之后真的点了哪个按钮、报告字段怎么投影」；不碰真实 DOM）。
- * 为什么内置而不是新增测试文件：`scripts/` 不是 workspace package、也不在 vitest 调度里，
- * 新建 `scripts/__tests__` 不会被任何门禁跑到；把断言挂在脚本自己的 flag 上，才能在无会话时
- * 用一条命令自证「选择性确认」的解析、优先级与处理分支。
- * 退出码与主流程一致：0 = 全过；1 = 有 FAIL（逐条打印期望/实际）。
- */
 async function runSelfTest() {
   const failures = [];
   let passed = 0;
@@ -254,7 +113,6 @@ async function runSelfTest() {
     }
   };
   const optionsFor = (overrides = {}) => ({ confirm: false, confirmMatch: [], denyMatch: [], ...overrides });
-  /** 决策函数只吃 `{title, text}`——与 `readConfirmDialog()` 的真实返回形状一致。 */
   const decide = (dialog, overrides) => decideConfirmDialog(dialog, optionsFor(overrides));
 
   console.log('SELF-TEST — 参数解析');
@@ -425,11 +283,6 @@ async function runSelfTest() {
   );
 
   console.log('SELF-TEST — handleConfirmDialog 决策与报告投影（fake CDP session）');
-  /**
-   * fake CDP session：`readConfirmDialog()` 只调用 `session.evaluate(CONFIRM_PROBE)`；
-   * `handleConfirmDialog()` 点按钮调用 `session.clickElement(expr)`；点完后再 evaluate
-   * 一次读「是否已关闭」。因此队列 = [首次读到的弹窗, null]，不碰真实 DOM/CDP。
-   */
   const fakeSession = (dialogs) => {
     const queue = [...dialogs];
     const clicked = [];
@@ -448,7 +301,6 @@ async function runSelfTest() {
     };
   };
   const fakeConfirmReport = () => ({ confirmDialog: { encountered: false, policy: null, occurrences: [] } });
-  /** `readConfirmDialog()` 的真实返回永远带 buttons；fake 弹窗补齐，供确认文案取主按钮 label。 */
   const withButtons = (dialog) => ({
     ...dialog,
     buttons: dialog.buttons ?? [{ label: '取消' }, { label: '确认' }],
@@ -461,7 +313,6 @@ async function runSelfTest() {
   };
 
   {
-    // 命中 --confirm-match：点主按钮，报告记 confirm；encountered 只表示「插件确认框」。
     const run = await runDialog(p4Dialog, optionsFor({ confirmMatch: ['移动到目标 changelist'] }));
     eq(
       'handleConfirmDialog：命中 --confirm-match → 点主按钮并报告 confirm',
@@ -484,7 +335,6 @@ async function runSelfTest() {
     eq('handleConfirmDialog：插件确认框后 encountered=true', run.report.confirmDialog.encountered, true);
   }
   {
-    // 命中 --deny-match：点取消、判卡住（ok=false / declined=true），报告记 cancel。
     const run = await runDialog(reviewDialog, optionsFor({ denyMatch: ['创建 review'] }));
     eq(
       'handleConfirmDialog：命中 --deny-match → 点取消并判卡住',
@@ -493,7 +343,6 @@ async function runSelfTest() {
     );
   }
   {
-    // 没有任何放行规则：点取消并判卡住，报告记 blocked，reason 提示可用 --confirm-match。
     const run = await runDialog(p4Dialog, optionsFor());
     eq(
       'handleConfirmDialog：未命中任何规则 → 点取消并判 blocked',
@@ -507,7 +356,6 @@ async function runSelfTest() {
     );
   }
   {
-    // 非插件确认框：不碰任何按钮、不猜语义，只登记事实；encountered 仍只表示插件确认框。
     const foreignDialog = { title: '更新可用', text: '有新版本，是否现在重启？| 稍后 | 立即重启' };
     const run = await runDialog(foreignDialog, optionsFor({ confirm: true }));
     eq(
@@ -553,7 +401,6 @@ function candidateUserDataDirs(options) {
   ].filter(Boolean);
 }
 
-/** `<userData>/DevToolsActivePort` 第一行 = 本实例真实开的 CDP 端口（smoke 同款）。 */
 function portFromUserData(userDataDir) {
   const file = path.join(userDataDir, 'DevToolsActivePort');
   if (!fs.existsSync(file)) return null;
@@ -572,7 +419,6 @@ function resolvePort(options) {
   return { port: DEFAULT_CDP_PORT, source: '默认 9222' };
 }
 
-// ── CDP 客户端（逐字复用 smoke 的实现，只补了 `flush` 与按键） ─────────────────────────
 class CdpSession {
   constructor(ws) {
     this.ws = ws;
@@ -608,12 +454,6 @@ class CdpSession {
     });
     const session = new CdpSession(ws);
     await session.send('Runtime.enable');
-    // **关键**（2026-11-18 实跑踩到并验证）：dev 实例的主窗口可能被最小化/隐藏
-    // （`document.visibilityState === 'hidden'`）。隐藏文档里 CSS 动画不推进 ⇒
-    // ① Radix 已关闭的弹窗会以遮罩形态永久留在 DOM 里盖住整个界面（侧栏点不到）；
-    // ② 合成鼠标事件不会更新 `:hover`（入口是 hover 才 point-events-auto 的）。
-    // 打开焦点模拟后页面被判为 visible，遮罩的退场动画立即跑完并自行卸载，hover 也恢复正常。
-    // 这是纯 CDP 侧的模拟，不改应用数据；断开连接后自动失效。
     await session.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
     return session;
   }
@@ -650,7 +490,6 @@ class CdpSession {
     throw new Error(`等待超时：${label}`);
   }
 
-  /** 坐标 → 真实鼠标事件点击（与人工点击同链路：React 合成事件、路由、持久化都会真实发生）。 */
   async clickAt(box) {
     if (!box) return false;
     await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y, buttons: 0 });
@@ -672,7 +511,6 @@ class CdpSession {
     return this.clickAt(await this.boxOf(`${JSON.stringify(selector)}`, nth));
   }
 
-  /** 求值出一个元素再取其中点；`expr` 是元素表达式（不是选择器）。 */
   async boxOf(expr, nth = 0) {
     const element = nth > 0 ? `[...(${expr})][${nth}]` : expr;
     return this.evaluate(`(() => {
@@ -718,17 +556,10 @@ class CdpSession {
     try {
       this.ws.close();
     } catch {
-      /* 忽略关闭期错误 */
     }
   }
 }
 
-/**
- * 在端口上挑**主窗口 renderer 页**（不写死 5173/5174）。
- * 排除辅助窗口的规则与 smoke 完全一致（dev 启动会额外开 `?remoteDesktopViewer=1` 等窗口；
- * 连错窗口会得到一串误导性结论），并优先选择不带查询串的页面。
- * 返回 `{target, pages, all}`，由调用方打印诊断。
- */
 async function pickRendererTarget(port) {
   let all;
   try {
@@ -765,7 +596,6 @@ async function pickRendererTarget(port) {
   return { ok: true, target, all, pages };
 }
 
-// ── 数据库（只读轮询；用于等待与取证，不写回） ─────────────────────────────────────
 function candidateDbFiles(options) {
   const files = [];
   for (const dir of candidateUserDataDirs(options)) {
@@ -781,11 +611,9 @@ function candidateDbFiles(options) {
       try {
         files.push({ file, mtimeMs: fs.statSync(file).mtimeMs });
       } catch {
-        /* 忽略瞬时不可读 */
       }
     }
   }
-  // dev 实例正在写的库 mtime 最新；同目录多 owner 库时也能优先命中活跃那个。
   return files.sort((a, b) => b.mtimeMs - a.mtimeMs).map((entry) => entry.file);
 }
 
@@ -793,7 +621,6 @@ class DbPool {
   constructor(files) {
     this.files = files;
     this.Database = require('better-sqlite3');
-    /** 观测到目标会话的库（发送前未知）；命中后把轮询收窄到它，避免每轮全扫。 */
     this.primary = null;
   }
 
@@ -806,7 +633,6 @@ class DbPool {
     }
   }
 
-  /** 依次在候选库里执行；任何一库不可读（被别的实例锁/已删除）时跳过而不是整体失败。 */
   each(fn) {
     const files = this.primary ? [this.primary] : this.files;
     for (const file of files) {
@@ -814,7 +640,6 @@ class DbPool {
         const value = this.withDb(file, fn);
         if (value !== undefined && value !== null) return { file, value };
       } catch {
-        /* 跳过读不到的库 */
       }
     }
     return { file: null, value: null };
@@ -828,13 +653,11 @@ class DbPool {
           ids.add(row.id);
         }
       } catch {
-        /* 跳过 */
       }
     }
     return ids;
   }
 
-  /** 找发送后新落库、且属于该 Meka 项目的会话行。 */
   findNewSession(beforeIds, projectId) {
     const hit = this.each((db) =>
       db
@@ -881,7 +704,6 @@ class DbPool {
     return hit.value ?? [];
   }
 
-  /** 还在等用户回答的 ask_user 行（`content.status === 'pending'`，按出现顺序取最早一条）。 */
   pendingAskUser(sessionId) {
     const rows = this.messageRows(sessionId).filter((row) => row.role === 'ask_user');
     for (const row of rows) {
@@ -910,12 +732,6 @@ function parseJsonLoose(text) {
   }
 }
 
-/**
- * 工具结果解析。两种形态都要认：
- *   ① 正常结果：直接是 JSON 字符串（`{"ok":true,"result":{…}}`）；
- *   ② 宿主包住的错误：`<tool_use_error>{…}</tool_use_error>`（meka-submit 的
- *      `AUTH_INVALID` / `SINGLE_TICKET_REQUIRED` 都以这种形态出现）。
- */
 function parseToolResult(raw) {
   const text = typeof raw === 'string' ? raw : String(raw ?? '');
   const wrapped = /^<tool_use_error>([\s\S]*)<\/tool_use_error>$/.exec(text.trim());
@@ -935,7 +751,6 @@ function parseToolResult(raw) {
   };
 }
 
-/** ghost_call 的二级操作名（插件侧真正执行的那一步，例如 `jira_issues` / `submit_confirm`）。 */
 function pluginOpOf(input) {
   if (!input || typeof input !== 'object') return null;
   const args = input.args;
@@ -945,7 +760,6 @@ function pluginOpOf(input) {
   return null;
 }
 
-/** 递归找带真实标题的 Jira 候选（PSB 的 jira_issues 约定是 `items[].summary`）。 */
 function collectJiraTickets(value, out = []) {
   if (Array.isArray(value)) {
     for (const item of value) collectJiraTickets(item, out);
@@ -961,7 +775,6 @@ function collectJiraTickets(value, out = []) {
   return out;
 }
 
-/** 结果摘要：控制报告体积（p4_status / p4_history 的返回可以几十 KB）。 */
 function summarizeResult(res) {
   if (!res) return '（无结果行）';
   const { payload, errorCode, message, raw } = res;
@@ -984,10 +797,6 @@ function summarizeResult(res) {
   return `${errorCode ? `[${errorCode}] ` : ''}${message ?? raw.replace(/\s+/g, ' ').slice(0, 400)}`;
 }
 
-/**
- * 把该会话的全部消息收成「步骤 + 文本 + 错误码」证据。
- * 注意：`tool_use` / `tool_result` 通过 `tool_use_id` 配对，不按顺序假设（并行工具调用会交错）。
- */
 function collectEvidence(db, sessionId) {
   const rows = db.messageRows(sessionId);
   const counts = {};
@@ -1036,8 +845,6 @@ function collectEvidence(db, sessionId) {
     return {
       n: index + 1,
       tool: call.toolName,
-      // 保留 toolUseId：`buildChecks` 要靠它把 `jira_issues` 的 tool_use 与它的 tool_result 配对
-      // （并行工具调用会交错，按顺序配对会错位）。
       toolUseId: call.toolUseId ?? null,
       pluginOp,
       ghostId,
@@ -1057,7 +864,6 @@ function collectEvidence(db, sessionId) {
   };
 }
 
-/** 输入摘要：只保留判断「它到底调了哪一步」需要的字段。 */
 function compactInput(input) {
   if (!input || typeof input !== 'object') return null;
   const pick = {};
@@ -1084,7 +890,6 @@ function trimJson(value, max) {
   return text.length > max ? `${text.slice(0, max)}…(${text.length} chars)` : text;
 }
 
-// ── 侧栏 Meka 项目树（复用 smoke 的两套布局探测与入口点击） ─────────────────────────
 const BY_LABEL = (label) =>
   `[...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') || '') === ${JSON.stringify(label)})`;
 const ROLE_PICKER = '选择 Meka 角色';
@@ -1096,7 +901,6 @@ const subgroupHeader = (label) =>
 const SESSION_ROW_SELECTOR =
   '[data-sidebar-session-row="true"], [data-sidebar-navigation-row="true"]';
 const MEKA_SUBGROUP_LABELS = ['正式流程', '普通对话'];
-/** 三种项目作用域新建入口的 aria-label 模板（与 i18n 的 `{{project}}` 插值逐字一致）。 */
 const MEKA_ENTRY_LABEL_TEMPLATES = {
   flat: '在 {{project}} 中新建对话',
   regular: '在 {{project}} 中新建普通对话',
@@ -1105,7 +909,6 @@ const MEKA_ENTRY_LABEL_TEMPLATES = {
 const mekaEntryLabel = (kind, projectName) =>
   MEKA_ENTRY_LABEL_TEMPLATES[kind].replace('{{project}}', projectName);
 
-/** 展开侧栏 Meka 段与项目行，返回项目行在侧栏里的真实可见标签。 */
 async function ensureMekaTreeVisible(session, projectName) {
   await session.evaluate(`location.hash = '#/cc-agent/new'`);
   await sleep(1800);
@@ -1122,10 +925,6 @@ async function ensureMekaTreeVisible(session, projectName) {
   return session.evaluate(`${rowExpr}?.textContent?.replace(/\\s+/g, ' ').trim() ?? null`);
 }
 
-/**
- * 探测**已展开**的项目组容器实际渲染了哪一套布局（信号互相印证才下结论，自相矛盾不猜）。
- * 与 smoke 完全同构：①子组头文案；②三种项目级入口的挂载点；③会话行是否落在子组容器里。
- */
 async function resolveMekaProjectLayout(session, projectName) {
   const projectLabel = await ensureMekaTreeVisible(session, projectName);
   if (!projectLabel) return { ok: false, reason: `侧栏 Meka 分区里找不到项目「${projectName}」` };
@@ -1197,11 +996,6 @@ async function resolveMekaProjectLayout(session, projectName) {
   };
 }
 
-/**
- * 建 Meka 草稿：按**探测到的布局**把真实鼠标事件打到正确入口上。
- * 入口住在 `opacity-0 pointer-events-none` + `group-hover:pointer-events-auto` 的容器里，
- * 所以必须先 hover 宿主（项目行 / 子组头），否则真实鼠标事件会落到宿主（折叠开关）上。
- */
 async function createMekaDraft(session, projectName) {
   const detected = await resolveMekaProjectLayout(session, projectName);
   if (!detected.ok) return detected;
@@ -1219,15 +1013,10 @@ async function createMekaDraft(session, projectName) {
     };
   }
   const label = mekaEntryLabel(entryKind, projectLabel);
-  // 入口的容器带「group-hover 才 pointer-events-auto」；先 hover 宿主，再**把入口 focus 一次**
-  // ——`focus-within:pointer-events-auto` 是同一条契约的键盘通道，也是窗口不可见（hover 不生效）
-  // 时唯一还能让入口可点的方式。两条都做，任何一条生效即可。
   await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: host.x, y: host.y, buttons: 0 });
   await sleep(700);
   await session.evaluate(`(${BY_LABEL(label)})?.focus()`).catch(() => {});
   await sleep(200);
-  // 点之前先做命中测试：入口坐标上必须真的是这个入口（否则说明被遮罩/别的元素盖住，
-  // 点下去只会落到宿主或遮罩上，白跑一轮）。
   const box = await session.boxOf(BY_LABEL(label));
   if (!box) {
     return {
@@ -1265,7 +1054,6 @@ async function createMekaDraft(session, projectName) {
   return { ok: true, layout, projectLabel, entryLabel: label, signals: detected.signals, hit };
 }
 
-/** 等草稿页的 Meka 角色选择器出现（= 草稿真的绑上了项目/角色），返回它的可见文案。 */
 async function waitForRoleChip(session, timeoutMs = CARD_WAIT_MS) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -1278,14 +1066,6 @@ async function waitForRoleChip(session, timeoutMs = CARD_WAIT_MS) {
   return null;
 }
 
-/**
- * 界面「挡板」探测：`.modal-scrim`（模态遮罩，含 Radix 的退场残留）与 dialog/alertdialog。
- * 为什么必须有这一层（2026-11-18 实跑教训）：dev 实例的主窗口若被最小化/隐藏
- * （`document.visibilityState === 'hidden'`），CSS 动画不推进 ⇒ Radix 的**已关闭**弹窗会以
- * `data-state="closed"` 的形态把整窗遮罩留在 DOM 里，于是侧栏点击/悬停全部落到遮罩上：
- * 侧栏入口点不到、草稿建不出、消息发不出，而脚本会误以为「点了」并一路走到超时。
- * 这里把「界面可交互」做成硬前置，并在失败信息里写清是哪种挡板。
- */
 const OVERLAY_PROBE = `(() => {
   const scrims = [...document.querySelectorAll('.modal-scrim')]
     .filter((el) => getComputedStyle(el).pointerEvents !== 'none');
@@ -1303,7 +1083,6 @@ const OVERLAY_PROBE = `(() => {
   };
 })()`;
 
-/** 把挡板分类。`ghost-confirm` 由确认框处理器负责，其余都算「挡住界面的东西」。 */
 async function readBlockingOverlay(session) {
   const probe = await session.evaluate(OVERLAY_PROBE);
   if (!probe?.present) return null;
@@ -1314,12 +1093,6 @@ async function readBlockingOverlay(session) {
   return { ...probe, kind: 'other' };
 }
 
-/**
- * 主窗口可交互性前置：`Page.bringToFront` 尽力把窗口提到前台，然后判定
- *   ① `document.visibilityState` 是否 visible（隐藏窗口下 hover/合成点击都不可靠）；
- *   ② 是否有模态遮罩（除了插件确认框以外）挡住整窗。
- * `--dry-run` 只记录不失败（它的职责就是探测环境）；真实运行失败即前置退出。
- */
 async function assertRendererInteractive(session, report, { dryRun }) {
   await session.send('Page.bringToFront').catch(() => {});
   await sleep(300);
@@ -1357,7 +1130,6 @@ async function assertRendererInteractive(session, report, { dryRun }) {
   return { ok: true, environment, problems };
 }
 
-/** 把主窗口导航到该会话路由（提问卡片只在会话视图里渲染）。已经在就不动 hash。 */
 async function ensureSessionRoute(session, sessionId) {
   const hash = await session.evaluate('location.hash');
   if (typeof hash === 'string' && hash.includes(sessionId)) return;
@@ -1365,14 +1137,6 @@ async function ensureSessionRoute(session, sessionId) {
   await sleep(1800);
 }
 
-/**
- * 发消息（与 smoke 同一条真实链路：contenteditable + insertText + 点「发送」）。
- *
- * 比 smoke 多两步**验证**，因为「点了发送但消息没发出去」在 e2e 里是灾难性的静默失败
- * （2026-11-18 实跑撞到过：草稿没绑到项目、text 也没落进 composer，脚本却以为发出去了）：
- *   ① 插完文本后回读 `contenteditable` 的真实文本长度，为空就重试一次；
- *   ② 发送按钮必须是 enabled 状态才点，点完回读「输入框已清空」作为发出的旁证。
- */
 async function sendMessage(session, text) {
   const composerState = `(() => {
     const editor = document.querySelector('[contenteditable="true"]');
@@ -1393,7 +1157,6 @@ async function sendMessage(session, text) {
     await sleep(600);
     let state = await session.evaluate(composerState);
     if (!state?.textLen) {
-      // 焦点没落进 composer（窗口刚重挂载 / 动画中）时文本会丢掉：再点一次并重插。
       await session.clickAt(await session.boxOf(`document.querySelector('[contenteditable="true"]')`));
       await sleep(300);
       await session.send('Input.insertText', { text });
@@ -1405,7 +1168,7 @@ async function sendMessage(session, text) {
       `[...document.querySelectorAll('button')].find((b) => /发送/.test(b.getAttribute('aria-label') || ''))`,
     );
     if (!box) return { ok: false, reason: '找不到发送按钮' };
-    if (state.sendDisabled) continue; // 有文本但按钮仍 disabled：再试一轮
+    if (state.sendDisabled) continue;
     await session.clickAt(box);
     await sleep(1200);
     const after = await session.evaluate(composerState);
@@ -1418,7 +1181,6 @@ async function sendMessage(session, text) {
   return { ok: false, reason: '发送按钮在输入文本后仍处于 disabled，没能发出消息' };
 }
 
-// ── ask 卡片 / 确认框的 DOM 挂钩 ────────────────────────────────────────────────
 const ASK_CARD_PROBE = `(() => {
   const restore = [...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') || '') === ${JSON.stringify(ASK_RESTORE_ARIA)});
   const region = document.querySelector('[data-testid="interaction-prompt-scroll-region"]');
@@ -1456,7 +1218,6 @@ const ASK_CUSTOM_ROW_EXPR = `[...document.querySelectorAll('button')].find((b) =
 const ASK_COMPOSER_EXPR = `[...document.querySelectorAll('[data-testid="interaction-answer-composer"]')].pop()`;
 const ASK_COMPOSER_TEXTAREA_EXPR = `${ASK_COMPOSER_EXPR}?.querySelector('textarea')`;
 
-/** 插件确认框（Radix AlertDialog）：主按钮永远是 DOM 里最后一个 button（见 confirm-dialog.tsx）。 */
 const CONFIRM_PROBE = `(() => {
   const dialogs = [...document.querySelectorAll('[role="alertdialog"]')];
   const dialog = dialogs[dialogs.length - 1];
@@ -1492,7 +1253,6 @@ async function readAskCard(session) {
   return session.evaluate(ASK_CARD_PROBE);
 }
 
-/** 等卡片「推进」：要么卸载（整批问题答完），要么换成下一题（多题/多选场景）。 */
 async function waitCardAdvance(session, beforeText, timeoutMs = 8000) {
   const deadline = Date.now() + timeoutMs;
   let card = await readAskCard(session);
@@ -1508,11 +1268,6 @@ async function readConfirmDialog(session) {
   return session.evaluate(CONFIRM_PROBE);
 }
 
-/**
- * 「允许 / 拒绝」类权限卡（本脚本**不**自动批准，只负责认出它并写出诊断）。
- * 判据收紧到「交互卡片壳里出现允许/拒绝按钮」：全局扫「允许」两个字会把侧栏/通知里的
- * 无关按钮误判成权限卡（bypassPermissions 会话本来不该出现权限卡）。
- */
 async function readPermissionPrompt(session) {
   return session.evaluate(
     `(() => {
@@ -1528,7 +1283,6 @@ async function readPermissionPrompt(session) {
   );
 }
 
-// ── 自动作答（不猜：只按 --answer 的顺序作答，缺参数就判卡住） ────────────────────────
 function optionLabelsOf(question) {
   const options = Array.isArray(question?.options) ? question.options : [];
   return options
@@ -1536,14 +1290,6 @@ function optionLabelsOf(question) {
     .filter((label) => typeof label === 'string' && label.trim());
 }
 
-/**
- * 把 `--answer` 的值映射到该题的一个选项 / 一段自由文本。规则（命中即停，歧义不猜）：
- *   ① 与某个选项**逐字相等**；
- *   ② 值是选项编号（`1`-`N`，与卡片数字键编号一致）；
- *   ③ 值是某个选项的**子串**（或选项是它的子串）——**必须唯一**，多个命中就报歧义。
- *   ④ 都没命中 → 走「输入其他回答…」自由文本；但题目声明了 `answerConstraints.choices`
- *      时不存在自由文本，直接报「无法作答」。
- */
 function resolveAnswerForQuestion(question, answerText) {
   const labels = optionLabelsOf(question);
   if (!answerText) return { missing: true };
@@ -1589,10 +1335,6 @@ function questionTextOf(question) {
   return '(题干缺失)';
 }
 
-/**
- * 按 DOM 里**当前展示的**那一题决定要答第几题：用题干文本在卡片文本（折叠空白后的 plain 版本）
- * 里比对（renderer 原样渲染题干）。比不到时返回 -1 —— 调用方**不猜**，直接判卡住。
- */
 function currentQuestionIndex(questions, cardPlain) {
   const plain = String(cardPlain ?? '');
   return questions.findIndex((question) => {
@@ -1601,11 +1343,6 @@ function currentQuestionIndex(questions, cardPlain) {
   });
 }
 
-/**
- * 处理一次 ask_user 请求：逐题作答，每答一题都等「卡片文本变化 / 卡片消失」再推进；
- * 任何一步失败都把「卡在哪一题、题干、选项、已答了什么」原样返回，绝不继续猜。
- * `answerQueue` 是 `--answer` 的剩余队列（跨请求按出现顺序消费）。
- */
 async function answerAskRequest({ session, pending, answerQueue, report }) {
   const questions = pending.questions;
   if (!questions.length) {
@@ -1647,7 +1384,6 @@ async function answerAskRequest({ session, pending, answerQueue, report }) {
 
   const answered = [];
   for (let step = 0; step < questions.length; step += 1) {
-    // 卡片要先在 DOM 里（库行先落，renderer 后画），折叠态先展开。
     const deadline = Date.now() + CARD_WAIT_MS;
     let card = await readAskCard(session);
     while (!card.present && Date.now() < deadline) {
@@ -1681,8 +1417,6 @@ async function answerAskRequest({ session, pending, answerQueue, report }) {
       await session.clickElement(ASK_OPTION_EXPR(item.index));
       await sleep(900);
       let after = await readAskCard(session);
-      // 兜底：真实鼠标点击若被遮罩吃掉（卡片在动画/有遮挡），改用卡片自带的数字快捷键——
-      // 渲染端对 1..N 走的是**同一个** handleSingleSelect/handleToggle，语义一致。
       let usedNumberKey = false;
       if (after.present && after.cardText === before) {
         await session.pressDigit(item.index + 1);
@@ -1690,7 +1424,6 @@ async function answerAskRequest({ session, pending, answerQueue, report }) {
         await sleep(900);
         after = await readAskCard(session);
       }
-      // 多选卡片：勾选不会自动提交，还要按一次「提交 / 下一题」。
       if (multiSelect && after.present) {
         const submitBox = await session.boxOf(
           `(() => {
@@ -1719,7 +1452,6 @@ async function answerAskRequest({ session, pending, answerQueue, report }) {
         cardAfter: after.present ? after.cardText : null,
         validationError: after.validationError ?? null,
       };
-      // 推进失败时先把卡片落定（动画/状态可能滞后），再决定是不是真的没点中。
       if (!actionEvidence.advanced) {
         after = await waitCardAdvance(session, before);
         actionEvidence.advanced = !after.present || after.cardText !== before;
@@ -1727,7 +1459,6 @@ async function answerAskRequest({ session, pending, answerQueue, report }) {
         actionEvidence.validationError = after.validationError ?? actionEvidence.validationError;
       }
     } else {
-      // 自由文本：点开「输入其他回答…」→ 点 textarea → Input.insertText（真实输入链路）→ 点提交。
       await session.clickElement(ASK_CUSTOM_ROW_EXPR);
       await sleep(700);
       const textarea = await session.boxOf(ASK_COMPOSER_TEXTAREA_EXPR);
@@ -1801,7 +1532,6 @@ async function answerAskRequest({ session, pending, answerQueue, report }) {
       };
     }
   }
-  // 用库行状态确认「真的被主机收下」：status 由 pending 翻成 answered（main 的 onInteractionResolved 写）。
   const deadline = Date.now() + ANSWER_SETTLE_MS;
   while (Date.now() < deadline) {
     const stillPending = MekaE2E.db.pendingAskUser(MekaE2E.sessionId);
@@ -1815,31 +1545,8 @@ async function answerAskRequest({ session, pending, answerQueue, report }) {
   };
 }
 
-// 小仓库：把 run 期上下文放一处，避免把 session/db 一路透传（脚本级工具，非产品代码）。
 const MekaE2E = { session: null, db: null, sessionId: null, options: null };
 
-/**
- * 确认框放行策略（**纯函数**，`--self-test` 直接断言它，不依赖 DOM/CDP/会话）。
- *
- * 为什么需要它（2026-11-18）：确认框只有「点主按钮 / 点取消」两种动作，而同一轮提交里可能出现
- * 多个确认框——P4 / 真实服务器项目要求走到「实际提交前」（允许 `submit_check` 里把文件移入目标 CL
- * 这类**可逆前置写操作**的「移动」确认），但**禁止**最后真正创建 review/MR 的提交确认；
- * test-repo 远程项目则两个确认框都要放行。全点或全不点都满足不了，所以按**正文/标题子串**选择。
- *
- * 优先级（从高到低，命中即返回）：
- *   ① `--deny-match`（可重复）：正文或标题命中 ⇒ 点**取消**并停下。它压过一切放行规则
- *      （同一次命中里 deny 优先，报告写 `--deny-match:<s>` 并在 reason 里注明「拒绝优先」）。
- *   ② `--confirm-match`（可重复）：命中 ⇒ 放行这一次（按传参顺序取第一条命中的规则）。
- *   ③ `--confirm`：旧语义「任意插件确认框都点主按钮」，但**只在没有传任何
- *      `--confirm-match` 规则时生效**；传了 match 之后本参数被忽略（不是兜底）——否则
- *      `--confirm` 会把选择性放行悄悄抹平。
- *   ④ 都没命中 ⇒ 按旧行为点取消并判「卡住」（fail closed），reason 里提示可用 `--confirm-match`。
- *
- * `dialog` 只要求 `{ title, body|text }`。返回 `{ decision, matchedBy, matchedSubstring, reason }`：
- *   decision `'confirm'` = 已放行点主按钮；`'cancel'` = 命中 deny 规则点了取消；
- *   `'blocked'` = 没有任何规则命中，点了取消并判卡住。
- *   matchedBy `'--confirm' | '--confirm-match:<s>' | '--deny-match:<s>' | 'none'`。
- */
 function decideConfirmDialog(dialog, options) {
   const title = typeof dialog?.title === 'string' ? dialog.title : '';
   const body =
@@ -1851,7 +1558,6 @@ function decideConfirmDialog(dialog, options) {
   const haystack = `${title}\n${body}`;
   const confirmMatch = options?.confirmMatch ?? [];
   const denyMatch = options?.denyMatch ?? [];
-  // 两条规则都先求值：deny 命中时报告要能写出「同时命中 confirm-match，但拒绝优先」。
   const denyHit = denyMatch.find((rule) => haystack.includes(rule));
   const confirmHit = confirmMatch.find((rule) => haystack.includes(rule));
   if (denyHit !== undefined) {
@@ -1897,19 +1603,12 @@ function decideConfirmDialog(dialog, options) {
   };
 }
 
-/**
- * 处理插件确认框：按 `decideConfirmDialog()` 的结论点主按钮或取消。
- * 只处理 ghost 确认框（标题以「插件「」开头），其它 alertdialog 一律不碰。
- * 不论处理还是拒绝，都把 `{body, decision, matchedBy, matchedSubstring, reason}` 记进
- * `report.confirmDialog.occurrences[]`（`checks.confirmDialogs[]` 汇总同一批事实）。
- */
 async function handleConfirmDialog({ session, options, report }) {
   const dialog = await readConfirmDialog(session);
   if (!dialog) return { ok: true, handled: false };
   const occurrence = {
     title: dialog.title,
     body: dialog.text,
-    // 保留旧字段名 `text`：历史报告消费方按它取正文。
     text: dialog.text,
     buttons: dialog.buttons,
     kind: 'plugin',
@@ -1922,7 +1621,6 @@ async function handleConfirmDialog({ session, options, report }) {
     occurredAt: new Date().toISOString(),
   };
   if (!dialog.title.startsWith(GHOST_CONFIRM_TITLE_PREFIX)) {
-    // 非插件确认框：不碰、不点任何按钮，只记录事实；`encountered` 仍只表示「插件确认框」（旧语义）。
     occurrence.kind = 'non-plugin';
     occurrence.decision = 'blocked';
     occurrence.reason =
@@ -1944,7 +1642,6 @@ async function handleConfirmDialog({ session, options, report }) {
     await session.clickElement(CONFIRM_CANCEL_EXPR);
     occurrence.declined = true;
   }
-  // 等弹窗真的关掉（点没点上 / 有没有第二个排队弹窗都要看见）。
   const deadline = Date.now() + CONFIRM_SETTLE_MS;
   let closed = false;
   while (Date.now() < deadline) {
@@ -1988,7 +1685,6 @@ async function handleConfirmDialog({ session, options, report }) {
   };
 }
 
-// ── 报告 ────────────────────────────────────────────────────────────────────
 function defaultOutPath() {
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '');
   return path.join(ROOT, 'artifacts', 'meka-submit-e2e', `e2e-${stamp}.json`);
@@ -2009,7 +1705,6 @@ function fmtDuration(ms) {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
-/** 报告里的「校验摘要」：交付前自测真正要盯的几个事实。 */
 function buildChecks(evidence, report) {
   const steps = evidence.steps;
   const pluginSteps = steps.filter((step) => step.pluginOp);
@@ -2033,11 +1728,6 @@ function buildChecks(evidence, report) {
   for (const step of steps) {
     if (step.errorCode) errorCodes[step.errorCode] = (errorCodes[step.errorCode] ?? 0) + 1;
   }
-  // 工具结果正文里出现的其余错误码（有些插件错误只在 message 里带 code）。
-  // ⚠️ 只认**结构化**错误码，或在失败结果里以 `"errorCode":"CODE"` 形态出现的码：插件清单/召回
-  // 文案里也写着 `SINGLE_TICKET_REQUIRED` / `GHOST_ASLEEP` 这些词（`ghost.json` 的 recall 正文
-  // 就是这么写的），拿全文 includes 扫描会把「文档提到」误判成「本次真的返回了」，那会让校验摘要
-  // 造假红/假绿（2026-11-18 实跑在 run1 上就撞到过这条假命中）。
   const watched = [
     'SINGLE_TICKET_REQUIRED',
     'JIRA_KEY_REQUIRED',
@@ -2108,8 +1798,6 @@ function buildChecks(evidence, report) {
     errorCodes,
     watchedErrorCodes: watchedHits,
     reachedConfirmDialog: report.confirmDialog.encountered,
-    // 确认框策略的完整落地记录（`body/decision/matchedBy` 是必填事实；title/closed 便于定位）。
-    // 与 `report.confirmDialog.occurrences[]` 同源，这里只做汇总投影，便于只看 checks 的消费方。
     confirmDialogs: (report.confirmDialog.occurrences ?? []).map((occurrence) => ({
       title: occurrence.title ?? null,
       body: occurrence.body ?? null,
@@ -2128,7 +1816,6 @@ function buildChecks(evidence, report) {
   };
 }
 
-// ── 主流程 ──────────────────────────────────────────────────────────────────
 function printUsage() {
   console.log(
     [
@@ -2167,7 +1854,6 @@ async function main() {
     return 0;
   }
   if (options.selfTest) {
-    // 不连 CDP、不读库、不写报告：无会话时也能自证参数解析与确认框决策。
     const code = await runSelfTest();
     if (code !== 0) process.exitCode = code;
     return code;
@@ -2207,7 +1893,6 @@ async function main() {
     confirmDialog: {
       encountered: false,
       occurrences: [],
-      // 本次运行的放行策略快照：报告要自证「是哪些规则决定了确认框怎么点」。
       policy: {
         confirm: options.confirm,
         confirmMatch: [...options.confirmMatch],
@@ -2220,7 +1905,6 @@ async function main() {
     notes: [],
   };
 
-  // 1) CDP 前置：端口 → target（失败给出可操作诊断）
   report.db.candidates = candidateDbFiles(options);
   const picked = await pickRendererTarget(port);
   report.cdp.targets = (picked.all ?? []).map((t) => ({ type: t.type, url: t.url })).slice(0, 20);
@@ -2240,7 +1924,6 @@ async function main() {
       { timeoutMs: READY_TIMEOUT_MS, label: 'renderer ready' },
     );
 
-    // 2) --dry-run：只做连接与目标页探测（不改 hash、不点任何东西、不发消息）。
     if (options.dryRun) {
       const info = await session.evaluate(`(() => {
         const text = (document.body.innerText || '');
@@ -2273,7 +1956,6 @@ async function main() {
       return 0;
     }
 
-    // 3) 真实运行：界面可交互前置 → 实例陈旧性核对 → 建草稿 → 发消息
     const interactive = await assertRendererInteractive(session, report, { dryRun: false });
     if (!interactive.ok) {
       return preflightFail(
@@ -2320,9 +2002,6 @@ async function main() {
     report.project.layout = draft.layout;
     report.project.entryLabel = draft.entryLabel;
 
-    // 「点到了入口」不等于「草稿绑上了项目/角色」：角色选择器（Meka 角色 chip）是**绑定的可见判据**。
-    // 没有它时发出去的消息会落到普通对话里（2026-11-18 实跑撞到过：入口点空了一次，脚本差点把
-    // prompt 发进未绑定的草稿）；这里先离开草稿路由强制重挂载再点一次，仍失败就前置失败。
     let roleChip = await waitForRoleChip(session);
     if (!roleChip) {
       report.notes.push('草稿没有出现角色选择器（未绑定 Meka 项目/角色）：强制重挂载草稿后重试一次入口点击');
@@ -2389,7 +2068,6 @@ async function main() {
     };
     report.notes.push(`新会话 sessionId=${row.id}，开始等待本轮 Agent 跑完`);
 
-    // 4) 主循环：边等边收证，遇到提问/确认框按参数处理，不传参数就判卡住。
     const outcome = await runTurn({ session, db, row, options, report, startedAt });
     exitCode = outcome.exitCode;
     report.exitCode = outcome.exitCode;
@@ -2400,7 +2078,6 @@ async function main() {
     console.error(`meka-submit-e2e: 执行异常：${message}`);
     exitCode = 1;
   } finally {
-    // 收尾取证（异常路径也要尽可能留下证据）。
     try {
       if (report.sessionId && MekaE2E.db) {
         const evidence = collectEvidence(MekaE2E.db, report.sessionId);
@@ -2415,24 +2092,17 @@ async function main() {
         report.checks = buildChecks(evidence, report);
       }
     } catch {
-      /* 取证失败不覆盖主错误 */
     }
-    // 收尾：只关 CDP 连接，**绝不**再派发 Escape 之类的输入事件。
-    // 教训（2026-11-18 实跑）：脚本退出时对 ask 卡片按 Escape = 「跳过该问」，会把等待中的
-    // 提问答成空答案并让该轮异常收尾——那既篡改了证据，也不是用户想要的结果。卡住时把
-    // 提问原样留在界面上，真人可以接着答。
     session.close();
     report.finishedAt = new Date().toISOString();
     report.durationMs = Date.now() - startedAt;
     if (!report.checks && report.verdict === 'error') report.notes.push('未生成 checks：取证阶段未能读到会话消息');
     const file = writeReport(report, outPath);
-    // dry-run 的探测结论已由 printDryRun 打印，这里不再重复一份「空会话」摘要。
     if (!report.dryRun) printReport(report, file);
   }
   return exitCode;
 }
 
-/** 实例陈旧性核对（同 smoke）：版本行 commit 与 git HEAD 不一致就直接前置失败。 */
 async function assertInstanceMatchesHead(session, report) {
   await session.evaluate(`location.hash = '#/cc-agent/new'`).catch(() => {});
   await sleep(1500);
@@ -2460,17 +2130,6 @@ async function assertInstanceMatchesHead(session, report) {
   return { ok: true, line };
 }
 
-/**
- * 等一轮 Agent 跑完。判据与优先序（都是**运行期事实**，不看文案）：
- *   ① 库里的提问 pending（`ask_user` 行 status=pending）→ 按 --answer 作答 / 判卡住；
- *   ② renderer 里的插件确认框（`role=alertdialog` + 标题「插件「」）→ 按 `--deny-match` / `--confirm-match` /
- *      `--confirm` 的策略放行或取消；未命中任何规则时点取消并判卡住（见 `decideConfirmDialog`）；
- *   ③ 权限卡（「允许/拒绝」）→ 本脚本不自动批准，登记并判卡住；
- *   ④ turn 收尾：`sessions.active_turn_started_at` 与 `last_turn_ended_at` 都已写、且 ended >= started
- *      （与 `localDb/sessionActiveTurn.ts` 的「疑似中断」判据同源，是本项目里最硬的「本轮结束」信号）；
- *   ⑤ 超过 --timeout-ms 仍未收尾 → 超时。
- * `sessions.status` 在这些会话上恒为 `active`（历史行也一样），所以**不**拿它当结束判据。
- */
 async function runTurn({ session, db, row, options, report, startedAt }) {
   const deadline = startedAt + options.timeoutMs;
   let sawTurnStart = false;
@@ -2484,8 +2143,6 @@ async function runTurn({ session, db, row, options, report, startedAt }) {
     report.timing.turnEndedAt = turnEndedAt;
     if (turnStartedAt && !sawTurnStart) sawTurnStart = true;
 
-    // ⓪ 界面挡板：插件确认框之外的模态框/遮罩一律视为「挡住了会话」，停下来报。
-    // （窗口不可见时 Radix 的退场动画不结束，遮罩会一直留在 DOM 里——那种状态下点什么都没用。）
     const overlay = await readBlockingOverlay(session);
     if (overlay && overlay.kind !== 'ghost-confirm') {
       report.verdict = 'blocked';
@@ -2500,7 +2157,6 @@ async function runTurn({ session, db, row, options, report, startedAt }) {
       return { exitCode: 1, blocked: true };
     }
 
-    // ① ask_user 提问
     const pending = db.pendingAskUser(row.id);
     if (pending) {
       report.askUser.encountered = true;
@@ -2513,7 +2169,6 @@ async function runTurn({ session, db, row, options, report, startedAt }) {
       };
       if (pending.requestId !== lastPendingAskRequestId) {
         lastPendingAskRequestId = pending.requestId;
-        // 提问卡片只在会话视图里渲染；用户可能把窗口切到了别的会话，先确保路由。
         await ensureSessionRoute(session, row.id);
         const result = await answerAskRequest({
           session,
@@ -2529,7 +2184,6 @@ async function runTurn({ session, db, row, options, report, startedAt }) {
         }
         report.askUser.pending = null;
         report.notes.push(`已自动作答 ask_user（requestId=${pending.requestId}）`);
-        // 重读一次该请求在库里的最终状态，作为「主机真的收下了」的证据。
         const settled = db.messageRows(row.id).find((message) => {
           if (message.role !== 'ask_user') return false;
           const content = parseJsonLoose(message.content);
@@ -2547,7 +2201,6 @@ async function runTurn({ session, db, row, options, report, startedAt }) {
       }
     }
 
-    // ② 插件确认框
     const confirm = await handleConfirmDialog({ session, options, report });
     if (!confirm.ok) {
       report.verdict = 'blocked';
@@ -2555,7 +2208,6 @@ async function runTurn({ session, db, row, options, report, startedAt }) {
         kind: 'confirm_dialog',
         reason: confirm.reason,
         dialog: confirm.dialog ?? null,
-        // 让人一眼看出这次是「deny 拦下」「没命中规则」还是「点了但没关」。
         decision: confirm.occurrence?.decision ?? null,
         matchedBy: confirm.occurrence?.matchedBy ?? null,
       };
@@ -2564,7 +2216,6 @@ async function runTurn({ session, db, row, options, report, startedAt }) {
     }
     if (confirm.handled) continue;
 
-    // ③ 权限卡（bypassPermissions 会话不该出现；出现就说明权限模式变了，停下来报）
     const permission = await readPermissionPrompt(session);
     if (permission) {
       report.permissionPrompt = { encountered: true, detail: permission };
@@ -2578,7 +2229,6 @@ async function runTurn({ session, db, row, options, report, startedAt }) {
       return { exitCode: 1, blocked: true };
     }
 
-    // ④ 本轮收尾
     if (sawTurnStart && turnStartedAt && turnEndedAt && turnEndedAt >= turnStartedAt) {
       report.timing.waitMs = Date.now() - startedAt;
       report.verdict = 'completed';
@@ -2599,7 +2249,6 @@ async function runTurn({ session, db, row, options, report, startedAt }) {
   return { exitCode: 1, timedOut: true };
 }
 
-// ── 输出 ────────────────────────────────────────────────────────────────────
 function printDryRun(info, report, outPath, env) {
   console.log('MEKA_SUBMIT_E2E DRY-RUN — 只做连接与目标页探测（未建会话、未发消息）');
   console.log(`  cdp=${report.cdp.port}（来源：${report.cdp.portSource}）`);

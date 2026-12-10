@@ -22,7 +22,6 @@ const META: SessionMeta = {
   sdkSessionId: 'thread-1',
 };
 
-/** 持久化行：Meka 项目 saga2 + 该项目默认角色（成对绑定）。 */
 const MEKA_BINDING: PersistedMekaSessionBinding = {
   workspaceKind: 'project',
   mekaProjectId: 'saga2',
@@ -30,7 +29,6 @@ const MEKA_BINDING: PersistedMekaSessionBinding = {
   mekaRole: null,
 };
 
-/** 普通（非 Meka）持久化行。 */
 const ORDINARY_BINDING: PersistedMekaSessionBinding = {
   workspaceKind: 'dialogue',
   mekaProjectId: null,
@@ -71,7 +69,6 @@ function baseDeps(overrides: Partial<RestoreGoalSessionDeps> = {}): RestoreGoalS
     prepareOrcaStart: vi.fn().mockResolvedValue(true),
     markOrcaHydrated: vi.fn(),
     wireSession: vi.fn(),
-    // 默认普通会话：不升级绑定、不注入。测试不 mock 模块，靠这两条 seam 隔离真实 DB / 注入。
     ensureMekaBinding: vi.fn().mockResolvedValue(ORDINARY_BINDING),
     applyMekaRuntime: vi.fn().mockResolvedValue(EMPTY_MEKA_RESULT),
     ...overrides,
@@ -128,9 +125,6 @@ describe('Goal dormant session restore', () => {
     expect(deps.wireSession).toHaveBeenCalledWith(replacement);
   });
 
-  // ACP harness §5, unit: a promoted Lead can be dormant when Goal restores it,
-  // before bootstrap could deliver its briefing. Exercise the real Goal restore,
-  // common Orca preparation and ACP prompt boundary without replacing the native id.
   it('carries a pending ACP Lead briefing through Goal restore only once', async () => {
     const providerId = 'acp-plugin:fixture:engine';
     const handoff = createAcpLeadBriefingHandoff({
@@ -175,7 +169,6 @@ describe('Goal dormant session restore', () => {
         getSession: vi.fn(),
         getSessionMeta: vi.fn().mockResolvedValue({ ...META, agentKind: 'acp' }),
         createSession: async (opts) => {
-          // Like Maker's lifecycle hook, prepare the startup copy a second time.
           const start = { ...opts };
           await preparePersistedOrcaSessionStart(META.id, start, readRole, handoff);
           handle = await engine.startSession({ ...start, sessionId: META.id });
@@ -243,13 +236,10 @@ describe('Goal dormant session restore', () => {
     );
   });
 
-  // Goal 恢复是**不经过**桌面 `bootstrapSessionOnce` 的启动收口：持久行已绑定 Meka 时，
-  // 必须在 createSession 前用唯一注入入口应用运行时，且 create opts 带持久化身份。
   it('injects the persisted Meka runtime before creating the dormant session', async () => {
     const ensureMekaBinding = vi.fn().mockResolvedValue(MEKA_BINDING);
     const applyMekaRuntime = vi.fn(
       async (opts: MakerSessionCreateOpts): Promise<AppliedMekaRuntimeConfig> => {
-        // 生产实现按持久绑定回填 opts（sessionBindingPatch）；这里断言同一可观察结果。
         opts.workspaceKind = 'project';
         opts.mekaProjectId = MEKA_BINDING.mekaProjectId;
         opts.mekaRoleId = MEKA_BINDING.mekaRoleId;
@@ -280,7 +270,6 @@ describe('Goal dormant session restore', () => {
     );
   });
 
-  // 旧行兼容：`workspaceKind === 'meka'` 的行仍要注入（注入层按旧 kind 派生默认角色）。
   it('injects sessions persisted under the legacy meka workspace kind', async () => {
     const ensureMekaBinding = vi.fn().mockResolvedValue({
       ...MEKA_BINDING,
@@ -297,7 +286,6 @@ describe('Goal dormant session restore', () => {
     );
   });
 
-  // 普通会话是回归边界：不升级绑定、不注入，恢复流程照旧。
   it('leaves ordinary sessions untouched', async () => {
     const deps = baseDeps();
 
@@ -308,7 +296,6 @@ describe('Goal dormant session restore', () => {
     expect(deps.maker.createSession).toHaveBeenCalledOnce();
   });
 
-  // 失败必须 fail-closed：注入失败时绝不能把 Meka 会话按普通身份拉起来。
   it('fails closed without starting the session when Meka injection fails', async () => {
     const warn = vi.fn();
     const deps = baseDeps({
@@ -326,9 +313,6 @@ describe('Goal dormant session restore', () => {
     );
   });
 
-  // 2026-11-25 用户要求插件引擎在所有地方与内置引擎一样可用：此前休眠的插件引擎任务设目标时不恢复、目标直接失败。
-  // 现在按它自己的引擎恢复(任务行的 providerId 指出引擎，另一台电脑上的引擎留在那台)，绝不在内置引擎上恢复。
-  // 最小失败输入：persisted meta agentKind 'acp'。tier：unit。
   it('resumes a dormant plugin-engine task on its own engine', async () => {
     const deps = baseDeps({
       maker: {

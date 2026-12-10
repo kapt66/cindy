@@ -86,12 +86,10 @@ function mekaPaths(value: unknown): value is string[] {
     new Set(value).size === value.length;
 }
 
-/** 批准展示与执行使用同一份参数：未知键一律拒绝，避免「弹窗没显示但执行时带上」。 */
 function mekaOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(value).every((key) => allowed.includes(key));
 }
 
-/** 提交信息允许换行，但不允许控制字符/双向覆盖字符；展示时截断。 */
 function mekaMessage(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 4_000 && value === value.trim() &&
     !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(value);
@@ -136,11 +134,6 @@ function mekaRunAction(runId: string): string {
   return 'm' + hash.toString(16).padStart(8, '0') + ':cx';
 }
 
-/**
- * 开发模式专用：插件通过 cindy.send 直接请求批次批准时，宿主没有经过卡片点击的
- * `noteMekaAction`（真实点击路径仍会登记）。这里用 runId + 卡片修订合成同一动作 id，
- * 复用 note/approve 的修订校验；正式包永远不会调用（调用点有 `!app.isPackaged` 门）。
- */
 export function mekaDevSyntheticConfirmActionId(runId: string, revision: string): string {
   return mekaRunAction(runId) + ':' + revision;
 }
@@ -213,13 +206,9 @@ export class MekaSubmitApproval {
     if (!senderIsCurrent()) return mekaDenied();
     let sourceAction = source?.action;
     if (!sourceAction) {
-      // 同一张卡已经进入原生确认/批次执行时，不允许再合成第二次批准。
       for (const batch of this.batches.values()) {
         if (batch.action.callId === callId && batch.action.ghostId === ghostId) return mekaDenied();
       }
-      // 插件直接发 approve（旧宿主/打包版本地 dev 插件）不一定经过 note；只要来源
-      // 是本机已启用的 meka-submit，就按 payload 的 runId+revision 合成一次动作。
-      // 真正的批准点仍是下面的原生确认框，不能用来源缺失吞掉用户操作。
       if (this.ports.mekaSourceEligible?.(ghostId) === false) return mekaDenied();
       sourceAction = {
         callId, actionId: mekaRunAction(runId) + ':' + revision, runId, ghostId,

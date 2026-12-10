@@ -13,11 +13,6 @@ import { createMekaSubmitEngine, type MekaSubmitPayload } from '../../meka-submi
 import { createMekaSubmitStore } from '../../meka-submit/mekaSubmitStore.js';
 import { registerMekaRuntimeMcpArrays, resetMekaRuntimeMcpRegistryForTests, setMekaRuntimeSubmitService } from '../meka-runtime-mcp.js';
 
-// Test value (unit/db). Use the registered MCP SDK server and the real worker
-// Drizzle proxy over in-memory SQLite. The engine suite cannot catch incorrect
-// discovery without a project, an owner switch during a proxy lookup, or a
-// compacted target without selectedPaths failing to project its Review receipt.
-// Minimum inputs: one PSB row, one rejected or delayed lookup, one 0174 run.
 const service = vi.hoisted(() => ({
   openRun: vi.fn(), getSessionSnapshot: vi.fn(), applyAgentAssist: vi.fn(),
 }));

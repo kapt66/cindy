@@ -75,16 +75,15 @@ def has_pe_authenticode_signature(file_path):
             return False
 
     magic = struct.unpack_from("<H", optional_header, 0)[0]
-    if magic == 0x10B:  # PE32
+    if magic == 0x10B:
         num_rva_offset = 92
         data_dir_offset = 96
-    elif magic == 0x20B:  # PE32+
+    elif magic == 0x20B:
         num_rva_offset = 108
         data_dir_offset = 112
     else:
         return False
 
-    # IMAGE_DIRECTORY_ENTRY_SECURITY is index 4 (8 bytes: file offset + size).
     security_entry_offset = data_dir_offset + 4 * 8
     if optional_header_size < security_entry_offset + 8:
         return False
@@ -143,10 +142,6 @@ def sign_file(target_path, token):
         def write_archive():
             with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
                 archive.write(target_path, archive_name)
-                # NPKG de-duplicates byte-identical uploads. Shared third-party
-                # tools (for example rg.exe) may already have been submitted by
-                # another product/token, whose package this token cannot delete.
-                # Keep the binary unchanged while making this upload unique.
                 archive.comment = f"cindy-meka-sign-{time.time_ns()}-{os.urandom(8).hex()}".encode()
 
         write_archive()

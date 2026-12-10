@@ -12,20 +12,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import type { MekaFlowChoiceOption, MekaFlowChoices } from '../../../../shared/mekaSubmitFlow';
 
-/**
- * Meka 提交流程卡的原生候选正文（choices）。
- *
- * 工单 / 评审人 / 评审方式这类候选由宿主渲染，避免插件把 Agent 解读塞进页面空白、
- * 把候选按钮塞进卡脚：
- * - `single`：点一行直接派发该行声明的 `actionId`（与旧候选按钮一致，不维护本地选择）；
- * - `multi`：本地勾选（初始 `selected`），不派发；footer 上带 `selection:true` 的确认
- *   动作点击时把勾选 id 数组一次性放进 prompt JSON。
- *
- * 列表与 Agent 解读（`note`）一起放在宿主卡壳的唯一滚动区里，行沿用 h-7 / rounded-lg /
- * 焦点 token 的密集行规格。
- */
 export interface MekaSubmitChoicesBodyHandle {
-  /** 按 options 顺序的当前勾选 id。 */
   selectedIds: () => string[];
   selectedCount: () => number;
 }
@@ -33,7 +20,6 @@ export interface MekaSubmitChoicesBodyHandle {
 export interface MekaSubmitChoicesBodyProps {
   choices: MekaFlowChoices;
   disabled?: boolean;
-  /** 选择变化（父组件据此更新 footer 的已选数与确定/确认动作可用性）。 */
   onSelectionChange?: (selected: readonly string[]) => void;
 }
 
@@ -41,7 +27,6 @@ const mekaChoiceRow = 'flex h-7 w-full min-w-0 items-center gap-1.5 whitespace-n
 const mekaChoiceRowChecked = 'bg-sidebar-item-active font-medium text-sidebar-item-active-foreground';
 const mekaChoiceMeta = 'min-w-0 truncate pl-2 text-12 text-[var(--cmd-palette-item-meta)]';
 
-/** single 初始选中：恰好 1 个可用项，或插件声明了 selected:true 的项；多候选默认不选。 */
 function mekaInitialSingleSelection(choices: MekaFlowChoices): ReadonlySet<string> {
   const available = choices.options.filter(option => !option.disabled);
   const marked = choices.options.find(option => option.selected);
@@ -105,7 +90,6 @@ export const MekaSubmitChoicesBody = forwardRef<MekaSubmitChoicesBodyHandle, Mek
       const checked = selected.has(option.id);
       if (choices.mode === 'single') {
         const rowDisabled = disabled || !!option.disabled;
-        // single 也先选中、再由 footer 的 choice 动作统一确定；点行只改本地选中态。
         return (
           <li key={option.id}>
             <button

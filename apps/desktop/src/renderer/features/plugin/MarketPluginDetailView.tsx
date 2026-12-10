@@ -22,7 +22,7 @@ import { cn } from '@/lib/utils';
 import { PluginPublisherDescription } from './PluginPublisherBadge';
 import { PluginMarketProgressContent } from './PluginMarketProgressContent';
 import { usePluginMarketIcon } from './lib/usePluginMarketIcon';
-import { pluginPresentationAuthor, pluginPresentationOrigin, publicPublisherFilter } from './lib/pluginMarketPresentation';
+import { isOrganizationAdoptedPlugin, pluginPresentationAuthor, pluginPresentationOrigin, publicPublisherFilter } from './lib/pluginMarketPresentation';
 import type { PluginMarketSurface } from './lib/pluginMarketSurface';
 import { PluginDetailTopBar, usePluginDetailScrolled } from './PluginDetailTopBar';
 import { PluginDetailReviewNavigation } from './PluginReviewPage';
@@ -32,7 +32,6 @@ import { usePluginInstallProgress } from './lib/pluginInstallProgress';
 
 interface MarketPluginDetailViewProps {
   detail: PluginMarketItem | PluginMarketDetail;
-  /** 来源分类口径所属的渠道页；Meka 页的 personal scope 不能显示成「本地」（§6.75）。 */
   surface?: PluginMarketSurface;
   error?: string | null;
   refreshing?: boolean;
@@ -42,13 +41,8 @@ interface MarketPluginDetailViewProps {
   installedControls?: { enable: ReactNode; use?: ReactNode };
   busy: boolean;
   progress?: MekaPluginMarketInstallProgress | null;
-  /**
-   * Show this window's install of the plugin as a ring in place of the button. Only the local
-   * Plugin page turns it on; a remote computer's market view is not about installs here.
-   */
   showInstallProgress?: boolean;
   remote?: boolean;
-  showAuthorUsage?: boolean;
   onBack: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
@@ -56,7 +50,6 @@ interface MarketPluginDetailViewProps {
   onInstall?: () => void;
   onIconLoadError: () => void;
 }
-/** 尚未安装的市场 Plugin 详情；只展示协议事实，不创建 renderer 侧安装逻辑。 */
 export function MarketPluginDetailView({
   detail,
   surface = 'plugins',
@@ -70,7 +63,6 @@ export function MarketPluginDetailView({
   progress = null,
   showInstallProgress = false,
   remote = false,
-  showAuthorUsage = false,
   onBack,
   backLabel,
   relatedCatalog,
@@ -111,7 +103,6 @@ export function MarketPluginDetailView({
   const presentationOrigin = pluginPresentationOrigin(detail, surface);
   const installProgress = usePluginInstallProgress(showInstallProgress ? detail.pluginId : null);
   const installFailed = installProgress?.download.phase === 'failed';
-  // 进行中与完成时圆环替换按钮;失败时圆环停在原处,按钮回来供重试。
   const installRing = installProgress && (!installFailed || onInstall) ? installProgress : null;
   const actionKey =
     detail.installState === 'update-available'
@@ -123,7 +114,6 @@ export function MarketPluginDetailView({
           : 'settings.ghosts.market.install';
   const installAction = installedControls && detail.installState === 'installed' ? undefined : onInstall;
   const actionDisabled = busy || refreshing || Boolean(error) || !manifest || detail.installState === 'installed';
-  // 同 id 已装时仍展示明确的替换语义；用户点击后才会进入真实包事务。
   const replacementDescriptionId = useId();
   const replacementDescription =
     detail.installState === 'conflict' ? t('settings.ghosts.market.replaceDescription') : undefined;
@@ -176,9 +166,9 @@ export function MarketPluginDetailView({
           version={detail.version}
           marketItem={detail}
           onReviews={openReviews}
-          showAuthorUsage={showAuthorUsage && Boolean(manifest) && !error}
           origin={presentationOrigin}
           publisherKind={detail.publisherKind}
+          organizationAdopted={isOrganizationAdoptedPlugin(detail)}
           iconContainerRef={marketIcon.containerRef}
           iconDataUrl={marketIcon.iconDataUrl}
           officialCatalog={officialCatalog}
@@ -210,9 +200,6 @@ export function MarketPluginDetailView({
                     variant="cta"
                     size="lg"
                     compact
-                    // 上游用 loading 表达「安装/更新中」;Meka 渠道在下载/安装阶段会给出
-                    // progress,那时进度文案与进度条必须继续可见,不能被 loading 遮罩吃掉。
-                    // 没有 progress 数据时与上游完全同形(共享 Button 自带的 Spinner)。
                     loading={busy && !progress}
                     type="button"
                     onClick={installAction}
@@ -267,7 +254,6 @@ export function MarketPluginDetailView({
   );
 }
 
-/** Body content stays mounted when only the install freshness indicator changes. */
 const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, error, showLoading, permissions }: {
   detail: PluginMarketItem | PluginMarketDetail;
   error?: string | null;
@@ -320,9 +306,9 @@ const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, er
         { key: 'source', label: t('mcpApps.sourceLabel'), value: source },
         { key: 'identifier', label: t('settings.ghosts.detail.infoId'), value: detail.ghostId, monospace: true },
       ]}>
-        {origin === 'public' && detail.publisherKind === 'personal' ? null : (
-          <PluginPublisherDescription origin={origin} kind={detail.publisherKind} />
-        )}
+        <PluginPublisherDescription origin={origin} kind={detail.publisherKind}
+          hidePublisher={origin === 'public' && detail.publisherKind === 'personal'}
+          organizationAdopted={isOrganizationAdoptedPlugin(detail)} />
         {manifest?.tools ? <ToolsSection tools={pluginDetailTools(manifest)} /> : null}
       </PluginDetailFactsSection>
     </PluginDetailRecord>

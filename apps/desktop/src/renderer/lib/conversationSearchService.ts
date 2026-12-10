@@ -27,15 +27,6 @@ import {
 } from '@cindy/maker-shared/conversation-search';
 import { SESSION_SOURCES, type SessionSource } from '../../shared/sessionSource';
 
-/**
- * 跨端搜索契约的权威类型在 `@cindy/maker-shared/conversation-search`（上游把这份纯函数与
- * 类型收敛到了共享包）。本仓 renderer 侧的 `shared/conversationSearch.ts` 是带 Meka 旧值
- * 兼容（`workspaceKind: 'meka'`）与更窄 `source` 联合的历史副本，两者不能互相赋值。
- * 远端索引结果的边界在这里做一次**显式投影**（不用 `as` 糊类型）：
- *   - 上行：远端页按共享包类型调用 `enforceExplicitConversationSearchResponse`；
- *   - 下行：把共享包结果映射回 renderer 契约；`'meka'` 旧 kind 保持原值（WL-3.6），
- *     未知 `source`（旧宿主可能给任意字符串/null）按运行时注册表校验，非法值丢弃。
- */
 const SESSION_SOURCE_SET: ReadonlySet<string> = new Set(SESSION_SOURCES);
 
 function isSessionSource(value: string | null | undefined): value is SessionSource {
@@ -175,8 +166,6 @@ async function searchOneOrigin(
       );
     }
     const page = finalizeRemoteResponse(response, origin, originRequest);
-    // A host can fill its directory page with ordinary dialogues. Once that
-    // happens we cannot prove later project results were absent.
     if (origin.projectTasksOnly && response.results.length >= (remoteRequest.limit ?? 24)
         && page.results.length < response.results.length) {
       return { ...page, poolCapped: true };
@@ -211,8 +200,6 @@ async function searchRemoteIndexed(
   invokeRemote: ConversationSearchFanoutDeps['invokeRemote'],
 ): Promise<ConversationSearchResponse> {
   const response = await invokeRemote(deviceId, 'local-db:conversations:search', [request]);
-  // IPC 返回值是 unknown；远端页与共享包共用同一份线上契约，边界投到共享包类型后再做
-  // 「旧宿主显式语法」收敛（上游唯一实现），最后投影回 renderer 契约（见上方注释）。
   const sharedResponse = response as SharedConversationSearchResponse;
   return toLocalConversationSearchResponse(
     enforceExplicitConversationSearchResponse(sharedResponse, request),

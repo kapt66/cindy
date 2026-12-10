@@ -52,6 +52,7 @@ export type {
   CindyGhostToolInfo,
   CindyGhostsMcpDeps,
   PluginManagementTarget,
+  PluginUninstallTarget,
   PluginSettingsAction,
   PluginAutomationHostAction,
   CindyMediaCapability,

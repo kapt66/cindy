@@ -1,6 +1,3 @@
-/** Compatibility view for ghost_forge_guide. Authoring docs live only in the built-in Skill.
- * Raw imports embed the same shipped Markdown in dev, tests and packaged builds.
- */
 import overview from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-overview.md?raw';
 import sourceVerification from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-source-verification.md?raw';
 import routineEvents from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-routine-events.md?raw';
@@ -12,6 +9,7 @@ import toolDiscovery from '../../../resources/system-skills/cindy-plugin-creator
 import manual from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-manual.md?raw';
 import runtime from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-runtime.md?raw';
 import agentModels from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-agent-models.md?raw';
+import decisionsRerank from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-decisions-rerank.md?raw';
 import media from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-media.md?raw';
 import hostContext from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-host-context.md?raw';
 import agentCallContext from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-agent-call-context.md?raw';
@@ -55,17 +53,6 @@ import publishing from '../../../resources/system-skills/cindy-plugin-creator/re
 import compatibility from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-compatibility.md?raw';
 import pageGeneration from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/PAGE-GENERATION.md?raw';
 
-/**
- * Meka 适配层（2026-11-06 第七轮同步）。
- *
- * 上游把编写手册整体搬进内置 Skill（`resources/system-skills/cindy-plugin-creator/`），
- * `ghost_forge_guide` 只读同一份随包 Markdown。Meka 私有的两个安装权限
- * （`mcpr` / `reveal`）在上游手册里没有对应章节——上游没有这两项能力。为避免
- * 「能力还在、作者文档静默消失」，这里由 Host 追加 Meka 专属章节：共享底层仍是
- * 上游 Skill 正文，差异只在这个范围收敛的适配层表达。章号取新手册未使用的
- * 4.27 / 4.28，保持 `ghost_forge_guide` 按章号取章的唯一性契约
- * （上游新手册已占用 4.25 fileOpener，撞号时按章号取章会拿错章）。
- */
 const MEKA_FORGE_GUIDE = `
 ## 4.27 MCPRouter 能力（mcpr，Cindy Meka 专属）
 
@@ -131,6 +118,7 @@ export const FORGE_GUIDE = [
   manual,
   runtime,
   agentModels,
+  decisionsRerank,
   media,
   hostContext,
   agentCallContext,
@@ -175,5 +163,4 @@ export const FORGE_GUIDE = [
   MEKA_FORGE_GUIDE,
 ].join('\n');
 
-/** ghost_forge_guide section "pages": the same PAGE-GENERATION.md the MCP Apps manual header hashes. */
 export const FORGE_PAGE_MANUAL = pageGeneration;

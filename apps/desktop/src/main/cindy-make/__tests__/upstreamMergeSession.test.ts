@@ -85,8 +85,6 @@ describe('dedicated upstream merge session', () => {
     expect(h.dispatch.mock.calls[0][1]).toContain('确保不丢失本地已有功能');
     expect(h.dispatch.mock.calls[0][1]).toContain(state.upstreamCommit);
   });
-  // 合并任务在应用托管 worktree 里工作，正常不会命中 Meka 项目目录；命中时仍按统一
-  // 创建侧身份入口写普通 project kind + 成对绑定（meka-assistant-session-binding.md §2）。
   it('writes the paired Meka binding when the merge worktree is a registered Meka project directory', async () => {
     const workingDir = mergeWorktree(userData, state.id);
     setWorkspaceBindingResolver(async ({ workingDir: candidate, remoteHostId }) =>

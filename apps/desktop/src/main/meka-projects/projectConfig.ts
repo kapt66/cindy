@@ -504,9 +504,6 @@ function anchoredProjectFile(file: MekaProjectFile, projectRoot: string): MekaPr
 
 export async function readBundledRoleManifests(projectId: string): Promise<MekaRoleManifestFile[]> {
   const root = bundledMekaRolesRoot();
-  // T3 容错：随包不再附带任何内置角色清单目录时 `readdir` 抛 ENOENT。按「没有内置角色」处理，
-  // 与 `listBundledSkills` 的目录扫描同一口径；其余 errno 照旧上抛 —— 目录在但读不了是真实故障，
-  // 不该被当成「没有内置角色」静默吞掉。
   let entries: Dirent[];
   try {
     entries = await readdir(root, { withFileTypes: true });
@@ -529,19 +526,6 @@ export async function readBundledRoleManifests(projectId: string): Promise<MekaR
   return manifests;
 }
 
-/**
- * 已退役内置角色的 id 集合：包内已不再随附这些角色的清单文件，但 saga2 的项目文件
- * （`builtinRoles`）里可能还留着旧版本写入的快照。快照不被剔除的话，它会被当作"项目自有角色"
- * 重新物化出一个幽灵内置角色（并与新的默认角色重复），解析时也会走到
- * `readBuiltinRoleManifest` 上因包内无该文件而硬失败。
- *
- * 取值是两张表的并集：`RETIRED_BUILTIN_MEKA_ROLE_MAPPINGS` 只覆盖"replacement 是固定角色 id"
- * 的退役角色；被折叠进 `<projectId>-default-role` 的别名（general-development / system-*）
- * 依赖会话所属项目，无法写成 `[旧 id, 新 id]` 二元组，单独记在
- * `RETIRED_BUILTIN_MEKA_DEFAULT_ROLE_ALIASES`。只取左值（旧 id）；右值（如
- * `combat-development`）是重绑目标而不是退役 id，不能被剔除 —— 剔除它等于把用户项目文件里
- * 指向该角色的快照从有效配置里拿掉，而 `saveProjectConfig` 随后会写盘。
- */
 const RETIRED_BUILTIN_ROLE_IDS: ReadonlySet<string> = new Set<string>([
   ...RETIRED_BUILTIN_MEKA_ROLE_MAPPINGS.map(([roleId]) => roleId),
   ...RETIRED_BUILTIN_MEKA_DEFAULT_ROLE_ALIASES,
@@ -552,10 +536,6 @@ function mergeBundledRoleFallbacks(
   bundledRoles: readonly MekaRoleManifestFile[],
 ): MekaProjectFile {
   if (bundledRoles.length === 0) return projectFile;
-  // 过滤刻意保持 saga2 作用域，不收窄也不放宽：包内角色清单的 projectId 只有 saga2，
-  // 内置快照也只可能写进它的项目文件。若放宽为项目无关，用户手工编辑或更早版本遗留的同名
-  // 快照会被从**有效配置**里滤掉，而 `saveProjectConfig` 随后会写盘 ⇒ 静默永久删除用户角色
-  // 数据（与 `docs/migrations/xdmaker-meka-to-cindy.md` 的"不删存量可被用户编辑的角色"裁决冲突）。
   const retiredRoleIds =
     projectFile.projectId === 'saga2' ? RETIRED_BUILTIN_ROLE_IDS : new Set<string>();
   const retainedProjectRoles = (projectFile.builtinRoles ?? []).filter(
@@ -655,8 +635,6 @@ export async function readProjectConfigState(
     if (projectInput === null) {
       return { file: base, source: base ? 'builtin' : 'project' };
     }
-    // The database row owns the effective project identity. Keep copied or
-    // stale identities as an in-memory normalization until the user saves.
     const rewriteIdentity = projectFileNeedsIdentityRewrite(projectInput, locator.projectId);
     const projectFile = normalizeProjectFileAtRoot(
       projectInput,
@@ -667,8 +645,6 @@ export async function readProjectConfigState(
     return { file: mergeBundledRoleFallbacks(projectFile, bundledRoles), source: 'project' };
   } catch (error) {
     if (!base) throw error;
-    // Keep the bundled catalog usable while preserving the project-owned file
-    // for an explicit reset or a later successful save.
     log.warn('invalid project override; using bundled configuration', {
       projectId: locator.projectId,
       error: error instanceof Error ? error.message : String(error),
@@ -738,20 +714,6 @@ export async function readBuiltinRoleManifest(
   return manifest;
 }
 
-/**
- * T2 容错：包内角色清单文件缺失时**回落到该项目的默认角色**，而不是抛
- * `builtin Meka role <id> not found`。
- *
- * 为什么必须有这层：`seedBuiltinMekaProjects` 只 upsert、从不删除不在注册表里的行，所以存量库里
- * 可能留着 `is_builtin = 1` 的孤儿角色行 —— 它们的清单文件已不随包，严格读取必然抛错。这条边界
- * 同时出现在两处硬失败上：会话解析（`runtimeConfig.ts` 的 `resolveRoleFile`，抛错 = 会话打不开）
- * 与面板读清单（`localDb/ipc/mekaRoles.ts` 的 `readRoleManifest`，抛错 = 僵尸行点开就报错）。
- * 两处共用这一条回落，避免各自漂移。
- *
- * 回落目标就是 `<projectId>-default-role` 的出厂清单（它由内存函数提供、从不落盘），因此结果恒为
- * 一个可用清单；这也正好覆盖「请求的 id 就是默认角色 id」的情形。**只对「清单文件不存在」回落**：
- * 文件在但内容非法仍然抛错（那是真实配置错误，不能伪装成默认角色）。
- */
 export async function readBuiltinRoleManifestOrProjectDefault(
   roleId: string,
   projectId: string,

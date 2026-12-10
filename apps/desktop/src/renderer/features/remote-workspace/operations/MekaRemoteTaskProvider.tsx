@@ -172,7 +172,6 @@ function MekaRemoteTaskScope({
     return () => {
       live = false;
       unlisten();
-      // Serialize the unsubscribe after an in-flight subscribe for StrictMode and quick workspace switches.
       void subscribed.then(() => unsubscribe(input), () => undefined).catch(() => undefined);
     };
   }, [available, bridge, clientId, mekaCurrent, mekaReduce, workspaceId]);

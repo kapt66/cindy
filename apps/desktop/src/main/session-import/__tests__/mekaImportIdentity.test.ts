@@ -1,16 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：真实 better-sqlite3 + 生产 `sessionImportTx` 事务体
- *   （`sessionImport.execute`）和 `relocateImportedSession`，观察 sessions 行落库结果。
- * - Bug / 规则依据：docs/dev-rules/meka-assistant-session-binding.md §2/§3 —— 「Meka 项目
- *   目录里的任务」创建瞬间就要带普通 kind + 成对绑定；已绑定会话的工作区不可再改
- *   （与 sessions:update 同一口径）。此前导入任务只写 kind、relocate 可随意换目录。
- * - 现有覆盖缺口：executorNotifications 的 writer 是 mock，看不到真实 INSERT 列；
- *   tx.test.ts 的 sessionImport 用例不覆盖 Meka 身份与 relocate 守卫。
- * - 最小失败输入：begin 只带 mekaProjectId（半绑定）→ 必须拒绝；已绑定行 relocate →
- *   必须拒绝且 working_dir 不变；未绑定行移到 Meka 项目目录 → 同事务补成对绑定。
- * - tier：unit（内存 SQLite + 真实事务体，mock 只限 Electron/模型路由/媒体等叶子依赖）。
- */
 import Database from 'better-sqlite3';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
@@ -343,7 +330,6 @@ describe('relocateImportedSession Meka guard', () => {
 
     await expect(relocateImportedSession('imp-bound-move', target))
       .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
-    // 硬拒绝：目录与绑定必须保持原样，不产生「目录与绑定不一致」的半身份行。
     expect(sessionsRow('imp-bound-move')).toEqual({
       workingDir: '/old/dir',
       projectDir: null,
@@ -365,7 +351,6 @@ describe('relocateImportedSession Meka guard', () => {
 
     await relocateImportedSession('imp-unbound-move', target);
 
-    // 主进程在写库前按新目录解析（远端工作区不参与）。
     expect(resolver).toHaveBeenCalledWith(expect.objectContaining({
       workingDir: normalizedTarget,
       remoteHostId: null,

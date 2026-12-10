@@ -1,16 +1,3 @@
-/**
- * MCPRouter 远端容器的 `cindy_exec` 执行器（给 ACP 插件引擎使用，如 Antigravity）。
- *
- * 与本机 `RemoteExecutor` 实现相同的 `cindy_exec` MCP 工具面（`Bash` / `BashOutput` /
- * `KillShell` / `Read` / `Write` / `Edit` / `NotebookEdit`），但所有命令与文件读写通过
- * MCPRouter 的 `agent-tunnel?mode=exec`（`mcprExec`）在远端实例容器内落地。
- *
- * 适用于两条路径：
- *  1. 本机插件引擎 + 远端 MCPR 实例（`agentDeviceId = null, remoteHostId = 'mcpr:...'`）：
- *     由本地回环 HTTP MCP 服务暴露给本机 Antigravity；
- *  2. 远端/分享插件引擎 + 远端 MCPR 实例（`agentDeviceId != null, remoteHostId = 'mcpr:...'`）：
- *     接入 `startRemote.ts` / `router.ts`，对方电脑上的 Antigravity 经既有设备互联隧道调用这里。
- */
 import crypto from 'node:crypto';
 import path from 'node:path';
 
@@ -24,7 +11,6 @@ import {
   remoteSessionHostOwnsCwd,
   remoteTransportErrorCode,
 } from '../../maker-host/remote-session-routing.js';
-import { remoteTunnelExec } from '../../maker-host/remote-tunnel-dispatch.js';
 import type { ExecMcpExecutor } from './ccMcp.js';
 import {
   ExecutorRequestError,
@@ -77,10 +63,8 @@ export type McprExecRunner = (
 export interface McprRemoteExecutorOptions {
   remoteHostId: string;
   workspace: ExecutorWorkspace;
-  /** 动态读取是否输出精简工具说明（如 Antigravity）。 */
   compactToolCatalog?: boolean | (() => boolean);
-  /** 测试注入点；默认走 `mcprExec`。 */
-  exec?: McprExecRunner;
+  exec: McprExecRunner;
 }
 
 interface RemoteStatInfo {
@@ -220,11 +204,10 @@ function countOccurrences(haystack: string, needle: string): number {
   return count;
 }
 
-/** 探测隧道远端工作目录（`mcpr:` / `psb:`）是否处于 Git 仓库内（best-effort，失败一律返回 false）。 */
 export async function probeMcprGitRepo(
   remoteHostId: string,
   workingDir: string,
-  exec: McprExecRunner = remoteTunnelExec,
+  exec: McprExecRunner,
   signal?: AbortSignal,
 ): Promise<boolean> {
   try {
@@ -245,27 +228,19 @@ export async function probeMcprGitRepo(
 }
 
 export interface ProbedRemoteTunnelWorkspace {
-  /** 远端宿主机上的真实绝对 POSIX 工作目录（`psb:` 由 `pwd -P` 探测，不再使用虚拟 `/psb-remote/...`）。 */
   workingDir: string;
   isGitRepo: boolean;
 }
 
-/**
- * 解析隧道远端工作区（`mcpr:` / `psb:`）的真实 POSIX 路径与 Git 状态：
- *  - `psb:`（`ownsCwd = true`）：Cindy 持有的 `/psb-remote/<目录>` 是虚拟引用，不能作为远端 `cwd`；
- *    这里在单次 `mode=exec`（不传 `cwd`，沿用 PSB 宿主会话工作区）里同时读取 `pwd -P` 与
- *    `git rev-parse --is-inside-work-tree`，探测不到真实 POSIX 绝对路径则 fail-closed。
- *  - `mcpr:`（`ownsCwd = false`）：`workingDir` 即容器内真实 POSIX 绝对路径，校验后仅探测 Git 状态。
- */
 export async function probeRemoteTunnelWorkspace(
   remoteHostId: string,
   opts: {
     workingDir: string;
-    exec?: McprExecRunner;
+    exec: McprExecRunner;
     signal?: AbortSignal;
   },
 ): Promise<ProbedRemoteTunnelWorkspace> {
-  const exec = opts.exec ?? remoteTunnelExec;
+  const { exec } = opts;
   if (!remoteSessionHostOwnsCwd(remoteHostId)) {
     const remoteWorkingDir = opts.workingDir.trim();
     if (!remoteWorkingDir.startsWith('/')) {
@@ -332,7 +307,7 @@ export class McprRemoteExecutor implements ExecMcpExecutor {
   constructor(opts: McprRemoteExecutorOptions) {
     this.remoteHostId = opts.remoteHostId;
     this.workspace = opts.workspace;
-    this.exec = opts.exec ?? remoteTunnelExec;
+    this.exec = opts.exec;
     const compact = opts.compactToolCatalog;
     this.compactToolCatalog = typeof compact === 'function' ? compact : () => compact === true;
     this.currentCwd = opts.workspace.workingDir;
@@ -344,19 +319,15 @@ export class McprRemoteExecutor implements ExecMcpExecutor {
   }
 
   setGateMode(_mode: ExecutorGateMode): void {
-    // MCPRouter 容器边界由远端实例承载，这里保留与 RemoteExecutor 相同的控制接口。
   }
 
   recordApproval(_action: ExecutorAction): void {
-    // no-op: 容器级隔离由 MCPRouter 实例保障。
   }
 
   cancelPendingConfirmations(): void {
-    // no-op: MCPRouter 容器执行器无本机确认队列。
   }
 
   syncBackgroundWork(): void {
-    // no-op
   }
 
   listActiveBackgroundTasks(): BackgroundTaskSnapshot[] {

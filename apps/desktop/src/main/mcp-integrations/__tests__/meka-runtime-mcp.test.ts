@@ -25,8 +25,6 @@ vi.mock('../../meka-settings/ipc.js', () => ({
   getMekaP4SettingsService: () => p4Service,
 }));
 
-// These tests supply the providers directly. The custom registry suite covers
-// the owner-scoped readiness gate and startup failure when its DB is missing.
 vi.mock('../custom-mcp-registry.desktop.js', () => ({ ensureCustomMcpProvidersReady: async () => {} }));
 
 import {
@@ -35,8 +33,6 @@ import {
   resetMekaRuntimeMcpRegistryForTests,
   setMekaRuntimeRouterLoginPrompter,
 } from '../meka-runtime-mcp';
-// 上游把 codex/pi 环境改成工厂（`createCodexEnvironment` / `createPiEnvironment`）后，
-// 桌面侧只有 `*.desktop.ts` 适配器导出这些模块级函数；测试同样走适配器入口。
 import { getCodexExtraSpawnConfig, shutdownCodexEnvironment } from '../codexEnvironment.desktop';
 import { getPiExtraSpawnConfig, shutdownPiEnvironment } from '../piEnvironment.desktop';
 
@@ -77,11 +73,9 @@ afterEach(async () => {
 
 describe('Meka runtime MCP remote instance projection', () => {
   it('refuses a Unity MCP transport entry and keeps Unity CLI-only', () => {
-    // 只读边界：Unity 只能经官方 CLI 消费，任何 inline transport 条目都必须在装配前被拒。
     expect(() =>
       prepareMekaRuntimeMcp([{ id: 'meka-unity', transport: 'stdio', command: 'unity-mcp' }]),
     ).toThrow(/Unity is CLI-only/);
-    // 同一个 id 作为既有 Router provider 引用仍然合法：被拒的是 inline transport，不是名字。
     expect(prepareMekaRuntimeMcp([{ id: 'meka-unity', providerId: 'mcp-router' }])).toEqual({
       providerIds: ['mcp-router'],
       inlineConfigs: [],
@@ -459,7 +453,6 @@ describe('Meka runtime MCP remote instance projection', () => {
     expect(serialized).not.toContain('10.20.30.40');
     expect(serialized).not.toContain('mcp_fake_secret_value');
     expect(serialized).not.toContain('fake-secret-token-value');
-    // call_tool 必须把解析到的项目、工具名、实参和高风险授权回调一并交给 Router。
     expect(routerService.callProjectTool).toHaveBeenCalledWith(
       'saga2',
       'read_server_status',
@@ -519,7 +512,6 @@ describe('Meka runtime MCP remote instance projection', () => {
       vendorOptions: {
         source: 'meka',
         mekaProjectId: 'saga2',
-        // 普通（非战斗）角色样本：共享默认角色。「通用开发」已退役。
         mekaRoleId: 'saga2-default-role',
         mekaMcpProviderIds: ['mcp-router'],
       },
@@ -787,8 +779,6 @@ describe('Meka runtime MCP remote instance projection', () => {
     });
     expect(disabled).toMatchObject({ isError: true });
     expect(JSON.stringify(disabled)).toContain('Meka project MCP is not enabled');
-    // The receipt must tell a non-Meka session what to do instead of leaving it to
-    // explore userData / source (2026-10-30: a dialogue session burned ~3 minutes).
     expect(JSON.stringify(disabled)).toContain('MCPR_PROJECT_REQUIRED');
     expect(JSON.stringify(disabled)).toContain('Meka 项目（例如 SAGA2）里新建任务');
     expect(routerService.listProjectBindings).toHaveBeenCalledTimes(1);
@@ -798,15 +788,6 @@ describe('Meka runtime MCP remote instance projection', () => {
   });
 });
 
-/**
- * Meka 运行时 MCP 的 **Pi 桥接线**。
- *
- * 矩阵把 `pi.runtimeMcp` 声明为 true 之后，真正决定「Pi 拿不拿得到」的是进程级 bridge 的
- * **工厂阶段**：`piEnvironment.doStart` 用空 vendorOptions 调 `isEnabled`，只有在这里返回
- * true 的 provider 才会进 bridge 的 server 工厂表；之后再怎么声明 `mekaMcpProviderIds`
- * 都补不回来（这正是 Pi 之前静默缺失的机制）。所以本组用例必须走**真** bridge + 真 HTTP，
- * 而不是只断言 provider 对象上的 `isEnabled`。
- */
 describe('Meka runtime MCP 在进程级 Pi 桥里可用', () => {
   const INIT_BODY = (id: number) => JSON.stringify({
     jsonrpc: '2.0',
@@ -844,8 +825,6 @@ describe('Meka runtime MCP 在进程级 Pi 桥里可用', () => {
 
     const providers: McpProvider[] = [];
     registerMekaRuntimeMcpArrays(providers);
-    // Pi 会话的可变 vendorOptions 就是 bridge 里注册的那份引用（同 codex）：
-    // 同一个会话后续改变选择时，工具侧必须按最新值裁决。
     const vendorOptions: Record<string, unknown> = {
       source: 'meka',
       mekaProjectId: 'saga2',
@@ -860,7 +839,6 @@ describe('Meka runtime MCP 在进程级 Pi 桥里可用', () => {
 
     const servers = config?.mcpBridge?.servers ?? [];
     expect(servers.map((server) => server.name)).toContain('mcp_router');
-    // meka_design 与 codex 同语义：工厂阶段就留在 facade 里，端点缺失时工具面为空。
     expect(servers.map((server) => server.name)).toContain('meka_design');
     const submit = servers.find((server) => server.name === 'meka_submit')!;
     expect(submit).toBeDefined();
@@ -903,10 +881,8 @@ describe('Meka runtime MCP 在进程级 Pi 桥里可用', () => {
     expect(enabled.status).toBe(200);
     expect(JSON.stringify(await readRpcText(enabled))).toContain('mcpr:instance-1');
     expect(routerService.listProjectBindings).toHaveBeenCalledWith('saga2');
-    // 会话 URL 带 `?session=`：身份经 bridge 路由注入，工具侧才能读到 vendorOptions。
     expect(new URL(router.url).searchParams.get('session')).toBe('meka-pi-session');
 
-    // 同一会话改成不选 mcp-router（例如概览角色）：工具立刻按新值拒绝，不再触达 Router。
     vendorOptions.mekaMcpProviderIds = [];
     const disabled = await fetch(router.url, {
       method: 'POST',
@@ -923,7 +899,6 @@ describe('Meka runtime MCP 在进程级 Pi 桥里可用', () => {
     expect(routerService.listProjectBindings).toHaveBeenCalledTimes(1);
 
     config!.disposeSessionCtx!();
-    // 会话注销后 `?session=` 未命中 → bridge fail-closed 401（与 codex 同机制）。
     const after = await fetch(router.url, { method: 'POST', headers, body: INIT_BODY(4) });
     expect(after.status).toBe(401);
     await after.text();
@@ -1023,8 +998,6 @@ describe('Meka runtime MCP 在进程级 Pi 桥里可用', () => {
     };
     expect(routerProvider.isEnabled?.(piBootstrap)).toBe(true);
 
-    // 工厂阶段 ctx 之外（带 sessionId / 无 getSessionContext）一律回到按 vendorOptions 的
-    // 普通判定：Pi 会话不会因为「harness 是 pi」就默认拿到 Meka 工具。
     const piSession = {
       agentKind: 'pi' as const,
       workingDir: 'C:\\ordinary',

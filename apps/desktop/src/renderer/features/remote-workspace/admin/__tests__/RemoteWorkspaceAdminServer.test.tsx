@@ -1,21 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：工作区管理页 › 远程连接 › 服务器管理栏（真实 `RemoteWorkspaceAdminServer` +
- *   `useWorkspaceServer` + `useMekaExecutionTask` 执行窗口）。
- * - 覆盖：状态/端口/HEAD/构建时间/运行时间/Redis/表格路径/Unity 地址的持久展示；
- *   构建/启停/配置/Unity 按钮门禁；空闲 30s 状态轮询、操作中 2s 操作轮询；stale / 未占用 /
- *   旧 PSB / 非 saga2_server 空态；占用确认后只重试一次；失败走 toast 不占布局；i18n key 存在。
- * - 启动弹窗覆盖缺口：启动回执尚未返回即可打开，关闭重开仍能看本次进展与真实终态；缺日志接口
- *   的进程页签不显示操作进度。最小输入为一次未占用拒绝和随后成功占用、一次进度回执与终态失败。
- *   确认未答复时切换工作区、账号或卸载，旧确认消失且不写入占用。
- *   实时日志覆盖缺口：真实清单中尚未启动的服务、单选读取、晚到快照及旧端降级。
- * - 最小失败输入：状态字段缺失被画成事实；未占用直接写而没有确认；轮询在隐藏/操作中继续；
- *   配置在运行中被保存；Unity 地址没有工程也发请求；方向键/按钮无门禁。
- * - 依据：任务板 task-13；产品正本 `docs/product-rules/psb-remote-workspace-sessions.md`
- *   §2.4 / §2.9；共享契约 `psb-workspace-admin.ts`。
- * - tier：unit（jsdom + RTL；无真实 main/PSB/客户端）。
- */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -55,11 +38,6 @@ vi.mock('@/lib/toast', () => ({
   },
 }));
 
-/**
- * task-5 之后服务器方法挂在 `psbWorkspaceAdminBridge` 的管理桥子集上；底层 preload 仍叫
- * `workspaceServer*`。这里同时给齐管理页必需方法和服务器方法，让真实 `tryGetPsbWorkspaceAdminBridge`
- * 能把服务器扩展挂上。
- */
 const mekaTasks = createMekaRemoteTaskFixture();
 const bridge = {
   ...mekaTasks.bridge,
@@ -936,7 +914,6 @@ it('keeps configuration editable only while stopped and submits the form values'
       workspaceId: 'ws-a', clientId: 'machine-a', commandId: 'workspace.server.configure',
       payload: { config: {
         agentPort: 9000,
-        // Redis 密码界面已移除；空串 = 保留现有密码。
         redis: { host: '127.0.0.1', port: 13000, password: '' },
         datapath: '/workspace/saga2_json',
         group: 'ws-a',

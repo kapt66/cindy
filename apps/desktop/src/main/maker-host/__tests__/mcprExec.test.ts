@@ -1,26 +1,8 @@
-/**
- * MCPRouter 隧道上的两种新 mode 的**客户端 wire** 回归（2026-10-09 冻结形状）：
- *
- *   - `mode=exec`：单连接单次执行，语义等价 SSH 的 `remoteHost.exec`
- *     （`{stdout, stderr, exitCode}`）。Pi 与 Claude 的远端 file ops 与 pi 二进制探针都走它。
- *   - `mode=pi`：`buildMcprTunnelUrl` 只声明 mode，不再带 cc-mgr 的 `bundleVersion`
- *     （pi 不消费 cc-mgr 产物；声明它会让服务端白做一次 bundle 物化）。
- *
- * 冻结的帧形状（与 MCPRouter 侧逐字对齐）：
- *   请求首行 `{"version":1,"cmd":"bash","args":["-c","<script>"],"cwd"?,"env"?,"stdinBase64"?,"timeoutMs"?}`
- *   流帧 `{"stream":"stdout"|"stderr","dataBase64":"..."}`
- *   末行 `{"exitCode":n|null,"signal":string|null,"durationMs":n}`
- *   错误 `{"error":{"code":"…","message":"…"}}`
- *
- * 这些断言是**跨仓契约的客户端一侧**：形状变了就必须两边一起改，所以逐字钉住。
- */
-
 import type { ExecStreamHandle } from '@cindy/maker-remote-ssh';
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildMcprTunnelUrl, mcprExec } from '../mcpr-tunnel';
 
-/** 最小假通道：记录写入、可按测试需要注入 stdout / close / error。 */
 function fakeStream() {
   const writes: string[] = [];
   const stdoutListeners = new Set<(chunk: Buffer) => void>();
@@ -32,7 +14,7 @@ function fakeStream() {
       writes.push(typeof data === 'string' ? data : data.toString('utf8'));
       return true;
     },
-    end() { /* no-op */ },
+    end() { },
     kill() { killed = true; },
     onStdout() { return () => undefined; },
     onStdoutBytes(cb) { stdoutListeners.add(cb); return () => stdoutListeners.delete(cb); },
@@ -46,7 +28,6 @@ function fakeStream() {
     writes,
     get killed() { return killed; },
     lines(): string[] { return writes.join('').split('\n').filter((line) => line.trim().length > 0); },
-    /** 等请求行写出（= 客户端已注册好 stdout 监听，此前的 emit 会丢帧）。 */
     async ready(): Promise<void> {
       await vi.waitFor(() => expect(writes.length).toBeGreaterThan(0));
     },
@@ -59,7 +40,6 @@ function fakeStream() {
   };
 }
 
-/** 写出驱动：单条请求(测试里 injectable 的 openStream 只被调用一次)。 */
 function singleStream() {
   const stream = fakeStream();
   const openStream = vi.fn(async () => stream.handle);
@@ -102,7 +82,6 @@ describe('mcprExec（mode=exec 客户端）', () => {
       timeoutMs: 5_000,
     });
     expect(Buffer.from(String(request.stdinBase64), 'base64').toString('utf8')).toBe('SECRET-CONTENT');
-    // 内容只在 stdinBase64 里，请求行本身不含明文（防 ps / 日志泄漏）。
     expect(stream.writes[0]).not.toContain('SECRET-CONTENT');
     stream.emit(`${JSON.stringify({ exitCode: 0, signal: null, durationMs: 3 })}\n`);
     await expect(pending).resolves.toMatchObject({ stdout: '', stderr: '', exitCode: 0, durationMs: 3 });
@@ -117,7 +96,6 @@ describe('mcprExec（mode=exec 客户端）', () => {
     stream.emit(`${JSON.stringify({ stream: 'stdout', dataBase64: Buffer.from('out-2').toString('base64') })}\n`);
     stream.emit(`${JSON.stringify({ exitCode: 44, signal: null, durationMs: 12 })}\n`);
     await expect(pending).resolves.toMatchObject({ stdout: 'out-1out-2', stderr: 'err-1', exitCode: 44 });
-    // 非零 exitCode 是**正常**返回（调用方按 SSH 的 exitCode 语义处理），不是 error。
   });
 
   it('多字节 UTF-8 跨 chunk 不损坏（StringDecoder 持有半个字符）', async () => {
@@ -126,8 +104,6 @@ describe('mcprExec（mode=exec 客户端）', () => {
     await stream.ready();
     const frame = `${JSON.stringify({ stream: 'stdout', dataBase64: Buffer.from('中文-😀').toString('base64') })}\n`;
     const bytes = Buffer.from(frame, 'utf8');
-    // 在「中」的第二个字节之间切断：任何 `chunk.toString('utf8')` 的实现在这里都会产生
-    // U+FFFD，从而破坏 JSON 帧本身（base64 之前就坏了）。
     const cut = bytes.indexOf(Buffer.from('中', 'utf8')) + 1;
     stream.emitRaw(bytes.subarray(0, cut));
     stream.emitRaw(bytes.subarray(cut));
@@ -144,16 +120,12 @@ describe('mcprExec（mode=exec 客户端）', () => {
     expect(stream.killed).toBe(true);
   });
 
-  // wire v1 加性字段：服务端输出触顶 16 MiB 时末帧带 `truncated:true`。**必须当失败**——
-  // file ops 里一次被截断的 `readFile` 若被当成完整文件，会静默污染 agentHome / 技能正文，
-  // 事后极难回溯。
   it('末帧 truncated:true → 抛 [MCPR_EXEC_TRUNCATED]，绝不把截断输出当完整结果', async () => {
     const { stream, openStream } = singleStream();
     const pending = mcprExec('mcpr:i1', { cmd: 'bash', args: ['-c', 'cat big'] }, { openStream });
     await stream.ready();
     stream.emit(`${JSON.stringify({ stream: 'stdout', dataBase64: Buffer.from('partial').toString('base64') })}\n`);
     stream.emit(`${JSON.stringify({ exitCode: 0, signal: null, durationMs: 9, truncated: true })}\n`);
-    // 截断是失败：即使 exitCode 是 0 也不能 resolve 出 stdout（错误文本带 exitCode 供诊断）。
     await expect(pending).rejects.toThrow(/\[MCPR_EXEC_TRUNCATED\].*exitCode=0/);
     expect(stream.killed).toBe(true);
   });
@@ -163,7 +135,6 @@ describe('mcprExec（mode=exec 客户端）', () => {
     const pending = mcprExec('mcpr:i1', { cmd: 'bash', args: ['-c', 'x'] }, { openStream });
     await stream.ready();
     stream.emit(`${JSON.stringify({ stream: 'stdout', dataBase64: Buffer.from('ok').toString('base64') })}\n`);
-    // 加性演进基线：未来的未知字段(以及显式 false)都不能让解析失败。
     stream.emit(`${JSON.stringify({
       exitCode: 0,
       signal: null,

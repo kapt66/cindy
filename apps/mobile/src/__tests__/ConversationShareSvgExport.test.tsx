@@ -124,17 +124,15 @@ let ConversationShareSvg: typeof import("@/session/ConversationShareSvg").Conver
 const require = createRequire(import.meta.url);
 const oldJpg = require.extensions[".jpg"];
 const oldPng = require.extensions[".png"];
+const oldWebp = require.extensions[".webp"];
 const nodeModule = Module as unknown as {
   _resolveFilename(request: string, ...args: unknown[]): string;
 };
 const resolveFilename = nodeModule._resolveFilename;
 beforeAll(async () => {
-  // Metro's static require assets are opaque identifiers; native decoding is
-  // driven explicitly below. Do not replace the component or layout builder.
-  require.extensions[".jpg"] = require.extensions[".png"] = (module, file) => {
+  require.extensions[".jpg"] = require.extensions[".png"] = require.extensions[".webp"] = (module, file) => {
     module.exports = file;
   };
-  // Metro also resolves an unsuffixed asset to its checked-in density variant.
   nodeModule._resolveFilename = function (request, ...args) {
     return resolveFilename.call(
       this,
@@ -153,6 +151,8 @@ afterAll(() => {
   else delete require.extensions[".jpg"];
   if (oldPng) require.extensions[".png"] = oldPng;
   else delete require.extensions[".png"];
+  if (oldWebp) require.extensions[".webp"] = oldWebp;
+  else delete require.extensions[".webp"];
 });
 
 const good = "data:image/png;base64,Z29vZA==";
@@ -346,7 +346,6 @@ describe("SVG export lifecycle", () => {
       expect(host.textContent?.replace(/\u00a0/g, " ")).toContain(
         "broken inline",
       );
-      // Bundled resource names are not queryable via Android's URI-only cache API.
       expect(
         native.queryCache.mock.calls.every(([uris]) =>
           uris[0].startsWith("data:"),

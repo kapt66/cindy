@@ -23,12 +23,6 @@ const INITIAL: PerformanceTraceState = {
   durationMs: 0,
 };
 
-/**
- * 本地性能跟踪界面：录制 → 本地保存 → 查看本地目录。
- *
- * WL-26：Meka 不启用客户端日志上报，这里**没有**提交/上传入口，也没有说明输入框；
- * 录制结果只留在本机（7 天后由 main 侧清理），用户自行取用。
- */
 export function PerformanceTrace({
   statusContainer,
 }: { statusContainer?: HTMLElement | null } = {}) {
@@ -116,7 +110,6 @@ export function PerformanceTrace({
         setOpen(true);
       }
     } catch {
-      // 本地录制失败（无上传面）：统一提示「没完成，可重试或打开本地文件」。
       setError(t('performanceTrace.failed'));
       setOpen(true);
     } finally {

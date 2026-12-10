@@ -112,10 +112,6 @@ export function createMekaPsbPluginAccess(deps: MekaPsbPluginAccessDeps) {
     const audience = buildPsbConnectionAudience(scope.orgSlug);
     const authorizationCurrent = () => {
       const authorization = deps.resolvePluginAuthorization(instanceId);
-      // 逻辑身份以 audience 为准：Meka 开发渠道安装返回的 pluginSlug 是**物理** runtime id
-      // （`meka-dev-<pluginId>-<8hex>`，见 connectionAudienceResolver），与市场安装不同；
-      // 而 `buildPsbConnectionAudience` 固定拼 `<orgSlug>:meka-submit`，所以
-      // `audience === audience` 已等价于「逻辑插件就是 meka-submit」。
       return authorization?.membershipId === scope.membershipId &&
         authorization.audience === audience && authorization.allowedHosts.includes(url.hostname);
     };

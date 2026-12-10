@@ -1,21 +1,3 @@
-/**
- * 「远程工作区 › 远程连接」左栏：服务器管理。
- *
- * ## 它是什么
- *
- * 针对工作区里的 `saga2_server` 检出：构建、启动/停止、查看端口与编译信息、修改启动配置、
- * 把 `127.0.0.1:<agentPort>` 写进 Unity 工程的 `SERVER_CONFIG.txt`。
- *
- * ## 数据与动作边界
- *
- * - 数据全部来自 `useWorkspaceServer`（main → PSB → 客户端）；组件不拼路径、不读 PSB 数据。
- * - 构建 / 启停 / 配置 / 写 Unity 地址由工作区任务流跟踪。执行窗口接收任务日志，服务器日志窗口读取选定服务的日志。
- * - 读状态失败只 toast + 保留上一份状态；面板内不摆临时错误条（用户 2026-11-27 口径：
- *   临时提示不占布局）。只有持久状态与表单校验留在页面里。
- * - stale / 旧 PSB / 非 saga2_server 工作区走统一空态；未占用仍允许点写动作，由
- *   `occupyRequired` 路径在提交任务前确认并取得占用。
- */
-
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { FileText, Play, RefreshCw, Server, Settings2, Square, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -74,7 +56,6 @@ function useNowTicker(enabled: boolean): number {
   return now;
 }
 
-/** 文言版 locale 不是有效 BCP-47 日历标识，Intl 统一退到对应的现代中文。 */
 function intlLocale(locale: string): string {
   if (locale === 'zh-Hant-x-lzh') return 'zh-Hant';
   if (locale === 'zh-Hans-x-lzh') return 'zh-Hans';
@@ -93,11 +74,8 @@ function formatTimestamp(value: number, locale: string): string {
 }
 
 interface ConfigFormState {
-  /** 远端事实：只读展示；无 config 时留空，由远端自动分配。 */
   agentPort: string;
-  /** 用户显式覆盖的 `host:port`；留空沿用远端 config。 */
   redisAddress: string;
-  /** 相对工作区的表格路径；留空使用 saga2_server 默认配置。 */
   datapath: string;
 }
 
@@ -177,7 +155,6 @@ function Fact({
 export interface RemoteWorkspaceAdminServerProps {
   readonly context: PsbWorkspaceAdminContext;
   readonly visible: boolean;
-  /** 远程连接顶部右栏：只显示状态 / 端口 / Unity 与「详情」浮层，事实不铺满顶部。 */
   readonly compact?: boolean;
 }
 
@@ -185,7 +162,6 @@ interface RemoteWorkspaceAdminServerViewProps extends RemoteWorkspaceAdminServer
   readonly server: WorkspaceServerHook;
 }
 
-/** 独立入口：自己创建服务器状态 hook（测试 / 其它页面复用）。 */
 export function RemoteWorkspaceAdminServer(props: RemoteWorkspaceAdminServerProps) {
   const server = useWorkspaceServer({
     context: props.context,
@@ -194,7 +170,6 @@ export function RemoteWorkspaceAdminServer(props: RemoteWorkspaceAdminServerProp
   return <RemoteWorkspaceAdminServerView {...props} server={server} />;
 }
 
-/** 远程连接三栏：由父级共享同一份服务器 hook，客户端地址切换和服务器面板不各读一份。 */
 export function RemoteWorkspaceAdminServerView({
   context,
   compact = false,
@@ -202,7 +177,6 @@ export function RemoteWorkspaceAdminServerView({
   visible,
 }: RemoteWorkspaceAdminServerViewProps) {
   const { t, i18n } = useTranslation();
-  // stale 时页面只显示降级空态；父级已把 visible 关掉时这里不再重复读。
   const stale = psbAdminContextIsStale(context);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<ConfigFormState>(() => initialForm(server.status));
@@ -213,8 +187,6 @@ export function RemoteWorkspaceAdminServerView({
   const [mekaLogsOpen, setMekaLogsOpen] = useState<{ scope: string; opener: HTMLButtonElement }>();
   const mekaLogsButton = useRef<HTMLButtonElement>(null);
 
-  // 父级虽已用 key 重挂，这里仍兜底：直接复用组件（测试 / 其他入口）切工作区时，
-  // 未保存的 A 配置、编辑态与校验错误都不能带到 B。
   useEffect(() => {
     if (previousWorkspaceId.current === context.workspaceId) return;
     previousWorkspaceId.current = context.workspaceId;
@@ -312,9 +284,7 @@ export function RemoteWorkspaceAdminServerView({
     [context.occupancy.byMe, context.occupancy.occupied, t],
   );
 
-  // `failed` 也是「没有在跑」：允许直接重试启动；启动时按需补构建，不单独放构建按钮。
   const buildDisabled = !canOperate || busy || !status || starting || stopping || building;
-  // not-configured 也允许启动：远端 start/read 会分配默认配置；缺 config 不再要求先保存。
   const startDisabled =
     !canOperate ||
     busy ||
@@ -354,7 +324,6 @@ export function RemoteWorkspaceAdminServerView({
     setAttemptedSave(true);
     const currentConfig = status?.config;
     if (!currentConfig) return;
-    // 端口只读，保存沿用远端事实，不由 Cindy 造默认。
     const agentPort = currentConfig.agentPort;
     const explicitRedis = parseRedisAddress(form.redisAddress);
     if (form.redisAddress.trim() !== '' && explicitRedis === null) return;
@@ -375,7 +344,6 @@ export function RemoteWorkspaceAdminServerView({
       redis: {
         host: redis.host,
         port: redis.port,
-        // Redis 密码界面已移除；空串明确表示保留现有密码，不误清。
         password: '',
       },
       datapath,
@@ -412,8 +380,6 @@ export function RemoteWorkspaceAdminServerView({
   }
 
   if (server.readState === 'unsupported' || (status && !status.supported)) {
-    // 有状态对象 = 工作区/客户端明确说「这个工作区没有服务器」；没有状态对象 = 旧 PSB/旧 preload
-    // 根本不支持服务器管理。两句话不能共用，否则会把「升级客户端」说成「去建 saga2_server 检出」。
     const unsupportedByWorkspace = status !== null && !status.supported;
     return (
       <AdminEmptyState
@@ -673,7 +639,6 @@ export function RemoteWorkspaceAdminServerView({
           </Popover>
         ) : null}
         <div className={cn('ml-auto flex min-w-0 items-center gap-1.5', compact && 'max-w-full shrink-0')}>
-          {/* 持久状态：状态词 + 需要占用/降级说明；临时错误一律 toast。 */}
           <span
             data-testid="remote-workspace-admin-server-status"
             role="status"

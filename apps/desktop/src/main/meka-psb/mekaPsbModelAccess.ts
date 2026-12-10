@@ -57,7 +57,6 @@ export function mekaCancelResponse(response: Response): void {
   try {
     void response.body?.cancel().catch(() => {});
   } catch {
-    // cancel() 在流被锁定时会同步抛错；取消是尽力而为，不能反过来打断调用方。
   }
 }
 
@@ -94,12 +93,10 @@ export async function mekaReadJson(response: Response, budget: number): Promise<
     try {
       await reader.cancel();
     } catch {
-      // 流已关闭 / 已被取消时忽略。
     } finally {
       try {
         reader.releaseLock();
       } catch {
-        // pending read 尚未结算时 releaseLock 会抛；保持原始错误路径。
       }
     }
   }

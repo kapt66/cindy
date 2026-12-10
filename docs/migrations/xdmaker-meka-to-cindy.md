@@ -9504,3 +9504,8 @@ Meka 模型供应文档。
   2. `maker-host/index.ts` 与 `mcpr-codex-capability.ts`：`mcpr:` 与 `psb:` Codex transport 统一登记 `registerRemoteHostTransport` 并在终态释放缓存的 `mode=cc-mgr` 控制通道；`onStartFailed(!runtimeMayBeAlive)` 释放残留隧道；新增 `releaseAllTunnelCodexControlChannels()`。
   3. `localDb/ipc/sessions.ts`、`maker-ipc/register.ts` 与 `bootstrap-electron.ts`：会话归档/删除、worker 回收时按活跃 Codex 判据收口空闲 `mcpr:` 主机隧道；账号切换与退出应用时统一清空全部远端隧道与 Codex 控制通道。
 - **边界**：MCPRouter 服务端四项缺陷（`ccMgrDaemon` 启停竞态、`capability-only` 阻塞 `cc-mgr`、`proxyAgentTunnel` 缺客户端心跳、`assertCcMgrBundlePin` 拦 CDN `0.0.13`）属独立服务端仓范围，本次未跨仓改动。
+
+### 11.55 2026-12-10 第十一轮上游同步（`origin/main` → `meka/main`）
+
+- **基线与并行合并**：将 `origin/main@d84f8278c16` 合入 `HEAD@de9eb864787`（merge-base `52c5547b5ba`，新增 721 提交含 `#16487` 零普通注释门禁），450 个冲突路径由 6 路 Orca Worker 零重叠并行解决并经 `audit:merge` 去注释逐项审计确认无实质代码丢失。
+- **关键边界与修复**：Drizzle 保留冻结 `0000`–`0174` 与 `0175`–`0180`，上游 `0177_review_start_receipts` 顺移为 `0181_review_start_receipts`，并在 `localDb/migrate.ts` 补齐 `0091` 外层事务外键守卫；清理全部 Desktop/Mobile 上游新增 WL-26 SLS 结构化诊断上报链并独立保留启动反馈官方群入口；通过 Desktop 边界端口注入恢复 Node Host 零 Electron 依赖（60/60）并补齐 123 个 Meka 通道债务基线；同步上游插件市场基线至 `0.1.172`（`d84f8278c16`）；全量 13 项静态门禁、45 workspace 类型检查与 `test:guard` 通过。见[第十一轮同步报告](2026-12-10-origin-main-to-meka-main.md)。

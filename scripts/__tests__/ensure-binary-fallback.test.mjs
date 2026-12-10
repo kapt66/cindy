@@ -1,9 +1,3 @@
-// ensureBinary 兜底编排的集成测试：单文件分发回退 CDN，目录分发 fail closed。
-//
-// 关键技巧：用假 platformKey 'test-fallback-platform'。各 update.mjs 的 ensurePlatform 会先
-// `PLATFORMS.find(...)` 找不到而立即抛 "Unknown platform key"——**不打真实网络、不碰任何真实
-// 平台的二进制目录**，确定性地模拟"上游失败"，再观察 ensureBinary 的兜底分支。mock CDN 提供
-// 单文件分发的 manifest + .gz；Codex 完整包不得退化成单文件。node 内置 test runner，无 vitest 依赖。
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -18,7 +12,7 @@ import { ensureBinary, planEnsurePlatformFailure, ENSURE_FAILURE_ACTIONS } from 
 import { RuntimeInstallError } from '../../tools/shared/runtime-install-error.mjs';
 import { fetchReleaseAsset, installPinnedPlatform } from '../../tools/ripgrep/update.mjs';
 
-const PLATFORM = 'test-fallback-platform'; // 假平台：上游立即抛 unknown，不打网络、不碰真实二进制
+const PLATFORM = 'test-fallback-platform';
 const CLAUDE_PIN = JSON.parse(fs.readFileSync('tools/claude/latest.json', 'utf8')).version;
 const RIPGREP_PIN = JSON.parse(fs.readFileSync('tools/ripgrep/latest.json', 'utf8')).version;
 
@@ -62,7 +56,7 @@ after(async () => {
   if (savedCdnBase === undefined) delete process.env.XDT_CDN_BASE_URL;
   else process.env.XDT_CDN_BASE_URL = savedCdnBase;
   for (const d of dirsToClean) {
-    try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(d, { recursive: true, force: true }); } catch { }
   }
   await new Promise((r) => server.close(r));
 });
@@ -88,11 +82,6 @@ test('ensureBinary(ripgrep): 上游失败 → 回退 CDN，落地正确二进制
   const ver = fs.readFileSync(path.join(path.dirname(binPath), '.version'), 'utf8').trim();
   assert.equal(ver, RIPGREP_PIN);
 });
-
-// ── 失败阶段归因（2026-09-16 Windows canary 回归）────────────────────────────
-// 当时下载命中了缓存、真正失败的是本地目录 promote，却被包装成
-// "Failed to download ... from upstream"，把排查引向网络和"应用是否在运行"。
-// 下面把"只有 download 阶段才考虑网络侧兜底"这条编排契约固定下来。
 
 function promoteFailure(message = '落位失败：EPERM: operation not permitted') {
   return new RuntimeInstallError('promote', message, {
@@ -138,7 +127,6 @@ test('planEnsurePlatformFailure: 单文件分发的 download 阶段失败才回�
   });
   assert.equal(plan.action, ENSURE_FAILURE_ACTIONS.CDN_FALLBACK);
   assert.match(plan.detail, /connect timeout/);
-  // 未标注阶段的普通错误保持既有行为（claude/ripgrep 仍可回退）
   const untagged = planEnsurePlatformFailure({
     kind: 'claude',
     platformKey: 'win32-x64',
@@ -148,14 +136,12 @@ test('planEnsurePlatformFailure: 单文件分发的 download 阶段失败才回�
   assert.equal(untagged.action, ENSURE_FAILURE_ACTIONS.CDN_FALLBACK);
 });
 
-// 发版 pinned:进包的 rg 必须来自按 pin 校验的归档，带正确 .version 的篡改缓存不能被放行。
 test('installPinnedPlatform(ripgrep): 用 pin 校验过的归档替换带正确 .version 的篡改缓存', async () => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-pinned-test-'));
   try {
     const inner = `ripgrep-${RIPGREP_PIN}-test`;
     fs.mkdirSync(path.join(work, inner));
     fs.writeFileSync(path.join(work, inner, 'rg'), BIN);
-    // Git Bash may resolve GNU tar first on Windows, where a drive-letter archive path looks remote.
     execFileSync('tar', ['-czf', 'rg.tar.gz', inner], { cwd: work });
     const archive = fs.readFileSync(path.join(work, 'rg.tar.gz'));
     const url = `https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_PIN}/${inner}.tar.gz`;
@@ -184,7 +170,6 @@ test('installPinnedPlatform(ripgrep): 用 pin 校验过的归档替换带正确 
   }
 });
 
-// Official release asset retries, without network access or real timers.
 for (const suffix of ['.tar.gz', '.tar.gz.sha256']) {
   test(`ripgrep retries transient asset failures for ${suffix}`, async () => {
     const url = `https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/test${suffix}`;

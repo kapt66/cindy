@@ -142,14 +142,12 @@ beforeEach(() => {
     pluginMarket: {
       detail: detailMock,
       install: installMock,
-      // The runner brackets each row for the progress ring; these tests do not push any steps.
       onInstallProgress: () => () => undefined,
     },
   };
 });
 
 describe('updateAllController', () => {
-  // Meka 市场渠道隔离:批次必须始终走启动时绑定的适配器,不能串到 Cindy 渠道。
   it('keeps Meka batch updates on the Meka market adapter', async () => {
     mekaDetailMock.mockResolvedValue(detail({ pluginId: 'meka-plugin-a' }));
     setUpdateAllBatchHooks({
@@ -173,7 +171,6 @@ describe('updateAllController', () => {
     expect(getUpdateAllBatchState().rows?.[0]?.status).toBe('done');
   });
 
-  // reconcile 也要按渠道判定,否则 Cindy 页面的对账会把 Meka 批次的行改掉。
   it('reconciles only the batch started on the same market channel', async () => {
     mekaDetailMock.mockResolvedValue(detail({ pluginId: 'meka-plugin-a' }));
     setUpdateAllBatchHooks({
@@ -474,11 +471,6 @@ describe('updateAllController', () => {
     expect(installMock).toHaveBeenCalledTimes(1);
   });
 
-  // GitHub Release rows (local plugins with `githubRelease`) join the same batch but go through
-  // Main's `ghosts:github-release` update, which re-checks the release before downloading. Before
-  // this change the banner and batch only knew market rows, so these plugins were never offered.
-  // Branches: Main pointing at a newer asset ends this attempt; a sign-in answer is a failed row
-  // with the release row's own words; the market row in the same batch is unaffected.
   it.each([
     {
       name: 'leaves a newer asset for the next update attempt',

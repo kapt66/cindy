@@ -1,20 +1,3 @@
-/**
- * 执行器调用槽（插件 → 插件，一次性、单工具、深度 1）。
- *
- * 设计依据：`.docs/development/submit-flow-v3-plan.md` §P3 与
- * `docs/dev-rules/plugin-security-and-authoring.md`。
- *
- * 为什么单独一层：提交流程在"确认"之后需要**直接**调用执行器插件（例如 `meka-p4` 的
- * `p4_submit`）。把这件事交给模型就等于每次都多一轮、且模型可以拿错参数。本槽让
- * 调用方插件在**同一次工具调用**里把这件事做完，但授权面被压到最窄：
- *
- * - 只允许调用方 manifest 里 `executor.targets` **声明过的** (ghostId, tool)；
- * - 禁止自调用；目标必须在当前会话可用（已装 + 启用 + 可见）；
- * - 深度 1：正在被当执行器跑的插件，不能再发起执行器调用；
- * - 真正的派发交给注入的 `run`——它必须是模型 `ghost_call` 走的**同一条完整授权链**，
- *   本槽不碰派发器、不复制可见性/审批/会话上下文。
- */
-
 import type { MekaExecutorBinding } from './mekaSubmitApproval.js';
 
 const MAX_ARGS_BYTES = 256 * 1024;
@@ -39,11 +22,8 @@ export interface GhostExecutorSlotPorts {
       run: (binding: MekaExecutorBinding) => Promise<Record<string, unknown>>,
     ): Promise<Record<string, unknown>>;
   };
-  /** 调用方 manifest 声明的执行器目标（空数组 = 没申请这项能力）。 */
   declared(callerGhostId: string): GhostExecutorDeclaration[];
-  /** 目标在当前会话是否可用（已装 + 启用 + 可见）。 */
   available(ghostId: string): boolean;
-  /** 走与模型 `ghost_call` 相同的完整授权链。 */
   run(
     callerGhostId: string,
     request: GhostExecutorCallRequest,
@@ -68,7 +48,6 @@ function deny(errorCode: string, message: string): Record<string, unknown> {
 }
 
 export function createGhostExecutorSlot(ports: GhostExecutorSlotPorts): GhostExecutorSlot {
-  /** 正在作为执行器目标跑着的插件：用来把调用深度锁在 1。 */
   const executingTargets = new Set<string>();
 
   return {

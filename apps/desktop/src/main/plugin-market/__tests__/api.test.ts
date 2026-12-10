@@ -8,7 +8,6 @@ const sources = vi.hoisted(() => ({
     baseUrl: 'https://mcp-router.test.invalid',
     clientKey: 'meka-client-key' as string | null,
   },
-  /** MCPRouter 未绑定（`getPluginRegistryAccess()` 抛错）时 Meka 渠道应视为未配置。 */
   mekaRegistryFails: false as boolean,
   serverApiFetch: vi.fn(),
 }));
@@ -33,6 +32,8 @@ import { pluginClientVersionReader } from '../clientIdentity';
 import { createDesktopPluginMarketApi } from '../api.desktop';
 import { getMekaRouterService } from '../../meka-settings/ipc.js';
 import { pluginObjectUrlOptions } from '../objectUrlPolicy.js';
+import opsFixture from '../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-operations-contract-v1.json';
+import type { PluginUsageOperationInput } from '@cindy/plugin-protocol';
 
 function mekaApi(version = pluginClientVersionReader('meka'), space?: 'meka') {
   return new MekaPluginMarketApi(version, {
@@ -128,22 +129,44 @@ it('sends only the six approved v2 bucket fields even when a caller holds task c
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
-it('probes once per owner, hides an unauthorized author read and leaves old servers on legacy usage', async () => {
+it('uses the golden v2 shape with a measured zero and an omitted failure count', async () => {
+  const { request, ack } = opsFixture.usage;
+  const api = new PluginMarketApi(vi.fn().mockImplementation(async (_path, options) => {
+    expect(options?.bodyFactory?.()).toEqual(request);
+    return ack;
+  }));
+  await api.reportUsageBuckets(PLUGIN_A, request.buckets.map(row => ({ ...row, error: 'private' })),
+    { token: 'test-token', serverRoot: 'https://market.example', assertCurrent: () => {} }, 'usage-buckets-v2');
+});
+
+it('uses the golden lifecycle endpoint and drops any context outside the event whitelist', async () => {
+  const { request, ack } = opsFixture.operations;
+  const events = request.events.slice(0, 4) as PluginUsageOperationInput[];
+  const fetcher = vi.fn().mockImplementation(async (_path, options) => {
+    expect(options).toMatchObject({ method: 'POST', token: 'test-token', redirect: 'error', skipSessionInvalidation: true });
+    expect(() => options.beforeHop('https://wrong.example')).toThrow('endpoint changed');
+    options.beforeHop('https://market.example');
+    expect(options.bodyFactory()).toEqual({ format: request.format, events });
+    return { ...ack, rejected: [] };
+  });
+  await expect(new PluginMarketApi(fetcher).reportUsageOperations(events.map(event => ({
+    ...event, ownerId: 'private', search: 'private', deviceId: 'private',
+  })), { token: 'test-token', serverRoot: 'https://market.example', assertCurrent: () => {} }))
+    .resolves.toEqual({ ...ack, rejected: [] });
+  expect(fetcher.mock.calls[0]?.[0]).toBe('/api/plugins/usage/operations');
+});
+
+it('probes once per owner and leaves old servers on legacy usage', async () => {
   const { supported, oldServer } = usageFixture.handshake;
-  const { authorized, notAnAuthor } = usageFixture.authorUsage;
-  const rejection = (statusCode: number) => Object.assign(new Error('unavailable'), { statusCode });
   const fetcher = vi.fn().mockResolvedValueOnce(supported.body)
-    .mockResolvedValueOnce(authorized.body)
-    .mockRejectedValueOnce(rejection(notAnAuthor.status))
-    .mockRejectedValueOnce(rejection(oldServer.status));
+    .mockRejectedValueOnce(Object.assign(new Error('unavailable'), { statusCode: oldServer.status }));
   const api = new PluginMarketApi(fetcher);
-  const context = { token: 'test-token', serverRoot: 'https://market.example', ownerScope: 'author', assertCurrent: () => {} };
-  await expect(api.authorUsage(PLUGIN_A, context)).resolves.toEqual(authorized.body);
-  await expect(api.authorUsage(PLUGIN_B, context)).resolves.toBeNull();
-  await expect(api.authorUsage(PLUGIN_A, { ...context, ownerScope: 'different-account' })).resolves.toBeNull();
+  const context = { token: 'test-token', serverRoot: 'https://market.example', ownerScope: 'test-account', assertCurrent: () => {} };
+  await expect(api.usageCapabilities(context)).resolves.toEqual(supported.body);
+  await expect(api.usageCapabilities(context)).resolves.toEqual(supported.body);
+  await expect(api.usageCapabilities({ ...context, ownerScope: 'different-account' })).resolves.toBeUndefined();
   expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
-    '/api/plugins/usage/capabilities', `/api/plugins/${PLUGIN_A}/author-usage`,
-    `/api/plugins/${PLUGIN_B}/author-usage`, '/api/plugins/usage/capabilities',
+    '/api/plugins/usage/capabilities', '/api/plugins/usage/capabilities',
   ]);
 });
 
@@ -192,7 +215,6 @@ function removal(pluginId: string, ghostId: string) {
   };
 }
 
-/** 依序吐出各页响应（自动补 schemaVersion: 2）的 fetcher mock。 */
 function pagedFetcher(...pages: Array<Record<string, unknown>>) {
   const fetcher = vi.fn();
   for (const page of pages) {
@@ -203,7 +225,6 @@ function pagedFetcher(...pages: Array<Record<string, unknown>>) {
 
 describe('PluginMarketApi 默认 fetcher 的日志隐私', () => {
   it('⚠️ 默认 fetcher 走 serverApiFetch 时带 redactErrorDetails + logLabel（不外泄插件 ID）', async () => {
-    // 2026-08-06 review：plugin 的 path 带用户装的插件 ID,4xx/5xx 日志不得外泄它。
     sources.serverApiFetch.mockReset();
     sources.serverApiFetch.mockRejectedValueOnce(new Error('nope'));
     await expect(createDesktopPluginMarketApi().detail('cindy-github')).rejects.toBeTruthy();
@@ -219,12 +240,10 @@ describe('PluginMarketApi 默认 fetcher 的日志隐私', () => {
   });
 });
 
-/** serverApiFetch 抛出的错误形状：脱敏后只剩 HTTP 状态与通用码。 */
 function httpError(status: number) {
   return Object.assign(new Error(`请求失败 (${status})`), { code: status === 0 ? 'NETWORK_ERROR' : `HTTP_${status}`, statusCode: status });
 }
 
-/** 模拟尚未部署 v7.5 读取接口的旧 plugin-server。 */
 function legacyServer(plugins: unknown[], onUnknown: (path: string) => never = (path) => {
   throw httpError(path === '/api/plugins/resolve?usage=none' ? 404 : 400);
 }) {
@@ -237,7 +256,6 @@ function legacyServer(plugins: unknown[], onUnknown: (path: string) => never = (
 }
 
 describe('PluginMarketApi 旧服务端兼容', () => {
-  // unit：客户端 62588f5ff0 先于服务端 eb701e0d4 上线；旧服务端把 defaults 当插件 ID（400），没有 resolve（404）。
   it('reads the full catalog when defaults, resolve and catalog do not exist, and remembers it', async () => {
     const fetcher = legacyServer([summary(PLUGIN_A, 'alpha'), { ...summary(PLUGIN_B, 'beta'), publisherKind: 'personal' }]);
     const api = new PluginMarketApi(fetcher, undefined, () => 'https://plugins.example.com', () => 0);
@@ -252,12 +270,10 @@ describe('PluginMarketApi 旧服务端兼容', () => {
     expect(page.plugins.map(plugin => plugin.id)).toEqual([PLUGIN_A]);
     expect(page.counts).toMatchObject({ all: 2, public: 2, official: 0, community: 1 });
     expect((await api.catalog({ limit: 1, cursor: page.nextCursor })).plugins.map(plugin => plugin.id)).toEqual([PLUGIN_B]);
-    // 记住旧服务端后不再逐个撞 404 / 400。
     expect(fetcher.mock.calls.map(call => String(call[0])).filter(path => !path.startsWith('/api/plugins?')))
       .toEqual(['/api/plugins/defaults?limit=100&usage=none']);
   });
 
-  // Unit: a rollback during paging must signal a restart before using the local offset format.
   it.each([404, 405])('restarts filtered paging after HTTP %i confirms a legacy endpoint', async status => {
     const fetcher = legacyServer([summary(PLUGIN_A, 'alpha')], () => { throw httpError(status); });
     const api = new PluginMarketApi(fetcher);
@@ -317,9 +333,6 @@ describe('PluginMarketApi 旧服务端兼容', () => {
 });
 
 describe('PluginMarketApi', () => {
-  // 合并前这里每个用例都会重置共享 mock 的调用记录（cindyBaseUrl / Meka 路由访问 /
-  // Router 断言都依赖 `sources.serverApiFetch.mock.calls[0]` 是本用例的第一次请求）。
-  // 上游把该文件重构为顶层用例后丢了这段 beforeEach，导致后置用例索引到前一条用例的调用。
   beforeEach(() => {
     sources.cindyBaseUrl = 'https://cindy-plugin.test.invalid';
     sources.mekaAccess.baseUrl = 'https://mcp-router.test.invalid';
@@ -328,8 +341,6 @@ describe('PluginMarketApi', () => {
     sources.serverApiFetch.mockReset();
   });
 
-  // Unit: one HTTP call for either server generation. Verify the existing version
-  // and simulator migration signals survive when the recommendation query opts in.
   it.each([false, true])('reads recommendations from servers with public opt-in support %s', async (supportsPublic) => {
     const official = { ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' };
     const community = { ...summary(PLUGIN_B, 'beta'), publisherKind: 'personal' };
@@ -346,7 +357,6 @@ describe('PluginMarketApi', () => {
     ]);
   });
 
-  // unit：v7.5 市场必须按页读取；旧 listAll 用例不能证明首屏不会追完整目录。
   it('reads one catalog page and preserves complete query counts without following its cursor', async () => {
     const fetcher = pagedFetcher({ plugins: [summary(PLUGIN_A, 'alpha')], nextCursor: 'next-page',
       counts: { all: 200, public: 200, organization: 0, personal: 0, official: 145, community: 53 } });
@@ -358,7 +368,19 @@ describe('PluginMarketApi', () => {
     expect(fetcher.mock.calls[0]![0]).toContain('/api/plugins/catalog?');
   });
 
-  // Unit: the optional filter acknowledgement is the compatibility boundary. An ignored query must remain distinguishable.
+  it('asks every catalog page for the plugins the organization added and reads their separate count', async () => {
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), organizationAdopted: true }], nextCursor: null,
+      counts: { all: 4, public: 3, organization: 1, personal: 0, official: 3, community: 0, organizationAdopted: 1 } },
+    { plugins: [], nextCursor: null, counts: null });
+    const api = new PluginMarketApi(fetcher);
+    const team = await api.catalog({ scope: 'organization', limit: 12 });
+    expect(new URL(String(fetcher.mock.calls[0]![0]), 'https://plugin.invalid').searchParams.get('organizationAdopted')).toBe('include');
+    expect(team.plugins[0]).toMatchObject({ scope: 'public', organizationAdopted: true });
+    expect(team.counts).toMatchObject({ organization: 1, organizationAdopted: 1, all: 4 });
+    await api.catalog({ scope: 'all', counts: false, cursor: 'next' });
+    expect(String(fetcher.mock.calls[1]![0])).toContain('organizationAdopted=include');
+  });
+
   it.each([undefined, 'official-model-engines'] as const)('preserves filter acknowledgement %s', async filterApplied => {
     const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' }],
       nextCursor: null, counts: null, ...(filterApplied ? { filterApplied } : {}) });
@@ -369,7 +391,6 @@ describe('PluginMarketApi', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  // Response capabilities must match the originating request, including ordinary market sorts.
   it.each([undefined, 'updated'])('rejects a filter acknowledgement for an unfiltered %s request', async sort => {
     const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' }],
       nextCursor: null, counts: null, filterApplied: 'official-model-engines' });
@@ -378,8 +399,6 @@ describe('PluginMarketApi', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  // Unit: the HTTP catalog adapter must preserve the new optional wire value
-  // without treating legacy responses as sorted.
   it('accepts server-defined sort keys and keeps labels as trimmed text', async () => {
     const sort = 'region_mix_2';
     const sorts = [
@@ -407,7 +426,6 @@ describe('PluginMarketApi', () => {
       .toEqual([['default', null], [sort, 'sorted-cursor']]);
   });
 
-  // Unit: malformed optional values are omitted before the catalog reaches IPC.
   it.each([
     [{ kind: 'count', label: '热度' }, -1, undefined],
     [{ kind: 'count', label: '热度' }, Number.MAX_SAFE_INTEGER + 1, undefined],
@@ -424,7 +442,6 @@ describe('PluginMarketApi', () => {
     expect(result.plugins.map(plugin => plugin.sortValue)).toEqual([expected]);
   });
 
-  // Unit: bad optional metadata hides sorting while preserving usable market rows.
   it.each([
     ['missing', undefined],
     ['empty', []],
@@ -500,7 +517,6 @@ describe('PluginMarketApi', () => {
     expect(fetcher.mock.calls.map((call) => call[1]?.headers?.['x-cindy-version'])).toEqual(['0.0.0-dev', '0.0.0-dev']);
   });
 
-  // Unit: update history is opt-in; invalid optional entries cannot break the detail.
   it('keeps validated top-level update history on detail requests that opt in', async () => {
     const latest = { version: '1.0.0', publishedAt: '2026-07-23T00:00:00.000Z', releaseNotes: '<b>Plain text</b>' };
     const response = {
@@ -539,7 +555,6 @@ describe('PluginMarketApi', () => {
       {
         plugins: [],
         removals: [
-          // 同 pluginId 但内容不同的后到通告必须被丢弃(保首见)。
           { ...removal(PLUGIN_A, 'alpha'), removedAt: '2026-08-04T00:00:00.000Z' },
           removal(PLUGIN_B, 'beta'),
         ],
@@ -613,9 +628,6 @@ describe('PluginMarketApi', () => {
     expect(sources.serverApiFetch.mock.calls[1]?.[0]).toContain('/api/plugins?');
   });
 
-  // P2 客户端就绪件的核心验收点：空间头的协议常量与写头代码都在，但**默认不发**。
-  // 这里不只看"没有那个键"，而是把整个 headers 对象逐字节比出来——多出任何头（哪怕是空对象
-  // 或别的默认头）都算与今天漂移。两条渠道各测一次，因为版本头取值不同。
   it('默认关闭空间头：两条渠道只带版本头与上游迁移模拟头，不含空间头', async () => {
     sources.serverApiFetch.mockResolvedValue({
       schemaVersion: 2,
@@ -628,8 +640,6 @@ describe('PluginMarketApi', () => {
 
     const cindyHeaders = sources.serverApiFetch.mock.calls[0]?.[1]?.headers;
     const mekaHeaders = sources.serverApiFetch.mock.calls[1]?.[1]?.headers;
-    // 上游第七轮起恒定发送 `x-cindy-plugin-migrations`（插件身份模拟迁移契约），与空间头无关；
-    // 本用例守的是「空间头默认不发、且不因空间头特性引入其它漂移」，因此逐字节期望包含它。
     expect(JSON.stringify(cindyHeaders)).toBe(
       JSON.stringify({ 'x-cindy-version': '1.2.3', 'x-cindy-plugin-migrations': 'simulator-id-v1' }),
     );
@@ -668,9 +678,6 @@ describe('PluginMarketApi', () => {
     ]);
   });
 
-  // Meka 渠道的版本兼容下限在 Meka 自己的版本空间里表达。恒发 `0.0.0` 时协议把它当
-  // versionless(无条件放行),服务端版本兼容门会整体失效,连正式包也被当成 dev 占位;
-  // 所以这里必须证明读取器真的接到了 Meka 请求头上,而不是落到构造默认值。
   it('reports the real client version on the Meka channel instead of 0.0.0', async () => {
     sources.serverApiFetch
       .mockResolvedValueOnce({ schemaVersion: 2, plugins: [], nextCursor: null })
@@ -685,8 +692,6 @@ describe('PluginMarketApi', () => {
 
     await api.listAll();
     await api.download(PLUGIN_A, 'release-1');
-    // 同一轮里跑一遍 Cindy 渠道:证明版本头由各渠道**各自的**读取器决定,
-    // Meka 的改动没有牵动上游渠道。
     await new PluginMarketApi(sources.serverApiFetch, () => '9.9.9').listAll();
 
     const mekaVersions = sources.serverApiFetch.mock.calls
@@ -699,8 +704,6 @@ describe('PluginMarketApi', () => {
     });
   });
 
-  // 版本读取器是构造第二个参数,不能被误当成配置检查器:isConfigured() 仍只认
-  // MCPRouter 绑定状态(mekaConfigured() 覆写)。
   it('keeps the Meka configured check on the Router binding, not on the version reader', async () => {
     sources.mekaRegistryFails = true;
     await expect(mekaApi(() => '2.4.1').isConfigured()).resolves.toBe(false);
@@ -736,16 +739,12 @@ describe('PluginMarketApi', () => {
     ).resolves.toMatchObject({
       currentRelease: { manifest: { slots: ['tool', 'confirm'] } },
     });
-    // 上游给详情加上了 `usage=none`（详情默认不拉用量），Meka 渠道走同一路由约定。
     expect(sources.serverApiFetch).toHaveBeenCalledWith(
       `/api/plugins/${PLUGIN_A}?usage=none`,
       expect.objectContaining({ token: 'meka-client-key' }),
     );
   });
 
-  // MCPRouter 的 Meka 注册表可见性只有 private / public / shared，投影到 Cindy 的 scope
-  // 只有 personal / public，永远到不了 organization。详情解析只对 Meka 渠道开
-  // `oidc-token` 这条缝：同一份响应在 Cindy 渠道仍必须被拒（不能顺带放开上游渠道）。
   it('parses a public Meka Plugin detail that injects the Host oidc-token', async () => {
     const item = summary(PLUGIN_A, 'service-a');
     const manifest = {
@@ -897,9 +896,6 @@ describe('PluginMarketApi', () => {
     });
   });
 
-  // 服务端是否每页都重复下发 currentOrganization 没有写进契约。若它只在首页带,
-  // 逐页覆盖会让后续页的 null 抹掉身份事实,多页目录的组织就永远缓存不到前缀。
-  // 上面那条用例两页都带了值,所以在"每页重复"的假设下必过、抓不到这个问题。
   it('keeps the first non-null currentOrganization across later pages that omit it', async () => {
     const fetcher = pagedFetcher(
       {

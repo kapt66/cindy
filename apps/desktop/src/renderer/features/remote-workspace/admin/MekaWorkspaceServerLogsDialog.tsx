@@ -101,7 +101,6 @@ export function MekaWorkspaceServerLogsDialog({
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             closeButton.current?.focus({ preventScroll: true });
-            // Radix mounts the portal after the parent's first layout effect.
             if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
           }}
           onCloseAutoFocus={(event) => {

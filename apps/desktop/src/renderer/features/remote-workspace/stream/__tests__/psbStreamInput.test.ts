@@ -1,24 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：`stream/psbStreamInput.ts`（「远程连接」页键鼠归一与合并器的唯一纯函数
- *   实现点）。可观察结果：
- *   ① `mapClientPointToRemote` 把浏览器坐标映射成远端屏幕像素，contain 黑边夹到画面边缘；
- *   ② `wheelToRemoteDeltas` 按 `deltaMode` 把行 / 页换算成 CSS 像素；
- *   ③ `keyboardToRemoteEvents` 忽略重复 keydown 与 IME 组合、保留修饰键与 `code`；
- *   ④ 全屏捕获允许清单（共享契约）只放行宿主自救键（Escape / F5 / F11 / F12 / 平台对应的
- *      开发者工具组合）；
- *   ⑤ `PsbStreamPressedState.releaseAllPayload` 在失焦 / 断连时补发 keyup 与 pointerup；
- *   ⑥ `PsbStreamInputPump` 一帧至多一条 pointermove，边沿事件立即发送且保序。
- * - Bug / 规则依据：用户 2026-11-26 口径「串流要像 PSB 网页一样可交互、全屏时键鼠不透传到宿主」；
- *   产品正本 `docs/product-rules/psb-remote-workspace-sessions.md` §2.4 / §6；协议
- *   `shared/psb-remote-workspace.ts` 与 PSB 网页观看端 `input.ts` / `input-capture.ts`。
- * - 现有覆盖缺口：此前串流只有观看、没有任何输入归一 / 释放 / 合并逻辑；本文件钉住坐标、滚轮、
- *   键盘、允许清单、释放与合并六类规则。
- * - 最小失败输入：黑边坐标发成 0,0 或越界；行模式滚轮漏乘 16；Ctrl+S 被当成宿主保留键；
- *   IME 组合期把拼音发给远端；失焦不补 keyup（远端卡键）；每个 pointermove 各发一帧。
- * - tier：unit（纯函数，node 环境）。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -41,10 +20,7 @@ import {
   type PsbStreamPoint,
 } from '../psbStreamInput';
 
-/* ============================== 1. 坐标映射 ============================== */
-
 describe('mapClientPointToRemote', () => {
-  // 960×540 的显示区域里放 1920×1080 的远端画面：比例一致，没有黑边，坐标 ×2。
   const rect = { x: 0, y: 0, width: 960, height: 540 };
   const remote = { remoteWidth: 1920, remoteHeight: 1080 };
 
@@ -55,24 +31,19 @@ describe('mapClientPointToRemote', () => {
     expect(mapClientPointToRemote({ clientX: 0, clientY: 0, canvasRect: rect, ...remote })).toEqual(
       { x: 0, y: 0 },
     );
-    // 右下角恰好等于远端尺寸时夹到「宽-1 / 高-1」：客户端按像素坐标从 0 开始注入。
     expect(
       mapClientPointToRemote({ clientX: 960, clientY: 540, canvasRect: rect, ...remote }),
     ).toEqual({ x: 1919, y: 1079 });
   });
 
   it('clamps points in the letterbox bars to the picture edge', () => {
-    // 容器 1000×540（比画面宽）：1920×1080 的画面按高度铺满成 960×540，左右各 20px 黑边。
     const letterboxed = { x: 0, y: 0, width: 1000, height: 540 };
-    // 左侧黑边里的点 → 远端 x=0（贴着画面左边缘，而不是停在黑边里）。
     expect(
       mapClientPointToRemote({ clientX: 5, clientY: 270, canvasRect: letterboxed, ...remote }),
     ).toEqual({ x: 0, y: 540 });
-    // 右侧黑边里的点 → 远端 x=1919。
     expect(
       mapClientPointToRemote({ clientX: 995, clientY: 270, canvasRect: letterboxed, ...remote }),
     ).toEqual({ x: 1919, y: 540 });
-    // 画面内容在容器里水平居中：容器 x=100、宽 1000 时内容从 120 开始。
     expect(
       mapClientPointToRemote({
         clientX: 120,
@@ -81,14 +52,12 @@ describe('mapClientPointToRemote', () => {
         ...remote,
       }),
     ).toEqual({ x: 0, y: 0 });
-    // fitContentIntoRect 与映射用的是同一份布局：这里再钉一次居中结果。
     expect(
       fitContentIntoRect({ width: 1920, height: 1080 }, { x: 0, y: 0, width: 1000, height: 540 }),
     ).toEqual({ x: 20, y: 0, width: 960, height: 540 });
   });
 
   it('fills the whole rect when the picture is stretched (contain=false)', () => {
-    // 拉伸模式下没有黑边：容器坐标线性映射到整个远端屏幕。
     expect(
       mapClientPointToRemote({
         clientX: 500,
@@ -123,8 +92,6 @@ describe('mapClientPointToRemote', () => {
     ).toBeNull();
   });
 });
-
-/* ============================== 2. 滚轮 ============================== */
 
 describe('wheelToRemoteDeltas', () => {
   const viewport = { width: 1000, height: 500 };
@@ -170,8 +137,6 @@ describe('wheelToRemoteDeltas', () => {
   });
 });
 
-/* ============================== 3. 键盘 ============================== */
-
 describe('keyboardToRemoteEvents', () => {
   it('keeps key + code and forwards modifier keys on their own edges', () => {
     expect(keyboardToRemoteEvents({ type: 'keydown', key: 'a', code: 'KeyA' })).toEqual([
@@ -180,11 +145,9 @@ describe('keyboardToRemoteEvents', () => {
     expect(keyboardToRemoteEvents({ type: 'keyup', key: 'a', code: 'KeyA' })).toEqual([
       { kind: 'keyup', key: 'a', code: 'KeyA' },
     ]);
-    // 修饰键单独按下 / 抬起必须发：远端靠它判断「这一下是 Alt+左键」。
     expect(keyboardToRemoteEvents({ type: 'keydown', key: 'Shift', code: 'ShiftLeft' })).toEqual([
       { kind: 'keydown', key: 'Shift', code: 'ShiftLeft' },
     ]);
-    // 旧环境没有 code：仍然发 key（协议里 code 可选）。
     expect(keyboardToRemoteEvents({ type: 'keydown', key: 'a' })).toEqual([
       { kind: 'keydown', key: 'a' },
     ]);
@@ -200,7 +163,6 @@ describe('keyboardToRemoteEvents', () => {
     expect(
       keyboardToRemoteEvents({ type: 'keydown', key: 'Process', code: 'KeyA', keyCode: 229 }),
     ).toEqual([]);
-    // 组合期的 keyup 仍然返回事件：调用方按「是否记得按下过」决定发不发，避免远端卡键。
     expect(
       keyboardToRemoteEvents({ type: 'keyup', key: 'a', code: 'KeyA', isComposing: true }),
     ).toEqual([{ kind: 'keyup', key: 'a', code: 'KeyA' }]);
@@ -215,19 +177,13 @@ describe('keyboardToRemoteEvents', () => {
   });
 });
 
-/* ============================== 4. 全屏捕获 ============================== */
-
 describe('full-screen capture rules', () => {
   it('leaves only the host rescue shortcuts to the browser', () => {
-    // 允许清单与 main 侧抑制共用共享契约 `psbStreamCaptureIsPassthroughInput`：
-    // Escape（退出全屏）/ F5 / F11 / F12 + 平台对应的开发者工具组合。
     expect(isCapturePassthroughKey({ key: 'Escape', code: 'Escape' }, 'win32')).toBe(true);
     expect(isCapturePassthroughKey({ key: 'F5', code: 'F5' }, 'win32')).toBe(true);
     expect(isCapturePassthroughKey({ key: 'F11', code: 'F11' }, 'win32')).toBe(true);
     expect(isCapturePassthroughKey({ key: 'F12', code: 'F12' }, 'win32')).toBe(true);
-    // 环境没有 code 时用 key 兜底，不能把 F5 当普通键转发给远端。
     expect(isCapturePassthroughKey({ key: 'F5' }, 'win32')).toBe(true);
-    // 开发者工具组合（Windows/Linux Ctrl+Shift，macOS Cmd+Alt），修饰键必须完全一致。
     expect(
       isCapturePassthroughKey({ key: 'I', code: 'KeyI', ctrlKey: true, shiftKey: true }, 'win32'),
     ).toBe(true);
@@ -237,24 +193,19 @@ describe('full-screen capture rules', () => {
     expect(
       isCapturePassthroughKey({ key: 'i', code: 'KeyI', metaKey: true, altKey: true }, 'darwin'),
     ).toBe(true);
-    // 平台不匹配 / 修饰键多按一个：不算「留给宿主的自救键」。
     expect(
       isCapturePassthroughKey({ key: 'i', code: 'KeyI', metaKey: true, altKey: true }, 'win32'),
     ).toBe(false);
     expect(
       isCapturePassthroughKey({ key: 'I', code: 'KeyI', ctrlKey: true, shiftKey: true }, 'darwin'),
     ).toBe(false);
-    // 普通组合键与单键都是远端输入，不属于允许清单。
     expect(isCapturePassthroughKey({ key: 's', code: 'KeyS', ctrlKey: true }, 'win32')).toBe(false);
     expect(isCapturePassthroughKey({ key: 'a', code: 'KeyA' }, 'win32')).toBe(false);
     expect(isCapturePassthroughKey({ key: 'Alt', code: 'AltLeft' }, 'win32')).toBe(false);
-    // 只有 Ctrl 没有 Shift 的 Ctrl+I 不是开发者工具快捷键。
     expect(isCapturePassthroughKey({ key: 'i', code: 'KeyI', ctrlKey: true }, 'win32')).toBe(false);
   });
 
 });
-
-/* ============================== 5. 按下状态与全部释放 ============================== */
 
 describe('pressed state and release-all', () => {
   it('releases every pressed key and mouse button at the last known position', () => {
@@ -271,7 +222,6 @@ describe('pressed state and release-all', () => {
       { kind: 'pointerup', x: 10, y: 20, button: 0 },
       { kind: 'pointerup', x: 10, y: 20, button: 2 },
     ]);
-    // 释放后记账清空：重复调用不会重发。
     expect(pressed.releaseAllPayload({ x: 10, y: 20 })).toEqual([]);
   });
 
@@ -279,11 +229,9 @@ describe('pressed state and release-all', () => {
     const pressed = new PsbStreamPressedState();
     pressed.keyDown({ key: 'Alt', code: 'AltLeft' });
     pressed.pointerDown(0);
-    // 位置未知时只补键盘：位置错误的抬起比不补更糟。
     expect(pressed.releaseAllPayload(null)).toEqual([
       { kind: 'keyup', key: 'Alt', code: 'AltLeft' },
     ]);
-    // 鼠标键也没有被静默清掉之外的副作用（清掉后下一次按下才重新记账）。
     expect(pressed.pressedButtonCount).toBe(0);
   });
 
@@ -322,9 +270,6 @@ describe('pressed state and release-all', () => {
   });
 });
 
-/* ============================== 6. 合并器 ============================== */
-
-/** 手工帧调度器：让测试自己决定什么时候跑 rAF。 */
 function manualScheduler() {
   const pending: Array<{ callback: () => void }> = [];
   return {
@@ -365,12 +310,10 @@ describe('PsbStreamInputPump', () => {
       { x: 3, y: 3 },
     ];
     for (const point of points) pump.queueMove(point);
-    // 一帧内多次移动只排一次 rAF，且还没发出去。
     expect(frame.pendingCount()).toBe(1);
     expect(sent).toEqual([]);
     frame.runFrame();
     expect(sent).toEqual([pointerMoveEvent({ x: 3, y: 3 })]);
-    // 帧内再移动会重新排一帧。
     pump.queueMove({ x: 4, y: 4 });
     expect(frame.pendingCount()).toBe(1);
     frame.runFrame();
@@ -380,13 +323,11 @@ describe('PsbStreamInputPump', () => {
   it('sends edge events immediately and keeps ordering with the pending move', () => {
     const { sent, pump, frame } = createPump();
     pump.queueMove({ x: 9, y: 9 });
-    // 键 / 鼠标边沿不能等下一帧：先冲刷待发移动，再立即发送按下。
     pump.sendEdge(pointerButtonEvent('pointerdown', { x: 9, y: 9 }, 0));
     expect(sent).toEqual([
       { kind: 'pointermove', x: 9, y: 9 },
       { kind: 'pointerdown', x: 9, y: 9, button: 0 },
     ]);
-    // 已冲刷的移动不会再被这一帧重复发送。
     frame.runFrame();
     expect(sent).toHaveLength(2);
   });

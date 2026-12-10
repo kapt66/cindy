@@ -32,9 +32,7 @@ export interface MekaRouterTemplate {
 }
 
 export interface MekaRouterInstance {
-  /** Stable API record id; the only value allowed inside `mcpr:<id>`. */
   id: string;
-  /** MCPRouter agent instance/display name; never use as transport identity. */
   instanceId: string;
   projectId: string | null;
   projectName: string;
@@ -47,14 +45,6 @@ export interface MekaRouterInstance {
   available: boolean;
   remoteHostId: string;
   workingDir: string;
-  /**
-   * Remote-runtime capability advertisement (additive, 2026-12-04).
-   *
-   * `hostEgress` means the MCPRouter runtime can carry `mode=host-egress`, which is
-   * required for a **remote Codex subscription-OAuth** route (the token stays on the
-   * controlling desktop). Missing / `false` = unsupported; the model picker must not
-   * offer OAuth sources there. Older servers omit the field entirely.
-   */
   capabilities?: {
     hostEgress?: boolean;
   };
@@ -74,19 +64,10 @@ export function parseMcprRemoteHostId(value: string | null | undefined): string 
   return id ? id : null;
 }
 
-/**
- * 该远端身份是否属于支持插件引擎（`acp`，经 `cindy_exec` 隧道落地）的远端工作区（`mcpr:` 或 `psb:`）。
- * SSH 主机以及畸形的空前缀值一律返回 `false`。
- */
 export function isPluginEngineRemoteHostId(remoteHostId: string | null | undefined): boolean {
   return parseMcprRemoteHostId(remoteHostId) !== null || parsePsbRemoteHostId(remoteHostId) !== null;
 }
 
-/**
- * 只有插件引擎（`acp`，如 Antigravity）对接 MCPRouter（`mcpr:`）或 PSB（`psb:`）远端工作区时，
- * 才允许同时持有 `agentDeviceId`（运行插件引擎的另一台电脑/分享）与 `remoteHostId`（文件与命令落地的远端工作区）。
- * 其它引擎以及 SSH 远端仍保持两者互斥。
- */
 export function canCombineAgentDeviceWithRemoteHost(
   agentKind: string | null | undefined,
   remoteHostId: string | null | undefined,

@@ -1,28 +1,3 @@
-/**
- * dev 目录同步热更新的运行实例代次、生命周期与 /kv 目标守卫回归（2026-11-18 用户实测；
- * 2026-11-19 独立审查修复）。
- *
- * Bug／规则依据：
- * 1. `MekaDevPluginManager` 的自动同步在派生包内容变化后调用 `updateDevelopmentPackage`
- *    （`cindy-brain/index.ts`）。该实现曾用**逻辑 runtimeId**（`meka-dev-*`）去停
- *    runtime／Node broker／Agent slot，但开发副本固定落 root，生命周期账本键都是
- *    **物理实例键** `_root__meka-dev-*` ⇒ 停止全部落空。更新提交后旧沙箱继续报 running，
- *    活跃会话的 `/kv` 请求仍打在旧 receipt 分区上，`cindy-ghost://` 目标守卫判定「已过期」
- *    后持续 403，只有重启 Cindy 才恢复。同时该路径也没有像市场/本地包更新那样
- *    `await stopPluginAppInstance` / `stopAndWait`、清理 errand 槽并暂停浏览器扩展槽，
- *    所以「与市场更新同口径」不成立。
- * 2. 旧用例的 `/kv` 断言用的是**同形谓词**（测试里手写 `captured !== null && current ===
- *    captured`），并没有执行生产判据，属于 overclaim。现在改为抽取并执行生产
- *    `setGhostKvStore` 回调与 `createGhostProtocolTargetGuard`
- *    （`runtime/electronSandboxAdapter.ts`——真正产生 403 的那段），端到端跑
- *    `handleGhostKvRequest`。
- *
- * 覆盖缺口：`mekaDevPlugins.test.ts` 只覆盖 manager 侧注入的 `updatePackage` 依赖，
- * 没有覆盖 index.ts 里真正执行生命周期的那段函数体；`ghostProtocolTargetLookup.test.ts`
- * 覆盖的是「卸载 / 换账号 / 换实例」的端点目标语义，没有覆盖「同实例换 receipt revision」。
- *
- * tier: unit（真实 GhostRuntime + 生产 kv store/目标守卫 + 真实 /kv 端点，不启动 Electron）。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -41,7 +16,6 @@ import { handleGhostKvRequest } from '../runtime/ghostKvEndpoint';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
 
 const RUNTIME_ID = 'meka-dev-meka-submit-6953b2fd';
-/** 开发副本固定落 root：通用插件页与生命周期账本都只认这个物理实例键。 */
 const INSTANCE_KEY = `_root__${RUNTIME_ID}`;
 const DIR = `/brain/_ns/_root/${RUNTIME_ID}`;
 const OWNER_SCOPE = 'cloud:opaque-owner-a:1';
@@ -81,7 +55,6 @@ const loadUpdateDevelopmentPackage = createGhostProductionCallbacks<{
   updateDevelopmentPackage: UpdateFn;
 }>({ variables: ['updateDevelopmentPackage'] });
 
-/** 真实一次性 GhostRuntime 适配器：记录创建/销毁，load 由用例显式放行。 */
 function createRuntimeHarness() {
   const created: InstalledGhost[] = [];
   const destroyed: InstalledGhost[] = [];
@@ -107,11 +80,6 @@ function createRuntimeHarness() {
   return { runtime, created, destroyed, loads };
 }
 
-/**
- * 生产更新的生命周期桩：按调用顺序记账，锁住「先暂停浏览器扩展槽 → 停沙箱并等退出 →
- * 清 Agent/errand 槽 → 提交 manager.update → 恢复浏览器扩展槽」。顺序与市场更新
- * （`applyMarketGhostUpdate`）一致，是「同口径」的可执行定义。
- */
 function lifecycleHarness(order: string[]) {
   const releaseBrowserUpdate = vi.fn(() => {
     order.push('browser.release');
@@ -200,12 +168,8 @@ describe('dev 目录同步更新的运行实例代次', () => {
       update('/tmp/dev.cindy', RUNTIME_ID, { mode: 'automatic' }, { acquire: () => () => undefined }),
     ).resolves.toBe(updatedGhost);
 
-    // 修复前：三处都收到逻辑 runtimeId，账本键 `_root__*` 找不到条目 ⇒ 旧沙箱继续
-    // running；且没有 await 旧进程退出、没有清理 errand 槽、没有暂停浏览器扩展槽。
     expect(harness.runtime.stateOf(INSTANCE_KEY)).toBe('off');
     expect(harness.destroyed).toHaveLength(1);
-    // 与市场更新同口径的顺序（不可交换）：暂停浏览器扩展槽 → 停沙箱（await）→
-    // 等 Node broker 退出 → 清 Agent / errand 槽 → 提交更新 → 释放浏览器扩展槽。
     expect(order).toEqual([...lifecycleOrder]);
     expect(lifecycle.prepareUpdate).toHaveBeenCalledWith(INSTANCE_KEY);
     expect(lifecycle.stopPluginAppInstance).toHaveBeenCalledWith(INSTANCE_KEY);
@@ -214,13 +178,11 @@ describe('dev 目录同步更新的运行实例代次', () => {
     expect(lifecycle.clearErrand).toHaveBeenCalledWith(INSTANCE_KEY);
     expect(lifecycle.releaseBrowserUpdate).toHaveBeenCalledTimes(1);
     expect(spawnIfResident).toHaveBeenCalledExactlyOnceWith(updatedGhost);
-    // 输入就是「内容指纹变了」的同步:新 packageSha256 + 旧批准 token 绑定的原子更新。
     expect(manager.update).toHaveBeenCalledExactlyOnceWith('/tmp/dev.cindy', {
       expectedInstalledApproval: ghostInstallApprovalToken(oldGhost.approval),
       expectedPackageSha256: 'b'.repeat(64),
     });
 
-    // 旧 receipt 分区随更新作废；新代次按更新后的记录拉起、注册新 receipt 分区。
     const oldPartition = ownerScopedGhostPartitionForInstalledGhost(oldGhost, OWNER);
     const newPartition = ownerScopedGhostPartitionForInstalledGhost(updatedGhost, OWNER);
     expect(newPartition).not.toBe(oldPartition);
@@ -273,18 +235,6 @@ describe('dev 目录同步更新的运行实例代次', () => {
   });
 });
 
-/**
- * /kv 端点级回归：**执行生产判据**。
- *
- * - store 来自 `index.ts` 里注册给 `cindy-ghost://` handler 的 `setGhostKvStore({...})`
- *   回调（`captureTarget` / `isTargetCurrent` 都是生产函数，令牌由
- *   `installedGhostMutationTargetToken` 生成）；
- * - isCurrent 来自 `electronSandboxAdapter.ts` 的 `createGhostProtocolTargetGuard`
- *   （每个协议请求前真正调用的那段守卫；分区未撤销、owner 活跃由用例固定放行）；
- * - 请求走真实 `handleGhostKvRequest`。
- *
- * 因此 403 不再由测试手写的同形谓词得出，而是与生产链路同源。
- */
 type KvStore = {
   captureTarget(ghostId: string): string | null;
   isTargetCurrent(ghostId: string, expectedTarget: string | null): boolean;
@@ -368,23 +318,19 @@ describe('/kv 的 receipt 目标守卫（生产 store + 生产 guard + 真实端
       () => ownerScope,
     );
 
-    // 更新前注册的协议守卫捕获旧 receipt 目标（生产 handler 在分区注册时捕获一次）。
     const staleGuard = captureGuard(INSTANCE_KEY);
     expect(staleGuard()).toBe(true);
     expect((await kvRequest(store, staleGuard, 'GET')).status).toBe(200);
 
-    // 内容同步更新提交：同实例、同目录，只有 receipt revision 变了。
     ghosts = [updatedGhost];
     expect(staleGuard()).toBe(false);
     expect((await kvRequest(store, staleGuard, 'GET')).status).toBe(403);
     expect((await kvRequest(store, staleGuard, 'PUT', { started: true })).status).toBe(403);
-    // 403 的写没有落进存储。
     const reboundGuard = captureGuard(INSTANCE_KEY);
     expect(reboundGuard()).toBe(true);
     expect((await kvRequest(store, reboundGuard, 'GET')).status).toBe(200);
     expect((await kvRequest(store, reboundGuard, 'GET')).body).toBe('{}');
 
-    // 派发器按新记录重绑后重新注册分区 → 新守卫捕获新目标，读写恢复。
     expect((await kvRequest(store, reboundGuard, 'PUT', { started: true })).status).toBe(204);
     expect((await kvRequest(store, reboundGuard, 'GET')).body).toBe(
       JSON.stringify({ started: true }),
@@ -401,14 +347,12 @@ describe('/kv 的 receipt 目标守卫（生产 store + 生产 guard + 真实端
     const currentGuard = captureGuard(INSTANCE_KEY);
     expect(currentGuard()).toBe(true);
 
-    // 换账号：owner scope 变了，捕获目标与当前目标不再相等。
     ownerScope = 'cloud:opaque-owner-b:2';
     expect(currentGuard()).toBe(false);
     expect((await kvRequest(store, currentGuard, 'GET')).status).toBe(403);
     ownerScope = OWNER_SCOPE;
     expect(currentGuard()).toBe(true);
 
-    // 换成另一个实例：查询键仍是旧实例，但当前在装记录已换成另一实例 ⇒ 目标为 null。
     const oldGuard = captureGuard(INSTANCE_KEY);
     expect(oldGuard()).toBe(true);
     ghosts = [
@@ -422,7 +366,6 @@ describe('/kv 的 receipt 目标守卫（生产 store + 生产 guard + 真实端
     expect(oldGuard()).toBe(false);
     expect((await kvRequest(store, oldGuard, 'GET')).status).toBe(403);
 
-    // 卸载后当前在装记录为空 → captureTarget 为 null → 守卫恒拒。
     ghosts = [];
     expect(oldGuard()).toBe(false);
     expect((await kvRequest(store, oldGuard, 'GET')).status).toBe(403);

@@ -121,7 +121,6 @@ export interface MekaSkillDeleteRequest {
 const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
-/** Meka releases start at 1.0.0 and advance the current stable patch. */
 export function nextMekaSkillVersion(currentVersion: string | null): string {
   if (currentVersion === null) return '1.0.0';
   const match = SEMVER_RE.exec(currentVersion);

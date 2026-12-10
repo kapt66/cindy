@@ -65,10 +65,6 @@ function parseAcpPart(raw: unknown): ParsedAcpPart | undefined {
   };
 }
 
-/**
- * Estimates the value of a shared ACP plugin turn on the host computer using the host's
- * configured plugin model prices (falling back to any plugin-reported `usagePrice`).
- */
 export function sharedAcpTurnValue(
   providerId: string | null | undefined,
   event: AgentEvent,

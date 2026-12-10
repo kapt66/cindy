@@ -22,7 +22,6 @@ type MekaLogFailure = Extract<MekaWorkspaceServerLogsResult, { kind: 'failed' }>
 type MekaLogCatalogue = Exclude<MekaWorkspaceServerLogsResult, { kind: 'ready' }> & { deniedAtRevision?: number } |
   { kind: 'ready'; services: readonly string[] };
 
-/** Only the visible selection holds an in-flight log request. */
 export function useMekaWorkspaceServerLogs(
   workspaceId: string, selectedName: string, occupancyRevision: number, mekaSelectService: (name: string) => void,
 ) {
@@ -98,7 +97,6 @@ export function useMekaWorkspaceServerLogs(
             result.reason === 'not-found') {
           setCatalogue({ ...result, deniedAtRevision: requestedOccupancy });
           setDetail(undefined);
-          // The workspace may have been occupied while the original directory request was pending.
           if (service === undefined && result.reason === 'not-occupied' && occupancy.current > requestedOccupancy) {
             schedule(0);
           }

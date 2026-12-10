@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * resetDraftWorkspaceTargets —— 「另起一段干净对话」的共享复位入口。
- *
- * 所有预填入口(/issue、通讯录引导、发送后复位)都走它。这里钉住它真的清干净:
- * 尤其 extraDirs —— 那是单次草稿的**目录读取授权**,漏掉会让新会话悄悄继承对无关
- * 本地目录的访问权(#1103 review:两个入口各自手写字段清单,都漏了它)。
- */
-
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
@@ -38,7 +30,6 @@ describe('resetDraftWorkspaceTargets', () => {
     patchDraft({ workingDir: '/Users/someone/project' });
     patchDraft({ remoteHostId: 'host-1' });
     patchDraft({ workingDir: '/Users/someone/project', deviceLinkDeviceId: 'dev-1' });
-    // PSB 远程工作区目标（第三种 transport）：目标与懒建后的身份都要一起被复位。
     patchDraft({
       psbTarget: {
         sessionId: 'psb-session-1',
@@ -92,18 +83,7 @@ describe('resetDraftWorkspaceTargets', () => {
   });
 });
 
-/**
- * PSB 远程工作区目标（第三种 transport）。
- *
- * 规则依据：产品口径 2026-11-25（新建只选/建工作区，PSB 会话首条消息懒建）+
- * docs/dev-rules/psb-remote-session-transport.md 第 1 节（`psb:` 不是 SSH 主机）。
- * 目标在懒建前只有工作区级事实（无 `psb:` / 无虚拟目录）；懒建回写 sessionId 后才派生身份。
- * 现有覆盖缺口：同文件的 remoteHostId 用例只覆盖字符串目标，不覆盖「目标先于会话存在」、
- * 「懒建回写派生身份」与「脏 localStorage 半截身份回退」。
- * tier：unit（jsdom + 生产 store 入口，无网络）。
- */
 describe('PSB 远程工作区目标', () => {
-  /** 工作区级目标（弹窗/侧栏交接的常态：还没建 PSB 会话）。 */
   const workspaceTarget = {
     workspaceId: 'workspace-1',
     clientId: 'client-1',
@@ -117,24 +97,19 @@ describe('PSB 远程工作区目标', () => {
     patchDraft({ psbTarget: workspaceTarget });
 
     const before = getDraft();
-    // 还没发首条消息：没有 PSB 会话，也就不该有 psb: 身份与虚拟工作目录。
     expect(before.remoteHostId).toBeNull();
     expect(before.workingDir).toBeNull();
-    // `explicitNoProject` **只**表示用户显式选了「对话」，不再被借用成「远程目标没有本地
-    // 项目目录」。远程目标靠目标自身/渠道状态识别默认目录预填，不靠这个标记。
     expect(before.explicitNoProject).toBe(false);
     expect(before.remoteProjectName).toBe('SAGA2 设计');
     expect(before.remoteInstanceName).toBe('设计机-01');
     expect(before.psbTarget).toEqual(workspaceTarget);
 
-    // 首条消息懒建成功 → 回写 sessionId（生产代码里由 gate.onSessionCreated 调 patchDraft）。
     patchDraft({ psbTarget: { ...workspaceTarget, sessionId: 'psb-session-1' } });
     const after = getDraft();
     expect(after.remoteHostId).toBe('psb:psb-session-1');
     expect(after.workingDir).toBe('/psb-remote/saga2_design');
     expect(after.psbTarget?.sessionId).toBe('psb-session-1');
 
-    // __reloadForTest 是生产代码自带的「模拟 app 重启」入口：从 localStorage 重载。
     __reloadForTest();
     expect(getDraft().remoteHostId).toBe('psb:psb-session-1');
     expect(getDraft().workingDir).toBe('/psb-remote/saga2_design');

@@ -99,19 +99,6 @@ describe('installed Plugin Connection audience resolver', () => {
     });
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：`loadConnectionAudienceResolver(...).resolve()`（Connection
-   *   身份 JWT 的唯一签发资格判定）在启动期 `CINDY_MEKA_PSB_HOST` 生效、且实例 manifest
-   *   声明了正式 PSB 主机时，把覆盖主机也列为可注入 host；否则市场安装的 meka-submit
-   *   被改道到测试部署后拿不到企业身份 JWT，测试服务按「无凭证」401。
-   * - Bug／规则依据：2026-11-18 用户实测——市场安装的 meka-submit 仍打正式 PSB，测试部署
-   *   `/capabilities` 404；身份注入必须跟着运行时覆盖走（§4.4）。
-   * - 现有覆盖缺口：既有用例全部在「没有覆盖」下断言 `allowedHosts`，没有人证明覆盖开启
-   *   时只对声明了正式 PSB 主机的实例放宽、未设置时逐字节不变。
-   * - 最小失败输入：覆盖开启 + manifest 只声明正式主机时 `allowedHosts` 仍只有正式主机。
-   * - tier：unit（纯函数 + fake 账本/身份读取，无 Electron）。
-   */
   it('Meka PSB 主机覆盖：只对声明了正式 PSB 主机的实例把覆盖主机列为可注入 host', () => {
     const psbManifest: GhostManifest = {
       ...manifest,
@@ -145,12 +132,9 @@ describe('installed Plugin Connection audience resolver', () => {
         ...(mekaPsbHostOverride === undefined ? {} : { mekaPsbHostOverride }),
       }).resolve('plugin-a', identity)?.allowedHosts;
 
-    // 生产默认（未设置环境变量 / 被白名单拒绝）：allowedHosts 逐字不变。
     expect(resolveHosts(undefined)).toEqual([MEKA_PSB_HOST]);
     expect(resolveHosts(null)).toEqual([MEKA_PSB_HOST]);
-    // 开关生效 + manifest 声明正式 PSB 主机 ⇒ 覆盖主机也成为可注入 host。
     expect(resolveHosts(MEKA_PSB_TEST_HOST)).toEqual([MEKA_PSB_HOST, MEKA_PSB_TEST_HOST]);
-    // 开关生效但实例没声明正式 PSB 主机：其它插件的注入面不放宽。
     expect(resolveHosts(MEKA_PSB_TEST_HOST, manifest)).toEqual(['service-a.x.test']);
   });
 
@@ -938,11 +922,6 @@ describe('installed Plugin Connection audience resolver', () => {
 });
 
 
-/**
- * Meka 内部渠道基座：Meka 市场安装只写自己的账本（`meka-ledger.v1.json`），可见性
- * 只会投影成 personal / public，所以 organization scope 那条门永远过不了。这里钉住
- * 新的第三条基座与它的 fail-closed 边界，同时证明它不替代、不削弱既有两条基座。
- */
 describe('Meka internal channel Connection basis', () => {
   const mekaRecord: PluginMarketInstallationRecord = {
     ...marketInstallation,
@@ -993,8 +972,6 @@ describe('Meka internal channel Connection basis', () => {
   });
 
   it('does not treat a local .cindy channel attribution as a Meka market install', () => {
-    // 本地 `.cindy` 渠道归属记在 `channels.v1.json`（channelLedger），不是 Meka 市场
-    // 账本；resolver 不读它，因此只有渠道归属时不签发（用错依据就会在这里变红）。
     const resolver = loadConnectionAudienceResolver(
       mekaOptions({
         readMekaMarketInstallation: undefined,
@@ -1013,7 +990,6 @@ describe('Meka internal channel Connection basis', () => {
         }),
       ).resolve('plugin-a', identity),
     ).toMatchObject({ audience: 'org-example:plugin-a' });
-    // 随包种子按**逻辑插件 id** 判定：物理实例键 `_root__<id>` 也要命中同一颗种子。
     expect(
       loadConnectionAudienceResolver(
         mekaOptions({
@@ -1030,8 +1006,6 @@ describe('Meka internal channel Connection basis', () => {
         }),
       ).resolve('plugin-a', identity),
     ).toBeNull();
-    // `GhostManager` 的 builtin 标记要求 namespace === null；带组织 namespace 的同名
-    // 实例不是随包种子，不得借种子分支签发（否则将来恢复随包种子后会出现越权）。
     for (const ghostId of ['_ns/acme/plugin-a', '_ns__acme__plugin-a']) {
       expect(
         loadConnectionAudienceResolver(
@@ -1045,8 +1019,6 @@ describe('Meka internal channel Connection basis', () => {
   });
 
   it('requires the Meka ledger record to match the installed manifest identity', () => {
-    // 账本记录带 `rawManifestSha256` 时按精确字节比对：本地替换过 manifest、记录过期
-    // 但 installed:true 的状态不得签发。
     expect(
       loadConnectionAudienceResolver(
         mekaOptions({
@@ -1057,7 +1029,6 @@ describe('Meka internal channel Connection basis', () => {
         }),
       ).resolve('plugin-a', identity),
     ).toBeNull();
-    // 只带 `manifestDigest` 的旧记录仍走 released 客户端的 legacy 摘要兼容路径。
     expect(
       loadConnectionAudienceResolver(
         mekaOptions({
@@ -1072,7 +1043,6 @@ describe('Meka internal channel Connection basis', () => {
         }),
       ).resolve('plugin-a', identity),
     ).toMatchObject({ audience: 'org-example:plugin-a' });
-    // 两个摘要字段都缺的旧记录不得静默放行（必须留下可排查的原因）。
     expect(
       loadConnectionAudienceResolver(
         mekaOptions({
@@ -1086,9 +1056,6 @@ describe('Meka internal channel Connection basis', () => {
   });
 
   it('rejects non-market or namespaced records leaked through the shared sidecars', () => {
-    // Meka 主账本与 Cindy 主账本不合并，但 custom / ns sidecar 由主账本 dirname 派生
-    // 而共用（已知边界，见 ledger.ts）。另一渠道的自定义来源与组织 namespace 记录
-    // 可以被读侧合并视图带出来，它们不构成 Meka 内部渠道资格。
     for (const record of [
       { ...mekaRecord, source: 'local-market' as const },
       { ...mekaRecord, source: 'git-market' as const },
@@ -1142,13 +1109,9 @@ describe('Meka internal channel Connection basis', () => {
   });
 
   it('never falls into the Meka basis when the Cindy ledger resolved a record', () => {
-    // Cindy 账本损坏：必须在旧口径直接 reject，不得把「损坏」当成「无记录」后落到
-    // Meka 基座（那会让 fail-closed 失效）。
     expect(warnReasons(mekaOptions({
       readMarketInstallation: () => ({ kind: 'invalid' as const }),
     }))).toEqual(['market-installation-invalid']);
-    // Cindy 账本有记录（public / personal 不会满足组织口径）：结果与拒绝原因必须由
-    // Cindy 那套判据决定，不得改由 Meka 基座签发。
     expect(warnReasons(mekaOptions({
       readMarketInstallation: () => ({
         kind: 'found' as const,
@@ -1158,15 +1121,12 @@ describe('Meka internal channel Connection basis', () => {
   });
 
   it('does not append a generic reject log after a decided Meka rejection', () => {
-    // P2-4：`null`（已判定拒绝）与 `undefined`（不是 Meka 来源）必须区分，否则真实
-    // 原因后面必然再跟一条 `market-installation-missing`，排查会被误导。
     expect(warnReasons(mekaOptions({
       readMekaMarketInstallation: () => ({
         kind: 'found' as const,
         record: { ...mekaRecord, installed: false },
       }),
     }))).toEqual(['meka-market-installation-missing']);
-    // 不是 Meka 来源时仍保留原有通用原因，且只有一条。
     expect(warnReasons(mekaOptions({
       readMekaMarketInstallation: () => ({ kind: 'absent' as const }),
     }))).toEqual(['market-installation-missing']);
@@ -1183,26 +1143,8 @@ it.each(['manual', 'agent-forge'] as const)('never signs enterprise OIDC for a l
 });
 
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：`loadConnectionAudienceResolver(...).resolve()` 是 Host 签发
- *   Connection 身份 JWT 的唯一资格判定。Meka 渠道的**开发安装**（root 的
- *   `_root__meka-dev-<pluginId>-<8位hex>`，没有市场记录）必须和市场安装一样拿到签发
- *   资格，且 audience 是逻辑插件 id（`<orgSlug>:<meka-submit>`）；否则 PSB 侧按
- *   `xd:meka-submit` 校验会拒，用户看到「Host 未返回响应 / PSB 还是没通」。
- * - Bug／规则依据：2026-11-18 真实日志——dev 安装的 `meka-submit` 0.12.8 被
- *   `market-installation-missing` 拒绝；同一插件按市场安装（0.12.6）是通的。这是 Meka
- *   渠道策略，不是 `CINDY_MEKA_PSB_HOST` 环境变量特例。
- * - 现有覆盖缺口：既有用例只覆盖 Cindy 市场 / 组织市场 / Forge / Mivo / Meka 市场账本，
- *   没有任何用例覆盖 `meka-dev-*` 开发安装；也没有用例钉住「逻辑 id audience」与
- *   「未批准 / 无 oidc host / 非 dev 安装不放宽」三条边界。
- * - 最小失败输入：已批准的 dev 安装声明了 oidc host 却仍返回 null（本次要修的 bug）；
- *   或 audience 用物理 runtime id（PSB 侧不匹配）；或未批准/无 oidc host 的实例被放行。
- * - tier：unit（纯函数 + fake 身份/批准读取，无 Electron、无真实网络）。
- */
 describe('Meka 渠道开发安装 Connection 签发基座', () => {
   const DEV_PLUGIN_ID = 'meka-submit';
-  // 真实日志里的物理实例键（`ghost Connection audience resolution rejected`）。
   const DEV_RUNTIME_ID = 'meka-dev-meka-submit-6953b2fd';
 
   const manifestIdentity = (installedManifest: GhostManifest) => ({
@@ -1242,7 +1184,6 @@ describe('Meka 渠道开发安装 Connection 签发基座', () => {
       readInstalledManifestIdentity: (id: string) =>
         id === instanceId || id === installed.id ? manifestIdentity(installed) : null,
       readMarketInstallation: () => ({ kind: 'absent' }),
-      // 已批准安装的包摘要（沿用 Meka 渠道 / Forge 基座同一份 approved receipt 证据）。
       readApprovedPackageSha256: () => 'b'.repeat(64),
       mekaDevPluginLogicalId: (runtimeId: string) =>
         runtimeId === DEV_RUNTIME_ID ? DEV_PLUGIN_ID : null,
@@ -1271,12 +1212,10 @@ describe('Meka 渠道开发安装 Connection 签发基座', () => {
     expect(resolution).toEqual({
       membershipId: 'membership-1',
       audience: 'org-example:meka-submit',
-      // 返回的物理实例身份保留 runtime id；只有 audience 换成逻辑插件 id。
       pluginSlug: DEV_RUNTIME_ID,
       allowedHosts: [MEKA_PSB_HOST],
     });
     expect(warn).not.toHaveBeenCalled();
-    // 放行一条 info：ghostId + 逻辑 pluginId + 可注入 host 数 + reason，不写 token/claims。
     expect(info).toHaveBeenCalledWith(
       'ghost Connection audience resolved',
       expect.objectContaining({
@@ -1289,7 +1228,6 @@ describe('Meka 渠道开发安装 Connection 签发基座', () => {
       }),
     );
 
-    // 与 CINDY_MEKA_PSB_HOST 无关：未传覆盖时同样签发；覆盖开启只是多一条可注入 host。
     expect(
       loadConnectionAudienceResolver(devOptions()).resolve(`_root__${DEV_RUNTIME_ID}`, identity),
     ).toMatchObject({ audience: 'org-example:meka-submit' });
@@ -1305,9 +1243,6 @@ describe('Meka 渠道开发安装 Connection 签发基座', () => {
   });
 
   it('只有 meka-dev-* 形状、开发者注册表没有记录的安装一律拒绝（结构解析只用于日志）', () => {
-    // 手工导入的本地包可以把 manifest id 起成 `meka-dev-<x>-<8位hex>`；它不是 Meka
-    // 开发目录装入的副本（注册表里没有记录），因此不具备签发资格。结构解析只作为拒绝
-    // 日志的佐证：`logicalIdSource: 'parsed'` + `meka-dev-logical-id-unregistered`。
     const warn = vi.fn();
     const info = vi.fn();
     const resolution = loadConnectionAudienceResolver({
@@ -1327,7 +1262,6 @@ describe('Meka 渠道开发安装 Connection 签发基座', () => {
         reason: 'meka-dev-logical-id-unregistered',
       }),
     );
-    // 注册表读取抛错按「无记录」处理：照样拒绝，不退化为结构放行。
     expect(
       loadConnectionAudienceResolver({
         ...devOptions({
@@ -1337,7 +1271,6 @@ describe('Meka 渠道开发安装 Connection 签发基座', () => {
         }),
       }).resolve(`_root__${DEV_RUNTIME_ID}`, identity),
     ).toBeNull();
-    // 换一个同样带派生后缀的伪造 id 也一样拒绝。
     const forgedManifest = devManifest({ id: 'meka-dev-evil-plugin-0123abcd' });
     expect(
       warnReasons(
@@ -1355,18 +1288,15 @@ describe('Meka 渠道开发安装 Connection 签发基座', () => {
         '_root__meka-dev-demo',
       ),
     ).toEqual(['meka-dev-logical-id-unavailable']);
-    // 没有注入注册表读取器（Host 没装配该来源）同样不可签发。
     expect(
       warnReasons(devOptions({ mekaDevPluginLogicalId: undefined })),
     ).toEqual(['meka-dev-logical-id-unregistered']);
   });
 
   it('未批准 / 无 oidc host 的 dev 安装仍拒绝', () => {
-    // 没有 approved receipt（未批准 / 旧版本批准记录无包摘要）：不放大到未批准安装。
     expect(warnReasons(devOptions({ readApprovedPackageSha256: () => null }))).toEqual([
       'meka-dev-install-not-approved',
     ]);
-    // 声明的 oidc-token 注入 host 为空：JWT 没有可注入目标，不放行。
     const noOidcHost = devManifest({
       network: { hosts: ['service-a.x.test'], secrets: [] },
     });
@@ -1376,7 +1306,6 @@ describe('Meka 渠道开发安装 Connection 签发基座', () => {
   });
 
   it('非 dev 安装（正式 / 组织实例 / local 开发副本）仍按原 reason 拒绝', () => {
-    // 普通安装即使已被批准、声明了 oidc host，也不因这条 Meka 渠道基座获得资格。
     const ordinary = loadConnectionAudienceResolver({
       ...resolverOptions(manifest, null),
       readApprovedPackageSha256: () => 'b'.repeat(64),
@@ -1393,14 +1322,12 @@ describe('Meka 渠道开发安装 Connection 签发基座', () => {
     expect(ordinaryWarn.mock.calls.map(([, meta]) => (meta as { reason?: string }).reason)).toEqual([
       'market-installation-missing',
     ]);
-    // 带 org namespace 的同名 dev runtime 实例（非 root）不是 Meka 开发目录副本。
     expect(
       loadConnectionAudienceResolver(devOptions()).resolve(
         `_ns__local__${DEV_RUNTIME_ID}`,
         identity,
       ),
     ).toBeNull();
-    // 未安装的 dev 实例不签发。
     expect(
       loadConnectionAudienceResolver({
         ...devOptions({ readInstalledManifestIdentity: () => null }),

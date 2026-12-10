@@ -25,7 +25,6 @@ vi.mock('react-i18next', () => ({
         : options?.value !== undefined ? `${options.value} ${key}` : key,
     i18n: { language: 'en' },
   }),
-  // 页面经批量更新控制器引 @/i18n,其 init 链路需要这些导出。
   initReactI18next: { type: '3rdParty', init: vi.fn() },
   I18nextProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -51,7 +50,7 @@ import {
   failPluginInstallProgress,
 } from '../lib/pluginInstallProgress';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
-import { PluginPublisherBadge } from '../PluginPublisherBadge';
+import { PluginPublisherBadge, PluginPublisherDescription } from '../PluginPublisherBadge';
 
 const {
   InstalledPluginDisclosure,
@@ -124,11 +123,9 @@ const mainViewPlugin: GhostPluginListItem = {
   mainViewTitle: 'Workspace',
 };
 
-/** 未读角标点:AttentionDot 渲染的 aria-hidden 圆点,颜色走 `--card-status-*` token。 */
 const unreadDot = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('span[aria-hidden][class*="--card-status-"]');
 
-/** 卡片的元信息行:article 的 `aria-describedby` 指向的 `#metadataId`。 */
 const metadataRow = (container: HTMLElement) => {
   const describedBy = container.querySelector('article')?.getAttribute('aria-describedby');
   return describedBy ? container.ownerDocument.getElementById(describedBy) : null;
@@ -155,7 +152,6 @@ const marketPlugin: PluginMarketItem = {
 };
 
 describe('GhostPluginCard', () => {
-  // 未读是模块级 store,用例间必须互不串味。
   afterEach(() => __resetGhostUnreadForTest());
 
   it('opens plugin details from the whole card for a command plugin', () => {
@@ -166,7 +162,6 @@ describe('GhostPluginCard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Filo Google' }));
     expect(onManage).toHaveBeenCalledTimes(1);
     expect(onPrimary).not.toHaveBeenCalled();
-    // 指令型主按钮仍是「对话」,不随整卡改成详情。
     expect(screen.getByRole('button', { name: 'settings.ghosts.page.chatAria' })).toBeTruthy();
   });
 
@@ -195,14 +190,12 @@ describe('GhostPluginCard', () => {
     );
 
     expect(container.querySelector('[data-testid="plugin-dev-ribbon"]')).toBeTruthy();
-    // 来源徽标并入标题行(紧挨插件名的小标签),不再占用元信息行。
     const devBadge = screen.getByText('settings.ghosts.meka.dev.badge');
     expect(devBadge.parentElement).toBe(screen.getByText('Filo Google').parentElement);
     expect(metadataRow(container)?.contains(devBadge)).toBe(false);
     const packageButton = screen.getByRole('button', {
       name: 'settings.ghosts.meka.dev.packageAction',
     });
-    // 2026-11-18 对齐上游:开发动作不再单独占一行大按钮,「打包」与「管理」同在上半图标行。
     expect(packageButton.parentElement).toBe(
       screen.getByRole('button', { name: 'settings.ghosts.page.manageAria' }).parentElement,
     );
@@ -211,18 +204,6 @@ describe('GhostPluginCard', () => {
     expect(onManage).not.toHaveBeenCalled();
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果:上游「插件」页与远程插件页的已装卡都没有
-   *   `installationLabelKey`(它只在 namespaceState==='confirmed' 时派生),来源文案
-   *   必须回退到调用方给的 `sourceLabel`,并落在元信息行(aria-describedby 指向的那一行)。
-   * - Bug／规则依据:`cc4fb0a481` 删掉这条回退后,上游已装卡的来源整条消失
-   *   (RemotePluginPage 的 namespace 文本还被挪进标题行)。回退是上游语义,恢复它,
-   *   同时新增的 `sourceTag` 只给开发副本的标题行徽标,两者不互相污染。
-   * - 现有覆盖缺口:只覆盖过开发徽标(sourceTag),没有覆盖这条回退。
-   * - 最小失败输入:`{ ...commandPlugin }` + `sourceLabel`,不带 installationLabelKey。
-   * - tier:unit(jsdom 组件渲染)。
-   */
   it('falls back to the caller source label in the metadata row when the install has no label key', () => {
     const { container } = render(
       <GhostPluginCard
@@ -235,23 +216,9 @@ describe('GhostPluginCard', () => {
 
     const source = screen.getByText('settings.ghosts.page.origin.local');
     expect(metadataRow(container)?.contains(source)).toBe(true);
-    // 同一串来源只出现一次:标题行没有并排的小徽标。
     expect(screen.getAllByText('settings.ghosts.page.origin.local')).toHaveLength(1);
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果:`GhostPluginCard` 在开发副本的源码版本与运行版本不一致时
-   *   只显示「尚未同步」这条事实,**不出现任何手动同步按钮**;一致或事实缺失时不显示。
-   *   这条事实 2026-11-18 起并入元信息行(行内小字),不再单独占一行把卡片撑高。
-   * - Bug／规则依据:2026-11-18 用户裁决——本地(dev)插件与线上插件本来就分开,
-   *   同步由 watcher 自动完成,卡片不需要(也不应该有)通用同步按钮;
-   *   上一批 `d732f1d6e6` 加的按钮与 `meka-dev-plugins:resync` 已按此裁决删除。
-   *   （2026-11-30 只对「被权限确认挡住」这一种状态放宽,见下一条用例。）
-   * - 现有覆盖缺口:既有卡片用例只覆盖打包动作冒泡,没有版本漂移事实。
-   * - 最小失败输入:sourceVersion=1.1.0 / installedVersion=1.0.0 的卡片。
-   * - tier:unit(jsdom 组件渲染)。
-   */
   it('shows an unsynced source version as information and never adds a sync button', () => {
     const { container } = render(
       <GhostPluginCard
@@ -267,24 +234,11 @@ describe('GhostPluginCard', () => {
     const drift = container.querySelector('[data-testid="meka-dev-version-drift"]');
     expect(drift).toBeTruthy();
     expect(drift?.textContent).toBe('settings.ghosts.meka.dev.sourceOutOfSync');
-    // 提示是纯信息:块内没有任何可点击控件(旧版的「同步」按钮不再出现)。
     expect(drift?.querySelector('button')).toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.ghosts.meka.dev.syncNow' })).toBeNull();
-    // 它属于元信息行(aria-describedby 指向的那一行),不是单独的一整行。
     expect(metadataRow(container)?.contains(drift)).toBe(true);
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果:开发目录后台同步失败时,卡片在元信息行里标出「同步失败」,
-   *   并把 `MekaDevPluginItem.error` 原样以单行截断显示(`title` 留全文)。
-   * - Bug／规则依据:2026-11-18 用户裁决——删除手动同步入口后,失败原因必须自己可见,
-   *   否则失败不可诊断(真实案例:`meka-submit` 的 description 超过 300 字符);
-   *   同一裁决的样式要求:状态与原因留在元信息行,不能各占一行把卡片撑高。
-   * - 现有覆盖缺口:既有用例没有任何同步失败原因的渲染覆盖。
-   * - 最小失败输入:带 `mekaDevError` + `developmentSyncFailed` 的开发卡。
-   * - tier:unit(jsdom 组件渲染)。
-   */
   it('shows the development sync failure reason with the full text on hover', () => {
     const reason = '生成开发插件包失败：ghost.json 的 description 超过 300 字符';
     const { container } = render(
@@ -330,18 +284,6 @@ describe('GhostPluginCard', () => {
     expect(container.querySelector('[data-testid="meka-dev-version-drift"]')).toBeNull();
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果:开发目录后台同步被「更新新增权限」挡住时,卡片标出
-   *   「待确认新增权限」(与普通「同步失败」区分),并给两个出口:一次性的「同步」
-   *   (走 prompt 授权)与「以后自动」。不开预授权时这两个出口都不出现。
-   * - Bug／规则依据:2026-11-30 用户裁决——Dev 模式应当始终跑最新版;自动同步若不能
-   *   替用户点头(权限扩张必须真人确认),至少要给一个按钮。它只对这一种状态放宽
-   *   2026-11-18「不提供手动同步按钮」的裁决,普通版本漂移仍是纯信息。
-   * - 现有覆盖缺口:既有用例只覆盖「同步失败」与版本漂移,没有「等权限确认」。
-   * - 最小失败输入:errorCode=CONSENT_REQUIRED 的开发卡。
-   * - tier:unit(jsdom 组件渲染)。
-   */
   it('offers a one-shot sync and an auto-accept opt-in only when permissions block the sync', () => {
     const onSync = vi.fn();
     const onAuto = vi.fn();
@@ -360,7 +302,6 @@ describe('GhostPluginCard', () => {
     );
 
     expect(container.querySelector('[data-testid="meka-dev-consent-required"]')).toBeTruthy();
-    // 与普通失败分开：同一时刻只出现「待确认新增权限」这一条。
     expect(container.querySelector('[data-testid="meka-dev-sync-failed"]')).toBeNull();
     expect(container.querySelector('[data-testid="meka-dev-consent-required"]')?.textContent).toBe(
       'settings.ghosts.meka.dev.consentRequired',
@@ -373,7 +314,6 @@ describe('GhostPluginCard', () => {
     fireEvent.click(container.querySelector('[data-testid="meka-dev-consent-auto-accept"]')!);
     expect(onAuto).toHaveBeenCalledWith(true);
 
-    // 预授权已开：换成可点关闭的「权限变化自动同步」，不再显示「以后自动」。
     rerender(
       <GhostPluginCard
         item={{ ...commandPlugin, id: 'meka-dev-demo-plugin' }}
@@ -389,7 +329,6 @@ describe('GhostPluginCard', () => {
     fireEvent.click(container.querySelector('[data-testid="meka-dev-auto-accept"]')!);
     expect(onAuto).toHaveBeenLastCalledWith(false);
 
-    // 普通失败（清单不合格、打包失败…）同样给重试出口：失败可自愈，版本漂移才是纯信息。
     rerender(
       <GhostPluginCard
         item={{ ...commandPlugin, id: 'meka-dev-demo-plugin' }}
@@ -506,7 +445,6 @@ describe('GhostPluginCard', () => {
     expect(onUpdate).toHaveBeenCalledTimes(1);
     expect(onPrimary).not.toHaveBeenCalled();
     expect(onManage).not.toHaveBeenCalled();
-    // 有更新时不显示「已是最新」。
     expect(screen.queryByText(/upToDate/)).toBeNull();
   });
 
@@ -636,8 +574,6 @@ describe('GhostPluginCard', () => {
     expect((update as HTMLButtonElement).disabled).toBe(true);
   });
 
-  // 更新进行中：圆环原位替换「更新到」按钮（按钮隐形占位，右列宽度不变）；失败后按钮变「重试」，
-  // 圆环停在原处写失败原因。依据 verified-downloads.md「下载进度与界面」插件更新进度。
   it('swaps the update pill for the progress ring while updating and offers a retry after failure', () => {
     __resetPluginInstallProgressForTest();
     (window as unknown as { electronAPI: unknown }).electronAPI = {
@@ -660,12 +596,10 @@ describe('GhostPluginCard', () => {
     expect(screen.queryByRole('button', { name: 'settings.ghosts.page.updateAria' })).toBeNull();
 
     act(() => failPluginInstallProgress(marketPlugin.pluginId, 'Download timed out'));
-    // The card keeps the short word; the reason stays on hover and for screen readers.
     const ring = screen.getByRole('progressbar');
     expect(ring.textContent).toBe('settings.ghosts.updateAll.statusFailed');
     expect(ring.querySelector('[title]')?.getAttribute('title')).toBe('Download timed out');
     expect(ring.getAttribute('aria-valuetext')).toContain('Download timed out');
-    // Retry is a square icon button (tooltip "Retry") so the failed state is no wider than the pill.
     const retry = screen.getByRole('button', { name: 'settings.ghosts.page.updateAria' });
     expect(retry.textContent).toBe('');
     fireEvent.click(retry);
@@ -717,7 +651,6 @@ describe('GhostPluginCard', () => {
       />,
     );
 
-    // 启用开关收进详情页(设计定稿):卡片上不再有 switch。
     expect(screen.queryByRole('switch')).toBeNull();
     const row = screen.getByRole('button', { name: 'Filo Google' });
     expect(row.classList.contains('opacity-60')).toBe(false);
@@ -775,7 +708,6 @@ describe('GhostPluginCard', () => {
     expect(fallbackIcon?.parentElement?.className).toContain('var(--surface-elevated)');
   });
 
-  // ── 未读角标(badge 槽)────────────────────────────────────────────
   it('无未读时不画点,描述位仍是静态描述', () => {
     const { container } = render(
       <GhostPluginCard item={commandPlugin} onPrimary={vi.fn()} onManage={vi.fn()} />,
@@ -789,11 +721,9 @@ describe('GhostPluginCard', () => {
     const { container } = render(
       <GhostPluginCard item={commandPlugin} onPrimary={vi.fn()} onManage={vi.fn()} />,
     );
-    // 静态绿点(2026-11-11 D-06:不再呼吸),绿色走 done token。
     const dot = unreadDot(container);
     expect(dot).toBeTruthy();
     expect(dot?.className).toContain('var(--card-status-done)');
-    // 摘要顶替静态描述:静态描述用户早读过了,"新内容是什么"才是这一刻的信息。
     expect(screen.getByText('2 封新邮件')).toBeTruthy();
     expect(screen.queryByText('Google services')).toBeNull();
   });
@@ -828,6 +758,37 @@ describe('GhostPluginCard', () => {
 });
 
 describe('MarketPluginCard', () => {
+  it('loads a recommendation thumbnail when its face becomes visible', () => {
+    const notify = new Map<Element, () => void>();
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(target: Element) {
+        notify.set(target, () => this.callback([{ isIntersecting: !target.closest('[hidden]') }]));
+      }
+      disconnect() {}
+    });
+    try {
+      const items = ['first', 'second'].map((id, index) => ({
+        ...marketPlugin, ghostId: id, pluginId: id,
+        icon: { mimeType: 'image/png', sizeBytes: 100, sha256: String(index).repeat(64),
+          url: `https://example.test/${id}.png`, thumbnailUrl: `https://example.test/${id}-small.png`,
+          expiresAt: '2099-01-01T00:00:00Z' },
+      }));
+      const card = (item: PluginMarketItem) => <MarketPluginCard compact item={item} recommendationDeck={{ items }}
+        busy={false} onSelect={vi.fn()} onIconLoadError={vi.fn()} />;
+      const { container, rerender } = render(card(items[0]!));
+      const visibleImage = () => container.querySelector<HTMLImageElement>('[data-recommendation-layer="current"] img');
+      act(() => notify.forEach(report => report()));
+      expect(visibleImage()?.src).toBe(items[0]!.icon.thumbnailUrl);
+      expect(container.querySelector('[hidden] img')).toBeNull();
+      rerender(card(items[1]!));
+      act(() => notify.forEach(report => report()));
+      expect(visibleImage()?.src).toBe(items[1]!.icon.thumbnailUrl);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     ['public', 'official', 'settings.ghosts.market.publisherKind.official'],
     ['public', 'personal', 'settings.ghosts.market.publisherKind.community'],
@@ -848,8 +809,6 @@ describe('MarketPluginCard', () => {
     }
   });
 
-  // Unit: tooltips receive pointer events above the compact card's sibling hit
-  // target. A click must still open detail exactly once, without installing.
   it.each([false, true])('opens detail from downloads with compact=%s and keeps installation separate', compact => {
     const onSelect = vi.fn();
     const onInstall = vi.fn();
@@ -872,8 +831,6 @@ describe('MarketPluginCard', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  // 用户确认：推荐也展示可信身份和已有下载统计；公开社区保持匿名。
-  // unit：现有真实卡片入口缺少 compact 分支的身份、统计和匿名保护覆盖。
   it('shows identity and exact download counts on recommendations without publishing community names', () => {
     const { rerender } = render(<MarketPluginCard compact
       item={{ ...marketPlugin, downloadStatistics: { requestCount: '9007199254740993' } }}
@@ -898,17 +855,6 @@ describe('MarketPluginCard', () => {
     expect(screen.queryByText('settings.ghosts.market.publisherKind.official')).toBeNull();
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果:Meka 插件页的市场卡把 MCPRouter 的 private/shared 发布显示成
-   *   「本地」——用户实测的错标(迁移总账 §6.75)。同一 personal scope 在 `plugins` 面仍必须
-   *   是「本地」,只有 `meka` 面换成中性分类;compact 与非 compact 两条渲染分支都要传对 surface。
-   * - Bug／规则依据:MCPRouter 可见性只有 private/public/shared,协议把它投影成 personal,
-   *   它不是「从本机安装」。Cindy 渠道的封闭分类(`personal → local`)不得随之改变。
-   * - 现有覆盖缺口:此前没有任何用例区分两条渠道对同一 scope 的展示。
-   * - 最小失败输入:`{ ...marketPlugin, scope: 'personal' }` × `surface` × `compact`。
-   * - tier:unit(jsdom 组件渲染;i18n mock 直接回显 key)。
-   */
   it.each([
     ['plugins', false, 'settings.ghosts.page.origin.local'],
     ['plugins', true, 'settings.ghosts.page.origin.local'],
@@ -928,7 +874,6 @@ describe('MarketPluginCard', () => {
         />,
       );
 
-      // 徽标与元信息行同源:两处都是这条分类。
       expect(screen.getAllByText(label).length).toBeGreaterThan(1);
       expect(container.textContent).not.toContain(
         surface === 'meka'
@@ -937,6 +882,36 @@ describe('MarketPluginCard', () => {
       );
     },
   );
+
+  it('shows a marketplace plugin added by the organization as team shared next to its publisher', () => {
+    const { rerender } = render(<MarketPluginCard item={{ ...marketPlugin, organizationAdopted: true }} busy={false}
+      onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
+    expect(screen.getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.page.origin.organization')).toBeTruthy();
+    rerender(<MarketPluginCard item={marketPlugin} busy={false} onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
+    expect(screen.getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+    rerender(<MarketPluginCard item={{ ...marketPlugin, sourceType: 'git-market', organizationAdopted: true }} busy={false}
+      onSelect={vi.fn()} onIconLoadError={vi.fn()} />);
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+  });
+
+  it('keeps the team shared mark on an installed marketplace plugin and explains it in the details', () => {
+    const installed = { ...commandPlugin, origin: 'public' as const, publisherKind: 'official' as const };
+    const { rerender } = render(<GhostPluginCard item={{ ...installed, organizationAdopted: true }} onPrimary={vi.fn()} onManage={vi.fn()} />);
+    expect(screen.getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.page.origin.organization')).toBeTruthy();
+    rerender(<GhostPluginCard item={installed} onPrimary={vi.fn()} onManage={vi.fn()} />);
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+    rerender(<PluginPublisherDescription origin="public" kind="official" organizationAdopted />);
+    expect(screen.getByText('settings.ghosts.market.publisherDescription.official')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.market.publisherDescription.team')).toBeTruthy();
+    rerender(<PluginPublisherDescription origin="public" kind="personal" hidePublisher organizationAdopted />);
+    expect(screen.queryByText('settings.ghosts.market.publisherDescription.community')).toBeNull();
+    expect(screen.getByText('settings.ghosts.market.publisherDescription.team')).toBeTruthy();
+    rerender(<PluginPublisherDescription origin="organization" organizationAdopted />);
+    expect(screen.getAllByText('settings.ghosts.market.publisherDescription.team')).toHaveLength(1);
+  });
 
   it('does not guess a public identity from author text when provenance is missing', () => {
     render(<MarketPluginCard item={{ ...marketPlugin, publisherKind: undefined }} busy={false}
@@ -1068,7 +1043,6 @@ describe('MarketPluginCard', () => {
     expect(container.querySelector('button button')).toBeNull();
   });
 
-  // Unit: a sorted row uses the supplied display value even when legacy statistics exist.
   it('uses server metric labels for sorted rows and hides missing or invalid values', async () => {
     const item = { ...marketPlugin, downloadStatistics: { requestCount: '12480' }, sortValue: 286849 };
     const props = { busy: false, onSelect: vi.fn(), onIconLoadError: vi.fn() };

@@ -1,18 +1,4 @@
-/**
- * The `'acp'` engine: runs Cindy tasks on ACP agents provided by plugins.
- *
- * One AcpAgent serves every plugin harness. A task names its harness through
- * `StartSessionOptions.providerId = 'acp-plugin:<ghostId>:<harnessId>'`; the
- * host resolves that id to a freshly started endpoint process. The agent owns
- * its own model, login and tools; Cindy adds its MCP tools through the same
- * bridge Pi uses (same tool scope as Pi, see docs/plans/acp-plugin-bridge.md).
- *
- * A task whose files and commands are on another computer of the same account
- * (`StartSessionOptions.deviceHosted`) starts the endpoint in remote-workspace
- * mode: the plugin switches the agent's own file and command tools off for that
- * process, and every tool reaches the task's computer through the task tunnel.
- */
-
+import { randomUUID } from 'node:crypto';
 import { NotSupportedError, type Capabilities } from '../../types/capabilities.js';
 import {
   AgentStartupCleanupPendingError,
@@ -36,7 +22,8 @@ import {
 } from './briefing.js';
 import { loadMemoryContext } from '../../memory/context.js';
 import { resolveMemoryScopeKey } from '../../memory/scope-resolver.js';
-import { expandPluginEngineSkillInvocation } from './skill-invocation.js';
+import { expandPluginEngineSkillInvocation, formatPluginEngineAgentSkills } from './skill-invocation.js';
+import { listHostedPluginEngineSkills } from './hosted-skills.js';
 import type { AcpLineTransport } from './line-transport.js';
 import type { AcpMcpServer } from './protocol.js';
 import {
@@ -56,9 +43,11 @@ import {
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
   AcpRequiredMcpUnavailableError,
+  AcpResumeUnavailableError,
   requiredOrcaMcpServers,
   openAcpSession,
   type AcpClientInfo,
+  type AcpContextSnapshot,
   type AcpContextWatermarkStore,
   type AcpVerificationRecovery,
   type AcpSession,
@@ -68,19 +57,26 @@ import {
 
 export const ACP_PLUGIN_PROVIDER_PREFIX = 'acp-plugin:';
 
-/** Never executed: AcpAgent only talks to transports the host opens for plugin entries. */
 const ACP_PLUGIN_BINARY_PLACEHOLDER = 'plugin-provided';
+const MAX_CONTEXT_SNAPSHOTS = 512;
+
+interface RetainedContextSnapshot {
+  snapshot: AcpContextSnapshot;
+  mcpScope: string;
+}
+
+function retainContextEntry<T>(entries: Map<string, T>, key: string, entry: T): void {
+  entries.delete(key);
+  entries.set(key, entry);
+  if (entries.size > MAX_CONTEXT_SNAPSHOTS) {
+    const oldest = entries.keys().next().value;
+    if (oldest !== undefined) entries.delete(oldest);
+  }
+}
 
 // eslint-disable-next-line no-control-regex
 const HOST_PROVIDER_ID_RE = /^[^\s\u0000-\u001f\u007f@]{1,128}$/;
 
-/**
- * `acp-plugin:<ghostId>:<harnessId>` → registry key `<ghostId>:<harnessId>`.
- * - Taken-out plugin account (`…:<harnessId>~<suffix>`) runs the same engine.
- * - Host-routed harness (`…:<harnessId>@<hostProviderId>`) pairs the harness with a Cindy host
- *   model provider and account pool through a single-session loopback proxy.
- * Harness ids never contain `~` or `@`.
- */
 export function acpHarnessKeyFromProviderId(providerId: string | null | undefined): string | null {
   if (!providerId || !providerId.startsWith(ACP_PLUGIN_PROVIDER_PREFIX)) return null;
   const raw = providerId.slice(ACP_PLUGIN_PROVIDER_PREFIX.length);
@@ -102,7 +98,6 @@ export function acpHarnessKeyFromProviderId(providerId: string | null | undefine
   return tilde > 0 && /^[a-z0-9]{8}$/.test(harness.slice(tilde + 1)) ? raw.slice(0, separator + 1 + tilde) : null;
 }
 
-/** `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` → `<hostProviderId>`, else null. */
 export function acpHostProviderIdFromProviderId(providerId: string | null | undefined): string | null {
   if (!providerId || !providerId.startsWith(ACP_PLUGIN_PROVIDER_PREFIX)) return null;
   const raw = providerId.slice(ACP_PLUGIN_PROVIDER_PREFIX.length);
@@ -126,52 +121,25 @@ export function acpProviderIdForHostRoutedHarness(key: string, hostProviderId: s
 }
 
 export interface AcpEndpointConnectOptions {
-  /**
-   * The task's files and commands are on another computer. The host starts the entry in the
-   * mode where the agent's own file and command tools are off, and refuses an engine whose
-   * plugin does not offer that mode.
-   */
   remoteWorkspace?: boolean;
-  /**
-   * The task belongs to another Cindy account (provider sharing). The host starts the entry in
-   * guest-workspace mode and refuses an engine whose plugin has not declared guest isolation.
-   */
   guestWorkspace?: boolean;
   hostToolsOnly?: boolean;
-  /**
-   * The task runs on one of the accounts Cindy added for this engine (not the agent's original
-   * login): the host starts the entry with that account's directory.
-   */
   accountDir?: string;
-  /**
-   * The task pairs this plugin harness with one of Cindy's own model providers / account pools
-   * through a single-session loopback proxy (`acp-plugin:<key>@<hostProviderId>`).
-   */
   hostModelRoute?: { providerId: string; model?: string };
-  /**
-   * Local Cindy session id for this task (omitted for device-hosted tasks whose session lives on
-   * another computer). Used by the host's process monitor to associate the ACP tree with its title.
-   */
   sessionId?: string;
 }
 
-/** Host side: starts the endpoint process for one task and adapts it to a line transport. */
 export interface AcpEndpointLauncher {
-  /** Known failures carry startup exit proof or the failed process's cleanup receipt. */
   connect(harnessKey: string, options?: AcpEndpointConnectOptions): Promise<AcpLineTransport>;
   imagePromptByteLimit?(harnessKey: string): number | undefined;
 }
 
-/** Host-prepared remote workspace bridge for local ACP plugin engines (e.g. MCPRouter via cindy_exec). */
 export interface AcpRemoteWorkspaceHandle {
-  /** Existing local directory used as the ACP process cwd (e.g. an empty temp dir on Windows). */
   localCwd: string;
-  /** Remote workspace path inside the target container/host. */
   remoteWorkingDir: string;
   platform: string;
   shell: string;
   isGitRepo: boolean;
-  /** Loopback `cindy_exec` MCP server exposing Bash/Read/Write/Edit/NotebookEdit for the remote workspace. */
   mcpServer: AcpMcpServer;
   dispose(): Promise<void>;
 }
@@ -179,7 +147,6 @@ export interface AcpRemoteWorkspaceHandle {
 export interface AcpAgentDeps extends AgentDeps {
   endpoints: AcpEndpointLauncher;
   verificationForTask?(key: string, sessionId: string): AcpVerificationRecovery | undefined;
-  /** Prepares a loopback `cindy_exec` workspace bridge when a local plugin engine targets a remote workspace (e.g. MCPRouter). */
   prepareRemoteWorkspace?(opts: {
     remoteHostId: string;
     workingDir: string;
@@ -187,20 +154,12 @@ export interface AcpAgentDeps extends AgentDeps {
     sessionId?: string;
   }): Promise<AcpRemoteWorkspaceHandle | null>;
   clientInfo: AcpClientInfo;
-  /** Remembers what the agent offered so pickers can show it before the next start. */
   onSessionCapabilities?: (harnessKey: string, capabilities: Capabilities) => void;
-  /** Captures the local settings owner before the endpoint starts. */
+  observeResumeSupport?: (harnessKey: string, supported: boolean) => void;
   observeModelDetails?: (providerId: string) => (details: AcpReportedModelDetails | undefined) => void;
-  /** Scoped to the same local provider as the model details; never observes hosted tasks. */
   observeContextWindow?: (providerId: string) => (modelId: string, size: number) => void;
   observeTurnStart?: (harnessKey: string, sessionId?: string) => OpenAcpSessionOptions['onPromptSent'];
-  /** Optional host persistence for ACP context watermarks across idle release / restarts. */
   contextWatermarkStore?: AcpContextWatermarkStore;
-  /**
-   * The Skills a task in this directory can use (the same discovery and enablement as the built-in Pi
-   * engine): the briefing ahead of the first message, `/<skill>` expansion and the `/` menu. A failure
-   * only leaves the list out of the briefing and leaves messages unexpanded.
-   */
   listSessionSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
 }
 
@@ -220,7 +179,6 @@ const NO_INIT = buildAcpCapabilities(
   [],
 );
 
-/** Records whether the host confirmed the endpoint exited, for Maker's startup-cleanup contract. */
 function trackClose(transport: AcpLineTransport): {
   transport: AcpLineTransport;
   stopped: () => boolean;
@@ -233,7 +191,6 @@ function trackClose(transport: AcpLineTransport): {
     stopped = true;
     resolveStopped();
   };
-  // Stays subscribed after the connection detaches, so a late exit still resolves it.
   const detach = transport.onClose((info) => {
     if (info.reason !== 'protocol-error') markStopped();
   });
@@ -258,7 +215,6 @@ function trackClose(transport: AcpLineTransport): {
   };
 }
 
-/** A task hosted for another computer: every MCP server is that computer's, reached through the task tunnel. */
 export function acpMcpServersForHostedTask(hosted: NonNullable<StartSessionOptions['deviceHosted']>): AcpMcpServer[] {
   return deviceHostedPluginEngineMcpServers(hosted).map((name) => ({
     type: 'http',
@@ -268,7 +224,6 @@ export function acpMcpServersForHostedTask(hosted: NonNullable<StartSessionOptio
   }));
 }
 
-/** Shares the task-scoped Cindy bridge through ACP. External MCP credentials stay in the host. */
 export function acpMcpServersFromBridge(extra: PiExtraSpawnConfig | null): AcpMcpServer[] {
   const bridge = extra?.mcpBridge;
   if (!bridge) return [];
@@ -292,36 +247,24 @@ function remoteWorkspacePluginEngineNote(ws: AcpRemoteWorkspaceHandle): string {
 
 export class AcpAgent extends BaseAgent {
   readonly kind = 'acp' as const;
-  /** Per-session capabilities come from the handshake (`AgentSessionHandle.negotiatedCapabilities`). */
   readonly capabilities: Capabilities = NO_INIT;
   private readonly acpDeps: AcpAgentDeps;
+  private readonly contextSnapshots = new Map<string, RetainedContextSnapshot>();
+  private readonly pendingLegacyBriefings = new Map<string, symbol>();
 
   constructor(deps: AcpAgentDeps) {
-    // Plugin engines have no Cindy-managed binary: each task starts the plugin's own
-    // declared entry. BaseAgent requires a value, so name the source instead.
     super({ ...deps, binaryPath: deps.binaryPath || ACP_PLUGIN_BINARY_PLACEHOLDER });
     this.acpDeps = deps;
   }
 
-  /**
-   * The `/` menu of a plugin-engine task: the list its `/<skill>` messages are expanded from, so the menu
-   * offers exactly the Skills that reach the engine as instructions, whether or not the built-in Pi engine
-   * is available on this computer. SSH workspaces are not offered to plugin engines.
-   */
+  override async dispose(): Promise<void> {
+    this.contextSnapshots.clear();
+    this.pendingLegacyBriefings.clear();
+  }
+
   override async listAgentSkills(opts: ListAgentSkillsOptions): Promise<ListAgentSkillsResult> {
     if (opts.remoteHostId || !this.acpDeps.listSessionSkills) return { skills: [] };
-    const skills = await this.acpDeps.listSessionSkills({ workingDir: opts.workingDir });
-    return {
-      skills: skills.flatMap((skill) => skill.path ? [{
-        kind: 'agent-skill' as const,
-        name: skill.name,
-        ...(skill.description ? { description: skill.description } : {}),
-        source: 'skill' as const,
-        path: skill.path,
-        scope: skill.scope ?? 'user',
-        enabled: true,
-      }] : []),
-    };
+    return formatPluginEngineAgentSkills(await this.acpDeps.listSessionSkills({ workingDir: opts.workingDir }));
   }
 
   async startSession(opts: StartSessionOptions): Promise<AgentSessionHandle> {
@@ -332,8 +275,6 @@ export class AcpAgent extends BaseAgent {
     const reviewMode = opts.reviewMode === true;
     const client = opts[LOCAL_AGENT_CLIENT];
     let remoteWorkspace: AcpRemoteWorkspaceHandle | null = null;
-    // SSH workspaces remain unsupported; MCPRouter and PSB remote workspaces run the local plugin
-    // engine with `remoteWorkspace: true` and a loopback `cindy_exec` MCP bridge provided by the host.
     if (opts.remoteHostId) {
       if (hosted || reviewMode || client) {
         throw new AgentStartupStoppedError(new NotSupportedError('remoteSession', {
@@ -405,9 +346,6 @@ export class AcpAgent extends BaseAgent {
     }
 
     const managed = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
-    // The base provider can rotate through managed logins. Their details belong only to a
-    // separate account provider, never to the original login or a guest's settings. Host-routed
-    // harnesses borrow Cindy's own model providers, so never cache their models as standalone.
     const observedProvider = !hosted && !hostProviderId && opts.providerId
       && (!managed || managed.defaultProfile || opts.providerId !== acpProviderIdForHarness(harnessKey))
       ? opts.providerId
@@ -416,13 +354,9 @@ export class AcpAgent extends BaseAgent {
     const observeContextWindow = observedProvider ? this.acpDeps.observeContextWindow?.(observedProvider) : undefined;
     const logger = this.deps.logger.child(`acp:${harnessKey}`);
     const botMcpPolicy = isolatedBotProfile(opts.botRuntimeProfile)?.mcpPolicy;
-    // Mutable object shared by reference with the host MCP bridge so live
-    // `setVendorOptions` calls (e.g. upgrading a live task to Orca Lead) take effect immediately.
     const liveVendorOptions: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
     const initialOrcaRole = liveVendorOptions.orcaRole;
     const requiredRoleServers = requiredOrcaMcpServers(reviewMode || application ? undefined : liveVendorOptions.orcaRole);
-    // A controller omits its memory switch when opening a project on this computer.
-    // Hosted tasks and companion profiles receive their own owner's decision.
     const useProjectMemoryDefault = !hosted && !opts.botRuntimeProfile && !opts.makerMemorySwitchOwned && !opts.makerMemoryScopeKey;
     const memoryEnabled = !reviewMode && (opts.makerMemoryEnabled ?? this.deps.runtimeConfig.makerMemoryEnabled
       ?? (useProjectMemoryDefault && this.deps.makerMemory?.isEnabled())) === true;
@@ -430,13 +364,9 @@ export class AcpAgent extends BaseAgent {
       ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
       : (opts.makerMemoryScopeKey ?? opts.workingDir);
     let extra: PiExtraSpawnConfig | null = null;
-    // Hosted for another computer: Cindy tools are that computer's and arrive through the tunnel,
-    // so this computer's own tool bridge (and its installed plugins, memory, sessions) stays out.
-    // Read-only /review strips all MCP servers, matching claude-code and pi.
     if (!hosted && !reviewMode && this.deps.preparePiExtraSpawnConfig) {
       try {
         extra = await this.deps.preparePiExtraSpawnConfig(this.deps.mcpProviders ?? [], {
-          // Same Cindy tool scope as the built-in Pi engine (product decision 2026-11-18).
           agentKind: 'pi',
           ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
           ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
@@ -445,8 +375,6 @@ export class AcpAgent extends BaseAgent {
           memoryEnabled,
           ...(botMcpPolicy ? { botMcpPolicy } : {}),
           vendorOptions: liveVendorOptions,
-          // The external agent's own sub-agents may call tools; Cindy cannot attest who called. A host
-          // that trusts the engine as a whole treats every call as the task's own.
           mcpCallerKind: opts.pluginEngineTrustedCaller === true ? 'root' : 'unknown',
           mcpCallerAttested: opts.pluginEngineTrustedCaller === true,
           recordMcpToolResults: true,
@@ -491,30 +419,27 @@ export class AcpAgent extends BaseAgent {
       throw new AgentStartupStoppedError(new AcpRequiredMcpUnavailableError(missingRoleServers));
     }
 
-    // Only a host-provided companion profile supplies the identity for this chat.
+    const isIsolatedCompanion = Boolean(isolatedBotProfile(opts.botRuntimeProfile));
     const companionBriefing = !reviewMode && opts.botRuntimeProfile ? [
       opts.botProfilePrompt ?? '',
       opts.botProfileContextPrompt ?? '',
-      memoryEnabled && opts.makerMemoryIndexSnapshot?.trim()
+      memoryEnabled && isIsolatedCompanion && opts.makerMemoryIndexSnapshot?.trim()
         ? opts.makerMemoryIndexSnapshot
         : '',
       opts.botUserProfilePrompt ?? '',
     ].filter((part) => part.trim()).join('\n\n') : '';
-    // Ordinary local and remote-hosted ACP tasks load Cindy Maker Memory the same way built-in
-    // engines do (loadMemoryContext). Companion profiles already assemble their memory snapshot in
-    // companionBriefing; resumed sessions defer reading unless compaction recovery runs.
-    const memoryBriefingAvailable = memoryEnabled && !opts.botRuntimeProfile
+    const memoryBriefingAvailable = memoryEnabled && !isIsolatedCompanion
       && (opts.makerMemoryIndexSnapshot !== undefined
         || opts.makerMemoryProjectDir !== undefined
         || (Boolean(this.deps.makerMemory) && !hosted));
-    const loadMemoryForBriefing = async (preferLiveLocalIndex: boolean): Promise<{ rules: string; index: string; projectDirectory?: string } | null> => {
+    const loadMemoryForBriefing = async (): Promise<{ rules: string; index: string; projectDirectory?: string } | null> => {
       if (!memoryBriefingAvailable) return null;
       try {
         return await loadMemoryContext({
           manager: this.deps.makerMemory,
           scopeKey: memoryScopeKey,
           hosted: !!hosted,
-          snapshot: preferLiveLocalIndex && !hosted && this.deps.makerMemory ? undefined : opts.makerMemoryIndexSnapshot,
+          snapshot: opts.makerMemoryIndexSnapshot,
           projectDirectory: opts.makerMemoryProjectDir,
         });
       } catch (error) {
@@ -524,14 +449,16 @@ export class AcpAgent extends BaseAgent {
         return null;
       }
     };
+    const capabilitiesAllowed = !reviewMode && !application && !isolatedBotProfile(opts.botRuntimeProfile);
+    const skillsAllowed = capabilitiesAllowed && (!hosted || hosted.acpSkillsAllowed === true);
+    const readSkills = () => this.readSessionSkills(remoteWorkspace ? undefined : opts.workingDir, hosted, logger);
     const loadCapabilitiesForBriefing = async (): Promise<{ pluginRoster: string; skills: readonly PluginEngineBriefingSkill[] } | null> => {
-      if (reviewMode || application || isolatedBotProfile(opts.botRuntimeProfile)) return null;
-      if (hosted) {
-        return { pluginRoster: deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, () => ''), skills: [] };
-      }
+      if (!capabilitiesAllowed) return null;
       return {
-        pluginRoster: this.readPluginRoster(remoteWorkspace ? remoteWorkspace.localCwd : opts.workingDir, logger),
-        skills: await this.readSessionSkills(remoteWorkspace ? undefined : opts.workingDir, logger),
+        pluginRoster: hosted
+          ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, () => '')
+          : this.readPluginRoster(remoteWorkspace?.localCwd ?? opts.workingDir, logger),
+        skills: skillsAllowed ? await readSkills() : [],
       };
     };
     const renderMemoryText = (
@@ -547,49 +474,34 @@ export class AcpAgent extends BaseAgent {
       ].filter(Boolean).join('\n\n');
       return raw ? defusePluginEngineSlashMentions(raw, names) : '';
     };
-    const memoryContext = !opts.resumeSessionId ? await loadMemoryForBriefing(false) : null;
-    // The built-in engines learn the installed plugins and Skills from their system prompt and native
-    // Skill loading; a plugin engine is told in the briefing instead (user decision 2026-11-24). An
-    // isolated companion keeps its own frozen capability set and gets neither, as on the built-in
-    // engines (a project-context companion loads like any task). A task hosted for another computer
-    // gets that computer's roster snapshot, exactly as the built-in engines inject it
-    // (`deviceHostedGhostRoster`, only when the tunnel offers the gateway; this computer's plugins never
-    // enter it), and no Skill list: there is no cross-computer source for one. A resumed session already
-    // has the briefing, and resuming never falls back to a new session, so nothing is read for it
-    // unless context compaction triggers a lazy durable-briefing refresh.
-    // Read-only /review strips roster, skills, memory, companion profile and host briefings.
+    const memoryContext = !opts.resumeSessionId ? await loadMemoryForBriefing() : null;
     const capabilities = !opts.resumeSessionId ? await loadCapabilitiesForBriefing() : null;
     const skillCommandNames = capabilities ? collectPluginEngineSkillNames(capabilities.skills) : [];
-    // The workspace note comes first: without it the agent has no way to know where the project is.
+    const workspaceBriefing = hosted && !application
+      ? deviceHostedPluginEngineNote(hosted, opts.workingDir)
+      : remoteWorkspace ? remoteWorkspacePluginEngineNote(remoteWorkspace) : '';
+    const roleBriefing = application ? '' : opts.pluginEngineBriefing ?? '';
     const briefing = (acceptedMcpServers: readonly string[]): string => reviewMode ? '' : [
-      hosted && !application
-        ? deviceHostedPluginEngineNote(hosted, opts.workingDir)
-        : remoteWorkspace
-          ? remoteWorkspacePluginEngineNote(remoteWorkspace)
-          : '',
+      workspaceBriefing,
       companionBriefing,
       renderMemoryText(memoryContext, acceptedMcpServers, skillCommandNames),
       capabilities ? renderPluginEngineCapabilityBriefing(capabilities, acceptedMcpServers) : '',
-      application ? '' : opts.pluginEngineBriefing ?? '',
+      roleBriefing,
     ].filter((part) => part.trim()).join('\n\n');
-    const refreshDurableBriefing = reviewMode ? undefined : async (acceptedMcpServers: readonly string[]) => {
+    const refreshDurableBriefing: OpenAcpSessionOptions['refreshDurableBriefing'] = reviewMode ? undefined : async (acceptedMcpServers, reason) => {
       const [freshMemory, freshCapabilities] = await Promise.all([
-        loadMemoryForBriefing(true),
+        loadMemoryForBriefing(),
         loadCapabilitiesForBriefing(),
       ]);
       const freshSkillNames = freshCapabilities ? collectPluginEngineSkillNames(freshCapabilities.skills) : [];
       const body = [
-        hosted && !application
-          ? deviceHostedPluginEngineNote(hosted, opts.workingDir)
-          : remoteWorkspace
-            ? remoteWorkspacePluginEngineNote(remoteWorkspace)
-            : '',
+        workspaceBriefing,
         companionBriefing,
         renderMemoryText(freshMemory, acceptedMcpServers, freshSkillNames),
         freshCapabilities ? renderPluginEngineCapabilityBriefing(freshCapabilities, acceptedMcpServers) : '',
       ].filter((part) => part.trim()).join('\n\n');
       return {
-        text: formatPluginEngineCompactionBriefing(body),
+        text: reason === 'compaction' ? formatPluginEngineCompactionBriefing(body) : body,
         skillCommandNames: freshSkillNames,
       };
     };
@@ -597,21 +509,15 @@ export class AcpAgent extends BaseAgent {
     const initialContextWatermark = watermarkStore && opts.resumeSessionId
       ? watermarkStore.read(opts.resumeSessionId)
       : undefined;
-    // `/<skill>` from the composer: the Skill is read from the same list as the briefing, on every
-    // message that asks for one (resumed conversations included). Same exclusions as the Skill list:
-    // an isolated companion keeps its frozen capability set, and a task of another computer has no
-    // Skill source here.
-    const expandSlashInvocation = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) || hosted ? undefined
+    const expandSlashInvocation = !skillsAllowed ? undefined
       : (text: string) => expandPluginEngineSkillInvocation(
           text,
-          () => this.readSessionSkills(remoteWorkspace ? undefined : opts.workingDir, logger),
+          readSkills,
           (message) => logger.warn('acp: Skill invocation left unexpanded', { message }),
         );
     const extraDirs = reviewMode || hosted || remoteWorkspace ? [] : (opts.extraDirs ?? []);
     const writableDirs = reviewMode || hosted || remoteWorkspace ? [] : (opts.writableDirs ?? []);
     const libraryRoot = reviewMode || hosted || remoteWorkspace ? undefined : opts[LIBRARY_READ_ROOT];
-    // The host's account pool picked an account Cindy added (its own directory); the agent's
-    // original login runs exactly as before.
     const account = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     const accountDir = account && !account.defaultProfile && account.configDir ? account.configDir : undefined;
     const connectOptions: AcpEndpointConnectOptions = {
@@ -622,14 +528,55 @@ export class AcpAgent extends BaseAgent {
       ...(hostProviderId ? { hostModelRoute: { providerId: hostProviderId, ...(opts.model ? { model: opts.model } : {}) } } : {}),
       ...(!hosted && opts.sessionId ? { sessionId: opts.sessionId } : {}),
     };
-    // A task hosted for another computer (the same account's or a provider-share guest's) gets the
-    // personal instructions that computer sent with the task (`userPrompt` of the remote-agent start
-    // options), never this computer's own: hosted starts bypass this host's personalization.
-    // A read-only /review runs without the user's own instructions, like it runs without memory:
-    // the frozen start preferences can still carry them after review isolation cleared userPrompt.
     const personalSystemPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
       ? undefined
       : opts.userPrompt?.trim();
+    const contextSnapshot = !reviewMode && !application && !opts.botRuntimeProfile && opts.sessionId
+      ? (() => {
+        const sessionScope = [opts.sessionId, harnessKey, accountDir, Boolean(hosted), hosted?.guest];
+        const sessionKey = (nativeId: string) => JSON.stringify([...sessionScope, nativeId]);
+        const snapshotKey = (nativeId: string) => JSON.stringify([
+          ...sessionScope, nativeId, opts.workingDir, hosted?.workingDir,
+          memoryScopeKey, memoryEnabled, opts.makerMemoryProjectDir,
+        ]);
+        const resumeKey = opts.resumeSessionId ? snapshotKey(opts.resumeSessionId) : undefined;
+        const retained = resumeKey ? this.contextSnapshots.get(resumeKey) : undefined;
+        const legacyKey = opts.resumeSessionId ? sessionKey(opts.resumeSessionId) : undefined;
+        let pendingDelivery: symbol | undefined;
+        let mcpScope = '';
+        return {
+          read: async (acceptedMcpServers) => {
+            mcpScope = JSON.stringify([...new Set(acceptedMcpServers)].sort());
+            if (retained?.mcpScope === mcpScope) return retained.snapshot;
+            const [memory, currentCapabilities] = opts.resumeSessionId
+              ? await Promise.all([loadMemoryForBriefing(), loadCapabilitiesForBriefing()])
+              : [memoryContext, capabilities];
+            const names = currentCapabilities ? collectPluginEngineSkillNames(currentCapabilities.skills) : [];
+            const text = [
+              renderMemoryText(memory, acceptedMcpServers, names),
+              currentCapabilities ? renderPluginEngineCapabilityBriefing(currentCapabilities, acceptedMcpServers) : '',
+              personalSystemPrompt ?? '',
+            ].filter((part) => part.trim()).join('\n\n');
+            return { snapshotId: randomUUID(), text, skillCommandNames: names };
+          },
+          onApplied: (nativeId, snapshot) => {
+            retainContextEntry(this.contextSnapshots, snapshotKey(nativeId), { snapshot, mcpScope });
+            retainContextEntry(this.pendingLegacyBriefings, sessionKey(nativeId), Symbol());
+          },
+          legacyBriefingPending: () => {
+            if (!legacyKey) return false;
+            pendingDelivery = this.pendingLegacyBriefings.get(legacyKey);
+            if (!pendingDelivery) return false;
+            return true;
+          },
+          onLegacyBriefingSent: () => {
+            if (legacyKey && pendingDelivery && this.pendingLegacyBriefings.get(legacyKey) === pendingDelivery) {
+              this.pendingLegacyBriefings.delete(legacyKey);
+            }
+          },
+        } satisfies NonNullable<OpenAcpSessionOptions['contextSnapshot']>;
+      })()
+      : undefined;
     const open = async (): Promise<AcpSession> => {
       const tracked = trackClose(Object.keys(connectOptions).length
         ? await this.acpDeps.endpoints.connect(harnessKey, connectOptions)
@@ -643,7 +590,6 @@ export class AcpAgent extends BaseAgent {
           ...(!hosted && opts.sessionId ? { recoverVerification: this.acpDeps.verificationForTask?.(harnessKey, opts.sessionId) } : {}),
           mcpServers,
           ...(application ? { hostToolsOnly: application } : {}),
-          // A role is not hydrated until the negotiated ACP transport can carry its tools.
           requiredMcpServers: [
             ...(application
               ? [application.mcpName]
@@ -667,7 +613,6 @@ export class AcpAgent extends BaseAgent {
           ...(writableDirs.length > 0 ? { writableDirs } : {}),
           ...(libraryRoot !== undefined ? { libraryRoot } : {}),
           ...(reviewMode ? { reviewMode: true, reviewReadGrants } : {}),
-          // Device-hosted and remote-workspace tasks mutate files through cindy_exec, not local git capture.
           ...(!reviewMode && !hosted && !remoteWorkspace && opts.sessionId && this.deps.turnChangeCapture
             ? { captureSessionId: opts.sessionId, turnChangeCapture: this.deps.turnChangeCapture }
             : {}),
@@ -689,6 +634,11 @@ export class AcpAgent extends BaseAgent {
             : {}),
           ...(personalSystemPrompt ? { personalSystemPrompt } : {}),
           briefing,
+          ...(contextSnapshot ? {
+            contextSnapshot,
+            dynamicBriefing: [workspaceBriefing, roleBriefing].filter((part) => part.trim()).join('\n\n'),
+            compactionDynamicBriefing: workspaceBriefing,
+          } : {}),
           ...(refreshDurableBriefing ? { refreshDurableBriefing } : {}),
           ...(initialContextWatermark ? { initialContextWatermark } : {}),
           ...(watermarkStore
@@ -714,14 +664,11 @@ export class AcpAgent extends BaseAgent {
           onEnded: disposeBridge,
         });
       } catch (error) {
-        // The agent turned the session down because of its account, connectivity, or missing model
-        // catalog: end this endpoint now so the host gets exit proof for failover or retry.
         if (!tracked.stopped() && (error instanceof AcpAuthRequiredError || error instanceof AcpAccountError
           || error instanceof AcpNetworkError || error instanceof AcpModelCatalogUnavailableError)) {
           await tracked.transport.close().catch(() => {});
         }
         if (tracked.stopped()) throw new AgentStartupStoppedError(error);
-        // The next send must obtain exit proof before it can start another endpoint.
         throw new AgentStartupCleanupPendingError(error instanceof Error ? error.message : String(error), {
           cause: error,
           whenStopped: tracked.whenStopped,
@@ -733,11 +680,20 @@ export class AcpAgent extends BaseAgent {
     try {
       const session = await open();
       if (observeDetails) session.observeReportedModelDetails(observeDetails);
-      this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
-      session.onCapabilitiesChange((capabilities) => this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities));
+      this.acpDeps.observeResumeSupport?.(harnessKey, session.canResumeAfterClose());
+      if (!hostProviderId) {
+        this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
+        session.onCapabilitiesChange((capabilities) => this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities));
+      }
       return session;
     } catch (error) {
       disposeBridge();
+      const cause = error instanceof AgentStartupCleanupPendingError || error instanceof AgentStartupStoppedError
+        ? error.cause
+        : error;
+      if (cause instanceof AcpResumeUnavailableError && cause.why === 'unsupported') {
+        this.acpDeps.observeResumeSupport?.(harnessKey, false);
+      }
       throw error;
     }
   }
@@ -751,9 +707,17 @@ export class AcpAgent extends BaseAgent {
     }
   }
 
-  private async readSessionSkills(workingDir: string | undefined, logger: AgentDeps['logger']): Promise<readonly PluginEngineBriefingSkill[]> {
+  private async readSessionSkills(
+    workingDir: string | undefined,
+    hosted: StartSessionOptions['deviceHosted'],
+    logger: AgentDeps['logger'],
+  ): Promise<readonly PluginEngineBriefingSkill[]> {
     try {
-      return await this.acpDeps.listSessionSkills?.({ ...(workingDir ? { workingDir } : {}) }) ?? [];
+      return hosted && workingDir !== undefined
+        ? await listHostedPluginEngineSkills(workingDir, {
+            managedSkillDirs: hosted.controllerManagedSkills?.hostedManagedSkillDirs,
+          })
+        : await this.acpDeps.listSessionSkills?.({ ...(workingDir !== undefined ? { workingDir } : {}) }) ?? [];
     } catch (error) {
       logger.warn('acp: Skill list unavailable; starting without it', { message: error instanceof Error ? error.message : String(error) });
       return [];

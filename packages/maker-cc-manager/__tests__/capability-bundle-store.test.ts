@@ -85,9 +85,6 @@ afterEach(async () => {
 });
 describe('capability bundle RPC', () => {
   it('re-materializes a stale projection-only revision (Phase 4 union completeness)', async () => {
-    // 0.0.4 时代物化的缓存只有 projection、没有 catalog.json。自 0.0.5 起
-    // 完整性判据要求 bundle root 有 catalog.json——旧缓存判 miss 重新物化,
-    // 否则 Codex 的 registerRevisionFromBundle 会 ENOENT。
     const harness = await createHarness();
     const revisionHash = sha256('stale-projection-only-revision');
     const pluginJson = '{"name":"stale"}\n';
@@ -288,8 +285,6 @@ describe('capability bundle RPC', () => {
         code: 'ENOENT',
       });
 
-      // Worker B has its own materialized bytes and ref-count namespace. A's
-      // to-zero deletion cannot break B's projected Skill/read_skill input.
       await expect(fs.stat(ensuredB.pluginPath)).resolves.toBeDefined();
       expect(await fs.readFile(
         path.join(ensuredB.pluginPath, '.claude-plugin', 'plugin.json'),

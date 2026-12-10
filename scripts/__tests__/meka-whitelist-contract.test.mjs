@@ -1,18 +1,3 @@
-/**
- * Meka 白名单清单的结构契约。
- *
- * `docs/dev-rules/meka-whitelist-verification.md` 是上游同步后的验收范围定义：
- * 它之所以能长期当权威清单用，靠的不是「记得更新」，而是这层结构强制——
- *
- *   1. 每个 WL 项必须带齐四个字段（不变量 / 锚点 / 自动化门禁 / 实机验证）。
- *      只写「能力名 + 一句话」的条目会在这里失败，避免清单退化成愿望列表。
- *   2. 清单里出现的每条 pnpm 命令必须真实存在（根 script 或 workspace script），
- *      否则照着清单执行的人会撞上 "Command not found"。
- *   3. WL 编号唯一；允许删除后留空号（删除能力时不得复用编号）。
- *   4. 清单必须被根 AGENTS.md 与 development-workflow.md 索引，
- *      否则它不会在正确的时机被读到。
- */
-
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,14 +13,12 @@ function readText(relativePath) {
   return fs.readFileSync(path.join(ROOT, relativePath), 'utf8');
 }
 
-/** 去掉 fenced code block 与 inline code span，只留叙述文字。 */
 function prose(markdown) {
   return markdown
     .replace(/^[ \t]*```[\s\S]*?^[ \t]*```/gm, '')
     .replace(/(`+)(?:(?!\1)[^\n])*?\1/g, '');
 }
 
-/** 抽取清单项：`### WL-<n> <名称>` 到下一个同级/更高级标题之间。 */
 function collectItems(markdown) {
   const lines = markdown.split(/\r?\n/);
   const items = [];
@@ -53,7 +36,6 @@ function collectItems(markdown) {
   return items.map((item) => ({ ...item, body: item.body.join('\n') }));
 }
 
-/** 清单里出现过的所有 pnpm 调用（围栏块与行内 code 都算）。 */
 function pnpmInvocations(markdown) {
   const invocations = [];
   for (const match of markdown.matchAll(/pnpm\s+([^\n`|]+)/g)) {
@@ -121,7 +103,6 @@ test('清单里的每条 pnpm 命令都必须真实存在', () => {
       const selector = tokens[1];
       const workspace = workspaces.get(selector);
       assert.ok(workspace, `未知 workspace 选择器：pnpm ${invocation}`);
-      // `pnpm --filter <ws> run <script>` 与 `pnpm --filter <ws> <script>` 都要认。
       const command = tokens[2] === 'run' ? tokens[3] : tokens[2];
       if (command === 'exec') {
         const binary = tokens[3];

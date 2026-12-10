@@ -26,11 +26,7 @@ describe('resolveLocalDbFatalView', () => {
     expect(resolveLocalDbFatalView(undefined)).toBe('no-update');
   });
 
-  // W28:更新器 errorCode 与本地库故障码是两个不同来源,分别占第二 / 第三位参数
-  // (`code` / `updateErrorCode`),因此更新器码一律走第三位。
   it('error + update_apply_exhausted → apply-exhausted（手动安装，不再是死按钮）', () => {
-    // 落入 no-update 时主按钮是「检查更新」，而主进程对已放弃版本只会返回同一结论、
-    // 不下载，结果又被 .catch 吞掉 ⇒ 按钮点了永远没反应，且页面没有任何手动安装入口。
     expect(resolveLocalDbFatalView('error', undefined, 'update_apply_exhausted')).toBe('apply-exhausted');
   });
 
