@@ -8,6 +8,10 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe('Meka review request lifecycle', () => {
+  it('allows AI analysis up to 90 seconds', () => {
+    expect(TASK_TIMEOUT_MS.aiAnalyze).toBe(90_000);
+  });
+
   it.each(Object.entries(TASK_TIMEOUT_MS))('aborts %s at its request deadline even when IPC never settles', async (name, timeout) => {
     const slot = name as keyof typeof TASK_TIMEOUT_MS;
     const cancel = vi.fn(async (_requestId: string) => undefined);

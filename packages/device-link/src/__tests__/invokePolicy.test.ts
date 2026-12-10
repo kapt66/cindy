@@ -63,7 +63,7 @@ describe('remote invoke policy boundaries', () => {
   it.each(['desktop', 'mobile'] as const)('budgets long shared review operations on %s without replaying them', (platform) => {
     const channel = 'maker:mcp-apps:v1';
     for (const [action, input, expected] of [
-      ['analyze-scope', { sessionId: 'task', requestId: 'request' }, 60_000],
+      ['analyze-scope', { sessionId: 'task', requestId: 'request' }, 95_000],
       ['list-candidates', { sessionId: 'task' }, 120_000],
       ['submit-batch', { originSessionId: 'task' }, 120_000],
       ['scan-repo', { sessionId: 'task', mode: 'reconcile' }, 95_000],

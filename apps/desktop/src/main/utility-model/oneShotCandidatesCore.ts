@@ -20,9 +20,13 @@ import { type AgentKind, type Maker } from '@cindy/maker-core';
 import { normalizeProviderRequest, type CompatibilityHarness } from '@cindy/model-compat';
 import {
   appendProviderRequestPath,
+  isLoopbackProviderUrl,
   isModelSelectableForNewRoute,
   storedCustomProviderId,
   type CatalogModel,
+  type PiModelApi,
+  type Provider,
+  type RoutingDescriptor,
 } from '@cindy/model-providers';
 
 import { createLogger } from '../logger.js';
@@ -79,6 +83,24 @@ export interface UtilityTextDispatchRoute {
   agentKind: AgentKind;
   model: string;
 }
+
+export interface AuxiliaryToolRoute extends UtilityTextDispatchRoute {
+  catalogModel: CatalogModel;
+  api: PiModelApi | 'openai-codex-responses';
+  baseUrl: string;
+  endpoint?: string;
+  wireModel: string;
+  credential?: string;
+  headers?: Record<string, string>;
+  beforeDispatch(): Promise<void>;
+  observeHttpStatus(status: number): void;
+  recordUsage(tokens: NonNullable<ReturnType<typeof parseAuxiliaryTokens>>): Promise<void>;
+}
+
+type DirectUtilityOptions = UtilityTextRequestOptions & {
+  /** A prepared route is scoped to this callback; credentials must not escape it. */
+  executeToolLoop?: (route: AuxiliaryToolRoute) => Promise<'completed' | 'unsupported' | 'failed'>;
+};
 
 export type UtilityTextCandidate = {
   routeProviderId?: string;
@@ -514,9 +536,9 @@ async function resolveUtilityTextCandidates(
 }
 
 async function requestUtilityText(
-  maker: Maker,
+  maker: Maker | null,
   prompt: string,
-  opts?: UtilityTextRequestOptions & {
+  opts?: DirectUtilityOptions & {
     capability?: UtilityTextCapability;
   },
 ): Promise<UtilityTextResult> {
@@ -943,9 +965,9 @@ function validateUtilityResponse(text: string, opts?: UtilityTextRequestOptions)
 }
 
 async function requestDefaultUtilityText(
-  maker: Maker,
+  maker: Maker | null,
   prompt: string,
-  opts?: UtilityTextRequestOptions & { capability?: UtilityTextCapability },
+  opts?: DirectUtilityOptions & { capability?: UtilityTextCapability },
   onClaim?: (release: () => void) => void,
   onCancelled?: () => void,
 ): Promise<UtilityTextResult> {
@@ -967,7 +989,7 @@ async function requestDefaultUtilityText(
     return chainSnapshot === null
       || stableSnapshot(getEffectiveAuxiliaryModelChain()) === chainSnapshot;
   };
-  const requestOpts: UtilityTextRequestOptions & { capability?: UtilityTextCapability } = {
+  const requestOpts: DirectUtilityOptions & { capability?: UtilityTextCapability } = {
     ...opts,
     beforeDispatch: async (route) => {
       if (callerCancelled || opts?.signal?.aborted || !requestSnapshotStillCurrent()) return false;
@@ -990,7 +1012,7 @@ async function requestDefaultUtilityText(
     transports: ['codex-responses', 'litellm-chat-completions'],
   };
 
-  if (opts?.pinnedProfileId) {
+  if (opts?.pinnedProfileId && maker) {
     const { candidates, attempts } = await resolveUtilityTextCandidates(
       maker,
       capability,
@@ -1008,6 +1030,7 @@ async function requestDefaultUtilityText(
   // Cancelled or superseded requests say nothing about whether the chain works.
   const settle = (result: UtilityTextResult): UtilityTextResult => {
     if (callerCancelled || opts?.signal?.aborted || !requestSnapshotStillCurrent()) return result;
+    if (opts?.executeToolLoop && !result.ok && !result.attempts.some(attempt => attempt.status === 'failed')) return result;
     reportAuxiliaryChainOutcome?.(
       result.ok
         ? 'success'
@@ -1034,12 +1057,25 @@ async function requestDefaultUtilityText(
       continue;
     }
     let result: UtilityTextResult;
-    if (parsed.kind === 'profile') {
+    if (requestOpts.executeToolLoop) {
+      result = await requestToolProvider(auxiliaryRefDispatchRoute(parsed), providerId,
+        parsed.kind === 'profile' ? getUtilityModelProfile(parsed.id) : undefined, requestOpts);
+    } else if (parsed.kind === 'profile' && maker) {
       const resolved = await resolveUtilityTextCandidates(maker, capability, parsed.id);
       const success = await runDefaultProfileCandidates(prompt, resolved.candidates, resolved.attempts, requestOpts);
       result = success ?? failedChainResult(resolved.attempts);
-    } else {
+    } else if (parsed.kind === 'catalog') {
       result = await requestExplicitProviderText(prompt, { ...requestOpts, ...parsed.route });
+    } else {
+      const profile = getUtilityModelProfile(parsed.id);
+      if (profile.transport === 'litellm-chat-completions') {
+        const resolved = resolveLiteLlmCandidate(profile);
+        const skipped = 'attempt' in resolved ? [resolved.attempt] : [];
+        const success = 'candidate' in resolved ? await runDefaultProfileCandidates(prompt, [resolved.candidate], skipped, requestOpts) : null;
+        result = success ?? failedChainResult(skipped);
+      } else {
+        result = await requestExplicitProviderText(prompt, { ...requestOpts, ...auxiliaryRefDispatchRoute(parsed) });
+      }
     }
     for (const attempt of result.attempts ?? []) {
       attempt.auxiliaryRef = ref;
@@ -1064,6 +1100,205 @@ function stableSnapshot(value: unknown): string {
     return entry;
   };
   return JSON.stringify(normalize(value));
+}
+
+function providerRouteSnapshot(provider: Provider, agent: AgentKind, routing: RoutingDescriptor | null | undefined, model: CatalogModel | undefined) {
+  return stableSnapshot({ routing, configuredRouting: provider.routing[agent], modelRoute: model?.route,
+    modelApi: model?.api ?? model?.piApi, auth: provider.auth, source: provider.source });
+}
+
+type DirectAuthStrategy = 'api-key-header' | 'oauth-token' | 'none';
+
+async function readDirectCredential(provider: Provider, agentKind: AgentKind, authStrategy: DirectAuthStrategy) {
+  const isOAuth = authStrategy === 'oauth-token';
+  const noAuth = authStrategy === 'none';
+  const storageId = storedCustomProviderId(provider.id);
+  const generation = getGenericOAuthLoginGeneration(storageId);
+  const value = isOAuth ? await readGenericOAuthAccessToken(storageId, provider.auth.oauth)
+    : noAuth ? null : readCustomProviderKey(provider.id, agentKind);
+  return { value, current: () => noAuth || (isOAuth
+    ? getGenericOAuthLoginGeneration(storageId) === generation && readCachedGenericOAuthAccessToken(storageId, provider.auth.oauth) === value
+    : readCustomProviderKey(provider.id, agentKind) === value) };
+}
+
+function gatewayCredential(readEndpoint: () => string) {
+  const apiKey = readClaudeApiKey();
+  const baseUrl = readEndpoint().trim();
+  return { apiKey, baseUrl, current: () => readClaudeApiKey() === apiKey && readEndpoint().trim() === baseUrl };
+}
+
+async function readGrokCredential(providerId: string, guarded: boolean) {
+  const generation = guarded ? getGrokOAuthCredentialGeneration(providerId) : undefined;
+  const getToken = () => providerId === 'xai' ? getGrokAccessToken() : getGrokAccessToken(providerId);
+  const value = await getToken();
+  return { value, current: async () => {
+    if (getGrokOAuthCredentialGeneration(providerId) !== generation) return false;
+    try {
+      await getToken();
+      return getGrokOAuthCredentialGeneration(providerId) === generation;
+    } catch { return false; }
+  } };
+}
+
+async function readOpenAiCredential(provider: Provider, model: string | undefined, guarded: boolean, signal: AbortSignal,
+  releaseOnAbort = false) {
+  const lease = await ports.acquireSubscriptionAccount?.(provider.id, model, [], false, { resuming: false }) ?? null;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (releaseOnAbort) signal.removeEventListener('abort', release);
+    lease?.release();
+  };
+  if (releaseOnAbort) signal.addEventListener('abort', release, { once: true });
+  try {
+    if (signal.aborted) return { release };
+    lease?.assertDispatchable();
+    lease?.running(true);
+    if (guarded || lease) {
+      const auth = await getChatgptBridgeAuthForDispatch(lease && provider.subscriptionPool === 'openai' ? 'openai' : provider.id, lease?.account);
+      return { auth, release, lease, current: () => {
+        try { lease?.assertDispatchable(); return auth.canDispatch(); }
+        catch { return false; }
+      } };
+    }
+    const auth = await (provider.id === 'openai' ? getChatgptBridgeAuth() : getChatgptBridgeAuth(provider.id));
+    return { auth, release, lease };
+  } catch (error) { release(); throw error; }
+}
+
+type ToolTarget = Pick<AuxiliaryToolRoute, 'api' | 'baseUrl' | 'endpoint' | 'wireModel' | 'credential' | 'headers'> & {
+  credentialCurrent(): boolean | Promise<boolean>;
+  onStatus?(status: number): void;
+  release?(): void;
+};
+
+const toolApiByWire = { 'chat-completions': 'openai-completions', responses: 'openai-responses',
+  'anthropic-messages': 'anthropic-messages' } as const;
+const toolSdkApis = new Set<PiModelApi>(['google-generative-ai', 'google-vertex', 'bedrock-converse-stream',
+  'azure-openai-responses', 'mistral-conversations']);
+
+async function prepareToolTarget(provider: Provider, route: UtilityTextDispatchRoute, model: CatalogModel,
+  routing: RoutingDescriptor, profile: UtilityModelProfile | undefined, signal: AbortSignal): Promise<ToolTarget | null> {
+  const wireModel = model.selectedInterface?.wireModelId ?? route.model;
+  if (provider.id === 'xd') {
+    const { apiKey, baseUrl, current } = gatewayCredential(profile ? claudeUpstreamEndpoint : effectiveXdGatewayBaseUrl);
+    if (!apiKey || !baseUrl) return null;
+    const native = profile ? undefined : model.nativeApi;
+    const wire = native === 'anthropic-messages' ? 'anthropic-messages' : native === 'openai-responses' ? 'responses' : 'chat-completions';
+    return { api: toolApiByWire[wire], baseUrl,
+      endpoint: joinProxyPath(baseUrl, wire === 'anthropic-messages' ? '/v1/messages' : wire === 'responses' ? '/v1/responses' : '/v1/chat/completions'),
+      wireModel: wire === 'anthropic-messages' ? toAnthropicApiModelId(wireModel) : wireModel,
+      credential: apiKey, headers: { Authorization: 'Bearer ' + apiKey }, credentialCurrent: current,
+      onStatus: status => { if (status === 401) reportCindyGatewayKeyRejected(apiKey); } };
+  }
+  if (isOpenAiSubscriptionProvider(provider)) {
+    const bareModel = wireModel.replace(/^chatgpt\//u, '').replace(/\[1m\]$/u, '');
+    const { auth, current, lease, release } = await readOpenAiCredential(provider, bareModel, true, signal, true);
+    if (!auth?.accountId || !auth.accessToken || !current || signal.aborted) { release(); return null; }
+    return { api: 'openai-codex-responses', baseUrl: routing.upstream, endpoint: joinProxyPath(routing.upstream, '/responses'),
+      wireModel: bareModel, credential: auth.accessToken, credentialCurrent: current, release,
+      onStatus: errorStatus => { if (errorStatus >= 400) lease?.observeFailure({ errorStatus }, route.model, 'run'); } };
+  }
+  if (providerCatalogId(provider) === 'xai' && !usesDirectTextRoute(provider)) {
+    const credential = await readGrokCredential(provider.id, true);
+    return { api: 'openai-responses', baseUrl: routing.upstream, endpoint: joinProxyPath(routing.upstream, '/responses'),
+      wireModel: wireModel.replace(/^xai\//u, ''), credential: credential.value, credentialCurrent: credential.current };
+  }
+  // The built-in Claude subscription belongs to its CLI. A configured Claude
+  // OAuth connection uses the same guarded generic OAuth reader as other direct routes.
+  if (!usesDirectTextRoute(provider)) return null;
+  const raw = provider.routing[route.agentKind];
+  if (!raw || (raw.authStrategy !== 'api-key-header' && raw.authStrategy !== 'oauth-token' && raw.authStrategy !== 'none')) return null;
+  const auth = await readDirectCredential(provider, route.agentKind, raw.authStrategy);
+  const api = model.api ?? model.piApi;
+  const headers = withOpenCodeGoSessionHeader(routing.headerOverride, {
+    providerId: provider.id, catalogPresetId: model.catalogPresetId, upstream: routing.upstream,
+  });
+  if (isManagedSidecarProviderId(provider.id)) {
+    signal.throwIfAborted();
+    await ensureManagedOllamaReadyForSession({ providerId: provider.id, signal });
+  }
+  if (api && toolSdkApis.has(api) && (routing.wireProtocol !== 'openai-chat' || !resolveDirectTextRoute(provider, route.agentKind, model))) {
+    const sdkHeaders = new Headers(headers);
+    const savedKey = raw.authStrategy === 'api-key-header' ? sdkHeaders.get('x-api-key') ?? sdkHeaders.get('x-goog-api-key')
+      ?? sdkHeaders.get('api-key') ?? sdkHeaders.get('authorization')?.replace(/^Bearer\s+/iu, '') : undefined;
+    for (const key of ['authorization', 'api-key', 'x-api-key', 'x-goog-api-key']) sdkHeaders.delete(key);
+    const credential = auth.value ?? savedKey;
+    if (!credential && api !== 'bedrock-converse-stream' && api !== 'google-vertex') return null;
+    return { api, baseUrl: model.route?.baseUrl ?? routing.upstream, wireModel, credential: credential ?? undefined,
+      headers: Object.fromEntries(sdkHeaders), credentialCurrent: auth.current };
+  }
+  if (routing.wireProtocol === 'google-generative-ai') return null;
+  const { baseUrl, wire, target } = directProviderTarget({ agentKind: route.agentKind, baseUrl: routing.upstream,
+    requestPath: routing.requestPath, wireProtocol: routing.wireProtocol, authStrategy: raw.authStrategy,
+    headers, catalogModel: model, model: wireModel, credential: auth.value ?? '' });
+  const prepared = new Headers(target.headers);
+  const credential = auth.value ?? prepared.get('x-api-key') ?? prepared.get('authorization')?.replace(/^Bearer\s+/iu, '');
+  if (!credential && !(raw.authStrategy === 'none' && isLoopbackProviderUrl(baseUrl))) return null;
+  return { api: toolApiByWire[wire], baseUrl, endpoint: target.endpoint, wireModel, credential: credential ?? undefined,
+    headers: target.headers, credentialCurrent: auth.current };
+}
+
+async function requestToolProvider(route: UtilityTextDispatchRoute, providerId: string,
+  profile: UtilityModelProfile | undefined, options: DirectUtilityOptions): Promise<UtilityTextResult> {
+  const { agentKind, model } = route;
+  const signal = options.signal ?? new AbortController().signal;
+  const transport = profile?.transport ?? (agentKind === 'codex' ? 'codex-responses' : 'litellm-chat-completions');
+  const attempt = { providerId, model, transport };
+  const skipped = (reason: 'agent_unavailable' | 'model_unavailable' | 'not_authenticated' | 'unsupported_transport'): UtilityTextResult =>
+    ({ ok: false, reason: 'no_candidate', attempts: [{ ...attempt, status: 'skipped', reason }] });
+  const readRoute = () => {
+    const provider = getCatalog().providers.find(item => item.id === route.providerId);
+    const entry = provider?.models[agentKind]?.find(item => item.id === model);
+    const base = provider?.routing[agentKind];
+    if (!provider || !entry || !base || base.disabled || !provider.agents.includes(agentKind) ||
+        !isModelSelectableForNewRoute(entry, { userProvider: provider.source === 'user' })) return null;
+    const direct = usesDirectTextRoute(provider);
+    const api = entry.api ?? entry.piApi;
+    const routing = direct ? resolveDirectTextRoute(provider, agentKind, entry) ?? (api && toolSdkApis.has(api) ? base : null) : base;
+    if (!routing) return null;
+    return { provider, entry, routing, snapshot: stableSnapshot([providerRouteSnapshot(provider, agentKind, routing, entry),
+      entry, getProviderRouteCredentialRevision(provider.id)]) };
+  };
+  const picked = readRoute();
+  if (!picked) return skipped('agent_unavailable');
+  if (picked.entry.supportsToolCalls === false || picked.entry.interfaceUnavailable) return skipped('unsupported_transport');
+  const current = () => !signal.aborted && !isProviderRouteMutationInProgress(route.providerId) &&
+    !isProviderModelRouteDisabled(route.providerId, model) &&
+    (route.providerId !== 'xd' || !isXdGatewayPaymentRequiredRoute(model, agentKind)) && readRoute()?.snapshot === picked.snapshot;
+  if (!current()) return skipped('model_unavailable');
+  let target: ToolTarget | null;
+  try { target = await prepareToolTarget(picked.provider, route, picked.entry, picked.routing, profile, signal); }
+  catch { return skipped('not_authenticated'); }
+  if (!target) return skipped('not_authenticated');
+  const release = () => target.release?.();
+  signal.addEventListener('abort', release, { once: true });
+  let status: number | undefined;
+  try {
+    const beforeDispatch = async () => {
+      if (!current() || !(await options.beforeDispatch?.(route)) || !(await target.credentialCurrent()) ||
+          !(await options.beforeDispatch?.(route)) || !current()) throw new DOMException('Auxiliary route changed', 'AbortError');
+    };
+    await beforeDispatch();
+    const outcome = await options.executeToolLoop!({ ...route, catalogModel: picked.entry, api: target.api,
+      baseUrl: target.baseUrl, endpoint: target.endpoint, wireModel: target.wireModel, credential: target.credential, headers: target.headers,
+      beforeDispatch, observeHttpStatus(value) { status = value; target.onStatus?.(value); },
+      async recordUsage(tokens) {
+        const context = usageContext.getStore();
+        if (!context) return;
+        try { await context.record(tokens, { ...context.route, providerId: route.providerId, model, transport: target.api }); }
+        catch { log.warn('auxiliary usage observer failed'); }
+      },
+    });
+    if (outcome === 'unsupported') return skipped('unsupported_transport');
+    if (outcome === 'completed') return { ok: true, text: 'completed', ...attempt };
+  } catch (error) {
+    if (!current() || error instanceof Error && error.name === 'AbortError') return skipped('model_unavailable');
+  } finally { signal.removeEventListener('abort', release); release(); }
+  return { ok: false, reason: 'all_candidates_failed', attempts: [{ ...attempt, status: 'failed',
+    ...(status !== undefined && status >= 400 && status < 600 ? { reason: 'http_error', httpStatus: status } : { reason: 'request_failed' }),
+  }] };
 }
 
 /**
@@ -1156,14 +1391,7 @@ async function requestExplicitProviderText(
 
   // 自定义供应商目录钉同样钳制到模型声明的输出上限(与 builtin 分支同口径,
   // 见 requestBuiltinProviderText 开头)。Codex 2026-08-06。
-  const routeSnapshot = stableSnapshot({
-    routing: selectedRouting,
-    configuredRouting: provider.routing[agentKind],
-    modelRoute: catalogModel?.route,
-    modelApi: catalogModel?.api ?? catalogModel?.piApi,
-    auth: provider.auth,
-    source: provider.source,
-  });
+  const routeSnapshot = providerRouteSnapshot(provider, agentKind, selectedRouting, catalogModel);
   const routeStillCurrent = (): boolean => {
     if (isProviderRouteMutationInProgress(provider.id)) return false;
     if (isProviderModelRouteDisabled(provider.id, model)) return false;
@@ -1175,16 +1403,9 @@ async function requestExplicitProviderText(
       !currentModel ||
       !isModelSelectableForNewRoute(currentModel, { userProvider: currentProvider.source === 'user' })
     ) return false;
-    return stableSnapshot({
-      routing: usesDirectTextRoute(currentProvider)
+    return providerRouteSnapshot(currentProvider, agentKind, usesDirectTextRoute(currentProvider)
         ? resolveDirectTextRoute(currentProvider, agentKind, currentModel)
-        : currentProvider.routing[agentKind],
-      configuredRouting: currentProvider.routing[agentKind],
-      modelRoute: currentModel.route,
-      modelApi: currentModel.api ?? currentModel.piApi,
-      auth: currentProvider.auth,
-      source: currentProvider.source,
-    }) === routeSnapshot;
+        : currentProvider.routing[agentKind], currentModel) === routeSnapshot;
   };
 
   if (opts.maxTokens !== undefined && catalogModel?.maxOutput !== undefined) {
@@ -1247,18 +1468,15 @@ async function requestExplicitProviderText(
   const isOAuth = authStrategy === 'oauth-token';
   const wireProtocol = routing.wireProtocol;
   const noAuth = authStrategy === 'none';
-  const oauthStorageId = storedCustomProviderId(provider.id);
-  const loginGeneration = getGenericOAuthLoginGeneration(oauthStorageId);
-  let credential: string | null;
+  let auth: Awaited<ReturnType<typeof readDirectCredential>>;
   try {
-    credential = isOAuth
-      ? await readGenericOAuthAccessToken(oauthStorageId, provider.auth.oauth)
-      : noAuth ? null : readCustomProviderKey(provider.id, agentKind);
+    auth = await readDirectCredential(provider, agentKind, authStrategy);
   } catch {
     return { ok: false, reason: 'no_candidate', attempts: [{
       providerId: provider.id, model, transport, status: 'skipped', reason: 'not_authenticated',
     }] };
   }
+  const credential = auth.value;
   const hasLegacyHeaderCredential = (
     authStrategy === 'api-key-header'
     && Object.entries(routing.headerOverride ?? {}).some(([key, value]) => {
@@ -1334,14 +1552,7 @@ async function requestExplicitProviderText(
           }))) return false;
           return routeStillCurrent();
         },
-        credentialStillCurrent: () => {
-          if (noAuth) return true;
-          if (isOAuth) {
-            return getGenericOAuthLoginGeneration(oauthStorageId) === loginGeneration
-              && readCachedGenericOAuthAccessToken(oauthStorageId, provider.auth.oauth) === credential;
-          }
-          return readCustomProviderKey(provider.id, agentKind) === credential;
-        },
+        credentialStillCurrent: auth.current,
         routeStillCurrent,
       });
     },
@@ -1442,8 +1653,7 @@ async function requestBuiltinProviderText(
   }
 
   if (input.provider.id === 'xd') {
-    const apiKey = readClaudeApiKey();
-    const baseUrl = effectiveXdGatewayBaseUrl().trim();
+    const { apiKey, baseUrl, current } = gatewayCredential(effectiveXdGatewayBaseUrl);
     if (!apiKey) return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'api_key_missing')] };
     if (!baseUrl) return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'endpoint_missing')] };
     // Cindy AI serves every model on all three request formats; send each model
@@ -1506,9 +1716,7 @@ async function requestBuiltinProviderText(
               model: input.model,
             })
           : undefined,
-        credentialStillCurrent: requestOpts?.beforeDispatch
-          ? () => readClaudeApiKey() === apiKey && effectiveXdGatewayBaseUrl().trim() === baseUrl
-          : undefined,
+        credentialStillCurrent: requestOpts?.beforeDispatch ? current : undefined,
         routeStillCurrent: requestOpts?.beforeDispatch ? input.routeStillCurrent : undefined,
         onUnauthorized: () => reportCindyGatewayKeyRejected(apiKey),
       }),
@@ -1523,40 +1731,17 @@ async function requestBuiltinProviderText(
 
   if (isOpenAiSubscriptionProvider(input.provider)) {
     return requestUtilityTextWithinTimeout(async (signal) => {
-      let lease: Awaited<ReturnType<NonNullable<OneShotCandidatesPorts['acquireSubscriptionAccount']>>> = null;
+      let credential: Awaited<ReturnType<typeof readOpenAiCredential>> | undefined;
       try {
-        let creds: Awaited<ReturnType<typeof getChatgptBridgeAuth>>;
-        let credentialStillCurrent: (() => boolean) | undefined;
         try {
-          lease = await ports.acquireSubscriptionAccount?.(
-            input.provider.id, catalogModel ? input.model.replace(/^chatgpt\//, '').replace(/\[1m\]$/, '') : undefined,
-            [], false, { resuming: false },
-          ) ?? null;
-          if (signal.aborted) return cancelledUtilityTextResult(profile);
-          if (lease) {
-            lease.assertDispatchable();
-            lease.running(true);
-          }
-          if (input.beforeDispatch || lease) {
-            // Created pools keep their source id in selection/results. The bridge's
-            // native provider is OpenAI; the lease supplies this pool's exact account.
-            const auth = await getChatgptBridgeAuthForDispatch(
-              lease && input.provider.subscriptionPool === 'openai' ? 'openai' : input.provider.id,
-              lease?.account,
-            );
-            creds = auth;
-            credentialStillCurrent = () => {
-              try { lease?.assertDispatchable(); return auth.canDispatch(); }
-              catch { return false; }
-            };
-          } else {
-            creds = await (input.provider.id === 'openai' ? getChatgptBridgeAuth() : getChatgptBridgeAuth(input.provider.id));
-          }
+          credential = await readOpenAiCredential(input.provider,
+            catalogModel ? input.model.replace(/^chatgpt\//, '').replace(/\[1m\]$/, '') : undefined, !!input.beforeDispatch, signal);
         } catch {
           return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
         }
         if (signal.aborted) return cancelledUtilityTextResult(profile);
-        if (!creds.accountId) {
+        const { auth: creds, lease, current: credentialStillCurrent } = credential;
+        if (!creds?.accountId) {
           return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
         }
         const accountId = creds.accountId;
@@ -1621,20 +1806,19 @@ async function requestBuiltinProviderText(
         }
         return result;
       } finally {
-        lease?.release();
+        credential?.release();
       }
     }, input.timeoutMs ?? 90_000, input.signal, () => cancelledUtilityTextResult(profile));
   }
 
   if (providerCatalogId(input.provider) === 'xai') {
-    const credentialGeneration = input.beforeDispatch
-      ? getGrokOAuthCredentialGeneration(input.provider.id) : undefined;
-    let accessToken: string;
+    let credential: Awaited<ReturnType<typeof readGrokCredential>>;
     try {
-      accessToken = await (input.provider.id === 'xai' ? getGrokAccessToken() : getGrokAccessToken(input.provider.id));
+      credential = await readGrokCredential(input.provider.id, !!input.beforeDispatch);
     } catch {
       return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
     }
+    const accessToken = credential.value;
     if (input.signal?.aborted) return cancelledUtilityTextResult(profile);
     return executeCandidates([{
       providerId: input.provider.id,
@@ -1674,19 +1858,7 @@ async function requestBuiltinProviderText(
               model: input.model,
             })
           : undefined,
-        credentialStillCurrent: requestOpts?.beforeDispatch
-          ? async () => {
-              if (getGrokOAuthCredentialGeneration(input.provider.id) !== credentialGeneration) return false;
-              try {
-                await (input.provider.id === 'xai' ? getGrokAccessToken() : getGrokAccessToken(input.provider.id));
-                // Token refresh stays within the same login. Logout/reconnect must
-                // invalidate the request even when a cached token is unchanged.
-                return getGrokOAuthCredentialGeneration(input.provider.id) === credentialGeneration;
-              } catch {
-                return false;
-              }
-            }
-          : undefined,
+        credentialStillCurrent: requestOpts?.beforeDispatch ? credential.current : undefined,
         routeStillCurrent: requestOpts?.beforeDispatch ? input.routeStillCurrent : undefined,
       }),
     }], prompt, [], input);
@@ -1808,8 +1980,7 @@ async function resolveCodexCandidate(
 }
 
 function resolveLiteLlmCandidate(profile: UtilityModelProfile): UtilityTextCandidateResolution {
-  const apiKey = readClaudeApiKey();
-  const baseUrl = claudeUpstreamEndpoint().trim();
+  const { apiKey, baseUrl } = gatewayCredential(claudeUpstreamEndpoint);
   if (!apiKey || !baseUrl) {
     log.debug('utility text candidate skipped: LiteLLM credentials missing', {
       providerId: profile.id,
@@ -2578,7 +2749,7 @@ function chatCompletionEmptyFingerprint(parsed: unknown): Record<string, unknown
 }
 
 /** Direct request for a user provider runtime selected by the schedule. */
-async function requestCustomProviderText(input: {
+type CustomProviderTextInput = {
   providerId: string;
   agentKind: AgentKind;
   catalogModel: CatalogModel | undefined;
@@ -2602,7 +2773,10 @@ async function requestCustomProviderText(input: {
   beforeDispatch?: () => Promise<boolean>;
   credentialStillCurrent?: () => boolean | Promise<boolean>;
   routeStillCurrent?: () => boolean;
-}): Promise<string> {
+};
+
+function directProviderTarget(input: Pick<CustomProviderTextInput,
+  'agentKind' | 'baseUrl' | 'requestPath' | 'wireProtocol' | 'headers' | 'credential' | 'authStrategy' | 'model' | 'catalogModel'>) {
   // A token can select an account tier only for an official Copilot inference root.
   const copilot = input.authStrategy === 'oauth-token'
     && !input.requestPath
@@ -2650,22 +2824,19 @@ async function requestCustomProviderText(input: {
   if (wire === 'anthropic-messages') {
     headers['anthropic-version'] = headers['anthropic-version'] ?? '2023-06-01';
   }
+  const endpoint = input.requestPath ? appendProviderRequestPath(baseUrl, input.requestPath)
+    : wire === 'responses' ? joinProxyPath(baseUrl, '/responses')
+    : wire === 'chat-completions' ? joinProxyPath(baseUrl, '/chat/completions') : joinAnthropicMessagesPath(baseUrl);
+  return { baseUrl, wire, target: { endpoint, headers, model: input.model,
+    ...(publicHeaderNames.size > 0 ? { publicHeaderNames } : {}),
+    ...(input.catalogModel?.maxOutput !== undefined ? { defaultMaxTokens: input.catalogModel.maxOutput } : {}),
+  } };
+}
+
+async function requestCustomProviderText(input: CustomProviderTextInput): Promise<string> {
+  const { baseUrl, wire, target } = directProviderTarget(input);
   return requestProviderHttpText({
-    targets: {
-      [wire]: {
-        endpoint: input.requestPath
-          ? appendProviderRequestPath(baseUrl, input.requestPath)
-          : wire === 'responses'
-            ? joinProxyPath(baseUrl, '/responses')
-            : wire === 'chat-completions'
-              ? joinProxyPath(baseUrl, '/chat/completions')
-              : joinAnthropicMessagesPath(baseUrl),
-        headers,
-        ...(publicHeaderNames.size > 0 ? { publicHeaderNames } : {}),
-        model: input.model,
-        ...(input.catalogModel?.maxOutput !== undefined ? { defaultMaxTokens: input.catalogModel.maxOutput } : {}),
-      },
-    },
+    targets: { [wire]: target },
     ...utilityRequestPlan({
       providerId: input.providerId,
       agentKind: input.agentKind,

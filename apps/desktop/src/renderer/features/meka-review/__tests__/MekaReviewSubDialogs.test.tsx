@@ -108,37 +108,74 @@ describe('Meka review pickers', () => {
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'default.ts' }).checked).toBe(true);
   });
 
-  it('keeps selection and diff across views and expands filtered paths in their CL group', async () => {
+  it('aligns CL, directory and file checkboxes while keeping selection and diff across views', async () => {
     const { bridge, props } = setup();
     bridge.readFileDiff.mockResolvedValue({ diff: '+ content' });
     const nested: MekaReviewCandidateRepo = { ...repo, changedFiles: [
       { path: 'src/shared/a.ts', action: 'edit' },
       { path: 'src/shared/b.ts', action: 'edit', binary: true },
-      { path: 'src/shared/c.ts', action: 'edit', conflict: true, binary: true },
+      { path: 'src/shared/nested/c.ts', action: 'edit', conflict: true, binary: true },
       { path: 'src/shared/d.ts', action: 'edit', changelist: '42', binary: true },
     ] };
     const dialog = (selectedPaths: string[]) => <MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={nested} selectedPaths={selectedPaths} onConfirm={vi.fn()} />;
     const { unmount } = render(dialog(['src/shared/a.ts']));
+    const expectLeadingCheckbox = (checkbox: HTMLElement) => {
+      const row = checkbox.parentElement!;
+      expect(row.firstElementChild).toBe(checkbox);
+      expect(row.classList.contains('px-3')).toBe(true);
+      expect(row.classList.contains('grid-cols-[16px_minmax(0,1fr)_auto]')).toBe(true);
+      expect(checkbox.classList.contains('shrink-0')).toBe(true);
+      expect(checkbox.closest<HTMLElement>('li')?.style.paddingInlineStart ?? '').toBe('');
+      expect(row.style.paddingInlineStart).toBe('');
+      return row;
+    };
+    const fileCheckbox = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'src/shared/a.ts' });
+    const flatRow = expectLeadingCheckbox(fileCheckbox());
+    expect((flatRow.children[1] as HTMLElement).style.paddingInlineStart).toBe('');
+    expect(flatRow.children[2]).toBe(within(flatRow).getByRole('button', { name: '查看变更' }));
     fireEvent.click(screen.getByRole('button', { name: '查看变更' }));
     await screen.findByText('+ content');
     fireEvent.click(screen.getByRole('radio', { name: '树状' }));
     expect(screen.getByText('+ content')).toBeTruthy();
     expect(bridge.readFileDiff).toHaveBeenCalledOnce();
     const defaultGroup = within(screen.getByText('未入 CL / 默认 CL').closest('section')!);
+    const groupRow = expectLeadingCheckbox(defaultGroup.getByRole('checkbox', { name: '未入 CL / 默认 CL' }));
+    expect(groupRow.children[1].textContent).toBe('未入 CL / 默认 CL');
     const directory = defaultGroup.getByRole<HTMLInputElement>('checkbox', { name: '选择目录 src/shared' });
+    const directoryRow = expectLeadingCheckbox(directory);
+    const expand = defaultGroup.getByRole('button', { name: 'src/shared' });
+    expect(directoryRow.children[1].contains(expand)).toBe(true);
+    const nestedDirectoryRow = expectLeadingCheckbox(defaultGroup.getByRole('checkbox', { name: '选择目录 src/shared/nested' }));
+    expect((nestedDirectoryRow.children[1] as HTMLElement).style.paddingInlineStart).toBe('16px');
+    const treeFileRow = expectLeadingCheckbox(fileCheckbox());
+    expect((treeFileRow.children[1] as HTMLElement).style.paddingInlineStart).toBe('36px');
+    expect(treeFileRow.children[1].contains(defaultGroup.getByText('a.ts'))).toBe(true);
+    expect(treeFileRow.children[2]).toBe(defaultGroup.getByRole('button', { name: '收起变更' }));
     expect(directory.indeterminate).toBe(true);
     fireEvent.click(directory);
     expect(directory.checked).toBe(true);
-    expect(defaultGroup.getByText('已选 2 / 共 3')).toBeTruthy();
+    expect(expand.getAttribute('aria-expanded')).toBe('true');
+    const count = within(directoryRow).getByText('已选 2 / 共 3');
+    expect(directoryRow.lastElementChild).toBe(count);
+    expect(count.classList.contains('tabular-nums')).toBe(true);
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'src/shared/d.ts' }).checked).toBe(false);
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'src/shared/c.ts' }).checked).toBe(false);
-    fireEvent.click(defaultGroup.getByRole('button', { name: 'src/shared' }));
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'src/shared/nested/c.ts' }).checked).toBe(false);
+    fireEvent.click(expand);
+    expect(expand.getAttribute('aria-expanded')).toBe('false');
+    expect(directory.checked).toBe(true);
     expect(defaultGroup.queryByText('a.ts')).toBeNull();
     const filter = screen.getByLabelText('筛选文件路径…');
     fireEvent.change(filter, { target: { value: 'a.ts' } });
     expect(defaultGroup.getByText('a.ts')).toBeTruthy();
     fireEvent.change(filter, { target: { value: '' } });
     expect(defaultGroup.queryByText('a.ts')).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: '平铺' }));
+    expectLeadingCheckbox(fileCheckbox());
+    expect(fileCheckbox().checked).toBe(true);
+    fireEvent.click(defaultGroup.getByText('src/shared/a.ts'));
+    expect(fileCheckbox().checked).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: '树状' }));
+    expect(defaultGroup.getByRole<HTMLInputElement>('checkbox', { name: '选择目录 src/shared' }).indeterminate).toBe(true);
     unmount();
     render(dialog([]));
     expect(screen.getByRole('radio', { name: '树状' }).getAttribute('aria-checked')).toBe('true');

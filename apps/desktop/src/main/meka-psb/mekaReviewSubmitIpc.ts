@@ -31,13 +31,10 @@ import { trustedExecutable } from '../meka-p4-host/p4AtomicRunner.js';
 import { abortAllActiveP4Processes } from '../meka-p4-host/p4ProcessControl.js';
 import { regenerateTitleMaterial } from '../localDb/latestMessageText.js';
 import { getMekaProjectById } from '../localDb/ipc/mekaProjects.js';
-import { requestAuxiliaryText } from '../maker-host/auxiliary-title-one-shot.js';
-import { getMakerIfReady } from '../maker-host/index.js';
-import { isAgentOneShotRouteDisabled } from '../maker-host/model-route-guard-live.js';
+import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
 import { getPsbRemoteService } from '../remote-workspace/index.js';
 import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import { agentSupportsOneShot } from '../utility-model/oneShotCandidates.js';
 import {
   invalidateMekaPsbModelToken, mekaBearerHttpFailure, mekaCancelResponse, mekaObject, mekaReadJson, mekaToken,
   readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson, type MekaPsbModelAccessDeps,
@@ -45,6 +42,7 @@ import {
 import { createMekaReviewSubmitService, readPsbReviewResponse, runMekaReviewRequest, type MekaReviewSubmitServiceDeps } from './mekaReviewSubmitService.js';
 import { createMekaReviewDiagnosticsService } from './mekaReviewDiagnosticsService.js';
 import { recordMekaReviewEvent, redactMekaReviewDiagnosticText } from './mekaReviewEventRing.js';
+import { cleanReviewScopeDetail, runMekaReviewScopeToolChain } from './mekaReviewScopeAgent.js';
 
 const id = z.string().min(1).max(200).regex(/^[^\s\p{Cc}]+$/u);
 const key = z.string().min(1).max(512).regex(/^[^\p{Cc}]+$/u);
@@ -79,7 +77,9 @@ const batch = z.strictObject({
   reviewers: z.array(z.string().max(254)).max(20).optional(), autoMerge: z.boolean().optional(),
   items: z.array(z.strictObject({ ...repository, sessionId: id, sourceKind, displayName: key.optional(),
     rootCheckout: z.boolean().optional(), selectedPaths: z.array(filePath).min(1).max(4096),
-    description: z.string().max(1000).optional(), allowReopenFromChangelists: z.array(z.number().int().positive()).max(4096).optional(),
+    submitSummary: z.string().max(200).transform(summary => summary.replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim()).optional(),
+    description: z.string().max(4000).transform(value => cleanReviewScopeDetail(value, 4000)).optional(),
+    allowReopenFromChangelists: z.array(z.number().int().positive()).max(4096).optional(),
   })).min(1).max(32),
 });
 const diffEnvelope = z.object({ diff: z.unknown() }).loose();
@@ -330,6 +330,7 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
       return readRemoteReviewDiff(result, originSessionId);
     },
     scopeAnalyzerDeps: (sessionId, ctx) => ({
+      runToolChain: input => runMekaReviewScopeToolChain({ ...input, sessionId, beforeDispatch: ctx.beforeDispatch }),
       async loadRecentSessionSummary() {
         ctx.beforeDispatch();
         const { recent, opening } = await regenerateTitleMaterial(sessionId, 8);
@@ -339,27 +340,11 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
         return messages.join('\n');
       },
       async requestAuxiliaryText({ systemPrompt, userPrompt, maxTokens, signal }) {
-        const result = await requestAuxiliaryText({
-          source: 'meka-review-scope', sessionId, agentKind: null, prompt: userPrompt, maxTokens, timeoutMs: 30_000,
-          responseInstructions: systemPrompt, signal, sessionAgentFallback: false,
-        }, { readOwnerScope: () => { ctx.beforeDispatch(); return scopeKey()!; } });
-        return result.ok ? { text: result.text } : null;
-      },
-      async fallbackOneShotText({ systemPrompt, userPrompt, signal }) {
-        const session = await host(ctx).readOrigin(sessionId);
-        const kind = session?.agentKind === 'cc' ? 'claude-code' : session?.agentKind;
-        const maker = getMakerIfReady();
-        if (!maker || (kind !== 'claude-code' && kind !== 'codex' && kind !== 'pi') || !agentSupportsOneShot(kind)) return null;
-        const beforeDispatch = async (route?: { model?: string }) => {
-          const disabled = await isAgentOneShotRouteDisabled(kind, route?.model);
-          ctx.beforeDispatch();
-          signal?.throwIfAborted();
-          return !disabled;
-        };
-        if (!await beforeDispatch()) return null;
-        const text = await maker.oneShot(kind, userPrompt, { sessionId, source: 'meka-review-scope',
-          systemPrompt, maxTokens: 1800, timeoutMs: 30_000, signal, beforeDispatch });
-        return text ? { text } : null;
+        const result = await requestUtilityText(null, userPrompt, {
+          source: 'meka-review-scope', sessionId, maxTokens, timeoutMs: 30_000,
+          responseInstructions: systemPrompt, signal, beforeDispatch: async () => { ctx.beforeDispatch(); return true; },
+        });
+        return result.ok ? { text: result.text, providerId: result.providerId, model: result.model } : null;
       },
     }),
     notifySubmitted: ctx => notifyMekaWorkspaceReviewSubmitted(() => { ctx.beforeDispatch(); return true; }),

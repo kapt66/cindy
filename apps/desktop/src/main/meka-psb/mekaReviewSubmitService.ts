@@ -11,7 +11,7 @@ import {
 import type { MekaP4CandidateChanges, MekaP4CandidateWorkspaces, MekaReviewOriginScope } from '../cindy-brain/mekaP4Slot.js';
 import type { MekaReviewAction } from '../mcp-apps/sharedMekaReview.js';
 import type { P4ScanOptions } from '../meka-p4-host/p4AtomicRunner.js';
-import { recordMekaReviewEvent } from './mekaReviewEventRing.js';
+import { recordMekaReviewEvent, recordMekaReviewScopeTrace, type MekaReviewScopeTrace } from './mekaReviewEventRing.js';
 import { analyzeMekaReviewScope, type MekaReviewScopeAnalyzerDeps } from './mekaReviewScopeAnalyzer.js';
 
 type RepoIdentity = Pick<MekaReviewCandidateRepo, 'targetType' | 'repoKey' | 'targetKey'>;
@@ -255,7 +255,7 @@ const reviewTimeouts = {
   'list-reviewers': 12_000,
   'search-jira': 12_000,
   'read-file-diff': 12_000,
-  'analyze-scope': 55_000,
+  'analyze-scope': 85_000,
   'submit-batch': 55_000,
   availability: 12_000,
   cancel: 12_000,
@@ -297,6 +297,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
   const lifecycle = new AbortController();
   type CandidateSnapshot = { candidate: MekaReviewCandidateRepo; projectKey: string; jiraKey?: string };
   const discovered = new Map<string, { scope: string; candidates: Map<string, CandidateSnapshot> }>();
+  const workspaceDiffReads = new Map<string, Promise<void>>();
   const visibleTarget = (row: RepoIdentity) => options?.shared && row.targetType === 'local_p4'
     ? 'p4:' + createHash('sha256').update(repoIdentity({ ...row, targetKey: directoryKey(row.targetKey) })).digest('hex') : row.targetKey;
   const selectionIdentity = (row: RepoIdentity) => repoIdentity({ ...row, targetKey: visibleTarget(row) });
@@ -538,6 +539,19 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     return boundedDiff(result);
   }
 
+  function readAnalysisDiff(originSessionId: string, candidate: MekaReviewCandidateRepo, filePath: string, ctx: RequestContext) {
+    if (!candidate.workspaceId || candidate.remoteProjectId || candidate.targetType !== 'psb_remote_git') {
+      return readDiff(originSessionId, candidate, filePath, ctx);
+    }
+    // The workspace client cancels the previous poll when a different file is requested.
+    const key = candidate.workspaceId;
+    const pending = (workspaceDiffReads.get(key) ?? Promise.resolve()).then(() => readDiff(originSessionId, candidate, filePath, ctx));
+    const settled = pending.then(() => undefined, () => undefined);
+    workspaceDiffReads.set(key, settled);
+    void settled.then(() => { if (workspaceDiffReads.get(key) === settled) workspaceDiffReads.delete(key); });
+    return pending;
+  }
+
   return {
     async availability({ sessionId }) {
       try {
@@ -613,25 +627,40 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       const { originSessionId, candidate } = lookupDiff(params, ctx.scope);
       return readDiff(originSessionId, candidate, params.filePath, ctx);
     }),
-    analyzeScope: params => withRequest('analyze-scope', params.requestId, async ctx => {
-      const { originScope } = await deps.readOrigin(params.sessionId, ctx);
-      ctx.beforeDispatch();
-      const list = discovered.get(params.sessionId);
-      const allowed = list?.scope === ctx.scope ? [...list.candidates.values()].map(row => row.candidate) : [];
-      const selected = new Set(params.candidates.map(repoIdentity));
-      const candidates = allowed.filter(row => inOriginScope(row, originScope) && selected.has(selectionIdentity(row)));
-      const result = await analyzeMekaReviewScope({ ...params, candidates }, {
-        ...deps.scopeAnalyzerDeps(params.sessionId, ctx),
-        readCandidateFileDiff: async (candidate, filePath) => (await readDiff(params.sessionId, candidate, filePath, ctx)).diff,
-      }, ctx.signal);
-      ctx.beforeDispatch();
-      if (!options?.shared) return result;
-      const targetKeys = new Map(candidates.map(row => [row.targetKey, visibleTarget(row)]));
-      return { ...result, repos: result.repos.map(row => ({ ...row, targetKey: targetKeys.get(row.targetKey) ?? row.targetKey })) };
-    }).catch(error => {
-      if (error instanceof Error && error.name === 'AbortError') return aborted();
-      throw error;
-    }),
+    async analyzeScope(params) {
+      const started = performance.now();
+      const trace: MekaReviewScopeTrace = { mode: 'tool-loop', rounds: [] };
+      let status: Parameters<typeof recordMekaReviewScopeTrace>[3] = 'FAILED';
+      try {
+        const result = await withRequest('analyze-scope', params.requestId, async ctx => {
+          const { originScope } = await deps.readOrigin(params.sessionId, ctx);
+          ctx.beforeDispatch();
+          const list = discovered.get(params.sessionId);
+          const allowed = list?.scope === ctx.scope ? [...list.candidates.values()].map(row => row.candidate) : [];
+          const selected = new Set(params.candidates.map(repoIdentity));
+          const candidates = allowed.filter(row => inOriginScope(row, originScope) && selected.has(selectionIdentity(row)));
+          const result = await analyzeMekaReviewScope({ ...params, candidates }, {
+            ...deps.scopeAnalyzerDeps(params.sessionId, ctx),
+            readCandidateFileDiff: (candidate, filePath, signal) => readAnalysisDiff(params.sessionId, candidate, filePath, {
+              signal,
+              beforeDispatch() { signal.throwIfAborted(); ctx.beforeDispatch(); },
+            }),
+          }, ctx.signal, trace);
+          ctx.beforeDispatch();
+          if (!options?.shared) return result;
+          const targetKeys = new Map(candidates.map(row => [row.targetKey, visibleTarget(row)]));
+          return { ...result, repos: result.repos.map(row => ({ ...row, targetKey: targetKeys.get(row.targetKey) ?? row.targetKey })) };
+        });
+        status = result.ok ? 'OK' : result.errorCode ?? 'FAILED';
+        return result;
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') { status = 'ABORTED'; return aborted(); }
+        if (isIpcError(error) && error.code === 'MEKA_REVIEW_TIMEOUT') status = 'TIMEOUT';
+        throw error;
+      } finally {
+        recordMekaReviewScopeTrace(trace, params.sessionId, Math.round(performance.now() - started), status);
+      }
+    },
     async cancel({ requestId }) {
       const request = requests.get(requestId);
       request?.abort();
@@ -658,6 +687,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       const byIdentity = new Map(candidates.map(row => [selectionIdentity(row), row]));
       const submitted = new Set<string>();
       const submitTitle = formatMekaReviewTitle({ ...params, jiraKey, description: params.items[0]?.description });
+      const hasItemSummary = params.items.some(item => Boolean(item.submitSummary?.trim()));
       const items = params.items.map(item => {
         const cached = known(item);
         const candidate = byIdentity.get(repoIdentity(item)) ?? (cached?.targetType === 'local_p4'
@@ -674,16 +704,18 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '所选文件已变化，请重新扫描。');
         }
         const { targetType, targetKey, repoKey, sourceKind, sessionId, workspaceId, repositoryId, rootCheckout, displayName } = candidate;
+        const itemSummary = item.submitSummary?.trim() || params.submitSummary?.trim() || undefined;
         return { targetType, targetKey, repoKey, sourceKind, sessionId, workspaceId: workspaceId ?? undefined,
           repositoryId: repositoryId ?? undefined, rootCheckout, displayName, selectedPaths,
-          description: targetType === 'local_p4' ? submitTitle : item.description,
+          submitSummary: itemSummary, description: item.description,
           idempotencyKey: 'batch:' + createHash('sha256').update(JSON.stringify([batchId, repoKey, targetKey])).digest('hex'),
           ...(targetType === 'local_p4' ? { bindLocalSession: true, allowReopenFromChangelists: item.allowReopenFromChangelists } : {}),
         };
       });
       ctx.beforeDispatch();
       const raw = await deps.request('/api/auto-review/runs/batch', ctx, {
-        batchId, projectKey, jiraKey, jiraTitle: params.jiraTitle, submitSummary: params.submitSummary, submitTitle,
+        batchId, projectKey, jiraKey, jiraTitle: params.jiraTitle, submitSummary: params.submitSummary,
+        ...(!hasItemSummary ? { submitTitle } : {}),
         reviewers: emails, autoMerge: Boolean(params.autoMerge), originSessionId: params.originSessionId, sourceDeviceId: deviceId || undefined, items,
       });
       ctx.beforeDispatch();

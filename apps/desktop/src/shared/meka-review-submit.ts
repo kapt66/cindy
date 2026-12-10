@@ -115,6 +115,8 @@ export interface MekaReviewScopeRepoSuggestion {
   repoKey: string;
   selectedPaths: string[];
   reason: string;
+  suggestedSummary?: string;
+  suggestedDetail?: string;
 }
 
 export interface MekaReviewScopeAnalyzeResult {
@@ -140,6 +142,7 @@ export interface MekaReviewSubmitBatchItem {
   selectedPaths: string[];
   allowReopenFromChangelists?: number[];
   description?: string;
+  submitSummary?: string;
 }
 
 export interface MekaReviewSubmitBatchRequest {

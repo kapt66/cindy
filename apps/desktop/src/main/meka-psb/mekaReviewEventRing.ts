@@ -43,6 +43,37 @@ export function redactMekaReviewDiagnosticText(value: string, home = homedir(), 
 
 const eventSources = new Set<MekaReviewDiagnosticEventEntry['source']>(['ipc', 'meka-p4', 'shared-proxy', 'plugin']);
 
+export interface MekaReviewScopeTrace {
+  mode: 'tool-loop' | 'oneshot-fallback';
+  route?: string;
+  fallback?: 'no-native-route';
+  prefetch?: { reads: number; bytes: number };
+  retries?: number;
+  rounds: Array<{ started: number; ms?: number; reads: number; bytes: number; repos: number; submit: number; rejected: boolean }>;
+}
+
+export function mekaReviewTraceRoute(provider: string, model: string): string {
+  const safeLabel = (value: string) => /^[a-z0-9][a-z0-9_.:/-]{0,79}$/iu.test(value) &&
+    !/\.\.|^[a-z]:\/|[:][/]{2}|(?:^|[/_:])(?:sk-|eyJ|gh[pousr]_|github_pat_|xox[bpars]-|AKIA)|[a-z0-9_=-]{32,}/iu.test(value)
+    ? value : '<redacted>';
+  return safeLabel(provider) + '/' + safeLabel(model);
+}
+
+export function recordMekaReviewScopeTrace(trace: MekaReviewScopeTrace, sessionId: string, durationMs: number,
+  status: 'OK' | 'ABORTED' | 'TIMEOUT' | 'FAILED' | 'PARSE_ERROR' | 'NO_MODEL'): void {
+  // A fixed vocabulary and numeric counters keep source text and paths out of the ring.
+  // Each row is [elapsed ms, diff reads, evidence bytes, repositories, submits].
+  const rounds = trace.rounds.slice(0, 8).map(({ started, ms, reads, bytes, repos, submit }) =>
+    [ms ?? Math.round(performance.now() - started), reads, bytes, repos, submit]);
+  const summary = { mode: trace.mode, status, turns: rounds.length, rounds, fallback: trace.fallback,
+    retry: trace.rounds.some(round => round.rejected) ? 'invalid_scope' : undefined,
+    retries: trace.retries || undefined, pre: trace.prefetch ? [trace.prefetch.reads, trace.prefetch.bytes] : undefined };
+  const remaining = 320 - JSON.stringify({ ...summary, route: '' }).length;
+  const message = JSON.stringify({ ...summary, route: trace.route && remaining > 0 ? trace.route.slice(0, remaining) : undefined });
+  recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'ipc', action: 'analyze-scope-trace', sessionId, durationMs,
+    ok: status === 'OK', timedOut: status === 'TIMEOUT', errorCode: status === 'OK' ? undefined : status, message });
+}
+
 export function recordMekaReviewEvent(entry: MekaReviewDiagnosticEventEntry): void {
   if (!eventSources.has(entry.source) || !/^[a-z0-9_./:-]{1,128}$/iu.test(entry.action)) return;
   const time = Date.parse(entry.ts);

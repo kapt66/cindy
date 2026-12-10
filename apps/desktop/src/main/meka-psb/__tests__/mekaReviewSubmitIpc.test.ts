@@ -22,7 +22,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendere
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseDeviceLink: true }) }));
 vi.mock('../../authManager.js', () => ({ getAuthState: mocks.auth }));
 vi.mock('../../appSessionState.js', () => ({ getActiveAppSession: () => ({ dataOwnerId: 'owner', generation: 1 }),
-  isAppSessionBoundaryPending: () => false, ownerScopedUserDataPath: () => '/owner' }));
+  isAppSessionBoundaryPending: () => false, ownerScopedUserDataPath: () => '/owner', activeOwnerScopeKey: () => 'owner:1' }));
 vi.mock('../../cindy-brain/index.js', () => ({
   createMekaReviewWorkspaceHost: (current: () => boolean) => ({ current, cli: async () => undefined, readOrigin: mocks.readOrigin }),
   getGhostManager: () => ({ list: () => [] }), getGhostNodeRuntimeBroker: () => ({ getDiagnosticsSnapshot: () => null }),
@@ -41,13 +41,10 @@ vi.mock('../../discussion/discussionIpc.js', () => ({ readSessionCollabAccessMod
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => mocks.owner }));
 vi.mock('../../localDb/latestMessageText.js', () => ({ regenerateTitleMaterial: vi.fn() }));
 vi.mock('../../localDb/ipc/mekaProjects.js', () => ({ getMekaProjectById: vi.fn() }));
-vi.mock('../../maker-host/auxiliary-title-one-shot.js', () => ({ requestAuxiliaryText: vi.fn() }));
+vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestUtilityText: vi.fn() }));
 vi.mock('../../meka-p4-host/p4ProcessControl.js', () => ({ abortAllActiveP4Processes: mocks.abortP4 }));
-vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: vi.fn() }));
-vi.mock('../../maker-host/model-route-guard-live.js', () => ({ isAgentOneShotRouteDisabled: vi.fn() }));
 vi.mock('../../remote-workspace/index.js', () => ({ getPsbRemoteService: mocks.remoteService }));
 vi.mock('../../mcp-integrations/plugin-app-registry.js', () => ({ readPluginHostUi: vi.fn() }));
-vi.mock('../../utility-model/oneShotCandidates.js', () => ({ agentSupportsOneShot: vi.fn() }));
 
 const deviceId = sharedTaskHostPeer('shared-task-1', 'host-device');
 const sender = Object.assign(new EventEmitter(), { isDestroyed: vi.fn(() => false) });
@@ -68,6 +65,29 @@ beforeEach(() => {
   registerMekaReviewSubmitIpc();
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it('validates the summary and preserves multiline details on the shared submission path', async () => {
+  const originSessionId = 'shared-session';
+  const item = { sessionId: originSessionId, targetType: 'local_p4', repoKey: 'p4:SAGA', targetKey: 'opaque',
+    sourceKind: 'main_session', selectedPaths: ['a.txt'] };
+  const input = { originSessionId, jiraKey: 'SAGA-101', deviceId };
+  await expect(invoke('submit-batch', { ...input, items: [{ ...item, submitSummary: 'x'.repeat(201) }] }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(invoke('submit-batch', { ...input, items: [{ ...item, description: 'x'.repeat(4001) }] }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  expect(mocks.remoteInvoke).not.toHaveBeenCalled();
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: true, result: { batchId: 'batch' } });
+  const summary = ' Fix' + String.fromCharCode(10) + ' startup' + String.fromCharCode(0) + ' ';
+  const description = 'Details:\r\n\r\n' + 'x'.repeat(3987) + '\u0001';
+  expect(description).toHaveLength(4000);
+  await expect(invoke('submit-batch', { ...input, items: [{ ...item, submitSummary: summary, description }] }))
+    .resolves.toMatchObject({ batchId: 'batch' });
+  expect(mocks.remoteInvoke).toHaveBeenCalledExactlyOnceWith(deviceId, MCP_APPS_INVOKE, [originSessionId, {
+    op: SHARED_MEKA_REVIEW_PROXY_OP, action: 'submit-batch',
+    input: { originSessionId, jiraKey: 'SAGA-101', requestId: expect.any(String), items: [{ ...item, submitSummary: 'Fix startup',
+      description: 'Details:\n\n' + 'x'.repeat(3987) }] },
+  }], expect.anything());
+});
 
 it('retains PSB business codes and safe Chinese details through the shared review proxy', async () => {
   const input = { sessionId: 'shared-session', targetType: 'psb_remote_git', repoKey: 'gitlab:game', targetKey: 'psb:game', deviceId };

@@ -43,12 +43,15 @@ export interface MekaReviewSubmitDialogProps {
 
 type Picker = { type: 'jira' | 'reviewers' } | { type: 'files'; repoKey: string };
 type FileSelection = Map<string, ReadonlyMap<string, string | null>>;
-const FORM_ROW = 'grid grid-cols-[116px_minmax(0,1fr)_auto] items-center gap-x-3 py-3';
+type RepoDraft = { summary?: string; detail?: string };
+const FORM_ROW = 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 py-3 sm:grid-cols-[116px_minmax(0,1fr)_auto]';
 const FIELD_LABEL = 'whitespace-nowrap text-13 font-medium text-[var(--text-primary)]';
 const REPO_SCOPES = { local: 'reposLocal', remote: 'reposRemote' } as const;
 type RepoScope = keyof typeof REPO_SCOPES;
 const SCOPES: RepoScope[] = ['local', 'remote'];
 const EMPTY_SELECTION = new Map<string, string | null>();
+const REPO_SUMMARY_MAX_LENGTH = 120;
+const REPO_DETAIL_MAX_LENGTH = 4_000;
 
 function repoIdentity(repo: MekaReviewCandidateRepo): string {
   return JSON.stringify([repo.targetType, repo.repoKey, repo.targetKey]);
@@ -60,6 +63,24 @@ function repoScanSlot(repo: MekaReviewCandidateRepo): `repoScan:${string}` {
 
 function isDuplicateScanWarning(warning: string): boolean {
   return /^Unable to scan a local P4 workspace[.!]?$/iu.test(warning.trim());
+}
+
+function AnalysisElapsedTime({ startedAt }: { startedAt?: number }) {
+  const { t } = useTranslation();
+  const [sampledAt, setSampledAt] = useState(Date.now);
+  useEffect(() => {
+    if (startedAt === undefined) return;
+    const timer = setInterval(() => setSampledAt(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+
+  const elapsed = startedAt === undefined ? 0 : Math.floor((sampledAt - startedAt) / 1_000);
+  return (
+    <span aria-hidden="true" className="inline-grid shrink-0 text-12 tabular-nums">
+      <span className="invisible col-start-1 row-start-1">({t('usageDetails.durationSeconds', '{{value}}s', { value: 88 })})</span>
+      {elapsed >= 10 && <span className="col-start-1 row-start-1">({t('usageDetails.durationSeconds', '{{value}}s', { value: elapsed })})</span>}
+    </span>
+  );
 }
 
 function useCollabReviewerEmails(sessionId: string | null): ReadonlySet<string> {
@@ -127,7 +148,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const submitting = task.submit.status === 'loading';
   const collabEmails = useCollabReviewerEmails(sessionId);
   const [jira, setJira] = useState<MekaReviewJiraIssue>();
-  const [summary, setSummary] = useState('');
+  const [repoDrafts, setRepoDrafts] = useState(() => new Map<string, RepoDraft>());
+  const [expandedDetails, setExpandedDetails] = useState(() => new Set<string>());
   const [reviewerOptions, setReviewerOptions] = useState<MekaReviewReviewerOption[]>();
   const [reviewerSelection, setReviewerSelection] = useState<MekaReviewReviewerOption[]>();
   const [autoMerge, setAutoMerge] = useState(false);
@@ -142,6 +164,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const pickerTrigger = useRef<HTMLButtonElement | null>(null);
   const autoMergeHintId = useId();
   const reviewerHintId = useId();
+  const repoFieldId = useId();
   const autoMergeLabel = t('mekaReviewSubmit.autoMerge', '自动合并');
 
   const loadReviewers = useCallback(() => {
@@ -244,13 +267,16 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const selectJira = (issue: MekaReviewJiraIssue) => {
     if (issue.key !== jira?.key) {
       clearAnalysis();
-      setSummary('');
+      if (jira) {
+        setRepoDrafts(new Map());
+        setExpandedDetails(new Set());
+      }
     }
     setJira(issue);
     setPicker(undefined);
   };
 
-  const rows = repos.map((repo) => {
+  const rows = repos.map((repo, index) => {
     const key = repoIdentity(repo);
     const slot = repoScanSlot(repo);
     const scanTask = task[slot];
@@ -263,10 +289,13 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     const confirmedEmpty = !repo.changedFiles.length && !failed && (repo.vcsState === undefined || repo.vcsState === 'ready');
     const conflicts = repo.changedFiles.filter((file) => file.conflict).length;
     const changelists = repo.repoKind === 'p4' ? new Set(repo.changedFiles.flatMap((file) => numberedChangelist(file) ?? [])).size : 0;
-    return { repo, key, paths, error, failed, confirmedEmpty, pending, waitingForScan, conflicts, changelists, localP4: repo.targetType === 'local_p4' };
+    return { repo, key, index, paths, error, failed, confirmedEmpty, pending, waitingForScan, conflicts, changelists, localP4: repo.targetType === 'local_p4' };
   });
   const scannableRepos = rows.filter(({ failed, pending }) => !failed && !pending).map(({ repo }) => repo);
   const hasChanges = scannableRepos.some(({ changedFiles }) => changedFiles.some((file) => !isFileBlocked(file)));
+  const updateRepoDraft = (key: string, fields: RepoDraft) => {
+    setRepoDrafts((previous) => new Map(previous).set(key, { ...previous.get(key), ...fields }));
+  };
   const analyze = () => {
     if (!bridge || !sessionId || !jira || !hasChanges || tasks.hasAnyLoading()) return;
     setAnalysisFeedback(undefined);
@@ -278,6 +307,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
       if (!result.ok) return;
       const suggestions = new Map(result.repos.map((repo) => [JSON.stringify([repo.repoKey, repo.targetKey]), repo]));
       const next: FileSelection = new Map();
+      const suggestedDrafts = new Map<string, RepoDraft>();
       for (const repo of scannableRepos) {
         const suggestion = suggestions.get(JSON.stringify([repo.repoKey, repo.targetKey]));
         const key = repoIdentity(repo);
@@ -287,17 +317,30 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         )).map(({ path }) => path));
         const paths = new Set(suggestion?.selectedPaths.filter((path) => allowed.has(path)));
         next.set(key, captureFileSelection(repo, paths));
+        const summary = suggestion?.suggestedSummary?.trim();
+        const detail = suggestion?.suggestedDetail?.trim();
+        if ((summary || detail) && repo.changedFiles.length > 0) suggestedDrafts.set(key, {
+          ...(summary && { summary: summary.slice(0, REPO_SUMMARY_MAX_LENGTH) }),
+          ...(detail && { detail: detail.slice(0, REPO_DETAIL_MAX_LENGTH) }),
+        });
       }
       setSelection(next);
-      setSummary(result.suggestedSummary ?? '');
+      if (suggestedDrafts.size > 0) {
+        setRepoDrafts((previous) => {
+          const next = new Map(previous);
+          for (const [key, fields] of suggestedDrafts) next.set(key, { ...previous.get(key), ...fields });
+          return next;
+        });
+      }
       setAnalysisFeedback(result.repos.filter(({ reason }) => Boolean(reason)));
     });
   };
 
   const included = rows.filter(({ paths }) => paths.length > 0);
-  const fileCount = included.reduce((total, { paths }) => total + paths.length, 0);
-  const canSubmit = Boolean(bridge && sessionId && jira && included.length > 0 && reviewers.length > 0 &&
-    !hasAnyLoading && !rows.some(({ waitingForScan }) => waitingForScan));
+  const selectedRepoCount = included.length;
+  const selectedFileCount = included.reduce((total, { paths }) => total + paths.length, 0);
+  const canSubmit = Boolean(bridge && sessionId && jira && reviewers.length > 0 && selectedRepoCount > 0 &&
+    selectedFileCount > 0 && !hasAnyLoading && !rows.some(({ waitingForScan }) => waitingForScan));
   const submit = () => {
     if (!canSubmit || !bridge || !sessionId || !jira || tasks.hasAnyLoading()) return;
     void tasks.run('submit', ({ request }) => request((requestId) => bridge.submitBatch({
@@ -305,12 +348,14 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         originSessionId: sessionId,
         jiraKey: jira.key,
         jiraTitle: jira.summary,
-        ...(summary.trim() && { submitSummary: summary.trim() }),
         ...(deviceId && { deviceId }),
         autoMerge,
         reviewers: reviewers.map(reviewerEmail),
-        items: included.map(({ repo, paths }) => {
+        items: included.map(({ repo, key, paths }) => {
           const reopen = selectedReopenChangelists(repo, new Set(paths));
+          const draft = repoDrafts.get(key);
+          const submitSummary = draft?.summary?.trim();
+          const description = draft?.detail?.trim();
           return {
             targetType: repo.targetType,
             repoKey: repo.repoKey,
@@ -323,6 +368,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             repositoryId: repo.repositoryId,
             remoteProjectId: repo.remoteProjectId,
             selectedPaths: paths,
+            ...(submitSummary && { submitSummary }),
+            ...(description && { description }),
             ...(reopen.length > 0 && { allowReopenFromChangelists: reopen }),
           };
         }),
@@ -367,54 +414,89 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const activeRows = rows.filter(({ confirmedEmpty }) => !confirmedEmpty);
   const emptyRows = rows.filter(({ confirmedEmpty }) => confirmedEmpty);
   const refreshLabel = t('mekaReviewSubmit.refreshRepoFiles', '刷新该仓库修改文件');
+  const summaryLabel = t('mekaReviewSubmit.repoSummaryLabel', '提交概览');
+  const summaryPlaceholder = t('mekaReviewSubmit.repoSummaryPlaceholder', '等待 AI 自动生成，或输入一句话总结');
+  const detailLabel = t('mekaReviewSubmit.repoDetailLabel', '详细说明');
+  const detailFilled = t('mekaReviewSubmit.repoDetailFilled', '已填');
+  const detailPlaceholder = t('mekaReviewSubmit.repoDetailPlaceholder', '等待 AI 自动生成，或补充改动详情');
 
-  const renderRepoRow = ({ key, repo, paths, error, failed, confirmedEmpty, pending, conflicts, changelists, localP4 }: typeof rows[number]) => (
-    <li key={key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-1.5 first:pt-0">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <Tip text={repo.canonicalDir ?? repo.depotRoot ?? repo.repoKey} mono>
-          <span className="truncate text-13 font-medium text-[var(--text-primary)]">{repo.displayName}</span>
-        </Tip>
-        <Badge>{repoKindLabel(t, repo.repoKind)}</Badge>
-        {!localP4 && repo.sourceKind === 'account_remote_workspace' && (
-          <Badge tone="outline">{t('mekaReviewSubmit.sourceRemoteWorkspace', '远程工作区')}</Badge>
-        )}
-        {!localP4 && repo.sourceKind === 'account_remote_project' && (
-          <Badge tone="outline">{t('mekaReviewSubmit.sourceRemoteProject', '远程项目')}</Badge>
-        )}
-        {repo.branch && <span title={repo.targetBranch ?? repo.branch} className="max-w-full truncate font-mono text-11 text-[var(--text-secondary)]">{repo.branch}</span>}
-        {repo.detachedHead && <Badge tone="outline" title={repo.headSha ?? undefined}>{t('mekaReviewSubmit.detachedHead', '分离 HEAD')}</Badge>}
-        {repo.truncated && <Badge tone="outline" className="text-[var(--warning-fg)]">{t('mekaReviewSubmit.truncatedScan', '扫描结果已截断')}</Badge>}
-        {repo.existingActiveRun && <Badge tone="outline" title={t('mekaReviewSubmit.existingRunHint', '此仓库已有进行中的提审，本次提交会附着到已有记录')}>
-          {t('mekaReviewSubmit.activeRunBadge', '进行中')}
-        </Badge>}
-        {changelists > 0 && <Badge tone="outline" className="tabular-nums">{t('mekaReviewSubmit.numberedClCount', '已编号 CL · {{count}}', { count: changelists })}</Badge>}
-        {conflicts > 0 && <Badge tone="outline" className="tabular-nums text-[var(--text-danger)]">{t('mekaReviewSubmit.conflictCount', '冲突 · {{count}}', { count: conflicts })}</Badge>}
-        {(repo.changedFiles.length > 0 || (confirmedEmpty && !pending)) && <span className="text-12 tabular-nums text-[var(--text-secondary)]">
-          {repo.changedFiles.length
-            ? t('mekaReviewSubmit.fileCountSelected', '已选 {{selected}} / 共 {{total}} 个文件', { selected: paths.length, total: repo.changedFiles.length })
-            : t('mekaReviewSubmit.fileCountZero', '0 个修改')}
-        </span>}
-        {failed && <span className="basis-full break-words text-12 text-[var(--text-danger)]" role="alert">
-          {t('mekaReviewSubmit.scanFailed', '扫描失败')}{error && !isDuplicateScanWarning(error) && <> · {formatMekaReviewScanDetail(t, error)}</>}
-        </span>}
-        {repo.scanWarnings?.filter((warning) => warning !== error && !isDuplicateScanWarning(warning)).map((warning, index) => (
-          <span key={index} className="basis-full break-words text-12 text-[var(--warning-fg)]">{formatMekaReviewScanDetail(t, warning)}</span>
-        ))}
-      </div>
-      <div className="flex shrink-0 items-center gap-1">
-        <Button variant="secondary" size="sm" compact disabled={failed || pending || refreshingRepos || (!localP4 && !repo.changedFiles.length) || analyzing || submitting}
-          onClick={(event) => openPicker({ type: 'files', repoKey: key }, event.currentTarget)}>
-          {t('mekaReviewSubmit.selectFiles', '选择文件')}
-        </Button>
-        <Tip text={refreshLabel}>
-          <Button variant="secondary" tone="quiet" size="sm" compact className="w-7" aria-label={refreshLabel} aria-busy={pending}
-            disabled={pending || refreshingRepos || analyzing || submitting} onClick={() => void scanRepo(repo)}>
-            <span className={pending ? 'inline-flex motion-safe:animate-spin' : 'inline-flex'}>
-              <RefreshCw size={14} aria-hidden="true" />
-            </span>
+  const renderRepoRow = ({ key, index, repo, paths, error, failed, confirmedEmpty, pending, conflicts, changelists, localP4 }: typeof rows[number]) => (
+    <li key={key} className="overflow-hidden rounded-xl border border-[var(--border-default)]/70 bg-[var(--surface)]/50">
+      <div className="grid items-center gap-x-3 gap-y-1.5 px-3.5 py-2.5 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 self-center">
+          <Badge>{repoKindLabel(t, repo.repoKind)}</Badge>
+          <Tip text={repo.canonicalDir ?? repo.depotRoot ?? repo.repoKey} mono>
+            <span className="truncate text-13 font-medium text-[var(--text-primary)]">{repo.displayName}</span>
+          </Tip>
+          {(repo.changedFiles.length > 0 || (confirmedEmpty && !pending)) && <span className="text-12 tabular-nums text-[var(--text-secondary)]">
+            {repo.changedFiles.length
+              ? t('mekaReviewSubmit.fileCountSelected', '已选 {{selected}} / 共 {{total}} 个文件', { selected: paths.length, total: repo.changedFiles.length })
+              : t('mekaReviewSubmit.fileCountZero', '0 个修改')}
+          </span>}
+          {!localP4 && repo.sourceKind === 'account_remote_workspace' && (
+            <Badge tone="outline">{t('mekaReviewSubmit.sourceRemoteWorkspace', '远程工作区')}</Badge>
+          )}
+          {!localP4 && repo.sourceKind === 'account_remote_project' && (
+            <Badge tone="outline">{t('mekaReviewSubmit.sourceRemoteProject', '远程项目')}</Badge>
+          )}
+          {repo.branch && <span title={repo.targetBranch ?? repo.branch} className="max-w-full truncate font-mono text-11 text-[var(--text-secondary)]">{repo.branch}</span>}
+          {repo.detachedHead && <Badge tone="outline" title={repo.headSha ?? undefined}>{t('mekaReviewSubmit.detachedHead', '分离 HEAD')}</Badge>}
+          {repo.truncated && <Badge tone="outline" className="text-[var(--warning-fg)]">{t('mekaReviewSubmit.truncatedScan', '扫描结果已截断')}</Badge>}
+          {repo.existingActiveRun && <Badge tone="outline" title={t('mekaReviewSubmit.existingRunHint', '此仓库已有进行中的提审，本次提交会附着到已有记录')}>
+            {t('mekaReviewSubmit.activeRunBadge', '进行中')}
+          </Badge>}
+          {changelists > 0 && <Badge tone="outline" className="tabular-nums">{t('mekaReviewSubmit.numberedClCount', '已编号 CL · {{count}}', { count: changelists })}</Badge>}
+          {conflicts > 0 && <Badge tone="outline" className="tabular-nums text-[var(--text-danger)]">{t('mekaReviewSubmit.conflictCount', '冲突 · {{count}}', { count: conflicts })}</Badge>}
+          {failed && <span className="basis-full break-words text-12 text-[var(--text-danger)]" role="alert">
+            {t('mekaReviewSubmit.scanFailed', '扫描失败')}{error && !isDuplicateScanWarning(error) && <> · {formatMekaReviewScanDetail(t, error)}</>}
+          </span>}
+          {repo.scanWarnings?.filter((warning) => warning !== error && !isDuplicateScanWarning(warning)).map((warning, warningIndex) => (
+            <span key={warningIndex} className="basis-full break-words text-12 text-[var(--warning-fg)]">{formatMekaReviewScanDetail(t, warning)}</span>
+          ))}
+        </div>
+        <div className="flex shrink-0 items-center justify-end gap-1">
+          <Button variant="secondary" size="sm" compact disabled={failed || pending || refreshingRepos || (!localP4 && !repo.changedFiles.length) || analyzing || submitting}
+            onClick={(event) => openPicker({ type: 'files', repoKey: key }, event.currentTarget)}>
+            {t('mekaReviewSubmit.selectFiles', '选择文件')}
           </Button>
-        </Tip>
+          <Tip text={refreshLabel}>
+            <Button variant="secondary" tone="quiet" size="sm" compact className="w-7" aria-label={refreshLabel} aria-busy={pending}
+              disabled={pending || refreshingRepos || analyzing || submitting} onClick={() => void scanRepo(repo)}>
+              <span className={pending ? 'inline-flex motion-safe:animate-spin' : 'inline-flex'}>
+                <RefreshCw size={14} aria-hidden="true" />
+              </span>
+            </Button>
+          </Tip>
+        </div>
       </div>
+      {!failed && repo.changedFiles.length > 0 && (
+        <div className="border-t border-[var(--border-default)]/50 bg-[var(--surface-elevated)]/40 px-3.5 py-2 focus-within:bg-[var(--surface-elevated)]/80">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <label htmlFor={`${repoFieldId}-summary-${index}`} className="shrink-0 text-12 text-[var(--text-secondary)]">{summaryLabel}</label>
+            <input id={`${repoFieldId}-summary-${index}`} type="text"
+              className="min-w-0 flex-[1_1_6rem] border-0 bg-transparent text-13 text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none disabled:text-[var(--text-disabled)]"
+              value={repoDrafts.get(key)?.summary ?? ''} onChange={(event) => updateRepoDraft(key, { summary: event.currentTarget.value })}
+              maxLength={REPO_SUMMARY_MAX_LENGTH} placeholder={summaryPlaceholder} disabled={analyzing || submitting} />
+            <Button tone="quiet" size="sm" compact className="ml-auto" aria-expanded={expandedDetails.has(key)} aria-controls={`${repoFieldId}-detail-${index}`}
+              disabled={analyzing || submitting} onClick={() => setExpandedDetails((previous) => {
+                const next = new Set(previous);
+                if (next.has(key)) next.delete(key);
+                else next.add(key);
+                return next;
+              })}>
+              {detailLabel}{repoDrafts.get(key)?.detail?.trim() && <> · {detailFilled}</>}
+            </Button>
+          </div>
+          <div id={`${repoFieldId}-detail-${index}`} className="mt-2 border-t border-[var(--border-default)]/50 pt-2" hidden={!expandedDetails.has(key)}>
+            {expandedDetails.has(key) && (
+              <textarea aria-label={detailLabel} rows={3} maxLength={REPO_DETAIL_MAX_LENGTH}
+                className="block w-full resize-y border-0 bg-transparent text-13 text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none disabled:text-[var(--text-disabled)]"
+                value={repoDrafts.get(key)?.detail ?? ''} onChange={(event) => updateRepoDraft(key, { detail: event.currentTarget.value })}
+                placeholder={detailPlaceholder} disabled={analyzing || submitting} />
+            )}
+          </div>
+        </div>
+      )}
     </li>
   );
 
@@ -423,7 +505,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
-          className="modal-panel fixed inset-0 z-modal m-auto flex h-fit max-h-[calc(100vh-32px)] w-[min(640px,calc(100vw-32px))] flex-col overflow-hidden focus:outline-none"
+          className="modal-panel fixed inset-0 z-modal m-auto flex h-fit max-h-[min(82vh,760px)] w-[min(780px,calc(100vw-32px))] flex-col overflow-hidden focus:outline-none sm:w-[min(780px,calc(100vw-48px))]"
           style={WINDOW_NO_DRAG_STYLE}
           onOpenAutoFocus={() => {
             opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -434,7 +516,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           }}
           onPointerDownOutside={(event) => event.preventDefault()}
         >
-          <header className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-default)] px-5 py-4">
+          <header className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-default)] px-4 py-4 sm:px-5">
             <div>
               <Dialog.Title className="text-18 font-medium text-[var(--text-primary)]">{t('mekaReviewSubmit.title', '提审')}</Dialog.Title>
               <Dialog.Description className="mt-1 text-12 text-[var(--text-secondary)]">
@@ -447,12 +529,12 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
               </Button>
             )}
           </header>
-          <div className="min-h-0 divide-y divide-[var(--border-default)] overflow-y-auto px-5" aria-busy={submitting}>
+          <div className="min-h-0 divide-y divide-[var(--border-default)] overflow-y-auto px-4 sm:px-5" aria-busy={submitting}>
             <div className={FORM_ROW}>
               <div className={FIELD_LABEL}>
-                {t('mekaReviewSubmit.fieldJira', 'Jira 单')} <span aria-hidden="true">*</span>
+                {t('mekaReviewSubmit.fieldJira', 'Jira 单')}
               </div>
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-13 text-[var(--text-primary)]">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-13 text-[var(--text-primary)] max-sm:col-span-2 max-sm:row-start-2 max-sm:empty:hidden">
                 {jira && <>
                   <span className="shrink-0 font-mono font-semibold">{jira.key}</span>
                   <span className="min-w-16 flex-1 truncate" title={jira.summary}>{jira.summary}</span>
@@ -464,7 +546,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             </div>
 
             <div className={cn(FORM_ROW, 'items-start')}>
-              <h3 className={FIELD_LABEL + ' py-1.5'}>{t('mekaReviewSubmit.fieldRepos', '仓库')}</h3>
+              <h3 className={FIELD_LABEL + ' py-1.5 max-sm:col-span-2'}>{t('mekaReviewSubmit.fieldRepos', '仓库')}</h3>
               <div className="col-span-2 min-w-0">
                 {repos.length === 0 && (loadingRepos && !refreshingRepos ? (
                   <p role="status" className="flex items-center gap-2 py-1.5 text-13 text-[var(--text-secondary)]">
@@ -474,7 +556,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
                   <p className="py-1.5 text-13 text-[var(--text-secondary)]">{t('mekaReviewSubmit.noRepos', '暂无关联仓库')}</p>
                 ))}
                 {rows.length > 0 && (
-                  <ul className="divide-y divide-[var(--border-default)]">
+                  <ul className="space-y-2">
                     {activeRows.map(renderRepoRow)}
                     {emptyRows.length > 0 && (
                       <li key="empty-repos" className="py-1.5">
@@ -500,18 +582,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
                   </div>
                 ))}
                 <div className="flex min-h-8 flex-wrap items-center justify-end gap-2 pt-1.5">
-                  {analyzing && <Button tone="quiet" size="sm" compact onClick={clearAnalysis}>{t('mekaReviewSubmit.aiCancel', '取消分析')}</Button>}
                   <Button variant="secondary" size="sm" compact loading={refreshingRepos} disabled={!bridge || !sessionId || hasAnyLoading} onClick={() => void refreshRepos()}>
                     {t('mekaReviewSubmit.refreshRepos', '刷新仓库')}
                   </Button>
-                  <Tip text={analysisDisabled}>
-                    <span className="inline-flex" tabIndex={analysisDisabled ? 0 : undefined}>
-                      <Button variant="secondary" size="sm" compact loading={analyzing} disabled={Boolean(analysisDisabled) || hasAnyLoading}
-                        aria-label={analyzing ? t('mekaReviewSubmit.aiAnalyzing', '正在分析关联文件…') : undefined} onClick={analyze}>
-                        <Sparkles size={14} aria-hidden="true" />{t('mekaReviewSubmit.aiAnalyze', 'AI 自动分析关联文件')}
-                      </Button>
-                    </span>
-                  </Tip>
                 </div>
                 {isTaskFailure(task.aiAnalyze) && (
                   <div className="mt-2 flex items-center justify-between gap-2">
@@ -537,9 +610,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
 
             <div className={FORM_ROW}>
               <div className={FIELD_LABEL}>
-                {t('mekaReviewSubmit.fieldReviewers', '评审人')} <span aria-hidden="true">*</span>
+                {t('mekaReviewSubmit.fieldReviewers', '评审人')}
               </div>
-              <div className="flex min-w-0 flex-wrap gap-1.5">
+              <div className="flex min-w-0 flex-wrap gap-1.5 max-sm:col-span-2 max-sm:row-start-2 max-sm:empty:hidden">
                 {task.reviewers.status === 'loading' && <span role="status" className="flex items-center gap-1.5 text-12 text-[var(--text-secondary)]"><Spinner size={12} />{t('mekaReviewSubmit.loadingReviewers', '正在加载评审人…')}</span>}
                 {isTaskFailure(task.reviewers) && <div className="flex flex-wrap items-center gap-1.5">
                   <span role="alert" className="break-words text-12 text-[var(--text-danger)]">{formatMekaReviewError(t, 'reviewers', task.reviewers)}</span>
@@ -569,10 +642,10 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
               </span>
             </label>
           </div>
-          <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-5 py-3">
-            <div className="flex-1 text-12 tabular-nums text-[var(--text-secondary)]">
+          <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-4 py-3 sm:px-5">
+            <div className="min-w-0 flex-[1_1_8rem] break-words text-12 tabular-nums text-[var(--text-secondary)]">
               {t('mekaReviewSubmit.footerSummary', '将提交 {{repoCount}} 个仓库 · 共 {{fileCount}} 个文件', {
-                repoCount: included.length, fileCount,
+                repoCount: selectedRepoCount, fileCount: selectedFileCount,
               })}
               <p id={reviewerHintId} className="mt-1 min-h-4" role={hasAnyLoading ? 'status' : undefined}>
                 {hasAnyLoading ? t('mekaReviewSubmit.waitForTasks', '等待后台任务完成…')
@@ -580,13 +653,40 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
               </p>
               {isTaskFailure(task.submit) && <p role="alert" className="mt-1 break-words text-[var(--text-danger)]">{formatMekaReviewError(t, 'submit', task.submit)}</p>}
             </div>
-            <Dialog.Close asChild>
-              <Button variant="secondary" disabled={submitting}>{t('mekaReviewSubmit.cancel', '取消')}</Button>
-            </Dialog.Close>
-            <Button variant="cta" disabled={!canSubmit} aria-busy={submitting} aria-describedby={missingReviewer ? reviewerHintId : undefined} onClick={submit}>
-              {submitting ? <><Spinner size={12} />{t('mekaReviewSubmit.submitting', '提审中…')}</>
-                : isTaskFailure(task.submit) ? t('mekaReviewSubmit.retrySubmit', '重试提审') : t('mekaReviewSubmit.submit', '发起提审')}
-            </Button>
+            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+              <Dialog.Close asChild>
+                <Button variant="secondary" compact disabled={submitting} onClick={(event) => {
+                  if (!analyzing) return;
+                  event.preventDefault();
+                  clearAnalysis();
+                }}>
+                  <span className="inline-grid text-center">
+                    <span className={cn('col-start-1 row-start-1', analyzing && 'invisible')} aria-hidden={analyzing}>
+                      {t('mekaReviewSubmit.cancel', '取消')}
+                    </span>
+                    <span className={cn('col-start-1 row-start-1', !analyzing && 'invisible')} aria-hidden={!analyzing}>
+                      {t('mekaReviewSubmit.aiCancel', '取消分析')}
+                    </span>
+                  </span>
+                </Button>
+              </Dialog.Close>
+              <Tip text={analysisDisabled}>
+                <span className="inline-flex" tabIndex={analysisDisabled ? 0 : undefined}>
+                  <Button variant="secondary" compact aria-busy={analyzing || undefined} disabled={Boolean(analysisDisabled) || hasAnyLoading}
+                    aria-label={analyzing ? t('mekaReviewSubmit.aiAnalyzing', '正在分析关联文件…') : undefined} onClick={analyze}>
+                    <span aria-hidden="true" className="inline-flex size-3.5 shrink-0 items-center justify-center">
+                      {analyzing ? <Spinner size={14} /> : <Sparkles size={14} />}
+                    </span>
+                    {t('mekaReviewSubmit.aiAnalyze', 'AI 自动分析关联文件')}
+                    <AnalysisElapsedTime startedAt={task.aiAnalyze.status === 'loading' ? task.aiAnalyze.startedAt : undefined} />
+                  </Button>
+                </span>
+              </Tip>
+              <Button variant="cta" compact disabled={!canSubmit} aria-busy={submitting} aria-describedby={missingReviewer ? reviewerHintId : undefined} onClick={submit}>
+                {submitting ? <><Spinner size={12} />{t('mekaReviewSubmit.submitting', '提审中…')}</>
+                  : isTaskFailure(task.submit) ? t('mekaReviewSubmit.retrySubmit', '重试提审') : t('mekaReviewSubmit.submit', '发起提审')}
+              </Button>
+            </div>
           </footer>
 
           {pickerProps && picker?.type === 'jira' && <MekaReviewJiraPickerDialog {...pickerProps} projectKey={projectKey} onSelect={selectJira} />}

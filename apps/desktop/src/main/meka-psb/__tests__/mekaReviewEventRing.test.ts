@@ -54,6 +54,22 @@ describe('Meka review event ring', () => {
     expect(result).toContain('<redacted:content>');
   });
 
+  it('keeps an eight-turn analysis trace readable in diagnostics and masks unsafe route IDs', async () => {
+    const { listMekaReviewEvents, mekaReviewTraceRoute, recordMekaReviewScopeTrace, redactMekaReviewDiagnosticText } = await freshRing();
+    const route = mekaReviewTraceRoute('cindy-ai', 'git/path/sk-fixture');
+    expect(route).toBe('cindy-ai/<redacted>');
+    expect(mekaReviewTraceRoute('xd', 'C:/private-model')).toBe('xd/<redacted>');
+    recordMekaReviewScopeTrace({ mode: 'tool-loop', route, prefetch: { reads: 6, bytes: 12000 }, retries: 2,
+      rounds: Array.from({ length: 8 }, (_, i) => ({ started: 0, ms: 9999, reads: 2, bytes: 6400, repos: 3, submit: 1, rejected: i === 3 })),
+    }, 'session-a', 80_000, 'TIMEOUT');
+    const [event] = listMekaReviewEvents({ sessionId: 'session-a' });
+    expect(event).toMatchObject({ ok: false, timedOut: true, durationMs: 80000 });
+    expect(JSON.parse(redactMekaReviewDiagnosticText(event.message!, undefined, 320))).toMatchObject({
+      mode: 'tool-loop', route, retry: 'invalid_scope', retries: 2, status: 'TIMEOUT', turns: 8,
+    });
+    expect(JSON.stringify(event)).not.toContain('sk-fixture');
+  });
+
   it('preserves HTTP origins and known routes while masking URL secrets and filesystem paths', async () => {
     const { redactMekaReviewDiagnosticText } = await freshRing();
     const clean = (value: string) => redactMekaReviewDiagnosticText(value, 'C:\\Users\\person');

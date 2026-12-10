@@ -260,7 +260,7 @@ export const PI_KERNEL_INSTALL_TIMEOUT_MS = 210_000;
 export const MCP_APP_OPEN_TIMEOUT_MS = 120_000;
 // Shared review analysis has a 30s model budget. Scans and submission also
 // wait for workspace discovery and PSB, with time left for the reply to travel.
-const SHARED_MEKA_REVIEW_ANALYZE_TIMEOUT_MS = 60_000;
+const SHARED_MEKA_REVIEW_ANALYZE_TIMEOUT_MS = 95_000;
 const SHARED_MEKA_REVIEW_SCAN_AND_SUBMIT_TIMEOUT_MS = 120_000;
 const SHARED_MEKA_REVIEW_REPO_SCAN_TIMEOUT_MS = 25_000;
 const SHARED_MEKA_REVIEW_RECONCILE_TIMEOUT_MS = 95_000;

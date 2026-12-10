@@ -164,6 +164,8 @@ import {
 import { __testing as health, dismissAuxiliaryModelNotice, setAuxiliaryModelHealthBroadcaster, getAuxiliaryModelHealthSnapshot } from '../auxiliary-model-health.js';
 import { resetUtilityReasoningMemory } from '../utilityReasoningPlan.js';
 import { AUTO_AUXILIARY_MODEL_CHAIN } from '../../../shared/auxiliaryModelChain.js';
+import { encodeCatalogModelPin } from '../../../shared/catalogModelPin.js';
+import type { AuxiliaryToolRoute } from '../oneShotCandidatesCore.js';
 import { setAuxiliaryChainOutcomeListener } from '../auxiliaryChainOutcomeSink.js';
 import { trustedHttpError } from '../auxiliaryUpstreamError.js';
 
@@ -242,6 +244,54 @@ describe('utility one-shot candidates', () => {
         missingCredentialMessage: 'api key missing',
       },
     ]);
+  });
+
+  it('runs the native tool callback through configured route fallback, metering and health', async () => {
+    const providers = ['first', 'second'].map(id => buildUserProvider({ id, name: id, runtimes: {
+      pi: { baseUrl: 'https://' + id + '.example/v1', wireProtocol: 'openai-chat', models: [{ id: 'tool-model', name: 'Tool model' }] },
+    } }));
+    activeCatalog.mockReturnValue({ providers } as never);
+    chainState.source = 'custom';
+    chainState.refs = providers.map(provider => encodeCatalogModelPin({ providerId: provider.id, agentKind: 'pi', model: 'tool-model' }));
+    readCustomKey.mockReturnValue('fixture-key');
+    const executeToolLoop = vi.fn(async (route: AuxiliaryToolRoute) => {
+      await route.beforeDispatch();
+      expect(route.api).toBe('openai-completions');
+      expect(route.credential).toBe('fixture-key');
+      if (route.providerId === providers[0].id) { route.observeHttpStatus(503); return 'failed'; }
+      await route.recordUsage({ inputTokens: 31, outputTokens: 8 });
+      return 'completed';
+    });
+    const outcome = vi.fn();
+    setAuxiliaryChainOutcomeListener(outcome);
+    try {
+      await expect(requestUtilityText(null, '', { source: 'meka-review-scope', sessionId: 'task', executeToolLoop }))
+        .resolves.toMatchObject({ ok: true, providerId: providers[1].id,
+          attempts: [{ providerId: providers[0].id, reason: 'http_error', httpStatus: 503 }] });
+      expect(usageSink.record).toHaveBeenCalledExactlyOnceWith({ inputTokens: 31, outputTokens: 8 },
+        { providerId: providers[1].id, model: 'tool-model', transport: 'openai-completions', source: 'meka-review-scope', sessionId: 'task' });
+      expect(usageSink.close).toHaveBeenCalledOnce();
+      expect(outcome).toHaveBeenCalledWith('success');
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally { setAuxiliaryChainOutcomeListener(null); }
+  });
+
+  it('uses the same Claude OAuth credential fence for tool-loop dispatch', async () => {
+    const provider = { id: 'claude-oauth', source: 'user', agents: ['claude-code'], auth: { method: 'oauth' },
+      routing: { 'claude-code': { upstream: 'https://claude.example/api', authStrategy: 'oauth-token',
+        headerOverride: { 'x-api-key': 'old-key' } } },
+      models: { 'claude-code': [{ id: 'claude-tools', name: 'Claude Tools', contextWindow: 100_000 }] } };
+    activeCatalog.mockReturnValue({ providers: [provider] } as never);
+    chainState.refs = [encodeCatalogModelPin({ providerId: provider.id, agentKind: 'claude-code', model: 'claude-tools' })];
+    readGenericOAuthToken.mockReturnValue('current-oauth');
+    await expect(requestUtilityText(null, '', { executeToolLoop: async route => {
+      expect(route.api).toBe('anthropic-messages');
+      expect(route.headers).toMatchObject({ Authorization: 'Bearer current-oauth' });
+      expect(route.headers).not.toHaveProperty('x-api-key');
+      readGenericOAuthToken.mockReturnValue('next-oauth');
+      await expect(route.beforeDispatch()).rejects.toMatchObject({ name: 'AbortError' });
+      return 'unsupported';
+    } })).resolves.toMatchObject({ ok: false, reason: 'no_candidate' });
   });
 
   describe('custom Auto-review fallback', () => {

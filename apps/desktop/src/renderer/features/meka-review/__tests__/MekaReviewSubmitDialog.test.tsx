@@ -67,8 +67,9 @@ const candidates: MekaReviewCandidatesResponse = { projectKey: 'SAGA2', batchId:
 const submitted: MekaReviewSubmitBatchResponse = { batchId: 'batch-1', submitTitle: jira.key + ' ' + jira.summary, runs: [] };
 const analysis: MekaReviewScopeAnalyzeResult = {
   ok: true,
-  suggestedSummary: '修复令牌刷新并发',
-  repos: [{ repoKey: local.repoKey, targetKey: local.targetKey, selectedPaths: ['auth/login.ts', 'not-a-candidate'], reason: '影响登录流程' }],
+  suggestedSummary: '批级概览',
+  repos: [{ repoKey: local.repoKey, targetKey: local.targetKey, selectedPaths: ['auth/login.ts', 'not-a-candidate'],
+    reason: '影响登录流程', suggestedSummary: '修复令牌刷新并发', suggestedDetail: '同步刷新操作。\n避免重复请求。' }],
 };
 
 function setupBridge() {
@@ -150,29 +151,83 @@ async function selectLocalFile(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('MekaReviewSubmitDialog', () => {
-  it('loads both scopes, starts with zero selected, and folds unchanged repositories', async () => {
+  it('orders repository type, name and count, with blank summaries and unchanged repositories collapsed', async () => {
     const { user } = renderDialog();
     await screen.findByText('GameDepot');
     expect(bridge.listCandidates).toHaveBeenCalledTimes(2);
     expect(bridge.listCandidates).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1', scope: 'local', requestId: expect.any(String) }));
     expect(bridge.listCandidates).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1', scope: 'remote', refreshRemoteVcs: false }));
-    expect(within(repoRow('GameDepot')).getByText('P4')).toBeTruthy();
-    expect(within(repoRow('GameDepot')).getByText('已选 0 / 共 2 个文件').classList.contains('tabular-nums')).toBe(true);
+    const depot = within(repoRow('GameDepot'));
+    const kind = depot.getByText('P4');
+    const name = depot.getByText('GameDepot');
+    const count = depot.getByText('已选 0 / 共 2 个文件');
+    expect(kind.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(name.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(count.classList.contains('tabular-nums')).toBe(true);
+    const summary = depot.getByRole<HTMLInputElement>('textbox', { name: '提交概览' });
+    const detailsToggle = depot.getByRole('button', { name: '详细说明' });
+    const upper = repoRow('GameDepot').firstElementChild;
+    const lower = repoRow('GameDepot').lastElementChild;
+    expect(upper?.contains(count)).toBe(true);
+    expect(upper?.contains(depot.getByRole('button', { name: '选择文件' }))).toBe(true);
+    expect(lower?.contains(summary)).toBe(true);
+    expect(lower?.contains(detailsToggle)).toBe(true);
+    expect(lower?.classList.contains('border-t')).toBe(true);
+    expect(summary.classList.contains('border-0')).toBe(true);
+    expect(summary.value).toBe('');
+    expect(summary.maxLength).toBe(120);
+    expect(summary.placeholder).toBe('等待 AI 自动生成，或输入一句话总结');
+    expect(detailsToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(depot.queryByRole('textbox', { name: '详细说明' })).toBeNull();
+    await user.click(detailsToggle);
+    const detail = depot.getByRole('textbox', { name: '详细说明' });
+    expect(detailsToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(lower?.contains(detail)).toBe(true);
+    expect(detail.classList.contains('border-0')).toBe(true);
+    await user.click(detailsToggle);
+    expect(detailsToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(depot.queryByRole('textbox', { name: '详细说明' })).toBeNull();
     expect(within(repoRow('App')).getByText('Git 根仓')).toBeTruthy();
     expect(within(repoRow('App')).getByText('进行中')).toBeTruthy();
     expect(screen.queryByText('Lib')).toBeNull();
     await user.click(screen.getByRole('button', { name: '无修改的仓库（1）' }));
+    expect(repoRow('Lib').children).toHaveLength(1);
     expect(within(repoRow('Lib')).getByText('Git 子仓')).toBeTruthy();
     expect(within(repoRow('Lib')).getByText('0 个修改')).toBeTruthy();
+    expect(within(repoRow('Lib')).queryByRole('textbox', { name: '提交概览' })).toBeNull();
+    expect(within(repoRow('Lib')).queryByRole('button', { name: '详细说明' })).toBeNull();
     expect(within(repoRow('Lib')).getByRole<HTMLButtonElement>('button', { name: '选择文件' }).disabled).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' }).disabled).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'AI 自动分析关联文件' }).disabled).toBe(true);
     expect(bridge.searchJira).not.toHaveBeenCalled();
     expect(screen.queryByRole('textbox', { name: '提交摘要' })).toBeNull();
     const reviewerLabel = screen.getByText('评审人');
-    expect(reviewerLabel.textContent).toBe('评审人 *');
-    expect(reviewerLabel.className).toBe(screen.getByText('Jira 单').className);
+    const jiraLabel = screen.getByText('Jira 单');
+    expect(reviewerLabel.textContent).toBe('评审人');
+    expect(jiraLabel.textContent).toBe('Jira 单');
+    expect(reviewerLabel.className).toBe(jiraLabel.className);
     expect(screen.queryByText('可选')).toBeNull();
+  });
+
+  it('keeps analysis next to submit in the footer and requires selected files before submitting', async () => {
+    const { user } = renderDialog();
+    await screen.findByText('GameDepot');
+    const cancel = screen.getByRole('button', { name: '取消' });
+    const analyze = screen.getByRole<HTMLButtonElement>('button', { name: 'AI 自动分析关联文件' });
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' });
+    const footer = submit.closest('footer')!;
+    expect(within(footer).getAllByRole('button')).toEqual([cancel, analyze, submit]);
+    expect(footer.contains(screen.getByRole('button', { name: '刷新仓库' }))).toBe(false);
+
+    await selectReviewer(user);
+    expect(submit.disabled).toBe(true);
+    await selectJira(user);
+    expect(submit.disabled).toBe(true);
+    expect(within(footer).getByRole('button', { name: 'AI 自动分析关联文件' })).toHaveProperty('disabled', false);
+    await user.click(submit);
+    expect(bridge.submitBatch).not.toHaveBeenCalled();
+    await selectLocalFile(user);
+    expect(submit.disabled).toBe(false);
   });
 
   it('labels remote workspace and remote project repositories separately', async () => {
@@ -223,6 +278,7 @@ describe('MekaReviewSubmitDialog', () => {
       ],
     }));
     expect(bridge.submitBatch.mock.calls[0][0]).not.toHaveProperty('submitSummary');
+    expect(bridge.submitBatch.mock.calls[0][0].items[0]).not.toHaveProperty('submitSummary');
   });
 
   it('loads recent Jira issues, debounces a search, and selects via the keyboard', async () => {
@@ -389,10 +445,12 @@ describe('MekaReviewSubmitDialog', () => {
     expect(refresh.getAttribute('aria-busy')).toBe('true');
     expect(bridge.scanRepo).toHaveBeenCalledOnce();
     expect(row.queryByText('0 个修改')).toBeNull();
+    expect(row.queryByRole('textbox', { name: '提交概览' })).toBeNull();
     expect(within(repoRow('App')).getByRole<HTMLButtonElement>('button', { name: '选择文件' }).disabled).toBe(false);
     await act(() => vi.advanceTimersByTimeAsync(15_000));
     expect(row.getByRole('alert').textContent).toContain('仓库扫描超时');
     expect(row.queryByText('0 个修改')).toBeNull();
+    expect(row.queryByRole('textbox', { name: '提交概览' })).toBeNull();
     expect(bridge.cancel).toHaveBeenCalledWith({ requestId: bridge.scanRepo.mock.calls[0][0].requestId });
     await act(async () => { fireEvent.click(refresh); });
     expect(row.getByText('已选 0 / 共 2 个文件')).toBeTruthy();
@@ -418,12 +476,14 @@ describe('MekaReviewSubmitDialog', () => {
     const { user } = renderDialog();
     expect(screen.queryByText('GameDepot')).toBeNull();
     await user.click(await screen.findByRole('button', { name: '无修改的仓库（2）' }));
+    expect(within(repoRow('GameDepot')).queryByRole('textbox', { name: '提交概览' })).toBeNull();
     await user.click(within(repoRow('GameDepot')).getByRole('button', { name: '选择文件' }));
     await user.click(screen.getByRole('button', { name: /Reconcile/ }));
     expect(bridge.scanRepo).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetKey: local.targetKey, mode: 'reconcile' }));
     expect(await screen.findByRole('checkbox', { name: 'auth/login.ts' })).toHaveProperty('checked', false);
     await user.keyboard('{Escape}');
     expect(within(repoRow('GameDepot')).getByText('已选 0 / 共 2 个文件')).toBeTruthy();
+    expect(within(repoRow('GameDepot')).getByRole('textbox', { name: '提交概览' })).toHaveProperty('value', '');
   });
 
   it('gates submission while each picker has a request in flight', async () => {
@@ -486,51 +546,130 @@ describe('MekaReviewSubmitDialog', () => {
     }));
   });
 
-  it('applies AI scope and summary, then keeps them if another analysis fails', async () => {
-    const { user } = renderDialog();
+  it('fills summaries and multiline details by repository, permits edits, and sends them on their items', async () => {
+    const { user, onSubmitted } = renderDialog();
     await screen.findByText('GameDepot');
     await selectJira(user);
     await selectReviewer(user);
+    bridge.analyzeScope.mockResolvedValueOnce({ ...analysis, repos: [
+      { repoKey: root.repoKey, targetKey: root.targetKey, selectedPaths: ['auth/token.ts'],
+        reason: '', suggestedSummary: '移除过时的令牌', suggestedDetail: '删除旧逻辑。\n清理失效的入口。' },
+      ...analysis.repos,
+    ] });
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
     const reasons = await screen.findByText('已按 Jira 自动勾选关联文件');
     await user.click(reasons);
     expect(screen.getByText('影响登录流程')).toBeTruthy();
     expect(bridge.analyzeScope).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1', jira, candidates: candidates.candidates }));
     expect(within(repoRow('GameDepot')).getByText('已选 1 / 共 2 个文件')).toBeTruthy();
-    expect(within(repoRow('App')).getByText('已选 0 / 共 1 个文件')).toBeTruthy();
-    expect(screen.queryByRole('textbox', { name: '提交摘要' })).toBeNull();
+    expect(within(repoRow('App')).getByText('已选 1 / 共 1 个文件')).toBeTruthy();
+    const depotSummary = within(repoRow('GameDepot')).getByRole('textbox', { name: '提交概览' });
+    const appSummary = within(repoRow('App')).getByRole('textbox', { name: '提交概览' });
+    expect(depotSummary).toHaveProperty('value', analysis.repos[0].suggestedSummary);
+    expect(appSummary).toHaveProperty('value', '移除过时的令牌');
+    const depot = within(repoRow('GameDepot'));
+    const app = within(repoRow('App'));
+    const detailToggle = depot.getByRole('button', { name: '详细说明 · 已填' });
+    expect(app.getByRole('button', { name: '详细说明 · 已填' }).getAttribute('aria-expanded')).toBe('false');
+    expect(depot.queryByRole('textbox', { name: '详细说明' })).toBeNull();
+    await user.click(detailToggle);
+    const depotDetail = depot.getByRole<HTMLTextAreaElement>('textbox', { name: '详细说明' });
+    expect(depotDetail.value).toBe(analysis.repos[0].suggestedDetail);
+    expect(depotDetail.rows).toBe(3);
+    expect(depotDetail.maxLength).toBe(4_000);
+    await user.clear(depotDetail);
+    await user.type(depotDetail, ' 同步令牌刷新。{Enter}补充并发测试。 ');
+    await user.click(detailToggle);
+    expect(depot.queryByRole('textbox', { name: '详细说明' })).toBeNull();
+    await user.click(detailToggle);
+    expect(depot.getByRole('textbox', { name: '详细说明' })).toHaveProperty('value', ' 同步令牌刷新。\n补充并发测试。 ');
+    await user.clear(depotSummary);
+    await user.type(depotSummary, ' 登录时同步刷新令牌 ');
 
     bridge.analyzeScope.mockResolvedValueOnce({ ok: false, errorCode: 'TIMEOUT', repos: [] });
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
     expect(await screen.findByText('AI 分析超时，可重试或手动勾选')).toBeTruthy();
     expect(within(repoRow('GameDepot')).getByText('已选 1 / 共 2 个文件')).toBeTruthy();
+    expect(depotSummary).toHaveProperty('value', ' 登录时同步刷新令牌 ');
+    let resolveSubmit!: (result: MekaReviewSubmitBatchResponse) => void;
+    bridge.submitBatch.mockReturnValueOnce(new Promise((resolve) => { resolveSubmit = resolve; }));
     await user.click(screen.getByRole('button', { name: '发起提审' }));
-    expect(bridge.submitBatch).toHaveBeenCalledWith(expect.objectContaining({ submitSummary: analysis.suggestedSummary }));
+    expect(depotSummary).toHaveProperty('disabled', true);
+    expect(appSummary).toHaveProperty('disabled', true);
+    expect(detailToggle).toHaveProperty('disabled', true);
+    expect(depot.getByRole('textbox', { name: '详细说明' })).toHaveProperty('disabled', true);
+    const [request] = bridge.submitBatch.mock.calls[0];
+    expect(request).not.toHaveProperty('submitSummary');
+    expect(request.items.map(({ targetKey, selectedPaths, submitSummary, description }) => ({ targetKey, selectedPaths, submitSummary, description }))).toEqual([
+      { targetKey: local.targetKey, selectedPaths: ['auth/login.ts'], submitSummary: '登录时同步刷新令牌', description: '同步令牌刷新。\n补充并发测试。' },
+      { targetKey: root.targetKey, selectedPaths: ['auth/token.ts'], submitSummary: '移除过时的令牌', description: '删除旧逻辑。\n清理失效的入口。' },
+    ]);
+    await act(async () => resolveSubmit(submitted));
+    expect(onSubmitted).toHaveBeenCalledWith(submitted);
   });
 
-  it('cancels stale analysis after changing Jira and omits its suggested summary', async () => {
+  it('clears generated and manual summaries on Jira change and cancels stale analysis', async () => {
     const { user } = renderDialog();
     await screen.findByText('GameDepot');
     await selectJira(user);
     await selectReviewer(user);
+    await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
+    await screen.findByText('已按 Jira 自动勾选关联文件');
+    const depotSummary = within(repoRow('GameDepot')).getByRole('textbox', { name: '提交概览' });
+    const appSummary = within(repoRow('App')).getByRole('textbox', { name: '提交概览' });
+    expect(depotSummary).toHaveProperty('value', analysis.repos[0].suggestedSummary);
+    await user.type(appSummary, '手动填写的概览');
+    const depot = within(repoRow('GameDepot'));
+    await user.click(depot.getByRole('button', { name: '详细说明 · 已填' }));
+    expect(depot.getByRole('textbox', { name: '详细说明' })).toHaveProperty('value', analysis.repos[0].suggestedDetail);
     let resolveAnalysis!: (result: MekaReviewScopeAnalyzeResult) => void;
     bridge.analyzeScope.mockReturnValueOnce(new Promise((resolve) => { resolveAnalysis = resolve; }));
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
+    expect(depotSummary).toHaveProperty('disabled', true);
+    expect(depot.getByRole('textbox', { name: '详细说明' })).toHaveProperty('disabled', true);
     await user.click(screen.getByRole('button', { name: '更换' }));
     await user.click(await screen.findByRole('option', { name: /SAGA2-102/ }));
-    expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ requestId: bridge.analyzeScope.mock.calls[0][0].requestId });
-    await act(async () => resolveAnalysis(analysis));
-    expect(within(repoRow('GameDepot')).getByText('已选 0 / 共 2 个文件')).toBeTruthy();
-    await selectLocalFile(user);
+    expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ requestId: bridge.analyzeScope.mock.calls[1][0].requestId });
+    await act(async () => resolveAnalysis({ ...analysis, repos: [{ ...analysis.repos[0], selectedPaths: [] }] }));
+    expect(depotSummary).toHaveProperty('value', '');
+    expect(appSummary).toHaveProperty('value', '');
+    expect(depot.getByRole('button', { name: '详细说明' }).getAttribute('aria-expanded')).toBe('false');
+    expect(depot.queryByRole('textbox', { name: '详细说明' })).toBeNull();
+    expect(within(repoRow('GameDepot')).getByText('已选 1 / 共 2 个文件')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '发起提审' }));
     expect(bridge.submitBatch).toHaveBeenCalledWith(expect.objectContaining({ jiraKey: otherJira.key }));
-    expect(bridge.submitBatch.mock.calls[0][0]).not.toHaveProperty('submitSummary');
+    expect(bridge.submitBatch.mock.calls[0][0].items[0]).not.toHaveProperty('submitSummary');
+    expect(bridge.submitBatch.mock.calls[0][0].items[0]).not.toHaveProperty('description');
+  });
+
+  it('shows seconds inside the same analysis button from ten seconds until the request finishes', async () => {
+    vi.useFakeTimers();
+    let resolveAnalysis!: (result: MekaReviewScopeAnalyzeResult) => void;
+    bridge.analyzeScope.mockReturnValueOnce(new Promise((resolve) => { resolveAnalysis = resolve; }));
+    renderDialog();
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '选择 Jira 单' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: /SAGA2-101/ })); });
+    const button = screen.getByRole('button', { name: 'AI 自动分析关联文件' });
+    await act(async () => { fireEvent.click(button); });
+    expect(screen.getByRole('button', { name: '正在分析关联文件…' })).toBe(button);
+    await act(() => vi.advanceTimersByTimeAsync(9_999));
+    expect(within(button).queryByText('(10s)')).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    const elapsed = within(button).getByText('(10s)');
+    expect(elapsed.parentElement?.classList.contains('tabular-nums')).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(within(button).getByText('(12s)')).toBe(elapsed);
+    await act(async () => resolveAnalysis(analysis));
+    expect(screen.getByRole('button', { name: 'AI 自动分析关联文件' })).toBe(button);
+    expect(within(button).queryByText('(12s)')).toBeNull();
   });
 
   it('locks scope actions while analysis runs and cancels on demand or on close', async () => {
     const { user, onClose } = renderDialog();
     await screen.findByText('GameDepot');
     await selectJira(user);
+    const cancel = screen.getByRole('button', { name: '取消' });
     let resolveAnalysis!: (result: MekaReviewScopeAnalyzeResult) => void;
     bridge.analyzeScope.mockReturnValueOnce(new Promise((resolve) => { resolveAnalysis = resolve; }));
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
@@ -539,17 +678,19 @@ describe('MekaReviewSubmitDialog', () => {
     expect(within(repoRow('GameDepot')).getByRole<HTMLButtonElement>('button', { name: '刷新该仓库修改文件' }).disabled).toBe(true);
     const pending = screen.getByRole('button', { name: '正在分析关联文件…' });
     expect(pending.getAttribute('aria-busy')).toBe('true');
-    expect(pending.parentElement?.parentElement).toBe(screen.getByRole('button', { name: '取消分析' }).parentElement);
+    expect(screen.getByRole('button', { name: '取消分析' })).toBe(cancel);
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' }).disabled).toBe(true);
     expect(screen.getByText('等待后台任务完成…')).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: '取消分析' }));
+    await user.click(cancel);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: '取消' })).toBe(cancel);
     expect(bridge.cancel).toHaveBeenLastCalledWith({ requestId: bridge.analyzeScope.mock.calls[0][0].requestId });
     await act(async () => resolveAnalysis(analysis));
     expect(within(repoRow('App')).getByText('已选 0 / 共 1 个文件')).toBeTruthy();
 
     bridge.analyzeScope.mockReturnValueOnce(new Promise(() => undefined));
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
-    await user.click(screen.getByRole('button', { name: /^取消$/ }));
+    await user.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalledOnce();
     expect(bridge.cancel).toHaveBeenCalledTimes(2);
     expect(bridge.cancel).toHaveBeenLastCalledWith({ requestId: bridge.analyzeScope.mock.calls[1][0].requestId });

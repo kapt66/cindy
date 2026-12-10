@@ -13,7 +13,7 @@ const localCandidate = { ...local, targetType: 'local_p4' as const, repoKey: 'p4
 const remote = { targetType: 'psb_remote_git' as const, repoKey: 'gitlab:team/game', targetKey: 'psb:work-1', displayName: 'Game',
   sourceKind: 'account_remote_workspace', sessionId: originSessionId, sourceSessionIds: [originSessionId], workspaceId: 'work-1',
   repositoryId: 'git:game', rootCheckout: true, vcsState: 'ready', changedFiles: [{ path: 'game.ts', action: 'edit' }] };
-const personal = { ...remote, repoKey: 'gitlab:team/tools', sourceKind: 'account_remote_project', targetKey: 'psb-proj:proj-2',
+const personal = { ...remote, repoKey: 'gitlab:team/tools', sourceKind: 'account_remote_project' as const, targetKey: 'psb-proj:proj-2',
   workspaceId: 'proj:proj-2', repositoryId: 'git:tools', rootCheckout: false };
 
 type OriginScope = Awaited<ReturnType<MekaReviewSubmitServiceDeps['readOrigin']>>['originScope'];
@@ -414,8 +414,28 @@ describe('Meka review submission', () => {
     expect(deps.request.mock.calls[2][2]).toMatchObject({ batchId: 'batch-1', jiraTitle: 'Game startup',
       submitSummary: 'Fix initialization', submitTitle: 'SAGA-101 Game startup - Fix initialization', reviewers: ['kai@example.invalid'],
       autoMerge: true, sourceDeviceId: 'device-1', items: [{ bindLocalSession: true, selectedPaths: ['game.ts'],
-        description: 'SAGA-101 Game startup - Fix initialization', allowReopenFromChangelists: [42] }] });
+        submitSummary: 'Fix initialization', allowReopenFromChangelists: [42] }] });
     expect(deps.notifySubmitted).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([' Update scripts ', undefined])('submits multiline P4 and Git descriptions with per-repo summaries (%j)', async gitSummary => {
+    const { service, deps } = fixture();
+    const request = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (...args) => args[0] === '/api/auto-review/runs/batch' ? {
+      batchId: 'batch-1', runs: [localCandidate, personal].map(({ repoKey, targetKey }, index) => ({
+        attached: false, run: { id: 'run-' + index, repoKey, targetKey, pipelineStage: 'collecting' },
+      })),
+    } : request(...args));
+    await expect(service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game startup', submitSummary: 'Fix initialization', reviewers,
+      items: [{ ...item, submitSummary: ' Repair startup ', description: 'Restore startup.\n\n- Check the runtime.' },
+        { ...personal, selectedPaths: ['game.ts'], submitSummary: gitSummary, description: 'Git details\n- Update scripts.' }],
+    })).resolves.toMatchObject({ batchId: 'batch-1', submitTitle: 'SAGA-101 Game startup - Fix initialization', runs: [{ runId: 'run-0' }, { runId: 'run-1' }] });
+    const payload = deps.request.mock.calls.find(([route]) => route === '/api/auto-review/runs/batch')?.[2];
+    expect(payload).not.toHaveProperty('submitTitle');
+    expect(payload).toMatchObject({ submitSummary: 'Fix initialization', items: [
+      { submitSummary: 'Repair startup', description: 'Restore startup.\n\n- Check the runtime.' },
+      { submitSummary: gitSummary ? 'Update scripts' : 'Fix initialization', description: 'Git details\n- Update scripts.' },
+    ] });
   });
 
   it('rejects a missing batch ID and an out-of-scope file before posting runs', async () => {
@@ -504,5 +524,9 @@ describe('Meka review submission', () => {
     await expect(service.analyzeScope({ requestId: 'analysis-1', sessionId: originSessionId,
       jira: { key: jiraKey, summary: 'Game startup', status: 'Open' }, candidates: [spoofed] })).resolves.toMatchObject({ ok: true });
     expect(deps.readCandidateDiff).toHaveBeenCalledExactlyOnceWith(originSessionId, candidates[0], 'game.ts', expect.anything());
+    const trace = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'analyze-scope-trace');
+    expect(trace).toMatchObject({ ok: true, durationMs: expect.any(Number) });
+    expect(JSON.parse(trace!.message!)).toMatchObject({ mode: 'oneshot-fallback', fallback: 'no-native-route', turns: 0, status: 'OK' });
+    expect(trace?.message).not.toMatch(/game\.ts|private\.ts|Game startup/u);
   });
 });

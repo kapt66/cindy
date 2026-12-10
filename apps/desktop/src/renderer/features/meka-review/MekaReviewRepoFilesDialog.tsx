@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ChevronDown, ChevronRight, X } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, Folder, FolderOpen, X } from 'lucide-react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -34,6 +34,10 @@ interface RepoFilesProps extends MekaReviewPickerProps {
 
 const ACTION_LABELS: Record<MekaReviewChangedFile['action'], string> = { add: 'A', edit: 'M', delete: 'D' };
 const VIEW_PREFERENCE = 'mekaReviewSubmit.fileView';
+const FILE_LIST_ROW = 'grid min-h-8 grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-2 rounded-md px-3 py-1.5 hover:bg-[var(--surface-hover-soft)]';
+const SELECTION_COUNT = 'justify-self-end whitespace-nowrap text-right text-12 tabular-nums text-[var(--text-secondary)]';
+const TREE_INDENT = 16;
+const TREE_ARROW_SPACE = 20;
 type FileView = 'flat' | 'tree';
 
 function readFileView(): FileView {
@@ -60,6 +64,7 @@ export function MekaReviewRepoFilesDialog({
   bridge, tasks, sessionId, repo, deviceId, selectedPaths, onRepoUpdated, onConfirm, onClose, onCloseAutoFocus,
 }: RepoFilesProps) {
   const { t } = useTranslation();
+  const fileCheckboxId = useId();
   const [query, setQuery] = useState('');
   const [view, setView] = useState<FileView>(readFileView);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
@@ -150,35 +155,40 @@ export function MekaReviewRepoFilesDialog({
     ? reconcileTask.status === 'timeout' ? t('mekaReviewSubmit.reconcileTimeout', '未检出文件扫描超时') : formatMekaReviewError(t, reconcileSlot, reconcileTask)
     : reconcileTask?.status === 'success' && currentRepo.scanError ? formatMekaReviewScanDetail(t, currentRepo.scanError) : null;
 
-  const renderFile = (file: MekaReviewChangedFile, name: string, depth = 0) => {
+  const renderFile = (file: MekaReviewChangedFile, name: string, depth?: number) => {
     const expanded = expandedPath === file.path;
     const blocked = isFileBlocked(file);
+    const checkboxId = fileCheckboxId + '-' + encodeURIComponent(file.path);
     return (
-      <li key={'file:' + file.path} className="py-1.5" style={{ paddingInlineStart: Math.min(depth, 12) * 16 }}>
-        <div className="flex min-h-8 flex-wrap items-center gap-2">
-          <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-            <Checkbox
-              aria-label={file.path}
-              checked={!blocked && selected.has(file.path)}
-              disabled={blocked}
-              onChange={(event) => {
-                const checked = event.currentTarget.checked;
-                changeSelection([file.path], () => checked);
-              }}
-            />
-            <Badge tone="outline">{ACTION_LABELS[file.action]}</Badge>
+      <li key={'file:' + file.path}>
+        <div className={FILE_LIST_ROW}>
+          <Checkbox
+            id={checkboxId}
+            aria-label={file.path}
+            checked={!blocked && selected.has(file.path)}
+            disabled={blocked}
+            onChange={(event) => {
+              const checked = event.currentTarget.checked;
+              changeSelection([file.path], () => checked);
+            }}
+          />
+          <label htmlFor={checkboxId} className={cn('flex min-h-6 min-w-0 items-center gap-2 overflow-hidden', !blocked && 'cursor-pointer')}
+            style={depth === undefined ? undefined : { paddingInlineStart: depth * TREE_INDENT + TREE_ARROW_SPACE }}>
+            <Badge tone="outline" size="xs" className="w-5 justify-center px-0">{ACTION_LABELS[file.action]}</Badge>
             <span className="truncate font-mono text-12 text-[var(--text-primary)]" title={file.path}>{name}</span>
+            {file.unopened && <Badge tone="outline" size="xs">{t('mekaReviewSubmit.unopenedFile', '未检出')}</Badge>}
+            {file.conflict && <Badge tone="outline" size="xs" className="text-[var(--text-danger)]">{t('mekaReviewSubmit.fileConflict', '存在冲突')}</Badge>}
+            {file.lockedBy && <Badge tone="outline" size="xs" className="text-[var(--warning-fg)]" title={t('mekaReviewSubmit.fileLockedBy', '锁持有人：{{name}}', { name: file.lockedBy })}>
+              {t('mekaReviewSubmit.fileLocked', '已被他人锁定')}
+            </Badge>}
+            {file.binary && <Badge size="xs">{t('mekaReviewSubmit.binaryFile', '二进制')}</Badge>}
           </label>
-          {file.unopened && <Badge tone="outline">{t('mekaReviewSubmit.unopenedFile', '未检出')}</Badge>}
-          {file.conflict && <Badge tone="outline" className="text-[var(--text-danger)]">{t('mekaReviewSubmit.fileConflict', '存在冲突')}</Badge>}
-          {file.lockedBy && <Badge tone="outline" className="text-[var(--warning-fg)]" title={t('mekaReviewSubmit.fileLockedBy', '锁持有人：{{name}}', { name: file.lockedBy })}>
-            {t('mekaReviewSubmit.fileLocked', '已被他人锁定')}
-          </Badge>}
-          {file.binary ? <Badge>{t('mekaReviewSubmit.binaryFile', '二进制')}</Badge> : (
+          {!file.binary && (
             <Button
               tone="quiet"
-              size="sm"
+              size="xs"
               compact
+              className="justify-self-end"
               aria-expanded={expanded}
               disabled={reconciling}
               onClick={() => {
@@ -191,7 +201,7 @@ export function MekaReviewRepoFilesDialog({
           )}
         </div>
         {expanded && (
-          <div className="my-1 rounded-md bg-[var(--surface)] p-2 text-12 text-[var(--text-secondary)]" aria-busy={task.status === 'loading'}>
+          <div className="my-1 ms-9 me-3 rounded-md bg-[var(--surface)] p-2 text-12 text-[var(--text-secondary)]" aria-busy={task.status === 'loading'}>
             {task.status === 'loading' ? <span role="status" className="flex items-center gap-2"><Spinner size={12} />{t('mekaReviewSubmit.loadingDiff', '正在读取变更…')}</span>
             : isTaskFailure(task) ? (
               <div className="flex items-center justify-between gap-2">
@@ -292,45 +302,55 @@ export function MekaReviewRepoFilesDialog({
             {groups.map((group) => {
               const groupKey = group.changelist ?? 'default';
               const paths = selectablePaths(group.files);
-              const { state } = directorySelection(paths, selected);
+              const count = directorySelection(paths, selected);
+              const groupLabel = group.changelist
+                ? t('mekaReviewSubmit.numberedChangelist', '已编号 CL #{{id}}', { id: group.changelist })
+                : t('mekaReviewSubmit.defaultChangelist', '未入 CL / 默认 CL');
               const isCollapsed = (path: string) => collapsed.has(groupKey + ':' + path);
               return <section key={groupKey}>
-                {isP4 && <label className="flex flex-wrap items-center gap-2 border-y border-[var(--border-default)] bg-[var(--surface)] px-2 py-2 text-12 font-medium text-[var(--text-primary)]">
+                {isP4 && <label className={cn(FILE_LIST_ROW, 'border-b border-[var(--border-default)] bg-[var(--surface)]')}>
                   <Checkbox
+                    aria-label={groupLabel}
                     disabled={!paths.length}
-                    checked={state === 'checked'}
-                    indeterminate={state === 'indeterminate'}
-                    onChange={() => changeSelection(paths, () => state !== 'checked')}
+                    checked={count.state === 'checked'}
+                    indeterminate={count.state === 'indeterminate'}
+                    onChange={() => changeSelection(paths, () => count.state !== 'checked')}
                   />
-                  <span>{group.changelist
-                    ? t('mekaReviewSubmit.numberedChangelist', '已编号 CL #{{id}}', { id: group.changelist })
-                    : t('mekaReviewSubmit.defaultChangelist', '未入 CL / 默认 CL')}</span>
-                  {group.shelved && <Badge>{t('mekaReviewSubmit.shelved', '已 Shelve')}</Badge>}
+                  <span className="flex min-h-6 min-w-0 items-center gap-2 text-12 font-medium text-[var(--text-primary)]">
+                    <span className="truncate" title={groupLabel}>{groupLabel}</span>
+                    {group.shelved && <Badge size="xs">{t('mekaReviewSubmit.shelved', '已 Shelve')}</Badge>}
+                  </span>
+                  <span className={SELECTION_COUNT}>
+                    {t('mekaReviewSubmit.directoryFileCount', '已选 {{selected}} / 共 {{total}}', { selected: count.selected, total: group.files.length })}
+                  </span>
                 </label>}
-                <ul className="divide-y divide-[var(--border-default)]">
+                <ul>
                   {view === 'flat' ? group.files.map((file) => renderFile(file, file.path)) : (
                     fileTreeRows(group.tree, isCollapsed, Boolean(term)).map(({ node, depth }) => {
                       if (node.kind === 'file') return renderFile(node.file, node.name, depth);
                       const isOpen = Boolean(term) || !isCollapsed(node.path);
                       const count = directorySelection(node.selectablePaths, selected);
                       return (
-                        <li key={'directory:' + node.path} className="flex min-h-8 items-center gap-2 py-1.5" style={{ paddingInlineStart: Math.min(depth, 12) * 16 }}>
-                          <Button tone="quiet" size="xs" compact disabled={Boolean(term)} className="min-w-0 justify-start gap-1"
-                            aria-label={node.path} aria-expanded={isOpen} title={node.path}
-                            onClick={() => setCollapsed((previous) => {
-                              const next = new Set(previous);
-                              const key = groupKey + ':' + node.path;
-                              if (isOpen) next.add(key);
-                              else next.delete(key);
-                              return next;
-                            })}>
-                            {isOpen ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
-                            <span className="truncate font-mono text-12">{node.name}</span>
-                          </Button>
+                        <li key={'directory:' + node.path} className={FILE_LIST_ROW}>
                           <Checkbox aria-label={t('mekaReviewSubmit.selectDirectory', '选择目录 {{path}}', { path: node.path })}
                             disabled={!node.selectablePaths.length} checked={count.state === 'checked'} indeterminate={count.state === 'indeterminate'}
                             onChange={() => changeSelection(node.selectablePaths, () => count.state !== 'checked')} />
-                          <span className="shrink-0 tabular-nums text-12 text-[var(--text-secondary)]">
+                          <div className="min-w-0" style={{ paddingInlineStart: depth * TREE_INDENT }}>
+                            <Button tone="quiet" size="xs" disabled={Boolean(term)} className="w-full min-w-0 justify-start border-0 px-0"
+                              aria-label={node.path} aria-expanded={isOpen} title={node.path}
+                              onClick={() => setCollapsed((previous) => {
+                                const next = new Set(previous);
+                                const key = groupKey + ':' + node.path;
+                                if (isOpen) next.add(key);
+                                else next.delete(key);
+                                return next;
+                              })}>
+                              {isOpen ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+                              {isOpen ? <FolderOpen size={14} aria-hidden className="text-[var(--text-tertiary)]" /> : <Folder size={14} aria-hidden className="text-[var(--text-tertiary)]" />}
+                              <span className="truncate font-mono text-12 text-[var(--text-primary)]">{node.name}</span>
+                            </Button>
+                          </div>
+                          <span className={SELECTION_COUNT}>
                             {t('mekaReviewSubmit.directoryFileCount', '已选 {{selected}} / 共 {{total}}', { selected: count.selected, total: node.fileCount })}
                           </span>
                         </li>
