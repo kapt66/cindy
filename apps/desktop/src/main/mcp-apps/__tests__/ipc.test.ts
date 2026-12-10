@@ -117,9 +117,6 @@ vi.mock('../sandboxProtocol.js', () => ({
   setMcpAppFileReader: vi.fn(),
 }));
 vi.mock('../../device-link/index.js', () => ({ remoteInvoke: state.invoke, getRemoteLinkCloseEpoch: () => 0 }));
-vi.mock('../../meka-psb/mekaReviewSubmitIpc.js', () => ({
-  createReviewService: state.createReviewService, invokeMekaReviewService: state.reviewOperation,
-}));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseDeviceLink: true }) }));
 vi.mock('../../localDb/client/current.js', () => ({
   getCurrentDbClientSnapshot: () => state.owner,
@@ -144,6 +141,7 @@ import { sessions } from '../../localDb/schema.js';
 import { readAppServer } from '../runtime.js';
 import { pagePermissionGrants, pagePermissionSessionChanged } from '../pagePermissions.js';
 import { registerMcpAppsIpc } from '../ipc.js';
+import { setSharedMekaReviewServicePorts } from '../sharedMekaReview.js';
 import { nativePluginUi } from '../nativeRuntime.js';
 import { mountRemoteAppDocument } from '../sandboxProtocol.js';
 const { McpAppsHost: NativeHost } = await vi.importActual<typeof import('../host.js')>('../host.js');
@@ -216,6 +214,10 @@ beforeEach(() => {
       await options.beforePublish();
     },
   );
+  setSharedMekaReviewServicePorts({
+    create: async (current, assertCanSubmit) => state.createReviewService(current, assertCanSubmit),
+    invoke: state.reviewOperation,
+  });
   registerMcpAppsIpc(async () => {}, request, undefined, undefined, undefined, state.reviewCapability);
 });
 describe('MCP App persistence and IPC wiring', () => {

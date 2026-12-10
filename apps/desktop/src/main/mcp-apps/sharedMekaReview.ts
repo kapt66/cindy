@@ -8,6 +8,16 @@ export type MekaReviewAction = typeof mekaReviewActions[number];
 export type MekaReviewProxyAction = MekaReviewAction | 'diagnose';
 
 type ReviewService = ReturnType<typeof createMekaReviewSubmitService>;
+type SharedMekaReviewServicePorts = Pick<Parameters<typeof createSharedMekaReview>[0], 'create' | 'invoke'>;
+let sharedMekaReviewServicePorts: SharedMekaReviewServicePorts | undefined;
+
+export function setSharedMekaReviewServicePorts(ports: SharedMekaReviewServicePorts): void {
+  sharedMekaReviewServicePorts = ports;
+}
+
+export function getSharedMekaReviewServicePorts(): SharedMekaReviewServicePorts | undefined {
+  return sharedMekaReviewServicePorts;
+}
 interface ReviewScope {
   peer: string;
   sessionId: string;

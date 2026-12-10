@@ -9,7 +9,7 @@ import { createReviewService, invokeMekaReviewService, registerMekaReviewSubmitI
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: IpcMainInvokeEvent, raw: unknown) => Promise<unknown>>(),
   assertTrusted: vi.fn(), showSaveDialog: vi.fn(), writeFile: vi.fn(), remoteInvoke: vi.fn(),
-  access: vi.fn(), getLogTail: vi.fn(), requestSnapshot: vi.fn(), owner: { userId: 'owner' },
+  access: vi.fn(), getLogTail: vi.fn(), requestSnapshot: vi.fn(), setDiagnosticsCollector: vi.fn(), owner: { userId: 'owner' },
 }));
 
 vi.mock('electron', () => ({ app: { getVersion: () => '1.2.3' }, BrowserWindow: { fromWebContents: () => null },
@@ -25,6 +25,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   getGhostManager: () => ({ list: () => [] }), getGhostNodeRuntimeBroker: () => ({ getDiagnosticsSnapshot: () => null }),
   getGhostRuntimeStates: () => ({}), getConnectionTokenProvider: vi.fn(), notifyMekaWorkspaceReviewSubmitted: vi.fn(),
   readMekaWorkspaceReviewCapability: vi.fn(), requestMekaWorkspaceDiagnosticsSnapshot: mocks.requestSnapshot,
+  setMekaReviewDiagnosticsCollector: mocks.setDiagnosticsCollector,
 }));
 vi.mock('../../device-link/index.js', () => ({ getRemoteLinkCloseEpoch: () => 1, remoteInvoke: mocks.remoteInvoke,
   getDeviceLinkStatus: () => 'online', getPeerControlState: () => ({ online: true, available: true, disabled: false }) }));
@@ -58,6 +59,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 it('registers trusted diagnostics, validates run identifiers, and collects with no request payload', async () => {
+  expect(mocks.setDiagnosticsCollector).toHaveBeenCalledOnce();
   mocks.assertTrusted.mockImplementationOnce(() => { throw new Error('untrusted'); });
   await expect(invoke('diagnose')).rejects.toThrow('untrusted');
   await expect(invoke('diagnose', { runId: '..' })).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });

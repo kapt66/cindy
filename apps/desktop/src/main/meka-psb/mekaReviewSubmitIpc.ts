@@ -15,13 +15,14 @@ import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPa
 import {
   createMekaReviewWorkspaceHost, getConnectionTokenProvider, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates,
   notifyMekaWorkspaceReviewSubmitted, readMekaWorkspaceReviewCapability, requestMekaWorkspaceDiagnosticsSnapshot,
+  setMekaReviewDiagnosticsCollector,
 } from '../cindy-brain/index.js';
 import { getDeviceLinkStatus, getPeerControlState, getRemoteLinkCloseEpoch, remoteInvoke } from '../device-link/index.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics, type HostDiagnosticsCoreDeps } from '../diagnostics/hostDiagnosticsCore.js';
 import { readSessionCollabAccessMode } from '../discussion/discussionIpc.js';
 import { getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { mekaReviewActions, mekaReviewActionSessionId, SHARED_MEKA_REVIEW_PROXY_OP, type MekaReviewAction, type MekaReviewProxyAction } from '../mcp-apps/sharedMekaReview.js';
+import { mekaReviewActions, mekaReviewActionSessionId, SHARED_MEKA_REVIEW_PROXY_OP, setSharedMekaReviewServicePorts, type MekaReviewAction, type MekaReviewProxyAction } from '../mcp-apps/sharedMekaReview.js';
 import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { collectCandidateWorkspaces, readCandidateP4FileDiff, scanCandidateChanges } from '../cindy-brain/mekaP4HostRoute.js';
 import { mekaReviewP4ErrorCode, type MekaReviewPluginSnapshot } from '../cindy-brain/mekaP4Slot.js';
@@ -524,6 +525,11 @@ export async function invokeMekaReviewService(service: ReviewService, action: Me
 }
 
 export function registerMekaReviewSubmitIpc(): void {
+  setMekaReviewDiagnosticsCollector(collectMekaReviewDiagnostics);
+  setSharedMekaReviewServicePorts({
+    create: async (current, assertCanSubmit) => createReviewService(current, assertCanSubmit),
+    invoke: invokeMekaReviewService,
+  });
   const services = new WeakMap<WebContents, ReviewService>();
   const pending = new WeakMap<WebContents, Map<string, AbortController>>();
   function service(event: IpcMainInvokeEvent) {

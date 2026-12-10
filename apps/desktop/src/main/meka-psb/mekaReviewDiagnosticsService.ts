@@ -86,15 +86,16 @@ async function collectHostLogs(deps: HostDiagnosticsCoreDeps, signal: AbortSigna
   if (!name) return null;
   signal.throwIfAborted();
   const target = path.join(logDir, name);
-  const entry = await fsp.lstat(target);
-  if (!entry.isFile() || entry.nlink !== 1) return null;
+  const entry = await fsp.lstat(target, { bigint: true });
+  if (!entry.isFile() || entry.nlink !== 1n) return null;
   const handle = await fsp.open(target, 'r');
   try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== entry.dev || stat.ino !== entry.ino) return null;
-    if (stat.size > MAX_BYTES_PER_FILE) return { status: 'partial', data: { lines: [], truncated: true }, error: '宿主日志超出读取上限' };
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || stat.dev !== entry.dev || stat.ino !== entry.ino) return null;
+    if (stat.size > BigInt(MAX_BYTES_PER_FILE)) return { status: 'partial', data: { lines: [], truncated: true }, error: '宿主日志超出读取上限' };
+    const fileSize = Number(stat.size);
     const file: RandomAccessFile = {
-      size: async () => stat.size,
+      size: async () => fileSize,
       read: async (offset, length) => {
         signal.throwIfAborted();
         const bytes = Buffer.alloc(length);
@@ -103,10 +104,10 @@ async function collectHostLogs(deps: HostDiagnosticsCoreDeps, signal: AbortSigna
       },
     };
     if (!await startsWithFormatSentinel(file)) return null;
-    const start = Math.max(0, stat.size - 512 * 1024);
-    const tail = await file.read(start, stat.size - start);
+    const start = Math.max(0, fileSize - 512 * 1024);
+    const tail = await file.read(start, fileSize - start);
     const newline = tail.indexOf(10);
-    if (tail.length !== stat.size - start || (start > 0 &&
+    if (tail.length !== fileSize - start || (start > 0 &&
       (newline < 0 || !await validateMainLogPrefix(file, start + newline + 1)))) return null;
     const lines: string[] = [];
     const records = tail.subarray(start ? newline + 1 : 0).toString('utf8').split('\n');

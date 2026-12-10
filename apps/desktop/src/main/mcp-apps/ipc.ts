@@ -53,8 +53,7 @@ import { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
 import { RemoteMcpAppViews } from './remoteViews.js';
 import { createAnswerPluginCall } from './answerPluginCall.js';
 import { runPluginSurfaceTool } from '../mcp-integrations/plugin-app-registry.js';
-import { createReviewService, invokeMekaReviewService } from '../meka-psb/mekaReviewSubmitIpc.js';
-import { createSharedMekaReview, readSharedMekaReviewProxy } from './sharedMekaReview.js';
+import { createSharedMekaReview, getSharedMekaReviewServicePorts, readSharedMekaReviewProxy } from './sharedMekaReview.js';
 import {
   supplyMcpAppDocument,
   removeMcpAppDocument,
@@ -259,10 +258,10 @@ export function registerMcpAppsIpc(
       return assertApprovalCurrent() ? assertApprovalCurrent : null;
     } catch { return null; }
   };
-  const sharedReview = createSharedMekaReview({
+  const reviewServicePorts = getSharedMekaReviewServicePorts();
+  const sharedReview = reviewServicePorts && createSharedMekaReview({
+    ...reviewServicePorts,
     authorize: (sessionId, current) => readReview(sessionId, current, 'shared-guest'),
-    create: async (current, assertCanSubmit) => createReviewService(current, assertCanSubmit),
-    invoke: invokeMekaReviewService,
     audit: (message, fields) => reviewLog.info(message, fields),
   });
   // Answer-component plugin calls. Phones and other computers reach the task's computer
@@ -293,6 +292,10 @@ export function registerMcpAppsIpc(
       const review = readSharedMekaReviewProxy(raw);
       if (review) {
         if (!shared || !remote || typeof sessionId !== 'string') throw new Error('MCP_APP_INVALID_REQUEST');
+        if (!sharedReview) {
+          if (review.action === 'availability') return { available: false };
+          throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+        }
         const owner = currentOwner();
         return await sharedReview({ ...shared.author, peer: remote.controllerDeviceId,
           isCurrent: () => !!owner && owner === currentOwner() && canUseSharedTaskMekaReview(shared, sessionId),

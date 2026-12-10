@@ -692,10 +692,10 @@ import { GhostScheduleSlot, isMainShellWindowUrl } from './scheduleSlot.js';
 import { GhostWorkspaceSlot, type WorkspaceSessionService } from './workspaceSlot.js';
 import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, isMekaNativeReviewOrigin, mekaReviewStartSession, readApprovedMekaP4Plugin, type MekaP4HostRouteDeps, type MekaP4Run } from './mekaP4HostRoute.js';
 import type { MekaReviewPluginSnapshot } from './mekaP4Slot.js';
-import { collectMekaReviewDiagnostics } from '../meka-psb/mekaReviewSubmitIpc.js';
-import { formatMekaReviewDiagnosticsForAgent } from '../../shared/meka-review-diagnostics.js';
+import { formatMekaReviewDiagnosticsForAgent, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
 import { authorizeSharedReviewRegistration, readSharedReviewCall } from '../mcp-apps/pluginPageCall.js';
 import type { P4CliProfile } from '../meka-p4-host/index.js';
+import { discoverP4Cli } from '../meka-p4-host/p4CliDiscovery.js';
 import { getMekaProjectById, listMekaProjectsForRuntime } from '../localDb/ipc/mekaProjects.js';
 import { parseGitlabProjectUrl } from '../../shared/gitlab.js';
 import {
@@ -3637,6 +3637,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     target.webContents.send(channel, { sessionId, source: 'plugin_panel' });
     return true;
   };
+  const collectDiagnostics = mekaReviewDiagnosticsCollector;
   return dispatchMekaP4HostRequest({
     ...createMekaReviewWorkspaceHost(current, db), authorizedReviewSessionId, nativeReviewCapability,
     approvedPlugin: instance => current() ? readMekaP4InstalledApproval(instance) : null,
@@ -3646,8 +3647,8 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     focusedSession: () => ghostSessionFocusTracker.current(),
     openReviewDialog: sessionId => openDialog('meka-review-submit:open-requested', sessionId),
     openReviewDiagnostics: sessionId => openDialog('meka-review-submit:diagnostics-requested', sessionId),
-    diagnoseReview: async (input, snapshot) => {
-      const report = await collectMekaReviewDiagnostics(input, current, { pluginSnapshot: snapshot });
+    diagnoseReview: collectDiagnostics && (async (input, snapshot) => {
+      const report = await collectDiagnostics(input, current, { pluginSnapshot: snapshot });
       const markdown = formatMekaReviewDiagnosticsForAgent(report);
       const sections = Object.fromEntries(Object.entries(report.sections).map(([name, section]) =>
         [name, { status: section.status, durationMs: section.durationMs }]));
@@ -3661,7 +3662,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
         end = Math.floor(end * 0.9);
       }
       return { ...result, markdown: points.slice(0, Math.max(0, end)).join('') + suffix };
-    },
+    }),
     acceptDiagnosticsSnapshot: (requestId, snapshot) => pendingReviewSnapshots.get(requestId)?.(id, snapshot) === true,
     reviewAccountEmail: () => getAuthState().user?.email ?? null,
     runs: async ({ sessionId, runId }, signal) => {
@@ -3670,6 +3671,17 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     },
     policy: (key, signal) => readPsb('/policies/' + encodeURIComponent(key), signal),
   }, id, payload);
+}
+
+type MekaReviewDiagnosticsCollector = (
+  input: MekaReviewDiagnosticsRequest,
+  authorized: () => boolean,
+  options: { pluginSnapshot?: MekaReviewPluginSnapshot },
+) => Promise<MekaReviewDiagnosticsReport>;
+let mekaReviewDiagnosticsCollector: MekaReviewDiagnosticsCollector | undefined;
+
+export function setMekaReviewDiagnosticsCollector(collector: MekaReviewDiagnosticsCollector): void {
+  mekaReviewDiagnosticsCollector = collector;
 }
 
 const pendingReviewSnapshots = new Map<string, (instance: string, snapshot: MekaReviewPluginSnapshot) => boolean>();
@@ -3720,7 +3732,6 @@ export function createMekaReviewWorkspaceHost(isCurrent: () => boolean, db = get
     const candidates = [...new Set([...rows.flatMap(row => [row.workingDir, row.projectDir, row.worktree]), ...projects.map(p => p.path)])];
     const writableRoots = candidates.filter((candidate): candidate is string => !!candidate && path.isAbsolute(candidate));
     if (!current()) throw new Error('P4 account authorization changed');
-    const { discoverP4Cli } = await import('../meka-p4-host/p4CliDiscovery.js');
     const profile = await discoverP4Cli(writableRoots);
     if (!current()) throw new Error('P4 account authorization changed');
     return profile;
