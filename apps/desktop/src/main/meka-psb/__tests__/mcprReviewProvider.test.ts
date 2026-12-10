@@ -48,7 +48,7 @@ describe('MCPRouter remote project review provider', () => {
       if (request.route === 'git.submit.status') return ok(request, {
         policy, current: { branch: 'develop', detached: false },
         submodules: [
-          { path: childPath, url: 'git@git.example:team/game-module.git', initialized: true, detached: true },
+          { path: childPath, url: 'git@git.example:team/game-module.git', initialized: true, detached: true, targetBranch: 'module-main' },
           { path: 'modules/broken', url: 'ssh://git@git.example/team/broken.git', initialized: true },
           { path: 'modules/missing', url: 'https://git.example/team/missing.git', initialized: false },
         ],
@@ -83,7 +83,8 @@ describe('MCPRouter remote project review provider', () => {
       },
       {
         targetKey: childTarget, repoKey: 'gitlab:team/game-module', repoKind: 'git_submodule',
-        rootCheckout: false, vcsState: 'ready', detachedHead: true, changedFiles: [{ path: 'new.ts', action: 'add' }],
+        rootCheckout: false, vcsState: 'ready', detachedHead: true, targetBranch: 'module-main',
+        changedFiles: [{ path: 'new.ts', action: 'add' }],
       },
       { targetKey: 'mcpr:instance-1#modules/broken', vcsState: 'error', scanError: '无法读取远程仓库改动', changedFiles: [] },
       { targetKey: 'mcpr:instance-1#modules/missing', vcsState: 'uninitialized', changedFiles: [] },
@@ -162,9 +163,75 @@ describe('MCPRouter remote project review provider', () => {
     const { provider, callPluginCapability } = fixture(request => ok(request, {
       status: 'blocked', reason: 'session-open', message: 'Internal status detail', retryable: true,
     }));
-    await expect(provider.publishReview([rootItem, { ...rootItem, submodulePath: childPath }]))
+    await expect(provider.publishReview([rootItem, { ...rootItem, submodulePath: childPath, submoduleTargetBranch: 'module-main' }]))
       .rejects.toThrow('请先结束该远程项目上的活跃 Worker 后再提审');
     expect(callPluginCapability).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { current: { branch: 'develop' }, allowedTypes: ['fix', 'feature'], expectedType: 'feature' },
+    { current: { detached: true, branch: 'cindy-meka/feature/old' }, allowedTypes: ['fix'], expectedType: 'fix' },
+    { current: {}, allowedTypes: [], expectedType: 'feature' },
+    { current: { branch: 'cindy-meka/feature/game-12' }, allowedTypes: ['feature'], expectedType: undefined },
+  ])('uses the checkout and allowed types when publishing from $current', async ({ current, allowedTypes, expectedType }) => {
+    const branch = 'cindy-meka/feature/game-12';
+    const { provider, callPluginCapability } = fixture(request => ok(request, request.route === 'git.submit.status'
+      ? { policy: { branchPrefix: 'cindy-meka', allowedTypes }, current }
+      : { status: 'submitted', branch, targetBranch: 'main', commitSha: rootSha,
+        mergeRequest: { url: 'https://git.example/team/game/-/merge_requests/81' } }));
+    await provider.publishReview([{ ...rootItem, type: undefined, branch: undefined }]);
+    expect(callPluginCapability.mock.calls.map(([request]) => request.route)).toEqual(['git.submit.status', 'git.submit']);
+    const input = callPluginCapability.mock.lastCall![0].input;
+    expect(input).not.toHaveProperty('branch');
+    if (expectedType) expect(input).toHaveProperty('type', expectedType);
+    else expect(input).not.toHaveProperty('type');
+  });
+
+  it('uses the submodule target policy and lets the runtime resolve an unreported child target', async () => {
+    const secondPath = 'modules/other';
+    const { provider, callPluginCapability } = fixture(request => {
+      if (request.route === 'git.submit.status') return ok(request, {
+        policy: { allowedTypes: ['feature'], targetBranch: 'root-main' },
+        submodules: [
+          { path: childPath, branch: 'child-work', policy: { targetBranch: 'child-stable' } },
+          { path: secondPath, branch: 'other-work' },
+        ],
+      });
+      const { submodulePath: path } = request.input as { submodulePath: string };
+      return ok(request, { status: 'submitted', submodule: { path, branch: 'cindy-meka/feature/game-12',
+        targetBranch: path === childPath ? 'child-stable' : 'other-main', commitSha: childSha,
+        mergeRequest: { url: 'https://git.example/team/game-module/-/merge_requests/42' } } });
+    });
+    await provider.publishReview([childPath, secondPath].map(submodulePath => ({
+      ...rootItem, type: undefined, branch: undefined, submodulePath,
+    })));
+    expect(callPluginCapability.mock.calls.map(([request]) => request.route)).toEqual(['git.submit.status', 'git.submit', 'git.submit']);
+    expect(callPluginCapability.mock.calls[1][0].input).toMatchObject({ type: 'feature', submoduleTargetBranch: 'child-stable' });
+    expect(callPluginCapability.mock.lastCall![0].input).not.toHaveProperty('submoduleTargetBranch');
+  });
+
+  it.each([
+    ['branch-required', '当前分支不是提审分支，请指定提交类型或提审分支'],
+    ['future-blocker', '远程项目当前无法提审（future-blocker）'],
+    ['single', '远程项目当前无法提审'],
+    ['secret-private-material', '远程项目当前无法提审'],
+    ['C:/private/path', '远程项目当前无法提审'],
+  ])('localizes nested submit blockers and only displays safe reason codes', async (reason, expected) => {
+    const { provider } = fixture(request => ok(request, {
+      status: 'blocked', blocked: { reason, message: 'Authorization: Bearer private-value at C:/private/path' },
+    }));
+    await expect(provider.publishReview([rootItem])).rejects.toThrow(new Error(expected));
+  });
+
+  it('reads nested preview and diff failures, including the safe session-open message signature', async () => {
+    const { provider } = fixture(request => {
+      if (request.route === 'git.submit.status') return ok(request, { current: { branch: 'develop' } });
+      if (request.route === 'git.preview') return ok(request, { ok: false, blocked: { reason: 'submodule-dirty' } });
+      return ok(request, { blocked: { message: 'Close the active Cindy remote task before continuing at C:/private/path' } });
+    });
+    const { candidates } = await provider.scanProjectRepos(instanceId);
+    expect(candidates[0]).toMatchObject({ vcsState: 'error', scanError: '子模块仍有未提交的改动，请先提审子模块' });
+    await expect(provider.readFileDiff(instanceId, 'game.ts')).rejects.toThrow(new Error('请先结束该远程项目上的活跃 Worker 后再提审'));
   });
 
   it('validates every selected scope before publishing and refuses to use a parent MR as a child receipt', async () => {

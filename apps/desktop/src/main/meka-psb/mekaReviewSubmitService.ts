@@ -15,13 +15,14 @@ import type { MekaP4CandidateChanges, MekaP4CandidateWorkspaces, MekaReviewOrigi
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import type { MekaReviewAction } from '../mcp-apps/sharedMekaReview.js';
 import type { P4ScanOptions } from '../meka-p4-host/p4AtomicRunner.js';
+import { resolveMcprPublishBranches } from './mcprReviewProvider.js';
 import { recordMekaReviewEvent, recordMekaReviewScopeTrace, type MekaReviewScopeTrace } from './mekaReviewEventRing.js';
 import { analyzeMekaReviewScope, type MekaReviewScopeAnalyzerDeps } from './mekaReviewScopeAnalyzer.js';
-import type { RemoteProjectReviewProvider, RemoteProjectReviewReceipt } from './remoteProjectReviewProvider.js';
+import type { RemoteProjectReviewProvider, RemoteProjectReviewReceipt, RemoteProjectReviewScan } from './remoteProjectReviewProvider.js';
 
 type RepoIdentity = Pick<MekaReviewCandidateRepo, 'targetType' | 'repoKey' | 'targetKey'>;
 type WireCandidate = RepoIdentity & Pick<MekaReviewCandidateRepo, 'sourceKind' | 'sessionId' | 'workspaceId' | 'repositoryId'>;
-type Candidate = MekaReviewCandidateRepo & { submodulePath?: string };
+type Candidate = MekaReviewCandidateRepo & { submodulePath?: string; mcprPolicy?: RemoteProjectReviewScan['policy'] };
 type McprProvider = RemoteProjectReviewProvider<'mcpr_remote_git'>;
 type McprBindings = NonNullable<MekaP4CandidateWorkspaces['linkedMcprProjects']>;
 type ReviewOperations = Omit<MekaReviewSubmitBridge, 'onOpenRequested' | 'analyzeScope'> & {
@@ -323,7 +324,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
   const visibleTarget = (row: RepoIdentity) => options?.shared && row.targetType === 'local_p4'
     ? 'p4:' + createHash('sha256').update(repoIdentity({ ...row, targetKey: directoryKey(row.targetKey) })).digest('hex') : row.targetKey;
   const selectionIdentity = (row: RepoIdentity) => repoIdentity({ ...row, targetKey: visibleTarget(row) });
-  function visibleCandidate({ submodulePath: _submodulePath, ...candidate }: Candidate): MekaReviewCandidateRepo {
+  function visibleCandidate({ submodulePath: _submodulePath, mcprPolicy: _mcprPolicy, ...candidate }: Candidate): MekaReviewCandidateRepo {
     if (!options?.shared) return candidate;
     const { canonicalDir: _directory, depotRoot: _depot, p4Client: _client, ...visible } = candidate;
     return { ...visible, targetKey: visibleTarget(candidate) };
@@ -368,10 +369,10 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
 
   async function scanMcprProject(sessionId: string, remoteProjectId: string, scope: MekaReviewOriginScope, bindings: McprBindings,
     ctx: RequestContext): Promise<Candidate[]> {
-    const { candidates } = await callMcpr(ctx, provider => provider.scanProjectRepos(remoteProjectId));
+    const { candidates, policy } = await callMcpr(ctx, provider => provider.scanProjectRepos(remoteProjectId));
     const worker = bindings.find(row => row.remoteProjectId === remoteProjectId);
     return candidates.filter(row => row.remoteProjectId === remoteProjectId && mcprProjectIdOfCandidate(row) === remoteProjectId).map(row => ({
-      ...row, sourceKind: worker?.sourceKind ?? (scope.kind === 'remote_mcpr_project' ? 'main_session' : 'account_remote_project'),
+      ...row, mcprPolicy: policy, sourceKind: worker?.sourceKind ?? (scope.kind === 'remote_mcpr_project' ? 'main_session' : 'account_remote_project'),
       sessionId: worker?.sessionId ?? sessionId, sourceSessionIds: worker?.sourceSessionIds ?? [sessionId],
     }));
   }
@@ -915,9 +916,13 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       });
       const publication = selections.flatMap(({ candidate, selectedPaths, itemSummary, item }) => {
         if (candidate.targetType !== 'mcpr_remote_git' || !candidate.remoteProjectId) return [];
-        return [{ remoteProjectId: candidate.remoteProjectId, submodulePath: candidate.submodulePath, selectedPaths,
+        const publicationItem = { remoteProjectId: candidate.remoteProjectId, submodulePath: candidate.submodulePath, selectedPaths,
           submitTitle: itemSummary ? formatMekaReviewTitle({ ...params, jiraKey, submitSummary: itemSummary }) : submitTitle,
-          description: item.description }];
+          description: item.description };
+        if (!candidate.mcprPolicy) return [publicationItem];
+        const { branch, detachedHead, targetBranch } = candidate;
+        const checkout = { branch, detachedHead, targetBranch, policy: candidate.mcprPolicy };
+        return [{ ...publicationItem, checkout, ...resolveMcprPublishBranches(publicationItem, checkout) }];
       });
       const receiptKey = (row: { remoteProjectId: string; submodulePath?: string }) => JSON.stringify([row.remoteProjectId, row.submodulePath]);
       const receipts = new Map<string, RemoteProjectReviewReceipt>();

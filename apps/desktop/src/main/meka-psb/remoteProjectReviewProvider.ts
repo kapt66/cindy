@@ -38,6 +38,9 @@ export interface RemoteProjectReviewPublishItem {
   message?: string;
   type?: string;
   branch?: string;
+  checkout?: Pick<RemoteProjectReviewCandidate, 'branch' | 'detachedHead' | 'targetBranch'> & {
+    policy: RemoteProjectReviewScan['policy'];
+  };
 }
 
 export interface RemoteProjectReviewReceipt {

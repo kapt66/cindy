@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { formatMekaReviewTitle, type MekaReviewCandidateRepo } from '../../../shared/meka-review-submit.js';
+import { createMcprReviewProvider } from '../mcprReviewProvider.js';
 import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
 import { createMekaReviewSubmitService, runMekaReviewRequest, type MekaReviewSubmitServiceDeps } from '../mekaReviewSubmitService.js';
 import type { RemoteProjectReviewCandidate, RemoteProjectReviewProvider } from '../remoteProjectReviewProvider.js';
@@ -32,6 +33,7 @@ const mcprRoot: RemoteProjectReviewCandidate<'mcpr_remote_git'> = {
   changedFiles: [{ path: 'game.ts', action: 'edit' }],
 };
 const mcprModule: typeof mcprRoot = { ...mcprRoot, repoKind: 'git_submodule', submodulePath: 'tools', rootCheckout: false,
+  detachedHead: true, targetBranch: 'tools-stable',
   repoKey: 'mcpr:mcpr-id#tools', targetKey: 'mcpr:mcpr-id#tools' };
 
 function fixture(shared = false, originScope: OriginScope = localScope, linkedRemoteProjects: typeof workerProject[] = []) {
@@ -92,7 +94,8 @@ function mcprFixture(shared = false, originScope: OriginScope = localScope, link
       { remoteProjectId: 'added', displayName: 'Added', repoKey: 'mcpr:added' },
     ]),
     scanProjectRepos: vi.fn<RemoteProjectReviewProvider<'mcpr_remote_git'>['scanProjectRepos']>(async id => ({
-      policy: { allowedTypes: [] }, candidates: [mcprRoot, mcprModule].map(row => ({ ...row, remoteProjectId: id,
+      policy: { branchPrefix: 'cindy-meka/', allowedTypes: ['fix', 'feature'], targetBranch: 'main' },
+      candidates: [{ ...mcprRoot, branch: 'develop' }, mcprModule].map(row => ({ ...row, remoteProjectId: id,
         targetKey: row.targetKey.replace('mcpr-id', id), repoKey: row.repoKey.replace('mcpr-id', id) })),
     })),
     readFileDiff: vi.fn<RemoteProjectReviewProvider['readFileDiff']>(async () => ({ diff: '+mcpr' })),
@@ -162,6 +165,11 @@ describe('MCPR review', () => {
   it.each([true, false])('registers authoritative MCPR receipts in one batch when mixed=%s', async mixed => {
     const { service, provider, deps } = mcprFixture();
     const { candidates } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
+    const scan = provider.scanProjectRepos.getMockImplementation()!;
+    if (!mixed) provider.scanProjectRepos.mockImplementationOnce(async id => {
+      const result = await scan(id);
+      return { ...result, candidates: result.candidates.map(row => row.rootCheckout ? { ...row, branch: 'cindy-meka/feature/game' } : row) };
+    });
     const receipt = { remoteProjectId: 'mcpr-id', repoKey: 'gitlab:team/game', mergeRequestIid: 17,
       mergeRequestUrl: 'https://gitlab.example.test/team/game/-/merge_requests/17', sourceBranch: 'review/game', targetBranch: 'main',
       commitSha: 'a'.repeat(40) };
@@ -184,8 +192,14 @@ describe('MCPR review', () => {
       ...(mixed ? ['/api/auto-review/candidates/resolve'] : []), '/api/auto-review/runs/batch']);
     expect(provider.publishReview).toHaveBeenCalledExactlyOnceWith([
       expect.objectContaining({ remoteProjectId: 'mcpr-id', selectedPaths: ['game.ts'], submitTitle: 'SAGA-101 Game - Fix', description }),
-      expect.objectContaining({ submodulePath: 'tools', selectedPaths: ['game.ts'], submitTitle: 'SAGA-101 Game - Fix', description }),
+      expect.objectContaining({ submodulePath: 'tools', submoduleTargetBranch: 'tools-stable', type: 'feature',
+        selectedPaths: ['game.ts'], submitTitle: 'SAGA-101 Game - Fix', description }),
     ]);
+    const rootPublication = provider.publishReview.mock.lastCall![0][0];
+    if (mixed) expect(rootPublication).toHaveProperty('type', 'feature');
+    else expect(rootPublication).not.toHaveProperty('type');
+    expect(rootPublication).not.toHaveProperty('branch');
+    expect(candidates[0]).not.toHaveProperty('mcprPolicy');
     expect(provider.publishReview.mock.invocationCallOrder[0]).toBeLessThan(deps.request.mock.invocationCallOrder.at(-1)!);
     expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
       batchId: result.batchId, reviewers, autoMerge: true, items: [
@@ -208,6 +222,28 @@ describe('MCPR review', () => {
     });
     expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program', '/api/auto-review/candidates/resolve']);
     expect(deps.notifySubmitted).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['branch-required', '当前分支不是提审分支，请指定提交类型或提审分支'],
+    ['future-blocker', '远程项目当前无法提审（future-blocker）'],
+  ])('preserves the safe MCPR diagnostic for a blocked mixed batch (%s)', async (reason, message) => {
+    const { service, provider, deps } = mcprFixture();
+    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
+    const publish = createMcprReviewProvider({
+      async callPluginCapability({ route, contractVersion }) {
+        expect(route).toBe('git.submit');
+        return { ok: true, route, contractVersion, output: {
+          status: 'blocked', blocked: { reason, message: 'Authorization: Bearer private-value at C:/private/path' },
+        } };
+      },
+    });
+    provider.publishReview.mockImplementation(publish.publishReview);
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers,
+      items: [item, { ...candidate, selectedPaths: ['game.ts'] }] })).rejects.toMatchObject({
+      code: 'MEKA_REVIEW_UNAVAILABLE', message: '[MEKA_REVIEW_UNAVAILABLE] ' + message,
+    });
+    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program', '/api/auto-review/candidates/resolve']);
   });
 });
 
