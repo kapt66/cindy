@@ -1391,8 +1391,6 @@ function CCAgentSessionContent({
       if (discussionReadRef.current?.scope === discussionScope) discussionReadRef.current = undefined;
     };
   }, [discussionBridge, discussionDeviceId, discussionEnabled, discussionScope, sessionId]);
-  // 右栏本地-only 能力需要区分三态：字符串=远端、null=已确认本机、undefined=归属尚未解析。
-  // 冷启动 / bootstrap 竞态期间宁可暂时禁用系统文件打开，也不能把被控端 file:// 交给控制端。
   const voiceTargetDeviceId = remoteDeviceId ?? botChatIdentity?.deviceId ?? undefined;
   const voiceCallMatchesSession =
     voiceCall.sessionId === sessionId &&
@@ -4898,7 +4896,6 @@ function CCAgentSessionContent({
         }
         const payload: SessionDiscussionPost = { clientId: opts?.firstMessageIdentity?.clientId ?? crypto.randomUUID(), text: message };
         try {
-          // Scoped device-link v1 only accepts the original post fields; the receiving host treats ordinary posts as group-only.
           const receipt = discussionDeviceId
             ? await window.electronAPI.deviceLink.invoke(discussionDeviceId, SESSION_DISCUSSION_IPC.post, [sessionId, payload]) as SessionDiscussionPostResult
             : await discussionBridge.post(sessionId, { ...payload, expectedMode: 'group' });
@@ -4911,7 +4908,6 @@ function CCAgentSessionContent({
           }
           if (!(receipt?.kind === 'human_chat' && typeof receipt.messageId === 'string' && receipt.messageId) &&
               !(receipt?.kind === 'queued' && receipt.clientId === payload.clientId)) throw new Error('Invalid discussion receipt');
-          // The originating composer can still settle its saved draft after navigation.
           if (!discussionCurrent()) return opts?.expectedDiscussionMode === 'group';
           requestFollowLatest(sessionId, readSendFollowCancelGeneration(sessionId));
           opts?.onInputCreated?.(payload.clientId);
@@ -5142,7 +5138,6 @@ function CCAgentSessionContent({
 
       if (opts?.beforeEnqueue && !(await opts.beforeEnqueue())) return false;
       if (!await agentDiscussionStillCurrent()) return false;
-      // Popover open → prevent re-entry
       if (folderPickerOpen) return false;
 
       const orcaLeadVendorOptions =
@@ -5232,7 +5227,6 @@ function CCAgentSessionContent({
         });
       }
 
-      // ④ Execute send — effort + permissionMode came straight from ChatInput (fresh value)
       if (explicitDualAiChannel && (!discussionCurrent() || !collabSendState.current.dualCollab ||
           collabSendState.current.aiCollabReadOnly)) {
         showDiscussionRetry();
@@ -5244,7 +5238,6 @@ function CCAgentSessionContent({
       const sendOptions = {
         ...(explicitDualAiChannel ? { explicitDualAiChannel: true } : {}),
         ...(replyQuote ? { replyQuote } : {}),
-        // 顺序:供应商检查 → 调用方钩子 → 记录换号选择(只有确定发出才记)。
         beforeEnqueue: vendorAuthBeforeEnqueue || recordRebalance || discussion === 'agent' || discussion === 'legacy' ? async () => {
           if (vendorAuthBeforeEnqueue && !(await vendorAuthBeforeEnqueue())) return false;
           if (callerBeforeEnqueue && !(await callerBeforeEnqueue())) return false;
@@ -6801,8 +6794,6 @@ function CCAgentSessionContent({
           dragCounterRef.current = 0;
           setIsDragOver(false);
           if (cindyMakeInputLocked) return;
-          // .cindy / .cshare 已被窗口级 capture 接管(装入 / 导入链路),
-          // 只清理拖拽 UI 状态,不当附件消费。
           if (isGlobalDropIntercepted(e.nativeEvent)) return;
           if (discussionGroup) {
             const { dataTransfer } = e;
@@ -6945,10 +6936,6 @@ function CCAgentSessionContent({
           />
         )}
 
-        {/* Full-area drop overlay.
-          Keep the event-capture surface for the whole chat area, but leave the
-          actual hint UI to ChatInput so the copy sits inside the composer card
-          instead of floating over old messages. */}
         {!discussionGroup && isDragOver && (
           <div
             className="pointer-events-none absolute inset-0 z-float"

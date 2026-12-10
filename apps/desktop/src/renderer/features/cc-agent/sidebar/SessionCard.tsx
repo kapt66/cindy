@@ -352,7 +352,6 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     : null;
   const listPreview = awaitingText ?? preparationText ?? runningDetail ?? bodyPreview;
   const cardPreview = awaitingText ?? preparationText ?? bodyPreview;
-  // 任务信息复选(C / C' 期):卡片右下角信息槽内容,与整理菜单同源共享状态。
   const hasTitleMarks = !!sharedBadge || !!session.tags?.length || (showTeammate && followers.length > 0);
   const cardPrRefs = usePrRefsForSession(session.id);
   const cardInfoPrRef = taskInfoFields.includes('pr') ? cardPrRefs[0] : undefined;
@@ -908,7 +907,6 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                       : displayTitle}
                   </SidebarTitleMarquee>
                   {sharedBadge}
-                  {/* 任务标签常显、紧跟标题，不属于任务信息复选。 */}
                   <TaskTagDots tags={session.tags} />
                   {showTeammate && <BotFollowMark followers={followers} />}
                   {showTaskOriginMark && (

@@ -45,7 +45,6 @@ export interface GhostHostUiContribution extends GhostHostUiAction {
   id: string;
   title: string;
   position: string;
-  /** Session header contexts where this entry may appear. Defaults to local. */
   contexts?: GhostSessionHeaderContext[];
   kind?: 'button' | 'select' | 'status';
   presentation?: 'sidebar' | 'popover';

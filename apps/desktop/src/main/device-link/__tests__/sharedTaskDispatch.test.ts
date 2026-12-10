@@ -1,5 +1,6 @@
-import { authorizeSharedTaskOperation, sharedTaskGuestPeer } from '@cindy/device-link';
+import { authorizeSharedTaskOperation, sharedTaskGuestPeer, SHARED_TASK_MEKA_REVIEW_OP } from '@cindy/device-link';
 import { HistoryViewController, historyWorkSummaries, projectHistoryView, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
+import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
 import { afterEach, describe, expect, it } from 'vitest';
 import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, assertSharedTaskReferences, captureSharedTaskPush, setSharedTaskDispatchHost, setSharedTaskInteractionReader, setSharedTaskQueueReader, type SharedTaskInteractionCapture, type SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
 import type { SharedTaskHost } from '../sharedTaskHost.js';
@@ -445,57 +446,20 @@ describe('sharedTask dispatch scope', () => {
     ).toBe(true);
   });
 
-  it('allows shared-task guests read-only Meka host submit queries and scoped pushes while rejecting writes and cross-session access', () => {
-    const guest = sharedTaskGuestPeer('sharedTask', 'member', 'desktop');
-    setSharedTaskDispatchHost({
-      peerStatus: (source: string) => (source === guest ? 'available' : 'revoked'),
-      capturePeer: (source: string) => (source === guest ? capture() : null),
-    } as unknown as SharedTaskHost);
-
-    expect(() => assertSharedTaskInvoke(capture(), {
-      channel: 'meka-host-submit:remote-read',
-      args: [{ op: 'get', sessionId: 'task' }],
-    })).not.toThrow();
-    expect(() => assertSharedTaskInvoke(capture(), {
-      channel: 'meka-host-submit:remote-read',
-      args: [{ op: 'get', sessionId: 'task', runId: 'run-123' }],
-    })).not.toThrow();
-    expect(() => assertSharedTaskInvoke(capture(), {
-      channel: 'meka-host-submit:remote-read',
-      args: [{ op: 'receipts', sessionId: 'task' }],
-    })).not.toThrow();
-
-    for (const bad of [
-      { channel: 'meka-host-submit:remote-read', args: [{ op: 'get', sessionId: 'other' }] },
-      { channel: 'meka-host-submit:remote-read', args: [{ op: 'receipts', sessionId: 'task', runId: 'run-123' }] },
-      { channel: 'meka-host-submit:remote-read', args: [{ op: 'get', sessionId: 'task', runId: '../bad' }] },
-      { channel: 'meka-host-submit:remote-read', args: [{ op: 'confirm_execute', sessionId: 'task' }] },
-      { channel: 'meka-host-submit:action', args: [{ sessionId: 'task', runId: 'run-123', revision: 1, action: { type: 'confirm_execute' } }] },
-    ]) {
-      expect(() => assertSharedTaskInvoke(capture(), bad)).toThrow('PERMISSION_DENIED');
+  it('admits scoped native review availability and rejects the retired review IPC', () => {
+    const availability = {
+      channel: MCP_APPS_INVOKE,
+      args: ['task', { op: SHARED_TASK_MEKA_REVIEW_OP, action: 'availability' }],
+    };
+    expect(() => assertSharedTaskInvoke(capture(), availability)).not.toThrow();
+    expect(() => assertSharedTaskInvoke(capture(), { ...availability, args: ['other', availability.args[1]] }))
+      .toThrow('PERMISSION_DENIED');
+    expect(() => assertSharedTaskInvoke({ ...capture(), authorize: () => false }, availability))
+      .toThrow('PERMISSION_DENIED');
+    for (const channel of ['meka-host-submit:remote-read', 'meka-host-submit:action']) {
+      expect(() => assertSharedTaskInvoke(capture(), { channel, args: [{ op: 'get', sessionId: 'task' }] }))
+        .toThrow('PERMISSION_DENIED');
     }
-    const noHistory = { ...capture(), authorize: (op: string) => op !== 'history.read' };
-    expect(() => assertSharedTaskInvoke(noHistory, {
-      channel: 'meka-host-submit:remote-read',
-      args: [{ op: 'get', sessionId: 'task' }],
-    })).toThrow('PERMISSION_DENIED');
-
-    expect(captureSharedTaskPush(guest, 'meka-host-submit:updated', {
-      sessionId: 'task',
-      run: { sessionId: 'task', runId: 'run-1' },
-    })?.()).toBe(true);
-    expect(captureSharedTaskPush(guest, 'meka-host-submit:updated', {
-      sessionId: 'task',
-      run: { sessionId: 'other', runId: 'run-1' },
-    })).toBeNull();
-    expect(captureSharedTaskPush(guest, 'meka-host-submit:log', {
-      sessionId: 'task',
-      runId: 'run-1',
-    })?.()).toBe(true);
-    expect(captureSharedTaskPush(guest, 'meka-host-submit:log', {
-      sessionId: 'other',
-      runId: 'run-1',
-    })).toBeNull();
   });
 
   it('rejects shared-task guests resolving owner-only cindy_memory confirmation cards', () => {

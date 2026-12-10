@@ -141,7 +141,6 @@ const fallbackMessages: Partial<Record<MekaReviewErrorCode, string>> = {
 
 function safeReviewText(message: unknown) {
   const text = typeof message === 'string' ? message.trim() : '';
-  // Restrict upstream messages to short user-facing text without paths, credentials, or output dumps.
   return text.length <= 512 &&
     !/[\p{Cc}\p{Cf}\\/<>{}=@]|\b(?:Bearer|Basic|Cookie|P4PASSWD|P4TICKETS|leaseToken)\b|\b(?:token|password|secret|api[-_ ]?key)\b\s*[:：]|\beyJ[A-Za-z0-9_-]+|\b[A-Za-z0-9_-]{32,}\b/iu.test(text)
     ? text.replaceAll('工单', 'Jira Issue').replaceAll('会话', '任务') : '';
@@ -224,7 +223,6 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
     const scope = readMekaPsbModelScope(psb);
     if (!('key' in scope)) throwReviewError('MEKA_REVIEW_AUTH_REQUIRED');
     const workspaceAudience = route.startsWith('/api/auto-review/') ? scope.orgSlug + ':meka-workspace' : null;
-    // PSB binds local review runs only for the existing meka-workspace audience.
     const credential = workspaceAudience
       ? await psb.tokens.getToken({ membershipId: scope.membershipId, audience: workspaceAudience })
       : await readMekaPsbModelToken(psb, scope).then(token => token.ok ? token.token : null);
@@ -432,7 +430,6 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
         let eligible: boolean | undefined;
         let reviewScope: NonNullable<Awaited<ReturnType<typeof readOrigin>>>['originScope']['kind'] | undefined;
         let canStartReview: boolean | undefined;
-        // Report either probe if it settles during the fast snapshot.
         void readOrigin(sessionId).then(session => {
           eligible = Boolean(session && (!options.shared || session.originScope.kind !== 'remote_project'));
           reviewScope = session?.originScope.kind === 'remote_mcpr_project' ? 'remote_project' : session?.originScope.kind;

@@ -16,10 +16,6 @@ export interface SessionCollabSettingsDrawerProps {
   onOpenInvite?: () => void;
 }
 
-/**
- * Right-anchored session settings drawer matching Cindy's native drawer shell
- * (without the companion avatar hero); renders only on-demand session controls.
- */
 export function SessionCollabSettingsDrawer({
   open,
   sessionId,

@@ -316,9 +316,6 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       data-remote-home={props.remoteAgent?.homeDeviceId ?? ''}
       data-remote-devices={props.remoteAgent?.devices.map(device => device.deviceId).join(',') ?? ''}
       data-agent-device={props.agentDevice?.deviceId ?? ''}
-      data-open-request={String(props.openRequest ?? 0)}
-      // onProviderChange 是「供应商分段模式」的开关(面板内部 sourcesEnabled 判据),
-      // fastMode/onFastModeChange 是行级配置列的 Fast 开关(替代外置 FastModeToggle)。
       data-sources-enabled={String(props.onProviderChange !== undefined)}
       data-current-provider={props.currentProviderId ?? ''}
       data-reselect-emits={String(props.reselectEmitsChange === true)}
@@ -1899,11 +1896,6 @@ describe('CreateWorkerPopover', () => {
   });
 
   it.each(['mcpr', 'psb'] as const)('keeps Codex selectable for a bound MCPRouter target on the %s track', async (backend) => {
-    // Agent 切换在上游已并入统一模型面板(ModelSelector 的 unifiedAgents /
-    // onUnifiedSelect),弹窗内不再有独立的 agent tablist —— 见上方
-    // "without a competing Harness control"。本用例保留 Meka 语义:绑定 MCPRouter
-    // 远程目标后 Codex 仍可选中并创建,不被收窄成 Claude-only。
-  it('keeps Codex selectable for a bound MCPRouter target', async () => {
     mocks.modelsByAgent.codex = [model('gpt-5.5')];
     mocks.capabilitiesByAgent.codex = { availableModels: [{ id: 'gpt-5.5' }] };
     const settings = window.electronAPI.mekaSettings;

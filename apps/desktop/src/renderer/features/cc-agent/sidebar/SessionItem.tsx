@@ -1056,7 +1056,6 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             {titleContent}
           </SidebarTitleMarquee>
           {collab.accessMode !== 'off' && collab.memberCount > 1 && <Users size={12} className="shrink-0" role="img" aria-label={collabText('sharedSession')} />}
-          {/* 任务标签常显、紧跟标题，不属于任务信息复选；标题过长时标题截断让位。 */}
           <TaskTagDots tags={session.tags} />
           {showTeammate && <BotFollowMark followers={followers} />}
           {showTaskOriginMark && (

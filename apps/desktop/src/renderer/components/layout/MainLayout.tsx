@@ -621,10 +621,6 @@ export function MainLayout() {
     || location.pathname === '/cloud-settings'
     || location.pathname === '/device-settings';
 
-  // 任务浏览栈与它的快捷键监听挂在常驻壳层:设置页会整个卸载左上按钮簇
-  // (下面的 `!isSettingsRoute && <ChromeActions>`)，快捷键不能跟着一起消失——
-  // hook 的语义包含「从设置等栈外页后退回最近任务」。浏览栈按数据所有者
-  // (账号 + 恢复代次)隔离：切号时不能把上一个账号的任务带过来。
   const { dataOwnerId, dataOwnerRecoveryEpoch, dataOwnerGeneration, isAuthenticated, mode: authMode, user: authUser } = useAuth();
   const collabEnabled = isAuthenticated && authMode === 'cloud' && authUser?.membershipKind === 'org'
     && !isSecondaryWindow() && !isSidebarWindow() && !window.electronAPI?.hostClientMode;
@@ -713,9 +709,6 @@ export function MainLayout() {
         : 'Invitation accepted. Open the session on its host computer.',
     }));
   };
-  // 礼品卡链接到达时的身份。只在确定不是个人身份（未登录 Cindy 账号，或当前是组织身份）时拦下；
-  // 账号资料还没加载出来时照常放行，由计费页自己的可见性判断兜底。用 ref 读最新值，
-  // 不让链接处理器随身份变化重建。
   const canRedeemGiftCardRef = useRef(true);
   canRedeemGiftCardRef.current = authMode === 'cloud' && authUser?.membershipKind !== 'org';
   const browseHistory = useSessionBrowseHistory({
@@ -2152,22 +2145,6 @@ export function MainLayout() {
   ]);
 
   return (
-    // Shell wraps its entire subtree (Sidebar + <Outlet /> inside <main>) in
-    // the feature-sidebar slot provider. Any Feature Layout rendered through
-    // <Outlet /> can inject its own sidebar upper content via
-    // useRegisterSidebarUpper, and the Sidebar Shell reads it via
-    // useFeatureSidebarUpper. See apps/desktop/src/renderer/features/feature-context.tsx.
-    //
-    // Codex 风格布局（原"顶栏 + 下方左右分栏"翻转为"左右分栏 + 右栏自带顶栏"）：
-    //   - Sidebar 通顶到窗口顶部，顶行承载 mac 红绿灯让位 / Tabbar / MenuButton /
-    //     折叠按钮（见 Sidebar.tsx）。
-    //   - 右侧 <main> 第一行是 ContentHeader Shell：窗口拖拽区 + Windows 窗口
-    //     控制按钮 + 折叠态快捷按钮回流；中部由路由视图注入（会话标题等）。
-    //   - 设置页：Sidebar 隐藏不变，ContentHeader 退化为"隐形 chrome"（无折叠
-    //     按钮，仅拖拽区 + Windows 窗口控制 + mac 红绿灯让位）。
-    // sidebar-card-mode: rail 态(拖到最窄 64px)在 slot provider 上与 collapsed 同义
-    // (都表达"窄布局"),Sidebar 另收 isRail 区分"完全隐藏 vs 窄轨"。
-    // peek 可见期强制展开语义:抽屉里要呈现完整展开列表(ExpandedView)。
     <SessionCollabHostProvider availability={collabAvailability} showInbox={!legalTermsGateBlocking} onJoined={openAcceptedCollab}
       activeSessionId={collabActionTarget?.sessionId ?? taskRightSidebarSessionId}
       viewerEmail={authUser?.email ?? undefined}
@@ -2256,7 +2233,6 @@ export function MainLayout() {
                   isSettingsRoute ? 'min-w-0' : 'min-w-[var(--layout-chat-min,min(400px,100%))]',
                   isRightSidebarMaximized && 'hidden',
                 )}
-                // Windows 浮动入口每个占 28px + 4px 间距。协作工具栏独占一行时，内容区无需避让。
                 style={{
                   ['--content-top-left-actions-inset' as string]:
                     !isMac && !dockWindowsCollabBar && rightSidebarSide === 'left'
@@ -2320,7 +2296,6 @@ export function MainLayout() {
                   <CredentialStoreBanner />
                   <AgentNetCredentialsBanner />
                   {!isSecondaryWindow() && <div ref={setPerformanceTraceStatusHost} className="shrink-0" />}
-                  {/* Windows/Linux 协作入口与侧栏标签条等高，独占一行。无协作时保留浮动入口。 */}
                   {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId || collabActionTarget) && (
                     <div
                       data-testid="right-sidebar-fixed-trigger"
@@ -2338,7 +2313,6 @@ export function MainLayout() {
                         } as React.CSSProperties
                       }
                     >
-                      {/* 反向排列保持侧栏开关靠左，伸缩留白占据右侧。 */}
                       {dockWindowsCollabBar && rightSidebarSide === 'left' && <span aria-hidden className="flex-1" />}
                       {collabActionTarget && (
                         <SessionCollabHeaderActions

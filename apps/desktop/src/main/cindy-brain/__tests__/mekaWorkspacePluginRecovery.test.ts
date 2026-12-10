@@ -8,7 +8,6 @@ import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, mekaReviewStartSession,
   type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
 
-// The authoring checkout is independent of Cindy CI. Opt in with its real main.js.
 const pluginSource = process.env.MEKA_WORKSPACE_PLUGIN_SOURCE;
 
 it.skipIf(!pluginSource).each(['poll', 'restart', 'shard changed', 'account changed', 'live form', 'expired form', 'form account changed'])(
@@ -81,7 +80,6 @@ it.skipIf(!pluginSource).each(['poll', 'restart', 'shard changed', 'account chan
             if (request.kind === 'app-context') return { ok: true, context: { psbBaseUrl: hostOrigin, user: { email: account } } };
             requests.push(request);
             const reply = await bridge.request(request);
-            // Switch after the actual Host reply, while the plugin still holds the earlier binding.
             if (request.action === 'review_run_binding') {
               if (scenario === 'shard changed') hostOrigin = 'https://mekabot.meka.pawdy.fun';
               if (scenario === 'account changed') account = 'different@fixture.invalid';
@@ -182,7 +180,6 @@ it.skipIf(!pluginSource).each(['poll', 'restart', 'shard changed', 'account chan
     expect(await submit('ordinary')).toMatchObject({ ok: false, errorCode: 'REVIEW_ORIGIN_DENIED' });
     expect(writes).toEqual(['/runs']);
     if (scenario === 'restart') {
-      // Resident startup polls immediately. The PSB fixture and plugin KV survive the restart.
       brain = boot();
       await brain.ready();
     } else {

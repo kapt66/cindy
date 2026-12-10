@@ -67,12 +67,6 @@ export type MekaPromptSegmentId =
   | 'meka.role-prompt'
   | 'meka.session-prompt';
 
-/**
- * order 表：升序 = 自上而下（最终 prompt 里的先后）。
- *
- * 数值是契约而不是实现细节：60/65/70 原地冻结，**不得重排**；新增段落只能插空档。
- * `meka.project-references` 占 65，是 60 与 70 之间唯一的空档。
- */
 export const MEKA_PROMPT_SEGMENT_ORDER: Readonly<Record<MekaPromptSegmentId, number>> = {
   'meka.role-context': 60,
   'meka.project-references': 65,

@@ -1005,7 +1005,6 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
     };
     const cached = openLinkInFlightRef.current.get(deviceId);
-    // A shared-task feature bit belongs to the accepted link, including peer-only reconnects.
     if (isSharedTaskPeer(deviceId) && cached && !cached.pending &&
       !isSameWolPeerLink(sharedTaskAcceptedLinks.current.get(cached) ?? null, readWolPeerLinkIdentity(client, deviceId))) {
       refreshSettled = true;

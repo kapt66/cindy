@@ -13,14 +13,11 @@ export interface PluginPageCall {
   revision: string;
   sessionId: string | null;
   pluginSession?: true;
-  /** Main-only native header grant bound to the exact PSB transport on the task row. */
   psbHeader?: { remoteHostId: string };
   clientId: string;
   tool: string;
   audience?: 'app' | 'model';
-  /** Explicitly minted by the shared native review handler. Never decoded from tool args. */
   sharedReview?: { isCurrent(): boolean; psbSessionId?: string; jiraKey: string };
-  /** Native File bytes copied by Main; the plugin receives only the normal handoff. */
   attachmentBytes?: Uint8Array;
   assertCurrent(): Promise<void>;
 }
@@ -55,7 +52,6 @@ export async function authorizeSharedReviewRegistration(
   } catch { return false; }
 }
 
-/** A PSB header action uses task identity without restoring an Agent or granting local filesystem scope. */
 export async function resolvePluginPageTask<Session extends { id: string; remoteHostId?: string | null }>(
   grant: PluginPageCall,
   ports: {
@@ -84,7 +80,6 @@ export async function resolvePluginPageTask<Session extends { id: string; remote
   return { kind: 'local', session };
 }
 
-/** Queue create options deliberately omit the business id; cold page restores must add it back. */
 export async function restorePluginPageSession<Session extends { id: string }, Meta, Options>(
   sessionId: string,
   deps: {

@@ -328,10 +328,6 @@ function normalizePsbTarget(value: unknown): NewMakerDraftPsbTarget | null {
   };
 }
 
-/**
- * 目标的 PSB 会话身份；没有 `sessionId`（还没发首条消息）时返回 null——
- * 草稿此时只有工作区级目标，不该带任何 `psb:` / 虚拟目录身份。
- */
 export function psbDraftWorkingDir(target: Pick<NewMakerDraftPsbTarget, 'workspaceId' | 'directoryName'>): string {
   const projectId = psbDraftProjectId(target.workspaceId);
   return projectId ? `/psb-project/${projectId}` : buildPsbVirtualWorkingDir(target);

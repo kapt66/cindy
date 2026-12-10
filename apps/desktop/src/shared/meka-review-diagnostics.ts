@@ -86,7 +86,6 @@ export function formatMekaReviewDiagnosticsForAgent(report: MekaReviewDiagnostic
   const markdown = renderMekaReviewDiagnosticsMarkdown(report);
   const encoder = new TextEncoder();
   const byteLimit = 48_000;
-  // The agent tool embeds this text in a compact JSON response. Budget for both the metadata and JSON escaping.
   const { schemaVersion, scope, timedOut, bottlenecks } = report;
   const size = (text: string) => encoder.encode(JSON.stringify({ schemaVersion, scope, timedOut, bottlenecks, markdown: text })).length;
   if (size(markdown) <= byteLimit) return markdown;

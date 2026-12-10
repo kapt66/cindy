@@ -19,11 +19,9 @@ export interface SessionDiscussionState {
   mode: SessionDiscussionMode;
   executorRoleName: typeof DISCUSSION_EXECUTOR_ROLE_NAME;
   accessMode?: CollabAccessMode;
-  /** The peer treats ordinary legacy post messages as group-only. */
   groupPostGuarded?: true;
 }
 
-/** Host-resolved identity, stored with the message as a display snapshot. */
 export interface HumanChatAuthor {
   userId: string;
   displayName: string;
@@ -36,7 +34,6 @@ export type HumanChatContent =
 
 export type SessionDiscussionPost =
   | { clientId: string; text: string; forwardMessageId?: undefined; expectedMode?: SessionDiscussionMode; channel?: 'group' }
-  /** Storage message ID of one visible discussion message in this session. */
   | { clientId: string; text?: string; forwardMessageId: string; expectedMode?: SessionDiscussionMode; channel?: 'group' };
 
 export type SessionDiscussionPostResult =

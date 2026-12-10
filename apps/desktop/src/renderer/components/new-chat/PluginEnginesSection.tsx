@@ -80,9 +80,7 @@ import { UnifiedFlyoutHost } from './UnifiedFlyoutHost';
 
 export interface PluginEnginesPickerProps {
   engines: readonly PluginEngineChoice[];
-  /** The selected engine's device catalogue is still loading. */
   catalogueLoading?: boolean;
-  /** Current engine choice (already resolved against the list); null = a built-in model is used. */
   active: PluginEngineSelection | null;
   running?: PluginEngineSelection | null;
   onSelect(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
@@ -153,7 +151,6 @@ function engineNameMatches(engine: PluginEngineChoice, needle: string): boolean 
     || engine.deviceName?.toLowerCase().includes(needle) === true;
 }
 
-/** How many rows match the picker's search; the panel uses it to decide whether the search is empty. */
 export function matchPluginEngineRows(
   engines: readonly PluginEngineChoice[],
   query: string,

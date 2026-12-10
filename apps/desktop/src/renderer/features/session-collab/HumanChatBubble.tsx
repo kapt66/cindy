@@ -33,7 +33,7 @@ export function SessionHumanChatRow({ message, ...props }: Omit<HumanChatBubbleP
     try {
       const parsed = new URL(content.author.avatarUrl);
       if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) avatarUrl = parsed.href;
-    } catch { /* Fall back to the sender's initial. */ }
+    } catch { }
   }
   return <HumanChatBubble {...props} message={{ id: message.id, role: 'human_chat', text: content.text,
     createdAt: message.createdAt, sender: { name: content.author.displayName, avatarUrl } }} />;

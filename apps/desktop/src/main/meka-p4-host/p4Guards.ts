@@ -1,7 +1,6 @@
 import path from 'node:path';
 import { z } from 'zod';
 
-/** null records an absent file, distinct from the SHA-256 of zero bytes. */
 export type FileDigests = Record<string, string | null>;
 export function relativeFile(value: string): string {
   const name = value.replaceAll('\\', '/');

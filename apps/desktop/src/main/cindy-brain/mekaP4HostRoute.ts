@@ -35,14 +35,11 @@ export function approvedMekaP4Source(input: {
   const id = devLogicalId ?? identity.ghostId;
   if (id !== 'meka-workspace' && id !== 'meka-p4') return null;
   if (identity.ghostId !== id) {
-    // The existing Connection resolver proves this runtime ID was registered as an approved root development install.
     if (id !== 'meka-workspace' || resolveConnectionPlugin() !== id) return null;
   } else {
     if (market.kind !== 'found' || !market.record.installed || market.record.ghostId !== id ||
         market.record.source !== 'market' || market.record.namespace != null || market.record.sha256 !== receipt.packageSha256 ||
         !verifyInstalledMarketManifest(market.record, installed)) return null;
-    // The manual plugin has no OIDC declaration. The workspace plugin uses the existing
-    // Connection resolver's Meka-channel decision in addition to the exact receipt check.
     if (id === 'meka-workspace' && resolveConnectionPlugin() !== id) return null;
   }
   return { id, revision: receipt.revision };
@@ -65,7 +62,6 @@ export function readApprovedMekaP4Plugin(instance: string, ports: {
     devLogicalId: ports.development(instance), resolveConnectionPlugin: () => ports.resolveConnectionPlugin(instance) });
 }
 
-/** Shared by ghost-pipe:send and the installation-backed integration test. */
 export function handleMekaP4ElectronRequest(sender: { isDestroyed(): boolean; id: number }, instance: string, payload: unknown,
   resolveSender: (id: number) => string | undefined | null,
   route: (instance: string, payload: unknown, current: () => boolean) => Promise<unknown>,
@@ -114,7 +110,6 @@ export async function resolveMekaReviewOriginScope(remoteHostId: string | null |
   throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '当前任务的 PSB 仓库绑定不可用。');
 }
 
-/** undefined is a different PSB action. null is an invalid attempt to start a review. */
 export function mekaReviewStartSession(pathname: string, method: string, body: unknown): string | null | undefined {
   if (method !== 'POST') return undefined;
   try {
@@ -159,7 +154,6 @@ export interface MekaP4HostRouteDeps {
   diagnoseReview?: MekaP4SlotDeps['diagnoseReview'];
   openReviewDiagnostics?(sessionId: string | null): boolean;
   acceptDiagnosticsSnapshot?: MekaP4SlotDeps['acceptDiagnosticsSnapshot'];
-  /** Only supplied by the host after binding an invocation to a specific session. */
   authorizedReviewSessionId?: string;
   nativeReviewCapability?: true;
   session(id: string): Promise<Session | null>;
@@ -195,7 +189,6 @@ function projectPolicy(raw: unknown, revision: number): { policy: LocalPolicy; c
     checkerIds: [...new Set(local.checkerIds)],
   };
   if (policy.checkerIds!.some(id => !knownCheckers.has(id))) throw new Error('PSB supplied an unapproved checker');
-  // Limit rules to bounded regular expressions without grouping, backreferences or lookaround.
   const names = local.namePatterns.map(pattern => {
     if (pattern.length > 256 || /[(){}|]|\\[1-9]/.test(pattern) || (pattern.match(/[*+]/g)?.length ?? 0) > 1) {
       throw new Error('Unsupported PSB file name pattern');
@@ -288,7 +281,6 @@ export async function collectCandidateWorkspaces(deps: CandidateDeps, originSess
 
   const members = await deps.orcaCandidateMembers(originSessionId);
   assertCurrent();
-  // Prefer the selected session even when multiple members use the same checkout.
   const sources = new Map(members.map(member => [member.sessionId, member]));
   const originMember = sources.get(originSessionId) ?? { sessionId: originSessionId };
   sources.delete(originSessionId);
@@ -362,7 +354,6 @@ export async function scanCandidateChanges(deps: CandidateDeps, sessionId: strin
   const allowed = new Map(candidates.localCandidates.map(({ canonicalDir }) => [directoryKey(canonicalDir), canonicalDir]));
   const roots: string[] = [];
   for (const directory of directories) {
-    // Compare against canonical spellings before touching the filesystem.
     const root = path.isAbsolute(directory) && allowed.get(directoryKey(directory));
     if (!root) return null;
     roots.push(root);
@@ -397,7 +388,6 @@ export async function scanCandidateChanges(deps: CandidateDeps, sessionId: strin
       const files = changed.map(({ path, action, isBinary, changelist, shelved, conflict, lockedBy, movedFile, unopened }) => ({
         path, action: candidateFileAction(action), isBinary, shelved, conflict, lockedBy, movedFile,
         ...(unopened ? { unopened: true } : {}),
-        // Installed plugins historically receive a numeric CL when the file is open in a numbered CL.
         ...(nativeOrigin ? { changelist } : changelist && changelist !== 'default' ? { changelist: Number(changelist) } : {}),
       }));
       return { directory: root, hasChanges: files.length > 0, files, ...(p4Client ? { p4Client } : {}),
@@ -434,7 +424,6 @@ export async function readCandidateP4FileDiff(deps: CandidateDeps, sessionId: st
   return result;
 }
 
-/** Entry used by the Electron IPC and exercised with the same ghostPageBridge envelope in tests. */
 export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, instance: string, payload: unknown) {
   if (typeof payload !== 'object' || !payload || Array.isArray(payload)) return undefined;
   const { type, kind, ...request } = payload as Record<string, unknown>;
@@ -500,7 +489,7 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
     if (!reviewScopeCurrent(id)) throw new Error('Review origin changed');
   };
   const timer = setInterval(() => {
-    try { if (current()) return; } catch { /* Authorization can disappear while its receipt is being read. */ }
+    try { if (current()) return; } catch { }
     controller.abort();
   }, 50);
   const started = performance.now();
@@ -659,7 +648,6 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       if (input.action === 'inspect_workspace') {
         if (!boundRun) return auth;
         if (!authoritativePaths.length) {
-          // A legacy single run can discover its initial scope only before it binds a CL.
           return run && !run.scopeLocked && run.clNumber == null && ['collecting', 'organizing_cl'].includes(run.pipelineStage) ? auth : null;
         }
         const allowed = new Set(authoritativePaths);

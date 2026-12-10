@@ -2304,7 +2304,6 @@ export function buildMessageStreamRenderProjection({
 }): RenderProjection {
   if (historyView && historySnapshot?.ready) {
     const buildHistory = (): RenderProjection => {
-      // Build only the displayed projection; the raw fallback is lazy below.
       const snapshot = hideHumanChat ? {
         ...historySnapshot,
         items: historyViewLeaves(historySnapshot.items).map(item => item.type === 'messages'
@@ -4422,9 +4421,6 @@ export function MessageStream({
     },
   );
   const canPageEmptyStream = hideHumanChat && historyLoaded;
-  // MessageStream 只按 sessionId remount。逻辑窗口在同一 mount 内被 reload / reconcile /
-  // truncate 时,hook 会同步归零两套本地预算；不能只用 messages identity,正常
-  // push/prepend 同样会换引用。
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -6414,8 +6410,6 @@ export function MessageStream({
                       const entry = ghostCardSnapshot.byCallId.get(item.callId);
                       if (!entry || entry.status !== 'ready') return null;
                       if (readGhostCardSupersededBy(entry.html)) return null;
-                      // 常态包一层 div(结构稳定,回锚媒体到达时卡片 iframe 不重挂);
-                      // 回锚媒体(如 mivo 视频)挂卡正下方,与 tool_media 同款间距。
                       const card = (
                         <div
                           key={item.key}

@@ -1457,9 +1457,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const nextSource = createComposerDraftSource(nextScope.document);
     setComposerDraftSource(nextSource);
     setComposerDraftHydrated(false);
-    // A new source invalidates old async work even after returning to the same device.
     composerDraftScopeRef.current = nextSource;
-    appliedRouteDraftRef.current = null;
     composerDocumentRef.current = nextScope.document;
     draftRef.current = nextDraft;
   }
@@ -3628,8 +3626,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const immediateScope = readImmediateComposerDraftScope(sessionId, routeDraft);
     const immediateDocumentSnapshot = immediateScope.document;
     applyComposerDocument(immediateDocumentSnapshot, { persist: false });
-    // Keep the quote inbox intact until the active scope adopts it. A device
-    // switch can restart hydration while the first quote read is still pending.
     let quoteHydration = quoteHydrationRef.current.get(sessionId);
     if (!quoteHydration) {
       quoteHydration = hydrateQuotes(sessionId).finally(() => quoteHydrationRef.current.delete(sessionId));
@@ -3673,8 +3669,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const ordered = resolveOrderedQuoteDraft(sessionId, fallbackText, hydratedQuotes);
       let nextDocument = storedDocument ?? migrateLegacyComposerDraft(fallbackText, hydratedQuotes, ordered?.encodedBody);
       let quotesToAppend = storedDocument ? hydratedQuotes : [];
-      // User typing during AsyncStorage hydration wins. Newly arrived quote
-      // inbox items are still appended to that live document before clearing.
       if (!composerDocumentsEqual(composerDocumentRef.current, immediateDocumentSnapshot)) {
         nextDocument = composerDocumentRef.current;
         quotesToAppend = hydratedQuotes.filter(quote => !immediateScope.quotes.includes(quote));
@@ -6740,10 +6734,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const current = () => isMobileAuthOwnerCurrent(ownerAtSend)
       && outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId
       && composerDraftScopeRef.current === composerDraftSource;
-    // 编辑提交进行中(回退 → 重发 → 恢复),拒绝其它发送,避免重复发送。
     if (messageEditSubmittingRef.current && !options.messageEditResend) return;
-    // A committed outbox item may still own the draft shown during hydration.
-    // Do not submit that snapshot before its durable handoff is reconciled.
     if (!composerDraftHydrated || !current() || cancellationPending()) return;
     if (
       !independent && voiceState === 'listening' &&
@@ -6888,7 +6879,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (receipt !== 'none') {
         keepScreenForFeedback = true;
         if (receipt === 'confirmed') {
-          // The old receipt has no snapshot proof for an evolving draft.
           if (matchedKey !== receiptKey && (hasDiscussionDraftExtras()
             || !composerDocumentsEqual(composerDocumentRef.current, documentAtSend))) return false;
           return await finishDiscussionSend(matchedKey);
@@ -6897,7 +6887,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         return false;
       }
     }
-    // The draft flush and receipt read can outlive the render that initiated the send.
     const route = liveDiscussion.current.getRoute(body);
     if (!current() || route === 'blocked') {
       keepScreenForFeedback = true;
@@ -8598,7 +8587,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         return;
       }
     }
-    // 重发用线路名文档(`/cindy-plugin-…:pr`):离场草稿、重发失败恢复也都用它,别名表不随草稿保存。
     const resendDocument = restoreComposerSlashRuntimeAliases(document, editing.slashRuntimeAliases);
     if (!composerDocumentHasContent(document) && attachmentsRef.current.length === 0 && getPendingUploadCount() === 0) {
       return;

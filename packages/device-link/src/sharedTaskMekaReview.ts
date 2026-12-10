@@ -1,4 +1,3 @@
-/** A dedicated native review operation on the existing MCP Apps channel. */
 export const SHARED_TASK_MEKA_REVIEW_OP = 'meka-workspace-review-v1';
 
 export type SharedTaskMekaReviewRequest = { op: typeof SHARED_TASK_MEKA_REVIEW_OP } & (

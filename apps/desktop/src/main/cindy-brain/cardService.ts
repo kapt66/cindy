@@ -93,7 +93,6 @@ export interface GhostCardServiceDeps {
 }
 
 const GRACE_MS = 10_000;
-/** 注册表清扫间隔的懒触发下限(每次写操作顺手扫,无定时器)。 */
 const SWEEP_MIN_INTERVAL_MS = 30_000;
 
 interface CallEntry {
@@ -191,7 +190,6 @@ export class GhostCardService {
     return entry.hasCard;
   }
 
-  /** 该单最新一版卡片是否声明排到本轮末尾。 */
   isTurnEnd(callId: string): boolean {
     return this.calls.get(callId)?.turnEnd === true;
   }
@@ -304,8 +302,6 @@ export class GhostCardService {
     if (!hostMail && !this.deps.hasCardSlot(senderGhostId)) return reject('no-card-slot');
 
     const now = this.now();
-    // working 跨调用窗口内豁免 too-late(生成类流程:提交调用的卡位由后续
-    // 轮询调用持续刷进度);窗口自首个 working 版本起固定封顶,不滑动。
     if (
       !this.isWorkingActive(entry, now) &&
       entry.settledAt !== null &&
@@ -317,7 +313,6 @@ export class GhostCardService {
       entry.lastAcceptedAt !== null &&
       now - entry.lastAcceptedAt < GHOST_CARD_MIN_INTERVAL_MS && !hostMail
     ) {
-      // 限速静默丢(首版免罚):意识狂刷不惊动 UI,也不给它节奏反馈。
       return reject('rate-limited', { callId: p.callId });
     }
 
@@ -348,7 +343,6 @@ export class GhostCardService {
       v: cardVersion,
       updatedAt: now,
     };
-    // 落库失败不阻断推送:活卡先见,历史回放缺卡由 renderer missing 降级兜底。
     const pending = this.deps.persist(row).catch((err) => {
       this.deps.log?.warn('ghost card persist failed', {
         callId: p.callId,
@@ -368,9 +362,6 @@ export class GhostCardService {
       height,
       state: activityState,
     });
-    // 会话呼吸链路:重开态(card-action 后台干活)或显式声明了 state 的供片
-    // 上报——未声明 state 的普通 tool-call 供片不报(会话本就有真实 turn
-    // 运行态,重复上报只添乱)。
     if (entry.reopenedAt !== null || activityState !== null) {
       this.deps.onActivity?.({
         callId: p.callId,

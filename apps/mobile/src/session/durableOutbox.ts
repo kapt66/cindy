@@ -266,9 +266,7 @@ export interface DurableOutboxRecord {
     after: number;
     afterServerSequence?: string;
   };
-  /** Composer send selected the legacy Agent path of a shared conversation. */
   requireDiscussionAgentMode?: true;
-  /** Permanent resource identity for sends queued from a companion, including after page exit/restart. */
   resourceRef?: import('@cindy/device-link').RemoteResourceRef;
   storageSessionId?: string;
   item: MobileOutboxItem;

@@ -159,10 +159,6 @@ export interface SessionMenuSheetProps {
   onOpenSharing?: () => void;
   onLeaveSharing?: () => void;
   discussionMode?: { mode: DiscussionMode; switching: boolean; toggle: () => void };
-  /**
-   * 协同 Worker 任务的专属操作。Worker 任务的详情只保留与 Worker 相关的入口(返回 Lead、
-   * 设为焦点、归档 Worker),不出现共享、重命名、置顶、标签、搜索、打开目录等普通任务功能。
-   */
   worker?: SessionMenuWorkerActions;
   leavingSharing?: boolean;
   onTogglePinned(): void;

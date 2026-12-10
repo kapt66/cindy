@@ -113,9 +113,6 @@ it('clears hidden collaboration on an account generation change', () => {
   expect(isCollabSessionHidden(task.sessionId)).toBe(false);
 });
 
-// Unit regression for #11120: prior tests never replayed an indistinguishable
-// legacy completion after a real hook connection-reset callback. Exercise the
-// activity store, not a mocked cleanup call; unrelated peers and tokened turns survive.
 it.each(['offline', 'reset', 'reopened'])('forgets only legacy read completions on peer %s', async event => {
   state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
   await render();

@@ -122,7 +122,6 @@ export function isPsbProjectRelativePath(value: unknown): value is string {
     value.split('/').every(part => part !== '' && part !== '..' && part !== '.');
 }
 
-/** The service identifies the main repository with null and submodules by relative path. */
 export function readUnverifiedPsbProjectRepos(value: unknown): (string | null)[] {
   if (!Array.isArray(value)) return [];
   return [...new Set(value.slice(0, 200).filter((label): label is string | null =>

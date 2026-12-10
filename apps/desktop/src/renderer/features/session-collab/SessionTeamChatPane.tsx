@@ -17,7 +17,6 @@ export function useSessionCollabViewAccess(
   discussion: { mode: SessionDiscussionMode | 'legacy'; accessMode?: CollabAccessMode } | undefined,
   sharedTaskGuest: boolean,
 ) {
-  // A missing PSB summary row defaults to off. A shared-task mirror can lack a local PSB binding.
   const psbAccessAvailable = collabAccess.available &&
     !(sharedTaskGuest && collabAccess.accessMode === 'off' && collabAccess.sessionOwnerId === undefined);
   const accessMode = psbAccessAvailable ? collabAccess.accessMode : discussion?.accessMode;
@@ -38,7 +37,6 @@ export function useSessionCollabViewAccess(
   const aiCollabReadOnly = accessMode === 'exclusive' &&
     (sharedTaskGuest || (psbAccessAvailable && !ownershipPending && !collabAccess.isOwner));
   const groupChannel = accessMode === 'free' || accessMode === 'exclusive';
-  // Pre-V2 hosts expose a discussion mode but lack the independent group channel.
   const legacyDiscussion = accessMode === undefined && (discussion?.mode === 'group' || discussion?.mode === 'agent');
   return { groupChannel, hasDiscussion: groupChannel || legacyDiscussion, aiCollabReadOnly };
 }
@@ -80,7 +78,7 @@ function writeGroupDraft(key: string, ownerId: string | null, text: string) {
     if (Object.keys(drafts).length) localStorage.setItem(key, JSON.stringify(drafts));
     else localStorage.removeItem(key);
     groupDraftChanges.dispatchEvent(new Event(key));
-  } catch { /* The editor remains usable if storage is unavailable. */ }
+  } catch { }
 }
 
 export function SessionTeamChatPane(props: TeamChatProps) {
@@ -218,7 +216,6 @@ function TeamChatContent({ sessionId, messages, executorRoleName = DISCUSSION_EX
               ariaLabel={t('newChat.sendButton.send', { defaultValue: zh ? '发送' : 'Send' })} />
           </div>
         </ComposerCard>
-        {/* The AI composer stack leaves 10px plus the status row's 6px margin. */}
         <footer className="mt-4 flex h-6 items-center px-1 text-12 leading-none text-[var(--text-secondary)]">
           <span className="truncate" title={statusHint}>{statusHint}</span>
         </footer>

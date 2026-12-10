@@ -3266,13 +3266,6 @@ export function getGhostAgentSlot(): GhostAgentSlot {
 
 let executorSlotSingleton: GhostExecutorSlot | null = null;
 
-/**
- * 执行器调用槽单例：插件 → 插件的一次性执行器调用。
- *
- * 派发走模型 `ghost_call` 的同一条完整授权链（`getCindyGhostsMcpDeps(...).callGhostTool`：
- * 可见性 → 工具可见性 → setup → `session_context` → 审批 → 卡片登记）。本层只负责收窄
- * 授权面（只认 manifest 里声明过的目标工具、禁自调用、深度 1），不复制也不绕过那条链。
- */
 export function getGhostExecutorSlot(): GhostExecutorSlot {
   if (!executorSlotSingleton) {
     executorSlotSingleton = createGhostExecutorSlot({
@@ -3433,7 +3426,6 @@ function readMekaP4InstalledApproval(instance: string) {
   });
 }
 
-/** Owner-host read for callers that already proved their session/participant authority. */
 export async function readMekaWorkspaceReviewCapability(sessionId: string, isCurrent: () => boolean) {
   if (!isCurrent()) return null;
   const entries = getGhostManager().list().filter(ghost => ghost.enabled && ghost.manifest.mekaP4 === true);
@@ -3578,7 +3570,7 @@ export function requestMekaWorkspaceDiagnosticsSnapshot(isCurrent: () => boolean
         selected = { instance, revision: approved.revision };
         if (sendToGhostLogic(instance, { type: 'meka-review-diagnostics-snapshot', requestId })) return;
       }
-    } catch { /* Collection can proceed while the installed plugin runtime is unavailable. */ }
+    } catch { }
     finish(null);
   });
 }
@@ -3611,7 +3603,6 @@ export function createMekaReviewWorkspaceHost(isCurrent: () => boolean, db = get
       .from(sessions).leftJoin(orcaWorkers, eq(orcaWorkers.sessionId, sessions.id))
       .where(eq(sessions.id, sessionId)).limit(1);
     if (!current() || !session) return null;
-    // Device Link views carry their origin outside the local sessions table.
     for (const window of mainShellWindows()) {
       if (ghostSessionFocusByWebContents.get(window.webContents.id) !== sessionId) continue;
       const url = new URL(window.webContents.getURL());
@@ -3686,7 +3677,6 @@ export function notifyMekaWorkspaceReviewSubmitted(isCurrent: () => boolean) {
   }
 }
 
-/** Legacy result-returning adapter; does not own ordinary task configuration. */
 export function getGhostErrandSlot(): GhostErrandSlot {
   if (!errandSlotSingleton) {
     errandSlotSingleton = new GhostErrandSlot({
@@ -7843,8 +7833,6 @@ function captureGhostNetworkRequestGuard(ghostId: string): () => void {
   };
 }
 
-// 内置《Cindy MCP Apps 页面生成手册》的 CDN 引用(cindy.fetch 自动带给业务后端)；
-// 开发版 0.0.0 与找不到手册时为 null。
 const bundledMcpAppsManual = createMcpAppsManualResolver({
   appVersion: () => app.getVersion(),
   readManual: () => {
@@ -8046,7 +8034,6 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
 let fsSlotSingleton: GhostFsSlot | null = null;
 let revealSlotSingleton: GhostRevealSlot | null = null;
 let mcprSlotSingleton: GhostMcprSlot | null = null;
-// The composition root supplies a getter to keep PSB service initialization lazy.
 let psbRemoteServiceProvider: (() => PsbRemoteService) | undefined;
 export function configureBrainPsbRemoteService(provider: () => PsbRemoteService): void {
   psbRemoteServiceProvider = provider;
@@ -8288,7 +8275,6 @@ function localServerService(supervisor: LocalServerSupervisor): McprLocalServerS
   };
 }
 
-/** MCPRouter 受控路由槽；身份、地址与 session 均由 Host 持有。 */
 export function getGhostMcprSlot(): GhostMcprSlot {
   if (!mcprSlotSingleton) {
     mcprSlotSingleton = new GhostMcprSlot({
@@ -11854,12 +11840,6 @@ export function registerGhostIpc(
     if (type === 'agent-request') {
       return getGhostAgentSlot().handleRequest(id, payload);
     }
-    // executor-request = 插件 → 插件的一次性执行器调用（确认之后由本插件直接调执行器，
-    // 不再让模型转一手）。授权面在 ghostExecutorSlot：只认 manifest 里声明过的目标工具、
-    // 禁自调用、深度 1；派发走模型 ghost_call 的同一条完整链。
-    // 失败一律是结构化 errorCode，不抛：同时**收口这次卡片动作的呼吸**——插件在卡片
-    // 动作里代调失败后常见的行为是就此放弃（不再供卡），宿主若不给结论，会话会一直
-    // 显示"进行中"直到静默 TTL。插件若继续干活，后续 working 供片会重新点亮。
     if (type === 'executor-request') {
       const callId = (payload as { callId?: unknown } | null)?.callId;
       const sessionId = getPluginTaskSourceSessionId(id, typeof callId === 'string' ? callId : undefined);
@@ -12071,8 +12051,6 @@ export function registerGhostIpc(
     }
     if (type === 'card-update') {
       const service = getGhostCardService();
-      // 卡槽③供片:校验链(归属/卡槽/限速/净化)在 cardService,拒绝原因
-      // 只进日志,恒回 { ok: true }(与 tool-result 同纪律,不给沙箱探测面)。
       const card = payload as { callId?: unknown; sourceCallId?: unknown };
       if (card.sourceCallId !== undefined) {
         if (typeof card.sourceCallId !== 'string' || typeof card.callId !== 'string') return { ok: true };
@@ -12223,8 +12201,6 @@ export function registerGhostIpc(
     return isAppSessionBoundaryPending() ? {} : getCardActionPendingTracker().snapshot();
   });
 
-  // A card of a task on another computer: read through that computer and sanitized again here.
-  // Older hosts and unavailable links answer null, and the task keeps its plain tool rows.
   ipcMain.handle('ghosts:card:get-remote', async (event, deviceId: unknown, sessionId: unknown, callId: unknown) => {
     assertTrustedAppRendererEvent(event);
     try {

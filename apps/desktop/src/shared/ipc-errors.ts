@@ -121,11 +121,6 @@ export function isMekaReviewErrorCode(code: unknown): code is MekaReviewErrorCod
   return typeof code === 'string' && MEKA_REVIEW_ERROR_CODE_SET.has(code);
 }
 
-/**
- * 把「码数组」折叠成 IPC 码表项：保留字面量键（`keyof` 才能派生联合类型），值恒为 `true`。
- *
- * 域的码集合仍在各自模块里（一个码一个来源），这里只把它们并进唯一的 IPC 表。
- */
 function ipcCodeEntries<const T extends readonly string[]>(
   codes: T,
 ): { readonly [K in T[number]]: true } {

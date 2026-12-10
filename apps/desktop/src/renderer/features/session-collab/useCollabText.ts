@@ -1,7 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { extractIpcError } from '@/utils/ipcError';
 
-// Feature-local fallback copy also works on hosts that have not shipped these keys yet.
 const copy = {
   invite: ['邀请用户', 'Invite people'], settings: ['协作设置', 'Collaboration settings'],
   settingsDrawerTitle: ['设置', 'Settings'], close: ['关闭', 'Close'],

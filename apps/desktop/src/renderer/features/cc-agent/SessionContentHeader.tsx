@@ -7,30 +7,6 @@ import { PluginUiSlot } from '@/cindy-brain/PluginUiContributions';
 import { SharedMekaReviewButton } from '@/cindy-brain/SharedMekaReviewButton';
 import { openMekaReviewDialog } from '@/features/meka-review/openMekaReviewDialog';
 import { useRegisterSessionCollabTarget } from '@/features/session-collab/sessionCollab';
-/**
- * SessionContentHeader — 会话视图注入 ContentHeader 的中部内容
- * ---------------------------------------------------------------------------
- * Codex 风格布局后，右侧内容区顶栏（ContentHeader Shell）中部由路由视图注入。
- * 本组件即 cc-agent 会话视图注入的内容：
- *   - 会话标题（截断显示，双击进入行内重命名 —— 与 SessionItem 同交互）；置顶只体现在侧栏排序，
- *     标题栏不再画 Pin 指示
- *   - ··· 菜单：与 SessionItem 右键菜单同一套条目、变体与分组顺序（标准 /
- *     Draft / Archived 三分支），含「移动到项目」子菜单与「导出会话…」入口
- *   - 「远程工作区」文字按钮（仅 `psb:` 会话）：紧跟在「…」之后、与标题同一行，
- *     点击打开/聚焦右侧栏的「远程工作区」全局页签（用户 2026-11-26 位置口径）。
- *
- * 动作实现说明：
- *   - rename / pin / move 与 CCAgentSidebarUpper 的对应 handler 同款乐观更新 +
- *     失败回滚。pin 不调用 sidebar 的 filter.promotePin、move 不做目标项目
- *     节点的自动展开（两者都是 CCAgentSidebarUpper 实例内 state，header 拿
- *     不到）—— 排序 / 展开走各自的兜底行为，差异可接受。
- *   - archive / delete / unarchive 的执行序列走 useSessionLifecycleActions
- *     （与 CCAgentSidebarUpper 共用同一实现），本组件只保留前置检查与确认
- *     弹窗。操作的恒为"当前打开的会话"，activeSessionId 传 session.id。
- *
- * 拖拽区：本组件渲染在 drag region 内，默认继承窗口拖拽；只有真正需要点击 /
- * 输入的控件挖 no-drag 洞，避免标题和 git 信息整块变成不可拖区域。
- */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Ellipsis, MessagesSquare } from 'lucide-react';

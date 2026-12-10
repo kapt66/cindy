@@ -1615,7 +1615,6 @@ const acceptedLinkControllers = new Map<string, {
   githubPluginOrigin: boolean;
   discussion?: boolean;
   discussionSubscriptionEpoch?: symbol;
-  /** The same-account link-open (request id and payload) this link answered; a repeated copy does not reset it. */
   openKey?: string;
   pendingCatalog?: LatestStatePushStage;
   pendingPluginCatalog?: LatestStatePushStage;
@@ -1655,10 +1654,6 @@ function captureSharedTaskPush(peer: string, channel: string, payload: unknown) 
 function isDiscussionPush(channel: string): boolean {
   return channel === 'maker:discussion:mode-changed' || channel === 'local-db:messages:changed';
 }
-/**
- * 当前 active controller 所属的 relay connection generation。
- * DEVICE_OFFLINE 事件带 generation，旧 socket 的迟到事实不能清掉新链路。
- */
 const controllerConnectionEpochByDevice = new Map<string, number>();
 const controllerLinkGenerationByDevice = new Map<string, number>();
 const controllerDisplayNameByDevice = new Map<string, string>();
@@ -5437,11 +5432,9 @@ function handleSubscriptionFrame(
     subscriptions.unsubscribe(src, topics);
     const link = acceptedLinkControllers.get(src);
     if (link?.discussion && topics.some(topic => topic.startsWith('session:'))) {
-      // Retire already-queued frames permanently, including after a fresh subscribe.
       link.discussionSubscriptionEpoch = Symbol();
       activeClient?.scrubUnauthorizedPending?.();
     }
-    // 退订 sessions 后暂存里的活动快照不应再投递(含已排期的重试)。
     if (topics.includes('sessions')) {
       clearSessionsPushStages(src);
     }

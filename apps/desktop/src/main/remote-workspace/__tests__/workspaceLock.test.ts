@@ -54,7 +54,6 @@ function occupiedByOther(name = '张三'): PsbRemoteWorkspace {
 interface HarnessOptions {
   workspaces?: () => Promise<PsbRemoteWorkspace[]>;
   occupy?: (workspaceId: string) => Promise<PsbRemoteWorkspace>;
-  /** 发送前闸门读会话行（缺省 = 会话属于 `WORKSPACE_ID`，工作区按 `workspaces` 或默认空闲行）。 */
   session?: NonNullable<Parameters<typeof createPsbWorkspaceLock>[0]['readSession']>;
   now?: () => number;
 }

@@ -13,7 +13,6 @@ export function roleContextPrompt(runtime: MekaRuntimeConfig): string {
   ].join('\n');
 }
 
-/** 项目参考文件清单段的 marker（正向断言段落存在、反向断言正文不在场都用它）。 */
 export const MEKA_PROJECT_REFERENCES_MARKER = '[MEKA_PROJECT_REFERENCES]';
 
 const MEKA_PROJECT_REFERENCES_ROOT_SCOPE_LABEL = '(项目根)';

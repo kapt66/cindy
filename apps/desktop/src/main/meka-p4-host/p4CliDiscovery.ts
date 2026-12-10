@@ -104,7 +104,7 @@ export async function discoverP4Cli(writableRoots: readonly string[], env: NodeJ
       if (expected && expected !== sha256) continue;
       const settings = { ...safeEnvironment(await windowsSettings(env)), ...safeEnvironment(env) };
       return { executable, sha256, env: settings, writableRoots, executableExcludedRoots: temporary };
-    } catch { /* Probe the next installation without exposing path or settings details. */ }
+    } catch { }
   }
   throw new P4CliDiagnostic(override ? 'Configured P4 executable could not be verified' : 'P4 CLI not found in a trusted installation directory',
     undefined, 'P4_CLI_NOT_FOUND');
@@ -169,7 +169,6 @@ export async function readP4ClientEnvironment(profile: NodeJS.ProcessEnv, direct
     P4PAGER: os.devNull, P4EXTENSIONS: os.devNull };
 }
 
-/** Overlay only the command's ignore rules, leaving the workspace and existing ignores intact. */
 export async function withP4ScanIgnore<T>(directories: readonly string[], work: (ignoreFile?: string) => Promise<T>): Promise<T> {
   const rules = directories.filter(directory => !/[\p{Cc}*?\[\]]/u.test(directory))
     .map(directory => directory.split(path.sep).join('/') + '/**');
@@ -177,7 +176,6 @@ export async function withP4ScanIgnore<T>(directories: readonly string[], work: 
   const scratch = await mkdtemp(path.join(await realpath(os.tmpdir()), 'meka-p4-ignore-'));
   const ignoreFile = path.join(scratch, 'ignore');
   try {
-    // An absolute P4IGNORE entry takes precedence over later ignore files.
     if (/[;\p{Cc}]/u.test(ignoreFile)) return await work();
     await writeFile(ignoreFile, rules.join('\n') + '\n', { flag: 'wx', mode: 0o600 });
     return await work(ignoreFile);

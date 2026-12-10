@@ -39,7 +39,7 @@ describe('human chat isolation', () => {
   it('preserves the independent role in the renderer list but excludes it before model history limits', async () => {
     const ui = await createReadMessagesList({})('s', { beforeTs: 10 }, true);
     expect(ui.map(row => row.role)).toEqual(['human_chat','user','human_chat']);
-    for (const filter of [undefined, 'replay', 'visible-progress', 'authorization'] as const) {
+    for (const filter of [undefined, 'replay', 'authorization'] as const) {
       expect((await listMessagesForAgentHandoff('s', 1, undefined, filter)).map(row => row.clientId)).toEqual(['request']);
     }
     expect((await readAutoReviewHistoryPage('s')).messages.map(r => r.clientId)).toEqual(['request']);

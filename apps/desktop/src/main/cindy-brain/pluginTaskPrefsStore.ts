@@ -61,7 +61,6 @@ function sessionMapKey(ghostId: string, sessionKey?: string): string {
 
 const DEFAULTS: PluginTaskPrefs = { errand: {}, sessions: {} };
 
-// The runtime supplies this lazily so the settings store can also load without device-link.
 let readSelfDeviceId: () => string | null = () => null;
 
 export function normalizePluginTaskAgentDeviceId(deviceId: string | null | undefined): string | null | undefined {
@@ -78,7 +77,6 @@ function projectPluginTaskConfigs(errand: PluginTaskPrefs['errand']): PluginTask
   return Object.fromEntries(Object.entries(errand).map(([id, config]) => [id, { ...projectPluginTaskConfig(config) }]));
 }
 
-/** 单字段清洗:类型/值域不合法一律丢弃(= 回到跟随默认),不迁就脏数据。 */
 function normalizeConfig(raw: unknown): PluginTaskConfig {
   if (!raw || typeof raw !== 'object') return {};
   const r = raw as Record<string, unknown>;
@@ -146,7 +144,6 @@ function createStore(): OverrideSettingsFile<PluginTaskPrefs> {
   const file = createOverrideSettingsFile<PluginTaskPrefs>({
     filePath: () => ownerScopedUserDataPath('ghost-errand-prefs.json'),
     defaults: DEFAULTS,
-    // Device identity can become available after the file has been cached.
     normalize,
     log,
     label: 'ghost-errand-prefs',
@@ -178,7 +175,6 @@ export function inspectGhostErrandPrefs(root: string) {
         if (Object.hasOwn(config, key) && !Object.hasOwn(normalized, key)) throw new Error('invalid errand preference');
       }
     }
-    // Session mappings are runtime association data, not configuration to inspect.
     const prefs = normalize({ errand: raw.errand });
     return { ...prefs, errand: projectPluginTaskConfigs(prefs.errand) };
   });

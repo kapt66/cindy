@@ -921,11 +921,6 @@ const fanOutPsbAdminStreamEvent = createIpcFanOut(PSB_ADMIN_CHANNELS.STREAM_EVEN
 const fanOutMekaTaskEvent = createIpcFanOut(MEKA_REMOTE_TASK_CHANNELS.EVENT);
 
 function createPsbRemoteBridge(): PsbRemoteBridge & PsbRemoteProjectBridge {
-  /**
-   * 服务器管理是 2026-12-03 的扩展面：不并回渲染层共享的 `PsbRemoteBridge`（那条接口由并行
-   * 改动线维护），但 preload 实现必须带这些方法，缺了页面只能降级。返回类型仍是
-   * `PsbRemoteBridge`（窄接口），扩展方法由 `PsbAdminWorkspaceServerBridge` 描述。
-   */
   const bridge: PsbRemoteBridge & PsbRemoteProjectBridge & PsbAdminWorkspaceServerBridge & MekaRemoteTaskBridge = {
     mekaTaskCatalog: () => ipcRenderer.invoke(MEKA_REMOTE_TASK_CHANNELS.CATALOG),
     mekaTaskList: (input) => ipcRenderer.invoke(MEKA_REMOTE_TASK_CHANNELS.LIST, input),
@@ -6644,8 +6639,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     confirm: (): Promise<void> => ipcRenderer.invoke('legacy-migration:confirm'),
   },
 
-  // ── chat-data-localization (M-FE2)：本地 SQLite IPC 桥接 ──
-  // 所有 db 操作 main 独占；renderer 仅通过这里间接访问。
   mekaCollab: {
     getSession: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.getSession, ...args),
     listPeople: (...args) => ipcRenderer.invoke(MEKA_COLLAB_IPC.listPeople, ...args),
@@ -7230,7 +7223,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:messages:dismiss-error', sessionId, clientId),
       onCreated: createIpcFanOut('local-db:messages:created'),
       onChanged: createIpcFanOut('local-db:messages:changed'),
-      /** Broadcast:一条 user / assistant 消息内容已从本地会话删除。 */
       onDeleted: createIpcFanOut('local-db:messages:deleted'),
       onErrorPersisted: createIpcFanOut('local-db:session:error-persisted'),
     },

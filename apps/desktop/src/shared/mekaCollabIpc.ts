@@ -37,7 +37,6 @@ export interface MekaCollabIpcSession {
   members: readonly MekaCollabIpcPerson[];
   sessionOwnerId?: string;
   inviteLink: string | null;
-  /** PSB can report an enabled link even when its URL is no longer recoverable. */
   inviteLinkEnabled: boolean;
 }
 
@@ -70,7 +69,6 @@ export interface MekaCollabRespondResult {
   joinErrorCode?: string;
 }
 
-/** Invoke arguments begin with the renderer's current owner generation. */
 export interface MekaCollabInvoke {
   getSession(ownerGeneration: number, sessionId: string): Promise<MekaCollabIpcSession>;
   listPeople(ownerGeneration: number, query?: string): Promise<readonly MekaCollabIpcPerson[]>;

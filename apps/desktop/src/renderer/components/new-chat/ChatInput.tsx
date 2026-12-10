@@ -601,11 +601,6 @@ interface ChatInputProps {
       slashCommandRanges?: SlashCommandRange[];
       selectedSlashCommand?: UnifiedCommand;
       expectedDiscussionMode?: 'agent' | 'group';
-      /**
-       * New Maker 会异步创建会话并自己清理草稿，onSend 为保留编辑器
-       * 始终返回 false。它在消息真正移交给新会话后调本回调，与
-       * false（未接受）语义解耦。
-       */
       onAccepted?: () => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
       onDeferredAccepted?: () => void;
@@ -1253,8 +1248,6 @@ export function ChatInput({
   const hasPausedQueue = Boolean(visibleQueueHead && (queuePaused || visibleQueueHead.held === true));
   const hasPausedQueueRef = useRef(hasPausedQueue);
   hasPausedQueueRef.current = hasPausedQueue;
-  // Running turns require engine same-turn steer support (`onQueueSteer`), whereas
-  // an idle paused queue jumps ahead as a normal turn regardless of same-turn steer.
   const deliveryChoiceContext = !isDiscussionGroup && (showStopButton || hasPausedQueue);
   const canSteerInCurrentContext = !isDiscussionGroup && (showStopButton ? Boolean(onQueueSteer) : hasPausedQueue);
   const runningDeliveryMode: MessageDeliveryMode = canSteerInCurrentContext ? followUpBehavior : 'queue';
@@ -2000,9 +1993,6 @@ export function ChatInput({
       History,
       Placeholder.configure({
         placeholder: () => resolvedPlaceholderRef.current,
-        // Only show placeholder when the editor is truly empty — Tiptap's
-        // default is to show it on every empty paragraph, which feels wrong
-        // when the user adds newlines.
         showOnlyWhenEditable: true,
         showOnlyCurrent: false,
       }),
@@ -2034,7 +2024,7 @@ export function ChatInput({
         markComposerTypingActivity();
         const leadingSlash = (from === 1 ? text : view.state.doc.textContent).startsWith('/');
         onComposerTypingRef.current?.(!discussionGroupRef.current && leadingSlash);
-        return false; // 不拦截默认插入
+        return false;
       },
       attributes: {
         role: 'textbox',
@@ -4173,7 +4163,6 @@ export function ChatInput({
       deviceLinkDeviceId,
       slashCommandContextKey,
       pluginEngineActive,
-      pluginEngineSkillsListed,
       isDiscussionGroup,
     ],
   );
@@ -4207,8 +4196,6 @@ export function ChatInput({
       : composerSlashCommands;
     setSlashCommandRoster(editor, isDiscussionGroup ? [] : roster);
   }, [editor, composerSlashCommands, buddy, isDiscussionGroup]);
-  // 意识指令源($ 触发):复用窗口级已装意识快照,避免输入触发符时同步扫盘。
-  // 目录级禁用同判:被禁用的意识不进 $ 菜单(与胶囊 / 发送期展开同源)。
   const isGhostSigil = trigger.kind === 'slash' && trigger.sigil === '$';
   const ghostCommandItems = useMemo(() => {
     if (!isGhostSigil) return [];
@@ -8460,11 +8447,6 @@ export function ChatInput({
     showStopButton &&
     (canSend || voiceBusyOnCurrentComposer) &&
     (!sendDispatchInFlight || isDiscussionGroup);
-  // Companion-only idle action: keep the existing send/stop slots and voice-release
-  // target. Recording/refinement, active call on this session, and queue editing
-  // must never become "start call".
-  // A recommendation is still a suggestion: keep the call available until the
-  // user accepts it into the draft. Its Tab/click acceptance and Enter send remain available.
   const mainSlotIsVoice = Boolean(
     !isDiscussionGroup && onStartVoiceConversation &&
       !voiceConversationActive &&
@@ -8571,7 +8553,6 @@ export function ChatInput({
               : t('sessionCollab.groupPaneExclusive', { defaultValue: i18n.language.startsWith('zh')
                 ? '团队群聊 · 仅发起人可 @AI' : 'Team chat · Only the session creator can mention @AI' })}
           </div>}
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: this area handles drag/drop; keyboard attachment flow uses the picker controls. */}
           <ComposerCard
             framed={!showFusedWrapper}
             className={cn(
@@ -8735,7 +8716,6 @@ export function ChatInput({
               }
             }}
           >
-            {/* Drop overlay (F-FI-1) */}
             {!isDiscussionGroup && (isDragOver || externalDragOver) && (
               <div
                 className={cn(
@@ -9161,8 +9141,6 @@ export function ChatInput({
                   ) : (
                     <>{middleToolbarSlot}</>
                   ))}
-                {/* 伙伴的模型链在设置中统一管理，并由宿主自动 fallback。对话输入框不再
-                    暴露单次任务的模型切换，避免会话态覆盖伙伴长期配置。 */}
                 {!hideRuntimeControls ? (!isDiscussionGroup && (
                 <div
                   data-session-model-slot={sessionId ? '' : undefined}

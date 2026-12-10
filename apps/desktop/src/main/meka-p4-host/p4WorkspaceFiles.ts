@@ -65,7 +65,6 @@ export async function bindWorkspace(directory: string, authorizedRoot?: string) 
     return { disk, parts, leaf: parts.at(-1)!.info };
   }
 
-  // A read-only inventory never opens a file. Its directory cache must stay out of diff and mutation paths.
   function createScanPathVerifier() {
     const directories = new Map<string, Promise<{ disk: string; info: BigIntStats | null }>>();
     let rootChecked: Promise<void> | undefined;
@@ -100,7 +99,7 @@ export async function bindWorkspace(directory: string, authorizedRoot?: string) 
         await assertRoot();
         await mapWithConcurrency([...directories.values()], 8, async checked => {
           const entry = await checked.catch(() => null);
-          if (!entry) return; // Files below an unsafe directory were excluded individually.
+          if (!entry) return;
           const actual = await identity(entry.disk);
           if (entry.info && actual ? !sameObject(entry.info, actual) : entry.info !== actual) {
             throw new Error('Workspace directory changed during scan');
@@ -165,7 +164,6 @@ export async function nestedGitDirectories(workspace: WorkspaceFiles, signal?: A
   }
   async function inspect(directory: string, depth: number): Promise<string[]> {
     signal?.throwIfAborted();
-    // Never read a nested directory through a symlink or junction.
     const info = await identity(directory);
     if (!info?.isDirectory() || !info.ino || pathKey(await realpath(directory)) !== pathKey(directory)) return [];
     const marker = await identity(path.join(directory, '.git'));

@@ -13,7 +13,6 @@ export const localFileSchema = guardFileSchema.pick({ path: true, action: true, 
 export interface LocalCheckInput { directory: string; files: z.infer<typeof localFileSchema>[]; policy: LocalPolicy }
 export interface LocalIssue { file: string; line?: number; rule: string; severity: 'error' | 'warning'; message: string; autoFixable: boolean }
 export interface LocalCheckResult { passed: boolean; checkRevision: string; issues: LocalIssue[]; policyTampered: boolean }
-// Functions and allowlist originate in the host project binding. The rules package only selects IDs.
 export type ProjectCheckers = ReadonlyMap<string, (input: Readonly<LocalCheckInput>) => Promise<LocalIssue[]>>;
 export async function runLocalCheck(input: LocalCheckInput, checkers: ProjectCheckers = new Map(), isCurrent = () => true, authorizedRoot?: string, boundWorkspace?: WorkspaceFiles): Promise<LocalCheckResult> {
   const issues: LocalIssue[] = [];

@@ -103,6 +103,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
     </>
     );
   },
+}));
 vi.mock('@/hooks/usePickerPluginEngines', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/hooks/usePickerPluginEngines')>(),
   usePickerPluginEngines: () => ({
@@ -1019,8 +1020,6 @@ it('saves the companion plugin route and keeps its device out of the built-in mo
   expect(picker.remoteAgent?.selectedDeviceId).toBeNull();
 });
 
-// The confirmation dialog lives outside the account boundary: confirming it after an account
-// switch must not write the previous account's group permission under the next account.
 it('drops a guest permission confirmed after the account changed', async () => {
   const bc = (sub: string) => `bots.groupChat.server.settings.botControls.${sub}`;
   let answer!: (confirmed: boolean) => void;

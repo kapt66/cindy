@@ -13,18 +13,11 @@ export function parsePsbRemoteHostId(value: string | null | undefined): string |
   return id ? id : null;
 }
 
-/** Header actions require an unambiguous transport identity. */
 export function isPsbSessionHeaderTransport(value: string): boolean {
   const id = parsePsbRemoteHostId(value);
   return id !== null && !/[\s\u0000-\u001f\u007f]/u.test(id);
 }
 
-/**
- * 虚拟工作目录：会话行的 `workingDir` 值。
- *
- * **不是本机路径**（见文件头第 3 条约束）。带上工作区 id 与目录名是为了让日志、会话头与
- * 「工作区在哪」的展示有同一份来源；它不会出现在本机文件操作里。
- */
 export function buildPsbVirtualWorkingDir(input: {
   workspaceId: string;
   directoryName?: string | null;
@@ -1466,13 +1459,6 @@ export interface PsbRemoteFailure {
   readonly messageKey: string;
   readonly message: string | null;
   readonly details?: unknown;
-  /**
-   * 版本控制检查通知（仅 `WORKSPACE_VCS_*` 失败带）。
-   *
-   * 只在 main 进程内部与推送载荷里流转：`ipcMain.handle` 抛错跨进程**只保留 message**，
-   * 所以渲染层拿到的 notice 来自 `WORKSPACE_VCS_NOTICE` 推送 / `WORKSPACE_VCS_NOTICE_GET` 读取，
-   * 不依赖这个字段跨 IPC（见 `shared/psb-workspace-vcs.ts` 文件头）。
-   */
   readonly vcs?: WorkspaceVcsNotice;
   readonly streamAccessState?: PsbWorkspaceAccessState | null;
 }

@@ -59,7 +59,6 @@ function safeText(value: unknown, homeDir?: string, limit = 320): string | undef
   return result || undefined;
 }
 
-// Only diagnostic scalars and the explicitly projected collections below enter the report.
 function fields(value: unknown, keys: readonly string[], homeDir?: string): Snapshot {
   const input = object(value);
   return Object.fromEntries(keys.flatMap(key => {
@@ -94,12 +93,10 @@ const hostLogFieldPath = /\b(?:fieldPath|path)["']?\s*[:=]\s*\[([^\]]{1,96})\]/i
 const fieldPathSegment = /^(?:\d{1,5}|input|body|data|candidates|localCandidates|linkedRemoteWorkspaces|projectKey|jiraKey|workspaceId|repoKey|targetKey|p4Client|p4DepotRoot|items|action|files|scope|mode|reviewers|selectedPaths)$/u;
 
 function summarizeHostLog(message: string, homeDir?: string) {
-  // Apply the shared credential redaction before projecting any log metadata.
   const clean = safeText(message, homeDir, 280) ?? '';
   const event = hostLogEvents.map(pattern => pattern.exec(clean)?.[0]).find(Boolean) ?? (/\b(?:timed out|timeout)\b/iu.test(clean) ? 'timeout'
     : /\b(?:unauthorized|unauthenticated)\b/iu.test(clean) ? 'auth-required'
       : /\b(?:failed|failure|error)\b/iu.test(clean) ? 'failed' : '');
-  // Log arguments may include chat, provider payloads and file contents. Keep only known event names and scalar diagnostics.
   const metadata = new Set(hostLogMetadata.flatMap(pattern => clean.match(pattern) ?? [])
     .map(part => part.replace(/["']?\s*[:=]\s*["']?/u, '=')));
   const detail = (hostLogFieldPath.exec(clean)?.[1] ?? '').split(',').map(segment => segment.trim().replace(/^["']|["']$/gu, ''));

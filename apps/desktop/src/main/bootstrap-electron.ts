@@ -7794,7 +7794,6 @@ const registerIpcHandlers = () => {
               for (const win of BrowserWindow.getAllWindows()) {
                 if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, payload, stamp);
               }
-              // Shared peers already consume message upserts through the negotiated history route.
               if ('message' in payload) {
                 broadcastMessageRow(sessionId, payload.message, { ownerScopeKey: owner, ownerStamp: stamp }, { localWindowsOnly: true });
               }
@@ -7821,7 +7820,6 @@ const registerIpcHandlers = () => {
           try {
             state = powerMonitor.getSystemIdleState(1);
           } catch {
-            // Preserve the last known lock state when the desktop cannot report it.
           }
           if (state === 'locked' || state === 'active' || state === 'idle') {
             updateCollabScreenLock(state === 'locked');
@@ -7832,7 +7830,6 @@ const registerIpcHandlers = () => {
       const sampleCollabOnFocus = (_event: unknown, focused: BrowserWindow) => {
         if (focused === mainWindowRef) isCollabScreenLocked();
       };
-      // While the poller is stopped on Linux, sample independently to observe unlock.
       const collabScreenTimer = sampleCollabScreen ? setInterval(isCollabScreenLocked, 2_000) : undefined;
       collabScreenTimer?.unref();
       if (sampleCollabScreen) app.on('browser-window-focus', sampleCollabOnFocus);
@@ -7943,11 +7940,9 @@ const registerIpcHandlers = () => {
         async syncLocalAccessMode(sessionId, mode, assertCurrent) {
           assertCurrent();
           const { row } = await readLocalCollabSession(sessionId, assertCurrent);
-          // A joined share lives on its execution host, even while the relay directory is offline.
           if (!row || row.status === 'deleted') return;
           if (!syncDiscussionAccessMode) throwIpcError('PRECONDITION_FAILED', 'Discussion access mode is unavailable');
           if (readSessionCollabAccessMode(ownerScopedUserDataPath(), sessionId) === mode) return;
-          // This identity lives only in Main. The mirror cannot be written directly by a renderer.
           const request = {} as IpcMainInvokeEvent;
           collabMirrorRequests.set(request, assertCurrent);
           try { await syncDiscussionAccessMode(request, sessionId, mode); }
@@ -11056,8 +11051,6 @@ app.on('ready', async () => {
   });
   registerLocalThemesIpc();
   registerMekaSettingsIpc();
-  // 「Meka 助理 › 远程工作区」：PSB HTTP / 串流观看端 / 推送。不依赖 Maker 与 agent 二进制，
-  // 与 mekaSettings 同一批注册（renderer 首次挂载即可 invoke）。
   configureBrainPsbRemoteService(getPsbRemoteService);
   registerPsbRemoteIpc();
   registerMekaLocalWorkspaceVcsIpc();

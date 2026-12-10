@@ -31,25 +31,16 @@ export { normalizePluginEngineDeviceId } from '@/lib/pluginEngineSelection';
 
 export interface UsePickerPluginEnginesOptions {
   enabled?: boolean;
-  /** Whether the host may browse engines on other devices. */
   allowRemote?: boolean;
-  /**
-   * When set, list plugin engines offered by that remote host computer rather than this computer
-   * + all peer computers (e.g. editing a remote computer's settings or spawning on a remote Lead).
-   */
   hostDeviceId?: string | null;
   rememberedDeviceIds?: readonly (string | null | undefined)[];
-  /** Device of the selected plugin engine. Null means the picker host. */
   activeDeviceId?: string | null;
 }
 
 export interface PickerPluginEnginesResult {
   engines: readonly PluginEngineChoice[];
-  /** The device ID represented by an engine choice without a deviceId. */
   localDeviceId: string | null;
-  /** The selected engine's device catalogue is still loading. */
   catalogueLoading?: boolean;
-  /** True when at least one engine or remote/shared source is available to browse. */
   hasSources: boolean;
   readCatalogue: () => void;
   findEngine: (providerId: string | null | undefined, deviceId?: string | null) => PluginEngineChoice | null;

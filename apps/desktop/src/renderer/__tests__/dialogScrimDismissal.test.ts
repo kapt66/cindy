@@ -10,7 +10,6 @@ const EXEMPT_FILES = new Set([
   'components/cindy-make/CindyMakePreflightDialog.tsx',
   'features/bots/BotSettingsDrawer.tsx',
   'features/bots/BotGroupSettingsDrawer.tsx',
-  // 同一侧边抽屉例外；会话协作右侧设置抽屉由 sessionCollab.test.tsx 覆盖。
   'features/session-collab/SessionCollabSettingsDrawer.tsx',
 ]);
 

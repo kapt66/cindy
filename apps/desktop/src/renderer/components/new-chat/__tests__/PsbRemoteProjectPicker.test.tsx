@@ -85,7 +85,6 @@ it('shows quota from the list response and disables submit if refresh reaches th
   const { psbRemote } = setup();
   const quota = { used: 1, limit: 2 };
   psbRemote.listProjects.mockResolvedValueOnce({ projects: [project], quota });
-  // Refresh supplies the latest authoritative quota while the form stays open.
   await screen.findByRole('button', { name: 'Personal Git' });
   fireEvent.click(screen.getByRole('button', { name: 'remoteWorkspace.dialog.refresh' }));
   await screen.findByText('newChat.remoteProject.quotaUsage 1/2');

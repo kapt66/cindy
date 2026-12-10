@@ -89,7 +89,6 @@ function throwPsbFailure(error: unknown): never {
   const failure = toPsbRemoteFailure(error);
   const projectCode = projectFailureCode(error);
   if (projectCode) throwIpcError(projectCode, 'Remote project operation failed');
-  // 协议错 / 未知码不是可行动的用户失败：落通用 INTERNAL，只带诊断原文。
   throwIpcError(psbIpcCodeForFailure(failure) ?? 'INTERNAL', failure.message ?? '');
 }
 
@@ -343,7 +342,6 @@ export function registerPsbRemoteIpc(
     } catch (error) {
       const code = projectFailureCode(error);
       if (!code || !(error instanceof PsbClientError)) throw error;
-      // Electron drops custom Error fields, so business refusals travel as data.
       return { ok: false, code, ...(error.details ? { details: error.details } : {}) };
     }
   });
@@ -400,8 +398,6 @@ export function registerPsbRemoteIpc(
     return service().remoteProjects.createProjectAgentSession(safeProjectId(body.projectId), withoutProjectId(body));
   });
 
-  // 返回值形状必须与渲染层 `PsbRemoteBridge` 一一对应（`{ workspaces }` 而不是裸数组）：
-  // 两侧并行开发时最容易漂的就是这一层，`satisfies` 让形状由共享 DTO 锁住。
   handleInvoke(PSB_REMOTE_CHANNELS.LIST_WORKSPACES, async (_event, payload) => {
     const body = readOptionalBody(payload);
     const clientId = optionalString(body['clientId']);

@@ -108,7 +108,6 @@ export function createSharedTaskCollabBridge(ports: SharedTaskCollabBridgePorts)
     },
     async resolveJoinedSharedTask(localSessionId, assertCurrent) {
       const matches = (await listJoined(assertCurrent)).filter(item => item.sessionId === localSessionId);
-      // A session-only lookup cannot choose between two distinct host routes.
       const [row] = matches;
       if (!row || matches.some(item => item.sharedTaskId !== row.sharedTaskId || item.hostDeviceId !== row.hostDeviceId)) return null;
       const { sharedTaskId, sessionId, hostDeviceId, title } = row;

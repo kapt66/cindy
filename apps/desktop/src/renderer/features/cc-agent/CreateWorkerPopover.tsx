@@ -298,9 +298,11 @@ function CreateWorkerPopoverForm({
       return project === current.project ? current : { ...current, project };
     });
   }, []);
+  const [modelReselectionPending, setModelReselectionPending] = useState(false);
   const modelSelectionChosenRef = useRef(false);
   const restoredModelSelectionRef = useRef(false);
   const setModelSelectionStatus = useCallback((chosen: boolean, restored: boolean) => {
+    if (chosen) setModelReselectionPending(false);
     modelSelectionChosenRef.current = chosen;
     restoredModelSelectionRef.current = restored;
     patchDraft({ modelSelectionChosen: chosen, restoredModelSelection: restored });
@@ -317,7 +319,6 @@ function CreateWorkerPopoverForm({
   } | null>(null);
   const [remoteRolesRequest, setRemoteRolesRequest] = useState(0);
   const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState(0);
-  const [modelReselectionPending, setModelReselectionPending] = useState(false);
   const modelPickerRequestSequence = useRef(0);
   const owner = getDataOwnerGeneration();
   const permissionScope = useMemo(() => ({ leadDeviceId, owner }), [leadDeviceId, owner]);
@@ -877,7 +878,8 @@ function CreateWorkerPopoverForm({
       });
     }
     setMoreSettingsOpen(false);
-    patchDraft({ executionDeviceId: null, modelReselectionPending: false });
+    setModelReselectionPending(false);
+    patchDraft({ executionDeviceId: null });
     setExecutionProjectSnapshot(undefined);
     patchDraft({ remoteDirMode: 'dialogue', remoteDir: '' });
     setPrefsRestored(true);
@@ -1072,9 +1074,6 @@ function CreateWorkerPopoverForm({
     : workerTarget.startsWith('local:')
       ? workerTarget.slice('local:'.length)
       : undefined;
-  // Worker 的目标是 MCPR 实例时，模型选择器必须套用与 ChatInput 相同的远端 route 矩阵；
-  // 订阅 OAuth 只有在目标 runtime 广告 host-egress 能力时才可选（否则行内置灰 + 原因，
-  // 并在这里阻止提交——不能等到点“开启协同”才由 main 报 PROVIDER_ROUTE_UNAVAILABLE）。
   const hasPsbTarget = Boolean(selectedPsbProject || selectedPsbWorkspace);
   const workerRemoteCodexTransport = hasPsbTarget ? 'psb' : selectedRemoteInstance ? 'mcpr' : undefined;
   const workerRemoteCodexOauthEgress = selectedRemoteInstance?.capabilities?.hostEgress === true;
@@ -1611,9 +1610,6 @@ function CreateWorkerPopoverForm({
   const beginSavedModelReselection = useCallback(() => {
     interactedRef.current = true;
     if (selectedAgentDeviceId !== null) {
-      // A remembered route on another computer can no longer load its catalogue. Opening the
-      // same broken catalogue gives the user no way out, so this explicit action first returns
-      // the form to this computer. Persistence still changes only after a successful submit.
       restoredModelSelectionRef.current = false;
       modelSelectionChosenRef.current = false;
       const currentLeadModel = leadModelRef.current;
@@ -1623,21 +1619,23 @@ function CreateWorkerPopoverForm({
       } else {
         const localAgent = prefs.lastAgent;
         const localDefault = prefs[localAgent];
-        setPluginEngine(null);
-        setPluginEngineOrigin(null);
-        setModelGroup(null);
-        setModelGroupOrigin(null);
-        setAgentDeviceId(null);
-        setAgent(localAgent);
-        setModel(localDefault.model);
-        setEffort(localDefault.effort);
-        setFast(localDefault.fast);
-        setProviderSource(localDefault.providerId ?? null);
+        patchDraft({
+          pluginEngine: null,
+          pluginEngineOrigin: null,
+          modelGroup: null,
+          modelGroupOrigin: null,
+          agentDeviceId: null,
+          agent: localAgent,
+          model: localDefault.model,
+          effort: localDefault.effort,
+          fast: localDefault.fast,
+          providerSource: localDefault.providerId ?? null,
+        });
       }
       setModelReselectionPending(true);
     }
     setModelPickerOpenRequest(++modelPickerRequestSequence.current);
-  }, [prefs, selectedAgentDeviceId]);
+  }, [patchDraft, prefs, selectedAgentDeviceId]);
   const modelSelectionNeedsReselection = savedModelUnavailable || modelReselectionPending;
   const companionHasContext = Boolean(companionLaunchContext && companionLaunchContext.messageCount > 0);
   const usingCompanionDefaults = workerUsesCompanionDefaults(draft, selectedCompanion);
@@ -1650,9 +1648,9 @@ function CreateWorkerPopoverForm({
       model,
       provider: providers.find((provider) => provider.id === providerSource)?.name ?? providerSource,
     })
-    : savedModelUnavailable ? t('orca.createWorker.savedModelUnavailable') : undefined;
+    : modelSelectionNeedsReselection ? t('orca.createWorker.savedModelUnavailable') : undefined;
   const canCreate = (!isMekaLead || (!!leadSession?.mekaProjectId && !mekaTargetsLoading && (!!selectedWorkingDir || (hasPsbTarget && isPsbAgentKind(agent)))))
-    && !workerRemoteCodexUnavailable && !resettingPermission && !isSubmitting && canCreateWorker(draft, {
+    && !workerRemoteCodexUnavailable && !modelReselectionPending && !resettingPermission && !isSubmitting && canCreateWorker(draft, {
     role: activeRole,
     companion: selectedCompanion,
     companionLaunch: !!companionLaunchContext,
@@ -2195,7 +2193,7 @@ function CreateWorkerPopoverForm({
                 role="status"
                 message={unavailableModelMessage}
                 actions={(
-                  <Button type="button" size="sm" onClick={() => setModelPickerOpenRequest(++modelPickerRequestSequence.current)}>
+                  <Button type="button" size="sm" onClick={beginSavedModelReselection}>
                     {t('orca.createWorker.reselectModel')}
                   </Button>
                 )}

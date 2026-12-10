@@ -1165,7 +1165,6 @@ export function readLegacyInstallTrust(dir: string): GhostTrustInfo | null {
   }
 }
 
-/** 只保留本次批准 manifest 仍声明为 `approval: "auto"` 的工具名。空列表省略字段。 */
 function approvedSessionHeaderActionsField(raw: unknown, manifest: GhostManifest): { approvedSessionHeaderActions?: string[] } {
   if (!Array.isArray(raw)) return {};
   const saved = new Set(raw);

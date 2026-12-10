@@ -71,7 +71,6 @@ describe('ghostExecutorSlot', () => {
       run: slowRun,
     });
     const first = nested.handle('caller-plugin', requested('meka-p4', 'p4_submit'));
-    // 目标插件正在跑：它再发起执行器调用会被深度锁拒绝。
     expect((await nested.handle('meka-p4', requested('caller-plugin', 'submit'))).errorCode).toBe(
       'DEPTH_EXCEEDED',
     );

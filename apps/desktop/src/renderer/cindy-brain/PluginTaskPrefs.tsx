@@ -169,9 +169,6 @@ export function PluginTaskPrefs({
   const selfDeviceId = useCurrentAuthDeviceId();
   const effectiveAgentDeviceId = normalizePluginEngineDeviceId(agentDeviceId, remote?.deviceId, selfDeviceId);
   const builtinAgentDeviceId = isAcpVendor ? null : effectiveAgentDeviceId;
-  // Same candidates as an ordinary task on this plugin's computer. Quick-answer-only
-  // plugins stay local (one-shot requests cannot run elsewhere); an older controlled
-  // Host that does not save a location keeps its own models only.
   const remoteRoutesSupported = showTaskRows && (!remote || remote.value.remoteRoutes === true);
   const routeDevices = useModelRouteDevices({
     controlledDeviceId: remote ? remote.deviceId : null,
@@ -220,7 +217,6 @@ export function PluginTaskPrefs({
   const savedPluginEngineUnavailable = isAcpVendor && pluginEngines && !pluginEngines.catalogueLoading
     && !resolveActivePluginEngine(pluginEngines.engines, pluginEngines.active);
   const shownModel = config.model ?? '';
-  // Local model memory belongs to this computer's catalog; a remote row shows its saved values.
   const localMemory = !remote && !effectiveAgentDeviceId;
   const shownEffort = (config.effort ??
     (localMemory ? (getEffortForModel(shownModel) ?? 'high') : '')) as Effort;
@@ -373,7 +369,6 @@ export function PluginTaskPrefs({
       )}
 
       {effectiveAgentDeviceId ? (
-        // Quick answers are one-shot requests from this computer; they cannot follow a remote model.
         <p className="text-12 leading-[1.667] text-[var(--text-tertiary)]">
           {t('settings.ghosts.detail.errandPrefs.remoteQuickAnswerHint')}
         </p>

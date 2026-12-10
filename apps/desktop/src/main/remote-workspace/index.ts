@@ -290,7 +290,6 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
       const workspace = await occupyWithVcsNotice(workspaceId, undefined, 'ensure');
       return { workspace, vcs: null };
     },
-    // 发送前闸门读会话行（自带工作区快照）：比工作区列表轻，且天然「足够新」。
     readSession: (psbSessionId) => api.getSessionTarget(psbSessionId),
     logger: deps.logger,
   });

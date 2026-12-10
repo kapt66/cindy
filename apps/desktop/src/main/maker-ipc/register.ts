@@ -8133,7 +8133,6 @@ export interface RegisterMakerIpcOptions {
     expectedClearBoundaryMs: number | null,
     assertCurrent: () => void,
   ) => Promise<void>): void;
-  /** Whether createDesktopMcpProviders injected sendToRemoteSession from historyRemote. */
   supportsRemoteSessionHandoff?: boolean;
   builtinApiKeyDeps: BuiltinApiKeyBridgeDeps;
   onAnySessionTurnKeepaliveChange?: (isRunning: boolean) => void;
@@ -10047,7 +10046,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ): Promise<ComposerAdmission | void> {
     const composerOwner = admission ? getCurrentDbClientSnapshot() : undefined;
     const directory = admission ? ownerScopedUserDataPath() : undefined;
-    // A task moving to (or already continued on) another computer takes no input here.
     assertTaskAcceptsInput(sessionId);
     const source = await readSessionSource(sessionId);
     assertCindyMakeSessionAvailable(source);
@@ -17301,7 +17299,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       fastMode: false,
     };
   };
-  // The auth device ID is available before the device-link handshake.
   let offlinePluginTaskDeviceId: string | undefined;
   setPluginTaskConfigValidator(async config => {
     const remote = savedPluginTaskRemoteRoute(config);
@@ -23403,7 +23400,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const psbSessionId = parsePsbRemoteHostId(remoteHostId ?? null);
       if (!psbSessionId) return;
       try {
-        // The service checks the authoritative PSB session before applying a workspace lock.
         await getPsbRemoteService().ensureWorkspaceLockedForSession(psbSessionId, {
           requireAuthoritative: true,
           allowAutoOccupy: false,
@@ -25896,9 +25892,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
   });
 
-  // device-link 出方向:远程入队消息的 OSS 引用(files[] + persistedContent)在入队前一次性物化成本地
-  // 临时文件(共用下载、用后删 OSS),保证喂 agent 的 files[] 与落库的 persistedContent 都是本地路径。
-  // 本机会话无 OSS 引用 → materializeQueuedOssAttachmentsDeferred 原样返回,零开销。
   const enqueueInputRequest = async (
     event: IpcMainInvokeEvent, sessionId: unknown, item: unknown, opts?: unknown,
     discussion?: { assertCurrent(): void; autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'] },
@@ -25928,7 +25921,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const parsed = await prepareSharedTaskInput(sid, requireQueuedMessage(item));
       if (discussion) parsed.autoReviewUserText = discussion.autoReviewUserText;
       const checkClearBoundary = deviceLinkInvoke || Boolean(discussion);
-      // debug 日志：远程发送在被控端各阶段的耗时，不影响任何判定。
       const sendTrace = deviceLinkInvoke ? beginRemoteSendTrace(sid, parsed.clientId) : undefined;
       if (parsed.durableDelivery) await awaitAgentInputQueueSnapshotPersistence(sid);
       assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
@@ -25944,10 +25936,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           'REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded',
         );
       };
-      // 已删除的远控任务必须在恢复队列、附件下载、引用水合和自动起名预检之前终止。
-      // 入队前仍会再读一次，覆盖准备期间发生的删除竞态。
       let inputSessionRow = checkClearBoundary ? await getInputSessionRow(sid) : undefined;
-      // 复用记录清空代次后的首个会话快照，避免 ACP 准入时清空任务却接受旧输入。
       if (isPluginInput) assertPluginEngineInput(inputSessionRow);
       if (checkClearBoundary) {
         inputCoordinator.observeClearBoundary(sid, inputSessionRow?.clearedAt);
@@ -26148,12 +26137,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
         }
         if (isPluginInput) {
-          // Share the release path’s lock, and recheck after all async preparation.
           const admit = () => withSendToSessionLock(sid, async () => {
             assertPluginEngineInput(await getInputSessionRow(sid));
-            // ACP identifies the remote request for admission. Persist the same
-            // built-in placeholder as local plugin input; dispatch reads the
-            // actual engine and its route from the Worker session.
             return enqueueAuthorizedInput({
               ...queuedForCoordinator,
               createOpts: { ...queuedForCoordinator.createOpts, agentKind: 'claude-code' },
@@ -26400,9 +26385,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
           return true;
         }
-        // steer 与 enqueue 不同:它会因同会话已有在飞 steer / Stop 边界 / 输入锁而
-        // 返回 false。必须等它落定、受理了才改名 —— 被拒的文本改掉默认名 / 合成占位 /
-        // fork 占位就是凭空改名(review P1)。
         const admit = () => {
           assertCurrentInputGeneration();
           assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
@@ -26414,7 +26396,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const runSteer = () => inputCoordinator.steer(sid, queued, steerOpts);
           return deviceLinkInvoke ? runSteer() : trustedDesktopSteerText.run(queued.text, runSteer);
         };
-        // The coordinator reserves steer synchronously. Keep provider work outside the mode lock.
         const steering = admitComposer ? (await admitComposer(() => ({ pending: admit() }))).pending : admit();
         const accepted = await steering;
         acceptedByCoordinator = accepted;

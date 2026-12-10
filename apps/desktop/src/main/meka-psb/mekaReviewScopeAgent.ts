@@ -179,7 +179,6 @@ function mentionsUnselectedFile(files: Iterable<string>, selected: Set<string>, 
   return false;
 }
 
-// Charge escaped text so markup-like diffs cannot expand beyond the model evidence budget.
 function diffBytes(value: string) {
   return Buffer.byteLength(untrustedJsonBlock(value)) - Buffer.byteLength(untrustedJsonBlock(''));
 }

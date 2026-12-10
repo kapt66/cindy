@@ -28,7 +28,6 @@ const MEKA_SERVER_START_ROUTES = ['server-runtime.build.status', 'server-runtime
 
 function isCurrentServerBinding(projectId: string, instanceId: string): boolean {
   try {
-    // Ghost's final dispatch guard is synchronous. Read the same atomically replaced settings as the router service.
     const settings = JSON.parse(readFileSync(path.join(app.getPath('userData'), 'meka-assistant-settings.json'), 'utf8')) as
       { projectRemoteInstanceIds?: Record<string, unknown> } | null;
     const values = settings?.projectRemoteInstanceIds?.[projectId];

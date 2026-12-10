@@ -58,7 +58,7 @@ async function readPosixStartTime(pid: number): Promise<number | undefined> {
       });
       const time = Date.parse(raw.trim() + ' UTC');
       if (Number.isSafeInteger(time) && time > 0) return time;
-    } catch { /* Missing or untrusted evidence cannot prove PID reuse. */ }
+    } catch { }
   }
   return undefined;
 }
@@ -98,7 +98,6 @@ async function normalizeWritableRoot(input: string) {
       ancestor = path.dirname(ancestor);
       continue;
     }
-    // A dangling link or a non-directory cannot establish an authoritative root.
     const canonical = await realpath(ancestor);
     if (!(await lstat(canonical, { bigint: true })).isDirectory()) throw new Error('Invalid P4 workspace root');
     return { directory: path.join(canonical, ...suffix), exists: suffix.length === 0 };
@@ -201,8 +200,6 @@ async function removeIfPresent(dir: PrivateDirectory, name: string) {
   await dir.remove(name).catch(error => { if (!missing(error)) throw error; });
 }
 
-// Pin every ancestor before walking its children. Only the final directory
-// permits share-write, which NTFS needs for publishing the journal and lock.
 const windowsDirectoryCommand = Buffer.from(String.raw`
 Add-Type -TypeDefinition @'
 using System;
@@ -346,8 +343,6 @@ async function withWindowsDirectory<T>(directory: string, create: boolean, work:
 }
 
 
-// macOS fdescfs cannot traverse /dev/fd/N. The system Perl helper uses the
-// inherited root descriptor and the same openat flags as libraryDirFd.
 const darwinDirectoryScript = String.raw`
 use strict;
 use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_EXCL O_DIRECTORY O_NOFOLLOW O_NONBLOCK);
@@ -430,7 +425,6 @@ async function withDarwinDirectory<T>(directory: string, create: boolean, work: 
         for await (const bytes of stdout) chunks.push(bytes);
         return Buffer.concat(chunks);
       })()]);
-      // Observe transport failures even if the upstream backup producer is still unwinding.
       void result.catch(() => undefined);
       try {
         await produce?.(bytes => new Promise<void>((resolve, reject) => {
@@ -483,8 +477,6 @@ async function acquireReviewLock(base: string, dir: PrivateDirectory) {
   const proposal = base + '.' + randomUUID();
   try {
     await dir.write(proposal, write => write(Buffer.from(JSON.stringify({ pid: process.pid, createdAt: Date.now(), startedAtMs }))));
-    // Advance past a dead lock by claiming its successor. Two recovery processes cannot
-    // unlink each other's freshly acquired lock when racing on the same dead predecessor.
     for (let generation = 0; generation < 256; generation++) {
       const lock = generation === 0 ? base : base + '.recovery-' + generation;
       try {
@@ -520,7 +512,6 @@ async function acquireReviewLock(base: string, dir: PrivateDirectory) {
   } finally { await removeIfPresent(dir, proposal); }
 }
 
-/** Provision the journal under the account's host-only directory. */
 export async function withReviewJournal<T>(directory: string, id: string, writableRoots: WritableRoots, work: (
   existing: ReviewReceipt | undefined, checkpoint: (receipt: ReviewReceipt) => Promise<void>, backups: string,
 ) => Promise<T>): Promise<T> {

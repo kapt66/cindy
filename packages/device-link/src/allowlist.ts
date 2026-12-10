@@ -451,7 +451,6 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   'maker:interaction-request',
   'maker:interaction-dismissed',
   'maker:discussion:mode-changed',
-  // Claude Auto classifier 故障后降级到 ask;payload 带 sessionId,控制端显示同款提示。
   'maker:auto-permission:fallback',
   'maker:session-credential-switch-applied',
   'maker:session-credential-switch-failed',

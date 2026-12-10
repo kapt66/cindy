@@ -121,7 +121,6 @@ export function readPsbReviewResponse<T>(action: string, sessionId: string | nul
       if (fields.size >= 6) break;
       const path = [prefix, ...issue.path.map(part => typeof part === 'number' ||
         (typeof part === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,47}$/u.test(part)) ? String(part) : '<field>')].filter(Boolean).join('.');
-      // Distinguish these schema labels from the raw payload labels stripped by the event ring.
       const label = path.replace(/\b(?:prompt|transcript|conversation|messages|changedFiles|fileContent|patch|diff)$/iu, '<$&>');
       fields.add((label || '<root>') + ':' + issue.code);
     }
@@ -296,7 +295,6 @@ export async function runMekaReviewRequest<T>(action: ServiceAction, controller:
     signal.addEventListener('abort', onAbort, { once: true });
   });
   try {
-    // Race the signal even when a dependency cannot cancel its own work.
     return await Promise.race([aborted, Promise.resolve().then(() => {
       signal.throwIfAborted();
       return operation();
@@ -523,9 +521,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       });
     };
     const scan = scanLocal();
-    // Submission retains the verified depot check. Preview can resolve identities while P4 is scanning.
     if (submitting) await scan;
-    // A batch receipt must refer to a single PSB candidate snapshot.
     const combined = submitting && (projectIds.length > 1 || (projectIds.length > 0 && locals.length > 0));
     const filters = combined || filterWorkspaceId ? [undefined] : [
       ...(locals.length || (submitting && !projectIds.length && selected.some(row => row.targetType !== 'mcpr_remote_git')) ? [undefined] : []), ...projectIds,
@@ -704,7 +700,6 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     if (!candidate.workspaceId || candidate.remoteProjectId || candidate.targetType !== 'psb_remote_git') {
       return readDiff(originSessionId, candidate, filePath, ctx);
     }
-    // The workspace client cancels the previous poll when a different file is requested.
     const key = candidate.workspaceId;
     const pending = (workspaceDiffReads.get(key) ?? Promise.resolve()).then(() => readDiff(originSessionId, candidate, filePath, ctx));
     const settled = pending.then(() => undefined, () => undefined);
@@ -894,7 +889,6 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       const { projectKey, batchId: candidateBatchId, candidates, deviceId, wireCandidates } = await resolveCandidates({ sessionId: params.originSessionId, jiraKey,
         extraRemoteProjectIds: params.extraRemoteProjectIds }, ctx, 'submit', params.items,
         undefined, previouslyScanned);
-      // PSB verifies MCPR-only batches against GitLab instead of a PSB candidate snapshot.
       const batchId = params.items.every(item => item.targetType === 'mcpr_remote_git') ? randomUUID() : candidateBatchId;
       if (!batchId || !batchId.trim()) throw new Error('PSB did not issue a review batch ID');
       const byIdentity = new Map(candidates.map(row => [selectionIdentity(row), row]));
@@ -966,8 +960,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         return { submitTitle: reader.value(z.string().nullish(), result.submitTitle, 'submitTitle'),
           runs: reader.items(result.runs, 'runs', (row, field) => reader.value(runReceiptSchema, row, field)) };
       });
-      // The server already accepted the batch. A transient plugin failure cannot turn it into a failed submission.
-      try { deps.notifySubmitted(ctx); } catch { /* The plugin's regular polling will reconcile the board. */ }
+      try { deps.notifySubmitted(ctx); } catch { }
       const seenIds = new Set<string>();
       const seenTargets = new Set<(typeof items)[number]>();
       const runs = result.runs.map(({ run, attached }) => {

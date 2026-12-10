@@ -12,8 +12,6 @@ import {
   type P4ReviewBinding, type ProjectCheckers, type WorkspaceFiles,
 } from '../meka-p4-host/index.js';
 
-/** The host captures the installed instance, account generation and local session root.
- * isCurrent revalidates the receipt, session root and account. No field here originates in plugin JSON. */
 export interface MekaP4Authorization {
   pluginId: string; workspaceRoot: string; isCurrent(): boolean; signal?: AbortSignal;
   boundDirectory?: string; inspectPaths?: string[];
@@ -31,8 +29,6 @@ export interface MekaP4CheckBinding {
   guardPolicy?: GuardPolicy;
   requireAutoFixGuards?: boolean;
   projectCheckers: ProjectCheckers;
-  /** The host captures the complete change inventory against the baseline, including untracked files
-   * and explicit tombstones, and generates the workspace-relative unified diff. */
   captureChanges(input: { directory: string; isCurrent(): boolean; signal?: AbortSignal }): Promise<{
     files: GuardFile[]; fileDigests: FileDigests; diffText: string; selectedFiles?: GuardFile[];
   }>;

@@ -266,7 +266,6 @@ describe('controlled P4 operations', () => {
     vi.mocked(lstat).mockClear();
     const { files } = await f.runner.scanWorkspaceChanges({ directory, mode: 'reconcile' });
     expect(files).toHaveLength(fileNames.length);
-    // Git marker discovery, the initial directory check and its final identity recheck.
     for (const folder of [parent, child]) {
       expect(vi.mocked(lstat).mock.calls.filter(([filename]) => filename === folder)).toHaveLength(3);
     }

@@ -486,7 +486,6 @@ function UnifiedModelPanelContent({
   const activeHiddenPluginEngine = pluginEngines?.active
     ? findPluginEngineForDisplay(hiddenLocalPluginEngines, pluginEngines.active)
     : undefined;
-  // 合并插件引擎路由(`sroute:`)收在「智能路由」的二级菜单里，不再单独占左栏；真实插件引擎成员照常保留在左栏。
   const mergedPluginEngines = useMemo(
     () => (visiblePluginEngines?.engines ?? []).filter((engine) => isSourceRouteProviderId(engine.providerId)),
     [visiblePluginEngines],
@@ -1133,7 +1132,6 @@ function UnifiedModelPanelContent({
     );
   }, [deferCatalog, listRail.kind, hiddenLocalPluginEngines, query, pluginEngines?.active, defaultPluginModelLabel]);
   const hiddenRowCount = hiddenSections.reduce((count, section) => count + section.rows.length, hiddenPluginRowCount);
-  // 当前选中的模型就在隐藏区里时直接展开:打开面板必须看得见自己正在用什么。
   const selectedIsHidden = (hiddenPluginRowCount > 0 && !!activeHiddenPluginEngine) || hiddenSections.some((section) =>
     section.rows.some((row) =>
       !row.pluginEngine && row.entry.providerId === selected.providerId && entryMatchesModelId(row.entry, selected.modelId)));

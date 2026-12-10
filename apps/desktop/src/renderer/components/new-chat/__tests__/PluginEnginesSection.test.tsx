@@ -507,10 +507,6 @@ describe('plugin engines in the new-task picker', () => {
     expect(findPluginEngineForDisplay([dsh], { providerId: dsh.providerId, deviceId: 'peer-mac' }, 'host-mac')).toBeUndefined();
   });
 
-  // 2026-11-22(插件引擎进入「设置 → 模型供应商」)：用户在那里隐藏的引擎不在选择器里占位，已选着它的任务照常显示；
-  // 另一台电脑把自己的引擎隐藏，是那台电脑选择器的事，开放给本机任务用的那一份照常列出。
-  // 依据：configuration-and-overrides.md「隐藏只改陈列」。最小失败输入：隐藏的引擎仍占一格；当前任务选着的引擎被
-  // 隐藏后从选择器里消失；用户隐藏后借用方也看不到。tier：unit(jsdom)。
   it('omits the standalone default of a BYOK relay-only engine in All and search', async () => {
     const droid = engine('_ns__test__droid:droid', 'Factory Droid', { byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'] } });
     const ordinary = { ...agy, hostModelRouting: { protocols: ['openai-chat' as const] } };
@@ -718,10 +714,6 @@ describe('plugin engines in the new-task picker', () => {
     }));
   });
 
-  // 生产入口与可观察结果：remotePluginEngineChoices + ModelSelectorContent；使用端无需安装插件即可展示并选择同账号远程电脑
-  // 与朋友分享(`share:<id>`)开放的插件引擎；若本机装了但未登录(unavailable)则隐藏本机置灰项、只展示远端可用项；永不回落到本机引擎。
-  // 依据：2026-11-21 用户决定「同账号与朋友分享的远程插件引擎全面免装插件」。
-  // 最小失败输入与 tier：unit（jsdom），本机 installedEngines=[] 时仍展示远端与分享项；远端停供时 resolveActivePluginEngine 返回 null。
   it('offers remote and shared engines alongside the local sign-in hint and keeps their selections distinct', () => {
     const offered = { supported: true, enabled: true };
     const remoteCatalogues = new Map<string, readonly PluginEngineView[] | null>([
@@ -755,7 +747,6 @@ describe('plugin engines in the new-task picker', () => {
       ['acp-plugin:dsh-acp:dsh', 'share:s1', '来自 Magi 的分享'],
     ]);
 
-    // The local copy keeps its sign-in hint alongside the usable remote/shared choices.
     const localUnauthenticatedDsh = engine('_ns__local__dsh-plugin:dsh', 'DeepSeek Harness', {
       availability: { state: 'unavailable', reason: 'not-signed-in', message: 'Please sign in' },
     });

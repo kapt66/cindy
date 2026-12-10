@@ -3,7 +3,6 @@ import {
   FILE_BROWSER_REMOTE_OP_CHANNEL,
   GIT_REVIEW_REMOTE_OP_CHANNEL,
   MEKA_HOST_SUBMIT_LOG_CHANNEL,
-  MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL,
   MEKA_HOST_SUBMIT_UPDATED_CHANNEL,
   fsWatchTopic,
   isSharedTaskPeer,
@@ -58,14 +57,12 @@ function collabAccessMode(sessionId: string): CollabAccessMode | undefined {
   try {
     return readSessionCollabAccessMode?.(sessionId);
   } catch {
-    // An unreadable policy cannot authorize remote access.
     return 'off';
   }
 }
 
 export function canUseSharedTaskMekaReview(capture: SharedTaskPeerCapture, sessionId: string): boolean {
   const mode = collabAccessMode(sessionId);
-  // Legacy shares grant agent input through live membership when no discussion override exists.
   return capture.author.sessionId === sessionId && (mode === 'free' || mode === undefined) &&
     capture.isCurrent() && capture.authorize('input.send');
 }
@@ -84,12 +81,10 @@ function assertCollabAccess(capture: SharedTaskPeerCapture, requiresAgentWrite =
   const mode = collabAccessMode(capture.author.sessionId);
   if (mode === 'off') throw new Error('[ACCESS_REVOKED] COLLAB_ACCESS_OFF');
   if (mode === 'exclusive' && requiresAgentWrite) {
-    // The dispatch boundary maps a rejected admission using the same request capture.
     exclusiveDenials.add(capture);
     throw new Error('[PERMISSION_DENIED] COLLAB_EXCLUSIVE_OWNER_ONLY');
   }
 }
-/** 本机当前是否在共享这个任务(共享未关闭)。宿主不可用时访客本就无法操作,按未共享处理。 */
 export function isSessionSharedTaskActive(sessionId: string): boolean {
   const current = host;
   if (!current) return false;
@@ -423,20 +418,6 @@ export function assertSharedTaskInvoke(
     if (request?.op === 'file-diff' && (query.source === 'staged' || query.source === 'unstaged')) return;
     deny();
   }
-  if (channel === MEKA_HOST_SUBMIT_REMOTE_READ_CHANNEL) {
-    const request = record(args[0]);
-    if (args.length !== 1 || !request || request.sessionId !== sessionId || !capture.authorize('history.read')) deny();
-    if (request.op === 'get') {
-      if (Object.keys(request).some((key) => key !== 'op' && key !== 'sessionId' && key !== 'runId')) deny();
-      if (request.runId !== undefined && !isMekaHostSubmitRunId(request.runId)) deny();
-      return;
-    }
-    if (request.op === 'receipts') {
-      if (Object.keys(request).some((key) => key !== 'op' && key !== 'sessionId')) deny();
-      return;
-    }
-    deny();
-  }
   if (channel === FILE_BROWSER_REMOTE_OP_CHANNEL) {
     const request = record(args[0]);
     const operation = sharedTaskFileOperation(request?.op);
@@ -466,11 +447,9 @@ export function assertSharedTaskInvoke(
   }
 }
 
-/** Synchronous last-mile gate, including batches, delayed pushes and offline replay. */
 export function captureSharedTaskPush(source: string, channel: string, payload: unknown, discussionLinkCurrent?: () => boolean): (() => boolean) | null {
   const discussionMessage = channel === 'local-db:messages:changed';
   if (!isSharedTaskPeer(source)) return discussionMessage ? null : () => true;
-  // Turn-change reads/actions are same-account only; do not expose an unusable guest card.
   if (channel === 'maker:turn-change-set:updated') return null;
   const capture = captureSharedTaskPeer(source);
   if (!capture || !capture.authorize('events.subscribe')) return null;
@@ -499,7 +478,6 @@ export function captureSharedTaskPush(source: string, channel: string, payload: 
       subscriptions.controllerHasTopic(source, `session:${sessionId}`);
     return current() ? current : null;
   }
-  // Never forward a device/account projection just because it has a sessionId.
   if (!(channel.startsWith('maker:') || channel.startsWith('local-db:messages:') ||
       sharedTaskMetadataTopic(channel, payload) !== null ||
       channel.startsWith('usage:message-') || channel === 'usage:session-spend-changed' || channel === 'usage:session-tokens-changed')) return null;

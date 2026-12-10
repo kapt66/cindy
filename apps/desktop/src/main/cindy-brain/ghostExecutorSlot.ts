@@ -1,14 +1,3 @@
-/**
- * 执行器调用槽（插件 → 插件，一次性、单工具、深度 1）。
- *
- *
- * - 只允许调用方 manifest 里 `executor.targets` **声明过的** (ghostId, tool)；
- * - 禁止自调用；目标必须在当前会话可用（已装 + 启用 + 可见）；
- * - 深度 1：正在被当执行器跑的插件，不能再发起执行器调用；
- * - 真正的派发交给注入的 `run`——它必须是模型 `ghost_call` 走的**同一条完整授权链**，
- *   本槽不碰派发器、不复制可见性/审批/会话上下文。
- */
-
 const MAX_ARGS_BYTES = 256 * 1024;
 const GHOST_ID = /^[a-z][a-z0-9-]{0,31}$/;
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
@@ -25,7 +14,6 @@ export interface GhostExecutorCallRequest {
 }
 
 export interface GhostExecutorSlotPorts {
-  /** 调用方 manifest 声明的执行器目标（空数组 = 没申请这项能力）。 */
   declared(callerGhostId: string): GhostExecutorDeclaration[];
   available(ghostId: string): boolean;
   run(

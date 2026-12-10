@@ -73,8 +73,6 @@ describe('ghostCardStore', () => {
     expect(getGhostCardSnapshot().liveCards).toHaveLength(0);
   });
 
-  // Unit: the 513th saved card crosses the budget. Finished animations and cards
-  // from callers without a session ID must be recoverable by call ID alone.
   it.each(['slow', null] as const)('merges unaffected snapshot cards after a %s push', async (phase) => {
     const snapshot = Promise.withResolvers<Record<string, GhostCardPendingView>>();
     const view = { actionId: 'pr:publish', clickId: 'initial', phase: 'pending' } as const;
@@ -321,8 +319,6 @@ describe('ghostCardStore', () => {
   });
 });
 
-// The popover must not operate another task's follow-up. Existing store tests did not
-// select cards by task + PR. Unit tier, in-memory inputs.
 describe('PR popover card identity', () => {
   const html = '<div data-ghost-pr-status="Octo/repo#42">Following</div><button data-ghost-action="prui:settings" aria-label="PR 设置"></button>';
   it('keeps live updates on the original action identity and excludes other tasks and PRs', () => {

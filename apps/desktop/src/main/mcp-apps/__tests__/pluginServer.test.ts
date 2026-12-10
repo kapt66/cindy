@@ -186,7 +186,7 @@ describe('plugin virtual App server', () => {
     const owner = {};
     const config: AppServerConfig = { id: 'plugin-source', url: '', transport: 'in-process',
       plugin: { instance: 'demo', revision: 'v1' } as AppServerConfig['plugin'] };
-    const host = new McpAppsHost({ owner: () => owner, config: () => undefined,
+    const host = new McpAppsHost({ owner: () => owner, config: () => undefined, localPluginEnvironment: () => undefined,
       connection: () => ({ tools: async () => (await client.listTools()).tools, getClient: async () => client }) as AppConnection,
       authorizeTool: vi.fn(), readCard: vi.fn(), writeCard: vi.fn(), sendMessage: vi.fn() });
     const source = { config, id: 'review', title: 'Review', assertCurrent() {} };

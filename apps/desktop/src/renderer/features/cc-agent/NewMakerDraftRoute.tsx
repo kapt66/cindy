@@ -95,8 +95,6 @@ import {
 } from '@/components/new-chat/FolderPickerPopover';
 import { DeviceSwitcherPill } from '@/components/new-chat/DeviceSwitcherPill';
 import { useRemoteProjectBackend } from '@/hooks/useRemoteProjectBackend';
-// [MEKA] MCPRouter 连接对话框(Meka 渠道)。`RightSidebarToggle` 的使用点已随上游
-// 第八轮删除(只剩 import),不再保留。上游新增 worktree 创建遮罩。
 import { MekaRouterConnectDialog } from '@/components/settings/MekaRouterConnectDialog';
 import { WorktreeCreatingOverlay } from '@/components/new-chat/WorktreeCreatingOverlay';
 import {
@@ -1280,11 +1278,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     () => parseMcprRemoteHostId(draft.remoteHostId) !== null,
   );
   const mcprChannelSelected = restoredMcprTarget || (allowsNewMcprTarget && selectedMcprChannel);
-  /**
-   * 位置渠道 = 远程工作区（PSB）。与 `mcprChannelSelected` 同构的**渠道 UI 状态**：
-   * 「已选渠道但还没选工作区」也要能显示（项目胶囊显示「选择工作区」）；一旦选到工作区，
-   * 真正的目标事实在 `draft.psbTarget`（持久化、参与身份派生），这里不再重复存一份。
-   */
   const [psbChannelSelected, setPsbChannelSelected] = useState(() => draft.psbTarget != null);
   const [psbProjectChannelSelected, setPsbProjectChannelSelected] = useState(false);
   const [mcprSettings, setMcprSettings] = useState<MekaRouterSettingsView | null>(null);
@@ -1411,12 +1404,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const isPsbProjectChannel = Boolean(selectedPsbProjectId) ||
     (remoteProjectBackend === 'psb' && !isMekaDraft && psbProjectChannelSelected && !psbTarget);
   const psbSessionHostId = parsePsbRemoteHostId(effectiveRemoteHostId);
-  /**
-   * 目标类别的**唯一判据**来自 store 的 `resolveDraftTargetKind`：`psb:` 前缀 / `mcpr:` 前缀 /
-   * 其它远端主机 / device-link / 本地项目 / 对话都在那一处分类，本文件不手写前缀或组合
-   * `isPsbDraft || isPsbChannelSelected`。`psbChannelSelected` 是「渠道已选、工作区未选」的
-   * 过渡态，也算 PSB 目标——否则发送会当作对话/本地目标继续。
-   */
   const draftTargetKind = resolveDraftTargetKind({ ...draft, psbChannelSelected: psbChannelSelected || isPsbProjectChannel });
   const isPsbDraft = psbTarget != null || psbSessionHostId !== null;
   const isPsbChannelSelected = draftTargetKind === 'psb';
@@ -2364,9 +2351,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     : effectiveRemoteHostId
       ? (effectiveWorkingDir?.split(/[\\/]/).filter(Boolean).pop() ?? effectiveRemoteHostId)
       : null;
-  // 渠道 = 远程工作区时，项目胶囊显示**工作区实例名 = 目录名**（`psbTarget.directoryName`，如
-  // `saga2_project-3`；与选择器行同一口径，模板名只作次要信息）；还没选工作区（刚选渠道）显示
-  // 「选择工作区」。远程工作区没有本地项目目录，不能走下面的 getProjectPickerDisplayName 回落。
   const createAgentModeLabel = isPsbProjectChannel
     ? psbTarget?.workspaceTitle || t('newChat.folderPicker.selectProject')
     : isPsbChannelSelected
@@ -4183,9 +4167,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }, req.remoteHostId);
       const workingDirChanged = req.workingDir !== draft.workingDir;
 
-      // 任何不带 PSB 目标的目标转移（本机 / 设备 / MCPR / 项目）都意味着用户离开了
-      // 「远程工作区」渠道：渠道 UI 状态一并退出。PSB 目标的占用/会话释放由
-      // `psbTarget` 变化 effect 负责，这里只管渠道选择与项目胶囊的显示形态。
       if (!req.psbTarget) {
         setPsbChannelSelected(false);
         setPsbProjectChannelSelected(false);
@@ -5619,7 +5600,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (!mcprChannelSelected && !isPsbChannelSelected && deviceId === (effectiveDeviceLinkDeviceId ?? null)) return;
       setMcprChannelSelected(false);
       const previousDeviceId = effectiveDeviceLinkDeviceId ?? null;
-      // 离开当前设备前把已选中的项目或明确的「对话」写入该设备记忆(兼容既有草稿与侧栏入口)。
       if (effectiveWorkingDir && !isPsbChannelSelected) {
         rememberDeviceTaskWorkspace(dataOwnerId, previousDeviceId, {
           remoteHostId: previousDeviceId ? null : effectiveRemoteHostId,
@@ -7037,7 +7017,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
       if (isPsbChannelSelected && !isPsbDraft) {
         setFolderPickerOpen(true);
-        // 专用文案（不是页签标签「选择工作区」）：这里是一句可行动提示，不能借用 i18n 标签。
         toast.warning(t(isPsbProjectChannel ? 'newChat.remoteProject.selectFirst' : 'remoteWorkspace.draft.selectWorkspaceFirst'));
         return false;
       }
@@ -8784,7 +8763,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       if (isPsbChannelSelected && !isPsbDraft) {
         setFolderPickerOpen(true);
-        // 与 Send 同一句可行动提示（专用 key，不借用页签标签「选择工作区」）。
         throw new Error(t(isPsbProjectChannel ? 'newChat.remoteProject.selectFirst' : 'remoteWorkspace.draft.selectWorkspaceFirst'));
       }
       if (localModelIssueText) throw new Error(localModelIssueText);
@@ -10640,9 +10618,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           onOpenChange={setMcprConnectOpen}
           onConnected={refreshMcprSettings}
         />}
-        {/* 远程工作区渠道内的「新建」入口：复用同一个弹窗（可切回选择页签），
-            成功后回调把工作区落进同一个 `psbTarget`。侧栏「新建任务」也用它，
-            但侧栏自带弹窗并通过 `location.state.psbTarget` 交接（见上方交接 effect）。 */}
         <RemoteWorkspacePickerDialog
           open={psbPickerOpen}
           onOpenChange={setPsbPickerOpen}

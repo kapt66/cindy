@@ -115,8 +115,6 @@ describe('discussion delivery receipts', () => {
   });
 });
 
-// Exercise the page's real scope transition, hydration and send gate without
-// mounting the unrelated native controls and network providers.
 const page = readFileSync('app/sessions/[sessionId].tsx', 'utf8').replace(/\r\n/g, '\n');
 function pageSection(start: string, end: string): string {
   const from = page.indexOf(start);
@@ -125,7 +123,7 @@ function pageSection(start: string, end: string): string {
   return page.slice(from, to);
 }
 const usePageDraftSource = ts.transpileModule(`
-  ${pageSection('function readImmediateComposerDraftScope(', '// Sidebar and task metadata')}
+  ${pageSection('function readImmediateComposerDraftScope(', 'const MemoizedSessionScreenContent =')}
   return function usePageDraft(deviceId: string, accountGeneration: number) {
     const auth = { accountGeneration };
     const { sessionId } = scope;
@@ -176,6 +174,8 @@ async function mountDraft(initial: ComposerDocument, props = { deviceId: scope.d
     messageEditSubmittingRef: { current: false }, voiceState: 'idle', messageEditingRef: { current: null },
     remoteSessionStore: { acquireSessionMessageWork: () => ({ release() {} }) },
     beginSendHandoff: () => undefined,
+    getCurrentMobileOutboxRecords: () => [],
+    voiceDictationScope: () => ({}), voiceDictationMarks: { has: () => false },
     composerInputRef: { current: { blur: vi.fn() } }, slashCommandsRef: { current: [] }, queueEditingRef: { current: null },
     canUseComposer: true, currentSession: { id: scope.sessionId },
     setComposerVoiceHoldArmed: vi.fn(), Keyboard: { dismiss: vi.fn() },

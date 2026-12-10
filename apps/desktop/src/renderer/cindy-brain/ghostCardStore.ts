@@ -45,7 +45,6 @@ export interface GhostCardSnapshot {
   liveCards: readonly GhostLiveCard[];
 }
 
-/** 活卡条目的存活窗口(超过视为陈旧:turn 早已结束或 renderer 曾离线)。 */
 const LIVE_CARD_TTL_MS = 10 * 60 * 1000;
 
 const byCallId = new Map<string, GhostCardEntry>();

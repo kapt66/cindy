@@ -182,7 +182,6 @@ it('isolates a new session header operation while the previous task is still pen
   expect(invoke.mock.calls.filter(([, input]) => input.op === 'plugin-action').map(([sessionId]) => sessionId)).toEqual(['first', 'second']);
 });
 
-// Unit: composer.header must enter the same on-demand view lifecycle as the toolbar.
 it.each(['composer.toolbar', 'composer.header'] as const)('opens a %s page only on demand and releases it on close', async position => {
   const ghost: InstalledGhost = { enabled: true, dir: '/fixture',
     approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',

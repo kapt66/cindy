@@ -76,7 +76,6 @@ function repoKeyFromOrigin(value: unknown): string | undefined {
     const url = new URL(origin);
     if (['https:', 'http:', 'ssh:'].includes(url.protocol)) return gitlabRepoKey(url.pathname);
   } catch {
-    // A relative submodule URL cannot identify a GitLab project without its parent's origin.
   }
 }
 
@@ -203,7 +202,6 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
         return [{
           remoteProjectId: row.id,
           displayName: singleLine(string(row.name) || string(row.projectName) || row.id, 200) || row.id,
-          // The public instance payload currently omits the root's Git origin.
           repoKey: repoKeyFromOrigin(row.repoUrl) ?? targetKey(row.id),
           branch: string(row.branch) ?? string(row.gitRef),
         }];
@@ -269,7 +267,6 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
     async readFileDiff(instanceId, filePath, submodulePath) {
       assertInstanceId(instanceId);
       assertPath(filePath);
-      // The remote diff route passes the path to Git without literal pathspec mode.
       if (/[*?\[]/u.test(filePath)) throw new Error('远程仓库文件路径无效');
       if (submodulePath !== undefined) assertPath(submodulePath, 512);
       const failure = '无法读取远程文件差异';

@@ -42,15 +42,6 @@ export function deriveGhostSessionTaskKind(input: {
   return 'chat';
 }
 
-/**
- * Host-minted read-only session context injected into `args.session_context` when
- * a plugin declares `sessionContext: true`.
- *
- * Security invariants:
- * - Never includes message content, title text, tag labels, credentials, or cross-session data.
- * - `workdir_is_local` and `workdir_is_read_only` always fail closed (`false` / `true`)
- *   when the host cannot prove local ownership or writability.
- */
 export interface GhostPsbWorkspaceBinding {
   readonly sessionId: string;
   readonly workspaceId: string;
@@ -62,9 +53,7 @@ export interface GhostSessionContextInjected {
   workdir: string | null;
   workdir_is_local: boolean;
   workdir_is_read_only: boolean;
-  /** Host-verified binding for this PSB remote session. */
   readonly psb_workspace?: GhostPsbWorkspaceBinding;
-  /** True only when the host proves an active `/goal` on this session; omitted otherwise. */
   goal_active?: boolean;
   workspace_kind?: 'project' | 'dialogue';
   task_kind?: GhostSessionTaskKind;

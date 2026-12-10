@@ -1073,7 +1073,6 @@ function ModelSelectorContentView({
   modelAccessAccountTier: ModelAccessAccountTier | null;
 }) {
   const confirmDialog = useOptionalConfirmDialog();
-  // 面板打开时请插件引擎刷新模型列表(或读取同账号其他电脑开放的插件引擎)，与供应商模型在同一时机自动刷新(冷却由 main 控制)。
   const hasPluginEngines = !!pluginEngines && (
     pluginEngines.engines.length > 0 || !!pluginEngines.active || pluginEngines.catalogueLoading === true
   );
@@ -1082,7 +1081,6 @@ function ModelSelectorContentView({
   useEffect(() => {
     if (pickerOpen) return retainActivePluginEnginePicker(readCatalogue);
   }, [pickerOpen, readCatalogue]);
-  // 当前来源解析器:已建会话 = 实际路由口径(含停用拷贝),其余 = 准入口径。
   const resolveCurrentSourceId = actualRoute ? actualSourceIdForModel : effectiveSourceIdForModel;
   const { t, i18n } = useTranslation();
   const favoritePluginModelCount = useFavoritePluginModelCount(pluginModels?.models ?? []);
@@ -1327,7 +1325,6 @@ function ModelSelectorContentView({
       taskId: (!remoteAgent || !remoteBrowse) ? subscriptionTaskId : undefined }),
     [deviceId, mixedCatalog, subscriptionTaskId, remoteAgent, remoteBrowse],
   );
-  // Old device-link hosts expose capabilities only. Their provider channel does not govern plugin catalogues.
   const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness'
     || remoteAgent !== undefined || hasPluginEngines || !!readCatalogue || !!effectivePluginEngines?.engines.length
     || !(deviceId && remoteProviders.unsupported));
@@ -4346,8 +4343,6 @@ export function ModelSelector({
         }
       }
       if (nextOpen && !wasOpen && !homeDeviceId && !providersOverride && !pluginEngineSessionActive) {
-        // 插件引擎任务的面板只列该引擎的模型，不读供应商目录，也就不触发目录发现。
-        // SSH:远端 Codex 清单按需读取(首次打开才读),其余引擎照常刷新本机目录。
         sshCodexRefresh?.();
         discovery.begin(() =>
           window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open'),

@@ -267,8 +267,6 @@ describe('MCP App persistence and IPC wiring', () => {
     await expect(state.handle!({}, 'task', action)).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
     expect(state.action).toHaveBeenCalledTimes(2);
   });
-  // Unit: dynamic labels never carry new authority. Main accepts only IDs in
-  // this caller's currently published collection and retains the declared tool.
   it('observes focus and minimize on the caller window until its last view closes', async () => {
     const { webContents, BrowserWindow } = await import('electron');
     let focused = true, minimized = false;
@@ -1008,6 +1006,7 @@ function workspaceReviewPlugin(ghostId: string) {
     config: { id: 'review', url: '', transport: 'in-process',
       plugin: { instance: 'host-install', revision: 'approved', packageSha256: 'hash', directory: '/fixture',
         title: 'Review', trust: 'unverified', domains: [], assertCurrent: vi.fn(),
+        assetPage: () => undefined, browserFeatures: () => undefined,
         createTransport() { throw new Error('Unexpected plugin call'); },
       } },
   };

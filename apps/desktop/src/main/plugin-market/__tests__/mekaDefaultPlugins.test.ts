@@ -31,7 +31,6 @@ function writeTempManifest(content: string): string {
 
 describe('Meka bundled default plugins manifest', () => {
   it('reads the shipped default plugin ids from the packaged path', () => {
-    // 随包清单的事实源：resources/meka/default-plugins.json 必须能解析出这些 id。
     const repoManifest = fileURLToPath(new URL(
       '../../../../resources/meka/default-plugins.json',
       import.meta.url,

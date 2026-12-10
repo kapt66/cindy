@@ -19,10 +19,6 @@ interface Props {
   onMcpRemoteSelect?: () => void;
   psbProjectSelected?: boolean;
   onPsbProjectSelect?: () => void;
-  /**
-   * 远程工作区渠道（PSB，第三种 transport）。与 MCPR 一样是并列的位置渠道：选中后右侧项目
-   * 胶囊变成工作区下拉；渠道本身不依赖是否已选过工作区（未选时显示「选择工作区」）。
-   */
   psbSelected?: boolean;
   onPsbRemoteSelect?: () => void;
   open: boolean;

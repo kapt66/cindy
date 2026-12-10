@@ -600,7 +600,7 @@ function ChatEditor({
                 modelGroup: null,
               });
             },
-          } : undefined}
+          }}
           fallbackOption={{
             active: !customizedRoute,
             label: followedProject

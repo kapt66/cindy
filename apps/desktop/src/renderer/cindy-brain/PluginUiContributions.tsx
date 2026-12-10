@@ -230,7 +230,6 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
       const { ghost, contribution: { contexts, match, tool } } = entry;
       const mekaReview = isMekaWorkspaceReview(entry);
       if (mekaReview && reviewShown) return false;
-      // Existing installs declare the local review button. The host can open its native dialog on PSB too.
       const psbReview = nativePsbReview && mekaReview;
       const matches = (!mekaReview || mekaReviewEligible && (context === 'local' || psbReview)) &&
         (!context || (Array.isArray(contexts)

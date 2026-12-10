@@ -19,7 +19,6 @@ export function SharedMekaReviewButton({ sessionId, deviceId, disabled }: {
   const host = deviceId && parseSharedTaskPeer(deviceId)?.role === 'host' ? deviceId : undefined;
   const { accessMode, available } = useSessionCollabAccess(host ? sessionId : undefined);
   if (!host || !owner.dataOwnerId || disabled || accessMode === 'exclusive') return null;
-  // The summary may still report its default mode. The host authorizes every availability check.
   return <HostReviewButton key={JSON.stringify([owner.dataOwnerId, owner.generation, host, sessionId, accessMode])}
     sessionId={sessionId} deviceId={host} owner={owner} summaryAvailable={available} />;
 }

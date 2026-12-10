@@ -61,8 +61,6 @@ interface PendingCall {
   approvalRevision?: string;
   isCurrent?: () => boolean;
   ownerScopeSnapshot: unknown;
-  /** 宿主能力按用途绑定，允许同请求一次受控重试，禁止换参或无限消费。 */
-  mekaPsbModelCall?: boolean;
   claimedBindings: Map<string, PendingBindingClaim>;
   resolve: (result: GhostToolCallResult) => void;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -141,12 +139,6 @@ export class GhostPipeDispatcher {
     return false;
   }
 
-  /**
-   * Host-verified session ID for a specific live in-flight tool call into `ghostId`.
-   * Unlike `getPendingCallSessionId`, does not require Node `cancellationBound` so
-   * logic-page tools (e.g. `follow_card` / `pr_card`) can bind scheduler stop/pause
-   * self-exemption to their exact originating call.
-   */
   pendingCallSessionIdFor(ghostId: string, callId: string, approvalRevision?: string): string | null {
     const entry = this.pending.get(callId);
     if (
@@ -212,8 +204,6 @@ export class GhostPipeDispatcher {
     timeoutMs?: number;
     signal?: AbortSignal;
     sessionId?: string;
-    /** Optional live authority captured by the host for a pinned startup tool. */
-    mekaPsbModelCall?: boolean;
     isCurrent?: () => boolean;
     recordUsage?: false;
     onProgress?: (progress: GhostToolProgress) => void;
@@ -339,9 +329,6 @@ export class GhostPipeDispatcher {
           acceptDelivery();
           return;
         }
-        // 投递失败 = 逻辑页离线。先做**一次**受控重启,恢复后把同一份卷子重投一次
-        // (2026-11-19 用户实测:330s 超时后沙箱永久离线,后续每单都直接失败,只能
-        // 重开会话)。重启失败/重投仍失败都回到原 GHOST_CRASHED 语义,不无限重试。
         const recovered = await this.recoverOfflineSandbox(ghost, storagePart, callId);
         if (!recovered || !this.pending.has(callId)) {
           if (this.pending.has(callId)) settleOffline();

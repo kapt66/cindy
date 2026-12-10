@@ -199,10 +199,8 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).toContain('discardAllPendingUploadsForScopeChange();\n    discardSessionComposerAttachmentStateRef.current();');
 
     expect(source).toContain('<ResizableComposerInputRow resize={composerResize}\n                    key={sessionId}');
-    // key 重挂载前必须在 render 阶段把 composer state 归属切到 B；不能先拿 A 文档
-    // 创建 B 的 WebView，再等被动 effect 才纠正。同步缓存缺失时 B 首帧为空态。
     const draftScopeStart = source.indexOf('const activeComposerDraftScopeKey = composerDraftScopeKey(auth.accountGeneration, deviceId, sessionId, routeDraft);');
-    const draftScopeEnd = source.indexOf('// chat-text-quote:', draftScopeStart);
+    const draftScopeEnd = source.indexOf('const conversationShareSvgRef =', draftScopeStart);
     const draftScope = source.slice(draftScopeStart, draftScopeEnd);
     expect(draftScopeStart).toBeGreaterThan(-1);
     expect(draftScopeEnd).toBeGreaterThan(draftScopeStart);
@@ -223,7 +221,6 @@ describe('mobile session header desktop-first surface', () => {
     expect(immediateScope).toContain('const quotes = getQuotes(sessionId);');
     expect(immediateScope).toContain('resolveOrderedQuoteDraft(sessionId, visibleText, quotes);');
 
-    // 切设备或账号也重启水合。每次换代都有独立 source，迟到的读取不能覆盖新草稿。
     const hydrationStart = source.indexOf('const hydrationPendingUploadCountRef =');
     const hydrationEnd = source.indexOf('useEffect(() => {\n    if (!composerDraftHydrated', hydrationStart);
     const hydration = source.slice(hydrationStart, hydrationEnd);

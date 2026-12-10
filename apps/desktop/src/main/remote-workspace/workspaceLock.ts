@@ -37,13 +37,6 @@ export interface PsbWorkspaceLockLogger {
 export interface PsbWorkspaceLockPorts {
   listWorkspaces(): Promise<PsbRemoteWorkspace[]>;
   occupyWorkspace(workspaceId: string): Promise<PsbWorkspaceOperationOutcome>;
-  /**
-   * 读一条 PSB 会话（`ensureForSession` 用）。
-   *
-   * 注意**成本是 2 次 HTTP**：会话行只带 `workspaceId`，占用/在线/usable 必须再从工作区列表取
-   * （生产实现 = `psbClient.getSession`，它内部先读会话行、再读列表）。乐观有效期内不会调用它。
-   * 缺省时 `ensureForSession` 抛错（装配漏了就是这个 bug）。
-   */
   readSession?(psbSessionId: string): Promise<Omit<PsbSessionStatusResult, 'workspace'> & { workspace: PsbRemoteWorkspace | null }>;
   logger?: PsbWorkspaceLockLogger;
 }

@@ -3,19 +3,12 @@ import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const MAX_CONFIRMED_SOURCE_ENTRIES = 512;
 const remoteDisabledCooldown = new RemoteDisabledPeerCooldown();
-// Session `source` is immutable after creation; caching confirmed values avoids
-// repeat cross-device `local-db:sessions:get` probes when a host later goes
-// offline or disables remote control.
 const confirmedSessionSources = new Map<string, string | null>();
-// Shared recovery listeners so clearing a host's cooldown wakes EVERY mounted
-// consumer (both SharedTasksSection and useSharedTaskTasks) instead of only the
-// first listener that consumed the cooldown entry.
 const recoveryListeners = new Set<(hostDeviceId: string | null) => void>();
 let cooldownOwnerScopeKey: string | null = null;
 const collabOffHiddenSessions = new Set<string>();
 const sharedTaskPeers = new Map<string, string>();
 
-/** Wake the guest directory poller after a collaboration membership changes. */
 export function notifySharedTaskMembershipChanged(): void {
   window.dispatchEvent(new Event('cindy:shared-task-membership-changed'));
 }
@@ -84,7 +77,6 @@ function notifyRecovery(hostDeviceId: string | null): void {
     try {
       listener(hostDeviceId);
     } catch {
-      /* Listener failures must not break sibling recovery consumers. */
     }
   }
 }

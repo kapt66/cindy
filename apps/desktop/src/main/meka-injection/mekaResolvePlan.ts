@@ -373,7 +373,6 @@ async function resolveBootstrapInjection(input: {
     builder.pushSegment('meka.project-references', projectReferencesPrompt);
   }
   builder.pushSegment('meka.role-context', roleContextPrompt(runtime));
-  // 追加一次；数据源缺省 / 失败 / 数据为空 ⇒ 整段不渲染，不影响其余段与 `result`。
   const sessionPromptText = await resolveSessionPromptText({ opts, deps, persisted, builder });
   if (sessionPromptText) builder.pushSegment('meka.session-prompt', sessionPromptText);
 

@@ -206,7 +206,7 @@ export function createMekaWorkerTargetResolver(deps: {
     }
   }
 
-  async function resolvePsbWorkerTarget(remoteHostId: string, agent: AgentKind, isCurrent: () => boolean, leadPsbId?: string): Promise<MekaWorkerTargetResult> {
+  async function resolvePsbWorkerTarget(remoteHostId: string, agent: EngineKind, isCurrent: () => boolean, leadPsbId?: string): Promise<MekaWorkerTargetResult> {
     const psb = deps.psb;
     if (!isPsbAgentKind(agent)) return {
       ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB Workers require a PSB connection and Claude Code, Codex or Pi',
@@ -288,8 +288,6 @@ export function createMekaWorkerTargetResolver(deps: {
     const leadTransport = classifyRemoteSessionTransport(inheritedRemoteHostId);
     const leadIsPsb = leadTransport === 'psb' || parsePsbProjectHostId(inheritedRemoteHostId) !== null;
     const leadPsbId = parsePsbRemoteHostId(inheritedRemoteHostId) ?? undefined;
-    // 身份判定走 shared helper（成对绑定 / 旧 kind='meka' / 旧角色标记）：新 Meka 会话是
-    // 普通 workspaceKind + 绑定，kind 只作展示，不能再用它决定是否走 Meka 目标解析。
     if (!isMekaAssistantSession(lead)) {
       if (requestedWorkingDir !== undefined || requestedRemoteHostId !== undefined) {
         return {
@@ -315,7 +313,6 @@ export function createMekaWorkerTargetResolver(deps: {
       };
     }
 
-    // A remote Lead keeps its transport even after the setting changes.
     const explicitRemoteHostId = requestedRemoteHostId?.trim() || null;
     const remoteHostId = explicitRemoteHostId ?? inheritedRemoteHostId;
     if (remoteHostId) {

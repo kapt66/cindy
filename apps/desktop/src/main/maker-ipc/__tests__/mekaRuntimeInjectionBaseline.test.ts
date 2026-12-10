@@ -625,7 +625,6 @@ describe('meka project references segment (order 65)', () => {
     expect(new Set(orders).size).toBe(orders.length);
     expect(orders.indexOf(65)).toBe(orders.indexOf(60) + 1);
     expect(orders.indexOf(65)).toBe(orders.indexOf(70) - 1);
-    // 会话提示词段是**追加**段：紧跟角色 prompt，仍在调用方原始 prompt 之前。
     expect(orders.indexOf(75)).toBe(orders.indexOf(70) + 1);
   });
 

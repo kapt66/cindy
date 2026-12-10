@@ -366,8 +366,9 @@ export function ScheduleFormDialog({
   const pluginEnginesAllowed = !isScriptMode;
   const pluginEngineChoice = pluginEnginesAllowed ? form.pluginEngine ?? null : null;
   const pickerPluginEngines = usePickerPluginEngines({
-    enabled: open && pluginEnginesAllowed,
-    allowRemote: !form.primaryHostKey,
+    enabled: open && pluginEnginesAllowed && !isTargetHostOffline,
+    hostDeviceId: activeTargetDeviceId,
+    allowRemote: !isRemoteHost && !form.primaryHostKey,
     activeDeviceId: pluginEngineChoice?.deviceId ?? (pluginEngineChoice ? null : undefined),
   });
   const pluginEngineDeviceId = normalizePluginEngineDeviceId(
@@ -397,7 +398,6 @@ export function ScheduleFormDialog({
       });
     },
   } : undefined;
-  // 模型组(model-groups.md §6.3)：新建任务时按模式选来源。脚本不跑 Agent，不提供；记住的模式后来被删掉时按没选处理。
   const modelGroupsAllowed = !isScriptMode;
   const navigateToModelGroups = useNavigate();
   const { config: modelGroupsConfig } = useModelGroups(modelGroupsAllowed);

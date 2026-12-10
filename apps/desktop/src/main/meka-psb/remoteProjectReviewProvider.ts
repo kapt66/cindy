@@ -43,7 +43,6 @@ export interface RemoteProjectReviewPublishItem {
 export interface RemoteProjectReviewReceipt {
   remoteProjectId: string;
   submodulePath?: string;
-  /** Canonical GitLab project key from the MR receipt. */
   repoKey: string;
   mergeRequestIid: number;
   mergeRequestUrl: string;

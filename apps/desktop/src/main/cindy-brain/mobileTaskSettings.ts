@@ -57,7 +57,6 @@ export class MobileTaskSettings {
         throw new Error('PLUGIN_SETTINGS_CHANGED');
       return current;
     };
-    // A narrow patch preserves the desktop-selected directory and other independent settings.
     const current = checkRevision();
     const next = { ...current };
     if (input.model === null) {

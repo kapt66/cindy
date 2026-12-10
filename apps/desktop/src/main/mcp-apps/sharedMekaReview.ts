@@ -30,7 +30,6 @@ interface ReviewScope {
 type ActiveReviewScope = Pick<ReviewScope, 'peer' | 'sessionId'> & { dispose(): void };
 const activeReviewScopes = new Set<ActiveReviewScope>();
 
-/** Call after the host invalidates an inbound peer link or revokes shared review access to a session. */
 export function disposeSharedMekaReviewServices(scope: { peer: string } | { sessionId: string }): void {
   for (const entry of activeReviewScopes) {
     if ('peer' in scope ? entry.peer === scope.peer : entry.sessionId === scope.sessionId) entry.dispose();

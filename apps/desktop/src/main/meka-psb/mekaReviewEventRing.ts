@@ -14,7 +14,6 @@ const diagnosticUrlPaths = [
 ];
 
 function redactHttpUrl(value: string): string {
-  // Keep delimiters used by prose outside the parsed URL.
   const punctuation = /['),.;}]+$/u.exec(value)?.[0] ?? '';
   const url = URL.parse(value.slice(0, value.length - punctuation.length));
   if (!url || !/^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])$/iu.test(url.hostname)) return '<redacted:url>' + punctuation;
@@ -61,8 +60,6 @@ export function mekaReviewTraceRoute(provider: string, model: string): string {
 
 export function recordMekaReviewScopeTrace(trace: MekaReviewScopeTrace, sessionId: string, durationMs: number,
   status: 'OK' | 'ABORTED' | 'TIMEOUT' | 'FAILED' | 'PARSE_ERROR' | 'NO_MODEL'): void {
-  // A fixed vocabulary and numeric counters keep source text and paths out of the ring.
-  // Each row is [elapsed ms, diff reads, evidence bytes, repositories, submits].
   const rounds = trace.rounds.slice(0, 8).map(({ started, ms, reads, bytes, repos, submit }) =>
     [ms ?? Math.round(performance.now() - started), reads, bytes, repos, submit]);
   const summary = { mode: trace.mode, status, turns: rounds.length, rounds, fallback: trace.fallback,

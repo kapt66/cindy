@@ -2012,8 +2012,6 @@ describe('Provider shared-task relay compatibility', () => {
       expect(remoteSessionStore.getMessages(message.sessionId)).toContainEqual(expect.objectContaining(message));
     } finally { off(); }
   });
-  // PR #8182: a healthy official connection must keep serving a shared task
-  // when the selected same-account relay disconnects or removes this phone.
   it('keeps shared requests, subscriptions and scoped UI online while the primary relay is stopped', async () => {
     const client = transport.clients[0];
     const shared = sharedTaskHostPeer('independent-task', 'host');

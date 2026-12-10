@@ -1375,7 +1375,6 @@ export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState | null):
 }
 
 function guardSharedTaskDelivery(target: PeerLinks): PeerLinks {
-  // Keep the authority check with the frame through reliable-queue replay and transport handoff.
   const sendPush: PeerLinks['sendPush'] = (dst, channel, payload, stamp, guard, allowClosed) => {
     if (parseSharedTaskPeer(dst)?.role !== 'guest') return target.sendPush(dst, channel, payload, stamp, guard, allowClosed);
     const capture = captureSharedTaskPeer(dst);

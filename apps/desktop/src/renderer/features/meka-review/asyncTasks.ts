@@ -75,7 +75,6 @@ export function createMekaReviewAsyncTasks(cancelRequest?: (requestId: string) =
     if (!finish(slot, execution, state)) return;
     execution.controller.abort();
     if (execution.requestId && cancelRequest) {
-      // A failed cancel receipt cannot keep a timed-out IPC request loading.
       const requestId = execution.requestId;
       void Promise.resolve().then(() => cancelRequest(requestId)).catch(() => undefined);
     }

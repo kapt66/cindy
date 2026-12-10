@@ -16,7 +16,6 @@ export interface DiscussionHistoryEntry {
   text: string;
 }
 
-/** Bind the discussion to this turn at admission. Only text is authored/visible and eligible for review. */
 export function buildDiscussionInput(text: string, entries: readonly DiscussionHistoryEntry[]) {
   const selected = selectChannelHistory(entries, {
     id: entry => entry.id,
@@ -31,7 +30,6 @@ export function buildDiscussionInput(text: string, entries: readonly DiscussionH
   };
 }
 
-/** Both arms share scope/visibility. The forward arm deliberately ignores the last turn boundary. */
 export async function readDiscussionContext(
   db: Pick<DbClient, 'query'>, sessionId: string, forwardMessageId?: string, afterMessageId?: string,
   retryMessageIds: readonly string[] = [],

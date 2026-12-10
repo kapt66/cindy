@@ -83,15 +83,13 @@ export function readHumanChat(value: unknown) {
   const author = record(row?.author);
   let text = typeof row?.text === 'string' ? row.text : typeof value === 'string' ? value : '';
   if (typeof row?.text !== 'string' && value != null && typeof value !== 'string') {
-    try { text = JSON.stringify(value) ?? ''; } catch { /* Non-serializable values have no display text. */ }
+    try { text = JSON.stringify(value) ?? ''; } catch { }
   }
   return { kind: 'message' as const, text, author: typeof author?.displayName === 'string' ? author.displayName.trim() : '' };
 }
 
 export class DiscussionModeChangedError extends Error {}
 
-/** A queued Agent send can outlive the screen and its subscription. Check the
- * host again, then fence the actual send against pushes and link replacement. */
 export async function guardedDiscussionAgentSend<T>(
   link: Pick<DeviceLinkContextValue, 'openLink' | 'getPeerLinkIdentity' | 'invoke'>,
   peer: string,

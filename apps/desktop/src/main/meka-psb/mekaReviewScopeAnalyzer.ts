@@ -100,7 +100,6 @@ async function buildUserPrompt(
     sessionSummary: '',
     repos: [] as EvidenceRepo[],
   };
-  // Add complete JSON values so truncation preserves the envelope and exact file paths.
   let remaining = MAX_PROMPT_BYTES - Buffer.byteLength(untrustedJsonBlock(evidence))
     - Buffer.byteLength(SYSTEM_PROMPT) - MAX_SESSION_SUMMARY_BYTES;
   const packedRepos: Array<{ candidate: MekaReviewCandidateRepo; repo: EvidenceRepo; diffFiles: EvidenceFile[] }> = [];
@@ -132,7 +131,6 @@ async function buildUserPrompt(
     }
   }
 
-  // Give each repository a chance to contribute before one large change fills the diff budget.
   const diffReads: Array<Promise<{ file: EvidenceFile; text: string }>> = [];
   for (let index = 0; withDiffs && index < MAX_DIFF_FILES && diffReads.length < MAX_DIFF_FILES && !signal.aborted; index++) {
     const before = diffReads.length;
@@ -151,7 +149,6 @@ async function buildUserPrompt(
   evidence.sessionSummary = fitJsonString(summary, MAX_SESSION_SUMMARY_BYTES + 2);
   remaining += MAX_SESSION_SUMMARY_BYTES - (jsonBytes(evidence.sessionSummary) - 2);
 
-  // Charge escaped diff text to both budgets, including the extra property in the prompt budget.
   const diffFieldBytes = Buffer.byteLength(',"diff":""');
   let diffRemaining = MAX_DIFF_BYTES;
   for (const { file, text } of diffs) {

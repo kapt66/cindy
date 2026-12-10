@@ -105,7 +105,6 @@ function useCollabReviewerEmails(sessionId: string | null): ReadonlySet<string> 
       refresh();
       return;
     }
-    // The app-level dialog can open outside the layout's collaboration provider.
     const api = window.electronAPI?.mekaCollab;
     if (!api || owner.dataOwnerId === null || access.available) return;
     let current = true;
@@ -489,7 +488,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   });
   const missingReviewer = reviewers.length === 0 && task.reviewers.status !== 'loading';
   const recommendAnalysis = Boolean(jira && reviewers.length > 0 && hasChanges && selectedFileCount === 0 && (!hasAnyLoading || analyzing));
-  // Keep an expanded empty row in place when its refresh starts.
   const activeRows = rows.filter(({ confirmedEmpty }) => !confirmedEmpty);
   const emptyRows = rows.filter(({ confirmedEmpty }) => confirmedEmpty);
   const refreshLabel = t('mekaReviewSubmit.refreshRepoFiles', '刷新该仓库修改文件');

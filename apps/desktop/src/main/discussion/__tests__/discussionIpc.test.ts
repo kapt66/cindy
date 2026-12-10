@@ -78,7 +78,6 @@ it('rejects ordinary text after either mode switch and returns the current mode'
   expect(await invoke(ipc.post, group)).toMatchObject({ kind: 'human_chat' });
   await invoke(ipc.setMode, 'agent');
   const remote = { channel: ipc.post, controllerDeviceId: 'peer', sharedTask: {} } as Parameters<typeof runDeviceLinkInvokeContext>[0];
-  // V1 device-link strips no fields and only permits the original post envelope.
   await expect(runDeviceLinkInvokeContext(remote, () => invoke(ipc.post, { clientId: 'legacy', text: 'plain' })))
     .resolves.toEqual({ kind: 'mode_mismatch', mode: 'agent' });
   expect(enqueue).not.toHaveBeenCalled();
@@ -196,7 +195,6 @@ it('restores unfinished discussion IDs on resend after restart, using current vi
   invoke = register();
   const insertTurn = sqlite.prepare(`INSERT INTO messages(id, client_id, session_id, role, content, created_at)
     VALUES (?, ?, 's', 'user', '@AI check', ?), (?, ?, 's', 'assistant', 'done', ?)`);
-  // The restored queue can dispatch authored text even though its prefix was volatile.
   const replayedAt = Date.now();
   insertTurn.run('replayed-trigger', first.clientId, replayedAt, 'replayed-reply', 'replayed-reply', replayedAt + 1);
   await expect(invoke(ipc.post, { ...first, clientId: 'after-restart' }))

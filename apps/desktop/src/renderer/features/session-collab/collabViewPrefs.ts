@@ -20,7 +20,7 @@ function read(key: string): ViewPrefs {
       splitRatio: typeof saved.splitRatio === 'number' && Number.isFinite(saved.splitRatio)
         ? Math.max(0, Math.min(1, saved.splitRatio)) : defaults.splitRatio,
     };
-  } catch { /* Keep preferences available when storage is disabled. */ }
+  } catch { }
   values.set(key, value);
   return value;
 }
@@ -46,7 +46,7 @@ function update(key: string, patch: Partial<ViewPrefs>) {
   const next = { ...previous, ...patch };
   if (next.layout === previous.layout && next.splitRatio === previous.splitRatio) return;
   values.set(key, next);
-  try { window.localStorage.setItem(key, JSON.stringify(next)); } catch { /* Retain the in-memory preference. */ }
+  try { window.localStorage.setItem(key, JSON.stringify(next)); } catch { }
   for (const listener of listeners) listener();
 }
 

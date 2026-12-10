@@ -82,7 +82,6 @@ export function useSessionDiscussion({
       const next = parseDiscussionState(response);
       if (!next || !sameRead()) return;
       const current = latest.current!;
-      // A mode push that raced the read is newer. The completed read still closes the ACK gap.
       if (version === requestVersion.current || current.state) {
         publish({ ...current, state: version === requestVersion.current ? next : current.state, readAck: ack });
       }
@@ -172,7 +171,6 @@ export function useSessionDiscussion({
       }
     } catch (error) {
       if (discussionAccessErrorCode(error)) {
-        // A link revoked in flight may have admitted the request before closing.
         if (!(error instanceof DiscussionModeChangedError) && !isInFlightDeviceLinkError(error)) release();
         rememberAccessRefusal(error, before);
       }

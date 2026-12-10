@@ -420,7 +420,7 @@ function CollabInbox({ api, owner, onJoined, availability }: {
     if (isCurrent()) {
       void api.listPendingInvites(owner.generation).then(items => {
         if (!pushed && isCurrent()) setInvites(items);
-      }).catch(() => { /* The host continues polling for the current account. */ });
+      }).catch(() => { });
     }
     return () => { controller.abort(); unsubscribe(); };
   }, [api, availability, owner]);

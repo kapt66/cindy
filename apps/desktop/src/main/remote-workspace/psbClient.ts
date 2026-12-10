@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { buildMekaVcsFileCommandTargetKey, type MekaRemoteTaskDispatchInput } from '../../shared/meka-remote-tasks.js';
+import { isPsbProjectErrorCode, readPsbSessionProjectId, readUnverifiedPsbProjectRepos } from '../../shared/psb-remote-project.js';
 import type { AuthState } from '../authManager.js';
 import type {
   MekaWorkspaceTransferRecipient,
@@ -106,7 +107,6 @@ import { createMekaWorkspaceRelease, readMekaWorkspaceReleaseConfirmation } from
 import { retryAfterDelayMs } from '../host-settings/retryAfter.js';
 
 const DEFAULT_HTTP_TIMEOUT_MS = 20_000;
-// The PSB waits up to 30s for the first node chunk before sending HTTP headers.
 const PROJECT_ARTIFACT_HEADER_TIMEOUT_MS = 45_000;
 const MEKA_VCS_SNAPSHOT_TIMEOUT_MS = 55_000;
 const MEKA_VCS_CATALOGUE_TIMEOUT_MS = 10_000;
@@ -191,7 +191,6 @@ type MekaVcsBranchAttempt = {
 };
 
 export const PSB_HTTP_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
-/** Main-process-only authority carried through the workspace server adapter. */
 export const PSB_WORKSPACE_SERVER_START_GUARD = Symbol('psb-workspace-server-start-guard');
 
 class PsbResponseTooLargeError extends Error {
@@ -464,7 +463,6 @@ function parseEnvelope(text: string): ResponseEnvelope | null {
 }
 
 export interface PsbApi {
-  /** Generic JSON request within the Cindy remote-project namespace. */
   remoteProjectRequest(input: {
     method: 'GET' | 'POST' | 'DELETE';
     path: string;
@@ -516,17 +514,6 @@ export interface PsbApi {
     workspace: PsbRemoteWorkspace;
   }>;
   getSessionTarget(sessionId: string): Promise<{ session: PsbRemoteSession; workspace: PsbRemoteWorkspace | null }>;
-  /**
-   * 订阅某工作区的串流（PSB 0.1.172 工作区级服务接口）。
-   *
-   * 只解析该工作区当前 `running` 的**桌面访问会话**并返回它的 id：**不创建任何 Agent 会话**。
-   * 没有 running 访问会话时 PSB 回 **409**，body 里带
-   * `error.details.code='NO_RUNNING_SESSION'` + `details.state`（none/starting/stopping/
-   * stopped/failed）与可行动中文；本函数把它解析成
-   * `failure.code='PSB_STREAM_NO_RUNNING_SESSION'` + `failure.streamAccessState`，调用方据此
-   * 选文案与是否重试（见 `readNoRunningSessionFailure`）。**不要**在这里自动拉访问：CINDY-RW-17
-   * 起拉起访问是启动串流的**必经步骤**，由调用方先调 `ensureWorkspaceAccess`（失败带码）。
-   */
   subscribeWorkspaceStream(workspaceId: string): Promise<PsbWorkspaceStreamSubscription>;
   startWorkspaceAccess(workspaceId: string): Promise<PsbWorkspaceAccessStartResult>;
   readWorkspaceAccess(workspaceId: string): Promise<PsbWorkspaceAccessState | null>;
@@ -1480,8 +1467,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       streamArtifact?: boolean;
     },
   ): Promise<{ response: Response; text: string; artifact?: unknown }> {
-    // URL 解析与越界判定只走 `resolvePsbUrl`（origin / 归一化 pathname / 命名空间三道）：
-    // 外部下发的路径（VCS actions）不能靠字符串白名单拦，归一化会把 `%2e%2e` 变成 `..`。
     let url: string;
     try {
       url = resolvePsbUrl(path);
@@ -1565,7 +1550,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
     }
   }
 
-  /** 在读流过程中执行字节上限，覆盖无 Content-Length 的响应。 */
   async function readResponseText(response: Response): Promise<string> {
     const declaredHeader = response.headers?.get?.('content-length') ?? null;
     if (declaredHeader !== null) {
@@ -1645,10 +1629,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       signal?: AbortSignal;
       artifact?: boolean;
       streamArtifact?: (response: Response) => T;
-      /**
-       * 本次请求的超时上限（毫秒）。生产只有「拉起桌面访问」的轮询会传：它必须服从一个
-       * **总预算**，不能让每次请求各自吃满 20s（见 `ensureWorkspaceAccess`）。
-       */
       timeoutMs?: number;
     },
   ): Promise<T> {
@@ -1678,7 +1658,6 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         });
       } catch (error) {
         options.signal?.throwIfAborted();
-        // 已经是可归因失败（例如 URL 越界被判协议违约）：原样上抛，不再包成网络失败。
         if (error instanceof PsbClientError || isIpcError(error)) throw error;
         if (error instanceof PsbResponseTooLargeError) {
           deps.logger.warn('psb response exceeded the size limit', {

@@ -258,7 +258,6 @@ export function MekaReviewRepoFilesDialog({
                     try {
                       localStorage.setItem(VIEW_PREFERENCE, next);
                     } catch {
-                      // Private storage may be unavailable. The current dialog still keeps the choice.
                     }
                   }}
                 />

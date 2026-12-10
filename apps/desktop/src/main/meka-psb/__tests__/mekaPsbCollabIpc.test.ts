@@ -558,7 +558,6 @@ it.each([true, false])('serializes a slow PATCH and a fast PATCH, with version f
   await vi.waitFor(() => expect(finishFirst).toBeTypeOf('function'));
   const second = test.call(channels.setInviteLink, 'second-local-task', true);
   await secondBinding;
-  // The second caller has already resolved the same PSB ID. Its network write waits for the first.
   await new Promise<void>(resolve => setImmediate(resolve));
   expect(writes).toBe(1);
   finishFirst(receipt(1));

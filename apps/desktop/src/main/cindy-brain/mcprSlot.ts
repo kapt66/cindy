@@ -165,7 +165,6 @@ export class GhostMcprSlot {
             if (isPsbCurrent()) return { operation: 'status', status: { ...status, ...remoteProjectStatus } };
           }
         } catch {
-          // Keep the MCPRouter status usable if the optional PSB service is unavailable.
         }
       }
       return {

@@ -211,7 +211,6 @@ export async function cleanup(input: CleanupRequest, op: ReviewOperation): Promi
       }
       await verifyBytes(plan);
     }
-    // Reconcile a previously sent file command before handing any other file to P4.
     const pendingPlan = plans.find(p => ['close old checkout', 'update have revision', 'open continuation']
       .some(step => receipt.pending?.step === step + ' ' + p.path));
     if (receipt.pending && !pendingPlan) throw new Error('Unresolved P4 command: ' + receipt.pending.step);

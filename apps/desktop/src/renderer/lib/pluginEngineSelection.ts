@@ -50,7 +50,6 @@ export function isSamePluginEngineChoice(
   return !!a && !!b && a.providerId === b.providerId && (a.deviceId ?? null) === (b.deviceId ?? null);
 }
 
-/** Device IDs in a picker are relative to the computer hosting the task. */
 export function normalizePluginEngineDeviceId(
   deviceId?: string | null,
   hostDeviceId?: string | null,
@@ -61,7 +60,6 @@ export function normalizePluginEngineDeviceId(
   return target === host ? null : target;
 }
 
-/** Finds the catalog entry for a label without changing strict picker equality. */
 export function findPluginEngineForDisplay(
   engines: readonly PluginEngineChoice[] | undefined,
   selection: { providerId: string; deviceId?: string | null },
@@ -93,10 +91,6 @@ export interface PluginEngineModelRow {
   defaultEffort?: PluginEngineEffort;
 }
 
-/**
- * Keep unavailable local engines visible with their recovery hint. Suspended and hidden engines,
- * and unavailable remote engines, only remain in the main list when already selected.
- */
 export function visiblePluginEngineChoices<T extends PluginEngineChoice>(
   engines: readonly T[],
   active?: { providerId: string; deviceId?: string | null } | null,

@@ -93,8 +93,6 @@ it('requires approval of each newly understood cross-device header action on an 
   ]));
 });
 
-// Unit: an ordinary update must confirm inheritance, but the existing verified
-// server-default exemption must still install it without any new approval path.
 it('keeps existing install policies when Node environment inheritance is enabled', async () => {
   const node = { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio' as const };
   const previous = installed({ ...manifest(['api.weather.test']), node });

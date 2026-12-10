@@ -63,7 +63,6 @@ export async function completeDiscussionPost(key: string, clearDraft: () => Prom
 export async function sendDiscussionPost(
   key: string, clientId: string, post: (onNotSent: () => void) => Promise<void>,
 ): Promise<{ kind: 'accepted' } | { kind: 'not-sent'; error: unknown } | { kind: 'unknown' }> {
-  // A crash or a lost reply leaves enough information to reconcile by the original ID.
   await writeReceipt(key, { clientId, status: 'pending' });
   let notSent = false;
   try {

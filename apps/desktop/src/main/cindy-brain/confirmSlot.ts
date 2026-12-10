@@ -106,7 +106,6 @@ export class GhostConfirmSlot {
       );
     }
 
-    // 骚扰钳制:限速按尝试记账(spam 顺延窗口),再看全局在场标记。
     const now = this.deps.now?.() ?? Date.now();
     const last = this.lastAttemptAt.get(ghostId);
     this.lastAttemptAt.set(ghostId, now);

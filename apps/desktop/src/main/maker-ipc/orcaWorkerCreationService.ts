@@ -1184,14 +1184,11 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       if (requestedTransport === 'psb') {
         psbGroupHostId = requestedHost;
       } else if (requestedHost?.startsWith(PSB_WORKSPACE_HOST_PREFIX) || requestedHost?.startsWith(PSB_PROJECT_HOST_PREFIX)) {
-        // Model routing needs the PSB transport filter even before a session ID exists.
         psbGroupHostId = PSB_REMOTE_HOST_PREFIX;
       } else if (requestedTransport !== 'mcpr' && (classifyRemoteSessionTransport(leadHost) === 'psb' || leadHost?.startsWith(PSB_PROJECT_HOST_PREFIX))) {
         psbGroupHostId = leadHost;
       }
     }
-    // PSB target resolution allocates a session for the selected engine. The
-    // other transports still resolve their canonical host before group routing.
     const remoteTarget = !psbGroupHostId && workingParams.executionDeviceId === undefined
       && (workingParams.remoteHostId !== undefined || lead.remoteHostId)
       ? await resolveTarget(workingParams.agent ?? 'codex')

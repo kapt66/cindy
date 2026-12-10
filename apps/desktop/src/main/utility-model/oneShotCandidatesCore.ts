@@ -90,7 +90,6 @@ export interface AuxiliaryToolRoute extends UtilityTextDispatchRoute {
 }
 
 type DirectUtilityOptions = UtilityTextRequestOptions & {
-  /** A prepared route is scoped to this callback; credentials must not escape it. */
   executeToolLoop?: (route: AuxiliaryToolRoute) => Promise<'completed' | 'unsupported' | 'failed'>;
 };
 
@@ -1071,8 +1070,6 @@ async function prepareToolTarget(provider: Provider, route: UtilityTextDispatchR
     return { api: 'openai-responses', baseUrl: routing.upstream, endpoint: joinProxyPath(routing.upstream, '/responses'),
       wireModel: wireModel.replace(/^xai\//u, ''), credential: credential.value, credentialCurrent: credential.current };
   }
-  // The built-in Claude subscription belongs to its CLI. A configured Claude
-  // OAuth connection uses the same guarded generic OAuth reader as other direct routes.
   if (!usesDirectTextRoute(provider)) return null;
   const raw = provider.routing[route.agentKind];
   if (!raw || (raw.authStrategy !== 'api-key-header' && raw.authStrategy !== 'oauth-token' && raw.authStrategy !== 'none')) return null;
@@ -1143,8 +1140,8 @@ async function requestToolProvider(route: UtilityTextDispatchRoute, providerId: 
   let status: number | undefined;
   try {
     const beforeDispatch = async () => {
-      if (!current() || !(await options.beforeDispatch?.(route)) || !(await target.credentialCurrent()) ||
-          !(await options.beforeDispatch?.(route)) || !current()) throw new DOMException('Auxiliary route changed', 'AbortError');
+      if (!current() || (options.beforeDispatch && !(await options.beforeDispatch(route))) || !(await target.credentialCurrent()) ||
+          (options.beforeDispatch && !(await options.beforeDispatch(route))) || !current()) throw new DOMException('Auxiliary route changed', 'AbortError');
     };
     await beforeDispatch();
     const outcome = await options.executeToolLoop!({ ...route, catalogModel: picked.entry, api: target.api,
@@ -1153,7 +1150,7 @@ async function requestToolProvider(route: UtilityTextDispatchRoute, providerId: 
       async recordUsage(tokens) {
         const context = usageContext.getStore();
         if (!context) return;
-        try { await context.record(tokens, { ...context.route, providerId: route.providerId, model, transport: target.api }); }
+        try { await context.record?.(tokens, { ...context.route, providerId: route.providerId, model, transport: target.api }); }
         catch { log.warn('auxiliary usage observer failed'); }
       },
     });
@@ -1167,11 +1164,6 @@ async function requestToolProvider(route: UtilityTextDispatchRoute, providerId: 
   }] };
 }
 
-/**
- * Explicit task provider path. A selected custom provider is a single route,
- * not another entry in the XD fallback pool: a failed request must not leak
- * the prompt to a different gateway or credential.
- */
 async function requestExplicitProviderText(
   prompt: string,
   opts: UtilityTextRequestOptions & { providerId: string },
@@ -1250,8 +1242,6 @@ async function requestExplicitProviderText(
     };
   }
 
-  // 自定义供应商目录钉同样钳制到模型声明的输出上限(与 builtin 分支同口径,
-  // 见 requestBuiltinProviderText 开头)。Codex 2026-08-06。
   const routeSnapshot = providerRouteSnapshot(provider, agentKind, selectedRouting, catalogModel);
   const routeStillCurrent = (): boolean => {
     if (isProviderRouteMutationInProgress(provider.id)) return false;
@@ -2466,7 +2456,6 @@ function chatCompletionEmptyFingerprint(parsed: unknown): Record<string, unknown
   };
 }
 
-/** Direct request for a user provider runtime selected by the schedule. */
 type CustomProviderTextInput = {
   providerId: string;
   agentKind: AgentKind;
@@ -2495,7 +2484,6 @@ type CustomProviderTextInput = {
 
 function directProviderTarget(input: Pick<CustomProviderTextInput,
   'agentKind' | 'baseUrl' | 'requestPath' | 'wireProtocol' | 'headers' | 'credential' | 'authStrategy' | 'model' | 'catalogModel'>) {
-  // A token can select an account tier only for an official Copilot inference root.
   const copilot = input.authStrategy === 'oauth-token'
     && !input.requestPath
     && /^https:\/\/api\.(?:(?:individual|business|enterprise)\.)?githubcopilot\.com(?:\/v1)?\/?$/i.test(input.baseUrl);

@@ -1,31 +1,3 @@
-/**
- * chatHistorySearch.ts —— 跨 session 聊天记录混合检索引擎(FTS5 + 向量 RRF 融合)。
- *
- * 给 cindy_helper 的 search_chat_history MCP 工具用(经 mcp-providers.ts 注入)。
- * 工具层只做 schema 校验 + payload 整形, 真正的检索逻辑在这里, 因为它要同时碰
- * SQLite(messages_fts / 向量表 / 上下文窗口)和 EmbeddingService(query embedding),
- * 这两者只在 desktop main 进程存在。
- *
- * 两路召回 + 融合:
- *   1. FTS arm —— messages_fts(0017 迁移, 全量历史、无 cutoff; 0066 起仅索引
- *      user / assistant / ask_user / plan_review 四类 role, tool_result 等
- *      工具输出不进索引——与 UI 会话搜索、语义嵌入的白名单对齐)。把自然语言
- *      query 拆成 token 做 OR 召回, bm25 排序。永远可用, 是检索地基。
- *   2. vector arm —— chat_messages_vec_v1(0034 迁移, voyage-4/1024d)。增益项:
- *      sqlite-vec 未加载 / 聊天语义索引运行时未启用 / 向量表空 / embedding host
- *      未起 / query 嵌入失败 / KNN 失败 —— 任一条件命中即**静默跳过**(记 skipReason,
- *      绝不冒泡), 整体退化为纯 FTS。这是产品硬约束: 没开 embedding 也要能搜。
- *   3. RRF 融合 —— Reciprocal Rank Fusion, 无需归一化两路异构分数, 鲁棒。
- *
- * 每条命中带同 session 内前后 ±contextRadius 条邻居(含命中本身), 给出连贯对话片段。
- *
- * 复用:
- *   - 向量 join SQL 形态参照 scripts/dev-embed-search.mjs(已验证): vec rowid ⇄
- *     embedding_jobs.rowid ⇄ messages.id。query 嵌入用 EmbeddingService.embedSync。
- *   - 模型/表/维度常量来自 embedders/chat-history-embedder.ts(写入侧单一事实源)。
- *   - 上下文窗口 / content 解析复用 mapper.ts 的 messageToCamel(走 drizzle 驼峰行)。
- */
-
 import { and, inArray, sql } from 'drizzle-orm';
 
 import type {

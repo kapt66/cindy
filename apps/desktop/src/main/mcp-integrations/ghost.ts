@@ -2948,9 +2948,6 @@ function getCindyGhostsMcpDeps(
           ...(settingsCall?.timeoutMs !== undefined ? { timeoutMs: settingsCall.timeoutMs } : {}),
           onProgress: pageCall?.onProgress,
         }));
-        // Meka：Unity Editor 启动是 Host 自有的恢复动作（meka-unity 特例）。
-        // 插件对每个依赖 Editor 的 action 都返回结构化哨兵（不只 open）：Cindy 弹
-        // 通用确认框，用户允许后打开请求的项目，再重试原调用一次。
         if (
           !result.ok &&
           ghostId === 'meka-unity' &&

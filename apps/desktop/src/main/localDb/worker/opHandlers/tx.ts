@@ -2894,7 +2894,6 @@ function sessionTreeRehydrate(
       ORDER BY created_at ASC, id ASC`,
   );
   const hideVisible = db.prepare(
-    // Tree navigation clears the session watermark. Preserve visible discussion and keep pre-clear rows hidden.
     "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND rewind_at IS NULL AND (role <> 'human_chat' OR created_at <= (SELECT cleared_at FROM sessions WHERE id = messages.session_id))",
   );
   const upsert = db.prepare(

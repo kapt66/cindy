@@ -1022,7 +1022,6 @@ export interface GhostManifest {
   pick?: true;
   workspace?: true;
   mekaP4?: true;
-  /** @deprecated Retirement detection only. No runtime capability is granted. */
   iosSimulator?: true;
   reveal?: true;
   liveScreen?: true;
@@ -1109,7 +1108,6 @@ export interface InstalledGhost {
   approvedControlPoints?: GhostControlPointId[];
   approvedAutoTools?: string[];
   approvedSessionHeaderActions?: string[];
-  /** Independent Host consent for read-only project task observation. */
   observeCapabilityApproved?: true;
   companionsCapabilityApproved?: true;
   approvedCindyModelActions?: GhostCindyModelsAction[];
@@ -1743,7 +1741,6 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
       detailKey: 'mekaP4Detail',
     });
   }
-  // live-screen:手机经远程桌面查看并操作插件提供的设备画面。需要 node 才生效。
   if (manifest.liveScreen === true && manifest.node) {
     items.push({
       key: 'live-screen',
@@ -2155,8 +2152,6 @@ export function diffInstalledGhostPermissionItems(
       agent: installed.checksCapabilityApproved === true ? installed.manifest.agent
         : installed.manifest.agent ? { ...installed.manifest.agent, checks: undefined, checkSources: undefined } : undefined,
     };
-    // Host declarations belong to the installed version, even when the legacy
-    // page grant is absent and its UI resources are omitted from that baseline.
     const approvedHeaderKeys = new Set(declaredSessionHeaderActions(installed.manifest)
       .filter(item => installed.approvedSessionHeaderActions?.includes(item.stamp)).map(item => item.key));
     const previousItems = [...ghostHostUiPermissionItems(installed.manifest)
@@ -6778,12 +6773,7 @@ export interface GhostAppContextResult {
     region: GhostAppRegion;
     locale: ReturnType<typeof ghostAppContextLocale>;
     uiLocale?: SupportedLocale;
-    /** Effective PSB origin selected by the desktop host. */
     readonly psbBaseUrl?: string;
-    /**
-     * 当前登录用户（只读展示信息）；未登录时省略。
-     * 插件用它填提交信息的「提交人」，不是凭证，也不含 token / 账号 id。
-     */
     user?: GhostAppContextUser;
     organization?: GhostAppContextOrganization;
   };

@@ -85,7 +85,7 @@ async function readInviteEvents(body: ReadableStream<Uint8Array>, signal: AbortS
           if (event === 'invite.created' || event === 'invite.updated') onChange();
           if (event === 'session.access_changed' || event === 'session.members_changed') {
             let payload: unknown;
-            try { payload = JSON.parse(data); } catch { /* Skip a malformed event. */ }
+            try { payload = JSON.parse(data); } catch { }
             const parsed = sessionEvent.safeParse(payload);
             if (parsed.success) onSessionUpdated({ ...parsed.data,
               reason: event === 'session.access_changed' ? 'access_changed' : 'members_changed' });
@@ -109,7 +109,6 @@ async function readInviteEvents(body: ReadableStream<Uint8Array>, signal: AbortS
   }
 }
 
-/** Create once for the owner/organization that opened the UI; retire this object on scope change. */
 export function createMekaPsbCollabClient(deps: MekaPsbModelAccessDeps, expectedScope?: string) {
   const initial = readMekaPsbModelScope(deps);
   if (!('key' in initial) || (expectedScope !== undefined && initial.key !== expectedScope)) throw new Error('PSB_SCOPE_CHANGED');
@@ -168,7 +167,6 @@ export function createMekaPsbCollabClient(deps: MekaPsbModelAccessDeps, expected
     const url = new URL(path, origin);
     if (url.origin !== origin || !url.pathname.startsWith('/api/')) throw new Error('PSB_INVALID_PATH');
     const token = await readToken(signal, cancel);
-    // Keep the shared bearer transport's redirect, cookie, cache and abort policy for JSON writes too.
     const send: typeof fetch = (resource, init) => {
       check(signal, cancel);
       if (!body) return deps.fetch(resource, { ...init, method });
@@ -247,7 +245,6 @@ export function createMekaPsbCollabClient(deps: MekaPsbModelAccessDeps, expected
       const path = '/api/collab/sessions/' + segment(sessionId) + '/invites';
       const payload = { userIds: ids, sharedTaskId, sharedTaskInvitations };
       const data = await request(path, z.array(invite), 'POST', { ...payload, ...hints }, undefined, !!Object.keys(hints).length).catch(error => {
-        // The older PSB route reports the strict schema error before invitation admission.
         if (error !== unsupportedMetadata) throw error;
         return request(path, z.array(invite), 'POST', payload);
       });
@@ -331,7 +328,6 @@ export function createMekaPsbCollabClient(deps: MekaPsbModelAccessDeps, expected
 
 export type MekaPsbCollabClient = ReturnType<typeof createMekaPsbCollabClient>;
 
-/** A single owner binding owns the stream, reconciliation and event refreshes. */
 export function createCollabInviteSync(client: Pick<MekaPsbCollabClient, 'isCurrent' | 'listPendingInvites' | 'streamInviteChanges'>,
   onPending: (invites: readonly MekaCollabInvite[]) => void,
   onSessionUpdated?: (event: MekaCollabSessionUpdatedEvent) => void): () => void {
@@ -373,7 +369,7 @@ export function createCollabInviteSync(client: Pick<MekaPsbCollabClient, 'isCurr
       if (!active()) return;
       const signature = JSON.stringify(invites);
       if (signature !== previous) { onPending(invites); previous = signature; }
-    } catch { /* The next event or reconciliation retries. */ }
+    } catch { }
     finally {
       reading = false;
       if (refreshAgain) {
@@ -397,7 +393,6 @@ export function createCollabInviteSync(client: Pick<MekaPsbCollabClient, 'isCurr
     try {
       const result = await client.streamInviteChanges(abort.signal, () => {
         connectedAt = Date.now();
-        // Reconcile invitations arriving between the snapshot and stream admission.
         debounceRefresh();
       }, debounceRefresh, event => { if (active()) onSessionUpdated?.(event); });
       if (!active()) return;
@@ -406,7 +401,7 @@ export function createCollabInviteSync(client: Pick<MekaPsbCollabClient, 'isCurr
         scheduleReconcile();
         return;
       }
-    } catch { /* Transient disconnects use bounded backoff below. */ }
+    } catch { }
     if (!active()) return;
     if (connectedAt !== undefined && Date.now() - connectedAt >= 30_000) backoffMs = 1_000;
     const delay = Math.min(60_000, backoffMs * (0.75 + Math.random() * 0.5));

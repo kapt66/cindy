@@ -97,8 +97,6 @@ it('hides retired Meka submit cards from remote reads, child catalogs, and actio
   expect(dispatch).not.toHaveBeenCalled();
 });
 
-// Unit: the same card viewed by old and new phones must expose exactly one usable
-// entry. Host version alone cannot establish the viewing phone's navigation support.
 it('negotiates native task navigation per reader and retains the fallback action for old phones', async () => {
   const html = '<button data-ghost-action="open" data-ghost-session-link="cindy://session/target">Open task</button>';
   let permitted = true;

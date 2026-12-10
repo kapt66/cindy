@@ -198,7 +198,6 @@ export function CloudImSettings({
     isImDefaultBuiltinAgentKind(display.agentKind)
       ? { agentKind: display.agentKind, route: display.agents[display.agentKind] }
       : null;
-  // The cloud settings protocol can display an automatic ACP route but writes only built-in routes.
   const shownPluginRoute = !active?.modelId && !value?.modelGroup ? automaticPluginRoute : undefined;
   const shownPluginEngine = shownPluginRoute
     ? pickerPluginEngines.findEngine(shownPluginRoute.providerId, shownPluginRoute.agentDeviceId)

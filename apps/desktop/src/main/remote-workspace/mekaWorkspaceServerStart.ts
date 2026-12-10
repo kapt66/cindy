@@ -81,7 +81,6 @@ export function createMekaWorkspaceServerStart<Owner>(deps: MekaWorkspaceServerS
     mcprId: string | undefined, recording: boolean,
   ) {
     const targets = mcprId === undefined ? [['psb-session', request.sessionId], ['psb-workspace', workspaceId]] : [['mcpr-instance', mcprId]];
-    // Cross-backend guards share workspace identity, or project identity if either side lacks a workspace.
     const backend = recording ? (mcprId === undefined ? 'psb' : 'mcpr') : (mcprId === undefined ? 'mcpr' : 'psb');
     targets.push([`${backend}-cross-session`, request.sessionId]);
     if (workspaceId !== undefined) targets.push([`${backend}-cross-workspace`, workspaceId]);
@@ -169,12 +168,9 @@ export function createMekaWorkspaceServerStart<Owner>(deps: MekaWorkspaceServerS
     attempt = findAttempt(scope, request, target.workspaceId, undefined, true);
     if (attempt) return { kind: 'observed', view: await observe(attempt, request, target, current) } as const;
     const state = result.kind === 'ready' ? result.status : null;
-    // An ambiguous 403/404 is top-level unsupported. Only a successful,
-    // authorized status response may approve use of the backup backend.
     if (state && !state.supported && state.state === 'unsupported') return { kind: 'fallback', target } as const;
     attempt = findAttempt(scope, request, target.workspaceId);
     if (attempt) return { kind: 'observed', view: await observe(attempt, request, target, current) } as const;
-    // Even an already settled write can make the earlier status sample stale.
     if (hasNewerWrite(revision, scope, request, target.workspaceId)) return { kind: 'blocked' } as const;
     const status: Status = !state?.supported ? 'unavailable'
       : state.state === 'not-configured' ? 'ready'
@@ -198,7 +194,6 @@ export function createMekaWorkspaceServerStart<Owner>(deps: MekaWorkspaceServerS
       if (result.kind !== 'accepted') return current() ? { status: 'unconfirmed', instanceId } : unavailable;
       attempt.operationId = result.operationId;
     } catch {
-      // The transport may have lost the response after the server accepted it.
       return current() ? { status: 'unconfirmed', instanceId } : unavailable;
     } finally {
       attempt.dispatching = false;

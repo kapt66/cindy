@@ -37,7 +37,6 @@ export interface MekaPsbCollabIpcPorts extends MekaPsbModelAccessDeps {
   resolveLocalSessionInfo(localSessionId: string, assertCurrent: () => void): Promise<LocalSessionInfo>;
   findLocalSessionIds?(psbSessionId: string, assertCurrent: () => void): Promise<readonly string[]>;
   syncLocalAccessMode(sessionId: string, mode: CollabAccessMode, assertCurrent: () => void): Promise<void>;
-  /** Read the discussion state from the session's execution host. */
   readDiscussionState(sessionId: string, assertCurrent: () => void): Promise<{ mode: 'agent' | 'group'; executorRoleName: string }>;
 }
 
@@ -136,7 +135,6 @@ export function registerMekaPsbCollabIpc(ports: MekaPsbCollabIpcPorts): () => vo
         return await write();
       } catch (error) {
         if (!isLocalNative || !isUninitialized(error)) throw error;
-        // Legacy 404s may also identify an unknown invitee. Check the session in that case.
         if (error instanceof MekaPsbCollabError && error.code === 'PSB_COLLAB_NOT_FOUND') {
           const existing = await client.getSessionCollab(psbSessionId).catch(readError => {
             if (isUninitialized(readError)) return null;
@@ -179,7 +177,6 @@ export function registerMekaPsbCollabIpc(ports: MekaPsbCollabIpcPorts): () => vo
     const next = bind(key);
     const { dataOwnerId, ownerGeneration } = scope.auth;
     binding = next;
-    // Enrich within the reconciled read so a late directory lookup cannot publish an earlier inbox snapshot.
     let presented: MekaCollabIpcInvite[] = [];
     next.stop = createCollabInviteSync({
       isCurrent: () => !disposed && binding === next && next.client.isCurrent(),
@@ -222,7 +219,7 @@ export function registerMekaPsbCollabIpc(ports: MekaPsbCollabIpcPorts): () => vo
           assertCurrent();
           publishSession(next, { ...update, sessionId: localId });
         }));
-      }).catch(() => { /* Reconciliation reads refresh the local mirror. */ });
+      }).catch(() => { });
     });
   }
 
@@ -409,7 +406,6 @@ export function registerMekaPsbCollabIpc(ports: MekaPsbCollabIpcPorts): () => vo
     const linkMatches = linkEnabled &&
       (state.linkVersion == null || state.linkVersion === cachedLink?.linkVersion) &&
       (state.linkUpdatedAt == null || state.linkUpdatedAt === cachedLink?.linkUpdatedAt);
-    // A slow read cannot evict a link cached by a write during that read.
     if (!linkMatches && cachedLink === linkBeforeRead) {
       scope.links.delete(psbId);
     }

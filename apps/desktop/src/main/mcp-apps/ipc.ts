@@ -268,8 +268,6 @@ export function registerMcpAppsIpc(
     authorize: (sessionId, current) => readReview(sessionId, current, 'shared-guest'),
     audit: (message, fields) => reviewLog.info(message, fields),
   });
-  // Answer-component plugin calls. Phones and other computers reach the task's computer
-  // through device-link with the same checks; shared-task viewers cannot call.
   ipcMain.removeHandler(answerCalls.channel);
   ipcMain.handle(answerCalls.channel, async (event, sessionId: unknown, raw: unknown) => {
     const remote = getDeviceLinkInvokeContext();
@@ -305,7 +303,6 @@ export function registerMcpAppsIpc(
           isCurrent: () => !!owner && owner === currentOwner() && canUseSharedTaskMekaReview(shared, sessionId),
         }, review);
       }
-      // Older clients use this probe to decide whether to display the retired form.
       if (shared && readSharedTaskMekaReviewRequest(raw)?.action === 'availability') return { available: false };
       if (!remote && raw && typeof raw === 'object' && 'op' in raw && raw.op === 'plugin-action-cancel') {
         const requestId = 'requestId' in raw && raw.requestId;

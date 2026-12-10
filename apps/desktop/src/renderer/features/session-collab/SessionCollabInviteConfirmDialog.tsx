@@ -31,7 +31,6 @@ export function SessionCollabInviteConfirmDialog({ invite, onRespond, onResolved
     onOpenChange={open => { if (!open && !action.locked.current) respond('decline'); }} />;
 }
 
-/** Mount once in the account-scoped main window; multiple sessions may invite at once. */
 export function SessionCollabInviteInbox({ subscribe, onRespond }: {
   subscribe(receive: (invite: SessionCollabInvite) => void): () => void;
   onRespond: RespondToInvite;

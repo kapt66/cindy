@@ -176,11 +176,6 @@ export function GhostCardPreview({ callId, ghostId, html, sessionId, onEscape, s
     allowExternalLinks={externalLinks} />;
 }
 
-/**
- * 单块意识画布(母卡与衍生卡共用):沙箱 iframe + 点击桥(lightbox /
- * card-action / data-ghost-prompt 输入面板)+ 权威量高与写回。自带一层
- * 非裁切 relative 容器承载输入面板(画布壳 overflow-hidden 会裁面板)。
- */
 function GhostCardCanvas({
   callId,
   html,
@@ -571,10 +566,6 @@ function GhostCardCanvas({
   const attachClickBridge = useCallback(() => {
     const doc = iframeRef.current?.contentDocument;
     if (!doc?.documentElement || !doc.body) return;
-    if (mekaSubmitReceipt) {
-      measureHeight();
-      return;
-    }
     alignFrameWithGate(doc);
     if (iframeRef.current) {
       const liveTargets = Array.from(doc.querySelectorAll<HTMLElement>('[data-ghost-live]'));
@@ -663,7 +654,6 @@ function GhostCardCanvas({
       el.dataset.xdtActionBridged = '1';
       el.addEventListener('click', (e) => {
         e.stopPropagation();
-        // 已锁(点过、等新卡)则忽略连点。
         if (el.getAttribute('aria-disabled') === 'true' || (el as HTMLButtonElement).disabled) return;
         if (allowExternalLinksRef.current && ghostCardSessionLinkId(el.dataset.ghostSessionLink ?? '')) return;
         const activeCallId = callIdRef.current;
@@ -964,7 +954,6 @@ function GhostCardCanvas({
           srcDoc={initialDocumentRef.current}
           onLoad={() => {
             syncCardDocument(true);
-            // Keyboard events in the sandbox document do not bubble to the popover.
             const doc = iframeRef.current?.contentDocument;
             if (onEscapeRef.current && doc?.documentElement && doc.documentElement.dataset.xdtEscapeBridged !== '1') {
               doc.documentElement.dataset.xdtEscapeBridged = '1';

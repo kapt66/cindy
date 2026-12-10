@@ -539,7 +539,6 @@ export interface GhostManifest {
   pick?: true;
   workspace?: true;
   mekaP4?: true;
-  /** @deprecated Retirement detection only. No runtime capability is granted. */
   iosSimulator?: true;
   liveScreen?: true;
   manual?: GhostManualNeeds;

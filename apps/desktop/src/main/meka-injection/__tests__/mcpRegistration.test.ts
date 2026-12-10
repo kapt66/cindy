@@ -34,24 +34,7 @@ import { registerMekaCapabilities } from '../mekaMcpRegistration.js';
 import { renderMekaPromptSegments } from '../mekaApplyPlan.js';
 import { createMekaPromptSegment, MEKA_PROMPT_SEGMENT_ORDER } from '../mekaInjectionTypes.js';
 
-/**
- * 形态 B（进程级 Meka 能力注册）的契约测试。
- *
- * 钉住四件事：
- * 1. 三个 agent 的 provider 数组均在原有 provider 之后追加 Router 和设计；
- * 2. pi 的数组与它们拿到的是**同一批 provider 实例**（矩阵 `runtimeMcp: true` 的可执行
- *    形式）；inline Meka provider 同样扇出到 pi 数组 ——
- *    「矩阵说拿到」必须真的落到数组上，否则就是又一次静默缺失；
- * 3. pi 的 provider 是否**真的到达 harness**：矩阵/数组只是第一步，进程级 bridge 的
- *    工厂阶段必须收下这些 provider（由 `mcp-integrations/__tests__/meka-runtime-mcp.test.ts`
- *    的 pi bridge 用例做真 HTTP 往返验证）；
- * 4. 漏传或声明不覆盖全量 AgentKind 都直接抛（漏传不再是静默缺失）。
- *
- * 名字对照：角色配置里的 provider id 是 `mcp-router` / `meka-design`，落成 provider
- * 对象后 `name` 是 `mcp_router` / `meka_design`（见 meka-runtime-mcp.ts）。
- */
 const MEKA_PROVIDER_NAMES = ['mcp_router', 'meka_design'] as const;
-/** 三个 agent 的核心 provider，Meka provider 追加在它们之后。 */
 const BASE_PROVIDER_NAMES = ['lizi', 'orca-worker-bridge', 'cindy-make'] as const;
 const ALL_AGENT_KINDS = ['claude-code', 'codex', 'pi'] as const;
 

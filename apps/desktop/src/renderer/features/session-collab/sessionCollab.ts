@@ -56,7 +56,6 @@ export interface SessionCollabClient {
   removeCollaborator(sessionId: string, personId: string): Promise<void>;
   setMode(sessionId: string, mode: SessionCollabState['mode']): Promise<SessionCollabState>;
 }
-/** Supplied by the account-scoped shell adapter for PSB and the discussion IPC. */
 export const SessionCollabClientContext = createContext<SessionCollabClient | null>(null);
 
 export type SessionCollabErrorCode = 'unauthorized' | 'forbidden' | 'not_found' | 'unavailable';
@@ -71,7 +70,6 @@ function readCollabErrorCode(error: unknown): SessionCollabErrorCode {
   }
 }
 
-/** Popovers and dialogs mount per session and read authoritative state on each open. */
 export function useCollabRead<T>(load: () => Promise<T>) {
   const [value, setValue] = useState<T>();
   const [errorCode, setErrorCode] = useState<SessionCollabErrorCode>();

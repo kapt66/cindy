@@ -349,10 +349,9 @@ it.each([
 });
 
 function acceptedInviteNavigation() {
-  // Run the layout callback with its IPC and routing ports, without mounting the workspace shell.
   const layout = readFileSync(new FileURL('../../../components/layout/MainLayout.tsx', import.meta.url), 'utf8');
   const callbackStart = layout.indexOf('  const openAcceptedCollab =');
-  const callbackEnd = layout.indexOf('  // 礼品卡链接', callbackStart);
+  const callbackEnd = layout.indexOf('  const canRedeemGiftCardRef =', callbackStart);
   const callback = transpileModule(`${layout.slice(callbackStart, callbackEnd)}\nopenAcceptedCollab;`, {
     compilerOptions: { target: ScriptTarget.ES2022 },
   }).outputText;

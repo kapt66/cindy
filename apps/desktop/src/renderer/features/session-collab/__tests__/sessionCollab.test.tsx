@@ -331,7 +331,6 @@ it('registers only the focused split pane and updates the target when focus swit
   expect(register.mock.calls).toEqual([[left], [null], [nextRight]]);
 });
 
-// Exercise the actual titlebar actions and portalled forms, replacing only the PSB adapter.
 it('keeps a multiselection across name, email and discipline searches and retries a failed invitation', async () => {
   const client = clientFixture();
   client.invite.mockRejectedValueOnce(new Error());

@@ -39,23 +39,18 @@ export interface ScannedP4File extends GuardFile {
 export interface P4Context { isCurrent?: () => boolean; signal?: AbortSignal; authorizedRoot?: string }
 export interface P4CliProfile {
   executable: string; sha256: string;
-  /** Host connection settings. Workspace settings are parsed through the connection allowlist. */
   env: NodeJS.ProcessEnv;
   writableRoots: readonly string[];
   executableExcludedRoots?: readonly string[];
 }
 export interface P4ReviewBinding {
-  /** Host-scoped ID. Allocate a fresh binding and CL for each reviewed snapshot. */
   id: string; journalDirectory: string;
-  /** Only install an adapter which checks ownership, emptiness and the exact server token in one transaction. */
   shelfVersions?: {
     readVersion(input: { receipt: Readonly<ReviewReceipt>; signal: AbortSignal }): Promise<string>;
     disposeAtomically(input: { receipt: Readonly<ReviewReceipt>; expectedServerVersion: string; signal: AbortSignal }): Promise<void>;
   };
-  /** Verified PSB receipt, attached by the host. */
   submitted?: { changelist: number; shelfRevision: string };
   runRevision?: number;
-  /** Only the host can carry the verified prior generation into a new review CL. */
   previousBaseline?: NonNullable<ReviewReceipt['baseline']> & { changelist: number };
 }
 export interface P4RunnerOptions extends P4Context {
@@ -67,7 +62,6 @@ export type P4Record = Record<string, string>;
 export type ExecP4 = (args: string[], options: P4Context & { directory: string; stdin?: string }) => Promise<P4Record[]>;
 export type Run = (args: string[], stdin?: string) => Promise<P4Record[]>;
 type CheckedRun = (args: string[], stdin?: string, beginWrite?: () => Promise<void>, scanIgnoreFile?: string) => Promise<P4Record[]>;
-/** An injected transport may use this only when it has proof no part of the command took effect. */
 export class P4WriteRejected extends Error {}
 
 export function p4ScanDiagnostic(error: unknown) {
@@ -685,7 +679,6 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
     captureReviewChanges(input: WorkspaceRequest, baseline: NonNullable<ReviewReceipt['baseline']>, changelists: number[] = []) {
       return operation(input, async (workspace, run) => {
         const inventory = await reviewInventory(workspace, run, baseline.files);
-        // Keep hashes for the whole inventory. Persist text only for explicitly selected files.
         const changed = inventory.files.filter(file =>
           inventory.fileDigests[file.path] !== baseline.fileDigests[file.path] &&
           (Object.hasOwn(baseline.text, file.path) || !Object.hasOwn(baseline.fileDigests, file.path)));
@@ -836,7 +829,6 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             if ((await run(['fstat', '-Rs', '-e', String(changelist), '//...'])).some(r => r.depotFile)) throw new Error('Changelist already has a shelf');
             const version = createHash('sha256').update(JSON.stringify([receipt.id, receipt.identity, changelist, files, digests])).digest('hex');
             receipt.shelf = { version, files, digests, runRevision: binding.runRevision };
-            // Normal shelve creation refuses to replace existing shelf files. Never use -f or -r.
             await write('create review shelf', ['shelve', '-c', String(changelist), '-Af', ...files.map(f => f.depotFile)], {
               onRejected: () => { delete receipt.shelf; },
             });

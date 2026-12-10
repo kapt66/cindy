@@ -477,8 +477,6 @@ it('omits unselected suspended local engines from the list, rail, and hidden fol
   expectSuspendedAbsent();
 });
 
-// #12816, unit: an empty snapshot followed by 80 models in the same opening
-// must leave a frame for the search box before mounting the incoming rows.
 it('defers a large catalog arriving before the open picker has painted', async () => {
   const provider = providersRef.providers[0] as ProviderView;
   const model = provider.models['claude-code']![0]!;

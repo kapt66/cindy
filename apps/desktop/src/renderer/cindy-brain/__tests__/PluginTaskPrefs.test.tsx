@@ -124,8 +124,6 @@ afterEach(() => {
   cleanup();
   setCurrentAuthDeviceId(null);
 });
-// unit: the shared picker must expose and persist the ordinary three modes,
-// without silently changing a retained legacy setting just by opening the page.
 it('offers full access and saves only after the user changes the legacy choice', async () => {
   state.config = { permissionMode: 'acceptEdits' };
   render(<PluginTaskPrefs ghostId="plugin" />);
@@ -401,8 +399,6 @@ it('offers reselection and reset only after an unreachable saved engine catalogu
   expect(screen.queryByText('orca.createWorker.savedModelUnavailable')).toBeNull();
 });
 
-// 回归依据：PluginTaskPrefs 此前对合并供应商路由走 onAttach，既跳过实时选路又触发二次保存；
-// 改为 onPickMerged 后须 dry-run 解析带 effort/fastMode 上下文并单次落盘，快问快答模式限定本机。tier: unit。
 it('resolves merged provider routes via onPickMerged with context and localOnly when showTaskRows is false', async () => {
   const resolve = vi.fn(async () => ({
     outcome: 'routed',

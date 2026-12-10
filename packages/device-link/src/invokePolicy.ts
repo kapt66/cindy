@@ -183,8 +183,6 @@ export const MOBILE_SCHEDULE_CHANNEL_TIMEOUT_MS = 40_000;
 export const BOT_GROUP_SEND_TIMEOUT_MS = 180_000;
 export const PI_KERNEL_INSTALL_TIMEOUT_MS = 210_000;
 export const MCP_APP_OPEN_TIMEOUT_MS = 120_000;
-// Shared review analysis has a 30s model budget. Scans and submission also
-// wait for workspace discovery and PSB, with time left for the reply to travel.
 const SHARED_MEKA_REVIEW_ANALYZE_TIMEOUT_MS = 95_000;
 const SHARED_MEKA_REVIEW_SCAN_AND_SUBMIT_TIMEOUT_MS = 120_000;
 const SHARED_MEKA_REVIEW_REPO_SCAN_TIMEOUT_MS = 25_000;
@@ -221,8 +219,6 @@ export function resolveRemoteInvokeTimeoutMs(
       return appRequest.input?.mode === 'reconcile' ? SHARED_MEKA_REVIEW_RECONCILE_TIMEOUT_MS : SHARED_MEKA_REVIEW_REPO_SCAN_TIMEOUT_MS;
     }
   }
-  // A file connection's RPC on the invoke channel waits as long as it did on the data channel (up to 1 hour for a
-  // large attachment's finish); the request names its own wait, bounded here.
   const fileRequest = args?.[0] as { action?: unknown; timeoutMs?: unknown } | undefined;
   if (channel === FILE_PEER_CHANNEL && fileRequest?.action === 'stream-rpc' && Number.isSafeInteger(fileRequest.timeoutMs)
     && (fileRequest.timeoutMs as number) > 15_000) return Math.min(fileRequest.timeoutMs as number, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS);

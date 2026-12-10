@@ -61,7 +61,6 @@ function mount(transport: Parameters<typeof useSessionDiscussion>[0]['link'] = l
 }
 
 describe('shared-task permission feedback', () => {
-  // Evaluate the wired prop and delivery callback without mounting the native session shell.
   it.each([
     ['off', false], ['exclusive', false], ['free', true], [undefined, true],
   ] as const)('exposes the mode menu for access %s only when switching is allowed', (accessMode, available) => {
@@ -263,7 +262,6 @@ describe('shared task discussion mode', () => {
       expect(channel).toBe(channels.post);
       expect(args).toEqual(['task', { clientId: 'plain', text: 'team update', expectedMode: 'group' }]);
       opts?.preSend?.();
-      // The transport wrote the request, then the host switched before admission. No push arrived.
       return { kind: 'mode_mismatch', mode: 'agent' } as never;
     });
     invoke.mockResolvedValueOnce(agent);
@@ -314,7 +312,6 @@ describe('shared task discussion mode', () => {
     await act(async () => {});
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(result.current.getRoute()).toBe('blocked');
-    // The host switched before the subscription and did not push to this client.
     rerender({ connectionEpoch: 1, accountGeneration: 1, subscriptionAck: 7 });
     await act(async () => {});
     expect(invoke).toHaveBeenCalledTimes(2);

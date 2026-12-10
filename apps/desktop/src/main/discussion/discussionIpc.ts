@@ -18,11 +18,9 @@ import { buildDiscussionInput, hasDiscussionReply, mentionsDiscussionExecutor, r
 const ipc = SESSION_DISCUSSION_IPC;
 export interface DiscussionSessionPorts {
   db: DbClient;
-  /** Owner-scoped preferences directory, captured together with db. */
   settingsDirectory: string;
   author: HumanChatAuthor;
   assertCurrent(): void;
-  /** Resolve after durable admission. Use this clientId for queue deduplication. */
   enqueue(input: ReturnType<typeof buildDiscussionInput> & { clientId: string }, expectedClearBoundaryMs: number | null): Promise<void>;
   broadcast(channel: 'local-db:messages:changed', payload: { sessionId: string; message: Message }): void;
   broadcast(channel: typeof ipc.modeChanged, payload: { sessionId: string } & SessionDiscussionState): void;
@@ -30,7 +28,6 @@ export interface DiscussionSessionPorts {
 
 export interface SessionDiscussionIpcPorts {
   handle(channel: string, handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<unknown>): void;
-  /** Authenticate the caller and authorize this operation on the session before returning its bound ports. */
   openSession(event: IpcMainInvokeEvent, sessionId: string, operation: 'getMode' | 'setMode' | 'setAccessMode' | 'post'): DiscussionSessionPorts;
   onAccessModeOff?(sessionId: string): void | Promise<void>;
 }
@@ -39,7 +36,6 @@ interface Settings {
   mode: SessionDiscussionMode;
   accessMode?: CollabAccessMode;
   pendingNotice?: string;
-  /** The queue may have accepted a trigger whose durable user row is still waiting for dispatch. */
   lastTrigger?: { clientId: string; throughMessageId?: string; contextRequiresRetryAfterRestart?: true };
   retryContext?: { instance: string; clientId: string; messageIds: string[] };
 }
@@ -108,7 +104,6 @@ export function registerSessionDiscussionIpc(ports: SessionDiscussionIpcPorts): 
       }
       const scope = ports.openSession(event, sessionId, operation);
       const file = discussionSettingsFile(scope.settingsDirectory, sessionId);
-      // Serialize admission, never the execution of an Agent turn. A rejected post cannot block its successor.
       return serializeDiscussionAdmission(file, async () => {
         scope.assertCurrent();
         const sessionRow = await scope.db.queryOne<{ clearedAt: number | null }>(
@@ -135,10 +130,8 @@ export function registerSessionDiscussionIpc(ports: SessionDiscussionIpcPorts): 
     scope.broadcast('local-db:messages:changed', { sessionId, message });
     return message.id;
   }
-  // Retain the stable notice identity until the row and notification are delivered. A later call can finish a partial switch.
   async function finishSwitch(scope: DiscussionSessionPorts, sessionId: string, file: string, settings: Settings, clearedAt: number | null) {
     if (settings.pendingNotice) {
-      // A switch committed before /clear still controls routing. Its cleared notice stays hidden.
       const existing = await scope.db.queryOne<{ createdAt: number }>(
         'SELECT created_at AS createdAt FROM messages WHERE session_id = ? AND client_id = ?', [sessionId, settings.pendingNotice]);
       scope.assertCurrent();
@@ -195,7 +188,6 @@ export function registerSessionDiscussionIpc(ports: SessionDiscussionIpcPorts): 
     if (body.expectedMode !== undefined && !expectedMode) throwIpcError('INVALID_PARAMS', 'Invalid expected discussion mode');
     if (body.channel !== undefined && body.channel !== 'group') throwIpcError('INVALID_PARAMS', 'Invalid discussion channel');
     const groupChannel = body.channel === 'group';
-    // Shared-task v1 accepts the group post shape without expectedMode. Its normal Agent input has a separate IPC.
     const groupOnly = getDeviceLinkInvokeContext()?.sharedTask !== undefined;
     const stored = readSettings(file);
     const ordinary = !forwardId && !mentionsDiscussionExecutor(text);
@@ -221,22 +213,18 @@ export function registerSessionDiscussionIpc(ports: SessionDiscussionIpcPorts): 
     }
     const groupTrigger = groupChannel || current.mode === 'group' || expectedMode === 'group' || groupOnly || forwardId !== undefined;
     const after = stored.lastTrigger?.throughMessageId;
-    // Only IDs survive a restart. Re-read current visibility before using an unfinished window.
     let retryContext = stored.retryContext;
     if (groupTrigger && retryContext) {
-      // A reply from a restored queue item can have run without the in-memory prefix.
       const before = retryContext.instance === instance ? null : startedAt;
       if (await hasDiscussionReply(scope.db, sid, retryContext.clientId, before)) retryContext = undefined;
     }
     const retryIds = retryContext && retryContext.instance !== instance ? retryContext.messageIds : undefined;
     const entries = groupTrigger ? await readDiscussionContext(scope.db, sid, forwardId, after, retryIds) : [];
-    // Forward supplies only the selected quote. Other already-visible discussion precedes this trigger too.
     const tail = forwardId ? await scope.db.queryOne<{ id: string }>(
       "SELECT id FROM messages WHERE session_id = ? AND role = 'human_chat' AND rewind_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1",
       [sid]) : entries.at(-1);
     scope.assertCurrent();
     const input = buildDiscussionInput(text, entries);
-    // Queue snapshots intentionally strip the model-only discussion prefix. Surface that limit to the sender.
     const needsRetry = input[HOST_ONLY_AGENT_PREFIX] !== undefined;
     await scope.enqueue({ clientId, ...input }, clearedAt);
     scope.assertCurrent();

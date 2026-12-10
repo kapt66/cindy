@@ -27,7 +27,6 @@ function readProjectError(value: unknown) {
   const nested = asRecord(record?.error);
   const details = asRecord(nested?.details) ?? asRecord(record?.details);
   const ipc = extractIpcError(value);
-  // Electron may preserve a namespaced code only inside its serialized Error message.
   const serialized = value instanceof Error ? /(?:^|: Error: )\[([A-Z0-9_]+)\]/u.exec(value.message)?.[1] : undefined;
   for (const candidate of [details?.code, nested?.code, record?.code, record?.error, ipc?.code, ipc?.message, serialized]) {
     if (typeof candidate !== 'string') continue;
@@ -109,7 +108,6 @@ function AccountProjectPicker({ open, disabled, selectedId, onSelect, onDeleted,
       const nextTemplates = readRows<PsbRemoteProjectTemplate>(templateResult, 'templates');
       setProjects(readRows<PsbRemoteProject>(projectResult, 'projects'));
       setTemplates(nextTemplates);
-      // Older bridges expose bare arrays and preserve quota on the individual template rows.
       setQuota(readQuota(projectResult) ?? readQuota(templateResult) ?? nextTemplates.map(readQuota).find(Boolean) ?? null);
       if (!projectResult || !templateResult) setError('loadFailed');
       setAvailable(true);
@@ -272,7 +270,6 @@ function AccountProjectPicker({ open, disabled, selectedId, onSelect, onDeleted,
 }
 
 function templateIdentity(template: PsbRemoteProjectTemplate): string {
-  // PSB sends the numeric project id of the template.
   const id = ('projectId' in template ? template.projectId : template.id);
   return /^(?:[1-9][0-9]*)$/u.test(String(id)) && Number.isSafeInteger(Number(id)) ? String(id) : '';
 }

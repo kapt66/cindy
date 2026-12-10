@@ -16,13 +16,11 @@ export async function killProcessTree(child: ChildProcess, atShutdown = false): 
   if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) return;
   if (process.platform === 'win32') {
     if (child.exitCode !== null || child.signalCode !== null) return;
-    // Terminating the parent first detaches its descendants from Windows taskkill's tree lookup.
     const systemRoot = process.env.SystemRoot;
     const taskkill = path.win32.join(systemRoot && path.win32.isAbsolute(systemRoot) ? systemRoot : 'C:\\Windows', 'System32', 'taskkill.exe');
     const args = ['/PID', String(pid), '/T', '/F'];
     const options = { shell: false, windowsHide: true, timeout: taskkillTimeoutMs };
     try {
-      // Let taskkill complete even when Electron is about to exit.
       if (atShutdown) execFileSync(taskkill, args, { ...options, stdio: 'ignore' });
       else await new Promise<void>((resolve, reject) => {
         execFile(taskkill, args, options, error => error ? reject(error) : resolve());
