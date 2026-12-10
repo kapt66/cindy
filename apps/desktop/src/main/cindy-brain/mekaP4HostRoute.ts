@@ -13,6 +13,8 @@ import type { MarketInstallationLookup } from './connectionAudienceResolver.js';
 import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { readPsbSessionProjectId } from '../../shared/psb-remote-project.js';
+import { parsePsbProjectHostId } from '../../shared/remoteProjectBackend.js';
+import { MCPR_REMOTE_HOST_PREFIX, parseMcprRemoteHostId } from '../../shared/meka-router.js';
 import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import { isMekaAssistantSession, type MekaAssistantSessionLike } from '../../shared/mekaAssistantSession.js';
 import { p4ScanDiagnostic, p4ScanDiagnosticCode, P4CliDiagnostic, type P4ScanOptions, type P4ScanResult } from '../meka-p4-host/p4AtomicRunner.js';
@@ -78,7 +80,12 @@ export function isMekaP4ReviewOrigin(session: Session | null): session is Sessio
 
 export function isMekaNativeReviewOrigin<T extends Session>(session: T | null): session is T {
   return session?.status === 'active' && !session.deviceLinkDeviceId && !session.executionDeviceId &&
-    (session.remoteHostId?.startsWith('psb:') === true || isMekaAssistantSession(session));
+    (session.remoteHostId?.startsWith('psb:') === true || Boolean(mcprReviewInstanceId(session.remoteHostId)) || isMekaAssistantSession(session));
+}
+
+function mcprReviewInstanceId(host: string | null | undefined) {
+  const id = parseMcprRemoteHostId(host);
+  return id && /^[A-Za-z0-9._-]{1,128}$/u.test(id) ? id : null;
 }
 
 type ReadPsbSessionStatus = (psbSessionId: string) => Promise<{
@@ -88,6 +95,11 @@ type ReadPsbSessionStatus = (psbSessionId: string) => Promise<{
 
 export async function resolveMekaReviewOriginScope(remoteHostId: string | null | undefined,
   sessionStatus?: ReadPsbSessionStatus): Promise<MekaReviewOriginScope> {
+  if (remoteHostId?.startsWith(MCPR_REMOTE_HOST_PREFIX)) {
+    const remoteProjectId = mcprReviewInstanceId(remoteHostId);
+    if (!remoteProjectId) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '当前任务的远程项目绑定不可用。');
+    return { kind: 'remote_mcpr_project', remoteProjectId };
+  }
   if (!remoteHostId?.startsWith('psb:')) return { kind: 'local_session' };
   const psbSessionId = parsePsbRemoteHostId(remoteHostId);
   if (psbSessionId && /^[^\s\p{Cc}]+$/u.test(psbSessionId) && sessionStatus) {
@@ -245,7 +257,8 @@ function mergeCandidate<T extends { sessionId: string; sourceSessionIds: string[
 type CandidateDeps = Pick<MekaP4HostRouteDeps, 'session' | 'orcaCandidateMembers' | 'psbSessionStatus' | 'deviceId' | 'cli' | 'execP4'>;
 
 export async function collectCandidateWorkspaces(deps: CandidateDeps, originSessionId: string, assertCurrent: () => void,
-  includeRemote: boolean, nativeOrigin = false, includeLocal = true, resolvedScope?: MekaReviewOriginScope): Promise<MekaP4CandidateWorkspaces | null> {
+  includeRemote: boolean, nativeOrigin = false, includeLocal = true, resolvedScope?: MekaReviewOriginScope,
+  includePsbProjects = true): Promise<MekaP4CandidateWorkspaces | null> {
   assertCurrent();
   const origin = await deps.session(originSessionId);
   assertCurrent();
@@ -253,21 +266,25 @@ export async function collectCandidateWorkspaces(deps: CandidateDeps, originSess
 
   const originScope = resolvedScope ?? await resolveMekaReviewOriginScope(origin.remoteHostId, deps.psbSessionStatus);
   assertCurrent();
-  const currentPsbId = parsePsbRemoteHostId(origin.remoteHostId);
-  if (originScope.kind === 'local_session' ? origin.remoteHostId?.startsWith('psb:') : currentPsbId !== originScope.psbSessionId) return null;
+  if (originScope.kind === 'local_session') {
+    if (origin.remoteHostId?.startsWith('psb:') || origin.remoteHostId?.startsWith(MCPR_REMOTE_HOST_PREFIX)) return null;
+  } else if (originScope.kind === 'remote_mcpr_project') {
+    if (mcprReviewInstanceId(origin.remoteHostId) !== originScope.remoteProjectId) return null;
+  } else if (parsePsbRemoteHostId(origin.remoteHostId) !== originScope.psbSessionId) return null;
   const originStillMatches = async () => {
     const fresh = await deps.session(originSessionId);
     assertCurrent();
     return fresh && (nativeOrigin ? isMekaNativeReviewOrigin(fresh) : isMekaP4ReviewOrigin(fresh)) &&
       fresh.remoteHostId === origin.remoteHostId && fresh.workingDir === origin.workingDir;
   };
-  const result: MekaP4CandidateWorkspaces = { originSessionId, originScope, deviceId: deps.deviceId(), localCandidates: [], linkedRemoteWorkspaces: [] };
+  const result: MekaP4CandidateWorkspaces = { originSessionId, originScope, deviceId: deps.deviceId(),
+    localCandidates: [], linkedRemoteWorkspaces: [], linkedRemoteProjects: [] };
   if (originScope.kind === 'remote_workspace' && includeRemote) {
     result.linkedRemoteWorkspaces.push({ sourceKind: 'main_session', sessionId: originSessionId,
       sourceSessionIds: [originSessionId], ...(origin.title ? { title: origin.title } : {}),
       psbSessionId: originScope.psbSessionId, workspaceId: originScope.workspaceId });
   }
-  if (originScope.kind !== 'local_session' || !includeLocal) return await originStillMatches() ? result : null;
+  if (originScope.kind !== 'local_session' || (!includeLocal && !includeRemote)) return await originStillMatches() ? result : null;
 
   const members = await deps.orcaCandidateMembers(originSessionId);
   assertCurrent();
@@ -276,12 +293,14 @@ export async function collectCandidateWorkspaces(deps: CandidateDeps, originSess
   const originMember = sources.get(originSessionId) ?? { sessionId: originSessionId };
   sources.delete(originSessionId);
   const local = new Map<string, MekaP4CandidateWorkspaces['localCandidates'][number]>();
+  const projects = new Map<string, NonNullable<MekaP4CandidateWorkspaces['linkedRemoteProjects']>[number]>();
+  const mcprProjects = new Map<string, NonNullable<MekaP4CandidateWorkspaces['linkedMcprProjects']>[number]>();
   for (const { sessionId, workerLabel, executionDeviceId } of [originMember, ...sources.values()]) {
     const isOrigin = sessionId === originSessionId;
     assertCurrent();
     const session = isOrigin ? origin : await deps.session(sessionId);
     assertCurrent();
-    if (!session || session.status === 'deleted' || session.deviceLinkDeviceId) continue;
+    if (!session || session.status === 'deleted' || session.deviceLinkDeviceId || executionDeviceId || session.executionDeviceId) continue;
     const source = {
       sourceKind: isOrigin ? 'main_session' as const : 'orca_worker' as const,
       sessionId,
@@ -289,13 +308,30 @@ export async function collectCandidateWorkspaces(deps: CandidateDeps, originSess
       ...(session.title ? { title: session.title } : {}),
       ...(workerLabel ? { workerLabel } : {}),
     };
-    if (!session.remoteHostId && !executionDeviceId && !session.executionDeviceId && session.workingDir) {
+    if (!session.remoteHostId && includeLocal && session.workingDir) {
       const canonicalDir = await workspaceDirectory(session.workingDir).catch(() => undefined);
       assertCurrent();
       if (canonicalDir) mergeCandidate(local, directoryKey(canonicalDir), { ...source, canonicalDir });
     }
+    if (!isOrigin && includeRemote && session.remoteHostId) {
+      const mcprId = mcprReviewInstanceId(session.remoteHostId);
+      if (mcprId) {
+        mergeCandidate(mcprProjects, mcprId, { ...source, remoteProjectId: mcprId });
+        continue;
+      }
+      if (!includePsbProjects) continue;
+      const directId = parsePsbProjectHostId(session.remoteHostId);
+      const scope = !directId && parsePsbRemoteHostId(session.remoteHostId)
+        ? await resolveMekaReviewOriginScope(session.remoteHostId, deps.psbSessionStatus).catch(() => null) : null;
+      assertCurrent();
+      if (directId) mergeCandidate(projects, directId, { ...source, remoteProjectId: directId });
+      else if (scope?.kind === 'remote_project') {
+        mergeCandidate(projects, scope.remoteProjectId, { ...source, remoteProjectId: scope.remoteProjectId, psbSessionId: scope.psbSessionId });
+      }
+    }
   }
-  return await originStillMatches() ? { ...result, localCandidates: [...local.values()] } : null;
+  return await originStillMatches() ? { ...result, localCandidates: [...local.values()], linkedRemoteProjects: [...projects.values()],
+    ...(mcprProjects.size ? { linkedMcprProjects: [...mcprProjects.values()] } : {}) } : null;
 }
 
 function candidateFileAction(action: string): 'add' | 'edit' | 'delete' {
@@ -526,7 +562,8 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       const session = await deps.session(focusedId);
       if (!reviewScopeCurrent(focusedId) || !session) return { sessionId: null };
       const isPsbRemote = Boolean(parsePsbRemoteHostId(session.remoteHostId)?.trim());
-      if (isPsbRemote ? !deps.openReviewDialog || !isMekaNativeReviewOrigin(session) : !isMekaP4ReviewOrigin(session)) {
+      const isNativeRemote = isPsbRemote || Boolean(mcprReviewInstanceId(session.remoteHostId));
+      if (isNativeRemote ? !deps.openReviewDialog || !isMekaNativeReviewOrigin(session) : !isMekaP4ReviewOrigin(session)) {
         return { sessionId: null };
       }
       return {

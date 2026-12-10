@@ -26242,6 +26242,15 @@
     "deleteFailed": "無法刪除技能釋出"
   },
   "mekaReviewSubmit": {
+    "addRepo": "新增儲存庫",
+    "addRepoTitle": "新增儲存庫",
+    "addRepoSearchPlaceholder": "依儲存庫名稱或分支篩選",
+    "addRepoEmpty": "目前沒有其他可新增的遠端專案",
+    "addRepoAdded": "已新增",
+    "removeRepo": "移除儲存庫",
+    "guideMissingJira": "請選擇關聯的 Jira 單",
+    "guideMissingReviewer": "請至少選擇 1 位程式職能的審查人員",
+    "guideSelectFilesOrAi": "請選擇待送審的檔案，或按一下「AI 自動分析」",
     "collabMemberTag": "協作中",
     "scanFailed": "掃描失敗",
     "retryScan": "重試",

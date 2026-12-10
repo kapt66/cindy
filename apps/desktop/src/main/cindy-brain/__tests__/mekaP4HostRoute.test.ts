@@ -117,19 +117,65 @@ describe('Meka workspace candidate discovery and scan', () => {
       originSessionId: 'lead', deviceId: 'desktop-device', originScope: { kind: 'local_session' },
       localCandidates: [{ sourceKind: 'main_session', sessionId: 'lead', sourceSessionIds: ['lead', 'worker'],
         canonicalDir: directory, title: 'Lead task' }, sibling],
-      linkedRemoteWorkspaces: [],
+      linkedRemoteWorkspaces: [], linkedRemoteProjects: [],
     } });
     focused = 'worker';
     expect(await h.bridge.request(collect('worker'))).toEqual({ ok: true, result: {
       originSessionId: 'worker', deviceId: 'desktop-device', originScope: { kind: 'local_session' },
       localCandidates: [{ sourceKind: 'main_session', sessionId: 'worker', sourceSessionIds: ['worker', 'lead'],
         canonicalDir: directory, title: 'Worker task', workerLabel: 'Developer' }, sibling],
-      linkedRemoteWorkspaces: [],
+      linkedRemoteWorkspaces: [], linkedRemoteProjects: [],
     } });
     expect(orcaCandidateMembers.mock.calls).toEqual([['lead'], ['worker']]);
-    expect(psbSessionStatus).not.toHaveBeenCalled();
+    expect(psbSessionStatus.mock.calls).toEqual([['remote-1'], ['remote-1']]);
     expect(session).not.toHaveBeenCalledWith('unrelated');
     expect(h.execP4).not.toHaveBeenCalled();
+  });
+
+  it('finds lightweight Orca worker projects in a remote-only lookup and merges worker sources', async () => {
+    const sessions = new Map<string, Session>([
+      ['lead', local(directory)],
+      ['worker', { status: 'active', workingDir: null, remoteHostId: 'psb:upstream', title: 'Feature' }],
+      ['duplicate', { status: 'active', workingDir: null, remoteHostId: 'psb-project:personal' }],
+      ['workspace', { status: 'active', workingDir: null, remoteHostId: 'psb:heavy' }],
+      ['direct', { status: 'active', workingDir: null, remoteHostId: 'psb-project:other' }],
+      ['mcpr', { status: 'active', workingDir: null, remoteHostId: 'mcpr:instance-1' }],
+      ['shared', { status: 'active', workingDir: null, remoteHostId: 'psb-project:private', deviceLinkDeviceId: 'peer' }],
+      ['remote-peer', { status: 'active', workingDir: null, remoteHostId: 'psb-project:peer' }],
+    ]);
+    const psbSessionStatus = vi.fn(async (id: string) => id === 'upstream'
+      ? { session: { id, workspaceId: 'proj:personal' } }
+      : { session: { id, workspaceId: 'workspace' }, workspace: { id: 'workspace' } });
+    const { deps } = fixture({ session: async id => sessions.get(id) ?? null, psbSessionStatus,
+      orcaCandidateMembers: async () => [
+        { sessionId: 'worker', workerLabel: 'Implementer' }, { sessionId: 'duplicate' }, { sessionId: 'workspace' },
+        { sessionId: 'direct' }, { sessionId: 'mcpr' }, { sessionId: 'shared' }, { sessionId: 'remote-peer', executionDeviceId: 'another-device' },
+      ] });
+    await expect(collectCandidateWorkspaces(deps, 'lead', () => {}, true, true, false)).resolves.toMatchObject({
+      localCandidates: [], linkedRemoteWorkspaces: [], linkedRemoteProjects: [
+        { remoteProjectId: 'personal', sourceKind: 'orca_worker', sessionId: 'worker', psbSessionId: 'upstream',
+          sourceSessionIds: ['worker', 'duplicate'], title: 'Feature', workerLabel: 'Implementer' },
+        { remoteProjectId: 'other', sourceKind: 'orca_worker', sessionId: 'direct', sourceSessionIds: ['direct'] },
+      ], linkedMcprProjects: [{ remoteProjectId: 'instance-1', sourceKind: 'orca_worker', sessionId: 'mcpr', sourceSessionIds: ['mcpr'] }],
+    });
+    expect(psbSessionStatus.mock.calls).toEqual([['upstream'], ['heavy']]);
+    psbSessionStatus.mockClear();
+    await expect(collectCandidateWorkspaces(deps, 'lead', () => {}, false, true)).resolves.toMatchObject({
+      localCandidates: [{ sessionId: 'lead' }], linkedRemoteProjects: [],
+    });
+    expect(psbSessionStatus).not.toHaveBeenCalled();
+  });
+
+  it('uses an independent MCPR project as the sole origin without checking P4 or its Orca team', async () => {
+    const orcaCandidateMembers = vi.fn();
+    const psbSessionStatus = vi.fn();
+    const { deps } = fixture({ orcaCandidateMembers, psbSessionStatus,
+      session: async () => ({ status: 'active', workingDir: directory, remoteHostId: 'mcpr:instance-1' }) });
+    await expect(collectCandidateWorkspaces(deps, 'focused', () => {}, true, true)).resolves.toMatchObject({
+      originScope: { kind: 'remote_mcpr_project', remoteProjectId: 'instance-1' }, localCandidates: [], linkedRemoteWorkspaces: [], linkedRemoteProjects: [],
+    });
+    expect(orcaCandidateMembers).not.toHaveBeenCalled();
+    expect(psbSessionStatus).not.toHaveBeenCalled();
   });
 
   it('does not expand an absent, deleted, or Device Link origin into a team', async () => {

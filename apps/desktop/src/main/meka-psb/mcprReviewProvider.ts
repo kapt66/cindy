@@ -1,0 +1,302 @@
+import { StringDecoder } from 'node:string_decoder';
+import {
+  MCPR_CAPABILITY_CONTRACT_VERSION,
+  type McprCallResponse,
+} from '../../shared/mcpr-plugin-capability.js';
+import type { MekaReviewChangedFile } from '../../shared/meka-review-submit.js';
+import { mapWithConcurrency } from '../git-review/cappedDiff.js';
+import type { MekaRouterService } from '../meka-settings/routerService.js';
+import type {
+  RemoteProjectReviewCandidate,
+  RemoteProjectReviewProvider,
+  RemoteProjectReviewPublishItem,
+  RemoteProjectReviewReceipt,
+} from './remoteProjectReviewProvider.js';
+
+const WORKER_ACTIVE = '请先结束该远程项目上的活跃 Worker 后再提审';
+const MAX_DIFF_BYTES = 64 * 1024;
+const MAX_SUBMODULES = 64;
+const MAX_PREVIEW_FILES = 1000;
+
+type Row = Record<string, unknown>;
+type Candidate = RemoteProjectReviewCandidate<'mcpr_remote_git'>;
+
+function record(value: unknown): Row | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Row : undefined;
+}
+
+function string(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function validId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9._-]{1,128}$/u.test(value);
+}
+
+function assertInstanceId(value: string): void {
+  if (!validId(value)) throw new Error('远程项目标识无效');
+}
+
+function validPath(value: unknown, maxLength = 1024): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= maxLength && value === value.trim()
+    && !/^(?:[a-z]:|:)|[\\\p{Cc}]/iu.test(value)
+    && value.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
+function assertPath(path: string, maxLength?: number): void {
+  if (!validPath(path, maxLength)) throw new Error('远程仓库文件路径无效');
+}
+
+function truncateText(value: string, max: number): string {
+  const last = value.codePointAt(max - 1) ?? 0;
+  return value.slice(0, last > 0xffff ? max - 1 : max);
+}
+
+function singleLine(value: string, max: number): string {
+  return truncateText(value.replace(/[\p{Cc}\s]+/gu, ' ').trim(), max).trimEnd();
+}
+
+function multiline(value: string, max: number): string {
+  const text = value.replace(/\r\n?/gu, '\n').replace(/[^\P{Cc}\n]/gu, '').trim();
+  return truncateText(text, max).trimEnd();
+}
+
+function gitlabRepoKey(path: string): string | undefined {
+  const parts = path.replace(/^\/+|\/+$/gu, '').replace(/\.git$/u, '').split('/');
+  if (parts.length < 2 || !parts.every(part => /^[\w.-]+$/u.test(part) && part !== '.' && part !== '..')) return;
+  return 'gitlab:' + parts.join('/');
+}
+
+function repoKeyFromOrigin(value: unknown): string | undefined {
+  const origin = string(value);
+  if (!origin) return;
+  const scp = /^[^@/\s]+@[^:/\s]+:([^/].*)$/u.exec(origin);
+  if (scp) return gitlabRepoKey(scp[1]);
+  try {
+    const url = new URL(origin);
+    if (['https:', 'http:', 'ssh:'].includes(url.protocol)) return gitlabRepoKey(url.pathname);
+  } catch {
+    // A relative submodule URL cannot identify a GitLab project without its parent's origin.
+  }
+}
+
+function targetKey(instanceId: string, submodulePath?: string): string {
+  return 'mcpr:' + instanceId + (submodulePath ? '#' + submodulePath : '');
+}
+
+function normalizeChanges(changes: unknown[]): MekaReviewChangedFile[] {
+  const files = new Map<string, MekaReviewChangedFile>();
+  for (const value of changes.slice(0, MAX_PREVIEW_FILES)) {
+    const row = record(value);
+    if (!row || !validPath(row.path)) continue;
+    const kind = row.kind;
+    const index = row.indexStatus;
+    const worktree = row.worktreeStatus;
+    const statuses = [index, worktree];
+    const conflict = kind === 'conflicted' || statuses.includes('U')
+      || (index === worktree && (index === 'A' || index === 'D'));
+    if (kind === 'renamed' && validPath(row.originalPath) && row.originalPath !== row.path) {
+      files.set(row.originalPath, { path: row.originalPath, action: 'delete', movedFile: row.path });
+      files.set(row.path, { path: row.path, action: 'add', movedFile: row.originalPath });
+      continue;
+    }
+    const action = conflict ? 'edit' : kind === 'deleted' || statuses.includes('D') ? 'delete'
+      : kind === 'untracked' || kind === 'added' || statuses.includes('A') ? 'add' : 'edit';
+    files.set(row.path, { path: row.path, action, ...(conflict ? { conflict: true } : {}) });
+  }
+  return [...files.values()];
+}
+
+function capabilityError(code: unknown, message: unknown, fallback: string): Error {
+  if (code === 'session-open' || (typeof message === 'string'
+    && /^Close the active Cindy remote task before\b/u.test(message))) return new Error(WORKER_ACTIVE);
+  switch (code) {
+    case 'AUTH_REQUIRED':
+    case 'AUTH_EXPIRED':
+    case 'AUTH_UNAVAILABLE': return new Error('请重新登录 MCPRouter 后重试');
+    case 'FORBIDDEN': return new Error('当前账号无权访问该远程项目');
+    case 'TIMEOUT': return new Error('远程项目操作超时');
+    case 'workspace-busy': return new Error('远程项目正在执行其他仓库操作，请稍后重试');
+    case 'nothing-to-submit': return new Error('所选文件没有可提交的改动');
+    case 'remote-ahead': return new Error('远程分支已有更新，请同步分支后重新提审');
+    case 'submodule-commit-unpublished': return new Error('请先提交子模块，再提交包含其引用的父仓');
+    default: return new Error(fallback);
+  }
+}
+
+function preparePublish(item: RemoteProjectReviewPublishItem) {
+  const { remoteProjectId: instanceId, submodulePath, submoduleTargetBranch, type, branch } = item;
+  assertInstanceId(instanceId);
+  if (submodulePath !== undefined) assertPath(submodulePath, 512);
+  if (submoduleTargetBranch !== undefined && !submodulePath) throw new Error('子模块目标分支缺少对应子模块');
+  if (type !== undefined && !/^[a-z][a-z0-9-]{0,31}$/u.test(type)) throw new Error('提审分支类型无效');
+  for (const ref of [branch, submoduleTargetBranch]) {
+    if (ref !== undefined && (!ref || ref.length > 120 || /[\s\p{Cc}]/u.test(ref))) throw new Error('提审分支无效');
+  }
+  const paths = [...new Set(item.selectedPaths)];
+  if (paths.length === 0 || paths.length > 128) throw new Error('每个远程仓库须选择 1 至 128 个文件');
+  for (const path of paths) assertPath(path);
+  const title = singleLine(item.submitTitle, 255);
+  if (!title) throw new Error('提审标题不能为空');
+  const description = multiline(item.description ?? '', 1000);
+  const message = item.message === undefined ? title : multiline(item.message, 4096);
+  if (!message) throw new Error('提交说明不能为空');
+  return {
+    instanceId, paths, requireExactScope: true, title, message,
+    ...(description ? { description } : {}),
+    ...(submodulePath ? { submodulePath } : {}),
+    ...(submoduleTargetBranch ? { submoduleTargetBranch } : {}),
+    ...(type ? { type } : {}),
+    ...(branch ? { branch } : {}),
+  };
+}
+
+function parseReceipt(output: Row, instanceId: string, submodulePath?: string): RemoteProjectReviewReceipt {
+  const failure = '远程提审未返回可核验的 GitLab 合并请求，请检查远程项目的提交状态';
+  if (output.status === 'blocked') throw capabilityError(output.reason, output.message, '远程项目当前无法提审');
+  if (output.status !== 'submitted') throw new Error(failure);
+  const receipt = submodulePath ? record(output.submodule) : output;
+  if (!receipt || (submodulePath && receipt.path !== submodulePath)) throw new Error(failure);
+  const mr = record(receipt.mergeRequest);
+  const sourceBranch = string(receipt.branch);
+  const targetBranch = string(receipt.targetBranch);
+  const commitSha = string(receipt.commitSha);
+  const rawUrl = string(mr?.url);
+  const url = rawUrl && rawUrl.length <= 2048 ? URL.parse(rawUrl) : null;
+  const match = url?.pathname.match(/^\/(.+)\/-\/merge_requests\/([1-9]\d*)\/?$/u);
+  const mergeRequestIid = Number(match?.[2]);
+  const repoKey = match && gitlabRepoKey(match[1]);
+  if (!url || url.protocol !== 'https:' || url.username || url.password || !repoKey || !Number.isSafeInteger(mergeRequestIid)
+    || !sourceBranch || !targetBranch || !commitSha || !/^[\da-f]{40}$/iu.test(commitSha)) throw new Error(failure);
+  return {
+    remoteProjectId: instanceId, ...(submodulePath ? { submodulePath } : {}), repoKey, mergeRequestIid,
+    mergeRequestUrl: url.origin + url.pathname, sourceBranch, targetBranch, commitSha,
+  };
+}
+
+export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPluginCapability'>): RemoteProjectReviewProvider<'mcpr_remote_git'> {
+  async function call(route: string, input: Row, fallback: string): Promise<Row> {
+    let response: McprCallResponse;
+    try {
+      response = await router.callPluginCapability({
+        contractVersion: MCPR_CAPABILITY_CONTRACT_VERSION, route, input,
+        scope: route === 'project-instances.list' ? 'account' : 'selected-instance',
+      });
+    } catch {
+      throw new Error(fallback);
+    }
+    if (!response.ok) throw capabilityError(response.code, response.message, fallback);
+    const output = record(response.output);
+    if (response.route !== route || response.contractVersion !== MCPR_CAPABILITY_CONTRACT_VERSION || !output) throw new Error(fallback);
+    if (output.ok === false) throw capabilityError(output.reason ?? output.code, output.message, fallback);
+    return output;
+  }
+
+  return {
+    async listAddableRoots() {
+      const failure = '无法读取 MCPRouter 远程项目列表';
+      const output = await call('project-instances.list', {}, failure);
+      if (!Array.isArray(output.instances)) throw new Error(failure);
+      return output.instances.flatMap(value => {
+        const row = record(value);
+        if (!row || !validId(row.id) || row.status !== 'ready') return [];
+        return [{
+          remoteProjectId: row.id,
+          displayName: singleLine(string(row.name) || string(row.projectName) || row.id, 200) || row.id,
+          // The public instance payload currently omits the root's Git origin.
+          repoKey: repoKeyFromOrigin(row.repoUrl) ?? targetKey(row.id),
+          branch: string(row.branch) ?? string(row.gitRef),
+        }];
+      });
+    },
+
+    async scanProjectRepos(instanceId) {
+      assertInstanceId(instanceId);
+      const status = await call('git.submit.status', { instanceId }, '无法读取远程项目的提审策略');
+      const rules = record(status.policy);
+      const current = record(status.current);
+      const policy = {
+        branchPrefix: string(rules?.branchPrefix),
+        allowedTypes: Array.isArray(rules?.allowedTypes) ? rules.allowedTypes.filter((value): value is string => typeof value === 'string') : [],
+        targetBranch: string(rules?.targetBranch),
+      };
+      const modules = new Map<string, Row>();
+      if (Array.isArray(status.submodules)) {
+        for (const value of status.submodules.slice(0, MAX_SUBMODULES)) {
+          const row = record(value);
+          if (row && validPath(row.path, 512)) modules.set(row.path, row);
+        }
+      }
+      const candidates = await mapWithConcurrency([undefined, ...modules.keys()], 4, async (submodulePath): Promise<Candidate> => {
+        const module = submodulePath ? modules.get(submodulePath) : undefined;
+        const rootCheckout = !submodulePath;
+        const key = targetKey(instanceId, submodulePath);
+        const scope = module ?? current;
+        const base: Candidate = {
+          targetType: 'mcpr_remote_git', repoKind: rootCheckout ? 'git_root' : 'git_submodule',
+          targetKey: key, repoKey: repoKeyFromOrigin(module?.url) ?? key, remoteProjectId: instanceId,
+          displayName: submodulePath ?? instanceId, rootCheckout, sourceKind: 'account_remote_project',
+          ...(submodulePath ? { submodulePath } : { targetBranch: policy.targetBranch }),
+          branch: string(scope?.branch),
+          detachedHead: typeof scope?.detached === 'boolean' ? scope.detached : undefined,
+          changedFiles: [], hasChanges: false,
+        };
+        if (module?.initialized === false) return { ...base, vcsState: 'uninitialized' };
+        const failure = '无法读取远程仓库改动';
+        try {
+          const preview = await call('git.preview', { instanceId, ...(submodulePath ? { submodulePath } : {}) }, failure);
+          if (!Array.isArray(preview.changes)) throw new Error(failure);
+          const changedFiles = normalizeChanges(preview.changes);
+          const instance = record(preview.instance);
+          return {
+            ...base,
+            displayName: submodulePath ?? (singleLine(string(instance?.name) || string(instance?.projectName) || instanceId, 200) || instanceId),
+            repoKey: repoKeyFromOrigin(preview.repoUrl ?? (rootCheckout ? instance?.repoUrl : undefined)) ?? base.repoKey,
+            branch: base.branch ?? (rootCheckout ? string(instance?.gitRef) : undefined),
+            vcsState: 'ready', changedFiles, hasChanges: changedFiles.length > 0,
+            behindCount: Number.isSafeInteger(preview.behind) && (preview.behind as number) >= 0 ? preview.behind as number : undefined,
+            headSha: string(preview.commitSha),
+            workspaceBusy: preview.workspaceBusy === true || (typeof preview.activeTurnCount === 'number' && preview.activeTurnCount > 0),
+            truncated: preview.truncated === true || preview.changes.length >= MAX_PREVIEW_FILES,
+          };
+        } catch (error) {
+          return { ...base, vcsState: 'error', scanError: error instanceof Error ? error.message : failure };
+        }
+      });
+      return { policy, candidates };
+    },
+
+    async readFileDiff(instanceId, filePath, submodulePath) {
+      assertInstanceId(instanceId);
+      assertPath(filePath);
+      // The remote diff route passes the path to Git without literal pathspec mode.
+      if (/[*?\[]/u.test(filePath)) throw new Error('远程仓库文件路径无效');
+      if (submodulePath !== undefined) assertPath(submodulePath, 512);
+      const failure = '无法读取远程文件差异';
+      const output = await call('git.diff', { instanceId, path: filePath, ...(submodulePath ? { submodulePath } : {}) }, failure);
+      if (typeof output.diff !== 'string' || (output.path !== undefined && output.path !== filePath)) throw new Error(failure);
+      if (output.binary === true || /^(?:GIT binary patch|Binary files .+ differ)\r?$/mu.test(output.diff) || output.diff.includes('\0')) {
+        return { diff: '', binary: true };
+      }
+      const bytes = Buffer.from(output.diff);
+      const truncated = bytes.length > MAX_DIFF_BYTES || output.truncated === true || /\n\[diff truncated\]\s*$/u.test(output.diff);
+      const diff = bytes.length > MAX_DIFF_BYTES
+        ? new StringDecoder('utf8').write(bytes.subarray(0, MAX_DIFF_BYTES)) : output.diff;
+      return { diff, ...(truncated ? { truncated } : {}) };
+    },
+
+    async publishReview(items) {
+      const prepared = items.map(preparePublish);
+      const keys = new Set(prepared.map(item => targetKey(item.instanceId, item.submodulePath)));
+      if (keys.size !== prepared.length) throw new Error('同一个远程仓库只能提审一次');
+      const depth = (path?: string) => path?.split('/').length ?? 0;
+      prepared.sort((a, b) => depth(b.submodulePath) - depth(a.submodulePath));
+      const receipts: RemoteProjectReviewReceipt[] = [];
+      for (const item of prepared) {
+        const output = await call('git.submit', item, '远程提审失败，请检查远程项目的提交状态');
+        receipts.push(parseReceipt(output, item.instanceId, item.submodulePath));
+      }
+      return receipts;
+    },
+  };
+}

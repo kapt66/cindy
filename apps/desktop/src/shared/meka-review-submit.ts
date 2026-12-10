@@ -46,8 +46,10 @@ export interface MekaReviewChangedFile {
   movedFile?: string | null;
 }
 
+export type MekaReviewTargetType = 'local_p4' | 'psb_remote_git' | 'mcpr_remote_git';
+
 export interface MekaReviewCandidateRepo {
-  targetType: 'local_p4' | 'psb_remote_git';
+  targetType: MekaReviewTargetType;
   repoKind: MekaReviewRepoKind;
   repoKey: string;
   targetKey: string;
@@ -84,10 +86,43 @@ export interface MekaReviewCandidatesResponse {
   remoteScanPending?: boolean;
 }
 
+export interface MekaReviewListCandidatesRequest {
+  sessionId: string;
+  jiraKey?: string;
+  refreshRemoteVcs?: boolean;
+  requestId?: string;
+  deviceId?: string | null;
+  scope?: 'all' | 'local' | 'remote';
+  extraRemoteProjectIds?: string[];
+  filterRemoteProjectId?: string;
+}
+
+export interface MekaReviewAddableRepo {
+  remoteProjectId: string;
+  displayName: string;
+  repoKey?: string;
+  branch?: string;
+  alreadyIncluded: boolean;
+  sourceKind: 'account_remote_project';
+}
+
+export interface MekaReviewListAddableReposRequest {
+  sessionId: string;
+  jiraKey?: string;
+  requestId?: string;
+  deviceId?: string | null;
+  extraRemoteProjectIds?: string[];
+}
+
+export interface MekaReviewListAddableReposResult {
+  supported: boolean;
+  items: MekaReviewAddableRepo[];
+}
+
 export interface MekaReviewFileDiffRequest {
   requestId?: string;
   sessionId: string;
-  targetType: 'local_p4' | 'psb_remote_git';
+  targetType: MekaReviewTargetType;
   repoKey: string;
   targetKey: string;
   canonicalDir?: string | null;
@@ -108,6 +143,7 @@ export interface MekaReviewScopeAnalyzeRequest {
   sessionId: string;
   jira: Pick<MekaReviewJiraIssue, 'key' | 'summary' | 'status' | 'issueType' | 'description'>;
   candidates: MekaReviewCandidateRepo[];
+  extraRemoteProjectIds?: string[];
 }
 
 export interface MekaReviewScopeRepoSuggestion {
@@ -129,7 +165,7 @@ export interface MekaReviewScopeAnalyzeResult {
 }
 
 export interface MekaReviewSubmitBatchItem {
-  targetType: 'local_p4' | 'psb_remote_git';
+  targetType: MekaReviewTargetType;
   repoKey: string;
   targetKey: string;
   sourceKind: MekaReviewCandidateRepo['sourceKind'];
@@ -154,6 +190,7 @@ export interface MekaReviewSubmitBatchRequest {
   submitSummary?: string;
   reviewers?: string[];
   autoMerge?: boolean;
+  extraRemoteProjectIds?: string[];
   items: MekaReviewSubmitBatchItem[];
 }
 
@@ -181,7 +218,7 @@ export interface MekaReviewAvailabilityResult {
 
 export interface MekaReviewScanRepoRequest {
   sessionId: string;
-  targetType: 'local_p4' | 'psb_remote_git';
+  targetType: MekaReviewTargetType;
   repoKey: string;
   targetKey: string;
   canonicalDir?: string | null;
@@ -201,7 +238,8 @@ export interface MekaReviewSubmitBridge {
   availability: (params: { sessionId: string; deviceId?: string | null }) => Promise<MekaReviewAvailabilityResult>;
   searchJira: (params: { query?: string; projectKey?: string; requestId?: string; deviceId?: string | null; sessionId?: string | null }) => Promise<MekaReviewJiraSearchResponse>;
   listReviewers: (params?: { requestId?: string; deviceId?: string | null; sessionId?: string | null }) => Promise<{ items: MekaReviewReviewerOption[] }>;
-  listCandidates: (params: { sessionId: string; jiraKey?: string; refreshRemoteVcs?: boolean; requestId?: string; deviceId?: string | null; scope?: 'all' | 'local' | 'remote' }) => Promise<MekaReviewCandidatesResponse>;
+  listCandidates: (params: MekaReviewListCandidatesRequest) => Promise<MekaReviewCandidatesResponse>;
+  listAddableRepos?: (params: MekaReviewListAddableReposRequest) => Promise<MekaReviewListAddableReposResult>;
   scanRepo: (params: MekaReviewScanRepoRequest) => Promise<MekaReviewScanRepoResponse>;
   readFileDiff: (params: MekaReviewFileDiffRequest & { deviceId?: string | null }) => Promise<MekaReviewFileDiffResponse>;
   analyzeScope: (params: MekaReviewScopeAnalyzeRequest & { deviceId?: string | null }) => Promise<MekaReviewScopeAnalyzeResult>;
@@ -213,11 +251,11 @@ export interface MekaReviewSubmitBridge {
   onDiagnosticsRequested?: (callback: (payload: MekaReviewDiagnosticsRequestedPayload) => void) => () => void;
 }
 
-type DiagnosticsMethods = 'diagnose' | 'saveDiagnostics' | 'onDiagnosticsRequested';
-export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pick<MekaReviewSubmitBridge, DiagnosticsMethods>>;
+type DesktopReviewMethods = 'diagnose' | 'saveDiagnostics' | 'onDiagnosticsRequested' | 'listAddableRepos';
+export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pick<MekaReviewSubmitBridge, DesktopReviewMethods>>;
 
 export function resolveMekaReviewRepoKind(
-  targetType: 'local_p4' | 'psb_remote_git',
+  targetType: MekaReviewTargetType,
   rootCheckout?: boolean,
 ): MekaReviewRepoKind {
   if (targetType === 'local_p4') return 'p4';

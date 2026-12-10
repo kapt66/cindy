@@ -26242,6 +26242,15 @@
     "deleteFailed": "Could not delete the Skill publication"
   },
   "mekaReviewSubmit": {
+    "addRepo": "Repository hinzufügen",
+    "addRepoTitle": "Repository hinzufügen",
+    "addRepoSearchPlaceholder": "Nach Repository-Name oder Branch filtern",
+    "addRepoEmpty": "Keine weiteren Remoteprojekte verfügbar",
+    "addRepoAdded": "Hinzugefügt",
+    "removeRepo": "Repository entfernen",
+    "guideMissingJira": "Wähle einen Jira-Vorgang aus",
+    "guideMissingReviewer": "Wähle mindestens eine prüfende Person aus dem Programmierteam aus",
+    "guideSelectFilesOrAi": "Wähle Dateien für die Prüfung aus oder nutze „Mit KI analysieren“",
     "collabMemberTag": "Arbeitet mit",
     "scanFailed": "Scan fehlgeschlagen",
     "retryScan": "Erneut versuchen",

@@ -24,6 +24,7 @@ import { getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { mekaReviewActions, mekaReviewActionSessionId, SHARED_MEKA_REVIEW_PROXY_OP, setSharedMekaReviewServicePorts, type MekaReviewAction, type MekaReviewProxyAction } from '../mcp-apps/sharedMekaReview.js';
 import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
+import { getMekaP4SettingsService, getMekaRouterService } from '../meka-settings/ipc.js';
 import { collectCandidateWorkspaces, readCandidateP4FileDiff, scanCandidateChanges } from '../cindy-brain/mekaP4HostRoute.js';
 import { mekaReviewP4ErrorCode, type MekaReviewPluginSnapshot } from '../cindy-brain/mekaP4Slot.js';
 import { P4CliDiagnostic, readP4ClientEnvironment } from '../meka-p4-host/p4CliDiscovery.js';
@@ -40,6 +41,7 @@ import {
   readMekaPsbModelScope, readMekaPsbModelToken, requestMekaBearerJson, type MekaPsbModelAccessDeps,
 } from './mekaPsbModelAccess.js';
 import { createMekaReviewSubmitService, readPsbReviewResponse, runMekaReviewRequest, type MekaReviewSubmitServiceDeps } from './mekaReviewSubmitService.js';
+import { createMcprReviewProvider } from './mcprReviewProvider.js';
 import { createMekaReviewDiagnosticsService } from './mekaReviewDiagnosticsService.js';
 import { recordMekaReviewEvent, redactMekaReviewDiagnosticText } from './mekaReviewEventRing.js';
 import { cleanReviewScopeDetail, runMekaReviewScopeToolChain } from './mekaReviewScopeAgent.js';
@@ -49,24 +51,27 @@ const key = z.string().min(1).max(512).regex(/^[^\p{Cc}]+$/u);
 const filePath = z.string().min(1).max(4096).refine(value => !/^[A-Za-z]:|[\\\p{Cc}]/u.test(value) &&
   value.split('/').every(part => part && part !== '.' && part !== '..'));
 const repository = {
-  targetType: z.enum(['local_p4', 'psb_remote_git']), repoKey: key, targetKey: z.string().min(1).max(4096).regex(/^[^\p{Cc}]+$/u),
+  targetType: z.enum(['local_p4', 'psb_remote_git', 'mcpr_remote_git']), repoKey: key, targetKey: z.string().min(1).max(4096).regex(/^[^\p{Cc}]+$/u),
   workspaceId: id.nullish(), repositoryId: key.nullish(), remoteProjectId: id.nullish(),
 };
 const sourceKind = z.enum(['main_session', 'orca_worker', 'account_remote_workspace', 'account_remote_project']);
 const jiraProject = z.string().max(48).regex(/^[A-Za-z][A-Za-z0-9_]*$/u);
 const availability = z.strictObject({ sessionId: id });
 const requestId = id.optional();
+const remoteProjectId = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/u);
+const extraRemoteProjectIds = z.array(remoteProjectId).max(32).optional();
 const search = z.strictObject({ query: z.string().max(512).optional(), projectKey: jiraProject.optional(), requestId, sessionId: id.nullish() });
 const reviewers = z.strictObject({ sessionId: id.nullish(), requestId });
 const candidates = z.strictObject({ sessionId: id, jiraKey: key.optional(), refreshRemoteVcs: z.boolean().optional(), requestId,
-  scope: z.enum(['all', 'local', 'remote']).optional() });
+  scope: z.enum(['all', 'local', 'remote']).optional(), extraRemoteProjectIds, filterRemoteProjectId: remoteProjectId.optional() });
+const addableRepos = z.strictObject({ sessionId: id, jiraKey: key.optional(), requestId, extraRemoteProjectIds, deviceId: key.max(512).nullish() });
 const scanRepo = z.strictObject({ ...repository, sessionId: id, canonicalDir: z.string().max(4096).nullish(), requestId,
   mode: z.enum(['default', 'reconcile']).optional() });
 const diff = z.strictObject({ ...repository, sessionId: id, filePath, canonicalDir: z.string().max(4096).nullish(), requestId });
 const analyze = z.strictObject({ requestId, sessionId: id, jira: z.object({
   key, summary: z.string().max(4096), status: z.string().max(512), issueType: z.string().max(512).nullish(),
   description: z.string().max(65_536).nullish(),
-}), candidates: z.array(z.object(repository)).max(256) });
+}), candidates: z.array(z.object(repository)).max(256), extraRemoteProjectIds });
 const cancel = z.strictObject({ requestId: id });
 const diagnostics = z.strictObject({ sessionId: id.nullish(), runId: z.string().max(128).regex(/^[A-Za-z0-9_:-]+$/u).nullish(), jiraKey: z.string().max(80)
   .regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/iu).nullish(), includeLogs: z.boolean().optional(), requestId });
@@ -75,6 +80,7 @@ const saveDiagnostics = z.strictObject({ format: z.enum(['markdown', 'json']), c
 const batch = z.strictObject({
   originSessionId: id, jiraKey: key, jiraTitle: z.string().max(1000).optional(), submitSummary: z.string().max(1000).optional(), requestId,
   reviewers: z.array(z.string().max(254)).max(20).optional(), autoMerge: z.boolean().optional(),
+  extraRemoteProjectIds,
   items: z.array(z.strictObject({ ...repository, sessionId: id, sourceKind, displayName: key.optional(),
     rootCheckout: z.boolean().optional(), selectedPaths: z.array(filePath).min(1).max(4096),
     submitSummary: z.string().max(200).transform(summary => summary.replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim()).optional(),
@@ -256,6 +262,19 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
   });
   const service = createMekaReviewSubmitService({
     scopeKey, request,
+    getRemoteProjectBackend: () => getMekaP4SettingsService().getRemoteProjectBackend(),
+    mcprProvider: ctx => createMcprReviewProvider({
+      async callPluginCapability(input) {
+        ctx.beforeDispatch();
+        if (input.route === 'git.submit' && assertCanSubmit) {
+          await assertCanSubmit();
+          ctx.beforeDispatch();
+        }
+        const response = await getMekaRouterService().callPluginCapability(input);
+        ctx.beforeDispatch();
+        return response;
+      },
+    }),
     async checkAvailability(sessionId, ctx) {
       const current = () => {
         try { ctx.beforeDispatch(); return true; } catch { return false; }
@@ -277,7 +296,8 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
       return { projectKey: project?.jiraProjectKey, originScope: session.originScope };
     },
     collectCandidateWorkspaces: (sessionId, ctx, scope, originScope) =>
-      collectCandidateWorkspaces(host(ctx), sessionId, ctx.beforeDispatch, scope !== 'local', true, scope !== 'remote', originScope),
+      collectCandidateWorkspaces(host(ctx), sessionId, ctx.beforeDispatch,
+        scope !== 'local', true, scope !== 'remote', originScope, !sharedCurrent),
     scanCandidateChanges: (sessionId, directories, ctx, options) => {
       const workspace = host(ctx);
       return scanCandidateChanges(workspace, sessionId, directories, workspace.current, ctx.beforeDispatch, async () => {
@@ -415,7 +435,7 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
         // Report either probe if it settles during the fast snapshot.
         void readOrigin(sessionId).then(session => {
           eligible = Boolean(session && (!options.shared || session.originScope.kind !== 'remote_project'));
-          reviewScope = session?.originScope.kind;
+          reviewScope = session?.originScope.kind === 'remote_mcpr_project' ? 'remote_project' : session?.originScope.kind;
         }, () => { eligible = false; });
         void review.availability({ sessionId }).then(result => { canStartReview = result.available; });
         const snapshot = () => ({ sessionId, eligible, canStartReview, reviewScope, collabAccessMode: access() });
@@ -780,6 +800,17 @@ export function registerMekaReviewSubmitIpc(): void {
       });
     });
   }
+  ipcMain.handle('meka-review-submit:list-addable-repos', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (quitting) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
+    const input = addableRepos.safeParse(raw);
+    if (!input.success) throwReviewError('MEKA_REVIEW_INVALID_INPUT');
+    if (input.data.deviceId != null) return { supported: false, items: [] };
+    return observeReviewCall('ipc', 'list-addable-repos', input.data.sessionId, async () => {
+      try { return await service(event).listAddableRepos(input.data); }
+      catch (error) { rethrowReviewError(error); }
+    });
+  });
   ipcMain.handle('meka-review-submit:save-diagnostics', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
     const parsed = saveDiagnostics.safeParse(raw);

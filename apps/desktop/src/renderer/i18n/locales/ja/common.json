@@ -26242,6 +26242,15 @@
     "deleteFailed": "スキルの公開を削除できませんでした"
   },
   "mekaReviewSubmit": {
+    "addRepo": "リポジトリを追加",
+    "addRepoTitle": "リポジトリを追加",
+    "addRepoSearchPlaceholder": "リポジトリ名またはブランチで絞り込み",
+    "addRepoEmpty": "追加できるリモートプロジェクトはありません",
+    "addRepoAdded": "追加済み",
+    "removeRepo": "リポジトリを外す",
+    "guideMissingJira": "関連する Jira Issue を選択してください",
+    "guideMissingReviewer": "プログラマーのレビュアーを1人以上選択してください",
+    "guideSelectFilesOrAi": "レビューするファイルを選択するか、「AI で分析」を使ってください",
     "collabMemberTag": "共同作業中",
     "scanFailed": "スキャンに失敗しました",
     "retryScan": "再試行",

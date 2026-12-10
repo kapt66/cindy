@@ -4,6 +4,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { IpcMainInvokeEvent } from 'electron';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MCP_APPS_INVOKE } from '../../../shared/mcpApps.js';
+import type { McprCallRequest } from '../../../shared/mcpr-plugin-capability.js';
 import { SHARED_MEKA_REVIEW_PROXY_OP } from '../../mcp-apps/sharedMekaReview.js';
 import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
 import { createReviewService, invokeMekaReviewService, registerMekaReviewSubmitIpc } from '../mekaReviewSubmitIpc.js';
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   appOnce: vi.fn(), abortP4: vi.fn(), assertTrusted: vi.fn(), showSaveDialog: vi.fn(), writeFile: vi.fn(), remoteInvoke: vi.fn(),
   access: vi.fn(), getLogTail: vi.fn(), requestSnapshot: vi.fn(), setDiagnosticsCollector: vi.fn(), owner: { userId: 'owner' },
   auth: vi.fn(), readOrigin: vi.fn(), capability: vi.fn(), workspaces: vi.fn(), scan: vi.fn(), remoteService: vi.fn(),
+  backend: vi.fn(), routerCapability: vi.fn(),
 }));
 
 vi.mock('electron', () => ({ app: { once: mocks.appOnce, getVersion: () => '1.2.3' }, BrowserWindow: { fromWebContents: () => null },
@@ -41,6 +43,8 @@ vi.mock('../../discussion/discussionIpc.js', () => ({ readSessionCollabAccessMod
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => mocks.owner }));
 vi.mock('../../localDb/latestMessageText.js', () => ({ regenerateTitleMaterial: vi.fn() }));
 vi.mock('../../localDb/ipc/mekaProjects.js', () => ({ getMekaProjectById: vi.fn() }));
+vi.mock('../../meka-settings/ipc.js', () => ({ getMekaP4SettingsService: () => ({ getRemoteProjectBackend: mocks.backend }),
+  getMekaRouterService: () => ({ callPluginCapability: mocks.routerCapability }) }));
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestUtilityText: vi.fn() }));
 vi.mock('../../meka-p4-host/p4ProcessControl.js', () => ({ abortAllActiveP4Processes: mocks.abortP4 }));
 vi.mock('../../remote-workspace/index.js', () => ({ getPsbRemoteService: mocks.remoteService }));
@@ -58,6 +62,7 @@ beforeEach(() => {
   mocks.handlers.clear();
   mocks.access.mockReturnValue('free');
   mocks.auth.mockReturnValue({ isAuthenticated: false });
+  mocks.backend.mockResolvedValue('psb');
   mocks.readOrigin.mockResolvedValue(null);
   mocks.requestSnapshot.mockResolvedValue(null);
   mocks.getLogTail.mockResolvedValue({ ok: true, entries: [{ msg: 'Bearer fixture-secret' }], truncated: false });
@@ -65,6 +70,37 @@ beforeEach(() => {
   registerMekaReviewSubmitIpc();
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it('routes an MCPR project through the desktop capabilities and preserves a blocked publication message', async () => {
+  const sessionId = 'mcpr-session';
+  const instanceId = 'instance-1';
+  const originScope = { kind: 'remote_mcpr_project', remoteProjectId: instanceId };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ originScope });
+  mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [], linkedRemoteWorkspaces: [] });
+  const selectedPaths = ['game.ts'];
+  mocks.routerCapability.mockImplementation(async ({ route }: McprCallRequest) => ({ ok: true, route, contractVersion: 1,
+    output: route === 'git.preview' ? { changes: [{ path: selectedPaths[0], kind: 'modified' }] }
+      : route === 'git.diff' ? { path: selectedPaths[0], diff: '+remote' }
+        : route === 'git.submit' ? { status: 'blocked', reason: 'session-open' } : {},
+  }));
+  const fetch = vi.fn(async (_url: URL) => Response.json({ data: { items: [
+    { id: 'person', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program'] },
+  ] } }));
+  vi.stubGlobal('fetch', fetch);
+  const repoKey = 'mcpr:' + instanceId;
+  const repo = { targetType: 'mcpr_remote_git', targetKey: repoKey, repoKey, sessionId };
+  await expect(invoke('list-candidates', { sessionId, jiraKey: 'SAGA-101', scope: 'remote' }))
+    .resolves.toMatchObject({ candidates: [repo] });
+  await expect(invoke('read-file-diff', { ...repo, filePath: selectedPaths[0] })).resolves.toEqual({ diff: '+remote' });
+  await expect(invoke('submit-batch', { originSessionId: sessionId, jiraKey: 'SAGA-101', reviewers: ['kai@example.invalid'],
+    items: [{ ...repo, sourceKind: 'main_session', selectedPaths }] })).rejects.toMatchObject({
+    code: 'MEKA_REVIEW_UNAVAILABLE', message: expect.stringContaining('请先结束该远程项目上的活跃 Worker 后再提审'),
+  });
+  expect(mocks.routerCapability).toHaveBeenLastCalledWith(expect.objectContaining({ route: 'git.submit', scope: 'selected-instance',
+    input: expect.objectContaining({ instanceId, paths: selectedPaths, requireExactScope: true, title: 'SAGA-101' }) }));
+  expect(fetch.mock.calls.map(([url]) => url.pathname)).toEqual(['/api/people']);
+});
 
 it('validates the summary and preserves multiline details on the shared submission path', async () => {
   const originSessionId = 'shared-session';
@@ -104,8 +140,8 @@ it('reads both remote VCS diff shapes despite nullable flags and a dirty project
   const sessionId = 'diff-session';
   const workspace = { targetType: 'psb_remote_git', sourceKind: 'account_remote_workspace', workspaceId: 'workspace', repositoryId: 'git',
     repoKey: 'gitlab:one', targetKey: 'psb:one', displayName: 'Workspace', sessionId, changedFiles: [{ path: 'game.ts', action: 'edit' }] };
-  const project = { ...workspace, sourceKind: 'account_remote_project', workspaceId: null, remoteProjectId: 'project',
-    repoKey: 'gitlab:two', targetKey: 'psb-proj:two' };
+  const project = { ...workspace, sourceKind: 'account_remote_project', workspaceId: 'proj:project', remoteProjectId: 'project',
+    rootCheckout: false, repoKey: 'gitlab:two', targetKey: 'psb-proj:project' };
   mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
   const originScope = { kind: 'remote_workspace', workspaceId: 'workspace', psbSessionId: 'psb-session' };
   mocks.readOrigin.mockResolvedValue({ originScope });
@@ -133,6 +169,32 @@ it('reads both remote VCS diff shapes despite nullable flags and a dirty project
   expect(projectVcsRepository).toHaveBeenCalledExactlyOnceWith('project', { action: 'diff', path: 'game.ts', submodulePath: 'submodule' });
   expect(listMekaReviewEvents({ sessionId }).find(event => event.action === 'psb_project_repositories')?.message)
     .toContain('repositories.0:invalid_type');
+});
+
+it('queries the account project list for a trusted local session and skips it for shared guests', async () => {
+  const sessionId = 'local-session';
+  const originScope = { kind: 'local_session' };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ originScope });
+  mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [], linkedRemoteWorkspaces: [], linkedRemoteProjects: [] });
+  const fetch = vi.fn(async () => Response.json({ data: { projects: [
+    { id: 'ready', name: 'Game', state: 'ready', templateKey: 'team/game', branch: 'main', path: '/private' },
+    { id: 'creating', name: 'Other', state: 'creating' },
+  ] } }));
+  vi.stubGlobal('fetch', fetch);
+  await expect(invoke('list-addable-repos', { sessionId, deviceId, extraRemoteProjectIds: ['ready'] }))
+    .resolves.toEqual({ supported: false, items: [] });
+  await expect(invoke('list-addable-repos', { sessionId, extraRemoteProjectIds: ['../invalid'] }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  expect(mocks.assertTrusted).toHaveBeenCalledWith(event);
+  expect(mocks.remoteInvoke).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  await expect(invoke('list-addable-repos', { sessionId, extraRemoteProjectIds: ['ready'] })).resolves.toEqual({ supported: true, items: [
+    { remoteProjectId: 'ready', displayName: 'Game', repoKey: 'gitlab:team/game', branch: 'main', alreadyIncluded: true,
+      sourceKind: 'account_remote_project' },
+  ] });
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pathname: '/api/cindy/remote/projects' }),
+    expect.objectContaining({ method: 'GET' }));
 });
 
 it('guards single-repo scans and proxies valid requests through the shared session', async () => {

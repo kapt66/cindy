@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { formatMekaReviewTitle, type MekaReviewCandidateRepo } from '../../../shared/meka-review-submit.js';
 import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
 import { createMekaReviewSubmitService, runMekaReviewRequest, type MekaReviewSubmitServiceDeps } from '../mekaReviewSubmitService.js';
+import type { RemoteProjectReviewCandidate, RemoteProjectReviewProvider } from '../remoteProjectReviewProvider.js';
 
 const originSessionId = 'session-1';
 const jiraKey = 'SAGA-101';
@@ -15,13 +16,25 @@ const remote = { targetType: 'psb_remote_git' as const, repoKey: 'gitlab:team/ga
   repositoryId: 'git:game', rootCheckout: true, vcsState: 'ready', changedFiles: [{ path: 'game.ts', action: 'edit' }] };
 const personal = { ...remote, repoKey: 'gitlab:team/tools', sourceKind: 'account_remote_project' as const, targetKey: 'psb-proj:proj-2',
   workspaceId: 'proj:proj-2', repositoryId: 'git:tools', rootCheckout: false };
+const personalRoot = { ...personal, repoKey: 'gitlab:team/game', repositoryId: 'git:.', displayName: 'Personal game', rootCheckout: true };
+const workerProject = { remoteProjectId: 'proj-2', sourceKind: 'orca_worker' as const,
+  sessionId: 'worker', sourceSessionIds: ['worker'] };
 
 type OriginScope = Awaited<ReturnType<MekaReviewSubmitServiceDeps['readOrigin']>>['originScope'];
 const localScope = { kind: 'local_session' } as const;
 const workspaceScope = { kind: 'remote_workspace', workspaceId: 'work-1', psbSessionId: 'psb-session' } as const;
 const projectScope = { kind: 'remote_project', remoteProjectId: 'proj-2', psbSessionId: 'project-session' } as const;
+const mcprScope = { kind: 'remote_mcpr_project', remoteProjectId: 'mcpr-id' } as const;
+const mcprWorker = { ...workerProject, remoteProjectId: 'mcpr-id' };
+const mcprRoot: RemoteProjectReviewCandidate<'mcpr_remote_git'> = {
+  targetType: 'mcpr_remote_git', repoKind: 'git_root', remoteProjectId: 'mcpr-id', targetKey: 'mcpr:mcpr-id', repoKey: 'mcpr:mcpr-id',
+  displayName: 'Remote game', rootCheckout: true, sourceKind: 'account_remote_project', vcsState: 'ready', hasChanges: true,
+  changedFiles: [{ path: 'game.ts', action: 'edit' }],
+};
+const mcprModule: typeof mcprRoot = { ...mcprRoot, repoKind: 'git_submodule', submodulePath: 'tools', rootCheckout: false,
+  repoKey: 'mcpr:mcpr-id#tools', targetKey: 'mcpr:mcpr-id#tools' };
 
-function fixture(shared = false, originScope: OriginScope = localScope) {
+function fixture(shared = false, originScope: OriginScope = localScope, linkedRemoteProjects: typeof workerProject[] = []) {
   let account = 'owner:1';
   const request = vi.fn<MekaReviewSubmitServiceDeps['request']>(async (route, context, body) => {
     context.beforeDispatch();
@@ -32,8 +45,13 @@ function fixture(shared = false, originScope: OriginScope = localScope) {
       { id: 42, name: 'Lu', email: 'lu@example.invalid' },
     ] };
     if (route === '/api/auto-review/candidates/resolve') {
-      const issue = (body as { jiraKey?: string }).jiraKey;
-      return { projectKey: 'SAGA', batchId: issue ? 'batch-1' : null, jiraKey: issue, candidates: [localCandidate, remote, personal] };
+      const { jiraKey: issue, filterRemoteProjectId, filterWorkspaceId, includeAccountRemoteProjects, localCandidates } = body as {
+        jiraKey?: string; filterRemoteProjectId?: string; filterWorkspaceId?: string; includeAccountRemoteProjects: boolean; localCandidates: unknown[];
+      };
+      return { projectKey: 'SAGA', batchId: issue ? 'batch-1' : null, jiraKey: issue, candidates: [
+        ...(localCandidates.length ? [localCandidate] : []), ...(filterWorkspaceId ? [remote] : []),
+        ...(filterRemoteProjectId === 'proj-2' || includeAccountRemoteProjects ? [personal] : []),
+      ] };
     }
     return { batchId: 'batch-1', runs: [{ attached: false, run: {
       id: 'run-1', repoKey: localCandidate.repoKey, targetKey: localCandidate.targetKey, pipelineStage: 'collecting',
@@ -42,9 +60,11 @@ function fixture(shared = false, originScope: OriginScope = localScope) {
   const deps = {
     scopeKey: () => account,
     request,
+    getRemoteProjectBackend: async () => 'psb' as const,
     readOrigin: vi.fn<MekaReviewSubmitServiceDeps['readOrigin']>(async () => ({ projectKey: 'SAGA', originScope })),
     collectCandidateWorkspaces: vi.fn<MekaReviewSubmitServiceDeps['collectCandidateWorkspaces']>(async (_id, _ctx, _scope, originScope) => ({
       originSessionId, originScope, deviceId: 'device-1', localCandidates: [local],
+      linkedRemoteProjects,
       linkedRemoteWorkspaces: originScope.kind === 'remote_workspace' ? [{ ...local, psbSessionId: originScope.psbSessionId, workspaceId: originScope.workspaceId }] : [],
     })),
     scanCandidateChanges: vi.fn<MekaReviewSubmitServiceDeps['scanCandidateChanges']>(async () => ({ originSessionId, results: [{ directory: local.canonicalDir, p4Client: 'game-client',
@@ -59,7 +79,137 @@ function fixture(shared = false, originScope: OriginScope = localScope) {
   return { deps, service: createMekaReviewSubmitService(deps, { shared }), changeAccount: () => { account = 'owner:2'; } };
 }
 
+function mcprFixture(shared = false, originScope: OriginScope = localScope, linked = true) {
+  const { deps } = fixture(shared, originScope);
+  const collect = deps.collectCandidateWorkspaces.getMockImplementation()!;
+  deps.collectCandidateWorkspaces.mockImplementation(async (...args) => {
+    const source = await collect(...args);
+    return source && { ...source, linkedMcprProjects: linked ? [mcprWorker] : [] };
+  });
+  const provider = {
+    listAddableRoots: vi.fn<RemoteProjectReviewProvider<'mcpr_remote_git'>['listAddableRoots']>(async () => [
+      { remoteProjectId: 'mcpr-id', displayName: 'Remote game', repoKey: mcprRoot.repoKey },
+      { remoteProjectId: 'added', displayName: 'Added', repoKey: 'mcpr:added' },
+    ]),
+    scanProjectRepos: vi.fn<RemoteProjectReviewProvider<'mcpr_remote_git'>['scanProjectRepos']>(async id => ({
+      policy: { allowedTypes: [] }, candidates: [mcprRoot, mcprModule].map(row => ({ ...row, remoteProjectId: id,
+        targetKey: row.targetKey.replace('mcpr-id', id), repoKey: row.repoKey.replace('mcpr-id', id) })),
+    })),
+    readFileDiff: vi.fn<RemoteProjectReviewProvider['readFileDiff']>(async () => ({ diff: '+mcpr' })),
+    publishReview: vi.fn<RemoteProjectReviewProvider['publishReview']>(),
+  };
+  const service = createMekaReviewSubmitService({ ...deps, getRemoteProjectBackend: undefined, mcprProvider: () => provider }, { shared });
+  return { deps, provider, service };
+}
+
 const item = { ...localCandidate, selectedPaths: ['game.ts'] };
+
+describe('MCPR review', () => {
+  it('lists roots without scanning and discovers only linked or explicitly requested projects', async () => {
+    const { service, provider, deps } = mcprFixture();
+    const params = { sessionId: originSessionId, scope: 'remote' as const };
+    await expect(service.listAddableRepos(params)).resolves.toMatchObject({ supported: true, items: [
+      { remoteProjectId: 'mcpr-id', alreadyIncluded: true }, { remoteProjectId: 'added', alreadyIncluded: false },
+    ] });
+    expect(provider.scanProjectRepos).not.toHaveBeenCalled();
+    await expect(service.listCandidates(params)).resolves.toMatchObject({ candidates: [
+      { ...mcprWorker, repoKind: 'git_root' }, { ...mcprWorker, repoKind: 'git_submodule' },
+    ] });
+    await expect(service.listCandidates({ ...params, filterRemoteProjectId: 'added' })).resolves.toMatchObject({ candidates: [
+      { remoteProjectId: 'added', repoKind: 'git_root' }, { remoteProjectId: 'added', repoKind: 'git_submodule' },
+    ] });
+    expect(provider.scanProjectRepos.mock.calls).toEqual([['mcpr-id'], ['added']]);
+    expect(deps.request).not.toHaveBeenCalled();
+    const unlinked = mcprFixture(false, localScope, false);
+    await expect(unlinked.service.listCandidates(params)).resolves.toMatchObject({ candidates: [] });
+    expect(unlinked.provider.scanProjectRepos).not.toHaveBeenCalled();
+  });
+
+  it('scans only the bound MCPR project and reads its submodule diff for preview and analysis', async () => {
+    const { service, provider, deps } = mcprFixture(false, mcprScope);
+    await expect(service.listCandidates({ sessionId: originSessionId, scope: 'local' })).resolves.toMatchObject({ candidates: [] });
+    await expect(service.listCandidates({ sessionId: originSessionId, filterRemoteProjectId: 'other' })).resolves.toMatchObject({ candidates: [] });
+    const { candidates: [, candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote', extraRemoteProjectIds: ['other'] });
+    expect(candidate).toMatchObject({ sourceKind: 'main_session', sessionId: originSessionId, remoteProjectId: 'mcpr-id' });
+    await expect(service.scanRepo(candidate)).resolves.toMatchObject({ candidate: { repoKind: 'git_submodule' } });
+    await expect(service.readFileDiff({ ...candidate, filePath: 'game.ts' })).resolves.toEqual({ diff: '+mcpr' });
+    await expect(service.analyzeScope({ sessionId: originSessionId, jira: { key: jiraKey, summary: 'Game', status: 'Open' }, candidates: [candidate] }))
+      .resolves.toMatchObject({ ok: true });
+    expect(provider.readFileDiff.mock.calls).toEqual([['mcpr-id', 'game.ts', 'tools'], ['mcpr-id', 'game.ts', 'tools']]);
+    expect(provider.scanProjectRepos.mock.calls).toEqual([['mcpr-id'], ['mcpr-id']]);
+    expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
+    expect(deps.request).not.toHaveBeenCalled();
+  });
+
+  it('keeps shared discovery confined to current task bindings', async () => {
+    const { service, provider, deps } = mcprFixture(true);
+    const params = { sessionId: originSessionId, extraRemoteProjectIds: ['private'] };
+    await expect(service.listAddableRepos(params)).resolves.toEqual({ supported: false, items: [] });
+    const { candidates } = await service.listCandidates({ ...params, scope: 'remote' });
+    expect(candidates).toHaveLength(2);
+    expect(provider.listAddableRoots).not.toHaveBeenCalled();
+    expect(provider.scanProjectRepos).toHaveBeenCalledExactlyOnceWith('mcpr-id');
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, extraRemoteProjectIds: ['private'], items: [{
+      ...candidates[0], targetKey: 'mcpr:private', repoKey: 'mcpr:private', selectedPaths: ['game.ts'],
+    }] })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+    expect(provider.publishReview).not.toHaveBeenCalled();
+    deps.collectCandidateWorkspaces.mockResolvedValueOnce({ originScope: localScope, originSessionId, deviceId: 'device',
+      localCandidates: [], linkedRemoteWorkspaces: [], linkedMcprProjects: [] });
+    await expect(service.readFileDiff({ ...candidates[0], filePath: 'game.ts' })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+    expect(provider.readFileDiff).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('registers authoritative MCPR receipts in one batch when mixed=%s', async mixed => {
+    const { service, provider, deps } = mcprFixture();
+    const { candidates } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
+    const receipt = { remoteProjectId: 'mcpr-id', repoKey: 'gitlab:team/game', mergeRequestIid: 17,
+      mergeRequestUrl: 'https://gitlab.example.test/team/game/-/merge_requests/17', sourceBranch: 'review/game', targetBranch: 'main',
+      commitSha: 'a'.repeat(40) };
+    const moduleReceipt = { ...receipt, submodulePath: 'tools', repoKey: 'gitlab:team/tools', mergeRequestIid: 18,
+      mergeRequestUrl: 'https://gitlab.example.test/team/tools/-/merge_requests/18' };
+    provider.publishReview.mockResolvedValue([moduleReceipt, receipt]);
+    const request = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (...args) => {
+      if (!args[0].endsWith('/runs/batch')) return request(...args);
+      const { items, batchId } = args[2] as { batchId: string; items: Array<{ repoKey: string; targetKey: string }> };
+      return { batchId, runs: items.map(({ repoKey, targetKey }, i) => ({
+        attached: false, run: { id: 'run-' + i, repoKey, targetKey, pipelineStage: 'collecting' },
+      })) };
+    });
+    const description = ['Repair startup.', '', '- Preserve exact paths.'].join(String.fromCharCode(10));
+    const items = [...(mixed ? [item] : []), ...candidates.map(row => ({ ...row, description, selectedPaths: ['game.ts'] }))];
+    const result = await service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game', submitSummary: 'Fix', reviewers, autoMerge: true, items });
+    expect(result.batchId).toMatch(mixed ? /^batch-1$/u : /^[a-f0-9-]{36}$/u);
+    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program',
+      ...(mixed ? ['/api/auto-review/candidates/resolve'] : []), '/api/auto-review/runs/batch']);
+    expect(provider.publishReview).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ remoteProjectId: 'mcpr-id', selectedPaths: ['game.ts'], submitTitle: 'SAGA-101 Game - Fix', description }),
+      expect.objectContaining({ submodulePath: 'tools', selectedPaths: ['game.ts'], submitTitle: 'SAGA-101 Game - Fix', description }),
+    ]);
+    expect(provider.publishReview.mock.invocationCallOrder[0]).toBeLessThan(deps.request.mock.invocationCallOrder.at(-1)!);
+    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
+      batchId: result.batchId, reviewers, autoMerge: true, items: [
+        ...(mixed ? [expect.objectContaining({ targetType: 'local_p4', bindLocalSession: true })] : []),
+        expect.objectContaining({ targetType: 'mcpr_remote_git', repoKey: receipt.repoKey, targetKey: 'mcpr:17',
+          externalReview: { mergeRequestIid: 17, mergeRequestUrl: receipt.mergeRequestUrl, sourceBranch: receipt.sourceBranch,
+            targetBranch: 'main', commitSha: receipt.commitSha } }),
+        expect.objectContaining({ targetType: 'mcpr_remote_git', repoKey: moduleReceipt.repoKey, targetKey: 'mcpr:18' }),
+      ],
+    }));
+  });
+
+  it('does not register a PSB batch if MCPR publication fails', async () => {
+    const { service, provider, deps } = mcprFixture();
+    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
+    provider.publishReview.mockRejectedValueOnce(new Error('请先结束该远程项目上的活跃 Worker 后再提审'));
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers,
+      items: [item, { ...candidate, selectedPaths: ['game.ts'] }] })).rejects.toMatchObject({
+      code: 'MEKA_REVIEW_UNAVAILABLE', message: expect.stringContaining('请先结束该远程项目上的活跃 Worker 后再提审'),
+    });
+    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program', '/api/auto-review/candidates/resolve']);
+    expect(deps.notifySubmitted).not.toHaveBeenCalled();
+  });
+});
 
 describe('Meka review submission', () => {
   it('formats one-line review titles and strips an existing Jira prefix from legacy descriptions', () => {
@@ -86,13 +236,13 @@ describe('Meka review submission', () => {
   });
 
   it('lists preview candidates and retains host-verified local and remote diff bindings', async () => {
-    const { service, deps } = fixture();
+    const { service, deps } = fixture(false, localScope, [workerProject]);
     const { candidates, batchId } = await service.listCandidates({ sessionId: originSessionId, refreshRemoteVcs: true });
     expect(batchId).toBeNull();
     expect(candidates).toMatchObject([
       { repoKind: 'p4', canonicalDir: local.canonicalDir, p4Client: 'game-client', depotRoot: '//depot/game',
         changedFiles: [{ path: 'game.ts', action: 'edit', binary: false }] },
-      { repoKind: 'git_submodule', remoteProjectId: 'proj-2', repositoryId: 'git:tools' },
+      { repoKind: 'git_submodule', repositoryId: 'git:tools', ...workerProject },
     ]);
     expect(deps.request).toHaveBeenCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
       jiraKey: undefined, projectKey: 'SAGA', refreshRemoteVcs: true,
@@ -113,7 +263,7 @@ describe('Meka review submission', () => {
   });
 
   it('discovers local and remote repos independently and retains both for subsequent actions', async () => {
-    const { service, deps } = fixture();
+    const { service, deps } = fixture(false, localScope, [workerProject]);
     const localResult = await service.listCandidates({ sessionId: originSessionId, scope: 'local' });
     expect(localResult.candidates).toMatchObject([{ targetType: 'local_p4', repoKey: 'p4:SAGA', vcsState: 'ready' }]);
     expect(deps.request).not.toHaveBeenCalled();
@@ -122,9 +272,100 @@ describe('Meka review submission', () => {
     const remoteResult = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
     expect(remoteResult.candidates.map(row => row.targetType)).toEqual(['psb_remote_git']);
     expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
-    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({ localCandidates: [] }));
+    expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
+      localCandidates: [], filterRemoteProjectId: 'proj-2', includeAccountRemoteWorkspaces: false, includeAccountRemoteProjects: false,
+    }));
     await expect(service.readFileDiff({ ...localResult.candidates[0], filePath: 'game.ts' })).resolves.toEqual({ diff: '+changed' });
     await expect(service.readFileDiff({ ...remoteResult.candidates[0], filePath: 'game.ts' })).resolves.toEqual({ diff: '+changed' });
+  });
+
+  it('skips PSB resolution when a local session has no linked or added projects', async () => {
+    const { service, deps } = fixture();
+    await expect(service.listCandidates({ sessionId: originSessionId, scope: 'remote' })).resolves.toMatchObject({ candidates: [] });
+    expect(deps.request).not.toHaveBeenCalled();
+    expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
+  });
+
+  it('queries only the selected root project and uses its verified root and submodule for analysis and submission', async () => {
+    const { service, deps } = fixture(false, localScope, [{ ...workerProject, remoteProjectId: 'worker-project' }]);
+    const response = { projectKey: 'SAGA', jiraKey, batchId: 'batch-1', candidates: [personalRoot, personal, remote,
+      { ...personal, targetKey: 'psb-proj:unselected' }] };
+    deps.request.mockResolvedValueOnce(response);
+    const { candidates } = await service.listCandidates({ sessionId: originSessionId, jiraKey, filterRemoteProjectId: 'proj-2',
+      extraRemoteProjectIds: ['proj-2', 'unselected'] });
+    expect(candidates.map(({ repoKind, remoteProjectId }) => [repoKind, remoteProjectId])).toEqual([
+      ['git_root', 'proj-2'], ['git_submodule', 'proj-2'],
+    ]);
+    expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
+      filterRemoteProjectId: 'proj-2', localCandidates: [], includeAccountRemoteProjects: false, includeAccountRemoteWorkspaces: false,
+    }));
+    expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
+    await expect(service.analyzeScope({ sessionId: originSessionId, jira: { key: jiraKey, summary: 'Game startup', status: 'Open' },
+      extraRemoteProjectIds: ['proj-2'], candidates })).resolves.toMatchObject({ ok: true });
+    expect(deps.readCandidateDiff).toHaveBeenCalledTimes(2);
+    const request = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (...args) => {
+      if (args[0].endsWith('/candidates/resolve')) return response;
+      if (args[0].endsWith('/runs/batch')) return { batchId: 'batch-1', runs: candidates.map(({ repoKey, targetKey }, index) => ({
+        attached: false, run: { id: 'run-' + index, repoKey, targetKey, pipelineStage: 'collecting' },
+      })) };
+      return request(...args);
+    });
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, extraRemoteProjectIds: ['proj-2'],
+      items: candidates.map(row => ({ ...row, selectedPaths: ['game.ts'] })) })).resolves.toMatchObject({ batchId: 'batch-1' });
+    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
+      items: [expect.objectContaining({ repositoryId: 'git:.' }), expect.objectContaining({ repositoryId: 'git:tools' })],
+    }));
+  });
+
+  it('submits a default Worker project with the identity PSB stored for the batch', async () => {
+    const { service, deps } = fixture(false, localScope, [workerProject]);
+    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
+    const request = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (...args) => args[0].endsWith('/runs/batch') ? { batchId: 'batch-1', runs: [{
+      attached: false, run: { id: 'run', repoKey: personal.repoKey, targetKey: personal.targetKey, pipelineStage: 'collecting' },
+    }] } : request(...args));
+    expect(candidate).toMatchObject(workerProject);
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers,
+      items: [{ ...candidate, selectedPaths: ['game.ts'] }] })).resolves.toMatchObject({ runs: [{ runId: 'run' }] });
+    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
+      items: [expect.objectContaining({ sourceKind: 'account_remote_project', sessionId: originSessionId })],
+    }));
+  });
+
+  it('reads only ready roots from the account project list and marks linked and explicitly added projects', async () => {
+    const { service, deps } = fixture(false, localScope, [workerProject]);
+    deps.request.mockResolvedValueOnce({ projects: [
+      { id: 'proj-2', name: 'Worker project', templateKey: 'team/game', branch: 'feature', state: 'ready' },
+      { id: 'added', name: 'Added project', state: 'ready' }, { id: 'available', name: 'Available project', state: 'ready' },
+      { id: 'failed', name: 'Failed project', state: 'failed' },
+    ] });
+    await expect(service.listAddableRepos({ sessionId: originSessionId, extraRemoteProjectIds: ['added'] })).resolves.toMatchObject({
+      supported: true, items: [
+        { remoteProjectId: 'proj-2', repoKey: 'gitlab:team/game', branch: 'feature', alreadyIncluded: true, sourceKind: 'account_remote_project' },
+        { remoteProjectId: 'added', alreadyIncluded: true }, { remoteProjectId: 'available', alreadyIncluded: false },
+      ],
+    });
+    expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/cindy/remote/projects', expect.anything());
+    expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
+  });
+
+  it('blocks account projects from shared review discovery, listing, analysis, and submission', async () => {
+    const { service, deps } = fixture(true, localScope, [workerProject]);
+    const extraRemoteProjectIds = ['proj-2'];
+    await expect(service.listAddableRepos({ sessionId: originSessionId, extraRemoteProjectIds })).resolves.toEqual({ supported: false, items: [] });
+    await expect(service.listCandidates({ sessionId: originSessionId, filterRemoteProjectId: 'proj-2', extraRemoteProjectIds }))
+      .resolves.toMatchObject({ candidates: [] });
+    await service.analyzeScope({ sessionId: originSessionId, extraRemoteProjectIds, candidates: [personal],
+      jira: { key: jiraKey, summary: 'Game startup', status: 'Open' } });
+    expect(deps.readCandidateDiff).not.toHaveBeenCalled();
+    expect(deps.request).not.toHaveBeenCalled();
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, extraRemoteProjectIds,
+      items: [{ ...personal, selectedPaths: ['game.ts'] }] })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program']);
+    const nonLocal = fixture(false, projectScope);
+    await expect(nonLocal.service.listAddableRepos({ sessionId: originSessionId })).resolves.toEqual({ supported: false, items: [] });
+    expect(nonLocal.deps.request).not.toHaveBeenCalled();
   });
 
   it('scans just the authorized local repo, marks unopened files, and validates them when submitting', async () => {
@@ -302,7 +543,7 @@ describe('Meka review submission', () => {
         { run: { id: null, repoKey: personal.repoKey, targetKey: personal.targetKey, pipelineStage: 'collecting' }, attached: null },
       ],
     } : request(...args));
-    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item,
+    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, extraRemoteProjectIds: ['proj-2'], items: [item,
       { ...personal, sourceKind: 'account_remote_project', selectedPaths: ['game.ts'] },
     ] })).resolves.toMatchObject({ batchId: 'batch-1', submitTitle: jiraKey, runs: [{ runId: 'run-1' }] });
     expect(deps.notifySubmitted).toHaveBeenCalledOnce();
@@ -320,10 +561,11 @@ describe('Meka review submission', () => {
       existingActiveRun: { runId: 'run-3', pipelineStage: 'collecting', revision: 3, autoMerge: true } };
     deps.scanCandidateChanges.mockResolvedValueOnce({ originSessionId, results: [{ directory: local.canonicalDir,
       hasChanges: true, files: [{ ...localFile, isBinary: false }], warnings: ['P4 entry skipped'] }] });
-    deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null,
-      candidates: [localCandidate, { ...personal, ...remoteMetadata, scanError: 'Remote scan pending', vcsState: 'scanning' }] });
+    deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null, candidates: [localCandidate] })
+      .mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null,
+        candidates: [{ ...personal, ...remoteMetadata, scanError: 'Remote scan pending', vcsState: 'scanning' }] });
 
-    await expect(service.listCandidates({ sessionId: originSessionId })).resolves.toMatchObject({ remoteScanPending: true, candidates: [
+    await expect(service.listCandidates({ sessionId: originSessionId, extraRemoteProjectIds: ['proj-2'] })).resolves.toMatchObject({ remoteScanPending: true, candidates: [
       { changedFiles: [{ ...localFile, binary: false }], scanWarnings: ['P4 entry skipped'] }, remoteMetadata,
     ] });
   });
@@ -367,7 +609,7 @@ describe('Meka review submission', () => {
       expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/auto-review/candidates/resolve', expect.anything(), expect.anything());
       await vi.advanceTimersByTimeAsync(4_499);
       await expect(pending).resolves.toMatchObject({ warnings: ['[psb_resolve] 部分远程仓库返回的数据无法读取。'], candidates: [
-        { targetType: 'local_p4', vcsState: 'ready', changedFiles: [{ path: 'game.ts' }] }, { targetType: 'psb_remote_git' },
+        { targetType: 'local_p4', vcsState: 'ready', changedFiles: [{ path: 'game.ts' }] },
         { targetKey: slow.canonicalDir, scanError: '[p4_scan] 本地 P4 扫描超时，请重试。' },
       ] });
       expect(deps.scanCandidateChanges.mock.calls[0][2].signal.aborted).toBe(true);
@@ -379,7 +621,7 @@ describe('Meka review submission', () => {
     deps.scanCandidateChanges.mockResolvedValueOnce({ originSessionId, results: [{ directory: local.canonicalDir,
       hasChanges: false, files: [], vcsState: 'scanning' }] });
     await expect(service.listCandidates({ sessionId: originSessionId })).resolves.toMatchObject({ remoteScanPending: true,
-      candidates: [expect.objectContaining({ vcsState: 'scanning' }), expect.anything()] });
+      candidates: [expect.objectContaining({ vcsState: 'scanning' })] });
     await service.listCandidatesForDiagnostics({ sessionId: originSessionId }, new AbortController().signal);
     expect(deps.scanCandidateChanges).toHaveBeenLastCalledWith(originSessionId, [local.canonicalDir], expect.anything(),
       { mode: 'fast', forceRefresh: false });
@@ -427,6 +669,7 @@ describe('Meka review submission', () => {
       })),
     } : request(...args));
     await expect(service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game startup', submitSummary: 'Fix initialization', reviewers,
+      extraRemoteProjectIds: ['proj-2'],
       items: [{ ...item, submitSummary: ' Repair startup ', description: 'Restore startup.\n\n- Check the runtime.' },
         { ...personal, selectedPaths: ['game.ts'], submitSummary: gitSummary, description: 'Git details\n- Update scripts.' }],
     })).resolves.toMatchObject({ batchId: 'batch-1', submitTitle: 'SAGA-101 Game startup - Fix initialization', runs: [{ runId: 'run-0' }, { runId: 'run-1' }] });

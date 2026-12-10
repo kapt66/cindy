@@ -26232,6 +26232,15 @@
     "deleteFailed": "Could not delete the Skill publication"
   },
   "mekaReviewSubmit": {
+    "addRepo": "Tambah repositori",
+    "addRepoTitle": "Tambah repositori",
+    "addRepoSearchPlaceholder": "Filter berdasarkan nama repositori atau cabang",
+    "addRepoEmpty": "Tidak ada proyek jarak jauh lain yang dapat ditambahkan",
+    "addRepoAdded": "Ditambahkan",
+    "removeRepo": "Hapus repositori",
+    "guideMissingJira": "Pilih isu Jira",
+    "guideMissingReviewer": "Pilih minimal satu peninjau dari tim pemrograman",
+    "guideSelectFilesOrAi": "Pilih berkas untuk ditinjau atau gunakan “Analisis dengan AI”",
     "collabMemberTag": "Sedang berkolaborasi",
     "scanFailed": "Pemindaian gagal",
     "retryScan": "Coba lagi",

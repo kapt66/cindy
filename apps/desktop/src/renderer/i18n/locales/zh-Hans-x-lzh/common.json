@@ -26986,6 +26986,15 @@
     "deleteFailed": "无法删除技能发布"
   },
   "mekaReviewSubmit": {
+    "addRepo": "添仓库",
+    "addRepoTitle": "添仓库",
+    "addRepoSearchPlaceholder": "依仓库之名或分支筛之",
+    "addRepoEmpty": "暂无可添之远程项目",
+    "addRepoAdded": "已添",
+    "removeRepo": "移除仓库",
+    "guideMissingJira": "请择所系 Jira 单",
+    "guideMissingReviewer": "请择程序评审者至少一人",
+    "guideSelectFilesOrAi": "请择待审文件，或点「AI 自动分析」",
     "collabMemberTag": "共作中",
     "scanFailed": "扫描未成",
     "retryScan": "重试",

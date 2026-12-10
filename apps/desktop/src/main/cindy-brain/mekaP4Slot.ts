@@ -79,7 +79,8 @@ interface MekaP4CandidateSource {
 export type MekaReviewOriginScope =
   | { kind: 'local_session' }
   | { kind: 'remote_workspace'; psbSessionId: string; workspaceId: string }
-  | { kind: 'remote_project'; psbSessionId: string; remoteProjectId: string };
+  | { kind: 'remote_project'; psbSessionId: string; remoteProjectId: string }
+  | { kind: 'remote_mcpr_project'; remoteProjectId: string };
 
 export interface MekaP4CandidateWorkspaces {
   originSessionId: string;
@@ -87,6 +88,8 @@ export interface MekaP4CandidateWorkspaces {
   deviceId: string;
   localCandidates: Array<MekaP4CandidateSource & { canonicalDir: string }>;
   linkedRemoteWorkspaces: Array<MekaP4CandidateSource & { psbSessionId: string; workspaceId: string }>;
+  linkedRemoteProjects?: Array<MekaP4CandidateSource & { remoteProjectId: string; psbSessionId?: string }>;
+  linkedMcprProjects?: Array<MekaP4CandidateSource & { remoteProjectId: string }>;
 }
 export interface MekaP4CandidateChanges {
   originSessionId: string;
