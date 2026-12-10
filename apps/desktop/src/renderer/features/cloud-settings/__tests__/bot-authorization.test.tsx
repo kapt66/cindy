@@ -321,6 +321,7 @@ type PickerProps = {
   onUnifiedSelect: (selection: Record<string, unknown>) => unknown;
   fallbackOption?: { active: boolean; onSelect: () => unknown };
   configurationEnabled?: unknown;
+  resolvedTriggerSource?: { sourceName?: string; modelName: string };
 };
 const pickers = vi.hoisted(() => ({ model: null as PickerProps | null, permission: null as PickerProps | null }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
@@ -335,7 +336,51 @@ vi.mock('@/components/new-chat/PermissionSelector', () => ({
     return <span>Target permission picker</span>;
   },
 }));
+const cloudPluginEngines = vi.hoisted(() => ({
+  options: vi.fn(),
+  findEngine: vi.fn<(providerId: string | null, deviceId?: string | null) => {
+    name: string;
+    models: { id: string; displayName: string }[];
+  } | null>(() => null),
+  readCatalogue: vi.fn(),
+}));
+vi.mock('@/hooks/usePickerPluginEngines', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/hooks/usePickerPluginEngines')>(),
+  usePickerPluginEngines: (options: unknown) => {
+    cloudPluginEngines.options(options);
+    return cloudPluginEngines;
+  },
+}));
 import { CloudImSettings } from '../CloudImSettings';
+import { IM_DEFAULT_SETTINGS, type ImDefaultSettingsState } from '../../../../shared/imDefaultSettings';
+
+it('displays the cloud Host automatic plugin route without changing its saved settings', async () => {
+  const client = createTrialCloudSettingsClient();
+  const [state] = await client.read(['imFeishu']);
+  const providerId = 'acp-plugin:fixture:engine';
+  cloudPluginEngines.findEngine.mockReturnValueOnce({
+    name: 'Cloud engine',
+    models: [{ id: 'fixture-plugin-model', displayName: 'Cloud model' }],
+  });
+  const save = vi.fn();
+  const display: ImDefaultSettingsState = {
+    ...IM_DEFAULT_SETTINGS,
+    agentKind: 'acp',
+    agents: {
+      ...IM_DEFAULT_SETTINGS.agents,
+      acp: { providerId, model: 'fixture-plugin-model', effort: '' },
+    },
+    automaticModel: true,
+    isCustomized: false,
+    customizedKeys: [],
+    defaults: IM_DEFAULT_SETTINGS,
+  };
+  render(<CloudImSettings itemId="bot:feishu" deviceId="cloud-target" name="Cloud" disabled={false}
+    save={save} states={{ imFeishu: state }} display={display} />);
+  expect(cloudPluginEngines.options).toHaveBeenLastCalledWith({ enabled: true, hostDeviceId: 'cloud-target', activeDeviceId: null });
+  expect(pickers.model!.resolvedTriggerSource).toEqual({ sourceName: 'Cloud engine', modelName: 'Cloud model' });
+  expect(save).not.toHaveBeenCalled();
+});
 it('saves an admitted target route, rejects a local-only route and resets only that channel', async () => {
   const client = createTrialCloudSettingsClient();
   const [state] = await client.read(['imFeishu']);

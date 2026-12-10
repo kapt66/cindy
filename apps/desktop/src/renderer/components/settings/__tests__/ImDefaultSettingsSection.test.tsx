@@ -79,9 +79,11 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
   useDeviceProviders: () => ({ providers: [], loading: false }),
 }));
 
-vi.mock('../useSettingsPluginEngines', () => ({
-  useSettingsPluginEngines: () => ({
+vi.mock('@/hooks/usePickerPluginEngines', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/hooks/usePickerPluginEngines')>(),
+  usePickerPluginEngines: () => ({
     engines: capabilityMockState.pluginEngines,
+    localDeviceId: null,
     readCatalogue: vi.fn(),
     hasSources: capabilityMockState.pluginEngines.length > 0,
   }),

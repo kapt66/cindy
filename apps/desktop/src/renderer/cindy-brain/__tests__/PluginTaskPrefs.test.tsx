@@ -3,12 +3,23 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PluginTaskPrefs } from '../PluginTaskPrefs';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { findPluginEngineForDisplay } from '@/lib/pluginEngineSelection';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
+import type { PluginEngineView } from '../../../shared/pluginEngines';
+
+const antigravity: PluginEngineView = {
+  key: 'antigravity:agy', providerId: 'acp-plugin:antigravity:agy', ghostId: 'antigravity', harnessId: 'agy',
+  name: 'Antigravity', models: [{ id: 'gemini-4-neon', displayName: 'Gemini Neon' }],
+  availability: { state: 'available' }, permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask',
+};
 
 const state = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
   auxiliaryModelLabel: 'Grok 4.6' as string | null | undefined,
   ready: undefined as boolean | undefined,
+  engines: [] as PluginEngineView[],
+  enginesSettled: false,
   save: vi.fn(),
   listeners: new Set<(payload: { ghostId: string | null }) => void>(),
 }));
@@ -20,6 +31,11 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('@/hooks/useAvailableAgents', () => ({ useModelPickerAgents: () => [] }));
+vi.mock('@/hooks/usePluginEngines', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/usePluginEngines')>()),
+  usePluginEngines: () => state.engines,
+  usePluginEnginesSettled: () => state.enginesSettled,
+}));
 vi.mock('@/hooks/useModelRouteDevices', () => ({
   // Like the real hook: a controlled computer that lists its own sources reads them through itself.
   useModelRouteDevices: ({ controlledDeviceId }: { controlledDeviceId: string | null }) => ({
@@ -45,6 +61,12 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({ ModelSelector: (props: a
     providerId: 'acp-plugin:antigravity:agy', modelId: 'gemini-4-neon', effort: 'high',
   })}>acp</button> : null}
   <span data-testid="trigger-catalog">{props.deviceId ?? 'local'}</span>
+  <span data-testid="builtin-selected-device">{props.remoteAgent?.selectedDeviceId ?? 'home'}</span>
+  {props.pluginEngines?.active && <span data-testid="active-engine">{
+    findPluginEngineForDisplay(props.pluginEngines.engines, props.pluginEngines.active)?.name
+      ?? (props.pluginEngines.catalogueLoading ? 'loading' : 'unavailable')
+  }</span>}
+  {!!props.openRequest && <span>Picker requested</span>}
   {props.modelGroups?.onPickMerged ? (
     <button
       data-testid="pick-merged"
@@ -79,6 +101,8 @@ beforeEach(() => {
   state.config = {};
   state.auxiliaryModelLabel = 'Grok 4.6';
   state.ready = undefined;
+  state.engines = [];
+  state.enginesSettled = false;
   state.listeners.clear();
   // The real store replaces the whole card; the next synchronous mirror read sees it.
   state.save.mockReset().mockImplementation(async (_id, config) => {
@@ -98,7 +122,10 @@ beforeEach(() => {
     },
   } };
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setCurrentAuthDeviceId(null);
+});
 // unit: the shared picker must expose and persist the ordinary three modes,
 // without silently changing a retained legacy setting just by opening the page.
 it('offers full access and saves only after the user changes the legacy choice', async () => {
@@ -355,6 +382,50 @@ it('saves a plugin-engine (acp) selection with fastMode false for task-capable p
     effort: 'high',
     fastMode: false,
   }));
+});
+
+it('reopens a saved local Antigravity preference carrying the machine ID on the local catalogue', () => {
+  setCurrentAuthDeviceId('this-device');
+  state.config = { agentKind: 'acp', providerId: antigravity.providerId, model: 'gemini-4-neon', agentDeviceId: 'this-device' };
+  state.engines = [antigravity];
+  state.enginesSettled = true;
+  render(<PluginTaskPrefs ghostId="plugin" />);
+  expect(screen.getByTestId('active-engine').textContent).toBe('Antigravity');
+  expect(screen.getByTestId('trigger-catalog').textContent).toBe('local');
+  expect(screen.getByTestId('builtin-selected-device').textContent).toBe('home');
+  expect(screen.queryByText('settings.ghosts.detail.errandPrefs.remoteQuickAnswerHint')).toBeNull();
+  expect(screen.queryByText('orca.createWorker.savedModelUnavailable')).toBeNull();
+  expect(state.save).not.toHaveBeenCalled();
+});
+
+it('keeps the controlled Host built-in catalogue when the ACP engine runs on another device', () => {
+  setCurrentAuthDeviceId('this-device');
+  render(<PluginTaskPrefs ghostId="plugin" remote={{
+    deviceId: 'host',
+    value: { revision: '1', config: { agentKind: 'acp', providerId: antigravity.providerId, model: 'gemini-4-neon', agentDeviceId: 'this-device' },
+      permissionModes: ['ask'], defaultPermissionMode: 'ask', remoteRoutes: true },
+    auxiliaryModelLabel: null,
+    onChange: vi.fn(),
+  }} />);
+  expect(screen.getByTestId('trigger-catalog').textContent).toBe('host');
+  expect(screen.getByTestId('builtin-selected-device').textContent).toBe('home');
+  expect(screen.getByText('settings.ghosts.detail.errandPrefs.remoteQuickAnswerHint')).toBeTruthy();
+});
+
+it('offers reselection and reset only after an unreachable saved engine catalogue settles', async () => {
+  state.config = { agentKind: 'acp', providerId: antigravity.providerId, model: 'gemini-4-neon', permissionMode: 'auto', workingDir: '/selected' };
+  const { rerender } = render(<PluginTaskPrefs ghostId="plugin" />);
+  expect(screen.getByTestId('active-engine').textContent).toBe('loading');
+  expect(screen.queryByText('orca.createWorker.savedModelUnavailable')).toBeNull();
+  state.enginesSettled = true;
+  rerender(<PluginTaskPrefs ghostId="plugin" />);
+  expect(screen.getByText('orca.createWorker.savedModelUnavailable')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.reselectModel' }));
+  expect(screen.getByText('Picker requested')).toBeTruthy();
+  expect(state.save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.errandPrefs.restoreModel' }));
+  await waitFor(() => expect(state.save).toHaveBeenCalledExactlyOnceWith('plugin', { permissionMode: 'auto', workingDir: '/selected' }));
+  expect(screen.queryByText('orca.createWorker.savedModelUnavailable')).toBeNull();
 });
 
 // 回归依据：PluginTaskPrefs 此前对合并供应商路由走 onAttach，既跳过实时选路又触发二次保存；

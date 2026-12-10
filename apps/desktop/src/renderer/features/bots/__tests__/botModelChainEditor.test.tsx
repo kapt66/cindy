@@ -39,6 +39,7 @@ vi.mock('@/hooks/usePluginEngines', () => ({
     read: pluginEngineState.readDevicePluginEngines,
   }),
   usePluginEngines: () => pluginEngineState.local,
+  usePluginEnginesSettled: () => true,
   useRemotePluginEngines: () => ({ engines: pluginEngineState.remote, refresh: vi.fn() }),
 }));
 

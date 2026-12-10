@@ -8,7 +8,12 @@ import { GHOST_ERRAND_PERMISSION_MODES } from '../../shared/ghost.js';
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import { isPluginTaskAgentDeviceId, PLUGIN_TASK_PERMISSION_MODES } from '../../shared/pluginTasks.js';
 import { isPluginEngineModelRouteAvailable } from './ghostModelPicker.js';
-import { PLUGIN_TASK_EFFORTS, type PluginTaskConfig } from './pluginTaskPrefsStore.js';
+import {
+  normalizePluginTaskAgentDeviceId,
+  PLUGIN_TASK_EFFORTS,
+  projectPluginTaskConfig,
+  type PluginTaskConfig,
+} from './pluginTaskPrefsStore.js';
 import type { PluginTaskPreferences } from '@cindy/device-link';
 
 /** Host-owned task overrides. Never called from a plugin page's generic fetch/relay. */
@@ -24,9 +29,10 @@ export class MobileTaskSettings {
     },
   ) {}
   read(id: string, installRevision: string): PluginTaskPreferences {
-    const { workingDir: _privatePath, ...config } = this.deps.read(id);
+    const current = projectPluginTaskConfig(this.deps.read(id));
+    const { workingDir: _privatePath, ...config } = current;
     return {
-      revision: this.revision(id, installRevision),
+      revision: this.revision(current, installRevision),
       config,
       permissionModes: [...PLUGIN_TASK_PERMISSION_MODES],
       defaultPermissionMode: 'ask',
@@ -34,9 +40,9 @@ export class MobileTaskSettings {
       remoteRoutes: true,
     };
   }
-  private revision(id: string, installation: string) {
+  private revision(config: PluginTaskConfig, installation: string) {
     return createHash('sha256')
-      .update(JSON.stringify([installation, this.deps.read(id)]))
+      .update(JSON.stringify([installation, config]))
       .digest('hex');
   }
   async update(
@@ -48,13 +54,14 @@ export class MobileTaskSettings {
     assertCurrent();
     const checkRevision = () => {
       assertCurrent();
-      if (input.expectedRevision !== this.revision(id, installation))
+      const current = projectPluginTaskConfig(this.deps.read(id));
+      if (input.expectedRevision !== this.revision(current, installation))
         throw new Error('PLUGIN_SETTINGS_CHANGED');
+      return current;
     };
-    checkRevision();
     // A narrow patch preserves the desktop-selected directory and other independent settings.
-    const current = this.deps.read(id),
-      next = { ...current };
+    const current = checkRevision();
+    const next = { ...current };
     if (input.model === null) {
       for (const key of ['agentKind', 'providerId', 'model', 'agentDeviceId', 'modelGroup', 'effort', 'fastMode'] as const)
         delete next[key];
@@ -85,7 +92,9 @@ export class MobileTaskSettings {
       // changed. Preserve its source when the model identity is unchanged; newer
       // controllers send null to explicitly choose the Host's same-named model.
       const sameModel = v.agentKind === current.agentKind && v.providerId === current.providerId && v.model === current.model;
-      const agentDeviceId = v.agentDeviceId === undefined && sameModel ? current.agentDeviceId : v.agentDeviceId;
+      const agentDeviceId = normalizePluginTaskAgentDeviceId(
+        v.agentDeviceId === undefined && sameModel ? current.agentDeviceId : v.agentDeviceId,
+      );
       if (v.modelGroup === null) {
         delete next.modelGroup;
       } else if (v.modelGroup === undefined) {
@@ -149,9 +158,9 @@ export class MobileTaskSettings {
       next.permissionMode = input.permissionMode as PluginTaskConfig['permissionMode'];
     }
     checkRevision();
-    await this.deps.validate(next);
+    await this.deps.validate(projectPluginTaskConfig(next));
     checkRevision();
-    this.deps.write(id, next);
+    this.deps.write(id, projectPluginTaskConfig(next));
     return this.read(id, installation);
   }
 }

@@ -17,7 +17,8 @@ import { Button } from '@/components/ui/button';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { usePluginModelPickerEngines } from '@/hooks/usePluginModelPickerEngines';
-import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { normalizePluginEngineDeviceId, PLUGIN_ENGINE_DEFAULT_MODEL, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
 import { extractIpcError } from '@/utils/ipcError';
 import { cn } from '@/lib/utils';
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
@@ -89,6 +90,8 @@ export function PluginTaskPrefs({
     ? remote.auxiliaryModelLabel
     : localAuxiliaryModelLabel;
   const saveLock = useRef(false);
+  const pickerRequestSequence = useRef(0);
+  const [pickerOpenRequest, setPickerOpenRequest] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -190,23 +193,22 @@ export function PluginTaskPrefs({
   const isAcpVendor = vendor === 'acp';
   const builtinVendor = isAcpVendor ? undefined : vendor;
   const agentDeviceId = config.agentDeviceId ?? null;
+  const selfDeviceId = useCurrentAuthDeviceId();
+  const effectiveAgentDeviceId = normalizePluginEngineDeviceId(agentDeviceId, remote?.deviceId, selfDeviceId);
+  const builtinAgentDeviceId = isAcpVendor ? null : effectiveAgentDeviceId;
   // Same candidates as an ordinary task on this plugin's computer. Quick-answer-only
   // plugins stay local (one-shot requests cannot run elsewhere); an older controlled
   // Host that does not save a location keeps its own models only.
   const remoteRoutesSupported = showTaskRows && (!remote || remote.value.remoteRoutes === true);
   const routeDevices = useModelRouteDevices({
     controlledDeviceId: remote ? remote.deviceId : null,
-    leadAgentDeviceId: isAcpVendor ? null : agentDeviceId,
+    leadAgentDeviceId: builtinAgentDeviceId,
   });
-  const pickerAgents = useModelPickerAgents(
-    builtinVendor === 'cc' ? 'claude-code' : (builtinVendor ?? 'codex'),
-    (isAcpVendor ? null : agentDeviceId) ?? remote?.deviceId,
-  );
   const pluginEngines = usePluginModelPickerEngines({
     enabled: showTaskRows,
     allowRemote: remoteRoutesSupported,
     hostDeviceId: remote?.deviceId,
-    active: config,
+    active: { ...config, agentDeviceId: effectiveAgentDeviceId },
     onSelect: (selection) => save({
       ...config,
       agentKind: 'acp',
@@ -218,14 +220,14 @@ export function PluginTaskPrefs({
       modelGroup: undefined,
     }),
   });
-  const agentDeviceName = agentDeviceId
-    ? (routeDevices.devices?.find((device) => device.deviceId === agentDeviceId)?.name ?? null)
+  const agentDeviceName = builtinAgentDeviceId
+    ? (routeDevices.devices?.find((device) => device.deviceId === builtinAgentDeviceId)?.name ?? null)
     : null;
   const remoteAgent =
     remoteRoutesSupported && routeDevices.devices
       ? {
           devices: routeDevices.devices,
-          selectedDeviceId: agentDeviceId,
+          selectedDeviceId: builtinAgentDeviceId,
           ...(remote ? { homeDeviceId: remote.deviceId } : {}),
           ...(routeDevices.catalogHostDeviceId
             ? { catalogHostDeviceId: routeDevices.catalogHostDeviceId }
@@ -239,11 +241,17 @@ export function PluginTaskPrefs({
   // keyed relative to the plugin's computer like the panel; otherwise a saved remote model reads
   // "model info unavailable". Without route choices it stays on the plugin computer's catalog.
   const triggerCatalogDeviceId = remoteAgent
-    ? modelCatalogKey(agentDeviceId ?? remote?.deviceId, remoteAgent.catalogHostDeviceId)
+    ? modelCatalogKey(builtinAgentDeviceId ?? remote?.deviceId, remoteAgent.catalogHostDeviceId)
     : remote?.deviceId;
+  const pickerAgents = useModelPickerAgents(
+    builtinVendor === 'cc' ? 'claude-code' : (builtinVendor ?? 'codex'),
+    triggerCatalogDeviceId,
+  );
+  const savedPluginEngineUnavailable = isAcpVendor && pluginEngines && !pluginEngines.catalogueLoading
+    && !resolveActivePluginEngine(pluginEngines.engines, pluginEngines.active);
   const shownModel = config.model ?? '';
   // Local model memory belongs to this computer's catalog; a remote row shows its saved values.
-  const localMemory = !remote && !agentDeviceId;
+  const localMemory = !remote && !effectiveAgentDeviceId;
   const shownEffort = (config.effort ??
     (localMemory ? (getEffortForModel(shownModel) ?? 'high') : '')) as Effort;
   const shownFast = config.fastMode ?? (localMemory ? getFastModeForModel(shownModel) : false);
@@ -317,7 +325,9 @@ export function PluginTaskPrefs({
               {...(showTaskRows ? {} : { configurationEnabled: false })}
               {...modelSource}
               {...(triggerCatalogDeviceId ? { deviceId: triggerCatalogDeviceId } : {})}
-              agentDevice={!isAcpVendor && agentDeviceId ? { deviceId: agentDeviceId, name: agentDeviceName } : undefined}
+              agentDevice={builtinAgentDeviceId && remoteAgent ? { deviceId: builtinAgentDeviceId, name: agentDeviceName } : undefined}
+              openRequest={pickerOpenRequest}
+              onOpenRequestConsumed={(request) => setPickerOpenRequest((pending) => pending === request ? 0 : pending)}
               disabled={saving || disabled}
               unifiedAgents={pickerAgents}
               pluginEngines={pluginEngines}
@@ -400,12 +410,25 @@ export function PluginTaskPrefs({
         </>,
       )}
 
-      {agentDeviceId ? (
+      {effectiveAgentDeviceId ? (
         // Quick answers are one-shot requests from this computer; they cannot follow a remote model.
         <p className="text-12 leading-[1.667] text-[var(--text-tertiary)]">
           {t('settings.ghosts.detail.errandPrefs.remoteQuickAnswerHint')}
         </p>
       ) : null}
+
+      {savedPluginEngineUnavailable && (
+        <ErrorNotice role="status" message={t('orca.createWorker.savedModelUnavailable')} actions={(
+          <>
+            <Button type="button" size="sm" onClick={() => setPickerOpenRequest(++pickerRequestSequence.current)}>
+              {t('orca.createWorker.reselectModel')}
+            </Button>
+            <Button type="button" variant="secondary" size="sm" onClick={() => void restoreModel()}>
+              {t('settings.ghosts.detail.errandPrefs.restoreModel')}
+            </Button>
+          </>
+        )} />
+      )}
 
       {showTaskRows
         ? row(

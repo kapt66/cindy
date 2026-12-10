@@ -35,7 +35,7 @@ import {
 } from '@/features/model-groups/modelGroupsClient';
 import { routeStrategySelectGroups } from '@/features/model-groups/routeStrategyOptions';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
-import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
+import { normalizePluginEngineDeviceId, usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { createLogger } from '@/lib/logger';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import { toast } from '@/lib/toast';
@@ -128,23 +128,23 @@ function CandidateSourceEditor({
   const { t } = useTranslation();
   const isPluginEngine = displayMember.agentKind === 'acp';
   const agentDeviceId = displayMember.agentDeviceId ?? null;
+  const builtinAgentDeviceId = isPluginEngine ? null : agentDeviceId;
+  const pluginDeviceId = normalizePluginEngineDeviceId(agentDeviceId, pickerPluginEngines.localDeviceId);
   const fallbackModelName = merged ? merged.modelName : displayNames.modelName;
   const activePluginSelection: PluginEngineSelection | null = isPluginEngine
     ? {
         providerId: displayMember.providerId,
         modelId: displayMember.model,
-        ...(agentDeviceId ? { deviceId: agentDeviceId } : {}),
+        ...(pluginDeviceId ? { deviceId: pluginDeviceId } : {}),
       }
     : null;
-  const pluginEnginesProp = pickerPluginEngines.hasSources || isPluginEngine
-    ? {
-        engines: pickerPluginEngines.engines,
-        active: activePluginSelection,
-        readCatalogue: pickerPluginEngines.readCatalogue,
-        onSelect: onSelectPlugin,
-      }
-    : undefined;
-  // 复用路由详情已解析的远端 / 插件 / 合并名称与图标，避免为每个字段另读目录与能力。
+  const pluginEnginesProp = {
+    engines: pickerPluginEngines.engines,
+    active: activePluginSelection,
+    catalogueLoading: isPluginEngine && pickerPluginEngines.isDeviceSettled?.(pluginDeviceId) === false,
+    readCatalogue: pickerPluginEngines.readCatalogue,
+    onSelect: onSelectPlugin,
+  };
   const resolvedTriggerSource = merged
     ? {
         modelName: merged.modelName,
@@ -158,13 +158,14 @@ function CandidateSourceEditor({
       <ModelSelector
         purpose="route-source"
         data-setting-id={modelGroupsSettings.routes.id}
-        remoteAgent={(devices || agentDeviceId)
-          ? { devices: devices ?? [], selectedDeviceId: agentDeviceId }
+        remoteAgent={(devices || builtinAgentDeviceId)
+          ? { devices: devices ?? [], selectedDeviceId: builtinAgentDeviceId }
           : undefined}
+        deviceId={builtinAgentDeviceId ?? undefined}
         resolvedTriggerSource={resolvedTriggerSource}
         unknownModelLabel={() => fallbackModelName}
-        agentDevice={!merged && agentDeviceId
-          ? { deviceId: agentDeviceId, name: devices?.find((device) => device.deviceId === agentDeviceId)?.name ?? null }
+        agentDevice={!merged && builtinAgentDeviceId
+          ? { deviceId: builtinAgentDeviceId, name: devices?.find((device) => device.deviceId === builtinAgentDeviceId)?.name ?? null }
           : null}
         vendorKey={displayMember.agentKind === 'acp' ? undefined : displayMember.agentKind}
         modelId={displayMember.agentKind === 'acp' ? '' : displayMember.model}
@@ -273,7 +274,9 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
   // 合并的供应商的成员照样单列，想钉死某一个连接时选它。
   const mergedPickerConfig = useMemo(() => ({ ...config, routes: config.routes.filter((item) => !!item.parent) }), [config]);
 
-  const pickerPluginEngines = usePickerPluginEngines({ enabled: true });
+  const pickerPluginEngines = usePickerPluginEngines({
+    rememberedDeviceIds: allCandidates.filter((candidate) => candidate.agentKind === 'acp').map((candidate) => candidate.agentDeviceId),
+  });
   const [view, setView] = useState<View>({ kind: 'list' });
   const switchingKindRef = useRef(false);
   const [switchingRouteId, setSwitchingRouteId] = useState<string | null>(null);
@@ -954,16 +957,12 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                         purpose="route-source"
                         data-setting-id={modelGroupsSettings.routes.id}
                         remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: null }}
-                        pluginEngines={
-                          pickerPluginEngines.hasSources
-                            ? {
-                                engines: pickerPluginEngines.engines,
-                                active: null,
-                                readCatalogue: pickerPluginEngines.readCatalogue,
-                                onSelect: selectPlugin(),
-                              }
-                            : undefined
-                        }
+                        pluginEngines={{
+                          engines: pickerPluginEngines.engines,
+                          active: null,
+                          readCatalogue: pickerPluginEngines.readCatalogue,
+                          onSelect: selectPlugin(),
+                        }}
                         modelGroups={{ config: mergedPickerConfig, active: null, onSelect: () => undefined, onPickMerged: selectMerged(), listMembers: true }}
                         disabled={full}
                         modelId=""

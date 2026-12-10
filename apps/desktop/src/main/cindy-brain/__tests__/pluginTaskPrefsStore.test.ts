@@ -1,17 +1,31 @@
-/**
- * pluginTaskPrefsStore.test.ts — 派活配置存储的 normalize 单测。
- * 存储真身经 createOverrideSettingsFile 落 userData,依赖 electron;这里
- * 只测纯函数(坏形态清洗与权限档白名单),读写链路由 IPC 层与 runner 测试覆盖。
- */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 
-import { describe, it, expect, vi } from 'vitest';
-
-vi.mock('electron', () => ({ app: { getPath: () => '/tmp/never-used-here' } }));
+const owner = vi.hoisted(() => ({ root: '' }));
+vi.mock('../../appSessionState.js', () => ({
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(owner.root, ...parts),
+  activeOwnerScopeKey: () => owner.root,
+  isAppSessionBoundaryPending: () => false,
+}));
 vi.mock('../../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: () => {}, warn: () => {}, error: () => {} }) },
 }));
 
-const { __testing, validatePluginTaskConfig, setPluginTaskConfigValidator } = await import('../pluginTaskPrefsStore');
+const {
+  __testing,
+  getHostPluginErrandStore,
+  inspectGhostErrandPrefs,
+  readAllPluginTaskConfigs,
+  readAllPluginTaskConfigsStrict,
+  readPluginTaskConfig,
+  setPluginTaskConfigValidator,
+  validatePluginTaskConfig,
+  writePluginTaskConfig,
+} = await import('../pluginTaskPrefsStore.js');
+
+const localRoute = { agentKind: 'codex', providerId: 'openai', model: 'selected', agentDeviceId: 'host-device' } as const;
 
 describe('normalizeConfig(单插件配置清洗)', () => {
   it('合法字段保留,非法值逐字段丢弃(= 回到跟随默认)', () => {
@@ -180,5 +194,73 @@ describe('validating user task preferences before saving', () => {
     await expect(validatePluginTaskConfig({ permissionMode: 'bypassPermissions', workingDir: '/user-selected' })).resolves.toBeUndefined();
     await expect(validatePluginTaskConfig(null)).resolves.toBeUndefined();
     expect(validate).not.toHaveBeenCalled();
+  });
+  it('validates an explicit self-device choice and the old saved choice as local', async () => {
+    const validate = vi.fn(async () => {});
+    setPluginTaskConfigValidator(validate, () => 'host-device');
+    try {
+      await validatePluginTaskConfig(localRoute, localRoute);
+      expect(validate).toHaveBeenCalledWith(
+        { ...localRoute, agentDeviceId: null },
+        { ...localRoute, agentDeviceId: null },
+      );
+    } finally {
+      setPluginTaskConfigValidator(async () => {});
+    }
+  });
+});
+
+describe('self-device plugin task preferences', () => {
+  beforeEach(() => {
+    owner.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-plugin-task-prefs-'));
+    setPluginTaskConfigValidator(async () => {}, () => 'host-device');
+  });
+
+  afterEach(() => {
+    setPluginTaskConfigValidator(async () => {});
+    __testing.resetLegacyPinMigration();
+    fs.rmSync(owner.root, { recursive: true, force: true });
+  });
+
+  it('writes local choices as null and keeps other device IDs', () => {
+    const local = { ...localRoute, agentDeviceId: null };
+    const remote = { ...localRoute, agentDeviceId: 'other-device' };
+    expect(writePluginTaskConfig('local-plugin', localRoute)).toEqual(local);
+    expect(writePluginTaskConfig('remote-plugin', remote)).toEqual(remote);
+    const saved = JSON.parse(fs.readFileSync(path.join(owner.root, 'ghost-errand-prefs.json'), 'utf8'));
+    expect(saved.errand).toEqual({ 'local-plugin': local, 'remote-plugin': remote });
+  });
+
+  it('projects a cached legacy device ID as local as soon as the identity is available', () => {
+    let selfDeviceId: string | null = null;
+    setPluginTaskConfigValidator(async () => {}, () => selfDeviceId);
+    const file = path.join(owner.root, 'ghost-errand-prefs.json');
+    const config = { ...localRoute, permissionMode: 'auto', workingDir: '/project' };
+    const remote = { ...config, agentDeviceId: 'other-device' };
+    const errand = { helper: config, remote };
+    const sessions = { 'helper#key': 'session-1' };
+    const original = JSON.stringify({ errand, sessions, futureKey: true });
+    fs.writeFileSync(file, original);
+
+    expect(readPluginTaskConfig('helper', { allowMigrate: false })).toEqual(config);
+    selfDeviceId = 'host-device';
+    const local = { ...config, agentDeviceId: null };
+    expect(readPluginTaskConfig('helper', { allowMigrate: false })).toEqual(local);
+    expect(readAllPluginTaskConfigs({ allowMigrate: false })).toEqual({ helper: local, remote });
+    expect(readAllPluginTaskConfigsStrict()).toEqual({ helper: local, remote });
+    expect(inspectGhostErrandPrefs(owner.root)).toMatchObject({ value: { errand: { helper: local, remote } } });
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+
+    writePluginTaskConfig('new', { permissionMode: 'plan' });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({
+      errand: { helper: local, remote, new: { permissionMode: 'plan' } }, sessions, futureKey: true,
+    });
+  });
+
+  it('also normalizes model locations in atomic preference updates', async () => {
+    const config = { ...localRoute, futureField: 'keep' };
+    await getHostPluginErrandStore().commitAtomic({ set: { errand: { helper: config } } });
+    const saved = JSON.parse(fs.readFileSync(path.join(owner.root, 'ghost-errand-prefs.json'), 'utf8'));
+    expect(saved.errand.helper).toEqual({ ...config, agentDeviceId: null });
   });
 });

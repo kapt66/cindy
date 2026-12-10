@@ -19,7 +19,8 @@ import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { findPluginEngine, usePluginEngines } from '@/hooks/usePluginEngines';
 import { usePluginModelPickerEngines } from '@/hooks/usePluginModelPickerEngines';
-import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { normalizePluginEngineDeviceId, PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import { toast } from '@/lib/toast';
 import type { Effort } from '@/lib/userPreferences.types';
 import { cn } from '@/lib/utils';
@@ -199,22 +200,24 @@ function GhostFormModelFieldControl({
     context?: { effort?: string; fastMode?: true | 'ultrafast' },
   ) => Promise<boolean>;
 }) {
-  const route = value && (field.allowRemote || !value.agentDeviceId) ? value : null;
+  const selfDeviceId = useCurrentAuthDeviceId();
+  const effectiveAgentDeviceId = normalizePluginEngineDeviceId(value?.agentDeviceId, null, selfDeviceId);
+  const route = value && (field.allowRemote || !effectiveAgentDeviceId) ? value : null;
   const isAcpRoute = route?.agentKind === 'acp';
   const builtinVendor = route && route.agentKind !== 'acp' ? route.agentKind : undefined;
-  const agentDeviceId = !isAcpRoute && field.allowRemote ? (route?.agentDeviceId ?? null) : null;
+  const builtinAgentDeviceId = isAcpRoute || !field.allowRemote ? null : effectiveAgentDeviceId;
   const preferenceStore = useTransientModelPickerPreferences();
   const agents = useModelPickerAgents(
     builtinVendor === 'cc' ? 'claude-code' : (builtinVendor ?? 'codex'),
-    modelCatalogKey(agentDeviceId ?? undefined),
+    modelCatalogKey(builtinAgentDeviceId ?? undefined),
   );
   const routeDevices = useModelRouteDevices({
     controlledDeviceId: null,
-    leadAgentDeviceId: agentDeviceId,
+    leadAgentDeviceId: builtinAgentDeviceId,
     sshRemote: !field.allowRemote,
   });
-  const agentDeviceName = agentDeviceId
-    ? (routeDevices.devices?.find((device) => device.deviceId === agentDeviceId)?.name ?? null)
+  const agentDeviceName = builtinAgentDeviceId
+    ? (routeDevices.devices?.find((device) => device.deviceId === builtinAgentDeviceId)?.name ?? null)
     : null;
 
   const toPluginEngineRoute = (selection: {
@@ -234,7 +237,7 @@ function GhostFormModelFieldControl({
   const pluginEngines = usePluginModelPickerEngines({
     enabled: true,
     allowRemote: field.allowRemote,
-    active: route,
+    active: route && { ...route, agentDeviceId: effectiveAgentDeviceId },
     onSelect: (selection) => {
       onChange(toPluginEngineRoute(selection));
       return true;
@@ -260,8 +263,8 @@ function GhostFormModelFieldControl({
         preferenceStore={preferenceStore}
         ariaContext={field.label}
         placeholder={field.placeholder ?? undefined}
-        agentDeviceId={agentDeviceId}
-        agentDevice={agentDeviceId ? { deviceId: agentDeviceId, name: agentDeviceName } : null}
+        agentDeviceId={builtinAgentDeviceId}
+        agentDevice={builtinAgentDeviceId ? { deviceId: builtinAgentDeviceId, name: agentDeviceName } : null}
         vendorKey={builtinVendor}
         modelId={isAcpRoute ? '' : (route?.model ?? '')}
         effort={isAcpRoute ? ('' as Effort) : ((route?.effort ?? '') as Effort)}

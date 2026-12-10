@@ -14,7 +14,7 @@
  * When `enabled` is false, all remote location/share/catalogue reads are gated off so mounted
  * closed popovers emit zero Device Link traffic.
  */
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
@@ -28,10 +28,12 @@ import {
   usePluginEnginesSettled,
   useRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { deviceDisplayName } from '@/lib/deviceName';
 import {
   controlledPluginEngineSources,
-  isSamePluginEngineChoice,
+  findPluginEngineForDisplay,
+  normalizePluginEngineDeviceId,
   remotePluginEngineChoices,
   type PluginEngineChoice,
   type PluginEngineSource,
@@ -41,9 +43,13 @@ import { useProviderShareAgentDevices } from '@/features/provider-share/useProvi
 import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 
+export { normalizePluginEngineDeviceId } from '@/lib/pluginEngineSelection';
+
 export interface UsePickerPluginEnginesOptions {
   /** Whether plugin engines can be selected in this picker (e.g. false for SSH or closed modal). */
   enabled?: boolean;
+  /** Whether the host may browse engines on other devices. */
+  allowRemote?: boolean;
   /**
    * When set, list plugin engines offered by that remote host computer rather than this computer
    * + all peer computers (e.g. editing a remote computer's settings or spawning on a remote Lead).
@@ -51,10 +57,16 @@ export interface UsePickerPluginEnginesOptions {
   hostDeviceId?: string | null;
   /** Currently saved/selected plugin engine device IDs to keep resolved even if offline. */
   rememberedDeviceIds?: readonly (string | null | undefined)[];
+  /** Device of the selected plugin engine. Null means the picker host. */
+  activeDeviceId?: string | null;
 }
 
 export interface PickerPluginEnginesResult {
   engines: readonly PluginEngineChoice[];
+  /** The device ID represented by an engine choice without a deviceId. */
+  localDeviceId: string | null;
+  /** The selected engine's device catalogue is still loading. */
+  catalogueLoading?: boolean;
   /** True when at least one engine or remote/shared source is available to browse. */
   hasSources: boolean;
   /** Ask local/remote plugins to refresh/read catalogues when the picker opens. */
@@ -69,21 +81,22 @@ export function usePickerPluginEngines(
   options: UsePickerPluginEnginesOptions = {},
 ): PickerPluginEnginesResult {
   const enabled = options.enabled !== false;
-  const hostDeviceId = options.hostDeviceId?.trim() || undefined;
-  const activeHostDeviceId = enabled ? hostDeviceId : undefined;
+  const remoteEnabled = enabled && options.allowRemote !== false;
   const allDevices = useDeviceLinkDeviceList();
-  const selfDeviceId = useMemo(
-    () => allDevices?.find((device) => device.isSelf)?.deviceId ?? null,
-    [allDevices],
-  );
+  const authDeviceId = useCurrentAuthDeviceId();
+  const selfDeviceId = authDeviceId || allDevices?.find((device) => device.isSelf)?.deviceId || null;
+  const hostDeviceId = normalizePluginEngineDeviceId(options.hostDeviceId, null, selfDeviceId) ?? undefined;
+  const activeHostDeviceId = enabled ? hostDeviceId : undefined;
+  const localDeviceId = hostDeviceId ?? selfDeviceId;
+  const activeDeviceId = normalizePluginEngineDeviceId(options.activeDeviceId, localDeviceId);
   const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
 
   const rememberedKey = JSON.stringify(
     Array.from(
       new Set(
-        (options.rememberedDeviceIds ?? [])
-          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-          .map((id) => id.trim()),
+        [...(options.rememberedDeviceIds ?? []), options.activeDeviceId]
+          .map((id) => normalizePluginEngineDeviceId(id, hostDeviceId, selfDeviceId))
+          .filter((id): id is string => id !== null && !isSharedTaskPeer(id)),
       ),
     ),
   );
@@ -98,8 +111,8 @@ export function usePickerPluginEngines(
     pluginEngineDevices: sharedPluginEngineDevices = [],
     nameFor: providerShareDeviceName,
     isReceived: isReceivedProviderShare,
-  } = useProviderShareAgentDevices(enabled ? rememberedIds : [], activeHostDeviceId);
-  const hostLocations = useControlledModelLocations(activeHostDeviceId, selfDeviceId);
+  } = useProviderShareAgentDevices(remoteEnabled ? rememberedIds : [], remoteEnabled ? activeHostDeviceId : undefined);
+  const hostLocations = useControlledModelLocations(remoteEnabled ? activeHostDeviceId : undefined, selfDeviceId);
 
   const localNeeded = enabled && !hostDeviceId;
   const localEngines = usePluginEngines(localNeeded);
@@ -114,77 +127,35 @@ export function usePickerPluginEngines(
     activeHostDeviceId ? 'once' : false,
   );
 
-  const deviceEntriesKey = enabled
-    ? JSON.stringify(
-        !hostDeviceId
-          ? [
-              ...selectableDevices
-                .filter(
-                  (device) =>
-                    !isProviderShareAgentDeviceId(device.deviceId) &&
-                    !isSharedTaskPeer(device.deviceId) &&
-                    (device.online || rememberedIds.includes(device.deviceId)),
-                )
-                .map(({ deviceId, name }): [string, string | null, string?] => [deviceId, name ?? null]),
-              ...sharedPluginEngineDevices.map(
-                ({ deviceId, name }): [string, string | null, string?] => [deviceId, name || null],
-              ),
-              ...rememberedIds
-                .filter(
-                  (id) =>
-                    isProviderShareAgentDeviceId(id) &&
-                    !sharedPluginEngineDevices.some((item) => item.deviceId === id),
-                )
-                .map((id): [string, string | null, string?] => [id, providerShareDeviceName?.(id) ?? null]),
-            ]
-          : (() => {
-              const controlledSources = controlledPluginEngineSources(
-                hostDeviceId,
-                hostLocations?.map((location) => ({
-                  deviceId: location.agentDeviceId,
-                  name: location.name,
-                  ...(location.favoriteSource ? { favoriteSource: location.favoriteSource } : {}),
-                })),
-                (id) => (isReceivedProviderShare?.(id) ? providerShareDeviceName?.(id) : null),
-              );
-              const existingIds = new Set(controlledSources.map((source) => source.deviceId));
-              const rememberedSources: PluginEngineSource[] = [];
-              for (const id of rememberedIds) {
-                if (id === hostDeviceId || isSharedTaskPeer(id) || existingIds.has(id)) continue;
-                const catalogueKey = modelCatalogKey(id, hostDeviceId);
-                if (!catalogueKey) continue;
-                const shareName = isProviderShareAgentDeviceId(id) && isReceivedProviderShare?.(id)
-                  ? providerShareDeviceName?.(id)
-                  : null;
-                const fallbackName =
-                  shareName ??
-                  selectableDevices.find((item) => item.deviceId === id)?.name ??
-                  allDevices?.find((item) => item.deviceId === id)?.name ??
-                  null;
-                rememberedSources.push({ deviceId: id, name: fallbackName, catalogueKey });
-              }
-              return [...controlledSources, ...rememberedSources].map(
-                ({ deviceId, name, catalogueKey }): [string, string | null, string?] => [
-                  deviceId,
-                  name ?? null,
-                  catalogueKey,
-                ],
-              );
-            })(),
-      )
-    : '[]';
-
-  const remoteSources = useMemo<readonly PluginEngineSource[]>(
-    () =>
-      (JSON.parse(deviceEntriesKey) as Array<[string, string | null, string?]>).map(
-        ([deviceId, name, catalogueKey]) => ({
-          deviceId,
-          name,
-          ...(catalogueKey ? { catalogueKey } : {}),
-        }),
-      ),
-    [deviceEntriesKey],
-  );
+  const remoteSources = useMemo<readonly PluginEngineSource[]>(() => {
+    if (!remoteEnabled) return [];
+    const sources: PluginEngineSource[] = hostDeviceId
+      ? controlledPluginEngineSources(
+          hostDeviceId,
+          hostLocations?.filter((location) => !isSharedTaskPeer(location.agentDeviceId))
+            .map(({ agentDeviceId: deviceId, name, favoriteSource }) => ({ deviceId, name, favoriteSource })),
+          (id) => isReceivedProviderShare?.(id) ? providerShareDeviceName?.(id) : null,
+        )
+      : [
+          ...selectableDevices.filter(({ deviceId, online }) =>
+            deviceId !== selfDeviceId && !isProviderShareAgentDeviceId(deviceId) && !isSharedTaskPeer(deviceId)
+              && (online || rememberedIds.includes(deviceId))),
+          ...sharedPluginEngineDevices,
+        ];
+    const byId = new Map(sources.map(({ deviceId, name, catalogueKey }) =>
+      [deviceId, { deviceId, name, catalogueKey }] as const));
+    for (const deviceId of rememberedIds) {
+      if (byId.has(deviceId)) continue;
+      const name = (isProviderShareAgentDeviceId(deviceId) && (!hostDeviceId || isReceivedProviderShare?.(deviceId))
+        ? providerShareDeviceName?.(deviceId) : null)
+        ?? selectableDevices.find((device) => device.deviceId === deviceId)?.name
+        ?? allDevices?.find((device) => device.deviceId === deviceId)?.name
+        ?? null;
+      byId.set(deviceId, { deviceId, name, catalogueKey: hostDeviceId ? modelCatalogKey(deviceId, hostDeviceId) : undefined });
+    }
+    return [...byId.values()];
+  }, [allDevices, hostDeviceId, hostLocations, isReceivedProviderShare, providerShareDeviceName, rememberedIds, remoteEnabled,
+    selectableDevices, selfDeviceId, sharedPluginEngineDevices]);
   const remoteSourceCatalogueKeys = useMemo(
     () => remoteSources.map((source) => source.catalogueKey ?? source.deviceId),
     [remoteSources],
@@ -198,10 +169,10 @@ export function usePickerPluginEngines(
   const rememberedRemoteCatalogueKey = useMemo(
     () =>
       remoteSources
-        .filter((source) => rememberedIds.includes(source.deviceId))
+        .filter((source) => rememberedIds.includes(source.deviceId) || source.deviceId === activeDeviceId)
         .map((source) => source.catalogueKey ?? source.deviceId)
         .join('\n'),
-    [rememberedIds, remoteSources],
+    [activeDeviceId, rememberedIds, remoteSources],
   );
   useEffect(() => {
     if (!enabled || !rememberedRemoteCatalogueKey) return;
@@ -233,54 +204,43 @@ export function usePickerPluginEngines(
     remoteDisable,
   ]);
 
-  const hasLocalEnginesRef = useRef(false);
-  hasLocalEnginesRef.current = localEngines.length > 0;
-
   const readCatalogue = useCallback(() => {
     if (!enabled) return;
-    if (hostDeviceId) {
-      refreshRemoteHostEngines();
-      readRemoteCatalogues();
-      return;
-    }
-    if (hasLocalEnginesRef.current) requestPluginEnginesRefresh();
-    readRemoteCatalogues();
-  }, [enabled, hostDeviceId, refreshRemoteHostEngines, readRemoteCatalogues]);
+    if (hostDeviceId) refreshRemoteHostEngines();
+    else requestPluginEnginesRefresh();
+    if (remoteEnabled) readRemoteCatalogues();
+  }, [enabled, hostDeviceId, refreshRemoteHostEngines, remoteEnabled, readRemoteCatalogues]);
 
   const findEngine = useCallback(
     (providerId: string | null | undefined, deviceId?: string | null): PluginEngineChoice | null => {
       if (!providerId) return null;
-      const normalizedDeviceId = deviceId?.trim() || null;
-      const exact = engines.find((engine) =>
-        isSamePluginEngineChoice(engine, { providerId, deviceId: normalizedDeviceId }),
-      );
-      if (exact) return exact;
-      if (!normalizedDeviceId) return findPluginEngine(engines.filter((e) => !e.deviceId), providerId);
-      return null;
+      const target = normalizePluginEngineDeviceId(deviceId, localDeviceId);
+      return findPluginEngineForDisplay(engines, { providerId, deviceId: target })
+        ?? (target === null ? findPluginEngine(engines.filter((engine) => !engine.deviceId), providerId) : null);
     },
-    [engines],
+    [engines, localDeviceId],
   );
 
   const isDeviceSettled = useCallback(
     (deviceId?: string | null): boolean => {
       if (!enabled) return false;
-      const target = deviceId?.trim() || null;
+      const target = normalizePluginEngineDeviceId(deviceId, localDeviceId);
       if (!target) {
         return hostDeviceId ? (remoteHostSettled ?? remoteHostEngines !== null) : localSettled;
       }
       const source = remoteSources.find((item) => item.deviceId === target);
-      if (!source) return !!hostDeviceId || selectableDevicesLoaded || isSharedTaskPeer(target);
+      if (!source) return !remoteEnabled || (hostDeviceId ? hostLocations !== undefined : selectableDevicesLoaded) || isSharedTaskPeer(target);
       const key = source.catalogueKey ?? source.deviceId;
-      if (remoteSettled?.get(key) === true) return true;
-      if (remoteCatalogues.get(key) !== null && remoteCatalogues.get(key) !== undefined) return true;
-      const peer = selectableDevices.find((device) => device.deviceId === target);
-      return peer !== undefined && !peer.online;
+      return remoteSettled?.get(key) ?? (remoteCatalogues.get(key) != null);
     },
-    [enabled, hostDeviceId, localSettled, remoteCatalogues, remoteHostEngines, remoteHostSettled, remoteSettled, remoteSources, selectableDevices, selectableDevicesLoaded],
+    [enabled, hostDeviceId, hostLocations, localDeviceId, localSettled, remoteCatalogues, remoteEnabled, remoteHostEngines, remoteHostSettled,
+      remoteSettled, remoteSources, selectableDevicesLoaded],
   );
 
   return {
     engines,
+    localDeviceId,
+    catalogueLoading: enabled && options.activeDeviceId !== undefined && !isDeviceSettled(activeDeviceId),
     hasSources: enabled && (engines.length > 0 || remoteSources.length > 0),
     readCatalogue,
     findEngine,

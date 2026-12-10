@@ -132,6 +132,7 @@ import { PermissionSelector } from '../PermissionSelector';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   controlledPluginEngineSources,
+  findPluginEngineForDisplay,
   pluginEnginePermissionMode,
   pluginEngineSessionCreateFields,
   remotePluginEngineChoices,
@@ -466,9 +467,9 @@ it('discovers newly enabled remote engines after an initially empty list, stops 
 describe('plugin engines in the new-task picker', () => {
   it.each([
     ['no engine installed', undefined, []],
-    ['only an unauthenticated/unavailable engine installed', [gemini], []],
-    ['engines installed', [dsh, gemini, known], ['DeepSeek Harness', 'OpenCode']],
-  ] as const)('shows the 「插件引擎」 group and rail tabs only for usable engines (%s)', (_label, engines, expectedNames) => {
+    ['only an unavailable engine installed locally', [gemini], ['Gemini CLI']],
+    ['engines installed', [dsh, gemini, known], ['DeepSeek Harness', 'Gemini CLI', 'OpenCode']],
+  ] as const)('shows the 「插件引擎」 group and rail tabs for installed engines (%s)', (_label, engines, expectedNames) => {
     renderDraftPicker(engines ? { engines, active: null, onSelect: vi.fn() } : undefined);
     showAllModels();
     expect(screen.getAllByRole('option', { name: /Opus 5/ }).length).toBeGreaterThan(0);
@@ -501,16 +502,19 @@ describe('plugin engines in the new-task picker', () => {
     expect(onSelect).toHaveBeenCalledWith({ providerId: dsh.providerId, modelId: PLUGIN_ENGINE_DEFAULT_MODEL });
   });
 
-  // 2026-11-20 实机反馈：本机只安装了插件但尚未登录(unavailable)时不应在模型列表冗余占位；仅已选中的当前任务引擎保留状态提示。
-  it('hides unavailable engines from the picker unless one is already the active task choice, and selects the engine default', () => {
+  it('shows the reason a local engine is unavailable and keeps its model disabled', () => {
     const onSelect = vi.fn();
     const view = renderDraftPicker({ engines: [dsh, gemini, known], active: null, onSelect });
     showAllModels();
     const group = screen.getByRole('group', { name: 'Plugin engines' });
 
-    // Unavailable and not active: completely omitted from both the rail and the model list.
-    expect(within(group).queryByRole('group', { name: 'Gemini CLI' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Gemini CLI' })).toBeNull();
+    const geminiGroup = within(group).getByRole('group', { name: 'Gemini CLI' });
+    expect(screen.getByRole('button', { name: 'Gemini CLI' })).toBeTruthy();
+    expect(within(geminiGroup).getByText('Install with npm i -g gemini-cli')).toBeTruthy();
+    const unavailableRow = within(geminiGroup).getByRole('option');
+    expect(unavailableRow.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(unavailableRow);
+    expect(onSelect).not.toHaveBeenCalled();
 
     // 'unknown' is selectable and offers its last-seen models instead of a default entry. Like a
     // built-in row, each row shows the model name and a source line (the engine).
@@ -538,6 +542,24 @@ describe('plugin engines in the new-task picker', () => {
     expect(geminiRow.getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(geminiRow);
     expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the recovery hint when an unavailable local engine has no model rows', () => {
+    render(<PluginEnginesSection
+      picker={{ engines: [{ ...gemini, models: [], defaultModelAllowed: false }], active: null, onSelect: vi.fn() }}
+      query="gemini"
+      onPicked={vi.fn()}
+    />);
+    const group = screen.getByRole('group', { name: 'Gemini CLI' });
+    expect(within(group).getByText('Install with npm i -g gemini-cli')).toBeTruthy();
+    expect(within(group).queryByRole('option')).toBeNull();
+  });
+
+  it('uses the picker host identity for labels without falling back from a different device', () => {
+    const peer = { ...dsh, deviceId: 'peer-mac' };
+    expect(findPluginEngineForDisplay([peer, dsh], { providerId: dsh.providerId, deviceId: 'host-mac' }, 'host-mac')).toBe(dsh);
+    expect(findPluginEngineForDisplay([peer, dsh], { providerId: dsh.providerId, deviceId: 'peer-mac' }, 'host-mac')).toBe(peer);
+    expect(findPluginEngineForDisplay([dsh], { providerId: dsh.providerId, deviceId: 'peer-mac' }, 'host-mac')).toBeUndefined();
   });
 
   // 2026-11-22(插件引擎进入「设置 → 模型供应商」)：用户在那里隐藏的引擎不在选择器里占位，已选着它的任务照常显示；
@@ -757,7 +779,7 @@ describe('plugin engines in the new-task picker', () => {
   // 与朋友分享(`share:<id>`)开放的插件引擎；若本机装了但未登录(unavailable)则隐藏本机置灰项、只展示远端可用项；永不回落到本机引擎。
   // 依据：2026-11-21 用户决定「同账号与朋友分享的远程插件引擎全面免装插件」。
   // 最小失败输入与 tier：unit（jsdom），本机 installedEngines=[] 时仍展示远端与分享项；远端停供时 resolveActivePluginEngine 返回 null。
-  it('offers another computer’s and a friend’s shared plugin engines install-free, hides an unauthenticated local copy, and never falls back to this computer’s engine', () => {
+  it('offers remote and shared engines alongside the local sign-in hint and keeps their selections distinct', () => {
     const offered = { supported: true, enabled: true };
     const remoteCatalogues = new Map<string, readonly PluginEngineView[] | null>([
       ['computer-b', [
@@ -794,12 +816,13 @@ describe('plugin engines in the new-task picker', () => {
       ['acp-plugin:dsh-acp:dsh', 'share:s1', '来自 Magi 的分享'],
     ]);
 
-    // If a local copy is installed but unauthenticated / unavailable, the picker hides it and shows the usable remote/shared choices.
+    // The local copy keeps its sign-in hint alongside the usable remote/shared choices.
     const localUnauthenticatedDsh = engine('_ns__local__dsh-plugin:dsh', 'DeepSeek Harness', {
       availability: { state: 'unavailable', reason: 'not-signed-in', message: 'Please sign in' },
     });
     renderDraftPicker({ engines: [localUnauthenticatedDsh, ...choices], active: null, onSelect: vi.fn() });
-    expect(screen.queryByRole('button', { name: 'DeepSeek Harness' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
+    expect(within(screen.getByRole('listbox', { name: 'Models' })).getByText('Please sign in')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'DeepSeek Harness · Studio Mac' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'DeepSeek Harness · 来自 Magi 的分享' })).toBeTruthy();
 

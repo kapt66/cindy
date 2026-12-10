@@ -18898,6 +18898,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       fastMode: false,
     };
   };
+  // The auth device ID is available before the device-link handshake.
+  let offlinePluginTaskDeviceId: string | undefined;
   setPluginTaskConfigValidator(async config => {
     const remote = savedPluginTaskRemoteRoute(config);
     if (remote) {
@@ -18913,7 +18915,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return;
     }
     await resolveSessionExecution(config);
-  });
+  }, () => getSelfDeviceId() ?? (offlinePluginTaskDeviceId ??= getAuthState().deviceId));
   /**
    * Execution for the legacy errand adapter and workspace drafts: the shared resolver,
    * or the saved run location revalidated against that computer's catalog each time.

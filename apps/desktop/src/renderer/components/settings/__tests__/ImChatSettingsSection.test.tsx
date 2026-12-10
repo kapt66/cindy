@@ -42,27 +42,34 @@ vi.mock('@/features/model-groups/modelGroupsClient', () => ({
   useModelGroups: () => ({ config: { routes: [], defaultRouteId: null } }),
   previewModelGroup: vi.fn(),
 }));
-vi.mock('../useSettingsPluginEngines', () => ({
-  useSettingsPluginEngines: () => ({
-    engines: [
-      {
-        key: 'cindy-antigravity:antigravity',
-        providerId: 'acp-plugin:cindy-antigravity:antigravity',
-        ghostId: 'cindy-antigravity',
-        harnessId: 'antigravity',
-        name: 'Antigravity',
-        availability: { state: 'available' },
-        models: [{ id: 'gemini-3-pro', displayName: 'Gemini 3 Pro', efforts: ['low', 'high'] }],
-        permissionModes: [
-          { id: 'ask', displayName: 'Default permissions' },
-          { id: 'bypassPermissions', displayName: 'Full access' },
-        ],
-      },
-    ],
-    readCatalogue: vi.fn(),
-    hasSources: true,
-  }),
-}));
+vi.mock('@/hooks/usePickerPluginEngines', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/usePickerPluginEngines')>();
+  const engines = [
+    {
+      key: 'cindy-antigravity:antigravity',
+      providerId: 'acp-plugin:cindy-antigravity:antigravity',
+      ghostId: 'cindy-antigravity',
+      harnessId: 'antigravity',
+      name: 'Antigravity',
+      availability: { state: 'available' },
+      models: [{ id: 'gemini-3-pro', displayName: 'Gemini 3 Pro', efforts: ['low', 'high'] }],
+      permissionModes: [
+        { id: 'ask', displayName: 'Default permissions' },
+        { id: 'bypassPermissions', displayName: 'Full access' },
+      ],
+    },
+  ];
+  return {
+    ...actual,
+    usePickerPluginEngines: () => ({
+      engines,
+      localDeviceId: null,
+      readCatalogue: vi.fn(),
+      hasSources: true,
+      findEngine: (providerId: string) => engines.find((engine) => engine.providerId === providerId) ?? null,
+    }),
+  };
+});
 vi.mock('@/components/new-chat/ModelSelector', () => ({
   ModelSelector: ({ modelId, effort, onEffortChange, pluginEngines, fallbackOption }: {
     modelId: string;

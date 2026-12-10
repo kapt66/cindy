@@ -49,7 +49,7 @@ import {
 import type { PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { buildAgentSettingsPatch, mergeSettingsPatch } from './imDefaultSettingsLogic';
-import { useSettingsPluginEngines } from './useSettingsPluginEngines';
+import { normalizePluginEngineDeviceId, usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 
 function vendorKeyFor(agentKind: ImDefaultAgentKind): 'cc' | 'codex' | 'pi' {
   return agentKind === 'codex' ? 'codex' : agentKind === 'pi' ? 'pi' : 'cc';
@@ -119,7 +119,9 @@ export function ImDefaultSettingsSection({
   const codex = useAgentCapabilities('codex', builtinAgentDeviceId ?? undefined);
   const pi = useAgentCapabilities('pi', builtinAgentDeviceId ?? undefined);
   const routeDevices = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: builtinAgentDeviceId });
-  const settingsPluginEngines = useSettingsPluginEngines(isPluginEngineRoute ? agentDeviceId : null);
+  const activePluginDeviceId = isPluginEngineRoute ? agentDeviceId : undefined;
+  const pickerPluginEngines = usePickerPluginEngines({ activeDeviceId: activePluginDeviceId });
+  const pluginDeviceId = normalizePluginEngineDeviceId(activePluginDeviceId, pickerPluginEngines.localDeviceId);
   const { config: modelGroupsConfig } = useModelGroups();
   const lastUnifiedRef = useRef<ImDefaultSettingsPatch | null>(null);
 
@@ -435,7 +437,6 @@ export function ImDefaultSettingsSection({
     });
   };
 
-  const showPluginEngines = settingsPluginEngines.hasSources || isPluginEngineRoute;
 
   const applyAutomatic = () =>
     persist({
@@ -488,17 +489,18 @@ export function ImDefaultSettingsSection({
         },
         onManage: () => { window.location.hash = '#/settings?tab=model-groups'; },
       }}
-      pluginEngines={showPluginEngines ? {
-        engines: settingsPluginEngines.engines,
+      pluginEngines={{
+        engines: pickerPluginEngines.engines,
         active: isPluginEngineRoute && activeSettings.model
           ? {
               providerId: activeSettings.providerId!,
-              ...(agentDeviceId ? { deviceId: agentDeviceId } : {}),
+              ...(pluginDeviceId ? { deviceId: pluginDeviceId } : {}),
               modelId: activeSettings.model,
               ...(isPluginEngineEffort(activeSettings.effort) ? { effort: activeSettings.effort } : {}),
             }
           : null,
-        readCatalogue: settingsPluginEngines.readCatalogue,
+        catalogueLoading: pickerPluginEngines.catalogueLoading,
+        readCatalogue: pickerPluginEngines.readCatalogue,
         onSelect: (selection: PluginEngineSelection) => {
           void persist({
             agentKind: 'acp',
@@ -511,7 +513,7 @@ export function ImDefaultSettingsSection({
             }),
           });
         },
-      } : undefined}
+      }}
       onUnifiedSelect={({ engine, modelId, providerId, effort, agentDevice }) => {
         const agentKind = agentKindOfVendor(engine);
         const patch: ImDefaultSettingsPatch = {

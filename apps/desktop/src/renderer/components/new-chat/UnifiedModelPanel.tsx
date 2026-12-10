@@ -8,13 +8,14 @@ import {
   useProviderShareFavoriteSources,
 } from '@/state/providerShareFavorites';
 import {
+  findPluginEngineForDisplay,
   isPluginEngineSelectable,
   isPureHostRoutedPluginEngine,
   isSamePluginEngineChoice,
+  isUnavailableLocalPluginEngine,
   matchingHostRoutedPluginHarnesses,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   resolveHostRoutedPluginHarnessModelId,
-  visiblePluginEngineChoices,
   type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
 import { isPluginEngineEffort, pluginEngineHostRoutedProviderId } from '../../../shared/pluginEngines';
@@ -694,23 +695,42 @@ function UnifiedModelPanelContent({
   const pluginEngineChoiceLabel = usePluginEngineChoiceLabel();
   const pluginEngineModelLabel = usePluginEngineModelLabel();
   const pluginEngineEffortLabel = usePluginEngineEffortLabel();
-  const visiblePluginEngines = useMemo(
-    () =>
-      pluginEngines
-        ? { ...pluginEngines, engines: visiblePluginEngineChoices(pluginEngines.engines, pluginEngines.active) }
-        : undefined,
-    [pluginEngines],
-  );
+  const { visiblePluginEngines, hiddenLocalPluginEngines } = useMemo(() => {
+    const visible: PluginEngineChoice[] = [];
+    const hidden: PluginEngineChoice[] = [];
+    for (const engine of pluginEngines?.engines ?? []) {
+      const localInstall = !engine.deviceId && !isSourceRouteProviderId(engine.providerId);
+      const selectable = isPluginEngineSelectable(engine);
+      const unavailableLocal = isUnavailableLocalPluginEngine(engine);
+      const isActive = isSamePluginEngineChoice(pluginEngines?.active, engine);
+      if (localInstall && engine.hidden === true && (selectable || unavailableLocal || isActive)) {
+        hidden.push(engine);
+      } else if ((engine.hidden !== true && (selectable || unavailableLocal)) || isActive) {
+        visible.push(engine);
+      }
+    }
+    return {
+      visiblePluginEngines: pluginEngines ? { ...pluginEngines, engines: visible } : undefined,
+      hiddenLocalPluginEngines: hidden,
+    };
+  }, [pluginEngines]);
+  const activeHiddenPluginEngine = pluginEngines?.active
+    ? findPluginEngineForDisplay(hiddenLocalPluginEngines, pluginEngines.active)
+    : undefined;
   // 合并插件引擎路由(`sroute:`)收在「智能路由」的二级菜单里，不再单独占左栏；真实插件引擎成员照常保留在左栏。
   const mergedPluginEngines = useMemo(
     () => (visiblePluginEngines?.engines ?? []).filter((engine) => isSourceRouteProviderId(engine.providerId)),
     [visiblePluginEngines],
   );
   const directPluginEngines = useMemo(
-    () => (visiblePluginEngines?.engines ?? []).filter((engine) =>
-      !isSourceRouteProviderId(engine.providerId)
-      && (!isPureHostRoutedPluginEngine(engine) || isSamePluginEngineChoice(pluginEngines?.active, engine))),
-    [visiblePluginEngines, pluginEngines?.active],
+    () => [
+      ...(visiblePluginEngines?.engines ?? []).filter((engine) =>
+        !isSourceRouteProviderId(engine.providerId)
+        && (!isPureHostRoutedPluginEngine(engine) || !isPluginEngineSelectable(engine)
+          || isSamePluginEngineChoice(pluginEngines?.active, engine))),
+      ...(activeHiddenPluginEngine ? [activeHiddenPluginEngine] : []),
+    ],
+    [visiblePluginEngines, pluginEngines?.active, activeHiddenPluginEngine],
   );
   const pluginEngineTabs = useMemo<readonly PluginEngineRailTab[] | undefined>(() => {
     if (pluginEngineTabsProp) return pluginEngineTabsProp;
@@ -787,6 +807,7 @@ function UnifiedModelPanelContent({
       return { rail: ROUTE_CELL, subs: { [ROUTE_CELL_KEY]: initialRouteTarget.providerId } };
     }
     if (pluginEngines?.active) {
+      if (activeHiddenPluginEngine) return { rail: RAIL_ALL, subs: {} };
       if (isSourceRouteProviderId(pluginEngines.active.providerId)) {
         return { rail: ROUTE_CELL, subs: { [ROUTE_CELL_KEY]: pluginEngines.active.providerId } };
       }
@@ -811,7 +832,7 @@ function UnifiedModelPanelContent({
       };
     }
     return { rail: RAIL_ALL, subs: {} };
-  }, [followSession?.active, initialRouteTarget, pluginEngines?.active, selected.providerId, selected.modelId]);
+  }, [followSession?.active, initialRouteTarget, pluginEngines?.active, activeHiddenPluginEngine, selected.providerId, selected.modelId]);
   const [rail, setRail] = useState<UnifiedRailFilter>(() => selectionInitialTarget.rail);
   // 初始定位到的那一格在目录/路由读回来之前可能还不在左栏里：这段时间先按「全部」展示、不丢掉目标，等它出现；
   // 用户自己点过一格后就按用户点的来。
@@ -1446,9 +1467,17 @@ function UnifiedModelPanelContent({
           }).map((section) => ({ ...section, key: `hidden:${section.key}`, hidden: true as const })),
     [deferCatalog, hiddenEntries, query, listRail, effectiveEngineOf, providerOrder, t],
   );
-  const hiddenRowCount = hiddenSections.reduce((count, section) => count + section.rows.length, 0);
+  const hiddenPluginRowCount = useMemo(() => {
+    if (deferCatalog || listRail.kind !== 'all' || !hiddenLocalPluginEngines.length) return 0;
+    return matchPluginEngineRows(
+      hiddenLocalPluginEngines, query,
+      (engine) => activePluginEngineModelId(pluginEngines?.active, engine),
+      defaultPluginModelLabel.toLowerCase(),
+    );
+  }, [deferCatalog, listRail.kind, hiddenLocalPluginEngines, query, pluginEngines?.active, defaultPluginModelLabel]);
+  const hiddenRowCount = hiddenSections.reduce((count, section) => count + section.rows.length, hiddenPluginRowCount);
   // 当前选中的模型就在隐藏区里时直接展开:打开面板必须看得见自己正在用什么。
-  const selectedIsHidden = hiddenSections.some((section) =>
+  const selectedIsHidden = (hiddenPluginRowCount > 0 && !!activeHiddenPluginEngine) || hiddenSections.some((section) =>
     section.rows.some((row) =>
       !row.pluginEngine && row.entry.providerId === selected.providerId && entryMatchesModelId(row.entry, selected.modelId)));
   const hiddenShown = hiddenRowCount > 0 && (hiddenExpanded || selectedIsHidden || query.trim() !== '');
@@ -1936,6 +1965,22 @@ function UnifiedModelPanelContent({
       </span>
     </button>
   ) : null;
+  const hiddenPluginSection = hiddenShown && hiddenPluginRowCount > 0 && pluginEngines ? (
+    <PluginEnginesSection
+      picker={{ ...pluginEngines, engines: hiddenLocalPluginEngines }}
+      query={query}
+      usageScope={pluginUsageScope}
+      showsSourceRow
+      onPicked={() => onPluginEnginePicked?.()}
+      {...(pluginEngineFavoritesController ? { favorites: pluginEngineFavoritesController } : {})}
+      panelElement={panelElement}
+      {...(overlayClassName !== undefined ? { overlayClassName } : {})}
+    />
+  ) : null;
+  const hiddenListTail = <>
+    {hiddenShown && listSections.some((section) => section.hidden) ? null : hiddenDisclosure}
+    {hiddenPluginSection}
+  </>;
   const hasRows = sections.some((section) => section.rows.length > 0);
   // Search must not switch renderers, and growing a live list must not replace
   // a focused row or an open flyout's anchor. Keep the window once it is active.
@@ -2851,7 +2896,7 @@ function UnifiedModelPanelContent({
                 <PluginEnginesSection
                   picker={{
                     ...visiblePluginEngines,
-                    engines: visiblePluginEngines.engines.filter((engine) =>
+                    engines: directPluginEngines.filter((engine) =>
                       isSamePluginEngineChoice(engine, {
                         providerId: effectiveRail.providerId,
                         deviceId: effectiveRail.deviceId,
@@ -2899,6 +2944,8 @@ function UnifiedModelPanelContent({
                 />
               ) : null}
               {catalogNotice}
+              {hiddenPluginRowCount > 0 ? hiddenDisclosure : null}
+              {hiddenPluginSection}
             </>
           ) : !hasRows && hiddenRowCount === 0 && !(routeSub === ROUTE_ALL && (hasUserRoutes || mergedPluginEngines.length > 0)) && !(listRail.kind === 'all' && (pinnedTopHasRows || hasVisiblePluginEngineMatch))
             && !(favoritesPinnedHasRows && listRail.kind === 'favorites' && !query.trim()) ? (
@@ -2953,9 +3000,9 @@ function UnifiedModelPanelContent({
                   );
                 })}
               </div>
-              {hiddenShown ? null : hiddenDisclosure}
+              {hiddenListTail}
               </>
-            ) : <>{listSections.map((section, index) => renderSection(section, listSections[index - 1]))}{hiddenShown ? null : hiddenDisclosure}</>
+            ) : <>{listSections.map((section, index) => renderSection(section, listSections[index - 1]))}{hiddenListTail}</>
           )}
           </div>
         </div>

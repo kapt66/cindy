@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ModelSelector,
@@ -17,6 +17,8 @@ import {
 } from '@/components/settings/TelegramBehaviorSettings';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
+import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
+import { PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineModelName } from '@/lib/pluginEngineSelection';
 import { toast } from '@/lib/toast';
 import { additionalSettingsSchemas } from '../../../shared/settingsEditableCatalog';
 import {
@@ -88,6 +90,17 @@ export function CloudImSettings({
   const { t } = useTranslation();
   const deviceGroups = useDeviceModelGroups(section === 'defaults' ? deviceId : null, section === 'defaults');
   const lastUnifiedCloudRef = useRef<{ agent: ImDefaultBuiltinAgentKind; modelId: string; providerId: string | null; effort: unknown } | null>(null);
+  const automaticPluginRoute = display?.automaticModel && display.agentKind === 'acp'
+    ? display.agents.acp : undefined;
+  const pickerPluginEngines = usePickerPluginEngines({
+    enabled: section === 'defaults',
+    hostDeviceId: deviceId,
+    activeDeviceId: automaticPluginRoute ? automaticPluginRoute.agentDeviceId ?? null : undefined,
+  });
+  const readModelCatalogues = useCallback(() => {
+    pickerPluginEngines.readCatalogue();
+    return deviceGroups.read();
+  }, [deviceGroups.read, pickerPluginEngines.readCatalogue]);
   const channel = itemId.replace(/^bot:/, '') as keyof typeof channels;
   const domain = channels[channel];
   if (!domain || (section === 'telegram' && channel !== 'telegram')) return null;
@@ -194,6 +207,18 @@ export function CloudImSettings({
     isImDefaultBuiltinAgentKind(display.agentKind)
       ? { agentKind: display.agentKind, route: display.agents[display.agentKind] }
       : null;
+  // The cloud settings protocol can display an automatic ACP route but writes only built-in routes.
+  const shownPluginRoute = !active?.modelId && !value?.modelGroup ? automaticPluginRoute : undefined;
+  const shownPluginEngine = shownPluginRoute
+    ? pickerPluginEngines.findEngine(shownPluginRoute.providerId, shownPluginRoute.agentDeviceId)
+    : null;
+  const shownPluginSource = shownPluginRoute ? {
+    sourceName: shownPluginEngine?.name ?? t('newChat.pluginEngines.genericName'),
+    modelName: pluginEngineModelName(shownPluginEngine, shownPluginRoute.model)
+      ?? (pickerPluginEngines.catalogueLoading ? t('newChat.modelSelector.trigger.loading')
+        : shownPluginRoute.model === PLUGIN_ENGINE_DEFAULT_MODEL ? t('newChat.pluginEngines.defaultModel')
+        : t('newChat.modelSelector.trigger.unresolved')),
+  } : undefined;
   return (
     <div className="flex min-w-0 flex-col gap-6">
       {section === 'defaults' && !available && (
@@ -311,7 +336,8 @@ export function CloudImSettings({
                 disabled={disabled}
                 fastModeConfigurable={false}
                 unifiedAgents={agents}
-                readModelGroupDevices={deviceGroups.read}
+                resolvedTriggerSource={shownPluginSource}
+                readModelGroupDevices={readModelCatalogues}
                 {...(deviceGroups.config ? {
                   modelGroups: {
                     config: deviceGroups.config,

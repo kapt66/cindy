@@ -11,8 +11,10 @@ import { SettingsCard, SettingsNotice, SettingsSection } from '@/components/ui/s
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
+import { normalizePluginEngineDeviceId, usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { cn } from '@/lib/utils';
 import type { BotGroupSummary, ChatGroupAction } from '../../../shared/botGroupChat';
+import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import {
   DEFAULT_GROUP_BOT_RUNTIME_STATE,
   DEFAULT_GROUP_BOT_SETTINGS,
@@ -92,10 +94,15 @@ export function ChatGroupBotControls({
   const [memberQuery, setMemberQuery] = useState('');
   const [optimisticAccess, setOptimisticAccess] = useState<'none' | 'chat' | 'tools' | null>(null);
 
-  const modelDeviceId = (view?.settings.modelRoute ?? botProfile)?.agentDeviceId ?? null;
-  const routeDevices = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: modelDeviceId });
-  const pickerAgentKind = (view?.settings.modelRoute?.agentKind ?? botProfile?.agentKind ?? 'claude-code');
-  const pickerAgents = useModelPickerAgents(pickerAgentKind === 'acp' ? 'codex' : pickerAgentKind);
+  const savedRoute = view?.settings.modelRoute ?? botProfile;
+  const pickerAgentKind = savedRoute?.agentKind ?? 'codex';
+  const isPluginEngine = pickerAgentKind === 'acp';
+  const agentDeviceId = savedRoute?.agentDeviceId ?? null;
+  const builtinAgentDeviceId = isPluginEngine ? null : agentDeviceId;
+  const routeDevices = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: builtinAgentDeviceId });
+  const pickerAgents = useModelPickerAgents(pickerAgentKind === 'acp' ? 'codex' : pickerAgentKind, builtinAgentDeviceId);
+  const pickerPluginEngines = usePickerPluginEngines({ activeDeviceId: isPluginEngine ? agentDeviceId : undefined });
+  const pluginDeviceId = normalizePluginEngineDeviceId(agentDeviceId, pickerPluginEngines.localDeviceId);
 
   const mounted = useRef(true);
   const saving = useRef(false);
@@ -397,7 +404,29 @@ export function ChatGroupBotControls({
               <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.model.label`)}</span>
               <ModelSelector
                 purpose="im-config"
-                remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: modelDeviceId }}
+                remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: builtinAgentDeviceId }}
+                deviceId={builtinAgentDeviceId ?? undefined}
+                pluginEngines={{
+                  engines: pickerPluginEngines.engines,
+                  active: isPluginEngine && activeRoute.providerId && activeRoute.model
+                    ? {
+                        providerId: activeRoute.providerId,
+                        modelId: activeRoute.model,
+                        ...(pluginDeviceId ? { deviceId: pluginDeviceId } : {}),
+                        ...(isPluginEngineEffort(activeRoute.effort) ? { effort: activeRoute.effort } : {}),
+                      }
+                    : null,
+                  catalogueLoading: pickerPluginEngines.catalogueLoading,
+                  readCatalogue: pickerPluginEngines.readCatalogue,
+                  onSelect: ({ providerId, modelId, deviceId, effort }) => handleModelRouteChange({
+                    agentKind: 'acp',
+                    providerId,
+                    model: modelId,
+                    agentDeviceId: deviceId ?? null,
+                    effort: effort ?? null,
+                    modelGroup: null,
+                  }),
+                }}
                 fastModeConfigurable={false}
                 unifiedAgents={pickerAgents}
                 fallbackOption={{
@@ -417,7 +446,7 @@ export function ChatGroupBotControls({
                     modelGroup: null,
                   });
                 }}
-                modelId={activeRoute.model}
+                modelId={isPluginEngine ? '' : activeRoute.model}
                 effort={activeRoute.effort ?? ''}
                 onModelChange={(modelId) => handleModelRouteChange({ ...activeRoute, model: modelId, modelGroup: null })}
                 onEffortChange={(effort) => handleModelRouteChange({ ...activeRoute, effort })}
@@ -431,7 +460,7 @@ export function ChatGroupBotControls({
                   })
                 }
                 vendorKey={vendorKeyFor(activeRoute.agentKind)}
-                currentProviderId={activeRoute.providerId ?? null}
+                currentProviderId={isPluginEngine ? null : activeRoute.providerId ?? null}
                 switching={locked}
                 triggerVariant="field"
                 popoverSide="bottom"

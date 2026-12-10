@@ -34,7 +34,7 @@ import { previewModelGroup, useModelGroups } from '@/features/model-groups/model
 import { resolveDeviceModelGroup, useDeviceModelGroups } from '@/features/model-groups/remoteModelGroups';
 import { MODEL_GROUPS_DEFAULTS, type ModelGroupSelection } from '../../../shared/modelGroups';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
-import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
+import { normalizePluginEngineDeviceId, usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { useSettingsTarget } from './settingsTarget';
 import { agentDeviceModelMemoryAccessors } from '@/state/agentDeviceModelMemory';
 import { PermissionSelector } from '@/components/new-chat/PermissionSelector';
@@ -359,8 +359,9 @@ export function WorkspacePrefsEditor({
   const pickerPluginEngines = usePickerPluginEngines({
     enabled: true,
     hostDeviceId: targetDeviceId,
-    rememberedDeviceIds: isPluginEngine ? [agentDeviceId] : [],
+    activeDeviceId: isPluginEngine ? agentDeviceId : undefined,
   });
+  const pluginDeviceId = normalizePluginEngineDeviceId(agentDeviceId, pickerPluginEngines.localDeviceId);
   const activePluginEngine = isPluginEngine
     ? pickerPluginEngines.findEngine(providerSource, agentDeviceId)
     : null;
@@ -408,7 +409,6 @@ export function WorkspacePrefsEditor({
     vendorKey === 'cc' ? 'claude-code' : vendorKey === 'pi' ? 'pi' : 'codex',
     catalogDeviceId,
   );
-  const showPluginEngines = pickerPluginEngines.hasSources || isPluginEngine;
   const localGroups = useModelGroups(!targetDeviceId);
   const remoteGroups = useDeviceModelGroups(targetDeviceId ?? null, !!targetDeviceId);
   const groupsConfig = targetDeviceId ? remoteGroups.config ?? MODEL_GROUPS_DEFAULTS : localGroups.config;
@@ -480,34 +480,30 @@ export function WorkspacePrefsEditor({
               })}
           fastModeConfigurable={false}
           unifiedAgents={pickerAgents}
-          pluginEngines={
-            showPluginEngines
+          pluginEngines={{
+            engines: pickerPluginEngines.engines,
+            active: isPluginEngine && providerSource && eff.model.id
               ? {
-                  engines: pickerPluginEngines.engines,
-                  active:
-                    isPluginEngine && providerSource && eff.model.id
-                      ? {
-                          providerId: providerSource,
-                          ...(agentDeviceId ? { deviceId: agentDeviceId } : {}),
-                          modelId: eff.model.id,
-                          ...(isPluginEngineEffort(eff.effort.id) ? { effort: eff.effort.id } : {}),
-                        }
-                      : null,
-                  readCatalogue: pickerPluginEngines.readCatalogue,
-                  onSelect: (selection: PluginEngineSelection) => {
-                    const patch = {
-                      agentKind: 'acp' as const,
-                      model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-                      effort: selection.effort ?? null,
-                    };
-                    const targetDevice = selection.deviceId ?? null;
-                    return activeModelGroupId
-                      ? state.applyPatch(alias, patch, selection.providerId, targetDevice, null)
-                      : state.applyPatch(alias, patch, selection.providerId, targetDevice);
-                  },
+                  providerId: providerSource,
+                  modelId: eff.model.id,
+                  ...(pluginDeviceId ? { deviceId: pluginDeviceId } : {}),
+                  ...(isPluginEngineEffort(eff.effort.id) ? { effort: eff.effort.id } : {}),
                 }
-              : undefined
-          }
+              : null,
+            catalogueLoading: pickerPluginEngines.catalogueLoading,
+            readCatalogue: pickerPluginEngines.readCatalogue,
+            onSelect: (selection: PluginEngineSelection) => {
+              const patch = {
+                agentKind: 'acp' as const,
+                model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+                effort: selection.effort ?? null,
+              };
+              const targetDevice = selection.deviceId ?? null;
+              return activeModelGroupId
+                ? state.applyPatch(alias, patch, selection.providerId, targetDevice, null)
+                : state.applyPatch(alias, patch, selection.providerId, targetDevice);
+            },
+          }}
           readModelGroupDevices={targetDeviceId ? remoteGroups.read : undefined}
           {...(groupsAvailable ? {
             modelGroups: {

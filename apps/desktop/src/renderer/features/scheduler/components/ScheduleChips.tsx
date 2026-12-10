@@ -29,7 +29,7 @@ import { ModelRouteSelectorContent } from '@/components/new-chat/ModelRouteSelec
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
 import { ModelGroupIcon, type ModelGroupsPickerProps } from '@/components/new-chat/ModelGroupsPickerSection';
-import { isSamePluginEngineChoice, pluginEngineModelName, resolvePluginEngineEffort, PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
+import { findPluginEngineForDisplay, pluginEngineModelName, resolvePluginEngineEffort, PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import { useModelDiscoveryPending } from '@/components/new-chat/useModelDiscoveryPending';
 import {
   effectiveSourceIdForModel,
@@ -1209,7 +1209,7 @@ export function ModelEffortChip({
   // 选中插件引擎时触发器写引擎自己的名字、模型与档位(插件停用后用通用名称)，不画内置 Harness 的标志。
   const activeEngineSelection = pluginEngines?.active ?? null;
   const activeEngine = activeEngineSelection
-    ? pluginEngines?.engines.find((engine) => isSamePluginEngineChoice(engine, activeEngineSelection)) ?? null
+    ? findPluginEngineForDisplay(pluginEngines?.engines, activeEngineSelection) ?? null
     : null;
   const activeEngineDeviceId = activeEngineSelection?.deviceId ?? null;
   const activeEngineDeviceName = activeEngine?.deviceName
@@ -1218,6 +1218,9 @@ export function ModelEffortChip({
     ? [
         activeEngine?.name ?? t('newChat.pluginEngines.genericName'),
         pluginEngineModelName(activeEngine, activeEngineSelection.modelId)
+          ?? (!activeEngine && pluginEngines?.catalogueLoading
+            ? t('newChat.modelSelector.trigger.loading')
+            : null)
           ?? (activeEngineSelection.modelId === PLUGIN_ENGINE_DEFAULT_MODEL
             ? t('newChat.pluginEngines.defaultModel')
             : t('newChat.modelSelector.trigger.unresolved')),

@@ -75,6 +75,7 @@ import {
 import {
   isPluginEngineSelectable,
   isSamePluginEngineChoice,
+  isUnavailableLocalPluginEngine,
   pluginEngineChoiceKey,
   pluginEngineModelRows,
   resolvePluginEngineEffort,
@@ -100,6 +101,8 @@ import { UnifiedFlyoutHost } from './UnifiedFlyoutHost';
  */
 export interface PluginEnginesPickerProps {
   engines: readonly PluginEngineChoice[];
+  /** The selected engine's device catalogue is still loading. */
+  catalogueLoading?: boolean;
   /** Current engine choice (already resolved against the list); null = a built-in model is used. */
   active: PluginEngineSelection | null;
   /** The task's current engine and effort, even when the picker highlights a pending switch. */
@@ -194,14 +197,15 @@ function engineMatches(
   needle: string,
   defaultLabel: string,
 ): PluginEngineModelRow[] {
-  if (!needle) return [...rows];
-  if (
-    engine.name.toLowerCase().includes(needle)
-    || pluginEngineHarnessName(engine).toLowerCase().includes(needle)
-    || engine.deviceName?.toLowerCase().includes(needle)
-  ) return [...rows];
+  if (engineNameMatches(engine, needle)) return [...rows];
   return rows.filter((row) =>
     [row.isDefault ? defaultLabel : row.name, row.description].some((text) => text?.toLowerCase().includes(needle)));
+}
+
+function engineNameMatches(engine: PluginEngineChoice, needle: string): boolean {
+  return !needle || engine.name.toLowerCase().includes(needle)
+    || pluginEngineHarnessName(engine).toLowerCase().includes(needle)
+    || engine.deviceName?.toLowerCase().includes(needle) === true;
 }
 
 /** How many rows match the picker's search; the panel uses it to decide whether the search is empty. */
@@ -212,11 +216,11 @@ export function matchPluginEngineRows(
   defaultLabel: string,
 ): number {
   const needle = query.trim().toLowerCase();
-  return engines.reduce(
-    (count, engine) =>
-      count + engineMatches(engine, pluginEngineModelRows(engine, activeModelIdFor(engine)), needle, defaultLabel).length,
-    0,
-  );
+  return engines.reduce((count, engine) => {
+    const rows = pluginEngineModelRows(engine, activeModelIdFor(engine));
+    if (rows.length === 0 && isUnavailableLocalPluginEngine(engine) && engineNameMatches(engine, needle)) return count + 1;
+    return count + engineMatches(engine, rows, needle, defaultLabel).length;
+  }, 0);
 }
 
 /** Favorites actions injected by UnifiedModelPanel (or PluginEngineSessionPanel). */
@@ -1541,7 +1545,8 @@ export function PluginEnginesSection({
         rows: engineMatches(engine, pluginEngineModelRows(engine, activeModelId, purpose), needle, defaultLabel),
       };
     })
-    .filter((block) => block.rows.length > 0);
+    .filter(({ engine, rows }) => rows.length > 0
+      || (isUnavailableLocalPluginEngine(engine) && engineNameMatches(engine, needle)));
   if (blocks.length === 0) return null;
   const label = t('newChat.pluginEngines.group');
   return (

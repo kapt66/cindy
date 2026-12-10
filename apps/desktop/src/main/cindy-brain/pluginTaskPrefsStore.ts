@@ -26,7 +26,7 @@ import {
   type GhostErrandPermissionMode,
 } from '../../shared/ghost.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
-import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { createOverrideSettingsFile, type OverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { decodeCatalogModelPin } from '../../shared/catalogModelPin.js';
 import { isPluginTaskAgentDeviceId } from '../../shared/pluginTasks.js';
@@ -98,6 +98,23 @@ function sessionMapKey(ghostId: string, sessionKey?: string): string {
 
 const DEFAULTS: PluginTaskPrefs = { errand: {}, sessions: {} };
 
+// The runtime supplies this lazily so the settings store can also load without device-link.
+let readSelfDeviceId: () => string | null = () => null;
+
+export function normalizePluginTaskAgentDeviceId(deviceId: string | null | undefined): string | null | undefined {
+  return typeof deviceId === 'string' && deviceId === readSelfDeviceId() ? null : deviceId;
+}
+
+export function projectPluginTaskConfig(config: PluginTaskConfig): PluginTaskConfig {
+  if (!config?.agentKind || !config.model || !config.providerId) return config;
+  const agentDeviceId = normalizePluginTaskAgentDeviceId(config.agentDeviceId);
+  return agentDeviceId === config.agentDeviceId ? config : { ...config, agentDeviceId };
+}
+
+function projectPluginTaskConfigs(errand: PluginTaskPrefs['errand']): PluginTaskPrefs['errand'] {
+  return Object.fromEntries(Object.entries(errand).map(([id, config]) => [id, { ...projectPluginTaskConfig(config) }]));
+}
+
 /** 单字段清洗:类型/值域不合法一律丢弃(= 回到跟随默认),不迁就脏数据。 */
 function normalizeConfig(raw: unknown): PluginTaskConfig {
   if (!raw || typeof raw !== 'object') return {};
@@ -162,15 +179,28 @@ function normalize(raw: unknown): PluginTaskPrefs {
   return { errand, sessions };
 }
 
-function createStore() {
-  return createOverrideSettingsFile<PluginTaskPrefs>({
+function createStore(): OverrideSettingsFile<PluginTaskPrefs> {
+  const file = createOverrideSettingsFile<PluginTaskPrefs>({
     filePath: () => ownerScopedUserDataPath('ghost-errand-prefs.json'),
     defaults: DEFAULTS,
+    // Device identity can become available after the file has been cached.
     normalize,
     log,
     label: 'ghost-errand-prefs',
     preserveUnreadableFile: true,
   });
+  return {
+    ...file,
+    commitAtomic: (mutation, options) => file.commitAtomic((current, overrides) => {
+      const change = typeof mutation === 'function' ? mutation(current, overrides) : mutation;
+      const errand = change.set?.errand;
+      if (!errand) return change;
+      const projected = Object.fromEntries(
+        Object.entries(errand).map(([id, config]) => [id, projectPluginTaskConfig(config)]),
+      );
+      return { ...change, set: { ...change.set, errand: projected } };
+    }, options),
+  };
 }
 
 let store = createStore();
@@ -187,7 +217,8 @@ export function inspectGhostErrandPrefs(root: string) {
       }
     }
     // Session mappings are runtime association data, not configuration to inspect.
-    return normalize({ errand: raw.errand });
+    const prefs = normalize({ errand: raw.errand });
+    return { ...prefs, errand: projectPluginTaskConfigs(prefs.errand) };
   });
 }
 
@@ -195,8 +226,10 @@ export function inspectGhostErrandPrefs(root: string) {
 let validateSelection: ((config: PluginTaskConfig, previous?: PluginTaskConfig) => Promise<void>) | null = null;
 export function setPluginTaskConfigValidator(
   validator: (config: PluginTaskConfig, previous?: PluginTaskConfig) => Promise<void>,
+  selfDeviceId?: () => string | null,
 ): void {
   validateSelection = validator;
+  readSelfDeviceId = selfDeviceId ?? (() => null);
 }
 // previous = the config already saved for this plugin, when the caller has it. It lets a host
 // without a remote catalog keep an unchanged saved remote route; it never grants a new one.
@@ -211,7 +244,7 @@ export async function validatePluginTaskConfig(raw: unknown, previous?: PluginTa
   }
   if (![config.agentKind, config.model, config.providerId, config.effort, config.fastMode].some(v => v !== undefined)) return;
   if (!validateSelection) throw new Error('模型服务尚未就绪，请稍后重试');
-  await validateSelection(config, previous ?? undefined);
+  await validateSelection(projectPluginTaskConfig(config), previous ? projectPluginTaskConfig(previous) : undefined);
 }
 
 /**
@@ -300,7 +333,7 @@ function migrateLegacyOneshotPins(): void {
     if (legacy) {
       assertGhostPrefsWritable('ghost-errand-prefs.json');
       store.invalidateIfChanged();
-      const errand = { ...store.read().errand };
+      const errand = projectPluginTaskConfigs(store.read().errand);
       const migrated: string[] = [];
       const kept: string[] = [];
       const dropped: string[] = [];
@@ -341,7 +374,7 @@ export function readPluginTaskConfig(ghostId: string, options?: { allowMigrate?:
   if (options?.allowMigrate !== false) migrateLegacyOneshotPins();
   // mtime 守卫现读:直接改文件也算配置入口(与 cindy prefs 同契约)。
   store.invalidateIfChanged();
-  return store.read().errand[ghostId] ?? {};
+  return projectPluginTaskConfig(store.read().errand[ghostId] ?? {});
 }
 
 /**
@@ -359,11 +392,7 @@ export function readAllPluginTaskConfigs(options?: { allowMigrate?: boolean }): 
     const legacy = readLegacyPinsForProjection();
     if (legacy) errand = projectLegacyPins(errand, legacy);
   }
-  const copy: Record<string, PluginTaskConfig> = {};
-  for (const [ghostId, cfg] of Object.entries(errand)) {
-    copy[ghostId] = { ...cfg };
-  }
-  return copy;
+  return projectPluginTaskConfigs(errand);
 }
 
 /**
@@ -376,11 +405,7 @@ export function readAllPluginTaskConfigsStrict(): Record<string, PluginTaskConfi
   let errand = store.readStrict().errand;
   const legacy = readLegacyOneshotPinsStrict();
   if (legacy) errand = projectLegacyPins(errand, legacy);
-  const copy: Record<string, PluginTaskConfig> = {};
-  for (const [ghostId, cfg] of Object.entries(errand)) {
-    copy[ghostId] = { ...cfg };
-  }
-  return copy;
+  return projectPluginTaskConfigs(errand);
 }
 
 /**
@@ -392,8 +417,8 @@ export function writePluginTaskConfig(ghostId: string, config: unknown): PluginT
   assertGhostPrefsWritable('ghost-errand-prefs.json');
   migrateLegacyOneshotPins();
   store.invalidateIfChanged();
-  const errand = { ...store.read().errand };
-  const cfg = config === null ? {} : normalizeConfig(config);
+  const errand = projectPluginTaskConfigs(store.read().errand);
+  const cfg = projectPluginTaskConfig(normalizeConfig(config));
   if (Object.keys(cfg).length === 0) delete errand[ghostId];
   else errand[ghostId] = cfg;
   store.writePatch({ errand });

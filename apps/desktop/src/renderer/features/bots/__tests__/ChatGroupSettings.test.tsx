@@ -8,9 +8,11 @@ import { ChatGroupSettings } from '../ChatGroupSettings';
 import { BotGroupAssistantDeviceCard } from '../BotGroupAssistantDeviceCard';
 import { readPinnedBotGroups, writePinnedBotGroups } from '../teammatesSectionPrefs';
 import { BotSettingsDrawer } from '../BotSettingsDrawer';
+import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
 import type { BotGroupMutationResult, BotGroupSummary } from '../../../../shared/botGroupChat';
 const mocks = vi.hoisted(() => ({
   manage: vi.fn(),
+  modelPickerProps: vi.fn<(props: ModelSelectorProps) => void>(),
   updateBotGroup: vi.fn(async (): Promise<BotGroupMutationResult> => ({ ok: true })),
   ownedBots: vi.fn(),
   groupBotSettingsList: vi.fn(async () => ({})),
@@ -85,11 +87,22 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
 }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
-  ModelSelector: ({ modelId, onModelChange }: { modelId: string; onModelChange?: (id: string) => void }) => (
-    <button type="button" data-testid="mock-model-selector" onClick={() => onModelChange?.('gpt-5')}>
-      {modelId || 'default-model'}
-    </button>
-  ),
+  ModelSelector: (props: ModelSelectorProps) => {
+    mocks.modelPickerProps(props);
+    return (
+      <button type="button" data-testid="mock-model-selector" onClick={() => props.onModelChange?.('gpt-5')}>
+        {props.modelId || 'default-model'}
+      </button>
+    );
+  },
+}));
+vi.mock('@/hooks/usePickerPluginEngines', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/hooks/usePickerPluginEngines')>(),
+  usePickerPluginEngines: () => ({
+    engines: [],
+    localDeviceId: null,
+    readCatalogue: vi.fn(),
+  }),
 }));
 vi.mock('@/hooks/useModelPickerAgents', () => ({
   useModelPickerAgents: () => ['claude-code', 'codex', 'pi'],
@@ -991,6 +1004,36 @@ it('renders full per-group companion controls and persists prompt, read-only pro
     botId: 'bot',
     patch: { guestPermission: 'read-only-project' },
   }));
+});
+
+it('saves the companion plugin route and keeps its device out of the built-in model picker', async () => {
+  const data: BotGroupSummary = {
+    ...group(true),
+    members: [
+      { actorId: 'bot-actor', botId: 'bot', actorKind: 'bot', isOwned: true, name: 'Partner', role: 'member', status: 'active', avatar: '', avatarColor: '', guestAccess: 'chat', accessRevision: 2 },
+    ],
+  };
+  renderAt(data, 'companion:bot-actor');
+  await waitFor(() => expect(mocks.modelPickerProps.mock.lastCall?.[0].switching).toBe(false));
+  const selection = {
+    providerId: 'acp-plugin:fixture:engine',
+    modelId: 'plugin-model',
+    deviceId: 'another-computer',
+    effort: 'high' as const,
+  };
+  await act(async () => { await mocks.modelPickerProps.mock.lastCall![0].pluginEngines!.onSelect(selection); });
+  expect(mocks.groupBotSettingsSet).toHaveBeenCalledWith({
+    groupId: data.id,
+    botId: 'bot',
+    patch: { modelRoute: {
+      agentKind: 'acp', model: selection.modelId, providerId: selection.providerId,
+      agentDeviceId: selection.deviceId, effort: selection.effort, modelGroup: null,
+    } },
+  });
+  const picker = mocks.modelPickerProps.mock.lastCall![0];
+  expect(picker.pluginEngines?.active).toEqual(selection);
+  expect(picker.deviceId).toBeUndefined();
+  expect(picker.remoteAgent?.selectedDeviceId).toBeNull();
 });
 
 // The confirmation dialog lives outside the account boundary: confirming it after an account

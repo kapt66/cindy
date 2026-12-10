@@ -58,7 +58,7 @@ import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
 } from '../../../shared/pluginEngines';
-import { useSettingsPluginEngines } from './useSettingsPluginEngines';
+import { normalizePluginEngineDeviceId, usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 
 const FOLLOW = '__follow__';
 const MISSING = '__missing__';
@@ -470,19 +470,16 @@ function ChatEditor({
   const agentDeviceId = route.agentDeviceId;
   const builtinAgentDeviceId = isPluginEngineRoute ? null : agentDeviceId;
   const routeDevices = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: builtinAgentDeviceId });
-  const settingsPluginEngines = useSettingsPluginEngines(isPluginEngineRoute ? agentDeviceId : null);
+  const activePluginDeviceId = isPluginEngineRoute ? agentDeviceId : undefined;
+  const pickerPluginEngines = usePickerPluginEngines({ activeDeviceId: activePluginDeviceId });
+  const pluginDeviceId = normalizePluginEngineDeviceId(activePluginDeviceId, pickerPluginEngines.localDeviceId);
   const activePluginEngine = isPluginEngineRoute
-    ? settingsPluginEngines.engines.find(
-        (engine) =>
-          engine.providerId === route.providerId &&
-          (engine.deviceId ?? null) === (agentDeviceId ?? null),
-      ) ?? null
+    ? pickerPluginEngines.findEngine(route.providerId, pluginDeviceId)
     : null;
   const pickerAgents = useModelPickerAgents(
     route.agentKind === 'acp' ? 'claude-code' : route.agentKind,
     builtinAgentDeviceId,
   );
-  const showPluginEngines = settingsPluginEngines.hasSources || isPluginEngineRoute;
   const { config: modelGroupsConfig } = useModelGroups();
   const lastUnifiedRouteRef = useRef<ImChatRoute | null>(null);
 
@@ -609,17 +606,18 @@ function ChatEditor({
           }
           fastModeConfigurable={false}
           unifiedAgents={pickerAgents}
-          pluginEngines={showPluginEngines ? {
-            engines: settingsPluginEngines.engines,
+          pluginEngines={{
+            engines: pickerPluginEngines.engines,
             active: isPluginEngineRoute && route.model
               ? {
                   providerId: route.providerId!,
-                  ...(agentDeviceId ? { deviceId: agentDeviceId } : {}),
+                  ...(pluginDeviceId ? { deviceId: pluginDeviceId } : {}),
                   modelId: route.model,
                   ...(isPluginEngineEffort(route.effort) ? { effort: route.effort } : {}),
                 }
               : null,
-            readCatalogue: settingsPluginEngines.readCatalogue,
+            catalogueLoading: pickerPluginEngines.catalogueLoading,
+            readCatalogue: pickerPluginEngines.readCatalogue,
             onSelect: (selection: PluginEngineSelection) => {
               void saveRoute({
                 agentKind: 'acp',
@@ -630,7 +628,7 @@ function ChatEditor({
                 modelGroup: null,
               });
             },
-          } : undefined}
+          }}
           // 列表首行「跟随…」:选中 = 这个群不单独设模型(model-selector-unified §1.2)。
           fallbackOption={{
             active: !customizedRoute,

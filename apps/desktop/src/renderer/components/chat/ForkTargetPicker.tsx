@@ -5,7 +5,8 @@ import { useTransientModelPickerPreferences } from '@/components/new-chat/modelP
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { usePluginModelPickerEngines } from '@/hooks/usePluginModelPickerEngines';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
-import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { normalizePluginEngineDeviceId, PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import type { Effort } from '@/lib/userPreferences.types';
 
 /** Draft-only selection. Uses the task host's ordinary model/location catalog. */
@@ -14,14 +15,20 @@ export function ForkTargetPicker({ deviceId, onChange }: {
   onChange(target: ForkTarget): void;
 }) {
   const [route, setRoute] = useState<ForkTarget>();
+  const selfDeviceId = useCurrentAuthDeviceId();
+  const effectiveAgentDeviceId = normalizePluginEngineDeviceId(route?.agentDeviceId, deviceId, selfDeviceId);
+  const agentKind = route?.agentKind;
+  const isAcpRoute = agentKind === 'acp';
+  const builtinAgentKind = agentKind === 'acp' ? undefined : agentKind;
+  const builtinAgentDeviceId = isAcpRoute ? null : effectiveAgentDeviceId;
   const preferences = useTransientModelPickerPreferences(deviceId);
-  const agents = useModelPickerAgents(route?.agentKind === 'acp' ? 'codex' : route?.agentKind ?? 'codex',
-    modelCatalogKey(route?.agentDeviceId ?? deviceId, deviceId));
+  const agents = useModelPickerAgents(builtinAgentKind ?? 'codex',
+    modelCatalogKey(builtinAgentDeviceId ?? deviceId, deviceId));
   const update = (next: ForkTarget) => { setRoute(next); onChange(next); };
   const pluginEngines = usePluginModelPickerEngines({
     enabled: true, allowRemote: true, hostDeviceId: deviceId,
     active: route ? { agentKind: route.agentKind === 'claude-code' ? 'cc' : route.agentKind,
-      model: route.model, providerId: route.providerId, agentDeviceId: route.agentDeviceId, effort: route.effort ?? '' } : null,
+      model: route.model, providerId: route.providerId, agentDeviceId: effectiveAgentDeviceId, effort: route.effort ?? '' } : null,
     onSelect: selection => {
       update({ agentKind: 'acp', providerId: selection.providerId,
         model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL, effort: selection.effort ?? '',
@@ -31,11 +38,11 @@ export function ForkTargetPicker({ deviceId, onChange }: {
   });
   return <ModelRouteSelectorContent
     purpose="task-config"
-    deviceId={deviceId} agentDeviceId={route?.agentDeviceId}
+    deviceId={deviceId} agentDeviceId={builtinAgentDeviceId}
     preferenceStore={preferences} unifiedAgents={agents} pluginEngines={pluginEngines}
-    modelId={route?.model ?? ''} currentProviderId={route?.providerId ?? null}
-    vendorKey={route?.agentKind === 'claude-code' ? 'cc' : route?.agentKind === 'acp' ? undefined : route?.agentKind}
-    effort={(route?.effort ?? '') as Effort} fastMode={route?.fastMode ?? false}
+    modelId={isAcpRoute ? '' : route?.model ?? ''} currentProviderId={isAcpRoute ? null : route?.providerId ?? null}
+    vendorKey={builtinAgentKind === 'claude-code' ? 'cc' : builtinAgentKind}
+    effort={(isAcpRoute ? '' : route?.effort ?? '') as Effort} fastMode={!isAcpRoute && (route?.fastMode ?? false)}
     onModelChange={() => false}
     onEffortChange={effort => { if (route) update({ ...route, effort }); }}
     onFastModeChange={fastMode => { if (route) update({ ...route, fastMode }); }}

@@ -10,7 +10,8 @@ import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { useTransientModelPickerPreferences } from '@/components/new-chat/modelPickerPreferences';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { usePluginModelPickerEngines } from '@/hooks/usePluginModelPickerEngines';
-import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { normalizePluginEngineDeviceId, PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import type { Effort } from '@/lib/userPreferences.types';
@@ -51,6 +52,9 @@ export function GhostCardModelSelect({
   // A model row was chosen (even the current one): that is a decision to dispatch, unlike an outside click.
   const picked = useRef(false);
   const isAcpRoute = route?.agentKind === 'acp';
+  const selfDeviceId = useCurrentAuthDeviceId();
+  const effectiveAgentDeviceId = normalizePluginEngineDeviceId(route?.agentDeviceId, deviceId, selfDeviceId);
+  const builtinAgentDeviceId = isAcpRoute ? null : effectiveAgentDeviceId;
   const preferenceStore = useTransientModelPickerPreferences(deviceId);
   const localGroups = useModelGroups(!deviceId);
   const remoteGroups = useDeviceModelGroups(deviceId ?? null, !!deviceId);
@@ -58,7 +62,7 @@ export function GhostCardModelSelect({
   const modelGroupsAvailable = !deviceId || !!remoteGroups.config;
   const agents = useModelPickerAgents(
     route?.agentKind === 'cc' ? 'claude-code' : (route?.agentKind === 'codex' || route?.agentKind === 'pi' ? route.agentKind : 'codex'),
-    modelCatalogKey((isAcpRoute ? undefined : route?.agentDeviceId) ?? deviceId, deviceId),
+    modelCatalogKey(builtinAgentDeviceId ?? deviceId, deviceId),
   );
   const update = (next: GhostCardModelSelection | null) => {
     draft.current = next;
@@ -81,7 +85,7 @@ export function GhostCardModelSelect({
     enabled: true,
     allowRemote: true,
     hostDeviceId: deviceId,
-    active: route,
+    active: route && { ...route, agentDeviceId: effectiveAgentDeviceId },
     onSelect: (selection) => {
       picked.current = true;
       update(toPluginEngineSelection(selection));
@@ -173,7 +177,7 @@ export function GhostCardModelSelect({
           purpose="one-shot"
           preferenceStore={preferenceStore}
           deviceId={deviceId}
-          agentDeviceId={isAcpRoute ? undefined : route?.agentDeviceId}
+          agentDeviceId={builtinAgentDeviceId}
           modelId={isAcpRoute ? '' : (route?.model ?? '')}
           currentProviderId={isAcpRoute ? null : (route?.providerId ?? null)}
           vendorKey={route?.agentKind === 'acp' ? undefined : route?.agentKind}

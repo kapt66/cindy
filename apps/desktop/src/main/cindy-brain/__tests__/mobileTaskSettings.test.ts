@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
-import type { PluginTaskConfig } from '../pluginTaskPrefsStore.js';
+import { setPluginTaskConfigValidator, type PluginTaskConfig } from '../pluginTaskPrefsStore.js';
 import { MobileTaskSettings } from '../mobileTaskSettings.js';
 const provider = {
   id: 'selected',
@@ -11,10 +11,10 @@ const provider = {
   models: { codex: [{ id: 'model', mode: 'chat', efforts: ['medium'], supportsFastMode: true }] },
 } as unknown as ProviderView;
 const route = {
-  agentKind: 'codex',
+  agentKind: 'codex' as const,
   providerId: 'selected',
   model: 'model',
-  effort: 'medium',
+  effort: 'medium' as const,
   fastMode: true,
 };
 function setup(
@@ -43,6 +43,7 @@ function setup(
       config = { ...config, permissionMode: 'auto' };
     },
     get: () => config,
+    seed: (value: PluginTaskConfig) => { config = { ...config, ...value }; },
   };
 }
 describe('native mobile task preferences', () => {
@@ -182,6 +183,31 @@ describe('native mobile task preferences', () => {
     const local = await h.service.update('plugin', 'installed-1',
       { expectedRevision: tuned.revision, model: { ...route, agentDeviceId: null } }, () => {});
     expect(local.config).toEqual({ ...route, agentDeviceId: null, permissionMode: 'auto' });
+  });
+
+  it('projects an old self-device choice and validates an explicit self-device choice with the local catalog', async () => {
+    setPluginTaskConfigValidator(async () => {}, () => 'host-device');
+    try {
+      const validate = vi.fn(async (_config: PluginTaskConfig) => {});
+      const h = setup(validate);
+      const savedOnSelf = { ...route, agentDeviceId: 'host-device' };
+      h.seed(savedOnSelf);
+      const before = h.service.read('plugin', 'installed-1');
+      expect(before.config).toEqual({ ...route, agentDeviceId: null, permissionMode: 'plan' });
+      const local = await h.service.update('plugin', 'installed-1',
+        { expectedRevision: before.revision, model: savedOnSelf, permissionMode: 'auto' }, () => {});
+      expect(h.providers).toHaveBeenCalledOnce();
+      expect(validate).toHaveBeenLastCalledWith(expect.objectContaining({ agentDeviceId: null }));
+      expect(h.get()).toMatchObject({ agentDeviceId: null, workingDir: '/private/selected-directory' });
+
+      const remote = await h.service.update('plugin', 'installed-1',
+        { expectedRevision: local.revision, model: { ...route, agentDeviceId: 'other-device' } }, () => {});
+      expect(h.providers).toHaveBeenCalledOnce();
+      expect(remote.config.agentDeviceId).toBe('other-device');
+      expect(h.get().agentDeviceId).toBe('other-device');
+    } finally {
+      setPluginTaskConfigValidator(async () => {});
+    }
   });
 
   it('saves validated plugin-engine (acp) routes and rejects invalid fastMode or provider prefix', async () => {

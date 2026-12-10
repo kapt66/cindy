@@ -64,16 +64,29 @@ export function isSamePluginEngineChoice(
   return !!a && !!b && a.providerId === b.providerId && (a.deviceId ?? null) === (b.deviceId ?? null);
 }
 
+/** Device IDs in a picker are relative to the computer hosting the task. */
+export function normalizePluginEngineDeviceId(
+  deviceId?: string | null,
+  hostDeviceId?: string | null,
+  selfDeviceId?: string | null,
+): string | null {
+  const target = deviceId?.trim() || null;
+  const host = hostDeviceId?.trim() || selfDeviceId?.trim();
+  return target === host ? null : target;
+}
+
 /** Finds the catalog entry for a label without changing strict picker equality. */
 export function findPluginEngineForDisplay(
   engines: readonly PluginEngineChoice[] | undefined,
   selection: { providerId: string; deviceId?: string | null },
+  localDeviceId?: string | null,
 ): PluginEngineChoice | undefined {
+  const deviceId = normalizePluginEngineDeviceId(selection.deviceId, localDeviceId);
   if (!pluginEngineHostProviderIdFromProviderId(selection.providerId)) {
-    return engines?.find(item => isSamePluginEngineChoice(item, selection));
+    return engines?.find(item => isSamePluginEngineChoice(item, { providerId: selection.providerId, deviceId }));
   }
   const key = pluginEngineKeyFromProviderId(selection.providerId);
-  return engines?.find(item => item.key === key && (item.deviceId ?? null) === (selection.deviceId ?? null));
+  return engines?.find(item => item.key === key && (item.deviceId ?? null) === deviceId);
 }
 
 /** What the new-task draft remembers: which engine, which of its models and its permission mode. */
@@ -101,16 +114,20 @@ export interface PluginEngineModelRow {
 }
 
 /**
- * Engines shown in a model picker: engines reported unavailable (for example, plugin installed
- * locally without signing in, or turned off in Settings → Model providers) and engines the user
- * hid there stay out of the picker unless one is already the active choice.
+ * Keep unavailable local engines visible with their recovery hint. Suspended and hidden engines,
+ * and unavailable remote engines, only remain in the main list when already selected.
  */
 export function visiblePluginEngineChoices<T extends PluginEngineChoice>(
   engines: readonly T[],
   active?: { providerId: string; deviceId?: string | null } | null,
 ): T[] {
-  return engines.filter((engine) =>
-    (isPluginEngineSelectable(engine) && engine.hidden !== true) || isSamePluginEngineChoice(active, engine));
+  return engines.filter((engine) => isSamePluginEngineChoice(active, engine) ||
+    (engine.hidden !== true && (isPluginEngineSelectable(engine) || isUnavailableLocalPluginEngine(engine))));
+}
+
+export function isUnavailableLocalPluginEngine(engine: PluginEngineChoice): boolean {
+  return !engine.deviceId && engine.suspended !== true && engine.availability.state === 'unavailable'
+    && pluginEngineKeyFromProviderId(engine.providerId) !== null;
 }
 
 function parseHarnessIdentity(providerId: string): { storagePart: string; harnessId: string } | null {

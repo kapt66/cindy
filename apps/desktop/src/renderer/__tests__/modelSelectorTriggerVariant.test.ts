@@ -1082,7 +1082,7 @@ describe('ModelSelector trigger variants', () => {
     }
   });
 
-  it('requests a silent refresh when a local selector opens, but not for a remote device', async () => {
+  it('refreshes local catalogues for a local task even with a remote model selected', async () => {
     const local = render(
       React.createElement(ModelSelector, { purpose: 'chat',
         remoteAgent: undefined,
@@ -1101,7 +1101,8 @@ describe('ModelSelector trigger variants', () => {
     local.unmount();
 
     requestProviderModelsAutoRefresh.mockClear();
-    render(
+    const readCatalogue = vi.fn();
+    const pickingRemote = render(
       React.createElement(ModelSelector, { purpose: 'chat',
         remoteAgent: undefined,
         modelId: 'claude-opus-4-8',
@@ -1110,10 +1111,57 @@ describe('ModelSelector trigger variants', () => {
         onEffortChange: vi.fn(),
         vendorKey: 'cc',
         deviceId: 'remote-device',
+        pluginEngines: { engines: [], active: null, onSelect: vi.fn(), readCatalogue },
       }),
     );
     await clickTrigger();
+    expect(requestProviderModelsAutoRefresh).toHaveBeenCalledWith('model-selector-open');
+    expect(readCatalogue).toHaveBeenCalledOnce();
+    pickingRemote.unmount();
+
+    requestProviderModelsAutoRefresh.mockClear();
+    render(React.createElement(ModelSelector, {
+      purpose: 'chat', remoteAgent: { devices: [], selectedDeviceId: null, homeDeviceId: 'remote-device' },
+      modelId: 'claude-opus-4-8', effort: 'high', onModelChange: vi.fn(), onEffortChange: vi.fn(), vendorKey: 'cc',
+      deviceId: 'remote-device',
+    }));
+    await clickTrigger();
     expect(requestProviderModelsAutoRefresh).not.toHaveBeenCalled();
+  });
+
+  it('refreshes an override catalogue without requesting local provider discovery', async () => {
+    const refresh = vi.fn();
+    render(React.createElement(ModelSelector, {
+      purpose: 'chat', remoteAgent: undefined,
+      modelId: 'claude-opus-4-8', effort: 'high', onModelChange: vi.fn(), onEffortChange: vi.fn(), vendorKey: 'cc',
+      providersOverride: [], providersOverrideState: { status: 'ready', refresh },
+    }));
+    await clickTrigger();
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(requestProviderModelsAutoRefresh).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a loading plugin catalogue from a settled engine miss in the trigger', () => {
+    const props: React.ComponentProps<typeof SharedModelSelector> = {
+      purpose: 'chat', remoteAgent: undefined, modelId: '', effort: 'high',
+      onModelChange: vi.fn(), onEffortChange: vi.fn(), vendorKey: 'cc',
+      pluginEngines: {
+        engines: [], active: { providerId: 'acp-plugin:fixture:agent', modelId: 'missing-model' },
+        onSelect: vi.fn(), catalogueLoading: true,
+      },
+    };
+    const view = render(React.createElement(ModelSelector, props));
+    const loading = screen.getByRole('button', { name: /正在读取模型/ });
+    expect(loading.getAttribute('title')).toContain('正在读取模型');
+    expect(within(loading).getByText('正在读取模型…')).toBeTruthy();
+    expect(loading.textContent).not.toContain('模型信息暂不可用');
+
+    view.rerender(React.createElement(ModelSelector, {
+      ...props, pluginEngines: { ...props.pluginEngines!, catalogueLoading: false },
+    }));
+    const unavailable = screen.getByRole('button', { name: /模型信息暂不可用/ });
+    expect(unavailable.getAttribute('title')).toContain('模型信息暂不可用');
+    expect(within(unavailable).getByText('模型信息暂不可用')).toBeTruthy();
   });
 
   it('keeps short model discovery out of the morph opening geometry', async () => {

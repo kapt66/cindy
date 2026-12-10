@@ -233,7 +233,7 @@ vi.mock('@/hooks/useProviders', () => ({
     error: providersRef.error, loadFailed: !!providersRef.error, refetch: providersRef.refetch,
   }),
 }));
-const remoteProvidersRef = vi.hoisted(() => ({ providers: [] as unknown[] }));
+const remoteProvidersRef = vi.hoisted(() => ({ providers: [] as unknown[], unsupported: false }));
 vi.mock('@/hooks/useDeviceProviders', () => ({
   getCachedDeviceProviders: () => ({ providers: remoteProvidersRef.providers }),
   getDeviceProvidersGeneration: () => 0,
@@ -244,7 +244,7 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
     providers: remoteProvidersRef.providers,
     loading: false,
     error: null,
-    unsupported: false,
+    unsupported: remoteProvidersRef.unsupported,
   }),
 }));
 // Every model is shown unless a case names it here (the picker-visibility switch turned off).
@@ -433,6 +433,80 @@ function renderPanel(
   }
   return result;
 }
+
+it('keeps the unified picker and its local plugin engines when the remote provider channel is unsupported', () => {
+  remoteProvidersRef.unsupported = true;
+  onTestFinished(() => { remoteProvidersRef.unsupported = false; });
+  renderPanel({
+    deviceId: 'older-device',
+    pluginEngines: {
+      active: null, onSelect: vi.fn(),
+      engines: [{
+        key: 'fixture:acp', ghostId: 'fixture', harnessId: 'acp',
+        providerId: 'acp-plugin:fixture:acp', name: 'Local engine',
+        availability: { state: 'unavailable', message: 'Sign in to the local engine' },
+        models: [{ id: 'fixture-model', displayName: 'Local plugin model' }],
+        permissionModes: [], defaultPermissionMode: 'ask',
+      }],
+    },
+  });
+  expect(document.querySelector('[data-rail-item="all"]')).toBeTruthy();
+  const group = screen.getByRole('group', { name: 'Local engine' });
+  expect(within(group).getByText('Sign in to the local engine')).toBeTruthy();
+  expect(within(group).getByRole('option', { name: /Local plugin model/ }).getAttribute('aria-disabled')).toBe('true');
+});
+
+it('reveals a hidden local plugin in the existing disclosure and finds it through search', async () => {
+  const onSelect = vi.fn();
+  const engine = {
+    key: 'fixture:agy', ghostId: 'fixture', harnessId: 'agy',
+    providerId: 'acp-plugin:fixture:agy', name: 'Hidden Antigravity', hidden: true as const,
+    availability: { state: 'available' as const },
+    models: [{ id: 'private-model', displayName: 'Hidden Gemini' }],
+    permissionModes: [], defaultPermissionMode: 'ask' as const,
+  };
+  renderPanel({ pluginEngines: { engines: [engine], active: null, onSelect } });
+  expect(document.querySelector('[data-rail-item="plugin-engine:acp-plugin:fixture:agy"]')).toBeNull();
+  const toggle = () => document.querySelector<HTMLElement>('[data-hidden-models-toggle]')!;
+  expect(toggle().getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByRole('group', { name: engine.name })).toBeNull();
+  fireEvent.click(toggle());
+  expect(toggle().getAttribute('aria-expanded')).toBe('true');
+  const group = screen.getByRole('group', { name: engine.name });
+  await act(async () => { fireEvent.click(within(group).getByRole('option', { name: /Hidden Gemini/ })); });
+  expect(onSelect).toHaveBeenCalledWith({ providerId: engine.providerId, modelId: 'private-model' });
+  fireEvent.click(toggle());
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Hidden Gemini' } });
+  expect(toggle().getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByRole('group', { name: engine.name })).toBeTruthy();
+});
+
+it('omits unselected suspended local engines from the list, rail, and hidden fold', () => {
+  const engine = (id: string, name: string) => ({
+    key: 'fixture:' + id, ghostId: 'fixture', harnessId: id,
+    providerId: 'acp-plugin:fixture:' + id, name,
+    availability: { state: 'unavailable' as const },
+    models: [], permissionModes: [], defaultPermissionMode: 'ask' as const,
+  });
+  const suspended = [
+    { ...engine('paused', 'Suspended Engine'), suspended: true as const },
+    { ...engine('paused-hidden', 'Hidden Suspended Engine'), suspended: true as const, hidden: true as const },
+  ];
+  renderPanel({ pluginEngines: {
+    engines: [...suspended, { ...engine('hidden', 'Hidden Local Engine'), hidden: true }],
+    active: null, onSelect: vi.fn(),
+  } });
+  const expectSuspendedAbsent = () => {
+    for (const { name } of suspended) {
+      expect(screen.queryByRole('group', { name })).toBeNull();
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
+  };
+  expectSuspendedAbsent();
+  fireEvent.click(document.querySelector<HTMLElement>('[data-hidden-models-toggle]')!);
+  expect(screen.getByRole('group', { name: 'Hidden Local Engine' })).toBeTruthy();
+  expectSuspendedAbsent();
+});
 
 // #12816, unit: an empty snapshot followed by 80 models in the same opening
 // must leave a frame for the search box before mounting the incoming rows.

@@ -1538,10 +1538,14 @@ function ModelSelectorContentView({
 }) {
   const confirmDialog = useOptionalConfirmDialog();
   // 面板打开时请插件引擎刷新模型列表(或读取同账号其他电脑开放的插件引擎)，与供应商模型在同一时机自动刷新(冷却由 main 控制)。
-  const hasPluginEngines = (pluginEngines?.engines.length ?? 0) > 0;
+  const hasPluginEngines = !!pluginEngines && (
+    pluginEngines.engines.length > 0 || !!pluginEngines.active || pluginEngines.catalogueLoading === true
+  );
   const readCatalogue = pluginEngines?.readCatalogue
-    ?? (hasPluginEngines ? requestPluginEnginesRefresh : undefined);
-  useEffect(() => retainActivePluginEnginePicker(readCatalogue), [readCatalogue]);
+    ?? (hasPluginEngines && !remoteAgent?.homeDeviceId ? requestPluginEnginesRefresh : undefined);
+  useEffect(() => {
+    if (pickerOpen) return retainActivePluginEnginePicker(readCatalogue);
+  }, [pickerOpen, readCatalogue]);
   // 当前来源解析器:已建会话 = 实际路由口径(含停用拷贝),其余 = 准入口径。
   const resolveCurrentSourceId = actualRoute ? actualSourceIdForModel : effectiveSourceIdForModel;
   const { t, i18n } = useTranslation();
@@ -1825,8 +1829,10 @@ function ModelSelectorContentView({
       taskId: (!remoteAgent || !remoteBrowse) ? subscriptionTaskId : undefined }),
     [deviceId, mixedCatalog, subscriptionTaskId, remoteAgent, remoteBrowse],
   );
-  // Old device-link hosts expose capabilities only. Never substitute local routes.
-  const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness' || !(deviceId && remoteProviders.unsupported));
+  // Old device-link hosts expose capabilities only. Their provider channel does not govern plugin catalogues.
+  const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness'
+    || hasPluginEngines || !!readCatalogue || !!effectivePluginEngines?.engines.length
+    || !(deviceId && remoteProviders.unsupported));
   const providersLoading = deviceId ? remoteProviders.loading : !providersOverride && localProviders.loading;
   const remoteModelListStatus = resolveRemoteModelListStatus({
     deviceId,
@@ -5217,6 +5223,7 @@ export function ModelSelector({
     return () => toast.dismiss(id);
   }, [compactionWaitMessage]);
   const remoteModelListStatusRef = useRef<RemoteModelListStatus>('idle');
+  const homeDeviceId = remoteAgent?.homeDeviceId;
   const handleOpenChange = useCallback(
     (next: boolean): void => {
       const nextOpen = disabled ? false : next;
@@ -5235,7 +5242,8 @@ export function ModelSelector({
             prefetchDeviceCapabilities(deviceId),
           ]);
         }
-      } else if (nextOpen && !wasOpen && !deviceId && !providersOverride && !pluginEngineSessionActive) {
+      }
+      if (nextOpen && !wasOpen && !homeDeviceId && !providersOverride && !pluginEngineSessionActive) {
         // 插件引擎任务的面板只列该引擎的模型，不读供应商目录，也就不触发目录发现。
         // SSH:远端 Codex 清单按需读取(首次打开才读),其余引擎照常刷新本机目录。
         sshCodexRefresh?.();
@@ -5249,7 +5257,7 @@ export function ModelSelector({
       }
       setOpen(nextOpen);
     },
-    [deviceId, disabled, discovery, mekaModelAllowlistRefresh, resetDiscoveryPresentation, providersOverride,
+    [deviceId, homeDeviceId, disabled, discovery, mekaModelAllowlistRefresh, resetDiscoveryPresentation, providersOverride,
       providersOverrideState, sshCodexRefresh, pluginEngineSessionActive],
   );
 
@@ -5343,8 +5351,6 @@ export function ModelSelector({
     : providersOverride ?? sshCatalogProviders ?? localTaskProviders;
   // 当前是 SSH Codex 时 trigger 的加载 / 失败 / 来源都以远端清单为准;其余引擎仍看本机目录。
   const sshCodexCurrent = sshCodex !== undefined && agentKind === 'codex';
-  // Old device-link hosts expose capabilities only. Never substitute local routes.
-  const unifiedPanel = useUnifiedPanel && !(deviceId && remoteProviders.unsupported);
   const remoteModelListStatus = resolveRemoteModelListStatus({
     deviceId,
     agentKind,
@@ -5846,14 +5852,16 @@ export function ModelSelector({
     ? [shownModelGroupRow.name, deferredRouteEffortLabel,
         t('modelGroups.picker.routeDecides', { name: modelGroups.managedMeta.routeName })].filter(Boolean).join(' · ')
     : null;
-  const pluginEngineModelLabel = (knownName: string | null | undefined, pluginModelId: string): string =>
-    knownName ?? (!pluginModelId || pluginModelId === PLUGIN_ENGINE_DEFAULT_MODEL
+  const pluginEngineModelLabel = (knownName: string | null | undefined, pluginModelId: string, loading = false): string =>
+    loading ? t('newChat.modelSelector.trigger.loading')
+    : knownName ?? (!pluginModelId || pluginModelId === PLUGIN_ENGINE_DEFAULT_MODEL
       ? t('newChat.pluginEngines.defaultModel')
       // An unavailable engine or an undiscovered model must not expose an internal ID.
       : t('newChat.modelSelector.trigger.unresolved'));
   const currentRouteDescription = !pendingRouteTitle ? null : pluginEngineSession
     ? [pluginEngineSession.engineName, pluginEngineModelLabel(
         pluginEngineModelName(pluginEngineSession.engine, pluginEngineSession.modelId), pluginEngineSession.modelId,
+        !pluginEngineSession.engine && pluginEngines?.catalogueLoading === true,
       )].join(' · ')
     : currentSelection ? describeSelection(currentSelection) : null;
   const pendingSelectionTitle = pendingRouteTitle
@@ -5948,7 +5956,8 @@ export function ModelSelector({
         ?? (!triggerEngine.engine ? (resolvedTriggerSource?.modelName ?? null) : null)
     : null;
   const triggerEngineModelLabel = triggerEngine
-    ? pluginEngineModelLabel(triggerEngineKnownModelName, triggerEngine.modelId)
+    ? pluginEngineModelLabel(triggerEngineKnownModelName, triggerEngine.modelId,
+        !triggerEngine.engine && pluginEngines?.catalogueLoading === true)
     : null;
   const triggerEngineIsDraftRoute = !!activeSourceRouteName && !pluginEnginePending && !pluginEngineSession;
   const triggerTitle = triggerEngine
@@ -7171,7 +7180,7 @@ export function ModelSelector({
       providersOverrideState={providersOverrideState}
       {...(taskSourceProvider ? { taskSourceProvider } : {})}
       sshCodex={sshCodex}
-      unifiedPanel={unifiedPanel}
+      unifiedPanel={useUnifiedPanel}
       sessionEngineFilter={contentSessionEngineFilter}
       unifiedAgents={unifiedAgents}
       unifiedSelectionPolicy={unifiedSelectionPolicy}

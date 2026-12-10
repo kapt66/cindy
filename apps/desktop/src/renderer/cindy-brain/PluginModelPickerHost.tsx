@@ -13,7 +13,8 @@ import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { useTransientModelPickerPreferences } from '@/components/new-chat/modelPickerPreferences';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { usePluginModelPickerEngines } from '@/hooks/usePluginModelPickerEngines';
-import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { normalizePluginEngineDeviceId, PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import { refreshLocalCatalogSnapshot } from '@/lib/localCatalogSnapshot';
 import { cn } from '@/lib/utils';
 import type { Effort } from '@/lib/userPreferences.types';
@@ -62,11 +63,14 @@ export function PluginModelPickerPopover({
   const lock = useRef<'selection' | 'cancel' | null>(null);
   const answerSequence = useRef(0);
   const isAcpRoute = route?.agentKind === 'acp';
+  const selfDeviceId = useCurrentAuthDeviceId();
+  const effectiveAgentDeviceId = normalizePluginEngineDeviceId(route?.agentDeviceId, null, selfDeviceId);
+  const builtinAgentDeviceId = isAcpRoute ? null : effectiveAgentDeviceId;
   const preferenceStore = useTransientModelPickerPreferences();
   const { config: localGroupsConfig } = useModelGroups();
   const agents = useModelPickerAgents(
     route?.agentKind === 'cc' ? 'claude-code' : (route?.agentKind === 'codex' || route?.agentKind === 'pi' ? route.agentKind : 'codex'),
-    modelCatalogKey(isAcpRoute ? undefined : route?.agentDeviceId),
+    modelCatalogKey(builtinAgentDeviceId ?? undefined),
   );
   const draftEdits = useRef(0);
   const pickPopoverGroup = async (
@@ -206,7 +210,7 @@ export function PluginModelPickerPopover({
   const pluginEngines = usePluginModelPickerEngines({
     enabled: true,
     allowRemote: request.allowRemote === true,
-    active: route,
+    active: route && { ...route, agentDeviceId: effectiveAgentDeviceId },
     onSelect: async (selection) => {
       const next = toPluginEngineRoute(selection);
       update(next);
@@ -281,7 +285,7 @@ export function PluginModelPickerPopover({
           purpose="one-shot"
           sshRemote={!request.allowRemote}
           preferenceStore={preferenceStore}
-          agentDeviceId={isAcpRoute ? undefined : route?.agentDeviceId}
+          agentDeviceId={builtinAgentDeviceId}
           modelId={isAcpRoute ? '' : (route?.model ?? '')}
           currentProviderId={isAcpRoute ? null : (route?.providerId ?? null)}
           vendorKey={route?.agentKind === 'acp' ? undefined : route?.agentKind}
@@ -339,6 +343,9 @@ export function PluginModelPickerDialog({
   const { t } = useTranslation();
   const [route, setRoute] = useState(request.initial);
   const isAcpRoute = route?.agentKind === 'acp';
+  const selfDeviceId = useCurrentAuthDeviceId();
+  const effectiveAgentDeviceId = normalizePluginEngineDeviceId(route?.agentDeviceId, deviceId, selfDeviceId);
+  const builtinAgentDeviceId = isAcpRoute ? null : effectiveAgentDeviceId;
   const preferenceStore = useTransientModelPickerPreferences(deviceId);
   const localGroups = useModelGroups(!deviceId);
   const remoteGroups = useDeviceModelGroups(deviceId ?? null, !!deviceId);
@@ -346,7 +353,7 @@ export function PluginModelPickerDialog({
   const dialogGroupsAvailable = !deviceId || !!remoteGroups.config;
   const agents = useModelPickerAgents(
     route?.agentKind === 'cc' ? 'claude-code' : (route?.agentKind === 'codex' || route?.agentKind === 'pi' ? route.agentKind : 'codex'),
-    modelCatalogKey((isAcpRoute ? undefined : route?.agentDeviceId) ?? deviceId, deviceId),
+    modelCatalogKey(builtinAgentDeviceId ?? deviceId, deviceId),
   );
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(false);
@@ -365,7 +372,7 @@ export function PluginModelPickerDialog({
     enabled: true,
     allowRemote: request.allowRemote === true,
     hostDeviceId: deviceId,
-    active: route,
+    active: route && { ...route, agentDeviceId: effectiveAgentDeviceId },
     onSelect: (selection) =>
       edit({
         ...(selection.deviceId ? { agentDeviceId: selection.deviceId } : {}),
@@ -440,7 +447,7 @@ export function PluginModelPickerDialog({
             sshRemote={!request.allowRemote}
             preferenceStore={preferenceStore}
             deviceId={deviceId}
-            agentDeviceId={isAcpRoute ? undefined : route?.agentDeviceId}
+            agentDeviceId={builtinAgentDeviceId}
             modelId={isAcpRoute ? '' : (route?.model ?? '')}
             currentProviderId={isAcpRoute ? null : (route?.providerId ?? null)}
             vendorKey={route?.agentKind === 'acp' ? undefined : route?.agentKind}

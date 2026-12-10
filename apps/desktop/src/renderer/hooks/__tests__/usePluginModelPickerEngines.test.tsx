@@ -13,7 +13,7 @@
  *   (`share:s1`). Both must be queried via `modelCatalogKey(id, 'mac-mini')` and offered as choices.
  * - Tier: unit (jsdom).
  */
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
 import { usePluginModelPickerEngines } from '../usePluginModelPickerEngines';
@@ -29,13 +29,16 @@ const state = vi.hoisted(() => ({
   requestedKeys: [] as string[],
   readDevicePluginEngines: vi.fn(),
   refreshRemoteHostEngines: vi.fn(),
+  refreshLocalEngines: vi.fn(),
+  localSettled: true,
 }));
 
-vi.mock('@/contexts/AuthContext', () => ({
-  useOptionalAuthDeviceId: () => state.selfDeviceId,
+vi.mock('@/lib/authDeviceIdStore', () => ({
+  useCurrentAuthDeviceId: () => state.selfDeviceId,
 }));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => null }));
 vi.mock('@/hooks/useControllableDevices', () => ({
-  useSelectableDevices: () => ({ devices: [] }),
+  useSelectableDevices: () => ({ devices: [], loaded: true }),
 }));
 vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
   useProviderShareAgentDevices: () => ({
@@ -51,6 +54,8 @@ vi.mock('@/hooks/useControlledModelLocations', () => ({
 vi.mock('@/hooks/usePluginEngines', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/hooks/usePluginEngines')>()),
   usePluginEngines: () => state.localEngines,
+  usePluginEnginesSettled: (enabled: boolean) => enabled && state.localSettled,
+  requestPluginEnginesRefresh: state.refreshLocalEngines,
   useRemotePluginEngines: (deviceId: string | undefined) => ({
     engines: deviceId ? state.remoteHostEngines : [],
     refresh: state.refreshRemoteHostEngines,
@@ -90,6 +95,8 @@ describe('usePluginModelPickerEngines', () => {
     state.requestedKeys = [];
     state.readDevicePluginEngines.mockReset();
     state.refreshRemoteHostEngines.mockReset();
+    state.refreshLocalEngines.mockReset();
+    state.localSettled = true;
   });
 
   afterEach(cleanup);
@@ -180,5 +187,26 @@ describe('usePluginModelPickerEngines', () => {
 
     expect(state.requestedKeys).toEqual([]);
     expect(result?.engines.map((engine) => engine.providerId)).toEqual([hostEngine.providerId]);
+  });
+
+  it('normalizes a remembered local selection and preserves loading and refresh with an empty catalogue', () => {
+    state.localSettled = false;
+    const providerId = 'acp-plugin:antigravity:agy';
+    const { result, rerender } = renderHook(() => usePluginModelPickerEngines({
+      enabled: true, allowRemote: true, active: { agentKind: 'acp', providerId, agentDeviceId: 'self-mac', effort: 'high' },
+      onSelect: vi.fn(),
+    }));
+    expect(result.current?.engines).toEqual([]);
+    expect(result.current?.active).toEqual({ providerId, modelId: 'default', effort: 'high' });
+    expect(result.current?.catalogueLoading).toBe(true);
+    expect(state.requestedKeys).toEqual([]);
+    result.current?.readCatalogue?.();
+    expect(state.refreshLocalEngines).toHaveBeenCalledOnce();
+
+    state.localEngines = [makeEngine(providerId, 'Antigravity', false)];
+    state.localSettled = true;
+    rerender();
+    expect(result.current?.catalogueLoading).toBe(false);
+    expect(result.current?.engines[0]?.name).toBe('Antigravity');
   });
 });

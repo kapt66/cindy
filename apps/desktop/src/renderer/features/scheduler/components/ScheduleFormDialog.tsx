@@ -77,20 +77,9 @@ import {
 } from '../lib/scheduleFormLogic';
 import type { RunMode, ScheduleFormState } from '../hooks/useScheduleForm';
 import { BoundSessionCard } from './BoundSessionCard';
-import { requestPluginEnginesRefresh, useDevicesPluginEngines, usePluginEngines } from '@/hooks/usePluginEngines';
-import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
-import { deviceDisplayName } from '@/lib/deviceName';
-import {
-  remotePluginEngineChoices,
-  resolveActivePluginEngine,
-  type PluginEngineChoice,
-  type PluginEngineSelection,
-  type PluginEngineSource,
-} from '@/lib/pluginEngineSelection';
-import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
-import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
+import { normalizePluginEngineDeviceId, usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
+import { isSamePluginEngineChoice, resolveActivePluginEngine, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import { isPluginEngineKind } from '../../../../shared/pluginEngines';
-import { isProviderShareAgentDeviceId } from '../../../../shared/providerShare';
 import { TemplateGallery } from './TemplateGallery';
 import { TemplateParamForm } from './TemplateParamForm';
 import {
@@ -218,15 +207,16 @@ export function ScheduleFormDialog({
   const selectedAgentDeviceId = form.modelAgentDeviceId !== undefined
     ? form.modelAgentDeviceId || null
     : isBound ? boundAgentDeviceId : form.agentDeviceId || null;
-  const { availableVendors, loaded: agentsLoaded, loading: agentsLoading } = useAvailableAgents(selectedAgentDeviceId);
+  const builtinAgentDeviceId = form.pluginEngine ? null : selectedAgentDeviceId;
+  const { availableVendors, loaded: agentsLoaded, loading: agentsLoading } = useAvailableAgents(builtinAgentDeviceId);
   const modelVisibilityVersion = useModelVisibilityVersion();
-  const caps = useAgentCapabilities(form.agentKind, selectedAgentDeviceId ?? undefined);
+  const caps = useAgentCapabilities(form.agentKind, builtinAgentDeviceId ?? undefined);
   const localProviders = useProviders();
-  const deviceProviders = useDeviceProviders(selectedAgentDeviceId ?? undefined);
-  const { providers, loading: providersLoading } = selectedAgentDeviceId ? deviceProviders : localProviders;
+  const deviceProviders = useDeviceProviders(builtinAgentDeviceId ?? undefined);
+  const { providers, loading: providersLoading } = builtinAgentDeviceId ? deviceProviders : localProviders;
   // Old peers explicitly lacking provider:list still expose their model capabilities.
   // An ordinary lookup error or an empty modern catalog must not take this fallback.
-  const legacyRemoteCatalog = !!selectedAgentDeviceId && deviceProviders.unsupported;
+  const legacyRemoteCatalog = !!builtinAgentDeviceId && deviceProviders.unsupported;
   // Do not calibrate saved choices against a provisional local or loading snapshot.
   const modelCatalogReady = (!isBound || form.modelAgentDeviceId !== undefined || !!boundSessionReference) && !caps.loading && !providersLoading;
   const hideWorkspaceFields = runMode === 'bound' || isBound;
@@ -365,104 +355,39 @@ export function ScheduleFormDialog({
   // 插件引擎(docs/plans/acp-plugin-bridge.md)支持本机与同账号其他电脑及分享开放的插件引擎，
   // 可用于新建任务、持续会话、绑定非 SSH 任务、伙伴例行任务与项目自动化；仅脚本执行不可用。
   const pluginEnginesAllowed = !isScriptMode;
-  const pluginEngineList = usePluginEngines(pluginEnginesAllowed || !!form.pluginEngine);
   const pluginEngineChoice = pluginEnginesAllowed ? form.pluginEngine ?? null : null;
-  const pluginRouteDevices = useModelRouteDevices({
-    controlledDeviceId: null,
-    leadAgentDeviceId: pluginEngineChoice?.deviceId ?? selectedAgentDeviceId,
+  const pickerPluginEngines = usePickerPluginEngines({
+    enabled: open && pluginEnginesAllowed,
+    allowRemote: !form.primaryHostKey,
+    activeDeviceId: pluginEngineChoice?.deviceId ?? (pluginEngineChoice ? null : undefined),
   });
-  // 收到的插件引擎分享不在 pluginRouteDevices 里(那里只有内置供应商的分享)，与新建任务一样单独并入；
-  // 内置供应商的分享提供不了插件引擎，不作为来源读取。
-  const rememberedPluginEngineDeviceId = pluginEngineChoice?.deviceId ?? null;
-  const {
-    pluginEngineDevices: sharedPluginEngineDevices,
-    nameFor: providerShareDeviceName,
-  } = useProviderShareAgentDevices(pluginEnginesAllowed ? [rememberedPluginEngineDeviceId] : []);
-  const remotePluginSources = useMemo<readonly PluginEngineSource[]>(() => {
-    if (!open || !pluginEnginesAllowed || form.primaryHostKey) return [];
-    const sources: PluginEngineSource[] = (pluginRouteDevices.devices ?? [])
-      .filter(({ deviceId }) => !isProviderShareAgentDeviceId(deviceId))
-      .map(({ deviceId, name }) => ({ deviceId, name }));
-    for (const { deviceId, name } of sharedPluginEngineDevices) sources.push({ deviceId, name: name || null });
-    // 已选的分享已暂停或已不在时仍保留一行，让用户看得到、换得走。
-    if (isProviderShareAgentDeviceId(rememberedPluginEngineDeviceId)
-      && !sources.some(({ deviceId }) => deviceId === rememberedPluginEngineDeviceId)) {
-      sources.push({ deviceId: rememberedPluginEngineDeviceId!, name: providerShareDeviceName(rememberedPluginEngineDeviceId) });
-    }
-    return sources;
-  }, [
-    open,
-    pluginEnginesAllowed,
-    form.primaryHostKey,
-    pluginRouteDevices.devices,
-    sharedPluginEngineDevices,
-    rememberedPluginEngineDeviceId,
-    providerShareDeviceName,
-  ]);
-  const remotePluginDeviceIds = useMemo(
-    () => remotePluginSources.map((device) => device.deviceId),
-    [remotePluginSources],
+  const pluginEngineDeviceId = normalizePluginEngineDeviceId(
+    pluginEngineChoice?.deviceId,
+    pickerPluginEngines.localDeviceId,
   );
-  const { catalogues: remotePluginCatalogues, read: readRemotePluginCatalogues } = useDevicesPluginEngines(remotePluginDeviceIds);
-  const activeRemotePluginDeviceId = pluginEngineChoice?.deviceId ?? null;
-  const activeRemotePluginDeviceListed = !!activeRemotePluginDeviceId
-    && remotePluginDeviceIds.includes(activeRemotePluginDeviceId);
-  useEffect(() => {
-    if (open && activeRemotePluginDeviceListed && activeRemotePluginDeviceId) {
-      readRemotePluginCatalogues(activeRemotePluginDeviceId);
-    }
-  }, [open, activeRemotePluginDeviceListed, activeRemotePluginDeviceId, readRemotePluginCatalogues]);
-  const remoteDisable = useRemoteProviderDisable();
-  const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
-    const remote = remotePluginEngineChoices(
-      remotePluginSources,
-      remotePluginCatalogues,
-      deviceDisplayName,
-      pluginEngineList,
-      remoteDisable,
-    );
-    return remote.length ? [...pluginEngineList, ...remote] : pluginEngineList;
-  }, [pluginEngineList, remotePluginSources, remotePluginCatalogues, remoteDisable]);
-  const hasLocalPluginEnginesRef = useRef(false);
-  hasLocalPluginEnginesRef.current = pluginEngineList.length > 0;
-  const readPluginEngineCatalogues = useCallback(() => {
-    if (hasLocalPluginEnginesRef.current) requestPluginEnginesRefresh();
-    readRemotePluginCatalogues();
-  }, [readRemotePluginCatalogues]);
-  // 远程电脑列表尚未读回(null)时不误报不可用，保存时由主进程实时准入裁决。
-  const remotePluginCatalogueUnknown = !!activeRemotePluginDeviceId
-    && (remotePluginCatalogues.get(activeRemotePluginDeviceId) ?? null) === null;
-  const pluginEngineUnavailable = !!pluginEngineChoice
-    && !remotePluginCatalogueUnknown
-    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice);
-  const schedulePluginEngines = useMemo(
-    () => pluginEnginesAllowed && (pluginEngineChoices.length > 0 || remotePluginDeviceIds.length > 0 || !!pluginEngineChoice)
-      ? {
-          engines: pluginEngineChoices,
-          active: pluginEngineChoice,
-          readCatalogue: readPluginEngineCatalogues,
-          onSelect: (selection: PluginEngineSelection) => {
-            const sameChoice = selection.providerId === pluginEngineChoice?.providerId
-              && (selection.deviceId ?? null) === (pluginEngineChoice?.deviceId ?? null);
-            const effort = selection.effort ?? (sameChoice ? pluginEngineChoice?.effort : undefined);
-            selectPluginEngine({
-              providerId: selection.providerId,
-              modelId: selection.modelId,
-              ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
-              ...(effort ? { effort } : {}),
-            });
-          },
-        }
-      : undefined,
-    [
-      pluginEnginesAllowed,
-      pluginEngineChoices,
-      remotePluginDeviceIds.length,
-      pluginEngineChoice,
-      readPluginEngineCatalogues,
-      selectPluginEngine,
-    ],
-  );
+  const activePluginEngine = pluginEngineChoice && {
+    ...pluginEngineChoice,
+    deviceId: pluginEngineDeviceId ?? undefined,
+  };
+  const pluginEngineUnavailable = !!activePluginEngine
+    && !pickerPluginEngines.catalogueLoading
+    && !resolveActivePluginEngine(pickerPluginEngines.engines, activePluginEngine);
+  const schedulePluginEngines = pluginEnginesAllowed ? {
+    engines: pickerPluginEngines.engines,
+    active: activePluginEngine,
+    catalogueLoading: pickerPluginEngines.catalogueLoading,
+    readCatalogue: pickerPluginEngines.readCatalogue,
+    onSelect: (selection: PluginEngineSelection) => {
+      const effort = selection.effort ?? (isSamePluginEngineChoice(selection, activePluginEngine)
+        ? activePluginEngine?.effort : undefined);
+      selectPluginEngine({
+        providerId: selection.providerId,
+        modelId: selection.modelId,
+        ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
+        ...(effort ? { effort } : {}),
+      });
+    },
+  } : undefined;
   // 模型组(model-groups.md §6.3)：新建任务时按模式选来源。脚本不跑 Agent，不提供；记住的模式后来被删掉时按没选处理。
   const modelGroupsAllowed = !isScriptMode;
   const navigateToModelGroups = useNavigate();
@@ -861,7 +786,7 @@ export function ScheduleFormDialog({
   // Agent's capabilities so a rejected preferred route can advance without
   // switching the form back and forth just to discover the next Agent's models.
   const resolvesImplicitDefault = open && !isEdit && !editProjectSchedule && !isScriptMode
-    && !form.modelAgentKind && !initialTemplatePending && !selectedTemplate?.model?.trim()
+    && !form.pluginEngine && !form.modelAgentKind && !initialTemplatePending && !selectedTemplate?.model?.trim()
     && !initialValues?.model && !form.targetSessionId.trim() && !selectedAgentDeviceId;
   const requiredDefaultAgent = initialValues?.agentKind
     ?? (selectedTemplate?.providerId?.trim() ? selectedTemplate.agentKind : undefined);
@@ -1353,7 +1278,7 @@ export function ScheduleFormDialog({
                                     )
                                   }
                                   agentKind={form.agentKind}
-                                  agentDeviceId={selectedAgentDeviceId ?? undefined}
+                                  agentDeviceId={builtinAgentDeviceId ?? undefined}
                                   modelValue={form.model}
                                   onChangeModel={(v) => { setField('model', v); setField('followTeammateModel', false); setField('modelGroup', undefined); }}
                                   effortValue={form.effort}
