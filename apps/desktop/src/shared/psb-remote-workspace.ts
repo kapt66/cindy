@@ -465,6 +465,7 @@ export type PsbSessionSource = (typeof PSB_SESSION_SOURCES)[number];
 export interface PsbRemoteSession {
   readonly id: string;
   readonly workspaceId: string;
+  readonly remoteProjectId?: string;
   readonly clientId: string;
   readonly title: string | null;
   /**
@@ -1385,6 +1386,7 @@ export function parsePsbRemoteSession(value: unknown): PsbRemoteSession | null {
   if (!isRecord(value)) return null;
   const id = readIdentityString(value['id']);
   const workspaceId = readIdentityString(value['workspaceId']);
+  const remoteProjectId = readIdentityString(value['remoteProjectId']);
   if (!id || !workspaceId) return null;
   const agentKind = isPsbAgentKind(value['agentKind']) ? value['agentKind'] : null;
   const status = isPsbSessionStatus(value['status']) ? value['status'] : null;
@@ -1393,6 +1395,7 @@ export function parsePsbRemoteSession(value: unknown): PsbRemoteSession | null {
   return {
     id,
     workspaceId,
+    ...(remoteProjectId ? { remoteProjectId } : {}),
     clientId: readIdentityString(value['clientId']) ?? '',
     title: readBoundedString(value['title'], PSB_TEXT_LIMITS.name),
     agentKind,
@@ -2451,6 +2454,7 @@ export interface PsbRemoteFailure {
   readonly messageKey: string;
   /** PSB 原始 message（兜底显示；不含凭据）。VCS 失败时是 `details.vcs.messageZh`。 */
   readonly message: string | null;
+  readonly details?: unknown;
   /**
    * 版本控制检查通知（仅 `WORKSPACE_VCS_*` 失败带）。
    *

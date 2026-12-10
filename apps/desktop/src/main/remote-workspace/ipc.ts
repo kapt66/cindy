@@ -56,6 +56,7 @@ import {
   type PsbWorkspaceServerStatusResult,
   type MekaWorkspaceServerLogsResult,
 } from '../../shared/psb-workspace-server.js';
+import { isPsbProjectErrorCode, isPsbProjectId, isPsbProjectRelativePath, PSB_REMOTE_PROJECT_CHANNELS } from '../../shared/psb-remote-project.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { MEKA_WORKSPACE_VCS_CHANNEL, readMekaVcsRequest } from '../../shared/meka-workspace-vcs.js';
 import { MEKA_WORKSPACE_RELEASE_CHANNELS } from '../../shared/meka-workspace-release.js';
@@ -110,8 +111,15 @@ import { createPsbStreamOwnerRegistry } from './streamOwners.js';
 function throwPsbFailure(error: unknown): never {
   if (isIpcError(error)) throw error;
   const failure = toPsbRemoteFailure(error);
+  const projectCode = projectFailureCode(error);
+  if (projectCode) throwIpcError(projectCode, 'Remote project operation failed');
   // 协议错 / 未知码不是可行动的用户失败：落通用 INTERNAL，只带诊断原文。
   throwIpcError(psbIpcCodeForFailure(failure) ?? 'INTERNAL', failure.message ?? '');
+}
+
+function projectFailureCode(error: unknown) {
+  if (!(error instanceof PsbClientError)) return undefined;
+  return [error.detailsCode, error.failure.code].find(isPsbProjectErrorCode);
 }
 
 function handleInvoke(
@@ -394,6 +402,96 @@ export function registerPsbRemoteIpc(
   });
 
   handleInvoke(PSB_REMOTE_CHANNELS.STATUS, () => service().status());
+
+  const safeProjectId = (value: unknown): string => {
+    if (!isPsbProjectId(value)) throwIpcError('INVALID_PARAMS', 'projectId is invalid');
+    return value;
+  };
+  const safeTaskId = (value: unknown): string => {
+    if (!isPsbProjectId(value)) throwIpcError('INVALID_PARAMS', 'taskId is invalid');
+    return value;
+  };
+  const safeFile = (value: unknown): string => {
+    if (!isPsbProjectRelativePath(value)) throwIpcError('INVALID_PARAMS', 'file must be a safe relative path');
+    return value;
+  };
+  const withoutProjectId = (body: Record<string, unknown>): Record<string, unknown> => {
+    const { projectId: _projectId, instanceId: _instanceId, ...rest } = body;
+    return rest;
+  };
+  const projectTask = (payload: unknown): { projectId: string; taskId: string } => {
+    const body = requireObject(payload);
+    return { projectId: safeProjectId(body.projectId), taskId: safeTaskId(body.taskId) };
+  };
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.TEMPLATES, () => service().remoteProjects.listRemoteProjectTemplates());
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.LIST, () => service().remoteProjects.listProjects());
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.GET, (_event, payload) => service().remoteProjects.getProject(safeProjectId(requireObject(payload).projectId)));
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.CREATE, (_event, payload) => service().remoteProjects.createProject(withoutProjectId(requireObject(payload))));
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.DELETE, async (_event, payload) => {
+    const body = requireObject(payload);
+    if (body.confirmDirty !== undefined && typeof body.confirmDirty !== 'boolean') throwIpcError('INVALID_PARAMS', 'confirmDirty must be boolean');
+    const id = safeProjectId(body.projectId);
+    try {
+      return await service().remoteProjects.deleteProject(id, body.confirmDirty as boolean | undefined);
+    } catch (error) {
+      const code = projectFailureCode(error);
+      if (!code || !(error instanceof PsbClientError)) throw error;
+      // Electron drops custom Error fields, so business refusals travel as data.
+      return { ok: false, code, ...(error.details ? { details: error.details } : {}) };
+    }
+  });
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.VCS, (_event, payload) => {
+    const body = requireObject(payload);
+    return service().remoteProjects.projectVcs(safeProjectId(body.projectId), withoutProjectId(body));
+  });
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.VCS_CHECK, (_event, payload) => {
+    const body = requireObject(payload);
+    return service().remoteProjects.projectVcsCheck(safeProjectId(body.projectId), withoutProjectId(body));
+  });
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.VCS_REPOSITORY, (_event, payload) => {
+    const body = requireObject(payload);
+    return service().remoteProjects.projectVcsRepository(safeProjectId(body.projectId), withoutProjectId(body));
+  });
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.VCS_REVERT, (_event, payload) => {
+    const body = requireObject(payload);
+    return service().remoteProjects.projectVcsRevert(safeProjectId(body.projectId), withoutProjectId(body));
+  });
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.RUNTIME_CONTRACT, (_event, payload) => service().remoteProjects.getProjectRuntimeContract(safeProjectId(requireObject(payload).projectId)));
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.BUILD_START, (_event, payload) => {
+    const body = requireObject(payload);
+    return service().remoteProjects.startProjectBuild(safeProjectId(body.projectId), withoutProjectId(body));
+  });
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.BUILD_GET, (_event, payload) => {
+    const input = projectTask(payload);
+    return service().remoteProjects.getProjectBuild(input.projectId, input.taskId);
+  });
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.BUILD_CANCEL, (_event, payload) => {
+    const input = projectTask(payload);
+    return service().remoteProjects.cancelProjectBuild(input.projectId, input.taskId);
+  });
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.BUILD_EVENTS, (_event, payload) => {
+    const body = requireObject(payload);
+    const afterSeq = body.afterSeq;
+    if (afterSeq !== undefined && (typeof afterSeq !== 'number' || !Number.isSafeInteger(afterSeq) || afterSeq < 0)) throwIpcError('INVALID_PARAMS', 'afterSeq must be a non-negative integer');
+    return service().remoteProjects.listProjectBuildEvents(safeProjectId(body.projectId), safeTaskId(body.taskId), afterSeq as number | undefined);
+  });
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.BUILD_ARTIFACT, (_event, payload) => {
+    const body = requireObject(payload);
+    return service().remoteProjects.downloadProjectBuildArtifact(safeProjectId(body.projectId), safeTaskId(body.taskId), safeFile(body.file));
+  });
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.SERVER, (_event, payload) => {
+    const body = requireObject(payload);
+    return service().remoteProjects.projectServer(safeProjectId(body.projectId), body.action === undefined ? undefined : withoutProjectId(body));
+  });
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.SERVER_ACTION, (_event, payload) => {
+    const body = requireObject(payload);
+    return service().remoteProjects.projectServerAction(safeProjectId(body.projectId), withoutProjectId(body));
+  });
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.AGENT_SESSIONS, (_event, payload) => service().remoteProjects.listProjectAgentSessions(safeProjectId(requireObject(payload).projectId)));
+  handleInvoke(PSB_REMOTE_PROJECT_CHANNELS.AGENT_SESSION_CREATE, (_event, payload) => {
+    const body = requireObject(payload);
+    return service().remoteProjects.createProjectAgentSession(safeProjectId(body.projectId), withoutProjectId(body));
+  });
 
   // 返回值形状必须与渲染层 `PsbRemoteBridge` 一一对应（`{ workspaces }` 而不是裸数组）：
   // 两侧并行开发时最容易漂的就是这一层，`satisfies` 让形状由共享 DTO 锁住。

@@ -11,7 +11,7 @@ import { bindPluginUiResource, finishPluginUiAction, hasComposerAttachmentInWind
 import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { nativePluginUi, parsePluginUiInterests } from './nativeRuntime.js';
 import { manageAppSettings } from '../app-settings/sections.js';
-import { matchesGhostHostUiAttachment, isDynamicComposerContribution, type GhostHostUiContribution } from '@cindy/plugin-protocol';
+import { getPluginToolUi, matchesGhostHostUiAttachment, isDynamicComposerContribution, type GhostHostUiContribution } from '@cindy/plugin-protocol';
 import { preparePluginAttachmentResult } from './pluginAttachment.js';
 import { getActiveAppSession } from '../appSessionState.js';
 import { stageLocalFileToCache, cleanupOwnedUnpersistedStagedChatAttachments } from '../file-browser/remote-file-cache.js';
@@ -38,8 +38,8 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
 import { getMcpAppRevisionKey } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import { assertSharedTaskPluginPageInvoke, readSharedTaskPluginAction } from '../device-link/sharedTaskDispatch.js';
-import { parseSharedTaskPeer } from '@cindy/device-link';
+import { assertSharedTaskPluginPageInvoke, canUseSharedTaskMekaReview, readSharedTaskPluginAction } from '../device-link/sharedTaskDispatch.js';
+import { parseSharedTaskPeer, readSharedTaskMekaReviewRequest } from '@cindy/device-link';
 import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { getRemoteLinkCloseEpoch, onRemoteLinkClosed, remoteInvoke } from '../device-link/index.js';
@@ -52,6 +52,9 @@ import { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
 import { RemoteMcpAppViews } from './remoteViews.js';
 import { createAnswerPluginCall } from './answerPluginCall.js';
 import { runPluginSurfaceTool } from '../mcp-integrations/plugin-app-registry.js';
+import { createSharedMekaReview } from './sharedMekaReview.js';
+import { sanitizeGhostNoticeText } from '../cindy-brain/notifySlot.js';
+import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import {
   supplyMcpAppDocument,
   removeMcpAppDocument,
@@ -78,6 +81,7 @@ export function registerMcpAppsIpc(
   allowPendingPage?: (sessionId: string, requestId: string) => void,
   /** Windows that render a task composer. A detached sidebar has none of its own. */
   isComposerWindow?: (window: BrowserWindow) => boolean,
+  readMekaWorkspaceReviewCapability?: typeof import('../cindy-brain/index.js').readMekaWorkspaceReviewCapability,
 ): void {
   let saving = false;
   const slots = new McpAppViewSlots();
@@ -232,6 +236,57 @@ export function registerMcpAppsIpc(
     log: (message, fields) => answerLog.debug(message, fields),
   });
   let resolveAgentPluginTool: typeof import('../mcp-integrations/ghost.desktop.js').resolveAgentPluginTool | undefined;
+  const reviewLog = createLogger('shared-meka-review');
+  const readReview = async (sessionId: string, current: () => boolean, context: 'shared-guest' | 'local' | 'psb-remote') => {
+    if (!current()) return null;
+    try {
+      const capability = await readMekaWorkspaceReviewCapability?.(sessionId, current);
+      if (!capability || capability.sessionId !== sessionId || !current()) return null;
+      const { owner, session } = await assertSession(sessionId);
+      const entry = readPluginHostUi(capability.instanceId);
+      const declaration = entry?.host.contributions?.find(item => item.id === 'review' && item.position === 'session.header' &&
+        item.kind === 'button' && item.tool === 'auto_review_open' && item.contexts?.includes(context) && item.visible !== false);
+      if (!current() || owner !== currentOwner() || !entry || !declaration || entry.config.plugin?.revision !== capability.approvalRevision ||
+          session.planModeEnabled || session.permissionMode === 'plan' ||
+          entry.ghost.manifest.form !== true || entry.ghost.manifest.sessionContext !== true ||
+          (context === 'shared-guest' && !entry.ghost.manifest.tools?.some(tool => tool.name === 'auto_review_start')) ||
+          !getPluginToolUi(entry.ghost.manifest)?.tools.auto_review_open?.visibility?.includes('app')) return null;
+      entry.config.plugin.assertCurrent();
+      return { ...capability, title: sanitizeGhostNoticeText(declaration.title), instance: entry,
+        sessionRevision: JSON.stringify([session.clearedAt, session.remoteHostId, session.agentDeviceId,
+          session.workingDir, session.mekaProjectId, session.workspaceKind, session.mekaRoleId, session.mekaRole]) };
+    } catch { return null; }
+  };
+  const sharedReview = createSharedMekaReview({
+    read: (sessionId, current) => readReview(sessionId, current, 'shared-guest'),
+    async execute(binding, jiraKey, actor, assertCurrent, signal) {
+      const { session } = await assertSession(binding.sessionId);
+      const remoteHostId = session.remoteHostId;
+      const psbSessionId = remoteHostId ? parsePsbRemoteHostId(remoteHostId) : null;
+      if (remoteHostId && !psbSessionId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
+      const entry = readPluginHostUi(binding.instanceId);
+      if (entry !== binding.instance || !entry.ghost.manifest.tools?.some(tool => tool.name === 'auto_review_start'))
+        throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+      await assertCurrent();
+      const audit = { sessionId: binding.sessionId, sharedTaskId: actor.sharedTaskId, memberId: actor.memberId,
+        accountId: actor.accountId, instanceId: binding.instanceId, approvalRevision: binding.approvalRevision };
+      reviewLog.info('shared review tool requested', audit);
+      const result = await runPluginSurfaceTool({ instance: binding.instanceId, revision: binding.approvalRevision,
+        clientId: 'review', sessionId: binding.sessionId, tool: 'auto_review_start', audience: 'model',
+        assertCurrent, sharedReview: { isCurrent: () => !signal.aborted && actor.isCurrent(), jiraKey,
+          ...(psbSessionId ? { psbSessionId } : {}) },
+        ...(remoteHostId ? { psbHeader: { remoteHostId } } : {}),
+      }, { jiraKey }, signal);
+      await assertCurrent();
+      if (result.isError || result.content.length !== 1 || result.content[0]?.type !== 'text')
+        throw new Error('MCP_APP_ACTION_FAILED');
+      const data = JSON.parse(result.content[0].text) as { runId?: unknown } | null;
+      if (typeof data?.runId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/u.test(data.runId))
+        throw new Error('MCP_APP_ACTION_FAILED');
+      reviewLog.info('shared review registered', { ...audit, runId: data.runId });
+      return data.runId;
+    },
+  });
   // Answer-component plugin calls. Phones and other computers reach the task's computer
   // through device-link with the same checks; shared-task viewers cannot call.
   ipcMain.removeHandler(answerCalls.channel);
@@ -257,6 +312,37 @@ export function registerMcpAppsIpc(
     if (typeof sessionId !== 'string' && (sessionId !== null || remote)) throwIpcError('INVALID_PARAMS', 'MCP_APP_INVALID_REQUEST');
     const caller = remote ? `device:${remote.controllerDeviceId}` : `renderer:${event.sender.id}`;
     try {
+      const remoteBody = !remote && raw && typeof raw === 'object' && 'deviceId' in raw
+        ? (() => { const { deviceId: _deviceId, ...body } = raw; return body; })() : raw;
+      const review = readSharedTaskMekaReviewRequest(remoteBody);
+      if (review && typeof sessionId === 'string') {
+        const owner = currentOwner();
+        if (shared && remote) return await sharedReview({ ...shared.author, peer: remote.controllerDeviceId,
+          isCurrent: () => !!owner && owner === currentOwner() && canUseSharedTaskMekaReview(shared, sessionId),
+        }, review);
+        if (remote) throw new Error('MCP_APP_INVALID_REQUEST');
+        const deviceId = (raw as { deviceId?: unknown }).deviceId;
+        if (typeof deviceId !== 'string' || parseSharedTaskPeer(deviceId)?.role !== 'host' || !getAppCapabilities().canUseDeviceLink)
+          throw new Error('MCP_APP_INVALID_REQUEST');
+        const epoch = getRemoteLinkCloseEpoch(deviceId);
+        const assertCurrent = () => {
+          if (!owner || owner !== currentOwner() || event.sender.isDestroyed() || getRemoteLinkCloseEpoch(deviceId) !== epoch)
+            throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+        };
+        assertCurrent();
+        const result = await (async () => {
+          try {
+            const result = await remoteInvoke(deviceId, MCP_APPS_INVOKE, [sessionId, review], { preSend: assertCurrent, noResultCache: true });
+            assertCurrent();
+            return result;
+          } catch (error) {
+            if (review.action === 'submit') throw new Error('MCP_APP_REVIEW_RESULT_UNKNOWN');
+            throw error;
+          }
+        })();
+        if (!result.ok) throw new Error('MCP_APP_ACTION_FAILED');
+        return result.result;
+      }
       if (!remote && raw && typeof raw === 'object' && 'op' in raw && raw.op === 'plugin-action-cancel') {
         const requestId = 'requestId' in raw && raw.requestId;
         if (typeof requestId !== 'string') throw new Error('MCP_APP_INVALID_REQUEST');
@@ -304,6 +390,9 @@ export function registerMcpAppsIpc(
           : entry?.host.contributions?.find(contribution => contribution.id === action.id);
         if (!entry || !declaration?.tool) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
         const position = 'position' in declaration ? declaration.position : undefined;
+        const mekaReview = action.id === 'review' && position === 'session.header' && declaration.tool === 'auto_review_open' &&
+          entry.ghost.manifest.id === 'meka-workspace';
+        if (mekaReview && (shared || sessionId === null)) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
         const ownerId = position === 'composer.attachment' ? getActiveAppSession().dataOwnerId : null;
         const cleanup = (paths: string[]) => ownerId
           ? cleanupOwnedUnpersistedStagedChatAttachments({ ownerId, filePaths: paths }) : Promise.resolve();
@@ -335,6 +424,11 @@ export function registerMcpAppsIpc(
                 (!remote && event.sender.isDestroyed()) || (shared && (!shared.isCurrent() || !shared.authorize('input.send'))))
               throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
             entry.config.plugin!.assertCurrent(sessionId ?? undefined);
+            if (mekaReview && sessionId !== null) {
+              const canReview = await readReview(sessionId, () => owner === currentOwner() && !signal.aborted && !event.sender.isDestroyed(),
+                hostId ? 'psb-remote' : 'local');
+              if (canReview?.instance !== entry) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
+            }
             if (scope && sessionId !== null) {
               const latest = await assertSession(sessionId);
               if (latest.owner !== scope.owner || latest.session.clearedAt !== scope.session.clearedAt ||

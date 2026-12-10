@@ -54,7 +54,7 @@ describe('GhostMcprSlot', () => {
       return { ...ghost, manifest: { ...ghost.manifest, id: 'mcpr-project-manager' } };
     } });
     for (const { slot } of [wrongId, unapproved]) {
-      await expect(slot.handleRequest('physical-id', { operation: 'psb', input: { action: 'workspaces.list' } }))
+      await expect(slot.handleRequest('physical-id', { operation: 'psb', input: { action: 'projects.list' } }))
         .resolves.toMatchObject({ operation: 'psb', result: { ok: false, code: 'PERMISSION_DENIED' } });
     }
     expect(getPsbBridge).not.toHaveBeenCalled();
@@ -65,12 +65,12 @@ describe('GhostMcprSlot', () => {
     ghost.manifest.id = 'mcpr-project-manager';
     ghost.approval = { state: 'approved' } as NonNullable<InstalledGhost['approval']>;
     const psb = { available: true, authenticated: true, endpoint: 'https://psb.example.invalid' };
-    const run = vi.fn(async () => ({ ok: true, contractVersion: 1, action: 'workspaces.list', output: [] } as const));
+    const run = vi.fn(async () => ({ ok: true, contractVersion: 1, action: 'projects.list', output: [] } as const));
     const { slot } = makeSlot({ getGhost: () => ghost,
       getPsbBridge: async () => ({ status: async () => ({ backend: 'psb', psb }), run }) });
     await expect(slot.handleRequest('physical-id', { operation: 'status' }))
       .resolves.toMatchObject({ operation: 'status', status: { configured: true, remote: 'authenticated', backend: 'psb', psb } });
-    const input = { action: 'workspaces.list' };
+    const input = { action: 'projects.list' };
     await expect(slot.handleRequest('physical-id', { operation: 'psb', input }))
       .resolves.toMatchObject({ operation: 'psb', result: { ok: true, output: [] } });
     expect(run).toHaveBeenCalledWith(input, expect.any(Function), 'physical-id');

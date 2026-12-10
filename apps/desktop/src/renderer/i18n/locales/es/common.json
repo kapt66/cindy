@@ -17082,6 +17082,33 @@
     }
   },
   "newChat": {
+    "remoteProject": {
+      "sessionActive": "Hay una sesión activa en el proyecto. Inténtalo en un momento.",
+      "quotaExceeded": "Has alcanzado el límite personal de proyectos remotos.",
+      "nameConflict": "Ya existe un proyecto con este nombre. Elige otro.",
+      "quotaUsage": "{{used}} de {{limit}} proyectos en uso",
+      "selectFirst": "Selecciona primero un proyecto remoto.",
+      "unverifiedDetails": "No se pudieron verificar estos repositorios antes de eliminar: {{repos}}. Continúa solo si quieres eliminar el proyecto de todos modos.",
+      "mainRepo": "repositorio principal",
+      "title": "Proyectos remotos",
+      "channelHint": "Tus proyectos Git en un ordenador remoto",
+      "loading": "Cargando proyectos remotos…",
+      "empty": "Aún no hay proyectos remotos.",
+      "notReady": "Actualiza para consultar el estado",
+      "create": "Crear proyecto",
+      "template": "Elegir una plantilla",
+      "name": "Nombre del proyecto (opcional)",
+      "branch": "Rama (opcional)",
+      "invalidName": "Usa entre 1 y 63 letras, números, puntos, guiones o guiones bajos. Empieza con una letra o un número.",
+      "delete": "Eliminar proyecto",
+      "deleteNamed": "Eliminar {{name}}",
+      "deleteDescription": "¿Eliminar «{{name}}» del ordenador remoto?",
+      "dirtyDescription": "El proyecto contiene cambios sin confirmar o commits sin publicar. Se perderán al eliminarlo.",
+      "dirtyCounts": "Se perderán {{files}} archivos sin confirmar y {{commits}} commits sin publicar.",
+      "loadFailed": "No se pudieron cargar los proyectos remotos o las plantillas.",
+      "createFailed": "No se pudo crear el proyecto.",
+      "deleteFailed": "No se pudo eliminar el proyecto."
+    },
     "homeSuggestions": {
       "shuffle": "Mostrar más",
       "dismiss": "No volver a mostrar",

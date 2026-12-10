@@ -5,8 +5,7 @@
  * (与 mobile 的「设备 → Agent → 工作区」同构)。
  *
  * 几条刻意的取舍:
- *   - **没有对端设备时仍保留 MCPR 渠道**。MCPRouter 是独立位置来源,即使尚未连接也要让用户
- *     进入二级菜单完成连接;没有对端设备且 MCPR 未接入时,位置菜单仍只增加这一条明确渠道。
+ *   - 远程项目和远程工作区是独立位置来源。
  *   - **离线设备照样列出、置灰禁用**。掉线时若直接从列表消失,用户会以为配对丢了;列出来并
  *     写明「离线」才能让人知道那台机器还在,只是没连上。
  *   - **不记忆上次选的设备**,每次进创建页默认本机。draft store 的 deviceLinkDeviceId 本来就
@@ -16,7 +15,6 @@
  *     少一次换行。只有一台对端时不收(名字短,信息更重要)。
  */
 
-// [MEKA] 位置渠道比上游多两条并列项（MCPR 远程 / 远程工作区），所以图标取并集。
 import { useMemo } from 'react';
 import { Check, ChevronDown, Cloud, Laptop, Server } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -42,6 +40,8 @@ interface Props {
   /** Selected when the draft is waiting for an MCPRouter project choice. */
   mcprSelected?: boolean;
   onMcpRemoteSelect?: () => void;
+  psbProjectSelected?: boolean;
+  onPsbProjectSelect?: () => void;
   /**
    * 远程工作区渠道（PSB，第三种 transport）。与 MCPR 一样是并列的位置渠道：选中后右侧项目
    * 胶囊变成工作区下拉；渠道本身不依赖是否已选过工作区（未选时显示「选择工作区」）。
@@ -80,6 +80,8 @@ export function DeviceSwitcherPill({
   mcprConfigured = false,
   mcprSelected = false,
   onMcpRemoteSelect,
+  psbProjectSelected = false,
+  onPsbProjectSelect,
   psbSelected = false,
   onPsbRemoteSelect,
   open,
@@ -94,13 +96,14 @@ export function DeviceSwitcherPill({
   );
 
   const localLabel = t('ccAgent.sidebar.machineSwitcher.localMachine');
-  // 三个渠道互斥（本机 / MCPR远程 / 远程工作区）；远程工作区优先显示自己的渠道名。
+  const projectSelected = psbProjectSelected || mcprSelected;
+  const projectLabel = t('newChat.remoteProject.title');
   const label = psbSelected
     ? t('remoteWorkspace.sidebar.title')
-    : mcprSelected
-      ? t('newChat.deviceSwitcher.mcprRemoteLabel')
+    : projectSelected
+      ? projectLabel
       : resolveDeviceLabel(devices, value, localLabel);
-  const current = mcprSelected || psbSelected
+  const current = projectSelected || psbSelected
     ? null
     : value == null
       ? null
@@ -139,7 +142,7 @@ export function DeviceSwitcherPill({
         >
           {psbSelected ? (
             <Server size={12} strokeWidth={2} className="shrink-0 text-[var(--create-agent-control-icon)]" />
-          ) : mcprSelected ? (
+          ) : projectSelected ? (
             <Cloud size={12} strokeWidth={2} className="shrink-0 text-[var(--create-agent-control-icon)]" />
           ) : (
             <Laptop
@@ -201,24 +204,26 @@ export function DeviceSwitcherPill({
           icon={<Laptop size={20} strokeWidth={2} className="shrink-0 text-[var(--folder-item-icon)]" />}
           name={localLabel}
           hint={t('newChat.deviceSwitcher.localHint')}
-          selected={!mcprSelected && !psbSelected && value == null}
+          selected={!projectSelected && !psbSelected && value == null}
           onSelect={() => select(null, null)}
         />
 
         <div className="mx-2 my-1 h-px shrink-0 bg-[var(--folder-picker-border)]" />
 
-        {(onMcpRemoteSelect || mcprSelected) && (
+        {(onPsbProjectSelect || onMcpRemoteSelect || projectSelected) && (
           <DeviceRow
             icon={<Cloud size={20} strokeWidth={2} className="shrink-0 text-[var(--folder-item-icon)]" />}
-            name={t('newChat.deviceSwitcher.mcprRemoteLabel')}
+            name={projectLabel}
             hint={
-              mcprConfigured
+              onPsbProjectSelect || psbProjectSelected
+                ? t('newChat.remoteProject.channelHint')
+                : mcprConfigured
                 ? t('newChat.deviceSwitcher.mcprRemoteHint')
                 : t('newChat.deviceSwitcher.mcprRemoteDisconnectedHint')
             }
-            selected={mcprSelected && !psbSelected}
+            selected={projectSelected && !psbSelected}
             onSelect={() => {
-              onMcpRemoteSelect?.();
+              (onPsbProjectSelect ?? onMcpRemoteSelect)?.();
               onOpenChange(false);
             }}
           />
@@ -259,7 +264,7 @@ export function DeviceSwitcherPill({
               online={device.online}
               // 离线设备点不动:隧道调用一定失败,不如在这里就说清楚。
               disabled={!device.online}
-              selected={!mcprSelected && !psbSelected && value === device.deviceId}
+              selected={!projectSelected && !psbSelected && value === device.deviceId}
               onSelect={() => select(device.deviceId, device.name)}
             />
           ))}

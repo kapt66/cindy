@@ -3,7 +3,7 @@ import { getPluginToolUi } from '@cindy/plugin-protocol';
 
 import { pluginToolVisible, compareCindyVersions, PLUGIN_UI_MIN_CINDY_VERSION } from '@cindy/plugin-protocol';
 
-import type { PluginPageCall } from '../mcp-apps/pluginPageCall.js';
+import { withSharedReviewCall, type PluginPageCall } from '../mcp-apps/pluginPageCall.js';
 
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
 import type { HostPermissionRequester } from '../cindy-brain/ghostInstallConsentInteraction.js';
@@ -3254,17 +3254,18 @@ function getCindyGhostsMcpDeps(
       };
       let result: Awaited<ReturnType<ReturnType<typeof getGhostPipeDispatcher>['callGhostTool']>>;
       try {
-        result = await getGhostPipeDispatcher().callGhostTool({
+        result = await withSharedReviewCall(callId, pageCall, () => getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
           tool,
           args: mergedArgs,
           callId,
           signal,
           sessionId: callSessionContext?.sessionId,
-          ...(startupTarget || settingsCall ? { isCurrent: grantTarget.isCurrent } : {}),
+          ...(startupTarget || settingsCall || pageCall?.sharedReview ? { isCurrent: () =>
+            grantTarget.isCurrent() && (pageCall?.sharedReview?.isCurrent() ?? true) } : {}),
           ...(settingsCall?.timeoutMs !== undefined ? { timeoutMs: settingsCall.timeoutMs } : {}),
           onProgress: pageCall?.onProgress,
-        });
+        }));
         // Meka：Unity Editor 启动是 Host 自有的恢复动作（meka-unity 特例）。
         // 插件对每个依赖 Editor 的 action 都返回结构化哨兵（不只 open）：Cindy 弹
         // 通用确认框，用户允许后打开请求的项目，再重试原调用一次。

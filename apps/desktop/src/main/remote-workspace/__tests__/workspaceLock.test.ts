@@ -78,7 +78,7 @@ interface HarnessOptions {
   workspaces?: () => Promise<PsbRemoteWorkspace[]>;
   occupy?: (workspaceId: string) => Promise<PsbRemoteWorkspace>;
   /** 发送前闸门读会话行（缺省 = 会话属于 `WORKSPACE_ID`，工作区按 `workspaces` 或默认空闲行）。 */
-  session?: (psbSessionId: string) => Promise<PsbSessionStatusResult>;
+  session?: NonNullable<Parameters<typeof createPsbWorkspaceLock>[0]['readSession']>;
   now?: () => number;
 }
 
@@ -398,6 +398,20 @@ describe('占用闸门：发送前（按 PSB 会话）', () => {
  * - tier：unit（进程内内存 fake，无网络 / 无 Electron）。
  */
 describe('占用闸门：发送路径的权威校验（requireAuthoritative）', () => {
+  it.each([{ workspaceId: 'proj:project-1' }, { remoteProjectId: 'project-1' }])(
+    'bypasses the shared-workspace lock only for authoritative project session metadata', async metadata => {
+      const harness = createHarness({
+        session: async id => {
+          const status = sessionStatus(id, workspaceRow());
+          return id === 'personal' ? { session: { ...status.session, ...metadata }, workspace: null } : status;
+        },
+      });
+      const options = { requireAuthoritative: true, allowAutoOccupy: false };
+      await expect(harness.lock.ensureForSession('personal', options)).resolves.toEqual({ ok: true });
+      await expect(harness.lock.ensureForSession('shared', options)).resolves.toEqual({ ok: false, reason: 'occupy-required' });
+      expect(harness.counts).toEqual({ session: 2, list: 0, occupy: 0 });
+    },
+  );
   it('权威路径每次都读 PSB 会话行，乐观缓存不再是放行依据', async () => {
     const harness = createHarness({
       session: async (psbSessionId) => sessionStatus(psbSessionId, occupiedByMe()),

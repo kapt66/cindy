@@ -41,10 +41,12 @@ export interface McprStatus {
 }
 
 export const PSB_REMOTE_PROJECT_ACTIONS = [
-  'workspaces.list', 'templates.list', 'workspaces.create', 'workspaces.occupy',
-  'vcs.directory', 'vcs.repository', 'vcs.revisions', 'vcs.file_action',
-  'vcs.repository_action', 'vcs.branch_switch', 'vcs.operation',
-  'server.status', 'server.action', 'server.operation', 'server.logs', 'worker.target',
+  'projects.templates', 'projects.list', 'projects.get', 'projects.create', 'projects.delete',
+  'git.status', 'git.check', 'git.repository', 'git.revert', 'git.tree', 'git.read',
+  'git.search', 'git.diff', 'git.log', 'git.show', 'git.branches', 'git.stage',
+  'git.unstage', 'git.restore', 'git.commit', 'git.pull', 'git.push', 'git.checkout',
+  'builds.runtime-contract', 'builds.start', 'builds.get', 'builds.cancel',
+  'builds.events', 'builds.artifact', 'server.get', 'server.action', 'worker.target',
 ] as const;
 
 export type PsbRemoteProjectAction = (typeof PSB_REMOTE_PROJECT_ACTIONS)[number];

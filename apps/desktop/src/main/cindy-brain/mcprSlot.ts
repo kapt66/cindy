@@ -39,6 +39,7 @@ export interface McprSlotDeps {
   getGhost(id: string): InstalledGhost | null;
   getService(): McprService;
   getLocalServerService?: () => McprLocalServerService | null;
+  runPsbLocalServer?: (isApproved: () => boolean, invoke: (service: McprLocalServerService) => Promise<unknown>) => Promise<unknown>;
   openLoginWindow?: () => void;
   getToolCallSessionId?: (ghostId: string, callId: string) => string | null;
   getPsbBridge?: () => Promise<PsbRemoteProjectBridge>;
@@ -52,6 +53,11 @@ function failure(code: McprCallFailure['code'], message: string): McprCallFailur
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function invokeLegacyLocal(service: McprLocalServerService | null | undefined,
+  invoke: (service: McprLocalServerService) => Promise<unknown>) {
+  return service ? invoke(service) : undefined;
 }
 
 function serializedInputSize(input: unknown): number | null {
@@ -98,9 +104,8 @@ export class GhostMcprSlot {
   constructor(private readonly deps: McprSlotDeps) {}
 
   private async psbBridge(): Promise<PsbRemoteProjectBridge> {
-    if (this.deps.getPsbBridge) return this.deps.getPsbBridge();
-    const { loadPsbRemoteProjectBridge } = await import('./psbRemoteProjectBridge.js');
-    return loadPsbRemoteProjectBridge();
+    if (!this.deps.getPsbBridge) throw new Error('PSB remote project bridge is unavailable');
+    return this.deps.getPsbBridge();
   }
 
   private logCapabilityResult(ghostId: string, route: string, result: McprCallResponse): void {
@@ -185,10 +190,16 @@ export class GhostMcprSlot {
       };
     }
     if (payload.operation === 'local') {
-      const local = this.deps.getLocalServerService?.();
       const localRoutes = ['server-runtime.build.start', 'server-runtime.build.artifact', 'server-runtime.run.start'];
-      if (!local || !localRoutes.some(route => ghost.manifest.mcpr?.routes.some(pattern => mcprRouteMatches(pattern, route))) || !isRecord(payload.input)) {
+      if (!localRoutes.some(route => ghost.manifest.mcpr?.routes.some(pattern => mcprRouteMatches(pattern, route))) || !isRecord(payload.input)) {
         return { operation: 'call', result: failure('INVALID_REQUEST', '本地服务器能力不可用或参数无效') };
+      }
+      const backend = payload.input.backend;
+      if (backend !== undefined && backend !== 'psb') {
+        return { operation: 'call', result: failure('INVALID_REQUEST', '本地服务器来源无效') };
+      }
+      if (backend === 'psb' && !isPsbCurrent()) {
+        return { operation: 'call', result: failure('FORBIDDEN', '远程项目权限不可用') };
       }
       const action = payload.input.action;
       const instanceId = typeof payload.input.instanceId === 'string' ? payload.input.instanceId : '';
@@ -208,7 +219,7 @@ export class GhostMcprSlot {
       }
       try {
         const projectSessionId = toolCallId ? this.deps.getToolCallSessionId?.(ghostId, toolCallId) ?? '' : '';
-        const result = action === 'configure' ? await (local.configure ? local.configure(instanceId, inputId, value) : Promise.reject(new Error('本地服务器配置能力不可用')))
+        const invoke = async (local: McprLocalServerService) => action === 'configure' ? await (local.configure ? local.configure(instanceId, inputId, value) : Promise.reject(new Error('本地服务器配置能力不可用')))
           : action === 'probe-project-config' ? await (local.probeProjectConfig && projectSessionId && relativeDirectory ? local.probeProjectConfig(instanceId, projectSessionId, relativeDirectory, inputId) : Promise.reject(new Error('项目配置目录探测能力不可用')))
           : action === 'configure-project-config' ? await (local.configureProjectConfig && projectSessionId && relativeDirectory ? local.configureProjectConfig(instanceId, projectSessionId, relativeDirectory, inputId) : Promise.reject(new Error('项目配置目录设置能力不可用')))
           : action === 'describe' ? await (local.describe ? local.describe(instanceId) : local.status(instanceId))
@@ -219,6 +230,10 @@ export class GhostMcprSlot {
                   : action === 'stop' ? await local.stop(instanceId, programId)
                     : action === 'stop-all' ? await local.stop(instanceId)
                     : await local.logs(instanceId, programId);
+        const result = await (backend === 'psb'
+          ? this.deps.runPsbLocalServer?.(isPsbCurrent, invoke)
+          : invokeLegacyLocal(this.deps.getLocalServerService?.(), invoke));
+        if (result === undefined) throw new Error('本地服务器能力不可用');
         return { operation: 'call', result: { ok: true, contractVersion: MCPR_CAPABILITY_CONTRACT_VERSION, route: 'local-server', output: result } };
       } catch (error) {
         return { operation: 'call', result: failure('INVALID_INPUT', error instanceof Error ? error.message : '本地服务器操作失败') };

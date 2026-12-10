@@ -46,6 +46,7 @@
 
 ## Meka 兼容边界
 
+- 共享任务的 Meka 提审沿用 `maker:mcp-apps:v1`，追加 `meka-workspace-review-v1` 动作。新版访客通过 `availability` 探测，旧宿主拒绝未知动作时隐藏入口。`open` 只返回房主确认的表单与短期票据。`submit` 只接受同一任务与成员的票据及 JiraKey，只返回脱敏登记回执。旧访客、通用答复、其他插件和中转帧无需迁移。
 - Meka 市场详情专用本地解析选项 `oidcTokenScope: 'meka-internal'` 接受 `public`／`personal` 的 `oidc-token` manifest。默认和 Cindy 市场详情维持 organization 限制，其他校验、摘要及 wire 字段不变。签发仍按[宿主凭证规则](plugin-security-and-authoring.md#meka-插件边界)独立裁决。
 - 手机和 Desktop 的已有任务选模 resolve 可带 `existingSession: true` 及 `sessionId`。新版宿主以真实任务记录确定远端主机和当前 Harness，保存前再次复核；旧宿主忽略 `sessionId` 并按已有 `sshHostId` 兼容过滤。
 - PSB 和 MCPRouter 远程任务各按现有传输类别和鉴权处理，详见 [PSB 远程任务传输](psb-remote-session-transport.md)和 [MCPRouter 任务路由](mcpr-remote-session-routing.md)。

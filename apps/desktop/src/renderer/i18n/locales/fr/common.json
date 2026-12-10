@@ -17082,6 +17082,33 @@
     }
   },
   "newChat": {
+    "remoteProject": {
+      "sessionActive": "Une session de projet est active. Réessayez dans un instant.",
+      "quotaExceeded": "Vous avez atteint votre limite personnelle de projets distants.",
+      "nameConflict": "Un projet porte déjà ce nom. Choisissez-en un autre.",
+      "quotaUsage": "{{used}} projets utilisés sur {{limit}}",
+      "selectFirst": "Sélectionnez d’abord un projet distant.",
+      "unverifiedDetails": "Ces dépôts n’ont pas pu être vérifiés avant la suppression : {{repos}}. Continuez uniquement si vous souhaitez quand même supprimer le projet.",
+      "mainRepo": "dépôt principal",
+      "title": "Projets distants",
+      "channelHint": "Vos projets Git sur un ordinateur distant",
+      "loading": "Chargement des projets distants…",
+      "empty": "Aucun projet distant pour le moment.",
+      "notReady": "Actualisez pour vérifier l’état du projet",
+      "create": "Créer un projet",
+      "template": "Choisir un modèle",
+      "name": "Nom du projet (facultatif)",
+      "branch": "Branche (facultative)",
+      "invalidName": "Utilisez 1 à 63 lettres, chiffres, points, tirets ou tirets bas. Commencez par une lettre ou un chiffre.",
+      "delete": "Supprimer le projet",
+      "deleteNamed": "Supprimer {{name}}",
+      "deleteDescription": "Supprimer « {{name}} » de l’ordinateur distant ?",
+      "dirtyDescription": "Ce projet contient des modifications non validées ou des commits non poussés. La suppression les efface.",
+      "dirtyCounts": "La suppression efface {{files}} fichiers non validés et {{commits}} commits non poussés.",
+      "loadFailed": "Impossible de charger les projets distants ou les modèles.",
+      "createFailed": "Impossible de créer le projet.",
+      "deleteFailed": "Impossible de supprimer le projet."
+    },
     "homeSuggestions": {
       "shuffle": "Afficher plus",
       "dismiss": "Ne plus afficher",

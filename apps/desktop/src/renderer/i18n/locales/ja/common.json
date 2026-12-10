@@ -17082,6 +17082,33 @@
     }
   },
   "newChat": {
+    "remoteProject": {
+      "sessionActive": "プロジェクトのセッションが実行中です。しばらくしてから再試行してください。",
+      "quotaExceeded": "個人用リモートプロジェクトの上限に達しました。",
+      "nameConflict": "同じ名前のプロジェクトが既にあります。別の名前を選んでください。",
+      "quotaUsage": "{{limit}} 件中 {{used}} 件を使用中",
+      "selectFirst": "先にリモートプロジェクトを選択してください。",
+      "unverifiedDetails": "削除前に次のリポジトリを確認できませんでした：{{repos}}。それでもプロジェクトを削除する場合のみ続行してください。",
+      "mainRepo": "メインリポジトリ",
+      "title": "リモートプロジェクト",
+      "channelHint": "リモートコンピューター上の個人 Git プロジェクト",
+      "loading": "リモートプロジェクトを読み込み中…",
+      "empty": "リモートプロジェクトはまだありません。",
+      "notReady": "準備中です。更新して確認できます",
+      "create": "プロジェクトを作成",
+      "template": "テンプレートを選択",
+      "name": "プロジェクト名（任意）",
+      "branch": "ブランチ（任意）",
+      "invalidName": "英数字で始め、英数字・ピリオド・ハイフン・下線を 1〜63 文字で入力します。",
+      "delete": "プロジェクトを削除",
+      "deleteNamed": "{{name}} を削除",
+      "deleteDescription": "リモートコンピューターから「{{name}}」を削除しますか？",
+      "dirtyDescription": "未コミットの変更や未プッシュのコミットがあります。削除すると失われます。",
+      "dirtyCounts": "削除すると未コミットのファイル {{files}} 件と未プッシュのコミット {{commits}} 件が失われます。",
+      "loadFailed": "リモートプロジェクトまたはテンプレートを読み込めませんでした。",
+      "createFailed": "プロジェクトを作成できませんでした。",
+      "deleteFailed": "プロジェクトを削除できませんでした。"
+    },
     "homeSuggestions": {
       "shuffle": "別の提案",
       "dismiss": "今後表示しない",

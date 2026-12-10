@@ -44,8 +44,8 @@ async function readPosixStartTime(pid: number): Promise<number | undefined> {
       if (executable !== '/usr/bin/ps' && executable !== '/bin/ps') continue;
       let entry = executable;
       for (;;) {
-        const info = await lstat(entry);
-        if (info.uid !== 0 || (info.mode & 0o022) || (entry === executable ? !info.isFile() : !info.isDirectory())) {
+        const info = await lstat(entry, { bigint: true });
+        if (info.uid !== 0n || (info.mode & 0o022n) || (entry === executable ? !info.isFile() : !info.isDirectory())) {
           throw new Error('Untrusted process identity utility');
         }
         if (entry === '/') break;
@@ -91,7 +91,7 @@ async function normalizeWritableRoot(input: string) {
   directorySegments(ancestor);
   const suffix: string[] = [];
   for (;;) {
-    try { await lstat(ancestor); }
+    try { await lstat(ancestor, { bigint: true }); }
     catch (error) {
       if (!missing(error) || path.dirname(ancestor) === ancestor) throw error;
       suffix.unshift(path.basename(ancestor));
@@ -100,7 +100,7 @@ async function normalizeWritableRoot(input: string) {
     }
     // A dangling link or a non-directory cannot establish an authoritative root.
     const canonical = await realpath(ancestor);
-    if (!(await lstat(canonical)).isDirectory()) throw new Error('Invalid P4 workspace root');
+    if (!(await lstat(canonical, { bigint: true })).isDirectory()) throw new Error('Invalid P4 workspace root');
     return { directory: path.join(canonical, ...suffix), exists: suffix.length === 0 };
   }
 }
@@ -422,19 +422,21 @@ async function withDarwinDirectory<T>(directory: string, create: boolean, work: 
       const child = spawn('/usr/bin/perl', ['-e', darwinDirectoryScript, '--', operation, identity, String(parts.length), ...parts, ...args], {
         stdio: ['pipe', 'pipe', 'ignore', handle.fd], env: { LC_ALL: 'C' },
       });
-      child.stdin.on('error', () => undefined);
+      const stdin = child.stdin!;
+      const stdout = child.stdout!;
+      stdin.on('error', () => undefined);
       const result = Promise.all([once(child, 'close'), (async () => {
         const chunks: Buffer[] = [];
-        for await (const bytes of child.stdout) chunks.push(bytes);
+        for await (const bytes of stdout) chunks.push(bytes);
         return Buffer.concat(chunks);
       })()]);
       // Observe transport failures even if the upstream backup producer is still unwinding.
       void result.catch(() => undefined);
       try {
         await produce?.(bytes => new Promise<void>((resolve, reject) => {
-          child.stdin.write(bytes, error => error ? reject(error) : resolve());
+          stdin.write(bytes, error => error ? reject(error) : resolve());
         }));
-        child.stdin.end();
+        stdin.end();
         const [[status], buffer] = await result;
         if (status !== 0) throw Object.assign(new Error('P4 review directory operation failed'), {
           code: status === 2 ? 'ENOENT' : status === 17 ? 'EEXIST' : 'EIO',

@@ -104,6 +104,7 @@ export interface NetworkSlotDeps {
   }): Promise<{ ok: true; path: string; bytes: number; sha256: string; ref: string } |
     { ok: false; errorCode: string; message: string }>;
   captureRequestGuard?(instanceKey: string): () => void;
+  authorizeFetchDispatch?(input: { instanceKey: string; url: URL; method: string; body: unknown; callId?: string; assertCurrent(): void }): Promise<boolean> | undefined;
   getCallSignal?(instanceKey: string, callId: string): AbortSignal | undefined;
   resolveWebSocketAgent?(url: string): Promise<Agent | undefined>;
   /**
@@ -1558,6 +1559,12 @@ export class GhostNetworkSlot {
           if (!hopHostDeclared && !hopAgentMediated) {
             return { ok: false, message: '当前 Agent 调用已结束，未声明目标不再允许访问' };
           }
+          const authorization = this.deps.authorizeFetchDispatch?.({ instanceKey, url: currentUrl,
+            method: currentMethod, body: currentBody, callId: requestCallId, assertCurrent: assertStillValid });
+          if (authorization && !await authorization) {
+            return { ok: false, errorCode: 'PERMISSION_DENIED', message: '仅当前具备权限的 Meka 助理会话可以发起提审' };
+          }
+          assertStillValid();
           if (hopAgentMediated) {
             const guarded = await this.deps.fetchPublicImpl(
               currentUrl.toString(),

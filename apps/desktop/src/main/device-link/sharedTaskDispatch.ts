@@ -8,6 +8,7 @@ import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { readSessionDiscussionMode, type CollabAccessMode } from '../../shared/sessionDiscussionMode.js';
 import { mentionsDiscussionExecutor } from '../discussion/discussionContextBuilder.js';
 import { OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES } from '../agent-app-update/constants.js';
+import { readSharedTaskMekaReviewRequest } from '@cindy/device-link';
 
 export type SharedTaskPeerCapture = NonNullable<ReturnType<SharedTaskHost['capturePeer']>> & { discussionLinkCurrent?: () => boolean };
 export interface SharedTaskInteractionCapture {
@@ -46,6 +47,11 @@ function collabAccessMode(sessionId: string): CollabAccessMode | undefined {
     // An unreadable policy cannot authorize remote access.
     return 'off';
   }
+}
+
+export function canUseSharedTaskMekaReview(capture: SharedTaskPeerCapture, sessionId: string): boolean {
+  return capture.author.sessionId === sessionId && collabAccessMode(sessionId) === 'free' &&
+    capture.isCurrent() && capture.authorize('input.send');
 }
 function sharedTaskSessionId(source: string): string | undefined {
   const peer = parseSharedTaskPeer(source);
@@ -315,6 +321,10 @@ export function assertSharedTaskReferences(value: unknown, sessionId: string, de
 export function assertSharedTaskPluginPageInvoke(
   capture: SharedTaskPeerCapture, args: unknown[], phase: 'invoke' | 'result' = 'invoke',
 ): void {
+  const review = readSharedTaskMekaReviewRequest(args[1]);
+  if (review && args.length === 2 && args[0] === capture.author.sessionId &&
+      (canUseSharedTaskMekaReview(capture, capture.author.sessionId) ||
+        review.action === 'availability' && capture.isCurrent() && capture.authorize('history.read'))) return;
   const action = readSharedTaskPluginAction(args[1]);
   const parsed = mcpAppOperationSchema.safeParse(args[1]);
   const rpc = parsed.success && parsed.data.op === 'message' ? record(parsed.data.message) : null;

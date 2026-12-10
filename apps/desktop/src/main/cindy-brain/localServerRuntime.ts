@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { createWriteStream, promises as fs } from 'node:fs';
 import path from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { extract as extractTar, list as listTar } from 'tar';
 
 const MAX_ARTIFACT_BYTES = 4 * 1024 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 256 * 1024;
+const ARTIFACT_IDLE_TIMEOUT_MS = 60_000;
 
 export interface LocalServerArtifactDescriptor {
   fileName: string;
@@ -29,7 +31,7 @@ export interface PreparedLocalServerRuntime {
 
 export interface LocalServerRuntimeDeps {
   tempRoot: () => string;
-  downloadArtifact: (instanceId: string, taskId: string, relativePath?: string) => Promise<Response>;
+  downloadArtifact: (instanceId: string, taskId: string, relativePath: string | undefined, signal: AbortSignal) => Promise<Response>;
 }
 
 function validOpaqueId(value: string): boolean {
@@ -65,13 +67,18 @@ async function readManifest(runDir: string): Promise<Record<string, unknown>> {
 export class LocalServerRuntime {
   constructor(private readonly deps: LocalServerRuntimeDeps) {}
 
-  async prepare(source: LocalServerRuntimeSource): Promise<PreparedLocalServerRuntime> {
+  async prepare(source: LocalServerRuntimeSource, cancellation?: AbortSignal): Promise<PreparedLocalServerRuntime> {
     if (!validOpaqueId(source.instanceId) || !validOpaqueId(source.taskId)) throw new Error('Invalid local server identity');
     if (!source.artifact || !Number.isSafeInteger(source.artifact.size) || source.artifact.size < 1 ||
       source.artifact.size > MAX_ARTIFACT_BYTES || !validSha256(source.artifact.sha256)) {
       throw new Error('Build artifact metadata is invalid');
     }
 
+    const remaining = source.artifact.expiresAt - Date.now();
+    if (!Number.isSafeInteger(source.artifact.expiresAt) || remaining <= 0) throw new Error('Build artifact expired');
+    const expiry = AbortSignal.timeout(Math.min(remaining, 2_147_483_647));
+    const signal = cancellation ? AbortSignal.any([cancellation, expiry]) : expiry;
+    signal.throwIfAborted();
     const root = path.resolve(this.deps.tempRoot());
     await fs.mkdir(root, { recursive: true });
     const runDir = await fs.mkdtemp(path.join(root, `runtime-${source.instanceId}-${source.taskId}-`));
@@ -89,35 +96,17 @@ export class LocalServerRuntime {
           const target = path.resolve(runDir, ...file.path.replace(/\\/g, '/').split('/'));
           if (!target.startsWith(`${runDir}${path.sep}`)) throw new Error('Invalid build artifact path');
           await fs.mkdir(path.dirname(target), { recursive: true });
-          await this.downloadFile(source.instanceId, source.taskId, file.path, file, target);
+          await this.downloadFile(source, file.path, file, target, signal);
         }
         const aggregateHash = createHash('sha256')
           .update(source.artifact.files.slice().sort((a, b) => a.path.localeCompare(b.path)).map(file => `${file.path}\0${file.sha256}\0${file.size}`).join('\n'))
           .digest('hex');
         if (aggregateHash !== source.artifact.sha256.toLowerCase()) throw new Error('Build artifact index digest mismatch');
         const manifest = source.runtimeContract ?? await readManifest(runDir);
+        signal.throwIfAborted();
         return { runDir, manifest };
       }
-      const response = await this.deps.downloadArtifact(source.instanceId, source.taskId);
-      if (!response.ok || !response.body) throw new Error('Build artifact download failed');
-      const output = fs.open(archivePath, 'wx', 0o600);
-      const handle = await output;
-      const hash = createHash('sha256');
-      let bytes = 0;
-      try {
-        for await (const chunk of Readable.fromWeb(response.body as import('node:stream/web').ReadableStream)) {
-          const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          bytes += data.byteLength;
-          if (bytes > source.artifact.size || bytes > MAX_ARTIFACT_BYTES) throw new Error('Build artifact exceeds declared size');
-          hash.update(data);
-          await handle.write(data);
-        }
-      } finally {
-        await handle.close();
-      }
-      if (bytes !== source.artifact.size || hash.digest('hex') !== source.artifact.sha256.toLowerCase()) {
-        throw new Error('Build artifact digest or size mismatch');
-      }
+      await this.downloadFile(source, undefined, source.artifact, archivePath, signal);
 
       await listTar({ file: archivePath, strict: true, onentry: entry => {
         if (isUnsafeArchivePath(entry.path) || entry.type === 'SymbolicLink' || entry.type === 'Link') {
@@ -127,9 +116,11 @@ export class LocalServerRuntime {
       await extractTar({ file: archivePath, cwd: runDir, strict: true, preservePaths: false });
       const manifest = source.runtimeContract ?? await readManifest(runDir);
       await fs.rm(archivePath, { force: true });
+      signal.throwIfAborted();
       return { runDir, manifest };
     } catch (error) {
       await fs.rm(runDir, { recursive: true, force: true });
+      if (expiry.aborted) throw new Error('Build artifact expired');
       throw error;
     }
   }
@@ -142,30 +133,51 @@ export class LocalServerRuntime {
   }
 
   private async downloadFile(
-    instanceId: string,
-    taskId: string,
-    relativePath: string,
+    source: LocalServerRuntimeSource,
+    relativePath: string | undefined,
     expected: { size: number; sha256: string },
     target: string,
+    signal: AbortSignal,
   ): Promise<void> {
-    const response = await this.deps.downloadArtifact(instanceId, taskId, relativePath);
-    if (!response.ok || !response.body) throw new Error('Build artifact file download failed');
-    const handle = await fs.open(target, 'wx', 0o600);
+    signal.throwIfAborted();
+    const transfer = new AbortController();
+    const downloadSignal = AbortSignal.any([signal, transfer.signal]);
+    const response = await this.deps.downloadArtifact(source.instanceId, source.taskId, relativePath, downloadSignal);
+    const declaredSize = response.headers.get('content-length');
+    const declaredHash = response.headers.get('x-content-sha256');
+    if (downloadSignal.aborted || !response.ok || !response.body ||
+        (declaredSize !== null && declaredSize !== String(expected.size)) ||
+        (declaredHash !== null && declaredHash.toLowerCase() !== expected.sha256.toLowerCase())) {
+      void response.body?.cancel().catch(() => undefined);
+      downloadSignal.throwIfAborted();
+      throw new Error('Build artifact download metadata mismatch');
+    }
     const hash = createHash('sha256');
     let bytes = 0;
+    const idle = setTimeout(() => transfer.abort(), ARTIFACT_IDLE_TIMEOUT_MS);
+    idle.unref();
     try {
-      for await (const chunk of Readable.fromWeb(response.body as import('node:stream/web').ReadableStream)) {
-        const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        bytes += data.byteLength;
-        if (bytes > expected.size || bytes > MAX_ARTIFACT_BYTES) throw new Error(`Build artifact file exceeds declared size: ${relativePath}`);
-        hash.update(data);
-        await handle.write(data);
-      }
+      const verify = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          bytes += chunk.byteLength;
+          if (bytes > expected.size) return done(new Error('Build artifact exceeds declared size'));
+          idle.refresh();
+          hash.update(chunk);
+          done(null, chunk);
+        },
+      });
+      await pipeline(
+        Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), verify,
+        createWriteStream(target, { flags: 'wx', mode: 0o600 }), { signal: downloadSignal },
+      );
+    } catch (error) {
+      if (transfer.signal.aborted) throw new Error('Build artifact download stalled');
+      throw error;
     } finally {
-      await handle.close();
+      clearTimeout(idle);
     }
     if (bytes !== expected.size || hash.digest('hex') !== expected.sha256.toLowerCase()) {
-      throw new Error(`Build artifact file digest or size mismatch: ${relativePath}`);
+      throw new Error('Build artifact digest or size mismatch');
     }
   }
 }

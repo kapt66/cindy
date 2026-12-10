@@ -17082,6 +17082,33 @@
     }
   },
   "newChat": {
+    "remoteProject": {
+      "sessionActive": "Eine Projektsitzung läuft. Versuche es gleich noch einmal.",
+      "quotaExceeded": "Du hast dein persönliches Limit für Remoteprojekte erreicht.",
+      "nameConflict": "Ein Projekt mit diesem Namen existiert bereits. Wähle einen anderen Namen.",
+      "quotaUsage": "{{used}} von {{limit}} Projekten belegt",
+      "selectFirst": "Wähle zuerst ein Remoteprojekt aus.",
+      "unverifiedDetails": "Diese Repositories konnten vor dem Löschen nicht geprüft werden: {{repos}}. Nur fortfahren, wenn du das Projekt trotzdem löschen möchtest.",
+      "mainRepo": "Haupt-Repository",
+      "title": "Remoteprojekte",
+      "channelHint": "Deine Git-Projekte auf einem entfernten Computer",
+      "loading": "Remoteprojekte werden geladen…",
+      "empty": "Noch keine Remoteprojekte.",
+      "notReady": "Status durch Aktualisieren prüfen",
+      "create": "Projekt erstellen",
+      "template": "Vorlage auswählen",
+      "name": "Projektname (optional)",
+      "branch": "Branch (optional)",
+      "invalidName": "1–63 Buchstaben, Ziffern, Punkte, Bindestriche oder Unterstriche. Beginne mit einem Buchstaben oder einer Ziffer.",
+      "delete": "Projekt löschen",
+      "deleteNamed": "{{name}} löschen",
+      "deleteDescription": "„{{name}}“ vom entfernten Computer löschen?",
+      "dirtyDescription": "Das Projekt enthält nicht festgeschriebene Änderungen oder nicht hochgeladene Commits. Diese gehen beim Löschen verloren.",
+      "dirtyCounts": "Beim Löschen gehen {{files}} nicht festgeschriebene Dateien und {{commits}} nicht hochgeladene Commits verloren.",
+      "loadFailed": "Remoteprojekte oder Vorlagen konnten nicht geladen werden.",
+      "createFailed": "Das Projekt konnte nicht erstellt werden.",
+      "deleteFailed": "Das Projekt konnte nicht gelöscht werden."
+    },
     "homeSuggestions": {
       "shuffle": "Mehr anzeigen",
       "dismiss": "Nicht mehr anzeigen",

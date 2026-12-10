@@ -22,7 +22,7 @@
 
 import type { AuthState } from '../authManager.js';
 import { getAuthState } from '../authManager.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
+import { activeOwnerScopeKey, getDataOwnerLifetime, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { getConnectionTokenProvider } from '../cindy-brain/index.js';
 import { createLogger } from '../logger.js';
 import { createOutboundHttpAgent, outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
@@ -95,6 +95,7 @@ import type {
   MekaWorkspaceServerLogsRequest,
   MekaWorkspaceServerLogsResult,
 } from '../../shared/psb-workspace-server.js';
+import { createPsbRemoteProjectClient, type PsbRemoteProjectClient } from './projectClient.js';
 import type { MekaWorkspaceReleaseBridge } from '../../shared/meka-workspace-release.js';
 import {
   createWorkspaceVcsNoticeCache,
@@ -132,6 +133,8 @@ export interface PsbRemoteServiceDeps {
 }
 
 export interface PsbRemoteService {
+  sessionTarget: PsbApi['getSessionTarget'];
+  readonly remoteProjects: PsbRemoteProjectClient;
   readonly mekaTaskClient: MekaTaskClient;
   readonly mekaTaskStream: MekaTaskStream;
   mekaWorkspaceTransferRecipients(workspaceId: string, mekaReconcile?: boolean): Promise<MekaWorkspaceTransferCandidates>;
@@ -312,6 +315,19 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
     tokens,
     logger: deps.logger,
   });
+  const captureProjectScope = () => {
+    const scope = mekaTaskDeps.getScope();
+    const lifetime = getDataOwnerLifetime();
+    const canSend = () => scope !== null && scope === mekaTaskDeps.getScope() && lifetime === getDataOwnerLifetime();
+    if (!scope) throw createIpcError('PSB_AUTH_REQUIRED', 'Sign in to use remote projects');
+    return canSend;
+  };
+  const remoteProjects = createPsbRemoteProjectClient(async input => {
+    const canSend = captureProjectScope();
+    const result = await api.remoteProjectRequest({ ...input, canSend });
+    if (!canSend()) throw createIpcError('PRECONDITION_FAILED', 'PSB identity changed');
+    return result;
+  }, (path, signal) => api.streamRemoteProjectArtifact(path, signal, captureProjectScope()));
 
   /** 副消费者（管理页的工作区级观看端）的串流事件订阅者；渲染层推送仍只经 `push.ts`。 */
   const streamListeners = new Set<(event: PsbStreamEvent) => void>();
@@ -416,7 +432,7 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
       return { workspace, vcs: null };
     },
     // 发送前闸门读会话行（自带工作区快照）：比工作区列表轻，且天然「足够新」。
-    readSession: (psbSessionId) => api.getSession(psbSessionId),
+    readSession: (psbSessionId) => api.getSessionTarget(psbSessionId),
     logger: deps.logger,
   });
 
@@ -474,6 +490,8 @@ export function createPsbRemoteService(deps: PsbRemoteServiceDeps): PsbRemoteSer
   });
 
   return {
+    remoteProjects,
+    sessionTarget: (sessionId) => api.getSessionTarget(sessionId),
     status() {
       const endpoint = resolvePsbEndpoint();
       const resolution = resolvePsbConnectionIdentity(deps.getAuthState());

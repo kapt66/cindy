@@ -236,20 +236,22 @@ export function usePsbDraftTarget(options: UsePsbDraftTargetOptions): PsbDraftTa
     async (agentKind: PsbAgentKind, title?: string | null): Promise<PsbEnsureResult | null> => {
       const target = getDraft().psbTarget;
       if (!target) return null;
+      const owner = getDataOwnerGeneration();
       return gateRef.current!.ensure({
         target,
         agentKind,
         title: title ?? null,
         getBridge: bridgeOf,
+        projectBridge: window.electronAPI?.psbRemote,
         isCurrentTarget: () => {
           const current = getDraft().psbTarget;
-          return !!current && current.workspaceId === target.workspaceId;
+          return isDataOwnerGenerationCurrent(owner) && current?.workspaceId === target.workspaceId;
         },
         onSessionCreated: (sessionId) => {
           // 返回值 = 这次会话有没有**真正**被草稿接住：懒建完成时用户可能已经换了目标，
           // 未采纳时由 `psbDraftSession` 负责停掉这条孤儿会话并保留去重键。
           const current = getDraft().psbTarget;
-          if (!current || current.workspaceId !== target.workspaceId) return false;
+          if (!isDataOwnerGenerationCurrent(owner) || current?.workspaceId !== target.workspaceId) return false;
           patchDraft({ psbTarget: { ...current, sessionId } });
           return getDraft().psbTarget?.sessionId === sessionId;
         },

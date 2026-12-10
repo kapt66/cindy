@@ -199,12 +199,18 @@ interface Target {
   remoteHostId?: string | null;
   deviceLinkDeviceId?: string | null;
   sessionId?: string | null;
+  mekaReviewSessionEligible?: boolean;
   clientId?: string;
   role?: 'user' | 'assistant';
   tool?: string;
   plugin?: string;
   context?: Record<string, unknown> | (() => Record<string, unknown>);
 }
+function isMekaWorkspaceReview(entry: PluginUiEntry): boolean {
+  return entry.ghost.manifest.id === 'meka-workspace' && entry.contribution.position === 'session.header'
+    && entry.contribution.id === 'review';
+}
+
 function headerContext(target: Target, stickyDevice?: string): GhostSessionHeaderContext | null {
   if (target.remoteHostId != null && !isPsbSessionHeaderTransport(target.remoteHostId)) return null;
   const device = target.deviceLinkDeviceId || stickyDevice;
@@ -219,8 +225,11 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
   const stickyDevice = getStickySessionDeviceId(target.sessionId);
   const context = position === 'session.header' ? headerContext(target, stickyDevice) : undefined;
   const disabled = !!target.disabled || context === null || (context === undefined && !!stickyDevice);
+  const mekaReviewEligible = context === 'local' && !!target.sessionId && target.mekaReviewSessionEligible === true;
   const { role, tool, plugin } = target;
-  return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(({ ghost, contribution: { contexts, match, tool } }) =>
+  return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(entry => {
+    const { ghost, contribution: { contexts, match, tool } } = entry;
+    return (!isMekaWorkspaceReview(entry) || mekaReviewEligible) &&
     (!context || (Array.isArray(contexts) ? contexts.includes(context) : context === 'local')) &&
     (!context || context === 'local' || !!tool && (() => {
       const exposure = getPluginToolUi(ghost.manifest)?.tools[tool];
@@ -228,7 +237,8 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
     })()) &&
     (!match?.roles || !!role && match.roles.includes(role)) &&
     (!match?.tools || !!tool && match.tools.includes(tool)) &&
-    (!match?.plugins || !!plugin && match.plugins.includes(plugin))), [entries, disabled, context, role, tool, plugin]);
+    (!match?.plugins || !!plugin && match.plugins.includes(plugin));
+  }), [entries, disabled, context, mekaReviewEligible, role, tool, plugin]);
 }
 
 export const usePluginUiMessageMenuEntries = (target: Target) => useEntries('message.menu', target);

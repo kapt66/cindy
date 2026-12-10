@@ -658,8 +658,14 @@ describe('PSB Worker creation from a model group', () => {
       token: 'group-pick',
       route: { agentKind: 'cc', providerId: 'xd', model: 'claude-sonnet-4-6', agentDeviceId: null },
     });
+    const project = { id: 'proj-1', name: 'Project', state: 'ready' };
+    const createProjectAgentSession = vi.fn(async (_id: string, input: Record<string, unknown>) => ({
+      session: { id: 'worker-project', agentKind: input.agentKind },
+      project,
+    }));
     const resolveWorkerTarget = vi.fn(createMekaWorkerTargetResolver({
       psb,
+      project: { getProject: async () => project, createProjectAgentSession },
       p4: { get: vi.fn(async () => ({ p4RootPath: null, extraDirs: [] })) },
       router: { listProjectBindings: vi.fn(async () => []), listInstances: vi.fn(async () => []) },
     }));
@@ -670,12 +676,32 @@ describe('PSB Worker creation from a model group', () => {
       remoteHostId: leadHostId,
       ...(leadHostId === null ? { mekaProjectId: 'project-1', mekaRoleId: 'role-1' } : {}),
     });
-    return { deps, service, psb, prepare, resolveWorkerTarget };
+    return { deps, service, psb, prepare, resolveWorkerTarget, createProjectAgentSession };
   }
 
   const request = {
     leadSessionId: 'lead-1', role: 'developer', label: 'developer-1', agent: 'codex', modelGroup: 'coding',
   } as const;
+
+  it('allocates a lightweight project session only after the model group chooses the engine', async () => {
+    const { service, psb, prepare, createProjectAgentSession } = await createPsbDeps();
+    await expect(service.createWorker({ ...request, remoteHostId: 'psb-project:proj-1' }))
+      .resolves.toMatchObject({ ok: true, resolved: { agent: 'claude-code', remoteHostId: 'psb:worker-project' } });
+    expect(prepare).toHaveBeenCalledBefore(createProjectAgentSession);
+    expect(createProjectAgentSession).toHaveBeenCalledExactlyOnceWith('proj-1', expect.objectContaining({ agentKind: 'claude-code' }));
+    expect(psb.ensureWorkspaceLocked).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [null, 'PROVIDER_ROUTE_UNAVAILABLE'],
+    [{ token: 'acp-pick', route: { agentKind: 'acp', model: 'plugin', providerId: 'plugin', agentDeviceId: null } }, 'INVALID_PARAMS'],
+  ] as const)('does not allocate a lightweight session on an invalid group route', async (selection, errorCode) => {
+    const { service, prepare, createProjectAgentSession } = await createPsbDeps();
+    prepare.mockResolvedValueOnce(selection);
+    await expect(service.createWorker({ ...request, remoteHostId: 'psb-project:proj-1' }))
+      .resolves.toMatchObject({ ok: false, errorCode });
+    expect(createProjectAgentSession).not.toHaveBeenCalled();
+  });
 
   it.each([
     { remoteHostId: 'psb-workspace:ws-1', leadHostId: null, routeHostId: 'psb:' },

@@ -17085,6 +17085,33 @@
     }
   },
   "newChat": {
+    "remoteProject": {
+      "sessionActive": "项目任务正在运行，请稍后再试。",
+      "quotaExceeded": "已达个人远程项目数量上限。",
+      "nameConflict": "项目名称已存在，请更换名称。",
+      "quotaUsage": "已用 {{used}} / {{limit}} 个项目",
+      "selectFirst": "请先选择一个远程项目。",
+      "unverifiedDetails": "删除前无法核实这些仓库：{{repos}}。仅在确认仍要删除项目时继续。",
+      "mainRepo": "主仓",
+      "title": "远程项目",
+      "channelHint": "远程电脑上的个人 Git 项目",
+      "loading": "正在加载远程项目…",
+      "empty": "暂无远程项目。",
+      "notReady": "尚未就绪，可刷新查看",
+      "create": "新建项目",
+      "template": "选择模板",
+      "name": "项目名称（选填）",
+      "branch": "分支（选填）",
+      "invalidName": "名称为 1–63 个字母、数字、点、连字符或下划线，以字母或数字开头。",
+      "delete": "删除项目",
+      "deleteNamed": "删除 {{name}}",
+      "deleteDescription": "从远程电脑删除「{{name}}」？",
+      "dirtyDescription": "此项目有未提交改动或未推送提交。删除后这些改动将丢失。",
+      "dirtyCounts": "删除后将丢失 {{files}} 个未提交文件和 {{commits}} 个未推送提交。",
+      "loadFailed": "无法加载远程项目或模板。",
+      "createFailed": "无法创建项目。",
+      "deleteFailed": "无法删除项目。"
+    },
     "homeSuggestions": {
       "shuffle": "换一批",
       "dismiss": "不再显示",

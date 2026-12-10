@@ -1,111 +1,77 @@
 import { expect, it, vi } from 'vitest';
 import { PSB_REMOTE_PROJECT_ACTIONS } from '../../../shared/mcpr-plugin-capability.js';
 import { createPsbRemoteProjectBridge } from '../psbRemoteProjectBridge.js';
-
-const oid = 'a'.repeat(40);
-const target = { workspaceId: 'ws', repositoryId: 'git:repo' };
-const executionId = 'd6a79831-39d4-4ce3-9a63-98dbb453da83';
-const branchOperationId = 'b'.repeat(48);
-const workspace = { id: 'ws', title: 'Project', clientPath: 'C:\\private\\project' };
+import { PsbClientError } from '../../remote-workspace/psbClient.js';
 
 function fixture() {
-  const service = {
-    status: vi.fn(() => ({ ready: true, host: 'psb.example.invalid', reasonKey: null, testHost: false })),
-    listWorkspaces: vi.fn(async () => [workspace]),
-    listProjectTemplates: vi.fn(async () => []),
-    createWorkspace: vi.fn(async () => workspace),
-    occupyWorkspace: vi.fn(async () => workspace),
-    ensureWorkspaceLocked: vi.fn(async () => undefined),
-    mekaWorkspaceVcs: vi.fn(async () => ({ kind: 'unavailable' })),
-    workspaceServerStatus: vi.fn(async () => ({ kind: 'unsupported' })),
-    workspaceServerAction: vi.fn(async () => ({ kind: 'unsupported' })),
-    workspaceServerOperation: vi.fn(async () => ({ kind: 'unsupported' })),
-    mekaWorkspaceServerLogs: vi.fn(async () => ({ kind: 'unsupported' })),
+  const project = { id: 'project-1', name: 'Project', state: 'ready', clientOnline: true };
+  const remoteProjects = {
+    listRemoteProjectTemplates: vi.fn(async () => [{ id: 'template-1', name: 'Template' }]), listProjects: vi.fn(async () => [project]), getProject: vi.fn(async () => project),
+    createProject: vi.fn(async () => project), deleteProject: vi.fn(async () => ({ deleted: true })), projectVcs: vi.fn(async () => ({ files: [] })), projectVcsCheck: vi.fn(async () => ({ accepted: true })), projectVcsRepository: vi.fn(async () => ({ files: [] })), projectVcsRevert: vi.fn(async () => ({ accepted: true })), getProjectRuntimeContract: vi.fn(async () => null), startProjectBuild: vi.fn(async () => ({ id: 'build-1' })), getProjectBuild: vi.fn(async () => ({ id: 'build-1' })), cancelProjectBuild: vi.fn(async () => ({ cancelled: true })), listProjectBuildEvents: vi.fn(async () => ({ events: [] })), downloadProjectBuildArtifact: vi.fn(async () => ({ bytes: [] })), projectServer: vi.fn(async () => ({ state: 'stopped' })), projectServerAction: vi.fn(async () => ({ accepted: true })), listProjectAgentSessions: vi.fn(async () => []), createProjectAgentSession: vi.fn(async () => ({ session: { id: 'session-1' }, project })),
   };
   let current = true;
-  const confirm = vi.fn(async () => true);
-  const bridge = createPsbRemoteProjectBridge({
-    getService: () => service as unknown as ReturnType<Parameters<typeof createPsbRemoteProjectBridge>[0]['getService']>,
-    getBackend: async () => 'psb',
-    captureScope: () => ({ generation: 42, isCurrent: () => current }),
-    confirm,
-  });
-  return { service, confirm, invalidate: () => { current = false; },
-    request: (action: string, input?: Record<string, unknown>) => bridge.run({ action, input }, () => true, 'installed-1') };
+  const bridge = createPsbRemoteProjectBridge({ getService: () => ({ status: () => ({ ready: true, host: 'psb.example.invalid', reasonKey: null }), remoteProjects }), getBackend: async () => 'psb', captureScope: () => ({ generation: 1, isCurrent: () => current }), confirm: vi.fn(async () => true) });
+  return { bridge, remoteProjects, invalidate: () => { current = false; }, request: (action: string, input?: Record<string, unknown>) => bridge.run({ action, input }, () => true, 'mcpr-project-manager') };
 }
 
-it('checks all 16 operation names and maps them to the actual PSB service inputs', async () => {
-  const { service, request, confirm } = fixture();
-  const inputs: Record<(typeof PSB_REMOTE_PROJECT_ACTIONS)[number], Record<string, unknown>> = {
-    'workspaces.list': {},
-    'templates.list': {},
-    'workspaces.create': { templateKey: 'template', clientId: 'desktop', title: 'Project' },
-    'workspaces.occupy': { workspaceId: 'ws' },
-    'worker.target': { workspaceId: 'ws' },
-    'vcs.directory': { workspaceId: 'ws' },
-    'vcs.repository': target,
-    'vcs.revisions': { ...target, view: 'branches' },
-    'vcs.file_action': { ...target, action: 'diff', paths: ['readme.md'] },
-    'vcs.repository_action': { ...target, action: 'pull' },
-    'vcs.branch_switch': { ...target, targetRef: 'refs/heads/test', targetOid: oid, expectedHead: oid, expectedBranch: 'main' },
-    'vcs.operation': { ...target, operationId: branchOperationId },
-    'server.status': { workspaceId: 'ws' },
-    'server.action': { workspaceId: 'ws', action: 'start' },
-    'server.operation': { workspaceId: 'ws', operationId: executionId },
-    'server.logs': { workspaceId: 'ws', service: 'web', ownerGeneration: 0 },
-  };
-  for (const action of PSB_REMOTE_PROJECT_ACTIONS) {
-    await expect(request(action, inputs[action])).resolves.toMatchObject({ action, ok: true, contractVersion: 1 });
-  }
-  expect(service.listWorkspaces).toHaveBeenCalledOnce();
-  expect(service.listProjectTemplates).toHaveBeenCalledOnce();
-  expect(service.createWorkspace).toHaveBeenCalledWith(inputs['workspaces.create']);
-  expect(service.occupyWorkspace).toHaveBeenCalledWith('ws', undefined);
-  expect(confirm).toHaveBeenCalledTimes(2);
-  expect(service.ensureWorkspaceLocked).toHaveBeenCalledWith('ws', { allowAutoOccupy: false });
-  for (const action of ['readCatalogue', 'readRepository', 'readGitBranches', 'readFileDiff', 'pull', 'switchGitBranch', 'readGitBranchSwitchReceipt']) {
-    expect(service.mekaWorkspaceVcs).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'ws', action }));
-  }
-  expect(service.workspaceServerStatus).toHaveBeenCalledWith('ws');
-  expect(service.workspaceServerAction).toHaveBeenCalledWith({ workspaceId: 'ws', action: 'start' });
-  expect(service.workspaceServerOperation).toHaveBeenCalledWith({ workspaceId: 'ws', operationId: executionId });
-  expect(service.mekaWorkspaceServerLogs).toHaveBeenCalledWith({ workspaceId: 'ws', ownerGeneration: 42, service: 'web' });
+it('routes the lightweight project action contract', async () => {
+  const f = fixture();
+  for (const action of PSB_REMOTE_PROJECT_ACTIONS) await expect(f.request(action, { projectId: 'project-1', taskId: 'build-1', file: 'app.zip', action: 'diff' })).resolves.toMatchObject({ ok: true, action });
+  expect(f.remoteProjects.listProjects).toHaveBeenCalled();
+});
+it('allocates a project worker target without occupancy', async () => {
+  const f = fixture();
+  await expect(f.request('worker.target', { projectId: 'project-1' })).resolves.toMatchObject({ ok: true, output: { remoteHostId: 'psb-project:project-1' } });
+  expect(f.remoteProjects.getProject).toHaveBeenCalledWith('project-1');
+});
+it('confirms creation and rejects old occupancy actions', async () => {
+  const f = fixture();
+  await expect(f.request('projects.create', { templateProjectId: 'template-1' })).resolves.toMatchObject({ ok: true });
+  await expect(f.request('workspaces.occupy', { projectId: 'project-1' })).resolves.toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
+});
+it('drops stale scope replies', async () => {
+  const f = fixture(); f.invalidate();
+  await expect(f.request('projects.list')).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
 });
 
-it('reads execution receipts by UUID without falling back to branch receipts', async () => {
-  const { service, request } = fixture();
-  await expect(request('vcs.operation', { ...target, operationId: executionId }))
-    .resolves.toMatchObject({ ok: true, output: { kind: 'unavailable' } });
-  expect(service.mekaWorkspaceVcs).toHaveBeenCalledExactlyOnceWith({
-    workspaceId: target.workspaceId, action: 'readVcsExecution', executionId,
-  });
+it.each(['PROJECT_HAS_UNCOMMITTED_CHANGES', 'PROJECT_FORBIDDEN', 'PROJECT_SESSION_ACTIVE', 'AUTH_REQUIRED'])('preserves %s without exposing server diagnostics', async code => {
+  const f = fixture();
+  f.remoteProjects.deleteProject.mockRejectedValueOnce(new PsbClientError({
+    code, message: 'Bearer private', messageKey: 'remoteWorkspace.error.unknown',
+  }, 409, code, undefined, {
+    dirtyRepoCount: 1, uncommittedFileCount: 2, unpushedCommitCount: 3,
+    repos: [{ path: 'modules/app', workspaceRoot: '/srv/private' }], token: 'secret',
+  }));
+  const reply = await f.request('projects.delete', { projectId: 'project-1' });
+  expect(reply).toMatchObject({ ok: false, code, details: {
+    dirtyRepoCount: 1, uncommittedFileCount: 2, unpushedCommitCount: 3, repos: [{ path: 'modules/app' }],
+  } });
+  expect(JSON.stringify(reply)).not.toMatch(/private|secret/);
 });
 
-it('redacts absolute paths and credentials, and rejects unsupported actions before dispatch', async () => {
-  const { service, request } = fixture();
-  service.listWorkspaces.mockResolvedValueOnce([{
-    ...workspace, title: 'PSB log at /srv/private/log with Bearer hidden-token', oidcToken: 'private-token',
-  } as typeof workspace]);
-  const reply = await request('workspaces.list');
-  expect(JSON.stringify(reply)).not.toMatch(/private|hidden-token|oidcToken|clientPath/);
-  await expect(request('vcs.push', target)).resolves.toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
-  await expect(request('vcs.file_action', { ...target, action: 'diff', paths: ['../../outside'] }))
-    .resolves.toMatchObject({ ok: false, code: 'INVALID_INPUT' });
-  await expect(request('vcs.file_action', { ...target, action: 'stage', paths: ['a.md'] }))
-    .resolves.toMatchObject({ ok: false, code: 'UNSUPPORTED_CAPABILITY' });
-  expect(service.mekaWorkspaceVcs).not.toHaveBeenCalled();
+it('injects the Git action and strips project paths while retaining repository-relative paths', async () => {
+  const f = fixture();
+  const project = { id: 'project-1', name: 'Project', state: 'ready', clientOnline: true,
+    path: '/srv/node/checkout', workspaceRoot: 'C:\\workspace', clientHome: '/home/private' };
+  f.remoteProjects.listProjects.mockResolvedValueOnce([project]);
+  f.remoteProjects.projectVcsRepository.mockResolvedValueOnce({ files: [], project, path: 'docs/readme.md' } as { files: never[] });
+  const listed = await f.request('projects.list');
+  expect(JSON.stringify(listed)).not.toMatch(/checkout|workspaceRoot|clientHome/);
+  const diff = await f.request('git.diff', { projectId: 'project-1', instanceId: 'project-1', path: 'docs/readme.md' });
+  expect(f.remoteProjects.projectVcsRepository).toHaveBeenCalledExactlyOnceWith('project-1', { action: 'diff', path: 'docs/readme.md' });
+  expect(diff).toMatchObject({ ok: true, output: { path: 'docs/readme.md' } });
+  expect(JSON.stringify(diff)).not.toMatch(/checkout|workspaceRoot|clientHome/);
 });
 
-it('fails closed on confirmation refusal, scope changes, and workspace lock refusals', async () => {
-  const { service, confirm, request, invalidate } = fixture();
-  confirm.mockResolvedValueOnce(false);
-  await expect(request('workspaces.occupy', target)).resolves.toMatchObject({ ok: false, code: 'RISK_CONFIRMATION_REQUIRED' });
-  expect(service.occupyWorkspace).not.toHaveBeenCalled();
-  service.ensureWorkspaceLocked.mockRejectedValueOnce({ failure: { code: 'WORKSPACE_NOT_OCCUPIED' } });
-  await expect(request('server.action', { workspaceId: 'ws', action: 'start' }))
-    .resolves.toMatchObject({ ok: false, code: 'PSB_WORKSPACE_NOT_OCCUPIED' });
-  expect(service.workspaceServerAction).not.toHaveBeenCalled();
-  confirm.mockImplementationOnce(async () => { invalidate(); return true; });
-  await expect(request('workspaces.occupy', target)).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
-  expect(service.occupyWorkspace).not.toHaveBeenCalled();
+it.each([
+  ['builds.get', { taskId: {} }], ['builds.cancel', { taskId: 'a..b' }],
+  ['builds.events', { taskId: 't/1' }], ['builds.artifact', { taskId: 't1', file: '../app.exe' }],
+  ['builds.artifact', { taskId: 't1', file: 'C:\\app.exe' }],
+])('rejects invalid %s inputs before dispatch', async (action, input) => {
+  const f = fixture();
+  await expect(f.request(action, { projectId: 'project-1', ...input })).resolves.toMatchObject({ ok: false, code: 'INVALID_INPUT' });
+  expect(f.remoteProjects.getProjectBuild).not.toHaveBeenCalled();
+  expect(f.remoteProjects.cancelProjectBuild).not.toHaveBeenCalled();
+  expect(f.remoteProjects.listProjectBuildEvents).not.toHaveBeenCalled();
+  expect(f.remoteProjects.downloadProjectBuildArtifact).not.toHaveBeenCalled();
 });

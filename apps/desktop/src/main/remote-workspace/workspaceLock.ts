@@ -48,6 +48,7 @@
  */
 
 import { createIpcError } from '../../shared/ipc-errors.js';
+import { readPsbSessionProjectId } from '../../shared/psb-remote-project.js';
 import type {
   PsbRemoteFailure,
   PsbRemoteWorkspace,
@@ -103,7 +104,7 @@ export interface PsbWorkspaceLockPorts {
    * （生产实现 = `psbClient.getSession`，它内部先读会话行、再读列表）。乐观有效期内不会调用它。
    * 缺省时 `ensureForSession` 抛错（装配漏了就是这个 bug）。
    */
-  readSession?(psbSessionId: string): Promise<PsbSessionStatusResult>;
+  readSession?(psbSessionId: string): Promise<Omit<PsbSessionStatusResult, 'workspace'> & { workspace: PsbRemoteWorkspace | null }>;
   logger?: PsbWorkspaceLockLogger;
 }
 
@@ -342,6 +343,8 @@ export function createPsbWorkspaceLock(
       }
       // 读一次 PSB 会话（+ 一次工作区列表，见端口注释）：它给出此刻的占用事实与工作区。
       const status = await readSession(sessionId);
+      if (status.session.id === sessionId && readPsbSessionProjectId(status.session)) return { ok: true };
+      if (!status.workspace) throw createIpcError('PRECONDITION_FAILED', 'PSB workspace binding is unavailable');
       rememberSessionWorkspace(sessionId, status.workspace.id);
       // 权威事实不是「由我占用」（无人占用 / 被他人占用 / 未就绪）→ 先清掉该工作区的乐观缓存，
       // 否则非权威调用方会在 TTL 内继续拿「1.5s 前是我的」放行，交接后仍以为锁还在。

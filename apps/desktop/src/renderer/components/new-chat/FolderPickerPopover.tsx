@@ -22,6 +22,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import type { MekaRouterInstance } from '../../../shared/meka-router';
 import { MekaRemoteSessionPicker } from './MekaRemoteSessionPicker';
+import { PsbRemoteProjectPicker } from './PsbRemoteProjectPicker';
+import type { PsbRemoteProject } from '../../../shared/psb-remote-project';
 import { PsbWorkspacePicker } from '@/features/remote-workspace/draft/PsbWorkspacePicker';
 import type { RemoteWorkspacePickerCreated } from '@/features/remote-workspace/dialog/psbDialogModel';
 
@@ -214,6 +216,10 @@ interface FolderPickerPopoverProps {
   onSelectRemoteSession?: (instance: MekaRouterInstance) => void;
   /** When true, this second-level picker is scoped to the MCPR remote channel. */
   mcprRemoteOnly?: boolean;
+  psbProjectOnly?: boolean;
+  psbSelectedProjectId?: string | null;
+  onSelectPsbProject?: (project: PsbRemoteProject) => void;
+  onDeletePsbProject?: (id: string) => void;
   mcprConfigured?: boolean;
   onConnectMcpr?: () => void;
   /**
@@ -249,6 +255,10 @@ export function FolderPickerPopover({
   onCreateProject,
   onSelectRemoteSession,
   mcprRemoteOnly = false,
+  psbProjectOnly = false,
+  psbSelectedProjectId,
+  onSelectPsbProject,
+  onDeletePsbProject,
   mcprConfigured = false,
   onConnectMcpr,
   psbRemoteOnly = false,
@@ -560,7 +570,7 @@ export function FolderPickerPopover({
           // 免得列表比这一段宽而出现横向滚动。
           className="-mr-2 flex min-h-0 shrink flex-col overflow-y-auto overflow-x-hidden overscroll-contain pr-2"
         >
-          {isProjectPicker && !mcprRemoteOnly && !psbRemoteOnly && (
+          {isProjectPicker && !mcprRemoteOnly && !psbRemoteOnly && !psbProjectOnly && (
             <>
               {allowDialogue && (
                 <>
@@ -828,6 +838,11 @@ export function FolderPickerPopover({
           <MekaRemoteSessionPicker open={open} onSelect={onSelectRemoteSession} />
         ) : null}
 
+        {isProjectPicker && psbProjectOnly && onSelectPsbProject && (
+          <PsbRemoteProjectPicker open={open} disabled={psbPickerDisabled}
+            selectedId={psbSelectedProjectId} onSelect={onSelectPsbProject} onDeleted={onDeletePsbProject} />
+        )}
+
         {/* 远程工作区渠道：项目胶囊 = PSB 工作区下拉（选定即占用，无人占用先确认、失败不选中）+ 新建入口。 */}
         {isProjectPicker && psbRemoteOnly ? (
           <PsbWorkspacePicker
@@ -858,7 +873,7 @@ export function FolderPickerPopover({
             />
           )}
           {/* Choose a different folder */}
-          {!mcprRemoteOnly && !psbRemoteOnly ? <button
+          {!mcprRemoteOnly && !psbRemoteOnly && !psbProjectOnly ? <button
             type="button"
             disabled={selectionPending}
             onClick={handleChooseDifferent}
@@ -893,7 +908,7 @@ export function FolderPickerPopover({
                   所以「在对端设备的语境里添加 SSH 项目」本身是语境错位;要用 SSH 先把设备切回本机,
                   与设备 pill 的语义一致。
               对端一个项目都没有时的空态入口不受影响 —— 那条走 tabBrowse 且**带**设备身份。 */}
-          {isProjectPicker && !mcprRemoteOnly && !psbRemoteOnly && onAddRemoteProject && !deviceScope && (
+          {isProjectPicker && !mcprRemoteOnly && !psbRemoteOnly && !psbProjectOnly && onAddRemoteProject && !deviceScope && (
             <button
               type="button"
               disabled={selectionPending}

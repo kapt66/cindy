@@ -190,6 +190,7 @@ import {
   type Session,
   type WebContents,
 } from 'electron';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -400,6 +401,7 @@ import {
   getActiveDataOwnerPushStamp,
   getActiveAppSession,
   isAppSessionBoundaryPending,
+  onAppSessionInvalidated,
   ownerScopedUserDataPath,
   type ActiveAppSession,
   type AppSessionMode,
@@ -674,7 +676,10 @@ import { recordGhostPickedDir, relocateGhostPickedDirs, issueGhostPickedDirector
 import { GhostPreviewSlot } from './previewSlot.js';
 import { GhostRevealSlot } from './revealSlot.js';
 import { GhostMcprSlot, type McprLocalServerService } from './mcprSlot.js';
+import { createHostPsbRemoteProjectBridge } from './psbRemoteProjectBridge.js';
+import type { PsbRemoteService } from '../remote-workspace/index.js';
 import { LocalServerSupervisor } from './localServerSupervisor.js';
+import { createPsbLocalServerSource } from './psbLocalServerSource.js';
 import { resolveLocalServerProjectDirectory } from './localServerProjectDirectory.js';
 import { GhostBrowserExtensionSlot } from './browserExtensionSlot.js';
 import { createNativeBinding } from '../browser-extension/native-binding.js';
@@ -685,7 +690,8 @@ import { LiveScreenHost } from './liveScreenHost.js';
 import { PluginLiveScreenViews } from '../remote-desktop-viewer/pluginViews.js';
 import { GhostScheduleSlot, isMainShellWindowUrl } from './scheduleSlot.js';
 import { GhostWorkspaceSlot, type WorkspaceSessionService } from './workspaceSlot.js';
-import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, readApprovedMekaP4Plugin, type MekaP4Run } from './mekaP4HostRoute.js';
+import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, type MekaP4Run } from './mekaP4HostRoute.js';
+import { authorizeSharedReviewRegistration, readSharedReviewCall } from '../mcp-apps/pluginPageCall.js';
 import type { P4CliProfile } from '../meka-p4-host/index.js';
 import { getMekaProjectById, listMekaProjectsForRuntime } from '../localDb/ipc/mekaProjects.js';
 import { parseGitlabProjectUrl } from '../../shared/gitlab.js';
@@ -1023,7 +1029,7 @@ import { projectProviderCatalogForBuildRegion } from '../maker-host/provider-acc
 // 主进程 OOM(2026-07-12 实事故,详见 bootstrap-electron.ts 末尾的缓存自愈注释)。
 import { getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
 import * as localDbSchema from '../localDb/schema.js';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { requireAppCapability } from '../appCapabilities.js';
 import {
   acknowledgeRecoveredLegacyGhosts,
@@ -1055,9 +1061,11 @@ import {
 } from './mekaDevPlugins.js';
 import {
   MEKA_PSB_HOST_ENV,
+  MEKA_PSB_HOST,
+  MEKA_PSB_TEST_HOST,
   readMekaPsbHostOverride,
 } from './mekaPsbHostOverride.js';
-import { getMekaRouterService } from '../meka-settings/ipc.js';
+import { getMekaP4SettingsService, getMekaRouterService } from '../meka-settings/ipc.js';
 import { openMekaRouterLoginWindow } from '../meka-settings/routerLoginWindow.js';
 import { watcherHostClient } from '../watcher-host/index.js';
 import { configureMekaFormalCredentials } from '../meka-formal/providers.js';
@@ -3261,8 +3269,10 @@ export function getGhostPipeDispatcher(): GhostPipeDispatcher {
         return runtime.spawnForTool(ghost);
       },
       sendToGhost: (ghostId, payload) => {
-        const context = mekaObject(payload.args.session_context);
-        if (!context || context.workdir_is_local === true ||
+        const rawContext = payload.args.session_context;
+        if (!rawContext || typeof rawContext !== 'object' || Array.isArray(rawContext)) return sendToGhostLogic(ghostId, payload);
+        const context = rawContext as Record<string, unknown>;
+        if (context.workdir_is_local === true ||
             findGhostForInstanceId(ghostId)?.manifest.sessionContext !== true ||
             resolveConnectionAudienceForGhost(ghostId)?.audience.split(':').at(-1) !== 'meka-workspace') {
           return sendToGhostLogic(ghostId, payload);
@@ -3271,7 +3281,7 @@ export function getGhostPipeDispatcher(): GhostPipeDispatcher {
         if (!sessionId || context.session_id !== sessionId) return sendToGhostLogic(ghostId, payload);
         const current = () => dispatcherSingleton?.pendingCallSessionIdFor(ghostId, payload.callId) === sessionId;
         return routeMekaP4PluginRequest(ghostId, {
-          type: 'host-request', kind: 'meka-p4', action: 'session_binding', sessionId,
+          type: 'host-request', kind: 'meka-p4', action: 'session_binding', sessionId, callId: payload.callId,
         }, current).then(reply => {
           if (!current()) return false;
           const result = reply?.ok ? reply.result : null;
@@ -3547,7 +3557,40 @@ const mekaP4ExecutableSha256 = process.env.CINDY_MEKA_P4_EXECUTABLE_SHA256;
 const mekaP4ClientEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   /^(?:SystemRoot|TEMP|TMP|USERPROFILE|HOME|P4PORT|P4USER|P4CLIENT|P4CHARSET|P4TICKETS|P4TRUST)$/i.test(key)));
 
-function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: () => boolean) {
+function readMekaP4InstalledApproval(instance: string) {
+  return readApprovedMekaP4Plugin(instance, {
+    target: key => getGhostManager().readInstalledInstanceTarget(key),
+    receipt: (key, revision) => getGhostManager().readApprovedInstallReceipt(key, revision),
+    installed: directory => {
+      const read = readInstalledGhostManifestSnapshot(directory, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+      return read.ok ? installedMarketManifestIdentity(read.snapshot) : null;
+    },
+    market: key => readMekaMarketInstallation(key, null),
+    development: key => mekaDevPluginsSingleton?.logicalPluginIdForRuntime(key),
+    resolveConnectionPlugin: key => resolveConnectionAudienceForGhost(key)?.audience.split(':').at(-1) ?? null,
+  });
+}
+
+/** Owner-host read for callers that already proved their session/participant authority. */
+export async function readMekaWorkspaceReviewCapability(sessionId: string, isCurrent: () => boolean) {
+  if (!isCurrent()) return null;
+  const entries = getGhostManager().list().filter(ghost => ghost.enabled && ghost.manifest.mekaP4 === true);
+  for (const entry of entries) {
+    const instanceId = installedGhostStoragePart(entry);
+    const approval = readMekaP4InstalledApproval(instanceId);
+    if (approval?.id !== 'meka-workspace') continue;
+    const reply = await routeMekaP4PluginRequest(instanceId, {
+      type: 'host-request', kind: 'meka-p4', action: 'review_origin_capability', sessionId,
+    }, isCurrent, sessionId);
+    if (isCurrent() && reply?.ok && 'canStartReview' in reply.result && reply.result.canStartReview &&
+        readMekaP4InstalledApproval(instanceId)?.revision === approval.revision) {
+      return { sessionId, instanceId, approvalRevision: approval.revision };
+    }
+  }
+  return null;
+}
+
+function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: () => boolean, authorizedReviewSessionId?: string) {
   const owner = ghostOwnerScope.capture();
   const db = getCurrentDbClientSnapshot();
   const ownerId = getActiveAppSession().dataOwnerId;
@@ -3599,43 +3642,36 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
   };
   const readSession = async (sessionId: string) => {
     if (!db || !current()) return null;
-    const { sessions } = localDbSchema;
+    const { sessions, orcaWorkers } = localDbSchema;
     const [session] = await db.client.drizzle.select({ status: sessions.status, title: sessions.title, workingDir: sessions.workingDir,
-      remoteHostId: sessions.remoteHostId, mekaProjectId: sessions.mekaProjectId })
-      .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+      remoteHostId: sessions.remoteHostId, mekaProjectId: sessions.mekaProjectId, mekaRoleId: sessions.mekaRoleId,
+      workspaceKind: sessions.workspaceKind, mekaRole: sessions.mekaRole, agentDeviceId: sessions.agentDeviceId,
+      executionDeviceId: orcaWorkers.executionDeviceId })
+      .from(sessions).leftJoin(orcaWorkers, eq(orcaWorkers.sessionId, sessions.id))
+      .where(eq(sessions.id, sessionId)).limit(1);
     if (!current() || !session) return null;
-    const action = mekaObject(payload)?.action;
-    if (action === 'focused_session' || action === 'collect_candidate_workspaces' || action === 'scan_candidate_changes') {
-      // Device Link views carry their origin in the route, outside the local sessions table.
-      for (const window of mainShellWindows()) {
-        if (ghostSessionFocusByWebContents.get(window.webContents.id) !== sessionId) continue;
-        const url = new URL(window.webContents.getURL());
-        const [, query] = url.hash.split('?');
-        const deviceLinkDeviceId = new URLSearchParams(query).get('device') ??
-          (url.searchParams.get('bootSession') === sessionId ? url.searchParams.get('bootDevice') : null);
-        if (deviceLinkDeviceId) return { ...session, deviceLinkDeviceId };
-      }
+    // Device Link views carry their origin outside the local sessions table.
+    for (const window of mainShellWindows()) {
+      if (ghostSessionFocusByWebContents.get(window.webContents.id) !== sessionId) continue;
+      const url = new URL(window.webContents.getURL());
+      const [, query] = url.hash.split('?');
+      const deviceLinkDeviceId = new URLSearchParams(query).get('device') ??
+        (url.searchParams.get('bootSession') === sessionId ? url.searchParams.get('bootDevice') : null);
+      if (deviceLinkDeviceId) return { ...session, deviceLinkDeviceId };
     }
     return session;
   };
   return dispatchMekaP4HostRequest({
-    current, cli, journalDirectory: ownerScopedUserDataPath('meka-p4-reviews'),
-    approvedPlugin: instance => current() ? readApprovedMekaP4Plugin(instance, {
-      target: key => getGhostManager().readInstalledInstanceTarget(key),
-      receipt: (key, revision) => getGhostManager().readApprovedInstallReceipt(key, revision),
-      installed: directory => {
-        const read = readInstalledGhostManifestSnapshot(directory, GHOST_INSTALL_MANIFEST_MAX_BYTES);
-        return read.ok ? installedMarketManifestIdentity(read.snapshot) : null;
-      },
-      market: key => readMekaMarketInstallation(key, null),
-      development: key => mekaDevPluginsSingleton?.logicalPluginIdForRuntime(key),
-      resolveConnectionPlugin: key => resolveConnectionAudienceForGhost(key)?.audience.split(':').at(-1) ?? null,
-    }) : null,
+    current, cli, journalDirectory: ownerScopedUserDataPath('meka-p4-reviews'), authorizedReviewSessionId,
+    approvedPlugin: instance => current() ? readMekaP4InstalledApproval(instance) : null,
     callSession: getPluginTaskSourceSessionId,
+    reviewCallSession: (instance, callId, revision) =>
+      dispatcherSingleton?.pendingCallSessionIdFor(instance, callId, revision) ?? null,
     focusedSession: () => ghostSessionFocusTracker.current(),
     session: readSession,
     deviceId: getDeviceId,
-    orcaCandidateMembers: async originSessionId => {
+    reviewAccountEmail: () => getAuthState().user?.email ?? null,
+    orcaCandidateMembers: async (originSessionId, workSessionId) => {
       if (!db || !current()) return [];
       const { orcaTeams, orcaWorkers } = localDbSchema;
       const drizzle = db.client.drizzle;
@@ -3644,7 +3680,12 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
         .where(eq(orcaWorkers.sessionId, originSessionId)).limit(1);
       if (!current()) return [];
       let team = workerTeam;
-      if (!team) {
+      if (!team && workSessionId) {
+        [team] = await drizzle.select({ id: orcaTeams.id, leadSessionId: orcaTeams.leadSessionId })
+          .from(orcaWorkers).innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
+          .where(and(eq(orcaWorkers.sessionId, workSessionId), eq(orcaTeams.leadSessionId, originSessionId))).limit(1);
+        if (!current()) return [];
+      } else if (!team) {
         const teams = await drizzle.select({ id: orcaTeams.id, leadSessionId: orcaTeams.leadSessionId,
           status: orcaTeams.status, updatedAt: orcaTeams.updatedAt })
           .from(orcaTeams).where(eq(orcaTeams.leadSessionId, originSessionId));
@@ -3662,10 +3703,9 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
       const remoteHostId = `psb:${psbSessionId}`;
       const row = await readSession(sessionId);
       if (!row || row.status === 'deleted' || row.remoteHostId !== remoteHostId) return undefined;
-      const { getPsbRemoteService } = await import('../remote-workspace/index.js');
-      if (!current()) return undefined;
+      if (!current() || !psbRemoteServiceProvider) return undefined;
       const [binding, project] = await Promise.all([
-        getPsbRemoteService().sessionStatus(psbSessionId).catch(() => null),
+        psbRemoteServiceProvider().sessionStatus(psbSessionId).catch(() => null),
         row.mekaProjectId ? getMekaProjectById(row.mekaProjectId).catch(() => null) : null,
       ]);
       const fresh = await readSession(sessionId);
@@ -8403,6 +8443,35 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
   if (!networkSlotSingleton) {
     networkSlotSingleton = new GhostNetworkSlot({
       captureRequestGuard: captureGhostNetworkRequestGuard,
+      authorizeFetchDispatch: ({ instanceKey, url, method, body, callId, assertCurrent }) => {
+        if (url.origin !== `https://${MEKA_PSB_HOST}` && url.origin !== `https://${MEKA_PSB_TEST_HOST}`) return undefined;
+        const sessionId = mekaReviewStartSession(url.pathname, method, body);
+        if (sessionId === undefined) return undefined;
+        const ghost = findGhostForInstanceId(instanceKey);
+        const logicalId = mekaDevPluginsSingleton?.logicalPluginIdForRuntime(instanceKey) ?? ghost?.manifest.id;
+        if (logicalId !== 'meka-workspace') return undefined;
+        if (!sessionId) return Promise.resolve(false);
+        const approval = readMekaP4InstalledApproval(instanceKey);
+        if (approval?.id !== 'meka-workspace') return Promise.resolve(false);
+        const shared = callId === undefined ? undefined : readSharedReviewCall(instanceKey, callId);
+        if (shared) return authorizeSharedReviewRegistration(shared, {
+          pathname: url.pathname, sessionId, body, approvalRevision: approval.revision, assertCurrent,
+        });
+        const current = () => {
+          try {
+            assertCurrent();
+            if (readMekaP4InstalledApproval(instanceKey)?.revision !== approval.revision) return false;
+            const source = callId === undefined ? ghostSessionFocusTracker.current()
+              : dispatcherSingleton?.pendingCallSessionIdFor(instanceKey, callId, approval.revision);
+            return source === sessionId;
+          } catch { return false; }
+        };
+        if (!current()) return Promise.resolve(false);
+        return routeMekaP4PluginRequest(instanceKey, {
+          type: 'host-request', kind: 'meka-p4', action: 'review_origin_capability', sessionId, callId,
+        }, current).then(reply => current() && reply?.ok === true &&
+          'canStartReview' in reply.result && reply.result.canStartReview);
+      },
       getCallSignal: (id, callId) => getGhostPipeDispatcher().getPendingCallSignal(id, callId) ?? undefined,
       resolveWebSocketAgent: createOutboundHttpAgent,
       createTransferProgress: createGhostFileTransferProgress,
@@ -8586,7 +8655,74 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
 let fsSlotSingleton: GhostFsSlot | null = null;
 let revealSlotSingleton: GhostRevealSlot | null = null;
 let mcprSlotSingleton: GhostMcprSlot | null = null;
+// The composition root supplies a getter to keep PSB service initialization lazy.
+let psbRemoteServiceProvider: (() => PsbRemoteService) | undefined;
+export function configureBrainPsbRemoteService(provider: () => PsbRemoteService): void {
+  psbRemoteServiceProvider = provider;
+}
+
+function requirePsbRemoteService(): PsbRemoteService {
+  if (!psbRemoteServiceProvider) throw new Error('PSB remote service is unavailable');
+  return psbRemoteServiceProvider();
+}
 let localServerSupervisorSingleton: LocalServerSupervisor | null = null;
+let psbLocalServerSupervisor: { root: string; supervisor: LocalServerSupervisor } | null = null;
+const psbLocalServerRequest = new AsyncLocalStorage<() => void>();
+let psbLocalServerStopping: Promise<void> = Promise.resolve();
+
+function stopPsbLocalServer(): Promise<void> {
+  const supervisor = psbLocalServerSupervisor?.supervisor;
+  psbLocalServerSupervisor = null;
+  if (supervisor) psbLocalServerStopping = psbLocalServerStopping.then(() => supervisor.stopAll()).catch(() => undefined);
+  return psbLocalServerStopping;
+}
+
+onAppSessionInvalidated(() => { void stopPsbLocalServer(); });
+
+async function runPsbLocalServer(isApproved: () => boolean, invoke: (service: McprLocalServerService) => Promise<unknown>) {
+  const owner = getActiveAppSession();
+  const endpoint = resolvePsbEndpoint().origin;
+  const assertCurrent = () => {
+    if (owner.mode !== 'cloud' || !owner.dataOwnerId || !ghostOwnerScope.isStable(owner) ||
+        endpoint !== resolvePsbEndpoint().origin || !isApproved()) throw new Error('远程项目授权已失效');
+  };
+  assertCurrent();
+  const backend = await getMekaP4SettingsService().getRemoteProjectBackend();
+  assertCurrent();
+  if (backend !== 'psb') throw new Error('远程项目来源已切换，请刷新后重试');
+  await psbLocalServerStopping;
+  assertCurrent();
+  const root = ownerScopedUserDataPath('psb-local-server', createHash('sha256').update(endpoint).digest('hex'));
+  const current = () => {
+    assertCurrent();
+    if (psbLocalServerSupervisor?.root !== root) throw new Error('远程项目授权已失效');
+  };
+  if (!psbLocalServerSupervisor || psbLocalServerSupervisor.root !== root) {
+    if (psbLocalServerSupervisor) {
+      await stopPsbLocalServer();
+      assertCurrent();
+    }
+    if (!psbLocalServerSupervisor) {
+      const requireRequest = () => {
+        const verify = psbLocalServerRequest.getStore();
+        if (!verify) throw new Error('远程项目授权已失效');
+        verify();
+      };
+      const source = createPsbLocalServerSource(requirePsbRemoteService().remoteProjects, requireRequest);
+      psbLocalServerSupervisor = { root, supervisor: new LocalServerSupervisor({
+        ...source, userDataPath: root, selectConfigDirectory: selectLocalServerConfigDirectory,
+        assertCurrent: requireRequest, indexedArtifacts: true,
+      }) };
+    }
+  }
+  current();
+  const service = localServerService(psbLocalServerSupervisor!.supervisor);
+  return psbLocalServerRequest.run(current, async () => {
+    const result = await invoke(service);
+    current();
+    return result;
+  });
+}
 
 function jsonOutput(result: unknown): Record<string, unknown> {
   if (!result || typeof result !== 'object' || Array.isArray(result))
@@ -8672,6 +8808,21 @@ async function localServerBuildMetadata(
   };
 }
 
+async function selectLocalServerConfigDirectory(_instanceId: string, _inputId?: string, title?: string) {
+  const focused = BrowserWindow.getFocusedWindow();
+  const win = isTrustedAppRendererWindow(focused)
+    ? focused
+    : BrowserWindow.getAllWindows().find((candidate) => isTrustedAppRendererWindow(candidate));
+  const options: Electron.OpenDialogOptions = {
+    title: title || '选择本地服务器配置表目录',
+    properties: ['openDirectory'],
+  };
+  const result = win && !win.isDestroyed()
+    ? await dialog.showOpenDialog(win, options)
+    : await dialog.showOpenDialog(options);
+  return result.canceled || !result.filePaths[0] ? null : result.filePaths[0];
+}
+
 function getLocalServerSupervisor(): LocalServerSupervisor {
   if (!localServerSupervisorSingleton) {
     const service = getMekaRouterService();
@@ -8704,73 +8855,65 @@ function getLocalServerSupervisor(): LocalServerSupervisor {
           throw new Error('MCPRouter returned invalid runtime contract');
         return contract as Record<string, unknown>;
       },
-      selectConfigDirectory: async (_instanceId, _inputId, title) => {
-        const focused = BrowserWindow.getFocusedWindow();
-        const win = isTrustedAppRendererWindow(focused)
-          ? focused
-          : BrowserWindow.getAllWindows().find((candidate) =>
-              isTrustedAppRendererWindow(candidate),
-            );
-        const options: Electron.OpenDialogOptions = {
-          title: title || '选择本地服务器配置表目录',
-          properties: ['openDirectory'],
-        };
-        const result =
-          win && !win.isDestroyed()
-            ? await dialog.showOpenDialog(win, options)
-            : await dialog.showOpenDialog(options);
-        return result.canceled || !result.filePaths[0] ? null : result.filePaths[0];
-      },
+      selectConfigDirectory: selectLocalServerConfigDirectory,
     });
   }
   return localServerSupervisorSingleton;
+}
+
+function localServerService(supervisor: LocalServerSupervisor): McprLocalServerService {
+  return {
+    configure: (instanceId, inputId, value) =>
+      supervisor.configure(instanceId, inputId, value),
+    probeProjectConfig: async (instanceId, sessionId, relativeDirectory, inputId) => {
+      const input = await supervisor.describeProjectConfigCandidate(instanceId, inputId);
+      const resolved = await resolveLocalServerProjectDirectory(
+        sessionId,
+        relativeDirectory,
+        getSessionFsSnapshot,
+      );
+      return {
+        candidate: resolved
+          ? { inputId: input.inputId, label: input.label, relativeDirectory }
+          : null,
+      };
+    },
+    configureProjectConfig: async (instanceId, sessionId, relativeDirectory, inputId) => {
+      const resolved = await resolveLocalServerProjectDirectory(
+        sessionId,
+        relativeDirectory,
+        getSessionFsSnapshot,
+      );
+      if (!resolved) throw new Error('当前项目中没有可用的配置表目录');
+      return supervisor.configureAuthorizedDirectory(instanceId, inputId, resolved);
+    },
+    prepare: (instanceId, taskId, programId) =>
+      supervisor.prepare(instanceId, taskId, programId),
+    describe: (instanceId) => supervisor.describe(instanceId),
+    start: (instanceId, taskId, programId) => supervisor.start(instanceId, taskId, programId),
+    startAll: (instanceId, taskId) => supervisor.startAll(instanceId, taskId),
+    status: (instanceId, programId) => supervisor.status(instanceId, programId),
+    stop: (instanceId, programId) => supervisor.stop(instanceId, programId),
+    logs: (instanceId, programId) => supervisor.logs(instanceId, programId),
+  };
 }
 
 /** MCPRouter 受控路由槽；身份、地址与 session 均由 Host 持有。 */
 export function getGhostMcprSlot(): GhostMcprSlot {
   if (!mcprSlotSingleton) {
     mcprSlotSingleton = new GhostMcprSlot({
-      // 管子反查回来的是物理实例键（`installedGhostStoragePart`），按实例精确解析；
-      // 槽内还会自行复核 manifest route 与当前登录用户。
       getGhost: findGhostForInstanceId,
       getService: getMekaRouterService,
-      getLocalServerService: (): McprLocalServerService => {
-        const supervisor = getLocalServerSupervisor();
-        return {
-          configure: (instanceId, inputId, value) =>
-            supervisor.configure(instanceId, inputId, value),
-          probeProjectConfig: async (instanceId, sessionId, relativeDirectory, inputId) => {
-            const input = await supervisor.describeProjectConfigCandidate(instanceId, inputId);
-            const resolved = await resolveLocalServerProjectDirectory(
-              sessionId,
-              relativeDirectory,
-              getSessionFsSnapshot,
-            );
-            return {
-              candidate: resolved
-                ? { inputId: input.inputId, label: input.label, relativeDirectory }
-                : null,
-            };
-          },
-          configureProjectConfig: async (instanceId, sessionId, relativeDirectory, inputId) => {
-            const resolved = await resolveLocalServerProjectDirectory(
-              sessionId,
-              relativeDirectory,
-              getSessionFsSnapshot,
-            );
-            if (!resolved) throw new Error('当前项目中没有可用的配置表目录');
-            return supervisor.configureAuthorizedDirectory(instanceId, inputId, resolved);
-          },
-          prepare: (instanceId, taskId, programId) =>
-            supervisor.prepare(instanceId, taskId, programId),
-          describe: (instanceId) => supervisor.describe(instanceId),
-          start: (instanceId, taskId, programId) => supervisor.start(instanceId, taskId, programId),
-          startAll: (instanceId, taskId) => supervisor.startAll(instanceId, taskId),
-          status: (instanceId, programId) => supervisor.status(instanceId, programId),
-          stop: (instanceId, programId) => supervisor.stop(instanceId, programId),
-          logs: (instanceId, programId) => supervisor.logs(instanceId, programId),
-        };
-      },
+      getLocalServerService: () => localServerService(getLocalServerSupervisor()),
+      runPsbLocalServer,
+      getPsbBridge: async () => createHostPsbRemoteProjectBridge({
+        getService: requirePsbRemoteService,
+        getBackend: () => getMekaP4SettingsService().getRemoteProjectBackend(),
+        async confirm(ghostId, body, danger) {
+          const result = await getGhostConfirmSlot().handleRequest(ghostId, { body, danger });
+          return result.ok && result.confirmed === true;
+        },
+      }),
       openLoginWindow: openMekaRouterLoginWindow,
       getToolCallSessionId: (ghostId, callId) => {
         const info = getGhostCardService().inFlightCallInfoOf(callId);
@@ -12285,10 +12428,10 @@ export function registerGhostIpc(
     changeChecksSingleton?.dispose();
     void getGhostBrowserExtensionSlot().dispose();
     const supervisor = localServerSupervisorSingleton;
-    if (supervisor) {
+    if (supervisor || psbLocalServerSupervisor) {
       event.preventDefault();
       localServerSupervisorSingleton = null;
-      void supervisor.stopAll().finally(() => app.quit());
+      void Promise.allSettled([supervisor?.stopAll(), stopPsbLocalServer()]).finally(() => app.quit());
     }
   });
   const suspendPluginApps = () => { void revokePluginAppServers().catch(() => log.warn('plugin page revocation on suspend failed')); };
@@ -12618,7 +12761,18 @@ export function registerGhostIpc(
     }
     if (type === 'host-request') {
       const kind = (payload as { kind?: unknown } | null)?.kind;
-      if (kind === 'meka-p4') return handleMekaP4ElectronRequest(event.sender, id, payload, ghostIdForLogicWebContents, routeMekaP4PluginRequest);
+      if (kind === 'meka-p4') return handleMekaP4ElectronRequest(event.sender, id, payload, ghostIdForLogicWebContents,
+        async (instance, input, senderCurrent) => {
+          const request = mekaObject(input);
+          const grant = typeof request?.callId === 'string' ? readSharedReviewCall(instance, request.callId) : undefined;
+          if (!grant) return routeMekaP4PluginRequest(instance, input, senderCurrent);
+          if (!grant.sessionId || request?.sessionId !== grant.sessionId ||
+              !['review_origin_capability', 'session_binding'].includes(String(request.action)))
+            return { ok: false, errorCode: 'PERMISSION_DENIED' };
+          try { await grant.assertCurrent(); }
+          catch { return { ok: false, errorCode: 'PERMISSION_DENIED' }; }
+          return routeMekaP4PluginRequest(instance, input, () => senderCurrent() && grant.sharedReview.isCurrent(), grant.sessionId);
+        });
       if (kind === 'app-context') return currentGhostAppContext();
       if (kind === 'capabilities') {
         const ghost = findGhostForInstanceId(id);

@@ -14,6 +14,22 @@ function binding(extra: Partial<MekaP4Authorization> = {}) {
 }
 const inspect = () => ({ action: 'inspect_workspace', directory, callId: 'call' });
 describe('Meka P4 host capability', () => {
+  it('accepts only a run ID for the run binding read', async () => {
+    const authorize = vi.fn();
+    const request = { action: 'review_run_binding', runId: 'run' };
+    const result = { runId: 'run', sessionId: 'worker', workingDir: directory, deviceId: 'device' };
+    const readReviewRunBinding = vi.fn().mockResolvedValue(result);
+    const deps = { authorize, readReviewRunBinding };
+    for (const bad of [{ ...request, sessionId: 'worker' }, { ...request, directory }, { ...request, callId: 'call' },
+      { action: request.action }, { ...request, runId: 'run\n' }]) {
+      expect(await handleMekaP4HostRequest(deps, 'meka-workspace', bad)).toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+    expect(await handleMekaP4HostRequest({ authorize }, 'meka-p4', request)).toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(await handleMekaP4HostRequest(deps, 'meka-workspace', request)).toEqual({ ok: true, result });
+    expect(readReviewRunBinding).toHaveBeenCalledExactlyOnceWith('run');
+    expect(authorize).not.toHaveBeenCalled();
+  });
+
   it('validates candidate requests before dispatching their dedicated read callbacks', async () => {
     const candidates = { originSessionId: 'session', deviceId: 'device', localCandidates: [], linkedRemoteWorkspaces: [] };
     const changes = { originSessionId: 'session', results: [] };
@@ -66,12 +82,12 @@ describe('Meka P4 host capability', () => {
     expect(await handleMekaP4HostRequest(deps, 'id', request)).toEqual({ ok: false, code: 'P4_FAILED', message: 'Focused session lookup failed' });
     expect(authorize).not.toHaveBeenCalled();
   });
-  it('accepts only a session ID for the binding action and requires the host read capability', async () => {
+  it('accepts a session ID and optional call ID for the binding action', async () => {
     const readSessionBinding = vi.fn(async (sessionId: string) => ({ sessionId }));
     const authorize = vi.fn();
     const request = { action: 'session_binding', sessionId: 'session' };
     for (const bad of [{ ...request, sessionId: '  ' }, { ...request, sessionId: 'session\n' }, { ...request, directory: '/spoofed' },
-      { ...request, psbWorkspace: { sessionId: 'spoofed', workspaceId: 'spoofed' } }]) {
+      { ...request, callId: 'bad call' }, { ...request, psbWorkspace: { sessionId: 'spoofed', workspaceId: 'spoofed' } }]) {
       expect(await handleMekaP4HostRequest({ authorize, readSessionBinding }, 'id', bad))
         .toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
     }
@@ -80,7 +96,10 @@ describe('Meka P4 host capability', () => {
     expect(readSessionBinding).not.toHaveBeenCalled();
     expect(await handleMekaP4HostRequest({ authorize, readSessionBinding }, 'id', request))
       .toEqual({ ok: true, result: { sessionId: 'session' } });
-    expect(readSessionBinding).toHaveBeenCalledExactlyOnceWith('session');
+    expect(readSessionBinding).toHaveBeenCalledExactlyOnceWith('session', undefined);
+    expect(await handleMekaP4HostRequest({ authorize, readSessionBinding }, 'id', { ...request, callId: 'live-call' }))
+      .toEqual({ ok: true, result: { sessionId: 'session' } });
+    expect(readSessionBinding).toHaveBeenLastCalledWith('session', 'live-call');
     expect(authorize).not.toHaveBeenCalled();
   });
   it.each(['meka-workspace', 'meka-p4'])('dispatches for an authorized %s installation', async pluginId => {

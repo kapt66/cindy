@@ -16,7 +16,7 @@ import {
   isMekaAssistantSession,
 } from '../../shared/mekaAssistantSession.js';
 import { PSB_REMOTE_HOST_PREFIX } from '../../shared/psb-remote-workspace.js';
-import { PSB_WORKSPACE_HOST_PREFIX } from '../../shared/remoteProjectBackend.js';
+import { PSB_PROJECT_HOST_PREFIX, PSB_WORKSPACE_HOST_PREFIX } from '../../shared/remoteProjectBackend.js';
 import { isSubscriptionDirectModel } from '../../shared/subscriptionModels.js';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission.js';
 import type { DispatchWorkerTaskResult, OrcaWorkerEffort, OrcaWorkerStatus } from './orcaTeamService.js';
@@ -1429,10 +1429,10 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       const leadHost = lead.remoteHostId?.trim();
       if (requestedTransport === 'psb') {
         psbGroupHostId = requestedHost;
-      } else if (requestedHost?.startsWith(PSB_WORKSPACE_HOST_PREFIX)) {
+      } else if (requestedHost?.startsWith(PSB_WORKSPACE_HOST_PREFIX) || requestedHost?.startsWith(PSB_PROJECT_HOST_PREFIX)) {
         // Model routing needs the PSB transport filter even before a session ID exists.
         psbGroupHostId = PSB_REMOTE_HOST_PREFIX;
-      } else if (requestedTransport !== 'mcpr' && classifyRemoteSessionTransport(leadHost) === 'psb') {
+      } else if (requestedTransport !== 'mcpr' && (classifyRemoteSessionTransport(leadHost) === 'psb' || leadHost?.startsWith(PSB_PROJECT_HOST_PREFIX))) {
         psbGroupHostId = leadHost;
       }
     }
@@ -1448,10 +1448,11 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       && workingParams.effort !== undefined && (!hasExplicitFallbackAgent || (!workingParams.model && !workingParams.providerId))
       ? workingParams.effort : undefined;
     const groupHostId = psbGroupHostId ?? remoteTarget?.remoteHostId;
+    const modelGroupHostId = groupHostId?.startsWith(PSB_PROJECT_HOST_PREFIX) ? PSB_REMOTE_HOST_PREFIX : groupHostId;
     const modelGroup = workingParams.modelGroup && workingParams.executionDeviceId === undefined ? await deps.modelGroupStart!.prepare(workingParams.modelGroup, {
       keptModelName: workingParams.model || (lead.agentKind === 'acp' ? '' : lead.model),
       ...(callerExplicitModelGroupEffort ? { context: { effort: callerExplicitModelGroupEffort, taskEffort: true } } : {}),
-      ...(groupHostId ? { remoteHostId: groupHostId } : {}),
+      ...(modelGroupHostId ? { remoteHostId: modelGroupHostId } : {}),
     }) : null;
     const groupRoute = modelGroup?.route;
     if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !groupRoute && (psbGroupHostId || !hasExplicitFallbackAgent)) {

@@ -106,6 +106,8 @@ export interface LocalServerSupervisorDeps {
   selectConfigDirectory?: (instanceId: string, inputId?: string, title?: string) => Promise<string | null>;
   platform?: NodeJS.Platform;
   killProcessTree?: (pid: number) => Promise<void>;
+  assertCurrent?: () => void;
+  indexedArtifacts?: boolean;
 }
 
 const MAX_LOG_LINES = 500;
@@ -123,7 +125,7 @@ function relativePath(value: unknown, field: string): string {
     throw new Error(`Invalid runtime contract ${field}`);
   }
   const normalized = value.replace(/\\/g, '/');
-  if (normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized) || normalized.split('/').some(part => !part || part === '.' || part === '..')) {
+  if (normalized.startsWith('/') || /[:\x00-\x1f]/u.test(normalized) || normalized.split('/').some(part => !part || part === '.' || part === '..')) {
     throw new Error(`Runtime contract ${field} must be a relative path`);
   }
   return normalized;
@@ -268,13 +270,14 @@ function spawnRuntimeProcess(relativeExecutable: string, executablePath: string,
 
 export class LocalServerSupervisor {
   private readonly runs = new Map<string, InternalRun>();
+  private readonly preparations = new Map<string, { controller: AbortController; finished: Promise<void> }>();
   private readonly statePath: string;
   private readonly runtime: LocalServerRuntime;
   private readonly preparedDirs = new Map<string, { taskId: string; runDir: string; baselineDir?: string; configFingerprint?: string; build?: LocalServerBuildMetadata }>();
   private readonly configDirectories = new Map<string, string>();
   private readonly configValues = new Map<string, Map<string, string>>();
   private writeChain: Promise<void> = Promise.resolve();
-  private loaded = false;
+  private initialization?: Promise<void>;
 
   constructor(private readonly deps: LocalServerSupervisorDeps) {
     this.statePath = path.join(deps.userDataPath, 'local-server-supervisor.json');
@@ -285,8 +288,11 @@ export class LocalServerSupervisor {
   }
 
   async init(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
+    this.initialization ??= this.restoreState();
+    await this.initialization;
+  }
+
+  private async restoreState(): Promise<void> {
     try {
       const parsed = JSON.parse(await fs.readFile(this.statePath, 'utf8')) as unknown;
       if (!record(parsed) || !Array.isArray(parsed.runs)) return;
@@ -392,6 +398,7 @@ export class LocalServerSupervisor {
   }
 
   private async storeConfigValue(instanceId: string, selectedInput: RuntimeConfigInput, value: string): Promise<LocalServerDescription> {
+    this.deps.assertCurrent?.();
     const values = this.configValues.get(instanceId) ?? new Map<string, string>();
     values.set(selectedInput.id, value);
     this.configValues.set(instanceId, values);
@@ -432,12 +439,21 @@ export class LocalServerSupervisor {
     const key = this.key(instanceId, spec.id);
     const existing = this.runs.get(key);
     const reusable = [...this.runs.values()].find(item => item.instanceId === instanceId && item.taskId === taskId && item.runDir && item.status !== 'failed');
-    if (existing && !['stopped', 'failed'].includes(existing.status)) throw new Error('A local server program is already active');
+    if (this.preparations.has(key) || (existing && !['stopped', 'failed'].includes(existing.status))) {
+      throw new Error('A local server program is already active');
+    }
+    this.deps.assertCurrent?.();
     if (existing?.runDir && existing.runDir !== reusable?.runDir && ![...this.runs.values()].some(item => item !== existing && item.runDir === existing.runDir)) await this.cleanupPrepared(existing.runDir, existing.baselineDir);
+    this.deps.assertCurrent?.();
     const run: InternalRun = { instanceId, taskId, runId: randomUUID(), programId: spec.id, programName: spec.name, status: 'preparing', phase: 'downloading', logs: [], runDir: '' };
+    let createdDirectory = false;
+    const controller = new AbortController();
+    const { promise: finished, resolve: finish } = Promise.withResolvers<void>();
     this.runs.set(key, run);
-    await this.persist();
+    this.preparations.set(key, { controller, finished });
     try {
+      await this.persist();
+      controller.signal.throwIfAborted();
       if (reusable?.runDir) {
         run.runDir = reusable.runDir;
         run.baselineDir = reusable.baselineDir;
@@ -461,11 +477,18 @@ export class LocalServerSupervisor {
             this.deps.getBuildMetadata(instanceId, taskId),
           ]);
           if (artifactResult.taskId !== taskId || metadata.taskId !== taskId) throw new Error('构建产物与任务不匹配');
-          const prepared = await this.runtime.prepare({ instanceId, taskId, artifact: artifactResult.artifact, runtimeContract: contract });
+          this.deps.assertCurrent?.();
+          const prepared = await this.runtime.prepare(
+            { instanceId, taskId, artifact: artifactResult.artifact, runtimeContract: contract }, controller.signal,
+          );
           run.runDir = prepared.runDir;
+          createdDirectory = true;
+          this.deps.assertCurrent?.();
           run.build = metadata;
           run.baselineDir = `${prepared.runDir}-baseline`;
           await fs.cp(prepared.runDir, run.baselineDir, { recursive: true, errorOnExist: true });
+          controller.signal.throwIfAborted();
+          this.deps.assertCurrent?.();
           this.preparedDirs.set(preparedKey, { taskId, runDir: prepared.runDir, baselineDir: run.baselineDir, build: metadata });
         }
         for (const declaredProgram of programSpecs(contract)) {
@@ -484,17 +507,35 @@ export class LocalServerSupervisor {
           const prepared = this.preparedDirs.get(preparedKey);
           if (prepared) prepared.configFingerprint = this.configFingerprint(values, spec.config);
         }
-        run.status = 'stopped';
-        run.phase = 'ready';
-        this.append(run, '本地运行目录已准备');
       }
+      controller.signal.throwIfAborted();
+      this.deps.assertCurrent?.();
       const executable = relativePath(spec.run.executable, 'run.executable');
       run.executablePath = await this.materializeExecutable(run, spec.id, executable);
+      controller.signal.throwIfAborted();
+      this.deps.assertCurrent?.();
+      run.status = 'stopped';
+      run.phase = 'ready';
+      this.append(run, '本地运行目录已准备');
       await this.persist();
       return publicRun(run);
     } catch (error) {
-      run.status = 'failed'; run.finishedAt = Date.now(); run.error = this.safeError(error); this.append(run, run.error); await this.persist();
-      throw error;
+      if ((this.deps.indexedArtifacts || controller.signal.aborted) && createdDirectory) {
+        const preparedKey = `${instanceId}:${taskId}`;
+        if (this.preparedDirs.get(preparedKey)?.runDir === run.runDir) this.preparedDirs.delete(preparedKey);
+        await this.cleanupPrepared(run.runDir, run.baselineDir);
+        run.runDir = '';
+        run.baselineDir = undefined;
+      }
+      run.status = controller.signal.aborted ? 'stopped' : 'failed';
+      run.phase = controller.signal.aborted ? 'cancelled' : 'failed';
+      const failure = this.deps.indexedArtifacts && record(error) && ('path' in error || 'dest' in error)
+        ? new Error('无法写入本地构建产物') : error;
+      run.finishedAt = Date.now(); run.error = this.safeError(failure); this.append(run, run.error); await this.persist();
+      throw failure;
+    } finally {
+      this.preparations.delete(key);
+      finish();
     }
   }
 
@@ -529,9 +570,9 @@ export class LocalServerSupervisor {
       await this.prepareProgram(instanceId, taskId, selectedProgramId);
       run = this.runs.get(this.key(instanceId, selectedProgramId));
     }
-    if (!run || (taskId && run.taskId !== taskId)) throw new Error('Local server runtime is not prepared');
+    if (!run || (taskId && run.taskId !== taskId) || !run.runDir) throw new Error('Local server runtime is not prepared');
     if (run.status === 'running' || run.status === 'starting') return publicRun(run);
-    if (run.status !== 'preparing' && run.status !== 'stopped' && run.status !== 'failed' && !run.runDir) throw new Error('Local server runtime is not prepared');
+    if (run.status !== 'stopped' && run.status !== 'failed') throw new Error('Local server runtime is not prepared');
     const contract = await this.deps.getRuntimeContract(instanceId);
     const spec = programSpecs(contract).find(item => item.id === selectedProgramId);
     if (!spec) throw new Error('Unknown local server program');
@@ -553,8 +594,12 @@ export class LocalServerSupervisor {
       this.append(run, run.error); await this.persist();
       throw error;
     }
+    const port = run.port || this.contractPort(runSpec) || await freeLoopbackPort();
+    this.deps.assertCurrent?.();
+    if (this.runs.get(this.key(instanceId, selectedProgramId)) !== run ||
+      (run.status !== 'stopped' && run.status !== 'failed')) throw new Error('Local server startup was interrupted');
+    run.port = port;
     run.status = 'starting'; run.phase = 'starting'; run.startedAt = Date.now(); run.finishedAt = undefined; run.error = undefined; run.exitCode = undefined; run.executablePath = executablePath;
-    if (!run.port) run.port = Number.isSafeInteger(runSpec.port) && Number(runSpec.port) > 0 ? Number(runSpec.port) : await freeLoopbackPort();
     const env = {
       ...process.env,
       MCP_LOCAL_SERVER_RUN_DIR: run.runDir,
@@ -569,7 +614,7 @@ export class LocalServerSupervisor {
       child.once('spawn', resolve);
       child.once('error', reject);
     });
-    child.once('close', (code, signal) => { run.exitCode = code; run.finishedAt = Date.now(); run.status = run.status === 'stopping' ? 'stopped' : code === 0 ? 'stopped' : 'failed'; run.phase = run.status; if (signal) this.append(run, `进程已结束 (${signal})`); void this.persist(); });
+    child.once('close', (code, signal) => { run.child = undefined; run.pid = undefined; run.exitCode = code; run.finishedAt = Date.now(); run.status = run.status === 'stopping' ? 'stopped' : code === 0 ? 'stopped' : 'failed'; run.phase = run.status; if (signal) this.append(run, `进程已结束 (${signal})`); void this.persist(); });
     try {
       await spawned;
       if (run.status !== 'starting') throw new Error('Local server process exited before becoming ready');
@@ -577,6 +622,7 @@ export class LocalServerSupervisor {
         run.phase = 'health_checking';
         await this.waitForHealth(run, spec.health);
       }
+      this.deps.assertCurrent?.();
       if (run.status !== 'starting') throw new Error('Local server process exited before becoming ready');
       run.status = 'running'; run.phase = 'running';
     } catch (error) {
@@ -595,8 +641,15 @@ export class LocalServerSupervisor {
       await Promise.all([...this.runs.keys()].filter(key => key.startsWith(`${instanceId}:`)).map(key => this.stop(instanceId, key.slice(instanceId.length + 1))));
       return this.describe(instanceId);
     }
-    const run = this.runs.get(this.key(instanceId, selectedProgramId));
+    const key = this.key(instanceId, selectedProgramId);
+    const run = this.runs.get(key);
     if (!run) return { instanceId, taskId: '', runId: '', status: 'stopped', logs: [] };
+    const preparation = this.preparations.get(key);
+    if (preparation && run.status === 'preparing') {
+      preparation.controller.abort(new Error('Build artifact download cancelled'));
+      await preparation.finished;
+      return publicRun(run);
+    }
     if (['stopped', 'failed'].includes(run.status)) return publicRun(run);
     run.status = 'stopping'; run.phase = 'stopping'; await this.persist();
     if (run.pid) await (this.deps.killProcessTree ?? defaultKillProcessTree)(run.pid);
@@ -642,7 +695,7 @@ export class LocalServerSupervisor {
     const target = this.stableExecutablePath(run.instanceId, programId, executable);
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.copyFile(source, target);
-    if (process.platform !== 'win32') await fs.chmod(target, sourceStat.mode & 0o777);
+    if (process.platform !== 'win32') await fs.chmod(target, this.deps.indexedArtifacts ? 0o700 : sourceStat.mode & 0o777);
     return target;
   }
 
@@ -679,6 +732,8 @@ export class LocalServerSupervisor {
     const args = stringArray(config.args, 'config.args');
     const env = { ...process.env, MCP_LOCAL_SERVER_RUN_DIR: run.runDir, MCP_LOCAL_SERVER_ARTIFACT_DIR: run.runDir, MCP_LOCAL_SERVER_CONFIG_ROOT: configRoot, MCP_LOCAL_SERVER_CONFIG_VALUES: JSON.stringify(Object.fromEntries(values)), MCP_LOCAL_SERVER_PORT: String(run.port ?? 0) };
     const executablePath = path.resolve(run.runDir, executable);
+    if (this.deps.indexedArtifacts && process.platform !== 'win32') await fs.chmod(executablePath, 0o700);
+    this.deps.assertCurrent?.();
     await new Promise<void>((resolve, reject) => {
       const child = spawnRuntimeProcess(executable, executablePath, args, { cwd: run.runDir, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       this.attachOutput(run, child);

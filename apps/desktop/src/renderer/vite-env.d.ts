@@ -2153,7 +2153,8 @@ interface ElectronAPI {
    * 组件不直接解构它：统一经 `features/remote-workspace/bridge.ts` 的
    * `tryGetPsbRemoteBridge()`（只读渲染）或 `getPsbRemoteBridge()`（用户显式动作）取用。
    */
-  psbRemote: import('./features/remote-workspace/bridge').PsbRemoteBridge;
+  psbRemote: import('./features/remote-workspace/bridge').PsbRemoteBridge &
+    import('../shared/psb-remote-project').PsbRemoteProjectBridge;
   mekaWorkspaceServerStart?: (
     input: import('../shared/meka-workspace-server-start').MekaWorkspaceServerStartRequest,
   ) => Promise<import('../shared/meka-workspace-server-start').MekaWorkspaceServerStartView>;

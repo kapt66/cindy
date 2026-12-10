@@ -17082,6 +17082,33 @@
     }
   },
   "newChat": {
+    "remoteProject": {
+      "sessionActive": "專案工作階段執行中，稍後再試。",
+      "quotaExceeded": "個人遠端專案已滿額。",
+      "nameConflict": "此專案名已用，另擇一名。",
+      "quotaUsage": "已用 {{used}} / {{limit}} 個專案",
+      "selectFirst": "請先擇一遠端專案。",
+      "unverifiedDetails": "刪前未能核實這些倉：{{repos}}。確要刪專案方繼續。",
+      "mainRepo": "主倉",
+      "title": "遠端專案",
+      "channelHint": "遠端之個人 Git 專案",
+      "loading": "正載遠端專案…",
+      "empty": "尚無遠端專案。",
+      "notReady": "尚未就緒，可重新整理查看",
+      "create": "新增專案",
+      "template": "選擇範本",
+      "name": "專案名稱（選填）",
+      "branch": "分支（選填）",
+      "invalidName": "名稱為 1–63 個字母、數字、點、連字號或底線，以字母或數字開頭。",
+      "delete": "刪除專案",
+      "deleteNamed": "刪除 {{name}}",
+      "deleteDescription": "從遠端電腦刪除「{{name}}」？",
+      "dirtyDescription": "專案有未提交變更或未推送提交。刪除後會遺失這些變更。",
+      "dirtyCounts": "刪除後會遺失 {{files}} 個未提交檔案和 {{commits}} 個未推送提交。",
+      "loadFailed": "無法載入遠端專案或範本。",
+      "createFailed": "無法建立專案。",
+      "deleteFailed": "無法刪除專案。"
+    },
     "homeSuggestions": {
       "shuffle": "易之",
       "dismiss": "不復示",

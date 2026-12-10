@@ -17072,6 +17072,33 @@
     }
   },
   "newChat": {
+    "remoteProject": {
+      "sessionActive": "Sesi proyek sedang berjalan. Coba lagi sebentar.",
+      "quotaExceeded": "Anda telah mencapai batas proyek jarak jauh pribadi.",
+      "nameConflict": "Nama proyek ini sudah digunakan. Pilih nama lain.",
+      "quotaUsage": "{{used}} dari {{limit}} proyek digunakan",
+      "selectFirst": "Pilih proyek jarak jauh terlebih dahulu.",
+      "unverifiedDetails": "Repositori ini tidak dapat diverifikasi sebelum dihapus: {{repos}}. Lanjutkan hanya jika Anda tetap ingin menghapus proyek.",
+      "mainRepo": "repositori utama",
+      "title": "Proyek jarak jauh",
+      "channelHint": "Proyek Git Anda di komputer jarak jauh",
+      "loading": "Memuat proyek jarak jauh…",
+      "empty": "Belum ada proyek jarak jauh.",
+      "notReady": "Muat ulang untuk memeriksa status proyek",
+      "create": "Buat proyek",
+      "template": "Pilih templat",
+      "name": "Nama proyek (opsional)",
+      "branch": "Cabang (opsional)",
+      "invalidName": "Gunakan 1–63 huruf, angka, titik, tanda hubung, atau garis bawah. Awali dengan huruf atau angka.",
+      "delete": "Hapus proyek",
+      "deleteNamed": "Hapus {{name}}",
+      "deleteDescription": "Hapus “{{name}}” dari komputer jarak jauh?",
+      "dirtyDescription": "Proyek ini berisi perubahan yang belum di-commit atau commit yang belum di-push. Semuanya akan hilang saat dihapus.",
+      "dirtyCounts": "Penghapusan membuang {{files}} file yang belum di-commit dan {{commits}} commit yang belum di-push.",
+      "loadFailed": "Proyek jarak jauh atau templat tidak dapat dimuat.",
+      "createFailed": "Proyek tidak dapat dibuat.",
+      "deleteFailed": "Proyek tidak dapat dihapus."
+    },
     "homeSuggestions": {
       "shuffle": "Tampilkan lebih banyak",
       "dismiss": "Jangan tampilkan lagi",

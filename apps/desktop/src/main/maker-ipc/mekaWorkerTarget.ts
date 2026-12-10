@@ -5,7 +5,8 @@ import path from 'node:path';
 import { isMekaAssistantSession } from '../../shared/mekaAssistantSession.js';
 import { parseMcprRemoteHostId } from '../../shared/meka-router.js';
 import { buildPsbRemoteHostId, buildPsbVirtualWorkingDir, isPsbAgentKind, isPsbSessionHeaderTransport, parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
-import { buildPsbWorkspaceHostId, DEFAULT_REMOTE_PROJECT_BACKEND, parsePsbWorkspaceHostId, PSB_WORKSPACE_HOST_PREFIX, type RemoteProjectBackend } from '../../shared/remoteProjectBackend.js';
+import { buildPsbWorkspaceHostId, buildPsbProjectHostId, DEFAULT_REMOTE_PROJECT_BACKEND, parsePsbProjectHostId, parsePsbWorkspaceHostId, PSB_WORKSPACE_HOST_PREFIX, type RemoteProjectBackend } from '../../shared/remoteProjectBackend.js';
+import { isPsbProjectErrorCode, readPsbSessionProjectId, type PsbRemoteProjectBridge } from '../../shared/psb-remote-project.js';
 import type { PsbRemoteService } from '../remote-workspace/index.js';
 import type { MekaP4SettingsService } from '../meka-settings/service.js';
 import type { MekaRouterService } from '../meka-settings/routerService.js';
@@ -15,7 +16,9 @@ import type { OrcaLeadSessionSnapshot } from './orcaWorkerCreationService.js';
 
 const log = createLogger('meka-worker-target');
 
-export type PsbWorkerTargetPort = Pick<PsbRemoteService, 'sessionStatus' | 'listWorkspaces' | 'ensureWorkspaceLocked' | 'createSession'>;
+export type PsbWorkerTargetPort = Pick<PsbRemoteService, 'listWorkspaces' | 'ensureWorkspaceLocked' | 'createSession'> & {
+  sessionStatus: PsbRemoteService['sessionTarget'];
+};
 type GetBackend = () => RemoteProjectBackend | Promise<RemoteProjectBackend>;
 
 export interface MekaWorkerTargetInput {
@@ -74,10 +77,19 @@ export async function resolveUniqueBoundMekaServerTarget(deps: {
   probeCodexCapability: (instanceId: string) => Promise<void>;
   probeClaudeCapability: (instanceId: string) => Promise<void>;
   psb?: Pick<PsbWorkerTargetPort, 'listWorkspaces'>;
+  project?: Pick<PsbRemoteProjectBridge, 'listProjects'>;
   getBackend?: GetBackend;
 }): Promise<MekaCombatServerWorkerTarget | null> {
   if ((await deps.getBackend?.() ?? DEFAULT_REMOTE_PROJECT_BACKEND) === 'psb') {
     try {
+      const projects = await deps.project?.listProjects() ?? [];
+      const projectCandidates = projects.filter(project => project.state === 'ready' && project.clientOnline === true &&
+        looksLikeMekaServer(project.name, [project.projectName, project.templateKey].filter((value): value is string => typeof value === 'string').join(' ')));
+      if (deps.project) {
+        const candidate = projectCandidates.length === 1 ? projectCandidates[0] : undefined;
+        const host = candidate && buildPsbProjectHostId(candidate.id);
+        return host && parsePsbProjectHostId(host) ? { remoteHostId: host, workerAgent: 'claude-code' } : null;
+      }
       const workspaces = await deps.psb?.listWorkspaces() ?? [];
       const candidates = workspaces.filter(workspace => workspace.clientOnline && workspace.occupancy.byMe &&
         workspace.state === 'ready' && looksLikeMekaServer(workspace.title, workspace.templateTitle));
@@ -128,6 +140,7 @@ export function createMekaWorkerTargetResolver(deps: {
   p4: { get(): Promise<Pick<Awaited<ReturnType<MekaP4SettingsService['get']>>, 'p4RootPath' | 'extraDirs'>> };
   router: Pick<MekaRouterService, 'listProjectBindings' | 'listInstances'>;
   psb?: PsbWorkerTargetPort;
+  project?: Pick<PsbRemoteProjectBridge, 'getProject' | 'createProjectAgentSession'> & Partial<Pick<PsbRemoteProjectBridge, 'listProjects'>>;
   getBackend?: GetBackend;
   captureScope?: () => () => boolean;
 }) {
@@ -217,10 +230,35 @@ export function createMekaWorkerTargetResolver(deps: {
 
   async function resolvePsbWorkerTarget(remoteHostId: string, agent: AgentKind, isCurrent: () => boolean, leadPsbId?: string): Promise<MekaWorkerTargetResult> {
     const psb = deps.psb;
-    if (!psb || !isPsbAgentKind(agent)) return {
+    if (!isPsbAgentKind(agent)) return {
       ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB Workers require a PSB connection and Claude Code, Codex or Pi',
     };
     const sessionId = isPsbSessionHeaderTransport(remoteHostId) ? parsePsbRemoteHostId(remoteHostId) : null;
+    const projectId = parsePsbProjectHostId(remoteHostId);
+    const createProjectWorker = async (id: string): Promise<MekaWorkerTargetResult> => {
+      try {
+        if (!deps.project) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB_WORKER_TARGET_UNAVAILABLE' };
+        if (!isCurrent()) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB_WORKER_SCOPE_CHANGED' };
+        const item = await deps.project.getProject(id);
+        if (!isCurrent()) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB_WORKER_SCOPE_CHANGED' };
+        if (item.id !== id || item.state !== 'ready') return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PROJECT_STATE_CONFLICT' };
+        const created = await deps.project.createProjectAgentSession(id, { agentKind: agent, title: 'Orca Worker', clientRequestId: randomUUID() });
+        if (!isCurrent()) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB_WORKER_SCOPE_CHANGED' };
+        const workerSessionId = created.session.id;
+        if (typeof workerSessionId !== 'string' || !workerSessionId) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB did not return a Worker session id' };
+        if (created.session.agentKind !== agent || !isPsbSessionHeaderTransport(buildPsbRemoteHostId(workerSessionId)) ||
+            workerSessionId === leadPsbId || workerSessionId === sessionId) {
+          return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB_WORKER_TARGET_UNAVAILABLE' };
+        }
+        return { ok: true, remoteHostId: buildPsbRemoteHostId(workerSessionId), workingDir: `/psb-project/${id}` };
+      } catch (error) {
+        const failure = error as { code?: unknown; detailsCode?: unknown; failure?: { code?: unknown } } | null;
+        const code = [failure?.detailsCode, failure?.failure?.code, failure?.code].find(isPsbProjectErrorCode);
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: isCurrent() ? code ?? 'PSB_WORKER_TARGET_UNAVAILABLE' : 'PSB_WORKER_SCOPE_CHANGED' };
+      }
+    };
+    if (projectId) return createProjectWorker(projectId);
+    if (!psb) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB Workers require a PSB connection' };
     let workspaceId = parsePsbWorkspaceHostId(remoteHostId);
     try {
       const assertCurrent = () => {
@@ -230,7 +268,9 @@ export function createMekaWorkerTargetResolver(deps: {
       if (sessionId) {
         const { session, workspace } = await psb.sessionStatus(sessionId);
         assertCurrent();
-        if (session.id !== sessionId || session.workspaceId !== workspace.id) {
+        const projectFromSession = session.id === sessionId ? readPsbSessionProjectId(session) : null;
+        if (projectFromSession) return createProjectWorker(projectFromSession);
+        if (session.id !== sessionId || !workspace || session.workspaceId !== workspace.id) {
           return { ok: false, errorCode: 'INVALID_PARAMS', message: 'PSB session workspace does not match the target' };
         }
         workspaceId = workspace.id;
@@ -268,6 +308,7 @@ export function createMekaWorkerTargetResolver(deps: {
     const isCurrent = deps.captureScope?.() ?? (() => true);
     const inheritedRemoteHostId = lead.remoteHostId?.trim() || null;
     const leadTransport = classifyRemoteSessionTransport(inheritedRemoteHostId);
+    const leadIsPsb = leadTransport === 'psb' || parsePsbProjectHostId(inheritedRemoteHostId) !== null;
     const leadPsbId = parsePsbRemoteHostId(inheritedRemoteHostId) ?? undefined;
     // 身份判定走 shared helper（成对绑定 / 旧 kind='meka' / 旧角色标记）：新 Meka 会话是
     // 普通 workspaceKind + 绑定，kind 只作展示，不能再用它决定是否走 Meka 目标解析。
@@ -279,7 +320,7 @@ export function createMekaWorkerTargetResolver(deps: {
           message: 'custom Worker targets are only supported for Meka sessions',
         };
       }
-      if (leadTransport === 'psb' && inheritedRemoteHostId) {
+      if (leadIsPsb && inheritedRemoteHostId) {
         return resolvePsbWorkerTarget(inheritedRemoteHostId, agent, isCurrent, leadPsbId);
       }
       return {
@@ -300,10 +341,10 @@ export function createMekaWorkerTargetResolver(deps: {
     const explicitRemoteHostId = requestedRemoteHostId?.trim() || null;
     const remoteHostId = explicitRemoteHostId ?? inheritedRemoteHostId;
     if (remoteHostId) {
-      const targetTransport = remoteHostId.startsWith(PSB_WORKSPACE_HOST_PREFIX)
+      const targetTransport = remoteHostId.startsWith(PSB_WORKSPACE_HOST_PREFIX) || parsePsbProjectHostId(remoteHostId)
         ? 'psb' : classifyRemoteSessionTransport(remoteHostId);
       if ((targetTransport === 'psb' || targetTransport === 'mcpr') &&
-          targetTransport !== (leadTransport === 'local' ? await deps.getBackend?.() ?? DEFAULT_REMOTE_PROJECT_BACKEND : leadTransport)) {
+          targetTransport !== (leadTransport === 'local' ? await deps.getBackend?.() ?? DEFAULT_REMOTE_PROJECT_BACKEND : leadIsPsb ? 'psb' : leadTransport)) {
         return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker target does not match the PSB/MCPRouter backend for this Lead' };
       }
       if (targetTransport === 'psb') return resolvePsbWorkerTarget(remoteHostId, agent, isCurrent, leadPsbId);

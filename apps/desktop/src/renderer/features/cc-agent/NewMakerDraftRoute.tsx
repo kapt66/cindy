@@ -199,6 +199,7 @@ import {
   clearDefaultTupleTuningCustomization,
   resetDraftWorkspaceTargets,
   resolveDraftTargetKind,
+  psbDraftProjectId,
   getFastModeForModel,
   resolveProjectWorktreeEnabled,
   setFastModeForModel,
@@ -324,6 +325,7 @@ import {
   shouldPrefillDefaultNewTaskWorkingDir,
 } from './lib/newMakerRouteState';
 import { usePsbDraftTarget } from './usePsbDraftTarget';
+import type { PsbRemoteProject } from '../../../shared/psb-remote-project';
 import { useCrossAgentMigrationDialog } from '@/hooks/useCrossAgentConvertPrompt';
 import { getCollaborationStartErrorMessage } from './collaborationErrors';
 import { canShowMekaCollabToggleForDraft } from './lib/collaborationEligibility';
@@ -1473,6 +1475,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
    * 真正的目标事实在 `draft.psbTarget`（持久化、参与身份派生），这里不再重复存一份。
    */
   const [psbChannelSelected, setPsbChannelSelected] = useState(() => draft.psbTarget != null);
+  const [psbProjectChannelSelected, setPsbProjectChannelSelected] = useState(false);
   const [mcprSettings, setMcprSettings] = useState<MekaRouterSettingsView | null>(null);
   const [mcprConnectOpen, setMcprConnectOpen] = useState(false);
   const mcprConfigured = allowsNewMcprTarget ? mcprSettings?.configured ?? false : restoredMcprTarget;
@@ -1481,6 +1484,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       setMcprSettings(null);
       setMcprChannelSelected(false);
       setPsbChannelSelected(false);
+      setPsbProjectChannelSelected(false);
       return;
     }
     if (!allowsNewMcprTarget) {
@@ -1652,6 +1656,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // 消息发送时才懒创建。所以本页的 PSB 判定以**目标存在**为准（`psbTarget`），远端身份
   // `remoteHostId = psb:<id>` 是懒建成功后才有的派生值。
   const psbTarget = draft.psbTarget;
+  const selectedPsbProjectId = psbTarget ? psbDraftProjectId(psbTarget.workspaceId) : null;
+  const isPsbProjectChannel = Boolean(selectedPsbProjectId) ||
+    (remoteProjectBackend === 'psb' && !isMekaDraft && psbProjectChannelSelected && !psbTarget);
   const psbSessionHostId = parsePsbRemoteHostId(effectiveRemoteHostId);
   /**
    * 目标类别的**唯一判据**来自 store 的 `resolveDraftTargetKind`：`psb:` 前缀 / `mcpr:` 前缀 /
@@ -1659,7 +1666,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
    * `isPsbDraft || isPsbChannelSelected`。`psbChannelSelected` 是「渠道已选、工作区未选」的
    * 过渡态，也算 PSB 目标——否则发送会当作对话/本地目标继续。
    */
-  const draftTargetKind = resolveDraftTargetKind({ ...draft, psbChannelSelected });
+  const draftTargetKind = resolveDraftTargetKind({ ...draft, psbChannelSelected: psbChannelSelected || isPsbProjectChannel });
   const isPsbDraft = psbTarget != null || psbSessionHostId !== null;
   /** 位置渠道当前停在「远程工作区」：已选到工作区，或刚选中渠道还没选工作区。 */
   const isPsbChannelSelected = draftTargetKind === 'psb';
@@ -2593,7 +2600,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // 渠道 = 远程工作区时，项目胶囊显示**工作区实例名 = 目录名**（`psbTarget.directoryName`，如
   // `saga2_project-3`；与选择器行同一口径，模板名只作次要信息）；还没选工作区（刚选渠道）显示
   // 「选择工作区」。远程工作区没有本地项目目录，不能走下面的 getProjectPickerDisplayName 回落。
-  const createAgentModeLabel = isPsbChannelSelected
+  const createAgentModeLabel = isPsbProjectChannel
+    ? psbTarget?.workspaceTitle || t('newChat.folderPicker.selectProject')
+    : isPsbChannelSelected
     ? (psbTarget
         ? psbWorkspaceTargetDisplayName(psbTarget)
         : t('remoteWorkspace.draft.selectWorkspaceShort'))
@@ -4774,7 +4783,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       // 任何不带 PSB 目标的目标转移（本机 / 设备 / MCPR / 项目）都意味着用户离开了
       // 「远程工作区」渠道：渠道 UI 状态一并退出。PSB 目标的占用/会话释放由
       // `psbTarget` 变化 effect 负责，这里只管渠道选择与项目胶囊的显示形态。
-      if (!req.psbTarget) setPsbChannelSelected(false);
+      if (!req.psbTarget) {
+        setPsbChannelSelected(false);
+        setPsbProjectChannelSelected(false);
+      }
 
       // 项目引用绑定目录，伙伴引用绑定电脑；控制端附件由出站上传层搬运，切换设备时保留。
       if (deviceChanged || workingDirChanged) stripProjectRelativeMentions(deviceChanged);
@@ -5030,7 +5042,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
    */
   const handlePsbChannelSelect = useCallback(() => {
     if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting() || isMekaDraft) return;
-    if (isPsbChannelSelected) return;
+    if (isPsbChannelSelected && !isPsbProjectChannel) return;
     setMcprChannelSelected(false);
     setRemoteSessionDisplayLabel(null);
     // 先落一个「无本机目标」的中性草稿（顺带清掉其它渠道的项目 / 设备 / PSB 目标），再切渠道
@@ -5044,7 +5056,37 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       psbTarget: null,
     });
     setPsbChannelSelected(true);
-  }, [applyDraftTarget, isMekaDraft, isPsbChannelSelected]);
+  }, [applyDraftTarget, isMekaDraft, isPsbChannelSelected, isPsbProjectChannel]);
+
+  const handlePsbProjectChannelSelect = useCallback(() => {
+    if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting() || isMekaDraft) return;
+    if (!isPsbProjectChannel) {
+      setMcprChannelSelected(false);
+      setRemoteSessionDisplayLabel(null);
+      applyDraftTarget({ deviceId: null, deviceName: null, workingDir: null });
+      setPsbProjectChannelSelected(true);
+    }
+    setFolderPickerOpen(true);
+  }, [applyDraftTarget, isMekaDraft, isPsbProjectChannel]);
+
+  const handlePsbProjectSelected = useCallback((project: PsbRemoteProject) => {
+    if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) return;
+    const workspaceId = `proj:${project.id}`;
+    if (!psbDraftProjectId(workspaceId)) return;
+    if (psbTarget?.workspaceId !== workspaceId) {
+      applyPsbDraftTarget({
+        workspaceId, clientId: project.clientId ?? '', clientName: '',
+        workspaceTitle: project.name, directoryName: null,
+      });
+    }
+    setFolderPickerOpen(false);
+  }, [applyPsbDraftTarget, psbTarget?.workspaceId]);
+
+  const handlePsbProjectDeleted = useCallback((id: string) => {
+    if (sendInFlightRef.current || getDraft().psbTarget?.workspaceId !== `proj:${id}`) return;
+    applyDraftTarget({ deviceId: null, deviceName: null, workingDir: null });
+    setPsbProjectChannelSelected(true);
+  }, [applyDraftTarget]);
 
   /** 渠道内「新建远程工作区」：复用已实现弹窗的新建页签（表单只实现一次）。 */
   const handleCreatePsbWorkspace = useCallback(() => {
@@ -6392,7 +6434,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       setMcprChannelSelected(false);
       const previousDeviceId = effectiveDeviceLinkDeviceId ?? null;
       // 离开当前设备前把已选中的项目或明确的「对话」写入该设备记忆(兼容既有草稿与侧栏入口)。
-      if (effectiveWorkingDir) {
+      if (effectiveWorkingDir && !isPsbChannelSelected) {
         rememberDeviceTaskWorkspace(dataOwnerId, previousDeviceId, {
           remoteHostId: previousDeviceId ? null : effectiveRemoteHostId,
           workingDir: effectiveWorkingDir,
@@ -7821,7 +7863,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (isPsbChannelSelected && !isPsbDraft) {
         setFolderPickerOpen(true);
         // 专用文案（不是页签标签「选择工作区」）：这里是一句可行动提示，不能借用 i18n 标签。
-        toast.warning(t('remoteWorkspace.draft.selectWorkspaceFirst'));
+        toast.warning(t(isPsbProjectChannel ? 'newChat.remoteProject.selectFirst' : 'remoteWorkspace.draft.selectWorkspaceFirst'));
         return false;
       }
       if (localModelIssueText) {
@@ -9735,6 +9777,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       // PSB：渠道已选但工作区未选时拦在 Send 入口；首条消息前懒建远端会话
       // （按发送那一帧的 vendor 换算 agentKind）。
       isPsbChannelSelected,
+      isPsbProjectChannel,
       isPsbDraft,
       psb,
     ],
@@ -9768,7 +9811,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (isPsbChannelSelected && !isPsbDraft) {
         setFolderPickerOpen(true);
         // 与 Send 同一句可行动提示（专用 key，不借用页签标签「选择工作区」）。
-        throw new Error(t('remoteWorkspace.draft.selectWorkspaceFirst'));
+        throw new Error(t(isPsbProjectChannel ? 'newChat.remoteProject.selectFirst' : 'remoteWorkspace.draft.selectWorkspaceFirst'));
       }
       if (localModelIssueText) throw new Error(localModelIssueText);
       if (rememberedPluginEngineDeviceId) {
@@ -10692,6 +10735,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       mekaSelection,
       // PSB：渠道已选但工作区未选时拦在 Goal 入口；首条消息前懒建远端会话。
       isPsbChannelSelected,
+      isPsbProjectChannel,
       isPsbDraft,
       psb,
     ],
@@ -11129,7 +11173,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     mcprConfigured={mcprConfigured}
                     mcprSelected={mcprChannelSelected && !isPsbChannelSelected}
                     onMcpRemoteSelect={allowsNewMcprTarget ? handleMcpRemoteSelect : undefined}
-                    psbSelected={isPsbChannelSelected && !isMekaDraft}
+                    psbProjectSelected={isPsbProjectChannel}
+                    onPsbProjectSelect={remoteProjectBackend === 'psb' ? handlePsbProjectChannelSelect : undefined}
+                    psbSelected={isPsbChannelSelected && !isPsbProjectChannel && !isMekaDraft}
                     onPsbRemoteSelect={handlePsbChannelSelect}
                     open={devicePickerOpen}
                     onOpenChange={handleDevicePickerOpenChange}
@@ -11180,7 +11226,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   mcprRemoteOnly={mcprChannelSelected && !isPsbChannelSelected}
                   mcprConfigured={mcprConfigured}
                   onConnectMcpr={allowsNewMcprTarget ? handleConnectMcpr : undefined}
-                  psbRemoteOnly={isPsbChannelSelected}
+                  psbRemoteOnly={isPsbChannelSelected && !isPsbProjectChannel}
+                  psbProjectOnly={isPsbProjectChannel}
+                  psbSelectedProjectId={selectedPsbProjectId}
+                  onSelectPsbProject={handlePsbProjectSelected}
+                  onDeletePsbProject={handlePsbProjectDeleted}
                   psbSelectedWorkspaceId={psbTarget?.workspaceId ?? null}
                   onSelectPsbWorkspace={handlePsbWorkspaceSelected}
                   // 在途期间工作区下拉整块禁用：占用动作不可与发送 / 目录恢复并发，

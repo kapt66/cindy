@@ -55,6 +55,34 @@ describe('LocalServerRuntime', () => {
     expect((await fs.readdir(root))).toEqual([]);
   });
 
+  it('cancels the open body and removes staging files when the manifest expires during transport', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-runtime-expiry-'));
+    const artifact = await makeArtifact();
+    const cancelled = Promise.withResolvers<void>();
+    let opened = false;
+    const runtime = new LocalServerRuntime({
+      tempRoot: () => root,
+      downloadArtifact: async () => {
+        opened = true;
+        return new Response(new ReadableStream({
+          start(controller) { controller.enqueue(artifact.bytes.subarray(0, 1)); },
+          cancel() { cancelled.resolve(); },
+        }));
+      },
+    });
+    try {
+      await expect(runtime.prepare({
+        instanceId: 'instance-1', taskId: 'task-1',
+        artifact: { ...artifact.descriptor, expiresAt: Date.now() + 250 },
+      })).rejects.toThrow('Build artifact expired');
+      expect(opened).toBe(true);
+      await cancelled.promise;
+      expect(await fs.readdir(root)).toEqual([]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('downloads indexed files individually without requiring an archive', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-runtime-test-'));
     const manifest = Buffer.from(JSON.stringify({ apiVersion: 1, runtimeType: 'indexed' }));

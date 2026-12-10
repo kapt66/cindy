@@ -17085,6 +17085,33 @@
     }
   },
   "newChat": {
+    "remoteProject": {
+      "sessionActive": "A project session is active. Try again in a moment.",
+      "quotaExceeded": "You’ve reached your personal remote project limit.",
+      "nameConflict": "A project with this name already exists. Choose another name.",
+      "quotaUsage": "{{used}} of {{limit}} projects used",
+      "selectFirst": "Select a remote project first.",
+      "unverifiedDetails": "Unable to verify these repositories before deletion: {{repos}}. Confirm only if you want to remove the project anyway.",
+      "mainRepo": "main repository",
+      "title": "Remote projects",
+      "channelHint": "Your Git projects on a remote computer",
+      "loading": "Loading remote projects…",
+      "empty": "No remote projects yet.",
+      "notReady": "Refresh to check project readiness",
+      "create": "Create project",
+      "template": "Choose a template",
+      "name": "Project name (optional)",
+      "branch": "Branch (optional)",
+      "invalidName": "Use 1–63 letters, digits, dots, hyphens or underscores. Start with a letter or digit.",
+      "delete": "Delete project",
+      "deleteNamed": "Delete {{name}}",
+      "deleteDescription": "Delete “{{name}}” from the remote computer?",
+      "dirtyDescription": "This project has uncommitted changes or unpushed commits. Deleting it discards those changes.",
+      "dirtyCounts": "Deleting this project discards {{files}} uncommitted files and {{commits}} unpushed commits.",
+      "loadFailed": "Could not load remote projects or templates.",
+      "createFailed": "Could not create the project.",
+      "deleteFailed": "Could not delete the project."
+    },
     "homeSuggestions": {
       "shuffle": "Show more",
       "dismiss": "Don’t show again",

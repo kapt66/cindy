@@ -9494,3 +9494,12 @@ Meka 模型供应文档。
 - **基线与提交**。将 `origin/main@52c5547b5b` 合入 `meka/main@6e4646e68f`，merge-base 为 `a53521456b`。203 个冲突路径由 8 路并行解决。双父合并为 `846652cf24`，最终代码 HEAD 为 `ed9e000b89`。
 - **保留的 Meka 边界**。Drizzle 冻结 `0000`–`0174`，上游增量 +4 追加为 `0175`–`0180`。接纳 Condition B+ 并保留 Meka 专属约束，维持 WL-26 禁用 SLS 上报，更新 Cindy 插件市场同步基线至 `0.1.160`。
 - **验证与待验收**。结构审计零 blocker，静态和类型门禁通过。最终代码完成 unit 回归定向复验，未重跑完整 unit tier。Windows 环境失败与未执行的阶段 C 验收逐项登记，记录时尚未推送 `origin/meka/main`。见[第十轮同步报告](2026-12-07-origin-main-to-meka-main.md)。
+
+### 11.54 2026-12-10 PSB 个人项目与 Meka 提审
+
+- Desktop 从 PSB 读取个人远程项目，提供独立的任务和 Worker 目标，并可流式下载构建产物供本机启动。
+  详见[轻量远程项目设计](../plans/auto-review-collab/11-lightweight-remote-projects-design.md)。
+- Meka 工作区提审入口随活动 Meka 会话的权限显示。自由共享会话的获准成员可使用房主宿主提供的提审表单，
+  房主宿主记录发起成员与运行编号。旧端缺少这项协议能力时，协作仍沿用既有通路。
+- 试验环境已用 PSB 0.1.181 验证个人项目、本机节点与 GitLab 子仓目标。提审按钮与房主表单已通过合成双端联验。
+  真人安装授权、真人双端与现场云审的待验条件见[验收和硬阻塞记录](../plans/auto-review-collab/06-multi-repo-decoupled-execution-plan.md)。

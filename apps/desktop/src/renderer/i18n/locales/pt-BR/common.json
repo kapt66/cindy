@@ -17082,6 +17082,33 @@
     }
   },
   "newChat": {
+    "remoteProject": {
+      "sessionActive": "Uma sessão do projeto está ativa. Tente novamente em instantes.",
+      "quotaExceeded": "Você atingiu seu limite de projetos remotos pessoais.",
+      "nameConflict": "Já existe um projeto com esse nome. Escolha outro.",
+      "quotaUsage": "{{used}} de {{limit}} projetos em uso",
+      "selectFirst": "Selecione primeiro um projeto remoto.",
+      "unverifiedDetails": "Não foi possível verificar estes repositórios antes da exclusão: {{repos}}. Continue apenas se quiser excluir o projeto mesmo assim.",
+      "mainRepo": "repositório principal",
+      "title": "Projetos remotos",
+      "channelHint": "Seus projetos Git em um computador remoto",
+      "loading": "Carregando projetos remotos…",
+      "empty": "Ainda não há projetos remotos.",
+      "notReady": "Atualize para consultar o status",
+      "create": "Criar projeto",
+      "template": "Escolher um modelo",
+      "name": "Nome do projeto (opcional)",
+      "branch": "Branch (opcional)",
+      "invalidName": "Use de 1 a 63 letras, números, pontos, hífens ou sublinhados. Comece com uma letra ou um número.",
+      "delete": "Excluir projeto",
+      "deleteNamed": "Excluir {{name}}",
+      "deleteDescription": "Excluir “{{name}}” do computador remoto?",
+      "dirtyDescription": "O projeto tem alterações sem commit ou commits não enviados. Eles serão perdidos ao excluir.",
+      "dirtyCounts": "A exclusão descarta {{files}} arquivos sem commit e {{commits}} commits não enviados.",
+      "loadFailed": "Não foi possível carregar projetos remotos ou modelos.",
+      "createFailed": "Não foi possível criar o projeto.",
+      "deleteFailed": "Não foi possível excluir o projeto."
+    },
     "homeSuggestions": {
       "shuffle": "Mostrar mais",
       "dismiss": "Não mostrar novamente",

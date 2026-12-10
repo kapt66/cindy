@@ -99,7 +99,7 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots) {
       await beginWrite();
       await checkIdentity().catch(error => { throw rejectBeforeLaunch(error); });
     }
-    return new Promise((resolve, reject) => {
+    return new Promise<P4Record[]>((resolve, reject) => {
       let child: ReturnType<typeof execFile>;
       try {
         assertCurrent(options);
@@ -406,7 +406,8 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         const files = await opened(workspace, run, input.paths);
         const selected = input.paths?.map(relativeFile) ?? files.map(f => f.path);
         const fileDigests = await workspaceDigests(workspace, selected);
-        const changes = input.includeDiff ? await diffAgainstHave(workspace, run, files, fileDigests) : {};
+        const changes: Partial<Awaited<ReturnType<typeof diffAgainstHave>>> =
+          input.includeDiff ? await diffAgainstHave(workspace, run, files, fileDigests) : {};
         return { opened: files.map(({ depotFile: _, haveRev: _base, ...f }) => f),
           pendingChangelists: await clientChanges(run, workspace.root), fileDigests, ...changes };
       });

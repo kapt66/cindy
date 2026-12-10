@@ -16,7 +16,8 @@
  *    永远只有一句"操作失败"。
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { isPsbProjectErrorCode, readPsbSessionProjectId, readUnverifiedPsbProjectRepos } from '../../shared/psb-remote-project.js';
 import { buildMekaVcsFileCommandTargetKey, type MekaRemoteTaskDispatchInput } from '../../shared/meka-remote-tasks.js';
 import type { AuthState } from '../authManager.js';
 import type {
@@ -73,7 +74,7 @@ import {
 } from '../../shared/psb-remote-workspace.js';
 import { parseWorkspaceVcsNotice, readAdvisoryWorkspaceVcs } from '../../shared/psb-workspace-vcs.js';
 import type { WorkspaceVcsNotice } from '../../shared/psb-workspace-vcs.js';
-import { createIpcError } from '../../shared/ipc-errors.js';
+import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import {
   isMekaVcsRevisionRequest,
   mekaVcsRecord,
@@ -125,6 +126,8 @@ import { retryAfterDelayMs } from '../host-settings/retryAfter.js';
 
 /** 单次 HTTP 调用的默认预算。列表类接口都不该更久；超时按网络失败处理。 */
 const DEFAULT_HTTP_TIMEOUT_MS = 20_000;
+// The PSB waits up to 30s for the first node chunk before sending HTTP headers.
+const PROJECT_ARTIFACT_HEADER_TIMEOUT_MS = 45_000;
 const MEKA_VCS_SNAPSHOT_TIMEOUT_MS = 55_000;
 const MEKA_VCS_CATALOGUE_TIMEOUT_MS = 10_000;
 const MEKA_VCS_REPOSITORY_TIMEOUT_MS = 30_000;
@@ -287,11 +290,45 @@ export class PsbClientError extends Error {
     /** PSB 业务细码（`error.details.code`）；外层 code 常是泛化的 CONFLICT，不能覆盖它。 */
     readonly detailsCode: string | null = null,
     readonly retryAfterMs?: number,
+    details?: unknown,
   ) {
     // `message` 允许为 null（例如只给 i18n 键的失败）；Error.message 需要字符串，空串即"没有可读原文"。
     super(failure.message ?? '');
     this.name = 'PsbClientError';
+    this.details = safeFailureDetails(details);
   }
+  readonly details?: Record<string, unknown>;
+}
+
+function safeFailureDetails(value: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(value)) return undefined;
+  const result: Record<string, unknown> = {};
+  const fields = ['dirtyRepoCount', 'uncommittedFileCount', 'unpushedCommitCount', 'uncommittedFiles', 'unpushedCommits', 'ahead', 'used', 'limit'];
+  for (const field of fields) {
+    const count = value[field];
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) result[field] = count;
+  }
+  if (Array.isArray(value.repos)) {
+    result.repos = value.repos.slice(0, 200).filter(isRecord).map(repo => {
+      const row = safeFailureDetails(Object.fromEntries(fields.map(field => [field, repo[field]]))) ?? {};
+      for (const field of ['path', 'submodulePath', 'name', 'repoId', 'repositoryId']) {
+        const label = repo[field];
+        if ((field === 'submodulePath' && label === null) ||
+            (typeof label === 'string' && label.length <= 512 && (label === '.' || isSafeProjectDetailLabel(label)))) row[field] = label;
+      }
+      return row;
+    });
+  }
+  if (Array.isArray(value.unverifiedRepos)) {
+    result.unverifiedRepos = readUnverifiedPsbProjectRepos(value.unverifiedRepos);
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
+function isSafeProjectDetailLabel(label: string): boolean {
+  return /^[\p{L}\p{N}_. /-]+$/u.test(label) && !label.startsWith('/') &&
+    !label.split('/').includes('..') && !/\b(?:Bearer|Basic)\b/iu.test(label) &&
+    !/\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/u.test(label);
 }
 
 /**
@@ -558,6 +595,15 @@ function parseEnvelope(text: string): ResponseEnvelope | null {
 }
 
 export interface PsbApi {
+  /** Generic JSON request within the Cindy remote-project namespace. */
+  remoteProjectRequest(input: {
+    method: 'GET' | 'POST' | 'DELETE';
+    path: string;
+    body?: unknown;
+    artifact?: boolean;
+    canSend?: () => boolean;
+  }): Promise<unknown>;
+  streamRemoteProjectArtifact(path: string, signal: AbortSignal, canSend: () => boolean): Promise<Response>;
   prepareMekaDispatch(input: MekaRemoteTaskDispatchInput): Promise<{
     input: MekaRemoteTaskDispatchInput;
     canSend: () => boolean;
@@ -635,6 +681,7 @@ export interface PsbApi {
     session: PsbRemoteSession;
     workspace: PsbRemoteWorkspace;
   }>;
+  getSessionTarget(sessionId: string): Promise<{ session: PsbRemoteSession; workspace: PsbRemoteWorkspace | null }>;
   /**
    * 订阅某工作区的串流（PSB 0.1.172 工作区级服务接口）。
    *
@@ -1751,8 +1798,10 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       timeoutMs?: number;
       redirect?: RequestRedirect;
       signal?: AbortSignal;
+      artifact?: boolean;
+      streamArtifact?: boolean;
     },
-  ): Promise<{ response: Response; text: string }> {
+  ): Promise<{ response: Response; text: string; artifact?: unknown }> {
     // URL 解析与越界判定只走 `resolvePsbUrl`（origin / 归一化 pathname / 命名空间三道）：
     // 外部下发的路径（VCS actions）不能靠字符串白名单拦，归一化会把 `%2e%2e` 变成 `..`。
     let url: string;
@@ -1787,16 +1836,54 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         ...(init.redirect === undefined ? {} : { redirect: init.redirect }),
         headers: {
           authorization: `Bearer ${init.token}`,
-          accept: 'application/json',
+          accept: init.artifact || init.streamArtifact ? 'application/octet-stream, application/json' : 'application/json',
           ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
         signal: mekaSignal,
       });
+      if (init.streamArtifact && response.ok) return { response, text: '' };
+      if (init.artifact && response.ok && response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/octet-stream') {
+        const bytes = await readResponseBytes(response, 64 * 1024 * 1024);
+        const sha256 = createHash('sha256').update(bytes).digest('hex');
+        const expected = response.headers.get('x-content-sha256');
+        const size = response.headers.get('content-length');
+        if ((expected !== null && expected.toLowerCase() !== sha256) || (size !== null && Number(size) !== bytes.length)) {
+          throw createIpcError('PRECONDITION_FAILED', 'Remote project artifact integrity check failed');
+        }
+        return { response, text: '', artifact: { contentBase64: bytes.toString('base64'), contentType: 'application/octet-stream', size: bytes.length, sha256 } };
+      }
       const text = await readResponseText(response);
       return { response, text };
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  async function readResponseBytes(response: Response, limit: number): Promise<Buffer> {
+    const declared = Number(response.headers.get('content-length'));
+    if (declared > limit) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new PsbResponseTooLargeError(declared);
+    }
+    if (!response.body) return Buffer.alloc(0);
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > limit) {
+          await reader.cancel().catch(() => undefined);
+          throw new PsbResponseTooLargeError(size);
+        }
+        chunks.push(value);
+      }
+      return Buffer.concat(chunks, size);
+    } finally {
+      reader.releaseLock();
     }
   }
 
@@ -1883,6 +1970,8 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       };
       mekaParseExpectedFailure?: (status: number, envelope: ResponseEnvelope | null) => T | null;
       signal?: AbortSignal;
+      artifact?: boolean;
+      streamArtifact?: (response: Response) => T;
       /**
        * 本次请求的超时上限（毫秒）。生产只有「拉起桌面访问」的轮询会传：它必须服从一个
        * **总预算**，不能让每次请求各自吃满 20s（见 `ensureWorkspaceAccess`）。
@@ -1903,7 +1992,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         // 签发通道抖动 → PSB_UNREACHABLE。**不失效缓存**（见 psbAuth 的说明）。
         throw new PsbClientError(psbAuthFailure(auth), null);
       }
-      let outcome: { response: Response; text: string };
+      let outcome: Awaited<ReturnType<typeof requestOnce>>;
       try {
         options.onDispatch?.();
         outcome = await requestOnce(path, {
@@ -1913,11 +2002,13 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           ...(options.redirect === undefined ? {} : { redirect: options.redirect }),
           ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
           signal: options.signal,
+          artifact: options.artifact,
+          streamArtifact: options.streamArtifact !== undefined,
         });
       } catch (error) {
         options.signal?.throwIfAborted();
         // 已经是可归因失败（例如 URL 越界被判协议违约）：原样上抛，不再包成网络失败。
-        if (error instanceof PsbClientError) throw error;
+        if (error instanceof PsbClientError || isIpcError(error)) throw error;
         if (error instanceof PsbResponseTooLargeError) {
           // 超限不是网络失败：用户查网络没有意义，按契约违约归因，也不重试。
           deps.logger.warn('psb response exceeded the size limit', {
@@ -1939,7 +2030,15 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
         throw new PsbClientError(unreachableFailure(detail), null);
       }
 
-      const envelope = parseEnvelope(outcome.text);
+      if (outcome.response.ok && options.streamArtifact) {
+        if (options.signal?.aborted || (options.canSend && !options.canSend())) {
+          void outcome.response.body?.cancel().catch(() => undefined);
+          options.signal?.throwIfAborted();
+          throw createIpcError('PRECONDITION_FAILED', 'PSB identity changed');
+        }
+        return options.streamArtifact(outcome.response);
+      }
+      const envelope = outcome.artifact === undefined ? parseEnvelope(outcome.text) : { data: outcome.artifact };
       const status = outcome.response.status;
       if (!outcome.response.ok && options.mekaVcsFailure) {
         const failure = options.mekaVcsFailure(status, envelope);
@@ -1983,6 +2082,8 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           }),
           status,
           readFailureDetailsCode(fields.details),
+          undefined,
+          isPsbProjectErrorCode(code) || isPsbProjectErrorCode(readFailureDetailsCode(fields.details)) ? fields.details : undefined,
         );
       }
 
@@ -1999,10 +2100,11 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
           status,
           readFailureDetailsCode(fields.details),
           status === 429 ? retryAfterDelayMs(outcome.response) ?? undefined : undefined,
+          isPsbProjectErrorCode(code) || isPsbProjectErrorCode(readFailureDetailsCode(fields.details)) ? fields.details : undefined,
         );
       }
 
-      if (options.allowEmptyResult === true && outcome.text.trim().length === 0) {
+      if (options.allowEmptyResult === true && outcome.artifact === undefined && outcome.text.trim().length === 0) {
         return undefined as T;
       }
       // 外壳缺失 = 契约违约，必须响亮失败：PSB 的 Cindy 入口统一是 `{ data: … }`。
@@ -3011,6 +3113,42 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       })) as { value: unknown } | undefined;
       return result === undefined ? null : result.value;
     },
+    async remoteProjectRequest(input) {
+      if (!/^\/api\/cindy\/remote\/projects(?:\/|$)/u.test(input.path) || !isAllowedPsbRemoteActionPath(input.path)) {
+        throw createIpcError('INVALID_PARAMS', 'remote project path is not an allowed PSB path');
+      }
+      const result = await call<{ value: unknown }>('remote-project', input.path, {
+        method: input.method,
+        ...(input.body === undefined ? {} : { body: input.body }),
+        allowEmptyResult: true,
+        redirect: 'error',
+        artifact: input.artifact,
+        canSend: input.canSend,
+        parse: (data) => ({ value: data }),
+      });
+      return result?.value ?? null;
+    },
+    async streamRemoteProjectArtifact(path, signal, canSend) {
+      if (!/^\/api\/cindy\/remote\/projects\/[\w.-]+\/builds\/[\w.-]+\/artifact\?file=/u.test(path) ||
+          !isAllowedPsbRemoteActionPath(path)) {
+        throw createIpcError('INVALID_PARAMS', 'Invalid remote project artifact route');
+      }
+      return call('remote-project-artifact', path, {
+        redirect: 'error',
+        timeoutMs: PROJECT_ARTIFACT_HEADER_TIMEOUT_MS,
+        signal,
+        canSend,
+        parse: () => null,
+        streamArtifact(response) {
+          if (response.status !== 200 || !response.body ||
+              response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/octet-stream') {
+            void response.body?.cancel().catch(() => undefined);
+            throw createIpcError('PRECONDITION_FAILED', 'Invalid remote project artifact response');
+          }
+          return response;
+        },
+      });
+    },
     async mekaWorkspaceVcs(input) {
       if (input.action === 'prepareRevert' && input.managed === true) {
         const request = readMekaVcsRequest(input);
@@ -3552,6 +3690,16 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
       const workspace = await requireWorkspaceById(session.workspaceId, 'get-session', onMekaWorkspaceList);
       return { session, workspace };
     },
+    async getSessionTarget(sessionId) {
+      const session = await call('get-session-target', PSB_CINDY_ROUTES.session(sessionId), {
+        parse: data => {
+          const parsed = parseSessionRow(data);
+          return parsed?.id === sessionId ? parsed : null;
+        },
+      });
+      const workspace = readPsbSessionProjectId(session) ? null : await requireWorkspaceById(session.workspaceId, 'get-session-target');
+      return { session, workspace };
+    },
     async stopSession(sessionId) {
       await call('stop-session', PSB_CINDY_ROUTES.session(sessionId), {
         method: 'DELETE',
@@ -3569,7 +3717,7 @@ export function createPsbApi(deps: PsbApiDeps): PsbApi {
 
 /** 交给渲染层的失败形状（IPC 错误里只出现在 `message` 与 payload，不抛异常对象本身）。 */
 export function toPsbRemoteFailure(error: unknown): PsbRemoteFailure {
-  if (error instanceof PsbClientError) return error.failure;
+  if (error instanceof PsbClientError) return { ...error.failure, ...(error.details === undefined ? {} : { details: error.details }) };
   return {
     code: PSB_LOCAL_DIAGNOSTIC_CODES.unknown,
     messageKey: PSB_FAILURE_UNKNOWN_MESSAGE_KEY,

@@ -64,15 +64,25 @@ describe('DeviceSwitcherPill remote-workspace channel', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  it('shows MCPRouter on the compatibility track or for a restored selection', () => {
+  it('shows the remote project entry on the compatibility track or for a restored selection', () => {
     const onMcpRemoteSelect = vi.fn();
     const { unmount } = render(<DeviceSwitcherPill devices={[]} value={null} onChange={vi.fn()}
       open onOpenChange={vi.fn()} onMcpRemoteSelect={onMcpRemoteSelect} />);
-    fireEvent.click(screen.getByRole('radio', { name: /mcprRemoteLabel/ }));
+    fireEvent.click(screen.getByRole('radio', { name: /remoteProject.title/ }));
     expect(onMcpRemoteSelect).toHaveBeenCalledOnce();
     unmount();
     renderPill({ mcprSelected: true });
-    expect(screen.getByRole('radio', { name: /mcprRemoteLabel/ }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('radio', { name: /remoteProject.title/ }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('shows the personal project and shared workspace as distinct PSB channels', () => {
+    const onPsbProjectSelect = vi.fn();
+    const { onPsbRemoteSelect } = renderPill({ onPsbProjectSelect });
+    fireEvent.click(screen.getByRole('radio', { name: /remoteProject.title/ }));
+    fireEvent.click(screen.getByRole('radio', { name: /remoteWorkspace.sidebar.title/ }));
+    expect(onPsbProjectSelect).toHaveBeenCalledOnce();
+    expect(onPsbRemoteSelect).toHaveBeenCalledOnce();
+    expect(screen.getByRole('radiogroup').textContent).not.toMatch(/mcpr/iu);
   });
 
   it('shows the channel as the current location when selected', () => {

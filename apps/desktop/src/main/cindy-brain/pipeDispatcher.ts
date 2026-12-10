@@ -105,6 +105,8 @@ interface PendingCall {
   sessionId?: string;
   ghostId: string;
   tool: string;
+  approvalRevision?: string;
+  isCurrent?: () => boolean;
   ownerScopeSnapshot: unknown;
   /** 宿主能力按用途绑定，允许同请求一次受控重试，禁止换参或无限消费。 */
   claimedBindings: Map<string, PendingBindingClaim>;
@@ -230,7 +232,7 @@ export class GhostPipeDispatcher {
    * logic-page tools (e.g. `follow_card` / `pr_card`) can bind scheduler stop/pause
    * self-exemption to their exact originating call.
    */
-  pendingCallSessionIdFor(ghostId: string, callId: string): string | null {
+  pendingCallSessionIdFor(ghostId: string, callId: string, approvalRevision?: string): string | null {
     const entry = this.pending.get(callId);
     if (
       !entry ||
@@ -238,7 +240,8 @@ export class GhostPipeDispatcher {
       !entry.sessionId ||
       entry.lifetime.signal.aborted ||
       entry.sourceSignal?.aborted ||
-      !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
+      !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot) ||
+      (approvalRevision !== undefined && (entry.approvalRevision !== approvalRevision || entry.isCurrent?.() === false))
     ) {
       return null;
     }
@@ -414,6 +417,8 @@ export class GhostPipeDispatcher {
         sessionId: request.sessionId,
         ghostId: storagePart,
         tool,
+        approvalRevision: ghost.approval?.state === 'approved' ? ghost.approval.revision : undefined,
+        isCurrent: request.isCurrent,
         ownerScopeSnapshot,
         claimedBindings: new Map(),
         resolve,

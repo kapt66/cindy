@@ -1386,6 +1386,24 @@ describe('asynchronous sandbox delivery', () => {
     expect(h.dispatcher.pendingCount()).toBe(0);
   });
 
+  it('pins an authorized session lookup to the approval revision at tool dispatch', async () => {
+    let current = true;
+    const ghost = fakeGhost({ approval: { state: 'approved', revision: 'initial' } });
+    const h = makeHarness({ ghost });
+    const result = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'origin', isCurrent: () => current });
+    await Promise.resolve();
+    const [{ callId }] = h.sent;
+    expect(h.dispatcher.pendingCallSessionIdFor('art', callId, 'initial')).toBe('origin');
+    expect(h.dispatcher.pendingCallSessionIdFor('other', callId, 'initial')).toBeNull();
+    ghost.approval = { state: 'approved', revision: 'next' };
+    expect(h.dispatcher.pendingCallSessionIdFor('art', callId, 'next')).toBeNull();
+    current = false;
+    expect(h.dispatcher.pendingCallSessionIdFor('art', callId, 'initial')).toBeNull();
+    h.dispatcher.handleToolResult('art', { callId, ok: true, result: 'done' });
+    await result;
+    expect(h.dispatcher.pendingCallSessionIdFor('art', callId, 'initial')).toBeNull();
+  });
+
   // 回归:pendingCallSessionIdsFor 只返回同插件、未中止且 owner 仍有效的在途调用 sessionId
   it('lists only active non-aborted pending call sessionIds under the current owner scope', async () => {
     let ownerCurrent = true;

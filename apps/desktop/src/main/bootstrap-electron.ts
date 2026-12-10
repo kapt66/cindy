@@ -10,7 +10,7 @@ import { findHostIpcEntry, isHostGhostMirrorPush, matchesHostIpcOwnerStamp } fro
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
-import { setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { configureBrainPsbRemoteService, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
@@ -999,7 +999,7 @@ import {
   stopMekaSupplyLifecycle,
 } from './maker-host/meka-model-supply.desktop.js';
 import { startMekaSessionPromptSource } from './maker-host/meka-session-prompts.desktop.js';
-import { disposePsbRemoteService } from './remote-workspace/index';
+import { disposePsbRemoteService, getPsbRemoteService } from './remote-workspace/index';
 import { registerCindyFileIpc } from './cindy-files/register';
 import {
   registerRemoteSshIpc,
@@ -12705,6 +12705,7 @@ app.on('ready', async () => {
   registerMekaSettingsIpc();
   // 「Meka 助理 › 远程工作区」：PSB HTTP / 串流观看端 / 推送。不依赖 Maker 与 agent 二进制，
   // 与 mekaSettings 同一批注册（renderer 首次挂载即可 invoke）。
+  configureBrainPsbRemoteService(getPsbRemoteService);
   registerPsbRemoteIpc();
   registerMekaLocalWorkspaceVcsIpc();
   registerMekaWorkspaceServerStartIpc();

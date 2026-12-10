@@ -69,12 +69,16 @@ function createResolver(
     routerError?: string;
     backend?: 'psb' | 'mcpr';
     psb?: PsbWorkerTargetPort;
+    captureScope?: () => () => boolean;
+    project?: { getProject: ReturnType<typeof vi.fn>; createProjectAgentSession: ReturnType<typeof vi.fn>; listProjects?: ReturnType<typeof vi.fn> };
   } = {},
 ) {
   const instanceIds = overrides.instanceIds ?? ['instance-1'];
   return createMekaWorkerTargetResolver({
     getBackend: () => overrides.backend ?? 'mcpr',
     psb: overrides.psb,
+    captureScope: overrides.captureScope,
+    project: overrides.project,
     p4: {
       get: vi.fn(async () => ({
         p4RootPath: overrides.p4RootPath === undefined ? 'C:\\P4' : overrides.p4RootPath,
@@ -123,6 +127,75 @@ describe('Meka Worker target resolver', () => {
     expect(psb.ensureWorkspaceLocked).toHaveBeenCalledBefore(psb.createSession);
   });
 
+  it.each(['claude-code', 'codex', 'pi'] as const)('allocates a lightweight PSB project session for %s without occupancy', async agent => {
+    const project = {
+      getProject: vi.fn(async () => ({ id: 'project-1', name: 'Project', state: 'ready' })),
+      createProjectAgentSession: vi.fn(async (_projectId: string, { agentKind }: { agentKind: string }) => ({ session: { id: `worker-${agentKind}`, agentKind }, project: { id: 'project-1' } })),
+    };
+    const resolve = createResolver({ backend: 'psb', project });
+    await expect(resolve({ lead: mekaLead, agent, requestedRemoteHostId: 'psb-project:project-1' }))
+      .resolves.toMatchObject({ ok: true, remoteHostId: `psb:worker-${agent}`, workingDir: '/psb-project/project-1' });
+    expect(project.createProjectAgentSession).toHaveBeenCalledExactlyOnceWith('project-1', expect.objectContaining({ agentKind: agent }));
+  });
+
+  it('inherits a lightweight PSB project Lead and keeps the project target on the PSB track', async () => {
+    const project = {
+      getProject: vi.fn(async () => ({ id: 'project-1', name: 'Project', state: 'ready' })),
+      createProjectAgentSession: vi.fn(async (_id: string, input: { agentKind: string }) => ({ session: { id: `worker-${input.agentKind}`, agentKind: input.agentKind }, project: { id: 'project-1' } })),
+    };
+    const resolve = createResolver({ backend: 'psb', project });
+    await expect(resolve({ lead: { ...mekaLead, remoteHostId: 'psb-project:project-1' }, agent: 'codex' }))
+      .resolves.toMatchObject({ ok: true, remoteHostId: 'psb:worker-codex' });
+    expect(project.createProjectAgentSession).toHaveBeenCalledExactlyOnceWith('project-1', expect.objectContaining({ agentKind: 'codex' }));
+  });
+
+  it.each([{ workspaceId: 'proj:project-1' }, { remoteProjectId: 'project-1' }])(
+    'inherits a real PSB session with project metadata %j without acquiring a workspace lock', async metadata => {
+      const psb = psbPort();
+      const { session } = await psb.sessionStatus('lead-psb');
+      psb.sessionStatus.mockResolvedValueOnce({ workspace: null, session: { ...session, ...metadata } });
+      const item = { id: 'project-1', name: 'Repo', state: 'ready' };
+      const project = {
+        getProject: vi.fn(async () => item),
+        createProjectAgentSession: vi.fn(async () => ({ project: item, session: { id: 'worker-project', agentKind: 'codex' } })),
+      };
+      const resolve = createResolver({ backend: 'mcpr', psb, project });
+      await expect(resolve({ lead: { ...mekaLead, remoteHostId: 'psb:lead-psb' }, agent: 'codex' }))
+        .resolves.toMatchObject({ ok: true, remoteHostId: 'psb:worker-project' });
+      expect(project.createProjectAgentSession).toHaveBeenCalledExactlyOnceWith('project-1', expect.objectContaining({ agentKind: 'codex' }));
+      expect(psb.ensureWorkspaceLocked).not.toHaveBeenCalled();
+      expect(psb.createSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('checks the account after reading a project and before allocating its session', async () => {
+    let current = true;
+    const project = {
+      getProject: vi.fn(async () => {
+        current = false;
+        return { id: 'project-1', name: 'Repo', state: 'ready' };
+      }),
+      createProjectAgentSession: vi.fn(),
+    };
+    const resolve = createResolver({ backend: 'psb', project, captureScope: () => () => current });
+    await expect(resolve({ lead: mekaLead, agent: 'codex', requestedRemoteHostId: 'psb-project:project-1' }))
+      .resolves.toMatchObject({ ok: false, message: 'PSB_WORKER_SCOPE_CHANGED' });
+    expect(project.createProjectAgentSession).not.toHaveBeenCalled();
+  });
+
+  it.each([{ projectName: 'SAGA2 Server' }, { templateKey: 'saga2-server' }])(
+    'finds a ready online project from PSB metadata %j', async metadata => {
+      const psb = psbPort();
+      const target = await resolveUniqueBoundMekaServerTarget({
+        router: { listInstances: vi.fn(), listProjectBindings: vi.fn() },
+        projectId: 'project-1', psb, probeClaudeCapability: vi.fn(), probeCodexCapability: vi.fn(),
+        project: { listProjects: async () => [{ id: 'project-1', name: 'dev', state: 'ready', clientOnline: true, ...metadata }] },
+      });
+      expect(target).toEqual({ remoteHostId: 'psb-project:project-1', workerAgent: 'claude-code' });
+      expect(psb.listWorkspaces).not.toHaveBeenCalled();
+    },
+  );
+
   it('inherits a PSB Lead after switching tracks and never reuses its session', async () => {
     const psb = psbPort();
     const resolve = createResolver({ backend: 'mcpr', psb });
@@ -132,7 +205,8 @@ describe('Meka Worker target resolver', () => {
     await expect(resolve({ lead: mekaLead, agent: 'codex', requestedRemoteHostId: 'psb-workspace:ws1' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
     expect(psb.createSession).toHaveBeenCalledOnce();
-    psb.createSession.mockResolvedValueOnce(await psb.sessionStatus('lead-psb'));
+    const { session } = await psb.sessionStatus('lead-psb');
+    psb.createSession.mockResolvedValueOnce({ session, workspace: psb.workspace });
     await expect(resolve({ lead, agent: 'claude-code' })).resolves.toMatchObject({ ok: false });
   });
 

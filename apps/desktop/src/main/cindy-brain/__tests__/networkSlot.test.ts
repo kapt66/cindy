@@ -144,6 +144,17 @@ function makeSlot(overrides: Partial<NetworkSlotDeps> = {}): {
   return { slot: new GhostNetworkSlot(deps), fetchImpl, fetchPublicImpl, readSecret, saveGhostMedia };
 }
 
+it('rejects a denied host-authorized mutation before sending the approved network request', async () => {
+  const authorizeFetchDispatch = vi.fn(async () => false);
+  const host = 'mekabot-test.meka.pawdy.fun';
+  const h = makeSlot({ getGhost: () => fakeGhost({ network: { hosts: [host] } }), authorizeFetchDispatch });
+  const body = '{"originSessionId":"ordinary"}';
+  await expect(h.slot.handleFetchRequest('g1', { url: `https://${host}/api/auto-review/runs/batch`, method: 'POST', body }))
+    .resolves.toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  expect(authorizeFetchDispatch).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', body, instanceKey: 'g1' }));
+  expect(h.fetchImpl).not.toHaveBeenCalled();
+});
+
 const BRAVE_URL = 'https://api.search.brave.com/res/v1/web/search?q=hi';
 
 // #10130 / 4559022319, unit: declared direct targets previously skipped public

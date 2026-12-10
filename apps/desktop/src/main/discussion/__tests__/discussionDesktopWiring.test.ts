@@ -72,7 +72,7 @@ it('requires the local mode write generation and keeps the Device Link argument 
   const handler = vi.fn(async () => ({ mode: 'group' }));
   f.scope.handle(SESSION_DISCUSSION_IPC.setMode, handler);
   const invoke = f.handle.mock.calls[0][1];
-  const event = {};
+  const event = {} as Parameters<SessionDiscussionIpcPorts['openSession']>[0];
   await expect(invoke(event, 'task', 'group')).rejects.toThrow(/account or screen lock changed/);
   await expect(invoke(event, 'task', 'group', 1)).rejects.toThrow(/account or screen lock changed/);
   expect(handler).not.toHaveBeenCalled();

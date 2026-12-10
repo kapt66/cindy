@@ -1900,7 +1900,7 @@ describe('CreateWorkerPopover', () => {
     ).toBe(true);
   });
 
-  it('submits a reserved PSB workspace with no MCPRouter calls', async () => {
+  it.each(['psb-project:project-a', 'psb-workspace:workspace-1'])('submits %s from the separate PSB target groups', async (remoteHostId) => {
     const { mekaSettings } = window.electronAPI;
     const p4 = await mekaSettings.getP4();
     vi.mocked(mekaSettings.getP4).mockResolvedValue({ ...p4, remoteProjectBackend: 'psb' });
@@ -1914,7 +1914,8 @@ describe('CreateWorkerPopover', () => {
         occupancy: { occupied: false, byMe: false },
       }],
     });
-    Object.assign(window.electronAPI, { psbRemote: { listWorkspaces } });
+    const listProjects = vi.fn().mockResolvedValue([{ id: 'project-a', name: 'Personal Git', state: 'ready' }]);
+    Object.assign(window.electronAPI, { psbRemote: { listWorkspaces, listProjects } });
     const leadSession = { id: 'lead-1', mekaProjectId: 'project-1', mekaRoleId: 'role-1' } as Session;
     const onCreate = vi.fn();
     render(<CreateWorkerPopover open leadSession={leadSession} onClose={vi.fn()} onCreate={onCreate} />);
@@ -1925,12 +1926,15 @@ describe('CreateWorkerPopover', () => {
     expect(screen.queryByRole('option', { name: 'orca.createWorker.target.remote' })).toBeNull();
     expect(mekaSettings.router.getProjectBindings).not.toHaveBeenCalled();
     expect(mekaSettings.router.listInstances).not.toHaveBeenCalled();
+    expect(listProjects).toHaveBeenCalledOnce();
     expect(listWorkspaces).toHaveBeenCalledOnce();
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'psb-workspace:workspace-1' } });
+    const select = screen.getByRole<HTMLSelectElement>('combobox');
+    expect(select.value).toBe('psb-project:project-a');
+    fireEvent.change(select, { target: { value: remoteHostId } });
     expect(screen.getByTestId('model-selector').dataset.remoteCodexTransport).toBe('psb');
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({
-      remoteHostId: 'psb-workspace:workspace-1',
+      remoteHostId,
     })));
     expect(onCreate.mock.calls[0][0]).not.toHaveProperty('workingDir');
   });

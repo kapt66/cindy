@@ -3,6 +3,7 @@ import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { SessionDeviceIndicator } from './SessionDeviceIndicator';
 import { SessionTaskMenu } from './sidebar/SessionTaskMenu';
 import { PluginUiSlot } from '@/cindy-brain/PluginUiContributions';
+import { SharedMekaReviewButton } from '@/cindy-brain/SharedMekaReviewButton';
 import { useRegisterSessionCollabTarget } from '@/features/session-collab/sessionCollab';
 /**
  * SessionContentHeader — 会话视图注入 ContentHeader 的中部内容
@@ -1018,11 +1019,14 @@ export function SessionContentHeader({
       {/* session-git-pr-context:当前分支 + 关联 PR 徽标(项目任务与对话一致;非 git 目录且无 PR 时自动隐藏) */}
       <GitContextBadge session={session} />
       <span className="ml-0.5 inline-flex shrink-0 items-center empty:hidden">
+        {sharedGuest && <SharedMekaReviewButton sessionId={session.id} deviceId={session.deviceLinkDeviceId}
+          disabled={readOnly || remoteSessionUnavailable || isRemoteSessionWriteBlocked(session) || session.status !== 'active'} />}
         <PluginUiSlot
           position="session.header"
           sessionId={session.id}
           remoteHostId={session.remoteHostId}
           deviceLinkDeviceId={session.deviceLinkDeviceId}
+          mekaReviewSessionEligible={session.status === 'active' && isMekaSession && !remoteWritesBlocked}
         />
       </span>
 

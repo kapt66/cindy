@@ -70,6 +70,7 @@ import {
   type PsbSessionsReboundEvent,
   type PsbWorkspaceChangedEvent,
 } from '../shared/psb-remote-workspace';
+import { PSB_REMOTE_PROJECT_CHANNELS, type PsbRemoteProjectBridge } from '../shared/psb-remote-project';
 import type {
   PsbRunWorkspaceVcsActionResponse,
   PsbWorkspaceVcsNoticeEvent,
@@ -1010,13 +1011,13 @@ const fanOutPsbAdminStreamEvent = createIpcFanOut(PSB_ADMIN_CHANNELS.STREAM_EVEN
  */
 const fanOutMekaTaskEvent = createIpcFanOut(MEKA_REMOTE_TASK_CHANNELS.EVENT);
 
-function createPsbRemoteBridge(): PsbRemoteBridge {
+function createPsbRemoteBridge(): PsbRemoteBridge & PsbRemoteProjectBridge {
   /**
    * 服务器管理是 2026-12-03 的扩展面：不并回渲染层共享的 `PsbRemoteBridge`（那条接口由并行
    * 改动线维护），但 preload 实现必须带这些方法，缺了页面只能降级。返回类型仍是
    * `PsbRemoteBridge`（窄接口），扩展方法由 `PsbAdminWorkspaceServerBridge` 描述。
    */
-  const bridge: PsbRemoteBridge & PsbAdminWorkspaceServerBridge & MekaRemoteTaskBridge = {
+  const bridge: PsbRemoteBridge & PsbRemoteProjectBridge & PsbAdminWorkspaceServerBridge & MekaRemoteTaskBridge = {
     mekaTaskCatalog: () => ipcRenderer.invoke(MEKA_REMOTE_TASK_CHANNELS.CATALOG),
     mekaTaskList: (input) => ipcRenderer.invoke(MEKA_REMOTE_TASK_CHANNELS.LIST, input),
     mekaTaskDispatch: (input) => ipcRenderer.invoke(MEKA_REMOTE_TASK_CHANNELS.DISPATCH, input),
@@ -1027,6 +1028,25 @@ function createPsbRemoteBridge(): PsbRemoteBridge {
     mekaTaskUnsubscribe: (input) => ipcRenderer.invoke(MEKA_REMOTE_TASK_CHANNELS.UNSUBSCRIBE, input),
     onMekaTaskEvent: (handler) => fanOutMekaTaskEvent((payload) => handler(payload as MekaRemoteTaskEvent)),
     mekaWorkspaceVcs: (input) => ipcRenderer.invoke(MEKA_WORKSPACE_VCS_CHANNEL, input),
+    listRemoteProjectTemplates: () => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.TEMPLATES),
+    listProjects: () => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.LIST),
+    getProject: (projectId) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.GET, { projectId }),
+    createProject: (input) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.CREATE, input),
+    deleteProject: (projectId, confirmDirty) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.DELETE, { projectId, confirmDirty }),
+    projectVcs: (projectId, input) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.VCS, { projectId, ...(input ?? {}) }),
+    projectVcsCheck: (projectId, input) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.VCS_CHECK, { projectId, ...(input ?? {}) }),
+    projectVcsRepository: (projectId, input) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.VCS_REPOSITORY, { projectId, ...input }),
+    projectVcsRevert: (projectId, input) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.VCS_REVERT, { projectId, ...input }),
+    getProjectRuntimeContract: (projectId) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.RUNTIME_CONTRACT, { projectId }),
+    startProjectBuild: (projectId, input) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.BUILD_START, { projectId, ...(input ?? {}) }),
+    getProjectBuild: (projectId, taskId) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.BUILD_GET, { projectId, taskId }),
+    cancelProjectBuild: (projectId, taskId) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.BUILD_CANCEL, { projectId, taskId }),
+    listProjectBuildEvents: (projectId, taskId, afterSeq) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.BUILD_EVENTS, { projectId, taskId, afterSeq }),
+    downloadProjectBuildArtifact: (projectId, taskId, file) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.BUILD_ARTIFACT, { projectId, taskId, file }),
+    projectServer: (projectId, input) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.SERVER, { projectId, ...(input ?? {}) }),
+    projectServerAction: (projectId, input) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.SERVER_ACTION, { projectId, ...input }),
+    listProjectAgentSessions: (projectId) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.AGENT_SESSIONS, { projectId }),
+    createProjectAgentSession: (projectId, input) => ipcRenderer.invoke(PSB_REMOTE_PROJECT_CHANNELS.AGENT_SESSION_CREATE, { projectId, ...input }),
     status: () => ipcRenderer.invoke(PSB_REMOTE_CHANNELS.STATUS),
     listWorkspaces: (input) =>
       ipcRenderer.invoke(PSB_REMOTE_CHANNELS.LIST_WORKSPACES, input ?? {}),

@@ -12,6 +12,7 @@ import {
  * isCurrent revalidates the receipt, session root and account. No field here originates in plugin JSON. */
 export interface MekaP4Authorization {
   pluginId: string; workspaceRoot: string; isCurrent(): boolean; signal?: AbortSignal;
+  boundDirectory?: string; inspectPaths?: string[];
   review?: P4ReviewBinding;
   checks?: MekaP4CheckBinding;
   revalidate?: () => Promise<void>;
@@ -33,8 +34,10 @@ export interface MekaP4CheckBinding {
 }
 export interface MekaP4SlotDeps {
   authorize(ghostId: string, callId: string | undefined, request: MekaP4WorkspaceRequest): Promise<MekaP4Authorization | null>;
-  readSessionBinding?(sessionId: string): Promise<MekaP4SessionBinding | null>;
+  readSessionBinding?(sessionId: string, callId?: string): Promise<MekaP4SessionBinding | null>;
   readFocusedSession?(): Promise<MekaP4FocusedSession | null>;
+  readReviewOriginCapability?(sessionId: string, callId?: string): Promise<{ sessionId: string; canStartReview: boolean } | null>;
+  readReviewRunBinding?(runId: string): Promise<MekaP4ReviewRunBinding | null>;
   collectCandidateWorkspaces?(sessionId: string): Promise<MekaP4CandidateWorkspaces | null>;
   scanCandidateChanges?(sessionId: string, directories: string[]): Promise<MekaP4CandidateChanges | null>;
   execP4?: ExecP4;
@@ -44,6 +47,12 @@ export interface MekaP4SessionBinding {
   sessionId: string;
   workingDir?: string;
   psbWorkspace?: GhostPsbWorkspaceBinding;
+}
+export interface MekaP4ReviewRunBinding {
+  runId: string;
+  sessionId: string;
+  workingDir: string;
+  deviceId: string;
 }
 export interface MekaP4FocusedSession {
   sessionId: string | null;
@@ -75,14 +84,18 @@ export interface MekaP4CandidateChanges {
     error?: string;
   }>;
 }
-const envelope = { directory: z.string().min(1), callId: z.string().min(1).max(128).optional(), runId: z.string().min(1).max(128).optional() };
+const runId = z.string().min(1).max(128).refine(value => !/[\s\p{Cc}]/u.test(value));
+const callId = z.string().min(1).max(128).refine(value => !/[\s\p{Cc}]/u.test(value)).optional();
+const envelope = { directory: z.string().min(1), callId, runId: runId.optional() };
 const file = z.string().max(4096).refine(value => { try { relativeFile(value); return true; } catch { return false; } });
 const paths = z.array(file).min(1).max(4096);
 const cl = z.number().int().positive();
 const sessionId = z.string().min(1).max(200).refine(value => !/[\s\p{Cc}]/u.test(value));
 const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('focused_session') }),
-  z.strictObject({ action: z.literal('session_binding'), sessionId }),
+  z.strictObject({ action: z.literal('review_origin_capability'), sessionId, callId }),
+  z.strictObject({ action: z.literal('review_run_binding'), runId }),
+  z.strictObject({ action: z.literal('session_binding'), sessionId, callId }),
   z.strictObject({ action: z.literal('collect_candidate_workspaces'), sessionId }),
   z.strictObject({ action: z.literal('scan_candidate_changes'), sessionId,
     directories: z.array(z.string().min(1).max(4096).refine(value => !/\p{Cc}/u.test(value))).max(16) }),
@@ -97,7 +110,7 @@ const requestSchema = z.discriminatedUnion('action', [
 ]);
 export type MekaP4HostRequest = z.infer<typeof requestSchema>;
 type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, {
-  action: 'session_binding' | 'focused_session' | 'collect_candidate_workspaces' | 'scan_candidate_changes';
+  action: 'session_binding' | 'focused_session' | 'review_origin_capability' | 'review_run_binding' | 'collect_candidate_workspaces' | 'scan_candidate_changes';
 }>;
 const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED', message: string) => ({ ok: false as const, code, message });
 
@@ -150,6 +163,24 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
   if (!parsed.success) return failure('INVALID_REQUEST', 'Invalid P4 host request');
   const request = parsed.data;
   const cancelled = () => failure('CANCELLED', 'Workspace authorization expired');
+  if (request.action === 'review_run_binding') {
+    if (!deps.readReviewRunBinding) return failure('PERMISSION_DENIED', 'Plugin is not authorized to read review run bindings');
+    try {
+      const result = await deps.readReviewRunBinding(request.runId);
+      return result ? { ok: true as const, result } : failure('PERMISSION_DENIED', 'Review run is outside the authorized scope');
+    } catch {
+      return failure('P4_FAILED', 'Review run binding lookup failed');
+    }
+  }
+  if (request.action === 'review_origin_capability') {
+    if (!deps.readReviewOriginCapability) return failure('PERMISSION_DENIED', 'Plugin is not authorized to read review capability');
+    try {
+      const result = await deps.readReviewOriginCapability(request.sessionId, request.callId);
+      return result ? { ok: true as const, result } : failure('PERMISSION_DENIED', 'Review origin is outside the active tool call');
+    } catch {
+      return failure('P4_FAILED', 'Review capability lookup failed');
+    }
+  }
   if (request.action === 'collect_candidate_workspaces' || request.action === 'scan_candidate_changes') {
     const { collectCandidateWorkspaces, scanCandidateChanges } = deps;
     const read = request.action === 'collect_candidate_workspaces'
@@ -175,7 +206,7 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
   if (request.action === 'session_binding') {
     if (!deps.readSessionBinding) return failure('PERMISSION_DENIED', 'Plugin is not authorized to read session bindings');
     try {
-      const result = await deps.readSessionBinding(request.sessionId);
+      const result = await deps.readSessionBinding(request.sessionId, request.callId);
       if (!result) return { ok: false as const, error: { code: 'SESSION_NOT_FOUND' as const, message: 'Session not found' } };
       return { ok: true as const, result };
     } catch {
@@ -188,10 +219,11 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     if (!auth || !['meka-workspace', 'meka-p4'].includes(auth.pluginId)) return failure('PERMISSION_DENIED', 'Plugin is not authorized for P4');
     isCurrent = () => !auth.signal?.aborted && auth.isCurrent();
     if (!isCurrent()) return cancelled();
-    if (!path.isAbsolute(request.directory)) return failure('INVALID_REQUEST', 'Absolute workspace directory required');
-    if (!containsPath(auth.workspaceRoot, request.directory)) return failure('PERMISSION_DENIED', 'Directory outside authorized workspace');
+    const requestedDirectory = auth.boundDirectory ?? request.directory;
+    if (!path.isAbsolute(requestedDirectory)) return failure('INVALID_REQUEST', 'Absolute workspace directory required');
+    if (!containsPath(auth.workspaceRoot, requestedDirectory)) return failure('PERMISSION_DENIED', 'Directory outside authorized workspace');
     const root = await workspaceDirectory(auth.workspaceRoot);
-    const workspace = await bindWorkspace(request.directory, root), directory = workspace.root;
+    const workspace = await bindWorkspace(requestedDirectory, root), directory = workspace.root;
     if (!isCurrent()) return cancelled();
     const runner = createP4AtomicRunner({ execP4: deps.execP4, cli: auth.cli ?? deps.cli, review: auth.review, workspace, isCurrent,
       revalidate: auth.revalidate, revalidateWrite: auth.revalidateWrite, signal: auth.signal, authorizedRoot: root });
@@ -202,7 +234,7 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     };
     const dispatch = async () => {
       switch (request.action) {
-        case 'inspect_workspace': return runner.inspectWorkspace({ ...request, directory,
+        case 'inspect_workspace': return runner.inspectWorkspace({ ...request, directory, paths: auth.inspectPaths ?? request.paths,
           includeDiff: request.includeDiff ?? auth.pluginId === 'meka-workspace' });
         case 'prepare_cl': return runner.prepareCl({ ...request, directory });
         case 'shelve_for_review': {

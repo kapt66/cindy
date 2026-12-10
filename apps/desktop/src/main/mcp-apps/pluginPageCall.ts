@@ -21,9 +21,41 @@ export interface PluginPageCall {
   /** Tool visibility checked at dispatch: pages use `app` (default); answer components
    * may reach only tools the task's Agent can call (`model`). */
   audience?: 'app' | 'model';
+  /** Explicitly minted by the shared native review handler. Never decoded from tool args. */
+  sharedReview?: { isCurrent(): boolean; psbSessionId?: string; jiraKey: string };
   /** Native File bytes copied by Main; the plugin receives only the normal handoff. */
   attachmentBytes?: Uint8Array;
   assertCurrent(): Promise<void>;
+}
+
+const sharedReviewCalls = new Map<string, PluginPageCall & { sharedReview: NonNullable<PluginPageCall['sharedReview']> }>();
+
+export async function withSharedReviewCall<T>(callId: string, grant: PluginPageCall | undefined, execute: () => Promise<T>): Promise<T> {
+  if (!grant?.sharedReview) return execute();
+  await grant.assertCurrent();
+  sharedReviewCalls.set(callId, { ...grant, sharedReview: grant.sharedReview });
+  try { return await execute(); } finally { sharedReviewCalls.delete(callId); }
+}
+
+export function readSharedReviewCall(instance: string, callId: string) {
+  const grant = sharedReviewCalls.get(callId);
+  return grant?.instance === instance ? grant : undefined;
+}
+
+export async function authorizeSharedReviewRegistration(
+  grant: NonNullable<ReturnType<typeof readSharedReviewCall>>,
+  request: { pathname: string; sessionId: string; body: unknown; approvalRevision: string; assertCurrent(): void },
+): Promise<boolean> {
+  const { sharedReview, sessionId } = grant;
+  if (!sessionId || grant.revision !== request.approvalRevision || request.pathname !== '/api/auto-review/runs' ||
+      request.sessionId !== (sharedReview.psbSessionId ?? sessionId) || typeof request.body !== 'string') return false;
+  try {
+    const data = JSON.parse(request.body) as { jiraKey?: unknown } | null;
+    if (data?.jiraKey !== sharedReview.jiraKey) return false;
+    await grant.assertCurrent();
+    request.assertCurrent();
+    return sharedReview.isCurrent();
+  } catch { return false; }
 }
 
 /** A PSB header action uses task identity without restoring an Agent or granting local filesystem scope. */

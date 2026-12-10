@@ -198,8 +198,9 @@ function harness(options: {
         'stripLocalMentionChips', node => ts.isFunctionDeclaration(node)
           && node.name?.text === 'stripLocalMentionChips' ? node : undefined, {}),
     }),
-    // 目标转移里的渠道 UI 状态（远程工作区 = 并列位置渠道）：harness 只需要一个可调用的 setter。
+    // 目标转移会清理远程渠道的选择状态。
     setPsbChannelSelected: vi.fn(),
+    setPsbProjectChannelSelected: vi.fn(),
     evictDeviceCapabilities: vi.fn(), evictDeviceProviders: vi.fn(), evictDeviceGitSafetySettings: vi.fn(),
     prefetchDeviceCapabilities: vi.fn(), prefetchDeviceProviders: vi.fn(), prefetchDeviceGitSafetySettings: vi.fn(),
     setWtBranchPreferenceSaving: vi.fn(), setWtBranchSync: vi.fn(), setWtBranchPreferenceError: vi.fn(),

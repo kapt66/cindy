@@ -61,7 +61,7 @@ import { createLocalSessionRuntimeReader } from './localSessionRuntimeReader.js'
 import { createRuntimePluginTaskPrompt, createPrepareTaskRuntimePluginTurn, createRuntimePluginSettingsHandler, createRuntimePluginInputHooks, createCompanionPayloadPluginHandler } from './runtimePluginTaskBindings.js';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { readTaskRuntimePluginSettings, writeRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
-import { resolveGhostControlPointPlugin, getGhostRuntimePluginControl, composeGhostRuntimeContext, ghostTaskSystemPrompt, isPluginModelRouteAvailableNow, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
+import { readMekaWorkspaceReviewCapability, resolveGhostControlPointPlugin, getGhostRuntimePluginControl, composeGhostRuntimeContext, ghostTaskSystemPrompt, isPluginModelRouteAvailableNow, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
 import { getToolResultRetention } from '../cindy-brain/toolResultRetention.js';
 import { registerPreferenceControlIpc } from '../app-settings/preferences.js';
 import { configureModelSettingsActions } from '../app-settings/models.js';
@@ -21572,10 +21572,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     },
     psb: {
-      sessionStatus: id => getPsbRemoteService().sessionStatus(id),
+      sessionStatus: id => getPsbRemoteService().sessionTarget(id),
       listWorkspaces: () => getPsbRemoteService().listWorkspaces(),
       ensureWorkspaceLocked: (id, options) => getPsbRemoteService().ensureWorkspaceLocked(id, options),
       createSession: input => getPsbRemoteService().createSession(input),
+    },
+    project: {
+      listProjects: () => getPsbRemoteService().remoteProjects.listProjects(),
+      getProject: id => getPsbRemoteService().remoteProjects.getProject(id),
+      createProjectAgentSession: (id, input) => getPsbRemoteService().remoteProjects.createProjectAgentSession(id, input),
     },
   });
   const getProviderRoutingContext = () =>
@@ -25232,8 +25237,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       return psbSessionRebind.prepareForSend(sessionId);
     },
-    // psb: **每条用户消息**发送前的占用闸门（PSB 服务端拒绝未锁定者的写入）。非 psb 会话在这里
-    // 直接返回，不发任何请求。
+    // 写入前读取 PSB 会话归属。个人项目由 PSB 校验个人权限，共享工作区仍执行占用闸门。
+    // 非 PSB 会话直接返回。
     //
     // 口径（2026-11-27 用户复测）：会话创建后工作区可能被交接给别人，所以**不能**用 10s 会话快照
     // 或 1.5s 乐观缓存判断「还是我的」，也**不允许 fail-open**（读不到就继续发送）。每次发送都走
@@ -25249,6 +25254,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const psbSessionId = parsePsbRemoteHostId(remoteHostId ?? null);
       if (!psbSessionId) return;
       try {
+        // The service checks the authoritative PSB session before applying a workspace lock.
         await getPsbRemoteService().ensureWorkspaceLockedForSession(psbSessionId, {
           requireAuthoritative: true,
           // 隐式写路径：占用必须由用户确认，闸门不得替用户占用。
@@ -25909,7 +25915,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }, (sessionId, requestId) => {
     const session = pageApprovalSessions.get(requestId);
     if (session?.id === sessionId) allowHostPagePermission(session, requestId);
-  }, (win) => win === getDeepLinkMainWindow() || isSecondaryAppWindow(win));
+  }, (win) => win === getDeepLinkMainWindow() || isSecondaryAppWindow(win), readMekaWorkspaceReviewCapability);
   registerMakerSessionSendHandler(
     {
       handle(channel, handler) {

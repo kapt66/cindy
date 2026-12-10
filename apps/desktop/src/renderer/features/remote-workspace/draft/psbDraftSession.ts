@@ -26,11 +26,12 @@
  * 「成功 / 失败 / 在途合并 / 目标已变 / 回调不采纳」五条分支。
  */
 
-import type { NewMakerDraftPsbTarget } from '@/state/newMakerDraft';
+import { psbDraftProjectId, psbDraftWorkingDir, type NewMakerDraftPsbTarget } from '@/state/newMakerDraft';
+import type { PsbRemoteProjectBridge } from '../../../../shared/psb-remote-project';
 
 import {
   buildPsbRemoteHostId,
-  buildPsbVirtualWorkingDir,
+  isPsbSessionHeaderTransport,
   type PsbAgentKind,
 } from '../../../../shared/psb-remote-workspace';
 import type { PsbRemoteBridge } from '../bridge';
@@ -60,10 +61,7 @@ export function psbSessionOfTarget(
   return {
     sessionId,
     remoteHostId: buildPsbRemoteHostId(sessionId),
-    workingDir: buildPsbVirtualWorkingDir({
-      workspaceId: target.workspaceId,
-      directoryName: target.directoryName,
-    }),
+    workingDir: psbDraftWorkingDir(target),
   };
 }
 
@@ -87,6 +85,7 @@ export interface PsbSessionEnsureInput {
   /** PSB 会话标题（仅 PSB 侧展示；通常取首条消息的短标题）。 */
   title?: string | null;
   getBridge: () => PsbRemoteBridge | null;
+  projectBridge?: Pick<PsbRemoteProjectBridge, 'createProjectAgentSession'>;
   /** 结果落地前重新读草稿，确认仍指向同一个工作区（用户可能在等待期间换了目标）。 */
   isCurrentTarget: () => boolean;
   /**
@@ -126,6 +125,8 @@ export function createPsbSessionGate(): PsbSessionGate {
       if (inFlight) return inFlight;
       const bridge = getBridge();
       if (!bridge) return { ok: false, reason: 'unavailable' };
+      const projectId = psbDraftProjectId(target.workspaceId);
+      if (projectId && !input.projectBridge?.createProjectAgentSession) return { ok: false, reason: 'unavailable' };
 
       clientRequestId ??= createPsbClientRequestId();
       const requestId = clientRequestId;
@@ -158,8 +159,15 @@ export function createPsbSessionGate(): PsbSessionGate {
       };
       const session = (async (): Promise<PsbEnsureResult> => {
         try {
-          const created = await createSessionOnce(false);
+          const created = projectId
+            ? await input.projectBridge!.createProjectAgentSession(projectId, {
+                agentKind, clientRequestId: requestId, ...(title?.trim() ? { title: title.trim() } : {}),
+              })
+            : await createSessionOnce(false);
           const sessionId = created.session.id;
+          if (typeof sessionId !== 'string' || !isPsbSessionHeaderTransport(buildPsbRemoteHostId(sessionId))) {
+            throw new Error('Invalid PSB session identifier');
+          }
           if (!isCurrentTarget()) {
             // 目标已被换掉：这条会话没人接手，尽力停掉避免远端残留无名进程。
             // **不去重键**：重试仍用同一个键，PSB 会拿回同一条会话而不是再建一条。
@@ -216,6 +224,12 @@ export function releasePsbDraftTarget(
   const bridge = deps.getBridge();
   if (!bridge) return;
   const warn = deps.logWarn ?? (() => undefined);
+  if (psbDraftProjectId(target.workspaceId)) {
+    if (target.sessionId) {
+      void bridge.stopSession({ sessionId: target.sessionId }).catch((error) => warn('Could not stop abandoned project session', error));
+    }
+    return;
+  }
   const stopSettled = target.sessionId
     ? Promise.race([
         bridge.stopSession({ sessionId: target.sessionId }).catch((error) => {

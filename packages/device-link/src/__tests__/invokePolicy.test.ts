@@ -51,6 +51,9 @@ describe('remote invoke policy boundaries', () => {
   it.each(['desktop', 'mobile'] as const)('budgets MCP App loading on %s without replaying any operation', (platform) => {
     const channel = 'maker:mcp-apps:v1';
     expect(resolveRemoteInvokeTimeoutMs(channel, ['task', { op: 'open' }], platform)).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs(channel, ['task', {
+      op: 'meka-workspace-review-v1', action: 'submit', token: 'a'.repeat(64), jiraKey: 'PSBQA-1',
+    }], platform)).toBe(120_000);
     for (const op of ['poll', 'message', 'cancel-open', 'teardown'])
       expect(resolveRemoteInvokeTimeoutMs(channel, ['task', { op }], platform)).toBeUndefined();
     expect(isPeerResetRetryableReadChannel(channel)).toBe(false);

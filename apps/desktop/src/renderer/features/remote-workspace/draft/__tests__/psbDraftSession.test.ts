@@ -75,6 +75,26 @@ afterEach(() => {
 });
 
 describe('createPsbSessionGate', () => {
+  it('opens a personal project session without workspace creation, occupancy or release calls', async () => {
+    const createSession = vi.fn();
+    const stopSession = vi.fn().mockResolvedValue(undefined);
+    const releaseWorkspace = vi.fn();
+    const bridge = createBridge({ createSession, stopSession, releaseWorkspace });
+    const target = { ...TARGET, workspaceId: 'proj:personal-git' };
+    const createProjectAgentSession = vi.fn().mockResolvedValue({ session: { id: 'psb-1' } });
+    const result = await createPsbSessionGate().ensure({
+      ...ensureInput({ bridge }), target, projectBridge: { createProjectAgentSession },
+    });
+    expect(result).toEqual({
+      ok: true, session: { sessionId: 'psb-1', remoteHostId: 'psb:psb-1', workingDir: '/psb-project/personal-git' },
+    });
+    expect(createProjectAgentSession).toHaveBeenCalledWith('personal-git', expect.objectContaining({ agentKind: 'pi' }));
+    expect(createSession).not.toHaveBeenCalled();
+    releasePsbDraftTarget({ ...target, sessionId: 'psb-1' }, { getBridge: () => bridge });
+    expect(stopSession).toHaveBeenCalledWith({ sessionId: 'psb-1' });
+    expect(releaseWorkspace).not.toHaveBeenCalled();
+  });
+
   it('并发 ensure 共享同一次 createSession（双击不会建出两条 PSB 会话）', async () => {
     const pending = deferred<{ session: PsbDraftSession }>();
     const createSession = vi.fn(() => pending.promise);

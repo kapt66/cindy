@@ -19,6 +19,69 @@ import { MEKA_REMOTE_TASK_CHANNELS, PSB_CINDY_ROUTES, PSB_REMOTE_CHANNELS } from
 import { registerPsbRemoteIpc } from '../ipc';
 import type { PsbRemoteService } from '../index';
 import { createPsbApi } from '../psbClient';
+import { createPsbRemoteProjectClient } from '../projectClient';
+import { PSB_REMOTE_PROJECT_CHANNELS } from '../../../shared/psb-remote-project';
+import { PsbClientError } from '../psbClient';
+import { createPsbRemoteProjectBridge } from '../../cindy-brain/psbRemoteProjectBridge';
+
+it('carries a zero-dirty HTTP refusal to renderer IPC and the plugin Host with safe repository labels', async () => {
+  const summary = { dirtyRepoCount: 0, uncommittedFileCount: 0, unpushedCommitCount: 0, repos: [],
+    unverifiedRepos: [null, 'modules/api'] };
+  const fetch = vi.fn(async () => Response.json({ error: {
+    code: 'PROJECT_HAS_UNCOMMITTED_CHANGES',
+    message: '部分 Git 仓库没有可核验的上游状态，需要确认删除。',
+    details: { ...summary, unverifiedRepos: [...summary.unverifiedRepos, '/srv/private', '../other', 'Bearer fake-token'] },
+  } }, { status: 409 }));
+  const api = createPsbApi({
+    fetch,
+    getAuthState: () => ({ isAuthenticated: true, dataOwnerId: 'account', ownerGeneration: 1,
+      user: { id: 'member', orgSlug: 'xd', membershipKind: 'org' } } as AuthState),
+    tokens: { getToken: async () => 'test-bearer', invalidate: vi.fn() },
+    logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
+  });
+  const remoteProjects = createPsbRemoteProjectClient(api.remoteProjectRequest);
+  registerPsbRemoteIpc(() => ({ remoteProjects } as PsbRemoteService));
+  const host = createPsbRemoteProjectBridge({
+    getService: () => ({ status: () => ({ ready: true, host: 'psb.test' }), remoteProjects }),
+    getBackend: async () => 'psb',
+    captureScope: () => ({ generation: 1, isCurrent: () => true }),
+    confirm: async () => true,
+  });
+  const receipt = { ok: false, code: 'PROJECT_HAS_UNCOMMITTED_CHANGES', details: summary };
+  await expect(handlers.get(PSB_REMOTE_PROJECT_CHANNELS.DELETE)!('trusted', { projectId: 'p1' })).resolves.toEqual(receipt);
+  await expect(host.run({ action: 'projects.delete', input: { projectId: 'p1' } }, () => true, 'test-plugin'))
+    .resolves.toMatchObject({ ...receipt, contractVersion: 1 });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('rejects untrusted and unsafe project calls and transports structured refusal data', async () => {
+  const request = vi.fn(async () => ({ ok: true }));
+  const remoteProjects = createPsbRemoteProjectClient(request);
+  registerPsbRemoteIpc(() => ({ remoteProjects } as PsbRemoteService));
+  const invoke = (channel: string, payload: unknown, event = 'trusted') => handlers.get(channel)!(event, payload);
+  const C = PSB_REMOTE_PROJECT_CHANNELS;
+  await expect(invoke(C.DELETE, { projectId: 'p1' }, 'untrusted')).rejects.toThrow('untrusted renderer');
+  await expect(invoke(C.GET, { projectId: 'a..b' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  await expect(invoke(C.BUILD_GET, { projectId: 'p1', taskId: 'a/b' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  await expect(invoke(C.BUILD_ARTIFACT, { projectId: 'p1', taskId: 't1', file: '/secret' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  expect(request).not.toHaveBeenCalled();
+  for (const channel of [C.VCS_CHECK, C.VCS_REPOSITORY, C.VCS_REVERT, C.BUILD_START, C.SERVER_ACTION, C.AGENT_SESSION_CREATE]) {
+    await invoke(channel, { projectId: 'p1', instanceId: 'ignored', action: 'test' });
+    expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ body: { action: 'test' } }));
+  }
+  request.mockRejectedValueOnce(new PsbClientError({
+    code: 'CONFLICT', messageKey: 'remoteWorkspace.error.unknown', message: '/private',
+  }, 409, 'PROJECT_HAS_UNCOMMITTED_CHANGES', undefined, {
+    dirtyRepoCount: 1, uncommittedFileCount: 4, unpushedCommitCount: 2,
+    repos: [{ submodulePath: 'modules/app', path: '/private', token: 'secret' }],
+  }));
+  await expect(invoke(C.DELETE, { projectId: 'p1' })).resolves.toEqual({
+    ok: false, code: 'PROJECT_HAS_UNCOMMITTED_CHANGES', details: {
+      dirtyRepoCount: 1, uncommittedFileCount: 4, unpushedCommitCount: 2,
+      repos: [{ submodulePath: 'modules/app' }],
+    },
+  });
+});
 
 const handlers = vi.hoisted(() => new Map<string, (event: unknown, payload: unknown) => Promise<unknown>>());
 vi.mock('electron', () => ({

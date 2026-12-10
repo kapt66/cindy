@@ -1,10 +1,11 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
-import { handleMekaP4ElectronRequest, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
+import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
 import type { ExecP4, P4Record } from '../../meka-p4-host/index.js';
 import { createGhostInstallReceipt, GhostInstallReceiptStore } from '../ghostInstallReceipt.js';
 import { validateGhostManifest } from '../../../shared/ghost.js';
@@ -21,22 +22,23 @@ function fixture(overrides: Partial<MekaP4HostRouteDeps> = {}) {
   const execP4 = vi.fn<ExecP4>(async ([cmd], { directory: root }): Promise<P4Record[]> =>
     cmd === 'info' ? [{ clientName: 'client', userName: 'user', clientRoot: root }] : []);
   const runs = vi.fn(async () => []);
-  const session = vi.fn(async () => ({ workingDir: directory, status: 'active', remoteHostId: null }));
+  const session = vi.fn(async () => ({ workingDir: directory, status: 'active', remoteHostId: null, workspaceKind: 'meka' }));
   const deps: MekaP4HostRouteDeps = {
     current: () => true, approvedPlugin: () => ({ id: 'meka-workspace', revision: 'receipt-1' }),
     focusedSession: () => 'focused', callSession: (instance, callId) => instance === 'verified-instance' && callId === 'live' ? 'task-1' : undefined,
     session, runs, policy: vi.fn(), journalDirectory: path.join(directory, 'unused'), execP4,
-    deviceId: () => 'desktop-device', orcaCandidateMembers: async () => [], ...overrides,
+    deviceId: () => 'desktop-device', reviewAccountEmail: () => 'local@example.test',
+    orcaCandidateMembers: async () => [], ...overrides,
   };
   const send = vi.fn(async payload => dispatchMekaP4HostRequest(deps, 'verified-instance', payload));
   const bridge = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'verified-instance' }), send }).api;
-  return { bridge, send, execP4, runs, session };
+  return { bridge, send, execP4, runs, session, deps };
 }
 describe('Meka workspace candidate discovery and scan', () => {
   const collect = (sessionId: string) => ({ kind: 'meka-p4', action: 'collect_candidate_workspaces', sessionId });
   const scan = (sessionId: string, directories: string[]) => ({ kind: 'meka-p4', action: 'scan_candidate_changes', sessionId, directories });
   type Session = Awaited<ReturnType<MekaP4HostRouteDeps['session']>>;
-  const local = (workingDir: string, title?: string): Session => ({ status: 'active', workingDir, title });
+  const local = (workingDir: string, title?: string): Session => ({ status: 'active', workingDir, title, workspaceKind: 'meka' });
 
   it.each(['meka-p4', 'unrelated'])('denies candidate actions to %s before reading account data', async id => {
     const orcaCandidateMembers = vi.fn();
@@ -76,7 +78,8 @@ describe('Meka workspace candidate discovery and scan', () => {
       { sessionId: 'device-worker', executionDeviceId: 'other-device' },
     ]);
     const psbWorkspace = vi.fn(async (_sessionId, psbSessionId) => ({ sessionId: psbSessionId, workspaceId: 'workspace' }));
-    const h = fixture({ session, orcaCandidateMembers, psbWorkspace });
+    let focused = 'lead';
+    const h = fixture({ session, orcaCandidateMembers, psbWorkspace, focusedSession: () => focused });
     const sibling = { sourceKind: 'orca_worker', sessionId: 'sibling', sourceSessionIds: ['sibling'], canonicalDir: siblingDir };
     const remote = { sourceKind: 'orca_worker', sessionId: 'psb', sourceSessionIds: ['psb', 'psb-peer'],
       psbSessionId: 'remote-1', workspaceId: 'workspace', workerLabel: 'Remote' };
@@ -86,6 +89,7 @@ describe('Meka workspace candidate discovery and scan', () => {
         canonicalDir: directory, title: 'Lead task' }, sibling],
       linkedRemoteWorkspaces: [remote],
     } });
+    focused = 'worker';
     expect(await h.bridge.request(collect('worker'))).toEqual({ ok: true, result: {
       originSessionId: 'worker', deviceId: 'desktop-device',
       localCandidates: [{ sourceKind: 'main_session', sessionId: 'worker', sourceSessionIds: ['worker', 'lead'],
@@ -102,12 +106,16 @@ describe('Meka workspace candidate discovery and scan', () => {
 
   it('does not expand an absent, deleted, or Device Link origin into a team', async () => {
     const orcaCandidateMembers = vi.fn();
-    const h = fixture({ orcaCandidateMembers, session: async id => {
-      if (id === 'shared') return { status: 'active', workingDir: directory, deviceLinkDeviceId: 'shared-peer' };
-      if (id === 'deleted') return { status: 'deleted', workingDir: directory };
+    let focused = '';
+    const h = fixture({ orcaCandidateMembers, focusedSession: () => focused, session: async id => {
+      if (id === 'shared') return { ...local(directory)!, deviceLinkDeviceId: 'shared-peer' };
+      if (id === 'deleted') return { ...local(directory)!, status: 'deleted' };
+      if (id === 'ordinary') return { status: 'active', workingDir: directory };
+      if (id === 'psb') return { ...local(directory)!, remoteHostId: 'psb:upstream' };
       return null;
     } });
-    for (const id of ['missing', 'shared', 'deleted']) {
+    for (const id of ['missing', 'shared', 'deleted', 'ordinary', 'psb']) {
+      focused = id;
       expect(await h.bridge.request(collect(id))).toMatchObject({ code: 'PERMISSION_DENIED' });
       expect(await h.bridge.request(scan(id, [directory]))).toMatchObject({ code: 'PERMISSION_DENIED' });
     }
@@ -122,7 +130,7 @@ describe('Meka workspace candidate discovery and scan', () => {
     const link = path.join(project, 'junction');
     await symlink(outside, link, 'junction');
     const orcaCandidateMembers = vi.fn().mockResolvedValueOnce([{ sessionId: 'worker' }]).mockResolvedValue([]);
-    const h = fixture({ orcaCandidateMembers, session: async id => local(id === 'worker' ? worker : project) });
+    const h = fixture({ orcaCandidateMembers, focusedSession: () => 'lead', session: async id => local(id === 'worker' ? worker : project) });
     expect(await h.bridge.request(collect('lead'))).toMatchObject({ ok: true, result: {
       localCandidates: [{ canonicalDir: project }, { canonicalDir: worker }],
     } });
@@ -151,7 +159,7 @@ describe('Meka workspace candidate discovery and scan', () => {
       if (command === 'fstat' || command === 'changes') return [];
       throw new Error('Unexpected P4 command');
     });
-    const h = fixture({ execP4, session: async id => local(id === 'lead' ? dirty : id === 'clean' ? clean : failed),
+    const h = fixture({ execP4, focusedSession: () => 'lead', session: async id => local(id === 'lead' ? dirty : id === 'clean' ? clean : failed),
       orcaCandidateMembers: async () => [{ sessionId: 'clean' }, { sessionId: 'failed' }] });
     const dirtyRequest = process.platform === 'win32' ? dirty.toUpperCase() : dirty;
     expect(await h.bridge.request(scan('lead', [failed, dirtyRequest, clean]))).toEqual({ ok: true, result: {
@@ -173,15 +181,113 @@ describe('Meka workspace candidate discovery and scan', () => {
     let approved = true;
     const approvedPlugin = () => approved ? { id: 'meka-workspace', revision: 'receipt' } : null;
     const revoke = async () => { approved = false; return []; };
-    const reader = fixture({ approvedPlugin, orcaCandidateMembers: revoke });
+    const reader = fixture({ approvedPlugin, focusedSession: () => 'lead', orcaCandidateMembers: revoke });
     expect(await reader.bridge.request(collect('lead'))).toMatchObject({ code: 'CANCELLED' });
     expect(reader.execP4).not.toHaveBeenCalled();
 
     approved = true;
     const execP4 = vi.fn<ExecP4>(revoke);
-    const scanner = fixture({ approvedPlugin, execP4 });
+    const scanner = fixture({ approvedPlugin, focusedSession: () => 'lead', execP4 });
     expect(await scanner.bridge.request(scan('lead', [directory]))).toMatchObject({ code: 'CANCELLED' });
     expect(execP4).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Meka review origin authorization', () => {
+  const request = (action: string, sessionId: string) => ({ kind: 'meka-p4', action, sessionId });
+  const capability = (sessionId: string) => request('review_origin_capability', sessionId);
+
+  it.each([
+    { mekaProjectId: 'project', mekaRoleId: 'role' },
+    { workspaceKind: 'meka' },
+    { mekaRole: 'programmer' },
+  ])('accepts an active host row with persisted identity %o', async identity => {
+    const h = fixture({ session: async () => ({ status: 'active', workingDir: null, ...identity }) });
+    expect(await h.bridge.request(capability('focused'))).toEqual({ ok: true, result: { sessionId: 'focused', canStartReview: true } });
+    expect(await h.bridge.request({ kind: 'meka-p4', action: 'focused_session' })).toEqual({ ok: true, result: { sessionId: 'focused' } });
+    expect(h.execP4).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {}, { mekaProjectId: 'incomplete' }, { workspaceKind: 'meka', remoteHostId: 'psb:session' },
+    { workspaceKind: 'meka', deviceLinkDeviceId: 'guest-mirror' }, { workspaceKind: 'meka', status: 'archived' },
+  ])('denies origins without the host-side Meka identity %o', async fields => {
+    const h = fixture({ session: async () => ({ status: 'active', workingDir: directory, ...fields }) });
+    expect(await h.bridge.request(capability('focused'))).toEqual({ ok: true, result: { sessionId: 'focused', canStartReview: false } });
+    expect(await h.bridge.request(request('session_binding', 'focused'))).toMatchObject({ ok: false });
+    expect(await h.bridge.request(request('collect_candidate_workspaces', 'focused'))).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    expect(await h.bridge.request({ kind: 'meka-p4', action: 'inspect_workspace', directory })).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    expect(h.execP4).not.toHaveBeenCalled();
+  });
+
+  it('does not allow a supplied ID to select another session, even when that row would qualify', async () => {
+    const h = fixture();
+    expect(await h.bridge.request(capability('different'))).toEqual({ ok: true, result: { sessionId: 'different', canStartReview: false } });
+    expect(await h.bridge.request(request('collect_candidate_workspaces', 'different'))).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    expect(await h.bridge.request(request('session_binding', 'different'))).toMatchObject({ ok: false });
+    expect(h.session).not.toHaveBeenCalled();
+    const trusted = fixture({ authorizedReviewSessionId: 'host-task' });
+    expect(await trusted.bridge.request(capability('host-task'))).toMatchObject({ ok: true, result: { canStartReview: true } });
+    expect(await trusted.bridge.request(capability('focused'))).toMatchObject({ ok: true, result: { canStartReview: false } });
+  });
+
+  it('keeps manual P4 inspection available in an ordinary local session', async () => {
+    const h = fixture({ approvedPlugin: () => ({ id: 'meka-p4', revision: 'manual' }),
+      session: async () => ({ status: 'active', workingDir: directory }) });
+    expect(await h.bridge.request(capability('focused'))).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    expect(await h.bridge.request({ kind: 'meka-p4', action: 'inspect_workspace', directory })).toMatchObject({ ok: true });
+  });
+
+  it('withholds discovered candidates if the origin loses its binding during the lookup', async () => {
+    let binding: string | null = 'programmer';
+    const h = fixture({ session: async () => ({ status: 'active', workingDir: directory, mekaRole: binding }),
+      orcaCandidateMembers: async () => { binding = null; return []; } });
+    expect(await h.bridge.request(request('collect_candidate_workspaces', 'focused'))).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+  });
+
+  it('uses the batch origin and single-session ID for PSB creation requests only', () => {
+    expect(mekaReviewStartSession('/api/auto-review/runs', 'POST', '{"sessionId":"one"}')).toBe('one');
+    expect(mekaReviewStartSession('/api/auto-review/runs/batch', 'POST', '{"originSessionId":"lead","items":[{"sessionId":"worker"}]}')).toBe('lead');
+    expect(mekaReviewStartSession('/api/auto-review/%72uns', 'POST', '{"originSessionId":"forged"}')).toBeNull();
+    expect(mekaReviewStartSession('/api/auto-review/runs/batch', 'POST', '{}')).toBeNull();
+    expect(mekaReviewStartSession('/api/auto-review/runs', 'GET', undefined)).toBeUndefined();
+    expect(mekaReviewStartSession('/api/auto-review/runs/id/submit-review', 'POST', '{}')).toBeUndefined();
+  });
+
+  it('keeps the Electron tool request on its original approved session across focus changes', async () => {
+    let focused = 'origin';
+    let revision = 'receipt';
+    let live = true;
+    let callInstance = 'verified-instance';
+    const h = fixture({
+      focusedSession: () => focused,
+      approvedPlugin: () => ({ id: 'meka-workspace', revision }),
+      reviewCallSession: (instance, callId, approvalRevision) =>
+        live && callId === 'call' && instance === callInstance && approvalRevision === 'receipt' ? 'origin' : null,
+    });
+    const invoke = (action: string, sessionId: string, callId?: string) => handleMekaP4ElectronRequest({
+      id: 1, isDestroyed: () => false,
+    }, 'verified-instance', { type: 'host-request', kind: 'meka-p4', action, sessionId, ...(callId ? { callId } : {}) },
+    () => 'verified-instance', (id, payload, current) => dispatchMekaP4HostRequest({ ...h.deps, current }, id, payload));
+    const capability = 'review_origin_capability';
+    expect(await invoke(capability, 'origin', 'call')).toEqual({ ok: true, result: { sessionId: 'origin', canStartReview: true } });
+    focused = 'other';
+    expect(await invoke(capability, 'origin')).toMatchObject({ ok: true, result: { canStartReview: false } });
+    expect(await invoke(capability, 'other')).toMatchObject({ ok: true, result: { canStartReview: true } });
+    expect(await invoke(capability, 'origin', 'call')).toEqual({ ok: true, result: { sessionId: 'origin', canStartReview: true } });
+    expect(await invoke('session_binding', 'origin', 'call')).toMatchObject({ ok: true, result: { sessionId: 'origin', workingDir: directory } });
+    expect(await invoke(capability, 'other', 'call')).toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(await invoke(capability, 'other', 'wrong-call')).toMatchObject({ code: 'PERMISSION_DENIED' });
+    focused = 'origin';
+    callInstance = 'different-instance';
+    expect(await invoke(capability, 'origin', 'call')).toMatchObject({ code: 'PERMISSION_DENIED' });
+    callInstance = 'verified-instance';
+    revision = 'reapproved';
+    expect(await invoke(capability, 'origin', 'call')).toMatchObject({ code: 'PERMISSION_DENIED' });
+    revision = 'receipt';
+    live = false;
+    expect(await invoke(capability, 'origin', 'call')).toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(await invoke(capability, 'origin')).toMatchObject({ ok: true, result: { canStartReview: true } });
   });
 });
 
@@ -189,7 +295,7 @@ describe('Meka P4 cindy.request route', () => {
   const focusedRequest = { kind: 'meka-p4', action: 'focused_session' };
 
   it('projects only the eligible focused local task to the approved workspace plugin', async () => {
-    const session = vi.fn(async () => ({ status: 'active', workingDir: directory, title: 'Review task', agentDeviceId: 'remote-agent' }));
+    const session = vi.fn(async () => ({ status: 'active', workingDir: directory, title: 'Review task', agentDeviceId: 'remote-agent', mekaProjectId: 'project', mekaRoleId: 'role' }));
     const h = fixture({ session });
     expect(await h.bridge.request(focusedRequest)).toEqual({
       ok: true, result: { sessionId: 'focused', title: 'Review task', workingDir: directory },
@@ -197,13 +303,6 @@ describe('Meka P4 cindy.request route', () => {
     expect(session).toHaveBeenCalledExactlyOnceWith('focused');
     expect(h.runs).not.toHaveBeenCalled();
     expect(h.execP4).not.toHaveBeenCalled();
-  });
-
-  it('returns the local session ID for a focused PSB task without requiring a working directory', async () => {
-    const h = fixture({ session: async () => ({ status: 'active', workingDir: null, title: 'Remote review', remoteHostId: 'psb:upstream' }) });
-    expect(await h.bridge.request(focusedRequest)).toEqual({
-      ok: true, result: { sessionId: 'focused', title: 'Remote review', isPsbRemote: true },
-    });
   });
 
   it('denies the meka-p4 plugin and skips the read if no task is focused', async () => {
@@ -242,11 +341,11 @@ describe('Meka P4 cindy.request route', () => {
     } });
     expect(await revoked.bridge.request(focusedRequest)).toMatchObject({ ok: false, code: 'CANCELLED' });
   });
-  it('reads an ordinary session binding without requiring focus, a review run, or P4', async () => {
+  it('reads an eligible bound task without a review run or P4', async () => {
     const h = fixture();
-    const result = await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'ordinary-session' });
-    expect(result).toEqual({ ok: true, result: { sessionId: 'ordinary-session', workingDir: directory } });
-    expect(h.session).toHaveBeenCalledExactlyOnceWith('ordinary-session');
+    const result = await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'focused' });
+    expect(result).toEqual({ ok: true, result: { sessionId: 'focused', workingDir: directory } });
+    expect(h.session).toHaveBeenCalledExactlyOnceWith('focused');
     expect(h.runs).not.toHaveBeenCalled();
     expect(h.execP4).not.toHaveBeenCalled();
   });
@@ -261,46 +360,24 @@ describe('Meka P4 cindy.request route', () => {
     expect(await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'missing' }))
       .toEqual({ ok: false, error: { code: 'SESSION_NOT_FOUND', message: 'Session not found' } });
   });
-  it('takes the PSB ID from the host row and projects only the bound workspace', async () => {
-    const psbWorkspace = vi.fn(async () => ({ sessionId: 'psb-session', workspaceId: 'psb-workspace', repoKey: 'gitlab:group/repo', title: 'excluded' }));
-    const h = fixture({ psbWorkspace, session: async () => ({ status: 'active', workingDir: '/psb-remote/game', remoteHostId: 'psb:psb-session' }) });
-    expect(await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'desktop-session' })).toEqual({
-      ok: true, result: { sessionId: 'desktop-session', workingDir: '/psb-remote/game',
-        psbWorkspace: { sessionId: 'psb-session', workspaceId: 'psb-workspace', repoKey: 'gitlab:group/repo' } },
-    });
-    expect(psbWorkspace).toHaveBeenCalledExactlyOnceWith('desktop-session', 'psb-session');
-    expect(h.execP4).not.toHaveBeenCalled();
-  });
-  it('withholds a PSB binding when the local row is rebound during lookup', async () => {
-    let remoteHostId = 'psb:previous';
-    const h = fixture({
-      session: async () => ({ status: 'active', workingDir: '/psb-remote/game', remoteHostId }),
-      psbWorkspace: async () => {
-        remoteHostId = 'psb:current';
-        return { sessionId: 'previous', workspaceId: 'old-workspace' };
-      },
-    });
-    expect(await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'desktop-session' }))
-      .toEqual({ ok: true, result: { sessionId: 'desktop-session' } });
-  });
   it('drops a binding read when account scope changes', async () => {
     let current = true;
     const h = fixture({ current: () => current, session: async () => {
       current = false;
       return { status: 'active', workingDir: directory };
     } });
-    expect(await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'desktop-session' }))
+    expect(await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'focused' }))
       .toMatchObject({ ok: false, code: 'CANCELLED' });
   });
   it('uses a local workspace with a remote Agent and rejects a device-link workspace', async () => {
     let deviceLinkDeviceId: string | null = null;
-    const h = fixture({ session: async () => ({ status: 'active', workingDir: directory, agentDeviceId: 'remote-agent', deviceLinkDeviceId }) });
+    const h = fixture({ session: async () => ({ status: 'active', workingDir: directory, workspaceKind: 'meka', agentDeviceId: 'remote-agent', deviceLinkDeviceId }) });
     const request = { kind: 'meka-p4', action: 'inspect_workspace', directory };
     expect(await h.bridge.request(request)).toMatchObject({ ok: true });
     deviceLinkDeviceId = 'remote-workspace';
     expect(await h.bridge.request(request)).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
-    expect(await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'desktop-session' }))
-      .toEqual({ ok: true, result: { sessionId: 'desktop-session' } });
+    expect(await h.bridge.request({ kind: 'meka-p4', action: 'session_binding', sessionId: 'focused' }))
+      .toMatchObject({ ok: false, error: { code: 'SESSION_NOT_FOUND' } });
   });
   it.each(['meka-workspace', 'meka-p4'])('dispatches the existing host-request envelope for approved %s', async id => {
     const h = fixture({ approvedPlugin: () => ({ id, revision: 'receipt-1' }) });
@@ -389,10 +466,12 @@ async function reviewFixture() {
   const changes = new Set<string>();
   const who = { userName: 'user', clientName: 'client', serverAddress: 'p4.example:1666' };
   const run: MekaP4Run = { id: 'run', sessionId: 'task-1', targetKey: root, jiraKey: 'ABC-1', projectKey: 'ABC',
-    targetType: 'local_p4', pipelineStage: 'organizing_cl', authorizedPaths: ['a.txt'], revision: 1, policyRevision: 0 };
+    targetType: 'local_p4', pipelineStage: 'organizing_cl', authorizedPaths: ['a.txt'], revision: 1, policyRevision: 0,
+    ownerEmail: 'local@example.test' };
   const execP4 = vi.fn<ExecP4>(async (args): Promise<P4Record[]> => {
     const [command, flag] = args, last = args.at(-1)!;
     if (command === 'info') return [{ ...who }];
+    if (command === 'changes') return [];
     if (command === 'reconcile') return [];
     if (command === 'change' && flag === '-i') { const id = String(++next); changes.add(id); return [{ data: 'Change ' + id + ' created.' }]; }
     if (command === 'change' && flag === '-o') return changes.has(last) ? [{ Client: who.clientName, User: who.userName, Change: last, Status: 'pending' }] : [];
@@ -410,16 +489,165 @@ async function reviewFixture() {
   });
   const deps: MekaP4HostRouteDeps = {
     current: () => true, approvedPlugin: () => ({ id: 'meka-workspace', revision: 'receipt' }),
-    callSession: () => 'task-1', focusedSession: () => 'task-1', session: async () => ({ status: 'active', workingDir: root }),
+    callSession: () => 'task-1', focusedSession: () => 'task-1', session: async () => ({ status: 'active', workingDir: root, workspaceKind: 'meka' }),
     runs: async () => [structuredClone(run)], policy: async () => ({ policyRevision: 0,
       localChecks: { allowedPathPrefixes: [], namePatterns: [], maxFileBytes: 1024, protectedPaths: [], checkerIds: [] }, risk: { pathPrefixes: [] } }),
-    journalDirectory: path.join(directory, 'journal'), execP4, deviceId: () => 'desktop-device', orcaCandidateMembers: async () => [],
+    journalDirectory: path.join(directory, 'journal'), execP4, deviceId: () => 'desktop-device',
+    reviewAccountEmail: () => 'local@example.test', orcaCandidateMembers: async () => [],
   };
   const invoke = (action: string, fields: object) => dispatchMekaP4HostRequest(deps, 'installed',
     { type: 'host-request', kind: 'meka-p4', action, directory: root, runId: run.id, ...fields });
   const prepare = (paths = ['a.txt']) => invoke('prepare_cl', { jiraKey: 'ABC-1', description: 'review', paths });
   return { deps, run, shelves, execP4, prepare, invoke, disk };
 }
+
+const runBinding = { type: 'host-request', kind: 'meka-p4', action: 'review_run_binding', runId: 'run' };
+
+it('resumes an unselected ordinary Orca workspace through its PSB run and keeps new-review reads restricted', async () => {
+  const f = await reviewFixture();
+  const root = f.run.targetKey;
+  Object.assign(f.run, { originSessionId: 'lead', sourceKind: 'orca_worker', sourceDeviceId: 'desktop-device', scopeLocked: true });
+  f.deps.focusedSession = () => null;
+  f.deps.orcaCandidateMembers = vi.fn(async () => [{ sessionId: 'lead' }, { sessionId: 'task-1' }]);
+  f.deps.session = async id => id === 'task-1' ? { status: 'active', workingDir: root } : null;
+  const read = (payload: unknown) => dispatchMekaP4HostRequest(f.deps, 'installed', payload);
+  expect(await read(runBinding)).toEqual({ ok: true, result: {
+    runId: 'run', sessionId: 'task-1', workingDir: root, deviceId: 'desktop-device',
+  } });
+  expect(f.deps.orcaCandidateMembers).toHaveBeenCalledWith('lead', 'task-1');
+  expect(f.execP4).not.toHaveBeenCalled();
+  f.deps.focusedSession = () => 'task-1';
+  expect(await read({ ...runBinding, action: 'session_binding', runId: undefined, sessionId: 'task-1' }))
+    .toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(await read({ type: 'host-request', kind: 'meka-p4', action: 'session_binding', sessionId: 'task-1' }))
+    .toMatchObject({ error: { code: 'SESSION_NOT_FOUND' } });
+  expect(await f.invoke('inspect_workspace', { runId: undefined })).toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(await f.invoke('inspect_workspace', { directory })).toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(await f.invoke('inspect_workspace', { paths: ['other.txt'] })).toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(f.execP4).not.toHaveBeenCalled();
+  f.deps.focusedSession = () => null;
+  expect(await f.invoke('inspect_workspace', { includeDiff: false })).toMatchObject({ ok: true, result: {
+    opened: [expect.objectContaining({ path: 'a.txt' })], fileDigests: { 'a.txt': digest('first') },
+  } });
+  expect(f.execP4.mock.calls.find(([args]) => args[0] === 'fstat')?.[0]).toEqual(['fstat', '-Ro', f.disk]);
+  expect(await f.prepare()).toMatchObject({ ok: true, result: { changelist: 31 } });
+});
+
+it.each([
+  ['wrong account', { ownerEmail: 'other@example.test' }],
+  ['wrong device', { sourceDeviceId: 'another-device' }],
+  ['foreign lease', { activeLease: { ownerEmail: 'local@example.test', deviceId: 'another-device', claimedStage: 'organizing_cl' } }],
+  ['terminal run', { pipelineStage: 'completed' }],
+  ['remote run', { targetType: 'psb_remote_git' }],
+  ['unrelated work session', { originSessionId: 'other-team', sourceKind: 'orca_worker' }],
+])('denies a binding and its P4 operation on %s', async (_reason, fields) => {
+  const f = await reviewFixture();
+  Object.assign(f.run, fields);
+  expect(await dispatchMekaP4HostRequest(f.deps, 'installed', runBinding)).toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(await f.prepare()).toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(f.execP4).not.toHaveBeenCalled();
+});
+
+it.each([{ deviceLinkDeviceId: 'host' }, { executionDeviceId: 'worker-host' }, { status: 'deleted' }])
+  ('rejects a local run whose authoritative work session became %o', async fields => {
+    const f = await reviewFixture();
+    f.deps.session = async () => ({ status: 'active', workingDir: f.run.targetKey, ...fields });
+    expect(await dispatchMekaP4HostRequest(f.deps, 'installed', runBinding)).toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(await f.prepare()).toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(f.execP4).not.toHaveBeenCalled();
+  });
+
+it('rejects a changed session directory and a concurrent PSB path change in the binding lookup', async () => {
+  const f = await reviewFixture();
+  const session = f.deps.session;
+  f.deps.session = async () => ({ status: 'active', workingDir: directory });
+  expect(await dispatchMekaP4HostRequest(f.deps, 'installed', runBinding)).toMatchObject({ code: 'PERMISSION_DENIED' });
+  const fetch = f.deps.runs;
+  f.deps.session = async id => {
+    const row = await session(id);
+    f.run.authorizedPaths = ['changed.txt'];
+    return row;
+  };
+  f.deps.runs = vi.fn(fetch);
+  expect(await dispatchMekaP4HostRequest(f.deps, 'installed', runBinding)).toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(f.deps.runs).toHaveBeenCalledTimes(2);
+  expect(f.execP4).not.toHaveBeenCalled();
+});
+
+it('keeps legacy single-run bindings usable without focus and cancels a late reply on account change', async () => {
+  const f = await reviewFixture();
+  f.deps.focusedSession = () => null;
+  expect(await dispatchMekaP4HostRequest(f.deps, 'installed', runBinding)).toMatchObject({ ok: true });
+  const fetch = f.deps.runs;
+  let current = true;
+  f.deps.current = () => current;
+  f.deps.runs = async (input, signal) => {
+    const rows = await fetch(input, signal);
+    current = false;
+    return rows;
+  };
+  expect(await dispatchMekaP4HostRequest(f.deps, 'installed', runBinding)).toMatchObject({ code: 'CANCELLED' });
+  expect(f.execP4).not.toHaveBeenCalled();
+});
+
+it.runIf(!!process.env.CINDY_MEKA_WORKSPACE_TEST_SOURCE)('runs the workspace plugin consumer through the host bridge after restart', async () => {
+  const source = await readFile(process.env.CINDY_MEKA_WORKSPACE_TEST_SOURCE!, 'utf8');
+  const f = await reviewFixture();
+  const origin = 'https://mekabot-test.meka.pawdy.fun';
+  Object.assign(f.run, { batchId: 'batch', originSessionId: 'lead', sourceKind: 'orca_worker',
+    sourceDeviceId: 'desktop-device', scopeLocked: true });
+  f.deps.focusedSession = () => null;
+  f.deps.orcaCandidateMembers = async () => [{ sessionId: 'lead' }, { sessionId: 'task-1' }];
+  f.deps.session = async id => id === 'task-1' ? { status: 'active', workingDir: f.run.targetKey } : null;
+  const send = vi.fn(async (payload: unknown) => dispatchMekaP4HostRequest(f.deps, 'installed', payload));
+  const bridge = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'installed' }), send }).api;
+  const requests: string[] = [];
+  let finishPoll!: () => void;
+  const poll = new Promise<void>(resolve => { finishPoll = resolve; });
+  runInNewContext(source, {
+    BroadcastChannel: class { postMessage() {} },
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    setTimeout: finishPoll, setInterval: () => 1, clearInterval: () => {},
+    cindy: {
+      request: async (payload: { kind: string }) => payload.kind === 'app-context'
+        ? { ok: true, context: { psbBaseUrl: origin, user: { email: f.run.ownerEmail } } }
+        : bridge.request(payload),
+      onHostMessage: () => {},
+      fetch: async (req: { url: string; body?: string }) => {
+        const pathname = new URL(req.url).pathname;
+        const route = pathname.slice('/api/auto-review'.length);
+        requests.push(route);
+        const body = req.body ? JSON.parse(req.body) : null;
+        let data: unknown;
+        switch (route) {
+          case '/dashboard': data = { items: [{ run: f.run }] }; break;
+          case '/runs/run': data = { run: f.run }; break;
+          case '/runs/run/claim':
+            expect(body.deviceId).toBe('desktop-device');
+            f.run.activeLease = { deviceId: body.deviceId, ownerEmail: f.run.ownerEmail!, claimedStage: f.run.pipelineStage };
+            data = { run: f.run, lease: { ...f.run.activeLease, leaseToken: 'fixture' } };
+            break;
+          case '/runs/run/progress':
+            expect(body).toMatchObject({ expectedRevision: 1, pipelineStage: 'local_checking', clNumber: 31,
+              fileDigests: { 'a.txt': digest('first') }, leaseToken: 'fixture' });
+            Object.assign(f.run, { pipelineStage: 'local_checking', clNumber: body.clNumber, revision: 2 });
+            data = { run: f.run };
+            break;
+          case '/runs/run/release': f.run.activeLease = null; data = { released: true }; break;
+          default: throw new Error('Unexpected fixture route ' + route);
+        }
+        return { ok: true, status: 200, body: JSON.stringify({ data }) };
+      },
+    },
+  });
+  await poll;
+  expect(send.mock.calls.map(([payload]) => payload)).toEqual([
+    { ...runBinding },
+    expect.objectContaining({ action: 'prepare_cl', runId: 'run', directory: f.run.targetKey, paths: ['a.txt'] }),
+  ]);
+  expect(requests).toEqual(['/dashboard', '/runs/run/claim', '/runs/run', '/runs/run/progress', '/runs/run/release']);
+  expect(f.run).toMatchObject({ pipelineStage: 'local_checking', clNumber: 31, revision: 2 });
+}, 15_000);
 
 it('binds two shelves of one run to separate CLs and refuses cleanup under an older CL receipt', async () => {
   const f = await reviewFixture();
@@ -453,7 +681,7 @@ it('checks the server-owned path list and stops a PSB cancellation between admis
   expect(f.execP4.mock.calls.some(([args]) => args[0] === 'change' && args[1] === '-i')).toBe(false);
 });
 
-it('does not shelve when the PSB version changes after the authoritative local check', async () => {
+it('does not shelve when the PSB version changes after the project policy read', async () => {
   const f = await reviewFixture();
   expect(await f.prepare()).toMatchObject({ ok: true });
   Object.assign(f.run, { clNumber: 31, revision: 2, pipelineStage: 'local_checking' });
@@ -463,12 +691,12 @@ it('does not shelve when the PSB version changes after the authoritative local c
     return policy(key, signal);
   };
   expect(await f.invoke('shelve_for_review', { changelist: 31 })).toMatchObject({
-    ok: true, result: { status: 'blocked', blocker: 'PSB review state or authorized scope changed' },
+    ok: false, code: 'P4_FAILED', message: 'PSB review state or authorized scope changed',
   });
   expect(f.shelves.size).toBe(0);
 });
 
-it.each(['prepare_cl', 'shelve_for_review'] as const)('retries %s at the same PSB revision after a failed write preflight', async action => {
+it.each(['prepare_cl', 'shelve_for_review'] as const)('retries %s at the same PSB revision after authority becomes unavailable', async action => {
   const f = await reviewFixture();
   if (action === 'shelve_for_review') {
     expect(await f.prepare()).toMatchObject({ ok: true });
@@ -485,9 +713,7 @@ it.each(['prepare_cl', 'shelve_for_review'] as const)('retries %s at the same PS
     action === 'prepare_cl' ? args[0] === 'change' && args[1] === '-i' : args[0] === 'shelve';
   f.execP4.mockClear();
   const rejected = await attempt();
-  expect(rejected).toMatchObject(action === 'prepare_cl'
-    ? { ok: false, message: 'PSB review authority unavailable' }
-    : { ok: true, result: { status: 'blocked', blocker: 'PSB review authority unavailable' } });
+  expect(rejected).toMatchObject({ ok: false, code: 'P4_FAILED', message: 'PSB review authority unavailable' });
   expect(f.execP4.mock.calls.filter(relevantWrite)).toHaveLength(0);
   const revision = f.run.revision;
   expect(await attempt()).toMatchObject({ ok: true, result: { changelist: 31 } });
@@ -553,7 +779,7 @@ it.each([
           installed, market: id => ledger.lookupInstallationForOidc(id, null), development,
           resolveConnectionPlugin: id => connection.resolve(id, { membershipId: 'member', membershipKind: 'org', orgId: 'org', orgSlug: 'org' })?.audience.split(':').at(-1) ?? null,
         }),
-        callSession: () => undefined, focusedSession: () => 'task-1', session: async () => ({ status: 'active', workingDir: directory }),
+        callSession: () => undefined, focusedSession: () => 'task-1', session: async () => ({ status: 'active', workingDir: directory, workspaceKind: 'meka' }),
         runs: async () => [], policy: async () => null, deviceId: () => 'desktop-device', orcaCandidateMembers: async () => [],
       }, source, body)),
   }).api;
