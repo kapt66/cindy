@@ -48,7 +48,7 @@ function p4Child(stdout?: string, pid = 99_999) {
   return child as unknown as ReturnType<typeof spawn>;
 }
 async function fixture(names = ['a.txt']) {
-  const calls: string[][] = [], states = new Map<string, P4Record>(), base = new Map<string, string>();
+  const calls: string[][] = [], states = new Map<string, P4Record>(), base = new Map<string, string | Buffer>();
   const unopened = new Map<string, P4Record>();
   const changes = new Map([[7, 'Pending']]), shelves = new Map<number, P4Record[]>();
   const submitted = new Map<string, P4Record>();
@@ -772,6 +772,39 @@ describe('controlled P4 operations', () => {
     expect(await f.runner.shelveForReview({ directory, changelist })).toMatchObject({ status: 'blocked', blocker: 'Shelf bytes differ: a.txt' });
     expect(f.calls.filter(c => c[0] === 'shelve')).toHaveLength(1);
   });
+  it.each(['text', 'unicode', 'utf8+l'])('verifies a %s shelf printed with CRLF against local LF bytes', async type => {
+    const f = await fixture();
+    const local = 'x'.repeat(64 * 1024 - 1) + '\nUnicode \u00e9\nstandalone\r';
+    const file = f.states.get('//depot/a.txt')!;
+    file.type = type;
+    await writeFile(file.clientFile, local);
+    const { changelist } = await f.prepare();
+    f.base.set(file.depotFile + '@=' + changelist, local.replaceAll('\n', '\r\n'));
+    await expect(f.runner.shelveForReview({ directory, changelist })).resolves.toMatchObject({
+      status: 'shelved', fileDigests: { 'a.txt': hash(local) },
+    });
+    await expect(f.runner.shelveForReview({ directory, changelist })).resolves.toMatchObject({ status: 'shelved' });
+    expect(f.calls.filter(([command]) => command === 'shelve')).toHaveLength(1);
+  });
+
+  it.each([
+    { type: 'text', local: Buffer.from('data\n'), printed: Buffer.from('date\r\n') },
+    { type: 'text', local: Buffer.from('data\rnext\n'), printed: Buffer.from('datanext\r\n') },
+    { type: 'text', local: Buffer.from([0x80, 0x0a]), printed: Buffer.from([0x81, 0x0d, 0x0a]) },
+    { type: 'binary+l', local: Buffer.from('data\n'), printed: Buffer.from('data\r\n') },
+    { type: 'utf16', local: Buffer.from('\ufeffdata\n', 'utf16le'), printed: Buffer.from('\ufeffdata\r\n', 'utf16le') },
+  ])('rejects non-equivalent $type shelf bytes', async ({ type, local, printed }) => {
+    const f = await fixture();
+    const file = f.states.get('//depot/a.txt')!;
+    file.type = type;
+    await writeFile(file.clientFile, local);
+    const { changelist } = await f.prepare();
+    f.base.set(file.depotFile + '@=' + changelist, printed);
+    await expect(f.runner.shelveForReview({ directory, changelist })).resolves.toEqual({
+      status: 'blocked', changelist, blocker: 'Shelf bytes differ: a.txt',
+    });
+  });
+
   it('blocks foreign server, mismatched submission receipt and unrelated empty CLs', async () => {
     const f = await fixture();
     const input = await f.ready();

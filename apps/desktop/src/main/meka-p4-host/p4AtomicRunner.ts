@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import { binaryFile, detectDigestDrift, exclusiveType, p4FileAction, relativeFile, type FileDigests, type GuardFile, type P4FileAction } from './p4Guards.js';
-import { bindWorkspace, containsPath, nestedGitDirectories, pathKey, sameObject, workspaceDigests, type WorkspaceFiles } from './p4WorkspaceFiles.js';
+import { bindWorkspace, containsPath, nestedGitDirectories, pathKey, readBounded, sameObject, workspaceDigests, type WorkspaceFiles } from './p4WorkspaceFiles.js';
 import { snapshotWritableRoots, insideWritableRoot, withReviewJournal, type WritableRoots, type P4Identity, type ReviewFile, type ReviewReceipt, type ReviewShelf, type SaveReview } from './p4ReviewJournal.js';
 import { cleanup, type CleanupRequest, type CleanupResult } from './p4Cleanup.js';
 import { diffP4Files, P4DiffUnavailable, readP4Text, type DiffStats, type SkippedP4Diff } from './p4Diff.js';
@@ -321,6 +321,22 @@ export async function depotDigest(run: Run, depotSpec: string) {
   if (value === null) throw new Error('Unable to verify depot bytes');
   return value;
 }
+function normalizeTextDigests(workspace: WorkspaceFiles, file: string) {
+  return workspace.withFile(file, async (handle, info) => {
+    const raw = createHash('sha256');
+    const normalized = createHash('sha256');
+    let trailingCR = false;
+    await readBounded(handle, info, bytes => {
+      raw.update(bytes);
+      const chunk = (trailingCR ? '\r' : '') + bytes.toString('latin1');
+      trailingCR = chunk.endsWith('\r');
+      const complete = trailingCR ? chunk.slice(0, -1) : chunk;
+      normalized.update(complete.replaceAll('\r\n', '\n'), 'latin1');
+    });
+    if (trailingCR) normalized.update('\r');
+    return { raw: raw.digest('hex'), normalized: normalized.digest('hex') };
+  });
+}
 function diffAgainstHave(workspace: WorkspaceFiles, run: Run, files: WorkspaceChange[], digests: FileDigests, tolerateUnreadable = false) {
   const have = new Map(files.map(f => [f.path, f.haveRev]));
   return diffP4Files(workspace, files, digests, async file => {
@@ -465,7 +481,7 @@ async function enrollUnopenedFiles(workspace: WorkspaceFiles, run: Run, receipt:
     if (!verified(await checkOpened())) throw new Error('Incomplete P4 reconcile for ' + action);
   }
 }
-export async function describeShelf(run: Run, receipt: ReviewReceipt, expected: ReviewShelf) {
+export async function describeShelf(run: Run, receipt: ReviewReceipt, expected: ReviewShelf, workspace?: WorkspaceFiles) {
   const cl = receipt.changelist!;
   const [row] = await run(['describe', '-S', '-s', String(cl)]);
   const stream = (receipt.identity as WorkspaceIdentity).stream;
@@ -478,8 +494,19 @@ export async function describeShelf(run: Run, receipt: ReviewReceipt, expected: 
     if (index === undefined || row['action' + index] !== file.action || row['type' + index] !== file.filetype) {
       throw new Error('Shelf metadata changed: ' + file.path);
     }
-    const actual = file.action.endsWith('delete') ? null : await depotDigest(run, file.depotFile + '@=' + cl);
-    if (actual !== expected.digests[file.path]) throw new Error('Shelf bytes differ: ' + file.path);
+    const expectedDigest = expected.digests[file.path];
+    const matches = file.action.endsWith('delete') ? expectedDigest === null :
+      await withDepotFile(run, file.depotFile + '@=' + cl, async scratch => {
+        const actual = await scratch.digest('content');
+        if (actual === null) throw new Error('Unable to verify depot bytes');
+        if (actual === expectedDigest) return true;
+        if (!workspace || !/^(text|unicode|utf8)(?:\+|$)/u.test(file.filetype)) return false;
+        const local = await normalizeTextDigests(workspace, file.path);
+        if (!local || local.raw !== expectedDigest) return false;
+        const printed = await normalizeTextDigests(scratch, 'content');
+        return printed?.raw === actual && printed.normalized === local.normalized;
+      });
+    if (!matches) throw new Error('Shelf bytes differ: ' + file.path);
   }
 }
 export interface ReviewOperation {
@@ -858,7 +885,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           if (versions && (!serverVersion || (shelf.serverVersion && shelf.serverVersion !== serverVersion))) {
             throw new Error('Shelf version changed');
           }
-          await describeShelf(run, receipt, shelf);
+          await describeShelf(run, receipt, shelf, workspace);
           if (versions && serverVersion !== await versions.readVersion({ receipt, signal })) throw new Error('Shelf changed during verification');
           await reconcile('create review shelf', async () => true);
           if (receipt.pending || receipt.last?.outcome === 'rejected') throw new Error('Unresolved review shelf creation');
