@@ -2,33 +2,34 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
-import { readSharedTaskMekaReviewRequest, SHARED_TASK_MEKA_REVIEW_OP, sharedTaskHostPeer } from '@cindy/device-link';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { GhostHostUiContribution } from '@cindy/plugin-protocol';
 
 import { PluginUiProvider, PluginUiSlot } from '@/cindy-brain/PluginUiContributions';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { MekaReviewSubmitDialogHost } from '@/features/meka-review/MekaReviewSubmitDialogHost';
 import type { Session } from '@/lib/ccAgent.types';
-import { toast } from '@/lib/toast';
-import { createSharedMekaReview } from '../../../../main/mcp-apps/sharedMekaReview';
 import { declaredSessionHeaderActions, type InstalledGhost } from '../../../../shared/ghost';
-import type { MekaReviewOpenRequestedPayload } from '../../../../shared/meka-review-submit';
+import { isMekaWorkspaceGhostId } from '../../../../shared/pluginIdentity';
 import { SessionContentHeader } from '../SessionContentHeader';
 
 const installed = vi.hoisted(() => ({ ghosts: [] as InstalledGhost[] }));
 const collab = vi.hoisted(() => ({ access: { accessMode: 'off', available: false } }));
 const translate = vi.hoisted(() => (key: string) => key);
+const openMekaReviewDialog = vi.hoisted(() => vi.fn());
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => installed.ghosts }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: translate }),
 }));
+vi.mock('@/features/meka-review/openMekaReviewDialog', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/features/meka-review/openMekaReviewDialog')>(),
+  openMekaReviewDialog,
+}));
 vi.mock('@/features/meka-review/MekaReviewSubmitDialog', () => ({
-  MekaReviewSubmitDialog: ({ open, sessionId, onClose }: {
-    open: boolean; sessionId: string | null; onClose: () => void;
-  }) => open ? <div role="dialog" aria-label="Native review">
-    <span>{sessionId}</span><button onClick={onClose}>Close review</button>
-  </div> : null,
+  MekaReviewSubmitDialog: ({ open, sessionId }: { open: boolean; sessionId: string | null }) =>
+    open ? <div role="dialog">{sessionId}</div> : null,
 }));
 vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: [] }) }));
 vi.mock('@/hooks/useSessionRunningStatus', () => ({ useSessionRunningStatus: () => ({ runningSessionIds: new Set() }) }));
@@ -53,16 +54,18 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  openMekaReviewDialog.mockClear();
   installed.ghosts = [];
   collab.access = { accessMode: 'off', available: false };
   setDataOwnerGeneration(null);
 });
 
 function plugin(id: string, title: string): InstalledGhost {
-  const tool = id === 'meka-workspace' ? 'auto_review_open' : 'run';
+  const meka = isMekaWorkspaceGhostId(id);
+  const tool = meka ? 'auto_review_open' : 'run';
   const contribution = {
     id: 'review', title, position: 'session.header', kind: 'button', tool,
-    contexts: id === 'meka-workspace' ? ['local', 'shared-guest'] : ['local', 'psb-remote', 'shared-guest'],
+    contexts: meka ? ['local', 'shared-guest'] : ['local', 'psb-remote', 'shared-guest'],
   } satisfies GhostHostUiContribution;
   const manifest = {
     schemaVersion: 3, id, name: title, kind: 'chip', entry: 'main.js', version: '1',
@@ -73,20 +76,6 @@ function plugin(id: string, title: string): InstalledGhost {
   return {
     manifest, enabled: true, dir: '/fixture/' + id, approval: { state: 'approved', revision: 'fixture' },
     approvedSessionHeaderActions: declaredSessionHeaderActions(manifest).map(({ stamp }) => stamp),
-  };
-}
-
-function reviewOpenRequests() {
-  const listeners = new Set<(payload: MekaReviewOpenRequestedPayload) => void>();
-  return {
-    bridge: { onOpenRequested: (listener: (payload: MekaReviewOpenRequestedPayload) => void) => {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    } },
-    emit: (payload: MekaReviewOpenRequestedPayload) => {
-      act(() => { for (const listener of listeners) listener(payload); });
-    },
-    listeners,
   };
 }
 
@@ -105,7 +94,7 @@ const scene = (session: Session, readOnly = false) => <MemoryRouter><ConfirmDial
   <PluginUiProvider><SessionContentHeader session={session} readOnly={readOnly} /></PluginUiProvider>
 </ConfirmDialogProvider></MemoryRouter>;
 
-it('opens the native review dialog from the header of active writable local Meka and PSB sessions', async () => {
+it('opens the native review dialog synchronously from active writable local Meka and PSB headers', () => {
   installed.ghosts = [plugin('meka-workspace', 'Workspace review'), plugin('meka-p4', 'Manual review'), plugin('fixture-tool', 'Other tool')];
   const invoke = vi.fn(async (_sessionId: string | null, _request: { op: string }) => ({}));
   vi.stubGlobal('electronAPI', { maker: { mcpApps: invoke, onPluginUiState: () => () => {} } });
@@ -140,9 +129,7 @@ it('opens the native review dialog from the header of active writable local Meka
     view.rerender(scene(eligible));
     otherControls();
     fireEvent.click(screen.getByRole('button', { name: 'Workspace review' }));
-    expect(screen.getByRole('dialog', { name: 'Native review' }).textContent).toContain(eligible.id);
-    fireEvent.click(screen.getByRole('button', { name: 'Close review' }));
-    expect(screen.queryByRole('dialog', { name: 'Native review' })).toBeNull();
+    expect(openMekaReviewDialog).toHaveBeenLastCalledWith({ sessionId: eligible.id });
   }
   expect(invoke.mock.calls.filter(([, request]) => request.op === 'plugin-action')).toHaveLength(0);
 });
@@ -156,29 +143,37 @@ it('keeps the legacy plugin action when the slot has no native open callback', a
   </PluginUiProvider>);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Workspace review' })));
   expect(invoke).toHaveBeenCalledWith('meka', expect.objectContaining({ op: 'plugin-action', id: 'review' }));
-  expect(screen.queryByRole('dialog', { name: 'Native review' })).toBeNull();
+  expect(openMekaReviewDialog).not.toHaveBeenCalled();
 });
 
-it('opens the native dialog for a focused eligible session or an explicit panel target', () => {
-  const requests = reviewOpenRequests();
-  const warning = vi.spyOn(toast, 'warning').mockReturnValue('fixture-warning');
-  vi.stubGlobal('electronAPI', { mekaReviewSubmit: requests.bridge });
-  const ordinary = ordinarySession();
-  const meka = { ...ordinary, id: 'meka', mekaProjectId: 'fixture-project', mekaRoleId: 'fixture-role' };
-  const view = render(scene(ordinary));
+it('intercepts the development workspace review immediately and deduplicates it with the released plugin', () => {
+  installed.ghosts = [plugin('meka-dev-meka-workspace-bd4f8b50', 'Workspace review')];
+  const invoke = vi.fn(async (_sessionId: string | null, _request: { op: string }) => ({}));
+  vi.stubGlobal('electronAPI', { maker: { mcpApps: invoke, onPluginUiState: () => () => {} } });
+  const session = { ...ordinarySession(), mekaProjectId: 'fixture-project', mekaRoleId: 'fixture-role' };
+  const view = render(scene(session));
 
-  requests.emit({ source: 'plugin_panel' });
-  expect(warning).toHaveBeenCalledExactlyOnceWith('mekaReviewSubmit.needEligibleSession');
-  expect(screen.queryByRole('dialog', { name: 'Native review' })).toBeNull();
-  requests.emit({ source: 'plugin_panel', sessionId: 'requested-meka' });
-  expect(screen.getByRole('dialog', { name: 'Native review' }).textContent).toContain('requested-meka');
-  fireEvent.click(screen.getByRole('button', { name: 'Close review' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Workspace review' }));
+  expect(openMekaReviewDialog).toHaveBeenCalledExactlyOnceWith({ sessionId: session.id });
+  expect(invoke.mock.calls.filter(([, request]) => request.op === 'plugin-action')).toHaveLength(0);
+  installed.ghosts = [...installed.ghosts, plugin('meka-workspace', 'Workspace review')];
+  view.rerender(scene(session));
+  expect(screen.getAllByRole('button', { name: 'Workspace review' })).toHaveLength(1);
+});
 
-  view.rerender(scene(meka));
-  requests.emit({ source: 'plugin_panel', sessionId: null });
-  expect(screen.getByRole('dialog', { name: 'Native review' }).textContent).toContain(meka.id);
+it('opens an explicit panel target without a mounted session header', () => {
+  let receive: ((payload: { sessionId: string; source: string }) => void) | undefined;
+  const unsubscribe = vi.fn();
+  vi.stubGlobal('electronAPI', { mekaReviewSubmit: { onOpenRequested: (listener: typeof receive) => {
+    receive = listener;
+    return unsubscribe;
+  } } });
+  const view = render(<MekaReviewSubmitDialogHost />);
+  expect(receive).toBeDefined();
+  act(() => receive?.({ sessionId: 'panel-target', source: 'plugin_panel' }));
+  expect(screen.getByRole('dialog').textContent).toBe('panel-target');
   view.unmount();
-  expect(requests.listeners.size).toBe(0);
+  expect(unsubscribe).toHaveBeenCalledOnce();
 });
 
 function guestSession(): Session {
@@ -189,125 +184,50 @@ function guestSession(): Session {
   };
 }
 
-it('uses the host form and its single-use token without installing the plugin on the guest', async () => {
-  installed.ghosts = [plugin('meka-p4', 'Manual review')];
+it('rechecks guest review availability as soon as collaboration switches to free and opens the native dialog', async () => {
   setDataOwnerGeneration('guest-account', 100);
   const session = guestSession();
-  let authorized = false;
-  const execute = vi.fn(async () => 'run-fixture');
-  const registryEntry = {};
-  const host = createSharedMekaReview({
-    read: async (sessionId, current) => current() ? {
-      sessionId, instanceId: 'host-plugin-instance', approvalRevision: 'host-approval', title: 'Host review',
-      sessionRevision: 'host-row', instance: registryEntry,
-    } : null,
-    execute,
-  });
-  const invoke = vi.fn(async (sessionId: string, input: Record<string, unknown>) => {
-    if (input.op !== SHARED_TASK_MEKA_REVIEW_OP) return {};
-    const { deviceId, ...raw } = input;
-    expect(deviceId).toBe(session.deviceLinkDeviceId);
-    const request = readSharedTaskMekaReviewRequest(raw);
-    if (!request) throw new Error('Invalid review request');
-    return host({ peer: 'guest-peer', sessionId, sharedTaskId: 'fixture', memberId: 'guest-member',
-      accountId: 'guest-account', isCurrent: () => authorized }, request);
-  });
-  const openRequests = reviewOpenRequests();
-  vi.stubGlobal('electronAPI', { maker: { mcpApps: invoke, onPluginUiState: () => () => {} },
-    mekaReviewSubmit: openRequests.bridge });
-  collab.access = { accessMode: 'exclusive', available: true };
+  const availability = vi.fn().mockResolvedValueOnce({ available: false })
+    .mockResolvedValue({ available: true });
+  vi.stubGlobal('electronAPI', { mekaReviewSubmit: { availability } });
   const view = render(scene(session));
-  const button = () => screen.queryByRole('button', { name: 'Host review' });
-  const requests = (action: string) => invoke.mock.calls.filter(([, packet]) => packet.action === action);
-  expect(button()).toBeNull();
-  collab.access = { accessMode: 'free', available: true };
+  expect(availability).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('button', { name: 'mekaReviewSubmit.title' })).toBeNull();
+  collab.access = { accessMode: 'exclusive', available: true };
+  view.rerender(scene(session));
+  expect(availability).toHaveBeenCalledTimes(1);
   view.rerender(scene(session, true));
-  expect(requests('availability')).toHaveLength(0);
-  await act(async () => view.rerender(scene(session)));
-  expect(button()).toBeNull();
-  authorized = true;
-  await act(async () => window.dispatchEvent(new Event('focus')));
-  expect(button()).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Manual review' })).toBeTruthy();
-  openRequests.emit({ source: 'plugin_panel', sessionId: session.id });
-  expect(screen.queryByRole('dialog', { name: 'Native review' })).toBeNull();
-  await act(async () => fireEvent.click(button()!));
-  expect(screen.getByRole('alertdialog', { name: 'Host review' })).toBeTruthy();
-  expect((screen.getByLabelText('JiraKey') as HTMLInputElement).maxLength).toBe(64);
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'commonUi.confirmDialog.cancel' })));
+  collab.access = { accessMode: 'free', available: false };
+  view.rerender(scene(session, true));
+  expect(availability).toHaveBeenCalledTimes(1);
+  view.rerender(scene(session));
+  expect(availability).toHaveBeenCalledTimes(2);
+  const target = { sessionId: session.id, deviceId: session.deviceLinkDeviceId };
+  expect(availability).toHaveBeenLastCalledWith(target);
+  const button = await screen.findByRole('button', { name: 'mekaReviewSubmit.title' });
+  fireEvent.click(button);
+  expect(openMekaReviewDialog).toHaveBeenCalledExactlyOnceWith(target);
   expect(screen.queryByRole('alertdialog')).toBeNull();
-  expect(requests('submit')).toHaveLength(0);
-  await act(async () => fireEvent.click(button()!));
-  fireEvent.change(screen.getByLabelText('JiraKey'), { target: { value: 'fixture-123' } });
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: '发起提审' })));
-  expect(requests('submit')).toEqual([[session.id, expect.objectContaining({
-    op: SHARED_TASK_MEKA_REVIEW_OP, deviceId: session.deviceLinkDeviceId,
-    token: expect.stringMatching(/^[a-f0-9]{64}$/u), jiraKey: 'FIXTURE-123',
-  })]]);
-  expect(execute).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ instanceId: 'host-plugin-instance' }),
-    'FIXTURE-123', expect.objectContaining({ memberId: 'guest-member' }), expect.any(Function), expect.any(AbortSignal),
-  );
-  expect(screen.getByText('run-fixture')).toBeTruthy();
 });
 
-it('discards stale host responses when the task, mode, permission, connection or account changes', async () => {
-  installed.ghosts = [];
+it('refreshes a temporarily unavailable guest review and ignores late results on a mode change', async () => {
   setDataOwnerGeneration('guest-account', 200);
   collab.access = { accessMode: 'free', available: true };
   const session = guestSession();
-  let available = true;
-  let finish: ((value: unknown) => void) | undefined;
-  let deferredAction = '';
-  const details = { token: 'a'.repeat(64), form: { title: 'Host form', submitText: 'Start review', label: 'Issue key', maxLength: 32 } };
-  const invoke = vi.fn(async (_sessionId: string, packet: { action?: string }) => {
-    if (packet.action === deferredAction) return new Promise(resolve => { finish = resolve; });
-    if (packet.action === 'availability') return { available, ...(available && { title: 'Host review' }) };
-    if (packet.action === 'open') return details;
-    return { registered: true, runId: 'run-current' };
-  });
-  vi.stubGlobal('electronAPI', { maker: { mcpApps: invoke } });
+  const availability = vi.fn().mockRejectedValueOnce(new Error('Link temporarily unavailable'))
+    .mockResolvedValueOnce({ available: true });
+  vi.stubGlobal('electronAPI', { mekaReviewSubmit: { availability } });
   const view = render(scene(session));
-  const button = () => screen.queryByRole('button', { name: 'Host review' });
-  await screen.findByRole('button', { name: 'Host review' });
-  deferredAction = 'open';
-  fireEvent.click(button()!);
-  view.rerender(scene({ ...session, id: 'shared-b' }));
-  await act(async () => finish?.(details));
-  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'mekaReviewSubmit.title' })).toBeNull();
+  await act(async () => window.dispatchEvent(new Event('cindy:shared-task-membership-changed')));
+  expect(screen.getByRole('button', { name: 'mekaReviewSubmit.title' })).toBeTruthy();
 
-  const open = async () => {
-    deferredAction = '';
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Host review' })));
-    expect(screen.getByRole('alertdialog', { name: 'Host form' })).toBeTruthy();
-  };
-  await open();
+  let complete: ((result: { available: boolean }) => void) | undefined;
+  availability.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+  act(() => window.dispatchEvent(new Event('focus')));
+  expect(complete).toBeDefined();
   collab.access = { accessMode: 'exclusive', available: true };
   view.rerender(scene(session));
-  expect(button()).toBeNull();
-  expect(screen.queryByRole('alertdialog')).toBeNull();
-  collab.access = { accessMode: 'free', available: true };
-  await act(async () => view.rerender(scene(session)));
-  await open();
-  available = false;
-  await act(async () => window.dispatchEvent(new Event('cindy:shared-task-membership-changed')));
-  expect(button()).toBeNull();
-  expect(screen.queryByRole('alertdialog')).toBeNull();
-  available = true;
-  await act(async () => window.dispatchEvent(new Event('focus')));
-  await open();
-  view.rerender(scene({ ...session, deviceLinkConnectionStatus: 'disconnected' }));
-  expect(button()).toBeNull();
-  expect(screen.queryByRole('alertdialog')).toBeNull();
-  await act(async () => view.rerender(scene(session)));
-  await open();
-  deferredAction = 'submit';
-  fireEvent.change(screen.getByLabelText('Issue key'), { target: { value: 'FIXTURE-124' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Start review' }));
-  await act(async () => {
-    setDataOwnerGeneration('another-guest', 201);
-    finish?.({ registered: true, runId: 'run-stale' });
-  });
-  expect(screen.queryByText('run-stale')).toBeNull();
-  expect(screen.queryByRole('alertdialog')).toBeNull();
+  await act(async () => complete?.({ available: true }));
+  expect(screen.queryByRole('button', { name: 'mekaReviewSubmit.title' })).toBeNull();
 });

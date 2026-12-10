@@ -4,7 +4,7 @@ import type { Editor } from '@tiptap/core';
 import { useTranslation } from 'react-i18next';
 import { getPluginToolUi, isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUiContribution, type GhostHostUiPosition } from '@cindy/plugin-protocol';
 import { getApprovedGhostHostUi, ghostInstallApprovalToken, GHOST_PIPE_CALL_MAX_TOTAL_MS, type InstalledGhost } from '../../shared/ghost';
-import { installedGhostStoragePart } from '../../shared/pluginIdentity';
+import { installedGhostStoragePart, isMekaWorkspaceGhostId } from '../../shared/pluginIdentity';
 import { useInstalledGhosts, readInstalledGhostsSnapshot } from './useInstalledGhosts';
 import { usePluginUiControl, usePluginUiControlStates } from './pluginUiControls';
 import { PLUGIN_UI_INTEREST_LIMIT, type PluginUiControlItem, type PluginUiControlState } from '../../shared/pluginUi';
@@ -208,8 +208,9 @@ interface Target {
   context?: Record<string, unknown> | (() => Record<string, unknown>);
 }
 function isMekaWorkspaceReview(entry: PluginUiEntry): boolean {
-  return entry.ghost.manifest.id === 'meka-workspace' && entry.contribution.position === 'session.header'
-    && entry.contribution.id === 'review';
+  const { position, id, kind, tool } = entry.contribution;
+  return isMekaWorkspaceGhostId(entry.ghost.manifest.id) && position === 'session.header' &&
+    id === 'review' && kind === 'button' && tool === 'auto_review_open';
 }
 
 function headerContext(target: Target, stickyDevice?: string): GhostSessionHeaderContext | null {
@@ -229,23 +230,30 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
   const mekaReviewEligible = !!target.sessionId && target.mekaReviewSessionEligible === true;
   const nativePsbReview = context === 'psb-remote' && !!target.onOpenMekaReviewDialog;
   const { role, tool, plugin } = target;
-  return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(entry => {
-    const { ghost, contribution: { contexts, kind, match, tool } } = entry;
-    const mekaReview = isMekaWorkspaceReview(entry);
-    // Existing installs declare the local review button. The host can open its native dialog on PSB too.
-    const psbReview = nativePsbReview && mekaReview && kind === 'button' && tool === 'auto_review_open';
-    return (!mekaReview || mekaReviewEligible && (context === 'local' || psbReview)) &&
-    (!context || (Array.isArray(contexts)
-      ? contexts.includes(context) || psbReview && contexts.includes('local')
-      : context === 'local' || psbReview)) &&
-    (!context || context === 'local' || !!tool && (() => {
-      const exposure = getPluginToolUi(ghost.manifest)?.tools[tool];
-      return !!exposure && (exposure.visibility === undefined || exposure.visibility.includes('app'));
-    })()) &&
-    (!match?.roles || !!role && match.roles.includes(role)) &&
-    (!match?.tools || !!tool && match.tools.includes(tool)) &&
-    (!match?.plugins || !!plugin && match.plugins.includes(plugin));
-  }), [entries, disabled, context, mekaReviewEligible, nativePsbReview, role, tool, plugin]);
+  return useMemo(() => {
+    if (!entries || disabled) return NO_ENTRIES;
+    let reviewShown = false;
+    return entries.filter(entry => {
+      const { ghost, contribution: { contexts, match, tool } } = entry;
+      const mekaReview = isMekaWorkspaceReview(entry);
+      if (mekaReview && reviewShown) return false;
+      // Existing installs declare the local review button. The host can open its native dialog on PSB too.
+      const psbReview = nativePsbReview && mekaReview;
+      const matches = (!mekaReview || mekaReviewEligible && (context === 'local' || psbReview)) &&
+        (!context || (Array.isArray(contexts)
+          ? contexts.includes(context) || psbReview && contexts.includes('local')
+          : context === 'local' || psbReview)) &&
+        (!context || context === 'local' || !!tool && (() => {
+          const exposure = getPluginToolUi(ghost.manifest)?.tools[tool];
+          return !!exposure && (exposure.visibility === undefined || exposure.visibility.includes('app'));
+        })()) &&
+        (!match?.roles || !!role && match.roles.includes(role)) &&
+        (!match?.tools || !!tool && match.tools.includes(tool)) &&
+        (!match?.plugins || !!plugin && match.plugins.includes(plugin));
+      if (mekaReview && matches) reviewShown = true;
+      return matches;
+    });
+  }, [entries, disabled, context, mekaReviewEligible, nativePsbReview, role, tool, plugin]);
 }
 
 export const usePluginUiMessageMenuEntries = (target: Target) => useEntries('message.menu', target);
@@ -569,11 +577,6 @@ function EntryControl({ entry, sessionId, clientId, active, appearance, sharedDe
   useEffect(() => { if (!active || state?.disabled || !visible) setOpen(false); }, [active, state?.disabled, visible]);
   const run = async (next?: string) => {
     if (pending || state?.disabled) return;
-    if (onOpenMekaReviewDialog && sessionId && !sharedDeviceId && isMekaWorkspaceReview(entry)
-      && action.kind === 'button' && action.tool === 'auto_review_open') {
-      onOpenMekaReviewDialog(sessionId);
-      return;
-    }
     setPending(true);
     try { await runPluginUiEntry(entry, sessionId, next, undefined, sharedDeviceId); if (mounted.current && next !== undefined) setValue(next); }
     catch { if (mounted.current) toast.error(t('pluginUi.actionFailed')); }
@@ -628,9 +631,11 @@ function EntryControl({ entry, sessionId, clientId, active, appearance, sharedDe
         input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }} onUnavailable={() => setOpen(false)} /></Suspense>}
     </PopoverContent>
   </Popover>;
+  const openReview = onOpenMekaReviewDialog && sessionId && !sharedDeviceId && isMekaWorkspaceReview(entry)
+    ? () => onOpenMekaReviewDialog(sessionId) : undefined;
   const button = <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'} compact={header || sessionHeader}
     disabled={pending || state?.disabled} title={header ? undefined : controlTitle} aria-label={iconOnly ? title : undefined}
-    className={controlClass} style={controlStyle} onClick={() => void run()}>{pending && iconOnly ? <Spinner size={14} /> : label}</Button>;
+    className={controlClass} style={controlStyle} onClick={openReview ?? (() => void run())}>{pending && iconOnly ? <Spinner size={14} /> : label}</Button>;
   return header ? <Tip text={controlTitle} contentClassName={HEADER_TOOLTIP_CLASS}>{button}</Tip> : button;
 }
 

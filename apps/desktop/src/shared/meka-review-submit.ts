@@ -50,6 +50,7 @@ export interface MekaReviewCandidateRepo {
   sessionId: string;
   sourceSessionIds: string[];
   vcsState?: 'ready' | 'stale' | 'never_checked' | 'scanning' | 'local_pending';
+  scanError?: string | null;
   hasChanges: boolean;
   changedFiles: MekaReviewChangedFile[];
   existingActiveRun?: { runId: string; pipelineStage: string; revision: number } | null;
@@ -120,10 +121,12 @@ export interface MekaReviewSubmitBatchItem {
 
 export interface MekaReviewSubmitBatchRequest {
   originSessionId: string;
+  deviceId?: string | null;
   jiraKey: string;
   jiraTitle?: string;
   submitSummary?: string;
   reviewers?: string[];
+  autoMerge?: boolean;
   items: MekaReviewSubmitBatchItem[];
 }
 
@@ -138,14 +141,20 @@ export interface MekaReviewOpenRequestedPayload {
   source?: 'plugin_panel' | 'header' | string;
 }
 
+export interface MekaReviewAvailabilityResult {
+  available: boolean;
+  reason?: string;
+}
+
 export interface MekaReviewSubmitBridge {
-  searchJira: (params: { query?: string; projectKey?: string; requestId?: string }) => Promise<MekaReviewJiraSearchResponse>;
-  listReviewers: () => Promise<{ items: MekaReviewReviewerOption[] }>;
-  listCandidates: (params: { sessionId: string; jiraKey?: string; refreshRemoteVcs?: boolean }) => Promise<MekaReviewCandidatesResponse>;
-  readFileDiff: (params: MekaReviewFileDiffRequest) => Promise<MekaReviewFileDiffResponse>;
-  analyzeScope: (params: MekaReviewScopeAnalyzeRequest) => Promise<MekaReviewScopeAnalyzeResult>;
-  cancel: (params: { requestId: string }) => Promise<{ cancelled: boolean }>;
-  submitBatch: (params: MekaReviewSubmitBatchRequest) => Promise<MekaReviewSubmitBatchResponse>;
+  availability: (params: { sessionId: string; deviceId?: string | null }) => Promise<MekaReviewAvailabilityResult>;
+  searchJira: (params: { query?: string; projectKey?: string; requestId?: string; deviceId?: string | null; sessionId?: string | null }) => Promise<MekaReviewJiraSearchResponse>;
+  listReviewers: (params?: { deviceId?: string | null; sessionId?: string | null }) => Promise<{ items: MekaReviewReviewerOption[] }>;
+  listCandidates: (params: { sessionId: string; jiraKey?: string; refreshRemoteVcs?: boolean; deviceId?: string | null }) => Promise<MekaReviewCandidatesResponse>;
+  readFileDiff: (params: MekaReviewFileDiffRequest & { deviceId?: string | null }) => Promise<MekaReviewFileDiffResponse>;
+  analyzeScope: (params: MekaReviewScopeAnalyzeRequest & { deviceId?: string | null }) => Promise<MekaReviewScopeAnalyzeResult>;
+  cancel: (params: { requestId: string; deviceId?: string | null }) => Promise<{ cancelled: boolean }>;
+  submitBatch: (params: MekaReviewSubmitBatchRequest & { deviceId?: string | null }) => Promise<MekaReviewSubmitBatchResponse>;
   onOpenRequested: (callback: (payload: MekaReviewOpenRequestedPayload) => void) => () => void;
 }
 

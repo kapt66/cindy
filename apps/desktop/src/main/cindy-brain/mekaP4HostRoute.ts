@@ -12,6 +12,7 @@ import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
 import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
 import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import { isMekaAssistantSession, type MekaAssistantSessionLike } from '../../shared/mekaAssistantSession.js';
+import { p4ScanDiagnostic } from '../meka-p4-host/p4AtomicRunner.js';
 
 export function approvedMekaP4Source(input: {
   instance: string; receipt: GhostInstallReceipt; installed: InstalledMarketManifestIdentity;
@@ -28,7 +29,7 @@ export function approvedMekaP4Source(input: {
   if (id !== 'meka-workspace' && id !== 'meka-p4') return null;
   if (identity.ghostId !== id) {
     // The existing Connection resolver proves this runtime ID was registered as an approved root development install.
-    if (id !== 'meka-workspace' || market.kind !== 'absent' || resolveConnectionPlugin() !== id) return null;
+    if (id !== 'meka-workspace' || resolveConnectionPlugin() !== id) return null;
   } else {
     if (market.kind !== 'found' || !market.record.installed || market.record.ghostId !== id ||
         market.record.source !== 'market' || market.record.namespace != null || market.record.sha256 !== receipt.packageSha256 ||
@@ -118,6 +119,7 @@ export interface MekaP4HostRouteDeps {
   openReviewDialog?(sessionId: string): boolean;
   /** Only supplied by the host after binding an invocation to a specific session. */
   authorizedReviewSessionId?: string;
+  nativeReviewCapability?: true;
   session(id: string): Promise<Session | null>;
   psbWorkspace?(sessionId: string, psbSessionId: string): Promise<GhostPsbWorkspaceBinding | undefined>;
   deviceId(): string;
@@ -280,8 +282,8 @@ export async function scanCandidateChanges(deps: CandidateDeps, sessionId: strin
   const results: MekaP4CandidateChanges['results'] = [];
   if (!roots.length) return { originSessionId: sessionId, results };
   await revalidateOrigin();
-  const cli = typeof deps.cli === 'function' ? await deps.cli() : deps.cli;
-  assertCurrent();
+  const getCli = async () => typeof deps.cli === 'function' ? deps.cli() : deps.cli;
+  let cli: ReturnType<typeof getCli> | undefined;
   const scans = new Map<string, MekaP4CandidateChanges['results'][number]>();
   for (const [index, root] of roots.entries()) {
     const directory = directories[index];
@@ -292,18 +294,20 @@ export async function scanCandidateChanges(deps: CandidateDeps, sessionId: strin
         const workspace = await bindWorkspace(root, root);
         assertCurrent();
         if (workspace.root !== root) throw new Error('Candidate workspace root changed');
-        const runner = createP4AtomicRunner({ execP4: deps.execP4, cli, authorizedRoot: root, workspace, isCurrent,
-          signal, revalidate: revalidateOrigin });
-        const { opened, p4Client } = await runner.inspectWorkspace({ directory: root, includeDiff: false, includeClient: nativeOrigin });
+        const profile = await (cli ??= getCli());
         assertCurrent();
-        const files = opened.map(file => ({
+        const runner = createP4AtomicRunner({ execP4: deps.execP4, cli: profile, authorizedRoot: root, workspace, isCurrent,
+          signal, revalidate: revalidateOrigin });
+        const { files: changed, p4Client } = await runner.scanWorkspaceChanges({ directory: root, includeClient: nativeOrigin });
+        assertCurrent();
+        const files = changed.map(file => ({
           path: file.path, action: candidateFileAction(file.action), isBinary: file.isBinary,
           ...(file.changelist === 'default' ? {} : { changelist: file.changelist }),
         }));
         scan = { directory, hasChanges: files.length > 0, files, ...(p4Client ? { p4Client } : {}) };
-      } catch {
+      } catch (error) {
         assertCurrent();
-        scan = { directory, hasChanges: false, files: [], error: 'Unable to scan P4 workspace' };
+        scan = { directory, hasChanges: false, files: [], error: p4ScanDiagnostic(error) };
       }
       scans.set(root, scan);
     }
@@ -379,10 +383,10 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   const isReviewSource = (id: string, callId?: string) => id === (callId !== undefined
     ? deps.reviewCallSession?.(instance, callId, approved.revision)
     : deps.authorizedReviewSessionId ?? deps.focusedSession());
-  const readReviewOrigin = async (id: string, callId?: string) => {
+  const readReviewOrigin = async (id: string, callId?: string, native = false) => {
     if (!candidateCurrent() || !isReviewSource(id, callId)) return null;
     const row = await deps.session(id);
-    return candidateCurrent() && isReviewSource(id, callId) && isMekaP4ReviewOrigin(row) ? row : null;
+    return candidateCurrent() && isReviewSource(id, callId) && (native ? isMekaNativeReviewOrigin(row) : isMekaP4ReviewOrigin(row)) ? row : null;
   };
   const reviewScopeCurrent = (id: string) => candidateCurrent() && isReviewSource(id);
   const assertReviewScope = (id: string) => {
@@ -395,12 +399,13 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   try {
   const result = await handleMekaP4HostRequest({
     execP4: deps.execP4,
-    openReviewDialog: approved.id === 'meka-workspace' ? async sessionId => {
-      return reviewScopeCurrent(sessionId) && isMekaNativeReviewOrigin(await deps.session(sessionId)) && reviewScopeCurrent(sessionId) &&
-        deps.openReviewDialog?.(sessionId) === true;
+    openReviewDialog: approved.id === 'meka-workspace' ? async requestedSessionId => {
+      const sessionId = requestedSessionId ?? deps.authorizedReviewSessionId ?? deps.focusedSession();
+      return !!sessionId && await readReviewOrigin(sessionId, undefined, true) !== null &&
+        reviewScopeCurrent(sessionId) && deps.openReviewDialog?.(sessionId) === true;
     } : undefined,
     readReviewOriginCapability: approved.id === 'meka-workspace' ? async (sessionId, callId) => {
-      const canStartReview = (await readReviewOrigin(sessionId, callId)) !== null;
+      const canStartReview = (await readReviewOrigin(sessionId, callId, deps.nativeReviewCapability)) !== null;
       return callId !== undefined && !isReviewSource(sessionId, callId) ? null : { sessionId, canStartReview };
     } : undefined,
     collectCandidateWorkspaces: approved.id === 'meka-workspace' ? async sessionId => {

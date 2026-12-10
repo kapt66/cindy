@@ -1,16 +1,12 @@
-import { randomBytes } from 'node:crypto';
-import type { SharedTaskMekaReviewRequest, SharedTaskMekaReviewResponse } from '@cindy/device-link';
+import type { createMekaReviewSubmitService } from '../meka-psb/mekaReviewSubmitService.js';
 
-interface ReviewBinding {
-  sessionId: string;
-  instanceId: string;
-  approvalRevision: string;
-  title: string;
-  /** Host-only fences for the session row and the approved registry entry. */
-  sessionRevision: string;
-  instance: object;
-}
+export const SHARED_MEKA_REVIEW_PROXY_OP = 'meka-workspace-review-v2';
+export const mekaReviewActions = [
+  'availability', 'search-jira', 'list-reviewers', 'list-candidates', 'read-file-diff', 'analyze-scope', 'cancel', 'submit-batch',
+] as const;
+export type MekaReviewAction = typeof mekaReviewActions[number];
 
+type ReviewService = ReturnType<typeof createMekaReviewSubmitService>;
 interface ReviewScope {
   peer: string;
   sessionId: string;
@@ -20,66 +16,72 @@ interface ReviewScope {
   isCurrent(): boolean;
 }
 
-const formLifetimeMs = 5 * 60_000;
-const maxForms = 256;
-const denied = () => new Error('MCP_APP_SOURCE_UNAVAILABLE');
-const keyOf = (scope: ReviewScope) => JSON.stringify([scope.peer, scope.sessionId, scope.sharedTaskId, scope.memberId, scope.accountId]);
+export function readSharedMekaReviewProxy(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const { op, action, input } = value as Record<string, unknown>;
+  if (op !== SHARED_MEKA_REVIEW_PROXY_OP || !mekaReviewActions.some(item => item === action) ||
+      Object.keys(value).length !== 3 || !input || typeof input !== 'object' || Array.isArray(input) || 'deviceId' in input) return null;
+  return { action: action as MekaReviewAction, input: input as Record<string, unknown> };
+}
+
+export function mekaReviewActionSessionId(action: MekaReviewAction, input: Record<string, unknown>): unknown {
+  if (action === 'submit-batch') return input.originSessionId;
+  return input.sessionId;
+}
 
 export function createSharedMekaReview(ports: {
-  read(sessionId: string, current: () => boolean): Promise<ReviewBinding | null>;
-  execute(binding: ReviewBinding, jiraKey: string, scope: ReviewScope, assertCurrent: () => Promise<void>, signal: AbortSignal): Promise<string>;
-  now?(): number;
+  authorize(sessionId: string, current: () => boolean): Promise<(() => boolean) | null>;
+  create(current: () => boolean, assertCanSubmit: () => Promise<void>): Promise<ReviewService>;
+  invoke(service: ReviewService, action: MekaReviewAction, input: unknown): Promise<unknown>;
+  audit(message: string, fields: Record<string, unknown>): void;
 }) {
-  const forms = new Map<string, { token: string; expiry: number; scope: ReviewScope; binding: ReviewBinding }>();
-  const running = new Set<string>();
-  const now = ports.now ?? (() => Date.now());
+  const instances = new Map<string, { current: () => boolean; service: Promise<ReviewService> }>();
+  const denied = () => new Error('MCP_APP_SOURCE_UNAVAILABLE');
 
-  return async (scope: ReviewScope, request: SharedTaskMekaReviewRequest): Promise<SharedTaskMekaReviewResponse> => {
-    if (!scope.isCurrent()) {
-      if (request.action === 'availability') return { available: false };
+  return async (scope: ReviewScope, request: NonNullable<ReturnType<typeof readSharedMekaReviewProxy>>): Promise<unknown> => {
+    const { action, input } = request;
+    const unavailable = () => {
+      if (action === 'availability') return { available: false };
       throw denied();
-    }
-    const key = keyOf(scope);
-    if (request.action === 'availability' || request.action === 'open') {
-      const binding = await ports.read(scope.sessionId, scope.isCurrent);
-      if (request.action === 'availability') return binding && scope.isCurrent()
-        ? { available: true, title: binding.title } : { available: false };
-      if (!binding || !scope.isCurrent() || running.has(key)) throw denied();
-      const time = now();
-      for (const [id, item] of forms) if (item.expiry <= time || !item.scope.isCurrent()) forms.delete(id);
-      if (!forms.has(key) && forms.size >= maxForms) throw denied();
-      const token = randomBytes(32).toString('hex');
-      forms.set(key, { token, expiry: time + formLifetimeMs, scope, binding });
-      return { token, form: { title: binding.title, submitText: '发起提审', label: 'JiraKey', maxLength: 64 } };
-    }
-    const form = forms.get(key);
-    if (!form || form.token !== request.token || form.expiry <= now() || running.has(key)) throw denied();
-    // Consume before any await. Neither a relay replay nor a parallel submit can run twice.
-    forms.delete(key);
-    running.add(key);
-    const current = () => scope.isCurrent() && form.scope.isCurrent();
-    const assertCurrent = async () => {
-      if (!current()) throw denied();
-      const latest = await ports.read(scope.sessionId, current);
-      if (!current() || !latest || latest.instance !== form.binding.instance ||
-          latest.approvalRevision !== form.binding.approvalRevision || latest.sessionRevision !== form.binding.sessionRevision)
-        throw denied();
     };
-    const lifetime = new AbortController();
-    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(90_000)]);
-    const watcher = setInterval(() => { if (!current()) lifetime.abort(denied()); }, 100);
-    watcher.unref?.();
-    try {
-      await assertCurrent();
-      signal.throwIfAborted();
-      const runId = await ports.execute(form.binding, request.jiraKey, scope, assertCurrent, signal);
-      await assertCurrent();
-      if (!/^[a-zA-Z0-9_-]{1,128}$/u.test(runId)) throw new Error('MCP_APP_ACTION_FAILED');
-      return { registered: true, runId };
-    } finally {
-      clearInterval(watcher);
-      lifetime.abort();
-      running.delete(key);
+    if (!scope.isCurrent() || (action !== 'cancel' && mekaReviewActionSessionId(action, input) !== scope.sessionId)) return unavailable();
+    const approvalCurrent = await ports.authorize(scope.sessionId, scope.isCurrent);
+    if (!scope.isCurrent() || !approvalCurrent?.()) return unavailable();
+    const actor = { sharedTaskId: scope.sharedTaskId, memberId: scope.memberId, accountId: scope.accountId, sessionId: scope.sessionId };
+    const key = JSON.stringify([scope.peer, actor]);
+    for (const [id, entry] of instances) {
+      if (entry.current()) continue;
+      instances.delete(id);
+      void entry.service.then(service => service.dispose(), () => {});
     }
+    let entry = instances.get(key);
+    if (!entry) {
+      if (action === 'cancel') return { cancelled: false };
+      if (instances.size >= 128) {
+        const oldest = instances.keys().next().value!;
+        void instances.get(oldest)!.service.then(service => service.dispose(), () => {});
+        instances.delete(oldest);
+      }
+      const current = () => scope.isCurrent() && approvalCurrent();
+      const service = ports.create(current, async () => {
+        if (!current()) throw denied();
+        const latest = await ports.authorize(scope.sessionId, current);
+        if (!latest?.() || !current()) throw denied();
+      });
+      entry = { current, service };
+      instances.set(key, entry);
+      const created = entry;
+      void service.catch(() => { if (instances.get(key) === created) instances.delete(key); });
+    }
+    const service = await entry.service;
+    const assertCurrent = () => {
+      if (!scope.isCurrent() || !approvalCurrent() || !entry.current()) throw denied();
+    };
+    assertCurrent();
+    if (action === 'submit-batch') ports.audit('shared review submission requested', actor);
+    const result = await ports.invoke(service, action, input);
+    if (action === 'submit-batch') ports.audit('shared review submission completed', actor);
+    assertCurrent();
+    return result;
   };
 }

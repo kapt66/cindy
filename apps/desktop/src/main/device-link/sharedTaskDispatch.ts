@@ -9,6 +9,7 @@ import { readSessionDiscussionMode, type CollabAccessMode } from '../../shared/s
 import { mentionsDiscussionExecutor } from '../discussion/discussionContextBuilder.js';
 import { OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES } from '../agent-app-update/constants.js';
 import { readSharedTaskMekaReviewRequest } from '@cindy/device-link';
+import { mekaReviewActionSessionId, readSharedMekaReviewProxy } from '../mcp-apps/sharedMekaReview.js';
 
 export type SharedTaskPeerCapture = NonNullable<ReturnType<SharedTaskHost['capturePeer']>> & { discussionLinkCurrent?: () => boolean };
 export interface SharedTaskInteractionCapture {
@@ -50,7 +51,9 @@ function collabAccessMode(sessionId: string): CollabAccessMode | undefined {
 }
 
 export function canUseSharedTaskMekaReview(capture: SharedTaskPeerCapture, sessionId: string): boolean {
-  return capture.author.sessionId === sessionId && collabAccessMode(sessionId) === 'free' &&
+  const mode = collabAccessMode(sessionId);
+  // Legacy shares grant agent input through live membership when no discussion override exists.
+  return capture.author.sessionId === sessionId && (mode === 'free' || mode === undefined) &&
     capture.isCurrent() && capture.authorize('input.send');
 }
 function sharedTaskSessionId(source: string): string | undefined {
@@ -321,10 +324,19 @@ export function assertSharedTaskReferences(value: unknown, sessionId: string, de
 export function assertSharedTaskPluginPageInvoke(
   capture: SharedTaskPeerCapture, args: unknown[], phase: 'invoke' | 'result' = 'invoke',
 ): void {
+  const proxy = readSharedMekaReviewProxy(args[1]);
+  if (proxy) {
+    assertCollabAccess(capture, proxy.action !== 'availability');
+    const sessionId = capture.author.sessionId;
+    if (args.length === 2 && args[0] === sessionId &&
+        (proxy.action === 'cancel' || mekaReviewActionSessionId(proxy.action, proxy.input) === sessionId) &&
+        (proxy.action === 'availability' ? capture.isCurrent() && capture.authorize('history.read')
+          : canUseSharedTaskMekaReview(capture, sessionId))) return;
+    deny();
+  }
   const review = readSharedTaskMekaReviewRequest(args[1]);
   if (review && args.length === 2 && args[0] === capture.author.sessionId &&
-      (canUseSharedTaskMekaReview(capture, capture.author.sessionId) ||
-        review.action === 'availability' && capture.isCurrent() && capture.authorize('history.read'))) return;
+      review.action === 'availability' && capture.isCurrent() && capture.authorize('history.read')) return;
   const action = readSharedTaskPluginAction(args[1]);
   const parsed = mcpAppOperationSchema.safeParse(args[1]);
   const rpc = parsed.success && parsed.data.op === 'message' ? record(parsed.data.message) : null;

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
 import type { ExecP4, P4Record } from '../../meka-p4-host/index.js';
+import { P4CliDiagnostic } from '../../meka-p4-host/p4CliDiscovery.js';
 import { createGhostInstallReceipt, GhostInstallReceiptStore } from '../ghostInstallReceipt.js';
 import { validateGhostManifest } from '../../../shared/ghost.js';
 import { installedMarketManifestIdentity } from '../../plugin-market/installedManifestIdentity.js';
@@ -149,14 +150,18 @@ describe('Meka workspace candidate discovery and scan', () => {
     await writeFile(path.join(dirty, 'new.uasset'), 'asset');
     await writeFile(path.join(dirty, 'note.txt'), 'changed');
     const execP4 = vi.fn<ExecP4>(async ([command], { directory: root }) => {
-      if (root === failed) throw new Error('Private diagnostics');
+      if (root === failed) throw new P4CliDiagnostic('P4 fstat: workspace does not match the P4 client view');
       if (command === 'info') return [{ clientName: 'client', userName: 'user', clientRoot: root }];
       if (command === 'fstat' && root === dirty) return [
         { clientFile: path.join(root, 'new.uasset'), depotFile: '//depot/new.uasset', action: 'move/add', type: 'binary', change: '42' },
         { clientFile: path.join(root, 'gone.uasset'), depotFile: '//depot/gone.uasset', action: 'move/delete', type: 'binary', change: '42' },
-        { clientFile: path.join(root, 'note.txt'), depotFile: '//depot/note.txt', action: 'edit', type: 'text', change: 'default' },
       ];
-      if (command === 'fstat' || command === 'changes') return [];
+      if (command === 'reconcile' && root === dirty) return [
+        { clientFile: 'note.txt', depotFile: '//depot/note.txt', action: 'edit', type: 'text' },
+        { clientFile: 'extra.txt', action: 'add', type: 'text' },
+        { clientFile: 'missing.txt', action: 'delete', type: 'text' },
+      ];
+      if (command === 'fstat' || command === 'reconcile') return [];
       throw new Error('Unexpected P4 command');
     });
     const h = fixture({ execP4, focusedSession: () => 'lead', session: async id => local(id === 'lead' ? dirty : id === 'clean' ? clean : failed),
@@ -164,16 +169,20 @@ describe('Meka workspace candidate discovery and scan', () => {
     const dirtyRequest = process.platform === 'win32' ? dirty.toUpperCase() : dirty;
     expect(await h.bridge.request(scan('lead', [failed, dirtyRequest, clean]))).toEqual({ ok: true, result: {
       originSessionId: 'lead', results: [
-        { directory: failed, hasChanges: false, files: [], error: 'Unable to scan P4 workspace' },
+        { directory: failed, hasChanges: false, files: [], error: 'P4 fstat: workspace does not match the P4 client view' },
         { directory: dirtyRequest, hasChanges: true, files: [
           { path: 'new.uasset', action: 'add', isBinary: true, changelist: 42 },
           { path: 'gone.uasset', action: 'delete', isBinary: true, changelist: 42 },
           { path: 'note.txt', action: 'edit', isBinary: false },
+          { path: 'extra.txt', action: 'add', isBinary: false },
+          { path: 'missing.txt', action: 'delete', isBinary: false },
         ] },
         { directory: clean, hasChanges: false, files: [] },
       ],
     } });
-    expect(execP4.mock.calls.map(([[command]]) => command)).toEqual(['fstat', 'fstat', 'info', 'changes', 'fstat', 'info', 'changes']);
+    expect(execP4.mock.calls.map(([[command]]) => command)).toEqual(['fstat', 'fstat', 'reconcile', 'info', 'fstat', 'reconcile', 'info']);
+    expect(execP4.mock.calls.filter(([[command]]) => command === 'reconcile').map(([args]) => args.slice(0, -1)))
+      .toEqual(Array.from({ length: 2 }, () => ['reconcile', '-n', '-l', '-e', '-a', '-d']));
     expect(h.runs).not.toHaveBeenCalled();
   });
 
@@ -227,6 +236,18 @@ describe('Meka review origin authorization', () => {
     expect(await h.bridge.request(request('session_binding', 'different'))).toMatchObject({ ok: false });
     expect(h.session).not.toHaveBeenCalled();
     const trusted = fixture({ authorizedReviewSessionId: 'host-task' });
+    expect(await trusted.bridge.request(capability('host-task'))).toMatchObject({ ok: true, result: { canStartReview: true } });
+    expect(await trusted.bridge.request(capability('focused'))).toMatchObject({ ok: true, result: { canStartReview: false } });
+  });
+
+  it('opens directly for the focused PSB session and scopes the native capability to the host-selected session', async () => {
+    const openReviewDialog = vi.fn(() => true);
+    const session = async () => ({ status: 'active', workingDir: null, remoteHostId: 'psb:remote-workspace' });
+    const h = fixture({ session, openReviewDialog });
+    expect(await h.bridge.request({ kind: 'meka-p4', action: 'open_review_dialog' })).toMatchObject({ ok: true });
+    expect(await h.bridge.request(request('open_review_dialog', 'other'))).toMatchObject({ ok: false });
+    expect(openReviewDialog.mock.calls).toEqual([['focused']]);
+    const trusted = fixture({ session, nativeReviewCapability: true, authorizedReviewSessionId: 'host-task' });
     expect(await trusted.bridge.request(capability('host-task'))).toMatchObject({ ok: true, result: { canStartReview: true } });
     expect(await trusted.bridge.request(capability('focused'))).toMatchObject({ ok: true, result: { canStartReview: false } });
   });
@@ -727,6 +748,8 @@ it.each([
   { id: 'meka-workspace', market: false, allowed: false },
   { id: 'meka-workspace', market: true, namespace: 'acme', allowed: false },
   { id: 'meka-dev-meka-workspace-12345678', market: false, registered: true, allowed: true },
+  { id: 'meka-dev-meka-workspace-12345678', market: true, registered: true, allowed: true },
+  { id: 'meka-dev-meka-workspace-12345678', market: true, allowed: false },
   { id: 'meka-dev-meka-workspace-12345678', market: false, allowed: false },
 ])('checks the installed receipt and channel through the Electron sender for $id ($allowed)', async example => {
   const packageSha256 = digest('fixture package');

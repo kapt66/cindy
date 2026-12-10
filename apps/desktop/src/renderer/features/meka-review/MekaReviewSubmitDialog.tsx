@@ -1,33 +1,37 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { Sparkles, X } from 'lucide-react';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type JSX } from 'react';
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type JSX } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
+import { useOptionalAuthUser } from '@/contexts/AuthContext';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { SessionCollabClientContext, type SessionCollabState } from '@/features/session-collab/sessionCollab';
+import { useSessionCollabAccess, useSessionCollabViewerEmail } from '@/features/session-collab/SessionCollabHostProvider';
 import { cn } from '@/lib/utils';
 
-import {
-  formatMekaReviewTitle,
-  type MekaReviewCandidateRepo,
-  type MekaReviewJiraIssue,
-  type MekaReviewReviewerOption,
-  type MekaReviewScopeRepoSuggestion,
-  type MekaReviewSubmitBatchResponse,
-  type MekaReviewSubmitBridge,
+import type {
+  MekaReviewCandidateRepo,
+  MekaReviewJiraIssue,
+  MekaReviewReviewerOption,
+  MekaReviewScopeRepoSuggestion,
+  MekaReviewSubmitBatchResponse,
+  MekaReviewSubmitBridge,
 } from '../../../shared/meka-review-submit';
 import { MekaReviewJiraPickerDialog } from './MekaReviewJiraPickerDialog';
 import { MekaReviewRepoFilesDialog } from './MekaReviewRepoFilesDialog';
-import { MekaReviewReviewerPickerDialog } from './MekaReviewReviewerPickerDialog';
-import { cancelReviewRequest, repoKindLabel } from './types';
+import { MekaReviewReviewerPickerDialog, reviewerEmail } from './MekaReviewReviewerPickerDialog';
+import { cancelReviewRequest, repoKindLabel, REVIEWERS_MAX } from './types';
 
 export interface MekaReviewSubmitDialogProps {
   open: boolean;
   sessionId: string | null;
+  deviceId?: string | null;
   onClose: () => void;
   onSubmitted?: (result: MekaReviewSubmitBatchResponse) => void;
 }
@@ -48,18 +52,69 @@ function selectedPaths(repo: MekaReviewCandidateRepo, selection: FileSelection):
   return repo.changedFiles.map(({ path }) => path).filter((path) => !override || override.has(path));
 }
 
-export function MekaReviewSubmitDialog(props: MekaReviewSubmitDialogProps): JSX.Element | null {
-  if (!props.open) return null;
-  return <OpenMekaReviewSubmitDialog key={props.sessionId} {...props} />;
+function useCollabReviewerEmails(sessionId: string | null): ReadonlySet<string> {
+  const access = useSessionCollabAccess(sessionId ?? undefined);
+  const viewerEmail = useSessionCollabViewerEmail();
+  const user = useOptionalAuthUser();
+  const collabClient = useContext(SessionCollabClientContext);
+  const { refresh } = access;
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const [fallbackAccess, setFallbackAccess] = useState<{ owner: typeof owner; state: SessionCollabState }>();
+
+  useEffect(() => {
+    if (!sessionId) return;
+    if (collabClient) {
+      refresh();
+      return;
+    }
+    // The app-level dialog can open outside the layout's collaboration provider.
+    const api = window.electronAPI?.mekaCollab;
+    if (!api || owner.dataOwnerId === null || access.available) return;
+    let current = true;
+    void api.getSession(owner.generation, sessionId).then((state) => {
+      if (current && getDataOwnerGeneration() === owner) setFallbackAccess({ owner, state });
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [access.available, collabClient, owner, refresh, sessionId]);
+
+  const snapshot = access.available ? access : fallbackAccess?.owner === owner ? fallbackAccess.state : access;
+  const email = (viewerEmail ?? user?.email)?.trim().toLowerCase();
+  const selfId = snapshot.isOwner ? snapshot.sessionOwnerId : undefined;
+  const emails = new Set<string>();
+  if (snapshot.accessMode && snapshot.accessMode !== 'off' && (email || selfId)) {
+    for (const member of snapshot.members) {
+      const address = member.email?.trim().toLowerCase();
+      if (address && member.id !== selfId && address !== email) emails.add(address);
+    }
+  }
+  return emails;
 }
 
-function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaReviewSubmitDialogProps): JSX.Element {
+export function MekaReviewSubmitDialog(props: MekaReviewSubmitDialogProps): JSX.Element | null {
+  if (!props.open) return null;
+  return <OpenMekaReviewSubmitDialog key={JSON.stringify([props.sessionId, props.deviceId ?? null])} {...props} />;
+}
+
+function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted }: MekaReviewSubmitDialogProps): JSX.Element {
   const { t } = useTranslation();
-  const bridge: MekaReviewSubmitBridge | undefined = window.electronAPI?.mekaReviewSubmit;
+  const api = window.electronAPI?.mekaReviewSubmit;
+  const bridge = useMemo<MekaReviewSubmitBridge | undefined>(() => {
+    if (!api || !deviceId) return api;
+    return {
+      ...api,
+      searchJira: (params) => api.searchJira({ ...params, deviceId, sessionId }),
+      readFileDiff: (params) => api.readFileDiff({ ...params, deviceId }),
+      cancel: (params) => api.cancel({ ...params, deviceId }),
+    };
+  }, [api, deviceId, sessionId]);
+  const collabEmails = useCollabReviewerEmails(sessionId);
   const [jira, setJira] = useState<MekaReviewJiraIssue>();
   const [summary, setSummary] = useState('');
-  const [reviewers, setReviewers] = useState<MekaReviewReviewerOption[]>([]);
+  const [reviewerOptions, setReviewerOptions] = useState<MekaReviewReviewerOption[] | 'failed'>();
+  const [reviewerSelection, setReviewerSelection] = useState<MekaReviewReviewerOption[]>();
+  const [autoMerge, setAutoMerge] = useState(false);
   const [repos, setRepos] = useState<MekaReviewCandidateRepo[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [projectKey, setProjectKey] = useState<string>();
   const [selection, setSelection] = useState<FileSelection>(() => new Map());
   const [loadingRepos, setLoadingRepos] = useState(Boolean(bridge && sessionId));
@@ -73,10 +128,31 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
   const scanGeneration = useRef(0);
   const active = useRef(false);
   const submissionPending = useRef(false);
-  const summaryEdited = useRef(false);
   const opener = useRef<HTMLElement | null>(null);
   const pickerTrigger = useRef<HTMLButtonElement | null>(null);
-  const summaryId = useId();
+  const autoMergeHintId = useId();
+  const autoMergeLabel = t('mekaReviewSubmit.autoMerge', '自动合并');
+
+  const shouldLoadReviewers = collabEmails.size > 0 || picker?.type === 'reviewers';
+  useEffect(() => {
+    if (!api || !sessionId || !shouldLoadReviewers || reviewerOptions !== undefined) return;
+    let current = true;
+    const request = deviceId ? api.listReviewers({ deviceId, sessionId }) : api.listReviewers();
+    void request.then(({ items }) => {
+      if (!current) return;
+      const byEmail = new Map<string, MekaReviewReviewerOption>();
+      for (const person of items) {
+        const email = reviewerEmail(person);
+        if (email && person.disciplines?.includes('program') && !byEmail.has(email)) byEmail.set(email, person);
+      }
+      setReviewerOptions([...byEmail.values()]);
+    }, () => { if (current) setReviewerOptions('failed'); });
+    return () => { current = false; };
+  }, [api, deviceId, reviewerOptions, sessionId, shouldLoadReviewers]);
+
+  const reviewers = reviewerSelection ?? (Array.isArray(reviewerOptions)
+    ? reviewerOptions.filter((person) => collabEmails.has(reviewerEmail(person))).slice(0, REVIEWERS_MAX)
+    : []);
 
   const cancelAnalysisRequest = useCallback(() => {
     const requestId = analysisRequest.current;
@@ -99,9 +175,10 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
     setLoadingRepos(true);
     setScanFailed(false);
     try {
-      const result = await bridge.listCandidates({ sessionId, ...(refresh && { refreshRemoteVcs: true }) });
+      const result = await bridge.listCandidates({ sessionId, ...(refresh && { refreshRemoteVcs: true }), ...(deviceId && { deviceId }) });
       if (generation !== scanGeneration.current) return;
       setRepos(result.candidates);
+      setWarnings(result.warnings ?? []);
       setProjectKey(result.projectKey);
       setSelection((previous) => {
         const next: FileSelection = new Map();
@@ -116,7 +193,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
     } finally {
       if (generation === scanGeneration.current) setLoadingRepos(false);
     }
-  }, [bridge, sessionId]);
+  }, [bridge, deviceId, sessionId]);
 
   useEffect(() => { void loadRepos(); }, [loadRepos]);
 
@@ -129,13 +206,18 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
   const selectJira = (issue: MekaReviewJiraIssue) => {
     if (issue.key !== jira?.key) {
       clearAnalysis();
-      if (!summaryEdited.current) setSummary('');
+      setSummary('');
     }
     setJira(issue);
     setPicker(undefined);
   };
 
-  const hasChanges = repos.some(({ changedFiles }) => changedFiles.length > 0);
+  const rows = repos.map((repo) => {
+    const error = repo.scanError?.trim() || (repo.vcsState === 'local_pending' && !repo.changedFiles.length ? warnings[0] : undefined);
+    return { repo, key: repoIdentity(repo), paths: error ? [] : selectedPaths(repo, selection), error };
+  });
+  const scannableRepos = rows.filter(({ error }) => !error).map(({ repo }) => repo);
+  const hasChanges = scannableRepos.some(({ changedFiles }) => changedFiles.length > 0);
   const analyze = async () => {
     if (!bridge || !sessionId || !jira || !hasChanges || analysisRequest.current) return;
     const requestId = crypto.randomUUID();
@@ -143,7 +225,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
     setAnalyzing(true);
     setAnalysisFeedback(undefined);
     try {
-      const result = await bridge.analyzeScope({ requestId, sessionId, jira, candidates: repos });
+      const result = await bridge.analyzeScope({ requestId, sessionId, jira, candidates: scannableRepos, ...(deviceId && { deviceId }) });
       if (analysisRequest.current !== requestId) return;
       if (!result.ok) {
         if (!result.cancelled) setAnalysisFeedback({ type: 'failed' });
@@ -151,12 +233,12 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
       }
       const suggestions = new Map(result.repos.map((repo) => [JSON.stringify([repo.repoKey, repo.targetKey]), repo]));
       const next: FileSelection = new Map();
-      for (const repo of repos) {
+      for (const repo of scannableRepos) {
         const suggestion = suggestions.get(JSON.stringify([repo.repoKey, repo.targetKey]));
         next.set(repoIdentity(repo), new Set(suggestion?.selectedPaths ?? []));
       }
       setSelection(next);
-      if (!summaryEdited.current) setSummary(result.suggestedSummary ?? '');
+      setSummary(result.suggestedSummary ?? '');
       setAnalysisFeedback({ type: 'applied', repos: result.repos.filter(({ reason }) => Boolean(reason)) });
     } catch {
       if (analysisRequest.current === requestId) setAnalysisFeedback({ type: 'failed' });
@@ -168,10 +250,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
     }
   };
 
-  const rows = repos.map((repo) => ({ repo, key: repoIdentity(repo), paths: selectedPaths(repo, selection) }));
   const included = rows.filter(({ paths }) => paths.length > 0);
   const fileCount = included.reduce((total, { paths }) => total + paths.length, 0);
-  const preview = jira && formatMekaReviewTitle({ jiraKey: jira.key, jiraTitle: jira.summary, submitSummary: summary });
   const submit = async () => {
     if (!bridge || !sessionId || !jira || !included.length || submissionPending.current) return;
     clearAnalysis();
@@ -184,8 +264,10 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
         originSessionId: sessionId,
         jiraKey: jira.key,
         jiraTitle: jira.summary,
-        submitSummary: summary.trim() || undefined,
-        reviewers: reviewers.map(({ email }) => email.trim().toLowerCase()),
+        ...(summary.trim() && { submitSummary: summary.trim() }),
+        ...(deviceId && { deviceId }),
+        autoMerge,
+        reviewers: reviewers.map(reviewerEmail),
         items: included.map(({ repo, paths }) => ({
           targetType: repo.targetType,
           repoKey: repo.repoKey,
@@ -215,8 +297,13 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
   };
 
   const openPicker = (next: Picker, trigger: HTMLButtonElement) => {
+    if (next.type === 'reviewers' && reviewerOptions === 'failed') setReviewerOptions(undefined);
     pickerTrigger.current = trigger;
     setPicker(next);
+  };
+  const refreshRepos = () => {
+    clearAnalysis();
+    void loadRepos(true);
   };
   const pickerProps = bridge && {
     bridge,
@@ -275,7 +362,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
               <div className="col-span-2 min-w-0">
                 {rows.length > 0 ? (
                   <ul className="divide-y divide-[var(--border-default)]" aria-busy={loadingRepos}>
-                    {rows.map(({ key, repo, paths }) => (
+                    {rows.map(({ key, repo, paths, error }) => (
                       <li key={key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-1.5 first:pt-0">
                         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                           <Tip text={repo.canonicalDir ?? repo.depotRoot ?? repo.repoKey} mono>
@@ -283,15 +370,27 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
                           </Tip>
                           <Badge>{repoKindLabel(t, repo.repoKind)}</Badge>
                           {repo.existingActiveRun && <Badge tone="outline">{t('mekaReviewSubmit.activeRunBadge', '进行中')}</Badge>}
-                          <span className="text-12 tabular-nums text-[var(--text-secondary)]">
-                            {repo.changedFiles.length
-                              ? t('mekaReviewSubmit.fileCountSelected', '已选 {{selected}} / 共 {{total}} 个文件', { selected: paths.length, total: repo.changedFiles.length })
-                              : t('mekaReviewSubmit.fileCountZero', '0 个修改')}
-                          </span>
+                          {error ? (
+                            <span className="basis-full break-words text-12 text-[var(--text-danger)]" role="alert">
+                              <span className="font-medium">{t('mekaReviewSubmit.scanFailed', '扫描失败')}</span> · {error}
+                            </span>
+                          ) : (
+                            <span className="text-12 tabular-nums text-[var(--text-secondary)]">
+                              {repo.changedFiles.length
+                                ? t('mekaReviewSubmit.fileCountSelected', '已选 {{selected}} / 共 {{total}} 个文件', { selected: paths.length, total: repo.changedFiles.length })
+                                : t('mekaReviewSubmit.fileCountZero', '0 个修改')}
+                            </span>
+                          )}
                         </div>
-                        <Button variant="secondary" size="sm" compact disabled={!repo.changedFiles.length || loadingRepos || submitting} onClick={(event) => openPicker({ type: 'files', repoKey: key }, event.currentTarget)}>
-                          {t('mekaReviewSubmit.selectFiles', '选择文件')}
-                        </Button>
+                        {error ? (
+                          <Button variant="secondary" size="sm" compact disabled={loadingRepos || submitting} onClick={refreshRepos}>
+                            {t('mekaReviewSubmit.retryScan', '重试')}
+                          </Button>
+                        ) : (
+                          <Button variant="secondary" size="sm" compact disabled={!repo.changedFiles.length || loadingRepos || submitting} onClick={(event) => openPicker({ type: 'files', repoKey: key }, event.currentTarget)}>
+                            {t('mekaReviewSubmit.selectFiles', '选择文件')}
+                          </Button>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -302,7 +401,16 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
                 ) : !scanFailed && (
                   <p className="py-1.5 text-13 text-[var(--text-secondary)]">{t('mekaReviewSubmit.noRepos', '暂无关联仓库')}</p>
                 )}
-                {scanFailed && <p role="alert" className="py-1.5 text-12 text-[var(--text-secondary)]">{errorMessage}</p>}
+                {scanFailed && (
+                  <div className="flex items-center justify-between gap-2 py-1.5">
+                    <p role="alert" className="text-12 text-[var(--text-danger)]">
+                      {t('mekaReviewSubmit.scanFailed', '扫描失败')} · {errorMessage}
+                    </p>
+                    <Button variant="secondary" size="sm" compact disabled={loadingRepos || submitting} onClick={refreshRepos}>
+                      {t('mekaReviewSubmit.retryScan', '重试')}
+                    </Button>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5">
                   {analyzing ? (
                     <div className="flex flex-wrap items-center gap-2">
@@ -320,10 +428,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
                       </span>
                     </Tip>
                   )}
-                  <Button className="ml-auto" tone="quiet" size="sm" compact disabled={!bridge || !sessionId || loadingRepos || submitting} onClick={() => {
-                    clearAnalysis();
-                    void loadRepos(true);
-                  }}>
+                  <Button className="ml-auto" tone="quiet" size="sm" compact disabled={!bridge || !sessionId || loadingRepos || submitting} onClick={refreshRepos}>
                     {t('mekaReviewSubmit.refreshRepos', '刷新仓库')}
                   </Button>
                 </div>
@@ -349,37 +454,31 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
             </div>
 
             <div className={FORM_ROW}>
-              <label htmlFor={summaryId} className={FIELD_LABEL}>{t('mekaReviewSubmit.fieldSummary', '提交摘要')}</label>
-              <div className="col-span-2 min-w-0">
-                <Input id={summaryId} size="sm" value={summary} disabled={submitting} onChange={(value) => {
-                  summaryEdited.current = true;
-                  setSummary(value);
-                }} />
-                {preview && (
-                  <p className="mt-1 truncate text-11 text-[var(--text-secondary)]" title={t('mekaReviewSubmit.titlePreview', '提交标题预览', { title: preview })}>
-                    {preview}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className={FORM_ROW}>
-              <div className={FIELD_LABEL}>{t('mekaReviewSubmit.fieldReviewers', '评审人')}</div>
+              <div className={FIELD_LABEL}>{t('mekaReviewSubmit.fieldReviewersOptional', '评审人（可选）')}</div>
               <div className="flex min-w-0 flex-wrap gap-1.5">
                 {reviewers.map((person) => (
-                  <Button key={person.email} size="xs" compact className="max-w-full" disabled={submitting} title={person.email} onClick={() => setReviewers((current) => current.filter(({ email }) => email !== person.email))}>
+                  <Button key={person.email} size="xs" compact className="max-w-full" disabled={submitting} title={person.email} onClick={() => setReviewerSelection(reviewers.filter(({ email }) => email !== person.email))}>
                     <span className="sr-only">{t('mekaReviewSubmit.clear', '清空')} </span>
                     <span className="truncate">{person.name || person.email}</span><X size={12} aria-hidden="true" />
                   </Button>
                 ))}
               </div>
               <div className="flex justify-end gap-1">
-                {reviewers.length > 0 && <Button tone="quiet" size="sm" compact disabled={submitting} onClick={() => setReviewers([])}>{t('mekaReviewSubmit.clear', '清空')}</Button>}
+                {reviewers.length > 0 && <Button tone="quiet" size="sm" compact disabled={submitting} onClick={() => setReviewerSelection([])}>{t('mekaReviewSubmit.clear', '清空')}</Button>}
                 <Button variant="secondary" size="sm" compact disabled={!bridge || !sessionId || submitting} onClick={(event) => openPicker({ type: 'reviewers' }, event.currentTarget)}>
                   {reviewers.length ? t('mekaReviewSubmit.changeReviewers', '修改') : t('mekaReviewSubmit.selectReviewers', '选择评审人')}
                 </Button>
               </div>
             </div>
+            <label className="flex cursor-pointer items-start gap-2 py-3 text-13 text-[var(--text-primary)]">
+              <Checkbox aria-label={autoMergeLabel} aria-describedby={autoMergeHintId} className="mt-0.5" checked={autoMerge} disabled={submitting} onChange={(event) => setAutoMerge(event.currentTarget.checked)} />
+              <span>
+                <span className="block font-medium">{autoMergeLabel}</span>
+                <span id={autoMergeHintId} className="mt-0.5 block text-12 text-[var(--text-secondary)]">
+                  {t('mekaReviewSubmit.autoMergeHint', '勾选后，本地与远程审查通过且为低风险时自动合并；未勾选则进入人工审查')}
+                </span>
+              </span>
+            </label>
           </div>
           <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-5 py-3">
             <div className="flex-1 text-12 tabular-nums text-[var(--text-secondary)]">
@@ -397,8 +496,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, onClose, onSubmitted }: MekaRev
           </footer>
 
           {pickerProps && picker?.type === 'jira' && <MekaReviewJiraPickerDialog {...pickerProps} projectKey={projectKey} onSelect={selectJira} />}
-          {pickerProps && picker?.type === 'reviewers' && <MekaReviewReviewerPickerDialog {...pickerProps} reviewers={reviewers} onConfirm={(people) => {
-            setReviewers(people);
+          {pickerProps && picker?.type === 'reviewers' && <MekaReviewReviewerPickerDialog {...pickerProps} people={reviewerOptions} collabEmails={collabEmails} reviewers={reviewers} onConfirm={(people) => {
+            setReviewerSelection(people);
             setPicker(undefined);
           }} />}
           {pickerProps && filePicker && sessionId && <MekaReviewRepoFilesDialog

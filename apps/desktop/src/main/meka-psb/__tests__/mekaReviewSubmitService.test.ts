@@ -14,12 +14,16 @@ const remote = { targetType: 'psb_remote_git' as const, repoKey: 'gitlab:team/ga
 const personal = { ...remote, repoKey: 'gitlab:team/tools', sourceKind: 'account_remote_project', targetKey: 'psb-proj:proj-2',
   workspaceId: 'proj:proj-2', repositoryId: 'git:tools', rootCheckout: false };
 
-function fixture() {
+function fixture(shared = false) {
   let account = 'owner:1';
   const request = vi.fn<MekaReviewSubmitServiceDeps['request']>(async (route, context, body) => {
     context.beforeDispatch();
     if (route.startsWith('/api/submissions/jira/issues')) return { projectKey: 'SAGA', source: 'cache', items: [] };
-    if (route === '/api/people') return { items: [{ id: 40, name: 'Kai', email: 'kai@example.invalid' }] };
+    if (route === '/api/people?discipline=program') return { items: [
+      { id: 40, name: 'Kai', email: 'kai@example.invalid', disciplines: ['program', 'other'] },
+      { id: 41, name: 'Bo', email: 'bo@example.invalid', disciplines: ['design'] },
+      { id: 42, name: 'Lu', email: 'lu@example.invalid' },
+    ] };
     if (route === '/api/auto-review/candidates/resolve') {
       const issue = (body as { jiraKey?: string }).jiraKey;
       return { projectKey: 'SAGA', batchId: issue ? 'batch-1' : null, jiraKey: issue, candidates: [localCandidate, remote, personal] };
@@ -33,7 +37,7 @@ function fixture() {
     request,
     readOrigin: vi.fn(async () => ({ projectKey: 'SAGA' })),
     collectCandidateWorkspaces: vi.fn(async () => ({ originSessionId, deviceId: 'device-1', localCandidates: [local], linkedRemoteWorkspaces: [] })),
-    scanCandidateChanges: vi.fn(async () => ({ originSessionId, results: [{ directory: local.canonicalDir, p4Client: 'game-client',
+    scanCandidateChanges: vi.fn<MekaReviewSubmitServiceDeps['scanCandidateChanges']>(async () => ({ originSessionId, results: [{ directory: local.canonicalDir, p4Client: 'game-client',
       hasChanges: true, files: [{ path: 'game.ts', action: 'edit' as const, isBinary: false }] }] })),
     readCandidateDiff: vi.fn<MekaReviewSubmitServiceDeps['readCandidateDiff']>(async () => ({ diff: '+changed' })),
     scopeAnalyzerDeps: () => ({
@@ -42,7 +46,7 @@ function fixture() {
     }),
     notifySubmitted: vi.fn(),
   } satisfies MekaReviewSubmitServiceDeps;
-  return { deps, service: createMekaReviewSubmitService(deps), changeAccount: () => { account = 'owner:2'; } };
+  return { deps, service: createMekaReviewSubmitService(deps, { shared }), changeAccount: () => { account = 'owner:2'; } };
 }
 
 const item = { ...localCandidate, selectedPaths: ['game.ts'] };
@@ -100,20 +104,49 @@ describe('Meka review submission', () => {
     const { service, deps } = fixture();
     await expect(service.searchJira({ query: 'game boot', projectKey: 'saga' })).resolves.toEqual({ projectKey: 'SAGA', source: 'cache', items: [] });
     expect(deps.request).toHaveBeenCalledWith('/api/submissions/jira/issues?q=game+boot&projectKey=SAGA', expect.anything());
-    await expect(service.listReviewers()).resolves.toEqual({ items: [{ id: '40', name: 'Kai', email: 'kai@example.invalid' }] });
+    await expect(service.listReviewers()).resolves.toEqual({ items: [
+      { id: '40', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program', 'other'] },
+    ] });
+    expect(deps.request).toHaveBeenCalledWith('/api/people?discipline=program', expect.anything());
+  });
+
+  it('keeps a failed P4 scan visible when PSB omits the unresolved candidate', async () => {
+    const { service, deps } = fixture();
+    deps.scanCandidateChanges.mockResolvedValueOnce({ originSessionId, results: [{ directory: local.canonicalDir,
+      hasChanges: false, files: [], error: 'P4 client is unavailable' }] });
+    deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null, candidates: [remote] });
+
+    const { candidates } = await service.listCandidates({ sessionId: originSessionId });
+    expect(candidates).toContainEqual(expect.objectContaining({ targetKey: local.canonicalDir,
+      scanError: 'P4 client is unavailable', vcsState: 'local_pending', changedFiles: [] }));
+  });
+
+  it('keeps host paths private and maps the same shared repository back to its scan and PSB receipt', async () => {
+    const { service, deps } = fixture(true);
+    const { candidates } = await service.listCandidates({ sessionId: originSessionId });
+    expect(candidates).toHaveLength(1);
+    const [candidate] = candidates;
+    expect(candidate).not.toHaveProperty('canonicalDir');
+    expect(candidate.targetKey).toMatch(/^p4:[a-f0-9]{64}$/u);
+    await expect(service.readFileDiff({ ...candidate, filePath: 'game.ts' })).resolves.toEqual({ diff: '+changed' });
+    await expect(service.submitBatch({ originSessionId, jiraKey, items: [{ ...candidate, selectedPaths: ['game.ts'] }] }))
+      .resolves.toMatchObject({ runs: [{ targetKey: candidate.targetKey }] });
+    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
+      autoMerge: false, items: [expect.objectContaining({ targetKey: local.canonicalDir })],
+    }));
   });
 
   it('resolves a fresh batch, sends the title and review scope, and notifies the board once', async () => {
     const { service, deps } = fixture();
     await expect(service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game startup', submitSummary: 'Fix initialization',
-      reviewers: ['kai@example.invalid'], items: [item] })).resolves.toEqual({ batchId: 'batch-1',
+      reviewers: ['kai@example.invalid'], autoMerge: true, items: [item] })).resolves.toEqual({ batchId: 'batch-1',
       submitTitle: 'SAGA-101 Game startup - Fix initialization', runs: [{ runId: 'run-1', repoKey: localCandidate.repoKey,
         targetKey: localCandidate.targetKey, attached: false, pipelineStage: 'collecting' }],
     });
     expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/auto-review/candidates/resolve', '/api/auto-review/runs/batch']);
     expect(deps.request.mock.calls[1][2]).toMatchObject({ batchId: 'batch-1', jiraTitle: 'Game startup',
       submitSummary: 'Fix initialization', submitTitle: 'SAGA-101 Game startup - Fix initialization', reviewers: ['kai@example.invalid'],
-      sourceDeviceId: 'device-1', items: [{ bindLocalSession: true, selectedPaths: ['game.ts'], description: 'SAGA-101 Game startup - Fix initialization' }] });
+      autoMerge: true, sourceDeviceId: 'device-1', items: [{ bindLocalSession: true, selectedPaths: ['game.ts'], description: 'SAGA-101 Game startup - Fix initialization' }] });
     expect(deps.notifySubmitted).toHaveBeenCalledTimes(1);
   });
 

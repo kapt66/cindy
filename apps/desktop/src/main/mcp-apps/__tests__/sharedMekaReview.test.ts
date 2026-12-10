@@ -1,36 +1,78 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SHARED_TASK_MEKA_REVIEW_OP, readSharedTaskMekaReviewRequest, type SharedTaskMekaReviewRequest } from '@cindy/device-link';
-import { createSharedMekaReview } from '../sharedMekaReview';
+import { createSharedMekaReview, readSharedMekaReviewProxy, SHARED_MEKA_REVIEW_PROXY_OP, type MekaReviewAction } from '../sharedMekaReview';
+import { createMekaReviewSubmitService } from '../../meka-psb/mekaReviewSubmitService';
 import { authorizeSharedReviewRegistration, readSharedReviewCall, withSharedReviewCall, type PluginPageCall } from '../pluginPageCall';
 
-const op = SHARED_TASK_MEKA_REVIEW_OP;
+const first = { peer: 'guest-a:device', accountId: 'guest-a', memberId: 'a', sharedTaskId: 'shared', sessionId: 'task' };
+const request = (action: MekaReviewAction, input: object) => {
+  const parsed = readSharedMekaReviewProxy({ op: SHARED_MEKA_REVIEW_PROXY_OP, action, input });
+  if (!parsed) throw new Error('Invalid review fixture');
+  return parsed;
+};
 
 describe('shared native workspace review', () => {
-  it('seals the form to the real member and approval, with no guest plugin identity input', async () => {
-    const first = { peer: 'guest-a:device', accountId: 'guest-a', memberId: 'a', sharedTaskId: 'shared', sessionId: 'task' };
-    const other = { ...first, peer: 'guest-b:device', accountId: 'guest-b', memberId: 'b' };
-    let firstCurrent = true;
-    let approvalRevision = 'receipt-1';
-    const instance = {};
-    const execute = vi.fn(async () => 'run-1');
-    const review = createSharedMekaReview({ execute,
-      read: async () => ({ sessionId: 'task', title: 'Review', instanceId: 'host-plugin', approvalRevision, instance, sessionRevision: 's' }),
+  it('isolates active requests by verified peer and invalidates the concurrent operation after approval changes', async () => {
+    let started = Promise.withResolvers<void>();
+    let revision = 1;
+    const create = vi.fn(async (current: () => boolean) => createMekaReviewSubmitService({
+      scopeKey: () => current() ? 'owner' : null,
+      readOrigin: async () => ({ projectKey: 'PSBQA' }),
+      collectCandidateWorkspaces: async () => null,
+      scanCandidateChanges: async () => null,
+      readCandidateDiff: async () => ({ diff: '' }),
+      scopeAnalyzerDeps: () => ({ loadRecentSessionSummary: async () => '', requestAuxiliaryText: async () => null }),
+      notifySubmitted: () => {},
+      request: async (_route, { signal }) => new Promise<never>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        started.resolve();
+      }),
+    }));
+    const review = createSharedMekaReview({
+      authorize: async (_sessionId, current) => {
+        const approved = revision;
+        return () => current() && revision === approved;
+      },
+      create,
+      invoke(service, action) {
+        if (action === 'availability') return service.availability({ sessionId: 'task' });
+        if (action === 'cancel') return service.cancel({ requestId: 'active' });
+        return service.searchJira({ requestId: 'active' });
+      },
+      audit: vi.fn(),
     });
-    const requester = { ...first, isCurrent: () => firstCurrent };
-    const avail = await review(requester, { op, action: 'availability' });
-    expect(avail).toEqual({ available: true, title: 'Review' });
-    const form = await review(requester, { op, action: 'open' });
-    if (!('token' in form)) throw new Error('Expected the host form');
-    expect(readSharedTaskMekaReviewRequest({ op, action: 'open', instanceId: 'guest-plugin' })).toBeNull();
-    const submit: SharedTaskMekaReviewRequest = { op, action: 'submit', token: form.token, jiraKey: 'PSBQA-1' };
-    await expect(review({ ...other, isCurrent: () => true }, submit)).rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
-    approvalRevision = 'receipt-2';
-    await expect(review(requester, submit)).rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
-    const replacement = await review(requester, { op, action: 'open' });
-    if (!('token' in replacement)) throw new Error('Expected the new host form');
-    firstCurrent = false;
-    await expect(review({ ...first, isCurrent: () => true }, { ...submit, token: replacement.token })).rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
-    expect(execute).not.toHaveBeenCalled();
+    const requester = { ...first, isCurrent: () => true };
+    const other = { ...requester, peer: 'guest-b:device', accountId: 'guest-b', memberId: 'b' };
+    const cancel = request('cancel', { requestId: 'active' });
+    const search = request('search-jira', { requestId: 'active', sessionId: 'task' });
+    const availability = request('availability', { sessionId: 'task' });
+    const pending = review(requester, search);
+    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await started.promise;
+    await expect(review(other, cancel)).resolves.toEqual({ cancelled: false });
+    expect(create).toHaveBeenCalledOnce();
+    await expect(review(requester, cancel)).resolves.toEqual({ cancelled: true });
+    await rejected;
+
+    started = Promise.withResolvers<void>();
+    const stale = review(requester, search);
+    const denied = expect(stale).rejects.toMatchObject({ name: 'AbortError' });
+    await started.promise;
+    revision += 1;
+    await expect(review(requester, availability)).resolves.toEqual({ available: true });
+    await denied;
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects attempts to supply a peer, an installation, or a mismatched task', async () => {
+    expect(readSharedMekaReviewProxy({ op: SHARED_MEKA_REVIEW_PROXY_OP, action: 'availability', input: { deviceId: 'other' } })).toBeNull();
+    expect(readSharedMekaReviewProxy({ op: SHARED_MEKA_REVIEW_PROXY_OP, action: 'availability', input: {}, instanceId: 'other' })).toBeNull();
+    const authorize = vi.fn();
+    const review = createSharedMekaReview({ authorize, create: vi.fn(), invoke: vi.fn(), audit: vi.fn() });
+    const requester = { ...first, isCurrent: () => true };
+    await expect(review(requester, request('submit-batch', { originSessionId: 'another-task' }))).rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+    await expect(review({ ...requester, isCurrent: () => false }, request('availability', { sessionId: 'task' })))
+      .resolves.toEqual({ available: false });
+    expect(authorize).not.toHaveBeenCalled();
   });
 
   it('checks the exact review operation again immediately before the host PSB registration', async () => {

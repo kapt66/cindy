@@ -258,6 +258,10 @@ export const PI_KERNEL_INSTALL_TIMEOUT_MS = 210_000;
 // MCP Apps Host bounds loading at 90s (connection + discovery + HTML). Leave
 // room for response delivery without changing other MCP App operation budgets.
 export const MCP_APP_OPEN_TIMEOUT_MS = 120_000;
+// Shared review analysis has a 30s model budget. Scans and submission also
+// wait for workspace discovery and PSB, with time left for the reply to travel.
+const SHARED_MEKA_REVIEW_ANALYZE_TIMEOUT_MS = 60_000;
+const SHARED_MEKA_REVIEW_SCAN_AND_SUBMIT_TIMEOUT_MS = 120_000;
 
 const PROJECT_CLONE_INVOKE_TIMEOUT_MS = 61 * 60_000; // Full clone plus profile persistence.
 
@@ -270,6 +274,8 @@ export const ACTION_INVOKE_TIMEOUTS_MS: readonly number[] = [
   PROJECT_CLONE_INVOKE_TIMEOUT_MS,
   BOT_GROUP_SEND_TIMEOUT_MS,
   MCP_APP_OPEN_TIMEOUT_MS,
+  SHARED_MEKA_REVIEW_ANALYZE_TIMEOUT_MS,
+  SHARED_MEKA_REVIEW_SCAN_AND_SUBMIT_TIMEOUT_MS,
   TASK_MIGRATION_ESTIMATE_TIMEOUT_MS,
   TASK_MIGRATION_RECEIVE_TIMEOUT_MS,
 ];
@@ -281,9 +287,13 @@ export function resolveRemoteInvokeTimeoutMs(
 ): number | undefined {
   const projectRequest = args?.[0] as { create?: unknown; repositoryUrl?: unknown } | undefined;
   if (channel === 'sidebar-settings:set-project-info' && projectRequest?.create === true && projectRequest.repositoryUrl) return PROJECT_CLONE_INVOKE_TIMEOUT_MS;
-  const appRequest = args?.[1] as { op?: unknown } | undefined;
+  const appRequest = args?.[1] as { op?: unknown; action?: unknown } | undefined;
   if (channel === 'maker:mcp-apps:v1' && (appRequest?.op === 'open' || appRequest?.op === 'open-session')) return MCP_APP_OPEN_TIMEOUT_MS;
   if (channel === 'maker:mcp-apps:v1' && readSharedTaskMekaReviewRequest(appRequest)?.action === 'submit') return MCP_APP_OPEN_TIMEOUT_MS;
+  if (channel === 'maker:mcp-apps:v1' && appRequest?.op === 'meka-workspace-review-v2') {
+    if (appRequest.action === 'analyze-scope') return SHARED_MEKA_REVIEW_ANALYZE_TIMEOUT_MS;
+    if (appRequest.action === 'list-candidates' || appRequest.action === 'submit-batch') return SHARED_MEKA_REVIEW_SCAN_AND_SUBMIT_TIMEOUT_MS;
+  }
   // A file connection's RPC on the invoke channel waits as long as it did on the data channel (up to 1 hour for a
   // large attachment's finish); the request names its own wait, bounded here.
   const fileRequest = args?.[0] as { action?: unknown; timeoutMs?: unknown } | undefined;

@@ -51,6 +51,7 @@ import { PsbPendingReleaseNotice } from '@/features/remote-workspace/release/Psb
 import { PsbOccupyRequiredConfirmation } from '@/features/remote-workspace/PsbOccupyRequiredConfirmation';
 import { GhostConfirmDialogHost } from '@/cindy-brain/GhostConfirmDialogHost';
 import { GhostFormDialogHost } from '@/cindy-brain/GhostFormDialogHost';
+import { MekaReviewSubmitDialogHost } from '@/features/meka-review/MekaReviewSubmitDialogHost';
 import { PluginModelPickerHost } from '@/cindy-brain/PluginModelPickerHost';
 import { LocalAgentConfirmationHost } from '@/components/LocalAgentConfirmationHost';
 import { ForgeOidcInstallConfirmHost } from '@/cindy-brain/ForgeOidcInstallConfirmHost';
@@ -264,6 +265,7 @@ function OwnerScopedRouter() {
   const ownerKey = `${dataOwnerId ?? 'signed-out'}:${dataOwnerRecoveryEpoch}`;
   return (
     <PluginUiProvider enabled={canEnterApp} host={<Suspense fallback={null}><PluginUiHost /></Suspense>}>
+    {canEnterApp && <MekaReviewSubmitDialogHost key={ownerKey} />}
     <MainViewHistoryProvider ownerKey={ownerKey} locationKey={router.state.location.key}>
       <CloudInstanceAccessProvider>
         <RouterProvider key={ownerKey} router={router} />

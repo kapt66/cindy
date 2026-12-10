@@ -1,10 +1,19 @@
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { randomUUID } from 'node:crypto';
+import { parseSharedTaskPeer } from '@cindy/device-link';
 import { z } from 'zod';
+import { isMekaWorkspaceGhostId } from '../../shared/pluginIdentity.js';
+import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
+import { getAppCapabilities } from '../appCapabilities.js';
 import { getAuthState } from '../authManager.js';
 import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import {
-  createMekaReviewWorkspaceHost, getConnectionTokenProvider, notifyMekaWorkspaceReviewSubmitted,
+  createMekaReviewWorkspaceHost, getConnectionTokenProvider, notifyMekaWorkspaceReviewSubmitted, readMekaWorkspaceReviewCapability,
 } from '../cindy-brain/index.js';
+import { getRemoteLinkCloseEpoch, remoteInvoke } from '../device-link/index.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { mekaReviewActions, mekaReviewActionSessionId, SHARED_MEKA_REVIEW_PROXY_OP, type MekaReviewAction } from '../mcp-apps/sharedMekaReview.js';
+import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { collectCandidateWorkspaces, readCandidateP4FileDiff, scanCandidateChanges } from '../cindy-brain/mekaP4HostRoute.js';
 import { regenerateTitleMaterial } from '../localDb/latestMessageText.js';
 import { getMekaProjectById } from '../localDb/ipc/mekaProjects.js';
@@ -32,7 +41,9 @@ const repository = {
 };
 const sourceKind = z.enum(['main_session', 'orca_worker', 'account_remote_workspace', 'account_remote_project']);
 const jiraProject = z.string().max(48).regex(/^[A-Za-z][A-Za-z0-9_]*$/u);
-const search = z.strictObject({ query: z.string().max(512).optional(), projectKey: jiraProject.optional(), requestId: id.optional() });
+const availability = z.strictObject({ sessionId: id });
+const search = z.strictObject({ query: z.string().max(512).optional(), projectKey: jiraProject.optional(), requestId: id.optional(), sessionId: id.nullish() });
+const reviewers = z.strictObject({ sessionId: id.nullish() });
 const candidates = z.strictObject({ sessionId: id, jiraKey: key.optional(), refreshRemoteVcs: z.boolean().optional() });
 const diff = z.strictObject({ ...repository, sessionId: id, filePath, canonicalDir: z.string().max(4096).nullish() });
 const analyze = z.strictObject({ requestId: id, sessionId: id, jira: z.object({
@@ -42,7 +53,7 @@ const analyze = z.strictObject({ requestId: id, sessionId: id, jira: z.object({
 const cancel = z.strictObject({ requestId: id });
 const batch = z.strictObject({
   originSessionId: id, jiraKey: key, jiraTitle: z.string().max(1000).optional(), submitSummary: z.string().max(1000).optional(),
-  reviewers: z.array(z.email().max(254)).max(20).optional(),
+  reviewers: z.array(z.email().max(254)).max(20).optional(), autoMerge: z.boolean().optional(),
   items: z.array(z.strictObject({ ...repository, sessionId: id, sourceKind, displayName: key.optional(),
     rootCheckout: z.boolean().optional(), selectedPaths: z.array(filePath).min(1).max(4096),
     description: z.string().max(1000).optional(),
@@ -53,7 +64,7 @@ const projectDiff = z.object({ diff: z.union([z.string(), z.object({
 })]), truncated: z.boolean().optional(), binary: z.boolean().optional() });
 const projectRepositories = z.object({ repositories: z.array(z.object({ id: key, relPath: z.string() })) });
 
-function createReviewService() {
+export function createReviewService(sharedCurrent?: () => boolean, assertCanSubmit?: () => Promise<void>) {
   const psb: MekaPsbModelAccessDeps = {
     getAuthState, getPsbOrigin: () => resolvePsbEndpoint().origin, isOwnerTransitioning: isAppSessionBoundaryPending,
     tokens: {
@@ -63,6 +74,7 @@ function createReviewService() {
     fetch: (input, init) => globalThis.fetch(input, init),
   };
   const scopeKey = () => {
+    if (sharedCurrent && !sharedCurrent()) return null;
     const scope = readMekaPsbModelScope(psb);
     const appSession = getActiveAppSession();
     return 'key' in scope && appSession.dataOwnerId === scope.auth.dataOwnerId
@@ -79,6 +91,10 @@ function createReviewService() {
       : await readMekaPsbModelToken(psb, scope).then(token => token.ok ? token.token : null);
     ctx.beforeDispatch();
     if (!mekaToken(credential)) throw new Error('PSB account authorization is unavailable');
+    if (route === '/api/auto-review/runs/batch' && assertCanSubmit) {
+      await assertCanSubmit();
+      ctx.beforeDispatch();
+    }
     const url = new URL(route, scope.origin);
     if (url.origin !== scope.origin) throw new Error('Invalid PSB review route');
     const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(60_000)]);
@@ -106,6 +122,18 @@ function createReviewService() {
   });
   return createMekaReviewSubmitService({
     scopeKey, request,
+    async checkAvailability(sessionId, ctx) {
+      const current = () => {
+        try { ctx.beforeDispatch(); return true; } catch { return false; }
+      };
+      if (!await host(ctx).readOrigin(sessionId)) return false;
+      const capability = await readMekaWorkspaceReviewCapability(sessionId, current);
+      if (!capability || !current()) return false;
+      const entry = readPluginHostUi(capability.instanceId);
+      if (!isMekaWorkspaceGhostId(entry?.ghost.manifest.id) || entry?.config.plugin?.revision !== capability.approvalRevision) return false;
+      entry.config.plugin.assertCurrent(sessionId);
+      return current();
+    },
     async readOrigin(sessionId, ctx) {
       const session = await host(ctx).readOrigin(sessionId);
       if (!session) throw new Error('Review session is unavailable');
@@ -188,13 +216,37 @@ function createReviewService() {
       },
     }),
     notifySubmitted: ctx => notifyMekaWorkspaceReviewSubmitted(() => { ctx.beforeDispatch(); return true; }),
-  });
+  }, { shared: sharedCurrent !== undefined });
+}
+
+type ReviewService = ReturnType<typeof createReviewService>;
+const operation = <T>(schema: z.ZodType<T>, invoke: (service: ReviewService, input: T) => Promise<unknown>) => ({
+  parse(raw: unknown): T {
+    const parsed = schema.safeParse(raw);
+    if (!parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid review submission request');
+    return parsed.data;
+  },
+  call(service: ReviewService, raw: unknown) { return invoke(service, this.parse(raw)); },
+});
+const operations = {
+  availability: operation(availability, (service, input) => service.availability(input)),
+  'search-jira': operation(search, (service, input) => service.searchJira(input)),
+  'list-reviewers': operation(reviewers, (service, input) => service.listReviewers(input)),
+  'list-candidates': operation(candidates, (service, input) => service.listCandidates(input)),
+  'read-file-diff': operation(diff, (service, input) => service.readFileDiff(input)),
+  'analyze-scope': operation(analyze, (service, input) => service.analyzeScope(input)),
+  cancel: operation(cancel, (service, input) => service.cancel(input)),
+  'submit-batch': operation(batch, (service, input) => service.submitBatch(input)),
+} satisfies Record<MekaReviewAction, { call(service: ReviewService, raw: unknown): Promise<unknown> }>;
+
+export function invokeMekaReviewService(service: ReviewService, action: MekaReviewAction, input: unknown) {
+  return operations[action].call(service, input);
 }
 
 export function registerMekaReviewSubmitIpc(): void {
-  const services = new WeakMap<WebContents, ReturnType<typeof createReviewService>>();
+  const services = new WeakMap<WebContents, ReviewService>();
+  const pending = new WeakMap<WebContents, Map<string, { sessionId: string; requestId: string; current: () => void }>>();
   function service(event: IpcMainInvokeEvent) {
-    assertTrustedAppRendererEvent(event);
     const { sender } = event;
     let instance = services.get(sender);
     if (!instance) {
@@ -205,20 +257,58 @@ export function registerMekaReviewSubmitIpc(): void {
     }
     return instance;
   }
-  const handle = <T>(channel: string, schema: z.ZodType<T>, operation: (port: ReturnType<typeof service>, input: T) => Promise<unknown>) => {
-    ipcMain.handle(channel, async (event, raw: unknown) => {
-      const port = service(event);
-      const parsed = schema.safeParse(raw);
-      if (!parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid review submission request');
-      try { return await operation(port, parsed.data); }
-      catch { throw new Error('Review submission request could not be completed'); }
+  async function proxy(event: IpcMainInvokeEvent, deviceId: string, action: MekaReviewAction, input: Record<string, unknown>) {
+    if (parseSharedTaskPeer(deviceId)?.role !== 'host' || !getAppCapabilities().canUseDeviceLink)
+      throwIpcError('INVALID_PARAMS', 'Invalid shared review device');
+    const owner = getCurrentDbClientSnapshot();
+    const epoch = getRemoteLinkCloseEpoch(deviceId);
+    const assertCurrent = () => {
+      if (!owner || getCurrentDbClientSnapshot() !== owner || event.sender.isDestroyed() || getRemoteLinkCloseEpoch(deviceId) !== epoch)
+        throw new Error('Shared review is unavailable');
+    };
+    const send = async (sessionId: string, args: Record<string, unknown>) => {
+      assertCurrent();
+      const result = await remoteInvoke(deviceId, MCP_APPS_INVOKE, [sessionId, { op: SHARED_MEKA_REVIEW_PROXY_OP, action, input: args }],
+        { preSend: assertCurrent, noResultCache: true });
+      assertCurrent();
+      if (!result.ok) throw new Error('Shared review is unavailable');
+      return result.result;
+    };
+    const key = typeof input.requestId === 'string' ? JSON.stringify([deviceId, input.requestId]) : undefined;
+    let requests = pending.get(event.sender);
+    if (action === 'cancel') {
+      const previous = key && requests?.get(key);
+      if (!previous) return { cancelled: false };
+      previous.current();
+      return send(previous.sessionId, { requestId: previous.requestId });
+    }
+    const sessionId = mekaReviewActionSessionId(action, input);
+    if (typeof sessionId !== 'string') throwIpcError('INVALID_PARAMS', 'Shared review requires a session');
+    if (!key) return send(sessionId, input);
+    if (!requests) { requests = new Map(); pending.set(event.sender, requests); }
+    if (requests.has(key)) throwIpcError('INVALID_PARAMS', 'Shared review request ID is already active');
+    const requestId = randomUUID();
+    requests.set(key, { sessionId, requestId, current: assertCurrent });
+    try { return await send(sessionId, { ...input, requestId }); }
+    finally { requests.delete(key); }
+  }
+
+  for (const action of mekaReviewActions) {
+    ipcMain.handle('meka-review-submit:' + action, async (event, raw: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      const value = raw === undefined && action === 'list-reviewers' ? {} : raw;
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throwIpcError('INVALID_PARAMS', 'Invalid review submission request');
+      const { deviceId, ...body } = value as Record<string, unknown>;
+      if (deviceId != null && (typeof deviceId !== 'string' || deviceId.length > 512))
+        throwIpcError('INVALID_PARAMS', 'Invalid shared review device');
+      const input = operations[action].parse(body);
+      try {
+        return typeof deviceId === 'string' ? await proxy(event, deviceId, action, input)
+          : await invokeMekaReviewService(service(event), action, input);
+      } catch {
+        if (action === 'availability') return { available: false };
+        throw new Error('Review submission request could not be completed');
+      }
     });
-  };
-  handle('meka-review-submit:search-jira', search, (port, input) => port.searchJira(input));
-  handle('meka-review-submit:list-reviewers', z.undefined(), port => port.listReviewers());
-  handle('meka-review-submit:list-candidates', candidates, (port, input) => port.listCandidates(input));
-  handle('meka-review-submit:read-file-diff', diff, (port, input) => port.readFileDiff(input));
-  handle('meka-review-submit:analyze-scope', analyze, (port, input) => port.analyzeScope(input));
-  handle('meka-review-submit:cancel', cancel, (port, input) => port.cancel(input));
-  handle('meka-review-submit:submit-batch', batch, (port, input) => port.submitBatch(input));
+  }
 }

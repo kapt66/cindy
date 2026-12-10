@@ -40,7 +40,7 @@ export interface MekaP4SlotDeps {
   readReviewRunBinding?(runId: string): Promise<MekaP4ReviewRunBinding | null>;
   collectCandidateWorkspaces?(sessionId: string): Promise<MekaP4CandidateWorkspaces | null>;
   scanCandidateChanges?(sessionId: string, directories: string[]): Promise<MekaP4CandidateChanges | null>;
-  openReviewDialog?(sessionId: string): Promise<boolean>;
+  openReviewDialog?(sessionId?: string): Promise<boolean>;
   execP4?: ExecP4;
   cli?: P4CliProfile;
 }
@@ -98,7 +98,7 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('review_run_binding'), runId }),
   z.strictObject({ action: z.literal('session_binding'), sessionId, callId }),
   z.strictObject({ action: z.literal('collect_candidate_workspaces'), sessionId }),
-  z.strictObject({ action: z.literal('open_review_dialog'), sessionId }),
+  z.strictObject({ action: z.literal('open_review_dialog'), sessionId: sessionId.optional() }),
   z.strictObject({ action: z.literal('scan_candidate_changes'), sessionId,
     directories: z.array(z.string().min(1).max(4096).refine(value => !/\p{Cc}/u.test(value))).max(16) }),
   z.strictObject({ ...envelope, action: z.literal('inspect_workspace'), paths: paths.optional(), includeDiff: z.boolean().optional() }),

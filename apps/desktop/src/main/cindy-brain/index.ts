@@ -3552,11 +3552,6 @@ export function getPluginTaskSourceSessionId(ghostId: string, callId?: string): 
   return call?.ghostId === ghostId && !call.remoteHostId ? call.sessionId ?? undefined : undefined;
 }
 
-const mekaP4Executable = process.env.CINDY_MEKA_P4_EXECUTABLE;
-const mekaP4ExecutableSha256 = process.env.CINDY_MEKA_P4_EXECUTABLE_SHA256;
-const mekaP4ClientEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-  /^(?:SystemRoot|TEMP|TMP|USERPROFILE|HOME|P4PORT|P4USER|P4CLIENT|P4CHARSET|P4TICKETS|P4TRUST)$/i.test(key)));
-
 function readMekaP4InstalledApproval(instance: string) {
   return readApprovedMekaP4Plugin(instance, {
     target: key => getGhostManager().readInstalledInstanceTarget(key),
@@ -3581,7 +3576,7 @@ export async function readMekaWorkspaceReviewCapability(sessionId: string, isCur
     if (approval?.id !== 'meka-workspace') continue;
     const reply = await routeMekaP4PluginRequest(instanceId, {
       type: 'host-request', kind: 'meka-p4', action: 'review_origin_capability', sessionId,
-    }, isCurrent, sessionId);
+    }, isCurrent, sessionId, true);
     if (isCurrent() && reply?.ok && 'canStartReview' in reply.result && reply.result.canStartReview &&
         readMekaP4InstalledApproval(instanceId)?.revision === approval.revision) {
       return { sessionId, instanceId, approvalRevision: approval.revision };
@@ -3590,7 +3585,8 @@ export async function readMekaWorkspaceReviewCapability(sessionId: string, isCur
   return null;
 }
 
-function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: () => boolean, authorizedReviewSessionId?: string) {
+function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: () => boolean, authorizedReviewSessionId?: string,
+  nativeReviewCapability?: true) {
   const owner = ghostOwnerScope.capture();
   const db = getCurrentDbClientSnapshot();
   const ownerId = getActiveAppSession().dataOwnerId;
@@ -3628,7 +3624,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     return mekaObject(json?.data);
   }
   return dispatchMekaP4HostRequest({
-    ...createMekaReviewWorkspaceHost(current, db), authorizedReviewSessionId,
+    ...createMekaReviewWorkspaceHost(current, db), authorizedReviewSessionId, nativeReviewCapability,
     approvedPlugin: instance => current() ? readMekaP4InstalledApproval(instance) : null,
     callSession: getPluginTaskSourceSessionId,
     reviewCallSession: (instance, callId, revision) =>
@@ -3654,17 +3650,20 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
 export function createMekaReviewWorkspaceHost(isCurrent: () => boolean, db = getCurrentDbClientSnapshot()) {
   const current = () => !!db && getCurrentDbClientSnapshot() === db && isCurrent();
   const cli = async (): Promise<P4CliProfile | undefined> => {
-    if (!mekaP4Executable || !mekaP4ExecutableSha256 || !/^[a-f0-9]{64}$/.test(mekaP4ExecutableSha256)) return undefined;
+    if (!db || !current()) return undefined;
     const { sessions } = localDbSchema;
     const [rows, projects] = await Promise.all([
-      getDbClient().drizzle.selectDistinct({ workingDir: sessions.workingDir, projectDir: sessions.projectDir, worktree: sessions.worktreePath })
+      db.client.drizzle.selectDistinct({ workingDir: sessions.workingDir, projectDir: sessions.projectDir, worktree: sessions.worktreePath })
         .from(sessions),
       listMekaProjectsForRuntime(),
     ]);
     const candidates = [...new Set([...rows.flatMap(row => [row.workingDir, row.projectDir, row.worktree]), ...projects.map(p => p.path)])];
     const writableRoots = candidates.filter((candidate): candidate is string => !!candidate && path.isAbsolute(candidate));
     if (!current()) throw new Error('P4 account authorization changed');
-    return { executable: mekaP4Executable, sha256: mekaP4ExecutableSha256, env: mekaP4ClientEnv, writableRoots };
+    const { discoverP4Cli } = await import('../meka-p4-host/p4CliDiscovery.js');
+    const profile = await discoverP4Cli(writableRoots);
+    if (!current()) throw new Error('P4 account authorization changed');
+    return profile;
   };
   const readSession = async (sessionId: string) => {
     if (!db || !current()) return null;

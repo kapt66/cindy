@@ -4,7 +4,7 @@ import { SessionDeviceIndicator } from './SessionDeviceIndicator';
 import { SessionTaskMenu } from './sidebar/SessionTaskMenu';
 import { PluginUiSlot } from '@/cindy-brain/PluginUiContributions';
 import { SharedMekaReviewButton } from '@/cindy-brain/SharedMekaReviewButton';
-import { MekaReviewSubmitDialog } from '@/features/meka-review/MekaReviewSubmitDialog';
+import { openMekaReviewDialog } from '@/features/meka-review/openMekaReviewDialog';
 import { useRegisterSessionCollabTarget } from '@/features/session-collab/sessionCollab';
 /**
  * SessionContentHeader — 会话视图注入 ContentHeader 的中部内容
@@ -227,19 +227,6 @@ export function SessionContentHeader({
   const mekaReviewSessionEligible = session.status === 'active' && !remoteWritesBlocked &&
     !session.deviceLinkDeviceId && !getStickySessionDeviceId(session.id) &&
     (session.remoteHostId == null ? isMekaSession : isPsbSessionHeaderTransport(session.remoteHostId));
-  const [reviewSessionId, setReviewSessionId] = useState<string | null>(null);
-  useEffect(() => {
-    return window.electronAPI?.mekaReviewSubmit?.onOpenRequested(({ sessionId }) => {
-      const targetId = sessionId?.trim() || (mekaReviewSessionEligible ? session.id : null);
-      const targetDeviceId = targetId === session.id ? session.deviceLinkDeviceId :
-        targetId ? routeSessionById.get(targetId)?.deviceLinkDeviceId : null;
-      if (!targetId || targetDeviceId || getStickySessionDeviceId(targetId)) {
-        toast.warning(t('mekaReviewSubmit.needEligibleSession'));
-        return;
-      }
-      setReviewSessionId(targetId);
-    });
-  }, [mekaReviewSessionEligible, routeSessionById, session.deviceLinkDeviceId, session.id, t]);
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =
     taskListMode === 'inbox' &&
@@ -288,7 +275,6 @@ export function SessionContentHeader({
     setTagEditorOpen(false);
     setSnoozePickerOpen(false);
     setCustomSnoozeOpen(false);
-    setReviewSessionId(null);
   }, [session.id, session.deviceLinkDeviceId]);
   useEffect(() => {
     if (isInboxWorking) {
@@ -1047,15 +1033,9 @@ export function SessionContentHeader({
           remoteHostId={session.remoteHostId}
           deviceLinkDeviceId={session.deviceLinkDeviceId}
           mekaReviewSessionEligible={mekaReviewSessionEligible}
-          onOpenMekaReviewDialog={setReviewSessionId}
+          onOpenMekaReviewDialog={(sessionId) => openMekaReviewDialog({ sessionId })}
         />
       </span>
-
-      <MekaReviewSubmitDialog
-        open={reviewSessionId !== null}
-        sessionId={reviewSessionId}
-        onClose={() => setReviewSessionId(null)}
-      />
 
       {tagEditorOpen && <TaskTagEditor session={session} onClose={() => setTagEditorOpen(false)} />}
 

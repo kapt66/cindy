@@ -60,6 +60,22 @@ describe('remote invoke policy boundaries', () => {
     expect(isCompletedInvokeRetryableReadChannel(channel)).toBe(false);
     expect(canCoalesceRemoteListing({ channel, args: ['task', { op: 'open' }] })).toBe(false);
   });
+  it.each(['desktop', 'mobile'] as const)('budgets long shared review operations on %s without replaying them', (platform) => {
+    const channel = 'maker:mcp-apps:v1';
+    for (const [action, input, expected] of [
+      ['analyze-scope', { sessionId: 'task', requestId: 'request' }, 60_000],
+      ['list-candidates', { sessionId: 'task' }, 120_000],
+      ['submit-batch', { originSessionId: 'task' }, 120_000],
+      ['availability', { sessionId: 'task' }, undefined],
+      ['cancel', { requestId: 'request' }, undefined],
+      ['unknown', {}, undefined],
+    ] as const) {
+      const args = ['task', { op: 'meka-workspace-review-v2', action, input }];
+      expect(resolveRemoteInvokeTimeoutMs(channel, args, platform)).toBe(expected);
+      expect(isPeerResetRetryableInvoke(channel, args)).toBe(false);
+    }
+    expect(resolveRemoteInvokeTimeoutMs(channel, ['task', { op: 'other', action: 'submit-batch' }], platform)).toBeUndefined();
+  });
   it('keeps mobile history recovery within the fork budget without retrying writes', () => {
     const channel = 'maker:fork-strip-encrypted';
     expect(resolveRemoteInvokeTimeoutMs(channel, ['source'], 'mobile')).toBe(30_000);

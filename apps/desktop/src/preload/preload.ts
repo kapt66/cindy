@@ -5125,8 +5125,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     cancel: (requestId) => ipcRenderer.invoke(MEKA_WORKSPACE_REVIEW_CHANNELS.cancel, requestId),
   } satisfies MekaWorkspaceReviewReadBridge,
   mekaReviewSubmit: {
+    availability: (input) => ipcRenderer.invoke('meka-review-submit:availability', input),
     searchJira: (input) => ipcRenderer.invoke('meka-review-submit:search-jira', input),
-    listReviewers: () => ipcRenderer.invoke('meka-review-submit:list-reviewers'),
+    listReviewers: (input) => ipcRenderer.invoke('meka-review-submit:list-reviewers', input),
     listCandidates: (input) => ipcRenderer.invoke('meka-review-submit:list-candidates', input),
     readFileDiff: (input) => ipcRenderer.invoke('meka-review-submit:read-file-diff', input),
     analyzeScope: (input) => ipcRenderer.invoke('meka-review-submit:analyze-scope', input),

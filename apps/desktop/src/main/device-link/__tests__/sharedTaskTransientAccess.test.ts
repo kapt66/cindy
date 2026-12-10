@@ -28,12 +28,10 @@ import type { SharedTaskJournalEntry } from '../../localDb/sharedTasks';
 import * as pluginOauthRuntime from '../../plugin-oauth/runtime';
 import { tapWindowBroadcast } from '../broadcast-tap';
 import { readBotAuthorizationCard } from '../../../shared/botAuthorization';
-import { createSharedMekaReview } from '../../mcp-apps/sharedMekaReview';
+import { createSharedMekaReview, readSharedMekaReviewProxy, SHARED_MEKA_REVIEW_PROXY_OP } from '../../mcp-apps/sharedMekaReview';
+import { createMekaReviewSubmitService } from '../../meka-psb/mekaReviewSubmitService';
 import { canUseSharedTaskMekaReview } from '../sharedTaskDispatch';
-import { readSharedTaskMekaReviewRequest, SHARED_TASK_MEKA_REVIEW_OP } from '@cindy/device-link';
 import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
-import WebSocket, { WebSocketServer } from 'ws';
-import { once } from 'node:events';
 
 const peer = sharedTaskGuestPeer('sharedTask', 'member', 'phone');
 const read = { channel: 'local-db:messages:list', args: ['task'] };
@@ -124,73 +122,77 @@ function accessModeFixture(transport: ReturnType<typeof client>) {
 }
 
 describe('shared task temporary authority fences preserve membership', () => {
-  it('keeps native review on the verified host and consumes the review form once', async () => {
+  it('routes shared review to the verified host and rechecks membership before registering the batch', async () => {
     const transport = client();
     __testing.setActiveClient(transport as never);
     const policy = accessModeFixture(transport);
     openSharedTask(transport, 'native-review', true);
-    const hostEntry = {};
-    const read = vi.fn(async () => ({ sessionId: 'task', title: 'Review from host', instanceId: 'host-install',
-      instance: hostEntry, approvalRevision: 'receipt-1', sessionRevision: 'session-1' }));
-    const execute = vi.fn(async (_binding, _jira, _scope, current: () => Promise<void>) => { await current(); return 'run-1'; });
-    const service = createSharedMekaReview({ read, execute });
+    const workspace = { sourceKind: 'main_session' as const, sessionId: 'task', sourceSessionIds: ['task'],
+      psbSessionId: 'psb-task', workspaceId: 'workspace' };
+    const candidate = { ...workspace, targetType: 'psb_remote_git', targetKey: 'psb:workspace',
+      repoKey: 'gitlab:example/repo', displayName: 'Repo', repositoryId: 'repo',
+      changedFiles: [{ path: 'src/feature.ts', action: 'edit' }] };
+    const run = { id: 'run-1', repoKey: candidate.repoKey, targetKey: candidate.targetKey, pipelineStage: 'collecting' };
+    const beforePost = vi.fn<() => void>();
+    const audit = vi.fn();
+    const post = vi.fn(async () => ({ batchId: 'batch-1', runs: [{ run, attached: false }] }));
+    const review = createSharedMekaReview({
+      authorize: async (_id, current) => current() ? current : null,
+      create: async (current, assertCanSubmit) => createMekaReviewSubmitService({
+        scopeKey: () => current() ? 'owner' : null,
+        readOrigin: async () => ({ projectKey: 'PSBQA' }),
+        collectCandidateWorkspaces: async () => ({ originSessionId: 'task', deviceId: 'desktop',
+          localCandidates: [], linkedRemoteWorkspaces: [workspace] }),
+        scanCandidateChanges: async () => null,
+        readCandidateDiff: async () => ({ diff: '' }),
+        scopeAnalyzerDeps: () => ({ loadRecentSessionSummary: async () => '', requestAuxiliaryText: async () => null }),
+        notifySubmitted: () => {},
+        async request(route) {
+          if (route === '/api/auto-review/candidates/resolve') {
+            return { batchId: 'batch-1', projectKey: 'PSBQA', jiraKey: 'PSBQA-1', candidates: [candidate] };
+          }
+          expect(route).toBe('/api/auto-review/runs/batch');
+          beforePost();
+          await assertCanSubmit();
+          return post();
+        },
+      }, { shared: true }),
+      invoke(service, action) {
+        if (action === 'availability') return service.availability({ sessionId: 'task' });
+        expect(action).toBe('submit-batch');
+        return service.submitBatch({ originSessionId: 'task', jiraKey: 'PSBQA-1', items: [{
+          ...candidate, targetType: 'psb_remote_git', selectedPaths: ['src/feature.ts'],
+        }] });
+      },
+      audit,
+    });
     registry.register(MCP_APPS_INVOKE, (_event, sessionId, raw) => {
       const remote = getDeviceLinkInvokeContext();
       const shared = remote?.sharedTask;
-      const request = readSharedTaskMekaReviewRequest(raw);
+      const request = readSharedMekaReviewProxy(raw);
       if (!shared || !remote || !request || typeof sessionId !== 'string') throw new Error('test request rejected');
-      return service({ ...shared.author, peer: remote.controllerDeviceId,
+      return review({ ...shared.author, peer: remote.controllerDeviceId,
         isCurrent: () => canUseSharedTaskMekaReview(shared, sessionId) }, request);
     });
-    const invoke = (action: string, fields = {}, sessionId = 'task') => runInvoke(peer, {
-      channel: MCP_APPS_INVOKE, args: [sessionId, { op: SHARED_TASK_MEKA_REVIEW_OP, action, ...fields }],
+    const invoke = (action: string, input: object, sessionId = 'task') => runInvoke(peer, {
+      channel: MCP_APPS_INVOKE, args: [sessionId, { op: SHARED_MEKA_REVIEW_PROXY_OP, action, input }],
     });
-    await expect(invoke('availability')).resolves.toEqual({ ok: true, result: { available: true, title: 'Review from host' } });
-    await expect(invoke('open', { instanceId: 'guest-install' })).resolves.toMatchObject({ ok: false });
-    await expect(invoke('open', {}, 'another-task')).resolves.toMatchObject({ ok: false });
-    const opened = await invoke('open');
-    expect(opened).toMatchObject({ ok: true, result: { form: { label: 'JiraKey' } } });
-    const { token } = (opened as { result: { token: string } }).result;
-    const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
-    await once(relay, 'listening');
-    const address = relay.address();
-    if (!address || typeof address === 'string') throw new Error('Missing loopback port');
-    const socket = new WebSocket(`ws://127.0.0.1:${address.port}`);
-    relay.on('connection', connection => connection.once('message', async bytes => {
-      // This fixture stamps the admitted guest at the transport boundary.
-      const body: unknown = JSON.parse(bytes.toString());
-      connection.send(JSON.stringify(await runInvoke(peer, { channel: MCP_APPS_INVOKE, args: ['task', body] })));
-    }));
-    try {
-      await once(socket, 'open');
-      const answer = once(socket, 'message');
-      socket.send(JSON.stringify({ op: SHARED_TASK_MEKA_REVIEW_OP, action: 'availability' }));
-      const [reply] = await answer;
-      expect(JSON.parse(reply.toString())).toEqual({ ok: true, result: { available: true, title: 'Review from host' } });
-    } finally {
-      socket.terminate();
-      for (const connection of relay.clients) connection.terminate();
-      await new Promise<void>(resolve => relay.close(() => resolve()));
-    }
-    const [first, duplicate] = await Promise.all([invoke('submit', { token, jiraKey: 'PSBQA-1' }), invoke('submit', { token, jiraKey: 'PSBQA-1' })]);
-    expect([first.ok, duplicate.ok].sort()).toEqual([false, true]);
-    expect(execute).toHaveBeenCalledOnce();
-    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ instance: hostEntry }), 'PSBQA-1',
-      expect.objectContaining({ accountId: 'guest', memberId: 'member' }), expect.any(Function), expect.any(AbortSignal));
+    await expect(invoke('availability', { sessionId: 'task' })).resolves.toEqual({ ok: true, result: { available: true } });
+    await expect(invoke('submit-batch', { originSessionId: 'task', deviceId: 'other-device' })).resolves.toMatchObject({ ok: false });
+    await expect(invoke('submit-batch', { originSessionId: 'another-task' })).resolves.toMatchObject({ ok: false });
+    await expect(invoke('submit-batch', { originSessionId: 'task' }, 'another-task')).resolves.toMatchObject({ ok: false });
+    await expect(invoke('submit-batch', { originSessionId: 'task' })).resolves.toMatchObject({ ok: true, result: { runs: [{ runId: 'run-1' }] } });
+    expect(audit).toHaveBeenCalledWith('shared review submission completed', {
+      accountId: 'guest', memberId: 'member', sharedTaskId: 'sharedTask', sessionId: 'task',
+    });
 
-    const next = await invoke('open');
-    const nextToken = (next as { result: { token: string } }).result.token;
-    // Change the mode while waiting for Main's last check, after submit was admitted.
-    execute.mockImplementationOnce(async (_binding, _jira, _scope, current) => {
+    beforePost.mockImplementationOnce(() => {
       policy.setMode('exclusive');
       invalidateSharedTaskCollabAccess('task');
-      await current();
-      throw new Error('must not register');
     });
-    await expect(invoke('submit', { token: nextToken, jiraKey: 'PSBQA-1' })).resolves.toMatchObject({ ok: false });
-    policy.setMode('free');
-    await expect(invoke('submit', { token: nextToken, jiraKey: 'PSBQA-1' })).resolves.toMatchObject({ ok: false });
-    expect(execute).toHaveBeenCalledTimes(2);
+    await expect(invoke('submit-batch', { originSessionId: 'task' })).resolves.toMatchObject({ ok: false });
+    await expect(invoke('availability', { sessionId: 'task' })).resolves.toEqual({ ok: true, result: { available: false } });
+    expect(post).toHaveBeenCalledOnce();
   });
   it('allows ordinary group chat in exclusive mode and preserves precise Agent control refusals', async () => {
     const transport = client();

@@ -17,16 +17,9 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { MCP_APPS_INVOKE } from '../../../shared/mcpApps.js';
 import { RICH_ANSWER_CALL_CHANNEL } from '@cindy/maker-shared/rich-answer';
 import type { InstalledGhost } from '../../../shared/ghost.js';
-import { declaredSessionHeaderActions, getApprovedGhostHostUi } from '../../../shared/ghost.js';
-import { runInNewContext } from 'node:vm';
-import { once } from 'node:events';
-import { randomUUID } from 'node:crypto';
-import WebSocket, { WebSocketServer } from 'ws';
-import { SHARED_TASK_MEKA_REVIEW_OP, sharedTaskGuestPeer, type InvokePayload } from '@cindy/device-link';
+import { SHARED_TASK_MEKA_REVIEW_OP } from '@cindy/device-link';
 import { setSharedTaskCollabAccessModeReader } from '../../device-link/sharedTaskDispatch.js';
-import { GhostNetworkSlot } from '../../cindy-brain/networkSlot.js';
-import { mekaReviewStartSession } from '../../cindy-brain/mekaP4HostRoute.js';
-import { authorizeSharedReviewRegistration, readSharedReviewCall, withSharedReviewCall, type PluginPageCall } from '../pluginPageCall.js';
+import { SHARED_MEKA_REVIEW_PROXY_OP } from '../sharedMekaReview.js';
 const state = vi.hoisted(() => ({
   owner: null as object | null,
   userData: '',
@@ -58,6 +51,8 @@ const state = vi.hoisted(() => ({
   action: vi.fn(),
   plugin: undefined as { host: GhostHostUi; config: AppServerConfig; ghost?: InstalledGhost } | undefined,
   reviewCapability: vi.fn(),
+  createReviewService: vi.fn(),
+  reviewOperation: vi.fn(),
   runSurface: vi.fn(),
   audit: vi.fn(),
   handleAnswer: undefined as undefined | ((event: unknown, session: unknown, input: unknown) => Promise<unknown>),
@@ -122,6 +117,9 @@ vi.mock('../sandboxProtocol.js', () => ({
   setMcpAppFileReader: vi.fn(),
 }));
 vi.mock('../../device-link/index.js', () => ({ remoteInvoke: state.invoke, getRemoteLinkCloseEpoch: () => 0 }));
+vi.mock('../../meka-psb/mekaReviewSubmitIpc.js', () => ({
+  createReviewService: state.createReviewService, invokeMekaReviewService: state.reviewOperation,
+}));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseDeviceLink: true }) }));
 vi.mock('../../localDb/client/current.js', () => ({
   getCurrentDbClientSnapshot: () => state.owner,
@@ -142,10 +140,6 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
 vi.mock('../../device-link/invoke-context.js', () => ({
   getDeviceLinkInvokeContext: () => state.remote,
 }));
-vi.mock('../../../renderer/features/session-collab/SessionCollabHostProvider', () => {
-  const freeAccess = { available: true, accessMode: 'free' };
-  return { useSessionCollabAccess: () => freeAccess };
-});
 import { sessions } from '../../localDb/schema.js';
 import { readAppServer } from '../runtime.js';
 import { pagePermissionGrants, pagePermissionSessionChanged } from '../pagePermissions.js';
@@ -983,223 +977,80 @@ describe('plugin page ghost_call approval policy', () => {
     expect(request).not.toHaveBeenCalled();
   });
 });
-const frozenReviewDirectory = process.env.CINDY_FROZEN_MEKA_WORKSPACE;
-
-it.skipIf(!frozenReviewDirectory)('registers through two loopback peers, real Main IPC and the frozen workspace plugin', async () => {
-  const dir = frozenReviewDirectory!;
-  const manifest = JSON.parse(await fs.readFile(path.join(dir, 'ghost.json'), 'utf8')) as InstalledGhost['manifest'];
-  const source = await fs.readFile(path.join(dir, 'main.js'), 'utf8');
-  const revision = 'frozen-approved-revision';
-  const instanceId = 'host-workspace-install';
-  const ghost = { manifest, dir, enabled: true, approval: { state: 'approved', revision },
-    approvedSessionHeaderActions: declaredSessionHeaderActions(manifest).map(action => action.stamp),
-  } as InstalledGhost;
-  const plugin = { ghost, host: getApprovedGhostHostUi(ghost)!,
-    config: { id: 'host-only', url: '', transport: 'in-process',
-      plugin: { revision, assertCurrent() {} } as AppServerConfig['plugin'],
-    } satisfies AppServerConfig,
+function workspaceReviewPlugin(ghostId: string) {
+  state.plugin = {
+    ghost: { manifest: { id: ghostId } } as InstalledGhost,
+    host: { contributions: [{ id: 'review', position: 'session.header', kind: 'button', title: 'Review',
+      tool: 'auto_review_open', contexts: ['local', 'psb-remote', 'shared-guest'] }] },
+    config: { id: 'review', url: '', transport: 'in-process',
+      plugin: { instance: 'host-install', revision: 'approved', packageSha256: 'hash', directory: '/fixture',
+        title: 'Review', trust: 'unverified', domains: [], assertCurrent: vi.fn(),
+        createTransport() { throw new Error('Unexpected plugin call'); },
+      } },
   };
-  expect(plugin.host.contributions?.find(item => item.id === 'review')?.contexts).toContain('shared-guest');
-  let mode: 'free' | 'exclusive' = 'free';
-  let memberCurrent = true;
-  let memberWritable = true;
-  let accountId = 'guest-a';
-  let permissionGeneration = 0;
-  let currentRevision = revision;
-  let revokeAtNetwork = false;
-  let hostMessage: ((message: unknown) => Promise<void>) | undefined;
-  let toolResult: { ok: boolean; result?: unknown; message?: string } | undefined;
-  const origin = 'https://mekabot-test.meka.pawdy.fun';
-  const owner = state.owner;
-  const guestOwner = { userId: 'guest-a' };
-  const peer = sharedTaskGuestPeer('shared', 'member-a', 'guest-device');
-  const hostTarget = sharedTaskHostPeer('shared', 'host-device');
-  const created = vi.fn(async (url: string, init: { method: string; body?: unknown }) => {
-    expect(url).toBe(origin + '/api/auto-review/runs');
-    expect(init.method).toBe('POST');
-    expect(JSON.parse(String(init.body))).toMatchObject({ jiraKey: 'PSBQA-1', sessionId: 'task', bindLocalSession: true });
-    return new Response(JSON.stringify({ data: { run: { id: 'authority-run-1', revision: 1, sessionId: 'task',
-      pipelineStage: 'completed', jiraKey: 'PSBQA-1', targetType: 'local_p4' } } }), { status: 201 });
+  state.reviewCapability.mockImplementation(async (sessionId: string, current: () => boolean) => current()
+    ? { sessionId, instanceId: 'host-install', approvalRevision: 'approved' } : null);
+}
+
+it.each(['meka-workspace', 'meka-dev-meka-workspace-a1b2c3d4'])(
+  'opens the native dialog for %s without invoking the plugin form', async ghostId => {
+    workspaceReviewPlugin(ghostId);
+    const send = vi.fn();
+    const sender = { id: 10, send, isDestroyed: () => false };
+    await expect(state.handle!({ sender }, 'task', { op: 'plugin-action', instanceId: 'host-install', id: 'review' }))
+      .resolves.toEqual({});
+    expect(send).toHaveBeenCalledExactlyOnceWith('meka-review-submit:open-requested', { sessionId: 'task', source: 'header' });
+    expect(state.action).not.toHaveBeenCalled();
+  },
+);
+
+it('proxies every review operation to the host service with fresh shared authority and audits the real actor', async () => {
+  workspaceReviewPlugin('meka-dev-meka-workspace-a1b2c3d4');
+  let accessMode: 'free' | 'exclusive' | 'off' | undefined;
+  let writable = true;
+  let memberId = 'member-a';
+  setSharedTaskCollabAccessModeReader(() => accessMode);
+  const makeCapture = () => ({
+    author: { sessionId: 'task', sharedTaskId: 'share', memberId, accountId: 'guest-account' },
+    isCurrent: () => true,
+    authorize: (operation: string) => operation === 'history.read' || (operation === 'input.send' && writable),
   });
-  const network = new GhostNetworkSlot({
-    getGhost: id => id === instanceId ? { ...ghost, manifest: { ...manifest, network: { hosts: [new URL(origin).host] } } } : null,
-    captureRequestGuard: () => () => { if (state.owner !== owner) throw new Error('owner changed'); },
-    authorizeFetchDispatch: ({ instanceKey, url, method, body, callId, assertCurrent }) => {
-      const sessionId = mekaReviewStartSession(url.pathname, method, body);
-      if (sessionId === undefined) return undefined;
-      const grant = callId ? readSharedReviewCall(instanceKey, callId) : undefined;
-      if (!sessionId || !grant) return Promise.resolve(false);
-      if (revokeAtNetwork) { memberWritable = false; permissionGeneration += 1; }
-      return authorizeSharedReviewRegistration(grant, { pathname: url.pathname, sessionId, body,
-        approvalRevision: currentRevision, assertCurrent });
-    },
-    readSecret: () => null, getLoginEmail: () => null,
-    fetchImpl: created,
-    fetchPublicImpl: async () => { throw new Error('Unexpected external fetch'); },
-    readGhostMedia: async () => null, takeDirDeposit: () => null, writeSaveDeposit: async () => null,
-    saveGhostMedia: async () => { throw new Error('Unexpected media write'); },
-    isSupportedMediaMime: () => false,
+  const invoke = (action: string, input: Record<string, unknown>, sessionId = 'task') => {
+    state.remote = { controllerDeviceId: 'guest-peer', sharedTask: makeCapture() };
+    return state.handle!({}, sessionId, { op: SHARED_MEKA_REVIEW_PROXY_OP, action, input });
+  };
+  state.createReviewService.mockImplementation(async (current: () => boolean) => ({ current, dispose: vi.fn() }));
+  state.reviewOperation.mockImplementation(async (service: { current: () => boolean }, action: string) => {
+    if (!service.current()) throw new Error('revoked');
+    return action === 'availability' ? { available: true } : { action };
   });
-  state.reviewCapability.mockImplementation(async (id: string, current: () => boolean) =>
-    current() && id === 'task' ? { sessionId: id, instanceId, approvalRevision: currentRevision } : null);
-  setSharedTaskCollabAccessModeReader(id => id === 'task' ? mode : undefined);
-  runInNewContext(source, {
-    BroadcastChannel: class { postMessage() {} },
-    crypto: { randomUUID },
-    setTimeout: () => 0,
-    fetch: async (_url: string, init?: { method?: string }) => ({
-      ok: true, json: async () => init?.method === 'PUT' ? {} : { endpoint: origin, settingsGeneration: 1,
-        settings: { psbBaseUrl: origin }, runs: [], creations: [] },
-    }),
-    cindy: {
-      request: async (input: { kind: string; action?: string; sessionId?: string; callId?: string }) => {
-        if (input.kind === 'app-context') return { ok: true, context: { deviceId: 'host-device', user: { email: 'fixture@example.test' }, psbBaseUrl: origin } };
-        const grant = input.callId ? readSharedReviewCall(instanceId, input.callId) : undefined;
-        if (!grant || input.sessionId !== grant.sessionId) return { ok: false };
-        await grant.assertCurrent();
-        return { ok: true, result: { sessionId: grant.sessionId, canStartReview: true, workingDir: 'C:/fixture/workspace' } };
-      },
-      fetch: async (input: { url: string; method: string }) => input.method === 'POST'
-        ? network.handleFetchRequest(instanceId, input)
-        : { ok: true, status: 200, body: JSON.stringify({ data: { items: [], runs: [] } }) },
-      send: async (message: typeof toolResult) => { toolResult = message; },
-      onHostMessage: (listener: typeof hostMessage) => { hostMessage = listener; },
-    },
-  });
-  state.runSurface.mockImplementation(async (grant: PluginPageCall, args: Record<string, unknown>) => {
-    expect(state.owner).toBe(owner);
-    expect(grant.instance).toBe(instanceId);
-    expect(grant.revision).toBe(revision);
-    const callId = randomUUID();
-    toolResult = undefined;
-    return withSharedReviewCall(callId, grant, async () => {
-      await hostMessage!({ type: 'tool-call', tool: grant.tool, callId,
-        args: { ...args, session_context: { session_id: grant.sessionId, workdir_is_read_only: false } } });
-      if (!toolResult?.ok) return { isError: true, content: [{ type: 'text', text: toolResult?.message ?? 'No tool result' }] };
-      return { content: [{ type: 'text', text: JSON.stringify(toolResult.result) }] };
-    });
-  });
-  const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
-  let socket: WebSocket | undefined;
   try {
-    await once(relay, 'listening');
-    const address = relay.address();
-    if (!address || typeof address === 'string') throw new Error('Missing loopback port');
-    relay.on('connection', connection => connection.on('message', async bytes => {
-      const { channel, args } = JSON.parse(bytes.toString()) as InvokePayload;
-      const observed = permissionGeneration;
-      state.owner = owner;
-      state.plugin = plugin;
-      state.remote = { controllerDeviceId: peer, sharedTask: {
-        author: { sessionId: 'task', sharedTaskId: 'shared', memberId: 'member-a', accountId, displayName: 'Guest A' },
-        isCurrent: () => memberCurrent && permissionGeneration === observed,
-        authorize: (action: string) => action === 'history.read' || (action === 'input.send' && memberWritable),
-      } };
-      let result;
-      try {
-        if (channel !== MCP_APPS_INVOKE) throw new Error('Unexpected channel');
-        result = { ok: true, result: await state.handle!({}, args[0], args[1]) };
-      } catch { result = { ok: false, error: { code: 'IPC_ERROR' } }; }
-      finally { state.owner = guestOwner; state.plugin = undefined; state.remote = undefined; }
-      connection.send(JSON.stringify(result));
-    }));
-    socket = new WebSocket('ws://127.0.0.1:' + address.port);
-    await once(socket, 'open');
-    state.owner = guestOwner;
-    state.invoke.mockImplementation(async (dst: string, channel: string, args: unknown[]) => {
-      expect(dst).toBe(hostTarget);
-      expect(state.plugin).toBeUndefined();
-      const result = once(socket!, 'message');
-      socket!.send(JSON.stringify({ channel, args }));
-      return JSON.parse((await result)[0].toString());
-    });
-    const event = { sender: { id: 10, isDestroyed: () => false } };
-    const invoke = (action: string, payload = {}, sessionId = 'task') =>
-      state.handle!(event, sessionId, { op: SHARED_TASK_MEKA_REVIEW_OP, action, ...payload, deviceId: hostTarget });
-    const open = async () => (await invoke('open')) as { token: string; form: { label: string } };
-    const submit = (form: { token: string }, sessionId?: string) =>
-      invoke('submit', { token: form.token, jiraKey: 'PSBQA-1' }, sessionId);
-    await expect(invoke('availability')).resolves.toMatchObject({ available: true });
-    const first = await open();
-    expect(first.form.label).toBe('JiraKey');
-    await expect(submit(first, 'another-session')).rejects.toThrow();
-    mode = 'exclusive';
-    await expect(invoke('availability')).resolves.toEqual({ available: false });
-    await expect(submit(first)).rejects.toThrow();
-    mode = 'free';
-    memberWritable = false;
-    await expect(submit(first)).rejects.toThrow();
-    memberWritable = true;
-    const expiry = await open();
-    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * 60_000);
-    try { await expect(submit(expiry)).rejects.toThrow(); } finally { now.mockRestore(); }
-    const approvalChanged = await open();
-    currentRevision += '-changed';
-    await expect(submit(approvalChanged)).rejects.toThrow();
-    currentRevision = revision;
-    const accountChanged = await open();
-    permissionGeneration += 1;
-    accountId = 'guest-b';
-    await expect(submit(accountChanged)).rejects.toThrow();
-    accountId = 'guest-a';
-    revokeAtNetwork = true;
-    await expect(submit(await open())).rejects.toThrow();
-    revokeAtNetwork = false;
-    memberWritable = true;
-    memberCurrent = false;
-    await expect(open()).rejects.toThrow();
-    memberCurrent = true;
-    expect(created).not.toHaveBeenCalled();
-    const { builtinEnvironments } = await import('vitest/environments');
-    const dom = await builtinEnvironments.jsdom.setup(globalThis, {});
-    try {
-      const { createElement } = await import('react');
-      const { fireEvent, render } = await import('@testing-library/react/pure');
-      const { createInstance } = await import('i18next');
-      const { I18nextProvider } = await import('react-i18next');
-      const { SharedMekaReviewButton } = await import('../../../renderer/cindy-brain/SharedMekaReviewButton');
-      const { setDataOwnerGeneration } = await import('../../../renderer/contexts/dataOwnerGeneration');
-      setDataOwnerGeneration('guest-a');
-      let confirmed: Record<string, unknown> | undefined;
-      window.electronAPI = { maker: { mcpApps: async (id: string, input: Record<string, unknown>) => {
-        if (input.action === 'submit') confirmed = input;
-        return state.handle!(event, id, input);
-      } } } as typeof window.electronAPI;
-      const i18n = createInstance();
-      await i18n.init({ lng: 'en', resources: { en: { translation: {} } } });
-      const view = render(createElement(I18nextProvider, { i18n }, createElement(SharedMekaReviewButton, {
-        sessionId: 'task', deviceId: hostTarget, disabled: false,
-      })));
-      try {
-        const title = plugin.host.contributions!.find(item => item.id === 'review')!.title;
-        fireEvent.click(await view.findByRole('button', { name: title }));
-        fireEvent.change(await view.findByLabelText('JiraKey'), { target: { value: 'PSBQA-1' } });
-        fireEvent.click(view.getByRole('button', { name: '发起提审' }));
-        expect(await view.findByText('authority-run-1')).toBeTruthy();
-        expect(confirmed?.action).toBe('submit');
-        await expect(state.handle!(event, 'task', confirmed)).rejects.toThrow();
-      } finally {
-        view.unmount();
-        // Radix restores focus on a queued timer using the current DOM globals.
-        await new Promise<void>(resolve => setTimeout(resolve, 0));
-        setDataOwnerGeneration(null);
-      }
-    } finally {
-      await dom.teardown(globalThis);
+    await expect(invoke('availability', { sessionId: 'task' })).resolves.toEqual({ available: true });
+    for (const action of ['search-jira', 'list-reviewers', 'list-candidates', 'read-file-diff', 'analyze-scope']) {
+      await expect(invoke(action, { sessionId: 'task' })).resolves.toEqual({ action });
     }
-    expect(created).toHaveBeenCalledOnce();
-    expect(state.audit).toHaveBeenCalledWith('shared review registered', expect.objectContaining({
-      memberId: 'member-a', accountId: 'guest-a', sharedTaskId: 'shared', runId: 'authority-run-1',
-    }));
+    await expect(invoke('cancel', { requestId: 'request' })).resolves.toEqual({ action: 'cancel' });
+    await expect(invoke('submit-batch', { originSessionId: 'task' })).resolves.toEqual({ action: 'submit-batch' });
+    expect(state.createReviewService).toHaveBeenCalledOnce();
+    expect(state.audit).toHaveBeenCalledWith('shared review submission completed', {
+      sharedTaskId: 'share', memberId: 'member-a', accountId: 'guest-account', sessionId: 'task',
+    });
+    await expect(invoke('read-file-diff', { sessionId: 'another-task' })).rejects.toThrow();
+    await expect(invoke('submit-batch', { originSessionId: 'another-task' })).rejects.toThrow();
+    memberId = 'member-b';
+    await expect(invoke('cancel', { requestId: 'request' })).resolves.toEqual({ cancelled: false });
+    accessMode = 'exclusive';
+    await expect(invoke('availability', { sessionId: 'task' })).resolves.toEqual({ available: false });
+    await expect(invoke('submit-batch', { originSessionId: 'task' })).rejects.toThrow();
+    accessMode = 'free';
+    writable = false;
+    await expect(invoke('availability', { sessionId: 'task' })).resolves.toEqual({ available: false });
+    writable = true;
+    await expect(state.handle!({}, 'task', { op: SHARED_TASK_MEKA_REVIEW_OP, action: 'availability' }))
+      .resolves.toEqual({ available: false });
+    expect(state.reviewOperation).toHaveBeenCalledTimes(8);
   } finally {
     setSharedTaskCollabAccessModeReader();
-    state.invoke.mockReset();
-    state.reviewCapability.mockReset();
-    state.runSurface.mockReset();
     state.remote = undefined;
-    state.owner = owner;
-    socket?.terminate();
-    for (const connection of relay.clients) connection.terminate();
-    await new Promise<void>(resolve => relay.close(() => resolve()));
   }
-}, 20_000);
+});

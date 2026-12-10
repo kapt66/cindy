@@ -229,6 +229,10 @@ export function isRetiredMekaSubmitCard(card: { ghostId: string; html: string })
     card.html.includes('<!--cindy:meka-submit:');
 }
 
+export function isMekaWorkspaceGhostId(id: string | null | undefined): boolean {
+  return id === 'meka-workspace' || /^meka-dev-meka-workspace-[a-f0-9]{8}$/.test(id ?? '');
+}
+
 /** Runtime / UI instance id: helper, _ns/acme/helper, or _ns__acme__helper. */
 export function parsePluginInstanceId(value: string): PluginLogicalIdentity | null {
   return parsePluginInstallRelId(value) ?? parsePluginStoragePart(value);
