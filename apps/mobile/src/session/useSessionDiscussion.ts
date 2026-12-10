@@ -39,7 +39,7 @@ export function useSessionDiscussion({
   const matchesLink = (entry: Snapshot | null): entry is Snapshot => current() && entry?.scope === scope
     && (!getPeerLinkIdentity || isSameWolPeerLink(entry.acceptedLink, getPeerLinkIdentity(deviceId!)));
   const readAck = () => deviceId && getSubscriptionIdentity
-    ? getSubscriptionIdentity(deviceId, ['sessions', 'session:' + sessionId]) : subscriptionAck;
+    ? getSubscriptionIdentity(deviceId, ['sessions', `session:${sessionId}`]) : subscriptionAck;
   function publish(entry: Snapshot) {
     latest.current = entry;
     setSnapshot(entry);

@@ -112,7 +112,7 @@ describe('actual durable outbox plugin delivery', () => {
     });
     const invokeOwned = () => (async (...args: Parameters<RemoteInvoke>) => {
       if (!owned) throw new Error('OUTBOX_STALE_WRITE');
-      return invoke(...args);
+      return invoke(args[0], args[1], args[2]);
     }) as RemoteInvoke;
     await expect(outboxSender(invokeOwned)(record())).rejects.toThrow();
     expect(invoke.mock.calls.filter((call) => call[1] === 'maker:input:enqueue')).toHaveLength(0);

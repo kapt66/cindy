@@ -669,6 +669,7 @@ describe('PSB Worker creation from a model group', () => {
     }));
     const resolveWorkerTarget = vi.fn(createMekaWorkerTargetResolver({
       psb,
+      getBackend: async () => 'psb',
       project: { getProject: async () => project, createProjectAgentSession },
       p4: { get: vi.fn(async () => ({ p4RootPath: null, extraDirs: [] })) },
       router: { listProjectBindings: vi.fn(async () => []), listInstances: vi.fn(async () => []) },
@@ -741,7 +742,7 @@ describe('PSB Worker creation from a model group', () => {
       route: { agentKind: 'acp', providerId: 'plugin', model: 'plugin-model', agentDeviceId: null },
     });
 
-    await expect(service.createWorker(request)).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    await expect(service.createWorker(request)).resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
     expect(resolveWorkerTarget).not.toHaveBeenCalled();
     expect(psb.createSession).not.toHaveBeenCalled();
   });

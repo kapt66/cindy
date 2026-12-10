@@ -282,7 +282,7 @@ describe('shared task discussion mode', () => {
     const readAfterFlush = result.current.getRoute;
     let finishFlush!: () => void;
     const flush = new Promise<void>(resolve => { finishFlush = resolve; });
-    const route = flush.then(readAfterFlush);
+    const route = flush.then(() => readAfterFlush());
     await act(async () => {
       receiveDiscussionMode(peer, { sessionId: 'task', ...to });
       expect(readAfterFlush()).toBe(to.mode);
@@ -359,7 +359,7 @@ describe('shared task discussion mode', () => {
 
 describe('discussion rows', () => {
   it('projects talk and mode changes through the message list without creating user turns', () => {
-    const message = { id: 'base', clientId: 'base', sessionId: 'task', toolUseId: null, createdAt: '2026-12-01T10:00:00Z' };
+    const message = { id: 'base', clientId: 'base', sessionId: 'task', toolUseId: null, agentMeta: null, createdAt: '2026-12-01T10:00:00Z' };
     const content = { kind: 'message', author: { userId: 'member', displayName: 'Lin' }, text: '<raw text>' };
     const items = buildMobileMessageRenderItems([
       { ...message, role: 'human_chat', content },
