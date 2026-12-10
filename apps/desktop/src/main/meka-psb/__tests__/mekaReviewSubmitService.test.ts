@@ -1,0 +1,156 @@
+import { describe, expect, it, vi } from 'vitest';
+import { formatMekaReviewTitle, type MekaReviewCandidateRepo } from '../../../shared/meka-review-submit.js';
+import { createMekaReviewSubmitService, type MekaReviewSubmitServiceDeps } from '../mekaReviewSubmitService.js';
+
+const originSessionId = 'session-1';
+const jiraKey = 'SAGA-101';
+const local = { sourceKind: 'main_session' as const, sessionId: originSessionId, sourceSessionIds: [originSessionId],
+  canonicalDir: '/workspace/game' };
+const localCandidate = { ...local, targetType: 'local_p4' as const, repoKey: 'p4:saga', targetKey: local.canonicalDir,
+  displayName: 'Game', depotRoot: '//depot/game', vcsState: 'local_pending' };
+const remote = { targetType: 'psb_remote_git' as const, repoKey: 'gitlab:team/game', targetKey: 'psb:work-1', displayName: 'Game',
+  sourceKind: 'account_remote_workspace', sessionId: originSessionId, sourceSessionIds: [originSessionId], workspaceId: 'work-1',
+  repositoryId: 'git:game', rootCheckout: true, vcsState: 'ready', changedFiles: [{ path: 'game.ts', action: 'edit' }] };
+const personal = { ...remote, repoKey: 'gitlab:team/tools', sourceKind: 'account_remote_project', targetKey: 'psb-proj:proj-2',
+  workspaceId: 'proj:proj-2', repositoryId: 'git:tools', rootCheckout: false };
+
+function fixture() {
+  let account = 'owner:1';
+  const request = vi.fn<MekaReviewSubmitServiceDeps['request']>(async (route, context, body) => {
+    context.beforeDispatch();
+    if (route.startsWith('/api/submissions/jira/issues')) return { projectKey: 'SAGA', source: 'cache', items: [] };
+    if (route === '/api/people') return { items: [{ id: 40, name: 'Kai', email: 'kai@example.invalid' }] };
+    if (route === '/api/auto-review/candidates/resolve') {
+      const issue = (body as { jiraKey?: string }).jiraKey;
+      return { projectKey: 'SAGA', batchId: issue ? 'batch-1' : null, jiraKey: issue, candidates: [localCandidate, remote, personal] };
+    }
+    return { batchId: 'batch-1', runs: [{ attached: false, run: {
+      id: 'run-1', repoKey: localCandidate.repoKey, targetKey: localCandidate.targetKey, pipelineStage: 'collecting',
+    } }] };
+  });
+  const deps = {
+    scopeKey: () => account,
+    request,
+    readOrigin: vi.fn(async () => ({ projectKey: 'SAGA' })),
+    collectCandidateWorkspaces: vi.fn(async () => ({ originSessionId, deviceId: 'device-1', localCandidates: [local], linkedRemoteWorkspaces: [] })),
+    scanCandidateChanges: vi.fn(async () => ({ originSessionId, results: [{ directory: local.canonicalDir, p4Client: 'game-client',
+      hasChanges: true, files: [{ path: 'game.ts', action: 'edit' as const, isBinary: false }] }] })),
+    readCandidateDiff: vi.fn<MekaReviewSubmitServiceDeps['readCandidateDiff']>(async () => ({ diff: '+changed' })),
+    scopeAnalyzerDeps: () => ({
+      loadRecentSessionSummary: async () => 'Work on the game',
+      requestAuxiliaryText: async () => ({ text: JSON.stringify({ suggestedSummary: 'Fix game', repos: [] }) }),
+    }),
+    notifySubmitted: vi.fn(),
+  } satisfies MekaReviewSubmitServiceDeps;
+  return { deps, service: createMekaReviewSubmitService(deps), changeAccount: () => { account = 'owner:2'; } };
+}
+
+const item = { ...localCandidate, selectedPaths: ['game.ts'] };
+
+describe('Meka review submission', () => {
+  it('formats one-line review titles and strips an existing Jira prefix from legacy descriptions', () => {
+    expect(formatMekaReviewTitle({ jiraKey, jiraTitle: 'Game\nstartup', submitSummary: 'Fix initialization' }))
+      .toBe('SAGA-101 Game startup - Fix initialization');
+    expect(formatMekaReviewTitle({ jiraKey, jiraTitle: 'Game startup' })).toBe('SAGA-101 Game startup');
+    expect(formatMekaReviewTitle({ jiraKey, submitSummary: 'Fix initialization' })).toBe('SAGA-101 Fix initialization');
+    expect(formatMekaReviewTitle({ jiraKey, description: '[saga-101] Fix initialization' })).toBe('SAGA-101 Fix initialization');
+    expect(formatMekaReviewTitle({ jiraKey, description: 'SAGA-101' })).toBe(jiraKey);
+    expect(formatMekaReviewTitle({ fallbackEmpty: 'New\nreview' })).toBe('New review');
+    expect(formatMekaReviewTitle({ jiraKey, jiraTitle: 'a'.repeat(250) })).toHaveLength(200);
+  });
+
+  it('removes controls and fullwidth punctuation from a legacy Jira prefix', () => {
+    expect(formatMekaReviewTitle({ jiraKey, description: '[saga-101]：\u0000 Fix\u0080\n startup' }))
+      .toBe('SAGA-101 Fix startup');
+  });
+
+  it('preserves a complete surrogate pair at the 200-unit title limit', () => {
+    const prefix = 'a'.repeat(198);
+    const pair = '\u{1F680}';
+    expect(formatMekaReviewTitle({ fallbackEmpty: prefix + pair + 'tail' })).toBe(prefix + pair);
+    expect(formatMekaReviewTitle({ fallbackEmpty: prefix + 'a' + pair + 'tail' })).toBe(prefix + 'a');
+  });
+
+  it('lists preview candidates and retains host-verified local and remote diff bindings', async () => {
+    const { service, deps } = fixture();
+    const { candidates, batchId } = await service.listCandidates({ sessionId: originSessionId, refreshRemoteVcs: true });
+    expect(batchId).toBeNull();
+    expect(candidates).toMatchObject([
+      { repoKind: 'p4', canonicalDir: local.canonicalDir, p4Client: 'game-client', depotRoot: '//depot/game',
+        changedFiles: [{ path: 'game.ts', action: 'edit', binary: false }] },
+      { repoKind: 'git_root', workspaceId: 'work-1', repositoryId: 'git:game' },
+      { repoKind: 'git_submodule', remoteProjectId: 'proj-2', repositoryId: 'git:tools' },
+    ]);
+    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/candidates/resolve', expect.anything(), expect.objectContaining({
+      jiraKey: undefined, projectKey: 'SAGA', refreshRemoteVcs: true, localCandidates: [expect.objectContaining({ p4Client: 'game-client' })],
+    }));
+    const localRequest = { ...candidates[0], canonicalDir: '/spoofed', filePath: 'game.ts' };
+    await expect(service.readFileDiff(localRequest)).resolves.toEqual({ diff: '+changed' });
+    expect(deps.readCandidateDiff).toHaveBeenCalledWith(originSessionId, expect.objectContaining({ canonicalDir: local.canonicalDir }),
+      'game.ts', expect.anything());
+    deps.readCandidateDiff.mockResolvedValueOnce({ diff: 'é'.repeat(128 * 1024) });
+    const result = await service.readFileDiff({ ...candidates[1], filePath: 'game.ts' });
+    expect(result.truncated).toBe(true);
+    expect(Buffer.byteLength(result.diff)).toBe(128 * 1024);
+    deps.readCandidateDiff.mockResolvedValueOnce({ diff: 'Binary files a/game.ts and b/game.ts differ\n' });
+    await expect(service.readFileDiff({ ...candidates[2], filePath: 'game.ts' })).resolves.toEqual({ diff: '', binary: true });
+  });
+
+  it('loads Jira and reviewers with the shared response types', async () => {
+    const { service, deps } = fixture();
+    await expect(service.searchJira({ query: 'game boot', projectKey: 'saga' })).resolves.toEqual({ projectKey: 'SAGA', source: 'cache', items: [] });
+    expect(deps.request).toHaveBeenCalledWith('/api/submissions/jira/issues?q=game+boot&projectKey=SAGA', expect.anything());
+    await expect(service.listReviewers()).resolves.toEqual({ items: [{ id: '40', name: 'Kai', email: 'kai@example.invalid' }] });
+  });
+
+  it('resolves a fresh batch, sends the title and review scope, and notifies the board once', async () => {
+    const { service, deps } = fixture();
+    await expect(service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game startup', submitSummary: 'Fix initialization',
+      reviewers: ['kai@example.invalid'], items: [item] })).resolves.toEqual({ batchId: 'batch-1',
+      submitTitle: 'SAGA-101 Game startup - Fix initialization', runs: [{ runId: 'run-1', repoKey: localCandidate.repoKey,
+        targetKey: localCandidate.targetKey, attached: false, pipelineStage: 'collecting' }],
+    });
+    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/auto-review/candidates/resolve', '/api/auto-review/runs/batch']);
+    expect(deps.request.mock.calls[1][2]).toMatchObject({ batchId: 'batch-1', jiraTitle: 'Game startup',
+      submitSummary: 'Fix initialization', submitTitle: 'SAGA-101 Game startup - Fix initialization', reviewers: ['kai@example.invalid'],
+      sourceDeviceId: 'device-1', items: [{ bindLocalSession: true, selectedPaths: ['game.ts'], description: 'SAGA-101 Game startup - Fix initialization' }] });
+    expect(deps.notifySubmitted).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a missing batch ID and an out-of-scope file before posting runs', async () => {
+    const { service, deps } = fixture();
+    deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null, jiraKey, candidates: [] });
+    await expect(service.submitBatch({ originSessionId, jiraKey, items: [item] })).rejects.toThrow('batch ID');
+    await expect(service.submitBatch({ originSessionId, jiraKey, items: [{ ...item, selectedPaths: ['other.ts'] }] })).rejects.toThrow('selection changed');
+    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(Array(2).fill('/api/auto-review/candidates/resolve'));
+    expect(deps.notifySubmitted).not.toHaveBeenCalled();
+  });
+
+  it('cancels an in-flight search by request ID and fences a batch after account changes', async () => {
+    const { service, deps, changeAccount } = fixture();
+    deps.request.mockImplementationOnce(async (_path, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    const search = service.searchJira({ requestId: 'search-1' });
+    const rejected = expect(search).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(service.cancel({ requestId: 'search-2' })).resolves.toEqual({ cancelled: false });
+    await expect(service.cancel({ requestId: 'search-1' })).resolves.toEqual({ cancelled: true });
+    await rejected;
+    deps.request.mockImplementationOnce(async () => {
+      changeAccount();
+      return { projectKey: 'SAGA', batchId: 'batch-1', jiraKey, candidates: [] };
+    });
+    await expect(service.submitBatch({ originSessionId, jiraKey, items: [item] })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(deps.request).toHaveBeenCalledTimes(2);
+    expect(deps.notifySubmitted).not.toHaveBeenCalled();
+  });
+
+  it('passes only host-discovered file paths into the scope analyzer', async () => {
+    const { service, deps } = fixture();
+    const { candidates } = await service.listCandidates({ sessionId: originSessionId });
+    const spoofed = { ...candidates[0], changedFiles: [{ path: 'private.ts', action: 'edit' }] } satisfies MekaReviewCandidateRepo;
+    await expect(service.analyzeScope({ requestId: 'analysis-1', sessionId: originSessionId,
+      jira: { key: jiraKey, summary: 'Game startup', status: 'Open' }, candidates: [spoofed] })).resolves.toMatchObject({ ok: true });
+    expect(deps.readCandidateDiff).toHaveBeenCalledExactlyOnceWith(originSessionId, candidates[0], 'game.ts', expect.anything());
+  });
+});

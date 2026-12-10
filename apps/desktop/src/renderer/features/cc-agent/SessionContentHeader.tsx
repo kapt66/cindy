@@ -4,6 +4,7 @@ import { SessionDeviceIndicator } from './SessionDeviceIndicator';
 import { SessionTaskMenu } from './sidebar/SessionTaskMenu';
 import { PluginUiSlot } from '@/cindy-brain/PluginUiContributions';
 import { SharedMekaReviewButton } from '@/cindy-brain/SharedMekaReviewButton';
+import { MekaReviewSubmitDialog } from '@/features/meka-review/MekaReviewSubmitDialog';
 import { useRegisterSessionCollabTarget } from '@/features/session-collab/sessionCollab';
 /**
  * SessionContentHeader — 会话视图注入 ContentHeader 的中部内容
@@ -95,6 +96,8 @@ import { sessionMoveFailureFeedback } from '../../../shared/worktreeMoveGuardErr
 // Meka 会话的身份判定:持久化绑定 (mekaProjectId, mekaRoleId) 为真源,
 // workspaceKind 只作旧数据兼容(见 docs/dev-rules/meka-assistant-session-binding.md)。
 import { isMekaAssistantSession } from '../../../shared/mekaAssistantSession';
+import { isPsbSessionHeaderTransport } from '../../../shared/psb-remote-workspace';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { NewProjectFromTaskDialog } from './sidebar/NewProjectFromTaskDialog';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import { SessionShareExportDialog } from './sidebar/SessionShareExportDialog';
@@ -221,6 +224,22 @@ export function SessionContentHeader({
   const isEmpty = isEmptyDraftSession(session);
   const remoteWritesBlocked =
     readOnly || sharedGuest || remoteSessionUnavailable || isRemoteSessionWriteBlocked(session);
+  const mekaReviewSessionEligible = session.status === 'active' && !remoteWritesBlocked &&
+    !session.deviceLinkDeviceId && !getStickySessionDeviceId(session.id) &&
+    (session.remoteHostId == null ? isMekaSession : isPsbSessionHeaderTransport(session.remoteHostId));
+  const [reviewSessionId, setReviewSessionId] = useState<string | null>(null);
+  useEffect(() => {
+    return window.electronAPI?.mekaReviewSubmit?.onOpenRequested(({ sessionId }) => {
+      const targetId = sessionId?.trim() || (mekaReviewSessionEligible ? session.id : null);
+      const targetDeviceId = targetId === session.id ? session.deviceLinkDeviceId :
+        targetId ? routeSessionById.get(targetId)?.deviceLinkDeviceId : null;
+      if (!targetId || targetDeviceId || getStickySessionDeviceId(targetId)) {
+        toast.warning(t('mekaReviewSubmit.needEligibleSession'));
+        return;
+      }
+      setReviewSessionId(targetId);
+    });
+  }, [mekaReviewSessionEligible, routeSessionById, session.deviceLinkDeviceId, session.id, t]);
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =
     taskListMode === 'inbox' &&
@@ -269,6 +288,7 @@ export function SessionContentHeader({
     setTagEditorOpen(false);
     setSnoozePickerOpen(false);
     setCustomSnoozeOpen(false);
+    setReviewSessionId(null);
   }, [session.id, session.deviceLinkDeviceId]);
   useEffect(() => {
     if (isInboxWorking) {
@@ -1026,9 +1046,16 @@ export function SessionContentHeader({
           sessionId={session.id}
           remoteHostId={session.remoteHostId}
           deviceLinkDeviceId={session.deviceLinkDeviceId}
-          mekaReviewSessionEligible={session.status === 'active' && isMekaSession && !remoteWritesBlocked}
+          mekaReviewSessionEligible={mekaReviewSessionEligible}
+          onOpenMekaReviewDialog={setReviewSessionId}
         />
       </span>
+
+      <MekaReviewSubmitDialog
+        open={reviewSessionId !== null}
+        sessionId={reviewSessionId}
+        onClose={() => setReviewSessionId(null)}
+      />
 
       {tagEditorOpen && <TaskTagEditor session={session} onClose={() => setTagEditorOpen(false)} />}
 

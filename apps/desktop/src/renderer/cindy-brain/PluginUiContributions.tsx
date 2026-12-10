@@ -200,6 +200,7 @@ interface Target {
   deviceLinkDeviceId?: string | null;
   sessionId?: string | null;
   mekaReviewSessionEligible?: boolean;
+  onOpenMekaReviewDialog?: (sessionId: string) => void;
   clientId?: string;
   role?: 'user' | 'assistant';
   tool?: string;
@@ -225,12 +226,18 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
   const stickyDevice = getStickySessionDeviceId(target.sessionId);
   const context = position === 'session.header' ? headerContext(target, stickyDevice) : undefined;
   const disabled = !!target.disabled || context === null || (context === undefined && !!stickyDevice);
-  const mekaReviewEligible = context === 'local' && !!target.sessionId && target.mekaReviewSessionEligible === true;
+  const mekaReviewEligible = !!target.sessionId && target.mekaReviewSessionEligible === true;
+  const nativePsbReview = context === 'psb-remote' && !!target.onOpenMekaReviewDialog;
   const { role, tool, plugin } = target;
   return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(entry => {
-    const { ghost, contribution: { contexts, match, tool } } = entry;
-    return (!isMekaWorkspaceReview(entry) || mekaReviewEligible) &&
-    (!context || (Array.isArray(contexts) ? contexts.includes(context) : context === 'local')) &&
+    const { ghost, contribution: { contexts, kind, match, tool } } = entry;
+    const mekaReview = isMekaWorkspaceReview(entry);
+    // Existing installs declare the local review button. The host can open its native dialog on PSB too.
+    const psbReview = nativePsbReview && mekaReview && kind === 'button' && tool === 'auto_review_open';
+    return (!mekaReview || mekaReviewEligible && (context === 'local' || psbReview)) &&
+    (!context || (Array.isArray(contexts)
+      ? contexts.includes(context) || psbReview && contexts.includes('local')
+      : context === 'local' || psbReview)) &&
     (!context || context === 'local' || !!tool && (() => {
       const exposure = getPluginToolUi(ghost.manifest)?.tools[tool];
       return !!exposure && (exposure.visibility === undefined || exposure.visibility.includes('app'));
@@ -238,7 +245,7 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
     (!match?.roles || !!role && match.roles.includes(role)) &&
     (!match?.tools || !!tool && match.tools.includes(tool)) &&
     (!match?.plugins || !!plugin && match.plugins.includes(plugin));
-  }), [entries, disabled, context, mekaReviewEligible, role, tool, plugin]);
+  }), [entries, disabled, context, mekaReviewEligible, nativePsbReview, role, tool, plugin]);
 }
 
 export const usePluginUiMessageMenuEntries = (target: Target) => useEntries('message.menu', target);
@@ -539,7 +546,10 @@ export function PluginUiWorkdirButton({ sessionId, path, children, onOpenDirecto
   </Popover>;
 }
 
-function EntryControl({ entry, sessionId, clientId, active, appearance, sharedDeviceId }: { entry: PluginUiEntry; sessionId: string | null; clientId?: string; active: boolean; appearance?: ControlAppearance; sharedDeviceId?: string }) {
+function EntryControl({ entry, sessionId, clientId, active, appearance, sharedDeviceId, onOpenMekaReviewDialog }: {
+  entry: PluginUiEntry; sessionId: string | null; clientId?: string; active: boolean; appearance?: ControlAppearance;
+  sharedDeviceId?: string; onOpenMekaReviewDialog?: Target['onOpenMekaReviewDialog'];
+}) {
   const { t } = useTranslation();
   const [pending, setPending] = useState(false);
   const [value, setValue] = useState('');
@@ -559,6 +569,11 @@ function EntryControl({ entry, sessionId, clientId, active, appearance, sharedDe
   useEffect(() => { if (!active || state?.disabled || !visible) setOpen(false); }, [active, state?.disabled, visible]);
   const run = async (next?: string) => {
     if (pending || state?.disabled) return;
+    if (onOpenMekaReviewDialog && sessionId && !sharedDeviceId && isMekaWorkspaceReview(entry)
+      && action.kind === 'button' && action.tool === 'auto_review_open') {
+      onOpenMekaReviewDialog(sessionId);
+      return;
+    }
     setPending(true);
     try { await runPluginUiEntry(entry, sessionId, next, undefined, sharedDeviceId); if (mounted.current && next !== undefined) setValue(next); }
     catch { if (mounted.current) toast.error(t('pluginUi.actionFailed')); }
@@ -630,7 +645,8 @@ export function PluginUiSlot({ position, toolbarGroup, ...target }: Target & {
   const appearance = position === 'composer.header' ? 'composer-header' : position === 'composer.toolbar' ? 'composer-toolbar' : undefined;
   const device = position === 'session.header' ? target.deviceLinkDeviceId || getStickySessionDeviceId(target.sessionId) : undefined;
   const props = { entries, sessionId: target.sessionId ?? null, clientId: target.clientId, appearance,
-    sharedDeviceId: device && isSharedTaskPeer(device) ? device : undefined } as const;
+    sharedDeviceId: device && isSharedTaskPeer(device) ? device : undefined,
+    onOpenMekaReviewDialog: position === 'session.header' ? target.onOpenMekaReviewDialog : undefined } as const;
   const key = position === 'session.header' ? JSON.stringify([target.sessionId, target.remoteHostId, device]) : undefined;
   return appearance ? <ComposerSlotControls {...props} /> : <PluginUiSlotControls key={key} {...props} />;
 }
@@ -749,17 +765,18 @@ function ComposerHeaderControls({ entries, sessionId, clientId }: Parameters<typ
   </span>;
 }
 
-export function PluginUiSlotControls({ entries, sessionId = null, clientId, appearance, sharedDeviceId }: {
+interface PluginUiSlotControlsProps {
   entries: readonly PluginUiEntry[]; sessionId?: string | null; clientId?: string;
-  appearance?: ControlAppearance; sharedDeviceId?: string;
-}) {
-  if (appearance === 'composer-header') return <ComposerHeaderControls entries={entries} sessionId={sessionId} clientId={clientId} />;
-  return <ObservedPluginUiSlotControls entries={entries} sessionId={sessionId} clientId={clientId} appearance={appearance} sharedDeviceId={sharedDeviceId} />;
+  appearance?: ControlAppearance; sharedDeviceId?: string; onOpenMekaReviewDialog?: Target['onOpenMekaReviewDialog'];
 }
 
-function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, appearance, sharedDeviceId }: {
-  entries: readonly PluginUiEntry[]; sessionId?: string | null; clientId?: string; appearance?: ControlAppearance; sharedDeviceId?: string;
-}) {
+export function PluginUiSlotControls(props: PluginUiSlotControlsProps) {
+  const { entries, sessionId = null, clientId, appearance } = props;
+  if (appearance === 'composer-header') return <ComposerHeaderControls entries={entries} sessionId={sessionId} clientId={clientId} />;
+  return <ObservedPluginUiSlotControls {...props} />;
+}
+
+function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, appearance, sharedDeviceId, onOpenMekaReviewDialog }: PluginUiSlotControlsProps) {
   const root = useRef<HTMLSpanElement>(null);
   const [active, setActive] = useState(false);
   const hasInline = entries.some(entry => entry.inlineComposerAction);
@@ -776,7 +793,8 @@ function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, app
     : appearance === 'titlebar' ? 'inline-flex min-w-0 max-w-[min(16rem,30vw)] flex-nowrap items-center gap-1 overflow-x-auto [-webkit-app-region:no-drag]'
       : `inline-flex min-w-0 flex-wrap items-center gap-1 [-webkit-app-region:no-drag] ${appearance === 'composer-toolbar' ? 'empty:hidden' : ''}`}>
     {entries.map(entry => <EntryControl key={`${entry.instanceId}:${entry.contribution.id}`} entry={entry}
-      sessionId={sessionId} clientId={clientId} active={active} appearance={appearance} sharedDeviceId={sharedDeviceId} />)}
+      sessionId={sessionId} clientId={clientId} active={active} appearance={appearance} sharedDeviceId={sharedDeviceId}
+      onOpenMekaReviewDialog={onOpenMekaReviewDialog} />)}
   </span>;
 }
 

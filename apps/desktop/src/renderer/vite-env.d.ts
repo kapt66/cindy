@@ -2155,6 +2155,7 @@ interface ElectronAPI {
    */
   psbRemote: import('./features/remote-workspace/bridge').PsbRemoteBridge &
     import('../shared/psb-remote-project').PsbRemoteProjectBridge;
+  mekaReviewSubmit?: import('../shared/meka-review-submit').MekaReviewSubmitBridge;
   mekaWorkspaceServerStart?: (
     input: import('../shared/meka-workspace-server-start').MekaWorkspaceServerStartRequest,
   ) => Promise<import('../shared/meka-workspace-server-start').MekaWorkspaceServerStartView>;

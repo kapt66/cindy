@@ -1,0 +1,185 @@
+export type MekaReviewRepoKind = 'p4' | 'git_root' | 'git_submodule';
+
+export interface MekaReviewJiraIssue {
+  key: string;
+  summary: string;
+  status: string;
+  statusCategory?: string | null;
+  issueType?: string | null;
+  assignee?: string | null;
+  url?: string | null;
+  tracked?: boolean;
+  stale?: boolean;
+  description?: string | null;
+}
+
+export interface MekaReviewJiraSearchResponse {
+  projectKey: string;
+  source: 'live' | 'cache';
+  items: MekaReviewJiraIssue[];
+}
+
+export interface MekaReviewReviewerOption {
+  id: string;
+  name: string;
+  email: string;
+  assignee?: string | null;
+  disciplines?: string[];
+}
+
+export interface MekaReviewChangedFile {
+  path: string;
+  action: 'add' | 'edit' | 'delete';
+  binary?: boolean;
+}
+
+export interface MekaReviewCandidateRepo {
+  targetType: 'local_p4' | 'psb_remote_git';
+  repoKind: MekaReviewRepoKind;
+  repoKey: string;
+  targetKey: string;
+  displayName: string;
+  depotRoot?: string | null;
+  canonicalDir?: string | null;
+  p4Client?: string | null;
+  workspaceId?: string | null;
+  repositoryId?: string | null;
+  remoteProjectId?: string | null;
+  rootCheckout?: boolean;
+  sourceKind: 'main_session' | 'orca_worker' | 'account_remote_workspace' | 'account_remote_project';
+  sessionId: string;
+  sourceSessionIds: string[];
+  vcsState?: 'ready' | 'stale' | 'never_checked' | 'scanning' | 'local_pending';
+  hasChanges: boolean;
+  changedFiles: MekaReviewChangedFile[];
+  existingActiveRun?: { runId: string; pipelineStage: string; revision: number } | null;
+}
+
+export interface MekaReviewCandidatesResponse {
+  projectKey: string;
+  batchId: string | null;
+  candidates: MekaReviewCandidateRepo[];
+  warnings?: string[];
+}
+
+export interface MekaReviewFileDiffRequest {
+  sessionId: string;
+  targetType: 'local_p4' | 'psb_remote_git';
+  repoKey: string;
+  targetKey: string;
+  canonicalDir?: string | null;
+  workspaceId?: string | null;
+  repositoryId?: string | null;
+  remoteProjectId?: string | null;
+  filePath: string;
+}
+
+export interface MekaReviewFileDiffResponse {
+  diff: string;
+  truncated?: boolean;
+  binary?: boolean;
+}
+
+export interface MekaReviewScopeAnalyzeRequest {
+  requestId: string;
+  sessionId: string;
+  jira: Pick<MekaReviewJiraIssue, 'key' | 'summary' | 'status' | 'issueType' | 'description'>;
+  candidates: MekaReviewCandidateRepo[];
+}
+
+export interface MekaReviewScopeRepoSuggestion {
+  targetKey: string;
+  repoKey: string;
+  selectedPaths: string[];
+  reason: string;
+}
+
+export interface MekaReviewScopeAnalyzeResult {
+  ok: boolean;
+  cancelled?: boolean;
+  errorCode?: 'NO_MODEL' | 'TIMEOUT' | 'PARSE_ERROR' | 'ABORTED' | 'FAILED';
+  errorMessage?: string;
+  suggestedSummary?: string;
+  repos: MekaReviewScopeRepoSuggestion[];
+}
+
+export interface MekaReviewSubmitBatchItem {
+  targetType: 'local_p4' | 'psb_remote_git';
+  repoKey: string;
+  targetKey: string;
+  sourceKind: MekaReviewCandidateRepo['sourceKind'];
+  sessionId: string;
+  displayName?: string;
+  rootCheckout?: boolean;
+  workspaceId?: string | null;
+  repositoryId?: string | null;
+  remoteProjectId?: string | null;
+  selectedPaths: string[];
+  description?: string;
+}
+
+export interface MekaReviewSubmitBatchRequest {
+  originSessionId: string;
+  jiraKey: string;
+  jiraTitle?: string;
+  submitSummary?: string;
+  reviewers?: string[];
+  items: MekaReviewSubmitBatchItem[];
+}
+
+export interface MekaReviewSubmitBatchResponse {
+  batchId: string;
+  submitTitle: string;
+  runs: Array<{ runId: string; repoKey: string; targetKey: string; attached: boolean; pipelineStage: string }>;
+}
+
+export interface MekaReviewOpenRequestedPayload {
+  sessionId?: string | null;
+  source?: 'plugin_panel' | 'header' | string;
+}
+
+export interface MekaReviewSubmitBridge {
+  searchJira: (params: { query?: string; projectKey?: string; requestId?: string }) => Promise<MekaReviewJiraSearchResponse>;
+  listReviewers: () => Promise<{ items: MekaReviewReviewerOption[] }>;
+  listCandidates: (params: { sessionId: string; jiraKey?: string; refreshRemoteVcs?: boolean }) => Promise<MekaReviewCandidatesResponse>;
+  readFileDiff: (params: MekaReviewFileDiffRequest) => Promise<MekaReviewFileDiffResponse>;
+  analyzeScope: (params: MekaReviewScopeAnalyzeRequest) => Promise<MekaReviewScopeAnalyzeResult>;
+  cancel: (params: { requestId: string }) => Promise<{ cancelled: boolean }>;
+  submitBatch: (params: MekaReviewSubmitBatchRequest) => Promise<MekaReviewSubmitBatchResponse>;
+  onOpenRequested: (callback: (payload: MekaReviewOpenRequestedPayload) => void) => () => void;
+}
+
+export function resolveMekaReviewRepoKind(
+  targetType: 'local_p4' | 'psb_remote_git',
+  rootCheckout?: boolean,
+): MekaReviewRepoKind {
+  if (targetType === 'local_p4') return 'p4';
+  return rootCheckout ? 'git_root' : 'git_submodule';
+}
+
+export function formatMekaReviewTitle(input: {
+  jiraKey?: string | null;
+  jiraTitle?: string | null;
+  submitSummary?: string | null;
+  description?: string | null;
+  fallbackEmpty?: string;
+}): string {
+  const singleLine = (value?: string | null) => (value ?? '')
+    .replace(/[\s\p{Z}]+/gu, ' ')
+    .replace(/\p{Cc}/gu, '')
+    .replace(/ +/gu, ' ')
+    .trim();
+  const jiraKey = singleLine(input.jiraKey);
+  const jiraTitle = singleLine(input.jiraTitle);
+  const submitSummary = singleLine(input.submitSummary);
+  let description = singleLine(input.description);
+  if (jiraKey) {
+    const escapedKey = jiraKey.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+    const prefix = new RegExp('^(?:\\[' + escapedKey + '\\]|' + escapedKey + '(?![\\w-]))[ :：–—-]*', 'iu');
+    description = description.replace(prefix, '');
+  }
+  const detail = [jiraTitle, submitSummary].filter(Boolean).join(' - ') || description;
+  const title = [jiraKey, detail].filter(Boolean).join(' ') || singleLine(input.fallbackEmpty);
+  const last = title.codePointAt(199) ?? 0;
+  return title.slice(0, last > 0xffff ? 199 : 200).trimEnd();
+}

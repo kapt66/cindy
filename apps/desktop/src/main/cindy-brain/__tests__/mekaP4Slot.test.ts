@@ -14,6 +14,21 @@ function binding(extra: Partial<MekaP4Authorization> = {}) {
 }
 const inspect = () => ({ action: 'inspect_workspace', directory, callId: 'call' });
 describe('Meka P4 host capability', () => {
+  it('opens the review dialog only through the host-authorized session action', async () => {
+    const authorize = vi.fn();
+    const request = { action: 'open_review_dialog', sessionId: 'session' };
+    const openReviewDialog = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    expect(await handleMekaP4HostRequest({ authorize }, 'meka-p4', request)).toMatchObject({ code: 'PERMISSION_DENIED' });
+    for (const bad of [{ ...request, sessionId: '\n' }, { ...request, source: 'header' }, { ...request, callId: 'call' }]) {
+      expect(await handleMekaP4HostRequest({ authorize, openReviewDialog }, 'meka-workspace', bad)).toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+    const deps = { authorize, openReviewDialog };
+    expect(await handleMekaP4HostRequest(deps, 'meka-workspace', request)).toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(await handleMekaP4HostRequest(deps, 'meka-workspace', request)).toEqual({ ok: true, result: { opened: true } });
+    expect(openReviewDialog.mock.calls).toEqual([['session'], ['session']]);
+    expect(authorize).not.toHaveBeenCalled();
+  });
+
   it('accepts only a run ID for the run binding read', async () => {
     const authorize = vi.fn();
     const request = { action: 'review_run_binding', runId: 'run' };
@@ -114,6 +129,27 @@ describe('Meka P4 host capability', () => {
       expect(await handleMekaP4HostRequest({ authorize: async () => auth, execP4 }, 'meka-p4', inspect())).toMatchObject({ code: 'PERMISSION_DENIED' });
     }
     expect(execP4).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['SAGA-101 Fix initialization', 'SAGA-101 Fix initialization'],
+    ['[saga-101] Fix initialization', '[saga-101] Fix initialization'],
+    ['SAGA-1010 Fix initialization', 'SAGA-101 SAGA-1010 Fix initialization'],
+  ])('prepares a CL description for %s', async (description, expected) => {
+    const file = path.join(directory, 'a.txt');
+    await writeFile(file, 'review');
+    let form: string | undefined;
+    const execP4: ExecP4 = async ([command], options) => {
+      if (command === 'info') return [{ serverAddress: 'fixture.invalid:1666', clientName: 'dev', userName: 'user' }];
+      if (command === 'fstat') return [{ clientFile: file, depotFile: '//depot/a.txt', action: 'edit', type: 'text', change: 'default' }];
+      if (command === 'change') { form = options.stdin; throw new Error('Fixture stops after capturing the form'); }
+      throw new Error('Unexpected P4 command');
+    };
+    const authorize = async () => binding({ review: { id: 'review-1', journalDirectory: path.join(tmp, 'journal') } });
+    const result = await handleMekaP4HostRequest({ authorize, execP4 }, 'meka-workspace', {
+      action: 'prepare_cl', directory, jiraKey: 'SAGA-101', description, paths: ['a.txt'],
+    });
+    expect(result).toMatchObject({ code: 'P4_FAILED', message: 'Fixture stops after capturing the form' });
+    expect(form?.split('Description:\n')[1]).toBe('\t' + expected + '\nFiles:\n');
   });
   it('blocks alias crossings to a sibling and relative roots', async () => {
     const sibling = path.join(tmp, 'project-other'); await mkdir(sibling);

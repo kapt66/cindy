@@ -690,7 +690,7 @@ import { LiveScreenHost } from './liveScreenHost.js';
 import { PluginLiveScreenViews } from '../remote-desktop-viewer/pluginViews.js';
 import { GhostScheduleSlot, isMainShellWindowUrl } from './scheduleSlot.js';
 import { GhostWorkspaceSlot, type WorkspaceSessionService } from './workspaceSlot.js';
-import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, type MekaP4Run } from './mekaP4HostRoute.js';
+import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, isMekaNativeReviewOrigin, mekaReviewStartSession, readApprovedMekaP4Plugin, type MekaP4HostRouteDeps, type MekaP4Run } from './mekaP4HostRoute.js';
 import { authorizeSharedReviewRegistration, readSharedReviewCall } from '../mcp-apps/pluginPageCall.js';
 import type { P4CliProfile } from '../meka-p4-host/index.js';
 import { getMekaProjectById, listMekaProjectsForRuntime } from '../localDb/ipc/mekaProjects.js';
@@ -3627,6 +3627,32 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     if (!current() || !('key' in latest) || latest.key !== scope.key) throw new Error('PSB account changed');
     return mekaObject(json?.data);
   }
+  return dispatchMekaP4HostRequest({
+    ...createMekaReviewWorkspaceHost(current, db), authorizedReviewSessionId,
+    approvedPlugin: instance => current() ? readMekaP4InstalledApproval(instance) : null,
+    callSession: getPluginTaskSourceSessionId,
+    reviewCallSession: (instance, callId, revision) =>
+      dispatcherSingleton?.pendingCallSessionIdFor(instance, callId, revision) ?? null,
+    focusedSession: () => ghostSessionFocusTracker.current(),
+    openReviewDialog: sessionId => {
+      const windows = mainShellWindows();
+      const target = windows.find(window => ghostSessionFocusByWebContents.get(window.webContents.id) === sessionId)
+        ?? windows.find(window => window.isFocused()) ?? windows[0];
+      if (!target || !current()) return false;
+      target.webContents.send('meka-review-submit:open-requested', { sessionId, source: 'plugin_panel' });
+      return true;
+    },
+    reviewAccountEmail: () => getAuthState().user?.email ?? null,
+    runs: async ({ sessionId, runId }, signal) => {
+      const data = await readPsb(runId ? '/runs/' + encodeURIComponent(runId) : '/runs?' + new URLSearchParams({ sessionId: sessionId! }), signal);
+      return (runId ? (data?.run ? [data.run] : []) : Array.isArray(data?.items) ? data.items : []) as MekaP4Run[];
+    },
+    policy: (key, signal) => readPsb('/policies/' + encodeURIComponent(key), signal),
+  }, id, payload);
+}
+
+export function createMekaReviewWorkspaceHost(isCurrent: () => boolean, db = getCurrentDbClientSnapshot()) {
+  const current = () => !!db && getCurrentDbClientSnapshot() === db && isCurrent();
   const cli = async (): Promise<P4CliProfile | undefined> => {
     if (!mekaP4Executable || !mekaP4ExecutableSha256 || !/^[a-f0-9]{64}$/.test(mekaP4ExecutableSha256)) return undefined;
     const { sessions } = localDbSchema;
@@ -3644,6 +3670,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     if (!db || !current()) return null;
     const { sessions, orcaWorkers } = localDbSchema;
     const [session] = await db.client.drizzle.select({ status: sessions.status, title: sessions.title, workingDir: sessions.workingDir,
+      agentKind: sessions.agentKind,
       remoteHostId: sessions.remoteHostId, mekaProjectId: sessions.mekaProjectId, mekaRoleId: sessions.mekaRoleId,
       workspaceKind: sessions.workspaceKind, mekaRole: sessions.mekaRole, agentDeviceId: sessions.agentDeviceId,
       executionDeviceId: orcaWorkers.executionDeviceId })
@@ -3661,16 +3688,14 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     }
     return session;
   };
-  return dispatchMekaP4HostRequest({
-    current, cli, journalDirectory: ownerScopedUserDataPath('meka-p4-reviews'), authorizedReviewSessionId,
-    approvedPlugin: instance => current() ? readMekaP4InstalledApproval(instance) : null,
-    callSession: getPluginTaskSourceSessionId,
-    reviewCallSession: (instance, callId, revision) =>
-      dispatcherSingleton?.pendingCallSessionIdFor(instance, callId, revision) ?? null,
-    focusedSession: () => ghostSessionFocusTracker.current(),
+  return {
+    current, cli, journalDirectory: ownerScopedUserDataPath('meka-p4-reviews'),
     session: readSession,
     deviceId: getDeviceId,
-    reviewAccountEmail: () => getAuthState().user?.email ?? null,
+    async readOrigin(sessionId: string) {
+      const session = await readSession(sessionId);
+      return isMekaNativeReviewOrigin(session) ? session : null;
+    },
     orcaCandidateMembers: async (originSessionId, workSessionId) => {
       if (!db || !current()) return [];
       const { orcaTeams, orcaWorkers } = localDbSchema;
@@ -3716,12 +3741,26 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
       return { sessionId: psbSessionId, workspaceId: binding.workspace.id,
         ...(gitlab ? { repoKey: `gitlab:${gitlab.projectPath}` } : {}) };
     },
-    runs: async ({ sessionId, runId }, signal) => {
-      const data = await readPsb(runId ? '/runs/' + encodeURIComponent(runId) : '/runs?' + new URLSearchParams({ sessionId: sessionId! }), signal);
-      return (runId ? (data?.run ? [data.run] : []) : Array.isArray(data?.items) ? data.items : []) as MekaP4Run[];
-    },
-    policy: (key, signal) => readPsb('/policies/' + encodeURIComponent(key), signal),
-  }, id, payload);
+  } satisfies Pick<MekaP4HostRouteDeps, 'current' | 'cli' | 'journalDirectory' | 'session' | 'deviceId' | 'orcaCandidateMembers' | 'psbWorkspace'> & {
+    readOrigin(sessionId: string): Promise<Awaited<ReturnType<typeof readSession>>>;
+  };
+}
+
+export function notifyMekaWorkspaceReviewSubmitted(isCurrent: () => boolean) {
+  for (const ghost of getGhostManager().list()) {
+    if (!isCurrent()) return;
+    const instance = installedGhostStoragePart(ghost);
+    const approved = readMekaP4InstalledApproval(instance);
+    if (approved?.id !== 'meka-workspace' || !isGhostAvailableForActiveSession(instance)) continue;
+    const notification = { type: 'meka-review-submitted' };
+    if (sendToGhostLogic(instance, notification)) continue;
+    void getGhostRuntime().spawnForTool(ghost).then(result => {
+      if (result.ok && isCurrent() && isGhostAvailableForActiveSession(instance) &&
+          readMekaP4InstalledApproval(instance)?.revision === approved.revision) {
+        sendToGhostLogic(instance, notification);
+      }
+    }).catch(() => {});
+  }
 }
 
 /** Legacy result-returning adapter; does not own ordinary task configuration. */

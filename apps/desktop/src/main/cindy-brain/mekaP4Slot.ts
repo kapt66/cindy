@@ -40,6 +40,7 @@ export interface MekaP4SlotDeps {
   readReviewRunBinding?(runId: string): Promise<MekaP4ReviewRunBinding | null>;
   collectCandidateWorkspaces?(sessionId: string): Promise<MekaP4CandidateWorkspaces | null>;
   scanCandidateChanges?(sessionId: string, directories: string[]): Promise<MekaP4CandidateChanges | null>;
+  openReviewDialog?(sessionId: string): Promise<boolean>;
   execP4?: ExecP4;
   cli?: P4CliProfile;
 }
@@ -97,6 +98,7 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('review_run_binding'), runId }),
   z.strictObject({ action: z.literal('session_binding'), sessionId, callId }),
   z.strictObject({ action: z.literal('collect_candidate_workspaces'), sessionId }),
+  z.strictObject({ action: z.literal('open_review_dialog'), sessionId }),
   z.strictObject({ action: z.literal('scan_candidate_changes'), sessionId,
     directories: z.array(z.string().min(1).max(4096).refine(value => !/\p{Cc}/u.test(value))).max(16) }),
   z.strictObject({ ...envelope, action: z.literal('inspect_workspace'), paths: paths.optional(), includeDiff: z.boolean().optional() }),
@@ -110,7 +112,7 @@ const requestSchema = z.discriminatedUnion('action', [
 ]);
 export type MekaP4HostRequest = z.infer<typeof requestSchema>;
 type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, {
-  action: 'session_binding' | 'focused_session' | 'review_origin_capability' | 'review_run_binding' | 'collect_candidate_workspaces' | 'scan_candidate_changes';
+  action: 'session_binding' | 'focused_session' | 'review_origin_capability' | 'review_run_binding' | 'collect_candidate_workspaces' | 'scan_candidate_changes' | 'open_review_dialog';
 }>;
 const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED', message: string) => ({ ok: false as const, code, message });
 
@@ -163,6 +165,16 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
   if (!parsed.success) return failure('INVALID_REQUEST', 'Invalid P4 host request');
   const request = parsed.data;
   const cancelled = () => failure('CANCELLED', 'Workspace authorization expired');
+  if (request.action === 'open_review_dialog') {
+    if (!deps.openReviewDialog) return failure('PERMISSION_DENIED', 'Plugin is not authorized to open the review dialog');
+    try {
+      return await deps.openReviewDialog(request.sessionId)
+        ? { ok: true as const, result: { opened: true as const } }
+        : failure('PERMISSION_DENIED', 'Review origin is outside the authorized scope');
+    } catch {
+      return failure('P4_FAILED', 'Unable to open the review dialog');
+    }
+  }
   if (request.action === 'review_run_binding') {
     if (!deps.readReviewRunBinding) return failure('PERMISSION_DENIED', 'Plugin is not authorized to read review run bindings');
     try {

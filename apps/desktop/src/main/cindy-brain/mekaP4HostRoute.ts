@@ -70,6 +70,11 @@ export function isMekaP4ReviewOrigin(session: Session | null): session is Sessio
   return session?.status === 'active' && !session.deviceLinkDeviceId && isMekaAssistantSession(session);
 }
 
+export function isMekaNativeReviewOrigin<T extends Session>(session: T | null): session is T {
+  return session?.status === 'active' && !session.deviceLinkDeviceId && !session.executionDeviceId &&
+    (!!parsePsbRemoteHostId(session.remoteHostId) || isMekaAssistantSession(session));
+}
+
 /** undefined is a different PSB action. null is an invalid attempt to start a review. */
 export function mekaReviewStartSession(pathname: string, method: string, body: unknown): string | null | undefined {
   if (method !== 'POST') return undefined;
@@ -110,6 +115,7 @@ export interface MekaP4HostRouteDeps {
   callSession(instance: string, callId: string): string | undefined;
   reviewCallSession?(instance: string, callId: string, approvalRevision: string): string | null;
   focusedSession(): string | null;
+  openReviewDialog?(sessionId: string): boolean;
   /** Only supplied by the host after binding an invocation to a specific session. */
   authorizedReviewSessionId?: string;
   session(id: string): Promise<Session | null>;
@@ -193,12 +199,14 @@ function mergeCandidate<T extends { sessionId: string; sourceSessionIds: string[
   else candidates.set(key, source);
 }
 
-async function collectCandidateWorkspaces(deps: MekaP4HostRouteDeps, originSessionId: string, assertCurrent: () => void,
-  includeRemote: boolean): Promise<MekaP4CandidateWorkspaces | null> {
+type CandidateDeps = Pick<MekaP4HostRouteDeps, 'session' | 'orcaCandidateMembers' | 'psbWorkspace' | 'deviceId' | 'cli' | 'execP4'>;
+
+export async function collectCandidateWorkspaces(deps: CandidateDeps, originSessionId: string, assertCurrent: () => void,
+  includeRemote: boolean, nativeOrigin = false): Promise<MekaP4CandidateWorkspaces | null> {
   assertCurrent();
   const origin = await deps.session(originSessionId);
   assertCurrent();
-  if (!isMekaP4ReviewOrigin(origin)) return null;
+  if (!origin || !(nativeOrigin ? isMekaNativeReviewOrigin(origin) : isMekaP4ReviewOrigin(origin))) return null;
 
   const members = await deps.orcaCandidateMembers(originSessionId);
   assertCurrent();
@@ -255,10 +263,10 @@ function candidateFileAction(action: string): 'add' | 'edit' | 'delete' {
   }
 }
 
-async function scanCandidateChanges(deps: MekaP4HostRouteDeps, sessionId: string, directories: string[],
+export async function scanCandidateChanges(deps: CandidateDeps, sessionId: string, directories: string[],
   isCurrent: () => boolean, assertCurrent: () => void, revalidateOrigin: () => Promise<void>,
-  signal: AbortSignal): Promise<MekaP4CandidateChanges | null> {
-  const candidates = await collectCandidateWorkspaces(deps, sessionId, assertCurrent, false);
+  signal: AbortSignal, nativeOrigin = false): Promise<MekaP4CandidateChanges | null> {
+  const candidates = await collectCandidateWorkspaces(deps, sessionId, assertCurrent, false, nativeOrigin);
   assertCurrent();
   if (!candidates) return null;
   const allowed = new Map(candidates.localCandidates.map(({ canonicalDir }) => [directoryKey(canonicalDir), canonicalDir]));
@@ -286,13 +294,13 @@ async function scanCandidateChanges(deps: MekaP4HostRouteDeps, sessionId: string
         if (workspace.root !== root) throw new Error('Candidate workspace root changed');
         const runner = createP4AtomicRunner({ execP4: deps.execP4, cli, authorizedRoot: root, workspace, isCurrent,
           signal, revalidate: revalidateOrigin });
-        const { opened } = await runner.inspectWorkspace({ directory: root, includeDiff: false });
+        const { opened, p4Client } = await runner.inspectWorkspace({ directory: root, includeDiff: false, includeClient: nativeOrigin });
         assertCurrent();
         const files = opened.map(file => ({
           path: file.path, action: candidateFileAction(file.action), isBinary: file.isBinary,
           ...(file.changelist === 'default' ? {} : { changelist: file.changelist }),
         }));
-        scan = { directory, hasChanges: files.length > 0, files };
+        scan = { directory, hasChanges: files.length > 0, files, ...(p4Client ? { p4Client } : {}) };
       } catch {
         assertCurrent();
         scan = { directory, hasChanges: false, files: [], error: 'Unable to scan P4 workspace' };
@@ -302,6 +310,26 @@ async function scanCandidateChanges(deps: MekaP4HostRouteDeps, sessionId: string
     results.push({ ...scan, directory });
   }
   return { originSessionId: sessionId, results };
+}
+
+export async function readCandidateP4FileDiff(deps: CandidateDeps, sessionId: string, canonicalDir: string,
+  filePath: string, assertCurrent: () => void, signal: AbortSignal) {
+  const matchesWorkspace = async () => {
+    const group = await collectCandidateWorkspaces(deps, sessionId, assertCurrent, false, true);
+    if (!group?.localCandidates.some(candidate => candidate.canonicalDir === canonicalDir)) {
+      throw new Error('P4 review workspace is no longer available');
+    }
+  };
+  await matchesWorkspace();
+  const cli = typeof deps.cli === 'function' ? await deps.cli() : deps.cli;
+  const workspace = await bindWorkspace(canonicalDir, canonicalDir);
+  assertCurrent();
+  if (workspace.root !== canonicalDir) throw new Error('P4 review workspace changed');
+  const runner = createP4AtomicRunner({ execP4: deps.execP4, cli, authorizedRoot: canonicalDir, workspace,
+    isCurrent: () => { assertCurrent(); return true; }, signal, revalidate: matchesWorkspace });
+  const result = await runner.readFileDiff({ directory: canonicalDir, filePath });
+  await matchesWorkspace();
+  return result;
 }
 
 /** Entry used by the Electron IPC and exercised with the same ghostPageBridge envelope in tests. */
@@ -367,6 +395,10 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   try {
   const result = await handleMekaP4HostRequest({
     execP4: deps.execP4,
+    openReviewDialog: approved.id === 'meka-workspace' ? async sessionId => {
+      return reviewScopeCurrent(sessionId) && isMekaNativeReviewOrigin(await deps.session(sessionId)) && reviewScopeCurrent(sessionId) &&
+        deps.openReviewDialog?.(sessionId) === true;
+    } : undefined,
     readReviewOriginCapability: approved.id === 'meka-workspace' ? async (sessionId, callId) => {
       const canStartReview = (await readReviewOrigin(sessionId, callId)) !== null;
       return callId !== undefined && !isReviewSource(sessionId, callId) ? null : { sessionId, canStartReview };
@@ -388,11 +420,17 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
     readFocusedSession: approved.id === 'meka-workspace' ? async () => {
       const focusedId = deps.authorizedReviewSessionId ?? deps.focusedSession();
       if (!focusedId) return { sessionId: null };
-      const session = await readReviewOrigin(focusedId);
-      if (!session) return { sessionId: null };
+      if (!reviewScopeCurrent(focusedId)) return { sessionId: null };
+      const session = await deps.session(focusedId);
+      if (!reviewScopeCurrent(focusedId) || !session) return { sessionId: null };
+      const isPsbRemote = Boolean(parsePsbRemoteHostId(session.remoteHostId));
+      if (isPsbRemote ? !deps.openReviewDialog || !isMekaNativeReviewOrigin(session) : !isMekaP4ReviewOrigin(session)) {
+        return { sessionId: null };
+      }
       return {
         sessionId: focusedId,
         ...(session.title ? { title: session.title } : {}),
+        ...(isPsbRemote ? { isPsbRemote } : {}),
         ...(!session.remoteHostId && session.workingDir ? { workingDir: session.workingDir } : {}),
       };
     } : undefined,

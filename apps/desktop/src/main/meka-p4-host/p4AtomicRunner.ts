@@ -11,7 +11,7 @@ import { cleanup, type CleanupRequest, type CleanupResult } from './p4Cleanup.js
 import { diffP4Files, readP4Text, type DiffStats } from './p4Diff.js';
 
 export interface WorkspaceRequest { directory: string }
-export interface InspectRequest extends WorkspaceRequest { paths?: string[]; includeDiff?: boolean }
+export interface InspectRequest extends WorkspaceRequest { paths?: string[]; includeDiff?: boolean; includeClient?: boolean }
 export interface PrepareRequest extends WorkspaceRequest { jiraKey: string; description: string; paths: string[] }
 export interface ShelfRequest extends WorkspaceRequest { changelist: number; checkedDigests?: FileDigests }
 export type ShelfResult = { status: 'shelved'; changelist: number; shelfRevision: string; fileDigests: FileDigests; diffStats: DiffStats } |
@@ -170,7 +170,8 @@ async function clientChanges(run: Run, root: string) {
   if (!info?.clientName || !info.userName) throw new Error('Missing P4 client identity');
   const scope = info.clientRoot === root ? [] : [path.join(spec(root), '...')];
   const rows = await run(['changes', '-l', '-s', 'pending', '-c', info.clientName, '-u', info.userName, ...scope]);
-  return rows.map(r => ({ changelist: positive(r.change), description: r.desc ?? '' }));
+  return { p4Client: info.clientName,
+    pendingChangelists: rows.map(r => ({ changelist: positive(r.change), description: r.desc ?? '' })) };
 }
 export function changeForm(who: P4Identity, description: string) {
   if (!description.trim() || /[\x00-\x08\x0b-\x1f]/.test(description.replaceAll('\r\n', '\n')) || /[\r\n\x00]/.test(who.client + who.owner)) {
@@ -408,8 +409,33 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         const fileDigests = await workspaceDigests(workspace, selected);
         const changes: Partial<Awaited<ReturnType<typeof diffAgainstHave>>> =
           input.includeDiff ? await diffAgainstHave(workspace, run, files, fileDigests) : {};
+        const { p4Client, pendingChangelists } = await clientChanges(run, workspace.root);
         return { opened: files.map(({ depotFile: _, haveRev: _base, ...f }) => f),
-          pendingChangelists: await clientChanges(run, workspace.root), fileDigests, ...changes };
+          pendingChangelists, fileDigests, ...changes, ...(input.includeClient ? { p4Client } : {}) };
+      });
+    },
+    readFileDiff(input: WorkspaceRequest & { filePath: string }) {
+      return operation(input, async (workspace, run) => {
+        const name = relativeFile(input.filePath);
+        const files = await opened(workspace, run, [name]);
+        if (files.length !== 1 || files[0].path !== name) throw new Error('P4 file is no longer open');
+        if (files[0].isBinary) return { diff: '', binary: true };
+        const digests = await workspaceDigests(workspace, [name]);
+        try {
+          const { diffText } = await diffAgainstHave(workspace, run, files, digests);
+          return { diff: diffText };
+        } catch (error) {
+          if (error instanceof Error) {
+            if (error.message.startsWith('Text file contains binary data:') ||
+                ('code' in error && error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA')) {
+              return { diff: '', binary: true };
+            }
+            if (error.message.startsWith('Text file exceeds the P4 diff budget:') || error.message === 'P4 diff budget exceeded') {
+              return { diff: '', truncated: true };
+            }
+          }
+          throw error;
+        }
       });
     },
     prepareCl(input: PrepareRequest) {
@@ -423,9 +449,14 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         if (receipt.originalFiles && JSON.stringify(receipt.originalFiles) !== JSON.stringify(plan)) throw new Error('Prepared file membership or actions changed');
         receipt.originalFiles ??= plan;
         if (!receipt.changelist) {
+          const start = input.description.trimStart().toUpperCase();
+          const jiraKey = input.jiraKey.toUpperCase();
+          const hasJiraPrefix = start.startsWith('[' + jiraKey + ']') ||
+            (start.startsWith(jiraKey) && !/[\w-]/u.test(start.charAt(jiraKey.length)));
+          const description = hasJiraPrefix ? input.description : input.jiraKey + ' ' + input.description;
           await write('create review CL', ['change', '-i'], {
             apply: rows => { receipt.changelist = createdChange(rows); },
-            stdin: changeForm(receipt.identity, input.jiraKey + ' ' + input.description),
+            stdin: changeForm(receipt.identity, description),
           });
         }
         const changelist = receipt.changelist!;

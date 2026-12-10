@@ -985,6 +985,7 @@ import { registerMekaSettingsIpc } from './meka-settings/ipc';
 import { registerPsbRemoteIpc } from './remote-workspace/ipc';
 import { registerMekaWorkspaceGitReviewIpc } from './meka-psb/mekaWorkspaceGitReview.js';
 import { registerMekaWorkspaceReviewIpc } from './meka-psb/mekaWorkspaceReviewIpc.js';
+import { registerMekaReviewSubmitIpc } from './meka-psb/mekaReviewSubmitIpc.js';
 import { registerMekaLocalWorkspaceVcsIpc } from './remote-workspace/mekaLocalWorkspaceVcsIpc.js';
 import { registerMekaWorkspaceServerStartIpc } from './remote-workspace/mekaWorkspaceServerStartIpc.js';
 import { registerMekaModelFilterIpc } from './maker-host/meka-model-filter-ipc.js';
@@ -12710,6 +12711,7 @@ app.on('ready', async () => {
   registerMekaLocalWorkspaceVcsIpc();
   registerMekaWorkspaceServerStartIpc();
   registerMekaWorkspaceReviewIpc();
+  registerMekaReviewSubmitIpc();
   registerMekaWorkspaceGitReviewIpc();
   registerMekaModelFilterIpc();
   registerMekaModelSupplyIpc();
