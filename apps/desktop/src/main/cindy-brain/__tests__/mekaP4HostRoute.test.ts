@@ -149,12 +149,15 @@ describe('Meka workspace candidate discovery and scan', () => {
     await Promise.all([mkdir(clean), mkdir(failed), mkdir(dirty)]);
     await writeFile(path.join(dirty, 'new.uasset'), 'asset');
     await writeFile(path.join(dirty, 'note.txt'), 'changed');
-    const execP4 = vi.fn<ExecP4>(async ([command], { directory: root }) => {
+    const execP4 = vi.fn<ExecP4>(async ([command, flag], { directory: root }) => {
       if (root === failed) throw new P4CliDiagnostic('P4 fstat: workspace does not match the P4 client view');
       if (command === 'info') return [{ clientName: 'client', userName: 'user', clientRoot: root }];
+      if (command === 'fstat' && flag === '-Rs' && root === dirty) return [{ depotFile: '//depot/new.uasset' }];
       if (command === 'fstat' && root === dirty) return [
-        { clientFile: path.join(root, 'new.uasset'), depotFile: '//depot/new.uasset', action: 'move/add', type: 'binary', change: '42' },
-        { clientFile: path.join(root, 'gone.uasset'), depotFile: '//depot/gone.uasset', action: 'move/delete', type: 'binary', change: '42' },
+        { clientFile: path.join(root, 'new.uasset'), depotFile: '//depot/new.uasset', action: 'move/add', type: 'binary',
+          change: '42', movedFile: '//depot/gone.uasset', unresolved: '1', otherLock0: 'other@client' },
+        { clientFile: path.join(root, 'gone.uasset'), depotFile: '//depot/gone.uasset', action: 'move/delete', type: 'binary',
+          change: '42', movedFile: '//depot/new.uasset' },
       ];
       if (command === 'reconcile' && root === dirty) return [
         { clientFile: 'note.txt', depotFile: '//depot/note.txt', action: 'edit', type: 'text' },
@@ -167,12 +170,13 @@ describe('Meka workspace candidate discovery and scan', () => {
     const h = fixture({ execP4, focusedSession: () => 'lead', session: async id => local(id === 'lead' ? dirty : id === 'clean' ? clean : failed),
       orcaCandidateMembers: async () => [{ sessionId: 'clean' }, { sessionId: 'failed' }] });
     const dirtyRequest = process.platform === 'win32' ? dirty.toUpperCase() : dirty;
-    expect(await h.bridge.request(scan('lead', [failed, dirtyRequest, clean]))).toEqual({ ok: true, result: {
+    expect(await h.bridge.request(scan('lead', [failed, dirtyRequest, clean]))).toMatchObject({ ok: true, result: {
       originSessionId: 'lead', results: [
         { directory: failed, hasChanges: false, files: [], error: 'P4 fstat: workspace does not match the P4 client view' },
         { directory: dirtyRequest, hasChanges: true, files: [
-          { path: 'new.uasset', action: 'add', isBinary: true, changelist: 42 },
-          { path: 'gone.uasset', action: 'delete', isBinary: true, changelist: 42 },
+          { path: 'new.uasset', action: 'add', isBinary: true, changelist: 42, shelved: true, conflict: true,
+            lockedBy: 'other@client', movedFile: 'gone.uasset' },
+          { path: 'gone.uasset', action: 'delete', isBinary: true, changelist: 42, movedFile: 'new.uasset' },
           { path: 'note.txt', action: 'edit', isBinary: false },
           { path: 'extra.txt', action: 'add', isBinary: false },
           { path: 'missing.txt', action: 'delete', isBinary: false },
@@ -180,9 +184,9 @@ describe('Meka workspace candidate discovery and scan', () => {
         { directory: clean, hasChanges: false, files: [] },
       ],
     } });
-    expect(execP4.mock.calls.map(([[command]]) => command)).toEqual(['fstat', 'fstat', 'reconcile', 'info', 'fstat', 'reconcile', 'info']);
+    expect(execP4.mock.calls.map(([[command]]) => command)).toEqual(['fstat', 'fstat', 'reconcile', 'info', 'fstat', 'fstat', 'reconcile', 'info']);
     expect(execP4.mock.calls.filter(([[command]]) => command === 'reconcile').map(([args]) => args.slice(0, -1)))
-      .toEqual(Array.from({ length: 2 }, () => ['reconcile', '-n', '-l', '-e', '-a', '-d']));
+      .toEqual(Array.from({ length: 2 }, () => ['reconcile', '-n', '-l', '-e', '-a', '-d', '-m', '-f']));
     expect(h.runs).not.toHaveBeenCalled();
   });
 
@@ -477,12 +481,13 @@ describe('Meka P4 cindy.request route', () => {
 });
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-async function reviewFixture() {
+async function reviewFixture(action: 'edit' | 'delete' = 'edit', initialCl = 'default') {
   const root = path.join(directory, 'workspace');
   await mkdir(root);
   const disk = path.join(root, 'a.txt'), depot = '//depot/a.txt';
-  await writeFile(disk, 'first');
-  let cl = 'default', next = 30;
+  if (action === 'edit') await writeFile(disk, 'first');
+  let cl = initialCl, next = 30;
+  let haveRev = '1';
   const shelves = new Map<string, string>();
   const changes = new Set<string>();
   const who = { userName: 'user', clientName: 'client', serverAddress: 'p4.example:1666' };
@@ -498,13 +503,17 @@ async function reviewFixture() {
     if (command === 'change' && flag === '-o') return changes.has(last) ? [{ Client: who.clientName, User: who.userName, Change: last, Status: 'pending' }] : [];
     if (command === 'fstat') {
       if (flag === '-Rs') return shelves.has(args[3]) ? [{ depotFile: depot }] : [];
-      if (args.includes('-e') && args[args.indexOf('-e') + 1] !== cl) return [];
-      return [{ action: 'edit', depotFile: depot, clientFile: disk, change: cl, type: 'text', haveRev: '1' }];
+      if (args.includes('-Ro') && (!cl || (args.includes('-e') && args[args.indexOf('-e') + 1] !== cl))) return [];
+      return [{ ...(cl ? { action, change: cl } : {}), depotFile: depot, clientFile: disk, type: 'text', haveRev }];
     }
     if (command === 'reopen') { cl = args[2]; return []; }
-    if (command === 'shelve') { shelves.set(args[2], await readFile(disk, 'utf8')); return []; }
+    if (command === 'shelve') { shelves.set(args[2], action === 'delete' ? '' : await readFile(disk, 'utf8')); return []; }
     if (command === 'describe' && flag === '-S' && shelves.has(last)) return [{ change: last, status: 'pending', user: who.userName,
-      client: who.clientName, depotFile0: depot, action0: 'edit', type0: 'text' }];
+      client: who.clientName, depotFile0: depot, action0: action, type0: 'text' }];
+    if (command === 'describe' && flag === '-s') return [{ change: last, status: 'submitted' }];
+    if (command === 'files') return [{ depotFile: depot, change: '40', action, type: 'text', rev: '2' }];
+    if (command === 'revert') { cl = ''; return []; }
+    if (command === 'sync') { haveRev = '0'; return []; }
     if (command === 'print') { await writeFile(args[3], last.includes('@=') ? shelves.get(last.split('@=')[1])! : 'base'); return []; }
     throw new Error('Unexpected fixture command ' + JSON.stringify(args));
   });
@@ -687,6 +696,32 @@ it('binds two shelves of one run to separate CLs and refuses cleanup under an ol
   expect(await f.invoke('cleanup_after_submit', { changelist: 31, submittedChangelist: 40, expectedDigests: { 'a.txt': digest('first') } }))
     .toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
   expect(f.execP4.mock.calls.some(([args]) => args[0] === 'revert' || args.includes('-d') && args[0] === 'shelve')).toBe(false);
+});
+
+it('cleans up a submitted delete when PSB represents its tombstone as the empty SHA-256', async () => {
+  const f = await reviewFixture('delete');
+  expect(await f.prepare()).toMatchObject({ ok: true, result: { changelist: 31 } });
+  Object.assign(f.run, { clNumber: 31, revision: 2, pipelineStage: 'local_checking' });
+  expect(await f.invoke('shelve_for_review', { changelist: 31 })).toMatchObject({
+    ok: true, result: { status: 'shelved', fileDigests: { 'a.txt': null } },
+  });
+  const fileDigests = { 'a.txt': digest('') };
+  Object.assign(f.run, { revision: 3, pipelineStage: 'local_cleaning', submittedChangelist: 40, fileDigests });
+  expect(await f.invoke('cleanup_after_submit', { changelist: 31, submittedChangelist: 40, expectedDigests: fileDigests }))
+    .toMatchObject({ ok: true, result: { status: 'completed', submittedChangelist: 40, preservedFiles: [] } });
+  expect(f.execP4.mock.calls.some(([args]) => args[0] === 'revert')).toBe(true);
+});
+
+it('reopens files from a numbered CL only with the matching PSB authorization', async () => {
+  const f = await reviewFixture('edit', '42');
+  const fields = { jiraKey: 'ABC-1', description: 'review', paths: ['a.txt'], allowReopenFromChangelists: [42] };
+  await expect(f.invoke('prepare_cl', fields)).resolves.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(f.prepare()).resolves.toMatchObject({ code: 'P4_FAILED', details: {
+    code: 'P4_CROSS_CL_CONFLICT', changelists: [{ changelist: 42, shelved: false, fileCount: 1 }],
+  } });
+  expect(f.execP4.mock.calls.some(([args]) => args[0] === 'reopen')).toBe(false);
+  f.run.allowReopenFromChangelists = [42];
+  await expect(f.invoke('prepare_cl', fields)).resolves.toMatchObject({ ok: true, result: { changelist: 31 } });
 });
 
 it('checks the server-owned path list and stops a PSB cancellation between admission and P4 mutation', async () => {

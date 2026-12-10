@@ -10,11 +10,14 @@ import { SearchInput } from '@/components/ui/search-input';
 import { Spinner } from '@/components/ui/spinner';
 
 import type { MekaReviewReviewerOption } from '../../../shared/meka-review-submit';
+import { isTaskFailure, useMekaReviewTaskStates } from './asyncTasks';
+import { formatMekaReviewError } from './errorFormatting';
 import { PICKER_FOOTER, PICKER_PANEL, PICKER_TITLE, REVIEWERS_MAX, type MekaReviewPickerProps } from './types';
 
 interface ReviewerPickerProps extends Omit<MekaReviewPickerProps, 'bridge'> {
   reviewers: MekaReviewReviewerOption[];
-  people: MekaReviewReviewerOption[] | 'failed' | undefined;
+  people: MekaReviewReviewerOption[] | undefined;
+  onRetry: () => void;
   collabEmails: ReadonlySet<string>;
   onConfirm: (reviewers: MekaReviewReviewerOption[]) => void;
 }
@@ -24,12 +27,13 @@ export function reviewerEmail(person: MekaReviewReviewerOption): string {
 }
 
 export function MekaReviewReviewerPickerDialog({
-  people, collabEmails, reviewers, onConfirm, onClose, onCloseAutoFocus,
+  people, tasks, onRetry, collabEmails, reviewers, onConfirm, onClose, onCloseAutoFocus,
 }: ReviewerPickerProps) {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState<MekaReviewReviewerOption[]>();
   const selected = draft ?? reviewers;
+  const task = useMekaReviewTaskStates(tasks).reviewers;
 
   const term = query.trim().toLowerCase();
   const matches = Array.isArray(people) ? people.filter((person) => (
@@ -52,11 +56,16 @@ export function MekaReviewReviewerPickerDialog({
             <Dialog.Title className={PICKER_TITLE}>{t('mekaReviewSubmit.reviewerPickerTitle', '选择评审人')}</Dialog.Title>
             <SearchInput value={query} onChange={setQuery} placeholder={searchLabel} aria-label={searchLabel} />
           </header>
-          <div className="min-h-24 overflow-y-auto px-5 pb-3" aria-busy={!people}>
-            {!people ? <Spinner className="m-2 text-[var(--text-secondary)]" /> : people === 'failed' ? (
-              <p role="alert" className="py-2 text-13 text-[var(--text-secondary)]">
-                {t('ipcError.INTERNAL', '操作失败，请稍后重试。')}
+          <div className="min-h-24 overflow-y-auto px-5 pb-3" aria-busy={task.status === 'loading'}>
+            {task.status === 'loading' ? (
+              <p role="status" className="flex items-center gap-2 py-2 text-13 text-[var(--text-secondary)]">
+                <Spinner size={12} />{t('mekaReviewSubmit.loadingReviewers', '正在加载评审人…')}
               </p>
+            ) : isTaskFailure(task) ? (
+              <div className="flex items-center justify-between gap-2 py-2">
+                <p role="alert" className="break-words text-13 text-[var(--text-danger)]">{formatMekaReviewError(t, 'reviewers', task)}</p>
+                <Button size="sm" compact variant="secondary" onClick={onRetry}>{t('mekaReviewSubmit.retry', '重试')}</Button>
+              </div>
             ) : matches.length === 0 ? (
               <p className="py-2 text-13 text-[var(--text-secondary)]">
                 {t('mekaReviewSubmit.reviewerEmpty', '未找到匹配成员')}

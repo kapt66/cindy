@@ -31,6 +31,11 @@ export interface MekaReviewChangedFile {
   path: string;
   action: 'add' | 'edit' | 'delete';
   binary?: boolean;
+  changelist?: string | null;
+  shelved?: boolean;
+  conflict?: boolean;
+  lockedBy?: string | null;
+  movedFile?: string | null;
 }
 
 export interface MekaReviewCandidateRepo {
@@ -51,9 +56,15 @@ export interface MekaReviewCandidateRepo {
   sourceSessionIds: string[];
   vcsState?: 'ready' | 'stale' | 'never_checked' | 'scanning' | 'local_pending';
   scanError?: string | null;
+  branch?: string | null;
+  detachedHead?: boolean;
+  headSha?: string | null;
+  targetBranch?: string | null;
+  truncated?: boolean;
+  scanWarnings?: string[];
   hasChanges: boolean;
   changedFiles: MekaReviewChangedFile[];
-  existingActiveRun?: { runId: string; pipelineStage: string; revision: number } | null;
+  existingActiveRun?: { runId: string; pipelineStage: string; revision: number; autoMerge?: boolean } | null;
 }
 
 export interface MekaReviewCandidatesResponse {
@@ -61,9 +72,11 @@ export interface MekaReviewCandidatesResponse {
   batchId: string | null;
   candidates: MekaReviewCandidateRepo[];
   warnings?: string[];
+  remoteScanPending?: boolean;
 }
 
 export interface MekaReviewFileDiffRequest {
+  requestId?: string;
   sessionId: string;
   targetType: 'local_p4' | 'psb_remote_git';
   repoKey: string;
@@ -82,7 +95,7 @@ export interface MekaReviewFileDiffResponse {
 }
 
 export interface MekaReviewScopeAnalyzeRequest {
-  requestId: string;
+  requestId?: string;
   sessionId: string;
   jira: Pick<MekaReviewJiraIssue, 'key' | 'summary' | 'status' | 'issueType' | 'description'>;
   candidates: MekaReviewCandidateRepo[];
@@ -116,10 +129,12 @@ export interface MekaReviewSubmitBatchItem {
   repositoryId?: string | null;
   remoteProjectId?: string | null;
   selectedPaths: string[];
+  allowReopenFromChangelists?: number[];
   description?: string;
 }
 
 export interface MekaReviewSubmitBatchRequest {
+  requestId?: string;
   originSessionId: string;
   deviceId?: string | null;
   jiraKey: string;
@@ -149,8 +164,8 @@ export interface MekaReviewAvailabilityResult {
 export interface MekaReviewSubmitBridge {
   availability: (params: { sessionId: string; deviceId?: string | null }) => Promise<MekaReviewAvailabilityResult>;
   searchJira: (params: { query?: string; projectKey?: string; requestId?: string; deviceId?: string | null; sessionId?: string | null }) => Promise<MekaReviewJiraSearchResponse>;
-  listReviewers: (params?: { deviceId?: string | null; sessionId?: string | null }) => Promise<{ items: MekaReviewReviewerOption[] }>;
-  listCandidates: (params: { sessionId: string; jiraKey?: string; refreshRemoteVcs?: boolean; deviceId?: string | null }) => Promise<MekaReviewCandidatesResponse>;
+  listReviewers: (params?: { requestId?: string; deviceId?: string | null; sessionId?: string | null }) => Promise<{ items: MekaReviewReviewerOption[] }>;
+  listCandidates: (params: { sessionId: string; jiraKey?: string; refreshRemoteVcs?: boolean; requestId?: string; deviceId?: string | null }) => Promise<MekaReviewCandidatesResponse>;
   readFileDiff: (params: MekaReviewFileDiffRequest & { deviceId?: string | null }) => Promise<MekaReviewFileDiffResponse>;
   analyzeScope: (params: MekaReviewScopeAnalyzeRequest & { deviceId?: string | null }) => Promise<MekaReviewScopeAnalyzeResult>;
   cancel: (params: { requestId: string; deviceId?: string | null }) => Promise<{ cancelled: boolean }>;

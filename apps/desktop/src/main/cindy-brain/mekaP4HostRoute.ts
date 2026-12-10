@@ -103,6 +103,7 @@ export interface MekaP4Run {
   ownerEmail?: string; originSessionId?: string; sourceDeviceId?: string | null; sourceKind?: string;
   activeLease?: { ownerEmail: string; deviceId: string; claimedStage: string } | null;
   authorizedPaths?: string[]; scopeLocked?: boolean;
+  allowReopenFromChangelists?: number[];
   snapshot?: { files?: { path: string; digest: string }[] }; fileDigests?: Record<string, string>;
 }
 type Policy = {
@@ -178,6 +179,16 @@ function scopeOf(run: MekaP4Run) {
   if (!Array.isArray(run.authorizedPaths) || run.authorizedPaths.length > 4096) throw new Error('PSB did not return an authorized path scope');
   return [...new Set(run.authorizedPaths.map(relativeFile))].sort();
 }
+function reopenScopeOf(run: MekaP4Run) {
+  const values = run.allowReopenFromChangelists;
+  if (!Array.isArray(values) || values.length > 4096 || values.some(cl => !Number.isSafeInteger(cl) || cl <= 0)) return [];
+  return [...new Set(values)].sort((a, b) => a - b);
+}
+const emptyFileDigest = createHash('sha256').digest('hex');
+function matchesCleanupDigests(shelf: Readonly<Record<string, string | null>>, received: Readonly<Record<string, string | null>>) {
+  return Object.keys(shelf).length === Object.keys(received).length && Object.entries(shelf).every(([file, digest]) =>
+    Object.hasOwn(received, file) && (received[file] === digest || (digest === null && received[file] === emptyFileDigest)));
+}
 function sameScope(run: MekaP4Run, latest: MekaP4Run) {
   return run.id === latest.id && run.sessionId === latest.sessionId && run.targetKey === latest.targetKey &&
     run.jiraKey === latest.jiraKey && run.projectKey === latest.projectKey && run.targetType === latest.targetType &&
@@ -187,7 +198,8 @@ function sameScope(run: MekaP4Run, latest: MekaP4Run) {
     run.sourceDeviceId === latest.sourceDeviceId && run.sourceKind === latest.sourceKind && run.localRound === latest.localRound &&
     run.activeLease?.ownerEmail === latest.activeLease?.ownerEmail && run.activeLease?.deviceId === latest.activeLease?.deviceId &&
     run.activeLease?.claimedStage === latest.activeLease?.claimedStage &&
-    JSON.stringify(scopeOf(run)) === JSON.stringify(scopeOf(latest));
+    JSON.stringify(scopeOf(run)) === JSON.stringify(scopeOf(latest)) &&
+    JSON.stringify(reopenScopeOf(run)) === JSON.stringify(reopenScopeOf(latest));
 }
 
 function directoryKey(directory: string) {
@@ -298,13 +310,15 @@ export async function scanCandidateChanges(deps: CandidateDeps, sessionId: strin
         assertCurrent();
         const runner = createP4AtomicRunner({ execP4: deps.execP4, cli: profile, authorizedRoot: root, workspace, isCurrent,
           signal, revalidate: revalidateOrigin });
-        const { files: changed, p4Client } = await runner.scanWorkspaceChanges({ directory: root, includeClient: nativeOrigin });
+        const { files: changed, p4Client, warnings } = await runner.scanWorkspaceChanges({ directory: root, includeClient: nativeOrigin });
         assertCurrent();
-        const files = changed.map(file => ({
-          path: file.path, action: candidateFileAction(file.action), isBinary: file.isBinary,
-          ...(file.changelist === 'default' ? {} : { changelist: file.changelist }),
+        const files = changed.map(({ path, action, isBinary, changelist, shelved, conflict, lockedBy, movedFile }) => ({
+          path, action: candidateFileAction(action), isBinary, shelved, conflict, lockedBy, movedFile,
+          // Installed plugins historically receive a numeric CL when the file is open in a numbered CL.
+          ...(nativeOrigin ? { changelist } : changelist && changelist !== 'default' ? { changelist: Number(changelist) } : {}),
         }));
-        scan = { directory, hasChanges: files.length > 0, files, ...(p4Client ? { p4Client } : {}) };
+        scan = { directory, hasChanges: files.length > 0, files, ...(p4Client ? { p4Client } : {}),
+          ...(warnings?.length ? { warnings } : {}) };
       } catch (error) {
         assertCurrent();
         scan = { directory, hasChanges: false, files: [], error: p4ScanDiagnostic(error) };
@@ -549,6 +563,8 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       if (!isCurrent() || run.clNumber != null && generation.changelist !== run.clNumber) return null;
       if (input.action === 'prepare_cl') {
         if (run.jiraKey !== input.jiraKey || !PREPARE_STAGES.has(run.pipelineStage) || run.submittedChangelist) return null;
+        const allowedReopen = new Set(reopenScopeOf(run));
+        if (input.allowReopenFromChangelists?.some(cl => !allowedReopen.has(cl))) return null;
         const paths = input.paths.map(relativeFile);
         if (authoritativePaths.length ? paths.some(name => !authoritativePaths.includes(name)) ||
           (boundRun && new Set(paths).size !== authoritativePaths.length) : run.scopeLocked || run.clNumber != null) return null;
@@ -573,10 +589,10 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         if (!KEPT_STAGES.has(run.pipelineStage) || run.submittedChangelist !== input.submittedChangelist || run.clNumber !== input.changelist) return null;
         const shelf = generation.shelf;
         const serverDigests = run.fileDigests;
-        if (!shelf || !serverDigests || Object.keys(serverDigests).length !== Object.keys(shelf.digests).length ||
-            Object.entries(shelf.digests).some(([file, digest]) => serverDigests[file] !== digest)) return null;
+        if (!shelf || !serverDigests || !matchesCleanupDigests(shelf.digests, serverDigests) ||
+            !matchesCleanupDigests(shelf.digests, input.expectedDigests)) return null;
         review.submitted = { changelist: run.submittedChangelist, shelfRevision: shelf.version };
-        return { ...auth, review, revalidateWrite };
+        return { ...auth, review, revalidateWrite, expectedCleanupDigests: shelf.digests };
       }
       if (!CHECK_STAGES.has(run.pipelineStage)) return null;
       if (input.action === 'shelve_for_review' && (run.pipelineStage !== 'local_checking' || run.submittedChangelist || run.clNumber !== input.changelist ||

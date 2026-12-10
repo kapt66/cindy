@@ -8,7 +8,17 @@ import type { P4CliProfile } from './p4AtomicRunner.js';
 import { insideWritableRoot, snapshotWritableRoots } from './p4ReviewJournal.js';
 import { bindWorkspace, sameObject } from './p4WorkspaceFiles.js';
 
-export class P4CliDiagnostic extends Error {}
+export type P4DiagnosticCode = 'P4_CLI_NOT_FOUND' | 'P4_AUTH_REQUIRED' | 'P4_CLIENT_UNCONFIGURED' |
+  'P4_NOT_IN_CLIENT_VIEW' | 'P4_CONNECT_FAILED' | 'P4_TIMEOUT' | 'P4_BUFFER_OVERFLOW' | 'P4_FILE_LOCKED' |
+  'P4_UNRESOLVED_CONFLICT' | 'P4_CHARSET_ERROR' | 'P4_TRIGGER_REJECTED' | 'P4_READONLY_OR_PERMISSION' |
+  'P4_WORKSPACE_PATH_INVALID' | 'P4_CROSS_CL_CONFLICT' | 'P4_INCOMPLETE_MOVE_PAIR' | 'P4_COMMAND_FAILED';
+
+export class P4CliDiagnostic extends Error {
+  constructor(message: string, options?: ErrorOptions, readonly code: P4DiagnosticCode = 'P4_COMMAND_FAILED',
+    readonly details?: { changelists?: { changelist: number; shelved: boolean; fileCount: number }[] }) {
+    super(message, options);
+  }
+}
 
 const workspaceKey = /^P4(?:PORT|USER|CLIENT|HOST|CHARSET|COMMANDCHARSET|IGNORE)$/i;
 const hostKey = /^(?:SystemRoot|TEMP|TMP|USERPROFILE|HOME|P4CONFIG|P4ENVIRO|P4TICKETS|P4TRUST)$/i;
@@ -96,13 +106,14 @@ export async function discoverP4Cli(writableRoots: readonly string[], env: NodeJ
       return { executable, sha256, env: settings, writableRoots, executableExcludedRoots: temporary };
     } catch { /* Probe the next installation without exposing path or settings details. */ }
   }
-  throw new P4CliDiagnostic(override ? 'Configured P4 executable could not be verified' : 'P4 CLI not found in a trusted installation directory');
+  throw new P4CliDiagnostic(override ? 'Configured P4 executable could not be verified' : 'P4 CLI not found in a trusted installation directory',
+    undefined, 'P4_CLI_NOT_FOUND');
 }
 
 async function readSettingsFile(filename: string, keys: RegExp): Promise<NodeJS.ProcessEnv> {
   return await readBoundedSettings(filename, keys).catch(error => {
     if (error instanceof P4CliDiagnostic) throw error;
-    throw new P4CliDiagnostic('P4 configuration could not be read safely', { cause: error });
+    throw new P4CliDiagnostic('P4 configuration could not be read safely', { cause: error }, 'P4_CLIENT_UNCONFIGURED');
   });
 }
 
@@ -128,21 +139,29 @@ export async function readP4ClientEnvironment(profile: NodeJS.ProcessEnv, direct
     ? await readSettingsFile(enviro, /^P4(?:CONFIG|PORT|USER|CLIENT|HOST|CHARSET|COMMANDCHARSET|TICKETS|TRUST|IGNORE)$/iu) : {};
   const env = { ...inherited, ...selected };
   const config = env.P4CONFIG ?? '.p4config';
-  if (!/^[\w.-]+$/u.test(config) || config === '.' || config === '..') throw new P4CliDiagnostic('Invalid P4CONFIG filename');
+  if (!/^[\w.-]+$/u.test(config) || config === '.' || config === '..') {
+    throw new P4CliDiagnostic('Invalid P4CONFIG filename', undefined, 'P4_CLIENT_UNCONFIGURED');
+  }
   let settings: NodeJS.ProcessEnv = {};
   for (let current = directory; ; current = path.dirname(current)) {
     const local = await readSettingsFile(path.join(current, config), workspaceKey);
     if (local.P4IGNORE !== undefined && !local.P4IGNORE.split(';').every(name =>
-      name.trim() && name.trim() !== '.' && !name.includes('..') && !/[\p{Cc}/\\:<>"|?*]/u.test(name))) {
-      delete local.P4IGNORE;
-    }
+      !name.includes('..') && name.split(/[/\\]/u).every(part =>
+        part.trim() && part.trim() !== '.' && !/[\p{Cc}:<>"|?*]/u.test(part)))) delete local.P4IGNORE;
     settings = { ...local, ...settings };
     if (path.dirname(current) === current) break;
   }
   Object.assign(env, settings);
+  if (!env.P4IGNORE) {
+    const ignore = await lstat(path.join(directory, '.p4ignore')).catch(error => {
+      if (error.code !== 'ENOENT') throw new P4CliDiagnostic('P4 ignore file could not be checked', { cause: error }, 'P4_WORKSPACE_PATH_INVALID');
+      return null;
+    });
+    if (ignore?.isFile() && ignore.nlink === 1 && ignore.size <= 64 * 1024) env.P4IGNORE = '.p4ignore';
+  }
   const port = env.P4PORT || 'perforce:1666';
   if (!/^(?:(?:ssl|tcp)(?:4|6|46|64)?:)?(?:(?:[\w.-]+|\[[0-9a-f:.%]+\]):)?\d{1,5}$/iu.test(port)) {
-    throw new P4CliDiagnostic('P4PORT must use a TCP or SSL server address');
+    throw new P4CliDiagnostic('P4PORT must use a TCP or SSL server address', undefined, 'P4_CLIENT_UNCONFIGURED');
   }
   return { ...env, P4PORT: port, P4CONFIG: '.meka-host-' + randomUUID(), P4ENVIRO: os.devNull,
     P4ALIASES: os.devNull, P4ALTSYNC: os.devNull, P4LOGINSSO: os.devNull, P4EDITOR: os.devNull,

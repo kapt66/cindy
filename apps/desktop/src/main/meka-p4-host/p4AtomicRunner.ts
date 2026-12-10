@@ -4,20 +4,31 @@ import { access, lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { binaryFile, detectDigestDrift, exclusiveType, relativeFile, type FileDigests, type GuardFile } from './p4Guards.js';
-import { bindWorkspace, containsPath, sameObject, workspaceDigests, type WorkspaceFiles } from './p4WorkspaceFiles.js';
+import { binaryFile, detectDigestDrift, exclusiveType, p4FileAction, relativeFile, type FileDigests, type GuardFile, type P4FileAction } from './p4Guards.js';
+import { bindWorkspace, containsPath, pathKey, sameObject, workspaceDigests, type WorkspaceFiles } from './p4WorkspaceFiles.js';
 import { snapshotWritableRoots, insideWritableRoot, withReviewJournal, type WritableRoots, type P4Identity, type ReviewFile, type ReviewReceipt, type ReviewShelf, type SaveReview } from './p4ReviewJournal.js';
 import { cleanup, type CleanupRequest, type CleanupResult } from './p4Cleanup.js';
-import { diffP4Files, readP4Text, type DiffStats } from './p4Diff.js';
-import { P4CliDiagnostic, readP4ClientEnvironment } from './p4CliDiscovery.js';
+import { diffP4Files, P4DiffUnavailable, readP4Text, type DiffStats, type SkippedP4Diff } from './p4Diff.js';
+import { P4CliDiagnostic, readP4ClientEnvironment, type P4DiagnosticCode } from './p4CliDiscovery.js';
+export { P4CliDiagnostic, type P4DiagnosticCode } from './p4CliDiscovery.js';
 
 export interface WorkspaceRequest { directory: string }
 export interface InspectRequest extends WorkspaceRequest { paths?: string[]; includeDiff?: boolean; includeClient?: boolean }
-export interface PrepareRequest extends WorkspaceRequest { jiraKey: string; description: string; paths: string[] }
+export interface PrepareRequest extends WorkspaceRequest {
+  jiraKey: string; description: string; paths: string[]; allowReopenFromChangelists?: number[];
+}
 export interface ShelfRequest extends WorkspaceRequest { changelist: number; checkedDigests?: FileDigests }
-export type ShelfResult = { status: 'shelved'; changelist: number; shelfRevision: string; fileDigests: FileDigests; diffStats: DiffStats } |
+export type ShelfResult = { status: 'shelved'; changelist: number; shelfRevision: string; fileDigests: FileDigests; diffStats: DiffStats; skippedDiffs?: SkippedP4Diff[] } |
   { status: 'blocked'; changelist: number; blocker: string };
 export interface OpenedFile extends GuardFile { changelist: number | 'default'; movedFile?: string }
+export interface ScannedP4File extends GuardFile {
+  action: P4FileAction;
+  changelist: 'default' | `${number}` | null;
+  shelved: boolean;
+  conflict: boolean;
+  lockedBy: string | null;
+  movedFile: string | null;
+}
 export interface P4Context { isCurrent?: () => boolean; signal?: AbortSignal; authorizedRoot?: string }
 export interface P4CliProfile {
   executable: string; sha256: string;
@@ -37,7 +48,8 @@ export interface P4ReviewBinding {
   /** Verified PSB receipt, attached by the host. */
   submitted?: { changelist: number; shelfRevision: string };
   runRevision?: number;
-  previousBaseline?: NonNullable<ReviewReceipt['baseline']>;
+  /** Only the host can carry the verified prior generation into a new review CL. */
+  previousBaseline?: NonNullable<ReviewReceipt['baseline']> & { changelist: number };
 }
 export interface P4RunnerOptions extends P4Context {
   execP4?: ExecP4; cli?: P4CliProfile; review?: P4ReviewBinding;
@@ -50,7 +62,31 @@ export type Run = (args: string[], stdin?: string) => Promise<P4Record[]>;
 export class P4WriteRejected extends Error {}
 
 export function p4ScanDiagnostic(error: unknown) {
-  return error instanceof P4CliDiagnostic ? error.message : 'Unable to scan P4 workspace';
+  if (error instanceof P4CliDiagnostic) return error.message;
+  return commandDiagnostic('scan', error instanceof Error ? error.message : '').message;
+}
+
+const commandErrors: [RegExp, P4DiagnosticCode, string][] = [
+  [/must create client|client .*unknown/iu, 'P4_CLIENT_UNCONFIGURED', 'P4 client is not configured'],
+  [/not in client view|not under client.s root|does not map to/iu, 'P4_NOT_IN_CLIENT_VIEW', 'workspace does not match the P4 client view'],
+  [/workspace directory|unsafe workspace path|outside authorized workspace/iu, 'P4_WORKSPACE_PATH_INVALID', 'workspace path could not be verified'],
+  [/password|ticket|login|session has expired/iu, 'P4_AUTH_REQUIRED', 'P4 sign-in is required'],
+  [/charset|unicode client|translation of file content/iu, 'P4_CHARSET_ERROR', 'client and server character sets are incompatible'],
+  [/trigger|submit validation/iu, 'P4_TRIGGER_REJECTED', 'a Perforce trigger rejected the command'],
+  [/exclusive(?:ly)?|already locked|locked by|file is locked/iu, 'P4_FILE_LOCKED', 'a file is locked by another user or client'],
+  [/unresolved|must resolve|resolve .*before|out of date files/iu, 'P4_UNRESOLVED_CONFLICT', 'resolve pending file conflicts first'],
+  [/permission|protections|read.only|access denied|not authorized|not permitted/iu, 'P4_READONLY_OR_PERMISSION', 'the account or client lacks the required access'],
+  [/timed? out|timeout/iu, 'P4_TIMEOUT', 'P4 command timed out'],
+  [/connect|ssl|certificate|trust/iu, 'P4_CONNECT_FAILED', 'P4 server connection or trust could not be verified'],
+];
+
+function commandDiagnostic(command: string, messages: string, error?: { code?: string | number | null; killed?: boolean }, serverCode?: string) {
+  const diagnostic = (code: P4DiagnosticCode, message: string) => new P4CliDiagnostic('P4 ' + command + ': ' + message, undefined, code);
+  if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return diagnostic('P4_BUFFER_OVERFLOW', 'command output exceeds the scan limit');
+  if (error?.killed) return diagnostic('P4_TIMEOUT', 'P4 command timed out');
+  const match = commandErrors.find(([pattern]) => pattern.test(messages));
+  return match ? diagnostic(match[1], match[2]) : diagnostic('P4_COMMAND_FAILED', 'Perforce rejected the command or returned an unexpected response' +
+    (serverCode && /^\d{1,10}$/u.test(serverCode) ? ' (diagnostic ' + serverCode + ')' : ''));
 }
 
 function assertCurrent(ctx: P4Context) {
@@ -64,7 +100,7 @@ export function positive(value: unknown): number {
 }
 export function uniquePaths(paths: string[]) {
   const names = paths.map(relativeFile);
-  if (!names.length || new Set(names).size !== names.length) throw new Error('Expected distinct workspace files');
+  if (!names.length || new Set(names.map(pathKey)).size !== names.length) throw new Error('Expected distinct workspace files');
   return names;
 }
 export async function trustedExecutable(profile: P4CliProfile, writableRoot: string) {
@@ -98,7 +134,7 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
     const { directory, stdin, signal } = options;
     const { exe, checkIdentity } = await verifyExecutable(profile, writableRoots).catch(error => {
       if (beginWrite) throw rejectBeforeLaunch(error);
-      throw new P4CliDiagnostic('Unable to verify the configured P4 executable');
+      throw new P4CliDiagnostic('Unable to verify the configured P4 executable', undefined, 'P4_CLI_NOT_FOUND');
     });
     const argv = ['--no-script', '-L', 'en', '-d', directory, ...(stdin === undefined ? ['-ztag', '-Mj'] : []), ...args];
     if (beginWrite) {
@@ -112,31 +148,28 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
         const reconcilePreview = args[0] === 'reconcile' && args.includes('-n');
         child = execFile(exe, argv, { cwd: path.dirname(exe), env, shell: false, windowsHide: true,
           timeout: reconcilePreview ? 180_000 : 60_000,
-          maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', signal }, (error, stdout, stderr) => {
+          maxBuffer: (reconcilePreview ? 64 : 16) * 1024 * 1024, encoding: 'utf8', signal }, (error, stdout, stderr) => {
           if (error && child.pid === undefined) {
             reject(beginWrite ? rejectBeforeLaunch(error) : new P4CliDiagnostic('P4 command could not start'));
             return;
           }
           try {
+            signal?.throwIfAborted();
+            if (error && (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || error.killed)) throw commandDiagnostic(args[0], stderr, error);
             if (stdin !== undefined) {
-              if (error) throw new Error('P4 change creation outcome unknown');
+              if (error) throw commandDiagnostic(args[0], stderr, error);
               return resolve([{ data: stdout.trim() }]);
             }
             const rows: P4Record[] = stdout.trim() ? stdout.trim().split(/\r?\n/).map(line =>
               Object.fromEntries(Object.entries(JSON.parse(line)).map(([k, v]) => [k, String(v)]))) : [];
             const empty = (r: P4Record) => !beginWrite && Number(r.generic) === 17 &&
               ['fstat', 'opened', 'files', 'changes', 'reconcile'].includes(args[0]) &&
-              /\b(?:no (?:such |file\(s\) to reconcile|files? |opened file\(s\)|matching files)|not opened (?:on|in|by)\b)/iu
+              /\b(?:no (?:such |file\(s\) to reconcile|files? |(?:opened|shelved) file\(s\)|matching files)|not opened (?:on|in|by)\b)/iu
                 .test(r.fmt0?.replace(/\|[^\]]*\]/gu, '') ?? r.data ?? '');
             const errors = rows.filter(r => Number(r.severity) >= 2 && !empty(r));
             if (errors.length || (error && (error.killed || error.signal || !rows.length || !rows.every(empty)))) {
-              const messages = errors.map(row => row.data ?? '').join('\n') + stderr;
-              const detail = /must create client|client .*unknown/iu.test(messages) ? 'P4 client is not configured'
-                : /not in client view|not under client.s root|does not map to/iu.test(messages) ? 'workspace does not match the P4 client view'
-                : /password|ticket|login|session has expired/iu.test(messages) ? 'P4 sign-in is required'
-                : /connect|timed out|ssl|certificate|trust/iu.test(messages) ? 'P4 server connection or trust could not be verified'
-                : error?.killed ? 'P4 command timed out' : 'P4 command failed';
-              throw new P4CliDiagnostic('P4 ' + args[0] + ': ' + detail);
+              const messages = errors.map(row => row.fmt0 ?? row.data ?? '').join('\n') + stderr;
+              throw commandDiagnostic(args[0], messages, error ?? undefined, errors[0]?.code0);
             }
             resolve(rows.filter(r => !empty(r)));
           } catch (cause) { reject(cause instanceof SyntaxError ? new P4CliDiagnostic('P4 ' + args[0] + ' returned an invalid response') : cause); }
@@ -155,34 +188,99 @@ function localName(root: string, full: string) {
   if (!containsPath(root, full) || !path.isAbsolute(full)) throw new Error('P4 file outside authorized workspace');
   return relativeFile(path.relative(root, full));
 }
-export async function opened(workspace: WorkspaceFiles, run: Run, paths?: string[], cl?: number) {
+type WorkspaceChange = OpenedFile & ReviewFile & { action: P4FileAction; haveRev?: string; unopened?: true; conflict?: boolean; lockedBy?: string | null };
+function scanWarning(warnings: string[] | undefined, name: string | undefined, error: unknown) {
+  if (!warnings) throw error;
+  if (warnings.length < 50) warnings.push('Skipped P4 entry' + (name ? ' ' + name.replace(/\p{Cc}/gu, '').slice(0, 160) : '') +
+    (error instanceof Error && error.message === 'Unsupported Perforce file action' ? ': unsupported file action' : ': unsafe path or incomplete file metadata'));
+  else if (warnings.length === 50) warnings.push('Additional P4 entries were skipped');
+}
+
+export async function opened(workspace: WorkspaceFiles, run: Run, paths?: string[], cl?: number, warnings?: string[]) {
   const specs = paths ? await Promise.all(uniquePaths(paths).map(async p => spec(await workspace.pathFor(p)))) :
     [cl ? '//...' : path.join(spec(workspace.root), '...')];
   const records = await run(['fstat', '-Ro', ...(cl ? ['-e', String(cl)] : []), ...specs]);
-  const files: (OpenedFile & ReviewFile & { haveRev?: string })[] = [];
+  const files: WorkspaceChange[] = [];
+  const selected = paths && new Set(paths.map(name => pathKey(relativeFile(name))));
   for (const row of records.filter(r => r.depotFile)) {
-    if (!row.action || !row.type || !row.clientFile) throw new Error('Incomplete P4 mapping');
-    const name = localName(workspace.root, row.clientFile);
-    await workspace.pathFor(name);
-    const changelist = row.change === 'default' || row.change === '0' ? 'default' : positive(row.change);
-    if (cl && changelist !== cl) throw new Error('Unexpected changelist membership');
-    files.push({ path: name, action: row.action, changelist, filetype: row.type, isBinary: binaryFile(name, row.type),
-      isExclusiveLock: exclusiveType(row.type), depotFile: row.depotFile, movedFile: row.movedFile, haveRev: row.haveRev });
+    let name: string | undefined;
+    try {
+      if (!row.action || !row.type || !row.clientFile) throw new Error('Incomplete P4 mapping');
+      name = localName(workspace.root, row.clientFile);
+      if (selected && !selected.has(pathKey(name))) throw new Error('Unexpected P4 file');
+      const action = p4FileAction(row.action);
+      await workspace.pathFor(name);
+      const changelist = row.change === 'default' || row.change === '0' ? 'default' : positive(row.change);
+      if (cl && changelist !== cl) throw new Error('Unexpected changelist membership');
+      files.push({ path: name, action, changelist, filetype: row.type, isBinary: binaryFile(name, row.type),
+        isExclusiveLock: exclusiveType(row.type), depotFile: row.depotFile, movedFile: row.movedFile, haveRev: row.haveRev,
+        ...changeStatus(row, row.type) });
+    } catch (error) { scanWarning(warnings, name, error); }
   }
   return files;
+}
+
+function changeStatus(row: P4Record, filetype: string) {
+  const lock = [row.otherLock0, row.otherLock, row.otherOpen0].find(value => value && /^[\w.@-]{1,128}$/u.test(value) && !/^\d+$/u.test(value));
+  const hasLock = Object.hasOwn(row, 'otherLock') || Object.hasOwn(row, 'otherLock0') ||
+    (exclusiveType(filetype) && (Number(row.otherOpen) > 0 || !!row.otherOpen0));
+  return { conflict: Object.hasOwn(row, 'unresolved') && row.unresolved !== '0',
+    lockedBy: hasLock ? lock ?? 'another client' : null };
+}
+
+async function shelvedChangelists(run: Run, changes: readonly number[]) {
+  const shelved = new Set<number>();
+  for (let i = 0; i < changes.length; i += 4) {
+    await Promise.all(changes.slice(i, i + 4).map(async change => {
+      if ((await run(['fstat', '-Rs', '-e', String(change), '//...'])).some(row => row.depotFile)) shelved.add(change);
+    }));
+  }
+  return shelved;
+}
+
+async function assertReopenAllowed(run: Run, files: WorkspaceChange[], own: number | undefined, allowed: readonly number[],
+  previous?: P4ReviewBinding['previousBaseline']) {
+  const previousPaths = new Set(previous?.authorizedPaths.map(pathKey));
+  const counts = new Map<number, number>();
+  for (const file of files) {
+    if (file.changelist === 'default' || file.changelist === own) continue;
+    if (file.changelist === previous?.changelist && previousPaths.has(pathKey(file.path))) continue;
+    counts.set(file.changelist, (counts.get(file.changelist) ?? 0) + 1);
+  }
+  const shelved = await shelvedChangelists(run, [...counts.keys()]);
+  const conflicts = [...counts].filter(([cl]) => shelved.has(cl) || !allowed.includes(cl))
+    .map(([changelist, fileCount]) => ({ changelist, fileCount, shelved: shelved.has(changelist) }));
+  if (conflicts.length) throw new P4CliDiagnostic('Selected files belong to existing numbered CLs: ' +
+    conflicts.map(({ changelist, shelved }) => String(changelist) + (shelved ? ' (shelved)' : '')).join(', '),
+  undefined, 'P4_CROSS_CL_CONFLICT', { changelists: conflicts });
+}
+
+function assertSelectedFilesReady(files: WorkspaceChange[]) {
+  const byDepot = new Map(files.map(file => [file.depotFile, file]));
+  for (const file of files) {
+    if (file.conflict) throw new P4CliDiagnostic('Resolve pending Perforce conflicts before review', undefined, 'P4_UNRESOLVED_CONFLICT');
+    if (file.lockedBy) throw new P4CliDiagnostic('A selected file is locked by another user or client', undefined, 'P4_FILE_LOCKED');
+    if (file.action !== 'move/add' && file.action !== 'move/delete') continue;
+    const pair = file.movedFile && byDepot.get(file.movedFile);
+    if (!pair || pair.movedFile !== file.depotFile || pair.changelist !== file.changelist ||
+        pair.action !== (file.action === 'move/add' ? 'move/delete' : 'move/add')) {
+      throw new P4CliDiagnostic('Select both files in each Perforce move before creating the review CL', undefined, 'P4_INCOMPLETE_MOVE_PAIR');
+    }
+  }
 }
 function manifest(files: ReviewFile[]): ReviewFile[] {
   return files.map(({ path, action, filetype, depotFile, movedFile }) => ({ path, action, filetype, depotFile, movedFile }))
     .sort((a, b) => a.path < b.path ? -1 : a.path === b.path ? 0 : 1);
 }
-export async function identity(run: Run): Promise<P4Identity> {
+type WorkspaceIdentity = P4Identity & { stream?: string | null };
+export async function identity(run: Run): Promise<WorkspaceIdentity> {
   const [info] = await run(['info']);
   const server = info?.serverAddress && [info.serverID ?? '', info.serverAddress].join('|');
   if (!server || !info.clientName || !info.userName) throw new Error('Missing P4 server, client or account identity');
-  return { server, client: info.clientName, owner: info.userName };
+  return { server, client: info.clientName, owner: info.userName, stream: info.clientStream ?? null };
 }
-function sameIdentity(a: P4Identity, b: P4Identity) {
-  return a.server === b.server && a.client === b.client && a.owner === b.owner;
+function sameIdentity(a: WorkspaceIdentity, b: WorkspaceIdentity) {
+  return a.server === b.server && a.client === b.client && a.owner === b.owner && (a.stream === undefined || a.stream === b.stream);
 }
 async function clientChanges(run: Run, root: string) {
   const [info] = await run(['info']);
@@ -215,36 +313,48 @@ export async function depotDigest(run: Run, depotSpec: string) {
   if (value === null) throw new Error('Unable to verify depot bytes');
   return value;
 }
-type WorkspaceChange = Awaited<ReturnType<typeof opened>>[number];
-
-function diffAgainstHave(workspace: WorkspaceFiles, run: Run, files: WorkspaceChange[], digests: FileDigests) {
-  const byPath = new Map(files.map(f => [f.path, f]));
-  return diffP4Files(workspace, files, digests, async file =>
-    file.action === 'add' || file.action === 'move/add' || file.action === 'branch' ? null :
-      withDepotFile(run, file.depotFile + '#' + positive(byPath.get(file.path)?.haveRev), async scratch => {
+function diffAgainstHave(workspace: WorkspaceFiles, run: Run, files: WorkspaceChange[], digests: FileDigests, tolerateUnreadable = false) {
+  const have = new Map(files.map(f => [f.path, f.haveRev]));
+  return diffP4Files(workspace, files, digests, async file => {
+    const revision = have.get(file.path);
+    if (file.action === 'add' || file.action === 'move/add' ||
+      (!revision && ['branch', 'integrate', 'import'].includes(file.action))) return null;
+    return withDepotFile(run, file.depotFile + '#' + positive(revision), async scratch => {
         const value = await readP4Text(scratch, 'content');
         if (value === null) throw new Error('P4 base revision unavailable: ' + file.path);
         return value;
-      }));
+      });
+  }, { tolerateUnreadable });
 }
 async function workspaceChanges(workspace: WorkspaceFiles, run: Run, options: {
-  paths?: string[]; alreadyOpened?: WorkspaceChange[]; includeBase?: boolean;
+  paths?: string[]; alreadyOpened?: WorkspaceChange[]; includeBase?: boolean; warnings?: string[];
 } = {}) {
-  const { paths, includeBase } = options;
-  const files = new Map((options.alreadyOpened ?? await opened(workspace, run, paths)).map(f => [f.path, f]));
-  const selected = paths ? new Set(uniquePaths(paths)) : undefined;
-  const specs = selected ? await Promise.all([...selected].map(async name => spec(await workspace.pathFor(name))))
-    : [path.join(spec(workspace.root), '...')];
-  const rows = await run(['reconcile', '-n', '-l', '-e', '-a', '-d', ...specs]);
-  for (const row of rows.filter(r => r.action)) {
-    const rawPath = [row.clientFile, row.localFile, row.path].find(value => value && !value.startsWith('//'));
-    if (!rawPath) throw new P4CliDiagnostic('P4 reconcile returned an incomplete workspace mapping');
-    const name = localName(workspace.root, path.resolve(workspace.root, rawPath));
-    if (selected && !selected.has(name)) throw new P4CliDiagnostic('P4 reconcile returned a file outside the selected scope');
+  const { paths, includeBase, warnings } = options;
+  const files = new Map((options.alreadyOpened ?? await opened(workspace, run, paths, undefined, warnings)).map(f => [pathKey(f.path), f]));
+  const selected = paths ? new Map(uniquePaths(paths).map(name => [pathKey(name), name])) : undefined;
+  const force = !selected || [...selected.values()].some(name => /[@#%]/u.test(name));
+  const specs = selected ? await Promise.all([...selected.values()].map(async name => {
     const local = await workspace.pathFor(name);
-    const existing = files.get(name);
-    if (existing && existing.action === row.action) continue;
-    const isAdd = row.action.endsWith('add');
+    return force ? local : spec(local);
+  }))
+    : [path.join(spec(workspace.root), '...')];
+  const rows = await run(['reconcile', '-n', '-l', '-e', '-a', '-d', ...(warnings ? ['-m'] : []), ...(force ? ['-f'] : []), ...specs]);
+  for (const row of rows.filter(r => r.action)) {
+    let name: string | undefined;
+    let local: string;
+    let action: P4FileAction;
+    try {
+      const rawPath = [row.clientFile, row.localFile, row.path].find(value => value && !value.startsWith('//'));
+      if (!rawPath) throw new Error('Incomplete P4 reconcile mapping');
+      name = localName(workspace.root, path.resolve(workspace.root, rawPath));
+      if (selected && !selected.has(pathKey(name))) throw new Error('P4 reconcile returned a file outside the selected scope');
+      action = p4FileAction(row.action);
+      local = await workspace.pathFor(name);
+    } catch (error) { scanWarning(warnings, name, error); continue; }
+    const key = pathKey(name);
+    const existing = files.get(key);
+    if (existing && (!includeBase || existing.action === action)) continue;
+    const isAdd = action.endsWith('add');
     const needsMetadata = !isAdd && ((!row.type && !existing?.filetype) ||
       (includeBase && (!(existing?.haveRev ?? row.haveRev) || !(row.depotFile ?? existing?.depotFile))));
     const [state] = needsMetadata ? await run(['fstat', spec(local)]) : [];
@@ -252,17 +362,19 @@ async function workspaceChanges(workspace: WorkspaceFiles, run: Run, options: {
     const depotFile = row.depotFile ?? existing?.depotFile ?? state?.depotFile ?? '';
     const haveRev = existing?.haveRev ?? row.haveRev ?? state?.haveRev;
     if (includeBase && !isAdd && (!depotFile || !haveRev)) throw new P4CliDiagnostic('P4 reconcile could not verify the synced base revision');
-    files.set(name, { path: name, depotFile, haveRev, movedFile: existing?.movedFile, action: row.action, filetype,
-      changelist: existing?.changelist ?? 'default', isBinary: binaryFile(name, filetype), isExclusiveLock: exclusiveType(filetype) });
+    files.set(key, { path: name, depotFile, haveRev, movedFile: existing?.movedFile ?? row.movedFile, action, filetype,
+      ...(existing ? {} : { unopened: true }), changelist: existing?.changelist ?? 'default',
+      isBinary: binaryFile(name, filetype), isExclusiveLock: exclusiveType(filetype), ...changeStatus(state ?? row, filetype) });
   }
   return files;
 }
 
 async function reviewInventory(workspace: WorkspaceFiles, run: Run, previous: (OpenedFile & ReviewFile)[] = []) {
   const files = await workspaceChanges(workspace, run);
-  for (const file of previous) if (!files.has(file.path)) files.set(file.path, file);
-  const fileDigests = await workspaceDigests(workspace, [...files.keys()]);
-  return { files: [...files.values()].map(file => ({
+  const inventory = new Map<string, OpenedFile & ReviewFile>(files);
+  for (const file of previous) if (!inventory.has(pathKey(file.path))) inventory.set(pathKey(file.path), file);
+  const fileDigests = await workspaceDigests(workspace, [...inventory.values()].map(file => file.path));
+  return { files: [...inventory.values()].map(file => ({
     ...file, action: fileDigests[file.path] === null && !file.action.endsWith('delete') ? 'delete' : file.action,
   })), fileDigests };
 }
@@ -289,16 +401,21 @@ async function enrollUnopenedFiles(workspace: WorkspaceFiles, run: Run, receipt:
     if (receipt.pending || before.length || (receipt.last?.step === step && receipt.last.outcome !== 'rejected')) {
       throw new Error('Unable to verify P4 files opened for ' + action);
     }
-    const specs = await Promise.all(names.map(async name => spec(await workspace.pathFor(name))));
-    await write(step, ['reconcile', '-c', String(changelist), reconciliationFlags[action], ...specs]);
+    const force = action === 'add' && names.some(name => /[@#%]/u.test(name));
+    const specs = await Promise.all(names.map(async name => {
+      const local = await workspace.pathFor(name);
+      return force ? local : spec(local);
+    }));
+    await write(step, ['reconcile', '-c', String(changelist), reconciliationFlags[action], ...(force ? ['-f'] : []), ...specs]);
     if (!verified(await checkOpened())) throw new Error('Incomplete P4 reconcile for ' + action);
   }
 }
 export async function describeShelf(run: Run, receipt: ReviewReceipt, expected: ReviewShelf) {
   const cl = receipt.changelist!;
   const [row] = await run(['describe', '-S', '-s', String(cl)]);
+  const stream = (receipt.identity as WorkspaceIdentity).stream;
   if (row?.change !== String(cl) || row.user !== receipt.identity.owner || row.client !== receipt.identity.client ||
-      row.status !== 'pending' || row.stream) throw new Error('Shelf ownership cannot be verified');
+      row.status !== 'pending' || (row.stream && row.stream !== stream)) throw new Error('Shelf ownership cannot be verified');
   const indices = Object.keys(row).flatMap(key => /^depotFile(\d+)$/.exec(key)?.[1] ?? []);
   if (indices.length !== expected.files.length) throw new Error('Shelf membership mismatch');
   for (const file of expected.files) {
@@ -323,6 +440,7 @@ function blockedShelf(changelist: number, error: unknown): ShelfResult {
   return { status: 'blocked', changelist, blocker: reason(error) };
 }
 export function reason(e: unknown) {
+  if (e instanceof P4CliDiagnostic) return e.message;
   if (!(e instanceof Error)) return 'P4 operation failed';
   return 'code' in e ? 'P4 filesystem or process operation failed' : e.message;
 }
@@ -333,15 +451,17 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
   async function operation<T>(input: WorkspaceRequest,
     work: (workspace: WorkspaceFiles, run: CheckedRun, writableRoots: WritableRoots, verifyWrite: () => Promise<void>) => Promise<T>,
     signal = options.signal) {
-    const workspace = options.workspace ?? await bindWorkspace(input.directory, options.authorizedRoot);
-    if (options.workspace && (workspace.root !== input.directory ||
+    const workspace = options.workspace ?? await bindWorkspace(input.directory, options.authorizedRoot).catch(error => {
+      throw new P4CliDiagnostic('P4 workspace directory could not be verified', { cause: error }, 'P4_WORKSPACE_PATH_INVALID');
+    });
+    if (options.workspace && (pathKey(workspace.root) !== pathKey(input.directory) ||
       (options.authorizedRoot && !containsPath(options.authorizedRoot, workspace.root)))) throw new Error('P4 workspace binding mismatch');
     await workspace.assertRoot();
     const context = { ...options, signal };
     assertCurrent(context);
     const writableRoots = await snapshotWritableRoots([options.authorizedRoot ?? workspace.root, ...(options.cli?.writableRoots ?? [])]);
     const transport = options.execP4;
-    if (!transport && !options.cli) throw new P4CliDiagnostic('P4 CLI not found in a trusted installation directory');
+    if (!transport && !options.cli) throw new P4CliDiagnostic('P4 CLI not found in a trusted installation directory', undefined, 'P4_CLI_NOT_FOUND');
     const native = !transport && options.cli ? cli(options.cli,
       [...writableRoots, ...await snapshotWritableRoots(options.cli.executableExcludedRoots ?? [])],
       await readP4ClientEnvironment(options.cli.env, workspace.root)) : undefined;
@@ -384,10 +504,11 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
       return await operation(input, async (workspace, rawRun, writableRoots, verifyWrite) => {
         const who = await identity(rawRun);
         return withReviewJournal(binding.journalDirectory, binding.id, writableRoots, async (existing, checkpoint, backupRoot) => {
-          if (existing && (existing.root !== workspace.root || !sameIdentity(existing.identity, who))) {
+          if (existing && (pathKey(existing.root) !== pathKey(workspace.root) || !sameIdentity(existing.identity, who))) {
             throw new Error('Review server, client, account or workspace changed');
           }
           const receipt: ReviewReceipt = existing ?? { version: 1, id: binding.id, root: workspace.root, identity: who };
+          (receipt.identity as WorkspaceIdentity).stream ??= who.stream;
           const save = () => checkpoint(receipt);
           const write: ReviewOperation['write'] = async (step, args, { apply, stdin, atomic, onRejected } = {}) => {
             if (receipt.pending) throw new Error('Unresolved P4 command: ' + receipt.pending.step);
@@ -453,7 +574,8 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
     },
     readReviewGeneration(input: WorkspaceRequest) {
       return review(input, async ({ receipt }) => ({
-        changelist: receipt.changelist, pending: !!receipt.pending, shelf: receipt.shelf, baseline: receipt.baseline,
+        changelist: receipt.changelist, pending: !!receipt.pending, shelf: receipt.shelf,
+        baseline: receipt.baseline && receipt.changelist !== undefined ? { ...receipt.baseline, changelist: receipt.changelist } : undefined,
       }));
     },
     captureReviewChanges(input: WorkspaceRequest, baseline: NonNullable<ReviewReceipt['baseline']>, changelists: number[] = []) {
@@ -466,7 +588,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         const patch = await diffP4Files(workspace, changed, inventory.fileDigests, async file => {
           if (!Object.hasOwn(baseline.fileDigests, file.path)) return null;
           return baseline.text[file.path];
-        });
+        }, { tolerateUnreadable: true });
         return { ...inventory, diffText: patch.diffText,
           selectedFiles: inventory.files.filter(file => file.changelist !== 'default' && changelists.includes(file.changelist)) };
       });
@@ -477,7 +599,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         const selected = input.paths?.map(relativeFile) ?? files.map(f => f.path);
         const fileDigests = await workspaceDigests(workspace, selected);
         const changes: Partial<Awaited<ReturnType<typeof diffAgainstHave>>> =
-          input.includeDiff ? await diffAgainstHave(workspace, run, files, fileDigests) : {};
+          input.includeDiff ? await diffAgainstHave(workspace, run, files, fileDigests, true) : {};
         const { p4Client, pendingChangelists } = await clientChanges(run, workspace.root);
         return { opened: files.map(({ depotFile: _, haveRev: _base, ...f }) => f),
           pendingChangelists, fileDigests, ...changes, ...(input.includeClient ? { p4Client } : {}) };
@@ -485,35 +607,37 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
     },
     scanWorkspaceChanges(input: WorkspaceRequest & { includeClient?: boolean }) {
       return operation(input, async (workspace, run) => {
-        const changes = [...(await workspaceChanges(workspace, run)).values()];
+        const warnings: string[] = [];
+        const changes = [...(await workspaceChanges(workspace, run, { warnings })).values()];
         const [info] = await run(['info']);
         if (!info?.clientName || info.clientName === '*unknown*' || !info.userName) {
-          throw new P4CliDiagnostic('P4 workspace client is not configured');
+          throw new P4CliDiagnostic('P4 workspace client is not configured', undefined, 'P4_CLIENT_UNCONFIGURED');
         }
-        return { files: changes.map(({ depotFile: _depot, haveRev: _base, ...file }) => file),
-          ...(input.includeClient ? { p4Client: info.clientName } : {}) };
+        const shelved = await shelvedChangelists(run, [...new Set(changes.flatMap(file =>
+          typeof file.changelist === 'number' ? [file.changelist] : []))]);
+        const byDepot = new Map(changes.filter(file => file.depotFile).map(file => [file.depotFile, file.path]));
+        const files = changes.map<ScannedP4File>(file => ({
+          path: file.path, action: file.action, filetype: file.filetype, isBinary: file.isBinary, isExclusiveLock: file.isExclusiveLock,
+          changelist: file.unopened ? null : typeof file.changelist === 'number' ? file.changelist.toString() as ScannedP4File['changelist'] : 'default',
+          shelved: typeof file.changelist === 'number' && shelved.has(file.changelist),
+          conflict: file.conflict ?? false, lockedBy: file.lockedBy ?? null,
+          movedFile: file.movedFile && byDepot.get(file.movedFile) || null,
+        }));
+        return { files, warnings, ...(input.includeClient ? { p4Client: info.clientName } : {}) };
       });
     },
     readFileDiff(input: WorkspaceRequest & { filePath: string }) {
       return operation(input, async (workspace, run) => {
         const name = relativeFile(input.filePath);
-        const file = (await workspaceChanges(workspace, run, { paths: [name], includeBase: true })).get(name);
+        const file = (await workspaceChanges(workspace, run, { paths: [name], includeBase: true })).get(pathKey(name));
         if (!file) throw new Error('P4 file has no pending changes');
         if (file.isBinary) return { diff: '', binary: true };
-        const digests = await workspaceDigests(workspace, [name]);
+        const digests = await workspaceDigests(workspace, [file.path]);
         try {
           const { diffText } = await diffAgainstHave(workspace, run, [file], digests);
           return { diff: diffText };
         } catch (error) {
-          if (error instanceof Error) {
-            if (error.message.startsWith('Text file contains binary data:') ||
-                ('code' in error && error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA')) {
-              return { diff: '', binary: true };
-            }
-            if (error.message.startsWith('Text file exceeds the P4 diff budget:') || error.message === 'P4 diff budget exceeded') {
-              return { diff: '', truncated: true };
-            }
-          }
+          if (error instanceof P4DiffUnavailable) return error.kind === 'binary' ? { diff: '', binary: true } : { diff: '', truncated: true };
           throw error;
         }
       });
@@ -524,18 +648,22 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         if (receipt.shelf || receipt.finished) throw new Error('Allocate a fresh review binding for a new shelf');
         const selected = uniquePaths(input.paths).sort();
         let files = await opened(workspace, run, selected);
+        const allowed = (input.allowReopenFromChangelists ?? []).map(positive);
+        assertSelectedFilesReady(files);
+        await assertReopenAllowed(run, files, receipt.changelist, allowed, binding.previousBaseline);
         const planned = receipt as PrepareReceipt;
         if (planned.prepareSelection && JSON.stringify(planned.prepareSelection.paths) !== JSON.stringify(selected)) {
           throw new Error('Prepared file membership changed');
         }
-        const missing = selected.filter(name => !files.some(file => file.path === name));
+        const missing = selected.filter(name => !files.some(file => pathKey(file.path) === pathKey(name)));
         if (receipt.originalFiles && JSON.stringify(receipt.originalFiles) !== JSON.stringify(manifest(files))) {
           throw new Error('Prepared file membership or actions changed');
         }
         if (!planned.prepareSelection && missing.length) {
           const preview = await workspaceChanges(workspace, run, { paths: missing, alreadyOpened: [] });
+          assertSelectedFilesReady([...preview.values()]);
           const unopened = missing.map<PrepareSelection['unopened'][number]>(name => {
-            const action = preview.get(name)?.action.replace(/^move\//u, '');
+            const action = preview.get(pathKey(name))?.action.replace(/^move\//u, '');
             if (action !== 'add' && action !== 'edit' && action !== 'delete') throw new Error('Selected P4 file has no pending changes');
             return { path: name, action };
           });
@@ -565,7 +693,8 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           await enrollUnopenedFiles(workspace, run, planned, write, reconcile, selection);
           files = await opened(workspace, run, selected);
           verifyOriginallyOpened();
-          if (files.length !== selected.length || selected.some(name => !files.some(file => file.path === name))) {
+          const openedPaths = new Set(files.map(file => pathKey(file.path)));
+          if (files.length !== selected.length || selected.some(name => !openedPaths.has(pathKey(name)))) {
             throw new Error('Selected files could not be opened in this client');
           }
           receipt.originalFiles = manifest(files);
@@ -577,19 +706,28 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         if (receipt.pending) throw new Error('Unresolved P4 command: ' + receipt.pending.step);
         if (!await allMoved()) {
           if (receipt.last?.step === 'reopen review files' && receipt.last.outcome !== 'rejected') throw new Error('Prepared changelist changed');
-          await write('reopen review files', ['reopen', '-c', String(changelist), ...files.map(f => f.depotFile)]);
+          const latest = await opened(workspace, run, selected);
+          if (JSON.stringify(manifest(latest)) !== JSON.stringify(plan)) throw new Error('Prepared file membership or actions changed');
+          assertSelectedFilesReady(latest);
+          await assertReopenAllowed(run, latest, changelist, allowed, binding.previousBaseline);
+          const toReopen = latest.filter(file => file.changelist !== changelist);
+          if (!toReopen.length) throw new Error('Unexpected files in the review changelist');
+          await write('reopen review files', ['reopen', '-c', String(changelist), ...toReopen.map(file => file.depotFile)]);
           if (!await allMoved()) throw new Error('Incomplete reopen in changelist ' + changelist);
         }
         if (!receipt.baseline) {
           if (binding.previousBaseline) {
-            receipt.baseline = binding.previousBaseline;
+            const { changelist: _previous, ...baseline } = binding.previousBaseline;
+            receipt.baseline = baseline;
             await save();
             return { changelist, fileDigests: await workspaceDigests(workspace, selected) };
           }
           const inventory = await reviewInventory(workspace, run);
           const text: Record<string, string | null> = Object.create(null);
           for (const file of files) {
-            if (!file.isBinary) text[file.path] = await readP4Text(workspace, file.path, inventory.fileDigests[file.path]);
+            if (file.isBinary) continue;
+            try { text[file.path] = await readP4Text(workspace, file.path, inventory.fileDigests[file.path]); }
+            catch (error) { if (!(error instanceof P4DiffUnavailable)) throw error; }
           }
           receipt.baseline = { ...inventory, text, authorizedPaths: selected };
           await save();
@@ -603,11 +741,12 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           const changelist = positive(input.changelist);
           if (receipt.changelist !== changelist || !receipt.originalFiles || receipt.finished) throw new Error('Changelist is not bound to this review');
           const openedFiles = await opened(workspace, run, undefined, changelist);
+          assertSelectedFilesReady(openedFiles);
           const files = manifest(openedFiles);
           if (JSON.stringify(files) !== JSON.stringify(receipt.originalFiles)) throw new Error('Prepared changelist changed');
           const digests = await workspaceDigests(workspace, files.map(f => f.path));
           if (input.checkedDigests && detectDigestDrift(input.checkedDigests, digests).length) throw new Error('Changelist files differ from the checked workspace');
-          const { diffStats } = await diffAgainstHave(workspace, run, openedFiles, digests);
+          const { diffStats, skippedDiffs } = await diffAgainstHave(workspace, run, openedFiles, digests, true);
           if (files.some(f => (digests[f.path] === null) !== f.action.endsWith('delete'))) throw new Error('File presence does not match its P4 action');
           if (!receipt.shelf) {
             if ((await run(['fstat', '-Rs', '-e', String(changelist), '//...'])).some(r => r.depotFile)) throw new Error('Changelist already has a shelf');
@@ -633,7 +772,8 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           }
           shelf.serverVersion = serverVersion ?? shelf.serverVersion;
           await save();
-          return { status: 'shelved' as const, changelist, shelfRevision: shelf.version, fileDigests: shelf.digests, diffStats };
+          return { status: 'shelved' as const, changelist, shelfRevision: shelf.version, fileDigests: shelf.digests, diffStats,
+            ...(skippedDiffs ? { skippedDiffs } : {}) };
         });
       } catch (error) { return blockedShelf(input.changelist, error); }
     },

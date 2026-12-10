@@ -1,6 +1,9 @@
 import path from 'node:path';
 import { z } from 'zod';
 import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
+import type { MekaReviewChangedFile } from '../../shared/meka-review-submit.js';
+import type { MekaReviewErrorCode } from '../../shared/ipc-errors.js';
+import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
 import {
   bindWorkspace, containsPath, createP4AtomicRunner, detectDigestDrift, evaluateAutoFixGuards, guardFileSchema, guardPolicySchema,
   localFileSchema, localPolicySchema, relativeFile, runLocalCheck, workspaceDigests, workspaceDirectory,
@@ -14,6 +17,7 @@ export interface MekaP4Authorization {
   pluginId: string; workspaceRoot: string; isCurrent(): boolean; signal?: AbortSignal;
   boundDirectory?: string; inspectPaths?: string[];
   review?: P4ReviewBinding;
+  expectedCleanupDigests?: FileDigests;
   checks?: MekaP4CheckBinding;
   revalidate?: () => Promise<void>;
   revalidateWrite?: () => Promise<void>;
@@ -81,7 +85,8 @@ export interface MekaP4CandidateChanges {
     hasChanges: boolean;
     p4Client?: string;
     p4DepotRoot?: string;
-    files: Array<{ path: string; action: 'add' | 'edit' | 'delete'; isBinary: boolean; changelist?: number }>;
+    files: Array<Omit<MekaReviewChangedFile, 'binary' | 'changelist'> & { isBinary: boolean; changelist?: string | number | null }>;
+    warnings?: string[];
     error?: string;
   }>;
 }
@@ -91,6 +96,7 @@ const envelope = { directory: z.string().min(1), callId, runId: runId.optional()
 const file = z.string().max(4096).refine(value => { try { relativeFile(value); return true; } catch { return false; } });
 const paths = z.array(file).min(1).max(4096);
 const cl = z.number().int().positive();
+const reopenChangelists = z.array(cl).max(4096);
 const sessionId = z.string().min(1).max(200).refine(value => !/[\s\p{Cc}]/u.test(value));
 const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('focused_session') }),
@@ -102,7 +108,8 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('scan_candidate_changes'), sessionId,
     directories: z.array(z.string().min(1).max(4096).refine(value => !/\p{Cc}/u.test(value))).max(16) }),
   z.strictObject({ ...envelope, action: z.literal('inspect_workspace'), paths: paths.optional(), includeDiff: z.boolean().optional() }),
-  z.strictObject({ ...envelope, action: z.literal('prepare_cl'), jiraKey: z.string(), description: z.string().max(16384), paths }),
+  z.strictObject({ ...envelope, action: z.literal('prepare_cl'), jiraKey: z.string(), description: z.string().max(16384), paths,
+    allowReopenFromChangelists: reopenChangelists.optional() }),
   z.strictObject({ ...envelope, action: z.literal('shelve_for_review'), changelist: cl }),
   z.strictObject({ ...envelope, action: z.literal('cleanup_after_submit'), changelist: cl, submittedChangelist: cl,
     expectedDigests: z.record(file, z.string().regex(/^[0-9a-f]{64}$/).nullable()) }),
@@ -115,6 +122,18 @@ type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, {
   action: 'session_binding' | 'focused_session' | 'review_origin_capability' | 'review_run_binding' | 'collect_candidate_workspaces' | 'scan_candidate_changes' | 'open_review_dialog';
 }>;
 const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED', message: string) => ({ ok: false as const, code, message });
+
+export function mekaReviewP4ErrorCode(error: P4CliDiagnostic): MekaReviewErrorCode {
+  switch (error.code) {
+    case 'P4_CROSS_CL_CONFLICT': return 'MEKA_REVIEW_P4_CROSS_CL_CONFLICT';
+    case 'P4_INCOMPLETE_MOVE_PAIR': return 'MEKA_REVIEW_P4_INCOMPLETE_MOVE_PAIR';
+    case 'P4_FILE_LOCKED':
+    case 'P4_UNRESOLVED_CONFLICT': return 'MEKA_REVIEW_P4_LOCKED_OR_CONFLICT';
+    case 'P4_AUTH_REQUIRED': return 'MEKA_REVIEW_AUTH_REQUIRED';
+    case 'P4_TIMEOUT': return 'MEKA_REVIEW_TIMEOUT';
+    default: return 'MEKA_REVIEW_P4_DIAGNOSTIC';
+  }
+}
 
 function checkInventory(files: GuardFile[], digests: FileDigests) {
   const byPath = new Map(files.map(f => [relativeFile(f.path), f]));
@@ -259,7 +278,8 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
           }
           return runner.shelveForReview({ ...request, directory, checkedDigests });
         }
-        case 'cleanup_after_submit': return runner.cleanupAfterSubmit({ ...request, directory });
+        case 'cleanup_after_submit': return runner.cleanupAfterSubmit({ ...request, directory,
+          expectedDigests: auth.expectedCleanupDigests ?? request.expectedDigests });
         case 'local_check':
         case 'evaluate_guards':
           return (await check(request.action)).result;
@@ -268,6 +288,12 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     const result = await dispatch();
     await auth.revalidate?.();
     return isCurrent() ? { ok: true as const, result } : cancelled();
-  } catch (e) { return isCurrent() ? failure('P4_FAILED', e instanceof Error ? e.message : 'P4 host request failed') : cancelled(); }
+  } catch (e) {
+    if (!isCurrent()) return cancelled();
+    if (e instanceof P4CliDiagnostic) {
+      return { ...failure('P4_FAILED', e.message), details: { ...e.details, code: e.code } };
+    }
+    return failure('P4_FAILED', e instanceof Error ? e.message : 'P4 host request failed');
+  }
 }
 export type MekaP4HostReply = Awaited<ReturnType<typeof handleMekaP4HostRequest>>;

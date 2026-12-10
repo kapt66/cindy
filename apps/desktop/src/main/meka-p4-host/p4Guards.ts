@@ -30,6 +30,11 @@ export function binaryFile(file: string, type = ''): boolean {
   return /^(?:[culx]*binary|resource|apple|ubinary|tempobj)/i.test(type) || /\.(?:uasset|umap|dds|tga|png|jpe?g|gif|bmp|psd|fbx|xlsx?|xlsm|zip|exe|dll|pdf|webp|tiff?|wav|mp[34])$/i.test(file);
 }
 export function exclusiveType(type: string): boolean { return /\+[^+]*l/.test(type); }
+export type P4FileAction = 'add' | 'edit' | 'delete' | 'move/add' | 'move/delete' | 'branch' | 'integrate' | 'import';
+export function p4FileAction(value: string): P4FileAction {
+  if (!/^(?:add|edit|delete|move\/add|move\/delete|branch|integrate|import)$/u.test(value)) throw new Error('Unsupported Perforce file action');
+  return value as P4FileAction;
+}
 export function pathListed(file: string, entries: string[] = []): boolean {
   return entries.some(entry => {
     const prefix = relativeFile(entry.replace(/\/$/, ''));

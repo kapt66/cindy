@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readProcessStartTimes } from '../../processIdentity.js';
-import { createP4AtomicRunner, P4WriteRejected, trustedExecutable, type ExecP4, type P4Record, type P4ReviewBinding } from '../p4AtomicRunner';
+import { createP4AtomicRunner, P4WriteRejected, spec, trustedExecutable, type ExecP4, type P4Record, type P4ReviewBinding } from '../p4AtomicRunner';
 import { bindWorkspace, containsPath } from '../p4WorkspaceFiles';
 import { snapshotWritableRoots, withPrivateReviewDirectory } from '../p4ReviewJournal';
 import { discoverP4Cli, readP4ClientEnvironment } from '../p4CliDiscovery';
@@ -38,7 +38,7 @@ async function fixture(names = ['a.txt']) {
   const unopened = new Map<string, P4Record>();
   const changes = new Map([[7, 'Pending']]), shelves = new Map<number, P4Record[]>();
   const submitted = new Map<string, P4Record>();
-  const who = { serverAddress: 'p4.example:1666', serverID: 'p4-1', clientName: 'dev', userName: 'user' };
+  const who: P4Record = { serverAddress: 'p4.example:1666', serverID: 'p4-1', clientName: 'dev', userName: 'user' };
   let next = 30;
   for (const name of names) {
     const depotFile = '//depot/' + name, clientFile = path.join(directory, name);
@@ -58,10 +58,12 @@ async function fixture(names = ['a.txt']) {
         if (flag === '-n') return selected.map(row => ({ ...row }));
         if (flag !== '-c' || args.includes('-I') || last.endsWith('...')) throw new Error('Unscoped reconcile');
         for (const row of selected) {
-          const actionFlag = row.action === 'add' ? '-a' : row.action === 'edit' ? '-e' : '-d';
+          const action = row.action.replace(/^move\//u, '');
+          const actionFlag = action === 'add' ? '-a' : action === 'edit' ? '-e' : '-d';
           if (!args.includes(actionFlag)) throw new Error('Unexpected reconcile action');
           const clientFile = path.join(directory, row.localFile);
-          states.set(row.depotFile, { ...states.get(row.depotFile), ...row, clientFile, change: args[2] });
+          const { movedFile: _pair, ...candidate } = row;
+          states.set(row.depotFile, { ...states.get(row.depotFile), ...candidate, action, clientFile, change: args[2] });
           unopened.delete(row.localFile);
         }
         return [];
@@ -71,7 +73,7 @@ async function fixture(names = ['a.txt']) {
         const cl = args.includes('-e') ? args[args.indexOf('-e') + 1] : null;
         if (flag === '-Rs') return shelves.get(Number(cl)) ?? [];
         if (flag !== '-Ro') return state ? [{ ...state }] : [];
-        return [...states.values()].filter(r => r.action && (!cl || r.change === cl) && (last.endsWith('...') || args.includes(r.clientFile))).map(r => ({ ...r }));
+        return [...states.values()].filter(r => r.action && (!cl || r.change === cl) && (last.endsWith('...') || args.includes(spec(r.clientFile)))).map(r => ({ ...r }));
       }
       case 'change': {
         if (flag === '-o') return changes.has(Number(last)) ? [{ Change: last, User: who.userName, Client: who.clientName, Status: 'pending' }] : [];
@@ -91,6 +93,7 @@ async function fixture(names = ['a.txt']) {
         const files = shelves.get(Number(last));
         if (!files) return [];
         return [{ change: last, status: 'pending', user: who.userName, client: who.clientName,
+          ...(who.clientStream ? { stream: who.clientStream } : {}),
           ...Object.fromEntries(files.flatMap((f, i) => [['depotFile' + i, f.depotFile], ['action' + i, f.action], ['type' + i, f.type]])) }];
       }
       case 'print': await writeFile(args[3], base.get(last.split(/@=|#/)[0])!); return [];
@@ -103,7 +106,7 @@ async function fixture(names = ['a.txt']) {
   };
   const review: P4ReviewBinding = { id: 'review-1', journalDirectory: path.join(root, 'journal') };
   const runner = createP4AtomicRunner({ execP4: exec, review });
-  const prepare = (paths = names) => runner.prepareCl({ directory, paths, jiraKey: 'DEV-8', description: 'Line\nFiles: still description' });
+  const prepare = (paths = names) => runner.prepareCl({ directory, paths, jiraKey: 'DEV-8', description: 'Line\nFiles: still description', allowReopenFromChangelists: [7] });
   async function ready() {
     const { changelist } = await prepare();
     const shelf = await runner.shelveForReview({ directory, changelist });
@@ -143,6 +146,18 @@ describe('P4 CLI discovery and settings', () => {
     await expect(discoverP4Cli([], { CINDY_MEKA_P4_EXECUTABLE: temporary })).rejects.toThrow('could not be verified');
   });
 
+  it('uses a safe relative ignore path or falls back to a small regular workspace ignore file', async () => {
+    const config = path.join(directory, '.p4config');
+    await writeFile(config, 'P4IGNORE=config/.p4ignore;.psb/p4ignore');
+    expect((await readP4ClientEnvironment({}, directory)).P4IGNORE).toBe('config/.p4ignore;.psb/p4ignore');
+    await writeFile(config, 'P4IGNORE=config/../.p4ignore');
+    const ignore = path.join(directory, '.p4ignore');
+    await writeFile(ignore, 'Library/');
+    expect((await readP4ClientEnvironment({}, directory)).P4IGNORE).toBe('.p4ignore');
+    await writeFile(ignore, Buffer.alloc(64 * 1024 + 1));
+    expect((await readP4ClientEnvironment({}, directory)).P4IGNORE).toBeUndefined();
+  });
+
   it('inherits connection settings from enviro and workspace config while disabling external helpers', async () => {
     const enviro = path.join(root, 'enviro');
     await writeFile(enviro, ['P4CONFIG=.fixtureconfig', 'P4PORT=base:1666', 'P4USER=reviewer'].join('\n'));
@@ -173,7 +188,7 @@ describe('P4 CLI discovery and settings', () => {
       return { pid: 1 } as ReturnType<typeof execFile>;
     });
     try {
-      await expect(runner.scanWorkspaceChanges({ directory })).resolves.toEqual({ files: [] });
+      await expect(runner.scanWorkspaceChanges({ directory })).resolves.toEqual({ files: [], warnings: [] });
       mapped = false;
       await expect(runner.scanWorkspaceChanges({ directory })).rejects.toThrow('P4 reconcile: workspace does not match the P4 client view');
     } finally {
@@ -219,6 +234,110 @@ describe('P4 CLI discovery and settings', () => {
   });
 });
 describe('controlled P4 operations', () => {
+  it.skipIf(process.platform !== 'win32')('scans tagged client paths with differing case and slash styles on Windows', async () => {
+    const f = await fixture(['Game.txt']);
+    f.states.get('//depot/Game.txt')!.clientFile = path.join(directory.toUpperCase(), 'game.txt').split(path.sep).join('/');
+    const result = await f.runner.scanWorkspaceChanges({ directory });
+    expect(result.files).toMatchObject([{ path: 'game.txt' }]);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('isolates junctions and unsupported actions from other scanned files', async () => {
+    const f = await fixture(['a.txt', 'archived.txt']);
+    await writeFile(path.join(root, 'external.txt'), 'outside');
+    await symlink(root, path.join(directory, 'external'), process.platform === 'win32' ? 'junction' : 'dir');
+    f.states.get('//depot/archived.txt')!.action = 'archive';
+    f.states.set('//depot/external/external.txt', { depotFile: '//depot/external/external.txt', action: 'edit', type: 'text',
+      change: '7', clientFile: path.join(directory, 'external', 'external.txt') });
+    f.unopened.set('external/extra.txt', { localFile: 'external/extra.txt', action: 'add', type: 'text' });
+    const scan = await f.runner.scanWorkspaceChanges({ directory });
+    expect(scan.files.map(file => file.path)).toEqual(['a.txt']);
+    expect(scan.warnings).toHaveLength(3);
+    expect(scan.warnings.join(' ')).not.toContain(root);
+  });
+
+  it('requires explicit numbered CL authorization and protects shelves even when the CL is listed', async () => {
+    const f = await fixture(['a.txt', 'b.txt']);
+    const params = { directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix' };
+    await expect(f.runner.prepareCl(params)).rejects.toMatchObject({ code: 'P4_CROSS_CL_CONFLICT',
+      details: { changelists: [{ changelist: 7, fileCount: 1, shelved: false }] } });
+    f.shelves.set(7, [f.states.get('//depot/b.txt')!]);
+    const scan = await f.runner.scanWorkspaceChanges({ directory });
+    expect(scan.files.every(file => file.changelist === '7' && file.shelved)).toBe(true);
+    await expect(f.runner.prepareCl({ ...params, allowReopenFromChangelists: [7] })).rejects.toMatchObject({ code: 'P4_CROSS_CL_CONFLICT',
+      details: { changelists: [{ changelist: 7, fileCount: 1, shelved: true }] } });
+    expect(f.changes.size).toBe(1);
+    f.shelves.delete(7);
+    await expect(f.runner.prepareCl({ ...params, allowReopenFromChangelists: [7] })).resolves.toMatchObject({ changelist: 31 });
+    expect(f.states.get('//depot/b.txt')!.change).toBe('7');
+  });
+
+  it('reports move pairs, unresolved conflicts and exclusive locks before preparing a CL', async () => {
+    const f = await fixture(['a.txt', 'b.txt']);
+    const from = f.states.get('//depot/a.txt')!, to = f.states.get('//depot/b.txt')!;
+    Object.assign(from, { action: 'move/delete', movedFile: to.depotFile, unresolved: '1' });
+    Object.assign(to, { action: 'move/add', movedFile: from.depotFile, type: 'text+l', otherOpen: '1', otherOpen0: 'owner@client' });
+    const scan = await f.runner.scanWorkspaceChanges({ directory });
+    expect(scan.files).toMatchObject([{ movedFile: 'b.txt', conflict: true }, { movedFile: 'a.txt', lockedBy: 'owner@client' }]);
+    await expect(f.prepare(['a.txt'])).rejects.toMatchObject({ code: 'P4_UNRESOLVED_CONFLICT' });
+    await expect(f.prepare(['b.txt'])).rejects.toMatchObject({ code: 'P4_FILE_LOCKED' });
+    delete from.unresolved;
+    await expect(f.prepare(['a.txt'])).rejects.toMatchObject({ code: 'P4_INCOMPLETE_MOVE_PAIR' });
+    expect(f.changes.size).toBe(1);
+    delete to.otherOpen;
+    delete to.otherOpen0;
+    await expect(f.prepare(['a.txt', 'b.txt'])).resolves.toMatchObject({ changelist: 31 });
+  });
+
+  it('uses literal special-character names for forced add reconciliation', async () => {
+    const f = await fixture([]);
+    const name = 'icon@2x.png';
+    await writeFile(path.join(directory, name), 'image');
+    f.unopened.set(name, { localFile: name, depotFile: '//depot/icon%402x.png', action: 'add', type: 'binary' });
+    await expect(f.prepare([name])).resolves.toMatchObject({ changelist: 31 });
+    expect(f.calls).toContainEqual(['reconcile', '-c', '31', '-a', '-f', path.join(directory, name)]);
+  });
+
+  it('validates unopened move pairs together and enrolls them as a scoped add and delete', async () => {
+    const f = await fixture([]);
+    const from = { localFile: 'before.txt', depotFile: '//depot/before.txt', movedFile: '//depot/after.txt', action: 'move/delete', type: 'text' };
+    const to = { localFile: 'after.txt', depotFile: '//depot/after.txt', movedFile: '//depot/before.txt', action: 'move/add', type: 'text' };
+    f.unopened.set(from.localFile, from);
+    f.unopened.set(to.localFile, to);
+    await writeFile(path.join(directory, to.localFile), 'renamed content');
+    await expect(f.prepare([to.localFile])).rejects.toMatchObject({ code: 'P4_INCOMPLETE_MOVE_PAIR' });
+    expect(f.changes.size).toBe(1);
+    expect(await f.prepare([from.localFile, to.localFile])).toMatchObject({ changelist: 31,
+      fileDigests: { 'before.txt': null, 'after.txt': hash('renamed content') } });
+    expect(f.calls.filter(([command, flag]) => command === 'reconcile' && flag === '-c')).toEqual([
+      ['reconcile', '-c', '31', '-a', path.join(directory, to.localFile)],
+      ['reconcile', '-c', '31', '-d', path.join(directory, from.localFile)],
+    ]);
+    expect(f.states.get(from.depotFile)).toMatchObject({ change: '31', action: 'delete' });
+    expect(f.states.get(to.depotFile)).toMatchObject({ change: '31', action: 'add' });
+  });
+
+  it('shelves large and non-UTF-8 files in a stream client with verified digests and optional diff metadata', async () => {
+    const f = await fixture(['large.txt', 'gbk.txt']);
+    f.who.clientStream = '//game/main';
+    const large = 'x'.repeat(1024 * 1024 + 1);
+    const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4]);
+    await writeFile(path.join(directory, 'large.txt'), large);
+    await writeFile(path.join(directory, 'gbk.txt'), gbk);
+    const skippedDiffs = [{ path: 'large.txt', truncated: true }, { path: 'gbk.txt', binary: true }];
+    expect(await f.runner.inspectWorkspace({ directory, includeDiff: true })).toMatchObject({ skippedDiffs });
+    const { changelist, fileDigests } = await f.prepare();
+    const runner = createP4AtomicRunner({ review: f.review, execP4: async (args, options) => {
+      if (args[0] === 'print' && args.at(-1)?.includes('@=')) {
+        await writeFile(args[3], args.at(-1)?.includes('large.txt') ? large : gbk);
+        return [];
+      }
+      return f.exec(args, options);
+    } });
+    expect(await runner.shelveForReview({ directory, changelist })).toMatchObject({ status: 'shelved', fileDigests, skippedDiffs });
+    f.who.clientStream = '//game/other';
+    expect(await runner.shelveForReview({ directory, changelist })).toMatchObject({ status: 'blocked' });
+  });
   it('inspects actual bytes, types, exclusive locks and pending descriptions', async () => {
     const f = await fixture(['asset.uasset', 'a.txt']);
     f.states.get('//depot/asset.uasset')!.type = 'binary+xl';
@@ -245,8 +364,8 @@ describe('controlled P4 operations', () => {
     const scan = await f.runner.scanWorkspaceChanges({ directory, includeClient: true });
     expect(scan.p4Client).toBe('dev');
     expect(scan.files.map(file => [file.path, file.action, file.changelist])).toEqual([
-      ['a.txt', 'edit', 7], ['new.txt', 'add', 'default'], ['edit.txt', 'edit', 'default'],
-      ['gone.txt', 'delete', 'default'], ['skip.txt', 'add', 'default'],
+      ['a.txt', 'edit', '7'], ['new.txt', 'add', null], ['edit.txt', 'edit', null],
+      ['gone.txt', 'delete', null], ['skip.txt', 'add', null],
     ]);
     const added = await f.runner.readFileDiff({ directory, filePath: 'new.txt' });
     expect(added.diff).toContain('--- /dev/null');
@@ -270,7 +389,7 @@ describe('controlled P4 operations', () => {
       if (args[0] === 'reconcile' && args[1] === '-c' && args.includes('-a')) throw new Error('lost reconcile response');
       return response;
     } });
-    await expect(runner.prepareCl({ directory, paths: selected, jiraKey: 'DEV-8', description: 'Fix' })).rejects.toThrow('lost reconcile response');
+    await expect(runner.prepareCl({ directory, paths: selected, jiraKey: 'DEV-8', description: 'Fix', allowReopenFromChangelists: [7] })).rejects.toThrow('lost reconcile response');
     expect(await f.readJournal()).toMatchObject({ pending: { step: 'open review files for add' } });
     await expect(f.prepare(['skip.txt'])).rejects.toThrow('Prepared file membership changed');
     expect(await f.prepare(selected)).toMatchObject({ changelist: 31, fileDigests: { 'gone.txt': null } });
@@ -309,7 +428,7 @@ describe('controlled P4 operations', () => {
       if (args[0] === 'reopen') throw new Error('lost response');
       return answer;
     } });
-    await expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix' })).rejects.toThrow('lost response');
+    await expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix', allowReopenFromChangelists: [7] })).rejects.toThrow('lost response');
     expect(await f.prepare()).toMatchObject({ changelist: 31 });
     expect(f.calls.filter(c => c[0] === 'reopen')).toHaveLength(1);
     expect(await f.readJournal()).toMatchObject({ last: { step: 'reopen review files', outcome: 'reconciled' } });
@@ -328,7 +447,7 @@ describe('controlled P4 operations', () => {
         sent(signal);
       });
     } });
-    const attempt = expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix' })).rejects.toThrow('expired');
+    const attempt = expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix', allowReopenFromChangelists: [7] })).rejects.toThrow('expired');
     const signal = await started;
     current = false;
     await vi.advanceTimersByTimeAsync(50);
@@ -357,7 +476,7 @@ describe('controlled P4 operations', () => {
     await rename(directory, path.join(root, 'original'));
     await mkdir(directory);
     await expect(fs.assertRoot()).rejects.toThrow('Workspace directory changed');
-    expect(containsPath(directory, path.join(root, 'Client', 'file'))).toBe(false);
+    expect(containsPath(directory, path.join(root, 'Client', 'file'))).toBe(process.platform === 'win32');
   });
   it('rejects a file whose bytes change while its descriptor is open', async () => {
     const f = await fixture();
@@ -386,6 +505,16 @@ describe('controlled P4 operations', () => {
     f.shelves.set(changelist, [{ ...f.states.get('//depot/a.txt')! }]);
     expect(await f.runner.shelveForReview({ directory, changelist })).toMatchObject({ status: 'blocked', blocker: 'Changelist already has a shelf' });
     expect(f.calls.some(c => c[0] === 'shelve')).toBe(false);
+  });
+
+  it('includes the specific Perforce diagnostic when a conflict blocks shelving', async () => {
+    const f = await fixture();
+    const { changelist } = await f.prepare();
+    f.states.get('//depot/a.txt')!.unresolved = '1';
+    expect(await f.runner.shelveForReview({ directory, changelist })).toEqual({
+      status: 'blocked', changelist, blocker: 'Resolve pending Perforce conflicts before review',
+    });
+    expect(f.calls.some(([command]) => command === 'shelve')).toBe(false);
   });
   it('returns the verified immutable snapshot once and blocks byte changes without reshelving', async () => {
     const f = await fixture();
@@ -455,7 +584,7 @@ describe('controlled P4 operations', () => {
       if (args[0] === 'reopen') throw new Error('Crash after sending');
       return result;
     } });
-    await expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix' })).rejects.toThrow('Crash');
+    await expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix', allowReopenFromChangelists: [7] })).rejects.toThrow('Crash');
     const file = (await readdir(f.review.journalDirectory)).find(name => name.endsWith('.json'))!;
     await writeFile(path.join(f.review.journalDirectory, file + '.lock'), JSON.stringify({ pid: 543210, createdAt: Date.now() - 1000 }));
     const kill = vi.spyOn(process, 'kill').mockImplementationOnce(() => { throw Object.assign(new Error('dead'), { code: 'ESRCH' }); });
@@ -515,7 +644,7 @@ describe('controlled P4 operations', () => {
       cli: { executable: '', sha256: '', env: {}, writableRoots: [sibling] },
       review: { ...f.review, journalDirectory },
     });
-    await expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix' }))
+    await expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix', allowReopenFromChangelists: [7] }))
       .rejects.toThrow('P4 review data inside writable workspace');
     expect(await readdir(sibling)).toEqual([]);
     expect(f.calls.some(args => args[0] === 'change' && args[1] === '-i')).toBe(false);
@@ -531,7 +660,7 @@ describe('controlled P4 operations', () => {
       cli: { executable: '', sha256: '', env: {}, writableRoots: [path.join(alias, 'future', 'sibling')] },
       review: { ...f.review, journalDirectory: path.join(actual, 'future', 'sibling', 'journal') },
     });
-    await expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix' }))
+    await expect(runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix', allowReopenFromChangelists: [7] }))
       .rejects.toThrow('P4 review data inside writable workspace');
     expect(await readdir(actual)).toEqual([]);
     expect(f.calls.some(args => args[0] === 'change' && args[1] === '-i')).toBe(false);

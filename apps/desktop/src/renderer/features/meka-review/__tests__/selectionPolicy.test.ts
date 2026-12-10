@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest';
+
+import type { MekaReviewCandidateRepo, MekaReviewChangedFile } from '../../../../shared/meka-review-submit';
+import { captureFileSelection, defaultSelectedPaths, groupRepoFilesByChangelist, resolveFileSelection, selectedReopenChangelists } from '../selectionPolicy';
+
+const files: MekaReviewChangedFile[] = [
+  { path: 'unassigned.ts', action: 'add', changelist: null },
+  { path: 'default.ts', action: 'edit', changelist: 'default' },
+  { path: 'shelved.ts', action: 'edit', changelist: '12345', shelved: true },
+  { path: 'numbered.ts', action: 'edit', changelist: '12345' },
+  { path: 'earlier.ts', action: 'delete', changelist: '999' },
+  { path: 'conflict.ts', action: 'edit', changelist: '444', conflict: true },
+  { path: 'locked.ts', action: 'edit', changelist: '555', lockedBy: 'beth' },
+];
+const repo: MekaReviewCandidateRepo = {
+  repoKind: 'p4', repoKey: 'p4:game', targetType: 'local_p4', targetKey: 'p4:workspace',
+  displayName: 'Game', sourceKind: 'main_session', sessionId: 'session-1', sourceSessionIds: ['session-1'],
+  hasChanges: true, changedFiles: files,
+};
+
+describe('Meka review file selection', () => {
+  it('defaults to eligible unassigned and default P4 files, and eligible Git changes', () => {
+    expect(defaultSelectedPaths(repo)).toEqual(['unassigned.ts', 'default.ts']);
+    expect(defaultSelectedPaths({ ...repo, repoKind: 'git_submodule' })).toEqual([
+      'unassigned.ts', 'default.ts', 'shelved.ts', 'numbered.ts', 'earlier.ts',
+    ]);
+  });
+
+  it('groups the default CL first and sorts numbered CLs numerically with shelved metadata', () => {
+    const groups = groupRepoFilesByChangelist(files);
+    expect(groups.map(({ changelist }) => changelist)).toEqual([null, '444', '555', '999', '12345']);
+    expect(groups[0].files).toEqual(files.slice(0, 2));
+    expect(groups.at(-1)).toEqual({ changelist: '12345', files: files.slice(2, 4), shelved: true });
+  });
+
+  it('submits only explicitly selected eligible CLs and drops approvals after a CL changes', () => {
+    const paths = new Set(files.map(({ path }) => path));
+    expect(selectedReopenChangelists(repo, paths)).toEqual([999, 12345]);
+    expect(selectedReopenChangelists({ ...repo, repoKind: 'git_root' }, paths)).toEqual([]);
+    const selection = captureFileSelection(repo, paths);
+    const moved = { ...repo, changedFiles: files.map((file) => file.path === 'default.ts' ? { ...file, changelist: '9876' } : file) };
+    expect(resolveFileSelection(moved, selection)).toEqual(['unassigned.ts', 'shelved.ts', 'numbered.ts', 'earlier.ts']);
+  });
+});

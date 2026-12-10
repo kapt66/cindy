@@ -4,7 +4,14 @@ import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { relativeFile, type FileDigests } from './p4Guards.js';
 
+export function pathKey(value: string) {
+  const normalized = path.normalize(value);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
 export function containsPath(root: string, target: string) {
+  root = pathKey(root);
+  target = pathKey(target);
   const prefix = root.endsWith(path.sep) ? root : root + path.sep;
   return target === root || target.startsWith(prefix);
 }
@@ -35,7 +42,7 @@ export async function bindWorkspace(directory: string, authorizedRoot?: string) 
   const expectedRoot = await lstat(root, { bigint: true });
   async function assertRoot() {
     const current = await lstat(root, { bigint: true });
-    if (!current.isDirectory() || !sameObject(expectedRoot, current) || await realpath(root) !== root) {
+    if (!current.isDirectory() || !sameObject(expectedRoot, current) || pathKey(await realpath(root)) !== pathKey(root)) {
       throw new Error('Workspace directory changed');
     }
   }
@@ -48,7 +55,7 @@ export async function bindWorkspace(directory: string, authorizedRoot?: string) 
     for (const [index, name] of names.entries()) {
       disk = path.join(disk, name);
       const info = await identity(disk);
-      if (info && (!info.ino || await realpath(disk) !== disk ||
+      if (info && (!info.ino || pathKey(await realpath(disk)) !== pathKey(disk) ||
         (index === names.length - 1 ? !info.isFile() || info.nlink !== 1n : !info.isDirectory()))) {
         throw new Error('Unsafe workspace path: ' + file);
       }

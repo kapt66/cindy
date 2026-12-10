@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration, __testing as dataOwnerTesting } from '@/contexts/dataOwnerGeneration';
 import type { CollabAccessMode, CollabPerson } from '@/features/session-collab/sessionCollab';
 
+import { createIpcError } from '../../../../shared/ipc-errors';
 import type {
   MekaReviewCandidateRepo,
   MekaReviewCandidatesResponse,
@@ -94,6 +95,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   dataOwnerTesting.reset();
 });
@@ -130,7 +132,7 @@ describe('MekaReviewSubmitDialog', () => {
   it('loads and labels all repository types as soon as it opens, with changed files preselected', async () => {
     renderDialog();
     await screen.findByText('GameDepot');
-    expect(bridge.listCandidates).toHaveBeenCalledExactlyOnceWith({ sessionId: 'session-1' });
+    expect(bridge.listCandidates).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'session-1', requestId: expect.any(String) }));
     expect(within(repoRow('GameDepot')).getByText('P4')).toBeTruthy();
     expect(within(repoRow('GameDepot')).getByText('已选 2 / 共 2 个文件').classList.contains('tabular-nums')).toBe(true);
     expect(within(repoRow('App')).getByText('Git 根仓')).toBeTruthy();
@@ -142,7 +144,8 @@ describe('MekaReviewSubmitDialog', () => {
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'AI 自动分析关联文件' }).disabled).toBe(true);
     expect(bridge.searchJira).not.toHaveBeenCalled();
     expect(screen.queryByRole('textbox', { name: '提交摘要' })).toBeNull();
-    expect(screen.getByText('评审人（可选）')).toBeTruthy();
+    expect(screen.getByText('评审人')).toBeTruthy();
+    expect(screen.getByText('可选')).toBeTruthy();
   });
 
   it('submits all changed files with only Jira selected', async () => {
@@ -227,12 +230,97 @@ describe('MekaReviewSubmitDialog', () => {
     let resolveRefresh!: (result: MekaReviewCandidatesResponse) => void;
     bridge.listCandidates.mockReturnValueOnce(new Promise((resolve) => { resolveRefresh = resolve; }));
     await user.click(screen.getByRole('button', { name: '刷新仓库' }));
-    expect(bridge.listCandidates).toHaveBeenLastCalledWith({ sessionId: 'session-1', refreshRemoteVcs: true });
+    expect(bridge.listCandidates).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'session-1', refreshRemoteVcs: true, requestId: expect.any(String) }));
     expect(within(repoRow('GameDepot')).getByText('已选 1 / 共 2 个文件')).toBeTruthy();
     await act(async () => resolveRefresh({ ...candidates, candidates: [
       { ...local, changedFiles: [...local.changedFiles, { path: 'auth/new.ts', action: 'add' }] }, root, submodule,
     ] }));
     expect(within(repoRow('GameDepot')).getByText('已选 1 / 共 3 个文件')).toBeTruthy();
+  });
+
+  it('keeps partial repositories visibly loading and unlocks the ready repositories at the polling deadline', async () => {
+    const { user } = renderDialog();
+    await screen.findByText('GameDepot');
+    await selectJira(user);
+    vi.useFakeTimers();
+    const pendingResult = { ...candidates, remoteScanPending: true, candidates: [
+      local, root, { ...submodule, vcsState: 'scanning' as const },
+    ] };
+    bridge.listCandidates.mockResolvedValue(pendingResult);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '刷新仓库' })); });
+    const submitButton = screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' });
+    expect(submitButton.disabled).toBe(true);
+    expect(screen.getByText('正在同步远程子仓变更…')).toBeTruthy();
+    expect(screen.getByText('等待后台任务完成…')).toBeTruthy();
+    expect(within(repoRow('Lib')).getByText('扫描变更中…')).toBeTruthy();
+    expect(within(repoRow('Lib')).getByRole<HTMLButtonElement>('button', { name: '选择文件' }).disabled).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(1_499));
+    expect(bridge.listCandidates).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(bridge.listCandidates).toHaveBeenCalledTimes(3);
+    expect(bridge.listCandidates).toHaveBeenLastCalledWith(expect.objectContaining({ refreshRemoteVcs: false }));
+    await act(() => vi.advanceTimersByTimeAsync(1_999));
+    expect(bridge.listCandidates).toHaveBeenCalledTimes(3);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(bridge.listCandidates).toHaveBeenCalledTimes(4);
+    await act(() => vi.advanceTimersByTimeAsync(36_500));
+    expect(within(repoRow('Lib')).getByRole('alert').textContent).toBe('远程子仓同步超时');
+    expect(within(repoRow('Lib')).getByRole('button', { name: '重试' })).toBeTruthy();
+    expect(submitButton.disabled).toBe(false);
+  });
+
+  it('gates submission while each picker has a request in flight', async () => {
+    const { user } = renderDialog();
+    await screen.findByText('GameDepot');
+    await selectJira(user);
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' });
+    bridge.searchJira.mockImplementationOnce(() => new Promise(() => undefined));
+    await user.click(screen.getByRole('button', { name: '更换' }));
+    expect(button.disabled).toBe(true);
+    await user.keyboard('{Escape}');
+    expect(button.disabled).toBe(false);
+
+    bridge.readFileDiff.mockImplementationOnce(() => new Promise(() => undefined));
+    await user.click(within(repoRow('GameDepot')).getByRole('button', { name: '选择文件' }));
+    await user.click(screen.getByRole('button', { name: '查看变更' }));
+    expect(button.disabled).toBe(true);
+    await user.keyboard('{Escape}');
+    expect(button.disabled).toBe(false);
+
+    let load!: (value: Awaited<ReturnType<MekaReviewSubmitBridge['listReviewers']>>) => void;
+    bridge.listReviewers.mockImplementationOnce(() => new Promise((resolve) => { load = resolve; }));
+    await user.click(screen.getByRole('button', { name: '选择评审人' }));
+    expect(button.disabled).toBe(true);
+    await user.keyboard('{Escape}');
+    expect(screen.getByText('正在加载评审人…')).toBeTruthy();
+    expect(button.disabled).toBe(true);
+    await act(async () => load({ items: [] }));
+    expect(button.disabled).toBe(false);
+    expect(bridge.submitBatch).not.toHaveBeenCalled();
+  });
+
+  it('opts into numbered changelists after explicit selection and preserves the actionable submit error', async () => {
+    bridge.listCandidates.mockResolvedValueOnce({ ...candidates, candidates: [{ ...local, changedFiles: [
+      { path: 'default.ts', action: 'edit', changelist: 'default' },
+      { path: 'numbered.ts', action: 'edit', changelist: '98765' },
+      { path: 'conflict.ts', action: 'edit', changelist: '87654', conflict: true },
+    ] }] });
+    bridge.submitBatch.mockRejectedValueOnce(createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '所选文件已变化，请重新扫描。'));
+    const { user } = renderDialog();
+    await screen.findByText('GameDepot');
+    await selectJira(user);
+    const row = within(repoRow('GameDepot'));
+    expect(row.getByText('已选 1 / 共 3 个文件')).toBeTruthy();
+    await user.click(row.getByRole('button', { name: '选择文件' }));
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'numbered.ts' }).checked).toBe(false);
+    await user.click(screen.getByRole('checkbox', { name: 'numbered.ts' }));
+    await user.click(screen.getByRole('button', { name: '确认选择（2 / 3）' }));
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', '所选文件已变化，请重新扫描。');
+    expect(screen.getByRole('button', { name: '重试提审' })).toBeTruthy();
+    expect(bridge.submitBatch.mock.calls[0][0].items[0]).toEqual(expect.objectContaining({
+      selectedPaths: ['default.ts', 'numbered.ts'], allowReopenFromChangelists: [98765],
+    }));
   });
 
   it('applies AI scope and summary, then keeps them if another analysis fails', async () => {
@@ -250,7 +338,7 @@ describe('MekaReviewSubmitDialog', () => {
 
     bridge.analyzeScope.mockResolvedValueOnce({ ok: false, errorCode: 'TIMEOUT', repos: [] });
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
-    expect(await screen.findByText('AI 分析未完成，请手动勾选文件')).toBeTruthy();
+    expect(await screen.findByText('AI 分析超时，可重试或手动勾选')).toBeTruthy();
     expect(within(repoRow('GameDepot')).getByText('已选 1 / 共 2 个文件')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '发起提审' }));
     expect(bridge.submitBatch).toHaveBeenCalledWith(expect.objectContaining({ submitSummary: analysis.suggestedSummary }));
@@ -273,18 +361,20 @@ describe('MekaReviewSubmitDialog', () => {
     expect(bridge.submitBatch.mock.calls[0][0]).not.toHaveProperty('submitSummary');
   });
 
-  it('cancels analysis when files are manually changed and when the dialog closes', async () => {
+  it('locks scope actions while analysis runs and cancels on demand or on close', async () => {
     const { user, onClose } = renderDialog();
     await screen.findByText('GameDepot');
     await selectJira(user);
     let resolveAnalysis!: (result: MekaReviewScopeAnalyzeResult) => void;
     bridge.analyzeScope.mockReturnValueOnce(new Promise((resolve) => { resolveAnalysis = resolve; }));
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
-    await user.click(within(repoRow('GameDepot')).getByRole('button', { name: '选择文件' }));
-    await user.click(screen.getByRole('checkbox', { name: 'auth/login.ts' }));
+    expect(within(repoRow('GameDepot')).getByRole<HTMLButtonElement>('button', { name: '选择文件' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '刷新仓库' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' }).disabled).toBe(true);
+    expect(screen.getByText('等待后台任务完成…')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '取消分析' }));
     expect(bridge.cancel).toHaveBeenLastCalledWith({ requestId: bridge.analyzeScope.mock.calls[0][0].requestId });
     await act(async () => resolveAnalysis(analysis));
-    await user.click(screen.getByRole('button', { name: '确认选择（1 / 2）' }));
     expect(within(repoRow('App')).getByText('已选 1 / 共 1 个文件')).toBeTruthy();
 
     bridge.analyzeScope.mockReturnValueOnce(new Promise(() => undefined));
@@ -329,7 +419,8 @@ describe('MekaReviewSubmitDialog', () => {
     };
     const { user } = renderDialog();
     const editReviewers = await screen.findByRole('button', { name: '修改' });
-    expect(screen.getByText('评审人（可选）')).toBeTruthy();
+    expect(screen.getByText('评审人')).toBeTruthy();
+    expect(screen.getByText('可选')).toBeTruthy();
     expect(screen.getByRole('button', { name: /林岚/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /登录用户|丁宁/ })).toBeNull();
     await user.click(editReviewers);
@@ -371,7 +462,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(failed.queryByText('0 个修改')).toBeNull();
     expect(within(repoRow('App')).getByRole('alert').textContent).toContain('P4 connection failed');
     await user.click(failed.getByRole('button', { name: '重试' }));
-    expect(bridge.listCandidates).toHaveBeenLastCalledWith({ sessionId: 'session-1', refreshRemoteVcs: true });
+    expect(bridge.listCandidates).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'session-1', refreshRemoteVcs: true, requestId: expect.any(String) }));
     await waitFor(() => expect(within(repoRow('GameDepot')).getByText('已选 2 / 共 2 个文件')).toBeTruthy());
   });
 
@@ -393,7 +484,7 @@ describe('MekaReviewSubmitDialog', () => {
     const deviceId = 'shared-task-device';
     const { user } = renderDialog(deviceId);
     await screen.findByText('GameDepot');
-    expect(bridge.listCandidates).toHaveBeenCalledExactlyOnceWith({ sessionId: 'session-1', deviceId });
+    expect(bridge.listCandidates).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'session-1', deviceId, requestId: expect.any(String) }));
     await selectJira(user);
     expect(bridge.searchJira).toHaveBeenCalledWith(expect.objectContaining({ deviceId, sessionId: 'session-1' }));
 
@@ -405,7 +496,7 @@ describe('MekaReviewSubmitDialog', () => {
 
     await user.click(screen.getByRole('button', { name: '选择评审人' }));
     await screen.findByRole('checkbox', { name: '林岚' });
-    expect(bridge.listReviewers).toHaveBeenCalledExactlyOnceWith({ deviceId, sessionId: 'session-1' });
+    expect(bridge.listReviewers).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId, sessionId: 'session-1', requestId: expect.any(String) }));
     await user.keyboard('{Escape}');
 
     bridge.analyzeScope.mockReturnValueOnce(new Promise(() => undefined));
@@ -422,13 +513,13 @@ describe('MekaReviewSubmitDialog', () => {
     const user = userEvent.setup();
     act(() => openMekaReviewDialog({ sessionId: 'session-1', deviceId: 'shared-device' }));
     await screen.findByText('GameDepot');
-    expect(bridge.listCandidates).toHaveBeenLastCalledWith({ sessionId: 'session-1', deviceId: 'shared-device' });
+    expect(bridge.listCandidates).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'session-1', deviceId: 'shared-device', requestId: expect.any(String) }));
     expect(screen.getAllByRole('dialog', { name: '提审' })).toHaveLength(1);
     await user.keyboard('{Escape}');
 
     act(() => bridge.onOpenRequested.mock.lastCall![0]({ sessionId: 'session-2', source: 'plugin_panel' }));
     await screen.findByText('GameDepot');
-    expect(bridge.listCandidates).toHaveBeenLastCalledWith({ sessionId: 'session-2' });
+    expect(bridge.listCandidates).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'session-2', requestId: expect.any(String) }));
     expect(screen.getAllByRole('dialog', { name: '提审' })).toHaveLength(1);
     const stop = bridge.onOpenRequested.mock.results.at(-1)?.value;
     unmount();

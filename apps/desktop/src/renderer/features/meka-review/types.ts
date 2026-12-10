@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next';
+import type { MekaReviewAsyncTasks } from './asyncTasks';
 
 import type {
   MekaReviewRepoKind,
@@ -7,6 +8,7 @@ import type {
 
 export interface MekaReviewPickerProps {
   bridge: MekaReviewSubmitBridge;
+  tasks: MekaReviewAsyncTasks;
   onClose: () => void;
   onCloseAutoFocus: (event: Event) => void;
 }
@@ -27,8 +29,4 @@ export function repoKindLabel(t: TFunction, kind: MekaReviewRepoKind): string {
     case 'git_submodule':
       return t('mekaReviewSubmit.repoKindGitSubmodule', 'Git 子仓');
   }
-}
-
-export function cancelReviewRequest(bridge: MekaReviewSubmitBridge, requestId: string): void {
-  void bridge.cancel({ requestId }).catch(() => undefined);
 }
