@@ -6,7 +6,7 @@
     "switchedToGroup": "已切換至團隊群聊",
     "unknownAuthor": "未知傳送者",
     "modeUnavailable": "暫時無法確認對話模式，請重試傳送。",
-    "postUnconfirmed": "這則訊息可能已送達團隊群聊。請查看聊天記錄，再點傳送以核對送達狀態。",
+    "postUnconfirmed": "這則訊息可能已送達團隊群聊。請查看對話記錄，再點傳送以核對送達狀態。",
     "textOnly": "團隊群聊支援文字訊息。你可以保留草稿中的附件，或切換至 AI 對話。"
   },
   "officialRelayNote": "Agent-Net 分享使用邀請指定的中繼；舊版分享仍經 {{appName}} 官方中繼。",

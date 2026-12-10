@@ -499,8 +499,7 @@
       "modelChanged": "{{from}} não está disponível aqui, então continua com {{to}}",
       "anotherComputer": "outro computador"
     },
-    "upgradeComputer": "A versão do {{appName}} neste computador não permite mover tarefas. Atualize o {{appName}} em “{{name}}” para usar este recurso.",
-    "menuItem": "Continuar em outro computador…"
+    "upgradeComputer": "A versão do {{appName}} neste computador não permite mover tarefas. Atualize o {{appName}} em “{{name}}” para usar este recurso."
   },
   "taskMigration": {
     "project": "Local de salvamento",
@@ -662,8 +661,7 @@
     "managementIntro": "Gerencie as tarefas que você compartilha e das quais participa.",
     "returnToTasks": "Voltar às tarefas",
     "closeAllLabel": "Parar todos os compartilhamentos",
-    "closeAllDescription": "Os convidados perderão o acesso. O histórico das tarefas será mantido.",
-    "membersWithLimit": "Membros · {{count}} (até 2 convidados)"
+    "closeAllDescription": "Os convidados perderão o acesso. O histórico das tarefas será mantido."
   },
   "providerShare": {
     "officialRelayNote": "O Agent-Net usa o relay indicado no convite; os compartilhamentos antigos continuam usando o relay da Cindy.",
@@ -3453,9 +3451,7 @@
         "xDescription": "Acompanhe as novidades",
         "xiaohongshuLabel": "Xiaohongshu",
         "xiaohongshuDescription": "Acompanhe conteúdo em chinês",
-        "openFailed": "Não foi possível abrir o link. Verifique as configurações do navegador do sistema.",
-        "discordLabel": "Discord",
-        "discordDescription": "Participe da comunidade"
+        "openFailed": "Não foi possível abrir o link. Verifique as configurações do navegador do sistema."
       },
       "version": {
         "loading": "Detectando…",
@@ -4776,9 +4772,7 @@
           "headerNamePlaceholder": "Header-Name",
           "headerValuePlaceholder": "valor",
           "addHeader": "Adicionar cabeçalho",
-          "removeRow": "Remover linha",
-          "models": "Modelos",
-          "modelIdPlaceholder": "model-id"
+          "removeRow": "Remover linha"
         },
         "wireProtocol": {
           "responses": "OpenAI Responses (nativo)",
@@ -5379,10 +5373,7 @@
           "addAnotherAccount": "Entrar em outra conta Google",
           "signingInHint": "Conclua o login do Google na janela do navegador aberta.",
           "cliSetupHint": "Instale a CLI local do Antigravity abaixo para continuar automaticamente para o login do Google."
-        },
-        "closeAria": "Fechar",
-        "groupCustom": "Personalizado",
-        "authorizeInBrowser": "Autorizar no navegador"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -6323,10 +6314,6 @@
         "codex": {
           "label": "Codex",
           "description": "Quando a memória da Cindy está desativada, o Codex usa a própria memória integrada."
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "Salva resumos de compactação de sessões longas na memória da Cindy para futuras sessões do Pi."
         }
       },
       "agent": {
@@ -8718,9 +8705,7 @@
         "title": "Permitir que meus outros computadores usem os modelos deste",
         "hint": "Quando ativado, seus outros computadores podem usar os provedores deste computador. O Agent é executado aqui, com o login e a cota deste computador. Nada é compartilhado com outras pessoas.",
         "writeFailed": "Não foi possível salvar esta configuração. Tente novamente."
-      },
-      "keepAwakeHint": "Quando ativado, esta máquina não entrará em suspensão, para que Agents em segundo plano e tarefas agendadas continuem em execução (você ainda pode desligar o monitor ou bloquear a tela).",
-      "keepAwakeIncluded": "Incluído na tela de privacidade: este computador não entra em repouso."
+      }
     },
     "imBot": {
       "beta": "Beta",
@@ -10669,6 +10654,8 @@
         "pickDetail": "O Cindy abre um seletor do sistema quando o plugin solicita. Você decide o que compartilhar; cancelar não fornece nada ao plugin.",
         "workspace": "Pode pedir para criar uma entrada de tarefa para uma pasta de projeto na barra lateral",
         "workspaceDetail": "Quando solicitado, você escolhe a pasta ou vê o caminho completo em um cartão de confirmação antes de decidir; ao processar uma chamada iniciada por você, subpastas dentro do diretório de trabalho da tarefa atual são usadas diretamente, sem solicitação adicional. Pastas que já têm uma tarefa são reutilizadas, e a tarefa criada fica vazia — nada começa a ser executado por conta própria.",
+        "mekaP4": "Usar o espaço de trabalho P4 local",
+        "mekaP4Detail": "Inspeciona as alterações no espaço de trabalho da tarefa e prepara, guarda temporariamente ou limpa as listas de alterações para uma revisão autorizada.",
         "sessionContext": "Pode descobrir em qual pasta de projeto a tarefa atual está trabalhando",
         "sessionContextDetail": "Compartilha apenas informações de localização (ID da tarefa e caminho da pasta do projeto) enquanto trabalha para a tarefa atual — nenhum conteúdo de arquivo, e nenhum acesso a arquivos é concedido.",
         "liveScreen": "Ver e controlar telas de dispositivos no celular ou em outros computadores",
@@ -10996,6 +10983,7 @@
         "slotLibrary": "Biblioteca persistente",
         "slotSkill": "Skills do Agent",
         "slotWorkspace": "Tarefas do espaço de trabalho",
+        "slotMekaP4": "Espaço de trabalho P4 do Meka",
         "slotMcpr": "MCPRouter capability gateway",
         "slotReveal": "File manager reveal"
       },
@@ -11350,27 +11338,7 @@
         "downloadExplanation": "Total acumulado de solicitações de URLs de download. Cada URL de pacote emitida com sucesso conta uma vez, incluindo atualizações, reinstalações e novas tentativas que solicitam uma nova URL. Não é uma contagem de instalações concluídas.",
         "downloadsValue": "{{value}} downloads",
         "usesValue": "{{value}} usos",
-        "usesExplanation": "Total acumulado de chamadas de ferramentas compartilhadas em todas as versões para o público autorizado.",
-        "author": {
-          "title": "Dispositivos ativos",
-          "average": "Média diária dos últimos 7 dias",
-          "caption": "As datas seguem o fuso UTC. Um dispositivo pode aparecer em várias categorias. O total conta cada dispositivo uma vez por dia.",
-          "kind": "Categoria",
-          "below_minimum": "Menos de 5",
-          "suppressed": "Oculto",
-          "unavailable": "Sem dados",
-          "kinds": {
-            "total": "Total",
-            "tool": "Chamadas de ferramentas",
-            "execution": "Execuções",
-            "main-view": "Páginas do plug-in",
-            "panel": "Painéis laterais",
-            "task-view": "Páginas de tarefas",
-            "card-action": "Ações em cartões",
-            "control-point": "Pontos de controle",
-            "engine-turn": "Turnos do motor"
-          }
-        }
+        "usesExplanation": "Total acumulado de chamadas de ferramentas compartilhadas em todas as versões para o público autorizado."
       },
       "contribution": {
         "unreadReview": "Novo resultado do plugin",
@@ -12035,8 +12003,7 @@
           "quarantine-failed": "Não foi possível isolar o diretório",
           "remove-failed": "Não foi possível remover o diretório"
         }
-      },
-      "empty": "Nenhuma worktree aguardando limpeza"
+      }
     },
     "awayFromComputer": {
       "title": "Quando você está fora",
@@ -17523,7 +17490,7 @@
   },
   "newChat": {
     "remoteProject": {
-      "sessionActive": "Uma sessão do projeto está ativa. Tente novamente em instantes.",
+      "sessionActive": "Uma tarefa do projeto está em execução. Tente novamente em instantes.",
       "quotaExceeded": "Você atingiu seu limite de projetos remotos pessoais.",
       "nameConflict": "Já existe um projeto com esse nome. Escolha outro.",
       "quotaUsage": "{{used}} de {{limit}} projetos em uso",
@@ -18840,10 +18807,7 @@
       "sparseScopeLoadFailed": "Não foi possível ler os escopos de checkout deste repositório. Tente novamente ou continue com o espaço de trabalho completo.",
       "sparseScopeRetry": "Tentar novamente",
       "tooltipNewSparse": "Inicia em um worktree leve ({{profile}})",
-      "tooltipOneOffSparse": "Cria um Worktree leve ({{profile}}) só para esta tarefa; o padrão do projeto não muda",
-      "exitExistingAria": "Sair do Worktree e voltar à pasta principal",
-      "exitNewAria": "Desativar novo Worktree e voltar à pasta principal",
-      "exitOneOffAria": "Cancelar Worktree único e voltar à pasta principal"
+      "tooltipOneOffSparse": "Cria um Worktree leve ({{profile}}) só para esta tarefa; o padrão do projeto não muda"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Limpar Worktrees e branches inativos",
@@ -21152,9 +21116,7 @@
         "moreDevices": "Mais dispositivos",
         "deviceBar": "Barra de dispositivos",
         "barShown": "Mostrar",
-        "barHidden": "Ocultar",
-        "label": "Exibição da lista",
-        "list": "Uma única lista"
+        "barHidden": "Ocultar"
       },
       "foldAll": {
         "collapseGroups": "Recolher todos os grupos",
@@ -21511,8 +21473,7 @@
         "compactNothing": "Nada para compactar ainda",
         "sessionBranches": "Branches da tarefa",
         "copySessionLink": "Copiar link da tarefa",
-        "mutedByProject": "Do projeto",
-        "moveToProjectRunningBlocked": "Esta sessão está em execução. Mova-a quando terminar."
+        "mutedByProject": "Do projeto"
       },
       "sessionBranches": {
         "title": "Branches da tarefa",
@@ -25037,8 +24998,7 @@
       "companionNeedsUpdate": "Atualização necessária",
       "companionNeedsUpdateTip": "Atualize o Cindy em “{{device}}” para convidar amigos desse computador.",
       "remoteCompanionHint": "Executa como este amigo em “{{device}}”, reutilizando memória, Skills e modelo de lá.",
-      "providerModelMismatch": "O provedor selecionado {{provider}} não oferece o modelo {{model}}. Escolha um par provedor/modelo válido antes de criar o Worker.",
-      "temporaryWorker": "Worker temporário"
+      "providerModelMismatch": "O provedor selecionado {{provider}} não oferece o modelo {{model}}. Escolha um par provedor/modelo válido antes de criar o Worker."
     },
     "rolePill": {
       "unread": "Atualização não lida",
@@ -27143,7 +27103,7 @@
     "reviewerSearchPlaceholder": "Buscar por nome, e-mail ou especialidade",
     "reviewerEmpty": "Nenhum revisor encontrado",
     "confirm": "Aplicar seleção",
-    "needEligibleSession": "Mude para uma sessão do Meka que permita solicitar uma revisão",
+    "needEligibleSession": "Mude para uma tarefa do Meka que permita solicitar uma revisão",
     "retry": "Tentar novamente",
     "retrySubmit": "Tentar enviar novamente",
     "syncingRemoteRepos": "Sincronizando alterações dos submódulos remotos…",
@@ -29295,117 +29255,8 @@
       }
     }
   },
-  "mekaSubmitScope": {
-    "title": "Selecionar arquivos",
-    "folders": "Pastas",
-    "flat": "Lista plana",
-    "scrollHint": "Role para ver mais",
-    "toggleFolder": "Expandir ou recolher a pasta {{path}}",
-    "toggleFolderFiles": "Selecionar arquivos em {{path}}: {{countLabel}}",
-    "toggleMatchingFiles": "Selecionar correspondências em {{path}}: {{countLabel}}",
-    "folderMatchingCount": "{{selected}} / {{total}} arquivos correspondentes selecionados",
-    "count": "{{selected}} de {{total}} selecionados",
-    "search": "Buscar caminhos neste repositório",
-    "repoPath": "Caminho no repositório: {{path}}",
-    "all": "Todos os arquivos",
-    "selected": "Apenas selecionados",
-    "suggested": "Sugeridos",
-    "selectShown": "Selecionar os exibidos ({{count}})",
-    "clear": "Limpar seleção",
-    "useSuggested": "Selecionar os sugeridos",
-    "empty": "Nenhum arquivo corresponde à busca.",
-    "cancel": "Cancelar envio",
-    "skip": "Pular este repositório",
-    "back": "Voltar",
-    "save": "Salvar seleção",
-    "continue": "Continuar",
-    "useCard": "Usar os controles do cartão",
-    "useChooser": "Usar o seletor de arquivos",
-    "waiting": "Aguardando a atualização do cartão…",
-    "failed": "A ação não foi enviada. Tente novamente ou use os controles do cartão."
-  },
   "mekaHostSubmit": {
-    "title": "Enviar alterações",
-    "ready": "Pronto para enviar",
-    "agentAssist": "Agent está ajudando com o envio",
-    "executing": "Enviando…",
-    "recoverable": "O envio precisa de atenção",
-    "outcomeUnknown": "Resultado da gravação desconhecido",
-    "unknownWarning": "O resultado da gravação é desconhecido. Não haverá nova tentativa automática. Verifique primeiro o estado remoto.",
-    "waitingDependency": "Aguardando dependência",
-    "completed": "Concluído",
-    "cancelled": "Cancelado",
-    "pending": "Pendente",
-    "skipped": "Ignorado",
-    "waiting": "Aguardando",
-    "failed": "Falhou",
-    "unknown": "Desconhecido",
-    "partial": "Parcialmente concluído",
-    "registered": "Registrado",
-    "unregistered": "Não registrado",
-    "ticket": "Chamado do Jira",
-    "scope": "Arquivos para enviar",
-    "review": "Método de revisão",
-    "reviewers": "Revisores",
-    "gitType": "Tipo de branch do Git",
-    "summary": "Resumo",
-    "brief": "Descrição breve",
-    "analysis": "Análise de Agent",
-    "missing": "Selecione um valor",
-    "missingRequired": "Preencha os campos obrigatórios para enviar as alterações.",
-    "edit": "Editar",
-    "editField": "Editar {{field}}",
-    "create": "Criar uma revisão",
-    "append": "Adicionar a uma revisão existente",
-    "reviewNumber": "Revisão nº {{id}}",
-    "changelist": "Lista de alterações {{id}}",
-    "cancel": "Cancelar envio",
-    "assist": "Pedir ajuda a Agent",
-    "back": "Voltar",
-    "confirm": "Confirmar e enviar",
-    "done": "Salvar alterações",
-    "target": "Destino do envio",
-    "skip": "Ignorar este destino",
-    "unskip": "Incluir este destino",
-    "refresh": "Atualizar alterações",
-    "manualTicket": "Inserir chave do chamado",
-    "invalidTicket": "Insira uma chave do Jira, como SAGA-123.",
-    "closeInput": "Fechar campo",
-    "reviewerLimit": "Escolha de 1 a 3 revisores.",
-    "excluded": "Arquivos não relacionados excluídos: {{count}}",
-    "touched": "Alterado nesta tarefa",
-    "dependency": "Aguardando o sub-repositório {{path}}",
-    "retry": "Tentar novamente os destinos com falha",
-    "verify": "Verificar estado remoto",
-    "recheck": "Verificar novamente",
-    "logs": "Log de execução",
-    "errorCode": "Código de erro",
-    "reason": "Motivo",
-    "detail": "Detalhes",
-    "mergeRequest": "Solicitação de merge",
-    "artifact": "Resultado do envio",
-    "tracking": "Acompanhar no PSB",
-    "registration": "Status do registro: {{status}}",
     "readOnlyNotice": "Visualização somente leitura. Apenas o host da tarefa pode editar ou confirmar o envio."
-  },
-  "mekaSubmitFlow": {
-    "step": "Etapa {{index}} de {{total}}",
-    "waiting": "Aguardando sua resposta",
-    "working": "O Agent está trabalhando…",
-    "paused": "Este fluxo está pausado",
-    "receiptTitle": "Comprovante de envio",
-    "moreActions": "Mais ações",
-    "bodyLabel": "Conteúdo do fluxo",
-    "cardLabel": "Fluxo de envio",
-    "actionsLabel": "Ações do fluxo",
-    "dispatching": "Enviando…",
-    "failed": "A ação não foi enviada. Tente novamente.",
-    "loading": "Carregando…",
-    "scopeUnavailable": "Não foi possível carregar a lista de arquivos.",
-    "choicesLabel": "Opções",
-    "choicesEmpty": "Nenhuma opção disponível.",
-    "selectedCount": "{{count}} selecionados",
-    "confirmSelection": "Confirmar seleção"
   },
   "mekaWorkspaceTransfer": {
     "action": "Transferir ocupação",

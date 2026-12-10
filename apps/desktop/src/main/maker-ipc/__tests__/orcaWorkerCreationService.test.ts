@@ -669,7 +669,7 @@ describe('PSB Worker creation from a model group', () => {
     }));
     const resolveWorkerTarget = vi.fn(createMekaWorkerTargetResolver({
       psb,
-      getBackend: async () => 'psb',
+      getBackend: async () => 'psb' as const,
       project: { getProject: async () => project, createProjectAgentSession },
       p4: { get: vi.fn(async () => ({ p4RootPath: null, extraDirs: [] })) },
       router: { listProjectBindings: vi.fn(async () => []), listInstances: vi.fn(async () => []) },

@@ -1,13 +1,13 @@
 {
   "discussion": {
-    "switchToAgent": "切换至 AI 会话",
+    "switchToAgent": "切换至 AI 对话",
     "switchToGroup": "切换至团队群聊",
-    "switchedToAgent": "已切换至 AI 会话",
+    "switchedToAgent": "已切换至 AI 对话",
     "switchedToGroup": "已切换至团队群聊",
     "unknownAuthor": "发者未详",
-    "modeUnavailable": "会话模式未明，请重发。",
-    "postUnconfirmed": "此讯或已送达团队群聊。请查聊天记录，再点发送以核验。",
-    "textOnly": "团队群聊可发文字。附件可存于草稿，亦可切换至 AI 会话。"
+    "modeUnavailable": "对话模式未明，请重发。",
+    "postUnconfirmed": "此讯或已送达团队群聊。请查对话记录，再点发送以核验。",
+    "textOnly": "团队群聊可发文字。附件可存于草稿，亦可切换至 AI 对话。"
   },
   "officialRelayNote": "Agent-Net 分享循邀请所定中转；旧版分享仍经 {{appName}} 官方中转。",
   "selfJoin": "此乃君所发起之共事，无须加入。请自「吾所发」打开",

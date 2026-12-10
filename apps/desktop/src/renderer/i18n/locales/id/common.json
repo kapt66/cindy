@@ -489,8 +489,7 @@
       "modelChanged": "{{from}} tidak tersedia di sini, jadi dilanjutkan dengan {{to}}",
       "anotherComputer": "komputer lain"
     },
-    "upgradeComputer": "Versi {{appName}} di komputer ini belum mendukung pemindahan tugas. Perbarui {{appName}} di “{{name}}” lalu coba lagi.",
-    "menuItem": "Lanjutkan di komputer lain…"
+    "upgradeComputer": "Versi {{appName}} di komputer ini belum mendukung pemindahan tugas. Perbarui {{appName}} di “{{name}}” lalu coba lagi."
   },
   "taskMigration": {
     "project": "Lokasi penyimpanan",
@@ -652,8 +651,7 @@
     "managementIntro": "Kelola tugas bersama yang kamu mulai dan ikuti.",
     "returnToTasks": "Kembali ke daftar tugas",
     "closeAllLabel": "Berhenti membagikan semua",
-    "closeAllDescription": "Semua tamu akan kehilangan akses; riwayat tugas tetap disimpan.",
-    "membersWithLimit": "Anggota · {{count}} orang (maksimal 2 tamu)"
+    "closeAllDescription": "Semua tamu akan kehilangan akses; riwayat tugas tetap disimpan."
   },
   "providerShare": {
     "officialRelayNote": "Berbagi Agent-Net memakai relay yang ditentukan dalam undangan; berbagi versi lama tetap lewat relay resmi Cindy.",
@@ -3443,9 +3441,7 @@
         "xDescription": "Ikuti kabar terbaru",
         "xiaohongshuLabel": "Xiaohongshu",
         "xiaohongshuDescription": "Ikuti konten berbahasa Mandarin",
-        "openFailed": "Tidak dapat membuka tautan. Periksa pengaturan browser sistem.",
-        "discordLabel": "Discord",
-        "discordDescription": "Bergabung ke komunitas"
+        "openFailed": "Tidak dapat membuka tautan. Periksa pengaturan browser sistem."
       },
       "version": {
         "loading": "Mendeteksi…",
@@ -4766,9 +4762,7 @@
           "headerNamePlaceholder": "Header-Name",
           "headerValuePlaceholder": "value",
           "addHeader": "Tambah header",
-          "removeRow": "Hapus baris ini",
-          "models": "Model",
-          "modelIdPlaceholder": "model-id"
+          "removeRow": "Hapus baris ini"
         },
         "wireProtocol": {
           "responses": "OpenAI Responses (native)",
@@ -5369,10 +5363,7 @@
           "addAnotherAccount": "Masuk ke akun Google lain",
           "signingInHint": "Selesaikan masuk Google di jendela browser yang terbuka.",
           "cliSetupHint": "Pasang Antigravity CLI lokal di bawah untuk lanjut otomatis ke masuk Google."
-        },
-        "closeAria": "Tutup",
-        "groupCustom": "Kustom",
-        "authorizeInBrowser": "Otorisasi di browser"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -6313,10 +6304,6 @@
         "codex": {
           "label": "Codex",
           "description": "Semua model yang dipakai lewat entri Codex berbagi memori yang sama."
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "Menyimpan ringkasan kompresi sesi panjang ke memori Cindy untuk dipakai sesi Pi berikutnya."
         }
       },
       "agent": {
@@ -8708,9 +8695,7 @@
         "title": "Let my other computers use this computer’s models",
         "hint": "When on, your other computers can use the providers on this computer. The Agent runs here, using this computer’s sign-in and quota. Nothing is shared with other people.",
         "writeFailed": "Couldn't save this setting. Try again."
-      },
-      "keepAwakeHint": "Saat aktif, komputer ini tidak masuk mode tidur, sehingga Agent dan tugas terjadwal di latar belakang tetap berjalan (layar tetap bisa dimatikan atau dikunci).",
-      "keepAwakeIncluded": "Sudah termasuk dalam penutup layar: komputer tidak tidur."
+      }
     },
     "imBot": {
       "beta": "Beta",
@@ -10659,6 +10644,8 @@
         "pickDetail": "Saat Plugin meminta, Cindy membuka jendela pemilih sistem; kamu sendiri yang menentukan apa yang dibagikan, dan jika dibatalkan Plugin tidak mendapat apa pun.",
         "workspace": "Dapat meminta pembuatan entri tugas untuk folder proyek di sidebar",
         "workspaceDetail": "Saat Plugin meminta, kamu memilih foldernya sendiri atau melihat path lengkap di kartu konfirmasi sebelum memutuskan; selama Plugin menangani panggilan yang kamu mulai, subfolder di dalam direktori kerja tugas saat ini langsung dipakai tanpa konfirmasi tambahan. Folder yang sudah punya tugas dipakai ulang, dan yang dibuat hanyalah tugas kosong — tidak ada yang mulai berjalan sendiri.",
+        "mekaP4": "Gunakan ruang kerja P4 lokal",
+        "mekaP4Detail": "Periksa perubahan di ruang kerja tugas, lalu siapkan, simpan sementara, atau bersihkan daftar perubahan untuk peninjauan yang telah diizinkan.",
         "sessionContext": "Dapat mengetahui folder proyek mana yang sedang dipakai tugas saat ini",
         "sessionContextDetail": "Hanya membagikan fakta lokasi (ID tugas dan path folder proyek) selama Plugin bekerja untuk tugas saat ini — tanpa isi berkas, dan tanpa hak akses berkas.",
         "liveScreen": "Lihat dan kendalikan layar perangkat di ponsel atau komputer lain",
@@ -10986,6 +10973,7 @@
         "slotLibrary": "Pustaka karya persisten",
         "slotSkill": "Skill Agent",
         "slotWorkspace": "Tugas ruang kerja",
+        "slotMekaP4": "Ruang kerja P4 Meka",
         "slotMcpr": "MCPRouter capability gateway",
         "slotReveal": "File manager reveal"
       },
@@ -11340,27 +11328,7 @@
         "downloadExplanation": "Jumlah permintaan URL unduhan kumulatif: dihitung sekali setiap URL paket berhasil diterbitkan, termasuk pembaruan, pemasangan ulang, dan percobaan ulang yang meminta URL baru. Ini bukan jumlah pemasangan yang berhasil.",
         "downloadsValue": "{{value}} unduhan",
         "usesValue": "{{value}} penggunaan",
-        "usesExplanation": "Jumlah kumulatif panggilan alat dari semua versi dalam cakupan berbagi ini.",
-        "author": {
-          "title": "Perangkat aktif",
-          "average": "Rata-rata harian 7 hari terakhir",
-          "caption": "Tanggal mengikuti UTC. Satu perangkat dapat muncul di beberapa kategori. Total menghitung setiap perangkat sekali per hari.",
-          "kind": "Kategori",
-          "below_minimum": "Kurang dari 5",
-          "suppressed": "Disembunyikan",
-          "unavailable": "Tidak ada data",
-          "kinds": {
-            "total": "Total",
-            "tool": "Panggilan alat",
-            "execution": "Eksekusi",
-            "main-view": "Halaman plugin",
-            "panel": "Panel samping",
-            "task-view": "Halaman tugas",
-            "card-action": "Tindakan kartu",
-            "control-point": "Titik kendali",
-            "engine-turn": "Giliran mesin"
-          }
-        }
+        "usesExplanation": "Jumlah kumulatif panggilan alat dari semua versi dalam cakupan berbagi ini."
       },
       "contribution": {
         "unreadReview": "Ada hasil baru",
@@ -12025,8 +11993,7 @@
           "quarantine-failed": "Direktori tidak dapat dikarantina",
           "remove-failed": "Direktori tidak dapat dihapus"
         }
-      },
-      "empty": "Tidak ada worktree yang menunggu pembersihan"
+      }
     },
     "awayFromComputer": {
       "title": "Saat kamu pergi",
@@ -17503,7 +17470,7 @@
   },
   "newChat": {
     "remoteProject": {
-      "sessionActive": "Sesi proyek sedang berjalan. Coba lagi sebentar.",
+      "sessionActive": "Ada tugas proyek yang sedang berjalan. Coba lagi sebentar.",
       "quotaExceeded": "Anda telah mencapai batas proyek jarak jauh pribadi.",
       "nameConflict": "Nama proyek ini sudah digunakan. Pilih nama lain.",
       "quotaUsage": "{{used}} dari {{limit}} proyek digunakan",
@@ -18820,10 +18787,7 @@
       "sparseScopeLoadFailed": "Tidak dapat membaca cakupan checkout repositori ini. Coba lagi atau lanjutkan dengan ruang kerja penuh.",
       "sparseScopeRetry": "Coba lagi",
       "tooltipNewSparse": "Dimulai di worktree ringan ({{profile}})",
-      "tooltipOneOffSparse": "Membuat worktree ringan ({{profile}}) untuk tugas ini saja; bawaan proyek tetap mati",
-      "exitExistingAria": "Keluar dari worktree dan kembali ke folder utama",
-      "exitNewAria": "Matikan worktree baru dan kembali ke folder utama",
-      "exitOneOffAria": "Batalkan worktree sekali pakai dan kembali ke folder utama"
+      "tooltipOneOffSparse": "Membuat worktree ringan ({{profile}}) untuk tugas ini saja; bawaan proyek tetap mati"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Bersihkan worktree & branch menganggur",
@@ -21129,9 +21093,7 @@
         "moreDevices": "Perangkat lainnya",
         "deviceBar": "Bilah perangkat",
         "barShown": "Tampilkan",
-        "barHidden": "Sembunyikan",
-        "label": "Tampilan daftar",
-        "list": "Satu daftar"
+        "barHidden": "Sembunyikan"
       },
       "foldAll": {
         "collapseGroups": "Ciutkan semua grup",
@@ -21488,8 +21450,7 @@
         "compactNothing": "Belum ada yang bisa dipadatkan",
         "sessionBranches": "Branch tugas",
         "copySessionLink": "Salin tautan tugas",
-        "mutedByProject": "Dari proyek",
-        "moveToProjectRunningBlocked": "Sesi sedang berjalan. Pindahkan setelah selesai."
+        "mutedByProject": "Dari proyek"
       },
       "sessionBranches": {
         "title": "Branch tugas",
@@ -25011,8 +24972,7 @@
       "companionNeedsUpdate": "Perlu pembaruan",
       "companionNeedsUpdateTip": "Perbarui Cindy di “{{device}}” untuk mengundang rekan dari komputer tersebut.",
       "remoteCompanionHint": "Berjalan sebagai rekan ini di “{{device}}”, menggunakan memori, Skill, dan pengaturan model di sana.",
-      "providerModelMismatch": "Penyedia yang dipilih {{provider}} tidak menyediakan model {{model}}. Pilih pasangan penyedia/model yang valid sebelum membuat Worker.",
-      "temporaryWorker": "Worker Sementara"
+      "providerModelMismatch": "Penyedia yang dipilih {{provider}} tidak menyediakan model {{model}}. Pilih pasangan penyedia/model yang valid sebelum membuat Worker."
     },
     "rolePill": {
       "unread": "Pembaruan belum dibaca",
@@ -27117,7 +27077,7 @@
     "reviewerSearchPlaceholder": "Cari berdasarkan nama, email, atau bidang",
     "reviewerEmpty": "Tidak ada peninjau yang cocok",
     "confirm": "Terapkan pilihan",
-    "needEligibleSession": "Beralih ke sesi Meka yang mendukung pengajuan peninjauan",
+    "needEligibleSession": "Beralih ke tugas Meka yang mendukung pengajuan peninjauan",
     "retry": "Coba lagi",
     "retrySubmit": "Kirim ulang",
     "syncingRemoteRepos": "Menyinkronkan perubahan submodul jarak jauh…",
@@ -29269,117 +29229,8 @@
       }
     }
   },
-  "mekaSubmitScope": {
-    "title": "Choose files",
-    "folders": "Folders",
-    "flat": "Flat list",
-    "scrollHint": "Scroll to see more",
-    "toggleFolder": "Toggle folder {{path}}",
-    "toggleFolderFiles": "Select files in {{path}}: {{countLabel}}",
-    "toggleMatchingFiles": "Select matching files in {{path}}: {{countLabel}}",
-    "folderMatchingCount": "{{selected}} / {{total}} matching files selected",
-    "count": "{{selected}} of {{total}} selected",
-    "search": "Search paths in this repository",
-    "repoPath": "Path in repository: {{path}}",
-    "all": "All files",
-    "selected": "Selected only",
-    "suggested": "Suggested",
-    "selectShown": "Select shown ({{count}})",
-    "clear": "Clear selection",
-    "useSuggested": "Use suggested",
-    "empty": "No files match.",
-    "cancel": "Cancel submission",
-    "skip": "Skip this repository",
-    "back": "Back",
-    "save": "Save selection",
-    "continue": "Continue",
-    "useCard": "Use card controls",
-    "useChooser": "Use file chooser",
-    "waiting": "Waiting for the card to update…",
-    "failed": "That action did not go through. Try again or use the card controls."
-  },
   "mekaHostSubmit": {
-    "title": "Ajukan perubahan",
-    "ready": "Siap diajukan",
-    "agentAssist": "Agent sedang membantu pengajuan ini",
-    "executing": "Sedang mengajukan…",
-    "recoverable": "Pengajuan perlu diperiksa",
-    "outcomeUnknown": "Hasil penulisan tidak diketahui",
-    "unknownWarning": "Hasil penulisan tidak diketahui. Pengajuan tidak akan dicoba ulang secara otomatis. Periksa status jarak jauh terlebih dahulu.",
-    "waitingDependency": "Menunggu dependensi",
-    "completed": "Selesai",
-    "cancelled": "Dibatalkan",
-    "pending": "Tertunda",
-    "skipped": "Dilewati",
-    "waiting": "Menunggu",
-    "failed": "Gagal",
-    "unknown": "Tidak diketahui",
-    "partial": "Selesai sebagian",
-    "registered": "Terdaftar",
-    "unregistered": "Tidak terdaftar",
-    "ticket": "Tiket Jira",
-    "scope": "Berkas yang akan diajukan",
-    "review": "Metode peninjauan",
-    "reviewers": "Peninjau",
-    "gitType": "Jenis cabang Git",
-    "summary": "Ringkasan",
-    "brief": "Deskripsi singkat",
-    "analysis": "Analisis Agent",
-    "missing": "Pilih nilai",
-    "missingRequired": "Isi kolom wajib untuk mengajukan perubahan.",
-    "edit": "Edit",
-    "editField": "Edit {{field}}",
-    "create": "Buat tinjauan",
-    "append": "Tambahkan ke tinjauan yang ada",
-    "reviewNumber": "Tinjauan #{{id}}",
-    "changelist": "Daftar perubahan {{id}}",
-    "cancel": "Batalkan pengajuan",
-    "assist": "Minta bantuan Agent",
-    "back": "Kembali",
-    "confirm": "Konfirmasi dan ajukan",
-    "done": "Simpan perubahan",
-    "target": "Target pengajuan",
-    "skip": "Lewati target ini",
-    "unskip": "Sertakan target ini",
-    "refresh": "Muat ulang perubahan",
-    "manualTicket": "Masukkan kunci tiket",
-    "invalidTicket": "Masukkan kunci Jira seperti SAGA-123.",
-    "closeInput": "Tutup kolom",
-    "reviewerLimit": "Pilih 1–3 peninjau.",
-    "excluded": "{{count}} berkas yang tidak terkait dikecualikan",
-    "touched": "Diubah dalam tugas ini",
-    "dependency": "Menunggu subrepositori {{path}}",
-    "retry": "Coba lagi target yang gagal",
-    "verify": "Periksa status jarak jauh",
-    "recheck": "Periksa lagi",
-    "logs": "Log eksekusi",
-    "errorCode": "Kode kesalahan",
-    "reason": "Alasan",
-    "detail": "Detail",
-    "mergeRequest": "Permintaan penggabungan",
-    "artifact": "Hasil pengajuan",
-    "tracking": "Lacak di PSB",
-    "registration": "Status pendaftaran: {{status}}",
     "readOnlyNotice": "Tampilan baca-saja. Hanya host tugas yang dapat mengedit atau mengonfirmasi pengiriman."
-  },
-  "mekaSubmitFlow": {
-    "step": "Step {{index}} of {{total}}",
-    "waiting": "Waiting for your input",
-    "working": "Agent is working…",
-    "paused": "This flow is paused",
-    "receiptTitle": "Submission receipt",
-    "moreActions": "More actions",
-    "bodyLabel": "Flow content",
-    "cardLabel": "Submission flow",
-    "actionsLabel": "Flow actions",
-    "dispatching": "Sending…",
-    "failed": "That action did not go through. Try again.",
-    "loading": "Loading…",
-    "scopeUnavailable": "Could not load the file list.",
-    "choicesLabel": "Choices",
-    "choicesEmpty": "No choices available.",
-    "selectedCount": "{{count}} selected",
-    "confirmSelection": "Confirm selection"
   },
   "remoteWorkspace": {
     "vcs": {

@@ -59,8 +59,13 @@ function fixture() {
 
 it('keeps mirror writes in Main and revokes Device Link peers on off', async () => {
   const f = fixture();
-  f.scope.handle(SESSION_DISCUSSION_IPC.setAccessMode, vi.fn());
+  f.scope.bindAccessModeHandler(vi.fn());
   expect(f.handle).not.toHaveBeenCalled();
+  const getMode = vi.fn();
+  const post = vi.fn();
+  f.scope.handle(SESSION_DISCUSSION_IPC.getMode, getMode);
+  f.scope.handle(SESSION_DISCUSSION_IPC.post, post);
+  expect(f.handle.mock.calls).toEqual([[SESSION_DISCUSSION_IPC.getMode, getMode], [SESSION_DISCUSSION_IPC.post, post]]);
   const rendererEvent = {} as Parameters<SessionDiscussionIpcPorts['openSession']>[0];
   expect(() => f.scope.openSession(rendererEvent, 'task', 'setAccessMode')).toThrow(/PSB collaboration write required/);
   await f.scope.onAccessModeOff?.('task');
@@ -238,10 +243,11 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
   await ports.syncLocalAccessMode('local-task', 'free', assertMirrorCurrent);
   expect(disposeSharedMekaReviewServices).toHaveBeenCalledTimes(2);
   const check = vi.fn();
-  ports.ipc.handle('test', (_event, id) => ports.readDiscussionState(id, check));
   const rendererEvent = { sender: main.webContents, trusted: true };
+  const readDiscussion = () => ports.runWithEvent!(rendererEvent as unknown as Electron.IpcMainInvokeEvent,
+    () => ports.readDiscussionState('task', check));
   readSession.mockResolvedValueOnce({ status: 'active', remoteHostId: null });
-  expect(await handlers.get('test')!(rendererEvent, 'task')).toEqual({ mode: 'group', executorRoleName: 'AI' });
+  expect(await readDiscussion()).toEqual({ mode: 'group', executorRoleName: 'AI' });
   expect(readDiscussionMode).toHaveBeenCalledWith(rendererEvent, 'task');
   expect(check).toHaveBeenCalledTimes(4);
   expect(bridge.resolveJoinedSharedTask).not.toHaveBeenCalled();
@@ -265,7 +271,8 @@ it.each(['darwin', 'linux'] as const)('assembles PSB collaboration and rechecks 
     psbSessionId: 'guest-task', isRemoteSharedTask: true, isLocalNative: false,
     sharedTaskId: 'share', sharedTaskHostDeviceId: 'other-device', title: 'Guest task',
   });
-  expect(await handlers.get('test')!(rendererEvent, 'guest-task')).toEqual({ mode: 'agent', executorRoleName: 'AI' });
+  expect(await ports.runWithEvent!(rendererEvent as unknown as Electron.IpcMainInvokeEvent,
+    () => ports.readDiscussionState('guest-task', check))).toEqual({ mode: 'agent', executorRoleName: 'AI' });
   expect(readDiscussionMode).toHaveBeenCalledTimes(1);
   expect(bridge.readRemoteDiscussionState).toHaveBeenCalledExactlyOnceWith('share', 'other-device', 'guest-task', check);
   await expect(ports.findLocalSessionIds!('guest-task', check)).resolves.toEqual(['local-task', 'guest-task', 'another-guest-task']);

@@ -21,9 +21,12 @@ const author = { userId: 'one', displayName: 'Lin' };
 function register() {
   const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
   const handlers = new Map<string, Parameters<SessionDiscussionIpcPorts['handle']>[1]>();
-  registerSessionDiscussionIpc({ handle: (channel, fn) => { handlers.set(channel, fn); }, onAccessModeOff, openSession: () => ({
-    db, settingsDirectory: directory, author, assertCurrent: () => {}, enqueue, broadcast,
-  }) });
+  registerSessionDiscussionIpc({
+    handle: (channel, fn) => { handlers.set(channel, fn); },
+    bindAccessModeHandler: fn => { handlers.set(ipc.setAccessMode, fn); },
+    onAccessModeOff,
+    openSession: () => ({ db, settingsDirectory: directory, author, assertCurrent: () => {}, enqueue, broadcast }),
+  });
   return (channel: string, arg?: unknown, sid = 's') => handlers.get(channel)!({} as IpcMainInvokeEvent, sid, arg);
 }
 let invoke: ReturnType<typeof register>;

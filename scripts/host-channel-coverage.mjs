@@ -24,6 +24,13 @@ const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置�
 export const OWNERSHIP_RULES = [
   ...invokeOwnership,
   ...deviceInvokeRules,
+  { owner: 'B', reason: '插件页面打开当前窗口的模型选择器，选择结果返回发起页面', channel: /^ghost-page:pick-model$/ },
+  { owner: 'B', reason: '可信桌面窗口通过系统保存对话框导出已生成的提审报告', channel: /^meka-review-submit:save-diagnostics$/ },
+  { owner: 'A', reason: '会话讨论状态、消息与输入队列', channel: /^maker:discussion:/ },
+  { owner: 'A', reason: 'Meka 会话协作、邀请与共享任务访问', channel: /^meka-collab:/ },
+  { owner: 'A', reason: 'Meka 提审的仓库扫描、诊断、范围分析与批量提交', channel: /^meka-review-submit:/ },
+  { owner: 'A', reason: 'Meka 账号设置中的远程项目后端偏好', channel: /^meka:settings:set-remote-project-backend$/ },
+  { owner: 'A', reason: 'PSB 个人远程项目的资源、版本控制、构建与任务', channel: /^psb-remote:project(?:s$|-)/ },
   { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
   { owner: 'W', reason: '当前可信窗口的浏览器标签与桌面窗口目录', channel: /^maker:at-context:list$/ },
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },

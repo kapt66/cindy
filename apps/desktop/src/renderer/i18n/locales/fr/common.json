@@ -499,8 +499,7 @@
       "modelChanged": "{{from}} n’est pas disponible ici, la suite se fait avec {{to}}",
       "anotherComputer": "un autre ordinateur"
     },
-    "upgradeComputer": "La version de {{appName}} de cet ordinateur ne permet pas de déplacer des tâches. Mettez à jour {{appName}} sur « {{name}} » pour utiliser cette fonctionnalité.",
-    "menuItem": "Continuer sur un autre ordinateur…"
+    "upgradeComputer": "La version de {{appName}} de cet ordinateur ne permet pas de déplacer des tâches. Mettez à jour {{appName}} sur « {{name}} » pour utiliser cette fonctionnalité."
   },
   "taskMigration": {
     "project": "Emplacement d'enregistrement",
@@ -662,8 +661,7 @@
     "managementIntro": "Gérez les tâches que vous partagez et celles que vous rejoignez.",
     "returnToTasks": "Retour aux tâches",
     "closeAllLabel": "Arrêter tous les partages",
-    "closeAllDescription": "Les invités perdront l'accès. L'historique des tâches est conservé.",
-    "membersWithLimit": "Membres · {{count}} (2 invités maximum)"
+    "closeAllDescription": "Les invités perdront l'accès. L'historique des tâches est conservé."
   },
   "providerShare": {
     "officialRelayNote": "Les partages Agent-Net utilisent le relais de l’invitation ; les anciens partages utilisent toujours le relais Cindy.",
@@ -3453,9 +3451,7 @@
         "xDescription": "Suivre l'actualité",
         "xiaohongshuLabel": "Xiaohongshu",
         "xiaohongshuDescription": "Suivre le contenu en chinois",
-        "openFailed": "Impossible d'ouvrir le lien. Vérifiez les paramètres du navigateur de votre système.",
-        "discordLabel": "Discord",
-        "discordDescription": "Rejoindre la communauté"
+        "openFailed": "Impossible d'ouvrir le lien. Vérifiez les paramètres du navigateur de votre système."
       },
       "version": {
         "loading": "Détection…",
@@ -4776,9 +4772,7 @@
           "headerNamePlaceholder": "Header-Name",
           "headerValuePlaceholder": "valeur",
           "addHeader": "Ajouter un en-tête",
-          "removeRow": "Retirer la ligne",
-          "models": "Modèles",
-          "modelIdPlaceholder": "model-id"
+          "removeRow": "Retirer la ligne"
         },
         "wireProtocol": {
           "responses": "OpenAI Responses (natif)",
@@ -5379,10 +5373,7 @@
           "addAnotherAccount": "Connecter un autre compte Google",
           "signingInHint": "Terminez la connexion Google dans la fenêtre du navigateur.",
           "cliSetupHint": "Installez la CLI locale Antigravity ci-dessous pour passer automatiquement à la connexion Google."
-        },
-        "closeAria": "Fermer",
-        "groupCustom": "Personnalisé",
-        "authorizeInBrowser": "Autoriser dans le navigateur"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -6323,10 +6314,6 @@
         "codex": {
           "label": "Codex",
           "description": "Quand la mémoire Cindy est désactivée, Codex utilise sa propre mémoire intégrée."
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "Enregistre les résumés de compression des longues sessions dans la mémoire Cindy pour les futures sessions Pi."
         }
       },
       "agent": {
@@ -8718,9 +8705,7 @@
         "title": "Autoriser mes autres ordinateurs à utiliser les modèles de celui-ci",
         "hint": "Une fois activé, vos autres ordinateurs peuvent utiliser les fournisseurs de cet ordinateur. L’Agent s’exécute ici, avec la connexion et le quota de cet ordinateur. Rien n’est partagé avec d’autres personnes.",
         "writeFailed": "Impossible d’enregistrer ce réglage. Veuillez réessayer."
-      },
-      "keepAwakeHint": "Une fois activé, cette machine ne se met pas en veille, afin que les Agents en arrière-plan et les tâches planifiées continuent de s'exécuter (vous pouvez toujours éteindre l'écran ou le verrouiller).",
-      "keepAwakeIncluded": "Inclus dans l'écran de confidentialité : cet ordinateur ne se met pas en veille."
+      }
     },
     "imBot": {
       "beta": "Bêta",
@@ -10669,6 +10654,8 @@
         "pickDetail": "Cindy ouvre le sélecteur de fichiers du système à la demande du plugin. Vous choisissez ce que vous partagez ; si vous annulez, le plugin ne reçoit rien.",
         "workspace": "Peut demander à créer une entrée de tâche pour un dossier de projet dans la barre latérale",
         "workspaceDetail": "Lorsqu'il le demande, soit vous choisissez le dossier vous-même, soit vous voyez le chemin complet sur une carte de confirmation avant de décider ; pendant qu'il traite un appel que vous avez lancé, les sous-dossiers du répertoire de travail de la tâche en cours sont utilisés directement, sans demande supplémentaire. Les dossiers qui ont déjà une tâche sont réutilisés, et ce qui est créé est une tâche vide : rien ne démarre tout seul.",
+        "mekaP4": "Utiliser l’espace de travail P4 local",
+        "mekaP4Detail": "Inspecte les modifications dans l’espace de travail de la tâche et prépare, met en réserve ou nettoie les listes de modifications pour une relecture autorisée.",
         "sessionContext": "Peut savoir dans quel dossier de projet travaille la tâche en cours",
         "sessionContextDetail": "Ne partage que des informations d'emplacement (ID de tâche et chemin du dossier de projet) pendant qu'il travaille pour la tâche en cours : aucun contenu de fichier n'est partagé et aucun accès aux fichiers n'est accordé.",
         "liveScreen": "Voir et contrôler des écrans d'appareils sur votre téléphone ou vos autres ordinateurs",
@@ -10996,6 +10983,7 @@
         "slotLibrary": "Bibliothèque persistante",
         "slotSkill": "Skills de l'Agent",
         "slotWorkspace": "Tâches d'espace de travail",
+        "slotMekaP4": "Espace de travail P4 de Meka",
         "slotMcpr": "MCPRouter capability gateway",
         "slotReveal": "File manager reveal"
       },
@@ -11350,27 +11338,7 @@
         "downloadExplanation": "Nombre cumulé de demandes d'URL de téléchargement. Chaque URL de paquet émise avec succès compte une fois, y compris pour les mises à jour, réinstallations et nouvelles tentatives qui demandent une nouvelle URL. Il ne s'agit pas du nombre d'installations réussies.",
         "downloadsValue": "{{value}} téléchargements",
         "usesValue": "{{value}} utilisations",
-        "usesExplanation": "Nombre cumulé d'appels d'outils partagés, toutes versions confondues, au sein de l'audience autorisée.",
-        "author": {
-          "title": "Appareils actifs",
-          "average": "Moyenne quotidienne sur 7 jours",
-          "caption": "Les dates sont en UTC. Un appareil peut figurer dans plusieurs catégories. Le total compte chaque appareil une seule fois par jour.",
-          "kind": "Catégorie",
-          "below_minimum": "Moins de 5",
-          "suppressed": "Masqué",
-          "unavailable": "Aucune donnée",
-          "kinds": {
-            "total": "Total",
-            "tool": "Appels d’outils",
-            "execution": "Exécutions",
-            "main-view": "Pages du plug-in",
-            "panel": "Panneaux latéraux",
-            "task-view": "Pages de tâche",
-            "card-action": "Actions sur les cartes",
-            "control-point": "Points de contrôle",
-            "engine-turn": "Tours du moteur"
-          }
-        }
+        "usesExplanation": "Nombre cumulé d'appels d'outils partagés, toutes versions confondues, au sein de l'audience autorisée."
       },
       "contribution": {
         "unreadReview": "Nouveau résultat du plugin",
@@ -12035,8 +12003,7 @@
           "quarantine-failed": "Impossible de mettre le répertoire en quarantaine",
           "remove-failed": "Impossible de supprimer le répertoire"
         }
-      },
-      "empty": "Aucun worktree en attente de nettoyage"
+      }
     },
     "awayFromComputer": {
       "title": "En votre absence",
@@ -17523,7 +17490,7 @@
   },
   "newChat": {
     "remoteProject": {
-      "sessionActive": "Une session de projet est active. Réessayez dans un instant.",
+      "sessionActive": "Une tâche du projet est en cours. Réessaie dans un instant.",
       "quotaExceeded": "Vous avez atteint votre limite personnelle de projets distants.",
       "nameConflict": "Un projet porte déjà ce nom. Choisissez-en un autre.",
       "quotaUsage": "{{used}} projets utilisés sur {{limit}}",
@@ -18840,10 +18807,7 @@
       "sparseScopeLoadFailed": "Impossible de lire les portées de checkout de ce dépôt. Réessayez ou continuez avec l’espace de travail complet.",
       "sparseScopeRetry": "Réessayer",
       "tooltipNewSparse": "Démarre dans un worktree léger ({{profile}})",
-      "tooltipOneOffSparse": "Crée un worktree léger ({{profile}}) pour cette tâche uniquement ; le défaut du projet reste inactif",
-      "exitExistingAria": "Quitter le worktree et revenir au dossier principal",
-      "exitNewAria": "Désactiver le nouveau worktree et revenir au dossier principal",
-      "exitOneOffAria": "Annuler ce worktree ponctuel et revenir au dossier principal"
+      "tooltipOneOffSparse": "Crée un worktree léger ({{profile}}) pour cette tâche uniquement ; le défaut du projet reste inactif"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Nettoyer worktrees et branches inactifs",
@@ -21152,9 +21116,7 @@
         "moreDevices": "Autres appareils",
         "deviceBar": "Barre d’appareils",
         "barShown": "Afficher",
-        "barHidden": "Masquer",
-        "label": "Affichage de la liste",
-        "list": "Une seule liste"
+        "barHidden": "Masquer"
       },
       "foldAll": {
         "collapseGroups": "Réduire tous les groupes",
@@ -21511,8 +21473,7 @@
         "compactNothing": "Rien à compacter pour l'instant",
         "sessionBranches": "Branches de la tâche",
         "copySessionLink": "Copier le lien de la tâche",
-        "mutedByProject": "Du projet",
-        "moveToProjectRunningBlocked": "Cette session est en cours d'exécution. Déplacez-la une fois terminée."
+        "mutedByProject": "Du projet"
       },
       "sessionBranches": {
         "title": "Branches de la tâche",
@@ -25037,8 +24998,7 @@
       "companionNeedsUpdate": "Mise à jour requise",
       "companionNeedsUpdateTip": "Mettez à jour Cindy sur « {{device}} » pour inviter les amis de cet ordinateur.",
       "remoteCompanionHint": "S’exécute en tant que cet ami sur « {{device}} », en réutilisant sa mémoire, ses Skills et son modèle.",
-      "providerModelMismatch": "Le fournisseur sélectionné {{provider}} ne propose pas le modèle {{model}}. Choisissez une paire fournisseur/modèle valide avant de créer le Worker.",
-      "temporaryWorker": "Worker temporaire"
+      "providerModelMismatch": "Le fournisseur sélectionné {{provider}} ne propose pas le modèle {{model}}. Choisissez une paire fournisseur/modèle valide avant de créer le Worker."
     },
     "rolePill": {
       "unread": "Mise à jour non lue",
@@ -27143,7 +27103,7 @@
     "reviewerSearchPlaceholder": "Rechercher par nom, e-mail ou spécialité",
     "reviewerEmpty": "Aucun relecteur correspondant",
     "confirm": "Appliquer la sélection",
-    "needEligibleSession": "Passe à une session Meka qui permet de demander une relecture",
+    "needEligibleSession": "Passe à une tâche Meka qui permet de demander une relecture",
     "retry": "Réessayer",
     "retrySubmit": "Réessayer l’envoi",
     "syncingRemoteRepos": "Synchronisation des changements des sous-modules distants…",
@@ -27241,10 +27201,10 @@
     "existingProjectConfigDetected": "An existing .meka/project.json was found. Its project name and reference directories will be used without overwriting the file.",
     "projectConfigReadFailed": "Could not read the project configuration.",
     "createProjectAction": "Create project",
-    "newSession": "New Meka session",
-    "newSessionForProject": "Start a session in {{project}}",
-    "newFormalSessionForProject": "Start a formal session in {{project}}",
-    "newRegularSessionForProject": "Start a regular session in {{project}}",
+    "newSession": "Nouvelle tâche Meka",
+    "newSessionForProject": "Démarrer une tâche dans {{project}}",
+    "newFormalSessionForProject": "Démarrer une tâche formelle dans {{project}}",
+    "newRegularSessionForProject": "Démarrer une tâche standard dans {{project}}",
     "projectNavigation": "Meka projects",
     "backToProjects": "Back to Meka projects",
     "builtin": "Built-in",
@@ -27282,7 +27242,7 @@
       "agents-md": "AGENTS.md"
     },
     "metadataTypeEmpty": "None",
-    "promptDescription": "Define the core prompt used when this role enters a Meka session.",
+    "promptDescription": "Définissez le prompt principal utilisé pour ce rôle dans une tâche Meka.",
     "rules": "Global rules",
     "rulesDescription": "Configure fixed role rules and select project rules or AGENTS.md files.",
     "addRule": "Add rule",
@@ -27317,7 +27277,7 @@
     "add": "Add",
     "remove": "Remove",
     "empty": "Create a Meka project to define reusable roles.",
-    "createRegularSessionHint": "Choose a role below, then start a regular session from the page header.",
+    "createRegularSessionHint": "Choisissez un rôle ci-dessous, puis démarrez une tâche standard depuis l’en-tête de la page.",
     "createFormalSessionHint": "Choose a role below and enter an Issue link in the formal workflow section.",
     "projectDetails": "Project details",
     "projectDetailsDescription": "Set the project name, working directory, and team-facing description.",
@@ -27326,7 +27286,7 @@
     "chooseDirectory": "Choose directory",
     "projectPathPickFailed": "Could not open the directory picker.",
     "additionalPaths": "Additional paths",
-    "additionalPathsDescription": "Search these directories for metadata and add them to Meka sessions as read-only reference directories.",
+    "additionalPathsDescription": "Rechercher les métadonnées dans ces répertoires et les ajouter aux tâches Meka comme répertoires de référence en lecture seule.",
     "addAdditionalPath": "Add path",
     "removeAdditionalPath": "Remove additional path",
     "additionalPathsEmpty": "No additional paths",
@@ -27334,12 +27294,12 @@
     "save": "Save",
     "delete": "Remove",
     "roles": "Roles",
-    "rolesDescription": "Select a role to edit its prompt or start a new session with it.",
+    "rolesDescription": "Sélectionnez un rôle pour modifier son prompt ou démarrer une nouvelle tâche avec ce rôle.",
     "newRole": "New role",
     "roleName": "Role name",
     "roleNameRequired": "Role name is required",
     "prompt": "Prompt",
-    "startSession": "Start session",
+    "startSession": "Démarrer une tâche",
     "saveRole": "Save role",
     "deleteRole": "Delete role",
     "metadata": "Metadata discovery",
@@ -27347,7 +27307,7 @@
     "metadataEmpty": "No project knowledge has been discovered yet.",
     "discover": "Discover metadata",
     "formal": "Formal workflow",
-    "formalDescription": "Connect Jira or GitLab and create sessions with a frozen Issue workflow.",
+    "formalDescription": "Connectez Jira ou GitLab pour créer des tâches avec un flux de travail d’issue figé.",
     "formalProvider": "Workflow type",
     "formalDisabled": "None",
     "jiraKey": "Jira project key",
@@ -27358,7 +27318,7 @@
     "gitRemoteNotFound": "Could not read a Git remote from the project directory.",
     "gitlabUrl": "Gitlab project URL",
     "issueLink": "Issue link",
-    "startFormal": "Start formal session",
+    "startFormal": "Démarrer une tâche formelle",
     "loading": "Loading…",
     "saved": "Saved",
     "resetBuiltinProjectTitle": "Reset the built-in project?",
@@ -27379,9 +27339,9 @@
     "sessionListTitle": "Meka Assistant",
     "formalSessions": "Formal",
     "regularSessions": "Regular",
-    "noSessions": "No Meka sessions yet.",
+    "noSessions": "Aucune tâche Meka pour le moment.",
     "unavailableProject": "Unavailable Meka project",
-    "legacySessions": "Legacy Meka sessions",
+    "legacySessions": "Anciennes tâches Meka",
     "legacySessionScope": "Legacy Meka · {{role}}",
     "legacyRoles": {
       "planner": "Planner",
@@ -27393,12 +27353,12 @@
     "gate": {
       "incomplete": {
         "title": "Configure the Meka P4 path",
-        "description": "Choose the P4 root in Settings and make sure at least one SAGA2 child directory is found before starting a SAGA2 session."
+        "description": "Dans les paramètres, sélectionnez la racine P4 et vérifiez qu’au moins un sous-répertoire SAGA2 est détecté avant de démarrer une tâche SAGA2."
       },
       "goSettings": "Open Settings"
     },
-    "expandSessions": "Expand Meka sessions",
-    "collapseSessions": "Collapse Meka sessions",
+    "expandSessions": "Développer les tâches Meka",
+    "collapseSessions": "Replier les tâches Meka",
     "draft": {
       "placeholder": "Hi Meka!"
     },
@@ -27412,7 +27372,7 @@
     },
     "formalPicker": {
       "title": "Start a formal workflow from {{provider}}",
-      "description": "Select an Issue for {{project}}. Its content will be frozen into the new session.",
+      "description": "Sélectionnez une issue pour {{project}}. Son contenu sera figé dans la nouvelle tâche.",
       "connectRequired": "{{provider}} is not connected. Configure the corresponding built-in Ghost, then retry.",
       "searchPlaceholder": "Search Issues…",
       "issueList": "Formal workflow Issues",
@@ -29295,117 +29255,8 @@
       }
     }
   },
-  "mekaSubmitScope": {
-    "title": "Choisir les fichiers",
-    "folders": "Dossiers",
-    "flat": "Liste à plat",
-    "scrollHint": "Faites défiler pour en voir plus",
-    "toggleFolder": "Déplier ou replier le dossier {{path}}",
-    "toggleFolderFiles": "Sélectionner les fichiers de {{path}} : {{countLabel}}",
-    "toggleMatchingFiles": "Sélectionner les correspondances dans {{path}} : {{countLabel}}",
-    "folderMatchingCount": "{{selected}} / {{total}} fichiers correspondants sélectionnés",
-    "count": "{{selected}} sur {{total}} sélectionnés",
-    "search": "Rechercher des chemins dans ce dépôt",
-    "repoPath": "Chemin dans le dépôt : {{path}}",
-    "all": "Tous les fichiers",
-    "selected": "Sélectionnés uniquement",
-    "suggested": "Suggérés",
-    "selectShown": "Sélectionner les fichiers affichés ({{count}})",
-    "clear": "Effacer la sélection",
-    "useSuggested": "Sélectionner les suggestions",
-    "empty": "Aucun fichier correspondant.",
-    "cancel": "Annuler la soumission",
-    "skip": "Ignorer ce dépôt",
-    "back": "Retour",
-    "save": "Enregistrer la sélection",
-    "continue": "Continuer",
-    "useCard": "Utiliser les commandes de la carte",
-    "useChooser": "Utiliser le sélecteur de fichiers",
-    "waiting": "En attente de la mise à jour de la carte…",
-    "failed": "L’action n’a pas été transmise. Réessayez ou utilisez les commandes de la carte."
-  },
   "mekaHostSubmit": {
-    "title": "Soumettre les modifications",
-    "ready": "Prêt à soumettre",
-    "agentAssist": "Agent aide à soumettre les modifications",
-    "executing": "Envoi en cours…",
-    "recoverable": "La soumission nécessite une vérification",
-    "outcomeUnknown": "Résultat de l’écriture inconnu",
-    "unknownWarning": "Le résultat de l’écriture est inconnu. Aucune nouvelle tentative automatique ne sera lancée. Vérifiez d’abord l’état distant.",
-    "waitingDependency": "En attente d’une dépendance",
-    "completed": "Terminé",
-    "cancelled": "Annulé",
-    "pending": "En attente",
-    "skipped": "Ignoré",
-    "waiting": "En attente",
-    "failed": "Échec",
-    "unknown": "Inconnu",
-    "partial": "Partiellement terminé",
-    "registered": "Enregistré",
-    "unregistered": "Non enregistré",
-    "ticket": "Ticket Jira",
-    "scope": "Fichiers à soumettre",
-    "review": "Mode de revue",
-    "reviewers": "Relecteurs",
-    "gitType": "Type de branche Git",
-    "summary": "Résumé",
-    "brief": "Description courte",
-    "analysis": "Analyse par Agent",
-    "missing": "Sélectionner une valeur",
-    "missingRequired": "Renseignez les champs obligatoires pour soumettre les modifications.",
-    "edit": "Modifier",
-    "editField": "Modifier {{field}}",
-    "create": "Créer une revue",
-    "append": "Ajouter à une revue existante",
-    "reviewNumber": "Revue n° {{id}}",
-    "changelist": "Liste de modifications {{id}}",
-    "cancel": "Annuler la soumission",
-    "assist": "Demander l’aide d’Agent",
-    "back": "Retour",
-    "confirm": "Confirmer et soumettre",
-    "done": "Enregistrer les modifications",
-    "target": "Cible de la soumission",
-    "skip": "Ignorer cette cible",
-    "unskip": "Inclure cette cible",
-    "refresh": "Actualiser les modifications",
-    "manualTicket": "Saisir la clé du ticket",
-    "invalidTicket": "Saisissez une clé Jira, par exemple SAGA-123.",
-    "closeInput": "Fermer le champ",
-    "reviewerLimit": "Sélectionnez de 1 à 3 relecteurs.",
-    "excluded": "Fichiers non pertinents exclus : {{count}}",
-    "touched": "Modifié dans cette tâche",
-    "dependency": "En attente du sous-dépôt {{path}}",
-    "retry": "Réessayer les cibles en échec",
-    "verify": "Vérifier l’état distant",
-    "recheck": "Vérifier à nouveau",
-    "logs": "Journal d’exécution",
-    "errorCode": "Code d’erreur",
-    "reason": "Motif",
-    "detail": "Détails",
-    "mergeRequest": "Demande de fusion",
-    "artifact": "Résultat de la soumission",
-    "tracking": "Suivre dans PSB",
-    "registration": "État de l’enregistrement : {{status}}",
     "readOnlyNotice": "Vue en lecture seule. Seul l'hôte de la tâche peut modifier ou confirmer la soumission."
-  },
-  "mekaSubmitFlow": {
-    "step": "Étape {{index}} sur {{total}}",
-    "waiting": "En attente de votre saisie",
-    "working": "L’Agent travaille…",
-    "paused": "Ce flux est en pause",
-    "receiptTitle": "Reçu de soumission",
-    "moreActions": "Plus d’actions",
-    "bodyLabel": "Contenu du flux",
-    "cardLabel": "Flux de soumission",
-    "actionsLabel": "Actions du flux",
-    "dispatching": "Envoi…",
-    "failed": "L’action n’a pas été transmise. Réessayez.",
-    "loading": "Chargement…",
-    "scopeUnavailable": "Impossible de charger la liste des fichiers.",
-    "choicesLabel": "Options",
-    "choicesEmpty": "Aucune option disponible.",
-    "selectedCount": "{{count}} sélectionnés",
-    "confirmSelection": "Confirmer la sélection"
   },
   "mekaWorkspaceTransfer": {
     "action": "Transférer l’occupation",

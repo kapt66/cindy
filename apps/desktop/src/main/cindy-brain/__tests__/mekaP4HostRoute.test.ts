@@ -246,7 +246,7 @@ describe('Meka workspace candidate discovery and scan', () => {
     await Promise.all([mkdir(clean), mkdir(failed), mkdir(dirty)]);
     await writeFile(path.join(dirty, 'new.uasset'), 'asset');
     await writeFile(path.join(dirty, 'note.txt'), 'changed');
-    const execP4 = vi.fn<ExecP4>(async ([command, flag], { directory: root }) => {
+    const execP4 = vi.fn<ExecP4>(async ([command, flag], { directory: root }): Promise<P4Record[]> => {
       if (root === failed) throw new P4CliDiagnostic('P4 fstat: workspace does not match the P4 client view');
       if (command === 'info') return [{ clientName: 'client', userName: 'user', clientRoot: root }];
       if (command === 'fstat' && flag === '-Rs' && root === dirty) return [{ depotFile: '//depot/new.uasset' }];

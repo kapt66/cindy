@@ -7715,17 +7715,20 @@ const registerIpcHandlers = () => {
       let collabScreenEpoch = 0;
       registerSessionDiscussionIpc({
         onAccessModeOff: sessionId => revokeSharedTaskPeersForSession(sessionId),
+        bindAccessModeHandler(handler) {
+          syncDiscussionAccessMode = handler;
+        },
         handle(channel, handler) {
-          if (channel === SESSION_DISCUSSION_IPC.getMode) readDiscussionMode = handler;
-          if (channel === SESSION_DISCUSSION_IPC.setAccessMode) {
-            syncDiscussionAccessMode = handler;
+          if (channel === SESSION_DISCUSSION_IPC.getMode) {
+            readDiscussionMode = handler;
+            ipcMain.handle(SESSION_DISCUSSION_IPC.getMode, handler);
             return;
           }
-          if (channel !== SESSION_DISCUSSION_IPC.setMode) {
-            ipcMain.handle(channel, handler);
+          if (channel === SESSION_DISCUSSION_IPC.post) {
+            ipcMain.handle(SESSION_DISCUSSION_IPC.post, handler);
             return;
           }
-          ipcMain.handle(channel, async (event, sessionId, mode, expectedOwnerGeneration) => {
+          ipcMain.handle(SESSION_DISCUSSION_IPC.setMode, async (event, sessionId, mode, expectedOwnerGeneration) => {
             if (!getDeviceLinkInvokeContext()) {
               assertTrustedAppRendererEvent(event);
               if (isCollabScreenLocked() || expectedOwnerGeneration !== getActiveDataOwnerPushStamp().ownerGeneration) {
@@ -7888,12 +7891,8 @@ const registerIpcHandlers = () => {
       }
       const disposeCollabIpc = registerMekaPsbCollabIpc({
         sharedTaskBridge,
-        ipc: {
-          handle(channel, handler) {
-            ipcMain.handle(channel, (event, ...args) => collabEvent.run(event, () => handler(event, ...args)));
-          },
-          removeHandler: channel => ipcMain.removeHandler(channel),
-        },
+        ipc: ipcMain,
+        runWithEvent: (event, handler) => collabEvent.run(event, handler),
         getMainWindow: () => mainWindowRef,
         getAuthState: authManager.getAuthState,
         getPsbOrigin: () => resolvePsbEndpoint().origin,

@@ -499,8 +499,7 @@
       "modelChanged": "此处无 {{from}}，改以 {{to}} 续之",
       "anotherComputer": "他机"
     },
-    "upgradeComputer": "此机 {{appName}} 之版本暂不支持移差事。请更新「{{name}}」上之 {{appName}} 而后再试。",
-    "menuItem": "于他机续之…"
+    "upgradeComputer": "此机 {{appName}} 之版本暂不支持移差事。请更新「{{name}}」上之 {{appName}} 而后再试。"
   },
   "taskMigration": {
     "project": "存放之处",
@@ -662,8 +661,7 @@
     "managementIntro": "理君所发起与所入之共享。",
     "returnToTasks": "归差事录",
     "closeAllLabel": "尽罢共享",
-    "closeAllDescription": "诸宾皆不能再访问，差事纪录仍留。",
-    "membersWithLimit": "成员 · {{count}} 人（宾至多 2 位）"
+    "closeAllDescription": "诸宾皆不能再访问，差事纪录仍留。"
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net 分享循邀请所定中转；旧版分享仍经 Cindy 官方中转。",
@@ -3453,9 +3451,7 @@
         "xDescription": "观动态",
         "xiaohongshuLabel": "小红书",
         "xiaohongshuDescription": "观中文篇什",
-        "openFailed": "未能启链接，请察系统浏览器之设",
-        "discordLabel": "Discord",
-        "discordDescription": "入社区"
+        "openFailed": "未能启链接，请察系统浏览器之设"
       },
       "version": {
         "loading": "方测…",
@@ -4774,9 +4770,7 @@
           "headerNamePlaceholder": "Header-Name",
           "headerValuePlaceholder": "value",
           "addHeader": "增请求头",
-          "removeRow": "删此行",
-          "models": "模型",
-          "modelIdPlaceholder": "model-id"
+          "removeRow": "删此行"
         },
         "wireProtocol": {
           "responses": "OpenAI Responses（原生）",
@@ -5379,10 +5373,7 @@
           "addAnotherAccount": "登录他个 Google 名籍",
           "signingInHint": "请于所启浏览器视窗竟 Google 登录。",
           "cliSetupHint": "于下安装本机 Antigravity CLI 后，将自进 Google 登录。"
-        },
-        "closeAria": "阖",
-        "groupCustom": "自定",
-        "authorizeInBrowser": "于浏览器授权"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -6323,10 +6314,6 @@
         "codex": {
           "label": "Codex",
           "description": "Cindy 记忆既停，Codex 用其自带之记忆"
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "存长差事之压缩摘要于 Cindy 记忆，以供后来 Pi 差事续用"
         }
       },
       "agent": {
@@ -8718,9 +8705,7 @@
         "title": "许吾他机用此机之模",
         "hint": "开之，吾之他机可用此机之供方；Agent 运于此机，用此机之登录与配额。不与他人共之。",
         "writeFailed": "设未能存，请再试"
-      },
-      "keepAwakeHint": "打开后此机不入休眠，后台之 Agent 与定时差事可持续运行(仍可关显示器 / 锁屏)。",
-      "keepAwakeIncluded": "已含于隐私画面：此机不眠。"
+      }
     },
     "imBot": {
       "beta": "Beta",
@@ -10635,6 +10620,8 @@
         "pickDetail": "其发请求时，Cindy 将弹系统选择窗口；择何者、与不与，皆由君亲决，罢之则其一无所得。",
         "workspace": "可请于侧栏为案之卷匣立差事入口",
         "workspaceDetail": "其发请求时，或由君亲择卷匣，或于确认卡上观完整路径后再决；其处置君所发之调用时，当前差事工作目录内之子卷匣可径用，不另确认。卷匣已有差事者径复用之，不重立。所立仅为空差事，不自行运行。",
+        "mekaP4": "用此机 P4 工作区",
+        "mekaP4Detail": "察差事工作区之改动，为获准之送审备置、暂搁或清理变更单。",
         "sessionContext": "可知当前差事所用之案卷匣位置",
         "sessionContextDetail": "仅于其为当前差事效力时告以位置(差事编号与案卷匣路径)，不含文件内容，亦不因此得文件访问之权。",
         "liveScreen": "于手机或他电脑观并操器物之画面",
@@ -10982,6 +10969,7 @@
         "slotLibrary": "久藏之库",
         "slotSkill": "Agent 技艺",
         "slotWorkspace": "工作区差事",
+        "slotMekaP4": "Meka P4 工作区",
         "slotMcpr": "MCPRouter 能力网关",
         "slotReveal": "文件管理器定位"
       },
@@ -11336,27 +11324,7 @@
         "downloadExplanation": "累计下载请求次数：每成功取得安装包下载地址，计一次，含更新、重新安装及重取地址之重试；非成功安装之数。",
         "downloadsValue": "取下 {{value}}",
         "usesValue": "用 {{value}}",
-        "usesExplanation": "今共享范围内各版本累计之工具调用次数。",
-        "author": {
-          "title": "活跃装置",
-          "average": "近 7 日均数",
-          "caption": "以 UTC 计日。一装置可见于数项，总数每日仅计每装置一次。",
-          "kind": "分项",
-          "below_minimum": "少于 5",
-          "suppressed": "已隐",
-          "unavailable": "尚无资料",
-          "kinds": {
-            "total": "总数",
-            "tool": "工具调用",
-            "execution": "执行",
-            "main-view": "法器页",
-            "panel": "侧栏面板",
-            "task-view": "任务页",
-            "card-action": "卡片操作",
-            "control-point": "控制点",
-            "engine-turn": "引擎回合"
-          }
-        }
+        "usesExplanation": "今共享范围内各版本累计之工具调用次数。"
       },
       "contribution": {
         "unreadReview": "有新处置之果",
@@ -12035,8 +12003,7 @@
           "quarantine-failed": "隔离移置不成",
           "remove-failed": "删去目录不成"
         }
-      },
-      "empty": "无 worktree 待回收，庭除已净。"
+      }
     },
     "awayFromComputer": {
       "title": "离座之时",
@@ -17506,7 +17473,7 @@
   },
   "newChat": {
     "remoteProject": {
-      "sessionActive": "项目任务运行中，稍后再试。",
+      "sessionActive": "项目差事运行中，稍后再试。",
       "quotaExceeded": "个人远程项目已满额。",
       "nameConflict": "此项目名已用，另择一名。",
       "quotaUsage": "已用 {{used}} / {{limit}} 个项目",
@@ -18823,10 +18790,7 @@
       "sparseScopeLoadFailed": "暂未能读取此仓库的检出所及。可重试，或改用全境工作区。",
       "sparseScopeRetry": "重试",
       "tooltipNewSparse": "将别辟轻简 worktree（{{profile}}）",
-      "tooltipOneOffSparse": "唯此役别辟轻简 worktree（{{profile}}），不改本项目旧制",
-      "exitExistingAria": "退出 worktree，归主目录",
-      "exitNewAria": "关新建 worktree，归主目录",
-      "exitOneOffAria": "撤此番 worktree，归主目录"
+      "tooltipOneOffSparse": "唯此役别辟轻简 worktree（{{profile}}），不改本项目旧制"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理闲置 worktree 与分支",
@@ -21132,9 +21096,7 @@
         "moreDevices": "余机",
         "deviceBar": "分机签列",
         "barShown": "显",
-        "barHidden": "隐",
-        "label": "陈列之式",
-        "list": "合为一列"
+        "barHidden": "隐"
       },
       "foldAll": {
         "collapseGroups": "尽收诸组",
@@ -21491,8 +21453,7 @@
         "compactNothing": "无可压缩者",
         "sessionBranches": "差事分支",
         "copySessionLink": "录差事链接",
-        "mutedByProject": "随业",
-        "moveToProjectRunningBlocked": "差事方行，毕后再移"
+        "mutedByProject": "随业"
       },
       "sessionBranches": {
         "title": "差事分支",
@@ -25014,8 +24975,7 @@
       "companionNeedsUpdate": "须更版",
       "companionNeedsUpdateTip": "请先更「{{device}}」上之 Cindy，再邀其同伴共事。",
       "remoteCompanionHint": "将在「{{device}}」以此同伴身行之，沿用彼机所存记忆、Skill 与模型之设。",
-      "providerModelMismatch": "所選供方 {{provider}} 不供型號 {{model}}，請易來源或型號而後建 Worker。",
-      "temporaryWorker": "临时 Worker"
+      "providerModelMismatch": "所選供方 {{provider}} 不供型號 {{model}}，請易來源或型號而後建 Worker。"
     },
     "rolePill": {
       "unread": "新报未读",
@@ -28801,117 +28761,8 @@
       }
     }
   },
-  "mekaSubmitScope": {
-    "title": "择文件",
-    "folders": "目录",
-    "flat": "平列",
-    "scrollHint": "滚动以览余项",
-    "toggleFolder": "展叠目录 {{path}}",
-    "toggleFolderFiles": "勾选 {{path}} 之文件：{{countLabel}}",
-    "toggleMatchingFiles": "勾选 {{path}} 之相合文件：{{countLabel}}",
-    "folderMatchingCount": "已择 {{selected}} / {{total}} 个相合文件",
-    "count": "已择 {{selected}} / {{total}} 项",
-    "search": "检索仓内路径",
-    "repoPath": "仓内路径：{{path}}",
-    "all": "诸文件",
-    "selected": "仅览已择",
-    "suggested": "所荐",
-    "selectShown": "尽择当前 {{count}} 项",
-    "clear": "清所择",
-    "useSuggested": "从所荐",
-    "empty": "无相合之文件。",
-    "cancel": "罢此提交",
-    "skip": "略此仓库",
-    "back": "返",
-    "save": "存所择",
-    "continue": "续",
-    "useCard": "用原卡",
-    "useChooser": "用文件选择器",
-    "waiting": "俟卡更新…",
-    "failed": "此举未达。请重试，或用原卡。"
-  },
   "mekaHostSubmit": {
-    "title": "呈交所改",
-    "ready": "已备",
-    "agentAssist": "Agent 方助呈交",
-    "executing": "方呈交…",
-    "recoverable": "呈交待理",
-    "outcomeUnknown": "写入未卜",
-    "unknownWarning": "写入未卜。系统不自重试，宜先核远端。",
-    "waitingDependency": "待所依",
-    "completed": "已毕",
-    "cancelled": "已罢",
-    "pending": "待理",
-    "skipped": "已略",
-    "waiting": "方候",
-    "failed": "未成",
-    "unknown": "未明",
-    "partial": "部分已毕",
-    "registered": "已录",
-    "unregistered": "未录",
-    "ticket": "Jira 票",
-    "scope": "呈交所及",
-    "review": "评议之法",
-    "reviewers": "评者",
-    "gitType": "Git 分支之类",
-    "summary": "呈交摘要",
-    "brief": "略述",
-    "analysis": "Agent 析义",
-    "missing": "待择",
-    "missingRequired": "必填诸项既备，方可确认呈交。",
-    "edit": "改",
-    "editField": "改{{field}}",
-    "create": "立新评议",
-    "append": "附入已有评议",
-    "reviewNumber": "评议 #{{id}}",
-    "changelist": "更易清单 {{id}}",
-    "cancel": "姑缓呈交",
-    "assist": "请 Agent 相助",
-    "back": "返上一步",
-    "confirm": "确认呈交",
-    "done": "定此改动",
-    "target": "呈交所向",
-    "skip": "略此目标",
-    "unskip": "复纳此目标",
-    "refresh": "重取所改",
-    "manualTicket": "自录票号",
-    "invalidTicket": "请输入 Jira 票号，如 SAGA-123。",
-    "closeInput": "闭输入",
-    "reviewerLimit": "择评者一至三人。",
-    "excluded": "已屏无涉文件 {{count}} 个",
-    "touched": "本差事所改",
-    "dependency": "待子库 {{path}}",
-    "retry": "重试未成诸项",
-    "verify": "核远端之状",
-    "recheck": "重核",
-    "logs": "行事之录",
-    "errorCode": "错号",
-    "reason": "缘由",
-    "detail": "详目",
-    "mergeRequest": "合并之请",
-    "artifact": "呈交之果",
-    "tracking": "观 PSB 台账",
-    "registration": "登簿之状：{{status}}",
     "readOnlyNotice": "仅可览视：惟任务所在本机可改定或准呈。"
-  },
-  "mekaSubmitFlow": {
-    "step": "第 {{index}}/{{total}} 步",
-    "waiting": "候君操作",
-    "working": "Agent 方理…",
-    "paused": "此流程已暂停",
-    "receiptTitle": "提交回执",
-    "moreActions": "余者操作",
-    "bodyLabel": "流程内容",
-    "cardLabel": "提交流程",
-    "actionsLabel": "流程操作",
-    "dispatching": "方遣…",
-    "failed": "此举未达，请再试。",
-    "loading": "方载…",
-    "scopeUnavailable": "未能读取文件清单。",
-    "choicesLabel": "所择之项",
-    "choicesEmpty": "无可择之项。",
-    "selectedCount": "已择 {{count}} 项",
-    "confirmSelection": "定所择"
   },
   "mekaSkills": {
     "back": "返回 Meka 技能",

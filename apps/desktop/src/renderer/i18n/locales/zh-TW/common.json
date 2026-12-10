@@ -499,8 +499,7 @@
       "modelChanged": "這裡沒有 {{from}}，改用 {{to}} 繼續",
       "anotherComputer": "另一台電腦"
     },
-    "upgradeComputer": "這台電腦的 {{appName}} 版本暫不支援移動任務。請更新「{{name}}」上的 {{appName}} 後再試。",
-    "menuItem": "在另一台電腦繼續…"
+    "upgradeComputer": "這台電腦的 {{appName}} 版本暫不支援移動任務。請更新「{{name}}」上的 {{appName}} 後再試。"
   },
   "taskMigration": {
     "project": "儲存位置",
@@ -662,8 +661,7 @@
     "managementIntro": "管理你發起和加入的共享。",
     "returnToTasks": "返回任務清單",
     "closeAllLabel": "取消全部共享",
-    "closeAllDescription": "所有訪客將無法繼續存取，任務記錄保留。",
-    "membersWithLimit": "成員 · {{count}} 人（最多 2 位訪客）"
+    "closeAllDescription": "所有訪客將無法繼續存取，任務記錄保留。"
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net 分享使用邀請指定的中繼；舊版分享仍經 Cindy 官方中繼。",
@@ -3453,9 +3451,7 @@
         "xDescription": "關注動態",
         "xiaohongshuLabel": "小紅書",
         "xiaohongshuDescription": "關注中文內容",
-        "openFailed": "無法開啟連結，請檢查系統瀏覽器設定",
-        "discordLabel": "Discord",
-        "discordDescription": "加入社群"
+        "openFailed": "無法開啟連結，請檢查系統瀏覽器設定"
       },
       "version": {
         "loading": "檢測中…",
@@ -4776,9 +4772,7 @@
           "headerNamePlaceholder": "Header-Name",
           "headerValuePlaceholder": "value",
           "addHeader": "新增請求標頭",
-          "removeRow": "刪除該行",
-          "models": "模型",
-          "modelIdPlaceholder": "model-id"
+          "removeRow": "刪除該行"
         },
         "wireProtocol": {
           "responses": "OpenAI Responses（原生）",
@@ -5379,10 +5373,7 @@
           "addAnotherAccount": "登入其他 Google 帳號",
           "signingInHint": "請在開啟的瀏覽器視窗中完成 Google 登入。",
           "cliSetupHint": "在下方安裝本機 Antigravity CLI 後，將自動進入 Google 登入。"
-        },
-        "closeAria": "關閉",
-        "groupCustom": "自訂",
-        "authorizeInBrowser": "在瀏覽器中授權"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -6323,10 +6314,6 @@
         "codex": {
           "label": "Codex",
           "description": "Cindy 記憶關閉時，Codex 使用它自帶的記憶"
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "將長任務的壓縮摘要儲存到 Cindy 記憶，供後續 Pi 任務繼續使用"
         }
       },
       "agent": {
@@ -8718,9 +8705,7 @@
         "title": "讓我的其他電腦用本機模型",
         "hint": "開啟後，你的其他電腦可以用這臺電腦上的模型供應商，Agent 在這臺電腦上執行，用這臺電腦的登入和配額。不會分享給別人。",
         "writeFailed": "設定未能儲存，請重試"
-      },
-      "keepAwakeHint": "開啟後本機不會進入休眠，背景中的 Agent 與定時任務可持續執行（仍可關閉顯示器或鎖定螢幕）。",
-      "keepAwakeIncluded": "已包含在隱私畫面中：電腦不會進入睡眠。"
+      }
     },
     "imBot": {
       "beta": "Beta",
@@ -10669,6 +10654,8 @@
         "pickDetail": "它發起請求時，Cindy 會彈出系統選擇視窗；選哪個、給不給，都由你親手決定，取消則它什麼都拿不到。",
         "workspace": "可請求為專案資料夾在側邊欄建立任務入口",
         "workspaceDetail": "它發起請求時，由你親手選擇資料夾，或在確認卡上看到完整路徑後再決定；它正在處理你發起的呼叫時，目前任務工作目錄內的子資料夾可直接使用，不再單獨確認。資料夾已有任務時直接重複使用，不重複建立。建立的只是空任務，不會自動開始執行。",
+        "mekaP4": "使用本機 P4 工作區",
+        "mekaP4Detail": "讀取任務工作區的變更，並為已授權的送審準備、擱置或清理變更單。",
         "sessionContext": "可獲知目前任務正在使用的專案資料夾位置",
         "sessionContextDetail": "只在它為目前任務工作時告知位置資訊（任務編號與專案資料夾路徑），不包含檔案內容，也不因此獲得檔案存取權。",
         "liveScreen": "在手機或其他電腦上檢視與操作裝置畫面",
@@ -10996,6 +10983,7 @@
         "slotLibrary": "持久作品庫",
         "slotSkill": "Agent 技能",
         "slotWorkspace": "工作區任務",
+        "slotMekaP4": "Meka P4 工作區",
         "slotMcpr": "MCPRouter 能力閘道器",
         "slotReveal": "檔案管理器定位"
       },
@@ -11350,27 +11338,7 @@
         "downloadExplanation": "累計下載請求次數：成功取得安裝包下載位址後計一次，包括更新、重新安裝及重新取得位址的重試；不代表成功安裝次數。",
         "downloadsValue": "{{value}} 次下載",
         "usesValue": "{{value}} 次使用",
-        "usesExplanation": "目前共享範圍內各版本累計的工具呼叫次數。",
-        "author": {
-          "title": "活躍裝置",
-          "average": "近 7 天日平均",
-          "caption": "按 UTC 日曆日統計。同一裝置可出現在多個分項。總數每日只計每台裝置一次。",
-          "kind": "分項",
-          "below_minimum": "少於 5",
-          "suppressed": "已隱藏",
-          "unavailable": "暫無資料",
-          "kinds": {
-            "total": "總數",
-            "tool": "工具呼叫",
-            "execution": "執行",
-            "main-view": "插件頁面",
-            "panel": "側欄面板",
-            "task-view": "任務頁面",
-            "card-action": "卡片操作",
-            "control-point": "控制點",
-            "engine-turn": "引擎回合"
-          }
-        }
+        "usesExplanation": "目前共享範圍內各版本累計的工具呼叫次數。"
       },
       "contribution": {
         "unreadReview": "有新的處理結果",
@@ -12035,8 +12003,7 @@
           "quarantine-failed": "隔離移動失敗",
           "remove-failed": "刪除目錄失敗"
         }
-      },
-      "empty": "沒有等待回收的 worktree"
+      }
     },
     "awayFromComputer": {
       "title": "離開電腦時",
@@ -17506,7 +17473,7 @@
   },
   "newChat": {
     "remoteProject": {
-      "sessionActive": "專案工作階段正在執行，請稍後再試。",
+      "sessionActive": "專案任務正在執行，請稍後再試。",
       "quotaExceeded": "已達個人遠端專案數量上限。",
       "nameConflict": "專案名稱已存在，請換一個名稱。",
       "quotaUsage": "已用 {{used}} / {{limit}} 個專案",
@@ -18823,10 +18790,7 @@
       "sparseScopeLoadFailed": "暫時無法讀取這個倉庫的檢出範圍。可以重試，或改用完整工作區。",
       "sparseScopeRetry": "重試",
       "tooltipNewSparse": "將新建輕量 worktree（{{profile}}）",
-      "tooltipOneOffSparse": "僅本次任務新建輕量 worktree（{{profile}}），不影響本專案預設開關",
-      "exitExistingAria": "退出 worktree，回到主目錄",
-      "exitNewAria": "關閉新建 worktree，回到主目錄",
-      "exitOneOffAria": "取消本次 worktree，回到主目錄"
+      "tooltipOneOffSparse": "僅本次任務新建輕量 worktree（{{profile}}），不影響本專案預設開關"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理閒置 worktree 與分支",
@@ -21132,9 +21096,7 @@
         "moreDevices": "更多裝置",
         "deviceBar": "裝置標籤列",
         "barShown": "顯示",
-        "barHidden": "隱藏",
-        "label": "列表顯示方式",
-        "list": "單一列表"
+        "barHidden": "隱藏"
       },
       "foldAll": {
         "collapseGroups": "收起所有分組",
@@ -21491,8 +21453,7 @@
         "compactNothing": "暫無可壓縮內容",
         "sessionBranches": "任務分支",
         "copySessionLink": "複製任務連結",
-        "mutedByProject": "跟隨專案",
-        "moveToProjectRunningBlocked": "任務正在執行，結束後再移動"
+        "mutedByProject": "跟隨專案"
       },
       "sessionBranches": {
         "title": "任務分支",
@@ -25014,8 +24975,7 @@
       "companionNeedsUpdate": "需更新",
       "companionNeedsUpdateTip": "請先更新「{{device}}」上的 Cindy，再拉取這台電腦上的夥伴參與協同。",
       "remoteCompanionHint": "將在「{{device}}」上以該夥伴身份執行，沿用那台電腦上的記憶、Skill 與模型設定。",
-      "providerModelMismatch": "所選供應商 {{provider}} 不提供模型 {{model}}，請重新選擇來源或模型後再建立 Worker。",
-      "temporaryWorker": "臨時 Worker"
+      "providerModelMismatch": "所選供應商 {{provider}} 不提供模型 {{model}}，請重新選擇來源或模型後再建立 Worker。"
     },
     "rolePill": {
       "unread": "未讀更新",
@@ -29272,117 +29232,8 @@
       }
     }
   },
-  "mekaSubmitScope": {
-    "title": "選擇檔案",
-    "folders": "目錄",
-    "flat": "平鋪",
-    "scrollHint": "捲動查看更多檔案",
-    "toggleFolder": "展開或摺疊目錄 {{path}}",
-    "toggleFolderFiles": "勾選 {{path}} 下的檔案：{{countLabel}}",
-    "toggleMatchingFiles": "勾選 {{path}} 下相符的檔案：{{countLabel}}",
-    "folderMatchingCount": "已選 {{selected}} / {{total}} 個相符檔案",
-    "count": "已選 {{selected}} / {{total}} 個檔案",
-    "search": "搜尋儲存庫內的路徑",
-    "repoPath": "儲存庫內的路徑：{{path}}",
-    "all": "全部檔案",
-    "selected": "只看已選",
-    "suggested": "建議",
-    "selectShown": "全選目前顯示的 {{count}} 個",
-    "clear": "清除選取",
-    "useSuggested": "使用建議",
-    "empty": "沒有符合條件的檔案。",
-    "cancel": "取消提交",
-    "skip": "略過此儲存庫",
-    "back": "返回",
-    "save": "儲存選取",
-    "continue": "繼續",
-    "useCard": "使用原卡片",
-    "useChooser": "使用檔案選擇器",
-    "waiting": "等待卡片更新…",
-    "failed": "操作未送達。請重試，或使用原卡片。"
-  },
   "mekaHostSubmit": {
-    "title": "提交變更",
-    "ready": "已就緒",
-    "agentAssist": "Agent 正在協助提交",
-    "executing": "正在提交…",
-    "recoverable": "提交需要處理",
-    "outcomeUnknown": "寫入結果未知",
-    "unknownWarning": "寫入結果未知。系統不會自動重試。請先確認遠端狀態。",
-    "waitingDependency": "正在等待相依項目",
-    "completed": "已完成",
-    "cancelled": "已取消",
-    "pending": "待處理",
-    "skipped": "已略過",
-    "waiting": "等待中",
-    "failed": "失敗",
-    "unknown": "未知",
-    "partial": "部分完成",
-    "registered": "已登記",
-    "unregistered": "未登記",
-    "ticket": "Jira Issue",
-    "scope": "提交範圍",
-    "review": "審查方式",
-    "reviewers": "審查人員",
-    "gitType": "Git 分支類型",
-    "summary": "提交摘要",
-    "brief": "簡述",
-    "analysis": "Agent 解讀",
-    "missing": "待選擇",
-    "missingRequired": "填妥必填項目後即可確認提交。",
-    "edit": "修改",
-    "editField": "修改{{field}}",
-    "create": "建立審查",
-    "append": "附加至既有審查",
-    "reviewNumber": "審查 #{{id}}",
-    "changelist": "變更清單 {{id}}",
-    "cancel": "暫不提交",
-    "assist": "請 Agent 協助",
-    "back": "上一步",
-    "confirm": "確認並提交",
-    "done": "確定",
-    "target": "提交目標",
-    "skip": "略過此目標",
-    "unskip": "恢復此目標",
-    "refresh": "重新整理變更",
-    "manualTicket": "手動輸入單號",
-    "invalidTicket": "請輸入 Jira 單號，例如 SAGA-123。",
-    "closeInput": "關閉輸入",
-    "reviewerLimit": "選擇 1 至 3 名審查人員。",
-    "excluded": "已排除 {{count}} 個無關檔案",
-    "touched": "本任務的變更",
-    "dependency": "等待子儲存庫 {{path}}",
-    "retry": "重試失敗的項目",
-    "verify": "確認遠端狀態",
-    "recheck": "重新檢查",
-    "logs": "執行記錄",
-    "errorCode": "錯誤碼",
-    "reason": "原因",
-    "detail": "詳細資料",
-    "mergeRequest": "合併請求",
-    "artifact": "提交結果",
-    "tracking": "查看 PSB 台帳",
-    "registration": "登記狀態：{{status}}",
     "readOnlyNotice": "唯讀檢視：僅任務所屬電腦可編輯或確認提交。"
-  },
-  "mekaSubmitFlow": {
-    "step": "第 {{index}}/{{total}} 步",
-    "waiting": "等待你操作",
-    "working": "Agent 正在處理…",
-    "paused": "流程已暫停",
-    "receiptTitle": "提交回執",
-    "moreActions": "更多操作",
-    "bodyLabel": "流程內容",
-    "cardLabel": "提交流程",
-    "actionsLabel": "流程操作",
-    "dispatching": "正在傳送…",
-    "failed": "操作未送達，請重試。",
-    "loading": "正在載入…",
-    "scopeUnavailable": "無法載入檔案清單。",
-    "choicesLabel": "候選項",
-    "choicesEmpty": "沒有可選項。",
-    "selectedCount": "已選 {{count}} 項",
-    "confirmSelection": "確認選取"
   },
   "mekaWorkspaceTransfer": {
     "action": "轉移佔用",

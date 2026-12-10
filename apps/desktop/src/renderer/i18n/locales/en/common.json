@@ -499,8 +499,7 @@
       "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
       "anotherComputer": "another computer"
     },
-    "upgradeComputer": "This computer’s {{appName}} version does not support moving sessions. Update {{appName}} on “{{name}}” to use this feature.",
-    "menuItem": "Continue on another computer…"
+    "upgradeComputer": "This computer’s {{appName}} version does not support moving sessions. Update {{appName}} on “{{name}}” to use this feature."
   },
   "taskMigration": {
     "project": "Save location",
@@ -662,8 +661,7 @@
     "managementIntro": "Manage the sessions you share and join.",
     "returnToTasks": "Back to Sessions",
     "closeAllLabel": "Stop All Sharing",
-    "closeAllDescription": "Guests will lose access. Session history is kept.",
-    "membersWithLimit": "Members · {{count}} (up to 2 guests)"
+    "closeAllDescription": "Guests will lose access. Session history is kept."
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net shares use the relay specified in the invitation; legacy shares still use the Cindy relay.",
@@ -3453,9 +3451,7 @@
         "xDescription": "Follow updates",
         "xiaohongshuLabel": "Xiaohongshu",
         "xiaohongshuDescription": "Follow Chinese content",
-        "openFailed": "Unable to open the link. Check your system browser settings.",
-        "discordLabel": "Discord",
-        "discordDescription": "Join the community"
+        "openFailed": "Unable to open the link. Check your system browser settings."
       },
       "version": {
         "loading": "Detecting…",
@@ -4776,9 +4772,7 @@
           "headerNamePlaceholder": "Header-Name",
           "headerValuePlaceholder": "value",
           "addHeader": "Add header",
-          "removeRow": "Remove row",
-          "models": "Models",
-          "modelIdPlaceholder": "model-id"
+          "removeRow": "Remove row"
         },
         "wireProtocol": {
           "responses": "OpenAI Responses (native)",
@@ -5379,10 +5373,7 @@
           "addAnotherAccount": "Sign in to another Google account",
           "signingInHint": "Complete Google sign-in in the browser window that opens.",
           "cliSetupHint": "Install the local Antigravity CLI below to continue to Google sign-in automatically."
-        },
-        "closeAria": "Close",
-        "groupCustom": "Custom",
-        "authorizeInBrowser": "Authorize in browser"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -6323,10 +6314,6 @@
         "codex": {
           "label": "Codex",
           "description": "When Cindy memory is off, Codex uses its own built-in memory."
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "Saves long-session compression summaries to Cindy memory for future Pi sessions."
         }
       },
       "agent": {
@@ -8718,9 +8705,7 @@
         "title": "Let my other computers use this computer’s models",
         "hint": "When on, your other computers can use the providers on this computer. The Agent runs here, using this computer’s sign-in and quota. Nothing is shared with other people.",
         "writeFailed": "Couldn't save this setting. Try again."
-      },
-      "keepAwakeHint": "When enabled, this machine won't go to sleep, so background agents and scheduled tasks keep running (you can still turn off the display or lock the screen).",
-      "keepAwakeIncluded": "Included in the privacy screen: this computer won't sleep."
+      }
     },
     "imBot": {
       "beta": "Beta",
@@ -10670,7 +10655,7 @@
         "workspace": "Can ask to create a session entry for a project folder in the sidebar",
         "workspaceDetail": "When it asks, you either pick the folder yourself or see the full path on a confirmation card before deciding; while it is handling a call you started, subfolders inside the current session's working directory are used directly without an extra prompt. Folders that already have a session are reused, and what gets created is an empty session — nothing starts running on its own.",
         "mekaP4": "Use the local P4 workspace",
-        "mekaP4Detail": "Inspect changes and prepare, shelve or clean up changelists for an authorized review in the task workspace.",
+        "mekaP4Detail": "Inspect changes in the session workspace and prepare, shelve, or clean up changelists for an authorized review.",
         "sessionContext": "Can learn which project folder the current session is working in",
         "sessionContextDetail": "Shares only location facts (session ID and project folder path) while it works for the current session — no file contents, and no file access is granted.",
         "liveScreen": "View and control device screens on your phone or other computers",
@@ -11353,27 +11338,7 @@
         "downloadExplanation": "Cumulative download URL requests. Each package URL that is issued counts once, including updates, reinstalls and retries that request a new URL. This is not a count of completed installations.",
         "downloadsValue": "{{value}} downloads",
         "usesValue": "{{value}} uses",
-        "usesExplanation": "Cumulative shared tool calls across all releases in the authorized audience.",
-        "author": {
-          "title": "Active devices",
-          "average": "7-day daily average",
-          "caption": "Days use UTC. A device can appear in several categories. The total counts each device once per day.",
-          "kind": "Category",
-          "below_minimum": "Fewer than 5",
-          "suppressed": "Hidden",
-          "unavailable": "No data",
-          "kinds": {
-            "total": "Total",
-            "tool": "Tool calls",
-            "execution": "Executions",
-            "main-view": "Plugin pages",
-            "panel": "Side panels",
-            "task-view": "Task pages",
-            "card-action": "Card actions",
-            "control-point": "Control points",
-            "engine-turn": "Engine turns"
-          }
-        }
+        "usesExplanation": "Cumulative shared tool calls across all releases in the authorized audience."
       },
       "contribution": {
         "unreadReview": "New plugin result",
@@ -12038,8 +12003,7 @@
           "quarantine-failed": "Could not quarantine directory",
           "remove-failed": "Could not remove directory"
         }
-      },
-      "empty": "No worktrees awaiting cleanup"
+      }
     },
     "awayFromComputer": {
       "title": "When You're Away",
@@ -18834,10 +18798,7 @@
       "sparseScopeLoadFailed": "Couldn’t read checkout scopes for this repository. Retry, or continue with a full workspace.",
       "sparseScopeRetry": "Retry",
       "tooltipNewSparse": "Starts in a lightweight worktree ({{profile}})",
-      "tooltipOneOffSparse": "Creates a lightweight worktree ({{profile}}) for this session only; project default stays off",
-      "exitExistingAria": "Leave worktree and return to main folder",
-      "exitNewAria": "Turn off new worktree and return to main folder",
-      "exitOneOffAria": "Cancel one-off worktree and return to main folder"
+      "tooltipOneOffSparse": "Creates a lightweight worktree ({{profile}}) for this session only; project default stays off"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Clean up idle worktrees & branches",
@@ -21143,9 +21104,7 @@
         "moreDevices": "More devices",
         "deviceBar": "Device bar",
         "barShown": "Show",
-        "barHidden": "Hide",
-        "label": "List layout",
-        "list": "Single list"
+        "barHidden": "Hide"
       },
       "foldAll": {
         "collapseGroups": "Collapse all groups",
@@ -21502,8 +21461,7 @@
         "compactNothing": "Nothing to compact yet",
         "sessionBranches": "Session branches",
         "copySessionLink": "Copy session link",
-        "mutedByProject": "From project",
-        "moveToProjectRunningBlocked": "This session is running. Move it after it finishes."
+        "mutedByProject": "From project"
       },
       "sessionBranches": {
         "title": "Session branches",
@@ -24967,7 +24925,7 @@
         "localDirectory": "Local · {{name}}",
         "remote": "Remote · {{project}} · {{instance}}"
       },
-      "enableCollabDescription": "This task becomes the Lead: it assigns work and checks the results. The Worker is a separate Agent that does the work and reports back.",
+      "enableCollabDescription": "This session becomes the Lead: it assigns work and checks the results. The Worker is a separate Agent that does the work and reports back.",
       "templateLabel": "What the Worker Does",
       "templates": {
         "developer": {
@@ -25025,8 +24983,7 @@
       "companionNeedsUpdate": "Update required",
       "companionNeedsUpdateTip": "Update Cindy on “{{device}}” to invite Buddies from that computer.",
       "remoteCompanionHint": "Runs as this Buddy on “{{device}}”, reusing its memory, Skills, and model settings there.",
-      "providerModelMismatch": "The selected provider {{provider}} does not offer model {{model}}. Choose a matching provider and model before creating the Worker.",
-      "temporaryWorker": "Temporary Worker"
+      "providerModelMismatch": "The selected provider {{provider}} does not offer model {{model}}. Choose a matching provider and model before creating the Worker."
     },
     "rolePill": {
       "unread": "Unread update",
@@ -27142,7 +27099,7 @@
     "scanStageCollectWorkspaces": "Collect workspaces",
     "scanStageP4": "Scan local P4",
     "scanStagePsb": "Look up PSB repositories",
-    "waitForTasks": "Waiting for background tasks…",
+    "waitForTasks": "Waiting for background operations to finish…",
     "loadingReviewers": "Loading reviewers…",
     "loadingJira": "Searching Jira issues…",
     "loadingDiff": "Loading changes…",
@@ -27188,7 +27145,7 @@
     "diagStatusSkipped": "Skipped",
     "diagStatusUnavailable": "Unavailable",
     "diagEnvironment": "Environment and PSB",
-    "diagSessionRepos": "Task and repositories",
+    "diagSessionRepos": "Session and repositories",
     "diagP4": "P4 CLI",
     "diagEvents": "Recent events",
     "diagHostLogs": "Host logs",
@@ -27358,7 +27315,7 @@
     "configUnavailableTitle": "Project configuration can’t be loaded",
     "configUnavailableDescription": "Cindy can’t read the project configuration at {{path}}. This happens after the directory is moved or deleted; remove the project registration to choose a directory again.",
     "removeProjectRegistrationTitle": "Remove the project registration for {{name}}?",
-    "removeProjectRegistrationDescription": "Only the app's project registration is removed. Tasks created in this project stay in your task list.",
+    "removeProjectRegistrationDescription": "Only the project registration is removed from the app. Sessions created in this project stay in your session list.",
     "removeProjectRegistrationAction": "Remove Project Registration",
     "projectRegistrationRemoved": "Project registration removed",
     "confirmDeleteProject": "Remove this project from Meka? Project source files are kept.",
@@ -29283,117 +29240,8 @@
       }
     }
   },
-  "mekaSubmitScope": {
-    "title": "Choose files",
-    "folders": "Folders",
-    "flat": "Flat list",
-    "scrollHint": "Scroll to see more",
-    "toggleFolder": "Toggle folder {{path}}",
-    "toggleFolderFiles": "Select files in {{path}}: {{countLabel}}",
-    "toggleMatchingFiles": "Select matching files in {{path}}: {{countLabel}}",
-    "folderMatchingCount": "{{selected}} / {{total}} matching files selected",
-    "count": "{{selected}} of {{total}} selected",
-    "search": "Search paths in this repository",
-    "repoPath": "Path in repository: {{path}}",
-    "all": "All files",
-    "selected": "Selected only",
-    "suggested": "Suggested",
-    "selectShown": "Select shown ({{count}})",
-    "clear": "Clear selection",
-    "useSuggested": "Use suggested",
-    "empty": "No files match.",
-    "cancel": "Cancel submission",
-    "skip": "Skip this repository",
-    "back": "Back",
-    "save": "Save selection",
-    "continue": "Continue",
-    "useCard": "Use card controls",
-    "useChooser": "Use file chooser",
-    "waiting": "Waiting for the card to update…",
-    "failed": "That action did not go through. Try again or use the card controls."
-  },
   "mekaHostSubmit": {
-    "title": "Submit changes",
-    "ready": "Ready to submit",
-    "agentAssist": "Agent is helping with this submission",
-    "executing": "Submitting…",
-    "recoverable": "Submission needs attention",
-    "outcomeUnknown": "Write outcome unknown",
-    "unknownWarning": "Write outcome unknown. Automatic retry is disabled. Check the remote state first.",
-    "waitingDependency": "Waiting for dependency",
-    "completed": "Completed",
-    "cancelled": "Cancelled",
-    "pending": "Pending",
-    "skipped": "Skipped",
-    "waiting": "Waiting",
-    "failed": "Failed",
-    "unknown": "Unknown",
-    "partial": "Partially completed",
-    "registered": "Registered",
-    "unregistered": "Not registered",
-    "ticket": "Jira ticket",
-    "scope": "Files to submit",
-    "review": "Review method",
-    "reviewers": "Reviewers",
-    "gitType": "Git branch type",
-    "summary": "Summary",
-    "brief": "Brief",
-    "analysis": "Agent analysis",
-    "missing": "Select a value",
-    "missingRequired": "Complete the required fields to submit.",
-    "edit": "Edit",
-    "editField": "Edit {{field}}",
-    "create": "Create a review",
-    "append": "Append to an existing review",
-    "reviewNumber": "Review #{{id}}",
-    "changelist": "Changelist {{id}}",
-    "cancel": "Cancel submission",
-    "assist": "Ask Agent for help",
-    "back": "Back",
-    "confirm": "Confirm and submit",
-    "done": "Save changes",
-    "target": "Submission target",
-    "skip": "Skip this target",
-    "unskip": "Include this target",
-    "refresh": "Refresh changes",
-    "manualTicket": "Enter a ticket key",
-    "invalidTicket": "Enter a Jira key such as SAGA-123.",
-    "closeInput": "Close input",
-    "reviewerLimit": "Choose 1–3 reviewers.",
-    "excluded": "{{count}} unrelated files excluded",
-    "touched": "Changed in this session",
-    "dependency": "Waiting on {{path}}",
-    "retry": "Retry failed targets",
-    "verify": "Verify remote state",
-    "recheck": "Check again",
-    "logs": "Execution log",
-    "errorCode": "Error code",
-    "reason": "Reason",
-    "detail": "Details",
-    "mergeRequest": "Merge request",
-    "artifact": "Submission result",
-    "tracking": "Track in PSB",
-    "registration": "Registration: {{status}}",
     "readOnlyNotice": "Read-only view. Only the session host can edit or confirm submission."
-  },
-  "mekaSubmitFlow": {
-    "step": "Step {{index}} of {{total}}",
-    "waiting": "Waiting for your input",
-    "working": "Agent is working…",
-    "paused": "This flow is paused",
-    "receiptTitle": "Submission receipt",
-    "moreActions": "More actions",
-    "bodyLabel": "Flow content",
-    "cardLabel": "Submission flow",
-    "actionsLabel": "Flow actions",
-    "dispatching": "Sending…",
-    "failed": "That action did not go through. Try again.",
-    "loading": "Loading…",
-    "scopeUnavailable": "Could not load the file list.",
-    "choicesLabel": "Choices",
-    "choicesEmpty": "No choices available.",
-    "selectedCount": "{{count}} selected",
-    "confirmSelection": "Confirm selection"
   },
   "mekaWorkspaceServerStart": {
     "selectInstance": "Select server instance",

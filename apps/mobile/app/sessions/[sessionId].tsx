@@ -6735,7 +6735,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       && outboxSessionAliveRef.current === sessionId && deviceIdRef.current === deviceId
       && composerDraftScopeRef.current === composerDraftSource;
     if (messageEditSubmittingRef.current && !options.messageEditResend) return;
-    if (!composerDraftHydrated || !current() || cancellationPending()) return;
+    if (!composerDraftHydrated || !current()) return;
+    if (cancellationPending()) return;
     if (
       !independent && voiceState === 'listening' &&
       options.draftOverride === undefined &&

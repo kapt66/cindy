@@ -26,8 +26,11 @@ export interface DiscussionSessionPorts {
   broadcast(channel: typeof ipc.modeChanged, payload: { sessionId: string } & SessionDiscussionState): void;
 }
 
+type DiscussionHandler = (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<unknown>;
+
 export interface SessionDiscussionIpcPorts {
-  handle(channel: string, handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<unknown>): void;
+  handle(channel: typeof ipc.getMode | typeof ipc.setMode | typeof ipc.post, handler: DiscussionHandler): void;
+  bindAccessModeHandler(handler: DiscussionHandler): void;
   openSession(event: IpcMainInvokeEvent, sessionId: string, operation: 'getMode' | 'setMode' | 'setAccessMode' | 'post'): DiscussionSessionPorts;
   onAccessModeOff?(sessionId: string): void | Promise<void>;
 }
@@ -97,7 +100,7 @@ export function registerSessionDiscussionIpc(ports: SessionDiscussionIpcPorts): 
   function handle(operation: Parameters<SessionDiscussionIpcPorts['openSession']>[2], run: (
     scope: DiscussionSessionPorts, sessionId: string, file: string, arg: unknown, clearedAt: number | null,
   ) => Promise<unknown>) {
-    ports.handle(ipc[operation], (event, session, arg) => {
+    const handler: DiscussionHandler = (event, session, arg) => {
       const sessionId = requireBoundedString(session, 'sessionId', 512);
       if (operation === 'setAccessMode' && getDeviceLinkInvokeContext()) {
         throwIpcError('PERMISSION_DENIED', 'Only the local session owner can change collaboration access');
@@ -112,7 +115,9 @@ export function registerSessionDiscussionIpc(ports: SessionDiscussionIpcPorts): 
         scope.assertCurrent();
         return run(scope, sessionId, file, arg, sessionRow.clearedAt);
       });
-    });
+    };
+    if (operation === 'setAccessMode') ports.bindAccessModeHandler(handler);
+    else ports.handle(ipc[operation], handler);
   }
   function state({ mode, accessMode }: Settings): SessionDiscussionState {
     return { mode, executorRoleName: DISCUSSION_EXECUTOR_ROLE_NAME, groupPostGuarded: true,

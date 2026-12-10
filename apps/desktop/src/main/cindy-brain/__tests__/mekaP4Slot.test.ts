@@ -210,10 +210,11 @@ describe('Meka P4 host capability', () => {
   });
   it('fails closed for an empty inventory and evidence whose hashes differ from actual disk bytes', async () => {
     const deps = await checkFixture();
-    for (const evidence of [
+    const evidenceCases: Awaited<ReturnType<MekaP4CheckBinding['captureChanges']>>[] = [
       { files: [], fileDigests: {}, diffText: '' },
       { files: [file], fileDigests: { 'a.ts': hash('before') }, diffText: '' },
-    ]) {
+    ];
+    for (const evidence of evidenceCases) {
       deps.checks.captureChanges = async () => evidence;
       expect(await handleMekaP4HostRequest(deps, 'ghost', { action: 'local_check', directory })).toMatchObject({ code: 'P4_FAILED' });
     }

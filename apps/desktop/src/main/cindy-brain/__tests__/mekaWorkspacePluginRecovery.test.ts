@@ -37,7 +37,7 @@ it.skipIf(!pluginSource).each(['poll', 'restart', 'shard changed', 'account chan
       approvedPlugin: () => ({ id: 'meka-workspace', revision: 'current-install' }),
       callSession: () => undefined,
       reviewCallSession: (key, id, revision) => key === instance && id === callId && revision === 'current-install' &&
-        liveCall && account === ownerEmail ? 'meka' : undefined,
+        liveCall && account === ownerEmail ? 'meka' : null,
       focusedSession: () => focused,
       session: async id => ['meka', 'ordinary'].includes(id)
         ? { workingDir: directory, status: 'active', workspaceKind: id === 'meka' ? 'meka' : 'ordinary' }

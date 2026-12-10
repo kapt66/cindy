@@ -4,9 +4,9 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.8.0';
+const revision = 'v3.8.0-meka.1';
 const output = new URL(`../author/${revision}/`, import.meta.url);
-const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
+const publicUrl = `https://raw.githubusercontent.com/kapt66/cindy/meka/main/packages/plugin-protocol/author/${revision}/`;
 const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
 const program = ts.createProgram([
   ...['manifest.ts', 'recommendations.ts'].map(file => fileURLToPath(new URL(file, src))),
@@ -18,6 +18,8 @@ const program = ts.createProgram([
   types: [],
 });
 const checker = program.getTypeChecker();
+const normalizeLineEndings = text => text.replaceAll('\r\n', '\n');
+const documentation = symbol => normalizeLineEndings(ts.displayPartsToString(symbol.getDocumentationComment(checker)));
 const publishedModule = checker.getSymbolAtLocation(program.getSourceFile(publishedDeclaration));
 const publishedTypes = new Map(checker.getExportsOfModule(publishedModule)
   .map(symbol => [symbol.name, checker.getDeclaredTypeOfSymbol(symbol)]));
@@ -81,8 +83,7 @@ function shape(type, useName = true, publishedType) {
         return [property.name, {
           shape: shape(propertyType, true, previousType),
           optional: (property.flags & ts.SymbolFlags.Optional) !== 0,
-          description: ts.displayPartsToString(property.getDocumentationComment(checker))
-            || (publishedProperty ? ts.displayPartsToString(publishedProperty.getDocumentationComment(checker)) : ''),
+          description: documentation(property) || (publishedProperty ? documentation(publishedProperty) : ''),
         }];
       })),
       index: type.getStringIndexType() ? shape(type.getStringIndexType()) : undefined,
@@ -98,6 +99,7 @@ manifest.fields.minCindyVersion.optional = false;
 manifest.fields.minCindyVersion.description = 'Minimum Cindy version, in SemVer format. Required for new v3 packages.';
 manifest.fields.kind.optional = true;
 manifest.fields.slots = authorField({ type: 'never' });
+manifest.fields.mekaP4.description = 'Request the restricted Meka P4 workspace capability.';
 manifest.fields.subscribe.shape = reference('GhostSubscribeNeeds', declared('manifest.ts', 'GhostSubscribeNeeds'));
 const subscription = definitions.get('GhostSubscribeNeeds');
 subscription.fields.topics.shape = { items: { type: 'string' } };
@@ -105,6 +107,7 @@ subscription.fields.hooks.shape = { items: { type: 'string' } };
 subscription.index = { type: 'unknown' };
 manifest.fields.githubRelease.shape = { type: 'string' };
 manifest.fields.mcpApps.shape = reference('GhostMcpApps', declared('toolUi.ts', 'GhostMcpApps'));
+definitions.get('GhostHostUiContribution').fields.contexts.description = 'Session header contexts where this entry may appear. Defaults to local.';
 definitions.get('GhostUiResource').fields.browserFeatures.description = 'Local Desktop execution features enabled for this resource.';
 manifest.fields.recommendations.shape = { items: reference('GhostRecommendation', declared('recommendations.ts', 'GhostRecommendation')) };
 const cindy = definitions.get('GhostCindyNeeds');
@@ -279,7 +282,7 @@ if (write) mkdirSync(output, { recursive: true });
 for (const [file, content] of Object.entries(generated)) {
   const destination = new URL(file, output);
   if (write) writeFileSync(destination, content);
-  else if (readFileSync(destination, 'utf8') !== content) {
+  else if (normalizeLineEndings(readFileSync(destination, 'utf8')) !== content) {
     throw new Error(`Published author manifest contract differs from source: ${file}. Publish a new author revision for changes.`);
   }
 }

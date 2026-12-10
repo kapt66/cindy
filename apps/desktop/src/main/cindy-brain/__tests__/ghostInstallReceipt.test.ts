@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { declaredSessionHeaderActions, getApprovedGhostHostUi, ghostTaskEventApproved, validateGhostManifest, type InstalledGhost } from '../../../shared/ghost';
+import { declaredSessionHeaderActions, getApprovedGhostHostUi, ghostTaskEventApproved, isGhostControlPointId, validateGhostManifest, type InstalledGhost } from '../../../shared/ghost';
 import { hasPluginHostToolGroupApproval } from '../taskCapability';
 import { handlePluginHostToolRequest } from '../hostToolSlot';
 import { getPluginHostToolCaller } from '../../mcp-integrations/hostToolCaller';
@@ -201,6 +201,7 @@ describe('GhostInstallReceiptStore cleanup', () => {
       const result = store.read('hello');
       if (result.state !== 'approved') throw new Error('Expected approved fixture');
       return getApprovedGhostHostUi({ ...result.receipt, dir: workDir,
+        approvedControlPoints: result.receipt.approvedControlPoints?.filter(isGhostControlPointId),
         approval: { state: 'approved', revision: result.receipt.revision } });
     };
     await store.write(createGhostInstallReceipt({ ...base, manifest }));

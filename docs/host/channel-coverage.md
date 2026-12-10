@@ -75,6 +75,13 @@
 | C-设备互联（两半已接通） | 当前主力按伙伴、目标及忙时策略执行交接（apps/host/src/agent/companion-runtime.ts:933） | `invoke:^maker:companion-cloud:hand-over$` | — |
 | C-设备互联（两半已接通） | 当前主力按 botId 刷写源伙伴副本（apps/host/src/agent/companion-runtime.ts:937） | `invoke:^maker:companion-cloud:flush$` | — |
 | C-设备互联（两半已接通） | 设备端按 sessionKey 读取当前账号的草稿和修订（apps/host/src/device-link.ts:727） | `invoke:^maker:composer-draft:get$` | — |
+| B | 插件页面打开当前窗口的模型选择器，选择结果返回发起页面 | `^ghost-page:pick-model$` | — |
+| B | 可信桌面窗口通过系统保存对话框导出已生成的提审报告 | `^meka-review-submit:save-diagnostics$` | — |
+| A | 会话讨论状态、消息与输入队列 | `^maker:discussion:` | — |
+| A | Meka 会话协作、邀请与共享任务访问 | `^meka-collab:` | — |
+| A | Meka 提审的仓库扫描、诊断、范围分析与批量提交 | `^meka-review-submit:` | — |
+| A | Meka 账号设置中的远程项目后端偏好 | `^meka:settings:set-remote-project-backend$` | — |
+| A | PSB 个人远程项目的资源、版本控制、构建与任务 | <code>^psb-remote:project(?:s$&#124;-)</code> | — |
 | W | 窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新 | `^maker:sync-new-maker-draft$` | — |
 | W | 当前可信窗口的浏览器标签与桌面窗口目录 | `^maker:at-context:list$` | — |
 | W | 可信窗口按账号和端点读写对话展示缓存 | `^maker:chat:display-cache$` | — |
@@ -563,7 +570,6 @@
 | `ghosts:list` | event | contract | — | 5 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:mail-preview` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:mark-used` | invoke | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
-| `ghosts:meka-submit:scope` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:model-picker:resolve` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:models:list` | invoke | contract | — | 4 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:open-retirement` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
@@ -944,6 +950,9 @@
 | `maker:cross-agent:convert` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cross-agent-convert/ipc.ts` |
 | `maker:cross-agent:detect` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cross-agent-convert/ipc.ts` |
 | `maker:debug-remote-transports` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:discussion:get-mode` | invoke | A（会话讨论状态、消息与输入队列） | — | 0 | `bootstrap-electron.ts` |
+| `maker:discussion:post` | invoke | A（会话讨论状态、消息与输入队列） | — | 0 | `bootstrap-electron.ts` |
+| `maker:discussion:set-mode` | invoke | A（会话讨论状态、消息与输入队列） | — | 0 | `bootstrap-electron.ts` |
 | `maker:execute-desktop-command` | invoke | W（窗口斜杠命令目录与界面动作） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `commands/clientIpc.ts` 等 2 个文件 |
 | `maker:export-session-html` | invoke | legacy（旧的窗口导出入口保留本地保存对话框） | — | 0 | `maker-ipc/register.ts` |
 | `maker:file-browser:cache-put` | invoke | B（文件浏览的远端文件缓存与目录监视：缓存只由桌面写，监视绑定发起窗口，设备分支随 Desktop；客户端模式下照常注册，SSH 请求不受理） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `file-browser/index.ts` |
@@ -1377,6 +1386,19 @@
 | `media:open-with-default-app` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `lightboxMediaIpc.ts` |
 | `media:read-image-bytes` | invoke | B（窗口标注和邮件预览通过可信的桌面图片读取入口取得字节） | 窗口本地照常处理 | 0 | `lightboxMediaIpc.ts` |
 | `media:save-as` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `lightboxMediaIpc.ts` |
+| `meka-collab:availability` | invoke | A（Meka 会话协作、邀请与共享任务访问） | — | 0 | `bootstrap-electron.ts` |
+| `meka-collab:get-session` | invoke | A（Meka 会话协作、邀请与共享任务访问） | — | 0 | `meka-psb/mekaPsbCollabIpc.ts` |
+| `meka-collab:get-sessions-summary` | invoke | A（Meka 会话协作、邀请与共享任务访问） | — | 0 | `meka-psb/mekaPsbCollabIpc.ts` |
+| `meka-collab:invite` | invoke | A（Meka 会话协作、邀请与共享任务访问） | — | 0 | `meka-psb/mekaPsbCollabIpc.ts` |
+| `meka-collab:join-link` | invoke | A（Meka 会话协作、邀请与共享任务访问） | — | 0 | `meka-psb/mekaPsbCollabIpc.ts` |
+| `meka-collab:leave-session` | invoke | A（Meka 会话协作、邀请与共享任务访问） | — | 0 | `meka-psb/mekaPsbCollabIpc.ts` |
+| `meka-collab:list-pending-invites` | invoke | A（Meka 会话协作、邀请与共享任务访问） | — | 0 | `meka-psb/mekaPsbCollabIpc.ts` |
+| `meka-collab:list-people` | invoke | A（Meka 会话协作、邀请与共享任务访问） | — | 0 | `meka-psb/mekaPsbCollabIpc.ts` |
+| `meka-collab:remove-collaborator` | invoke | A（Meka 会话协作、邀请与共享任务访问） | — | 0 | `meka-psb/mekaPsbCollabIpc.ts` |
+| `meka-collab:respond-invite` | invoke | A（Meka 会话协作、邀请与共享任务访问） | — | 0 | `meka-psb/mekaPsbCollabIpc.ts` |
+| `meka-collab:retry-join-shared-task` | invoke | A（Meka 会话协作、邀请与共享任务访问） | — | 0 | `meka-psb/mekaPsbCollabIpc.ts` |
+| `meka-collab:set-access-mode` | invoke | A（Meka 会话协作、邀请与共享任务访问） | — | 0 | `meka-psb/mekaPsbCollabIpc.ts` |
+| `meka-collab:set-invite-link` | invoke | A（Meka 会话协作、邀请与共享任务访问） | — | 0 | `meka-psb/mekaPsbCollabIpc.ts` |
 | `meka-dev-plugins:install` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cindy-brain/index.ts` |
 | `meka-dev-plugins:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cindy-brain/index.ts` |
 | `meka-dev-plugins:package` | invoke | C-两段式（窗口做界面动作，数据调 Host）（未登记前缀，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `cindy-brain/index.ts` |
@@ -1390,11 +1412,6 @@
 | `meka-formal:fetch-issues` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaFormal.ts` |
 | `meka-formal:prepare` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaFormal.ts` |
 | `meka-formal:provider-list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaFormal.ts` |
-| `meka-host-submit:action` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-submit/mekaSubmitIpc.ts` |
-| `meka-host-submit:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-submit/mekaSubmitIpc.ts` |
-| `meka-host-submit:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-submit/mekaSubmitIpc.ts` |
-| `meka-host-submit:receipts` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-submit/mekaSubmitIpc.ts` |
-| `meka-host-submit:remote-read` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-submit/mekaSubmitIpc.ts` |
 | `meka-local-workspace:vcs-cancel` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `remote-workspace/mekaLocalWorkspaceVcsIpc.ts` |
 | `meka-local-workspace:vcs-read` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `remote-workspace/mekaLocalWorkspaceVcsIpc.ts` |
 | `meka-model-filter:read-for-session` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-host/meka-model-filter-ipc.ts` |
@@ -1418,6 +1435,18 @@
 | `meka-project:resolve-path` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaProjects.ts` |
 | `meka-project:save` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaProjectMetadata.ts` |
 | `meka-project:update` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaProjects.ts` |
+| `meka-review-submit:analyze-scope` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
+| `meka-review-submit:availability` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
+| `meka-review-submit:cancel` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
+| `meka-review-submit:diagnose` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
+| `meka-review-submit:list-addable-repos` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
+| `meka-review-submit:list-candidates` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
+| `meka-review-submit:list-reviewers` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
+| `meka-review-submit:read-file-diff` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
+| `meka-review-submit:save-diagnostics` | invoke | B（可信桌面窗口通过系统保存对话框导出已生成的提审报告） | 两次快照都未注册（按需注册或未走到） | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
+| `meka-review-submit:scan-repo` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
+| `meka-review-submit:search-jira` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
+| `meka-review-submit:submit-batch` | invoke | A（Meka 提审的仓库扫描、诊断、范围分析与批量提交） | — | 0 | `meka-psb/mekaReviewSubmitIpc.ts` |
 | `meka-role:create` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaRoles.ts` |
 | `meka-role:delete` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaRoles.ts` |
 | `meka-role:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `localDb/ipc/mekaRoles.ts` |
@@ -1455,6 +1484,7 @@
 | `meka-workspace-review:cancel` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-psb/mekaWorkspaceReviewIpc.ts` |
 | `meka-workspace-review:read` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `meka-psb/mekaWorkspaceReviewIpc.ts` |
 | `meka-workspace-server:start-control` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `remote-workspace/mekaWorkspaceServerStartIpc.ts` |
+| `meka:settings:set-remote-project-backend` | invoke | A（Meka 账号设置中的远程项目后端偏好） | — | 0 | `meka-settings/ipc.ts` |
 | `menubar:get-state` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 2 | `menubar/ipc.ts` |
 | `menubar:set-device-icon-prefs` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `menubar/deviceIconsIpc.ts` |
 | `menubar:set-enabled` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `menubar/ipc.ts` |
@@ -1602,6 +1632,25 @@
 | `psb-remote:open-web-workspace` | invoke | C-两段式（窗口做界面动作，数据调 Host）（未登记前缀，但处理函数用到窗口 API：shell；窗口做界面动作，数据那一半调 Host） | — | 0 | `remote-workspace/ipc.ts` |
 | `psb-remote:pending-releases:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `remote-workspace/ipc.ts` |
 | `psb-remote:pending-releases:retry` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-agent-session-create` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-agent-sessions` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-build-artifact` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-build-cancel` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-build-events` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-build-get` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-build-start` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-create` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-delete` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-get` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-runtime-contract` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-server` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-server-action` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-templates` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-vcs` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-vcs-check` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-vcs-repository` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:project-vcs-revert` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
+| `psb-remote:projects` | invoke | A（PSB 个人远程项目的资源、版本控制、构建与任务） | — | 0 | `remote-workspace/ipc.ts` |
 | `psb-remote:refresh-workspaces` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `remote-workspace/ipc.ts` |
 | `psb-remote:release-session-workspace` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `remote-workspace/ipc.ts` |
 | `psb-remote:release-workspace` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `remote-workspace/ipc.ts` |

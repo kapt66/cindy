@@ -499,8 +499,7 @@
       "modelChanged": "ここでは {{from}} を使えないため、{{to}} で続けます",
       "anotherComputer": "別のコンピューター"
     },
-    "upgradeComputer": "このコンピューターの {{appName}} はタスクの移動に対応していません。「{{name}}」の {{appName}} を更新してください。",
-    "menuItem": "別のコンピューターで続ける…"
+    "upgradeComputer": "このコンピューターの {{appName}} はタスクの移動に対応していません。「{{name}}」の {{appName}} を更新してください。"
   },
   "taskMigration": {
     "project": "保存先",
@@ -662,8 +661,7 @@
     "managementIntro": "開始した共有と参加した共有を管理します。",
     "returnToTasks": "タスク一覧に戻る",
     "closeAllLabel": "すべての共有を停止",
-    "closeAllDescription": "すべてのゲストがアクセスできなくなります。タスクの履歴は保持されます。",
-    "membersWithLimit": "メンバー · {{count}} 人（ゲストは最大 2 人）"
+    "closeAllDescription": "すべてのゲストがアクセスできなくなります。タスクの履歴は保持されます。"
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net の共有は招待で指定されたリレーを使用します。旧方式の共有は引き続き Cindy リレーを使用します。",
@@ -3453,9 +3451,7 @@
         "xDescription": "最新情報をフォロー",
         "xiaohongshuLabel": "小紅書",
         "xiaohongshuDescription": "中国語コンテンツをフォロー",
-        "openFailed": "リンクを開けませんでした。システムのブラウザー設定を確認してください",
-        "discordLabel": "Discord",
-        "discordDescription": "コミュニティに参加"
+        "openFailed": "リンクを開けませんでした。システムのブラウザー設定を確認してください"
       },
       "version": {
         "loading": "検出中…",
@@ -4776,9 +4772,7 @@
           "headerNamePlaceholder": "Header-Name",
           "headerValuePlaceholder": "value",
           "addHeader": "ヘッダーを追加",
-          "removeRow": "この行を削除",
-          "models": "モデル",
-          "modelIdPlaceholder": "model-id"
+          "removeRow": "この行を削除"
         },
         "wireProtocol": {
           "responses": "OpenAI Responses（ネイティブ）",
@@ -5379,10 +5373,7 @@
           "addAnotherAccount": "別の Google アカウントでログイン",
           "signingInHint": "開いたブラウザーウィンドウで Google ログインを完了してください。",
           "cliSetupHint": "下でローカルの Antigravity CLI をインストールすると、自動で Google ログインへ進みます。"
-        },
-        "closeAria": "閉じる",
-        "groupCustom": "カスタム",
-        "authorizeInBrowser": "ブラウザで認証"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -6323,10 +6314,6 @@
         "codex": {
           "label": "Codex",
           "description": "Cindy メモリがオフのとき、Codex は自身の組み込みメモリを使います"
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "長いセッションの圧縮要約を Cindy メモリに保存し、今後の Pi セッションで利用します"
         }
       },
       "agent": {
@@ -8718,9 +8705,7 @@
         "title": "自分の他のパソコンでこのパソコンのモデルを使う",
         "hint": "オンにすると、あなたの他のパソコンがこのパソコンのプロバイダーを使えます。Agent はこのパソコン上で、このパソコンのサインインとクォータを使って実行されます。ほかの人には共有されません。",
         "writeFailed": "設定を保存できませんでした。もう一度お試しください。"
-      },
-      "keepAwakeHint": "オンにするとこのマシンはスリープせず、バックグラウンドの Agent やスケジュールタスクが動作し続けます（ディスプレイのオフや画面ロックは可能です）。",
-      "keepAwakeIncluded": "プライバシースクリーンに含まれています：パソコンはスリープしません。"
+      }
     },
     "imBot": {
       "beta": "Beta",
@@ -10669,6 +10654,8 @@
         "pickDetail": "プラグインから依頼されると、Cindy がシステムの選択画面を開きます。共有する対象は自分で選び、キャンセルすると何も渡されません。",
         "workspace": "プロジェクトフォルダのタスク入口をサイドバーに作成するよう依頼できます",
         "workspaceDetail": "依頼があると、あなたが直接フォルダを選ぶか、確認カードでフルパスを見てから許可を決めます。あなたが開始した呼び出しの処理中は、現在のタスクの作業ディレクトリ内のサブフォルダは追加確認なしで使用されます。既にタスクがあるフォルダは再利用され、重複作成はされません。作成されるのは空のタスクだけで、勝手に実行が始まることはありません。",
+        "mekaP4": "ローカルの P4 ワークスペースを使う",
+        "mekaP4Detail": "タスクのワークスペースで変更を確認し、許可されたレビューに向けてチェンジリストを準備、シェルブ、または整理します。",
         "sessionContext": "現在のタスクが使用中のプロジェクトフォルダの場所を知ることができます",
         "sessionContextDetail": "現在のタスクのために動作するときだけ、場所の情報(タスク ID とプロジェクトフォルダのパス)を伝えます。ファイルの内容は含まれず、ファイルへのアクセス権も与えられません。",
         "liveScreen": "スマートフォンやほかのコンピューターでデバイス画面を表示・操作",
@@ -10996,6 +10983,7 @@
         "slotLibrary": "永続ライブラリ",
         "slotSkill": "Agent スキル",
         "slotWorkspace": "ワークスペースタスク",
+        "slotMekaP4": "Meka P4 ワークスペース",
         "slotMcpr": "MCPRouter capability gateway",
         "slotReveal": "ファイルマネージャーで表示"
       },
@@ -11350,27 +11338,7 @@
         "downloadExplanation": "ダウンロード URL の累計リクエスト数です。パッケージ URL の発行成功ごとに 1 回と数え、更新、再インストール、新しい URL を取得する再試行も含みます。インストール成功数ではありません。",
         "downloadsValue": "{{value}} ダウンロード",
         "usesValue": "{{value}} 利用",
-        "usesExplanation": "許可された共有範囲の全バージョンにおける累計ツール呼び出し数です。",
-        "author": {
-          "title": "アクティブなデバイス",
-          "average": "過去 7 日間の 1 日平均",
-          "caption": "日付は UTC 基準です。同じデバイスが複数の項目に含まれる場合があります。合計ではデバイスごとに 1 日 1 回数えます。",
-          "kind": "項目",
-          "below_minimum": "5 未満",
-          "suppressed": "非表示",
-          "unavailable": "データなし",
-          "kinds": {
-            "total": "合計",
-            "tool": "ツール呼び出し",
-            "execution": "実行",
-            "main-view": "プラグインページ",
-            "panel": "サイドパネル",
-            "task-view": "タスクページ",
-            "card-action": "カード操作",
-            "control-point": "制御ポイント",
-            "engine-turn": "エンジンのターン"
-          }
-        }
+        "usesExplanation": "許可された共有範囲の全バージョンにおける累計ツール呼び出し数です。"
       },
       "contribution": {
         "unreadReview": "新しい処理結果があります",
@@ -12035,8 +12003,7 @@
           "quarantine-failed": "ディレクトリの隔離に失敗しました",
           "remove-failed": "ディレクトリの削除に失敗しました"
         }
-      },
-      "empty": "クリーンアップ待ちの worktree はありません"
+      }
     },
     "awayFromComputer": {
       "title": "離席中",
@@ -17506,7 +17473,7 @@
   },
   "newChat": {
     "remoteProject": {
-      "sessionActive": "プロジェクトのセッションが実行中です。しばらくしてから再試行してください。",
+      "sessionActive": "プロジェクトのタスクが実行中です。しばらくしてから再試行してください。",
       "quotaExceeded": "個人用リモートプロジェクトの上限に達しました。",
       "nameConflict": "同じ名前のプロジェクトが既にあります。別の名前を選んでください。",
       "quotaUsage": "{{limit}} 件中 {{used}} 件を使用中",
@@ -18823,10 +18790,7 @@
       "sparseScopeLoadFailed": "このリポジトリのチェックアウト範囲を読み取れませんでした。再試行するか、フルワークスペースで続行してください。",
       "sparseScopeRetry": "再試行",
       "tooltipNewSparse": "軽量 worktree（{{profile}}）を新規作成して開始します",
-      "tooltipOneOffSparse": "今回のみ軽量 worktree（{{profile}}）を作成します（プロジェクト既定は変更されません）",
-      "exitExistingAria": "worktree を終了してメインディレクトリへ戻る",
-      "exitNewAria": "新規 worktree をオフにしてメインディレクトリへ戻る",
-      "exitOneOffAria": "今回の worktree を取り消してメインディレクトリへ戻る"
+      "tooltipOneOffSparse": "今回のみ軽量 worktree（{{profile}}）を作成します（プロジェクト既定は変更されません）"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "未使用の worktree とブランチを整理",
@@ -21132,9 +21096,7 @@
         "moreDevices": "その他のデバイス",
         "deviceBar": "デバイスバー",
         "barShown": "表示",
-        "barHidden": "非表示",
-        "label": "リストの表示方法",
-        "list": "1 つのリスト"
+        "barHidden": "非表示"
       },
       "foldAll": {
         "collapseGroups": "すべてのグループを折りたたむ",
@@ -21491,8 +21453,7 @@
         "compactNothing": "圧縮できる内容がまだありません",
         "sessionBranches": "タスク分岐",
         "copySessionLink": "タスクリンクをコピー",
-        "mutedByProject": "プロジェクト設定",
-        "moveToProjectRunningBlocked": "このセッションは実行中です。完了後に移動してください。"
+        "mutedByProject": "プロジェクト設定"
       },
       "sessionBranches": {
         "title": "タスク分岐",
@@ -25014,8 +24975,7 @@
       "companionNeedsUpdate": "要更新",
       "companionNeedsUpdateTip": "「{{device}}」の Cindy を更新すると、そのパソコンの仲間をコラボレーションに招待できます。",
       "remoteCompanionHint": "「{{device}}」上でこの仲間として動作し、記憶・Skill・モデル設定をそのまま使います。",
-      "providerModelMismatch": "選択したプロバイダー {{provider}} はモデル {{model}} を提供していません。作成前にプロバイダーまたはモデルを選び直してください。",
-      "temporaryWorker": "一時 Worker"
+      "providerModelMismatch": "選択したプロバイダー {{provider}} はモデル {{model}} を提供していません。作成前にプロバイダーまたはモデルを選び直してください。"
     },
     "rolePill": {
       "unread": "未読の更新",
@@ -27120,7 +27080,7 @@
     "reviewerSearchPlaceholder": "名前、メールアドレス、担当分野で検索",
     "reviewerEmpty": "該当するレビュアーがいません",
     "confirm": "選択を適用",
-    "needEligibleSession": "レビューを依頼できる Meka セッションに切り替えてください",
+    "needEligibleSession": "レビューを依頼できる Meka タスクに切り替えてください",
     "retry": "再試行",
     "retrySubmit": "レビュー依頼を再試行",
     "syncingRemoteRepos": "リモートサブモジュールの変更を同期中…",
@@ -27218,10 +27178,10 @@
     "existingProjectConfigDetected": ".meka/project.json が見つかりました。ファイルを上書きせず、そのプロジェクト名と参照ディレクトリを使用します。",
     "projectConfigReadFailed": "プロジェクト設定を読み込めませんでした。",
     "createProjectAction": "プロジェクトを作成",
-    "newSession": "新しい Meka セッション",
-    "newSessionForProject": "{{project}} でセッションを開始",
-    "newFormalSessionForProject": "{{project}} で正式セッションを開始",
-    "newRegularSessionForProject": "{{project}} で通常セッションを開始",
+    "newSession": "新しい Meka タスク",
+    "newSessionForProject": "{{project}} でタスクを開始",
+    "newFormalSessionForProject": "{{project}} で正式タスクを開始",
+    "newRegularSessionForProject": "{{project}} で通常タスクを開始",
     "projectNavigation": "Meka プロジェクト",
     "backToProjects": "Meka プロジェクトに戻る",
     "builtin": "内蔵",
@@ -27259,7 +27219,7 @@
       "agents-md": "AGENTS.md"
     },
     "metadataTypeEmpty": "なし",
-    "promptDescription": "このロールで Meka セッションを開始するときの基本プロンプトを定義します。",
+    "promptDescription": "このロールで Meka タスクを開始するときの基本プロンプトを定義します。",
     "rules": "グローバルルール",
     "rulesDescription": "ロール固有のルールと、プロジェクトのルールまたは AGENTS.md を設定します。",
     "addRule": "ルールを追加",
@@ -27294,7 +27254,7 @@
     "add": "追加",
     "remove": "削除",
     "empty": "再利用可能なロールを定義する Meka プロジェクトを作成します。",
-    "createRegularSessionHint": "下でロールを選択し、ページ上部から通常セッションを開始します。",
+    "createRegularSessionHint": "下でロールを選択し、ページ上部から通常タスクを開始します。",
     "createFormalSessionHint": "下でロールを選択し、正式フロー欄に Issue リンクを入力します。",
     "projectDetails": "プロジェクト詳細",
     "projectDetailsDescription": "プロジェクト名、作業ディレクトリ、チーム向けの説明を設定します。",
@@ -27303,7 +27263,7 @@
     "chooseDirectory": "ディレクトリを選択",
     "projectPathPickFailed": "ディレクトリ選択を開けませんでした。",
     "additionalPaths": "追加パス",
-    "additionalPathsDescription": "これらのディレクトリでもメタデータを検索し、Meka セッションに読み取り専用の参照ディレクトリとして追加します。",
+    "additionalPathsDescription": "これらのディレクトリでもメタデータを検索し、Meka タスクに読み取り専用の参照ディレクトリとして追加します。",
     "addAdditionalPath": "パスを追加",
     "removeAdditionalPath": "追加パスを削除",
     "additionalPathsEmpty": "追加パスはありません",
@@ -27311,12 +27271,12 @@
     "save": "保存",
     "delete": "削除",
     "roles": "ロール",
-    "rolesDescription": "ロールを選択してプロンプトを編集するか、そのロールで新しいセッションを開始します。",
+    "rolesDescription": "ロールを選択してプロンプトを編集するか、そのロールで新しいタスクを開始します。",
     "newRole": "新規ロール",
     "roleName": "ロール名",
     "roleNameRequired": "ロール名を入力してください",
     "prompt": "プロンプト",
-    "startSession": "セッションを開始",
+    "startSession": "タスクを開始",
     "saveRole": "ロールを保存",
     "deleteRole": "ロールを削除",
     "metadata": "メタデータ検出",
@@ -27324,7 +27284,7 @@
     "metadataEmpty": "プロジェクト知識はまだ検出されていません。",
     "discover": "メタデータを検出",
     "formal": "正式フロー",
-    "formalDescription": "Jira または GitLab に接続し、Issue 情報を固定したセッションを作成します。",
+    "formalDescription": "Jira または GitLab に接続し、Issue 情報を固定したタスクを作成します。",
     "formalProvider": "ワークフロー種別",
     "formalDisabled": "なし",
     "jiraKey": "Jira プロジェクトキー",
@@ -27335,7 +27295,7 @@
     "gitRemoteNotFound": "プロジェクトディレクトリから Git Remote を取得できませんでした。",
     "gitlabUrl": "Gitlab プロジェクト URL",
     "issueLink": "Issue リンク",
-    "startFormal": "正式セッションを開始",
+    "startFormal": "正式タスクを開始",
     "loading": "読み込み中…",
     "saved": "保存しました",
     "resetBuiltinProjectTitle": "内蔵プロジェクトをリセットしますか？",
@@ -27347,7 +27307,7 @@
     "configUnavailableTitle": "プロジェクト設定を読み込めません",
     "configUnavailableDescription": "{{path}} のプロジェクト設定を読み込めません。ディレクトリを移動または削除するとこの状態になります。プロジェクト登録を解除すると、ディレクトリを選び直して作成できます。",
     "removeProjectRegistrationTitle": "「{{name}}」のプロジェクト登録を解除しますか？",
-    "removeProjectRegistrationDescription": "アプリのプロジェクト登録だけを解除します。作成済みのセッションはそのまま残ります。",
+    "removeProjectRegistrationDescription": "アプリのプロジェクト登録だけを解除します。作成済みのタスクはそのまま残ります。",
     "removeProjectRegistrationAction": "プロジェクト登録を解除",
     "projectRegistrationRemoved": "プロジェクト登録を解除しました",
     "confirmDeleteProject": "Meka からこのプロジェクトを削除しますか？ソースは保持されます。",
@@ -27355,10 +27315,10 @@
     "atLeastOneRole": "プロジェクトには最低1つのロールが必要です。",
     "sessionListTitle": "Meka アシスタント",
     "formalSessions": "正式フロー",
-    "regularSessions": "通常セッション",
-    "noSessions": "Meka セッションはまだありません。",
+    "regularSessions": "通常タスク",
+    "noSessions": "Meka タスクはまだありません。",
     "unavailableProject": "利用できない Meka プロジェクト",
-    "legacySessions": "旧 Meka セッション",
+    "legacySessions": "旧 Meka タスク",
     "legacySessionScope": "旧 Meka · {{role}}",
     "legacyRoles": {
       "planner": "プランナー",
@@ -27370,12 +27330,12 @@
     "gate": {
       "incomplete": {
         "title": "Meka の P4 パスを設定してください",
-        "description": "SAGA2 セッションを開始する前に、設定で P4 ルートを選択し、少なくとも 1 つの SAGA2 サブディレクトリが検出されていることを確認してください。"
+        "description": "SAGA2 タスクを開始する前に、設定で P4 ルートを選択し、少なくとも 1 つの SAGA2 サブディレクトリが検出されていることを確認してください。"
       },
       "goSettings": "設定を開く"
     },
-    "expandSessions": "Meka セッションを展開",
-    "collapseSessions": "Meka セッションを折りたたむ",
+    "expandSessions": "Meka タスクを展開",
+    "collapseSessions": "Meka タスクを折りたたむ",
     "draft": {
       "placeholder": "Hi Meka!"
     },
@@ -27389,7 +27349,7 @@
     },
     "formalPicker": {
       "title": "{{provider}} から正式フローを開始",
-      "description": "{{project}} の Issue を選択します。内容は新しいセッションに固定されます。",
+      "description": "{{project}} の Issue を選択します。内容は新しいタスクに固定されます。",
       "connectRequired": "{{provider}} が未接続です。対応する組み込み Ghost を設定してから再試行してください。",
       "searchPlaceholder": "Issue を検索…",
       "issueList": "正式フローの Issue",
@@ -29272,117 +29232,8 @@
       }
     }
   },
-  "mekaSubmitScope": {
-    "title": "ファイルを選択",
-    "folders": "フォルダー",
-    "flat": "フラット表示",
-    "scrollHint": "スクロールして続きを表示",
-    "toggleFolder": "フォルダー {{path}} を開閉",
-    "toggleFolderFiles": "{{path}} 内のファイルを選択：{{countLabel}}",
-    "toggleMatchingFiles": "{{path}} 内の一致ファイルを選択：{{countLabel}}",
-    "folderMatchingCount": "一致する {{total}} 件中 {{selected}} 件を選択",
-    "count": "{{total}} 件中 {{selected}} 件を選択",
-    "search": "リポジトリ内のパスを検索",
-    "repoPath": "リポジトリ内のパス：{{path}}",
-    "all": "すべてのファイル",
-    "selected": "選択済みのみ",
-    "suggested": "候補",
-    "selectShown": "表示中の {{count}} 件をすべて選択",
-    "clear": "選択を解除",
-    "useSuggested": "候補を選択",
-    "empty": "一致するファイルはありません。",
-    "cancel": "提出を取り消す",
-    "skip": "このリポジトリをスキップ",
-    "back": "戻る",
-    "save": "選択を保存",
-    "continue": "続行",
-    "useCard": "カードの操作に切り替え",
-    "useChooser": "ファイル選択画面に切り替え",
-    "waiting": "カードの更新を待機中…",
-    "failed": "操作を送信できませんでした。もう一度試すか、カードから操作してください。"
-  },
   "mekaHostSubmit": {
-    "title": "変更を送信",
-    "ready": "送信できます",
-    "agentAssist": "Agent が送信を支援しています",
-    "executing": "送信中…",
-    "recoverable": "送信内容の確認が必要です",
-    "outcomeUnknown": "書き込み結果が不明",
-    "unknownWarning": "書き込み結果が不明です。自動で再試行しません。先にリモートの状態を確認してください。",
-    "waitingDependency": "依存項目の完了待ち",
-    "completed": "完了",
-    "cancelled": "キャンセル済み",
-    "pending": "保留",
-    "skipped": "スキップ済み",
-    "waiting": "待機中",
-    "failed": "失敗",
-    "unknown": "不明",
-    "partial": "一部完了",
-    "registered": "登録済み",
-    "unregistered": "未登録",
-    "ticket": "Jira チケット",
-    "scope": "送信するファイル",
-    "review": "レビュー方法",
-    "reviewers": "レビュアー",
-    "gitType": "Git ブランチの種類",
-    "summary": "概要",
-    "brief": "要約",
-    "analysis": "Agent の分析",
-    "missing": "項目を選択",
-    "missingRequired": "送信するには必須項目を入力してください。",
-    "edit": "編集",
-    "editField": "{{field}}を編集",
-    "create": "レビューを作成",
-    "append": "既存のレビューに追加",
-    "reviewNumber": "レビュー #{{id}}",
-    "changelist": "変更リスト {{id}}",
-    "cancel": "送信を取り消す",
-    "assist": "Agent に支援を依頼",
-    "back": "戻る",
-    "confirm": "確認して送信",
-    "done": "変更を保存",
-    "target": "送信先",
-    "skip": "この対象をスキップ",
-    "unskip": "この対象を含める",
-    "refresh": "変更を再取得",
-    "manualTicket": "チケットキーを入力",
-    "invalidTicket": "SAGA-123 のような Jira のチケットキーを入力してください。",
-    "closeInput": "入力欄を閉じる",
-    "reviewerLimit": "レビュアーを 1～3 人選択してください。",
-    "excluded": "無関係なファイルを {{count}} 件除外",
-    "touched": "このタスクで変更",
-    "dependency": "サブリポジトリ {{path}} の完了待ち",
-    "retry": "失敗した対象を再試行",
-    "verify": "リモートの状態を確認",
-    "recheck": "再確認",
-    "logs": "実行ログ",
-    "errorCode": "エラーコード",
-    "reason": "原因",
-    "detail": "詳細",
-    "mergeRequest": "マージリクエスト",
-    "artifact": "送信結果",
-    "tracking": "PSB で追跡",
-    "registration": "登録状態: {{status}}",
     "readOnlyNotice": "読み取り専用ビューです。送信の編集や確定はタスクのホスト側でのみ行えます。"
-  },
-  "mekaSubmitFlow": {
-    "step": "ステップ {{index}}/{{total}}",
-    "waiting": "操作を待っています",
-    "working": "Agent が処理中…",
-    "paused": "このフローは一時停止しています",
-    "receiptTitle": "提出の控え",
-    "moreActions": "その他の操作",
-    "bodyLabel": "フローの内容",
-    "cardLabel": "提出フロー",
-    "actionsLabel": "フローの操作",
-    "dispatching": "送信中…",
-    "failed": "操作を送信できませんでした。もう一度お試しください。",
-    "loading": "読み込み中…",
-    "scopeUnavailable": "ファイル一覧を読み込めませんでした。",
-    "choicesLabel": "選択肢",
-    "choicesEmpty": "選択肢がありません。",
-    "selectedCount": "{{count}} 件選択中",
-    "confirmSelection": "選択を確定"
   },
   "mekaWorkspaceTransfer": {
     "action": "占有を引き継ぐ",

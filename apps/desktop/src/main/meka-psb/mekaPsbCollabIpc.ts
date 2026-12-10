@@ -32,6 +32,7 @@ export interface MekaPsbSharedTaskBridge {
 export interface MekaPsbCollabIpcPorts extends MekaPsbModelAccessDeps {
   sharedTaskBridge?: MekaPsbSharedTaskBridge;
   ipc: Pick<IpcMain, 'handle' | 'removeHandler'>;
+  runWithEvent?<T>(event: IpcMainInvokeEvent, handler: () => T): T;
   getMainWindow(): BrowserWindow | null;
   subscribeScopeChange(listener: () => void): () => void;
   resolveLocalSessionInfo(localSessionId: string, assertCurrent: () => void): Promise<LocalSessionInfo>;
@@ -236,7 +237,7 @@ export function registerMekaPsbCollabIpc(ports: MekaPsbCollabIpcPorts): () => vo
   function register<K extends Operation, A extends unknown[]>(operation: K, schema: z.ZodType<A>,
     run: (scope: RequestScope, assertCurrent: () => void, ...args: A) => ReturnType<MekaCollabInvoke[K]>) {
     const channel = MEKA_COLLAB_IPC[operation];
-    ports.ipc.handle(channel, async (event, ownerGeneration: unknown, ...raw: unknown[]) => {
+    async function handleRequest(event: IpcMainInvokeEvent, ownerGeneration: unknown, ...raw: unknown[]) {
       if (!trusted(event)) throwIpcError('PERMISSION_DENIED', 'PSB_COLLAB_MAIN_WINDOW_REQUIRED');
       const owner = ports.getAuthState();
       if (!Number.isSafeInteger(ownerGeneration) || ownerGeneration !== owner.ownerGeneration) {
@@ -297,6 +298,10 @@ export function registerMekaPsbCollabIpc(ports: MekaPsbCollabIpcPorts): () => vo
         if (sharedTaskCode) throwIpcError(sharedTaskCode, 'PSB_COLLAB_SHARED_TASK_OPERATION_FAILED');
         throwIpcError('PRECONDITION_FAILED', 'PSB_COLLAB_UNAVAILABLE');
       }
+    }
+    ports.ipc.handle(channel, (event, ownerGeneration: unknown, ...raw: unknown[]) => {
+      const execute = () => handleRequest(event, ownerGeneration, ...raw);
+      return ports.runWithEvent ? ports.runWithEvent(event, execute) : execute();
     });
     registered.push(channel);
   }
