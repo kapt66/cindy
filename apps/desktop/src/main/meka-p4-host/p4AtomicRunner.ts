@@ -335,9 +335,8 @@ function diffAgainstHave(workspace: WorkspaceFiles, run: Run, files: WorkspaceCh
   }, { tolerateUnreadable });
 }
 async function workspaceChanges(workspace: WorkspaceFiles, run: CheckedRun, options: {
-  paths?: string[]; alreadyOpened?: WorkspaceChange[]; includeBase?: boolean; warnings?: string[];
-  skipNestedGit?: boolean; signal?: AbortSignal;
-} = {}) {
+  alreadyOpened?: WorkspaceChange[]; includeBase?: boolean; warnings?: string[]; signal?: AbortSignal;
+} & ({ paths: string[]; skipNestedGit?: never } | { paths?: never; skipNestedGit: true; warnings: string[] })) {
   const { paths, includeBase, warnings } = options;
   const files = new Map((options.alreadyOpened ?? await opened(workspace, run, paths, undefined, warnings)).map(f => [pathKey(f.path), f]));
   const selected = paths ? new Map(uniquePaths(paths).map(name => [pathKey(name), name])) : undefined;
@@ -395,9 +394,11 @@ async function workspaceChanges(workspace: WorkspaceFiles, run: CheckedRun, opti
   return files;
 }
 
-async function reviewInventory(workspace: WorkspaceFiles, run: Run, previous: (OpenedFile & ReviewFile)[] = []) {
-  const files = await workspaceChanges(workspace, run);
-  const inventory = new Map<string, OpenedFile & ReviewFile>(files);
+async function reviewInventory(workspace: WorkspaceFiles, run: Run, selected: WorkspaceChange[],
+  previous: (OpenedFile & ReviewFile)[] = []) {
+  const openedFiles = await opened(workspace, run, undefined, undefined, []);
+  const inventory = new Map<string, OpenedFile & ReviewFile>();
+  for (const file of [...openedFiles, ...selected]) inventory.set(pathKey(file.path), file);
   for (const file of previous) if (!inventory.has(pathKey(file.path))) inventory.set(pathKey(file.path), file);
   const fileDigests = await workspaceDigests(workspace, [...inventory.values()].map(file => file.path));
   return { files: [...inventory.values()].map(file => ({
@@ -436,7 +437,7 @@ async function withinScanDeadline<T>(duration: number, parent: AbortSignal | und
 const reconciliationFlags = { add: '-a', edit: '-e', delete: '-d' } as const;
 type ReconcileAction = keyof typeof reconciliationFlags;
 type PrepareSelection = { paths: string[]; opened: ReviewFile[]; unopened: { path: string; action: ReconcileAction }[] };
-type PrepareReceipt = ReviewReceipt & { prepareSelection?: PrepareSelection };
+type PrepareReceipt = ReviewReceipt & { prepareSelection?: PrepareSelection; preparedDigests?: FileDigests };
 
 async function enrollUnopenedFiles(workspace: WorkspaceFiles, run: Run, receipt: PrepareReceipt,
   write: ReviewOperation['write'], reconcile: ReviewOperation['reconcile'], selection: PrepareSelection) {
@@ -678,7 +679,8 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
     },
     captureReviewChanges(input: WorkspaceRequest, baseline: NonNullable<ReviewReceipt['baseline']>, changelists: number[] = []) {
       return operation(input, async (workspace, run) => {
-        const inventory = await reviewInventory(workspace, run, baseline.files);
+        const selected = (await Promise.all(changelists.map(cl => opened(workspace, run, undefined, cl)))).flat();
+        const inventory = await reviewInventory(workspace, run, selected, baseline.files);
         const changed = inventory.files.filter(file =>
           inventory.fileDigests[file.path] !== baseline.fileDigests[file.path] &&
           (Object.hasOwn(baseline.text, file.path) || !Object.hasOwn(baseline.fileDigests, file.path)));
@@ -774,11 +776,20 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           if (files.length !== selected.length || selected.some(name => !openedPaths.has(pathKey(name)))) {
             throw new Error('Selected files could not be opened in this client');
           }
+          assertSelectedFilesReady(files);
           receipt.originalFiles = manifest(files);
           await save();
         }
         const plan = receipt.originalFiles!;
-        const allMoved = async () => JSON.stringify(manifest(await opened(workspace, run, undefined, changelist))) === JSON.stringify(plan);
+        const planPaths = new Set(plan.map(file => file.path));
+        let preparedFiles: WorkspaceChange[] = [];
+        const allMoved = async () => {
+          preparedFiles = await opened(workspace, run, undefined, changelist);
+          if (preparedFiles.some(file => !planPaths.has(file.path))) throw new Error('Unexpected files in the review changelist');
+          if (JSON.stringify(manifest(preparedFiles)) !== JSON.stringify(plan)) return false;
+          assertSelectedFilesReady(preparedFiles);
+          return true;
+        };
         await reconcile('reopen review files', allMoved);
         if (receipt.pending) throw new Error('Unresolved P4 command: ' + receipt.pending.step);
         if (!await allMoved()) {
@@ -792,36 +803,44 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           await write('reopen review files', ['reopen', '-c', String(changelist), ...toReopen.map(file => file.depotFile)]);
           if (!await allMoved()) throw new Error('Incomplete reopen in changelist ' + changelist);
         }
+        const preparedPaths = preparedFiles.map(file => file.path);
         if (!receipt.baseline) {
           if (binding.previousBaseline) {
             const { changelist: _previous, ...baseline } = binding.previousBaseline;
             receipt.baseline = baseline;
-            await save();
-            return { changelist, fileDigests: await workspaceDigests(workspace, selected) };
+            planned.preparedDigests = await workspaceDigests(workspace, preparedPaths);
+          } else {
+            const inventory = await reviewInventory(workspace, run, preparedFiles);
+            const text: Record<string, string | null> = Object.create(null);
+            for (const file of preparedFiles) {
+              if (file.isBinary) continue;
+              try { text[file.path] = await readP4Text(workspace, file.path, inventory.fileDigests[file.path]); }
+              catch (error) { if (!(error instanceof P4DiffUnavailable)) throw error; }
+            }
+            receipt.baseline = { ...inventory, text, authorizedPaths: selected };
+            planned.preparedDigests = Object.fromEntries(preparedPaths.map(name => [name, inventory.fileDigests[name]]));
           }
-          const inventory = await reviewInventory(workspace, run);
-          const text: Record<string, string | null> = Object.create(null);
-          for (const file of files) {
-            if (file.isBinary) continue;
-            try { text[file.path] = await readP4Text(workspace, file.path, inventory.fileDigests[file.path]); }
-            catch (error) { if (!(error instanceof P4DiffUnavailable)) throw error; }
-          }
-          receipt.baseline = { ...inventory, text, authorizedPaths: selected };
           await save();
         }
-        return { changelist, fileDigests: await workspaceDigests(workspace, selected) };
+        const fileDigests = await workspaceDigests(workspace, preparedPaths);
+        if (planned.preparedDigests && detectDigestDrift(planned.preparedDigests, fileDigests).length) {
+          throw new Error('Changelist files differ from the prepared workspace');
+        }
+        return { changelist, fileDigests };
       });
     },
     async shelveForReview(input: ShelfRequest): Promise<ShelfResult> {
       try {
         return await review(input, async ({ workspace, run, receipt, binding, signal, write, reconcile, save }) => {
           const changelist = positive(input.changelist);
-          if (receipt.changelist !== changelist || !receipt.originalFiles || receipt.finished) throw new Error('Changelist is not bound to this review');
+          if (receipt.changelist !== changelist || !receipt.originalFiles || !receipt.baseline || receipt.finished) throw new Error('Changelist is not bound to this review');
           const openedFiles = await opened(workspace, run, undefined, changelist);
           assertSelectedFilesReady(openedFiles);
           const files = manifest(openedFiles);
           if (JSON.stringify(files) !== JSON.stringify(receipt.originalFiles)) throw new Error('Prepared changelist changed');
           const digests = await workspaceDigests(workspace, files.map(f => f.path));
+          const { preparedDigests } = receipt as PrepareReceipt;
+          if (preparedDigests && detectDigestDrift(preparedDigests, digests).length) throw new Error('Changelist files differ from the prepared workspace');
           if (input.checkedDigests && detectDigestDrift(input.checkedDigests, digests).length) throw new Error('Changelist files differ from the checked workspace');
           const { diffStats, skippedDiffs } = await diffAgainstHave(workspace, run, openedFiles, digests, true);
           if (files.some(f => (digests[f.path] === null) !== f.action.endsWith('delete'))) throw new Error('File presence does not match its P4 action');

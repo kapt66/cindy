@@ -7,7 +7,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readProcessStartTimes } from '../../processIdentity.js';
-import { createP4AtomicRunner, P4WriteRejected, spec, trustedExecutable, type ExecP4, type P4Record, type P4ReviewBinding } from '../p4AtomicRunner';
+import { createP4AtomicRunner, P4CliDiagnostic, P4WriteRejected, spec, trustedExecutable, type ExecP4, type P4Record, type P4ReviewBinding } from '../p4AtomicRunner';
 import { bindWorkspace, containsPath } from '../p4WorkspaceFiles';
 import { snapshotWritableRoots, withPrivateReviewDirectory } from '../p4ReviewJournal';
 import { discoverP4Cli, readP4ClientEnvironment } from '../p4CliDiscovery';
@@ -110,7 +110,7 @@ async function fixture(names = ['a.txt']) {
           ...(who.clientStream ? { stream: who.clientStream } : {}),
           ...Object.fromEntries(files.flatMap((f, i) => [['depotFile' + i, f.depotFile], ['action' + i, f.action], ['type' + i, f.type]])) }];
       }
-      case 'print': await writeFile(args[3], base.get(last.split(/@=|#/)[0])!); return [];
+      case 'print': await writeFile(args[3], base.get(last) ?? base.get(last.split(/@=|#/)[0])!); return [];
       case 'files': return [submitted.get(last.split('@=')[0])!].filter(Boolean);
       case 'revert': delete state.change; delete state.action; return [];
       case 'sync': state.haveRev = '2'; return [];
@@ -573,6 +573,13 @@ describe('controlled P4 operations', () => {
       ['reconcile', '-c', '31', '-e', path.join(directory, 'edit.txt')],
       ['reconcile', '-c', '31', '-d', path.join(directory, 'gone.txt')],
     ]);
+    const { changelist } = await f.prepare(selected);
+    f.base.set('//depot/new.txt@=' + changelist, 'local new.txt');
+    f.base.set('//depot/edit.txt@=' + changelist, 'local edit.txt');
+    await expect(f.runner.shelveForReview({ directory, changelist })).resolves.toMatchObject({ status: 'shelved' });
+    expect(f.calls.filter(([command, flag]) => command === 'reconcile' && flag === '-n')).toEqual([
+      ['reconcile', '-n', '-l', '-e', '-a', '-d', ...['edit.txt', 'gone.txt', 'new.txt'].map(name => path.join(directory, name))],
+    ]);
     expect([...f.unopened.keys()]).toEqual(['skip.txt']);
     expect(selected.map(name => f.states.get('//depot/' + name)?.change)).toEqual(['31', '31', '31', '31']);
   });
@@ -583,6 +590,71 @@ describe('controlled P4 operations', () => {
     expect(f.states.get('//depot/a.txt')!.change).toBe('7');
     expect(f.calls.filter(c => c[0] === 'change' && c[1] === '-i')).toHaveLength(1);
   });
+  it('prepares and shelves opened files without reconciling unrelated workspace changes', async () => {
+    const f = await fixture(['a.txt', 'other.txt']);
+    Object.assign(f.states.get('//depot/other.txt')!, { type: 'text+l', otherOpen: '1', otherOpen0: 'other@client' });
+    f.states.set('//depot/invalid.txt', { depotFile: '//depot/invalid.txt', clientFile: path.join(root, 'invalid.txt'),
+      action: 'edit', type: 'text', change: '7' });
+    const reconcileCommands: string[][] = [];
+    const runner = createP4AtomicRunner({ review: f.review, execP4: async (args, options) => {
+      if (args[0] === 'reconcile') {
+        reconcileCommands.push(args);
+        throw new P4CliDiagnostic('Unrelated file locked', undefined, 'P4_FILE_LOCKED');
+      }
+      return f.exec(args, options);
+    } });
+    const { changelist, fileDigests } = await runner.prepareCl({ directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix',
+      allowReopenFromChangelists: [7] });
+    const baseline = await runner.readReviewBaseline({ directory });
+    expect(baseline?.files.map(file => file.path).sort()).toEqual(['a.txt', 'other.txt']);
+    await expect(runner.captureReviewChanges({ directory }, baseline!, [changelist])).resolves.toMatchObject({
+      selectedFiles: [{ path: 'a.txt' }],
+    });
+    await expect(runner.shelveForReview({ directory, changelist, checkedDigests: fileDigests })).resolves.toMatchObject({ status: 'shelved' });
+    expect(reconcileCommands).toEqual([]);
+  });
+
+  it.each(['same run', 'new run'] as const)('recovers after reopening but before the baseline is written in a %s', async mode => {
+    const f = await fixture();
+    const request = { directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'Fix' };
+    const failing = createP4AtomicRunner({ review: f.review, execP4: async (args, options) => {
+      if (args[0] === 'fstat' && args[1] === '-Ro' && !args.includes('-e') && args.at(-1)?.endsWith('...')) {
+        throw new Error('Interrupted before baseline');
+      }
+      return f.exec(args, options);
+    } });
+    await expect(failing.prepareCl({ ...request, allowReopenFromChangelists: [7] })).rejects.toThrow('Interrupted before baseline');
+    expect(await f.runner.readReviewGeneration({ directory })).toMatchObject({ changelist: 31, pending: false, baseline: undefined });
+    expect(f.states.get('//depot/a.txt')?.change).toBe('31');
+    expect(await f.runner.shelveForReview({ directory, changelist: 31 })).toMatchObject({ status: 'blocked' });
+    const newRun = mode === 'new run';
+    const runner = newRun ? createP4AtomicRunner({ review: { ...f.review, id: 'review-2' }, execP4: f.exec }) : f.runner;
+    if (newRun) await expect(runner.prepareCl(request)).rejects.toMatchObject({ code: 'P4_CROSS_CL_CONFLICT' });
+    const { changelist } = await runner.prepareCl({ ...request, ...(newRun ? { allowReopenFromChangelists: [31] } : {}) });
+    expect(changelist).toBe(newRun ? 32 : 31);
+    expect(f.calls.filter(([command]) => command === 'reopen')).toHaveLength(newRun ? 2 : 1);
+    expect(f.calls.filter(([command, flag]) => command === 'change' && flag === '-i')).toHaveLength(newRun ? 2 : 1);
+    await expect(runner.shelveForReview({ directory, changelist })).resolves.toMatchObject({ status: 'shelved' });
+    expect(f.calls.some(([command]) => command === 'reconcile')).toBe(false);
+  });
+
+  it.each([
+    ['unauthorized file', 'Prepared changelist changed'],
+    ['exclusive lock', 'A selected file is locked by another user or client'],
+    ['changed bytes', 'Changelist files differ from the prepared workspace'],
+  ] as const)('blocks shelving when the prepared CL has %s', async (condition, blocker) => {
+    const f = await fixture(['a.txt', 'other.txt']);
+    const { changelist } = await f.prepare(['a.txt']);
+    if (condition === 'unauthorized file') f.states.get('//depot/other.txt')!.change = String(changelist);
+    if (condition === 'exclusive lock') Object.assign(f.states.get('//depot/a.txt')!, { type: 'text+l', otherOpen: '1' });
+    if (condition === 'changed bytes') {
+      await writeFile(path.join(directory, 'a.txt'), 'changed after prepare');
+      await expect(f.prepare(['a.txt'])).rejects.toThrow(blocker);
+    }
+    await expect(f.runner.shelveForReview({ directory, changelist })).resolves.toEqual({ status: 'blocked', changelist, blocker });
+    expect(f.calls.some(([command]) => command === 'shelve' || command === 'reconcile')).toBe(false);
+  });
+
   it('captures host-bound changes relative to the original workspace and distinguishes neighboring CLs', async () => {
     const f = await fixture(['a.txt', 'other.txt']);
     const { changelist } = await f.prepare(['a.txt']);
