@@ -5,7 +5,7 @@ import { installedGhostLogicalIdentity, pluginStoragePart } from '../../shared/p
 import { reconcileGlobalPluginTabs } from '../features/right-sidebar/globalTabs';
 import { pruneGhostSettingsHeights } from './ghostSettingsHeight';
 import { readInstalledGhostsSnapshot } from './useInstalledGhosts';
-import { getDataOwnerGeneration } from '../contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerPushCurrent } from '../contexts/dataOwnerGeneration';
 
 export { pickGhostPanelMediaUri } from './ghostPanelBody';
 
@@ -32,7 +32,8 @@ export function useGhostPanelsSync(onGhostsChanged?: (ghosts: InstalledGhost[]) 
   useEffect(() => {
     const api = window.electronAPI?.ghosts;
     if (!api) return;
-    const stop = api.onChanged(({ ghosts }) => {
+    const stop = api.onChanged(({ ghosts }, ownerStamp?: unknown) => {
+      if (!isDataOwnerPushCurrent(ownerStamp)) return;
       syncGhostPanelRegistrations(ghosts);
       onGhostsChanged?.(ghosts);
       bump((v) => v + 1);

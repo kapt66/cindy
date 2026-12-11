@@ -47,7 +47,7 @@ import { setSessionNotificationsMuted } from './sessionNotificationMute';
 import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
-import { readPluginUiEntries, PluginUiSessionMenuItems } from '@/cindy-brain/PluginUiContributions';
+import { PluginUiSessionMenuItems, usePluginUiEntries } from '@/cindy-brain/PluginUiContributions';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 
 const TASK_MENU_COLLISION_PADDING = { top: 58, right: 8, bottom: 8, left: 8 };
@@ -260,7 +260,7 @@ function ActiveSessionTaskMenu({
     session.runtimePluginsSelected === true || readInstalledGhostsSnapshot().some(ghost =>
       declaredGhostControlPoints(ghost.manifest).some(isRuntimePluginPoint))
   );
-  const pluginActions = !pluginPage && !guest && !session.deviceLinkDeviceId ? readPluginUiEntries('session.menu') : [];
+  const pluginActions = usePluginUiEntries('session.menu');
   const taskProjectInfo = session.deviceLinkDeviceId
     ? remoteProjectInfo.get(session.deviceLinkDeviceId)
     : localProjectInfo;
@@ -474,7 +474,8 @@ function ActiveSessionTaskMenu({
                   {item('openInNewWindow', onOpenInNewWindow, ownerActionsBlocked)}
                 </>
               )}
-              {pluginActions.length > 0 && <PluginUiSessionMenuItems sessionId={session.id}
+              {!pluginPage && !guest && !session.deviceLinkDeviceId && pluginActions.length > 0 &&
+                <PluginUiSessionMenuItems entries={pluginActions} sessionId={session.id}
                 disabled={ownerActionsBlocked || archived} className={MENU_ITEM_CLASS} />}
               {showProjectSettings && (
                 <>

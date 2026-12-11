@@ -41,7 +41,7 @@ type Directory = ReadonlyMap<GhostHostUiPosition, readonly PluginUiEntry[]>;
 const EMPTY: Directory = new Map();
 const NO_ENTRIES: readonly PluginUiEntry[] = [];
 const NO_SETTINGS: readonly InstalledGhost[] = [];
-const DirectoryContext = createContext<Directory>(EMPTY);
+const DirectoryContext = createContext<Directory | null>(null);
 type SlotVisibility = { element: Element; intersecting: boolean; listeners: Set<(visible: boolean) => void> };
 const observedSlots = new Map<Element, SlotVisibility>();
 let slotObserver: IntersectionObserver | undefined;
@@ -83,7 +83,7 @@ export interface PluginUiLauncher {
 }
 const LauncherContext = createContext<readonly PluginUiLauncher[]>([]);
 export const usePluginUiLaunchers = () => useContext(LauncherContext);
-export const usePluginUiHas = (position: GhostHostUiPosition) => !!useContext(DirectoryContext).get(position)?.length;
+export const usePluginUiHas = (position: GhostHostUiPosition) => !!useContext(DirectoryContext)?.get(position)?.length;
 
 export interface PluginUiMessageCandidates {
   messageBody: boolean;
@@ -99,7 +99,7 @@ export const EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES: PluginUiMessageCandidates = {
 };
 
 export function usePluginUiMessageCandidates(sessionId?: string | null): PluginUiMessageCandidates {
-  const directory = useContext(DirectoryContext);
+  const directory = useContext(DirectoryContext) ?? EMPTY;
   const messageBody = !!directory.get('message.body')?.length;
   const toolBody = !!directory.get('tool.body')?.length;
   const messageActions = !!directory.get('message.actions')?.length;
@@ -153,6 +153,11 @@ function compiledDirectory(ghosts: readonly InstalledGhost[]) {
   return value;
 }
 export const readPluginUiEntries = (position: GhostHostUiPosition) => compiledDirectory(readInstalledGhostsSnapshot()).entries.get(position) ?? NO_ENTRIES;
+export function usePluginUiEntries(position: GhostHostUiPosition): readonly PluginUiEntry[] {
+  const directory = useContext(DirectoryContext);
+  const ghosts = useInstalledGhosts(directory === null);
+  return (directory ?? compiledDirectory(ghosts).entries).get(position) ?? NO_ENTRIES;
+}
 function windowCandidates(ghosts: readonly InstalledGhost[]) {
   const { entries, settings } = compiledDirectory(ghosts);
   return { settings, sidebarSections: entries.get('sidebar.section') ?? NO_ENTRIES,
@@ -172,7 +177,7 @@ export function usePluginUiWindowCandidates() {
   return { ...candidates, onGhostsChanged };
 }
 export function usePluginUiComposerCandidates(allowInline = false) {
-  const directory = useContext(DirectoryContext);
+  const directory = useContext(DirectoryContext) ?? EMPTY;
   const hasControls = (position: 'composer.header' | 'composer.toolbar') =>
     directory.get(position)?.some(entry => allowInline || !entry.inlineComposerAction && !isDynamicComposerContribution(entry.contribution)) === true;
   const toolbarEntries = directory.get('composer.toolbar') ?? NO_ENTRIES;
@@ -216,8 +221,11 @@ function headerContext(target: Target, stickyDevice?: string): GhostSessionHeade
 }
 
 function useEntries(position: GhostHostUiPosition, target: Target): readonly PluginUiEntry[] {
-  const directory = useContext(DirectoryContext);
-  const entries = directory.get(position);
+  const entries = useContext(DirectoryContext)?.get(position) ?? NO_ENTRIES;
+  return useFilteredEntries(entries, position, target);
+}
+
+function useFilteredEntries(entries: readonly PluginUiEntry[], position: GhostHostUiPosition, target: Target): readonly PluginUiEntry[] {
   const stickyDevice = getStickySessionDeviceId(target.sessionId);
   const context = position === 'session.header' ? headerContext(target, stickyDevice) : undefined;
   const disabled = !!target.disabled || context === null || (context === undefined && !!stickyDevice);
@@ -225,7 +233,7 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
   const nativeReview = Boolean(target.onOpenMekaReviewDialog);
   const { role, tool, plugin } = target;
   return useMemo(() => {
-    if (!entries || disabled) return NO_ENTRIES;
+    if (!entries.length || disabled) return NO_ENTRIES;
     let reviewShown = false;
     return entries.filter(entry => {
       const { ghost, contribution: { contexts, match, tool } } = entry;
@@ -291,11 +299,13 @@ export function PluginUiMenu({ sessionId, ghostId }: { sessionId?: string | null
     </DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>;
 }
 
-export function PluginUiSessionMenuItems({ sessionId, disabled, className }: { sessionId: string; disabled: boolean; className?: string }) {
-  const entries = useEntries('session.menu', { sessionId });
+export function PluginUiSessionMenuItems({ entries, sessionId, disabled, className }: {
+  entries: readonly PluginUiEntry[]; sessionId: string; disabled: boolean; className?: string;
+}) {
+  const visibleEntries = useFilteredEntries(entries, 'session.menu', { sessionId });
   const { t } = useTranslation();
-  if (!entries.length) return null;
-  return <><DropdownMenuSeparator />{entries.map(entry => <PluginUiMessageMenuItem
+  if (!visibleEntries.length) return null;
+  return <><DropdownMenuSeparator />{visibleEntries.map(entry => <PluginUiMessageMenuItem
     key={`${entry.instanceId}:${entry.contribution.id}`} entry={entry} sessionId={sessionId}
     disabled={disabled} className={className} onSelect={() => void runPluginUiEntry(entry, sessionId)
       .catch(() => toast.error(t('pluginUi.actionFailed')))} />)}</>;

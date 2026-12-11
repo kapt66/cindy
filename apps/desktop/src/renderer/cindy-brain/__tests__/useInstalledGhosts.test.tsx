@@ -2,15 +2,20 @@
 import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { setDataOwnerGeneration } from '../../contexts/dataOwnerGeneration';
-import { type InstalledGhost } from '../../../shared/ghost';
-import { usePluginUiWindowCandidates } from '../PluginUiContributions';
+import { declaredSessionHeaderActions, type InstalledGhost } from '../../../shared/ghost';
+import {
+  PluginUiProvider, PluginUiSessionMenuItems, PluginUiSlot, PluginUiSlotControls, usePluginUiEntries, usePluginUiWindowCandidates,
+} from '../PluginUiContributions';
 import { useGhostPanelsSync } from '../ghostPanels';
 import { useWorkdirDisabledGhostIds } from '../ghostWorkdirFilter';
 import {
   __resetInstalledGhostsStoreForTest,
   useInstalledGhosts,
 } from '../useInstalledGhosts';
+
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 const ghost = (id: string, name = id): InstalledGhost => ({
   manifest: {
@@ -57,6 +62,75 @@ afterEach(() => {
   __resetInstalledGhostsStoreForTest();
   vi.useRealTimers();
   setDataOwnerGeneration(null, 0);
+});
+
+function TaskAndNavigationContributions() {
+  const menu = usePluginUiEntries('session.menu');
+  const navigation = usePluginUiEntries('sidebar.navigation');
+  return <>
+    <DropdownMenu open modal={false}>
+      <DropdownMenuTrigger>Task menu</DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <PluginUiSessionMenuItems entries={menu} sessionId="session-1" disabled={false} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+    <PluginUiSlotControls entries={navigation} appearance="navigation" />
+  </>;
+}
+
+it.each([true, false])('refreshes task and navigation contributions after installation with provider=%s', (withProvider) => {
+  listSync.mockReturnValue({ ghosts: [] });
+  setDataOwnerGeneration('account-1', 1);
+  Object.assign(window.electronAPI, { maker: { mcpApps: vi.fn(async () => ({})), onPluginUiState: () => () => {} } });
+  const plugin = ghost('quick-tools', 'Quick Tools');
+  plugin.manifest = { ...plugin.manifest, schemaVersion: 3, minCindyVersion: '0.1.61',
+    tools: [{ name: 'run', description: 'Run' }],
+    mcpApps: { ui: { resources: [], tools: { run: { visibility: ['app'] } } }, host: { contributions: [
+      { id: 'header', title: 'Header action', position: 'session.header', tool: 'run' },
+      { id: 'menu', title: 'Task action', position: 'session.menu', tool: 'run' },
+      { id: 'nav', title: 'Navigation action', position: 'sidebar.navigation', tool: 'run' },
+    ] } },
+  };
+  plugin.uiCapabilityApproved = true;
+  plugin.approvedSessionHeaderActions = declaredSessionHeaderActions(plugin.manifest).map(item => item.stamp);
+  const surface = <TaskAndNavigationContributions />;
+  render(<>
+    {withProvider ? <PluginUiProvider>
+      <PluginUiSlot position="session.header" sessionId="session-1" />
+      {surface}
+    </PluginUiProvider> : surface}
+    <PluginUiProvider enabled={false}><NavigationProbe /></PluginUiProvider>
+  </>);
+  expect(screen.queryByRole('button', { name: 'Header action' })).toBeNull();
+  expect(screen.queryByRole('menuitem', { name: 'Task action · Quick Tools' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Navigation action · Quick Tools' })).toBeNull();
+
+  act(() => changedCbs.forEach(callback => callback({ ghosts: [plugin] }, { dataOwnerId: 'account-1', ownerGeneration: 1 })));
+  if (withProvider) expect(screen.getByRole('button', { name: 'Header action' })).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: 'Task action · Quick Tools' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Navigation action · Quick Tools' })).toBeTruthy();
+  expect(screen.getByTestId('disabled-navigation').textContent).toBe('0');
+  expect(listSync).toHaveBeenCalledOnce();
+  expect(onChanged).toHaveBeenCalledOnce();
+});
+
+function NavigationProbe() {
+  const navigation = usePluginUiEntries('sidebar.navigation');
+  return <span data-testid="disabled-navigation">{navigation.length}</span>;
+}
+
+it('ignores a ghost panel update from the previous owner generation', () => {
+  setDataOwnerGeneration('account-1', 2);
+  const panelChanged = vi.fn();
+  const { result } = renderHook(() => useGhostPanelsSync(panelChanged));
+  expect(panelChanged).toHaveBeenCalledExactlyOnceWith([ghost('cindy-art')]);
+  const ghosts = [ghost('new-panel')];
+  act(() => changedCbs.forEach(callback => callback({ ghosts }, { dataOwnerId: 'account-1', ownerGeneration: 1 })));
+  expect(panelChanged).toHaveBeenCalledOnce();
+  expect(result.current).toBe(0);
+  act(() => changedCbs.forEach(callback => callback({ ghosts }, { dataOwnerId: 'account-1', ownerGeneration: 2 })));
+  expect(panelChanged).toHaveBeenLastCalledWith(ghosts);
+  expect(result.current).toBe(1);
 });
 
 it('updates window contributions on installation, revocation and disable without another IPC scan', () => {

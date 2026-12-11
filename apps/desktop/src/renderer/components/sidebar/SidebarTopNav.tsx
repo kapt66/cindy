@@ -29,7 +29,7 @@ import { useAnyGhostUnread } from '@/cindy-brain/ghostUnreadStore';
 import { useGhostMainViews, type GhostMainViewItem } from '@/cindy-brain/ghostMainViews';
 import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
-import { readPluginUiEntries, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
+import { PluginUiSlotControls, usePluginUiEntries } from '@/cindy-brain/PluginUiContributions';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
 import { preloadPluginPage } from '@/features/plugin/GhostPluginRoute';
 import { SidebarInlineSearch } from '@/features/cc-agent/sidebar/SidebarInlineSearch';
@@ -368,7 +368,7 @@ export function SidebarRailNavigation({
     );
   };
 
-  const pluginNavigation = readPluginUiEntries('sidebar.navigation');
+  const pluginNavigation = usePluginUiEntries('sidebar.navigation');
 
   return (
     <>
@@ -527,6 +527,7 @@ export function SidebarTopNav({
       <span className="leading-none">{t('meka.manage')}</span>
     </button>
   ) : null;
+  const pluginNavigation = usePluginUiEntries('sidebar.navigation');
   if (section === 'rail') return <></>;
   const renderActionRow = (id: Exclude<SidebarNavigationItemId, 'search'>) => {
     const action = actions[id];
@@ -593,7 +594,6 @@ export function SidebarTopNav({
         : <Fragment key={slot}>{rowFor(slot)}</Fragment>,
     );
   const orderedNavigationRows = renderRows(orderedSlots);
-  const pluginNavigation = readPluginUiEntries('sidebar.navigation');
   const pluginRows = pluginNavigation.length ? <PluginUiSlotControls entries={pluginNavigation} sessionId={null} appearance="navigation" /> : null;
   const customizeRow = showScrollable ? (
     <SidebarNavigationMoreMenu
