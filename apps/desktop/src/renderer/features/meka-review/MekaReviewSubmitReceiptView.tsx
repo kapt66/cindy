@@ -80,12 +80,12 @@ function stageLabel(t: TFunction, stage: string): string {
   }
 }
 
-function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, psbError }: {
+function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, batchErrorDetail }: {
   run: MekaReviewSubmitBatchRunReceipt;
   fallback?: ReceiptRepoFallback;
   batchTitle: string;
   batchPsbFailed: boolean;
-  psbError?: string;
+  batchErrorDetail: string;
 }) {
   const { t } = useTranslation();
   const targetType = run.targetType ?? fallback?.targetType;
@@ -98,8 +98,8 @@ function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, psbError }: {
   const branches = [run.branch, run.targetBranch].filter(Boolean).join(' → ');
   const publishFailed = run.publishStatus === 'failed';
   const psbFailed = run.psbStatus === 'failed' || (batchPsbFailed && !publishFailed);
-  const runError = publishFailed ? run.publishError : psbFailed && run.psbError !== psbError ? run.psbError : undefined;
-  const errorDetail = runError && formatMekaReviewDetail(runError);
+  const runError = publishFailed ? run.publishError : psbFailed ? run.psbError : undefined;
+  const errorDetail = formatMekaReviewDetail(runError ?? '');
   const runUrl = publishFailed || psbFailed ? null : safeExternalHttpUrl(run.psbRunUrl) ?? safeExternalHttpUrl(run.trackingUrl);
   const reviewUrl = safeExternalHttpUrl(isP4 ? run.reviewUrl : run.mergeRequestUrl);
   const preparingP4 = run.pipelineStage === 'collecting' || run.pipelineStage === 'organizing_cl';
@@ -123,7 +123,7 @@ function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, psbError }: {
       ) : <Badge tone="outline">{stageLabel(t, run.pipelineStage)}</Badge>}
       {run.attached && <Badge tone="plan">{t('mekaReviewSubmit.receiptAttached', '已附着')}</Badge>}
     </div>
-    {errorDetail && <p className={ERROR_DETAIL}>{errorDetail}</p>}
+    {errorDetail && (publishFailed || errorDetail !== batchErrorDetail) && <p className={ERROR_DETAIL}>{errorDetail}</p>}
     {title && title !== batchTitle && <p className="break-words text-13 text-[var(--text-primary)]">{title}</p>}
     {summary && summary !== title && summary !== batchTitle && <p className="whitespace-pre-wrap break-words text-13 text-[var(--text-secondary)]">{summary}</p>}
     {repoAddress !== repoName && <p className="break-all text-12 text-[var(--text-secondary)]">{repoAddress}</p>}
@@ -158,13 +158,12 @@ export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, o
   const jira = [response.jiraKey || fallback.jiraKey, response.jiraTitle || fallback.jiraTitle].filter(Boolean).join(' · ');
   const showJira = Boolean(jira) && normalizeTitle(jira) !== normalizeTitle(response.submitTitle);
   const reviewers = response.reviewers?.length ? response.reviewers : fallback.reviewers;
-  const autoMerge = response.autoMerge ?? fallback.autoMerge;
   const canMatchByOrder = response.runs.length === fallback.repos.length;
   const batchPsbFailed = response.psbStatus === 'failed';
   const failedPsbRuns = response.runs.filter((run) => run.psbStatus === 'failed');
   const psbFailed = batchPsbFailed || failedPsbRuns.length > 0;
   const psbError = response.psbError || failedPsbRuns.find((run) => run.psbError)?.psbError;
-  const errorDetail = psbFailed && psbError && formatMekaReviewDetail(psbError);
+  const batchErrorDetail = psbFailed ? formatMekaReviewDetail(psbError ?? '') : '';
   const failedPublishes = response.runs.filter((run) => run.publishStatus === 'failed').length;
   const hasPublished = response.runs.some((run) => run.publishStatus !== 'failed' &&
     (run.publishStatus === 'created' || run.changelistId || run.reviewId || run.mergeRequestIid || run.reviewUrl || run.mergeRequestUrl));
@@ -189,10 +188,10 @@ export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, o
             : <CheckCircle2 size={16} aria-hidden="true" />}
           {title}
         </h3>
-        {errorDetail && <p className={ERROR_DETAIL}>{errorDetail}</p>}
+        {batchErrorDetail && <p className={ERROR_DETAIL}>{batchErrorDetail}</p>}
         <p className="break-words text-14 text-[var(--text-primary)]">{response.submitTitle}</p>
         {showJira && <p className="break-words text-13 text-[var(--text-secondary)]">{jira}</p>}
-        <dl className={METADATA}>
+        {(batchId || !!reviewers?.length) && <dl className={METADATA}>
           {batchId && <div className="flex min-w-0 flex-wrap gap-x-2">
             <dt>{t('mekaReviewSubmit.receiptBatchId', '批次 ID')}</dt>
             <dd className="min-w-0 break-all font-mono">{batchId}</dd>
@@ -201,16 +200,14 @@ export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, o
             <dt>{t('mekaReviewSubmit.fieldReviewers', '评审人')}</dt>
             <dd className="min-w-0 break-all">{reviewers.join(', ')}</dd>
           </div>}
-          <div>{autoMerge ? t('mekaReviewSubmit.receiptAutoMerge', '低风险时自动合并')
-            : t('mekaReviewSubmit.receiptManualReview', '人工审批后合并')}</div>
-        </dl>
+        </dl>}
         <ReceiptLink url={batchUrl} label={t('mekaReviewSubmit.receiptOpenBatch', '查看批次进度')} />
       </section>
       {response.runs.length > 0 && <section className="space-y-2">
         <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('mekaReviewSubmit.receiptRepos', '仓库回执')}</h3>
         <ul className="space-y-2">
           {response.runs.map((run, index) => <RunReceipt key={run.runId || JSON.stringify([run.repoKey, run.targetKey])}
-            run={run} batchTitle={response.submitTitle} batchPsbFailed={batchPsbFailed} psbError={psbError}
+            run={run} batchTitle={response.submitTitle} batchPsbFailed={batchPsbFailed} batchErrorDetail={batchErrorDetail}
             fallback={fallback.repos.find((repo) => repo.targetKey === run.targetKey)
               ?? fallback.repos.find((repo) => repo.repoKey === run.repoKey)
               ?? (canMatchByOrder ? fallback.repos[index] : undefined)} />)}

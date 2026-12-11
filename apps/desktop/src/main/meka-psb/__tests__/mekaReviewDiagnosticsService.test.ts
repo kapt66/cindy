@@ -220,6 +220,34 @@ describe('Meka review diagnostics', () => {
     }
   });
 
+  it('preserves core review logs in file order despite 200 device-link records', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'meka-review-diagnostics-'));
+    try {
+      const header = (level: string, scope: string) => '[' + mainLogTime + '] [' + level + '] [' + scope + '] ';
+      const file = [mainLogWarning + '[logger] #cindy-log-format:2'];
+      const review = Array.from({ length: 65 }, (_, index) => 'review request failed durationMs=' + index);
+      const selected: string[] = [];
+      const addReview = (message: string) => {
+        file.push(header('WARN ', 'meka-review-submit') + message);
+        selected.push(mainLogTime + ' WARN meka-review-submit ' + message);
+      };
+      review.slice(0, -1).forEach(addReview);
+      for (let i = 0; i < 100; i++) {
+        if (i === 95) addReview(review[64]);
+        const scope = i % 2 ? 'device-link' : 'device-link:ipc-diagnostics';
+        const info = 'transport summary elapsedMs=' + (1_000 + i);
+        file.push(header('INFO ', scope) + info, header('DEBUG', scope) + 'transport summary elapsedMs=9999');
+        if (i >= 85) selected.push(mainLogTime + ' INFO ' + scope + ' ' + info);
+      }
+      await writeFile(path.join(directory, 'main-2026-12-10.log'), file.join('\n') + '\n');
+      const report = await collectMekaReviewDiagnostics({ includeLogs: true }, { hostDiagnostics: hostDiagnosticsFor(directory) });
+      expect(selected).toHaveLength(80);
+      expect(report.sections.hostLogs.data).toEqual({ lines: selected, truncated: true });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each(['formatted', 'without sentinel', 'oversized'] as const)('bounds diagnostic tail reads for a large %s log', async (format) => {
     const directory = await mkdtemp(path.join(tmpdir(), 'meka-review-large-log-'));
     try {

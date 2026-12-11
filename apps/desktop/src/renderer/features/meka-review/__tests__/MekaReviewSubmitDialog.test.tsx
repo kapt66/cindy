@@ -545,6 +545,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(bridge.submitBatch.mock.calls[0][0]).not.toHaveProperty('submitSummary');
     expect(bridge.submitBatch.mock.calls[0][0].items[0]).not.toHaveProperty('submitSummary');
     expect(screen.getByRole('heading', { name: '提审已提交' })).toBeTruthy();
+    expect(screen.queryByText('人工审批后合并')).toBeNull();
     await user.click(screen.getByRole('button', { name: '关闭' }));
     expect(onClose).toHaveBeenCalledOnce();
   });
@@ -595,7 +596,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(screen.queryByText('SAGA2-101 · 登录态偶发失效')).toBeNull();
     expect(screen.getByText('batch-1').classList.contains('font-mono')).toBe(true);
     expect(screen.getByText('lin@example.com')).toBeTruthy();
-    expect(screen.getByText('低风险时自动合并')).toBeTruthy();
+    expect(screen.queryByText('低风险时自动合并')).toBeNull();
     expect(screen.getByRole('status').textContent).toBe('已提交 6 个仓库');
     const p4 = within(screen.getByRole('heading', { name: 'GameDepot' }).closest('li')!);
     for (const label of ['P4', '已入队', '1 个文件', '修复登录', 'p4:game']) expect(p4.getByText(label)).toBeTruthy();
@@ -654,7 +655,7 @@ describe('MekaReviewSubmitDialog', () => {
         { runId: batchFailed ? '' : 'p4-1', repoKey: local.repoKey, targetKey: local.targetKey,
           targetType: 'local_p4', attached: false, pipelineStage: batchFailed ? 'published' : 'waiting_human_approval',
           publishStatus: 'created', changelistId: '6612134', reviewId: '123', reviewUrl: swarmUrl, psbRunUrl: p4RunUrl,
-          ...(batchFailed ? { psbStatus: 'failed', psbError } : { psbStatus: 'queued' }) },
+          ...(batchFailed ? { psbStatus: 'failed', psbError: ' ' + psbError } : { psbStatus: 'queued' }) },
         { runId: gitPsbFailed || gitPublishFailed ? '' : 'git-1', repoKey: root.repoKey, targetKey: root.targetKey,
           targetType: 'mcpr_remote_git', attached: false,
           pipelineStage: gitPublishFailed ? 'publish_failed' : gitPsbFailed ? 'published' : 'waiting_human_approval',
@@ -712,6 +713,7 @@ describe('MekaReviewSubmitDialog', () => {
     }
     if (gitPsbFailed) {
       expect(summary.getByText(psbError)).toBeTruthy();
+      expect(screen.getAllByText(psbError)).toHaveLength(1);
       expect(git.getByText('PSB 建单未完成')).toBeTruthy();
     }
     if (mode === 'complete') {

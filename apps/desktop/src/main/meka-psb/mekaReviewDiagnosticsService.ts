@@ -77,6 +77,8 @@ const repoFields = ['targetType', 'repoKind', 'sourceKind', 'vcsState', 'changeC
 const runFields = ['id', 'runId', 'jiraKey', 'pipelineStage', 'riskLevel', 'autoMerge', 'manualApprovalReason', 'paused', 'revision', 'status', 'updatedAt'] as const;
 const logScopes = new Set(['brain', 'cindy-brain', 'device-link', 'device-link:ipc-diagnostics',
   'device-link:execution-diagnostics', 'meka-p4', 'meka-review-submit', 'meka-workspace', 'ghosts:meka-workspace', 'psb-remote', 'psb-tunnel']);
+const HOST_LOG_LINES = 80;
+const DEVICE_LINK_LOG_LINES = 15;
 const HOST_LOG_TAIL_BYTES = 512 * 1024;
 const MAX_HOST_LOG_FILE_BYTES = 256n * 1024n * 1024n;
 
@@ -141,16 +143,19 @@ async function collectHostLogs(deps: HostDiagnosticsCoreDeps, signal: AbortSigna
     if (tail.length !== fileSize - start) return null;
     const firstLineEnd = start > 0 ? tail.indexOf(10) : -1;
     if (start > 0 && firstLineEnd < 0) return { lines: [], truncated: true };
-    const lines: string[] = [];
+    type LogLine = { order: number; text: string };
+    const reviewLines: LogLine[] = [];
+    const deviceLinkLines: LogLine[] = [];
     const records = tail.subarray(firstLineEnd + 1).toString('utf8').split('\n');
     let truncated = start > 0;
     let seekingRecordHead = start > 0;
-    let current: { ts: string; level: string; scope: string; message: string } | undefined;
+    let current: { order: number; ts: string; level: string; scope: string; message: string } | undefined;
     const finishRecord = () => {
       if (!current) return;
-      const { ts, level, scope, message } = current;
+      const { order, ts, level, scope, message } = current;
       const summary = summarizeHostLog(message, homeDir);
-      lines.push([ts, level.trim(), scope, summary].filter(Boolean).join(' '));
+      const lines = scope.startsWith('device-link') ? deviceLinkLines : reviewLines;
+      lines.push({ order, text: [ts, level.trim(), scope, summary].filter(Boolean).join(' ') });
       current = undefined;
     };
     for (const [index, record] of records.entries()) {
@@ -168,14 +173,17 @@ async function collectHostLogs(deps: HostDiagnosticsCoreDeps, signal: AbortSigna
       seekingRecordHead = false;
       finishRecord();
       const [, ts, level, scope] = head;
-      if (!logScopes.has(scope)) continue;
+      if (!logScopes.has(scope) || (scope.startsWith('device-link') && level === 'DEBUG')) continue;
       const message = record.slice(head[0].length, head[0].length + 4096);
       if ((scope === 'brain' || scope === 'cindy-brain') &&
           level !== 'WARN ' && level !== 'ERROR' && level !== 'FATAL' && !reviewLogTopic.test(message)) continue;
-      current = { ts, level, scope, message };
+      current = { order: index, ts, level, scope, message };
     }
     finishRecord();
-    return { lines: lines.slice(-80), truncated: truncated || lines.length > 80 };
+    const auxiliary = deviceLinkLines.slice(-DEVICE_LINK_LOG_LINES);
+    const core = reviewLines.slice(-(HOST_LOG_LINES - auxiliary.length));
+    const lines = [...core, ...auxiliary].sort((a, b) => a.order - b.order).map(line => line.text);
+    return { lines, truncated: truncated || lines.length < reviewLines.length + deviceLinkLines.length };
   } finally {
     await handle.close();
   }
@@ -186,7 +194,7 @@ function projectLogs(value: unknown, homeDir?: string) {
   const lines = Array.isArray(input.lines) ? input.lines : [];
   const safe: string[] = [];
   let bytes = 0;
-  for (const line of lines.slice(-80).reverse()) {
+  for (const line of lines.slice(-HOST_LOG_LINES).reverse()) {
     const clean = safeText(line, homeDir, 768);
     if (!clean) continue;
     const size = Buffer.byteLength(clean) + 1;

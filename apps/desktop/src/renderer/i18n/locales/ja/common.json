@@ -27019,8 +27019,6 @@
     "receiptResultCount": "リポジトリの結果 · {{count}} 件",
     "receiptTitle": "レビューを依頼しました",
     "receiptBatchId": "バッチ ID",
-    "receiptAutoMerge": "低リスクの場合に自動マージ",
-    "receiptManualReview": "手動承認後にマージ",
     "receiptOpenBatch": "バッチの進捗を確認",
     "receiptRepos": "リポジトリ別の受付結果",
     "receiptRepoCount": "レビュー依頼済み：{{count}} リポジトリ",

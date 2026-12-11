@@ -27042,8 +27042,6 @@
     "receiptResultCount": "Resultados por repositório · {{count}}",
     "receiptTitle": "Enviado para revisão",
     "receiptBatchId": "ID do lote",
-    "receiptAutoMerge": "Integrar automaticamente se o risco for baixo",
-    "receiptManualReview": "Integrar após aprovação manual",
     "receiptOpenBatch": "Ver progresso do lote",
     "receiptRepos": "Confirmações por repositório",
     "receiptRepoCount": "Repositórios enviados: {{count}}",

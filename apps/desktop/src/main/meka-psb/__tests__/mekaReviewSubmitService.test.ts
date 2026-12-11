@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createIpcError } from '../../../shared/ipc-errors.js';
 import { createMekaReviewOwnerApprovalError, formatMekaReviewTitle, type MekaReviewCandidateRepo } from '../../../shared/meka-review-submit.js';
 import type { MekaReviewOwnerApprovalGate } from '../mekaReviewOwnerApproval.js';
 import { createMcprReviewProvider } from '../mcprReviewProvider.js';
@@ -377,7 +378,7 @@ describe('MCPR review', () => {
     const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
     provider.publishReview.mockRejectedValueOnce(new Error('请先结束该远程项目上的活跃 Worker 后再提审'));
     await expect(service.submitBatch({ originSessionId, jiraKey, reviewers,
-      items: [item, { ...candidate, selectedPaths: ['game.ts'] }] })).resolves.toMatchObject({ runs: [
+      items: [item, { ...candidate, selectedPaths: ['game.ts'] }] })).resolves.toMatchObject({ ok: false, psbStatus: 'queued', runs: [
       { runId: 'run-1', publishStatus: 'created', psbStatus: 'queued' },
       { runId: '', publishStatus: 'failed', publishError: '请先结束该远程项目上的活跃 Worker 后再提审' },
     ] });
@@ -385,6 +386,9 @@ describe('MCPR review', () => {
       items: [expect.objectContaining({ targetType: 'local_p4', externalP4Review: localPublication })],
     }));
     expect(deps.notifySubmitted).toHaveBeenCalledOnce();
+    expect(listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'submit-batch')).toMatchObject({
+      ok: false, errorCode: 'MEKA_REVIEW_UNAVAILABLE', message: '请先结束该远程项目上的活跃 Worker 后再提审',
+    });
   });
 
   it.each([
@@ -413,6 +417,28 @@ describe('MCPR review', () => {
 });
 
 describe('Meka review submission', () => {
+  it('retains the decoded PSB conflict and records a failed batch while preserving the published review', async () => {
+    const { service, deps } = fixture();
+    const request = deps.request.getMockImplementation()!;
+    const detail = '所选文件与进行中的提审重叠';
+    const errorCode = 'MEKA_REVIEW_ACTIVE_RUN_CONFLICT';
+    deps.request.mockImplementation(async (route, ctx, body) => {
+      if (route.endsWith('/runs/batch')) throw createIpcError(errorCode, detail);
+      return request(route, ctx, body);
+    });
+    const response = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] });
+    expect(response).toMatchObject({ batchId: '', ok: false, errorCode, psbStatus: 'failed',
+      psbError: 'PSB 提审登记失败：' + detail + '（已创建的评审产物已保留）',
+      runs: [{ runId: '', publishStatus: 'created', psbStatus: 'failed', psbError: expect.stringContaining(detail),
+        changelistId: String(localPublication.changelist), reviewUrl: localPublication.reviewUrl }],
+    });
+    expect(listMekaReviewEvents({ sessionId: originSessionId }).filter(event =>
+      event.action === 'submit-batch' || event.action === 'psb_batch_register').slice(0, 2)).toMatchObject([
+      { action: 'submit-batch', ok: false, errorCode, message: expect.stringContaining(detail) },
+      { action: 'psb_batch_register', ok: false, errorCode, message: expect.stringContaining(detail) },
+    ]);
+  });
+
   it.each(['http', 'timeout'])('preserves P4 and MCPR products when PSB registration fails (%s)', async failure => {
     const { service, provider, deps } = mcprFixture();
     const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
@@ -422,7 +448,7 @@ describe('Meka review submission', () => {
     const request = deps.request.getMockImplementation()!;
     deps.request.mockImplementation(async (...args) => {
       if (!args[0].endsWith('/runs/batch')) return request(...args);
-      if (failure === 'http') throw new Error('HTTP 500 Authorization: Bearer hidden');
+      if (failure === 'http') throw new Error('HTTP 500 Authorization: Bearer hidden C:/workspace/path\n    at internalPsB');
       return new Promise(() => {});
     });
     vi.useFakeTimers();
@@ -434,7 +460,13 @@ describe('Meka review submission', () => {
         { runId: '', publishStatus: 'created', psbStatus: 'failed', changelistId: '6612134', reviewId: '35', reviewUrl: localPublication.reviewUrl },
         { runId: '', publishStatus: 'created', psbStatus: 'failed', mergeRequestIid: '17', mergeRequestUrl },
       ] });
-      expect(JSON.stringify(response)).not.toContain('hidden');
+      expect(JSON.stringify(response)).not.toMatch(/hidden|workspace\/path|internalPsB/u);
+      const failedEvent = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'psb_batch_register');
+      expect(failedEvent).toMatchObject({ ok: false, errorCode: failure === 'http' ? 'MEKA_REVIEW_INTERNAL' : 'MEKA_REVIEW_TIMEOUT' });
+      if (failure === 'http') {
+        expect(failedEvent?.message).toContain('HTTP 500');
+        expect(failedEvent?.message).not.toMatch(/hidden|workspace\/path|internalPsB/u);
+      } else expect(failedEvent?.timedOut).toBe(true);
       expect(deps.bindRun).not.toHaveBeenCalled();
       expect(deps.notifySubmitted).not.toHaveBeenCalled();
       expect(deps.request.mock.calls.filter(([route]) => route.endsWith('/runs/batch'))).toHaveLength(1);
@@ -792,7 +824,8 @@ describe('Meka review submission', () => {
     } : request(...args));
     await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, extraRemoteProjectIds: ['proj-2'], items: [item,
       { ...personal, sourceKind: 'account_remote_project', selectedPaths: ['game.ts'] },
-    ] })).resolves.toMatchObject({ batchId: 'batch-1', submitTitle: jiraKey, runs: [{ runId: 'run-1' }, { runId: '', psbStatus: 'failed' }] });
+    ] })).resolves.toMatchObject({ batchId: 'batch-1', submitTitle: jiraKey, ok: false,
+      runs: [{ runId: 'run-1' }, { runId: '', psbStatus: 'failed' }] });
     expect(deps.notifySubmitted).toHaveBeenCalledOnce();
     expect(listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'psb_batch_receipt')?.message)
       .toContain('runs.1.run.id:invalid_type');

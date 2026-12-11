@@ -27019,8 +27019,6 @@
     "receiptResultCount": "仓库回执 · {{count}}",
     "receiptTitle": "提审已提交",
     "receiptBatchId": "批次 ID",
-    "receiptAutoMerge": "低风险时自动合并",
-    "receiptManualReview": "人工审批后合并",
     "receiptOpenBatch": "查看批次进度",
     "receiptRepos": "仓库回执",
     "receiptRepoCount": "已提交 {{count}} 个仓库",

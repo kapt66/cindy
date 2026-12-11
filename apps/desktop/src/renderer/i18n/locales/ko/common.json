@@ -27019,8 +27019,6 @@
     "receiptResultCount": "저장소 처리 결과 · {{count}}개",
     "receiptTitle": "검토 요청을 제출했습니다",
     "receiptBatchId": "배치 ID",
-    "receiptAutoMerge": "위험도가 낮으면 자동 병합",
-    "receiptManualReview": "수동 승인 후 병합",
     "receiptOpenBatch": "배치 진행 상황 보기",
     "receiptRepos": "저장소별 접수 내역",
     "receiptRepoCount": "저장소 {{count}}개 제출됨",

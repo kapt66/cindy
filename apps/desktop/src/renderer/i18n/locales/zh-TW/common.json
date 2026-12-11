@@ -27019,8 +27019,6 @@
     "receiptResultCount": "儲存庫回執 · {{count}}",
     "receiptTitle": "已提交提審",
     "receiptBatchId": "批次 ID",
-    "receiptAutoMerge": "低風險時自動合併",
-    "receiptManualReview": "人工核准後合併",
     "receiptOpenBatch": "查看批次進度",
     "receiptRepos": "儲存庫回執",
     "receiptRepoCount": "已提交 {{count}} 個儲存庫",

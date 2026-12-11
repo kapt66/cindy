@@ -27027,8 +27027,6 @@
     "receiptResultCount": "Ergebnisse pro Repository · {{count}}",
     "receiptTitle": "Zur Prüfung eingereicht",
     "receiptBatchId": "Stapel-ID",
-    "receiptAutoMerge": "Bei geringem Risiko automatisch zusammenführen",
-    "receiptManualReview": "Nach manueller Freigabe zusammenführen",
     "receiptOpenBatch": "Stapelstatus ansehen",
     "receiptRepos": "Repository-Bestätigungen",
     "receiptRepoCount": "Eingereichte Repositorys: {{count}}",

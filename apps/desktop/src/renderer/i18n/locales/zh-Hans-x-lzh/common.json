@@ -28874,8 +28874,6 @@
     "receiptResultCount": "仓库回执 · {{count}}",
     "receiptTitle": "已呈审",
     "receiptBatchId": "批次 ID",
-    "receiptAutoMerge": "风险低则自合",
-    "receiptManualReview": "人审后合",
     "receiptOpenBatch": "察批次之进",
     "receiptRepos": "各仓回执",
     "receiptRepoCount": "已呈 {{count}} 仓",

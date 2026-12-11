@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
-import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
+import { createIpcError, isIpcError, isMekaReviewErrorCode, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import {
   createMekaReviewOwnerApprovalError, formatMekaReviewTitle, MEKA_REVIEW_VCS_STATES, resolveMekaReviewRepoKind,
   type MekaReviewAddRepoRequest, type MekaReviewAddRepoResponse, type MekaReviewOwnerApprovalRequest,
@@ -16,6 +16,7 @@ import type { MekaP4CandidateChanges, MekaP4CandidateWorkspaces, MekaReviewOrigi
 import type { NativeP4ReviewInput, NativeP4ReviewResult } from '../cindy-brain/mekaP4HostRoute.js';
 import { swarmReviewerLookup } from '../meka-p4-host/p4SwarmClient.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
+import { createLogger } from '../logger.js';
 import type { MekaReviewAction, SharedMekaReviewContext } from '../mcp-apps/sharedMekaReview.js';
 import { P4_SCAN_TIMEOUT_MS, type P4ScanOptions } from '../meka-p4-host/p4AtomicRunner.js';
 import { readMekaReviewSubmittedReview, resolveMcprPublishBranches } from './mcprReviewProvider.js';
@@ -24,6 +25,8 @@ import type { MekaReviewOwnerApprovalGate } from './mekaReviewOwnerApproval.js';
 import { analyzeMekaReviewScope, type MekaReviewScopeAnalyzerDeps } from './mekaReviewScopeAnalyzer.js';
 import { beginMekaReviewScopeTranscript } from './mekaReviewScopeTranscriptStore.js';
 import type { RemoteProjectReviewProvider, RemoteProjectReviewReceipt, RemoteProjectReviewScan } from './remoteProjectReviewProvider.js';
+
+const log = createLogger('meka-review-submit');
 
 type RepoIdentity = Pick<MekaReviewCandidateRepo, 'targetType' | 'repoKey' | 'targetKey'>;
 type WireCandidate = RepoIdentity & Pick<MekaReviewCandidateRepo, 'sourceKind' | 'sessionId' | 'workspaceId' | 'repositoryId'>;
@@ -337,6 +340,23 @@ function mcprProjectIdOfCandidate(row: RepoIdentity) {
 }
 const wireDirectory = (value: string) => /^(?:[A-Za-z]:|\\\\)/u.test(value) ? value.replaceAll('\\', '/') : value;
 const directoryKey = (value: string) => process.platform === 'win32' ? wireDirectory(value).toLowerCase() : value;
+
+type SubmitBatchFailure = { errorCode: MekaReviewErrorCode; message: string; timedOut?: true };
+
+function psbRegistrationFailure(error: unknown): SubmitBatchFailure {
+  const code = isIpcError(error) && isMekaReviewErrorCode(error.code) ? error.code : undefined;
+  if (code === 'MEKA_REVIEW_TIMEOUT' || (error instanceof Error && error.name === 'TimeoutError')) {
+    return { errorCode: 'MEKA_REVIEW_TIMEOUT', message: 'PSB 提审登记超时，请先核对看板是否已建单。', timedOut: true };
+  }
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const detail = code
+    ? redactMekaReviewDiagnosticText(message.replace('[' + code + '] ', '').split(/[\r\n\u2028\u2029]/u, 1)[0]
+      .replace(/\b[A-Za-z0-9_-]{32,}\b/gu, '<redacted:credential>'), undefined, 256)
+    : /^HTTP(?:\/\d(?:\.\d)?)? [45]\d{2}\b/u.exec(message)?.[0];
+  return { errorCode: code ?? 'MEKA_REVIEW_INTERNAL', message: detail
+    ? 'PSB 提审登记失败：' + detail + '（已创建的评审产物已保留）'
+    : 'PSB 提审登记失败，请先核对看板是否已建单。' };
+}
 
 type ServiceAction = MekaReviewAction | 'list-addable-repos' | 'add-repo';
 const reviewTimeouts = {
@@ -1056,9 +1076,11 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       if (exclusive) requireApprovalIntent(input);
       const params = exclusive ? structuredClone(input) : input;
       const requestBudget = sharedContext ? 127_000 : reviewTimeouts['submit-batch'];
-      const deadline = performance.now() + requestBudget;
+      const started = performance.now();
+      const deadline = started + requestBudget;
+      let registrationFailure: SubmitBatchFailure | undefined;
       const remainingBudget = (reserve: number, maximum: number) => Math.max(1, Math.min(maximum, deadline - performance.now() - reserve));
-      return withRequest('submit-batch', params.requestId, async ctx => {
+      const result = await withRequest('submit-batch', params.requestId, async ctx => {
         const jiraKey = params.jiraKey.trim().toUpperCase();
         if (!jiraKeyPattern.test(jiraKey)) throw createIpcError('MEKA_REVIEW_INVALID_INPUT', 'Jira Issue 编号无效。');
         const emails = [...new Set(params.reviewers?.map(email => email.trim().toLowerCase()))];
@@ -1271,6 +1293,15 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             runs: rows.map(({ receipt }) => receipt.publishStatus === 'failed' ? receipt : { ...receipt, psbStatus: 'failed', psbError }),
           });
           if (!items.length) return failed('没有可登记的提审产物。');
+          const registrationStarted = performance.now();
+          const reportRegistrationFailure = (failure: SubmitBatchFailure) => {
+            const durationMs = Math.round(performance.now() - registrationStarted);
+            registrationFailure = failure;
+            recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'ipc', action: 'psb_batch_register',
+              sessionId: params.originSessionId, ok: false, durationMs, ...failure });
+            log.warn('PSB request failed', { durationMs, ...failure });
+            return failure.message;
+          };
           let raw: unknown;
           try {
             raw = await runApprovalPhase('submit-batch', ctx, remainingBudget(3_000, 12_000), registrationCtx =>
@@ -1281,13 +1312,16 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               }));
           } catch (error) {
             ctx.beforeDispatch();
-            return failed(isIpcError(error) && error.code === 'MEKA_REVIEW_TIMEOUT'
-              ? 'PSB 提审登记超时，请先核对看板是否已建单。' : 'PSB 提审登记失败，请先核对看板是否已建单。');
+            const failure = psbRegistrationFailure(error);
+            return failed(reportRegistrationFailure({ ...failure,
+              message: visibleText(failure.message) ?? 'PSB 提审登记失败，请先核对看板是否已建单。' }));
           }
           ctx.beforeDispatch();
           const psbBatchUrl = psbReceiptLink(psbOrigin, visibleText(batchId), true);
           const matched = new Map<(typeof rows)[number], MekaReviewSubmitBatchRunReceipt>();
-          const unverified = 'PSB 返回的提审回执无法核验，请先核对看板。';
+          const unverified = () => reportRegistrationFailure({
+            errorCode: 'MEKA_REVIEW_INTERNAL', message: 'PSB 返回的提审回执无法核验，请先核对看板。',
+          });
           let receipt;
           try {
             receipt = readPsbReviewResponse('psb_batch_receipt', params.originSessionId, reader => {
@@ -1333,8 +1367,9 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               });
               return { submitTitle: visibleText(reader.value(optionalReceiptText, result.submitTitle, 'submitTitle')) ?? base.submitTitle, runs };
             });
-          } catch { return failed(unverified); }
-          if (!matched.size) return failed(unverified);
+          } catch { return failed(unverified()); }
+          if (!matched.size) return failed(unverified());
+          const receiptError = matched.size < eligible.length ? unverified() : undefined;
           await runApprovalPhase('submit-batch', ctx, remainingBudget(1_000, 9_000), bindingCtx =>
             mapWithConcurrency(eligible, 4, async row => {
               const run = matched.get(row);
@@ -1370,11 +1405,18 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           const byId = new Map(runs.map(run => [run.runId, run]));
           return { ...base, batchId, submitTitle: receipt.submitTitle, psbStatus: 'queued' as const,
             runs: rows.map(row => byId.get(matched.get(row)?.runId ?? '') ?? (row.receipt.publishStatus === 'failed' ? row.receipt
-              : { ...row.receipt, psbStatus: 'failed' as const, psbError: unverified })),
+              : { ...row.receipt, psbStatus: 'failed' as const, psbError: receiptError })),
             ...(psbBatchUrl ? { psbBatchUrl } : {}) };
         };
         return execute(ctx);
       }, undefined, requestBudget, exclusive);
+      const failedRun = result.runs.find(run => run.publishStatus === 'failed');
+      if (!registrationFailure && result.psbStatus !== 'failed' && !failedRun) return result;
+      const failure: SubmitBatchFailure = registrationFailure ?? { errorCode: 'MEKA_REVIEW_UNAVAILABLE',
+        message: redactMekaReviewDiagnosticText(failedRun?.publishError ?? result.psbError ?? '提审产物未创建。', undefined, 320) };
+      recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'ipc', action: 'submit-batch',
+        sessionId: params.originSessionId, ok: false, durationMs: Math.round(performance.now() - started), ...failure });
+      return { ...result, ok: false, errorCode: failure.errorCode, timedOut: failure.timedOut === true };
     },
     dispose() {
       lifecycle.abort();

@@ -27016,8 +27016,6 @@
     "receiptResultCount": "Hasil per repositori · {{count}}",
     "receiptTitle": "Dikirim untuk ditinjau",
     "receiptBatchId": "ID batch",
-    "receiptAutoMerge": "Gabungkan otomatis jika risikonya rendah",
-    "receiptManualReview": "Gabungkan setelah persetujuan manual",
     "receiptOpenBatch": "Lihat progres batch",
     "receiptRepos": "Bukti pengiriman per repositori",
     "receiptRepoCount": "Repositori yang dikirim: {{count}}",

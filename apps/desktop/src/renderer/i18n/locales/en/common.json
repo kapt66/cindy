@@ -27027,8 +27027,6 @@
     "receiptResultCount": "Repository receipts · {{count}}",
     "receiptTitle": "Submitted for review",
     "receiptBatchId": "Batch ID",
-    "receiptAutoMerge": "Auto-merge if risk is low",
-    "receiptManualReview": "Merge after manual approval",
     "receiptOpenBatch": "View batch progress",
     "receiptRepos": "Repository receipts",
     "receiptRepoCount": "Repositories submitted: {{count}}",

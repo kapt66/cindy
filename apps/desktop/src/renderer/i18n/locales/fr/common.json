@@ -27042,8 +27042,6 @@
     "receiptResultCount": "Résultats par dépôt · {{count}}",
     "receiptTitle": "Envoyé en revue",
     "receiptBatchId": "ID du lot",
-    "receiptAutoMerge": "Fusion automatique si le risque est faible",
-    "receiptManualReview": "Fusion après approbation manuelle",
     "receiptOpenBatch": "Voir la progression du lot",
     "receiptRepos": "Confirmations par dépôt",
     "receiptRepoCount": "Dépôts envoyés : {{count}}",
