@@ -96,6 +96,7 @@ function scanDiagnostic(error: unknown) {
 }
 
 const commandErrors: [RegExp, P4DiagnosticCode, string][] = [
+  [/invalid option/iu, 'P4_COMMAND_FAILED', 'Perforce rejected an unsupported CLI option'],
   [/must create client|client .*unknown/iu, 'P4_CLIENT_UNCONFIGURED', 'P4 client is not configured'],
   [/not in client view|not under client.s root|does not map to/iu, 'P4_NOT_IN_CLIENT_VIEW', 'workspace does not match the P4 client view'],
   [/workspace directory|unsafe workspace path|outside authorized workspace/iu, 'P4_WORKSPACE_PATH_INVALID', 'workspace path could not be verified'],
@@ -1251,6 +1252,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           for (const unit of revertUnits(shelf.files)) {
             signal.throwIfAborted();
             if (unit.some(file => reverted.has(file.path))) continue;
+            if (!unit.every(file => file.depotFile.startsWith('//'))) throw new Error('Invalid P4 depot path for revert');
             const checked = await verifyUnit(unit);
             if (!checked) continue;
             const proofs = await Promise.all(checked.map(async (file, index): Promise<PostShelveRevertFile> => ({ ...file,
@@ -1259,7 +1261,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             record.inFlight = proofs;
             let drifted = false;
             try {
-              await write(revertUnitStep, ['revert', '-w', '-c', String(cl), '--', ...unit.map(file => file.depotFile)], {
+              await write(revertUnitStep, ['revert', '-w', '-c', String(cl), ...unit.map(file => file.depotFile)], {
                 beforeLaunch: async () => {
                   if (await verifyUnit(unit, proofs)) return;
                   drifted = true;

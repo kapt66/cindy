@@ -736,7 +736,7 @@ it.each([false, true])('links native publication to PSB for later cleanup (local
     await expect(publication.revertAfterShelve({ signal: new AbortController().signal, beforeDispatch })).resolves.toEqual({ status: 'reverted', revertedCount: 1 });
     expect(beforeDispatch).toHaveBeenCalled();
     expect(h.execP4.mock.calls.filter(([args]) => args[0] === 'revert').map(([args]) => args))
-      .toEqual([['revert', '-w', '-c', '31', '--', '//depot/a.txt']]);
+      .toEqual([['revert', '-w', '-c', '31', '//depot/a.txt']]);
     expect(await readFile(h.disk, 'utf8')).toBe('base');
     expect(h.shelves.get('31')).toBe('first');
     await expect(findActiveP4SubmittedReviews(indexed)).resolves.toEqual([]);

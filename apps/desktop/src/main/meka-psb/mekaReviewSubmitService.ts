@@ -401,6 +401,12 @@ function psbRegistrationFailure(error: unknown): SubmitBatchFailure {
     : 'PSB 提审登记失败，请先核对看板是否已建单。' };
 }
 
+function localP4ErrorDetail(error: unknown): string | undefined {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : undefined;
+  return message ? redactMekaReviewDiagnosticText(message.split(/[\r\n\u2028\u2029]/u, 1)[0]
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/gu, '<redacted:credential>'), undefined, 256) || undefined : undefined;
+}
+
 function localRevertFailure(error: unknown) {
   const timedOut = (isIpcError(error) && error.code === 'MEKA_REVIEW_TIMEOUT') ||
     (error instanceof Error && error.name === 'TimeoutError');
@@ -1444,7 +1450,12 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 await row.localReview.bindRun(run.runId, bindingCtx);
                 bindingCtx.beforeDispatch();
                 bound.add(run.runId);
-              } catch { recordFailure('bind-local-p4', '无法关联 P4 提审日志与 PSB 提审单。'); }
+              } catch (error) {
+                const message = '无法关联 P4 提审日志与 PSB 提审单。';
+                const detail = visibleText(localP4ErrorDetail(error));
+                recordFailure('bind-local-p4', detail ? message + ' ' + detail : message);
+                log.warn(message, { detail });
+              }
             })).catch(() => { ctx.beforeDispatch(); });
           try { deps.notifySubmitted(ctx); } catch { }
           const needsDetail = (run: MekaReviewSubmitBatchRunReceipt) => run.attached && run.targetType === 'local_p4' &&
@@ -1489,8 +1500,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                   const { status, revertedCount, skippedFiles, error } = await revert(revertCtx);
                   revertCtx.beforeDispatch();
                   const skipped = skippedFiles?.filter(file => paths.has(file) && changedFilePath.safeParse(file).success);
-                  const message = error && visibleText(redactMekaReviewDiagnosticText(error.split(/[\r\n\u2028\u2029]/u, 1)[0]
-                    .replace(/\b[A-Za-z0-9_-]{32,}\b/gu, '<redacted:credential>'), undefined, 256));
+                  const message = visibleText(localP4ErrorDetail(error));
                   outcomes.set(runId, { timedOut: false, receipt: { status, revertedCount, ...(skipped?.length ? { skippedFiles: skipped } : {}),
                     ...(message ? { error: message } : {}) } });
                 } catch (error) {
@@ -1503,10 +1513,12 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               localReverts.set(runId, localRevert);
               if (localRevert.status !== 'partial' && localRevert.status !== 'failed') continue;
               const message = timedOut ? '本地 P4 文件还原超时。' : localRevert.status === 'partial' ? '部分本地 P4 文件未还原。' : '本地 P4 文件还原失败。';
-              const diagnostic = { message, errorCode: timedOut ? 'MEKA_REVIEW_TIMEOUT' : 'MEKA_REVIEW_UNAVAILABLE', timedOut };
+              const detail = localRevert.error;
+              const diagnostic = { errorCode: timedOut ? 'MEKA_REVIEW_TIMEOUT' : 'MEKA_REVIEW_UNAVAILABLE', timedOut };
               recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'ipc', action: 'revert-local-p4',
-                sessionId: params.originSessionId, ok: false, ...diagnostic });
-              log.warn(message, { ...diagnostic, revertedCount: localRevert.revertedCount });
+                sessionId: params.originSessionId, ok: false, ...diagnostic, message: detail ? message + ' ' + detail : message });
+              log.warn(message, { ...diagnostic, detail, revertedCount: localRevert.revertedCount,
+                skippedCount: localRevert.skippedFiles?.length ?? 0 });
             }
           }
           const byId = new Map(runs.map(run => [run.runId, run]));

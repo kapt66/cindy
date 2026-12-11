@@ -8,6 +8,16 @@ import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
 import { createMekaReviewSubmitService, runMekaReviewRequest, type MekaReviewSubmitServiceDeps } from '../mekaReviewSubmitService.js';
 import type { RemoteProjectReviewCandidate, RemoteProjectReviewProvider } from '../remoteProjectReviewProvider.js';
 
+const logWarn = vi.hoisted(() => vi.fn());
+
+vi.mock('../../logger.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return { ...actual, createLogger: (scope: string) => {
+    const logger = actual.createLogger(scope);
+    return scope === 'meka-review-submit' ? { ...logger, warn: logWarn } : logger;
+  } };
+});
+
 const originSessionId = 'session-1';
 const jiraKey = 'SAGA-101';
 const reviewers = ['kai@example.invalid'];
@@ -452,7 +462,7 @@ describe('Meka review submission', () => {
   it.each(['swarm', 'binding', 'unverified'] as const)('keeps local changes after %s fails', async phase => {
     const { service, deps } = fixture();
     if (phase === 'swarm') deps.publishLocalP4Review.mockResolvedValueOnce({ status: 'failed', changelist: 6612134 });
-    if (phase === 'binding') deps.bindRun.mockRejectedValueOnce(new Error('Binding failed'));
+    if (phase === 'binding') deps.bindRun.mockRejectedValueOnce(new Error('Binding failed at C:/private/worktree Authorization: Bearer fixture-secret'));
     if (phase === 'unverified') {
       const request = deps.request.getMockImplementation()!;
       deps.request.mockImplementation(async (...args) => args[0].endsWith('/runs/batch') ? { batchId: 'wrong-batch', runs: [] } : request(...args));
@@ -462,6 +472,12 @@ describe('Meka review submission', () => {
     expect(receipt.runs[0]).toMatchObject({ changelistId: '6612134', publishStatus: phase === 'swarm' ? 'failed' : 'created' });
     expect(receipt.runs[0]).not.toHaveProperty('localRevert');
     expect(deps.revertAfterShelve).not.toHaveBeenCalled();
+    if (phase === 'binding') {
+      const event = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'bind-local-p4');
+      expect(event).toMatchObject({ ok: false, message: expect.stringContaining('Binding failed at <path>') });
+      expect(logWarn).toHaveBeenLastCalledWith('无法关联 P4 提审日志与 PSB 提审单。', { detail: expect.stringContaining('Binding failed at <path>') });
+      expect(JSON.stringify([event, logWarn.mock.lastCall])).not.toMatch(/private\/worktree|fixture-secret/u);
+    }
   });
 
   it.each(['partial', 'failed', 'throw', 'timeout'] as const)('preserves registered review receipts after restore %s', async outcome => {
@@ -474,7 +490,7 @@ describe('Meka review submission', () => {
       if (outcome === 'timeout') return new Promise(() => {});
       if (outcome === 'throw') throw new Error(hostPath + ' ' + sensitive);
       return { status: outcome, revertedCount: 0, skippedFiles: ['game.ts', 'unselected.ts', hostPath],
-        error: 'File changed at ' + hostPath + String.fromCharCode(10) + sensitive };
+        error: 'File changed at ' + hostPath + ' ' + sensitive };
     });
     vi.useFakeTimers();
     try {
@@ -489,9 +505,15 @@ describe('Meka review submission', () => {
           ...(outcome === 'partial' || outcome === 'failed' ? { skippedFiles: ['game.ts'] } : {}) } }] });
       expect(receipt).not.toHaveProperty('ok', false);
       const event = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'revert-local-p4');
-      expect(event).toMatchObject({ ok: false, errorCode: outcome === 'timeout' ? 'MEKA_REVIEW_TIMEOUT' : 'MEKA_REVIEW_UNAVAILABLE' });
+      const localRevert = receipt.runs[0].localRevert!;
+      if (outcome === 'partial' || outcome === 'failed') expect(localRevert.error).toContain('File changed at <path>');
+      const errorCode = outcome === 'timeout' ? 'MEKA_REVIEW_TIMEOUT' : 'MEKA_REVIEW_UNAVAILABLE';
+      expect(event).toMatchObject({ ok: false, errorCode });
+      expect(event?.message).toContain(localRevert.error);
       expect(event?.timedOut).toBe(outcome === 'timeout' ? true : undefined);
-      expect(JSON.stringify([receipt, event])).not.toMatch(/private\/worktree|fixture-secret|unselected\.ts/u);
+      expect(logWarn).toHaveBeenLastCalledWith(expect.any(String), { errorCode, timedOut: outcome === 'timeout',
+        detail: localRevert.error, revertedCount: 0, skippedCount: outcome === 'partial' || outcome === 'failed' ? 1 : 0 });
+      expect(JSON.stringify([receipt, event, logWarn.mock.lastCall])).not.toMatch(/private\/worktree|fixture-secret|unselected\.ts/u);
       expect(deps.notifySubmitted).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
   });

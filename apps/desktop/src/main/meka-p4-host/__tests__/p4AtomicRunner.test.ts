@@ -66,6 +66,7 @@ async function fixture(names = ['a.txt']) {
   }
   const exec: ExecP4 = async (args, options): Promise<P4Record[]> => {
     calls.push(args);
+    if (args.includes('--')) throw new Error('Invalid option: --.');
     const [cmd, flag] = args, last = args.at(-1)!;
     const state = [...states.values()].find(r => r.clientFile === last || r.depotFile === last || last.startsWith(r.clientFile + '#'))!;
     switch (cmd) {
@@ -122,7 +123,7 @@ async function fixture(names = ['a.txt']) {
       case 'files': return [submitted.get(last.split('@=')[0])!].filter(Boolean);
       case 'revert': {
         if (flag !== '-w') { delete state.change; delete state.action; return []; }
-        for (const depot of args.slice(args.indexOf('--') + 1)) {
+        for (const depot of args.slice(4)) {
           const file = states.get(depot)!;
           if (file.change !== args[3]) throw new Error('Unexpected revert scope');
           if (Number(file.haveRev)) await writeFile(file.clientFile, base.get(depot + '#' + file.haveRev)!);
@@ -184,10 +185,10 @@ describe('post-shelf local revert', () => {
     const shelf = structuredClone(f.shelves.get(input.changelist));
     await expect(f.runner.revertAfterShelve(input)).resolves.toEqual({ status: 'reverted', revertedCount: 5 });
     expect(f.calls.filter(args => args[0] === 'revert')).toEqual([
-      ['revert', '-w', '-c', '31', '--', '//depot/add.txt'],
-      ['revert', '-w', '-c', '31', '--', '//depot/delete.txt'],
-      ['revert', '-w', '-c', '31', '--', '//depot/edit.txt'],
-      ['revert', '-w', '-c', '31', '--', '//depot/from.txt', '//depot/to.txt'],
+      ['revert', '-w', '-c', '31', '//depot/add.txt'],
+      ['revert', '-w', '-c', '31', '//depot/delete.txt'],
+      ['revert', '-w', '-c', '31', '//depot/edit.txt'],
+      ['revert', '-w', '-c', '31', '//depot/from.txt', '//depot/to.txt'],
     ]);
     for (const name of ['edit.txt', 'delete.txt', 'from.txt']) expect(await readFile(path.join(directory, name), 'utf8')).toBe('base ' + name);
     for (const name of ['add.txt', 'to.txt']) await expect(lstat(path.join(directory, name))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -212,7 +213,7 @@ describe('post-shelf local revert', () => {
     await writeFile(path.join(directory, 'to.txt'), 'changed move');
     await expect(f.runner.revertAfterShelve(input)).resolves.toEqual({ status: 'partial', revertedCount: 1,
       skippedFiles: ['edit.txt', 'from.txt', 'to.txt'] });
-    expect(f.calls.filter(args => args[0] === 'revert')).toEqual([['revert', '-w', '-c', '31', '--', '//depot/clean.txt']]);
+    expect(f.calls.filter(args => args[0] === 'revert')).toEqual([['revert', '-w', '-c', '31', '//depot/clean.txt']]);
     expect(await readFile(path.join(directory, 'edit.txt'), 'utf8')).toBe('a\r\nb');
     expect(f.states.get('//depot/from.txt')?.action).toBe('move/delete');
   });
@@ -295,13 +296,15 @@ describe('P4 CLI discovery and settings', () => {
     await expect(readP4ClientEnvironment({ P4ENVIRO: enviro }, directory)).rejects.toThrow('P4PORT must use a TCP or SSL server address');
   });
 
-  it('distinguishes native tagged no-change warnings from client-view errors', async () => {
+  it('distinguishes native no-change warnings, client-view errors and invalid options', async () => {
     const executable = path.join(root, 'test-p4');
     await writeFile(executable, 'fixture executable');
     const runner = createP4AtomicRunner({ cli: { executable, sha256: hash('fixture executable'), env: {}, writableRoots: [directory] } });
     let mapped = true;
+    let unsupportedOption = false;
     const run = vi.mocked(spawn).mockImplementation((...args) => {
       const command = (args[1] as string[])[7];
+      if (command === 'reconcile' && unsupportedOption) return p4Child('', 99_999, 'Invalid option: --.', 1);
       const row = command === 'fstat' ? { generic: 17, severity: 2, fmt0: '[%argc% - file(s)|File(s)] not opened on this client.' }
         : command === 'info' ? { clientName: 'dev', userName: 'user' }
         : mapped ? { generic: 17, severity: 2, fmt0: '[%argc% - no|No] file(s) to reconcile.' }
@@ -312,6 +315,10 @@ describe('P4 CLI discovery and settings', () => {
       await expect(runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).resolves.toEqual({ files: [], p4Client: 'dev', warnings: [], vcsState: 'ready' });
       mapped = false;
       await expect(runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).rejects.toThrow('P4 reconcile: workspace does not match the P4 client view');
+      unsupportedOption = true;
+      await expect(runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).rejects.toMatchObject({
+        code: 'P4_COMMAND_FAILED', message: 'P4 reconcile: Perforce rejected an unsupported CLI option',
+      });
     } finally {
       run.mockReset();
     }
