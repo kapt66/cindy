@@ -5,14 +5,14 @@ import { parseSharedTaskPeer } from '@cindy/device-link';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
 import {
-  getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration,
+  getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import type { OpenMekaReviewDialogPayload } from '@/features/meka-review/openMekaReviewDialog';
 import { useSessionCollabAccess } from '@/features/session-collab/SessionCollabHostProvider';
 import type { Session } from '@/lib/ccAgent.types';
 
 const HOST_RECHECK_MS = 15_000;
-const STARTUP_RETRY_DELAYS_MS = [250, 1_000] as const;
+const STARTUP_RETRY_DELAYS_MS = [250, 1_000, 3_000] as const;
 
 type ReviewSession = Pick<Session, 'id' | 'status' | 'deviceLinkDeviceId' | 'deviceLinkConnectionStatus' | 'remoteHostId' |
   'workingDir' | 'projectDir' | 'workspaceKind' | 'mekaProjectId' | 'mekaRoleId' | 'mekaRole'>;
@@ -69,6 +69,10 @@ function HostReviewButton({ sessionId, deviceId, owner, summaryAvailable, connec
       }
     };
     const onRefresh = () => { void refresh(); };
+    const offAuth = window.electronAPI?.maker?.auth?.onStateChanged?.(onRefresh);
+    const offGhosts = window.electronAPI?.ghosts?.onChanged?.((_payload, ownerStamp?: unknown) => {
+      if (isDataOwnerPushCurrent(ownerStamp)) onRefresh();
+    });
     onRefresh();
     window.addEventListener('focus', onRefresh);
     window.addEventListener('online', onRefresh);
@@ -84,6 +88,8 @@ function HostReviewButton({ sessionId, deviceId, owner, summaryAvailable, connec
       window.removeEventListener('focus', onRefresh);
       window.removeEventListener('online', onRefresh);
       window.removeEventListener('cindy:shared-task-membership-changed', onRefresh);
+      offAuth?.();
+      offGhosts?.();
       offLinkStatus?.();
       window.clearTimeout(retryTimer);
       window.clearInterval(timer);

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
-import { __testing, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { __testing, getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { openMekaReviewDialog, subscribeOpenMekaReviewDialog } from '@/features/meka-review/openMekaReviewDialog';
 import { MekaReviewHeaderButton } from '../SharedMekaReviewButton';
 
@@ -68,6 +68,51 @@ describe('MekaReviewHeaderButton', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1_250); });
     expect(availability).toHaveBeenCalledTimes(3);
     expect(screen.getByRole('button', { name: 'mekaReviewSubmit.title' })).toBeTruthy();
+  });
+
+  it('retries after the final three-second startup delay', async () => {
+    vi.useFakeTimers();
+    availability.mockResolvedValue({ available: false });
+    await act(async () => { render(button()); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_600); });
+    expect(availability).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole('button')).toBeNull();
+    availability.mockResolvedValue({ available: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(650); });
+    expect(availability).toHaveBeenCalledTimes(4);
+    expect(screen.getByRole('button', { name: 'mekaReviewSubmit.title' })).toBeTruthy();
+  });
+
+  it.each(['auth', 'ghosts'] as const)('checks availability immediately when %s becomes ready and unsubscribes on unmount', async (source) => {
+    vi.useFakeTimers();
+    let onAuthChanged!: () => void;
+    let onGhostsChanged!: (payload: { ghosts: [] }, stamp?: unknown) => void;
+    const offAuth = vi.fn();
+    const offGhosts = vi.fn();
+    Object.assign(window.electronAPI, {
+      maker: { auth: { onStateChanged: (callback: typeof onAuthChanged) => { onAuthChanged = callback; return offAuth; } } },
+      ghosts: { onChanged: (callback: typeof onGhostsChanged) => { onGhostsChanged = callback; return offGhosts; } },
+    });
+    availability.mockResolvedValueOnce({ available: false });
+    const { unmount } = render(button());
+    await act(async () => {});
+    expect(screen.queryByRole('button')).toBeNull();
+    const { dataOwnerId, generation } = getDataOwnerGeneration();
+    await act(async () => {
+      onGhostsChanged({ ghosts: [] }, { dataOwnerId, ownerGeneration: generation - 1 });
+      onGhostsChanged({ ghosts: [] }, { dataOwnerId: 'account-2', ownerGeneration: generation });
+      onGhostsChanged({ ghosts: [] }, { dataOwnerId, ownerGeneration: String(generation) });
+    });
+    expect(availability).toHaveBeenCalledOnce();
+    await act(async () => {
+      if (source === 'auth') onAuthChanged();
+      else onGhostsChanged({ ghosts: [] }, { dataOwnerId, ownerGeneration: generation });
+    });
+    expect(availability).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: 'mekaReviewSubmit.title' })).toBeTruthy();
+    unmount();
+    expect(offAuth).toHaveBeenCalledOnce();
+    expect(offGhosts).toHaveBeenCalledOnce();
   });
 
   it('discards an earlier owner generation result and stops startup retries on unmount', async () => {
