@@ -1,3 +1,4 @@
+import { createMekaReviewOwnerApprovalError, type MekaReviewAvailabilityResult, type MekaReviewRepoApprovalAction } from '../../shared/meka-review-submit.js';
 import type { createMekaReviewSubmitService } from '../meka-psb/mekaReviewSubmitService.js';
 
 export const SHARED_MEKA_REVIEW_PROXY_OP = 'meka-workspace-review-v2';
@@ -6,9 +7,19 @@ export const mekaReviewActions = [
 ] as const;
 export type MekaReviewAction = typeof mekaReviewActions[number];
 export type MekaReviewProxyAction = MekaReviewAction | 'diagnose';
+export const sharedMekaReviewActions = [...mekaReviewActions, 'list-addable-repos', 'add-repo'] as const;
+export type SharedMekaReviewProxyAction = typeof sharedMekaReviewActions[number] | 'diagnose';
+
+export interface SharedMekaReviewContext {
+  peer: string;
+  sessionId: string;
+  requesterName: string;
+  collabAccessMode(): 'free' | 'exclusive' | null;
+  signal: AbortSignal;
+}
 
 type ReviewService = ReturnType<typeof createMekaReviewSubmitService>;
-type SharedMekaReviewServicePorts = Pick<Parameters<typeof createSharedMekaReview>[0], 'create' | 'invoke'>;
+type SharedMekaReviewServicePorts = Pick<Parameters<typeof createSharedMekaReview>[0], 'create' | 'invoke' | 'invokeRepoApprovalAction'>;
 let sharedMekaReviewServicePorts: SharedMekaReviewServicePorts | undefined;
 
 export function setSharedMekaReviewServicePorts(ports: SharedMekaReviewServicePorts): void {
@@ -24,6 +35,8 @@ interface ReviewScope {
   sharedTaskId: string;
   memberId: string;
   accountId: string;
+  requesterName?: string;
+  collabAccessMode?(): 'free' | 'exclusive' | null;
   isCurrent(): boolean;
 }
 
@@ -39,20 +52,21 @@ export function disposeSharedMekaReviewServices(scope: { peer: string } | { sess
 export function readSharedMekaReviewProxy(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const { op, action, input } = value as Record<string, unknown>;
-  if (op !== SHARED_MEKA_REVIEW_PROXY_OP || (action !== 'diagnose' && !mekaReviewActions.some(item => item === action)) ||
+  if (op !== SHARED_MEKA_REVIEW_PROXY_OP || (action !== 'diagnose' && !sharedMekaReviewActions.some(item => item === action)) ||
       Object.keys(value).length !== 3 || !input || typeof input !== 'object' || Array.isArray(input) || 'deviceId' in input) return null;
-  return { action: action as MekaReviewProxyAction, input: input as Record<string, unknown> };
+  return { action: action as SharedMekaReviewProxyAction, input: input as Record<string, unknown> };
 }
 
-export function mekaReviewActionSessionId(action: MekaReviewProxyAction, input: Record<string, unknown>): unknown {
+export function mekaReviewActionSessionId(action: SharedMekaReviewProxyAction, input: Record<string, unknown>): unknown {
   if (action === 'submit-batch') return input.originSessionId;
   return input.sessionId;
 }
 
 export function createSharedMekaReview(ports: {
   authorize(sessionId: string, current: () => boolean): Promise<(() => boolean) | null>;
-  create(current: () => boolean, assertCanSubmit: () => Promise<void>): Promise<ReviewService>;
+  create(current: () => boolean, assertCanSubmit: () => Promise<void>, context: SharedMekaReviewContext): Promise<ReviewService>;
   invoke(service: ReviewService, action: MekaReviewProxyAction, input: unknown): Promise<unknown>;
+  invokeRepoApprovalAction?(service: ReviewService, action: MekaReviewRepoApprovalAction, input: unknown): Promise<unknown>;
   audit(message: string, fields: Record<string, unknown>): void;
 }) {
   const instances = new Map<string, ActiveReviewScope & { current(): boolean; service: Promise<ReviewService> }>();
@@ -60,19 +74,26 @@ export function createSharedMekaReview(ports: {
 
   return async (scope: ReviewScope, request: NonNullable<ReturnType<typeof readSharedMekaReviewProxy>>): Promise<unknown> => {
     const { action, input } = request;
+    const collabAccessMode = scope.collabAccessMode ?? (() => 'free' as const);
+    const mode = collabAccessMode();
     const unavailable = () => {
       if (action === 'availability') return { available: false };
       throw denied();
     };
-    if (!scope.isCurrent() || (action !== 'cancel' && mekaReviewActionSessionId(action, input) !== scope.sessionId)) return unavailable();
+    if (!mode || !scope.isCurrent() || (action !== 'cancel' && mekaReviewActionSessionId(action, input) !== scope.sessionId)) return unavailable();
     let revoked = false;
-    const requestCurrent = () => !revoked && scope.isCurrent();
+    const requestCurrent = () => !revoked && scope.isCurrent() && collabAccessMode() === mode;
     const admission = { peer: scope.peer, sessionId: scope.sessionId, dispose: () => { revoked = true; } };
     activeReviewScopes.add(admission);
     let approvalCurrent: (() => boolean) | null;
     try { approvalCurrent = await ports.authorize(scope.sessionId, requestCurrent); }
     finally { activeReviewScopes.delete(admission); }
     if (!requestCurrent() || !approvalCurrent?.()) return unavailable();
+    const repoApproval = action === 'list-addable-repos' || action === 'add-repo';
+    if (repoApproval || (mode === 'exclusive' && action === 'submit-batch')) {
+      if (input.ownerApprovalRequested !== true) throw createMekaReviewOwnerApprovalError('MEKA_REVIEW_APPROVAL_REQUIRED');
+      if (!ports.invokeRepoApprovalAction) return unavailable();
+    }
     const actor = { sharedTaskId: scope.sharedTaskId, memberId: scope.memberId, accountId: scope.accountId, sessionId: scope.sessionId };
     const key = JSON.stringify([scope.peer, actor]);
     for (const entry of instances.values()) if (!entry.current()) entry.dispose();
@@ -81,6 +102,7 @@ export function createSharedMekaReview(ports: {
       if (action === 'cancel') return { cancelled: false };
       if (instances.size >= 128) instances.values().next().value?.dispose();
       const current = (): boolean => instances.get(key) === created && requestCurrent() && approvalCurrent();
+      const lifecycle = new AbortController();
       let ready: ReviewService | undefined;
       const service = Promise.resolve().then(() => {
         if (!current()) throw denied();
@@ -88,7 +110,8 @@ export function createSharedMekaReview(ports: {
           if (!current()) throw denied();
           const latest = await ports.authorize(scope.sessionId, current);
           if (!latest?.() || !current()) throw denied();
-        });
+        }, { peer: scope.peer, sessionId: scope.sessionId, requesterName: scope.requesterName ?? scope.accountId,
+          collabAccessMode: () => current() ? collabAccessMode() : null, signal: lifecycle.signal });
       }).then(value => {
         if (instances.get(key) === created) ready = value;
         else value.dispose();
@@ -98,6 +121,7 @@ export function createSharedMekaReview(ports: {
         if (instances.get(key) !== created) return;
         instances.delete(key);
         activeReviewScopes.delete(created);
+        lifecycle.abort();
         ready?.dispose();
       } };
       entry = created;
@@ -111,9 +135,12 @@ export function createSharedMekaReview(ports: {
     };
     assertCurrent();
     if (action === 'submit-batch') ports.audit('shared review submission requested', actor);
-    const result = await ports.invoke(service, action, input);
+    const result = repoApproval ? await ports.invokeRepoApprovalAction!(service, action, input) : await ports.invoke(service, action, input);
     if (action === 'submit-batch') ports.audit('shared review submission completed', actor);
     assertCurrent();
+    if (action === 'availability' && ports.invokeRepoApprovalAction && (result as MekaReviewAvailabilityResult | null)?.available === true) {
+      return { ...result as MekaReviewAvailabilityResult, collabAccessMode: mode, addRepoRequiresApproval: true, submitRequiresApproval: mode === 'exclusive' };
+    }
     return result;
   };
 }

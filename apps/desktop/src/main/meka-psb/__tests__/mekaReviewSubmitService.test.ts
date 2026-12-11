@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { formatMekaReviewTitle, type MekaReviewCandidateRepo } from '../../../shared/meka-review-submit.js';
+import { createMekaReviewOwnerApprovalError, formatMekaReviewTitle, type MekaReviewCandidateRepo } from '../../../shared/meka-review-submit.js';
+import type { MekaReviewOwnerApprovalGate } from '../mekaReviewOwnerApproval.js';
 import { createMcprReviewProvider } from '../mcprReviewProvider.js';
 import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
 import { createMekaReviewSubmitService, runMekaReviewRequest, type MekaReviewSubmitServiceDeps } from '../mekaReviewSubmitService.js';
@@ -106,6 +107,107 @@ function mcprFixture(shared = false, originScope: OriginScope = localScope, link
 }
 
 const item = { ...localCandidate, selectedPaths: ['game.ts'] };
+
+function sharedApproval(mode: 'free' | 'exclusive') {
+  const controller = new AbortController();
+  const request = vi.fn<MekaReviewOwnerApprovalGate['request']>().mockResolvedValue(undefined);
+  return { controller, request, options: { shared: true, ownerApprovalGate: { request }, sharedContext: {
+    sessionId: originSessionId, peer: 'guest-peer', requesterName: 'Verified guest', collabAccessMode: () => mode, signal: controller.signal,
+  } } };
+}
+
+it('separates listing private roots from granting one root and drops grants on disposal', async () => {
+  const { deps, provider } = mcprFixture(true, localScope, false);
+  const { options, request } = sharedApproval('free');
+  const dependencies = { ...deps, getRemoteProjectBackend: undefined, mcprProvider: () => provider };
+  const service = createMekaReviewSubmitService(dependencies, options);
+  const params = { sessionId: originSessionId, jiraKey, scope: 'remote' as const, extraRemoteProjectIds: ['added', 'mcpr-id'] };
+  const add = { ...params, remoteProjectId: 'added', ownerApprovalRequested: true };
+  const read = { ...mcprRoot, sessionId: originSessionId, remoteProjectId: 'added', targetKey: 'mcpr:added', repoKey: 'mcpr:added', filePath: 'game.ts' };
+  const batch = { originSessionId, jiraKey, reviewers, extraRemoteProjectIds: ['added'], items: [{ ...read, selectedPaths: ['game.ts'] }] };
+  await expect(service.listAddableRepos(params)).rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_REQUIRED' });
+  expect(provider.listAddableRoots).not.toHaveBeenCalled();
+  request.mockImplementationOnce(async () => { expect(provider.listAddableRoots).not.toHaveBeenCalled(); });
+  await expect(service.listAddableRepos({ ...params, ownerApprovalRequested: true })).resolves.toMatchObject({
+    items: [expect.objectContaining({ alreadyIncluded: false }), expect.objectContaining({ alreadyIncluded: false })],
+  });
+  await expect(service.listCandidates({ ...params, filterRemoteProjectId: 'added' })).resolves.toMatchObject({ candidates: [] });
+  await expect(service.listCandidates(params)).resolves.toMatchObject({ candidates: [] });
+  await expect(service.scanRepo(read)).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+  await expect(service.readFileDiff(read)).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+  await expect(service.submitBatch(batch)).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+  expect(provider.scanProjectRepos).not.toHaveBeenCalled();
+  request.mockRejectedValueOnce(createMekaReviewOwnerApprovalError('MEKA_REVIEW_APPROVAL_DENIED'));
+  await expect(service.addRepo(add)).rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_DENIED' });
+  expect(provider.scanProjectRepos).not.toHaveBeenCalled();
+  await expect(service.addRepo(add)).resolves.toMatchObject({ remoteProjectId: 'added', candidates: [
+    expect.objectContaining({ remoteProjectId: 'added', rootCheckout: true }),
+    expect.objectContaining({ remoteProjectId: 'added', rootCheckout: false }),
+  ] });
+  expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'add-repo', requesterName: 'Verified guest',
+    summary: expect.stringContaining('Added（mcpr:added）') }));
+  expect(provider.scanProjectRepos).toHaveBeenCalledExactlyOnceWith('added');
+  await expect(service.readFileDiff(read)).resolves.toEqual({ diff: '+mcpr' });
+  await expect(service.listCandidates(params)).resolves.toMatchObject({ candidates: [
+    expect.objectContaining({ remoteProjectId: 'added' }), expect.objectContaining({ remoteProjectId: 'added' }),
+  ] });
+  service.dispose();
+  const fresh = createMekaReviewSubmitService(dependencies, options);
+  await expect(fresh.listCandidates(params)).resolves.toMatchObject({ candidates: [] });
+  expect(provider.publishReview).not.toHaveBeenCalled();
+});
+
+it('preflights exclusive submissions, requires a fresh approval, and rejects changes made during approval', async () => {
+  const { deps } = fixture(true);
+  const answer = deps.request.getMockImplementation()!;
+  deps.request.mockImplementation(async (route, ctx, body) => route.startsWith('/api/submissions/jira/issues') ? {
+    projectKey: 'SAGA', source: 'cache', items: [{ key: jiraKey, summary: 'Authoritative issue', status: 'Open' }],
+  } : answer(route, ctx, body));
+  const { options, request } = sharedApproval('exclusive');
+  const snapshotLocalFiles = vi.fn().mockResolvedValue(['same-bytes']);
+  const service = createMekaReviewSubmitService({ ...deps, snapshotLocalFiles }, options);
+  const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, jiraKey });
+  const submit = { originSessionId, jiraKey, jiraTitle: 'Forged issue', reviewers, autoMerge: true,
+    items: [{ ...candidate, displayName: 'Forged repository', selectedPaths: ['game.ts'] }] };
+  const writes = () => deps.request.mock.calls.filter(([route]) => route === '/api/auto-review/runs/batch');
+  await expect(service.submitBatch(submit)).rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_REQUIRED' });
+  const approved = { ...submit, ownerApprovalRequested: true };
+  await expect(service.submitBatch({ ...approved, items: [{ ...submit.items[0], selectedPaths: ['other.ts'] }] }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+  expect(request).not.toHaveBeenCalled();
+  request.mockRejectedValueOnce(createMekaReviewOwnerApprovalError('MEKA_REVIEW_APPROVAL_DENIED'));
+  await expect(service.submitBatch(approved)).rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_DENIED' });
+  request.mockImplementationOnce(async () => { snapshotLocalFiles.mockResolvedValueOnce(['updated-bytes']); });
+  await expect(service.submitBatch(approved)).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+  expect(writes()).toHaveLength(0);
+  await expect(service.submitBatch(approved)).resolves.toMatchObject({ batchId: 'batch-1', runs: [{ runId: 'run-1' }] });
+  expect(request).toHaveBeenCalledTimes(3);
+  const prompt = request.mock.lastCall?.[0];
+  expect(prompt).toMatchObject({ action: 'submit-batch', sessionId: originSessionId, requesterName: 'Verified guest' });
+  expect(prompt?.summary).toContain('SAGA-101 Authoritative issue');
+  expect(prompt?.summary).toContain('game（1 个文件）');
+  expect(prompt?.summary).toContain('自动合并：开启');
+  expect(prompt?.summary).toContain('程序评审人：1 位');
+  expect(prompt?.summary).not.toContain('Forged');
+  expect(writes()).toHaveLength(1);
+});
+
+it('detects a remote text change during exclusive approval even when the file list is unchanged', async () => {
+  const { deps, provider } = mcprFixture(true, mcprScope);
+  const answer = deps.request.getMockImplementation()!;
+  deps.request.mockImplementation(async (route, ctx, body) => route.startsWith('/api/submissions/jira/issues') ? {
+    projectKey: 'SAGA', source: 'cache', items: [{ key: jiraKey, summary: 'Issue', status: 'Open' }],
+  } : answer(route, ctx, body));
+  const { options, request } = sharedApproval('exclusive');
+  const service = createMekaReviewSubmitService({ ...deps, getRemoteProjectBackend: undefined, mcprProvider: () => provider }, options);
+  const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, jiraKey, scope: 'remote' });
+  request.mockImplementationOnce(async () => { provider.readFileDiff.mockResolvedValue({ diff: '+changed during approval' }); });
+  await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, ownerApprovalRequested: true,
+    items: [{ ...candidate, selectedPaths: ['game.ts'] }] })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+  expect(provider.readFileDiff).toHaveBeenCalledTimes(2);
+  expect(provider.publishReview).not.toHaveBeenCalled();
+  expect(deps.request.mock.calls.some(([route]) => route === '/api/auto-review/runs/batch')).toBe(false);
+});
 
 describe('MCPR review', () => {
   it('lists roots without scanning and discovers only linked or explicitly requested projects', async () => {

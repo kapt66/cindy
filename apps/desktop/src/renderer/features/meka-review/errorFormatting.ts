@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next';
 
 import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { isMekaReviewOwnerApprovalErrorCode } from '../../../shared/meka-review-submit';
 import type { TaskFailure, TaskSlot } from './asyncTasks';
 
 export class MekaReviewAnalysisError extends Error {
@@ -38,15 +39,44 @@ function timeoutText(t: TFunction, slot: TaskSlot): string {
     case 'jiraSearch': return t('mekaReviewSubmit.jiraTimeout', 'Jira 搜索超时');
     case 'fileDiff': return t('mekaReviewSubmit.diffTimeout', '变更读取超时');
     case 'aiAnalyze': return t('mekaReviewSubmit.aiTimeout', 'AI 分析超时，可重试或手动勾选');
+    case 'approveListAddableRepos':
+    case 'approveAddRepo':
+    case 'approveSubmit': return t('mekaReviewSubmit.approvalTimeout', '等待房主确认超时');
+    case 'listAddableRepos':
+    case 'addRepo': return t('mekaReviewSubmit.remoteScanTimeout', '远程子仓同步超时');
     case 'submit': return t('mekaReviewSubmit.submitTimeout', '提审请求超时，请确认看板状态后重试');
     default: return t('mekaReviewSubmit.reposTimeout', '仓库扫描超时');
   }
+}
+
+function reviewApprovalErrorCode(error: unknown): string | undefined {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  if (typeof code === 'string' && (isMekaReviewOwnerApprovalErrorCode(code) || code.startsWith('MEKA_REVIEW_OWNER_'))) return code;
+  const ipc = extractIpcError(error);
+  const message = ipc?.message.replace(/^\[PRECONDITION_FAILED\]\s*/, '').trim() ??
+    (typeof error === 'string' ? error.trim() : error instanceof Error ? error.message.trim() : '');
+  return /(?:^|: Error: )\[?(MEKA_REVIEW_(?:APPROVAL|OWNER)_[A-Z_]+)(?:\]|$)/.exec(message)?.[1];
+}
+
+export function formatMekaReviewApprovalFailure(t: TFunction, task: TaskSlot, failure: TaskFailure): { message: string; warning: boolean } | undefined {
+  const code = failure.status === 'error' ? reviewApprovalErrorCode(failure.error) : undefined;
+  if (code === 'MEKA_REVIEW_APPROVAL_CANCELLED') return undefined;
+  const warning = code === 'MEKA_REVIEW_APPROVAL_DENIED' || code === 'MEKA_REVIEW_OWNER_DENIED';
+  return { message: formatMekaReviewError(t, task, failure), warning };
 }
 
 export function formatMekaReviewError(t: TFunction, task: TaskSlot | 'repos', failure: TaskFailure & { phase?: 'remote_vcs_poll' }): string {
   const slot = task === 'repos' ? failure.phase === 'remote_vcs_poll' ? 'reposRemote' : 'reposLocal' : task;
   if (failure.status === 'timeout') return timeoutText(t, slot);
   const { error } = failure;
+  switch (reviewApprovalErrorCode(error)) {
+    case 'MEKA_REVIEW_APPROVAL_REQUIRED': return t('mekaReviewSubmit.approvalRequired', '此操作需要房主确认，请重新发起请求');
+    case 'MEKA_REVIEW_APPROVAL_DENIED':
+    case 'MEKA_REVIEW_OWNER_DENIED': return t('mekaReviewSubmit.approvalDenied', '房主拒绝了请求');
+    case 'MEKA_REVIEW_APPROVAL_TIMEOUT':
+    case 'MEKA_REVIEW_OWNER_TIMEOUT': return t('mekaReviewSubmit.approvalTimeout', '等待房主确认超时');
+    case 'MEKA_REVIEW_OWNER_UNAVAILABLE': return t('mekaReviewSubmit.approvalUnavailable', '房主当前不可用，请稍后重试');
+  }
   if (error instanceof MekaReviewAnalysisError) {
     if (error.reason === 'TIMEOUT') return timeoutText(t, slot);
     const message = error.detail && formatMekaReviewDetail(error.detail);
@@ -54,6 +84,11 @@ export function formatMekaReviewError(t: TFunction, task: TaskSlot | 'repos', fa
   }
   const normalized = typeof error === 'string' ? new Error(error) : error;
   const ipcError = extractIpcError(normalized);
+  if (slot.startsWith('approve') && (ipcError?.code === 'DEVICE_LINK_UNAVAILABLE' ||
+      ipcError?.code === 'DEVICE_LINK_DEVICE_OFFLINE' || ipcError?.code === 'DEVICE_LINK_NOT_CONNECTED' ||
+      ipcError?.code === 'DEVICE_LINK_DEVICE_UNRESPONSIVE')) {
+    return t('mekaReviewSubmit.approvalUnavailable', '房主当前不可用，请稍后重试');
+  }
   const message = ipcError && ipcError.code !== 'INTERNAL'
     ? formatMekaReviewDetail(ipcError.message.replace(/^\[[A-Z_0-9]+\]\s*/, '')) : '';
   const stageDetail = message ? formatScanStage(t, message) : undefined;

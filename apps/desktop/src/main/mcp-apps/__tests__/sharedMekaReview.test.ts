@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createSharedMekaReview, disposeSharedMekaReviewServices, readSharedMekaReviewProxy, SHARED_MEKA_REVIEW_PROXY_OP, type MekaReviewAction } from '../sharedMekaReview';
+import { createSharedMekaReview, disposeSharedMekaReviewServices, readSharedMekaReviewProxy, SHARED_MEKA_REVIEW_PROXY_OP, type SharedMekaReviewProxyAction } from '../sharedMekaReview';
 import { createMekaReviewSubmitService } from '../../meka-psb/mekaReviewSubmitService';
 import { authorizeSharedReviewRegistration, readSharedReviewCall, withSharedReviewCall, type PluginPageCall } from '../pluginPageCall';
 
 const first = { peer: 'guest-a:device', accountId: 'guest-a', memberId: 'a', sharedTaskId: 'shared', sessionId: 'task' };
-const request = (action: MekaReviewAction, input: object) => {
+const request = (action: SharedMekaReviewProxyAction, input: object) => {
   const parsed = readSharedMekaReviewProxy({ op: SHARED_MEKA_REVIEW_PROXY_OP, action, input });
   if (!parsed) throw new Error('Invalid review fixture');
   return parsed;
@@ -150,6 +150,37 @@ describe('shared native workspace review', () => {
     await expect(review({ ...requester, isCurrent: () => false }, request('availability', { sessionId: 'task' })))
       .resolves.toEqual({ available: false });
     expect(authorize).not.toHaveBeenCalled();
+  });
+
+  it('allows exclusive preparation while keeping protected actions closed for legacy service ports', async () => {
+    const invoke = vi.fn(async () => ({ available: true }));
+    const review = createSharedMekaReview({ authorize: async (_id, current) => current,
+      create: async current => activeSearchService(current, () => {}), invoke, audit: vi.fn() });
+    const guest = { ...first, isCurrent: () => true, collabAccessMode: () => 'exclusive' as const };
+    try {
+      await expect(review(guest, request('availability', { sessionId: 'task' }))).resolves.toEqual({ available: true });
+      await expect(review(guest, request('submit-batch', { originSessionId: 'task' })))
+        .rejects.toMatchObject({ code: 'MEKA_REVIEW_APPROVAL_REQUIRED' });
+      await expect(review(guest, request('submit-batch', { originSessionId: 'task', ownerApprovalRequested: true })))
+        .rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+      await expect(review(guest, request('add-repo', { sessionId: 'task', remoteProjectId: 'repo', ownerApprovalRequested: true })))
+        .rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+      expect(invoke).toHaveBeenCalledOnce();
+    } finally { disposeSharedMekaReviewServices({ peer: first.peer }); }
+  });
+
+  it('aborts the approval context immediately when the sharing session is revoked', async () => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const review = createSharedMekaReview({ authorize: async (_id, current) => current,
+      async create(current, _canSubmit, { signal }) {
+        started.resolve(signal);
+        return activeSearchService(current, () => {});
+      }, invoke: async () => ({ available: true }), audit: vi.fn() });
+    await review({ ...first, isCurrent: () => true }, request('availability', { sessionId: 'task' }));
+    const signal = await started.promise;
+    expect(signal.aborted).toBe(false);
+    disposeSharedMekaReviewServices({ sessionId: 'task' });
+    expect(signal.aborted).toBe(true);
   });
 
   it('checks the exact review operation again immediately before the host PSB registration', async () => {

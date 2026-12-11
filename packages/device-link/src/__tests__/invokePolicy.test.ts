@@ -65,7 +65,9 @@ describe('remote invoke policy boundaries', () => {
     for (const [action, input, expected] of [
       ['analyze-scope', { sessionId: 'task', requestId: 'request' }, 95_000],
       ['list-candidates', { sessionId: 'task' }, 120_000],
-      ['submit-batch', { originSessionId: 'task' }, 120_000],
+      ['list-addable-repos', { sessionId: 'task', ownerApprovalRequested: true }, 90_000],
+      ['add-repo', { sessionId: 'task', remoteProjectId: 'project', ownerApprovalRequested: true }, 90_000],
+      ['submit-batch', { originSessionId: 'task' }, 130_000],
       ['scan-repo', { sessionId: 'task', mode: 'reconcile' }, 95_000],
       ['scan-repo', { sessionId: 'task', mode: 'default' }, 25_000],
       ['scan-repo', { sessionId: 'task' }, 25_000],

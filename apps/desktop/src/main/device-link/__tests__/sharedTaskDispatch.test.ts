@@ -2,7 +2,7 @@ import { authorizeSharedTaskOperation, sharedTaskGuestPeer, SHARED_TASK_MEKA_REV
 import { HistoryViewController, historyWorkSummaries, projectHistoryView, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
 import { afterEach, describe, expect, it } from 'vitest';
-import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, assertSharedTaskReferences, captureSharedTaskPush, setSharedTaskDispatchHost, setSharedTaskInteractionReader, setSharedTaskQueueReader, type SharedTaskInteractionCapture, type SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
+import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, assertSharedTaskReferences, captureSharedTaskPeer, captureSharedTaskPush, readSharedTaskMekaReviewAccessMode, setSharedTaskCollabAccessModeReader, setSharedTaskDispatchHost, setSharedTaskInteractionReader, setSharedTaskQueueReader, type SharedTaskInteractionCapture, type SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
 import type { SharedTaskHost } from '../sharedTaskHost.js';
 import * as subscriptions from '../subscriptions.js';
 
@@ -123,6 +123,29 @@ describe('sharedTask dispatch scope', () => {
       expect(() => assertSharedTaskInvoke(capture(), { channel, args: ['task'] })).not.toThrow();
       expect(() => assertSharedTaskInvoke(capture(), { channel, args: ['other'] })).toThrow();
     }
+  });
+
+  it('admits review preparation in exclusive mode and rejects revoked or out-of-task requests', () => {
+    let mode: 'exclusive' | 'off' = 'exclusive';
+    setSharedTaskCollabAccessModeReader(() => mode);
+    setSharedTaskDispatchHost({ capturePeer: capture } as unknown as SharedTaskHost);
+    const captured = captureSharedTaskPeer(sharedTaskGuestPeer('sharedTask', 'member', 'phone'))!;
+    const invoke = (action: string, sessionId = 'task', peer = captured) => assertSharedTaskInvoke(peer, {
+      channel: MCP_APPS_INVOKE, args: ['task', { op: 'meka-workspace-review-v2', action, input: { sessionId } }],
+    });
+    try {
+      expect(readSharedTaskMekaReviewAccessMode(captured, 'task')).toBe('exclusive');
+      expect(captured.authorize('input.send')).toBe(false);
+      for (const action of ['availability', 'list-candidates', 'list-addable-repos', 'add-repo', 'diagnose']) {
+        expect(() => invoke(action)).not.toThrow();
+        expect(() => invoke(action, 'other')).toThrow('PERMISSION_DENIED');
+        expect(() => invoke(action, 'task', { ...captured, isCurrent: () => false })).toThrow('PERMISSION_DENIED');
+      }
+      mode = 'off';
+      expect(readSharedTaskMekaReviewAccessMode(captured, 'task')).toBeNull();
+      expect(() => invoke('availability')).toThrow('COLLAB_ACCESS_OFF');
+      expect(() => invoke('add-repo')).toThrow('COLLAB_ACCESS_OFF');
+    } finally { setSharedTaskCollabAccessModeReader(); }
   });
   it.each(['expand', 'locate'] as const)('reads shared work details containing file artifacts through %s', async (mode) => {
     const rows: HistoryMessageSource[] = [

@@ -22,10 +22,13 @@ import { readSessionDiscussionMode, type CollabAccessMode } from '../../shared/s
 import { mentionsDiscussionExecutor } from '../discussion/discussionContextBuilder.js';
 import { OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES } from '../agent-app-update/constants.js';
 import { readSharedTaskMekaReviewRequest } from '@cindy/device-link';
-import { mekaReviewActionSessionId, readSharedMekaReviewProxy } from '../mcp-apps/sharedMekaReview.js';
+import { disposeSharedMekaReviewServices, mekaReviewActionSessionId, readSharedMekaReviewProxy } from '../mcp-apps/sharedMekaReview.js';
 import { isCindyMemoryToolCall } from '../im/shared/channelToolPolicy.js';
 
-export type SharedTaskPeerCapture = NonNullable<ReturnType<SharedTaskHost['capturePeer']>> & { discussionLinkCurrent?: () => boolean };
+export type SharedTaskPeerCapture = NonNullable<ReturnType<SharedTaskHost['capturePeer']>> & {
+  discussionLinkCurrent?: () => boolean;
+  reviewInputCurrent?: () => boolean;
+};
 export interface SharedTaskInteractionCapture {
   sessionId: string;
   kind: 'permission' | 'ask_user_question' | 'plan_review';
@@ -52,6 +55,7 @@ export function setSharedTaskCollabAccessModeReader(reader?: typeof readSessionC
 }
 export function invalidateSharedTaskCollabAccess(sessionId: string): void {
   accessGenerations.set(sessionId, Symbol());
+  disposeSharedMekaReviewServices({ sessionId });
 }
 function collabAccessMode(sessionId: string): CollabAccessMode | undefined {
   try {
@@ -62,9 +66,14 @@ function collabAccessMode(sessionId: string): CollabAccessMode | undefined {
 }
 
 export function canUseSharedTaskMekaReview(capture: SharedTaskPeerCapture, sessionId: string): boolean {
+  return readSharedTaskMekaReviewAccessMode(capture, sessionId) === 'free';
+}
+
+export function readSharedTaskMekaReviewAccessMode(capture: SharedTaskPeerCapture, sessionId: string): 'free' | 'exclusive' | null {
   const mode = collabAccessMode(sessionId);
-  return capture.author.sessionId === sessionId && (mode === 'free' || mode === undefined) &&
-    capture.isCurrent() && capture.authorize('input.send');
+  if (capture.author.sessionId !== sessionId || mode === 'off' || !capture.isCurrent() ||
+      !(capture.reviewInputCurrent ? capture.reviewInputCurrent() : capture.authorize('input.send'))) return null;
+  return mode ?? 'free';
 }
 function sharedTaskSessionId(source: string): string | undefined {
   const peer = parseSharedTaskPeer(source);
@@ -105,6 +114,7 @@ export function captureSharedTaskPeer(source: string): SharedTaskPeerCapture | n
     && generation === accessGenerations.get(sessionId) && collabAccessMode(sessionId) !== 'off';
   return {
     ...capture, isCurrent,
+    reviewInputCurrent: () => isCurrent() && capture.authorize('input.send'),
     authorize: (operation, queueItem) => isCurrent()
       && !(agentWritePermissions.has(operation) && collabAccessMode(sessionId) === 'exclusive')
       && capture.authorize(operation, queueItem),
@@ -300,15 +310,16 @@ export function assertSharedTaskPluginPageInvoke(
 ): void {
   const proxy = readSharedMekaReviewProxy(args[1]);
   if (proxy) {
-    assertCollabAccess(capture, proxy.action !== 'availability');
+    assertCollabAccess(capture);
     const sessionId = capture.author.sessionId;
     if (args.length === 2 && args[0] === sessionId &&
         (proxy.action === 'cancel' || mekaReviewActionSessionId(proxy.action, proxy.input) === sessionId) &&
         (proxy.action === 'availability' ? capture.isCurrent() && capture.authorize('history.read')
-          : canUseSharedTaskMekaReview(capture, sessionId))) return;
+          : readSharedTaskMekaReviewAccessMode(capture, sessionId) !== null)) return;
     deny();
   }
   const review = readSharedTaskMekaReviewRequest(args[1]);
+  if (review) assertCollabAccess(capture);
   if (review && args.length === 2 && args[0] === capture.author.sessionId &&
       review.action === 'availability' && capture.isCurrent() && capture.authorize('history.read')) return;
   const action = readSharedTaskPluginAction(args[1]);

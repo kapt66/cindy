@@ -104,7 +104,7 @@ import type { PsbRemoteBridge } from '../renderer/features/remote-workspace/brid
 import type { MekaRemoteTaskBridge, MekaRemoteTaskEvent } from '../shared/meka-remote-tasks';
 import { MEKA_WORKSPACE_RELEASE_CHANNELS } from '../shared/meka-workspace-release';
 import { MEKA_WORKSPACE_REVIEW_CHANNELS, type MekaWorkspaceReviewReadBridge } from '../shared/meka-workspace-review';
-import type { MekaReviewDesktopSubmitBridge, MekaReviewDiagnosticsRequestedPayload, MekaReviewOpenRequestedPayload } from '../shared/meka-review-submit';
+import type { MekaReviewDesktopSubmitBridge, MekaReviewDiagnosticsRequestedPayload, MekaReviewOpenRequestedPayload, MekaReviewOwnerApprovalDismissed, MekaReviewOwnerApprovalRequest } from '../shared/meka-review-submit';
 import { MEKA_WORKSPACE_SERVER_START_CHANNEL, type MekaWorkspaceServerStartRequest, type MekaWorkspaceServerStartView } from '../shared/meka-workspace-server-start';
 import { MEKA_LOCAL_WORKSPACE_VCS_CANCEL_CHANNEL, MEKA_LOCAL_WORKSPACE_VCS_CHANNEL, type MekaLocalWorkspaceVcsResult } from '../shared/meka-local-workspace-vcs';
 import {
@@ -4675,6 +4675,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     listReviewers: (input) => ipcRenderer.invoke('meka-review-submit:list-reviewers', input),
     listCandidates: (input) => ipcRenderer.invoke('meka-review-submit:list-candidates', input),
     listAddableRepos: (input) => ipcRenderer.invoke('meka-review-submit:list-addable-repos', input),
+    addRepo: (input) => ipcRenderer.invoke('meka-review-submit:add-repo', input),
     scanRepo: (input) => ipcRenderer.invoke('meka-review-submit:scan-repo', input),
     readFileDiff: (input) => ipcRenderer.invoke('meka-review-submit:read-file-diff', input),
     analyzeScope: (input) => ipcRenderer.invoke('meka-review-submit:analyze-scope', input),
@@ -4682,6 +4683,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     submitBatch: (input) => ipcRenderer.invoke('meka-review-submit:submit-batch', input),
     diagnose: (input) => ipcRenderer.invoke('meka-review-submit:diagnose', input),
     saveDiagnostics: (input) => ipcRenderer.invoke('meka-review-submit:save-diagnostics', input),
+    respondOwnerApproval: (decision) => ipcRenderer.invoke('meka-review-submit:owner-approval-respond', decision),
+    onOwnerApprovalRequested: (callback) => {
+      const receive = (_event: Electron.IpcRendererEvent, payload: MekaReviewOwnerApprovalRequest) => callback(payload);
+      ipcRenderer.on('meka-review-submit:owner-approval-requested', receive);
+      return () => { ipcRenderer.removeListener('meka-review-submit:owner-approval-requested', receive); };
+    },
+    onOwnerApprovalDismissed: (callback) => {
+      const receive = (_event: Electron.IpcRendererEvent, payload: MekaReviewOwnerApprovalDismissed) => callback(payload);
+      ipcRenderer.on('meka-review-submit:owner-approval-dismissed', receive);
+      return () => { ipcRenderer.removeListener('meka-review-submit:owner-approval-dismissed', receive); };
+    },
     onDiagnosticsRequested: (callback) => {
       const receive = (_event: Electron.IpcRendererEvent, payload: MekaReviewDiagnosticsRequestedPayload) => callback(payload);
       ipcRenderer.on('meka-review-submit:diagnostics-requested', receive);

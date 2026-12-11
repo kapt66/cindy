@@ -12,6 +12,12 @@ describe('Meka review request lifecycle', () => {
     expect(TASK_TIMEOUT_MS.aiAnalyze).toBe(90_000);
   });
 
+  it('gives approval requests time for the host decision and operation', () => {
+    expect(TASK_TIMEOUT_MS.approveListAddableRepos).toBe(95_000);
+    expect(TASK_TIMEOUT_MS.approveAddRepo).toBe(95_000);
+    expect(TASK_TIMEOUT_MS.approveSubmit).toBe(135_000);
+  });
+
   it.each(Object.entries(TASK_TIMEOUT_MS))('aborts %s at its request deadline even when IPC never settles', async (name, timeout) => {
     const slot = name as keyof typeof TASK_TIMEOUT_MS;
     const cancel = vi.fn(async (_requestId: string) => undefined);

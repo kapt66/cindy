@@ -55,6 +55,7 @@ const state = vi.hoisted(() => ({
   reviewCapability: vi.fn(),
   createReviewService: vi.fn(),
   reviewOperation: vi.fn(),
+  repoApprovalOperation: vi.fn(),
   runSurface: vi.fn(),
   audit: vi.fn(),
   handleAnswer: undefined as undefined | ((event: unknown, session: unknown, input: unknown) => Promise<unknown>),
@@ -222,8 +223,9 @@ beforeEach(() => {
     },
   );
   setSharedMekaReviewServicePorts({
-    create: async (current, assertCanSubmit) => state.createReviewService(current, assertCanSubmit),
+    create: async (current, assertCanSubmit, context) => state.createReviewService(current, assertCanSubmit, context),
     invoke: state.reviewOperation,
+    invokeRepoApprovalAction: state.repoApprovalOperation,
   });
   registerMcpAppsIpc(async () => {}, request, undefined, undefined, undefined, state.reviewCapability);
 });
@@ -1033,7 +1035,7 @@ it('proxies every review operation to the host service with fresh shared authori
   let memberId = 'member-a';
   setSharedTaskCollabAccessModeReader(() => accessMode);
   const makeCapture = () => ({
-    author: { sessionId: 'task', sharedTaskId: 'share', memberId, accountId: 'guest-account' },
+    author: { sessionId: 'task', sharedTaskId: 'share', memberId, accountId: 'guest-account', displayName: 'Verified Guest' },
     isCurrent: () => true,
     authorize: (operation: string) => operation === 'history.read' || (operation === 'input.send' && writable),
   });
@@ -1046,8 +1048,10 @@ it('proxies every review operation to the host service with fresh shared authori
     if (!service.current()) throw new Error('revoked');
     return action === 'availability' ? { available: true } : { action };
   });
+  state.repoApprovalOperation.mockImplementation(async (_service, action: string) => ({ action }));
   try {
-    await expect(invoke('availability', { sessionId: 'task' })).resolves.toEqual({ available: true });
+    await expect(invoke('availability', { sessionId: 'task' })).resolves.toEqual({ available: true, collabAccessMode: 'free',
+      addRepoRequiresApproval: true, submitRequiresApproval: false });
     for (const action of ['search-jira', 'list-reviewers', 'list-candidates', 'read-file-diff', 'analyze-scope']) {
       await expect(invoke(action, { sessionId: 'task' })).resolves.toEqual({ action });
     }
@@ -1062,15 +1066,30 @@ it('proxies every review operation to the host service with fresh shared authori
     memberId = 'member-b';
     await expect(invoke('cancel', { requestId: 'request' })).resolves.toEqual({ cancelled: false });
     accessMode = 'exclusive';
-    await expect(invoke('availability', { sessionId: 'task' })).resolves.toEqual({ available: false });
-    await expect(invoke('submit-batch', { originSessionId: 'task' })).rejects.toThrow();
+    await expect(invoke('availability', { sessionId: 'task' })).resolves.toEqual({ available: true, collabAccessMode: 'exclusive',
+      addRepoRequiresApproval: true, submitRequiresApproval: true });
+    const context = state.createReviewService.mock.lastCall?.[2];
+    expect(context).toMatchObject({ requesterName: 'Verified Guest', peer: 'guest-peer', sessionId: 'task' });
+    expect(context.collabAccessMode()).toBe('exclusive');
+    await expect(invoke('list-candidates', { sessionId: 'task' })).resolves.toEqual({ action: 'list-candidates' });
+    await expect(invoke('submit-batch', { originSessionId: 'task' })).rejects.toThrow('MEKA_REVIEW_APPROVAL_REQUIRED');
+    await expect(invoke('submit-batch', { originSessionId: 'task', ownerApprovalRequested: true })).resolves.toEqual({ action: 'submit-batch' });
+    for (const action of ['list-addable-repos', 'add-repo']) {
+      await expect(invoke(action, { sessionId: 'task', remoteProjectId: 'repo' })).rejects.toThrow('MEKA_REVIEW_APPROVAL_REQUIRED');
+      await expect(invoke(action, { sessionId: 'task', remoteProjectId: 'repo', ownerApprovalRequested: true,
+        requesterName: 'Forged' })).resolves.toEqual({ action });
+    }
+    expect(state.repoApprovalOperation).toHaveBeenCalledTimes(2);
+    accessMode = 'off';
+    expect(context.collabAccessMode()).toBeNull();
+    await expect(invoke('add-repo', { sessionId: 'task', ownerApprovalRequested: true })).rejects.toThrow('COLLAB_ACCESS_OFF');
     accessMode = 'free';
     writable = false;
     await expect(invoke('availability', { sessionId: 'task' })).resolves.toEqual({ available: false });
     writable = true;
     await expect(state.handle!({}, 'task', { op: SHARED_TASK_MEKA_REVIEW_OP, action: 'availability' }))
       .resolves.toEqual({ available: false });
-    expect(state.reviewOperation).toHaveBeenCalledTimes(8);
+    expect(state.reviewOperation).toHaveBeenCalledTimes(11);
   } finally {
     setSharedTaskCollabAccessModeReader();
     state.remote = undefined;

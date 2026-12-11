@@ -112,11 +112,20 @@ export interface MekaReviewListAddableReposRequest {
   requestId?: string;
   deviceId?: string | null;
   extraRemoteProjectIds?: string[];
+  ownerApprovalRequested?: boolean;
 }
 
 export interface MekaReviewListAddableReposResult {
   supported: boolean;
   items: MekaReviewAddableRepo[];
+}
+
+export interface MekaReviewAddRepoRequest extends MekaReviewListAddableReposRequest {
+  remoteProjectId: string;
+}
+
+export interface MekaReviewAddRepoResponse extends MekaReviewCandidatesResponse {
+  remoteProjectId: string;
 }
 
 export interface MekaReviewFileDiffRequest {
@@ -201,6 +210,7 @@ export interface MekaReviewSubmitBatchRequest {
   reviewers?: string[];
   autoMerge?: boolean;
   extraRemoteProjectIds?: string[];
+  ownerApprovalRequested?: boolean;
   items: MekaReviewSubmitBatchItem[];
 }
 
@@ -224,6 +234,45 @@ export interface MekaReviewDiagnosticsRequestedPayload {
 export interface MekaReviewAvailabilityResult {
   available: boolean;
   reason?: string;
+  collabAccessMode?: 'free' | 'exclusive';
+  addRepoRequiresApproval?: boolean;
+  submitRequiresApproval?: boolean;
+}
+
+export const MEKA_REVIEW_OWNER_APPROVAL_ERROR_CODES = [
+  'MEKA_REVIEW_APPROVAL_REQUIRED',
+  'MEKA_REVIEW_APPROVAL_DENIED',
+  'MEKA_REVIEW_APPROVAL_TIMEOUT',
+  'MEKA_REVIEW_APPROVAL_CANCELLED',
+] as const;
+export type MekaReviewOwnerApprovalErrorCode = typeof MEKA_REVIEW_OWNER_APPROVAL_ERROR_CODES[number];
+
+export function isMekaReviewOwnerApprovalErrorCode(code: unknown): code is MekaReviewOwnerApprovalErrorCode {
+  return MEKA_REVIEW_OWNER_APPROVAL_ERROR_CODES.some(value => value === code);
+}
+
+export function createMekaReviewOwnerApprovalError(code: MekaReviewOwnerApprovalErrorCode) {
+  return Object.assign(new Error(code), { code });
+}
+
+export type MekaReviewRepoApprovalAction = 'list-addable-repos' | 'add-repo';
+
+export interface MekaReviewOwnerApprovalRequest {
+  approvalId: string;
+  requesterName: string;
+  action: MekaReviewRepoApprovalAction | 'submit-batch';
+  sessionId: string;
+  summary: string;
+  expiresAtMs: number;
+}
+
+export interface MekaReviewOwnerApprovalDecision {
+  approvalId: string;
+  approved: boolean;
+}
+
+export interface MekaReviewOwnerApprovalDismissed {
+  approvalId: string;
 }
 
 export interface MekaReviewScanRepoRequest {
@@ -250,6 +299,7 @@ export interface MekaReviewSubmitBridge {
   listReviewers: (params?: { requestId?: string; deviceId?: string | null; sessionId?: string | null }) => Promise<{ items: MekaReviewReviewerOption[] }>;
   listCandidates: (params: MekaReviewListCandidatesRequest) => Promise<MekaReviewCandidatesResponse>;
   listAddableRepos?: (params: MekaReviewListAddableReposRequest) => Promise<MekaReviewListAddableReposResult>;
+  addRepo?: (params: MekaReviewAddRepoRequest) => Promise<MekaReviewAddRepoResponse>;
   scanRepo: (params: MekaReviewScanRepoRequest) => Promise<MekaReviewScanRepoResponse>;
   readFileDiff: (params: MekaReviewFileDiffRequest & { deviceId?: string | null }) => Promise<MekaReviewFileDiffResponse>;
   analyzeScope: (params: MekaReviewScopeAnalyzeRequest & { deviceId?: string | null }) => Promise<MekaReviewScopeAnalyzeResult>;
@@ -259,6 +309,9 @@ export interface MekaReviewSubmitBridge {
   diagnose?: (params?: MekaReviewDiagnosticsRequest) => Promise<MekaReviewDiagnosticsReport>;
   saveDiagnostics?: (params: MekaReviewSaveDiagnosticsRequest) => Promise<MekaReviewSaveDiagnosticsResponse>;
   onDiagnosticsRequested?: (callback: (payload: MekaReviewDiagnosticsRequestedPayload) => void) => () => void;
+  onOwnerApprovalRequested?: (callback: (payload: MekaReviewOwnerApprovalRequest) => void) => () => void;
+  onOwnerApprovalDismissed?: (callback: (payload: MekaReviewOwnerApprovalDismissed) => void) => () => void;
+  respondOwnerApproval?: (decision: MekaReviewOwnerApprovalDecision) => Promise<{ accepted: boolean }>;
 }
 
 type DesktopReviewMethods = 'diagnose' | 'saveDiagnostics' | 'onDiagnosticsRequested' | 'listAddableRepos';

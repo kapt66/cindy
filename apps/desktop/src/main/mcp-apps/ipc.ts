@@ -41,7 +41,8 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
 import { getMcpAppRevisionKey } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import { assertSharedTaskPluginPageInvoke, canUseSharedTaskMekaReview, readSharedTaskPluginAction } from '../device-link/sharedTaskDispatch.js';
+import { isMekaReviewOwnerApprovalErrorCode } from '../../shared/meka-review-submit.js';
+import { assertSharedTaskPluginPageInvoke, readSharedTaskMekaReviewAccessMode, readSharedTaskPluginAction } from '../device-link/sharedTaskDispatch.js';
 import { parseSharedTaskPeer, readSharedTaskMekaReviewRequest } from '@cindy/device-link';
 import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace.js';
 import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
@@ -299,8 +300,10 @@ export function registerMcpAppsIpc(
           throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
         }
         const owner = currentOwner();
+        const collabAccessMode = () => owner && owner === currentOwner() ? readSharedTaskMekaReviewAccessMode(shared, sessionId) : null;
         return await sharedReview({ ...shared.author, peer: remote.controllerDeviceId,
-          isCurrent: () => !!owner && owner === currentOwner() && canUseSharedTaskMekaReview(shared, sessionId),
+          requesterName: shared.author.displayName ?? shared.author.accountId,
+          collabAccessMode, isCurrent: () => collabAccessMode() !== null,
         }, review);
       }
       if (shared && readSharedTaskMekaReviewRequest(raw)?.action === 'availability') return { available: false };
@@ -540,6 +543,9 @@ export function registerMcpAppsIpc(
     } catch (error) {
       const message = error instanceof Error
         ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';
+      if (shared && readSharedMekaReviewProxy(raw) && isMekaReviewOwnerApprovalErrorCode(message)) {
+        throwIpcError('PRECONDITION_FAILED', message);
+      }
       const code = /^(?:MCP_APP_[A-Z_]+|MCP_PLUGIN_(?:UNAVAILABLE|CSP_DOMAIN_NOT_DECLARED))$/.test(message)
         ? message : 'MCP_APP_REQUEST_FAILED';
       throwIpcError('PRECONDITION_FAILED', code);

@@ -26,6 +26,8 @@ export const OWNERSHIP_RULES = [
   ...deviceInvokeRules,
   { owner: 'B', reason: '插件页面打开当前窗口的模型选择器，选择结果返回发起页面', channel: /^ghost-page:pick-model$/ },
   { owner: 'B', reason: '可信桌面窗口通过系统保存对话框导出已生成的提审报告', channel: /^meka-review-submit:save-diagnostics$/ },
+  { owner: 'B', reason: '可信桌面窗口返回共享提审审批决定', channel: /^meka-review-submit:owner-approval-respond$/ },
+  { owner: 'C', sub: 'device-link', reason: '桌面发起添加仓库，共享任务通过既有设备互联通道由房主审批和执行', channel: /^meka-review-submit:add-repo$/ },
   { owner: 'A', reason: '会话讨论状态、消息与输入队列', channel: /^maker:discussion:/ },
   { owner: 'A', reason: 'Meka 会话协作、邀请与共享任务访问', channel: /^meka-collab:/ },
   { owner: 'A', reason: 'Meka 提审的仓库扫描、诊断、范围分析与批量提交', channel: /^meka-review-submit:/ },

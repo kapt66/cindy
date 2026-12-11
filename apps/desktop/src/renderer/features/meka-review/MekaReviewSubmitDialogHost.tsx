@@ -1,17 +1,86 @@
-import { useLayoutEffect, useState, type JSX } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type JSX } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 
+import type { MekaReviewOwnerApprovalRequest } from '../../../shared/meka-review-submit';
 import { MekaReviewDiagnosticsDialog } from './MekaReviewDiagnosticsDialog';
 import { MekaReviewSubmitDialog } from './MekaReviewSubmitDialog';
 import { subscribeOpenMekaReviewDialog, type OpenMekaReviewDialogPayload } from './openMekaReviewDialog';
+
+function OwnerApprovalDialog({ request, onDismiss }: { request: MekaReviewOwnerApprovalRequest; onDismiss: (approvalId: string) => void }) {
+  const { t } = useTranslation();
+  const [focusTarget] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  const [seconds, setSeconds] = useState(() => Math.max(0, Math.ceil((request.expiresAtMs - Date.now()) / 1000)));
+  const [loading, setLoading] = useState(false);
+  const responded = useRef(false);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  useEffect(() => {
+    const timer = window.setInterval(() => setSeconds(Math.max(0, Math.ceil((request.expiresAtMs - Date.now()) / 1000))), 1000);
+    const expiration = window.setTimeout(() => onDismiss(request.approvalId), Math.max(0, request.expiresAtMs - Date.now()));
+    return () => { window.clearInterval(timer); window.clearTimeout(expiration); };
+  }, [onDismiss, request.approvalId, request.expiresAtMs]);
+  const respond = async (approved: boolean) => {
+    if (responded.current || Date.now() >= request.expiresAtMs) return;
+    const send = window.electronAPI?.mekaReviewSubmit?.respondOwnerApproval;
+    responded.current = true;
+    setLoading(true);
+    try {
+      if (!send || !(await send({ approvalId: request.approvalId, approved })).accepted) {
+        if (active.current) toast.warning(t('mekaReviewSubmit.approvalResponseFailed', '无法发送审批结果'));
+      }
+    } catch {
+      if (active.current) toast.error(t('mekaReviewSubmit.approvalResponseFailed', '无法发送审批结果'));
+    } finally {
+      if (active.current) onDismiss(request.approvalId);
+    }
+  };
+  const action = request.action === 'list-addable-repos'
+    ? t('mekaReviewSubmit.approvalActionList', '查看可添加的远程项目')
+    : request.action === 'add-repo'
+      ? t('mekaReviewSubmit.approvalActionAdd', '添加远程项目')
+      : t('mekaReviewSubmit.approvalActionSubmit', '发起提审');
+  return <ConfirmDialog
+    open
+    onOpenChange={(open) => { if (!open) void respond(false); }}
+    title={t('mekaReviewSubmit.approvalOwnerTitle', '{{requesterName}} 在提审窗口请求{{action}}，是否允许？', { requesterName: request.requesterName, action })}
+    description={request.action === 'list-addable-repos' ? action : request.summary}
+    descriptionClassName="whitespace-pre-wrap break-words"
+    content={<span className="text-12 tabular-nums text-[var(--text-secondary)]">{t('mekaReviewSubmit.approvalCountdown', '剩余 {{seconds}} 秒', { seconds })}</span>}
+    confirmText={t('mekaReviewSubmit.approvalAllow', '允许')}
+    cancelText={t('mekaReviewSubmit.approvalDeny', '拒绝')}
+    loading={loading}
+    confirmDisabled={seconds === 0}
+    restoreFocusTarget={() => focusTarget}
+    onConfirm={() => void respond(true)}
+  />;
+}
 
 export function MekaReviewSubmitDialogHost(): JSX.Element {
   const { t } = useTranslation();
   const [target, setTarget] = useState<OpenMekaReviewDialogPayload | null>(null);
   const [diagnosticsTarget, setDiagnosticsTarget] = useState<OpenMekaReviewDialogPayload | null>(null);
+
+  const [approval, setApproval] = useState<MekaReviewOwnerApprovalRequest | null>(null);
+  const dismissApproval = useCallback((approvalId: string) => {
+    setApproval((current) => current?.approvalId === approvalId ? null : current);
+  }, []);
+
+  useLayoutEffect(() => {
+    const bridge = window.electronAPI?.mekaReviewSubmit;
+    const offRequested = bridge?.onOwnerApprovalRequested?.((request) => {
+      if (request.expiresAtMs > Date.now()) setApproval(request);
+    });
+    const offDismissed = bridge?.onOwnerApprovalDismissed?.(({ approvalId }) => dismissApproval(approvalId));
+    const offOwner = subscribeDataOwnerGeneration(() => setApproval(null));
+    return () => { offRequested?.(); offDismissed?.(); offOwner(); };
+  }, [dismissApproval]);
 
   useLayoutEffect(() => {
     const open = ({ sessionId, deviceId }: OpenMekaReviewDialogPayload) => {
@@ -48,5 +117,6 @@ export function MekaReviewSubmitDialogHost(): JSX.Element {
       nested={target !== null}
       onClose={() => setDiagnosticsTarget(null)}
     />}
+    {approval && <OwnerApprovalDialog key={approval.approvalId} request={approval} onDismiss={dismissApproval} />}
   </>;
 }

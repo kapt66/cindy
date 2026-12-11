@@ -1,11 +1,13 @@
 /** @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setDataOwnerGeneration, __testing as dataOwnerTesting } from '@/contexts/dataOwnerGeneration';
 import type { CollabAccessMode, CollabPerson } from '@/features/session-collab/sessionCollab';
+import { toast } from '@/lib/toast';
 
 import { createIpcError } from '../../../../shared/ipc-errors';
 import type {
@@ -19,6 +21,7 @@ import type {
 import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../../shared/meka-review-submit';
 import { MekaReviewSubmitDialog } from '../MekaReviewSubmitDialog';
 import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
+import { TASK_TIMEOUT_MS } from '../asyncTasks';
 import { openMekaReviewDialog } from '../openMekaReviewDialog';
 import {
   readReviewSubmitSessionDraft, REVIEW_SUBMIT_SESSION_DRAFT_KEY, saveReviewSubmitSessionDraft,
@@ -35,6 +38,8 @@ vi.mock('@/features/session-collab/SessionCollabHostProvider', () => ({
   useSessionCollabAccess: () => collab.access,
   useSessionCollabViewerEmail: () => undefined,
 }));
+
+vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -95,6 +100,9 @@ function setupBridge() {
     analyzeScope: vi.fn<MekaReviewSubmitBridge['analyzeScope']>(async () => analysis),
     cancel: vi.fn<MekaReviewSubmitBridge['cancel']>(async () => ({ cancelled: true })),
     submitBatch: vi.fn<MekaReviewSubmitBridge['submitBatch']>(async () => submitted),
+    onOwnerApprovalRequested: vi.fn<NonNullable<MekaReviewSubmitBridge['onOwnerApprovalRequested']>>(() => vi.fn()),
+    onOwnerApprovalDismissed: vi.fn<NonNullable<MekaReviewSubmitBridge['onOwnerApprovalDismissed']>>(() => vi.fn()),
+    respondOwnerApproval: vi.fn<NonNullable<MekaReviewSubmitBridge['respondOwnerApproval']>>(async () => ({ accepted: true })),
     onOpenRequested: vi.fn<MekaReviewSubmitBridge['onOpenRequested']>(() => vi.fn()),
     diagnose: vi.fn<NonNullable<MekaReviewSubmitBridge['diagnose']>>(() => new Promise(() => undefined)),
     onDiagnosticsRequested: vi.fn<NonNullable<MekaReviewSubmitBridge['onDiagnosticsRequested']>>(() => vi.fn()),
@@ -104,6 +112,7 @@ function setupBridge() {
 let bridge: ReturnType<typeof setupBridge>;
 
 beforeEach(() => {
+  vi.clearAllMocks();
   localStorage.clear();
   draftTesting.reset();
   collab.access = { accessMode: 'off', available: false, members: [], refresh: vi.fn() };
@@ -133,6 +142,13 @@ function renderDialog(deviceId?: string) {
     </>;
   }
   return { ...render(<Harness />), onClose, onSubmitted, user: userEvent.setup() };
+}
+
+function expectToast(kind: 'success' | 'warning' | 'error', message: string) {
+  expect(toast[kind]).toHaveBeenLastCalledWith(message);
+  const dialog = within(screen.getByRole('dialog', { name: '提审' }));
+  expect(dialog.queryByText(message)).toBeNull();
+  expect(dialog.queryByText(/^AI 分析完成：/)).toBeNull();
 }
 
 function repoRow(name: string): HTMLElement {
@@ -711,7 +727,7 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(screen.getByRole('checkbox', { name: 'numbered.ts' }));
     await user.click(screen.getByRole('button', { name: '确认选择（2 / 3）' }));
     await user.click(screen.getByRole('button', { name: '发起提审' }));
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', '所选文件已变化，请重新扫描。');
+    await waitFor(() => expectToast('error', '所选文件已变化，请重新扫描。'));
     expect(screen.getByRole('button', { name: '重试提审' })).toBeTruthy();
     expect(bridge.submitBatch.mock.calls[0][0].items[0]).toEqual(expect.objectContaining({
       selectedPaths: ['default.ts', 'numbered.ts'], allowReopenFromChangelists: [98765],
@@ -766,7 +782,6 @@ describe('MekaReviewSubmitDialog', () => {
     await screen.findByText('GameDepot');
     await selectJira(user);
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
-    const status = within(screen.getByRole('region', { name: '仓库' })).getByRole('status');
     const headline = selected > 0 ? 'AI 分析完成：已勾选 1 个文件（1 个仓库）。'
       : numbered + blocked > 0 ? 'AI 分析完成：未自动勾选文件。'
         : 'AI 分析完成：未发现与当前 Jira 单匹配的改动文件，请手动选择。';
@@ -774,8 +789,9 @@ describe('MekaReviewSubmitDialog', () => {
     if (withDraft) parts.push('已生成 1 个仓库的提交文案。');
     if (numbered) parts.push(numbered + ' 个推荐文件位于编号 CL，请在「选择文件」中手动勾选。');
     if (blocked) parts.push(blocked + ' 个推荐文件处于锁定或冲突状态，无法自动勾选。');
-    expect(status.textContent).toBe(parts.join(' '));
-    expect(status.classList.contains('text-[var(--warning-fg)]')).toBe(true);
+    expectToast('warning', parts.join(' '));
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
     const row = within(repoRow('GameDepot'));
     expect(row.getByText('已选 ' + selected + ' / 共 4 个文件')).toBeTruthy();
     if (withDraft) {
@@ -784,7 +800,7 @@ describe('MekaReviewSubmitDialog', () => {
       await user.click(row.getByRole('button', { name: '选择文件' }));
       await user.click(screen.getByRole('checkbox', { name: '1042001.asset' }));
       await user.click(screen.getByRole('button', { name: '确认选择（1 / 4）' }));
-      expect(status.textContent).toBe('');
+      expect(toast.warning).toHaveBeenCalledOnce();
       expect(row.getByText('已选 1 / 共 4 个文件')).toBeTruthy();
       expect(row.getByRole('textbox', { name: '提交概览' })).toHaveProperty('value', '更新技能存档数据');
       await user.click(row.getByRole('button', { name: '详细说明 · 已填' }));
@@ -793,7 +809,8 @@ describe('MekaReviewSubmitDialog', () => {
         repoKey: local.repoKey, targetKey: local.targetKey, selectedPaths: ['1042001.asset'], reason: '',
       }] });
       await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
-      expect(status.textContent).toBe('AI 分析完成：未自动勾选文件。 已保留 1 个仓库的人工勾选或文案。');
+      expectToast('warning', 'AI 分析完成：未自动勾选文件。 已保留 1 个仓库的人工勾选或文案。');
+      expect(toast.warning).toHaveBeenCalledTimes(2);
     }
   });
 
@@ -817,8 +834,7 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(depot.getByRole('button', { name: '详细说明 · 已填' }));
     expect(depot.getByRole('textbox', { name: '详细说明' })).toHaveProperty('value', analysis.repos[0].suggestedDetail);
     expect(within(repoRow('App')).getByText('已选 1 / 共 1 个文件')).toBeTruthy();
-    expect(within(screen.getByRole('region', { name: '仓库' })).getByRole('status').textContent)
-      .toBe('AI 分析完成：已勾选 1 个文件（1 个仓库）。 已保留 1 个仓库的人工勾选或文案。 已生成 1 个仓库的提交文案。');
+    expectToast('success', 'AI 分析完成：已勾选 1 个文件（1 个仓库）。 已保留 1 个仓库的人工勾选或文案。 已生成 1 个仓库的提交文案。');
     await user.click(screen.getByRole('button', { name: '发起提审' }));
     expect(bridge.submitBatch.mock.calls[0][0].items[0].selectedPaths).toEqual(['auth/login.ts']);
   });
@@ -915,9 +931,8 @@ describe('MekaReviewSubmitDialog', () => {
     await within(repoRow('GameDepot')).findByText('已选 1 / 共 2 个文件');
     expect(screen.queryByText('已按 Jira 自动勾选关联文件')).toBeNull();
     expect(screen.queryByText('影响登录流程')).toBeNull();
-    const status = within(screen.getByRole('region', { name: '仓库' })).getByRole('status');
-    expect(status.textContent).toBe('AI 分析完成：已勾选 2 个文件（2 个仓库）。 已生成 2 个仓库的提交文案。');
-    expect(status.classList.contains('text-[var(--text-secondary)]')).toBe(true);
+    expectToast('success', 'AI 分析完成：已勾选 2 个文件（2 个仓库）。 已生成 2 个仓库的提交文案。');
+    expect(toast.warning).not.toHaveBeenCalled();
     expect(bridge.analyzeScope).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1', jira, candidates: candidates.candidates }));
     expect(within(repoRow('GameDepot')).getByText('已选 1 / 共 2 个文件')).toBeTruthy();
     expect(within(repoRow('App')).getByText('已选 1 / 共 1 个文件')).toBeTruthy();
@@ -946,7 +961,7 @@ describe('MekaReviewSubmitDialog', () => {
 
     bridge.analyzeScope.mockResolvedValueOnce({ ok: false, errorCode: 'TIMEOUT', repos: [] });
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
-    expect(await screen.findByText('AI 分析超时，可重试或手动勾选')).toBeTruthy();
+    await waitFor(() => expectToast('error', 'AI 分析超时，可重试或手动勾选'));
     expect(within(repoRow('GameDepot')).getByText('已选 1 / 共 2 个文件')).toBeTruthy();
     expect(depotSummary).toHaveProperty('value', ' 登录时同步刷新令牌 ');
     let resolveSubmit!: (result: MekaReviewSubmitBatchResponse) => void;
@@ -973,8 +988,7 @@ describe('MekaReviewSubmitDialog', () => {
     await selectReviewer(user);
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
     await within(repoRow('GameDepot')).findByText('已选 1 / 共 2 个文件');
-    const status = within(screen.getByRole('region', { name: '仓库' })).getByRole('status');
-    expect(status.textContent).toContain('AI 分析完成');
+    expect(toast.success).toHaveBeenCalledOnce();
     const depotSummary = within(repoRow('GameDepot')).getByRole('textbox', { name: '提交概览' });
     const app = within(repoRow('App'));
     await user.click(app.getByRole('button', { name: '选择文件' }));
@@ -992,7 +1006,9 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
     expect(depotSummary).toHaveProperty('disabled', true);
     expect(depot.getByRole('textbox', { name: '详细说明' })).toHaveProperty('disabled', true);
-    expect(status.textContent).toBe('');
+    expect(toast.success).toHaveBeenCalledOnce();
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
     expect(bridge.analyzeScope.mock.calls[1][0].lockedRepos).toEqual([
       { targetKey: root.targetKey, selectedPaths: ['auth/token.ts'], preserveText: true },
     ]);
@@ -1004,7 +1020,9 @@ describe('MekaReviewSubmitDialog', () => {
     });
     expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ requestId: bridge.analyzeScope.mock.calls[1][0].requestId });
     await act(async () => resolveAnalysis({ ...analysis, repos: [{ ...analysis.repos[0], selectedPaths: [] }] }));
-    expect(status.textContent).toBe('');
+    expect(toast.success).toHaveBeenCalledOnce();
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
     expect(depotSummary).toHaveProperty('value', '');
     expect(appSummary).toHaveProperty('value', '');
     expect(depot.getByRole('button', { name: '详细说明' }).getAttribute('aria-expanded')).toBe('false');
@@ -1014,6 +1032,49 @@ describe('MekaReviewSubmitDialog', () => {
     expect(bridge.submitBatch).toHaveBeenCalledWith(expect.objectContaining({ jiraKey: otherJira.key }));
     expect(bridge.submitBatch.mock.calls[0][0].items[0]).not.toHaveProperty('submitSummary');
     expect(bridge.submitBatch.mock.calls[0][0].items[0]).not.toHaveProperty('description');
+  });
+
+  it('reports generated text when there are no newly selected files and no skips', async () => {
+    bridge.analyzeScope.mockResolvedValueOnce({ ...analysis, repos: [{ ...analysis.repos[0], selectedPaths: [] }] });
+    const { user } = renderDialog();
+    await screen.findByText('GameDepot');
+    await selectJira(user);
+    await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
+    expectToast('success', 'AI 分析完成：未自动勾选文件。 已生成 1 个仓库的提交文案。');
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed analysis and keeps a host-cancelled retry quiet', async () => {
+    bridge.analyzeScope.mockResolvedValueOnce({ ok: false, errorCode: 'NO_MODEL', repos: [] })
+      .mockResolvedValueOnce({ ok: false, cancelled: true, errorCode: 'ABORTED', repos: [] });
+    const { user } = renderDialog();
+    await screen.findByText('GameDepot');
+    await selectJira(user);
+    const button = screen.getByRole('button', { name: 'AI 自动分析关联文件' });
+    await user.click(button);
+    expectToast('error', 'AI 分析未完成，请手动勾选文件');
+    await user.click(button);
+    expect(toast.error).toHaveBeenCalledOnce();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('reports the client timeout once and ignores the late analysis response', async () => {
+    vi.useFakeTimers();
+    let resolveAnalysis!: (result: MekaReviewScopeAnalyzeResult) => void;
+    bridge.analyzeScope.mockReturnValueOnce(new Promise((resolve) => { resolveAnalysis = resolve; }));
+    renderDialog();
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '选择 Jira 单' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: /SAGA2-101/ })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' })); });
+    await act(() => vi.advanceTimersByTimeAsync(TASK_TIMEOUT_MS.aiAnalyze));
+    expectToast('error', 'AI 分析超时，可重试或手动勾选');
+    expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ requestId: bridge.analyzeScope.mock.calls[0][0].requestId });
+    await act(async () => resolveAnalysis(analysis));
+    expect(toast.error).toHaveBeenCalledOnce();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.warning).not.toHaveBeenCalled();
   });
 
   it('shows seconds inside the same analysis button from ten seconds until the request finishes', async () => {
@@ -1068,6 +1129,9 @@ describe('MekaReviewSubmitDialog', () => {
     expect(onClose).toHaveBeenCalledOnce();
     expect(bridge.cancel).toHaveBeenCalledTimes(2);
     expect(bridge.cancel).toHaveBeenLastCalledWith({ requestId: bridge.analyzeScope.mock.calls[1][0].requestId });
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('finds reviewers by discipline or email and passes the chosen addresses to submission', async () => {
@@ -1280,7 +1344,7 @@ describe('MekaReviewSubmitDialog', () => {
   });
 
   it('routes shared guest lookup, diff, analysis, cancellation and submission to the same device', async () => {
-    const deviceId = 'shared-task-device';
+    const deviceId = sharedTaskHostPeer('task-1', 'host-device');
     const { user } = renderDialog(deviceId);
     await screen.findByText('GameDepot');
     expect(bridge.listCandidates.mock.calls.map(([input]) => input)).toEqual(['local', 'remote'].map((scope) =>
@@ -1308,6 +1372,135 @@ describe('MekaReviewSubmitDialog', () => {
     expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ deviceId, requestId: bridge.analyzeScope.mock.calls[0][0].requestId });
     await user.click(screen.getByRole('button', { name: '发起提审' }));
     expect(bridge.submitBatch).toHaveBeenCalledWith(expect.objectContaining({ deviceId, autoMerge: false }));
+  });
+
+  it('confirms listing and adding separately, cancels pending requests, and adds the approved repository', async () => {
+    const deviceId = sharedTaskHostPeer('task-1', 'host-device');
+    const projectId = 'project-extra';
+    const project = { ...root, targetKey: 'extra-root', remoteProjectId: projectId,
+      displayName: 'Extra Tools', sourceKind: 'account_remote_project' as const };
+    bridge.availability.mockResolvedValue({ available: true, collabAccessMode: 'free', addRepoRequiresApproval: true });
+    bridge.listAddableRepos.mockReturnValueOnce(new Promise(() => undefined)).mockResolvedValue({ supported: true, items: [{
+      remoteProjectId: projectId, displayName: project.displayName, alreadyIncluded: false, sourceKind: project.sourceKind,
+    }] });
+    const add = vi.fn<NonNullable<MekaReviewSubmitBridge['addRepo']>>()
+      .mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', 'MEKA_REVIEW_APPROVAL_DENIED'))
+      .mockResolvedValue({ ...candidates, remoteProjectId: projectId, candidates: [project] });
+    Object.assign(bridge, { addRepo: add });
+    const { user } = renderDialog(deviceId);
+    const openAdd = await screen.findByRole('button', { name: '添加仓库' });
+    const request = () => within(screen.getByRole('alertdialog', { name: '向房主发送确认请求？' }));
+    expect(bridge.listAddableRepos).not.toHaveBeenCalled();
+    await user.click(openAdd);
+    expect(bridge.listAddableRepos).not.toHaveBeenCalled();
+    await user.click(request().getByRole('button', { name: '取消' }));
+    expect(bridge.listAddableRepos).not.toHaveBeenCalled();
+    await user.click(openAdd);
+    await user.click(request().getByRole('button', { name: '发送请求' }));
+    expect(bridge.listAddableRepos).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId, ownerApprovalRequested: true }));
+    expect(screen.getByText('正在等待房主确认…')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '取消请求' }));
+    expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ deviceId, requestId: bridge.listAddableRepos.mock.calls[0][0].requestId });
+    expect(toast.error).not.toHaveBeenCalled();
+
+    const selectProject = async () => {
+      await user.click(openAdd);
+      await user.click(request().getByRole('button', { name: '发送请求' }));
+      const picker = within(await screen.findByRole('dialog', { name: '添加仓库' }));
+      await user.click(picker.getByRole('button', { name: 'Extra Tools' }));
+    };
+    await selectProject();
+    expect(add).not.toHaveBeenCalled();
+    await user.click(request().getByRole('button', { name: '发送请求' }));
+    expect(add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId, remoteProjectId: projectId, ownerApprovalRequested: true }));
+    expectToast('warning', '房主拒绝了请求');
+    await selectProject();
+    await user.click(request().getByRole('button', { name: '发送请求' }));
+    expect(await screen.findByText('Extra Tools')).toBeTruthy();
+    expectToast('success', '已添加仓库');
+  });
+
+  it('waits for exclusive submission approval, keeps diagnostics available and allows cancellation', async () => {
+    const deviceId = sharedTaskHostPeer('task-1', 'host-device');
+    bridge.availability.mockResolvedValue({ available: true, collabAccessMode: 'exclusive',
+      addRepoRequiresApproval: true, submitRequiresApproval: true });
+    bridge.submitBatch.mockReturnValueOnce(new Promise(() => undefined));
+    const user = userEvent.setup();
+    render(<MekaReviewSubmitDialogHost />);
+    act(() => openMekaReviewDialog({ sessionId: 'session-1', deviceId }));
+    await screen.findByText('GameDepot');
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    const submit = screen.getByRole('button', { name: '发起提审' });
+    await user.click(submit);
+    expect(bridge.submitBatch).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: '发送请求' }));
+    expect(bridge.submitBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId, ownerApprovalRequested: true }));
+    expect(screen.getByText('正在等待房主确认…')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '诊断' })).toHaveProperty('disabled', false);
+    await user.click(screen.getByRole('button', { name: '取消请求' }));
+    expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ deviceId, requestId: bridge.submitBatch.mock.calls[0][0].requestId });
+    expect(submit).toHaveProperty('disabled', false);
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    await user.click(submit);
+    await user.click(screen.getByRole('button', { name: '发送请求' }));
+    expect(bridge.submitBatch).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('dialog', { name: '提审' })).toBeNull();
+  });
+
+  it.each([
+    ['MEKA_REVIEW_APPROVAL_REQUIRED', '此操作需要房主确认，请重新发起请求'],
+    ['MEKA_REVIEW_APPROVAL_TIMEOUT', '等待房主确认超时'],
+    ['MEKA_REVIEW_OWNER_UNAVAILABLE', '房主当前不可用，请稍后重试'],
+    ['DEVICE_LINK_DEVICE_OFFLINE', '房主当前不可用，请稍后重试'],
+  ] as const)('shows approval request failure %s only through a toast', async (code, message) => {
+    bridge.availability.mockResolvedValue({ available: true, collabAccessMode: 'free', addRepoRequiresApproval: true });
+    bridge.listAddableRepos.mockRejectedValueOnce(code === 'DEVICE_LINK_DEVICE_OFFLINE'
+      ? new Error('Error invoking remote method: Error: [DEVICE_LINK_DEVICE_OFFLINE] offline')
+      : new Error('Error invoking remote method: Error: [PRECONDITION_FAILED] ' + code));
+    Object.assign(bridge, { addRepo: vi.fn() });
+    const { user } = renderDialog(sharedTaskHostPeer('task-1', 'host-device'));
+    await user.click(await screen.findByRole('button', { name: '添加仓库' }));
+    await user.click(screen.getByRole('button', { name: '发送请求' }));
+    expectToast('error', message);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('presents host approval above review and clears it on dismissal or account change', async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<MekaReviewSubmitDialogHost />);
+    act(() => openMekaReviewDialog({ sessionId: 'session-1' }));
+    await screen.findByText('GameDepot');
+    const trigger = screen.getByRole('button', { name: '诊断' });
+    trigger.focus();
+    const receive = bridge.onOwnerApprovalRequested.mock.lastCall![0];
+    const dismissed = bridge.onOwnerApprovalDismissed.mock.lastCall![0];
+    const request = { requesterName: '林岚', sessionId: 'session-1', approvalId: 'req-1', action: 'submit-batch' as const,
+      summary: 'SAGA2-101 · GameDepot (2) · autoMerge: yes', expiresAtMs: Date.now() + 60_000 };
+    act(() => receive(request));
+    const dialog = await screen.findByRole('alertdialog', { name: '林岚 在提审窗口请求发起提审，是否允许？' });
+    expect(Number(dialog.style.zIndex)).toBeGreaterThan(10002);
+    expect(within(dialog).getByText(request.summary)).toBeTruthy();
+    expect(within(dialog).getByText(/剩余 \d+ 秒/)).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: '允许' }));
+    expect(bridge.respondOwnerApproval).toHaveBeenCalledExactlyOnceWith({ approvalId: 'req-1', approved: true });
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    act(() => receive({ ...request, approvalId: 'req-2' }));
+    act(() => dismissed({ approvalId: 'req-1' }));
+    await user.click(screen.getByRole('button', { name: '拒绝' }));
+    expect(bridge.respondOwnerApproval).toHaveBeenLastCalledWith({ approvalId: 'req-2', approved: false });
+    act(() => receive({ ...request, approvalId: 'req-3' }));
+    act(() => dismissed({ approvalId: 'req-3' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    act(() => receive({ ...request, approvalId: 'req-4' }));
+    act(() => setDataOwnerGeneration('different-account'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(bridge.respondOwnerApproval).toHaveBeenCalledTimes(2);
+    const subscriptions = [bridge.onOwnerApprovalRequested, bridge.onOwnerApprovalDismissed];
+    unmount();
+    for (const subscribe of subscriptions) expect(subscribe.mock.results[0].value).toHaveBeenCalledOnce();
   });
 
   it('uses one global dialog for both the renderer event and the plugin panel event', async () => {

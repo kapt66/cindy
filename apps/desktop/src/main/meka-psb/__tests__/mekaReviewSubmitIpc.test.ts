@@ -4,7 +4,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { IpcMainInvokeEvent } from 'electron';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MCP_APPS_INVOKE } from '../../../shared/mcpApps.js';
-import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../shared/meka-review-submit.js';
+import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH, MEKA_REVIEW_OWNER_APPROVAL_ERROR_CODES } from '../../../shared/meka-review-submit.js';
 import type { AuxiliaryToolRoute, UtilityTextDispatchRoute } from '../../utility-model/oneShotCandidatesCore.js';
 import type { McprCallRequest } from '../../../shared/mcpr-plugin-capability.js';
 import { SHARED_MEKA_REVIEW_PROXY_OP } from '../../mcp-apps/sharedMekaReview.js';
@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   auth: vi.fn(), readOrigin: vi.fn(), capability: vi.fn(), workspaces: vi.fn(), scan: vi.fn(), remoteService: vi.fn(),
   backend: vi.fn(), routerCapability: vi.fn(), ghosts: vi.fn(), receipt: vi.fn(), available: vi.fn(), config: vi.fn(),
   querySessions: vi.fn(), sessionSummary: vi.fn(), explicit: vi.fn(), utility: vi.fn(), ownerSnapshot: vi.fn(),
+  requestApproval: vi.fn(), respondApproval: vi.fn(),
   invalidate: () => {},
 }));
 
@@ -25,6 +26,10 @@ vi.mock('electron', () => ({ app: { once: mocks.appOnce, getVersion: () => '1.2.
   dialog: { showSaveDialog: mocks.showSaveDialog }, ipcMain: { handle: (channel: string, fn: never) => mocks.handlers.set(channel, fn) } }));
 vi.mock('node:fs/promises', async importOriginal => ({ ...(await importOriginal<typeof import('node:fs/promises')>()), writeFile: mocks.writeFile }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: mocks.assertTrusted }));
+vi.mock('../../deepLink.js', () => ({ getDeepLinkMainWindow: () => null }));
+vi.mock('../mekaReviewOwnerApproval.js', () => ({ createDesktopMekaReviewOwnerApprovalGate: () => ({
+  request: mocks.requestApproval, respond: mocks.respondApproval,
+}) }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseDeviceLink: true }) }));
 vi.mock('../../authManager.js', () => ({ getAuthState: mocks.auth }));
 vi.mock('../../appSessionState.js', () => ({ getActiveAppSession: () => ({ dataOwnerId: 'owner', generation: 1 }),
@@ -65,7 +70,7 @@ vi.mock('../../remote-workspace/index.js', () => ({ getPsbRemoteService: mocks.r
 vi.mock('../../mcp-integrations/plugin-app-registry.js', () => ({ readPluginHostUi: vi.fn() }));
 
 const deviceId = sharedTaskHostPeer('shared-task-1', 'host-device');
-const sender = Object.assign(new EventEmitter(), { isDestroyed: vi.fn(() => false) });
+const sender = Object.assign(new EventEmitter(), { id: 42, isDestroyed: vi.fn(() => false) });
 const event = { sender } as unknown as IpcMainInvokeEvent;
 const invoke = (action: string, data?: unknown) => mocks.handlers.get('meka-review-submit:' + action)!(event, data);
 
@@ -429,7 +434,7 @@ it('reads both remote VCS diff shapes despite nullable flags and a dirty project
     .toContain('repositories.0:invalid_type');
 });
 
-it('queries the account project list for a trusted local session and skips it for shared guests', async () => {
+it('queries the account project list for a trusted local session', async () => {
   const sessionId = 'local-session';
   const originScope = { kind: 'local_session' };
   mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
@@ -440,8 +445,6 @@ it('queries the account project list for a trusted local session and skips it fo
     { id: 'creating', name: 'Other', state: 'creating' },
   ] } }));
   vi.stubGlobal('fetch', fetch);
-  await expect(invoke('list-addable-repos', { sessionId, deviceId, extraRemoteProjectIds: ['ready'] }))
-    .resolves.toEqual({ supported: false, items: [] });
   await expect(invoke('list-addable-repos', { sessionId, extraRemoteProjectIds: ['../invalid'] }))
     .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
   expect(mocks.assertTrusted).toHaveBeenCalledWith(event);
@@ -453,6 +456,53 @@ it('queries the account project list for a trusted local session and skips it fo
   ] });
   expect(fetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pathname: '/api/cindy/remote/projects' }),
     expect.objectContaining({ method: 'GET' }));
+});
+
+it('proxies both repository approval actions with strict inputs and a host request ID', async () => {
+  const input = { sessionId: 'shared-session', deviceId, requestId: 'guest-request', ownerApprovalRequested: true };
+  const added = { remoteProjectId: 'ready', candidates: [] };
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: true, result: { supported: true, items: [] } })
+    .mockResolvedValueOnce({ ok: true, result: added });
+  await expect(invoke('add-repo', { ...input, remoteProjectId: '../invalid' })).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(invoke('list-addable-repos', input)).resolves.toEqual({ supported: true, items: [] });
+  await expect(invoke('add-repo', { ...input, remoteProjectId: 'ready' })).resolves.toEqual(added);
+  expect(mocks.remoteInvoke.mock.calls.map(([, , args]) => args)).toEqual([
+    ['shared-session', { op: SHARED_MEKA_REVIEW_PROXY_OP, action: 'list-addable-repos', input: {
+      sessionId: 'shared-session', requestId: expect.not.stringMatching(/^guest-request$/u), ownerApprovalRequested: true,
+    } }],
+    ['shared-session', { op: SHARED_MEKA_REVIEW_PROXY_OP, action: 'add-repo', input: {
+      sessionId: 'shared-session', requestId: expect.any(String), ownerApprovalRequested: true, remoteProjectId: 'ready',
+    } }],
+  ]);
+});
+
+it.each(['MEKA_REVIEW_APPROVAL_REQUIRED', 'MEKA_REVIEW_APPROVAL_DENIED', 'MEKA_REVIEW_APPROVAL_TIMEOUT', 'MEKA_REVIEW_APPROVAL_CANCELLED',
+  'MEKA_REVIEW_OWNER_DENIED', 'MEKA_REVIEW_OWNER_TIMEOUT', 'MEKA_REVIEW_OWNER_UNAVAILABLE'])(
+  'preserves the host approval code %s in the IPC error and message', async code => {
+    mocks.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'PRECONDITION_FAILED', message: code } });
+    await expect(invoke('list-addable-repos', { sessionId: 'shared-session', deviceId, ownerApprovalRequested: true }))
+      .rejects.toMatchObject({ code, message: code });
+  });
+
+it.each(MEKA_REVIEW_OWNER_APPROVAL_ERROR_CODES)('preserves Device Link approval error %s in IPC and diagnostic events', async code => {
+  const sessionId = 'approval-wire:' + code;
+  const action = 'list-addable-repos';
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] ' + code } });
+  await expect(invoke(action, { sessionId, deviceId, ownerApprovalRequested: true })).rejects.toMatchObject({ code, message: code });
+  expect(listMekaReviewEvents({ sessionId }).filter(event => event.action === action)).toEqual([
+    expect.objectContaining({ source: 'ipc', ok: false, errorCode: code }),
+    expect.objectContaining({ source: 'shared-proxy', ok: false, errorCode: code }),
+  ]);
+});
+
+it('binds approval decisions to the trusted sender and rejects extra fields', async () => {
+  const decision = { approvalId: '303a6247-aefe-4968-9fb8-693f45f5e68f', approved: true };
+  mocks.assertTrusted.mockImplementationOnce(() => { throw new Error('untrusted'); });
+  await expect(invoke('owner-approval-respond', decision)).rejects.toThrow('untrusted');
+  await expect(invoke('owner-approval-respond', { ...decision, senderId: 99 })).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  mocks.respondApproval.mockReturnValueOnce(true);
+  await expect(invoke('owner-approval-respond', decision)).resolves.toEqual({ accepted: true });
+  expect(mocks.respondApproval).toHaveBeenCalledExactlyOnceWith(decision, 42);
 });
 
 it('guards single-repo scans and proxies valid requests through the shared session', async () => {
@@ -599,12 +649,14 @@ it('returns the fast diagnostic snapshot while a capability probe and PSB resolu
   } finally { vi.useRealTimers(); }
 });
 
-it('requires free-mode authority, keys the host report to the shared task, and appends redacted guest diagnostics', async () => {
+it('collects shared diagnostics in exclusive mode without approval and rejects revoked access', async () => {
   const hostService = createReviewService(() => true);
-  mocks.access.mockReturnValueOnce('exclusive');
+  mocks.access.mockReturnValue('off');
   await expect(invokeMekaReviewService(hostService, 'diagnose', { sessionId: 'shared-session' }))
     .rejects.toMatchObject({ code: 'MEKA_REVIEW_UNAVAILABLE' });
+  mocks.access.mockReturnValue('exclusive');
   const hostReport = await invokeMekaReviewService(hostService, 'diagnose', { sessionId: 'shared-session', includeLogs: true });
+  expect(mocks.requestApproval).not.toHaveBeenCalled();
   expect(hostReport).toMatchObject({ scope: 'shared_guest', sections: { hostLogs: { status: 'skipped', data: null } } });
   expect(mocks.requestSnapshot).not.toHaveBeenCalled();
   mocks.remoteInvoke.mockResolvedValueOnce({ ok: true, result: hostReport });

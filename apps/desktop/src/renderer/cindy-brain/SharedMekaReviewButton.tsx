@@ -18,7 +18,7 @@ export function SharedMekaReviewButton({ sessionId, deviceId, disabled }: {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const host = deviceId && parseSharedTaskPeer(deviceId)?.role === 'host' ? deviceId : undefined;
   const { accessMode, available } = useSessionCollabAccess(host ? sessionId : undefined);
-  if (!host || !owner.dataOwnerId || disabled || accessMode === 'exclusive') return null;
+  if (!host || !owner.dataOwnerId || disabled || (available && accessMode === 'off')) return null;
   return <HostReviewButton key={JSON.stringify([owner.dataOwnerId, owner.generation, host, sessionId, accessMode])}
     sessionId={sessionId} deviceId={host} owner={owner} summaryAvailable={available} />;
 }

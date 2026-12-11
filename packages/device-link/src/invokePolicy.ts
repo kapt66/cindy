@@ -184,7 +184,9 @@ export const BOT_GROUP_SEND_TIMEOUT_MS = 180_000;
 export const PI_KERNEL_INSTALL_TIMEOUT_MS = 210_000;
 export const MCP_APP_OPEN_TIMEOUT_MS = 120_000;
 const SHARED_MEKA_REVIEW_ANALYZE_TIMEOUT_MS = 95_000;
-const SHARED_MEKA_REVIEW_SCAN_AND_SUBMIT_TIMEOUT_MS = 120_000;
+const SHARED_MEKA_REVIEW_CANDIDATES_TIMEOUT_MS = 120_000;
+const SHARED_MEKA_REVIEW_ADD_REPO_TIMEOUT_MS = 90_000;
+const SHARED_MEKA_REVIEW_SUBMIT_TIMEOUT_MS = 130_000;
 const SHARED_MEKA_REVIEW_REPO_SCAN_TIMEOUT_MS = 25_000;
 const SHARED_MEKA_REVIEW_RECONCILE_TIMEOUT_MS = 95_000;
 
@@ -195,7 +197,9 @@ export const ACTION_INVOKE_TIMEOUTS_MS: readonly number[] = [
   BOT_GROUP_SEND_TIMEOUT_MS,
   MCP_APP_OPEN_TIMEOUT_MS,
   SHARED_MEKA_REVIEW_ANALYZE_TIMEOUT_MS,
-  SHARED_MEKA_REVIEW_SCAN_AND_SUBMIT_TIMEOUT_MS,
+  SHARED_MEKA_REVIEW_CANDIDATES_TIMEOUT_MS,
+  SHARED_MEKA_REVIEW_ADD_REPO_TIMEOUT_MS,
+  SHARED_MEKA_REVIEW_SUBMIT_TIMEOUT_MS,
   SHARED_MEKA_REVIEW_REPO_SCAN_TIMEOUT_MS,
   SHARED_MEKA_REVIEW_RECONCILE_TIMEOUT_MS,
   TASK_MIGRATION_ESTIMATE_TIMEOUT_MS,
@@ -214,7 +218,9 @@ export function resolveRemoteInvokeTimeoutMs(
   if (channel === 'maker:mcp-apps:v1' && readSharedTaskMekaReviewRequest(appRequest)?.action === 'submit') return MCP_APP_OPEN_TIMEOUT_MS;
   if (channel === 'maker:mcp-apps:v1' && appRequest?.op === 'meka-workspace-review-v2') {
     if (appRequest.action === 'analyze-scope') return SHARED_MEKA_REVIEW_ANALYZE_TIMEOUT_MS;
-    if (appRequest.action === 'list-candidates' || appRequest.action === 'submit-batch') return SHARED_MEKA_REVIEW_SCAN_AND_SUBMIT_TIMEOUT_MS;
+    if (appRequest.action === 'list-candidates') return SHARED_MEKA_REVIEW_CANDIDATES_TIMEOUT_MS;
+    if (appRequest.action === 'list-addable-repos' || appRequest.action === 'add-repo') return SHARED_MEKA_REVIEW_ADD_REPO_TIMEOUT_MS;
+    if (appRequest.action === 'submit-batch') return SHARED_MEKA_REVIEW_SUBMIT_TIMEOUT_MS;
     if (appRequest.action === 'scan-repo') {
       return appRequest.input?.mode === 'reconcile' ? SHARED_MEKA_REVIEW_RECONCILE_TIMEOUT_MS : SHARED_MEKA_REVIEW_REPO_SCAN_TIMEOUT_MS;
     }

@@ -2,6 +2,8 @@ import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 
 export const TASK_TIMEOUT_MS = {
   reposLocal: 25_000, reposRemote: 25_000, reviewers: 15_000, jiraSearch: 15_000, fileDiff: 15_000, aiAnalyze: 90_000, submit: 120_000,
+  listAddableRepos: 25_000, addRepo: 25_000,
+  approveListAddableRepos: 95_000, approveAddRepo: 95_000, approveSubmit: 135_000,
 } as const;
 export const REPO_SCAN_TIMEOUT_MS = 15_000;
 export const REPO_RECONCILE_TIMEOUT_MS = 90_000;
@@ -17,6 +19,7 @@ type TaskStates = Record<FixedSlot, TaskState> & Partial<Record<RepoSlot, TaskSt
 const idle: TaskState = { status: 'idle' };
 const initialStates: TaskStates = {
   reposLocal: idle, reposRemote: idle, reviewers: idle, jiraSearch: idle, fileDiff: idle, aiAnalyze: idle, submit: idle,
+  listAddableRepos: idle, addRepo: idle, approveListAddableRepos: idle, approveAddRepo: idle, approveSubmit: idle,
 };
 
 interface TaskContext {
