@@ -1051,7 +1051,7 @@ it('reuses the same changelist and publishes a new shelf revision to the same Sw
   f.review.runRevision = 1;
   const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
     const pathname = new URL(String(url)).pathname;
-    if (pathname === '/api/v11/reviews') return Response.json({ reviews: [] });
+    if (pathname === '/api/v9/reviews') return Response.json({ reviews: [] });
     if (pathname === '/api/v9/reviews/55/changes/') {
       expect(String(init?.body)).toBe('change=31&mode=replace');
       return new Response(null, { status: 204 });

@@ -43,7 +43,7 @@ function ticketServer(value: string) {
   return value.replace(/^ssl(?:4|6|46|64)?:/iu, '').toLowerCase();
 }
 
-function currentTicket(rows: P4Record[], user: string, server: string, configuredPort: string | undefined) {
+function currentTicket(rows: P4Record[], user: string, addresses: readonly (string | undefined)[]) {
   const byServer = new Map<string, Set<string>>();
   for (const row of rows) {
     const ticketRow = Object.fromEntries(Object.entries(row).map(([key, value]) => [key.toLowerCase(), value]));
@@ -57,7 +57,7 @@ function currentTicket(rows: P4Record[], user: string, server: string, configure
     matches.add(ticket);
     byServer.set(key, matches);
   }
-  const matches = (configuredPort && byServer.get(ticketServer(configuredPort))) || byServer.get(ticketServer(server));
+  const matches = addresses.map(address => address ? byServer.get(ticketServer(address)) : undefined).find(Boolean);
   return matches?.size === 1 ? [...matches][0] : undefined;
 }
 
@@ -91,7 +91,9 @@ export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmCl
   const server = info?.serverAddress;
   if (!user || /[:\s\p{Cc}]/u.test(user) || !server) throw new Error('Unable to verify the current P4 account for Swarm');
   let ticket: string | undefined;
-  try { ticket = currentTicket(await deps.run(['tickets']), user, server, info?.configuredP4Port); }
+  try {
+    ticket = currentTicket(await deps.run(['tickets']), user, [info.configuredP4Port, server, info['serverLicense-ip'], info.proxyAddress]);
+  }
   catch { deps.signal?.throwIfAborted(); }
   if (!ticket) throw new Error('Swarm requires a current P4 ticket for this server. Run p4 login and retry');
   const origin = configuredOrigin(await deps.run(['property', '-l']));
@@ -140,7 +142,7 @@ export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmCl
     const cursors = new Set<string>();
     let detailCount = 0;
     for (let page = 0; page < maxSearchPages; page++) {
-      const result = record(await request('/api/v11/reviews?' + query));
+      const result = record(await request('/api/v9/reviews?' + query));
       const data = record(result?.data);
       const listed = result?.reviews ?? data?.reviews;
       if (!Array.isArray(listed) || listed.length > maxReviewCandidates) throw new Error('Unable to verify Swarm review search results');

@@ -5,11 +5,13 @@ import type { P4Record, Run } from '../p4AtomicRunner.js';
 const origin = 'https://p4swarm.xindong.com';
 const ticket = 'a'.repeat(32);
 const input = { changelist: 6612134, description: 'SAGA-30 Update data\n- Apply changes' };
+const proxyInfo = { userName: 'dev', configuredP4Port: 'ssl:alias-p4:1666', serverAddress: 'real-p4:1666',
+  'serverLicense-ip': '192.0.2.1:1666', proxyAddress: '192.0.2.2:1666' };
 
 function fixture(handler: (url: URL, init: RequestInit) => Response | Promise<Response>) {
   const run = vi.fn<Run>(async ([command]): Promise<P4Record[]> => {
     switch (command) {
-      case 'info': return [{ userName: 'dev', serverAddress: 'real-p4:1666', configuredP4Port: 'ssl:alias-p4:1666' }];
+      case 'info': return [proxyInfo];
       case 'tickets': return [{ Host: 'elsewhere:1666', User: 'dev', Ticket: 'b'.repeat(32) }, { data: 'alias-p4:1666 (dev) ' + ticket }];
       case 'property': return [{ name: 'P4.Swarm.URL', value: origin + '/' }];
       default: throw new Error('Unexpected command');
@@ -34,8 +36,9 @@ describe('Swarm review publication', () => {
   it('checks every candidate and fetches details when the filtered list omits changes', async () => {
     const deps = fixture((url, init) => {
       expect(init.method).toBe('GET');
-      if (url.pathname === '/api/v11/reviews') {
+      if (url.pathname === '/api/v9/reviews') {
         expect(url.searchParams.get('change[]')).toBe(String(input.changelist));
+        expect(url.searchParams.getAll('fields[]')).toEqual(['id', 'changes']);
         return Response.json({ data: { reviews: [review(55, [54321]), { id: 56 }], lastSeen: 56 } });
       }
       expect(url.pathname).toBe('/api/v9/reviews/56');
@@ -72,6 +75,22 @@ describe('Swarm review publication', () => {
     expect(deps.beforeWrite).toHaveBeenCalledTimes(2);
   });
 
+  it('creates a review after a single v9 lookup when the filtered list is empty', async () => {
+    const deps = fixture((url, init) => {
+      if (init.method === 'GET') {
+        expect(url.pathname).toBe('/api/v9/reviews');
+        expect(url.searchParams.get('change[]')).toBe(String(input.changelist));
+        expect(url.searchParams.has('lastSeen')).toBe(false);
+        return Response.json({ reviews: [], lastSeen: null, totalCount: 0 });
+      }
+      expect(url.pathname).toBe('/api/v9/reviews/');
+      return Response.json({ review: review(56) });
+    });
+    await expect(ensureSwarmReview(input, deps)).resolves.toMatchObject({ reviewId: '56' });
+    expect(deps.fetch).toHaveBeenCalledTimes(2);
+    expect(deps.beforeWrite).toHaveBeenCalledOnce();
+  });
+
   it('replaces the bound review with the requested CL and checks its association', async () => {
     const deps = fixture((url, init) => {
       if (init.method === 'GET') {
@@ -98,10 +117,42 @@ describe('Swarm review publication', () => {
     expect(deps.beforeWrite).toHaveBeenCalledOnce();
   });
 
-  it('rejects tickets from other P4 servers and refuses an unapproved Swarm origin', async () => {
+  it.each([
+    ['configuredP4Port', ['real-p4:1666', proxyInfo['serverLicense-ip'], proxyInfo.proxyAddress]],
+    ['serverAddress', [proxyInfo['serverLicense-ip'], proxyInfo.proxyAddress]],
+    ['serverLicense-ip', [proxyInfo.proxyAddress]],
+    ['proxyAddress', []],
+  ] as const)('matches the p4proxy ticket using %s before lower-priority addresses', async (field, lowerPriority) => {
+    const deps = fixture((url, init) => {
+      expect(init.method).toBe('GET');
+      expect(url.pathname).toBe('/api/v9/reviews');
+      expect(url.searchParams.get('change[]')).toBe(String(input.changelist));
+      return Response.json({ reviews: [review(56)], lastSeen: null, totalCount: 1 });
+    });
+    deps.run.mockImplementationOnce(async () => [proxyInfo]);
+    deps.run.mockImplementationOnce(async () => [
+      { data: 'elsewhere:1666 (dev) ' + 'b'.repeat(32) },
+      ...lowerPriority.map(address => ({ data: address + ' (dev) ' + 'b'.repeat(32) })),
+      { data: proxyInfo[field].replace(/^ssl:/u, '') + ' (dev) ' + ticket },
+    ]);
+    await expect(ensureSwarmReview(input, deps)).resolves.toMatchObject({ reviewId: '56' });
+    expect(deps.fetch).toHaveBeenCalledOnce();
+    expect(deps.beforeWrite).not.toHaveBeenCalled();
+  });
+
+  it('rejects tickets for unrelated servers or users in a p4proxy workspace', async () => {
     const deps = fixture(() => { throw new Error('Unexpected network request'); });
-    deps.run.mockImplementationOnce(async () => [{ userName: 'dev', serverAddress: 'real-p4:1666' }]);
+    deps.run.mockImplementationOnce(async () => [proxyInfo]);
+    deps.run.mockImplementationOnce(async () => [
+      { Host: 'elsewhere:1666', User: 'dev', Ticket: ticket },
+      { Host: proxyInfo['serverLicense-ip'], User: 'other-user', Ticket: ticket },
+    ]);
     await expect(ensureSwarmReview(input, deps)).rejects.toThrow('current P4 ticket for this server');
+    expect(deps.fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unapproved Swarm origin', async () => {
+    const deps = fixture(() => { throw new Error('Unexpected network request'); });
     deps.run.mockImplementationOnce(async () => [{ userName: 'dev', serverAddress: 'alias-p4:1666' }]);
     deps.run.mockImplementationOnce(async () => [{ data: 'alias-p4:1666 (dev) ' + ticket }]);
     deps.run.mockImplementationOnce(async () => [{ data: 'P4.Swarm.URL = https://elsewhere.example' }]);

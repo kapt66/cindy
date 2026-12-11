@@ -1016,7 +1016,7 @@ it.each(['previousReviewId', 'receipt'] as const)('shelves before local checks a
   const f = await reviewFixture();
   const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
     const endpoint = new URL(String(url)).pathname;
-    if (endpoint === '/api/v11/reviews') return Response.json({ reviews: [] });
+    if (endpoint === '/api/v9/reviews') return Response.json({ reviews: [] });
     if (endpoint === '/api/v9/reviews/55/changes/') {
       expect(String(init?.body)).toBe('change=31&mode=replace');
       return new Response(null, { status: 204 });
