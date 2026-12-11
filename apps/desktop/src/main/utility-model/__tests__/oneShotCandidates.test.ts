@@ -19,10 +19,9 @@ const poolMembership = vi.hoisted(() => ({ provider: 'pool-a' }));
 const projectedCatalog = vi.hoisted(() => vi.fn<() => import('@cindy/model-providers').Catalog | undefined>());
 vi.mock('../../subscription-accounts/placement.js', () => ({ accountProviderId: () => poolMembership.provider }));
 vi.mock('../../subscription-accounts/runtime.js', () => ({ acquireSubscriptionAccount: acquireAccount }));
-vi.mock('../../maker-host/createDesktopProviderService.js', async () => {
-  const { getActiveCatalog } = await import('../../maker-host/active-catalog.js');
-  return { getDesktopSelectableCatalog: () => projectedCatalog() ?? getActiveCatalog() };
-});
+vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
+  getDesktopSelectableCatalog: () => projectedCatalog() ?? getActiveCatalog(),
+}));
 vi.mock('../../local-model-runtime/preflight.js', () => ({ ensureManagedOllamaReadyForSession: localReady }));
 
 vi.mock('electron', () => ({
@@ -114,16 +113,16 @@ vi.mock('undici', async (importOriginal) => {
   return { ...actual, fetch: vi.fn() };
 });
 
-vi.mock('../../model-access/effectiveEndpoint.js', async () => {
-  const { TEST_XD_GATEWAY_BASE_URL } = await import('../../../test/vitest/clientEndpointsFixture');
-  return { effectiveXdGatewayBaseUrl: () => TEST_XD_GATEWAY_BASE_URL };
-});
+vi.mock('../../model-access/effectiveEndpoint.js', () => ({ effectiveXdGatewayBaseUrl: () => TEST_XD_GATEWAY_BASE_URL }));
 
 vi.mock('../../model-access/gatewayKeyRejection.js', () => ({
   reportCindyGatewayKeyRejected: vi.fn(),
 }));
 
 import type { Maker } from '@cindy/maker-core';
+import { TEST_XD_GATEWAY_BASE_URL } from '../../../test/vitest/clientEndpointsFixture';
+import { buildMekaManagedProvider, setMekaManagedSupplyReader } from '../../maker-host/meka-model-provider.js';
+import type { MekaSupplyCredentials } from '../../maker-host/meka-model-supply.js';
 import upstreamProfiles from '../../../../../../packages/model-compat/src/upstream-profiles.json';
 import { BUNDLED_CATALOG, buildUserProvider, type PiModelApi } from '@cindy/model-providers';
 import { DictationDictionaryAdvisor } from '@cindy/voice-input-core';
@@ -269,6 +268,102 @@ describe('utility one-shot candidates', () => {
       expect(outcome).toHaveBeenCalledWith('success');
       expect(fetchMock).not.toHaveBeenCalled();
     } finally { setAuxiliaryChainOutcomeListener(null); }
+  });
+
+  describe('Meka managed Responses', () => {
+    const route = { providerId: 'meka', model: 'gpt-6.2-sol', agentKind: 'codex' } as const;
+    const apiKey = 'meka-test-only-secret';
+    let credentials: MekaSupplyCredentials | null;
+    let lease: AbortController;
+
+    beforeEach(() => {
+      lease = new AbortController();
+      credentials = { source: 'meka', baseUrl: 'https://models.test.invalid/gateway/', apiKey };
+      const supply = {
+        readSnapshot: () => ({ source: 'meka', state: 'ready', models: [{ id: route.model, name: 'Meka tool model' }] } as const),
+        readCredentials: () => credentials,
+        readCredentialSignal: () => lease.signal,
+        rejectMekaCredential: vi.fn(),
+      };
+      setMekaManagedSupplyReader(() => supply);
+      activeCatalog.mockReturnValue({ providers: [buildMekaManagedProvider(supply)] } as never);
+    });
+    afterEach(() => setMekaManagedSupplyReader(undefined));
+
+    it('supplies the normalized Responses target to the tool loop and meters usage', async () => {
+      const executeToolLoop = vi.fn(async (target: AuxiliaryToolRoute) => {
+        expect(target).toMatchObject({ api: 'openai-responses', baseUrl: 'https://models.test.invalid/gateway/v1',
+          endpoint: 'https://models.test.invalid/gateway/v1/responses', credential: apiKey, wireModel: route.model });
+        await target.beforeDispatch();
+        await target.recordUsage({ inputTokens: 3, outputTokens: 2 });
+        return 'completed' as const;
+      });
+      await expect(requestExplicitUtilityText('', { ...route, executeToolLoop })).resolves.toMatchObject({ ok: true, providerId: 'meka' });
+      expect(executeToolLoop).toHaveBeenCalledOnce();
+      expect(usageSink.record).toHaveBeenCalledWith({ inputTokens: 3, outputTokens: 2 }, expect.objectContaining({
+        providerId: 'meka', model: route.model, transport: 'openai-responses',
+      }));
+      expect(readCustomKey).not.toHaveBeenCalled();
+    });
+
+    it('sends one-shot text to the same pinned endpoint', async () => {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ output_text: 'Summary', usage: { input_tokens: 3, output_tokens: 2 } }),
+        { headers: { 'Content-Type': 'application/json' } }) as never);
+      await expect(requestExplicitUtilityText('summarize', { ...route, maxTokens: 1200 })).resolves.toMatchObject({
+        ok: true, text: 'Summary', providerId: 'meka', transport: 'codex-responses',
+      });
+      expect(fetchMock).toHaveBeenCalledExactlyOnceWith('https://models.test.invalid/gateway/v1/responses', expect.objectContaining({
+        redirect: 'error', headers: expect.objectContaining({ Authorization: 'Bearer ' + apiKey }),
+      }));
+      expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({ model: route.model, store: false, max_output_tokens: 1200 });
+      expect(usageSink.record).toHaveBeenCalledWith(expect.objectContaining({ inputTokens: 3, outputTokens: 2 }), expect.objectContaining({
+        providerId: 'meka', model: route.model, transport: 'responses',
+      }));
+      expect(readCustomKey).not.toHaveBeenCalled();
+    });
+
+    it.each(['missing', 'insecure', 'revoked'] as const)('skips both paths with %s credentials', async state => {
+      if (state === 'missing') credentials = null;
+      else if (state === 'revoked') lease.abort();
+      else credentials = { source: 'meka', baseUrl: 'http://models.test.invalid', apiKey };
+      const executeToolLoop = vi.fn();
+      for (const options of [{ ...route, executeToolLoop }, route]) {
+        const result = await requestExplicitUtilityText('summarize', options);
+        expect(result).toMatchObject({ ok: false, attempts: [{ reason: 'not_authenticated' }] });
+        expect(JSON.stringify(result)).not.toContain(apiKey);
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(executeToolLoop).not.toHaveBeenCalled();
+    });
+
+    it.each(['endpoint', 'key', 'lease', 'owner'] as const)('stops both paths before dispatch after a %s change', async changed => {
+      const rotate = () => {
+        if (changed === 'endpoint') credentials = { ...credentials!, baseUrl: 'https://rotated.test.invalid' };
+        if (changed === 'key') credentials = { ...credentials!, apiKey: 'other-fixture-key' };
+        if (changed === 'lease') lease = new AbortController();
+        if (changed === 'owner') ownerState.key = 'owner-b';
+      };
+      const executeToolLoop = vi.fn(async (target: AuxiliaryToolRoute) => {
+        rotate();
+        await expect(target.beforeDispatch()).rejects.toMatchObject({ name: 'AbortError' });
+        return 'completed' as const;
+      });
+      const original = credentials;
+      const originalLease = lease;
+      const tool = await requestExplicitUtilityText('', { ...route, executeToolLoop });
+      expect(executeToolLoop).toHaveBeenCalledOnce();
+      expect(tool).toMatchObject({ ok: false });
+      credentials = original;
+      lease = originalLease;
+      ownerState.key = 'owner-a';
+      const beforeDispatch = vi.fn(async () => true).mockImplementationOnce(async () => true)
+        .mockImplementationOnce(async () => { rotate(); return true; });
+      const text = await requestExplicitUtilityText('summarize', { ...route, beforeDispatch });
+      expect(text).toMatchObject({ ok: false });
+      expect(beforeDispatch).toHaveBeenCalledTimes(2);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(JSON.stringify([tool, text])).not.toContain(apiKey);
+    });
   });
 
   it('shares credential fencing and metering with explicitly selected tool models', async () => {

@@ -1,4 +1,5 @@
 import { encodeCatalogModelPin } from '../../shared/catalogModelPin.js';
+import { MEKA_MANAGED_MODEL_PROVIDER_ID } from '../../shared/meka-model-supply-action.js';
 import { auxiliaryNoticeOperation, type AuxiliaryNoticeOperation } from '../../shared/auxiliaryModelHealth.js';
 import { attachUpstreamMessage, extractUpstreamMessage, errorFrames, copyUpstreamDetail } from './auxiliaryUpstreamError.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -176,6 +177,7 @@ export type AutoReviewAuxiliaryFallback = (
 
 export interface OneShotCandidatesPorts {
   getCatalog?: typeof getActiveCatalog;
+  readMekaManagedCredentials?: () => { baseUrl: string; apiKey: string; lease: AbortSignal } | null;
   acquireSubscriptionAccount?: typeof import('../subscription-accounts/runtime.js').acquireSubscriptionAccount;
   createUsageRecorder?: (attribution: AuxiliaryAttribution) => AuxiliaryUsageRecorder;
 
@@ -1067,9 +1069,26 @@ const toolApiByWire = { 'chat-completions': 'openai-completions', responses: 'op
 const toolSdkApis = new Set<PiModelApi>(['google-generative-ai', 'google-vertex', 'bedrock-converse-stream',
   'azure-openai-responses', 'mistral-conversations']);
 
+function readMekaResponsesTarget(routing: RoutingDescriptor, wireModel: string) {
+  if (routing.wireProtocol !== 'openai-responses' || routing.authStrategy !== 'api-key-header') return null;
+  const credentials = ports.readMekaManagedCredentials?.();
+  if (!credentials?.apiKey || credentials.lease.aborted) return null;
+  const { baseUrl, apiKey, lease } = credentials;
+  const owner = activeOwnerScopeKey();
+  const credentialCurrent = () => {
+    if (lease.aborted || isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) return false;
+    const current = ports.readMekaManagedCredentials?.();
+    return current?.lease === lease && current.baseUrl === baseUrl && current.apiKey === apiKey && !lease.aborted;
+  };
+  if (!credentialCurrent()) return null;
+  return { api: 'openai-responses' as const, baseUrl, endpoint: joinProxyPath(baseUrl, '/responses'), wireModel,
+    credential: apiKey, headers: { Authorization: 'Bearer ' + apiKey }, credentialCurrent, lease };
+}
+
 async function prepareToolTarget(provider: Provider, route: UtilityTextDispatchRoute, model: CatalogModel,
   routing: RoutingDescriptor, profile: UtilityModelProfile | undefined, signal: AbortSignal): Promise<ToolTarget | null> {
   const wireModel = model.selectedInterface?.wireModelId ?? route.model;
+  if (provider.id === MEKA_MANAGED_MODEL_PROVIDER_ID) return readMekaResponsesTarget(routing, wireModel);
   if (provider.id === 'xd') {
     const { apiKey, baseUrl, current } = gatewayCredential(profile ? claudeUpstreamEndpoint : effectiveXdGatewayBaseUrl);
     if (!apiKey || !baseUrl) return null;
@@ -1165,7 +1184,10 @@ async function requestToolProvider(route: UtilityTextDispatchRoute, providerId: 
   try {
     const beforeDispatch = async () => {
       if (!current() || (options.beforeDispatch && !(await options.beforeDispatch(route))) || !(await target.credentialCurrent()) ||
-          (options.beforeDispatch && !(await options.beforeDispatch(route))) || !current()) throw new DOMException('Auxiliary route changed', 'AbortError');
+          (options.beforeDispatch && !(await options.beforeDispatch(route))) || !current() ||
+          (route.providerId === MEKA_MANAGED_MODEL_PROVIDER_ID && !(await target.credentialCurrent()))) {
+        throw new DOMException('Auxiliary route changed', 'AbortError');
+      }
     };
     await beforeDispatch();
     const outcome = await options.executeToolLoop!({ ...route, catalogModel: picked.entry, api: target.api,
@@ -1179,7 +1201,10 @@ async function requestToolProvider(route: UtilityTextDispatchRoute, providerId: 
       },
     });
     if (outcome === 'unsupported') return skipped('unsupported_transport');
-    if (outcome === 'completed') return { ok: true, text: 'completed', ...attempt };
+    if (outcome === 'completed') {
+      if (route.providerId === MEKA_MANAGED_MODEL_PROVIDER_ID) await beforeDispatch();
+      return { ok: true, text: 'completed', ...attempt };
+    }
   } catch (error) {
     if (!current() || error instanceof Error && error.name === 'AbortError') return skipped('model_unavailable');
   } finally { signal.removeEventListener('abort', release); release(); }
@@ -1291,7 +1316,8 @@ async function requestExplicitProviderText(
     opts = { ...opts, maxTokens: Math.min(opts.maxTokens, catalogModel.maxOutput) };
   }
 
-  if (provider.id === 'xd' || providerCatalogId(provider) === 'anthropic' || isOpenAiSubscriptionProvider(provider) || providerCatalogId(provider) === 'xai') {
+  if (provider.id === MEKA_MANAGED_MODEL_PROVIDER_ID || provider.id === 'xd' || providerCatalogId(provider) === 'anthropic' ||
+      isOpenAiSubscriptionProvider(provider) || providerCatalogId(provider) === 'xai') {
     return requestBuiltinProviderText(prompt, {
       provider,
       agentKind,
@@ -1498,7 +1524,7 @@ async function requestBuiltinProviderText(
     id: input.provider.id,
     model: input.model,
     transport: input.transport,
-    auth: input.provider.id === 'xd' ? 'api-key' : 'codex',
+    auth: input.provider.id === 'xd' || input.provider.id === MEKA_MANAGED_MODEL_PROVIDER_ID ? 'api-key' : 'codex',
     settingsTab: 'providers',
     missingCredentialMessage: 'The selected provider is not authenticated.',
   };
@@ -1517,6 +1543,29 @@ async function requestBuiltinProviderText(
   const catalogModel = findProviderModel(input.provider, input.agentKind, input.model);
   if (input.maxTokens !== undefined && catalogModel?.maxOutput !== undefined) {
     input = { ...input, maxTokens: Math.min(input.maxTokens, catalogModel.maxOutput) };
+  }
+
+  if (input.provider.id === MEKA_MANAGED_MODEL_PROVIDER_ID) {
+    const route = { providerId: input.provider.id, agentKind: input.agentKind, model: input.model };
+    const target = readMekaResponsesTarget(routing, catalogModel?.selectedInterface?.wireModelId ?? input.model);
+    if (!target) return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
+    return executeCandidates([{
+      providerId: route.providerId, model: route.model, transport: 'codex-responses', profile,
+      execute: (text, requestOpts) => {
+        const signal = requestOpts?.signal ?? input.signal;
+        return requestProviderHttpText({
+          targets: { responses: { endpoint: target.endpoint, headers: target.headers, model: target.wireModel, redirect: 'error' } },
+          ...utilityRequestPlan({ ...route, catalogModel, wire: 'responses', upstreamBase: target.baseUrl,
+            disableReasoning: requestOpts?.disableReasoning, reasoningEffort: requestOpts?.reasoningEffort }),
+          prompt: text, maxTokens: requestOpts?.maxTokens, timeoutMs: requestOpts?.timeoutMs, systemPrompt: requestOpts?.systemPrompt,
+          responseInstructions: requestOpts?.responseInstructions, onText: requestOpts?.onText,
+          signal: signal ? AbortSignal.any([signal, target.lease]) : target.lease,
+          ...(requestOpts?.beforeDispatch ? { beforeDispatch: () => requestOpts.beforeDispatch!(route) } : {}),
+          credentialStillCurrent: target.credentialCurrent,
+          routeStillCurrent: () => target.credentialCurrent() && (input.routeStillCurrent?.() ?? true),
+        });
+      },
+    }], prompt, [], input);
   }
 
   if (input.provider.id === 'xd') {
@@ -2043,6 +2092,7 @@ function joinAnthropicMessagesPath(baseUrl: string): string {
 
 type ProviderWireTarget = {
   endpoint: string;
+  redirect?: 'error';
   headers?: Record<string, string>;
   publicHeaderNames?: ReadonlySet<string>;
   model: string;
@@ -2178,6 +2228,7 @@ async function requestProviderHttpText(input: {
       return undiciFetch(target.endpoint, {
         method: 'POST',
         signal: controller.signal,
+        ...(target.redirect ? { redirect: target.redirect } : {}),
         headers: {
           ...withProviderAppAttribution(target.endpoint, target.headers),
           'Content-Type': 'application/json',

@@ -14,6 +14,7 @@ import { getEffectiveAuxiliaryModelChain } from './resolveAuxiliaryModelChain.js
 import { reportAuxiliaryChainOutcome } from './auxiliaryChainOutcomeSink.js';
 import { createOneShotCandidates } from './oneShotCandidatesCore.js';
 import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
+import { getMekaManagedSupply, mekaResponsesBaseUrl } from '../maker-host/meka-model-provider.js';
 import { acquireSubscriptionAccount } from '../subscription-accounts/runtime.js';
 import { accountProviderId } from '../subscription-accounts/placement.js';
 import {
@@ -34,6 +35,15 @@ export type {
 
 const desktopOneShot = createOneShotCandidates({
   getCatalog: () => getDesktopSelectableCatalog(),
+  readMekaManagedCredentials() {
+    const supply = getMekaManagedSupply();
+    const lease = supply?.readCredentialSignal();
+    if (!supply || !lease || lease.aborted) return null;
+    const credentials = supply.readCredentials();
+    const baseUrl = credentials && mekaResponsesBaseUrl(credentials.baseUrl);
+    if (!credentials || !baseUrl || lease.aborted || supply.readCredentialSignal() !== lease) return null;
+    return { baseUrl: baseUrl.href, apiKey: credentials.apiKey, lease };
+  },
   acquireSubscriptionAccount: async (...args) => {
     const lease = await acquireSubscriptionAccount(...args);
     if (!lease) return null;
