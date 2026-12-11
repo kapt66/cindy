@@ -1,6 +1,8 @@
 export const SHARED_TASK_LIST_ACTIVE_MS = 30_000;
 export const SHARED_TASK_LIST_IDLE_MS = 60_000;
 export const SHARED_TASK_LIST_RESUME_MIN_MS = 10_000;
+const SHARED_TASK_LIST_RETRY_INITIAL_MS = 2_000;
+const SHARED_TASK_LIST_RETRY_MAX_MS = 15_000;
 
 export interface SharedTaskListPoller {
   refresh(): void;
@@ -17,6 +19,7 @@ export function startSharedTaskListPoller(options: {
   let refreshPending = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let delay = SHARED_TASK_LIST_IDLE_MS;
+  let retryDelay = 0;
   let lastReadAt = Number.NEGATIVE_INFINITY;
   const cancel = () => { clearTimeout(timer); timer = undefined; };
   const schedule = () => {
@@ -34,7 +37,13 @@ export function startSharedTaskListPoller(options: {
         refreshPending = false;
         lastReadAt = Date.now();
         const count = await options.poll({ fresh }).catch(() => null);
-        if (count !== null) delay = count > 0 ? SHARED_TASK_LIST_ACTIVE_MS : SHARED_TASK_LIST_IDLE_MS;
+        if (count === null) {
+          retryDelay = Math.min(retryDelay * 2 || SHARED_TASK_LIST_RETRY_INITIAL_MS, SHARED_TASK_LIST_RETRY_MAX_MS);
+          delay = retryDelay;
+        } else {
+          retryDelay = 0;
+          delay = count > 0 ? SHARED_TASK_LIST_ACTIVE_MS : SHARED_TASK_LIST_IDLE_MS;
+        }
       } while (refreshPending && !disposed && options.isVisible());
     } finally { busy = false; }
     schedule();

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { clearSharedTaskHostRemoteDisabled, isCollabSessionHidden, markCollabSessionHidden, unmarkCollabSessionHidden } from '../sharedTaskVisibility';
+import { joinedSharedTaskDirectory, recordSharedTaskPeerRemoteDisabled } from '../sharedTaskVisibilityState';
 import { notifySharedTaskMembershipChanged, useSharedTaskTasks } from '../useSharedTaskTasks';
 import { acknowledgeSharedTaskCompletion, applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity } from '../remoteSessionActivityStore';
 
@@ -12,7 +13,7 @@ const state = vi.hoisted(() => ({
   account: vi.fn(), openLink: vi.fn(), closeLink: vi.fn(), invoke: vi.fn(),
   subscribe: vi.fn(), unsubscribe: vi.fn(), setSessions: vi.fn(), removeDevice: vi.fn(),
   disconnected: vi.fn(), bind: vi.fn(), reset: vi.fn(),
-  rawSessions: vi.fn(), status: undefined as undefined | ((state: { status: string }) => void),
+  rawSessions: vi.fn(), status: undefined as undefined | ((state: { status: string; sharedTaskRelayOnline?: boolean }) => void),
   peerReset: undefined as undefined | ((event: { deviceId: string; offline?: boolean }) => void),
   peerReopened: undefined as undefined | ((event: { deviceId: string }) => void),
 }));
@@ -58,6 +59,7 @@ it.each(['cindy-make', 'cindy-make-merge'])('leaves a restored %s membership bef
   expect(state.removeDevice).toHaveBeenCalledExactlyOnceWith(peer);
   expect(state.reset).toHaveBeenCalledExactlyOnceWith(peer);
   expect(state.setSessions).not.toHaveBeenCalled();
+  expect(joinedSharedTaskDirectory.getSnapshot()).toEqual([]);
 });
 
 it('keeps ordinary shared task restoration unchanged', async () => {
@@ -65,8 +67,37 @@ it('keeps ordinary shared task restoration unchanged', async () => {
   state.invoke.mockResolvedValue(session);
   await render();
   expect(state.setSessions).toHaveBeenCalledExactlyOnceWith(peer, task.title, [session]);
+  expect(joinedSharedTaskDirectory.getSnapshot()).toEqual([{ ...task, peer, status: 'connected' }]);
   expect(state.account).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'leave' }));
   expect(state.closeLink).not.toHaveBeenCalled();
+});
+
+it.each(['openLink', 'invoke', 'cooldown'] as const)('keeps the joined directory after a cold %s failure and recovers on relay reconnect', async failure => {
+  const session = { id: task.sessionId, source: 'desktop' };
+  state.invoke.mockResolvedValue(session);
+  if (failure === 'cooldown') recordSharedTaskPeerRemoteDisabled(peer);
+  else state[failure].mockRejectedValueOnce(new Error('offline'));
+  await render();
+  expect(state.setSessions).not.toHaveBeenCalled();
+  expect(joinedSharedTaskDirectory.getSnapshot()).toEqual([{ ...task, peer, status: 'disconnected' }]);
+  const status = failure === 'cooldown' ? { status: 'connecting', sharedTaskRelayOnline: true } : { status: 'online' };
+  await act(async () => { state.status?.(status); });
+  expect(state.account.mock.calls).toEqual([[{ action: 'list' }], [{ action: 'list', fresh: true }]]);
+  expect(state.setSessions).toHaveBeenCalledExactlyOnceWith(peer, task.title, [session]);
+  expect(joinedSharedTaskDirectory.getSnapshot()).toEqual([{ ...task, peer, status: 'connected' }]);
+});
+
+it('clears a directory entry on leave and clears the directory when its poller unmounts', async () => {
+  state.openLink.mockRejectedValue(new Error('offline'));
+  await render();
+  expect(joinedSharedTaskDirectory.getSnapshot()).toHaveLength(1);
+  state.account.mockResolvedValueOnce([]);
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  expect(joinedSharedTaskDirectory.getSnapshot()).toEqual([]);
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  expect(joinedSharedTaskDirectory.getSnapshot()).toHaveLength(1);
+  await act(async () => root.render(null));
+  expect(joinedSharedTaskDirectory.getSnapshot()).toEqual([]);
 });
 
 it('skips paused collaboration while preserving a native shared task and reconnects on reopen', async () => {
@@ -92,8 +123,10 @@ it('ignores a session response still in flight when access is paused', async () 
   state.invoke.mockReturnValueOnce(oldRead.promise);
   await render();
   expect(state.invoke).toHaveBeenCalledOnce();
+  expect(joinedSharedTaskDirectory.getSnapshot()).toEqual([{ ...task, peer, status: 'connecting' }]);
   await act(async () => {
     markCollabSessionHidden(task.sessionId);
+    expect(joinedSharedTaskDirectory.getSnapshot()).toEqual([]);
     notifySharedTaskMembershipChanged();
     oldRead.resolve({ id: task.sessionId });
   });
@@ -196,6 +229,7 @@ it('does not revoke a membership using an old account metadata response', async 
   expect(state.account).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'leave' }));
   expect(state.closeLink).not.toHaveBeenCalled();
   expect(state.setSessions).not.toHaveBeenCalled();
+  expect(joinedSharedTaskDirectory.getSnapshot()).toEqual([]);
 });
 
 it('does not clean up a new account after a late disabled membership leave response', async () => {

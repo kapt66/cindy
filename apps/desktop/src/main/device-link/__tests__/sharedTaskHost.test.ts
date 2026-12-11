@@ -447,11 +447,11 @@ describe('task host sharedTask lifecycle', () => {
     });
     if (operation === 'close') api.close.mockRejectedValueOnce(failure);
     await expect(host.restore()).rejects.toBe(failure);
-    expect(canRead()).toBe(false);
+    expect(canRead()).toBe(operation === 'get');
     expect(host.capturePeer(sharedTaskGuestPeer('other-share', 'member-a', 'phone-a'))?.isCurrent()).toBe(true);
     expect(await executeSharedTaskAccountCommand({ action: 'owned' }, api, 'owner', {
       hostedIds: () => host.activeSharedTaskIds(),
-    })).toMatchObject([{ sharedTaskId: 'sharedTask', local: false }, { sharedTaskId: 'other-share', local: true }]);
+    })).toMatchObject([{ sharedTaskId: 'sharedTask', local: operation === 'get' }, { sharedTaskId: 'other-share', local: true }]);
     expect(records.get('sharedTask')?.terminal).toBe(operation === 'close');
     api.get.mockImplementation(async id => id === 'sharedTask' ? detail() : other);
     await host.restore();
@@ -577,7 +577,57 @@ describe('task host sharedTask lifecycle', () => {
     expect(api.close).not.toHaveBeenCalled();
     expect(api.list).not.toHaveBeenCalled();
     expect(options.revoke).not.toHaveBeenCalled();
+    expect(host.detail('sharedTask')).toBeNull();
   });
+
+  it('preloads verified local grants and enriches the same revision after relay reconnect', async () => {
+    await options.journal.recordAuthority(detail());
+    await host.restore(false);
+    const peer = sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a');
+    const capture = host.capturePeer(peer);
+    expect(capture?.isCurrent()).toBe(true);
+    expect(host.needsAuthorityRefresh()).toBe(true);
+    expect(api.list).not.toHaveBeenCalled();
+    expect(api.get).not.toHaveBeenCalled();
+    serverDetail = { ...detail(), memberLabels: [{ memberId: 'member-a', displayName: 'Guest A', joinedAt: null }] };
+    await host.restore(true);
+    expect(host.capturePeer(peer)?.author.displayName).toBe('Guest A');
+    expect(capture?.isCurrent()).toBe(true);
+    expect(options.revoke).not.toHaveBeenCalled();
+  });
+
+  it.each(['removed-member', 'closed-share'] as const)('revokes a preloaded grant after reconciling a %s', async change => {
+    await options.journal.recordAuthority(detail());
+    await host.restore(false);
+    const capture = host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'));
+    expect(capture?.isCurrent()).toBe(true);
+    serverDetail = change === 'removed-member' ? { ...detail(2), guests: detail().guests.slice(1) }
+      : { ...detail(2), status: 'closed', guests: [] };
+    await host.restore(true);
+    expect(capture?.isCurrent()).toBe(false);
+    expect(options.revoke).toHaveBeenCalledExactlyOnceWith('sharedTask', ...(change === 'removed-member' ? ['member-a'] : []));
+    expect(canRead('b')).toBe(change === 'removed-member');
+  });
+
+  it.each(['foreign-account', 'foreign-device', 'archived', 'terminal', 'local-close-race'] as const)(
+    'never preloads a %s journal grant', async kind => {
+      const snapshot = { ...detail(),
+        ownerAccountId: kind === 'foreign-account' ? 'other-owner' : 'owner',
+        hostDeviceId: kind === 'foreign-device' ? 'other-device' : 'desktop',
+      };
+      await options.journal.recordAuthority(snapshot);
+      if (kind === 'terminal') await options.journal.close(snapshot);
+      if (kind === 'archived') options.readSession = vi.fn(async id => ({ id, title: 'Task', status: 'archived' }));
+      if (kind === 'local-close-race') options.readSession = vi.fn(async id => {
+        await options.journal.close(snapshot);
+        return { id, title: 'Task', status: 'active' };
+      });
+      await host.restore(false);
+      expect(host.detail('sharedTask')).toBeNull();
+      expect(canRead()).toBe(false);
+      expect(api.get).not.toHaveBeenCalled();
+    },
+  );
 
   it('consumes another instance closure offline and invalidates captured access without touching another share', async () => {
     await host.open('session');
@@ -936,11 +986,12 @@ describe('task host sharedTask lifecycle', () => {
     expect(canRead()).toBe(true);
     expect(records.get('sharedTask')?.snapshot?.revision).toBe(1);
   });
-  it('does not authorize from a persisted snapshot while offline', async () => {
+  it('retains preloaded grants and retries server reconciliation after a network failure', async () => {
     await options.journal.recordAuthority(detail());
     api.list.mockRejectedValue(new Error('offline'));
     await expect(host.restore()).rejects.toThrow('offline');
-    expect(canRead()).toBe(false);
+    expect(canRead()).toBe(true);
+    expect(host.needsAuthorityRefresh()).toBe(true);
   });
   it('restores members without a new join request after the host restarts', async () => {
     await host.open('session');

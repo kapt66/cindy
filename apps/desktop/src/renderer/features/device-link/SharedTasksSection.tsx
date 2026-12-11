@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight, Crown, FileText, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -29,10 +29,14 @@ import { revokedDevicesStore } from './revokedDevicesStore';
 import { useDeviceLinkDeviceList } from './useDeviceLinkDeviceList';
 import { JoinSharedTaskDialog } from './JoinSharedTaskDialog';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
+import { connectJoinedSharedTask } from './useSharedTaskTasks';
+import { joinedSharedTaskDirectory, notifySharedTaskMembershipChanged, type JoinedSharedTask } from './sharedTaskVisibilityState';
 import {
   clearAllSharedTaskRemoteDisabled,
   clearSharedTaskHostRemoteDisabled,
+  clearSharedTaskPeerRemoteDisabled,
   filterVisibleSharedTasks,
+  isCollabSessionHidden,
   noteSharedTaskPeerPresenceDisabled,
   subscribeSharedTaskPeerRecovery,
 } from './sharedTaskVisibility';
@@ -45,6 +49,7 @@ type SharedTaskRow = {
   role: 'owned' | 'joined';
   session?: Session;
   owned?: SharedTaskOwnedItem;
+  joined?: JoinedSharedTask;
   order: number;
 };
 
@@ -79,8 +84,7 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
   devicesRef.current = devices;
   const pollerRefreshRef = useRef<(() => void) | null>(null);
   const prevControllableRef = useRef<Map<string, boolean>>(new Map());
-  const joined = useMemo(() => sessions.filter(session =>
-    !!session.deviceLinkDeviceId && isSharedTaskPeer(session.deviceLinkDeviceId)), [sessions]);
+  const joinedDirectory = useSyncExternalStore(joinedSharedTaskDirectory.subscribe, joinedSharedTaskDirectory.getSnapshot);
   const [collapsed, setCollapsed] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
   const [owned, setOwned] = useState<SharedTaskOwnedItem[]>([]);
@@ -139,9 +143,16 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
     };
     window.addEventListener('cindy:shared-task-owned-changed', refreshOwnedChanged);
     document.addEventListener('visibilitychange', visibilityChanged);
-    const offRecovery = subscribeSharedTaskPeerRecovery(() => {
-      if (current()) poller.refresh();
-    });
+    let recoveryScheduled = false;
+    const refreshOnRecovery = () => {
+      if (recoveryScheduled) return;
+      recoveryScheduled = true;
+      queueMicrotask(() => {
+        recoveryScheduled = false;
+        if (current()) poller.refresh();
+      });
+    };
+    const offRecovery = subscribeSharedTaskPeerRecovery(refreshOnRecovery);
     const offPresence = window.electronAPI.deviceLink.onPresenceChanged?.((snap) => {
       if (!current() || isScopedPeer(snap.deviceId) || snap.online !== true) return;
       if (snap.remoteControlEnabled === false) {
@@ -151,9 +162,10 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
       }
     });
     const offStatus = window.electronAPI.deviceLink.onStatusChanged?.((state) => {
-      if (current() && state.status === 'online') {
+      if (current() && (state.status === 'online' ||
+          ('sharedTaskRelayOnline' in state && state.sharedTaskRelayOnline === true))) {
         clearAllSharedTaskRemoteDisabled();
-        poller.refresh();
+        refreshOnRecovery();
       }
     });
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(({ deviceId }) => {
@@ -199,8 +211,20 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
         : sessions.find(candidate => candidate.id === item.sessionId && candidate.deviceLinkDeviceId === item.hostDeviceId);
       result.push({ key: item.sharedTaskId, role: 'owned', session, owned: item, order: result.length });
     }
-    for (const session of joined) {
-      result.push({ key: session.id, role: 'joined', session, order: result.length });
+    const joinedKeys = new Set<string>();
+    for (const session of sessions) {
+      const peer = session.deviceLinkDeviceId;
+      if (!peer || !isSharedTaskPeer(peer) || isCollabSessionHidden(session.id)) continue;
+      const key = JSON.stringify([peer, session.id]);
+      if (joinedKeys.has(key)) continue;
+      joinedKeys.add(key);
+      result.push({ key, role: 'joined', session, order: result.length });
+    }
+    for (const item of joinedDirectory) {
+      const key = JSON.stringify([item.peer, item.sessionId]);
+      if (joinedKeys.has(key)) continue;
+      joinedKeys.add(key);
+      result.push({ key, role: 'joined', joined: item, order: result.length });
     }
     return result.sort((left, right) => {
       const leftActivity = sharedTaskActivity(left.session);
@@ -209,7 +233,7 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
       if (rightActivity === null) return -1;
       return rightActivity - leftActivity || left.order - right.order;
     });
-  }, [joined, localSessions, owned, sessions]);
+  }, [joinedDirectory, localSessions, owned, sessions]);
   const openOwned = async (item: SharedTaskOwnedItem, separate = false) => {
     if ((!separate && item.sessionId === activeSessionId) || pending.current) return;
     const owner = getDataOwnerGeneration();
@@ -230,6 +254,25 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
         }
       }
     } catch (error) { if (current()) toast.error(t(sharedTaskErrorKey(error))); }
+    finally { if (current()) { pending.current = false; setOpening(null); } }
+  };
+  const openJoined = async (item: JoinedSharedTask, separate = false) => {
+    if (pending.current) return;
+    const owner = getDataOwnerGeneration();
+    const captured = epoch.current;
+    const current = () => captured === epoch.current && isDataOwnerGenerationCurrent(owner);
+    const visible = () => current() && !isCollabSessionHidden(item.sessionId);
+    if (!visible()) return;
+    pending.current = true; setOpening(item.sharedTaskId);
+    try {
+      clearSharedTaskPeerRemoteDisabled(item.peer);
+      const session = await connectJoinedSharedTask(item, visible);
+      if (!session || !visible() || !joinedSharedTaskDirectory.getSnapshot().some(entry =>
+        entry.peer === item.peer && entry.sessionId === item.sessionId)) return;
+      notifySharedTaskMembershipChanged();
+      if (separate) void openTargetInNewWindow(session.id, item.peer);
+      else onSelect(session.id);
+    } catch (error) { if (visible()) toast.error(t(sharedTaskErrorKey(error))); }
     finally { if (current()) { pending.current = false; setOpening(null); } }
   };
   const renderTask = (session: Session, onClick: SessionClickHandler, key: string, navigationOnly: boolean, role: 'owned' | 'joined', sharedTaskId?: string) => {
@@ -255,7 +298,7 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
       : <SessionItem key={key} {...props} />;
   };
   if (!isAuthenticated) return null;
-  return <>{(owned.length > 0 || joined.length > 0) && <section className="ml-3 mr-0 mb-2 border-b border-[var(--border-default)] pb-3" aria-label={t('sharedTask.title')}
+  return <>{rows.length > 0 && <section className="ml-3 mr-0 mb-2 border-b border-[var(--border-default)] pb-3" aria-label={t('sharedTask.title')}
     onContextMenu={event => {
       event.preventDefault();
       event.stopPropagation();
@@ -269,9 +312,8 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
       <button type="button" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--sidebar-list-muted)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]" aria-label={t('sharedTask.join')} title={t('sharedTask.join')} onClick={() => setJoinOpen(true)}><Plus size={15} aria-hidden /></button>
     </div>
     {!collapsed && rows.map(row => {
-      if (row.role === 'joined') {
+      if (row.role === 'joined' && row.session) {
         const session = row.session;
-        if (!session) return null;
         return renderTask(session,
           (_id, modifiers) => {
             if (modifiers && isSidebarNewWindowActivation(modifiers)) {
@@ -285,45 +327,52 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
             if (session.id !== activeSessionId) onSelect(session.id);
           }, row.key, true, 'joined');
       }
-      const item = row.owned;
-      if (!item) return null;
-      if (row.session) {
+      const ownedItem = row.owned;
+      if (ownedItem && row.session) {
         const mirroredSession = row.session;
-        return <div key={row.key} aria-busy={opening === item.sharedTaskId || undefined}>
+        return <div key={row.key} aria-busy={opening === ownedItem.sharedTaskId || undefined}>
           {renderTask(mirroredSession, (_id, modifiers) => {
             if (modifiers && isSidebarNewWindowActivation(modifiers)) {
               if (isRemoteSessionWriteBlocked(mirroredSession)) {
                 toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
                 return;
               }
-              void openOwned(item, true);
+              void openOwned(ownedItem, true);
               return;
             }
-            void openOwned(item);
-          }, row.key, false, 'owned', item.sharedTaskId)}
+            void openOwned(ownedItem);
+          }, row.key, false, 'owned', ownedItem.sharedTaskId)}
         </div>;
       }
+      const joinedItem = row.joined;
+      const item = ownedItem ?? joinedItem;
+      if (!item) return null;
+      const open = (separate: boolean) => joinedItem ? openJoined(joinedItem, separate) : ownedItem && openOwned(ownedItem, separate);
+      const connecting = opening === item.sharedTaskId || row.joined?.status === 'connecting';
+      const status = row.joined ? t(connecting ? 'sharedTask.reconnecting' : 'remoteDesktop.disconnected') : undefined;
+      const roleLabel = t(row.joined ? 'sharedTask.roleGuest' : 'sharedTask.roleHost');
       return <button key={row.key} type="button"
-        aria-current={item.sessionId === activeSessionId ? 'page' : undefined} disabled={!!opening} aria-busy={opening === item.sharedTaskId || undefined}
+        aria-current={item.sessionId === activeSessionId ? 'page' : undefined} disabled={!!opening} aria-busy={connecting || undefined}
         onMouseDown={preventMiddleClickAutoscroll}
-        onClick={(event) => void openOwned(item, isSidebarNewWindowActivation(event))}
+        onClick={(event) => void open(isSidebarNewWindowActivation(event))}
         onAuxClick={(event) => {
           if (event.button !== 1) return;
           event.preventDefault();
           event.stopPropagation();
-          void openOwned(item, true);
+          void open(true);
         }}
-        aria-label={item.title + ', ' + t('sharedTask.roleHost')} title={item.title}
+        aria-label={status ? [item.title, roleLabel, status].join(', ') : item.title + ', ' + roleLabel} title={item.title}
         className={cn('flex w-full items-center gap-2.5 text-left text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
           mode === 'list' ? 'min-h-14 rounded-lg px-2.5 py-2' : 'h-8 rounded-full pl-3 pr-2',
           item.sessionId === activeSessionId ? 'bg-sidebar-item-active text-sidebar-item-active-foreground' : 'text-foreground hover:bg-sidebar-item-hover')}>
         <span className="flex w-[15px] shrink-0 items-center justify-center">
           <FileText size={12} aria-hidden />
         </span>
-        <span className="flex w-3 shrink-0 items-center justify-center" data-testid={`shared-task-role-slot-owned-${item.sessionId}`}>
-          <Crown size={12} strokeWidth={1.8} className="text-[var(--warning-fg)]" aria-label={t('sharedTask.roleHost')} />
-        </span>
-        <span className="truncate">{item.title}</span>
+        {ownedItem && <span className="flex w-3 shrink-0 items-center justify-center" data-testid={`shared-task-role-slot-owned-${item.sessionId}`}>
+          <Crown size={12} strokeWidth={1.8} className="text-[var(--warning-fg)]" aria-label={roleLabel} />
+        </span>}
+        <span className="min-w-0 flex-1 truncate">{item.title}</span>
+        {status && <span className="shrink-0 text-11 font-normal text-[var(--text-secondary)]">{status}</span>}
       </button>;
     })}
   </section>}

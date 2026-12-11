@@ -11,6 +11,7 @@ interface HostedSharedTask {
   identity: SharedTaskIdentity;
   access: SharedTaskAccess;
   detail: SharedTaskDetail | null;
+  journalOnly?: true;
 }
 export interface SharedTaskCreationState {
   pending: Map<Promise<unknown>, string>;
@@ -120,7 +121,8 @@ export class SharedTaskHost {
       entry = { identity: snapshot, access: new SharedTaskAccess(snapshot), detail: null };
       this.entries.set(snapshot.sharedTaskId, entry);
     }
-    if (entry.access.applyVerifiedSnapshot(snapshot) || entry.detail === null) {
+    if (entry.access.applyVerifiedSnapshot(snapshot) || entry.detail === null ||
+        entry.journalOnly && entry.detail.revision === snapshot.revision) {
       for (const previous of entry.detail?.guests ?? []) {
         const current = snapshot.guests.find((guest) => guest.memberId === previous.memberId);
         if (!current || previous.deviceIds.some((id) => !current.deviceIds.includes(id))) {
@@ -128,6 +130,7 @@ export class SharedTaskHost {
         }
       }
       entry.detail = detail;
+      delete entry.journalOnly;
       if (snapshot.status === 'closed') {
         entry.access.close();
         this.markClosed(snapshot.sharedTaskId, snapshot.sessionId);
@@ -220,26 +223,54 @@ export class SharedTaskHost {
 
   async restore(allowNetwork = true): Promise<void> {
     this.assertCurrent();
-    const journal = await this.options.journal.latest();
+    let journal = await this.options.journal.latest();
     this.assertCurrent();
-    this.journalIds = journal.map((item) => item.sharedTaskId);
     for (const item of journal) if (item.terminal) this.revokeLocally(item.sharedTaskId, item.sessionId);
     const sessions = new Set([...this.entries.values()].map((entry) => entry.identity.sessionId));
     for (const identity of this.created.values()) sessions.add(identity.sessionId);
     for (const sessionId of this.creating.values()) sessions.add(sessionId);
     const runtimeSessions = new Set(sessions);
-    for (const item of journal) if (!item.terminal && item.snapshot
-        && item.snapshot.ownerAccountId === this.options.ownerAccountId
-        && item.snapshot.hostDeviceId === this.options.hostDeviceId) sessions.add(item.sessionId);
+    const ownsSnapshot = (snapshot: SharedTaskIdentity) => snapshot.ownerAccountId === this.options.ownerAccountId
+      && snapshot.hostDeviceId === this.options.hostDeviceId;
+    const pendingSessions = new Set<string>();
+    for (const item of journal) {
+      if (item.terminal || !item.snapshot || !ownsSnapshot(item.snapshot)) continue;
+      sessions.add(item.sessionId);
+      if (item.snapshot.status === 'active' && !this.entries.has(item.sharedTaskId)
+          && !this.closed.has(item.sharedTaskId) && !this.closedSessions.has(item.sessionId)) pendingSessions.add(item.sessionId);
+    }
+    const activeSessions = new Map<string, { title: string; source?: string | null; generation: number }>();
     for (const sessionId of sessions) {
+      const generation = this.sessionGenerations.get(sessionId) ?? 0;
       const session = await this.options.readSession(sessionId);
       this.assertCurrent();
       if ((runtimeSessions.has(sessionId) && (!session || session.status !== 'active')
           || !CINDY_MAKE_ENABLED && isCindyMakeSource(session?.source)) && !this.closedSessions.has(sessionId)) {
         await this.closeLocallyForBoundary(sessionId);
         this.assertCurrent();
+      } else if (pendingSessions.has(sessionId) && session?.id === sessionId && session.status === 'active'
+          && (CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source))) {
+        activeSessions.set(sessionId, { title: session.title, source: session.source, generation });
       }
     }
+    if (activeSessions.size > 0) {
+      journal = await this.options.journal.latest();
+      this.assertCurrent();
+      for (const item of journal) if (item.terminal) this.revokeLocally(item.sharedTaskId, item.sessionId);
+      for (const { sharedTaskId, sessionId, terminal, snapshot } of journal) {
+        const session = activeSessions.get(sessionId);
+        if (terminal || snapshot?.status !== 'active' || !session || !ownsSnapshot(snapshot)
+            || snapshot.sharedTaskId !== sharedTaskId || snapshot.sessionId !== sessionId
+            || this.closed.has(sharedTaskId) || this.closedSessions.has(sessionId) || this.entries.has(sharedTaskId)
+            || (this.sessionGenerations.get(sessionId) ?? 0) !== session.generation) continue;
+        const access = new SharedTaskAccess(snapshot);
+        if (!access.applyVerifiedSnapshot(snapshot)) continue;
+        const detail: SharedTaskDetail = { ...snapshot, title: session.title, sessionSource: session.source, memberLabels: [] };
+        this.entries.set(sharedTaskId, { identity: snapshot, access, detail, journalOnly: true });
+        this.settled.delete(sharedTaskId);
+      }
+    }
+    this.journalIds = journal.map((item) => item.sharedTaskId);
     if (!allowNetwork) return;
     const candidates = [...this.journalIds, ...this.created.keys(), ...this.closed];
     const failedCreates = this.failedCreates;
@@ -249,10 +280,9 @@ export class SharedTaskHost {
     const owned = active.filter((item) => item.ownerAccountId === this.options.ownerAccountId && item.hostDeviceId === this.options.hostDeviceId);
     for (const item of journal) {
       if (item.terminal) this.markClosed(item.sharedTaskId, item.sessionId);
-      else if (item.snapshot && !unavailable.has(item.sharedTaskId) && !owned.some((sharedTask) => sharedTask.sharedTaskId === item.sharedTaskId)) {
-        this.markClosed(item.sharedTaskId, item.sessionId);
-        this.entries.get(item.sharedTaskId)?.access.close();
-        this.options.revoke(item.sharedTaskId);
+      else if (item.snapshot && ownsSnapshot(item.snapshot) && !unavailable.has(item.sharedTaskId) &&
+          !owned.some((sharedTask) => sharedTask.sharedTaskId === item.sharedTaskId)) {
+        this.revokeLocally(item.sharedTaskId, item.sessionId);
         await this.options.journal.close(item.snapshot);
         this.assertCurrent();
       }

@@ -1,5 +1,5 @@
-import { RemoteDisabledPeerCooldown } from '@cindy/device-link';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { RemoteDisabledPeerCooldown, type SharedTaskListItem } from '@cindy/device-link';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const MAX_CONFIRMED_SOURCE_ENTRIES = 512;
 const remoteDisabledCooldown = new RemoteDisabledPeerCooldown();
@@ -8,6 +8,44 @@ const recoveryListeners = new Set<(hostDeviceId: string | null) => void>();
 let cooldownOwnerScopeKey: string | null = null;
 const collabOffHiddenSessions = new Set<string>();
 const sharedTaskPeers = new Map<string, string>();
+
+export interface JoinedSharedTask extends SharedTaskListItem {
+  peer: string;
+  status: 'connecting' | 'connected' | 'disconnected';
+}
+
+const emptyJoinedTasks: readonly JoinedSharedTask[] = [];
+let joinedTasks = emptyJoinedTasks;
+const joinedTaskListeners = new Set<() => void>();
+
+function publishJoinedTasks(entries: readonly JoinedSharedTask[]): void {
+  joinedTasks = entries;
+  for (const listener of joinedTaskListeners) listener();
+}
+
+subscribeDataOwnerGeneration(() => publishJoinedTasks(emptyJoinedTasks));
+
+export const joinedSharedTaskDirectory = {
+  getSnapshot: () => joinedTasks,
+  subscribe(listener: () => void) {
+    joinedTaskListeners.add(listener);
+    return () => { joinedTaskListeners.delete(listener); };
+  },
+  replace(owner: DataOwnerGeneration, entries: readonly JoinedSharedTask[]) {
+    if (isDataOwnerGenerationCurrent(owner)) publishJoinedTasks(entries);
+  },
+  setStatus(owner: DataOwnerGeneration, item: JoinedSharedTask, status: JoinedSharedTask['status']) {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    const current = joinedTasks.find(entry => entry.peer === item.peer && entry.sessionId === item.sessionId);
+    if (!current || current.status === status) return;
+    publishJoinedTasks(joinedTasks.map(entry => entry === current ? { ...entry, status } : entry));
+  },
+  remove(owner: DataOwnerGeneration, item: JoinedSharedTask) {
+    if (isDataOwnerGenerationCurrent(owner)) {
+      publishJoinedTasks(joinedTasks.filter(entry => entry.peer !== item.peer || entry.sessionId !== item.sessionId));
+    }
+  },
+};
 
 export function notifySharedTaskMembershipChanged(): void {
   window.dispatchEvent(new Event('cindy:shared-task-membership-changed'));
@@ -28,7 +66,9 @@ function ensureCooldownOwnerScope(): RemoteDisabledPeerCooldown {
 
 export function markCollabSessionHidden(sessionId: string): void {
   ensureCooldownOwnerScope();
+  if (collabOffHiddenSessions.has(sessionId)) return;
   collabOffHiddenSessions.add(sessionId);
+  publishJoinedTasks(joinedTasks.filter(entry => entry.sessionId !== sessionId));
 }
 
 export function unmarkCollabSessionHidden(sessionId: string): void {

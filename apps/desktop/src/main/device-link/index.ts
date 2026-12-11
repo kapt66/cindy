@@ -243,7 +243,7 @@ import { onVoiceInputDictionaryChanged } from '../voice-input/VoiceInputDataStor
 import { resetAll as resetSubscriptionRefs, snapshotSubscriptions } from './subscriptionRefcount';
 import { getControllersForTopic } from './subscriptions';
 import { getKnownControllerIds } from './subscriptions';
-import { startSharedTaskRuntime, stopSharedTaskRuntime, authorizeSharedTaskTransportRequest, tryGetSharedTaskHost } from './sharedTaskRuntime.js';
+import { startSharedTaskRuntime, stopSharedTaskRuntime, authorizeSharedTaskTransportRequest, notifySharedTaskRelayOnline, tryGetSharedTaskHost } from './sharedTaskRuntime.js';
 import {
   captureSharedTaskPeer, invalidateSharedTaskCollabAccess, setSharedTaskCollabAccessModeReader,
 } from './sharedTaskDispatch.js';
@@ -1933,6 +1933,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     }
     broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, { status, directDataDeviceIds: getDirectDataDeviceIds() });
     if (status === 'online') {
+      if (client === primaryFacade && routedClient.crossAccountConnection() === routedClient) notifySharedTaskRelayOnline();
       markStartupMilestone('device-link-online');
       seedControllerDisplayNamesFromLastKnown();
       const displayNameGeneration = ++controllerDisplayNameRefreshGeneration;
@@ -1957,6 +1958,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       deactivateAllControllers('cross-account-relay-disconnected', 'cross-account', id => !carriedBy(id) || hasOfflineDirectPath(id));
       transportTimeoutReopen.disposeWhere(id => isScopedPeer(id) && carriedBy(id));
       return;
+    }
+    if (client === primaryFacade && (connection === routedClient.crossAccountConnection() || connection.hasServerCapability(SHARED_TASK_CAPABILITY))) {
+      notifySharedTaskRelayOnline();
+      broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, {
+        status: getDeviceLinkStatus(), directDataDeviceIds: getDirectDataDeviceIds(), sharedTaskRelayOnline: true,
+      });
     }
     flushMakerEventBatchesOnReconnect();
     for (const { deviceId } of snapshotSubscriptions()) {

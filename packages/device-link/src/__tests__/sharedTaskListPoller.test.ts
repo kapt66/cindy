@@ -11,14 +11,13 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); });
 
-it('reads every 60 s while empty, every 30 s with shares, and keeps the cadence on failure', async () => {
+it('reads every 60 s while empty and every 30 s with shares', async () => {
   const poller = startSharedTaskListPoller({ poll, isVisible: () => visible });
   await vi.advanceTimersByTimeAsync(59_999);
   expect(reads()).toBe(1);
   poll.mockResolvedValue(2);
   await vi.advanceTimersByTimeAsync(1);
   expect(reads()).toBe(2);
-  poll.mockResolvedValue(null);
   await vi.advanceTimersByTimeAsync(30_000);
   expect(reads()).toBe(3);
   await vi.advanceTimersByTimeAsync(30_000);
@@ -26,6 +25,47 @@ it('reads every 60 s while empty, every 30 s with shares, and keeps the cadence 
   poller.dispose();
   await vi.advanceTimersByTimeAsync(120_000);
   expect(reads()).toBe(4);
+});
+
+it('backs off failed reads up to 15 s and resets to the normal cadence on success', async () => {
+  poll.mockRejectedValueOnce(new Error('not connected')).mockResolvedValue(null);
+  const poller = startSharedTaskListPoller({ poll, isVisible: () => visible });
+  for (const [index, delay] of [2_000, 4_000, 8_000, 15_000, 15_000].entries()) {
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(reads()).toBe(index + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads()).toBe(index + 2);
+  }
+  poll.mockResolvedValueOnce(2);
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(reads()).toBe(7);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(reads()).toBe(7);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(reads()).toBe(8);
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(reads()).toBe(8);
+  poll.mockResolvedValueOnce(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(reads()).toBe(9);
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(reads()).toBe(9);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(reads()).toBe(10);
+  poller.dispose();
+});
+
+it('cancels the pending retry for an immediate fresh read', async () => {
+  poll.mockResolvedValueOnce(null);
+  const poller = startSharedTaskListPoller({ poll, isVisible: () => visible });
+  await vi.advanceTimersByTimeAsync(1_000);
+  poller.refresh();
+  expect(poll.mock.calls).toEqual([[{ fresh: false }], [{ fresh: true }]]);
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(reads()).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(reads()).toBe(3);
+  poller.dispose();
 });
 
 it('pauses while hidden and rereads on return only when the last read is stale', async () => {

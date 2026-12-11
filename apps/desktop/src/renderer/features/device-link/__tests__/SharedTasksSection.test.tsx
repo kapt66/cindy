@@ -3,12 +3,16 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { render, screen, fireEvent, createEvent, cleanup, waitFor, act } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SharedTasksSection } from '../SharedTasksSection';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { toast } from '@/lib/toast';
+import { joinedSharedTaskDirectory, isSharedTaskPeerRemoteDisabledCoolingDown, markCollabSessionHidden, recordSharedTaskPeerRemoteDisabled } from '../sharedTaskVisibilityState';
+import { useSharedTaskTasks } from '../useSharedTaskTasks';
 import type { Session } from '@/lib/ccAgent.types';
 const state = vi.hoisted(() => ({
   sessions: [] as Session[],
   devices: null as DeviceLinkDeviceView[] | null,
   account: vi.fn(), openLink: vi.fn(), invoke: vi.fn(), getSession: vi.fn(), pin: vi.fn(), row: vi.fn(),
+  subscribe: vi.fn(), unsubscribe: vi.fn(), closeLink: vi.fn(), setSessions: vi.fn(), bind: vi.fn(),
   mode: 'list' as 'list' | 'text',
 }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById: () => undefined } }));
@@ -44,23 +48,119 @@ vi.mock('@/features/cc-agent/sidebar/SessionItem', () => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, args?: { count?: number }) => key + (args?.count === undefined ? '' : ':' + args.count) }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'guest', isAuthenticated: true }) }));
 vi.mock('../JoinSharedTaskDialog', () => ({ JoinSharedTaskDialog: () => null }));
+vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ bindSharedTaskPushOwner: state.bind, resetRemoteDataOwnerPushFence: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 vi.mock('../remoteProjectsStore', () => ({
   useRemoteProjectSessions: () => state.sessions, isRemoteDeviceMarkedDisconnected: () => false,
-  remoteProjectsStore: { pinSessionOrigin: state.pin, getDeviceSessions: (deviceId: string) => state.sessions.filter(session => session.deviceLinkDeviceId === deviceId) },
+  remoteProjectsStore: {
+    pinSessionOrigin: state.pin, getDeviceSessions: (deviceId: string) => state.sessions.filter(session => session.deviceLinkDeviceId === deviceId),
+    getAllDeviceIds: () => [], wasDeviceExplicitlyRemoved: () => false,
+    setDeviceSessions: state.setSessions, markDeviceDisconnected: vi.fn(), removeDevice: vi.fn(),
+  },
 }));
-const guestTask = { id: 'joined-1', title: 'Joined task', deviceLinkDeviceId: sharedTaskHostPeer('share-1', 'desktop') } as Session;
+const membership = { sharedTaskId: 'share-1', hostDeviceId: 'desktop', ownerAccountId: 'host', sessionId: 'joined-1', title: 'Joined task', revision: 1 };
+const peer = sharedTaskHostPeer(membership.sharedTaskId, membership.hostDeviceId);
+const guestTask = { id: membership.sessionId, title: membership.title, deviceLinkDeviceId: peer } as Session;
+
+function SharedTasksWithDirectory({ onSelect }: { onSelect(id: string): void }) {
+  useSharedTaskTasks();
+  return <SharedTasksSection onSelect={onSelect} />;
+}
 beforeEach(() => {
   vi.clearAllMocks(); setDataOwnerGeneration('guest');
   state.mode = 'list';
   state.devices = null;
   state.sessions = [guestTask, { id: 'own-device-task', title: 'Own device task', deviceLinkDeviceId: 'my-computer' } as Session];
-  state.account.mockResolvedValue([]);
+  state.account.mockReset().mockResolvedValue([]);
+  state.openLink.mockReset().mockResolvedValue(undefined);
+  state.subscribe.mockResolvedValue(undefined); state.unsubscribe.mockResolvedValue(undefined); state.closeLink.mockResolvedValue(undefined);
+  state.setSessions.mockReset();
   state.invoke.mockImplementation(async (_peer, _channel, [sessionId]) => ({ id: sessionId, source: 'desktop' }));
   state.getSession.mockImplementation(async sessionId => ({ id: sessionId, source: 'desktop' }));
-  Object.assign(window, { electronAPI: { sharedTask: { account: state.account }, deviceLink: { openLink: state.openLink, invoke: state.invoke } } });
+  Object.assign(window, { electronAPI: { sharedTask: { account: state.account }, deviceLink: {
+    openLink: state.openLink, invoke: state.invoke, subscribe: state.subscribe, unsubscribe: state.unsubscribe,
+    closeLink: state.closeLink, onStatusChanged: () => () => {},
+  } } });
 });
 afterEach(cleanup);
+
+it.each(['openLink', 'invoke'] as const)('shows a joined directory row when its initial %s fails and opens it on click', async failure => {
+  state.sessions = [];
+  state.account.mockImplementation(async command => command.action === 'list' ? [membership] : []);
+  state[failure].mockRejectedValueOnce(new Error('[DEVICE_LINK_NOT_CONNECTED] offline'));
+  state.invoke.mockResolvedValue(guestTask);
+  state.setSessions.mockImplementation((_peer, _title, sessions) => { state.sessions = sessions; });
+  const onSelect = vi.fn();
+  render(<SharedTasksWithDirectory onSelect={onSelect} />);
+  const fallback = await screen.findByRole('button', { name: 'Joined task, sharedTask.roleGuest, remoteDesktop.disconnected' });
+  expect(state.account.mock.calls.map(([command]) => command.action).sort()).toEqual(['list', 'owned']);
+  expect(screen.queryByTestId('ordinary-list-row')).toBeNull();
+  recordSharedTaskPeerRemoteDisabled(peer);
+  state.openLink.mockImplementationOnce(async () => {
+    expect(isSharedTaskPeerRemoteDisabledCoolingDown(peer)).toBe(false);
+  });
+  const changed = vi.fn();
+  window.addEventListener('cindy:shared-task-membership-changed', changed, { once: true });
+  fireEvent.click(fallback);
+  await waitFor(() => expect(onSelect).toHaveBeenCalledExactlyOnceWith(guestTask.id));
+  expect(state.openLink).toHaveBeenLastCalledWith(peer);
+  expect(state.bind).toHaveBeenLastCalledWith(peer, membership.ownerAccountId);
+  expect(state.subscribe).toHaveBeenLastCalledWith(peer, ['session:' + guestTask.id]);
+  expect(state.invoke).toHaveBeenLastCalledWith(peer, 'local-db:sessions:get', [guestTask.id]);
+  expect(state.setSessions).toHaveBeenCalledWith(peer, membership.title, [guestTask]);
+  expect(changed).toHaveBeenCalledOnce();
+  expect(screen.getAllByText(guestTask.title)).toHaveLength(1);
+  expect(screen.getByTestId('ordinary-list-row')).toBeTruthy();
+});
+
+it('opens the joined session from the connection already in progress when the row is clicked', async () => {
+  state.sessions = [];
+  state.account.mockImplementation(async command => command.action === 'list' ? [membership] : []);
+  const link = Promise.withResolvers<void>();
+  state.openLink.mockReturnValueOnce(link.promise);
+  state.invoke.mockResolvedValue(guestTask);
+  const onSelect = vi.fn();
+  render(<SharedTasksWithDirectory onSelect={onSelect} />);
+  const row = await screen.findByRole('button', { name: 'Joined task, sharedTask.roleGuest, sharedTask.reconnecting' });
+  fireEvent.click(row);
+  expect(state.openLink).toHaveBeenCalledExactlyOnceWith(peer);
+  await act(async () => { link.resolve(); });
+  expect(state.openLink).toHaveBeenCalledExactlyOnceWith(peer);
+  expect(state.subscribe).toHaveBeenCalledExactlyOnceWith(peer, ['session:' + guestTask.id]);
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith(guestTask.id);
+});
+
+it('keeps a cold row on failed clicks and removes it immediately when sharing pauses', async () => {
+  state.sessions = [];
+  state.account.mockImplementation(async command => command.action === 'list' ? [membership] : []);
+  state.openLink.mockRejectedValue(new Error('[DEVICE_LINK_NOT_CONNECTED] offline'));
+  const select = vi.fn();
+  render(<SharedTasksWithDirectory onSelect={select} />);
+  const row = await screen.findByRole('button', { name: /Joined task/ });
+  fireEvent.click(row);
+  await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith('sharedTask.connectionFailed'));
+  expect(screen.getByRole('button', { name: /Joined task/ })).toBeTruthy();
+  expect(select).not.toHaveBeenCalled();
+  act(() => markCollabSessionHidden(guestTask.id));
+  expect(screen.queryByRole('region')).toBeNull();
+});
+
+it.each(['next-account', null])('drops the directory and ignores a late open after the active account becomes %s', async nextOwner => {
+  state.sessions = [];
+  const item = { ...membership, peer, status: 'disconnected' as const };
+  joinedSharedTaskDirectory.replace(getDataOwnerGeneration(), [item]);
+  const link = Promise.withResolvers<void>();
+  state.openLink.mockReturnValueOnce(link.promise);
+  const select = vi.fn();
+  render(<SharedTasksSection onSelect={select} />);
+  fireEvent.click(screen.getByRole('button', { name: /Joined task/ }));
+  expect(screen.getByText('sharedTask.reconnecting')).toBeTruthy();
+  await act(async () => { setDataOwnerGeneration(nextOwner); link.resolve(); });
+  expect(screen.queryByRole('region')).toBeNull();
+  expect(state.subscribe).not.toHaveBeenCalled();
+  expect(state.setSessions).not.toHaveBeenCalled();
+  expect(select).not.toHaveBeenCalled();
+});
 it.each(['cindy-make', 'cindy-make-merge'])('does not expose a cold legacy %s share or trust another device with the same ID', async source => {
   const item = { sharedTaskId: 'legacy-share', sessionId: 'legacy-task', ownerAccountId: 'guest', hostDeviceId: 'old-host', local: false, title: 'Hidden legacy title' };
   state.account.mockResolvedValue([item]);
@@ -299,6 +399,31 @@ it('opens joined and owned shared tasks in a new window on primary-mod click', a
   expect(openSessionInNewWindow).toHaveBeenNthCalledWith(2, 'host-task', undefined, undefined);
   expect(select).not.toHaveBeenCalled();
 });
+it('refreshes an offline host share once when the independent relay connects', async () => {
+  const host = { ...membership, ownerAccountId: 'guest', local: false };
+  state.sessions = [];
+  state.account.mockResolvedValue([host]);
+  recordSharedTaskPeerRemoteDisabled(host.hostDeviceId);
+  let statusListener: ((state: { status: string; sharedTaskRelayOnline?: boolean }) => void) | undefined;
+  Object.assign(window.electronAPI.deviceLink, {
+    onStatusChanged: (listener: typeof statusListener) => {
+      statusListener = listener;
+      return () => { statusListener = undefined; };
+    },
+  });
+  render(<SharedTasksSection onSelect={vi.fn()} />);
+  await act(async () => {});
+  expect(state.invoke).not.toHaveBeenCalled();
+  expect(screen.queryByText(host.title)).toBeNull();
+  await act(async () => { statusListener?.({ status: 'stopped', sharedTaskRelayOnline: false }); });
+  expect(state.account).toHaveBeenCalledExactlyOnceWith({ action: 'owned' });
+  await act(async () => { statusListener?.({ status: 'stopped', sharedTaskRelayOnline: true }); });
+  expect(state.account.mock.calls).toEqual([[{ action: 'owned' }], [{ action: 'owned', fresh: true }]]);
+  expect(isSharedTaskPeerRemoteDisabledCoolingDown(host.hostDeviceId)).toBe(false);
+  expect(state.invoke).toHaveBeenCalledExactlyOnceWith(host.hostDeviceId, 'local-db:sessions:get', [host.sessionId]);
+  expect(screen.getByText(host.title)).toBeTruthy();
+});
+
 it('cools down REMOTE_DISABLED owner peers across 30s ticks and focus, then recovers immediately on presence re-enable', async () => {
   vi.useFakeTimers();
   try {

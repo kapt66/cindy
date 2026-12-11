@@ -31,6 +31,8 @@ interface Binding {
   region: ReturnType<typeof getActiveAuthRealm>;
   current(): boolean;
   rebindIfStable(): void;
+  waitForLocalRestore(): Promise<void>;
+  relayOnline(): void;
 }
 let binding: Binding | null = null;
 let generation = 0;
@@ -71,6 +73,12 @@ export function startSharedTaskRuntime(options: {
     changed: options.changed,
   });
   let refreshing = false;
+  let relayRefreshPending = false;
+  let localRestored = false;
+  let initialLocalRestore: Promise<void> | undefined;
+  const waitForLocalRestore = () => localRestored ? Promise.resolve() : (initialLocalRestore ??= host.restore(false)
+    .then(() => { localRestored = true; })
+    .finally(() => { initialLocalRestore = undefined; }));
   const rebindIfStable = () => {
     if (stopped || generation !== epoch || binding?.host !== host || current() ||
         isAppSessionBoundaryPending() || !getAuthState().isAuthenticated ||
@@ -84,6 +92,7 @@ export function startSharedTaskRuntime(options: {
     startSharedTaskRuntime(options);
   };
   let syncRequested = true;
+  let seenConnection: ReturnType<PeerLinks['crossAccountConnection']> | undefined;
   let seenConnectionEpoch: number | undefined;
   let lastServerReadAt: number | undefined;
   const serverReadDue = () => {
@@ -93,31 +102,43 @@ export function startSharedTaskRuntime(options: {
   };
   const refresh = async () => {
     if (!current()) { rebindIfStable(); return; }
-    if (refreshing || !current()) return;
+    if (refreshing) return;
     refreshing = true;
-    const connection = options.client.crossAccountConnection();
-    const online = connection.hasServerCapability(SHARED_TASK_CAPABILITY) && connection.getStatus() === 'online';
-    const connectionEpoch = connection.getConnectionEpoch();
-    if (online && connectionEpoch !== seenConnectionEpoch) {
-      seenConnectionEpoch = connectionEpoch;
-      syncRequested = true;
-      lastServerReadAt = undefined;
-      forgetSharedTaskList();
-    }
-    const allowNetwork = online && serverReadDue() && (syncRequested || host.needsAuthorityRefresh());
+    relayRefreshPending = false;
+    let allowNetwork = false;
     try {
-      await host.restore(allowNetwork);
+      const hadLocalRestore = localRestored;
+      if (!hadLocalRestore) await waitForLocalRestore();
+      if (!current()) return;
+      relayRefreshPending = false;
+      const connection = options.client.crossAccountConnection();
+      const online = connection.hasServerCapability(SHARED_TASK_CAPABILITY) && connection.getStatus() === 'online';
+      const connectionEpoch = connection.getConnectionEpoch();
+      if (online && (connection !== seenConnection || connectionEpoch !== seenConnectionEpoch)) {
+        seenConnection = connection;
+        seenConnectionEpoch = connectionEpoch;
+        syncRequested = true;
+        lastServerReadAt = undefined;
+        forgetSharedTaskList();
+      }
+      allowNetwork = online && serverReadDue() && (syncRequested || host.needsAuthorityRefresh());
+      if (allowNetwork || hadLocalRestore) await host.restore(allowNetwork);
       if (allowNetwork) syncRequested = false;
     }
     catch { if (current()) log.debug('sharedTask authority refresh unavailable; retrying later'); }
     finally {
       if (allowNetwork) lastServerReadAt = Date.now();
       refreshing = false;
+      if (relayRefreshPending && current()) void refresh();
     }
   };
   const timer = setInterval(() => { void refresh(); }, LOCAL_JOURNAL_REFRESH_MS);
   timer.unref?.();
-  binding = { host, dbEpoch: db.clientEpoch, database: db.client, creationState, ownerAccountId, region, current, rebindIfStable, stop() {
+  binding = { host, dbEpoch: db.clientEpoch, database: db.client, creationState, ownerAccountId, region, current, rebindIfStable,
+    waitForLocalRestore, relayOnline() {
+      relayRefreshPending = true;
+      void refresh();
+    }, stop() {
     stopped = true;
     clearInterval(timer);
     if (binding?.host === host) setSharedTaskDispatchHost(null);
@@ -136,10 +157,17 @@ export function tryGetSharedTaskHost(): SharedTaskHost | null {
   return binding?.current() ? binding.host : null;
 }
 
+export function notifySharedTaskRelayOnline(): void {
+  binding?.relayOnline();
+}
+
 export async function authorizeSharedTaskTransportRequest(request: DelegationRequest): Promise<boolean> {
   if (request.kind !== 'shared-task') return false;
   const host = tryGetSharedTaskHost();
-  if (!host?.detail(request.resourceId)) return false;
+  if (!host || !binding) return false;
+  try { await binding.waitForLocalRestore(); }
+  catch { return false; }
+  if (tryGetSharedTaskHost() !== host || !host.detail(request.resourceId)) return false;
   await host.refresh(request.resourceId);
   if (tryGetSharedTaskHost() !== host) return false;
   const detail = host.detail(request.resourceId), member = detail?.guests.find(g => g.memberId === request.scope.memberId);
