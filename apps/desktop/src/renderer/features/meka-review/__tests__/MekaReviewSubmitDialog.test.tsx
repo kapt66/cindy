@@ -20,6 +20,10 @@ import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../../shared/meka-re
 import { MekaReviewSubmitDialog } from '../MekaReviewSubmitDialog';
 import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
 import { openMekaReviewDialog } from '../openMekaReviewDialog';
+import {
+  readReviewSubmitSessionDraft, REVIEW_SUBMIT_SESSION_DRAFT_KEY, saveReviewSubmitSessionDraft,
+  __testing as draftTesting,
+} from '../reviewSubmitSessionDraft';
 
 const collab = vi.hoisted(() => ({
   access: { accessMode: 'off' as CollabAccessMode, available: false, members: [] as CollabPerson[], refresh: vi.fn() },
@@ -100,6 +104,8 @@ function setupBridge() {
 let bridge: ReturnType<typeof setupBridge>;
 
 beforeEach(() => {
+  localStorage.clear();
+  draftTesting.reset();
   collab.access = { accessMode: 'off', available: false, members: [], refresh: vi.fn() };
   bridge = setupBridge();
   vi.stubGlobal('electronAPI', { mekaReviewSubmit: bridge });
@@ -107,6 +113,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   dataOwnerTesting.reset();
@@ -252,6 +259,39 @@ describe('MekaReviewSubmitDialog', () => {
     expect(within(footer).getByText('将提交 1 个仓库 · 共 1 个文件')).toBeTruthy();
   });
 
+  it('moves the warning from file selection to the selected repository’s empty summary without adding rows', async () => {
+    const { user } = renderDialog();
+    await screen.findByText('GameDepot');
+    await selectJira(user);
+    await selectReviewer(user);
+    const depotCard = repoRow('GameDepot');
+    const appCard = repoRow('App');
+    const depot = within(depotCard);
+    const app = within(appCard);
+    const summaryLabel = depot.getByText('提交概览');
+    const summary = depot.getByRole('textbox', { name: '提交概览' });
+    const summaryArea = summaryLabel.parentElement?.parentElement;
+    const cardChildCount = depotCard.childElementCount;
+    expect(depotCard.className).toContain('var(--warning-fg)');
+    expect(appCard.className).toContain('var(--warning-fg)');
+    expect(depot.getByText('已选 0 / 共 2 个文件').className).toContain('var(--warning-fg)');
+    expect(summaryArea?.className).not.toContain('var(--warning-fg)');
+
+    await selectLocalFile(user);
+    expect(depotCard.className).not.toContain('var(--warning-fg)');
+    expect(appCard.className).not.toContain('var(--warning-fg)');
+    expect(app.getByText('已选 0 / 共 1 个文件').className).not.toContain('var(--warning-fg)');
+    expect(app.getByText('提交概览').className).not.toContain('var(--warning-fg)');
+    expect(summaryLabel.className).toContain('var(--warning-fg)');
+    expect(summaryArea?.className).toContain('var(--warning-fg)');
+    await user.type(summary, '  ');
+    expect(summaryLabel.className).toContain('var(--warning-fg)');
+    await user.type(summary, '修复登录流程');
+    expect(summaryArea?.className).not.toContain('var(--warning-fg)');
+    expect(depotCard.childElementCount).toBe(cardChildCount);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' }).disabled).toBe(false);
+  });
+
   it('adds a remote project root and its submodule, clears their edits on removal, and forwards the added project on refresh, AI and submit', async () => {
     const projectId = 'personal-tools';
     const project: MekaReviewCandidateRepo = {
@@ -282,6 +322,8 @@ describe('MekaReviewSubmitDialog', () => {
     const { user, onSubmitted } = renderDialog();
     await selectJira(user);
     await selectReviewer(user);
+    await user.type(screen.getByRole('textbox', { name: 'AI 分析提示' }), '检查仓库范围');
+    await user.click(screen.getByRole('checkbox', { name: '自动合并' }));
     const repos = within(screen.getByRole('region', { name: '仓库' }));
     const openAdd = repos.getByRole('button', { name: '添加仓库' });
     const refresh = repos.getByRole('button', { name: '刷新仓库' });
@@ -324,6 +366,24 @@ describe('MekaReviewSubmitDialog', () => {
       expect.objectContaining({ repoKey: project.repoKey, remoteProjectId: projectId, description: '说明内容' }),
       expect.objectContaining({ repoKey: child.repoKey, remoteProjectId: projectId, description: '说明内容' }),
     ] }));
+    const stored = JSON.parse(localStorage.getItem(REVIEW_SUBMIT_SESSION_DRAFT_KEY)!);
+    expect(stored).toEqual([[
+      JSON.stringify([collab.email, 'session-1', 'local']),
+      { jira, analysisHint: '检查仓库范围', reviewers: [reviewerOptions.items[0]] },
+    ]]);
+    draftTesting.reset();
+    await user.click(screen.getByRole('button', { name: '打开提审' }));
+    await screen.findByText('App');
+    expect(screen.getByText(jira.summary)).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'AI 分析提示' })).toHaveProperty('value', '检查仓库范围');
+    expect(screen.getByRole('button', { name: /林岚/ })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: '自动合并' })).toHaveProperty('checked', false);
+    expect(screen.queryByText(project.displayName)).toBeNull();
+    expect(screen.queryByText(childName)).toBeNull();
+    const app = within(repoRow('App'));
+    expect(app.getByText('已选 0 / 共 1 个文件')).toBeTruthy();
+    expect(app.getByRole('textbox', { name: '提交概览' })).toHaveProperty('value', '');
+    expect(app.getByRole('button', { name: '详细说明' })).toBeTruthy();
   });
 
   it('labels remote workspace and remote project repositories separately', async () => {
@@ -841,6 +901,9 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(screen.getByRole('button', { name: '更换' }));
     await user.click(await screen.findByRole('option', { name: /SAGA2-102/ }));
     expect(screen.getByRole('textbox', { name: 'AI 分析提示' })).toHaveProperty('value', '');
+    expect(readReviewSubmitSessionDraft(JSON.stringify([collab.email, 'session-1', 'local']))).toEqual({
+      jira: otherJira, analysisHint: '', reviewers: [reviewerOptions.items[0]],
+    });
     expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ requestId: bridge.analyzeScope.mock.calls[1][0].requestId });
     await act(async () => resolveAnalysis({ ...analysis, repos: [{ ...analysis.repos[0], selectedPaths: [] }] }));
     expect(status.textContent).toBe('');
@@ -963,6 +1026,88 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(screen.getByRole('button', { name: '选择评审人' }));
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '林岚' }).checked).toBe(false);
     expect(bridge.listReviewers).toHaveBeenCalledOnce();
+  });
+
+  it('isolates drafts across live session, device and account changes', async () => {
+    setDataOwnerGeneration('account-1');
+    const props = { open: true, sessionId: 'session-1', onClose: vi.fn() };
+    const view = render(<MekaReviewSubmitDialog {...props} />);
+    const user = userEvent.setup();
+    await screen.findByText('GameDepot');
+    await selectJira(user);
+    await selectReviewer(user);
+    await user.type(screen.getByRole('textbox', { name: 'AI 分析提示' }), '仅此会话');
+
+    await act(async () => { view.rerender(<MekaReviewSubmitDialog {...props} sessionId="another-session" />); });
+    expect(screen.queryByText(jira.summary)).toBeNull();
+    expect(screen.queryByRole('button', { name: /林岚/ })).toBeNull();
+    await act(async () => { view.rerender(<MekaReviewSubmitDialog {...props} deviceId="remote-device" />); });
+    expect(screen.queryByRole('textbox', { name: 'AI 分析提示' })).toBeNull();
+    await act(async () => { view.rerender(<MekaReviewSubmitDialog {...props} />); });
+    expect(screen.getByRole('textbox', { name: 'AI 分析提示' })).toHaveProperty('value', '仅此会话');
+    await act(async () => { setDataOwnerGeneration('account-2'); });
+    expect(screen.queryByText(jira.summary)).toBeNull();
+    expect(screen.queryByRole('button', { name: /林岚/ })).toBeNull();
+    await act(async () => { setDataOwnerGeneration('account-1'); });
+    expect(screen.getByText(jira.summary)).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'AI 分析提示' })).toHaveProperty('value', '仅此会话');
+    expect(screen.getByRole('button', { name: /林岚/ })).toBeTruthy();
+  });
+
+  it.each(['{broken', JSON.stringify([[JSON.stringify([collab.email, 'session-1', 'local']), {
+    jira: { ...jira, status: 12 }, analysisHint: '无效草稿', reviewers: [],
+  }]])])('ignores damaged storage and persists a new draft', async (raw) => {
+    localStorage.setItem(REVIEW_SUBMIT_SESSION_DRAFT_KEY, raw);
+    const { user } = renderDialog();
+    await screen.findByText('GameDepot');
+    expect(screen.queryByRole('textbox', { name: 'AI 分析提示' })).toBeNull();
+    await selectJira(user);
+    expect(readReviewSubmitSessionDraft(JSON.stringify([collab.email, 'session-1', 'local']))).toEqual({ jira, analysisHint: '' });
+  });
+
+  it('restores a cancelled dialog from memory when storage writes are blocked and remembers explicit reviewer clearing', async () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage unavailable'); });
+    const { user } = renderDialog();
+    await screen.findByText('GameDepot');
+    await selectJira(user);
+    await selectReviewer(user);
+    await user.type(screen.getByRole('textbox', { name: 'AI 分析提示' }), '只看登录改动');
+    await selectLocalFile(user);
+    const depot = within(repoRow('GameDepot'));
+    await user.type(depot.getByRole('textbox', { name: '提交概览' }), '临时概览');
+    await user.click(depot.getByRole('button', { name: '详细说明' }));
+    await user.type(depot.getByRole('textbox', { name: '详细说明' }), '临时说明');
+    await user.click(screen.getByRole('button', { name: /林岚/ }));
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    await user.click(screen.getByRole('button', { name: '打开提审' }));
+    expect(screen.getByRole('textbox', { name: 'AI 分析提示' })).toHaveProperty('value', '只看登录改动');
+    expect(screen.getByRole('button', { name: '选择评审人' })).toBeTruthy();
+    await screen.findByText('GameDepot');
+    const reopened = within(repoRow('GameDepot'));
+    expect(reopened.getByText('已选 0 / 共 2 个文件')).toBeTruthy();
+    expect(reopened.getByRole('textbox', { name: '提交概览' })).toHaveProperty('value', '');
+    await user.click(reopened.getByRole('button', { name: '详细说明' }));
+    expect(reopened.getByRole('textbox', { name: '详细说明' })).toHaveProperty('value', '');
+    expect(readReviewSubmitSessionDraft(JSON.stringify([collab.email, 'session-1', 'local']))?.reviewers).toEqual([]);
+    expect(setItem).toHaveBeenCalled();
+  });
+
+  it('evicts the least recently used draft after fifty sessions', async () => {
+    const scope = (index: number) => JSON.stringify([collab.email, 'session-' + index, 'local']);
+    const draft = { jira, analysisHint: '' };
+    for (let index = 1; index <= 50; index++) saveReviewSubmitSessionDraft(scope(index), draft);
+    const view = render(<MekaReviewSubmitDialog open sessionId="session-1" onClose={vi.fn()} />);
+    await screen.findByText(jira.summary);
+    view.unmount();
+    saveReviewSubmitSessionDraft(scope(51), draft);
+    draftTesting.reset();
+    expect(readReviewSubmitSessionDraft(scope(1))).toEqual(draft);
+    expect(readReviewSubmitSessionDraft(scope(2))).toBeUndefined();
+    expect(readReviewSubmitSessionDraft(scope(51))).toEqual(draft);
+    expect(JSON.parse(localStorage.getItem(REVIEW_SUBMIT_SESSION_DRAFT_KEY)!)).toHaveLength(50);
+    saveReviewSubmitSessionDraft(scope(51), { analysisHint: '' });
+    draftTesting.reset();
+    expect(readReviewSubmitSessionDraft(scope(51))).toBeUndefined();
   });
 
   it('loads collaboration details for the app-level host outside the layout provider', async () => {

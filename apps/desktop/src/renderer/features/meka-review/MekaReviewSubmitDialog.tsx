@@ -33,6 +33,7 @@ import { MekaReviewRepoFilesDialog } from './MekaReviewRepoFilesDialog';
 import { MekaReviewReviewerPickerDialog, reviewerEmail } from './MekaReviewReviewerPickerDialog';
 import { isTaskFailure, REPO_SCAN_DELAYS_MS, useMekaReviewAsyncTasks, useMekaReviewTaskStates } from './asyncTasks';
 import { formatMekaReviewError, formatMekaReviewScanDetail, MekaReviewAnalysisError } from './errorFormatting';
+import { readReviewSubmitSessionDraft, saveReviewSubmitSessionDraft, type ReviewSubmitSessionDraft } from './reviewSubmitSessionDraft';
 import { captureFileSelection, isFileBlocked, numberedChangelist, resolveFileSelection, selectedReopenChangelists } from './selectionPolicy';
 import { repoKindLabel, REVIEWERS_MAX } from './types';
 
@@ -59,6 +60,7 @@ const FIELD_LABEL = 'whitespace-nowrap text-13 font-medium text-[var(--text-prim
 const FIELD_ROW = '-mx-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md px-2 py-1';
 const MISSING_FIELD = 'bg-[color-mix(in_srgb,var(--text-danger)_5%,transparent)] ring-1 ring-inset ring-[color:color-mix(in_srgb,var(--text-danger)_25%,transparent)]';
 const FIELD_HINT = 'text-12 text-[var(--text-danger)]';
+const WARNING_TEXT = 'text-[var(--warning-fg)]';
 const REPO_SCOPES = { local: 'reposLocal', remote: 'reposRemote' } as const;
 type RepoScope = keyof typeof REPO_SCOPES;
 const SCOPES: RepoScope[] = ['local', 'remote'];
@@ -157,22 +159,30 @@ function useCollabReviewerEmails(sessionId: string | null): ReadonlySet<string> 
   const snapshot = access.available ? access : fallbackAccess?.owner === owner ? fallbackAccess.state : access;
   const email = (viewerEmail ?? user?.email)?.trim().toLowerCase();
   const selfId = snapshot.isOwner ? snapshot.sessionOwnerId : undefined;
-  const emails = new Set<string>();
-  if (snapshot.accessMode && snapshot.accessMode !== 'off' && (email || selfId)) {
-    for (const member of snapshot.members) {
-      const address = member.email?.trim().toLowerCase();
-      if (address && member.id !== selfId && address !== email) emails.add(address);
+  const { accessMode, members } = snapshot;
+  return useMemo(() => {
+    const emails = new Set<string>();
+    if (accessMode && accessMode !== 'off' && (email || selfId)) {
+      for (const member of members) {
+        const address = member.email?.trim().toLowerCase();
+        if (address && member.id !== selfId && address !== email) emails.add(address);
+      }
     }
-  }
-  return emails;
+    return emails;
+  }, [accessMode, members, email, selfId]);
 }
 
 export function MekaReviewSubmitDialog(props: MekaReviewSubmitDialogProps): JSX.Element | null {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const user = useOptionalAuthUser();
   if (!props.open) return null;
-  return <OpenMekaReviewSubmitDialog key={JSON.stringify([props.sessionId, props.deviceId ?? null])} {...props} />;
+  const ownerId = owner.dataOwnerId ?? user?.id ?? (user?.email?.trim().toLowerCase() || 'default');
+  const scope = JSON.stringify([ownerId, props.sessionId, props.deviceId ?? 'local']);
+  return <OpenMekaReviewSubmitDialog key={scope} {...props} draftScope={props.sessionId ? scope : undefined} />;
 }
 
-function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted, onOpenDiagnostics }: MekaReviewSubmitDialogProps): JSX.Element {
+function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted, onOpenDiagnostics, draftScope }:
+  MekaReviewSubmitDialogProps & { draftScope?: string }): JSX.Element {
   const { t } = useTranslation();
   const api = window.electronAPI?.mekaReviewSubmit;
   const bridge = useMemo<MekaReviewSubmitBridge | undefined>(() => {
@@ -199,12 +209,15 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const analyzing = task.aiAnalyze.status === 'loading';
   const submitting = task.submit.status === 'loading';
   const collabEmails = useCollabReviewerEmails(sessionId);
-  const [jira, setJira] = useState<MekaReviewJiraIssue>();
-  const [analysisHint, setAnalysisHint] = useState('');
+  const [sessionDraft, setSessionDraft] = useState<ReviewSubmitSessionDraft>(() =>
+    (draftScope ? readReviewSubmitSessionDraft(draftScope) : undefined) ?? { analysisHint: '' });
+  const { jira, analysisHint, reviewers: reviewerSelection } = sessionDraft;
+  const setReviewerSelection = (reviewers: MekaReviewReviewerOption[]) => {
+    setSessionDraft((previous) => ({ ...previous, reviewers }));
+  };
   const [repoDrafts, setRepoDrafts] = useState(() => new Map<string, RepoDraft>());
   const [expandedDetails, setExpandedDetails] = useState(() => new Set<string>());
   const [reviewerOptions, setReviewerOptions] = useState<MekaReviewReviewerOption[]>();
-  const [reviewerSelection, setReviewerSelection] = useState<MekaReviewReviewerOption[]>();
   const [autoMerge, setAutoMerge] = useState(false);
   const [discoveries, setDiscoveries] = useState<Partial<Record<RepoScope, MekaReviewCandidatesResponse>>>({});
   const [showEmptyRepos, setShowEmptyRepos] = useState(false);
@@ -252,9 +265,13 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     if (shouldLoadReviewers && tasks.getSnapshot().reviewers.status === 'idle') loadReviewers();
   }, [loadReviewers, shouldLoadReviewers, tasks]);
 
-  const reviewers = reviewerSelection ?? (Array.isArray(reviewerOptions)
-    ? reviewerOptions.filter((person) => collabEmails.has(reviewerEmail(person))).slice(0, REVIEWERS_MAX)
-    : []);
+  const defaultReviewers = useMemo(() => reviewerOptions
+    ?.filter((person) => collabEmails.has(reviewerEmail(person))).slice(0, REVIEWERS_MAX) ?? [], [collabEmails, reviewerOptions]);
+  const reviewers = reviewerSelection ?? defaultReviewers;
+  const rememberedReviewers = reviewerSelection ?? (defaultReviewers.length ? defaultReviewers : undefined);
+  useEffect(() => {
+    if (draftScope) saveReviewSubmitSessionDraft(draftScope, { jira, analysisHint, reviewers: rememberedReviewers });
+  }, [draftScope, jira, analysisHint, rememberedReviewers]);
 
   const updateRepo = useCallback((candidate: MekaReviewCandidateRepo) => {
     setAnalysisFeedback(undefined);
@@ -388,14 +405,17 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const selectJira = (issue?: MekaReviewJiraIssue) => {
     if (issue?.key !== jira?.key) {
       tasks.cancel('aiAnalyze');
-      setAnalysisHint('');
       setAnalysisFeedback(undefined);
       if (jira) {
         setRepoDrafts(new Map());
         setExpandedDetails(new Set());
       }
     }
-    setJira(issue);
+    setSessionDraft((previous) => ({
+      ...previous,
+      jira: issue,
+      analysisHint: issue && issue.key === previous.jira?.key ? previous.analysisHint : '',
+    }));
     setPicker(undefined);
   };
 
@@ -561,6 +581,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   });
   const missingReviewer = reviewers.length === 0 && task.reviewers.status !== 'loading';
   const recommendAnalysis = Boolean(jira && reviewers.length > 0 && hasChanges && selectedFileCount === 0 && (!hasAnyLoading || analyzing));
+  const highlightFileSelection = selectedFileCount === 0 && !loadingRepos && !refreshingRepos && !rows.some(({ pending }) => pending);
   const activeRows = rows.filter(({ confirmedEmpty }) => !confirmedEmpty);
   const emptyRows = rows.filter(({ confirmedEmpty }) => confirmedEmpty);
   const refreshLabel = t('mekaReviewSubmit.refreshRepoFiles', '刷新该仓库修改文件');
@@ -571,8 +592,14 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const detailFilled = t('mekaReviewSubmit.repoDetailFilled', '已填');
   const detailPlaceholder = t('mekaReviewSubmit.repoDetailPlaceholder', '等待 AI 自动生成，或补充改动详情');
 
-  const renderRepoRow = ({ key, index, repo, paths, error, failed, confirmedEmpty, pending, conflicts, changelists, localP4 }: typeof rows[number]) => (
-    <li key={key} className="overflow-hidden rounded-xl border border-[color-mix(in_srgb,var(--border-default)_70%,transparent)] bg-[color-mix(in_srgb,var(--surface)_50%,transparent)]">
+  const renderRepoRow = ({ key, index, repo, paths, error, failed, confirmedEmpty, pending, conflicts, changelists, localP4 }: typeof rows[number]) => {
+    const missingFiles = highlightFileSelection && !failed && repo.changedFiles.length > 0;
+    const summary = repoDrafts.get(key)?.summary ?? '';
+    const missingSummary = paths.length > 0 && !summary.trim();
+
+    return <li key={key} className={cn('overflow-hidden rounded-xl border', missingFiles
+      ? 'border-[color:color-mix(in_srgb,var(--warning-fg)_35%,transparent)] bg-[color-mix(in_srgb,var(--warning-fg)_6%,var(--surface))]'
+      : 'border-[color-mix(in_srgb,var(--border-default)_70%,transparent)] bg-[color-mix(in_srgb,var(--surface)_50%,transparent)]')}>
       <div className="grid items-center gap-x-3 gap-y-1.5 px-3.5 py-2.5 sm:grid-cols-[minmax(0,1fr)_auto]">
         <div className="min-w-0 space-y-0.5 self-center">
           <div className="flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap">
@@ -580,7 +607,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             <Tip text={repo.canonicalDir ?? repo.depotRoot ?? repo.repoKey} mono>
               <span className="truncate text-13 font-medium text-[var(--text-primary)]">{repoDisplayName(repo, repos)}</span>
             </Tip>
-            {(repo.changedFiles.length > 0 || (confirmedEmpty && !pending)) && <span className="text-12 tabular-nums text-[var(--text-secondary)]">
+            {(repo.changedFiles.length > 0 || (confirmedEmpty && !pending)) && <span className={cn('text-12 tabular-nums', missingFiles ? WARNING_TEXT : 'text-[var(--text-secondary)]')}>
               {repo.changedFiles.length
                 ? t('mekaReviewSubmit.fileCountSelected', '已选 {{selected}} / 共 {{total}} 个文件', { selected: paths.length, total: repo.changedFiles.length })
                 : t('mekaReviewSubmit.fileCountZero', '0 个修改')}
@@ -632,12 +659,17 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         </div>
       </div>
       {!failed && repo.changedFiles.length > 0 && (
-        <div className="border-t border-[color-mix(in_srgb,var(--border-default)_50%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_40%,transparent)] px-3.5 py-2 focus-within:bg-[color-mix(in_srgb,var(--surface-elevated)_80%,transparent)]">
+        <div className={cn('border-t px-3.5 py-2', missingSummary
+          ? 'border-[color:color-mix(in_srgb,var(--warning-fg)_30%,transparent)] bg-[color-mix(in_srgb,var(--warning-fg)_6%,var(--surface-elevated))]'
+          : 'border-[color-mix(in_srgb,var(--border-default)_50%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_40%,transparent)] focus-within:bg-[color-mix(in_srgb,var(--surface-elevated)_80%,transparent)]')}>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <label htmlFor={`${repoFieldId}-summary-${index}`} className="shrink-0 text-12 text-[var(--text-secondary)]">{summaryLabel}</label>
+            <label htmlFor={`${repoFieldId}-summary-${index}`}
+              className={cn('shrink-0 text-12', missingSummary ? WARNING_TEXT : 'text-[var(--text-secondary)]')}>{summaryLabel}</label>
             <input id={`${repoFieldId}-summary-${index}`} type="text"
-              className="min-w-0 flex-[1_1_6rem] border-0 bg-transparent text-13 text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none disabled:text-[var(--text-disabled)]"
-              value={repoDrafts.get(key)?.summary ?? ''} onChange={(event) => updateRepoDraft(key, { summary: event.currentTarget.value })}
+              className={cn('min-w-0 flex-[1_1_6rem] border-0 bg-transparent text-13 text-[var(--text-primary)] focus:outline-none disabled:text-[var(--text-disabled)]', missingSummary
+                ? 'placeholder:text-[color:color-mix(in_srgb,var(--warning-fg)_65%,var(--text-placeholder))]'
+                : 'placeholder:text-[var(--text-placeholder)]')}
+              value={summary} onChange={(event) => updateRepoDraft(key, { summary: event.currentTarget.value })}
               maxLength={REPO_SUMMARY_MAX_LENGTH} placeholder={summaryPlaceholder} disabled={analyzing || submitting} />
             <Button tone="quiet" size="sm" compact className="ml-auto" aria-expanded={expandedDetails.has(key)} aria-controls={`${repoFieldId}-detail-${index}`}
               disabled={analyzing || submitting} onClick={() => setExpandedDetails((previous) => {
@@ -659,8 +691,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           </div>
         </div>
       )}
-    </li>
-  );
+    </li>;
+  };
 
   return (
     <Dialog.Root open onOpenChange={(open) => { if (!open && tasks.getSnapshot().submit.status !== 'loading') onClose(); }}>
@@ -709,7 +741,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
                 <label className="mt-1 min-w-0 basis-full space-y-1">
                   <span className="block text-12 text-[var(--text-secondary)]">{t('mekaReviewSubmit.analysisHintLabel', 'AI 分析提示')}</span>
                   <Textarea className="block resize-none py-1.5" rows={2} maxLength={MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH}
-                    value={analysisHint} onChange={setAnalysisHint} disabled={analyzing || submitting}
+                    value={analysisHint} disabled={analyzing || submitting}
+                    onChange={(analysisHint) => setSessionDraft((previous) => ({ ...previous, analysisHint }))}
                     placeholder={t('mekaReviewSubmit.analysisHintPlaceholder', '可选 · 补充本次改动意图或筛选范围，仅用于 AI 自动分析，不计入提审')} />
                 </label>
               )}
