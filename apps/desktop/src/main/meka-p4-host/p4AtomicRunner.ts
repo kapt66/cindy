@@ -3,7 +3,7 @@ import { access, lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { MekaReviewFileSubmittedP4Review, MekaReviewLocalRevertReceipt } from '../../shared/meka-review-submit.js';
+import type { MekaReviewExternalP4Review, MekaReviewFileSubmittedP4Review, MekaReviewLocalRevertReceipt } from '../../shared/meka-review-submit.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import { recordMekaReviewEvent } from '../meka-psb/mekaReviewEventRing.js';
 import { detectDigestDrift, exclusiveType, p4FileAction, relativeFile, type FileDigests, type GuardFile, type P4FileAction } from './p4Guards.js';
@@ -39,7 +39,7 @@ export interface ShelfRequest extends WorkspaceRequest {
   reuseMode?: PrepareRequest['reuseMode'];
 }
 export type ShelfResult = { status: 'shelved'; changelist: number; shelfRevision: string; fileDigests: FileDigests; diffStats: DiffStats; skippedDiffs?: SkippedP4Diff[];
-  reviewId?: string; reviewUrl?: string } |
+  files?: MekaReviewExternalP4Review['files']; reviewId?: string; reviewUrl?: string } |
   { status: 'blocked'; changelist: number; blocker: string; code: P4DiagnosticCode };
 export interface OpenedFile extends GuardFile { changelist: number | 'default'; movedFile?: string }
 export interface ScannedP4File extends GuardFile {
@@ -336,6 +336,21 @@ function manifest(files: ReviewFile[]): ReviewFile[] {
   return files.map(({ path, action, filetype, depotFile, movedFile }) => ({ path, action, filetype, depotFile, movedFile }))
     .sort((a, b) => a.path < b.path ? -1 : a.path === b.path ? 0 : 1);
 }
+
+export function normalizeP4ReviewFileAction(action: string): 'add' | 'edit' | 'delete' {
+  switch (action) {
+    case 'add':
+    case 'branch':
+    case 'move/add': return 'add';
+    case 'delete':
+    case 'move/delete': return 'delete';
+    case 'edit':
+    case 'integrate':
+    case 'import': return 'edit';
+    default: throw new Error('Unsupported P4 file action');
+  }
+}
+
 type WorkspaceIdentity = P4Identity & { stream?: string | null };
 function readIdentity(info: P4Record | undefined): WorkspaceIdentity | undefined {
   const server = info?.serverAddress && [info.serverID ?? '', info.serverAddress].join('|');
@@ -1332,6 +1347,11 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
               .catch(() => undefined);
           }
           return { status: 'shelved' as const, changelist, shelfRevision: shelf.version, fileDigests: shelf.digests, diffStats, ...publication,
+            files: shelf.files.map(({ path, action, filetype }) => {
+              const digest = shelf.digests[path];
+              return { path, action: normalizeP4ReviewFileAction(action), binary: !isP4TextType(filetype),
+                ...(digest == null ? {} : { digest }) };
+            }),
             ...(skippedDiffs ? { skippedDiffs } : {}) };
         });
       } catch (error) { return blockedShelf(input.changelist, error); }

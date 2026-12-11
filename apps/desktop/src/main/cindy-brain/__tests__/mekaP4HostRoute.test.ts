@@ -790,6 +790,10 @@ it('publishes an incremental shelf in a separate journal and reverts only the ne
   if (updated.status !== 'created') throw new Error(updated.error);
   expect(updated.externalP4Review).toMatchObject({ changelist: 31, reviewId: '35',
     fileDigests: { 'a.txt': digest('first'), 'b.txt': digest('additional') } });
+  expect(updated.externalP4Review.files).toStrictEqual([
+    { path: 'a.txt', action: 'edit', binary: false, digest: digest('first') },
+    { path: 'b.txt', action: 'edit', binary: false, digest: digest('additional') },
+  ]);
   expect(updated.externalP4Review.shelfRevision).not.toBe(initial.externalP4Review.shelfRevision);
   expect(await readAlias()).toBe(previousJournalId);
   await updated.bindRun(h.run.id, ctx);
@@ -828,6 +832,7 @@ it.each([false, true])('links native publication to PSB for later cleanup (local
   if (publication.status !== 'created') throw new Error('Expected native review publication');
   expect(assertCanSubmit).toHaveBeenCalled();
   const { externalP4Review } = publication;
+  expect(externalP4Review.files).toStrictEqual([{ path: 'a.txt', action: 'edit', binary: false, digest: digest('first') }]);
   expect(JSON.stringify(externalP4Review)).not.toContain('depotRoot');
   const scan = await scanCandidateChanges(h.deps, h.run.sessionId, [input.directory], () => true, () => {}, async () => {}, ctx.signal, true);
   const submittedReview = scan?.results[0].files[0].submittedReview;

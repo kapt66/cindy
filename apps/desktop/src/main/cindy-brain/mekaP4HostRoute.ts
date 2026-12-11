@@ -3,7 +3,7 @@ import path from 'node:path';
 import { getActiveAppSession } from '../appSessionState.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import {
-  bindWorkspace, createP4AtomicRunner, pathListed, P4WriteRejected, relativeFile, withinSwarmStateDeadline, workspaceDirectory,
+  bindWorkspace, createP4AtomicRunner, normalizeP4ReviewFileAction, pathListed, P4WriteRejected, relativeFile, withinSwarmStateDeadline, workspaceDirectory,
   type P4CliProfile, type P4ReviewBinding, type LocalCheckInput, type LocalPolicy, type ProjectCheckers, type ExecP4, type SwarmReviewState,
 } from '../meka-p4-host/index.js';
 import { handleMekaP4HostRequest, type MekaP4CandidateChanges, type MekaP4CandidateWorkspaces, type MekaP4CheckBinding } from './mekaP4Slot.js';
@@ -355,20 +355,6 @@ export async function collectCandidateWorkspaces(deps: CandidateDeps, originSess
     ...(mcprProjects.size ? { linkedMcprProjects: [...mcprProjects.values()] } : {}) } : null;
 }
 
-function candidateFileAction(action: string): 'add' | 'edit' | 'delete' {
-  switch (action) {
-    case 'add':
-    case 'branch':
-    case 'move/add': return 'add';
-    case 'delete':
-    case 'move/delete': return 'delete';
-    case 'edit':
-    case 'integrate':
-    case 'import': return 'edit';
-    default: throw new Error('Unsupported P4 file action');
-  }
-}
-
 type CandidateScanEntry = MekaP4CandidateChanges['results'][number] &
   Pick<P4ScanResult, 'vcsState'> & { errorCode?: string };
 type CandidateScanResult = Omit<MekaP4CandidateChanges, 'results'> & { results: CandidateScanEntry[] };
@@ -416,7 +402,7 @@ export async function scanCandidateChanges(deps: CandidateDeps & Partial<Pick<Me
       });
       assertCurrent();
       const files = changed.map(({ path, action, isBinary, changelist, shelved, conflict, lockedBy, movedFile, unopened, submittedReview }) => ({
-        path, action: candidateFileAction(action), isBinary, shelved, conflict, lockedBy, movedFile,
+        path, action: normalizeP4ReviewFileAction(action), isBinary, shelved, conflict, lockedBy, movedFile,
         ...(submittedReview ? { submittedReview } : {}),
         ...(unopened ? { unopened: true } : {}),
         ...(nativeOrigin ? { changelist } : changelist && changelist !== 'default' ? { changelist: Number(changelist) } : {}),
@@ -564,9 +550,10 @@ export async function publishNativeP4Review(deps: NativeReviewDeps, input: Nativ
     if (!shelf.reviewId || !shelf.reviewUrl) return { status: 'failed', changelist,
       error: 'Swarm did not confirm a review ID and URL for this changelist', code: 'P4_COMMAND_FAILED' };
     const { addedLines, deletedLines } = shelf.diffStats;
-    const externalP4Review = { changelist, reviewId: shelf.reviewId, reviewUrl: shelf.reviewUrl, shelfRevision: shelf.shelfRevision,
+    const externalP4Review: MekaReviewExternalP4Review = { changelist, reviewId: shelf.reviewId, reviewUrl: shelf.reviewUrl, shelfRevision: shelf.shelfRevision,
       depotRoot: input.depotRoot?.startsWith('//') ? input.depotRoot : undefined,
       fileDigests: Object.fromEntries(Object.entries(shelf.fileDigests).map(([file, digest]) => [file, digest ?? emptyFileDigest])),
+      ...(shelf.files?.length ? { files: shelf.files } : {}),
       diffStats: { addedLines, deletedLines } };
     let boundRun = false;
     return { status: 'created', externalP4Review, async bindRun(runId, bindingCtx, runSessionId) {

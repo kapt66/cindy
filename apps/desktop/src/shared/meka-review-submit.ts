@@ -290,6 +290,7 @@ export interface MekaReviewExternalP4Review {
   shelfRevision?: string;
   depotRoot?: string;
   fileDigests?: Record<string, string>;
+  files?: Array<{ path: string; action: 'add' | 'edit' | 'delete'; binary: boolean; digest?: string }>;
   diffStats?: { addedLines: number; deletedLines: number };
 }
 

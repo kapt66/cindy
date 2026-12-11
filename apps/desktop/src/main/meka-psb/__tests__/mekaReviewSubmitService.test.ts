@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import { createMekaReviewOwnerApprovalError, formatMekaReviewTitle, type MekaReviewCandidateRepo,
-  type MekaReviewLocalRevertReceipt } from '../../../shared/meka-review-submit.js';
+  type MekaReviewExternalP4Review, type MekaReviewLocalRevertReceipt } from '../../../shared/meka-review-submit.js';
 import type { MekaReviewOwnerApprovalGate } from '../mekaReviewOwnerApproval.js';
 import { createMcprReviewProvider } from '../mcprReviewProvider.js';
 import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
@@ -51,7 +51,9 @@ const mcprModule: typeof mcprRoot = { ...mcprRoot, repoKind: 'git_submodule', su
   repoKey: 'mcpr:mcpr-id#tools', targetKey: 'mcpr:mcpr-id#tools' };
 
 const localPublication = { changelist: 6612134, reviewId: '35', reviewUrl: 'https://swarm.example.test/reviews/35',
-  shelfRevision: 'revision-1', depotRoot: '//depot/game', fileDigests: { 'game.ts': 'a'.repeat(64) }, diffStats: { addedLines: 1, deletedLines: 0 } };
+  shelfRevision: 'revision-1', depotRoot: '//depot/game', fileDigests: { 'game.ts': 'a'.repeat(64) }, diffStats: { addedLines: 1, deletedLines: 0 },
+  files: [{ path: 'game.ts', action: 'edit', binary: false, digest: 'a'.repeat(64) }],
+} satisfies MekaReviewExternalP4Review;
 
 function fixture(shared = false, originScope: OriginScope = localScope, linkedRemoteProjects: typeof workerProject[] = []) {
   let account = 'owner:1';

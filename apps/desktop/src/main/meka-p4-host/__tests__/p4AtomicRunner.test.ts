@@ -37,7 +37,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   await rm(root, { recursive: true, force: true, maxRetries: 4 });
 });
-const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 function p4Child(stdout?: string, pid = 99_999, stderr = '', exitCode = 0) {
   const child = Object.assign(new EventEmitter(), {
     pid, exitCode: null, signalCode: null,
@@ -510,6 +510,11 @@ describe('controlled P4 operations', () => {
     const shelf = await f.runner.shelveForReview({ directory, changelist, ensureSwarmReview: true });
     expect(shelf).toMatchObject({ status: 'shelved', reviewId: '55' });
     if (shelf.status !== 'shelved') throw new Error(shelf.blocker);
+    expect(shelf.files).toStrictEqual([
+      { path: 'a.txt', action: 'edit', binary: false, digest: hash('submitted\n') },
+      { path: 'blob.bin', action: 'edit', binary: true, digest: hash(binary) },
+      { path: 'removed.txt', action: 'delete', binary: false },
+    ]);
     await writeFile(path.join(directory, 'a.txt'), 'submitted\n');
     f.calls.length = 0;
     const scan = () => f.runner.scanWorkspaceChanges({ directory });
@@ -545,7 +550,10 @@ describe('controlled P4 operations', () => {
     Object.assign(after, { action: 'move/add', movedFile: before.depotFile });
     await rm(before.clientFile);
     const { changelist } = await f.prepare();
-    expect(await f.runner.shelveForReview({ directory, changelist })).toMatchObject({ status: 'shelved' });
+    expect(await f.runner.shelveForReview({ directory, changelist })).toMatchObject({ status: 'shelved', files: [
+      { path: 'after.txt', action: 'add', binary: false, digest: hash('review') },
+      { path: 'before.txt', action: 'delete', binary: false },
+    ] });
     const marked = async () => (await f.runner.scanWorkspaceChanges({ directory })).files.filter(file => file.submittedReview).map(file => file.path);
     expect(await marked()).toEqual(['before.txt', 'after.txt']);
     await writeFile(after.clientFile, 'changed');
@@ -1589,7 +1597,10 @@ describe('incremental shelf updates', () => {
     await writeFile(path.join(directory, 'a.txt'), 'new version');
     await f.runner.prepareCl(extend(['a.txt']));
     const result = await f.runner.shelveForReview({ directory, changelist: 7, ensureSwarmReview: true });
-    expect(result).toMatchObject({ status: 'shelved', fileDigests: { 'a.txt': hash('new version'), 'history.txt': hash('historical bytes') } });
+    expect(result).toMatchObject({ status: 'shelved', fileDigests: { 'a.txt': hash('new version'), 'history.txt': hash('historical bytes') }, files: [
+      { path: 'a.txt', action: 'edit', binary: false, digest: hash('new version') },
+      { path: 'history.txt', action: 'edit', binary: false, digest: hash('historical bytes') },
+    ] });
     expect(f.calls.filter(([command]) => command === 'shelve')).toEqual([['shelve', '-f', '-c', '7', '-Af', '//depot/a.txt']]);
     expect(f.base.get('//depot/history.txt@=7')).toBe('historical bytes');
   });
