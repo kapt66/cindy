@@ -9713,6 +9713,7 @@ async function installOrUpdateMarketGhostPackageLocked(
   let releaseAdmission: (() => void) | undefined;
   const resumeAfterUpdate = (ghost: InstalledGhost) => { releaseAdmission?.(); spawnIfResident(ghost); };
   let releaseSync: (() => void) | undefined;
+  let deferredResidentStart: InstalledGhost | undefined;
   try {
     const manager = getGhostManager();
     const registryError = blockedInstanceRegistryMarketError(manager.isInstanceRegistryBlocked());
@@ -9830,11 +9831,13 @@ async function installOrUpdateMarketGhostPackageLocked(
           expected.beforeCommitInLock?.();
         },
         deferUsageBinding: true,
+        deferResidentStart: true,
         ...(trustOverride ? { trustOverride } : {}),
         namespace: marketNamespace,
       });
       await expected.afterCommitInLock?.(installedGhost, commitEvidence);
       await bindPluginUsage(installedGhost);
+      deferredResidentStart = installedGhost;
       return installedGhost;
     }
 
@@ -9978,8 +9981,18 @@ async function installOrUpdateMarketGhostPackageLocked(
   } finally {
     releaseAdmission?.();
     releaseBrowserUpdate?.();
-    try { if (releaseMutation) broadcastGhostsChanged(getGhostManager().list()); }
-    finally {
+    try {
+      if (releaseMutation) broadcastGhostsChanged(getGhostManager().list());
+      if (deferredResidentStart && isSameGhostMutationOwner(mutationOwner)) {
+        let canStartResident = true;
+        try {
+          expected.assertCurrent?.();
+        } catch {
+          canStartResident = false;
+        }
+        if (canStartResident) spawnIfResident(deferredResidentStart);
+      }
+    } finally {
       releaseSync?.();
       releaseMutation?.();
     }

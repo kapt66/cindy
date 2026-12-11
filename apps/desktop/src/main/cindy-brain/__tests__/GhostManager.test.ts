@@ -4921,6 +4921,7 @@ describe('GhostManager · list', () => {
     const namespace = 'acme';
     const ledger = new PluginMarketLedger(path.join(workDir, 'market', 'ledger.v1.json'));
     const broadcast = vi.fn<(ghosts: InstalledGhost[]) => void>();
+    const bindPluginUsage = vi.fn(async (_ghost: InstalledGhost) => {});
     const spawnIfResident = vi.fn();
     const recordGhostAdded = vi.fn();
     manager = listingManager(ledger, owner, broadcast);
@@ -4950,7 +4951,7 @@ describe('GhostManager · list', () => {
       getGhostManager: () => manager, getActiveAppSession: () => ({ dataOwnerId: owner }),
       captureGhostMutationOwner: () => owner, isSameGhostMutationOwner: () => true, beginGhostMutation: () => () => {},
       rejectReservedPublisherSlug() {}, requireGhostAvailableForActiveSession() {},
-      rejectUnauthorizedTokenBroker() {}, bindPluginUsage: async () => {},
+      rejectUnauthorizedTokenBroker() {}, bindPluginUsage,
       getGhostBrowserExtensionSlot: () => ({ prepareUpdate: async () => () => {} }),
       getGhostRuntime: () => ({ stop() {}, resetFuse() {} }),
       pluginDeviceSync: { beginMutation: () => () => {} },
@@ -4982,7 +4983,13 @@ describe('GhostManager · list', () => {
         afterCommitInLock: async () => {
           await Promise.resolve();
           expect(broadcast).not.toHaveBeenCalled();
-          if (version === '2.0.0') blocked(installedGhostStoragePart(installed!));
+          if (version === '1.0.0') {
+            expect(manager.list()).toEqual([expect.objectContaining({ manifest: expect.objectContaining({ version }) })]);
+            expect(spawnIfResident).not.toHaveBeenCalled();
+            expect(bindPluginUsage).not.toHaveBeenCalled();
+          } else {
+            blocked(installedGhostStoragePart(installed!));
+          }
           ledger.upsertInstallation(record);
           if (version === '2.0.0' && outcome === 'post-commit-error') throw new Error('after commit failed');
         },
@@ -4998,6 +5005,12 @@ describe('GhostManager · list', () => {
       expect(broadcast).toHaveBeenCalledExactlyOnceWith([
         expect.objectContaining({ manifest: expect.objectContaining({ version }), defaultSidebarPlacement: 'top' }),
       ]);
+      if (version === '1.0.0') {
+        expect(bindPluginUsage).toHaveBeenCalledExactlyOnceWith(installed);
+        expect(bindPluginUsage).toHaveBeenCalledBefore(broadcast);
+        expect(broadcast).toHaveBeenCalledBefore(spawnIfResident);
+        expect(spawnIfResident).toHaveBeenCalledExactlyOnceWith(installed);
+      }
     }
     expect(recordGhostAdded).toHaveBeenCalledOnce();
     expect(spawnIfResident).toHaveBeenCalledTimes(2);
@@ -5007,6 +5020,54 @@ describe('GhostManager · list', () => {
     const [ghost] = await manager.listAsync();
     expect(ghost?.installationSource?.kind).toBe('organization');
     expect(ghost?.defaultSidebarPlacement).toBeUndefined();
+  });
+
+  it('returns the committed market installation when cancellation prevents resident startup', async () => {
+    const owner = 'market-user';
+    const pluginId = `c${'a'.repeat(24)}`;
+    const namespace = 'acme';
+    const file = await makeCindy('market.cindy', goodManifest());
+    const ledger = new PluginMarketLedger(path.join(workDir, 'market', 'ledger.v1.json'));
+    const broadcast = vi.fn<(ghosts: InstalledGhost[]) => void>();
+    const spawnIfResident = vi.fn();
+    const releaseMutation = vi.fn();
+    manager = listingManager(ledger, owner, broadcast);
+    const { installOrUpdateMarketGhostPackage } = productionMarketInstaller({
+      ...ghostInstallConsent, withGhostInstallLock, bindPendingMarketRecordToInspectedPackage,
+      createDesktopGhostPackageInstaller,
+      blockedInstanceRegistryMarketError, createPluginLogicalIdentity,
+      findInstalledGhostByIdentity, organizationMarketPlacementError, hasDeliveryNamespace,
+      ghostManifestDigest, throwIpcError, broadcastGhostsChanged: broadcast, spawnIfResident, recordGhostAdded: vi.fn(),
+      getGhostManager: () => manager, getActiveAppSession: () => ({ dataOwnerId: owner }),
+      captureGhostMutationOwner: () => owner, isSameGhostMutationOwner: () => true, beginGhostMutation: () => releaseMutation,
+      rejectReservedPublisherSlug() {}, requireGhostAvailableForActiveSession() {},
+      rejectUnauthorizedTokenBroker() {}, bindPluginUsage: async () => {},
+    });
+    const record = {
+      ghostId: 'hello', pluginId, namespace, scope: 'organization' as const, organizationId: 'org-1',
+      releaseId: 'release', version: '1.0.0', source: 'market' as const, installed: true, defaultInstall: true,
+      sha256: crypto.createHash('sha256').update(await fs.promises.readFile(file)).digest('hex'),
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const controller = new AbortController();
+    const assertCurrent = vi.fn(() => controller.signal.throwIfAborted());
+    const cancellation = new Error('installation request cancelled');
+    const afterCommitInLock = vi.fn((_ghost: InstalledGhost) => {
+      ledger.upsertInstallation(record);
+      controller.abort(cancellation);
+    });
+
+    const installed = await installOrUpdateMarketGhostPackage(file, {
+      ghostId: 'hello', pluginId, namespace, version: '1.0.0', pendingMarketRecord: record,
+      consent: { mode: 'exempt', reason: 'server-default-install' }, assertCurrent, afterCommitInLock,
+    });
+
+    expect(installed).toBe(afterCommitInLock.mock.calls[0]?.[0]);
+    expect(ledger.installationForPlugin({ ghostId: 'hello', namespace })).toMatchObject({ pluginId, installed: true });
+    expect(assertCurrent.mock.results.at(-1)).toMatchObject({ type: 'throw', value: cancellation });
+    expect(broadcast).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ defaultSidebarPlacement: 'top' })]);
+    expect(spawnIfResident).not.toHaveBeenCalled();
+    expect(releaseMutation).toHaveBeenCalledOnce();
   });
 
   it.each([null, 'acme'] as const)('keeps instance and listing sources without a placement subject (%s)', async namespace => {

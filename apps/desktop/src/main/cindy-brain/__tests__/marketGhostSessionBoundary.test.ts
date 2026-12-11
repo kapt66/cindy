@@ -102,6 +102,15 @@ describe('market Ghost session boundary', () => {
     expect(serverCommitBody).not.toContain('requireSameMarketOwner(');
   });
 
+  it('registers plugin apps before broadcasting the installed roster', () => {
+    const broadcastStart = source.indexOf('function broadcastGhostsChanged(');
+    const refresh = source.indexOf('refreshPluginApps(ghosts,', broadcastStart);
+    const push = source.indexOf("broadcastGhostWindowPush('ghosts:changed'", broadcastStart);
+    expect(broadcastStart).toBeGreaterThan(-1);
+    expect(refresh).toBeGreaterThan(broadcastStart);
+    expect(push).toBeGreaterThan(refresh);
+  });
+
   it('requires the pre-approval session generation when acquiring the mutation lease', () => {
     const captureStart = source.indexOf('function captureGhostMutationOwner(): ActiveAppSession {');
     const captureEnd = source.indexOf('\n}\n', captureStart);
