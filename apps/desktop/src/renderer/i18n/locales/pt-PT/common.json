@@ -27053,6 +27053,8 @@
     "aiAnalyzing": "A analisar…",
     "aiCancel": "Cancelar análise",
     "aiNeedJira": "Seleciona primeiro um item do Jira",
+    "analysisHintLabel": "Indicação para análise por IA",
+    "analysisHintPlaceholder": "Opcional · Descreva o objetivo das alterações ou delimite o âmbito dos ficheiros. A indicação é usada apenas na análise por IA e não é incluída no pedido de revisão.",
     "aiNoChanges": "Não há ficheiros alterados para analisar",
     "aiFallbackError": "A análise de IA não foi concluída. Seleciona os ficheiros manualmente.",
     "aiApplied": "A IA selecionou os ficheiros relacionados",
@@ -27180,7 +27182,8 @@
     "diagSave": "Guardar ficheiro",
     "diagRerun": "Executar novamente",
     "diagClose": "Fechar",
-    "diagCopied": "Copiado",
+    "diagCopiedMarkdown": "Relatório de diagnóstico copiado em Markdown",
+    "diagCopiedJson": "Relatório de diagnóstico copiado em JSON",
     "diagSaved": "Ficheiro de diagnóstico guardado",
     "diagCopyFailed": "Não foi possível copiar para a área de transferência",
     "diagSaveFailed": "Não foi possível guardar o ficheiro de diagnóstico"

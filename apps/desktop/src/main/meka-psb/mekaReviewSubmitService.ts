@@ -14,7 +14,7 @@ import { DEFAULT_REMOTE_PROJECT_BACKEND, type RemoteProjectBackend } from '../..
 import type { MekaP4CandidateChanges, MekaP4CandidateWorkspaces, MekaReviewOriginScope } from '../cindy-brain/mekaP4Slot.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import type { MekaReviewAction } from '../mcp-apps/sharedMekaReview.js';
-import type { P4ScanOptions } from '../meka-p4-host/p4AtomicRunner.js';
+import { P4_SCAN_TIMEOUT_MS, type P4ScanOptions } from '../meka-p4-host/p4AtomicRunner.js';
 import { resolveMcprPublishBranches } from './mcprReviewProvider.js';
 import { recordMekaReviewEvent, recordMekaReviewScopeTrace, type MekaReviewScopeTrace } from './mekaReviewEventRing.js';
 import { analyzeMekaReviewScope, type MekaReviewScopeAnalyzerDeps } from './mekaReviewScopeAnalyzer.js';
@@ -275,12 +275,12 @@ type ServiceAction = MekaReviewAction | 'list-addable-repos';
 const reviewTimeouts = {
   'list-candidates': 20_000,
   'list-addable-repos': 12_000,
-  'scan-repo': 15_000,
+  'scan-repo': P4_SCAN_TIMEOUT_MS.fast,
   'list-reviewers': 12_000,
   'search-jira': 12_000,
   'read-file-diff': 12_000,
   'analyze-scope': 85_000,
-  'submit-batch': 55_000,
+  'submit-batch': 115_000,
   availability: 12_000,
   cancel: 12_000,
 } satisfies Record<ServiceAction, number>;
@@ -288,7 +288,7 @@ const reviewTimeouts = {
 export async function runMekaReviewRequest<T>(action: ServiceAction, controller: AbortController, signal: AbortSignal,
   operation: () => Promise<T>, mode?: MekaReviewScanRepoRequest['mode']): Promise<T> {
   signal.throwIfAborted();
-  const limit = action === 'scan-repo' && mode === 'reconcile' ? 85_000 : reviewTimeouts[action];
+  const limit = action === 'scan-repo' && mode === 'reconcile' ? P4_SCAN_TIMEOUT_MS.reconcile : reviewTimeouts[action];
   const timeout = setTimeout(() => controller.abort(createIpcError('MEKA_REVIEW_TIMEOUT', '提审请求超时，请重试。')), limit);
   let onAbort!: () => void;
   const aborted = new Promise<never>((_, reject) => {
@@ -501,10 +501,11 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     const scanLocal = async () => {
       const results = await Promise.allSettled(locals.map(local => {
         const reconcile = submitting && previouslyScanned.some(candidate => candidate.canonicalDir === local.canonicalDir);
-        return stage('p4_scan', diagnostics ? 1_500 : reconcile ? 20_000 : 4_500,
+        return stage('p4_scan', diagnostics ? P4_SCAN_TIMEOUT_MS.diagnostics : reconcile ? P4_SCAN_TIMEOUT_MS.reconcile + 5_000 : P4_SCAN_TIMEOUT_MS.fast,
         async stageCtx => {
           const result = await deps.scanCandidateChanges(sessionId, [local.canonicalDir], stageCtx, {
-            mode: reconcile ? 'reconcile' : 'fast', forceRefresh: Boolean(params.refreshRemoteVcs),
+            mode: reconcile ? 'reconcile' : 'fast', forceRefresh: !diagnostics && Boolean(params.refreshRemoteVcs),
+            ...(diagnostics ? { diagnostics: true } : {}),
           });
           const row = result?.originSessionId === sessionId &&
             result.results.find(row => directoryKey(row.directory) === directoryKey(local.canonicalDir));
@@ -527,7 +528,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
     const filters = combined || filterWorkspaceId ? [undefined] : [
       ...(locals.length || (submitting && !projectIds.length && selected.some(row => row.targetType !== 'mcpr_remote_git')) ? [undefined] : []), ...projectIds,
     ];
-    const resolveLimit = diagnostics ? 1_500 : params.refreshRemoteVcs ? 13_000 : 8_000;
+    const resolveLimit = diagnostics ? 4_000 : params.refreshRemoteVcs ? 13_000 : 8_000;
     const psb = candidateScope === 'local' || !filters.length ? undefined : stage('psb_resolve', resolveLimit, async stageCtx => {
       const projectKey = originProject || readJiraSearch(await deps.request('/api/submissions/jira/issues', stageCtx), sessionId).projectKey;
       if (!projectKey) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '当前任务没有可用的 Jira 项目。');
@@ -845,7 +846,8 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               sharedBindings.some(binding => binding.remoteProjectId === row.remoteProjectId)))) &&
             (originScope.kind !== 'local_session' || row.sourceKind !== 'account_remote_project' || !extras ||
               (row.remoteProjectId && extras.has(row.remoteProjectId))));
-          const result = await analyzeMekaReviewScope({ ...params, candidates }, {
+          const { sessionId, jira, analysisHint } = params;
+          const result = await analyzeMekaReviewScope({ sessionId, jira, analysisHint, candidates }, {
             ...deps.scopeAnalyzerDeps(params.sessionId, ctx),
             readCandidateFileDiff: (candidate, filePath, signal) => readAnalysisDiff(params.sessionId, candidate, filePath, {
               signal,

@@ -27030,6 +27030,8 @@
     "aiAnalyzing": "分析中…",
     "aiCancel": "分析をキャンセル",
     "aiNeedJira": "先に関連する Jira Issue を選択してください",
+    "analysisHintLabel": "AI 分析のヒント",
+    "analysisHintPlaceholder": "任意 · 変更の目的や対象ファイルの範囲を補足できます。AI 分析のみに使用され、レビュー依頼には含まれません。",
     "aiNoChanges": "分析できる変更ファイルがありません",
     "aiFallbackError": "AI 分析が完了しませんでした。ファイルを手動で選択してください。",
     "aiApplied": "AI が関連ファイルを選択しました",
@@ -27157,7 +27159,8 @@
     "diagSave": "ファイルを保存",
     "diagRerun": "再診断",
     "diagClose": "閉じる",
-    "diagCopied": "コピーしました",
+    "diagCopiedMarkdown": "診断レポートを Markdown 形式でコピーしました",
+    "diagCopiedJson": "診断レポートを JSON 形式でコピーしました",
     "diagSaved": "診断ファイルを保存しました",
     "diagCopyFailed": "クリップボードに書き込めませんでした",
     "diagSaveFailed": "診断ファイルを保存できませんでした"

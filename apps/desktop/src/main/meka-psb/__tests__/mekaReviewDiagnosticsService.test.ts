@@ -79,14 +79,25 @@ describe('Meka review diagnostics', () => {
     const report = await collectMekaReviewDiagnostics({ sessionId }, {
       sessionAndRepos: async () => {
         await Promise.resolve();
-        recordMekaReviewEvent({ ts: event.ts, source: 'ipc', action: 'psb_resolve', sessionId, durationMs: 1_500,
+        recordMekaReviewEvent({ ts: event.ts, source: 'ipc', action: 'psb_resolve', sessionId, durationMs: 4_000,
           ok: false, errorCode: 'MEKA_REVIEW_TIMEOUT', message: warning });
         return { status: 'partial', data: { sessionId, warnings: [warning] } };
       },
     });
     expect(report.sections.sessionAndRepos).toMatchObject({ status: 'partial', data: { warnings: [warning] } });
-    expect(report.sections.recentEvents.data).toContainEqual(expect.objectContaining({ action: 'psb_resolve', durationMs: 1_500,
+    expect(report.sections.recentEvents.data).toContainEqual(expect.objectContaining({ action: 'psb_resolve', durationMs: 4_000,
       errorCode: 'MEKA_REVIEW_TIMEOUT' }));
+  });
+
+  it('caps an unresponsive session and repository collector at eight seconds', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = collectMekaReviewDiagnostics({}, { sessionAndRepos: () => new Promise(() => {}) });
+      await vi.advanceTimersByTimeAsync(8_000);
+      await expect(pending).resolves.toMatchObject({ timedOut: true, totalDurationMs: 8_000, sections: {
+        sessionAndRepos: { status: 'timeout', durationMs: 8_000, data: null },
+      } });
+    } finally { vi.useRealTimers(); }
   });
 
   it('ranks actionable bottlenecks and identifies the real manual approval stage', async () => {

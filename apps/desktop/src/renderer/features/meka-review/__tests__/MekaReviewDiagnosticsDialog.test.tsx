@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { toast } from '@/lib/toast';
+
 import type { MekaReviewDiagnosticsReport } from '../../../../shared/meka-review-diagnostics';
 import type { MekaReviewSubmitBridge } from '../../../../shared/meka-review-submit';
 import { MekaReviewDiagnosticsDialog } from '../MekaReviewDiagnosticsDialog';
@@ -13,6 +15,8 @@ vi.mock('react-i18next', () => ({
       (fallback ?? key).replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')),
   }),
 }));
+
+vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const healthy = { status: 'ok', durationMs: 2, data: null } as const;
 const report: MekaReviewDiagnosticsReport = {
@@ -50,6 +54,8 @@ function setup() {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -89,13 +95,70 @@ describe('MekaReviewDiagnosticsDialog', () => {
     render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={vi.fn()} />);
     await screen.findByText('未发现明显阻塞卡点');
     expect(screen.queryByText('共享访客本地状态')).toBeNull();
+    const dialog = screen.getByRole('dialog');
+    const dialogText = dialog.textContent;
     await user.click(screen.getByRole('button', { name: '复制 Markdown' }));
     expect(await navigator.clipboard.readText()).toBe(report.markdown);
+    expect(toast.success).toHaveBeenNthCalledWith(1, '已复制 Markdown 诊断报告');
+    expect(dialog.textContent).toBe(dialogText);
     await user.click(screen.getByRole('button', { name: '复制 JSON' }));
     expect(JSON.parse(await navigator.clipboard.readText())).toEqual(JSON.parse(JSON.stringify(local)));
+    expect(toast.success).toHaveBeenNthCalledWith(2, '已复制 JSON 诊断报告');
+    expect(dialog.textContent).toBe(dialogText);
     await user.click(screen.getByRole('button', { name: '保存文件' }));
     expect(bridge.saveDiagnostics).toHaveBeenCalledExactlyOnceWith({ format: 'markdown', content: report.markdown });
-    expect(await screen.findByText('已保存诊断文件')).toBeTruthy();
+    expect(dialog.textContent).toBe(dialogText);
+    expect(toast.success).toHaveBeenNthCalledWith(3, '已保存诊断文件');
+    expect(toast.success).toHaveBeenCalledTimes(3);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each(['Markdown', 'JSON'])('shows an error toast when copying %s fails', async (format) => {
+    setup();
+    const user = userEvent.setup();
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('Clipboard unavailable'));
+    render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={vi.fn()} />);
+    const copy = await screen.findByRole('button', { name: '复制 ' + format });
+    const dialog = screen.getByRole('dialog');
+    const dialogText = dialog.textContent;
+    await user.click(copy);
+    expect(dialog.textContent).toBe(dialogText);
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('无法写入剪贴板');
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it.each(['unsaved receipt', 'bridge rejection'])('shows an error toast on save failure (%s)', async (failure) => {
+    const bridge = setup();
+    if (failure === 'unsaved receipt') {
+      bridge.saveDiagnostics.mockResolvedValueOnce({ saved: false });
+    } else {
+      bridge.saveDiagnostics.mockRejectedValueOnce(new Error('Save unavailable'));
+    }
+    const user = userEvent.setup();
+    render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={vi.fn()} />);
+    const save = await screen.findByRole('button', { name: '保存文件' });
+    const dialog = screen.getByRole('dialog');
+    const dialogText = dialog.textContent;
+    await user.click(save);
+    expect(dialog.textContent).toBe(dialogText);
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('无法保存诊断文件');
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('leaves the save action available without showing a toast when saving is cancelled', async () => {
+    const bridge = setup();
+    bridge.saveDiagnostics.mockResolvedValueOnce({ saved: false, cancelled: true });
+    const user = userEvent.setup();
+    render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={vi.fn()} />);
+    const save = await screen.findByRole<HTMLButtonElement>('button', { name: '保存文件' });
+    const dialog = screen.getByRole('dialog');
+    const dialogText = dialog.textContent;
+    await user.click(save);
+    expect(bridge.saveDiagnostics).toHaveBeenCalledOnce();
+    expect(save.disabled).toBe(false);
+    expect(dialog.textContent).toBe(dialogText);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('stops the 18-second request, retries with a fresh ID and ignores the old response', async () => {

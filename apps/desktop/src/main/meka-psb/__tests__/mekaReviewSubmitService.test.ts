@@ -643,7 +643,7 @@ describe('Meka review submission', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(deps.scanCandidateChanges).toHaveBeenCalledTimes(2);
       expect(deps.request).toHaveBeenCalledExactlyOnceWith('/api/auto-review/candidates/resolve', expect.anything(), expect.anything());
-      await vi.advanceTimersByTimeAsync(4_499);
+      await vi.advanceTimersByTimeAsync(14_999);
       await expect(pending).resolves.toMatchObject({ warnings: ['[psb_resolve] 部分远程仓库返回的数据无法读取。'], candidates: [
         { targetType: 'local_p4', vcsState: 'ready', changedFiles: [{ path: 'game.ts' }] },
         { targetKey: slow.canonicalDir, scanError: '[p4_scan] 本地 P4 扫描超时，请重试。' },
@@ -651,6 +651,28 @@ describe('Meka review submission', () => {
       expect(deps.scanCandidateChanges.mock.calls[0][2].signal.aborted).toBe(true);
     } finally { vi.useRealTimers(); }
   });
+
+  it.each([['candidate list', 10_000], ['diagnostic report', 5_000]] as const)(
+    'includes results from a slow fast scan in the %s', async (entry, duration) => {
+      const { service, deps } = fixture();
+      const scan = deps.scanCandidateChanges.getMockImplementation()!;
+      deps.scanCandidateChanges.mockImplementationOnce(async (...args) => {
+        await new Promise(resolve => setTimeout(resolve, duration));
+        return scan(...args);
+      });
+      vi.useFakeTimers();
+      try {
+        const params = { sessionId: originSessionId };
+        const pending = entry === 'candidate list' ? service.listCandidates(params)
+          : service.listCandidatesForDiagnostics(params, new AbortController().signal);
+        await vi.advanceTimersByTimeAsync(duration);
+        await expect(pending).resolves.toMatchObject({ warnings: [], candidates: [
+          { vcsState: 'ready', changedFiles: [{ path: 'game.ts' }] },
+        ] });
+        expect(deps.scanCandidateChanges.mock.calls[0][2].signal.aborted).toBe(false);
+      } finally { vi.useRealTimers(); }
+    },
+  );
 
   it('flags local background scans for polling and runs diagnostics with the fast scan', async () => {
     const { service, deps } = fixture();
@@ -660,7 +682,7 @@ describe('Meka review submission', () => {
       candidates: [expect.objectContaining({ vcsState: 'scanning' })] });
     await service.listCandidatesForDiagnostics({ sessionId: originSessionId }, new AbortController().signal);
     expect(deps.scanCandidateChanges).toHaveBeenLastCalledWith(originSessionId, [local.canonicalDir], expect.anything(),
-      { mode: 'fast', forceRefresh: false });
+      { mode: 'fast', forceRefresh: false, diagnostics: true });
   });
 
   it('keeps host paths private and maps the same shared repository back to its scan and PSB receipt', async () => {
@@ -680,8 +702,10 @@ describe('Meka review submission', () => {
 
   it('resolves a fresh batch, sends the title and review scope, and notifies the board once', async () => {
     const { service, deps } = fixture();
-    await expect(service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game startup', submitSummary: 'Fix initialization',
-      reviewers: [' KAI@example.invalid ', ...reviewers], autoMerge: true, items: [{ ...item, allowReopenFromChangelists: [42] }] })).resolves.toEqual({ batchId: 'batch-1',
+    const analysisHint = 'Private analysis context';
+    const batch = { originSessionId, jiraKey, jiraTitle: 'Game startup', submitSummary: 'Fix initialization', analysisHint,
+      reviewers: [' KAI@example.invalid ', ...reviewers], autoMerge: true, items: [{ ...item, allowReopenFromChangelists: [42], analysisHint }] };
+    await expect(service.submitBatch(batch)).resolves.toEqual({ batchId: 'batch-1',
       submitTitle: 'SAGA-101 Game startup - Fix initialization', runs: [{ runId: 'run-1', repoKey: localCandidate.repoKey,
         targetKey: localCandidate.targetKey, attached: false, pipelineStage: 'collecting' }],
     });
@@ -693,6 +717,7 @@ describe('Meka review submission', () => {
       submitSummary: 'Fix initialization', submitTitle: 'SAGA-101 Game startup - Fix initialization', reviewers: ['kai@example.invalid'],
       autoMerge: true, sourceDeviceId: 'device-1', items: [{ bindLocalSession: true, selectedPaths: ['game.ts'],
         submitSummary: 'Fix initialization', allowReopenFromChangelists: [42] }] });
+    expect(JSON.stringify(deps.request.mock.calls.map(([, , body]) => body))).not.toMatch(/analysisHint|Private analysis context/u);
     expect(deps.notifySubmitted).toHaveBeenCalledTimes(1);
   });
 
@@ -797,15 +822,22 @@ describe('Meka review submission', () => {
   });
 
   it('passes only host-discovered file paths into the scope analyzer', async () => {
-    const { service, deps } = fixture();
+    const { deps } = fixture();
+    const requestAuxiliaryText = vi.fn(deps.scopeAnalyzerDeps().requestAuxiliaryText);
+    const service = createMekaReviewSubmitService({ ...deps, scopeAnalyzerDeps: () => ({ ...deps.scopeAnalyzerDeps(), requestAuxiliaryText }) });
     const { candidates } = await service.listCandidates({ sessionId: originSessionId });
     const spoofed = { ...candidates[0], changedFiles: [{ path: 'private.ts', action: 'edit' }] } satisfies MekaReviewCandidateRepo;
+    const analysisHint = 'Focus on the startup initialization';
     await expect(service.analyzeScope({ requestId: 'analysis-1', sessionId: originSessionId,
-      jira: { key: jiraKey, summary: 'Game startup', status: 'Open' }, candidates: [spoofed] })).resolves.toMatchObject({ ok: true });
+      jira: { key: jiraKey, summary: 'Game startup', status: 'Open' }, candidates: [spoofed], analysisHint })).resolves.toMatchObject({ ok: true });
+    expect(requestAuxiliaryText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      userPrompt: expect.stringContaining(JSON.stringify({ userAnalysisHint: analysisHint }).slice(1, -1)),
+    }));
     expect(deps.readCandidateDiff).toHaveBeenCalledExactlyOnceWith(originSessionId, candidates[0], 'game.ts', expect.anything());
     const trace = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'analyze-scope-trace');
     expect(trace).toMatchObject({ ok: true, durationMs: expect.any(Number) });
     expect(JSON.parse(trace!.message!)).toMatchObject({ mode: 'oneshot-fallback', fallback: 'no-native-route', turns: 0, status: 'OK' });
     expect(trace?.message).not.toMatch(/game\.ts|private\.ts|Game startup/u);
+    expect(JSON.stringify(listMekaReviewEvents({ sessionId: originSessionId }))).not.toContain(analysisHint);
   });
 });

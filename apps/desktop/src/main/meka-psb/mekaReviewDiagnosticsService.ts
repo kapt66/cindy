@@ -36,7 +36,7 @@ export interface MekaReviewDiagnosticsOptions { scope?: Scope; signal?: AbortSig
 
 export const MEKA_REVIEW_DIAGNOSTICS_TIMEOUT_MS = 15_000;
 const sectionTimeouts = {
-  environment: 3000, sessionAndRepos: 4000, p4Cli: 3000, recentEvents: 1000,
+  environment: 3000, sessionAndRepos: 8000, p4Cli: 3000, recentEvents: 1000,
   hostLogs: 2000, pluginRuntime: 1500, psbRuns: 3500, guestLocal: 2000,
 } satisfies Record<keyof Sections, number>;
 

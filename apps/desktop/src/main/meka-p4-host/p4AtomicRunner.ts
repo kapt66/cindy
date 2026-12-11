@@ -15,7 +15,8 @@ import { ensureSwarmReview, validateSwarmReviewers } from './p4SwarmClient.js';
 export { P4CliDiagnostic, type P4DiagnosticCode } from './p4CliDiscovery.js';
 
 export interface WorkspaceRequest { directory: string }
-export interface P4ScanOptions { mode?: 'fast' | 'reconcile'; includeUnopened?: boolean; forceRefresh?: boolean }
+export const P4_SCAN_TIMEOUT_MS = { fast: 15_000, reconcile: 85_000, diagnostics: 6_000 } as const;
+export interface P4ScanOptions { mode?: 'fast' | 'reconcile'; includeUnopened?: boolean; forceRefresh?: boolean; diagnostics?: boolean }
 export interface P4ScanResult {
   files: ScannedP4File[]; p4Client?: string; warnings: string[];
   vcsState: 'ready';
@@ -63,6 +64,7 @@ export interface P4ReviewBinding {
 export interface P4RunnerOptions extends P4Context {
   execP4?: ExecP4; cli?: P4CliProfile; review?: P4ReviewBinding;
   workspace?: WorkspaceFiles; revalidate?: () => Promise<void>; revalidateWrite?: () => Promise<void>;
+  scanIdentity?: string;
   onScanPhase?: (phase: 'p4_fast_scan' | 'p4_deep_scan', durationMs: number, result: { files: number } | P4CliDiagnostic) => void;
 }
 export type P4Record = Record<string, string>;
@@ -461,6 +463,38 @@ async function withinScanDeadline<T>(duration: number, parent: AbortSignal | und
   finally { clearTimeout(timer); signal.removeEventListener('abort', onAbort); }
 }
 
+type FastScanFlight = { controller: AbortController; result: Promise<P4ScanResult>; waiters: number };
+const fastScanFlights = new Map<string, Map<string, FastScanFlight>>();
+
+async function joinFastScan(root: string, identity: string, signal: AbortSignal, run: (signal: AbortSignal) => Promise<P4ScanResult>) {
+  signal.throwIfAborted();
+  let flights = fastScanFlights.get(root);
+  if (!flights) fastScanFlights.set(root, flights = new Map());
+  let flight = flights.get(identity);
+  if (!flight || flight.controller.signal.aborted) {
+    const controller = new AbortController();
+    const created: FastScanFlight = { controller, waiters: 0, result: Promise.resolve().then(() => run(controller.signal)) };
+    flight = created;
+    flights.set(identity, created);
+    const remove = () => {
+      if (flights.get(identity) === created) flights.delete(identity);
+      if (!flights.size && fastScanFlights.get(root) === flights) fastScanFlights.delete(root);
+    };
+    void created.result.then(remove, remove);
+  }
+  flight.waiters++;
+  let onAbort!: () => void;
+  const interrupted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try { return await Promise.race([flight.result, interrupted]); }
+  finally {
+    signal.removeEventListener('abort', onAbort);
+    if (--flight.waiters === 0) flight.controller.abort();
+  }
+}
+
 const reconciliationFlags = { add: '-a', edit: '-e', delete: '-d' } as const;
 type ReconcileAction = keyof typeof reconciliationFlags;
 type PrepareSelection = { paths: string[]; opened: ReviewFile[]; unopened: { path: string; action: ReconcileAction }[] };
@@ -590,38 +624,61 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
 
   async function fastScan(workspace: WorkspaceFiles, run: Run) {
     const warnings: string[] = [];
-    const [info] = await run(['info']);
+    const [infoOutcome, openedOutcome] = await Promise.allSettled([
+      run(['info']), opened(workspace, run, undefined, undefined, warnings),
+    ]);
+    if (infoOutcome.status === 'rejected') throw infoOutcome.reason;
+    const [info] = infoOutcome.value;
     if (!info?.clientName || info.clientName === '*unknown*' || !info.userName) {
       throw new P4CliDiagnostic('P4 workspace client is not configured', undefined, 'P4_CLIENT_UNCONFIGURED');
     }
-    const openedFiles = await opened(workspace, run, undefined, undefined, warnings);
+    if (openedOutcome.status === 'rejected') throw openedOutcome.reason;
+    const openedFiles = openedOutcome.value;
     const shelved = await shelvedChangelists(run, [...new Set(openedFiles.flatMap(file =>
       typeof file.changelist === 'number' ? [file.changelist] : []))]);
     return { openedFiles, shelved, p4Client: info.clientName, warnings };
   }
 
   const scanWorkspaceChanges = async (input: WorkspaceRequest & P4ScanOptions & { includeClient?: boolean }): Promise<P4ScanResult> => {
-    const reconcile = input.mode === 'reconcile' || input.includeUnopened === true;
+    const reconcile = !input.diagnostics && (input.mode === 'reconcile' || input.includeUnopened === true);
+    const refresh = !input.diagnostics && input.forceRefresh === true;
+    const share = !reconcile && !refresh && options.scanIdentity;
+    const duration = P4_SCAN_TIMEOUT_MS[input.diagnostics ? 'diagnostics' : reconcile ? 'reconcile' : 'fast'];
     let phase: 'p4_fast_scan' | 'p4_deep_scan' = 'p4_fast_scan';
     let started = performance.now();
     const reportPhase = (result: { files: number } | P4CliDiagnostic) =>
       options.onScanPhase?.(phase, Math.round(performance.now() - started), result);
     try {
-      const result = await withinScanDeadline(reconcile ? 85_000 : 4_000, options.signal, async deadline => {
+      assertCurrent(options);
+      const result = await withinScanDeadline(duration, options.signal, async deadline => {
         const workspace = options.workspace ?? await bindWorkspace(input.directory, options.authorizedRoot).catch(error => {
           throw new P4CliDiagnostic('P4 workspace directory could not be verified', { cause: error }, 'P4_WORKSPACE_PATH_INVALID');
         });
-        return withP4WorkspaceScan(workspace.root, deadline, signal => operation(input, async (workspace, run) => {
-          const { openedFiles, p4Client, warnings, shelved } = await fastScan(workspace, run);
-          signal.throwIfAborted();
-          if (!reconcile) return projectScan(openedFiles, p4Client, warnings, shelved);
-          reportPhase({ files: openedFiles.length });
-          phase = 'p4_deep_scan';
-          started = performance.now();
-          const changes = await workspaceChanges(workspace, run, { alreadyOpened: openedFiles, warnings, skipNestedGit: true, signal });
-          return projectScan([...changes.values()], p4Client, warnings, shelved);
-        }, signal, workspace));
+        const root = pathKey(workspace.root);
+        if (options.workspace && (pathKey(input.directory) !== root ||
+          (options.authorizedRoot && !containsPath(options.authorizedRoot, workspace.root)))) throw new Error('P4 workspace binding mismatch');
+        const runScan = (deadline: AbortSignal, waitOnly: boolean) => withP4WorkspaceScan(workspace.root, deadline, signal =>
+          operation(input, async (workspace, run) => {
+            const { openedFiles, p4Client, warnings, shelved } = await fastScan(workspace, run);
+            signal.throwIfAborted();
+            if (!reconcile) return projectScan(openedFiles, p4Client, warnings, shelved);
+            reportPhase({ files: openedFiles.length });
+            phase = 'p4_deep_scan';
+            started = performance.now();
+            const changes = await workspaceChanges(workspace, run, { alreadyOpened: openedFiles, warnings, skipNestedGit: true, signal });
+            return projectScan([...changes.values()], p4Client, warnings, shelved);
+          }, signal, workspace), waitOnly);
+        if (share) {
+          const result = await joinFastScan(root, share, deadline, signal =>
+            withinScanDeadline(P4_SCAN_TIMEOUT_MS.fast, signal, sharedDeadline => runScan(sharedDeadline, true)));
+          await options.revalidate?.();
+          await workspace.assertRoot();
+          return result;
+        }
+        if (reconcile || refresh) fastScanFlights.delete(root);
+        return runScan(deadline, !reconcile && !refresh);
       });
+      assertCurrent(options);
       reportPhase({ files: result.files.length });
       if (input.includeClient !== false) return result;
       const { p4Client: _client, ...withoutClient } = result;

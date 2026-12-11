@@ -27038,6 +27038,8 @@
     "aiAnalyzing": "Analyse läuft…",
     "aiCancel": "Analyse abbrechen",
     "aiNeedJira": "Zuerst einen Jira-Vorgang auswählen",
+    "analysisHintLabel": "Hinweis für die KI-Analyse",
+    "analysisHintPlaceholder": "Optional · Beschreibe das Ziel der Änderungen oder grenze die Dateiauswahl ein. Der Hinweis dient nur der KI-Analyse und wird nicht zur Prüfung eingereicht.",
     "aiNoChanges": "Keine geänderten Dateien für die Analyse",
     "aiFallbackError": "Die KI-Analyse wurde nicht abgeschlossen. Wähle die Dateien manuell aus.",
     "aiApplied": "Die KI hat relevante Dateien ausgewählt",
@@ -27165,7 +27167,8 @@
     "diagSave": "Datei speichern",
     "diagRerun": "Erneut prüfen",
     "diagClose": "Schließen",
-    "diagCopied": "Kopiert",
+    "diagCopiedMarkdown": "Diagnosebericht als Markdown kopiert",
+    "diagCopiedJson": "Diagnosebericht als JSON kopiert",
     "diagSaved": "Diagnosedatei gespeichert",
     "diagCopyFailed": "Kopieren in die Zwischenablage fehlgeschlagen",
     "diagSaveFailed": "Diagnosedatei konnte nicht gespeichert werden"

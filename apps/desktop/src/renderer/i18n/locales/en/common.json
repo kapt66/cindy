@@ -27038,6 +27038,8 @@
     "aiAnalyzing": "Analyzing…",
     "aiCancel": "Cancel analysis",
     "aiNeedJira": "Select a Jira issue first",
+    "analysisHintLabel": "AI analysis hint",
+    "analysisHintPlaceholder": "Optional · Describe the intent of your changes or narrow the file scope. This is only used for AI analysis and is not included in the review submission.",
     "aiNoChanges": "There are no changed files to analyze",
     "aiFallbackError": "AI analysis didn’t finish. Select the files manually.",
     "aiApplied": "AI selected related files",
@@ -27165,7 +27167,8 @@
     "diagSave": "Save file",
     "diagRerun": "Run again",
     "diagClose": "Close",
-    "diagCopied": "Copied",
+    "diagCopiedMarkdown": "Markdown diagnostic report copied",
+    "diagCopiedJson": "JSON diagnostic report copied",
     "diagSaved": "Diagnostic file saved",
     "diagCopyFailed": "Couldn’t write to the clipboard",
     "diagSaveFailed": "Couldn’t save the diagnostic file"

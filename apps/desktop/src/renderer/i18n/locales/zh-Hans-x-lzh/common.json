@@ -28885,6 +28885,8 @@
     "aiAnalyzing": "分析中…",
     "aiCancel": "取消分析",
     "aiNeedJira": "先择相关 Jira 单",
+    "analysisHintLabel": "AI 分析之提示",
+    "analysisHintPlaceholder": "可略 · 可述更易之意或所择之范围，惟供 AI 分析，不入送审之文",
     "aiNoChanges": "暂无变更文件可析",
     "aiFallbackError": "AI 分析未竟，请自行择文件",
     "aiApplied": "AI 已择相关文件",
@@ -29012,7 +29014,8 @@
     "diagSave": "存文件",
     "diagRerun": "再诊",
     "diagClose": "闭",
-    "diagCopied": "已录取",
+    "diagCopiedMarkdown": "Markdown 诊断报告已录",
+    "diagCopiedJson": "JSON 诊断报告已录",
     "diagSaved": "诊断文件已存",
     "diagCopyFailed": "不可写入剪贴板",
     "diagSaveFailed": "不可存诊断文件"

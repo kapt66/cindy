@@ -4,6 +4,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { IpcMainInvokeEvent } from 'electron';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MCP_APPS_INVOKE } from '../../../shared/mcpApps.js';
+import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../shared/meka-review-submit.js';
 import type { McprCallRequest } from '../../../shared/mcpr-plugin-capability.js';
 import { SHARED_MEKA_REVIEW_PROXY_OP } from '../../mcp-apps/sharedMekaReview.js';
 import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
@@ -111,6 +112,10 @@ it('validates the summary and preserves multiline details on the shared submissi
     .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
   await expect(invoke('submit-batch', { ...input, items: [{ ...item, description: 'x'.repeat(4001) }] }))
     .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(invoke('submit-batch', { ...input, analysisHint: 'Private notes', items: [item] }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(invoke('submit-batch', { ...input, items: [{ ...item, analysisHint: 'Private notes' }] }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
   expect(mocks.remoteInvoke).not.toHaveBeenCalled();
   mocks.remoteInvoke.mockResolvedValueOnce({ ok: true, result: { batchId: 'batch' } });
   const summary = ' Fix' + String.fromCharCode(10) + ' startup' + String.fromCharCode(0) + ' ';
@@ -123,6 +128,47 @@ it('validates the summary and preserves multiline details on the shared submissi
     input: { originSessionId, jiraKey: 'SAGA-101', requestId: expect.any(String), items: [{ ...item, submitSummary: 'Fix startup',
       description: 'Details:\n\n' + 'x'.repeat(3987) }] },
   }], expect.anything());
+});
+
+const scopeRequest = { sessionId: 'hint-session', deviceId, jira: { key: 'SAGA-101', summary: 'Game startup', status: 'Open' }, candidates: [] };
+
+it.each([
+  ['  Focus on the startup path.\n', 'Focus on the startup path.'],
+  [' \t\n ', undefined],
+  ['x'.repeat(MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH), 'x'.repeat(MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH)],
+])('passes a validated analysis hint through the shared IPC proxy', async (analysisHint, expected) => {
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: true, result: { ok: true, repos: [] } });
+  await expect(invoke('analyze-scope', { ...scopeRequest, analysisHint })).resolves.toEqual({ ok: true, repos: [] });
+  expect(mocks.remoteInvoke).toHaveBeenCalledExactlyOnceWith(deviceId, MCP_APPS_INVOKE, [scopeRequest.sessionId, {
+    op: SHARED_MEKA_REVIEW_PROXY_OP, action: 'analyze-scope',
+    input: { sessionId: scopeRequest.sessionId, jira: scopeRequest.jira, candidates: [], requestId: expect.any(String), analysisHint: expected },
+  }], expect.anything());
+});
+
+it.each([42, null, { text: 'invalid' }, 'x'.repeat(MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH + 1)])(
+  'rejects an invalid analysis hint before invoking either host', async analysisHint => {
+    await expect(invoke('analyze-scope', { ...scopeRequest, analysisHint })).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+    await expect(invoke('analyze-scope', { ...scopeRequest, deviceId: undefined, analysisHint }))
+      .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+    expect(mocks.remoteInvoke).not.toHaveBeenCalled();
+    expect(mocks.readOrigin).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps analysis hint text out of diagnostic events when the remote host echoes it', async () => {
+  const sessionId = 'hint-echo-session';
+  const analysisHint = 'ANALYSIS_HINT_ECHO';
+  const input = { ...scopeRequest, sessionId, analysisHint };
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'INVALID_PARAMS', message: analysisHint } })
+    .mockResolvedValueOnce({ ok: true, result: { ok: false, errorCode: analysisHint, errorMessage: analysisHint, repos: [] } });
+
+  await expect(invoke('analyze-scope', input)).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(invoke('analyze-scope', input)).resolves.toMatchObject({ ok: false });
+
+  const events = listMekaReviewEvents({ sessionId }).filter(event => event.action === 'analyze-scope');
+  expect(events).toHaveLength(4);
+  expect(events).toContainEqual(expect.objectContaining({ source: 'shared-proxy', errorCode: 'MEKA_REVIEW_INVALID_INPUT', ok: false }));
+  expect(JSON.stringify(events)).not.toContain(analysisHint);
 });
 
 it('retains PSB business codes and safe Chinese details through the shared review proxy', async () => {
@@ -318,12 +364,15 @@ it('returns the fast diagnostic snapshot while a capability probe and PSB resolu
     mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, localCandidates: [
       { canonicalDir, sourceKind: 'main_session', sessionId, sourceSessionIds: [sessionId] },
     ], linkedRemoteWorkspaces: [] });
-    mocks.scan.mockResolvedValue({ originSessionId: sessionId, results: [{ directory: canonicalDir, hasChanges: false, files: [] }] });
+    mocks.scan.mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 5_000));
+      return { originSessionId: sessionId, results: [{ directory: canonicalDir, hasChanges: false, files: [] }] };
+    });
     vi.stubGlobal('fetch', vi.fn(async (url: URL | string) => String(url).includes('/api/auto-review/candidates/resolve')
       ? new Promise<Response>(() => {}) : Response.json({ version: 'fixture' })));
 
     const pending = invoke('diagnose', { sessionId, jiraKey: 'SAGA-101' });
-    await vi.advanceTimersByTimeAsync(1_500);
+    await vi.advanceTimersByTimeAsync(5_000);
     await expect(pending).resolves.toMatchObject({ timedOut: false, sections: { sessionAndRepos: { status: 'partial', data: {
       eligible: true, candidates: [expect.objectContaining({ repoKind: 'p4' })],
       warnings: ['[psb_resolve] PSB 仓库查询超时，请重试。'],
@@ -333,7 +382,8 @@ it('returns the fast diagnostic snapshot while a capability probe and PSB resolu
       expect.objectContaining({ action: 'psb_resolve', timedOut: true }),
     ]) } } });
     expect(mocks.scan).toHaveBeenCalledWith(expect.anything(), sessionId, [canonicalDir], expect.any(Function),
-      expect.any(Function), expect.any(Function), expect.any(AbortSignal), true, { mode: 'fast', forceRefresh: false });
+      expect.any(Function), expect.any(Function), expect.any(AbortSignal), true,
+      { mode: 'fast', forceRefresh: false, diagnostics: true }, expect.any(String));
   } finally { vi.useRealTimers(); }
 });
 

@@ -8,6 +8,7 @@ import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Textarea } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
@@ -25,6 +26,7 @@ import type {
   MekaReviewSubmitBatchResponse,
   MekaReviewSubmitBridge,
 } from '../../../shared/meka-review-submit';
+import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../shared/meka-review-submit';
 import { MekaReviewAddRepoDialog } from './MekaReviewAddRepoDialog';
 import { MekaReviewJiraPickerDialog } from './MekaReviewJiraPickerDialog';
 import { MekaReviewRepoFilesDialog } from './MekaReviewRepoFilesDialog';
@@ -198,6 +200,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const submitting = task.submit.status === 'loading';
   const collabEmails = useCollabReviewerEmails(sessionId);
   const [jira, setJira] = useState<MekaReviewJiraIssue>();
+  const [analysisHint, setAnalysisHint] = useState('');
   const [repoDrafts, setRepoDrafts] = useState(() => new Map<string, RepoDraft>());
   const [expandedDetails, setExpandedDetails] = useState(() => new Set<string>());
   const [reviewerOptions, setReviewerOptions] = useState<MekaReviewReviewerOption[]>();
@@ -382,9 +385,10 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     void loadRepos('remote', false, [...extraRemoteProjectIds, projectId], projectId);
   };
 
-  const selectJira = (issue: MekaReviewJiraIssue) => {
-    if (issue.key !== jira?.key) {
+  const selectJira = (issue?: MekaReviewJiraIssue) => {
+    if (issue?.key !== jira?.key) {
       tasks.cancel('aiAnalyze');
+      setAnalysisHint('');
       setAnalysisFeedback(undefined);
       if (jira) {
         setRepoDrafts(new Map());
@@ -417,10 +421,12 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   };
   const analyze = () => {
     if (!bridge || !sessionId || !jira || !hasChanges || hasAnyLoading || tasks.hasAnyLoading() || addableTasks.hasAnyLoading()) return;
+    const trimmedHint = analysisHint.trim();
     setAnalysisFeedback(undefined);
     void tasks.run('aiAnalyze', async ({ request }) => {
       const result = await request((requestId) => bridge.analyzeScope({
         requestId, sessionId, jira, candidates: scannableRepos, ...(deviceId && { deviceId }),
+        ...(trimmedHint && { analysisHint: trimmedHint }),
         ...(extraRemoteProjectIds.length > 0 && { extraRemoteProjectIds }),
       }));
       if (!result.ok && !result.cancelled) throw new MekaReviewAnalysisError(result.errorCode, result.errorMessage);
@@ -699,6 +705,14 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
                 disabled={!bridge || !sessionId || submitting} onClick={(event) => openPicker({ type: 'jira' }, event.currentTarget)}>
                 {jira ? t('mekaReviewSubmit.changeJira', '更换') : t('mekaReviewSubmit.selectJira', '选择 Jira 单')}
               </Button>
+              {jira && (
+                <label className="mt-1 min-w-0 basis-full space-y-1">
+                  <span className="block text-12 text-[var(--text-secondary)]">{t('mekaReviewSubmit.analysisHintLabel', 'AI 分析提示')}</span>
+                  <Textarea className="block resize-none py-1.5" rows={2} maxLength={MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH}
+                    value={analysisHint} onChange={setAnalysisHint} disabled={analyzing || submitting}
+                    placeholder={t('mekaReviewSubmit.analysisHintPlaceholder', '可选 · 补充本次改动意图或筛选范围，仅用于 AI 自动分析，不计入提审')} />
+                </label>
+              )}
             </section>
 
             <section aria-labelledby={reposHeadingId} className="min-w-0 space-y-2">

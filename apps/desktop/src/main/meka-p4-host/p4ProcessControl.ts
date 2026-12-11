@@ -96,14 +96,15 @@ export function runP4Process(executable: string, args: string[], options: Proces
 const workspaceScanGate = new Map<string, { controller: AbortController; exited: Promise<void> }>();
 
 export async function withP4WorkspaceScan<T>(canonicalDir: string, signal: AbortSignal | undefined,
-  run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  run: (signal: AbortSignal) => Promise<T>, waitOnly = false): Promise<T> {
   const key = pathKey(canonicalDir);
-  const fence = AbortSignal.timeout(workspaceScanExitTimeoutMs);
+  const fence = waitOnly ? undefined : AbortSignal.timeout(workspaceScanExitTimeoutMs);
   while (workspaceScanGate.has(key)) {
     signal?.throwIfAborted();
     const previous = workspaceScanGate.get(key)!;
-    previous.controller.abort(new DOMException('P4 scan superseded', 'AbortError'));
-    const waiting = signal ? AbortSignal.any([signal, fence]) : fence;
+    if (!waitOnly) previous.controller.abort(new DOMException('P4 scan superseded', 'AbortError'));
+    const waiting = fence && signal ? AbortSignal.any([signal, fence]) : fence ?? signal;
+    if (!waiting) { await previous.exited; continue; }
     const rejectBusy = () => new P4CliDiagnostic('P4 workspace scan is still stopping. Retry in a moment.', undefined, 'P4_TIMEOUT');
     if (waiting.aborted) throw signal?.aborted ? signal.reason : rejectBusy();
     let onAbort!: () => void;

@@ -255,7 +255,8 @@ describe('controlled P4 operations', () => {
     await addUnopenedFiles(f);
     const result = await f.runner.scanWorkspaceChanges({ directory, ...options });
     expect(result).toMatchObject({ vcsState: 'ready', p4Client: 'dev', files: [{ path: 'a.txt' }] });
-    expect(f.calls.map(([command]) => command)).toEqual(['info', 'fstat', 'fstat']);
+    expect(f.calls.slice(0, 2).map(args => args[0] === 'info' ? 'info' : args.slice(0, 2).join(' ')).sort()).toEqual(['fstat -Ro', 'info']);
+    expect(f.calls.slice(2)).toEqual([['fstat', '-Rs', '-e', '7', '//...']]);
   });
 
   it('shares verified ancestors across all paths in one scan', async () => {
@@ -317,11 +318,61 @@ describe('controlled P4 operations', () => {
     expect(onScanPhase).toHaveBeenLastCalledWith('p4_deep_scan', expect.any(Number), expect.objectContaining({ code: 'P4_TIMEOUT' }));
   });
 
+  it('runs fast commands together and shares the scan while diagnostics can time out independently', async () => {
+    const workspace = await bindWorkspace(directory, directory);
+    const started = Promise.withResolvers<void>();
+    const info = Promise.withResolvers<P4Record[]>();
+    const opened = Promise.withResolvers<P4Record[]>();
+    const execP4 = vi.fn<ExecP4>(([command]) => {
+      if (execP4.mock.calls.length === 2) started.resolve();
+      return command === 'info' ? info.promise : opened.promise;
+    });
+    const scanIdentity = 'account-1:session-1';
+    const diagnostic = createP4AtomicRunner({ execP4, workspace, scanIdentity });
+    const business = createP4AtomicRunner({ execP4, workspace, scanIdentity });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const observer = expect(diagnostic.scanWorkspaceChanges({ directory, diagnostics: true, forceRefresh: true }))
+      .rejects.toMatchObject({ code: 'P4_TIMEOUT' });
+    await started.promise;
+    const result = business.scanWorkspaceChanges({ directory });
+    await vi.advanceTimersByTimeAsync(6_000);
+    await observer;
+    expect(execP4.mock.calls.map(([args]) => args[0]).sort()).toEqual(['fstat', 'info']);
+    expect(execP4.mock.calls.every(([, context]) => !context.signal?.aborted)).toBe(true);
+    info.resolve([{ clientName: 'dev', userName: 'user' }]);
+    opened.resolve([]);
+    await expect(result).resolves.toMatchObject({ p4Client: 'dev', vcsState: 'ready' });
+    expect(execP4).toHaveBeenCalledTimes(2);
+    await business.scanWorkspaceChanges({ directory });
+    expect(execP4).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not share a different account scan or supersede the scan it is observing', async () => {
+    const workspace = await bindWorkspace(directory, directory);
+    const started = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const firstP4 = vi.fn<ExecP4>(async ([command]) => {
+      started.resolve();
+      await released.promise;
+      return command === 'info' ? [{ clientName: 'first', userName: 'user' }] : [];
+    });
+    const secondP4 = vi.fn<ExecP4>(async ([command]) => command === 'info' ? [{ clientName: 'second', userName: 'user' }] : []);
+    const first = createP4AtomicRunner({ execP4: firstP4, workspace, scanIdentity: 'account-1' }).scanWorkspaceChanges({ directory });
+    await started.promise;
+    const second = createP4AtomicRunner({ execP4: secondP4, workspace, scanIdentity: 'account-2' })
+      .scanWorkspaceChanges({ directory, diagnostics: true });
+    expect(secondP4).not.toHaveBeenCalled();
+    expect(firstP4.mock.calls.every(([, context]) => !context.signal?.aborted)).toBe(true);
+    released.resolve();
+    await expect(first).resolves.toMatchObject({ p4Client: 'first' });
+    await expect(second).resolves.toMatchObject({ p4Client: 'second' });
+  });
+
   it('terminates a superseded P4 process tree and opens the gate only after close', async () => {
     const executable = path.join(root, 'test-p4');
     await writeFile(executable, 'fixture executable');
     const runner = createP4AtomicRunner({ cli: { executable, sha256: hash('fixture executable'), env: {}, writableRoots: [directory] } });
-    const child = p4Child();
+    const children = [p4Child(undefined, 99_998), p4Child()];
     const started = Promise.withResolvers<void>();
     const killing = Promise.withResolvers<void>();
     const taskkill = vi.mocked(execFile).mockImplementation((...args) => {
@@ -333,23 +384,26 @@ describe('controlled P4 operations', () => {
       if (signal === 'SIGKILL') killing.resolve();
       return true;
     });
-    const launch = vi.mocked(spawn).mockImplementationOnce(() => {
+    const launch = vi.mocked(spawn).mockImplementationOnce(() => children[0]).mockImplementationOnce(() => {
       started.resolve();
-      return child;
+      return children[1];
     }).mockImplementation((_, args) => p4Child(args?.[7] === 'info' ? '{"clientName":"dev","userName":"user"}' : ''));
     try {
       const first = expect(runner.scanWorkspaceChanges({ directory })).rejects.toThrow();
       await started.promise;
-      const second = runner.scanWorkspaceChanges({ directory });
+      const second = runner.scanWorkspaceChanges({ directory, forceRefresh: true });
       await killing.promise;
-      expect(launch).toHaveBeenCalledTimes(1);
+      expect(launch).toHaveBeenCalledTimes(2);
       if (process.platform === 'win32') expect(taskkill).toHaveBeenCalledWith(expect.stringMatching(/taskkill.exe$/iu),
-        ['/PID', '99999', '/T', '/F'], expect.objectContaining({ windowsHide: true, shell: false, timeout: 3_000 }), expect.any(Function));
-      else expect(group).toHaveBeenCalledWith(-99_999, 'SIGKILL');
-      child.emit('close', null, 'SIGKILL');
+        ['/PID', '99998', '/T', '/F'], expect.objectContaining({ windowsHide: true, shell: false, timeout: 3_000 }), expect.any(Function));
+      else expect(group).toHaveBeenCalledWith(-99_998, 'SIGKILL');
+      children[0].emit('close', null, 'SIGKILL');
+      await Promise.resolve();
+      expect(launch).toHaveBeenCalledTimes(2);
+      children[1].emit('close', null, 'SIGKILL');
       await first;
       await expect(second).resolves.toMatchObject({ vcsState: 'ready' });
-      expect(launch).toHaveBeenCalledTimes(3);
+      expect(launch).toHaveBeenCalledTimes(4);
     } finally {
       launch.mockReset();
       taskkill.mockReset();

@@ -27027,6 +27027,8 @@
     "aiAnalyzing": "Menganalisis…",
     "aiCancel": "Batalkan analisis",
     "aiNeedJira": "Pilih isu Jira terlebih dahulu",
+    "analysisHintLabel": "Petunjuk analisis AI",
+    "analysisHintPlaceholder": "Opsional · Jelaskan tujuan perubahan atau batasi cakupan berkas. Petunjuk ini hanya digunakan untuk analisis AI dan tidak disertakan dalam pengajuan peninjauan.",
     "aiNoChanges": "Tidak ada berkas yang berubah untuk dianalisis",
     "aiFallbackError": "Analisis AI belum selesai. Pilih berkas secara manual.",
     "aiApplied": "AI telah memilih berkas terkait",
@@ -27154,7 +27156,8 @@
     "diagSave": "Simpan berkas",
     "diagRerun": "Jalankan lagi",
     "diagClose": "Tutup",
-    "diagCopied": "Disalin",
+    "diagCopiedMarkdown": "Laporan diagnosis disalin dalam format Markdown",
+    "diagCopiedJson": "Laporan diagnosis disalin dalam format JSON",
     "diagSaved": "Berkas diagnosis disimpan",
     "diagCopyFailed": "Tidak dapat menyalin ke papan klip",
     "diagSaveFailed": "Tidak dapat menyimpan berkas diagnosis"

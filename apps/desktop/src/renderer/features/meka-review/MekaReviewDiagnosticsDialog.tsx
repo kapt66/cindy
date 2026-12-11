@@ -7,6 +7,7 @@ import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 
@@ -25,7 +26,6 @@ type Collection =
   | { status: 'loading' | 'cancelled' | 'timeout' | 'unavailable' }
   | { status: 'error'; cause: unknown }
   | { status: 'success'; report: MekaReviewDiagnosticsReport };
-type ExportFeedback = 'copied' | 'saved' | 'copyFailed' | 'saveFailed';
 type ExportAction = 'markdown' | 'json' | 'save';
 
 const COLLECTION_TIMEOUT_MS = 18_000;
@@ -38,7 +38,6 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
   const bridge = window.electronAPI?.mekaReviewSubmit;
   const [collection, setCollection] = useState<Collection>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
-  const [feedback, setFeedback] = useState<ExportFeedback>();
   const [exporting, setExporting] = useState(false);
   const abortCollection = useRef<() => void>(undefined);
   const opener = useRef<HTMLElement | null>(null);
@@ -91,29 +90,33 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
   }, [attempt, bridge, deviceId, sessionId]);
 
   const rerun = () => {
-    setFeedback(undefined);
     setCollection({ status: 'loading' });
     setAttempt((value) => value + 1);
   };
 
   const exportReport = async (action: ExportAction) => {
     if (!report || exporting) return;
+    const failureMessage = action === 'save'
+      ? t('mekaReviewSubmit.diagSaveFailed', '无法保存诊断文件')
+      : t('mekaReviewSubmit.diagCopyFailed', '无法写入剪贴板');
     setExporting(true);
-    setFeedback(undefined);
     try {
       if (action === 'save') {
-        if (!bridge?.saveDiagnostics) {
-          setFeedback('saveFailed');
-          return;
+        const receipt = await bridge?.saveDiagnostics?.({ format: 'markdown', content: report.markdown });
+        if (receipt?.cancelled) return;
+        if (receipt?.saved) {
+          toast.success(t('mekaReviewSubmit.diagSaved', '已保存诊断文件'));
+        } else {
+          toast.error(failureMessage);
         }
-        const receipt = await bridge.saveDiagnostics({ format: 'markdown', content: report.markdown });
-        if (!receipt.cancelled) setFeedback(receipt.saved ? 'saved' : 'saveFailed');
       } else {
         await navigator.clipboard.writeText(action === 'markdown' ? report.markdown : JSON.stringify(report, null, 2));
-        setFeedback('copied');
+        toast.success(action === 'markdown'
+          ? t('mekaReviewSubmit.diagCopiedMarkdown', '已复制 Markdown 诊断报告')
+          : t('mekaReviewSubmit.diagCopiedJson', '已复制 JSON 诊断报告'));
       }
     } catch {
-      setFeedback(action === 'save' ? 'saveFailed' : 'copyFailed');
+      toast.error(failureMessage);
     } finally {
       setExporting(false);
     }
@@ -142,11 +145,6 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     psbRuns: t('mekaReviewSubmit.diagPsbRuns', 'PSB 提审单'),
     guestLocal: t('mekaReviewSubmit.diagGuestLocal', '共享访客本地状态'),
   } satisfies Record<keyof MekaReviewDiagnosticsReport['sections'], string>;
-  const exportFailed = feedback === 'copyFailed' || feedback === 'saveFailed';
-  const feedbackText = feedback === 'copied' ? t('mekaReviewSubmit.diagCopied', '已复制')
-    : feedback === 'saved' ? t('mekaReviewSubmit.diagSaved', '已保存诊断文件')
-    : feedback === 'copyFailed' ? t('mekaReviewSubmit.diagCopyFailed', '无法写入剪贴板')
-    : feedback === 'saveFailed' ? t('mekaReviewSubmit.diagSaveFailed', '无法保存诊断文件') : undefined;
   const ipcError = collection.status === 'error' ? extractIpcError(collection.cause) : null;
   const timedOut = collection.status === 'timeout' || ipcError?.code === 'MEKA_REVIEW_TIMEOUT' || ipcError?.code === 'DEVICE_LINK_TIMEOUT';
   const failure = timedOut ? t('mekaReviewSubmit.diagTimeout', '诊断超时，可重新诊断')
@@ -233,9 +231,6 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
             </>}
           </div>
           <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-5 py-3">
-            {feedbackText && <p role={exportFailed ? 'alert' : 'status'} className={cn('basis-full text-12', exportFailed ? DANGER : 'text-[var(--text-secondary)]')}>
-              {feedbackText}
-            </p>}
             {report && <div className="flex flex-wrap gap-2">
               <Button variant="cta" size="sm" disabled={exporting} onClick={() => void exportReport('markdown')}>
                 <Clipboard size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagCopyMarkdown', '复制 Markdown')}

@@ -293,9 +293,11 @@ describe('Meka workspace candidate discovery and scan', () => {
       ],
     });
     const commandsFor = (root: string) => execP4.mock.calls.filter(([, context]) => context.directory === root).map(([[command]]) => command);
-    expect(commandsFor(failed)).toEqual(['info']);
-    expect(commandsFor(dirty)).toEqual(['info', 'fstat', 'fstat', 'reconcile']);
-    expect(commandsFor(clean)).toEqual(['info', 'fstat', 'reconcile']);
+    for (const [root, laterCommands] of [[failed, []], [dirty, ['fstat', 'reconcile']], [clean, ['reconcile']]] as const) {
+      const commands = commandsFor(root);
+      expect(commands.slice(0, 2).sort()).toEqual(['fstat', 'info']);
+      expect(commands.slice(2)).toEqual(laterCommands);
+    }
     expect(execP4.mock.calls.filter(([[command]]) => command === 'reconcile').map(([args]) => args.slice(0, -1)))
       .toEqual(Array.from({ length: 2 }, () => ['reconcile', '-n', '-l', '-e', '-a', '-d', '-m', '-f']));
     expect(listMekaReviewEvents({ sessionId: 'lead' })).toEqual(expect.arrayContaining([

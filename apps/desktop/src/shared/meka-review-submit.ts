@@ -138,10 +138,13 @@ export interface MekaReviewFileDiffResponse {
   binary?: boolean;
 }
 
+export const MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH = 1000;
+
 export interface MekaReviewScopeAnalyzeRequest {
   requestId?: string;
   sessionId: string;
   jira: Pick<MekaReviewJiraIssue, 'key' | 'summary' | 'status' | 'issueType' | 'description'>;
+  analysisHint?: string;
   candidates: MekaReviewCandidateRepo[];
   extraRemoteProjectIds?: string[];
 }

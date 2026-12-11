@@ -374,7 +374,7 @@ type CandidateScanResult = Omit<MekaP4CandidateChanges, 'results'> & { results: 
 
 export async function scanCandidateChanges(deps: CandidateDeps, sessionId: string, directories: string[],
   isCurrent: () => boolean, assertCurrent: () => void, revalidateOrigin: () => Promise<void>,
-  signal: AbortSignal, nativeOrigin = false, scanOptions: P4ScanOptions = {}): Promise<CandidateScanResult | null> {
+  signal: AbortSignal, nativeOrigin = false, scanOptions: P4ScanOptions = {}, scanScope?: string): Promise<CandidateScanResult | null> {
   const account = getActiveAppSession();
   const candidates = await collectCandidateWorkspaces(deps, sessionId, assertCurrent, false, nativeOrigin);
   assertCurrent();
@@ -401,6 +401,7 @@ export async function scanCandidateChanges(deps: CandidateDeps, sessionId: strin
         getActiveAppSession().dataOwnerId === account.dataOwnerId;
       const runner = createP4AtomicRunner({ execP4: deps.execP4, cli: profile, authorizedRoot: root, workspace, isCurrent: accountCurrent,
         signal, revalidate: revalidateOrigin,
+        scanIdentity: scanScope === undefined ? undefined : JSON.stringify([scanScope, account.generation, account.dataOwnerId, sessionId]),
         onScanPhase: (action, durationMs, outcome) => {
           if (!accountCurrent()) return;
           const error = outcome instanceof P4CliDiagnostic ? outcome : null;

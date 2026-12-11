@@ -16,6 +16,7 @@ import type {
   MekaReviewSubmitBatchResponse,
   MekaReviewSubmitBridge,
 } from '../../../../shared/meka-review-submit';
+import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../../shared/meka-review-submit';
 import { MekaReviewSubmitDialog } from '../MekaReviewSubmitDialog';
 import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
 import { openMekaReviewDialog } from '../openMekaReviewDialog';
@@ -717,6 +718,38 @@ describe('MekaReviewSubmitDialog', () => {
     }
   });
 
+  it('shows the optional hint after Jira selection and sends it only to analysis', async () => {
+    const { user, onSubmitted } = renderDialog();
+    await screen.findByText('GameDepot');
+    const jiraField = within(screen.getByRole('region', { name: 'Jira 单' }));
+    expect(jiraField.queryByRole('textbox', { name: 'AI 分析提示' })).toBeNull();
+    await selectJira(user);
+    await selectReviewer(user);
+    const hint = jiraField.getByRole('textbox', { name: 'AI 分析提示' });
+    expect(hint).toHaveProperty('value', '');
+    expect(hint).toHaveProperty('maxLength', MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH);
+
+    await user.type(hint, '   ');
+    await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
+    await within(repoRow('GameDepot')).findByText('已选 1 / 共 2 个文件');
+    expect(bridge.analyzeScope.mock.calls[0][0]).not.toHaveProperty('analysisHint');
+    expect(screen.getByRole('button', { name: '发起提审' })).toHaveProperty('disabled', false);
+
+    await user.clear(hint);
+    await user.type(hint, '  只分析登录相关变更  ');
+    await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
+    expect(bridge.analyzeScope).toHaveBeenLastCalledWith(expect.objectContaining({ analysisHint: '只分析登录相关变更' }));
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    expect(onSubmitted).toHaveBeenCalledWith(submitted);
+    const [request] = bridge.submitBatch.mock.calls[0];
+    expect(request).not.toHaveProperty('analysisHint');
+    expect(request.items).toEqual([expect.objectContaining({
+      submitSummary: analysis.repos[0].suggestedSummary,
+      description: analysis.repos[0].suggestedDetail,
+    })]);
+    expect(JSON.stringify(request)).not.toContain('只分析登录相关变更');
+  });
+
   it('fills summaries and multiline details by repository, permits edits, and sends them on their items', async () => {
     const { user, onSubmitted } = renderDialog();
     await screen.findByText('GameDepot');
@@ -782,7 +815,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(onSubmitted).toHaveBeenCalledWith(submitted);
   });
 
-  it('clears generated and manual summaries on Jira change and cancels stale analysis', async () => {
+  it('clears the hint and repository drafts on Jira change and cancels stale analysis', async () => {
     const { user } = renderDialog();
     await screen.findByText('GameDepot');
     await selectJira(user);
@@ -798,6 +831,7 @@ describe('MekaReviewSubmitDialog', () => {
     const depot = within(repoRow('GameDepot'));
     await user.click(depot.getByRole('button', { name: '详细说明 · 已填' }));
     expect(depot.getByRole('textbox', { name: '详细说明' })).toHaveProperty('value', analysis.repos[0].suggestedDetail);
+    await user.type(screen.getByRole('textbox', { name: 'AI 分析提示' }), '仅分析旧单相关变更');
     let resolveAnalysis!: (result: MekaReviewScopeAnalyzeResult) => void;
     bridge.analyzeScope.mockReturnValueOnce(new Promise((resolve) => { resolveAnalysis = resolve; }));
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
@@ -806,6 +840,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(status.textContent).toBe('');
     await user.click(screen.getByRole('button', { name: '更换' }));
     await user.click(await screen.findByRole('option', { name: /SAGA2-102/ }));
+    expect(screen.getByRole('textbox', { name: 'AI 分析提示' })).toHaveProperty('value', '');
     expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ requestId: bridge.analyzeScope.mock.calls[1][0].requestId });
     await act(async () => resolveAnalysis({ ...analysis, repos: [{ ...analysis.repos[0], selectedPaths: [] }] }));
     expect(status.textContent).toBe('');

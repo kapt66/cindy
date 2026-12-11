@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 
 export const TASK_TIMEOUT_MS = {
-  reposLocal: 25_000, reposRemote: 25_000, reviewers: 15_000, jiraSearch: 15_000, fileDiff: 15_000, aiAnalyze: 90_000, submit: 60_000,
+  reposLocal: 25_000, reposRemote: 25_000, reviewers: 15_000, jiraSearch: 15_000, fileDiff: 15_000, aiAnalyze: 90_000, submit: 120_000,
 } as const;
 export const REPO_SCAN_TIMEOUT_MS = 15_000;
 export const REPO_RECONCILE_TIMEOUT_MS = 90_000;

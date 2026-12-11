@@ -27053,6 +27053,8 @@
     "aiAnalyzing": "Analyse en cours…",
     "aiCancel": "Annuler l’analyse",
     "aiNeedJira": "Sélectionne d’abord un ticket Jira",
+    "analysisHintLabel": "Indication pour l’analyse par IA",
+    "analysisHintPlaceholder": "Facultatif · Précisez l’objectif des modifications ou le périmètre des fichiers à examiner. Cette indication sert uniquement à l’analyse par IA et ne figure pas dans la demande de revue.",
     "aiNoChanges": "Aucun fichier modifié à analyser",
     "aiFallbackError": "L’analyse par l’IA n’a pas abouti. Sélectionne les fichiers manuellement.",
     "aiApplied": "L’IA a sélectionné les fichiers pertinents",
@@ -27180,7 +27182,8 @@
     "diagSave": "Enregistrer le fichier",
     "diagRerun": "Relancer le diagnostic",
     "diagClose": "Fermer",
-    "diagCopied": "Copié",
+    "diagCopiedMarkdown": "Rapport de diagnostic copié au format Markdown",
+    "diagCopiedJson": "Rapport de diagnostic copié au format JSON",
     "diagSaved": "Fichier de diagnostic enregistré",
     "diagCopyFailed": "Impossible de copier dans le presse-papiers",
     "diagSaveFailed": "Impossible d’enregistrer le fichier de diagnostic"
