@@ -27036,6 +27036,7 @@
     "aiResultNoSelection": "Analisis AI selesai. Tidak ada berkas yang dipilih otomatis.",
     "aiResultNoMatch": "Analisis AI selesai. Tidak ada berkas yang diubah yang cocok dengan isu Jira ini. Pilih berkas secara manual.",
     "aiResultDrafts": "Teks pengajuan telah disusun untuk {{drafts}} repositori.",
+    "aiResultProtected": "Pilihan berkas manual atau teks untuk {{repos}} repositori dipertahankan.",
     "aiResultNumbered": "{{skipped}} berkas yang direkomendasikan ada di daftar perubahan bernomor. Pilih secara manual di “Pilih berkas”.",
     "aiResultBlocked": "{{skipped}} berkas yang direkomendasikan terkunci atau berkonflik sehingga tidak dapat dipilih otomatis.",
     "repoKindP4": "P4",

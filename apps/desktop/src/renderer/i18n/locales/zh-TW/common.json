@@ -27039,6 +27039,7 @@
     "aiResultNoSelection": "AI 分析完成：未自動勾選檔案。",
     "aiResultNoMatch": "AI 分析完成：未找到與目前 Jira 單相符的變更檔案，請手動選擇。",
     "aiResultDrafts": "已產生 {{drafts}} 個儲存庫的提交說明。",
+    "aiResultProtected": "已保留 {{repos}} 個儲存庫的手動勾選或文字。",
     "aiResultNumbered": "{{skipped}} 個建議檔案位於已編號的 CL，請在「選擇檔案」中手動勾選。",
     "aiResultBlocked": "{{skipped}} 個建議檔案已鎖定或有衝突，無法自動勾選。",
     "repoKindP4": "P4",

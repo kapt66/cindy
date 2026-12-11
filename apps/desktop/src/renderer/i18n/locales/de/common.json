@@ -27047,6 +27047,7 @@
     "aiResultNoSelection": "KI-Analyse abgeschlossen. Es wurden keine Dateien automatisch ausgewählt.",
     "aiResultNoMatch": "KI-Analyse abgeschlossen. Keine geänderte Datei passt zu diesem Jira-Vorgang. Wähle die Dateien manuell aus.",
     "aiResultDrafts": "Einreichungstext für {{drafts}} Repositorys erstellt.",
+    "aiResultProtected": "Die manuelle Dateiauswahl oder Beschreibung für {{repos}} Repositorys wurde beibehalten.",
     "aiResultNumbered": "{{skipped}} empfohlene Dateien befinden sich in nummerierten Changelists. Wähle sie unter „Dateien auswählen“ manuell aus.",
     "aiResultBlocked": "{{skipped}} empfohlene Dateien sind gesperrt oder haben Konflikte und konnten nicht automatisch ausgewählt werden.",
     "repoKindP4": "P4",

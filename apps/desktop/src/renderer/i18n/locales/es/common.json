@@ -27062,6 +27062,7 @@
     "aiResultNoSelection": "Análisis con IA completado. No se ha seleccionado ningún archivo automáticamente.",
     "aiResultNoMatch": "Análisis con IA completado. Ningún archivo modificado coincide con esta incidencia de Jira. Selecciona los archivos manualmente.",
     "aiResultDrafts": "Se ha redactado el texto de envío para {{drafts}} repositorios.",
+    "aiResultProtected": "Se conservaron la selección manual de archivos o el texto de {{repos}} repositorios.",
     "aiResultNumbered": "Hay {{skipped}} archivos recomendados en listas de cambios numeradas. Selecciónalos manualmente en «Seleccionar archivos».",
     "aiResultBlocked": "Hay {{skipped}} archivos recomendados bloqueados o con conflictos que no se han podido seleccionar automáticamente.",
     "repoKindP4": "P4",

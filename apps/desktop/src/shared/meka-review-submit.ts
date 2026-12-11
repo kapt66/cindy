@@ -140,11 +140,18 @@ export interface MekaReviewFileDiffResponse {
 
 export const MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH = 1000;
 
+export interface MekaReviewScopeLockedRepo {
+  targetKey: string;
+  selectedPaths: string[];
+  preserveText?: boolean;
+}
+
 export interface MekaReviewScopeAnalyzeRequest {
   requestId?: string;
   sessionId: string;
   jira: Pick<MekaReviewJiraIssue, 'key' | 'summary' | 'status' | 'issueType' | 'description'>;
   analysisHint?: string;
+  lockedRepos?: MekaReviewScopeLockedRepo[];
   candidates: MekaReviewCandidateRepo[];
   extraRemoteProjectIds?: string[];
 }

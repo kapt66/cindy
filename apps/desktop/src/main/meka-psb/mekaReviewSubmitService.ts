@@ -849,8 +849,20 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               sharedBindings.some(binding => binding.remoteProjectId === row.remoteProjectId)))) &&
             (originScope.kind !== 'local_session' || row.sourceKind !== 'account_remote_project' || !extras ||
               (row.remoteProjectId && extras.has(row.remoteProjectId))));
+          const locks = new Map(params.lockedRepos?.map(lock => [lock.targetKey, lock]));
+          const lockedRepos = candidates.flatMap(candidate => {
+            const lock = locks.get(visibleTarget(candidate));
+            if (!lock) return [];
+            const changed = new Set(candidate.changedFiles.map(file => file.path));
+            return [{ ...lock, targetKey: candidate.targetKey, selectedPaths: lock.selectedPaths.filter(path => changed.has(path)) }];
+          });
           const { sessionId, jira, analysisHint } = params;
-          const result = await analyzeMekaReviewScope({ sessionId, jira, analysisHint, candidates }, {
+          if (lockedRepos.length) {
+            const textOnly = lockedRepos.filter(lock => lock.selectedPaths.length && !lock.preserveText).length;
+            recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'ipc', action: 'analyze-scope-locks', sessionId, ok: true,
+              message: JSON.stringify({ textOnly, skipped: lockedRepos.length - textOnly }) });
+          }
+          const result = await analyzeMekaReviewScope({ sessionId, jira, analysisHint, candidates, lockedRepos }, {
             ...deps.scopeAnalyzerDeps(params.sessionId, ctx),
             readCandidateFileDiff: (candidate, filePath, signal) => readAnalysisDiff(params.sessionId, candidate, filePath, {
               signal,

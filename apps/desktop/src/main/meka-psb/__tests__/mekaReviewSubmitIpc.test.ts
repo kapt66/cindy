@@ -296,6 +296,10 @@ it('validates the summary and preserves multiline details on the shared submissi
     .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
   await expect(invoke('submit-batch', { ...input, items: [{ ...item, analysisHint: 'Private notes' }] }))
     .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(invoke('submit-batch', { ...input, lockedRepos: [], items: [item] }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(invoke('submit-batch', { ...input, items: [{ ...item, lockedRepos: [] }] }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
   expect(mocks.remoteInvoke).not.toHaveBeenCalled();
   mocks.remoteInvoke.mockResolvedValueOnce({ ok: true, result: { batchId: 'batch' } });
   const summary = ' Fix' + String.fromCharCode(10) + ' startup' + String.fromCharCode(0) + ' ';
@@ -323,6 +327,34 @@ it.each([
     op: SHARED_MEKA_REVIEW_PROXY_OP, action: 'analyze-scope',
     input: { sessionId: scopeRequest.sessionId, jira: scopeRequest.jira, candidates: [], requestId: expect.any(String), analysisHint: expected },
   }], expect.anything());
+});
+
+it.each([undefined, [], ' \t\n '])('omits blank locked repo input on the shared proxy', async lockedRepos => {
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: true, result: { ok: true, repos: [] } });
+  await expect(invoke('analyze-scope', { ...scopeRequest, lockedRepos })).resolves.toMatchObject({ ok: true });
+  expect(mocks.remoteInvoke.mock.calls[0]?.[2]?.[1]?.input).not.toHaveProperty('lockedRepos');
+});
+
+it('preserves a validated locked repository list across shared IPC', async () => {
+  const lockedRepos = [{ targetKey: 'opaque', selectedPaths: ['x.ts'], preserveText: true }, { targetKey: 'cleared', selectedPaths: [] }];
+  mocks.remoteInvoke.mockResolvedValueOnce({ ok: true, result: { ok: true, repos: [] } });
+  await expect(invoke('analyze-scope', { ...scopeRequest, lockedRepos })).resolves.toMatchObject({ ok: true });
+  expect(mocks.remoteInvoke.mock.calls[0]?.[2]?.[1]?.input).toMatchObject({ lockedRepos });
+});
+
+it.each([
+  { targetKey: 'opaque', selectedPaths: [] },
+  [{ targetKey: ' ', selectedPaths: [] }],
+  [{ targetKey: 'opaque', selectedPaths: ['../unsafe.ts'] }],
+  [{ targetKey: 'opaque', selectedPaths: ['x.ts'], preserveText: 'yes' }],
+  [{ targetKey: 'opaque', selectedPaths: Array.from({ length: 513 }, () => 'x.ts') }],
+  Array.from({ length: 257 }, (_, i) => ({ targetKey: 'repo-' + i, selectedPaths: [] })),
+  [{ targetKey: 'opaque', selectedPaths: [] }, { targetKey: 'opaque', selectedPaths: ['x.ts'] }],
+].map(lockedRepos => ({ lockedRepos })))('rejects invalid locked repository input before dispatch', async ({ lockedRepos }) => {
+  await expect(invoke('analyze-scope', { ...scopeRequest, lockedRepos })).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  await expect(invoke('analyze-scope', { ...scopeRequest, deviceId: undefined, lockedRepos })).rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  expect(mocks.remoteInvoke).not.toHaveBeenCalled();
+  expect(mocks.readOrigin).not.toHaveBeenCalled();
 });
 
 it.each([42, null, { text: 'invalid' }, 'x'.repeat(MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH + 1)])(

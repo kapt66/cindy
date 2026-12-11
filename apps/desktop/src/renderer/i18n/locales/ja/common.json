@@ -27039,6 +27039,7 @@
     "aiResultNoSelection": "AI 分析完了。ファイルは自動選択されませんでした。",
     "aiResultNoMatch": "AI 分析完了。この Jira Issue に該当する変更ファイルはありませんでした。手動で選択してください。",
     "aiResultDrafts": "{{drafts}} 件のリポジトリの提出用テキストを作成しました。",
+    "aiResultProtected": "{{repos}} 件のリポジトリで手動のファイル選択または入力内容を保持しました。",
     "aiResultNumbered": "推奨された {{skipped}} 件のファイルは番号付きチェンジリストにあります。「ファイルを選択」で手動選択してください。",
     "aiResultBlocked": "推奨された {{skipped}} 件のファイルはロック中か競合しているため、自動選択できませんでした。",
     "repoKindP4": "P4",

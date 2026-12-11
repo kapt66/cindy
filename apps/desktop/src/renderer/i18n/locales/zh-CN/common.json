@@ -27039,6 +27039,7 @@
     "aiResultNoSelection": "AI 分析完成：未自动勾选文件。",
     "aiResultNoMatch": "AI 分析完成：未发现与当前 Jira 单匹配的改动文件，请手动选择。",
     "aiResultDrafts": "已生成 {{drafts}} 个仓库的提交文案。",
+    "aiResultProtected": "已保留 {{repos}} 个仓库的人工勾选或文案。",
     "aiResultNumbered": "{{skipped}} 个推荐文件位于编号 CL，请在「选择文件」中手动勾选。",
     "aiResultBlocked": "{{skipped}} 个推荐文件处于锁定或冲突状态，无法自动勾选。",
     "repoKindP4": "P4",

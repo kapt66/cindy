@@ -115,11 +115,17 @@ const addableRepos = z.strictObject({ sessionId: id, jiraKey: key.optional(), re
 const scanRepo = z.strictObject({ ...repository, sessionId: id, canonicalDir: z.string().max(4096).nullish(), requestId,
   mode: z.enum(['default', 'reconcile']).optional() });
 const diff = z.strictObject({ ...repository, sessionId: id, filePath, canonicalDir: z.string().max(4096).nullish(), requestId });
-const analyze = z.strictObject({ requestId, sessionId: id,
+const lockedRepos = z.preprocess(value => typeof value === 'string' && !value.trim() ? undefined : value, z.array(z.strictObject({
+  targetKey: repository.targetKey.refine(value => Boolean(value.trim())),
+  selectedPaths: z.array(filePath.refine(value => Boolean(value.trim()))).max(512),
+  preserveText: z.boolean().optional(),
+})).max(256).refine(rows => new Set(rows.map(row => row.targetKey)).size === rows.length).optional());
+const analyze = z.strictObject({ requestId, sessionId: id, lockedRepos,
   analysisHint: z.string().max(MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH).transform(value => value.trim() || undefined).optional(), jira: z.object({
   key, summary: z.string().max(4096), status: z.string().max(512), issueType: z.string().max(512).nullish(),
   description: z.string().max(65_536).nullish(),
-}), candidates: z.array(z.object(repository)).max(256), extraRemoteProjectIds });
+}), candidates: z.array(z.object(repository)).max(256), extraRemoteProjectIds })
+  .transform(({ lockedRepos, ...input }) => lockedRepos?.length ? { ...input, lockedRepos } : input);
 const analyzeErrorCode = z.enum(['NO_MODEL', 'TIMEOUT', 'PARSE_ERROR', 'ABORTED', 'FAILED']);
 const cancel = z.strictObject({ requestId: id });
 const diagnostics = z.strictObject({ sessionId: id.nullish(), runId: z.string().max(128).regex(/^[A-Za-z0-9_:-]+$/u).nullish(), jiraKey: z.string().max(80)

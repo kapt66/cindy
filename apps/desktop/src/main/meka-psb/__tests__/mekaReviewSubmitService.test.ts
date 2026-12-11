@@ -821,6 +821,34 @@ describe('Meka review submission', () => {
     expect(deps.notifySubmitted).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('validates scope locks against host discovery with shared=%s', async shared => {
+    const { deps } = fixture(shared);
+    const requestAuxiliaryText = vi.fn<ReturnType<MekaReviewSubmitServiceDeps['scopeAnalyzerDeps']>['requestAuxiliaryText']>();
+    const service = createMekaReviewSubmitService({ ...deps, scopeAnalyzerDeps: () => ({ ...deps.scopeAnalyzerDeps(), requestAuxiliaryText }) }, { shared });
+    const { candidates } = await service.listCandidates({ sessionId: originSessionId, scope: 'local' });
+    const [candidate] = candidates;
+    expect(candidate).toBeDefined();
+    if (shared) expect(candidate.targetKey).toMatch(/^p4:[a-f0-9]+$/u);
+    requestAuxiliaryText.mockResolvedValue({ text: JSON.stringify({ repos: [
+      { targetKey: localCandidate.targetKey, selectedPaths: ['unlisted.ts'], suggestedSummary: 'Improve game startup', suggestedDetail: '- Initialize game state.' },
+    ] }) });
+    const request = { sessionId: originSessionId, jira: { key: jiraKey, summary: 'Game startup', status: 'Open' }, candidates };
+    const unknown = { targetKey: 'unknown', selectedPaths: ['sk-unknown-lock-secret'] };
+    await expect(service.analyzeScope({ ...request, lockedRepos: [unknown, { targetKey: candidate.targetKey,
+      selectedPaths: ['sk-stale-path-secret', 'game.ts'] }] })).resolves.toMatchObject({ ok: true, repos: [{
+      targetKey: candidate.targetKey, selectedPaths: ['game.ts'], suggestedSummary: 'Improve game startup', suggestedDetail: '- Initialize game state.',
+    }] });
+    expect(deps.readCandidateDiff.mock.calls.map(([, , path]) => path)).toEqual(['game.ts']);
+    expect(requestAuxiliaryText.mock.calls[0]?.[0].userPrompt).not.toMatch(/sk-unknown-lock-secret|sk-stale-path-secret/u);
+    await expect(service.analyzeScope({ ...request, lockedRepos: [{ targetKey: candidate.targetKey, selectedPaths: ['missing.ts'] }] }))
+      .resolves.toMatchObject({ ok: true, repos: [] });
+    expect(requestAuxiliaryText).toHaveBeenCalledOnce();
+    expect(deps.readCandidateDiff).toHaveBeenCalledOnce();
+    const events = listMekaReviewEvents({ sessionId: originSessionId });
+    expect(events.find(event => event.action === 'analyze-scope-locks')?.message).toBe(JSON.stringify({ textOnly: 0, skipped: 1 }));
+    expect(JSON.stringify(events)).not.toMatch(/sk-unknown-lock-secret|sk-stale-path-secret|missing\.ts/u);
+  });
+
   it('passes only host-discovered file paths into the scope analyzer', async () => {
     const { deps } = fixture();
     const requestAuxiliaryText = vi.fn(deps.scopeAnalyzerDeps().requestAuxiliaryText);

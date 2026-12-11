@@ -28894,6 +28894,7 @@
     "aiResultNoSelection": "AI 析毕，未自选文件。",
     "aiResultNoMatch": "AI 析毕，未见与此 Jira 单相符之改动，请手选文件。",
     "aiResultDrafts": "已拟 {{drafts}} 库之提交文。",
+    "aiResultProtected": "已存 {{repos}} 库所亲择之件或所撰之文。",
     "aiResultNumbered": "荐选者有 {{skipped}} 件在有号 CL 中，请于「择文件」手选。",
     "aiResultBlocked": "荐选者有 {{skipped}} 件已锁或相冲，不能自选。",
     "repoKindP4": "P4",

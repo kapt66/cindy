@@ -23,6 +23,7 @@ import type {
   MekaReviewJiraIssue,
   MekaReviewListAddableReposResult,
   MekaReviewReviewerOption,
+  MekaReviewScopeLockedRepo,
   MekaReviewSubmitBatchResponse,
   MekaReviewSubmitBridge,
 } from '../../../shared/meka-review-submit';
@@ -49,12 +50,15 @@ export interface MekaReviewSubmitDialogProps {
 type Picker = { type: 'jira' | 'reviewers' | 'addRepo' } | { type: 'files'; repoKey: string };
 type FileSelection = Map<string, ReadonlyMap<string, string | null>>;
 type RepoDraft = { summary?: string; detail?: string };
+type FileSelectionState = { selection: FileSelection; manualFilesRepos: Set<string> };
+type RepoDraftState = { repoDrafts: Map<string, RepoDraft>; manualTextRepos: Set<string> };
 type AnalysisFeedback = {
   selectedFiles: number;
   selectedRepos: number;
   skippedNumberedCount: number;
   skippedBlockedCount: number;
   draftUpdatedCount: number;
+  protectedRepoCount: number;
 };
 const FIELD_LABEL = 'whitespace-nowrap text-13 font-medium text-[var(--text-primary)]';
 const FIELD_ROW = '-mx-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md px-2 py-1';
@@ -69,15 +73,16 @@ const REPO_SUMMARY_MAX_LENGTH = 120;
 const REPO_DETAIL_MAX_LENGTH = 4_000;
 
 function formatAnalysisFeedback(t: TFunction, feedback: AnalysisFeedback): string {
-  const { selectedFiles: files, selectedRepos: repos, skippedNumberedCount, skippedBlockedCount, draftUpdatedCount: drafts } = feedback;
+  const { selectedFiles: files, selectedRepos: repos, skippedNumberedCount, skippedBlockedCount, draftUpdatedCount: drafts, protectedRepoCount } = feedback;
   const skipped = skippedNumberedCount + skippedBlockedCount;
   const result = files > 0
     ? t('mekaReviewSubmit.aiResultSelected', 'AI 分析完成：已勾选 {{files}} 个文件（{{repos}} 个仓库）。', { files, repos })
-    : skipped > 0
+    : skipped > 0 || protectedRepoCount > 0
       ? t('mekaReviewSubmit.aiResultNoSelection', 'AI 分析完成：未自动勾选文件。')
       : t('mekaReviewSubmit.aiResultNoMatch', 'AI 分析完成：未发现与当前 Jira 单匹配的改动文件，请手动选择。');
   return [
     result,
+    protectedRepoCount > 0 && t('mekaReviewSubmit.aiResultProtected', '已保留 {{repos}} 个仓库的人工勾选或文案。', { repos: protectedRepoCount }),
     drafts > 0 && t('mekaReviewSubmit.aiResultDrafts', '已生成 {{drafts}} 个仓库的提交文案。', { drafts }),
     skippedNumberedCount > 0 && t('mekaReviewSubmit.aiResultNumbered', '{{skipped}} 个推荐文件位于编号 CL，请在「选择文件」中手动勾选。', { skipped: skippedNumberedCount }),
     skippedBlockedCount > 0 && t('mekaReviewSubmit.aiResultBlocked', '{{skipped}} 个推荐文件处于锁定或冲突状态，无法自动勾选。', { skipped: skippedBlockedCount }),
@@ -215,7 +220,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const setReviewerSelection = (reviewers: MekaReviewReviewerOption[]) => {
     setSessionDraft((previous) => ({ ...previous, reviewers }));
   };
-  const [repoDrafts, setRepoDrafts] = useState(() => new Map<string, RepoDraft>());
+  const [{ repoDrafts, manualTextRepos }, setRepoDraftState] = useState<RepoDraftState>(() => ({
+    repoDrafts: new Map(), manualTextRepos: new Set(),
+  }));
   const [expandedDetails, setExpandedDetails] = useState(() => new Set<string>());
   const [reviewerOptions, setReviewerOptions] = useState<MekaReviewReviewerOption[]>();
   const [autoMerge, setAutoMerge] = useState(false);
@@ -223,7 +230,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const [showEmptyRepos, setShowEmptyRepos] = useState(false);
   const repos = useMemo(() => SCOPES.flatMap((scope) => discoveries[scope]?.candidates ?? []), [discoveries]);
   const projectKey = discoveries.local?.projectKey || discoveries.remote?.projectKey;
-  const [selection, setSelection] = useState<FileSelection>(() => new Map());
+  const [{ selection, manualFilesRepos }, setFileSelection] = useState<FileSelectionState>(() => ({
+    selection: new Map(), manualFilesRepos: new Set(),
+  }));
   const [analysisFeedback, setAnalysisFeedback] = useState<AnalysisFeedback>();
   const [picker, setPicker] = useState<Picker>();
   const opener = useRef<HTMLElement | null>(null);
@@ -284,10 +293,15 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         candidates: discovery.candidates.map((repo) => repoIdentity(repo) === key ? candidate : repo),
       } };
     });
-    setSelection((previous) => {
-      const current = previous.get(key);
-      if (!current) return previous;
-      return new Map(previous).set(key, captureFileSelection(candidate, new Set(resolveFileSelection(candidate, current))));
+    if (candidate.scanError || (candidate.vcsState && candidate.vcsState !== 'ready')) return;
+    setFileSelection((previous) => {
+      const current = previous.selection.get(key);
+      if (!current?.size) return previous;
+      const retained = captureFileSelection(candidate, new Set(resolveFileSelection(candidate, current)));
+      if (current.size === retained.size) return previous;
+      const manualFilesRepos = new Set(previous.manualFilesRepos);
+      if (!retained.size) manualFilesRepos.delete(key);
+      return { selection: new Map(previous.selection).set(key, retained), manualFilesRepos };
     });
   }, []);
 
@@ -382,8 +396,14 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     setDiscoveries((previous) => previous.remote ? { ...previous, remote: { ...previous.remote,
       candidates: previous.remote.candidates.filter((repo) => !isManualProjectRepo(repo, projectId)),
     } } : previous);
-    setSelection((previous) => new Map([...previous].filter(([key]) => !keys.has(key))));
-    setRepoDrafts((previous) => new Map([...previous].filter(([key]) => !keys.has(key))));
+    setFileSelection((previous) => ({
+      selection: new Map([...previous.selection].filter(([key]) => !keys.has(key))),
+      manualFilesRepos: new Set([...previous.manualFilesRepos].filter((key) => !keys.has(key))),
+    }));
+    setRepoDraftState((previous) => ({
+      repoDrafts: new Map([...previous.repoDrafts].filter(([key]) => !keys.has(key))),
+      manualTextRepos: new Set([...previous.manualTextRepos].filter((key) => !keys.has(key))),
+    }));
     setExpandedDetails((previous) => new Set([...previous].filter((key) => !keys.has(key))));
     for (const key of keys) tasks.cancel(`repoScan:${key}`);
     tasks.cancel('aiAnalyze');
@@ -406,10 +426,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     if (issue?.key !== jira?.key) {
       tasks.cancel('aiAnalyze');
       setAnalysisFeedback(undefined);
-      if (jira) {
-        setRepoDrafts(new Map());
-        setExpandedDetails(new Set());
-      }
+      setFileSelection((previous) => ({ ...previous, manualFilesRepos: new Set() }));
+      setRepoDraftState({ repoDrafts: new Map(), manualTextRepos: new Set() });
+      setExpandedDetails(new Set());
     }
     setSessionDraft((previous) => ({
       ...previous,
@@ -434,19 +453,35 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     const changelists = repo.repoKind === 'p4' ? new Set(repo.changedFiles.flatMap((file) => numberedChangelist(file) ?? [])).size : 0;
     return { repo, key, index, paths, error, failed, confirmedEmpty, pending, waitingForScan, conflicts, changelists, localP4: repo.targetType === 'local_p4' };
   });
-  const scannableRepos = rows.filter(({ failed, pending }) => !failed && !pending).map(({ repo }) => repo);
+  const scannableRows = rows.filter(({ failed, pending }) => !failed && !pending);
+  const scannableRepos = scannableRows.map(({ repo }) => repo);
   const hasChanges = scannableRepos.some(({ changedFiles }) => changedFiles.some((file) => !isFileBlocked(file)));
   const updateRepoDraft = (key: string, fields: RepoDraft) => {
-    setRepoDrafts((previous) => new Map(previous).set(key, { ...previous.get(key), ...fields }));
+    setRepoDraftState((previous) => {
+      const draft = { ...previous.repoDrafts.get(key), ...fields };
+      const manualTextRepos = new Set(previous.manualTextRepos);
+      if (draft.summary?.trim() || draft.detail?.trim()) manualTextRepos.add(key);
+      else manualTextRepos.delete(key);
+      return { repoDrafts: new Map(previous.repoDrafts).set(key, draft), manualTextRepos };
+    });
   };
   const analyze = () => {
     if (!bridge || !sessionId || !jira || !hasChanges || hasAnyLoading || tasks.hasAnyLoading() || addableTasks.hasAnyLoading()) return;
     const trimmedHint = analysisHint.trim();
+    const lockedRepos: MekaReviewScopeLockedRepo[] = [];
+    const protectedKeys = new Set<string>();
+    for (const { repo, key, paths } of scannableRows) {
+      const preserveText = manualTextRepos.has(key);
+      if (!repo.changedFiles.length || (!manualFilesRepos.has(key) && !preserveText)) continue;
+      protectedKeys.add(key);
+      lockedRepos.push({ targetKey: repo.targetKey, selectedPaths: paths, preserveText });
+    }
     setAnalysisFeedback(undefined);
     void tasks.run('aiAnalyze', async ({ request }) => {
       const result = await request((requestId) => bridge.analyzeScope({
         requestId, sessionId, jira, candidates: scannableRepos, ...(deviceId && { deviceId }),
         ...(trimmedHint && { analysisHint: trimmedHint }),
+        ...(lockedRepos.length > 0 && { lockedRepos }),
         ...(extraRemoteProjectIds.length > 0 && { extraRemoteProjectIds }),
       }));
       if (!result.ok && !result.cancelled) throw new MekaReviewAnalysisError(result.errorCode, result.errorMessage);
@@ -454,32 +489,34 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     }, (result) => {
       if (!result.ok) return;
       const suggestions = new Map(result.repos.map((repo) => [JSON.stringify([repo.repoKey, repo.targetKey]), repo]));
-      const next: FileSelection = new Map();
+      const next = new Map(selection);
       const suggestedDrafts = new Map<string, RepoDraft>();
       let selectedFiles = 0;
       let selectedRepos = 0;
       let skippedNumberedCount = 0;
       let skippedBlockedCount = 0;
-      for (const repo of scannableRepos) {
+      for (const { repo, key, paths: previousPaths } of scannableRows) {
         const suggestion = suggestions.get(JSON.stringify([repo.repoKey, repo.targetKey]));
-        const key = repoIdentity(repo);
-        const previouslySelected = new Set(resolveFileSelection(repo, selection.get(key) ?? EMPTY_SELECTION));
-        const recommended = new Set(suggestion?.selectedPaths);
-        const paths = new Set<string>();
-        for (const file of repo.changedFiles) {
-          if (!recommended.delete(file.path)) continue;
-          if (isFileBlocked(file)) {
-            skippedBlockedCount++;
-          } else if (repo.repoKind === 'p4' && numberedChangelist(file) && !previouslySelected.has(file.path)) {
-            skippedNumberedCount++;
-          } else {
-            paths.add(file.path);
+        if (!protectedKeys.has(key)) {
+          const previouslySelected = new Set(previousPaths);
+          const recommended = new Set(suggestion?.selectedPaths);
+          const paths = new Set<string>();
+          for (const file of repo.changedFiles) {
+            if (!recommended.delete(file.path)) continue;
+            if (isFileBlocked(file)) {
+              skippedBlockedCount++;
+            } else if (repo.repoKind === 'p4' && numberedChangelist(file) && !previouslySelected.has(file.path)) {
+              skippedNumberedCount++;
+            } else {
+              paths.add(file.path);
+            }
           }
+          const applied = captureFileSelection(repo, paths);
+          selectedFiles += applied.size;
+          if (applied.size > 0) selectedRepos++;
+          next.set(key, applied);
         }
-        const applied = captureFileSelection(repo, paths);
-        selectedFiles += applied.size;
-        if (applied.size > 0) selectedRepos++;
-        next.set(key, applied);
+        if (manualTextRepos.has(key)) continue;
         const summary = suggestion?.suggestedSummary?.trim();
         const detail = suggestion?.suggestedDetail?.trim();
         if ((summary || detail) && repo.changedFiles.length > 0) suggestedDrafts.set(key, {
@@ -487,13 +524,16 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           ...(detail && { detail: detail.slice(0, REPO_DETAIL_MAX_LENGTH) }),
         });
       }
-      setSelection(next);
-      setAnalysisFeedback({ selectedFiles, selectedRepos, skippedNumberedCount, skippedBlockedCount, draftUpdatedCount: suggestedDrafts.size });
+      setFileSelection((previous) => ({ ...previous, selection: next }));
+      setAnalysisFeedback({
+        selectedFiles, selectedRepos, skippedNumberedCount, skippedBlockedCount,
+        draftUpdatedCount: suggestedDrafts.size, protectedRepoCount: protectedKeys.size,
+      });
       if (suggestedDrafts.size > 0) {
-        setRepoDrafts((previous) => {
-          const next = new Map(previous);
-          for (const [key, fields] of suggestedDrafts) next.set(key, { ...previous.get(key), ...fields });
-          return next;
+        setRepoDraftState((previous) => {
+          const repoDrafts = new Map(previous.repoDrafts);
+          for (const [key, fields] of suggestedDrafts) repoDrafts.set(key, { ...repoDrafts.get(key), ...fields });
+          return { ...previous, repoDrafts };
         });
       }
     });
@@ -597,9 +637,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     const summary = repoDrafts.get(key)?.summary ?? '';
     const missingSummary = paths.length > 0 && !summary.trim();
 
-    return <li key={key} className={cn('overflow-hidden rounded-xl border', missingFiles
-      ? 'border-[color:color-mix(in_srgb,var(--warning-fg)_35%,transparent)] bg-[color-mix(in_srgb,var(--warning-fg)_6%,var(--surface))]'
-      : 'border-[color-mix(in_srgb,var(--border-default)_70%,transparent)] bg-[color-mix(in_srgb,var(--surface)_50%,transparent)]')}>
+    return <li key={key} className="overflow-hidden rounded-xl border border-[color-mix(in_srgb,var(--border-default)_70%,transparent)] bg-[color-mix(in_srgb,var(--surface)_50%,transparent)]">
       <div className="grid items-center gap-x-3 gap-y-1.5 px-3.5 py-2.5 sm:grid-cols-[minmax(0,1fr)_auto]">
         <div className="min-w-0 space-y-0.5 self-center">
           <div className="flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap">
@@ -635,7 +673,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           ))}
         </div>
         <div className="flex shrink-0 items-center justify-end gap-1">
-          <Button variant="secondary" tone="quiet" size="sm" compact disabled={failed || pending || refreshingRepos || (!localP4 && !repo.changedFiles.length) || analyzing || submitting}
+          <Button variant="secondary" tone="quiet" size="sm" compact
+            className={cn(missingFiles && WARNING_TEXT, missingFiles && '[--button-face-bg:color-mix(in_srgb,var(--warning-fg)_7%,transparent)] [--button-face-border:color-mix(in_srgb,var(--warning-fg)_30%,transparent)]')}
+            disabled={failed || pending || refreshingRepos || (!localP4 && !repo.changedFiles.length) || analyzing || submitting}
             onClick={(event) => openPicker({ type: 'files', repoKey: key }, event.currentTarget)}>
             {t('mekaReviewSubmit.selectFiles', '选择文件')}
           </Button>
@@ -658,19 +698,20 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           )}
         </div>
       </div>
-      {!failed && repo.changedFiles.length > 0 && (
-        <div className={cn('border-t px-3.5 py-2', missingSummary
-          ? 'border-[color:color-mix(in_srgb,var(--warning-fg)_30%,transparent)] bg-[color-mix(in_srgb,var(--warning-fg)_6%,var(--surface-elevated))]'
-          : 'border-[color-mix(in_srgb,var(--border-default)_50%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_40%,transparent)] focus-within:bg-[color-mix(in_srgb,var(--surface-elevated)_80%,transparent)]')}>
+      {paths.length > 0 && (
+        <div className="border-t border-[color-mix(in_srgb,var(--border-default)_50%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_40%,transparent)] px-3.5 py-2 focus-within:bg-[color-mix(in_srgb,var(--surface-elevated)_80%,transparent)]">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <label htmlFor={`${repoFieldId}-summary-${index}`}
-              className={cn('shrink-0 text-12', missingSummary ? WARNING_TEXT : 'text-[var(--text-secondary)]')}>{summaryLabel}</label>
-            <input id={`${repoFieldId}-summary-${index}`} type="text"
-              className={cn('min-w-0 flex-[1_1_6rem] border-0 bg-transparent text-13 text-[var(--text-primary)] focus:outline-none disabled:text-[var(--text-disabled)]', missingSummary
-                ? 'placeholder:text-[color:color-mix(in_srgb,var(--warning-fg)_65%,var(--text-placeholder))]'
-                : 'placeholder:text-[var(--text-placeholder)]')}
-              value={summary} onChange={(event) => updateRepoDraft(key, { summary: event.currentTarget.value })}
-              maxLength={REPO_SUMMARY_MAX_LENGTH} placeholder={summaryPlaceholder} disabled={analyzing || submitting} />
+            <div className={cn('flex min-w-0 flex-[1_1_12rem] items-center gap-2 rounded-md px-2 py-1', missingSummary &&
+              'bg-[color-mix(in_srgb,var(--warning-fg)_6%,transparent)] ring-1 ring-inset ring-[color:color-mix(in_srgb,var(--warning-fg)_30%,transparent)]')}>
+              <label htmlFor={`${repoFieldId}-summary-${index}`}
+                className={cn('shrink-0 text-12', missingSummary ? WARNING_TEXT : 'text-[var(--text-secondary)]')}>{summaryLabel}</label>
+              <input id={`${repoFieldId}-summary-${index}`} type="text"
+                className={cn('min-w-0 flex-[1_1_6rem] border-0 bg-transparent text-13 text-[var(--text-primary)] focus:outline-none disabled:text-[var(--text-disabled)]', missingSummary
+                  ? 'placeholder:text-[color:color-mix(in_srgb,var(--warning-fg)_65%,var(--text-placeholder))]'
+                  : 'placeholder:text-[var(--text-placeholder)]')}
+                value={summary} onChange={(event) => updateRepoDraft(key, { summary: event.currentTarget.value })}
+                maxLength={REPO_SUMMARY_MAX_LENGTH} placeholder={summaryPlaceholder} disabled={analyzing || submitting} />
+            </div>
             <Button tone="quiet" size="sm" compact className="ml-auto" aria-expanded={expandedDetails.has(key)} aria-controls={`${repoFieldId}-detail-${index}`}
               disabled={analyzing || submitting} onClick={() => setExpandedDetails((previous) => {
                 const next = new Set(previous);
@@ -832,7 +873,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
                   </div>
                 ))}
                 <div role="status" className={cn('text-12 tabular-nums', analysisFeedback && 'mt-2',
-                  analysisFeedback && (analysisFeedback.selectedFiles === 0 || analysisFeedback.skippedNumberedCount > 0 || analysisFeedback.skippedBlockedCount > 0)
+                  analysisFeedback && ((analysisFeedback.selectedFiles === 0 && analysisFeedback.protectedRepoCount === 0) || analysisFeedback.skippedNumberedCount > 0 || analysisFeedback.skippedBlockedCount > 0)
                     ? 'text-[var(--warning-fg)]' : 'text-[var(--text-secondary)]')}>{analysisFeedback && formatAnalysisFeedback(t, analysisFeedback)}</div>
                 {isTaskFailure(task.aiAnalyze) && (
                   <div className="mt-2 flex items-center justify-between gap-2">
@@ -926,9 +967,15 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             selectedPaths={filePicker.paths}
             onRepoUpdated={updateRepo}
             onConfirm={(paths) => {
-              tasks.cancel('aiAnalyze');
-              setAnalysisFeedback(undefined);
-              setSelection((previous) => new Map(previous).set(filePicker.key, captureFileSelection(filePicker.repo, new Set(paths))));
+              const selected = captureFileSelection(filePicker.repo, new Set(paths));
+              if (selected.size !== filePicker.paths.length || filePicker.paths.some((path) => !selected.has(path))) {
+                tasks.cancel('aiAnalyze');
+                setAnalysisFeedback(undefined);
+                setFileSelection((previous) => ({
+                  selection: new Map(previous.selection).set(filePicker.key, selected),
+                  manualFilesRepos: new Set(previous.manualFilesRepos).add(filePicker.key),
+                }));
+              }
               setPicker(undefined);
             }}
           />}

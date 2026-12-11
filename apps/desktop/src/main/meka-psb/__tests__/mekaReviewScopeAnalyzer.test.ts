@@ -318,6 +318,81 @@ function readPrompt(userPrompt: string) {
   };
 }
 
+it.each(['tool-loop', 'one-shot'] as const)('keeps human file choices and drafts in %s while analyzing other repos', async mode => {
+  const { input, deps } = fixture([repo('checkout', ['auth.ts', 'legacy.config', 'expiry.ts']), repo('automatic', ['startup.ts', 'misc.ts']),
+    repo('handwritten', ['manual.ts']), repo('cleared', ['cleared.ts'])]);
+  input.sessionId = 'manual-scope-' + mode;
+  input.lockedRepos = [
+    { targetKey: 'checkout', selectedPaths: ['expiry.ts', 'auth.ts'] },
+    { targetKey: 'handwritten', selectedPaths: ['manual.ts'], preserveText: true },
+    { targetKey: 'cleared', selectedPaths: [] },
+  ];
+  const secret = 'sk-manual-scope-test-secret';
+  deps.readCandidateFileDiff.mockImplementation(async (_candidate, path) => ({ diff: '+ change ' + path + '\nAuthorization: Bearer ' + secret }));
+  const recorder = beginMekaReviewScopeTranscript({ sessionId: input.sessionId, jiraKey: input.jira.key });
+  const trace: MekaReviewScopeTrace = { mode: 'tool-loop', rounds: [] };
+  const locked = { targetKey: 'checkout', repoKey: 'checkout', selectedPaths: ['legacy.config', 'auth.ts'],
+    summary: 'Refresh expired sessions', detail: '- Refresh the token before retrying.' };
+  const automatic = { targetKey: 'automatic', repoKey: 'automatic', selectedPaths: ['startup.ts'],
+    summary: 'Initialize login', detail: '- Load session state on startup.' };
+  const submitRows = (...rows: typeof locked[]): ToolCall => ({ type: 'toolCall', id: 'multiple', name: 'submit_review_scope_analysis', arguments: { repos: rows } });
+  const turn = vi.fn<MekaReviewScopeTurn>()
+    .mockResolvedValueOnce(answer(read(['legacy.config'])))
+    .mockResolvedValueOnce(answer(submitRows({ ...locked, detail: 'Edit legacy.config.' }, automatic)))
+    .mockResolvedValueOnce(answer(submitRows(locked, automatic,
+      { targetKey: 'handwritten', repoKey: 'handwritten', selectedPaths: ['manual.ts'], summary: 'Replace draft', detail: '' },
+      { targetKey: 'cleared', repoKey: 'cleared', selectedPaths: ['cleared.ts'], summary: 'Replace scope', detail: '' })));
+  deps.requestAuxiliaryText.mockResolvedValue({ text: JSON.stringify({ suggestedSummary: 'legacy.config', repos: [
+    ...[locked, automatic].map(({ summary, detail, ...row }) => ({ ...row, suggestedSummary: summary, suggestedDetail: detail })),
+    { targetKey: 'handwritten', selectedPaths: ['manual.ts'], suggestedSummary: 'Replace the draft' },
+    { targetKey: 'cleared', selectedPaths: ['cleared.ts'] },
+  ] }) });
+  const result = await analyzeMekaReviewScope(input, { ...deps,
+    ...(mode === 'tool-loop' ? { resolveToolTurn: async () => turn } : {}),
+  }, undefined, trace, recorder);
+  recorder.finish(trace, result.ok ? 'OK' : 'FAILED', result);
+  expect(result).toMatchObject({ ok: true, repos: [
+    { targetKey: 'checkout', selectedPaths: ['expiry.ts', 'auth.ts'], suggestedSummary: locked.summary, suggestedDetail: locked.detail },
+    { targetKey: 'automatic', selectedPaths: ['startup.ts'], suggestedSummary: automatic.summary, suggestedDetail: automatic.detail },
+  ] });
+  expect(deps.readCandidateFileDiff.mock.calls.map(([, path]) => path).sort()).toEqual(['auth.ts', 'expiry.ts', 'misc.ts', 'startup.ts']);
+  if (mode === 'tool-loop') {
+    const [invalidRead] = turn.mock.calls[1]![0].messages.filter(message => message.role === 'toolResult');
+    expect(invalidRead).toMatchObject({ isError: true });
+    expect(turn.mock.calls[2]![0].messages.at(-1)).toMatchObject({ isError: true,
+      content: [{ type: 'text', text: expect.stringContaining('Do not mention unselected files') }] });
+  }
+  const [transcript] = listMekaReviewScopeTranscripts(input.sessionId);
+  expect(transcript?.systemPrompt).toContain('For any repository marked selectionLocked');
+  expect(transcript?.userPrompt).toContain('"manualScope":{"textOnly":1,"skipped":2}');
+  expect(transcript?.userPrompt).toContain('"selectionLocked":true');
+  expect(transcript?.userPrompt).not.toMatch(/legacy\.config|manual\.ts|cleared\.ts/u);
+  expect(JSON.stringify(transcript)).not.toContain(secret);
+});
+
+it('drops one-shot copy that names an unselected file in a locked repository', async () => {
+  const { input, deps } = fixture([repo('checkout', ['auth.ts', 'legacy.config'])]);
+  input.lockedRepos = [{ targetKey: 'checkout', selectedPaths: ['auth.ts'] }];
+  deps.requestAuxiliaryText.mockResolvedValue({ text: JSON.stringify({ suggestedSummary: 'Change legacy.config', repos: [
+    { targetKey: 'checkout', selectedPaths: [], suggestedSummary: 'Change legacy.config', suggestedDetail: '- Refresh auth.' },
+  ] }) });
+  await expect(analyzeMekaReviewScope(input, deps)).resolves.toEqual({ ok: true, repos: [], suggestedSummary: '' });
+});
+
+it('returns an empty delta without any model or evidence work when all changed repos are protected', async () => {
+  const { input, deps } = fixture([repo('checkout', ['auth.ts']), repo('cleared', ['legacy.config'])]);
+  input.lockedRepos = [{ targetKey: 'checkout', selectedPaths: ['auth.ts'], preserveText: true }, { targetKey: 'cleared', selectedPaths: [] }];
+  const runToolChain = vi.fn();
+  const resolveToolTurn = vi.fn();
+  await expect(analyzeMekaReviewScope(input, { ...deps, runToolChain, resolveToolTurn })).resolves.toMatchObject({ ok: true, repos: [] });
+  expect(runToolChain).not.toHaveBeenCalled();
+  expect(resolveToolTurn).not.toHaveBeenCalled();
+  expect(deps.requestAuxiliaryText).not.toHaveBeenCalled();
+  expect(deps.fallbackOneShotText).not.toHaveBeenCalled();
+  expect(deps.readCandidateFileDiff).not.toHaveBeenCalled();
+  expect(deps.loadRecentSessionSummary).not.toHaveBeenCalled();
+});
+
 it('uses Jira, session and diff evidence to return multi-repo selections and summaries', async () => {
   const local = { ...repo('local', ['src/auth.ts'], 'auth'), targetType: 'local_p4', repoKind: 'p4' } as const;
   const remote = repo('remote', ['test/auth.test.ts'], 'tests');
