@@ -11239,6 +11239,14 @@
         "remove": "Remover plugin antigo",
         "saveFailed": "Não foi possível salvar o status de leitura. Tente novamente.",
         "agentNotice": "O recurso integrado selecionado foi descontinuado. Consulte os detalhes do plugin para ver alternativas; não tente usar as ferramentas antigas novamente.",
+        "legacyMekaSubmit": {
+          "title": "O Meka Submit foi descontinuado",
+          "description": "O plugin antigo Meka Submit foi desativado. Seus recursos de revisão foram integrados ao Espaço de trabalho Meka.",
+          "replacementName": "Espaço de trabalho Meka",
+          "replacementDescription": "Abra o painel de revisões para enviar alterações para revisão e acompanhar o andamento.",
+          "requirements": "Instale e aprove o Espaço de trabalho Meka para continuar.",
+          "dataNotice": "Após a aprovação do Espaço de trabalho Meka, a Cindy remove automaticamente o plugin antigo e seus dados locais."
+        },
         "embeddedSimulator": {
           "title": "O simulador integrado original foi descontinuado",
           "description": "O Cindy removeu o simulador integrado original.",

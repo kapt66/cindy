@@ -11239,6 +11239,14 @@
         "remove": "Remove old plugin",
         "saveFailed": "Could not save the read status. Try again.",
         "agentNotice": "The selected built-in feature has been retired. See its plugin details for alternatives; do not retry the old tools.",
+        "legacyMekaSubmit": {
+          "title": "Meka Submit has been retired",
+          "description": "The legacy Meka Submit plugin has been disabled. Its review features are now part of Meka Workspace.",
+          "replacementName": "Meka Workspace",
+          "replacementDescription": "Use the review board to submit changes for review and track their progress.",
+          "requirements": "Install and approve Meka Workspace to continue.",
+          "dataNotice": "Once Meka Workspace is approved, Cindy automatically removes the old plugin and its local plugin data."
+        },
         "embeddedSimulator": {
           "title": "The original built-in simulator has been retired",
           "description": "Cindy has removed the original built-in simulator.",

@@ -2344,6 +2344,65 @@ describe('retirement migration from the original plugin', () => {
     return bridge;
   }
 
+  const legacyMekaSubmit = {
+    ...old,
+    manifest: { ...old.manifest, id: 'meka-submit', name: 'Meka Submit' },
+    namespace: 'xd',
+    dir: 'plugins/_ns/xd/meka-submit',
+    retirement: { ...old.retirement, id: 'legacy-meka-submit' },
+  };
+  const mekaWorkspace = {
+    ...replacement,
+    manifest: { ...detail.manifest, id: 'meka-workspace', name: 'Meka Workspace' },
+    namespace: 'xd',
+    dir: 'plugins/_ns/xd/meka-workspace',
+  };
+
+  it('installs Meka Workspace using its organization market listing', async () => {
+    const bridge = installFixture([legacyMekaSubmit]);
+    const marketReplacement = {
+      ...detail,
+      pluginId: 'xd-meka-workspace-listing',
+      ghostId: 'meka-workspace',
+      namespace: 'xd',
+      scope: 'organization' as const,
+      organizationId: 'org-xd',
+      manifest: mekaWorkspace.manifest,
+    };
+    bridge.pluginMarket.snapshot = async () => ({
+      items: [marketReplacement],
+      unavailableReason: null,
+      customSourceNames: [],
+      unavailableCustomSourceNames: [],
+    });
+    loadDetail.mockResolvedValue(marketReplacement);
+    const install = vi.fn(async () => ({ ghost: mekaWorkspace }));
+    Object.assign(bridge.pluginMarket, { install });
+    render(page('/plugins?retired=meka-submit'));
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.retirement.install' }));
+    await waitFor(() => expect(install).toHaveBeenCalledWith(
+      marketReplacement.pluginId,
+      expect.objectContaining({ installSource: 'retired_feature_replacement' }),
+    ));
+    expect(bridge.ghosts.acknowledgeRetirement).toHaveBeenCalledWith('_ns__xd__meka-submit');
+  });
+
+  it('uses an approved organization replacement when no market entry is available', async () => {
+    const root = {
+      ...mekaWorkspace,
+      namespace: null,
+      dir: 'plugins/_ns/_root/meka-workspace',
+      approval: { state: 'unapproved' },
+    };
+    const bridge = installFixture([legacyMekaSubmit, root, mekaWorkspace]);
+    render(page('/plugins?retired=meka-submit'));
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.retirement.enable' }));
+    await waitFor(() => expect(bridge.ghosts.setEnabled).toHaveBeenCalledWith(
+      '_ns__xd__meka-workspace', true, 'approved:' + mekaWorkspace.approval.revision,
+    ));
+    expect(loadDetail).not.toHaveBeenCalled();
+  });
+
   it.each(['settings.ghosts.detail.backToList', 'settings.ghosts.retirement.later'])(
     'restores the catalog when leaving a retirement notice via %s', async (action) => {
       installFixture([old]);

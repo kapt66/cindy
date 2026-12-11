@@ -11239,6 +11239,14 @@
         "remove": "Retirer l'ancien plugin",
         "saveFailed": "Impossible d'enregistrer l'état de lecture. Veuillez réessayer.",
         "agentNotice": "La fonctionnalité intégrée sélectionnée a été retirée. Consultez les détails de son plugin pour connaître les alternatives ; ne réessayez pas les anciens outils.",
+        "legacyMekaSubmit": {
+          "title": "Meka Submit a été retiré",
+          "description": "L’ancien module Meka Submit a été désactivé. Ses fonctions de revue sont intégrées à l’Espace de travail Meka.",
+          "replacementName": "Espace de travail Meka",
+          "replacementDescription": "Ouvrez le tableau des revues pour soumettre vos modifications et suivre leur avancement.",
+          "requirements": "Installez et approuvez l’Espace de travail Meka pour continuer.",
+          "dataNotice": "Une fois l’Espace de travail Meka approuvé, Cindy supprime automatiquement l’ancien module et ses données locales."
+        },
         "embeddedSimulator": {
           "title": "Le simulateur intégré d'origine a été retiré",
           "description": "Cindy a supprimé le simulateur intégré d'origine.",

@@ -11225,6 +11225,14 @@
         "remove": "除舊法器",
         "saveFailed": "未能存已讀之狀，請稍後再試。",
         "agentNotice": "所擇之內建功能已下線。請觀法器詳情中之替代之法，勿再試舊工具。",
+        "legacyMekaSubmit": {
+          "title": "舊 Meka 提交已退役",
+          "description": "舊 Meka 提交法器已停用，送審之用已併入 Meka 工作區。",
+          "replacementName": "Meka 工作區",
+          "replacementDescription": "可於送審看板呈審變更，察其進度。",
+          "requirements": "須安裝並核准 Meka 工作區，方可續用。",
+          "dataNotice": "Meka 工作區獲准後，Cindy 將自動移除舊法器及其本機資料。"
+        },
         "embeddedSimulator": {
           "title": "舊內建模擬器已退",
           "description": "Cindy 已撤舊內建模擬器。",

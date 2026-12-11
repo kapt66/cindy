@@ -857,6 +857,7 @@ import {
 import { installPluginUsageForegroundInput } from '../plugin-usage/foregroundInput.js';
 import { parsePluginViewUsageActivation, type PluginUsageEntryKind, type PluginUsageHandle, type PluginUsageOutcome } from '../../shared/pluginUsage.js';
 import { findFeatureRetirement } from '../../shared/featureRetirements.js';
+import { createRetiredPluginCleanup, replacedRetiredPlugins, retiredBareStateKey } from './retiredPluginCleanup.js';
 import { PluginInvocations, type InvocationSource, type PluginInvocationObserver } from '../plugin-usage/invocations.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { collectEnabledPluginUsageSample, pluginUsageIdentity } from '../plugin-usage/identity.js';
@@ -2202,8 +2203,10 @@ async function reconcileBuiltinGhosts(
   dataOwnerId: string | null,
 ): Promise<BuiltinReconcileOutcome> {
   let releaseMutation: () => void;
+  let owner: ActiveAppSession;
   try {
-    releaseMutation = beginGhostMutation(captureGhostMutationOwner());
+    owner = captureGhostMutationOwner();
+    releaseMutation = beginGhostMutation(owner);
   } catch {
     log.info('builtin ghost reconcile skipped: app session boundary', { reason });
     return 'deferred';
@@ -2251,6 +2254,7 @@ async function reconcileBuiltinGhosts(
       reconcileBuiltinGhostsLocked(reason, dataOwnerId, manager, mutation),
     );
     migrationNeedsRetry ||= approvalNeedsRetry;
+    if (dataOwnerId !== null) await cleanupReplacedRetiredPlugins(owner).catch(warnRetiredPluginCleanup);
   } finally {
     releaseMutation();
   }
@@ -10025,6 +10029,58 @@ const cleanupUninstalledGhostData = createDesktopGhostUninstallDataCleanup({
   log,
 });
 
+function warnRetiredPluginCleanup(): void {
+  log.warn('retired plugin cleanup failed', { stage: 'completion', code: 'UNKNOWN' });
+}
+
+const cleanupReplacedRetiredPlugins = createRetiredPluginCleanup<ActiveAppSession>({
+  isCurrent: owner => !isHostClientMode() && isSameGhostMutationOwner(owner),
+  list: () => getGhostManager().list(),
+  withInstallLock: withGhostInstallLock,
+  acquireMutation: beginGhostMutation,
+  runExclusive: run => getGhostManager().runExclusiveMutation(run),
+  isManagedInstall: ghost => {
+    const relId = installedGhostPhysicalRelId(ghost);
+    const record = getGhostManager().readInstanceForContent(relId);
+    const managed = fs.lstatSync(ghost.dir, { throwIfNoEntry: false });
+    return Boolean(managed?.isDirectory() && !managed.isSymbolicLink() && record?.active &&
+      record.ghostId === ghost.manifest.id && record.instanceKey === installedGhostStoragePart(ghost) &&
+      record.namespace !== LOCAL_PLUGIN_NAMESPACE && record.source !== 'agent-forge' &&
+      (record.source !== 'manual' || ghost.publishingSource?.kind === 'public-market'));
+  },
+  prepareMarketRemoval: ghost => prepareGhostUninstallLedgerCompletion?.(ghost) ?? null,
+  async withStopped(ghost, run) {
+    const id = installedGhostStoragePart(ghost);
+    const releaseAdmission = pluginRetirement.holdAdmission(id);
+    const releaseSync = pluginDeviceSync.beginMutation(id);
+    try {
+      getGhostRuntime().stop(id);
+      await pluginRetirement.retire(id);
+      await stopPluginAppInstance(id);
+      await getGhostNodeRuntimeBroker().stopAndWait(id);
+      getGhostAgentSlot().clearGhost(id);
+      getGhostErrandSlot().clearGhost(id);
+      getGhostSubscriptionGateway().dropGhost(id);
+      await run();
+    } finally {
+      releaseSync();
+      releaseAdmission();
+    }
+  },
+  async cleanupLegacyState(ghost, roster, assertCurrent) {
+    const id = retiredBareStateKey(ghost, roster);
+    const manager = getGhostManager();
+    if (!id || !manager.isInstallationScanComplete() || manager.readInstanceForContent(id)?.active ||
+        fs.lstatSync(path.join(brainRootDir(), id), { throwIfNoEntry: false })) return;
+    if (!await cleanupUninstalledGhostData(id, assertCurrent)) throw new Error('Retired plugin legacy state cleanup incomplete');
+  },
+  notifyRemoved(ids, owner) {
+    notifyHostRosterChanged('builtin-remove', ids, owner.dataOwnerId);
+    broadcastGhostsChanged(getGhostManager().list(), true);
+  },
+  warn: details => log.warn('retired plugin cleanup failed', details),
+});
+
 async function uninstallGhostAndCleanupLocked(
   id: string,
   options?: { skipMarketLedger?: boolean; assertCurrent?: () => void; confirmed?: ConfirmedGhostUninstall },
@@ -13712,7 +13768,12 @@ function broadcastGhostsChanged(
       });
     }
   }
-  if (!opts?.projectionOnly) scheduleGhostSkillReconcile();
+  if (!opts?.projectionOnly) {
+    scheduleGhostSkillReconcile();
+    if (replacedRetiredPlugins(ghosts).length) {
+      void cleanupReplacedRetiredPlugins(getActiveAppSession()).catch(warnRetiredPluginCleanup);
+    }
+  }
 }
 
 let skillReconcileInFlight = false;

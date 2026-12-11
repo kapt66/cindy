@@ -11239,6 +11239,14 @@
         "remove": "移除旧插件",
         "saveFailed": "未能保存已读状态，请稍后重试。",
         "agentNotice": "所选内置功能已下线。请查看插件详情中的替代方案，不要重试旧工具。",
+        "legacyMekaSubmit": {
+          "title": "旧版 Meka 提交已下线",
+          "description": "旧版 Meka 提交插件已停用，提审功能已整合到 Meka 工作区。",
+          "replacementName": "Meka 工作区",
+          "replacementDescription": "在提审看板发起提审并跟踪处理进度。",
+          "requirements": "安装并批准 Meka 工作区后即可继续使用。",
+          "dataNotice": "Meka 工作区获批后，Cindy 会自动移除旧插件及其本地插件数据。"
+        },
         "embeddedSimulator": {
           "title": "原内置模拟器已下线",
           "description": "Cindy 已移除原内置模拟器。",

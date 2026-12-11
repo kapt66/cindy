@@ -8,7 +8,8 @@ export interface FeatureRetirement {
     sidebarKinds?: readonly string[];
     builtinToolsetIds?: readonly string[];
   };
-  replacement?: { ghostId: string; marketId: string; previousGhostIds?: readonly string[] };
+  replacement?: { ghostId: string; marketId?: string; previousGhostIds?: readonly string[] };
+  autoUninstallWhenReplaced?: boolean;
 }
 
 export interface InstalledFeatureRetirement {
@@ -33,6 +34,13 @@ export const FEATURE_RETIREMENTS: readonly FeatureRetirement[] = [
       marketId: 'cb93909aaa6ac600bbc2f6b8a',
       previousGhostIds: ['baguette-simulator'],
     },
+  },
+  {
+    id: 'legacy-meka-submit',
+    copyKey: 'settings.ghosts.retirement.legacyMekaSubmit',
+    source: { pluginIds: ['meka-submit'] },
+    replacement: { ghostId: 'meka-workspace' },
+    autoUninstallWhenReplaced: true,
   },
 ];
 

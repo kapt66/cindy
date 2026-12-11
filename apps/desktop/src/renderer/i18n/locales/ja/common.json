@@ -11239,6 +11239,14 @@
         "remove": "旧プラグインを削除",
         "saveFailed": "既読状態を保存できませんでした。もう一度お試しください。",
         "agentNotice": "選択した内蔵機能は提供を終了しました。プラグインの詳細で代替機能を確認し、旧ツールを再試行しないでください。",
+        "legacyMekaSubmit": {
+          "title": "Meka Submit は提供を終了しました",
+          "description": "旧 Meka Submit プラグインは無効になりました。レビュー機能は Meka ワークスペースに統合されています。",
+          "replacementName": "Meka ワークスペース",
+          "replacementDescription": "レビューボードで変更のレビューを依頼し、進捗を確認できます。",
+          "requirements": "引き続き利用するには、Meka ワークスペースをインストールして承認してください。",
+          "dataNotice": "Meka ワークスペースを承認すると、旧プラグインとそのローカルデータが Cindy によって自動的に削除されます。"
+        },
         "embeddedSimulator": {
           "title": "旧内蔵シミュレーターは提供を終了しました",
           "description": "Cindy は旧内蔵シミュレーターを削除しました。",

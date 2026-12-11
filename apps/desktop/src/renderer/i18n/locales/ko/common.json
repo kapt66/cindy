@@ -11239,6 +11239,14 @@
         "remove": "이전 플러그인 제거",
         "saveFailed": "읽음 상태를 저장하지 못했습니다. 다시 시도하세요.",
         "agentNotice": "선택한 내장 기능은 지원이 종료되었습니다. 플러그인 상세에서 대안을 확인하고 이전 도구를 다시 호출하지 마세요.",
+        "legacyMekaSubmit": {
+          "title": "Meka Submit 지원이 종료되었습니다",
+          "description": "기존 Meka Submit 플러그인은 비활성화되었으며, 검토 기능은 Meka 작업 공간에 통합되었습니다.",
+          "replacementName": "Meka 작업 공간",
+          "replacementDescription": "검토 보드에서 변경 사항의 검토를 요청하고 진행 상황을 확인할 수 있습니다.",
+          "requirements": "계속 사용하려면 Meka 작업 공간을 설치하고 승인하세요.",
+          "dataNotice": "Meka 작업 공간을 승인하면 Cindy가 이전 플러그인과 해당 로컬 데이터를 자동으로 제거합니다."
+        },
         "embeddedSimulator": {
           "title": "기존 내장 시뮬레이터 지원이 종료되었습니다",
           "description": "Cindy에서 기존 내장 시뮬레이터를 제거했습니다.",

@@ -11,7 +11,7 @@ import { MyPluginsPage, contributionErrorKey, type MyPluginsPageCache, type Plug
 import { localPublishingUnavailableKey, teamPublishingUnavailableKey } from './lib/ghostPluginDetailModel';
 import { PluginPublishDialog, type PluginPublishDialogRequest } from './PluginPublishDialog';
 import { useTeamPlugins } from './team/useTeamPlugins';
-import { featureRetirementById, type FeatureRetirement } from '../../../shared/featureRetirements';
+import { featureRetirementById, findFeatureRetirement, type FeatureRetirement } from '../../../shared/featureRetirements';
 import { RetiredFeatureDetail } from './RetiredFeatureDetail';
 import { Button } from '@/components/ui/button';
 import { PLUGIN_PAGE_SIZE, type PluginMarketRowMetric } from './PluginCatalogBrowser';
@@ -248,20 +248,40 @@ type PresentedGhostPluginItem = GhostPluginListItem & {
   githubUpdate: GithubReleaseUpdate | null;
 };
 
+function findRetirementReplacementMarketItem(
+  marketItems: readonly PluginMarketItem[],
+  target: NonNullable<FeatureRetirement['replacement']>,
+): PluginMarketItem | undefined {
+  if (target.marketId) return marketItems.find((item) => item.pluginId === target.marketId);
+  return marketItems.find((item) => item.ghostId === target.ghostId)
+    ?? marketItems.find((item) => target.previousGhostIds?.includes(item.ghostId));
+}
+
 function findInstalledRetirementReplacement(
   ghosts: readonly InstalledGhost[],
-  marketItems: readonly PluginMarketItem[],
-  target: FeatureRetirement['replacement'],
+  target: NonNullable<FeatureRetirement['replacement']>,
+  marketItem: PluginMarketItem | undefined,
 ): InstalledGhost | undefined {
-  if (!target) return undefined;
-  const marketItem = marketItems.find((item) => item.pluginId === target.marketId);
-  for (const ghostId of [target.ghostId, ...(target.previousGhostIds ?? [])]) {
-    const installed = marketItem
-      ? ghosts.find((ghost) => marketItemMatchesInstalledGhost({ ...marketItem, ghostId }, ghost))
-      : findInstalledGhostByIdentity(ghosts, createPluginLogicalIdentity(null, ghostId));
-    if (installed) return installed;
+  const ghostIds = [target.ghostId, ...(target.previousGhostIds ?? [])];
+  const candidates = ghosts.filter((ghost) => ghostIds.includes(ghost.manifest.id)
+    && !ghost.retirement && !findFeatureRetirement(ghost.manifest));
+  if (marketItem) {
+    for (const ghostId of ghostIds) {
+      const installed = candidates.find((ghost) => marketItemMatchesInstalledGhost({ ...marketItem, ghostId }, ghost));
+      if (installed) return installed;
+    }
+    return undefined;
   }
-  return undefined;
+  if (target.marketId) {
+    for (const ghostId of ghostIds) {
+      const installed = findInstalledGhostByIdentity(candidates, createPluginLogicalIdentity(null, ghostId));
+      if (installed) return installed;
+    }
+    return undefined;
+  }
+  return candidates.find((ghost) => ghost.enabled && ghost.approval.state === 'approved')
+    ?? candidates.find((ghost) => ghost.approval.state === 'approved')
+    ?? candidates[0];
 }
 
 const RECOMMENDED_FILTERS: readonly PluginPresentationFilter[] = [
@@ -2203,10 +2223,12 @@ function LocalPluginCatalogSource({
   useEffect(() => {
     const id = searchParams.get('retired');
     if (!id) return;
-    if (ghosts.some((ghost) => ghost.manifest.id === id && ghost.retirement)) {
+    const byInstance = findInstalledGhostByInstanceId(ghosts, id);
+    const retired = byInstance?.retirement ? byInstance : ghosts.find((ghost) => ghost.manifest.id === id && ghost.retirement);
+    if (retired) {
       marketDetailRequestRef.current += 1;
       setMarketDetail(null);
-      setSelectedId(id);
+      setSelectedId(installedGhostStoragePart(retired));
     }
     const next = new URLSearchParams(searchParams);
     next.delete('retired');
@@ -2225,10 +2247,11 @@ function LocalPluginCatalogSource({
       selectedGhost?.retirement && featureRetirementById(selectedGhost.retirement.id);
     const target = descriptor?.replacement;
     if (!target || !selectedGhost?.retirement?.eligible) return;
+    const marketItem = findRetirementReplacementMarketItem(marketItems, target);
     const replacement = findInstalledRetirementReplacement(
       window.electronAPI.ghosts.listSync().ghosts,
-      marketItems,
       target,
+      marketItem,
     );
     if (replacement) {
       const replacementId = installedGhostStoragePart(replacement);
@@ -2239,7 +2262,7 @@ function LocalPluginCatalogSource({
         setSelectedId(replacementId);
         handlePrimaryAction(toGhostPluginListItem(replacement));
       } else {
-        const lease = acquireMarketBusy(target.marketId);
+        const lease = acquireMarketBusy(marketItem?.pluginId ?? target.marketId ?? target.ghostId);
         if (!lease) return;
         try {
           await window.electronAPI.ghosts.setEnabled(
@@ -2254,7 +2277,8 @@ function LocalPluginCatalogSource({
       }
       return;
     }
-    await handleInstallMarketItem(target.marketId, 'retired_feature_replacement');
+    const marketId = marketItem?.pluginId ?? target.marketId;
+    if (marketId) await handleInstallMarketItem(marketId, 'retired_feature_replacement');
   };
 
   const showMyPlugins = searchParams.has('myPlugins');
@@ -2497,10 +2521,12 @@ function LocalPluginCatalogSource({
 
   if (selectedGhost?.retirement) {
     const target = featureRetirementById(selectedGhost.retirement.id)?.replacement;
+    const marketItem = target && findRetirementReplacementMarketItem(marketItems, target);
     return (
       <RetiredFeatureDetail
         ghost={selectedGhost}
-        replacement={findInstalledRetirementReplacement(ghosts, marketItems, target)}
+        replacement={target && findInstalledRetirementReplacement(ghosts, target, marketItem)}
+        canInstallReplacement={Boolean(marketItem?.pluginId ?? target?.marketId)}
         busy={marketBusyId !== null}
         onBack={backFromInstalledDetail}
         onReplace={() => void handleReplaceRetiredFeature()}

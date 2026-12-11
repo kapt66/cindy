@@ -17,6 +17,7 @@ const old = {
 } as InstalledGhost;
 const props = () => ({
   ghost: old,
+  canInstallReplacement: true,
   busy: false,
   onBack: vi.fn(),
   onReplace: vi.fn(),
@@ -41,6 +42,7 @@ describe('retired feature page', () => {
       <RetiredFeatureDetail
         {...props()}
         replacement={{ manifest: { id: 'cindy-simulator' }, enabled } as InstalledGhost}
+        canInstallReplacement={false}
       />,
     );
     expect(
@@ -59,6 +61,26 @@ describe('retired feature page', () => {
     );
     expect(screen.queryByText('settings.ghosts.retirement.recommendation')).toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.ghosts.retirement.install' })).toBeNull();
+  });
+  it.each([true, false])('only offers Meka Workspace installation when available (%s)', (canInstallReplacement) => {
+    const p = props();
+    const ghost = {
+      ...old,
+      manifest: { ...old.manifest, id: 'meka-submit', name: 'Meka Submit' },
+      retirement: { id: 'legacy-meka-submit', eligible: true, unread: true },
+    };
+    render(<RetiredFeatureDetail {...p} ghost={ghost} canInstallReplacement={canInstallReplacement} />);
+    expect(screen.getByText('settings.ghosts.retirement.legacyMekaSubmit.title')).toBeTruthy();
+    const install = screen.queryByRole('button', { name: 'settings.ghosts.retirement.install' });
+    if (canInstallReplacement) {
+      fireEvent.click(install!);
+      expect(p.onReplace).toHaveBeenCalledOnce();
+    } else {
+      expect(install).toBeNull();
+      expect(p.onReplace).not.toHaveBeenCalled();
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.retirement.remove' }));
+    expect(p.onUninstall).toHaveBeenCalledOnce();
   });
   it('allows dismissal and prevents duplicate installation clicks while busy', () => {
     const p = props();

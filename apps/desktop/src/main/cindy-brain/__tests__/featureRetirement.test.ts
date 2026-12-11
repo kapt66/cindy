@@ -25,10 +25,10 @@ const manifestFor = (id = 'ios-simulator', legacy = false) => ({
   ...(legacy ? { iosSimulator: true } : {}),
 });
 const manager = () => new GhostManager({ getRootDir: () => root, getStateDir: () => state });
-async function seed(enabled = true, raw = manifestFor()) {
+async function seed(enabled = true, raw = manifestFor(), placement?: { namespace: string | null; relId: string }) {
   const validated = validateGhostManifest(raw);
   if (!validated.ok) throw new Error(validated.reason);
-  const install = path.join(root, raw.id);
+  const install = path.join(root, placement?.relId ?? raw.id);
   fs.mkdirSync(install, { recursive: true });
   fs.writeFileSync(path.join(install, 'ghost.json'), JSON.stringify(raw));
   const receipt = createGhostInstallReceipt({
@@ -36,6 +36,7 @@ async function seed(enabled = true, raw = manifestFor()) {
     localeResources: {},
     enabled,
     skillContentSha256: {},
+    ...(placement ? { namespace: placement.namespace } : {}),
     trust: {
       level: 'unverified',
       publisherSigned: false,
@@ -43,7 +44,7 @@ async function seed(enabled = true, raw = manifestFor()) {
       reviewed: false,
     },
   });
-  await new GhostInstallReceiptStore(() => state).write(receipt);
+  await new GhostInstallReceiptStore(() => state).write(receipt, { relId: placement?.relId });
   return { install, receipt };
 }
 beforeEach(() => {
@@ -53,6 +54,15 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 describe('feature retirement upgrade', () => {
+  it.each([null, 'xd'])('blocks the approved legacy submit plugin in namespace %s', async namespace => {
+    const relId = '_ns/' + (namespace ?? '_root') + '/meka-submit';
+    await seed(true, manifestFor('meka-submit'), { namespace, relId });
+    const m = manager();
+    expect(m.list()).toEqual([expect.objectContaining({ enabled: false, approval: { state: 'approved', revision: expect.any(String) },
+      retirement: { id: 'legacy-meka-submit', eligible: true, unread: true } })]);
+    expect(await m.setEnabled(relId, true)).toMatchObject({ rejection: { code: 'feature-retired' } });
+  });
+
   it('does not manufacture an entry or reminder for a new user', () => {
     expect(manager().list()).toEqual([]);
     expect(fs.existsSync(path.join(state, 'feature-retirements'))).toBe(false);

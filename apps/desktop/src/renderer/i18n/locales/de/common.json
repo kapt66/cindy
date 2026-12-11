@@ -11239,6 +11239,14 @@
         "remove": "Altes Plugin entfernen",
         "saveFailed": "Der Lesestatus konnte nicht gespeichert werden. Versuche es erneut.",
         "agentNotice": "Die ausgewählte integrierte Funktion wurde eingestellt. Alternativen findest du in den Plugin-Details. Versuche nicht, die alten Tools erneut zu verwenden.",
+        "legacyMekaSubmit": {
+          "title": "Meka Submit wurde eingestellt",
+          "description": "Das bisherige Plugin Meka Submit wurde deaktiviert. Seine Review-Funktionen sind jetzt Teil des Meka-Arbeitsbereichs.",
+          "replacementName": "Meka-Arbeitsbereich",
+          "replacementDescription": "Reiche Änderungen über die Review-Übersicht zur Prüfung ein und verfolge ihren Fortschritt.",
+          "requirements": "Installiere den Meka-Arbeitsbereich und erteile ihm die Freigabe, um fortzufahren.",
+          "dataNotice": "Sobald der Meka-Arbeitsbereich freigegeben ist, entfernt Cindy das alte Plugin und dessen lokale Daten automatisch."
+        },
         "embeddedSimulator": {
           "title": "Der ursprüngliche integrierte Simulator wurde eingestellt",
           "description": "Cindy hat den ursprünglichen integrierten Simulator entfernt.",

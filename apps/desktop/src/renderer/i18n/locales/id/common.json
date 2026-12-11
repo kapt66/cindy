@@ -11229,6 +11229,14 @@
         "remove": "Hapus Plugin lama",
         "saveFailed": "Tidak dapat menyimpan status telah dibaca. Coba lagi nanti.",
         "agentNotice": "Fitur bawaan yang dipilih sudah dihentikan. Lihat alternatifnya di detail Plugin; jangan mencoba alat lama lagi.",
+        "legacyMekaSubmit": {
+          "title": "Meka Submit telah dihentikan",
+          "description": "Plugin lama Meka Submit telah dinonaktifkan. Fitur peninjauannya kini tersedia di Ruang Kerja Meka.",
+          "replacementName": "Ruang Kerja Meka",
+          "replacementDescription": "Buka papan tinjauan untuk mengajukan perubahan dan memantau progresnya.",
+          "requirements": "Instal dan setujui Ruang Kerja Meka untuk melanjutkan.",
+          "dataNotice": "Setelah Ruang Kerja Meka disetujui, Cindy otomatis menghapus plugin lama beserta data lokalnya."
+        },
         "embeddedSimulator": {
           "title": "Simulator bawaan yang lama sudah dihentikan",
           "description": "Cindy telah menghapus simulator bawaan yang lama.",

@@ -11239,6 +11239,14 @@
         "remove": "Eliminar complemento anterior",
         "saveFailed": "No se pudo guardar el estado de lectura. Inténtalo de nuevo.",
         "agentNotice": "La función integrada seleccionada se retiró. Consulta los detalles de su complemento para ver alternativas; no vuelvas a intentar usar las herramientas anteriores.",
+        "legacyMekaSubmit": {
+          "title": "Meka Submit se ha retirado",
+          "description": "El complemento anterior Meka Submit se ha desactivado. Sus funciones de revisión se han integrado en el Espacio de trabajo de Meka.",
+          "replacementName": "Espacio de trabajo de Meka",
+          "replacementDescription": "Abre el tablero de revisiones para enviar cambios a revisión y seguir su progreso.",
+          "requirements": "Instala y aprueba el Espacio de trabajo de Meka para continuar.",
+          "dataNotice": "Cuando se apruebe el Espacio de trabajo de Meka, Cindy eliminará automáticamente el complemento anterior y sus datos locales."
+        },
         "embeddedSimulator": {
           "title": "El simulador integrado original se retiró",
           "description": "Cindy eliminó el simulador integrado original.",

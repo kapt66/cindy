@@ -11,6 +11,7 @@ import { PLUGIN_MANAGEMENT_FRAME_CLASS } from './PluginManagementLayout';
 export function RetiredFeatureDetail({
   ghost,
   replacement,
+  canInstallReplacement,
   busy,
   onBack,
   onReplace,
@@ -19,6 +20,7 @@ export function RetiredFeatureDetail({
 }: {
   ghost: InstalledGhost;
   replacement?: InstalledGhost;
+  canInstallReplacement: boolean;
   busy: boolean;
   onBack: () => void;
   onReplace: () => void;
@@ -77,12 +79,14 @@ export function RetiredFeatureDetail({
                   {t(`${base}.later`)}
                 </Button>
               )}
-              <Button variant="cta" loading={busy} disabled={busy} onClick={onReplace}>
-                {t(
-                  `${base}.${replacement ? (replacement.enabled ? 'open' : 'enable') : 'install'}`,
-                  { name: t(`${descriptor.copyKey}.replacementName`) },
-                )}
-              </Button>
+              {(replacement || canInstallReplacement) && (
+                <Button variant="cta" loading={busy} disabled={busy} onClick={onReplace}>
+                  {t(
+                    `${base}.${replacement ? (replacement.enabled ? 'open' : 'enable') : 'install'}`,
+                    { name: t(`${descriptor.copyKey}.replacementName`) },
+                  )}
+                </Button>
+              )}
             </div>
           </section>
         ) : null}
