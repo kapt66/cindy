@@ -3,7 +3,8 @@ import {
   MCPR_CAPABILITY_CONTRACT_VERSION,
   type McprCallResponse,
 } from '../../shared/mcpr-plugin-capability.js';
-import type { MekaReviewChangedFile, MekaReviewFileSubmittedReview } from '../../shared/meka-review-submit.js';
+import { isP4SubmittedReview, type MekaReviewChangedFile, type MekaReviewFileSubmittedP4Review,
+  type MekaReviewFileSubmittedReview } from '../../shared/meka-review-submit.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import type { MekaRouterService } from '../meka-settings/routerService.js';
 import type {
@@ -113,22 +114,49 @@ function submittedReviewBranch(value: unknown): string | undefined {
   if (value.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'))) return value;
 }
 
+function positiveReviewId(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[1-9]\d{0,15}$/u.test(value) && Number.isSafeInteger(Number(value)) ? value : undefined;
+}
+
+function submittedReviewMetadata(row: Row) {
+  const { jiraKey, submittedAt } = row;
+  return {
+    ...(typeof jiraKey === 'string' && jiraKey.length <= 128 && /^[A-Z][A-Z0-9_]*-[1-9]\d*$/u.test(jiraKey) ? { jiraKey } : {}),
+    ...(typeof submittedAt === 'number' && Number.isSafeInteger(submittedAt) && submittedAt > 0 ? { submittedAt } : {}),
+  };
+}
+
+function readP4SubmittedReview(row: Row): MekaReviewFileSubmittedP4Review | undefined {
+  const changelistId = positiveReviewId(row.changelistId);
+  if (!changelistId) return;
+  const reviewId = positiveReviewId(row.reviewId);
+  const rawUrl = string(row.reviewUrl);
+  const swarmOrigin = 'https://p4swarm.xindong.com';
+  const match = rawUrl && rawUrl.length <= 2048 && !/[\\\s\p{Cc}\p{Cf}]/u.test(rawUrl) && rawUrl.startsWith(swarmOrigin)
+    ? /^\/reviews\/([1-9]\d*)\/?(?:[?#].*)?$/u.exec(rawUrl.slice(swarmOrigin.length)) : undefined;
+  const urlId = positiveReviewId(match?.[1]);
+  const reviewUrl = urlId && (!reviewId || reviewId === urlId) ? swarmOrigin + '/reviews/' + urlId : undefined;
+  const shelfRevision = string(row.shelfRevision);
+  return { kind: 'p4', changelistId, ...submittedReviewMetadata(row), ...(reviewId ? { reviewId } : {}),
+    ...(reviewUrl ? { reviewUrl } : {}), ...(shelfRevision && /^[\da-f]{64}$/iu.test(shelfRevision) ? { shelfRevision } : {}) };
+}
+
 export function readMekaReviewSubmittedReview(value: unknown): MekaReviewFileSubmittedReview | undefined {
   const row = record(value);
-  const branch = submittedReviewBranch(row?.branch);
-  const commitSha = string(row?.commitSha);
+  if (!row) return;
+  if (row.kind === 'p4') return readP4SubmittedReview(row);
+  if (row.kind !== undefined && row.kind !== 'git') return;
+  const branch = submittedReviewBranch(row.branch);
+  const commitSha = string(row.commitSha);
   if (!branch || !commitSha || !COMMIT_SHA.test(commitSha)) return;
-  const targetBranch = submittedReviewBranch(row?.targetBranch);
-  const rawUrl = string(row?.mergeRequestUrl);
+  const targetBranch = submittedReviewBranch(row.targetBranch);
+  const rawUrl = string(row.mergeRequestUrl);
   const mergeRequest = rawUrl && /^https:\/\/[^/@\s?#]+\//iu.test(rawUrl) && !/[\\\p{Cc}\p{Cf}]/u.test(rawUrl)
     ? readMcprMergeRequestUrl(rawUrl) : undefined;
-  const iid = string(row?.mergeRequestIid);
-  const mergeRequestIid = mergeRequest ? String(mergeRequest.mergeRequestIid) : iid && /^[1-9]\d{0,15}$/u.test(iid) &&
-    Number.isSafeInteger(Number(iid)) ? iid : undefined;
-  const submittedAt = row?.submittedAt;
-  return { branch, commitSha: commitSha.toLowerCase(), ...(targetBranch ? { targetBranch } : {}),
-    ...(mergeRequest ? { mergeRequestUrl: mergeRequest.mergeRequestUrl } : {}), ...(mergeRequestIid ? { mergeRequestIid } : {}),
-    ...(typeof submittedAt === 'number' && Number.isSafeInteger(submittedAt) && submittedAt > 0 ? { submittedAt } : {}) };
+  const mergeRequestIid = mergeRequest ? String(mergeRequest.mergeRequestIid) : positiveReviewId(row.mergeRequestIid);
+  return { ...(row.kind === 'git' ? { kind: row.kind } : {}), branch, commitSha: commitSha.toLowerCase(),
+    ...submittedReviewMetadata(row), ...(targetBranch ? { targetBranch } : {}),
+    ...(mergeRequest ? { mergeRequestUrl: mergeRequest.mergeRequestUrl } : {}), ...(mergeRequestIid ? { mergeRequestIid } : {}) };
 }
 
 function normalizeChanges(changes: unknown[], requireKnownKind = false): MekaReviewChangedFile[] {
@@ -144,7 +172,7 @@ function normalizeChanges(changes: unknown[], requireKnownKind = false): MekaRev
     const conflict = kind === 'conflicted' || statuses.includes('U')
       || (index === worktree && (index === 'A' || index === 'D'));
     const submittedReview = readMekaReviewSubmittedReview(row.submittedReview);
-    const reviewMetadata = submittedReview ? { submittedReview } : {};
+    const reviewMetadata = submittedReview && !isP4SubmittedReview(submittedReview) ? { submittedReview } : {};
     if (kind === 'renamed' && validPath(row.originalPath) && row.originalPath !== row.path) {
       files.set(row.originalPath, { path: row.originalPath, action: 'delete', movedFile: row.path, ...reviewMetadata });
       files.set(row.path, { path: row.path, action: 'add', movedFile: row.originalPath, ...reviewMetadata });

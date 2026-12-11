@@ -395,18 +395,23 @@ it('returns an empty delta without any model or evidence work when all changed r
 
 const submittedReview = { branch: 'cindy-meka/feature/hidden-review', commitSha: 'a'.repeat(40),
   mergeRequestUrl: 'https://git.example/team/game/-/merge_requests/42', mergeRequestIid: '42' };
+const p4SubmittedReview = { kind: 'p4' as const, changelistId: '6612134', reviewId: '42',
+  reviewUrl: 'https://p4swarm.xindong.com/reviews/42', shelfRevision: 'b'.repeat(64) };
 
-function submittedRepo(targetKey: string, submittedPath: string, pendingPath?: string): MekaReviewCandidateRepo {
+function submittedRepo(targetKey: string, submittedPath: string, pendingPath?: string, kind: 'git' | 'p4' = 'git'): MekaReviewCandidateRepo {
   const candidate = repo(targetKey, pendingPath ? [submittedPath, pendingPath] : [submittedPath]);
-  return { ...candidate, targetType: 'mcpr_remote_git', changedFiles: [{ ...candidate.changedFiles[0], submittedReview }, ...candidate.changedFiles.slice(1)] };
+  return { ...candidate, ...(kind === 'p4' ? { targetType: 'local_p4', repoKind: 'p4' } : { targetType: 'mcpr_remote_git' }),
+    changedFiles: [{ ...candidate.changedFiles[0], submittedReview: kind === 'p4' ? p4SubmittedReview : submittedReview }, ...candidate.changedFiles.slice(1)] };
 }
 
-it.each(['tool-loop', 'one-shot'] as const)('skips submitted candidates and keeps manual overrides in %s', async mode => {
-  const allSubmitted = submittedRepo('excluded', 'excluded.ts');
-  const mixed = submittedRepo('checkout', 'already.ts', 'pending.ts');
-  const locked = submittedRepo('manual', 'keep.ts', 'unselected.ts');
+const submittedScopeCases = [['git', 'tool-loop'], ['git', 'one-shot'], ['p4', 'tool-loop'], ['p4', 'one-shot']] as const;
+
+it.each(submittedScopeCases)('skips submitted %s files and keeps manual overrides in %s', async (kind, mode) => {
+  const allSubmitted = submittedRepo('excluded', 'excluded.ts', undefined, kind);
+  const mixed = submittedRepo('checkout', 'already.ts', 'pending.ts', kind);
+  const locked = submittedRepo('manual', 'keep.ts', 'unselected.ts', kind);
   const { input, deps } = fixture([allSubmitted, mixed, locked]);
-  input.sessionId = 'submitted-' + mode;
+  input.sessionId = 'submitted-' + kind + '-' + mode;
   input.lockedRepos = [{ targetKey: 'manual', selectedPaths: ['keep.ts'] }];
   const recorder = beginMekaReviewScopeTranscript({ sessionId: input.sessionId, jiraKey: input.jira.key });
   const trace: MekaReviewScopeTrace = { mode: 'tool-loop', rounds: [] };
@@ -421,7 +426,7 @@ it.each(['tool-loop', 'one-shot'] as const)('skips submitted candidates and keep
   deps.requestAuxiliaryText.mockResolvedValue({ text: JSON.stringify({ repos: [
     { targetKey: 'excluded', repoKey: 'checkout', selectedPaths: ['pending.ts'] },
     { targetKey: 'checkout', selectedPaths: ['already.ts', 'pending.ts'], suggestedSummary: 'Fix startup' },
-    { targetKey: 'manual', selectedPaths: ['unselected.ts'], suggestedSummary: 'Update retry' },
+    { targetKey: 'manual', selectedPaths: ['unselected.ts'], suggestedSummary: 'Update retry', suggestedDetail: '- Refresh retry state.' },
   ] }) });
   const result = await analyzeMekaReviewScope(input, { ...deps,
     ...(mode === 'tool-loop' ? { resolveToolTurn: async () => turn } : {}),
@@ -429,7 +434,7 @@ it.each(['tool-loop', 'one-shot'] as const)('skips submitted candidates and keep
   recorder.finish(trace, 'OK', result);
   expect(result).toMatchObject({ ok: true, skippedSubmittedCount: 2, repos: [
     { targetKey: 'checkout', selectedPaths: ['pending.ts'], suggestedSummary: 'Fix startup' },
-    { targetKey: 'manual', selectedPaths: ['keep.ts'], suggestedSummary: 'Update retry' },
+    { targetKey: 'manual', selectedPaths: ['keep.ts'], suggestedSummary: 'Update retry', suggestedDetail: '- Refresh retry state.' },
   ] });
   expect(deps.readCandidateFileDiff.mock.calls.map(([, path]) => path).sort()).toEqual(['keep.ts', 'pending.ts']);
   if (mode === 'tool-loop') {
@@ -440,6 +445,9 @@ it.each(['tool-loop', 'one-shot'] as const)('skips submitted candidates and keep
   expect(transcript?.userPrompt).not.toMatch(/already.ts|excluded.ts|unselected.ts/u);
   expect(JSON.stringify(transcript)).not.toContain(submittedReview.branch);
   expect(JSON.stringify(transcript)).not.toContain(submittedReview.mergeRequestUrl);
+  expect(JSON.stringify(transcript)).not.toContain(p4SubmittedReview.reviewUrl);
+  expect(JSON.stringify(transcript)).not.toContain(p4SubmittedReview.shelfRevision);
+  expect(JSON.stringify(transcript)).not.toContain(p4SubmittedReview.changelistId);
   expect(trace).toMatchObject({ inRepos: 2, inFiles: 2, outRepos: 2, outFiles: 2 });
 });
 

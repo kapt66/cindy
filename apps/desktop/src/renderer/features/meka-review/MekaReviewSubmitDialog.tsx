@@ -40,7 +40,7 @@ import { MekaReviewSubmitReceiptView, type MekaReviewSubmitReceipt } from './Mek
 import { isTaskFailure, REPO_SCAN_DELAYS_MS, useMekaReviewAsyncTasks, useMekaReviewTaskStates, type TaskSlot } from './asyncTasks';
 import { formatMekaReviewApprovalFailure, formatMekaReviewError, formatMekaReviewScanDetail, MekaReviewAnalysisError } from './errorFormatting';
 import { readReviewSubmitSessionDraft, saveReviewSubmitSessionDraft, type ReviewSubmitSessionDraft } from './reviewSubmitSessionDraft';
-import { captureFileSelection, isFileBlocked, numberedChangelist, resolveFileSelection, selectedReopenChangelists } from './selectionPolicy';
+import { captureFileSelection, isFileBlocked, numberedChangelist, resolveFileSelection, retainFileSelection, selectedReopenChangelists } from './selectionPolicy';
 import { repoKindLabel, REVIEWERS_MAX } from './types';
 
 export interface MekaReviewSubmitDialogProps {
@@ -115,8 +115,8 @@ function retainRepoSelections(previous: FileSelectionState, candidates: readonly
     const key = repoIdentity(candidate);
     const current = selection.get(key);
     if (!current?.size) continue;
-    const retained = captureFileSelection(candidate, new Set(resolveFileSelection(candidate, current)));
-    if (current.size === retained.size) continue;
+    const retained = retainFileSelection(candidate, current);
+    if (current === retained) continue;
     changed = true;
     selection.set(key, retained);
     if (!retained.size) manualFilesRepos.delete(key);
@@ -390,7 +390,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         if (repo.remoteProjectId && isManualProjectRepo(repo, repo.remoteProjectId)) manualRepoKeys.current.get(repo.remoteProjectId)?.add(repoIdentity(repo));
       }
       setDiscoveries((previous) => ({ ...previous, [scope]: result }));
-      if (scope === 'remote') setFileSelection((previous) => retainRepoSelections(previous, result.candidates));
+      setFileSelection((previous) => retainRepoSelections(previous, result.candidates));
       if (rescan) {
         for (const repo of result.candidates) {
           const scan = scanRepo(repo);
@@ -508,8 +508,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     const paths = failed || waitingForScan ? [] : resolveFileSelection(repo, selection.get(key) ?? EMPTY_SELECTION);
     const confirmedEmpty = !repo.changedFiles.length && !failed && (repo.vcsState === undefined || repo.vcsState === 'ready');
     const conflicts = repo.changedFiles.filter((file) => file.conflict).length;
-    const changelists = repo.repoKind === 'p4' ? new Set(repo.changedFiles.flatMap((file) => numberedChangelist(file) ?? [])).size : 0;
-    const submittedCount = repo.repoKind === 'p4' ? 0 : repo.changedFiles.filter((file) => file.submittedReview).length;
+    const changelists = repo.repoKind === 'p4'
+      ? new Set(repo.changedFiles.flatMap((file) => file.submittedReview ? [] : numberedChangelist(file) ?? [])).size : 0;
+    const submittedCount = repo.changedFiles.filter((file) => file.submittedReview).length;
     const pendingCount = repo.changedFiles.length - submittedCount;
     const submittedOnly = !failed && !pending && pendingCount === 0 && submittedCount > 0 && paths.length === 0;
     return { repo, key, index, paths, error, failed, confirmedEmpty, pending, waitingForScan, conflicts, changelists,
@@ -519,7 +520,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const scannableRepos = scannableRows.map(({ repo }) => repo);
   const hasAnalyzableChanges = scannableRows.some(({ key, repo, paths }) =>
     (manualFilesRepos.has(key) && paths.length > 0 && !manualTextRepos.has(key)) ||
-    repo.changedFiles.some((file) => !isFileBlocked(file) && (repo.repoKind === 'p4' || !file.submittedReview)));
+    repo.changedFiles.some((file) => !isFileBlocked(file) && !file.submittedReview));
   const updateRepoDraft = (key: string, fields: RepoDraft) => {
     setRepoDraftState((previous) => {
       const draft = { ...previous.repoDrafts.get(key), ...fields };
@@ -571,7 +572,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           const paths = new Set<string>();
           for (const file of repo.changedFiles) {
             if (!recommended.delete(file.path)) continue;
-            if (repo.repoKind !== 'p4' && file.submittedReview) {
+            if (file.submittedReview) {
               filteredSubmittedCount++;
             } else if (isFileBlocked(file)) {
               skippedBlockedCount++;

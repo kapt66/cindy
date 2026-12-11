@@ -35,13 +35,35 @@ export interface MekaReviewReviewerOption {
   disciplines?: string[];
 }
 
-export interface MekaReviewFileSubmittedReview {
+export interface MekaReviewFileSubmittedGitReview {
+  kind?: 'git';
   branch: string;
   targetBranch?: string;
   commitSha: string;
   mergeRequestUrl?: string;
   mergeRequestIid?: string;
+  jiraKey?: string;
   submittedAt?: number;
+}
+
+export interface MekaReviewFileSubmittedP4Review {
+  kind: 'p4';
+  changelistId: string;
+  reviewId?: string;
+  reviewUrl?: string;
+  shelfRevision?: string;
+  jiraKey?: string;
+  submittedAt?: number;
+}
+
+export type MekaReviewFileSubmittedReview =
+  | MekaReviewFileSubmittedGitReview
+  | MekaReviewFileSubmittedP4Review;
+
+export function isP4SubmittedReview(
+  review: MekaReviewFileSubmittedReview,
+): review is MekaReviewFileSubmittedP4Review {
+  return review.kind === 'p4';
 }
 
 export interface MekaReviewChangedFile {

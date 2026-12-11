@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { MekaReviewCandidateRepo, MekaReviewChangedFile } from '../../../../shared/meka-review-submit';
-import { captureFileSelection, defaultSelectedPaths, groupRepoFilesByChangelist, mergeReconcileSelection, resolveFileSelection, selectedReopenChangelists } from '../selectionPolicy';
+import { captureFileSelection, defaultSelectedPaths, groupRepoFilesByChangelist, resolveFileSelection, retainFileSelection, selectedReopenChangelists, submittedReviewKey } from '../selectionPolicy';
 
 const files: MekaReviewChangedFile[] = [
   { path: 'unassigned.ts', action: 'add', changelist: null },
@@ -31,6 +31,7 @@ describe('Meka review file selection', () => {
     ] };
     const paths = new Set(['unassigned.ts', 'default.ts']);
     expect(defaultSelectedPaths(reviewed)).toEqual([]);
+    expect(submittedReviewKey(reviewed.changedFiles[0])).toBe(JSON.stringify(['git', 'review/42', 'abc']));
     expect(resolveFileSelection(reviewed, captureFileSelection(pending, paths))).toEqual(['default.ts']);
     const reviewedSelection = captureFileSelection(reviewed, paths);
     expect(resolveFileSelection(reviewed, reviewedSelection)).toEqual(['unassigned.ts', 'default.ts']);
@@ -42,8 +43,31 @@ describe('Meka review file selection', () => {
   });
 
   it('retains only eligible existing selections after reconcile', () => {
-    const previous = new Set(['default.ts', 'missing.ts', 'conflict.ts', 'locked.ts']);
-    expect(mergeReconcileSelection(previous, [...files, { path: 'discovered.ts', action: 'add', unopened: true }])).toEqual(new Set(['default.ts']));
+    const previous = new Map([['default.ts', null], ['missing.ts', null], ['conflict.ts', null], ['locked.ts', null]]);
+    const updated: MekaReviewCandidateRepo = { ...repo, changedFiles: [...files, { path: 'discovered.ts', action: 'add', unopened: true }] };
+    expect(retainFileSelection(updated, previous)).toEqual(new Map([['default.ts', null]]));
+  });
+
+  it('invalidates P4 selections across CL, review identity and shelf revision changes', () => {
+    const pendingFile = files[3];
+    const review = { kind: 'p4' as const, changelistId: '12345', reviewId: '42', shelfRevision: 'rev1' };
+    const submittedFile = { ...pendingFile, submittedReview: review };
+    const pending = { ...repo, changedFiles: [pendingFile] };
+    const submittedRepo = { ...repo, changedFiles: [submittedFile] };
+    const paths = new Set([pendingFile.path]);
+    expect(submittedReviewKey(submittedFile)).toBe(JSON.stringify(['p4', '12345', '42', 'rev1']));
+    expect(submittedReviewKey({ ...submittedFile, submittedReview: { kind: 'p4', changelistId: '12345' } })).toBe(
+      JSON.stringify(['p4', '12345', null, null]));
+    expect(resolveFileSelection(submittedRepo, captureFileSelection(pending, paths))).toEqual([]);
+    const selection = captureFileSelection(submittedRepo, paths);
+    expect(resolveFileSelection(submittedRepo, selection)).toEqual([pendingFile.path]);
+    for (const file of [pendingFile, { ...submittedFile, changelist: '54321' },
+      { ...submittedFile, submittedReview: { ...review, reviewId: '43' } },
+      { ...submittedFile, submittedReview: { ...review, shelfRevision: 'rev2' } }]) {
+      const retained = retainFileSelection({ ...repo, changedFiles: [file] }, selection);
+      expect(retained.size).toBe(0);
+      expect(resolveFileSelection(submittedRepo, retained)).toEqual([]);
+    }
   });
 
   it('groups the default CL first and sorts numbered CLs numerically with shelved metadata', () => {

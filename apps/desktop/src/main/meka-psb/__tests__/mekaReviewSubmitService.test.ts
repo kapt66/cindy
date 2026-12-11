@@ -717,14 +717,55 @@ describe('Meka review submission', () => {
       { path: 'game.ts', action: 'edit', submittedReview: { branch, commitSha: commitSha.toUpperCase(),
         mergeRequestUrl: 'https://git.example/team/game/-/merge_requests/42?token=fixture-secret', hostPath: '/private/workspace' } },
       { path: 'pending.ts', action: 'add', submittedReview: { branch: '/private/workspace', commitSha } },
+      { path: 'other.ts', action: 'add', submittedReview: { kind: 'p4', changelistId: '42' } },
     ] }] });
     const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId });
     expect(candidate.changedFiles).toEqual([
       { path: 'game.ts', action: 'edit', submittedReview: { branch, commitSha, mergeRequestIid: '42',
         mergeRequestUrl: 'https://git.example/team/game/-/merge_requests/42' } },
       { path: 'pending.ts', action: 'add' },
+      { path: 'other.ts', action: 'add' },
     ]);
     expect(JSON.stringify(listMekaReviewEvents({ sessionId: originSessionId }))).not.toContain('/private/workspace');
+  });
+
+  it.each([false, true])('projects local P4 submitted markers on list and rescan (shared: %s)', async shared => {
+    const { service, deps } = fixture(shared);
+    const hostPath = 'C:\\Workspace\\private';
+    const client = 'private-client';
+    const reviewUrl = 'https://p4swarm.xindong.com/reviews/35';
+    const submittedReview = { kind: 'p4' as const, changelistId: '6612134', reviewId: '35', reviewUrl,
+      jiraKey, shelfRevision: 'a'.repeat(64), submittedAt: 1796970146890 };
+    const game = { path: 'game.ts', action: 'edit' as const, isBinary: false };
+    const files = [
+      { ...game, submittedReview: { ...submittedReview, reviewUrl: reviewUrl + '?path=' + encodeURIComponent(hostPath) + '#private',
+        canonicalDir: hostPath, p4Client: client }, workspacePath: hostPath },
+      { ...game, path: 'next.ts', movedFile: '/Users/host/private', submittedReview: { kind: 'p4' as const, changelistId: '0' } },
+      { ...game, path: hostPath },
+    ];
+    deps.scanCandidateChanges.mockResolvedValue({ originSessionId, results: [{ directory: local.canonicalDir, p4Client: client,
+      hasChanges: true, files, warnings: ['Skipped P4 entry ' + hostPath] }] });
+    const { candidates: [listed] } = await service.listCandidates({ sessionId: originSessionId, scope: 'local' });
+    const { candidate: refreshed } = await service.scanRepo(listed);
+    for (const candidate of [listed, refreshed]) {
+      expect(candidate.changedFiles).toEqual([
+        { path: 'game.ts', action: 'edit', binary: false, submittedReview },
+        { path: 'next.ts', action: 'edit', binary: false },
+      ]);
+      if (shared) {
+        expect(candidate).not.toHaveProperty('canonicalDir');
+        expect(candidate).not.toHaveProperty('p4Client');
+        expect(candidate.targetKey).toMatch(/^p4:[a-f0-9]{64}$/u);
+        expect(candidate.scanWarnings).toEqual(['Skipped P4 entry <path>']);
+        const serialized = JSON.stringify(candidate);
+        for (const hidden of [local.canonicalDir, 'Workspace', '/Users/host', client, 'workspacePath']) {
+          expect(serialized).not.toContain(hidden);
+        }
+      }
+    }
+    deps.scanCandidateChanges.mockResolvedValue({ originSessionId, results: [{ directory: local.canonicalDir, hasChanges: true, files: [game] }] });
+    const { candidate: edited } = await service.scanRepo(listed);
+    expect(edited.changedFiles).toEqual([{ path: 'game.ts', action: 'edit', binary: false }]);
   });
 
   it('rejects cached and forged targets after the origin changes', async () => {

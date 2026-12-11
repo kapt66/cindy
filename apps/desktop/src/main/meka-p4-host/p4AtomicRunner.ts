@@ -3,6 +3,7 @@ import { access, lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { MekaReviewFileSubmittedP4Review } from '../../shared/meka-review-submit.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import { detectDigestDrift, exclusiveType, p4FileAction, relativeFile, type FileDigests, type GuardFile, type P4FileAction } from './p4Guards.js';
 import { bindWorkspace, containsPath, isP4CanonicalTextType, isP4TextType, nestedGitDirectories, pathKey, sameObject, workspaceDigests, workspaceReviewDigests, type WorkspaceFiles } from './p4WorkspaceFiles.js';
@@ -12,6 +13,8 @@ import { diffP4Files, P4DiffUnavailable, readP4Text, type DiffStats, type Skippe
 import { P4CliDiagnostic, readP4ClientEnvironment, withP4ScanIgnore, type P4DiagnosticCode } from './p4CliDiscovery.js';
 import { runP4Process, withP4WorkspaceScan } from './p4ProcessControl.js';
 import { ensureSwarmReview, validateSwarmReviewers } from './p4SwarmClient.js';
+import { findActiveP4SubmittedReviews, invalidateP4SubmittedReview, pruneInactiveP4SubmittedReviews, recordP4SubmittedReview,
+  toP4SubmittedReview, type P4SubmittedReviewScope } from './p4SubmittedReviewIndex.js';
 export { P4CliDiagnostic, type P4DiagnosticCode } from './p4CliDiscovery.js';
 
 export interface WorkspaceRequest { directory: string }
@@ -27,7 +30,7 @@ export interface PrepareRequest extends WorkspaceRequest {
 }
 export interface ShelfRequest extends WorkspaceRequest {
   changelist: number; checkedDigests?: FileDigests; replaceShelf?: boolean; ensureSwarmReview?: boolean;
-  existingReviewId?: string; reviewDescription?: string; swarmReviewers?: string[];
+  existingReviewId?: string; reviewDescription?: string; swarmReviewers?: string[]; jiraKey?: string;
 }
 export type ShelfResult = { status: 'shelved'; changelist: number; shelfRevision: string; fileDigests: FileDigests; diffStats: DiffStats; skippedDiffs?: SkippedP4Diff[];
   reviewId?: string; reviewUrl?: string } |
@@ -41,6 +44,7 @@ export interface ScannedP4File extends GuardFile {
   conflict: boolean;
   lockedBy: string | null;
   movedFile: string | null;
+  submittedReview?: MekaReviewFileSubmittedP4Review;
 }
 export interface P4Context { isCurrent?: () => boolean; signal?: AbortSignal; authorizedRoot?: string }
 export interface P4CliProfile {
@@ -65,6 +69,7 @@ export interface P4RunnerOptions extends P4Context {
   execP4?: ExecP4; cli?: P4CliProfile; review?: P4ReviewBinding;
   workspace?: WorkspaceFiles; revalidate?: () => Promise<void>; revalidateWrite?: () => Promise<void>;
   scanIdentity?: string;
+  journalDirectory?: string;
   onScanPhase?: (phase: 'p4_fast_scan' | 'p4_deep_scan', durationMs: number, result: { files: number } | P4CliDiagnostic) => void;
 }
 export type P4Record = Record<string, string>;
@@ -294,11 +299,16 @@ function manifest(files: ReviewFile[]): ReviewFile[] {
     .sort((a, b) => a.path < b.path ? -1 : a.path === b.path ? 0 : 1);
 }
 type WorkspaceIdentity = P4Identity & { stream?: string | null };
+function readIdentity(info: P4Record | undefined): WorkspaceIdentity | undefined {
+  const server = info?.serverAddress && [info.serverID ?? '', info.serverAddress].join('|');
+  if (!server || !info.clientName || !info.userName) return undefined;
+  return { server, client: info.clientName, owner: info.userName, stream: info.clientStream ?? null };
+}
 export async function identity(run: Run): Promise<WorkspaceIdentity> {
   const [info] = await run(['info']);
-  const server = info?.serverAddress && [info.serverID ?? '', info.serverAddress].join('|');
-  if (!server || !info.clientName || !info.userName) throw new Error('Missing P4 server, client or account identity');
-  return { server, client: info.clientName, owner: info.userName, stream: info.clientStream ?? null };
+  const who = readIdentity(info);
+  if (!who) throw new Error('Missing P4 server, client or account identity');
+  return who;
 }
 function sameIdentity(a: WorkspaceIdentity, b: WorkspaceIdentity) {
   return a.server === b.server && a.client === b.client && a.owner === b.owner && (a.stream === undefined || a.stream === b.stream);
@@ -433,6 +443,47 @@ function projectScan(changes: WorkspaceChange[], p4Client: string, warnings: str
   return { files, p4Client, warnings, vcsState: 'ready' };
 }
 
+async function annotateSubmittedReviews(scope: P4SubmittedReviewScope, workspace: WorkspaceFiles, openedFiles: WorkspaceChange[],
+  files: ScannedP4File[], shelved: ReadonlySet<number>, scanStartedAt: number, signal: AbortSignal) {
+  const entries = await findActiveP4SubmittedReviews(scope).catch(() => []);
+  signal.throwIfAborted();
+  if (!entries.length) return;
+  const openedChanges = new Set(openedFiles.map(file => file.changelist));
+  const active = new Map(entries.filter(entry => openedChanges.has(entry.changelist) && shelved.has(entry.changelist))
+    .map(entry => [String(entry.changelist), { entry, review: toP4SubmittedReview(entry) }]));
+  pruneInactiveP4SubmittedReviews(scope, entries.filter(entry => entry.submittedAt < scanStartedAt && !active.has(String(entry.changelist))));
+  const eligible = files.flatMap(file => {
+    const match = !file.unopened && file.changelist && active.get(file.changelist);
+    if (!match || !Object.hasOwn(match.entry.files, file.path)) return [];
+    const digest = match.entry.files[file.path];
+    if ((digest === null) !== file.action.endsWith('delete')) return [];
+    return [{ file, digest, review: match.review }];
+  });
+  const checked = await mapWithConcurrency(eligible, 8, async candidate => {
+    signal.throwIfAborted();
+    const { file, digest } = candidate;
+    const actual = await workspace.reviewDigests(file.path, file.filetype).catch(() => undefined);
+    return actual?.review === digest ? candidate : null;
+  });
+  signal.throwIfAborted();
+  const matches = new Map(checked.flatMap(candidate => candidate ? [[pathKey(candidate.file.path), candidate]] : []));
+  const incompleteMoves = new Set<string>();
+  for (const file of files) {
+    if (!file.action.startsWith('move/')) continue;
+    const key = pathKey(file.path);
+    const peerKey = file.movedFile && pathKey(file.movedFile);
+    const peer = peerKey && matches.get(peerKey);
+    if (!peer || peer.review !== matches.get(key)?.review || peer.file.action !== (file.action === 'move/add' ? 'move/delete' : 'move/add') ||
+        !peer.file.movedFile || pathKey(peer.file.movedFile) !== key) {
+      incompleteMoves.add(key);
+      if (peerKey) incompleteMoves.add(peerKey);
+    }
+  }
+  for (const [key, { file, review }] of matches) {
+    if (!incompleteMoves.has(key)) file.submittedReview = review;
+  }
+}
+
 async function withinScanDeadline<T>(duration: number, parent: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
@@ -485,6 +536,7 @@ type ReconcileAction = keyof typeof reconciliationFlags;
 type PrepareSelection = { paths: string[]; opened: ReviewFile[]; unopened: { path: string; action: ReconcileAction }[] };
 type PrepareReceipt = ReviewReceipt & {
   prepareSelection?: PrepareSelection;
+  jiraKey?: string;
   preparedDigests?: FileDigests;
   replaceShelfPending?: boolean;
   swarmPublication?: { shelfVersion: string; reviewId: string; reviewUrl: string };
@@ -620,13 +672,14 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
     const openedFiles = openedOutcome.value;
     const shelved = await shelvedChangelists(run, [...new Set(openedFiles.flatMap(file =>
       typeof file.changelist === 'number' ? [file.changelist] : []))]);
-    return { openedFiles, shelved, p4Client: info.clientName, warnings };
+    return { openedFiles, shelved, p4Client: info.clientName, warnings, identity: readIdentity(info) };
   }
 
   const scanWorkspaceChanges = async (input: WorkspaceRequest & P4ScanOptions & { includeClient?: boolean }): Promise<P4ScanResult> => {
     const reconcile = !input.diagnostics && (input.mode === 'reconcile' || input.includeUnopened === true);
     const refresh = !input.diagnostics && input.forceRefresh === true;
-    const share = !reconcile && !refresh && options.scanIdentity;
+    const journalDirectory = options.journalDirectory ?? options.review?.journalDirectory;
+    const share = !reconcile && !refresh && options.scanIdentity && JSON.stringify([options.scanIdentity, journalDirectory]);
     const duration = P4_SCAN_TIMEOUT_MS[input.diagnostics ? 'diagnostics' : reconcile ? 'reconcile' : 'fast'];
     let phase: 'p4_fast_scan' | 'p4_deep_scan' = 'p4_fast_scan';
     let started = performance.now();
@@ -642,15 +695,21 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         if (options.workspace && (pathKey(input.directory) !== root ||
           (options.authorizedRoot && !containsPath(options.authorizedRoot, workspace.root)))) throw new Error('P4 workspace binding mismatch');
         const runScan = (deadline: AbortSignal, waitOnly: boolean) => withP4WorkspaceScan(workspace.root, deadline, signal =>
-          operation(input, async (workspace, run) => {
-            const { openedFiles, p4Client, warnings, shelved } = await fastScan(workspace, run);
+          operation(input, async (workspace, run, writableRoots) => {
+            const scanStartedAt = Date.now();
+            const { openedFiles, p4Client, warnings, shelved, identity } = await fastScan(workspace, run);
             signal.throwIfAborted();
-            if (!reconcile) return projectScan(openedFiles, p4Client, warnings, shelved);
-            reportPhase({ files: openedFiles.length });
-            phase = 'p4_deep_scan';
-            started = performance.now();
-            const changes = await workspaceChanges(workspace, run, { alreadyOpened: openedFiles, warnings, skipNestedGit: true, signal });
-            return projectScan([...changes.values()], p4Client, warnings, shelved);
+            let changes = openedFiles;
+            if (reconcile) {
+              reportPhase({ files: openedFiles.length });
+              phase = 'p4_deep_scan';
+              started = performance.now();
+              changes = [...(await workspaceChanges(workspace, run, { alreadyOpened: openedFiles, warnings, skipNestedGit: true, signal })).values()];
+            }
+            const result = projectScan(changes, p4Client, warnings, shelved);
+            if (journalDirectory && identity) await annotateSubmittedReviews({ journalDirectory, root: workspace.root, identity, writableRoots,
+              assertCurrent: () => assertCurrent(options) }, workspace, openedFiles, result.files, shelved, scanStartedAt, signal);
+            return result;
           }, signal, workspace), waitOnly);
         if (share) {
           const result = await joinFastScan(root, share, deadline, signal =>
@@ -812,6 +871,8 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
       return review(input, async ({ workspace, run, receipt, binding, write, reconcile, save }) => {
         if (!/^[A-Z][A-Z0-9_]*-[1-9]\d*$/.test(input.jiraKey)) throw new Error('Invalid Jira key');
         const planned = receipt as PrepareReceipt;
+        const jiraKeyChanged = planned.jiraKey !== input.jiraKey;
+        planned.jiraKey = input.jiraKey;
         const reuse = input.reuseChangelist === undefined ? undefined : positive(input.reuseChangelist);
         if (receipt.finished || receipt.submittedChangelist || (reuse !== undefined &&
             reuse !== receipt.changelist && (receipt.changelist !== undefined || reuse !== binding.authorizedReuseChangelist))) {
@@ -913,6 +974,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           if (!await allMoved()) throw new Error('Incomplete reopen in changelist ' + changelist);
         }
         const preparedPaths = preparedFiles.map(file => file.path);
+        const hadBaseline = !!receipt.baseline;
         if (replacing) {
           planned.preparedDigests = await workspaceDigests(workspace, preparedPaths);
           planned.replaceShelfPending = true;
@@ -941,12 +1003,13 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         if (planned.preparedDigests && detectDigestDrift(planned.preparedDigests, raw).length) {
           throw new Error('Changelist files differ from the prepared workspace');
         }
+        if (jiraKeyChanged && hadBaseline && !replacing) await save();
         return { changelist, fileDigests };
       });
     },
     async shelveForReview(input: ShelfRequest): Promise<ShelfResult> {
       try {
-        return await review(input, async ({ workspace, run, receipt, binding, signal, verifyWrite, write, reconcile, save }) => {
+        return await review(input, async ({ workspace, run, receipt, binding, signal, verifyWrite, write, reconcile, save, writableRoots }) => {
           const changelist = positive(input.changelist);
           if (receipt.changelist !== changelist || !receipt.originalFiles || !receipt.baseline || receipt.finished) throw new Error('Changelist is not bound to this review');
           const openedFiles = await opened(workspace, run, undefined, changelist);
@@ -1024,13 +1087,30 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
               await save();
             }
           }
+          if (shelf.digestFormat === 'lf') {
+            const scope = { journalDirectory: binding.journalDirectory, root: workspace.root, identity: receipt.identity, writableRoots,
+              assertCurrent: () => assertCurrent({ ...options, signal }) };
+            await recordP4SubmittedReview(scope, { changelist, shelfRevision: shelf.version, digestFormat: 'lf', files: shelf.digests,
+              jiraKey: planned.jiraKey ?? input.jiraKey, ...(publication ?? (previous?.shelfVersion === shelf.version ? previous : undefined)) })
+              .catch(() => undefined);
+          }
           return { status: 'shelved' as const, changelist, shelfRevision: shelf.version, fileDigests: shelf.digests, diffStats, ...publication,
             ...(skippedDiffs ? { skippedDiffs } : {}) };
         });
       } catch (error) { return blockedShelf(input.changelist, error); }
     },
     async cleanupAfterSubmit(input: CleanupRequest): Promise<CleanupResult> {
-      try { return await review(input, op => cleanup(input, op)); }
+      try {
+        return await review(input, async op => {
+          const result = await cleanup(input, op);
+          if (result.status === 'completed') {
+            await invalidateP4SubmittedReview({ journalDirectory: op.binding.journalDirectory, root: op.workspace.root,
+              identity: op.receipt.identity, writableRoots: op.writableRoots, assertCurrent: () => assertCurrent({ ...options, signal: op.signal }) },
+            { changelist: input.changelist }).catch(() => undefined);
+          }
+          return result;
+        });
+      }
       catch (error) {
         return { status: 'blocked', submittedChangelist: options.review?.submitted?.changelist, preservedFiles: [],
           blocker: [{ file: Object.keys(input.expectedDigests)[0] ?? '', reason: reason(error) }] };

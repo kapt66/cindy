@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { McprCallRequest, McprCallResponse } from '../../../shared/mcpr-plugin-capability.js';
-import { createMcprReviewProvider } from '../mcprReviewProvider.js';
+import { createMcprReviewProvider, readMekaReviewSubmittedReview } from '../mcprReviewProvider.js';
 import type { RemoteProjectReviewPublishItem } from '../remoteProjectReviewProvider.js';
 
 const instanceId = 'instance-1';
@@ -23,6 +23,44 @@ function fixture(handler: (request: McprCallRequest) => McprCallResponse | Promi
 function ok(request: McprCallRequest, output: unknown): McprCallResponse {
   return { ok: true, contractVersion: 1, route: request.route, output };
 }
+
+const p4Marker = { kind: 'p4', changelistId: '6612134' };
+const swarmReviewUrl = 'https://p4swarm.xindong.com/reviews/42';
+
+describe('submitted review metadata', () => {
+  it('projects approved Swarm URLs and preserves valid P4 and Git metadata', () => {
+    const p4 = { ...p4Marker, reviewId: '42', shelfRevision: 'a'.repeat(64), jiraKey: 'GAME-42', submittedAt: 1796970146890 };
+    expect(readMekaReviewSubmittedReview({ ...p4, reviewUrl: swarmReviewUrl + '/?token=fixture#secret',
+      canonicalDir: '/private/workspace', p4Client: 'private-client' })).toEqual({ ...p4, reviewUrl: swarmReviewUrl });
+    const git = { branch: 'feature/game-42', commitSha: rootSha, jiraKey: 'GAME-42' };
+    expect(readMekaReviewSubmittedReview(git)).toEqual(git);
+    expect(readMekaReviewSubmittedReview({ ...git, kind: 'git' })).toEqual({ ...git, kind: 'git' });
+    expect(readMekaReviewSubmittedReview({ ...git, kind: 'other' })).toBeUndefined();
+    expect(readMekaReviewSubmittedReview({ ...git, jiraKey: '/private/workspace' })).toEqual({ branch: git.branch, commitSha: rootSha });
+  });
+
+  it.each([0, 1, '0', '01', '-1', '1.5', '9007199254740992', '1e3', '1\n', '/private/workspace', undefined])(
+    'rejects a P4 marker with changelist %s', changelistId => {
+      expect(readMekaReviewSubmittedReview({ ...p4Marker, changelistId })).toBeUndefined();
+    },
+  );
+
+  it.each([
+    'http://p4swarm.xindong.com/reviews/42', 'file:///C:/Workspace/game', 'javascript:alert(42)',
+    'https://user:fixture@p4swarm.xindong.com/reviews/42', 'https://@p4swarm.xindong.com/reviews/42',
+    'https://p4swarm.xindong.com.example.test/reviews/42', 'https://p4swarm.xindong.com/redirect/reviews/42',
+    'https://p4swarm.xindong.com/private/../reviews/42', 'https://p4swarm.xindong.com/reviews/%34%32',
+    'https://p4swarm.xindong.com/reviews/0', 'https://p4swarm.xindong.com/reviews/9007199254740992',
+    'https://p4swarm.xindong.com/reviews/43', 'C:\\Workspace\\game', '/Users/host/game', '//p4swarm.xindong.com/reviews/42',
+  ])('strips unsafe or mismatched Swarm URL %s', reviewUrl => {
+    expect(readMekaReviewSubmittedReview({ ...p4Marker, reviewId: '42', reviewUrl })).toEqual({ ...p4Marker, reviewId: '42' });
+  });
+
+  it.each([0, -1, 1.5, '123', Infinity, NaN, Number.MAX_SAFE_INTEGER + 1])('strips invalid optional metadata with timestamp %s', submittedAt => {
+    expect(readMekaReviewSubmittedReview({ ...p4Marker, reviewId: '01', shelfRevision: 'C:\\Workspace\\game',
+      jiraKey: '/Users/host/game', submittedAt })).toEqual(p4Marker);
+  });
+});
 
 describe('MCPRouter remote project review provider', () => {
   it('lists ready roots with one account capability call and no Git scans', async () => {
@@ -114,6 +152,7 @@ describe('MCPRouter remote project review provider', () => {
       { path: 'deleted.ts', kind: 'deleted', submittedReview: { ...review, mergeRequestIid: '0',
         mergeRequestUrl: 'http://git.example/team/game/-/merge_requests/42', submittedAt: 1.5 } },
       ...invalidReviews.map((submittedReview, index) => ({ path: 'invalid-' + index, kind: 'modified', submittedReview })),
+      { path: 'p4.ts', kind: 'modified', submittedReview: p4Marker },
       { path: 'legacy.ts', kind: 'modified' },
     ];
     const { provider } = fixture(request => ok(request, request.route === 'git.submit.status' ? {} :

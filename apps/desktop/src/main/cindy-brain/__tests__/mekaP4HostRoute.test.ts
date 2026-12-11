@@ -6,7 +6,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, collectCandidateWorkspaces, scanCandidateChanges, publishNativeP4Review, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
-import type { ExecP4, P4Record } from '../../meka-p4-host/index.js';
+import { findActiveP4SubmittedReviews, type ExecP4, type P4Record } from '../../meka-p4-host/index.js';
+import { snapshotWritableRoots } from '../../meka-p4-host/p4ReviewJournal.js';
 import { P4CliDiagnostic } from '../../meka-p4-host/p4CliDiscovery.js';
 import { createMcprReviewProvider } from '../../meka-psb/mcprReviewProvider.js';
 import { listMekaReviewEvents } from '../../meka-psb/mekaReviewEventRing.js';
@@ -661,7 +662,7 @@ async function reviewFixture(action: 'edit' | 'delete' = 'edit', initialCl = 'de
     if (command === 'describe' && flag === '-s') return [{ change: last, status: 'submitted' }];
     if (command === 'files') return [{ depotFile: depot, change: '40', action, type: 'text', rev: '2' }];
     if (command === 'revert') { cl = ''; return []; }
-    if (command === 'sync') { haveRev = '0'; return []; }
+    if (command === 'sync') { haveRev = action === 'delete' ? '0' : '2'; return []; }
     if (command === 'print') { await writeFile(args[3], last.includes('@=') ? shelves.get(last.split('@=')[1])! : 'base'); return []; }
     throw new Error('Unexpected fixture command ' + JSON.stringify(args));
   });
@@ -697,6 +698,13 @@ it('links the native publication journal to a PSB run for later cleanup', async 
   expect(assertCanSubmit).toHaveBeenCalled();
   const { externalP4Review } = publication;
   expect(JSON.stringify(externalP4Review)).not.toContain('depotRoot');
+  const scan = await scanCandidateChanges(h.deps, h.run.sessionId, [input.directory], () => true, () => {}, async () => {}, ctx.signal, true);
+  const submittedReview = scan?.results[0].files[0].submittedReview;
+  expect(submittedReview).toEqual({ kind: 'p4', changelistId: '31', reviewId: '35', reviewUrl: externalP4Review.reviewUrl,
+    shelfRevision: externalP4Review.shelfRevision, jiraKey: input.jiraKey, submittedAt: expect.any(Number) });
+  const indexed = { journalDirectory: h.deps.journalDirectory, root: input.directory, writableRoots: await snapshotWritableRoots([input.directory]),
+    identity: { server: '|p4.example:1666', client: 'client', owner: 'user' } };
+  await expect(findActiveP4SubmittedReviews(indexed)).resolves.toHaveLength(1);
   await publication.bindRun(h.run.id, ctx);
   await publication.bindRun(h.run.id, ctx);
   h.run.clNumber = externalP4Review.changelist;
@@ -704,9 +712,11 @@ it('links the native publication journal to a PSB run for later cleanup', async 
   h.run.pipelineStage = 'local_cleaning';
   h.run.submittedChangelist = 40;
   h.run.fileDigests = externalP4Review.fileDigests;
+  h.shelves.set('40', await readFile(h.disk, 'utf8'));
   await expect(h.invoke('cleanup_after_submit', {
     changelist: 31, submittedChangelist: 40, expectedDigests: externalP4Review.fileDigests,
-  })).resolves.toMatchObject({ ok: true });
+  })).resolves.toMatchObject({ ok: true, result: { status: 'completed' } });
+  await expect(findActiveP4SubmittedReviews(indexed)).resolves.toEqual([]);
   expect(h.execP4.mock.calls.filter(([args]) => args[0] === 'change' && args[1] === '-i')).toHaveLength(1);
 });
 

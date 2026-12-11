@@ -3,9 +3,9 @@ import path from 'node:path';
 import { z } from 'zod';
 import { createIpcError, isIpcError, isMekaReviewErrorCode, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import {
-  createMekaReviewOwnerApprovalError, formatMekaReviewTitle, MEKA_REVIEW_VCS_STATES, resolveMekaReviewRepoKind,
+  createMekaReviewOwnerApprovalError, formatMekaReviewTitle, isP4SubmittedReview, MEKA_REVIEW_VCS_STATES, resolveMekaReviewRepoKind,
   type MekaReviewAddRepoRequest, type MekaReviewAddRepoResponse, type MekaReviewOwnerApprovalRequest,
-  type MekaReviewCandidateRepo, type MekaReviewCandidatesResponse, type MekaReviewFileDiffRequest, type MekaReviewFileDiffResponse,
+  type MekaReviewCandidateRepo, type MekaReviewCandidatesResponse, type MekaReviewChangedFile, type MekaReviewFileDiffRequest, type MekaReviewFileDiffResponse,
   type MekaReviewListAddableReposRequest, type MekaReviewListAddableReposResult,
   type MekaReviewScopeAnalyzeRequest, type MekaReviewScopeAnalyzeResult, type MekaReviewSubmitBatchRunReceipt, type MekaReviewSubmitBridge,
   type MekaReviewScanRepoRequest, type MekaReviewSubmitBatchResponse,
@@ -56,10 +56,18 @@ function localScanError(row: CandidateScanRow | undefined) {
     : row.error ? '[p4_scan] 本地 P4 扫描失败，请重试。' : undefined;
 }
 
-function localFiles(scan: CandidateScanRow | undefined) {
-  return scan?.files.map(({ isBinary, changelist, ...file }) => ({
-    ...file, binary: isBinary, ...(changelist !== undefined ? { changelist: changelist === null ? null : String(changelist) } : {}),
-  })) ?? [];
+function localFiles(scan: CandidateScanRow | undefined): MekaReviewChangedFile[] {
+  return scan?.files.flatMap(({ path, action, isBinary, changelist, unopened, shelved, conflict, lockedBy, movedFile, submittedReview: raw }) => {
+    if (!changedFilePath.safeParse(path).success) return [];
+    const submittedReview = readMekaReviewSubmittedReview(raw);
+    return [{ path, action, binary: isBinary,
+      ...(unopened !== undefined ? { unopened } : {}), ...(shelved !== undefined ? { shelved } : {}),
+      ...(conflict !== undefined ? { conflict } : {}), ...(lockedBy !== undefined ? { lockedBy } : {}),
+      ...(movedFile === null || changedFilePath.safeParse(movedFile).success ? { movedFile } : {}),
+      ...(changelist !== undefined ? { changelist: changelist === null ? null : String(changelist) } : {}),
+      ...(submittedReview && isP4SubmittedReview(submittedReview) ? { submittedReview } : {}),
+    }];
+  }) ?? [];
 }
 
 function candidateFailure(stage: CandidateStage, error: unknown) {
@@ -261,7 +269,7 @@ function readCandidates(raw: unknown, sessionId: string) {
           const action = reader.value(changedFileAction, file.action, key + '.action');
           const { submittedReview, ...metadata } = reader.optionalFields(changedFileMetadata, file, key) ?? {};
           return { ...metadata, path: file.path, action: action ?? 'edit', ...(!action ? { conflict: true } : {}),
-            ...(targetType === 'psb_remote_git' && submittedReview ? { submittedReview } : {}) };
+            ...(submittedReview && isP4SubmittedReview(submittedReview) === (targetType === 'local_p4') ? { submittedReview } : {}) };
         }),
       };
     });
@@ -424,7 +432,12 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
   function visibleCandidate({ submodulePath: _submodulePath, mcprPolicy: _mcprPolicy, ...candidate }: Candidate): MekaReviewCandidateRepo {
     if (!options?.shared) return candidate;
     const { canonicalDir: _directory, depotRoot: _depot, p4Client: _client, ...visible } = candidate;
-    return { ...visible, targetKey: visibleTarget(candidate) };
+    if (visible.targetType !== 'local_p4') return visible;
+    return { ...visible, targetKey: visibleTarget(candidate),
+      scanError: visible.scanError ? redactMekaReviewDiagnosticText(visible.scanError) : visible.scanError,
+      scanWarnings: visible.scanWarnings?.map(warning => redactMekaReviewDiagnosticText(warning)),
+      changedFiles: visible.changedFiles.map(file => file.lockedBy ? { ...file, lockedBy: redactMekaReviewDiagnosticText(file.lockedBy) } : file),
+    };
   }
 
   function inOriginScope(candidate: MekaReviewCandidateRepo, scope: MekaReviewOriginScope, sessionId: string): boolean {

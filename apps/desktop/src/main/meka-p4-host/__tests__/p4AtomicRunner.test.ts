@@ -10,6 +10,7 @@ import { readProcessStartTimes } from '../../processIdentity.js';
 import { createP4AtomicRunner, P4CliDiagnostic, P4WriteRejected, spec, trustedExecutable, type ExecP4, type P4Record, type P4ReviewBinding } from '../p4AtomicRunner';
 import { bindWorkspace, containsPath } from '../p4WorkspaceFiles';
 import { snapshotWritableRoots, withPrivateReviewDirectory } from '../p4ReviewJournal';
+import { findActiveP4SubmittedReviews } from '../p4SubmittedReviewIndex';
 import { discoverP4Cli, readP4ClientEnvironment } from '../p4CliDiscovery';
 import { abortAllActiveP4Processes, runP4Process, withP4WorkspaceScan } from '../p4ProcessControl';
 
@@ -259,6 +260,77 @@ describe('controlled P4 operations', () => {
     expect(f.calls.slice(2)).toEqual([['fstat', '-Rs', '-e', '7', '//...']]);
   });
 
+  it('matches Swarm files by CL and canonical digest across fast and reconcile scans', async () => {
+    const f = await fixture(['a.txt', 'blob.bin', 'removed.txt']);
+    const binary = Buffer.from([0, 13, 10, 255]);
+    const blob = f.states.get('//depot/blob.bin')!;
+    const removed = f.states.get('//depot/removed.txt')!;
+    blob.type = 'binary';
+    removed.action = 'delete';
+    await writeFile(blob.clientFile, binary);
+    await rm(removed.clientFile);
+    await writeFile(path.join(directory, 'a.txt'), 'submitted\r\n');
+    f.base.set('//depot/a.txt', 'submitted\n');
+    f.base.set(blob.depotFile, binary);
+    vi.stubGlobal('fetch', vi.fn(async (_url: string | URL | Request, init?: RequestInit) => init?.method === 'GET'
+      ? Response.json({ reviews: [] }) : Response.json({ review: { id: 55, changes: [31] } })));
+    const { changelist } = await f.prepare();
+    const shelf = await f.runner.shelveForReview({ directory, changelist, ensureSwarmReview: true });
+    expect(shelf).toMatchObject({ status: 'shelved', reviewId: '55' });
+    if (shelf.status !== 'shelved') throw new Error(shelf.blocker);
+    await writeFile(path.join(directory, 'a.txt'), 'submitted\n');
+    f.calls.length = 0;
+    const scan = () => f.runner.scanWorkspaceChanges({ directory });
+    const { files } = await scan();
+    expect(files).toHaveLength(3);
+    expect(files.map(file => file.submittedReview)).toEqual(Array.from({ length: 3 }, () => ({ kind: 'p4', changelistId: '31',
+      reviewId: '55', reviewUrl: 'https://p4swarm.xindong.com/reviews/55', shelfRevision: shelf.shelfRevision, jiraKey: 'DEV-8',
+      submittedAt: expect.any(Number) })));
+    expect(f.calls.map(([cmd, flag]) => [cmd, flag].filter(Boolean).join(' ')).sort()).toEqual(['fstat -Ro', 'fstat -Rs', 'info']);
+    expect((await f.runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).files.every(file => file.submittedReview)).toBe(true);
+
+    await writeFile(path.join(directory, 'a.txt'), 'changed\n');
+    await writeFile(blob.clientFile, Buffer.from([0, 10, 255]));
+    await writeFile(removed.clientFile, 'recreated');
+    expect((await scan()).files.every(file => file.submittedReview === undefined)).toBe(true);
+    await writeFile(blob.clientFile, binary);
+    blob.change = 'default';
+    expect((await scan()).files.every(file => file.submittedReview === undefined)).toBe(true);
+    blob.change = String(changelist);
+    expect((await scan()).files.find(file => file.path === 'blob.bin')?.submittedReview).toMatchObject({ reviewId: '55' });
+
+    f.shelves.delete(changelist);
+    expect((await scan()).files.every(file => file.submittedReview === undefined)).toBe(true);
+    const scope = { journalDirectory: f.review.journalDirectory, root: directory, writableRoots: await snapshotWritableRoots([directory]),
+      identity: { server: f.who.serverID + '|' + f.who.serverAddress, client: f.who.clientName, owner: f.who.userName } };
+    await vi.waitFor(async () => expect(await findActiveP4SubmittedReviews(scope)).toEqual([]), { timeout: 5000 });
+  });
+
+  it('unmarks both sides of a move if either side changes and prunes the CL when neither is open', async () => {
+    const f = await fixture(['before.txt', 'after.txt']);
+    const before = f.states.get('//depot/before.txt')!, after = f.states.get('//depot/after.txt')!;
+    Object.assign(before, { action: 'move/delete', movedFile: after.depotFile });
+    Object.assign(after, { action: 'move/add', movedFile: before.depotFile });
+    await rm(before.clientFile);
+    const { changelist } = await f.prepare();
+    expect(await f.runner.shelveForReview({ directory, changelist })).toMatchObject({ status: 'shelved' });
+    const marked = async () => (await f.runner.scanWorkspaceChanges({ directory })).files.filter(file => file.submittedReview).map(file => file.path);
+    expect(await marked()).toEqual(['before.txt', 'after.txt']);
+    await writeFile(after.clientFile, 'changed');
+    expect(await marked()).toEqual([]);
+    await writeFile(after.clientFile, 'review');
+    after.action = 'edit';
+    expect(await marked()).toEqual([]);
+    after.action = 'move/add';
+    before.change = 'default';
+    expect(await marked()).toEqual([]);
+    f.states.clear();
+    expect(await marked()).toEqual([]);
+    const scope = { journalDirectory: f.review.journalDirectory, root: directory, writableRoots: await snapshotWritableRoots([directory]),
+      identity: { server: f.who.serverID + '|' + f.who.serverAddress, client: f.who.clientName, owner: f.who.userName } };
+    await vi.waitFor(async () => expect(await findActiveP4SubmittedReviews(scope)).toEqual([]), { timeout: 5000 });
+  });
+
   it('shares verified ancestors across all paths in one scan', async () => {
     const f = await fixture([]);
     const parent = path.join(directory, 'assets');
@@ -369,6 +441,8 @@ describe('controlled P4 operations', () => {
   });
 
   it('terminates a superseded P4 process tree and opens the gate only after close', async () => {
+    vi.mocked(spawn).mockClear();
+    vi.mocked(execFile).mockClear();
     const executable = path.join(root, 'test-p4');
     await writeFile(executable, 'fixture executable');
     const runner = createP4AtomicRunner({ cli: { executable, sha256: hash('fixture executable'), env: {}, writableRoots: [directory] } });
@@ -439,6 +513,7 @@ describe('controlled P4 operations', () => {
   });
 
   it('force-kills every active P4 process at shutdown and unregisters exited children', async () => {
+    vi.mocked(execFileSync).mockClear();
     const exited = p4Child(undefined, 99_997);
     const first = p4Child(undefined, 99_998);
     const second = p4Child();

@@ -78,7 +78,7 @@ function resolveManualScope(input: MekaReviewScopeAnalyzeRequest) {
     if (!candidate.changedFiles.length) continue;
     const lock = locks.get(candidate.targetKey);
     if (!lock) {
-      const changedFiles = candidate.targetType === 'local_p4' ? candidate.changedFiles : candidate.changedFiles.filter(file => !file.submittedReview);
+      const changedFiles = candidate.changedFiles.filter(file => !file.submittedReview);
       skippedSubmittedCount += candidate.changedFiles.length - changedFiles.length;
       if (changedFiles.length) candidates.push(changedFiles.length === candidate.changedFiles.length ? candidate : { ...candidate, changedFiles });
       else submittedTargets.add(candidate.targetKey);

@@ -138,6 +138,62 @@ describe('Meka review pickers', () => {
     expect(toast.error).toHaveBeenCalledExactlyOnceWith('无法打开外部链接');
   });
 
+  it('keeps pending P4 CLs above folded Swarm and submitted CL groups in both views', async () => {
+    const { props } = setup();
+    const confirm = vi.fn();
+    const url = 'https://swarm.example.com/reviews/123';
+    const openExternal = vi.fn().mockResolvedValueOnce({ success: true }).mockResolvedValueOnce({ success: false });
+    vi.stubGlobal('electronAPI', { openExternal });
+    const review = { kind: 'p4' as const, changelistId: '100', reviewId: '123', reviewUrl: url };
+    const candidate: MekaReviewCandidateRepo = { ...repo, changedFiles: [
+      { path: 'src/submitted.ts', action: 'edit', changelist: '100', submittedReview: review },
+      { path: 'src/second.ts', action: 'edit', changelist: '100', submittedReview: review },
+      { path: 'default.ts', action: 'edit' },
+      { path: 'numbered.ts', action: 'edit', changelist: '200', shelved: true },
+      { path: 'earlier.md', action: 'add', changelist: '456', submittedReview: { kind: 'p4', changelistId: '456' } },
+      { path: 'insecure.ts', action: 'edit', changelist: '500', submittedReview: { kind: 'p4', changelistId: '500',
+        reviewId: '124', reviewUrl: 'http://swarm.example.com/reviews/124' } },
+      { path: 'credentials.ts', action: 'edit', changelist: '600', submittedReview: { kind: 'p4', changelistId: '600',
+        reviewId: '125', reviewUrl: 'https://user:password@swarm.example.com/reviews/125' } },
+    ] };
+    render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={candidate} selectedPaths={[]} onConfirm={confirm} />);
+    const defaultGroup = screen.getByText('未入 CL / 默认 CL').closest('section')!;
+    const numbered = screen.getByText('已编号 CL #200').closest('section')!;
+    const swarm = screen.getByRole('button', { name: '已提审 · Swarm #123' });
+    const cl = screen.getByRole('button', { name: '已提审 · CL #456' });
+    expect(defaultGroup.nextElementSibling).toBe(numbered);
+    expect(numbered.nextElementSibling).toBe(swarm.closest('section'));
+    expect(within(numbered).getByText('已 Shelve')).toBeTruthy();
+    expect(swarm.getAttribute('aria-expanded')).toBe('false');
+    expect(cl.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('checkbox', { name: 'src/submitted.ts' })).toBeNull();
+    expect(screen.queryByRole('link')).toBeNull();
+    const open = screen.getByRole('button', { name: '查看 Swarm' });
+    await act(async () => { fireEvent.click(open); });
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(url);
+    await act(async () => { fireEvent.click(open); });
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('无法打开外部链接');
+    fireEvent.click(screen.getByRole('button', { name: '全选' }));
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '已提审 · Swarm #123' }).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'numbered.ts' }).checked).toBe(true);
+    fireEvent.click(cl);
+    expect(screen.getByRole('checkbox', { name: 'earlier.md' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: '树状' }));
+    const search = screen.getByLabelText('筛选文件路径…');
+    fireEvent.change(search, { target: { value: 'src/' } });
+    expect(swarm.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', { name: 'src' })).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '全选' }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: '已提审 · Swarm #123' }));
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'src/submitted.ts' }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'src/second.ts' }).checked).toBe(true);
+    fireEvent.change(search, { target: { value: '' } });
+    expect(swarm.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: '全不选' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认选择（2 / 7）' }));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(['src/submitted.ts', 'src/second.ts']);
+  });
+
   it('groups numbered CLs and excludes conflicting and locked files from group and bulk actions', () => {
     const { props } = setup();
     const confirm = vi.fn();
@@ -250,6 +306,7 @@ describe('Meka review pickers', () => {
     const { bridge, tasks, props } = setup('guest-device');
     const updated: MekaReviewCandidateRepo = { ...repo, changedFiles: [
       repo.changedFiles[0], { path: 'found.ts', action: 'add', unopened: true },
+      { ...repo.changedFiles[1], submittedReview: { kind: 'p4', changelistId: '12345', reviewId: '42' } },
     ] };
     let resolve!: (result: { candidate: MekaReviewCandidateRepo }) => void;
     bridge.scanRepo.mockReturnValue(new Promise((done) => { resolve = done; }));
@@ -272,7 +329,8 @@ describe('Meka review pickers', () => {
     expect(onRepoUpdated).toHaveBeenCalledExactlyOnceWith(updated);
     expect(screen.getByText('未检出')).toBeTruthy();
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'found.ts' }).checked).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: '确认选择（1 / 2）' }));
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '已提审 · Swarm #42' }).checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '确认选择（1 / 3）' }));
     expect(onConfirm).toHaveBeenCalledExactlyOnceWith(['default.ts']);
     unmount();
     render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={{ ...repo, targetType: 'psb_remote_git', repoKind: 'git_root' }} selectedPaths={[]} onConfirm={vi.fn()} />);

@@ -374,7 +374,7 @@ type CandidateScanEntry = MekaP4CandidateChanges['results'][number] &
   Pick<P4ScanResult, 'vcsState'> & { errorCode?: string };
 type CandidateScanResult = Omit<MekaP4CandidateChanges, 'results'> & { results: CandidateScanEntry[] };
 
-export async function scanCandidateChanges(deps: CandidateDeps, sessionId: string, directories: string[],
+export async function scanCandidateChanges(deps: CandidateDeps & Partial<Pick<MekaP4HostRouteDeps, 'journalDirectory'>>, sessionId: string, directories: string[],
   isCurrent: () => boolean, assertCurrent: () => void, revalidateOrigin: () => Promise<void>,
   signal: AbortSignal, nativeOrigin = false, scanOptions: P4ScanOptions = {}, scanScope?: string): Promise<CandidateScanResult | null> {
   const account = getActiveAppSession();
@@ -402,7 +402,7 @@ export async function scanCandidateChanges(deps: CandidateDeps, sessionId: strin
       const accountCurrent = () => isCurrent() && getActiveAppSession().generation === account.generation &&
         getActiveAppSession().dataOwnerId === account.dataOwnerId;
       const runner = createP4AtomicRunner({ execP4: deps.execP4, cli: profile, authorizedRoot: root, workspace, isCurrent: accountCurrent,
-        signal, revalidate: revalidateOrigin,
+        signal, revalidate: revalidateOrigin, journalDirectory: deps.journalDirectory,
         scanIdentity: scanScope === undefined ? undefined : JSON.stringify([scanScope, account.generation, account.dataOwnerId, sessionId]),
         onScanPhase: (action, durationMs, outcome) => {
           if (!accountCurrent()) return;
@@ -416,8 +416,9 @@ export async function scanCandidateChanges(deps: CandidateDeps, sessionId: strin
         directory: root, includeClient: nativeOrigin, ...scanOptions,
       });
       assertCurrent();
-      const files = changed.map(({ path, action, isBinary, changelist, shelved, conflict, lockedBy, movedFile, unopened }) => ({
+      const files = changed.map(({ path, action, isBinary, changelist, shelved, conflict, lockedBy, movedFile, unopened, submittedReview }) => ({
         path, action: candidateFileAction(action), isBinary, shelved, conflict, lockedBy, movedFile,
+        ...(submittedReview ? { submittedReview } : {}),
         ...(unopened ? { unopened: true } : {}),
         ...(nativeOrigin ? { changelist } : changelist && changelist !== 'default' ? { changelist: Number(changelist) } : {}),
       }));
@@ -513,7 +514,7 @@ export async function publishNativeP4Review(deps: NativeReviewDeps, input: Nativ
       directory, jiraKey: input.jiraKey, description: input.description, paths, allowReopenFromChangelists: input.allowReopenFromChangelists,
     })).changelist;
     const shelf = await runner.shelveForReview({ directory, changelist, ensureSwarmReview: true,
-      reviewDescription: input.description, swarmReviewers: input.swarmReviewers });
+      reviewDescription: input.description, swarmReviewers: input.swarmReviewers, jiraKey: input.jiraKey });
     if (shelf.status !== 'shelved' || !shelf.reviewId || !shelf.reviewUrl) return { status: 'failed', changelist };
     const { addedLines, deletedLines } = shelf.diffStats;
     const externalP4Review = { changelist, reviewId: shelf.reviewId, reviewUrl: shelf.reviewUrl, shelfRevision: shelf.shelfRevision,

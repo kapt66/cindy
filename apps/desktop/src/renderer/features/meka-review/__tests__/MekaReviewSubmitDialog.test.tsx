@@ -180,38 +180,48 @@ describe('MekaReviewSubmitDialog', () => {
     ...root.changedFiles[0], submittedReview: { branch: 'review/token', commitSha: 'abc', mergeRequestIid: '42' },
   }] };
 
-  it('collapses review-only repositories until manual selection and then analyzes the selected files', async () => {
+  const submittedP4Repo: MekaReviewCandidateRepo = { ...local, changedFiles: [{
+    ...local.changedFiles[0], changelist: '456', submittedReview: { kind: 'p4', changelistId: '456', reviewId: '123', shelfRevision: 'rev1' },
+  }] };
+
+  it.each([
+    { candidate: submittedGitRepo, groupName: '已提审 · MR !42' },
+    { candidate: submittedP4Repo, groupName: '已提审 · Swarm #123' },
+  ])('collapses review-only $candidate.repoKind repositories until manual selection and then analyzes the selected files', async ({ candidate, groupName }) => {
+    const side = candidate.repoKind === 'p4' ? 'local' : 'remote';
+    const filePath = candidate.changedFiles[0].path;
     bridge.listCandidates.mockImplementation(async ({ scope }) => ({ ...candidates,
-      candidates: scope === 'local' ? [] : [submittedGitRepo, submodule],
+      candidates: [...(scope === side ? [candidate] : []), ...(scope === 'remote' ? [submodule] : [])],
     }));
     const { user } = renderDialog();
     const analyzeButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'AI 自动分析关联文件' });
     const group = await screen.findByRole('button', { name: '已提审的仓库（1）' });
     expect(group.getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByRole('button', { name: '无修改的仓库（1）' })).toBeTruthy();
-    expect(screen.queryByText('App')).toBeNull();
+    expect(screen.queryByText(candidate.displayName)).toBeNull();
     await selectJira(user);
     expect(analyzeButton().disabled).toBe(true);
     await user.click(group);
-    const app = within(repoRow('App'));
+    const app = within(repoRow(candidate.displayName));
+    expect(app.queryByText(/已编号 CL ·/)).toBeNull();
     expect(app.getByText('已选 0 · 待提审 0').className).not.toContain('warning-fg');
     const select = app.getByRole('button', { name: '选择文件' });
     expect(select.className).not.toContain('warning-fg');
     await user.click(select);
-    await user.click(screen.getByRole('checkbox', { name: '已提审 · MR !42' }));
+    await user.click(screen.getByRole('checkbox', { name: groupName }));
     await user.click(screen.getByRole('button', { name: '确认选择（1 / 1）' }));
     expect(screen.queryByRole('button', { name: '已提审的仓库（1）' })).toBeNull();
-    const activeApp = within(repoRow('App'));
+    const activeApp = within(repoRow(candidate.displayName));
     expect(activeApp.getByText('已选 1 · 待提审 0')).toBeTruthy();
     const summary = activeApp.getByRole<HTMLInputElement>('textbox', { name: '提交概览' });
     expect(analyzeButton().disabled).toBe(false);
     bridge.analyzeScope.mockResolvedValueOnce({ ok: true, repos: [{
-      repoKey: submittedGitRepo.repoKey, targetKey: submittedGitRepo.targetKey, selectedPaths: ['auth/token.ts'],
+      repoKey: candidate.repoKey, targetKey: candidate.targetKey, selectedPaths: [filePath],
       reason: 'Manually selected', suggestedSummary: '更新令牌逻辑', suggestedDetail: '检查令牌失效时的处理。',
     }] });
     await user.click(analyzeButton());
     expect(bridge.analyzeScope).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      lockedRepos: [{ targetKey: submittedGitRepo.targetKey, selectedPaths: ['auth/token.ts'], preserveText: false }],
+      lockedRepos: [{ targetKey: candidate.targetKey, selectedPaths: [filePath], preserveText: false }],
     }));
     await user.click(await activeApp.findByRole('button', { name: '详细说明 · 已填' }));
     expect(summary.value).toBe('更新令牌逻辑');
@@ -241,6 +251,50 @@ describe('MekaReviewSubmitDialog', () => {
     expectToast('warning', 'AI 分析完成：' + outcome + ' 已自动跳过 1 个已提审文件。');
     expect(within(repoRow('App')).getByText('已选 ' + (pickPending ? 1 : 0) + ' · 待提审 1')).toBeTruthy();
     expect(bridge.analyzeScope).toHaveBeenCalledWith(expect.objectContaining({ candidates: [mixed] }));
+  });
+
+  it('does not auto-select submitted P4 files and excludes their CL from the pending count', async () => {
+    const mixed: MekaReviewCandidateRepo = { ...submittedP4Repo, changedFiles: [
+      ...submittedP4Repo.changedFiles, { path: 'pending.ts', action: 'edit' }, { path: 'numbered.ts', action: 'edit', changelist: '789' },
+    ] };
+    bridge.listCandidates.mockImplementation(async ({ scope }) => ({ ...candidates, candidates: scope === 'local' ? [mixed] : [] }));
+    bridge.analyzeScope.mockResolvedValueOnce({ ok: true, repos: [{
+      repoKey: mixed.repoKey, targetKey: mixed.targetKey, selectedPaths: ['auth/login.ts', 'pending.ts'], reason: 'Matched',
+    }] });
+    const { user } = renderDialog();
+    await screen.findByText(mixed.displayName);
+    const row = within(repoRow(mixed.displayName));
+    expect(row.getByText('已编号 CL · 1')).toBeTruthy();
+    expect(row.getByText('已提审 · 1')).toBeTruthy();
+    expect(row.getByText('已选 0 · 待提审 2').className).toContain('warning-fg');
+    await selectJira(user);
+    await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
+    expect(row.getByText('已选 1 · 待提审 2')).toBeTruthy();
+    expectToast('warning', 'AI 分析完成：已勾选 1 个文件（1 个仓库）。 已自动跳过 1 个已提审文件。');
+    await user.click(row.getByRole('button', { name: '选择文件' }));
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '已提审 · Swarm #123' }).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'pending.ts' }).checked).toBe(true);
+  });
+
+  it('requires a new manual P4 selection when the shelf revision changes during refresh', async () => {
+    const file = submittedP4Repo.changedFiles[0];
+    const revised: MekaReviewCandidateRepo = { ...submittedP4Repo, changedFiles: [{
+      ...file, submittedReview: { kind: 'p4', changelistId: '456', reviewId: '123', shelfRevision: 'rev2' },
+    }] };
+    bridge.listCandidates.mockImplementation(async ({ scope }) => ({ ...candidates, candidates: scope === 'local' ? [submittedP4Repo] : [] }));
+    bridge.scanRepo.mockResolvedValueOnce({ candidate: revised }).mockResolvedValueOnce({ candidate: submittedP4Repo });
+    const { user } = renderDialog();
+    const fold = () => screen.getByRole('button', { name: '已提审的仓库（1）' });
+    await user.click(await screen.findByRole('button', { name: '已提审的仓库（1）' }));
+    await user.click(within(repoRow(local.displayName)).getByRole('button', { name: '选择文件' }));
+    await user.click(screen.getByRole('checkbox', { name: '已提审 · Swarm #123' }));
+    await user.click(screen.getByRole('button', { name: '确认选择（1 / 1）' }));
+    for (const scan of [1, 2]) {
+      await user.click(within(repoRow(local.displayName)).getByRole('button', { name: '刷新该仓库修改文件' }));
+      expect(bridge.scanRepo).toHaveBeenCalledTimes(scan);
+      expect(fold().getAttribute('aria-expanded')).toBe('true');
+      expect(within(repoRow(local.displayName)).getByText('已选 0 · 待提审 0')).toBeTruthy();
+    }
   });
 
   it('includes the skipped count in the error Toast when analysis fails', async () => {

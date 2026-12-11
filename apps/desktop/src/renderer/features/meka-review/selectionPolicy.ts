@@ -1,4 +1,4 @@
-import type { MekaReviewCandidateRepo, MekaReviewChangedFile } from '../../../shared/meka-review-submit';
+import { isP4SubmittedReview, type MekaReviewCandidateRepo, type MekaReviewChangedFile } from '../../../shared/meka-review-submit';
 
 export function isFileBlocked(file: MekaReviewChangedFile): boolean {
   return Boolean(file.conflict || file.lockedBy);
@@ -8,10 +8,6 @@ export function selectablePaths(files: readonly MekaReviewChangedFile[]): string
   return files.filter((file) => !isFileBlocked(file)).map(({ path }) => path);
 }
 
-export function mergeReconcileSelection(prevSelected: ReadonlySet<string>, updatedFiles: readonly MekaReviewChangedFile[]): Set<string> {
-  return new Set(selectablePaths(updatedFiles).filter((path) => prevSelected.has(path)));
-}
-
 export function numberedChangelist(file: MekaReviewChangedFile): string | undefined {
   const id = file.changelist;
   return id && /^[1-9]\d*$/.test(id) ? id : undefined;
@@ -19,11 +15,17 @@ export function numberedChangelist(file: MekaReviewChangedFile): string | undefi
 
 export function submittedReviewKey(file: MekaReviewChangedFile): string | undefined {
   const review = file.submittedReview;
-  return review && JSON.stringify([review.branch, review.commitSha]);
+  if (!review) return undefined;
+  return isP4SubmittedReview(review)
+    ? JSON.stringify(['p4', review.changelistId, review.reviewId ?? null, review.shelfRevision ?? null])
+    : JSON.stringify(['git', review.branch, review.commitSha]);
 }
 
 function fileSelectionSlot(repo: MekaReviewCandidateRepo, file: MekaReviewChangedFile): string | null {
-  return (repo.repoKind === 'p4' ? numberedChangelist(file) : submittedReviewKey(file)) ?? null;
+  const reviewKey = submittedReviewKey(file) ?? null;
+  if (repo.repoKind !== 'p4') return reviewKey;
+  const changelist = numberedChangelist(file) ?? null;
+  return changelist || reviewKey ? JSON.stringify([changelist, reviewKey]) : null;
 }
 
 export function captureFileSelection(repo: MekaReviewCandidateRepo, paths: ReadonlySet<string>) {
@@ -35,6 +37,11 @@ export function captureFileSelection(repo: MekaReviewCandidateRepo, paths: Reado
 export function resolveFileSelection(repo: MekaReviewCandidateRepo, selection?: ReadonlyMap<string, string | null>): string[] {
   if (!selection) return defaultSelectedPaths(repo);
   return repo.changedFiles.filter((file) => !isFileBlocked(file) && selection.get(file.path) === fileSelectionSlot(repo, file)).map(({ path }) => path);
+}
+
+export function retainFileSelection(repo: MekaReviewCandidateRepo, selection: ReadonlyMap<string, string | null>) {
+  const paths = resolveFileSelection(repo, selection);
+  return paths.length === selection.size ? selection : captureFileSelection(repo, new Set(paths));
 }
 
 export function defaultSelectedPaths(_repo: MekaReviewCandidateRepo): string[] {
