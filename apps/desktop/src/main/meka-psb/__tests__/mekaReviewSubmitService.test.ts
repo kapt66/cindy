@@ -5,6 +5,7 @@ import { createMekaReviewOwnerApprovalError, formatMekaReviewTitle, type MekaRev
 import type { MekaReviewOwnerApprovalGate } from '../mekaReviewOwnerApproval.js';
 import { createMcprReviewProvider } from '../mcprReviewProvider.js';
 import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
+import { P4CliDiagnostic } from '../../meka-p4-host/p4CliDiscovery.js';
 import { createMekaReviewSubmitService, runMekaReviewRequest, type MekaReviewSubmitServiceDeps } from '../mekaReviewSubmitService.js';
 import type { RemoteProjectReviewCandidate, RemoteProjectReviewProvider } from '../remoteProjectReviewProvider.js';
 
@@ -98,6 +99,8 @@ function fixture(shared = false, originScope: OriginScope = localScope, linkedRe
       loadRecentSessionSummary: async () => 'Work on the game',
       requestAuxiliaryText: async () => ({ text: JSON.stringify({ suggestedSummary: 'Fix game', repos: [] }) }),
     }),
+    invalidateLocalP4SubmittedReview: vi.fn<NonNullable<MekaReviewSubmitServiceDeps['invalidateLocalP4SubmittedReview']>>(async () => {}),
+    readLocalP4SwarmReviewState: vi.fn<NonNullable<MekaReviewSubmitServiceDeps['readLocalP4SwarmReviewState']>>(async () => null),
     notifySubmitted: vi.fn(),
   } satisfies MekaReviewSubmitServiceDeps;
   return { deps: { ...deps, bindRun, revertAfterShelve }, service: createMekaReviewSubmitService(deps, { shared }), changeAccount: () => { account = 'owner:2'; } };
@@ -434,6 +437,24 @@ describe('MCPR review', () => {
 });
 
 describe('Meka review submission', () => {
+  it.each([['P4_CHARSET_ERROR', 'P4CHARSET'], ['P4_CROSS_CL_CONFLICT', '分属不同的 P4 变更单']] as const)(
+    'reports %s from local publication in the receipt, recent events and host logs', async (code, guidance) => {
+      const { service, deps } = fixture();
+      const detail = 'Native publication was blocked';
+      const raw = detail + ' at C:\\private\\workspace Authorization: Bearer fixture-secret\n    at internal-stack';
+      if (code === 'P4_CHARSET_ERROR') deps.publishLocalP4Review.mockRejectedValueOnce(new P4CliDiagnostic(raw, undefined, code));
+      else deps.publishLocalP4Review.mockResolvedValueOnce({ status: 'failed', changelist: 6612134, code, error: raw });
+
+      const result = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] });
+      expect(result).toMatchObject({ ok: false, errorCode: code, runs: [{ publishStatus: 'failed', publishError: expect.stringContaining(guidance) }] });
+      expect(result.runs[0].publishError).toContain(detail);
+      expect(deps.request.mock.calls.some(([route]) => route.endsWith('/runs/batch'))).toBe(false);
+      const event = listMekaReviewEvents({ sessionId: originSessionId }).find(row => row.action === 'publish-local-p4');
+      expect(event).toMatchObject({ errorCode: code, ok: false, message: expect.stringContaining(detail) });
+      expect(logWarn).toHaveBeenLastCalledWith('review submit failed to publish local P4 review', { errorCode: code, message: expect.stringContaining(detail) });
+      expect(JSON.stringify([result.runs[0].publishError, event, logWarn.mock.lastCall])).not.toMatch(/private|fixture-secret|internal-stack/u);
+    },
+  );
   it('waits for a verified PSB run and a completed journal binding before restoring files', async () => {
     const { service, deps } = fixture();
     const binding = Promise.withResolvers<void>();
@@ -740,7 +761,7 @@ describe('Meka review submission', () => {
     await expect(service.scanRepo({ ...candidate, canonicalDir: '/spoofed', mode: 'reconcile' })).resolves.toMatchObject({
       candidate: { canonicalDir: local.canonicalDir, changedFiles: [{ unopened: true, path: 'unopened.txt' }] },
     });
-    expect(deps.scanCandidateChanges).toHaveBeenLastCalledWith(originSessionId, [local.canonicalDir], expect.anything(), { mode: 'reconcile' });
+    expect(deps.scanCandidateChanges).toHaveBeenLastCalledWith(originSessionId, [local.canonicalDir], expect.anything(), { mode: 'reconcile', forceRefresh: true });
     await expect(service.scanRepo({ ...candidate, targetKey: '/unauthorized' })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
     await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...candidate, selectedPaths: ['unopened.txt'] }] }))
       .resolves.toMatchObject({ runs: [{ runId: 'run-1' }] });
@@ -778,7 +799,7 @@ describe('Meka review submission', () => {
     expect(signal.aborted).toBe(true);
   });
 
-  it.each([['default', 15_000], ['reconcile', 85_000]] as const)('aborts a %s scan at %i ms', async (mode, deadline) => {
+  it.each([['default', 15_000], ['reconcile', 89_000]] as const)('aborts a %s scan at %i ms', async (mode, deadline) => {
     vi.useFakeTimers();
     try {
       const controller = new AbortController();
@@ -830,6 +851,114 @@ describe('Meka review submission', () => {
       { path: 'other.ts', action: 'add' },
     ]);
     expect(JSON.stringify(listMekaReviewEvents({ sessionId: originSessionId }))).not.toContain('/private/workspace');
+  });
+
+  it.each(['cancelled', 'completed', 'abandoned'])('removes P4 submitted markers when a session PSB run is %s', async pipelineStage => {
+    const { service, deps } = fixture();
+    const submittedReview = { kind: 'p4' as const, changelistId: '42', reviewId: '35' };
+    const active = { kind: 'p4' as const, changelistId: '43', reviewId: '36' };
+    const file = { path: 'game.ts', action: 'edit' as const, isBinary: false };
+    deps.scanCandidateChanges.mockResolvedValue({ originSessionId, results: [{ directory: local.canonicalDir,
+      hasChanges: true, files: [{ ...file, submittedReview }, { ...file, path: 'other.ts', submittedReview: active }] }] });
+    const originalRequest = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (route, ctx, body) => route.startsWith('/api/auto-review/runs?') ? { items: [
+      { targetType: 'local_p4', originSessionId, pipelineStage, ...(pipelineStage === 'cancelled' ? { clNumber: 42 } : { reviewId: 35 }) },
+      { targetType: 'local_p4', originSessionId: 'other-session', pipelineStage, reviewId: 36 },
+      { targetType: 'psb_remote_git', originSessionId, pipelineStage, reviewId: 36 },
+      { targetType: 'local_p4', originSessionId, targetKey: '/workspace/other', pipelineStage, reviewId: 36 },
+      { targetType: 'local_p4', originSessionId, pipelineStage: 'collecting', changelistId: 43 },
+      { targetType: 'local_p4', originSessionId, pipelineStage: 'completed', changelistId: 43 },
+    ] } : originalRequest(route, ctx, body));
+    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'local' });
+    expect(candidate.changedFiles).toEqual([{ path: file.path, action: 'edit', binary: false },
+      expect.objectContaining({ path: 'other.ts', submittedReview: active })]);
+    expect(deps.invalidateLocalP4SubmittedReview).toHaveBeenCalledExactlyOnceWith({ workspaceDir: local.canonicalDir, changelist: 42, reviewId: '35' });
+    expect(deps.readLocalP4SwarmReviewState).not.toHaveBeenCalled();
+    expect(deps.request).toHaveBeenCalledWith('/api/auto-review/runs?sessionId=' + originSessionId + '&limit=50', expect.anything());
+  });
+
+  it.each([{ state: 'rejected' }, { state: 'archived' }, { state: 'approved:commit' }, { pending: false }])(
+    'unfolds terminal Swarm reviews only on explicit refresh and caches the state', async state => {
+      const { service, deps } = fixture();
+      const submittedReview = { kind: 'p4' as const, changelistId: '42', reviewId: '35' };
+      const file = { path: 'game.ts', action: 'edit' as const, isBinary: false, submittedReview };
+      deps.scanCandidateChanges.mockResolvedValue({ originSessionId, results: [{ directory: local.canonicalDir, hasChanges: true, files: [file] }] });
+      deps.readLocalP4SwarmReviewState.mockResolvedValue(state);
+      const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'local' });
+      expect(candidate.changedFiles[0].submittedReview).toEqual(submittedReview);
+      expect(deps.readLocalP4SwarmReviewState).not.toHaveBeenCalled();
+      expect((await service.scanRepo(candidate)).candidate.changedFiles[0].submittedReview).toBeUndefined();
+      expect(deps.invalidateLocalP4SubmittedReview).toHaveBeenCalledExactlyOnceWith({ workspaceDir: local.canonicalDir, changelist: 42, reviewId: '35' });
+      const refreshed = await service.listCandidates({ sessionId: originSessionId, scope: 'local', refreshRemoteVcs: true });
+      expect(refreshed.candidates[0].changedFiles[0].submittedReview).toBeUndefined();
+      expect(deps.readLocalP4SwarmReviewState).toHaveBeenCalledExactlyOnceWith({ workspaceDir: local.canonicalDir, reviewId: '35' },
+        expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    },
+  );
+
+  it('bounds terminal state probes and preserves markers when PSB or Swarm is unavailable', async () => {
+    const { service, deps } = fixture();
+    const submittedReview = { kind: 'p4' as const, changelistId: '42', reviewId: '35' };
+    const file = { path: 'game.ts', action: 'edit' as const, isBinary: false, submittedReview };
+    const params = { sessionId: originSessionId, scope: 'local' as const };
+    expect((await service.listCandidates(params)).candidates).toHaveLength(1);
+    expect(deps.request.mock.calls.some(([route]) => route.includes('/runs?'))).toBe(false);
+    expect(deps.readLocalP4SwarmReviewState).not.toHaveBeenCalled();
+    deps.scanCandidateChanges.mockResolvedValue({ originSessionId, results: [{ directory: local.canonicalDir, hasChanges: true, files: [file] }] });
+    deps.request.mockImplementation(async () => { throw createIpcError('MEKA_REVIEW_AUTH_REQUIRED', 'offline'); });
+    deps.readLocalP4SwarmReviewState.mockImplementationOnce(async () => { throw new Error('offline'); });
+    const { candidates: [candidate] } = await service.listCandidates(params);
+    expect((await service.scanRepo(candidate)).candidate.changedFiles[0].submittedReview).toEqual(submittedReview);
+    vi.useFakeTimers();
+    try {
+      deps.request.mockImplementation(async () => new Promise(() => {}));
+      deps.readLocalP4SwarmReviewState.mockImplementation(async () => new Promise(() => {}));
+      const pending = service.scanRepo(candidate);
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect(pending).resolves.toMatchObject({ candidate: { changedFiles: [{ submittedReview }] } });
+      expect(deps.request.mock.lastCall?.[1].signal.aborted).toBe(true);
+      expect(deps.readLocalP4SwarmReviewState.mock.lastCall?.[1].signal?.aborted).toBe(true);
+      expect(deps.invalidateLocalP4SubmittedReview).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('returns a slow scan before the caller deadline even if a state probe hangs', async () => {
+    const { service, deps } = fixture();
+    const submittedReview = { kind: 'p4' as const, changelistId: '42', reviewId: '35' };
+    const params = { sessionId: originSessionId, scope: 'local' as const };
+    const { candidates: [candidate] } = await service.listCandidates(params);
+    deps.scanCandidateChanges.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 14_000));
+      return { originSessionId, results: [{ directory: local.canonicalDir, hasChanges: true,
+        files: [{ path: 'game.ts', action: 'edit', isBinary: false, submittedReview }] }] };
+    });
+    deps.request.mockImplementation(async () => new Promise(() => {}));
+    vi.useFakeTimers();
+    try {
+      const pending = service.scanRepo(candidate);
+      const completion = expect(pending).resolves.toMatchObject({ candidate: { changedFiles: [{ submittedReview }] } });
+      await vi.advanceTimersByTimeAsync(14_999);
+      await completion;
+      expect(deps.request.mock.lastCall?.[1].signal.aborted).toBe(true);
+      expect(deps.invalidateLocalP4SubmittedReview).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('unfolds a confirmed terminal review while the index write is still in progress', async () => {
+    const { service, deps } = fixture();
+    const submittedReview = { kind: 'p4' as const, changelistId: '42', reviewId: '35' };
+    const pending = Promise.withResolvers<void>();
+    deps.invalidateLocalP4SubmittedReview.mockReturnValue(pending.promise);
+    deps.scanCandidateChanges.mockResolvedValue({ originSessionId, results: [{ directory: local.canonicalDir, hasChanges: true,
+      files: [{ path: 'game.ts', action: 'edit', isBinary: false, submittedReview }] }] });
+    deps.request.mockResolvedValue({ items: [{ pipelineStage: 'completed', changelistId: 42 }] });
+    const params = { sessionId: originSessionId, scope: 'local' as const };
+    try {
+      const first = await service.listCandidates(params);
+      const second = await service.listCandidates(params);
+      for (const result of [first, second]) expect(result.candidates[0].changedFiles[0].submittedReview).toBeUndefined();
+      expect(deps.invalidateLocalP4SubmittedReview).toHaveBeenCalledOnce();
+    } finally { pending.resolve(); }
   });
 
   it.each([false, true])('projects local P4 submitted markers on list and rescan (shared: %s)', async shared => {

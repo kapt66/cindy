@@ -3,8 +3,8 @@ import path from 'node:path';
 import { getActiveAppSession } from '../appSessionState.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import {
-  bindWorkspace, createP4AtomicRunner, pathListed, P4WriteRejected, relativeFile, workspaceDirectory,
-  type P4CliProfile, type P4ReviewBinding, type LocalCheckInput, type LocalPolicy, type ProjectCheckers, type ExecP4,
+  bindWorkspace, createP4AtomicRunner, pathListed, P4WriteRejected, relativeFile, withinSwarmStateDeadline, workspaceDirectory,
+  type P4CliProfile, type P4ReviewBinding, type LocalCheckInput, type LocalPolicy, type ProjectCheckers, type ExecP4, type SwarmReviewState,
 } from '../meka-p4-host/index.js';
 import { handleMekaP4HostRequest, type MekaP4CandidateChanges, type MekaP4CandidateWorkspaces, type MekaP4CheckBinding } from './mekaP4Slot.js';
 import { parsePluginInstanceId } from '../../shared/pluginIdentity.js';
@@ -19,7 +19,7 @@ import { parsePsbProjectHostId } from '../../shared/remoteProjectBackend.js';
 import { MCPR_REMOTE_HOST_PREFIX, parseMcprRemoteHostId } from '../../shared/meka-router.js';
 import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import { isMekaAssistantSession, type MekaAssistantSessionLike } from '../../shared/mekaAssistantSession.js';
-import { p4ScanDiagnostic, p4ScanDiagnosticCode, P4CliDiagnostic, type P4ScanOptions, type P4ScanResult } from '../meka-p4-host/p4AtomicRunner.js';
+import { p4ScanDiagnostic, p4ScanDiagnosticCode, P4CliDiagnostic, type P4DiagnosticCode, type P4ScanOptions, type P4ScanResult } from '../meka-p4-host/p4AtomicRunner.js';
 import { assertMcprRepushSelection, readMcprMergeRequestUrl, type McprReviewProvider } from '../meka-psb/mcprReviewProvider.js';
 import { recordMekaReviewEvent } from '../meka-psb/mekaReviewEventRing.js';
 import type { MekaP4SlotDeps, MekaReviewOriginScope } from './mekaP4Slot.js';
@@ -465,7 +465,42 @@ export interface NativeP4ReviewInput {
 export type NativeP4ReviewResult =
   | { status: 'created'; externalP4Review: MekaReviewExternalP4Review; bindRun(runId: string, ctx: PublishContext): Promise<void>;
       revertAfterShelve(ctx: PublishContext): Promise<MekaReviewLocalRevertReceipt> }
-  | { status: 'failed'; changelist: number };
+  | { status: 'failed'; changelist: number; error?: string; code?: P4DiagnosticCode };
+
+function validReviewId(reviewId: string | undefined): reviewId is string {
+  return typeof reviewId === 'string' && /^[1-9][0-9]*$/u.test(reviewId) && Number.isSafeInteger(Number(reviewId));
+}
+
+type P4WorkspaceHost = Pick<MekaP4HostRouteDeps, 'current' | 'cli' | 'execP4' | 'journalDirectory'>;
+
+async function boundP4Workspace(host: P4WorkspaceHost, workspaceDir: string, signal?: AbortSignal) {
+  const isCurrent = () => !signal?.aborted && host.current();
+  if (!isCurrent()) return null;
+  const directory = await workspaceDirectory(workspaceDir);
+  const cli = typeof host.cli === 'function' ? await host.cli() : host.cli;
+  if ((!cli && !host.execP4) || !isCurrent()) return null;
+  return { directory, journalDirectory: host.journalDirectory,
+    runner: createP4AtomicRunner({ cli, execP4: host.execP4, authorizedRoot: directory, signal, isCurrent }) };
+}
+
+export async function invalidateMekaP4SubmittedReview(host: P4WorkspaceHost,
+  input: { workspaceDir: string; changelist?: number; reviewId?: string }): Promise<void> {
+  const { changelist, reviewId } = input;
+  const target = changelist !== undefined && Number.isSafeInteger(changelist) && changelist > 0 ? { changelist }
+    : validReviewId(reviewId) && { reviewId };
+  if (!target) return;
+  const scope = await boundP4Workspace(host, input.workspaceDir);
+  if (scope) await scope.runner.invalidateSubmittedReview({ directory: scope.directory }, scope.journalDirectory, target);
+}
+
+export function readMekaP4SwarmReviewState(host: P4WorkspaceHost,
+  input: { workspaceDir: string; reviewId: string }, ctx?: { signal?: AbortSignal }): Promise<SwarmReviewState | null> {
+  if (!validReviewId(input.reviewId)) return Promise.resolve(null);
+  return withinSwarmStateDeadline(ctx?.signal, async signal => {
+    const scope = await boundP4Workspace(host, input.workspaceDir, signal);
+    return scope ? scope.runner.readSwarmReviewState({ directory: scope.directory, reviewId: input.reviewId }) : null;
+  });
+}
 
 type RunReviewJournal = ReviewReceipt & { publicationJournalId?: string };
 const nativePublications = new Set<string>();
@@ -516,7 +551,9 @@ export async function publishNativeP4Review(deps: NativeReviewDeps, input: Nativ
     })).changelist;
     const shelf = await runner.shelveForReview({ directory, changelist, ensureSwarmReview: true,
       reviewDescription: input.description, swarmReviewers: input.swarmReviewers, jiraKey: input.jiraKey });
-    if (shelf.status !== 'shelved' || !shelf.reviewId || !shelf.reviewUrl) return { status: 'failed', changelist };
+    if (shelf.status === 'blocked') return { status: 'failed', changelist, error: shelf.blocker, code: shelf.code };
+    if (!shelf.reviewId || !shelf.reviewUrl) return { status: 'failed', changelist,
+      error: 'Swarm did not confirm a review ID and URL for this changelist', code: 'P4_COMMAND_FAILED' };
     const { addedLines, deletedLines } = shelf.diffStats;
     const externalP4Review = { changelist, reviewId: shelf.reviewId, reviewUrl: shelf.reviewUrl, shelfRevision: shelf.shelfRevision,
       depotRoot: input.depotRoot?.startsWith('//') ? input.depotRoot : undefined,

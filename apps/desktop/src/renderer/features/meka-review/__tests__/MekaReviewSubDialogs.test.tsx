@@ -146,7 +146,7 @@ describe('Meka review pickers', () => {
     vi.stubGlobal('electronAPI', { openExternal });
     const review = { kind: 'p4' as const, changelistId: '100', reviewId: '123', reviewUrl: url };
     const candidate: MekaReviewCandidateRepo = { ...repo, changedFiles: [
-      { path: 'src/submitted.ts', action: 'edit', changelist: '100', submittedReview: review },
+      { path: 'src/submitted.ts', action: 'edit', changelist: '100', shelved: true, submittedReview: review },
       { path: 'src/second.ts', action: 'edit', changelist: '100', submittedReview: review },
       { path: 'default.ts', action: 'edit' },
       { path: 'numbered.ts', action: 'edit', changelist: '200', shelved: true },
@@ -175,7 +175,7 @@ describe('Meka review pickers', () => {
     expect(toast.error).toHaveBeenCalledExactlyOnceWith('无法打开外部链接');
     fireEvent.click(screen.getByRole('button', { name: '全选' }));
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '已提审 · Swarm #123' }).checked).toBe(false);
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'numbered.ts' }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'numbered.ts' })).toHaveProperty('disabled', true);
     fireEvent.click(cl);
     expect(screen.getByRole('checkbox', { name: 'earlier.md' })).toBeTruthy();
     fireEvent.click(screen.getByRole('radio', { name: '树状' }));
@@ -194,25 +194,61 @@ describe('Meka review pickers', () => {
     expect(confirm).toHaveBeenCalledExactlyOnceWith(['src/submitted.ts', 'src/second.ts']);
   });
 
-  it('groups numbered CLs and excludes conflicting and locked files from group and bulk actions', () => {
+  it('blocks numbered CLs with shelves, unresolved files and locks from group and bulk actions', () => {
     const { props } = setup();
     const confirm = vi.fn();
     render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={repo} selectedPaths={['default.ts']} onConfirm={confirm} />);
     const group = screen.getByText('已编号 CL #12345').closest('section')!;
     expect(within(group).getByText('已 Shelve')).toBeTruthy();
-    expect(screen.getByText('存在冲突')).toBeTruthy();
+    expect(screen.getByText('待 Resolve')).toBeTruthy();
+    expect(screen.queryByText('存在冲突')).toBeNull();
     expect(screen.getByText('已被他人锁定').title).toBe('锁持有人：beth');
-    fireEvent.click(within(group).getByRole('checkbox', { name: /已编号 CL/ }));
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'numbered.ts' }).checked).toBe(true);
+    const cl = within(group).getByRole('checkbox', { name: /已编号 CL/ });
+    expect(cl).toHaveProperty('disabled', true);
+    expect(document.getElementById(cl.getAttribute('aria-describedby')!)?.textContent).toBe('该 CL 已有 Shelve，请先在 P4V 中移除 Shelve，再刷新仓库。');
     fireEvent.click(screen.getByRole('button', { name: '反选' }));
     fireEvent.click(screen.getByRole('button', { name: '全选' }));
-    for (const path of ['conflict.ts', 'locked.ts']) {
+    for (const path of ['numbered.ts', 'conflict.ts', 'locked.ts']) {
       const input = screen.getByRole<HTMLInputElement>('checkbox', { name: path });
       expect(input.disabled).toBe(true);
       expect(input.checked).toBe(false);
     }
-    fireEvent.click(screen.getByRole('button', { name: '确认选择（2 / 4）' }));
-    expect(confirm).toHaveBeenCalledExactlyOnceWith(['default.ts', 'numbered.ts']);
+    fireEvent.click(screen.getByRole('button', { name: '确认选择（1 / 4）' }));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(['default.ts']);
+  });
+
+  it('blocks a shelved CL in a filtered tree and allows a new selection after refresh', () => {
+    const { props } = setup();
+    const confirm = vi.fn();
+    const pending = { path: 'src/pending.ts', action: 'edit' as const, changelist: '12345' };
+    const candidate = { ...repo, changedFiles: [repo.changedFiles[1], pending] };
+    const dialog = (candidate: MekaReviewCandidateRepo) => <MekaReviewRepoFilesDialog {...props}
+      sessionId="session-1" repo={candidate} selectedPaths={[]} onConfirm={confirm} />;
+    const view = render(dialog(candidate));
+    fireEvent.click(screen.getByRole('radio', { name: '树状' }));
+    fireEvent.change(screen.getByLabelText('筛选文件路径…'), { target: { value: 'pending' } });
+    const file = () => screen.getByRole('checkbox', { name: 'src/pending.ts' });
+    const directory = () => screen.getByRole('checkbox', { name: '选择目录 src' });
+    expect(file()).toHaveProperty('disabled', true);
+    expect(directory()).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: '全选' })).toHaveProperty('disabled', true);
+    expect(screen.getByText('已 Shelve')).toBeTruthy();
+    view.rerender(dialog({ ...candidate, changedFiles: [pending] }));
+    expect(file()).toHaveProperty('disabled', false);
+    expect(directory()).toHaveProperty('disabled', false);
+    expect(screen.queryByText('已 Shelve')).toBeNull();
+    fireEvent.click(directory());
+    fireEvent.click(screen.getByRole('button', { name: '确认选择（1 / 1）' }));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(['src/pending.ts']);
+  });
+
+  it('keeps the conflict badge and selection block for Git', () => {
+    const { props } = setup();
+    const candidate: MekaReviewCandidateRepo = { ...repo, targetType: 'psb_remote_git', repoKind: 'git_root', changedFiles: [repo.changedFiles[2]] };
+    render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={candidate} selectedPaths={[]} onConfirm={vi.fn()} />);
+    expect(screen.getByText('存在冲突')).toBeTruthy();
+    expect(screen.queryByText('待 Resolve')).toBeNull();
+    expect(screen.getByRole('checkbox', { name: 'conflict.ts' })).toHaveProperty('disabled', true);
   });
 
   it('keeps diff errors local and retries without discarding the selected files', async () => {

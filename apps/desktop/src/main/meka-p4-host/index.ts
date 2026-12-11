@@ -7,3 +7,4 @@ export { findActiveP4SubmittedReviews, invalidateP4SubmittedReview, recordP4Subm
 export { bindWorkspace, containsPath, workspaceDirectory, workspaceDigests, type WorkspaceFiles } from './p4WorkspaceFiles.js';
 export type { CleanupRequest, CleanupResult } from './p4Cleanup.js';
 export type { ReviewReceipt } from './p4ReviewJournal.js';
+export { readSwarmReviewState, withinSwarmStateDeadline, type SwarmReviewState } from './p4SwarmClient.js';

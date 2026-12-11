@@ -68,7 +68,7 @@ export async function cleanup(input: CleanupRequest, op: ReviewOperation): Promi
 
     const readState = async (plan: { path: string; depotFile: string }) => {
       const disk = await workspace.pathFor(plan.path);
-      const [state] = await run(['fstat', spec(disk)]);
+      const [state] = await run(['fstat'], { argLines: [spec(disk)] });
       if (!state || state.depotFile !== plan.depotFile || state.clientFile !== disk || hasLock(state)) {
         throw new Error('File mapping changed, locked or unresolved');
       }
@@ -122,7 +122,7 @@ export async function cleanup(input: CleanupRequest, op: ReviewOperation): Promi
         const reverted = postRevert.get(file.path);
         const changed = (shelf.digestFormat === 'lf' ? review : digest) !== expected;
         const backup = !reverted && digest !== null && changed ? await saveBackup(file.path, digest) : undefined;
-        const [revision] = await run(['files', file.depotFile + '@=' + submitted.changelist]);
+        const [revision] = await run(['files'], { argLines: [file.depotFile + '@=' + submitted.changelist] });
         if (revision?.depotFile !== file.depotFile || revision.change !== String(submitted.changelist) ||
             revision.action !== file.action || revision.type !== file.filetype) throw new Error('Submitted file identity or action differs from review');
         const deleted = revision.action.endsWith('delete');
@@ -209,7 +209,7 @@ export async function cleanup(input: CleanupRequest, op: ReviewOperation): Promi
       if (!await synced()) {
         if (plan.progress?.includes('synced')) throw new Error('Previously verified workspace state changed: ' + step);
         const name = spec(await workspace.pathFor(plan.path));
-        await write(step, ['sync', name + (plan.target ? '#' + plan.target : '#none')], { beforeLaunch: async () => {
+        await write(step, ['sync'], { argLines: [name + (plan.target ? '#' + plan.target : '#none')], beforeLaunch: async () => {
           const state = await readState(plan);
           if (state.action || state.movedFile || Number(state.haveRev ?? 0) !== plan.have) {
             throw new Error('Checkout state changed before syncing the reverted file');
@@ -232,14 +232,14 @@ export async function cleanup(input: CleanupRequest, op: ReviewOperation): Promi
       const reverted = () => state().then(s => !s.action || s.change === String(next));
       const synced = () => state().then(s => Number(s.haveRev ?? 0) === plan.target);
       const moved = () => state().then(s => s.change === String(next) && s.action === plan.nextAction && !s.movedFile);
-      const issue = async (progress: NonNullable<CleanupFile['progress']>[number], verb: string, args: string[], verify: () => Promise<boolean>) => {
+      const issue = async (progress: NonNullable<CleanupFile['progress']>[number], verb: string, args: string[], fileSpec: string, verify: () => Promise<boolean>) => {
         const step = verb + ' ' + plan.path;
         await reconcile(step, verify);
         if (receipt.pending?.step === step) throw new Error('Cannot verify outcome of ' + step);
         if (!await verify()) {
           if (plan.progress?.includes(progress)) throw new Error('Previously verified workspace state changed: ' + step);
           await verifyBytes(plan);
-          await write(step, args);
+          await write(step, args, { argLines: [fileSpec] });
         }
         if (!await verify()) throw new Error('Unable to verify ' + step);
         if (!plan.progress?.includes(progress)) {
@@ -250,12 +250,12 @@ export async function cleanup(input: CleanupRequest, op: ReviewOperation): Promi
       const live = await state();
       if (live.action && live.change !== String(next) && (live.change !== String(old) || live.action !== plan.originalAction ||
           live.movedFile !== plan.originalMovedFile)) throw new Error('Original action or changelist changed');
-      await issue('closed', 'close old checkout', ['revert', '-k', '-c', String(old), name], reverted);
-      await issue('synced', 'update have revision', ['sync', '-k', name + (plan.target ? '#' + plan.target : '#none')], synced);
+      await issue('closed', 'close old checkout', ['revert', '-k', '-c', String(old)], name, reverted);
+      await issue('synced', 'update have revision', ['sync', '-k'], name + (plan.target ? '#' + plan.target : '#none'), synced);
       if (plan.nextAction) {
         const disk = await workspace.pathFor(plan.path), action = plan.nextAction;
         const flags = action === 'add' ? (/[@#%]/.test(disk) ? ['-f'] : []) : ['-k'];
-        await issue('preserved', 'open continuation', [action, ...flags, '-c', String(next), action === 'add' ? disk : name], moved);
+        await issue('preserved', 'open continuation', [action, ...flags, '-c', String(next)], action === 'add' ? disk : name, moved);
         result.preservedFiles.push(plan.path);
       }
       await verifyBytes(plan);

@@ -83,6 +83,30 @@ describe('Meka review diagnostics', () => {
     expect(report.bottlenecks.map(item => item.code)).toContain('SHARED_REVIEW_NOT_FREE');
   });
 
+  it('warns about affected files with a bounded sample of safe relative paths and no lock identities', async () => {
+    const sessionId = 'blocked-files';
+    const report = await collectMekaReviewDiagnostics({ sessionId }, {
+      sessionAndRepos: () => ({ sessionId, eligible: true, candidates: [{ targetType: 'local_p4', sessionId, changedFiles: [
+        { path: 'game/resolve.ts', conflict: true },
+        { path: 'game/locked.ts', lockedBy: 'private-lock-holder' },
+        { path: 'C:\\Workspace\\absolute-win.ts', conflict: true },
+        { path: '/Users/host/absolute-posix.ts', lockedBy: 'private-lock-holder' },
+        { path: '../absolute-traversal.ts', unresolved: true },
+        ...Array.from({ length: 12 }, (_, n) => ({ path: 'game/file-' + n + '.ts', otherLock: true })),
+      ] }] }),
+    });
+    const finding = report.bottlenecks.find(row => row.code === 'REPO_FILES_BLOCKED');
+    expect(finding).toMatchObject({ severity: 'warning', evidence: expect.stringContaining('只有选中这些文件') });
+    const repos = report.sections.sessionAndRepos.data?.candidates as Array<{ blockedFileSamples: unknown[] }>;
+    expect(repos[0].blockedFileSamples).toHaveLength(10);
+    expect(repos[0].blockedFileSamples.slice(0, 2)).toEqual([
+      { path: 'game/resolve.ts', unresolved: true, otherLock: false },
+      { path: 'game/locked.ts', unresolved: false, otherLock: true },
+    ]);
+    expect(report.markdown).toContain('game/resolve.ts');
+    expect(JSON.stringify(report)).not.toMatch(/private-lock-holder|absolute-(?:win|posix|traversal)|C:\\|\/Users\/host/u);
+  });
+
   it('includes warnings and stage timings from the same diagnostic snapshot', async () => {
     const sessionId = 'scan-timings';
     const warning = '[psb_resolve] PSB 仓库查询超时，请重试。';

@@ -1,5 +1,6 @@
 import { createLogger } from '../logger.js';
 import type { P4Record, Run } from './p4AtomicRunner.js';
+import { P4CliDiagnostic } from './p4CliDiscovery.js';
 
 const log = createLogger('meka-p4-host');
 const swarmOrigin = 'https://p4swarm.xindong.com';
@@ -14,17 +15,37 @@ export interface SwarmReviewRequest {
   reviewers?: readonly string[];
 }
 
-class SwarmResponseError extends Error {
+class SwarmResponseError extends P4CliDiagnostic {
   constructor(readonly status: number) {
-    super(status === 401 || status === 403 ? 'Swarm rejected the P4 credentials or review permissions' : 'Swarm rejected the request (HTTP ' + status + ')');
+    super(status === 401 || status === 403 ? 'Swarm rejected the P4 credentials or review permissions' : 'Swarm rejected the request (HTTP ' + status + ')',
+      undefined, status === 401 ? 'P4_AUTH_REQUIRED' : status === 403 ? 'P4_READONLY_OR_PERMISSION' : 'P4_COMMAND_FAILED');
   }
 }
 
-interface SwarmClientDeps {
+interface SwarmReadContext {
   run: Run;
   signal?: AbortSignal;
-  beforeWrite: () => Promise<void>;
   fetch?: typeof fetch;
+}
+interface SwarmClientDeps extends SwarmReadContext {
+  beforeWrite: () => Promise<void>;
+}
+
+export type SwarmReviewState = { state?: string; pending?: boolean };
+
+export async function withinSwarmStateDeadline<T>(parent: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T | null> {
+  if (parent?.aborted) return null;
+  const controller = new AbortController();
+  const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
+  const timer = setTimeout(() => controller.abort(), 2_000);
+  let onAbort!: () => void;
+  const aborted = new Promise<null>(resolve => {
+    onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try { return await Promise.race([work(signal), aborted]); }
+  catch { return null; }
+  finally { clearTimeout(timer); signal.removeEventListener('abort', onAbort); }
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -116,12 +137,10 @@ async function resolveSwarmReviewers(values: string[], deps: SwarmClientDeps) {
   return [...new Set(names)];
 }
 
-export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmClientDeps): Promise<{ reviewId: string; reviewUrl: string }> {
-  const changelist = numericId(input.changelist);
-  const existing = numericId(input.existingReviewId);
-  if (!changelist || (input.existingReviewId !== undefined && !existing)) throw new Error('Invalid Swarm review or changelist ID');
-  const requestedReviewers = validateSwarmReviewers(input.reviewers);
+async function readSwarmConnection(deps: SwarmReadContext) {
+  deps.signal?.throwIfAborted();
   const [info] = await deps.run(['info']);
+  deps.signal?.throwIfAborted();
   const user = info?.userName;
   const server = info?.serverAddress;
   if (!user || /[:\s\p{Cc}]/u.test(user) || !server) throw new Error('Unable to verify the current P4 account for Swarm');
@@ -130,9 +149,40 @@ export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmCl
     ticket = currentTicket(await deps.run(['tickets']), user, [info.configuredP4Port, server, info['serverLicense-ip'], info.proxyAddress]);
   }
   catch { deps.signal?.throwIfAborted(); }
+  deps.signal?.throwIfAborted();
   if (!ticket) throw new Error('Swarm requires a current P4 ticket for this server. Run p4 login and retry');
   const origin = configuredOrigin(await deps.run(['property', '-l']));
   const authorization = 'Basic ' + Buffer.from(user + ':' + ticket).toString('base64');
+  return { origin, authorization };
+}
+
+export function readSwarmReviewState(reviewId: string, ctx: SwarmReadContext): Promise<SwarmReviewState | null> {
+  const id = numericId(reviewId);
+  if (!id) return Promise.resolve(null);
+  return withinSwarmStateDeadline(ctx.signal, async signal => {
+    const { origin, authorization } = await readSwarmConnection({ ...ctx, signal });
+    signal.throwIfAborted();
+    const response = await (ctx.fetch ?? fetch)(origin + '/api/v9/reviews/' + id + '?fields=id,state,pending', {
+      method: 'GET', headers: { Authorization: authorization, Accept: 'application/json' }, redirect: 'error', signal,
+    });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      return null;
+    }
+    const review = reviewRecord(await response.json());
+    if (numericId(review?.id) !== id) return null;
+    const state = typeof review?.state === 'string' && /^[a-z][a-z0-9_:-]{0,31}$/iu.test(review.state) ? review.state : undefined;
+    const pending = typeof review?.pending === 'boolean' ? review.pending : undefined;
+    return state === undefined && pending === undefined ? null : { ...(state !== undefined ? { state } : {}), ...(pending !== undefined ? { pending } : {}) };
+  });
+}
+
+export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmClientDeps): Promise<{ reviewId: string; reviewUrl: string }> {
+  const changelist = numericId(input.changelist);
+  const existing = numericId(input.existingReviewId);
+  if (!changelist || (input.existingReviewId !== undefined && !existing)) throw new Error('Invalid Swarm review or changelist ID');
+  const requestedReviewers = validateSwarmReviewers(input.reviewers);
+  const { origin, authorization } = await readSwarmConnection(deps);
 
   async function request(route: string, body?: URLSearchParams | string, readBody = true): Promise<unknown> {
     if (body !== undefined) await deps.beforeWrite();

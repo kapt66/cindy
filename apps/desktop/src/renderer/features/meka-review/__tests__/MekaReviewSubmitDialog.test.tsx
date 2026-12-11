@@ -1152,6 +1152,7 @@ describe('MekaReviewSubmitDialog', () => {
       { path: 'default.ts', action: 'edit', changelist: 'default' },
       { path: 'numbered.ts', action: 'edit', changelist: '98765' },
       { path: 'conflict.ts', action: 'edit', changelist: '87654', conflict: true },
+      { path: 'shelved.ts', action: 'edit', changelist: '76543', shelved: true },
     ] }] });
     bridge.submitBatch.mockRejectedValueOnce(createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '所选文件已变化，请重新扫描。'));
     const { user, onClose } = renderDialog();
@@ -1159,19 +1160,23 @@ describe('MekaReviewSubmitDialog', () => {
     await selectJira(user);
     await selectReviewer(user);
     const row = within(repoRow('GameDepot'));
-    expect(row.getByText('已选 0 / 共 3 个文件')).toBeTruthy();
+    expect(row.getByText('已选 0 / 共 4 个文件')).toBeTruthy();
+    expect(row.getByText('待 Resolve · 1')).toBeTruthy();
+    expect(row.queryByText('冲突 · 1')).toBeNull();
     await user.click(row.getByRole('button', { name: '选择文件' }));
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'numbered.ts' }).checked).toBe(false);
+    expect(screen.getByRole('checkbox', { name: 'shelved.ts' })).toHaveProperty('disabled', true);
     await user.click(screen.getByRole('checkbox', { name: 'default.ts' }));
     await user.click(screen.getByRole('checkbox', { name: 'numbered.ts' }));
-    await user.click(screen.getByRole('button', { name: '确认选择（2 / 3）' }));
+    await user.click(screen.getByRole('button', { name: '确认选择（2 / 4）' }));
     await user.type(row.getByRole('textbox', { name: '提交概览' }), '保留本次修改');
     await user.click(row.getByRole('button', { name: '详细说明' }));
     await user.type(row.getByRole('textbox', { name: '详细说明' }), '用于重试的说明');
     await user.click(screen.getByRole('button', { name: '发起提审' }));
     await waitFor(() => expectToast('error', '所选文件已变化，请重新扫描。'));
     expect(onClose).not.toHaveBeenCalled();
-    expect(row.getByText('已选 2 / 共 3 个文件')).toBeTruthy();
+    expect(row.getByText('已选 2 / 共 4 个文件')).toBeTruthy();
+    expect(row.getByText('待 Resolve · 1')).toBeTruthy();
     expect(row.getByRole('textbox', { name: '提交概览' })).toHaveProperty('value', '保留本次修改');
     expect(row.getByRole('textbox', { name: '详细说明' })).toHaveProperty('value', '用于重试的说明');
     expect(screen.getByRole('button', { name: '重试提审' })).toBeTruthy();
@@ -1207,6 +1212,33 @@ describe('MekaReviewSubmitDialog', () => {
     expect(bridge.readFileDiff).toHaveBeenCalledOnce();
   });
 
+  it('keeps the conflict count on Git repository cards', async () => {
+    bridge.listCandidates.mockResolvedValueOnce({ ...candidates, candidates: [local] })
+      .mockResolvedValueOnce({ ...candidates, candidates: [{ ...root, changedFiles: [{ path: 'conflict.ts', action: 'edit', conflict: true }] }] });
+    renderDialog();
+    await screen.findByText(root.displayName);
+    const row = within(repoRow(root.displayName));
+    expect(row.getByText('冲突 · 1')).toBeTruthy();
+    expect(row.queryByText('待 Resolve · 1')).toBeNull();
+  });
+
+  it('reports AI recommendations in a shelved CL without suggesting manual selection', async () => {
+    bridge.listCandidates.mockResolvedValueOnce({ ...candidates, candidates: [{ ...local, changedFiles: [
+      { path: 'pending.ts', action: 'edit' },
+      { path: 'shelved.ts', action: 'edit', changelist: '76543', shelved: true },
+      { path: 'same-cl.ts', action: 'edit', changelist: '76543' },
+    ] }] });
+    bridge.analyzeScope.mockResolvedValueOnce({ ok: true, repos: [{
+      repoKey: local.repoKey, targetKey: local.targetKey, selectedPaths: ['same-cl.ts'], reason: '',
+    }] });
+    const { user } = renderDialog();
+    await screen.findByText('GameDepot');
+    await selectJira(user);
+    await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
+    expectToast('warning', 'AI 分析完成：未自动勾选文件。 1 个推荐文件位于已有 Shelve 的 CL，无法勾选。');
+    expect(within(repoRow('GameDepot')).getByText('已选 0 / 共 3 个文件')).toBeTruthy();
+  });
+
   it.each([
     { label: 'numbered only', recommended: ['1042001.asset', '1042001.asset'], selected: 0, numbered: 1, blocked: 0, withDraft: true },
     { label: 'partially selected', recommended: ['auth/login.ts', '1042001.asset'], selected: 1, numbered: 1, blocked: 0, withDraft: false },
@@ -1234,7 +1266,7 @@ describe('MekaReviewSubmitDialog', () => {
     const parts = [headline];
     if (withDraft) parts.push('已生成 1 个仓库的提交文案。');
     if (numbered) parts.push(numbered + ' 个推荐文件位于编号 CL，请在「选择文件」中手动勾选。');
-    if (blocked) parts.push(blocked + ' 个推荐文件处于锁定或冲突状态，无法自动勾选。');
+    if (blocked) parts.push(blocked + ' 个推荐的 P4 文件已锁定或待 Resolve。');
     expectToast('warning', parts.join(' '));
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();

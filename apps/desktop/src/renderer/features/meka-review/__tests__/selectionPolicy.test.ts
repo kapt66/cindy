@@ -79,10 +79,30 @@ describe('Meka review file selection', () => {
 
   it('submits only explicitly selected eligible CLs and drops approvals after a CL changes', () => {
     const paths = new Set(files.map(({ path }) => path));
-    expect(selectedReopenChangelists(repo, paths)).toEqual([999, 12345]);
+    expect(selectedReopenChangelists(repo, paths)).toEqual([999]);
     expect(selectedReopenChangelists({ ...repo, repoKind: 'git_root' }, paths)).toEqual([]);
     const selection = captureFileSelection(repo, paths);
     const moved = { ...repo, changedFiles: files.map((file) => file.path === 'default.ts' ? { ...file, changelist: '9876' } : file) };
-    expect(resolveFileSelection(moved, selection)).toEqual(['unassigned.ts', 'shelved.ts', 'numbered.ts', 'earlier.ts']);
+    expect(resolveFileSelection(moved, selection)).toEqual(['unassigned.ts', 'earlier.ts']);
+  });
+
+  it('drops pending selections when a shelf appears and accepts a new selection once removed', () => {
+    const paths = new Set(['shelved.ts', 'numbered.ts']);
+    const unshelved = { ...repo, changedFiles: files.map((file) => ({ ...file, shelved: false })) };
+    const previous = captureFileSelection(unshelved, paths);
+    expect(resolveFileSelection(unshelved, previous)).toEqual([...paths]);
+    expect(resolveFileSelection(repo, previous)).toEqual([]);
+    const retained = retainFileSelection(repo, previous);
+    expect(resolveFileSelection(unshelved, retained)).toEqual([]);
+    expect(resolveFileSelection(unshelved, captureFileSelection(unshelved, paths))).toEqual([...paths]);
+  });
+
+  it('keeps a matching submitted P4 review selectable within its shelved CL', () => {
+    const reviewed: MekaReviewCandidateRepo = { ...repo, changedFiles: [files[2], {
+      ...files[3], submittedReview: { kind: 'p4', changelistId: '12345', reviewId: '42' },
+    }] };
+    const paths = new Set(['shelved.ts', 'numbered.ts']);
+    expect(resolveFileSelection(reviewed, captureFileSelection(reviewed, paths))).toEqual(['numbered.ts']);
+    expect(selectedReopenChangelists(reviewed, paths)).toEqual([12345]);
   });
 });

@@ -205,6 +205,12 @@ function projectLogs(value: unknown, homeDir?: string) {
   return { lines: safe.reverse(), truncated: input.truncated === true || safe.length < lines.length };
 }
 
+function blockedFilePath(value: unknown, homeDir?: string) {
+  if (typeof value !== 'string' || value.length > 320 || /[:\\%\p{Cc}\p{Cf}]/u.test(value) ||
+      value.split('/').some(part => !part.trim() || part.trim() === '.' || part.trim() === '..')) return;
+  return safeText(value, homeDir, 192);
+}
+
 function projectSession(value: unknown, sessionId: string | null | undefined, guest: boolean, homeDir?: string) {
   const input = object(value);
   const session = Object.keys(object(input.session)).length ? object(input.session) : input;
@@ -212,22 +218,40 @@ function projectSession(value: unknown, sessionId: string | null | undefined, gu
   const repos = rows(input.candidates ?? input.repos ?? input.repositories, 48).filter(repo =>
     !guest || repo.sessionId === sessionId ||
     (Array.isArray(repo.sourceSessionIds) && repo.sourceSessionIds.includes(sessionId)));
+  let blockedSampleBudget = 10;
   return { ...fields(session, sessionFields, homeDir), ...fields(session, guest ? ['reasonCode'] : ['reasonCode', 'reason'], homeDir),
     ...(!guest && Array.isArray(input.warnings) && input.warnings.length
       ? { warnings: input.warnings.slice(0, 12).map(item => safeText(item, homeDir)).filter(Boolean) } : {}),
     ...(guest ? { sessionId } : {}), candidates: repos.map(repo => {
       const files = rows(repo.changedFiles, 400);
+      const unresolved = files.filter(file => file.conflict === true || file.unresolved === true);
+      const otherLocks = files.filter(file => file.otherLock === true ||
+        (typeof file.lockedBy === 'string' && file.lockedBy.length > 0));
+      const blockedFileSamples: Array<{ path: string; unresolved: boolean; otherLock: boolean }> = [];
+      if (!guest) {
+        const unresolvedSet = new Set(unresolved);
+        const lockedSet = new Set(otherLocks);
+        for (const file of files) {
+          if (!blockedSampleBudget) break;
+          if (!unresolvedSet.has(file) && !lockedSet.has(file)) continue;
+          const filePath = blockedFilePath(file.path, homeDir);
+          if (!filePath) continue;
+          blockedFileSamples.push({ path: filePath, unresolved: unresolvedSet.has(file), otherLock: lockedSet.has(file) });
+          blockedSampleBudget--;
+        }
+      }
       return {
         ...fields(repo, guest ? repoFields : ['displayName', ...repoFields], homeDir),
         ...fields(repo, guest ? ['errorCode'] : ['repoKey', 'branch', 'canonicalDir', 'scanError', 'errorCode'], homeDir),
         ...(guest && repo.scanError ? { scanError: '仓库扫描失败' } : {}),
         ...(Array.isArray(repo.changedFiles) ? { changedFileCount: repo.changedFiles.length,
-          conflictCount: files.filter(file => file.conflict === true).length,
-          lockedCount: files.filter(file => typeof file.lockedBy === 'string' && file.lockedBy.length > 0).length,
+          conflictCount: unresolved.length,
+          lockedCount: otherLocks.length,
           shelvedCount: files.filter(file => file.shelved === true).length,
           numberedCount: files.filter(file => typeof file.changelist === 'number' || /^\d+$/u.test(String(file.changelist))).length,
           defaultCount: files.filter(file => file.changelist === 'default').length,
           unopenedCount: files.filter(file => file.changelist === null).length } : {}),
+        ...(blockedFileSamples.length ? { blockedFileSamples } : {}),
         ...(repo.existingActiveRun ? { existingActiveRun: fields(repo.existingActiveRun, runFields, homeDir) } : {}),
         ...(!guest && Array.isArray(repo.scanWarnings) ? { scanWarnings: repo.scanWarnings.slice(0, 8).map(item => safeText(item, homeDir)).filter(Boolean) } : {}),
       };
@@ -359,7 +383,9 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
   const scanning = candidates.filter(repo => repo.vcsState === 'scanning').length;
   if (scanning) add('warning', 'REPO_SCANNING', '候选仓库仍在扫描', String(scanning) + ' 个候选仓库处于扫描中。', '刷新扫描状态，确认工作区和版本控制服务有响应。');
   const blocked = candidates.filter(repo => Number(repo.conflictCount ?? 0) > 0 || Number(repo.lockedCount ?? repo.lockCount ?? 0) > 0).length;
-  if (blocked) add('critical', 'REPO_FILES_BLOCKED', '仓库中存在冲突或被锁定文件', String(blocked) + ' 个候选仓库含冲突或锁。', '解决文件冲突，或联系锁持有人后重新扫描。');
+  if (blocked) add('warning', 'REPO_FILES_BLOCKED', '候选仓库存在待 Resolve 或被他人锁定的文件',
+    String(blocked) + ' 个候选仓库含受影响的文件。只有选中这些文件才会影响本次提审。',
+    '如需提审这些文件，请先完成 Resolve 或联系锁持有人，再重新扫描。');
   const ipcTimeouts = sections.recentEvents.data?.filter(event => event.timedOut || /TIMED?_?OUT|TIMEOUT/iu.test(event.errorCode ?? '')).length ?? 0;
   if (ipcTimeouts) add('warning', 'IPC_TIMEOUT', '近期提审调用超时', String(ipcTimeouts) + ' 条调用事件报告超时。', '检查主进程、共享连接与仓库扫描状态后重试。');
   if (activeRuns.some(run => run.paused === true || run.pauseReason || run.status === 'paused' || /^paused(?:_|$)/u.test(String(run.pipelineStage)))) {

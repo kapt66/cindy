@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   appOnce: vi.fn(), abortP4: vi.fn(), assertTrusted: vi.fn(), showSaveDialog: vi.fn(), writeFile: vi.fn(), remoteInvoke: vi.fn(),
   access: vi.fn(), getLogTail: vi.fn(), requestSnapshot: vi.fn(), setDiagnosticsCollector: vi.fn(), owner: { userId: 'owner' },
   auth: vi.fn(), readOrigin: vi.fn(), capability: vi.fn(), publishP4: vi.fn(), workspaces: vi.fn(), scan: vi.fn(), remoteService: vi.fn(),
+  invalidateP4Review: vi.fn(), swarmReviewState: vi.fn(),
   backend: vi.fn(), routerCapability: vi.fn(), ghosts: vi.fn(), receipt: vi.fn(), available: vi.fn(), config: vi.fn(),
   querySessions: vi.fn(), sessionSummary: vi.fn(), explicit: vi.fn(), utility: vi.fn(), ownerSnapshot: vi.fn(),
   requestApproval: vi.fn(), respondApproval: vi.fn(),
@@ -47,7 +48,8 @@ vi.mock('../../cindy-brain/index.js', () => ({
   setMekaReviewDiagnosticsCollector: mocks.setDiagnosticsCollector,
 }));
 vi.mock('../../cindy-brain/mekaP4HostRoute.js', () => ({ collectCandidateWorkspaces: mocks.workspaces,
-  scanCandidateChanges: mocks.scan, readCandidateP4FileDiff: vi.fn(), publishNativeP4Review: mocks.publishP4 }));
+  scanCandidateChanges: mocks.scan, readCandidateP4FileDiff: vi.fn(), publishNativeP4Review: mocks.publishP4,
+  invalidateMekaP4SubmittedReview: mocks.invalidateP4Review, readMekaP4SwarmReviewState: mocks.swarmReviewState }));
 vi.mock('../../device-link/index.js', () => ({ getRemoteLinkCloseEpoch: () => 1, remoteInvoke: mocks.remoteInvoke,
   getDeviceLinkStatus: () => 'online', getPeerControlState: () => ({ online: true, available: true, disabled: false }) }));
 vi.mock('../../diagnostics/hostDiagnosticsCore.js', () => ({ readHostMainLogTail: mocks.getLogTail,
@@ -202,6 +204,31 @@ it('publishes a local review and binds its PSB run without an installed workspac
   expect(revertAfterShelve).toHaveBeenCalledOnce();
   expect(JSON.parse(String(fetch.mock.calls.find(([url]) => url.pathname.endsWith('/runs/batch'))?.[1]?.body)))
     .toMatchObject({ items: [{ externalP4Review }] });
+});
+
+it('wires terminal Swarm detection and local index invalidation through scan-repo IPC', async () => {
+  const sessionId = 'swarm-refresh-session';
+  const canonicalDir = 'C:/workspace/game';
+  const originScope = { kind: 'local_session' };
+  const local = { sessionId, canonicalDir, sourceKind: 'main_session', sourceSessionIds: [sessionId] };
+  const repo = { sessionId, targetType: 'local_p4', targetKey: canonicalDir };
+  const submittedReview = { kind: 'p4', changelistId: '42', reviewId: '35' };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ originScope });
+  mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [local], linkedRemoteWorkspaces: [] });
+  mocks.scan.mockResolvedValue({ originSessionId: sessionId, results: [{ directory: canonicalDir, hasChanges: true,
+    files: [{ path: 'game.ts', action: 'edit', isBinary: false, submittedReview }] }] });
+  mocks.swarmReviewState.mockResolvedValue({ state: 'rejected' });
+  vi.stubGlobal('fetch', vi.fn(async (url: URL) => Response.json({ data: url.pathname.endsWith('/runs') ? { items: [] } : { projectKey: 'SAGA' } })));
+  const listed = await invoke('list-candidates', { sessionId, scope: 'local' }) as { candidates: [{ repoKey: string }] };
+  expect(listed).toMatchObject({ candidates: [{ ...repo, repoKey: expect.stringMatching(/^p4:/u), changedFiles: [{ submittedReview }] }] });
+  expect(mocks.swarmReviewState).not.toHaveBeenCalled();
+  const refreshed = await invoke('scan-repo', { ...repo, repoKey: listed.candidates[0].repoKey }) as { candidate: { changedFiles: unknown[] } };
+  expect(refreshed.candidate.changedFiles).toEqual([{ path: 'game.ts', action: 'edit', binary: false }]);
+  const host = expect.objectContaining({ current: expect.any(Function), cli: expect.any(Function) });
+  expect(mocks.swarmReviewState).toHaveBeenCalledExactlyOnceWith(host, { workspaceDir: canonicalDir, reviewId: '35' },
+    expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  expect(mocks.invalidateP4Review).toHaveBeenCalledExactlyOnceWith(host, { workspaceDir: canonicalDir, changelist: 42, reviewId: '35' });
 });
 
 async function setupScopeAnalysis() {

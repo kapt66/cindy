@@ -25,7 +25,7 @@ import { isP4SubmittedReview } from '../../../shared/meka-review-submit';
 import { isTaskFailure, useMekaReviewTaskStates } from './asyncTasks';
 import { formatMekaReviewError, formatMekaReviewScanDetail } from './errorFormatting';
 import { buildFileTree, directorySelection, fileTreeRows } from './fileTreeModel';
-import { captureFileSelection, groupRepoFilesByChangelist, isFileBlocked, resolveFileSelection, retainFileSelection, selectablePaths } from './selectionPolicy';
+import { captureFileSelection, groupRepoFilesByChangelist, isFileBlocked, resolveFileSelection, retainFileSelection, selectablePaths, shelvedChangelists } from './selectionPolicy';
 import { PICKER_FOOTER, PICKER_TITLE, repoKindLabel, type MekaReviewPickerProps } from './types';
 
 interface RepoFilesProps extends MekaReviewPickerProps {
@@ -45,7 +45,7 @@ const TREE_INDENT = 16;
 const TREE_ARROW_SPACE = 20;
 type FileView = 'flat' | 'tree';
 
-function groupFiles(files: readonly MekaReviewChangedFile[], isP4: boolean) {
+function groupFiles(files: readonly MekaReviewChangedFile[], isP4: boolean, shelvedClIds: ReadonlySet<string>) {
   const pending: MekaReviewChangedFile[] = [];
   const submitted = new Map<string, { key: string; review: MekaReviewFileSubmittedReview; files: MekaReviewChangedFile[] }>();
   for (const file of files) {
@@ -62,7 +62,8 @@ function groupFiles(files: readonly MekaReviewChangedFile[], isP4: boolean) {
     else submitted.set(key, { key, review, files: [file] });
   }
   const pendingGroups = isP4
-    ? groupRepoFilesByChangelist(pending).map((group) => ({ ...group, key: 'cl:' + (group.changelist ?? 'default'), review: undefined }))
+    ? groupRepoFilesByChangelist(pending).map((group) => ({ ...group, key: 'cl:' + (group.changelist ?? 'default'), review: undefined,
+      shelved: group.changelist !== null && shelvedClIds.has(group.changelist) }))
     : [{ key: 'pending', changelist: null, shelved: false, review: undefined, files: pending }];
   return [...pendingGroups, ...[...submitted.values()].map((group) => ({ ...group, changelist: null, shelved: false }))];
 }
@@ -128,11 +129,12 @@ export function MekaReviewRepoFilesDialog({
   const localP4 = currentRepo.targetType === 'local_p4';
   const hasSubmittedFiles = currentRepo.changedFiles.some((file) => file.submittedReview);
   const hasPendingFiles = hasSubmittedFiles && currentRepo.changedFiles.some((file) => !file.submittedReview);
+  const shelvedClIds = useMemo(() => shelvedChangelists(currentRepo), [currentRepo]);
   const groups = useMemo(() => {
     const files = currentRepo.changedFiles.filter(({ path }) => path.toLowerCase().includes(term));
-    return groupFiles(files, isP4).filter((group) => group.files.length > 0)
+    return groupFiles(files, isP4, shelvedClIds).filter((group) => group.files.length > 0)
       .map((group) => ({ ...group, tree: view === 'tree' ? buildFileTree(group.files) : [] }));
-  }, [currentRepo.changedFiles, isP4, term, view]);
+  }, [currentRepo.changedFiles, isP4, shelvedClIds, term, view]);
   const selected = useMemo(() => new Set(resolveFileSelection(currentRepo, selection)), [currentRepo, selection]);
 
   useLayoutEffect(() => {
@@ -199,7 +201,8 @@ export function MekaReviewRepoFilesDialog({
   };
 
   const searchLabel = t('mekaReviewSubmit.filesSearchPlaceholder', '筛选文件路径…');
-  const bulkSelectPaths = groups.flatMap(({ files, review }) => hasPendingFiles && review ? [] : selectablePaths(files));
+  const bulkSelectPaths = groups.flatMap(({ files, review, shelved }) => shelved || (hasPendingFiles && review) ? [] : selectablePaths(files));
+  const shelvedClHint = t('mekaReviewSubmit.shelvedClBlocked', '该 CL 已有 Shelve，请先在 P4V 中移除 Shelve，再刷新仓库。');
   const openReview = async (url: string) => {
     const failed = () => toast.error(t('mekaReviewSubmit.openExternalFailed', '无法打开外部链接'));
     try {
@@ -214,9 +217,9 @@ export function MekaReviewRepoFilesDialog({
     ? reconcileTask.status === 'timeout' ? t('mekaReviewSubmit.reconcileTimeout', '未检出文件扫描超时') : formatMekaReviewError(t, reconcileSlot, reconcileTask)
     : reconcileTask?.status === 'success' && currentRepo.scanError ? formatMekaReviewScanDetail(t, currentRepo.scanError) : null;
 
-  const renderFile = (file: MekaReviewChangedFile, name: string, depth?: number) => {
+  const renderFile = (file: MekaReviewChangedFile, name: string, depth?: number, blockedHintId?: string) => {
     const expanded = expandedPath === file.path;
-    const blocked = isFileBlocked(file);
+    const blocked = isFileBlocked(file, shelvedClIds);
     const checkboxId = fileCheckboxId + '-' + encodeURIComponent(file.path);
     return (
       <li key={'file:' + file.path}>
@@ -224,6 +227,7 @@ export function MekaReviewRepoFilesDialog({
           <Checkbox
             id={checkboxId}
             aria-label={file.path}
+            aria-describedby={blockedHintId}
             checked={!blocked && selected.has(file.path)}
             disabled={blocked}
             onChange={(event) => {
@@ -236,7 +240,9 @@ export function MekaReviewRepoFilesDialog({
             <Badge tone="outline" size="xs" className="w-5 justify-center px-0">{ACTION_LABELS[file.action]}</Badge>
             <span className="truncate font-mono text-12 text-[var(--text-primary)]" title={file.path}>{name}</span>
             {file.unopened && <Badge tone="outline" size="xs">{t('mekaReviewSubmit.unopenedFile', '未检出')}</Badge>}
-            {file.conflict && <Badge tone="outline" size="xs" className="text-[var(--text-danger)]">{t('mekaReviewSubmit.fileConflict', '存在冲突')}</Badge>}
+            {file.conflict && <Badge tone="outline" size="xs" className={isP4 ? 'text-[var(--warning-fg)]' : 'text-[var(--text-danger)]'}>
+              {isP4 ? t('mekaReviewSubmit.fileNeedsResolve', '待 Resolve') : t('mekaReviewSubmit.fileConflict', '存在冲突')}
+            </Badge>}
             {file.lockedBy && <Badge tone="outline" size="xs" className="text-[var(--warning-fg)]" title={t('mekaReviewSubmit.fileLockedBy', '锁持有人：{{name}}', { name: file.lockedBy })}>
               {t('mekaReviewSubmit.fileLocked', '已被他人锁定')}
             </Badge>}
@@ -361,7 +367,8 @@ export function MekaReviewRepoFilesDialog({
               const { review, key: groupKey } = group;
               const isOpen = !review || Boolean(term) || expandedReviews.has(groupKey);
               const reviewUrl = review && safeReviewUrl(review);
-              const paths = selectablePaths(group.files);
+              const paths = group.shelved ? [] : selectablePaths(group.files);
+              const blockedHintId = group.shelved ? fileCheckboxId + '-shelved-' + group.changelist : undefined;
               const count = directorySelection(paths, selected);
               const groupLabel = group.changelist
                 ? t('mekaReviewSubmit.numberedChangelist', '已编号 CL #{{id}}', { id: group.changelist })
@@ -372,6 +379,7 @@ export function MekaReviewRepoFilesDialog({
                 {isP4 && !review && <label className={cn(FILE_LIST_ROW, 'border-b border-[var(--border-default)] bg-[var(--surface)]')}>
                   <Checkbox
                     aria-label={groupLabel}
+                    aria-describedby={blockedHintId}
                     disabled={!paths.length}
                     checked={count.state === 'checked'}
                     indeterminate={count.state === 'indeterminate'}
@@ -379,7 +387,10 @@ export function MekaReviewRepoFilesDialog({
                   />
                   <span className="flex min-h-6 min-w-0 items-center gap-2 text-12 font-medium text-[var(--text-primary)]">
                     <span className="truncate" title={groupLabel}>{groupLabel}</span>
-                    {group.shelved && <Badge size="xs">{t('mekaReviewSubmit.shelved', '已 Shelve')}</Badge>}
+                    {group.shelved && <>
+                      <Badge size="xs" className="shrink-0">{t('mekaReviewSubmit.shelved', '已 Shelve')}</Badge>
+                      <span id={blockedHintId} className="truncate text-12 font-normal text-[var(--warning-fg)]" title={shelvedClHint}>{shelvedClHint}</span>
+                    </>}
                   </span>
                   <span className={SELECTION_COUNT}>
                     {t('mekaReviewSubmit.directoryFileCount', '已选 {{selected}} / 共 {{total}}', { selected: count.selected, total: group.files.length })}
@@ -413,16 +424,17 @@ export function MekaReviewRepoFilesDialog({
                   </div>
                 )}
                 {isOpen && <ul>
-                  {view === 'flat' ? group.files.map((file) => renderFile(file, file.path)) : (
+                  {view === 'flat' ? group.files.map((file) => renderFile(file, file.path, undefined, blockedHintId)) : (
                     fileTreeRows(group.tree, isCollapsed, Boolean(term)).map(({ node, depth }) => {
-                      if (node.kind === 'file') return renderFile(node.file, node.name, depth);
+                      if (node.kind === 'file') return renderFile(node.file, node.name, depth, blockedHintId);
                       const isOpen = Boolean(term) || !isCollapsed(node.path);
-                      const count = directorySelection(node.selectablePaths, selected);
+                      const paths = group.shelved ? [] : node.selectablePaths;
+                      const count = directorySelection(paths, selected);
                       return (
                         <li key={'directory:' + node.path} className={FILE_LIST_ROW}>
                           <Checkbox aria-label={t('mekaReviewSubmit.selectDirectory', '选择目录 {{path}}', { path: node.path })}
-                            disabled={!node.selectablePaths.length} checked={count.state === 'checked'} indeterminate={count.state === 'indeterminate'}
-                            onChange={() => changeSelection(node.selectablePaths, () => count.state !== 'checked')} />
+                            aria-describedby={blockedHintId} disabled={!paths.length} checked={count.state === 'checked'} indeterminate={count.state === 'indeterminate'}
+                            onChange={() => changeSelection(paths, () => count.state !== 'checked')} />
                           <div className="min-w-0" style={{ paddingInlineStart: depth * TREE_INDENT }}>
                             <Button tone="quiet" size="xs" disabled={Boolean(term)} className="w-full min-w-0 justify-start border-0 px-0"
                               aria-label={node.path} aria-expanded={isOpen} title={node.path}

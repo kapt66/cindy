@@ -28,7 +28,8 @@ import { getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { mekaReviewActions, mekaReviewActionSessionId, SHARED_MEKA_REVIEW_PROXY_OP, setSharedMekaReviewServicePorts, type MekaReviewAction, type SharedMekaReviewContext, type SharedMekaReviewProxyAction } from '../mcp-apps/sharedMekaReview.js';
 import { getMekaP4SettingsService, getMekaRouterService } from '../meka-settings/ipc.js';
-import { collectCandidateWorkspaces, publishNativeP4Review, readCandidateP4FileDiff, scanCandidateChanges } from '../cindy-brain/mekaP4HostRoute.js';
+import { collectCandidateWorkspaces, invalidateMekaP4SubmittedReview, publishNativeP4Review, readCandidateP4FileDiff,
+  readMekaP4SwarmReviewState, scanCandidateChanges } from '../cindy-brain/mekaP4HostRoute.js';
 import { mekaReviewP4ErrorCode, type MekaReviewPluginSnapshot } from '../cindy-brain/mekaP4Slot.js';
 import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
 import { createP4AtomicRunner, trustedExecutable } from '../meka-p4-host/p4AtomicRunner.js';
@@ -326,6 +327,10 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
   const host = (ctx: Parameters<MekaReviewSubmitServiceDeps['readOrigin']>[1]) => createMekaReviewWorkspaceHost(() => {
     try { ctx.beforeDispatch(); return true; } catch { return false; }
   });
+  const scopedP4Host = () => {
+    const scope = scopeKey();
+    return createMekaReviewWorkspaceHost(() => scope !== null && scopeKey() === scope);
+  };
   const service = createMekaReviewSubmitService({
     scopeKey, request, assertCanSubmit, psbOrigin: () => resolvePsbEndpoint().origin,
     async snapshotLocalFiles(candidate, paths, ctx) {
@@ -366,6 +371,8 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
       return !!origin && (!sharedCurrent || origin.originScope.kind !== 'remote_project');
     },
     publishLocalP4Review: (_candidate, input, ctx) => publishNativeP4Review(host(ctx), input, ctx, assertCanSubmit),
+    invalidateLocalP4SubmittedReview: input => invalidateMekaP4SubmittedReview(scopedP4Host(), input),
+    readLocalP4SwarmReviewState: (input, ctx) => readMekaP4SwarmReviewState(scopedP4Host(), input, ctx),
     async readOrigin(sessionId, ctx) {
       const session = await (readDiagnosticOrigin ?? host(ctx).readOrigin)(sessionId);
       if (!session) throwReviewError('MEKA_REVIEW_UNAVAILABLE');

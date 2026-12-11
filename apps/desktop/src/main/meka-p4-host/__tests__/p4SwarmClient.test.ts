@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ensureSwarmReview, swarmReviewerLookup } from '../p4SwarmClient.js';
+import { ensureSwarmReview, readSwarmReviewState, swarmReviewerLookup } from '../p4SwarmClient.js';
 import type { P4Record, Run } from '../p4AtomicRunner.js';
 
 const origin = 'https://p4swarm.xindong.com';
@@ -31,6 +31,39 @@ function fixture(handler: (url: URL, init: RequestInit) => Response | Promise<Re
 function review(id: number, changes: number[] = [input.changelist]) {
   return { id, changes };
 }
+
+describe('Swarm review state', () => {
+  it('reads the exact review state with a read-only request', async () => {
+    const deps = fixture((url, init) => {
+      expect(url.pathname + url.search).toBe('/api/v9/reviews/56?fields=id,state,pending');
+      expect(init.method).toBe('GET');
+      return Response.json({ data: { review: { id: 56, state: 'approved:commit', pending: false } } });
+    });
+    await expect(readSwarmReviewState('56', deps)).resolves.toEqual({ state: 'approved:commit', pending: false });
+    expect(deps.beforeWrite).not.toHaveBeenCalled();
+  });
+
+  it('ignores invalid IDs and refuses state for a different review', async () => {
+    const deps = fixture(() => Response.json({ review: { id: 57, state: 'archived' } }));
+    for (const id of ['0', '56/57', ' 56', '9007199254740992']) await expect(readSwarmReviewState(id, deps)).resolves.toBeNull();
+    expect(deps.run).not.toHaveBeenCalled();
+    expect(deps.fetch).not.toHaveBeenCalled();
+    await expect(readSwarmReviewState('56', deps)).resolves.toBeNull();
+  });
+
+  it('aborts the status fetch after two seconds and returns null', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const started = Promise.withResolvers<AbortSignal | null | undefined>();
+      const deps = fixture((_url, init) => { started.resolve(init.signal); return new Promise(() => {}); });
+      const status = readSwarmReviewState('56', deps);
+      const signal = await started.promise;
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(status).resolves.toBeNull();
+      expect(signal?.aborted).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+});
 
 describe('Swarm review publication', () => {
   it.each([false, true])('looks up reviewer addresses and tolerates P4 lookup failure (%s)', async unavailable => {

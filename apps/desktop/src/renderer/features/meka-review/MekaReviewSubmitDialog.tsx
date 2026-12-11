@@ -41,7 +41,7 @@ import { isTaskFailure, REPO_SCAN_DELAYS_MS, useMekaReviewAsyncTasks, useMekaRev
 import { formatMekaReviewApprovalFailure, formatMekaReviewError, formatMekaReviewScanDetail, MekaReviewAnalysisError } from './errorFormatting';
 import { readP4RevertPreference, writeP4RevertPreference } from './p4RevertPreference';
 import { readReviewSubmitSessionDraft, saveReviewSubmitSessionDraft, type ReviewSubmitSessionDraft } from './reviewSubmitSessionDraft';
-import { captureFileSelection, isFileBlocked, numberedChangelist, resolveFileSelection, retainFileSelection, selectedReopenChangelists } from './selectionPolicy';
+import { captureFileSelection, isFileBlocked, isShelvedChangelistBlocked, numberedChangelist, resolveFileSelection, retainFileSelection, selectedReopenChangelists, shelvedChangelists } from './selectionPolicy';
 import { repoKindLabel, REVIEWERS_MAX } from './types';
 
 export interface MekaReviewSubmitDialogProps {
@@ -64,6 +64,8 @@ type AnalysisFeedback = {
   selectedRepos: number;
   skippedNumberedCount: number;
   skippedBlockedCount: number;
+  skippedP4BlockedCount: number;
+  skippedShelvedCount: number;
   skippedSubmittedCount: number;
   draftUpdatedCount: number;
   protectedRepoCount: number;
@@ -86,8 +88,9 @@ function formatSkippedSubmitted(t: TFunction, count: number): string {
 }
 
 function formatAnalysisFeedback(t: TFunction, feedback: AnalysisFeedback): string {
-  const { selectedFiles: files, selectedRepos: repos, skippedNumberedCount, skippedBlockedCount, skippedSubmittedCount, draftUpdatedCount: drafts, protectedRepoCount } = feedback;
-  const skipped = skippedNumberedCount + skippedBlockedCount + skippedSubmittedCount;
+  const { selectedFiles: files, selectedRepos: repos, skippedNumberedCount, skippedBlockedCount,
+    skippedP4BlockedCount, skippedShelvedCount, skippedSubmittedCount, draftUpdatedCount: drafts, protectedRepoCount } = feedback;
+  const skipped = skippedNumberedCount + skippedBlockedCount + skippedP4BlockedCount + skippedShelvedCount + skippedSubmittedCount;
   const result = files > 0
     ? t('mekaReviewSubmit.aiResultSelected', 'AI 分析完成：已勾选 {{files}} 个文件（{{repos}} 个仓库）。', { files, repos })
     : skipped > 0 || protectedRepoCount > 0 || drafts > 0
@@ -99,6 +102,8 @@ function formatAnalysisFeedback(t: TFunction, feedback: AnalysisFeedback): strin
     drafts > 0 && t('mekaReviewSubmit.aiResultDrafts', '已生成 {{drafts}} 个仓库的提交文案。', { drafts }),
     skippedNumberedCount > 0 && t('mekaReviewSubmit.aiResultNumbered', '{{skipped}} 个推荐文件位于编号 CL，请在「选择文件」中手动勾选。', { skipped: skippedNumberedCount }),
     skippedBlockedCount > 0 && t('mekaReviewSubmit.aiResultBlocked', '{{skipped}} 个推荐文件处于锁定或冲突状态，无法自动勾选。', { skipped: skippedBlockedCount }),
+    skippedP4BlockedCount > 0 && t('mekaReviewSubmit.aiResultP4Blocked', '{{skipped}} 个推荐的 P4 文件已锁定或待 Resolve。', { skipped: skippedP4BlockedCount }),
+    skippedShelvedCount > 0 && t('mekaReviewSubmit.aiResultShelved', '{{skipped}} 个推荐文件位于已有 Shelve 的 CL，无法勾选。', { skipped: skippedShelvedCount }),
     formatSkippedSubmitted(t, skippedSubmittedCount),
   ].filter(Boolean).join(' ');
 }
@@ -514,19 +519,20 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     const paths = failed || waitingForScan ? [] : resolveFileSelection(repo, selection.get(key) ?? EMPTY_SELECTION);
     const confirmedEmpty = !repo.changedFiles.length && !failed && (repo.vcsState === undefined || repo.vcsState === 'ready');
     const conflicts = repo.changedFiles.filter((file) => file.conflict).length;
+    const shelvedClIds = shelvedChangelists(repo);
     const changelists = repo.repoKind === 'p4'
       ? new Set(repo.changedFiles.flatMap((file) => file.submittedReview ? [] : numberedChangelist(file) ?? [])).size : 0;
     const submittedCount = repo.changedFiles.filter((file) => file.submittedReview).length;
     const pendingCount = repo.changedFiles.length - submittedCount;
     const submittedOnly = !failed && !pending && pendingCount === 0 && submittedCount > 0 && paths.length === 0;
-    return { repo, key, index, paths, error, failed, confirmedEmpty, pending, waitingForScan, conflicts, changelists,
+    return { repo, key, index, paths, error, failed, confirmedEmpty, pending, waitingForScan, conflicts, changelists, shelvedClIds,
       submittedCount, pendingCount, submittedOnly, localP4: repo.targetType === 'local_p4' };
   });
   const scannableRows = rows.filter(({ failed, pending }) => !failed && !pending);
   const scannableRepos = scannableRows.map(({ repo }) => repo);
-  const hasAnalyzableChanges = scannableRows.some(({ key, repo, paths }) =>
+  const hasAnalyzableChanges = scannableRows.some(({ key, repo, paths, shelvedClIds }) =>
     (manualFilesRepos.has(key) && paths.length > 0 && !manualTextRepos.has(key)) ||
-    repo.changedFiles.some((file) => !isFileBlocked(file) && !file.submittedReview));
+    repo.changedFiles.some((file) => !file.submittedReview && !isFileBlocked(file, shelvedClIds)));
   const updateRepoDraft = (key: string, fields: RepoDraft) => {
     setRepoDraftState((previous) => {
       const draft = { ...previous.repoDrafts.get(key), ...fields };
@@ -569,8 +575,10 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
       let selectedRepos = 0;
       let skippedNumberedCount = 0;
       let skippedBlockedCount = 0;
+      let skippedP4BlockedCount = 0;
+      let skippedShelvedCount = 0;
       let filteredSubmittedCount = 0;
-      for (const { repo, key, paths: previousPaths, pendingCount } of scannableRows) {
+      for (const { repo, key, paths: previousPaths, pendingCount, shelvedClIds } of scannableRows) {
         const suggestion = suggestions.get(JSON.stringify([repo.repoKey, repo.targetKey]));
         if (!protectedKeys.has(key)) {
           const previouslySelected = new Set(previousPaths);
@@ -580,8 +588,11 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             if (!recommended.delete(file.path)) continue;
             if (file.submittedReview) {
               filteredSubmittedCount++;
+            } else if (isShelvedChangelistBlocked(file, shelvedClIds)) {
+              skippedShelvedCount++;
             } else if (isFileBlocked(file)) {
-              skippedBlockedCount++;
+              if (repo.repoKind === 'p4') skippedP4BlockedCount++;
+              else skippedBlockedCount++;
             } else if (repo.repoKind === 'p4' && numberedChangelist(file) && !previouslySelected.has(file.path)) {
               skippedNumberedCount++;
             } else {
@@ -611,10 +622,11 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
       }
       const skippedSubmittedCount = Math.max(result.skippedSubmittedCount ?? 0, filteredSubmittedCount);
       const message = formatAnalysisFeedback(t, {
-        selectedFiles, selectedRepos, skippedNumberedCount, skippedBlockedCount, skippedSubmittedCount,
+        selectedFiles, selectedRepos, skippedNumberedCount, skippedBlockedCount, skippedP4BlockedCount, skippedShelvedCount, skippedSubmittedCount,
         draftUpdatedCount: suggestedDrafts.size, protectedRepoCount: protectedKeys.size,
       });
-      if (skippedNumberedCount > 0 || skippedBlockedCount > 0 || skippedSubmittedCount > 0 || (selectedFiles === 0 && suggestedDrafts.size === 0)) {
+      if (skippedNumberedCount + skippedBlockedCount + skippedP4BlockedCount + skippedShelvedCount + skippedSubmittedCount > 0 ||
+        (selectedFiles === 0 && suggestedDrafts.size === 0)) {
         toast.warning(message);
       } else {
         toast.success(message);
@@ -811,7 +823,10 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
               {t('mekaReviewSubmit.activeRunBadge', '进行中')}
             </Badge>}
             {changelists > 0 && <Badge tone="outline" className="tabular-nums">{t('mekaReviewSubmit.numberedClCount', '已编号 CL · {{count}}', { count: changelists })}</Badge>}
-            {conflicts > 0 && <Badge tone="outline" className="tabular-nums text-[var(--text-danger)]">{t('mekaReviewSubmit.conflictCount', '冲突 · {{count}}', { count: conflicts })}</Badge>}
+            {conflicts > 0 && <Badge tone="outline" className={cn('tabular-nums', repo.repoKind === 'p4' ? 'text-[var(--warning-fg)]' : 'text-[var(--text-danger)]')}>
+              {repo.repoKind === 'p4' ? t('mekaReviewSubmit.resolveCount', '待 Resolve · {{count}}', { count: conflicts })
+                : t('mekaReviewSubmit.conflictCount', '冲突 · {{count}}', { count: conflicts })}
+            </Badge>}
           </div>
           {repo.branch && <p title={repo.branch} className="truncate font-mono text-11 text-[var(--text-secondary)]">{repo.branch}</p>}
           {failed && <p className="break-words text-12 text-[var(--text-danger)]" role="alert">

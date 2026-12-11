@@ -50,6 +50,10 @@ function p4Child(stdout?: string, pid = 99_999, stderr = '', exitCode = 0) {
   });
   return child as unknown as ReturnType<typeof spawn>;
 }
+function p4Command(argv: readonly string[] = []) {
+  const list = argv.indexOf('-x');
+  return argv.slice(list >= 0 ? list + 2 : argv.includes('-Mj') ? 5 : argv.includes('-ztag') ? 4 : 3);
+}
 async function fixture(names = ['a.txt']) {
   const calls: string[][] = [], states = new Map<string, P4Record>(), base = new Map<string, string | Buffer>();
   const unopened = new Map<string, P4Record>();
@@ -259,6 +263,39 @@ async function addUnopenedFiles(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe('P4 CLI discovery and settings', () => {
+  it('streams Chinese and spaced files in one UTF-8 batch with a native workspace cwd', async () => {
+    const workspace = path.join(directory, '会话目录');
+    const names = ['Saved Data/Warnings/直线2.2秒2x12米预警 1.asset', 'Saved Data/Effects/宝箱特效A.asset',
+      ...Array.from({ length: 400 }, (_, n) => '长文件名'.repeat(20) + ' ' + n + '.asset')];
+    await Promise.all(names.slice(0, 2).map(name => mkdir(path.dirname(path.join(workspace, name)), { recursive: true })));
+    const executable = path.join(root, 'test-p4');
+    await writeFile(executable, 'fixture executable');
+    const runner = createP4AtomicRunner({ cli: { executable, sha256: hash('fixture executable'), env: {}, writableRoots: [workspace] } });
+    const stdin: Buffer[] = [];
+    const spawnMock = vi.mocked(spawn).mockClear().mockImplementation((_file, args, opts) => {
+      const argv = args as string[];
+      expect((opts as { cwd: string }).cwd).toBe(workspace);
+      expect(argv.every(arg => /^[\x00-\x7f]*$/u.test(arg))).toBe(true);
+      expect(argv).not.toContain('-d');
+      const [command] = p4Command(argv);
+      if (command === 'info') return p4Child(JSON.stringify({ clientName: 'dev', userName: 'user', clientRoot: workspace }));
+      if (command !== 'fstat') return p4Child('');
+      expect(argv).toEqual(expect.arrayContaining(['-ztag', '-Mj', '-b', String(names.length), '-x', '-']));
+      const child = p4Child('');
+      child.stdin!.on('data', (chunk: Buffer) => stdin.push(chunk));
+      return child;
+    });
+    try {
+      await expect(runner.inspectWorkspace({ directory: workspace, paths: names })).resolves.toMatchObject({ opened: [] });
+      expect(Buffer.concat(stdin)).toEqual(Buffer.from(names.map(name => path.join(workspace, name)).join('\n') + '\n', 'utf8'));
+      for (const control of ['\r', '\n']) {
+        await expect(runner.inspectWorkspace({ directory: workspace, paths: [names[0] + control + '//depot/other'] }))
+          .rejects.toThrow('Invalid workspace-relative file');
+      }
+      expect(spawnMock.mock.calls.filter(([, args]) => p4Command(args as string[])[0] === 'fstat')).toHaveLength(1);
+    } finally { spawnMock.mockReset(); }
+  });
+
   it('rejects executables under workspace and temporary roots', async () => {
     const executable = path.join(directory, process.platform === 'win32' ? 'p4.exe' : 'p4');
     await writeFile(executable, 'fake CLI');
@@ -303,7 +340,7 @@ describe('P4 CLI discovery and settings', () => {
     let mapped = true;
     let unsupportedOption = false;
     const run = vi.mocked(spawn).mockImplementation((...args) => {
-      const command = (args[1] as string[])[7];
+      const [command] = p4Command(args[1] as string[]);
       if (command === 'reconcile' && unsupportedOption) return p4Child('', 99_999, 'Invalid option: --.', 1);
       const row = command === 'fstat' ? { generic: 17, severity: 2, fmt0: '[%argc% - file(s)|File(s)] not opened on this client.' }
         : command === 'info' ? { clientName: 'dev', userName: 'user' }
@@ -331,7 +368,7 @@ describe('P4 CLI discovery and settings', () => {
     const mock = vi.mocked(spawn).mockClear().mockImplementation((_file, args) => {
       const argv = args as string[];
       if (argv.includes('-Mj')) return p4Child('', 99_999, diagnostic, 1);
-      if (argv[6] === 'info') return p4Child('... clientName dev\n... userName user\n... clientRoot ' + directory);
+      if (p4Command(argv)[0] === 'info') return p4Child('... clientName dev\n... userName user\n... clientRoot ' + directory);
       if (argv.includes('-Rs')) return p4Child('... depotFile //depot/a.txt');
       return p4Child('... depotFile //depot/a.txt\n... clientFile ' + path.join(directory, 'a.txt') +
         '\n... action edit\n... type text+l\n... change 7\n... haveRev 1\n... unresolved 1\n... otherLock another@dev');
@@ -339,7 +376,7 @@ describe('P4 CLI discovery and settings', () => {
     try {
       await expect(runner.scanWorkspaceChanges({ directory })).resolves.toMatchObject({ p4Client: 'dev',
         files: [{ path: 'a.txt', conflict: true, lockedBy: 'another@dev', shelved: true }] });
-      expect(mock.mock.calls.map(([, args]) => (args as string[]).slice(6, 8))).toEqual([
+      expect(mock.mock.calls.map(([, args]) => [...((args as string[]).includes('-Mj') ? ['-Mj'] : []), ...p4Command(args as string[]).slice(0, 2)])).toEqual([
         ['-Mj', 'info'], ['info'], ['fstat', '-Ro'], ['fstat', '-Rs'],
       ]);
     } finally { mock.mockReset(); }
@@ -353,7 +390,7 @@ describe('P4 CLI discovery and settings', () => {
     const seen: [string, string | undefined][] = [];
     const mock = vi.mocked(spawn).mockImplementation((_file, args, opts) => {
       const argv = args as string[], env = (opts as { env: NodeJS.ProcessEnv }).env;
-      const command = argv[7];
+      const [command] = p4Command(argv);
       seen.push([command, env.P4CLIENT]);
       const result = command === 'info' ? { clientName: env.P4CLIENT, clientRoot: env.P4CLIENT === 'resolved' ? directory : root + '-other',
         serverAddress: 'native-resolver.example:1666', userName: 'user', clientHost: 'host' }
@@ -385,7 +422,7 @@ describe('P4 CLI discovery and settings', () => {
     await mkdir(path.join(directory, 'Library'));
     const run = vi.mocked(spawn).mockImplementation((...args) => {
       const argv = args[1] as string[];
-      const command = argv[7];
+      const [command] = p4Command(argv);
       const { env } = args[2] as { env: NodeJS.ProcessEnv };
       const honorsIgnore = env.P4IGNORE === '.p4ignore' && !argv.includes('-I');
       const rows = command === 'fstat' ? [opened] : command === 'info' ? [{ clientName: 'dev', userName: 'user' }]
@@ -643,7 +680,7 @@ describe('controlled P4 operations', () => {
     const launch = vi.mocked(spawn).mockImplementationOnce(() => {
       started.resolve();
       return child;
-    }).mockImplementation((_, args) => p4Child(args?.[7] === 'info' ? '{"clientName":"dev","userName":"user"}' : ''));
+    }).mockImplementation((_, args) => p4Child(p4Command(args)[0] === 'info' ? '{"clientName":"dev","userName":"user"}' : ''));
     try {
       const first = expect(runner.scanWorkspaceChanges({ directory })).rejects.toThrow();
       await started.promise;
@@ -966,7 +1003,7 @@ describe('controlled P4 operations', () => {
       await writeFile(path.join(directory, 'a.txt'), 'changed after prepare');
       await expect(f.prepare(['a.txt'])).rejects.toThrow(blocker);
     }
-    await expect(f.runner.shelveForReview({ directory, changelist })).resolves.toEqual({ status: 'blocked', changelist, blocker });
+    await expect(f.runner.shelveForReview({ directory, changelist })).resolves.toMatchObject({ status: 'blocked', changelist, blocker });
     expect(f.calls.some(([command]) => command === 'shelve' || command === 'reconcile')).toBe(false);
   });
 
@@ -1074,7 +1111,7 @@ describe('controlled P4 operations', () => {
     const { changelist } = await f.prepare();
     f.states.get('//depot/a.txt')!.unresolved = '1';
     expect(await f.runner.shelveForReview({ directory, changelist })).toEqual({
-      status: 'blocked', changelist, blocker: 'Resolve pending Perforce conflicts before review',
+      status: 'blocked', changelist, blocker: 'Resolve pending Perforce conflicts before review', code: 'P4_UNRESOLVED_CONFLICT',
     });
     expect(f.calls.some(([command]) => command === 'shelve')).toBe(false);
   });
@@ -1147,7 +1184,7 @@ describe('controlled P4 operations', () => {
     const { changelist } = await f.prepare();
     f.base.set(file.depotFile + '@=' + changelist, printed);
     await expect(f.runner.shelveForReview({ directory, changelist })).resolves.toEqual({
-      status: 'blocked', changelist, blocker: 'Shelf bytes differ: a.txt',
+      status: 'blocked', changelist, blocker: 'Shelf bytes differ: a.txt', code: 'P4_COMMAND_FAILED',
     });
   });
 
@@ -1433,7 +1470,7 @@ it('adopts a host-authorized pending changelist with an existing shelf and surfa
   const fetch = vi.fn(async () => new Response('private payload', { status: 401 }));
   vi.stubGlobal('fetch', fetch);
   await expect(f.runner.shelveForReview({ directory, changelist: 7, replaceShelf: true, ensureSwarmReview: true })).resolves.toEqual({
-    status: 'blocked', changelist: 7, blocker: 'Swarm rejected the P4 credentials or review permissions',
+    status: 'blocked', changelist: 7, blocker: 'Swarm rejected the P4 credentials or review permissions', code: 'P4_AUTH_REQUIRED',
   });
   expect(f.calls.filter(args => args[0] === 'shelve')).toEqual([['shelve', '-r', '-c', '7', '-Af']]);
   expect(f.calls.some(args => args[0] === 'change' && args[1] === '-i')).toBe(false);

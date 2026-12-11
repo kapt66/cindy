@@ -28,20 +28,20 @@ async function fixture(action: 'edit' | 'add' | 'delete') {
   };
   if (have) await writeFile(disk, base);
   const state: P4Record = { depotFile, clientFile: disk, haveRev: String(have) };
-  const run: ReviewOperation['run'] = async (args) => {
+  const run: ReviewOperation['run'] = async (args, input) => {
     switch (args[0]) {
       case 'describe': return args[1] === '-S' ? [{ change: '31', status: 'pending', user: 'user', client: 'client',
         depotFile0: depotFile, action0: action, type0: filetype }] : [{ change: '40', status: 'submitted' }];
-      case 'print': await writeFile(args[3], reviewed); return [];
+      case 'print': await writeFile(path.join(input!.scratch!.root, args[3]), reviewed); return [];
       case 'files': return [{ depotFile, change: '40', action, type: filetype, rev: '2' }];
       case 'fstat': return args[1] === '-Ro' ? [] : [{ ...state }];
       default: throw new Error('Unexpected read: ' + args[0]);
     }
   };
   const write = vi.fn<ReviewOperation['write']>(async (_step, args, options) => {
-    if (args[0] !== 'sync' || args.length !== 2) throw new Error('Unexpected mutation: ' + args[0]);
+    if (args[0] !== 'sync' || args.length !== 1 || options?.argLines?.length !== 1) throw new Error('Unexpected mutation: ' + args[0]);
     await options?.beforeLaunch?.();
-    if (args[1].endsWith('#none')) {
+    if (options.argLines[0].endsWith('#none')) {
       await rm(disk);
       delete state.haveRev;
     } else {
@@ -61,7 +61,7 @@ describe('cleanup after local revert', () => {
   it.each([['edit', '#2'], ['add', '#2'], ['delete', '#none']] as const)('syncs the submitted %s without overwriting other paths', async (action, revision) => {
     const f = await fixture(action);
     await expect(f.execute()).resolves.toMatchObject({ status: 'completed', preservedFiles: [] });
-    expect(f.write.mock.calls.map(([, args]) => args)).toEqual([['sync', f.disk + revision]]);
+    expect(f.write.mock.calls.map(([, args, options]) => [args, options?.argLines])).toEqual([[['sync'], [f.disk + revision]]]);
     if (action === 'delete') await expect(readFile(f.disk)).rejects.toMatchObject({ code: 'ENOENT' });
     else expect(await readFile(f.disk, 'utf8')).toBe('review');
     await expect(f.execute()).resolves.toMatchObject({ status: 'completed' });

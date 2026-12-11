@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
-import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, collectCandidateWorkspaces, scanCandidateChanges, publishNativeP4Review, isMekaNativeReviewOrigin, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
-import { findActiveP4SubmittedReviews, type ExecP4, type P4Record } from '../../meka-p4-host/index.js';
+import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, collectCandidateWorkspaces, scanCandidateChanges, publishNativeP4Review, isMekaNativeReviewOrigin, invalidateMekaP4SubmittedReview, readMekaP4SwarmReviewState, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
+import { findActiveP4SubmittedReviews, recordP4SubmittedReview, type ExecP4, type P4Record } from '../../meka-p4-host/index.js';
 import { snapshotWritableRoots } from '../../meka-p4-host/p4ReviewJournal.js';
 import { P4CliDiagnostic } from '../../meka-p4-host/p4CliDiscovery.js';
 import { createMcprReviewProvider } from '../../meka-psb/mcprReviewProvider.js';
@@ -700,6 +700,37 @@ async function reviewFixture(action: 'edit' | 'delete' = 'edit', initialCl = 'de
   return { deps, run, shelves, execP4, prepare, invoke, disk };
 }
 
+
+it('returns the precise shelf blocker when native publication fails', async () => {
+  const h = await reviewFixture();
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 403 })));
+  const { sessionId, targetKey, projectKey, jiraKey } = h.run;
+  const result = await publishNativeP4Review(h.deps, { originSessionId: sessionId, sessionId, directory: targetKey,
+    batchId: 'batch', projectKey, jiraKey, description: 'ABC-1 Update data', paths: ['a.txt'], swarmReviewers: [] },
+  { signal: new AbortController().signal, beforeDispatch() {} });
+  expect(result).toEqual({ status: 'failed', changelist: 31, error: 'Swarm rejected the P4 credentials or review permissions', code: 'P4_READONLY_OR_PERMISSION' });
+});
+
+it('reads Swarm state and invalidates submitted index entries by exact CL or review ID', async () => {
+  const h = await reviewFixture();
+  const workspaceDir = h.run.targetKey;
+  const journalDirectory = h.deps.journalDirectory;
+  const host = { current: vi.fn(() => true), journalDirectory, execP4: h.execP4 };
+  const indexed = { journalDirectory, root: workspaceDir, writableRoots: await snapshotWritableRoots([workspaceDir]),
+    identity: { server: '|p4.example:1666', client: 'client', owner: 'user' } };
+  for (const changelist of [31, 32, 33]) await recordP4SubmittedReview(indexed, { changelist, reviewId: String(changelist + 10),
+    digestFormat: 'lf', files: { [changelist + '.txt']: digest('first') } });
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ review: { id: 41, state: 'archived' } })));
+  await expect(readMekaP4SwarmReviewState(host, { workspaceDir, reviewId: '41' })).resolves.toEqual({ state: 'archived' });
+  await invalidateMekaP4SubmittedReview(host, { workspaceDir, changelist: 31, reviewId: '42' });
+  expect((await findActiveP4SubmittedReviews(indexed)).map(entry => entry.changelist)).toEqual(expect.arrayContaining([32, 33]));
+  expect((await findActiveP4SubmittedReviews(indexed)).map(entry => entry.changelist)).not.toContain(31);
+  await invalidateMekaP4SubmittedReview(host, { workspaceDir, changelist: 0, reviewId: '42' });
+  host.current.mockReturnValue(false);
+  await expect(readMekaP4SwarmReviewState(host, { workspaceDir, reviewId: '43' })).resolves.toBeNull();
+  await invalidateMekaP4SubmittedReview(host, { workspaceDir, reviewId: '43' });
+  expect((await findActiveP4SubmittedReviews(indexed)).map(entry => entry.changelist)).toEqual([33]);
+});
 
 it.each([false, true])('links native publication to PSB for later cleanup (local revert: %s)', async restore => {
   const h = await reviewFixture();
