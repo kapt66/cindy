@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { parseSharedTaskPeer } from '@cindy/device-link';
-import { Activity, ChevronRight, Plus, RefreshCw, Sparkles, X } from 'lucide-react';
+import { Activity, ChevronDown, ChevronRight, Plus, RefreshCw, Sparkles, X } from 'lucide-react';
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type JSX } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Checkbox } from '@/components/ui/checkbox';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Textarea } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
@@ -26,8 +27,10 @@ import type {
   MekaReviewCandidatesResponse,
   MekaReviewJiraIssue,
   MekaReviewListAddableReposResult,
+  MekaReviewOpenTarget,
   MekaReviewReviewerOption,
   MekaReviewScopeLockedRepo,
+  MekaReviewSubmitBatchItem,
   MekaReviewSubmitBatchResponse,
   MekaReviewSubmitBridge,
 } from '../../../shared/meka-review-submit';
@@ -110,6 +113,53 @@ function formatAnalysisFeedback(t: TFunction, feedback: AnalysisFeedback): strin
 
 function repoIdentity(repo: MekaReviewCandidateRepo): string {
   return JSON.stringify([repo.targetType, repo.repoKey, repo.targetKey]);
+}
+
+function selectedReview(repo: MekaReviewCandidateRepo, choices: ReadonlyMap<string, string | null>): MekaReviewOpenTarget | undefined {
+  const runId = choices.get(repoIdentity(repo));
+  return runId === null ? undefined : repo.openReviews?.find((review) => review.runId === runId) ?? repo.openReviews?.[0];
+}
+
+function reviewNumber(review: MekaReviewOpenTarget): string | undefined {
+  if (review.targetType === 'local_p4') {
+    if (review.reviewId) return 'Swarm #' + review.reviewId;
+    if (review.changelist) return 'CL #' + review.changelist;
+  }
+  return review.mergeRequestIid ? '!' + review.mergeRequestIid : undefined;
+}
+
+function ReviewTargetMenu({ reviews, target, disabled, onSelect }: {
+  reviews: MekaReviewOpenTarget[];
+  target?: MekaReviewOpenTarget;
+  disabled: boolean;
+  onSelect: (runId: string | null) => void;
+}) {
+  const { t } = useTranslation();
+  const number = target && reviewNumber(target);
+  const updateLabel = t('mekaReviewSubmit.reviewTargetUpdate', '更新评审');
+  const label = number ? t('mekaReviewSubmit.reviewTargetUpdateNumber', '更新 {{target}}', { target: number })
+    : target ? updateLabel : t('mekaReviewSubmit.reviewTargetCreate', '新建评审');
+  return <DropdownMenu>
+    <DropdownMenuTrigger asChild>
+      <Button variant="secondary" tone="quiet" size="sm" compact className="w-32 justify-between" disabled={disabled} title={label}>
+        <span className="min-w-0 truncate">{label}</span><ChevronDown size={12} aria-hidden="true" className="shrink-0" />
+      </Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent align="end">
+      <DropdownMenuRadioGroup value={target?.runId ?? ''} onValueChange={(value) => onSelect(value || null)}>
+        {reviews.map((review) => (
+          <DropdownMenuRadioItem key={review.runId} value={review.runId} className="max-w-72 gap-3">
+            <span className="min-w-0 truncate">{reviewNumber(review) ?? review.sourceBranch ?? updateLabel}</span>
+            <span className="ml-auto shrink-0 text-12 tabular-nums text-[var(--text-secondary)]">
+              {t('mekaReviewSubmit.reviewTargetRevision', 'rev. {{revision}}', { revision: review.revision })}
+            </span>
+          </DropdownMenuRadioItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuRadioItem value="">{t('mekaReviewSubmit.reviewTargetCreateIndependent', '新建独立评审')}</DropdownMenuRadioItem>
+      </DropdownMenuRadioGroup>
+    </DropdownMenuContent>
+  </DropdownMenu>;
 }
 
 function retainRepoSelections(previous: FileSelectionState, candidates: readonly MekaReviewCandidateRepo[]): FileSelectionState {
@@ -273,6 +323,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const [sessionDraft, setSessionDraft] = useState<ReviewSubmitSessionDraft>(() =>
     (draftScope ? readReviewSubmitSessionDraft(draftScope) : undefined) ?? { analysisHint: '' });
   const { jira, analysisHint, reviewers: reviewerSelection } = sessionDraft;
+  const jiraScope = useRef({ key: jira?.key });
+  const [reviewChoices, setReviewChoices] = useState(() => new Map<string, string | null>());
   const setReviewerSelection = (reviewers: MekaReviewReviewerOption[]) => {
     setSessionDraft((previous) => ({ ...previous, reviewers }));
   };
@@ -365,7 +417,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
       const discovery = previous[scope];
       if (!discovery) return previous;
       return { ...previous, [scope]: { ...discovery,
-        candidates: discovery.candidates.map((repo) => repoIdentity(repo) === key ? candidate : repo),
+        candidates: discovery.candidates.map((repo) => repoIdentity(repo) === key ? { ...candidate, openReviews: repo.openReviews } : repo),
       } };
     });
     setFileSelection((previous) => retainRepoSelections(previous, [candidate]));
@@ -387,11 +439,13 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     }, updateRepo);
   }, [bridge, deviceId, sessionId, tasks, updateRepo]);
 
-  const loadRepos = useCallback(async (scope: RepoScope, rescan = false, extraProjectIds: string[] = []) => {
+  const loadRepos = useCallback(async (scope: RepoScope, rescan = false, extraProjectIds: string[] = [],
+    onDiscovered?: (candidates: MekaReviewCandidateRepo[]) => void) => {
     if (!bridge || !sessionId) return;
+    const jiraKey = jiraScope.current.key;
     const scans: Promise<void>[] = [];
     await tasks.run(REPO_SCOPES[scope], ({ request }) => request((requestId) => bridge.listCandidates({
-      sessionId, requestId, scope, ...(scope === 'remote' && {
+      sessionId, requestId, scope, ...(jiraKey && { jiraKey }), ...(scope === 'remote' && {
         refreshRemoteVcs: false,
         ...(extraProjectIds.length > 0 && { extraRemoteProjectIds: extraProjectIds }),
       }),
@@ -402,6 +456,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
       }
       setDiscoveries((previous) => ({ ...previous, [scope]: result }));
       setFileSelection((previous) => retainRepoSelections(previous, result.candidates));
+      onDiscovered?.(result.candidates);
       if (rescan) {
         for (const repo of result.candidates) {
           const scan = scanRepo(repo);
@@ -416,10 +471,29 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
 
   const refreshRepos = async () => {
     if (!bridge || !sessionId || hasAnyLoading || tasks.hasAnyLoading()) return;
+    const scopeAtRefresh = jiraScope.current;
+    const targets = new Map(rows.flatMap(({ key, reviewTarget }) => reviewTarget ? [[key, reviewTarget.runId] as const] : []));
+    const closed = new Map<string, boolean>();
     setRefreshingRepos(true);
     try {
       if (!addable && permissionsReady && !addNeedsApproval) loadAddableRepos(jira?.key, extraRemoteProjectIds);
-      await Promise.all(SCOPES.map((scope) => loadRepos(scope, true, extraRemoteProjectIds)));
+      await Promise.all(SCOPES.map((scope) => loadRepos(scope, true, extraRemoteProjectIds, (candidates) => {
+        for (const repo of candidates) {
+          const key = repoIdentity(repo);
+          const previousRunId = targets.get(key);
+          if (previousRunId && !repo.openReviews?.some(({ runId }) => runId === previousRunId)) {
+            closed.set(key, Boolean(repo.openReviews?.length));
+          }
+        }
+      })));
+      if (closed.size && jiraScope.current === scopeAtRefresh) {
+        setReviewChoices((previous) => new Map([...previous].filter(([key]) => !closed.has(key))));
+        const modes = [...closed.values()];
+        toast.warning([
+          modes.includes(true) && t('mekaReviewSubmit.reviewTargetClosedUpdate', '原评审已关闭，已切换至最新评审。'),
+          modes.includes(false) && t('mekaReviewSubmit.reviewTargetClosedCreate', '原评审已关闭，已切换为新建评审。'),
+        ].filter(Boolean).join(' '));
+      }
     } finally {
       setRefreshingRepos(false);
     }
@@ -450,6 +524,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
       manualTextRepos: new Set([...previous.manualTextRepos].filter((key) => !keys.has(key))),
     }));
     setExpandedDetails((previous) => new Set([...previous].filter((key) => !keys.has(key))));
+    setReviewChoices((previous) => new Map([...previous].filter(([key]) => !keys.has(key))));
     for (const key of keys) tasks.cancel(`repoScan:${key}`);
     tasks.cancel('aiAnalyze');
   };
@@ -475,6 +550,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         ...(deviceId && { deviceId }), ...(ownerApprovalRequested && { ownerApprovalRequested }),
       }) : bridge.listCandidates({
         sessionId, requestId, scope: 'remote', refreshRemoteVcs: true,
+        ...(jira && { jiraKey: jira.key }),
         extraRemoteProjectIds: extraProjectIds, filterRemoteProjectId: projectId, ...(deviceId && { deviceId }),
       }));
       const projectRepos = result.candidates.filter((repo) => isManualProjectRepo(repo, projectId));
@@ -494,6 +570,13 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
 
   const selectJira = (issue?: MekaReviewJiraIssue) => {
     if (issue?.key !== jira?.key) {
+      jiraScope.current = { key: issue?.key };
+      setReviewChoices(new Map());
+      setDiscoveries((previous) => Object.fromEntries(SCOPES.map((scope) => {
+        const discovery = previous[scope];
+        return [scope, discovery && { ...discovery, candidates: discovery.candidates.map((repo) => ({ ...repo, openReviews: undefined })) }];
+      })));
+      for (const scope of SCOPES) void loadRepos(scope, false, extraRemoteProjectIds);
       tasks.cancel('aiAnalyze');
       setFileSelection((previous) => ({ ...previous, manualFilesRepos: new Set() }));
       setRepoDraftState({ repoDrafts: new Map(), manualTextRepos: new Set() });
@@ -525,8 +608,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     const submittedCount = repo.changedFiles.filter((file) => file.submittedReview).length;
     const pendingCount = repo.changedFiles.length - submittedCount;
     const submittedOnly = !failed && !pending && pendingCount === 0 && submittedCount > 0 && paths.length === 0;
+    const reviewTarget = jira ? selectedReview(repo, reviewChoices) : undefined;
     return { repo, key, index, paths, error, failed, confirmedEmpty, pending, waitingForScan, conflicts, changelists, shelvedClIds,
-      submittedCount, pendingCount, submittedOnly, localP4: repo.targetType === 'local_p4' };
+      submittedCount, pendingCount, submittedOnly, reviewTarget, localP4: repo.targetType === 'local_p4' };
   });
   const scannableRows = rows.filter(({ failed, pending }) => !failed && !pending);
   const scannableRepos = scannableRows.map(({ repo }) => repo);
@@ -679,7 +763,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         ...(includesLocalP4 && { revertP4AfterShelve }),
         ...(ownerApprovalRequested && { ownerApprovalRequested }),
         reviewers: reviewerEmails,
-        items: included.map(({ repo, key, paths }) => {
+        items: included.map(({ repo, key, paths, reviewTarget }): MekaReviewSubmitBatchItem => {
           const reopen = selectedReopenChangelists(repo, new Set(paths));
           const draft = repoDrafts.get(key);
           const submitSummary = draft?.summary?.trim();
@@ -696,6 +780,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             repositoryId: repo.repositoryId,
             remoteProjectId: repo.remoteProjectId,
             selectedPaths: paths,
+            ...(reviewTarget ? { submissionMode: 'update', updateRunId: reviewTarget.runId, expectedRevision: reviewTarget.revision }
+              : { submissionMode: 'create' }),
             ...(submitSummary && { submitSummary }),
             ...(description && { description }),
             ...(reopen.length > 0 && { allowReopenFromChangelists: reopen }),
@@ -788,10 +874,13 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const detailFilled = t('mekaReviewSubmit.repoDetailFilled', '已填');
   const detailPlaceholder = t('mekaReviewSubmit.repoDetailPlaceholder', '等待 AI 自动生成，或补充改动详情');
 
-  const renderRepoRow = ({ key, index, repo, paths, error, failed, confirmedEmpty, pending, conflicts, changelists, localP4, pendingCount, submittedCount }: typeof rows[number]) => {
+  const renderRepoRow = ({ key, index, repo, paths, error, failed, confirmedEmpty, pending, conflicts, changelists, localP4, pendingCount, submittedCount,
+    reviewTarget, shelvedClIds }: typeof rows[number]) => {
     const missingFiles = highlightFileSelection && !failed && pendingCount > 0;
     const summary = repoDrafts.get(key)?.summary ?? '';
     const missingSummary = paths.length > 0 && !summary.trim();
+    const movingChangelists = localP4 && !reviewTarget ? selectedReopenChangelists(repo, new Set(paths))
+      .filter((id) => !shelvedClIds.has(String(id))) : [];
 
     return <li key={key} className="overflow-hidden rounded-xl border border-[color-mix(in_srgb,var(--border-default)_70%,transparent)] bg-[color-mix(in_srgb,var(--surface)_50%,transparent)]">
       <div className="grid items-center gap-x-3 gap-y-1.5 px-3.5 py-2.5 sm:grid-cols-[minmax(0,1fr)_auto]">
@@ -819,7 +908,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             )}
             {repo.detachedHead && <Badge tone="outline" title={repo.headSha ?? undefined}>{t('mekaReviewSubmit.detachedHead', '分离 HEAD')}</Badge>}
             {repo.truncated && <Badge tone="outline" className="text-[var(--warning-fg)]">{t('mekaReviewSubmit.truncatedScan', '扫描结果已截断')}</Badge>}
-            {repo.existingActiveRun && <Badge tone="outline" title={t('mekaReviewSubmit.existingRunHint', '此仓库已有进行中的提审，本次提交会附着到已有记录')}>
+            {repo.openReviews === undefined && repo.existingActiveRun && <Badge tone="outline" title={t('mekaReviewSubmit.existingRunHint', '此仓库已有进行中的提审，本次提交会附着到已有记录')}>
               {t('mekaReviewSubmit.activeRunBadge', '进行中')}
             </Badge>}
             {changelists > 0 && <Badge tone="outline" className="tabular-nums">{t('mekaReviewSubmit.numberedClCount', '已编号 CL · {{count}}', { count: changelists })}</Badge>}
@@ -837,6 +926,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           ))}
         </div>
         <div className="flex shrink-0 items-center justify-end gap-1">
+          {jira && !!repo.openReviews?.length && <ReviewTargetMenu reviews={repo.openReviews} target={reviewTarget}
+            disabled={hasAnyLoading} onSelect={(runId) => setReviewChoices((previous) => new Map(previous).set(key, runId))} />}
           <Button variant="secondary" tone="quiet" size="sm" compact
             className={cn(missingFiles && WARNING_TEXT, missingFiles && '[--button-face-bg:color-mix(in_srgb,var(--warning-fg)_7%,transparent)] [--button-face-border:color-mix(in_srgb,var(--warning-fg)_30%,transparent)]')}
             disabled={failed || pending || refreshingRepos || (!localP4 && !repo.changedFiles.length) || analyzing || submitting}
@@ -876,6 +967,11 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
                 value={summary} onChange={(event) => updateRepoDraft(key, { summary: event.currentTarget.value })}
                 maxLength={REPO_SUMMARY_MAX_LENGTH} placeholder={summaryPlaceholder} disabled={analyzing || submitting} />
             </div>
+            {movingChangelists.length > 0 && <span className={cn('text-12', WARNING_TEXT)}>
+              {t('mekaReviewSubmit.reviewTargetMoveChangelists', '将从 {{changelists}} 移入新 CL', {
+                changelists: movingChangelists.map((id) => 'CL #' + id).join(', '),
+              })}
+            </span>}
             <Button tone="quiet" size="sm" compact className="ml-auto" aria-expanded={expandedDetails.has(key)} aria-controls={`${repoFieldId}-detail-${index}`}
               disabled={analyzing || submitting} onClick={() => setExpandedDetails((previous) => {
                 const next = new Set(previous);
@@ -951,7 +1047,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
                 </div>}
               </div>
               <Button variant="secondary" tone="quiet" size="sm" compact aria-describedby={!jira ? jiraHintId : undefined}
-                disabled={!bridge || !sessionId || submitting} onClick={(event) => openPicker({ type: 'jira' }, event.currentTarget)}>
+                disabled={!bridge || !sessionId || submitting || task.addRepo.status === 'loading' || task.approveAddRepo.status === 'loading'}
+                onClick={(event) => openPicker({ type: 'jira' }, event.currentTarget)}>
                 {jira ? t('mekaReviewSubmit.changeJira', '更换') : t('mekaReviewSubmit.selectJira', '选择 Jira 单')}
               </Button>
               {jira && (

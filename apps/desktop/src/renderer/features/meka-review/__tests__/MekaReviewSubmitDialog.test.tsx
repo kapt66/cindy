@@ -13,6 +13,7 @@ import { createIpcError } from '../../../../shared/ipc-errors';
 import type {
   MekaReviewCandidateRepo,
   MekaReviewCandidatesResponse,
+  MekaReviewOpenTarget,
   MekaReviewScanRepoResponse,
   MekaReviewScopeAnalyzeResult,
   MekaReviewSubmitBatchResponse,
@@ -73,6 +74,11 @@ const root: MekaReviewCandidateRepo = {
   hasChanges: true, changedFiles: [{ path: 'auth/token.ts', action: 'delete' }],
   existingActiveRun: { runId: 'active', pipelineStage: 'scan', revision: 1 },
 };
+const newestReview: MekaReviewOpenTarget = {
+  runId: 'git-newest', revision: 8, pipelineStage: 'remote_reviewing', targetType: root.targetType,
+  repoKey: root.repoKey, updatedAt: 200, authorizedPaths: ['auth/token.ts'], mergeRequestIid: 42,
+};
+const olderReview: MekaReviewOpenTarget = { ...newestReview, runId: 'git-older', revision: 3, updatedAt: 100, mergeRequestIid: 37 };
 const submodule: MekaReviewCandidateRepo = {
   ...root, repoKind: 'git_submodule', repoKey: 'git:lib', targetKey: 'git:lib', displayName: 'Lib',
   repositoryId: 'lib', rootCheckout: false, hasChanges: false, changedFiles: [], existingActiveRun: null,
@@ -179,7 +185,188 @@ async function selectLocalFile(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: '确认选择（1 / 2）' }));
 }
 
+async function selectGitFile(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(within(repoRow(root.displayName)).getByRole('button', { name: '选择文件' }));
+  await user.click(screen.getByRole('checkbox', { name: 'auth/token.ts' }));
+  await user.click(screen.getByRole('button', { name: '确认选择（1 / 1）' }));
+}
+
+function listGitReviews(getReviews: (jiraKey?: string) => MekaReviewOpenTarget[] | undefined) {
+  bridge.listCandidates.mockImplementation(async ({ scope, jiraKey }) => ({ ...candidates,
+    candidates: scope === 'local' ? [local] : [{ ...root, openReviews: getReviews(jiraKey) }],
+  }));
+}
+
+function listLocalCandidate(candidate: MekaReviewCandidateRepo) {
+  bridge.listCandidates.mockImplementation(async ({ scope }) => ({ ...candidates,
+    candidates: scope === 'local' ? [candidate] : [root, submodule],
+  }));
+}
+
 describe('MekaReviewSubmitDialog', () => {
+  it('creates a review without rendering a target switcher when there are no open reviews', async () => {
+    const { user } = renderDialog();
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectGitFile(user);
+    expect(within(repoRow(root.displayName)).queryByRole('button', { name: /^(更新|新建)/u })).toBeNull();
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    const item = bridge.submitBatch.mock.calls[0][0].items[0];
+    expect(item.submissionMode).toBe('create');
+    expect(item).not.toHaveProperty('updateRunId');
+    expect(item).not.toHaveProperty('expectedRevision');
+  });
+
+  it.each([[newestReview], [newestReview, olderReview]].map((reviews) => ({ count: reviews.length, reviews })))
+    ('defaults to the latest of $count open reviews', async ({ reviews }) => {
+      listGitReviews((jiraKey) => jiraKey === jira.key ? reviews : undefined);
+      const { user } = renderDialog();
+      await selectJira(user);
+      await screen.findByRole('button', { name: '更新 !42' });
+      await selectReviewer(user);
+      await selectGitFile(user);
+      await user.click(screen.getByRole('button', { name: '发起提审' }));
+      expect(bridge.submitBatch.mock.calls[0][0].items[0]).toMatchObject({
+        submissionMode: 'update', updateRunId: newestReview.runId, expectedRevision: newestReview.revision,
+      });
+    });
+
+  it.each([true, false])('submits the chosen target with create=%s', async (create) => {
+    listGitReviews(() => [newestReview, olderReview]);
+    const { user } = renderDialog();
+    await selectJira(user);
+    await user.click(await screen.findByRole('button', { name: '更新 !42' }));
+    const options = screen.getAllByRole('menuitemradio');
+    expect(options.map((item) => item.textContent)).toEqual(['!42rev. 8', '!37rev. 3', '新建独立评审']);
+    expect(options[0].getAttribute('aria-checked')).toBe('true');
+    await user.click(options[1]);
+    const olderTarget = screen.getByRole('button', { name: '更新 !37' });
+    if (create) {
+      await user.click(olderTarget);
+      await user.click(screen.getByRole('menuitemradio', { name: '新建独立评审' }));
+      expect(screen.getByRole('button', { name: '新建评审' })).toBeTruthy();
+    }
+    await selectReviewer(user);
+    await selectGitFile(user);
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    const item = bridge.submitBatch.mock.calls[0][0].items[0];
+    if (create) {
+      expect(item.submissionMode).toBe('create');
+      expect(item).not.toHaveProperty('updateRunId');
+      expect(item).not.toHaveProperty('expectedRevision');
+    } else {
+      expect(item).toMatchObject({ submissionMode: 'update', updateRunId: olderReview.runId, expectedRevision: olderReview.revision });
+    }
+  });
+
+  it('submits create and update in one batch and badges only the updated receipt', async () => {
+    listGitReviews(() => [newestReview]);
+    bridge.submitBatch.mockResolvedValueOnce({ ...submitted, runs: [
+      { runId: 'p4-new', repoKey: local.repoKey, targetKey: local.targetKey, attached: false, pipelineStage: 'collecting' },
+      { runId: newestReview.runId, repoKey: root.repoKey, targetKey: root.targetKey, attached: false, updated: true,
+        pipelineStage: 'remote_reviewing', mergeRequestIid: '42', mergeRequestUrl: 'https://git.example.com/reviews/42' },
+    ] });
+    const { user } = renderDialog();
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    await selectGitFile(user);
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    expect(bridge.submitBatch.mock.calls[0][0].items).toEqual([
+      expect.objectContaining({ repoKey: local.repoKey, submissionMode: 'create' }),
+      expect.objectContaining({ repoKey: root.repoKey, submissionMode: 'update', updateRunId: newestReview.runId, expectedRevision: 8 }),
+    ]);
+    const updated = within((await screen.findByRole('heading', { name: root.displayName })).closest('li')!);
+    const created = within(screen.getByRole('heading', { name: local.displayName }).closest('li')!);
+    expect(updated.getByText('已更新评审')).toBeTruthy();
+    expect(updated.getByRole('button', { name: '查看 MR' })).toBeTruthy();
+    expect(created.getByText('已入队')).toBeTruthy();
+    expect(created.queryByText('已更新评审')).toBeNull();
+  });
+
+  it('clears the manually selected target when switching Jira and never submits the previous run', async () => {
+    listGitReviews((jiraKey) => jiraKey === jira.key ? [newestReview, olderReview] : []);
+    const { user } = renderDialog();
+    await selectJira(user);
+    await user.click(await screen.findByRole('button', { name: '更新 !42' }));
+    await user.click(screen.getByRole('menuitemradio', { name: /!37/ }));
+    await selectReviewer(user);
+    await selectGitFile(user);
+    await user.click(screen.getByRole('button', { name: '更换' }));
+    await user.click(await screen.findByRole('option', { name: /SAGA2-102/ }));
+    expect(bridge.listCandidates).toHaveBeenLastCalledWith(expect.objectContaining({ jiraKey: otherJira.key }));
+    expect(within(repoRow(root.displayName)).queryByRole('button', { name: /^(更新|新建)/u })).toBeNull();
+    expect(toast.warning).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    const request = bridge.submitBatch.mock.calls[0][0];
+    expect(request.jiraKey).toBe(otherJira.key);
+    expect(request.items[0].submissionMode).toBe('create');
+    expect(request.items[0]).not.toHaveProperty('updateRunId');
+  });
+
+  it.each(['retained', 'latest', 'create'] as const)('refreshes the chosen review and handles %s', async (outcome) => {
+    let reviews = [newestReview, olderReview];
+    listGitReviews(() => reviews);
+    const { user } = renderDialog();
+    await selectJira(user);
+    await user.click(await screen.findByRole('button', { name: '更新 !42' }));
+    await user.click(screen.getByRole('menuitemradio', { name: /!37/ }));
+    await selectReviewer(user);
+    await selectGitFile(user);
+    reviews = outcome === 'retained' ? [newestReview, { ...olderReview, revision: 4 }] : outcome === 'latest' ? [newestReview] : [];
+    await user.click(screen.getByRole('button', { name: '刷新仓库' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '发起提审' })).toHaveProperty('disabled', false));
+    if (outcome === 'retained') {
+      expect(screen.getByRole('button', { name: '更新 !37' })).toBeTruthy();
+      expect(toast.warning).not.toHaveBeenCalled();
+    } else if (outcome === 'latest') {
+      expect(screen.getByRole('button', { name: '更新 !42' })).toBeTruthy();
+      expectToast('warning', '原评审已关闭，已切换至最新评审。');
+    } else {
+      expect(screen.queryByRole('button', { name: /^(更新|新建)/u })).toBeNull();
+      expectToast('warning', '原评审已关闭，已切换为新建评审。');
+    }
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    const item = bridge.submitBatch.mock.calls[0][0].items[0];
+    if (outcome === 'create') {
+      expect(item.submissionMode).toBe('create');
+      expect(item).not.toHaveProperty('updateRunId');
+    } else {
+      expect(item).toMatchObject(outcome === 'latest'
+        ? { submissionMode: 'update', updateRunId: newestReview.runId, expectedRevision: 8 }
+        : { submissionMode: 'update', updateRunId: olderReview.runId, expectedRevision: 4 });
+    }
+  });
+
+  it.each([
+    { reviewId: '31', label: '更新 Swarm #31', create: false },
+    { reviewId: undefined, label: '更新 CL #42', create: true },
+  ])('supports $label and keeps the P4 revert setting', async ({ reviewId, label, create }) => {
+    const target: MekaReviewOpenTarget = { runId: 'p4-open', revision: 2, pipelineStage: 'remote_reviewing',
+      targetType: local.targetType, repoKey: local.repoKey, updatedAt: 100, authorizedPaths: ['auth/login.ts'], changelist: 42, reviewId };
+    listLocalCandidate({ ...local, changedFiles: [
+      { ...local.changedFiles[0], changelist: '42' }, local.changedFiles[1],
+    ], openReviews: [target] });
+    const { user } = renderDialog();
+    await selectJira(user);
+    const button = await screen.findByRole('button', { name: label });
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    const row = within(repoRow(local.displayName));
+    expect(row.queryByText('将从 CL #42 移入新 CL')).toBeNull();
+    if (create) {
+      await user.click(button);
+      await user.click(screen.getByRole('menuitemradio', { name: '新建独立评审' }));
+      expect(row.getByText('将从 CL #42 移入新 CL')).toBeTruthy();
+    }
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    const request = bridge.submitBatch.mock.calls[0][0];
+    expect(request.revertP4AfterShelve).toBe(true);
+    expect(request.items[0]).toMatchObject(create
+      ? { submissionMode: 'create', allowReopenFromChangelists: [42] }
+      : { submissionMode: 'update', updateRunId: target.runId, expectedRevision: target.revision });
+  });
+
   it('defaults to reverting local P4 files and persists opt-out across reopening', async () => {
     const { user } = renderDialog();
     const option = () => screen.getByRole<HTMLInputElement>('checkbox', { name: P4_REVERT_OPTION });
@@ -992,11 +1179,12 @@ describe('MekaReviewSubmitDialog', () => {
     bridge.scanRepo.mockReturnValueOnce(new Promise((resolve) => { resolveRefresh = resolve; }));
     const row = repoRow('GameDepot');
     const refresh = within(row).getByRole('button', { name: '刷新该仓库修改文件' });
+    const candidateRequests = bridge.listCandidates.mock.calls.length;
     await user.click(refresh);
     expect(bridge.scanRepo).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'session-1',
       repoKey: local.repoKey, targetKey: local.targetKey, mode: 'default', requestId: expect.any(String),
     }));
-    expect(bridge.listCandidates).toHaveBeenCalledTimes(2);
+    expect(bridge.listCandidates).toHaveBeenCalledTimes(candidateRequests);
     expect(repoRow('GameDepot')).toBe(row);
     expect(refresh.getAttribute('aria-busy')).toBe('true');
     expect(submit.disabled).toBe(true);
@@ -1018,6 +1206,7 @@ describe('MekaReviewSubmitDialog', () => {
     await selectLocalFile(user);
     await user.click(screen.getByRole('button', { name: '无修改的仓库（1）' }));
     const refresh = screen.getByRole('button', { name: '刷新仓库' });
+    const candidateRequests = bridge.listCandidates.mock.calls.length;
     const analyze = screen.getByRole<HTMLButtonElement>('button', { name: 'AI 自动分析关联文件' });
     const submit = screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' });
     const repoList = repoRow('GameDepot').parentElement;
@@ -1044,7 +1233,8 @@ describe('MekaReviewSubmitDialog', () => {
     expect(screen.queryByText('正在扫描关联仓库…')).toBeNull();
     expect(submit.disabled).toBe(true);
     expect(analyze.disabled).toBe(true);
-    expect(bridge.listCandidates.mock.calls.slice(2).map(([input]) => input.scope)).toEqual(['local', 'remote']);
+    expect(bridge.listCandidates.mock.calls.slice(candidateRequests).map(([input]) => [input.scope, input.jiraKey]))
+      .toEqual([['local', jira.key], ['remote', jira.key]]);
     expect(bridge.scanRepo).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetKey: local.targetKey, mode: 'default' }));
 
     await act(async () => discoverRemote({ ...candidates, candidates: [root, submodule] }));
@@ -1148,12 +1338,12 @@ describe('MekaReviewSubmitDialog', () => {
   });
 
   it('opts into numbered changelists after explicit selection and preserves the actionable submit error', async () => {
-    bridge.listCandidates.mockResolvedValueOnce({ ...candidates, candidates: [{ ...local, changedFiles: [
+    listLocalCandidate({ ...local, changedFiles: [
       { path: 'default.ts', action: 'edit', changelist: 'default' },
       { path: 'numbered.ts', action: 'edit', changelist: '98765' },
       { path: 'conflict.ts', action: 'edit', changelist: '87654', conflict: true },
       { path: 'shelved.ts', action: 'edit', changelist: '76543', shelved: true },
-    ] }] });
+    ] });
     bridge.submitBatch.mockRejectedValueOnce(createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '所选文件已变化，请重新扫描。'));
     const { user, onClose } = renderDialog();
     await screen.findByText('GameDepot');
@@ -1223,11 +1413,11 @@ describe('MekaReviewSubmitDialog', () => {
   });
 
   it('reports AI recommendations in a shelved CL without suggesting manual selection', async () => {
-    bridge.listCandidates.mockResolvedValueOnce({ ...candidates, candidates: [{ ...local, changedFiles: [
+    listLocalCandidate({ ...local, changedFiles: [
       { path: 'pending.ts', action: 'edit' },
       { path: 'shelved.ts', action: 'edit', changelist: '76543', shelved: true },
       { path: 'same-cl.ts', action: 'edit', changelist: '76543' },
-    ] }] });
+    ] });
     bridge.analyzeScope.mockResolvedValueOnce({ ok: true, repos: [{
       repoKey: local.repoKey, targetKey: local.targetKey, selectedPaths: ['same-cl.ts'], reason: '',
     }] });
@@ -1246,12 +1436,12 @@ describe('MekaReviewSubmitDialog', () => {
     { label: 'selected with both skip reasons', recommended: ['auth/login.ts', '1042001.asset', 'conflict.ts'], selected: 1, numbered: 1, blocked: 1, withDraft: false },
     { label: 'no matching files', recommended: ['unknown.ts'], selected: 0, numbered: 0, blocked: 0, withDraft: false },
   ])('reports AI recommendations that are $label', async ({ recommended, selected, numbered, blocked, withDraft }) => {
-    bridge.listCandidates.mockResolvedValueOnce({ ...candidates, candidates: [{ ...local, changedFiles: [
+    listLocalCandidate({ ...local, changedFiles: [
       { path: 'auth/login.ts', action: 'edit' },
       { path: '1042001.asset', action: 'edit', changelist: '6612134' },
       { path: 'conflict.ts', action: 'edit', changelist: '6612134', conflict: true },
       { path: 'locked.ts', action: 'edit', lockedBy: 'review@example.com' },
-    ] }] });
+    ] });
     bridge.analyzeScope.mockResolvedValueOnce({ ok: true, repos: [{
       repoKey: local.repoKey, targetKey: local.targetKey, selectedPaths: recommended, reason: '',
       ...(withDraft && { suggestedSummary: '更新技能存档数据', suggestedDetail: '同步编辑器存档。' }),

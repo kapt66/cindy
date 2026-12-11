@@ -131,8 +131,9 @@ function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, batchErrorDetai
         <Badge tone="outline" className="text-[var(--text-danger)]">{t('mekaReviewSubmit.receiptPublishFailed', '发布失败')}</Badge>
       ) : psbFailed ? (
         <Badge tone="outline" className="text-[var(--warning-fg)]">{t('mekaReviewSubmit.receiptPsbRunFailed', 'PSB 建单未完成')}</Badge>
-      ) : <Badge tone="outline">{stageLabel(t, run.pipelineStage)}</Badge>}
-      {run.attached && <Badge tone="plan">{t('mekaReviewSubmit.receiptAttached', '已附着')}</Badge>}
+      ) : !run.updated && <Badge tone="outline">{stageLabel(t, run.pipelineStage)}</Badge>}
+      {run.updated && <Badge tone="outline" className="ml-auto">{t('mekaReviewSubmit.receiptUpdated', '已更新评审')}</Badge>}
+      {run.attached && !run.updated && <Badge tone="plan">{t('mekaReviewSubmit.receiptAttached', '已附着')}</Badge>}
     </div>
     {errorDetail && (publishFailed || errorDetail !== batchErrorDetail) && <p className={ERROR_DETAIL}>{errorDetail}</p>}
     {title && title !== batchTitle && <p className="break-words text-13 text-[var(--text-primary)]">{title}</p>}
