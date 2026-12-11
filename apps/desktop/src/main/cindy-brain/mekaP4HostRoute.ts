@@ -625,17 +625,20 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
           }
         });
         const roots = pinnedInstance ? [pinnedInstance] : run.rootCheckout !== false ? (await provider.listAddableRoots())
-          .filter(row => row.repoKey === scope.repoKey && row.branch === scope.sourceBranch).map(row => row.remoteProjectId) : [];
+          .filter(row => row.repoKey === scope.repoKey).map(row => row.remoteProjectId) : [];
         if (roots.length !== 1 || !runCurrent()) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '无法唯一确认原 MCPRouter 远程项目。');
         const [remoteProjectId] = roots;
         const { candidates } = await provider.scanProjectRepos(remoteProjectId, { requireExactScope: true });
         const matching = candidates.filter(row => row.remoteProjectId === remoteProjectId && row.repoKey === scope.repoKey &&
-          row.branch === scope.sourceBranch && row.vcsState === 'ready' &&
+          row.targetKey === ('mcpr:' + remoteProjectId + (row.submodulePath ? '#' + row.submodulePath : '')) &&
           (run.rootCheckout === undefined || row.rootCheckout === run.rootCheckout) &&
           (run.submodulePath === undefined || row.submodulePath === run.submodulePath));
-        if (matching.length !== 1 || !runCurrent()) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '无法确认原合并请求对应的仓库和源分支。');
-        const { submodulePath } = matching[0];
-        try { assertMcprRepushSelection(matching[0], scope.selectedPaths); }
+        const onSourceBranch = matching.filter(row => row.branch === scope.sourceBranch);
+        const matches = onSourceBranch.length ? onSourceBranch : matching;
+        if (matches.length !== 1 || !runCurrent()) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '无法确认原合并请求对应的仓库和源分支。');
+        const [candidate] = matches;
+        const { submodulePath } = candidate;
+        try { assertMcprRepushSelection(candidate, scope.selectedPaths); }
         catch (error) { throw createIpcError('MEKA_REVIEW_UNAVAILABLE', error instanceof Error ? error.message : '无法验证本次重推的选中文件。'); }
         const receipts = await provider.publishReview([{ remoteProjectId, submodulePath,
           submoduleTargetBranch: submodulePath ? scope.targetBranch : undefined, selectedPaths: scope.selectedPaths,

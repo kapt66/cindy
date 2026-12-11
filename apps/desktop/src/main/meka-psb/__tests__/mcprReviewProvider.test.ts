@@ -147,6 +147,7 @@ describe('MCPRouter remote project review provider', () => {
       ['git.submit', 'selected-instance', {
         instanceId, paths: ['game.ts', childPath], requireExactScope: true, title: rootItem.submitTitle,
         description: rootItem.description, message: rootItem.submitTitle, type: 'feat', branch: 'cindy-meka/feat/game-12',
+        submoduleGitlinks: { [childPath]: childSha },
       }],
     ]);
     expect(receipts).toEqual([
@@ -157,6 +158,30 @@ describe('MCPRouter remote project review provider', () => {
         mergeRequestUrl: 'https://git.example/team/game/-/merge_requests/81', sourceBranch: 'feature/game',
         targetBranch: 'main', commitSha: rootSha },
     ]);
+  });
+
+  it('sends only selected gitlinks from the same instance using paths relative to each parent', async () => {
+    const nestedPath = childPath + '/vendor/lib';
+    const { provider, callPluginCapability } = fixture(request => {
+      const { submodulePath } = request.input as { submodulePath?: string };
+      const root = { branch: 'feature/game', targetBranch: 'main', commitSha: rootSha,
+        mergeRequest: { url: 'https://git.example/team/game/-/merge_requests/81' } };
+      return ok(request, { status: 'submitted', ...root, ...(submodulePath ? {
+        submodule: { ...root, path: submodulePath, commitSha: childSha.toUpperCase() },
+      } : {}) });
+    });
+    await provider.publishReview([
+      { ...rootItem, selectedPaths: ['game.ts'] },
+      { ...rootItem, remoteProjectId: 'another-instance' },
+      { ...rootItem, submodulePath: childPath, submoduleTargetBranch: 'main', selectedPaths: ['vendor/lib'] },
+      { ...rootItem, submodulePath: nestedPath, submoduleTargetBranch: 'main', selectedPaths: ['lib.ts'] },
+    ]);
+    const [nested, child, root, otherRoot] = callPluginCapability.mock.calls.map(([request]) => request.input);
+    expect(nested).toMatchObject({ submodulePath: nestedPath });
+    expect(nested).not.toHaveProperty('submoduleGitlinks');
+    expect(child).toMatchObject({ submodulePath: childPath, submoduleGitlinks: { 'vendor/lib': childSha } });
+    expect(root).not.toHaveProperty('submoduleGitlinks');
+    expect(otherRoot).not.toHaveProperty('submoduleGitlinks');
   });
 
   it('translates a session-open blocker and stops before publishing the parent', async () => {
@@ -172,7 +197,7 @@ describe('MCPRouter remote project review provider', () => {
     { current: { branch: 'develop' }, allowedTypes: ['fix', 'feature'], expectedType: 'feature' },
     { current: { detached: true, branch: 'cindy-meka/feature/old' }, allowedTypes: ['fix'], expectedType: 'fix' },
     { current: {}, allowedTypes: [], expectedType: 'feature' },
-    { current: { branch: 'cindy-meka/feature/game-12' }, allowedTypes: ['feature'], expectedType: undefined },
+    { current: { branch: 'cindy-meka/feature/game-12' }, allowedTypes: ['feature'], expectedType: 'feature' },
   ])('uses the checkout and allowed types when publishing from $current', async ({ current, allowedTypes, expectedType }) => {
     const branch = 'cindy-meka/feature/game-12';
     const { provider, callPluginCapability } = fixture(request => ok(request, request.route === 'git.submit.status'
@@ -183,8 +208,7 @@ describe('MCPRouter remote project review provider', () => {
     expect(callPluginCapability.mock.calls.map(([request]) => request.route)).toEqual(['git.submit.status', 'git.submit']);
     const input = callPluginCapability.mock.lastCall![0].input;
     expect(input).not.toHaveProperty('branch');
-    if (expectedType) expect(input).toHaveProperty('type', expectedType);
-    else expect(input).not.toHaveProperty('type');
+    expect(input).toHaveProperty('type', expectedType);
   });
 
   it('uses the submodule target policy and lets the runtime resolve an unreported child target', async () => {
@@ -264,6 +288,7 @@ it('appends exact paths to the original branch and verifies the original MR and 
     instanceId, paths: rootItem.selectedPaths, requireExactScope: true, branch: originalBranch, expectedMergeRequestUrl: originalMr,
     title: rootItem.submitTitle, description: rootItem.description, message: rootItem.submitTitle,
   } }));
+  expect(callPluginCapability.mock.lastCall?.[0].input).not.toHaveProperty('type');
 });
 
 it('uses the PSB-bound MR URL when MCPRouter confirms an append but omits the URL', async () => {

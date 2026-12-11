@@ -1048,26 +1048,33 @@ const nextSha = 'b'.repeat(40);
 const nextSnapshot = { files: [{ path: 'a.txt', digest: 'c'.repeat(64), binary: false, action: 'edit' }],
   diffStats: { addedLines: 1, deletedLines: 1 } };
 
-function mcprRepushFixture() {
+function mcprRepushFixture(options: { branch?: string; repoUrl?: string; submoduleBranch?: string; accountRootCount?: number } = {}) {
   const run: MekaP4Run = { id: 'mcpr-run', sessionId: 'task-1', targetType: 'mcpr_remote_git', targetKey: 'mcpr:81', repoKey: 'gitlab:team/game',
     jiraKey: 'ABC-1', projectKey: 'ABC', revision: 8, policyRevision: 0, pipelineStage: 'remote_fixing',
     ownerEmail: 'reviewer@example.test', authorizedPaths: ['a.txt'], submitTitle: 'ABC-1 Update game',
     externalReview: { mergeRequestIid: 81, mergeRequestUrl: originalMr, sourceBranch: originalBranch, targetBranch: 'main', commitSha: 'a'.repeat(40) } };
-  const instance = { id: 'instance-1', repoUrl: 'https://git.example/team/game.git' };
+  const instance = { id: 'instance-1', repoUrl: options.repoUrl ?? 'https://git.example/team/game.git' };
+  const branch = options.branch ?? originalBranch;
   const requests: { route: string; input: unknown }[] = [];
   let beforeSubmit: () => void = () => {};
   let snapshot: typeof nextSnapshot | undefined = nextSnapshot;
   let changes: unknown[] = [{ path: 'a.txt', kind: 'modified', indexStatus: ' ', worktreeStatus: 'M' }];
   const { deps } = fixture({
     reviewAccountEmail: () => 'reviewer@example.test',
-    session: async () => ({ status: 'active', workingDir: null, remoteHostId: 'mcpr:instance-1' }),
+    session: async () => ({ status: 'active', workingDir: null,
+      remoteHostId: options.accountRootCount === undefined ? 'mcpr:instance-1' : null }),
     runs: async () => [structuredClone(run)],
     mcprReviewProvider: assertAllowed => createMcprReviewProvider({ async callPluginCapability(request) {
       await assertAllowed(request.route === 'git.submit');
       requests.push(request);
       if (request.route === 'git.preview') beforeSubmit();
-      const output = request.route === 'git.submit.status' ? { current: { branch: originalBranch } }
-        : request.route === 'git.preview' ? { instance, changes, mekaExactScope: '.', mekaTotal: changes.length }
+      const output = request.route === 'project-instances.list' ? {
+        instances: Array.from({ length: options.accountRootCount ?? 0 }, (_, i) => ({ ...instance,
+          id: 'instance-' + (i + 1), status: 'ready', branch })),
+      } : request.route === 'git.submit.status' ? { current: { branch }, submodules: options.submoduleBranch
+        ? [{ path: 'modules/game', branch: options.submoduleBranch, url: instance.repoUrl }] : [] }
+        : request.route === 'git.preview' ? { instance, repoUrl: instance.repoUrl, changes,
+          mekaExactScope: (request.input as { submodulePath?: string }).submodulePath ?? '.', mekaTotal: changes.length }
         : { status: 'submitted', branch: originalBranch, targetBranch: 'main', baseSha: 'a'.repeat(40), commitSha: nextSha,
           committed: true, pushed: true, mergeRequest: { created: false }, ...(snapshot ? { snapshot } : {}) };
       return { ok: true, route: request.route, contractVersion: 1, output };
@@ -1090,6 +1097,32 @@ it('repushes only the PSB-authorized paths on the original MCPR branch and retur
     instanceId: 'instance-1', paths: ['a.txt'], requireExactScope: true, branch: originalBranch, expectedMergeRequestUrl: originalMr,
     title: 'ABC-1 Update game', message: 'Fix review feedback', description: '- Adjust game\n- Improve tests',
   } });
+});
+
+it.each([undefined, 1])('repushes an isolated MR from a develop checkout (account roots: %s)', async accountRootCount => {
+  const { invoke, requests } = mcprRepushFixture({ branch: 'develop', accountRootCount });
+  expect(await invoke()).toMatchObject({ ok: true, result: { externalReview: { sourceBranch: originalBranch, mergeRequestUrl: originalMr } } });
+  expect(requests.at(-1)).toMatchObject({ route: 'git.submit', input: {
+    instanceId: 'instance-1', paths: ['a.txt'], branch: originalBranch, expectedMergeRequestUrl: originalMr,
+  } });
+});
+
+it('prefers a unique source-branch match when an instance has multiple checkouts of the same repository', async () => {
+  const { invoke, requests } = mcprRepushFixture({ submoduleBranch: 'develop' });
+  expect(await invoke()).toMatchObject({ ok: true });
+  expect(requests.at(-1)).toMatchObject({ route: 'git.submit', input: { instanceId: 'instance-1' } });
+  expect(requests.at(-1)?.input).not.toHaveProperty('submodulePath');
+});
+
+it.each([
+  { repoUrl: 'https://git.example/team/other.git' },
+  { branch: 'develop', submoduleBranch: 'develop' },
+  { submoduleBranch: originalBranch },
+  { branch: 'develop', accountRootCount: 2 },
+])('rejects a mismatched or ambiguous isolated MR checkout (%j)', async options => {
+  const { invoke, requests } = mcprRepushFixture(options);
+  expect(await invoke()).toMatchObject({ ok: false, code: 'MEKA_REVIEW_UNAVAILABLE' });
+  expect(requests.map(request => request.route)).not.toContain('git.submit');
 });
 
 it.each([{ expectedRevision: 7 }, { paths: ['extra.txt'] }])('rejects an invalid MCPR repush request (%j)', async fields => {

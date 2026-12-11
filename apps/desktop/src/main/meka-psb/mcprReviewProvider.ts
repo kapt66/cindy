@@ -189,8 +189,7 @@ function submoduleTarget(row: Row | undefined): string | undefined {
 
 export function resolveMcprPublishBranches(item: Pick<RemoteProjectReviewPublishItem, 'type' | 'branch' | 'submodulePath' | 'submoduleTargetBranch'>,
   checkout: NonNullable<RemoteProjectReviewPublishItem['checkout']>) {
-  const prefix = (checkout.policy.branchPrefix?.trim().replace(/\/+$/u, '') || 'cindy-meka') + '/';
-  const needsType = !item.type && !item.branch && (checkout.detachedHead || !checkout.branch?.startsWith(prefix));
+  const needsType = !item.type && !item.branch;
   const allowed = checkout.policy.allowedTypes;
   const type = needsType ? (allowed.includes('feature') ? 'feature' : allowed[0] ?? 'feature') : item.type;
   const submoduleTargetBranch = item.submoduleTargetBranch ?? (item.submodulePath ? checkout.targetBranch ?? undefined : undefined);
@@ -455,9 +454,18 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
       const depth = (path?: string) => path?.split('/').length ?? 0;
       prepared.sort((a, b) => depth(b.submodulePath) - depth(a.submodulePath));
       const receipts: McprReviewReceipt[] = [];
+      const publishedSubmodules = new Map<string, string>();
       for (const item of prepared) {
-        const output = await call('git.submit', item, '远程提审失败，请检查远程项目的提交状态');
-        receipts.push(parseReceipt(output, item));
+        const prefix = item.submodulePath ? item.submodulePath + '/' : '';
+        const gitlinks = item.paths.flatMap(path => {
+          const commitSha = publishedSubmodules.get(targetKey(item.instanceId, prefix + path));
+          return commitSha ? [[path, commitSha] as const] : [];
+        });
+        const output = await call('git.submit', { ...item, ...(gitlinks.length ? { submoduleGitlinks: Object.fromEntries(gitlinks) } : {}) },
+          '远程提审失败，请检查远程项目的提交状态');
+        const receipt = parseReceipt(output, item);
+        receipts.push(receipt);
+        if (item.submodulePath) publishedSubmodules.set(targetKey(item.instanceId, item.submodulePath), receipt.commitSha.toLowerCase());
       }
       return receipts;
     },

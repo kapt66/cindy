@@ -298,8 +298,7 @@ describe('MCPR review', () => {
         selectedPaths: ['game.ts'], submitTitle: 'SAGA-101 Game - Fix', description }),
     ]);
     const rootPublication = provider.publishReview.mock.lastCall![0][0];
-    if (mixed) expect(rootPublication).toHaveProperty('type', 'feature');
-    else expect(rootPublication).not.toHaveProperty('type');
+    expect(rootPublication).toHaveProperty('type', 'feature');
     expect(rootPublication).not.toHaveProperty('branch');
     expect(candidates[0]).not.toHaveProperty('mcprPolicy');
     expect(provider.publishReview.mock.invocationCallOrder[0]).toBeLessThan(deps.request.mock.invocationCallOrder.at(-1)!);
