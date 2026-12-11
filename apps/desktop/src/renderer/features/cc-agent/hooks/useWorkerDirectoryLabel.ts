@@ -2,16 +2,16 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { MekaP4Settings } from '../../../../shared/meka-settings';
-import { MCPR_REMOTE_HOST_PREFIX, type MekaRouterInstance } from '../../../../shared/meka-router';
-import { PSB_REMOTE_HOST_PREFIX } from '../../../../shared/psb-remote-workspace';
+import { parseMcprRemoteHostId, type MekaRouterInstance } from '../../../../shared/meka-router';
+import { parsePsbRemoteHostId } from '../../../../shared/psb-remote-workspace';
 import type { WorkerInfo } from './useWorkers';
 
 function isMcprRemoteHostId(value: string | null | undefined): boolean {
-  return value?.startsWith(MCPR_REMOTE_HOST_PREFIX) === true;
+  return parseMcprRemoteHostId(value) !== null;
 }
 
 function isPsbRemoteHostId(value: string | null | undefined): boolean {
-  return value?.startsWith(PSB_REMOTE_HOST_PREFIX) === true;
+  return parsePsbRemoteHostId(value) !== null;
 }
 
 function normalizePath(value: string | null | undefined): string {
@@ -21,6 +21,15 @@ function normalizePath(value: string | null | undefined): string {
 function basename(value: string | null | undefined): string {
   const normalized = (value ?? '').trim().replace(/\\/g, '/').replace(/\/+$/u, '');
   return normalized.split('/').pop() ?? normalized;
+}
+
+function remoteHostFallbackName(remoteHostId: string): string {
+  const trimmed = remoteHostId.trim();
+  if (trimmed.startsWith('ssh:')) {
+    const host = trimmed.slice(4).trim();
+    if (host) return host;
+  }
+  return trimmed;
 }
 
 export function useWorkerDirectoryLabels(
@@ -76,32 +85,46 @@ export function useWorkerDirectoryLabels(
       (p4?.extraDirs ?? []).map((directory) => [normalizePath(directory), basename(directory)]),
     );
     for (const worker of workers) {
-      const remoteHostId = worker.remoteHostId ?? '';
+      if (worker.executionDevice) continue;
+      const remoteHostId = (worker.remoteHostId ?? '').trim();
       if (isPsbRemoteHostId(remoteHostId)) {
         labels.set(worker.workerId, t('remoteWorkspace.draft.location'));
         continue;
       }
-      if (isMcprRemoteHostId(remoteHostId)) {
+      const mcprInstanceId = parseMcprRemoteHostId(remoteHostId);
+      if (mcprInstanceId) {
         const instance = instances.find(
           (candidate) => candidate.remoteHostId === remoteHostId,
         );
         labels.set(
           worker.workerId,
           t('orca.workerList.dir.remote', {
-            name: instance?.projectName || instance?.instanceId || remoteHostId.slice(5),
+            name: instance?.projectName || instance?.instanceId || mcprInstanceId,
+          }),
+        );
+        continue;
+      }
+      if (remoteHostId) {
+        labels.set(
+          worker.workerId,
+          t('orca.workerList.dir.remote', {
+            name: remoteHostFallbackName(remoteHostId),
           }),
         );
         continue;
       }
       const workerPath = normalizePath(worker.workingDir);
+      if (!workerPath) continue;
       if (root && workerPath === root) {
         labels.set(worker.workerId, t('orca.workerList.dir.p4Root'));
         continue;
       }
       const extra = extras.get(workerPath);
+      const localName = basename(worker.workingDir);
+      if (!extra && !localName) continue;
       labels.set(
         worker.workerId,
-        extra ?? t('orca.workerList.dir.local', { name: basename(worker.workingDir) }),
+        extra ?? t('orca.workerList.dir.local', { name: localName }),
       );
     }
     return labels;

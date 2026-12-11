@@ -79,6 +79,7 @@ export interface OrcaWorkerRecord {
     title: string;
     agentKind: MakerAgentKind | 'acp';
     workingDir: string;
+    remoteHostId?: string | null;
     model: string;
     effort: string;
     permissionMode: string;
@@ -943,6 +944,7 @@ function workerToRecord(
       title: session.title,
       agentKind: session.agentKind === 'acp' ? 'acp' : fromDbAgentKind(session.agentKind),
       workingDir: session.workingDir ?? '',
+      remoteHostId: session.remoteHostId ?? null,
       model: session.model,
       effort: session.effort,
       permissionMode: session.permissionMode,

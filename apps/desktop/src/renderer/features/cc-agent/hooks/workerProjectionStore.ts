@@ -232,6 +232,12 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     status: (raw.status as WorkerInfo['status']) ?? 'idle',
     focused: (raw.focused as boolean) ?? false,
     idleSince: (raw.idleSince as string | null) ?? null,
+    ...(typeof session?.workingDir === 'string' && session.workingDir
+      ? { workingDir: session.workingDir }
+      : {}),
+    ...(typeof session?.remoteHostId === 'string' && session.remoteHostId
+      ? { remoteHostId: session.remoteHostId }
+      : {}),
     ...(typeof model?.agentDeviceId === 'string' && model.agentDeviceId
       ? { agentDeviceId: model.agentDeviceId }
       : {}),

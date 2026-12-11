@@ -606,4 +606,47 @@ describe('useWorkers / worker projection store', () => {
     expect(hook.result.current.workers).toEqual([]);
     lead2.resolve({ 'lead-2': [workerRecord('worker-b', 'session-b', true)] });
   });
+
+  it('projects session workingDir and remoteHostId onto WorkerInfo', async () => {
+    mocks.listWorkersByLeads.mockResolvedValue({
+      'lead-1': [
+        {
+          ...workerRecord('worker-mcpr', 'session-mcpr', true),
+          session: {
+            agentKind: 'codex',
+            model: 'gpt-6.2-sol',
+            effort: 'high',
+            workingDir: '/data/cindy-remote-runtime/workspaces/zhouwenkang/saga2-server',
+            remoteHostId: 'mcpr:saga2-srv',
+          },
+        },
+        {
+          ...workerRecord('worker-local', 'session-local', false),
+          session: {
+            agentKind: 'codex',
+            model: 'gpt-6.2-sol',
+            effort: 'high',
+            workingDir: 'D:/work/local-repo',
+            remoteHostId: null,
+          },
+        },
+      ],
+    });
+
+    const hook = renderHook(() => useWorkers('lead-1'));
+    await waitFor(() => {
+      expect(hook.result.current.workers).toHaveLength(2);
+    });
+
+    expect(hook.result.current.workers[0]).toMatchObject({
+      workerId: 'worker-mcpr',
+      workingDir: '/data/cindy-remote-runtime/workspaces/zhouwenkang/saga2-server',
+      remoteHostId: 'mcpr:saga2-srv',
+    });
+    expect(hook.result.current.workers[1]).toMatchObject({
+      workerId: 'worker-local',
+      workingDir: 'D:/work/local-repo',
+    });
+    expect(hook.result.current.workers[1]?.remoteHostId).toBeUndefined();
+  });
 });

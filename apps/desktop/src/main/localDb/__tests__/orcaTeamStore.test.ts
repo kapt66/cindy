@@ -597,6 +597,32 @@ describe('orcaTeamStore', () => {
     ).toBe('pi');
   });
 
+  it('projects worker session workingDir and remoteHostId in Orca worker records', async () => {
+    const { listWorkersByLead } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+
+    await seedOrcaWorkers(client);
+    await client.exec(
+      'UPDATE sessions SET working_dir = ?, remote_host_id = ? WHERE id = ?',
+      ['/data/cindy-remote-runtime/workspaces/zhouwenkang/saga2-server', 'mcpr:saga2-srv', 'worker-session-1'],
+    );
+    await client.exec(
+      'UPDATE sessions SET working_dir = ?, remote_host_id = NULL WHERE id = ?',
+      ['D:/work/local-repo', 'worker-session-2'],
+    );
+
+    const workers = await listWorkersByLead('lead-session-1');
+    expect(workers.find((worker) => worker.sessionId === 'worker-session-1')?.session).toMatchObject({
+      workingDir: '/data/cindy-remote-runtime/workspaces/zhouwenkang/saga2-server',
+      remoteHostId: 'mcpr:saga2-srv',
+    });
+    expect(workers.find((worker) => worker.sessionId === 'worker-session-2')?.session).toMatchObject({
+      workingDir: 'D:/work/local-repo',
+      remoteHostId: null,
+    });
+  });
+
   it('returns complete active worker projections grouped by lead in one batch', async () => {
     const { listWorkersByLeads } = await import('../orcaTeamStore.js');
     const client = createTestDbClient();

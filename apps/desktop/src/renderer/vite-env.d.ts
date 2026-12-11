@@ -681,6 +681,7 @@ interface OrcaWorkerRecord {
     title: string;
     agentKind: 'claude-code' | 'codex' | 'pi';
     workingDir: string;
+    remoteHostId?: string | null;
     model: string;
     effort: string;
     permissionMode: string;
