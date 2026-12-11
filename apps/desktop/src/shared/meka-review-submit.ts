@@ -89,6 +89,27 @@ export interface MekaReviewChangedFile {
 
 export type MekaReviewTargetType = 'local_p4' | 'psb_remote_git' | 'mcpr_remote_git';
 
+export type MekaReviewSubmissionMode = 'create' | 'update';
+
+export interface MekaReviewOpenTarget {
+  runId: string;
+  revision: number;
+  pipelineStage: string;
+  targetType: MekaReviewTargetType;
+  repoKey: string;
+  updatedAt: number;
+  authorizedPaths: string[];
+  changelist?: number;
+  reviewId?: string;
+  reviewUrl?: string;
+  shelfRevision?: string;
+  mergeRequestIid?: number;
+  mergeRequestUrl?: string;
+  sourceBranch?: string;
+  targetBranch?: string;
+  commitSha?: string;
+}
+
 export interface MekaReviewCandidateRepo {
   targetType: MekaReviewTargetType;
   repoKind: MekaReviewRepoKind;
@@ -118,6 +139,7 @@ export interface MekaReviewCandidateRepo {
   hasChanges: boolean;
   changedFiles: MekaReviewChangedFile[];
   existingActiveRun?: { runId: string; pipelineStage: string; revision: number; autoMerge?: boolean } | null;
+  openReviews?: MekaReviewOpenTarget[];
 }
 
 export interface MekaReviewCandidatesResponse {
@@ -239,6 +261,9 @@ export interface MekaReviewSubmitBatchItem {
   remoteProjectId?: string | null;
   selectedPaths: string[];
   allowReopenFromChangelists?: number[];
+  submissionMode?: MekaReviewSubmissionMode;
+  updateRunId?: string;
+  expectedRevision?: number;
   description?: string;
   submitSummary?: string;
 }
@@ -282,6 +307,7 @@ export interface MekaReviewSubmitBatchRunReceipt {
   repoKey: string;
   targetKey: string;
   attached: boolean;
+  updated?: boolean;
   pipelineStage: string;
   displayName?: string;
   targetType?: MekaReviewTargetType;

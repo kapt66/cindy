@@ -133,6 +133,14 @@ function mcprFixture(shared = false, originScope: OriginScope = localScope, link
 
 const item = { ...localCandidate, selectedPaths: ['game.ts'] };
 
+const p4OpenTarget = { ...localPublication, targetType: 'local_p4' as const, repoKey: localCandidate.repoKey,
+  runId: 'run-1', revision: 3, pipelineStage: 'waiting_human_approval', updatedAt: 100, authorizedPaths: ['prior.ts'] };
+const gitOpenTarget = { targetType: 'mcpr_remote_git' as const, repoKey: 'gitlab:team/game', runId: 'git-run', revision: 4,
+  pipelineStage: 'waiting_human_approval', updatedAt: 101, authorizedPaths: ['prior.ts'], mergeRequestIid: 17,
+  mergeRequestUrl: 'https://git.example.test/team/game/-/merge_requests/17', sourceBranch: 'review/game', targetBranch: 'main', commitSha: 'a'.repeat(40) };
+const openReviewsRequest = '/api/auto-review/runs?projectKey=SAGA&jiraKey=SAGA-101&updatableOnly=true';
+const updateP4 = { ...item, submissionMode: 'update' as const, updateRunId: p4OpenTarget.runId, expectedRevision: p4OpenTarget.revision };
+
 function sharedApproval(mode: 'free' | 'exclusive') {
   const controller = new AbortController();
   const request = vi.fn<MekaReviewOwnerApprovalGate['request']>().mockResolvedValue(undefined);
@@ -237,6 +245,139 @@ it('detects a remote text change during exclusive approval even when the file li
   expect(provider.readFileDiff).toHaveBeenCalledTimes(2);
   expect(provider.publishReview).not.toHaveBeenCalled();
   expect(deps.request.mock.calls.some(([route]) => route === '/api/auto-review/runs/batch')).toBe(false);
+});
+
+it('merges PSB and MCPR open targets, filters by repository, and keeps the five newest distinct runs', async () => {
+  const { deps, service, provider } = mcprFixture();
+  const baseScan = provider.scanProjectRepos.getMockImplementation()!;
+  provider.scanProjectRepos.mockImplementation(async id => {
+    const scan = await baseScan(id);
+    return { ...scan, candidates: scan.candidates.map(row => row.rootCheckout ? { ...row, repoKey: gitOpenTarget.repoKey } : row) };
+  });
+  const answer = deps.request.getMockImplementation()!;
+  deps.request.mockImplementation(async (route, ctx, body) => {
+    if (route === openReviewsRequest) return { openReviews: [gitOpenTarget, { ...p4OpenTarget, revision: 4, updatedAt: 200 },
+      ...Array.from({ length: 6 }, (_, i) => ({ ...gitOpenTarget, runId: 'git-run-' + i, updatedAt: i })),
+      { ...p4OpenTarget, runId: 'private', repoKey: 'p4:other' },
+      { ...gitOpenTarget, runId: 'unsafe', mergeRequestUrl: 'file:///private/path', updatedAt: 300 },
+    ] };
+    return { ...await answer(route, ctx, body) as object, openReviews: [p4OpenTarget] };
+  });
+  const { candidates } = await service.listCandidates({ sessionId: originSessionId, jiraKey });
+  expect(deps.request).toHaveBeenCalledWith(openReviewsRequest, expect.anything());
+  expect(candidates.map(candidate => candidate.openReviews?.map(row => [row.runId, row.revision]))).toEqual([
+    [['run-1', 4]], [['git-run', 4], ['git-run-5', 4], ['git-run-4', 4], ['git-run-3', 4], ['git-run-2', 4]], undefined,
+  ]);
+  expect(candidates[0].openReviews?.[0]).not.toHaveProperty('depotRoot');
+});
+
+it('bounds pure MCPR open review discovery when PSB does not respond', async () => {
+  vi.useFakeTimers();
+  try {
+    const { deps, service } = mcprFixture(false, mcprScope);
+    deps.request.mockImplementation(() => new Promise(() => {}));
+    const results = service.listCandidates({ sessionId: originSessionId, jiraKey, scope: 'remote' });
+    await vi.advanceTimersByTimeAsync(2_501);
+    const { candidates } = await results;
+    expect(deps.request).toHaveBeenCalledExactlyOnceWith(openReviewsRequest, expect.anything());
+    expect(candidates).toHaveLength(2);
+    expect(candidates.some(candidate => candidate.openReviews !== undefined)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['missing', 'stale', 'other repository', 'incomplete'] as const)('blocks publication for a %s update target', async reason => {
+  const { deps, service } = fixture();
+  const answer = deps.request.getMockImplementation()!;
+  const target = { ...p4OpenTarget, ...(reason === 'stale' ? { revision: 4 } : {}),
+    ...(reason === 'other repository' ? { repoKey: 'p4:private' } : {}), ...(reason === 'incomplete' ? { changelist: undefined } : {}) };
+  deps.request.mockImplementation(async (route, ctx, body) => route === openReviewsRequest
+    ? { openReviews: reason === 'missing' ? [] : [target] } : answer(route, ctx, body));
+  await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [updateP4] }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED', message: expect.stringContaining('切换为新建评审') });
+  expect(deps.publishLocalP4Review).not.toHaveBeenCalled();
+  expect(deps.request.mock.calls.some(([route]) => route === '/api/auto-review/runs/batch')).toBe(false);
+});
+
+it.each([false, true])('uses the authoritative P4 target and keeps the shelf when PSB failure is %s', async fail => {
+  const { deps, service } = fixture();
+  const answer = deps.request.getMockImplementation()!;
+  deps.request.mockImplementation(async (route, ctx, body) => {
+    if (route === openReviewsRequest) return { openReviews: [p4OpenTarget] };
+    if (route === '/api/auto-review/runs/batch') {
+      if (fail) throw createIpcError('MEKA_REVIEW_ACTIVE_RUN_CONFLICT', '原提审版本发生变化。');
+      return { batchId: 'batch-1', runs: [{ attached: false, run: { id: p4OpenTarget.runId, repoKey: p4OpenTarget.repoKey,
+        targetKey: '/historical/target', sessionId: 'original-session', pipelineStage: 'collecting', updated: true } }] };
+    }
+    return answer(route, ctx, body);
+  });
+  const response = await service.submitBatch({ originSessionId, jiraKey, reviewers, revertP4AfterShelve: true,
+    items: [{ ...updateP4, expectedRevision: undefined }] });
+  expect(deps.publishLocalP4Review).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
+    reuseChangelist: localPublication.changelist, reuseMode: 'extend', existingReviewId: localPublication.reviewId, expectedRevision: 3,
+  }), expect.anything());
+  expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
+    items: [expect.objectContaining({ updateRunId: p4OpenTarget.runId, expectedRevision: 3, externalP4Review: localPublication })],
+  }));
+  expect(response).toMatchObject({ psbStatus: fail ? 'failed' : 'queued', runs: [{ publishStatus: 'created',
+    reviewUrl: localPublication.reviewUrl, ...(fail ? {} : { runId: p4OpenTarget.runId, updated: true }) }] });
+  if (fail) {
+    expect(deps.bindRun).not.toHaveBeenCalled();
+    expect(deps.revertAfterShelve).not.toHaveBeenCalled();
+  } else {
+    expect(deps.bindRun).toHaveBeenCalledExactlyOnceWith(p4OpenTarget.runId, expect.anything(), 'original-session');
+    expect(deps.bindRun).toHaveBeenCalledBefore(deps.revertAfterShelve);
+  }
+});
+
+it('appends a Git update and registers a P4 creation in the same batch', async () => {
+  const { deps, service, provider } = mcprFixture();
+  const baseScan = provider.scanProjectRepos.getMockImplementation()!;
+  provider.scanProjectRepos.mockImplementation(async id => {
+    const scan = await baseScan(id);
+    return { ...scan, candidates: [{ ...scan.candidates[0], repoKey: gitOpenTarget.repoKey }] };
+  });
+  const { repoKey, mergeRequestIid, mergeRequestUrl, sourceBranch, targetBranch } = gitOpenTarget;
+  provider.publishReview.mockResolvedValue([{ remoteProjectId: 'mcpr-id', repoKey, mergeRequestIid, mergeRequestUrl, sourceBranch, targetBranch, commitSha: 'b'.repeat(40) }]);
+  const answer = deps.request.getMockImplementation()!;
+  deps.request.mockImplementation(async (route, ctx, body) => {
+    if (route === openReviewsRequest) return { openReviews: [gitOpenTarget] };
+    if (route === '/api/auto-review/runs/batch') return { batchId: 'batch-1', runs: [
+      { attached: false, run: { id: 'run-1', repoKey: localCandidate.repoKey, targetKey: localCandidate.targetKey, pipelineStage: 'collecting' } },
+      { attached: false, run: { id: gitOpenTarget.runId, repoKey, targetKey: 'mcpr:17', pipelineStage: 'remote_reviewing', updated: true } },
+    ] };
+    return answer(route, ctx, body);
+  });
+  const results = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item, {
+    ...mcprRoot, ...mcprWorker, repoKey, selectedPaths: ['game.ts'], submissionMode: 'update', updateRunId: gitOpenTarget.runId, expectedRevision: 4,
+  }] });
+  expect(provider.publishReview).toHaveBeenCalledWith([expect.objectContaining({ branch: sourceBranch,
+    expectedMergeRequestUrl: mergeRequestUrl, expectedAppendSha: gitOpenTarget.commitSha })]);
+  expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({ items: [
+    expect.not.objectContaining({ updateRunId: expect.anything() }),
+    expect.objectContaining({ updateRunId: gitOpenTarget.runId, expectedRevision: 4, externalReview: expect.objectContaining({ mergeRequestIid }) }),
+  ] }));
+  expect(results.runs).toMatchObject([{ runId: 'run-1' }, { runId: gitOpenTarget.runId, updated: true, mergeRequestUrl }]);
+});
+
+it.each(['shelf', 'revision', 'closed'] as const)('blocks exclusive publication when the approved update target changes (%s)', async drift => {
+  const { deps } = fixture(true);
+  const { options, request } = sharedApproval('exclusive');
+  const answer = deps.request.getMockImplementation()!;
+  let targets = [p4OpenTarget];
+  deps.request.mockImplementation(async (route, ctx, body) => route === openReviewsRequest ? { openReviews: targets }
+    : route.startsWith('/api/submissions/jira/issues') ? { projectKey: 'SAGA', source: 'cache', items: [{ key: jiraKey, summary: 'Issue', status: 'Open' }] }
+      : answer(route, ctx, body));
+  const service = createMekaReviewSubmitService({ ...deps, snapshotLocalFiles: async () => ['same-bytes'] }, options);
+  const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, jiraKey });
+  request.mockImplementationOnce(async () => {
+    targets = drift === 'closed' ? [] : [{ ...p4OpenTarget, ...(drift === 'shelf' ? { shelfRevision: 'new-shelf' } : { revision: 4 }) }];
+  });
+  await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, ownerApprovalRequested: true,
+    items: [{ ...updateP4, ...candidate, expectedRevision: undefined }] })).rejects.toMatchObject({ code: 'MEKA_REVIEW_SELECTION_CHANGED' });
+  expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ summary: expect.stringContaining('更新 Swarm #35') }));
+  expect(deps.publishLocalP4Review).not.toHaveBeenCalled();
 });
 
 describe('MCPR review', () => {

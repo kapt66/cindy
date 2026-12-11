@@ -461,9 +461,11 @@ export interface NativeP4ReviewInput {
   originSessionId: string; sessionId: string; directory: string; batchId: string; projectKey: string;
   jiraKey: string; description: string; paths: string[]; allowReopenFromChangelists?: number[];
   swarmReviewers: string[]; depotRoot?: string;
+  reuseChangelist?: number; reuseMode?: 'exact' | 'extend'; existingReviewId?: string;
+  expectedRevision?: number;
 }
 export type NativeP4ReviewResult =
-  | { status: 'created'; externalP4Review: MekaReviewExternalP4Review; bindRun(runId: string, ctx: PublishContext): Promise<void>;
+  | { status: 'created'; externalP4Review: MekaReviewExternalP4Review; bindRun(runId: string, ctx: PublishContext, runSessionId?: string): Promise<void>;
       revertAfterShelve(ctx: PublishContext): Promise<MekaReviewLocalRevertReceipt> }
   | { status: 'failed'; changelist: number; error?: string; code?: P4DiagnosticCode };
 
@@ -502,7 +504,7 @@ export function readMekaP4SwarmReviewState(host: P4WorkspaceHost,
   });
 }
 
-type RunReviewJournal = ReviewReceipt & { publicationJournalId?: string };
+type RunReviewJournal = ReviewReceipt & { publicationJournalId?: string; publicationRunRevision?: number };
 const nativePublications = new Set<string>();
 let nativeReverts: Promise<unknown> = Promise.resolve();
 
@@ -517,7 +519,11 @@ async function resolveRunReviewKey(directory: string, roots: WritableRoots, id: 
 
 export async function publishNativeP4Review(deps: NativeReviewDeps, input: NativeP4ReviewInput,
   ctx: PublishContext, assertCanSubmit?: () => Promise<void>): Promise<NativeP4ReviewResult> {
-  const { originSessionId, sessionId, directory } = input;
+  const { originSessionId, sessionId, directory, reuseChangelist, reuseMode, existingReviewId } = input;
+  const extending = reuseMode === 'extend';
+  if (extending && (!Number.isSafeInteger(reuseChangelist) || !reuseChangelist || reuseChangelist < 1 || !validReviewId(existingReviewId))) {
+    throw new Error('P4 review update requires an existing changelist and Swarm review');
+  }
   const revalidate = async (ctx: PublishContext) => {
     const group = await collectCandidateWorkspaces(deps, originSessionId, ctx.beforeDispatch, false, true);
     const source = group?.localCandidates.find(candidate => candidate.canonicalDir === directory && candidate.sessionId === sessionId);
@@ -541,15 +547,18 @@ export async function publishNativeP4Review(deps: NativeReviewDeps, input: Nativ
     const paths = [...new Set(input.paths.map(relativeFile))].sort();
     const id = 'native:' + createHash('sha256').update(JSON.stringify([
       input.batchId, originSessionId, sessionId, input.projectKey, input.jiraKey, lock, paths,
+      ...(reuseMode || reuseChangelist || existingReviewId ? [reuseMode, reuseChangelist, existingReviewId, input.expectedRevision] : []),
     ])).digest('hex');
-    const review = { id, journalDirectory: deps.journalDirectory };
+    const review: P4ReviewBinding = { id, journalDirectory: deps.journalDirectory,
+      authorizedReuseChangelist: reuseChangelist, authorizedSwarmReviewId: existingReviewId };
     const runner = createP4AtomicRunner({ execP4: deps.execP4, cli, authorizedRoot: directory, workspace, review,
       isCurrent: () => { ctx.beforeDispatch(); return true; }, signal: ctx.signal, revalidate: () => revalidate(ctx), revalidateWrite: assertCanSubmit });
     const generation = await runner.readReviewGeneration({ directory });
     const changelist = generation.shelf && generation.changelist ? generation.changelist : (await runner.prepareCl({
       directory, jiraKey: input.jiraKey, description: input.description, paths, allowReopenFromChangelists: input.allowReopenFromChangelists,
+      reuseChangelist, reuseMode,
     })).changelist;
-    const shelf = await runner.shelveForReview({ directory, changelist, ensureSwarmReview: true,
+    const shelf = await runner.shelveForReview({ directory, changelist, ensureSwarmReview: true, existingReviewId, reuseMode,
       reviewDescription: input.description, swarmReviewers: input.swarmReviewers, jiraKey: input.jiraKey });
     if (shelf.status === 'blocked') return { status: 'failed', changelist, error: shelf.blocker, code: shelf.code };
     if (!shelf.reviewId || !shelf.reviewUrl) return { status: 'failed', changelist,
@@ -560,24 +569,53 @@ export async function publishNativeP4Review(deps: NativeReviewDeps, input: Nativ
       fileDigests: Object.fromEntries(Object.entries(shelf.fileDigests).map(([file, digest]) => [file, digest ?? emptyFileDigest])),
       diffStats: { addedLines, deletedLines } };
     let boundRun = false;
-    return { status: 'created', externalP4Review, async bindRun(runId, bindingCtx) {
+    return { status: 'created', externalP4Review, async bindRun(runId, bindingCtx, runSessionId) {
       bindingCtx.beforeDispatch();
       const roots = await snapshotWritableRoots([directory, ...(cli?.writableRoots ?? [])]);
       const receipt = await withReviewJournal(deps.journalDirectory, id, roots, async receipt => receipt);
       if (receipt?.changelist !== changelist || receipt.shelf?.version !== shelf.shelfRevision || receipt.root !== directory || receipt.pending) {
         throw new Error('P4 publication journal changed');
       }
-      const runKey = reviewKey({ id: runId, sessionId, projectKey: input.projectKey });
+      const runKey = reviewKey({ id: runId, sessionId: runSessionId ?? sessionId, projectKey: input.projectKey });
       await withReviewJournal(deps.journalDirectory, runKey, roots, async (existing: RunReviewJournal | undefined, checkpoint) => {
         bindingCtx.beforeDispatch();
         if (existing) {
-          if (existing.publicationJournalId !== id || existing.root !== directory || existing.changelist !== changelist) {
+          if (existing.root !== directory || existing.changelist !== changelist || existing.pending ||
+              existing.identity.server !== receipt.identity.server || existing.identity.client !== receipt.identity.client ||
+              existing.identity.owner !== receipt.identity.owner || (!extending && existing.publicationJournalId !== id)) {
             throw new Error('P4 run already has a different journal');
           }
-          return;
+          if (existing.publicationJournalId === id) return;
+          if (existing.publicationRunRevision !== undefined &&
+              (input.expectedRevision === undefined || existing.publicationRunRevision > input.expectedRevision)) {
+            throw new Error('P4 run already has a newer publication journal');
+          }
+          const previousId = existing.publicationJournalId;
+          if (previousId && !/^native:[a-f0-9]{64}$/u.test(previousId)) throw new Error('Invalid P4 review journal binding');
+          const previous = previousId ? await withReviewJournal(deps.journalDirectory, previousId, roots, async entry => entry) : existing;
+          const history = previous?.postShelveRevert;
+          if (previous?.pending || history?.inFlight?.length) throw new Error('The previous P4 journal has an unresolved operation');
+          if (history && previous?.shelf?.version === history.shelfRevision) {
+            const priorShelf = previous.shelf;
+            const files = history.files.filter(file => !paths.includes(file.path) &&
+              Object.hasOwn(shelf.fileDigests, file.path) && shelf.fileDigests[file.path] === priorShelf.digests[file.path]);
+            if (files.length) await withReviewJournal(deps.journalDirectory, id, roots, async (latest, save) => {
+              bindingCtx.beforeDispatch();
+              if (!latest || latest.pending || latest.shelf?.version !== shelf.shelfRevision || latest.postShelveRevert?.inFlight?.length) {
+                throw new Error('P4 publication journal changed');
+              }
+              const prior = latest.postShelveRevert;
+              const merged = new Map([...files, ...prior?.files ?? []].map(file => [file.path, file]));
+              await save({ ...latest, postShelveRevert: { shelfRevision: shelf.shelfRevision,
+                revertedAt: prior?.revertedAt ?? history.revertedAt, files: [...merged.values()] } });
+            });
+          }
         }
+        bindingCtx.beforeDispatch();
         const alias: RunReviewJournal = { version: 1, id: runKey, root: directory, identity: receipt.identity,
-          changelist, publicationJournalId: id };
+          changelist, publicationJournalId: id,
+          ...(extending && input.expectedRevision !== undefined ? { publicationRunRevision: input.expectedRevision + 1 } : {}),
+        };
         await checkpoint(alias);
       });
       bindingCtx.beforeDispatch();

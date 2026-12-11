@@ -130,7 +130,8 @@ it('routes an MCPR project through the desktop capabilities and preserves a bloc
   });
   expect(mocks.routerCapability).toHaveBeenLastCalledWith(expect.objectContaining({ route: 'git.submit', scope: 'selected-instance',
     input: expect.objectContaining({ instanceId, paths: selectedPaths, requireExactScope: true, title: 'SAGA-101' }) }));
-  expect(fetch.mock.calls.map(([url]) => url.pathname)).toEqual(['/api/people']);
+  expect(fetch.mock.calls.map(([url]) => url.pathname)).toEqual(['/api/auto-review/runs', '/api/people']);
+  expect(fetch.mock.calls[0][0].searchParams.get('updatableOnly')).toBe('true');
 });
 
 it('returns PSB links and safe Git submission metadata through the registered IPC handler', async () => {
@@ -421,6 +422,32 @@ it('validates the summary and preserves multiline details on the shared submissi
     input: { originSessionId, jiraKey: 'SAGA-101', revertP4AfterShelve: true, requestId: expect.any(String), items: [{ ...item, submitSummary: 'Fix startup',
       description: 'Details:\n\n' + 'x'.repeat(3987) }] },
   }], expect.anything());
+});
+
+it('validates update intent and strips update identifiers from create items on the shared proxy', async () => {
+  const originSessionId = 'shared-session';
+  const item = { sessionId: originSessionId, targetType: 'local_p4', repoKey: 'p4:SAGA', targetKey: 'opaque',
+    sourceKind: 'main_session', selectedPaths: ['a.txt'] };
+  const input = { originSessionId, jiraKey: 'SAGA-101', deviceId };
+  for (const fields of [
+    { submissionMode: 'append' }, { submissionMode: 'update' }, { submissionMode: 'update', updateRunId: ' ' },
+    { submissionMode: 'update', updateRunId: 'run-1', expectedRevision: -1 },
+    { submissionMode: 'update', updateRunId: 'run-1', expectedRevision: 1.5 },
+  ]) {
+    await expect(invoke('submit-batch', { ...input, items: [{ ...item, ...fields }] }))
+      .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  }
+  expect(mocks.remoteInvoke).not.toHaveBeenCalled();
+  mocks.remoteInvoke.mockResolvedValue({ ok: true, result: { batchId: 'batch' } });
+  const revisionFields = { updateRunId: 'run-1', expectedRevision: 0 };
+  await invoke('submit-batch', { ...input, items: [
+    { ...item, submissionMode: 'create', ...revisionFields }, { ...item, submissionMode: 'update', ...revisionFields },
+  ] });
+  expect(mocks.remoteInvoke).toHaveBeenCalledExactlyOnceWith(deviceId, MCP_APPS_INVOKE, [originSessionId, expect.objectContaining({
+    action: 'submit-batch', input: expect.objectContaining({ items: [
+      { ...item, submissionMode: 'create' }, { ...item, submissionMode: 'update', ...revisionFields },
+    ] }),
+  })], expect.anything());
 });
 
 const scopeRequest = { sessionId: 'hint-session', deviceId, jira: { key: 'SAGA-101', summary: 'Game startup', status: 'Open' }, candidates: [] };

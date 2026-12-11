@@ -361,6 +361,30 @@ it('appends exact paths to the original branch and verifies the original MR and 
   expect(callPluginCapability.mock.lastCall?.[0].input).not.toHaveProperty('type');
 });
 
+it.each([true, false, undefined])('negotiates the expected append SHA when support is %s', async expectedAppendSha => {
+  const { provider, callPluginCapability } = fixture(request => ok(request, request.route === 'git.submit.status'
+    ? { capabilities: { expectedAppendSha } } : appendReceipt));
+  await expect(provider.publishReview([{ ...appendItem, expectedAppendSha: rootSha }])).resolves.toMatchObject([{ commitSha: childSha }]);
+  expect(callPluginCapability.mock.calls.map(([request]) => request.route)).toEqual(['git.submit.status', 'git.submit']);
+  const input = callPluginCapability.mock.lastCall?.[0].input;
+  expect(input).toMatchObject({ branch: originalBranch, expectedMergeRequestUrl: originalMr });
+  if (expectedAppendSha) expect(input).toHaveProperty('expectedAppendSha', rootSha);
+  else expect(input).not.toHaveProperty('expectedAppendSha');
+});
+
+it('does not send an invalid SHA or query support for it', async () => {
+  const { provider, callPluginCapability } = fixture(request => ok(request, appendReceipt));
+  await provider.publishReview([{ ...appendItem, expectedAppendSha: rootSha.toUpperCase() }]);
+  expect(callPluginCapability).toHaveBeenCalledOnce();
+  expect(callPluginCapability.mock.lastCall?.[0].input).not.toHaveProperty('expectedAppendSha');
+});
+
+it('reports a source branch change with a retryable message', async () => {
+  const { provider } = fixture(request => ok(request, request.route === 'git.submit.status'
+    ? { capabilities: { expectedAppendSha: true } } : { status: 'blocked', reason: 'remote-ahead' }));
+  await expect(provider.publishReview([{ ...appendItem, expectedAppendSha: rootSha }])).rejects.toThrow('请同步分支后重新提审');
+});
+
 it('uses the PSB-bound MR URL when MCPRouter confirms an append but omits the URL', async () => {
   const { provider } = fixture(request => ok(request, { ...appendReceipt, mergeRequest: { created: false } }));
   await expect(provider.publishReview([appendItem])).resolves.toMatchObject([{

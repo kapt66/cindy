@@ -28,6 +28,7 @@ type Candidate = RemoteProjectReviewCandidate<'mcpr_remote_git'>;
 export interface McprReviewPublishItem extends RemoteProjectReviewPublishItem {
   existingBranch?: string;
   expectedMergeRequestUrl?: string;
+  expectedAppendSha?: string;
 }
 
 export interface McprReviewSnapshot {
@@ -285,6 +286,7 @@ function preparePublish(item: McprReviewPublishItem) {
     ...(type ? { type } : {}),
     ...(branch ? { branch } : {}),
     ...(expected ? { expectedMergeRequestUrl: expected.mergeRequestUrl } : {}),
+    expectedAppendSha: undefined as string | undefined,
   };
 }
 
@@ -361,6 +363,7 @@ function parseReceipt(output: Row, input: ReturnType<typeof preparePublish>): Mc
     }
     const baseSha = string(output.baseSha);
     if (output.pushed !== true || output.committed !== true || !baseSha || !COMMIT_SHA.test(baseSha) ||
+      (input.expectedAppendSha !== undefined && baseSha.toLowerCase() !== input.expectedAppendSha) ||
       baseSha.toLowerCase() === commitSha.toLowerCase() || (submodulePath && string(output.commitSha)?.toLowerCase() !== commitSha.toLowerCase())) {
       throw new Error('远程提审未确认原合并请求源分支的新提交');
     }
@@ -504,6 +507,14 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
             ...checkoutState(submodulePath ? module : record(status.current)) };
         }
         if (checkout) prepared[index] = preparePublish({ ...item, ...resolveMcprPublishBranches({ ...item, branch }, checkout) });
+        const { expectedAppendSha } = item;
+        if (prepared[index].expectedMergeRequestUrl && expectedAppendSha && /^[0-9a-f]{40}$/u.test(expectedAppendSha)) {
+          const status = statuses.get(instanceId) ?? await readSubmitStatus(instanceId);
+          statuses.set(instanceId, status);
+          if (record(status.capabilities)?.expectedAppendSha === true) {
+            prepared[index] = { ...prepared[index], expectedAppendSha };
+          }
+        }
       }
       const depth = (path?: string) => path?.split('/').length ?? 0;
       prepared.sort((a, b) => depth(b.submodulePath) - depth(a.submodulePath));
@@ -515,7 +526,9 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
           const commitSha = publishedSubmodules.get(targetKey(item.instanceId, prefix + path));
           return commitSha ? [[path, commitSha] as const] : [];
         });
-        const output = await call('git.submit', { ...item, ...(gitlinks.length ? { submoduleGitlinks: Object.fromEntries(gitlinks) } : {}) },
+        const { expectedAppendSha, ...submission } = item;
+        const output = await call('git.submit', { ...submission, ...(expectedAppendSha ? { expectedAppendSha } : {}),
+          ...(gitlinks.length ? { submoduleGitlinks: Object.fromEntries(gitlinks) } : {}) },
           '远程提审失败，请检查远程项目的提交状态');
         const receipt = parseReceipt(output, item);
         receipts.push(receipt);

@@ -6,7 +6,7 @@ import {
   createMekaReviewOwnerApprovalError, formatMekaReviewTitle, isP4SubmittedReview, MEKA_REVIEW_VCS_STATES, resolveMekaReviewRepoKind,
   type MekaReviewAddRepoRequest, type MekaReviewAddRepoResponse, type MekaReviewOwnerApprovalRequest,
   type MekaReviewCandidateRepo, type MekaReviewCandidatesResponse, type MekaReviewChangedFile, type MekaReviewFileDiffRequest, type MekaReviewFileDiffResponse,
-  type MekaReviewFileSubmittedP4Review,
+  type MekaReviewFileSubmittedP4Review, type MekaReviewOpenTarget,
   type MekaReviewListAddableReposRequest, type MekaReviewListAddableReposResult, type MekaReviewLocalRevertReceipt,
   type MekaReviewScopeAnalyzeRequest, type MekaReviewScopeAnalyzeResult, type MekaReviewSubmitBatchRunReceipt, type MekaReviewSubmitBridge,
   type MekaReviewScanRepoRequest, type MekaReviewSubmitBatchResponse,
@@ -21,7 +21,7 @@ import { createLogger } from '../logger.js';
 import type { MekaReviewAction, SharedMekaReviewContext } from '../mcp-apps/sharedMekaReview.js';
 import { P4_SCAN_TIMEOUT_MS, type P4ScanOptions } from '../meka-p4-host/p4AtomicRunner.js';
 import { P4CliDiagnostic, type P4DiagnosticCode } from '../meka-p4-host/p4CliDiscovery.js';
-import { readMekaReviewSubmittedReview, resolveMcprPublishBranches } from './mcprReviewProvider.js';
+import { readMcprMergeRequestUrl, readMekaReviewSubmittedReview, resolveMcprPublishBranches, type McprReviewPublishItem } from './mcprReviewProvider.js';
 import { recordMekaReviewEvent, recordMekaReviewScopeTrace, redactMekaReviewDiagnosticText, type MekaReviewScopeTrace } from './mekaReviewEventRing.js';
 import type { MekaReviewOwnerApprovalGate } from './mekaReviewOwnerApproval.js';
 import { analyzeMekaReviewScope, type MekaReviewScopeAnalyzerDeps } from './mekaReviewScopeAnalyzer.js';
@@ -33,7 +33,9 @@ const log = createLogger('meka-review-submit');
 type RepoIdentity = Pick<MekaReviewCandidateRepo, 'targetType' | 'repoKey' | 'targetKey'>;
 type WireCandidate = RepoIdentity & Pick<MekaReviewCandidateRepo, 'sourceKind' | 'sessionId' | 'workspaceId' | 'repositoryId'>;
 type Candidate = MekaReviewCandidateRepo & { submodulePath?: string; mcprPolicy?: RemoteProjectReviewScan['policy']; workspaceBusy?: boolean };
-type McprProvider = RemoteProjectReviewProvider<'mcpr_remote_git'>;
+type McprProvider = Omit<RemoteProjectReviewProvider<'mcpr_remote_git'>, 'publishReview'> & {
+  publishReview(items: readonly McprReviewPublishItem[]): Promise<RemoteProjectReviewReceipt[]>;
+};
 type McprBindings = NonNullable<MekaP4CandidateWorkspaces['linkedMcprProjects']>;
 type ReviewOperations = Omit<MekaReviewSubmitBridge, 'onOpenRequested' | 'analyzeScope'> & {
   analyzeScope(input: Omit<MekaReviewScopeAnalyzeRequest, 'candidates'> & { candidates: RepoIdentity[] }): Promise<MekaReviewScopeAnalyzeResult>;
@@ -284,11 +286,66 @@ const changedFileMetadata = z.object({
   }),
 });
 const activeRunSchema = z.object({ runId: responseId, pipelineStage: responseId, revision: z.number().int() }).loose().nullish();
+const openReviewSchema = z.object({
+  runId: responseId.max(200).regex(/^[^\s]+$/u), revision: z.number().int().positive(),
+  pipelineStage: z.enum(['waiting_human_approval', 'remote_reviewing', 'gate_checking', 'paused_local_limit',
+    'paused_remote_manual', 'local_fixing', 'remote_fixing']),
+  targetType: z.enum(['local_p4', 'mcpr_remote_git']), repoKey: responseId.max(512), updatedAt: z.number().int().nonnegative(),
+  authorizedPaths: z.array(changedFilePath).max(4096),
+  changelist: z.number().int().positive().optional(), reviewId: z.string().regex(/^[1-9]\d{0,15}$/u).optional(),
+  reviewUrl: z.string().max(2048).optional(), shelfRevision: z.string().max(512).regex(/^[\w.:-]+$/u).optional(),
+  mergeRequestIid: z.number().int().positive().optional(), mergeRequestUrl: z.string().max(2048).optional(),
+  sourceBranch: z.string().max(120).regex(/^[^\s\\\p{Cc}]+$/u).optional(),
+  targetBranch: z.string().max(120).regex(/^[^\s\\\p{Cc}]+$/u).optional(),
+  commitSha: z.string().regex(/^[0-9a-fA-F]{40}$/u).optional(),
+});
+const openReviewList = z.object({ openReviews: z.unknown() });
+function readOpenReviews(raw: unknown): MekaReviewOpenTarget[] | undefined {
+  if (!Array.isArray(raw)) return;
+  return raw.flatMap(value => {
+    const { data: target } = openReviewSchema.safeParse(value);
+    if (!target) return [];
+    if (target.targetType === 'local_p4') {
+      const url = receiptUrl(target.reviewUrl);
+      if (!target.changelist || !target.reviewId || !Number.isSafeInteger(Number(target.reviewId)) ||
+          url?.protocol !== 'https:' || url.search || url.hash || url.pathname !== '/reviews/' + target.reviewId) return [];
+      const { mergeRequestIid, mergeRequestUrl, sourceBranch, targetBranch, commitSha, ...p4 } = target;
+      return [p4];
+    }
+    const mr = target.mergeRequestUrl && readMcprMergeRequestUrl(target.mergeRequestUrl);
+    if (!mr || mr.repoKey !== target.repoKey || mr.mergeRequestUrl !== target.mergeRequestUrl || !target.sourceBranch ||
+        (target.mergeRequestIid !== undefined && target.mergeRequestIid !== mr.mergeRequestIid)) return [];
+    const { changelist, reviewId, reviewUrl, shelfRevision, ...git } = target;
+    return [{ ...git, mergeRequestIid: mr.mergeRequestIid }];
+  });
+}
+
+function attachOpenReviews(candidates: readonly Candidate[], reviews: readonly MekaReviewOpenTarget[]) {
+  const unique = new Map<string, MekaReviewOpenTarget>();
+  for (const review of reviews) {
+    const previous = unique.get(review.runId);
+    if (!previous || review.revision > previous.revision ||
+        (review.revision === previous.revision && review.updatedAt > previous.updatedAt)) unique.set(review.runId, review);
+  }
+  const grouped = new Map<string, MekaReviewOpenTarget[]>();
+  for (const target of [...unique.values()].sort((left, right) => right.updatedAt - left.updatedAt)) {
+    const key = JSON.stringify([target.targetType, target.repoKey]);
+    const group = grouped.get(key);
+    if (!group) grouped.set(key, [target]);
+    else if (group.length < 5) group.push(target);
+  }
+  for (const candidate of candidates) {
+    const targets = grouped.get(JSON.stringify([candidate.targetType, candidate.repoKey]));
+    if (targets) candidate.openReviews = targets;
+    else delete candidate.openReviews;
+  }
+}
+
 const candidatesSchema = z.object({ batchId: responseId.nullish(), projectKey: responseId, jiraKey: z.string().nullish(),
-  candidates: responseList, warnings: z.unknown(), remoteScanPending: z.unknown() });
+  candidates: responseList, warnings: z.unknown(), remoteScanPending: z.unknown(), openReviews: z.unknown() });
 function readCandidates(raw: unknown, sessionId: string) {
   return readPsbReviewResponse('psb_candidate_schema', sessionId, reader => {
-    const { candidates, warnings, remoteScanPending, ...result } = reader.require(candidatesSchema, raw);
+    const { candidates, warnings, remoteScanPending, openReviews, ...result } = reader.require(candidatesSchema, raw);
     const parsed = reader.items(candidates, 'candidates', (item, field) => {
       const value = reader.value(candidateSchema, item, field);
       if (!value) return;
@@ -314,7 +371,8 @@ function readCandidates(raw: unknown, sessionId: string) {
         }),
       };
     });
-    return { ...result, batchId: result.batchId ?? null, candidates: parsed, invalidCount: candidates.length - parsed.length,
+    return { ...result, batchId: result.batchId ?? null, candidates: parsed, openReviews: readOpenReviews(openReviews),
+      invalidCount: candidates.length - parsed.length,
       warnings: reader.items(reader.value(responseList.nullish(), warnings, 'warnings'), 'warnings', (raw, key) => reader.value(z.string(), raw, key)),
       remoteScanPending: reader.value(optionalBoolean, remoteScanPending, 'remoteScanPending') };
   });
@@ -666,6 +724,20 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       () => work({ ...ctx, signal, beforeDispatch() { signal.throwIfAborted(); ctx.beforeDispatch(); } }), undefined, timeoutMs);
   }
 
+  async function fetchOpenReviews(projectKey: string, jiraKey: string, ctx: RequestContext, timeoutMs = 2_500) {
+    if (!projectKey || timeoutMs < 1) return [];
+    const query = new URLSearchParams({ projectKey, jiraKey, updatableOnly: 'true' });
+    try {
+      const raw = await runApprovalPhase('list-candidates', ctx, timeoutMs, probe =>
+        deps.request('/api/auto-review/runs?' + query, probe));
+      ctx.beforeDispatch();
+      return readOpenReviews(openReviewList.safeParse(raw).data?.openReviews) ?? [];
+    } catch {
+      ctx.beforeDispatch();
+      return [];
+    }
+  }
+
   async function refreshLocalSubmittedReviews(candidates: readonly Candidate[], sessionId: string, ctx: RequestContext, refreshSwarm: boolean,
     deadline: number) {
     const invalidate = deps.invalidateLocalP4SubmittedReview;
@@ -893,11 +965,14 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           return { ...result, candidates };
         } catch (error) {
           if (submitting || filter || requestedProject || filters.length === 1) throw error;
-          return { batchId: null, candidates: [], warnings: [candidateFailure('psb_resolve', error).message], invalidCount: 0, remoteScanPending: false };
+          return { batchId: null, candidates: [], warnings: [candidateFailure('psb_resolve', error).message],
+            invalidCount: 0, remoteScanPending: false, openReviews: undefined };
         }
       });
       return { projectKey, batchId: results.length === 1 ? results[0].batchId : null,
         candidates: results.flatMap(result => result.candidates), warnings: [...new Set(results.flatMap(result => result.warnings))],
+        openReviews: results.flatMap(result => result.openReviews ?? []),
+        openReviewCoverage: new Set(results.flatMap(result => result.openReviews === undefined ? [] : result.candidates.map(repoIdentity))),
         invalidCount: results.reduce((count, result) => count + result.invalidCount, 0), remoteScanPending: results.some(result => result.remoteScanPending) };
     }, result => ({ errorCode: result.invalidCount ? 'MEKA_REVIEW_UNAVAILABLE' : undefined, message: '仓库 ' + result.candidates.length + ' 个，扫描中 ' +
       result.candidates.filter(row => row.vcsState === 'scanning').length + ' 个。' }));
@@ -980,9 +1055,17 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       for (const candidate of mcprResult.value ?? []) candidates.set(repoIdentity(candidate), candidate);
     }
     const rows = [...candidates.values()];
-    if (mode === 'list') await refreshLocalSubmittedReviews(rows, sessionId, ctx, params.refreshRemoteVcs === true, stateDeadline);
+    const projectKey = resolved?.projectKey ?? originProject ?? '';
+    if (mode === 'list') {
+      const needsLookup = jiraKey && rows.some(row => row.targetType !== 'psb_remote_git' && !resolved?.openReviewCoverage.has(repoIdentity(row)));
+      const [additional] = await Promise.all([
+        needsLookup ? fetchOpenReviews(projectKey, jiraKey, ctx, Math.min(2_500, stateDeadline - performance.now())) : [],
+        refreshLocalSubmittedReviews(rows, sessionId, ctx, params.refreshRemoteVcs === true, stateDeadline),
+      ]);
+      attachOpenReviews(rows, [...resolved?.openReviews ?? [], ...additional]);
+    }
     const remoteScanPending = rows.some(row => row.vcsState === 'scanning') || (!options?.shared && resolved?.remoteScanPending);
-    return { deviceId: source?.deviceId, projectKey: resolved?.projectKey ?? originProject ?? '',
+    return { deviceId: source?.deviceId, projectKey,
       batchId: resolved?.batchId ?? null, candidates: rows, wireCandidates, originScope, warnings, ...(remoteScanPending ? { remoteScanPending: true } : {}) };
   }
 
@@ -1200,6 +1283,9 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         if (!refreshed) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '远程仓库扫描失败，请重试。');
         candidate = refreshed;
       }
+      if (known.jiraKey && candidate.targetType !== 'psb_remote_git') {
+        attachOpenReviews([candidate], await fetchOpenReviews(known.projectKey, known.jiraKey, ctx, Math.min(2_500, deadline - performance.now())));
+      }
       ctx.beforeDispatch();
       remember(params.sessionId, ctx.scope, known.projectKey, [candidate], known.jiraKey);
       return { candidate: visibleCandidate(candidate) };
@@ -1298,6 +1384,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         if (!emails.length || emails.some(email => !z.email().max(254).safeParse(email).success)) {
           throw createIpcError('MEKA_REVIEW_INVALID_INPUT', '请选择至少 1 位程序评审人');
         }
+        const updating = params.items.some(item => item.submissionMode === 'update');
         const prepare = async (ctx: ReturnType<typeof context>) => {
           if (exclusive) {
             await deps.assertCanSubmit?.();
@@ -1323,8 +1410,10 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             undefined, previouslyScanned);
           const batchId = params.items.every(item => item.targetType === 'mcpr_remote_git') ? randomUUID() : candidateBatchId;
           if (!batchId || !batchId.trim()) throw new Error('PSB did not issue a review batch ID');
+          const targets = updating ? await fetchOpenReviews(projectKey, jiraKey, ctx) : [];
           const byIdentity = new Map(candidates.map(row => [selectionIdentity(row), row]));
           const submitted = new Set<string>();
+          const updatedRuns = new Set<string>();
           const selections = params.items.map(item => {
             const cached = known(item);
             const candidate = byIdentity.get(repoIdentity(item)) ?? (cached?.targetType === 'local_p4'
@@ -1335,6 +1424,13 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '提审仓库已变化，请重新扫描。');
             }
             submitted.add(identity);
+            const updateTarget = item.submissionMode === 'update' ? targets.find(target => target.runId === item.updateRunId &&
+              target.repoKey === candidate.repoKey && target.targetType === candidate.targetType) : undefined;
+            if (item.submissionMode === 'update' && (!updateTarget || updatedRuns.has(updateTarget.runId) ||
+                (item.expectedRevision !== undefined && item.expectedRevision !== updateTarget.revision))) {
+              throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '原提审已关闭、发生变更或无法核验。请刷新后重试，或切换为新建评审。');
+            }
+            if (updateTarget) updatedRuns.add(updateTarget.runId);
             const files = new Set(candidate.changedFiles.map(file => file.path));
             const selectedPaths = [...new Set(item.selectedPaths)];
             if (!selectedPaths.length || selectedPaths.some(file => !files.has(file))) {
@@ -1342,12 +1438,13 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             }
             if (exclusive && (!cached || selectedPaths.some(file => !cached.changedFiles.some(row => row.path === file)) ||
                 candidate.scanError || candidate.vcsState !== 'ready' || candidate.workspaceBusy || candidate.changedFiles.some(file =>
-                  selectedPaths.includes(file.path) && (file.conflict || file.lockedBy || file.shelved ||
-                    (file.changelist && file.changelist !== 'default' && !item.allowReopenFromChangelists?.includes(Number(file.changelist))))))) {
+                  selectedPaths.includes(file.path) && (file.conflict || file.lockedBy ||
+                    (Number(file.changelist) !== updateTarget?.changelist && (file.shelved ||
+                      (file.changelist && file.changelist !== 'default' && !item.allowReopenFromChangelists?.includes(Number(file.changelist))))))))) {
               throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '所选仓库或文件尚未就绪，请检查冲突、锁定或待处理的变更单。');
             }
             const itemSummary = item.submitSummary?.trim() || params.submitSummary?.trim() || undefined;
-            return { candidate, identity, selectedPaths, itemSummary, item };
+            return { candidate, identity, selectedPaths, itemSummary, item, updateTarget };
           });
           const fingerprint = exclusive ? JSON.stringify([jira, projectKey, deviceId, Boolean(params.revertP4AfterShelve), await mapWithConcurrency(selections, 4, async row => {
             const { candidate, identity, selectedPaths } = row;
@@ -1359,14 +1456,19 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 return [diff.binary, diff.truncated, createHash('sha256').update(diff.diff).digest('hex')];
               });
             ctx.beforeDispatch();
-            return [state, files, selectedPaths, digests, wireCandidates.get(identity)];
+            const intent = [row.item.submissionMode ?? 'create', row.updateTarget?.runId, row.item.expectedRevision, row.updateTarget];
+            return [state, files, selectedPaths, digests, wireCandidates.get(identity), intent];
           })]) : undefined;
           const swarmReviewers = emails.map(email => swarmReviewerLookup(email, allowed.get(email)?.swarmUsername));
           return { projectKey, batchId, deviceId, wireCandidates, selections, fingerprint, swarmReviewers, jiraTitle: jira?.summary ?? params.jiraTitle };
         };
         const proposed = exclusive ? await runApprovalPhase('submit-batch', ctx, 23_000, prepare) : await prepare(ctx);
         if (exclusive) {
-          const names = proposed.selections.map(({ candidate, selectedPaths }) => approvalText(candidate.displayName, 96) + '（' + selectedPaths.length + ' 个文件）');
+          const names = proposed.selections.map(({ candidate, selectedPaths, updateTarget }) => {
+            const action = !updateTarget ? '新建评审' : updateTarget.targetType === 'local_p4'
+              ? '更新 Swarm #' + updateTarget.reviewId : '更新 MR !' + updateTarget.mergeRequestIid;
+            return approvalText(candidate.displayName, 96) + '（' + selectedPaths.length + ' 个文件）' + action;
+          });
           const fileCount = proposed.selections.reduce((total, row) => total + row.selectedPaths.length, 0);
           const restoresLocalFiles = revertP4AfterShelve && proposed.selections.some(({ candidate }) => candidate.targetType === 'local_p4');
           const summary = [jiraKey + ' ' + approvalText(proposed.jiraTitle ?? '', 180),
@@ -1413,7 +1515,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           }
           const work = [
             ...localSelections.map(row => async (publishCtx: RequestContext) => {
-              const { candidate, item, itemSummary, selectedPaths, identity } = row;
+              const { candidate, item, itemSummary, selectedPaths, identity, updateTarget } = row;
               if (!candidate.canonicalDir || !deps.publishLocalP4Review) {
                 recordLocalPublicationFailure(identity, localP4PublicationFailure(undefined));
                 return;
@@ -1424,9 +1526,18 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 const publication = await deps.publishLocalP4Review(candidate, { originSessionId: params.originSessionId, sessionId: candidate.sessionId,
                   directory: candidate.canonicalDir, batchId, projectKey, jiraKey, paths: selectedPaths, depotRoot: candidate.depotRoot ?? undefined,
                   description: (detail && detail !== title ? title + '\n\n' + detail : title).slice(0, 4000).toWellFormed(),
-                  allowReopenFromChangelists: item.allowReopenFromChangelists, swarmReviewers }, publishCtx);
+                  allowReopenFromChangelists: item.allowReopenFromChangelists, swarmReviewers,
+                  ...(updateTarget ? { reuseChangelist: updateTarget.changelist, reuseMode: 'extend', existingReviewId: updateTarget.reviewId,
+                    expectedRevision: updateTarget.revision } : {}),
+                }, publishCtx);
                 publishCtx.beforeDispatch();
-                if (publication.status === 'created') localReviews.set(identity, publication);
+                if (publication.status === 'created') {
+                  if (updateTarget && (publication.externalP4Review.changelist !== updateTarget.changelist ||
+                      publication.externalP4Review.reviewId !== updateTarget.reviewId || publication.externalP4Review.reviewUrl !== updateTarget.reviewUrl)) {
+                    throw new Error('P4 publication did not confirm the original review');
+                  }
+                  localReviews.set(identity, publication);
+                }
                 else {
                   failedChangelists.set(identity, publication.changelist);
                   recordLocalPublicationFailure(identity, localP4PublicationFailure(undefined, publication));
@@ -1439,10 +1550,15 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             ...[...mcprProjects].map(([remoteProjectId, rows]) => async (publishCtx: RequestContext) => {
               const publishedSubmodules = new Map<string, string>();
               const depth = (row: typeof rows[number]) => row.candidate.submodulePath?.split('/').length ?? 0;
-              for (const { candidate, selectedPaths, itemSummary, item, identity } of rows.sort((a, b) => depth(b) - depth(a))) {
+              for (const { candidate, selectedPaths, itemSummary, item, identity, updateTarget } of rows.sort((a, b) => depth(b) - depth(a))) {
                 publishCtx.beforeDispatch();
-                const publication = { remoteProjectId, submodulePath: candidate.submodulePath, selectedPaths,
-                  submitTitle: titleFor(itemSummary), description: item.description };
+                const publication: McprReviewPublishItem = { remoteProjectId, submodulePath: candidate.submodulePath, selectedPaths,
+                  submitTitle: titleFor(itemSummary), description: item.description,
+                  ...(updateTarget ? { branch: updateTarget.sourceBranch, existingBranch: updateTarget.sourceBranch,
+                    expectedMergeRequestUrl: updateTarget.mergeRequestUrl, expectedAppendSha: updateTarget.commitSha,
+                    ...(candidate.submodulePath && updateTarget.targetBranch ? { submoduleTargetBranch: updateTarget.targetBranch } : {}),
+                  } : {}),
+                };
                 const { branch, detachedHead, targetBranch, mcprPolicy } = candidate;
                 const checkout = mcprPolicy && { branch, detachedHead, targetBranch, policy: mcprPolicy };
                 const prefix = candidate.submodulePath ? candidate.submodulePath + '/' : '';
@@ -1456,7 +1572,10 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                   ]), links.length ? Object.fromEntries(links) : undefined);
                   const receipt = published[0];
                   if (published.length !== 1 || receipt.remoteProjectId !== remoteProjectId || receipt.submodulePath !== candidate.submodulePath ||
-                      !receipt.repoKey.startsWith('gitlab:') || !receiptUrl(receipt.mergeRequestUrl)) throw new Error('Invalid MCPR publication receipt');
+                      !receipt.repoKey.startsWith('gitlab:') || !receiptUrl(receipt.mergeRequestUrl) ||
+                      (updateTarget && (receipt.repoKey !== updateTarget.repoKey || receipt.sourceBranch !== updateTarget.sourceBranch ||
+                        receipt.mergeRequestUrl !== updateTarget.mergeRequestUrl ||
+                        (updateTarget.targetBranch && receipt.targetBranch !== updateTarget.targetBranch)))) throw new Error('Invalid MCPR publication receipt');
                   remoteReviews.set(identity, receipt);
                   if (receipt.submodulePath) publishedSubmodules.set(receipt.submodulePath, receipt.commitSha.toLowerCase());
                 } catch (error) {
@@ -1479,7 +1598,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               });
           }
           ctx.beforeDispatch();
-          const rows = selections.map(({ candidate, identity, selectedPaths, itemSummary, item }) => {
+          const rows = selections.map(({ candidate, identity, selectedPaths, itemSummary, item, updateTarget }) => {
             const { rootCheckout, displayName } = candidate;
             const { targetType, targetKey, repoKey, sourceKind, sessionId, workspaceId, repositoryId } =
               (candidate.targetType === 'psb_remote_git' && candidate.remoteProjectId ? wireCandidates.get(identity) : undefined) ?? candidate;
@@ -1493,7 +1612,10 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             const payload = { targetType, targetKey: registeredTargetKey, repoKey: authoritativeKey, sourceKind, sessionId,
               workspaceId: workspaceId ?? undefined, repositoryId: repositoryId ?? undefined, rootCheckout, displayName, selectedPaths,
               submitSummary: itemSummary, description: item.description,
-              idempotencyKey: 'batch:' + createHash('sha256').update(JSON.stringify([batchId, authoritativeKey, registeredTargetKey])).digest('hex'),
+              idempotencyKey: 'batch:' + createHash('sha256').update(JSON.stringify([batchId, authoritativeKey, registeredTargetKey,
+                ...(updateTarget ? [updateTarget.runId, updateTarget.revision] : []),
+              ])).digest('hex'),
+              ...(updateTarget ? { updateRunId: updateTarget.runId, expectedRevision: updateTarget.revision } : {}),
               ...(externalReview ? { externalReview } : {}), ...(externalP4Review ? { externalP4Review } : {}),
               ...(targetType === 'local_p4' ? { bindLocalSession: true, allowReopenFromChangelists: item.allowReopenFromChangelists } : {}),
             };
@@ -1545,6 +1667,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           ctx.beforeDispatch();
           const psbBatchUrl = psbReceiptLink(psbOrigin, visibleText(batchId), true);
           const matched = new Map<(typeof rows)[number], MekaReviewSubmitBatchRunReceipt>();
+          const runSessions = new Map<string, string>();
           const unverified = () => reportRegistrationFailure({
             errorCode: 'MEKA_REVIEW_INTERNAL', message: 'PSB 返回的提审回执无法核验，请先核对看板。',
           });
@@ -1559,11 +1682,14 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 const entry = reader.value(runReceiptSchema, row, field);
                 if (!entry) return;
                 const { run, attached } = entry;
-                const source = eligible.find(({ payload }) => payload.repoKey === run.repoKey && payload.targetKey === run.targetKey);
+                const source = eligible.find(({ payload }) => payload.repoKey === run.repoKey &&
+                  (payload.updateRunId ? payload.updateRunId === run.id : payload.targetKey === run.targetKey));
                 const item = source?.payload;
                 if (!source || !item || seenIds.has(run.id) || seenTargets.has(item)) throw new Error('Invalid PSB review batch receipt');
                 seenIds.add(run.id);
                 seenTargets.add(item);
+                const sessionId = reader.value(responseId.optional(), run.sessionId, field + '.run.sessionId');
+                if (sessionId && item.updateRunId) runSessions.set(run.id, sessionId);
                 const metadata = reader.optionalFields(runReceiptMetadata, run, field + '.run');
                 const rawReview = reader.value(externalReceiptObject, metadata?.externalReview, field + '.run.externalReview');
                 const external = item.externalReview ?? (rawReview
@@ -1576,6 +1702,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
                 const address = visibleText(metadata?.remoteRepoAddress);
                 const psbRunUrl = psbReceiptLink(psbOrigin, visibleText(run.id));
                 const runReceipt: MekaReviewSubmitBatchRunReceipt = { ...source.receipt, psbStatus: 'queued', runId: run.id, repoKey: run.repoKey, targetKey: visibleTarget(item), attached, pipelineStage: run.pipelineStage,
+                  ...(run.updated === true ? { updated: true } : {}),
                   displayName: visibleText(item.displayName), targetType: item.targetType, repoKind: resolveMekaReviewRepoKind(item.targetType, item.rootCheckout),
                   fileCount: item.selectedPaths.length, submitSummary: visibleText(item.submitSummary),
                   submitTitle: visibleText(metadata?.submitTitle) ?? visibleText(formatMekaReviewTitle({ jiraKey, jiraTitle, submitSummary: item.submitSummary })) ?? jiraKey,
@@ -1604,7 +1731,9 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               if (!run || !row.localReview) return;
               try {
                 bindingCtx.beforeDispatch();
-                await row.localReview.bindRun(run.runId, bindingCtx);
+                const sessionId = runSessions.get(run.runId);
+                if (sessionId) await row.localReview.bindRun(run.runId, bindingCtx, sessionId);
+                else await row.localReview.bindRun(run.runId, bindingCtx);
                 bindingCtx.beforeDispatch();
                 bound.add(run.runId);
               } catch (error) {

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, collectCandidateWorkspaces, scanCandidateChanges, publishNativeP4Review, isMekaNativeReviewOrigin, invalidateMekaP4SubmittedReview, readMekaP4SwarmReviewState, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
 import { findActiveP4SubmittedReviews, recordP4SubmittedReview, type ExecP4, type P4Record } from '../../meka-p4-host/index.js';
-import { snapshotWritableRoots } from '../../meka-p4-host/p4ReviewJournal.js';
+import { snapshotWritableRoots, withReviewJournal, type ReviewReceipt } from '../../meka-p4-host/p4ReviewJournal.js';
 import { P4CliDiagnostic } from '../../meka-p4-host/p4CliDiscovery.js';
 import { createMcprReviewProvider } from '../../meka-psb/mcprReviewProvider.js';
 import { listMekaReviewEvents } from '../../meka-psb/mekaReviewEventRing.js';
@@ -732,6 +732,86 @@ it('reads Swarm state and invalidates submitted index entries by exact CL or rev
   expect((await findActiveP4SubmittedReviews(indexed)).map(entry => entry.changelist)).toEqual([33]);
 });
 
+it('publishes an incremental shelf in a separate journal and reverts only the new file', async () => {
+  const h = await reviewFixture();
+  vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    const { pathname } = new URL(String(url));
+    if (pathname === '/api/v9/reviews') return Response.json({ reviews: [] });
+    if (pathname === '/api/v9/reviews/35/changes/') return new Response(null, { status: 204 });
+    if (init?.method === 'POST') expect(pathname).toBe('/api/v9/reviews/');
+    return Response.json({ review: { id: 35, changes: [31], state: 'needsReview', pending: true } });
+  }));
+  const ctx = { signal: new AbortController().signal, beforeDispatch() {} };
+  const { sessionId, targetKey: root, projectKey, jiraKey } = h.run;
+  const input = { originSessionId: sessionId, sessionId, directory: root, batchId: 'batch', projectKey, jiraKey,
+    description: 'ABC-1 Update data', paths: ['a.txt'], swarmReviewers: [] };
+  const initial = await publishNativeP4Review(h.deps, input, ctx);
+  if (initial.status !== 'created') throw new Error(initial.error);
+  await initial.bindRun(h.run.id, ctx);
+  await expect(initial.revertAfterShelve(ctx)).resolves.toEqual({ status: 'reverted', revertedCount: 1 });
+
+  const runKey = digest(JSON.stringify([h.run.id, sessionId, projectKey]));
+  const roots = await snapshotWritableRoots([root]);
+  const readAlias = () => withReviewJournal(h.deps.journalDirectory, runKey, roots,
+    async (entry: (ReviewReceipt & { publicationJournalId?: string }) | undefined) => entry?.publicationJournalId);
+  const previousJournalId = await readAlias();
+  expect(previousJournalId).toMatch(/^native:/u);
+
+  const newDisk = path.join(root, 'b.txt');
+  const newDepot = '//depot/b.txt';
+  let newCl = 'default';
+  let newShelf: string | undefined;
+  await writeFile(newDisk, 'additional');
+  const baseExec = h.execP4.getMockImplementation()!;
+  h.execP4.mockImplementation(async (args, options) => {
+    const [command, flag] = args;
+    const last = args.at(-1)!;
+    if (command === 'fstat' && flag === '-Rs' && newShelf !== undefined) return [{ depotFile: '//depot/a.txt' }, { depotFile: newDepot }];
+    if (command === 'fstat' && last === newDisk) {
+      if (args.includes('-Ro') && (!newCl || (args.includes('-e') && args[args.indexOf('-e') + 1] !== newCl))) return [];
+      return [{ depotFile: newDepot, clientFile: newDisk, type: 'text', haveRev: '1', ...(newCl ? { action: 'edit', change: newCl } : {}) }];
+    }
+    if (command === 'reopen' && last === newDepot) { newCl = args[2]; return []; }
+    if (command === 'shelve' && flag === '-f') { newShelf = await readFile(newDisk, 'utf8'); return []; }
+    if (command === 'describe' && flag === '-S' && newShelf !== undefined) {
+      const [row] = await baseExec(args, options);
+      return [{ ...row, depotFile1: newDepot, action1: 'edit', type1: 'text' }];
+    }
+    if (command === 'where') return [{ depotFile: '//depot/a.txt', path: h.disk }];
+    if (command === 'print' && last.startsWith(newDepot)) {
+      await writeFile(args[3], last.includes('@=') ? newShelf! : 'base');
+      return [];
+    }
+    if (command === 'revert' && last === newDepot) { await writeFile(newDisk, 'base'); newCl = ''; return []; }
+    return baseExec(args, options);
+  });
+  const updated = await publishNativeP4Review(h.deps, { ...input, paths: ['b.txt'], reuseChangelist: 31,
+    reuseMode: 'extend', existingReviewId: '35', expectedRevision: 2 }, ctx);
+  if (updated.status !== 'created') throw new Error(updated.error);
+  expect(updated.externalP4Review).toMatchObject({ changelist: 31, reviewId: '35',
+    fileDigests: { 'a.txt': digest('first'), 'b.txt': digest('additional') } });
+  expect(updated.externalP4Review.shelfRevision).not.toBe(initial.externalP4Review.shelfRevision);
+  expect(await readAlias()).toBe(previousJournalId);
+  await updated.bindRun(h.run.id, ctx);
+  const updateJournalId = await readAlias();
+  expect(updateJournalId).toMatch(/^native:/u);
+  expect(updateJournalId).not.toBe(previousJournalId);
+  await expect(updated.revertAfterShelve(ctx)).resolves.toEqual({ status: 'reverted', revertedCount: 1 });
+  expect(h.execP4.mock.calls.filter(([args]) => args[0] === 'shelve').map(([args]) => args)).toEqual([
+    ['shelve', '-c', '31', '-Af', '//depot/a.txt'], ['shelve', '-f', '-c', '31', '-Af', newDepot],
+  ]);
+  expect(h.execP4.mock.calls.filter(([args]) => args[0] === 'revert').map(([args]) => args.at(-1))).toEqual(['//depot/a.txt', newDepot]);
+  const proofPaths = await withReviewJournal(h.deps.journalDirectory, updateJournalId!, roots,
+    async receipt => receipt?.postShelveRevert?.files.map(file => file.path));
+  expect(proofPaths).toEqual(['a.txt', 'b.txt']);
+  await expect(findActiveP4SubmittedReviews({ journalDirectory: h.deps.journalDirectory, root, writableRoots: roots,
+    identity: { server: '|p4.example:1666', client: 'client', owner: 'user' } })).resolves.toMatchObject([
+    { changelist: 31, reviewId: '35', files: { 'a.txt': digest('first'), 'b.txt': digest('additional') } },
+  ]);
+  expect(h.shelves.get('31')).toBe('first');
+  expect(newShelf).toBe('additional');
+});
+
 it.each([false, true])('links native publication to PSB for later cleanup (local revert: %s)', async restore => {
   const h = await reviewFixture();
   vi.stubGlobal('fetch', vi.fn(async (raw: string | URL | Request, init?: RequestInit) => {
@@ -1134,7 +1214,7 @@ it.each(['previousReviewId', 'receipt'] as const)('shelves before local checks a
       expect(String(init?.body)).toBe('change=31&mode=replace');
       return new Response(null, { status: 204 });
     }
-    return Response.json({ review: { id: 55, changes: [31] } });
+    return Response.json({ review: { id: 55, changes: [31], state: 'needsReview', pending: true } });
   });
   vi.stubGlobal('fetch', fetch);
   expect(await f.prepare()).toMatchObject({ ok: true, result: { changelist: 31 } });

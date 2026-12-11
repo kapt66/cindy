@@ -147,7 +147,11 @@ const batch = z.strictObject({
     submitSummary: z.string().max(200).transform(summary => summary.replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim()).optional(),
     description: z.string().max(4000).transform(value => cleanReviewScopeDetail(value, 4000)).optional(),
     allowReopenFromChangelists: z.array(z.number().int().positive()).max(4096).optional(),
-  })).min(1).max(32),
+    submissionMode: z.enum(['create', 'update']).optional(), updateRunId: id.optional(),
+    expectedRevision: z.number().int().nonnegative().optional(),
+  }).refine(item => item.submissionMode !== 'update' || item.updateRunId !== undefined, { path: ['updateRunId'] })
+    .transform(({ updateRunId, expectedRevision, ...item }) => item.submissionMode === 'update'
+      ? { ...item, updateRunId, expectedRevision } : item)).min(1).max(32),
 });
 const diffEnvelope = z.object({ diff: z.unknown() }).loose();
 const diffPayload = z.object({ text: z.unknown() }).loose();
