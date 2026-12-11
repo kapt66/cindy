@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { toast } from '@/lib/toast';
 
-import type { MekaReviewDiagnosticsReport } from '../../../../shared/meka-review-diagnostics';
+import { renderMekaReviewDiagnosticsMarkdown, type MekaReviewDiagnosticsReport } from '../../../../shared/meka-review-diagnostics';
 import type { MekaReviewSubmitBridge } from '../../../../shared/meka-review-submit';
 import { MekaReviewDiagnosticsDialog } from '../MekaReviewDiagnosticsDialog';
 
@@ -91,14 +91,22 @@ describe('MekaReviewDiagnosticsDialog', () => {
     const bridge = setup();
     const user = userEvent.setup();
     const local: MekaReviewDiagnosticsReport = { ...report, scope: 'local', bottlenecks: [], sections: { ...report.sections, guestLocal: undefined } };
+    local.sections.aiScopeAnalysis = { ...healthy, data: [{ ts: report.generatedAt, sessionId: 'task-1', durationMs: 20,
+      mode: 'one-shot', status: 'EMPTY', jiraKey: 'SAGA-101', analysisHint: 'Focus on login.', providerId: 'fixture', model: 'fixture-model',
+      routeSource: 'utility', routeSkips: [], inRepos: 1, inFiles: 1, outRepos: 0, outFiles: 0,
+      userPrompt: 'Model prompt for login review', turns: [], result: { repos: [] },
+    }] };
+    local.markdown = renderMekaReviewDiagnosticsMarkdown(local);
     bridge.diagnose.mockResolvedValueOnce(local);
     render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={vi.fn()} />);
     await screen.findByText('未发现明显阻塞卡点');
+    await user.click(screen.getByText('AI 分析详情'));
+    expect(within(screen.getByText('AI 分析详情').closest('details')!).getByText(/Model prompt for login review/u)).toBeTruthy();
     expect(screen.queryByText('共享访客本地状态')).toBeNull();
     const dialog = screen.getByRole('dialog');
     const dialogText = dialog.textContent;
     await user.click(screen.getByRole('button', { name: '复制 Markdown' }));
-    expect(await navigator.clipboard.readText()).toBe(report.markdown);
+    expect(await navigator.clipboard.readText()).toBe(local.markdown);
     expect(toast.success).toHaveBeenNthCalledWith(1, '已复制 Markdown 诊断报告');
     expect(dialog.textContent).toBe(dialogText);
     await user.click(screen.getByRole('button', { name: '复制 JSON' }));
@@ -106,7 +114,7 @@ describe('MekaReviewDiagnosticsDialog', () => {
     expect(toast.success).toHaveBeenNthCalledWith(2, '已复制 JSON 诊断报告');
     expect(dialog.textContent).toBe(dialogText);
     await user.click(screen.getByRole('button', { name: '保存文件' }));
-    expect(bridge.saveDiagnostics).toHaveBeenCalledExactlyOnceWith({ format: 'markdown', content: report.markdown });
+    expect(bridge.saveDiagnostics).toHaveBeenCalledExactlyOnceWith({ format: 'markdown', content: local.markdown });
     expect(dialog.textContent).toBe(dialogText);
     expect(toast.success).toHaveBeenNthCalledWith(3, '已保存诊断文件');
     expect(toast.success).toHaveBeenCalledTimes(3);

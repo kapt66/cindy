@@ -1,3 +1,4 @@
+import { encodeCatalogModelPin } from '../../shared/catalogModelPin.js';
 import { auxiliaryNoticeOperation, type AuxiliaryNoticeOperation } from '../../shared/auxiliaryModelHealth.js';
 import { attachUpstreamMessage, extractUpstreamMessage, errorFrames, copyUpstreamDetail } from './auxiliaryUpstreamError.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -90,6 +91,7 @@ export interface AuxiliaryToolRoute extends UtilityTextDispatchRoute {
 }
 
 type DirectUtilityOptions = UtilityTextRequestOptions & {
+  respectExplicitRouteHealth?: boolean;
   executeToolLoop?: (route: AuxiliaryToolRoute) => Promise<'completed' | 'unsupported' | 'failed'>;
 };
 
@@ -522,7 +524,7 @@ async function requestUtilityText(
 
 async function requestExplicitUtilityText(
   prompt: string,
-  opts: UtilityTextRequestOptions & { providerId: string },
+  opts: DirectUtilityOptions & { providerId: string },
 ): Promise<UtilityTextResult> {
   const providerId = opts.providerId.trim();
   const explicitModel = opts.model?.trim();
@@ -539,11 +541,33 @@ async function requestExplicitUtilityText(
     });
     return { ok: false, reason: 'no_candidate', attempts: [] };
   }
-  return requestExplicitProviderText(prompt, {
-    ...opts,
-    providerId,
-    ...(explicitModel === undefined ? {} : { model: explicitModel }),
-  });
+  const request = { ...opts, providerId, ...(explicitModel === undefined ? {} : { model: explicitModel }) };
+  if (!opts.respectExplicitRouteHealth || opts.bypassAuxiliaryModelHealth || !explicitModel) return requestExplicitProviderText(prompt, request);
+
+  const provider = getCatalog().providers.find(item => item.id === providerId);
+  const agentKind = opts.agentKind ?? provider?.agents.find(agent => provider.models[agent]?.some(model => model.id === explicitModel));
+  if (!agentKind) return requestExplicitProviderText(prompt, request);
+  const route = { providerId, model: explicitModel, agentKind };
+  const ref = encodeCatalogModelPin(route);
+  const owner = activeOwnerScopeKey();
+  const routeCurrent = captureAuxiliaryRoutes([ref]);
+  const observe = ports.captureAuxiliaryHealthObserver?.();
+  const claims: (() => void)[] = [];
+  try {
+    if (ports.isAuxiliaryModelTemporarilyUnavailable?.(providerId, explicitModel, ref, release => claims.push(release))) {
+      return { ok: false, reason: 'no_candidate', attempts: [] };
+    }
+    const result = await requestExplicitProviderText(prompt, { ...request, ...route });
+    if (observe && !opts.signal?.aborted && !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey() && routeCurrent() &&
+      (result.ok || result.attempts.some(attempt => attempt.status === 'failed'))) {
+      try {
+        if (!opts.beforeDispatch || await opts.beforeDispatch(route)) observe({ ...result, auxiliaryRef: ref,
+          attempts: result.attempts?.map(attempt => ({ ...attempt, auxiliaryRef: ref })) } as UtilityTextResult,
+        { routeGuards: new Map([[ref, routeCurrent]]) });
+      } catch { log.warn('explicit utility model health observer interrupted'); }
+    }
+    return result;
+  } finally { for (const release of claims) release(); }
 }
 
 const DEDICATED_AUTO_REVIEW_MAX_TOKENS = 384;
@@ -1166,7 +1190,7 @@ async function requestToolProvider(route: UtilityTextDispatchRoute, providerId: 
 
 async function requestExplicitProviderText(
   prompt: string,
-  opts: UtilityTextRequestOptions & { providerId: string },
+  opts: DirectUtilityOptions & { providerId: string },
 ): Promise<UtilityTextResult> {
   const provider = getCatalog().providers.find((item) => item.id === opts.providerId);
   const agentKind = opts.agentKind ?? inferProviderAgent(provider);
@@ -1240,6 +1264,10 @@ async function requestExplicitProviderText(
         reason: 'model_unavailable',
       }],
     };
+  }
+
+  if (opts.executeToolLoop) {
+    return requestToolProvider({ providerId: provider.id, agentKind, model }, provider.id, undefined, opts);
   }
 
   const routeSnapshot = providerRouteSnapshot(provider, agentKind, selectedRouting, catalogModel);

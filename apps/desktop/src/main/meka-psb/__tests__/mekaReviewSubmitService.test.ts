@@ -831,7 +831,7 @@ describe('Meka review submission', () => {
     await expect(service.analyzeScope({ requestId: 'analysis-1', sessionId: originSessionId,
       jira: { key: jiraKey, summary: 'Game startup', status: 'Open' }, candidates: [spoofed], analysisHint })).resolves.toMatchObject({ ok: true });
     expect(requestAuxiliaryText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      userPrompt: expect.stringContaining(JSON.stringify({ userAnalysisHint: analysisHint }).slice(1, -1)),
+      userPrompt: expect.stringContaining('<user-analysis-hint>\n' + analysisHint + '\n</user-analysis-hint>'),
     }));
     expect(deps.readCandidateDiff).toHaveBeenCalledExactlyOnceWith(originSessionId, candidates[0], 'game.ts', expect.anything());
     const trace = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'analyze-scope-trace');

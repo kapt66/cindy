@@ -240,7 +240,7 @@ export function MekaReviewRepoFilesDialog({
             </div>
             <Dialog.Description className="flex items-center gap-2 text-13 text-[var(--text-secondary)]">
               <span className="truncate" title={currentRepo.canonicalDir ?? currentRepo.depotRoot ?? currentRepo.repoKey}>{currentRepo.displayName}</span>
-              <Badge>{repoKindLabel(t, currentRepo.repoKind)}</Badge>
+              <Badge>{isP4 ? repoKindLabel(t, currentRepo.repoKind) : 'Git'}</Badge>
             </Dialog.Description>
             <SearchInput value={query} onChange={setQuery} placeholder={searchLabel} aria-label={searchLabel} />
             <div className="flex flex-wrap items-center justify-between gap-2">

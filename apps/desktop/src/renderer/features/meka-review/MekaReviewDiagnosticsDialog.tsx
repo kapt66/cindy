@@ -140,6 +140,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     sessionAndRepos: t('mekaReviewSubmit.diagSessionRepos', '任务与仓库'),
     p4Cli: t('mekaReviewSubmit.diagP4', 'P4 CLI'),
     recentEvents: t('mekaReviewSubmit.diagEvents', '近期事件'),
+    aiScopeAnalysis: t('mekaReviewSubmit.diagAiScopeAnalysis', 'AI 分析详情'),
     hostLogs: t('mekaReviewSubmit.diagHostLogs', '宿主日志'),
     pluginRuntime: t('mekaReviewSubmit.diagPlugin', '插件运行状态'),
     psbRuns: t('mekaReviewSubmit.diagPsbRuns', 'PSB 提审单'),

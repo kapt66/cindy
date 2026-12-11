@@ -27146,6 +27146,7 @@
     "diagStatusUnavailable": "不可用",
     "diagEnvironment": "环境与 PSB",
     "diagSessionRepos": "任务与仓库",
+    "diagAiScopeAnalysis": "AI 分析详情",
     "diagP4": "P4 CLI",
     "diagEvents": "近期事件",
     "diagHostLogs": "宿主日志",

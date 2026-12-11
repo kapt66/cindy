@@ -27143,6 +27143,7 @@
     "diagStatusUnavailable": "Tidak tersedia",
     "diagEnvironment": "Lingkungan dan PSB",
     "diagSessionRepos": "Tugas dan repositori",
+    "diagAiScopeAnalysis": "Detail analisis AI",
     "diagP4": "P4 CLI",
     "diagEvents": "Peristiwa terkini",
     "diagHostLogs": "Log host",

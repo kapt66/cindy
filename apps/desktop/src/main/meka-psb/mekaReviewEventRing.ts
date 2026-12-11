@@ -42,9 +42,22 @@ export function redactMekaReviewDiagnosticText(value: string, home = homedir(), 
 
 const eventSources = new Set<MekaReviewDiagnosticEventEntry['source']>(['ipc', 'meka-p4', 'shared-proxy', 'plugin']);
 
+export type MekaReviewScopeRouteSource = 'plugin' | 'session' | 'utility';
+export type MekaReviewScopeRouteSkipReason = 'unconfigured' | 'unavailable' | 'unsupported' | 'failed' | 'duplicate';
+export type MekaReviewScopeRouteSkip = `${Exclude<MekaReviewScopeRouteSource, 'utility'>}:${MekaReviewScopeRouteSkipReason}`;
+export const MEKA_REVIEW_SCOPE_TRACE_MAX_LENGTH = 640;
+
 export interface MekaReviewScopeTrace {
   mode: 'tool-loop' | 'oneshot-fallback';
   route?: string;
+  routeSource?: MekaReviewScopeRouteSource;
+  routeSkips?: MekaReviewScopeRouteSkip[];
+  hintLen?: number;
+  sessionLen?: number;
+  inRepos?: number;
+  inFiles?: number;
+  outRepos?: number;
+  outFiles?: number;
   fallback?: 'no-native-route';
   prefetch?: { reads: number; bytes: number };
   retries?: number;
@@ -64,8 +77,11 @@ export function recordMekaReviewScopeTrace(trace: MekaReviewScopeTrace, sessionI
     [ms ?? Math.round(performance.now() - started), reads, bytes, repos, submit]);
   const summary = { mode: trace.mode, status, turns: rounds.length, rounds, fallback: trace.fallback,
     retry: trace.rounds.some(round => round.rejected) ? 'invalid_scope' : undefined,
-    retries: trace.retries || undefined, pre: trace.prefetch ? [trace.prefetch.reads, trace.prefetch.bytes] : undefined };
-  const remaining = 320 - JSON.stringify({ ...summary, route: '' }).length;
+    retries: trace.retries || undefined, pre: trace.prefetch ? [trace.prefetch.reads, trace.prefetch.bytes] : undefined,
+    routeSource: trace.routeSource, routeSkips: trace.routeSkips?.slice(0, 4),
+    hintLen: trace.hintLen ?? 0, sessionLen: trace.sessionLen ?? 0, inRepos: trace.inRepos ?? 0,
+    inFiles: trace.inFiles ?? 0, outRepos: trace.outRepos ?? 0, outFiles: trace.outFiles ?? 0 };
+  const remaining = MEKA_REVIEW_SCOPE_TRACE_MAX_LENGTH - JSON.stringify({ ...summary, route: '' }).length;
   const message = JSON.stringify({ ...summary, route: trace.route && remaining > 0 ? trace.route.slice(0, remaining) : undefined });
   recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'ipc', action: 'analyze-scope-trace', sessionId, durationMs,
     ok: status === 'OK', timedOut: status === 'TIMEOUT', errorCode: status === 'OK' ? undefined : status, message });

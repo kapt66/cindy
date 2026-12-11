@@ -27146,6 +27146,7 @@
     "diagStatusUnavailable": "사용 불가",
     "diagEnvironment": "환경 및 PSB",
     "diagSessionRepos": "작업 및 저장소",
+    "diagAiScopeAnalysis": "AI 분석 세부 정보",
     "diagP4": "P4 CLI",
     "diagEvents": "최근 이벤트",
     "diagHostLogs": "호스트 로그",

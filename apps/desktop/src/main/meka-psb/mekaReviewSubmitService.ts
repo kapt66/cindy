@@ -18,6 +18,7 @@ import { P4_SCAN_TIMEOUT_MS, type P4ScanOptions } from '../meka-p4-host/p4Atomic
 import { resolveMcprPublishBranches } from './mcprReviewProvider.js';
 import { recordMekaReviewEvent, recordMekaReviewScopeTrace, type MekaReviewScopeTrace } from './mekaReviewEventRing.js';
 import { analyzeMekaReviewScope, type MekaReviewScopeAnalyzerDeps } from './mekaReviewScopeAnalyzer.js';
+import { beginMekaReviewScopeTranscript } from './mekaReviewScopeTranscriptStore.js';
 import type { RemoteProjectReviewProvider, RemoteProjectReviewReceipt, RemoteProjectReviewScan } from './remoteProjectReviewProvider.js';
 
 type RepoIdentity = Pick<MekaReviewCandidateRepo, 'targetType' | 'repoKey' | 'targetKey'>;
@@ -831,8 +832,10 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       const started = performance.now();
       const trace: MekaReviewScopeTrace = { mode: 'tool-loop', rounds: [] };
       let status: Parameters<typeof recordMekaReviewScopeTrace>[3] = 'FAILED';
+      const transcript = beginMekaReviewScopeTranscript({ sessionId: params.sessionId, jiraKey: params.jira.key, analysisHint: params.analysisHint });
+      let result: Awaited<ReturnType<typeof analyzeMekaReviewScope>> | undefined;
       try {
-        const result = await withRequest('analyze-scope', params.requestId, async ctx => {
+        result = await withRequest('analyze-scope', params.requestId, async ctx => {
           const { originScope } = await deps.readOrigin(params.sessionId, ctx);
           ctx.beforeDispatch();
           const list = discovered.get(params.sessionId);
@@ -853,7 +856,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               signal,
               beforeDispatch() { signal.throwIfAborted(); ctx.beforeDispatch(); },
             }),
-          }, ctx.signal, trace);
+          }, ctx.signal, trace, transcript);
           ctx.beforeDispatch();
           if (!options?.shared) return result;
           const targetKeys = new Map(candidates.map(row => [row.targetKey, visibleTarget(row)]));
@@ -866,6 +869,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         if (isIpcError(error) && error.code === 'MEKA_REVIEW_TIMEOUT') status = 'TIMEOUT';
         throw error;
       } finally {
+        transcript.finish(trace, status, result);
         recordMekaReviewScopeTrace(trace, params.sessionId, Math.round(performance.now() - started), status);
       }
     },

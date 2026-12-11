@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { formatMekaReviewDiagnosticsForAgent } from '../../../shared/meka-review-diagnostics.js';
+import type { MekaReviewScopeTranscript } from '../../../shared/meka-review-diagnostics.js';
 import type { HostDiagnosticsCoreDeps } from '../../diagnostics/hostDiagnosticsCore.js';
 import { collectMekaReviewDiagnostics } from '../mekaReviewDiagnosticsService.js';
 import { recordMekaReviewEvent } from '../mekaReviewEventRing.js';
@@ -98,6 +99,54 @@ describe('Meka review diagnostics', () => {
         sessionAndRepos: { status: 'timeout', durationMs: 8_000, data: null },
       } });
     } finally { vi.useRealTimers(); }
+  });
+
+  it('includes scoped transcripts in Markdown and JSON and leaves the agent summary free of prompt content', async () => {
+    const record: MekaReviewScopeTranscript = {
+      ts: event.ts, sessionId: 'current', jiraKey: 'SAGA-101', analysisHint: 'Focused review',
+      mode: 'tool-loop', status: 'EMPTY', durationMs: 4, inRepos: 1, inFiles: 1, outRepos: 0, outFiles: 0,
+      systemPrompt: 'Full system instructions', userPrompt: 'Full user instructions', routeSkips: [], turns: [], result: { repos: [] },
+    };
+    const aiScopeAnalysis = vi.fn(() => [record, { ...record, sessionId: 'other', userPrompt: 'Other session prompt' }]);
+    const report = await collectMekaReviewDiagnostics({ sessionId: 'current' }, { aiScopeAnalysis }, { scope: 'shared_guest' });
+    expect(report.sections.aiScopeAnalysis?.data).toEqual([record]);
+    expect(report.markdown).toContain('## aiScopeAnalysis');
+    expect(report.markdown).toContain('Full user instructions');
+    expect(JSON.parse(JSON.stringify(report)).sections.aiScopeAnalysis.data).toEqual([record]);
+    expect(JSON.stringify(report)).not.toContain('Other session prompt');
+    expect(formatMekaReviewDiagnosticsForAgent(report)).not.toContain('Full system instructions');
+    const unscoped = await collectMekaReviewDiagnostics({}, { aiScopeAnalysis }, { scope: 'shared_guest' });
+    expect(unscoped.sections.aiScopeAnalysis).toBeUndefined();
+    expect(aiScopeAnalysis).toHaveBeenCalledOnce();
+  });
+
+  it('redacts host paths from every guest transcript field while preserving surrounding context', async () => {
+    const windows = 'C:\\Workspace\\Private Checkout\\game.ts';
+    const unix = '/Users/fixture/private/game.ts';
+    const unc = '\\\\fixture\\share\\private\\game.ts';
+    const homeDir = '/Volumes/fixture-home';
+    const record: MekaReviewScopeTranscript = {
+      ts: event.ts, sessionId: 'current', jiraKey: 'SAGA-101', analysisHint: 'Read ' + unix + '\nKeep this line',
+      mode: 'tool-loop', status: 'OK', durationMs: 4, inRepos: 1, inFiles: 1, outRepos: 1, outFiles: 1,
+      systemPrompt: 'Review changed files.', userPrompt: JSON.stringify({ targetKey: 'local_p4:' + windows }), routeSkips: [],
+      turns: [{ round: 1, durationMs: 2, mode: 'tool-loop', thinking: 'Check ' + unc,
+        toolCalls: [{ name: 'read_diff', arguments: JSON.stringify({ targetKey: windows, path: 'src/game.ts' }) }],
+        toolResults: [{ name: 'read_diff', ok: true, content: 'file://' + unix + '\n+ ordinary diff text' }] }],
+      result: { repos: [{ repoKey: 'p4:GAME', selectedPaths: [unix], summary: 'Review game', detail: 'File: ' + homeDir + '/game.ts' }] },
+    };
+    const report = await collectMekaReviewDiagnostics({ sessionId: 'current' }, { aiScopeAnalysis: () => [record], homeDir }, { scope: 'shared_guest' });
+    const [projected] = report.sections.aiScopeAnalysis!.data!;
+    expect(projected).toMatchObject({ analysisHint: 'Read <path>\nKeep this line', userPrompt: '{"targetKey":"local_p4:<path>"}',
+      turns: [{ thinking: 'Check <path>', toolCalls: [{ arguments: '{"targetKey":"<path>","path":"src/game.ts"}' }],
+        toolResults: [{ content: '<path>\n+ ordinary diff text' }] }],
+      result: { repos: [{ selectedPaths: ['<path>'], detail: 'File: <path>' }] },
+    });
+    for (const content of [JSON.stringify(report), report.markdown]) {
+      expect(content).toContain('<path>');
+      expect(content).not.toMatch(/Workspace|Private Checkout|\/Users\/|fixture-home|share\\/u);
+    }
+    const local = await collectMekaReviewDiagnostics({ sessionId: 'current' }, { aiScopeAnalysis: () => [record], homeDir });
+    expect(local.sections.aiScopeAnalysis?.data).toEqual([record]);
   });
 
   it('ranks actionable bottlenecks and identifies the real manual approval stage', async () => {

@@ -1,18 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { listMekaReviewEvents, MEKA_REVIEW_SCOPE_TRACE_MAX_LENGTH, mekaReviewTraceRoute, recordMekaReviewEvent,
+  recordMekaReviewScopeTrace, redactMekaReviewDiagnosticText } from '../mekaReviewEventRing.js';
 import type { MekaReviewDiagnosticEventEntry } from '../../../shared/meka-review-diagnostics.js';
-
-async function freshRing() {
-  vi.resetModules();
-  return import('../mekaReviewEventRing.js');
-}
 
 const entry: MekaReviewDiagnosticEventEntry = {
   ts: '2026-12-10T08:00:00.000Z', source: 'ipc', action: 'list-candidates', sessionId: 'session-a', ok: false,
 };
 
 describe('Meka review event ring', () => {
-  it('keeps the newest 100 entries and filters before applying the limit', async () => {
-    const { recordMekaReviewEvent, listMekaReviewEvents } = await freshRing();
+  it('keeps the newest 100 entries and filters before applying the limit', () => {
     for (let index = 0; index < 105; index++) {
       recordMekaReviewEvent({ ...entry, action: 'request-' + index, sessionId: index % 2 ? 'session-a' : 'session-b' });
     }
@@ -26,8 +22,7 @@ describe('Meka review event ring', () => {
     expect(listMekaReviewEvents({ sessionId: 'session-a', limit: 1 })[0].action).toBe('request-103');
   });
 
-  it('evicts by UTF-8 bytes, including JSON escaping overhead', async () => {
-    const { recordMekaReviewEvent, listMekaReviewEvents } = await freshRing();
+  it('evicts by UTF-8 bytes, including JSON escaping overhead', () => {
     for (let index = 0; index < 100; index++) {
       recordMekaReviewEvent({ ...entry, action: 'request-' + index, message: '诊断🛠"'.repeat(220) });
     }
@@ -38,8 +33,7 @@ describe('Meka review event ring', () => {
     expect(events.every(event => !/[\uD800-\uDBFF]$/u.test(event.message ?? ''))).toBe(true);
   });
 
-  it('redacts credentials and content before recording a message', async () => {
-    const { recordMekaReviewEvent, listMekaReviewEvents } = await freshRing();
+  it('redacts credentials and content before recording a message', () => {
     const values = [
       'Bearer hidden-bearer', 'eyJhidden.jwt.secret', 'Cookie: hidden-cookie', 'P4PASSWD=hidden-pass',
       'P4TICKETS=/home/hidden-user/hidden-tickets', '{\\"leaseToken\\":\\"hidden-lease\\"}',
@@ -54,24 +48,25 @@ describe('Meka review event ring', () => {
     expect(result).toContain('<redacted:content>');
   });
 
-  it('keeps an eight-turn analysis trace readable in diagnostics and masks unsafe route IDs', async () => {
-    const { listMekaReviewEvents, mekaReviewTraceRoute, recordMekaReviewScopeTrace, redactMekaReviewDiagnosticText } = await freshRing();
+  it('keeps an eight-turn analysis trace readable in diagnostics and masks unsafe route IDs', () => {
     const route = mekaReviewTraceRoute('cindy-ai', 'git/path/sk-fixture');
     expect(route).toBe('cindy-ai/<redacted>');
     expect(mekaReviewTraceRoute('xd', 'C:/private-model')).toBe('xd/<redacted>');
-    recordMekaReviewScopeTrace({ mode: 'tool-loop', route, prefetch: { reads: 6, bytes: 12000 }, retries: 2,
+    recordMekaReviewScopeTrace({ mode: 'tool-loop', route, routeSource: 'utility', routeSkips: ['plugin:unavailable', 'session:unsupported'],
+      hintLen: 1000, sessionLen: 3072, inRepos: 12, inFiles: 100, outRepos: 0, outFiles: 0, prefetch: { reads: 6, bytes: 12000 }, retries: 2,
       rounds: Array.from({ length: 8 }, (_, i) => ({ started: 0, ms: 9999, reads: 2, bytes: 6400, repos: 3, submit: 1, rejected: i === 3 })),
     }, 'session-a', 80_000, 'TIMEOUT');
     const [event] = listMekaReviewEvents({ sessionId: 'session-a' });
     expect(event).toMatchObject({ ok: false, timedOut: true, durationMs: 80000 });
-    expect(JSON.parse(redactMekaReviewDiagnosticText(event.message!, undefined, 320))).toMatchObject({
-      mode: 'tool-loop', route, retry: 'invalid_scope', retries: 2, status: 'TIMEOUT', turns: 8,
+    expect(JSON.parse(redactMekaReviewDiagnosticText(event.message!, undefined, MEKA_REVIEW_SCOPE_TRACE_MAX_LENGTH))).toMatchObject({
+      mode: 'tool-loop', route, routeSource: 'utility', routeSkips: ['plugin:unavailable', 'session:unsupported'],
+      hintLen: 1000, sessionLen: 3072, inRepos: 12, inFiles: 100, outRepos: 0, outFiles: 0,
+      retry: 'invalid_scope', retries: 2, status: 'TIMEOUT', turns: 8,
     });
     expect(JSON.stringify(event)).not.toContain('sk-fixture');
   });
 
-  it('preserves HTTP origins and known routes while masking URL secrets and filesystem paths', async () => {
-    const { redactMekaReviewDiagnosticText } = await freshRing();
+  it('preserves HTTP origins and known routes while masking URL secrets and filesystem paths', () => {
     const clean = (value: string) => redactMekaReviewDiagnosticText(value, 'C:\\Users\\person');
     const origin = 'https://mekabot-test.meka.pawdy.fun';
     expect(clean(origin)).toBe(origin);

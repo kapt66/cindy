@@ -227,11 +227,16 @@ describe('MekaReviewSubmitDialog', () => {
     const footer = submit.closest('footer')!;
     const jiraField = screen.getByRole('region', { name: 'Jira 单' });
     const reviewerField = screen.getByRole('region', { name: '评审人' });
+    const reposField = screen.getByRole('region', { name: '仓库' });
+    const autoMerge = screen.getByRole('checkbox', { name: '自动合并' });
+    expect(jiraField.compareDocumentPosition(reviewerField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(reviewerField.compareDocumentPosition(reposField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(reposField.compareDocumentPosition(autoMerge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const missingStyle = 'ring-[color:color-mix(in_srgb,var(--text-danger)_25%,transparent)]';
     const primaryStyle = '[--button-face-bg:var(--accent-cta-bg-pure)]';
     const secondaryStyle = '[--button-face-bg:var(--surface-elevated)]';
     expect(within(footer).getAllByRole('button')).toEqual([cancel, analyze, submit]);
-    expect(within(screen.getByRole('region', { name: '仓库' })).getByRole('button', { name: '刷新仓库' })).toBeTruthy();
+    expect(within(reposField).getByRole('button', { name: '刷新仓库' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '添加仓库' })).toBeNull();
     expect(jiraField.classList.contains(missingStyle)).toBe(true);
     expect(reviewerField.classList.contains(missingStyle)).toBe(true);
@@ -244,6 +249,8 @@ describe('MekaReviewSubmitDialog', () => {
     expect(submit.disabled).toBe(true);
     await selectJira(user);
     expect(jiraField.classList.contains(missingStyle)).toBe(false);
+    const analysisHint = within(jiraField).getByRole('textbox', { name: 'AI 分析提示' });
+    expect(analysisHint.compareDocumentPosition(reviewerField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(submit.disabled).toBe(true);
     expect(submit.classList.contains(primaryStyle)).toBe(false);
     const readyAnalyze = within(footer).getByRole<HTMLButtonElement>('button', { name: 'AI 自动分析关联文件' });

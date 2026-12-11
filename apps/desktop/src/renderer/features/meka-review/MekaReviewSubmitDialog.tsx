@@ -748,6 +748,33 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
               )}
             </section>
 
+            <section aria-labelledby={reviewerHintId + '-label'} className={cn(FIELD_ROW, missingReviewer && MISSING_FIELD)}>
+              <div className="min-w-0 space-y-0.5">
+                <h3 id={reviewerHintId + '-label'} className={FIELD_LABEL}>{t('mekaReviewSubmit.fieldReviewers', '评审人')}</h3>
+                {missingReviewer && <p id={reviewerHintId} className={FIELD_HINT}>{t('mekaReviewSubmit.guideMissingReviewer', '请至少选择 1 位程序评审人')}</p>}
+                <div className="flex min-w-0 flex-wrap gap-1.5 empty:hidden">
+                  {task.reviewers.status === 'loading' && <span role="status" className="flex items-center gap-1.5 text-12 text-[var(--text-secondary)]"><Spinner size={12} />{t('mekaReviewSubmit.loadingReviewers', '正在加载评审人…')}</span>}
+                  {isTaskFailure(task.reviewers) && <div className="flex flex-wrap items-center gap-1.5">
+                    <span role="alert" className="break-words text-12 text-[var(--text-danger)]">{formatMekaReviewError(t, 'reviewers', task.reviewers)}</span>
+                    <Button variant="secondary" tone="quiet" size="sm" compact disabled={submitting} onClick={loadReviewers}>{t('mekaReviewSubmit.retry', '重试')}</Button>
+                  </div>}
+                  {reviewers.map((person) => (
+                    <Button key={person.email} variant="secondary" tone="quiet" size="xs" compact className="max-w-full" disabled={submitting} title={person.email} onClick={() => setReviewerSelection(reviewers.filter(({ email }) => email !== person.email))}>
+                      <span className="sr-only">{t('mekaReviewSubmit.clear', '清空')} </span>
+                      <span className="truncate">{person.name || person.email}</span><X size={12} aria-hidden="true" />
+                    </Button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex justify-end gap-1">
+                {reviewers.length > 0 && <Button tone="quiet" size="sm" compact disabled={submitting} onClick={() => setReviewerSelection([])}>{t('mekaReviewSubmit.clear', '清空')}</Button>}
+                <Button variant="secondary" tone="quiet" size="sm" compact aria-describedby={missingReviewer ? reviewerHintId : undefined}
+                  disabled={!bridge || !sessionId || submitting} onClick={(event) => openPicker({ type: 'reviewers' }, event.currentTarget)}>
+                  {reviewers.length ? t('mekaReviewSubmit.changeReviewers', '修改') : t('mekaReviewSubmit.selectReviewers', '选择评审人')}
+                </Button>
+              </div>
+            </section>
+
             <section aria-labelledby={reposHeadingId} className="min-w-0 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <h3 id={reposHeadingId} className={FIELD_LABEL}>{t('mekaReviewSubmit.fieldRepos', '仓库')}</h3>
@@ -813,33 +840,6 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
                     <Button variant="secondary" tone="quiet" size="sm" compact disabled={hasAnyLoading || Boolean(analysisDisabled)} onClick={analyze}>{t('mekaReviewSubmit.retry', '重试')}</Button>
                   </div>
                 )}
-              </div>
-            </section>
-
-            <section aria-labelledby={reviewerHintId + '-label'} className={cn(FIELD_ROW, missingReviewer && MISSING_FIELD)}>
-              <div className="min-w-0 space-y-0.5">
-                <h3 id={reviewerHintId + '-label'} className={FIELD_LABEL}>{t('mekaReviewSubmit.fieldReviewers', '评审人')}</h3>
-                {missingReviewer && <p id={reviewerHintId} className={FIELD_HINT}>{t('mekaReviewSubmit.guideMissingReviewer', '请至少选择 1 位程序评审人')}</p>}
-                <div className="flex min-w-0 flex-wrap gap-1.5 empty:hidden">
-                  {task.reviewers.status === 'loading' && <span role="status" className="flex items-center gap-1.5 text-12 text-[var(--text-secondary)]"><Spinner size={12} />{t('mekaReviewSubmit.loadingReviewers', '正在加载评审人…')}</span>}
-                  {isTaskFailure(task.reviewers) && <div className="flex flex-wrap items-center gap-1.5">
-                    <span role="alert" className="break-words text-12 text-[var(--text-danger)]">{formatMekaReviewError(t, 'reviewers', task.reviewers)}</span>
-                    <Button variant="secondary" tone="quiet" size="sm" compact disabled={submitting} onClick={loadReviewers}>{t('mekaReviewSubmit.retry', '重试')}</Button>
-                  </div>}
-                  {reviewers.map((person) => (
-                    <Button key={person.email} variant="secondary" tone="quiet" size="xs" compact className="max-w-full" disabled={submitting} title={person.email} onClick={() => setReviewerSelection(reviewers.filter(({ email }) => email !== person.email))}>
-                      <span className="sr-only">{t('mekaReviewSubmit.clear', '清空')} </span>
-                      <span className="truncate">{person.name || person.email}</span><X size={12} aria-hidden="true" />
-                    </Button>
-                  ))}
-                </div>
-              </div>
-              <div className="flex justify-end gap-1">
-                {reviewers.length > 0 && <Button tone="quiet" size="sm" compact disabled={submitting} onClick={() => setReviewerSelection([])}>{t('mekaReviewSubmit.clear', '清空')}</Button>}
-                <Button variant="secondary" tone="quiet" size="sm" compact aria-describedby={missingReviewer ? reviewerHintId : undefined}
-                  disabled={!bridge || !sessionId || submitting} onClick={(event) => openPicker({ type: 'reviewers' }, event.currentTarget)}>
-                  {reviewers.length ? t('mekaReviewSubmit.changeReviewers', '修改') : t('mekaReviewSubmit.selectReviewers', '选择评审人')}
-                </Button>
               </div>
             </section>
             <label className="flex cursor-pointer items-start gap-2 text-13 text-[var(--text-primary)]">

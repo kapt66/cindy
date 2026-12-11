@@ -73,6 +73,14 @@ describe('Meka review pickers', () => {
     expect(select).toHaveBeenCalledExactlyOnceWith({ key: 'APP-1', summary: 'First change', status: 'Open' });
   });
 
+  it.each(['git_root', 'git_submodule'] as const)('shows the same Git header badge for %s', (repoKind) => {
+    const { props } = setup();
+    const gitRepo = { ...repo, targetType: 'psb_remote_git' as const, repoKind };
+    render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={gitRepo} selectedPaths={[]} onConfirm={vi.fn()} />);
+    const header = screen.getByRole('heading', { name: '文件修改列表' }).closest('header')!;
+    expect(within(header).getByText('Git')).toBeTruthy();
+  });
+
   it('groups numbered CLs and excludes conflicting and locked files from group and bulk actions', () => {
     const { props } = setup();
     const confirm = vi.fn();

@@ -27154,6 +27154,7 @@
     "diagStatusUnavailable": "Unavailable",
     "diagEnvironment": "Environment and PSB",
     "diagSessionRepos": "Session and repositories",
+    "diagAiScopeAnalysis": "AI analysis details",
     "diagP4": "P4 CLI",
     "diagEvents": "Recent events",
     "diagHostLogs": "Host logs",

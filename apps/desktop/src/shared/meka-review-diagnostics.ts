@@ -27,6 +27,46 @@ export interface MekaReviewDiagnosticSection<T = unknown> {
   data: T | null;
 }
 
+export interface MekaReviewScopeTranscript {
+  ts: string;
+  sessionId: string;
+  durationMs: number;
+  mode: 'tool-loop' | 'one-shot';
+  status: 'OK' | 'EMPTY' | 'FAILED' | 'NO_MODEL' | 'PARSE_ERROR' | 'ABORTED' | 'TIMEOUT';
+  jiraKey: string;
+  analysisHint: string;
+  providerId?: string;
+  model?: string;
+  routeSource?: 'plugin' | 'session' | 'utility';
+  routeSkips: string[];
+  inRepos: number;
+  inFiles: number;
+  outRepos: number;
+  outFiles: number;
+  systemPrompt?: string;
+  userPrompt?: string;
+  turns: Array<{
+    round: number;
+    durationMs: number;
+    mode: MekaReviewScopeTranscript['mode'];
+    routeSource?: MekaReviewScopeTranscript['routeSource'];
+    providerId?: string;
+    model?: string;
+    systemPrompt?: string;
+    userPrompt?: string;
+    text?: string;
+    thinking?: string;
+    toolCalls: Array<{ name: string; arguments: string }>;
+    toolResults: Array<{ name: string; ok: boolean; content: string }>;
+  }>;
+  result: {
+    summary?: string;
+    errorCode?: string;
+    repos: Array<{ repoKey: string; selectedPaths: string[]; summary: string; detail: string }>;
+  };
+  truncated?: '[truncated]';
+}
+
 export interface MekaReviewDiagnosticsRequest {
   sessionId?: string | null;
   deviceId?: string | null;
@@ -51,6 +91,7 @@ export interface MekaReviewDiagnosticsReport {
     hostLogs: MekaReviewDiagnosticSection<{ lines: string[]; truncated: boolean }>;
     pluginRuntime: MekaReviewDiagnosticSection<Record<string, unknown>>;
     psbRuns: MekaReviewDiagnosticSection<Record<string, unknown>>;
+    aiScopeAnalysis?: MekaReviewDiagnosticSection<MekaReviewScopeTranscript[]>;
     guestLocal?: MekaReviewDiagnosticSection<Record<string, unknown>>;
   };
   markdown: string;
@@ -83,7 +124,8 @@ export function renderMekaReviewDiagnosticsMarkdown(report: MekaReviewDiagnostic
 }
 
 export function formatMekaReviewDiagnosticsForAgent(report: MekaReviewDiagnosticsReport): string {
-  const markdown = renderMekaReviewDiagnosticsMarkdown(report);
+  const { aiScopeAnalysis: _aiScopeAnalysis, ...sections } = report.sections;
+  const markdown = renderMekaReviewDiagnosticsMarkdown({ ...report, sections });
   const encoder = new TextEncoder();
   const byteLimit = 48_000;
   const { schemaVersion, scope, timedOut, bottlenecks } = report;

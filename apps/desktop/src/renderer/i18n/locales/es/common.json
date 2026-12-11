@@ -27169,6 +27169,7 @@
     "diagStatusUnavailable": "No disponible",
     "diagEnvironment": "Entorno y PSB",
     "diagSessionRepos": "Tarea y repositorios",
+    "diagAiScopeAnalysis": "Detalles del análisis de IA",
     "diagP4": "CLI de P4",
     "diagEvents": "Eventos recientes",
     "diagHostLogs": "Registros del host",

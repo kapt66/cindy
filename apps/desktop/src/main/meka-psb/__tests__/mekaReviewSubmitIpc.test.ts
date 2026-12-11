@@ -5,6 +5,7 @@ import type { IpcMainInvokeEvent } from 'electron';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MCP_APPS_INVOKE } from '../../../shared/mcpApps.js';
 import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../../shared/meka-review-submit.js';
+import type { AuxiliaryToolRoute, UtilityTextDispatchRoute } from '../../utility-model/oneShotCandidatesCore.js';
 import type { McprCallRequest } from '../../../shared/mcpr-plugin-capability.js';
 import { SHARED_MEKA_REVIEW_PROXY_OP } from '../../mcp-apps/sharedMekaReview.js';
 import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
@@ -15,7 +16,9 @@ const mocks = vi.hoisted(() => ({
   appOnce: vi.fn(), abortP4: vi.fn(), assertTrusted: vi.fn(), showSaveDialog: vi.fn(), writeFile: vi.fn(), remoteInvoke: vi.fn(),
   access: vi.fn(), getLogTail: vi.fn(), requestSnapshot: vi.fn(), setDiagnosticsCollector: vi.fn(), owner: { userId: 'owner' },
   auth: vi.fn(), readOrigin: vi.fn(), capability: vi.fn(), workspaces: vi.fn(), scan: vi.fn(), remoteService: vi.fn(),
-  backend: vi.fn(), routerCapability: vi.fn(),
+  backend: vi.fn(), routerCapability: vi.fn(), ghosts: vi.fn(), receipt: vi.fn(), available: vi.fn(), config: vi.fn(),
+  querySessions: vi.fn(), sessionSummary: vi.fn(), explicit: vi.fn(), utility: vi.fn(), ownerSnapshot: vi.fn(),
+  invalidate: () => {},
 }));
 
 vi.mock('electron', () => ({ app: { once: mocks.appOnce, getVersion: () => '1.2.3' }, BrowserWindow: { fromWebContents: () => null },
@@ -25,10 +28,12 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendere
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseDeviceLink: true }) }));
 vi.mock('../../authManager.js', () => ({ getAuthState: mocks.auth }));
 vi.mock('../../appSessionState.js', () => ({ getActiveAppSession: () => ({ dataOwnerId: 'owner', generation: 1 }),
+  onAppSessionInvalidated: (listener: () => void) => { mocks.invalidate = listener; },
   isAppSessionBoundaryPending: () => false, ownerScopedUserDataPath: () => '/owner', activeOwnerScopeKey: () => 'owner:1' }));
 vi.mock('../../cindy-brain/index.js', () => ({
   createMekaReviewWorkspaceHost: (current: () => boolean) => ({ current, cli: async () => undefined, readOrigin: mocks.readOrigin }),
-  getGhostManager: () => ({ list: () => [] }), getGhostNodeRuntimeBroker: () => ({ getDiagnosticsSnapshot: () => null }),
+  getGhostManager: () => ({ list: mocks.ghosts, readApprovedInstallReceipt: mocks.receipt }),
+  isGhostAvailableForActiveSession: mocks.available, getGhostNodeRuntimeBroker: () => ({ getDiagnosticsSnapshot: () => null }),
   getGhostRuntimeStates: () => ({}), getConnectionTokenProvider: () => ({ getToken: async () => 'test-token' }),
   notifyMekaWorkspaceReviewSubmitted: vi.fn(), readMekaWorkspaceReviewCapability: mocks.capability,
   requestMekaWorkspaceDiagnosticsSnapshot: mocks.requestSnapshot,
@@ -41,12 +46,20 @@ vi.mock('../../device-link/index.js', () => ({ getRemoteLinkCloseEpoch: () => 1,
 vi.mock('../../diagnostics/hostDiagnosticsCore.js', () => ({ readHostMainLogTail: mocks.getLogTail,
   readPluginRuntimeDiagnostics: async () => ({ plugins: [] }) }));
 vi.mock('../../discussion/discussionIpc.js', () => ({ readSessionCollabAccessMode: mocks.access }));
-vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => mocks.owner }));
-vi.mock('../../localDb/latestMessageText.js', () => ({ regenerateTitleMaterial: vi.fn() }));
+vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: mocks.ownerSnapshot }));
+vi.mock('../../localDb/latestMessageText.js', () => ({ regenerateTitleMaterial: mocks.sessionSummary }));
+vi.mock('../../cindy-brain/pluginTaskPrefsStore.js', () => ({ readPluginTaskConfig: mocks.config,
+  normalizePluginTaskAgentDeviceId: (id: string | null | undefined) => id }));
+vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopSelectableCatalog: () => ({ providers: [] }) }));
+vi.mock('../../maker-host/session-provider-store.js', () => ({ hasSessionProvider: () => false, getSessionProvider: () => null }));
 vi.mock('../../localDb/ipc/mekaProjects.js', () => ({ getMekaProjectById: vi.fn() }));
 vi.mock('../../meka-settings/ipc.js', () => ({ getMekaP4SettingsService: () => ({ getRemoteProjectBackend: mocks.backend }),
   getMekaRouterService: () => ({ callPluginCapability: mocks.routerCapability }) }));
-vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestUtilityText: vi.fn() }));
+vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestUtilityText: mocks.utility, requestExplicitUtilityText: mocks.explicit }));
+vi.mock('@earendil-works/pi-ai/api/openai-completions', () => ({ streamSimple: () => ({ result: async () => ({
+  role: 'assistant', stopReason: 'toolUse', usage: { totalTokens: 0 }, content: [{ type: 'toolCall', id: '1',
+    name: 'submit_review_scope_analysis', arguments: { repos: [] } }],
+}) }) }));
 vi.mock('../../meka-p4-host/p4ProcessControl.js', () => ({ abortAllActiveP4Processes: mocks.abortP4 }));
 vi.mock('../../remote-workspace/index.js', () => ({ getPsbRemoteService: mocks.remoteService }));
 vi.mock('../../mcp-integrations/plugin-app-registry.js', () => ({ readPluginHostUi: vi.fn() }));
@@ -57,6 +70,7 @@ const event = { sender } as unknown as IpcMainInvokeEvent;
 const invoke = (action: string, data?: unknown) => mocks.handlers.get('meka-review-submit:' + action)!(event, data);
 
 beforeEach(() => {
+  mocks.invalidate();
   vi.resetAllMocks();
   sender.removeAllListeners();
   sender.isDestroyed.mockReturnValue(false);
@@ -64,6 +78,13 @@ beforeEach(() => {
   mocks.access.mockReturnValue('free');
   mocks.auth.mockReturnValue({ isAuthenticated: false });
   mocks.backend.mockResolvedValue('psb');
+  mocks.ghosts.mockReturnValue([]);
+  mocks.available.mockReturnValue(true);
+  mocks.receipt.mockReturnValue({ enabled: true });
+  mocks.config.mockReturnValue({});
+  mocks.querySessions.mockResolvedValue([]);
+  mocks.ownerSnapshot.mockReturnValue(mocks.owner);
+  mocks.sessionSummary.mockResolvedValue({ recent: [], opening: { text: '' } });
   mocks.readOrigin.mockResolvedValue(null);
   mocks.requestSnapshot.mockResolvedValue(null);
   mocks.getLogTail.mockResolvedValue({ ok: true, entries: [{ msg: 'Bearer fixture-secret' }], truncated: false });
@@ -101,6 +122,165 @@ it('routes an MCPR project through the desktop capabilities and preserves a bloc
   expect(mocks.routerCapability).toHaveBeenLastCalledWith(expect.objectContaining({ route: 'git.submit', scope: 'selected-instance',
     input: expect.objectContaining({ instanceId, paths: selectedPaths, requireExactScope: true, title: 'SAGA-101' }) }));
   expect(fetch.mock.calls.map(([url]) => url.pathname)).toEqual(['/api/people']);
+});
+
+async function setupScopeAnalysis() {
+  const sessionId = 'model-route-session';
+  const instanceId = 'model-route-instance';
+  const targetKey = 'mcpr:' + instanceId;
+  const originScope = { kind: 'remote_mcpr_project', remoteProjectId: instanceId };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ originScope });
+  mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [], linkedRemoteWorkspaces: [] });
+  mocks.ownerSnapshot.mockReturnValue({ ...mocks.owner, client: { drizzle: { select: () => ({
+    from: () => ({ where: () => ({ limit: mocks.querySessions }) }),
+  }) } } });
+  mocks.routerCapability.mockImplementation(async ({ route }: McprCallRequest) => ({ ok: true, route, contractVersion: 1,
+    output: route === 'git.preview' ? { changes: [{ path: 'changed.ts', kind: 'modified' }] }
+      : route === 'git.diff' ? { path: 'changed.ts', diff: '+change' } : {},
+  }));
+  const candidate = { sessionId, targetType: 'mcpr_remote_git', repoKey: targetKey, targetKey };
+  await expect(invoke('list-candidates', { sessionId, jiraKey: 'SAGA-101', scope: 'remote' }))
+    .resolves.toMatchObject({ candidates: [candidate] });
+  return { sessionId, jira: { key: 'SAGA-101', summary: 'Game startup', status: 'Open' }, candidates: [candidate] };
+}
+
+function configuredPlugin(id = 'meka-workspace') {
+  mocks.ghosts.mockReturnValue([{ enabled: true, manifest: { id }, approval: { state: 'approved', revision: 'r1' } }]);
+  mocks.config.mockReturnValue({ providerId: 'plugin-model', model: 'chosen-model', agentKind: 'pi' });
+}
+
+const unsupportedModel = { ok: false, reason: 'no_candidate', attempts: [{ status: 'skipped', reason: 'unsupported_transport' }] };
+const disabledModel = { ok: false, reason: 'no_candidate', attempts: [] };
+const utilityText = { ok: true, providerId: 'utility-model', model: 'chosen-model', text: '{"repos":[]}' };
+
+type ModelOptions = { providerId: string; model: string; beforeDispatch(route: UtilityTextDispatchRoute): Promise<boolean>;
+  executeToolLoop?: (route: AuxiliaryToolRoute) => Promise<string> };
+function modelResult(options: ModelOptions) {
+  return { ...utilityText, providerId: options.providerId };
+}
+
+it.each(['meka-workspace', 'meka-dev-meka-workspace-01234567'])('uses the approved %s model for native tool calls', async id => {
+  const request = await setupScopeAnalysis();
+  configuredPlugin(id);
+  mocks.explicit.mockImplementation(async (_prompt: string, options: ModelOptions) => {
+    expect(await options.executeToolLoop?.({ providerId: options.providerId, agentKind: 'pi', model: options.model,
+      api: 'openai-completions', catalogModel: { id: options.model, name: 'Tool model', efforts: [], contextWindow: 32_000, defaultEffort: null },
+      baseUrl: 'https://model.example/v1', wireModel: options.model, beforeDispatch: async () => {}, observeHttpStatus() {}, async recordUsage() {},
+    })).toBe('completed');
+    return modelResult(options);
+  });
+  await expect(invoke('analyze-scope', request)).resolves.toMatchObject({ ok: true });
+  expect(mocks.config).toHaveBeenCalledOnce();
+  expect(mocks.explicit).toHaveBeenCalledOnce();
+  expect(mocks.querySessions).not.toHaveBeenCalled();
+  expect(mocks.utility).not.toHaveBeenCalled();
+  const trace = listMekaReviewEvents({ sessionId: request.sessionId }).find(event => event.action === 'analyze-scope-trace');
+  expect(JSON.parse(trace!.message!)).toMatchObject({ routeSource: 'plugin', mode: 'tool-loop' });
+  await expect(invoke('diagnose', { sessionId: request.sessionId })).resolves.toMatchObject({ sections: {
+    aiScopeAnalysis: { status: 'ok', data: [expect.objectContaining({ mode: 'tool-loop', routeSource: 'plugin',
+      providerId: 'plugin-model', model: 'chosen-model', systemPrompt: expect.any(String), userPrompt: expect.any(String),
+      turns: [expect.objectContaining({ toolCalls: [expect.objectContaining({ name: 'submit_review_scope_analysis' })] })],
+    })] },
+  } });
+});
+
+it.each([
+  { plugin: 'configured', session: 'session-model', tried: ['plugin-model'], source: 'plugin', skips: ['plugin:unsupported', 'session:unsupported'] },
+  { plugin: 'missing', session: 'session-model', tried: ['session-model'], source: 'session', skips: ['plugin:unconfigured', 'session:unsupported'] },
+  { plugin: 'remote-device', session: 'session-model', tried: ['session-model'], source: 'session', skips: ['plugin:unsupported', 'session:unsupported'] },
+  { plugin: 'disabled', session: 'session-model', tried: ['plugin-model', 'session-model'], source: 'session', skips: ['plugin:unavailable', 'session:unsupported'] },
+  { plugin: 'failed', session: 'session-model', tried: ['session-model'], source: 'session', skips: ['plugin:failed', 'session:unsupported'] },
+  { plugin: 'failed', session: 'plugin-model', tried: [], source: 'utility', skips: ['plugin:failed', 'session:duplicate'] },
+  { plugin: 'disabled', session: 'plugin-model', tried: ['plugin-model'], source: 'utility', skips: ['plugin:unavailable', 'session:duplicate'] },
+  { plugin: 'missing', session: null, tried: [], source: 'utility', skips: ['plugin:unconfigured', 'session:unconfigured'] },
+])('uses $source for one-shot with $plugin plugin and $session session', async ({ plugin, session, tried, source, skips }) => {
+  const request = await setupScopeAnalysis();
+  if (plugin !== 'missing') configuredPlugin();
+  if (plugin === 'remote-device') mocks.config.mockReturnValue({ providerId: 'plugin-model', model: 'chosen-model', agentKind: 'pi', agentDeviceId: 'other' });
+  if (session) mocks.querySessions.mockResolvedValue([{ providerId: session, model: 'chosen-model', agentKind: 'pi' }]);
+  mocks.explicit.mockImplementation(async (_prompt: string, options: ModelOptions) => {
+    if (options.providerId === 'plugin-model') {
+      if (plugin === 'failed') throw new Error('private provider error');
+      if (plugin === 'disabled') return disabledModel;
+    }
+    return options.executeToolLoop ? unsupportedModel : modelResult(options);
+  });
+  mocks.utility.mockImplementation(async (_maker: unknown, _prompt: string, options: ModelOptions) =>
+    options.executeToolLoop ? unsupportedModel : utilityText);
+  await expect(invoke('analyze-scope', request)).resolves.toMatchObject({ ok: true });
+  expect(mocks.explicit.mock.calls.filter(([, options]) => !options.executeToolLoop).map(([, options]) => options.providerId)).toEqual(tried);
+  if (plugin === 'failed') expect(mocks.explicit.mock.calls.filter(([, options]) => options.providerId === 'plugin-model')).toHaveLength(1);
+  const trace = listMekaReviewEvents({ sessionId: request.sessionId }).find(event => event.action === 'analyze-scope-trace');
+  expect(JSON.parse(trace!.message!)).toMatchObject({ routeSource: source, mode: 'oneshot-fallback', routeSkips: skips });
+  expect(trace!.message).not.toContain('private provider error');
+  await expect(invoke('diagnose', { sessionId: request.sessionId })).resolves.toMatchObject({ sections: {
+    aiScopeAnalysis: { status: 'ok', data: [expect.objectContaining({ mode: 'one-shot', routeSource: source, status: 'EMPTY',
+      turns: [expect.objectContaining({ text: utilityText.text, toolCalls: [], toolResults: [] })],
+    })] },
+  } });
+});
+
+it('retains the attempted model route when one-shot returns no text', async () => {
+  const request = await setupScopeAnalysis();
+  mocks.utility.mockImplementation(async (_maker: unknown, _prompt: string, options: ModelOptions) => {
+    if (options.executeToolLoop) return unsupportedModel;
+    const route = { providerId: 'utility-model', model: 'quiet-model', agentKind: 'pi' } as const;
+    await options.beforeDispatch(route);
+    await options.beforeDispatch(route);
+    return { ok: false, reason: 'empty_response', attempts: [{ ...route, status: 'failed', reason: 'empty_response' }] };
+  });
+  await expect(invoke('analyze-scope', request)).resolves.toMatchObject({ ok: false, errorCode: 'NO_MODEL' });
+  await expect(invoke('diagnose', { sessionId: request.sessionId })).resolves.toMatchObject({ sections: {
+    aiScopeAnalysis: { data: [expect.objectContaining({ mode: 'one-shot', status: 'NO_MODEL', routeSource: 'utility',
+      providerId: 'utility-model', model: 'quiet-model', turns: [expect.objectContaining({ round: 1, model: 'quiet-model' })],
+    })] },
+  } });
+});
+
+it('isolates the host and two shared visitors analyzing the same session', async () => {
+  const request = await setupScopeAnalysis();
+  const { sessionId } = request;
+  const firstGuest = createReviewService(() => true);
+  const secondGuest = createReviewService(() => true);
+  const diagnose = (guest: typeof firstGuest) => invokeMekaReviewService(guest, 'diagnose', { sessionId });
+  mocks.utility.mockImplementation(async (_maker: unknown, _prompt: string, options: ModelOptions) =>
+    options.executeToolLoop ? unsupportedModel : utilityText);
+  await expect(invoke('analyze-scope', { ...request, analysisHint: 'Host private scope' })).resolves.toMatchObject({ ok: true });
+  await expect(diagnose(firstGuest)).resolves.toMatchObject({ scope: 'shared_guest', sections: { aiScopeAnalysis: { data: [] } } });
+  const analyze = async (guest: typeof firstGuest, analysisHint: string) => {
+    await expect(invokeMekaReviewService(guest, 'list-candidates', { sessionId, jiraKey: request.jira.key, scope: 'remote' }))
+      .resolves.toMatchObject({ candidates: request.candidates });
+    await expect(invokeMekaReviewService(guest, 'analyze-scope', { ...request, analysisHint })).resolves.toMatchObject({ ok: true });
+  };
+  await Promise.all([analyze(firstGuest, 'First visitor scope'), analyze(secondGuest, 'Second visitor scope')]);
+  for (const [guest, ownHint, otherHint] of [[firstGuest, 'First visitor scope', 'Second visitor scope'],
+    [secondGuest, 'Second visitor scope', 'First visitor scope']] as const) {
+    const report = await diagnose(guest);
+    expect(report).toMatchObject({ scope: 'shared_guest', sections: { aiScopeAnalysis: { data: [
+      { sessionId, analysisHint: ownHint, userPrompt: expect.stringContaining(ownHint) },
+    ] } } });
+    expect(JSON.stringify(report)).not.toContain('Host private scope');
+    expect(JSON.stringify(report)).not.toContain(otherHint);
+  }
+  await expect(invoke('diagnose')).resolves.toMatchObject({ sections: { aiScopeAnalysis: { data: [{ sessionId, analysisHint: 'Host private scope' }] } } });
+  mocks.invalidate();
+  await expect(invoke('diagnose')).resolves.toMatchObject({ sections: { aiScopeAnalysis: { data: [] } } });
+  await expect(diagnose(firstGuest)).resolves.toMatchObject({ sections: { aiScopeAnalysis: { data: [] } } });
+});
+
+it.each(['abort', 'stale'] as const)('stops fallback during %s', async cause => {
+  const request = await setupScopeAnalysis();
+  configuredPlugin();
+  mocks.explicit.mockImplementation(async () => {
+    if (cause === 'stale') mocks.ownerSnapshot.mockReturnValue({ ...mocks.owner });
+    else await invoke('cancel', { requestId: 'cancel-model-analysis' });
+    return disabledModel;
+  });
+  await expect(invoke('analyze-scope', { ...request, requestId: 'cancel-model-analysis' })).resolves.toMatchObject({ ok: false, cancelled: true });
+  expect(mocks.explicit).toHaveBeenCalledOnce();
+  expect(mocks.querySessions).not.toHaveBeenCalled();
+  expect(mocks.utility).not.toHaveBeenCalled();
 });
 
 it('validates the summary and preserves multiline details on the shared submission path', async () => {

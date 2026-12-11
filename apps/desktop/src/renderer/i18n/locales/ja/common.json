@@ -27146,6 +27146,7 @@
     "diagStatusUnavailable": "利用不可",
     "diagEnvironment": "環境と PSB",
     "diagSessionRepos": "タスクとリポジトリ",
+    "diagAiScopeAnalysis": "AI 分析の詳細",
     "diagP4": "P4 CLI",
     "diagEvents": "最近のイベント",
     "diagHostLogs": "ホストログ",

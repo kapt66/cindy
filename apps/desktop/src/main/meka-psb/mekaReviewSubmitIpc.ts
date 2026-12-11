@@ -4,9 +4,11 @@ import { execFile } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseSharedTaskPeer } from '@cindy/device-link';
+import { eq } from 'drizzle-orm';
+import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { z } from 'zod';
 import { createIpcError, isMekaReviewErrorCode, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
-import { isMekaWorkspaceGhostId } from '../../shared/pluginIdentity.js';
+import { installedGhostStoragePart, isMekaWorkspaceGhostId } from '../../shared/pluginIdentity.js';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
 import { renderMekaReviewDiagnosticsMarkdown, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
 import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH } from '../../shared/meka-review-submit.js';
@@ -15,7 +17,7 @@ import { getAuthState } from '../authManager.js';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import {
   createMekaReviewWorkspaceHost, getConnectionTokenProvider, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates,
-  notifyMekaWorkspaceReviewSubmitted, readMekaWorkspaceReviewCapability, requestMekaWorkspaceDiagnosticsSnapshot,
+  isGhostAvailableForActiveSession, notifyMekaWorkspaceReviewSubmitted, readMekaWorkspaceReviewCapability, requestMekaWorkspaceDiagnosticsSnapshot,
   setMekaReviewDiagnosticsCollector,
 } from '../cindy-brain/index.js';
 import { getDeviceLinkStatus, getPeerControlState, getRemoteLinkCloseEpoch, remoteInvoke } from '../device-link/index.js';
@@ -33,7 +35,10 @@ import { trustedExecutable } from '../meka-p4-host/p4AtomicRunner.js';
 import { abortAllActiveP4Processes } from '../meka-p4-host/p4ProcessControl.js';
 import { regenerateTitleMaterial } from '../localDb/latestMessageText.js';
 import { getMekaProjectById } from '../localDb/ipc/mekaProjects.js';
-import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
+import { normalizePluginTaskAgentDeviceId, readPluginTaskConfig } from '../cindy-brain/pluginTaskPrefsStore.js';
+import { sessions } from '../localDb/schema.js';
+import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
+import { getSessionProvider, hasSessionProvider } from '../maker-host/session-provider-store.js';
 import { getPsbRemoteService } from '../remote-workspace/index.js';
 import { resolvePsbEndpoint } from '../remote-workspace/psbEndpoint.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
@@ -45,7 +50,48 @@ import { createMekaReviewSubmitService, readPsbReviewResponse, runMekaReviewRequ
 import { createMcprReviewProvider } from './mcprReviewProvider.js';
 import { createMekaReviewDiagnosticsService } from './mekaReviewDiagnosticsService.js';
 import { recordMekaReviewEvent, redactMekaReviewDiagnosticText } from './mekaReviewEventRing.js';
-import { cleanReviewScopeDetail, runMekaReviewScopeToolChain } from './mekaReviewScopeAgent.js';
+import { listMekaReviewScopeTranscripts, withMekaReviewScopeTranscriptAccess } from './mekaReviewScopeTranscriptStore.js';
+import { cleanReviewScopeDetail, createMekaReviewScopeModelRouter, type MekaReviewScopeModelChoice } from './mekaReviewScopeAgent.js';
+
+function readReviewPluginModel(): MekaReviewScopeModelChoice {
+  const manager = getGhostManager();
+  let unavailable = false;
+  let unsupported = false;
+  for (const ghost of manager.list()) {
+    if (!isMekaWorkspaceGhostId(ghost.manifest.id)) continue;
+    if (!ghost.enabled || ghost.approval.state !== 'approved') { unavailable = true; continue; }
+    const instanceId = installedGhostStoragePart(ghost);
+    if (!isGhostAvailableForActiveSession(instanceId) || !manager.readApprovedInstallReceipt(instanceId, ghost.approval.revision)?.enabled) {
+      unavailable = true;
+      continue;
+    }
+    const config = readPluginTaskConfig(instanceId, { allowMigrate: false });
+    const providerId = config.providerId?.trim();
+    const model = config.model?.trim();
+    if (!providerId || !model) continue;
+    const agentKind = config.agentKind && dbToMakerEngineKind(config.agentKind);
+    if (normalizePluginTaskAgentDeviceId(config.agentDeviceId) || agentKind === 'acp') { unsupported = true; continue; }
+    return { providerId, model, agentKind };
+  }
+  return unsupported ? 'unsupported' : unavailable ? 'unavailable' : 'unconfigured';
+}
+
+async function readReviewSessionModel(owner: ReturnType<typeof getCurrentDbClientSnapshot>, sessionId: string): Promise<MekaReviewScopeModelChoice> {
+  if (!owner) return 'unavailable';
+  const [row] = await owner.client.drizzle.select({ providerId: sessions.providerId, model: sessions.model,
+    agentKind: sessions.agentKind, agentDeviceId: sessions.agentDeviceId, remoteHostId: sessions.remoteHostId })
+    .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  const model = row?.model?.trim();
+  if (!row || !model) return 'unconfigured';
+  const agentKind = dbToMakerEngineKind(row.agentKind);
+  if (row.remoteHostId || normalizePluginTaskAgentDeviceId(row.agentDeviceId) || agentKind === 'acp') return 'unsupported';
+  const selected = (hasSessionProvider(sessionId) ? getSessionProvider(sessionId) : row.providerId)?.trim();
+  if (selected) return { providerId: selected, model, agentKind };
+  const providers = getDesktopSelectableCatalog().providers.filter(provider =>
+    provider.models[agentKind]?.some(entry => entry.id === model));
+  const inferred = providers.length === 1 ? providers[0] : undefined;
+  return inferred ? { providerId: inferred.id, model, agentKind } : 'unavailable';
+}
 
 const id = z.string().min(1).max(200).regex(/^[^\s\p{Cc}]+$/u);
 const key = z.string().min(1).max(512).regex(/^[^\p{Cc}]+$/u);
@@ -357,26 +403,35 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
       if (result.kind !== 'fileDiff') throwReviewError(result.kind === 'stale' ? 'MEKA_REVIEW_STALE_SNAPSHOT' : 'MEKA_REVIEW_UNAVAILABLE');
       return readRemoteReviewDiff(result, originSessionId);
     },
-    scopeAnalyzerDeps: (sessionId, ctx) => ({
-      runToolChain: input => runMekaReviewScopeToolChain({ ...input, sessionId, beforeDispatch: ctx.beforeDispatch }),
-      async loadRecentSessionSummary() {
+    scopeAnalyzerDeps(sessionId, ctx) {
+      const owner = getCurrentDbClientSnapshot();
+      const account = getActiveAppSession();
+      const beforeDispatch = () => {
         ctx.beforeDispatch();
-        const { recent, opening } = await regenerateTitleMaterial(sessionId, 8);
-        ctx.beforeDispatch();
-        const messages = recent.map(message => message.role + ': ' + message.text);
-        if (opening.text && !recent.some(message => message.rowid === opening.rowid)) messages.unshift('user: ' + opening.text);
-        return messages.join('\n');
-      },
-      async requestAuxiliaryText({ systemPrompt, userPrompt, maxTokens, signal }) {
-        const result = await requestUtilityText(null, userPrompt, {
-          source: 'meka-review-scope', sessionId, maxTokens, timeoutMs: 30_000,
-          responseInstructions: systemPrompt, signal, beforeDispatch: async () => { ctx.beforeDispatch(); return true; },
-        });
-        return result.ok ? { text: result.text, providerId: result.providerId, model: result.model } : null;
-      },
-    }),
+        const active = getActiveAppSession();
+        if (isAppSessionBoundaryPending() || active.generation !== account.generation || active.dataOwnerId !== account.dataOwnerId ||
+            getCurrentDbClientSnapshot() !== owner || (owner && owner.userId !== active.dataOwnerId)) {
+          throw new DOMException('Review analysis account changed', 'AbortError');
+        }
+      };
+      return {
+        ...createMekaReviewScopeModelRouter({ sessionId, beforeDispatch, plugin: readReviewPluginModel,
+          session: () => readReviewSessionModel(owner, sessionId) }),
+        async loadRecentSessionSummary() {
+          beforeDispatch();
+          const { recent, opening } = await regenerateTitleMaterial(sessionId, 8);
+          beforeDispatch();
+          const messages = recent.map(message => message.role + ': ' + message.text);
+          if (opening.text && !recent.some(message => message.rowid === opening.rowid)) messages.unshift('user: ' + opening.text);
+          return messages.join('\n');
+        },
+      };
+    },
     notifySubmitted: ctx => notifyMekaWorkspaceReviewSubmitted(() => { ctx.beforeDispatch(); return true; }),
   }, { shared: sharedCurrent !== undefined });
+  const analyzeScope = service.analyzeScope;
+  const transcriptScope = sharedCurrent ? 'shared:' + scanAccessScope : 'local';
+  service.analyzeScope = input => withMekaReviewScopeTranscriptAccess(transcriptScope, () => analyzeScope(input));
   service.diagnose = input => collectMekaReviewDiagnostics(input ?? {}, sharedCurrent ?? (() => true), { shared: sharedCurrent !== undefined, scanAccessScope });
   return service;
 }
@@ -414,6 +469,11 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
   try {
     const engine = createMekaReviewDiagnosticsService({
       hostDiagnostics: options.shared ? undefined : hostDiagnostics,
+      aiScopeAnalysis: () => {
+        assertCurrent();
+        if (options.shared && !options.scanAccessScope) return [];
+        return listMekaReviewScopeTranscripts(request.sessionId, options.shared ? 'shared:' + options.scanAccessScope : 'local');
+      },
       async environment(_, signal) {
         const start = performance.now();
         const auth = getAuthState();

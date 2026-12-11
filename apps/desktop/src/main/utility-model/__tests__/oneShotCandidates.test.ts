@@ -271,6 +271,30 @@ describe('utility one-shot candidates', () => {
     } finally { setAuxiliaryChainOutcomeListener(null); }
   });
 
+  it('shares credential fencing and metering with explicitly selected tool models', async () => {
+    const provider = buildUserProvider({ id: 'explicit-tool', name: 'Explicit tool', runtimes: {
+      pi: { baseUrl: 'https://explicit.example/v1', wireProtocol: 'openai-chat', models: [{ id: 'tool-model', name: 'Tool model' }] },
+    } });
+    activeCatalog.mockReturnValue({ providers: [provider] } as never);
+    readCustomKey.mockReturnValue('fixture-key');
+    const beforeDispatch = vi.fn(async () => true);
+    const executeToolLoop = vi.fn(async (route: AuxiliaryToolRoute) => {
+      expect(route.credential).toBe('fixture-key');
+      await route.beforeDispatch();
+      await route.recordUsage({ inputTokens: 10, outputTokens: 5 });
+      return 'completed' as const;
+    });
+    const request = () => requestExplicitUtilityText('', { providerId: provider.id, model: 'tool-model',
+      source: 'meka-review-scope', sessionId: 'task', beforeDispatch, executeToolLoop });
+    await expect(request()).resolves.toMatchObject({ ok: true, providerId: provider.id });
+    expect(usageSink.record).toHaveBeenCalledExactlyOnceWith({ inputTokens: 10, outputTokens: 5 },
+      { providerId: provider.id, model: 'tool-model', transport: 'openai-completions', source: 'meka-review-scope', sessionId: 'task' });
+    beforeDispatch.mockResolvedValue(false);
+    await expect(request()).resolves.toMatchObject({ ok: false, reason: 'no_candidate' });
+    expect(executeToolLoop).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('uses the same Claude OAuth credential fence for tool-loop dispatch', async () => {
     const provider = { id: 'claude-oauth', source: 'user', agents: ['claude-code'], auth: { method: 'oauth' },
       routing: { 'claude-code': { upstream: 'https://claude.example/api', authStrategy: 'oauth-token',
