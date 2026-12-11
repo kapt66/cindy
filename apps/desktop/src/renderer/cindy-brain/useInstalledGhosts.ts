@@ -2,31 +2,65 @@ import { useSyncExternalStore } from 'react';
 
 import type { InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
+import {
+  getDataOwnerGeneration, isDataOwnerPushCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration,
+} from '../contexts/dataOwnerGeneration';
 
-let cachedGhosts: InstalledGhost[] | null = null;
+const EMPTY_GHOSTS: InstalledGhost[] = [];
+const STARTUP_RETRY_DELAYS_MS = [250, 1_000] as const;
+let cache: { owner: DataOwnerGeneration; ghosts: InstalledGhost[] } | undefined;
 const storeListeners = new Set<() => void>();
-let changedSubscribed = false;
-let unsubscribeChanged: (() => void) | null = null;
+let unsubscribeChanged: (() => void) | undefined;
+let unsubscribeOwner: (() => void) | undefined;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
-function ensureLoaded(): InstalledGhost[] {
-  if (cachedGhosts === null) {
+function publish(owner: DataOwnerGeneration, ghosts: InstalledGhost[]): void {
+  const changed = cache?.ghosts !== ghosts;
+  cache = { owner, ghosts };
+  if (changed) storeListeners.forEach((cb) => cb());
+}
+
+function loadGhosts(owner: DataOwnerGeneration, attempt: number, notify: boolean): InstalledGhost[] {
+  const bridge = globalThis.window?.electronAPI?.ghosts;
+  let ghosts = EMPTY_GHOSTS;
+  if (bridge?.listSync) {
     try {
-      cachedGhosts = window.electronAPI.ghosts.listSync().ghosts;
+      const list = bridge.listSync()?.ghosts;
+      if (Array.isArray(list) && list.length > 0) ghosts = list;
     } catch {
-      cachedGhosts = [];
+    }
+    const delay = STARTUP_RETRY_DELAYS_MS[attempt];
+    if (ghosts === EMPTY_GHOSTS && delay !== undefined) {
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        if (owner === getDataOwnerGeneration()) loadGhosts(owner, attempt + 1, true);
+      }, delay);
     }
   }
-  if (!changedSubscribed) {
-    changedSubscribed = true;
+  if (notify) publish(owner, ghosts);
+  else cache = { owner, ghosts };
+  return ghosts;
+}
+
+function ensureLoaded(): InstalledGhost[] {
+  unsubscribeOwner ??= subscribeDataOwnerGeneration(() => {
+    ensureLoaded();
+    storeListeners.forEach((cb) => cb());
+  });
+  if (!unsubscribeChanged) {
     try {
-      unsubscribeChanged = window.electronAPI.ghosts.onChanged(({ ghosts: next }) => {
-        cachedGhosts = next;
-        storeListeners.forEach((cb) => cb());
+      unsubscribeChanged = globalThis.window?.electronAPI?.ghosts?.onChanged?.(({ ghosts }, ownerStamp?: unknown) => {
+        if (!isDataOwnerPushCurrent(ownerStamp)) return;
+        clearTimeout(retryTimer);
+        publish(getDataOwnerGeneration(), ghosts.length ? ghosts : EMPTY_GHOSTS);
       });
     } catch {
     }
   }
-  return cachedGhosts;
+  const owner = getDataOwnerGeneration();
+  if (cache?.owner === owner) return cache.ghosts;
+  clearTimeout(retryTimer);
+  return loadGhosts(owner, 0, false);
 }
 
 function getInstalledGhostsSnapshot(): InstalledGhost[] {
@@ -46,9 +80,12 @@ function resetInstalledGhostsStore(): void {
     unsubscribeChanged?.();
   } catch {
   }
-  unsubscribeChanged = null;
-  cachedGhosts = null;
-  changedSubscribed = false;
+  clearTimeout(retryTimer);
+  retryTimer = undefined;
+  unsubscribeOwner?.();
+  unsubscribeOwner = undefined;
+  unsubscribeChanged = undefined;
+  cache = undefined;
   storeListeners.clear();
 }
 
@@ -56,7 +93,6 @@ export function __resetInstalledGhostsStoreForTest(): void {
   resetInstalledGhostsStore();
 }
 
-const EMPTY_GHOSTS: InstalledGhost[] = [];
 const emptySnapshot = () => EMPTY_GHOSTS;
 const noSubscription = () => () => {};
 

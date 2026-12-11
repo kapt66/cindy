@@ -302,10 +302,12 @@ import {
 const TEST_INSTALL_CONTEXT: PluginMarketInstallContext = {
   consent: { prompt: async () => true, initiator: 'user' },
 };
-import { PluginMarketEndpointUnsupportedError, PluginMarketApi } from '../api';
+import { MekaPluginMarketApi, PluginMarketEndpointUnsupportedError, PluginMarketApi } from '../api';
 import { createMarketSourceIdOf, SOURCE_ID_KEY_DIR } from '../sources/sourceId';
 import { downloadVerifiedPlugin } from '../download';
 import { createOrganizationPrefixStore } from '../organizationPrefixStore';
+import { ownerScopedUserDataPath } from '../../appSessionState.js';
+import { republishGhostRoster } from '../../cindy-brain/index.js';
 
 import { createPluginMarketAgentTools } from '../agentTools';
 import { extractIpcError } from '../../../shared/ipcError';
@@ -2184,7 +2186,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     const h = harness([item]);
     const prefixRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-org-prefix-service-'));
     roots.push(prefixRoot);
-    const { ownerScopedUserDataPath } = await import('../../appSessionState.js');
     vi.mocked(ownerScopedUserDataPath).mockImplementation((...parts: string[]) =>
       path.join(prefixRoot, ...parts),
     );
@@ -3061,6 +3062,51 @@ describe('PluginMarketService migration and defaultInstall', () => {
       { key: '0', ghostId: item.ghostId, namespace: null },
     ]);
     expect(h.api.detail).toHaveBeenCalledWith(item.id);
+  });
+
+  it('installs the bundled Meka workspace through an old market without delivery namespaces', async () => {
+    const item = summary({ ghostId: 'meka-workspace' });
+    const h = harness([item]);
+    const installDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-market-bundled-legacy-'));
+    roots.push(installDir);
+    const installedManifest = manifest(item.ghostId);
+    fs.writeFileSync(path.join(installDir, 'ghost.json'), JSON.stringify(installedManifest));
+    runtime.install.mockImplementation(async () => {
+      const ghost = { manifest: installedManifest, dir: installDir, enabled: true };
+      runtime.ghosts = [ghost];
+      return ghost;
+    });
+    const fetcher = vi.fn().mockImplementation(async (request: string) => {
+      if (request.startsWith('/api/plugins/defaults?') || request.startsWith('/api/plugins/resolve?')) {
+        throw Object.assign(new Error('Not Found'), { statusCode: 404 });
+      }
+      if (request.startsWith('/api/plugins?')) return { schemaVersion: 2, plugins: [item], nextCursor: null };
+      if (request === '/api/plugins/' + item.id + '?usage=none') return { schemaVersion: 2, plugin: await h.api.detail(item.id) };
+      if (request === '/api/plugins/' + item.id + '/releases/' + item.currentRelease.id + '/download') {
+        return h.api.download(item.id, item.currentRelease.id);
+      }
+      throw new Error('Unexpected test market request ' + request);
+    });
+    const api = new MekaPluginMarketApi(() => '0.0.25', {
+      fetch: fetcher,
+      getAccess: async () => ({ baseUrl: 'https://meka-market.test.invalid', clientKey: 'fixture' }),
+      objectUrlOptions: () => undefined,
+      getSpaceHeader: () => undefined,
+    });
+    const service = new PluginMarketService(api, h.ledger, {
+      edition: 'meka', adoptLegacyInstallations: false, applyDefaultInstalls: false, applyAutomaticUpgrades: false,
+      defaultInstallSource: 'bundled', bundledDefaultGhostIds: ['meka-workspace'],
+    });
+    const resolve = vi.spyOn(api, 'resolve');
+    const outcome = vi.fn();
+    const snapshot = await service.snapshot({ onDefaultReconciliationOutcome: outcome });
+    expect(fetcher.mock.calls.map(([request]) => request)).toContain('/api/plugins/defaults?limit=100&usage=none');
+    expect(resolve).toHaveBeenCalledExactlyOnceWith([{ key: '0', ghostId: item.ghostId, namespace: null }]);
+    expect(outcome).toHaveBeenCalledExactlyOnceWith('completed');
+    expect(runtime.install).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.objectContaining({ ghostId: item.ghostId,
+      consent: { mode: 'exempt', reason: 'server-default-install' } }));
+    expect(snapshot.items).toMatchObject([{ ghostId: item.ghostId, installState: 'installed' }]);
+    expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ pluginId: item.id, installed: true });
   });
 
   it('does not reinstall a bundled default after explicit uninstall (opt-out keyed by resource id)', async () => {
@@ -4786,7 +4832,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
       ...item,
       currentRelease: { ...item.currentRelease, manifest: expanded },
     } as never);
-    const downloadMock = vi.mocked((await import('../download.js')).downloadVerifiedPlugin);
+    const downloadMock = vi.mocked(downloadVerifiedPlugin);
     const downloadStarted = deferred();
     const downloadGate = deferred();
     downloadMock.mockImplementationOnce(async () => {
@@ -5464,7 +5510,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
     const completeLocalUninstall = h.service.prepareLocalUninstallTracking(item.ghostId);
     expect(completeLocalUninstall).not.toBeNull();
 
-    const downloadMock = vi.mocked((await import('../download.js')).downloadVerifiedPlugin);
+    const downloadMock = vi.mocked(downloadVerifiedPlugin);
     const downloadStarted = deferred();
     const downloadGate = deferred();
     downloadMock.mockImplementationOnce(async () => {
@@ -6244,7 +6290,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
       dir: '/userData/cindy-brain/cindy-test',
       enabled: true,
     });
-    const downloadMock = vi.mocked((await import('../download.js')).downloadVerifiedPlugin);
+    const downloadMock = vi.mocked(downloadVerifiedPlugin);
     downloadMock.mockImplementationOnce(async () => {
       runtime.ghosts = [{ manifest: currentInstalled, dir: installedDir, enabled: true }];
     });
@@ -7890,7 +7936,6 @@ describe('PluginMarketService install consent', () => {
       defaultInstall: previous,
     };
     h.ledger.upsertInstallation(old);
-    const { republishGhostRoster } = await import('../../cindy-brain/index.js');
     vi.mocked(republishGhostRoster).mockClear();
 
     const snapshot = await h.service.snapshot();
@@ -8225,7 +8270,6 @@ describe('PluginMarketService install consent', () => {
       defaultInstall: true,
       manifestDigest: ghostManifestDigest(manifest(item.ghostId, '1.0.0')),
     });
-    const { republishGhostRoster } = await import('../../cindy-brain/index.js');
     vi.mocked(republishGhostRoster).mockClear();
 
     const first = await h.service.snapshot();
@@ -9046,7 +9090,6 @@ it.each([
   const h = harness([item]);
   const old = recordForTest(item, { namespace: null, defaultInstall: previous });
   h.ledger.upsertInstallation(old);
-  const { republishGhostRoster } = await import('../../cindy-brain/index.js');
   vi.mocked(republishGhostRoster).mockClear();
   await h.service.snapshot();
   expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({

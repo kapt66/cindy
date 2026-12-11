@@ -4,7 +4,7 @@ import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { SessionDeviceIndicator } from './SessionDeviceIndicator';
 import { SessionTaskMenu } from './sidebar/SessionTaskMenu';
 import { PluginUiSlot } from '@/cindy-brain/PluginUiContributions';
-import { SharedMekaReviewButton } from '@/cindy-brain/SharedMekaReviewButton';
+import { MekaReviewHeaderButton } from '@/cindy-brain/SharedMekaReviewButton';
 import { openMekaReviewDialog } from '@/features/meka-review/openMekaReviewDialog';
 import { useRegisterSessionCollabTarget } from '@/features/session-collab/sessionCollab';
 
@@ -70,7 +70,7 @@ import { RemoteWorkspaceAdminButton } from '@/features/remote-workspace/admin/Re
 import { SessionProjectMoveSubmenu } from './sidebar/SessionProjectMoveSubmenu';
 import { sessionMoveFailureFeedback } from '../../../shared/worktreeMoveGuardError';
 import { isMekaAssistantSession } from '../../../shared/mekaAssistantSession';
-import { isPsbSessionHeaderTransport } from '../../../shared/psb-remote-workspace';
+import { isMekaReviewRemoteHostId } from '../../../shared/meka-review-submit';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { NewProjectFromTaskDialog } from './sidebar/NewProjectFromTaskDialog';
 import {
@@ -186,9 +186,12 @@ export function SessionContentHeader({
   const isEmpty = isEmptyDraftSession(session);
   const remoteWritesBlocked =
     readOnly || sharedGuest || remoteSessionUnavailable || isRemoteSessionWriteBlocked(session);
-  const mekaReviewSessionEligible = session.status === 'active' && !remoteWritesBlocked &&
-    !session.deviceLinkDeviceId && !getStickySessionDeviceId(session.id) &&
-    (session.remoteHostId == null ? isMekaSession : isPsbSessionHeaderTransport(session.remoteHostId));
+  const isPlanMode = session.planModeEnabled || session.permissionMode === 'plan';
+  const canCheckMekaReview = !readOnly && !remoteSessionUnavailable &&
+    !isPlanMode && !isRemoteSessionWriteBlocked(session) && (sharedGuest || (
+      !session.deviceLinkDeviceId && !getStickySessionDeviceId(session.id) &&
+      (session.remoteHostId == null ? isMekaSession : isMekaReviewRemoteHostId(session.remoteHostId))
+    ));
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =
     taskListMode === 'inbox' &&
@@ -908,15 +911,14 @@ export function SessionContentHeader({
 
       <GitContextBadge session={session} />
       <span className="ml-0.5 inline-flex shrink-0 items-center empty:hidden">
-        {sharedGuest && <SharedMekaReviewButton sessionId={session.id} deviceId={session.deviceLinkDeviceId}
-          disabled={readOnly || remoteSessionUnavailable || isRemoteSessionWriteBlocked(session) || session.status !== 'active'} />}
+        {canCheckMekaReview && <MekaReviewHeaderButton session={session} remoteSyncing={remoteSyncing}
+          onOpen={openMekaReviewDialog} />}
         <PluginUiSlot
           position="session.header"
           sessionId={session.id}
           remoteHostId={session.remoteHostId}
           deviceLinkDeviceId={session.deviceLinkDeviceId}
-          mekaReviewSessionEligible={mekaReviewSessionEligible}
-          onOpenMekaReviewDialog={(sessionId) => openMekaReviewDialog({ sessionId })}
+          onOpenMekaReviewDialog={openMekaReviewDialog}
         />
       </span>
 

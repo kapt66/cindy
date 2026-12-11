@@ -19,6 +19,7 @@ import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import { createLogger } from '../logger.js';
 import type { MekaReviewAction, SharedMekaReviewContext } from '../mcp-apps/sharedMekaReview.js';
 import { P4_SCAN_TIMEOUT_MS, type P4ScanOptions } from '../meka-p4-host/p4AtomicRunner.js';
+import { P4CliDiagnostic, type P4DiagnosticCode } from '../meka-p4-host/p4CliDiscovery.js';
 import { readMekaReviewSubmittedReview, resolveMcprPublishBranches } from './mcprReviewProvider.js';
 import { recordMekaReviewEvent, recordMekaReviewScopeTrace, redactMekaReviewDiagnosticText, type MekaReviewScopeTrace } from './mekaReviewEventRing.js';
 import type { MekaReviewOwnerApprovalGate } from './mekaReviewOwnerApproval.js';
@@ -52,11 +53,33 @@ type CandidateStage = 'collect_workspaces' | 'p4_scan' | 'psb_resolve' | 'mcpr_s
 type StageResult = { message: string; errorCode?: string };
 const stageLabels = { collect_workspaces: '工作区发现', p4_scan: '本地 P4 扫描', psb_resolve: 'PSB 仓库查询', mcpr_scan: 'MCPR 仓库扫描' };
 
+const p4ScanMessages = {
+  P4_CLI_NOT_FOUND: '未找到可用的 P4 命令行工具，请安装 Perforce CLI 或检查 Cindy 的 P4 工具配置后重试。',
+  P4_AUTH_REQUIRED: '请先登录 P4，再重试扫描。',
+  P4_CLIENT_UNCONFIGURED: '当前目录未配置有效的 P4 客户端，请检查 P4CLIENT 或在 P4V 中选择正确的工作区后重试。',
+  P4_NOT_IN_CLIENT_VIEW: '当前目录不在 P4 客户端映射范围内，请切换到已映射的工作区目录或修正客户端视图后重试。',
+  P4_CONNECT_FAILED: '无法连接 P4 服务器，请检查网络、P4PORT 和服务器证书信任配置后重试。',
+  P4_TIMEOUT: '本地 P4 扫描超时，请重试。',
+  P4_BUFFER_OVERFLOW: 'P4 扫描结果超过处理上限，请缩小工作区扫描范围后重试。',
+  P4_FILE_LOCKED: 'P4 文件已被锁定，请在 P4V 中确认锁定状态，释放锁后重试。',
+  P4_UNRESOLVED_CONFLICT: 'P4 文件存在未解决的冲突，请在 P4V 中完成 Resolve 后重试。',
+  P4_CHARSET_ERROR: 'P4 客户端字符集与服务器不兼容，请检查 P4CHARSET 后重试。',
+  P4_TRIGGER_REJECTED: 'P4 服务端触发器拒绝了操作，请检查项目的 P4 校验要求或联系管理员。',
+  P4_READONLY_OR_PERMISSION: 'P4 访问权限不足或工作区为只读，请确认账号权限和工作区设置后重试。',
+  P4_WORKSPACE_PATH_INVALID: '无法验证 P4 工作区目录，请重新选择有效的工作区目录后重试。',
+  P4_CROSS_CL_CONFLICT: '所选文件分属不同的 P4 变更单，请在 P4V 中确认归属后重新选择。',
+  P4_INCOMPLETE_MOVE_PAIR: 'P4 移动记录缺少原路径或目标路径，请确认两侧均在工作区和所选范围内后重试。',
+  P4_COMMAND_FAILED: '本地 P4 扫描失败，请重试。',
+} satisfies Record<P4DiagnosticCode, string>;
+
+function p4ScanFailure(code: string | undefined) {
+  const diagnostic = code && Object.hasOwn(p4ScanMessages, code) ? code as P4DiagnosticCode : 'P4_COMMAND_FAILED';
+  return { code: diagnostic, message: '[p4_scan] ' + p4ScanMessages[diagnostic] };
+}
+
 function localScanError(row: CandidateScanRow | undefined) {
-  return !row ? '[p4_scan] 本地 P4 扫描未返回结果，请重试。'
-    : row.errorCode === 'P4_TIMEOUT' ? '[p4_scan] 本地 P4 扫描超时，请重试。'
-    : row.errorCode === 'P4_AUTH_REQUIRED' ? '[p4_scan] 请先登录 P4，再重试扫描。'
-    : row.error ? '[p4_scan] 本地 P4 扫描失败，请重试。' : undefined;
+  if (!row) return { code: 'P4_COMMAND_FAILED', message: '[p4_scan] 本地 P4 扫描未返回结果，请重试。' };
+  return row.error || row.errorCode ? p4ScanFailure(row.errorCode) : undefined;
 }
 
 function localFiles(scan: CandidateScanRow | undefined): MekaReviewChangedFile[] {
@@ -75,6 +98,11 @@ function localFiles(scan: CandidateScanRow | undefined): MekaReviewChangedFile[]
 
 function candidateFailure(stage: CandidateStage, error: unknown) {
   const code = isIpcError(error) ? error.code : 'MEKA_REVIEW_INTERNAL';
+  if (stage === 'p4_scan') {
+    if (error instanceof P4CliDiagnostic) return p4ScanFailure(error.code);
+    if (code === 'MEKA_REVIEW_TIMEOUT') return p4ScanFailure('P4_TIMEOUT');
+    if (code === 'MEKA_REVIEW_AUTH_REQUIRED') return p4ScanFailure('P4_AUTH_REQUIRED');
+  }
   const reason = code === 'MEKA_REVIEW_TIMEOUT' ? '超时，请重试。'
     : code === 'MEKA_REVIEW_AUTH_REQUIRED' ? '需要登录并授权。' : '失败，请重试。';
   return { code, message: '[' + stage + '] ' + stageLabels[stage] + reason };
@@ -94,7 +122,9 @@ async function candidateStage<T>(stage: CandidateStage, sessionId: string, paren
   });
   const record = (ok: boolean, message: string, errorCode?: string) => recordMekaReviewEvent({
     ts: new Date().toISOString(), source: 'ipc', action: stage, sessionId, ok,
-    durationMs: Math.round(performance.now() - started), message, errorCode, timedOut: errorCode === 'MEKA_REVIEW_TIMEOUT' || errorCode === 'P4_TIMEOUT',
+    durationMs: Math.round(performance.now() - started), errorCode,
+    message: stage === 'p4_scan' && !ok && errorCode ? message + ' [' + errorCode + ']' : message,
+    timedOut: errorCode === 'MEKA_REVIEW_TIMEOUT' || errorCode === 'P4_TIMEOUT',
   });
   try {
     const value = await Promise.race([interrupted, Promise.resolve().then(() => { ctx.beforeDispatch(); return work(ctx); })]);
@@ -652,7 +682,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       row.targetType === 'local_p4' && directoryKey(row.targetKey) === directoryKey(visibleTarget({ ...row, targetKey: wireDirectory(local.canonicalDir) }))));
     const localsByDir = new Map(locals.map(row => [directoryKey(row.canonicalDir), row]));
     const scans = new Map<string, CandidateScanRow>();
-    const scanFailures = new Map<string, string>();
+    const scanFailures = new Map<string, ReturnType<typeof candidateFailure>>();
     const scanning = (row: CandidateScanRow | undefined) => row?.vcsState === 'scanning';
     const scanLocal = async () => {
       const results = await Promise.allSettled(locals.map(local => {
@@ -667,15 +697,16 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             result.results.find(row => directoryKey(row.directory) === directoryKey(local.canonicalDir));
           if (!row) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '本地 P4 扫描未返回结果。');
           return row;
-        }, row => ({
-          errorCode: row.error ? row.errorCode ?? 'MEKA_REVIEW_P4_DIAGNOSTIC' : undefined,
-          message: '仓库 1 个，' + (row.error ? '扫描失败。' : scanning(row) ? '后台扫描中。' : '已发现 ' + row.files.length + ' 个变更。'),
-        }));
+        }, row => {
+          const failure = localScanError(row);
+          return { errorCode: failure?.code,
+            message: '仓库 1 个，' + (failure ? '扫描失败。' : scanning(row) ? '后台扫描中。' : '已发现 ' + row.files.length + ' 个变更。') };
+        });
       }));
       results.forEach((result, index) => {
         const key = directoryKey(locals[index].canonicalDir);
         if (result.status === 'fulfilled') scans.set(key, result.value);
-        else scanFailures.set(key, candidateFailure('p4_scan', result.reason).message);
+        else scanFailures.set(key, candidateFailure('p4_scan', result.reason));
       });
     };
     const scan = scanLocal();
@@ -763,11 +794,12 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         const scan = scans.get(key);
         const normalizeDepot = (depot: string) => depot.trim().replace(/\/+$/u, '').toLowerCase();
         const mismatch = scan?.p4DepotRoot && row.depotRoot && normalizeDepot(scan.p4DepotRoot) !== normalizeDepot(row.depotRoot);
-        const scanError = scanFailures.get(key) ?? localScanError(scan) ?? (mismatch ? '[p4_scan] 本地 P4 仓库与 Jira 项目不匹配。' : row.scanError);
+        const failure = scanFailures.get(key) ?? localScanError(scan);
+        const scanError = failure?.message ?? (mismatch ? '[p4_scan] 本地 P4 仓库与 Jira 项目不匹配。' : row.scanError);
         const changedFiles = localFiles(scan);
         candidate = { ...candidate, ...local, p4Client: scan?.p4Client ?? row.p4Client,
           depotRoot: row.depotRoot ?? scan?.p4DepotRoot, displayName: path.basename(local.canonicalDir) || row.displayName,
-          scanError, scanWarnings: scan?.warnings?.length ? [...(row.scanWarnings ?? []), ...scan.warnings] : row.scanWarnings,
+          scanError, scanErrorCode: failure?.code, scanWarnings: scan?.warnings?.length ? [...(row.scanWarnings ?? []), ...scan.warnings] : row.scanWarnings,
           vcsState: scanning(scan) ? 'scanning' : scanError ? 'local_pending' : 'ready', hasChanges: changedFiles.length > 0, changedFiles };
       } else {
         if (row.scanError && !row.scanError.startsWith('[psb_resolve]')) candidate.scanError = '[psb_resolve] 远程仓库扫描失败。 ' + row.scanError;
@@ -786,13 +818,14 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       if (returnedLocalDirectories.has(key)) continue;
       const scan = scans.get(key);
       const changedFiles = localFiles(scan);
-      const scanError = scanFailures.get(key) ?? localScanError(scan) ?? psbFailure ??
+      const failure = scanFailures.get(key) ?? localScanError(scan);
+      const scanError = failure?.message ?? psbFailure ??
         (candidateScope === 'local' ? undefined : '[psb_resolve] PSB 未确认此仓库，请重试。');
       const candidate: MekaReviewCandidateRepo = {
         ...local, targetType: 'local_p4', repoKind: 'p4', targetKey: wireDirectory(local.canonicalDir),
         repoKey: candidateScope === 'local' && originProject ? 'p4:' + originProject : 'p4:unresolved:' + createHash('sha256').update(key).digest('hex'),
         displayName: path.basename(local.canonicalDir) || 'P4', p4Client: scan?.p4Client, depotRoot: scan?.p4DepotRoot,
-        scanError, scanWarnings: scan?.warnings,
+        scanError, scanErrorCode: failure?.code, scanWarnings: scan?.warnings,
         vcsState: scanning(scan) ? 'scanning' : scanError ? 'local_pending' : 'ready', hasChanges: changedFiles.length > 0, changedFiles,
       };
       candidates.set(repoIdentity(candidate), candidate);
@@ -996,10 +1029,11 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         const row = result?.originSessionId === params.sessionId &&
           result.results.find(row => directoryKey(row.directory) === directoryKey(previous.canonicalDir!));
         if (!row) throw createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '提审仓库已变化，请重新发现仓库。');
-        const scanError = localScanError(row);
+        const failure = localScanError(row);
         const changedFiles = localFiles(row);
         candidate = { ...previous, p4Client: row.p4Client, depotRoot: previous.depotRoot ?? row.p4DepotRoot,
-          scanError, scanWarnings: row.warnings, vcsState: scanError ? 'local_pending' : 'ready', hasChanges: changedFiles.length > 0, changedFiles };
+          scanError: failure?.message, scanErrorCode: failure?.code, scanWarnings: row.warnings,
+          vcsState: failure ? 'local_pending' : 'ready', hasChanges: changedFiles.length > 0, changedFiles };
       } else {
         const remoteProjectId = previous.remoteProjectId ?? undefined;
         const workspaceId = remoteProjectId ? undefined : previous.workspaceId ?? undefined;

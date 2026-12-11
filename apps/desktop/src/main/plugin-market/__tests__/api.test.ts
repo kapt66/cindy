@@ -32,6 +32,7 @@ import { pluginClientVersionReader } from '../clientIdentity';
 import { createDesktopPluginMarketApi } from '../api.desktop';
 import { getMekaRouterService } from '../../meka-settings/ipc.js';
 import { pluginObjectUrlOptions } from '../objectUrlPolicy.js';
+import { assertDetailMatchesSummary } from '../officialModelPageCore.js';
 import opsFixture from '../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-operations-contract-v1.json';
 import type { PluginUsageOperationInput } from '@cindy/plugin-protocol';
 
@@ -256,6 +257,26 @@ function legacyServer(plugins: unknown[], onUnknown: (path: string) => never = (
 }
 
 describe('PluginMarketApi 旧服务端兼容', () => {
+  it('preserves the absence of a delivery namespace across resolve fallback and detail', async () => {
+    const beta = summary(PLUGIN_B, 'beta');
+    const fetcher = vi.fn().mockImplementation(async (path: string) => {
+      if (path === '/api/plugins/resolve?usage=none') throw httpError(404);
+      if (path.startsWith('/api/plugins?')) return { schemaVersion: 2, plugins: [beta], nextCursor: null };
+      if (path === '/api/plugins/' + PLUGIN_B + '?usage=none') return { schemaVersion: 2, plugin: { ...beta,
+        currentRelease: { ...beta.currentRelease, manifest: { schemaVersion: 2, id: 'beta', name: 'beta',
+          version: beta.currentRelease.version, kind: 'chip', entry: 'main.js', slots: [] } } } };
+      throw new Error('Unexpected plugin market request ' + path);
+    });
+    const api = new PluginMarketApi(fetcher);
+    const { results: [row] } = await api.resolve([{ key: 'b', ghostId: 'beta', namespace: null }]);
+    expect(row?.status).toBe('available');
+    if (row?.status !== 'available') throw new Error('Legacy beta plugin is unavailable');
+    const detail = await api.detail(PLUGIN_B);
+    expect(Object.hasOwn(row.plugin, 'namespace')).toBe(false);
+    expect(Object.hasOwn(detail, 'namespace')).toBe(false);
+    expect(() => assertDetailMatchesSummary(row.plugin, detail)).not.toThrow();
+  });
+
   it('reads the full catalog when defaults, resolve and catalog do not exist, and remembers it', async () => {
     const fetcher = legacyServer([summary(PLUGIN_A, 'alpha'), { ...summary(PLUGIN_B, 'beta'), publisherKind: 'personal' }]);
     const api = new PluginMarketApi(fetcher, undefined, () => 'https://plugins.example.com', () => 0);

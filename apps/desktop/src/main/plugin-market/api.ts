@@ -416,7 +416,7 @@ export class PluginMarketApi {
     const results: PluginResolveResponse['results'] = targets.map((target) => {
       const plugin: VisiblePluginSummary | undefined = catalog.plugins.find(item => owns(target, { ...item, pluginId: item.id }));
       return plugin
-        ? { key: target.key, status: 'available', plugin: target.ghostId ? { ...plugin, namespace: target.namespace } : plugin,
+        ? { key: target.key, status: 'available', plugin,
           matchesQuery: matching ? matching.has(plugin.id) : true }
         : { key: target.key, status: 'unavailable' };
     });

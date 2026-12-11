@@ -12,7 +12,8 @@ import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { isPsbSessionHeaderTransport } from '../../shared/psb-remote-workspace';
+import { isMekaReviewRemoteHostId } from '../../shared/meka-review-submit';
+import type { OpenMekaReviewDialogPayload } from '@/features/meka-review/openMekaReviewDialog';
 import type { GhostSessionHeaderContext } from '@cindy/plugin-protocol';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
@@ -193,7 +194,7 @@ interface Target {
   deviceLinkDeviceId?: string | null;
   sessionId?: string | null;
   mekaReviewSessionEligible?: boolean;
-  onOpenMekaReviewDialog?: (sessionId: string) => void;
+  onOpenMekaReviewDialog?: (target: OpenMekaReviewDialogPayload) => void;
   clientId?: string;
   role?: 'user' | 'assistant';
   tool?: string;
@@ -207,7 +208,7 @@ function isMekaWorkspaceReview(entry: PluginUiEntry): boolean {
 }
 
 function headerContext(target: Target, stickyDevice?: string): GhostSessionHeaderContext | null {
-  if (target.remoteHostId != null && !isPsbSessionHeaderTransport(target.remoteHostId)) return null;
+  if (target.remoteHostId != null && !isMekaReviewRemoteHostId(target.remoteHostId)) return null;
   const device = target.deviceLinkDeviceId || stickyDevice;
   if (device) return isSharedTaskPeer(device) && (!stickyDevice || stickyDevice === device) ? 'shared-guest' : null;
   if (target.remoteHostId) return 'psb-remote';
@@ -221,7 +222,7 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
   const context = position === 'session.header' ? headerContext(target, stickyDevice) : undefined;
   const disabled = !!target.disabled || context === null || (context === undefined && !!stickyDevice);
   const mekaReviewEligible = !!target.sessionId && target.mekaReviewSessionEligible === true;
-  const nativePsbReview = context === 'psb-remote' && !!target.onOpenMekaReviewDialog;
+  const nativeReview = Boolean(target.onOpenMekaReviewDialog);
   const { role, tool, plugin } = target;
   return useMemo(() => {
     if (!entries || disabled) return NO_ENTRIES;
@@ -229,12 +230,8 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
     return entries.filter(entry => {
       const { ghost, contribution: { contexts, match, tool } } = entry;
       const mekaReview = isMekaWorkspaceReview(entry);
-      if (mekaReview && reviewShown) return false;
-      const psbReview = nativePsbReview && mekaReview;
-      const matches = (!mekaReview || mekaReviewEligible && (context === 'local' || psbReview)) &&
-        (!context || (Array.isArray(contexts)
-          ? contexts.includes(context) || psbReview && contexts.includes('local')
-          : context === 'local' || psbReview)) &&
+      if (mekaReview && (nativeReview || reviewShown || !mekaReviewEligible || context !== 'local')) return false;
+      const matches = (!context || (Array.isArray(contexts) ? contexts.includes(context) : context === 'local')) &&
         (!context || context === 'local' || !!tool && (() => {
           const exposure = getPluginToolUi(ghost.manifest)?.tools[tool];
           return !!exposure && (exposure.visibility === undefined || exposure.visibility.includes('app'));
@@ -245,7 +242,7 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
       if (mekaReview && matches) reviewShown = true;
       return matches;
     });
-  }, [entries, disabled, context, mekaReviewEligible, nativePsbReview, role, tool, plugin]);
+  }, [entries, disabled, context, mekaReviewEligible, nativeReview, role, tool, plugin]);
 }
 
 export const usePluginUiMessageMenuEntries = (target: Target) => useEntries('message.menu', target);
@@ -542,9 +539,9 @@ export function PluginUiWorkdirButton({ sessionId, path, children, onOpenDirecto
   </Popover>;
 }
 
-function EntryControl({ entry, sessionId, clientId, active, appearance, sharedDeviceId, onOpenMekaReviewDialog }: {
+function EntryControl({ entry, sessionId, clientId, active, appearance, sharedDeviceId }: {
   entry: PluginUiEntry; sessionId: string | null; clientId?: string; active: boolean; appearance?: ControlAppearance;
-  sharedDeviceId?: string; onOpenMekaReviewDialog?: Target['onOpenMekaReviewDialog'];
+  sharedDeviceId?: string;
 }) {
   const { t } = useTranslation();
   const [pending, setPending] = useState(false);
@@ -619,11 +616,9 @@ function EntryControl({ entry, sessionId, clientId, active, appearance, sharedDe
         input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }} onUnavailable={() => setOpen(false)} /></Suspense>}
     </PopoverContent>
   </Popover>;
-  const openReview = onOpenMekaReviewDialog && sessionId && !sharedDeviceId && isMekaWorkspaceReview(entry)
-    ? () => onOpenMekaReviewDialog(sessionId) : undefined;
   const button = <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'} compact={header || sessionHeader}
     disabled={pending || state?.disabled} title={header ? undefined : controlTitle} aria-label={iconOnly ? title : undefined}
-    className={controlClass} style={controlStyle} onClick={openReview ?? (() => void run())}>{pending && iconOnly ? <Spinner size={14} /> : label}</Button>;
+    className={controlClass} style={controlStyle} onClick={() => void run()}>{pending && iconOnly ? <Spinner size={14} /> : label}</Button>;
   return header ? <Tip text={controlTitle} contentClassName={HEADER_TOOLTIP_CLASS}>{button}</Tip> : button;
 }
 
@@ -637,8 +632,7 @@ export function PluginUiSlot({ position, toolbarGroup, ...target }: Target & {
   const appearance = position === 'composer.header' ? 'composer-header' : position === 'composer.toolbar' ? 'composer-toolbar' : undefined;
   const device = position === 'session.header' ? target.deviceLinkDeviceId || getStickySessionDeviceId(target.sessionId) : undefined;
   const props = { entries, sessionId: target.sessionId ?? null, clientId: target.clientId, appearance,
-    sharedDeviceId: device && isSharedTaskPeer(device) ? device : undefined,
-    onOpenMekaReviewDialog: position === 'session.header' ? target.onOpenMekaReviewDialog : undefined } as const;
+    sharedDeviceId: device && isSharedTaskPeer(device) ? device : undefined } as const;
   const key = position === 'session.header' ? JSON.stringify([target.sessionId, target.remoteHostId, device]) : undefined;
   return appearance ? <ComposerSlotControls {...props} /> : <PluginUiSlotControls key={key} {...props} />;
 }
@@ -758,7 +752,7 @@ function ComposerHeaderControls({ entries, sessionId, clientId }: Parameters<typ
 
 interface PluginUiSlotControlsProps {
   entries: readonly PluginUiEntry[]; sessionId?: string | null; clientId?: string;
-  appearance?: ControlAppearance; sharedDeviceId?: string; onOpenMekaReviewDialog?: Target['onOpenMekaReviewDialog'];
+  appearance?: ControlAppearance; sharedDeviceId?: string;
 }
 
 export function PluginUiSlotControls(props: PluginUiSlotControlsProps) {
@@ -767,7 +761,7 @@ export function PluginUiSlotControls(props: PluginUiSlotControlsProps) {
   return <ObservedPluginUiSlotControls {...props} />;
 }
 
-function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, appearance, sharedDeviceId, onOpenMekaReviewDialog }: PluginUiSlotControlsProps) {
+function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, appearance, sharedDeviceId }: PluginUiSlotControlsProps) {
   const root = useRef<HTMLSpanElement>(null);
   const [active, setActive] = useState(false);
   const hasInline = entries.some(entry => entry.inlineComposerAction);
@@ -783,8 +777,7 @@ function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, app
     : appearance === 'titlebar' ? 'inline-flex min-w-0 max-w-[min(16rem,30vw)] flex-nowrap items-center gap-1 overflow-x-auto [-webkit-app-region:no-drag]'
       : `inline-flex min-w-0 flex-wrap items-center gap-1 [-webkit-app-region:no-drag] ${appearance === 'composer-toolbar' ? 'empty:hidden' : ''}`}>
     {entries.map(entry => <EntryControl key={`${entry.instanceId}:${entry.contribution.id}`} entry={entry}
-      sessionId={sessionId} clientId={clientId} active={active} appearance={appearance} sharedDeviceId={sharedDeviceId}
-      onOpenMekaReviewDialog={onOpenMekaReviewDialog} />)}
+      sessionId={sessionId} clientId={clientId} active={active} appearance={appearance} sharedDeviceId={sharedDeviceId} />)}
   </span>;
 }
 

@@ -7,24 +7,37 @@ import { Button } from '@/components/ui/button';
 import {
   getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
-import { openMekaReviewDialog } from '@/features/meka-review/openMekaReviewDialog';
+import type { OpenMekaReviewDialogPayload } from '@/features/meka-review/openMekaReviewDialog';
 import { useSessionCollabAccess } from '@/features/session-collab/SessionCollabHostProvider';
+import type { Session } from '@/lib/ccAgent.types';
 
 const HOST_RECHECK_MS = 15_000;
+const STARTUP_RETRY_DELAYS_MS = [250, 1_000] as const;
 
-export function SharedMekaReviewButton({ sessionId, deviceId, disabled }: {
-  sessionId: string; deviceId?: string | null; disabled: boolean;
+type ReviewSession = Pick<Session, 'id' | 'status' | 'deviceLinkDeviceId' | 'deviceLinkConnectionStatus' | 'remoteHostId' |
+  'workingDir' | 'projectDir' | 'workspaceKind' | 'mekaProjectId' | 'mekaRoleId' | 'mekaRole'>;
+type OpenReview = (payload: OpenMekaReviewDialogPayload) => void;
+
+export function MekaReviewHeaderButton({ session, remoteSyncing, onOpen }: {
+  session: ReviewSession; remoteSyncing: boolean; onOpen: OpenReview;
 }) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const host = deviceId && parseSharedTaskPeer(deviceId)?.role === 'host' ? deviceId : undefined;
-  const { accessMode, available } = useSessionCollabAccess(host ? sessionId : undefined);
-  if (!host || !owner.dataOwnerId || disabled || (available && accessMode === 'off')) return null;
-  return <HostReviewButton key={JSON.stringify([owner.dataOwnerId, owner.generation, host, sessionId, accessMode])}
-    sessionId={sessionId} deviceId={host} owner={owner} summaryAvailable={available} />;
+  const deviceId = session.deviceLinkDeviceId || undefined;
+  const sharedHost = deviceId && parseSharedTaskPeer(deviceId)?.role === 'host' ? deviceId : undefined;
+  const { accessMode, available } = useSessionCollabAccess(sharedHost ? session.id : undefined);
+  if (session.status !== 'active' || !owner.dataOwnerId || (deviceId && !sharedHost) ||
+    (sharedHost && available && accessMode === 'off')) return null;
+  const scope = JSON.stringify([owner.dataOwnerId, owner.generation, session.id, deviceId, session.remoteHostId,
+    session.workspaceKind, session.workingDir, session.projectDir, session.mekaProjectId, session.mekaRoleId,
+    session.mekaRole, sharedHost ? accessMode : undefined]);
+  return <HostReviewButton key={scope} sessionId={session.id} deviceId={sharedHost} owner={owner}
+    summaryAvailable={Boolean(sharedHost && available)} connectionStatus={session.deviceLinkConnectionStatus}
+    remoteSyncing={remoteSyncing} onOpen={onOpen} />;
 }
 
-function HostReviewButton({ sessionId, deviceId, owner, summaryAvailable }: {
-  sessionId: string; deviceId: string; owner: DataOwnerGeneration; summaryAvailable: boolean;
+function HostReviewButton({ sessionId, deviceId, owner, summaryAvailable, connectionStatus, remoteSyncing, onOpen }: {
+  sessionId: string; deviceId?: string; owner: DataOwnerGeneration; summaryAvailable: boolean;
+  connectionStatus: Session['deviceLinkConnectionStatus']; remoteSyncing: boolean; onOpen: OpenReview;
 }) {
   const { t } = useTranslation();
   const [reviewAvailable, setReviewAvailable] = useState(false);
@@ -34,35 +47,53 @@ function HostReviewButton({ sessionId, deviceId, owner, summaryAvailable }: {
     if (!bridge?.availability) return;
     let disposed = false;
     let revision = 0;
+    let startupAttempt = 0;
+    let retryTimer: number | undefined;
     const isCurrent = (request: number) => !disposed && revision === request && isDataOwnerGenerationCurrent(owner);
     const refresh = async () => {
+      window.clearTimeout(retryTimer);
       const request = ++revision;
+      let available = false;
       try {
-        const result = await bridge.availability({ sessionId, deviceId });
-        if (isCurrent(request)) setReviewAvailable(result.available);
+        const result = await bridge.availability({ sessionId, ...(deviceId && { deviceId }) });
+        available = result.available;
       } catch {
-        if (isCurrent(request)) setReviewAvailable(false);
+      }
+      if (!isCurrent(request)) return;
+      setReviewAvailable(available);
+      if (available) startupAttempt = STARTUP_RETRY_DELAYS_MS.length;
+      const delay = STARTUP_RETRY_DELAYS_MS[startupAttempt];
+      if (delay !== undefined) {
+        startupAttempt++;
+        retryTimer = window.setTimeout(onRefresh, delay);
       }
     };
     const onRefresh = () => { void refresh(); };
     onRefresh();
     window.addEventListener('focus', onRefresh);
-    window.addEventListener('cindy:shared-task-membership-changed', onRefresh);
+    window.addEventListener('online', onRefresh);
+    if (deviceId) window.addEventListener('cindy:shared-task-membership-changed', onRefresh);
+    const offLinkStatus = deviceId ? window.electronAPI?.deviceLink?.onStatusChanged?.((state) => {
+      if (state.status === 'online' || ('sharedTaskRelayOnline' in state && state.sharedTaskRelayOnline === true)) onRefresh();
+    }) : undefined;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'hidden') onRefresh();
     }, HOST_RECHECK_MS);
     return () => {
       disposed = true;
       window.removeEventListener('focus', onRefresh);
+      window.removeEventListener('online', onRefresh);
       window.removeEventListener('cindy:shared-task-membership-changed', onRefresh);
+      offLinkStatus?.();
+      window.clearTimeout(retryTimer);
       window.clearInterval(timer);
     };
-  }, [deviceId, owner, sessionId, summaryAvailable]);
+  }, [connectionStatus, deviceId, owner, remoteSyncing, sessionId, summaryAvailable]);
 
   if (!reviewAvailable) return null;
   return <Button variant="secondary" tone="quiet" size="sm" compact className="shrink-0 gap-1.5"
     style={WINDOW_NO_DRAG_STYLE} onClick={() => {
-      if (isDataOwnerGenerationCurrent(owner)) openMekaReviewDialog({ sessionId, deviceId });
+      if (isDataOwnerGenerationCurrent(owner)) onOpen({ sessionId, ...(deviceId && { deviceId }) });
     }}>
     <Workflow size={13} aria-hidden />{t('mekaReviewSubmit.title')}
   </Button>;

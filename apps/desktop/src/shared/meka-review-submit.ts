@@ -1,6 +1,14 @@
+import { parseMcprRemoteHostId } from './meka-router.js';
+import { isPsbSessionHeaderTransport } from './psb-remote-workspace.js';
 import type {
   MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest, MekaReviewSaveDiagnosticsRequest, MekaReviewSaveDiagnosticsResponse,
 } from './meka-review-diagnostics.js';
+
+export function isMekaReviewRemoteHostId(remoteHostId: string | null | undefined): boolean {
+  if (remoteHostId == null) return false;
+  const instanceId = parseMcprRemoteHostId(remoteHostId);
+  return isPsbSessionHeaderTransport(remoteHostId) || (instanceId !== null && /^[A-Za-z0-9._-]{1,128}$/u.test(instanceId));
+}
 
 export type MekaReviewRepoKind = 'p4' | 'git_root' | 'git_submodule';
 export const MEKA_REVIEW_VCS_STATES = ['ready', 'stale', 'never_checked', 'scanning', 'local_pending',
@@ -100,6 +108,7 @@ export interface MekaReviewCandidateRepo {
   vcsState?: MekaReviewVcsState;
   behindCount?: number | null;
   scanError?: string | null;
+  scanErrorCode?: string;
   branch?: string | null;
   detachedHead?: boolean;
   headSha?: string | null;

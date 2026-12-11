@@ -86,6 +86,7 @@ it('filters session header contributions by approved context, including sticky d
   expect(titles()).toEqual(['Legacy']);
   expect(screen.getByRole('button', { name: 'Legacy' }).querySelector('svg')).toBeNull();
   view.rerender(scene('psb:workspace')); expect(titles()).toEqual(['Remote']);
+  view.rerender(scene('mcpr:project')); expect(titles()).toEqual(['Remote']);
   view.rerender(scene('psb:workspace', peer)); expect(titles()).toEqual(['Guest']);
   const guestButton = screen.getByRole('button', { name: 'Guest' });
   expect([...guestButton.classList]).toEqual(expect.arrayContaining(['h-7', 'px-3', 'shrink-0', 'gap-1.5', '[--button-face-bg:transparent]']));

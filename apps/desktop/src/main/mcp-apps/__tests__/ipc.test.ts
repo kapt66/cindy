@@ -3,9 +3,11 @@ import fs from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { createPluginAppTransport } from '../pluginServer.js';
+import { createPluginAppTransport, pluginAppTool } from '../pluginServer.js';
+import { BrowserWindow, webContents } from 'electron';
 import { callPluginAttachmentProvider } from '../pluginAttachment.js';
 import { GhostHandoffStore } from '../../cindy-brain/handoffStore.js';
+import { isMekaNativeReviewOrigin } from '../../cindy-brain/mekaP4HostRoute.js';
 import * as blobs from '../../cindy-media/blobStore.desktop.js';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import type { SQL } from 'drizzle-orm';
@@ -33,6 +35,8 @@ const state = vi.hoisted(() => ({
     planModeEnabled: false,
     agentDeviceId: null as string | null,
     remoteHostId: null as string | null,
+    workspaceKind: null as string | null,
+    executionDeviceId: null as string | null,
   },
   row: null as Record<string, unknown> | null,
   updateResult: [] as Record<string, unknown>[],
@@ -53,6 +57,7 @@ const state = vi.hoisted(() => ({
   action: vi.fn(),
   plugin: undefined as { host: GhostHostUi; config: AppServerConfig; ghost?: InstalledGhost } | undefined,
   reviewCapability: vi.fn(),
+  readReviewOrigin: vi.fn(),
   createReviewService: vi.fn(),
   reviewOperation: vi.fn(),
   repoApprovalOperation: vi.fn(),
@@ -77,6 +82,12 @@ vi.mock('electron', () => ({
     },
   },
   shell: { openExternal: vi.fn() },
+}));
+vi.mock('../../mcp-integrations/ghost.desktop.js', () => ({ resolveAgentPluginTool: vi.fn() }));
+vi.mock('../../cindy-brain/index.js', () => ({
+  createMekaReviewWorkspaceHost: (current: () => boolean, owner: unknown) => ({
+    readOrigin: (sessionId: string) => state.readReviewOrigin(sessionId, current, owner),
+  }),
 }));
 vi.mock('cindy-tools', () => ({ buildGhostRosterPrompt: vi.fn() }));
 vi.mock('@cindy/mcps', () => ({
@@ -172,7 +183,13 @@ beforeEach(() => {
   state.predicates = [];
   state.duringUpdate = () => {};
   state.beforePublish = () => {};
-  state.session = { id: 'task', status: 'active', clearedAt: null, permissionMode: 'default', planModeEnabled: false, agentDeviceId: null, remoteHostId: null };
+  state.session = { id: 'task', status: 'active', clearedAt: null, permissionMode: 'default', planModeEnabled: false, agentDeviceId: null,
+    remoteHostId: null, workspaceKind: null, executionDeviceId: null };
+  state.reviewCapability.mockReset();
+  state.readReviewOrigin.mockReset().mockImplementation(async (sessionId: string, current: () => boolean, owner: unknown) => {
+    const session = { ...state.session, workingDir: null };
+    return sessionId === session.id && current() && owner === state.owner && isMekaNativeReviewOrigin(session) ? session : null;
+  });
   state.row = {
     id: 'row',
     sessionId: 'task',
@@ -270,7 +287,6 @@ describe('MCP App persistence and IPC wiring', () => {
     expect(state.action).toHaveBeenCalledTimes(2);
   });
   it('observes focus and minimize on the caller window until its last view closes', async () => {
-    const { webContents, BrowserWindow } = await import('electron');
     let focused = true, minimized = false;
     const window = Object.assign(new EventEmitter(), {
       isDestroyed: () => false, isFocused: () => focused, isVisible: () => true, isMinimized: () => minimized,
@@ -327,7 +343,6 @@ describe('MCP App persistence and IPC wiring', () => {
   });
 
   it('allows dynamic and inline composer actions on remote-agent local sessions while rejecting SSH sessions', async () => {
-    const { webContents, BrowserWindow } = await import('electron');
     const mainWindow = { isDestroyed: () => false, webContents: { id: 1 } };
     vi.mocked(webContents.fromId).mockReturnValue({ isDestroyed: () => false, id: 1 } as never);
     vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(mainWindow as never);
@@ -385,7 +400,6 @@ describe('MCP App persistence and IPC wiring', () => {
   });
 
   it('offers the composer only to renderers in a task composer window', async () => {
-    const { webContents, BrowserWindow } = await import('electron');
     const main = { isDestroyed: () => false };
     const sidebar = { isDestroyed: () => false };
     vi.mocked(webContents.fromId).mockImplementation(id => ({ isDestroyed: () => false, id }) as never);
@@ -402,7 +416,6 @@ describe('MCP App persistence and IPC wiring', () => {
     state.userData = root;
     const send = vi.fn();
     const target = { isDestroyed: () => false, send };
-    const { webContents } = await import('electron');
     vi.mocked(webContents.fromId).mockReturnValue(target as never);
     try {
       await state.deps!.sendComposerAttachment!({
@@ -431,7 +444,6 @@ describe('MCP App persistence and IPC wiring', () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-composer-ext-'));
     state.userData = root;
     const send = vi.fn();
-    const { webContents } = await import('electron');
     vi.mocked(webContents.fromId).mockReturnValue({ isDestroyed: () => false, send } as never);
     try {
       await state.deps!.sendComposerAttachment!({
@@ -873,7 +885,6 @@ describe('page-only task permission lifetime', () => {
 
 it('preserves the local-files limitation across Desktop and phone remote entry points', async () => {
   const { McpAppsHost: RealHost, appServerRevision: revision } = await vi.importActual<typeof import('../host.js')>('../host.js');
-  const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
   const single = { name: 'open', description: 'Open' };
   const multi = { name: 'openBundle', description: 'Open bundle' };
   const assets = { uri: 'ui://assets', file: 'ui/index.html', assetRoot: 'ui' };
@@ -1028,8 +1039,41 @@ it.each(['meka-workspace', 'meka-dev-meka-workspace-a1b2c3d4'])(
   },
 );
 
+it.each([
+  { workspaceKind: 'meka', remoteHostId: null },
+  { workspaceKind: null, remoteHostId: 'psb:remote-session' },
+  { workspaceKind: null, remoteHostId: 'mcpr:router-instance' },
+])('authorizes the shared native review without a plugin for %j and revokes it in plan mode', async origin => {
+  state.session = { ...state.session, ...origin };
+  state.remote = { controllerDeviceId: 'guest-peer', sharedTask: {
+    author: { sessionId: 'task', sharedTaskId: 'share', memberId: 'member', accountId: 'guest' },
+    isCurrent: () => true, authorize: () => true,
+  } };
+  const invoke = (action: string) => state.handle!({}, 'task', { op: SHARED_MEKA_REVIEW_PROXY_OP, action, input: { sessionId: 'task' } });
+  state.createReviewService.mockImplementation(async (current: () => boolean, assertCanSubmit: () => Promise<void>) => ({ current, assertCanSubmit, dispose: vi.fn() }));
+  state.reviewOperation.mockImplementation(async (_service, action: string) => action === 'availability' ? { available: true } : { action });
+  await expect(invoke('availability')).resolves.toMatchObject({ available: true });
+  await expect(invoke('list-candidates')).resolves.toEqual({ action: 'list-candidates' });
+  expect(state.reviewCapability).not.toHaveBeenCalled();
+  state.reviewOperation.mockImplementationOnce(async (service: { current: () => boolean; assertCanSubmit(): Promise<void> }) => {
+    state.session.planModeEnabled = true;
+    pagePermissionSessionChanged('task', { planModeEnabled: true });
+    expect(service.current()).toBe(false);
+    await expect(service.assertCanSubmit()).rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+    return { sensitive: true };
+  });
+  await expect(invoke('list-candidates')).rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+  await expect(invoke('availability')).resolves.toEqual({ available: false });
+  state.session.planModeEnabled = false;
+  state.session.permissionMode = 'plan';
+  await expect(invoke('availability')).resolves.toEqual({ available: false });
+  state.session.permissionMode = 'default';
+  state.session.executionDeviceId = 'device';
+  await expect(invoke('availability')).resolves.toEqual({ available: false });
+});
+
 it('proxies every review operation to the host service with fresh shared authority and audits the real actor', async () => {
-  workspaceReviewPlugin('meka-dev-meka-workspace-a1b2c3d4');
+  state.session.workspaceKind = 'meka';
   let accessMode: 'free' | 'exclusive' | 'off' | undefined;
   let writable = true;
   let memberId = 'member-a';

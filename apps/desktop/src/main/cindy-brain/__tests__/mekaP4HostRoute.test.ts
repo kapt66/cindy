@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
-import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, collectCandidateWorkspaces, scanCandidateChanges, publishNativeP4Review, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
+import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, collectCandidateWorkspaces, scanCandidateChanges, publishNativeP4Review, isMekaNativeReviewOrigin, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
 import { findActiveP4SubmittedReviews, type ExecP4, type P4Record } from '../../meka-p4-host/index.js';
 import { snapshotWritableRoots } from '../../meka-p4-host/p4ReviewJournal.js';
 import { P4CliDiagnostic } from '../../meka-p4-host/p4CliDiscovery.js';
@@ -215,7 +215,21 @@ describe('Meka workspace candidate discovery and scan', () => {
     expect(h.execP4).not.toHaveBeenCalled();
   });
 
-  it.each(['psb:', 'psb: ', 'psb:upstream'])('fails closed for an invalid PSB binding %s', async remoteHostId => {
+  it.each(['psb:', 'psb: ', 'psb:remote\r\n', 'mcpr:', 'mcpr:bad/path', 'mcpr:bad id', 'ssh:host'])(
+    'rejects an invalid remote review origin %s', remoteHostId => {
+      expect(isMekaNativeReviewOrigin({ status: 'active', workingDir: null, remoteHostId })).toBe(false);
+    },
+  );
+
+  it.each(['psb:remote-1', 'mcpr:instance-1'])('accepts a supported remote review origin %s only on the host', remoteHostId => {
+    const session = { status: 'active', workingDir: null, remoteHostId };
+    expect(isMekaNativeReviewOrigin(session)).toBe(true);
+    expect(isMekaNativeReviewOrigin({ ...session, deviceLinkDeviceId: 'guest' })).toBe(false);
+    expect(isMekaNativeReviewOrigin({ ...session, executionDeviceId: 'executor' })).toBe(false);
+  });
+
+  it('fails closed for a mismatched PSB binding', async () => {
+    const remoteHostId = 'psb:upstream';
     const { deps } = fixture({ session: async () => ({ ...local(directory)!, remoteHostId }),
       psbSessionStatus: async () => ({ session: { id: 'unrelated', workspaceId: 'workspace' }, workspace: { id: 'workspace' } }) });
     await expect(collectCandidateWorkspaces(deps, 'focused', () => {}, true, true))

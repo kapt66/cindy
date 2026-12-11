@@ -995,6 +995,43 @@ describe('Meka review submission', () => {
       scanError: '[p4_scan] 本地 P4 扫描失败，请重试。', vcsState: 'local_pending', changedFiles: [] }));
   });
 
+  it.each([
+    ['P4_CLI_NOT_FOUND', '未找到可用的 P4 命令行工具，请安装 Perforce CLI 或检查 Cindy 的 P4 工具配置后重试。', false, true],
+    ['P4_CLIENT_UNCONFIGURED', '当前目录未配置有效的 P4 客户端，请检查 P4CLIENT 或在 P4V 中选择正确的工作区后重试。', false, false],
+    ['P4_NOT_IN_CLIENT_VIEW', '当前目录不在 P4 客户端映射范围内，请切换到已映射的工作区目录或修正客户端视图后重试。', true, true],
+  ] as const)('preserves actionable %s diagnostics in candidates and events', async (errorCode, message, shared, resolved) => {
+    const { service, deps } = fixture(shared);
+    const secret = 'private-scan-token';
+    const failure = { directory: local.canonicalDir, hasChanges: false, files: [], error: 'Bearer ' + secret + ' /private/workspace', errorCode };
+    deps.scanCandidateChanges.mockResolvedValueOnce({ originSessionId, results: [failure] });
+    deps.request.mockResolvedValueOnce({ projectKey: 'SAGA', batchId: null, candidates: resolved ? [localCandidate] : [] });
+    const { candidates } = await service.listCandidates({ sessionId: originSessionId });
+    const candidate = candidates[0];
+    expect(candidate).toMatchObject({ scanError: '[p4_scan] ' + message, scanErrorCode: errorCode, vcsState: 'local_pending' });
+    if (shared) expect(JSON.stringify(candidate)).not.toContain(local.canonicalDir);
+    const event = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'p4_scan');
+    expect(event).toMatchObject({ ok: false, errorCode, message: '仓库 1 个，扫描失败。 [' + errorCode + ']' });
+    expect(JSON.stringify([candidate, event])).not.toMatch(/private-scan-token|private\/workspace/u);
+
+    const selection = { sessionId: originSessionId, targetKey: candidate.targetKey, targetType: candidate.targetType, repoKey: candidate.repoKey };
+    deps.scanCandidateChanges.mockResolvedValueOnce({ originSessionId, results: [failure] });
+    await expect(service.scanRepo(selection)).resolves.toMatchObject({ candidate: { scanError: '[p4_scan] ' + message, scanErrorCode: errorCode } });
+    const refreshed = await service.scanRepo(selection);
+    expect(refreshed.candidate).toMatchObject({ vcsState: 'ready' });
+    expect(refreshed.candidate.scanErrorCode).toBeUndefined();
+  });
+
+  it('filters unknown scan codes before returning shared candidates or recording diagnostics', async () => {
+    const { service, deps } = fixture(true);
+    deps.scanCandidateChanges.mockResolvedValueOnce({ originSessionId, results: [{ directory: local.canonicalDir, hasChanges: false,
+      files: [], error: 'failure', errorCode: 'unknown-ticket-value' }] });
+    const { candidates } = await service.listCandidates({ sessionId: originSessionId });
+    expect(candidates[0]).toMatchObject({ scanErrorCode: 'P4_COMMAND_FAILED' });
+    const event = listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'p4_scan');
+    expect(event).toMatchObject({ errorCode: 'P4_COMMAND_FAILED', message: '仓库 1 个，扫描失败。 [P4_COMMAND_FAILED]' });
+    expect(JSON.stringify([candidates, event])).not.toContain('unknown-ticket-value');
+  });
+
   it('starts PSB and each local scan together and preserves other rows when one workspace times out', async () => {
     const { service, deps } = fixture();
     const slow = { ...local, canonicalDir: '/workspace/slow' };
@@ -1012,7 +1049,7 @@ describe('Meka review submission', () => {
       await vi.advanceTimersByTimeAsync(14_999);
       await expect(pending).resolves.toMatchObject({ warnings: ['[psb_resolve] 部分远程仓库返回的数据无法读取。'], candidates: [
         { targetType: 'local_p4', vcsState: 'ready', changedFiles: [{ path: 'game.ts' }] },
-        { targetKey: slow.canonicalDir, scanError: '[p4_scan] 本地 P4 扫描超时，请重试。' },
+        { targetKey: slow.canonicalDir, scanError: '[p4_scan] 本地 P4 扫描超时，请重试。', scanErrorCode: 'P4_TIMEOUT' },
       ] });
       expect(deps.scanCandidateChanges.mock.calls[0][2].signal.aborted).toBe(true);
     } finally { vi.useRealTimers(); }

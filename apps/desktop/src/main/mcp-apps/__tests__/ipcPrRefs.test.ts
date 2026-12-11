@@ -26,6 +26,8 @@ vi.mock('../host.js', () => ({
   },
 }));
 vi.mock('../runtime.js', () => ({ setMcpAppsHost: vi.fn(), readAppServer: vi.fn(), replacePluginAppServers: vi.fn() }));
+vi.mock('../../mcp-integrations/ghost.desktop.js', () => ({ resolveAgentPluginTool: vi.fn() }));
+vi.mock('../../cindy-brain/index.js', () => ({ createMekaReviewWorkspaceHost: vi.fn() }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({ getMcpAppRevisionKey: vi.fn() }));
 vi.mock('../sandboxProtocol.js', () => ({
   supplyMcpAppDocument: vi.fn(), removeMcpAppDocument: vi.fn(),

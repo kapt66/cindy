@@ -11,7 +11,7 @@ import { parsePluginInstanceId } from '../../shared/pluginIdentity.js';
 import { verifyInstalledMarketManifest, type InstalledMarketManifestIdentity } from '../plugin-market/installedManifestIdentity.js';
 import type { MarketInstallationLookup } from './connectionAudienceResolver.js';
 import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
-import type { MekaReviewExternalP4Review, MekaReviewLocalRevertReceipt } from '../../shared/meka-review-submit.js';
+import { isMekaReviewRemoteHostId, type MekaReviewExternalP4Review, type MekaReviewLocalRevertReceipt } from '../../shared/meka-review-submit.js';
 import { snapshotWritableRoots, withReviewJournal, type ReviewReceipt, type WritableRoots } from '../meka-p4-host/p4ReviewJournal.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { readPsbSessionProjectId } from '../../shared/psb-remote-project.js';
@@ -79,12 +79,11 @@ export function isMekaP4ReviewOrigin(session: Session | null): session is Sessio
 
 export function isMekaNativeReviewOrigin<T extends Session>(session: T | null): session is T {
   return session?.status === 'active' && !session.deviceLinkDeviceId && !session.executionDeviceId &&
-    (session.remoteHostId?.startsWith('psb:') === true || Boolean(mcprReviewInstanceId(session.remoteHostId)) || isMekaAssistantSession(session));
+    (isMekaReviewRemoteHostId(session.remoteHostId) || isMekaAssistantSession(session));
 }
 
 function mcprReviewInstanceId(host: string | null | undefined) {
-  const id = parseMcprRemoteHostId(host);
-  return id && /^[A-Za-z0-9._-]{1,128}$/u.test(id) ? id : null;
+  return isMekaReviewRemoteHostId(host) ? parseMcprRemoteHostId(host) : null;
 }
 
 type ReadPsbSessionStatus = (psbSessionId: string) => Promise<{

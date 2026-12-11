@@ -8,9 +8,12 @@ import { supportsComposerDrag } from './composerDrag.js';
 import { createPluginFileAccess } from './pluginFileAccess.js';
 import { configurePluginAppearanceFiles } from './appearance.js';
 import { mediaTypeForLibraryPath } from '../cindy-brain/runtime/ghostFiles.js';
+import { createMekaReviewWorkspaceHost, getGhostHandoffStore, getGhostLibrarySlot } from '../cindy-brain/index.js';
 import { ipcMain, shell, BrowserWindow, dialog, webContents } from 'electron';
 import { bindPluginUiResource, finishPluginUiAction, hasComposerAttachmentInWindow } from './hostUi.js';
 import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
+import { resolveAgentPluginTool } from '../mcp-integrations/ghost.desktop.js';
+import { bindPluginSessionPage } from './pluginSession.js';
 import { nativePluginUi, parsePluginUiInterests } from './nativeRuntime.js';
 import { manageAppSettings } from '../app-settings/sections.js';
 import { matchesGhostHostUiAttachment, isDynamicComposerContribution, type GhostHostUiContribution } from '@cindy/plugin-protocol';
@@ -95,12 +98,10 @@ export function registerMcpAppsIpc(
   const currentOwner = () => getCurrentDbClientSnapshot() ?? undefined;
   const pluginFiles = configurePluginAppearanceFiles(createPluginFileAccess({
     libraryPath: async (instance, relativePath) => {
-      const { getGhostLibrarySlot } = await import('../cindy-brain/index.js');
       return getGhostLibrarySlot().resolvePanelFilePath(instance, relativePath);
     },
     libraryMime: mediaTypeForLibraryPath,
     openHandoff: async (instance, ref) => {
-      const { getGhostHandoffStore } = await import('../cindy-brain/index.js');
       return getGhostHandoffStore().openForPage(instance, ref);
     },
   }));
@@ -231,17 +232,13 @@ export function registerMcpAppsIpc(
   const answerLog = createLogger('answer-plugin-call');
   const answerCalls = createAnswerPluginCall({
     assertSession,
-    resolveTool: (input) => {
-      if (!resolveAgentPluginTool) throw new Error('ANSWER_CALL_NOT_READY');
-      return resolveAgentPluginTool(input);
-    },
+    resolveTool: resolveAgentPluginTool,
     authorize: authorizeCall,
     run: runPluginSurfaceTool,
     log: (message, fields) => answerLog.debug(message, fields),
   });
-  let resolveAgentPluginTool: typeof import('../mcp-integrations/ghost.desktop.js').resolveAgentPluginTool | undefined;
   const reviewLog = createLogger('shared-meka-review');
-  const readReview = async (sessionId: string, current: () => boolean, context: 'shared-guest' | 'local' | 'psb-remote') => {
+  const readReview = async (sessionId: string, current: () => boolean, context: 'local' | 'psb-remote') => {
     if (!current()) return null;
     try {
       const capability = await readMekaWorkspaceReviewCapability?.(sessionId, current);
@@ -263,10 +260,35 @@ export function registerMcpAppsIpc(
       return assertApprovalCurrent() ? assertApprovalCurrent : null;
     } catch { return null; }
   };
+  const nativeReviewSessions = new Map<string, symbol>();
+  onPagePermissionSessionChanged((sessionId, patch) => {
+    if (['planModeEnabled', 'permissionMode', 'status', 'clearedAt', 'remoteHostId', 'agentDeviceId', 'deviceLinkDeviceId',
+      'executionDeviceId', 'workspaceKind', 'mekaProjectId', 'mekaRoleId', 'mekaRole'].some(field => field in patch)) {
+      nativeReviewSessions.delete(sessionId);
+    }
+  });
+  const readNativeReview = async (sessionId: string, current: () => boolean) => {
+    const owner = currentOwner();
+    if (!owner || !current()) return null;
+    let revision = nativeReviewSessions.get(sessionId);
+    if (!revision) {
+      if (nativeReviewSessions.size >= 128) nativeReviewSessions.delete(nativeReviewSessions.keys().next().value!);
+      revision = Symbol();
+      nativeReviewSessions.set(sessionId, revision);
+    }
+    const isCurrent = () => owner === currentOwner() && current() && nativeReviewSessions.get(sessionId) === revision;
+    try {
+      const origin = await createMekaReviewWorkspaceHost(isCurrent, owner).readOrigin(sessionId);
+      if (!origin || !isCurrent()) return null;
+      const { session } = await assertSession(sessionId);
+      if (session.remoteHostId !== origin.remoteHostId || session.planModeEnabled || session.permissionMode === 'plan' || !isCurrent()) return null;
+      return isCurrent;
+    } catch { return null; }
+  };
   const reviewServicePorts = getSharedMekaReviewServicePorts();
   const sharedReview = reviewServicePorts && createSharedMekaReview({
     ...reviewServicePorts,
-    authorize: (sessionId, current) => readReview(sessionId, current, 'shared-guest'),
+    authorize: readNativeReview,
     audit: (message, fields) => reviewLog.info(message, fields),
   });
   ipcMain.removeHandler(answerCalls.channel);
@@ -277,7 +299,6 @@ export function registerMcpAppsIpc(
     if (typeof sessionId !== 'string') throwIpcError('INVALID_PARAMS', 'ANSWER_CALL_INVALID_REQUEST');
     const caller = remote ? `device:${remote.controllerDeviceId}` : `renderer:${event.sender.id}`;
     try {
-      resolveAgentPluginTool ??= (await import('../mcp-integrations/ghost.desktop.js')).resolveAgentPluginTool;
       return await answerCalls.call(caller, sessionId, raw);
     } catch (error) {
       const message = error instanceof Error ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';
@@ -517,7 +538,6 @@ export function registerMcpAppsIpc(
                     ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext, host.localPackageAssets(document.viewId)),
               },
           async id => {
-            const { bindPluginSessionPage } = await import('./pluginSession.js');
             return bindPluginSessionPage(id, { currentOwner, revision: config => host.serverRevision(config),
               ...(shared ? { assertViewer: () => {
                 if (!shared.isCurrent() || shared.author.sessionId !== id || !shared.authorize('history.read'))

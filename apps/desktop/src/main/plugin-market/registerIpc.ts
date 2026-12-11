@@ -189,21 +189,25 @@ export async function syncDefaultMarketPlugins(
 ): Promise<DefaultMarketPluginSyncOutcome> {
   try {
     const owner = getActiveAppSession();
+    const ownerIsCurrent = () => {
+      const current = getActiveAppSession();
+      return current.mode === owner.mode && current.dataOwnerId === owner.dataOwnerId && current.generation === owner.generation;
+    };
     let reconciliationOutcome: 'completed' | 'failed' | null = null;
     const rateLimitState: { event: PluginMarketRateLimitEvent | null } = { event: null };
+    const onRateLimited = (info: PluginMarketRateLimitEvent) => {
+      if (rateLimitState.event && info.retryAt < rateLimitState.event.retryAt) return;
+      rateLimitState.event = info;
+      options?.onRateLimited?.(info);
+    };
     const snapshot = await snapshotAndSignalRemovalNotice({
       trigger,
       onDefaultReconciliationOutcome: (outcome) => {
         reconciliationOutcome = outcome;
       },
-      onRateLimited: (info) => {
-        rateLimitState.event = info;
-        options?.onRateLimited?.(info);
-      },
+      onRateLimited,
     });
-    const currentOwner = getActiveAppSession();
-    if (currentOwner.mode !== owner.mode || currentOwner.dataOwnerId !== owner.dataOwnerId ||
-        currentOwner.generation !== owner.generation ||
+    if (!ownerIsCurrent() ||
         snapshot.unavailableReason === 'session-switching' ||
         snapshot.unavailableReason === 'authentication-required') return 'deferred';
     if (!isPassiveSharedUserDataInstance()) {
@@ -217,18 +221,27 @@ export async function syncDefaultMarketPlugins(
         });
       });
     }
-    const outcome = defaultMarketPluginSyncOutcome(
+    let outcome = defaultMarketPluginSyncOutcome(
       snapshot,
       reconciliationOutcome ?? 'completed',
     );
     if (mekaBundledDefaultGhostIds().length > 0) {
       try {
-        await mekaService().snapshot();
+        let mekaReconciliationOutcome: 'completed' | 'failed' | null = null;
+        const mekaSnapshot = await mekaService().snapshot({
+          trigger,
+          onRateLimited,
+          onDefaultReconciliationOutcome: (value) => { mekaReconciliationOutcome = value; },
+        });
+        const mekaOutcome = defaultMarketPluginSyncOutcome(mekaSnapshot, mekaReconciliationOutcome ?? 'completed');
+        if (mekaOutcome !== 'completed') outcome = mekaOutcome;
       } catch (error) {
+        outcome = 'failed';
         log.warn('meka bundled default plugin sync failed', {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+      if (!ownerIsCurrent()) return 'deferred';
     }
     if (outcome === 'failed') {
       if (rateLimitState.event?.suppressedByCooldown) {

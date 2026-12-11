@@ -2,6 +2,7 @@
 import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setDataOwnerGeneration } from '../../contexts/dataOwnerGeneration';
 import { type InstalledGhost } from '../../../shared/ghost';
 import { usePluginUiWindowCandidates } from '../PluginUiContributions';
 import { useGhostPanelsSync } from '../ghostPanels';
@@ -25,7 +26,7 @@ const ghost = (id: string, name = id): InstalledGhost => ({
   approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
 });
 
-type ChangedCb = (payload: { ghosts: InstalledGhost[] }) => void;
+type ChangedCb = (payload: { ghosts: InstalledGhost[] }, stamp?: { dataOwnerId: string; ownerGeneration: number }) => void;
 
 const listSync = vi.fn<() => { ghosts: InstalledGhost[] }>();
 const changedCbs: ChangedCb[] = [];
@@ -37,6 +38,7 @@ const onChanged = vi.fn((cb: ChangedCb) => {
 
 beforeEach(() => {
   __resetInstalledGhostsStoreForTest();
+  setDataOwnerGeneration(null, 0);
   listSync.mockReset();
   listSync.mockReturnValue({ ghosts: [ghost('cindy-art')] });
   changedCbs.length = 0;
@@ -53,6 +55,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   __resetInstalledGhostsStoreForTest();
+  vi.useRealTimers();
+  setDataOwnerGeneration(null, 0);
 });
 
 it('updates window contributions on installation, revocation and disable without another IPC scan', () => {
@@ -217,6 +221,41 @@ describe('useInstalledGhosts(窗口级共享缓存)', () => {
     expect(screen.getByTestId('a').textContent).toBe('cindy-art,cindy-mermaid');
     expect(screen.getByTestId('b').textContent).toBe('cindy-art,cindy-mermaid');
     expect(listSync).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads one shared roster per owner generation and ignores the prior account push', () => {
+    setDataOwnerGeneration('first-owner', 1);
+    render(<><Probe label="a" /><Probe label="b" /></>);
+    expect(screen.getByTestId('a').textContent).toBe('cindy-art');
+
+    listSync.mockReturnValue({ ghosts: [ghost('current-plugin')] });
+    act(() => setDataOwnerGeneration('next-owner', 2));
+    expect(screen.getByTestId('a').textContent).toBe('current-plugin');
+    expect(screen.getByTestId('b').textContent).toBe('current-plugin');
+    act(() => changedCbs[0]({ ghosts: [ghost('stale-plugin')] }, { dataOwnerId: 'first-owner', ownerGeneration: 1 }));
+    expect(screen.getByTestId('a').textContent).toBe('current-plugin');
+
+    listSync.mockReturnValue({ ghosts: [ghost('new-generation')] });
+    act(() => setDataOwnerGeneration('next-owner', 3));
+    expect(screen.getByTestId('a').textContent).toBe('new-generation');
+
+    listSync.mockReturnValue({ ghosts: [] });
+    act(() => setDataOwnerGeneration(null, 4));
+    expect(screen.getByTestId('a').textContent).toBe('');
+    expect(screen.getByTestId('b').textContent).toBe('');
+    expect(listSync).toHaveBeenCalledTimes(4);
+    expect(onChanged).toHaveBeenCalledOnce();
+  });
+
+  it('recovers the roster after a failed read and a temporary empty startup response', () => {
+    vi.useFakeTimers();
+    listSync.mockImplementationOnce(() => { throw new Error('PRECONDITION_FAILED'); })
+      .mockReturnValueOnce({ ghosts: [] });
+    render(<Probe label="a" />);
+    expect(screen.getByTestId('a').textContent).toBe('');
+    act(() => vi.advanceTimersByTime(1_250));
+    expect(screen.getByTestId('a').textContent).toBe('cindy-art');
+    expect(listSync).toHaveBeenCalledTimes(3);
   });
 
   it('模块重置时退订旧 changed 回调,重新挂载只注册一个新回调', () => {
