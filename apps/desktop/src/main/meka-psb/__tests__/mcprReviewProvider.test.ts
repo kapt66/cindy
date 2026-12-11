@@ -246,3 +246,76 @@ describe('MCPRouter remote project review provider', () => {
       .rejects.toThrow('未返回可核验的 GitLab 合并请求');
   });
 });
+
+const originalMr = 'https://git.example/team/game/-/merge_requests/81';
+const originalBranch = 'cindy-meka/feat/game-12';
+const appendItem = { ...rootItem, existingBranch: originalBranch, expectedMergeRequestUrl: originalMr };
+const appendReceipt = {
+  status: 'submitted', branch: originalBranch, targetBranch: 'main', baseSha: rootSha,
+  committed: true, pushed: true, commitSha: childSha, mergeRequest: { created: false, iid: 81, url: originalMr },
+};
+
+it('appends exact paths to the original branch and verifies the original MR and new commit', async () => {
+  const { provider, callPluginCapability } = fixture(request => ok(request, appendReceipt));
+  await expect(provider.publishReview([appendItem])).resolves.toMatchObject([{
+    mergeRequestUrl: originalMr, mergeRequestIid: 81, sourceBranch: originalBranch, commitSha: childSha,
+  }]);
+  expect(callPluginCapability).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ route: 'git.submit', input: {
+    instanceId, paths: rootItem.selectedPaths, requireExactScope: true, branch: originalBranch, expectedMergeRequestUrl: originalMr,
+    title: rootItem.submitTitle, description: rootItem.description, message: rootItem.submitTitle,
+  } }));
+});
+
+it('uses the PSB-bound MR URL when MCPRouter confirms an append but omits the URL', async () => {
+  const { provider } = fixture(request => ok(request, { ...appendReceipt, mergeRequest: { created: false } }));
+  await expect(provider.publishReview([appendItem])).resolves.toMatchObject([{
+    mergeRequestUrl: originalMr, mergeRequestIid: 81, sourceBranch: originalBranch, commitSha: childSha,
+  }]);
+  await expect(provider.publishReview([rootItem])).rejects.toThrow('未返回可核验的 GitLab 合并请求');
+});
+
+it.each([
+  [{ mergeRequest: { url: originalMr.replace('/81', '/82') } }, '与原合并请求不匹配'],
+  [{ mergeRequest: { url: originalMr.replace('team/game', 'team/other') } }, '与原合并请求不匹配'],
+  [{ mergeRequest: { url: originalMr, iid: 82 } }, '与原合并请求不匹配'],
+  [{ mergeRequest: { url: originalMr, created: true } }, '与原合并请求不匹配'],
+  [{ branch: 'cindy-meka/feat/other' }, '与原合并请求不匹配'],
+  [{ commitSha: rootSha }, '未确认原合并请求源分支的新提交'],
+  [{ committed: false }, '未确认原合并请求源分支的新提交'],
+  [{ mergeRequest: { created: true } }, '未返回可核验的 GitLab 合并请求'],
+  [{ mergeRequest: { created: false, url: null } }, '未返回可核验的 GitLab 合并请求'],
+  [{ mergeRequest: { created: false, iid: 82 } }, '与原合并请求不匹配'],
+  [{ mergeRequest: { created: false }, branch: 'cindy-meka/feat/other' }, '与原合并请求不匹配'],
+  [{ mergeRequest: { created: false }, commitSha: rootSha }, '未确认原合并请求源分支的新提交'],
+])('rejects an unverifiable append receipt (%j)', async (patch, expected) => {
+  const { provider } = fixture(request => ok(request, { ...appendReceipt, ...patch }));
+  await expect(provider.publishReview([appendItem])).rejects.toThrow(expected);
+});
+
+it('rejects incomplete and unsafe append requests before contacting MCPRouter', async () => {
+  const { provider, callPluginCapability } = fixture(request => ok(request, appendReceipt));
+  await expect(provider.publishReview([{ ...appendItem, existingBranch: undefined }])).rejects.toThrow('请同时提供');
+  await expect(provider.publishReview([{ ...appendItem, expectedMergeRequestUrl: originalMr + '?secret=hidden' }]))
+    .rejects.toThrow('原合并请求链接无效');
+  expect(callPluginCapability).not.toHaveBeenCalled();
+});
+
+it('verifies the submodule MR receipt for an append before publishing its parent', async () => {
+  const childMr = 'https://git.example/team/game-module/-/merge_requests/42';
+  const childBranch = 'cindy-meka/feat/module-12';
+  const { provider, callPluginCapability } = fixture(request => {
+    const scope = request.input as { submodulePath?: string };
+    return ok(request, scope.submodulePath ? {
+      ...appendReceipt, branch: childBranch, mergeRequest: { created: false },
+      submodule: { path: childPath, branch: childBranch, targetBranch: 'module-main', commitSha: childSha,
+        mergeRequest: { created: false, iid: 42, url: childMr } },
+    } : appendReceipt);
+  });
+  await expect(provider.publishReview([appendItem, { ...appendItem, branch: undefined, submodulePath: childPath,
+    submoduleTargetBranch: 'module-main', existingBranch: childBranch, expectedMergeRequestUrl: childMr, selectedPaths: ['new.ts'],
+  }])).resolves.toMatchObject([{ submodulePath: childPath, mergeRequestIid: 42 }, { mergeRequestIid: 81 }]);
+  expect(callPluginCapability.mock.calls.map(([request]) => request.input)).toMatchObject([
+    { submodulePath: childPath, branch: childBranch, expectedMergeRequestUrl: childMr },
+    { branch: originalBranch, expectedMergeRequestUrl: originalMr },
+  ]);
+});

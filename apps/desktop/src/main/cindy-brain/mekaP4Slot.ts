@@ -4,6 +4,7 @@ import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
 import type { MekaReviewChangedFile } from '../../shared/meka-review-submit.js';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
 import { isIpcError, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
+import type { McprReviewSnapshot } from '../meka-psb/mcprReviewProvider.js';
 import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
 import {
   bindWorkspace, containsPath, createP4AtomicRunner, detectDigestDrift, evaluateAutoFixGuards, guardFileSchema, guardPolicySchema,
@@ -39,6 +40,10 @@ export interface MekaP4SlotDeps {
   readFocusedSession?(): Promise<MekaP4FocusedSession | null>;
   readReviewOriginCapability?(sessionId: string, callId?: string): Promise<{ sessionId: string; canStartReview: boolean } | null>;
   readReviewRunBinding?(runId: string): Promise<MekaP4ReviewRunBinding | null>;
+  repushMcprReview?(input: Extract<MekaP4HostRequest, { action: 'repush_mcpr_review' }>): Promise<{
+    externalReview: { mergeRequestIid: number; mergeRequestUrl: string; sourceBranch: string; targetBranch: string; commitSha: string };
+    snapshot?: McprReviewSnapshot;
+  } | null>;
   collectCandidateWorkspaces?(sessionId: string): Promise<MekaP4CandidateWorkspaces | null>;
   scanCandidateChanges?(sessionId: string, directories: string[]): Promise<MekaP4CandidateChanges | null>;
   openReviewDialog?(sessionId?: string): Promise<boolean>;
@@ -131,6 +136,8 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('focused_session') }),
   z.strictObject({ action: z.literal('review_origin_capability'), sessionId, callId }),
   z.strictObject({ action: z.literal('review_run_binding'), runId }),
+  z.strictObject({ action: z.literal('repush_mcpr_review'), runId, expectedRevision: z.number().int().positive().safe(),
+    message: z.string().trim().min(1).max(4096).optional(), description: z.string().max(1000).optional() }),
   z.strictObject({ action: z.literal('session_binding'), sessionId, callId }),
   z.strictObject({ action: z.literal('collect_candidate_workspaces'), sessionId }),
   z.strictObject({ action: z.literal('open_review_dialog'), sessionId: sessionId.optional() }),
@@ -143,8 +150,10 @@ const requestSchema = z.discriminatedUnion('action', [
     directories: z.array(z.string().min(1).max(4096).refine(value => !/\p{Cc}/u.test(value))).max(16) }),
   z.strictObject({ ...envelope, action: z.literal('inspect_workspace'), paths: paths.optional(), includeDiff: z.boolean().optional() }),
   z.strictObject({ ...envelope, action: z.literal('prepare_cl'), jiraKey: z.string(), description: z.string().max(16384), paths,
-    allowReopenFromChangelists: reopenChangelists.optional() }),
-  z.strictObject({ ...envelope, action: z.literal('shelve_for_review'), changelist: cl }),
+    allowReopenFromChangelists: reopenChangelists.optional(), reuseChangelist: cl.optional() }),
+  z.strictObject({ ...envelope, action: z.literal('shelve_for_review'), changelist: cl, replaceShelf: z.boolean().optional(),
+    ensureSwarmReview: z.boolean().optional(), existingReviewId: z.string().max(16).regex(/^[1-9]\d*$/u).optional(),
+    reviewDescription: z.string().max(16384).optional(), swarmReviewers: z.array(z.string().min(1).max(128).regex(/^[^\s\p{Cc}]+$/u)).max(20).optional() }),
   z.strictObject({ ...envelope, action: z.literal('cleanup_after_submit'), changelist: cl, submittedChangelist: cl,
     expectedDigests: z.record(file, z.string().regex(/^[0-9a-f]{64}$/).nullable()) }),
   z.strictObject({ ...envelope, action: z.literal('local_check'), files: z.array(localFileSchema.extend({ path: file })).max(4096).optional(), policy: localPolicySchema.optional() }),
@@ -154,7 +163,7 @@ const requestSchema = z.discriminatedUnion('action', [
 export type MekaP4HostRequest = z.infer<typeof requestSchema>;
 type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, {
   action: 'session_binding' | 'focused_session' | 'review_origin_capability' | 'review_run_binding' | 'collect_candidate_workspaces' | 'scan_candidate_changes' | 'open_review_dialog' |
-    'diagnose_review' | 'open_review_diagnostics' | 'diagnostics_snapshot_reply';
+    'diagnose_review' | 'open_review_diagnostics' | 'diagnostics_snapshot_reply' | 'repush_mcpr_review';
 }>;
 const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED' | 'MEKA_REVIEW_UNAVAILABLE', message: string) => ({ ok: false as const, code, message });
 
@@ -250,6 +259,14 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
       return originFailure(error, 'Unable to open the review dialog');
     }
   }
+  if (request.action === 'repush_mcpr_review') {
+    try {
+      const result = await deps.repushMcprReview?.(request);
+      return result ? { ok: true as const, result } : failure('PERMISSION_DENIED', 'Review run is outside the authorized scope');
+    } catch (error) {
+      return originFailure(error, 'Unable to repush the GitLab merge request');
+    }
+  }
   if (request.action === 'review_run_binding') {
     if (!deps.readReviewRunBinding) return failure('PERMISSION_DENIED', 'Plugin is not authorized to read review run bindings');
     try {
@@ -325,6 +342,7 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
           includeDiff: request.includeDiff ?? auth.pluginId === 'meka-workspace' });
         case 'prepare_cl': return runner.prepareCl({ ...request, directory });
         case 'shelve_for_review': {
+          if (request.ensureSwarmReview === true) return runner.shelveForReview({ ...request, directory });
           const { result, fileDigests, checkedDigests } = await check('local_check');
           const blocked = (blocker: string) => ({ status: 'blocked' as const, changelist: request.changelist, blocker });
           if (!result.passed) return blocked('Host project checks did not pass');

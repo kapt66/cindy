@@ -19,9 +19,29 @@ const MAX_DIFF_BYTES = 64 * 1024;
 const MAX_SUBMODULES = 64;
 const MAX_PREVIEW_FILES = 1000;
 const SUBMIT_TYPE = /^[a-z][a-z0-9-]{0,31}$/u;
+const COMMIT_SHA = /^[\da-f]{40}$/iu;
 
 type Row = Record<string, unknown>;
 type Candidate = RemoteProjectReviewCandidate<'mcpr_remote_git'>;
+
+export interface McprReviewPublishItem extends RemoteProjectReviewPublishItem {
+  existingBranch?: string;
+  expectedMergeRequestUrl?: string;
+}
+
+export interface McprReviewSnapshot {
+  files: { path: string; action: 'add' | 'edit' | 'delete'; binary: boolean; digest: string }[];
+  diffStats: { addedLines: number; deletedLines: number };
+}
+
+interface McprReviewReceipt extends RemoteProjectReviewReceipt {
+  snapshot?: McprReviewSnapshot;
+}
+
+export type McprReviewProvider = Omit<RemoteProjectReviewProvider<'mcpr_remote_git'>, 'publishReview' | 'scanProjectRepos'> & {
+  publishReview(items: readonly McprReviewPublishItem[]): Promise<McprReviewReceipt[]>;
+  scanProjectRepos(instanceId: string, options?: { requireExactScope?: boolean }): Promise<RemoteProjectReviewScan<'mcpr_remote_git'>>;
+};
 
 function record(value: unknown): Row | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Row : undefined;
@@ -85,12 +105,15 @@ function targetKey(instanceId: string, submodulePath?: string): string {
   return 'mcpr:' + instanceId + (submodulePath ? '#' + submodulePath : '');
 }
 
-function normalizeChanges(changes: unknown[]): MekaReviewChangedFile[] {
+const knownChangeKinds = new Set(['added', 'modified', 'deleted', 'renamed', 'untracked', 'conflicted', 'submodule']);
+
+function normalizeChanges(changes: unknown[], requireKnownKind = false): MekaReviewChangedFile[] {
   const files = new Map<string, MekaReviewChangedFile>();
   for (const value of changes.slice(0, MAX_PREVIEW_FILES)) {
     const row = record(value);
     if (!row || !validPath(row.path)) continue;
     const kind = row.kind;
+    if (requireKnownKind && (typeof kind !== 'string' || !knownChangeKinds.has(kind))) continue;
     const index = row.indexStatus;
     const worktree = row.worktreeStatus;
     const statuses = [index, worktree];
@@ -174,8 +197,18 @@ export function resolveMcprPublishBranches(item: Pick<RemoteProjectReviewPublish
   return { ...(type ? { type } : {}), ...(submoduleTargetBranch ? { submoduleTargetBranch } : {}) };
 }
 
-function preparePublish(item: RemoteProjectReviewPublishItem) {
-  const { remoteProjectId: instanceId, submodulePath, submoduleTargetBranch, type, branch } = item;
+function preparePublish(item: McprReviewPublishItem) {
+  const { remoteProjectId: instanceId, submodulePath, submoduleTargetBranch, existingBranch, expectedMergeRequestUrl } = item;
+  const branch = existingBranch ?? item.branch;
+  const type = existingBranch === undefined ? item.type : undefined;
+  if ((existingBranch === undefined) !== (expectedMergeRequestUrl === undefined) ||
+    (existingBranch !== undefined && item.branch !== undefined && existingBranch !== item.branch)) {
+    throw new Error('请同时提供原合并请求的源分支和链接');
+  }
+  const expected = expectedMergeRequestUrl === undefined ? undefined : readMcprMergeRequestUrl(expectedMergeRequestUrl);
+  if (expectedMergeRequestUrl !== undefined && (!expected || /[?#]/u.test(expectedMergeRequestUrl))) {
+    throw new Error('原合并请求链接无效');
+  }
   assertInstanceId(instanceId);
   if (submodulePath !== undefined) assertPath(submodulePath, 512);
   if (submoduleTargetBranch !== undefined && !submodulePath) throw new Error('子模块目标分支缺少对应子模块');
@@ -198,11 +231,66 @@ function preparePublish(item: RemoteProjectReviewPublishItem) {
     ...(submoduleTargetBranch ? { submoduleTargetBranch } : {}),
     ...(type ? { type } : {}),
     ...(branch ? { branch } : {}),
+    ...(expected ? { expectedMergeRequestUrl: expected.mergeRequestUrl } : {}),
   };
 }
 
-function parseReceipt(output: Row, instanceId: string, submodulePath?: string): RemoteProjectReviewReceipt {
-  const failure = '远程提审未返回可核验的 GitLab 合并请求，请检查远程项目的提交状态';
+export function readMcprMergeRequestUrl(rawUrl: string) {
+  const url = rawUrl.length <= 2048 && rawUrl === rawUrl.trim() ? URL.parse(rawUrl) : null;
+  const match = url?.pathname.match(/^\/(.+)\/-\/merge_requests\/([1-9]\d*)\/?$/u);
+  const mergeRequestIid = Number(match?.[2]);
+  const repoKey = match && gitlabRepoKey(match[1]);
+  if (!url || url.protocol !== 'https:' || url.username || url.password || !repoKey || !Number.isSafeInteger(mergeRequestIid)) return;
+  return { repoKey, mergeRequestIid, mergeRequestUrl: url.origin + url.pathname.replace(/\/$/u, '') };
+}
+
+function readDiffStats(value: unknown): McprReviewSnapshot['diffStats'] | undefined {
+  const stats = record(value);
+  const addedLines = stats?.addedLines;
+  const deletedLines = stats?.deletedLines;
+  if (typeof addedLines !== 'number' || typeof deletedLines !== 'number' ||
+    !Number.isSafeInteger(addedLines) || !Number.isSafeInteger(deletedLines) || addedLines < 0 || deletedLines < 0) return;
+  return { addedLines, deletedLines };
+}
+
+function readSnapshotFile(value: unknown): McprReviewSnapshot['files'][number] | undefined {
+  const file = record(value);
+  if (!file || !validPath(file.path) || typeof file.binary !== 'boolean' ||
+    typeof file.digest !== 'string' || !/^[a-f0-9]{64}$/u.test(file.digest) ||
+    (file.action !== 'add' && file.action !== 'edit' && file.action !== 'delete')) return;
+  return { path: file.path, digest: file.digest, action: file.action, binary: file.binary };
+}
+
+function readSnapshot(value: unknown, paths: readonly string[]): McprReviewSnapshot | undefined {
+  const snapshot = record(value);
+  const diffStats = readDiffStats(snapshot?.diffStats);
+  if (!diffStats || !Array.isArray(snapshot?.files) || !snapshot.files.length || snapshot.files.length > MAX_PREVIEW_FILES ||
+    snapshot.files.length !== paths.length) return;
+  const allowed = new Set(paths);
+  const files = new Map<string, McprReviewSnapshot['files'][number]>();
+  for (const entry of snapshot.files) {
+    const file = readSnapshotFile(entry);
+    if (!file || !allowed.has(file.path) || files.has(file.path)) return;
+    files.set(file.path, file);
+  }
+  return { files: [...files.values()], diffStats };
+}
+
+export function assertMcprRepushSelection(candidate: Candidate, paths: readonly string[]): void {
+  const changes = new Map(candidate.changedFiles.map(file => [file.path, file]));
+  const selected = new Set(paths);
+  if (!paths.length || selected.size !== paths.length || candidate.vcsState !== 'ready' || candidate.workspaceBusy || candidate.truncated || paths.some(path => {
+    const file = changes.get(path);
+    return !file || file.conflict || !['add', 'edit', 'delete'].includes(file.action) ||
+      (file.movedFile != null && (!selected.has(file.movedFile) || changes.get(file.movedFile)?.movedFile !== path));
+  })) throw new Error('原合并请求的选中文件缺失、冲突或工作区状态不完整，无法重推。');
+}
+
+function parseReceipt(output: Row, input: ReturnType<typeof preparePublish>): McprReviewReceipt {
+  const { instanceId, submodulePath, branch, expectedMergeRequestUrl } = input;
+  const failure = expectedMergeRequestUrl !== undefined && output.pushed === true
+    ? '远程分支已推送，但未返回可核验的 GitLab 合并请求。请先检查原合并请求的源分支'
+    : '远程提审未返回可核验的 GitLab 合并请求，请检查远程项目的提交状态';
   if (output.status !== 'submitted') throw new Error(failure);
   const receipt = submodulePath ? record(output.submodule) : output;
   if (!receipt || (submodulePath && receipt.path !== submodulePath)) throw new Error(failure);
@@ -210,20 +298,28 @@ function parseReceipt(output: Row, instanceId: string, submodulePath?: string): 
   const sourceBranch = string(receipt.branch);
   const targetBranch = string(receipt.targetBranch);
   const commitSha = string(receipt.commitSha);
-  const rawUrl = string(mr?.url);
-  const url = rawUrl && rawUrl.length <= 2048 ? URL.parse(rawUrl) : null;
-  const match = url?.pathname.match(/^\/(.+)\/-\/merge_requests\/([1-9]\d*)\/?$/u);
-  const mergeRequestIid = Number(match?.[2]);
-  const repoKey = match && gitlabRepoKey(match[1]);
-  if (!url || url.protocol !== 'https:' || url.username || url.password || !repoKey || !Number.isSafeInteger(mergeRequestIid)
-    || !sourceBranch || !targetBranch || !commitSha || !/^[\da-f]{40}$/iu.test(commitSha)) throw new Error(failure);
-  return {
-    remoteProjectId: instanceId, ...(submodulePath ? { submodulePath } : {}), repoKey, mergeRequestIid,
-    mergeRequestUrl: url.origin + url.pathname, sourceBranch, targetBranch, commitSha,
-  };
+  const rawUrl = mr?.url === undefined && mr?.created === false ? expectedMergeRequestUrl : string(mr?.url);
+  const identity = rawUrl && readMcprMergeRequestUrl(rawUrl);
+  if (!identity || !sourceBranch || !targetBranch || !commitSha || !COMMIT_SHA.test(commitSha)) throw new Error(failure);
+  if (expectedMergeRequestUrl !== undefined) {
+    if (identity.mergeRequestUrl !== expectedMergeRequestUrl || sourceBranch !== branch || mr?.created === true ||
+      (mr?.iid != null && String(mr.iid) !== String(identity.mergeRequestIid))) {
+      throw new Error('远程提审回执与原合并请求不匹配');
+    }
+    const baseSha = string(output.baseSha);
+    if (output.pushed !== true || output.committed !== true || !baseSha || !COMMIT_SHA.test(baseSha) ||
+      baseSha.toLowerCase() === commitSha.toLowerCase() || (submodulePath && string(output.commitSha)?.toLowerCase() !== commitSha.toLowerCase())) {
+      throw new Error('远程提审未确认原合并请求源分支的新提交');
+    }
+  }
+  const rawSnapshot = receipt.snapshot ?? output.snapshot;
+  const snapshot = expectedMergeRequestUrl ? readSnapshot(rawSnapshot, input.paths) : undefined;
+  if (expectedMergeRequestUrl && rawSnapshot !== undefined && !snapshot) throw new Error('MCPRouter 未返回可核验的合并请求快照。');
+  return { remoteProjectId: instanceId, ...(submodulePath ? { submodulePath } : {}), ...identity, sourceBranch, targetBranch, commitSha,
+    ...(snapshot ? { snapshot } : {}) };
 }
 
-export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPluginCapability'>): RemoteProjectReviewProvider<'mcpr_remote_git'> {
+export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPluginCapability'>): McprReviewProvider {
   async function call(route: string, input: Row, fallback: string): Promise<Row> {
     let response: McprCallResponse;
     try {
@@ -266,7 +362,7 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
       });
     },
 
-    async scanProjectRepos(instanceId) {
+    async scanProjectRepos(instanceId, options) {
       assertInstanceId(instanceId);
       const status = await readSubmitStatus(instanceId);
       const current = record(status.current);
@@ -294,10 +390,14 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
         if (module?.initialized === false) return { ...base, vcsState: 'uninitialized' };
         const failure = '无法读取远程仓库改动';
         try {
-          const preview = await call('git.preview', { instanceId, ...(submodulePath ? { submodulePath } : {}) }, failure);
+          const requireExactScope = options?.requireExactScope === true;
+          const preview = await call('git.preview', { instanceId, ...(submodulePath ? { submodulePath } : {}),
+            ...(requireExactScope ? { requireExactScope } : {}) }, failure);
           if (!Array.isArray(preview.changes)) throw new Error(failure);
-          const changedFiles = normalizeChanges(preview.changes);
+          const changedFiles = normalizeChanges(preview.changes, requireExactScope);
           const instance = record(preview.instance);
+          if (requireExactScope && (preview.mekaExactScope !== (submodulePath ?? '.') || instance?.id !== instanceId ||
+            !Number.isSafeInteger(preview.mekaTotal) || Number(preview.mekaTotal) < preview.changes.length)) throw new Error(failure);
           return {
             ...base,
             displayName: submodulePath ?? (singleLine(string(instance?.name) || string(instance?.projectName) || instanceId, 200) || instanceId),
@@ -306,7 +406,8 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
             behindCount: Number.isSafeInteger(preview.behind) && (preview.behind as number) >= 0 ? preview.behind as number : undefined,
             headSha: string(preview.commitSha),
             workspaceBusy: preview.workspaceBusy === true || (typeof preview.activeTurnCount === 'number' && preview.activeTurnCount > 0),
-            truncated: preview.truncated === true || preview.changes.length >= MAX_PREVIEW_FILES,
+            truncated: preview.truncated === true || preview.changes.length >= MAX_PREVIEW_FILES ||
+              (requireExactScope && preview.mekaTotal !== preview.changes.length),
           };
         } catch (error) {
           return { ...base, vcsState: 'error', scanError: error instanceof Error ? error.message : failure };
@@ -349,14 +450,14 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
           checkout = { policy: submitPolicy(status), targetBranch: submoduleTarget(module),
             ...checkoutState(submodulePath ? module : record(status.current)) };
         }
-        if (checkout) prepared[index] = preparePublish({ ...item, ...resolveMcprPublishBranches(item, checkout) });
+        if (checkout) prepared[index] = preparePublish({ ...item, ...resolveMcprPublishBranches({ ...item, branch }, checkout) });
       }
       const depth = (path?: string) => path?.split('/').length ?? 0;
       prepared.sort((a, b) => depth(b.submodulePath) - depth(a.submodulePath));
-      const receipts: RemoteProjectReviewReceipt[] = [];
+      const receipts: McprReviewReceipt[] = [];
       for (const item of prepared) {
         const output = await call('git.submit', item, '远程提审失败，请检查远程项目的提交状态');
-        receipts.push(parseReceipt(output, item.instanceId, item.submodulePath));
+        receipts.push(parseReceipt(output, item));
       }
       return receipts;
     },

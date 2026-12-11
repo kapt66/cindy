@@ -8,6 +8,7 @@ import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, collectCandidateWorkspaces, scanCandidateChanges, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
 import type { ExecP4, P4Record } from '../../meka-p4-host/index.js';
 import { P4CliDiagnostic } from '../../meka-p4-host/p4CliDiscovery.js';
+import { createMcprReviewProvider } from '../../meka-psb/mcprReviewProvider.js';
 import { listMekaReviewEvents } from '../../meka-psb/mekaReviewEventRing.js';
 import { createGhostInstallReceipt, GhostInstallReceiptStore } from '../ghostInstallReceipt.js';
 import { validateGhostManifest } from '../../../shared/ghost.js';
@@ -18,7 +19,7 @@ import { loadConnectionAudienceResolver } from '../connectionAudienceResolver.js
 
 let directory: string;
 beforeEach(async () => { directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'meka-p4-route-'))); });
-afterEach(async () => { vi.useRealTimers(); await rm(directory, { recursive: true, force: true }); });
+afterEach(async () => { vi.useRealTimers(); vi.unstubAllGlobals(); await rm(directory, { recursive: true, force: true }); });
 
 function fixture(overrides: Partial<MekaP4HostRouteDeps> = {}) {
   const execP4 = vi.fn<ExecP4>(async ([cmd], { directory: root }): Promise<P4Record[]> =>
@@ -640,6 +641,8 @@ async function reviewFixture(action: 'edit' | 'delete' = 'edit', initialCl = 'de
   const execP4 = vi.fn<ExecP4>(async (args): Promise<P4Record[]> => {
     const [command, flag] = args, last = args.at(-1)!;
     if (command === 'info') return [{ ...who }];
+    if (command === 'tickets') return [{ data: who.serverAddress + ' (' + who.userName + ') ' + 'a'.repeat(32) }];
+    if (command === 'property') return [{ data: 'P4.Swarm.URL = https://p4swarm.xindong.com' }];
     if (command === 'changes') return [];
     if (command === 'reconcile') return [];
     if (command === 'change' && flag === '-i') { const id = String(++next); changes.add(id); return [{ data: 'Change ' + id + ' created.' }]; }
@@ -650,7 +653,7 @@ async function reviewFixture(action: 'edit' | 'delete' = 'edit', initialCl = 'de
       return [{ ...(cl ? { action, change: cl } : {}), depotFile: depot, clientFile: disk, type: 'text', haveRev }];
     }
     if (command === 'reopen') { cl = args[2]; return []; }
-    if (command === 'shelve') { shelves.set(args[2], action === 'delete' ? '' : await readFile(disk, 'utf8')); return []; }
+    if (command === 'shelve') { shelves.set(args[args.indexOf('-c') + 1], action === 'delete' ? '' : await readFile(disk, 'utf8')); return []; }
     if (command === 'describe' && flag === '-S' && shelves.has(last)) return [{ change: last, status: 'pending', user: who.userName,
       client: who.clientName, depotFile0: depot, action0: action, type0: 'text' }];
     if (command === 'describe' && flag === '-s') return [{ change: last, status: 'submitted' }];
@@ -987,4 +990,152 @@ it.each([
   expect(await bridge.request({ kind: 'meka-p4', action: 'inspect_workspace', directory, includeDiff: false }))
     .toMatchObject(example.allowed ? { ok: true } : { ok: false, code: 'PERMISSION_DENIED' });
   expect(execP4.mock.calls.length > 0).toBe(example.allowed);
+});
+
+it('binds reuse to the current PSB changelist and rejects an unrelated Swarm review ID', async () => {
+  const f = await reviewFixture();
+  expect(await f.prepare()).toMatchObject({ ok: true, result: { changelist: 31 } });
+  Object.assign(f.run, { clNumber: 31, pipelineStage: 'local_checking', revision: 2 });
+  expect(await f.invoke('shelve_for_review', { changelist: 31 })).toMatchObject({ ok: true, result: { status: 'shelved' } });
+  Object.assign(f.run, { revision: 3, reviewId: 55 });
+  await writeFile(f.disk, 'second');
+  const next = { jiraKey: 'ABC-1', description: 'review', paths: ['a.txt'] };
+  expect(await f.invoke('prepare_cl', { ...next, reuseChangelist: 22 })).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+  expect(await f.invoke('prepare_cl', { ...next, reuseChangelist: 31 })).toMatchObject({ ok: true, result: { changelist: 31 } });
+  expect(await f.invoke('shelve_for_review', { changelist: 31, replaceShelf: true, existingReviewId: '99' }))
+    .toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+  expect(await f.invoke('shelve_for_review', { changelist: 31, replaceShelf: true, ensureSwarmReview: false }))
+    .toMatchObject({ ok: true, result: { status: 'shelved', changelist: 31 } });
+  expect([...f.shelves]).toEqual([['31', 'second']]);
+  expect(f.execP4.mock.calls.filter(([args]) => args[0] === 'shelve').map(([args]) => args)).toEqual([
+    ['shelve', '-c', '31', '-Af', '//depot/a.txt'], ['shelve', '-r', '-c', '31', '-Af'],
+  ]);
+});
+
+it.each(['previousReviewId', 'receipt'] as const)('shelves before local checks and reuses the Swarm review from %s', async source => {
+  const f = await reviewFixture();
+  const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    const endpoint = new URL(String(url)).pathname;
+    if (endpoint === '/api/v11/reviews') return Response.json({ reviews: [] });
+    if (endpoint === '/api/v9/reviews/55/changes/') {
+      expect(String(init?.body)).toBe('change=31&mode=replace');
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ review: { id: 55, changes: [31] } });
+  });
+  vi.stubGlobal('fetch', fetch);
+  expect(await f.prepare()).toMatchObject({ ok: true, result: { changelist: 31 } });
+  Object.assign(f.run, { clNumber: 31, pipelineStage: 'local_checking', revision: 2 });
+  const policy = vi.fn(async () => { throw new Error('Local checks have not been run'); });
+  f.deps.policy = policy;
+  const request = { changelist: 31, ensureSwarmReview: true };
+  expect(await f.invoke('shelve_for_review', request)).toMatchObject({ ok: true, result: { status: 'shelved', reviewId: '55' } });
+  Object.assign(f.run, { revision: 3, reviewId: null, ...(source === 'previousReviewId' ? { previousReviewId: '55' } : {}) });
+  await writeFile(f.disk, 'second');
+  expect(await f.invoke('prepare_cl', { jiraKey: 'ABC-1', description: 'review', paths: ['a.txt'], reuseChangelist: 31 }))
+    .toMatchObject({ ok: true, result: { changelist: 31 } });
+  expect(await f.invoke('shelve_for_review', { ...request, replaceShelf: true, existingReviewId: '55' }))
+    .toMatchObject({ ok: true, result: { status: 'shelved', reviewId: '55' } });
+  expect(policy).not.toHaveBeenCalled();
+  expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/55/changes/'))).toHaveLength(1);
+});
+
+const originalMr = 'https://git.example/team/game/-/merge_requests/81';
+const originalBranch = 'cindy-meka/feat/game-12';
+const nextSha = 'b'.repeat(40);
+const nextSnapshot = { files: [{ path: 'a.txt', digest: 'c'.repeat(64), binary: false, action: 'edit' }],
+  diffStats: { addedLines: 1, deletedLines: 1 } };
+
+function mcprRepushFixture() {
+  const run: MekaP4Run = { id: 'mcpr-run', sessionId: 'task-1', targetType: 'mcpr_remote_git', targetKey: 'mcpr:81', repoKey: 'gitlab:team/game',
+    jiraKey: 'ABC-1', projectKey: 'ABC', revision: 8, policyRevision: 0, pipelineStage: 'remote_fixing',
+    ownerEmail: 'reviewer@example.test', authorizedPaths: ['a.txt'], submitTitle: 'ABC-1 Update game',
+    externalReview: { mergeRequestIid: 81, mergeRequestUrl: originalMr, sourceBranch: originalBranch, targetBranch: 'main', commitSha: 'a'.repeat(40) } };
+  const instance = { id: 'instance-1', repoUrl: 'https://git.example/team/game.git' };
+  const requests: { route: string; input: unknown }[] = [];
+  let beforeSubmit: () => void = () => {};
+  let snapshot: typeof nextSnapshot | undefined = nextSnapshot;
+  let changes: unknown[] = [{ path: 'a.txt', kind: 'modified', indexStatus: ' ', worktreeStatus: 'M' }];
+  const { deps } = fixture({
+    reviewAccountEmail: () => 'reviewer@example.test',
+    session: async () => ({ status: 'active', workingDir: null, remoteHostId: 'mcpr:instance-1' }),
+    runs: async () => [structuredClone(run)],
+    mcprReviewProvider: assertAllowed => createMcprReviewProvider({ async callPluginCapability(request) {
+      await assertAllowed(request.route === 'git.submit');
+      requests.push(request);
+      if (request.route === 'git.preview') beforeSubmit();
+      const output = request.route === 'git.submit.status' ? { current: { branch: originalBranch } }
+        : request.route === 'git.preview' ? { instance, changes, mekaExactScope: '.', mekaTotal: changes.length }
+        : { status: 'submitted', branch: originalBranch, targetBranch: 'main', baseSha: 'a'.repeat(40), commitSha: nextSha,
+          committed: true, pushed: true, mergeRequest: { created: false }, ...(snapshot ? { snapshot } : {}) };
+      return { ok: true, route: request.route, contractVersion: 1, output };
+    } }),
+  });
+  const invoke = (fields: object = {}) => dispatchMekaP4HostRequest(deps, 'installed', { type: 'host-request', kind: 'meka-p4',
+    action: 'repush_mcpr_review', runId: run.id, expectedRevision: 8, ...fields });
+  return { deps, invoke, run, requests, beforeSubmit: (f: () => void) => { beforeSubmit = f; },
+    setSnapshot: (value: typeof nextSnapshot | undefined) => { snapshot = value; },
+    setChanges: (value: unknown[]) => { changes = value; } };
+}
+
+it('repushes only the PSB-authorized paths on the original MCPR branch and returns the verified snapshot', async () => {
+  const { invoke, requests } = mcprRepushFixture();
+  expect(await invoke({ message: 'Fix review feedback', description: '- Adjust game\n- Improve tests' })).toEqual({ ok: true, result: {
+    externalReview: { mergeRequestIid: 81, mergeRequestUrl: originalMr, sourceBranch: originalBranch, targetBranch: 'main', commitSha: nextSha },
+    snapshot: nextSnapshot,
+  } });
+  expect(requests.at(-1)).toMatchObject({ route: 'git.submit', input: {
+    instanceId: 'instance-1', paths: ['a.txt'], requireExactScope: true, branch: originalBranch, expectedMergeRequestUrl: originalMr,
+    title: 'ABC-1 Update game', message: 'Fix review feedback', description: '- Adjust game\n- Improve tests',
+  } });
+});
+
+it.each([{ expectedRevision: 7 }, { paths: ['extra.txt'] }])('rejects an invalid MCPR repush request (%j)', async fields => {
+  const { invoke, requests } = mcprRepushFixture();
+  expect(await invoke(fields)).toMatchObject({ ok: false });
+  expect(requests).toHaveLength(0);
+});
+
+it.each([{ targetKey: 'mcpr:82' }, { ownerEmail: 'another@example.test' }, { authorizedPaths: [] }, { pipelineStage: 'completed' }])(
+  'rejects an unauthorized MCPR run (%j) before contacting the provider', async patch => {
+    const { run, invoke, requests } = mcprRepushFixture();
+    Object.assign(run, patch);
+    expect(await invoke()).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    expect(requests).toHaveLength(0);
+  });
+
+it('revalidates the PSB revision before dispatching git.submit', async () => {
+  const { run, invoke, requests, beforeSubmit } = mcprRepushFixture();
+  beforeSubmit(() => { run.revision++; });
+  expect(await invoke()).toMatchObject({ ok: false });
+  expect(requests.map(request => request.route)).toEqual(['git.submit.status', 'git.preview']);
+});
+
+it('rejects an MCPR snapshot that contains an unauthorized path', async () => {
+  const { invoke, setSnapshot } = mcprRepushFixture();
+  setSnapshot({ ...nextSnapshot, files: [{ ...nextSnapshot.files[0], path: 'extra.txt' }] });
+  expect(await invoke()).toMatchObject({ ok: false, code: 'MEKA_REVIEW_UNAVAILABLE', message: expect.stringContaining('未返回可核验') });
+});
+
+it('returns the verified external review when append omits the MR URL and snapshot', async () => {
+  const { invoke, requests, setSnapshot, setChanges } = mcprRepushFixture();
+  setSnapshot(undefined);
+  setChanges([{ path: 'a.txt', kind: 'modified', indexStatus: ' ', worktreeStatus: 'M' },
+    { path: 'extra.txt', kind: 'untracked', indexStatus: '?', worktreeStatus: '?' }]);
+  expect(await invoke()).toStrictEqual({ ok: true, result: {
+    externalReview: { mergeRequestIid: 81, mergeRequestUrl: originalMr, sourceBranch: originalBranch, targetBranch: 'main', commitSha: nextSha },
+  } });
+  expect(requests).toContainEqual(expect.objectContaining({ route: 'git.preview', input: { instanceId: 'instance-1', requireExactScope: true } }));
+  expect(requests.at(-1)).toMatchObject({ route: 'git.submit', input: { paths: ['a.txt'], requireExactScope: true } });
+});
+
+it.each([
+  { changes: [], message: '选中文件缺失' },
+  { changes: [{ path: 'a.txt', kind: 'conflicted', indexStatus: 'U', worktreeStatus: 'U' }], message: '选中文件缺失' },
+  { changes: [{ path: 'a.txt', kind: 'unknown', indexStatus: ' ', worktreeStatus: 'X' }], message: '选中文件缺失' },
+])('refuses to push without usable exact-scope preview evidence (%j)', async ({ changes, message }) => {
+  const { invoke, requests, setChanges } = mcprRepushFixture();
+  setChanges(changes);
+  expect(await invoke()).toMatchObject({ ok: false, code: 'MEKA_REVIEW_UNAVAILABLE', message: expect.stringContaining(message) });
+  expect(requests.map(request => request.route)).toEqual(['git.submit.status', 'git.preview']);
 });

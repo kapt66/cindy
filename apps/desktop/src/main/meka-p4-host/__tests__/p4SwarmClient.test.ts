@@ -1,0 +1,118 @@
+import { describe, expect, it, vi } from 'vitest';
+import { ensureSwarmReview } from '../p4SwarmClient.js';
+import type { P4Record, Run } from '../p4AtomicRunner.js';
+
+const origin = 'https://p4swarm.xindong.com';
+const ticket = 'a'.repeat(32);
+const input = { changelist: 6612134, description: 'SAGA-30 Update data\n- Apply changes' };
+
+function fixture(handler: (url: URL, init: RequestInit) => Response | Promise<Response>) {
+  const run = vi.fn<Run>(async ([command]): Promise<P4Record[]> => {
+    switch (command) {
+      case 'info': return [{ userName: 'dev', serverAddress: 'real-p4:1666', configuredP4Port: 'ssl:alias-p4:1666' }];
+      case 'tickets': return [{ Host: 'elsewhere:1666', User: 'dev', Ticket: 'b'.repeat(32) }, { data: 'alias-p4:1666 (dev) ' + ticket }];
+      case 'property': return [{ name: 'P4.Swarm.URL', value: origin + '/' }];
+      default: throw new Error('Unexpected command');
+    }
+  });
+  const beforeWrite = vi.fn(async () => {});
+  const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    const parsed = new URL(String(url));
+    expect(parsed.origin).toBe(origin);
+    expect(init?.redirect).toBe('error');
+    expect(new Headers(init?.headers).get('authorization')).toBe('Basic ' + Buffer.from('dev:' + ticket).toString('base64'));
+    return handler(parsed, init!);
+  });
+  return { run, fetch, beforeWrite };
+}
+
+function review(id: number, changes: number[] = [input.changelist]) {
+  return { id, changes };
+}
+
+describe('Swarm review publication', () => {
+  it('checks every candidate and fetches details when the filtered list omits changes', async () => {
+    const deps = fixture((url, init) => {
+      expect(init.method).toBe('GET');
+      if (url.pathname === '/api/v11/reviews') {
+        expect(url.searchParams.get('change[]')).toBe(String(input.changelist));
+        return Response.json({ data: { reviews: [review(55, [54321]), { id: 56 }], lastSeen: 56 } });
+      }
+      expect(url.pathname).toBe('/api/v9/reviews/56');
+      return Response.json({ review: review(56) });
+    });
+    await expect(ensureSwarmReview(input, deps)).resolves.toEqual({ reviewId: '56', reviewUrl: origin + '/reviews/56' });
+    expect(deps.fetch).toHaveBeenCalledTimes(2);
+    expect(deps.beforeWrite).not.toHaveBeenCalled();
+  });
+
+  it('follows lastSeen before creating a review', async () => {
+    const deps = fixture(url => url.searchParams.has('lastSeen')
+      ? Response.json({ reviews: [review(56)] })
+      : Response.json({ reviews: [review(55, [54321])], lastSeen: 55 }));
+    await expect(ensureSwarmReview(input, deps)).resolves.toMatchObject({ reviewId: '56' });
+    expect(deps.fetch).toHaveBeenCalledTimes(2);
+    expect(deps.beforeWrite).not.toHaveBeenCalled();
+  });
+
+  it('creates a review only after an unmatched lookup and tolerates participant API failure', async () => {
+    const deps = fixture((url, init) => {
+      if (init.method === 'GET') return Response.json({ reviews: [review(55, [54321])] });
+      if (url.pathname === '/api/v9/reviews/') {
+        expect(Object.fromEntries(init.body as URLSearchParams)).toEqual({
+          change: String(input.changelist), description: input.description, 'reviewers[]': 'alice',
+        });
+        return Response.json({ review: review(56) });
+      }
+      expect(url.pathname).toBe('/api/v11/reviews/56/participants');
+      expect(JSON.parse(String(init.body))).toEqual({ participants: { users: { alice: {} } } });
+      return new Response(null, { status: 403 });
+    });
+    await expect(ensureSwarmReview({ ...input, reviewers: ['alice'] }, deps)).resolves.toMatchObject({ reviewId: '56' });
+    expect(deps.beforeWrite).toHaveBeenCalledTimes(2);
+  });
+
+  it('replaces the bound review with the requested CL and checks its association', async () => {
+    const deps = fixture((url, init) => {
+      if (init.method === 'GET') {
+        expect(url.pathname).toBe('/api/v9/reviews/56');
+        return Response.json({ review: review(56) });
+      }
+      expect(url.pathname).toBe('/api/v9/reviews/56/changes/');
+      expect(String(init.body)).toEqual('change=6612134&mode=replace');
+      return new Response(null, { status: 204 });
+    });
+    await expect(ensureSwarmReview({ ...input, existingReviewId: '56' }, deps)).resolves.toMatchObject({ reviewId: '56' });
+    expect(deps.beforeWrite).toHaveBeenCalledOnce();
+  });
+
+  it('recovers a lost create response via a verified lookup without a second write', async () => {
+    let created = false;
+    const deps = fixture((url, init) => {
+      if (init.method === 'GET') return Response.json({ reviews: created ? [review(56)] : [] });
+      expect(url.pathname).toBe('/api/v9/reviews/');
+      created = true;
+      throw new Error('Connection closed');
+    });
+    await expect(ensureSwarmReview(input, deps)).resolves.toMatchObject({ reviewId: '56' });
+    expect(deps.beforeWrite).toHaveBeenCalledOnce();
+  });
+
+  it('rejects tickets from other P4 servers and refuses an unapproved Swarm origin', async () => {
+    const deps = fixture(() => { throw new Error('Unexpected network request'); });
+    deps.run.mockImplementationOnce(async () => [{ userName: 'dev', serverAddress: 'real-p4:1666' }]);
+    await expect(ensureSwarmReview(input, deps)).rejects.toThrow('current P4 ticket for this server');
+    deps.run.mockImplementationOnce(async () => [{ userName: 'dev', serverAddress: 'alias-p4:1666' }]);
+    deps.run.mockImplementationOnce(async () => [{ data: 'alias-p4:1666 (dev) ' + ticket }]);
+    deps.run.mockImplementationOnce(async () => [{ data: 'P4.Swarm.URL = https://elsewhere.example' }]);
+    await expect(ensureSwarmReview(input, deps)).rejects.toThrow('approved HTTPS Swarm service');
+    expect(deps.fetch).not.toHaveBeenCalled();
+  });
+
+  it('reports auth failure without exposing the response body or P4 ticket', async () => {
+    const deps = fixture(() => new Response(ticket, { status: 401 }));
+    await expect(ensureSwarmReview(input, deps)).rejects.toThrow(/^Swarm rejected the P4 credentials or review permissions$/u);
+    expect(deps.beforeWrite).not.toHaveBeenCalled();
+  });
+});
+

@@ -18,6 +18,7 @@ import { MCPR_REMOTE_HOST_PREFIX, parseMcprRemoteHostId } from '../../shared/mek
 import { parsePsbRemoteHostId } from '../../shared/psb-remote-workspace.js';
 import { isMekaAssistantSession, type MekaAssistantSessionLike } from '../../shared/mekaAssistantSession.js';
 import { p4ScanDiagnostic, p4ScanDiagnosticCode, P4CliDiagnostic, type P4ScanOptions, type P4ScanResult } from '../meka-p4-host/p4AtomicRunner.js';
+import { assertMcprRepushSelection, readMcprMergeRequestUrl, type McprReviewProvider } from '../meka-psb/mcprReviewProvider.js';
 import { recordMekaReviewEvent } from '../meka-psb/mekaReviewEventRing.js';
 import type { MekaP4SlotDeps, MekaReviewOriginScope } from './mekaP4Slot.js';
 
@@ -132,11 +133,16 @@ interface OrcaCandidateMember {
 export interface MekaP4Run {
   id: string; sessionId: string; targetKey: string; jiraKey: string; projectKey: string; targetType: string; pipelineStage: string;
   revision: number; policyRevision: number; clNumber?: number | null; submittedChangelist?: number | null;
-  localRound?: number;
+  localRound?: number; reviewId?: string | number | null; previousReviewId?: string | null;
   ownerEmail?: string; originSessionId?: string; sourceDeviceId?: string | null; sourceKind?: string;
   activeLease?: { ownerEmail: string; deviceId: string; claimedStage: string } | null;
   authorizedPaths?: string[]; scopeLocked?: boolean;
   allowReopenFromChangelists?: number[];
+  repoKey?: string; rootCheckout?: boolean; remoteProjectId?: string; submodulePath?: string;
+  sourceBranch?: string; targetBranch?: string; reviewUrl?: string; headSha?: string;
+  submitTitle?: string; description?: string | null;
+  submittedAt?: number | null; mergeCommitSha?: string | null; submitMode?: string; submitIdempotencyKey?: string | null;
+  externalReview?: { mergeRequestIid: number; mergeRequestUrl: string; sourceBranch: string; targetBranch: string; commitSha: string };
   snapshot?: { files?: { path: string; digest: string }[] }; fileDigests?: Record<string, string>;
 }
 type Policy = {
@@ -163,6 +169,7 @@ export interface MekaP4HostRouteDeps {
   orcaCandidateMembers(originSessionId: string, workSessionId?: string): Promise<OrcaCandidateMember[]>;
   runs(input: { sessionId?: string; runId?: string }, signal: AbortSignal): Promise<MekaP4Run[]>;
   policy(projectKey: string, signal: AbortSignal): Promise<unknown>;
+  mcprReviewProvider?(beforeDispatch: (writing: boolean) => Promise<void>): McprReviewProvider;
   journalDirectory: string;
   cli?: P4CliProfile | (() => Promise<P4CliProfile | undefined>);
   execP4?: ExecP4;
@@ -170,6 +177,8 @@ export interface MekaP4HostRouteDeps {
 const KEPT_STAGES = new Set(['local_cleaning', 'paused_cleanup_blocked']);
 const PREPARE_STAGES = new Set(['collecting', 'organizing_cl', 'local_checking', 'remote_fixing']);
 const CHECK_STAGES = new Set(['organizing_cl', 'local_checking', 'local_fixing', 'remote_fixing', 'remote_reviewing', 'gate_checking']);
+const MCPR_REPUSH_STAGES = new Set(['remote_reviewing', 'gate_checking', 'remote_fixing', 'waiting_human_approval', 'paused_remote_manual']);
+const activeMcprRepushes = new Set<string>();
 const TERMINAL_STAGES = new Set(['completed', 'cancelled', 'failed']);
 const knownCheckers = new Set(['path', 'name', 'size', 'protected_paths']);
 function list(value: unknown): value is string[] {
@@ -227,13 +236,32 @@ function sameScope(run: MekaP4Run, latest: MekaP4Run) {
   return run.id === latest.id && run.sessionId === latest.sessionId && run.targetKey === latest.targetKey &&
     run.jiraKey === latest.jiraKey && run.projectKey === latest.projectKey && run.targetType === latest.targetType &&
     run.policyRevision === latest.policyRevision && run.revision === latest.revision && run.pipelineStage === latest.pipelineStage &&
-    run.clNumber === latest.clNumber && run.submittedChangelist === latest.submittedChangelist && run.scopeLocked === latest.scopeLocked &&
+    run.clNumber === latest.clNumber && run.reviewId === latest.reviewId && run.previousReviewId === latest.previousReviewId &&
+    run.submittedChangelist === latest.submittedChangelist && run.scopeLocked === latest.scopeLocked &&
     run.ownerEmail === latest.ownerEmail && run.originSessionId === latest.originSessionId &&
     run.sourceDeviceId === latest.sourceDeviceId && run.sourceKind === latest.sourceKind && run.localRound === latest.localRound &&
     run.activeLease?.ownerEmail === latest.activeLease?.ownerEmail && run.activeLease?.deviceId === latest.activeLease?.deviceId &&
     run.activeLease?.claimedStage === latest.activeLease?.claimedStage &&
     JSON.stringify(scopeOf(run)) === JSON.stringify(scopeOf(latest)) &&
     JSON.stringify(reopenScopeOf(run)) === JSON.stringify(reopenScopeOf(latest));
+}
+
+function mcprRepushScope(run: MekaP4Run) {
+  if (!MCPR_REPUSH_STAGES.has(run.pipelineStage) || run.submitMode || run.submitIdempotencyKey || run.submittedAt != null || run.mergeCommitSha) return null;
+  const review = run.externalReview;
+  const url = review?.mergeRequestUrl ?? run.reviewUrl;
+  const sourceBranch = review?.sourceBranch ?? run.sourceBranch;
+  const targetBranch = review?.targetBranch ?? run.targetBranch;
+  const previousSha = review?.commitSha ?? run.headSha;
+  const identity = typeof url === 'string' && !/[?#]/u.test(url) ? readMcprMergeRequestUrl(url) : undefined;
+  if (!identity || run.targetKey !== 'mcpr:' + identity.mergeRequestIid || run.repoKey !== identity.repoKey ||
+    (review && review.mergeRequestIid !== identity.mergeRequestIid) || (run.reviewId != null && String(run.reviewId) !== String(identity.mergeRequestIid)) ||
+    typeof sourceBranch !== 'string' || !/^cindy-meka\/[a-z0-9][a-z0-9._-]{0,31}\/[a-z0-9][a-z0-9._-]{0,63}$/u.test(sourceBranch) ||
+    typeof targetBranch !== 'string' || !targetBranch || targetBranch.length > 255 || /[\s\p{Cc}]/u.test(targetBranch) ||
+    typeof previousSha !== 'string' || !/^[a-f\d]{40}$/iu.test(previousSha)) return null;
+  const selectedPaths = scopeOf(run);
+  if (!selectedPaths.length || selectedPaths.length > 128 || selectedPaths.length !== run.authorizedPaths?.length) return null;
+  return { ...identity, sourceBranch, targetBranch, previousSha: previousSha.toLowerCase(), selectedPaths };
 }
 
 function directoryKey(directory: string) {
@@ -441,12 +469,12 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   const email = deps.reviewAccountEmail?.()?.trim().toLowerCase();
   const runCurrent = () => candidateCurrent() && !!deviceId && deps.deviceId() === deviceId &&
     !!email && deps.reviewAccountEmail?.()?.trim().toLowerCase() === email;
-  const readRun = async (runId: string) => {
+  const readRun = async (runId: string, targetType = 'local_p4') => {
     if (!runCurrent()) return null;
     const rows = await deps.runs({ runId }, signal);
     if (!runCurrent() || rows.length !== 1) return null;
     const [run] = rows;
-    if (run.id !== runId || run.targetType !== 'local_p4' || TERMINAL_STAGES.has(run.pipelineStage) ||
+    if (run.id !== runId || run.targetType !== targetType || TERMINAL_STAGES.has(run.pipelineStage) ||
         !Number.isSafeInteger(run.revision) || run.revision < 1 || run.ownerEmail?.trim().toLowerCase() !== email ||
         (run.sourceDeviceId != null && run.sourceDeviceId !== deviceId) ||
         (run.activeLease && (run.activeLease.deviceId !== deviceId || run.activeLease.ownerEmail?.toLowerCase() !== email))) return null;
@@ -566,6 +594,68 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       const session = await readReviewOrigin(sessionId, callId);
       return session ? { sessionId, ...(!session.remoteHostId && session.workingDir ? { workingDir: session.workingDir } : {}) } : null;
     } : undefined,
+    repushMcprReview: approved.id === 'meka-workspace' && deps.mcprReviewProvider ? async input => {
+      const run = await readRun(input.runId, 'mcpr_remote_git');
+      if (!run || run.revision !== input.expectedRevision) return null;
+      const scope = mcprRepushScope(run);
+      if (!scope) return null;
+      eventSessionId = run.sessionId;
+      const key = JSON.stringify([email, run.id]);
+      if (activeMcprRepushes.has(key)) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '该合并请求正在重推，请稍后查看结果。');
+      activeMcprRepushes.add(key);
+      try {
+        const session = await deps.session(run.sessionId);
+        if (!runCurrent() || session?.status !== 'active' || session.executionDeviceId || session.deviceLinkDeviceId) return null;
+        const sessionInstance = mcprReviewInstanceId(session.remoteHostId);
+        if (session.remoteHostId && !sessionInstance) return null;
+        const pinnedInstance = run.remoteProjectId ?? sessionInstance;
+        if (run.remoteProjectId && (!/^[A-Za-z0-9._-]{1,128}$/u.test(run.remoteProjectId) ||
+          (sessionInstance && sessionInstance !== run.remoteProjectId))) return null;
+        const provider = deps.mcprReviewProvider!(async writing => {
+          signal.throwIfAborted();
+          if (!runCurrent()) throw new Error('Review authorization expired');
+          if (!writing) return;
+          const latest = await readRun(run.id, 'mcpr_remote_git');
+          const fresh = await deps.session(run.sessionId);
+          if (!latest || !sameScope(run, latest) || JSON.stringify(mcprRepushScope(latest)) !== JSON.stringify(scope) ||
+            latest.remoteProjectId !== run.remoteProjectId || latest.submodulePath !== run.submodulePath || latest.rootCheckout !== run.rootCheckout ||
+            fresh?.status !== 'active' || fresh.remoteHostId !== session.remoteHostId || fresh.executionDeviceId || fresh.deviceLinkDeviceId || !runCurrent()) {
+            throw new Error('Review authorization expired');
+          }
+        });
+        const roots = pinnedInstance ? [pinnedInstance] : run.rootCheckout !== false ? (await provider.listAddableRoots())
+          .filter(row => row.repoKey === scope.repoKey && row.branch === scope.sourceBranch).map(row => row.remoteProjectId) : [];
+        if (roots.length !== 1 || !runCurrent()) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '无法唯一确认原 MCPRouter 远程项目。');
+        const [remoteProjectId] = roots;
+        const { candidates } = await provider.scanProjectRepos(remoteProjectId, { requireExactScope: true });
+        const matching = candidates.filter(row => row.remoteProjectId === remoteProjectId && row.repoKey === scope.repoKey &&
+          row.branch === scope.sourceBranch && row.vcsState === 'ready' &&
+          (run.rootCheckout === undefined || row.rootCheckout === run.rootCheckout) &&
+          (run.submodulePath === undefined || row.submodulePath === run.submodulePath));
+        if (matching.length !== 1 || !runCurrent()) throw createIpcError('MEKA_REVIEW_UNAVAILABLE', '无法确认原合并请求对应的仓库和源分支。');
+        const { submodulePath } = matching[0];
+        try { assertMcprRepushSelection(matching[0], scope.selectedPaths); }
+        catch (error) { throw createIpcError('MEKA_REVIEW_UNAVAILABLE', error instanceof Error ? error.message : '无法验证本次重推的选中文件。'); }
+        const receipts = await provider.publishReview([{ remoteProjectId, submodulePath,
+          submoduleTargetBranch: submodulePath ? scope.targetBranch : undefined, selectedPaths: scope.selectedPaths,
+          submitTitle: run.submitTitle?.trim() || run.jiraKey, message: input.message, description: input.description ?? run.description ?? undefined,
+          existingBranch: scope.sourceBranch, expectedMergeRequestUrl: scope.mergeRequestUrl }]).catch(error => {
+            throw createIpcError('MEKA_REVIEW_UNAVAILABLE', error instanceof Error ? error.message : '无法重推原 GitLab 合并请求。');
+          });
+        if (!runCurrent()) return null;
+        const [receipt] = receipts;
+        if (receipts.length !== 1 || receipt.remoteProjectId !== remoteProjectId || receipt.submodulePath !== submodulePath ||
+          receipt.repoKey !== scope.repoKey || receipt.mergeRequestIid !== scope.mergeRequestIid || receipt.mergeRequestUrl !== scope.mergeRequestUrl ||
+          receipt.sourceBranch !== scope.sourceBranch || receipt.targetBranch !== scope.targetBranch ||
+          !/^[a-f\d]{40}$/iu.test(receipt.commitSha) || receipt.commitSha.toLowerCase() === scope.previousSha) {
+          throw createIpcError('MEKA_REVIEW_UNAVAILABLE', 'MCPRouter 回执未确认原合并请求上的新提交。');
+        }
+        const { mergeRequestIid, mergeRequestUrl, sourceBranch, targetBranch, commitSha, snapshot } = receipt;
+        return { externalReview: { mergeRequestIid, mergeRequestUrl, sourceBranch, targetBranch, commitSha }, ...(snapshot ? { snapshot } : {}) };
+      } finally {
+        activeMcprRepushes.delete(key);
+      }
+    } : undefined,
     readReviewRunBinding: approved.id === 'meka-workspace' ? async runId => {
       const run = await readRun(runId);
       if (!run) return null;
@@ -669,7 +759,9 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         review = binding(generation.changelist);
         generation = await runnerFor(review).readReviewGeneration({ directory: root });
       }
-      if (!isCurrent() || run.clNumber != null && generation.changelist !== run.clNumber) return null;
+      const recoverBoundCl = input.action === 'prepare_cl' && input.reuseChangelist !== undefined &&
+        generation.changelist === undefined && !generation.pending && input.reuseChangelist === run.clNumber;
+      if (!isCurrent() || run.clNumber != null && generation.changelist !== run.clNumber && !recoverBoundCl) return null;
       if (input.action === 'prepare_cl') {
         if (run.jiraKey !== input.jiraKey || !PREPARE_STAGES.has(run.pipelineStage) || run.submittedChangelist) return null;
         const allowedReopen = new Set(reopenScopeOf(run));
@@ -682,12 +774,14 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
           const { policy } = projectPolicy(await deps.policy(run.projectKey, signal), run.policyRevision);
           if (paths.some(name => policy.allowedPathPrefixes && !pathListed(name, policy.allowedPathPrefixes) || pathListed(name, policy.protectedPaths))) return null;
         }
+        if (input.reuseChangelist !== undefined && input.reuseChangelist !== (run.clNumber ?? generation.changelist)) return null;
+        if (recoverBoundCl) review.authorizedReuseChangelist = input.reuseChangelist;
         if (generation.shelf) {
           if (generation.pending || !generation.changelist || run.clNumber !== generation.changelist ||
               !generation.baseline || paths.length !== authoritativePaths.length ||
               !['local_checking', 'remote_fixing'].includes(run.pipelineStage) ||
               (generation.shelf.runRevision !== undefined && generation.shelf.runRevision >= run.revision)) return null;
-          review = { ...binding(generation.changelist), previousBaseline: generation.baseline };
+          if (input.reuseChangelist === undefined) review = { ...binding(generation.changelist), previousBaseline: generation.baseline };
         }
         return { ...auth, review, revalidateWrite };
       }
@@ -704,9 +798,15 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         return { ...auth, review, revalidateWrite, expectedCleanupDigests: shelf.digests };
       }
       if (!CHECK_STAGES.has(run.pipelineStage)) return null;
-      if (input.action === 'shelve_for_review' && (run.pipelineStage !== 'local_checking' || run.submittedChangelist || run.clNumber !== input.changelist ||
-          !authoritativePaths.length || baseline.authorizedPaths.some(name => !authoritativePaths.includes(name)) ||
-          (boundRun && baseline.authorizedPaths.length !== authoritativePaths.length))) return null;
+      if (input.action === 'shelve_for_review') {
+        const reviewId = run.reviewId || run.previousReviewId || generation.swarmReviewId;
+        if (run.pipelineStage !== 'local_checking' || run.submittedChangelist || run.clNumber !== input.changelist ||
+            (input.existingReviewId !== undefined && input.existingReviewId !== String(reviewId)) ||
+            !authoritativePaths.length || baseline.authorizedPaths.some(name => !authoritativePaths.includes(name)) ||
+            (boundRun && baseline.authorizedPaths.length !== authoritativePaths.length)) return null;
+        if (reviewId != null) review.authorizedSwarmReviewId = String(reviewId);
+        if (input.ensureSwarmReview === true) return { ...auth, review, revalidateWrite };
+      }
       const configured = projectPolicy(await deps.policy(run.projectKey, signal), run.policyRevision);
       if (!isCurrent()) return null;
       const checks: MekaP4CheckBinding = {

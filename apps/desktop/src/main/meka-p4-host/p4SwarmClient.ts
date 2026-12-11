@@ -1,0 +1,197 @@
+import type { P4Record, Run } from './p4AtomicRunner.js';
+
+const swarmOrigin = 'https://p4swarm.xindong.com';
+const maxSearchPages = 5;
+const maxReviewCandidates = 50;
+const maxReviewDetails = 5;
+
+export interface SwarmReviewRequest {
+  changelist: number;
+  description: string;
+  existingReviewId?: string;
+  reviewers?: readonly string[];
+}
+
+class SwarmResponseError extends Error {
+  constructor(readonly status: number) {
+    super(status === 401 || status === 403 ? 'Swarm rejected the P4 credentials or review permissions' : 'Swarm rejected the request (HTTP ' + status + ')');
+  }
+}
+
+interface SwarmClientDeps {
+  run: Run;
+  signal?: AbortSignal;
+  beforeWrite: () => Promise<void>;
+  fetch?: typeof fetch;
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function numericId(value: unknown): string | undefined {
+  const id = typeof value === 'number' || typeof value === 'string' ? String(value) : '';
+  return /^[1-9]\d*$/u.test(id) && Number.isSafeInteger(Number(id)) ? id : undefined;
+}
+
+function reviewRecord(value: unknown) {
+  const payload = record(value);
+  return record(payload?.review) ?? record(record(payload?.data)?.review);
+}
+
+function ticketServer(value: string) {
+  return value.replace(/^ssl(?:4|6|46|64)?:/iu, '').toLowerCase();
+}
+
+function currentTicket(rows: P4Record[], user: string, server: string, configuredPort: string | undefined) {
+  const byServer = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const ticketRow = Object.fromEntries(Object.entries(row).map(([key, value]) => [key.toLowerCase(), value]));
+    const line = /^(\S+) \(([^)]+)\) (\S+)$/u.exec(row.data?.trim() ?? '');
+    const address = ticketRow.serveraddress ?? ticketRow.server ?? ticketRow.host ?? ticketRow.port ?? line?.[1];
+    const owner = ticketRow.username ?? ticketRow.user ?? line?.[2];
+    const ticket = ticketRow.ticket ?? line?.[3];
+    if (!address || owner !== user || !ticket || !/^[a-f\d]{32}$/iu.test(ticket)) continue;
+    const key = ticketServer(address);
+    const matches = byServer.get(key) ?? new Set<string>();
+    matches.add(ticket);
+    byServer.set(key, matches);
+  }
+  const matches = (configuredPort && byServer.get(ticketServer(configuredPort))) || byServer.get(ticketServer(server));
+  return matches?.size === 1 ? [...matches][0] : undefined;
+}
+
+function configuredOrigin(rows: P4Record[]) {
+  const values = new Set<string>();
+  for (const row of rows) {
+    const name = row.name ?? row.property ?? row.Name ?? row.Property;
+    const value = name === 'P4.Swarm.URL' ? row.value ?? row.Value :
+      /^\s*P4\.Swarm\.URL\s*=\s*(\S+)\s*$/mu.exec(row.data ?? '')?.[1];
+    if (value) values.add(value.trim().replace(/\/+$/u, ''));
+  }
+  if (values.size !== 1 || !values.has(swarmOrigin)) throw new Error('P4.Swarm.URL does not identify the approved HTTPS Swarm service');
+  return swarmOrigin;
+}
+
+export function validateSwarmReviewers(values: readonly string[] = []) {
+  const reviewers = [...new Set(values.map(value => value.trim()))];
+  if (reviewers.length > 20 || reviewers.some(user => !user || user.length > 128 || /[\s\p{Cc}]/u.test(user))) {
+    throw new Error('Enter up to 20 valid Swarm usernames');
+  }
+  return reviewers;
+}
+
+export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmClientDeps): Promise<{ reviewId: string; reviewUrl: string }> {
+  const changelist = numericId(input.changelist);
+  const existing = numericId(input.existingReviewId);
+  if (!changelist || (input.existingReviewId !== undefined && !existing)) throw new Error('Invalid Swarm review or changelist ID');
+  const reviewers = validateSwarmReviewers(input.reviewers);
+  const [info] = await deps.run(['info']);
+  const user = info?.userName;
+  const server = info?.serverAddress;
+  if (!user || /[:\s\p{Cc}]/u.test(user) || !server) throw new Error('Unable to verify the current P4 account for Swarm');
+  let ticket: string | undefined;
+  try { ticket = currentTicket(await deps.run(['tickets']), user, server, info?.configuredP4Port); }
+  catch { deps.signal?.throwIfAborted(); }
+  if (!ticket) throw new Error('Swarm requires a current P4 ticket for this server. Run p4 login and retry');
+  const origin = configuredOrigin(await deps.run(['property', '-l']));
+  const authorization = 'Basic ' + Buffer.from(user + ':' + ticket).toString('base64');
+
+  async function request(route: string, body?: URLSearchParams | string, readBody = true): Promise<unknown> {
+    if (body !== undefined) await deps.beforeWrite();
+    deps.signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(12_000);
+    const signal = deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout;
+    try {
+      const response = await (deps.fetch ?? fetch)(origin + route, {
+        method: body === undefined ? 'GET' : 'POST', headers: {
+          Authorization: authorization, Accept: 'application/json',
+          ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}),
+        }, body, redirect: 'error', signal,
+      });
+      if (!response.ok || !readBody) {
+        await response.body?.cancel().catch(() => {});
+        if (!response.ok) throw new SwarmResponseError(response.status);
+        return undefined;
+      }
+      return await response.json();
+    } catch (error) {
+      deps.signal?.throwIfAborted();
+      if (error instanceof SwarmResponseError) throw error;
+      throw new Error(timeout.aborted ? 'Swarm request timed out' : 'Unable to reach Swarm or read its response');
+    }
+  }
+
+  const includesChange = (review: Record<string, unknown> | undefined) =>
+    Array.isArray(review?.changes) && review.changes.some(change => numericId(change) === changelist);
+  async function readReview(id: string) {
+    const payload = await request('/api/v9/reviews/' + id);
+    const review = reviewRecord(payload);
+    if (numericId(review?.id) !== id || !Array.isArray(review?.changes)) throw new Error('Unable to verify the Swarm review changelist');
+    return review;
+  }
+
+  async function findReview() {
+    const query = new URLSearchParams();
+    query.append('change[]', changelist!);
+    for (const field of ['id', 'changes']) query.append('fields[]', field);
+    const matches = new Set<string>();
+    const seen = new Set<string>();
+    const cursors = new Set<string>();
+    let detailCount = 0;
+    for (let page = 0; page < maxSearchPages; page++) {
+      const result = record(await request('/api/v11/reviews?' + query));
+      const data = record(result?.data);
+      const listed = result?.reviews ?? data?.reviews;
+      if (!Array.isArray(listed) || listed.length > maxReviewCandidates) throw new Error('Unable to verify Swarm review search results');
+      for (const entry of listed) {
+        const candidate = record(entry);
+        const id = numericId(candidate?.id);
+        if (!id) throw new Error('Swarm review search returned an invalid review ID');
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (!Array.isArray(candidate?.changes) && ++detailCount > maxReviewDetails) throw new Error('Unable to verify Swarm review search results');
+        const details = Array.isArray(candidate?.changes) ? candidate : await readReview(id);
+        if (includesChange(details)) matches.add(id);
+      }
+      if (matches.size > 1) throw new Error('Multiple Swarm reviews contain the same changelist');
+      if (matches.size === 1) return [...matches][0];
+      const cursor = result?.lastSeen ?? data?.lastSeen;
+      if (!listed.length || cursor == null || cursor === '') return undefined;
+      const next = numericId(cursor);
+      if (!next || cursors.has(next)) throw new Error('Unable to verify Swarm review search results');
+      cursors.add(next);
+      query.set('lastSeen', next);
+    }
+    throw new Error('Unable to verify Swarm review search results');
+  }
+
+  let id = existing;
+  if (id) {
+    await request('/api/v9/reviews/' + id + '/changes/', new URLSearchParams({ change: changelist, mode: 'replace' }), false);
+    if (!includesChange(await readReview(id))) throw new Error('Swarm did not associate the changelist with the original review');
+  } else {
+    id = await findReview();
+    if (!id) {
+      const form = new URLSearchParams({ change: changelist, description: input.description });
+      for (const reviewer of reviewers) form.append('reviewers[]', reviewer);
+      try {
+        const review = reviewRecord(await request('/api/v9/reviews/', form));
+        id = numericId(review?.id);
+        if (!id || (!includesChange(review) && !includesChange(await readReview(id)))) throw new Error('Swarm did not confirm a review for this changelist');
+      } catch (error) {
+        deps.signal?.throwIfAborted();
+        if (error instanceof SwarmResponseError && (error.status === 401 || error.status === 403)) throw error;
+        id = await findReview().catch(() => undefined);
+        deps.signal?.throwIfAborted();
+        if (!id) throw error;
+      }
+    }
+  }
+  if (reviewers.length) {
+    const body = JSON.stringify({ participants: { users: Object.fromEntries(reviewers.map(name => [name, {}])) } });
+    await request('/api/v11/reviews/' + id + '/participants', body, false).catch(() => {});
+    deps.signal?.throwIfAborted();
+  }
+  return { reviewId: id, reviewUrl: origin + '/reviews/' + id };
+}

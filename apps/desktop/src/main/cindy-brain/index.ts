@@ -702,6 +702,7 @@ import { LiveScreenHost } from './liveScreenHost.js';
 import { PluginLiveScreenViews } from '../remote-desktop-viewer/pluginViews.js';
 import { GhostScheduleSlot, isMainShellWindowUrl } from './scheduleSlot.js';
 import { GhostWorkspaceSlot, type WorkspaceSessionService } from './workspaceSlot.js';
+import { createMcprReviewProvider } from '../meka-psb/mcprReviewProvider.js';
 import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, isMekaNativeReviewOrigin, mekaReviewStartSession, readApprovedMekaP4Plugin, resolveMekaReviewOriginScope, type MekaP4HostRouteDeps, type MekaP4Run } from './mekaP4HostRoute.js';
 import type { MekaReviewOriginScope, MekaReviewPluginSnapshot } from './mekaP4Slot.js';
 import { formatMekaReviewDiagnosticsForAgent, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
@@ -3521,6 +3522,14 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     }),
     acceptDiagnosticsSnapshot: (requestId, snapshot) => pendingReviewSnapshots.get(requestId)?.(id, snapshot) === true,
     reviewAccountEmail: () => getAuthState().user?.email ?? null,
+    mcprReviewProvider: beforeDispatch => createMcprReviewProvider({
+      async callPluginCapability(input) {
+        await beforeDispatch(input.route === 'git.submit');
+        const response = await getMekaRouterService().callPluginCapability(input);
+        await beforeDispatch(false);
+        return response;
+      },
+    }),
     runs: async ({ sessionId, runId }, signal) => {
       const data = await readPsb(runId ? '/runs/' + encodeURIComponent(runId) : '/runs?' + new URLSearchParams({ sessionId: sessionId! }), signal);
       return (runId ? (data?.run ? [data.run] : []) : Array.isArray(data?.items) ? data.items : []) as MekaP4Run[];

@@ -33,6 +33,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   await rm(root, { recursive: true, force: true });
 });
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -67,6 +68,8 @@ async function fixture(names = ['a.txt']) {
     const state = [...states.values()].find(r => r.clientFile === last || r.depotFile === last || last.startsWith(r.clientFile + '#'))!;
     switch (cmd) {
       case 'info': return [{ ...who }];
+      case 'tickets': return [{ data: who.serverAddress + ' (' + who.userName + ') ' + 'a'.repeat(32) }];
+      case 'property': return [{ data: 'P4.Swarm.URL = https://p4swarm.xindong.com' }];
       case 'reconcile': {
         const selected = [...unopened.values()].filter(row => last.endsWith('...') || args.includes(path.join(directory, row.localFile)));
         if (flag === '-n') return selected.map(row => ({ ...row }));
@@ -97,9 +100,12 @@ async function fixture(names = ['a.txt']) {
       }
       case 'reopen': for (const file of args.slice(3)) states.get(file)!.change = args[2]; return [];
       case 'shelve': {
-        if (flag !== '-c' || args.includes('-f')) throw new Error('Unsafe shelf command');
-        if (shelves.has(Number(args[2]))) throw new P4WriteRejected('Shelf already exists');
-        shelves.set(Number(args[2]), args.slice(4).map(d => ({ ...states.get(d)! })));
+        if (!['-c', '-r'].includes(flag) || args.includes('-f')) throw new Error('Unsafe shelf command');
+        const cl = args[args.indexOf('-c') + 1];
+        if (flag === '-r' && args.length !== 5) throw new Error('Replacement cannot use filespecs');
+        if (shelves.has(Number(cl)) && flag !== '-r') throw new P4WriteRejected('Shelf already exists');
+        const files = flag === '-r' ? [...states.values()].filter(row => row.change === cl) : args.slice(4).map(d => states.get(d)!);
+        shelves.set(Number(cl), files.map(row => ({ ...row })));
         return [];
       }
       case 'describe': {
@@ -1038,4 +1044,67 @@ describe('controlled P4 operations', () => {
     expect(await readFile(backup.path, 'utf8')).toBe('local edit');
     expect(f.calls.some(c => c[0] === 'revert')).toBe(false);
   });
+});
+
+it('reuses the same changelist and publishes a new shelf revision to the same Swarm review', async () => {
+  const f = await fixture();
+  f.review.runRevision = 1;
+  const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    const pathname = new URL(String(url)).pathname;
+    if (pathname === '/api/v11/reviews') return Response.json({ reviews: [] });
+    if (pathname === '/api/v9/reviews/55/changes/') {
+      expect(String(init?.body)).toBe('change=31&mode=replace');
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ review: { id: 55, changes: [31] } });
+  });
+  vi.stubGlobal('fetch', fetch);
+  const { changelist } = await f.prepare();
+  const request = { directory, changelist, ensureSwarmReview: true };
+  const initial = await f.runner.shelveForReview(request);
+  expect(initial).toMatchObject({ status: 'shelved', reviewId: '55' });
+  f.review.runRevision = 2;
+  const file = 'a.txt';
+  await writeFile(path.join(directory, file), 'second');
+  f.base.set('//depot/' + file + '@=31', 'second');
+  await expect(f.runner.prepareCl({ directory, paths: [file], jiraKey: 'DEV-8', description: 'second', reuseChangelist: changelist }))
+    .resolves.toEqual({ changelist, fileDigests: { [file]: hash('second') } });
+  await expect(f.runner.shelveForReview(request)).resolves.toMatchObject({ status: 'blocked', blocker: expect.stringContaining('replacing') });
+  const replacement = { ...request, replaceShelf: true, existingReviewId: '55' };
+  const result = await f.runner.shelveForReview(replacement);
+  expect(result).toMatchObject({ status: 'shelved', reviewId: '55', reviewUrl: 'https://p4swarm.xindong.com/reviews/55', fileDigests: { [file]: hash('second') } });
+  expect(result).not.toMatchObject({ shelfRevision: 'shelfRevision' in initial ? initial.shelfRevision : undefined });
+  expect(await f.runner.shelveForReview(replacement)).toEqual(result);
+  expect(f.calls.filter(args => args[0] === 'change' && args[1] === '-i')).toHaveLength(1);
+  expect(f.calls.filter(args => args[0] === 'shelve')).toEqual([
+    ['shelve', '-c', '31', '-Af', '//depot/a.txt'], ['shelve', '-r', '-c', '31', '-Af'],
+  ]);
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(2);
+});
+
+it('adopts a host-authorized pending changelist with an existing shelf and surfaces Swarm auth failure', async () => {
+  const f = await fixture();
+  const row = f.states.get('//depot/a.txt')!;
+  f.shelves.set(7, [{ ...row }]);
+  const input = { directory, paths: ['a.txt'], jiraKey: 'DEV-8', description: 'review', reuseChangelist: 7 };
+  await expect(f.runner.prepareCl(input)).rejects.toThrow('Changelist reuse is not authorized');
+  f.review.authorizedReuseChangelist = 7;
+  await expect(f.runner.prepareCl(input)).resolves.toMatchObject({ changelist: 7 });
+  const fetch = vi.fn(async () => new Response('private payload', { status: 401 }));
+  vi.stubGlobal('fetch', fetch);
+  await expect(f.runner.shelveForReview({ directory, changelist: 7, replaceShelf: true, ensureSwarmReview: true })).resolves.toEqual({
+    status: 'blocked', changelist: 7, blocker: 'Swarm rejected the P4 credentials or review permissions',
+  });
+  expect(f.calls.filter(args => args[0] === 'shelve')).toEqual([['shelve', '-r', '-c', '7', '-Af']]);
+  expect(f.calls.some(args => args[0] === 'change' && args[1] === '-i')).toBe(false);
+});
+
+it('refuses to replace a shelf containing a file outside the approved scope', async () => {
+  const f = await fixture();
+  const { changelist } = await f.prepare();
+  f.shelves.set(changelist, [{ ...f.states.get('//depot/a.txt')! }, { depotFile: '//depot/other.txt' }]);
+  await expect(f.runner.shelveForReview({ directory, changelist, replaceShelf: true })).resolves.toMatchObject({
+    status: 'blocked', blocker: 'Existing shelf contains files outside the review scope',
+  });
+  expect(f.calls.some(args => args[0] === 'shelve')).toBe(false);
 });

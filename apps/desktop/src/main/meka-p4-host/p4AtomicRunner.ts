@@ -11,6 +11,7 @@ import { cleanup, type CleanupRequest, type CleanupResult } from './p4Cleanup.js
 import { diffP4Files, P4DiffUnavailable, readP4Text, type DiffStats, type SkippedP4Diff } from './p4Diff.js';
 import { P4CliDiagnostic, readP4ClientEnvironment, withP4ScanIgnore, type P4DiagnosticCode } from './p4CliDiscovery.js';
 import { runP4Process, withP4WorkspaceScan } from './p4ProcessControl.js';
+import { ensureSwarmReview, validateSwarmReviewers } from './p4SwarmClient.js';
 export { P4CliDiagnostic, type P4DiagnosticCode } from './p4CliDiscovery.js';
 
 export interface WorkspaceRequest { directory: string }
@@ -21,10 +22,14 @@ export interface P4ScanResult {
 }
 export interface InspectRequest extends WorkspaceRequest { paths?: string[]; includeDiff?: boolean; includeClient?: boolean }
 export interface PrepareRequest extends WorkspaceRequest {
-  jiraKey: string; description: string; paths: string[]; allowReopenFromChangelists?: number[];
+  jiraKey: string; description: string; paths: string[]; allowReopenFromChangelists?: number[]; reuseChangelist?: number;
 }
-export interface ShelfRequest extends WorkspaceRequest { changelist: number; checkedDigests?: FileDigests }
-export type ShelfResult = { status: 'shelved'; changelist: number; shelfRevision: string; fileDigests: FileDigests; diffStats: DiffStats; skippedDiffs?: SkippedP4Diff[] } |
+export interface ShelfRequest extends WorkspaceRequest {
+  changelist: number; checkedDigests?: FileDigests; replaceShelf?: boolean; ensureSwarmReview?: boolean;
+  existingReviewId?: string; reviewDescription?: string; swarmReviewers?: string[];
+}
+export type ShelfResult = { status: 'shelved'; changelist: number; shelfRevision: string; fileDigests: FileDigests; diffStats: DiffStats; skippedDiffs?: SkippedP4Diff[];
+  reviewId?: string; reviewUrl?: string } |
   { status: 'blocked'; changelist: number; blocker: string };
 export interface OpenedFile extends GuardFile { changelist: number | 'default'; movedFile?: string }
 export interface ScannedP4File extends GuardFile {
@@ -51,6 +56,8 @@ export interface P4ReviewBinding {
   };
   submitted?: { changelist: number; shelfRevision: string };
   runRevision?: number;
+  authorizedReuseChangelist?: number;
+  authorizedSwarmReviewId?: string;
   previousBaseline?: NonNullable<ReviewReceipt['baseline']> & { changelist: number };
 }
 export interface P4RunnerOptions extends P4Context {
@@ -165,6 +172,7 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
     const { launched, error, stdout, stderr } = result;
     if (!launched) throw beginWrite ? rejectBeforeLaunch(error) : new P4CliDiagnostic('P4 command could not start');
     signal?.throwIfAborted();
+    if (error && args[0] === 'tickets') throw new P4CliDiagnostic('Unable to read P4 tickets');
     if (error && (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || error.killed)) throw commandDiagnostic(args[0], stderr, error);
     if (stdin !== undefined) {
       if (error) throw commandDiagnostic(args[0], stderr, error);
@@ -175,8 +183,9 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
       rows = stdout.trim() ? stdout.trim().split(/\r?\n/).map(line =>
         Object.fromEntries(Object.entries(JSON.parse(line)).map(([k, v]) => [k, String(v)]))) : [];
     } catch (error) {
-      if (error instanceof SyntaxError) throw new P4CliDiagnostic('P4 ' + args[0] + ' returned an invalid response');
-      throw error;
+      if (!(error instanceof SyntaxError)) throw error;
+      if (args[0] === 'tickets' && !result.error) return stdout.trim().split(/\r?\n/u).map(data => ({ data }));
+      throw new P4CliDiagnostic('P4 ' + args[0] + ' returned an invalid response');
     }
     const empty = (r: P4Record) => !beginWrite && Number(r.generic) === 17 &&
       ['fstat', 'opened', 'files', 'changes', 'reconcile'].includes(args[0]) &&
@@ -184,9 +193,11 @@ function cli(profile: P4CliProfile, writableRoots: WritableRoots, env: NodeJS.Pr
         .test(r.fmt0?.replace(/\|[^\]]*\]/gu, '') ?? r.data ?? '');
     const errors = rows.filter(r => Number(r.severity) >= 2 && !empty(r));
     if (errors.length || (error && (error.signal || !rows.length || !rows.every(empty)))) {
+      if (args[0] === 'tickets') throw new P4CliDiagnostic('Unable to read P4 tickets');
       const messages = errors.map(row => row.fmt0 ?? row.data ?? '').join('\n') + stderr;
       throw commandDiagnostic(args[0], messages, error, errors[0]?.code0);
     }
+    if (args[0] === 'info' && rows[0] && env.P4PORT) rows[0].configuredP4Port = env.P4PORT;
     return rows.filter(r => !empty(r));
   };
 }
@@ -453,7 +464,12 @@ async function withinScanDeadline<T>(duration: number, parent: AbortSignal | und
 const reconciliationFlags = { add: '-a', edit: '-e', delete: '-d' } as const;
 type ReconcileAction = keyof typeof reconciliationFlags;
 type PrepareSelection = { paths: string[]; opened: ReviewFile[]; unopened: { path: string; action: ReconcileAction }[] };
-type PrepareReceipt = ReviewReceipt & { prepareSelection?: PrepareSelection; preparedDigests?: FileDigests };
+type PrepareReceipt = ReviewReceipt & {
+  prepareSelection?: PrepareSelection;
+  preparedDigests?: FileDigests;
+  replaceShelfPending?: boolean;
+  swarmPublication?: { shelfVersion: string; reviewId: string; reviewUrl: string };
+};
 
 async function enrollUnopenedFiles(workspace: WorkspaceFiles, run: Run, receipt: PrepareReceipt,
   write: ReviewOperation['write'], reconcile: ReviewOperation['reconcile'], selection: PrepareSelection) {
@@ -512,6 +528,7 @@ export async function describeShelf(run: Run, receipt: ReviewReceipt, expected: 
 export interface ReviewOperation {
   workspace: WorkspaceFiles; run: Run; receipt: ReviewReceipt; save: SaveReview; backupRoot: string; binding: P4ReviewBinding;
   signal: AbortSignal;
+  verifyWrite(): Promise<void>;
   writableRoots: WritableRoots;
   write(step: string, args: string[], options?: {
     apply?(output: P4Record[]): void; stdin?: string; atomic?(): Promise<void>; onRejected?(): void;
@@ -681,7 +698,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             delete receipt.pending;
             await save();
           };
-          return work({ workspace, run: rawRun, receipt, save, backupRoot, writableRoots, binding, signal, write, reconcile });
+          return work({ workspace, run: rawRun, receipt, save, backupRoot, writableRoots, binding, signal, verifyWrite, write, reconcile });
         });
       }, signal);
     } finally {
@@ -701,6 +718,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
     readReviewGeneration(input: WorkspaceRequest) {
       return review(input, async ({ receipt }) => ({
         changelist: receipt.changelist, pending: !!receipt.pending, shelf: receipt.shelf,
+        swarmReviewId: (receipt as PrepareReceipt).swarmPublication?.reviewId,
         baseline: receipt.baseline && receipt.changelist !== undefined ? { ...receipt.baseline, changelist: receipt.changelist } : undefined,
       }));
     },
@@ -751,13 +769,35 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
     prepareCl(input: PrepareRequest) {
       return review(input, async ({ workspace, run, receipt, binding, write, reconcile, save }) => {
         if (!/^[A-Z][A-Z0-9_]*-[1-9]\d*$/.test(input.jiraKey)) throw new Error('Invalid Jira key');
-        if (receipt.shelf || receipt.finished) throw new Error('Allocate a fresh review binding for a new shelf');
+        const planned = receipt as PrepareReceipt;
+        const reuse = input.reuseChangelist === undefined ? undefined : positive(input.reuseChangelist);
+        if (receipt.finished || receipt.submittedChangelist || (reuse !== undefined &&
+            reuse !== receipt.changelist && (receipt.changelist !== undefined || reuse !== binding.authorizedReuseChangelist))) {
+          throw new Error('Changelist reuse is not authorized for this review');
+        }
+        const replacing = reuse !== undefined && !!receipt.shelf;
+        if (receipt.shelf && (!replacing || receipt.pending || binding.runRevision === undefined ||
+            (receipt.shelf.runRevision !== undefined && receipt.shelf.runRevision >= binding.runRevision))) {
+          throw new Error('Allocate a fresh review binding for a new shelf');
+        }
         const selected = uniquePaths(input.paths).sort();
+        if (reuse !== undefined) {
+          const [form] = await run(['change', '-o', String(reuse)]);
+          if (form?.Change !== String(reuse) || form.Client !== receipt.identity.client || form.User !== receipt.identity.owner || form.Status !== 'pending') {
+            throw new Error('Reused changelist ownership could not be verified');
+          }
+          const members = await opened(workspace, run, undefined, reuse);
+          const requested = new Set(selected.map(pathKey));
+          if (members.length !== selected.length || members.some(file => !requested.has(pathKey(file.path)))) {
+            throw new Error('Reused changelist does not match the selected file scope');
+          }
+          assertSelectedFilesReady(members);
+          receipt.changelist = reuse;
+        }
         let files = await opened(workspace, run, selected);
         const allowed = (input.allowReopenFromChangelists ?? []).map(positive);
         assertSelectedFilesReady(files);
         await assertReopenAllowed(run, files, receipt.changelist, allowed, binding.previousBaseline);
-        const planned = receipt as PrepareReceipt;
         if (planned.prepareSelection && JSON.stringify(planned.prepareSelection.paths) !== JSON.stringify(selected)) {
           throw new Error('Prepared file membership changed');
         }
@@ -831,6 +871,12 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           if (!await allMoved()) throw new Error('Incomplete reopen in changelist ' + changelist);
         }
         const preparedPaths = preparedFiles.map(file => file.path);
+        if (replacing) {
+          planned.preparedDigests = await workspaceDigests(workspace, preparedPaths);
+          planned.replaceShelfPending = true;
+          delete receipt.shelf;
+          await save();
+        }
         if (!receipt.baseline) {
           if (binding.previousBaseline) {
             const { changelist: _previous, ...baseline } = binding.previousBaseline;
@@ -858,7 +904,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
     },
     async shelveForReview(input: ShelfRequest): Promise<ShelfResult> {
       try {
-        return await review(input, async ({ workspace, run, receipt, binding, signal, write, reconcile, save }) => {
+        return await review(input, async ({ workspace, run, receipt, binding, signal, verifyWrite, write, reconcile, save }) => {
           const changelist = positive(input.changelist);
           if (receipt.changelist !== changelist || !receipt.originalFiles || !receipt.baseline || receipt.finished) throw new Error('Changelist is not bound to this review');
           const openedFiles = await opened(workspace, run, undefined, changelist);
@@ -866,16 +912,38 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           const files = manifest(openedFiles);
           if (JSON.stringify(files) !== JSON.stringify(receipt.originalFiles)) throw new Error('Prepared changelist changed');
           const digests = await workspaceDigests(workspace, files.map(f => f.path));
-          const { preparedDigests } = receipt as PrepareReceipt;
+          const planned = receipt as PrepareReceipt;
+          const { preparedDigests } = planned;
+          const ensureSwarm = input.ensureSwarmReview ?? (input.existingReviewId !== undefined || input.reviewDescription !== undefined || input.swarmReviewers !== undefined);
+          const authorizedReviewId = input.existingReviewId ?? binding.authorizedSwarmReviewId;
+          const previous = planned.swarmPublication;
+          if (ensureSwarm) {
+            validateSwarmReviewers(input.swarmReviewers);
+            if (previous && authorizedReviewId && previous.reviewId !== authorizedReviewId) throw new Error('Swarm review ID differs from the host receipt');
+          }
+          if (planned.replaceShelfPending && !input.replaceShelf) throw new Error('The next review round requires replacing its existing shelf');
+          if (input.ensureSwarmReview === true && !preparedDigests) throw new Error('Prepared workspace digests are required to publish a Swarm review');
           if (preparedDigests && detectDigestDrift(preparedDigests, digests).length) throw new Error('Changelist files differ from the prepared workspace');
           if (input.checkedDigests && detectDigestDrift(input.checkedDigests, digests).length) throw new Error('Changelist files differ from the checked workspace');
           const { diffStats, skippedDiffs } = await diffAgainstHave(workspace, run, openedFiles, digests, true);
           if (files.some(f => (digests[f.path] === null) !== f.action.endsWith('delete'))) throw new Error('File presence does not match its P4 action');
           if (!receipt.shelf) {
-            if ((await run(['fstat', '-Rs', '-e', String(changelist), '//...'])).some(r => r.depotFile)) throw new Error('Changelist already has a shelf');
-            const version = createHash('sha256').update(JSON.stringify([receipt.id, receipt.identity, changelist, files, digests])).digest('hex');
+            const shelved = (await run(['fstat', '-Rs', '-e', String(changelist), '//...'])).filter(row => row.depotFile);
+            if (shelved.length && !input.replaceShelf) throw new Error('Changelist already has a shelf');
+            const existingShelf = shelved.length > 0;
+            if (existingShelf) {
+              const allowed = new Set(files.map(file => file.depotFile));
+              if (shelved.some(row => !allowed.has(row.depotFile))) throw new Error('Existing shelf contains files outside the review scope');
+              const latest = await opened(workspace, run, undefined, changelist);
+              assertSelectedFilesReady(latest);
+              if (JSON.stringify(files) !== JSON.stringify(manifest(latest))) throw new Error('Prepared changelist changed');
+            }
+            const revision = existingShelf ? [binding.runRevision ?? null] : [];
+            const version = createHash('sha256').update(JSON.stringify([receipt.id, receipt.identity, changelist, files, digests, ...revision])).digest('hex');
             receipt.shelf = { version, files, digests, runRevision: binding.runRevision };
-            await write('create review shelf', ['shelve', '-c', String(changelist), '-Af', ...files.map(f => f.depotFile)], {
+            const args = existingShelf ? ['shelve', '-r', '-c', String(changelist), '-Af']
+              : ['shelve', '-c', String(changelist), '-Af', ...files.map(file => file.depotFile)];
+            await write('create review shelf', args, {
               onRejected: () => { delete receipt.shelf; },
             });
           }
@@ -893,8 +961,26 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             throw new Error('Workspace changed; allocate a fresh review CL for a new snapshot');
           }
           shelf.serverVersion = serverVersion ?? shelf.serverVersion;
+          delete planned.replaceShelfPending;
           await save();
-          return { status: 'shelved' as const, changelist, shelfRevision: shelf.version, fileDigests: shelf.digests, diffStats,
+          let publication: { reviewId: string; reviewUrl: string } | undefined;
+          if (ensureSwarm) {
+            if (previous?.shelfVersion === shelf.version) {
+              publication = { reviewId: previous.reviewId, reviewUrl: previous.reviewUrl };
+            } else {
+              const [form] = input.reviewDescription === undefined ? await run(['change', '-o', String(changelist)]) : [];
+              const description = input.reviewDescription ?? form?.Description ?? '';
+              publication = await ensureSwarmReview({ changelist, description, existingReviewId: authorizedReviewId ?? previous?.reviewId,
+                reviewers: input.swarmReviewers }, { run, signal, beforeWrite: async () => {
+                  if (!sameIdentity(receipt.identity, await identity(run))) throw new Error('P4 server, client or account changed');
+                  await describeShelf(run, receipt, shelf, workspace);
+                  await verifyWrite();
+                } });
+              planned.swarmPublication = { ...publication, shelfVersion: shelf.version };
+              await save();
+            }
+          }
+          return { status: 'shelved' as const, changelist, shelfRevision: shelf.version, fileDigests: shelf.digests, diffStats, ...publication,
             ...(skippedDiffs ? { skippedDiffs } : {}) };
         });
       } catch (error) { return blockedShelf(input.changelist, error); }
