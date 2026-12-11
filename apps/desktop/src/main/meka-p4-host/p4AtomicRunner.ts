@@ -15,7 +15,7 @@ import { P4CliDiagnostic, readP4ClientEnvironment, withP4ScanIgnore, type P4Diag
 import { P4_CLIENT_LIST_TIMEOUT_MS, p4ClientRootCovers, resolveP4ClientForDirectory, type P4ClientResolution } from './p4ClientResolver.js';
 import { parseP4Output } from './p4OutputParser.js';
 import { runP4Process, withP4WorkspaceScan } from './p4ProcessControl.js';
-import { ensureSwarmReview, readSwarmReviewState, validateSwarmReviewers } from './p4SwarmClient.js';
+import { assertSwarmReviewOpen, ensureSwarmReview, readSwarmReviewState, validateSwarmReviewers } from './p4SwarmClient.js';
 import { findActiveP4SubmittedReviews, invalidateP4SubmittedReview, pruneInactiveP4SubmittedReviews, recordP4SubmittedReview,
   toP4SubmittedReview, type P4SubmittedReviewScope } from './p4SubmittedReviewIndex.js';
 export { P4CliDiagnostic, type P4DiagnosticCode } from './p4CliDiscovery.js';
@@ -31,10 +31,12 @@ export interface RevertAfterShelveRequest extends WorkspaceRequest { changelist:
 export interface InspectRequest extends WorkspaceRequest { paths?: string[]; includeDiff?: boolean; includeClient?: boolean }
 export interface PrepareRequest extends WorkspaceRequest {
   jiraKey: string; description: string; paths: string[]; allowReopenFromChangelists?: number[]; reuseChangelist?: number;
+  reuseMode?: 'exact' | 'extend';
 }
 export interface ShelfRequest extends WorkspaceRequest {
   changelist: number; checkedDigests?: FileDigests; replaceShelf?: boolean; ensureSwarmReview?: boolean;
   existingReviewId?: string; reviewDescription?: string; swarmReviewers?: string[]; jiraKey?: string;
+  reuseMode?: PrepareRequest['reuseMode'];
 }
 export type ShelfResult = { status: 'shelved'; changelist: number; shelfRevision: string; fileDigests: FileDigests; diffStats: DiffStats; skippedDiffs?: SkippedP4Diff[];
   reviewId?: string; reviewUrl?: string } |
@@ -572,6 +574,8 @@ type ReconcileAction = keyof typeof reconciliationFlags;
 type PrepareSelection = { paths: string[]; opened: ReviewFile[]; unopened: { path: string; action: ReconcileAction }[] };
 type PrepareReceipt = ReviewReceipt & {
   prepareSelection?: PrepareSelection;
+  reuseMode?: PrepareRequest['reuseMode'];
+  retainedReverts?: PostShelveRevertFile[];
   jiraKey?: string;
   preparedDigests?: FileDigests;
   replaceShelfPending?: boolean;
@@ -604,22 +608,68 @@ async function enrollUnopenedFiles(workspace: WorkspaceFiles, run: Run, receipt:
     if (!verified(await checkOpened())) throw new Error('Incomplete P4 reconcile for ' + action);
   }
 }
-export async function describeShelf(run: Run, receipt: ReviewReceipt, expected: ReviewShelf, workspace?: WorkspaceFiles) {
+async function readShelfListing(run: Run, receipt: ReviewReceipt) {
   const cl = receipt.changelist!;
   const [row] = await run(['describe', '-S', '-s', String(cl)]);
   const stream = (receipt.identity as WorkspaceIdentity).stream;
   if (row?.change !== String(cl) || row.user !== receipt.identity.owner || row.client !== receipt.identity.client ||
       row.status !== 'pending' || (row.stream && row.stream !== stream)) throw new Error('Shelf ownership cannot be verified');
   const indices = Object.keys(row).flatMap(key => /^depotFile(\d+)$/.exec(key)?.[1] ?? []);
-  if (indices.length !== expected.files.length) throw new Error('Shelf membership mismatch');
+  const listing = new Map(indices.map(index => [row['depotFile' + index], {
+    action: row['action' + index], filetype: row['type' + index], movedFile: row['movedFile' + index],
+  }]));
+  if (listing.size !== indices.length) throw new Error('Duplicate P4 shelf files');
+  return listing;
+}
+
+function assertDepotSpec(depotFile: string) {
+  if (!depotFile.startsWith('//') || depotFile.includes('...') || /[*@#\p{Cc}]/u.test(depotFile)) {
+    throw new Error('Invalid P4 depot path for incremental shelving');
+  }
+}
+
+async function retainShelfFiles(workspace: WorkspaceFiles, run: Run, receipt: ReviewReceipt, selected: ReviewFile[]) {
+  const listing = await readShelfListing(run, receipt);
+  const chosen = new Set(selected.map(file => file.depotFile));
+  const retained = [...listing.keys()].filter(file => !chosen.has(file));
+  for (const file of selected) {
+    const previous = listing.get(file.depotFile);
+    if (previous?.action?.startsWith('move/') && (previous.movedFile ? !chosen.has(previous.movedFile)
+      : retained.some(depot => listing.get(depot)!.action?.startsWith('move/')))) {
+      throw new P4CliDiagnostic('Select both files of the previously shelved Perforce move', undefined, 'P4_INCOMPLETE_MOVE_PAIR');
+    }
+  }
+  if (!retained.length) return { files: [], digests: {} };
+  retained.forEach(assertDepotSpec);
+  const locations = await run(['where'], { argLines: retained });
+  const byDepot = Map.groupBy(locations, row => row.depotFile);
+  const files = await mapWithConcurrency(retained, 8, async depotFile => {
+    const matches = byDepot.get(depotFile);
+    if (matches?.length !== 1 || matches[0].unmap || !matches[0].path) throw new Error('Historical shelf mapping cannot be verified');
+    const name = localName(workspace.root, matches[0].path);
+    await workspace.pathFor(name);
+    const { action, filetype, movedFile } = listing.get(depotFile)!;
+    if (!filetype) throw new Error('Historical shelf filetype cannot be verified');
+    return { path: name, depotFile, action: p4FileAction(action), filetype, movedFile };
+  });
+  uniquePaths([...selected, ...files].map(file => file.path));
+  const digests = Object.fromEntries(await mapWithConcurrency(files, 8, async file => [file.path,
+    file.action.endsWith('delete') ? null : await depotDigest(run, file.depotFile + '@=' + receipt.changelist, file.filetype)] as const));
+  return { files, digests };
+}
+
+export async function describeShelf(run: Run, receipt: ReviewReceipt, expected: ReviewShelf, workspace?: WorkspaceFiles) {
+  const listing = await readShelfListing(run, receipt);
+  if (listing.size !== expected.files.length) throw new Error('Shelf membership mismatch');
   for (const file of expected.files) {
-    const index = indices.find(i => row['depotFile' + i] === file.depotFile);
-    if (index === undefined || row['action' + index] !== file.action || row['type' + index] !== file.filetype) {
+    const actual = listing.get(file.depotFile);
+    if (!actual || actual.action !== file.action || actual.filetype !== file.filetype ||
+        (actual.movedFile && actual.movedFile !== file.movedFile)) {
       throw new Error('Shelf metadata changed: ' + file.path);
     }
     const expectedDigest = expected.digests[file.path];
     const matches = file.action.endsWith('delete') ? expectedDigest === null :
-      await withDepotFile(run, file.depotFile + '@=' + cl, async scratch => {
+      await withDepotFile(run, file.depotFile + '@=' + receipt.changelist, async scratch => {
         const actual = await scratch.reviewDigests('content', file.filetype);
         if (actual.raw === null) throw new Error('Unable to verify depot bytes');
         if (expected.digestFormat === 'lf') return actual.review === expectedDigest;
@@ -681,6 +731,19 @@ function revertUnits(files: ReviewFile[]) {
 
 function blockedShelf(changelist: number, error: unknown): ShelfResult {
   return { status: 'blocked', changelist, blocker: reason(error), code: p4ScanDiagnosticCode(error) };
+}
+
+function unavailableReuseCl() {
+  return new P4CliDiagnostic('The original changelist is unavailable or belongs to another P4 client or user. Create a new review instead');
+}
+
+async function verifyReuseCl(run: Run, changelist: number, who: P4Identity, extend: boolean) {
+  const [form] = await run(['change', '-o', String(changelist)]).catch(error => {
+    if (extend && p4ScanDiagnosticCode(error) === 'P4_COMMAND_FAILED') throw unavailableReuseCl();
+    throw error;
+  });
+  if (form?.Change === String(changelist) && form.Client === who.client && form.User === who.owner && form.Status === 'pending') return;
+  throw extend ? unavailableReuseCl() : new Error('Reused changelist ownership could not be verified');
 }
 export function reason(e: unknown) {
   if (e instanceof P4CliDiagnostic) return e.message;
@@ -865,9 +928,13 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             if (receipt.pending) throw new Error('Unresolved P4 command: ' + receipt.pending.step);
             if (!sameIdentity(who, await identity(rawRun))) throw new Error('P4 server, client or account changed');
             if (receipt.changelist && !receipt.finished) {
-              const [form] = await rawRun(['change', '-o', String(receipt.changelist)]);
-              if (form?.Change !== String(receipt.changelist) || form.Client !== who.client || form.User !== who.owner || form.Status !== 'pending') {
-                throw new Error('Original review changelist ownership changed');
+              if ((receipt as PrepareReceipt).reuseMode === 'extend') {
+                await verifyReuseCl(rawRun, receipt.changelist, who, true);
+              } else {
+                const [form] = await rawRun(['change', '-o', String(receipt.changelist)]);
+                if (form?.Change !== String(receipt.changelist) || form.Client !== who.client || form.User !== who.owner || form.Status !== 'pending') {
+                  throw new Error('Original review changelist ownership changed');
+                }
               }
             }
             const intent = { step, args: argLines?.length ? [...args, ...argLines] : args };
@@ -997,9 +1064,11 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         const jiraKeyChanged = planned.jiraKey !== input.jiraKey;
         planned.jiraKey = input.jiraKey;
         const reuse = input.reuseChangelist === undefined ? undefined : positive(input.reuseChangelist);
+        const extend = input.reuseMode === 'extend';
+        if (extend && reuse === undefined) throw unavailableReuseCl();
         if (receipt.finished || receipt.submittedChangelist || (reuse !== undefined &&
             reuse !== receipt.changelist && (receipt.changelist !== undefined || reuse !== binding.authorizedReuseChangelist))) {
-          throw new Error('Changelist reuse is not authorized for this review');
+          throw extend ? unavailableReuseCl() : new Error('Changelist reuse is not authorized for this review');
         }
         const replacing = reuse !== undefined && !!receipt.shelf;
         if (receipt.shelf && (!replacing || receipt.pending || binding.runRevision === undefined ||
@@ -1008,18 +1077,34 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         }
         const selected = uniquePaths(input.paths).sort();
         if (reuse !== undefined) {
-          const [form] = await run(['change', '-o', String(reuse)]);
-          if (form?.Change !== String(reuse) || form.Client !== receipt.identity.client || form.User !== receipt.identity.owner || form.Status !== 'pending') {
-            throw new Error('Reused changelist ownership could not be verified');
+          await verifyReuseCl(run, reuse, receipt.identity, extend);
+          if (!extend) {
+            const members = await opened(workspace, run, undefined, reuse);
+            const requested = new Set(selected.map(pathKey));
+            if (members.length !== selected.length || members.some(file => !requested.has(pathKey(file.path)))) {
+              throw new Error('Reused changelist does not match the selected file scope');
+            }
+            assertSelectedFilesReady(members);
           }
-          const members = await opened(workspace, run, undefined, reuse);
-          const requested = new Set(selected.map(pathKey));
-          if (members.length !== selected.length || members.some(file => !requested.has(pathKey(file.path)))) {
-            throw new Error('Reused changelist does not match the selected file scope');
-          }
-          assertSelectedFilesReady(members);
           receipt.changelist = reuse;
         }
+        if (extend && replacing) {
+          const priorRevert = receipt.postShelveRevert;
+          const selectedKeys = new Set(selected.map(pathKey));
+          if (priorRevert?.inFlight) throw new Error('An earlier local revert has an unresolved outcome');
+          planned.retainedReverts = priorRevert?.files.filter(file => !selectedKeys.has(pathKey(file.path)));
+          delete receipt.originalFiles;
+          delete receipt.baseline;
+          delete receipt.shelf;
+          delete receipt.postShelveRevert;
+          delete receipt.last;
+          delete planned.prepareSelection;
+          delete planned.preparedDigests;
+          delete planned.replaceShelfPending;
+        } else if ((receipt.originalFiles || planned.prepareSelection) && extend !== (planned.reuseMode === 'extend')) {
+          throw new Error('Changelist reuse mode differs from the prepared scope');
+        }
+        if (extend) planned.reuseMode = 'extend';
         let files = await opened(workspace, run, selected);
         const allowed = (input.allowReopenFromChangelists ?? []).map(positive);
         assertSelectedFilesReady(files);
@@ -1077,7 +1162,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         const planPaths = new Set(plan.map(file => file.path));
         let preparedFiles: WorkspaceChange[] = [];
         const allMoved = async () => {
-          preparedFiles = await opened(workspace, run, undefined, changelist);
+          preparedFiles = await opened(workspace, run, extend ? selected : undefined, changelist);
           if (preparedFiles.some(file => !planPaths.has(file.path))) throw new Error('Unexpected files in the review changelist');
           if (JSON.stringify(manifest(preparedFiles)) !== JSON.stringify(plan)) return false;
           assertSelectedFilesReady(preparedFiles);
@@ -1098,7 +1183,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         }
         const preparedPaths = preparedFiles.map(file => file.path);
         const hadBaseline = !!receipt.baseline;
-        if (replacing) {
+        if (replacing && !extend) {
           planned.preparedDigests = await workspaceDigests(workspace, preparedPaths);
           planned.replaceShelfPending = true;
           delete receipt.shelf;
@@ -1106,7 +1191,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           await save();
         }
         if (!receipt.baseline) {
-          if (binding.previousBaseline) {
+          if (binding.previousBaseline && !extend) {
             const { changelist: _previous, ...baseline } = binding.previousBaseline;
             receipt.baseline = baseline;
             planned.preparedDigests = await workspaceDigests(workspace, preparedPaths);
@@ -1136,19 +1221,26 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         return await review(input, async ({ workspace, run, receipt, binding, signal, verifyWrite, write, reconcile, save, writableRoots }) => {
           const changelist = positive(input.changelist);
           if (receipt.changelist !== changelist || !receipt.originalFiles || !receipt.baseline || receipt.finished) throw new Error('Changelist is not bound to this review');
-          const openedFiles = await opened(workspace, run, undefined, changelist);
+          const planned = receipt as PrepareReceipt;
+          const mode = planned.reuseMode ?? 'exact';
+          if (input.reuseMode !== undefined && input.reuseMode !== mode) throw new Error('Shelf mode differs from the prepared scope');
+          const extend = mode === 'extend';
+          const selectedPaths = extend ? receipt.originalFiles.map(file => file.path) : undefined;
+          const openedFiles = await opened(workspace, run, selectedPaths, changelist);
           assertSelectedFilesReady(openedFiles);
           const files = manifest(openedFiles);
           if (JSON.stringify(files) !== JSON.stringify(receipt.originalFiles)) throw new Error('Prepared changelist changed');
           const { raw, review: digests } = await workspaceReviewDigests(workspace, files);
-          const planned = receipt as PrepareReceipt;
           const { preparedDigests } = planned;
           const ensureSwarm = input.ensureSwarmReview ?? (input.existingReviewId !== undefined || input.reviewDescription !== undefined || input.swarmReviewers !== undefined);
           const authorizedReviewId = input.existingReviewId ?? binding.authorizedSwarmReviewId;
           const previous = planned.swarmPublication;
           if (ensureSwarm) {
             validateSwarmReviewers(input.swarmReviewers);
-            if (previous && authorizedReviewId && previous.reviewId !== authorizedReviewId) throw new Error('Swarm review ID differs from the host receipt');
+            if (authorizedReviewId && (previous && previous.reviewId !== authorizedReviewId ||
+                binding.authorizedSwarmReviewId && binding.authorizedSwarmReviewId !== authorizedReviewId)) {
+              throw new Error('Swarm review ID differs from the host receipt');
+            }
           }
           if (planned.replaceShelfPending && !input.replaceShelf) throw new Error('The next review round requires replacing its existing shelf');
           if (input.ensureSwarmReview === true && !preparedDigests) throw new Error('Prepared workspace digests are required to publish a Swarm review');
@@ -1157,24 +1249,38 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           const { diffStats, skippedDiffs } = await diffAgainstHave(workspace, run, openedFiles, digests, true);
           if (files.some(f => (digests[f.path] === null) !== f.action.endsWith('delete'))) throw new Error('File presence does not match its P4 action');
           if (!receipt.shelf) {
+            const existingReviewId = authorizedReviewId ?? previous?.reviewId;
+            if (extend && ensureSwarm && existingReviewId) await assertSwarmReviewOpen(existingReviewId, { run, signal });
             const shelved = (await run(['fstat', '-Rs', '-e', String(changelist), '-T', 'depotFile'], { argLines: ['//...'] })).filter(row => row.depotFile);
-            if (shelved.length && !input.replaceShelf) throw new Error('Changelist already has a shelf');
+            if (shelved.length && !extend && !input.replaceShelf) throw new Error('Changelist already has a shelf');
             const existingShelf = shelved.length > 0;
-            if (existingShelf) {
+            if (existingShelf && !extend) {
               const allowed = new Set(files.map(file => file.depotFile));
               if (shelved.some(row => !allowed.has(row.depotFile))) throw new Error('Existing shelf contains files outside the review scope');
               const latest = await opened(workspace, run, undefined, changelist);
               assertSelectedFilesReady(latest);
               if (JSON.stringify(files) !== JSON.stringify(manifest(latest))) throw new Error('Prepared changelist changed');
             }
-            const revision = existingShelf ? [binding.runRevision ?? null] : [];
+            if (extend) files.forEach(file => assertDepotSpec(file.depotFile));
+            const retained = extend && existingShelf ? await retainShelfFiles(workspace, run, receipt, files) : undefined;
+            const shelfFiles = retained ? manifest([...retained.files, ...files]) : files;
+            const shelfDigests = retained ? { ...retained.digests, ...digests } : digests;
+            const revision = extend ? [mode, binding.runRevision ?? null, files.map(file => file.path)] : existingShelf ? [binding.runRevision ?? null] : [];
             const digestFormat = 'lf';
-            const version = createHash('sha256').update(JSON.stringify([receipt.id, receipt.identity, changelist, files, digestFormat, digests, ...revision])).digest('hex');
-            receipt.shelf = { version, files, digests, digestFormat, runRevision: binding.runRevision };
-            const args = existingShelf ? ['shelve', '-r', '-c', String(changelist), '-Af']
-              : ['shelve', '-c', String(changelist), '-Af'];
+            const version = createHash('sha256').update(JSON.stringify([receipt.id, receipt.identity, changelist, shelfFiles, digestFormat, shelfDigests, ...revision])).digest('hex');
+            receipt.shelf = { version, files: shelfFiles, digests: shelfDigests, digestFormat, runRevision: binding.runRevision };
+            const wholeShelfReplacement = existingShelf && !extend;
+            const args = ['shelve', ...(extend ? ['-f'] : wholeShelfReplacement ? ['-r'] : []), '-c', String(changelist), '-Af'];
             await write('create review shelf', args, {
-              argLines: existingShelf ? undefined : files.map(file => file.depotFile),
+              argLines: wholeShelfReplacement ? undefined : files.map(file => file.depotFile),
+              beforeLaunch: extend ? async () => {
+                const latest = await opened(workspace, run, selectedPaths, changelist);
+                assertSelectedFilesReady(latest);
+                if (JSON.stringify(files) !== JSON.stringify(manifest(latest)) ||
+                    detectDigestDrift(raw, await workspaceDigests(workspace, selectedPaths!)).length) {
+                  throw new Error('Prepared files changed before incremental shelving');
+                }
+              } : undefined,
               onRejected: () => { delete receipt.shelf; },
             });
           }
@@ -1188,12 +1294,18 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           if (versions && serverVersion !== await versions.readVersion({ receipt, signal })) throw new Error('Shelf changed during verification');
           await reconcile('create review shelf', async () => true);
           if (receipt.pending || receipt.last?.outcome === 'rejected') throw new Error('Unresolved review shelf creation');
-          if (detectDigestDrift(shelf.digests, shelf.digestFormat === 'lf' ? digests : raw).length ||
+          const expectedDigests = extend ? Object.fromEntries(files.map(file => [file.path, shelf.digests[file.path]])) : shelf.digests;
+          if (detectDigestDrift(expectedDigests, shelf.digestFormat === 'lf' ? digests : raw).length ||
               detectDigestDrift(raw, await workspaceDigests(workspace, files.map(f => f.path))).length) {
             throw new Error('Workspace changed; allocate a fresh review CL for a new snapshot');
           }
           shelf.serverVersion = serverVersion ?? shelf.serverVersion;
           delete planned.replaceShelfPending;
+          if (planned.retainedReverts) {
+            const retained = planned.retainedReverts.filter(file => Object.hasOwn(shelf.digests, file.path));
+            if (retained.length) receipt.postShelveRevert = { shelfRevision: shelf.version, revertedAt: Date.now(), files: retained };
+            delete planned.retainedReverts;
+          }
           await save();
           let publication: { reviewId: string; reviewUrl: string } | undefined;
           if (ensureSwarm) {
@@ -1232,7 +1344,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           const { workspace, run, receipt, binding, signal, writableRoots, write } = op;
           const cl = positive(input.changelist);
           const { shelf, submittedChangelist, finished } = receipt;
-          const { preparedDigests, swarmPublication } = receipt as PrepareReceipt;
+          const { preparedDigests, swarmPublication, reuseMode } = receipt as PrepareReceipt;
           if (receipt.changelist !== cl || !shelf || (input.shelfRevision !== undefined && input.shelfRevision !== shelf.version) ||
               shelf.digestFormat !== 'lf' || submittedChangelist || finished || !preparedDigests) {
             throw new Error('A verified pending P4 shelf and prepared file digests are required');
@@ -1246,7 +1358,10 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             }
             await describeShelf(run, receipt, shelf);
           };
-          selected = shelf.files.map(file => file.path);
+          const extend = reuseMode === 'extend';
+          const revertFiles = extend ? shelf.files.filter(file => Object.hasOwn(preparedDigests, file.path)) : shelf.files;
+          selected = revertFiles.map(file => file.path);
+          const selectedPaths = new Set(selected);
           await verifyShelf();
           const invalidateIndex = () => invalidateP4SubmittedReview({ journalDirectory: binding.journalDirectory, root: workspace.root,
             identity: receipt.identity, writableRoots, assertCurrent: () => assertCurrent({ ...options, signal }) }, { changelist: cl }).catch(() => undefined);
@@ -1254,10 +1369,10 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           if (receipt.pending) throw new Error('An earlier P4 command has an unresolved outcome');
           const record = receipt.postShelveRevert ??= { shelfRevision: shelf.version, revertedAt: Date.now(), files: [] };
           if (record.shelfRevision !== shelf.version) throw new Error('The local revert receipt belongs to a different shelf');
-          for (const file of record.files) reverted.add(file.path);
-          if (reverted.size) await invalidateIndex();
+          for (const file of record.files) if (selectedPaths.has(file.path)) reverted.add(file.path);
+          if (reverted.size && !extend) await invalidateIndex();
           const verifyUnit = async (unit: ReviewFile[], proofs?: PostShelveRevertFile[]) => {
-            const live = new Map((await opened(workspace, run, undefined, cl)).map(file => [file.path, file]));
+            const live = new Map((await opened(workspace, run, extend ? unit.map(file => file.path) : undefined, cl)).map(file => [file.path, file]));
             const checked = await Promise.all(unit.map(async (file, index) => {
               const current = live.get(file.path);
               if (!current || current.conflict || current.lockedBy || current.action !== file.action || current.filetype !== file.filetype ||
@@ -1271,7 +1386,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             }));
             return checked.every(value => value !== null) ? checked : null;
           };
-          for (const unit of revertUnits(shelf.files)) {
+          for (const unit of revertUnits(revertFiles)) {
             signal.throwIfAborted();
             if (unit.some(file => reverted.has(file.path))) continue;
             if (!unit.every(file => file.depotFile.startsWith('//'))) throw new Error('Invalid P4 depot path for revert');
@@ -1299,7 +1414,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             await finishPostShelveRevert(op);
             const firstRevert = reverted.size === 0;
             for (const file of unit) reverted.add(file.path);
-            if (firstRevert) await invalidateIndex();
+            if (firstRevert && !extend) await invalidateIndex();
           }
           await verifyShelf();
           const skippedFiles = selected.filter(file => !reverted.has(file));

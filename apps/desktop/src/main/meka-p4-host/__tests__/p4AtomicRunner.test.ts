@@ -106,9 +106,21 @@ async function fixture(names = ['a.txt']) {
         return [{ data: 'Change ' + next + ' created.' }];
       }
       case 'reopen': for (const file of args.slice(3)) states.get(file)!.change = args[2]; return [];
+      case 'where': return args.slice(1).map(depotFile => ({ depotFile, path: states.get(depotFile)!.clientFile }));
       case 'shelve': {
-        if (!['-c', '-r'].includes(flag) || args.includes('-f')) throw new Error('Unsafe shelf command');
+        if (!['-c', '-r', '-f'].includes(flag)) throw new Error('Unsafe shelf command');
         const cl = args[args.indexOf('-c') + 1];
+        if (flag === '-f') {
+          const retained = new Map((shelves.get(Number(cl)) ?? []).map(row => [row.depotFile, row]));
+          for (const depot of args.slice(5)) {
+            const row = states.get(depot)!;
+            if (row.change !== cl) throw new Error('Unexpected additive shelf scope');
+            retained.set(depot, { ...row });
+            if (!row.action.endsWith('delete')) base.set(depot + '@=' + cl, await readFile(row.clientFile));
+          }
+          shelves.set(Number(cl), [...retained.values()]);
+          return [];
+        }
         if (flag === '-r' && args.length !== 5) throw new Error('Replacement cannot use filespecs');
         if (shelves.has(Number(cl)) && flag !== '-r') throw new P4WriteRejected('Shelf already exists');
         const files = flag === '-r' ? [...states.values()].filter(row => row.change === cl) : args.slice(4).map(d => states.get(d)!);
@@ -121,7 +133,8 @@ async function fixture(names = ['a.txt']) {
         if (!files) return [];
         return [{ change: last, status: 'pending', user: who.userName, client: who.clientName,
           ...(who.clientStream ? { stream: who.clientStream } : {}),
-          ...Object.fromEntries(files.flatMap((f, i) => [['depotFile' + i, f.depotFile], ['action' + i, f.action], ['type' + i, f.type]])) }];
+          ...Object.fromEntries(files.flatMap((f, i) => [['depotFile' + i, f.depotFile], ['action' + i, f.action], ['type' + i, f.type],
+            ...(f.movedFile ? [['movedFile' + i, f.movedFile]] : [])])) }];
       }
       case 'print': await writeFile(args[3], base.get(last) ?? base.get(last.split(/@=|#/)[0])!); return [];
       case 'files': return [submitted.get(last.split('@=')[0])!].filter(Boolean);
@@ -1433,7 +1446,7 @@ it('reuses the same changelist and publishes a new shelf revision to the same Sw
       expect(String(init?.body)).toBe('change=31&mode=replace');
       return new Response(null, { status: 204 });
     }
-    return Response.json({ review: { id: 55, changes: [31] } });
+    return Response.json({ review: { id: 55, changes: [31], state: 'needsReview', pending: true } });
   });
   vi.stubGlobal('fetch', fetch);
   const { changelist } = await f.prepare();
@@ -1484,4 +1497,169 @@ it('refuses to replace a shelf containing a file outside the approved scope', as
     status: 'blocked', blocker: 'Existing shelf contains files outside the review scope',
   });
   expect(f.calls.some(args => args[0] === 'shelve')).toBe(false);
+});
+
+describe('incremental shelf updates', () => {
+  async function previousShelf(names: string[]) {
+    const f = await fixture(names);
+    f.review.authorizedReuseChangelist = 7;
+    f.review.authorizedSwarmReviewId = '55';
+    f.shelves.set(7, [{ ...f.states.get('//depot/a.txt')! }]);
+    f.base.set('//depot/a.txt@=7', 'original shelf');
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+      if (init?.method === 'POST') {
+        expect(new URL(String(url)).pathname).toBe('/api/v9/reviews/55/changes/');
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({ review: { id: 55, state: 'needsReview', pending: true, changes: [7] } });
+    });
+    vi.stubGlobal('fetch', fetch);
+    return { ...f, fetch };
+  }
+
+  function extend(paths: string[]) {
+    return { directory, paths, jiraKey: 'DEV-8', description: 'Update', reuseChangelist: 7, reuseMode: 'extend' as const };
+  }
+
+  it('streams incremental filespecs and reverts only the selected file, preserving historical shelf and opened files', async () => {
+    const f = await previousShelf(['a.txt', 'untouched.txt']);
+    Object.assign(f.states.get('//depot/a.txt')!, { action: '', change: '' });
+    const filename = '宝箱 特效.asset';
+    const depotFile = '//depot/' + filename;
+    await writeFile(path.join(directory, filename), 'new file');
+    f.unopened.set(filename, { localFile: filename, depotFile, action: 'add', type: 'text' });
+    const executable = path.join(root, 'test-p4');
+    await writeFile(executable, 'fixture executable');
+    const streamed: { argv: string[]; input: string }[] = [];
+    const { spawn: spawnNative } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    const mock = vi.mocked(spawn).mockImplementation((file, args, options) => {
+      if (file !== executable) return Reflect.apply(spawnNative, undefined, [file, args, options]);
+      const argv = args as string[];
+      const cwd = (options as { cwd: string }).cwd;
+      const child = p4Child();
+      const stdout = child.stdout as PassThrough, stderr = child.stderr as PassThrough;
+      const chunks: Buffer[] = [];
+      child.stdin!.on('data', (chunk: Buffer) => chunks.push(chunk));
+      child.stdin!.once('end', async () => {
+        try {
+          const input = Buffer.concat(chunks).toString('utf8');
+          const command = p4Command(argv);
+          const [verb] = command;
+          if (argv.includes('-x')) {
+            streamed.push({ argv, input });
+            command.push(...input.trimEnd().split('\n'));
+          }
+          if (verb === 'print') command[3] = path.join(cwd, command[3]);
+          const rows = await f.exec(command, { directory: cwd });
+          stdout.end(rows.map(row => JSON.stringify(row)).join('\n'));
+          stderr.end();
+          child.emit('close', 0, null);
+        } catch (error) {
+          stdout.end();
+          stderr.end(String(error));
+          child.emit('close', 1, null);
+        }
+      });
+      return child;
+    });
+    try {
+      const runner = createP4AtomicRunner({ review: f.review, cli: { executable, sha256: hash('fixture executable'), env: {}, writableRoots: [directory] } });
+      await expect(runner.prepareCl(extend([filename]))).resolves.toEqual({ changelist: 7, fileDigests: { [filename]: hash('new file') } });
+      const result = await runner.shelveForReview({ directory, changelist: 7, reuseMode: 'extend', ensureSwarmReview: true });
+      expect(result).toMatchObject({ status: 'shelved', reviewId: '55', fileDigests: { 'a.txt': hash('original shelf'), [filename]: hash('new file') } });
+      expect(streamed.filter(call => p4Command(call.argv)[0] === 'shelve')).toEqual([{
+        argv: ['--no-script', '-L', 'en', '-ztag', '-Mj', '-b', '1', '-x', '-', 'shelve', '-f', '-c', '7', '-Af'],
+        input: depotFile + '\n',
+      }]);
+      expect(await findActiveP4SubmittedReviews({ journalDirectory: f.review.journalDirectory, root: directory,
+        writableRoots: await snapshotWritableRoots([directory]), identity: { server: 'p4-1|p4.example:1666', client: 'dev', owner: 'user' } }))
+        .toMatchObject([{ changelist: 7, reviewId: '55', files: { 'a.txt': hash('original shelf'), [filename]: hash('new file') } }]);
+      await expect(runner.revertAfterShelve({ directory, changelist: 7 })).resolves.toEqual({ status: 'reverted', revertedCount: 1 });
+      expect(f.calls.filter(([command]) => command === 'revert')).toEqual([['revert', '-w', '-c', '7', depotFile]]);
+      expect(f.states.get('//depot/untouched.txt')).toMatchObject({ change: '7', action: 'edit' });
+      expect(f.shelves.get(7)?.map(row => row.depotFile)).toEqual(['//depot/a.txt', depotFile]);
+      expect(f.base.get('//depot/a.txt@=7')).toBe('original shelf');
+    } finally { mock.mockReset(); }
+  });
+
+  it('overwrites the selected shelf version and preserves unselected history', async () => {
+    const f = await previousShelf(['a.txt', 'history.txt']);
+    f.shelves.get(7)!.push({ ...f.states.get('//depot/history.txt')! });
+    f.base.set('//depot/history.txt@=7', 'historical bytes');
+    await writeFile(path.join(directory, 'a.txt'), 'new version');
+    await f.runner.prepareCl(extend(['a.txt']));
+    const result = await f.runner.shelveForReview({ directory, changelist: 7, ensureSwarmReview: true });
+    expect(result).toMatchObject({ status: 'shelved', fileDigests: { 'a.txt': hash('new version'), 'history.txt': hash('historical bytes') } });
+    expect(f.calls.filter(([command]) => command === 'shelve')).toEqual([['shelve', '-f', '-c', '7', '-Af', '//depot/a.txt']]);
+    expect(f.base.get('//depot/history.txt@=7')).toBe('historical bytes');
+  });
+
+  it('carries earlier revert proofs into the cumulative shelf without reverting those files again', async () => {
+    const f = await fixture(['a.txt', 'b.txt']);
+    f.review.runRevision = 1;
+    await setRevertActions(f, { 'a.txt': 'edit', 'b.txt': 'edit' });
+    const { changelist } = await f.prepare(['a.txt']);
+    vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (url, init) => {
+      const { pathname } = new URL(String(url));
+      if (pathname === '/api/v9/reviews') return Response.json({ reviews: [] });
+      if (init?.method === 'POST' && pathname.endsWith('/changes/')) return new Response(null, { status: 204 });
+      return Response.json({ review: { id: 55, state: 'needsReview', pending: true, changes: [changelist] } });
+    }));
+    const input = { directory, changelist, ensureSwarmReview: true };
+    const first = await f.runner.shelveForReview(input);
+    expect(first).toMatchObject({ status: 'shelved' });
+    await expect(f.runner.revertAfterShelve(input)).resolves.toEqual({ status: 'reverted', revertedCount: 1 });
+    f.review.runRevision = 2;
+    f.states.get('//depot/b.txt')!.change = 'default';
+    await f.runner.prepareCl({ ...extend(['b.txt']), reuseChangelist: changelist });
+    const second = await f.runner.shelveForReview(input);
+    expect(second).toMatchObject({ status: 'shelved', fileDigests: { 'a.txt': hash('review'), 'b.txt': hash('review') } });
+    if (second.status !== 'shelved') throw new Error(second.blocker);
+    await expect(f.runner.revertAfterShelve(input)).resolves.toEqual({ status: 'reverted', revertedCount: 1 });
+    expect(f.calls.filter(([command]) => command === 'revert')).toEqual([
+      ['revert', '-w', '-c', String(changelist), '//depot/a.txt'],
+      ['revert', '-w', '-c', String(changelist), '//depot/b.txt'],
+    ]);
+    const receipt = await f.runner.readReviewGeneration({ directory });
+    expect(receipt.shelf?.version).toBe(second.shelfRevision);
+    expect(await f.readJournal()).toMatchObject({ postShelveRevert: { shelfRevision: second.shelfRevision,
+      files: [{ path: 'a.txt', baselineDigest: hash('base a.txt') }, { path: 'b.txt', baselineDigest: hash('base b.txt') }],
+    } });
+  });
+
+  it('updates both selected move halves in the same shelf command', async () => {
+    const f = await previousShelf(['a.txt', 'from.txt', 'to.txt']);
+    await setRevertActions(f, { 'from.txt': 'move/delete', 'to.txt': 'move/add' });
+    await expect(f.runner.prepareCl(extend(['to.txt']))).rejects.toMatchObject({ code: 'P4_INCOMPLETE_MOVE_PAIR' });
+    await f.runner.prepareCl(extend(['from.txt', 'to.txt']));
+    await expect(f.runner.shelveForReview({ directory, changelist: 7, ensureSwarmReview: true })).resolves.toMatchObject({
+      status: 'shelved', fileDigests: { 'a.txt': hash('original shelf'), 'from.txt': null, 'to.txt': hash('review') },
+    });
+    expect(f.calls.filter(([command]) => command === 'shelve')).toEqual([
+      ['shelve', '-f', '-c', '7', '-Af', '//depot/from.txt', '//depot/to.txt'],
+    ]);
+  });
+
+  it.each([null, { Status: 'submitted' }, { Client: 'other-client' }, { User: 'other-user' }, { Change: '8' }])(
+    'fails before changing opened files when the original CL is unavailable: %j', async override => {
+      const f = await previousShelf(['a.txt', 'b.txt']);
+      f.states.get('//depot/b.txt')!.change = 'default';
+      const runner = createP4AtomicRunner({ review: f.review, execP4: (args, options) => args[0] === 'change' && args[1] === '-o'
+        ? Promise.resolve(override ? [{ Change: '7', Status: 'pending', Client: 'dev', User: 'user', ...override }] : []) : f.exec(args, options) });
+      await expect(runner.prepareCl(extend(['b.txt']))).rejects.toMatchObject({ code: 'P4_COMMAND_FAILED',
+        message: expect.stringContaining('Create a new review') });
+      expect(f.states.get('//depot/b.txt')?.change).toBe('default');
+      expect(f.calls.filter(([cmd]) => ['reconcile', 'reopen', 'shelve'].includes(cmd))).toEqual([]);
+    });
+
+  it('blocks shelving an extended CL when its existing Swarm review is closed', async () => {
+    const f = await previousShelf(['a.txt']);
+    f.fetch.mockResolvedValue(Response.json({ review: { id: 55, state: 'archived', pending: true } }));
+    await f.runner.prepareCl(extend(['a.txt']));
+    await expect(f.runner.shelveForReview({ directory, changelist: 7, ensureSwarmReview: true })).resolves.toMatchObject({
+      status: 'blocked', code: 'P4_COMMAND_FAILED', blocker: expect.stringContaining('Create a new review'),
+    });
+    expect(f.calls.some(([cmd]) => cmd === 'shelve')).toBe(false);
+    expect(f.fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['GET']);
+  });
 });

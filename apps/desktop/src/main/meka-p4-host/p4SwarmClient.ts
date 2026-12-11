@@ -7,6 +7,8 @@ const swarmOrigin = 'https://p4swarm.xindong.com';
 const maxSearchPages = 5;
 const maxReviewCandidates = 50;
 const maxReviewDetails = 5;
+const terminalStates = new Set(['rejected', 'archived', 'approved:commit']);
+const swarmHttpTimeoutMs = 12_000;
 
 export interface SwarmReviewRequest {
   changelist: number;
@@ -156,25 +158,52 @@ async function readSwarmConnection(deps: SwarmReadContext) {
   return { origin, authorization };
 }
 
+async function fetchReviewState(id: string, { origin, authorization }: Awaited<ReturnType<typeof readSwarmConnection>>,
+  fetchReview: typeof fetch, signal: AbortSignal): Promise<SwarmReviewState | null> {
+  signal.throwIfAborted();
+  const response = await fetchReview(origin + '/api/v9/reviews/' + id + '?fields=id,state,pending', {
+    method: 'GET', headers: { Authorization: authorization, Accept: 'application/json' }, redirect: 'error', signal,
+  });
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    if (response.status === 404 || response.status === 410) return null;
+    throw new SwarmResponseError(response.status);
+  }
+  const review = reviewRecord(await response.json());
+  if (numericId(review?.id) !== id) return null;
+  const state = typeof review?.state === 'string' && /^[a-z][a-z0-9_:-]{0,31}$/iu.test(review.state) ? review.state : undefined;
+  const pending = typeof review?.pending === 'boolean' ? review.pending : undefined;
+  return state === undefined && pending === undefined ? null : { ...(state !== undefined ? { state } : {}), ...(pending !== undefined ? { pending } : {}) };
+}
+
 export function readSwarmReviewState(reviewId: string, ctx: SwarmReadContext): Promise<SwarmReviewState | null> {
   const id = numericId(reviewId);
   if (!id) return Promise.resolve(null);
-  return withinSwarmStateDeadline(ctx.signal, async signal => {
-    const { origin, authorization } = await readSwarmConnection({ ...ctx, signal });
+  return withinSwarmStateDeadline(ctx.signal, async signal =>
+    fetchReviewState(id, await readSwarmConnection({ ...ctx, signal }), ctx.fetch ?? fetch, signal));
+}
+
+export async function assertSwarmReviewOpen(reviewId: string, ctx: SwarmReadContext,
+  connection?: Awaited<ReturnType<typeof readSwarmConnection>>): Promise<void> {
+  const id = numericId(reviewId);
+  if (!id) throw new P4CliDiagnostic('Invalid existing Swarm review ID');
+  const conn = connection ?? await readSwarmConnection(ctx);
+  ctx.signal?.throwIfAborted();
+  const timeout = AbortSignal.timeout(swarmHttpTimeoutMs);
+  const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+  let state: SwarmReviewState | null;
+  try {
+    state = await fetchReviewState(id, conn, ctx.fetch ?? fetch, signal);
     signal.throwIfAborted();
-    const response = await (ctx.fetch ?? fetch)(origin + '/api/v9/reviews/' + id + '?fields=id,state,pending', {
-      method: 'GET', headers: { Authorization: authorization, Accept: 'application/json' }, redirect: 'error', signal,
-    });
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      return null;
-    }
-    const review = reviewRecord(await response.json());
-    if (numericId(review?.id) !== id) return null;
-    const state = typeof review?.state === 'string' && /^[a-z][a-z0-9_:-]{0,31}$/iu.test(review.state) ? review.state : undefined;
-    const pending = typeof review?.pending === 'boolean' ? review.pending : undefined;
-    return state === undefined && pending === undefined ? null : { ...(state !== undefined ? { state } : {}), ...(pending !== undefined ? { pending } : {}) };
-  });
+  } catch (error) {
+    ctx.signal?.throwIfAborted();
+    if (timeout.aborted) throw new P4CliDiagnostic('Swarm review state request timed out. Retry before updating');
+    if (error instanceof P4CliDiagnostic) throw error;
+    throw new P4CliDiagnostic('Unable to verify that the existing Swarm review is open. Retry before updating');
+  }
+  if (state?.pending !== true || !state.state || terminalStates.has(state.state.toLowerCase())) {
+    throw new P4CliDiagnostic('The existing Swarm review is closed or unavailable. Create a new review instead');
+  }
 }
 
 export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmClientDeps): Promise<{ reviewId: string; reviewUrl: string }> {
@@ -182,12 +211,13 @@ export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmCl
   const existing = numericId(input.existingReviewId);
   if (!changelist || (input.existingReviewId !== undefined && !existing)) throw new Error('Invalid Swarm review or changelist ID');
   const requestedReviewers = validateSwarmReviewers(input.reviewers);
-  const { origin, authorization } = await readSwarmConnection(deps);
+  const connection = await readSwarmConnection(deps);
+  const { origin, authorization } = connection;
 
   async function request(route: string, body?: URLSearchParams | string, readBody = true): Promise<unknown> {
     if (body !== undefined) await deps.beforeWrite();
     deps.signal?.throwIfAborted();
-    const timeout = AbortSignal.timeout(12_000);
+    const timeout = AbortSignal.timeout(swarmHttpTimeoutMs);
     const signal = deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout;
     try {
       const response = await (deps.fetch ?? fetch)(origin + route, {
@@ -256,6 +286,7 @@ export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmCl
   const reviewers = await resolveSwarmReviewers(requestedReviewers, deps);
   let id = existing;
   if (id) {
+    await assertSwarmReviewOpen(id, deps, connection);
     await request('/api/v9/reviews/' + id + '/changes/', new URLSearchParams({ change: changelist, mode: 'replace' }), false);
     if (!includesChange(await readReview(id))) throw new Error('Swarm did not associate the changelist with the original review');
   } else {

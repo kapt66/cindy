@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ensureSwarmReview, readSwarmReviewState, swarmReviewerLookup } from '../p4SwarmClient.js';
+import { assertSwarmReviewOpen, ensureSwarmReview, readSwarmReviewState, swarmReviewerLookup } from '../p4SwarmClient.js';
 import type { P4Record, Run } from '../p4AtomicRunner.js';
 
 const origin = 'https://p4swarm.xindong.com';
@@ -62,6 +62,48 @@ describe('Swarm review state', () => {
       await expect(status).resolves.toBeNull();
       expect(signal?.aborted).toBe(true);
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('Swarm review write preflight', () => {
+  it.each(['missing', 'expired'])('retains the p4 login guidance for a %s ticket', async ticketState => {
+    const deps = fixture(() => { throw new Error('Unexpected network request'); });
+    deps.run.mockResolvedValueOnce([proxyInfo]);
+    if (ticketState === 'expired') deps.run.mockRejectedValueOnce(new Error('P4 session expired'));
+    else deps.run.mockResolvedValueOnce([]);
+    await expect(assertSwarmReviewOpen('56', deps)).rejects.toThrow('Run p4 login and retry');
+    expect(deps.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([3_000, 12_001])('starts a 12 second HTTP budget after slow P4 discovery (%i ms HTTP)', async responseDelay => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    try {
+      const deps = fixture((_url, { signal }) => new Promise((resolve, reject) => {
+        const response = setTimeout(() => resolve(Response.json({ review: { id: 56, state: 'needsReview', pending: true } })), responseDelay);
+        signal?.addEventListener('abort', () => {
+          clearTimeout(response);
+          reject(signal.reason);
+        }, { once: true });
+      }));
+      deps.run.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve([proxyInfo]), 13_000)));
+      const preflight = assertSwarmReviewOpen('56', deps);
+      const checked = responseDelay > 12_000
+        ? expect(preflight).rejects.toMatchObject({ code: 'P4_COMMAND_FAILED', message: expect.stringContaining('timed out') })
+        : expect(preflight).resolves.toBeUndefined();
+      await vi.advanceTimersByTimeAsync(12_999);
+      expect(timeout).not.toHaveBeenCalled();
+      expect(deps.fetch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(12_000);
+      expect(deps.fetch).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(Math.min(responseDelay, 12_000));
+      await checked;
+    } finally { timeout.mockRestore(); vi.useRealTimers(); }
   });
 });
 
@@ -180,6 +222,10 @@ describe('Swarm review publication', () => {
     const deps = fixture((url, init) => {
       if (init.method === 'GET') {
         expect(url.pathname).toBe('/api/v9/reviews/56');
+        if (url.search) {
+          expect(url.search).toBe('?fields=id,state,pending');
+          return Response.json({ review: { id: 56, state: 'needsReview', pending: true } });
+        }
         return Response.json({ review: review(56) });
       }
       expect(url.pathname).toBe('/api/v9/reviews/56/changes/');
@@ -188,6 +234,24 @@ describe('Swarm review publication', () => {
     });
     await expect(ensureSwarmReview({ ...input, existingReviewId: '56' }, deps)).resolves.toMatchObject({ reviewId: '56' });
     expect(deps.beforeWrite).toHaveBeenCalledOnce();
+    expect(deps.fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET']);
+  });
+
+  it.each([
+    { id: 56, state: 'archived', pending: true },
+    { id: 56, state: 'approved:commit', pending: true },
+    { id: 56, state: 'rejected', pending: true },
+    { id: 56, state: 'needsReview', pending: false },
+    { id: 56, state: 'needsReview' },
+    { id: 56, pending: true },
+    { id: 57, state: 'needsReview', pending: true },
+    null,
+  ])('blocks updating an existing review with an unconfirmed open state: %j', async review => {
+    const deps = fixture(() => review ? Response.json({ review }) : new Response(null, { status: 404 }));
+    await expect(ensureSwarmReview({ ...input, existingReviewId: '56', reviewers: ['alice'] }, deps))
+      .rejects.toMatchObject({ code: 'P4_COMMAND_FAILED', message: expect.stringContaining('Create a new review') });
+    expect(deps.fetch.mock.calls.map(([, init]) => init?.method)).toEqual(['GET']);
+    expect(deps.beforeWrite).not.toHaveBeenCalled();
   });
 
   it('recovers a lost create response via a verified lookup without a second write', async () => {
