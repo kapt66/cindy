@@ -1,6 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { Activity, ChevronRight, Plus, RefreshCw, Sparkles, X } from 'lucide-react';
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type JSX } from 'react';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -45,6 +46,13 @@ export interface MekaReviewSubmitDialogProps {
 type Picker = { type: 'jira' | 'reviewers' | 'addRepo' } | { type: 'files'; repoKey: string };
 type FileSelection = Map<string, ReadonlyMap<string, string | null>>;
 type RepoDraft = { summary?: string; detail?: string };
+type AnalysisFeedback = {
+  selectedFiles: number;
+  selectedRepos: number;
+  skippedNumberedCount: number;
+  skippedBlockedCount: number;
+  draftUpdatedCount: number;
+};
 const FIELD_LABEL = 'whitespace-nowrap text-13 font-medium text-[var(--text-primary)]';
 const FIELD_ROW = '-mx-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md px-2 py-1';
 const MISSING_FIELD = 'bg-[color-mix(in_srgb,var(--text-danger)_5%,transparent)] ring-1 ring-inset ring-[color:color-mix(in_srgb,var(--text-danger)_25%,transparent)]';
@@ -56,8 +64,38 @@ const EMPTY_SELECTION = new Map<string, string | null>();
 const REPO_SUMMARY_MAX_LENGTH = 120;
 const REPO_DETAIL_MAX_LENGTH = 4_000;
 
+function formatAnalysisFeedback(t: TFunction, feedback: AnalysisFeedback): string {
+  const { selectedFiles: files, selectedRepos: repos, skippedNumberedCount, skippedBlockedCount, draftUpdatedCount: drafts } = feedback;
+  const skipped = skippedNumberedCount + skippedBlockedCount;
+  const result = files > 0
+    ? t('mekaReviewSubmit.aiResultSelected', 'AI 分析完成：已勾选 {{files}} 个文件（{{repos}} 个仓库）。', { files, repos })
+    : skipped > 0
+      ? t('mekaReviewSubmit.aiResultNoSelection', 'AI 分析完成：未自动勾选文件。')
+      : t('mekaReviewSubmit.aiResultNoMatch', 'AI 分析完成：未发现与当前 Jira 单匹配的改动文件，请手动选择。');
+  return [
+    result,
+    drafts > 0 && t('mekaReviewSubmit.aiResultDrafts', '已生成 {{drafts}} 个仓库的提交文案。', { drafts }),
+    skippedNumberedCount > 0 && t('mekaReviewSubmit.aiResultNumbered', '{{skipped}} 个推荐文件位于编号 CL，请在「选择文件」中手动勾选。', { skipped: skippedNumberedCount }),
+    skippedBlockedCount > 0 && t('mekaReviewSubmit.aiResultBlocked', '{{skipped}} 个推荐文件处于锁定或冲突状态，无法自动勾选。', { skipped: skippedBlockedCount }),
+  ].filter(Boolean).join(' ');
+}
+
 function repoIdentity(repo: MekaReviewCandidateRepo): string {
   return JSON.stringify([repo.targetType, repo.repoKey, repo.targetKey]);
+}
+
+function repoDisplayName(repo: MekaReviewCandidateRepo, candidates: MekaReviewCandidateRepo[]): string {
+  if (repo.repoKind !== 'git_submodule') return repo.displayName;
+  const roots = candidates.filter((candidate) => candidate.repoKind === 'git_root' && candidate.targetType === repo.targetType);
+  const childDir = repo.canonicalDir?.replaceAll('\\', '/');
+  const parent = roots.find((candidate) => repo.remoteProjectId && candidate.remoteProjectId === repo.remoteProjectId) ??
+    roots.find((candidate) => repo.workspaceId && candidate.workspaceId === repo.workspaceId) ??
+    roots.filter((candidate) => candidate.canonicalDir &&
+      childDir?.startsWith(candidate.canonicalDir.replaceAll('\\', '/').replace(/\/+$/, '') + '/'))
+      .sort((left, right) => (right.canonicalDir?.length ?? 0) - (left.canonicalDir?.length ?? 0))[0];
+  const rootName = parent?.displayName.trim();
+  if (!rootName || repo.displayName === rootName || repo.displayName.startsWith(rootName + ':')) return repo.displayName;
+  return rootName + ': ' + repo.displayName;
 }
 
 function isManualProjectRepo(repo: MekaReviewCandidateRepo, projectId: string): boolean {
@@ -170,6 +208,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const repos = useMemo(() => SCOPES.flatMap((scope) => discoveries[scope]?.candidates ?? []), [discoveries]);
   const projectKey = discoveries.local?.projectKey || discoveries.remote?.projectKey;
   const [selection, setSelection] = useState<FileSelection>(() => new Map());
+  const [analysisFeedback, setAnalysisFeedback] = useState<AnalysisFeedback>();
   const [picker, setPicker] = useState<Picker>();
   const opener = useRef<HTMLElement | null>(null);
   const pickerTrigger = useRef<HTMLButtonElement | null>(null);
@@ -215,6 +254,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     : []);
 
   const updateRepo = useCallback((candidate: MekaReviewCandidateRepo) => {
+    setAnalysisFeedback(undefined);
     const key = repoIdentity(candidate);
     const scope = candidate.targetType === 'local_p4' ? 'local' : 'remote';
     setDiscoveries((previous) => {
@@ -296,6 +336,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const refreshRepos = async () => {
     if (!bridge || !sessionId || hasAnyLoading || tasks.hasAnyLoading() || addableTasks.hasAnyLoading()) return;
     setRefreshingRepos(true);
+    setAnalysisFeedback(undefined);
     setRequestedProjectId(undefined);
     try {
       if (!addable) loadAddableRepos(jira?.key, extraRemoteProjectIds);
@@ -326,6 +367,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     setExpandedDetails((previous) => new Set([...previous].filter((key) => !keys.has(key))));
     for (const key of keys) tasks.cancel(`repoScan:${key}`);
     tasks.cancel('aiAnalyze');
+    setAnalysisFeedback(undefined);
   };
 
   const addableItems = (addable?.items ?? []).map((item) => ({ ...item,
@@ -336,12 +378,14 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     if (hasAnyLoading || tasks.hasAnyLoading() || addableTasks.hasAnyLoading() ||
         !addableItems.some((item) => item.remoteProjectId === projectId && !item.alreadyIncluded)) return;
     setRequestedProjectId(projectId);
+    setAnalysisFeedback(undefined);
     void loadRepos('remote', false, [...extraRemoteProjectIds, projectId], projectId);
   };
 
   const selectJira = (issue: MekaReviewJiraIssue) => {
     if (issue.key !== jira?.key) {
       tasks.cancel('aiAnalyze');
+      setAnalysisFeedback(undefined);
       if (jira) {
         setRepoDrafts(new Map());
         setExpandedDetails(new Set());
@@ -373,6 +417,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   };
   const analyze = () => {
     if (!bridge || !sessionId || !jira || !hasChanges || hasAnyLoading || tasks.hasAnyLoading() || addableTasks.hasAnyLoading()) return;
+    setAnalysisFeedback(undefined);
     void tasks.run('aiAnalyze', async ({ request }) => {
       const result = await request((requestId) => bridge.analyzeScope({
         requestId, sessionId, jira, candidates: scannableRepos, ...(deviceId && { deviceId }),
@@ -385,15 +430,30 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
       const suggestions = new Map(result.repos.map((repo) => [JSON.stringify([repo.repoKey, repo.targetKey]), repo]));
       const next: FileSelection = new Map();
       const suggestedDrafts = new Map<string, RepoDraft>();
+      let selectedFiles = 0;
+      let selectedRepos = 0;
+      let skippedNumberedCount = 0;
+      let skippedBlockedCount = 0;
       for (const repo of scannableRepos) {
         const suggestion = suggestions.get(JSON.stringify([repo.repoKey, repo.targetKey]));
         const key = repoIdentity(repo);
         const previouslySelected = new Set(resolveFileSelection(repo, selection.get(key) ?? EMPTY_SELECTION));
-        const allowed = new Set(repo.changedFiles.filter((file) => !isFileBlocked(file) && (
-          repo.repoKind !== 'p4' || !numberedChangelist(file) || previouslySelected.has(file.path)
-        )).map(({ path }) => path));
-        const paths = new Set(suggestion?.selectedPaths.filter((path) => allowed.has(path)));
-        next.set(key, captureFileSelection(repo, paths));
+        const recommended = new Set(suggestion?.selectedPaths);
+        const paths = new Set<string>();
+        for (const file of repo.changedFiles) {
+          if (!recommended.delete(file.path)) continue;
+          if (isFileBlocked(file)) {
+            skippedBlockedCount++;
+          } else if (repo.repoKind === 'p4' && numberedChangelist(file) && !previouslySelected.has(file.path)) {
+            skippedNumberedCount++;
+          } else {
+            paths.add(file.path);
+          }
+        }
+        const applied = captureFileSelection(repo, paths);
+        selectedFiles += applied.size;
+        if (applied.size > 0) selectedRepos++;
+        next.set(key, applied);
         const summary = suggestion?.suggestedSummary?.trim();
         const detail = suggestion?.suggestedDetail?.trim();
         if ((summary || detail) && repo.changedFiles.length > 0) suggestedDrafts.set(key, {
@@ -402,6 +462,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         });
       }
       setSelection(next);
+      setAnalysisFeedback({ selectedFiles, selectedRepos, skippedNumberedCount, skippedBlockedCount, draftUpdatedCount: suggestedDrafts.size });
       if (suggestedDrafts.size > 0) {
         setRepoDrafts((previous) => {
           const next = new Map(previous);
@@ -470,6 +531,12 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     },
   };
   const filePicker = picker?.type === 'files' ? rows.find(({ key }) => key === picker.repoKey) : undefined;
+  const filePickerRepo = filePicker?.repo;
+  const namedFilePickerRepo = useMemo(() => {
+    if (!filePickerRepo) return;
+    const displayName = repoDisplayName(filePickerRepo, repos);
+    return displayName === filePickerRepo.displayName ? filePickerRepo : { ...filePickerRepo, displayName };
+  }, [filePickerRepo, repos]);
   const analysisDisabled = !jira
     ? t('mekaReviewSubmit.aiNeedJira', '请先选择关联的 Jira 单')
     : !hasChanges && !hasAnyLoading ? t('mekaReviewSubmit.aiNoChanges', '当前没有可分析的变更文件') : undefined;
@@ -501,35 +568,37 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const renderRepoRow = ({ key, index, repo, paths, error, failed, confirmedEmpty, pending, conflicts, changelists, localP4 }: typeof rows[number]) => (
     <li key={key} className="overflow-hidden rounded-xl border border-[color-mix(in_srgb,var(--border-default)_70%,transparent)] bg-[color-mix(in_srgb,var(--surface)_50%,transparent)]">
       <div className="grid items-center gap-x-3 gap-y-1.5 px-3.5 py-2.5 sm:grid-cols-[minmax(0,1fr)_auto]">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 self-center">
-          <Badge>{repoKindLabel(t, repo.repoKind)}</Badge>
-          <Tip text={repo.canonicalDir ?? repo.depotRoot ?? repo.repoKey} mono>
-            <span className="truncate text-13 font-medium text-[var(--text-primary)]">{repo.displayName}</span>
-          </Tip>
-          {(repo.changedFiles.length > 0 || (confirmedEmpty && !pending)) && <span className="text-12 tabular-nums text-[var(--text-secondary)]">
-            {repo.changedFiles.length
-              ? t('mekaReviewSubmit.fileCountSelected', '已选 {{selected}} / 共 {{total}} 个文件', { selected: paths.length, total: repo.changedFiles.length })
-              : t('mekaReviewSubmit.fileCountZero', '0 个修改')}
-          </span>}
-          {!localP4 && repo.sourceKind === 'account_remote_workspace' && (
-            <Badge tone="outline">{t('mekaReviewSubmit.sourceRemoteWorkspace', '远程工作区')}</Badge>
-          )}
-          {!localP4 && repo.sourceKind === 'account_remote_project' && (
-            <Badge tone="outline">{t('mekaReviewSubmit.sourceRemoteProject', '远程项目')}</Badge>
-          )}
-          {repo.branch && <span title={repo.targetBranch ?? repo.branch} className="max-w-full truncate font-mono text-11 text-[var(--text-secondary)]">{repo.branch}</span>}
-          {repo.detachedHead && <Badge tone="outline" title={repo.headSha ?? undefined}>{t('mekaReviewSubmit.detachedHead', '分离 HEAD')}</Badge>}
-          {repo.truncated && <Badge tone="outline" className="text-[var(--warning-fg)]">{t('mekaReviewSubmit.truncatedScan', '扫描结果已截断')}</Badge>}
-          {repo.existingActiveRun && <Badge tone="outline" title={t('mekaReviewSubmit.existingRunHint', '此仓库已有进行中的提审，本次提交会附着到已有记录')}>
-            {t('mekaReviewSubmit.activeRunBadge', '进行中')}
-          </Badge>}
-          {changelists > 0 && <Badge tone="outline" className="tabular-nums">{t('mekaReviewSubmit.numberedClCount', '已编号 CL · {{count}}', { count: changelists })}</Badge>}
-          {conflicts > 0 && <Badge tone="outline" className="tabular-nums text-[var(--text-danger)]">{t('mekaReviewSubmit.conflictCount', '冲突 · {{count}}', { count: conflicts })}</Badge>}
-          {failed && <span className="basis-full break-words text-12 text-[var(--text-danger)]" role="alert">
+        <div className="min-w-0 space-y-0.5 self-center">
+          <div className="flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap">
+            <Badge>{repo.repoKind === 'p4' ? repoKindLabel(t, repo.repoKind) : 'Git'}</Badge>
+            <Tip text={repo.canonicalDir ?? repo.depotRoot ?? repo.repoKey} mono>
+              <span className="truncate text-13 font-medium text-[var(--text-primary)]">{repoDisplayName(repo, repos)}</span>
+            </Tip>
+            {(repo.changedFiles.length > 0 || (confirmedEmpty && !pending)) && <span className="text-12 tabular-nums text-[var(--text-secondary)]">
+              {repo.changedFiles.length
+                ? t('mekaReviewSubmit.fileCountSelected', '已选 {{selected}} / 共 {{total}} 个文件', { selected: paths.length, total: repo.changedFiles.length })
+                : t('mekaReviewSubmit.fileCountZero', '0 个修改')}
+            </span>}
+            {!localP4 && repo.sourceKind === 'account_remote_workspace' && (
+              <Badge tone="outline">{t('mekaReviewSubmit.sourceRemoteWorkspace', '远程工作区')}</Badge>
+            )}
+            {!localP4 && repo.sourceKind === 'account_remote_project' && (
+              <Badge tone="outline">{t('mekaReviewSubmit.sourceRemoteProject', '远程项目')}</Badge>
+            )}
+            {repo.detachedHead && <Badge tone="outline" title={repo.headSha ?? undefined}>{t('mekaReviewSubmit.detachedHead', '分离 HEAD')}</Badge>}
+            {repo.truncated && <Badge tone="outline" className="text-[var(--warning-fg)]">{t('mekaReviewSubmit.truncatedScan', '扫描结果已截断')}</Badge>}
+            {repo.existingActiveRun && <Badge tone="outline" title={t('mekaReviewSubmit.existingRunHint', '此仓库已有进行中的提审，本次提交会附着到已有记录')}>
+              {t('mekaReviewSubmit.activeRunBadge', '进行中')}
+            </Badge>}
+            {changelists > 0 && <Badge tone="outline" className="tabular-nums">{t('mekaReviewSubmit.numberedClCount', '已编号 CL · {{count}}', { count: changelists })}</Badge>}
+            {conflicts > 0 && <Badge tone="outline" className="tabular-nums text-[var(--text-danger)]">{t('mekaReviewSubmit.conflictCount', '冲突 · {{count}}', { count: conflicts })}</Badge>}
+          </div>
+          {repo.branch && <p title={repo.branch} className="truncate font-mono text-11 text-[var(--text-secondary)]">{repo.branch}</p>}
+          {failed && <p className="break-words text-12 text-[var(--text-danger)]" role="alert">
             {t('mekaReviewSubmit.scanFailed', '扫描失败')}{error && !isDuplicateScanWarning(error) && <> · {formatMekaReviewScanDetail(t, error)}</>}
-          </span>}
+          </p>}
           {repo.scanWarnings?.filter((warning) => warning !== error && !isDuplicateScanWarning(warning)).map((warning, warningIndex) => (
-            <span key={warningIndex} className="basis-full break-words text-12 text-[var(--warning-fg)]">{formatMekaReviewScanDetail(t, warning)}</span>
+            <p key={warningIndex} className="break-words text-12 text-[var(--warning-fg)]">{formatMekaReviewScanDetail(t, warning)}</p>
           ))}
         </div>
         <div className="flex shrink-0 items-center justify-end gap-1">
@@ -688,6 +757,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
                     </Button>
                   </div>
                 ))}
+                <div role="status" className={cn('text-12 tabular-nums', analysisFeedback && 'mt-2',
+                  analysisFeedback && (analysisFeedback.selectedFiles === 0 || analysisFeedback.skippedNumberedCount > 0 || analysisFeedback.skippedBlockedCount > 0)
+                    ? 'text-[var(--warning-fg)]' : 'text-[var(--text-secondary)]')}>{analysisFeedback && formatAnalysisFeedback(t, analysisFeedback)}</div>
                 {isTaskFailure(task.aiAnalyze) && (
                   <div className="mt-2 flex items-center justify-between gap-2">
                     <p role="alert" className="break-words text-12 text-[var(--text-danger)]">{formatMekaReviewError(t, 'aiAnalyze', task.aiAnalyze)}</p>
@@ -738,7 +810,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
               {selectedFileCount > 0 && t('mekaReviewSubmit.footerSummary', '将提交 {{repoCount}} 个仓库 · 共 {{fileCount}} 个文件', {
                 repoCount: selectedRepoCount, fileCount: selectedFileCount,
               })}
-              {recommendAnalysis && !analyzing && <p>{t('mekaReviewSubmit.guideSelectFilesOrAi', '请选择待提审文件，或点击「AI 自动分析」')}</p>}
+              {recommendAnalysis && !analyzing && !analysisFeedback && <p>{t('mekaReviewSubmit.guideSelectFilesOrAi', '请选择待提审文件，或点击「AI 自动分析」')}</p>}
               {hasAnyLoading && <p role="status">{t('mekaReviewSubmit.waitForTasks', '等待后台任务完成…')}</p>}
               {isTaskFailure(task.submit) && <p role="alert" className="mt-1 break-words text-[var(--text-danger)]">{formatMekaReviewError(t, 'submit', task.submit)}</p>}
             </div>
@@ -798,16 +870,17 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             setReviewerSelection(people);
             setPicker(undefined);
           }} />}
-          {pickerProps && filePicker && sessionId && <MekaReviewRepoFilesDialog
+          {pickerProps && filePicker && namedFilePickerRepo && sessionId && <MekaReviewRepoFilesDialog
             {...pickerProps}
             key={filePicker.key}
             sessionId={sessionId}
-            repo={filePicker.repo}
+            repo={namedFilePickerRepo}
             deviceId={deviceId}
             selectedPaths={filePicker.paths}
             onRepoUpdated={updateRepo}
             onConfirm={(paths) => {
               tasks.cancel('aiAnalyze');
+              setAnalysisFeedback(undefined);
               setSelection((previous) => new Map(previous).set(filePicker.key, captureFileSelection(filePicker.repo, new Set(paths))));
               setPicker(undefined);
             }}

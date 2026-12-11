@@ -188,16 +188,16 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(detailsToggle);
     expect(detailsToggle.getAttribute('aria-expanded')).toBe('false');
     expect(depot.queryByRole('textbox', { name: '详细说明' })).toBeNull();
-    expect(within(repoRow('App')).getByText('Git 根仓')).toBeTruthy();
+    expect(within(repoRow('App')).getByText('Git')).toBeTruthy();
     expect(within(repoRow('App')).getByText('进行中')).toBeTruthy();
-    expect(screen.queryByText('Lib')).toBeNull();
+    expect(screen.queryByText('App: Lib')).toBeNull();
     await user.click(screen.getByRole('button', { name: '无修改的仓库（1）' }));
-    expect(repoRow('Lib').children).toHaveLength(1);
-    expect(within(repoRow('Lib')).getByText('Git 子仓')).toBeTruthy();
-    expect(within(repoRow('Lib')).getByText('0 个修改')).toBeTruthy();
-    expect(within(repoRow('Lib')).queryByRole('textbox', { name: '提交概览' })).toBeNull();
-    expect(within(repoRow('Lib')).queryByRole('button', { name: '详细说明' })).toBeNull();
-    expect(within(repoRow('Lib')).getByRole<HTMLButtonElement>('button', { name: '选择文件' }).disabled).toBe(true);
+    expect(repoRow('App: Lib').children).toHaveLength(1);
+    expect(within(repoRow('App: Lib')).getByText('Git')).toBeTruthy();
+    expect(within(repoRow('App: Lib')).getByText('0 个修改')).toBeTruthy();
+    expect(within(repoRow('App: Lib')).queryByRole('textbox', { name: '提交概览' })).toBeNull();
+    expect(within(repoRow('App: Lib')).queryByRole('button', { name: '详细说明' })).toBeNull();
+    expect(within(repoRow('App: Lib')).getByRole<HTMLButtonElement>('button', { name: '选择文件' }).disabled).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '发起提审' }).disabled).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'AI 自动分析关联文件' }).disabled).toBe(true);
     expect(bridge.searchJira).not.toHaveBeenCalled();
@@ -261,6 +261,7 @@ describe('MekaReviewSubmitDialog', () => {
       ...project, repoKind: 'git_submodule', repoKey: 'git:tools-lib', displayName: 'ToolsLib', rootCheckout: false,
       changedFiles: [{ path: 'tools-lib.ts', action: 'edit' }],
     };
+    const childName = project.displayName + ': ' + child.displayName;
     const addable = { remoteProjectId: projectId, displayName: project.displayName, sourceKind: 'account_remote_project' as const };
     bridge.listAddableRepos.mockImplementation(async ({ extraRemoteProjectIds }) => ({
       supported: true, items: [{ ...addable, alreadyIncluded: extraRemoteProjectIds?.includes(projectId) ?? false }],
@@ -288,7 +289,7 @@ describe('MekaReviewSubmitDialog', () => {
       await user.click(openAdd);
       const picker = within(screen.getByRole('dialog', { name: '添加仓库' }));
       await user.click(await picker.findByRole('button', { name: project.displayName }));
-      await screen.findByText(child.displayName);
+      await screen.findByText(childName);
     };
     await pickProject();
     expect(bridge.listCandidates).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -296,20 +297,20 @@ describe('MekaReviewSubmitDialog', () => {
     }));
     expect(within(repoRow('GameDepot')).queryByRole('button', { name: '移除仓库' })).toBeNull();
     expect(within(repoRow('App')).queryByRole('button', { name: '移除仓库' })).toBeNull();
-    expect(within(repoRow(child.displayName)).queryByRole('button', { name: '移除仓库' })).toBeNull();
+    expect(within(repoRow(childName)).queryByRole('button', { name: '移除仓库' })).toBeNull();
     await user.click(refresh);
     expect(bridge.listCandidates).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'remote', extraRemoteProjectIds: [projectId] }));
     const analyzeProject = async () => {
       await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
-      await waitFor(() => expect(within(repoRow(child.displayName)).getByRole('textbox', { name: '提交概览' })).toHaveProperty('value', '仓库概览'));
+      await waitFor(() => expect(within(repoRow(childName)).getByRole('textbox', { name: '提交概览' })).toHaveProperty('value', '仓库概览'));
     };
     await analyzeProject();
     expect(bridge.analyzeScope).toHaveBeenLastCalledWith(expect.objectContaining({ extraRemoteProjectIds: [projectId] }));
     await user.click(within(repoRow(project.displayName)).getByRole('button', { name: '移除仓库' }));
     expect(screen.queryByText(project.displayName)).toBeNull();
-    expect(screen.queryByText(child.displayName)).toBeNull();
+    expect(screen.queryByText(childName)).toBeNull();
     await pickProject();
-    for (const name of [project.displayName, child.displayName]) {
+    for (const name of [project.displayName, childName]) {
       const row = within(repoRow(name));
       expect(row.getByText('已选 0 / 共 1 个文件')).toBeTruthy();
       expect(row.getByRole('textbox', { name: '提交概览' })).toHaveProperty('value', '');
@@ -640,6 +641,82 @@ describe('MekaReviewSubmitDialog', () => {
     }));
   });
 
+  it('uses one Git badge and a separate branch row for both Git checkout types', async () => {
+    const gitRoot = { ...root, displayName: 'saga2-server', branch: 'feature/long-root-branch', remoteProjectId: 'project' };
+    const gitChild = { ...submodule, displayName: 'proto/game', branch: 'develop', remoteProjectId: 'project', changedFiles: root.changedFiles };
+    bridge.listCandidates.mockResolvedValueOnce({ ...candidates, candidates: [local] })
+      .mockResolvedValueOnce({ ...candidates, candidates: [gitRoot, gitChild] });
+    const { user } = renderDialog();
+    const childName = 'saga2-server: proto/game';
+    await screen.findByText(childName);
+    for (const [name, branch] of [[gitRoot.displayName, gitRoot.branch], [childName, gitChild.branch]]) {
+      const row = within(repoRow(name));
+      const mainLine = row.getByText('Git').parentElement;
+      const branchLine = row.getByTitle(branch);
+      expect(mainLine?.contains(row.getByText(name))).toBe(true);
+      expect(mainLine?.contains(row.getByText('已选 0 / 共 1 个文件'))).toBe(true);
+      expect(mainLine?.classList.contains('flex-wrap')).toBe(false);
+      expect(mainLine?.nextElementSibling).toBe(branchLine);
+      expect(branchLine.classList.contains('truncate')).toBe(true);
+      expect(branchLine.textContent).toBe(branch);
+    }
+    await user.click(within(repoRow(childName)).getByRole('button', { name: '选择文件' }));
+    const picker = within(screen.getByRole('dialog', { name: '文件修改列表' }));
+    expect(picker.getByText(childName)).toBeTruthy();
+    await user.click(picker.getByRole('button', { name: '查看变更' }));
+    expect(await picker.findByText('+ refreshToken()')).toBeTruthy();
+    expect(bridge.readFileDiff).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { label: 'numbered only', recommended: ['1042001.asset', '1042001.asset'], selected: 0, numbered: 1, blocked: 0, withDraft: true },
+    { label: 'partially selected', recommended: ['auth/login.ts', '1042001.asset'], selected: 1, numbered: 1, blocked: 0, withDraft: false },
+    { label: 'blocked only', recommended: ['conflict.ts', 'locked.ts', 'locked.ts'], selected: 0, numbered: 0, blocked: 2, withDraft: false },
+    { label: 'selected with both skip reasons', recommended: ['auth/login.ts', '1042001.asset', 'conflict.ts'], selected: 1, numbered: 1, blocked: 1, withDraft: false },
+    { label: 'no matching files', recommended: ['unknown.ts'], selected: 0, numbered: 0, blocked: 0, withDraft: false },
+  ])('reports AI recommendations that are $label', async ({ recommended, selected, numbered, blocked, withDraft }) => {
+    bridge.listCandidates.mockResolvedValueOnce({ ...candidates, candidates: [{ ...local, changedFiles: [
+      { path: 'auth/login.ts', action: 'edit' },
+      { path: '1042001.asset', action: 'edit', changelist: '6612134' },
+      { path: 'conflict.ts', action: 'edit', changelist: '6612134', conflict: true },
+      { path: 'locked.ts', action: 'edit', lockedBy: 'review@example.com' },
+    ] }] });
+    bridge.analyzeScope.mockResolvedValueOnce({ ok: true, repos: [{
+      repoKey: local.repoKey, targetKey: local.targetKey, selectedPaths: recommended, reason: '',
+      ...(withDraft && { suggestedSummary: '更新技能存档数据', suggestedDetail: '同步编辑器存档。' }),
+    }] });
+    const { user } = renderDialog();
+    await screen.findByText('GameDepot');
+    await selectJira(user);
+    await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
+    const status = within(screen.getByRole('region', { name: '仓库' })).getByRole('status');
+    const headline = selected > 0 ? 'AI 分析完成：已勾选 1 个文件（1 个仓库）。'
+      : numbered + blocked > 0 ? 'AI 分析完成：未自动勾选文件。'
+        : 'AI 分析完成：未发现与当前 Jira 单匹配的改动文件，请手动选择。';
+    const parts = [headline];
+    if (withDraft) parts.push('已生成 1 个仓库的提交文案。');
+    if (numbered) parts.push(numbered + ' 个推荐文件位于编号 CL，请在「选择文件」中手动勾选。');
+    if (blocked) parts.push(blocked + ' 个推荐文件处于锁定或冲突状态，无法自动勾选。');
+    expect(status.textContent).toBe(parts.join(' '));
+    expect(status.classList.contains('text-[var(--warning-fg)]')).toBe(true);
+    const row = within(repoRow('GameDepot'));
+    expect(row.getByText('已选 ' + selected + ' / 共 4 个文件')).toBeTruthy();
+    if (withDraft) {
+      expect(row.getByRole('textbox', { name: '提交概览' })).toHaveProperty('value', '更新技能存档数据');
+      expect(row.getByRole('button', { name: '详细说明 · 已填' })).toBeTruthy();
+      await user.click(row.getByRole('button', { name: '选择文件' }));
+      await user.click(screen.getByRole('checkbox', { name: '1042001.asset' }));
+      await user.click(screen.getByRole('button', { name: '确认选择（1 / 4）' }));
+      expect(status.textContent).toBe('');
+      expect(row.getByText('已选 1 / 共 4 个文件')).toBeTruthy();
+      bridge.analyzeScope.mockResolvedValueOnce({ ok: true, repos: [{
+        repoKey: local.repoKey, targetKey: local.targetKey, selectedPaths: ['1042001.asset'], reason: '',
+      }] });
+      await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
+      expect(status.textContent).toBe('AI 分析完成：已勾选 1 个文件（1 个仓库）。');
+    }
+  });
+
   it('fills summaries and multiline details by repository, permits edits, and sends them on their items', async () => {
     const { user, onSubmitted } = renderDialog();
     await screen.findByText('GameDepot');
@@ -654,6 +731,9 @@ describe('MekaReviewSubmitDialog', () => {
     await within(repoRow('GameDepot')).findByText('已选 1 / 共 2 个文件');
     expect(screen.queryByText('已按 Jira 自动勾选关联文件')).toBeNull();
     expect(screen.queryByText('影响登录流程')).toBeNull();
+    const status = within(screen.getByRole('region', { name: '仓库' })).getByRole('status');
+    expect(status.textContent).toBe('AI 分析完成：已勾选 2 个文件（2 个仓库）。 已生成 2 个仓库的提交文案。');
+    expect(status.classList.contains('text-[var(--text-secondary)]')).toBe(true);
     expect(bridge.analyzeScope).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1', jira, candidates: candidates.candidates }));
     expect(within(repoRow('GameDepot')).getByText('已选 1 / 共 2 个文件')).toBeTruthy();
     expect(within(repoRow('App')).getByText('已选 1 / 共 1 个文件')).toBeTruthy();
@@ -709,6 +789,8 @@ describe('MekaReviewSubmitDialog', () => {
     await selectReviewer(user);
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
     await within(repoRow('GameDepot')).findByText('已选 1 / 共 2 个文件');
+    const status = within(screen.getByRole('region', { name: '仓库' })).getByRole('status');
+    expect(status.textContent).toContain('AI 分析完成');
     const depotSummary = within(repoRow('GameDepot')).getByRole('textbox', { name: '提交概览' });
     const appSummary = within(repoRow('App')).getByRole('textbox', { name: '提交概览' });
     expect(depotSummary).toHaveProperty('value', analysis.repos[0].suggestedSummary);
@@ -721,10 +803,12 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
     expect(depotSummary).toHaveProperty('disabled', true);
     expect(depot.getByRole('textbox', { name: '详细说明' })).toHaveProperty('disabled', true);
+    expect(status.textContent).toBe('');
     await user.click(screen.getByRole('button', { name: '更换' }));
     await user.click(await screen.findByRole('option', { name: /SAGA2-102/ }));
     expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ requestId: bridge.analyzeScope.mock.calls[1][0].requestId });
     await act(async () => resolveAnalysis({ ...analysis, repos: [{ ...analysis.repos[0], selectedPaths: [] }] }));
+    expect(status.textContent).toBe('');
     expect(depotSummary).toHaveProperty('value', '');
     expect(appSummary).toHaveProperty('value', '');
     expect(depot.getByRole('button', { name: '详细说明' }).getAttribute('aria-expanded')).toBe('false');
@@ -887,9 +971,9 @@ describe('MekaReviewSubmitDialog', () => {
       ],
     }));
     renderDialog();
-    await screen.findByText('Lib');
+    await screen.findByText('App: Lib');
     for (const [name, message] of [
-      ['Lib', '扫描失败 · 读取远程 Git 状态超时。'], ['App', '扫描失败 · 远程设备已离线。'], ['Tools', '扫描失败'],
+      ['App: Lib', '扫描失败 · 读取远程 Git 状态超时。'], ['App', '扫描失败 · 远程设备已离线。'], ['App: Tools', '扫描失败'],
     ]) {
       const row = within(repoRow(name));
       expect(row.getByRole('alert').textContent).toBe(message);
