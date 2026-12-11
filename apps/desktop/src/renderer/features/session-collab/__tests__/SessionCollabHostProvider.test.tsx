@@ -15,7 +15,7 @@ import type { MekaCollabPendingInvites, MekaCollabRespondResult, MekaCollabSessi
 import type { DataOwnerPushStamp } from '../../../../shared/dataOwnerPush';
 import type { SessionDiscussionState } from '../../../../shared/sessionDiscussionMode';
 import { SessionCollabClientContext, type SessionCollabClient, type SessionCollabState } from '../sessionCollab';
-import { SessionCollabDiscussionContext, SessionCollabHostProvider, useSessionCollabAccess, useSessionCollabAvailability } from '../SessionCollabHostProvider';
+import { SessionCollabDiscussionContext, SessionCollabHostProvider, usePublishCollabDiscussionCompatibility, useSessionCollabAccess, useSessionCollabAvailability } from '../SessionCollabHostProvider';
 import { SessionCollabSettingsMenu } from '../SessionCollabSettingsMenu';
 import { SessionCollabHeaderActions } from '../SessionCollabHeaderActions';
 import { SessionCollabInviteModal } from '../SessionCollabInviteModal';
@@ -86,10 +86,17 @@ function setup() {
     const access = useSessionCollabAccess(id);
     return <output aria-label={id} data-ownership={String(access.isOwner)}>{access.accessMode}:{access.memberCount}</output>;
   }
-  function Harness({ showInbox, settings, active }: { showInbox: boolean; settings: boolean; active?: string }) {
+  function LegacyDiscussion({ id }: { id: string }) {
+    usePublishCollabDiscussionCompatibility(id, 'legacy');
+    return null;
+  }
+  function Harness({ showInbox, settings, active, legacy }: {
+    showInbox: boolean; settings: boolean; active?: string; legacy?: boolean;
+  }) {
     const availability = useSessionCollabAvailability(true);
     return <SessionCollabHostProvider availability={availability} showInbox={showInbox} onJoined={onJoined} activeSessionId={active} onAccessEnded={onAccessEnded} viewerEmail="lee@example.invalid">
       <ReadClient settings={settings} />
+      {active && legacy && <LegacyDiscussion id={active} />}
       {active && <><Access id="first" /><Access id="second" /><SessionCollabHeaderActions sessionId={active} /></>}
     </SessionCollabHostProvider>;
   }
@@ -102,9 +109,9 @@ function setup() {
     pushMode: (event: DiscussionPush, stamp = currentStamp) => act(() => { for (const update of modeUpdates) update(event, stamp); }),
     push: (payload: MekaCollabPendingInvites) => act(() => { for (const listener of listeners) listener(payload); }),
     availability: (available: boolean) => act(() => { for (const listener of availabilityListeners) listener(available); }),
-    mount: (showInbox = true, settings = false, active?: string) => {
-      const view = render(<Harness showInbox={showInbox} settings={settings} active={active} />);
-      return { showInbox: (showInbox: boolean) => view.rerender(<Harness showInbox={showInbox} settings={settings} active={active} />) };
+    mount: (showInbox = true, settings = false, active?: string, legacy?: boolean) => {
+      const view = render(<Harness showInbox={showInbox} settings={settings} active={active} legacy={legacy} />);
+      return { showInbox: (showInbox: boolean) => view.rerender(<Harness showInbox={showInbox} settings={settings} active={active} legacy={legacy} />) };
     },
   };
 }
@@ -183,7 +190,7 @@ it('does not show leave while membership ownership is unresolved', async () => {
   expect(screen.queryByRole('button', { name: 'Leave collaboration' })).toBeNull();
 });
 
-it('updates the themed titlebar capsule from current discussion pushes only', async () => {
+it('uses local display preferences and applies only current access-mode pushes to the capsule', async () => {
   const f = setup();
   f.bridge.getSession.mockResolvedValue({ ...state, mode: 'agent', accessMode: 'exclusive', isOwner: true });
   f.mount(false, false, 'mode-push');
@@ -193,16 +200,37 @@ it('updates the themed titlebar capsule from current discussion pushes only', as
   }
   const update = { sessionId: 'mode-push', mode: 'group', executorRoleName: 'AI', accessMode: 'free' } as const;
   f.pushMode(update, { ...currentStamp, ownerGeneration: 3 });
-  expect(screen.queryByText('Team chat · Free')).toBeNull();
+  expect(screen.getByText('AI session · Exclusive')).toBeTruthy();
   f.pushMode(update);
-  expect(screen.getByText('Team chat · Free')).toBeTruthy();
-  f.pushMode({ sessionId: 'mode-push', mode: 'agent', executorRoleName: 'AI' });
   expect(screen.getByText('AI session · Free')).toBeTruthy();
   expect(f.bridge.getSession).toHaveBeenCalledExactlyOnceWith(4, 'mode-push');
+  f.bridge.getSession.mockResolvedValue({ ...state, accessMode: 'free', isOwner: true });
+  fireEvent.click(screen.getByRole('button', { name: 'Collaboration settings' }));
+  fireEvent.click(await screen.findByRole('radio', { name: 'Team chat' }));
+  expect(screen.getByText('Team chat · Free')).toBeTruthy();
+  f.pushMode({ sessionId: 'mode-push', mode: 'agent', executorRoleName: 'AI' });
+  expect(screen.getByText('Team chat · Free')).toBeTruthy();
+  expect(f.setMode).not.toHaveBeenCalled();
   const oldListener = f.onModeChanged.mock.lastCall![0];
   f.availability(false);
   act(() => oldListener(update, currentStamp));
   expect(screen.queryByText('Team chat · Free')).toBeNull();
+});
+
+it('keeps the host mode picker for a legacy discussion even when collaboration access is free', async () => {
+  const f = setup();
+  f.bridge.getSession.mockResolvedValue({ ...state, accessMode: 'free', isOwner: true });
+  f.mount(false, false, 'legacy-picker', true);
+  expect(await screen.findByText('Team chat · Free')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Collaboration settings' }));
+  const agent = await screen.findByRole('radio', { name: 'AI session' });
+  await screen.findByText('Lin');
+  expect(screen.queryByRole('radio', { name: 'Dual pane' })).toBeNull();
+  f.bridge.getSession.mockResolvedValue({ ...state, mode: 'agent', accessMode: 'free', isOwner: true });
+  fireEvent.click(agent);
+  await waitFor(() => expect(agent).toHaveProperty('checked', true));
+  expect(f.setMode).toHaveBeenCalledExactlyOnceWith('legacy-picker', 'agent', 4);
+  expect(await screen.findByText('AI session · Free')).toBeTruthy();
 });
 
 it('does not lock the exclusive mode picker while ownership remains unknown', async () => {
@@ -211,6 +239,34 @@ it('does not lock the exclusive mode picker while ownership remains unknown', as
   f.mount(false, true, 'task');
   const agent = await screen.findByRole('radio', { name: 'AI session' });
   expect(agent.matches(':disabled')).toBe(false);
+});
+
+it.each([false, true])('keeps the guest capsule in sync without setting the host mode (shared peer=%s)', async sharedPeer => {
+  const f = setup();
+  const sessionId = sharedPeer ? 'linked-guest-view' : 'free-guest-view';
+  const peer = sharedTaskHostPeer('share', 'desktop');
+  f.bridge.getSession.mockResolvedValue({ ...state, mode: 'agent', accessMode: 'free', isOwner: sharedPeer ? undefined : false });
+  if (sharedPeer) {
+    vi.spyOn(remoteProjectsStore, 'getVisibleMergedRemoteSessions').mockReturnValue([{ id: sessionId, deviceLinkDeviceId: peer } as Session]);
+    f.deviceLink.invoke.mockResolvedValue({ mode: 'agent', executorRoleName: 'AI', groupPostGuarded: true });
+  } else {
+    f.getMode.mockResolvedValue({ mode: 'agent', executorRoleName: 'AI' });
+  }
+  f.mount(false, false, sessionId);
+  expect(await screen.findByText('Team chat · Free')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Collaboration settings' }));
+  expect(await screen.findByRole('radio', { name: 'Team chat' })).toHaveProperty('checked', true);
+  fireEvent.click(screen.getByRole('radio', { name: 'AI session' }));
+  expect(screen.getByText('AI session · Free')).toBeTruthy();
+  f.pushMode({ sessionId, mode: 'group', executorRoleName: 'AI' });
+  expect(screen.getByText('AI session · Free')).toBeTruthy();
+  f.pushMode({ sessionId, mode: 'agent', executorRoleName: 'AI', accessMode: 'exclusive' });
+  expect(screen.getByText('AI session · Exclusive')).toBeTruthy();
+  fireEvent.click(screen.getByRole('radio', { name: 'Dual pane' }));
+  expect(screen.getByText('Dual collaboration · Exclusive')).toBeTruthy();
+  expect(f.setMode).not.toHaveBeenCalled();
+  if (sharedPeer) expect(f.deviceLink.invoke).toHaveBeenCalledExactlyOnceWith(peer, 'maker:discussion:get-mode', [sessionId]);
+  else expect(f.deviceLink.invoke).not.toHaveBeenCalled();
 });
 
 it('shows the mode capsule and offers a collaborator’s own leave action without exposing removal', async () => {

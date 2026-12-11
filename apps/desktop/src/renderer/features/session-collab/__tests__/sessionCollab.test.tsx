@@ -16,7 +16,7 @@ import { SessionCollabHeaderActions } from '../SessionCollabHeaderActions';
 import { SessionCollabHostProvider } from '../SessionCollabHostProvider';
 import { SessionCollabInviteInbox, type SessionCollabInvite } from '../SessionCollabInviteConfirmDialog';
 import { HumanChatBubble } from '../HumanChatBubble';
-import { useCollabViewPrefs } from '../collabViewPrefs';
+import { resetCollabViewLayout, resolveCollabSingleMode, useCollabViewPrefs } from '../collabViewPrefs';
 
 const locale = vi.hoisted(() => ({ language: 'en' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: locale,
@@ -138,7 +138,7 @@ it('requires a second confirmation before pausing collaboration and returns to a
   expect((screen.getByRole('button', { name: 'Remove collaborator Lee' }) as HTMLButtonElement).disabled).toBe(true);
 });
 
-it('locks discussion mode for an exclusive collaborator while allowing their local layout to change', async () => {
+it('defaults exclusive guests to team chat and lets them choose any local view', async () => {
   const client = clientFixture();
   client.getSession.mockResolvedValue({ accessMode: 'exclusive', isOwner: false, mode: 'agent', aiRoleName: 'Atlas',
     members: people, sessionOwnerId: '1', inviteLink: null, inviteLinkEnabled: false });
@@ -147,16 +147,72 @@ it('locks discussion mode for an exclusive collaborator while allowing their loc
   </SessionCollabClientContext.Provider>);
   fireEvent.click(screen.getByRole('button', { name: 'Collaboration settings' }));
   const teamChat = await screen.findByRole('radio', { name: 'Team chat' });
-  expect(teamChat.matches(':disabled')).toBe(true);
-  fireEvent.click(teamChat);
-  expect(client.setMode).not.toHaveBeenCalled();
+  expect(teamChat).toHaveProperty('checked', true);
+  expect(teamChat.matches(':disabled')).toBe(false);
+  const agent = screen.getByRole('radio', { name: 'AI session' });
+  expect(agent.matches(':disabled')).toBe(false);
+  fireEvent.click(agent);
+  expect(agent).toHaveProperty('checked', true);
   const dual = screen.getByRole<HTMLInputElement>('radio', { name: 'Dual pane' });
   expect(dual.matches(':disabled')).toBe(false);
   fireEvent.click(dual);
   expect(dual.checked).toBe(true);
   expect(screen.queryByRole('radio', { name: 'Team chat' })).toBeNull();
   fireEvent.click(screen.getByRole('radio', { name: 'Single pane' }));
-  expect(screen.getByRole('radio', { name: 'Team chat' }).matches(':disabled')).toBe(true);
+  expect(screen.getByRole('radio', { name: 'AI session' })).toHaveProperty('checked', true);
+  fireEvent.click(screen.getByRole('radio', { name: 'Team chat' }));
+  expect(screen.getByRole('radio', { name: 'Team chat' })).toHaveProperty('checked', true);
+  expect(client.setMode).not.toHaveBeenCalled();
+});
+
+it('defaults and persists each participant’s display independently without writing the host mode', async () => {
+  const sessionId = 'personal-collab-view';
+  const storageKey = (account?: string) => 'cindy.collab-view:' + JSON.stringify(account ? [account, sessionId] : sessionId);
+  window.localStorage.setItem(storageKey(), JSON.stringify({ layout: 'single', splitRatio: 0.75 }));
+  const client = clientFixture();
+  const state: SessionCollabState = { accessMode: 'free', mode: 'group', aiRoleName: 'Atlas',
+    members: people, sessionOwnerId: '1', inviteLink: null, inviteLinkEnabled: false };
+  const open = async (isOwner: boolean) => {
+    setDataOwnerGeneration(isOwner ? 'host' : 'guest');
+    client.getSession.mockResolvedValue({ ...state, isOwner });
+    const view = render(<SessionCollabClientContext.Provider value={client}>
+      <SessionCollabHeaderActions sessionId={sessionId} />
+    </SessionCollabClientContext.Provider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Collaboration settings' }));
+    await screen.findByRole('radio', { name: 'Single pane' });
+    return view;
+  };
+
+  const initialHost = await open(true);
+  expect(screen.getByRole('radio', { name: 'AI session' })).toHaveProperty('checked', true);
+  fireEvent.click(screen.getByRole('radio', { name: 'Team chat' }));
+  expect(screen.getByRole('radio', { name: 'Team chat' })).toHaveProperty('checked', true);
+  expect(JSON.parse(window.localStorage.getItem(storageKey('host'))!)).toEqual({ layout: 'single', splitRatio: 0.75, singleMode: 'group' });
+  initialHost.unmount();
+
+  const guest = await open(false);
+  expect(screen.getByRole('radio', { name: 'Team chat' })).toHaveProperty('checked', true);
+  expect(window.localStorage.getItem(storageKey('guest'))).toBeNull();
+  fireEvent.click(screen.getByRole('radio', { name: 'AI session' }));
+  expect(screen.getByRole('radio', { name: 'AI session' })).toHaveProperty('checked', true);
+  fireEvent.click(screen.getByRole('radio', { name: 'Dual pane' }));
+  expect(JSON.parse(window.localStorage.getItem(storageKey('guest'))!)).toEqual({ layout: 'dual', splitRatio: 0.75, singleMode: 'agent' });
+  guest.unmount();
+
+  const reopenedHost = await open(true);
+  expect(screen.getByRole('radio', { name: 'Single pane' })).toHaveProperty('checked', true);
+  expect(screen.getByRole('radio', { name: 'Team chat' })).toHaveProperty('checked', true);
+  act(() => resetCollabViewLayout(sessionId));
+  expect(screen.getByRole('radio', { name: 'AI session' })).toHaveProperty('checked', true);
+  expect(JSON.parse(window.localStorage.getItem(storageKey('host'))!)).toEqual({ layout: 'single', splitRatio: 0.75 });
+  reopenedHost.unmount();
+
+  await open(false);
+  expect(screen.getByRole('radio', { name: 'Dual pane' })).toHaveProperty('checked', true);
+  fireEvent.click(screen.getByRole('radio', { name: 'Single pane' }));
+  expect(screen.getByRole('radio', { name: 'AI session' })).toHaveProperty('checked', true);
+  expect(client.setMode).not.toHaveBeenCalled();
+  expect(resolveCollabSingleMode('legacy', 'group', true, false)).toBe('legacy');
 });
 
 it.each(['invite', 'link'] as const)('turns on the selected access mode when submitting an off-state %s', async kind => {

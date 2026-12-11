@@ -12,9 +12,9 @@ import {
   SettingsSection,
 } from '@/components/ui/settings-rows';
 import { cn } from '@/lib/utils';
-import { SessionCollabDiscussionContext, useSessionCollabAccess } from './SessionCollabHostProvider';
+import { SessionCollabDiscussionContext, useSessionCollabAccess, useSessionCollabSharedTaskGuest } from './SessionCollabHostProvider';
 import { type CollabAccessMode, type SessionCollabClient, type SessionCollabState, useCollabAction, useCollabRead, useSessionCollabState } from './sessionCollab';
-import { useCollabViewPrefs } from './collabViewPrefs';
+import { resetCollabViewLayout, resolveCollabSingleMode, supportsLocalCollabView, useCollabViewPrefs } from './collabViewPrefs';
 import { useCollabText } from './useCollabText';
 
 export interface SessionCollabSettingsMenuProps {
@@ -39,7 +39,8 @@ export function SessionCollabSettingsMenu({
   const id = useId();
   const confirmation = useOptionalConfirmDialog();
   const access = useSessionCollabAccess(sessionId);
-  const { layout, setLayout } = useCollabViewPrefs(sessionId);
+  const sharedTaskGuest = useSessionCollabSharedTaskGuest(sessionId);
+  const { layout, singleMode, setLayout, setSingleMode } = useCollabViewPrefs(sessionId);
   const discussion = useContext(SessionCollabDiscussionContext);
   const session = useSessionCollabState(client, sessionId);
   const modeRead = useCollabRead(useCallback(async () => discussion?.getMode(sessionId), [discussion, sessionId]));
@@ -51,15 +52,24 @@ export function SessionCollabSettingsMenu({
   const accessMode = state?.accessMode === undefined && !client.setAccessMode ? undefined
     : access.available ? access.accessMode : state?.accessMode;
   const paused = accessMode === 'off';
-  const canManage = !readOnly && (access.isOwner ?? state?.isOwner) !== false;
-  const modeLocked = readOnly || paused || (accessMode === 'exclusive' && !canManage);
+  const isGuest = sharedTaskGuest || (access.isOwner ?? state?.isOwner) === false;
+  const localView = supportsLocalCollabView(accessMode, access.legacyDiscussion);
+  const canManage = !readOnly && !isGuest;
+  const modeLocked = readOnly || paused || (!localView && accessMode === 'exclusive' && !canManage);
   const mode = discussion ? modeRead.value : state;
+  const displayedLayout = localView ? layout : 'single';
+  const effectiveSingleMode = resolveCollabSingleMode(mode?.mode, singleMode, localView, isGuest);
+  const modeDisabled = modeLocked || (!localView && modeWrite.busy);
   const modeUnavailable = discussion ? modeRead.failed : session.failed;
   const detailsError = session.errorCode ?? refresh.errorCode;
   const refreshDetails = () => refresh.run(() => client.getSession(sessionId), session.setValue);
 
   function setMode(next: SessionCollabState['mode']) {
-    if (modeLocked) return;
+    if (modeDisabled) return;
+    if (localView) {
+      setSingleMode(next);
+      return;
+    }
     if (discussion) {
       void modeWrite.run(() => discussion.setMode(sessionId, next), receipt => {
         modeRead.setValue(receipt);
@@ -81,7 +91,7 @@ export function SessionCollabSettingsMenu({
       return true;
     }, changed => {
       if (!changed) return;
-      if (next === 'off') setLayout('single');
+      if (next === 'off') resetCollabViewLayout(sessionId);
       session.setValue(current => current && { ...current, accessMode: next,
         ...(next === 'off' && { mode: 'agent', inviteLink: null, inviteLinkEnabled: false }) });
       access.refresh();
@@ -101,17 +111,17 @@ export function SessionCollabSettingsMenu({
       {accessWrite.failed && <SettingsNotice tone="error">{text('failed')}</SettingsNotice>}
       {paused ? <SettingsSection title={text('display')}>
         <SettingsCard><SettingsRow disabled title={text('single')} hint={text('displayOff')} /></SettingsCard>
-      </SettingsSection> : mode ? (
+      </SettingsSection> : (localView || mode) ? (
         <SettingsSection title={text('display')}>
           <SettingsCard>
-            {accessMode !== undefined && (['single', 'dual'] as const).map(option => <SettingsRow key={option}
+            {localView && (['single', 'dual'] as const).map(option => <SettingsRow key={option}
               title={text(option)} hint={option === 'dual' ? text('dualHint') : undefined}
               trailing={<input type="radio" name={`${id}-layout`} aria-label={text(option)} checked={layout === option}
                 disabled={readOnly} onChange={() => setLayout(option)} className="h-4 w-4 accent-[var(--accent-primary)]" />} />)}
-            {layout === 'single' && <fieldset disabled={modeLocked || modeWrite.busy} className="m-0 border-0 p-0">
+            {displayedLayout === 'single' && <fieldset disabled={modeDisabled} className="m-0 border-0 p-0">
               <legend className="sr-only">{text('mode')}</legend>
               {(['agent', 'group'] as const).map((option, index) => {
-                const selected = mode.mode === option;
+                const selected = effectiveSingleMode === option;
                 const Icon = option === 'agent' ? Bot : Users;
                 return (
                   <label
@@ -119,7 +129,7 @@ export function SessionCollabSettingsMenu({
                     className={cn(
                       'flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left transition-colors',
                       index > 0 && SETTINGS_DIVIDER,
-                      modeLocked || modeWrite.busy ? 'cursor-default opacity-60' : 'cursor-pointer hover:bg-[var(--surface-hover)]',
+                      modeDisabled ? 'cursor-default opacity-60' : 'cursor-pointer hover:bg-[var(--surface-hover)]',
                     )}
                   >
                     <SettingsRowIcon>
@@ -145,7 +155,7 @@ export function SessionCollabSettingsMenu({
                 );
               })}
             </fieldset>}
-            {layout === 'single' && mode.mode === 'group' && (
+            {displayedLayout === 'single' && effectiveSingleMode === 'group' && mode && (
               <SettingsRow
                 lead={
                   <SettingsRowIcon>

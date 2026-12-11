@@ -135,8 +135,8 @@ import { isOverloadErrorMessage } from '@/utils/overloadError';
 import type { CollabWorkerKind } from '@/components/new-chat/ExtraDirsButton';
 import { ChatInput, type SessionModelPick } from '@/components/new-chat/ChatInput';
 import { hasDiscussionAttachment } from '@/components/new-chat/discussionGroupComposer';
-import { useCollabViewPrefs } from '@/features/session-collab/collabViewPrefs';
-import { useSessionCollabAccess } from '@/features/session-collab/SessionCollabHostProvider';
+import { resolveCollabSingleMode, useCollabViewPrefs } from '@/features/session-collab/collabViewPrefs';
+import { usePublishCollabDiscussionCompatibility, useSessionCollabAccess } from '@/features/session-collab/SessionCollabHostProvider';
 import { mentionsTeamExecutor, SessionCollabPanes, SessionTeamChatPane, useSessionCollabViewAccess } from '@/features/session-collab/SessionTeamChatPane';
 import { PluginUiSlot, PluginUiWorkdirButton, usePluginUiHas } from '@/cindy-brain/PluginUiContributions';
 import {
@@ -1296,19 +1296,25 @@ function CCAgentSessionContent({
   };
   const discussionModeRef = useRef<DiscussionSnapshot | undefined>(undefined);
   const [discussionState, setDiscussionState] = useState<DiscussionSnapshot>();
-  const { layout, splitRatio, setSplitRatio } = useCollabViewPrefs(sessionId);
+  const { layout, singleMode, splitRatio, setSplitRatio } = useCollabViewPrefs(sessionId);
   const collabAccess = useSessionCollabAccess(sessionId);
   const currentDiscussion = discussionState?.scope === discussionScope ? discussionState : undefined;
-  const { groupChannel, hasDiscussion, aiCollabReadOnly } = useSessionCollabViewAccess(
-    discussionScope, collabAccess, currentDiscussion, isSharedTaskPeer(discussionDeviceId),
+  const sharedTaskGuest = isSharedTaskPeer(discussionDeviceId);
+  const { groupChannel, hasDiscussion, aiCollabReadOnly: accessAiReadOnly } = useSessionCollabViewAccess(
+    discussionScope, collabAccess, currentDiscussion, sharedTaskGuest,
   );
-  const dualCollab = Boolean(sessionId && discussionEnabled && currentDiscussion?.mode !== 'legacy' &&
-    groupChannel && layout === 'dual');
+  usePublishCollabDiscussionCompatibility(sessionId, currentDiscussion?.mode);
+  const localView = Boolean(sessionId && discussionEnabled && groupChannel && currentDiscussion?.mode !== 'legacy');
+  const dualCollab = localView && layout === 'dual';
+  const isGuest = sharedTaskGuest || collabAccess.isOwner === false;
   const executorRoleName = currentDiscussion?.executorRoleName ?? DISCUSSION_EXECUTOR_ROLE_NAME;
-  const discussionGroup = hasDiscussion && !dualCollab && currentDiscussion?.mode === 'group'
+  const aiCollabReadOnly = accessAiReadOnly || (localView && isGuest && collabAccess.available && collabAccess.accessMode === 'exclusive');
+  const effectiveSingleMode = resolveCollabSingleMode(currentDiscussion?.mode, singleMode, localView, isGuest);
+  const localSingleMode = localView && !dualCollab ? readSessionDiscussionMode(effectiveSingleMode) : undefined;
+  const discussionGroup = hasDiscussion && !dualCollab && effectiveSingleMode === 'group'
     ? { executorRoleName } : null;
-  const collabSendState = useRef({ dualCollab, aiCollabReadOnly });
-  collabSendState.current = { dualCollab, aiCollabReadOnly };
+  const collabSendState = useRef({ dualCollab, groupChannel: localView, localSingleMode, aiCollabReadOnly });
+  collabSendState.current = { dualCollab, groupChannel: localView, localSingleMode, aiCollabReadOnly };
   const aiComposerLocked = aiCollabReadOnly && !discussionGroup;
   const exclusiveAiNotice = t('sessionCollab.exclusiveAgent', { defaultValue: i18n.language.startsWith('zh')
     ? '当前为独占模式，仅发起人可向 AI 发送消息' : 'Only the session creator can send messages to AI in exclusive mode.' });
@@ -4437,7 +4443,7 @@ function CCAgentSessionContent({
     const admission = scope.readAiAdmission?.();
     if (admission?.aiCollabReadOnly) return false;
     if (explicitDualAiChannel
-      ? admission?.dualCollab && readSessionDiscussionMode(observed)
+      ? (admission?.dualCollab || admission?.localSingleMode === 'agent') && readSessionDiscussionMode(observed)
       : (mode === 'agent' || mode === 'legacy') && observed === mode) return true;
     toast.error(t('sessionCollab.modeChangedRetry', {
       defaultValue: 'The chat mode changed or could not be confirmed. Send the message again.',
@@ -4856,11 +4862,12 @@ function CCAgentSessionContent({
       const discussionCurrent = () => isDiscussionCurrent(discussionScope);
       const observedDiscussion = sessionId && discussionEnabled ? getDiscussionMode(discussionScope) ?? await refreshDiscussion(discussionScope) : undefined;
       if (!discussionCurrent()) return false;
-      const { dualCollab, aiCollabReadOnly } = collabSendState.current;
+      const { dualCollab, groupChannel, localSingleMode, aiCollabReadOnly } = collabSendState.current;
+      const composerLocalMode = opts?.fromComposer && readSessionDiscussionMode(observedDiscussion) ? localSingleMode : undefined;
       const explicitDualAiChannel = opts?.fromComposer === true && discussionEnabled &&
-        Boolean(readSessionDiscussionMode(observedDiscussion)) && dualCollab && !aiCollabReadOnly &&
-        opts.expectedDiscussionMode !== 'group';
-      const discussion = dualCollab && observedDiscussion === 'group' ? 'agent' : observedDiscussion;
+        Boolean(readSessionDiscussionMode(observedDiscussion)) && (dualCollab || composerLocalMode === 'agent') &&
+        !aiCollabReadOnly && opts.expectedDiscussionMode !== 'group';
+      const discussion = composerLocalMode ?? (dualCollab && observedDiscussion === 'group' ? 'agent' : observedDiscussion);
       const capturedDiscussion = { scope: discussionScope, mode: discussion, explicitDualAiChannel };
       const showDiscussionRetry = () => {
         toast.error(t('sessionCollab.failed', { defaultValue: 'Could not send the message. Try again.' }));
@@ -4874,13 +4881,9 @@ function CCAgentSessionContent({
         showDiscussionRetry();
         return false;
       }
-      if (collabSendState.current.aiCollabReadOnly) {
-        if (discussion !== 'group') { toast.error(exclusiveAiNotice); return false; }
-        if (mentionsTeamExecutor(message, executorRoleName)) {
-          toast.error(t('sessionCollab.exclusiveMention', { defaultValue: i18n.language.startsWith('zh')
-            ? '当前为独占模式，仅发起人可 @AI 执行' : 'Only the session creator can mention @AI in exclusive mode.' }));
-          return false;
-        }
+      if (aiCollabReadOnly && discussion !== 'group') {
+        toast.error(exclusiveAiNotice);
+        return false;
       }
       const agentDiscussionStillCurrent = () => confirmAgentDiscussion(capturedDiscussion);
       if (sessionId && discussionBridge && discussion === 'group') {
@@ -4890,15 +4893,26 @@ function CCAgentSessionContent({
         }
         if (opts?.beforeEnqueue && !(await opts.beforeEnqueue())) return false;
         if (!discussionCurrent()) return false;
-        if (getDiscussionMode(discussionScope) !== 'group') {
+        const latestMode = getDiscussionMode(discussionScope);
+        const latest = collabSendState.current;
+        if ((composerLocalMode ? latest.localSingleMode !== 'group' || !readSessionDiscussionMode(latestMode) : latestMode !== 'group') ||
+            (groupChannel && !latest.groupChannel)) {
           showDiscussionRetry();
           return false;
         }
-        const payload: SessionDiscussionPost = { clientId: opts?.firstMessageIdentity?.clientId ?? crypto.randomUUID(), text: message };
+        if (latest.aiCollabReadOnly && mentionsTeamExecutor(message, executorRoleName)) {
+          toast.error(t('sessionCollab.exclusiveMention', { defaultValue: i18n.language.startsWith('zh')
+            ? '当前为独占模式，仅发起人可 @AI 执行' : 'Only the session creator can mention @AI in exclusive mode.' }));
+          return false;
+        }
+        const payload: SessionDiscussionPost = {
+          clientId: opts?.firstMessageIdentity?.clientId ?? crypto.randomUUID(), text: message,
+          ...(groupChannel ? { channel: 'group' as const } : !discussionDeviceId ? { expectedMode: 'group' as const } : {}),
+        };
         try {
           const receipt = discussionDeviceId
             ? await window.electronAPI.deviceLink.invoke(discussionDeviceId, SESSION_DISCUSSION_IPC.post, [sessionId, payload]) as SessionDiscussionPostResult
-            : await discussionBridge.post(sessionId, { ...payload, expectedMode: 'group' });
+            : await discussionBridge.post(sessionId, payload);
           if (receipt?.kind === 'mode_mismatch') {
             if (discussionCurrent()) {
               await refreshDiscussion(discussionScope);
@@ -5227,8 +5241,9 @@ function CCAgentSessionContent({
         });
       }
 
-      if (explicitDualAiChannel && (!discussionCurrent() || !collabSendState.current.dualCollab ||
-          collabSendState.current.aiCollabReadOnly)) {
+      const latestAdmission = collabSendState.current;
+      if (explicitDualAiChannel && (!discussionCurrent() || latestAdmission.aiCollabReadOnly ||
+          (!latestAdmission.dualCollab && latestAdmission.localSingleMode !== 'agent'))) {
         showDiscussionRetry();
         return false;
       }
@@ -7395,12 +7410,14 @@ function CCAgentSessionContent({
                   messages={sideChatMessages}
                   placeholder={
                     discussionGroup
-                      ? t('sessionCollab.groupComposerPlaceholder', {
-                          role: discussionGroup.executorRoleName,
-                          defaultValue: i18n.language.startsWith('zh')
-                            ? `在群里说点什么，@${discussionGroup.executorRoleName} 通知执行…`
-                            : `Message the team, or @${discussionGroup.executorRoleName} to run a task…`,
-                        })
+                      ? aiCollabReadOnly
+                        ? t('sessionCollab.groupInput', { defaultValue: i18n.language.startsWith('zh') ? '发消息给同事' : 'Message the team' })
+                        : t('sessionCollab.groupComposerPlaceholder', {
+                            role: discussionGroup.executorRoleName,
+                            defaultValue: i18n.language.startsWith('zh')
+                              ? `在群里说点什么，@${discussionGroup.executorRoleName} 通知执行…`
+                              : `Message the team, or @${discussionGroup.executorRoleName} to run a task…`,
+                          })
                       : botChatIdentity
                       ? t(botChatIdentity.deviceId ? 'bots.devicePicker.remotePlaceholder' : botComposerPlaceholderKey(botChatIdentity.name), {
                           name: botChatIdentity.name,

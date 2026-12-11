@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, useRemoteSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import {
   clearSharedTaskPeerRemoteDisabled,
   getRememberedSharedTaskPeer,
@@ -26,6 +26,7 @@ interface SessionCollabAccess {
   members: readonly CollabPerson[];
   sessionOwnerId?: string;
   available: boolean;
+  legacyDiscussion?: boolean;
   loading: boolean;
   refresh(): void;
 }
@@ -39,6 +40,7 @@ export const useSessionCollabViewerEmail = () => useContext(SessionCollabViewerC
 const SessionCollabAccessContext = createContext<{
   subscribe(sessionId: string, listener: () => void): () => void;
   read(sessionId: string): AccessSnapshot;
+  setLegacyDiscussion(sessionId: string, legacy: boolean): void;
 } | null>(null);
 
 function useAccessSnapshot(sessionId?: string): AccessSnapshot {
@@ -49,6 +51,12 @@ function useAccessSnapshot(sessionId?: string): AccessSnapshot {
 }
 export function useSessionCollabAccess(sessionId?: string): SessionCollabAccess { return useAccessSnapshot(sessionId); }
 export function useSessionCollabMode(sessionId?: string) { return useAccessSnapshot(sessionId).mode; }
+export function usePublishCollabDiscussionCompatibility(sessionId?: string, mode?: SessionDiscussionState['mode'] | 'legacy') {
+  const store = useContext(SessionCollabAccessContext);
+  useEffect(() => {
+    if (sessionId && mode) store?.setLegacyDiscussion(sessionId, mode === 'legacy');
+  }, [mode, sessionId, store]);
+}
 
 type CollabSessionUpdate = Omit<MekaCollabSessionUpdatedEvent, 'reason'> & {
   reason: MekaCollabSessionUpdatedEvent['reason'] | 'off';
@@ -66,6 +74,11 @@ type ExtendedBridge = Omit<NonNullable<Window['electronAPI']>['mekaCollab'], 'in
 function findVisibleSharedPeer(sessionId: string): string | undefined {
   return remoteProjectsStore.getVisibleMergedRemoteSessions().find(session =>
     session.id === sessionId && isSharedTaskPeer(session.deviceLinkDeviceId))?.deviceLinkDeviceId ?? undefined;
+}
+
+export function useSessionCollabSharedTaskGuest(sessionId: string): boolean {
+  const deviceId = useRemoteSessionDeviceId(sessionId);
+  return isSharedTaskPeer(deviceId) || (!deviceId && Boolean(findVisibleSharedPeer(sessionId)));
 }
 
 function disconnectSharedSession(sessionId: string): boolean {
@@ -153,6 +166,9 @@ function createAccessStore(isCurrent: () => boolean, getSession: (id: string) =>
     publish(id, { mode, ...(accessMode !== undefined && { accessMode }) });
   }
   return { read, details, epoch, updateDetails, refresh, setMode,
+    setLegacyDiscussion(id: string, legacyDiscussion: boolean) {
+      if (Boolean(read(id).legacyDiscussion) !== legacyDiscussion) publish(id, { legacyDiscussion });
+    },
     subscribe(id: string, listener: () => void) {
       const group = listeners.get(id) ?? new Set<() => void>();
       listeners.set(id, group);

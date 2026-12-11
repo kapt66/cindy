@@ -6,9 +6,9 @@ import { Tip } from '@/components/ui/tooltip';
 import { SessionCollabClientContext } from './sessionCollab';
 import { SessionCollabInviteModal } from './SessionCollabInviteModal';
 import { SessionCollabSettingsDrawer } from './SessionCollabSettingsDrawer';
-import { useSessionCollabAccess, useSessionCollabMode } from './SessionCollabHostProvider';
+import { useSessionCollabAccess, useSessionCollabMode, useSessionCollabSharedTaskGuest } from './SessionCollabHostProvider';
 import { SessionCollabParticipantsPopover } from './SessionCollabParticipantsPopover';
-import { useCollabViewPrefs } from './collabViewPrefs';
+import { resolveCollabSingleMode, supportsLocalCollabView, useCollabViewPrefs } from './collabViewPrefs';
 import { useCollabText } from './useCollabText';
 
 export function SessionCollabHeaderActions({
@@ -24,8 +24,12 @@ export function SessionCollabHeaderActions({
 }) {
   const client = useContext(SessionCollabClientContext);
   const access = useSessionCollabAccess(sessionId);
-  const mode = useSessionCollabMode(sessionId);
-  const { layout } = useCollabViewPrefs(sessionId);
+  const hostMode = useSessionCollabMode(sessionId);
+  const sharedTaskGuest = useSessionCollabSharedTaskGuest(sessionId);
+  const { layout, singleMode } = useCollabViewPrefs(sessionId);
+  const localView = supportsLocalCollabView(access.accessMode, access.legacyDiscussion);
+  const isGuest = sharedTaskGuest || access.isOwner === false;
+  const mode = resolveCollabSingleMode(hostMode, singleMode, localView, isGuest);
   const text = useCollabText();
   const [invite, setInvite] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -41,7 +45,7 @@ export function SessionCollabHeaderActions({
       <Button variant="secondary" size="sm" tone="quiet" className={access.accessMode === 'off' ? btnClass : 'pointer-events-auto h-7 rounded-full px-2 text-11 text-titlebar-icon hover:bg-titlebar-button-hover'}
         aria-label={text('settings')} aria-expanded={settingsOpen} onClick={() => setSettingsOpen(true)}>
         {access.accessMode === 'off' ? <Settings2 size={15} aria-hidden /> : <>
-          {text(layout === 'dual' ? 'dualShort' : mode === 'group' ? 'groupShort' : 'agentShort')} · {text(access.accessMode === 'free' ? 'freeShort' : 'exclusiveShort')}
+          {text(localView && layout === 'dual' ? 'dualShort' : mode === 'group' ? 'groupShort' : 'agentShort')} · {text(access.accessMode === 'free' ? 'freeShort' : 'exclusiveShort')}
         </>}
       </Button>
     </Tip>
