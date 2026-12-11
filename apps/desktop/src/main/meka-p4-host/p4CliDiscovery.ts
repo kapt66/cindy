@@ -4,14 +4,18 @@ import { constants, type BigIntStats } from 'node:fs';
 import { access, lstat, mkdtemp, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { P4CliProfile } from './p4AtomicRunner.js';
+import type { P4CliProfile as RunnerP4CliProfile } from './p4AtomicRunner.js';
 import { insideWritableRoot, snapshotWritableRoots } from './p4ReviewJournal.js';
 import { bindWorkspace, sameObject } from './p4WorkspaceFiles.js';
 
-export type P4DiagnosticCode = 'P4_CLI_NOT_FOUND' | 'P4_AUTH_REQUIRED' | 'P4_CLIENT_UNCONFIGURED' |
+export type P4DiagnosticCode = 'P4_CLI_NOT_FOUND' | 'P4_AUTH_REQUIRED' | 'P4_CLIENT_UNCONFIGURED' | 'P4_CLIENT_AMBIGUOUS' |
   'P4_NOT_IN_CLIENT_VIEW' | 'P4_CONNECT_FAILED' | 'P4_TIMEOUT' | 'P4_BUFFER_OVERFLOW' | 'P4_FILE_LOCKED' |
   'P4_UNRESOLVED_CONFLICT' | 'P4_CHARSET_ERROR' | 'P4_TRIGGER_REJECTED' | 'P4_READONLY_OR_PERMISSION' |
   'P4_WORKSPACE_PATH_INVALID' | 'P4_CROSS_CL_CONFLICT' | 'P4_INCOMPLETE_MOVE_PAIR' | 'P4_COMMAND_FAILED';
+
+export type P4CliProfile = RunnerP4CliProfile & { source: 'override' | 'bundled' | 'system' };
+export type P4BundledCliLocation = { resourcesPath: string } | { appPath: string };
+export type P4ClientEnvironment = NodeJS.ProcessEnv & { readonly explicitWorkspaceClient: boolean };
 
 export class P4CliDiagnostic extends Error {
   constructor(message: string, options?: ErrorOptions, readonly code: P4DiagnosticCode = 'P4_COMMAND_FAILED',
@@ -36,14 +40,17 @@ function windowsSettings(env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
     execFile(reg, ['query', hive + '\\Software\\Perforce\\Environment'], {
       windowsHide: true, timeout: 3_000, maxBuffer: 64 * 1024, cwd: path.dirname(reg),
     }, (error, stdout) => {
-      const entries = error ? [] : stdout.split(/\r?\n/u).flatMap(line => {
-        const row = /^\s+(P4[A-Z]+)\s+REG_SZ\s+(.*)$/iu.exec(line);
-        return row ? [[row[1].toUpperCase(), row[2]]] : [];
-      });
-      resolve(Object.fromEntries(entries));
+      resolve(error ? {} : parseP4RegistrySettings(stdout));
     });
   });
   return Promise.all([read('HKLM'), read('HKCU')]).then(([machine, user]) => ({ ...machine, ...user }));
+}
+
+export function parseP4RegistrySettings(stdout: string): NodeJS.ProcessEnv {
+  return Object.fromEntries(stdout.split(/\r?\n/u).flatMap(line => {
+    const row = /^\s+(P4[A-Z]+)\s+REG_(?:EXPAND_)?SZ\s+(.*)$/iu.exec(line);
+    return row ? [[row[1].toUpperCase(), row[2].trim()]] : [];
+  }));
 }
 
 function safeEnvironment(env: NodeJS.ProcessEnv) {
@@ -52,14 +59,27 @@ function safeEnvironment(env: NodeJS.ProcessEnv) {
       ? [[/^P4/i.test(key) ? key.toUpperCase() : key, value]] : []));
 }
 
+const executableName = process.platform === 'win32' ? 'p4.exe' : 'p4';
+
+function bundledCandidates(location?: P4BundledCliLocation): string[] {
+  if (!location) return [];
+  if ('resourcesPath' in location) {
+    return path.isAbsolute(location.resourcesPath) ? [path.join(location.resourcesPath, 'tools', 'p4', executableName)] : [];
+  }
+  if (!path.isAbsolute(location.appPath)) return [];
+  return [
+    path.join(location.appPath, 'resources', 'tools', 'p4', executableName),
+    path.join(location.appPath, '..', 'p4-cli-bin', process.platform + '-' + process.arch, executableName),
+  ];
+}
+
 function installedCandidates(env: NodeJS.ProcessEnv) {
-  const name = process.platform === 'win32' ? 'p4.exe' : 'p4';
   const standard = process.platform === 'win32'
     ? [env.ProgramW6432, env.ProgramFiles ?? 'C:\\Program Files', env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)']
       .filter((value): value is string => !!value && path.isAbsolute(value)).map(value => path.join(value, 'Perforce'))
     : ['/usr/local/bin', '/opt/homebrew/bin', '/usr/bin'];
   const fromPath = (env.PATH ?? env.Path ?? '').split(path.delimiter).map(value => value.replace(/^"|"$/gu, ''));
-  return [...new Set([...fromPath, ...standard].filter(value => path.isAbsolute(value)).map(value => path.join(value, name)))];
+  return [...new Set([...fromPath, ...standard].filter(value => path.isAbsolute(value)).map(value => path.join(value, executableName)))];
 }
 
 async function executableDigest(executable: string, automatic: boolean) {
@@ -85,26 +105,66 @@ async function executableDigest(executable: string, automatic: boolean) {
   return sha256;
 }
 
-export async function discoverP4Cli(writableRoots: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<P4CliProfile> {
+function isNonRootAbsolutePath(directory: string): boolean {
+  if (!path.isAbsolute(directory)) return false;
+  const resolved = path.resolve(directory);
+  return path.dirname(resolved) !== resolved;
+}
+
+function temporaryRoots(env: NodeJS.ProcessEnv): string[] {
+  return [os.tmpdir(), env.TEMP, env.TMP, env.TMPDIR, ...(process.platform === 'win32' ? [] : ['/tmp', '/var/tmp'])]
+    .filter((root): root is string => !!root && isNonRootAbsolutePath(root));
+}
+
+type CliCandidate = { path: string; source: P4CliProfile['source'] };
+
+async function findVerifiedCli(
+  candidates: readonly CliCandidate[],
+  excluded: Awaited<ReturnType<typeof snapshotWritableRoots>>,
+  expected?: string,
+) {
+  for (const candidate of candidates) {
+    try {
+      if (candidate.source === 'bundled' && !(await lstat(candidate.path)).isFile()) continue;
+      const executable = await realpath(candidate.path);
+      if (insideWritableRoot(executable, excluded) || (process.platform === 'win32' && executable.startsWith('\\\\'))) continue;
+      const sha256 = await executableDigest(executable, candidate.source !== 'override');
+      if (expected && expected !== sha256) continue;
+      return { executable, sha256, source: candidate.source };
+    } catch { }
+  }
+  return undefined;
+}
+
+export async function resolveBundledP4Executable(location: P4BundledCliLocation): Promise<string | undefined> {
+  const candidates = bundledCandidates(location).map(candidate => ({ path: candidate, source: 'bundled' as const }));
+  if (!candidates.length) return undefined;
+  const excluded = await snapshotWritableRoots(temporaryRoots(process.env));
+  const profile = await findVerifiedCli(candidates, excluded);
+  return profile?.executable;
+}
+
+export async function discoverP4Cli(
+  writableRoots: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  bundle?: P4BundledCliLocation,
+): Promise<P4CliProfile> {
   const override = env.CINDY_MEKA_P4_EXECUTABLE?.trim();
   const expected = env.CINDY_MEKA_P4_EXECUTABLE_SHA256?.trim().toLowerCase();
   if ((override && !path.isAbsolute(override)) || (expected && (!override || !/^[a-f0-9]{64}$/u.test(expected)))) {
     throw new P4CliDiagnostic('Invalid configured P4 executable path or SHA-256');
   }
-  const temporary = [os.tmpdir(), env.TEMP, env.TMP, env.TMPDIR, ...(process.platform === 'win32' ? [] : ['/tmp', '/var/tmp'])]
-    .filter((root): root is string => !!root && path.isAbsolute(root));
-  const untrusted = [...new Set([...writableRoots, ...temporary])];
-  const excluded = await snapshotWritableRoots(untrusted);
-  const locations = override ? [override] : installedCandidates(env);
-  for (const candidate of locations) {
-    try {
-      const executable = await realpath(candidate);
-      if (insideWritableRoot(executable, excluded) || (process.platform === 'win32' && executable.startsWith('\\\\'))) continue;
-      const sha256 = await executableDigest(executable, !override);
-      if (expected && expected !== sha256) continue;
-      const settings = { ...safeEnvironment(await windowsSettings(env)), ...safeEnvironment(env) };
-      return { executable, sha256, env: settings, writableRoots, executableExcludedRoots: temporary };
-    } catch { }
+  const roots = writableRoots.filter(root => !path.isAbsolute(root) || isNonRootAbsolutePath(root));
+  const temporary = temporaryRoots(env);
+  const excluded = await snapshotWritableRoots([...roots, ...temporary]);
+  const candidates: CliCandidate[] = override ? [{ path: override, source: 'override' }] : [
+    ...bundledCandidates(bundle).map(candidate => ({ path: candidate, source: 'bundled' as const })),
+    ...installedCandidates(env).map(candidate => ({ path: candidate, source: 'system' as const })),
+  ];
+  const verified = await findVerifiedCli(candidates, excluded, expected);
+  if (verified) {
+    const settings = { ...safeEnvironment(await windowsSettings(env)), ...safeEnvironment(env) };
+    return { ...verified, env: settings, writableRoots: roots, executableExcludedRoots: temporary };
   }
   throw new P4CliDiagnostic(override ? 'Configured P4 executable could not be verified' : 'P4 CLI not found in a trusted installation directory',
     undefined, 'P4_CLI_NOT_FOUND');
@@ -131,7 +191,7 @@ async function readBoundedSettings(filename: string, keys: RegExp): Promise<Node
   }) ?? {};
 }
 
-export async function readP4ClientEnvironment(profile: NodeJS.ProcessEnv, directory: string): Promise<NodeJS.ProcessEnv> {
+export async function readP4ClientEnvironment(profile: NodeJS.ProcessEnv, directory: string): Promise<P4ClientEnvironment> {
   const selected = safeEnvironment(profile);
   const home = selected.USERPROFILE ?? selected.HOME;
   const enviro = selected.P4ENVIRO ?? (home && path.join(home, process.platform === 'win32' ? 'p4enviro.txt' : '.p4enviro'));
@@ -152,6 +212,7 @@ export async function readP4ClientEnvironment(profile: NodeJS.ProcessEnv, direct
     if (path.dirname(current) === current) break;
   }
   Object.assign(env, settings);
+  if (env.P4CHARSET && env.P4CHARSET.trim().toLowerCase() !== 'none') env.P4COMMANDCHARSET = 'utf8';
   if (!env.P4IGNORE) {
     const ignore = await lstat(path.join(directory, '.p4ignore'), { bigint: true }).catch(error => {
       if (error.code !== 'ENOENT') throw new P4CliDiagnostic('P4 ignore file could not be checked', { cause: error }, 'P4_WORKSPACE_PATH_INVALID');
@@ -163,10 +224,13 @@ export async function readP4ClientEnvironment(profile: NodeJS.ProcessEnv, direct
   if (!/^(?:(?:ssl|tcp)(?:4|6|46|64)?:)?(?:(?:[\w.-]+|\[[0-9a-f:.%]+\]):)?\d{1,5}$/iu.test(port)) {
     throw new P4CliDiagnostic('P4PORT must use a TCP or SSL server address', undefined, 'P4_CLIENT_UNCONFIGURED');
   }
-  return { ...env, P4PORT: port, P4CONFIG: '.meka-host-' + randomUUID(), P4ENVIRO: os.devNull,
+  const result: NodeJS.ProcessEnv = { ...env, P4PORT: port, P4CONFIG: '.meka-host-' + randomUUID(), P4ENVIRO: os.devNull,
     P4ALIASES: os.devNull, P4ALTSYNC: os.devNull, P4LOGINSSO: os.devNull, P4EDITOR: os.devNull,
     P4DIFF: os.devNull, P4DIFFUNICODE: os.devNull, P4MERGE: os.devNull, P4MERGEUNICODE: os.devNull,
     P4PAGER: os.devNull, P4EXTENSIONS: os.devNull };
+  return Object.defineProperty(result, 'explicitWorkspaceClient', {
+    value: !!settings.P4CLIENT,
+  }) as P4ClientEnvironment;
 }
 
 export async function withP4ScanIgnore<T>(directories: readonly string[], work: (ignoreFile?: string) => Promise<T>): Promise<T> {

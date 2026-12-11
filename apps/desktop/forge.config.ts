@@ -760,6 +760,30 @@ function stageAndroidPlatformTools(targetPlatform: string, targetArch: string): 
   console.log(`[forge:prePackage] Android platform-tools ${key} -> ${destDir}`);
 }
 
+function stageP4Cli(targetPlatform: string, targetArch: string): void {
+  const platform = targetPlatform === 'mas' ? 'darwin' : targetPlatform;
+  const key = targetPlatformKey(platform, targetArch);
+  const destDir = path.join(__dirname, 'resources', 'tools', 'p4');
+  fs.rmSync(destDir, { recursive: true, force: true });
+  if (BRAND_IDENTITY.primaryScheme !== 'cindy-meka' ||
+    !['win32-x64', 'darwin-arm64', 'darwin-x64', 'linux-x64'].includes(key)) return;
+
+  const script = path.join(__dirname, 'scripts', 'ensure-p4-cli.mjs');
+  const result = spawnSync(process.execPath, [script, `--platform-key=${key}`], { stdio: 'inherit' });
+  if (result.error) throw new Error(`[forge] failed to invoke ${script}: ${result.error.message}`);
+  if (result.status !== 0) {
+    throw new Error(`[forge] failed to ensure pinned P4 CLI ${key} (${result.signal ?? result.status})`);
+  }
+
+  const file = platform === 'win32' ? 'p4.exe' : 'p4';
+  const src = path.join(__dirname, '..', 'p4-cli-bin', key, file);
+  const dest = path.join(destDir, file);
+  fs.mkdirSync(destDir, { recursive: true });
+  fs.copyFileSync(src, dest);
+  if (platform !== 'win32') fs.chmodSync(dest, 0o755);
+  console.log(`[forge:prePackage] P4 CLI ${key} -> ${dest}`);
+}
+
 function isMacForgePlatform(platform: ForgePlatform): boolean {
   return platform === 'darwin' || platform === 'mas';
 }
@@ -1892,6 +1916,7 @@ const config: ForgeConfig = {
       }
       stageRipgrep(targetPlatform, targetArch);
       stageAndroidPlatformTools(targetPlatform, targetArch);
+      stageP4Cli(targetPlatform, targetArch);
       buildWindowsVoiceInputFunctionKeyListener(targetPlatform);
       buildMacVoiceInputTextInsertionHelper(platform, arch);
       buildMacXboxGamepadHelper(platform, arch);

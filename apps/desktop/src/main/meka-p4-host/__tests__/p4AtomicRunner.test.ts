@@ -38,14 +38,15 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true, maxRetries: 4 });
 });
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-function p4Child(stdout?: string, pid = 99_999) {
+function p4Child(stdout?: string, pid = 99_999, stderr = '', exitCode = 0) {
   const child = Object.assign(new EventEmitter(), {
     pid, exitCode: null, signalCode: null,
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => true),
   });
   if (stdout !== undefined) queueMicrotask(() => {
     child.stdout.end(stdout);
-    child.emit('close', 0, null);
+    child.stderr.end(stderr);
+    child.emit('close', exitCode, null);
   });
   return child as unknown as ReturnType<typeof spawn>;
 }
@@ -316,6 +317,51 @@ describe('P4 CLI discovery and settings', () => {
     }
   });
 
+  it.each(['Invalid option: -Mj.', 'Invalid option'])('falls back to legacy tagged output after %s and keeps opened file metadata', async diagnostic => {
+    const executable = path.join(root, 'test-p4');
+    await writeFile(executable, 'fixture executable');
+    const runner = createP4AtomicRunner({ cli: { executable, sha256: hash('fixture executable'), env: {}, writableRoots: [directory] } });
+    const mock = vi.mocked(spawn).mockClear().mockImplementation((_file, args) => {
+      const argv = args as string[];
+      if (argv.includes('-Mj')) return p4Child('', 99_999, diagnostic, 1);
+      if (argv[6] === 'info') return p4Child('... clientName dev\n... userName user\n... clientRoot ' + directory);
+      if (argv.includes('-Rs')) return p4Child('... depotFile //depot/a.txt');
+      return p4Child('... depotFile //depot/a.txt\n... clientFile ' + path.join(directory, 'a.txt') +
+        '\n... action edit\n... type text+l\n... change 7\n... haveRev 1\n... unresolved 1\n... otherLock another@dev');
+    });
+    try {
+      await expect(runner.scanWorkspaceChanges({ directory })).resolves.toMatchObject({ p4Client: 'dev',
+        files: [{ path: 'a.txt', conflict: true, lockedBy: 'another@dev', shelved: true }] });
+      expect(mock.mock.calls.map(([, args]) => (args as string[]).slice(6, 8))).toEqual([
+        ['-Mj', 'info'], ['info'], ['fstat', '-Ro'], ['fstat', '-Rs'],
+      ]);
+    } finally { mock.mockReset(); }
+  });
+
+  it('sets P4CLIENT per subprocess while preserving a workspace .p4config override', async () => {
+    const executable = path.join(root, 'test-p4');
+    await writeFile(executable, 'fixture executable');
+    const runner = createP4AtomicRunner({ cli: { executable, sha256: hash('fixture executable'),
+      env: { P4CLIENT: 'global', P4CONFIG: '.client-config' }, writableRoots: [directory] } });
+    const seen: [string, string | undefined][] = [];
+    const mock = vi.mocked(spawn).mockImplementation((_file, args, opts) => {
+      const argv = args as string[], env = (opts as { env: NodeJS.ProcessEnv }).env;
+      const command = argv[7];
+      seen.push([command, env.P4CLIENT]);
+      const result = command === 'info' ? { clientName: env.P4CLIENT, clientRoot: env.P4CLIENT === 'resolved' ? directory : root + '-other',
+        serverAddress: 'native-resolver.example:1666', userName: 'user', clientHost: 'host' }
+        : command === 'clients' ? { client: 'resolved', Root: directory, Host: 'host' } : undefined;
+      return p4Child(result ? JSON.stringify(result) : '');
+    });
+    try {
+      await expect(runner.scanWorkspaceChanges({ directory })).resolves.toMatchObject({ p4Client: 'resolved' });
+      expect(seen).toEqual([['info', 'global'], ['clients', 'global'], ['info', 'resolved'], ['fstat', 'resolved']]);
+      await writeFile(path.join(directory, '.client-config'), 'P4CLIENT=explicit\n');
+      await expect(runner.scanWorkspaceChanges({ directory })).rejects.toMatchObject({ code: 'P4_NOT_IN_CLIENT_VIEW' });
+      expect(seen.slice(4)).toEqual([['info', 'explicit']]);
+    } finally { mock.mockReset(); }
+  });
+
   it('applies workspace P4IGNORE to reconcile while retaining already opened files', async () => {
     const executable = path.join(root, 'test-p4');
     await writeFile(executable, 'fixture executable');
@@ -352,13 +398,41 @@ describe('P4 CLI discovery and settings', () => {
   });
 });
 describe('controlled P4 operations', () => {
+  it('pins the directory-selected client across fast scan, reconcile, file diff, prepare and shelve', async () => {
+    const f = await fixture();
+    const globalClient = 'chenxiaoyi_DESKTOP-RATNJTE_5587';
+    const client = 'chenxiaoyi';
+    f.who.clientName = client;
+    const execP4 = vi.fn<ExecP4>(async (args, context) => {
+      if (args[0] === 'info') return [{ ...f.who, clientHost: 'DESKTOP-RATNJTE',
+        clientName: context.p4Client ?? globalClient, clientRoot: context.p4Client ? directory : path.join(root, 'other') }];
+      if (args[0] === 'clients') {
+        expect(args).toEqual(['clients', '-u', f.who.userName]);
+        return [{ client, Host: 'desktop-ratnjte', Root: directory }];
+      }
+      expect(context.p4Client).toBe(client);
+      return f.exec(args, context);
+    });
+    const runner = createP4AtomicRunner({ execP4, review: f.review });
+    await expect(runner.scanWorkspaceChanges({ directory })).resolves.toMatchObject({ p4Client: client });
+    await expect(runner.scanWorkspaceChanges({ directory, mode: 'reconcile' })).resolves.toMatchObject({ p4Client: client });
+    await expect(runner.inspectWorkspace({ directory, includeClient: true })).resolves.toMatchObject({ p4Client: client });
+    await runner.readFileDiff({ directory, filePath: 'a.txt' });
+    const prepared = await runner.prepareCl({ directory, jiraKey: 'DEV-8', description: 'Test', paths: ['a.txt'], allowReopenFromChangelists: [7] });
+    await expect(runner.shelveForReview({ directory, changelist: prepared.changelist })).resolves.toMatchObject({ status: 'shelved' });
+    expect((await f.readJournal()).identity.client).toBe(client);
+    expect(execP4.mock.calls.filter(([args]) => args[0] === 'clients')).toHaveLength(6);
+  });
+
   it.each([{}, { mode: 'fast' as const, forceRefresh: true }])('lists only opened files for lightweight scan %j', async options => {
     const f = await fixture();
     await addUnopenedFiles(f);
     const result = await f.runner.scanWorkspaceChanges({ directory, ...options });
     expect(result).toMatchObject({ vcsState: 'ready', p4Client: 'dev', files: [{ path: 'a.txt' }] });
     expect(f.calls.slice(0, 2).map(args => args[0] === 'info' ? 'info' : args.slice(0, 2).join(' ')).sort()).toEqual(['fstat -Ro', 'info']);
-    expect(f.calls.slice(2)).toEqual([['fstat', '-Rs', '-e', '7', '//...']]);
+    expect(f.calls.slice(2)).toEqual([['fstat', '-Rs', '-e', '7', '-T', 'depotFile', '//...']]);
+    expect(f.calls[1].slice(0, 4)).toEqual(['fstat', '-Ro', '-T',
+      'depotFile,clientFile,action,type,change,haveRev,movedFile,unresolved,otherLock,otherOpen']);
   });
 
   it('matches Swarm files by CL and canonical digest across fast and reconcile scans', async () => {
@@ -491,13 +565,13 @@ describe('controlled P4 operations', () => {
     expect(onScanPhase).toHaveBeenLastCalledWith('p4_deep_scan', expect.any(Number), expect.objectContaining({ code: 'P4_TIMEOUT' }));
   });
 
-  it('runs fast commands together and shares the scan while diagnostics can time out independently', async () => {
+  it('resolves the client before scanning and lets a shared diagnostics observer time out independently', async () => {
     const workspace = await bindWorkspace(directory, directory);
     const started = Promise.withResolvers<void>();
     const info = Promise.withResolvers<P4Record[]>();
     const opened = Promise.withResolvers<P4Record[]>();
     const execP4 = vi.fn<ExecP4>(([command]) => {
-      if (execP4.mock.calls.length === 2) started.resolve();
+      if (command === 'info') started.resolve();
       return command === 'info' ? info.promise : opened.promise;
     });
     const scanIdentity = 'account-1:session-1';
@@ -510,7 +584,7 @@ describe('controlled P4 operations', () => {
     const result = business.scanWorkspaceChanges({ directory });
     await vi.advanceTimersByTimeAsync(6_000);
     await observer;
-    expect(execP4.mock.calls.map(([args]) => args[0]).sort()).toEqual(['fstat', 'info']);
+    expect(execP4.mock.calls.map(([args]) => args[0])).toEqual(['info']);
     expect(execP4.mock.calls.every(([, context]) => !context.signal?.aborted)).toBe(true);
     info.resolve([{ clientName: 'dev', userName: 'user' }]);
     opened.resolve([]);
@@ -547,7 +621,7 @@ describe('controlled P4 operations', () => {
     const executable = path.join(root, 'test-p4');
     await writeFile(executable, 'fixture executable');
     const runner = createP4AtomicRunner({ cli: { executable, sha256: hash('fixture executable'), env: {}, writableRoots: [directory] } });
-    const children = [p4Child(undefined, 99_998), p4Child()];
+    const child = p4Child(undefined, 99_998);
     const started = Promise.withResolvers<void>();
     const killing = Promise.withResolvers<void>();
     const taskkill = vi.mocked(execFile).mockImplementation((...args) => {
@@ -559,26 +633,23 @@ describe('controlled P4 operations', () => {
       if (signal === 'SIGKILL') killing.resolve();
       return true;
     });
-    const launch = vi.mocked(spawn).mockImplementationOnce(() => children[0]).mockImplementationOnce(() => {
+    const launch = vi.mocked(spawn).mockImplementationOnce(() => {
       started.resolve();
-      return children[1];
+      return child;
     }).mockImplementation((_, args) => p4Child(args?.[7] === 'info' ? '{"clientName":"dev","userName":"user"}' : ''));
     try {
       const first = expect(runner.scanWorkspaceChanges({ directory })).rejects.toThrow();
       await started.promise;
       const second = runner.scanWorkspaceChanges({ directory, forceRefresh: true });
       await killing.promise;
-      expect(launch).toHaveBeenCalledTimes(2);
+      expect(launch).toHaveBeenCalledTimes(1);
       if (process.platform === 'win32') expect(taskkill).toHaveBeenCalledWith(expect.stringMatching(/taskkill.exe$/iu),
         ['/PID', '99998', '/T', '/F'], expect.objectContaining({ windowsHide: true, shell: false, timeout: 3_000 }), expect.any(Function));
       else expect(group).toHaveBeenCalledWith(-99_998, 'SIGKILL');
-      children[0].emit('close', null, 'SIGKILL');
-      await Promise.resolve();
-      expect(launch).toHaveBeenCalledTimes(2);
-      children[1].emit('close', null, 'SIGKILL');
+      child.emit('close', null, 'SIGKILL');
       await first;
       await expect(second).resolves.toMatchObject({ vcsState: 'ready' });
-      expect(launch).toHaveBeenCalledTimes(4);
+      expect(launch).toHaveBeenCalledTimes(3);
     } finally {
       launch.mockReset();
       taskkill.mockReset();

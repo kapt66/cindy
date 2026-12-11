@@ -30,8 +30,8 @@ import { mekaReviewActions, mekaReviewActionSessionId, SHARED_MEKA_REVIEW_PROXY_
 import { getMekaP4SettingsService, getMekaRouterService } from '../meka-settings/ipc.js';
 import { collectCandidateWorkspaces, publishNativeP4Review, readCandidateP4FileDiff, scanCandidateChanges } from '../cindy-brain/mekaP4HostRoute.js';
 import { mekaReviewP4ErrorCode, type MekaReviewPluginSnapshot } from '../cindy-brain/mekaP4Slot.js';
-import { P4CliDiagnostic, readP4ClientEnvironment } from '../meka-p4-host/p4CliDiscovery.js';
-import { trustedExecutable } from '../meka-p4-host/p4AtomicRunner.js';
+import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
+import { createP4AtomicRunner, trustedExecutable } from '../meka-p4-host/p4AtomicRunner.js';
 import { abortAllActiveP4Processes } from '../meka-p4-host/p4ProcessControl.js';
 import { bindWorkspace } from '../meka-p4-host/p4WorkspaceFiles.js';
 import { regenerateTitleMaterial } from '../localDb/latestMessageText.js';
@@ -501,6 +501,7 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
   const psbScope = readMekaPsbModelScope(psb);
   const endpoint = resolvePsbEndpoint();
   try {
+    let p4ClientDetails: { resolvedClient?: string; autoResolved: boolean } | undefined;
     const engine = createMekaReviewDiagnosticsService({
       hostDiagnostics: options.shared ? undefined : hostDiagnostics,
       aiScopeAnalysis: () => {
@@ -554,25 +555,38 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
         }
       },
       p4Cli: options.shared ? undefined : async (_, signal) => {
+        let source: 'override' | 'bundled' | 'system' | undefined;
         try {
           const session = request.sessionId ? await readOrigin(request.sessionId).catch(() => null) : null;
           if (request.sessionId && session?.originScope.kind !== 'local_session') return { status: 'skipped', data: null };
           signal.throwIfAborted();
           const profile = await host.cli();
           if (!profile) return { found: false };
+          source = profile.source;
           const workspace = session?.workingDir;
           const executable = await trustedExecutable(profile, workspace ?? host.journalDirectory);
-          const settings = workspace ? await readP4ClientEnvironment(profile.env, workspace) : profile.env;
           signal.throwIfAborted();
           assertCurrent();
-          const version = await new Promise<string>((resolve, reject) => {
-            execFile(executable, ['-V'], { cwd: path.dirname(executable), env: profile.env, signal, windowsHide: true, maxBuffer: 8192 },
-              (error, output) => error ? reject(new Error('P4 version probe failed')) : resolve(output.match(/Rev\. [^\r\n]+/u)?.[0] ?? 'unknown'));
-          });
-          return { found: true, executable, version, configured: Boolean(settings.P4PORT && settings.P4CLIENT),
-            P4PORT: settings.P4PORT, P4CLIENT: settings.P4CLIENT, P4USER: settings.P4USER, P4IGNORE: settings.P4IGNORE };
+          const [version, client] = await Promise.all([
+            new Promise<string>((resolve, reject) => {
+              execFile(executable, ['-V'], { cwd: path.dirname(executable), env: profile.env, signal, windowsHide: true, maxBuffer: 8192 },
+                (error, output) => error ? reject(new Error('P4 version probe failed')) : resolve(output.match(/Rev\. [^\r\n]+/u)?.[0] ?? 'unknown'));
+            }),
+            workspace ? createP4AtomicRunner({ cli: profile, authorizedRoot: workspace, isCurrent: current, signal })
+              .resolveWorkspaceClient({ directory: workspace }) : undefined,
+          ]);
+          signal.throwIfAborted();
+          assertCurrent();
+          if (client) {
+            const name = client.resolvedClient;
+            const safeName = /^[a-z0-9_.-]{1,128}$/iu.test(name) &&
+              !/(?:sk-|eyJ|gh[pousr]_|github_pat_|xox[bpars]-|AKIA)|[a-z0-9]{32,}/iu.test(name);
+            p4ClientDetails = { resolvedClient: safeName ? name : undefined, autoResolved: client.autoResolved };
+          }
+          return { found: true, source, version, configured: Boolean(client || (profile.env.P4PORT && profile.env.P4CLIENT)) };
         } catch (error) {
-          if (error instanceof P4CliDiagnostic) return { status: 'partial', data: { found: error.code !== 'P4_CLI_NOT_FOUND', errorCode: error.code }, error: error.message };
+          if (error instanceof P4CliDiagnostic) return { status: 'partial', data: { found: error.code !== 'P4_CLI_NOT_FOUND', source,
+            errorCode: error.code }, error: error.message };
           throw error;
         }
       },
@@ -629,6 +643,9 @@ export async function collectMekaReviewDiagnostics(input: MekaReviewDiagnosticsR
     });
     const report = await engine.collect(request, { scope: options.shared ? 'shared_guest' : 'local', signal: options.signal });
     assertCurrent();
+    if (!options.shared && p4ClientDetails && report.sections.p4Cli.status === 'ok' && report.sections.p4Cli.data) {
+      Object.assign(report.sections.p4Cli.data, p4ClientDetails);
+    }
     return report;
   } finally { review.dispose(); }
 }

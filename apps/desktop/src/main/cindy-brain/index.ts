@@ -197,6 +197,7 @@ import {
   safeStorage,
   session as electronSession,
   shell,
+  utilityProcess,
   webContents as electronWebContents,
   type Session,
   type WebContents,
@@ -680,9 +681,11 @@ import { createGhostExecutorSlot, type GhostExecutorSlot } from './ghostExecutor
 import { GhostErrandSlot, type GhostErrandRunner } from './errandSlot.js';
 import { readPluginTaskConfig, writePluginTaskConfig, validatePluginTaskConfig, relocateGhostErrandPrefs } from './pluginTaskPrefsStore.js';
 import {
+  createUtilityNodeWorkerProcess,
   GhostNodeRuntimeBroker,
   type NodeRuntimeStartAttemptContext,
 } from './nodeRuntimeBroker.desktop.js';
+import { withBundledP4WorkerEnvironment } from './nodeRuntimeBroker.js';
 import { GhostPickSlot } from './pickSlot.js';
 import { recordGhostPickedDir, relocateGhostPickedDirs, issueGhostPickedDirectory, getGhostPickedDirectory } from './pickGrantsStore.js';
 import { GhostPreviewSlot } from './previewSlot.js';
@@ -707,8 +710,7 @@ import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, isMekaNativeRev
 import type { MekaReviewOriginScope, MekaReviewPluginSnapshot } from './mekaP4Slot.js';
 import { formatMekaReviewDiagnosticsForAgent, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
 import { authorizeSharedReviewRegistration, readSharedReviewCall } from '../mcp-apps/pluginPageCall.js';
-import type { P4CliProfile } from '../meka-p4-host/index.js';
-import { discoverP4Cli } from '../meka-p4-host/p4CliDiscovery.js';
+import { discoverP4Cli, resolveBundledP4Executable, type P4BundledCliLocation, type P4CliProfile } from '../meka-p4-host/p4CliDiscovery.js';
 import { getMekaProjectById, listMekaProjectsForRuntime } from '../localDb/ipc/mekaProjects.js';
 import {
   mekaBearerHttpFailure, mekaCancelResponse, mekaObject, mekaReadJson, mekaToken,
@@ -3588,6 +3590,10 @@ export function requestMekaWorkspaceDiagnosticsSnapshot(isCurrent: () => boolean
   });
 }
 
+function bundledP4Location(): P4BundledCliLocation {
+  return app.isPackaged ? { resourcesPath: process.resourcesPath } : { appPath: app.getAppPath() };
+}
+
 export function createMekaReviewWorkspaceHost(isCurrent: () => boolean, db = getCurrentDbClientSnapshot()) {
   const current = () => !!db && getCurrentDbClientSnapshot() === db && isCurrent();
   const cli = async (): Promise<P4CliProfile | undefined> => {
@@ -3599,9 +3605,13 @@ export function createMekaReviewWorkspaceHost(isCurrent: () => boolean, db = get
       listMekaProjectsForRuntime(),
     ]);
     const candidates = [...new Set([...rows.flatMap(row => [row.workingDir, row.projectDir, row.worktree]), ...projects.map(p => p.path)])];
-    const writableRoots = candidates.filter((candidate): candidate is string => !!candidate && path.isAbsolute(candidate));
+    const writableRoots = candidates.filter((candidate): candidate is string => {
+      if (!candidate || !path.isAbsolute(candidate)) return false;
+      const directory = path.resolve(candidate);
+      return path.dirname(directory) !== directory;
+    });
     if (!current()) throw new Error('P4 account authorization changed');
-    const profile = await discoverP4Cli(writableRoots);
+    const profile = await discoverP4Cli(writableRoots, process.env, bundledP4Location());
     if (!current()) throw new Error('P4 account authorization changed');
     return profile;
   };
@@ -3763,6 +3773,12 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
   if (!nodeRuntimeBrokerSingleton) {
     nodeRuntimeBrokerSingleton = new GhostNodeRuntimeBroker({
       getGhost: findGhostForInstanceId,
+      resolveBundledP4Path: async () => resolveBundledP4Executable(bundledP4Location()),
+      spawnProcess: (entryPath, cwd, ghostId, inheritEnv, bundledP4Path) =>
+        createUtilityNodeWorkerProcess(entryPath, cwd, ghostId, (modulePath, args, options) =>
+          utilityProcess.fork(modulePath, args, { ...options,
+            env: withBundledP4WorkerEnvironment({ ...options?.env }, bundledP4Path),
+          }), undefined, inheritEnv),
       onActivity: noteGhostInteractiveActivity,
       onAutonomousActivity: noteGhostAutonomousActivity,
       startBlockedReason: id => libraryRestartRequiredReason(id) ?? pluginRetirement.admit(id),

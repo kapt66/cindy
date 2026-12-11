@@ -308,11 +308,9 @@ describe('Meka workspace candidate discovery and scan', () => {
       ],
     });
     const commandsFor = (root: string) => execP4.mock.calls.filter(([, context]) => context.directory === root).map(([[command]]) => command);
-    for (const [root, laterCommands] of [[failed, []], [dirty, ['fstat', 'reconcile']], [clean, ['reconcile']]] as const) {
-      const commands = commandsFor(root);
-      expect(commands.slice(0, 2).sort()).toEqual(['fstat', 'info']);
-      expect(commands.slice(2)).toEqual(laterCommands);
-    }
+    expect(commandsFor(failed)).toEqual(['info']);
+    expect(commandsFor(dirty)).toEqual(['info', 'fstat', 'fstat', 'reconcile']);
+    expect(commandsFor(clean)).toEqual(['info', 'fstat', 'reconcile']);
     expect(execP4.mock.calls.filter(([[command]]) => command === 'reconcile').map(([args]) => args.slice(0, -1)))
       .toEqual(Array.from({ length: 2 }, () => ['reconcile', '-n', '-l', '-e', '-a', '-d', '-m', '-f']));
     expect(listMekaReviewEvents({ sessionId: 'lead' })).toEqual(expect.arrayContaining([
@@ -788,7 +786,8 @@ it('resumes an unselected ordinary Orca workspace through its PSB run and keeps 
   expect(await f.invoke('inspect_workspace', { includeDiff: false })).toMatchObject({ ok: true, result: {
     opened: [expect.objectContaining({ path: 'a.txt' })], fileDigests: { 'a.txt': digest('first') },
   } });
-  expect(f.execP4.mock.calls.find(([args]) => args[0] === 'fstat')?.[0]).toEqual(['fstat', '-Ro', f.disk]);
+  expect(f.execP4.mock.calls.find(([args]) => args[0] === 'fstat')?.[0]).toEqual(['fstat', '-Ro', '-T',
+    'depotFile,clientFile,action,type,change,haveRev,movedFile,unresolved,otherLock,otherOpen', f.disk]);
   expect(await f.prepare()).toMatchObject({ ok: true, result: { changelist: 31 } });
 });
 

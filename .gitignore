@@ -35,6 +35,7 @@ out/
 .vite/
 apps/desktop/release/
 apps/desktop/resources/tools/
+apps/desktop/resources/tools/p4/
 # Generated at package time and embedded in the installed app's Resources.
 apps/desktop/resources/cindy-source.json
 # build-remote-bundles.mjs 会在 dev/package/build 前重新生成这些目录。
@@ -62,6 +63,7 @@ apps/codex-bin/
 apps/codex-package-bin/
 apps/pi-bin/
 apps/ripgrep-bin/
+apps/p4-cli-bin/
 # Android platform-tools 的二进制同理：Windows 打包前按 source.properties 的 pin
 # 版本下载并校验 sha256（apps/desktop/scripts/ensure-android-platform-tools.mjs）。
 # 只忽略已知的三个二进制文件——同目录的 NOTICE.txt（许可清单要读）与

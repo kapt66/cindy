@@ -1,4 +1,5 @@
 export * from './p4AtomicRunner.js';
+export { resolveP4ClientForDirectory, type P4ClientResolution } from './p4ClientResolver.js';
 export * from './p4Guards.js';
 export * from './localCheckRunner.js';
 export { findActiveP4SubmittedReviews, invalidateP4SubmittedReview, recordP4SubmittedReview,

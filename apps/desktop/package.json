@@ -37,6 +37,7 @@
     "release:reset-canary:mac:x64": "node scripts/reset-canary-shortcut.mjs --platform darwin --arch x64",
     "release:sign": "node scripts/sign-desktop.mjs",
     "install:android-platform-tools": "node scripts/ensure-android-platform-tools.mjs",
+    "ensure:p4-cli": "node scripts/ensure-p4-cli.mjs",
     "build": "node scripts/forge-cli.mjs make",
     "db:check": "drizzle-kit check",
     "db:generate": "drizzle-kit generate",

@@ -4,6 +4,7 @@ import { GhostRuntime } from '../runtime/GhostRuntime.js';
 import { session, utilityProcess } from 'electron';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { openByokModelRelay } from '../../maker-host/byokModelRelay.js';
 import { closeCliProxyBridge } from '../../maker-host/cli-proxy-bridge.js';
 import { resetOutboundProxyResolverStateForTest } from '../../maker-host/outbound-proxy-resolver.js';
 import { EventEmitter } from 'node:events';
@@ -33,6 +34,8 @@ import {
   type NodeWorkerStartupState,
   type NodeWorkerProcess,
 } from '../nodeRuntimeBroker.desktop';
+
+import { withBundledP4WorkerEnvironment } from '../nodeRuntimeBroker.js';
 
 const TEST_APP_RUN_ID = 'a'.repeat(16);
 const TEST_ATTEMPT_ID = 'b'.repeat(16);
@@ -823,6 +826,41 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
 });
 
 describe('nodeRuntimeBroker · 进程生命周期', () => {
+  it.each([false, true])('only passes a host-resolved P4 path to the worker with inheritEnv=%s', async inheritEnv => {
+    const ghost = fakeGhost();
+    ghost.manifest.node!.inheritEnv = inheritEnv;
+    const bundledP4Path = path.resolve('test-resources', 'tools', 'p4', 'p4');
+    const inherited = { cindy_bundled_p4_path: 'untrusted', PATH: 'existing-path' };
+    const spawnProcess = vi.fn((_entry: string, _cwd: string, _id: string, _inheritEnv?: boolean, bundledPath?: string) => {
+      const environment = withBundledP4WorkerEnvironment(inheritEnv ? inherited : { PATH: inherited.PATH }, bundledPath);
+      expect(environment).toEqual({ PATH: 'existing-path', CINDY_BUNDLED_P4_PATH: bundledP4Path });
+      return makeAutoReplyProcess();
+    });
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost, spawnProcess, resolveBundledP4Path: async () => bundledP4Path });
+    try {
+      expect(await broker.handleRequest('node-ghost', rpcRequest())).toMatchObject({ ok: true });
+      expect(spawnProcess.mock.calls[0].slice(3)).toEqual([inheritEnv, bundledP4Path]);
+      expect(inherited.cindy_bundled_p4_path).toBe('untrusted');
+      expect(withBundledP4WorkerEnvironment(inherited)).toEqual({ PATH: 'existing-path' });
+    } finally { broker.destroyAll(); }
+  });
+
+  it('does not spawn when the installed worker changes while probing for the bundled P4', async () => {
+    const ghost = fakeGhost();
+    let current = ghost;
+    const spawnProcess = vi.fn(() => makeAutoReplyProcess());
+    const resolveBundledP4Path = vi.fn(async () => {
+      current = { ...ghost, manifest: { ...ghost.manifest, version: '2.0.0' } };
+      return undefined;
+    });
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => current, spawnProcess, resolveBundledP4Path });
+    try {
+      expect(await broker.handleRequest('node-ghost', rpcRequest())).toMatchObject({ ok: false });
+      expect(resolveBundledP4Path).toHaveBeenCalledOnce();
+      expect(spawnProcess).not.toHaveBeenCalled();
+    } finally { broker.destroyAll(); }
+  });
+
   it.each([undefined, false, true])('uses the installed inheritance declaration for every worker entry: %s', async inheritEnv => {
     const ghost = fakeGhost();
     ghost.manifest.node = { ...ghost.manifest.node!, entries: ['node/extra.cjs'], inheritEnv };
@@ -4193,7 +4231,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
   });
 
   it('keeps an authorized BYOK relay bootstrap error ordinary until the child exits', async () => {
-    const { openByokModelRelay } = await import('../../maker-host/byokModelRelay.js');
     const relay = await openByokModelRelay({
       metadata: { modelId: 'model', protocol: 'anthropic-messages' },
       current: () => true, resolveUpstream: () => null, outboundFetch: vi.fn(), beginUsage: () => vi.fn(),

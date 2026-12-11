@@ -156,7 +156,8 @@ export interface GhostNodeRuntimeBrokerDeps {
   resolveOauthSecret?: (ghostId: string, secretKey: string, accountId?: string) => Promise<
     { ok: true; accessToken: string } | { ok: false; error: string }
   >;
-  spawnProcess: (entryPath: string, cwd: string, ghostId: string, inheritEnv?: boolean) => NodeWorkerProcess;
+  resolveBundledP4Path?: () => Promise<string | undefined>;
+  spawnProcess: (entryPath: string, cwd: string, ghostId: string, inheritEnv?: boolean, bundledP4Path?: string) => NodeWorkerProcess;
   spawnChildProcess: (
     entryPath: string,
     cwd: string,
@@ -308,6 +309,13 @@ const HARNESS_STDERR_LOG_CAP = 64 * 1024;
 
 function harnessIdentity(ghost: InstalledGhost): string {
   return `${ghost.dir}\u0000${ghost.approval?.state === 'approved' ? ghost.approval.revision : ''}`;
+}
+
+export function withBundledP4WorkerEnvironment(env: NodeJS.ProcessEnv, bundledP4Path?: string): NodeJS.ProcessEnv {
+  const key = 'CINDY_BUNDLED_P4_PATH';
+  const workerEnv = Object.fromEntries(Object.entries(env).filter(([name]) => name.toUpperCase() !== key));
+  if (bundledP4Path) workerEnv[key] = bundledP4Path;
+  return workerEnv;
 }
 
 function nodeInstallIdentity(ghost: InstalledGhost): string {
@@ -2134,7 +2142,24 @@ export class GhostNodeRuntimeBroker {
     attemptDiagnostic: StartAttemptDiagnostic,
     signal: AbortSignal,
   ): Promise<WorkerEntry> {
-    this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(ghost), ownerScopeSnapshot);
+    const instanceId = GhostNodeRuntimeBroker.instanceId(ghost);
+    this.assertOwnerScopeUsable(instanceId, ownerScopeSnapshot);
+    let bundledP4Path: string | undefined;
+    if (this.deps.resolveBundledP4Path) {
+      const installIdentity = nodeInstallIdentity(ghost);
+      bundledP4Path = await this.deps.resolveBundledP4Path().catch(() => undefined);
+      if (signal.aborted || this.destroyed || this.stoppedGhosts.has(instanceId)) {
+        throw new WorkerStartError('Node 工作进程启动已取消', false, true);
+      }
+      this.assertOwnerScopeUsable(instanceId, ownerScopeSnapshot);
+      const blocked = this.deps.startBlockedReason?.(instanceId);
+      if (blocked) throw new WorkerStartError(blocked, false, true);
+      const fresh = this.deps.getGhost(instanceId);
+      if (!fresh?.enabled || nodeInstallIdentity(fresh) !== installIdentity) {
+        throw new WorkerStartError('插件正在切换版本，请稍后重试', false, true);
+      }
+      ghost = fresh;
+    }
     const node = ghost.manifest.node;
     if (!node) throw new WorkerStartError('ghost.json 缺少 node 工作进程详单', false);
     const entryPath = path.resolve(ghost.dir, ...entryRel.split('/'));
@@ -2145,7 +2170,7 @@ export class GhostNodeRuntimeBroker {
     const forkStartedAt = this.diagnosticNow();
     let child: NodeWorkerProcess;
     try {
-      child = this.deps.spawnProcess(entryPath, root, ghost.manifest.id, node.inheritEnv === true);
+      child = this.deps.spawnProcess(entryPath, root, ghost.manifest.id, node.inheritEnv === true, bundledP4Path);
     } catch (error) {
       throw new WorkerStartError(
         error instanceof Error ? error.message : String(error),

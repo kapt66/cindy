@@ -998,6 +998,7 @@ describe('Meka review submission', () => {
   it.each([
     ['P4_CLI_NOT_FOUND', '未找到可用的 P4 命令行工具，请安装 Perforce CLI 或检查 Cindy 的 P4 工具配置后重试。', false, true],
     ['P4_CLIENT_UNCONFIGURED', '当前目录未配置有效的 P4 客户端，请检查 P4CLIENT 或在 P4V 中选择正确的工作区后重试。', false, false],
+    ['P4_CLIENT_AMBIGUOUS', '当前目录匹配到多个 P4 客户端，请在该目录添加 .p4config 并设置 P4CLIENT 后重试。', false, false],
     ['P4_NOT_IN_CLIENT_VIEW', '当前目录不在 P4 客户端映射范围内，请切换到已映射的工作区目录或修正客户端视图后重试。', true, true],
   ] as const)('preserves actionable %s diagnostics in candidates and events', async (errorCode, message, shared, resolved) => {
     const { service, deps } = fixture(shared);
