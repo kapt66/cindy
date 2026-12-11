@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
 
-import type { MekaReviewSubmitBatchResponse, MekaReviewSubmitBatchRunReceipt } from '../../../shared/meka-review-submit';
+import type { MekaReviewLocalRevertReceipt, MekaReviewSubmitBatchResponse, MekaReviewSubmitBatchRunReceipt } from '../../../shared/meka-review-submit';
 import { formatMekaReviewDetail } from './errorFormatting';
 
 type ReceiptRepoFallback = Pick<MekaReviewSubmitBatchRunReceipt,
@@ -80,6 +80,17 @@ function stageLabel(t: TFunction, stage: string): string {
   }
 }
 
+function localRevertLabel(t: TFunction, result: MekaReviewLocalRevertReceipt): string {
+  switch (result.status) {
+    case 'reverted': return t('mekaReviewSubmit.p4RevertDone', '已还原本地文件（仅保留 Shelve）');
+    case 'partial': return t('mekaReviewSubmit.p4RevertPartial', '已还原 {{reverted}} 个文件，跳过 {{skipped}} 个', {
+      reverted: result.revertedCount, skipped: result.skippedFiles?.length ?? 0,
+    });
+    case 'failed': return t('mekaReviewSubmit.p4RevertFailed', '还原失败，剩余本地文件已保留');
+    case 'skipped': return t('mekaReviewSubmit.p4RevertSkipped', '未还原本地文件');
+  }
+}
+
 function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, batchErrorDetail }: {
   run: MekaReviewSubmitBatchRunReceipt;
   fallback?: ReceiptRepoFallback;
@@ -132,7 +143,8 @@ function RunReceipt({ run, fallback, batchTitle, batchPsbFailed, batchErrorDetai
         {run.changelistId && <span className="font-mono">CL #{run.changelistId}</span>}
         {run.reviewId && <span className="font-mono">Swarm #{run.reviewId}</span>}
       </div>}
-      {p4Hint && <p className="text-12 text-[var(--text-secondary)]">{p4Hint}</p>}
+      {run.localRevert ? <p className="text-12 text-[var(--text-secondary)]">{localRevertLabel(t, run.localRevert)}</p>
+        : p4Hint && <p className="text-12 text-[var(--text-secondary)]">{p4Hint}</p>}
     </> : (branches || run.mergeRequestIid || run.commitSha) && <div className={METADATA}>
       {branches && <span className="min-w-0 break-all font-mono">{branches}</span>}
       {run.mergeRequestIid && <span className="font-mono">!{run.mergeRequestIid}</span>}

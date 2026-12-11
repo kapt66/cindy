@@ -35,7 +35,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 4 });
 });
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 function p4Child(stdout?: string, pid = 99_999) {
@@ -119,7 +119,19 @@ async function fixture(names = ['a.txt']) {
       }
       case 'print': await writeFile(args[3], base.get(last) ?? base.get(last.split(/@=|#/)[0])!); return [];
       case 'files': return [submitted.get(last.split('@=')[0])!].filter(Boolean);
-      case 'revert': delete state.change; delete state.action; return [];
+      case 'revert': {
+        if (flag !== '-w') { delete state.change; delete state.action; return []; }
+        for (const depot of args.slice(args.indexOf('--') + 1)) {
+          const file = states.get(depot)!;
+          if (file.change !== args[3]) throw new Error('Unexpected revert scope');
+          if (Number(file.haveRev)) await writeFile(file.clientFile, base.get(depot + '#' + file.haveRev)!);
+          else await rm(file.clientFile, { force: true });
+          delete file.change;
+          delete file.action;
+          delete file.movedFile;
+        }
+        return [];
+      }
       case 'sync': state.haveRev = '2'; return [];
       case 'edit': state.action = 'edit'; state.change = args[args.indexOf('-c') + 1]; return [];
       default: throw new Error('Unexpected P4 command ' + cmd);
@@ -141,6 +153,95 @@ async function fixture(names = ['a.txt']) {
   }
   return { calls, states, unopened, shelves, base, changes, exec, runner, review, prepare, ready, who, readJournal };
 }
+
+async function prepareRevert(f: Awaited<ReturnType<typeof fixture>>, ensureSwarmReview = true) {
+  const { changelist } = await f.prepare();
+  vi.stubGlobal('fetch', vi.fn(async (_raw: string | URL, init?: RequestInit) => init?.method === 'GET'
+    ? Response.json({ reviews: [] }) : Response.json({ review: { id: 35, changes: [changelist] } })));
+  const shelf = await f.runner.shelveForReview({ directory, changelist, ensureSwarmReview });
+  if (shelf.status !== 'shelved') throw new Error(shelf.blocker);
+  return { directory, changelist, shelfRevision: shelf.shelfRevision };
+}
+
+async function setRevertActions(f: Awaited<ReturnType<typeof fixture>>, actions: Record<string, string>) {
+  for (const [name, action] of Object.entries(actions)) {
+    const depot = '//depot/' + name;
+    const row = f.states.get(depot)!;
+    row.action = action;
+    if (action.endsWith('add')) delete row.haveRev;
+    else f.base.set(depot + '#1', 'base ' + name);
+    if (action.endsWith('delete')) await rm(row.clientFile);
+    if (action.startsWith('move/')) row.movedFile = action === 'move/add' ? '//depot/from.txt' : '//depot/to.txt';
+  }
+}
+
+describe('post-shelf local revert', () => {
+  it('restores the original edit and delete, removes adds, preserves the shelf and invalidates the index', async () => {
+    const f = await fixture(['edit.txt', 'add.txt', 'delete.txt', 'from.txt', 'to.txt']);
+    await setRevertActions(f, { 'edit.txt': 'edit', 'add.txt': 'add', 'delete.txt': 'delete', 'from.txt': 'move/delete', 'to.txt': 'move/add' });
+    const input = await prepareRevert(f);
+    const shelf = structuredClone(f.shelves.get(input.changelist));
+    await expect(f.runner.revertAfterShelve(input)).resolves.toEqual({ status: 'reverted', revertedCount: 5 });
+    expect(f.calls.filter(args => args[0] === 'revert')).toEqual([
+      ['revert', '-w', '-c', '31', '--', '//depot/add.txt'],
+      ['revert', '-w', '-c', '31', '--', '//depot/delete.txt'],
+      ['revert', '-w', '-c', '31', '--', '//depot/edit.txt'],
+      ['revert', '-w', '-c', '31', '--', '//depot/from.txt', '//depot/to.txt'],
+    ]);
+    for (const name of ['edit.txt', 'delete.txt', 'from.txt']) expect(await readFile(path.join(directory, name), 'utf8')).toBe('base ' + name);
+    for (const name of ['add.txt', 'to.txt']) await expect(lstat(path.join(directory, name))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(f.shelves.get(input.changelist)).toEqual(shelf);
+    expect(await f.readJournal()).toMatchObject({ postShelveRevert: { shelfRevision: input.shelfRevision, revertedAt: expect.any(Number), files: expect.arrayContaining([
+      { path: 'delete.txt', beforeDigest: null, baselineDigest: hash('base delete.txt'), have: 1 },
+      { path: 'add.txt', beforeDigest: hash('review'), baselineDigest: null, have: 0 },
+    ]) } });
+    await expect(findActiveP4SubmittedReviews({ journalDirectory: f.review.journalDirectory, root: directory,
+      writableRoots: await snapshotWritableRoots([directory]), identity: { server: 'p4-1|p4.example:1666', client: 'dev', owner: 'user' } })).resolves.toEqual([]);
+    await expect(f.runner.revertAfterShelve(input)).resolves.toEqual({ status: 'reverted', revertedCount: 5 });
+    expect(f.calls.filter(args => args[0] === 'revert')).toHaveLength(4);
+  });
+
+  it('skips a raw line-ending change and both halves of a move when one half drifts', async () => {
+    const f = await fixture(['edit.txt', 'from.txt', 'to.txt', 'clean.txt']);
+    await setRevertActions(f, { 'edit.txt': 'edit', 'from.txt': 'move/delete', 'to.txt': 'move/add', 'clean.txt': 'edit' });
+    await writeFile(path.join(directory, 'edit.txt'), 'a\nb');
+    f.base.set('//depot/edit.txt@=31', 'a\nb');
+    const input = await prepareRevert(f);
+    await writeFile(path.join(directory, 'edit.txt'), 'a\r\nb');
+    await writeFile(path.join(directory, 'to.txt'), 'changed move');
+    await expect(f.runner.revertAfterShelve(input)).resolves.toEqual({ status: 'partial', revertedCount: 1,
+      skippedFiles: ['edit.txt', 'from.txt', 'to.txt'] });
+    expect(f.calls.filter(args => args[0] === 'revert')).toEqual([['revert', '-w', '-c', '31', '--', '//depot/clean.txt']]);
+    expect(await readFile(path.join(directory, 'edit.txt'), 'utf8')).toBe('a\r\nb');
+    expect(f.states.get('//depot/from.txt')?.action).toBe('move/delete');
+  });
+
+  it('reconciles locally restored bytes after losing the revert acknowledgment', async () => {
+    const f = await fixture();
+    await setRevertActions(f, { 'a.txt': 'edit' });
+    const input = await prepareRevert(f);
+    const runner = createP4AtomicRunner({ review: f.review, execP4: async (args, options) => {
+      const result = await f.exec(args, options);
+      if (args[0] === 'revert') throw new Error('Lost revert acknowledgment');
+      return result;
+    } });
+    await expect(runner.revertAfterShelve(input)).resolves.toMatchObject({ status: 'failed', revertedCount: 0 });
+    expect(await f.readJournal()).toMatchObject({ pending: { step: 'revert shelved unit' }, postShelveRevert: { files: [],
+      inFlight: [{ path: 'a.txt', have: 1, beforeDigest: hash('review'), baselineDigest: hash('base a.txt') }] } });
+    await expect(f.runner.revertAfterShelve(input)).resolves.toEqual({ status: 'reverted', revertedCount: 1 });
+    expect(f.calls.filter(args => args[0] === 'revert')).toHaveLength(1);
+  });
+
+  it('does not revert before Swarm publication or after shelf contents change', async () => {
+    const f = await fixture();
+    const input = await prepareRevert(f, false);
+    await expect(f.runner.revertAfterShelve(input)).resolves.toMatchObject({ status: 'failed', revertedCount: 0, error: expect.stringContaining('Swarm review') });
+    await f.runner.shelveForReview({ directory, changelist: input.changelist, ensureSwarmReview: true });
+    f.base.set('//depot/a.txt@=31', 'shelf changed');
+    await expect(f.runner.revertAfterShelve(input)).resolves.toMatchObject({ status: 'failed', revertedCount: 0, error: 'Shelf bytes differ: a.txt' });
+    expect(f.calls.some(args => args[0] === 'revert')).toBe(false);
+  });
+});
 
 async function addUnopenedFiles(f: Awaited<ReturnType<typeof fixture>>) {
   for (const [name, action] of [['new.txt', 'add'], ['edit.txt', 'edit'], ['gone.txt', 'delete'], ['skip.txt', 'add']] as const) {

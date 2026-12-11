@@ -17,10 +17,17 @@ export interface ReviewFile {
 export interface ReviewShelf {
   version: string; serverVersion?: string; runRevision?: number; files: ReviewFile[]; digests: FileDigests; digestFormat?: 'lf';
 }
+export interface PostShelveRevertFile {
+  path: string; beforeDigest: string | null; have: number; baselineDigest: string | null;
+}
+export interface PostShelveRevert {
+  shelfRevision: string; revertedAt: number; files: PostShelveRevertFile[]; inFlight?: PostShelveRevertFile[];
+}
 export interface CleanupFile {
   path: string; depotFile: string; originalAction: string; originalMovedFile?: string;
   have: number; target: number; digest: string | null; nextAction?: 'add' | 'delete' | 'edit';
   backup?: string;
+  syncAfterRevert?: { targetDigest: string | null };
   progress?: ('closed' | 'synced' | 'preserved')[];
 }
 export interface WriteIntent { step: string; args: string[] }
@@ -28,6 +35,7 @@ export interface ReviewReceipt {
   version: 1; id: string; root: string; identity: P4Identity;
   originalFiles?: ReviewFile[]; changelist?: number; shelf?: ReviewShelf;
   baseline?: { files: (OpenedFile & { depotFile: string })[]; fileDigests: FileDigests; text: Record<string, string | null>; authorizedPaths: string[] };
+  postShelveRevert?: PostShelveRevert;
   submittedChangelist?: number; continuationCl?: number;
   shelfRetained?: boolean;
   cleanup?: CleanupFile[]; backups?: { file: string; digest: string; path: string }[]; finished?: boolean;

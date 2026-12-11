@@ -3,11 +3,11 @@ import { access, lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { MekaReviewFileSubmittedP4Review } from '../../shared/meka-review-submit.js';
+import type { MekaReviewFileSubmittedP4Review, MekaReviewLocalRevertReceipt } from '../../shared/meka-review-submit.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import { detectDigestDrift, exclusiveType, p4FileAction, relativeFile, type FileDigests, type GuardFile, type P4FileAction } from './p4Guards.js';
 import { bindWorkspace, containsPath, isP4CanonicalTextType, isP4TextType, nestedGitDirectories, pathKey, sameObject, workspaceDigests, workspaceReviewDigests, type WorkspaceFiles } from './p4WorkspaceFiles.js';
-import { snapshotWritableRoots, insideWritableRoot, withReviewJournal, type WritableRoots, type P4Identity, type ReviewFile, type ReviewReceipt, type ReviewShelf, type SaveReview } from './p4ReviewJournal.js';
+import { snapshotWritableRoots, insideWritableRoot, withReviewJournal, type WritableRoots, type P4Identity, type PostShelveRevertFile, type ReviewFile, type ReviewReceipt, type ReviewShelf, type SaveReview } from './p4ReviewJournal.js';
 import { cleanup, type CleanupRequest, type CleanupResult } from './p4Cleanup.js';
 import { diffP4Files, P4DiffUnavailable, readP4Text, type DiffStats, type SkippedP4Diff } from './p4Diff.js';
 import { P4CliDiagnostic, readP4ClientEnvironment, withP4ScanIgnore, type P4DiagnosticCode } from './p4CliDiscovery.js';
@@ -24,6 +24,7 @@ export interface P4ScanResult {
   files: ScannedP4File[]; p4Client?: string; warnings: string[];
   vcsState: 'ready';
 }
+export interface RevertAfterShelveRequest extends WorkspaceRequest { changelist: number; shelfRevision?: string }
 export interface InspectRequest extends WorkspaceRequest { paths?: string[]; includeDiff?: boolean; includeClient?: boolean }
 export interface PrepareRequest extends WorkspaceRequest {
   jiraKey: string; description: string; paths: string[]; allowReopenFromChangelists?: number[]; reuseChangelist?: number;
@@ -601,10 +602,48 @@ export interface ReviewOperation {
   verifyWrite(): Promise<void>;
   writableRoots: WritableRoots;
   write(step: string, args: string[], options?: {
-    apply?(output: P4Record[]): void; stdin?: string; atomic?(): Promise<void>; onRejected?(): void;
+    apply?(output: P4Record[]): void; stdin?: string; atomic?(): Promise<void>; onRejected?(): void; beforeLaunch?(): Promise<void>;
   }): Promise<void>;
   reconcile(step: string, verify: () => Promise<boolean>): Promise<void>;
 }
+const revertUnitStep = 'revert shelved unit';
+
+export async function finishPostShelveRevert(op: ReviewOperation) {
+  const { receipt, workspace, run, reconcile, save } = op;
+  const record = receipt.postShelveRevert;
+  const unit = record?.inFlight;
+  if (!record || !unit || record.shelfRevision !== receipt.shelf?.version) return;
+  const verify = async () => {
+    const live = new Set((await opened(workspace, run, unit.map(file => file.path))).map(file => file.path));
+    return (await Promise.all(unit.map(async file => !live.has(file.path) && await workspace.digest(file.path) === file.baselineDigest))).every(Boolean);
+  };
+  if (receipt.pending?.step === revertUnitStep) await reconcile(revertUnitStep, verify);
+  if (receipt.pending || receipt.last?.step !== revertUnitStep || receipt.last.outcome === 'rejected' || !await verify()) {
+    throw new Error('Unable to verify the reverted P4 files');
+  }
+  record.files.push(...unit);
+  record.revertedAt = Date.now();
+  delete record.inFlight;
+  await save();
+}
+
+function revertUnits(files: ReviewFile[]) {
+  const byDepot = new Map(files.map(file => [file.depotFile, file]));
+  const seen = new Set<string>();
+  return files.flatMap(file => {
+    if (seen.has(file.depotFile)) return [];
+    seen.add(file.depotFile);
+    if (!file.action.startsWith('move/') && !file.movedFile) return [[file]];
+    const peer = file.movedFile && byDepot.get(file.movedFile);
+    if (!peer || peer === file || seen.has(peer.depotFile) || peer.movedFile !== file.depotFile ||
+        !file.action.startsWith('move/') || peer.action !== (file.action === 'move/add' ? 'move/delete' : 'move/add')) {
+      throw new Error('Incomplete move pair in the verified P4 shelf');
+    }
+    seen.add(peer.depotFile);
+    return [[file, peer]];
+  });
+}
+
 function blockedShelf(changelist: number, error: unknown): ShelfResult {
   return { status: 'blocked', changelist, blocker: reason(error) };
 }
@@ -753,7 +792,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           const receipt: ReviewReceipt = existing ?? { version: 1, id: binding.id, root: workspace.root, identity: who };
           (receipt.identity as WorkspaceIdentity).stream ??= who.stream;
           const save = () => checkpoint(receipt);
-          const write: ReviewOperation['write'] = async (step, args, { apply, stdin, atomic, onRejected } = {}) => {
+          const write: ReviewOperation['write'] = async (step, args, { apply, stdin, atomic, onRejected, beforeLaunch } = {}) => {
             if (receipt.pending) throw new Error('Unresolved P4 command: ' + receipt.pending.step);
             if (!sameIdentity(who, await identity(rawRun))) throw new Error('P4 server, client or account changed');
             if (receipt.changelist && !receipt.finished) {
@@ -765,7 +804,10 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             const intent = { step, args };
             const beginWrite = async () => {
               receipt.pending = intent;
-              await save().catch(error => { throw rejectBeforeLaunch(error); });
+              try {
+                await save();
+                await beforeLaunch?.();
+              } catch (error) { throw rejectBeforeLaunch(error); }
             };
             let output: P4Record[] = [];
             try {
@@ -979,6 +1021,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           planned.preparedDigests = await workspaceDigests(workspace, preparedPaths);
           planned.replaceShelfPending = true;
           delete receipt.shelf;
+          delete receipt.postShelveRevert;
           await save();
         }
         if (!receipt.baseline) {
@@ -1098,6 +1141,92 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             ...(skippedDiffs ? { skippedDiffs } : {}) };
         });
       } catch (error) { return blockedShelf(input.changelist, error); }
+    },
+    async revertAfterShelve(input: RevertAfterShelveRequest): Promise<MekaReviewLocalRevertReceipt> {
+      const reverted = new Set<string>();
+      let selected: string[] = [];
+      try {
+        return await review(input, async op => {
+          const { workspace, run, receipt, binding, signal, writableRoots, write } = op;
+          const cl = positive(input.changelist);
+          const { shelf, submittedChangelist, finished } = receipt;
+          const { preparedDigests, swarmPublication } = receipt as PrepareReceipt;
+          if (receipt.changelist !== cl || !shelf || (input.shelfRevision !== undefined && input.shelfRevision !== shelf.version) ||
+              shelf.digestFormat !== 'lf' || submittedChangelist || finished || !preparedDigests) {
+            throw new Error('A verified pending P4 shelf and prepared file digests are required');
+          }
+          if (!swarmPublication || swarmPublication.shelfVersion !== shelf.version || !swarmPublication.reviewId) {
+            throw new Error('A Swarm review for the current P4 shelf is required');
+          }
+          const verifyShelf = async () => {
+            if (binding.shelfVersions && shelf.serverVersion !== await binding.shelfVersions.readVersion({ receipt, signal })) {
+              throw new Error('Shelf version changed before local revert could be verified');
+            }
+            await describeShelf(run, receipt, shelf);
+          };
+          selected = shelf.files.map(file => file.path);
+          await verifyShelf();
+          const invalidateIndex = () => invalidateP4SubmittedReview({ journalDirectory: binding.journalDirectory, root: workspace.root,
+            identity: receipt.identity, writableRoots, assertCurrent: () => assertCurrent({ ...options, signal }) }, { changelist: cl }).catch(() => undefined);
+          await finishPostShelveRevert(op);
+          if (receipt.pending) throw new Error('An earlier P4 command has an unresolved outcome');
+          const record = receipt.postShelveRevert ??= { shelfRevision: shelf.version, revertedAt: Date.now(), files: [] };
+          if (record.shelfRevision !== shelf.version) throw new Error('The local revert receipt belongs to a different shelf');
+          for (const file of record.files) reverted.add(file.path);
+          if (reverted.size) await invalidateIndex();
+          const verifyUnit = async (unit: ReviewFile[], proofs?: PostShelveRevertFile[]) => {
+            const live = new Map((await opened(workspace, run, undefined, cl)).map(file => [file.path, file]));
+            const checked = await Promise.all(unit.map(async (file, index) => {
+              const current = live.get(file.path);
+              if (!current || current.conflict || current.lockedBy || current.action !== file.action || current.filetype !== file.filetype ||
+                  current.depotFile !== file.depotFile || current.movedFile !== file.movedFile || !Object.hasOwn(preparedDigests, file.path)) return null;
+              const digest = await workspace.digest(file.path).catch(() => undefined);
+              const have = Number(current.haveRev ?? 0);
+              if (digest === undefined || digest !== preparedDigests[file.path] || (digest === null) !== file.action.endsWith('delete') ||
+                  !Number.isSafeInteger(have) || have < 0 || (proofs && have !== proofs[index].have) ||
+                  (!have && !['add', 'move/add', 'branch', 'integrate', 'import'].includes(file.action))) return null;
+              return { path: file.path, beforeDigest: digest, have };
+            }));
+            return checked.every(value => value !== null) ? checked : null;
+          };
+          for (const unit of revertUnits(shelf.files)) {
+            signal.throwIfAborted();
+            if (unit.some(file => reverted.has(file.path))) continue;
+            const checked = await verifyUnit(unit);
+            if (!checked) continue;
+            const proofs = await Promise.all(checked.map(async (file, index): Promise<PostShelveRevertFile> => ({ ...file,
+              baselineDigest: file.have ? await depotDigest(run, unit[index].depotFile + '#' + file.have) : null,
+            })));
+            record.inFlight = proofs;
+            let drifted = false;
+            try {
+              await write(revertUnitStep, ['revert', '-w', '-c', String(cl), '--', ...unit.map(file => file.depotFile)], {
+                beforeLaunch: async () => {
+                  if (await verifyUnit(unit, proofs)) return;
+                  drifted = true;
+                  throw new Error('P4 checkout or local bytes changed before revert');
+                },
+                onRejected: () => { delete record.inFlight; },
+              });
+            } catch (error) {
+              if (drifted && !receipt.pending) continue;
+              throw error;
+            }
+            await finishPostShelveRevert(op);
+            const firstRevert = reverted.size === 0;
+            for (const file of unit) reverted.add(file.path);
+            if (firstRevert) await invalidateIndex();
+          }
+          await verifyShelf();
+          const skippedFiles = selected.filter(file => !reverted.has(file));
+          return { status: skippedFiles.length ? reverted.size ? 'partial' : 'skipped' : 'reverted', revertedCount: reverted.size,
+            ...(skippedFiles.length ? { skippedFiles } : {}) };
+        });
+      } catch (error) {
+        const skippedFiles = selected.filter(file => !reverted.has(file));
+        return { status: reverted.size ? 'partial' : 'failed', revertedCount: reverted.size, ...(skippedFiles.length ? { skippedFiles } : {}),
+          error: reason(error) };
+      }
     },
     async cleanupAfterSubmit(input: CleanupRequest): Promise<CleanupResult> {
       try {

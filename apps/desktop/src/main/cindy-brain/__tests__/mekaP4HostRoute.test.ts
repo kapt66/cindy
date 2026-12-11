@@ -661,8 +661,16 @@ async function reviewFixture(action: 'edit' | 'delete' = 'edit', initialCl = 'de
       client: who.clientName, depotFile0: depot, action0: action, type0: 'text' }];
     if (command === 'describe' && flag === '-s') return [{ change: last, status: 'submitted' }];
     if (command === 'files') return [{ depotFile: depot, change: '40', action, type: 'text', rev: '2' }];
-    if (command === 'revert') { cl = ''; return []; }
-    if (command === 'sync') { haveRev = action === 'delete' ? '0' : '2'; return []; }
+    if (command === 'revert') {
+      if (flag === '-w') await writeFile(disk, 'base');
+      cl = '';
+      return [];
+    }
+    if (command === 'sync') {
+      haveRev = action === 'delete' ? '0' : '2';
+      if (flag !== '-k' && action === 'edit') await writeFile(disk, shelves.get('40')!);
+      return [];
+    }
     if (command === 'print') { await writeFile(args[3], last.includes('@=') ? shelves.get(last.split('@=')[1])! : 'base'); return []; }
     throw new Error('Unexpected fixture command ' + JSON.stringify(args));
   });
@@ -681,7 +689,7 @@ async function reviewFixture(action: 'edit' | 'delete' = 'edit', initialCl = 'de
 }
 
 
-it('links the native publication journal to a PSB run for later cleanup', async () => {
+it.each([false, true])('links native publication to PSB for later cleanup (local revert: %s)', async restore => {
   const h = await reviewFixture();
   vi.stubGlobal('fetch', vi.fn(async (raw: string | URL | Request, init?: RequestInit) => {
     if (init?.method === 'GET') return Response.json({ reviews: [] });
@@ -705,19 +713,37 @@ it('links the native publication journal to a PSB run for later cleanup', async 
   const indexed = { journalDirectory: h.deps.journalDirectory, root: input.directory, writableRoots: await snapshotWritableRoots([input.directory]),
     identity: { server: '|p4.example:1666', client: 'client', owner: 'user' } };
   await expect(findActiveP4SubmittedReviews(indexed)).resolves.toHaveLength(1);
+  if (restore) {
+    await expect(publication.revertAfterShelve(ctx)).resolves.toMatchObject({ status: 'failed', revertedCount: 0 });
+    expect(h.execP4.mock.calls.some(([args]) => args[0] === 'revert')).toBe(false);
+  }
   await publication.bindRun(h.run.id, ctx);
   await publication.bindRun(h.run.id, ctx);
+  if (restore) {
+    const beforeDispatch = vi.fn();
+    await expect(publication.revertAfterShelve({ signal: new AbortController().signal, beforeDispatch })).resolves.toEqual({ status: 'reverted', revertedCount: 1 });
+    expect(beforeDispatch).toHaveBeenCalled();
+    expect(h.execP4.mock.calls.filter(([args]) => args[0] === 'revert').map(([args]) => args))
+      .toEqual([['revert', '-w', '-c', '31', '--', '//depot/a.txt']]);
+    expect(await readFile(h.disk, 'utf8')).toBe('base');
+    expect(h.shelves.get('31')).toBe('first');
+    await expect(findActiveP4SubmittedReviews(indexed)).resolves.toEqual([]);
+  }
   h.run.clNumber = externalP4Review.changelist;
   h.run.reviewId = externalP4Review.reviewId;
   h.run.pipelineStage = 'local_cleaning';
   h.run.submittedChangelist = 40;
   h.run.fileDigests = externalP4Review.fileDigests;
-  h.shelves.set('40', await readFile(h.disk, 'utf8'));
+  h.shelves.set('40', 'first');
   await expect(h.invoke('cleanup_after_submit', {
     changelist: 31, submittedChangelist: 40, expectedDigests: externalP4Review.fileDigests,
   })).resolves.toMatchObject({ ok: true, result: { status: 'completed' } });
   await expect(findActiveP4SubmittedReviews(indexed)).resolves.toEqual([]);
   expect(h.execP4.mock.calls.filter(([args]) => args[0] === 'change' && args[1] === '-i')).toHaveLength(1);
+  if (restore) {
+    expect(h.execP4.mock.calls.filter(([args]) => args[0] === 'sync').map(([args]) => args)).toEqual([['sync', h.disk + '#2']]);
+    expect(await readFile(h.disk, 'utf8')).toBe('first');
+  }
 });
 
 const runBinding = { type: 'host-request', kind: 'meka-p4', action: 'review_run_binding', runId: 'run' };

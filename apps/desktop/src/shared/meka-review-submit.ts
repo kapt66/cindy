@@ -243,6 +243,7 @@ export interface MekaReviewSubmitBatchRequest {
   submitSummary?: string;
   reviewers?: string[];
   autoMerge?: boolean;
+  revertP4AfterShelve?: boolean;
   extraRemoteProjectIds?: string[];
   ownerApprovalRequested?: boolean;
   items: MekaReviewSubmitBatchItem[];
@@ -256,6 +257,15 @@ export interface MekaReviewExternalP4Review {
   depotRoot?: string;
   fileDigests?: Record<string, string>;
   diffStats?: { addedLines: number; deletedLines: number };
+}
+
+export type MekaReviewLocalRevertStatus = 'reverted' | 'partial' | 'skipped' | 'failed';
+
+export interface MekaReviewLocalRevertReceipt {
+  status: MekaReviewLocalRevertStatus;
+  revertedCount: number;
+  skippedFiles?: string[];
+  error?: string;
 }
 
 export interface MekaReviewSubmitBatchRunReceipt {
@@ -283,6 +293,7 @@ export interface MekaReviewSubmitBatchRunReceipt {
   trackingUrl?: string;
   publishStatus?: 'created' | 'failed';
   publishError?: string;
+  localRevert?: MekaReviewLocalRevertReceipt;
   psbStatus?: 'queued' | 'failed';
   psbError?: string;
 }

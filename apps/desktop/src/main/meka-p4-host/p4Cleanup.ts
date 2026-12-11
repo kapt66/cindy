@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { detectDigestDrift, exclusiveType, type FileDigests } from './p4Guards.js';
 import { containsPath, readBounded } from './p4WorkspaceFiles.js';
 import { withPrivateReviewDirectory, type CleanupFile } from './p4ReviewJournal.js';
-import { changeForm, createdChange, depotDigest, describeShelf, opened, positive, reason, spec, type P4Record, type ReviewOperation, type ShelfRequest } from './p4AtomicRunner.js';
+import { changeForm, createdChange, depotDigest, describeShelf, finishPostShelveRevert, opened, positive, reason, spec, type P4Record, type ReviewOperation, type ShelfRequest } from './p4AtomicRunner.js';
 
 export interface CleanupRequest extends ShelfRequest { submittedChangelist: number; expectedDigests: FileDigests; backupDir?: string }
 export interface CleanupResult {
@@ -51,6 +51,9 @@ export async function cleanup(input: CleanupRequest, op: ReviewOperation): Promi
     await verifyShelfVersion();
     await describeShelf(run, receipt, shelf);
     await verifyShelfVersion();
+    await finishPostShelveRevert(op);
+    const postRevert = receipt.postShelveRevert?.shelfRevision === shelf.version
+      ? new Map(receipt.postShelveRevert.files.map(file => [file.path, file])) : new Map();
     const old = receipt.changelist!;
     const members = await opened(workspace, run, undefined, old);
     for (const member of members) {
@@ -116,8 +119,9 @@ export async function cleanup(input: CleanupRequest, op: ReviewOperation): Promi
         const { raw: digest, review } = await workspace.reviewDigests(file.path, file.filetype);
         const before = recorded.get(file.path);
         const expected = shelf.digests[file.path];
+        const reverted = postRevert.get(file.path);
         const changed = (shelf.digestFormat === 'lf' ? review : digest) !== expected;
-        const backup = digest !== null && changed ? await saveBackup(file.path, digest) : undefined;
+        const backup = !reverted && digest !== null && changed ? await saveBackup(file.path, digest) : undefined;
         const [revision] = await run(['files', file.depotFile + '@=' + submitted.changelist]);
         if (revision?.depotFile !== file.depotFile || revision.change !== String(submitted.changelist) ||
             revision.action !== file.action || revision.type !== file.filetype) throw new Error('Submitted file identity or action differs from review');
@@ -129,6 +133,21 @@ export async function cleanup(input: CleanupRequest, op: ReviewOperation): Promi
         const state = await readState(file), target = deleted ? 0 : positive(revision.rev), have = Number(state.haveRev ?? 0);
         if (!Number.isSafeInteger(have) || have < 0 || have > positive(revision.rev) || (before && ![before.have, before.target].includes(have))) {
           throw new Error('Client revision changed');
+        }
+        if (reverted) {
+          if (state.action || state.movedFile || (have !== reverted.have && have !== target)) {
+            throw new Error('File opened again or client revision changed after local revert');
+          }
+          const targetDigest = before?.syncAfterRevert ? before.syncAfterRevert.targetDigest
+            : deleted ? null : await depotDigest(run, file.depotFile + '@=' + submitted.changelist);
+          if (digest !== (have === target ? targetDigest : reverted.baselineDigest)) {
+            throw new Error('Local bytes changed after revert; sync skipped to preserve the file');
+          }
+          const plan: CleanupFile = before ?? { path: file.path, depotFile: file.depotFile, originalAction: file.action, originalMovedFile: file.movedFile,
+            have: reverted.have, target, digest: reverted.baselineDigest, syncAfterRevert: { targetDigest } };
+          if (!plan.syncAfterRevert || plan.target !== target) throw new Error('Local revert cleanup plan changed');
+          plans.push(plan);
+          continue;
         }
         const retained = receipt.continuationCl && state.change === String(receipt.continuationCl);
         if (state.action && (retained ? state.action !== before?.nextAction : state.change !== String(old) || state.action !== file.action)) {
@@ -177,8 +196,36 @@ export async function cleanup(input: CleanupRequest, op: ReviewOperation): Promi
     async function verifyBytes(plan: CleanupFile) {
       if (await workspace.digest(plan.path) !== plan.digest) throw new Error('Local bytes changed during cleanup');
     }
+    async function verifySyncedRevert(plan: CleanupFile) {
+      const state = await readState(plan);
+      return !state.action && !state.movedFile && Number(state.haveRev ?? 0) === plan.target &&
+        await workspace.digest(plan.path) === plan.syncAfterRevert!.targetDigest;
+    }
+    async function syncRevertedFile(plan: CleanupFile) {
+      const step = 'sync reverted file ' + plan.path;
+      const synced = () => verifySyncedRevert(plan);
+      await reconcile(step, synced);
+      if (receipt.pending?.step === step) throw new Error('Cannot verify outcome of ' + step);
+      if (!await synced()) {
+        if (plan.progress?.includes('synced')) throw new Error('Previously verified workspace state changed: ' + step);
+        const name = spec(await workspace.pathFor(plan.path));
+        await write(step, ['sync', name + (plan.target ? '#' + plan.target : '#none')], { beforeLaunch: async () => {
+          const state = await readState(plan);
+          if (state.action || state.movedFile || Number(state.haveRev ?? 0) !== plan.have) {
+            throw new Error('Checkout state changed before syncing the reverted file');
+          }
+          await verifyBytes(plan);
+        } });
+        if (!await synced()) throw new Error('Unable to verify ' + step);
+      }
+      if (!plan.progress?.includes('synced')) {
+        (plan.progress ??= []).push('synced');
+        await save();
+      }
+    }
     async function processFile(plan: CleanupFile) {
       activeFile = plan.path;
+      if (plan.syncAfterRevert) return syncRevertedFile(plan);
       await verifyBytes(plan);
       const state = () => readState(plan);
       const name = spec(await workspace.pathFor(plan.path));
@@ -213,7 +260,7 @@ export async function cleanup(input: CleanupRequest, op: ReviewOperation): Promi
       }
       await verifyBytes(plan);
     }
-    const pendingPlan = plans.find(p => ['close old checkout', 'update have revision', 'open continuation']
+    const pendingPlan = plans.find(p => ['close old checkout', 'update have revision', 'open continuation', 'sync reverted file']
       .some(step => receipt.pending?.step === step + ' ' + p.path));
     if (receipt.pending && !pendingPlan) throw new Error('Unresolved P4 command: ' + receipt.pending.step);
     if (pendingPlan) await processFile(pendingPlan);
@@ -222,6 +269,10 @@ export async function cleanup(input: CleanupRequest, op: ReviewOperation): Promi
     if ((await opened(workspace, run, undefined, old)).length) throw new Error('Old changelist is no longer empty');
     for (const plan of plans) {
       activeFile = plan.path;
+      if (plan.syncAfterRevert) {
+        if (!await verifySyncedRevert(plan)) throw new Error('Final reverted file state was not verified');
+        continue;
+      }
       await verifyBytes(plan);
       const state = await readState(plan);
       if (Number(state.haveRev ?? 0) !== plan.target || state.movedFile ||

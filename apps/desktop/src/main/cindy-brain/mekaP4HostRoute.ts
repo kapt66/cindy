@@ -11,7 +11,7 @@ import { parsePluginInstanceId } from '../../shared/pluginIdentity.js';
 import { verifyInstalledMarketManifest, type InstalledMarketManifestIdentity } from '../plugin-market/installedManifestIdentity.js';
 import type { MarketInstallationLookup } from './connectionAudienceResolver.js';
 import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
-import type { MekaReviewExternalP4Review } from '../../shared/meka-review-submit.js';
+import type { MekaReviewExternalP4Review, MekaReviewLocalRevertReceipt } from '../../shared/meka-review-submit.js';
 import { snapshotWritableRoots, withReviewJournal, type ReviewReceipt, type WritableRoots } from '../meka-p4-host/p4ReviewJournal.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { readPsbSessionProjectId } from '../../shared/psb-remote-project.js';
@@ -464,11 +464,13 @@ export interface NativeP4ReviewInput {
   swarmReviewers: string[]; depotRoot?: string;
 }
 export type NativeP4ReviewResult =
-  | { status: 'created'; externalP4Review: MekaReviewExternalP4Review; bindRun(runId: string, ctx: PublishContext): Promise<void> }
+  | { status: 'created'; externalP4Review: MekaReviewExternalP4Review; bindRun(runId: string, ctx: PublishContext): Promise<void>;
+      revertAfterShelve(ctx: PublishContext): Promise<MekaReviewLocalRevertReceipt> }
   | { status: 'failed'; changelist: number };
 
 type RunReviewJournal = ReviewReceipt & { publicationJournalId?: string };
 const nativePublications = new Set<string>();
+let nativeReverts: Promise<unknown> = Promise.resolve();
 
 async function resolveRunReviewKey(directory: string, roots: WritableRoots, id: string, root: string) {
   return withReviewJournal(directory, id, roots, async (entry: RunReviewJournal | undefined) => {
@@ -482,7 +484,7 @@ async function resolveRunReviewKey(directory: string, roots: WritableRoots, id: 
 export async function publishNativeP4Review(deps: NativeReviewDeps, input: NativeP4ReviewInput,
   ctx: PublishContext, assertCanSubmit?: () => Promise<void>): Promise<NativeP4ReviewResult> {
   const { originSessionId, sessionId, directory } = input;
-  const revalidate = async () => {
+  const revalidate = async (ctx: PublishContext) => {
     const group = await collectCandidateWorkspaces(deps, originSessionId, ctx.beforeDispatch, false, true);
     const source = group?.localCandidates.find(candidate => candidate.canonicalDir === directory && candidate.sessionId === sessionId);
     const session = source && await deps.session(sessionId);
@@ -497,7 +499,7 @@ export async function publishNativeP4Review(deps: NativeReviewDeps, input: Nativ
   if (nativePublications.has(lock)) throw new Error('P4 review publication is already in progress');
   nativePublications.add(lock);
   try {
-    await revalidate();
+    await revalidate(ctx);
     const cli = typeof deps.cli === 'function' ? await deps.cli() : deps.cli;
     const workspace = await bindWorkspace(directory, directory);
     ctx.beforeDispatch();
@@ -508,7 +510,7 @@ export async function publishNativeP4Review(deps: NativeReviewDeps, input: Nativ
     ])).digest('hex');
     const review = { id, journalDirectory: deps.journalDirectory };
     const runner = createP4AtomicRunner({ execP4: deps.execP4, cli, authorizedRoot: directory, workspace, review,
-      isCurrent: () => { ctx.beforeDispatch(); return true; }, signal: ctx.signal, revalidate, revalidateWrite: assertCanSubmit });
+      isCurrent: () => { ctx.beforeDispatch(); return true; }, signal: ctx.signal, revalidate: () => revalidate(ctx), revalidateWrite: assertCanSubmit });
     const generation = await runner.readReviewGeneration({ directory });
     const changelist = generation.shelf && generation.changelist ? generation.changelist : (await runner.prepareCl({
       directory, jiraKey: input.jiraKey, description: input.description, paths, allowReopenFromChangelists: input.allowReopenFromChangelists,
@@ -521,6 +523,7 @@ export async function publishNativeP4Review(deps: NativeReviewDeps, input: Nativ
       depotRoot: input.depotRoot?.startsWith('//') ? input.depotRoot : undefined,
       fileDigests: Object.fromEntries(Object.entries(shelf.fileDigests).map(([file, digest]) => [file, digest ?? emptyFileDigest])),
       diffStats: { addedLines, deletedLines } };
+    let boundRun = false;
     return { status: 'created', externalP4Review, async bindRun(runId, bindingCtx) {
       bindingCtx.beforeDispatch();
       const roots = await snapshotWritableRoots([directory, ...(cli?.writableRoots ?? [])]);
@@ -541,6 +544,16 @@ export async function publishNativeP4Review(deps: NativeReviewDeps, input: Nativ
           changelist, publicationJournalId: id };
         await checkpoint(alias);
       });
+      bindingCtx.beforeDispatch();
+      boundRun = true;
+    }, async revertAfterShelve(revertCtx) {
+      if (!boundRun) return { status: 'failed', revertedCount: 0, error: 'The P4 review is not bound to a PSB run' };
+      const revertRunner = createP4AtomicRunner({ execP4: deps.execP4, cli, authorizedRoot: directory, workspace, review,
+        isCurrent: () => { revertCtx.beforeDispatch(); return true; }, signal: revertCtx.signal,
+        revalidate: () => revalidate(revertCtx), revalidateWrite: assertCanSubmit });
+      const reverted = nativeReverts.then(() => revertRunner.revertAfterShelve({ directory, changelist, shelfRevision: shelf.shelfRevision }));
+      nativeReverts = reverted.catch(() => undefined);
+      return reverted;
     } };
   } finally { nativePublications.delete(lock); }
 }

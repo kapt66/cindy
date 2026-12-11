@@ -140,7 +140,7 @@ const saveDiagnostics = z.strictObject({ format: z.enum(['markdown', 'json']), c
 const batch = z.strictObject({
   originSessionId: id, jiraKey: key, jiraTitle: z.string().max(1000).optional(), submitSummary: z.string().max(1000).optional(), requestId,
   reviewers: z.array(z.string().max(254)).max(20).optional(), autoMerge: z.boolean().optional(),
-  extraRemoteProjectIds, ownerApprovalRequested,
+  extraRemoteProjectIds, ownerApprovalRequested, revertP4AfterShelve: z.boolean().optional(),
   items: z.array(z.strictObject({ ...repository, sessionId: id, sourceKind, displayName: key.optional(),
     rootCheckout: z.boolean().optional(), selectedPaths: z.array(filePath).min(1).max(4096),
     submitSummary: z.string().max(200).transform(summary => summary.replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim()).optional(),

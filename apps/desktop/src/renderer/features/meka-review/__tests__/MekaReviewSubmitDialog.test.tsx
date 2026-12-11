@@ -23,6 +23,7 @@ import { MekaReviewSubmitDialog } from '../MekaReviewSubmitDialog';
 import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
 import { TASK_TIMEOUT_MS } from '../asyncTasks';
 import { openMekaReviewDialog } from '../openMekaReviewDialog';
+import { P4_REVERT_PREFERENCE_KEY } from '../p4RevertPreference';
 import {
   readReviewSubmitSessionDraft, REVIEW_SUBMIT_SESSION_DRAFT_KEY, saveReviewSubmitSessionDraft,
   __testing as draftTesting,
@@ -47,6 +48,9 @@ vi.mock('react-i18next', () => ({
       (fallback ?? key).replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')),
   }),
 }));
+
+const P4_REVERT_OPTION = 'P4 提审后还原本地文件（仅保留 Shelve）';
+const REMOTE_P4_REVERT_OPTION = 'P4 提审后还原远程设备上的文件（仅保留 Shelve）';
 
 const jira = { key: 'SAGA2-101', summary: '登录态偶发失效', status: '处理中', assignee: '林岚' };
 const otherJira = { key: 'SAGA2-102', summary: '检查退出流程', status: '待办', assignee: '陈晨' };
@@ -176,6 +180,68 @@ async function selectLocalFile(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('MekaReviewSubmitDialog', () => {
+  it('defaults to reverting local P4 files and persists opt-out across reopening', async () => {
+    const { user } = renderDialog();
+    const option = () => screen.getByRole<HTMLInputElement>('checkbox', { name: P4_REVERT_OPTION });
+    await screen.findByRole('checkbox', { name: P4_REVERT_OPTION });
+    expect(option().checked).toBe(true);
+    await user.click(option());
+    expect(localStorage.getItem(P4_REVERT_PREFERENCE_KEY)).toBe('false');
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    await user.click(screen.getByRole('button', { name: '打开提审' }));
+    await screen.findByRole('checkbox', { name: P4_REVERT_OPTION });
+    expect(option().checked).toBe(false);
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    expect(bridge.submitBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ revertP4AfterShelve: false }));
+  });
+
+  it.each([true, false])('omits the revert setting in Git-only submissions (P4 candidate: %s)', async (hasP4Candidate) => {
+    bridge.listCandidates.mockImplementation(async ({ scope }) => ({ ...candidates,
+      candidates: scope === 'local' ? hasP4Candidate ? [local] : [] : [root],
+    }));
+    const { user } = renderDialog();
+    await screen.findByText(root.displayName);
+    await selectJira(user);
+    await selectReviewer(user);
+    expect(Boolean(screen.queryByRole('checkbox', { name: P4_REVERT_OPTION }))).toBe(hasP4Candidate);
+    await user.click(within(repoRow(root.displayName)).getByRole('button', { name: '选择文件' }));
+    await user.click(screen.getByRole('checkbox', { name: 'auth/token.ts' }));
+    await user.click(screen.getByRole('button', { name: '确认选择（1 / 1）' }));
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    expect(bridge.submitBatch).toHaveBeenCalledTimes(1);
+    expect(bridge.submitBatch.mock.calls[0][0]).not.toHaveProperty('revertP4AfterShelve');
+  });
+
+  it.each([
+    { status: 'reverted', detail: '已还原本地文件（仅保留 Shelve）', warning: false },
+    { status: 'partial', detail: '已还原 1 个文件，跳过 2 个', warning: true },
+    { status: 'failed', detail: '还原失败，剩余本地文件已保留', warning: true },
+    { status: 'skipped', detail: '未还原本地文件', warning: false },
+  ] as const)('shows the P4 revert receipt for $status', async ({ status, detail, warning }) => {
+    bridge.submitBatch.mockResolvedValueOnce({ ...submitted, runs: [{
+      runId: 'p4-1', repoKey: local.repoKey, targetKey: local.targetKey, attached: false,
+      pipelineStage: 'waiting_human_approval', reviewId: '42', changelistId: '123',
+      localRevert: { status, revertedCount: status === 'reverted' || status === 'partial' ? 1 : 0,
+        ...(status === 'partial' && { skippedFiles: ['one.ts', 'two.ts'] }) },
+    }] });
+    const { user, onClose } = renderDialog();
+    await screen.findByText(local.displayName);
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    expect(bridge.submitBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ revertP4AfterShelve: true }));
+    const card = within((await screen.findByRole('heading', { name: local.displayName })).closest('li')!);
+    expect(card.getByText(detail)).toBeTruthy();
+    expect(card.getByText('Swarm #42')).toBeTruthy();
+    if (warning) expectToast('warning', 'P4 文件未全部还原，请查看仓库回执。');
+    else expect(toast.warning).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   const submittedGitRepo: MekaReviewCandidateRepo = { ...root, changedFiles: [{
     ...root.changedFiles[0], submittedReview: { branch: 'review/token', commitSha: 'abc', mergeRequestIid: '42' },
   }] };
@@ -1805,19 +1871,25 @@ describe('MekaReviewSubmitDialog', () => {
     const deviceId = sharedTaskHostPeer('task-1', 'host-device');
     bridge.availability.mockResolvedValue({ available: true, collabAccessMode: 'exclusive',
       addRepoRequiresApproval: true, submitRequiresApproval: true });
+    localStorage.setItem(P4_REVERT_PREFERENCE_KEY, 'true');
+    const readStorage = vi.spyOn(Storage.prototype, 'getItem');
+    const writeStorage = vi.spyOn(Storage.prototype, 'setItem');
     bridge.submitBatch.mockReturnValueOnce(new Promise(() => undefined));
     const user = userEvent.setup();
     render(<MekaReviewSubmitDialogHost />);
     act(() => openMekaReviewDialog({ sessionId: 'session-1', deviceId }));
     await screen.findByText('GameDepot');
+    const revert = screen.getByRole<HTMLInputElement>('checkbox', { name: REMOTE_P4_REVERT_OPTION });
+    expect(revert.checked).toBe(false);
     await selectJira(user);
     await selectReviewer(user);
     await selectLocalFile(user);
     const submit = screen.getByRole('button', { name: '发起提审' });
     await user.click(submit);
     expect(bridge.submitBatch).not.toHaveBeenCalled();
+    expect(screen.getByText('将保留房主设备上的 P4 本地修改。')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '发送请求' }));
-    expect(bridge.submitBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId, ownerApprovalRequested: true }));
+    expect(bridge.submitBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId, ownerApprovalRequested: true, revertP4AfterShelve: false }));
     expect(screen.getByText('正在等待房主确认…')).toBeTruthy();
     expect(screen.getByRole('button', { name: '诊断' })).toHaveProperty('disabled', false);
     await user.click(screen.getByRole('button', { name: '取消请求' }));
@@ -1825,9 +1897,14 @@ describe('MekaReviewSubmitDialog', () => {
     expect(submit).toHaveProperty('disabled', false);
     expect(toast.warning).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
+    await user.click(revert);
     await user.click(submit);
+    expect(screen.getByText('将在房主设备上还原已 Shelve 的 P4 文件。')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '发送请求' }));
     expect(bridge.submitBatch).toHaveBeenCalledTimes(2);
+    expect(bridge.submitBatch).toHaveBeenLastCalledWith(expect.objectContaining({ revertP4AfterShelve: true }));
+    expect(readStorage).not.toHaveBeenCalledWith(P4_REVERT_PREFERENCE_KEY);
+    expect(writeStorage.mock.calls.some(([key]) => key === P4_REVERT_PREFERENCE_KEY)).toBe(false);
     expect(screen.getByRole('heading', { name: '提审已提交' })).toBeTruthy();
   });
 

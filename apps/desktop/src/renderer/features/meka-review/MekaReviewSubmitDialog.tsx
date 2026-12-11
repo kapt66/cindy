@@ -39,6 +39,7 @@ import { MekaReviewReviewerPickerDialog, reviewerEmail } from './MekaReviewRevie
 import { MekaReviewSubmitReceiptView, type MekaReviewSubmitReceipt } from './MekaReviewSubmitReceiptView';
 import { isTaskFailure, REPO_SCAN_DELAYS_MS, useMekaReviewAsyncTasks, useMekaReviewTaskStates, type TaskSlot } from './asyncTasks';
 import { formatMekaReviewApprovalFailure, formatMekaReviewError, formatMekaReviewScanDetail, MekaReviewAnalysisError } from './errorFormatting';
+import { readP4RevertPreference, writeP4RevertPreference } from './p4RevertPreference';
 import { readReviewSubmitSessionDraft, saveReviewSubmitSessionDraft, type ReviewSubmitSessionDraft } from './reviewSubmitSessionDraft';
 import { captureFileSelection, isFileBlocked, numberedChangelist, resolveFileSelection, retainFileSelection, selectedReopenChangelists } from './selectionPolicy';
 import { repoKindLabel, REVIEWERS_MAX } from './types';
@@ -276,6 +277,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const [expandedDetails, setExpandedDetails] = useState(() => new Set<string>());
   const [reviewerOptions, setReviewerOptions] = useState<MekaReviewReviewerOption[]>();
   const [autoMerge, setAutoMerge] = useState(false);
+  const isLocalSession = !deviceId;
+  const [revertP4AfterShelve, setRevertP4AfterShelve] = useState(() => isLocalSession && readP4RevertPreference());
   const [discoveries, setDiscoveries] = useState<Partial<Record<RepoScope, MekaReviewCandidatesResponse>>>({});
   const [showEmptyRepos, setShowEmptyRepos] = useState(false);
   const [showSubmittedRepos, setShowSubmittedRepos] = useState(false);
@@ -293,6 +296,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const reposHeadingId = useId();
   const repoFieldId = useId();
   const autoMergeLabel = t('mekaReviewSubmit.autoMerge', '自动合并');
+  const p4RevertLabel = isLocalSession
+    ? t('mekaReviewSubmit.p4RevertOption', 'P4 提审后还原本地文件（仅保留 Shelve）')
+    : t('mekaReviewSubmit.p4RevertRemoteOption', 'P4 提审后还原远程设备上的文件（仅保留 Shelve）');
 
   const toastTaskFailure = useCallback((slot: TaskSlot) => {
     const failure = tasks.getSnapshot()[slot];
@@ -623,6 +629,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   };
 
   const included = rows.filter(({ paths }) => paths.length > 0);
+  const includesLocalP4 = included.some(({ localP4 }) => localP4);
   const selectedRepoCount = included.length;
   const selectedFileCount = included.reduce((total, { paths }) => total + paths.length, 0);
   const canSubmit = Boolean(permissionsReady && bridge && sessionId && jira && reviewers.length > 0 && selectedRepoCount > 0 &&
@@ -657,6 +664,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         ...(deviceId && { deviceId }),
         ...(extraRemoteProjectIds.length > 0 && { extraRemoteProjectIds }),
         autoMerge,
+        ...(includesLocalP4 && { revertP4AfterShelve }),
         ...(ownerApprovalRequested && { ownerApprovalRequested }),
         reviewers: reviewerEmails,
         items: included.map(({ repo, key, paths }) => {
@@ -683,6 +691,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         }),
       })), (result) => {
       setReceipt({ response: result, fallback });
+      if (result.runs.some(({ localRevert }) => localRevert?.status === 'partial' || localRevert?.status === 'failed')) {
+        toast.warning(t('mekaReviewSubmit.p4RevertWarning', 'P4 文件未全部还原，请查看仓库回执。'));
+      }
       onSubmitted?.(result);
     }).then(() => toastTaskFailure(submitSlot));
   };
@@ -1040,6 +1051,16 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
                 </span>
               </span>
             </label>
+            {rows.some(({ localP4 }) => localP4) && (
+              <label className="flex cursor-pointer items-start gap-2 text-13 text-[var(--text-primary)]">
+                <Checkbox className="mt-0.5" checked={revertP4AfterShelve} disabled={submitting} onChange={(event) => {
+                  const enabled = event.currentTarget.checked;
+                  setRevertP4AfterShelve(enabled);
+                  if (isLocalSession) writeP4RevertPreference(enabled);
+                }} />
+                <span className="font-medium">{p4RevertLabel}</span>
+              </label>
+            )}
           </div>
           <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-4 py-3 sm:px-5">
             <div role="status" title={footerStatus || undefined} className="min-w-0 min-h-4 flex-[1_1_8rem] truncate text-12 leading-4 tabular-nums text-[var(--text-secondary)]">
@@ -1108,6 +1129,13 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             onOpenChange={(open) => { if (!open) setApprovalAction(undefined); }}
             title={t('mekaReviewSubmit.approvalSendTitle', '向房主发送确认请求？')}
             description={t('mekaReviewSubmit.approvalSendDescription', '此操作需要房主确认。发送请求后，你可以随时取消。')}
+            content={approvalAction.type === 'submit' && includesLocalP4 && (
+              <p className="text-13 text-[var(--text-secondary)]">
+                {revertP4AfterShelve
+                  ? t('mekaReviewSubmit.p4RevertApprovalOn', '将在房主设备上还原已 Shelve 的 P4 文件。')
+                  : t('mekaReviewSubmit.p4RevertApprovalOff', '将保留房主设备上的 P4 本地修改。')}
+              </p>
+            )}
             cancelText={t('mekaReviewSubmit.cancel', '取消')}
             confirmText={t('mekaReviewSubmit.approvalSendConfirm', '发送请求')}
             restoreFocusTarget={() => APPROVAL_SLOTS.some((slot) => tasks.getSnapshot()[slot].status === 'loading')

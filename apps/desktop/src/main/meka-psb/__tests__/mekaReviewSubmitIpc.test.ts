@@ -173,12 +173,13 @@ it('publishes a local review and binds its PSB run without an installed workspac
     targetType: 'local_p4', repoKey: 'p4:game', displayName: 'Game', vcsState: 'local_pending', depotRoot: '//depot/game' };
   const externalP4Review = { changelist: 42, reviewId: '35', reviewUrl: 'https://swarm.example.test/reviews/35' };
   const bindRun = vi.fn(async () => {});
+  const revertAfterShelve = vi.fn(async () => ({ status: 'reverted' as const, revertedCount: 1 }));
   mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
   mocks.readOrigin.mockResolvedValue({ originScope });
   mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [candidate], linkedRemoteWorkspaces: [] });
   mocks.scan.mockResolvedValue({ originSessionId: sessionId, results: [{ directory: canonicalDir, hasChanges: true,
     files: [{ path: 'game.ts', action: 'edit', isBinary: false }] }] });
-  mocks.publishP4.mockResolvedValue({ status: 'created', externalP4Review, bindRun });
+  mocks.publishP4.mockResolvedValue({ status: 'created', externalP4Review, bindRun, revertAfterShelve });
   const fetch = vi.fn(async (url: URL, _init?: RequestInit) => Response.json({ data: url.pathname.endsWith('/people') ? { items: [
     { id: 'person', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program'], swarmUsername: 'kai-p4' },
   ] } : url.pathname.endsWith('/candidates/resolve') ? { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] }
@@ -189,13 +190,16 @@ it('publishes a local review and binds its PSB run without an installed workspac
   const detail = 'Line one\nLine two';
   const { targetType, targetKey, repoKey, sourceKind } = candidate;
   await expect(invoke('submit-batch', { originSessionId: sessionId, jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: ['kai@example.invalid'],
+    revertP4AfterShelve: true,
     items: [{ targetType, targetKey, repoKey, sourceKind, sessionId, selectedPaths: ['game.ts'], description: detail }] }))
     .resolves.toMatchObject({ batchId: 'batch-1', psbStatus: 'queued', runs: [{ runId: 'run-42', publishStatus: 'created', psbStatus: 'queued',
-      changelistId: '42', reviewId: '35', reviewUrl: externalP4Review.reviewUrl, trackingUrl: expect.stringContaining('/run-42') }] });
+      changelistId: '42', reviewId: '35', reviewUrl: externalP4Review.reviewUrl, trackingUrl: expect.stringContaining('/run-42'),
+      localRevert: { status: 'reverted', revertedCount: 1 } }] });
   expect(mocks.publishP4).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
     directory: canonicalDir, description: 'SAGA-101 Game update\n\n' + detail, swarmReviewers: ['kai-p4'], paths: ['game.ts'],
   }), expect.anything(), undefined);
   expect(bindRun).toHaveBeenCalledExactlyOnceWith('run-42', expect.anything());
+  expect(revertAfterShelve).toHaveBeenCalledOnce();
   expect(JSON.parse(String(fetch.mock.calls.find(([url]) => url.pathname.endsWith('/runs/batch'))?.[1]?.body)))
     .toMatchObject({ items: [{ externalP4Review }] });
 });
@@ -364,6 +368,8 @@ it('validates the summary and preserves multiline details on the shared submissi
   const item = { sessionId: originSessionId, targetType: 'local_p4', repoKey: 'p4:SAGA', targetKey: 'opaque',
     sourceKind: 'main_session', selectedPaths: ['a.txt'] };
   const input = { originSessionId, jiraKey: 'SAGA-101', deviceId };
+  await expect(invoke('submit-batch', { ...input, revertP4AfterShelve: 'true', items: [item] }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
   await expect(invoke('submit-batch', { ...input, items: [{ ...item, submitSummary: 'x'.repeat(201) }] }))
     .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
   await expect(invoke('submit-batch', { ...input, items: [{ ...item, description: 'x'.repeat(4001) }] }))
@@ -381,11 +387,11 @@ it('validates the summary and preserves multiline details on the shared submissi
   const summary = ' Fix' + String.fromCharCode(10) + ' startup' + String.fromCharCode(0) + ' ';
   const description = 'Details:\r\n\r\n' + 'x'.repeat(3987) + '\u0001';
   expect(description).toHaveLength(4000);
-  await expect(invoke('submit-batch', { ...input, items: [{ ...item, submitSummary: summary, description }] }))
+  await expect(invoke('submit-batch', { ...input, revertP4AfterShelve: true, items: [{ ...item, submitSummary: summary, description }] }))
     .resolves.toMatchObject({ batchId: 'batch' });
   expect(mocks.remoteInvoke).toHaveBeenCalledExactlyOnceWith(deviceId, MCP_APPS_INVOKE, [originSessionId, {
     op: SHARED_MEKA_REVIEW_PROXY_OP, action: 'submit-batch',
-    input: { originSessionId, jiraKey: 'SAGA-101', requestId: expect.any(String), items: [{ ...item, submitSummary: 'Fix startup',
+    input: { originSessionId, jiraKey: 'SAGA-101', revertP4AfterShelve: true, requestId: expect.any(String), items: [{ ...item, submitSummary: 'Fix startup',
       description: 'Details:\n\n' + 'x'.repeat(3987) }] },
   }], expect.anything());
 });

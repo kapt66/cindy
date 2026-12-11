@@ -6,7 +6,7 @@ import {
   createMekaReviewOwnerApprovalError, formatMekaReviewTitle, isP4SubmittedReview, MEKA_REVIEW_VCS_STATES, resolveMekaReviewRepoKind,
   type MekaReviewAddRepoRequest, type MekaReviewAddRepoResponse, type MekaReviewOwnerApprovalRequest,
   type MekaReviewCandidateRepo, type MekaReviewCandidatesResponse, type MekaReviewChangedFile, type MekaReviewFileDiffRequest, type MekaReviewFileDiffResponse,
-  type MekaReviewListAddableReposRequest, type MekaReviewListAddableReposResult,
+  type MekaReviewListAddableReposRequest, type MekaReviewListAddableReposResult, type MekaReviewLocalRevertReceipt,
   type MekaReviewScopeAnalyzeRequest, type MekaReviewScopeAnalyzeResult, type MekaReviewSubmitBatchRunReceipt, type MekaReviewSubmitBridge,
   type MekaReviewScanRepoRequest, type MekaReviewSubmitBatchResponse,
 } from '../../shared/meka-review-submit.js';
@@ -40,6 +40,9 @@ type ReviewOperations = Omit<MekaReviewSubmitBridge, 'onOpenRequested' | 'analyz
   listCandidatesForDiagnostics(input: CandidateRequest, signal: AbortSignal): Promise<MekaReviewCandidatesResponse>;
 };
 type RequestContext = { signal: AbortSignal; beforeDispatch(): void };
+type LocalP4Publication = Omit<Extract<NativeP4ReviewResult, { status: 'created' }>, 'revertAfterShelve'> & {
+  revertAfterShelve?(ctx: RequestContext): Promise<MekaReviewLocalRevertReceipt>;
+};
 type CandidateScanRow = MekaP4CandidateChanges['results'][number] & {
   vcsState?: 'ready' | 'scanning'; errorCode?: string;
 };
@@ -121,7 +124,8 @@ export interface MekaReviewSubmitServiceDeps {
   readCandidateDiff(originSessionId: string, candidate: MekaReviewCandidateRepo, filePath: string,
     context: RequestContext): Promise<MekaReviewFileDiffResponse>;
   scopeAnalyzerDeps(sessionId: string, context: RequestContext): Omit<MekaReviewScopeAnalyzerDeps, 'readCandidateFileDiff'>;
-  publishLocalP4Review?(candidate: MekaReviewCandidateRepo, input: NativeP4ReviewInput, context: RequestContext): Promise<NativeP4ReviewResult>;
+  publishLocalP4Review?(candidate: MekaReviewCandidateRepo, input: NativeP4ReviewInput, context: RequestContext):
+    Promise<LocalP4Publication | Extract<NativeP4ReviewResult, { status: 'failed' }>>;
   notifySubmitted(context: RequestContext): void;
   getRemoteProjectBackend?(): Promise<RemoteProjectBackend>;
   mcprProvider?(context: RequestContext, submoduleGitlinks?: Readonly<Record<string, string>>): McprProvider;
@@ -364,6 +368,14 @@ function psbRegistrationFailure(error: unknown): SubmitBatchFailure {
   return { errorCode: code ?? 'MEKA_REVIEW_INTERNAL', message: detail
     ? 'PSB 提审登记失败：' + detail + '（已创建的评审产物已保留）'
     : 'PSB 提审登记失败，请先核对看板是否已建单。' };
+}
+
+function localRevertFailure(error: unknown) {
+  const timedOut = (isIpcError(error) && error.code === 'MEKA_REVIEW_TIMEOUT') ||
+    (error instanceof Error && error.name === 'TimeoutError');
+  const receipt: MekaReviewLocalRevertReceipt = { status: 'failed', revertedCount: 0,
+    error: timedOut ? '本地 P4 文件还原超时，请检查工作区。' : '无法确认本地 P4 文件已还原，请检查工作区。' };
+  return { receipt, timedOut };
 }
 
 type ServiceAction = MekaReviewAction | 'list-addable-repos' | 'add-repo';
@@ -1088,6 +1100,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
       const exclusive = sharedContext?.collabAccessMode() === 'exclusive';
       if (exclusive) requireApprovalIntent(input);
       const params = exclusive ? structuredClone(input) : input;
+      const revertP4AfterShelve = params.revertP4AfterShelve === true;
       const requestBudget = sharedContext ? 127_000 : reviewTimeouts['submit-batch'];
       const started = performance.now();
       const deadline = started + requestBudget;
@@ -1151,7 +1164,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             const itemSummary = item.submitSummary?.trim() || params.submitSummary?.trim() || undefined;
             return { candidate, identity, selectedPaths, itemSummary, item };
           });
-          const fingerprint = exclusive ? JSON.stringify([jira, projectKey, deviceId, await mapWithConcurrency(selections, 4, async row => {
+          const fingerprint = exclusive ? JSON.stringify([jira, projectKey, deviceId, Boolean(params.revertP4AfterShelve), await mapWithConcurrency(selections, 4, async row => {
             const { candidate, identity, selectedPaths } = row;
             const { changedFiles, scanWarnings: _warnings, ...state } = candidate;
             const files = [...changedFiles].sort((left, right) => left.path.localeCompare(right.path));
@@ -1170,7 +1183,9 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
         if (exclusive) {
           const names = proposed.selections.map(({ candidate, selectedPaths }) => approvalText(candidate.displayName, 96) + '（' + selectedPaths.length + ' 个文件）');
           const fileCount = proposed.selections.reduce((total, row) => total + row.selectedPaths.length, 0);
+          const restoresLocalFiles = revertP4AfterShelve && proposed.selections.some(({ candidate }) => candidate.targetType === 'local_p4');
           const summary = [jiraKey + ' ' + approvalText(proposed.jiraTitle ?? '', 180),
+            ...(restoresLocalFiles ? ['提审后将还原房主本地 P4 文件'] : []),
             names.length + ' 个仓库，共 ' + fileCount + ' 个文件', names.join('、'),
             '自动合并：' + (params.autoMerge ? '开启' : '关闭'), '程序评审人：' + emails.length + ' 位'].join('｜');
           await requestOwnerApproval('submit-batch', params.originSessionId, summary, ctx);
@@ -1185,7 +1200,7 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           const hasItemSummary = params.items.some(item => Boolean(item.submitSummary?.trim()));
           const titleFor = (itemSummary: string | undefined) => itemSummary
             ? formatMekaReviewTitle({ ...params, jiraKey, jiraTitle, submitSummary: itemSummary }) : submitTitle;
-          const localReviews = new Map<string, Extract<NativeP4ReviewResult, { status: 'created' }>>();
+          const localReviews = new Map<string, LocalP4Publication>();
           const failedChangelists = new Map<string, number>();
           const remoteReviews = new Map<string, RemoteProjectReviewReceipt>();
           const publishErrors = new Map<string, string>();
@@ -1383,17 +1398,23 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
           } catch { return failed(unverified()); }
           if (!matched.size) return failed(unverified());
           const receiptError = matched.size < eligible.length ? unverified() : undefined;
-          await runApprovalPhase('submit-batch', ctx, remainingBudget(1_000, 9_000), bindingCtx =>
+          const restoreLocalFiles = revertP4AfterShelve && !receiptError;
+          const bound = new Set<string>();
+          await runApprovalPhase('submit-batch', ctx, remainingBudget(restoreLocalFiles ? 2_000 : 1_000, 9_000), bindingCtx =>
             mapWithConcurrency(eligible, 4, async row => {
               const run = matched.get(row);
               if (!run || !row.localReview) return;
-              try { await row.localReview.bindRun(run.runId, bindingCtx); }
-              catch { recordFailure('bind-local-p4', '无法关联 P4 提审日志与 PSB 提审单。'); }
+              try {
+                bindingCtx.beforeDispatch();
+                await row.localReview.bindRun(run.runId, bindingCtx);
+                bindingCtx.beforeDispatch();
+                bound.add(run.runId);
+              } catch { recordFailure('bind-local-p4', '无法关联 P4 提审日志与 PSB 提审单。'); }
             })).catch(() => { ctx.beforeDispatch(); });
           try { deps.notifySubmitted(ctx); } catch { }
           const needsDetail = (run: MekaReviewSubmitBatchRunReceipt) => run.attached && run.targetType === 'local_p4' &&
             (!run.remoteRepoAddress || !run.reviewUrl) && run.runId.isWellFormed() && run.runId !== '.' && run.runId !== '..';
-          const runs = receipt.runs.some(needsDetail) ? await runApprovalPhase('submit-batch', ctx, remainingBudget(250, 1_500), detailCtx =>
+          const runs = receipt.runs.some(needsDetail) ? await runApprovalPhase('submit-batch', ctx, remainingBudget(restoreLocalFiles ? 1_500 : 250, 1_500), detailCtx =>
             mapWithConcurrency(receipt.runs, 4, async row => {
               if (!needsDetail(row)) return row;
               try {
@@ -1415,10 +1436,52 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
               } catch { return row; }
             })).catch(() => receipt.runs) : receipt.runs;
           ctx.beforeDispatch();
+          const restores = restoreLocalFiles ? eligible.flatMap(row => {
+            const runId = matched.get(row)?.runId;
+            const publication = row.localReview;
+            return runId && bound.has(runId) && publication?.revertAfterShelve
+              ? [{ runId, revert: publication.revertAfterShelve.bind(publication), paths: new Set(row.payload.selectedPaths) }] : [];
+          }) : [];
+          const localReverts = new Map<string, MekaReviewLocalRevertReceipt>();
+          if (restores.length) {
+            const outcomes = new Map<string, { receipt: MekaReviewLocalRevertReceipt; timedOut: boolean }>();
+            const interrupted = await runApprovalPhase('submit-batch', ctx, remainingBudget(1_000, 10_000), revertCtx =>
+              mapWithConcurrency(restores, 4, async ({ runId, revert, paths }) => {
+                revertCtx.beforeDispatch();
+                try {
+                  await deps.assertCanSubmit?.();
+                  revertCtx.beforeDispatch();
+                  const { status, revertedCount, skippedFiles, error } = await revert(revertCtx);
+                  revertCtx.beforeDispatch();
+                  const skipped = skippedFiles?.filter(file => paths.has(file) && changedFilePath.safeParse(file).success);
+                  const message = error && visibleText(redactMekaReviewDiagnosticText(error.split(/[\r\n\u2028\u2029]/u, 1)[0]
+                    .replace(/\b[A-Za-z0-9_-]{32,}\b/gu, '<redacted:credential>'), undefined, 256));
+                  outcomes.set(runId, { timedOut: false, receipt: { status, revertedCount, ...(skipped?.length ? { skippedFiles: skipped } : {}),
+                    ...(message ? { error: message } : {}) } });
+                } catch (error) {
+                  revertCtx.beforeDispatch();
+                  outcomes.set(runId, localRevertFailure(error));
+                }
+              })).then(() => undefined, error => { ctx.beforeDispatch(); return localRevertFailure(error); });
+            for (const { runId } of restores) {
+              const { receipt: localRevert, timedOut } = outcomes.get(runId) ?? interrupted ?? localRevertFailure(undefined);
+              localReverts.set(runId, localRevert);
+              if (localRevert.status !== 'partial' && localRevert.status !== 'failed') continue;
+              const message = timedOut ? '本地 P4 文件还原超时。' : localRevert.status === 'partial' ? '部分本地 P4 文件未还原。' : '本地 P4 文件还原失败。';
+              const diagnostic = { message, errorCode: timedOut ? 'MEKA_REVIEW_TIMEOUT' : 'MEKA_REVIEW_UNAVAILABLE', timedOut };
+              recordMekaReviewEvent({ ts: new Date().toISOString(), source: 'ipc', action: 'revert-local-p4',
+                sessionId: params.originSessionId, ok: false, ...diagnostic });
+              log.warn(message, { ...diagnostic, revertedCount: localRevert.revertedCount });
+            }
+          }
           const byId = new Map(runs.map(run => [run.runId, run]));
           return { ...base, batchId, submitTitle: receipt.submitTitle, psbStatus: 'queued' as const,
-            runs: rows.map(row => byId.get(matched.get(row)?.runId ?? '') ?? (row.receipt.publishStatus === 'failed' ? row.receipt
-              : { ...row.receipt, psbStatus: 'failed' as const, psbError: receiptError })),
+            runs: rows.map(row => {
+              const run = byId.get(matched.get(row)?.runId ?? '');
+              if (!run) return row.receipt.publishStatus === 'failed' ? row.receipt : { ...row.receipt, psbStatus: 'failed' as const, psbError: receiptError };
+              const localRevert = localReverts.get(run.runId);
+              return localRevert ? { ...run, localRevert } : run;
+            }),
             ...(psbBatchUrl ? { psbBatchUrl } : {}) };
         };
         return execute(ctx);
