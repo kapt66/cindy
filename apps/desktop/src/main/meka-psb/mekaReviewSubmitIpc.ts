@@ -328,7 +328,7 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
     try { ctx.beforeDispatch(); return true; } catch { return false; }
   });
   const service = createMekaReviewSubmitService({
-    scopeKey, request, assertCanSubmit,
+    scopeKey, request, assertCanSubmit, psbOrigin: () => resolvePsbEndpoint().origin,
     async snapshotLocalFiles(candidate, paths, ctx) {
       if (!candidate.canonicalDir) throwReviewError('MEKA_REVIEW_SELECTION_CHANGED');
       ctx.beforeDispatch();

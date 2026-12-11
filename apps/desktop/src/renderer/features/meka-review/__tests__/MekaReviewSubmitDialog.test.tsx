@@ -404,6 +404,7 @@ describe('MekaReviewSubmitDialog', () => {
       { jira, analysisHint: '检查仓库范围', reviewers: [reviewerOptions.items[0]] },
     ]]);
     draftTesting.reset();
+    await user.click(screen.getByRole('button', { name: '关闭' }));
     await user.click(screen.getByRole('button', { name: '打开提审' }));
     await screen.findByText('App');
     expect(screen.getByText(jira.summary)).toBeTruthy();
@@ -458,7 +459,7 @@ describe('MekaReviewSubmitDialog', () => {
     expect(submitButton.disabled).toBe(false);
     await user.click(submitButton);
     await waitFor(() => expect(onSubmitted).toHaveBeenCalledWith(submitted));
-    expect(onClose).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
     expect(bridge.submitBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       originSessionId: 'session-1', jiraKey: jira.key, jiraTitle: jira.summary, autoMerge: false, reviewers: ['lin@example.com'],
       items: [
@@ -467,6 +468,153 @@ describe('MekaReviewSubmitDialog', () => {
     }));
     expect(bridge.submitBatch.mock.calls[0][0]).not.toHaveProperty('submitSummary');
     expect(bridge.submitBatch.mock.calls[0][0].items[0]).not.toHaveProperty('submitSummary');
+    expect(screen.getByRole('heading', { name: '提审已提交' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('shows P4 and Git receipts, fills missing fields and opens only safe links', async () => {
+    const batchUrl = 'https://platform.example.com/reviews/batch-1';
+    const runUrl = 'http://platform.example.com/reviews/git-1';
+    const attachedRunUrl = 'https://platform.example.com/reviews/p4-attached';
+    const mrUrl = 'https://git.example.com/app/-/merge_requests/52';
+    const swarmUrl = 'https://swarm.example.com/reviews/123';
+    const openExternal = vi.fn().mockResolvedValue({ success: true });
+    vi.stubGlobal('electronAPI', { mekaReviewSubmit: bridge, openExternal });
+    const response: MekaReviewSubmitBatchResponse = {
+      ...submitted,
+      submitTitle: jira.key + ' ： ' + jira.summary,
+      psbBatchUrl: batchUrl,
+      runs: [
+        { runId: 'p4-1', repoKey: local.repoKey, targetKey: local.targetKey, attached: false, pipelineStage: 'collecting',
+          psbRunUrl: 'https://name:password@platform.example.com/reviews/p4-1' },
+        { runId: 'git-1', repoKey: root.repoKey, targetKey: root.targetKey, attached: true, pipelineStage: 'remote_reviewing',
+          displayName: 'App', targetType: 'mcpr_remote_git', fileCount: 3, submitTitle: '检查登录', submitSummary: '移除旧逻辑',
+          remoteRepoAddress: 'git.example.com/app', branch: 'feature/login', targetBranch: 'develop',
+          mergeRequestIid: '52', mergeRequestUrl: mrUrl, commitSha: 'abc12345def67890', psbRunUrl: runUrl },
+        { runId: 'git-2', repoKey: submodule.repoKey, targetKey: submodule.targetKey, attached: false, pipelineStage: 'completed',
+          targetType: 'psb_remote_git', mergeRequestUrl: 'javascript:alert(1)' },
+        { runId: 'p4-2', repoKey: 'p4:art', targetKey: 'p4:art', attached: false, pipelineStage: 'local_checking',
+          displayName: 'ArtDepot', repoKind: 'p4', changelistId: '6612134', reviewId: '123', reviewUrl: swarmUrl },
+        { runId: 'p4-attached', repoKey: 'p4:tools', targetKey: 'p4:tools', attached: true, pipelineStage: 'organizing_cl',
+          displayName: 'ToolsDepot', targetType: 'local_p4', psbRunUrl: attachedRunUrl },
+        { runId: 'p4-completed', repoKey: 'p4:maps', targetKey: 'p4:maps', attached: false, pipelineStage: 'completed',
+          displayName: 'MapsDepot', targetType: 'local_p4' },
+      ],
+    };
+    bridge.submitBatch.mockResolvedValueOnce(response);
+    const { user, onClose, onSubmitted } = renderDialog();
+    await screen.findByText(local.displayName);
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    await user.type(within(repoRow(local.displayName)).getByRole('textbox', { name: '提交概览' }), '修复登录');
+    await user.click(screen.getByRole('checkbox', { name: '自动合并' }));
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+
+    expect(await screen.findByRole('heading', { name: '提审已提交' })).toBeTruthy();
+    expect(onSubmitted).toHaveBeenCalledExactlyOnceWith(response);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByText(response.submitTitle)).toBeTruthy();
+    expect(screen.queryByText('SAGA2-101 · 登录态偶发失效')).toBeNull();
+    expect(screen.getByText('batch-1').classList.contains('font-mono')).toBe(true);
+    expect(screen.getByText('lin@example.com')).toBeTruthy();
+    expect(screen.getByText('低风险时自动合并')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toBe('已提交 6 个仓库');
+    const p4 = within(screen.getByRole('heading', { name: 'GameDepot' }).closest('li')!);
+    for (const label of ['P4', '已入队', '1 个文件', '修复登录', 'p4:game']) expect(p4.getByText(label)).toBeTruthy();
+    expect(p4.getByText(/本地 P4 正在自动创建 CL 与 Swarm 评审/)).toBeTruthy();
+    expect(p4.queryByRole('button', { name: '查看提审进度' })).toBeNull();
+    const attachedP4 = within(screen.getByRole('heading', { name: 'ToolsDepot' }).closest('li')!);
+    expect(attachedP4.getByText('已附着到已有提审单，可在平台单或 Meka 工作区看板查看 CL 与评审进度。')).toBeTruthy();
+    expect(attachedP4.queryByText(/本地 P4 正在自动创建/)).toBeNull();
+    const completedP4 = within(screen.getByRole('heading', { name: 'MapsDepot' }).closest('li')!);
+    expect(completedP4.getByText('已完成')).toBeTruthy();
+    expect(completedP4.queryByText(/本地 P4 正在自动创建/)).toBeNull();
+    const git = within(screen.getByRole('heading', { name: 'App' }).closest('li')!);
+    for (const label of ['Git', '云端评审', '已附着', '3 个文件', '检查登录', '移除旧逻辑', 'git.example.com/app',
+      'feature/login → develop', '!52', 'abc12345']) expect(git.getByText(label)).toBeTruthy();
+    expect(screen.getByText('CL #6612134')).toBeTruthy();
+    expect(screen.getByText('Swarm #123')).toBeTruthy();
+    expect(screen.getAllByText(submodule.repoKey)).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: '查看批次进度' }));
+    await user.click(git.getByRole('button', { name: '查看提审进度' }));
+    await user.click(screen.getByRole('button', { name: '查看 MR' }));
+    await user.click(screen.getByRole('button', { name: '查看 Swarm 评审' }));
+    await user.click(attachedP4.getByRole('button', { name: '查看提审进度' }));
+    expect(openExternal.mock.calls).toEqual([[batchUrl], [runUrl], [mrUrl], [swarmUrl], [attachedRunUrl]]);
+    expect(screen.queryByRole('link')).toBeNull();
+    openExternal.mockResolvedValueOnce({ success: false });
+    await user.click(screen.getByRole('button', { name: '查看 MR' }));
+    expect(toast.error).toHaveBeenLastCalledWith('无法打开外部链接');
+    fireEvent.pointerDown(document.body, { button: 0 });
+    expect(onClose).not.toHaveBeenCalled();
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { match: 'target key', repoKey: 'gitlab:ttdbl3/server/ttdbl3_server', targetKey: 'mcpr:checkout-1', extraRun: true },
+    { match: 'repository key', repoKey: 'mcpr:checkout-1', targetKey: 'mcpr:52', extraRun: true },
+    { match: 'batch order', repoKey: 'gitlab:ttdbl3/server/ttdbl3_server', targetKey: 'mcpr:52', extraRun: false },
+  ])('fills legacy MCPR repository details by $match', async ({ repoKey, targetKey, extraRun }) => {
+    const mcpr: MekaReviewCandidateRepo = {
+      ...root, targetType: 'mcpr_remote_git', targetKey: 'mcpr:checkout-1', repoKey: 'mcpr:checkout-1', existingActiveRun: undefined,
+      displayName: 'saga2-server',
+    };
+    bridge.listCandidates.mockImplementation(async ({ scope }) => ({ ...candidates, candidates: scope === 'local' ? [local] : [mcpr] }));
+    const response: MekaReviewSubmitBatchResponse = { ...submitted, submitTitle: submitted.submitTitle + ' - 清理旧令牌', runs: [
+      { runId: 'git-1', repoKey, targetKey, attached: false, pipelineStage: 'remote_reviewing', remoteRepoAddress: mcpr.displayName },
+    ] };
+    if (extraRun) response.runs.push({ runId: 'another-run', repoKey: submodule.repoKey, targetKey: submodule.targetKey,
+      attached: false, pipelineStage: 'completed' });
+    bridge.submitBatch.mockResolvedValueOnce(response);
+    const { user } = renderDialog();
+    await screen.findByText(mcpr.displayName);
+    await selectJira(user);
+    await selectReviewer(user);
+    const row = within(repoRow(mcpr.displayName));
+    await user.click(row.getByRole('button', { name: '选择文件' }));
+    await user.click(screen.getByRole('checkbox', { name: 'auth/token.ts' }));
+    await user.click(screen.getByRole('button', { name: '确认选择（1 / 1）' }));
+    await user.type(row.getByRole('textbox', { name: '提交概览' }), '清理旧令牌');
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+
+    const receipt = within((await screen.findByRole('heading', { name: mcpr.displayName })).closest('li')!);
+    expect(screen.getByText('SAGA2-101 · 登录态偶发失效')).toBeTruthy();
+    expect(receipt.getAllByText(mcpr.displayName)).toHaveLength(1);
+    expect(receipt.getByText('Git')).toBeTruthy();
+    expect(receipt.getByText('1 个文件')).toBeTruthy();
+    expect(receipt.getByText('清理旧令牌')).toBeTruthy();
+  });
+
+  it('blocks Escape and outside dismissal during submission and preserves the receipt after diagnostics', async () => {
+    let resolveSubmit!: (result: MekaReviewSubmitBatchResponse) => void;
+    bridge.submitBatch.mockReturnValueOnce(new Promise((resolve) => { resolveSubmit = resolve; }));
+    const user = userEvent.setup();
+    render(<MekaReviewSubmitDialogHost />);
+    act(() => openMekaReviewDialog({ sessionId: 'session-1' }));
+    await screen.findByText(local.displayName);
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+    const diagnostics = screen.getByRole('button', { name: '诊断' });
+    expect(diagnostics).toHaveProperty('disabled', false);
+    await user.keyboard('{Escape}');
+    fireEvent.pointerDown(document.body, { button: 0 });
+    expect(screen.getByRole('button', { name: '提审中…' })).toHaveProperty('disabled', true);
+    expect(bridge.cancel).not.toHaveBeenCalled();
+    await act(async () => resolveSubmit(submitted));
+    expect(screen.getByRole('heading', { name: '提审已提交' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '诊断' })).toBe(diagnostics);
+    await user.click(diagnostics);
+    expect(screen.getByRole('dialog', { name: '提审诊断' })).toBeTruthy();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: '提审诊断' })).toBeNull();
+    expect(screen.getByText(submitted.batchId)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+    expect(screen.queryByRole('dialog', { name: '提审' })).toBeNull();
   });
 
   it('loads recent Jira issues, debounces a search, and selects via the keyboard', async () => {
@@ -715,7 +863,7 @@ describe('MekaReviewSubmitDialog', () => {
       { path: 'conflict.ts', action: 'edit', changelist: '87654', conflict: true },
     ] }] });
     bridge.submitBatch.mockRejectedValueOnce(createIpcError('MEKA_REVIEW_SELECTION_CHANGED', '所选文件已变化，请重新扫描。'));
-    const { user } = renderDialog();
+    const { user, onClose } = renderDialog();
     await screen.findByText('GameDepot');
     await selectJira(user);
     await selectReviewer(user);
@@ -726,8 +874,15 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(screen.getByRole('checkbox', { name: 'default.ts' }));
     await user.click(screen.getByRole('checkbox', { name: 'numbered.ts' }));
     await user.click(screen.getByRole('button', { name: '确认选择（2 / 3）' }));
+    await user.type(row.getByRole('textbox', { name: '提交概览' }), '保留本次修改');
+    await user.click(row.getByRole('button', { name: '详细说明' }));
+    await user.type(row.getByRole('textbox', { name: '详细说明' }), '用于重试的说明');
     await user.click(screen.getByRole('button', { name: '发起提审' }));
     await waitFor(() => expectToast('error', '所选文件已变化，请重新扫描。'));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(row.getByText('已选 2 / 共 3 个文件')).toBeTruthy();
+    expect(row.getByRole('textbox', { name: '提交概览' })).toHaveProperty('value', '保留本次修改');
+    expect(row.getByRole('textbox', { name: '详细说明' })).toHaveProperty('value', '用于重试的说明');
     expect(screen.getByRole('button', { name: '重试提审' })).toBeTruthy();
     expect(bridge.submitBatch.mock.calls[0][0].items[0]).toEqual(expect.objectContaining({
       selectedPaths: ['default.ts', 'numbered.ts'], allowReopenFromChangelists: [98765],
@@ -1339,6 +1494,7 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(screen.getByRole('button', { name: '发起提审' }));
     await waitFor(() => expect(onSubmitted).toHaveBeenCalledOnce());
     expect(bridge.submitBatch).toHaveBeenCalledWith(expect.objectContaining({ autoMerge: true }));
+    await user.click(screen.getByRole('button', { name: '关闭' }));
     await user.click(screen.getByRole('button', { name: '打开提审' }));
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '自动合并' }).checked).toBe(false);
   });
@@ -1447,7 +1603,7 @@ describe('MekaReviewSubmitDialog', () => {
     await user.click(submit);
     await user.click(screen.getByRole('button', { name: '发送请求' }));
     expect(bridge.submitBatch).toHaveBeenCalledTimes(2);
-    expect(screen.queryByRole('dialog', { name: '提审' })).toBeNull();
+    expect(screen.getByRole('heading', { name: '提审已提交' })).toBeTruthy();
   });
 
   it.each([

@@ -62,6 +62,7 @@ function fixture(shared = false, originScope: OriginScope = localScope, linkedRe
   });
   const deps = {
     scopeKey: () => account,
+    psbOrigin: () => 'https://psb.example.test',
     request,
     getRemoteProjectBackend: async () => 'psb' as const,
     readOrigin: vi.fn<MekaReviewSubmitServiceDeps['readOrigin']>(async () => ({ projectKey: 'SAGA', originScope })),
@@ -283,13 +284,27 @@ describe('MCPR review', () => {
       if (!args[0].endsWith('/runs/batch')) return request(...args);
       const { items, batchId } = args[2] as { batchId: string; items: Array<{ repoKey: string; targetKey: string }> };
       return { batchId, runs: items.map(({ repoKey, targetKey }, i) => ({
-        attached: false, run: { id: 'run-' + i, repoKey, targetKey, pipelineStage: 'collecting' },
+        attached: false, run: { id: 'run/' + i, repoKey, targetKey, pipelineStage: 'collecting',
+          ...(repoKey.startsWith('p4:') ? { clNumber: 6612134, swarmReviewId: 35, externalReviewUrl: 'https://swarm.example.test/reviews/35',
+            submitTitle: 'PSB P4 title', remoteRepoAddress: 'ssl:p4.example.test:1666 //depot/game' }
+            : { branch: 'workspace-branch', headSha: 'old', mergeRequestUrl: 'javascript:alert(1)' }) },
       })) };
     });
     const description = ['Repair startup.', '', '- Preserve exact paths.'].join(String.fromCharCode(10));
     const items = [...(mixed ? [item] : []), ...candidates.map(row => ({ ...row, description, selectedPaths: ['game.ts'] }))];
     const result = await service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game', submitSummary: 'Fix', reviewers, autoMerge: true, items });
     expect(result.batchId).toMatch(mixed ? /^batch-1$/u : /^[a-f0-9-]{36}$/u);
+    expect(result).toMatchObject({ jiraKey, jiraTitle: 'Game', reviewers, autoMerge: true,
+      psbBatchUrl: 'https://psb.example.test/cindy-meka/auto-review?batchId=' + result.batchId,
+      runs: [
+        ...(mixed ? [{ repoKind: 'p4', targetType: 'local_p4', fileCount: 1, submitTitle: 'PSB P4 title', submitSummary: 'Fix',
+          changelistId: '6612134', reviewId: '35', reviewUrl: 'https://swarm.example.test/reviews/35',
+          remoteRepoAddress: 'ssl:p4.example.test:1666 //depot/game', psbRunUrl: 'https://psb.example.test/cindy-meka/auto-review/run%2F0' }] : []),
+        { repoKind: 'git_root', targetType: 'mcpr_remote_git', displayName: 'Remote game', fileCount: 1,
+          branch: receipt.sourceBranch, targetBranch: receipt.targetBranch, mergeRequestIid: '17',
+          mergeRequestUrl: receipt.mergeRequestUrl, commitSha: receipt.commitSha },
+        { repoKind: 'git_submodule', targetType: 'mcpr_remote_git', mergeRequestIid: '18', mergeRequestUrl: moduleReceipt.mergeRequestUrl },
+      ] });
     expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program',
       ...(mixed ? ['/api/auto-review/candidates/resolve'] : []), '/api/auto-review/runs/batch']);
     expect(provider.publishReview).toHaveBeenCalledExactlyOnceWith([
@@ -794,8 +809,19 @@ describe('Meka review submission', () => {
     expect(candidate).not.toHaveProperty('canonicalDir');
     expect(candidate.targetKey).toMatch(/^p4:[a-f0-9]{64}$/u);
     await expect(service.readFileDiff({ ...candidate, filePath: 'game.ts' })).resolves.toEqual({ diff: '+changed' });
-    await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...candidate, selectedPaths: ['game.ts'] }] }))
-      .resolves.toMatchObject({ runs: [{ targetKey: candidate.targetKey }] });
+    const request = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (...args) => args[0].endsWith('/runs/batch') ? {
+      batchId: 'batch-1', submitTitle: local.canonicalDir, runs: [{ attached: false, run: {
+        id: 'run-1', repoKey: localCandidate.repoKey, targetKey: local.canonicalDir, pipelineStage: 'collecting',
+        remoteRepoAddress: local.canonicalDir, reviewUrl: 'https://swarm.example.test/?path=' + encodeURIComponent(local.canonicalDir),
+        submitTitle: 'Review ' + local.canonicalDir,
+      } }],
+    } : request(...args));
+    const receipt = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...candidate, selectedPaths: ['game.ts'] }] });
+    expect(receipt).toMatchObject({ submitTitle: jiraKey, runs: [{ targetKey: candidate.targetKey, submitTitle: jiraKey }] });
+    expect(receipt.runs[0].remoteRepoAddress).toBeUndefined();
+    expect(receipt.runs[0]).not.toHaveProperty('reviewUrl');
+    expect(JSON.stringify(receipt)).not.toContain(local.canonicalDir);
     expect(deps.request).toHaveBeenCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
       autoMerge: false, items: [expect.objectContaining({ targetKey: local.canonicalDir })],
     }));
@@ -806,9 +832,12 @@ describe('Meka review submission', () => {
     const analysisHint = 'Private analysis context';
     const batch = { originSessionId, jiraKey, jiraTitle: 'Game startup', submitSummary: 'Fix initialization', analysisHint,
       reviewers: [' KAI@example.invalid ', ...reviewers], autoMerge: true, items: [{ ...item, allowReopenFromChangelists: [42], analysisHint }] };
-    await expect(service.submitBatch(batch)).resolves.toEqual({ batchId: 'batch-1',
+    await expect(service.submitBatch(batch)).resolves.toMatchObject({ batchId: 'batch-1', jiraKey, jiraTitle: 'Game startup', reviewers,
+      autoMerge: true, psbBatchUrl: 'https://psb.example.test/cindy-meka/auto-review?batchId=batch-1',
       submitTitle: 'SAGA-101 Game startup - Fix initialization', runs: [{ runId: 'run-1', repoKey: localCandidate.repoKey,
-        targetKey: localCandidate.targetKey, attached: false, pipelineStage: 'collecting' }],
+        targetKey: localCandidate.targetKey, attached: false, pipelineStage: 'collecting', repoKind: 'p4',
+        fileCount: 1, submitSummary: 'Fix initialization', submitTitle: 'SAGA-101 Game startup - Fix initialization',
+        psbRunUrl: 'https://psb.example.test/cindy-meka/auto-review/run-1' }],
     });
     expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program', '/api/auto-review/candidates/resolve', '/api/auto-review/runs/batch']);
     expect(deps.scanCandidateChanges).toHaveBeenCalledExactlyOnceWith(originSessionId, [local.canonicalDir], expect.anything(),
@@ -820,6 +849,51 @@ describe('Meka review submission', () => {
         submitSummary: 'Fix initialization', allowReopenFromChangelists: [42] }] });
     expect(JSON.stringify(deps.request.mock.calls.map(([, , body]) => body))).not.toMatch(/analysisHint|Private analysis context/u);
     expect(deps.notifySubmitted).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['file:///unsafe', 'https://user:secret@psb.example.test', 'https://psb.example.test/?q=1', 'https://psb.example.test/#'])
+  ('ignores unsafe receipt URLs and malformed optional metadata with PSB origin %s', async psbOrigin => {
+    const { deps } = fixture();
+    const request = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (...args) => args[0].endsWith('/runs/batch') ? { batchId: 'batch-1', runs: [{ attached: true,
+      run: { id: 'run-1', repoKey: localCandidate.repoKey, targetKey: localCandidate.targetKey, pipelineStage: 'collecting',
+        changelistId: { invalid: true }, sourceChangelistId: 42, reviewUrl: 'https://:@swarm.example.test/reviews/9',
+        externalReviewUrl: 'javascript:alert(1)', mergeRequestUrl: 'file:///unsafe', branch: null },
+    }] } : request(...args));
+    const service = createMekaReviewSubmitService({ ...deps, psbOrigin: () => psbOrigin });
+    const receipt = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] });
+    expect(receipt).not.toHaveProperty('psbBatchUrl');
+    expect(receipt.runs[0]).toMatchObject({ attached: true, changelistId: '42' });
+    expect(receipt.runs[0]).not.toHaveProperty('reviewUrl');
+    expect(receipt.runs[0]).not.toHaveProperty('mergeRequestUrl');
+    expect(receipt.runs[0]).not.toHaveProperty('psbRunUrl');
+  });
+
+  it.each(['matched', 'mismatched', 'unavailable'] as const)
+  ('enriches a raw attached P4 batch run only from its matching PSB detail (%s)', async outcome => {
+    const { service, deps } = fixture(true);
+    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId });
+    const run = { id: 'p4-run', targetType: 'local_p4', repoKey: localCandidate.repoKey, targetKey: local.canonicalDir,
+      pipelineStage: 'remote_reviewing', clNumber: 6612134, reviewId: '35', depotRoot: '//depot/game' };
+    const request = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (...args) => {
+      if (args[0] === '/api/auto-review/runs/batch') return { batchId: 'batch-1', runs: [{ attached: true, run }] };
+      if (args[0] !== '/api/auto-review/runs/p4-run') return request(...args);
+      if (outcome === 'unavailable') throw new Error('Detail unavailable');
+      return { run: { ...run, targetKey: outcome === 'mismatched' ? '/workspace/other' : run.targetKey,
+        reviewUrl: 'https://swarm.example.test/reviews/35', remoteRepoAddress: 'ssl:p4.example.test:1666 //depot/game' }, history: [] };
+    });
+    const receipt = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...candidate, selectedPaths: ['game.ts'] }] });
+    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/p4-run', expect.anything());
+    const [row] = receipt.runs;
+    expect(row).toMatchObject({ attached: true, targetKey: candidate.targetKey, changelistId: '6612134', reviewId: '35' });
+    if (outcome === 'matched') expect(row).toMatchObject({ reviewUrl: 'https://swarm.example.test/reviews/35',
+      remoteRepoAddress: 'ssl:p4.example.test:1666 //depot/game' });
+    else {
+      expect(row).not.toHaveProperty('reviewUrl');
+      expect(row.remoteRepoAddress).toBeUndefined();
+    }
+    expect(JSON.stringify(receipt)).not.toContain(local.canonicalDir);
   });
 
   it.each([' Update scripts ', undefined])('submits multiline P4 and Git descriptions with per-repo summaries (%j)', async gitSummary => {

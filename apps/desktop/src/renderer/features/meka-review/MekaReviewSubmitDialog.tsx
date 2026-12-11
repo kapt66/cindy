@@ -36,6 +36,7 @@ import { MekaReviewAddRepoDialog } from './MekaReviewAddRepoDialog';
 import { MekaReviewJiraPickerDialog } from './MekaReviewJiraPickerDialog';
 import { MekaReviewRepoFilesDialog } from './MekaReviewRepoFilesDialog';
 import { MekaReviewReviewerPickerDialog, reviewerEmail } from './MekaReviewReviewerPickerDialog';
+import { MekaReviewSubmitReceiptView, type MekaReviewSubmitReceipt } from './MekaReviewSubmitReceiptView';
 import { isTaskFailure, REPO_SCAN_DELAYS_MS, useMekaReviewAsyncTasks, useMekaReviewTaskStates, type TaskSlot } from './asyncTasks';
 import { formatMekaReviewApprovalFailure, formatMekaReviewError, formatMekaReviewScanDetail, MekaReviewAnalysisError } from './errorFormatting';
 import { readReviewSubmitSessionDraft, saveReviewSubmitSessionDraft, type ReviewSubmitSessionDraft } from './reviewSubmitSessionDraft';
@@ -236,7 +237,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const hasAnyLoading = refreshingRepos || tasks.hasAnyLoading();
   const loadingRepos = task.reposLocal.status === 'loading' || task.reposRemote.status === 'loading';
   const analyzing = task.aiAnalyze.status === 'loading';
-  const submitting = task[submitSlot].status === 'loading';
+  const submitting = task.submit.status === 'loading' || task.approveSubmit.status === 'loading';
+  const [receipt, setReceipt] = useState<MekaReviewSubmitReceipt>();
   const collabEmails = useCollabReviewerEmails(sessionId);
   const [sessionDraft, setSessionDraft] = useState<ReviewSubmitSessionDraft>(() =>
     (draftScope ? readReviewSubmitSessionDraft(draftScope) : undefined) ?? { analysisHint: '' });
@@ -596,6 +598,22 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
       setApprovalAction({ type: 'submit' });
       return;
     }
+    const reviewerEmails = reviewers.map(reviewerEmail);
+    const fallback: MekaReviewSubmitReceipt['fallback'] = {
+      jiraKey: jira.key,
+      jiraTitle: jira.summary,
+      reviewers: reviewerEmails,
+      autoMerge,
+      repos: included.map(({ repo, key, paths }) => ({
+        repoKey: repo.repoKey,
+        targetKey: repo.targetKey,
+        targetType: repo.targetType,
+        repoKind: repo.repoKind,
+        displayName: repo.displayName,
+        fileCount: paths.length,
+        submitSummary: repoDrafts.get(key)?.summary?.trim(),
+      })),
+    };
     void tasks.run(submitSlot, ({ request }) => request((requestId) => bridge.submitBatch({
         requestId,
         originSessionId: sessionId,
@@ -605,7 +623,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         ...(extraRemoteProjectIds.length > 0 && { extraRemoteProjectIds }),
         autoMerge,
         ...(ownerApprovalRequested && { ownerApprovalRequested }),
-        reviewers: reviewers.map(reviewerEmail),
+        reviewers: reviewerEmails,
         items: included.map(({ repo, key, paths }) => {
           const reopen = selectedReopenChangelists(repo, new Set(paths));
           const draft = repoDrafts.get(key);
@@ -629,7 +647,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           };
         }),
       })), (result) => {
-      onClose();
+      setReceipt({ response: result, fallback });
       onSubmitted?.(result);
     }).then(() => toastTaskFailure(submitSlot));
   };
@@ -817,8 +835,10 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   return (
     <Dialog.Root open onOpenChange={(open) => {
       if (open) return;
+      const current = tasks.getSnapshot();
+      if (current.submit.status === 'loading' || current.approveSubmit.status === 'loading') return;
       if (approvalWaiting) tasks.cancel(approvalWaiting);
-      else if (tasks.getSnapshot()[submitSlot].status !== 'loading') onClose();
+      else onClose();
     }}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
@@ -833,6 +853,11 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
             opener.current?.focus();
           }}
           onPointerDownOutside={(event) => event.preventDefault()}
+          onInteractOutside={(event) => event.preventDefault()}
+          onEscapeKeyDown={(event) => {
+            const current = tasks.getSnapshot();
+            if (current.submit.status === 'loading' || current.approveSubmit.status === 'loading') event.preventDefault();
+          }}
         >
           <header className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-default)] px-4 py-4 sm:px-5">
             <div>
@@ -847,6 +872,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
               </Button>
             )}
           </header>
+          {receipt ? <MekaReviewSubmitReceiptView receipt={receipt} onClose={onClose} /> : <>
           <div className="min-h-0 space-y-4 overflow-y-auto px-4 py-4 sm:space-y-5 sm:px-5" aria-busy={submitting}>
             <section aria-labelledby={jiraHintId + '-label'} className={cn(FIELD_ROW, !jira && MISSING_FIELD)}>
               <div className="min-w-0 space-y-0.5">
@@ -1062,6 +1088,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
               setPicker(undefined);
             }}
           />}
+          </>}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

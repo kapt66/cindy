@@ -8,6 +8,7 @@ import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH, MEKA_REVIEW_OWNER_APPROVAL_ERROR_
 import type { AuxiliaryToolRoute, UtilityTextDispatchRoute } from '../../utility-model/oneShotCandidatesCore.js';
 import type { McprCallRequest } from '../../../shared/mcpr-plugin-capability.js';
 import { SHARED_MEKA_REVIEW_PROXY_OP } from '../../mcp-apps/sharedMekaReview.js';
+import { resolvePsbEndpoint } from '../../remote-workspace/psbEndpoint.js';
 import { listMekaReviewEvents } from '../mekaReviewEventRing.js';
 import { createReviewService, invokeMekaReviewService, registerMekaReviewSubmitIpc } from '../mekaReviewSubmitIpc.js';
 
@@ -127,6 +128,37 @@ it('routes an MCPR project through the desktop capabilities and preserves a bloc
   expect(mocks.routerCapability).toHaveBeenLastCalledWith(expect.objectContaining({ route: 'git.submit', scope: 'selected-instance',
     input: expect.objectContaining({ instanceId, paths: selectedPaths, requireExactScope: true, title: 'SAGA-101' }) }));
   expect(fetch.mock.calls.map(([url]) => url.pathname)).toEqual(['/api/people']);
+});
+
+it('returns PSB links and safe Git submission metadata through the registered IPC handler', async () => {
+  const sessionId = 'receipt-session';
+  const originScope = { kind: 'remote_workspace', workspaceId: 'work-1', psbSessionId: 'psb-session' };
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ projectKey: 'SAGA', originScope });
+  mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [], linkedRemoteWorkspaces: [
+    { sessionId, sourceSessionIds: [sessionId], sourceKind: 'main_session', workspaceId: originScope.workspaceId, psbSessionId: originScope.psbSessionId },
+  ] });
+  const candidate = { sessionId, targetType: 'psb_remote_git', repoKey: 'gitlab:team/game', targetKey: 'psb:work-1', rootCheckout: true,
+    displayName: 'Game', sourceKind: 'main_session', workspaceId: originScope.workspaceId, vcsState: 'ready',
+    changedFiles: [{ path: 'game.ts', action: 'edit' }] };
+  const mergeRequestUrl = 'https://gitlab.example.test/team/game/-/merge_requests/17';
+  vi.stubGlobal('fetch', vi.fn(async (url: URL) => Response.json({ data: url.pathname === '/api/people' ? { items: [
+    { id: 'person', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program'] },
+  ] } : url.pathname.endsWith('/candidates/resolve') ? { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] }
+    : { batchId: 'batch-1', runs: [{ attached: true, run: { id: 'run-1', repoKey: candidate.repoKey, targetKey: candidate.targetKey,
+      pipelineStage: 'remote_reviewing', reviewUrl: 'https://user:secret@gitlab.example.test/team/game',
+      mergeRequestUrl, sourceBranch: 'review/game', targetBranch: 'main', headSha: 'a'.repeat(40),
+    } }] } })));
+  const { origin } = resolvePsbEndpoint();
+  const receipt = await invoke('submit-batch', { originSessionId: sessionId, jiraKey: 'SAGA-101', jiraTitle: 'Game update',
+    reviewers: ['kai@example.invalid'], autoMerge: false, items: [{ sessionId, targetType: candidate.targetType, targetKey: candidate.targetKey,
+      repoKey: candidate.repoKey, sourceKind: candidate.sourceKind, selectedPaths: ['game.ts'] }] }) as { runs: unknown[] };
+  expect(receipt).toMatchObject({ batchId: 'batch-1', jiraTitle: 'Game update', reviewers: ['kai@example.invalid'], autoMerge: false,
+    psbBatchUrl: origin + '/cindy-meka/auto-review?batchId=batch-1', runs: [{ runId: 'run-1', attached: true,
+      repoKind: 'git_root', displayName: 'Game', fileCount: 1, branch: 'review/game', targetBranch: 'main', mergeRequestUrl,
+      mergeRequestIid: '17', commitSha: 'a'.repeat(40), psbRunUrl: origin + '/cindy-meka/auto-review/run-1',
+    }] });
+  expect(receipt.runs[0]).not.toHaveProperty('reviewUrl');
 });
 
 async function setupScopeAnalysis() {

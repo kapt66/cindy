@@ -7,7 +7,7 @@ import {
   type MekaReviewAddRepoRequest, type MekaReviewAddRepoResponse, type MekaReviewOwnerApprovalRequest,
   type MekaReviewCandidateRepo, type MekaReviewCandidatesResponse, type MekaReviewFileDiffRequest, type MekaReviewFileDiffResponse,
   type MekaReviewListAddableReposRequest, type MekaReviewListAddableReposResult,
-  type MekaReviewScopeAnalyzeRequest, type MekaReviewScopeAnalyzeResult, type MekaReviewSubmitBridge,
+  type MekaReviewScopeAnalyzeRequest, type MekaReviewScopeAnalyzeResult, type MekaReviewSubmitBatchRunReceipt, type MekaReviewSubmitBridge,
   type MekaReviewScanRepoRequest,
 } from '../../shared/meka-review-submit.js';
 import { isPsbProjectId, PSB_REMOTE_PROJECT_ROUTES } from '../../shared/psb-remote-project.js';
@@ -98,6 +98,7 @@ async function candidateStage<T>(stage: CandidateStage, sessionId: string, paren
 
 export interface MekaReviewSubmitServiceDeps {
   scopeKey(): string | null;
+  psbOrigin?(): string;
   request(route: string, context: RequestContext, body?: unknown): Promise<unknown>;
   readOrigin(sessionId: string, context: RequestContext): Promise<{ projectKey?: string | null; originScope: MekaReviewOriginScope }>;
   checkAvailability?(sessionId: string, context: RequestContext): Promise<boolean>;
@@ -258,9 +259,58 @@ function readCandidates(raw: unknown, sessionId: string) {
 }
 
 const batchSchema = z.object({ batchId: responseId, submitTitle: z.unknown(), runs: responseList });
+const receiptRunIdentity = z.looseObject({ id: responseId, repoKey: responseId, targetKey: responseId, pipelineStage: responseId });
 const runReceiptSchema = z.object({
-  run: z.object({ id: responseId, repoKey: responseId, targetKey: responseId, pipelineStage: responseId }), attached: z.boolean(),
+  run: receiptRunIdentity, attached: z.boolean(),
 });
+const p4ReceiptDetailSchema = z.object({ run: receiptRunIdentity.extend({ targetType: z.literal('local_p4') }) });
+const optionalReceiptText = z.union([responseId.max(4096), z.number().int()]).nullish()
+  .transform(value => value == null ? undefined : String(value).trim() || undefined);
+const runReceiptMetadata = z.object({
+  clNumber: optionalReceiptText, changelistId: optionalReceiptText, sourceChangelistId: optionalReceiptText,
+  reviewId: optionalReceiptText, swarmReviewId: optionalReceiptText, reviewUrl: optionalReceiptText, externalReviewUrl: optionalReceiptText,
+  sourceBranch: optionalReceiptText, branch: optionalReceiptText, targetBranch: optionalReceiptText,
+  mergeRequestIid: optionalReceiptText, mergeRequestUrl: optionalReceiptText, commitSha: optionalReceiptText, headSha: optionalReceiptText,
+  remoteRepoAddress: optionalReceiptText, submitTitle: optionalReceiptText, externalReview: z.unknown(),
+});
+const externalReceiptMetadata = runReceiptMetadata.pick({ sourceBranch: true, targetBranch: true,
+  mergeRequestIid: true, mergeRequestUrl: true, commitSha: true });
+const externalReceiptObject = z.looseObject({}).nullish();
+
+function receiptUrl(value: string | undefined): URL | undefined {
+  if (!value || !/^https?:\/\/[^/@\s?#]+(?:[/?#]|$)/iu.test(value) || /[\\\p{Cc}]/u.test(value)) return;
+  const url = URL.parse(value);
+  if (url && !url.username && !url.password) return url;
+}
+
+function psbReceiptOrigin(readOrigin: MekaReviewSubmitServiceDeps['psbOrigin']): string | undefined {
+  try {
+    const value = readOrigin?.();
+    const url = receiptUrl(value);
+    if (url?.pathname === '/' && value && /^https?:\/\/[^/\s?#]+\/?$/iu.test(value)) return url.origin;
+  } catch { }
+}
+
+function psbReceiptLink(origin: string | undefined, id: string | undefined, batch = false): string | undefined {
+  if (!origin || !id || !id.isWellFormed() || (!batch && (id === '.' || id === '..'))) return;
+  return receiptUrl(origin + '/cindy-meka/auto-review' + (batch ? '?batchId=' : '/') + encodeURIComponent(id))?.href;
+}
+
+function sharedReceiptText(value: string | undefined, localDirectories: readonly string[]): string | undefined {
+  if (!value) return;
+  let decoded = value;
+  try { decoded = decodeURIComponent(value); } catch { }
+  const normalized = decoded.replaceAll('\\', '/').toLowerCase();
+  if (!localDirectories.some(directory => normalized.includes(directory)) && !/\b[a-z]:\//u.test(normalized) && !decoded.includes('\\\\')) return value;
+}
+
+function sharedRepoAddress(value: string | undefined, targetType: MekaReviewSubmitBatchRunReceipt['targetType']): string | undefined {
+  if (targetType === 'local_p4') {
+    return value && /^(?:(?:ssl|tcp)(?:4|6|46|64)?:)?(?:[\w.-]+|\[[\da-f:]+\])(?::[0-9]+)? \/\/[\w. /-]+$/iu.test(value) ? value : undefined;
+  }
+  const url = receiptUrl(value);
+  if (url && !url.search && !url.hash) return url.href;
+}
 
 const jiraKeyPattern = /^[A-Z][A-Z0-9_]*-[1-9]\d*$/u;
 const maxDiffBytes = 128 * 1024;
@@ -1129,24 +1179,78 @@ export function createMekaReviewSubmitService(deps: MekaReviewSubmitServiceDeps,
             reviewers: emails, autoMerge: Boolean(params.autoMerge), originSessionId: params.originSessionId, sourceDeviceId: deviceId || undefined, items,
           });
           ctx.beforeDispatch();
-          const result = readPsbReviewResponse('psb_batch_receipt', params.originSessionId, reader => {
+          const localDirectories = options?.shared ? selections.flatMap(({ candidate }) => candidate.targetType === 'local_p4'
+            ? [wireDirectory(candidate.canonicalDir || candidate.targetKey).toLowerCase()] : []) : [];
+          const visibleText = (value: string | undefined) => options?.shared ? sharedReceiptText(value, localDirectories) : value;
+          const psbOrigin = psbReceiptOrigin(deps.psbOrigin);
+          const psbBatchUrl = psbReceiptLink(psbOrigin, visibleText(batchId), true);
+          const receipt = readPsbReviewResponse('psb_batch_receipt', params.originSessionId, reader => {
             const result = reader.require(batchSchema, raw);
             if (result.batchId !== batchId || result.runs.length !== items.length) throw new Error('Invalid PSB review batch receipt');
-            return { submitTitle: reader.value(z.string().nullish(), result.submitTitle, 'submitTitle'),
-              runs: reader.items(result.runs, 'runs', (row, field) => reader.value(runReceiptSchema, row, field)) };
+            const seenIds = new Set<string>();
+            const seenTargets = new Set<(typeof items)[number]>();
+            const runs = reader.items<MekaReviewSubmitBatchRunReceipt>(result.runs, 'runs', (row, field) => {
+              const entry = reader.value(runReceiptSchema, row, field);
+              if (!entry) return;
+              const { run, attached } = entry;
+              const item = items.find(row => row.repoKey === run.repoKey && row.targetKey === run.targetKey);
+              if (!item || seenIds.has(run.id) || seenTargets.has(item)) throw new Error('Invalid PSB review batch receipt');
+              seenIds.add(run.id);
+              seenTargets.add(item);
+              const metadata = reader.optionalFields(runReceiptMetadata, run, field + '.run');
+              const rawReview = reader.value(externalReceiptObject, metadata?.externalReview, field + '.run.externalReview');
+              const external = item.externalReview ?? (rawReview
+                ? reader.optionalFields(externalReceiptMetadata, rawReview, field + '.run.externalReview') : undefined);
+              const reviewUrl = receiptUrl(visibleText(metadata?.reviewUrl)) ?? receiptUrl(visibleText(metadata?.externalReviewUrl));
+              const mergeRequestUrl = receiptUrl(visibleText(external?.mergeRequestUrl)) ?? receiptUrl(visibleText(metadata?.mergeRequestUrl))
+                ?? (item.targetType !== 'local_p4' && reviewUrl && /\/merge_requests\/\d+\/?$/u.test(reviewUrl.pathname) ? reviewUrl : undefined);
+              const iid = external?.mergeRequestIid ?? metadata?.mergeRequestIid;
+              const mergeRequestIid = visibleText(iid != null ? String(iid) : /\/merge_requests\/(\d+)\/?$/u.exec(mergeRequestUrl?.pathname ?? '')?.[1]);
+              const address = visibleText(metadata?.remoteRepoAddress);
+              const psbRunUrl = psbReceiptLink(psbOrigin, visibleText(run.id));
+              return { runId: run.id, repoKey: run.repoKey, targetKey: visibleTarget(item), attached, pipelineStage: run.pipelineStage,
+                displayName: visibleText(item.displayName), targetType: item.targetType, repoKind: resolveMekaReviewRepoKind(item.targetType, item.rootCheckout),
+                fileCount: item.selectedPaths.length, submitSummary: visibleText(item.submitSummary),
+                submitTitle: visibleText(metadata?.submitTitle) ?? visibleText(formatMekaReviewTitle({ jiraKey, jiraTitle, submitSummary: item.submitSummary })) ?? jiraKey,
+                remoteRepoAddress: options?.shared ? sharedRepoAddress(address, item.targetType) : address,
+                changelistId: visibleText(metadata?.changelistId ?? metadata?.sourceChangelistId ?? metadata?.clNumber),
+                reviewId: visibleText(metadata?.reviewId ?? metadata?.swarmReviewId),
+                branch: visibleText(external?.sourceBranch ?? metadata?.sourceBranch ?? metadata?.branch),
+                targetBranch: visibleText(external?.targetBranch ?? metadata?.targetBranch),
+                commitSha: visibleText(external?.commitSha ?? metadata?.commitSha ?? metadata?.headSha), mergeRequestIid,
+                ...(reviewUrl ? { reviewUrl: reviewUrl.href } : {}), ...(mergeRequestUrl ? { mergeRequestUrl: mergeRequestUrl.href } : {}),
+                ...(psbRunUrl ? { psbRunUrl } : {}),
+              };
+            });
+            return { submitTitle: visibleText(reader.value(optionalReceiptText, result.submitTitle, 'submitTitle')) ?? visibleText(submitTitle) ?? jiraKey, runs };
           });
           try { deps.notifySubmitted(ctx); } catch { }
-          const seenIds = new Set<string>();
-          const seenTargets = new Set<(typeof items)[number]>();
-          const runs = result.runs.map(({ run, attached }) => {
-            const item = items.find(row => row.repoKey === run.repoKey && row.targetKey === run.targetKey);
-            if (!item || seenIds.has(run.id) || seenTargets.has(item)) throw new Error('Invalid PSB review batch receipt');
-            seenIds.add(run.id);
-            seenTargets.add(item);
-            return { runId: run.id, repoKey: run.repoKey, targetKey: visibleTarget(item),
-              attached, pipelineStage: run.pipelineStage };
-          });
-          return { batchId, submitTitle: result.submitTitle ?? submitTitle, runs };
+          const needsDetail = (run: MekaReviewSubmitBatchRunReceipt) => run.attached && run.targetType === 'local_p4' &&
+            (!run.remoteRepoAddress || !run.reviewUrl) && run.runId.isWellFormed() && run.runId !== '.' && run.runId !== '..';
+          const runs = receipt.runs.some(needsDetail) ? await runApprovalPhase('submit-batch', ctx, 1_500, detailCtx =>
+            mapWithConcurrency(receipt.runs, 4, async row => {
+              if (!needsDetail(row)) return row;
+              try {
+                const raw = await deps.request('/api/auto-review/runs/' + encodeURIComponent(row.runId), detailCtx);
+                detailCtx.beforeDispatch();
+                return readPsbReviewResponse('psb_batch_receipt_detail', params.originSessionId, reader => {
+                  const detail = reader.value(p4ReceiptDetailSchema, raw);
+                  if (!detail) return row;
+                  const { run } = detail;
+                  if (run.id !== row.runId || run.repoKey !== row.repoKey || visibleTarget(run) !== row.targetKey) return row;
+                  const metadata = reader.optionalFields(runReceiptMetadata, run, 'run');
+                  const reviewId = visibleText(metadata?.reviewId);
+                  const reviewUrl = receiptUrl(visibleText(metadata?.reviewUrl))?.href;
+                  const remoteRepoAddress = sharedRepoAddress(visibleText(metadata?.remoteRepoAddress), 'local_p4');
+                  return { ...row, remoteRepoAddress: remoteRepoAddress ?? row.remoteRepoAddress,
+                    changelistId: row.changelistId ?? visibleText(metadata?.clNumber), reviewId: row.reviewId ?? reviewId,
+                    ...(reviewUrl && (!row.reviewId || row.reviewId === reviewId) ? { reviewUrl } : {}) };
+                });
+              } catch { return row; }
+            })).catch(() => receipt.runs) : receipt.runs;
+          ctx.beforeDispatch();
+          return { batchId, ...receipt, runs, jiraKey, jiraTitle: visibleText(jiraTitle), reviewers: emails, autoMerge: Boolean(params.autoMerge),
+            ...(psbBatchUrl ? { psbBatchUrl } : {}) };
         };
         return exclusive ? runApprovalPhase('submit-batch', ctx, 43_000, execute) : execute(ctx);
       }, undefined, exclusive ? 127_000 : undefined);

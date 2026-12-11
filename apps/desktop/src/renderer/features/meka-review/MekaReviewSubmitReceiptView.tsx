@@ -1,0 +1,189 @@
+import type { TFunction } from 'i18next';
+import { CheckCircle2, ExternalLink } from 'lucide-react';
+import { useLayoutEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
+
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { toast } from '@/lib/toast';
+
+import type { MekaReviewSubmitBatchResponse, MekaReviewSubmitBatchRunReceipt } from '../../../shared/meka-review-submit';
+
+type ReceiptRepoFallback = Pick<MekaReviewSubmitBatchRunReceipt,
+  'repoKey' | 'targetKey' | 'displayName' | 'repoKind' | 'targetType' | 'fileCount' | 'submitSummary'>;
+
+type ReceiptFallback = Pick<MekaReviewSubmitBatchResponse, 'jiraKey' | 'jiraTitle' | 'reviewers' | 'autoMerge'> & {
+  repos: ReceiptRepoFallback[];
+};
+
+export interface MekaReviewSubmitReceipt {
+  response: MekaReviewSubmitBatchResponse;
+  fallback: ReceiptFallback;
+}
+
+const CARD = 'min-w-0 space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3';
+const METADATA = 'flex flex-wrap gap-x-4 gap-y-1 break-words text-12 text-[var(--text-secondary)]';
+const LINKS = 'flex flex-wrap gap-2';
+
+function normalizeTitle(title: string): string {
+  return title.normalize('NFKC').replace(/[\s·•・|:—–-]+/gu, ' ').trim();
+}
+
+function safeExternalHttpUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password
+      ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function ReceiptLink({ url, label }: { url: string | null; label: string }) {
+  const { t } = useTranslation();
+  if (!url) return null;
+  const open = async () => {
+    const failed = () => toast.error(t('mekaReviewSubmit.openExternalFailed', '无法打开外部链接'));
+    try {
+      if (!(await window.electronAPI?.openExternal?.(url))?.success) failed();
+    } catch {
+      failed();
+    }
+  };
+  return <Button variant="secondary" tone="quiet" size="sm" compact onClick={() => void open()}>
+    <ExternalLink size={12} aria-hidden="true" />{label}
+  </Button>;
+}
+
+function stageLabel(t: TFunction, stage: string): string {
+  switch (stage) {
+    case 'collecting': return t('mekaReviewSubmit.stageQueued', '已入队');
+    case 'organizing_cl': return t('mekaReviewSubmit.stagePreparing', '准备变更清单');
+    case 'local_checking': return t('mekaReviewSubmit.stageLocalChecking', '本地初检');
+    case 'local_fixing': return t('mekaReviewSubmit.stageLocalFixing', '本地修复');
+    case 'remote_reviewing': return t('mekaReviewSubmit.stageRemoteReviewing', '云端评审');
+    case 'gate_checking': return t('mekaReviewSubmit.stageGateChecking', '检查合入条件');
+    case 'remote_fixing': return t('mekaReviewSubmit.stageRemoteFixing', '云端修复');
+    case 'paused_local_limit':
+    case 'paused_remote_manual':
+    case 'paused_cleanup_blocked': return t('mekaReviewSubmit.stagePaused', '已暂停');
+    case 'waiting_human_approval': return t('mekaReviewSubmit.stageWaitingApproval', '待程序终审');
+    case 'auto_submitting': return t('mekaReviewSubmit.stageSubmitting', '正在入库');
+    case 'outcome_unknown': return t('mekaReviewSubmit.stageOutcomeUnknown', '入库结果待核实');
+    case 'local_cleaning': return t('mekaReviewSubmit.stageCleaning', '正在清理');
+    case 'completed': return t('mekaReviewSubmit.stageCompleted', '已完成');
+    case 'cancelled': return t('mekaReviewSubmit.stageCancelled', '已取消');
+    default: return t('mekaReviewSubmit.stagePending', '等待状态更新');
+  }
+}
+
+function RunReceipt({ run, fallback, batchTitle }: {
+  run: MekaReviewSubmitBatchRunReceipt;
+  fallback?: ReceiptRepoFallback;
+  batchTitle: string;
+}) {
+  const { t } = useTranslation();
+  const targetType = run.targetType ?? fallback?.targetType;
+  const isP4 = targetType ? targetType === 'local_p4' : (run.repoKind ?? fallback?.repoKind) === 'p4';
+  const fileCount = run.fileCount ?? fallback?.fileCount;
+  const repoName = run.displayName || fallback?.displayName || run.repoKey;
+  const repoAddress = run.remoteRepoAddress || run.repoKey;
+  const title = run.submitTitle;
+  const summary = run.submitSummary ?? fallback?.submitSummary;
+  const branches = [run.branch, run.targetBranch].filter(Boolean).join(' → ');
+  const runUrl = safeExternalHttpUrl(run.psbRunUrl);
+  const reviewUrl = safeExternalHttpUrl(isP4 ? run.reviewUrl : run.mergeRequestUrl);
+  const preparingP4 = run.pipelineStage === 'collecting' || run.pipelineStage === 'organizing_cl';
+  const p4Hint = isP4 && !run.changelistId && !run.reviewId
+    ? run.attached
+      ? t('mekaReviewSubmit.receiptP4Attached', '已附着到已有提审单，可在平台单或 Meka 工作区看板查看 CL 与评审进度。')
+      : preparingP4 && t('mekaReviewSubmit.receiptP4Queued', '已入队。本地 P4 正在自动创建 CL 与 Swarm 评审，可在平台或 Meka 工作区看板查看进度。')
+    : undefined;
+
+  return <li className={CARD}>
+    <div className="flex flex-wrap items-center gap-2">
+      <Badge>{isP4 ? 'P4' : 'Git'}</Badge>
+      <h4 className="min-w-0 break-words text-13 font-medium text-[var(--text-primary)]">{repoName}</h4>
+      {fileCount !== undefined && <span className="text-12 tabular-nums text-[var(--text-secondary)]">
+        {t('mekaReviewSubmit.receiptFileCount', '{{count}} 个文件', { count: fileCount })}
+      </span>}
+      <Badge tone="outline">{stageLabel(t, run.pipelineStage)}</Badge>
+      {run.attached && <Badge tone="plan">{t('mekaReviewSubmit.receiptAttached', '已附着')}</Badge>}
+    </div>
+    {title && title !== batchTitle && <p className="break-words text-13 text-[var(--text-primary)]">{title}</p>}
+    {summary && summary !== title && summary !== batchTitle && <p className="whitespace-pre-wrap break-words text-13 text-[var(--text-secondary)]">{summary}</p>}
+    {repoAddress !== repoName && <p className="break-all text-12 text-[var(--text-secondary)]">{repoAddress}</p>}
+    {isP4 ? <>
+      {(run.changelistId || run.reviewId) && <div className={METADATA}>
+        {run.changelistId && <span className="font-mono">CL #{run.changelistId}</span>}
+        {run.reviewId && <span className="font-mono">Swarm #{run.reviewId}</span>}
+      </div>}
+      {p4Hint && <p className="text-12 text-[var(--text-secondary)]">{p4Hint}</p>}
+    </> : (branches || run.mergeRequestIid || run.commitSha) && <div className={METADATA}>
+      {branches && <span className="min-w-0 break-all font-mono">{branches}</span>}
+      {run.mergeRequestIid && <span className="font-mono">!{run.mergeRequestIid}</span>}
+      {run.commitSha && <span className="font-mono" title={run.commitSha}>{run.commitSha.slice(0, 8)}</span>}
+    </div>}
+    {(runUrl || reviewUrl) && <div className={LINKS}>
+      <ReceiptLink url={runUrl} label={t('mekaReviewSubmit.receiptOpenRun', '查看提审进度')} />
+      <ReceiptLink url={reviewUrl} label={isP4 ? t('mekaReviewSubmit.receiptOpenSwarm', '查看 Swarm 评审')
+        : t('mekaReviewSubmit.receiptOpenMr', '查看 MR')} />
+    </div>}
+  </li>;
+}
+
+export function MekaReviewSubmitReceiptView({ receipt: { response, fallback }, onClose }: {
+  receipt: MekaReviewSubmitReceipt;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body) closeButton.current?.focus();
+  }, []);
+  const jira = [response.jiraKey || fallback.jiraKey, response.jiraTitle || fallback.jiraTitle].filter(Boolean).join(' · ');
+  const showJira = Boolean(jira) && normalizeTitle(jira) !== normalizeTitle(response.submitTitle);
+  const reviewers = response.reviewers?.length ? response.reviewers : fallback.reviewers;
+  const autoMerge = response.autoMerge ?? fallback.autoMerge;
+  const canMatchByOrder = response.runs.length === fallback.repos.length;
+  return <>
+    <div className="min-h-0 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
+      <section className={CARD}>
+        <h3 className="flex items-center gap-2 text-14 font-medium text-[var(--text-primary)]">
+          <CheckCircle2 size={16} aria-hidden="true" />{t('mekaReviewSubmit.receiptTitle', '提审已提交')}
+        </h3>
+        <p className="break-words text-14 text-[var(--text-primary)]">{response.submitTitle}</p>
+        {showJira && <p className="break-words text-13 text-[var(--text-secondary)]">{jira}</p>}
+        <dl className={METADATA}>
+          <div className="flex min-w-0 flex-wrap gap-x-2">
+            <dt>{t('mekaReviewSubmit.receiptBatchId', '批次 ID')}</dt>
+            <dd className="min-w-0 break-all font-mono">{response.batchId}</dd>
+          </div>
+          {!!reviewers?.length && <div className="flex min-w-0 flex-wrap gap-x-2">
+            <dt>{t('mekaReviewSubmit.fieldReviewers', '评审人')}</dt>
+            <dd className="min-w-0 break-all">{reviewers.join(', ')}</dd>
+          </div>}
+          <div>{autoMerge ? t('mekaReviewSubmit.receiptAutoMerge', '低风险时自动合并')
+            : t('mekaReviewSubmit.receiptManualReview', '人工审批后合并')}</div>
+        </dl>
+        <ReceiptLink url={safeExternalHttpUrl(response.psbBatchUrl)} label={t('mekaReviewSubmit.receiptOpenBatch', '查看批次进度')} />
+      </section>
+      {response.runs.length > 0 && <section className="space-y-2">
+        <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('mekaReviewSubmit.receiptRepos', '仓库回执')}</h3>
+        <ul className="space-y-2">
+          {response.runs.map((run, index) => <RunReceipt key={run.runId} run={run} batchTitle={response.submitTitle}
+            fallback={fallback.repos.find((repo) => repo.targetKey === run.targetKey)
+              ?? fallback.repos.find((repo) => repo.repoKey === run.repoKey)
+              ?? (canMatchByOrder ? fallback.repos[index] : undefined)} />)}
+        </ul>
+      </section>}
+    </div>
+    <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-4 py-3 sm:px-5">
+      <p role="status" className="text-12 tabular-nums text-[var(--text-secondary)]">
+        {t('mekaReviewSubmit.receiptRepoCount', '已提交 {{count}} 个仓库', { count: response.runs.length || fallback.repos.length })}
+      </p>
+      <Button ref={closeButton} variant="cta" compact onClick={onClose}>{t('mekaReviewSubmit.receiptClose', '关闭')}</Button>
+    </footer>
+  </>;
+}

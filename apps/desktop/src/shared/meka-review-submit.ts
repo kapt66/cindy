@@ -214,10 +214,39 @@ export interface MekaReviewSubmitBatchRequest {
   items: MekaReviewSubmitBatchItem[];
 }
 
+export interface MekaReviewSubmitBatchRunReceipt {
+  runId: string;
+  repoKey: string;
+  targetKey: string;
+  attached: boolean;
+  pipelineStage: string;
+  displayName?: string;
+  targetType?: MekaReviewTargetType;
+  repoKind?: MekaReviewRepoKind;
+  fileCount?: number;
+  submitTitle?: string;
+  submitSummary?: string;
+  remoteRepoAddress?: string;
+  changelistId?: string;
+  reviewId?: string;
+  reviewUrl?: string;
+  branch?: string;
+  targetBranch?: string;
+  mergeRequestIid?: string;
+  mergeRequestUrl?: string;
+  commitSha?: string;
+  psbRunUrl?: string;
+}
+
 export interface MekaReviewSubmitBatchResponse {
   batchId: string;
   submitTitle: string;
-  runs: Array<{ runId: string; repoKey: string; targetKey: string; attached: boolean; pipelineStage: string }>;
+  jiraKey?: string;
+  jiraTitle?: string;
+  reviewers?: string[];
+  autoMerge?: boolean;
+  psbBatchUrl?: string;
+  runs: MekaReviewSubmitBatchRunReceipt[];
 }
 
 export interface MekaReviewOpenRequestedPayload {
