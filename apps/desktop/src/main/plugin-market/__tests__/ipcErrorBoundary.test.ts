@@ -134,7 +134,7 @@ describe('Plugin Market IPC error boundary', () => {
     expect(end).toBeGreaterThan(start);
     const body = registerSource.slice(start, end);
 
-    expect(body).toContain('return invokePluginMarket(() =>');
+    expect(body).toContain('return invokePluginMarket(async () =>');
     expect(body).toContain('sender.send(MEKA_PLUGIN_MARKET_INSTALL_PROGRESS_CHANNEL, payload);');
     expect(body).toContain('requireInstallOperationId(obj?.operationId)');
     expect(registerSource).toContain("ipcMain.handle('meka-plugin-market:installed-ghost-ids'");

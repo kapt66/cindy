@@ -9,6 +9,7 @@ import {
   isGhostInstallApprovalToken,
   isValidGhostId,
   type GhostManifest,
+  type InstalledGhost,
 } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import {
@@ -122,6 +123,32 @@ function requireInstallOperationId(value: unknown): string {
     throwIpcError('INVALID_PARAMS', 'Invalid Plugin install operation ID');
   }
   return value;
+}
+
+function captureRecommendationInstall(): ((ghost: InstalledGhost) => void) | undefined {
+  try {
+    const owner = getActiveAppSession();
+    const previouslyInstalled = new Set(getGhostManager().list().map(installedGhostStoragePart));
+    return ghost => {
+      try {
+        const current = getActiveAppSession();
+        const instanceKey = installedGhostStoragePart(ghost);
+        if (
+          isAppSessionBoundaryPending() ||
+          current.generation !== owner.generation ||
+          current.dataOwnerId !== owner.dataOwnerId ||
+          current.mode !== owner.mode ||
+          previouslyInstalled.has(instanceKey)
+        ) return;
+        markGhostRecommendationInstalled(instanceKey);
+      } catch {
+        log.warn('ghost recommendation install history unavailable');
+      }
+    };
+  } catch {
+    log.warn('ghost recommendation install history unavailable');
+    return undefined;
+  }
 }
 
 function captureChannelLedger(expectedOwnerId?: string): PluginChannelLedger {
@@ -551,13 +578,8 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
       if (typeof allowSourceReplacement !== 'boolean') {
         throwIpcError('INVALID_PARAMS', 'allowSourceReplacement must be a boolean');
       }
-      const owner = getActiveAppSession();
       const ownerStamp = getActiveDataOwnerPushStamp();
-      const previouslyInstalled = new Set(
-        getGhostManager()
-          .list()
-          .map((g) => installedGhostStoragePart(g)),
-      );
+      const markInstalled = captureRecommendationInstall();
       return invokePluginMarket(async () => {
         const result = await service().install(
           requireString(pluginId, 'pluginId'),
@@ -578,16 +600,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
             },
           },
         );
-        if (
-          getActiveAppSession().generation === owner.generation &&
-          !previouslyInstalled.has(installedGhostStoragePart(result.ghost))
-        ) {
-          try {
-            markGhostRecommendationInstalled(installedGhostStoragePart(result.ghost));
-          } catch {
-            log.warn('ghost recommendation install history unavailable');
-          }
-        }
+        markInstalled?.(result.ghost);
         return result;
       });
     },
@@ -678,8 +691,9 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
           : (requireObject(obj.expectedManifest) as unknown as GhostManifest);
       const operationId = requireInstallOperationId(obj?.operationId);
       const sender = event.sender;
-      return invokePluginMarket(() =>
-        mekaService().install(
+      const markInstalled = captureRecommendationInstall();
+      return invokePluginMarket(async () => {
+        const result = await mekaService().install(
           normalizedPluginId,
           {
             expectedReleaseId,
@@ -704,8 +718,10 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
               initiator: 'user',
             },
           },
-        ),
-      );
+        );
+        markInstalled?.(result.ghost);
+        return result;
+      });
     },
   );
   ipcMain.handle('meka-plugin-market:uninstall', (event, pluginId: unknown) => {
