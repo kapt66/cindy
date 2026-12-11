@@ -2,8 +2,11 @@ import { getPluginToolUi } from '@cindy/plugin-protocol';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  declaredSessionHeaderActions,
   diffInstalledGhostPermissionItems,
+  hasGhostUiPermission,
   validateGhostManifest,
+  validateInstalledGhostManifest,
   getApprovedGhostHostUi,
   type GhostInstallApproval,
   type GhostManifest,
@@ -22,6 +25,7 @@ import {
   confirmedRuntimeDefaultOn,
   confirmedTaskCapability,
   confirmedUiCapability,
+  type GhostInstallConsentDecision,
   type GhostInstallConsentPrompt,
   isGhostInstallConsentRequiredError,
   obtainGhostInstallConsent,
@@ -91,6 +95,25 @@ it('requires approval of each newly understood cross-device header action on an 
   expect(diffInstalledGhostPermissionItems(renewed, changed).added).toEqual(expect.arrayContaining([
     expect.objectContaining({ key: 'ui:host:contribution:run:remote' }),
   ]));
+});
+
+it('grants declared remote header actions only to the server default install exemption', () => {
+  const contexts = ['psb-remote', 'shared-guest'] as const;
+  const next: GhostManifest = { ...manifest(['api.weather.test']), tools: [{ name: 'run', description: 'Run' }],
+    mcpApps: { host: { contributions: [{ id: 'run', position: 'session.header', title: 'Run', tool: 'run',
+      contexts: [...contexts] }] } } };
+  const defaultInstall = verifyGhostPackageApproval(
+    { mode: 'exempt', reason: 'server-default-install' }, null, next, reviewedDigest,
+  );
+  expect(defaultInstall.approvedSessionHeaderActions).toEqual(declaredSessionHeaderActions(next).map(item => item.stamp));
+  const { approvedSessionHeaderActions } = defaultInstall;
+  expect(getApprovedGhostHostUi({ ...installed(next), approvedSessionHeaderActions })?.contributions?.[0].contexts).toEqual(contexts);
+
+  const otherExemption = { mode: 'exempt', reason: 'other' } as unknown as GhostInstallConsentDecision;
+  const otherInstall = verifyGhostPackageApproval(otherExemption, null, next, reviewedDigest);
+  expect(otherInstall.approvedSessionHeaderActions).toEqual([]);
+  expect(getApprovedGhostHostUi({ ...installed(next), approvedSessionHeaderActions: otherInstall.approvedSessionHeaderActions })
+    ?.contributions?.[0].contexts).toBeUndefined();
 });
 
 it('keeps existing install policies when Node environment inheritance is enabled', async () => {
@@ -749,8 +772,6 @@ describe('interactive page consent', () => {
         }], tools: { open: { resourceUri: "ui://planner" }, save: { visibility: ['model'] } } } } };
   }
   it('requires explicit consent for preserved declarations and grants only the page capability', async () => {
-    const { hasGhostUiPermission, validateInstalledGhostManifest } = await import('../../../shared/ghost.js');
-    const { confirmedUiCapability } = await import('../ghostInstallConsent.js');
     const base = pages(), old = installed(base), prompt = userPrompt(true);
     expect(validateInstalledGhostManifest(base)).toMatchObject({ ok: true, manifest: { mcpApps: base.mcpApps } });
     expect(hasGhostUiPermission(old)).toBe(false);
