@@ -2,9 +2,10 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { IpcMainInvokeEvent } from 'electron';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, expectTypeOf, it, vi } from 'vitest';
 import { MCP_APPS_INVOKE } from '../../../shared/mcpApps.js';
-import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH, MEKA_REVIEW_OWNER_APPROVAL_ERROR_CODES } from '../../../shared/meka-review-submit.js';
+import { MEKA_REVIEW_ANALYSIS_HINT_MAX_LENGTH, MEKA_REVIEW_OWNER_APPROVAL_ERROR_CODES,
+  type MekaReviewJiraIssue, type MekaReviewReviewerOption } from '../../../shared/meka-review-submit.js';
 import type { AuxiliaryToolRoute, UtilityTextDispatchRoute } from '../../utility-model/oneShotCandidatesCore.js';
 import type { McprCallRequest } from '../../../shared/mcpr-plugin-capability.js';
 import { SHARED_MEKA_REVIEW_PROXY_OP } from '../../mcp-apps/sharedMekaReview.js';
@@ -16,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: IpcMainInvokeEvent, raw: unknown) => Promise<unknown>>(),
   appOnce: vi.fn(), abortP4: vi.fn(), assertTrusted: vi.fn(), showSaveDialog: vi.fn(), writeFile: vi.fn(), remoteInvoke: vi.fn(),
   access: vi.fn(), getLogTail: vi.fn(), requestSnapshot: vi.fn(), setDiagnosticsCollector: vi.fn(), owner: { userId: 'owner' },
-  auth: vi.fn(), readOrigin: vi.fn(), capability: vi.fn(), workspaces: vi.fn(), scan: vi.fn(), remoteService: vi.fn(),
+  auth: vi.fn(), readOrigin: vi.fn(), capability: vi.fn(), publishP4: vi.fn(), workspaces: vi.fn(), scan: vi.fn(), remoteService: vi.fn(),
   backend: vi.fn(), routerCapability: vi.fn(), ghosts: vi.fn(), receipt: vi.fn(), available: vi.fn(), config: vi.fn(),
   querySessions: vi.fn(), sessionSummary: vi.fn(), explicit: vi.fn(), utility: vi.fn(), ownerSnapshot: vi.fn(),
   requestApproval: vi.fn(), respondApproval: vi.fn(),
@@ -46,7 +47,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   setMekaReviewDiagnosticsCollector: mocks.setDiagnosticsCollector,
 }));
 vi.mock('../../cindy-brain/mekaP4HostRoute.js', () => ({ collectCandidateWorkspaces: mocks.workspaces,
-  scanCandidateChanges: mocks.scan, readCandidateP4FileDiff: vi.fn() }));
+  scanCandidateChanges: mocks.scan, readCandidateP4FileDiff: vi.fn(), publishNativeP4Review: mocks.publishP4 }));
 vi.mock('../../device-link/index.js', () => ({ getRemoteLinkCloseEpoch: () => 1, remoteInvoke: mocks.remoteInvoke,
   getDeviceLinkStatus: () => 'online', getPeerControlState: () => ({ online: true, available: true, disabled: false }) }));
 vi.mock('../../diagnostics/hostDiagnosticsCore.js', () => ({ readHostMainLogTail: mocks.getLogTail,
@@ -122,8 +123,8 @@ it('routes an MCPR project through the desktop capabilities and preserves a bloc
     .resolves.toMatchObject({ candidates: [repo] });
   await expect(invoke('read-file-diff', { ...repo, filePath: selectedPaths[0] })).resolves.toEqual({ diff: '+remote' });
   await expect(invoke('submit-batch', { originSessionId: sessionId, jiraKey: 'SAGA-101', reviewers: ['kai@example.invalid'],
-    items: [{ ...repo, sourceKind: 'main_session', selectedPaths }] })).rejects.toMatchObject({
-    code: 'MEKA_REVIEW_UNAVAILABLE', message: expect.stringContaining('请先结束该远程项目上的活跃 Worker 后再提审'),
+    items: [{ ...repo, sourceKind: 'main_session', selectedPaths }] })).resolves.toMatchObject({
+    psbStatus: 'failed', runs: [{ publishStatus: 'failed', publishError: '请先结束该远程项目上的活跃 Worker 后再提审' }],
   });
   expect(mocks.routerCapability).toHaveBeenLastCalledWith(expect.objectContaining({ route: 'git.submit', scope: 'selected-instance',
     input: expect.objectContaining({ instanceId, paths: selectedPaths, requireExactScope: true, title: 'SAGA-101' }) }));
@@ -159,6 +160,44 @@ it('returns PSB links and safe Git submission metadata through the registered IP
       mergeRequestIid: '17', commitSha: 'a'.repeat(40), psbRunUrl: origin + '/cindy-meka/auto-review/run-1',
     }] });
   expect(receipt.runs[0]).not.toHaveProperty('reviewUrl');
+});
+
+
+it('publishes a local review and binds its PSB run without an installed workspace plugin', async () => {
+  expectTypeOf<MekaReviewReviewerOption['swarmUsername']>().toEqualTypeOf<string | undefined>();
+  expectTypeOf<Extract<keyof MekaReviewJiraIssue, 'swarmUsername'>>().toBeNever();
+  const sessionId = 'native-review-session';
+  const canonicalDir = 'C:/workspace/game';
+  const originScope = { kind: 'local_session' };
+  const candidate = { sessionId, canonicalDir, targetKey: canonicalDir, sourceKind: 'main_session', sourceSessionIds: [sessionId],
+    targetType: 'local_p4', repoKey: 'p4:game', displayName: 'Game', vcsState: 'local_pending', depotRoot: '//depot/game' };
+  const externalP4Review = { changelist: 42, reviewId: '35', reviewUrl: 'https://swarm.example.test/reviews/35' };
+  const bindRun = vi.fn(async () => {});
+  mocks.auth.mockReturnValue({ isAuthenticated: true, dataOwnerId: 'owner', user: { id: 'member', membershipKind: 'org', orgSlug: 'test-org' } });
+  mocks.readOrigin.mockResolvedValue({ originScope });
+  mocks.workspaces.mockResolvedValue({ originSessionId: sessionId, originScope, localCandidates: [candidate], linkedRemoteWorkspaces: [] });
+  mocks.scan.mockResolvedValue({ originSessionId: sessionId, results: [{ directory: canonicalDir, hasChanges: true,
+    files: [{ path: 'game.ts', action: 'edit', isBinary: false }] }] });
+  mocks.publishP4.mockResolvedValue({ status: 'created', externalP4Review, bindRun });
+  const fetch = vi.fn(async (url: URL, _init?: RequestInit) => Response.json({ data: url.pathname.endsWith('/people') ? { items: [
+    { id: 'person', name: 'Kai', email: 'kai@example.invalid', disciplines: ['program'], swarmUsername: 'kai-p4' },
+  ] } : url.pathname.endsWith('/candidates/resolve') ? { projectKey: 'SAGA', jiraKey: 'SAGA-101', batchId: 'batch-1', candidates: [candidate] }
+    : url.pathname.endsWith('/runs/batch') ? { batchId: 'batch-1', runs: [{ attached: false, run: { id: 'run-42', repoKey: candidate.repoKey,
+      targetKey: canonicalDir, pipelineStage: 'local_reviewing' } }] } : { projectKey: 'SAGA', items: [] } }));
+  vi.stubGlobal('fetch', fetch);
+  await expect(invoke('availability', { sessionId })).resolves.toMatchObject({ available: true });
+  const detail = 'Line one\nLine two';
+  const { targetType, targetKey, repoKey, sourceKind } = candidate;
+  await expect(invoke('submit-batch', { originSessionId: sessionId, jiraKey: 'SAGA-101', jiraTitle: 'Game update', reviewers: ['kai@example.invalid'],
+    items: [{ targetType, targetKey, repoKey, sourceKind, sessionId, selectedPaths: ['game.ts'], description: detail }] }))
+    .resolves.toMatchObject({ batchId: 'batch-1', psbStatus: 'queued', runs: [{ runId: 'run-42', publishStatus: 'created', psbStatus: 'queued',
+      changelistId: '42', reviewId: '35', reviewUrl: externalP4Review.reviewUrl, trackingUrl: expect.stringContaining('/run-42') }] });
+  expect(mocks.publishP4).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
+    directory: canonicalDir, description: 'SAGA-101 Game update\n\n' + detail, swarmReviewers: ['kai-p4'], paths: ['game.ts'],
+  }), expect.anything(), undefined);
+  expect(bindRun).toHaveBeenCalledExactlyOnceWith('run-42', expect.anything());
+  expect(JSON.parse(String(fetch.mock.calls.find(([url]) => url.pathname.endsWith('/runs/batch'))?.[1]?.body)))
+    .toMatchObject({ items: [{ externalP4Review }] });
 });
 
 async function setupScopeAnalysis() {

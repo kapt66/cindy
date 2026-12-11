@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -9,6 +9,15 @@ import { collectMekaReviewDiagnostics } from '../mekaReviewDiagnosticsService.js
 import { recordMekaReviewEvent } from '../mekaReviewEventRing.js';
 
 const event = { ts: '2026-12-10T08:00:00Z', source: 'shared-proxy', action: 'scan', ok: false, timedOut: true };
+const mainLogTime = '2026-12-10T08:00:00.000+08:00';
+const mainLogWarning = '[' + mainLogTime + '] [WARN ] ';
+
+function hostDiagnosticsFor(directory: string): HostDiagnosticsCoreDeps {
+  return {
+    runtime: 'desktop', getAppVersion: () => 'test', getLogDir: () => directory, getCurrentMainLogPath: () => '',
+    getMainLogHealth: () => { throw new Error('unexpected log health lookup'); }, listInstalledGhosts: () => [], getNodeDiagnostics: () => null,
+  };
+}
 
 describe('Meka review diagnostics', () => {
   it.each(['remote_workspace', 'remote_project'] as const)('keeps %s in the session summary without diagnosing local P4', async reviewScope => {
@@ -176,13 +185,10 @@ describe('Meka review diagnostics', () => {
   it('reads dated host logs with a format sentinel and projects only review metadata', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'meka-review-diagnostics-'));
     try {
-      const time = '2026-12-10T08:00:00.000+08:00';
-      const header = '[' + time + '] [WARN ] ';
+      const time = mainLogTime;
+      const header = mainLogWarning;
       const info = '[' + time + '] [INFO ] ';
-      const core: HostDiagnosticsCoreDeps = {
-        runtime: 'desktop', getAppVersion: () => 'test', getLogDir: () => directory, getCurrentMainLogPath: () => '',
-        getMainLogHealth: () => { throw new Error('unexpected log health lookup'); }, listInstalledGhosts: () => [], getNodeDiagnostics: () => null,
-      };
+      const core = hostDiagnosticsFor(directory);
       await mkdir(path.join(directory, 'sessions'));
       await writeFile(path.join(directory, 'agent-2026-12-10.ndjson'), 'private agent log');
       await writeFile(path.join(directory, 'main-2026-12-10.log'), [
@@ -209,6 +215,49 @@ describe('Meka review diagnostics', () => {
       await writeFile(path.join(directory, 'main-2026-12-10.log'), header + '[meka-p4] scan timed out\n');
       const legacy = await collectMekaReviewDiagnostics({ includeLogs: true }, { hostDiagnostics: core, pluginRuntime: () => ({}) });
       expect(legacy.sections.hostLogs.status).toBe('unavailable');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['formatted', 'without sentinel', 'oversized'] as const)('bounds diagnostic tail reads for a large %s log', async (format) => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'meka-review-large-log-'));
+    try {
+      const handle = await open(path.join(directory, 'main-2026-12-10.log'), 'w');
+      try {
+        const firstRecord = format === 'without sentinel' ? '[meka-p4] scan started' : '[logger] #cindy-log-format:2';
+        await handle.writeFile(mainLogWarning + firstRecord + '\n');
+        if (format === 'oversized') {
+          await handle.truncate(256 * 1024 * 1024 + 1);
+        } else {
+          const fragment = mainLogWarning + '[meka-p4] scan timed out durationMs=999\n';
+          const records = [
+            'unframed text at the tail boundary',
+            ...Array.from({ length: 81 }, (_, index) => mainLogWarning + '[meka-p4] scan timed out durationMs=' + index
+              + ' token=secret-token D:\Projects\private-file'),
+            mainLogWarning + '[renderer-console] scan timed out durationMs=998',
+            '',
+          ].join('\n');
+          const padding = 'x'.repeat(512 * 1024 - Buffer.byteLength(fragment + '\n' + records));
+          const suffix = ' ' + fragment + padding + '\n' + records;
+          await handle.write(suffix, 9 * 1024 * 1024);
+        }
+      } finally {
+        await handle.close();
+      }
+      const result = await collectMekaReviewDiagnostics({ includeLogs: true }, {
+        hostDiagnostics: hostDiagnosticsFor(directory), pluginRuntime: () => ({}),
+      });
+      const logs = result.sections.hostLogs;
+      if (format === 'formatted') {
+        expect(logs).toMatchObject({ status: 'ok', data: { truncated: true, lines: Array.from({ length: 80 }, (_, index) =>
+          mainLogTime + ' WARN meka-p4 scan timed out durationMs=' + (index + 1)) } });
+        expect(result.markdown).not.toMatch(/secret-token|private-file|renderer-console|durationMs=99[89]/u);
+      } else if (format === 'oversized') {
+        expect(logs).toMatchObject({ status: 'partial', data: { lines: [], truncated: true }, error: '宿主日志超出读取上限' });
+      } else {
+        expect(logs.status).toBe('unavailable');
+      }
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

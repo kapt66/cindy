@@ -1,5 +1,7 @@
+import { createLogger } from '../logger.js';
 import type { P4Record, Run } from './p4AtomicRunner.js';
 
+const log = createLogger('meka-p4-host');
 const swarmOrigin = 'https://p4swarm.xindong.com';
 const maxSearchPages = 5;
 const maxReviewCandidates = 50;
@@ -75,17 +77,50 @@ function configuredOrigin(rows: P4Record[]) {
 
 export function validateSwarmReviewers(values: readonly string[] = []) {
   const reviewers = [...new Set(values.map(value => value.trim()))];
-  if (reviewers.length > 20 || reviewers.some(user => !user || user.length > 128 || /[\s\p{Cc}]/u.test(user))) {
+  if (reviewers.length > 20 || reviewers.some(user => !user || user.length > (user.startsWith(emailReviewerPrefix) ? 260 : 128) || /[\s\p{Cc}]/u.test(user))) {
     throw new Error('Enter up to 20 valid Swarm usernames');
   }
   return reviewers;
+}
+
+const emailReviewerPrefix = 'email:';
+const swarmUsername = /^[^:\s\p{Cc}]{1,128}$/u;
+
+export function swarmReviewerLookup(email: string, username?: string) {
+  const name = username?.trim();
+  return name && swarmUsername.test(name) ? name : emailReviewerPrefix + email;
+}
+
+async function resolveSwarmReviewers(values: string[], deps: SwarmClientDeps) {
+  const names = values.filter(value => !value.startsWith(emailReviewerPrefix));
+  const emails = values.filter(value => value.startsWith(emailReviewerPrefix)).map(value => value.slice(emailReviewerPrefix.length).toLowerCase());
+  if (!emails.length) return names;
+  const wanted = new Map(emails.map(email => [email, new Set<string>()]));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<P4Record[]>(resolve => { timer = setTimeout(() => resolve([]), 3_000); });
+  try {
+    const users = deps.run(['users']).catch(() => [] as P4Record[]);
+    for (const row of await Promise.race([users, deadline])) {
+      const name = row.User ?? row.user;
+      if (name && swarmUsername.test(name)) wanted.get((row.Email ?? row.email)?.trim().toLowerCase())?.add(name);
+    }
+  } catch { deps.signal?.throwIfAborted(); }
+  finally { clearTimeout(timer); }
+  deps.signal?.throwIfAborted();
+  let unresolved = 0;
+  for (const matches of wanted.values()) {
+    if (matches.size === 1) names.push(...matches);
+    else unresolved++;
+  }
+  if (unresolved) log.warn('Swarm reviewer email lookup unresolved', { count: unresolved });
+  return [...new Set(names)];
 }
 
 export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmClientDeps): Promise<{ reviewId: string; reviewUrl: string }> {
   const changelist = numericId(input.changelist);
   const existing = numericId(input.existingReviewId);
   if (!changelist || (input.existingReviewId !== undefined && !existing)) throw new Error('Invalid Swarm review or changelist ID');
-  const reviewers = validateSwarmReviewers(input.reviewers);
+  const requestedReviewers = validateSwarmReviewers(input.reviewers);
   const [info] = await deps.run(['info']);
   const user = info?.userName;
   const server = info?.serverAddress;
@@ -168,6 +203,7 @@ export async function ensureSwarmReview(input: SwarmReviewRequest, deps: SwarmCl
     throw new Error('Unable to verify Swarm review search results');
   }
 
+  const reviewers = await resolveSwarmReviewers(requestedReviewers, deps);
   let id = existing;
   if (id) {
     await request('/api/v9/reviews/' + id + '/changes/', new URLSearchParams({ change: changelist, mode: 'replace' }), false);

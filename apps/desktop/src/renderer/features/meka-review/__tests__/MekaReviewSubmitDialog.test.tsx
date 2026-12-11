@@ -630,7 +630,100 @@ describe('MekaReviewSubmitDialog', () => {
   });
 
   it.each([
-    { match: 'target key', repoKey: 'gitlab:ttdbl3/server/ttdbl3_server', targetKey: 'mcpr:checkout-1', extraRun: true },
+    { mode: 'complete', title: '提审已提交' },
+    { mode: 'batch failure', title: '已创建评审产物，但 PSB 建单失败' },
+    { mode: 'run failure', title: '已创建评审产物，但 PSB 建单失败' },
+    { mode: 'publish failure', title: '部分仓库发布失败' },
+  ])('keeps the mixed submission receipt open after $mode', async ({ mode, title }) => {
+    const batchUrl = 'https://platform.example.com/batch-1';
+    const p4RunUrl = 'https://platform.example.com/p4-1';
+    const gitRunUrl = 'https://platform.example.com/git-1';
+    const swarmUrl = 'https://swarm.example.com/reviews/123';
+    const mrUrl = 'https://git.example.com/app/-/merge_requests/52';
+    const openExternal = vi.fn().mockResolvedValue({ success: true });
+    vi.stubGlobal('electronAPI', { mekaReviewSubmit: bridge, openExternal });
+    const psbError = 'PSB 提审登记超时，请先核对看板是否已建单。';
+    const publishError = '远程项目合并请求创建失败。';
+    const batchFailed = mode === 'batch failure';
+    const gitPsbFailed = batchFailed || mode === 'run failure';
+    const gitPublishFailed = mode === 'publish failure';
+    const response: MekaReviewSubmitBatchResponse = {
+      ...submitted, batchId: batchFailed ? '' : submitted.batchId, psbBatchUrl: batchUrl,
+      psbStatus: batchFailed ? 'failed' : 'queued', ...(batchFailed && { psbError }),
+      runs: [
+        { runId: batchFailed ? '' : 'p4-1', repoKey: local.repoKey, targetKey: local.targetKey,
+          targetType: 'local_p4', attached: false, pipelineStage: batchFailed ? 'published' : 'waiting_human_approval',
+          publishStatus: 'created', changelistId: '6612134', reviewId: '123', reviewUrl: swarmUrl, psbRunUrl: p4RunUrl,
+          ...(batchFailed ? { psbStatus: 'failed', psbError } : { psbStatus: 'queued' }) },
+        { runId: gitPsbFailed || gitPublishFailed ? '' : 'git-1', repoKey: root.repoKey, targetKey: root.targetKey,
+          targetType: 'mcpr_remote_git', attached: false,
+          pipelineStage: gitPublishFailed ? 'publish_failed' : gitPsbFailed ? 'published' : 'waiting_human_approval',
+          ...(gitPublishFailed ? { publishStatus: 'failed', publishError } : {
+            publishStatus: 'created', branch: 'feature/login', targetBranch: 'develop', mergeRequestIid: '52',
+            mergeRequestUrl: mrUrl, trackingUrl: gitRunUrl,
+            ...(gitPsbFailed ? { psbStatus: 'failed', psbError } : { psbStatus: 'queued' }),
+          }) },
+      ],
+    };
+    bridge.submitBatch.mockResolvedValueOnce(response);
+    const user = userEvent.setup();
+    render(<MekaReviewSubmitDialogHost />);
+    act(() => openMekaReviewDialog({ sessionId: 'session-1' }));
+    await screen.findByText(local.displayName);
+    await selectJira(user);
+    await selectReviewer(user);
+    await selectLocalFile(user);
+    await user.click(within(repoRow(root.displayName)).getByRole('button', { name: '选择文件' }));
+    await user.click(screen.getByRole('checkbox', { name: 'auth/token.ts' }));
+    await user.click(screen.getByRole('button', { name: '确认选择（1 / 1）' }));
+    await user.click(screen.getByRole('button', { name: '发起提审' }));
+
+    const heading = await screen.findByRole('heading', { name: title });
+    const summary = within(heading.closest('section')!);
+    const p4 = within(screen.getByRole('heading', { name: local.displayName }).closest('li')!);
+    const git = within(screen.getByRole('heading', { name: root.displayName }).closest('li')!);
+    const diagnostics = screen.getByRole<HTMLButtonElement>('button', { name: '诊断' });
+    expect(diagnostics.disabled).toBe(false);
+    expect(p4.getByText('CL #6612134')).toBeTruthy();
+    expect(p4.getByText('Swarm #123')).toBeTruthy();
+    expect(p4.queryByText(/本地 P4 正在自动创建/)).toBeNull();
+    await user.click(p4.getByRole('button', { name: '查看 Swarm 评审' }));
+    expect(openExternal).toHaveBeenLastCalledWith(swarmUrl);
+    if (gitPublishFailed) {
+      expect(git.getByText('发布失败')).toBeTruthy();
+      expect(git.getByText(publishError)).toBeTruthy();
+      expect(git.queryByRole('button', { name: '查看 MR' })).toBeNull();
+    } else {
+      expect(git.getByText('feature/login → develop')).toBeTruthy();
+      expect(git.getByText('!52')).toBeTruthy();
+      await user.click(git.getByRole('button', { name: '查看 MR' }));
+      expect(openExternal).toHaveBeenLastCalledWith(mrUrl);
+    }
+    if (batchFailed) {
+      expect(summary.queryByText('批次 ID')).toBeNull();
+      expect(summary.queryByRole('button', { name: '查看批次进度' })).toBeNull();
+      expect(p4.getByText('PSB 建单未完成')).toBeTruthy();
+      expect(p4.queryByRole('button', { name: '查看提审进度' })).toBeNull();
+    } else {
+      await user.click(summary.getByRole('button', { name: '查看批次进度' }));
+      expect(openExternal).toHaveBeenLastCalledWith(batchUrl);
+      await user.click(p4.getByRole('button', { name: '查看提审进度' }));
+      expect(openExternal).toHaveBeenLastCalledWith(p4RunUrl);
+    }
+    if (gitPsbFailed) {
+      expect(summary.getByText(psbError)).toBeTruthy();
+      expect(git.getByText('PSB 建单未完成')).toBeTruthy();
+    }
+    if (mode === 'complete') {
+      await user.click(git.getByRole('button', { name: '查看提审进度' }));
+      expect(openExternal).toHaveBeenLastCalledWith(gitRunUrl);
+    } else {
+      expect(git.queryByRole('button', { name: '查看提审进度' })).toBeNull();
+    }
+  });
+
+  it.each([
+    { match: 'target key' , repoKey: 'gitlab:ttdbl3/server/ttdbl3_server', targetKey: 'mcpr:checkout-1', extraRun: true },
     { match: 'repository key', repoKey: 'mcpr:checkout-1', targetKey: 'mcpr:52', extraRun: true },
     { match: 'batch order', repoKey: 'gitlab:ttdbl3/server/ttdbl3_server', targetKey: 'mcpr:52', extraRun: false },
   ])('fills legacy MCPR repository details by $match', async ({ repoKey, targetKey, extraRun }) => {

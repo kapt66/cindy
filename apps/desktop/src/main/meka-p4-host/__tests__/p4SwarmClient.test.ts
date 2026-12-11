@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ensureSwarmReview } from '../p4SwarmClient.js';
+import { ensureSwarmReview, swarmReviewerLookup } from '../p4SwarmClient.js';
 import type { P4Record, Run } from '../p4AtomicRunner.js';
 
 const origin = 'https://p4swarm.xindong.com';
@@ -33,6 +33,58 @@ function review(id: number, changes: number[] = [input.changelist]) {
 }
 
 describe('Swarm review publication', () => {
+  it.each([false, true])('looks up reviewer addresses and tolerates P4 lookup failure (%s)', async unavailable => {
+    const deps = fixture((url, init) => {
+      if (init.method === 'GET') return Response.json({ reviews: [] });
+      if (url.pathname === '/api/v9/reviews/') {
+        const form = init.body as URLSearchParams;
+        expect(form.getAll('reviewers[]')).toEqual(unavailable ? ['explicit'] : ['explicit', 'alice']);
+        return Response.json({ review: review(56) });
+      }
+      return new Response(null, { status: 200 });
+    });
+    const run = deps.run.getMockImplementation()!;
+    deps.run.mockImplementation(async args => {
+      if (args[0] !== 'users') return run(args);
+      if (unavailable) throw new Error('P4 users not available');
+      return [
+        { User: 'alice', Email: 'ALICE@example.test' },
+        { User: 'bob', Email: 'ambiguous@example.test' },
+        { User: 'chris', Email: 'ambiguous@example.test' },
+      ];
+    });
+    await expect(ensureSwarmReview({ ...input, reviewers: [swarmReviewerLookup('direct@example.test', 'explicit'),
+      swarmReviewerLookup('alice@example.test'), swarmReviewerLookup('ambiguous@example.test')] }, deps)).resolves.toMatchObject({ reviewId: '56' });
+    expect(deps.run.mock.calls.filter(([args]) => args[0] === 'users')).toEqual([[['users']]]);
+  });
+
+  it('creates the review when the P4 users lookup times out and handles a late rejection', async () => {
+    const deps = fixture((_url, init) => {
+      if (init.method === 'GET') return Response.json({ reviews: [] });
+      expect((init.body as URLSearchParams).getAll('reviewers[]')).toEqual([]);
+      return Response.json({ review: review(56) });
+    });
+    let rejectUsers!: (error: Error) => void;
+    const users = new Promise<P4Record[]>((_resolve, reject) => { rejectUsers = reject; });
+    const run = deps.run.getMockImplementation()!;
+    deps.run.mockImplementation(args => args[0] === 'users' ? users : run(args));
+    const unhandled = vi.fn();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    process.on('unhandledRejection', unhandled);
+    try {
+      const published = ensureSwarmReview({ ...input, reviewers: [swarmReviewerLookup('alice@example.test')] }, deps);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await expect(published).resolves.toMatchObject({ reviewId: '56' });
+      expect(deps.run).toHaveBeenCalledWith(['users']);
+      rejectUsers(new Error('P4 users rejected after timeout'));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+      vi.useRealTimers();
+    }
+  });
+
   it('checks every candidate and fetches details when the filtered list omits changes', async () => {
     const deps = fixture((url, init) => {
       expect(init.method).toBe('GET');

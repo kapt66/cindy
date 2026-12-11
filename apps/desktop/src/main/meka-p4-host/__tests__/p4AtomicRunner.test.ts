@@ -584,6 +584,7 @@ describe('controlled P4 operations', () => {
   });
   it('reports workspace-relative unified diff and exact line stats, skipping binary content', async () => {
     const f = await fixture(['a.txt', 'asset.uasset']);
+    f.states.get('//depot/asset.uasset')!.type = 'binary';
     f.base.set('//depot/a.txt', 'old\nkeep\n');
     await writeFile(path.join(directory, 'a.txt'), 'new\nkeep\nadded\n');
     const reply = await f.runner.inspectWorkspace({ directory, includeDiff: true });
@@ -845,6 +846,37 @@ describe('controlled P4 operations', () => {
     });
     await expect(f.runner.shelveForReview({ directory, changelist })).resolves.toMatchObject({ status: 'shelved' });
     expect(f.calls.filter(([command]) => command === 'shelve')).toHaveLength(1);
+  });
+
+  it('uses the same review digest for a CRLF workspace and LF shelf and submitted revision', async () => {
+    const f = await fixture(['a.txt', 'b.txt']);
+    const local = 'review\r\n';
+    const expectedDigests = { 'a.txt': hash('review\n'), 'b.txt': hash('review\n') };
+    for (const name of Object.keys(expectedDigests)) {
+      await writeFile(path.join(directory, name), local);
+      f.base.set('//depot/' + name, 'review\n');
+    }
+    const prepared = await f.prepare();
+    expect(prepared.fileDigests).toEqual(expectedDigests);
+    const baseline = await f.runner.readReviewBaseline({ directory });
+    expect(baseline?.fileDigests).toEqual({ 'a.txt': hash(local), 'b.txt': hash(local) });
+    const captured = await f.runner.captureReviewChanges({ directory }, baseline!, [prepared.changelist]);
+    expect(captured.fileDigests).toEqual(baseline?.fileDigests);
+    await expect(f.runner.inspectWorkspace({ directory, includeDiff: true })).resolves.toMatchObject({
+      diffStats: { fileCount: 2, addedLines: 0, deletedLines: 0 }, fileDigests: expectedDigests,
+    });
+    const shelf = await f.runner.shelveForReview({ directory, changelist: prepared.changelist, checkedDigests: captured.fileDigests });
+    expect(shelf).toMatchObject({ status: 'shelved', fileDigests: expectedDigests });
+    if (shelf.status !== 'shelved') throw new Error(shelf.blocker);
+    f.review.submitted = { changelist: 20, shelfRevision: shelf.shelfRevision };
+    const modified = 'review\r\nnew local work\r\n';
+    await writeFile(path.join(directory, 'b.txt'), modified);
+    const result = await f.runner.cleanupAfterSubmit({ directory, changelist: prepared.changelist, submittedChangelist: 20, expectedDigests });
+    expect(result).toMatchObject({ status: 'completed', preservedFiles: ['b.txt'] });
+    const [backup] = await readdir(result.backupDir!);
+    expect(await readFile(path.join(result.backupDir!, backup), 'utf8')).toBe(modified);
+    expect(await readFile(path.join(directory, 'b.txt'), 'utf8')).toBe(modified);
+    expect(await readFile(path.join(directory, 'a.txt'), 'utf8')).toBe(local);
   });
 
   it.each([

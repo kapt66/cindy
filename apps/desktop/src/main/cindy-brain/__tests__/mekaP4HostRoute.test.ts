@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
-import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, collectCandidateWorkspaces, scanCandidateChanges, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
+import { handleMekaP4ElectronRequest, mekaReviewStartSession, readApprovedMekaP4Plugin, dispatchMekaP4HostRequest, collectCandidateWorkspaces, scanCandidateChanges, publishNativeP4Review, type MekaP4HostRouteDeps, type MekaP4Run } from '../mekaP4HostRoute.js';
 import type { ExecP4, P4Record } from '../../meka-p4-host/index.js';
 import { P4CliDiagnostic } from '../../meka-p4-host/p4CliDiscovery.js';
 import { createMcprReviewProvider } from '../../meka-psb/mcprReviewProvider.js';
@@ -678,6 +678,37 @@ async function reviewFixture(action: 'edit' | 'delete' = 'edit', initialCl = 'de
   const prepare = (paths = ['a.txt']) => invoke('prepare_cl', { jiraKey: 'ABC-1', description: 'review', paths });
   return { deps, run, shelves, execP4, prepare, invoke, disk };
 }
+
+
+it('links the native publication journal to a PSB run for later cleanup', async () => {
+  const h = await reviewFixture();
+  vi.stubGlobal('fetch', vi.fn(async (raw: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'GET') return Response.json({ reviews: [] });
+    expect(new URL(String(raw)).pathname).toBe('/api/v9/reviews/');
+    return Response.json({ review: { id: 35, changes: [31] } });
+  }));
+  const assertCanSubmit = vi.fn(async () => {});
+  const ctx = { signal: new AbortController().signal, beforeDispatch() {} };
+  const input = { originSessionId: h.run.sessionId, sessionId: h.run.sessionId, directory: h.run.targetKey, batchId: 'batch',
+    projectKey: h.run.projectKey, jiraKey: h.run.jiraKey, description: 'ABC-1 Update data', paths: ['a.txt'], swarmReviewers: [], depotRoot: '' };
+  const publication = await publishNativeP4Review(h.deps, input, ctx, assertCanSubmit);
+  expect(publication).toMatchObject({ status: 'created', externalP4Review: { changelist: 31, reviewId: '35', fileDigests: { 'a.txt': digest('first') } } });
+  if (publication.status !== 'created') throw new Error('Expected native review publication');
+  expect(assertCanSubmit).toHaveBeenCalled();
+  const { externalP4Review } = publication;
+  expect(JSON.stringify(externalP4Review)).not.toContain('depotRoot');
+  await publication.bindRun(h.run.id, ctx);
+  await publication.bindRun(h.run.id, ctx);
+  h.run.clNumber = externalP4Review.changelist;
+  h.run.reviewId = externalP4Review.reviewId;
+  h.run.pipelineStage = 'local_cleaning';
+  h.run.submittedChangelist = 40;
+  h.run.fileDigests = externalP4Review.fileDigests;
+  await expect(h.invoke('cleanup_after_submit', {
+    changelist: 31, submittedChangelist: 40, expectedDigests: externalP4Review.fileDigests,
+  })).resolves.toMatchObject({ ok: true });
+  expect(h.execP4.mock.calls.filter(([args]) => args[0] === 'change' && args[1] === '-i')).toHaveLength(1);
+});
 
 const runBinding = { type: 'host-request', kind: 'meka-p4', action: 'review_run_binding', runId: 'run' };
 

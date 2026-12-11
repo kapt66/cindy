@@ -11,6 +11,8 @@ import { parsePluginInstanceId } from '../../shared/pluginIdentity.js';
 import { verifyInstalledMarketManifest, type InstalledMarketManifestIdentity } from '../plugin-market/installedManifestIdentity.js';
 import type { MarketInstallationLookup } from './connectionAudienceResolver.js';
 import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
+import type { MekaReviewExternalP4Review } from '../../shared/meka-review-submit.js';
+import { snapshotWritableRoots, withReviewJournal, type ReviewReceipt, type WritableRoots } from '../meka-p4-host/p4ReviewJournal.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { readPsbSessionProjectId } from '../../shared/psb-remote-project.js';
 import { parsePsbProjectHostId } from '../../shared/remoteProjectBackend.js';
@@ -213,7 +215,7 @@ function projectPolicy(raw: unknown, revision: number): { policy: LocalPolicy; c
   if (names.length && !policy.checkerIds!.includes('name')) policy.checkerIds!.push('name');
   return { policy, checkers, protectedPaths: policy.protectedPaths!, risk: p.risk.pathPrefixes.map(relativeFile) };
 }
-function reviewKey(run: MekaP4Run, previousCl?: number) {
+function reviewKey(run: Pick<MekaP4Run, 'id' | 'sessionId' | 'projectKey'>, previousCl?: number) {
   const key: (string | number)[] = [run.id, run.sessionId, run.projectKey];
   if (previousCl !== undefined) key.push(previousCl);
   return createHash('sha256').update(JSON.stringify(key)).digest('hex');
@@ -451,6 +453,95 @@ export async function readCandidateP4FileDiff(deps: CandidateDeps, sessionId: st
   const result = await runner.readFileDiff({ directory: canonicalDir, filePath });
   await matchesWorkspace();
   return result;
+}
+
+type NativeReviewDeps = CandidateDeps & Pick<MekaP4HostRouteDeps, 'journalDirectory'>;
+type PublishContext = { signal: AbortSignal; beforeDispatch(): void };
+export interface NativeP4ReviewInput {
+  originSessionId: string; sessionId: string; directory: string; batchId: string; projectKey: string;
+  jiraKey: string; description: string; paths: string[]; allowReopenFromChangelists?: number[];
+  swarmReviewers: string[]; depotRoot?: string;
+}
+export type NativeP4ReviewResult =
+  | { status: 'created'; externalP4Review: MekaReviewExternalP4Review; bindRun(runId: string, ctx: PublishContext): Promise<void> }
+  | { status: 'failed'; changelist: number };
+
+type RunReviewJournal = ReviewReceipt & { publicationJournalId?: string };
+const nativePublications = new Set<string>();
+
+async function resolveRunReviewKey(directory: string, roots: WritableRoots, id: string, root: string) {
+  return withReviewJournal(directory, id, roots, async (entry: RunReviewJournal | undefined) => {
+    const publicationId = entry?.publicationJournalId;
+    if (publicationId === undefined) return id;
+    if (!/^native:[a-f0-9]{64}$/u.test(publicationId) || entry?.root !== root) throw new Error('Invalid P4 review journal binding');
+    return publicationId;
+  });
+}
+
+export async function publishNativeP4Review(deps: NativeReviewDeps, input: NativeP4ReviewInput,
+  ctx: PublishContext, assertCanSubmit?: () => Promise<void>): Promise<NativeP4ReviewResult> {
+  const { originSessionId, sessionId, directory } = input;
+  const revalidate = async () => {
+    const group = await collectCandidateWorkspaces(deps, originSessionId, ctx.beforeDispatch, false, true);
+    const source = group?.localCandidates.find(candidate => candidate.canonicalDir === directory && candidate.sessionId === sessionId);
+    const session = source && await deps.session(sessionId);
+    ctx.beforeDispatch();
+    if (group?.originScope.kind !== 'local_session' || !source || session?.status !== 'active' || session.remoteHostId ||
+        session.deviceLinkDeviceId || session.executionDeviceId || !session.workingDir || await workspaceDirectory(session.workingDir) !== directory) {
+      throw new Error('P4 review workspace is no longer available');
+    }
+    ctx.beforeDispatch();
+  };
+  const lock = directoryKey(directory);
+  if (nativePublications.has(lock)) throw new Error('P4 review publication is already in progress');
+  nativePublications.add(lock);
+  try {
+    await revalidate();
+    const cli = typeof deps.cli === 'function' ? await deps.cli() : deps.cli;
+    const workspace = await bindWorkspace(directory, directory);
+    ctx.beforeDispatch();
+    if (workspace.root !== directory) throw new Error('P4 review workspace changed');
+    const paths = [...new Set(input.paths.map(relativeFile))].sort();
+    const id = 'native:' + createHash('sha256').update(JSON.stringify([
+      input.batchId, originSessionId, sessionId, input.projectKey, input.jiraKey, lock, paths,
+    ])).digest('hex');
+    const review = { id, journalDirectory: deps.journalDirectory };
+    const runner = createP4AtomicRunner({ execP4: deps.execP4, cli, authorizedRoot: directory, workspace, review,
+      isCurrent: () => { ctx.beforeDispatch(); return true; }, signal: ctx.signal, revalidate, revalidateWrite: assertCanSubmit });
+    const generation = await runner.readReviewGeneration({ directory });
+    const changelist = generation.shelf && generation.changelist ? generation.changelist : (await runner.prepareCl({
+      directory, jiraKey: input.jiraKey, description: input.description, paths, allowReopenFromChangelists: input.allowReopenFromChangelists,
+    })).changelist;
+    const shelf = await runner.shelveForReview({ directory, changelist, ensureSwarmReview: true,
+      reviewDescription: input.description, swarmReviewers: input.swarmReviewers });
+    if (shelf.status !== 'shelved' || !shelf.reviewId || !shelf.reviewUrl) return { status: 'failed', changelist };
+    const { addedLines, deletedLines } = shelf.diffStats;
+    const externalP4Review = { changelist, reviewId: shelf.reviewId, reviewUrl: shelf.reviewUrl, shelfRevision: shelf.shelfRevision,
+      depotRoot: input.depotRoot?.startsWith('//') ? input.depotRoot : undefined,
+      fileDigests: Object.fromEntries(Object.entries(shelf.fileDigests).map(([file, digest]) => [file, digest ?? emptyFileDigest])),
+      diffStats: { addedLines, deletedLines } };
+    return { status: 'created', externalP4Review, async bindRun(runId, bindingCtx) {
+      bindingCtx.beforeDispatch();
+      const roots = await snapshotWritableRoots([directory, ...(cli?.writableRoots ?? [])]);
+      const receipt = await withReviewJournal(deps.journalDirectory, id, roots, async receipt => receipt);
+      if (receipt?.changelist !== changelist || receipt.shelf?.version !== shelf.shelfRevision || receipt.root !== directory || receipt.pending) {
+        throw new Error('P4 publication journal changed');
+      }
+      const runKey = reviewKey({ id: runId, sessionId, projectKey: input.projectKey });
+      await withReviewJournal(deps.journalDirectory, runKey, roots, async (existing: RunReviewJournal | undefined, checkpoint) => {
+        bindingCtx.beforeDispatch();
+        if (existing) {
+          if (existing.publicationJournalId !== id || existing.root !== directory || existing.changelist !== changelist) {
+            throw new Error('P4 run already has a different journal');
+          }
+          return;
+        }
+        const alias: RunReviewJournal = { version: 1, id: runKey, root: directory, identity: receipt.identity,
+          changelist, publicationJournalId: id };
+        await checkpoint(alias);
+      });
+    } };
+  } finally { nativePublications.delete(lock); }
 }
 
 export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, instance: string, payload: unknown) {
@@ -753,8 +844,10 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
         const rows = await deps.runs({ runId: pinned.id }, signal);
         if (!isCurrent() || rows.length !== 1 || !sameScope(pinned, rows[0])) throw new P4WriteRejected('PSB review state or authorized scope changed');
       };
+      const roots = await snapshotWritableRoots([root, ...(cli?.writableRoots ?? [])]);
+      const initialReviewId = await resolveRunReviewKey(deps.journalDirectory, roots, reviewKey(pinned), root);
       const binding = (previousCl?: number): P4ReviewBinding => ({
-        id: reviewKey(pinned, previousCl), journalDirectory: deps.journalDirectory, runRevision: pinned.revision,
+        id: previousCl === undefined ? initialReviewId : reviewKey(pinned, previousCl), journalDirectory: deps.journalDirectory, runRevision: pinned.revision,
       });
       let review = binding();
       const runnerFor = (review: P4ReviewBinding) => createP4AtomicRunner({ ...auth, execP4: deps.execP4, review, revalidateWrite });

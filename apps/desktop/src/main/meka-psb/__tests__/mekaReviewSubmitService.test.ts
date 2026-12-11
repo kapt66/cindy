@@ -37,6 +37,9 @@ const mcprModule: typeof mcprRoot = { ...mcprRoot, repoKind: 'git_submodule', su
   detachedHead: true, targetBranch: 'tools-stable',
   repoKey: 'mcpr:mcpr-id#tools', targetKey: 'mcpr:mcpr-id#tools' };
 
+const localPublication = { changelist: 6612134, reviewId: '35', reviewUrl: 'https://swarm.example.test/reviews/35',
+  shelfRevision: 'revision-1', depotRoot: '//depot/game', fileDigests: { 'game.ts': 'a'.repeat(64) }, diffStats: { addedLines: 1, deletedLines: 0 } };
+
 function fixture(shared = false, originScope: OriginScope = localScope, linkedRemoteProjects: typeof workerProject[] = []) {
   let account = 'owner:1';
   const request = vi.fn<MekaReviewSubmitServiceDeps['request']>(async (route, context, body) => {
@@ -60,7 +63,11 @@ function fixture(shared = false, originScope: OriginScope = localScope, linkedRe
       id: 'run-1', repoKey: localCandidate.repoKey, targetKey: localCandidate.targetKey, pipelineStage: 'collecting',
     } }] };
   });
+  const bindRun = vi.fn(async () => {});
   const deps = {
+    publishLocalP4Review: vi.fn<NonNullable<MekaReviewSubmitServiceDeps['publishLocalP4Review']>>(async () => ({
+      status: 'created', externalP4Review: localPublication, bindRun,
+    })),
     scopeKey: () => account,
     psbOrigin: () => 'https://psb.example.test',
     request,
@@ -80,7 +87,7 @@ function fixture(shared = false, originScope: OriginScope = localScope, linkedRe
     }),
     notifySubmitted: vi.fn(),
   } satisfies MekaReviewSubmitServiceDeps;
-  return { deps, service: createMekaReviewSubmitService(deps, { shared }), changeAccount: () => { account = 'owner:2'; } };
+  return { deps: { ...deps, bindRun }, service: createMekaReviewSubmitService(deps, { shared }), changeAccount: () => { account = 'owner:2'; } };
 }
 
 function mcprFixture(shared = false, originScope: OriginScope = localScope, linked = true) {
@@ -103,8 +110,9 @@ function mcprFixture(shared = false, originScope: OriginScope = localScope, link
     readFileDiff: vi.fn<RemoteProjectReviewProvider['readFileDiff']>(async () => ({ diff: '+mcpr' })),
     publishReview: vi.fn<RemoteProjectReviewProvider['publishReview']>(),
   };
-  const service = createMekaReviewSubmitService({ ...deps, getRemoteProjectBackend: undefined, mcprProvider: () => provider }, { shared });
-  return { deps, provider, service };
+  const mcprProvider = vi.fn<NonNullable<MekaReviewSubmitServiceDeps['mcprProvider']>>(() => provider);
+  const service = createMekaReviewSubmitService({ ...deps, getRemoteProjectBackend: undefined, mcprProvider }, { shared });
+  return { deps, provider, service, mcprProvider };
 }
 
 const item = { ...localCandidate, selectedPaths: ['game.ts'] };
@@ -292,7 +300,13 @@ describe('MCPR review', () => {
   });
 
   it.each([true, false])('registers authoritative MCPR receipts in one batch when mixed=%s', async mixed => {
-    const { service, provider, deps } = mcprFixture();
+    const { service, provider, deps, mcprProvider } = mcprFixture();
+    const baseScan = provider.scanProjectRepos.getMockImplementation()!;
+    provider.scanProjectRepos.mockImplementation(async id => {
+      const result = await baseScan(id);
+      return { ...result, candidates: result.candidates.map(repo => repo.rootCheckout ? { ...repo,
+        changedFiles: [...repo.changedFiles, { path: 'tools', action: 'edit' }] } : repo) };
+    });
     const { candidates } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
     const scan = provider.scanProjectRepos.getMockImplementation()!;
     if (!mixed) provider.scanProjectRepos.mockImplementationOnce(async id => {
@@ -304,7 +318,7 @@ describe('MCPR review', () => {
       commitSha: 'a'.repeat(40) };
     const moduleReceipt = { ...receipt, submodulePath: 'tools', repoKey: 'gitlab:team/tools', mergeRequestIid: 18,
       mergeRequestUrl: 'https://gitlab.example.test/team/tools/-/merge_requests/18' };
-    provider.publishReview.mockResolvedValue([moduleReceipt, receipt]);
+    provider.publishReview.mockImplementation(async ([row]) => [row.submodulePath ? moduleReceipt : receipt]);
     const request = deps.request.getMockImplementation()!;
     deps.request.mockImplementation(async (...args) => {
       if (!args[0].endsWith('/runs/batch')) return request(...args);
@@ -317,7 +331,7 @@ describe('MCPR review', () => {
       })) };
     });
     const description = ['Repair startup.', '', '- Preserve exact paths.'].join(String.fromCharCode(10));
-    const items = [...(mixed ? [item] : []), ...candidates.map(row => ({ ...row, description, selectedPaths: ['game.ts'] }))];
+    const items = [...(mixed ? [item] : []), ...candidates.map(row => ({ ...row, description, selectedPaths: row.rootCheckout ? ['game.ts', 'tools'] : ['game.ts'] }))];
     const result = await service.submitBatch({ originSessionId, jiraKey, jiraTitle: 'Game', submitSummary: 'Fix', reviewers, autoMerge: true, items });
     expect(result.batchId).toMatch(mixed ? /^batch-1$/u : /^[a-f0-9-]{36}$/u);
     expect(result).toMatchObject({ jiraKey, jiraTitle: 'Game', reviewers, autoMerge: true,
@@ -326,26 +340,30 @@ describe('MCPR review', () => {
         ...(mixed ? [{ repoKind: 'p4', targetType: 'local_p4', fileCount: 1, submitTitle: 'PSB P4 title', submitSummary: 'Fix',
           changelistId: '6612134', reviewId: '35', reviewUrl: 'https://swarm.example.test/reviews/35',
           remoteRepoAddress: 'ssl:p4.example.test:1666 //depot/game', psbRunUrl: 'https://psb.example.test/cindy-meka/auto-review/run%2F0' }] : []),
-        { repoKind: 'git_root', targetType: 'mcpr_remote_git', displayName: 'Remote game', fileCount: 1,
+        { repoKind: 'git_root', targetType: 'mcpr_remote_git', displayName: 'Remote game', fileCount: 2,
           branch: receipt.sourceBranch, targetBranch: receipt.targetBranch, mergeRequestIid: '17',
           mergeRequestUrl: receipt.mergeRequestUrl, commitSha: receipt.commitSha },
         { repoKind: 'git_submodule', targetType: 'mcpr_remote_git', mergeRequestIid: '18', mergeRequestUrl: moduleReceipt.mergeRequestUrl },
       ] });
     expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program',
       ...(mixed ? ['/api/auto-review/candidates/resolve'] : []), '/api/auto-review/runs/batch']);
-    expect(provider.publishReview).toHaveBeenCalledExactlyOnceWith([
-      expect.objectContaining({ remoteProjectId: 'mcpr-id', selectedPaths: ['game.ts'], submitTitle: 'SAGA-101 Game - Fix', description }),
+    expect(provider.publishReview).toHaveBeenNthCalledWith(2, [
+      expect.objectContaining({ remoteProjectId: 'mcpr-id', selectedPaths: ['game.ts', 'tools'], submitTitle: 'SAGA-101 Game - Fix', description }),
+    ]);
+    expect(provider.publishReview).toHaveBeenNthCalledWith(1, [
       expect.objectContaining({ submodulePath: 'tools', submoduleTargetBranch: 'tools-stable', type: 'feature',
         selectedPaths: ['game.ts'], submitTitle: 'SAGA-101 Game - Fix', description }),
     ]);
+    expect(mcprProvider).toHaveBeenLastCalledWith(expect.anything(), { tools: moduleReceipt.commitSha });
     const rootPublication = provider.publishReview.mock.lastCall![0][0];
     expect(rootPublication).toHaveProperty('type', 'feature');
     expect(rootPublication).not.toHaveProperty('branch');
     expect(candidates[0]).not.toHaveProperty('mcprPolicy');
     expect(provider.publishReview.mock.invocationCallOrder[0]).toBeLessThan(deps.request.mock.invocationCallOrder.at(-1)!);
+    if (mixed) expect(deps.bindRun).toHaveBeenCalledExactlyOnceWith('run/0', expect.anything());
     expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
       batchId: result.batchId, reviewers, autoMerge: true, items: [
-        ...(mixed ? [expect.objectContaining({ targetType: 'local_p4', bindLocalSession: true })] : []),
+        ...(mixed ? [expect.objectContaining({ targetType: 'local_p4', bindLocalSession: true, externalP4Review: localPublication })] : []),
         expect.objectContaining({ targetType: 'mcpr_remote_git', repoKey: receipt.repoKey, targetKey: 'mcpr:17',
           externalReview: { mergeRequestIid: 17, mergeRequestUrl: receipt.mergeRequestUrl, sourceBranch: receipt.sourceBranch,
             targetBranch: 'main', commitSha: receipt.commitSha } }),
@@ -354,16 +372,19 @@ describe('MCPR review', () => {
     }));
   });
 
-  it('does not register a PSB batch if MCPR publication fails', async () => {
+  it('registers the successful P4 item when MCPR publication fails', async () => {
     const { service, provider, deps } = mcprFixture();
     const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
     provider.publishReview.mockRejectedValueOnce(new Error('请先结束该远程项目上的活跃 Worker 后再提审'));
     await expect(service.submitBatch({ originSessionId, jiraKey, reviewers,
-      items: [item, { ...candidate, selectedPaths: ['game.ts'] }] })).rejects.toMatchObject({
-      code: 'MEKA_REVIEW_UNAVAILABLE', message: expect.stringContaining('请先结束该远程项目上的活跃 Worker 后再提审'),
-    });
-    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program', '/api/auto-review/candidates/resolve']);
-    expect(deps.notifySubmitted).not.toHaveBeenCalled();
+      items: [item, { ...candidate, selectedPaths: ['game.ts'] }] })).resolves.toMatchObject({ runs: [
+      { runId: 'run-1', publishStatus: 'created', psbStatus: 'queued' },
+      { runId: '', publishStatus: 'failed', publishError: '请先结束该远程项目上的活跃 Worker 后再提审' },
+    ] });
+    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
+      items: [expect.objectContaining({ targetType: 'local_p4', externalP4Review: localPublication })],
+    }));
+    expect(deps.notifySubmitted).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -382,14 +403,44 @@ describe('MCPR review', () => {
     });
     provider.publishReview.mockImplementation(publish.publishReview);
     await expect(service.submitBatch({ originSessionId, jiraKey, reviewers,
-      items: [item, { ...candidate, selectedPaths: ['game.ts'] }] })).rejects.toMatchObject({
-      code: 'MEKA_REVIEW_UNAVAILABLE', message: '[MEKA_REVIEW_UNAVAILABLE] ' + message,
-    });
-    expect(deps.request.mock.calls.map(([route]) => route)).toEqual(['/api/people?discipline=program', '/api/auto-review/candidates/resolve']);
+      items: [item, { ...candidate, selectedPaths: ['game.ts'] }] })).resolves.toMatchObject({ runs: [
+      { runId: 'run-1' }, { runId: '', publishStatus: 'failed', publishError: message },
+    ] });
+    expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
+      items: [expect.objectContaining({ targetType: 'local_p4' })],
+    }));
   });
 });
 
 describe('Meka review submission', () => {
+  it.each(['http', 'timeout'])('preserves P4 and MCPR products when PSB registration fails (%s)', async failure => {
+    const { service, provider, deps } = mcprFixture();
+    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, scope: 'remote' });
+    const mergeRequestUrl = 'https://gitlab.example.test/team/game/-/merge_requests/17';
+    provider.publishReview.mockResolvedValue([{ remoteProjectId: 'mcpr-id', repoKey: 'gitlab:team/game', mergeRequestIid: 17,
+      mergeRequestUrl, sourceBranch: 'review/game', targetBranch: 'main', commitSha: 'a'.repeat(40) }]);
+    const request = deps.request.getMockImplementation()!;
+    deps.request.mockImplementation(async (...args) => {
+      if (!args[0].endsWith('/runs/batch')) return request(...args);
+      if (failure === 'http') throw new Error('HTTP 500 Authorization: Bearer hidden');
+      return new Promise(() => {});
+    });
+    vi.useFakeTimers();
+    try {
+      const pending = service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item, { ...candidate, selectedPaths: ['game.ts'] }] });
+      await vi.advanceTimersByTimeAsync(12_001);
+      const response = await pending;
+      expect(response).toMatchObject({ batchId: '', psbStatus: 'failed', psbError: expect.stringContaining(failure === 'http' ? '登记失败' : '登记超时'), runs: [
+        { runId: '', publishStatus: 'created', psbStatus: 'failed', changelistId: '6612134', reviewId: '35', reviewUrl: localPublication.reviewUrl },
+        { runId: '', publishStatus: 'created', psbStatus: 'failed', mergeRequestIid: '17', mergeRequestUrl },
+      ] });
+      expect(JSON.stringify(response)).not.toContain('hidden');
+      expect(deps.bindRun).not.toHaveBeenCalled();
+      expect(deps.notifySubmitted).not.toHaveBeenCalled();
+      expect(deps.request.mock.calls.filter(([route]) => route.endsWith('/runs/batch'))).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('formats one-line review titles and strips an existing Jira prefix from legacy descriptions', () => {
     expect(formatMekaReviewTitle({ jiraKey, jiraTitle: 'Game\nstartup', submitSummary: 'Fix initialization' }))
       .toBe('SAGA-101 Game startup - Fix initialization');
@@ -741,7 +792,7 @@ describe('Meka review submission', () => {
     } : request(...args));
     await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, extraRemoteProjectIds: ['proj-2'], items: [item,
       { ...personal, sourceKind: 'account_remote_project', selectedPaths: ['game.ts'] },
-    ] })).resolves.toMatchObject({ batchId: 'batch-1', submitTitle: jiraKey, runs: [{ runId: 'run-1' }] });
+    ] })).resolves.toMatchObject({ batchId: 'batch-1', submitTitle: jiraKey, runs: [{ runId: 'run-1' }, { runId: '', psbStatus: 'failed' }] });
     expect(deps.notifySubmitted).toHaveBeenCalledOnce();
     expect(listMekaReviewEvents({ sessionId: originSessionId }).find(event => event.action === 'psb_batch_receipt')?.message)
       .toContain('runs.1.run.id:invalid_type');
@@ -864,7 +915,7 @@ describe('Meka review submission', () => {
     const receipt = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [{ ...candidate, selectedPaths: ['game.ts'] }] });
     expect(receipt).toMatchObject({ submitTitle: jiraKey, runs: [{ targetKey: candidate.targetKey, submitTitle: jiraKey }] });
     expect(receipt.runs[0].remoteRepoAddress).toBeUndefined();
-    expect(receipt.runs[0]).not.toHaveProperty('reviewUrl');
+    expect(receipt.runs[0].reviewUrl).toBe(localPublication.reviewUrl);
     expect(JSON.stringify(receipt)).not.toContain(local.canonicalDir);
     expect(deps.request).toHaveBeenCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
       autoMerge: false, items: [expect.objectContaining({ targetKey: local.canonicalDir })],
@@ -908,7 +959,7 @@ describe('Meka review submission', () => {
     const receipt = await service.submitBatch({ originSessionId, jiraKey, reviewers, items: [item] });
     expect(receipt).not.toHaveProperty('psbBatchUrl');
     expect(receipt.runs[0]).toMatchObject({ attached: true, changelistId: '42' });
-    expect(receipt.runs[0]).not.toHaveProperty('reviewUrl');
+    expect(receipt.runs[0].reviewUrl).toBe(localPublication.reviewUrl);
     expect(receipt.runs[0]).not.toHaveProperty('mergeRequestUrl');
     expect(receipt.runs[0]).not.toHaveProperty('psbRunUrl');
   });
@@ -934,7 +985,7 @@ describe('Meka review submission', () => {
     if (outcome === 'matched') expect(row).toMatchObject({ reviewUrl: 'https://swarm.example.test/reviews/35',
       remoteRepoAddress: 'ssl:p4.example.test:1666 //depot/game' });
     else {
-      expect(row).not.toHaveProperty('reviewUrl');
+      expect(row.reviewUrl).toBe(localPublication.reviewUrl);
       expect(row.remoteRepoAddress).toBeUndefined();
     }
     expect(JSON.stringify(receipt)).not.toContain(local.canonicalDir);

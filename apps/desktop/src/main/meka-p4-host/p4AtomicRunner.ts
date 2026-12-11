@@ -4,8 +4,8 @@ import { constants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
-import { binaryFile, detectDigestDrift, exclusiveType, p4FileAction, relativeFile, type FileDigests, type GuardFile, type P4FileAction } from './p4Guards.js';
-import { bindWorkspace, containsPath, nestedGitDirectories, pathKey, readBounded, sameObject, workspaceDigests, type WorkspaceFiles } from './p4WorkspaceFiles.js';
+import { detectDigestDrift, exclusiveType, p4FileAction, relativeFile, type FileDigests, type GuardFile, type P4FileAction } from './p4Guards.js';
+import { bindWorkspace, containsPath, isP4CanonicalTextType, isP4TextType, nestedGitDirectories, pathKey, sameObject, workspaceDigests, workspaceReviewDigests, type WorkspaceFiles } from './p4WorkspaceFiles.js';
 import { snapshotWritableRoots, insideWritableRoot, withReviewJournal, type WritableRoots, type P4Identity, type ReviewFile, type ReviewReceipt, type ReviewShelf, type SaveReview } from './p4ReviewJournal.js';
 import { cleanup, type CleanupRequest, type CleanupResult } from './p4Cleanup.js';
 import { diffP4Files, P4DiffUnavailable, readP4Text, type DiffStats, type SkippedP4Diff } from './p4Diff.js';
@@ -232,7 +232,7 @@ export async function opened(workspace: WorkspaceFiles, run: Run, paths?: string
       await (verifier ?? workspace).pathFor(name);
       const changelist = row.change === 'default' || row.change === '0' ? 'default' : positive(row.change);
       if (cl && changelist !== cl) throw new Error('Unexpected changelist membership');
-      return { path: name, action, changelist, filetype: row.type, isBinary: binaryFile(name, row.type),
+      return { path: name, action, changelist, filetype: row.type, isBinary: !isP4TextType(row.type),
         isExclusiveLock: exclusiveType(row.type), depotFile: row.depotFile, movedFile: row.movedFile, haveRev: row.haveRev,
         ...changeStatus(row, row.type) };
     } catch (error) { scanWarning(warnings, name, error); return null; }
@@ -329,26 +329,11 @@ async function withDepotFile<T>(run: Run, depotSpec: string, read: (workspace: W
     return await read(workspace);
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
-export async function depotDigest(run: Run, depotSpec: string) {
-  const value = await withDepotFile(run, depotSpec, workspace => workspace.digest('content'));
+export async function depotDigest(run: Run, depotSpec: string, filetype?: string) {
+  const value = await withDepotFile(run, depotSpec, async workspace => filetype === undefined
+    ? workspace.digest('content') : (await workspace.reviewDigests('content', filetype)).review);
   if (value === null) throw new Error('Unable to verify depot bytes');
   return value;
-}
-function normalizeTextDigests(workspace: WorkspaceFiles, file: string) {
-  return workspace.withFile(file, async (handle, info) => {
-    const raw = createHash('sha256');
-    const normalized = createHash('sha256');
-    let trailingCR = false;
-    await readBounded(handle, info, bytes => {
-      raw.update(bytes);
-      const chunk = (trailingCR ? '\r' : '') + bytes.toString('latin1');
-      trailingCR = chunk.endsWith('\r');
-      const complete = trailingCR ? chunk.slice(0, -1) : chunk;
-      normalized.update(complete.replaceAll('\r\n', '\n'), 'latin1');
-    });
-    if (trailingCR) normalized.update('\r');
-    return { raw: raw.digest('hex'), normalized: normalized.digest('hex') };
-  });
 }
 function diffAgainstHave(workspace: WorkspaceFiles, run: Run, files: WorkspaceChange[], digests: FileDigests, tolerateUnreadable = false) {
   const have = new Map(files.map(f => [f.path, f.haveRev]));
@@ -418,7 +403,7 @@ async function workspaceChanges(workspace: WorkspaceFiles, run: CheckedRun, opti
     if (includeBase && !isAdd && (!depotFile || !haveRev)) throw new P4CliDiagnostic('P4 reconcile could not verify the synced base revision');
     files.set(key, { path: name, depotFile, haveRev, movedFile: existing?.movedFile ?? row.movedFile, action, filetype,
       ...(existing ? {} : { unopened: true }), changelist: existing?.changelist ?? 'default',
-      isBinary: binaryFile(name, filetype), isExclusiveLock: exclusiveType(filetype), ...changeStatus(state ?? row, filetype) });
+      isBinary: !isP4TextType(filetype), isExclusiveLock: exclusiveType(filetype), ...changeStatus(state ?? row, filetype) });
   }
   return files;
 }
@@ -547,14 +532,13 @@ export async function describeShelf(run: Run, receipt: ReviewReceipt, expected: 
     const expectedDigest = expected.digests[file.path];
     const matches = file.action.endsWith('delete') ? expectedDigest === null :
       await withDepotFile(run, file.depotFile + '@=' + cl, async scratch => {
-        const actual = await scratch.digest('content');
-        if (actual === null) throw new Error('Unable to verify depot bytes');
-        if (actual === expectedDigest) return true;
-        if (!workspace || !/^(text|unicode|utf8)(?:\+|$)/u.test(file.filetype)) return false;
-        const local = await normalizeTextDigests(workspace, file.path);
-        if (!local || local.raw !== expectedDigest) return false;
-        const printed = await normalizeTextDigests(scratch, 'content');
-        return printed?.raw === actual && printed.normalized === local.normalized;
+        const actual = await scratch.reviewDigests('content', file.filetype);
+        if (actual.raw === null) throw new Error('Unable to verify depot bytes');
+        if (expected.digestFormat === 'lf') return actual.review === expectedDigest;
+        if (actual.raw === expectedDigest) return true;
+        if (!workspace || !isP4CanonicalTextType(file.filetype)) return false;
+        const local = await workspace.reviewDigests(file.path, file.filetype);
+        return local.raw === expectedDigest && local.review === actual.review;
       });
     if (!matches) throw new Error('Shelf bytes differ: ' + file.path);
   }
@@ -789,7 +773,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         const patch = await diffP4Files(workspace, changed, inventory.fileDigests, async file => {
           if (!Object.hasOwn(baseline.fileDigests, file.path)) return null;
           return baseline.text[file.path];
-        }, { tolerateUnreadable: true });
+        }, { tolerateUnreadable: true, digestFormat: 'raw' });
         return { ...inventory, diffText: patch.diffText,
           selectedFiles: inventory.files.filter(file => file.changelist !== 'default' && changelists.includes(file.changelist)) };
       });
@@ -797,8 +781,9 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
     inspectWorkspace(input: InspectRequest) {
       return operation(input, async (workspace, run) => {
         const files = await opened(workspace, run, input.paths);
-        const selected = input.paths?.map(relativeFile) ?? files.map(f => f.path);
-        const fileDigests = await workspaceDigests(workspace, selected);
+        const { review: fileDigests } = await workspaceReviewDigests(workspace, files);
+        const unmapped = input.paths?.map(relativeFile).filter(name => !Object.hasOwn(fileDigests, name)) ?? [];
+        Object.assign(fileDigests, await workspaceDigests(workspace, unmapped));
         const changes: Partial<Awaited<ReturnType<typeof diffAgainstHave>>> =
           input.includeDiff ? await diffAgainstHave(workspace, run, files, fileDigests, true) : {};
         const { p4Client, pendingChangelists } = await clientChanges(run, workspace.root);
@@ -813,7 +798,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         const file = (await workspaceChanges(workspace, run, { paths: [name], includeBase: true })).get(pathKey(name));
         if (!file) throw new Error('P4 file has no pending changes');
         if (file.isBinary) return { diff: '', binary: true };
-        const digests = await workspaceDigests(workspace, [file.path]);
+        const { review: digests } = await workspaceReviewDigests(workspace, [file]);
         try {
           const { diffText } = await diffAgainstHave(workspace, run, [file], digests);
           return { diff: diffText };
@@ -944,7 +929,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             const text: Record<string, string | null> = Object.create(null);
             for (const file of preparedFiles) {
               if (file.isBinary) continue;
-              try { text[file.path] = await readP4Text(workspace, file.path, inventory.fileDigests[file.path]); }
+              try { text[file.path] = await readP4Text(workspace, file.path, inventory.fileDigests[file.path], 'raw'); }
               catch (error) { if (!(error instanceof P4DiffUnavailable)) throw error; }
             }
             receipt.baseline = { ...inventory, text, authorizedPaths: selected };
@@ -952,8 +937,8 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           }
           await save();
         }
-        const fileDigests = await workspaceDigests(workspace, preparedPaths);
-        if (planned.preparedDigests && detectDigestDrift(planned.preparedDigests, fileDigests).length) {
+        const { raw, review: fileDigests } = await workspaceReviewDigests(workspace, preparedFiles);
+        if (planned.preparedDigests && detectDigestDrift(planned.preparedDigests, raw).length) {
           throw new Error('Changelist files differ from the prepared workspace');
         }
         return { changelist, fileDigests };
@@ -968,7 +953,7 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           assertSelectedFilesReady(openedFiles);
           const files = manifest(openedFiles);
           if (JSON.stringify(files) !== JSON.stringify(receipt.originalFiles)) throw new Error('Prepared changelist changed');
-          const digests = await workspaceDigests(workspace, files.map(f => f.path));
+          const { raw, review: digests } = await workspaceReviewDigests(workspace, files);
           const planned = receipt as PrepareReceipt;
           const { preparedDigests } = planned;
           const ensureSwarm = input.ensureSwarmReview ?? (input.existingReviewId !== undefined || input.reviewDescription !== undefined || input.swarmReviewers !== undefined);
@@ -980,8 +965,8 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           }
           if (planned.replaceShelfPending && !input.replaceShelf) throw new Error('The next review round requires replacing its existing shelf');
           if (input.ensureSwarmReview === true && !preparedDigests) throw new Error('Prepared workspace digests are required to publish a Swarm review');
-          if (preparedDigests && detectDigestDrift(preparedDigests, digests).length) throw new Error('Changelist files differ from the prepared workspace');
-          if (input.checkedDigests && detectDigestDrift(input.checkedDigests, digests).length) throw new Error('Changelist files differ from the checked workspace');
+          if (preparedDigests && detectDigestDrift(preparedDigests, raw).length) throw new Error('Changelist files differ from the prepared workspace');
+          if (input.checkedDigests && detectDigestDrift(input.checkedDigests, raw).length) throw new Error('Changelist files differ from the checked workspace');
           const { diffStats, skippedDiffs } = await diffAgainstHave(workspace, run, openedFiles, digests, true);
           if (files.some(f => (digests[f.path] === null) !== f.action.endsWith('delete'))) throw new Error('File presence does not match its P4 action');
           if (!receipt.shelf) {
@@ -996,8 +981,9 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
               if (JSON.stringify(files) !== JSON.stringify(manifest(latest))) throw new Error('Prepared changelist changed');
             }
             const revision = existingShelf ? [binding.runRevision ?? null] : [];
-            const version = createHash('sha256').update(JSON.stringify([receipt.id, receipt.identity, changelist, files, digests, ...revision])).digest('hex');
-            receipt.shelf = { version, files, digests, runRevision: binding.runRevision };
+            const digestFormat = 'lf';
+            const version = createHash('sha256').update(JSON.stringify([receipt.id, receipt.identity, changelist, files, digestFormat, digests, ...revision])).digest('hex');
+            receipt.shelf = { version, files, digests, digestFormat, runRevision: binding.runRevision };
             const args = existingShelf ? ['shelve', '-r', '-c', String(changelist), '-Af']
               : ['shelve', '-c', String(changelist), '-Af', ...files.map(file => file.depotFile)];
             await write('create review shelf', args, {
@@ -1014,7 +1000,8 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           if (versions && serverVersion !== await versions.readVersion({ receipt, signal })) throw new Error('Shelf changed during verification');
           await reconcile('create review shelf', async () => true);
           if (receipt.pending || receipt.last?.outcome === 'rejected') throw new Error('Unresolved review shelf creation');
-          if (detectDigestDrift(shelf.digests, await workspaceDigests(workspace, files.map(f => f.path))).length) {
+          if (detectDigestDrift(shelf.digests, shelf.digestFormat === 'lf' ? digests : raw).length ||
+              detectDigestDrift(raw, await workspaceDigests(workspace, files.map(f => f.path))).length) {
             throw new Error('Workspace changed; allocate a fresh review CL for a new snapshot');
           }
           shelf.serverVersion = serverVersion ?? shelf.serverVersion;

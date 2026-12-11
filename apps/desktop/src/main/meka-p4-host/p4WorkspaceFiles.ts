@@ -5,6 +5,35 @@ import path from 'node:path';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import { relativeFile, type FileDigests } from './p4Guards.js';
 
+export function isP4TextType(filetype: string): boolean {
+  return /^(?:text|unicode|utf8|utf16)(?:\+|$)/u.test(filetype);
+}
+
+export function isP4CanonicalTextType(filetype: string): boolean {
+  return /^(?:text|unicode|utf8)(?:\+|$)/u.test(filetype);
+}
+
+export function createP4Digest(normalizeLineEndings: boolean) {
+  const hash = createHash('sha256');
+  let trailingCR = false;
+  return {
+    update(bytes: Buffer) {
+      if (!normalizeLineEndings) {
+        hash.update(bytes);
+        return;
+      }
+      const chunk = (trailingCR ? '\r' : '') + bytes.toString('latin1');
+      trailingCR = chunk.endsWith('\r');
+      const complete = trailingCR ? chunk.slice(0, -1) : chunk;
+      hash.update(complete.replaceAll('\r\n', '\n'), 'latin1');
+    },
+    digest() {
+      if (trailingCR) hash.update('\r');
+      return hash.digest('hex');
+    },
+  };
+}
+
 export function pathKey(value: string) {
   const normalized = path.normalize(value);
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
@@ -149,8 +178,22 @@ export async function bindWorkspace(directory: string, authorizedRoot?: string) 
     });
   }
 
+  async function reviewDigests(file: string, filetype: string) {
+    const hashes = await withFile(file, async (handle, info) => {
+      const raw = createHash('sha256');
+      const normalized = isP4CanonicalTextType(filetype) ? createP4Digest(true) : undefined;
+      await readBounded(handle, info, bytes => {
+        raw.update(bytes);
+        normalized?.update(bytes);
+      });
+      const rawDigest = raw.digest('hex');
+      return { raw: rawDigest, review: normalized?.digest() ?? rawDigest };
+    });
+    return hashes ?? { raw: null, review: null };
+  }
+
   return { root, assertRoot,
-    createScanPathVerifier, withFile, digest, async pathFor(file: string) { return (await snapshot(file)).disk; } };
+    createScanPathVerifier, withFile, digest, reviewDigests, async pathFor(file: string) { return (await snapshot(file)).disk; } };
 }
 export type WorkspaceFiles = Awaited<ReturnType<typeof bindWorkspace>>;
 
@@ -203,4 +246,15 @@ export async function workspaceDigests(workspace: WorkspaceFiles, paths: string[
   const result: FileDigests = Object.create(null);
   for (const file of paths) result[file] = await workspace.digest(file);
   return result;
+}
+
+export async function workspaceReviewDigests(workspace: WorkspaceFiles, files: { path: string; filetype: string }[]) {
+  const raw: FileDigests = Object.create(null);
+  const review: FileDigests = Object.create(null);
+  for (const file of files) {
+    const digests = await workspace.reviewDigests(file.path, file.filetype);
+    raw[file.path] = digests.raw;
+    review[file.path] = digests.review;
+  }
+  return { raw, review };
 }

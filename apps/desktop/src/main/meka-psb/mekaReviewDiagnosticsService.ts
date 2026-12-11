@@ -11,8 +11,7 @@ import {
 } from '../../shared/meka-review-diagnostics.js';
 import { MAIN_LOG_RECORD_HEAD_RE } from '../../shared/mainLogRecordFormat.js';
 import { readPluginRuntimeDiagnostics, type HostDiagnosticsCoreDeps } from '../diagnostics/hostDiagnosticsCore.js';
-import { MAX_BYTES_PER_FILE } from '../log-upload/limits.js';
-import { startsWithFormatSentinel, validateMainLogPrefix, type RandomAccessFile } from '../log-upload/mainLogReader.js';
+import { startsWithFormatSentinel, type RandomAccessFile } from '../log-upload/mainLogReader.js';
 import { listMekaReviewEvents, MEKA_REVIEW_SCOPE_TRACE_MAX_LENGTH, redactMekaReviewDiagnosticText } from './mekaReviewEventRing.js';
 import { redactMekaReviewScopePaths } from './mekaReviewScopeTranscriptStore.js';
 
@@ -78,6 +77,8 @@ const repoFields = ['targetType', 'repoKind', 'sourceKind', 'vcsState', 'changeC
 const runFields = ['id', 'runId', 'jiraKey', 'pipelineStage', 'riskLevel', 'autoMerge', 'manualApprovalReason', 'paused', 'revision', 'status', 'updatedAt'] as const;
 const logScopes = new Set(['brain', 'cindy-brain', 'device-link', 'device-link:ipc-diagnostics',
   'device-link:execution-diagnostics', 'meka-p4', 'meka-review-submit', 'meka-workspace', 'ghosts:meka-workspace', 'psb-remote', 'psb-tunnel']);
+const HOST_LOG_TAIL_BYTES = 512 * 1024;
+const MAX_HOST_LOG_FILE_BYTES = 256n * 1024n * 1024n;
 
 const reviewLogTopic = /(?:^|[^a-z0-9])(?:meka|review|psb|p4)(?![a-z0-9])/iu;
 const hostLogEvents = [
@@ -123,7 +124,7 @@ async function collectHostLogs(deps: HostDiagnosticsCoreDeps, signal: AbortSigna
   try {
     const stat = await handle.stat({ bigint: true });
     if (!stat.isFile() || stat.nlink !== 1n || stat.dev !== entry.dev || stat.ino !== entry.ino) return null;
-    if (stat.size > BigInt(MAX_BYTES_PER_FILE)) return { status: 'partial', data: { lines: [], truncated: true }, error: '宿主日志超出读取上限' };
+    if (stat.size > MAX_HOST_LOG_FILE_BYTES) return { status: 'partial', data: { lines: [], truncated: true }, error: '宿主日志超出读取上限' };
     const fileSize = Number(stat.size);
     const file: RandomAccessFile = {
       size: async () => fileSize,
@@ -135,14 +136,15 @@ async function collectHostLogs(deps: HostDiagnosticsCoreDeps, signal: AbortSigna
       },
     };
     if (!await startsWithFormatSentinel(file)) return null;
-    const start = Math.max(0, fileSize - 512 * 1024);
+    const start = Math.max(0, fileSize - HOST_LOG_TAIL_BYTES);
     const tail = await file.read(start, fileSize - start);
-    const newline = tail.indexOf(10);
-    if (tail.length !== fileSize - start || (start > 0 &&
-      (newline < 0 || !await validateMainLogPrefix(file, start + newline + 1)))) return null;
+    if (tail.length !== fileSize - start) return null;
+    const firstLineEnd = start > 0 ? tail.indexOf(10) : -1;
+    if (start > 0 && firstLineEnd < 0) return { lines: [], truncated: true };
     const lines: string[] = [];
-    const records = tail.subarray(start ? newline + 1 : 0).toString('utf8').split('\n');
+    const records = tail.subarray(firstLineEnd + 1).toString('utf8').split('\n');
     let truncated = start > 0;
+    let seekingRecordHead = start > 0;
     let current: { ts: string; level: string; scope: string; message: string } | undefined;
     const finishRecord = () => {
       if (!current) return;
@@ -154,6 +156,7 @@ async function collectHostLogs(deps: HostDiagnosticsCoreDeps, signal: AbortSigna
     for (const [index, record] of records.entries()) {
       const head = MAIN_LOG_RECORD_HEAD_RE.exec(record);
       if (!head) {
+        if (seekingRecordHead) continue;
         if (record.startsWith(' ')) {
           if (current && current.message.length < 4096) current.message = (current.message + '\n' + record).slice(0, 4096);
           continue;
@@ -162,6 +165,7 @@ async function collectHostLogs(deps: HostDiagnosticsCoreDeps, signal: AbortSigna
         truncated = true;
         break;
       }
+      seekingRecordHead = false;
       finishRecord();
       const [, ts, level, scope] = head;
       if (!logScopes.has(scope)) continue;

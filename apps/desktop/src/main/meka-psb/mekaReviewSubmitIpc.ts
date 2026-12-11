@@ -17,7 +17,7 @@ import { getAuthState } from '../authManager.js';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import {
   createMekaReviewWorkspaceHost, getConnectionTokenProvider, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates,
-  isGhostAvailableForActiveSession, notifyMekaWorkspaceReviewSubmitted, readMekaWorkspaceReviewCapability, requestMekaWorkspaceDiagnosticsSnapshot,
+  isGhostAvailableForActiveSession, notifyMekaWorkspaceReviewSubmitted, requestMekaWorkspaceDiagnosticsSnapshot,
   setMekaReviewDiagnosticsCollector,
 } from '../cindy-brain/index.js';
 import { getDeviceLinkStatus, getPeerControlState, getRemoteLinkCloseEpoch, remoteInvoke } from '../device-link/index.js';
@@ -27,9 +27,8 @@ import { readSessionCollabAccessMode } from '../discussion/discussionIpc.js';
 import { getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { mekaReviewActions, mekaReviewActionSessionId, SHARED_MEKA_REVIEW_PROXY_OP, setSharedMekaReviewServicePorts, type MekaReviewAction, type SharedMekaReviewContext, type SharedMekaReviewProxyAction } from '../mcp-apps/sharedMekaReview.js';
-import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { getMekaP4SettingsService, getMekaRouterService } from '../meka-settings/ipc.js';
-import { collectCandidateWorkspaces, readCandidateP4FileDiff, scanCandidateChanges } from '../cindy-brain/mekaP4HostRoute.js';
+import { collectCandidateWorkspaces, publishNativeP4Review, readCandidateP4FileDiff, scanCandidateChanges } from '../cindy-brain/mekaP4HostRoute.js';
 import { mekaReviewP4ErrorCode, type MekaReviewPluginSnapshot } from '../cindy-brain/mekaP4Slot.js';
 import { P4CliDiagnostic, readP4ClientEnvironment } from '../meka-p4-host/p4CliDiscovery.js';
 import { trustedExecutable } from '../meka-p4-host/p4AtomicRunner.js';
@@ -347,31 +346,26 @@ export function createReviewService(sharedCurrent?: () => boolean, assertCanSubm
       }
     },
     getRemoteProjectBackend: () => getMekaP4SettingsService().getRemoteProjectBackend(),
-    mcprProvider: ctx => createMcprReviewProvider({
+    mcprProvider: (ctx, submoduleGitlinks) => createMcprReviewProvider({
       async callPluginCapability(input) {
         ctx.beforeDispatch();
         if (input.route === 'git.submit' && assertCanSubmit) {
           await assertCanSubmit();
           ctx.beforeDispatch();
         }
-        const response = await getMekaRouterService().callPluginCapability(input);
+        const gitSubmitInput = input.route === 'git.submit' && submoduleGitlinks ? mekaObject(input.input) : undefined;
+        const request = gitSubmitInput ? { ...input, input: { ...gitSubmitInput, submoduleGitlinks } } : input;
+        const response = await getMekaRouterService().callPluginCapability(request);
         ctx.beforeDispatch();
         return response;
       },
     }),
     async checkAvailability(sessionId, ctx) {
-      const current = () => {
-        try { ctx.beforeDispatch(); return true; } catch { return false; }
-      };
       const origin = await (readDiagnosticOrigin ?? host(ctx).readOrigin)(sessionId);
-      if (!origin || (sharedCurrent && origin.originScope.kind === 'remote_project')) return false;
-      const capability = await readMekaWorkspaceReviewCapability(sessionId, current);
-      if (!capability || !current()) return false;
-      const entry = readPluginHostUi(capability.instanceId);
-      if (!isMekaWorkspaceGhostId(entry?.ghost.manifest.id) || entry?.config.plugin?.revision !== capability.approvalRevision) return false;
-      entry.config.plugin.assertCurrent(sessionId);
-      return current();
+      ctx.beforeDispatch();
+      return !!origin && (!sharedCurrent || origin.originScope.kind !== 'remote_project');
     },
+    publishLocalP4Review: (_candidate, input, ctx) => publishNativeP4Review(host(ctx), input, ctx, assertCanSubmit),
     async readOrigin(sessionId, ctx) {
       const session = await (readDiagnosticOrigin ?? host(ctx).readOrigin)(sessionId);
       if (!session) throwReviewError('MEKA_REVIEW_UNAVAILABLE');
@@ -868,7 +862,7 @@ export function registerMekaReviewSubmitIpc(): void {
     try {
       const args = action === 'availability' ? input : { ...input, requestId };
       const timeout = action === 'list-addable-repos' || action === 'add-repo' ||
-        (action === 'submit-batch' && input.ownerApprovalRequested === true)
+        action === 'submit-batch'
         ? resolveRemoteInvokeTimeoutMs(MCP_APPS_INVOKE, [sessionId, { op: SHARED_MEKA_REVIEW_PROXY_OP, action }]) : undefined;
       return await runMekaReviewRequest(action, controller, controller.signal, () => send(action, sessionId, args, controller.signal),
         action === 'scan-repo' && input.mode === 'reconcile' ? 'reconcile' : undefined, timeout);

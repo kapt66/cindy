@@ -1,8 +1,7 @@
-import { createHash } from 'node:crypto';
 import { createTwoFilesPatch, parsePatch } from 'diff';
 import type { FileDigests } from './p4Guards.js';
 import type { ReviewFile } from './p4ReviewJournal.js';
-import { readBounded, type WorkspaceFiles } from './p4WorkspaceFiles.js';
+import { createP4Digest, isP4CanonicalTextType, readBounded, type WorkspaceFiles } from './p4WorkspaceFiles.js';
 
 const MAX_TEXT_BYTES = 1024 * 1024;
 const MAX_DIFF_BYTES = 8 * 1024 * 1024;
@@ -11,15 +10,17 @@ export interface SkippedP4Diff { path: string; binary?: true; truncated?: true }
 export class P4DiffUnavailable extends Error {
   constructor(readonly kind: 'binary' | 'truncated', message: string) { super(message); }
 }
-export async function readP4Text(workspace: WorkspaceFiles, file: string, expected?: string | null) {
+export async function readP4Text(workspace: WorkspaceFiles, file: string, expected?: string | null, digestFormat: 'raw' | 'lf' = 'lf') {
   const value = await workspace.withFile(file, async (handle, info) => {
     if (info.size > BigInt(MAX_TEXT_BYTES)) throw new P4DiffUnavailable('truncated', 'Text file exceeds the P4 diff budget: ' + file);
     const chunks: Buffer[] = [];
-    await readBounded(handle, info, bytes => { chunks.push(Buffer.from(bytes)); });
+    const hash = expected === undefined ? undefined : createP4Digest(digestFormat === 'lf');
+    await readBounded(handle, info, bytes => {
+      chunks.push(Buffer.from(bytes));
+      hash?.update(bytes);
+    });
+    if (hash && expected !== hash.digest()) throw new Error('Workspace changed while computing P4 diff: ' + file);
     const bytes = Buffer.concat(chunks);
-    if (expected !== undefined && expected !== createHash('sha256').update(bytes).digest('hex')) {
-      throw new Error('Workspace changed while computing P4 diff: ' + file);
-    }
     if (bytes.includes(0)) throw new P4DiffUnavailable('binary', 'Text file contains binary data: ' + file);
     try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
     catch (error) {
@@ -35,7 +36,7 @@ export async function diffP4Files(
   files: (ReviewFile & { isBinary?: boolean })[],
   digests: FileDigests,
   readBase: (file: ReviewFile) => Promise<string | null>,
-  options: { tolerateUnreadable?: boolean } = {},
+  options: { tolerateUnreadable?: boolean; digestFormat?: 'raw' | 'lf' } = {},
 ) {
   const stats: DiffStats = { fileCount: files.length, addedLines: 0, deletedLines: 0 };
   const patches: string[] = [];
@@ -46,7 +47,8 @@ export async function diffP4Files(
     let patch: string;
     try {
       const oldText = (await readBase(file))?.replaceAll('\r\n', '\n') ?? null;
-      const newText = (await readP4Text(workspace, file.path, digests[file.path]))?.replaceAll('\r\n', '\n') ?? null;
+      const digestFormat = options.digestFormat ?? (isP4CanonicalTextType(file.filetype) ? 'lf' : 'raw');
+      const newText = (await readP4Text(workspace, file.path, digests[file.path], digestFormat))?.replaceAll('\r\n', '\n') ?? null;
       if (oldText === newText) continue;
       const result = createTwoFilesPatch(oldText === null ? '/dev/null' : 'a/' + file.path, newText === null ? '/dev/null' : 'b/' + file.path,
         oldText ?? '', newText ?? '', '', '', { context: 3, timeout: 1000 });

@@ -14,7 +14,9 @@ export interface P4Identity { server: string; client: string; owner: string }
 export interface ReviewFile {
   path: string; depotFile: string; action: string; filetype: string; movedFile?: string;
 }
-export interface ReviewShelf { version: string; serverVersion?: string; runRevision?: number; files: ReviewFile[]; digests: FileDigests }
+export interface ReviewShelf {
+  version: string; serverVersion?: string; runRevision?: number; files: ReviewFile[]; digests: FileDigests; digestFormat?: 'lf';
+}
 export interface CleanupFile {
   path: string; depotFile: string; originalAction: string; originalMovedFile?: string;
   have: number; target: number; digest: string | null; nextAction?: 'add' | 'delete' | 'edit';

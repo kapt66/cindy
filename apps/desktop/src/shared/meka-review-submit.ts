@@ -30,6 +30,7 @@ export interface MekaReviewReviewerOption {
   id: string;
   name: string;
   email: string;
+  swarmUsername?: string;
   assignee?: string | null;
   disciplines?: string[];
 }
@@ -225,6 +226,16 @@ export interface MekaReviewSubmitBatchRequest {
   items: MekaReviewSubmitBatchItem[];
 }
 
+export interface MekaReviewExternalP4Review {
+  changelist: number;
+  reviewId: string;
+  reviewUrl: string;
+  shelfRevision?: string;
+  depotRoot?: string;
+  fileDigests?: Record<string, string>;
+  diffStats?: { addedLines: number; deletedLines: number };
+}
+
 export interface MekaReviewSubmitBatchRunReceipt {
   runId: string;
   repoKey: string;
@@ -247,6 +258,11 @@ export interface MekaReviewSubmitBatchRunReceipt {
   mergeRequestUrl?: string;
   commitSha?: string;
   psbRunUrl?: string;
+  trackingUrl?: string;
+  publishStatus?: 'created' | 'failed';
+  publishError?: string;
+  psbStatus?: 'queued' | 'failed';
+  psbError?: string;
 }
 
 export interface MekaReviewSubmitBatchResponse {
@@ -257,6 +273,8 @@ export interface MekaReviewSubmitBatchResponse {
   reviewers?: string[];
   autoMerge?: boolean;
   psbBatchUrl?: string;
+  psbStatus?: 'queued' | 'failed';
+  psbError?: string;
   runs: MekaReviewSubmitBatchRunReceipt[];
 }
 
