@@ -2,12 +2,16 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { toast } from '@/lib/toast';
+
 import { createIpcError } from '../../../../shared/ipc-errors';
 import type { MekaReviewCandidateRepo, MekaReviewSubmitBridge } from '../../../../shared/meka-review-submit';
 import { createMekaReviewAsyncTasks } from '../asyncTasks';
 import { MekaReviewJiraPickerDialog } from '../MekaReviewJiraPickerDialog';
 import { MekaReviewRepoFilesDialog } from '../MekaReviewRepoFilesDialog';
 import { MekaReviewReviewerPickerDialog } from '../MekaReviewReviewerPickerDialog';
+
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -53,6 +57,8 @@ afterEach(() => {
   cleanup();
   localStorage.removeItem('mekaReviewSubmit.fileView');
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
 });
 
 describe('Meka review pickers', () => {
@@ -79,6 +85,57 @@ describe('Meka review pickers', () => {
     render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={gitRepo} selectedPaths={[]} onConfirm={vi.fn()} />);
     const header = screen.getByRole('heading', { name: '文件修改列表' }).closest('header')!;
     expect(within(header).getByText('Git')).toBeTruthy();
+  });
+
+  it('groups submitted Git files in both views and limits toolbar selection to pending files', () => {
+    const { props } = setup();
+    const confirm = vi.fn();
+    const review = { branch: 'review/app', commitSha: 'abc', mergeRequestIid: '42' };
+    const candidate: MekaReviewCandidateRepo = { ...repo, targetType: 'psb_remote_git', repoKind: 'git_root', changedFiles: [
+      { path: 'src/submitted.ts', action: 'edit', submittedReview: review },
+      { path: 'src/pending.ts', action: 'edit' },
+      { path: 'docs/earlier.md', action: 'add', submittedReview: { branch: 'review/docs', commitSha: 'def' } },
+    ] };
+    render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={candidate} selectedPaths={[]} onConfirm={confirm} />);
+    const pending = screen.getByText('待提审修改').closest('section')!;
+    const submittedGroup = screen.getByRole('button', { name: '已提审 · MR !42' });
+    expect(pending.nextElementSibling).toBe(submittedGroup.closest('section'));
+    expect(submittedGroup.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('checkbox', { name: 'src/submitted.ts' })).toBeNull();
+    expect(screen.getByRole('button', { name: '已提审 · review/docs' }).getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: '全选' }));
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'src/pending.ts' }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '已提审 · MR !42' }).checked).toBe(false);
+    fireEvent.click(screen.getByRole('radio', { name: '树状' }));
+    expect(screen.getByRole('button', { name: 'src' })).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText('筛选文件路径…'), { target: { value: 'submitted' } });
+    expect(submittedGroup.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'src/submitted.ts' }).checked).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '全选' }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: '已提审 · MR !42' }));
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'src/submitted.ts' }).checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '确认选择（2 / 3）' }));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(['src/submitted.ts', 'src/pending.ts']);
+  });
+
+  it('opens only validated HTTPS MR links and reports open failures through Toast', async () => {
+    const { props } = setup();
+    const url = 'https://git.example.com/group/app/-/merge_requests/42';
+    const openExternal = vi.fn().mockResolvedValueOnce({ success: true }).mockRejectedValueOnce(new Error('could not open'));
+    vi.stubGlobal('electronAPI', { openExternal });
+    const candidate: MekaReviewCandidateRepo = { ...repo, targetType: 'psb_remote_git', repoKind: 'git_root', changedFiles: [
+      { path: 'valid.ts', action: 'edit', submittedReview: { branch: 'review/valid', commitSha: 'abc', mergeRequestUrl: url } },
+      { path: 'insecure.ts', action: 'edit', submittedReview: { branch: 'review/insecure', commitSha: 'def', mergeRequestUrl: 'http://git.example.com/mr' } },
+      { path: 'invalid.ts', action: 'edit', submittedReview: { branch: 'review/invalid', commitSha: 'ghi', mergeRequestUrl: 'file:///tmp/mr' } },
+    ] };
+    render(<MekaReviewRepoFilesDialog {...props} sessionId="session-1" repo={candidate} selectedPaths={[]} onConfirm={vi.fn()} />);
+    const open = screen.getByRole('button', { name: '打开 MR' });
+    expect(screen.queryByRole('link')).toBeNull();
+    await act(async () => { fireEvent.click(open); });
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(url);
+    expect(toast.error).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(open); });
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('无法打开外部链接');
   });
 
   it('groups numbered CLs and excludes conflicting and locked files from group and bulk actions', () => {

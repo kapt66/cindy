@@ -63,6 +63,7 @@ type AnalysisFeedback = {
   selectedRepos: number;
   skippedNumberedCount: number;
   skippedBlockedCount: number;
+  skippedSubmittedCount: number;
   draftUpdatedCount: number;
   protectedRepoCount: number;
 };
@@ -79,9 +80,13 @@ const EMPTY_SELECTION = new Map<string, string | null>();
 const REPO_SUMMARY_MAX_LENGTH = 120;
 const REPO_DETAIL_MAX_LENGTH = 4_000;
 
+function formatSkippedSubmitted(t: TFunction, count: number): string {
+  return count > 0 ? t('mekaReviewSubmit.aiResultSkippedSubmitted', '已自动跳过 {{count}} 个已提审文件。', { count }) : '';
+}
+
 function formatAnalysisFeedback(t: TFunction, feedback: AnalysisFeedback): string {
-  const { selectedFiles: files, selectedRepos: repos, skippedNumberedCount, skippedBlockedCount, draftUpdatedCount: drafts, protectedRepoCount } = feedback;
-  const skipped = skippedNumberedCount + skippedBlockedCount;
+  const { selectedFiles: files, selectedRepos: repos, skippedNumberedCount, skippedBlockedCount, skippedSubmittedCount, draftUpdatedCount: drafts, protectedRepoCount } = feedback;
+  const skipped = skippedNumberedCount + skippedBlockedCount + skippedSubmittedCount;
   const result = files > 0
     ? t('mekaReviewSubmit.aiResultSelected', 'AI 分析完成：已勾选 {{files}} 个文件（{{repos}} 个仓库）。', { files, repos })
     : skipped > 0 || protectedRepoCount > 0 || drafts > 0
@@ -93,11 +98,30 @@ function formatAnalysisFeedback(t: TFunction, feedback: AnalysisFeedback): strin
     drafts > 0 && t('mekaReviewSubmit.aiResultDrafts', '已生成 {{drafts}} 个仓库的提交文案。', { drafts }),
     skippedNumberedCount > 0 && t('mekaReviewSubmit.aiResultNumbered', '{{skipped}} 个推荐文件位于编号 CL，请在「选择文件」中手动勾选。', { skipped: skippedNumberedCount }),
     skippedBlockedCount > 0 && t('mekaReviewSubmit.aiResultBlocked', '{{skipped}} 个推荐文件处于锁定或冲突状态，无法自动勾选。', { skipped: skippedBlockedCount }),
+    formatSkippedSubmitted(t, skippedSubmittedCount),
   ].filter(Boolean).join(' ');
 }
 
 function repoIdentity(repo: MekaReviewCandidateRepo): string {
   return JSON.stringify([repo.targetType, repo.repoKey, repo.targetKey]);
+}
+
+function retainRepoSelections(previous: FileSelectionState, candidates: readonly MekaReviewCandidateRepo[]): FileSelectionState {
+  const selection = new Map(previous.selection);
+  const manualFilesRepos = new Set(previous.manualFilesRepos);
+  let changed = false;
+  for (const candidate of candidates) {
+    if (candidate.scanError || (candidate.vcsState && candidate.vcsState !== 'ready')) continue;
+    const key = repoIdentity(candidate);
+    const current = selection.get(key);
+    if (!current?.size) continue;
+    const retained = captureFileSelection(candidate, new Set(resolveFileSelection(candidate, current)));
+    if (current.size === retained.size) continue;
+    changed = true;
+    selection.set(key, retained);
+    if (!retained.size) manualFilesRepos.delete(key);
+  }
+  return changed ? { selection, manualFilesRepos } : previous;
 }
 
 function repoDisplayName(repo: MekaReviewCandidateRepo, candidates: MekaReviewCandidateRepo[]): string {
@@ -254,6 +278,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const [autoMerge, setAutoMerge] = useState(false);
   const [discoveries, setDiscoveries] = useState<Partial<Record<RepoScope, MekaReviewCandidatesResponse>>>({});
   const [showEmptyRepos, setShowEmptyRepos] = useState(false);
+  const [showSubmittedRepos, setShowSubmittedRepos] = useState(false);
   const repos = useMemo(() => SCOPES.flatMap((scope) => discoveries[scope]?.candidates ?? []), [discoveries]);
   const projectKey = discoveries.local?.projectKey || discoveries.remote?.projectKey;
   const [{ selection, manualFilesRepos }, setFileSelection] = useState<FileSelectionState>(() => ({
@@ -332,16 +357,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         candidates: discovery.candidates.map((repo) => repoIdentity(repo) === key ? candidate : repo),
       } };
     });
-    if (candidate.scanError || (candidate.vcsState && candidate.vcsState !== 'ready')) return;
-    setFileSelection((previous) => {
-      const current = previous.selection.get(key);
-      if (!current?.size) return previous;
-      const retained = captureFileSelection(candidate, new Set(resolveFileSelection(candidate, current)));
-      if (current.size === retained.size) return previous;
-      const manualFilesRepos = new Set(previous.manualFilesRepos);
-      if (!retained.size) manualFilesRepos.delete(key);
-      return { selection: new Map(previous.selection).set(key, retained), manualFilesRepos };
-    });
+    setFileSelection((previous) => retainRepoSelections(previous, [candidate]));
   }, []);
 
   const scanRepo = useCallback((repo: MekaReviewCandidateRepo) => {
@@ -374,6 +390,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         if (repo.remoteProjectId && isManualProjectRepo(repo, repo.remoteProjectId)) manualRepoKeys.current.get(repo.remoteProjectId)?.add(repoIdentity(repo));
       }
       setDiscoveries((previous) => ({ ...previous, [scope]: result }));
+      if (scope === 'remote') setFileSelection((previous) => retainRepoSelections(previous, result.candidates));
       if (rescan) {
         for (const repo of result.candidates) {
           const scan = scanRepo(repo);
@@ -492,11 +509,17 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     const confirmedEmpty = !repo.changedFiles.length && !failed && (repo.vcsState === undefined || repo.vcsState === 'ready');
     const conflicts = repo.changedFiles.filter((file) => file.conflict).length;
     const changelists = repo.repoKind === 'p4' ? new Set(repo.changedFiles.flatMap((file) => numberedChangelist(file) ?? [])).size : 0;
-    return { repo, key, index, paths, error, failed, confirmedEmpty, pending, waitingForScan, conflicts, changelists, localP4: repo.targetType === 'local_p4' };
+    const submittedCount = repo.repoKind === 'p4' ? 0 : repo.changedFiles.filter((file) => file.submittedReview).length;
+    const pendingCount = repo.changedFiles.length - submittedCount;
+    const submittedOnly = !failed && !pending && pendingCount === 0 && submittedCount > 0 && paths.length === 0;
+    return { repo, key, index, paths, error, failed, confirmedEmpty, pending, waitingForScan, conflicts, changelists,
+      submittedCount, pendingCount, submittedOnly, localP4: repo.targetType === 'local_p4' };
   });
   const scannableRows = rows.filter(({ failed, pending }) => !failed && !pending);
   const scannableRepos = scannableRows.map(({ repo }) => repo);
-  const hasChanges = scannableRepos.some(({ changedFiles }) => changedFiles.some((file) => !isFileBlocked(file)));
+  const hasAnalyzableChanges = scannableRows.some(({ key, repo, paths }) =>
+    (manualFilesRepos.has(key) && paths.length > 0 && !manualTextRepos.has(key)) ||
+    repo.changedFiles.some((file) => !isFileBlocked(file) && (repo.repoKind === 'p4' || !file.submittedReview)));
   const updateRepoDraft = (key: string, fields: RepoDraft) => {
     setRepoDraftState((previous) => {
       const draft = { ...previous.repoDrafts.get(key), ...fields };
@@ -507,7 +530,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     });
   };
   const analyze = () => {
-    if (!bridge || !sessionId || !jira || !hasChanges || hasAnyLoading || tasks.hasAnyLoading()) return;
+    if (!bridge || !sessionId || !jira || !hasAnalyzableChanges || hasAnyLoading || tasks.hasAnyLoading()) return;
     const trimmedHint = analysisHint.trim();
     const lockedRepos: MekaReviewScopeLockedRepo[] = [];
     const protectedKeys = new Set<string>();
@@ -517,6 +540,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
       protectedKeys.add(key);
       lockedRepos.push({ targetKey: repo.targetKey, selectedPaths: paths, preserveText });
     }
+    let skippedOnFailure = 0;
     void tasks.run('aiAnalyze', async ({ request }) => {
       const result = await request((requestId) => bridge.analyzeScope({
         requestId, sessionId, jira, candidates: scannableRepos, ...(deviceId && { deviceId }),
@@ -524,7 +548,10 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         ...(lockedRepos.length > 0 && { lockedRepos }),
         ...(extraRemoteProjectIds.length > 0 && { extraRemoteProjectIds }),
       }));
-      if (!result.ok && !result.cancelled) throw new MekaReviewAnalysisError(result.errorCode, result.errorMessage);
+      if (!result.ok && !result.cancelled) {
+        skippedOnFailure = result.skippedSubmittedCount ?? 0;
+        throw new MekaReviewAnalysisError(result.errorCode, result.errorMessage);
+      }
       return result;
     }, (result) => {
       if (!result.ok) return;
@@ -535,7 +562,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
       let selectedRepos = 0;
       let skippedNumberedCount = 0;
       let skippedBlockedCount = 0;
-      for (const { repo, key, paths: previousPaths } of scannableRows) {
+      let filteredSubmittedCount = 0;
+      for (const { repo, key, paths: previousPaths, pendingCount } of scannableRows) {
         const suggestion = suggestions.get(JSON.stringify([repo.repoKey, repo.targetKey]));
         if (!protectedKeys.has(key)) {
           const previouslySelected = new Set(previousPaths);
@@ -543,7 +571,9 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           const paths = new Set<string>();
           for (const file of repo.changedFiles) {
             if (!recommended.delete(file.path)) continue;
-            if (isFileBlocked(file)) {
+            if (repo.repoKind !== 'p4' && file.submittedReview) {
+              filteredSubmittedCount++;
+            } else if (isFileBlocked(file)) {
               skippedBlockedCount++;
             } else if (repo.repoKind === 'p4' && numberedChangelist(file) && !previouslySelected.has(file.path)) {
               skippedNumberedCount++;
@@ -556,7 +586,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           if (applied.size > 0) selectedRepos++;
           next.set(key, applied);
         }
-        if (manualTextRepos.has(key)) continue;
+        if (manualTextRepos.has(key) || (!protectedKeys.has(key) && pendingCount === 0)) continue;
         const summary = suggestion?.suggestedSummary?.trim();
         const detail = suggestion?.suggestedDetail?.trim();
         if ((summary || detail) && repo.changedFiles.length > 0) suggestedDrafts.set(key, {
@@ -572,18 +602,22 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
           return { ...previous, repoDrafts };
         });
       }
+      const skippedSubmittedCount = Math.max(result.skippedSubmittedCount ?? 0, filteredSubmittedCount);
       const message = formatAnalysisFeedback(t, {
-        selectedFiles, selectedRepos, skippedNumberedCount, skippedBlockedCount,
+        selectedFiles, selectedRepos, skippedNumberedCount, skippedBlockedCount, skippedSubmittedCount,
         draftUpdatedCount: suggestedDrafts.size, protectedRepoCount: protectedKeys.size,
       });
-      if (skippedNumberedCount > 0 || skippedBlockedCount > 0 || (selectedFiles === 0 && suggestedDrafts.size === 0)) {
+      if (skippedNumberedCount > 0 || skippedBlockedCount > 0 || skippedSubmittedCount > 0 || (selectedFiles === 0 && suggestedDrafts.size === 0)) {
         toast.warning(message);
       } else {
         toast.success(message);
       }
     }).then(() => {
       const failure = tasks.getSnapshot().aiAnalyze;
-      if (isTaskFailure(failure)) toast.error(formatMekaReviewError(t, 'aiAnalyze', failure));
+      if (isTaskFailure(failure)) {
+        const message = formatMekaReviewError(t, 'aiAnalyze', failure);
+        toast.error([message, formatSkippedSubmitted(t, skippedOnFailure)].filter(Boolean).join(' '));
+      }
     });
   };
 
@@ -693,7 +727,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   }, [filePickerRepo, repos]);
   const analysisDisabled = !jira
     ? t('mekaReviewSubmit.aiNeedJira', '请先选择关联的 Jira 单')
-    : !hasChanges && !hasAnyLoading ? t('mekaReviewSubmit.aiNoChanges', '当前没有可分析的变更文件') : undefined;
+    : !hasAnalyzableChanges && !hasAnyLoading ? t('mekaReviewSubmit.aiNoChanges', '当前没有可分析的变更文件') : undefined;
   const discoveryIssues = SCOPES.flatMap((scope) => {
     const slot = REPO_SCOPES[scope];
     const state = task[slot];
@@ -708,7 +742,7 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
     return messages.length ? [{ scope, messages: [...new Set(messages)] }] : [];
   });
   const missingReviewer = reviewers.length === 0 && task.reviewers.status !== 'loading';
-  const recommendAnalysis = Boolean(jira && reviewers.length > 0 && hasChanges && selectedFileCount === 0 && (!hasAnyLoading || analyzing));
+  const recommendAnalysis = Boolean(jira && reviewers.length > 0 && hasAnalyzableChanges && selectedFileCount === 0 && (!hasAnyLoading || analyzing));
   const footerStatus = approvalWaiting
     ? t('mekaReviewSubmit.approvalWaiting', '正在等待房主确认…')
     : selectedFileCount > 0
@@ -719,7 +753,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
         ? t('mekaReviewSubmit.waitForTasks', '等待后台任务完成…')
         : recommendAnalysis ? t('mekaReviewSubmit.guideSelectFilesOrAi', '请选择待提审文件，或点击「AI 自动分析」') : '';
   const highlightFileSelection = selectedFileCount === 0 && !loadingRepos && !refreshingRepos && !rows.some(({ pending }) => pending);
-  const activeRows = rows.filter(({ confirmedEmpty }) => !confirmedEmpty);
+  const activeRows = rows.filter(({ confirmedEmpty, submittedOnly }) => !confirmedEmpty && !submittedOnly);
+  const submittedRows = rows.filter(({ submittedOnly }) => submittedOnly);
   const emptyRows = rows.filter(({ confirmedEmpty }) => confirmedEmpty);
   const refreshLabel = t('mekaReviewSubmit.refreshRepoFiles', '刷新该仓库修改文件');
   const removeLabel = t('mekaReviewSubmit.removeRepo', '移除仓库');
@@ -729,8 +764,8 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
   const detailFilled = t('mekaReviewSubmit.repoDetailFilled', '已填');
   const detailPlaceholder = t('mekaReviewSubmit.repoDetailPlaceholder', '等待 AI 自动生成，或补充改动详情');
 
-  const renderRepoRow = ({ key, index, repo, paths, error, failed, confirmedEmpty, pending, conflicts, changelists, localP4 }: typeof rows[number]) => {
-    const missingFiles = highlightFileSelection && !failed && repo.changedFiles.length > 0;
+  const renderRepoRow = ({ key, index, repo, paths, error, failed, confirmedEmpty, pending, conflicts, changelists, localP4, pendingCount, submittedCount }: typeof rows[number]) => {
+    const missingFiles = highlightFileSelection && !failed && pendingCount > 0;
     const summary = repoDrafts.get(key)?.summary ?? '';
     const missingSummary = paths.length > 0 && !summary.trim();
 
@@ -743,10 +778,15 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
               <span className="truncate text-13 font-medium text-[var(--text-primary)]">{repoDisplayName(repo, repos)}</span>
             </Tip>
             {(repo.changedFiles.length > 0 || (confirmedEmpty && !pending)) && <span className={cn('text-12 tabular-nums', missingFiles ? WARNING_TEXT : 'text-[var(--text-secondary)]')}>
-              {repo.changedFiles.length
-                ? t('mekaReviewSubmit.fileCountSelected', '已选 {{selected}} / 共 {{total}} 个文件', { selected: paths.length, total: repo.changedFiles.length })
-                : t('mekaReviewSubmit.fileCountZero', '0 个修改')}
+              {submittedCount > 0
+                ? t('mekaReviewSubmit.pendingFileCount', '已选 {{selected}} · 待提审 {{pending}}', { selected: paths.length, pending: pendingCount })
+                : pendingCount > 0
+                  ? t('mekaReviewSubmit.fileCountSelected', '已选 {{selected}} / 共 {{total}} 个文件', { selected: paths.length, total: pendingCount })
+                  : t('mekaReviewSubmit.fileCountZero', '0 个修改')}
             </span>}
+            {submittedCount > 0 && <Badge tone="outline" className="tabular-nums">
+              {t('mekaReviewSubmit.submittedFileCount', '已提审 · {{submitted}}', { submitted: submittedCount })}
+            </Badge>}
             {!localP4 && repo.sourceKind === 'account_remote_workspace' && (
               <Badge tone="outline">{t('mekaReviewSubmit.sourceRemoteWorkspace', '远程工作区')}</Badge>
             )}
@@ -955,6 +995,16 @@ function OpenMekaReviewSubmitDialog({ sessionId, deviceId, onClose, onSubmitted,
                 {rows.length > 0 && (
                   <ul className="space-y-2">
                     {activeRows.map(renderRepoRow)}
+                    {submittedRows.length > 0 && (
+                      <li key="submitted-repos" className="py-1.5">
+                        <Button variant="secondary" tone="quiet" size="sm" compact aria-expanded={showSubmittedRepos}
+                          onClick={() => setShowSubmittedRepos((open) => !open)}>
+                          <ChevronRight size={14} aria-hidden="true" className={showSubmittedRepos ? 'rotate-90' : undefined} />
+                          {t('mekaReviewSubmit.submittedRepos', '已提审的仓库（{{count}}）', { count: submittedRows.length })}
+                        </Button>
+                      </li>
+                    )}
+                    {showSubmittedRepos && submittedRows.map(renderRepoRow)}
                     {emptyRows.length > 0 && (
                       <li key="empty-repos" className="py-1.5">
                         <Button variant="secondary" tone="quiet" size="sm" compact aria-expanded={showEmptyRepos}

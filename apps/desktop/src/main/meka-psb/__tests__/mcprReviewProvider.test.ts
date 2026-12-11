@@ -98,6 +98,37 @@ describe('MCPRouter remote project review provider', () => {
     ]);
   });
 
+  it.each([true, false])('validates submitted review metadata and annotates both rename paths (exact: %s)', async requireExactScope => {
+    const branch = 'cindy-meka/feature/game-42';
+    const mergeRequestUrl = 'https://git.example/team/game/-/merge_requests/42';
+    const review = { branch, targetBranch: 'develop', commitSha: childSha.toUpperCase(), submittedAt: 1796970146890 };
+    const invalidReviews = [
+      { ...review, branch: '' }, { ...review, branch: 'refs/../secret' }, { ...review, branch: '/home/private' },
+      { ...review, branch: 'a\nb' }, { ...review, branch: 'feature/.bad.lock' }, { ...review, commitSha: 'invalid' },
+    ];
+    const changes = [
+      { path: 'renamed.ts', originalPath: 'old.ts', kind: 'renamed',
+        submittedReview: { ...review, mergeRequestUrl: mergeRequestUrl + '?token=hidden#anchor', canonicalDir: '/private/workspace' } },
+      { path: 'edited.ts', kind: 'modified', submittedReview: { ...review, targetBranch: 'branch with space',
+        mergeRequestUrl: 'https://user:secret@git.example/team/game/-/merge_requests/42', mergeRequestIid: '42', submittedAt: -1 } },
+      { path: 'deleted.ts', kind: 'deleted', submittedReview: { ...review, mergeRequestIid: '0',
+        mergeRequestUrl: 'http://git.example/team/game/-/merge_requests/42', submittedAt: 1.5 } },
+      ...invalidReviews.map((submittedReview, index) => ({ path: 'invalid-' + index, kind: 'modified', submittedReview })),
+      { path: 'legacy.ts', kind: 'modified' },
+    ];
+    const { provider } = fixture(request => ok(request, request.route === 'git.submit.status' ? {} :
+      { instance, changes, mekaExactScope: '.', mekaTotal: changes.length }));
+    const { candidates: [root] } = await provider.scanProjectRepos(instanceId, { requireExactScope });
+    const expectedReview = { ...review, commitSha: childSha, mergeRequestUrl, mergeRequestIid: '42' };
+    expect(root.changedFiles.slice(0, 4)).toEqual([
+      { path: 'old.ts', action: 'delete', movedFile: 'renamed.ts', submittedReview: expectedReview },
+      { path: 'renamed.ts', action: 'add', movedFile: 'old.ts', submittedReview: expectedReview },
+      { path: 'edited.ts', action: 'edit', submittedReview: { branch, commitSha: childSha, mergeRequestIid: '42' } },
+      { path: 'deleted.ts', action: 'delete', submittedReview: { branch, targetBranch: 'develop', commitSha: childSha } },
+    ]);
+    expect(root.changedFiles.slice(4).every(file => !('submittedReview' in file))).toBe(true);
+  });
+
   it('reads a single file diff at root and submodule scopes', async () => {
     const { provider, callPluginCapability } = fixture(request => ok(request, { path: 'game.ts', diff: '+changed\n' }));
     await expect(provider.readFileDiff(instanceId, 'game.ts')).resolves.toEqual({ diff: '+changed\n' });

@@ -17,18 +17,24 @@ export function numberedChangelist(file: MekaReviewChangedFile): string | undefi
   return id && /^[1-9]\d*$/.test(id) ? id : undefined;
 }
 
+export function submittedReviewKey(file: MekaReviewChangedFile): string | undefined {
+  const review = file.submittedReview;
+  return review && JSON.stringify([review.branch, review.commitSha]);
+}
+
+function fileSelectionSlot(repo: MekaReviewCandidateRepo, file: MekaReviewChangedFile): string | null {
+  return (repo.repoKind === 'p4' ? numberedChangelist(file) : submittedReviewKey(file)) ?? null;
+}
+
 export function captureFileSelection(repo: MekaReviewCandidateRepo, paths: ReadonlySet<string>) {
   return new Map(repo.changedFiles.filter((file) => paths.has(file.path) && !isFileBlocked(file)).map((file) => [
-    file.path, repo.repoKind === 'p4' ? numberedChangelist(file) ?? null : null,
+    file.path, fileSelectionSlot(repo, file),
   ]));
 }
 
 export function resolveFileSelection(repo: MekaReviewCandidateRepo, selection?: ReadonlyMap<string, string | null>): string[] {
   if (!selection) return defaultSelectedPaths(repo);
-  return repo.changedFiles.filter((file) => {
-    const changelist = repo.repoKind === 'p4' ? numberedChangelist(file) ?? null : null;
-    return !isFileBlocked(file) && selection.get(file.path) === changelist;
-  }).map(({ path }) => path);
+  return repo.changedFiles.filter((file) => !isFileBlocked(file) && selection.get(file.path) === fileSelectionSlot(repo, file)).map(({ path }) => path);
 }
 
 export function defaultSelectedPaths(_repo: MekaReviewCandidateRepo): string[] {

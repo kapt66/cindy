@@ -176,6 +176,82 @@ async function selectLocalFile(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('MekaReviewSubmitDialog', () => {
+  const submittedGitRepo: MekaReviewCandidateRepo = { ...root, changedFiles: [{
+    ...root.changedFiles[0], submittedReview: { branch: 'review/token', commitSha: 'abc', mergeRequestIid: '42' },
+  }] };
+
+  it('collapses review-only repositories until manual selection and then analyzes the selected files', async () => {
+    bridge.listCandidates.mockImplementation(async ({ scope }) => ({ ...candidates,
+      candidates: scope === 'local' ? [] : [submittedGitRepo, submodule],
+    }));
+    const { user } = renderDialog();
+    const analyzeButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'AI 自动分析关联文件' });
+    const group = await screen.findByRole('button', { name: '已提审的仓库（1）' });
+    expect(group.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('button', { name: '无修改的仓库（1）' })).toBeTruthy();
+    expect(screen.queryByText('App')).toBeNull();
+    await selectJira(user);
+    expect(analyzeButton().disabled).toBe(true);
+    await user.click(group);
+    const app = within(repoRow('App'));
+    expect(app.getByText('已选 0 · 待提审 0').className).not.toContain('warning-fg');
+    const select = app.getByRole('button', { name: '选择文件' });
+    expect(select.className).not.toContain('warning-fg');
+    await user.click(select);
+    await user.click(screen.getByRole('checkbox', { name: '已提审 · MR !42' }));
+    await user.click(screen.getByRole('button', { name: '确认选择（1 / 1）' }));
+    expect(screen.queryByRole('button', { name: '已提审的仓库（1）' })).toBeNull();
+    const activeApp = within(repoRow('App'));
+    expect(activeApp.getByText('已选 1 · 待提审 0')).toBeTruthy();
+    const summary = activeApp.getByRole<HTMLInputElement>('textbox', { name: '提交概览' });
+    expect(analyzeButton().disabled).toBe(false);
+    bridge.analyzeScope.mockResolvedValueOnce({ ok: true, repos: [{
+      repoKey: submittedGitRepo.repoKey, targetKey: submittedGitRepo.targetKey, selectedPaths: ['auth/token.ts'],
+      reason: 'Manually selected', suggestedSummary: '更新令牌逻辑', suggestedDetail: '检查令牌失效时的处理。',
+    }] });
+    await user.click(analyzeButton());
+    expect(bridge.analyzeScope).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      lockedRepos: [{ targetKey: submittedGitRepo.targetKey, selectedPaths: ['auth/token.ts'], preserveText: false }],
+    }));
+    await user.click(await activeApp.findByRole('button', { name: '详细说明 · 已填' }));
+    expect(summary.value).toBe('更新令牌逻辑');
+    expect(activeApp.getByRole<HTMLTextAreaElement>('textbox', { name: '详细说明' }).value).toBe('检查令牌失效时的处理。');
+    expect(analyzeButton().disabled).toBe(false);
+    await user.type(summary, '，补充边界处理');
+    expect(analyzeButton().disabled).toBe(true);
+  });
+
+  it.each([true, false])('shows a Toast for skipped submitted files (pending file selected: %s)', async (pickPending) => {
+    const mixed = { ...submittedGitRepo, changedFiles: [
+      ...submittedGitRepo.changedFiles, { path: 'auth/pending.ts', action: 'edit' as const },
+    ] };
+    bridge.listCandidates.mockImplementation(async ({ scope }) => ({ ...candidates,
+      candidates: scope === 'local' ? [] : [mixed],
+    }));
+    bridge.analyzeScope.mockResolvedValue({ ok: true, skippedSubmittedCount: 1, repos: pickPending ? [{
+      repoKey: mixed.repoKey, targetKey: mixed.targetKey, selectedPaths: ['auth/token.ts', 'auth/pending.ts'], reason: 'Matched',
+    }] : [] });
+    const { user } = renderDialog();
+    expect((await screen.findByText('已选 0 · 待提审 1')).className).toContain('warning-fg');
+    expect(within(repoRow('App')).getByText('已提审 · 1')).toBeTruthy();
+    await selectJira(user);
+    await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledTimes(1));
+    const outcome = pickPending ? '已勾选 1 个文件（1 个仓库）。' : '未自动勾选文件。';
+    expectToast('warning', 'AI 分析完成：' + outcome + ' 已自动跳过 1 个已提审文件。');
+    expect(within(repoRow('App')).getByText('已选 ' + (pickPending ? 1 : 0) + ' · 待提审 1')).toBeTruthy();
+    expect(bridge.analyzeScope).toHaveBeenCalledWith(expect.objectContaining({ candidates: [mixed] }));
+  });
+
+  it('includes the skipped count in the error Toast when analysis fails', async () => {
+    bridge.analyzeScope.mockResolvedValue({ ok: false, errorCode: 'TIMEOUT', skippedSubmittedCount: 1, repos: [] });
+    const { user } = renderDialog();
+    await selectJira(user);
+    await user.click(screen.getByRole('button', { name: 'AI 自动分析关联文件' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    expectToast('error', 'AI 分析超时，可重试或手动勾选 已自动跳过 1 个已提审文件。');
+  });
+
   it('orders repository type, name and count, with blank summaries and unchanged repositories collapsed', async () => {
     const { user } = renderDialog();
     await screen.findByText('GameDepot');

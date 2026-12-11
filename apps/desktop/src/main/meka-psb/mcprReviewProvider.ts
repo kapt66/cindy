@@ -3,7 +3,7 @@ import {
   MCPR_CAPABILITY_CONTRACT_VERSION,
   type McprCallResponse,
 } from '../../shared/mcpr-plugin-capability.js';
-import type { MekaReviewChangedFile } from '../../shared/meka-review-submit.js';
+import type { MekaReviewChangedFile, MekaReviewFileSubmittedReview } from '../../shared/meka-review-submit.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import type { MekaRouterService } from '../meka-settings/routerService.js';
 import type {
@@ -107,6 +107,30 @@ function targetKey(instanceId: string, submodulePath?: string): string {
 
 const knownChangeKinds = new Set(['added', 'modified', 'deleted', 'renamed', 'untracked', 'conflicted', 'submodule']);
 
+function submittedReviewBranch(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value || value.length > 255 || value === '@' || value.startsWith('-') ||
+    value.endsWith('.') || /[\s\p{Cc}\p{Cf}~^:?*\[\\]|\.\.|@\{/u.test(value)) return;
+  if (value.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'))) return value;
+}
+
+export function readMekaReviewSubmittedReview(value: unknown): MekaReviewFileSubmittedReview | undefined {
+  const row = record(value);
+  const branch = submittedReviewBranch(row?.branch);
+  const commitSha = string(row?.commitSha);
+  if (!branch || !commitSha || !COMMIT_SHA.test(commitSha)) return;
+  const targetBranch = submittedReviewBranch(row?.targetBranch);
+  const rawUrl = string(row?.mergeRequestUrl);
+  const mergeRequest = rawUrl && /^https:\/\/[^/@\s?#]+\//iu.test(rawUrl) && !/[\\\p{Cc}\p{Cf}]/u.test(rawUrl)
+    ? readMcprMergeRequestUrl(rawUrl) : undefined;
+  const iid = string(row?.mergeRequestIid);
+  const mergeRequestIid = mergeRequest ? String(mergeRequest.mergeRequestIid) : iid && /^[1-9]\d{0,15}$/u.test(iid) &&
+    Number.isSafeInteger(Number(iid)) ? iid : undefined;
+  const submittedAt = row?.submittedAt;
+  return { branch, commitSha: commitSha.toLowerCase(), ...(targetBranch ? { targetBranch } : {}),
+    ...(mergeRequest ? { mergeRequestUrl: mergeRequest.mergeRequestUrl } : {}), ...(mergeRequestIid ? { mergeRequestIid } : {}),
+    ...(typeof submittedAt === 'number' && Number.isSafeInteger(submittedAt) && submittedAt > 0 ? { submittedAt } : {}) };
+}
+
 function normalizeChanges(changes: unknown[], requireKnownKind = false): MekaReviewChangedFile[] {
   const files = new Map<string, MekaReviewChangedFile>();
   for (const value of changes.slice(0, MAX_PREVIEW_FILES)) {
@@ -119,14 +143,16 @@ function normalizeChanges(changes: unknown[], requireKnownKind = false): MekaRev
     const statuses = [index, worktree];
     const conflict = kind === 'conflicted' || statuses.includes('U')
       || (index === worktree && (index === 'A' || index === 'D'));
+    const submittedReview = readMekaReviewSubmittedReview(row.submittedReview);
+    const reviewMetadata = submittedReview ? { submittedReview } : {};
     if (kind === 'renamed' && validPath(row.originalPath) && row.originalPath !== row.path) {
-      files.set(row.originalPath, { path: row.originalPath, action: 'delete', movedFile: row.path });
-      files.set(row.path, { path: row.path, action: 'add', movedFile: row.originalPath });
+      files.set(row.originalPath, { path: row.originalPath, action: 'delete', movedFile: row.path, ...reviewMetadata });
+      files.set(row.path, { path: row.path, action: 'add', movedFile: row.originalPath, ...reviewMetadata });
       continue;
     }
     const action = conflict ? 'edit' : kind === 'deleted' || statuses.includes('D') ? 'delete'
       : kind === 'untracked' || kind === 'added' || statuses.includes('A') ? 'add' : 'edit';
-    files.set(row.path, { path: row.path, action, ...(conflict ? { conflict: true } : {}) });
+    files.set(row.path, { path: row.path, action, ...reviewMetadata, ...(conflict ? { conflict: true } : {}) });
   }
   return [...files.values()];
 }

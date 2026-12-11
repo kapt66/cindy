@@ -34,6 +34,15 @@ export interface MekaReviewReviewerOption {
   disciplines?: string[];
 }
 
+export interface MekaReviewFileSubmittedReview {
+  branch: string;
+  targetBranch?: string;
+  commitSha: string;
+  mergeRequestUrl?: string;
+  mergeRequestIid?: string;
+  submittedAt?: number;
+}
+
 export interface MekaReviewChangedFile {
   unopened?: boolean;
   path: string;
@@ -44,6 +53,7 @@ export interface MekaReviewChangedFile {
   conflict?: boolean;
   lockedBy?: string | null;
   movedFile?: string | null;
+  submittedReview?: MekaReviewFileSubmittedReview;
 }
 
 export type MekaReviewTargetType = 'local_p4' | 'psb_remote_git' | 'mcpr_remote_git';
@@ -180,6 +190,7 @@ export interface MekaReviewScopeAnalyzeResult {
   errorCode?: 'NO_MODEL' | 'TIMEOUT' | 'PARSE_ERROR' | 'ABORTED' | 'FAILED';
   errorMessage?: string;
   suggestedSummary?: string;
+  skippedSubmittedCount?: number;
   repos: MekaReviewScopeRepoSuggestion[];
 }
 

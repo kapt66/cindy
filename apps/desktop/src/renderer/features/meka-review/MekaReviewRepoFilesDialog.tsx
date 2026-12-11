@@ -1,5 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ChevronDown, ChevronRight, Folder, FolderOpen, X } from 'lucide-react';
+import { describeExternalLink } from '@cindy/maker-shared/external-link';
+import { ChevronDown, ChevronRight, ExternalLink, Folder, FolderOpen, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -10,17 +11,19 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { SearchInput } from '@/components/ui/search-input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
+import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 import type {
   MekaReviewCandidateRepo,
   MekaReviewChangedFile,
   MekaReviewFileDiffResponse,
+  MekaReviewFileSubmittedReview,
 } from '../../../shared/meka-review-submit';
 import { isTaskFailure, useMekaReviewTaskStates } from './asyncTasks';
 import { formatMekaReviewError, formatMekaReviewScanDetail } from './errorFormatting';
 import { buildFileTree, directorySelection, fileTreeRows } from './fileTreeModel';
-import { groupRepoFilesByChangelist, isFileBlocked, mergeReconcileSelection, selectablePaths } from './selectionPolicy';
+import { captureFileSelection, groupRepoFilesByChangelist, isFileBlocked, mergeReconcileSelection, resolveFileSelection, selectablePaths } from './selectionPolicy';
 import { PICKER_FOOTER, PICKER_TITLE, repoKindLabel, type MekaReviewPickerProps } from './types';
 
 interface RepoFilesProps extends MekaReviewPickerProps {
@@ -39,6 +42,27 @@ const SELECTION_COUNT = 'justify-self-end whitespace-nowrap text-right text-12 t
 const TREE_INDENT = 16;
 const TREE_ARROW_SPACE = 20;
 type FileView = 'flat' | 'tree';
+
+function groupGitFiles(files: readonly MekaReviewChangedFile[]) {
+  const pending: MekaReviewChangedFile[] = [];
+  const submitted = new Map<string, { review: MekaReviewFileSubmittedReview; files: MekaReviewChangedFile[] }>();
+  for (const file of files) {
+    if (!file.submittedReview) {
+      pending.push(file);
+      continue;
+    }
+    const { branch } = file.submittedReview;
+    const group = submitted.get(branch);
+    if (group) group.files.push(file);
+    else submitted.set(branch, { review: file.submittedReview, files: [file] });
+  }
+  return [{ review: undefined, files: pending }, ...submitted.values()];
+}
+
+function safeMergeRequestUrl(raw?: string): string | undefined {
+  const link = raw && describeExternalLink(raw);
+  return link && link.url.startsWith('https://') ? link.url : undefined;
+}
 
 function readFileView(): FileView {
   try {
@@ -68,7 +92,8 @@ export function MekaReviewRepoFilesDialog({
   const [query, setQuery] = useState('');
   const [view, setView] = useState<FileView>(readFileView);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
-  const [selected, setSelected] = useState(() => new Set(selectedPaths));
+  const [expandedReviews, setExpandedReviews] = useState<ReadonlySet<string>>(() => new Set());
+  const [selection, setSelection] = useState(() => captureFileSelection(repo, new Set(selectedPaths)));
   const [reconciled, setReconciled] = useState<{ source: MekaReviewCandidateRepo; candidate: MekaReviewCandidateRepo }>();
   const currentRepo = reconciled?.source === repo ? reconciled.candidate : repo;
   const [expandedPath, setExpandedPath] = useState<string | null>(null);
@@ -81,11 +106,25 @@ export function MekaReviewRepoFilesDialog({
   const term = query.trim().toLowerCase();
   const isP4 = currentRepo.repoKind === 'p4';
   const localP4 = currentRepo.targetType === 'local_p4';
+  const hasSubmittedFiles = !isP4 && currentRepo.changedFiles.some((file) => file.submittedReview);
+  const hasPendingFiles = hasSubmittedFiles && currentRepo.changedFiles.some((file) => !file.submittedReview);
   const groups = useMemo(() => {
     const files = currentRepo.changedFiles.filter(({ path }) => path.toLowerCase().includes(term));
-    const groups = isP4 ? groupRepoFilesByChangelist(files) : [{ changelist: null, shelved: false, files }];
-    return groups.map((group) => ({ ...group, tree: view === 'tree' ? buildFileTree(group.files) : [] }));
+    const groups = isP4
+      ? groupRepoFilesByChangelist(files).map((group) => ({ ...group, review: undefined }))
+      : groupGitFiles(files).map((group) => ({ ...group, changelist: null, shelved: false }));
+    return groups.filter((group) => group.files.length > 0)
+      .map((group) => ({ ...group, tree: view === 'tree' ? buildFileTree(group.files) : [] }));
   }, [currentRepo.changedFiles, isP4, term, view]);
+  const selected = useMemo(() => new Set(resolveFileSelection(currentRepo, selection)), [currentRepo, selection]);
+
+  useLayoutEffect(() => {
+    if (isP4) return;
+    setSelection((previous) => {
+      const retained = resolveFileSelection(currentRepo, previous);
+      return retained.length === previous.size ? previous : captureFileSelection(currentRepo, new Set(retained));
+    });
+  }, [currentRepo, isP4]);
 
   const readDiff = useCallback(() => {
     if (!expandedPath) return;
@@ -128,7 +167,7 @@ export function MekaReviewRepoFilesDialog({
       ...(deviceId != null && { deviceId }),
     })), ({ candidate }) => {
       setReconciled({ source: repo, candidate });
-      setSelected((previous) => mergeReconcileSelection(previous, candidate.changedFiles));
+      setSelection((previous) => captureFileSelection(candidate, mergeReconcileSelection(new Set(previous.keys()), candidate.changedFiles)));
       const available = new Set(candidate.changedFiles.map(({ path }) => path));
       setExpandedPath((path) => path && available.has(path) ? path : null);
       onRepoUpdated?.(candidate);
@@ -136,19 +175,27 @@ export function MekaReviewRepoFilesDialog({
   };
 
   const changeSelection = (paths: readonly string[], shouldSelect: (selected: boolean) => boolean) => {
-    setSelected((previous) => {
-      const next = new Set(previous);
+    setSelection((previous) => {
+      const next = new Set(resolveFileSelection(currentRepo, previous));
       for (const path of paths) {
-        if (shouldSelect(previous.has(path))) next.add(path);
+        if (shouldSelect(next.has(path))) next.add(path);
         else next.delete(path);
       }
-      return next;
+      return captureFileSelection(currentRepo, next);
     });
   };
 
   const searchLabel = t('mekaReviewSubmit.filesSearchPlaceholder', '筛选文件路径…');
   const visiblePaths = groups.flatMap(({ files }) => selectablePaths(files));
-  const effectiveSelection = [...mergeReconcileSelection(selected, currentRepo.changedFiles)];
+  const bulkSelectPaths = hasPendingFiles ? groups.flatMap(({ files, review }) => review ? [] : selectablePaths(files)) : visiblePaths;
+  const openMergeRequest = async (url: string) => {
+    const failed = () => toast.error(t('mekaReviewSubmit.openExternalFailed', '无法打开外部链接'));
+    try {
+      if (!(await window.electronAPI?.openExternal?.(url))?.success) failed();
+    } catch {
+      failed();
+    }
+  };
   const reconcileLabel = t('mekaReviewSubmit.reconcileFiles', '扫描未检出文件 (Reconcile)');
   const reconcileLoading = t('mekaReviewSubmit.reconcilingFiles', '正在扫描未检出文件…');
   const reconcileError = isTaskFailure(reconcileTask)
@@ -261,13 +308,13 @@ export function MekaReviewRepoFilesDialog({
                     }
                   }}
                 />
-                <Button tone="quiet" size="sm" compact disabled={!visiblePaths.length} onClick={() => changeSelection(visiblePaths, () => true)}>
+                <Button tone="quiet" size="sm" compact disabled={!bulkSelectPaths.length} onClick={() => changeSelection(bulkSelectPaths, () => true)}>
                   {t('mekaReviewSubmit.selectAll', '全选')}
                 </Button>
                 <Button tone="quiet" size="sm" compact disabled={!visiblePaths.length} onClick={() => changeSelection(visiblePaths, () => false)}>
                   {t('mekaReviewSubmit.deselectAll', '全不选')}
                 </Button>
-                <Button tone="quiet" size="sm" compact disabled={!visiblePaths.length} onClick={() => changeSelection(visiblePaths, (checked) => !checked)}>
+                <Button tone="quiet" size="sm" compact disabled={!bulkSelectPaths.length} onClick={() => changeSelection(bulkSelectPaths, (checked) => !checked)}>
                   {t('mekaReviewSubmit.invertSelection', '反选')}
                 </Button>
               </div>
@@ -293,19 +340,27 @@ export function MekaReviewRepoFilesDialog({
           </header>
           <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-5 pb-3">
             {reconcileError && <p className="break-words py-2 text-12 text-[var(--text-danger)]" role="alert">{reconcileError}</p>}
-            {groups.every(({ files }) => files.length === 0) && (
+            {groups.length === 0 && (
               <p className="py-4 text-center text-13 text-[var(--text-secondary)]">
                 {term ? t('mekaReviewSubmit.noMatchingFiles', '未找到匹配的文件') : t('mekaReviewSubmit.noChangedFiles', '暂无文件变更')}
               </p>
             )}
             {groups.map((group) => {
-              const groupKey = group.changelist ?? 'default';
+              const { review } = group;
+              const groupKey = review ? 'review:' + review.branch : group.changelist ?? 'default';
+              const isOpen = !review || Boolean(term) || expandedReviews.has(groupKey);
+              const mrUrl = safeMergeRequestUrl(review?.mergeRequestUrl);
               const paths = selectablePaths(group.files);
               const count = directorySelection(paths, selected);
               const groupLabel = group.changelist
                 ? t('mekaReviewSubmit.numberedChangelist', '已编号 CL #{{id}}', { id: group.changelist })
                 : t('mekaReviewSubmit.defaultChangelist', '未入 CL / 默认 CL');
-              const isCollapsed = (path: string) => collapsed.has(groupKey + ':' + path);
+              const gitGroupLabel = review
+                ? review.mergeRequestIid
+                  ? t('mekaReviewSubmit.submittedMrGroup', '已提审 · MR !{{iid}}', { iid: review.mergeRequestIid })
+                  : t('mekaReviewSubmit.submittedBranchGroup', '已提审 · {{branch}}', { branch: review.branch })
+                : t('mekaReviewSubmit.pendingFilesGroup', '待提审修改');
+              const isCollapsed = (path: string) => collapsed.has(JSON.stringify([groupKey, path]));
               return <section key={groupKey}>
                 {isP4 && <label className={cn(FILE_LIST_ROW, 'border-b border-[var(--border-default)] bg-[var(--surface)]')}>
                   <Checkbox
@@ -323,7 +378,33 @@ export function MekaReviewRepoFilesDialog({
                     {t('mekaReviewSubmit.directoryFileCount', '已选 {{selected}} / 共 {{total}}', { selected: count.selected, total: group.files.length })}
                   </span>
                 </label>}
-                <ul>
+                {hasSubmittedFiles && (
+                  <div className={cn(FILE_LIST_ROW, 'border-b border-[var(--border-default)]')}>
+                    <Checkbox aria-label={gitGroupLabel} disabled={!paths.length} checked={count.state === 'checked'}
+                      indeterminate={count.state === 'indeterminate'} onChange={() => changeSelection(paths, () => count.state !== 'checked')} />
+                    {review ? (
+                      <Button tone="quiet" size="xs" className="min-w-0 justify-start px-0" aria-expanded={isOpen} title={gitGroupLabel}
+                        disabled={Boolean(term)} onClick={() => setExpandedReviews((previous) => {
+                          const next = new Set(previous);
+                          if (isOpen) next.delete(groupKey);
+                          else next.add(groupKey);
+                          return next;
+                        })}>
+                        {isOpen ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+                        <span className="truncate">{gitGroupLabel}</span>
+                      </Button>
+                    ) : <span className="truncate text-12 font-medium text-[var(--text-primary)]">{gitGroupLabel}</span>}
+                    <div className="flex items-center justify-end gap-2">
+                      <span className={SELECTION_COUNT}>
+                        {t('mekaReviewSubmit.directoryFileCount', '已选 {{selected}} / 共 {{total}}', { selected: count.selected, total: group.files.length })}
+                      </span>
+                      {mrUrl && <Button tone="quiet" size="xs" compact onClick={() => void openMergeRequest(mrUrl)}>
+                        <ExternalLink size={12} aria-hidden />{t('mekaReviewSubmit.openSubmittedMr', '打开 MR')}
+                      </Button>}
+                    </div>
+                  </div>
+                )}
+                {isOpen && <ul>
                   {view === 'flat' ? group.files.map((file) => renderFile(file, file.path)) : (
                     fileTreeRows(group.tree, isCollapsed, Boolean(term)).map(({ node, depth }) => {
                       if (node.kind === 'file') return renderFile(node.file, node.name, depth);
@@ -339,7 +420,7 @@ export function MekaReviewRepoFilesDialog({
                               aria-label={node.path} aria-expanded={isOpen} title={node.path}
                               onClick={() => setCollapsed((previous) => {
                                 const next = new Set(previous);
-                                const key = groupKey + ':' + node.path;
+                                const key = JSON.stringify([groupKey, node.path]);
                                 if (isOpen) next.add(key);
                                 else next.delete(key);
                                 return next;
@@ -356,7 +437,7 @@ export function MekaReviewRepoFilesDialog({
                       );
                     })
                   )}
-                </ul>
+                </ul>}
               </section>;
             })}
           </div>
@@ -364,9 +445,9 @@ export function MekaReviewRepoFilesDialog({
             <Dialog.Close asChild>
               <Button variant="secondary">{t('mekaReviewSubmit.cancel', '取消')}</Button>
             </Dialog.Close>
-            <Button variant="cta" className="tabular-nums" disabled={reconciling} onClick={() => onConfirm(effectiveSelection)}>
+            <Button variant="cta" className="tabular-nums" disabled={reconciling} onClick={() => onConfirm([...selected])}>
               {t('mekaReviewSubmit.confirmSelection', '确认选择（{{selected}} / {{total}}）', {
-                selected: effectiveSelection.length,
+                selected: selected.size,
                 total: currentRepo.changedFiles.length,
               })}
             </Button>

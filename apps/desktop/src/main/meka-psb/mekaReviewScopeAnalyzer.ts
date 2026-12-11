@@ -61,24 +61,36 @@ type EvidenceRepo = Pick<MekaReviewCandidateRepo, 'targetKey' | 'repoKey' | 'dis
   selectionLocked?: true;
 };
 
-type ManualScope = { selections: ReadonlyMap<string, MekaReviewLockedSelection>; skipped: ReadonlySet<string> };
+type ManualScope = {
+  selections: ReadonlyMap<string, MekaReviewLockedSelection>;
+  skipped: ReadonlySet<string>;
+  protectedTargets: ReadonlySet<string>;
+};
 
 function resolveManualScope(input: MekaReviewScopeAnalyzeRequest) {
   const locks = new Map(input.lockedRepos?.map(lock => [lock.targetKey, lock]));
   const selections = new Map<string, MekaReviewLockedSelection>();
   const candidates: MekaReviewCandidateRepo[] = [];
   const skipped = new Set<string>();
+  const submittedTargets = new Set<string>();
+  let skippedSubmittedCount = 0;
   for (const candidate of input.candidates) {
     if (!candidate.changedFiles.length) continue;
     const lock = locks.get(candidate.targetKey);
-    if (!lock) { candidates.push(candidate); continue; }
+    if (!lock) {
+      const changedFiles = candidate.targetType === 'local_p4' ? candidate.changedFiles : candidate.changedFiles.filter(file => !file.submittedReview);
+      skippedSubmittedCount += candidate.changedFiles.length - changedFiles.length;
+      if (changedFiles.length) candidates.push(changedFiles.length === candidate.changedFiles.length ? candidate : { ...candidate, changedFiles });
+      else submittedTargets.add(candidate.targetKey);
+      continue;
+    }
     const files = new Map(candidate.changedFiles.map(file => [file.path, file]));
     const selectedPaths = lock.selectedPaths.filter(path => files.has(path));
     if (lock.preserveText || !selectedPaths.length) { skipped.add(candidate.targetKey); continue; }
     selections.set(candidate.targetKey, { selectedPaths, allPaths: new Set(files.keys()) });
     candidates.push({ ...candidate, changedFiles: [...new Set(selectedPaths)].map(path => files.get(path)!) });
   }
-  return { candidates, manualScope: { selections, skipped } };
+  return { candidates, skippedSubmittedCount, manualScope: { selections, skipped, protectedTargets: new Set([...skipped, ...submittedTargets]) } };
 }
 
 function jsonBytes(value: unknown): number {
@@ -254,7 +266,7 @@ function parseSuggestion(text: string, candidates: MekaReviewCandidateRepo[], ma
         (suggestedDetail !== undefined && typeof suggestedDetail !== 'string') ||
         !Array.isArray(selectedPaths) || !selectedPaths.every(path => typeof path === 'string')) return malformed;
 
-    if (typeof targetKey === 'string' && manualScope.skipped.has(targetKey)) continue;
+    if (typeof targetKey === 'string' && manualScope.protectedTargets.has(targetKey)) continue;
     const candidate = (typeof targetKey === 'string' ? byTarget.get(targetKey) : undefined) ??
       (typeof repoKey === 'string' ? byRepo.get(repoKey) : undefined);
     if (!candidate) continue;
@@ -354,7 +366,7 @@ async function analyze(
       async run(turn) {
         packed ??= await buildEvidence(input, candidates, deps, signal, false, manualScope, trace);
         return runMekaReviewScopeAgent({ candidates: packed.packedCandidates, turn, signal, readDiff: deps.readCandidateFileDiff,
-          evidence: packed.evidence, analysisHint, lockedSelections: manualScope.selections, protectedTargets: manualScope.skipped, trace, budget, transcript });
+          evidence: packed.evidence, analysisHint, lockedSelections: manualScope.selections, protectedTargets: manualScope.protectedTargets, trace, budget, transcript });
       },
     });
     if (result) return result;
@@ -365,7 +377,7 @@ async function analyze(
       signal.throwIfAborted();
       const { evidence, packedCandidates } = await buildEvidence(input, candidates, deps, signal, false, manualScope, trace);
       return await runMekaReviewScopeAgent({ candidates: packedCandidates, turn, signal, readDiff: deps.readCandidateFileDiff,
-        trace, analysisHint, evidence, lockedSelections: manualScope.selections, protectedTargets: manualScope.skipped, transcript });
+        trace, analysisHint, evidence, lockedSelections: manualScope.selections, protectedTargets: manualScope.protectedTargets, transcript });
     } finally {
       turn.dispose?.();
     }
@@ -396,8 +408,10 @@ export async function analyzeMekaReviewScope(
   const aborted = { ok: false, cancelled: true, errorCode: 'ABORTED', repos: [] } satisfies MekaReviewScopeAnalyzeResult;
   if (trace) trace.hintLen = normalizeReviewScopeHint(input.analysisHint).length;
   if (signal?.aborted) return aborted;
-  const { candidates, manualScope } = resolveManualScope(input);
-  if (candidates.length === 0) return manualScope.skipped.size ? { ok: true, repos: [] } : { ok: true, repos: [], suggestedSummary: '' };
+  const { candidates, manualScope, skippedSubmittedCount } = resolveManualScope(input);
+  const skippedFiles = skippedSubmittedCount > 0 ? { skippedSubmittedCount } : {};
+  if (candidates.length === 0) return manualScope.protectedTargets.size ? { ok: true, repos: [], ...skippedFiles }
+    : { ok: true, repos: [], suggestedSummary: '' };
 
   const controller = new AbortController();
   const interrupted = Promise.withResolvers<MekaReviewScopeAnalyzeResult>();
@@ -414,7 +428,7 @@ export async function analyzeMekaReviewScope(
       trace.outRepos = result.repos.filter(repo => repo.selectedPaths.length > 0).length;
       trace.outFiles = result.repos.reduce((count, repo) => count + repo.selectedPaths.length, 0);
     }
-    return result;
+    return { ...result, ...skippedFiles };
   } catch (error) {
     if (isAbortError(error)) return aborted;
     return { ok: false, errorCode: 'FAILED', repos: [] };

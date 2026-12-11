@@ -24,6 +24,23 @@ describe('Meka review file selection', () => {
     expect(resolveFileSelection({ ...repo, targetType: 'psb_remote_git', repoKind: 'git_submodule' })).toEqual([]);
   });
 
+  it('requires a new Git selection when a file moves into or out of review', () => {
+    const pending = { ...repo, targetType: 'psb_remote_git', repoKind: 'git_root', changedFiles: files.slice(0, 2) } satisfies MekaReviewCandidateRepo;
+    const reviewed = { ...pending, changedFiles: [
+      { ...files[0], submittedReview: { branch: 'review/42', commitSha: 'abc' } }, files[1],
+    ] };
+    const paths = new Set(['unassigned.ts', 'default.ts']);
+    expect(defaultSelectedPaths(reviewed)).toEqual([]);
+    expect(resolveFileSelection(reviewed, captureFileSelection(pending, paths))).toEqual(['default.ts']);
+    const reviewedSelection = captureFileSelection(reviewed, paths);
+    expect(resolveFileSelection(reviewed, reviewedSelection)).toEqual(['unassigned.ts', 'default.ts']);
+    expect(resolveFileSelection(pending, reviewedSelection)).toEqual(['default.ts']);
+    const updatedReview = { ...reviewed, changedFiles: [
+      { ...files[0], submittedReview: { branch: 'review/42', commitSha: 'def' } }, files[1],
+    ] };
+    expect(resolveFileSelection(updatedReview, reviewedSelection)).toEqual(['default.ts']);
+  });
+
   it('retains only eligible existing selections after reconcile', () => {
     const previous = new Set(['default.ts', 'missing.ts', 'conflict.ts', 'locked.ts']);
     expect(mergeReconcileSelection(previous, [...files, { path: 'discovered.ts', action: 'add', unopened: true }])).toEqual(new Set(['default.ts']));

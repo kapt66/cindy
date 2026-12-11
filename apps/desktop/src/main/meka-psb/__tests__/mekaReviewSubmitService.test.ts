@@ -211,6 +211,32 @@ it('detects a remote text change during exclusive approval even when the file li
 });
 
 describe('MCPR review', () => {
+  it.each([false, true])('returns the same sanitized rename metadata on discovery and refresh (shared: %s)', async shared => {
+    const { deps } = fixture(shared, mcprScope);
+    const branch = 'cindy-meka/feature/game-42';
+    const review = { branch, commitSha: 'a'.repeat(40), mergeRequestIid: '42' };
+    let changed = false;
+    const provider = createMcprReviewProvider({ async callPluginCapability({ route }) {
+      const submittedReview = { ...review, mergeRequestUrl: 'https://user:secret@git.example/team/game/-/merge_requests/42',
+        hostPath: '/private/workspace' };
+      return { ok: true, route, contractVersion: 1, output: route === 'git.preview' ? { changes: [
+        { path: 'new.ts', originalPath: 'old.ts', kind: 'renamed', ...(changed ? {} : { submittedReview }) },
+      ] } : {} };
+    } });
+    const service = createMekaReviewSubmitService({ ...deps, mcprProvider: () => provider }, { shared });
+    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId });
+    expect(candidate.changedFiles).toEqual([
+      { path: 'old.ts', action: 'delete', movedFile: 'new.ts', submittedReview: review },
+      { path: 'new.ts', action: 'add', movedFile: 'old.ts', submittedReview: review },
+    ]);
+    const refreshed = await service.scanRepo(candidate);
+    expect(refreshed.candidate?.changedFiles).toEqual(candidate.changedFiles);
+    expect(JSON.stringify(refreshed)).not.toMatch(/private\/workspace|user:secret/u);
+    changed = true;
+    const updated = await service.scanRepo(candidate);
+    expect(updated.candidate?.changedFiles.every(file => !('submittedReview' in file))).toBe(true);
+  });
+
   it('lists roots without scanning and discovers only linked or explicitly requested projects', async () => {
     const { service, provider, deps } = mcprFixture();
     const params = { sessionId: originSessionId, scope: 'remote' as const };
@@ -598,6 +624,24 @@ describe('Meka review submission', () => {
       linkedRemoteWorkspaces: [{ sourceKind: 'main_session', sessionId: originSessionId, psbSessionId: 'psb-session', workspaceId: 'work-1' }],
     }));
     expect(deps.scanCandidateChanges).not.toHaveBeenCalled();
+  });
+
+  it('keeps valid submitted markers and healthy files from a PSB workspace for a shared guest', async () => {
+    const { service, deps } = fixture(true, workspaceScope);
+    const commitSha = 'a'.repeat(40);
+    const branch = 'cindy-meka/feature/psb-42';
+    deps.request.mockResolvedValue({ projectKey: 'SAGA', candidates: [{ ...remote, changedFiles: [
+      { path: 'game.ts', action: 'edit', submittedReview: { branch, commitSha: commitSha.toUpperCase(),
+        mergeRequestUrl: 'https://git.example/team/game/-/merge_requests/42?token=fixture-secret', hostPath: '/private/workspace' } },
+      { path: 'pending.ts', action: 'add', submittedReview: { branch: '/private/workspace', commitSha } },
+    ] }] });
+    const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId });
+    expect(candidate.changedFiles).toEqual([
+      { path: 'game.ts', action: 'edit', submittedReview: { branch, commitSha, mergeRequestIid: '42',
+        mergeRequestUrl: 'https://git.example/team/game/-/merge_requests/42' } },
+      { path: 'pending.ts', action: 'add' },
+    ]);
+    expect(JSON.stringify(listMekaReviewEvents({ sessionId: originSessionId }))).not.toContain('/private/workspace');
   });
 
   it('rejects cached and forged targets after the origin changes', async () => {

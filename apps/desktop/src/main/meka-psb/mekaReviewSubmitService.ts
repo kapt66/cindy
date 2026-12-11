@@ -16,7 +16,7 @@ import type { MekaP4CandidateChanges, MekaP4CandidateWorkspaces, MekaReviewOrigi
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import type { MekaReviewAction, SharedMekaReviewContext } from '../mcp-apps/sharedMekaReview.js';
 import { P4_SCAN_TIMEOUT_MS, type P4ScanOptions } from '../meka-p4-host/p4AtomicRunner.js';
-import { resolveMcprPublishBranches } from './mcprReviewProvider.js';
+import { readMekaReviewSubmittedReview, resolveMcprPublishBranches } from './mcprReviewProvider.js';
 import { recordMekaReviewEvent, recordMekaReviewScopeTrace, type MekaReviewScopeTrace } from './mekaReviewEventRing.js';
 import type { MekaReviewOwnerApprovalGate } from './mekaReviewOwnerApproval.js';
 import { analyzeMekaReviewScope, type MekaReviewScopeAnalyzerDeps } from './mekaReviewScopeAnalyzer.js';
@@ -221,6 +221,12 @@ const changedFileMetadata = z.object({
   binary: optionalBoolean, unopened: optionalBoolean, shelved: optionalBoolean, conflict: optionalBoolean,
   lockedBy: z.string().nullish(), movedFile: changedFilePath.nullish(),
   changelist: z.union([z.literal('default'), z.string().regex(/^[1-9]\d*$/u), z.number().int().positive().transform(String)]).nullish(),
+  submittedReview: z.unknown().nullish().transform((raw, ctx) => {
+    if (raw == null) return;
+    const review = readMekaReviewSubmittedReview(raw);
+    if (!review) ctx.addIssue({ code: 'custom' });
+    return review;
+  }),
 });
 const activeRunSchema = z.object({ runId: responseId, pipelineStage: responseId, revision: z.number().int() }).loose().nullish();
 const candidatesSchema = z.object({ batchId: responseId.nullish(), projectKey: responseId, jiraKey: z.string().nullish(),
@@ -247,8 +253,9 @@ function readCandidates(raw: unknown, sessionId: string) {
           const file = reader.value(changedFileSchema, raw, key);
           if (!file) return;
           const action = reader.value(changedFileAction, file.action, key + '.action');
-          const metadata = reader.optionalFields(changedFileMetadata, file, key);
-          return { ...metadata, path: file.path, action: action ?? 'edit', ...(!action ? { conflict: true } : {}) };
+          const { submittedReview, ...metadata } = reader.optionalFields(changedFileMetadata, file, key) ?? {};
+          return { ...metadata, path: file.path, action: action ?? 'edit', ...(!action ? { conflict: true } : {}),
+            ...(targetType === 'psb_remote_git' && submittedReview ? { submittedReview } : {}) };
         }),
       };
     });
