@@ -45,8 +45,8 @@ export async function diffP4Files(
     if (file.isBinary) continue;
     let patch: string;
     try {
-      const oldText = await readBase(file);
-      const newText = await readP4Text(workspace, file.path, digests[file.path]);
+      const oldText = (await readBase(file))?.replaceAll('\r\n', '\n') ?? null;
+      const newText = (await readP4Text(workspace, file.path, digests[file.path]))?.replaceAll('\r\n', '\n') ?? null;
       if (oldText === newText) continue;
       const result = createTwoFilesPatch(oldText === null ? '/dev/null' : 'a/' + file.path, newText === null ? '/dev/null' : 'b/' + file.path,
         oldText ?? '', newText ?? '', '', '', { context: 3, timeout: 1000 });
