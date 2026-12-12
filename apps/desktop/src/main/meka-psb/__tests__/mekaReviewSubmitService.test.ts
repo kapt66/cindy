@@ -289,6 +289,24 @@ it('bounds pure MCPR open review discovery when PSB does not respond', async () 
   }
 });
 
+it.each(['pending_local_check', 'waiting_related_submissions'] as const)('lists and submits an update for an open review in %s', async pipelineStage => {
+  const { deps, service } = fixture();
+  const answer = deps.request.getMockImplementation()!;
+  const target = { ...p4OpenTarget, pipelineStage };
+  deps.request.mockImplementation(async (route, ctx, body) => route === openReviewsRequest
+    ? { openReviews: [target, { ...target, runId: 'completed-run', pipelineStage: 'completed' }] }
+    : answer(route, ctx, body));
+
+  const { candidates: [candidate] } = await service.listCandidates({ sessionId: originSessionId, jiraKey });
+  expect(candidate.repoKey).toBe(target.repoKey);
+  expect(candidate.openReviews).toEqual([expect.objectContaining({ runId: target.runId, revision: target.revision, pipelineStage })]);
+  await expect(service.submitBatch({ originSessionId, jiraKey, reviewers, items: [updateP4] }))
+    .resolves.toMatchObject({ psbStatus: 'queued', runs: [{ runId: target.runId, publishStatus: 'created' }] });
+  expect(deps.request).toHaveBeenLastCalledWith('/api/auto-review/runs/batch', expect.anything(), expect.objectContaining({
+    items: [expect.objectContaining({ updateRunId: target.runId, expectedRevision: target.revision })],
+  }));
+});
+
 it.each(['missing', 'stale', 'other repository', 'incomplete'] as const)('blocks publication for a %s update target', async reason => {
   const { deps, service } = fixture();
   const answer = deps.request.getMockImplementation()!;

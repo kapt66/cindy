@@ -91,10 +91,17 @@ export type MekaReviewTargetType = 'local_p4' | 'psb_remote_git' | 'mcpr_remote_
 
 export type MekaReviewSubmissionMode = 'create' | 'update';
 
+export const MEKA_REVIEW_OPEN_STAGES = [
+  'submitted', 'pending_local_check', 'local_check_failed', 'local_check_passed', 'merge_reviewing', 'merge_review_failed',
+  'merge_review_passed', 'waiting_related_submissions', 'program_intervention', 'merge_failed',
+  'collecting', 'organizing_cl', 'local_checking', 'local_fixing', 'paused_local_limit', 'remote_reviewing', 'gate_checking',
+  'remote_fixing', 'paused_remote_manual', 'waiting_human_approval',
+] as const;
+
 export interface MekaReviewOpenTarget {
   runId: string;
   revision: number;
-  pipelineStage: string;
+  pipelineStage: typeof MEKA_REVIEW_OPEN_STAGES[number];
   targetType: MekaReviewTargetType;
   repoKey: string;
   updatedAt: number;

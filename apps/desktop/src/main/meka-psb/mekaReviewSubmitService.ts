@@ -3,7 +3,8 @@ import path from 'node:path';
 import { z } from 'zod';
 import { createIpcError, isIpcError, isMekaReviewErrorCode, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import {
-  createMekaReviewOwnerApprovalError, formatMekaReviewTitle, isP4SubmittedReview, MEKA_REVIEW_VCS_STATES, resolveMekaReviewRepoKind,
+  createMekaReviewOwnerApprovalError, formatMekaReviewTitle, isP4SubmittedReview, MEKA_REVIEW_OPEN_STAGES, MEKA_REVIEW_VCS_STATES,
+  resolveMekaReviewRepoKind,
   type MekaReviewAddRepoRequest, type MekaReviewAddRepoResponse, type MekaReviewOwnerApprovalRequest,
   type MekaReviewCandidateRepo, type MekaReviewCandidatesResponse, type MekaReviewChangedFile, type MekaReviewFileDiffRequest, type MekaReviewFileDiffResponse,
   type MekaReviewFileSubmittedP4Review, type MekaReviewOpenTarget,
@@ -288,8 +289,7 @@ const changedFileMetadata = z.object({
 const activeRunSchema = z.object({ runId: responseId, pipelineStage: responseId, revision: z.number().int() }).loose().nullish();
 const openReviewSchema = z.object({
   runId: responseId.max(200).regex(/^[^\s]+$/u), revision: z.number().int().positive(),
-  pipelineStage: z.enum(['waiting_human_approval', 'remote_reviewing', 'gate_checking', 'paused_local_limit',
-    'paused_remote_manual', 'local_fixing', 'remote_fixing']),
+  pipelineStage: z.enum(MEKA_REVIEW_OPEN_STAGES),
   targetType: z.enum(['local_p4', 'mcpr_remote_git']), repoKey: responseId.max(512), updatedAt: z.number().int().nonnegative(),
   authorizedPaths: z.array(changedFilePath).max(4096),
   changelist: z.number().int().positive().optional(), reviewId: z.string().regex(/^[1-9]\d{0,15}$/u).optional(),
