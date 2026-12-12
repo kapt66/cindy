@@ -10653,34 +10653,39 @@ export function registerGhostIpc(
         inspected.packageSha256,
       );
       const instanceKey = installedGhostStoragePart(previousGhost);
-      let releaseBrowserUpdate: (() => void) | undefined;
+      const releaseBrowserUpdate = await getGhostBrowserExtensionSlot().prepareUpdate(instanceKey);
       try {
-        releaseBrowserUpdate = await getGhostBrowserExtensionSlot().prepareUpdate(instanceKey);
-        runtime.stop(instanceKey);
-        await stopPluginAppInstance(instanceKey);
-        await getGhostNodeRuntimeBroker().stopAndWait(instanceKey);
-        getGhostAgentSlot().clearGhost(instanceKey);
-        getGhostErrandSlot().clearGhost(instanceKey);
-        let result: Awaited<ReturnType<typeof manager.update>>;
+        const releaseAdmission = pluginRetirement.holdAdmission(instanceKey);
         try {
-          result = await manager.update(cindyPath, {
-            expectedInstalledApproval: ghostInstallApprovalToken(previousGhost.approval),
-            expectedPackageSha256: inspected.packageSha256,
-          });
-        } catch (error) {
-          spawnIfResident(previousGhost);
-          throw error;
+          await pluginRetirement.retire(instanceKey, 'plugin-update');
+          runtime.stop(instanceKey);
+          await stopPluginAppInstance(instanceKey);
+          await getGhostNodeRuntimeBroker().stopAndWait(instanceKey);
+          getGhostAgentSlot().clearGhost(instanceKey);
+          getGhostErrandSlot().clearGhost(instanceKey);
+          let updatedGhost: InstalledGhost;
+          try {
+            const result = await manager.update(cindyPath, {
+              expectedInstalledApproval: ghostInstallApprovalToken(previousGhost.approval),
+              expectedPackageSha256: inspected.packageSha256,
+            });
+            if ('rejection' in result) throwInstallError(result.rejection);
+            updatedGhost = result.ghost;
+          } catch (error) {
+            releaseAdmission();
+            spawnIfResident(previousGhost);
+            throw error;
+          }
+          notifyHostRosterChanged('update', [installedGhostStoragePart(updatedGhost)], dataOwnerId);
+          runtime.resetFuse(instanceKey);
+          releaseAdmission();
+          spawnIfResident(updatedGhost);
+          return updatedGhost;
+        } finally {
+          releaseAdmission();
         }
-        if ('rejection' in result) {
-          spawnIfResident(previousGhost);
-          throwInstallError(result.rejection);
-        }
-        notifyHostRosterChanged('update', [installedGhostStoragePart(result.ghost)], dataOwnerId);
-        runtime.resetFuse(instanceKey);
-        spawnIfResident(result.ghost);
-        return result.ghost;
       } finally {
-        releaseBrowserUpdate?.();
+        releaseBrowserUpdate();
       }
     } finally {
       releaseMutation();
@@ -11289,7 +11294,11 @@ export function registerGhostIpc(
     if (runtime.stateOf(runtimeId) === 'fused') return { state: 'fused' };
     noteGhostInteractiveActivity(runtimeId);
     const spawned = await runtime.spawn(ghost);
-    return { state: spawned.ok ? spawned.state : runtime.stateOf(runtimeId) };
+    if (spawned.ok === false) {
+      log.warn('ghost wake blocked', { ghostId: runtimeId, blockedReason: spawned.reason });
+      return { state: runtime.stateOf(runtimeId), blockedReason: spawned.reason };
+    }
+    return { state: spawned.state };
   });
   const ghostKv = createGhostKvStore({
     getRootDir: () => ownerScopedUserDataPath('ghost-kv'),

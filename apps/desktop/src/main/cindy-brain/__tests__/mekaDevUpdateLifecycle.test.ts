@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  GHOST_SCHEME,
   ghostInstallApprovalToken,
   type GhostManifest,
   type InstalledGhost,
@@ -11,7 +12,10 @@ import {
 } from '../../../shared/pluginIdentity';
 import { findGhostForInstanceIdIn } from '../ghostAvailability';
 import { ownerScopedGhostPartitionForInstalledGhost } from '../ghostWebviewPartition';
+import type { GhostManager } from '../GhostManager';
+import { PLUGIN_LIFECYCLE_INVALIDATED, PluginRetirement, type PluginRetirementDeps } from '../pluginRetirement';
 import { GhostRuntime } from '../runtime/GhostRuntime';
+import { createGhostPageHandler, type GhostPagePorts } from '../runtime/ghostPageHandler';
 import { handleGhostKvRequest } from '../runtime/ghostKvEndpoint';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
 
@@ -51,23 +55,40 @@ type UpdateFn = (
   ownerLease: { acquire(): () => void },
 ) => Promise<InstalledGhost>;
 
-const loadUpdateDevelopmentPackage = createGhostProductionCallbacks<{
+const loadDevelopmentCallbacks = createGhostProductionCallbacks<{
   updateDevelopmentPackage: UpdateFn;
-}>({ variables: ['updateDevelopmentPackage'] });
+  wake: NonNullable<GhostPagePorts['ghostWakeHandler']>;
+}>({
+  functions: ['throwInstallError'],
+  variables: ['updateDevelopmentPackage'],
+  callbacks: { wake: ['setGhostWakeHandler'] },
+});
 
-function createRuntimeHarness() {
+function createRuntimeHarness(current: () => InstalledGhost, order: string[]) {
   const created: InstalledGhost[] = [];
   const destroyed: InstalledGhost[] = [];
-  const loads: Array<{ resolve(): void; reject(error: Error): void }> = [];
+  const revoke = vi.fn<PluginRetirementDeps['revoke']>(async (id) => {
+    order.push('retirement.revoke');
+    runtime.stop(id);
+  });
+  const pluginRetirement = new PluginRetirement({
+    identity: (id) => {
+      const ghost = current();
+      return id === installedGhostStoragePart(ghost) && ghost.approval.state === 'approved'
+        ? { owner: OWNER_SCOPE, revision: ghost.approval.revision }
+        : null;
+    },
+    invalidate() {},
+    revoke,
+  });
   const runtime = new GhostRuntime({
+    startBlockedReason: (id) => pluginRetirement.admit(id),
+    isInstallCurrent: (ghost) => ghost === current(),
     adapter: {
       create: (ghost) => {
         created.push(ghost);
         return {
-          load: () =>
-            new Promise<void>((resolve, reject) => {
-              loads.push({ resolve, reject });
-            }),
+          load: async () => {},
           destroy: () => {
             destroyed.push(ghost);
           },
@@ -77,7 +98,7 @@ function createRuntimeHarness() {
       },
     },
   });
-  return { runtime, created, destroyed, loads };
+  return { runtime, created, destroyed, pluginRetirement, revoke };
 }
 
 function lifecycleHarness(order: string[]) {
@@ -119,6 +140,7 @@ function lifecycleHarness(order: string[]) {
 
 const lifecycleOrder = [
   'browser.prepareUpdate',
+  'retirement.revoke',
   'stopPluginAppInstance',
   'node.stopAndWait',
   'agent.clearGhost',
@@ -127,49 +149,65 @@ const lifecycleOrder = [
   'browser.release',
 ] as const;
 
+function createDevUpdateHarness(oldGhost: InstalledGhost) {
+  let installed = oldGhost;
+  const order: string[] = [];
+  const harness = createRuntimeHarness(() => installed, order);
+  const lifecycle = lifecycleHarness(order);
+  const spawnIfResident = vi.fn((ghost: InstalledGhost) => harness.runtime.spawn(ghost));
+  const notifyHostRosterChanged = vi.fn();
+  const manager = { list: () => [installed], update: vi.fn<GhostManager['update']>() };
+  const log = { warn: vi.fn(), error: vi.fn() };
+  const { updateDevelopmentPackage, wake } = loadDevelopmentCallbacks({
+    manager,
+    runtime: harness.runtime,
+    pluginRetirement: harness.pluginRetirement,
+    getActiveAppSession: () => OWNER,
+    inspectDevelopmentPackage: vi.fn(async () => ({ manifest: oldGhost.manifest, packageSha256: 'b'.repeat(64) })),
+    resolveDevelopmentPackageConsent: vi.fn(async () => ({ state: 'approved' })),
+    assertGhostInstallConsent: vi.fn(),
+    spawnIfResident,
+    notifyHostRosterChanged,
+    findGhostForInstanceId: (id: string) => id === installedGhostStoragePart(installed) ? installed : undefined,
+    log,
+    ...lifecycle.deps,
+    throwIpcError: (code: string, message: string): never => { throw new Error(`${code}: ${message}`); },
+  });
+  const unavailable = async () => new Response(null, { status: 404 });
+  return {
+    ...harness, order, lifecycle, manager, spawnIfResident, notifyHostRosterChanged, log,
+    setInstalledGhost: (ghost: InstalledGhost) => { installed = ghost; },
+    update: () => updateDevelopmentPackage('/tmp/dev.cindy', RUNTIME_ID, { mode: 'automatic' }, { acquire: () => () => undefined }),
+    wake: () => createGhostPageHandler({
+      ghost: installed, isCurrent: () => true, log, ghostWakeHandler: wake, ghostKvStore: null,
+      ghostAppContextProvider: null, ghostModelPickerProvider: null, ghostAgentModelsProvider: null,
+      ghostModelPreferencesProvider: null, ghostMediaModelsProvider: null, ghostModelsHandler: null, ghostSecretsHandler: null,
+      ghostOauthHandler: null, ghostConnectionsHandler: null, serveGhostMedia: unavailable, serveGhostLibraryFile: unavailable,
+      serveGhostGallery: unavailable,
+    })(new Request(`${GHOST_SCHEME}://${RUNTIME_ID}/wake`)),
+  };
+}
+
 describe('dev 目录同步更新的运行实例代次', () => {
-  it('内容更新换 receipt 后按物理实例键停旧代次、清理槽位，下一笔调用重绑到新实例', async () => {
+  it('内容更新换 receipt 后退役旧代次，resident 和唤醒都使用新实例', async () => {
     const oldGhost = devGhost('11111111-1111-4111-8111-111111111111');
     const updatedGhost = devGhost('22222222-2222-4222-8222-222222222222');
-    const harness = createRuntimeHarness();
-    const oldStartup = harness.runtime.spawn(oldGhost);
-    harness.loads[0].resolve();
-    await oldStartup;
-    expect(harness.runtime.stateOf(INSTANCE_KEY)).toBe('running');
+    const harness = createDevUpdateHarness(oldGhost);
+    const { runtime, lifecycle, order, manager, spawnIfResident } = harness;
+    await expect(runtime.spawn(oldGhost)).resolves.toEqual({ ok: true, state: 'running' });
+    manager.update.mockImplementation(async () => {
+      order.push('manager.update');
+      const response = await harness.wake();
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ state: 'off', blockedReason: PLUGIN_LIFECYCLE_INVALIDATED });
+      harness.setInstalledGhost(updatedGhost);
+      return { ghost: updatedGhost };
+    });
 
-    const order: string[] = [];
-    const lifecycle = lifecycleHarness(order);
-    const spawnIfResident = vi.fn();
-    const manager = {
-      list: vi.fn(() => [oldGhost]),
-      update: vi.fn(async () => {
-        order.push('manager.update');
-        return { ghost: updatedGhost };
-      }),
-    };
-    const update = loadUpdateDevelopmentPackage({
-      manager,
-      runtime: harness.runtime,
-      inspectDevelopmentPackage: vi.fn(async () => ({
-        manifest: updatedGhost.manifest,
-        packageSha256: 'b'.repeat(64),
-      })),
-      resolveDevelopmentPackageConsent: vi.fn(async () => ({ state: 'approved' })),
-      assertGhostInstallConsent: vi.fn(),
-      installAndDock: vi.fn(),
-      spawnIfResident,
-      ...lifecycle.deps,
-      throwIpcError: (code: string, message: string): never => {
-        throw new Error(`${code}: ${message}`);
-      },
-    }).updateDevelopmentPackage;
+    await expect(harness.update()).resolves.toBe(updatedGhost);
 
-    await expect(
-      update('/tmp/dev.cindy', RUNTIME_ID, { mode: 'automatic' }, { acquire: () => () => undefined }),
-    ).resolves.toBe(updatedGhost);
-
-    expect(harness.runtime.stateOf(INSTANCE_KEY)).toBe('off');
-    expect(harness.destroyed).toHaveLength(1);
+    expect(harness.destroyed).toEqual([oldGhost]);
+    expect(harness.revoke).toHaveBeenCalledExactlyOnceWith(INSTANCE_KEY, 'plugin-update');
     expect(order).toEqual([...lifecycleOrder]);
     expect(lifecycle.prepareUpdate).toHaveBeenCalledWith(INSTANCE_KEY);
     expect(lifecycle.stopPluginAppInstance).toHaveBeenCalledWith(INSTANCE_KEY);
@@ -178,6 +216,10 @@ describe('dev 目录同步更新的运行实例代次', () => {
     expect(lifecycle.clearErrand).toHaveBeenCalledWith(INSTANCE_KEY);
     expect(lifecycle.releaseBrowserUpdate).toHaveBeenCalledTimes(1);
     expect(spawnIfResident).toHaveBeenCalledExactlyOnceWith(updatedGhost);
+    await expect(spawnIfResident.mock.results[0]?.value).resolves.toEqual({ ok: true, state: 'running' });
+    expect(harness.log.warn).toHaveBeenCalledExactlyOnceWith('ghost wake blocked', {
+      ghostId: INSTANCE_KEY, blockedReason: PLUGIN_LIFECYCLE_INVALIDATED,
+    });
     expect(manager.update).toHaveBeenCalledExactlyOnceWith('/tmp/dev.cindy', {
       expectedInstalledApproval: ghostInstallApprovalToken(oldGhost.approval),
       expectedPackageSha256: 'b'.repeat(64),
@@ -186,52 +228,47 @@ describe('dev 目录同步更新的运行实例代次', () => {
     const oldPartition = ownerScopedGhostPartitionForInstalledGhost(oldGhost, OWNER);
     const newPartition = ownerScopedGhostPartitionForInstalledGhost(updatedGhost, OWNER);
     expect(newPartition).not.toBe(oldPartition);
-    const rebind = harness.runtime.spawn(updatedGhost);
-    expect(harness.created[1]).toBe(updatedGhost);
-    harness.loads[1].resolve();
-    await rebind;
-    expect(harness.runtime.stateOf(INSTANCE_KEY)).toBe('running');
+    runtime.stop(INSTANCE_KEY);
+    const response = await harness.wake();
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ state: 'running' });
+    expect(harness.created).toEqual([oldGhost, updatedGhost, updatedGhost]);
   });
 
-  it('更新失败时旧版本恢复 resident，且浏览器扩展槽一定被恢复（不长期停在 updating）', async () => {
+  it.each(['exception', 'rejection'] as const)('更新失败时旧版本重新准入，浏览器扩展槽恢复 (%s)', async (failure) => {
     const oldGhost = devGhost('11111111-1111-4111-8111-111111111111');
-    const harness = createRuntimeHarness();
-    const oldStartup = harness.runtime.spawn(oldGhost);
-    harness.loads[0].resolve();
-    await oldStartup;
+    const { runtime, lifecycle, order, manager, spawnIfResident, update } = createDevUpdateHarness(oldGhost);
+    await expect(runtime.spawn(oldGhost)).resolves.toEqual({ ok: true, state: 'running' });
+    manager.update.mockImplementation(async () => {
+      order.push('manager.update');
+      if (failure === 'exception') throw new Error('update failed');
+      return { rejection: { code: 'state-changed', reason: 'update failed' } };
+    });
 
-    const order: string[] = [];
-    const lifecycle = lifecycleHarness(order);
-    const spawnIfResident = vi.fn();
-    const update = loadUpdateDevelopmentPackage({
-      manager: {
-        list: vi.fn(() => [oldGhost]),
-        update: vi.fn(async () => {
-          order.push('manager.update');
-          throw new Error('update failed');
-        }),
-      },
-      runtime: harness.runtime,
-      inspectDevelopmentPackage: vi.fn(async () => ({
-        manifest: oldGhost.manifest,
-        packageSha256: 'b'.repeat(64),
-      })),
-      resolveDevelopmentPackageConsent: vi.fn(async () => ({ state: 'approved' })),
-      assertGhostInstallConsent: vi.fn(),
-      installAndDock: vi.fn(),
-      spawnIfResident,
-      ...lifecycle.deps,
-      throwIpcError: (code: string, message: string): never => {
-        throw new Error(`${code}: ${message}`);
-      },
-    }).updateDevelopmentPackage;
-
-    await expect(
-      update('/tmp/dev.cindy', RUNTIME_ID, { mode: 'automatic' }, { acquire: () => () => undefined }),
-    ).rejects.toThrow('update failed');
+    await expect(update()).rejects.toThrow('update failed');
     expect(order).toEqual([...lifecycleOrder]);
     expect(lifecycle.releaseBrowserUpdate).toHaveBeenCalledTimes(1);
     expect(spawnIfResident).toHaveBeenCalledExactlyOnceWith(oldGhost);
+    await expect(spawnIfResident.mock.results[0]?.value).resolves.toEqual({ ok: true, state: 'running' });
+  });
+
+  it('提交新 receipt 后发生异常仍释放准入锁，面板可以唤醒新实例', async () => {
+    const oldGhost = devGhost('11111111-1111-4111-8111-111111111111');
+    const updatedGhost = devGhost('22222222-2222-4222-8222-222222222222');
+    const harness = createDevUpdateHarness(oldGhost);
+    await expect(harness.runtime.spawn(oldGhost)).resolves.toEqual({ ok: true, state: 'running' });
+    harness.manager.update.mockImplementation(async () => {
+      harness.setInstalledGhost(updatedGhost);
+      return { ghost: updatedGhost };
+    });
+    harness.notifyHostRosterChanged.mockImplementationOnce(() => { throw new Error('notification failed'); });
+
+    await expect(harness.update()).rejects.toThrow('notification failed');
+    expect(harness.lifecycle.releaseBrowserUpdate).toHaveBeenCalledTimes(1);
+    expect(harness.spawnIfResident).not.toHaveBeenCalled();
+    const response = await harness.wake();
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ state: 'running' });
   });
 });
 
