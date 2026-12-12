@@ -104,6 +104,19 @@ export class GhostScheduleSlot {
       }
     }
 
+    let routineEventTrigger: GhostScheduleDraftPush['routineEventTrigger'];
+    if (request.routineEventTrigger !== undefined) {
+      const trigger = request.routineEventTrigger;
+      const eventName = (trigger as { eventName?: unknown } | null)?.eventName;
+      if (!trigger || typeof trigger !== 'object' || Array.isArray(trigger) ||
+          Object.keys(trigger).some(key => key !== 'eventName') ||
+          typeof eventName !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(eventName) ||
+          request.intervalMs !== undefined) return fail('INVALID_REQUEST', 'Invalid routine event trigger');
+      if (!ghost.manifest.routineEvents?.events.some(event => event.type === eventName))
+        return fail('PERMISSION_DENIED', 'Routine event type is not declared by the calling plugin');
+      routineEventTrigger = { pluginId: installedGhostStoragePart(ghost), eventName };
+    }
+
     const name = sanitizeGhostNoticeText(request.name).slice(
       0,
       GHOST_SCHEDULE_DRAFT_NAME_MAX_CHARS,
@@ -157,9 +170,10 @@ export class GhostScheduleSlot {
       name,
       prompt: prompt + address,
       ...(intervalMs !== undefined ? { intervalMs } : {}),
+      ...(routineEventTrigger ? { routineEventTrigger } : {}),
       ...(request.preRunCheck === true ? { preRunPlugin: { pluginId: installedGhostStoragePart(ghost), onFailure: 'allow' as const } } : {}),
     };
-    const delivered = !primaryHostKey && typeof request.mobilePageId === 'string'
+    const delivered = !routineEventTrigger && !primaryHostKey && typeof request.mobilePageId === 'string'
       ? this.deps.sendToMobile?.(request.mobilePageId, draft, installedGhostStoragePart(ghost)) : this.deps.sendToWindow(draft);
     if (!delivered) {
       return fail('HOST_NOT_READY', '当前没有可用的宿主窗口');

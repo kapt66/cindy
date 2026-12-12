@@ -1,3 +1,4 @@
+import type { GhostScheduleDraftPush } from '../../../../shared/ghost';
 import type { ScheduleFormState } from './scheduleFormLogic';
 
 export interface PluginScheduleCreateIntent {
@@ -10,6 +11,7 @@ export interface PluginScheduleCreateIntent {
   name: string;
   prompt: string;
   intervalMs?: number;
+  routineEventTrigger?: GhostScheduleDraftPush['routineEventTrigger'];
 }
 
 export function pluginScheduleNavigationState(intent: PluginScheduleCreateIntent): {
@@ -40,6 +42,10 @@ export function readPluginScheduleCreateIntent(
     (value.primaryHostKey !== undefined && typeof value.primaryHostKey !== 'string') ||
     (value.preRunPlugin !== undefined && (!value.preRunPlugin || typeof value.preRunPlugin.pluginId !== 'string' ||
       !value.preRunPlugin.pluginId || value.preRunPlugin.onFailure !== 'allow')) ||
+    (value.routineEventTrigger !== undefined && (!value.routineEventTrigger ||
+      typeof value.routineEventTrigger.pluginId !== 'string' || !value.routineEventTrigger.pluginId.trim() ||
+      typeof value.routineEventTrigger.eventName !== 'string' ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(value.routineEventTrigger.eventName) || value.intervalMs !== undefined)) ||
     (value.intervalMs !== undefined &&
       (typeof value.intervalMs !== 'number' ||
         !Number.isFinite(value.intervalMs) ||
@@ -61,6 +67,7 @@ function systemTimeZone(): string {
 export function buildPluginScheduleFormOverrides(
   intent: PluginScheduleCreateIntent,
 ): Partial<ScheduleFormState> {
+  const trigger = intent.routineEventTrigger;
   return {
     ...(intent.primaryHostKey ? { primaryHostKey: intent.primaryHostKey } : {}),
     name: intent.name,
@@ -69,6 +76,8 @@ export function buildPluginScheduleFormOverrides(
     ...(intent.preRunPlugin ? { preRunHookEnabled: true, preRunSource: 'plugin' as const,
       preRunPluginId: intent.preRunPlugin.pluginId, preRunPluginOnFailure: intent.preRunPlugin.onFailure } : {}),
     ...(intent.intervalMs !== undefined ? { intervalMs: intent.intervalMs } : {}),
+    ...(trigger ? { cronExpr: '', webhookEnabled: true, webhookPreset: 'plugin', webhookSigned: true,
+      webhookPluginSources: [{ plugin: trigger.pluginId, events: [trigger.eventName] }] } : {}),
     timezone: systemTimeZone(),
     recurring: true,
     manual: false,

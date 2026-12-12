@@ -6743,6 +6743,7 @@ export interface GhostPipeScheduleDraftRequest {
   name: string;
   prompt: string;
   intervalMs?: number;
+  routineEventTrigger?: { eventName: string };
 }
 
 export type GhostPipeScheduleDraftResult =
@@ -6765,6 +6766,7 @@ export interface GhostScheduleDraftPush {
   name: string;
   prompt: string;
   intervalMs?: number;
+  routineEventTrigger?: { pluginId: string; eventName: string };
 }
 
 export interface GhostAppContextResult {

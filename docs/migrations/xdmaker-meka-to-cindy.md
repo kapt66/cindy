@@ -9517,3 +9517,8 @@ Meka 模型供应文档。
   房主宿主记录发起成员与运行编号。旧端缺少这项协议能力时，协作仍沿用既有通路。
 - 试验环境已用 PSB 0.1.181 验证个人项目、本机节点与 GitLab 子仓目标。提审按钮与房主表单已通过合成双端联验。
   真人安装授权、真人双端与现场云审的待验条件见[验收和硬阻塞记录](../plans/auto-review-collab/06-multi-repo-decoupled-execution-plan.md)。
+
+### 11.57 2026-12-12 Meka 本地初检宿主桥接
+
+- 插件可以用 `requestSchedule({ name, prompt, routineEventTrigger: { eventName } })` 预填自己的已声明事件。
+  Desktop 调度表单预选该安装实例和事件，用户仍可选择模型并确认保存。已有定时草稿和运行前检查继续使用原字段。

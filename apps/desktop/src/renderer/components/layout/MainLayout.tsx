@@ -891,7 +891,7 @@ export function MainLayout() {
   useEffect(() => {
     const unsubscribe = window.electronAPI.ghosts?.onScheduleDraft?.((payload) => {
       if (!payload || typeof payload !== 'object') return;
-      const { requestId, ghostId, ghostName, name, prompt, intervalMs, primaryHostKey, preRunPlugin } = payload;
+      const { requestId, ghostId, ghostName, name, prompt, intervalMs, primaryHostKey, preRunPlugin, routineEventTrigger } = payload;
       if (
         typeof requestId !== 'string' ||
         !requestId ||
@@ -916,6 +916,7 @@ export function MainLayout() {
           name,
           prompt,
           ...(preRunPlugin ? { preRunPlugin } : {}),
+          ...(routineEventTrigger ? { routineEventTrigger } : {}),
           ...(typeof intervalMs === 'number' && Number.isFinite(intervalMs) && intervalMs > 0
             ? { intervalMs }
             : {}),

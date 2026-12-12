@@ -88,6 +88,10 @@ const q = await cindy.agent.queryErrand({ jobId: r.jobId });
 
 主机强制的边界(都不是建议):
 
+- 事件自动化草稿可传 `routineEventTrigger: { eventName: 'local_check.pending' }`。`eventName`
+  对应调用插件自己的 `routineEvents.events[].type`，宿主使用安装实例的身份预选事件来源。
+  事件草稿在 Desktop 调度表单打开，同一请求只能指定事件触发器或 `intervalMs`。保存仍需用户确认。
+
 - **任务只进普通 user 消息**,绝不进 system prompt;
 - errand 会话在**侧边栏可见**,用户可随时旁观、叫停——errand 不支持隐藏;普通任务的
   后台隐藏只能经 §4.11.3 的 `hiddenTasks` 声明,且用户始终能在插件详情页查看与接手;

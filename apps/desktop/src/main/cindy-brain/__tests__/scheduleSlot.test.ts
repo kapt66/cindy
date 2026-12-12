@@ -64,6 +64,27 @@ const validReq = {
 };
 
 describe('GhostScheduleSlot 资格审', () => {
+  it('binds a declared routine event to the installed calling plugin', () => {
+    const ghost = scheduleGhost({ namespace: null });
+    ghost.manifest.routineEvents = { events: [{ type: 'local_check.pending', name: 'Pending checks', fields: [] }] };
+    const { slot, pushes } = makeSlot({ getGhost: () => ghost });
+    expect(slot.handleRequest('sched-ghost', { ...validReq, routineEventTrigger: { eventName: 'local_check.pending' } })).toEqual({ ok: true });
+    expect(pushes[0].routineEventTrigger).toEqual({ pluginId: 'sched-ghost', eventName: 'local_check.pending' });
+    expect(pushes[0]).not.toHaveProperty('intervalMs');
+  });
+  it('rejects undeclared events, foreign plugin identities, and conflicting trigger presets', () => {
+    const ghost = scheduleGhost();
+    ghost.manifest.routineEvents = { events: [{ type: 'local_check.pending', name: 'Pending checks', fields: [] }] };
+    const { slot, pushes } = makeSlot({ getGhost: () => ghost });
+    const eventName = 'local_check.pending';
+    expect(slot.handleRequest('sched-ghost', { ...validReq, routineEventTrigger: { eventName: 'foreign.event' } }))
+      .toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(slot.handleRequest('sched-ghost', { ...validReq, routineEventTrigger: { eventName, pluginId: 'foreign' } }))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_REQUEST' });
+    expect(slot.handleRequest('sched-ghost', { ...validReq, routineEventTrigger: { eventName }, intervalMs: 300_000 }))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_REQUEST' });
+    expect(pushes).toHaveLength(0);
+  });
   it('suggests only the calling instance’s approved check and never adopts an existing schedule', () => {
     const ghost = scheduleGhost({ namespace: null });
     ghost.manifest.subscribe = { hooks: ['will-schedule-run'] };

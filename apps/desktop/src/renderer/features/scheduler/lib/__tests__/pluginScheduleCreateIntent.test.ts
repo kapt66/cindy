@@ -1,8 +1,4 @@
-/**
- * @vitest-environment node
- *
- * pluginScheduleCreateIntent.test — 插件请求新建自动化的意图/预填纯函数层。
- */
+// @vitest-environment node
 
 import { describe, expect, it } from 'vitest';
 
@@ -24,6 +20,16 @@ const intent: PluginScheduleCreateIntent = {
 };
 
 describe('readPluginScheduleCreateIntent', () => {
+  it('prefills the native plugin event source and leaves the model for the user to choose', () => {
+    const draft = { ...intent, intervalMs: undefined, routineEventTrigger: { pluginId: 'ghost-instance', eventName: 'local_check.pending' } };
+    const restored = readPluginScheduleCreateIntent(pluginScheduleNavigationState(draft));
+    expect(buildPluginScheduleFormOverrides(restored!)).toMatchObject({
+      cronExpr: '', webhookEnabled: true, webhookPreset: 'plugin', webhookPluginSources: [
+        { plugin: 'ghost-instance', events: ['local_check.pending'] },
+      ], model: '', providerId: '',
+    });
+    expect(readPluginScheduleCreateIntent(pluginScheduleNavigationState({ ...draft, intervalMs: 300_000 }))).toBeNull();
+  });
   it('retains the account binding when a saved draft crosses the route and the editor', () => {
     const bound = { ...intent, primaryHostKey: 'public/cindy-contacts',
       preRunPlugin: { pluginId: 'cindy-contacts', onFailure: 'allow' as const } };
