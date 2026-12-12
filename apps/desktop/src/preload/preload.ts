@@ -104,7 +104,7 @@ import type { PsbRemoteBridge } from '../renderer/features/remote-workspace/brid
 import type { MekaRemoteTaskBridge, MekaRemoteTaskEvent } from '../shared/meka-remote-tasks';
 import { MEKA_WORKSPACE_RELEASE_CHANNELS } from '../shared/meka-workspace-release';
 import { MEKA_WORKSPACE_REVIEW_CHANNELS, type MekaWorkspaceReviewReadBridge } from '../shared/meka-workspace-review';
-import type { MekaReviewDesktopSubmitBridge, MekaReviewDiagnosticsRequestedPayload, MekaReviewOpenRequestedPayload, MekaReviewOwnerApprovalDismissed, MekaReviewOwnerApprovalRequest } from '../shared/meka-review-submit';
+import type { MekaPersonPickerRequest, MekaReviewDesktopSubmitBridge, MekaReviewDiagnosticsRequestedPayload, MekaReviewOpenRequestedPayload, MekaReviewOwnerApprovalDismissed, MekaReviewOwnerApprovalRequest } from '../shared/meka-review-submit';
 import { MEKA_WORKSPACE_SERVER_START_CHANNEL, type MekaWorkspaceServerStartRequest, type MekaWorkspaceServerStartView } from '../shared/meka-workspace-server-start';
 import { MEKA_LOCAL_WORKSPACE_VCS_CANCEL_CHANNEL, MEKA_LOCAL_WORKSPACE_VCS_CHANNEL, type MekaLocalWorkspaceVcsResult } from '../shared/meka-local-workspace-vcs';
 import {
@@ -4684,6 +4684,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     diagnose: (input) => ipcRenderer.invoke('meka-review-submit:diagnose', input),
     saveDiagnostics: (input) => ipcRenderer.invoke('meka-review-submit:save-diagnostics', input),
     respondOwnerApproval: (decision) => ipcRenderer.invoke('meka-review-submit:owner-approval-respond', decision),
+    respondPersonPicker: (response) => ipcRenderer.invoke('meka-review-submit:person-picker-respond', response),
+    onPersonPickerRequested: (callback) => {
+      const receive = (_event: Electron.IpcRendererEvent, request: MekaPersonPickerRequest, ownerStamp?: unknown) => callback(request, ownerStamp);
+      ipcRenderer.on('meka-review-submit:person-picker-requested', receive);
+      return () => { ipcRenderer.removeListener('meka-review-submit:person-picker-requested', receive); };
+    },
+    onPersonPickerDismissed: (callback) => {
+      const receive = (_event: Electron.IpcRendererEvent, payload: Pick<MekaPersonPickerRequest, 'requestId'>) => callback(payload);
+      ipcRenderer.on('meka-review-submit:person-picker-dismissed', receive);
+      return () => { ipcRenderer.removeListener('meka-review-submit:person-picker-dismissed', receive); };
+    },
     onOwnerApprovalRequested: (callback) => {
       const receive = (_event: Electron.IpcRendererEvent, payload: MekaReviewOwnerApprovalRequest) => callback(payload);
       ipcRenderer.on('meka-review-submit:owner-approval-requested', receive);

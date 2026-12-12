@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
-import type { MekaReviewChangedFile } from '../../shared/meka-review-submit.js';
+import type { MekaPersonPickerOptions, MekaPersonPickerResult, MekaReviewChangedFile } from '../../shared/meka-review-submit.js';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
 import { isIpcError, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import type { McprReviewSnapshot } from '../meka-psb/mcprReviewProvider.js';
@@ -47,6 +47,7 @@ export interface MekaP4SlotDeps {
   collectCandidateWorkspaces?(sessionId: string): Promise<MekaP4CandidateWorkspaces | null>;
   scanCandidateChanges?(sessionId: string, directories: string[]): Promise<MekaP4CandidateChanges | null>;
   openReviewDialog?(sessionId?: string): Promise<boolean>;
+  pickPerson?(input: MekaPersonPickerOptions): Promise<MekaPersonPickerResult | null>;
   diagnoseReview?(input: MekaReviewDiagnosticsRequest, pluginSnapshot?: MekaReviewPluginSnapshot): Promise<MekaReviewAgentDiagnostics | null>;
   openReviewDiagnostics?(sessionId?: string): Promise<boolean>;
   acceptDiagnosticsSnapshot?(requestId: string, snapshot: MekaReviewPluginSnapshot): boolean;
@@ -112,6 +113,7 @@ const paths = z.array(file).min(1).max(4096);
 const cl = z.number().int().positive();
 const reopenChangelists = z.array(cl).max(4096);
 const sessionId = z.string().min(1).max(200).refine(value => !/[\s\p{Cc}]/u.test(value));
+const pickerLabel = z.string().trim().min(1).max(160).regex(/^[^\p{Cc}]+$/u).optional();
 const diagnosticText = z.string().max(512).nullish();
 const pluginSnapshot = z.object({
   collectedAt: diagnosticText, pluginVersion: diagnosticText, endpoint: diagnosticText,
@@ -141,6 +143,9 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('session_binding'), sessionId, callId }),
   z.strictObject({ action: z.literal('collect_candidate_workspaces'), sessionId }),
   z.strictObject({ action: z.literal('open_review_dialog'), sessionId: sessionId.optional() }),
+  z.strictObject({ action: z.literal('pick_person'), mode: z.enum(['single', 'multiple']).optional(),
+    title: pickerLabel, searchPlaceholder: pickerLabel, confirmLabel: pickerLabel,
+    currentEmail: z.email().max(254).nullish(), sessionId: sessionId.optional() }),
   z.strictObject({ action: z.literal('diagnose_review'), sessionId: sessionId.optional(),
     runId: z.string().max(128).regex(/^[A-Za-z0-9_:-]+$/u).optional(),
     jiraKey: z.string().max(80).regex(/^[A-Z][A-Z0-9_]*-[1-9]\d*$/iu).optional(), includeLogs: z.boolean().optional(), pluginSnapshot: pluginSnapshot.optional() }),
@@ -163,7 +168,7 @@ const requestSchema = z.discriminatedUnion('action', [
 export type MekaP4HostRequest = z.infer<typeof requestSchema>;
 type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, {
   action: 'session_binding' | 'focused_session' | 'review_origin_capability' | 'review_run_binding' | 'collect_candidate_workspaces' | 'scan_candidate_changes' | 'open_review_dialog' |
-    'diagnose_review' | 'open_review_diagnostics' | 'diagnostics_snapshot_reply' | 'repush_mcpr_review';
+    'diagnose_review' | 'open_review_diagnostics' | 'diagnostics_snapshot_reply' | 'repush_mcpr_review' | 'pick_person';
 }>;
 const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED' | 'MEKA_REVIEW_UNAVAILABLE', message: string) => ({ ok: false as const, code, message });
 
@@ -258,6 +263,13 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     } catch (error) {
       return originFailure(error, 'Unable to open the review dialog');
     }
+  }
+  if (request.action === 'pick_person') {
+    const { action: _action, ...options } = request;
+    const result = await deps.pickPerson?.(options);
+    return result
+      ? { ok: true as const, result }
+      : failure('PERMISSION_DENIED', 'Plugin is not authorized to open the person picker');
   }
   if (request.action === 'repush_mcpr_review') {
     try {

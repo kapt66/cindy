@@ -5,15 +5,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/lib/toast';
 
 import { createIpcError } from '../../../../shared/ipc-errors';
-import type { MekaReviewCandidateRepo, MekaReviewSubmitBridge } from '../../../../shared/meka-review-submit';
+import type { MekaReviewCandidateRepo, MekaReviewDesktopSubmitBridge, MekaReviewSubmitBridge } from '../../../../shared/meka-review-submit';
 import { createMekaReviewAsyncTasks } from '../asyncTasks';
 import { MekaReviewJiraPickerDialog } from '../MekaReviewJiraPickerDialog';
 import { MekaReviewRepoFilesDialog } from '../MekaReviewRepoFilesDialog';
-import { MekaReviewReviewerPickerDialog } from '../MekaReviewReviewerPickerDialog';
+import { MekaPersonPickerDialog, MekaReviewReviewerPickerDialog } from '../MekaReviewReviewerPickerDialog';
+import { MekaReviewSubmitDialogHost } from '../MekaReviewSubmitDialogHost';
 
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
     t: (key: string, fallback?: string, values?: Record<string, unknown>) => {
       let text = fallback ?? key;
@@ -62,6 +64,64 @@ afterEach(() => {
 });
 
 describe('Meka review pickers', () => {
+  const alice = { id: 'alice', email: 'alice@example.test', name: 'Alice', disciplines: ['program'] };
+  const bob = { id: 'bob', email: 'bob@example.test', name: 'Bob', disciplines: ['graphics'] };
+
+  it('shows the current assignee and switches the single selection across search queries', () => {
+    const { props } = setup();
+    const confirm = vi.fn();
+    render(<MekaPersonPickerDialog {...props} mode="single" title="转派初检" searchPlaceholder="搜索成员"
+      confirmLabel="确认转派" people={[alice, bob]} currentEmail=" ALICE@example.test "
+      selectedEmails={[alice.email]} onRetry={vi.fn()} onConfirm={confirm} />);
+    expect(screen.getByRole('heading', { name: '转派初检' })).toBeTruthy();
+    expect(within(screen.getByRole('button', { name: /Alice/ })).getByText('当前经办')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Alice/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByText('1 / 20')).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText('搜索成员'), { target: { value: 'graphics' } });
+    expect(screen.queryByRole('button', { name: /Alice/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Bob/ }));
+    fireEvent.click(screen.getByRole('button', { name: '确认转派' }));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith([bob]);
+  });
+
+  it('keeps the original reviewer entry point in multiple mode', () => {
+    const { props } = setup();
+    const confirm = vi.fn();
+    render(<MekaReviewReviewerPickerDialog {...props} people={[alice, bob]} reviewers={[alice]}
+      onRetry={vi.fn()} onConfirm={confirm} />);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Bob' }));
+    expect(screen.getByText('2 / 20')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith([alice, bob]);
+  });
+
+  it.each(['confirm', 'cancel', 'unmount'] as const)('uses list-reviewers and responds to the hosted request on %s', async (action) => {
+    const { bridge } = setup();
+    const unsubscribe = vi.fn();
+    const onRequested = vi.fn<NonNullable<MekaReviewDesktopSubmitBridge['onPersonPickerRequested']>>(() => unsubscribe);
+    const respond = vi.fn(async () => ({ handled: true }));
+    bridge.listReviewers.mockResolvedValue({ items: [alice, bob] });
+    vi.stubGlobal('electronAPI', { mekaReviewSubmit: { ...bridge, onPersonPickerRequested: onRequested, respondPersonPicker: respond } });
+    const mounted = render(<MekaReviewSubmitDialogHost />);
+    await act(async () => onRequested.mock.calls[0][0]({
+      requestId: 'picker-request', sessionId: 'session-1', mode: 'single', title: '转派初检', confirmLabel: '确认转派',
+    }));
+    expect(bridge.listReviewers).toHaveBeenCalledExactlyOnceWith({ sessionId: 'session-1', requestId: expect.any(String) });
+    if (action === 'confirm') {
+      fireEvent.click(screen.getByRole('button', { name: /Bob/ }));
+      fireEvent.click(screen.getByRole('button', { name: '确认转派' }));
+    } else if (action === 'cancel') {
+      fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    } else {
+      mounted.unmount();
+    }
+    expect(respond).toHaveBeenCalledExactlyOnceWith({
+      requestId: 'picker-request', people: action === 'confirm' ? [{ email: bob.email, name: bob.name }] : [],
+    });
+    expect(screen.queryByRole('dialog', { name: '转派初检' })).toBeNull();
+    if (action === 'unmount') expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it('shows Jira timeout and retries within the picker', async () => {
     vi.useFakeTimers();
     const { bridge, props } = setup();

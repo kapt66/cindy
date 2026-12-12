@@ -14,11 +14,19 @@ import { isTaskFailure, useMekaReviewTaskStates } from './asyncTasks';
 import { formatMekaReviewError } from './errorFormatting';
 import { PICKER_FOOTER, PICKER_PANEL, PICKER_TITLE, REVIEWERS_MAX, type MekaReviewPickerProps } from './types';
 
-interface ReviewerPickerProps extends Omit<MekaReviewPickerProps, 'bridge'> {
-  reviewers: MekaReviewReviewerOption[];
+interface PersonPickerProps extends Omit<MekaReviewPickerProps, 'bridge' | 'onCloseAutoFocus'> {
+  reviewers?: MekaReviewReviewerOption[];
   people: MekaReviewReviewerOption[] | undefined;
   onRetry: () => void;
-  collabEmails: ReadonlySet<string>;
+  collabEmails?: ReadonlySet<string>;
+  mode?: 'single' | 'multiple';
+  title?: string;
+  searchPlaceholder?: string;
+  confirmLabel?: string;
+  emptyLabel?: string;
+  currentEmail?: string | null;
+  selectedEmails?: string[];
+  onCloseAutoFocus?: (event: Event) => void;
   onConfirm: (reviewers: MekaReviewReviewerOption[]) => void;
 }
 
@@ -26,13 +34,20 @@ export function reviewerEmail(person: MekaReviewReviewerOption): string {
   return person.email.trim().toLowerCase();
 }
 
-export function MekaReviewReviewerPickerDialog({
-  people, tasks, onRetry, collabEmails, reviewers, onConfirm, onClose, onCloseAutoFocus,
-}: ReviewerPickerProps) {
+export function MekaPersonPickerDialog({
+  people, tasks, onRetry, collabEmails, reviewers = [], onConfirm, onClose, onCloseAutoFocus,
+  mode = 'multiple', title, searchPlaceholder, confirmLabel, emptyLabel, currentEmail, selectedEmails,
+}: PersonPickerProps) {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState<MekaReviewReviewerOption[]>();
-  const selected = draft ?? reviewers;
+  const single = mode === 'single';
+  const initial = selectedEmails
+    ? [...new Set(selectedEmails.map((email) => email.trim().toLowerCase()))]
+      .flatMap((email) => people?.find((person) => reviewerEmail(person) === email) ?? [])
+    : reviewers;
+  const selection = draft ?? initial;
+  const selected = single ? selection.slice(0, 1) : selection;
   const task = useMekaReviewTaskStates(tasks).reviewers;
 
   const term = query.trim().toLowerCase();
@@ -40,7 +55,8 @@ export function MekaReviewReviewerPickerDialog({
     [person.name, person.email, person.assignee, ...(person.disciplines ?? [])]
       .some((value) => value?.toLowerCase().includes(term))
   )) : [];
-  const searchLabel = t('mekaReviewSubmit.reviewerSearchPlaceholder', '搜索姓名、邮箱或职能…');
+  const searchLabel = searchPlaceholder ?? t('mekaReviewSubmit.reviewerSearchPlaceholder', '搜索姓名、邮箱或职能…');
+  const assigneeEmail = currentEmail?.trim().toLowerCase();
 
   return (
     <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -53,13 +69,14 @@ export function MekaReviewReviewerPickerDialog({
           onCloseAutoFocus={onCloseAutoFocus}
         >
           <header className="shrink-0 space-y-2 px-5 pt-5 pb-3">
-            <Dialog.Title className={PICKER_TITLE}>{t('mekaReviewSubmit.reviewerPickerTitle', '选择评审人')}</Dialog.Title>
+            <Dialog.Title className={PICKER_TITLE}>{title ?? t('mekaReviewSubmit.reviewerPickerTitle', '选择评审人')}</Dialog.Title>
             <SearchInput value={query} onChange={setQuery} placeholder={searchLabel} aria-label={searchLabel} />
           </header>
           <div className="min-h-24 overflow-y-auto px-5 pb-3" aria-busy={task.status === 'loading'}>
             {task.status === 'loading' ? (
               <p role="status" className="flex items-center gap-2 py-2 text-13 text-[var(--text-secondary)]">
-                <Spinner size={12} />{t('mekaReviewSubmit.loadingReviewers', '正在加载评审人…')}
+                <Spinner size={12} />{title ? t('mekaReviewSubmit.loadingPeople', '正在加载成员…')
+                  : t('mekaReviewSubmit.loadingReviewers', '正在加载评审人…')}
               </p>
             ) : isTaskFailure(task) ? (
               <div className="flex items-center justify-between gap-2 py-2">
@@ -68,31 +85,39 @@ export function MekaReviewReviewerPickerDialog({
               </div>
             ) : matches.length === 0 ? (
               <p className="py-2 text-13 text-[var(--text-secondary)]">
-                {t('mekaReviewSubmit.reviewerEmpty', '未找到匹配成员')}
+                {emptyLabel ?? t('mekaReviewSubmit.reviewerEmpty', '未找到匹配成员')}
               </p>
             ) : (
               <ul className="divide-y divide-[var(--border-default)]">
                 {matches.map((person) => {
                   const email = reviewerEmail(person);
                   const checked = selected.some((item) => reviewerEmail(item) === email);
-                  const disabled = !checked && selected.length >= REVIEWERS_MAX;
+                  const member = <>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{person.name || person.email}</span>
+                      {person.name && <span className="block truncate text-12 text-[var(--text-secondary)]">{person.email}</span>}
+                    </span>
+                    {email === assigneeEmail && <Badge>{t('mekaReviewSubmit.currentAssignee', '当前经办')}</Badge>}
+                    {collabEmails?.has(email) && <Badge>{t('mekaReviewSubmit.collabMemberTag', '协作中')}</Badge>}
+                  </>;
                   return (
                     <li key={email}>
-                      <label className="flex items-center gap-2.5 py-2 text-13 text-[var(--text-primary)]">
+                      {single ? <button
+                        type="button"
+                        aria-pressed={checked}
+                        className="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left text-13 text-[var(--text-primary)] hover:bg-[var(--surface-hover)] aria-pressed:bg-[var(--surface-chip)]"
+                        onClick={() => setDraft([person])}
+                      >{member}</button> : <label className="flex items-center gap-2.5 py-2 text-13 text-[var(--text-primary)]">
                         <Checkbox
                           aria-label={person.name || person.email}
                           checked={checked}
-                          disabled={disabled}
+                          disabled={!checked && selected.length >= REVIEWERS_MAX}
                           onChange={() => setDraft(checked
                             ? selected.filter((item) => reviewerEmail(item) !== email)
                             : [...selected, person])}
                         />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate font-medium">{person.name || person.email}</span>
-                          {person.name && <span className="block truncate text-12 text-[var(--text-secondary)]">{person.email}</span>}
-                        </span>
-                        {collabEmails.has(email) && <Badge>{t('mekaReviewSubmit.collabMemberTag', '协作中')}</Badge>}
-                      </label>
+                        {member}
+                      </label>}
                     </li>
                   );
                 })}
@@ -100,19 +125,19 @@ export function MekaReviewReviewerPickerDialog({
             )}
           </div>
           <footer className={PICKER_FOOTER}>
-            <div className="mr-auto flex items-center gap-2">
+            {!single && <div className="mr-auto flex items-center gap-2">
               <Button tone="quiet" compact disabled={!selected.length} onClick={() => setDraft([])}>
                 {t('mekaReviewSubmit.clear', '清空')}
               </Button>
               <span className="text-12 tabular-nums text-[var(--text-secondary)]" aria-live="polite">
                 {selected.length} / {REVIEWERS_MAX}
               </span>
-            </div>
+            </div>}
             <Dialog.Close asChild>
               <Button variant="secondary">{t('mekaReviewSubmit.cancel', '取消')}</Button>
             </Dialog.Close>
-            <Button variant="cta" onClick={() => onConfirm(selected)}>
-              {t('mekaReviewSubmit.confirm', '确定')}
+            <Button variant="cta" disabled={single && selected.length === 0} onClick={() => onConfirm(selected)}>
+              {confirmLabel ?? t('mekaReviewSubmit.confirm', '确定')}
             </Button>
           </footer>
         </Dialog.Content>
@@ -120,3 +145,5 @@ export function MekaReviewReviewerPickerDialog({
     </Dialog.Root>
   );
 }
+
+export { MekaPersonPickerDialog as MekaReviewReviewerPickerDialog };

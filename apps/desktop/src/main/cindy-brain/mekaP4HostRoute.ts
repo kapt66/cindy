@@ -11,7 +11,8 @@ import { parsePluginInstanceId } from '../../shared/pluginIdentity.js';
 import { verifyInstalledMarketManifest, type InstalledMarketManifestIdentity } from '../plugin-market/installedManifestIdentity.js';
 import type { MarketInstallationLookup } from './connectionAudienceResolver.js';
 import type { GhostInstallReceipt } from './ghostInstallReceipt.js';
-import { isMekaReviewRemoteHostId, type MekaReviewExternalP4Review, type MekaReviewLocalRevertReceipt } from '../../shared/meka-review-submit.js';
+import { cancelledMekaPersonPicker, isMekaReviewRemoteHostId, type MekaPersonPickerOptions, type MekaPersonPickerResult,
+  type MekaReviewExternalP4Review, type MekaReviewLocalRevertReceipt } from '../../shared/meka-review-submit.js';
 import { snapshotWritableRoots, withReviewJournal, type ReviewReceipt, type WritableRoots } from '../meka-p4-host/p4ReviewJournal.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { readPsbSessionProjectId } from '../../shared/psb-remote-project.js';
@@ -158,6 +159,7 @@ export interface MekaP4HostRouteDeps {
   reviewCallSession?(instance: string, callId: string, approvalRevision: string): string | null;
   focusedSession(): string | null;
   openReviewDialog?(sessionId: string): boolean;
+  pickPerson?(input: MekaPersonPickerOptions, signal: AbortSignal): Promise<MekaPersonPickerResult>;
   diagnoseReview?: MekaP4SlotDeps['diagnoseReview'];
   openReviewDiagnostics?(sessionId: string | null): boolean;
   acceptDiagnosticsSnapshot?: MekaP4SlotDeps['acceptDiagnosticsSnapshot'];
@@ -720,6 +722,12 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
       const sessionId = requestedSessionId ?? deps.authorizedReviewSessionId ?? deps.focusedSession();
       return !!sessionId && await readReviewOrigin(sessionId, undefined, true) !== null &&
         reviewScopeCurrent(sessionId) && deps.openReviewDialog?.(sessionId) === true;
+    } : undefined,
+    pickPerson: approved.id === 'meka-workspace' && deps.pickPerson ? async input => {
+      const sessionId = targetDiagnosticsSession(input.sessionId);
+      if (sessionId === undefined) return null;
+      const result = await deps.pickPerson!({ ...input, sessionId: sessionId ?? undefined }, signal);
+      return candidateCurrent() && (!input.sessionId || reviewScopeCurrent(input.sessionId)) ? result : cancelledMekaPersonPicker();
     } : undefined,
     readReviewOriginCapability: approved.id === 'meka-workspace' ? async (sessionId, callId) => {
       const canStartReview = (await readReviewOrigin(sessionId, callId, deps.nativeReviewCapability)) !== null;

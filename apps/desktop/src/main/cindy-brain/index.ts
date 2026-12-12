@@ -708,6 +708,8 @@ import { GhostWorkspaceSlot, type WorkspaceSessionService } from './workspaceSlo
 import { createMcprReviewProvider } from '../meka-psb/mcprReviewProvider.js';
 import { dispatchMekaP4HostRequest, handleMekaP4ElectronRequest, isMekaNativeReviewOrigin, mekaReviewStartSession, readApprovedMekaP4Plugin, resolveMekaReviewOriginScope, type MekaP4HostRouteDeps, type MekaP4Run } from './mekaP4HostRoute.js';
 import type { MekaReviewOriginScope, MekaReviewPluginSnapshot } from './mekaP4Slot.js';
+import { MekaPersonPickerBridge } from './mekaPersonPickerBridge.js';
+import { cancelledMekaPersonPicker } from '../../shared/meka-review-submit.js';
 import { formatMekaReviewDiagnosticsForAgent, type MekaReviewDiagnosticsRequest, type MekaReviewDiagnosticsReport } from '../../shared/meka-review-diagnostics.js';
 import { authorizeSharedReviewRegistration, readSharedReviewCall } from '../mcp-apps/pluginPageCall.js';
 import { discoverP4Cli, resolveBundledP4Executable, type P4BundledCliLocation, type P4CliProfile } from '../meka-p4-host/p4CliDiscovery.js';
@@ -3450,6 +3452,8 @@ export async function readMekaWorkspaceReviewCapability(sessionId: string, isCur
   return null;
 }
 
+const mekaPersonPicker = new MekaPersonPickerBridge();
+
 function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: () => boolean, authorizedReviewSessionId?: string,
   nativeReviewCapability?: true) {
   const owner = ghostOwnerScope.capture();
@@ -3491,10 +3495,13 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     if (!current() || !('key' in latest) || latest.key !== scope.key) throw new Error('PSB account changed');
     return mekaObject(json?.data);
   }
-  const openDialog = (channel: string, sessionId: string | null) => {
+  const dialogWindow = (sessionId?: string | null) => {
     const windows = mainShellWindows();
-    const target = windows.find(window => sessionId != null && ghostSessionFocusByWebContents.get(window.webContents.id) === sessionId)
+    return windows.find(window => sessionId != null && ghostSessionFocusByWebContents.get(window.webContents.id) === sessionId)
       ?? windows.find(window => window.isFocused()) ?? windows[0];
+  };
+  const openDialog = (channel: string, sessionId: string | null) => {
+    const target = dialogWindow(sessionId);
     if (!target || !current()) return false;
     target.webContents.send(channel, { sessionId, source: 'plugin_panel' });
     return true;
@@ -3508,6 +3515,19 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
       dispatcherSingleton?.pendingCallSessionIdFor(instance, callId, revision) ?? null,
     focusedSession: () => ghostSessionFocusTracker.current(),
     openReviewDialog: sessionId => openDialog('meka-review-submit:open-requested', sessionId),
+    pickPerson: (input, signal) => {
+      const contents = dialogWindow(input.sessionId)?.webContents;
+      if (!contents || contents.isDestroyed() || !current()) return Promise.resolve(cancelledMekaPersonPicker());
+      const ownerStamp = getGhostOwnerPushStamp();
+      return mekaPersonPicker.request({
+        id: contents.id,
+        open: request => sendGhostContentsPush(contents, 'meka-review-submit:person-picker-requested', request, ownerStamp),
+        dismiss: requestId => {
+          if (!contents.isDestroyed()) contents.send('meka-review-submit:person-picker-dismissed', { requestId });
+        },
+        onClosed: callback => watchGhostConfirmWindow(contents, callback),
+      }, input, signal);
+    },
     openReviewDiagnostics: sessionId => openDialog('meka-review-submit:diagnostics-requested', sessionId),
     diagnoseReview: collectDiagnostics && (async (input, snapshot) => {
       const report = await collectDiagnostics(input, current, { pluginSnapshot: snapshot });
@@ -12260,6 +12280,11 @@ export function registerGhostIpc(
     const bridge = getGhostFormDialogBridge();
     if (!bridge) return { handled: false };
     return { handled: bridge.resolve(event.sender.id, p.requestId, p.answer) };
+  });
+
+  ipcMain.handle('meka-review-submit:person-picker-respond', (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return { handled: !isAppSessionBoundaryPending() && mekaPersonPicker.respond(event.sender.id, raw) };
   });
 
   ipcMain.handle('forge-oidc-install:resolve-confirm', async (event, raw: unknown) => {

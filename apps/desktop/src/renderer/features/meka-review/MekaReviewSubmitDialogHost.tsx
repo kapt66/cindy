@@ -2,12 +2,15 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type JSX } f
 import { useTranslation } from 'react-i18next';
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 
-import type { MekaReviewOwnerApprovalRequest } from '../../../shared/meka-review-submit';
+import type { MekaPersonPickerRequest, MekaPickedPerson, MekaReviewDesktopSubmitBridge,
+  MekaReviewOwnerApprovalRequest, MekaReviewReviewerOption } from '../../../shared/meka-review-submit';
 import { MekaReviewDiagnosticsDialog } from './MekaReviewDiagnosticsDialog';
+import { MekaPersonPickerDialog, reviewerEmail } from './MekaReviewReviewerPickerDialog';
 import { MekaReviewSubmitDialog } from './MekaReviewSubmitDialog';
+import { useMekaReviewAsyncTasks } from './asyncTasks';
 import { subscribeOpenMekaReviewDialog, type OpenMekaReviewDialogPayload } from './openMekaReviewDialog';
 
 function OwnerApprovalDialog({ request, onDismiss }: { request: MekaReviewOwnerApprovalRequest; onDismiss: (approvalId: string) => void }) {
@@ -62,10 +65,76 @@ function OwnerApprovalDialog({ request, onDismiss }: { request: MekaReviewOwnerA
   />;
 }
 
+function PersonPickerRequestDialog({ request, bridge, onFinish }: {
+  request: MekaPersonPickerRequest;
+  bridge: MekaReviewDesktopSubmitBridge;
+  onFinish(requestId: string, people?: MekaPickedPerson[]): void;
+}) {
+  const { t } = useTranslation();
+  const [people, setPeople] = useState<MekaReviewReviewerOption[]>();
+  const [focusTarget] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  const cancelRequest = useCallback((requestId: string) => bridge.cancel({ requestId }), [bridge]);
+  const tasks = useMekaReviewAsyncTasks(cancelRequest);
+  const load = useCallback(() => {
+    void tasks.run('reviewers', ({ request: run }) => run(requestId => bridge.listReviewers({
+      requestId, sessionId: request.sessionId,
+    })), ({ items }) => setPeople([...new Map(items.map(person => [reviewerEmail(person), person])).values()]));
+  }, [bridge, request.sessionId, tasks]);
+  useLayoutEffect(load, [load]);
+
+  return <MekaPersonPickerDialog
+    people={people}
+    tasks={tasks}
+    mode={request.mode}
+    title={request.title ?? t('mekaReviewSubmit.personPickerTitle', '选择成员')}
+    searchPlaceholder={request.searchPlaceholder}
+    confirmLabel={request.confirmLabel}
+    currentEmail={request.currentEmail}
+    onRetry={load}
+    onClose={() => onFinish(request.requestId)}
+    onCloseAutoFocus={event => {
+      if (focusTarget?.isConnected) {
+        event.preventDefault();
+        focusTarget.focus();
+      }
+    }}
+    onConfirm={selected => onFinish(request.requestId, selected.map(({ email, name }) => ({ email, name: name || email })))}
+  />;
+}
+
 export function MekaReviewSubmitDialogHost(): JSX.Element {
   const { t } = useTranslation();
   const [target, setTarget] = useState<OpenMekaReviewDialogPayload | null>(null);
   const [diagnosticsTarget, setDiagnosticsTarget] = useState<OpenMekaReviewDialogPayload | null>(null);
+  const bridge = window.electronAPI?.mekaReviewSubmit;
+  const pendingPersonPicker = useRef<MekaPersonPickerRequest | null>(null);
+  const [personPicker, setPersonPicker] = useState<MekaPersonPickerRequest | null>(null);
+  const dismissPersonPicker = useCallback((requestId: string) => {
+    if (pendingPersonPicker.current?.requestId !== requestId) return false;
+    pendingPersonPicker.current = null;
+    setPersonPicker(null);
+    return true;
+  }, []);
+  const finishPersonPicker = useCallback((requestId: string, people: MekaPickedPerson[] = []) => {
+    if (dismissPersonPicker(requestId)) void bridge?.respondPersonPicker?.({ requestId, people }).catch(() => undefined);
+  }, [bridge, dismissPersonPicker]);
+  useLayoutEffect(() => {
+    const offRequested = bridge?.onPersonPickerRequested?.((request, ownerStamp) => {
+      if (!isDataOwnerPushCurrent(ownerStamp)) {
+        void bridge.respondPersonPicker?.({ requestId: request.requestId, people: [] }).catch(() => undefined);
+        return;
+      }
+      pendingPersonPicker.current = request;
+      setPersonPicker(request);
+    });
+    const offDismissed = bridge?.onPersonPickerDismissed?.(({ requestId }) => dismissPersonPicker(requestId));
+    const cancel = () => {
+      const requestId = pendingPersonPicker.current?.requestId;
+      if (requestId) finishPersonPicker(requestId);
+    };
+    const offOwner = subscribeDataOwnerGeneration(cancel);
+    return () => { offRequested?.(); offDismissed?.(); offOwner(); cancel(); };
+  }, [bridge, dismissPersonPicker, finishPersonPicker]);
 
   const [approval, setApproval] = useState<MekaReviewOwnerApprovalRequest | null>(null);
   const dismissApproval = useCallback((approvalId: string) => {
@@ -118,5 +187,6 @@ export function MekaReviewSubmitDialogHost(): JSX.Element {
       onClose={() => setDiagnosticsTarget(null)}
     />}
     {approval && <OwnerApprovalDialog key={approval.approvalId} request={approval} onDismiss={dismissApproval} />}
+    {bridge && personPicker && <PersonPickerRequestDialog key={personPicker.requestId} request={personPicker} bridge={bridge} onFinish={finishPersonPicker} />}
   </>;
 }

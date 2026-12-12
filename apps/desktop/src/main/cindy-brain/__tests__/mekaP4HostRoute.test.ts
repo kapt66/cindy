@@ -38,6 +38,17 @@ function fixture(overrides: Partial<MekaP4HostRouteDeps> = {}) {
   const bridge = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'verified-instance' }), send }).api;
   return { bridge, send, execP4, runs, session, deps };
 }
+it('returns the person picker result through the workspace host request and rejects an unrelated task', async () => {
+  const person = { email: 'alice@example.test', name: 'Alice' };
+  const pickPerson = vi.fn(async () => ({ cancelled: false, person, people: [person] }));
+  const h = fixture({ pickPerson });
+  const request = { kind: 'meka-p4', action: 'pick_person', mode: 'single', title: 'Reassign' };
+  await expect(h.bridge.request(request)).resolves.toEqual({ ok: true, result: { cancelled: false, person, people: [person] } });
+  expect(pickPerson).toHaveBeenCalledExactlyOnceWith({ mode: 'single', title: 'Reassign', sessionId: 'focused' }, expect.any(AbortSignal));
+  await expect(h.bridge.request({ ...request, sessionId: 'unrelated' })).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+  expect(pickPerson).toHaveBeenCalledOnce();
+});
+
 describe('Meka workspace diagnostics routing', () => {
   it('uses the focused task and forwards a projected plugin snapshot to the host collector', async () => {
     const result = { schemaVersion: 1 as const, scope: 'local' as const, timedOut: false, bottlenecks: [], sections: {}, markdown: 'diagnostics' };

@@ -43,6 +43,36 @@ export interface MekaReviewReviewerOption {
   disciplines?: string[];
 }
 
+export interface MekaPersonPickerOptions {
+  mode?: 'single' | 'multiple';
+  title?: string;
+  searchPlaceholder?: string;
+  confirmLabel?: string;
+  currentEmail?: string | null;
+  sessionId?: string;
+}
+
+export type MekaPickedPerson = Pick<MekaReviewReviewerOption, 'email' | 'name'>;
+
+export interface MekaPersonPickerResult {
+  cancelled: boolean;
+  person: MekaPickedPerson | null;
+  people: MekaPickedPerson[];
+}
+
+export interface MekaPersonPickerRequest extends MekaPersonPickerOptions {
+  requestId: string;
+}
+
+export interface MekaPersonPickerResponse {
+  requestId: string;
+  people: MekaPickedPerson[];
+}
+
+export function cancelledMekaPersonPicker(): MekaPersonPickerResult {
+  return { cancelled: true, person: null, people: [] };
+}
+
 export interface MekaReviewFileSubmittedGitReview {
   kind?: 'git';
   branch: string;
@@ -449,7 +479,11 @@ export interface MekaReviewSubmitBridge {
 }
 
 type DesktopReviewMethods = 'diagnose' | 'saveDiagnostics' | 'onDiagnosticsRequested' | 'listAddableRepos';
-export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pick<MekaReviewSubmitBridge, DesktopReviewMethods>>;
+export type MekaReviewDesktopSubmitBridge = MekaReviewSubmitBridge & Required<Pick<MekaReviewSubmitBridge, DesktopReviewMethods>> & {
+  onPersonPickerRequested?: (callback: (request: MekaPersonPickerRequest, ownerStamp?: unknown) => void) => () => void;
+  onPersonPickerDismissed?: (callback: (payload: Pick<MekaPersonPickerRequest, 'requestId'>) => void) => () => void;
+  respondPersonPicker?: (response: MekaPersonPickerResponse) => Promise<{ handled: boolean }>;
+};
 
 export function resolveMekaReviewRepoKind(
   targetType: MekaReviewTargetType,
