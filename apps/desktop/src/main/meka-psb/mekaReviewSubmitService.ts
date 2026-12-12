@@ -75,6 +75,7 @@ const p4ScanMessages = {
   P4_TRIGGER_REJECTED: 'P4 服务端触发器拒绝了操作，请检查项目的 P4 校验要求或联系管理员。',
   P4_READONLY_OR_PERMISSION: 'P4 访问权限不足或工作区为只读，请确认账号权限和工作区设置后重试。',
   P4_WORKSPACE_PATH_INVALID: '无法验证 P4 工作区目录，请重新选择有效的工作区目录后重试。',
+  P4_WORKSPACE_DRIFT: 'P4 工作区文件已变动，请核对改动后重试。',
   P4_CROSS_CL_CONFLICT: '所选文件分属不同的 P4 变更单，请在 P4V 中确认归属后重新选择。',
   P4_INCOMPLETE_MOVE_PAIR: 'P4 移动记录缺少原路径或目标路径，请确认两侧均在工作区和所选范围内后重试。',
   P4_COMMAND_FAILED: '本地 P4 扫描失败，请重试。',

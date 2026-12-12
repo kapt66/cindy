@@ -8,9 +8,9 @@ import type { McprReviewSnapshot } from '../meka-psb/mcprReviewProvider.js';
 import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
 import {
   bindWorkspace, containsPath, createP4AtomicRunner, detectDigestDrift, evaluateAutoFixGuards, guardFileSchema, guardPolicySchema,
-  localFileSchema, localPolicySchema, relativeFile, runLocalCheck, workspaceDigests, workspaceDirectory,
+  localCheckTargets, localFileSchema, localPolicySchema, p4ScanDiagnosticCode, relativeFile, runLocalCheck, workspaceDigests, workspaceDirectory,
   type ExecP4, type FileDigests, type GuardFile, type GuardPolicy, type LocalPolicy, type P4CliProfile,
-  type P4ReviewBinding, type ProjectCheckers, type WorkspaceFiles,
+  type LocalCheckResult, type P4ReviewBinding, type ProjectCheckers, type WorkspaceFiles,
 } from '../meka-p4-host/index.js';
 
 export interface MekaP4Authorization {
@@ -44,6 +44,7 @@ export interface MekaP4SlotDeps {
     externalReview: { mergeRequestIid: number; mergeRequestUrl: string; sourceBranch: string; targetBranch: string; commitSha: string };
     snapshot?: McprReviewSnapshot;
   } | null>;
+  checkGitReview?(input: Extract<MekaP4HostRequest, { action: 'local_check' }>): Promise<LocalCheckResult | null>;
   collectCandidateWorkspaces?(sessionId: string): Promise<MekaP4CandidateWorkspaces | null>;
   scanCandidateChanges?(sessionId: string, directories: string[]): Promise<MekaP4CandidateChanges | null>;
   openReviewDialog?(sessionId?: string): Promise<boolean>;
@@ -109,6 +110,12 @@ const runId = z.string().min(1).max(128).refine(value => !/[\s\p{Cc}]/u.test(val
 const callId = z.string().min(1).max(128).refine(value => !/[\s\p{Cc}]/u.test(value)).optional();
 const envelope = { directory: z.string().min(1), callId, runId: runId.optional() };
 const file = z.string().max(4096).refine(value => { try { relativeFile(value); return true; } catch { return false; } });
+const digests = z.record(file, z.string().regex(/^[0-9a-f]{64}$/u).nullable());
+const updateSource = {
+  source: z.enum(['manual', 'local_fix']).optional(),
+  leaseToken: z.string().min(1).max(256).regex(/^[^\s\p{Cc}]+$/u).optional(),
+  expectedDigests: digests.optional(),
+};
 const paths = z.array(file).min(1).max(4096);
 const cl = z.number().int().positive();
 const reopenChangelists = z.array(cl).max(4096);
@@ -138,7 +145,7 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('focused_session') }),
   z.strictObject({ action: z.literal('review_origin_capability'), sessionId, callId }),
   z.strictObject({ action: z.literal('review_run_binding'), runId }),
-  z.strictObject({ action: z.literal('repush_mcpr_review'), runId, expectedRevision: z.number().int().positive().safe(),
+  z.strictObject({ ...updateSource, action: z.literal('repush_mcpr_review'), runId, expectedRevision: z.number().int().positive().safe(),
     message: z.string().trim().min(1).max(4096).optional(), description: z.string().max(1000).optional() }),
   z.strictObject({ action: z.literal('session_binding'), sessionId, callId }),
   z.strictObject({ action: z.literal('collect_candidate_workspaces'), sessionId }),
@@ -154,14 +161,16 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('scan_candidate_changes'), sessionId,
     directories: z.array(z.string().min(1).max(4096).refine(value => !/\p{Cc}/u.test(value))).max(16) }),
   z.strictObject({ ...envelope, action: z.literal('inspect_workspace'), paths: paths.optional(), includeDiff: z.boolean().optional() }),
-  z.strictObject({ ...envelope, action: z.literal('prepare_cl'), jiraKey: z.string(), description: z.string().max(16384), paths,
+  z.strictObject({ ...envelope, ...updateSource, action: z.literal('prepare_cl'), jiraKey: z.string(), description: z.string().max(16384), paths,
     allowReopenFromChangelists: reopenChangelists.optional(), reuseChangelist: cl.optional() }),
-  z.strictObject({ ...envelope, action: z.literal('shelve_for_review'), changelist: cl, replaceShelf: z.boolean().optional(),
+  z.strictObject({ ...envelope, ...updateSource, action: z.literal('shelve_for_review'), changelist: cl, replaceShelf: z.boolean().optional(),
     ensureSwarmReview: z.boolean().optional(), existingReviewId: z.string().max(16).regex(/^[1-9]\d*$/u).optional(),
     reviewDescription: z.string().max(16384).optional(), swarmReviewers: z.array(z.string().min(1).max(128).regex(/^[^\s\p{Cc}]+$/u)).max(20).optional() }),
   z.strictObject({ ...envelope, action: z.literal('cleanup_after_submit'), changelist: cl, submittedChangelist: cl,
     expectedDigests: z.record(file, z.string().regex(/^[0-9a-f]{64}$/).nullable()) }),
-  z.strictObject({ ...envelope, action: z.literal('local_check'), files: z.array(localFileSchema.extend({ path: file })).max(4096).optional(), policy: localPolicySchema.optional() }),
+  z.strictObject({ ...envelope, action: z.literal('local_check'), directory: envelope.directory.optional(),
+    targetType: z.enum(localCheckTargets).optional(),
+    leaseToken: updateSource.leaseToken, files: z.array(localFileSchema.extend({ path: file })).max(4096).optional(), policy: localPolicySchema.optional() }),
   z.strictObject({ ...envelope, action: z.literal('evaluate_guards'), authorizedPaths: paths.optional(), currentFiles: z.array(guardFileSchema.extend({ path: file })).max(4096).optional(),
     diffText: z.string().max(8 * 1024 * 1024).optional(), policy: guardPolicySchema.optional() }),
 ]);
@@ -170,7 +179,21 @@ type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, {
   action: 'session_binding' | 'focused_session' | 'review_origin_capability' | 'review_run_binding' | 'collect_candidate_workspaces' | 'scan_candidate_changes' | 'open_review_dialog' |
     'diagnose_review' | 'open_review_diagnostics' | 'diagnostics_snapshot_reply' | 'repush_mcpr_review' | 'pick_person';
 }>;
-const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED' | 'MEKA_REVIEW_UNAVAILABLE', message: string) => ({ ok: false as const, code, message });
+const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED' | 'MEKA_REVIEW_UNAVAILABLE' | 'LOCAL_FIX_DIGEST_DRIFT' | 'LOCAL_FIX_SCOPE_VIOLATION', message: string) =>
+  ({ ok: false as const, code, message });
+
+export class LocalFixRejected extends Error {
+  constructor(readonly code: 'LOCAL_FIX_DIGEST_DRIFT' | 'LOCAL_FIX_SCOPE_VIOLATION', message: string) { super(message); }
+}
+
+export function assertLocalFixDigests(expected: FileDigests, actual: FileDigests) {
+  if (detectDigestDrift(expected, actual).length)
+    throw new LocalFixRejected('LOCAL_FIX_DIGEST_DRIFT', 'Files changed after the repair snapshot was captured');
+}
+
+export function reviewUpdateSource(input: { source?: 'manual' | 'local_fix'; leaseToken?: string }) {
+  return { ...(input.source ? { source: input.source } : {}), ...(input.leaseToken ? { leaseToken: input.leaseToken } : {}) };
+}
 
 const originFailure = (error: unknown, message: string) => isIpcError(error) && error.code === 'MEKA_REVIEW_UNAVAILABLE'
   ? failure(error.code, error.message) : failure('P4_FAILED', message);
@@ -213,7 +236,8 @@ async function boundCheck(action: 'evaluate_guards' | 'local_check', checks: Mek
     if (expectedPolicyRevision && expectedPolicyRevision !== checks.policy.policyRevision) throw new Error('Host policy revision changed');
     const selected = snapshot.selectedFiles ?? snapshot.files;
     if (!selected.length || selected.some(f => current.get(f.path) !== f)) throw new Error('Incomplete host-selected changelist inventory');
-    const result = await runLocalCheck({ directory, files: selected, policy: checks.policy }, checks.projectCheckers, isCurrent, root, workspace);
+    const result = await runLocalCheck({ directory, files: selected, policy: checks.policy, targetType: 'local_p4',
+      authorizedPaths: checks.authorizedPaths }, checks.projectCheckers, isCurrent, root, workspace);
     if (detectDigestDrift(snapshot.fileDigests, await workspaceDigests(workspace, paths)).length) throw new Error('Files changed during local checks');
     return { result, fileDigests: snapshot.fileDigests, checkedDigests: Object.fromEntries(selected.map(f => [f.path, snapshot.fileDigests[f.path]])) };
   }
@@ -227,7 +251,8 @@ async function boundCheck(action: 'evaluate_guards' | 'local_check', checks: Mek
   const result = evaluateAutoFixGuards({ authorizedPaths: checks.authorizedPaths ?? [...baseline.keys()], currentFiles: changed, diffText: snapshot.diffText,
     policy: checks.guardPolicy, requiredDiffPaths: changed.filter(f => drift.has(f.path) && !f.isBinary && !f.isExclusiveLock &&
       !(snapshot.fileDigests[f.path] === null || (!baseline.has(f.path) && snapshot.fileDigests[f.path] === EMPTY_DIGEST))).map(f => f.path) });
-  return { result, fileDigests: snapshot.fileDigests, checkedDigests: undefined };
+  const selected = snapshot.selectedFiles ?? snapshot.files;
+  return { result, fileDigests: snapshot.fileDigests, changed, checkedDigests: Object.fromEntries(selected.map(f => [f.path, snapshot.fileDigests[f.path]])) };
 }
 const EMPTY_DIGEST = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
@@ -236,6 +261,23 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
   if (!parsed.success) return failure('INVALID_REQUEST', 'Invalid P4 host request');
   const request = parsed.data;
   const cancelled = () => failure('CANCELLED', 'Workspace authorization expired');
+  const updatesReview = request.action === 'prepare_cl' || request.action === 'shelve_for_review' || request.action === 'repush_mcpr_review';
+  const localFix = updatesReview && request.source === 'local_fix';
+  if (updatesReview && !localFix && (request.leaseToken !== undefined || request.expectedDigests !== undefined))
+    return failure('INVALID_REQUEST', 'Lease tokens and expected file digests require local_fix');
+  const repairDigests = localFix ? request.expectedDigests : undefined;
+  if (localFix && (!request.leaseToken || !repairDigests || !Object.keys(repairDigests).length ||
+    Object.keys(repairDigests).length > 4096 || !request.runId))
+    return failure('INVALID_REQUEST', 'Local fixes require a PSB run, lease token, and expected file digests');
+  if (request.action === 'local_check' && request.targetType !== undefined && request.targetType !== 'local_p4') {
+    if (!request.runId || !deps.checkGitReview) return failure('PERMISSION_DENIED', 'A host-bound Git review is required');
+    try {
+      const result = await deps.checkGitReview(request);
+      return result ? { ok: true as const, result } : failure('PERMISSION_DENIED', 'Git review check is not authorized');
+    } catch (error) {
+      return originFailure(error, 'Unable to capture Git review evidence');
+    }
+  }
   if (request.action === 'diagnose_review' || request.action === 'open_review_diagnostics' || request.action === 'diagnostics_snapshot_reply') {
     try {
       if (request.action === 'diagnose_review' && deps.diagnoseReview) {
@@ -276,7 +318,7 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
       const result = await deps.repushMcprReview?.(request);
       return result ? { ok: true as const, result } : failure('PERMISSION_DENIED', 'Review run is outside the authorized scope');
     } catch (error) {
-      return originFailure(error, 'Unable to repush the GitLab merge request');
+      return error instanceof LocalFixRejected ? failure(error.code, error.message) : originFailure(error, 'Unable to repush the GitLab merge request');
     }
   }
   if (request.action === 'review_run_binding') {
@@ -336,25 +378,57 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     isCurrent = () => !auth.signal?.aborted && auth.isCurrent();
     if (!isCurrent()) return cancelled();
     const requestedDirectory = auth.boundDirectory ?? request.directory;
-    if (!path.isAbsolute(requestedDirectory)) return failure('INVALID_REQUEST', 'Absolute workspace directory required');
+    if (!requestedDirectory || !path.isAbsolute(requestedDirectory)) return failure('INVALID_REQUEST', 'Absolute workspace directory required');
     if (!containsPath(auth.workspaceRoot, requestedDirectory)) return failure('PERMISSION_DENIED', 'Directory outside authorized workspace');
     const root = await workspaceDirectory(auth.workspaceRoot);
     const workspace = await bindWorkspace(requestedDirectory, root), directory = workspace.root;
     if (!isCurrent()) return cancelled();
+    const verifyRepair = async () => {
+      if (!localFix) return;
+      const names = Object.keys(repairDigests!);
+      const authorized = new Set(auth.checks?.authorizedPaths);
+      if (!authorized.size || names.length !== authorized.size || names.some(name => !authorized.has(name)))
+        throw new LocalFixRejected('LOCAL_FIX_SCOPE_VIOLATION', 'Repair evidence must match the authorized review paths');
+      const actual = await workspaceDigests(workspace, names);
+      if (detectDigestDrift(repairDigests!, actual).length)
+        throw new P4CliDiagnostic('Files changed after the repair snapshot was captured', undefined, 'P4_WORKSPACE_DRIFT');
+    };
     const runner = createP4AtomicRunner({ execP4: deps.execP4, cli: auth.cli ?? deps.cli, review: auth.review, workspace, isCurrent,
-      revalidate: auth.revalidate, revalidateWrite: auth.revalidateWrite, signal: auth.signal, authorizedRoot: root });
+      revalidate: auth.revalidate, revalidateWrite: localFix ? async () => { await auth.revalidateWrite?.(); await verifyRepair(); } : auth.revalidateWrite,
+      signal: auth.signal, authorizedRoot: root });
     const check = async (action: 'evaluate_guards' | 'local_check') => {
       if (!auth.checks) throw new Error('Host review evidence and project policy are required');
       const revision = request.action === 'local_check' ? request.policy?.policyRevision : undefined;
       return boundCheck(action, auth.checks, workspace, root, isCurrent, auth.signal, revision);
     };
+    const repairGuards = async () => {
+      await verifyRepair();
+      const guards = await check('evaluate_guards').catch(async error => { await verifyRepair(); throw error; });
+      if (!guards.changed || !guards.result.passed ||
+        guards.changed.some(file => !auth.checks?.authorizedPaths?.includes(file.path)))
+        throw new LocalFixRejected('LOCAL_FIX_SCOPE_VIOLATION', 'Host auto-fix guards did not pass');
+      assertLocalFixDigests(repairDigests!, guards.checkedDigests);
+      return guards;
+    };
     const dispatch = async () => {
       switch (request.action) {
         case 'inspect_workspace': return runner.inspectWorkspace({ ...request, directory, paths: auth.inspectPaths ?? request.paths,
           includeDiff: request.includeDiff ?? auth.pluginId === 'meka-workspace' });
-        case 'prepare_cl': return runner.prepareCl({ ...request, directory });
+        case 'prepare_cl':
+          if (localFix) await repairGuards();
+          return runner.prepareCl({ ...request, directory });
         case 'shelve_for_review': {
-          if (request.ensureSwarmReview === true) return runner.shelveForReview({ ...request, directory });
+          const finishShelf = async (checkedDigests?: FileDigests) => {
+            const result = await runner.shelveForReview({ ...request, directory, checkedDigests });
+            return result.status === 'shelved' ? { ...result, ...reviewUpdateSource(request) } : result;
+          };
+          if (localFix) {
+            const guards = await repairGuards();
+            const result = await finishShelf(guards.checkedDigests);
+            if (result.status === 'blocked' && result.code === 'P4_WORKSPACE_DRIFT') throw new LocalFixRejected('LOCAL_FIX_DIGEST_DRIFT', result.blocker);
+            return result;
+          }
+          if (request.ensureSwarmReview === true) return finishShelf();
           const { result, fileDigests, checkedDigests } = await check('local_check');
           const blocked = (blocker: string) => ({ status: 'blocked' as const, changelist: request.changelist, blocker });
           if (!result.passed) return blocked('Host project checks did not pass');
@@ -362,13 +436,15 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
             const guards = await check('evaluate_guards');
             if (!guards.result.passed || detectDigestDrift(fileDigests, guards.fileDigests).length) return blocked('Host auto-fix guards did not pass');
           }
-          return runner.shelveForReview({ ...request, directory, checkedDigests });
+          return finishShelf(checkedDigests);
         }
         case 'cleanup_after_submit': return runner.cleanupAfterSubmit({ ...request, directory,
           expectedDigests: auth.expectedCleanupDigests ?? request.expectedDigests });
-        case 'local_check':
-        case 'evaluate_guards':
-          return (await check(request.action)).result;
+        case 'local_check': return (await check('local_check')).result;
+        case 'evaluate_guards': {
+          const evidence = await check('evaluate_guards');
+          return { ...evidence.result, fileDigests: evidence.checkedDigests };
+        }
       }
     };
     const result = await dispatch();
@@ -376,6 +452,9 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
     return isCurrent() ? { ok: true as const, result } : cancelled();
   } catch (e) {
     if (!isCurrent()) return cancelled();
+    if (e instanceof LocalFixRejected) return failure(e.code, e.message);
+    if (localFix && p4ScanDiagnosticCode(e) === 'P4_WORKSPACE_DRIFT')
+      return failure('LOCAL_FIX_DIGEST_DRIFT', e instanceof Error ? e.message : 'Repair files changed before the write');
     if (e instanceof P4CliDiagnostic) {
       return { ...failure('P4_FAILED', e.message), details: { ...e.details, code: e.code } };
     }

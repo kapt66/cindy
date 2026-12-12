@@ -173,6 +173,22 @@ describe('Meka P4 host capability', () => {
     }
     expect(deps.authorize).not.toHaveBeenCalled();
   });
+  it.each([
+    { action: 'prepare_cl', jiraKey: 'SAGA-101', description: 'Repair', paths: ['a.ts'] },
+    { action: 'shelve_for_review', changelist: 1 },
+    { action: 'repush_mcpr_review', expectedRevision: 1 },
+  ])('rejects repair credentials on $action without local_fix', async request => {
+    const deps = { authorize: vi.fn(), repushMcprReview: vi.fn() };
+    const workspace = request.action === 'repush_mcpr_review' ? {} : { directory };
+    for (const source of [undefined, 'manual']) {
+      for (const metadata of [{ leaseToken: 'fixture-token' }, { expectedDigests: { 'a.ts': 'a'.repeat(64) } }]) {
+        expect(await handleMekaP4HostRequest(deps, 'meka-workspace', { ...request, ...workspace, runId: 'run', source, ...metadata }))
+          .toMatchObject({ code: 'INVALID_REQUEST' });
+      }
+    }
+    expect(deps.authorize).not.toHaveBeenCalled();
+    expect(deps.repushMcprReview).not.toHaveBeenCalled();
+  });
   const hash = (s: string) => createHash('sha256').update(s).digest('hex');
   const file = { path: 'a.ts', filetype: 'text', action: 'edit', isBinary: false, isExclusiveLock: false };
   async function checkFixture() {

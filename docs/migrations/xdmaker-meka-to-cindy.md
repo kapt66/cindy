@@ -9522,3 +9522,15 @@ Meka 模型供应文档。
 
 - 插件可以用 `requestSchedule({ name, prompt, routineEventTrigger: { eventName } })` 预填自己的已声明事件。
   Desktop 调度表单预选该安装实例和事件，用户仍可选择模型并确认保存。已有定时草稿和运行前检查继续使用原字段。
+- `meka-p4.local_check` 接受 `{ runId, targetType?, directory?, callId? }`。`targetType` 可为
+  `local_p4`、`local_git`、`mcpr_remote_git` 或 `psb_remote_git`，省略时沿用 P4。
+  PSB 绑定运行、选区和规则版本，宿主读取文件证据。远程 Git 初检按指派人和现有租约校验，可在接手人的设备执行。
+  明确取消指派会停用原提交人的初检权限，历史缺少指派字段的运行仍按原提交人校验。结果提供 `passed`、`durationMs`、`summary` 和 `items`，
+  保留 `checkRevision`、`issues`、`policyTampered` 供旧调用方使用。插件上报 PSB 时取报告字段并补 `round` 和 `checkedAt`。
+- `prepare_cl`、`shelve_for_review` 和 `repush_mcpr_review` 接受 `source`、`leaseToken` 和 `expectedDigests`。
+  写入请求仅在 `source: 'local_fix'` 时接受租约和预期摘要，并要求 PSB 运行处于 `local_fixing`、当前设备持有效执行租约，以及修复预期字节的 SHA-256
+  映射（删除为 `null`）。P4 使用 CL 完整选区的原始字节摘要，MCPR 使用本次修复改动路径的摘要。插件应在修复时保留
+  预期摘要，写入或重推前复核失败时桥接返回 `LOCAL_FIX_DIGEST_DRIFT` 或 `LOCAL_FIX_SCOPE_VIOLATION`。
+  shelf 和 MCPR 重推成功后返回执行来源及租约供插件随 PSB 刷新请求提交，MCPR 追加同时检查原评审分支的提交号。
+- PSB 远程工作区现有 VCS 读口提供限长 diff，宿主遇到内容不完整时会返回失败检查项。MCPR 初检查阅 PSB 固定提交的
+  可用文件内容。 `local_git` 需要 PSB 返回该类型的可信运行绑定。跨仓部署以及真实仓库联调待验证。

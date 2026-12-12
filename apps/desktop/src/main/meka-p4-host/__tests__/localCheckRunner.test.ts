@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runLocalCheck, type LocalPolicy } from '../localCheckRunner';
+import { localCheckTargets, runLocalCheck, type LocalPolicy } from '../localCheckRunner';
 
 let directory: string;
 beforeEach(async () => { directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'meka-check-test-'))); });
@@ -10,6 +10,20 @@ afterEach(async () => { await rm(directory, { recursive: true, force: true }); }
 const file = (name: string, action = 'edit') => ({ path: name, action, filetype: 'text' });
 const policy = { policyRevision: 'rules-7' };
 describe('declarative local checks', () => {
+  it.each(localCheckTargets)('reports conflict lines, invalid UTF-8, missing selection, and scope escape for %s', async targetType => {
+    await writeFile(path.join(directory, 'conflict.ts'), 'ok\n<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> branch\n');
+    await writeFile(path.join(directory, 'invalid.ts'), Buffer.from([0xff]));
+    const report = await runLocalCheck({
+      directory, targetType, policy, authorizedPaths: ['conflict.ts', 'missing.ts', 'invalid.ts'],
+      files: [file('conflict.ts'), file('invalid.ts'), file('unselected.ts')],
+    });
+    expect(report).toMatchObject({ passed: false, durationMs: expect.any(Number), summary: expect.any(String), items: [
+      { rule: 'conflict-marker', name: 'conflict-marker', passed: false, severity: 'error', file: 'conflict.ts', line: 2 },
+      { rule: 'encoding', file: 'invalid.ts' },
+      { rule: 'authorized-path', file: 'unselected.ts' },
+      { rule: 'selection', file: 'missing.ts' },
+    ] });
+  });
   it('checks names, allowed prefix, size, encoding and protected deletions with structured issues', async () => {
     await writeFile(path.join(directory, '超.ts'), Buffer.alloc(8));
     await writeFile(path.join(directory, 'bad.ts'), Buffer.from([0xff]));

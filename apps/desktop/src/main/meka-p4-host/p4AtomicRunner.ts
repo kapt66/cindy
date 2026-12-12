@@ -95,6 +95,7 @@ export function p4ScanDiagnosticCode(error: unknown) {
 }
 
 function scanDiagnostic(error: unknown) {
+  if (error instanceof P4WriteRejected && error.cause instanceof Error) return scanDiagnostic(error.cause);
   return error instanceof P4CliDiagnostic ? error : commandDiagnostic('scan', error instanceof Error ? error.message : '');
 }
 
@@ -472,10 +473,15 @@ async function workspaceChanges(workspace: WorkspaceFiles, run: CheckedRun, opti
 }
 
 async function reviewInventory(workspace: WorkspaceFiles, run: Run, selected: WorkspaceChange[],
-  previous: (OpenedFile & ReviewFile)[] = []) {
-  const openedFiles = await opened(workspace, run, undefined, undefined, []);
+  previous: (OpenedFile & ReviewFile)[] = [], includeUnopened = false) {
+  const warnings: string[] = [];
+  const openedFiles = await opened(workspace, run, undefined, undefined, includeUnopened ? undefined : warnings);
+  const pending = includeUnopened
+    ? await workspaceChanges(workspace, run, { alreadyOpened: openedFiles, skipNestedGit: true, warnings })
+    : undefined;
+  if (includeUnopened && warnings.some(warning => !warning.startsWith('已自动跳过'))) throw new Error('Incomplete P4 repair inventory');
   const inventory = new Map<string, OpenedFile & ReviewFile>();
-  for (const file of [...openedFiles, ...selected]) inventory.set(pathKey(file.path), file);
+  for (const file of [...pending?.values() ?? openedFiles, ...selected]) inventory.set(pathKey(file.path), file);
   for (const file of previous) if (!inventory.has(pathKey(file.path))) inventory.set(pathKey(file.path), file);
   const fileDigests = await workspaceDigests(workspace, [...inventory.values()].map(file => file.path));
   return { files: [...inventory.values()].map(file => ({
@@ -1027,10 +1033,10 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
         baseline: receipt.baseline && receipt.changelist !== undefined ? { ...receipt.baseline, changelist: receipt.changelist } : undefined,
       }));
     },
-    captureReviewChanges(input: WorkspaceRequest, baseline: NonNullable<ReviewReceipt['baseline']>, changelists: number[] = []) {
+    captureReviewChanges(input: WorkspaceRequest, baseline: NonNullable<ReviewReceipt['baseline']>, changelists: number[] = [], includeUnopened = false) {
       return operation(input, async (workspace, run) => {
         const selected = (await Promise.all(changelists.map(cl => opened(workspace, run, undefined, cl)))).flat();
-        const inventory = await reviewInventory(workspace, run, selected, baseline.files);
+        const inventory = await reviewInventory(workspace, run, selected, baseline.files, includeUnopened);
         const changed = inventory.files.filter(file =>
           inventory.fileDigests[file.path] !== baseline.fileDigests[file.path] &&
           (Object.hasOwn(baseline.text, file.path) || !Object.hasOwn(baseline.fileDigests, file.path)));
@@ -1260,7 +1266,8 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
           if (planned.replaceShelfPending && !input.replaceShelf) throw new Error('The next review round requires replacing its existing shelf');
           if (input.ensureSwarmReview === true && !preparedDigests) throw new Error('Prepared workspace digests are required to publish a Swarm review');
           if (preparedDigests && detectDigestDrift(preparedDigests, raw).length) throw new Error('Changelist files differ from the prepared workspace');
-          if (input.checkedDigests && detectDigestDrift(input.checkedDigests, raw).length) throw new Error('Changelist files differ from the checked workspace');
+          if (input.checkedDigests && detectDigestDrift(input.checkedDigests, raw).length)
+            throw new P4CliDiagnostic('Changelist files differ from the checked workspace', undefined, 'P4_WORKSPACE_DRIFT');
           const { diffStats, skippedDiffs } = await diffAgainstHave(workspace, run, openedFiles, digests, true);
           if (files.some(f => (digests[f.path] === null) !== f.action.endsWith('delete'))) throw new Error('File presence does not match its P4 action');
           if (!receipt.shelf) {
@@ -1288,12 +1295,12 @@ export function createP4AtomicRunner(options: P4RunnerOptions = {}) {
             const args = ['shelve', ...(extend ? ['-f'] : wholeShelfReplacement ? ['-r'] : []), '-c', String(changelist), '-Af'];
             await write('create review shelf', args, {
               argLines: wholeShelfReplacement ? undefined : files.map(file => file.depotFile),
-              beforeLaunch: extend ? async () => {
+              beforeLaunch: extend || input.checkedDigests ? async () => {
                 const latest = await opened(workspace, run, selectedPaths, changelist);
                 assertSelectedFilesReady(latest);
                 if (JSON.stringify(files) !== JSON.stringify(manifest(latest)) ||
-                    detectDigestDrift(raw, await workspaceDigests(workspace, selectedPaths!)).length) {
-                  throw new Error('Prepared files changed before incremental shelving');
+                    detectDigestDrift(raw, await workspaceDigests(workspace, files.map(file => file.path))).length) {
+                  throw new P4CliDiagnostic('Prepared files changed before shelving', undefined, 'P4_WORKSPACE_DRIFT');
                 }
               } : undefined,
               onRejected: () => { delete receipt.shelf; },

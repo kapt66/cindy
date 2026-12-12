@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import os from 'node:os';
 import path from 'node:path';
@@ -1249,6 +1250,45 @@ it.each(['previousReviewId', 'receipt'] as const)('shelves before local checks a
   expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/55/changes/'))).toHaveLength(1);
 });
 
+it.each(['pending_local_check', 'local_check_failed'])('allows deterministic P4 checks in %s', async pipelineStage => {
+  const f = await reviewFixture();
+  expect(await f.prepare()).toMatchObject({ ok: true });
+  Object.assign(f.run, { clNumber: 31, revision: 2, pipelineStage });
+  expect(await f.invoke('local_check', {})).toMatchObject({ ok: true, result: { passed: true, items: [{ rule: 'hard-gates', passed: true }] } });
+});
+
+it.each(['local_check', 'evaluate_guards'])('authorizes P4 %s for legacy runs and denies unassigned or foreign-device runs', async action => {
+  const f = await reviewFixture();
+  expect(await f.prepare()).toMatchObject({ ok: true });
+  Object.assign(f.run, { clNumber: 31, revision: 2, pipelineStage: 'local_checking', sourceDeviceId: 'desktop-device' });
+  expect(f.run).not.toHaveProperty('localCheckAssignee');
+  expect(await f.invoke(action, {})).toMatchObject({ ok: true, result: { passed: true } });
+
+  f.execP4.mockClear();
+  f.run.localCheckAssignee = null;
+  expect(await f.invoke(action, {})).toMatchObject({ code: 'PERMISSION_DENIED' });
+  f.run.localCheckAssignee = { email: 'local@example.test' };
+  f.run.sourceDeviceId = 'another-device';
+  expect(await f.invoke(action, {})).toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(f.execP4).not.toHaveBeenCalled();
+});
+
+it('rejects drift before locally fixing a P4 shelf even when Swarm publication is requested', async () => {
+  const f = await reviewFixture();
+  expect(await f.prepare()).toMatchObject({ ok: true });
+  Object.assign(f.run, { clNumber: 31, revision: 2, pipelineStage: 'local_fixing', localRound: 1,
+    activeLease: { ownerEmail: 'local@example.test', deviceId: 'desktop-device', claimedStage: 'local_checking' } });
+  f.deps.verifyLocalFixLease = vi.fn(async () => true);
+  await writeFile(f.disk, 'user edit');
+  const fix = { source: 'local_fix', leaseToken: 'fixture-token', expectedDigests: { 'a.txt': digest('intended repair') } };
+  expect(await f.invoke('shelve_for_review', { ...fix, changelist: 31, ensureSwarmReview: true }))
+    .toMatchObject({ ok: false, code: 'LOCAL_FIX_DIGEST_DRIFT' });
+  expect(await f.invoke('prepare_cl', { ...fix, jiraKey: 'ABC-1', description: 'review', paths: ['a.txt'], reuseChangelist: 31 }))
+    .toMatchObject({ ok: false, code: 'LOCAL_FIX_DIGEST_DRIFT' });
+  expect(f.deps.verifyLocalFixLease).toHaveBeenCalledWith('run', 'desktop-device', 'fixture-token', expect.any(AbortSignal));
+  expect(f.deps.execP4 && vi.mocked(f.deps.execP4).mock.calls.some(([args]) => args[0] === 'shelve')).toBe(false);
+});
+
 const originalMr = 'https://git.example/team/game/-/merge_requests/81';
 const originalBranch = 'cindy-meka/feat/game-12';
 const nextSha = 'b'.repeat(40);
@@ -1278,10 +1318,12 @@ function mcprRepushFixture(options: { branch?: string; repoUrl?: string; submodu
       const output = request.route === 'project-instances.list' ? {
         instances: Array.from({ length: options.accountRootCount ?? 0 }, (_, i) => ({ ...instance,
           id: 'instance-' + (i + 1), status: 'ready', branch })),
-      } : request.route === 'git.submit.status' ? { current: { branch }, submodules: options.submoduleBranch
+      } : request.route === 'git.submit.status' ? { current: { branch }, capabilities: { expectedAppendSha: true }, submodules: options.submoduleBranch
         ? [{ path: 'modules/game', branch: options.submoduleBranch, url: instance.repoUrl }] : [] }
         : request.route === 'git.preview' ? { instance, repoUrl: instance.repoUrl, changes,
           mekaExactScope: (request.input as { submodulePath?: string }).submodulePath ?? '.', mekaTotal: changes.length }
+        : request.route === 'git.diff' ? { path: 'a.txt', diff: 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-before\n+after\n' }
+        : request.route === 'git.read' ? { path: 'a.txt', commitSha: 'a'.repeat(40), size: 13, content: '<<<<<<< HEAD\n' }
         : { status: 'submitted', branch: originalBranch, targetBranch: 'main', baseSha: 'a'.repeat(40), commitSha: nextSha,
           committed: true, pushed: true, mergeRequest: { created: false }, ...(snapshot ? { snapshot } : {}) };
       return { ok: true, route: request.route, contractVersion: 1, output };
@@ -1293,6 +1335,106 @@ function mcprRepushFixture(options: { branch?: string; repoUrl?: string; submodu
     setSnapshot: (value: typeof nextSnapshot | undefined) => { snapshot = value; },
     setChanges: (value: unknown[]) => { changes = value; } };
 }
+
+it.each(['pending_local_check', 'local_checking'])('allows the existing manual MCPR repush in %s', async stage => {
+  const f = mcprRepushFixture();
+  f.run.pipelineStage = stage;
+  expect(await f.invoke({ source: 'manual' })).toMatchObject({ ok: true, result: { source: 'manual' } });
+});
+
+const gitCheckPolicy = { policyRevision: 0,
+  localChecks: { allowedPathPrefixes: [], namePatterns: [], maxFileBytes: 1024, protectedPaths: [], checkerIds: [] }, risk: { pathPrefixes: [] } };
+
+it('checks local Git worktree bytes and the bound selection', async () => {
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: directory, stdio: 'pipe' });
+  git('init', '--quiet');
+  git('-c', 'user.email=fixture@example.test', '-c', 'user.name=Fixture',
+    'commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', 'Fixture');
+  await writeFile(path.join(directory, 'a.txt'), '<<<<<<< HEAD\n');
+  await writeFile(path.join(directory, 'other.txt'), 'Unselected\n');
+  const run: MekaP4Run = { id: 'local-git-run', sessionId: 'task-1', targetKey: directory,
+    jiraKey: 'ABC-1', projectKey: 'ABC', targetType: 'local_git', pipelineStage: 'pending_local_check',
+    policyRevision: 0, revision: 1, ownerEmail: 'local@example.test', authorizedPaths: ['a.txt'] };
+  const { bridge } = fixture({ runs: async () => [run], policy: async () => gitCheckPolicy });
+  await expect(bridge.request({ kind: 'meka-p4', action: 'local_check', targetType: 'local_git', runId: run.id })).resolves.toMatchObject({
+    ok: true, result: { passed: false, items: [{ rule: 'conflict-marker', file: 'a.txt', line: 1 }, { rule: 'authorized-path', file: 'other.txt' }] },
+  });
+});
+
+it('checks MCPR file bytes at the PSB-pinned commit and reports conflict markers', async () => {
+  const f = mcprRepushFixture();
+  Object.assign(f.run, { pipelineStage: 'pending_local_check', remoteProjectId: 'instance-1', snapshot: nextSnapshot });
+  f.deps.policy = async () => gitCheckPolicy;
+  await expect(dispatchMekaP4HostRequest(f.deps, 'installed', { type: 'host-request', kind: 'meka-p4',
+    action: 'local_check', targetType: 'mcpr_remote_git', runId: f.run.id })).resolves.toMatchObject({
+    ok: true, result: { passed: false, items: [{ rule: 'conflict-marker', file: 'a.txt', line: 1 }] },
+  });
+  expect(f.requests).toEqual([expect.objectContaining({ route: 'git.read', input: { instanceId: 'instance-1', path: 'a.txt', maxBytes: 1048576 } })]);
+});
+
+it('checks PSB workspace Git evidence and blocks an out-of-scope file without reading it', async () => {
+  const run: MekaP4Run = { id: 'psb-run', sessionId: 'task-1', targetKey: 'ws-1', workspaceId: 'ws-1', repositoryId: 'repo-1',
+    jiraKey: 'ABC-1', projectKey: 'ABC', targetType: 'psb_remote_git', pipelineStage: 'local_checking',
+    policyRevision: 0, revision: 1, ownerEmail: 'local@example.test', authorizedPaths: ['a.txt'] };
+  const vcs = vi.fn<NonNullable<MekaP4HostRouteDeps['psbWorkspaceVcs']>>(async request => request.action === 'readFileDiff' ? {
+    kind: 'fileDiff', workspaceId: 'ws-1', repositoryId: 'repo-1', path: request.path,
+    diff: { path: request.path, text: '--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+<<<<<<< HEAD\n', binary: false, truncated: false, lines: 1 },
+  } : { kind: 'repository', workspaceId: 'ws-1', verifiedGitRevert: false, filesSupported: true,
+    snapshot: { repositoryId: 'repo-1', changes: [{ path: 'a.txt', action: 'add' }, { path: 'outside.ts', action: 'edit' }],
+      total: 2, truncated: false, scannedAt: null } });
+  const { bridge } = fixture({ runs: async () => [run], policy: async () => gitCheckPolicy, psbWorkspaceVcs: vcs });
+  await expect(bridge.request({ kind: 'meka-p4', action: 'local_check', targetType: 'psb_remote_git', runId: run.id })).resolves.toMatchObject({
+    ok: true, result: { passed: false, items: [{ rule: 'conflict-marker', file: 'a.txt', line: 1 }, { rule: 'authorized-path', file: 'outside.ts' }] },
+  });
+  expect(vcs.mock.calls.filter(([request]) => request.action === 'readFileDiff')).toEqual([
+    [{ action: 'readFileDiff', workspaceId: 'ws-1', repositoryId: 'repo-1', path: 'a.txt' }],
+  ]);
+});
+
+it.each(['psb_remote_git', 'mcpr_remote_git'])('lets a reassigned checker run %s checks on the lease device', async targetType => {
+  const contents = 'clean\n';
+  const run: MekaP4Run = { id: 'remote-run', sessionId: 'task-1', targetKey: 'ws-1', workspaceId: 'ws-1', repositoryId: 'repo-1',
+    remoteProjectId: 'instance-1', headSha: 'a'.repeat(40), snapshot: { files: [{ ...nextSnapshot.files[0], path: 'a.txt', digest: digest(contents), action: 'add' }] },
+    jiraKey: 'ABC-1', projectKey: 'ABC', targetType, pipelineStage: 'local_checking', policyRevision: 0, revision: 1,
+    ownerEmail: 'submitter@example.test', sourceDeviceId: 'source-device', localCheckAssignee: { email: 'local@example.test' },
+    activeLease: { ownerEmail: 'local@example.test', deviceId: 'desktop-device', claimedStage: 'local_checking' }, authorizedPaths: ['a.txt'] };
+  const router = vi.fn(async ({ route }: { route: string }) => ({
+    ok: true as const, route, contractVersion: 1,
+    output: { path: 'a.txt', commitSha: run.headSha, size: Buffer.byteLength(contents), content: contents },
+  }));
+  const vcs = vi.fn<NonNullable<MekaP4HostRouteDeps['psbWorkspaceVcs']>>(async request => request.action === 'readFileDiff' ? {
+    kind: 'fileDiff', workspaceId: 'ws-1', repositoryId: 'repo-1', path: request.path,
+    diff: { path: request.path, text: '--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+clean\n', binary: false, truncated: false, lines: 1 },
+  } : { kind: 'repository', workspaceId: 'ws-1', verifiedGitRevert: false, filesSupported: true,
+    snapshot: { repositoryId: 'repo-1', changes: [{ path: 'a.txt', action: 'add' }], total: 1, truncated: false, scannedAt: null } });
+  const { bridge } = fixture({ runs: async () => [structuredClone(run)], policy: async () => gitCheckPolicy,
+    mcprReviewProvider: () => createMcprReviewProvider({ callPluginCapability: router }), psbWorkspaceVcs: vcs });
+  const request = { kind: 'meka-p4', action: 'local_check', targetType, runId: run.id, leaseToken: 'fixture-token' };
+  expect(await bridge.request(request)).toMatchObject({ ok: true, result: { passed: true } });
+
+  router.mockClear();
+  vcs.mockClear();
+  run.activeLease!.deviceId = 'foreign-lease-device';
+  expect(await bridge.request(request)).toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(router).not.toHaveBeenCalled();
+  expect(vcs).not.toHaveBeenCalled();
+});
+
+it('validates the PSB lease and intended Git repair bytes for a reassigned checker before a guarded append', async () => {
+  const f = mcprRepushFixture();
+  Object.assign(f.run, { pipelineStage: 'local_fixing', localRound: 1, ownerEmail: 'submitter@example.test',
+    sourceDeviceId: 'source-device', localCheckAssignee: { email: 'reviewer@example.test' },
+    activeLease: { ownerEmail: 'reviewer@example.test', deviceId: 'desktop-device', claimedStage: 'local_checking' } });
+  f.deps.policy = async () => gitCheckPolicy;
+  f.deps.verifyLocalFixLease = vi.fn(async (_run, _device, token) => token === 'fixture-token');
+  const fix = { source: 'local_fix', leaseToken: 'fixture-token' };
+  await expect(f.invoke({ ...fix, expectedDigests: { 'a.txt': digest('wrong') } })).resolves.toMatchObject({ code: 'LOCAL_FIX_DIGEST_DRIFT' });
+  expect(f.requests.map(request => request.route)).not.toContain('git.submit');
+  await expect(f.invoke({ ...fix, expectedDigests: { 'a.txt': digest('after\n') } })).resolves.toMatchObject({
+    ok: true, result: { source: 'local_fix', leaseToken: 'fixture-token', snapshot: nextSnapshot },
+  });
+  expect(f.requests.at(-1)).toMatchObject({ route: 'git.submit', input: { expectedAppendSha: 'a'.repeat(40), paths: ['a.txt'] } });
+});
 
 it('repushes only the PSB-authorized paths on the original MCPR branch and returns the verified snapshot', async () => {
   const { invoke, requests } = mcprRepushFixture();

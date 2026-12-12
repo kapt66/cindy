@@ -3479,13 +3479,18 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     if ('key' in scope) return 'key' in latest && latest.key === scope.key;
     return diagnostic && !('key' in latest);
   };
-  async function readPsb(route: string, signal: AbortSignal) {
+  async function readPsb(route: string, signal: AbortSignal, body?: { deviceId: string; leaseToken: string }) {
     if (!current() || !('key' in scope)) throw new Error('PSB account authorization unavailable');
     const token = await readMekaPsbModelToken(psb, scope);
     if (!current() || !token.ok || !mekaToken(token.token)) throw new Error('PSB account authorization unavailable');
     const url = new URL('/api/auto-review' + route, scope.origin);
     signal.throwIfAborted();
-    const response = await requestMekaBearerJson(psb.fetch, url, 'GET', token.token, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+    const send: typeof fetch = body ? (input, init) => {
+      const headers = new Headers(init?.headers);
+      headers.set('Content-Type', 'application/json');
+      return psb.fetch(input, { ...init, headers, body: JSON.stringify(body) });
+    } : psb.fetch;
+    const response = await requestMekaBearerJson(send, url, body ? 'POST' : 'GET', token.token, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
     if (mekaBearerHttpFailure(response, url)) {
       mekaCancelResponse(response);
       throw new Error('PSB review authority unavailable');
@@ -3560,6 +3565,13 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
       return (runId ? (data?.run ? [data.run] : []) : Array.isArray(data?.items) ? data.items : []) as MekaP4Run[];
     },
     policy: (key, signal) => readPsb('/policies/' + encodeURIComponent(key), signal),
+    verifyLocalFixLease: async (runId, deviceId, leaseToken, signal) => {
+      const response = await readPsb('/runs/' + encodeURIComponent(runId) + '/heartbeat', signal, { deviceId, leaseToken })
+        .catch(() => null);
+      const lease = mekaObject(response?.lease);
+      return lease?.deviceId === deviceId && lease?.leaseToken === leaseToken;
+    },
+    psbWorkspaceVcs: input => requirePsbRemoteService().mekaWorkspaceVcs(input),
   }, id, payload);
 }
 

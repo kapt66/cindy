@@ -11,7 +11,7 @@ import { bindWorkspace, sameObject } from './p4WorkspaceFiles.js';
 export type P4DiagnosticCode = 'P4_CLI_NOT_FOUND' | 'P4_AUTH_REQUIRED' | 'P4_CLIENT_UNCONFIGURED' | 'P4_CLIENT_AMBIGUOUS' |
   'P4_NOT_IN_CLIENT_VIEW' | 'P4_CONNECT_FAILED' | 'P4_TIMEOUT' | 'P4_BUFFER_OVERFLOW' | 'P4_FILE_LOCKED' |
   'P4_UNRESOLVED_CONFLICT' | 'P4_CHARSET_ERROR' | 'P4_TRIGGER_REJECTED' | 'P4_READONLY_OR_PERMISSION' |
-  'P4_WORKSPACE_PATH_INVALID' | 'P4_CROSS_CL_CONFLICT' | 'P4_INCOMPLETE_MOVE_PAIR' | 'P4_COMMAND_FAILED';
+  'P4_WORKSPACE_PATH_INVALID' | 'P4_WORKSPACE_DRIFT' | 'P4_CROSS_CL_CONFLICT' | 'P4_INCOMPLETE_MOVE_PAIR' | 'P4_COMMAND_FAILED';
 
 export type P4CliProfile = RunnerP4CliProfile & { source: 'override' | 'bundled' | 'system' };
 export type P4BundledCliLocation = { resourcesPath: string } | { appPath: string };

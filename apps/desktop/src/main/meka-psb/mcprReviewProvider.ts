@@ -3,7 +3,7 @@ import {
   MCPR_CAPABILITY_CONTRACT_VERSION,
   type McprCallResponse,
 } from '../../shared/mcpr-plugin-capability.js';
-import { isP4SubmittedReview, type MekaReviewChangedFile, type MekaReviewFileSubmittedP4Review,
+import { isP4SubmittedReview, type MekaReviewChangedFile, type MekaReviewFileDiffResponse, type MekaReviewFileSubmittedP4Review,
   type MekaReviewFileSubmittedReview } from '../../shared/meka-review-submit.js';
 import { mapWithConcurrency } from '../git-review/cappedDiff.js';
 import type { MekaRouterService } from '../meka-settings/routerService.js';
@@ -29,6 +29,7 @@ export interface McprReviewPublishItem extends RemoteProjectReviewPublishItem {
   existingBranch?: string;
   expectedMergeRequestUrl?: string;
   expectedAppendSha?: string;
+  requireExpectedAppendSha?: boolean;
 }
 
 export interface McprReviewSnapshot {
@@ -43,6 +44,8 @@ interface McprReviewReceipt extends RemoteProjectReviewReceipt {
 export type McprReviewProvider = Omit<RemoteProjectReviewProvider<'mcpr_remote_git'>, 'publishReview' | 'scanProjectRepos'> & {
   publishReview(items: readonly McprReviewPublishItem[]): Promise<McprReviewReceipt[]>;
   scanProjectRepos(instanceId: string, options?: { requireExactScope?: boolean }): Promise<RemoteProjectReviewScan<'mcpr_remote_git'>>;
+  readFullFileDiff?(instanceId: string, filePath: string, submodulePath?: string): Promise<MekaReviewFileDiffResponse>;
+  readHeadFile?(instanceId: string, filePath: string, headSha: string, submodulePath?: string): Promise<Buffer>;
 };
 
 function record(value: unknown): Row | undefined {
@@ -401,6 +404,25 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
     return call('git.submit.status', { instanceId }, '无法读取远程项目的提审策略');
   }
 
+  async function readFileDiff(instanceId: string, filePath: string, submodulePath?: string, fullFile = false): Promise<MekaReviewFileDiffResponse> {
+    assertInstanceId(instanceId);
+    assertPath(filePath);
+    if (/[*?\[]/u.test(filePath)) throw new Error('远程仓库文件路径无效');
+    if (submodulePath !== undefined) assertPath(submodulePath, 512);
+    const failure = '无法读取远程文件差异';
+    const output = await call('git.diff', { instanceId, path: filePath, ...(submodulePath ? { submodulePath } : {}),
+      ...(fullFile ? { fullFile } : {}) }, failure);
+    if (typeof output.diff !== 'string' || (output.path !== undefined && output.path !== filePath)) throw new Error(failure);
+    if (output.binary === true || /^(?:GIT binary patch|Binary files .+ differ)\r?$/mu.test(output.diff) || output.diff.includes('\0')) {
+      return { diff: '', binary: true };
+    }
+    const bytes = Buffer.from(output.diff);
+    const truncated = bytes.length > MAX_DIFF_BYTES || output.truncated === true || /\n\[diff truncated\]\s*$/u.test(output.diff);
+    const diff = bytes.length > MAX_DIFF_BYTES
+      ? new StringDecoder('utf8').write(bytes.subarray(0, MAX_DIFF_BYTES)) : output.diff;
+    return { diff, ...(truncated ? { truncated } : {}) };
+  }
+
   return {
     async listAddableRoots() {
       const failure = '无法读取 MCPRouter 远程项目列表';
@@ -472,22 +494,18 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
       return { policy, candidates };
     },
 
-    async readFileDiff(instanceId, filePath, submodulePath) {
+    readFileDiff: (instanceId, filePath, submodulePath) => readFileDiff(instanceId, filePath, submodulePath),
+    readFullFileDiff: (instanceId, filePath, submodulePath) => readFileDiff(instanceId, filePath, submodulePath, true),
+    async readHeadFile(instanceId, filePath, headSha, submodulePath) {
       assertInstanceId(instanceId);
       assertPath(filePath);
-      if (/[*?\[]/u.test(filePath)) throw new Error('远程仓库文件路径无效');
       if (submodulePath !== undefined) assertPath(submodulePath, 512);
-      const failure = '无法读取远程文件差异';
-      const output = await call('git.diff', { instanceId, path: filePath, ...(submodulePath ? { submodulePath } : {}) }, failure);
-      if (typeof output.diff !== 'string' || (output.path !== undefined && output.path !== filePath)) throw new Error(failure);
-      if (output.binary === true || /^(?:GIT binary patch|Binary files .+ differ)\r?$/mu.test(output.diff) || output.diff.includes('\0')) {
-        return { diff: '', binary: true };
-      }
-      const bytes = Buffer.from(output.diff);
-      const truncated = bytes.length > MAX_DIFF_BYTES || output.truncated === true || /\n\[diff truncated\]\s*$/u.test(output.diff);
-      const diff = bytes.length > MAX_DIFF_BYTES
-        ? new StringDecoder('utf8').write(bytes.subarray(0, MAX_DIFF_BYTES)) : output.diff;
-      return { diff, ...(truncated ? { truncated } : {}) };
+      const output = await call('git.read', { instanceId, path: filePath, maxBytes: 1024 * 1024,
+        ...(submodulePath ? { submodulePath } : {}) }, 'Unable to read the remote Git review snapshot');
+      if (output.commitSha !== headSha || output.path !== filePath || output.truncated === true ||
+        typeof output.content !== 'string' || /[\0\ufffd]/u.test(output.content) ||
+        Buffer.byteLength(output.content) !== output.size) throw new Error('Incomplete remote Git file evidence');
+      return Buffer.from(output.content);
     },
 
     async publishReview(items) {
@@ -515,6 +533,8 @@ export function createMcprReviewProvider(router: Pick<MekaRouterService, 'callPl
             prepared[index] = { ...prepared[index], expectedAppendSha };
           }
         }
+        if (item.requireExpectedAppendSha && !prepared[index].expectedAppendSha)
+          throw new Error('MCPRouter does not support guarded append');
       }
       const depth = (path?: string) => path?.split('/').length ?? 0;
       prepared.sort((a, b) => depth(b.submodulePath) - depth(a.submodulePath));
