@@ -759,7 +759,6 @@ import {
 } from './forgeOidcInstallConfirmBridge.js';
 import {
   abortAllGhostInstallConsentPrompts,
-  assertGhostInstallConsent,
   assertGhostEngineInterruptionConsent,
   obtainGhostInstallConsent,
   verifyGhostPackageApproval,
@@ -10646,7 +10645,7 @@ export function registerGhostIpc(
           namespace: null,
         });
       }
-      assertGhostInstallConsent(
+      const approval = verifyGhostPackageApproval(
         decision,
         manager.list().find((ghost) => ghost.manifest.id === expectedId),
         inspected.manifest,
@@ -10666,8 +10665,8 @@ export function registerGhostIpc(
           let updatedGhost: InstalledGhost;
           try {
             const result = await manager.update(cindyPath, {
+              ...approval,
               expectedInstalledApproval: ghostInstallApprovalToken(previousGhost.approval),
-              expectedPackageSha256: inspected.packageSha256,
             });
             if ('rejection' in result) throwInstallError(result.rejection);
             updatedGhost = result.ghost;

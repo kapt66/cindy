@@ -1,6 +1,10 @@
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  declaredSessionHeaderActions,
   GHOST_SCHEME,
   ghostInstallApprovalToken,
   type GhostManifest,
@@ -11,8 +15,12 @@ import {
   installedGhostStoragePart,
 } from '../../../shared/pluginIdentity';
 import { findGhostForInstanceIdIn } from '../ghostAvailability';
+import { GhostInstallConsentRequiredError, obtainGhostInstallConsent } from '../ghostInstallConsent';
+import { createDesktopGhostPackageInstaller } from '../ghostPackageInstall.desktop';
+import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess';
 import { ownerScopedGhostPartitionForInstalledGhost } from '../ghostWebviewPartition';
-import type { GhostManager } from '../GhostManager';
+import { GhostManager, type InspectedGhostPackage } from '../GhostManager';
+import { MekaDevPluginManager, mekaDevRuntimeId, packMekaDevPluginSource, type MekaDevPluginManagerDeps } from '../mekaDevPlugins';
 import { PLUGIN_LIFECYCLE_INVALIDATED, PluginRetirement, type PluginRetirementDeps } from '../pluginRetirement';
 import { GhostRuntime } from '../runtime/GhostRuntime';
 import { createGhostPageHandler, type GhostPagePorts } from '../runtime/ghostPageHandler';
@@ -48,15 +56,8 @@ function devGhost(revision: string, version = '0.12.9'): InstalledGhost {
   };
 }
 
-type UpdateFn = (
-  cindyPath: string,
-  expectedId: string,
-  authorization: unknown,
-  ownerLease: { acquire(): () => void },
-) => Promise<InstalledGhost>;
-
 const loadDevelopmentCallbacks = createGhostProductionCallbacks<{
-  updateDevelopmentPackage: UpdateFn;
+  updateDevelopmentPackage: MekaDevPluginManagerDeps['updatePackage'];
   wake: NonNullable<GhostPagePorts['ghostWakeHandler']>;
 }>({
   functions: ['throwInstallError'],
@@ -64,7 +65,7 @@ const loadDevelopmentCallbacks = createGhostProductionCallbacks<{
   callbacks: { wake: ['setGhostWakeHandler'] },
 });
 
-function createRuntimeHarness(current: () => InstalledGhost, order: string[]) {
+function createRuntimeHarness(current: () => InstalledGhost | null, order: string[]) {
   const created: InstalledGhost[] = [];
   const destroyed: InstalledGhost[] = [];
   const revoke = vi.fn<PluginRetirementDeps['revoke']>(async (id) => {
@@ -74,7 +75,7 @@ function createRuntimeHarness(current: () => InstalledGhost, order: string[]) {
   const pluginRetirement = new PluginRetirement({
     identity: (id) => {
       const ghost = current();
-      return id === installedGhostStoragePart(ghost) && ghost.approval.state === 'approved'
+      return ghost?.approval.state === 'approved' && id === installedGhostStoragePart(ghost)
         ? { owner: OWNER_SCOPE, revision: ghost.approval.revision }
         : null;
     },
@@ -83,7 +84,10 @@ function createRuntimeHarness(current: () => InstalledGhost, order: string[]) {
   });
   const runtime = new GhostRuntime({
     startBlockedReason: (id) => pluginRetirement.admit(id),
-    isInstallCurrent: (ghost) => ghost === current(),
+    isInstallCurrent: (ghost) => {
+      const installed = current();
+      return installed?.dir === ghost.dir && ghostInstallApprovalToken(installed.approval) === ghostInstallApprovalToken(ghost.approval);
+    },
     adapter: {
       create: (ghost) => {
         created.push(ghost);
@@ -164,8 +168,7 @@ function createDevUpdateHarness(oldGhost: InstalledGhost) {
     pluginRetirement: harness.pluginRetirement,
     getActiveAppSession: () => OWNER,
     inspectDevelopmentPackage: vi.fn(async () => ({ manifest: oldGhost.manifest, packageSha256: 'b'.repeat(64) })),
-    resolveDevelopmentPackageConsent: vi.fn(async () => ({ state: 'approved' })),
-    assertGhostInstallConsent: vi.fn(),
+    resolveDevelopmentPackageConsent: vi.fn(async () => ({ mode: 'unprompted' })),
     spawnIfResident,
     notifyHostRosterChanged,
     findGhostForInstanceId: (id: string) => id === installedGhostStoragePart(installed) ? installed : undefined,
@@ -220,10 +223,10 @@ describe('dev 目录同步更新的运行实例代次', () => {
     expect(harness.log.warn).toHaveBeenCalledExactlyOnceWith('ghost wake blocked', {
       ghostId: INSTANCE_KEY, blockedReason: PLUGIN_LIFECYCLE_INVALIDATED,
     });
-    expect(manager.update).toHaveBeenCalledExactlyOnceWith('/tmp/dev.cindy', {
+    expect(manager.update).toHaveBeenCalledExactlyOnceWith('/tmp/dev.cindy', expect.objectContaining({
       expectedInstalledApproval: ghostInstallApprovalToken(oldGhost.approval),
       expectedPackageSha256: 'b'.repeat(64),
-    });
+    }));
 
     const oldPartition = ownerScopedGhostPartitionForInstalledGhost(oldGhost, OWNER);
     const newPartition = ownerScopedGhostPartitionForInstalledGhost(updatedGhost, OWNER);
@@ -270,6 +273,101 @@ describe('dev 目录同步更新的运行实例代次', () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ state: 'running' });
   });
+});
+
+it('persists approved shared session header actions and automatically updates panel.js without a new grant', async () => {
+  const workDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cindy-dev-update-')));
+  const sourceDir = path.join(workDir, 'source');
+  const runtimeId = mekaDevRuntimeId('meka-dev-header-fixture');
+  const instanceKey = `_root__${runtimeId}`;
+  const manager = new GhostManager({
+    getRootDir: () => path.join(workDir, 'ghosts'),
+    mutateSnapshot: ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir),
+  });
+  const current = () => manager.findInstalledInstance(instanceKey);
+  const order: string[] = [];
+  const { runtime, pluginRetirement } = createRuntimeHarness(current, order);
+  const spawnIfResident = vi.fn((ghost: InstalledGhost) => runtime.spawn(ghost));
+  const operations = createGhostProductionCallbacks<{
+    inspectDevelopmentPackage: (file: string) => Promise<InspectedGhostPackage>;
+    installDevelopmentPackage: MekaDevPluginManagerDeps['installPackage'];
+    updateDevelopmentPackage: MekaDevPluginManagerDeps['updatePackage'];
+  }>({
+    functions: ['throwInstallError'],
+    variables: ['inspectDevelopmentPackage', 'resolveDevelopmentPackageConsent', 'installDevelopmentPackage', 'updateDevelopmentPackage'],
+  })({
+    manager, runtime, pluginRetirement, spawnIfResident, obtainGhostInstallConsent,
+    getActiveAppSession: () => OWNER,
+    rejectReservedGhostId: () => {}, rejectUnauthorizedTokenBroker: () => {},
+    throwIpcError: (code: string, message: string): never => { throw new Error(`${code}: ${message}`); },
+    installAndDock: createDesktopGhostPackageInstaller({
+      reject: ({ reason }) => { throw new Error(reason); },
+      startIfResident: spawnIfResident, rememberAddition() {}, bindUsage: async () => {}, warn() {},
+    }),
+    ...lifecycleHarness(order).deps,
+  });
+  const dev = new MekaDevPluginManager({
+    getRegistryPath: () => path.join(workDir, 'registry.json'),
+    getTempRoot: () => path.join(workDir, 'packages'),
+    captureOwnerLease: () => ({ acquire: () => () => {} }),
+    packDirectory: (dir, { outputDir }) => packMekaDevPluginSource(dir, { outputDir, forbiddenRootDirs: [] }),
+    inspectPackage: operations.inspectDevelopmentPackage,
+    installPackage: operations.installDevelopmentPackage,
+    updatePackage: operations.updateDevelopmentPackage,
+    uninstallPackage: async () => {},
+    isInstalled: (id) => Boolean(manager.findInstalledInstance(`_root__${id}`)),
+    readInstalledVersion: (id) => manager.findInstalledInstance(`_root__${id}`)?.manifest.version ?? null,
+    subscribe: async () => ({ unsubscribe: async () => {} }),
+    onContentReloaded: () => {},
+  });
+  const sourceManifest = (contexts: Array<'local' | 'shared-guest'>): GhostManifest => ({
+    schemaVersion: 3, minCindyVersion: '0.1.61', id: 'meka-dev-header-fixture',
+    name: 'Dev Header Fixture', version: '1.0.0', kind: 'chip', entry: 'main.js',
+    panel: { html: 'panel.html' }, tools: [{ name: 'submit_start', description: 'Submit review' }],
+    mcpApps: { host: { contributions: [{ id: 'submit', position: 'session.header', title: 'Submit', tool: 'submit_start', contexts }] } },
+  });
+  const writeManifest = (value: GhostManifest) => writeFile(path.join(sourceDir, 'ghost.json'), JSON.stringify(value));
+  const prompt = vi.fn(async () => true);
+  const policy = { mode: 'prompt', prompt, initiator: 'user', origin: 'local-file' } as const;
+  try {
+    await mkdir(sourceDir);
+    await writeManifest(sourceManifest(['local']));
+    await writeFile(path.join(sourceDir, 'main.js'), 'globalThis.fixture = true;');
+    await writeFile(path.join(sourceDir, 'panel.html'), '<!doctype html><script src="panel.js"></script>');
+    await writeFile(path.join(sourceDir, 'panel.js'), 'globalThis.panelVersion = 1;');
+    const installed = await dev.install(sourceDir, (await dev.inspect(sourceDir)).packageSha256, policy);
+    expect(installed.item.runtimeId).toBe(runtimeId);
+    expect(runtime.stateOf(instanceKey)).toBe('running');
+    const originalReceipt = manager.readApprovedInstallReceipt(instanceKey);
+
+    await writeManifest(sourceManifest(['local', 'shared-guest']));
+    await expect(dev.syncNow(runtimeId, { mode: 'automatic' })).rejects.toBeInstanceOf(GhostInstallConsentRequiredError);
+    expect(manager.readApprovedInstallReceipt(instanceKey)).toEqual(originalReceipt);
+    expect(runtime.stateOf(instanceKey)).toBe('running');
+
+    const { ghost: approved } = await dev.syncNow(runtimeId, policy);
+    const stamps = declaredSessionHeaderActions(approved.manifest).map(({ stamp }) => stamp);
+    expect(stamps).toHaveLength(1);
+    const approvedReceipt = manager.readApprovedInstallReceipt(instanceKey);
+    expect(approvedReceipt).toMatchObject({ approvedSessionHeaderActions: stamps });
+    expect(runtime.isRunningInstall(approved)).toBe(true);
+
+    prompt.mockClear();
+    const updatedPanel = 'globalThis.panelVersion = 2;';
+    await writeFile(path.join(sourceDir, 'panel.js'), updatedPanel);
+    await expect(dev.syncRegistered()).resolves.toMatchObject([{ runtimeId, status: 'watching' }]);
+    expect(prompt).not.toHaveBeenCalled();
+    const updatedReceipt = manager.readApprovedInstallReceipt(instanceKey);
+    expect(updatedReceipt).toMatchObject({ approvedSessionHeaderActions: stamps });
+    expect(updatedReceipt?.revision).not.toBe(approvedReceipt?.revision);
+    const updated = current();
+    expect(updated && runtime.isRunningInstall(updated)).toBe(true);
+    expect(await readFile(path.join(approved.dir, 'panel.js'), 'utf8')).toBe(updatedPanel);
+  } finally {
+    await dev.suspend();
+    runtime.destroyAll();
+    await rm(workDir, { recursive: true, force: true });
+  }
 });
 
 type KvStore = {
