@@ -7,7 +7,7 @@ import { toast } from '@/lib/toast';
 
 import type { MekaPersonPickerRequest, MekaPickedPerson, MekaReviewDesktopSubmitBridge,
   MekaReviewOwnerApprovalRequest, MekaReviewReviewerOption } from '../../../shared/meka-review-submit';
-import { MekaReviewDiagnosticsDialog } from './MekaReviewDiagnosticsDialog';
+import { MekaReviewDiagnosticsDialog, type MekaReviewDiagnosticsNavigation } from './MekaReviewDiagnosticsDialog';
 import { MekaPersonPickerDialog, reviewerEmail } from './MekaReviewReviewerPickerDialog';
 import { MekaReviewSubmitDialog } from './MekaReviewSubmitDialog';
 import { useMekaReviewAsyncTasks } from './asyncTasks';
@@ -102,7 +102,7 @@ function PersonPickerRequestDialog({ request, bridge, onFinish }: {
   />;
 }
 
-export function MekaReviewSubmitDialogHost(): JSX.Element {
+export function MekaReviewSubmitDialogHost({ navigation }: { navigation?: MekaReviewDiagnosticsNavigation }): JSX.Element {
   const { t } = useTranslation();
   const [target, setTarget] = useState<OpenMekaReviewDialogPayload | null>(null);
   const [diagnosticsTarget, setDiagnosticsTarget] = useState<OpenMekaReviewDialogPayload | null>(null);
@@ -183,6 +183,7 @@ export function MekaReviewSubmitDialogHost(): JSX.Element {
       key={JSON.stringify([diagnosticsTarget.sessionId, diagnosticsTarget.deviceId ?? null])}
       sessionId={diagnosticsTarget.sessionId}
       deviceId={diagnosticsTarget.deviceId}
+      navigation={navigation}
       nested={target !== null}
       onClose={() => setDiagnosticsTarget(null)}
     />}

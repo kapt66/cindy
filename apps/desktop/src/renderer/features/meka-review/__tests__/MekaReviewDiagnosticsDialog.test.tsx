@@ -61,6 +61,27 @@ afterEach(() => {
 });
 
 describe('MekaReviewDiagnosticsDialog', () => {
+  it('runs a managed recovery command and displays the freshly collected automation health', async () => {
+    const bridge = setup();
+    const initial: MekaReviewDiagnosticsReport = { ...report, scope: 'local', bottlenecks: [{
+      severity: 'warning', code: 'AUTOMATION_MISSING', title: 'Automation missing', evidence: 'No schedule', suggestion: 'Create it',
+      recoveryAction: { kind: 'ensure_managed_automation', label: 'Repair' },
+    }] };
+    const repaired: MekaReviewDiagnosticsReport = { ...initial, bottlenecks: [], sections: { ...initial.sections, managedAutomation: {
+      status: 'ok', durationMs: 5, data: { status: 'healthy', scheduleId: 'schedule-1', name: 'Local check', presetVersion: 1,
+        expectedPresetVersion: 1, issues: [], model: { agentKind: 'codex', model: 'default-model', providerId: 'provider', valid: true },
+        eventSource: { plugin: 'meka-workspace', state: 'listening', subscribed: true }, recentRuns: [], consecutiveFailures: 0 },
+    } } };
+    bridge.diagnose.mockResolvedValueOnce(initial).mockResolvedValueOnce(repaired);
+    render(<MekaReviewDiagnosticsDialog nested={false} sessionId={null} onClose={vi.fn()} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'mekaReviewSubmit.diagAutomationRepair' }));
+    expect(await screen.findByText('default-model')).toBeDefined();
+    expect(bridge.diagnose).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      managedAutomation: { action: 'ensure_managed_automation', managedKey: 'local_check' },
+    }));
+    expect(screen.queryByText('Automation missing')).toBeNull();
+  });
+
   it('collects the report on open and shows severity, status, duration and optional guest details', async () => {
     const bridge = setup();
     const user = userEvent.setup();

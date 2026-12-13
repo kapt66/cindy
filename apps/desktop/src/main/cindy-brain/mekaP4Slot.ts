@@ -3,6 +3,8 @@ import { z } from 'zod';
 import type { GhostPsbWorkspaceBinding } from '@cindy/plugin-protocol';
 import type { MekaPersonPickerOptions, MekaPersonPickerResult, MekaReviewChangedFile } from '../../shared/meka-review-submit.js';
 import type { MekaReviewDiagnosticsReport, MekaReviewDiagnosticsRequest } from '../../shared/meka-review-diagnostics.js';
+import { MEKA_MANAGED_AUTOMATION_ACTIONS, type MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
+import { MekaManagedAutomationError, runMekaManagedAutomation } from './mekaManagedAutomation.js';
 import { isIpcError, type MekaReviewErrorCode } from '../../shared/ipc-errors.js';
 import type { McprReviewSnapshot } from '../meka-psb/mcprReviewProvider.js';
 import { P4CliDiagnostic } from '../meka-p4-host/p4CliDiscovery.js';
@@ -35,6 +37,7 @@ export interface MekaP4CheckBinding {
   }>;
 }
 export interface MekaP4SlotDeps {
+  managedAutomation?(request: MekaManagedAutomationRequest): ReturnType<typeof runMekaManagedAutomation>;
   authorize(ghostId: string, callId: string | undefined, request: MekaP4WorkspaceRequest): Promise<MekaP4Authorization | null>;
   readSessionBinding?(sessionId: string, callId?: string): Promise<MekaP4SessionBinding | null>;
   readFocusedSession?(): Promise<MekaP4FocusedSession | null>;
@@ -142,6 +145,11 @@ type MekaReviewAgentDiagnostics = Pick<MekaReviewDiagnosticsReport, 'schemaVersi
 };
 
 const requestSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('capabilities') }),
+  z.strictObject({ action: z.literal('inspect_managed_automation'), managedKey: z.literal('local_check'), callId }),
+  z.strictObject({ action: z.literal('ensure_managed_automation'), managedKey: z.literal('local_check'), syncDefaultModel: z.boolean().optional(), callId }),
+  z.strictObject({ action: z.literal('toggle_managed_automation'), managedKey: z.literal('local_check'), enabled: z.boolean(), callId }),
+  z.strictObject({ action: z.literal('open_managed_automation_runs'), managedKey: z.literal('local_check'), callId }),
   z.strictObject({ action: z.literal('focused_session') }),
   z.strictObject({ action: z.literal('review_origin_capability'), sessionId, callId }),
   z.strictObject({ action: z.literal('review_run_binding'), runId }),
@@ -177,7 +185,8 @@ const requestSchema = z.discriminatedUnion('action', [
 export type MekaP4HostRequest = z.infer<typeof requestSchema>;
 type MekaP4WorkspaceRequest = Exclude<MekaP4HostRequest, {
   action: 'session_binding' | 'focused_session' | 'review_origin_capability' | 'review_run_binding' | 'collect_candidate_workspaces' | 'scan_candidate_changes' | 'open_review_dialog' |
-    'diagnose_review' | 'open_review_diagnostics' | 'diagnostics_snapshot_reply' | 'repush_mcpr_review' | 'pick_person';
+    'diagnose_review' | 'open_review_diagnostics' | 'diagnostics_snapshot_reply' | 'repush_mcpr_review' | 'pick_person' |
+    'capabilities' | MekaManagedAutomationRequest['action'];
 }>;
 const failure = (code: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'CANCELLED' | 'P4_FAILED' | 'MEKA_REVIEW_UNAVAILABLE' | 'LOCAL_FIX_DIGEST_DRIFT' | 'LOCAL_FIX_SCOPE_VIOLATION', message: string) =>
   ({ ok: false as const, code, message });
@@ -260,6 +269,21 @@ export async function handleMekaP4HostRequest(deps: MekaP4SlotDeps, ghostId: str
   const parsed = requestSchema.safeParse(payload);
   if (!parsed.success) return failure('INVALID_REQUEST', 'Invalid P4 host request');
   const request = parsed.data;
+  if (request.action === 'capabilities') {
+    return { ok: true as const, result: { actions: deps.managedAutomation ? MEKA_MANAGED_AUTOMATION_ACTIONS : [] } };
+  }
+  if ('managedKey' in request) {
+    const { callId: originCallId, ...action } = request;
+    if (!deps.managedAutomation || (originCallId !== undefined && action.action !== 'inspect_managed_automation'))
+      return failure('PERMISSION_DENIED', 'Managed automation changes require a panel click');
+    try {
+      return { ok: true as const, result: await deps.managedAutomation(action) };
+    } catch (error) {
+      return error instanceof MekaManagedAutomationError
+        ? { ok: false as const, code: error.code, message: error.message }
+        : failure('MEKA_REVIEW_UNAVAILABLE', 'Managed automation is unavailable');
+    }
+  }
   const cancelled = () => failure('CANCELLED', 'Workspace authorization expired');
   const updatesReview = request.action === 'prepare_cl' || request.action === 'shelve_for_review' || request.action === 'repush_mcpr_review';
   const localFix = updatesReview && request.source === 'local_fix';

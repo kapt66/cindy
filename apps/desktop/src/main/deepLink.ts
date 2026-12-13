@@ -44,6 +44,7 @@ export type DeepLinkPayload =
   | { type: 'plugin'; pluginId: string }
   | { type: 'local-plugin-share'; snapshotId: string }
   | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string }
+  | { type: 'schedule-history'; scheduleId: string }
   | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
   | { type: 'project'; workingDir: string }
   | { type: 'new-session'; workingDir: string }

@@ -4564,3 +4564,27 @@ PSB 工作区 → Codex → Cindy Meka 型号 → 发送」，确认真实 Conne
 
 **与上游的关系**：刻意新增（Meka 私有安全边界）。上游没有 PSB transport 与 Meka 托管来源；
 上游同步时按本项验收，不得让远端／共享输入重新可达，也不得把该守卫扩大到其它 PSB 会话。
+
+### WL-36 Meka 托管本地初检自动化（2026-12-13）
+
+**宿主契约**。已批准且声明 `local_check.pending` 的 `meka-workspace` 可调用
+`cindy.request({ kind: 'meka-p4', action: 'capabilities' })`，读取 `result.actions` 核验支持情况。
+下面四个动作均需 `managedKey: 'local_check'`，成功回包为 `{ ok: true, result }`。
+
+| 动作 | 可选或额外参数 | `result` |
+|---|---|---|
+| `inspect_managed_automation` | `callId?` | 健康快照，包含 `status`、`scheduleId`、`name`、预设版本、`issues`、`model`、`eventSource`、最近三次运行及其中连续失败数 |
+| `ensure_managed_automation` | `syncDefaultModel?: boolean` | 创建、认领或修复后的健康快照 |
+| `toggle_managed_automation` | 必填 `enabled: boolean` | 暂停或恢复后的健康快照 |
+| `open_managed_automation_runs` | 无 | `{ opened: true, scheduleId }`，主窗口在自动化页定位该任务 |
+
+**写入边界**。后三个动作拒绝 `callId`，并消费本机该插件面板的一次可信点击。主进程核验当前账号、安装回执和真实
+`installedGhostStoragePart`，按账号与托管键串行写入。配置保存 schedule ID、安装实例、预设版本和提示词摘要，
+沿用调度器存储。使用单一、精确匹配旧自动化时认领。已记录的旧实例可重绑，变为其他事件的任务受保护。
+创建采用本机事件触发、对话型 AI 任务、每次新会话、无事务时静默的版本 1 预设。保留健康模型，显式同步或模型失效时解析并校验默认路由。
+无可用模型返回 `NO_AVAILABLE_MODEL`，匹配多个旧任务返回 `MANAGED_AUTOMATION_AMBIGUOUS`。
+
+**诊断与验证**。本机报告包含自动化健康和 MCPR / GitLab 探针。GitLab 只用已配置主机的对应凭证验证，
+未配置或无法探测时记为未验证。共享访客不采集这两项。本机原生诊断中的修复操作执行后自动重新采集。
+定向用例覆盖健康四态、并发创建、认领、模型同步、插件实例漂移、切换、权限限制及诊断复检。
+真实 PSB / MCPR / GitLab 与 Desktop 实机验证待联调。

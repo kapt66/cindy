@@ -930,6 +930,7 @@ export function MainLayout() {
     (
       payload:
         | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string }
+        | { type: 'schedule-history'; scheduleId: string }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
         | { type: 'project'; workingDir: string }
         | { type: 'new-session'; workingDir: string }
@@ -1008,6 +1009,10 @@ export function MainLayout() {
       }
       if (payload.type === 'session') {
         navigateToSession(payload.id, payload.messageClientId, payload.islandEntryId, payload.deviceId);
+        return;
+      }
+      if (payload.type === 'schedule-history') {
+        navigate(`/cc-agent/scheduled?focus=${encodeURIComponent(payload.scheduleId)}`);
         return;
       }
       if (payload.type === 'project') {

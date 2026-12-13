@@ -181,6 +181,7 @@ import {
   onSubscribedEventPluginsChanged,
   onPluginEventSubscriptionsChanged,
   pluginEventSourceStatus,
+  pluginEventSubscriptionsFor,
   setPluginRuntimeProbe,
   subscribedEventPluginIds,
 } from '../scheduler-host/webhook/pluginEvents.js';
@@ -581,7 +582,11 @@ import { GhostConnectionManager, normalizeGhostConnectionHost } from './ghostCon
 import { getResolvedMainLocale, rawMainString, t } from '../i18n.desktop.js';
 import { refreshGhostLocalizationIfChanged } from './ghostLocalizationRefresh.js';
 import type { SupportedLocale } from '../../shared/locale.js';
-import { getDeepLinkMainWindow, openMainWindowPluginEngineSettings, openMainWindowSession } from '../deepLink.js';
+import { focusMainWindow, getDeepLinkMainWindow, openMainWindowPluginEngineSettings, openMainWindowSession, sendWindowDeepLink } from '../deepLink.js';
+import { redactMekaReviewDiagnosticText } from '../meka-psb/mekaReviewEventRing.js';
+import { MEKA_MANAGED_AUTOMATION_ACTIONS, type MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
+import { LOCAL_CHECK_EVENT, MekaManagedAutomationError, readManagedAutomationRecord, runMekaManagedAutomation, writeManagedAutomationRecord,
+  type MekaManagedAutomationDeps } from './mekaManagedAutomation.js';
 import { reconcileGhostSkillLinks, removeGhostSkillLinksForRoots, ghostSkillPluginRoot } from './skillSlot.js';
 import { diagnoseScheduleHookPlugin } from './scheduleHookPluginDiagnosis.js';
 import type { PluginSkillProjectionRemapTarget } from '../scheduler-host/hookCommandCore.js';
@@ -3454,6 +3459,76 @@ export async function readMekaWorkspaceReviewCapability(sessionId: string, isCur
 
 const mekaPersonPicker = new MekaPersonPickerBridge();
 
+function canManageLocalCheckAutomation(instance: string) {
+  const ghost = findGhostForInstanceId(instance);
+  return !!ghost?.enabled && installedGhostStoragePart(ghost) === instance &&
+    ghost.manifest.routineEvents?.events.some(({ type }) => type === LOCAL_CHECK_EVENT) === true;
+}
+
+type LocalCheckAutomationRuntime = Pick<MekaManagedAutomationDeps, 'resolveDefault' | 'modelVerdict' | 'broadcast'> & {
+  getScheduler(): MekaManagedAutomationDeps['scheduler'] | null;
+  getPreferredAgent(): string | undefined;
+};
+
+let localCheckAutomationRuntime: LocalCheckAutomationRuntime | undefined;
+
+export function setLocalCheckAutomationRuntime(runtime: LocalCheckAutomationRuntime): void {
+  localCheckAutomationRuntime = runtime;
+}
+
+export async function runLocalCheckAutomation(request: MekaManagedAutomationRequest, authorized: () => boolean, instance?: string) {
+  const owner = ghostOwnerScope.capture();
+  const ownerScopeKey = activeOwnerScopeKey();
+  const account = getActiveAppSession();
+  const db = getCurrentDbClientSnapshot();
+  const runtime = localCheckAutomationRuntime;
+  const scheduler = runtime?.getScheduler();
+  const unavailable = () => new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
+  if (!authorized() || !account.dataOwnerId || !runtime || !scheduler || db?.userId !== account.dataOwnerId || isAppSessionBoundaryPending()) throw unavailable();
+  const approved = (id: string) => {
+    const approval = readMekaP4InstalledApproval(id);
+    return approval?.id === 'meka-workspace' && canManageLocalCheckAutomation(id)
+      && isGhostAvailableForActiveSession(id) ? approval : null;
+  };
+  const pluginId = instance ?? getGhostManager().list().map(installedGhostStoragePart)
+    .toSorted((a, b) => Number(pluginEventSourceStatus(b).state === 'listening') - Number(pluginEventSourceStatus(a).state === 'listening'))
+    .find(id => approved(id));
+  const revision = pluginId && approved(pluginId)?.revision;
+  const ghost = pluginId && findGhostForInstanceId(pluginId);
+  if (!pluginId || !revision || !ghost) throw unavailable();
+  const assertCurrent = () => {
+    if (!authorized() || isAppSessionBoundaryPending() || !ghostOwnerScope.isStable(owner) ||
+        getCurrentDbClientSnapshot() !== db || runtime.getScheduler() !== scheduler ||
+        approved(pluginId)?.revision !== revision) throw unavailable();
+  };
+  const file = ownerScopedUserDataPath('meka-managed-automation', 'local_check.json');
+  return runMekaManagedAutomation({
+    ownerScopeKey, pluginId, ghostId: ghost.manifest.id, namespace: ghost.namespace,
+    namespacePending: !hasDeliveryNamespace(ghost), preferredAgent: runtime.getPreferredAgent(),
+    assertCurrent, scheduler,
+    readRecord: () => readManagedAutomationRecord(file),
+    writeRecord: record => { assertCurrent(); writeManagedAutomationRecord(file, record); },
+    resolveDefault: runtime.resolveDefault,
+    modelVerdict: runtime.modelVerdict,
+    eventSource: () => ({ ...pluginEventSourceStatus(pluginId),
+      subscribed: pluginEventSubscriptionsFor(pluginId).some(item => item.events?.includes(LOCAL_CHECK_EVENT)) }),
+    recoverEventSource: async () => {
+      assertCurrent();
+      if (pluginEventSourceStatus(pluginId).state === 'stopped') spawnIfResident(ghost);
+      const message: GhostPipeRoutineSubscriptions = { type: 'routine-subscriptions', subscriptions: pluginEventSubscriptionsFor(pluginId) };
+      sendToGhostLogic(pluginId, message);
+    },
+    summarizeRunError: error => redactMekaReviewDiagnosticText(error, undefined, 300),
+    broadcast: runtime.broadcast,
+    openRuns: scheduleId => {
+      assertCurrent();
+      if (!sendWindowDeepLink(getDeepLinkMainWindow(), { type: 'schedule-history', scheduleId })) return false;
+      focusMainWindow();
+      return true;
+    },
+  }, request);
+}
+
 function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: () => boolean, authorizedReviewSessionId?: string,
   nativeReviewCapability?: true) {
   const owner = ghostOwnerScope.capture();
@@ -3473,8 +3548,10 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
   const scope = readMekaPsbModelScope(psb);
   const action = mekaObject(payload)?.action;
   const diagnostic = action === 'diagnose_review' || action === 'open_review_diagnostics' || action === 'diagnostics_snapshot_reply';
+  const managed = action === 'capabilities' || MEKA_MANAGED_AUTOMATION_ACTIONS.some(name => name === action);
   const current = () => {
     if (!ownerCurrent()) return false;
+    if (managed) return true;
     const latest = readMekaPsbModelScope(psb);
     if ('key' in scope) return 'key' in latest && latest.key === scope.key;
     return diagnostic && !('key' in latest);
@@ -3515,6 +3592,9 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
   return dispatchMekaP4HostRequest({
     ...createMekaReviewWorkspaceHost(current, db), authorizedReviewSessionId, nativeReviewCapability,
     approvedPlugin: instance => current() ? readMekaP4InstalledApproval(instance) : null,
+    canManageAutomation: instance => !authorizedReviewSessionId && canManageLocalCheckAutomation(instance),
+    consumeManagedAutomationGesture: instance => getGhostErrandSlot().consumeUserGesture(instance),
+    managedAutomation: (instance, request, current) => runLocalCheckAutomation(request, current, instance),
     callSession: getPluginTaskSourceSessionId,
     reviewCallSession: (instance, callId, revision) =>
       dispatcherSingleton?.pendingCallSessionIdFor(instance, callId, revision) ?? null,
@@ -3535,7 +3615,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
     },
     openReviewDiagnostics: sessionId => openDialog('meka-review-submit:diagnostics-requested', sessionId),
     diagnoseReview: collectDiagnostics && (async (input, snapshot) => {
-      const report = await collectDiagnostics(input, current, { pluginSnapshot: snapshot });
+      const report = await collectDiagnostics(input, current, { pluginSnapshot: snapshot, pluginInstance: id });
       const markdown = formatMekaReviewDiagnosticsForAgent(report);
       const sections = Object.fromEntries(Object.entries(report.sections).map(([name, section]) =>
         [name, { status: section.status, durationMs: section.durationMs }]));
@@ -3578,7 +3658,7 @@ function routeMekaP4PluginRequest(id: string, payload: unknown, senderCurrent: (
 type MekaReviewDiagnosticsCollector = (
   input: MekaReviewDiagnosticsRequest,
   authorized: () => boolean,
-  options: { pluginSnapshot?: MekaReviewPluginSnapshot },
+  options: { pluginSnapshot?: MekaReviewPluginSnapshot; pluginInstance?: string },
 ) => Promise<MekaReviewDiagnosticsReport>;
 let mekaReviewDiagnosticsCollector: MekaReviewDiagnosticsCollector | undefined;
 
@@ -7880,6 +7960,10 @@ export function resolveMekaGitlabToken(host: string): string | null {
     CINDY_GITLAB_CONNECTION_KEY,
     host,
   );
+}
+
+export function listMekaGitlabCredentialHosts(): string[] {
+  return getGhostConnectionManager().hostsOf(CINDY_GITLAB_GHOST_ID, CINDY_GITLAB_CONNECTION_KEY);
 }
 
 function captureGhostNetworkRequestGuard(ghostId: string): () => void {

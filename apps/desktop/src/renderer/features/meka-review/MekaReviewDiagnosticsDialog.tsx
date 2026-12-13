@@ -1,25 +1,35 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronRight, Clipboard, Download, RotateCw } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 
-import type { MekaReviewDiagnosticsReport } from '../../../shared/meka-review-diagnostics';
+import type { MekaReviewAutomationCommand, MekaReviewDiagnosticsReport, MekaReviewRecoveryKind } from '../../../shared/meka-review-diagnostics';
 import { formatMekaReviewDetail } from './errorFormatting';
 import { PICKER_TITLE } from './types';
+
+export interface MekaReviewDiagnosticsNavigation {
+  subscribe(listener: () => void): () => void;
+  getPage(): string | null;
+  goTo(path: string, state?: { returnTo: string }): void;
+}
+
+const noNavigation = { subscribe: () => () => undefined, getPage: () => null, goTo: () => undefined };
 
 interface MekaReviewDiagnosticsDialogProps {
   sessionId: string | null;
   deviceId?: string | null;
   nested: boolean;
   onClose: () => void;
+  navigation?: MekaReviewDiagnosticsNavigation;
 }
 
 type Collection =
@@ -33,16 +43,29 @@ const SEVERITY_ORDER = { critical: 0, warning: 1, info: 2 };
 const DANGER = 'text-[var(--text-danger)]';
 const WARNING = 'text-[var(--warning-fg)]';
 
-export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClose }: MekaReviewDiagnosticsDialogProps) {
+export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClose, navigation = noNavigation }: MekaReviewDiagnosticsDialogProps) {
   const { t } = useTranslation();
   const bridge = window.electronAPI?.mekaReviewSubmit;
+  const currentPage = useSyncExternalStore(navigation.subscribe, navigation.getPage);
   const [collection, setCollection] = useState<Collection>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
+  const [recoveryVisit, setRecoveryVisit] = useState<{ returnPage: string; departed: boolean } | null>(null);
   const [exporting, setExporting] = useState(false);
+  const nextCommand = useRef<MekaReviewAutomationCommand>(undefined);
   const abortCollection = useRef<() => void>(undefined);
   const opener = useRef<HTMLElement | null>(null);
   const loading = collection.status === 'loading';
   const report = collection.status === 'success' ? collection.report : undefined;
+  const acceptReport = useStableCallback((report: MekaReviewDiagnosticsReport, command?: MekaReviewAutomationCommand) => {
+    setCollection({ status: 'success', report });
+    if (report.managedAutomationError) {
+      toast.error(report.managedAutomationError === 'NO_AVAILABLE_MODEL'
+        ? t('mekaReviewSubmit.diagAutomationNoModel')
+        : t('mekaReviewSubmit.diagAutomationActionFailed'));
+    } else if (command?.action === 'open_managed_automation_runs') {
+      onClose();
+    }
+  });
 
   useEffect(() => {
     const diagnose = bridge?.diagnose;
@@ -74,9 +97,12 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     void Promise.resolve().then(() => {
       controller.signal.throwIfAborted();
       dispatched = true;
-      return diagnose({ sessionId, deviceId, requestId, includeLogs: true });
-    }).then((report) => {
-      if (pending) setCollection({ status: 'success', report });
+      const managedAutomation = nextCommand.current;
+      nextCommand.current = undefined;
+      return diagnose({ sessionId, deviceId, requestId, includeLogs: true, ...(managedAutomation && { managedAutomation }) })
+        .then(report => ({ report, command: managedAutomation }));
+    }).then(({ report, command }) => {
+      if (pending) acceptReport(report, command);
     }, (cause: unknown) => {
       if (pending) setCollection({ status: 'error', cause });
     }).finally(() => {
@@ -87,9 +113,21 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
       abortCollection.current = undefined;
       stop();
     };
-  }, [attempt, bridge, deviceId, sessionId]);
+  }, [acceptReport, attempt, bridge, deviceId, sessionId]);
 
-  const rerun = () => {
+  useEffect(() => {
+    if (!recoveryVisit) return;
+    if (currentPage !== recoveryVisit.returnPage && !recoveryVisit.departed) {
+      setRecoveryVisit({ ...recoveryVisit, departed: true });
+    } else if (currentPage === recoveryVisit.returnPage && recoveryVisit.departed) {
+      setRecoveryVisit(null);
+      setCollection({ status: 'loading' });
+      setAttempt(value => value + 1);
+    }
+  }, [currentPage, recoveryVisit]);
+
+  const rerun = (command?: MekaReviewAutomationCommand) => {
+    nextCommand.current = command;
     setCollection({ status: 'loading' });
     setAttempt((value) => value + 1);
   };
@@ -110,7 +148,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
           toast.error(failureMessage);
         }
       } else {
-        await navigator.clipboard.writeText(action === 'markdown' ? report.markdown : JSON.stringify(report, null, 2));
+        await window.navigator.clipboard.writeText(action === 'markdown' ? report.markdown : JSON.stringify(report, null, 2));
         toast.success(action === 'markdown'
           ? t('mekaReviewSubmit.diagCopiedMarkdown', '已复制 Markdown 诊断报告')
           : t('mekaReviewSubmit.diagCopiedJson', '已复制 JSON 诊断报告'));
@@ -145,7 +183,52 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
     pluginRuntime: t('mekaReviewSubmit.diagPlugin', '插件运行状态'),
     psbRuns: t('mekaReviewSubmit.diagPsbRuns', 'PSB 提审单'),
     guestLocal: t('mekaReviewSubmit.diagGuestLocal', '共享访客本地状态'),
+    managedAutomation: t('mekaReviewSubmit.diagAutomationTitle'),
+    mcprAndGit: t('mekaReviewSubmit.diagConnectivity'),
   } satisfies Record<keyof MekaReviewDiagnosticsReport['sections'], string>;
+  const automation = report?.sections.managedAutomation?.data;
+  const automationStatusLabels = {
+    missing: t('mekaReviewSubmit.diagAutomationMissing'),
+    disabled: t('mekaReviewSubmit.diagAutomationDisabled'),
+    unhealthy: statusLabels.error,
+    healthy: statusLabels.ok,
+  };
+  const recoveryLabels: Record<MekaReviewRecoveryKind, string> = {
+    ensure_managed_automation: t('mekaReviewSubmit.diagAutomationRepair'),
+    open_automation_runs: t('mekaReviewSubmit.diagAutomationRuns'),
+    open_model_settings: t('mekaReviewSubmit.diagAutomationModelSettings'),
+    open_plugin_settings: t('mekaReviewSubmit.diagPluginSettings'),
+    relogin: t('mekaReviewSubmit.diagRelogin'),
+    retry_diagnostics: t('mekaReviewSubmit.diagRerun', '重新诊断'),
+  };
+  const recoveryRoutes = {
+    open_model_settings: '/settings?tab=providers',
+    open_plugin_settings: '/plugins',
+    relogin: '/add-account',
+  } as const;
+  const openRuns = () => rerun({ action: 'open_managed_automation_runs', managedKey: 'local_check' });
+  const ensureAutomation = (syncDefaultModel?: boolean) => rerun({
+    action: 'ensure_managed_automation', managedKey: 'local_check', ...(syncDefaultModel && { syncDefaultModel }),
+  });
+  const toggleAutomation = () => {
+    if (!automation?.scheduleId) return;
+    const enabled = automation.status === 'disabled';
+    if (enabled && automation.issues.some(issue => issue === 'MODEL_UNAVAILABLE' || issue === 'PRESET_OUTDATED' || issue === 'TRIGGER_MISMATCH')) {
+      ensureAutomation();
+    } else {
+      rerun({ action: 'toggle_managed_automation', managedKey: 'local_check', enabled });
+    }
+  };
+  const runRecovery = (kind: MekaReviewRecoveryKind) => {
+    if (kind === 'ensure_managed_automation') return ensureAutomation();
+    if (kind === 'open_automation_runs') return openRuns();
+    if (kind === 'retry_diagnostics') return rerun();
+    if (!currentPage) return;
+    const destination = recoveryRoutes[kind];
+    if (destination === currentPage) return rerun();
+    setRecoveryVisit({ returnPage: currentPage, departed: false });
+    navigation.goTo(destination, kind === 'relogin' ? { returnTo: currentPage } : undefined);
+  };
   const ipcError = collection.status === 'error' ? extractIpcError(collection.cause) : null;
   const timedOut = collection.status === 'timeout' || ipcError?.code === 'MEKA_REVIEW_TIMEOUT' || ipcError?.code === 'DEVICE_LINK_TIMEOUT';
   const failure = timedOut ? t('mekaReviewSubmit.diagTimeout', '诊断超时，可重新诊断')
@@ -157,7 +240,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
   const layer = nested ? 'z-modal-nested' : 'z-modal';
 
   return (
-    <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog.Root open={!recoveryVisit} onOpenChange={(open) => { if (!open) onClose(); }}>
       <Dialog.Portal>
         <Dialog.Overlay className={cn('modal-scrim fixed inset-0', layer)} />
         <Dialog.Content
@@ -199,6 +282,10 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
                           <dt>{t('mekaReviewSubmit.diagEvidence', '证据')}</dt><dd>{item.evidence}</dd>
                           <dt>{t('mekaReviewSubmit.diagSuggestion', '建议')}</dt><dd>{item.suggestion}</dd>
                         </dl>
+                        {item.recoveryAction && !deviceId && <Button variant="secondary" size="sm"
+                          onClick={() => item.recoveryAction && runRecovery(item.recoveryAction.kind)}>
+                          {recoveryLabels[item.recoveryAction.kind]}
+                        </Button>}
                       </li>
                     ))}
                   </ul>
@@ -206,10 +293,44 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
                   {t('mekaReviewSubmit.diagNoBottlenecks', '未发现明显阻塞卡点')}
                 </p>}
               </section>
+              {automation && !deviceId && <section className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-14 font-medium text-[var(--text-primary)]">{sectionLabels.managedAutomation}</h3>
+                  <Badge tone="outline">{automationStatusLabels[automation.status]}</Badge>
+                </div>
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-12 text-[var(--text-secondary)]">
+                  <dt>{t('mekaReviewSubmit.diagAutomationModel')}</dt>
+                  <dd className={cn('break-words', automation.model?.valid === false && WARNING)}>
+                    {automation.model?.model ?? statusLabels.unavailable}
+                    {automation.model?.model && automation.model.valid === false && ' · ' + statusLabels.unavailable}
+                  </dd>
+                  <dt>{t('mekaReviewSubmit.diagAutomationEvent')}</dt>
+                  <dd>{automation.eventSource.state === 'listening' && automation.eventSource.subscribed ? statusLabels.ok :
+                    ['error', 'disconnected'].includes(automation.eventSource.state) ? statusLabels.error : statusLabels.unavailable}</dd>
+                </dl>
+                {!!automation.recentRuns.length && <ul aria-label={recoveryLabels.open_automation_runs} className="space-y-1 text-12 text-[var(--text-secondary)]">
+                  {automation.recentRuns.map(run => <li key={run.id} className="break-words">
+                    <time dateTime={new Date(run.firedAt).toISOString()}>{new Date(run.firedAt).toLocaleString()}</time>
+                    {' · '}{run.status}{run.errorMsg && ' · ' + run.errorMsg}
+                  </li>)}
+                </ul>}
+                <div className="flex flex-wrap gap-2">
+                  {automation.status !== 'healthy' && <Button variant="cta" size="sm" onClick={() => ensureAutomation()}>
+                    {recoveryLabels.ensure_managed_automation}
+                  </Button>}
+                  {automation.scheduleId && <>
+                    <Button variant="secondary" size="sm" onClick={() => ensureAutomation(true)}>{t('mekaReviewSubmit.diagAutomationSyncModel')}</Button>
+                    <Button variant="secondary" size="sm" onClick={toggleAutomation}>
+                      {automation.status === 'disabled' ? t('mekaReviewSubmit.diagAutomationEnable') : t('mekaReviewSubmit.diagAutomationPause')}
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={openRuns}>{recoveryLabels.open_automation_runs}</Button>
+                  </>}
+                </div>
+              </section>}
               <div className="divide-y divide-[var(--border-default)]">
                 {(Object.keys(sectionLabels) as (keyof typeof sectionLabels)[]).map((key) => {
                   const section = report.sections[key];
-                  if (!section) return null;
+                  if (!section || (key === 'managedAutomation' && automation)) return null;
                   const { status, durationMs, error, data } = section;
                   return <details key={key} className="group">
                     <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-md py-2 text-13 text-[var(--text-primary)]">
@@ -246,7 +367,7 @@ export function MekaReviewDiagnosticsDialog({ sessionId, deviceId, nested, onClo
             <div className="ml-auto flex flex-wrap gap-2">
               {loading ? <Button variant="secondary" size="sm" onClick={() => abortCollection.current?.()}>
                 {t('mekaReviewSubmit.diagCancel', '取消收集')}
-              </Button> : <Button variant="secondary" size="sm" disabled={exporting} onClick={rerun}>
+              </Button> : <Button variant="secondary" size="sm" disabled={exporting} onClick={() => rerun()}>
                 <RotateCw size={14} aria-hidden="true" />{t('mekaReviewSubmit.diagRerun', '重新诊断')}
               </Button>}
               <Dialog.Close asChild>

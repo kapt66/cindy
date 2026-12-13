@@ -241,12 +241,18 @@ function MakerBootstrap() {
   return null;
 }
 
+const mekaReviewDiagnosticsNavigation = {
+  subscribe: (listener: () => void) => router.subscribe(listener),
+  getPage: () => router.state.location.pathname + router.state.location.search,
+  goTo: (path: string, state?: { returnTo: string }) => { void router.navigate(path, { state }); },
+};
+
 function OwnerScopedRouter() {
   const { dataOwnerId, dataOwnerRecoveryEpoch, canEnterApp } = useAuth();
   const ownerKey = `${dataOwnerId ?? 'signed-out'}:${dataOwnerRecoveryEpoch}`;
   return (
     <PluginUiProvider enabled={canEnterApp} host={<Suspense fallback={null}><PluginUiHost /></Suspense>}>
-    {canEnterApp && <MekaReviewSubmitDialogHost key={ownerKey} />}
+    {canEnterApp && <MekaReviewSubmitDialogHost key={ownerKey} navigation={mekaReviewDiagnosticsNavigation} />}
     <MainViewHistoryProvider ownerKey={ownerKey} locationKey={router.state.location.key}>
       <CloudInstanceAccessProvider>
         <RouterProvider key={ownerKey} router={router} />

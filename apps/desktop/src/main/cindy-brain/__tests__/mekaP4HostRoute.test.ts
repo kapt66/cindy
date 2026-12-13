@@ -18,6 +18,7 @@ import { installedMarketManifestIdentity } from '../../plugin-market/installedMa
 import { readInstalledGhostManifestSnapshot } from '../../installedGhostManifest.js';
 import { PluginMarketLedger } from '../../plugin-market/ledger.js';
 import { loadConnectionAudienceResolver } from '../connectionAudienceResolver.js';
+import { MEKA_MANAGED_AUTOMATION_ACTIONS } from '../../../shared/meka-managed-automation.js';
 
 let directory: string;
 beforeEach(async () => { directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'meka-p4-route-'))); });
@@ -77,6 +78,48 @@ describe('Meka workspace diagnostics routing', () => {
     h.deps.approvedPlugin = () => ({ id: 'meka-p4', revision: 'receipt-1' });
     expect(await h.bridge.request(response)).toMatchObject({ code: 'PERMISSION_DENIED' });
     expect(acceptDiagnosticsSnapshot).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Meka managed automation routing', () => {
+  const request = { kind: 'meka-p4', managedKey: 'local_check' };
+  const reply = { opened: true, scheduleId: 'schedule-1' };
+
+  it('advertises the approved capability and allows inspection without consuming a panel gesture', async () => {
+    const managedAutomation = vi.fn(async () => reply);
+    const consumeManagedAutomationGesture = vi.fn(() => false);
+    const h = fixture({ managedAutomation, consumeManagedAutomationGesture, canManageAutomation: () => true });
+    await expect(h.bridge.request({ kind: 'meka-p4', action: 'capabilities' })).resolves.toEqual({
+      ok: true, result: { actions: MEKA_MANAGED_AUTOMATION_ACTIONS },
+    });
+    await expect(h.bridge.request({ ...request, action: 'inspect_managed_automation', callId: 'live' })).resolves.toMatchObject({ ok: true });
+    expect(consumeManagedAutomationGesture).not.toHaveBeenCalled();
+    expect(managedAutomation).toHaveBeenCalledExactlyOnceWith('verified-instance',
+      { managedKey: 'local_check', action: 'inspect_managed_automation' }, expect.any(Function));
+  });
+
+  it('rejects writes from LLM calls, requires a trusted gesture and rejects unknown managed keys', async () => {
+    const managedAutomation = vi.fn(async () => reply);
+    const gesture = vi.fn(() => false).mockReturnValueOnce(true);
+    const h = fixture({ managedAutomation, consumeManagedAutomationGesture: gesture, canManageAutomation: () => true });
+    const actions = [{ action: 'ensure_managed_automation', syncDefaultModel: true },
+      { action: 'toggle_managed_automation', enabled: true }, { action: 'open_managed_automation_runs' }];
+    for (const action of actions) {
+      await expect(h.bridge.request({ ...request, ...action, callId: 'live' })).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    }
+    await expect(h.bridge.request({ ...request, ...actions[0], managedKey: 'other' })).resolves.toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
+    expect(gesture).not.toHaveBeenCalled();
+    await expect(h.bridge.request({ ...request, ...actions[2] })).resolves.toEqual({ ok: true, result: reply });
+    await expect(h.bridge.request({ ...request, ...actions[0] })).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    expect(managedAutomation).toHaveBeenCalledOnce();
+  });
+
+  it.each([['meka-p4', true], ['meka-workspace', false]] as const)('rejects missing plugin authority or its own event declaration (%s, %s)', async (id, declared) => {
+    const managedAutomation = vi.fn(async () => reply);
+    const h = fixture({ managedAutomation, approvedPlugin: () => ({ id, revision: 'receipt' }), canManageAutomation: () => declared });
+    await expect(h.bridge.request({ kind: 'meka-p4', action: 'capabilities' })).resolves.toMatchObject({ ok: true, result: { actions: [] } });
+    await expect(h.bridge.request({ ...request, action: 'inspect_managed_automation' })).resolves.toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    expect(managedAutomation).not.toHaveBeenCalled();
   });
 });
 

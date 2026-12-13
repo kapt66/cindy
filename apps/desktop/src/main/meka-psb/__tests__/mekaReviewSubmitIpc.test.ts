@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   backend: vi.fn(), routerCapability: vi.fn(), ghosts: vi.fn(), receipt: vi.fn(), available: vi.fn(), config: vi.fn(),
   querySessions: vi.fn(), sessionSummary: vi.fn(), explicit: vi.fn(), utility: vi.fn(), ownerSnapshot: vi.fn(),
   requestApproval: vi.fn(), respondApproval: vi.fn(),
+  runLocalCheckAutomation: vi.fn(), gitlabHosts: vi.fn(), gitlabToken: vi.fn(), mcprStatus: vi.fn(),
   invalidate: () => {},
 }));
 
@@ -46,7 +47,14 @@ vi.mock('../../cindy-brain/index.js', () => ({
   notifyMekaWorkspaceReviewSubmitted: vi.fn(), readMekaWorkspaceReviewCapability: mocks.capability,
   requestMekaWorkspaceDiagnosticsSnapshot: mocks.requestSnapshot,
   setMekaReviewDiagnosticsCollector: mocks.setDiagnosticsCollector,
+  runLocalCheckAutomation: mocks.runLocalCheckAutomation,
+  setLocalCheckAutomationRuntime: vi.fn(),
+  listMekaGitlabCredentialHosts: mocks.gitlabHosts,
+  resolveMekaGitlabToken: mocks.gitlabToken,
 }));
+vi.mock('../../git-context/glabCliTokenSource.js', () => ({ glabCliTokenSource: {
+  listLoggedInHosts: async () => [], readTokenDetailed: async () => ({ ok: false }),
+} }));
 vi.mock('../../cindy-brain/mekaP4HostRoute.js', () => ({ collectCandidateWorkspaces: mocks.workspaces,
   scanCandidateChanges: mocks.scan, readCandidateP4FileDiff: vi.fn(), publishNativeP4Review: mocks.publishP4,
   invalidateMekaP4SubmittedReview: mocks.invalidateP4Review, readMekaP4SwarmReviewState: mocks.swarmReviewState }));
@@ -60,10 +68,14 @@ vi.mock('../../localDb/latestMessageText.js', () => ({ regenerateTitleMaterial: 
 vi.mock('../../cindy-brain/pluginTaskPrefsStore.js', () => ({ readPluginTaskConfig: mocks.config,
   normalizePluginTaskAgentDeviceId: (id: string | null | undefined) => id }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopSelectableCatalog: () => ({ providers: [] }) }));
+vi.mock('../../maker-host/model-route-guard-live.js', () => ({ resolveDefaultScheduleRoute: vi.fn(), verdictForModelRoute: vi.fn() }));
+vi.mock('../../maker-host/newMakerDefaultsCache.js', () => ({ getRemoteNewMakerDefaults: vi.fn() }));
+vi.mock('../../maker-ipc/schedule.js', () => ({ broadcastSchedulerChanged: vi.fn() }));
+vi.mock('../../scheduler-host/index.desktop.js', () => ({ getSchedulerIfInitialized: vi.fn() }));
 vi.mock('../../maker-host/session-provider-store.js', () => ({ hasSessionProvider: () => false, getSessionProvider: () => null }));
 vi.mock('../../localDb/ipc/mekaProjects.js', () => ({ getMekaProjectById: vi.fn() }));
 vi.mock('../../meka-settings/ipc.js', () => ({ getMekaP4SettingsService: () => ({ getRemoteProjectBackend: mocks.backend }),
-  getMekaRouterService: () => ({ callPluginCapability: mocks.routerCapability }) }));
+  getMekaRouterService: () => ({ callPluginCapability: mocks.routerCapability, getPluginCapabilityStatus: mocks.mcprStatus }) }));
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestUtilityText: mocks.utility, requestExplicitUtilityText: mocks.explicit }));
 vi.mock('@earendil-works/pi-ai/api/openai-completions', () => ({ streamSimple: () => ({ result: async () => ({
   role: 'assistant', stopReason: 'toolUse', usage: { totalTokens: 0 }, content: [{ type: 'toolCall', id: '1',
@@ -97,6 +109,8 @@ beforeEach(() => {
   mocks.readOrigin.mockResolvedValue(null);
   mocks.requestSnapshot.mockResolvedValue(null);
   mocks.getLogTail.mockResolvedValue({ ok: true, entries: [{ msg: 'Bearer fixture-secret' }], truncated: false });
+  mocks.gitlabHosts.mockReturnValue([]);
+  mocks.mcprStatus.mockResolvedValue({ remote: 'unauthenticated' });
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ version: 'fixture' })));
   registerMekaReviewSubmitIpc();
 });
@@ -732,6 +746,34 @@ it('registers trusted diagnostics, validates run identifiers, and collects with 
     environment: { status: 'ok', data: { psb: { reachable: true } } },
   } });
   expect(mocks.requestSnapshot).toHaveBeenCalledOnce();
+});
+
+it('executes repair before reinspection only from local diagnostics and probes GitLab at its configured host', async () => {
+  const command = { action: 'ensure_managed_automation', managedKey: 'local_check' };
+  await expect(invoke('diagnose', { sessionId: 'shared-session', deviceId, managedAutomation: command }))
+    .rejects.toMatchObject({ code: 'MEKA_REVIEW_INVALID_INPUT' });
+  expect(mocks.runLocalCheckAutomation).not.toHaveBeenCalled();
+  mocks.runLocalCheckAutomation.mockResolvedValue({ status: 'healthy', scheduleId: 'schedule-1', name: 'Local check',
+    presetVersion: 1, expectedPresetVersion: 1, issues: [], model: null,
+    eventSource: { plugin: 'meka-workspace', state: 'listening', subscribed: true }, recentRuns: [], consecutiveFailures: 0 });
+  mocks.gitlabHosts.mockReturnValue(['gitlab.example.test', 'other.example.test/redirect']);
+  mocks.gitlabToken.mockReturnValue('gitlab-fixture-credential');
+  mocks.mcprStatus.mockResolvedValue({ remote: 'authenticated' });
+  const fetch = vi.fn(async (url: URL, _options?: RequestInit) => url.pathname === '/api/v4/user'
+    ? new Response(null, { status: 401 }) : Response.json({ version: 'fixture' }));
+  vi.stubGlobal('fetch', fetch);
+  const report = await invoke('diagnose', { managedAutomation: command });
+  expect(report).toMatchObject({ sections: {
+    managedAutomation: { data: { status: 'healthy' } }, mcprAndGit: { data: { mcpr: 'authenticated', gitlab: 'auth_required' } },
+  } });
+  expect(mocks.runLocalCheckAutomation).toHaveBeenNthCalledWith(1, command, expect.any(Function));
+  expect(mocks.runLocalCheckAutomation).toHaveBeenNthCalledWith(2,
+    { action: 'inspect_managed_automation', managedKey: 'local_check' }, expect.any(Function), undefined);
+  expect(mocks.gitlabToken).toHaveBeenCalledExactlyOnceWith('gitlab.example.test');
+  expect(fetch.mock.calls.filter(([url]) => url.pathname === '/api/v4/user')).toEqual([[
+    new URL('https://gitlab.example.test/api/v4/user'), expect.objectContaining({ redirect: 'manual', credentials: 'omit' }),
+  ]]);
+  expect(JSON.stringify(report)).not.toContain('gitlab-fixture-credential');
 });
 
 it('uses the bound remote project for diagnostics and skips the local CLI', async () => {

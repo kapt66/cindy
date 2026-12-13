@@ -2814,17 +2814,18 @@ export class Scheduler extends EventEmitter {
     return { retryMs, count };
   }
 
-  async pause(id: string, opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true }): Promise<Schedule> {
+  async pause(id: string, opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true; expectedSchedule?: ScheduleMutationGuard }): Promise<Schedule> {
     return this.serializeScheduleMutation(id, () => this.pauseUnlocked(id, opts));
   }
 
   private async pauseUnlocked(
     id: string,
-    opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true },
+    opts?: Parameters<Scheduler['pause']>[1],
   ): Promise<Schedule> {
     const schedule = await this.storage.get(id);
     if (!schedule || (schedule.source === 'bot' && !opts?.internalRoutine))
       throw new Error(`Schedule not found: ${id}`);
+    assertScheduleMutationGuard(opts?.expectedSchedule, schedule);
     this.assertMutationAdmitted?.();
     const updated = await this.persistPaused(id);
     this.noteMutationCommitted?.();

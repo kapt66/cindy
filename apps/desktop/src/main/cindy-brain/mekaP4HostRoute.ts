@@ -26,6 +26,7 @@ import { p4ScanDiagnostic, p4ScanDiagnosticCode, P4CliDiagnostic, type P4Diagnos
 import { assertMcprRepushSelection, readMcprMergeRequestUrl, type McprReviewProvider } from '../meka-psb/mcprReviewProvider.js';
 import { recordMekaReviewEvent } from '../meka-psb/mekaReviewEventRing.js';
 import type { MekaP4SlotDeps, MekaReviewOriginScope } from './mekaP4Slot.js';
+import { MekaManagedAutomationError } from './mekaManagedAutomation.js';
 
 export function approvedMekaP4Source(input: {
   instance: string; receipt: GhostInstallReceipt; installed: InstalledMarketManifestIdentity;
@@ -159,6 +160,10 @@ type Policy = {
 export interface MekaP4HostRouteDeps {
   current(): boolean;
   approvedPlugin(instance: string): { id: string; revision: string } | null;
+  canManageAutomation?(instance: string): boolean;
+  consumeManagedAutomationGesture?(instance: string): boolean;
+  managedAutomation?(instance: string, request: Parameters<NonNullable<MekaP4SlotDeps['managedAutomation']>>[0],
+    current: () => boolean): ReturnType<NonNullable<MekaP4SlotDeps['managedAutomation']>>;
   callSession(instance: string, callId: string): string | undefined;
   reviewCallSession?(instance: string, callId: string, approvalRevision: string): string | null;
   focusedSession(): string | null;
@@ -722,6 +727,14 @@ export async function dispatchMekaP4HostRequest(deps: MekaP4HostRouteDeps, insta
   try {
   const result = await handleMekaP4HostRequest({
     execP4: deps.execP4,
+    managedAutomation: approved.id === 'meka-workspace' && deps.managedAutomation && deps.canManageAutomation?.(instance)
+      ? async action => {
+          if (!candidateCurrent() || !deps.canManageAutomation?.(instance) ||
+            (action.action !== 'inspect_managed_automation' && !deps.consumeManagedAutomationGesture?.(instance))) {
+            throw new MekaManagedAutomationError('PERMISSION_DENIED');
+          }
+          return deps.managedAutomation!(instance, action, candidateCurrent);
+        } : undefined,
     diagnoseReview: approved.id === 'meka-workspace' && deps.diagnoseReview ? async (input, snapshot) => {
       const sessionId = targetDiagnosticsSession(input.sessionId);
       if (sessionId === undefined) return null;

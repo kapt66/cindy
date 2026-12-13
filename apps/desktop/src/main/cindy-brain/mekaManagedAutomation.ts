@@ -1,0 +1,236 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+import type { CreateScheduleInput, Schedule, ScheduleRun, UpdateScheduleInput } from '@cindy/maker-scheduler';
+import type { ModelRouteVerdict } from '../maker-host/model-route-guard.js';
+import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import type { MekaManagedAutomationErrorCode, MekaManagedAutomationHealth, MekaManagedAutomationRequest } from '../../shared/meka-managed-automation.js';
+
+export const LOCAL_CHECK_EVENT = 'local_check.pending';
+const PRESET_VERSION = 1;
+const NAME = 'Meka 自动本地初检';
+const AGENTS = ['claude-code', 'codex', 'pi'] as const;
+type AgentKind = typeof AGENTS[number];
+const recordSchema = z.strictObject({
+  scheduleId: z.string().min(1).max(128), pluginId: z.string().min(1).max(512),
+  presetVersion: z.number().int().positive(), promptSha256: z.string().regex(/^[a-f0-9]{64}$/u),
+});
+type RecordEntry = z.infer<typeof recordSchema>;
+export const readManagedAutomationRecord = (file: string): RecordEntry | null => {
+  const raw = readAtomicFileSync(file, { repair: false });
+  return raw === null ? null : recordSchema.parse(JSON.parse(raw));
+};
+export const writeManagedAutomationRecord = (file: string, record: RecordEntry) =>
+  atomicWriteFileSync(file, JSON.stringify(record));
+
+export class MekaManagedAutomationError extends Error {
+  constructor(readonly code: MekaManagedAutomationErrorCode) { super(code); }
+}
+
+export interface MekaManagedAutomationDeps {
+  ownerScopeKey: string;
+  pluginId: string;
+  ghostId: string;
+  namespace?: string | null;
+  namespacePending?: boolean;
+  preferredAgent?: string;
+  assertCurrent(): void;
+  readRecord(): RecordEntry | null;
+  writeRecord(record: RecordEntry): void;
+  scheduler: {
+    list(): Promise<Schedule[]>;
+    get(id: string): Promise<Schedule | null>;
+    create(input: CreateScheduleInput): Promise<Schedule>;
+    updateFromCurrent(id: string, patch: (current: Schedule) => Promise<UpdateScheduleInput>, expected: Schedule): Promise<Schedule>;
+    pause(id: string, options: { expectedSchedule: Schedule }): Promise<Schedule>;
+    resume(id: string, expected: Schedule): Promise<Schedule>;
+    listRuns(id: string, limit: number): Promise<ScheduleRun[]>;
+  };
+  resolveDefault(agent: AgentKind): Promise<{ model: string; providerId: string | null } | null>;
+  modelVerdict(agent: AgentKind, model: string, providerId: string | null): Promise<ModelRouteVerdict>;
+  eventSource(): MekaManagedAutomationHealth['eventSource'];
+  recoverEventSource?(): Promise<void>;
+  summarizeRunError?(error: string): string;
+  broadcast(id: string): void;
+  openRuns(id: string): boolean;
+}
+
+function sha256(prompt: string) {
+  return createHash('sha256').update(prompt).digest('hex');
+}
+
+function managedPrompt(deps: MekaManagedAutomationDeps) {
+  const address = deps.namespacePending ? '只传 ghost_id' : 'namespace 传 ' + JSON.stringify(deps.namespace ?? null);
+  return [
+    '你正在处理 Meka 自动本地初检。逐条处理触发事件中的 runId 和 revision。',
+    '调用 auto_review_local_check_start，将触发事件的 revision 作为 expectedRevision。使用返回的授权文件与项目信息检查语义、回归测试和项目规则。调用 auto_review_local_check_report 上报实际结果。',
+    '仅在状态为 local_fixing 且工具明确允许自动修复时，在 authorizedPaths 内修复。提交前按工具指引记录 SHA-256 摘要，删除用 null，再调用 auto_review_local_fix_submit。发现越界、漂移、租约失效或需要人工介入时立即结束。',
+    '后续工具调用使用最新返回的 revision 和租约。租约只放在工具参数中。下一轮由新事件触发。',
+    '调用工具时使用 ghost_id ' + JSON.stringify(deps.ghostId) + '，' + address + '。',
+  ].join('\n');
+}
+
+function matchesTrigger(schedule: Schedule, pluginId: string): boolean {
+  const trigger = schedule.webhookTrigger;
+  const source = trigger?.source;
+  if (trigger?.events?.length || source?.preset !== 'plugin' || source.sources.length !== 1) return false;
+  const [rule] = source.sources;
+  return rule.plugin === pluginId && rule.events?.length === 1 && rule.events[0] === LOCAL_CHECK_EVENT && !rule.filters?.length;
+}
+
+function matchesPreset(schedule: Schedule): boolean {
+  return (schedule.executionMode ?? 'agent') === 'agent' && schedule.kind === 'cron' && !schedule.cronExpr && schedule.recurring &&
+    !schedule.intervalMs && !schedule.manual && !schedule.agentDeviceId && schedule.workspaceKind === 'dialogue' &&
+    !schedule.workingDir && !schedule.useWorktree && !schedule.targetSessionId && !schedule.persistentSession &&
+    schedule.silentWhenIdle === true && !schedule.prTrigger && !schedule.preRunHook && !schedule.preRunPlugin &&
+    !schedule.primaryHostKey && !schedule.groupDelivery && !schedule.expireAt && Object.values(schedule.notify).every(value => !value);
+}
+
+function matchesManagedPreset(schedule: Schedule, record: RecordEntry | null, promptHash: string): boolean {
+  return record?.presetVersion === PRESET_VERSION && record.promptSha256 === promptHash &&
+    sha256(schedule.prompt) === promptHash && matchesPreset(schedule);
+}
+
+async function chooseSchedule(deps: MekaManagedAutomationDeps) {
+  deps.assertCurrent();
+  const record = deps.readRecord();
+  const bound = record ? await deps.scheduler.get(record.scheduleId) : null;
+  deps.assertCurrent();
+  if (bound && (!bound.source || bound.source === 'user')) return { schedule: bound, record };
+  const matching = (await deps.scheduler.list()).filter(schedule => (!schedule.source || schedule.source === 'user') &&
+    matchesTrigger(schedule, deps.pluginId) && !schedule.primaryHostKey);
+  deps.assertCurrent();
+  if (matching.length > 1) throw new MekaManagedAutomationError('MANAGED_AUTOMATION_AMBIGUOUS');
+  return { schedule: matching[0] ?? null, record: null };
+}
+
+async function readModel(deps: MekaManagedAutomationDeps, schedule: Schedule): Promise<MekaManagedAutomationHealth['model']> {
+  const { agentKind, model, providerId } = schedule;
+  const candidate = { agentKind, model: model ?? null, providerId: providerId ?? null };
+  if (!model || agentKind === 'acp' || schedule.agentDeviceId || schedule.modelAgentDeviceId || schedule.modelGroup ||
+      (schedule.modelAgentKind && schedule.modelAgentKind !== agentKind)) return { ...candidate, valid: false };
+  const verdict = await deps.modelVerdict(agentKind, model, providerId ?? null);
+  deps.assertCurrent();
+  return { ...candidate, valid: verdict.kind === 'pass', ...('reason' in verdict && verdict.reason ? { warning: verdict.reason } : {}) };
+}
+
+async function inspect(deps: MekaManagedAutomationDeps, selected: Awaited<ReturnType<typeof chooseSchedule>>): Promise<MekaManagedAutomationHealth> {
+  const { record, schedule } = selected;
+  const base = { name: schedule?.name ?? NAME, scheduleId: schedule?.id ?? null,
+    presetVersion: record?.presetVersion ?? null, expectedPresetVersion: PRESET_VERSION, eventSource: deps.eventSource() };
+  if (!schedule) return { ...base, status: 'missing', issues: [], model: null, recentRuns: [], consecutiveFailures: 0 };
+  if (!isManagedTarget(deps, schedule, record)) return { ...base, name: NAME, scheduleId: null, status: 'unhealthy',
+    issues: ['TRIGGER_MISMATCH'], model: null, recentRuns: [], consecutiveFailures: 0 };
+  const [model, history] = await Promise.all([readModel(deps, schedule), deps.scheduler.listRuns(schedule.id, 3)]);
+  deps.assertCurrent();
+  const recentRuns = history.toSorted((a, b) => b.firedAt - a.firedAt).slice(0, 3).map(
+    ({ id, status, firedAt, finishedAt, errorMsg, sessionId }) => ({
+      id, status, firedAt, finishedAt, sessionId,
+      ...(errorMsg ? { errorMsg: deps.summarizeRunError?.(errorMsg) || 'Scheduled run failed' } : {}),
+    }),
+  );
+  const firstNonFailure = recentRuns.findIndex(run => run.status !== 'failed');
+  const consecutiveFailures = firstNonFailure === -1 ? recentRuns.length : firstNonFailure;
+  const issues: MekaManagedAutomationHealth['issues'] = [];
+  if (!model?.valid) issues.push('MODEL_UNAVAILABLE');
+  if (!matchesTrigger(schedule, deps.pluginId)) issues.push('TRIGGER_MISMATCH');
+  const promptHash = sha256(managedPrompt(deps));
+  if (!matchesManagedPreset(schedule, record, promptHash)) issues.push('PRESET_OUTDATED');
+  if (schedule.status === 'active' && matchesTrigger(schedule, deps.pluginId) &&
+    (base.eventSource.state !== 'listening' || !base.eventSource.subscribed)) issues.push('EVENT_SOURCE_ERROR');
+  if (consecutiveFailures >= 2) issues.push('RECENT_RUN_FAILURES');
+  return { ...base, status: schedule.status !== 'active' ? 'disabled' : issues.length ? 'unhealthy' : 'healthy',
+    issues, model, recentRuns, consecutiveFailures };
+}
+
+async function defaultModel(deps: MekaManagedAutomationDeps) {
+  const agents = [...new Set<AgentKind>([...AGENTS.filter(agent => agent === deps.preferredAgent), ...AGENTS])];
+  for (const agentKind of agents) {
+    const route = await deps.resolveDefault(agentKind);
+    deps.assertCurrent();
+    if (!route) continue;
+    const verdict = await deps.modelVerdict(agentKind, route.model, route.providerId);
+    deps.assertCurrent();
+    if (verdict.kind === 'pass') return { agentKind, model: route.model, providerId: route.providerId ?? undefined };
+  }
+  throw new MekaManagedAutomationError('NO_AVAILABLE_MODEL');
+}
+
+function preset(deps: MekaManagedAutomationDeps): Omit<CreateScheduleInput, 'agentKind'> {
+  return {
+    name: NAME, prompt: managedPrompt(deps), executionMode: 'agent', kind: 'cron', cronExpr: '', recurring: true, manual: false,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', workspaceKind: 'dialogue', workingDir: '',
+    useWorktree: false, persistentSession: false, silentWhenIdle: true, targetSessionId: undefined, agentDeviceId: undefined,
+    intervalMs: undefined, inheritedProjectDir: undefined, scriptConfig: null, preRunHook: null, preRunPlugin: null,
+    prTrigger: null, groupDelivery: null, primaryHostKey: undefined, expireAt: null,
+    webhookTrigger: { events: [], source: { preset: 'plugin', sources: [{ plugin: deps.pluginId, events: [LOCAL_CHECK_EVENT] }] } },
+    notify: { desktop: false, feishu: false, wecomGroup: false },
+  };
+}
+
+function isManagedTarget(deps: MekaManagedAutomationDeps, schedule: Schedule, record: RecordEntry | null): boolean {
+  if ((schedule.source && schedule.source !== 'user') || schedule.primaryHostKey) return false;
+  return matchesTrigger(schedule, deps.pluginId) || (record?.scheduleId === schedule.id &&
+    (matchesTrigger(schedule, record.pluginId) || (!schedule.webhookTrigger && sha256(schedule.prompt) === record.promptSha256)));
+}
+
+function assertManagedTarget(deps: MekaManagedAutomationDeps, schedule: Schedule, record: RecordEntry | null) {
+  if (!isManagedTarget(deps, schedule, record)) throw new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
+}
+
+const writes = new Map<string, Promise<unknown>>();
+
+export async function runMekaManagedAutomation(deps: MekaManagedAutomationDeps, request: MekaManagedAutomationRequest) {
+  if (request.action === 'inspect_managed_automation') return inspect(deps, await chooseSchedule(deps));
+  const key = JSON.stringify([deps.ownerScopeKey, request.managedKey]);
+  const pending = (writes.get(key) ?? Promise.resolve()).catch(() => undefined).then(async () => {
+    const { record, schedule } = await chooseSchedule(deps);
+    deps.assertCurrent();
+    if (schedule) assertManagedTarget(deps, schedule, record);
+    if (request.action === 'open_managed_automation_runs') {
+      if (!schedule || !deps.openRuns(schedule.id)) throw new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
+      return { opened: true, scheduleId: schedule.id };
+    }
+    if (request.action === 'toggle_managed_automation') {
+      if (!schedule) throw new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
+      if (request.enabled && (!matchesTrigger(schedule, deps.pluginId) || !matchesManagedPreset(schedule, record, sha256(managedPrompt(deps))))) {
+        throw new MekaManagedAutomationError('MANAGED_AUTOMATION_UNAVAILABLE');
+      }
+      const updated = request.enabled ? await deps.scheduler.resume(schedule.id, schedule) :
+        await deps.scheduler.pause(schedule.id, { expectedSchedule: schedule });
+      deps.assertCurrent();
+      deps.broadcast(updated.id);
+      return inspect(deps, { schedule: updated, record });
+    }
+    const config = preset(deps);
+    let updated: Schedule;
+    if (schedule) {
+      const model = !request.syncDefaultModel && await readModel(deps, schedule);
+      const route = model && model.valid ? {} : {
+        ...await defaultModel(deps), modelAgentKind: undefined, modelAgentDeviceId: undefined, modelGroup: undefined,
+        effort: undefined, fastMode: false,
+      };
+      deps.assertCurrent();
+      updated = await deps.scheduler.updateFromCurrent(schedule.id, async current => {
+        deps.assertCurrent();
+        assertManagedTarget(deps, current, record);
+        return { ...config, name: current.name, timezone: current.timezone, ...route };
+      }, schedule);
+    } else {
+      const route = await defaultModel(deps);
+      deps.assertCurrent();
+      updated = await deps.scheduler.create({ ...config, ...route });
+    }
+    deps.assertCurrent();
+    const nextRecord = { scheduleId: updated.id, presetVersion: PRESET_VERSION, pluginId: deps.pluginId, promptSha256: sha256(config.prompt!) };
+    deps.writeRecord(nextRecord);
+    if (updated.status !== 'active') updated = await deps.scheduler.resume(updated.id, updated);
+    deps.assertCurrent();
+    deps.broadcast(updated.id);
+    if (deps.eventSource().state !== 'listening') await deps.recoverEventSource?.();
+    deps.assertCurrent();
+    return inspect(deps, { schedule: updated, record: nextRecord });
+  });
+  writes.set(key, pending);
+  try { return await pending; }
+  finally { if (writes.get(key) === pending) writes.delete(key); }
+}

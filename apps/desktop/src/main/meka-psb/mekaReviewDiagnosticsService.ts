@@ -7,8 +7,10 @@ import {
   type MekaReviewDiagnosticsReport,
   type MekaReviewDiagnosticsRequest,
   type MekaReviewDiagnosticSection,
+  type MekaReviewConnectivityHealth,
   type MekaReviewScopeTranscript,
 } from '../../shared/meka-review-diagnostics.js';
+import type { MekaManagedAutomationHealth } from '../../shared/meka-managed-automation.js';
 import { MAIN_LOG_RECORD_HEAD_RE } from '../../shared/mainLogRecordFormat.js';
 import { readPluginRuntimeDiagnostics, type HostDiagnosticsCoreDeps } from '../diagnostics/hostDiagnosticsCore.js';
 import { startsWithFormatSentinel, type RandomAccessFile } from '../log-upload/mainLogReader.js';
@@ -29,6 +31,8 @@ export interface MekaReviewDiagnosticsDeps {
   pluginRuntime?: Collector;
   psbRuns?: Collector;
   guestLocal?: Collector;
+  managedAutomation?: Collector<MekaManagedAutomationHealth>;
+  mcprAndGit?: Collector<MekaReviewConnectivityHealth>;
   aiScopeAnalysis?: () => MekaReviewScopeTranscript[];
   hostDiagnostics?: HostDiagnosticsCoreDeps;
   homeDir?: string;
@@ -40,6 +44,7 @@ export const MEKA_REVIEW_DIAGNOSTICS_TIMEOUT_MS = 15_000;
 const sectionTimeouts = {
   environment: 3000, sessionAndRepos: 8000, p4Cli: 3000, recentEvents: 1000,
   hostLogs: 2000, pluginRuntime: 1500, psbRuns: 3500, guestLocal: 2000, aiScopeAnalysis: 1000,
+  managedAutomation: 2500, mcprAndGit: 3000,
 } satisfies Record<keyof Sections, number>;
 
 function object(value: unknown): Snapshot {
@@ -332,8 +337,9 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
   const sections = 'sections' in input ? input.sections : input;
   const guest = 'scope' in input && input.scope === 'shared_guest';
   const findings: MekaReviewDiagnosticBottleneck[] = [];
-  const add = (severity: MekaReviewDiagnosticBottleneck['severity'], code: string, title: string, evidence: string, suggestion: string) => {
-    findings.push({ severity, code, title, evidence, suggestion });
+  const add = (severity: MekaReviewDiagnosticBottleneck['severity'], code: string, title: string, evidence: string, suggestion: string,
+    recoveryAction?: NonNullable<MekaReviewDiagnosticBottleneck['recoveryAction']>) => {
+    findings.push({ severity, code, title, evidence, suggestion, ...(!guest && recoveryAction && { recoveryAction }) });
   };
   const env = object(sections.environment.data);
   const health = object(env.psb);
@@ -346,10 +352,12 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
   const activeRuns = rows(runs.runs, 3);
   const psbAuthFailed = env.loggedIn === false || env.signedIn === false || env.oidcReady === false || health.authenticated === false ||
     runs.authenticated === false || [health.statusCode, health.status, env.psbStatus, runs.statusCode].includes(401);
-  if (psbAuthFailed) add('critical', 'PSB_AUTH_REQUIRED', 'PSB 登录或授权未就绪', '登录状态或 PSB 响应显示当前授权不可用。', '重新登录 Cindy 并检查企业连接授权后重试。');
+  if (psbAuthFailed) add('critical', 'PSB_AUTH_REQUIRED', 'PSB 登录或授权未就绪', '登录状态或 PSB 响应显示当前授权不可用。', '重新登录 Cindy 并检查企业连接授权后重试。',
+    { kind: 'relogin', label: '重新登录' });
   else if (env.psbReachable === false || health.reachable === false || health.ok === false || runs.reachable === false ||
     ['error', 'timeout'].includes(sections.environment.status)) {
-    add('critical', 'PSB_UNREACHABLE', 'PSB 连接异常', '健康探测失败或超时。', '确认网络与当前 PSB 端点可用后重试。');
+    add('critical', 'PSB_UNREACHABLE', 'PSB 连接异常', '健康探测失败或超时。', '确认网络与当前 PSB 端点可用后重试。',
+      { kind: 'retry_diagnostics', label: '重新诊断' });
   }
   const mode = env.collabAccessMode ?? env.accessMode ?? session.collabAccessMode ?? session.accessMode;
   if ((guest || session.shared === true) && ((typeof mode === 'string' && mode !== 'free') || env.authorized === false || session.authorized === false)) {
@@ -360,12 +368,42 @@ export function inferBottlenecks(input: Sections | Pick<MekaReviewDiagnosticsRep
   if (plugin.duplicateInstall === true || (plugin.devInstalled === true && plugin.marketInstalled === true) ||
     (instances.some(row => String(row.instanceId ?? row.id).startsWith('meka-dev-') || row.source === 'dev') &&
       instances.some(row => (row.instanceId ?? row.id) === 'meka-workspace' || row.source === 'market'))) {
-    add('warning', 'PLUGIN_DUPLICATE_INSTALL', '开发版和市场版同时安装', '宿主发现两个来源的 Meka 工作区插件。', '确认当前任务使用的插件实例并检查启用状态。');
+    add('warning', 'PLUGIN_DUPLICATE_INSTALL', '开发版和市场版同时安装', '宿主发现两个来源的 Meka 工作区插件。', '确认当前任务使用的插件实例并检查启用状态。',
+      { kind: 'open_plugin_settings', label: '打开插件设置' });
   } else if (plugin.ready === false || plugin.enabled === false || plugin.approved === false || plugin.installed === false ||
     plugin.brokerDestroyed === true || (instances.length > 0 && instances.every(row => row.enabled === false ||
       (typeof row.approvalState === 'string' && row.approvalState !== 'approved'))) || ['timeout', 'error'].includes(sections.pluginRuntime.status)) {
-    add('warning', 'PLUGIN_NOT_READY', 'Meka 工作区插件未就绪', '插件启用、批准或运行态探测未通过。', '检查插件是否已启用和批准，并刷新工作区。');
+    add('warning', 'PLUGIN_NOT_READY', 'Meka 工作区插件未就绪', '插件启用、批准或运行态探测未通过。', '检查插件是否已启用和批准，并刷新工作区。',
+      { kind: 'open_plugin_settings', label: '打开插件设置' });
   }
+  const automation = sections.managedAutomation?.data;
+  if (automation && automation.status !== 'healthy') {
+    const repair = { kind: 'ensure_managed_automation', label: '一键修复' } as const;
+    const model = { kind: 'open_model_settings', label: '打开模型设置' } as const;
+    const history = { kind: 'open_automation_runs', label: '查看运行记录' } as const;
+    const automationFindings: Array<[string, string, string, NonNullable<MekaReviewDiagnosticBottleneck['recoveryAction']>]> = [];
+    if (automation.status === 'missing') automationFindings.push(['AUTOMATION_MISSING', '自动本地初检尚未创建', '当前账号未绑定初检自动化。', repair]);
+    if (automation.status === 'disabled') automationFindings.push(['AUTOMATION_DISABLED', '自动本地初检已停用', '对应自动化当前未启用。', repair]);
+    const issues = {
+      MODEL_UNAVAILABLE: ['自动初检模型不可用', '当前绑定的模型未通过运行校验。', model],
+      TRIGGER_MISMATCH: ['自动初检触发器不匹配', '触发器未绑定当前插件实例声明的事件。', repair],
+      PRESET_OUTDATED: ['自动初检预设需更新', '自动化配置与当前宿主预设不同。', repair],
+      EVENT_SOURCE_ERROR: ['自动初检事件监听异常', '插件未就绪或事件订阅未生效。', repair],
+      RECENT_RUN_FAILURES: ['自动本地初检连续失败', '最近运行记录中存在连续失败。', history],
+    } as const;
+    for (const issue of automation.issues) {
+      const [title, evidence, action] = issues[issue];
+      automationFindings.push([issue, title, evidence, action]);
+    }
+    for (const [code, title, evidence, action] of automationFindings) add('warning', code, title, evidence, action.label + '后复检。', action);
+  }
+  const connectivity = sections.mcprAndGit?.data;
+  if (connectivity?.mcpr === 'unavailable') add('warning', 'MCPR_OFFLINE', 'MCPR 连接异常', 'MCPR 宿主能力探测未通过。', '检查连接后重新诊断。',
+    { kind: 'retry_diagnostics', label: '重新诊断' });
+  if (connectivity?.mcpr === 'expired') add('warning', 'MCPR_AUTH_REQUIRED', 'MCPR 授权已过期', 'MCPR 拒绝了当前凭证。', '重新登录后复检。',
+    { kind: 'relogin', label: '重新登录' });
+  if (connectivity?.gitlab === 'auth_required') add('warning', 'GITLAB_AUTH_REQUIRED', 'GitLab 需要授权', '已配置的 GitLab 凭证未通过校验。', '更新 GitLab 插件授权后复检。',
+    { kind: 'open_plugin_settings', label: '打开插件设置' });
   const needsP4 = candidates.some(repo => repo.repoKind === 'p4' || repo.targetType === 'local_p4');
   const canUseLocalP4 = session.reviewScope !== 'remote_workspace' && session.reviewScope !== 'remote_project';
   if (canUseLocalP4 && (p4.found === false || p4.installed === false || p4.errorCode === 'P4_CLI_NOT_FOUND')) {
@@ -454,7 +492,7 @@ export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnostic
     return JSON.parse(JSON.stringify(transcripts, (_, field: unknown) =>
       typeof field === 'string' ? redactMekaReviewScopePaths(field, homeDir) : field)) as MekaReviewScopeTranscript[];
   };
-  const [environment, sessionAndRepos, p4Cli, recentEvents, hostLogs, pluginRuntime, psbRuns, guestLocal, aiScopeAnalysis] = await Promise.allSettled([
+  const [environment, sessionAndRepos, p4Cli, recentEvents, hostLogs, pluginRuntime, psbRuns, guestLocal, aiScopeAnalysis, managedAutomation, mcprAndGit] = await Promise.allSettled([
     collect('environment', deps.environment, value => projectEnvironment(value, guest, homeDir)),
     sessionSnapshot,
     collect('p4Cli', deps.p4Cli, value => fields(value, [
@@ -470,12 +508,24 @@ export async function collectMekaReviewDiagnostics(request: MekaReviewDiagnostic
     collect('psbRuns', deps.psbRuns, value => projectRuns(value, request.sessionId, guest, homeDir)),
     guest && deps.guestLocal ? collect('guestLocal', deps.guestLocal, value => fields(value, ['appVersion', 'platform', 'connected', 'deviceLinkConnected', 'errorCode'], homeDir)) : Promise.resolve(skipped),
     collect('aiScopeAnalysis', deps.aiScopeAnalysis && (!guest || request.sessionId) ? deps.aiScopeAnalysis : undefined, projectAnalysis),
+    guest ? Promise.resolve(skipped) : collect('managedAutomation', deps.managedAutomation, value => {
+      const snapshot = value as MekaManagedAutomationHealth;
+      return { ...snapshot, name: safeText(snapshot.name, homeDir) ?? '',
+        model: snapshot.model && { ...snapshot.model, warning: safeText(snapshot.model.warning, homeDir) },
+        recentRuns: snapshot.recentRuns.slice(0, 3).map(run => ({ ...run, errorMsg: safeText(run.errorMsg, homeDir) })) };
+    }),
+    guest ? Promise.resolve(skipped) : collect('mcprAndGit', deps.mcprAndGit, value => {
+      const { mcpr, gitlab } = value as MekaReviewConnectivityHealth;
+      return { mcpr, gitlab };
+    }),
   ] as const);
   const settled = <T>(result: PromiseSettledResult<MekaReviewDiagnosticSection<T>>): MekaReviewDiagnosticSection<T> => result.status === 'fulfilled'
     ? result.value : { status: 'error', durationMs: 0, data: null, error: '诊断采集失败' };
   const sections: Sections = { environment: settled(environment), sessionAndRepos: settled(sessionAndRepos), p4Cli: settled(p4Cli),
     recentEvents: settled(recentEvents), hostLogs: settled(hostLogs), pluginRuntime: settled(pluginRuntime), psbRuns: settled(psbRuns),
     ...(deps.aiScopeAnalysis && (!guest || request.sessionId) ? { aiScopeAnalysis: settled(aiScopeAnalysis) } : {}),
+    ...(!guest && deps.managedAutomation ? { managedAutomation: settled(managedAutomation) } : {}),
+    ...(!guest && deps.mcprAndGit ? { mcprAndGit: settled(mcprAndGit) } : {}),
     ...(guest && deps.guestLocal ? { guestLocal: settled(guestLocal) } : {}) };
   const report: MekaReviewDiagnosticsReport = { schemaVersion: 1, generatedAt: new Date().toISOString(), scope,
     totalDurationMs: Math.max(0, Date.now() - started), timedOut: overallTimeout.aborted || Object.values(sections).some(section => section?.status === 'timeout'),

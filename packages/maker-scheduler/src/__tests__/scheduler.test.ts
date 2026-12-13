@@ -5503,6 +5503,13 @@ describe('Scheduler', () => {
     expect((await h.storage.get(sch.id))?.preRunHook?.command).toBe('node new.mjs');
   });
 
+  it('rejects a guarded pause after the scheduled task has been edited', async () => {
+    const schedule = await h.scheduler.create(baseInput);
+    await h.scheduler.update(schedule.id, { name: 'Reconfigured' });
+    await expect(h.scheduler.pause(schedule.id, { expectedSchedule: schedule })).rejects.toThrow('Schedule changed');
+    expect(await h.scheduler.get(schedule.id)).toMatchObject({ name: 'Reconfigured', status: 'active' });
+  });
+
   it('serializes pause behind an expired schedule revival so active cache stays paused', async () => {
     const sch = await h.scheduler.create({ ...baseInput, recurring: false });
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));

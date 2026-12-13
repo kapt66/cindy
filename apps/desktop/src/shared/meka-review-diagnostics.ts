@@ -1,4 +1,16 @@
+import type { MekaManagedAutomationErrorCode, MekaManagedAutomationHealth, MekaManagedAutomationRequest } from './meka-managed-automation';
+
 export type MekaReviewDiagnosticSectionStatus = 'ok' | 'partial' | 'error' | 'timeout' | 'skipped' | 'unavailable';
+
+export type MekaReviewRecoveryKind = 'ensure_managed_automation' | 'open_automation_runs' | 'open_model_settings'
+  | 'open_plugin_settings' | 'relogin' | 'retry_diagnostics';
+
+export type MekaReviewAutomationCommand = Exclude<MekaManagedAutomationRequest, { action: 'inspect_managed_automation' }>;
+
+export interface MekaReviewConnectivityHealth {
+  mcpr: 'authenticated' | 'unauthenticated' | 'expired' | 'unavailable';
+  gitlab: 'authenticated' | 'auth_required' | 'unverified';
+}
 
 export interface MekaReviewDiagnosticBottleneck {
   severity: 'critical' | 'warning' | 'info';
@@ -6,6 +18,7 @@ export interface MekaReviewDiagnosticBottleneck {
   title: string;
   evidence: string;
   suggestion: string;
+  recoveryAction?: { kind: MekaReviewRecoveryKind; label: string };
 }
 
 export interface MekaReviewDiagnosticEventEntry {
@@ -74,6 +87,7 @@ export interface MekaReviewDiagnosticsRequest {
   jiraKey?: string | null;
   includeLogs?: boolean;
   requestId?: string;
+  managedAutomation?: MekaReviewAutomationCommand;
 }
 
 export interface MekaReviewDiagnosticsReport {
@@ -82,6 +96,7 @@ export interface MekaReviewDiagnosticsReport {
   scope: 'local' | 'shared_guest';
   totalDurationMs: number;
   timedOut: boolean;
+  managedAutomationError?: MekaManagedAutomationErrorCode;
   bottlenecks: MekaReviewDiagnosticBottleneck[];
   sections: {
     environment: MekaReviewDiagnosticSection<Record<string, unknown>>;
@@ -93,6 +108,8 @@ export interface MekaReviewDiagnosticsReport {
     psbRuns: MekaReviewDiagnosticSection<Record<string, unknown>>;
     aiScopeAnalysis?: MekaReviewDiagnosticSection<MekaReviewScopeTranscript[]>;
     guestLocal?: MekaReviewDiagnosticSection<Record<string, unknown>>;
+    managedAutomation?: MekaReviewDiagnosticSection<MekaManagedAutomationHealth>;
+    mcprAndGit?: MekaReviewDiagnosticSection<MekaReviewConnectivityHealth>;
   };
   markdown: string;
 }

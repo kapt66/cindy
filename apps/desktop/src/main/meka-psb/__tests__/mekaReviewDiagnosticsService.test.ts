@@ -7,6 +7,7 @@ import type { MekaReviewScopeTranscript } from '../../../shared/meka-review-diag
 import type { HostDiagnosticsCoreDeps } from '../../diagnostics/hostDiagnosticsCore.js';
 import { collectMekaReviewDiagnostics } from '../mekaReviewDiagnosticsService.js';
 import { recordMekaReviewEvent } from '../mekaReviewEventRing.js';
+import type { MekaManagedAutomationHealth } from '../../../shared/meka-managed-automation.js';
 
 const event = { ts: '2026-12-10T08:00:00Z', source: 'shared-proxy', action: 'scan', ok: false, timedOut: true };
 const mainLogTime = '2026-12-10T08:00:00.000+08:00';
@@ -20,6 +21,30 @@ function hostDiagnosticsFor(directory: string): HostDiagnosticsCoreDeps {
 }
 
 describe('Meka review diagnostics', () => {
+  it('projects managed automation and connectivity fixes while withholding local sections in shared reports', async () => {
+    const managedAutomation = vi.fn((): MekaManagedAutomationHealth => ({
+      status: 'unhealthy', scheduleId: 'schedule-1', name: 'Automatic local check', presetVersion: 1, expectedPresetVersion: 1,
+      issues: ['TRIGGER_MISMATCH', 'RECENT_RUN_FAILURES'], model: null, eventSource: { plugin: 'meka-workspace', state: 'listening', subscribed: false },
+      consecutiveFailures: 2, recentRuns: [{ id: 'run-1', status: 'failed', firedAt: 1, errorMsg: 'P4PASSWD=private-token' }],
+    }));
+    const mcprAndGit = vi.fn(() => ({ mcpr: 'unavailable' as const, gitlab: 'auth_required' as const }));
+    const deps = { managedAutomation, mcprAndGit, environment: () => ({ loggedIn: false }) };
+    const report = await collectMekaReviewDiagnostics({}, deps);
+    expect(report.sections.managedAutomation?.data?.recentRuns[0]?.errorMsg).toBe('<redacted:credential>');
+    expect(report.sections.mcprAndGit?.data).toEqual({ mcpr: 'unavailable', gitlab: 'auth_required' });
+    expect(report.bottlenecks.map(({ code, recoveryAction }) => [code, recoveryAction?.kind])).toEqual([
+      ['PSB_AUTH_REQUIRED', 'relogin'], ['TRIGGER_MISMATCH', 'ensure_managed_automation'], ['RECENT_RUN_FAILURES', 'open_automation_runs'],
+      ['MCPR_OFFLINE', 'retry_diagnostics'], ['GITLAB_AUTH_REQUIRED', 'open_plugin_settings'],
+    ]);
+    expect(report.markdown).not.toContain('private-token');
+    const guest = await collectMekaReviewDiagnostics({}, deps, { scope: 'shared_guest' });
+    expect(guest.sections.managedAutomation).toBeUndefined();
+    expect(guest.sections.mcprAndGit).toBeUndefined();
+    expect(guest.bottlenecks.every(item => item.recoveryAction === undefined)).toBe(true);
+    expect(managedAutomation).toHaveBeenCalledOnce();
+    expect(mcprAndGit).toHaveBeenCalledOnce();
+  });
+
   it.each(['remote_workspace', 'remote_project'] as const)('keeps %s in the session summary without diagnosing local P4', async reviewScope => {
     const report = await collectMekaReviewDiagnostics({ sessionId: 'remote-session' }, {
       sessionAndRepos: () => ({ session: { sessionId: 'remote-session', eligible: true, reviewScope },
